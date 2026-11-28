@@ -97,6 +97,18 @@ export const CLAUDE_CREDENTIALS: readonly string[] = ["CLAUDE_CODE_OAUTH_TOKEN",
  * Merged into the sandbox env to override the credentials sandcastle reads from .sandcastle/.env: the container's env is fixed at podman run and one container may run both Claude and other vendors' sessions, so credentials can only be given per session.
  */
 export const CLAUDE_CREDENTIALS_CLEARED: Readonly<Record<string, string>> = Object.fromEntries(CLAUDE_CREDENTIALS.map((k) => [k, ""]));
+/**
+ * 容器级 env 里要清空的凭据，main.ts 的 sandboxFor 和 prep 的 sandbox 都展开它：总有 Claude 凭据；配了 agentApp（#188）时
+ * 再加 GH_TOKEN（provider env 优先，盖掉 .sandcastle/.env 里残留的旧 token），会话里的 token 由 agentFor 按会话从 stdin 给。
+ * 没配 agentApp 时就是 CLAUDE_CREDENTIALS_CLEARED，容器 env 不变。
+ * Credentials to blank in the container-level env; main.ts's sandboxFor and prep's sandbox both spread it: always the Claude
+ * credentials, plus GH_TOKEN when agentApp is configured (#188) (provider env wins, overriding an old token left in
+ * .sandcastle/.env); the session's token comes from agentFor over stdin. Without agentApp it is exactly
+ * CLAUDE_CREDENTIALS_CLEARED, so the container env is unchanged.
+ */
+export function containerCredentialsCleared(agentApp: boolean): Record<string, string> {
+  return agentApp ? { ...CLAUDE_CREDENTIALS_CLEARED, GH_TOKEN: "" } : { ...CLAUDE_CREDENTIALS_CLEARED };
+}
 
 /** claude-code 撞订阅限额的报错，如「You've hit your 5-hour limit · resets 6:20am (UTC)」。 */
 export const CLAUDE_LIMIT_PATTERN = /hit your .*?limit/i;
@@ -371,7 +383,7 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * `env -u … K=V claude --settings … …`，另加 SANDCASTLE_PROFILE（implementer 在进度评论里写明用的档案）。命令在容器里由 sh -c 执行，`${VAR}` 写成 "$VAR"，密钥不出现在宿主机的命令行里。
  * `--settings` 带 NO_ATTRIBUTION_SETTINGS：claude 的自带署名关掉（所有档案、resume 会话都一样）。
  *
- * Claude 凭据不在容器级 env 里（main.ts 用 CLAUDE_CREDENTIALS_CLEARED 清空），按会话给：
+ * Claude 凭据不在容器级 env 里（main.ts 用 containerCredentialsCleared 清空），按会话给：
  * - Claude 档案：.env 里有值的凭据每个一行放在 prompt 前面从 stdin 送进去，sh 用 read 读进没导出的变量、export 后 exec 成 claude，
  *   值不进任何命令行，sh 被替换掉；没值的凭据 `env -u`（容器里是空串）。
  * - 别家档案：`env -u` 两个凭据，stdin 只有 prompt，这次会话起的进程都没有凭据（之前 Claude 会话留在后台的进程除外）。
@@ -381,7 +393,7 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * Profile env goes in front of the command because sandbox.run in createSandbox ignores the agent provider's env: `env -u … K=V claude --settings … …`,
  * plus SANDCASTLE_PROFILE. The command runs under sh -c in the container; `${VAR}` becomes "$VAR", so secrets never appear on the host's command line.
  * `--settings` carries NO_ATTRIBUTION_SETTINGS: Claude's built-in attribution is off (the same for every profile and for resumed sessions).
- * Claude credentials aren't in the container-level env (main.ts clears them with CLAUDE_CREDENTIALS_CLEARED); they're given per session:
+ * Claude credentials aren't in the container-level env (main.ts clears them with containerCredentialsCleared); they're given per session:
  * - Claude profiles: each credential with a value goes as one stdin line ahead of the prompt; sh reads it into an unexported variable, exports it and execs claude,
  *   so the value is on no command line and sh is replaced; credentials without a value are `env -u`'d (they're empty strings in the container).
  * - Other vendors' profiles: both credentials are `env -u`'d and stdin is just the prompt, so no process the session starts has them (except background processes an earlier Claude session left running).
