@@ -102,6 +102,8 @@ When the project has Playwright e2e (onboard detects a `playwright.config.{ts,js
 | `maxParallel` | 2 | How many tickets are implemented at once; the limit depends on the services the tests use and the machine load |
 | `remote` / `baseBranch` | `origin` / `main` | |
 | `forge` | `githubForge()` | The forge that talks to the hosting platform. When the remote is GitLab, onboard generates `gitlabForge()`: the token in `.env` is `GITLAB_TOKEN` — a personal or project access token with the `api` scope and at least Developer access to the project |
+| `agentApp` | none | The GitHub App the sandboxed agent acts as, replacing `.env`'s `GH_TOKEN`: `{ appId, installationId, privateKeyPath, botLogin }` — a missing or wrongly typed field is a config error; `privateKeyPath` is a host path (a leading `~` expands to the home directory). When set, the host signs an installation token scoped to this repository with the App's private key and hands a fresh one to every agent session (Claude and third-party profiles alike) over stdin, ahead of the prompt: neither the private key nor the minted token ever enters the container, and `GH_TOKEN` is blanked in the container env, so a stale value left in `.env` can't reach a session. Unset, nothing changes: `.env`'s `GH_TOKEN` keeps being used as before |
+| `agentLogin` | `agentApp.botLogin` | The agent's login on the forge, always lowercased: taken from `agentApp.botLogin` when unset; on GitLab, where there is no App, configure it on its own |
 | `mergeMethod` | `rebase` | |
 | `mainCheckEvery` | 4 | After every this many merged tickets whose gate selected tests by dependency, run the full suite once on main |
 | `implementMaxSessions` | 3 | Maximum fresh implement sessions per ticket |
