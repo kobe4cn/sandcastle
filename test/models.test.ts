@@ -489,6 +489,35 @@ describe("N1d 别家档案的环境变量", () => {
     expect(command(m.inspectModels().used[0]!)).toContain(`NOTE='it'\\''s'`);
   });
 
+  it("ghToken（App 安装 token）：Claude 和第三方档案都从 stdin 第一行拿 GH_TOKEN，命令行里没有值", () => {
+    project({ profiles: { glm: glm(), opus: claude() }, phases: phasesAll(["opus", "glm"]) }, `${VAR}=k\n`);
+    const used = m.inspectModels().used;
+    // Claude 档案（.env 没有 Claude 凭据）：token 是 stdin 第一行，read 进变量、export 后 exec
+    const r = m.agentFor(used.find((x) => x.name === "opus")!, {}, undefined, undefined, "ghs_install_tok")
+      .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    expect(r.stdin).toBe("ghs_install_tok\nhi");
+    expect(r.command).not.toContain("ghs_install_tok");
+    expect(r.command.startsWith(`IFS= read -r __c0; export GH_TOKEN="$__c0"; exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY `)).toBe(true);
+
+    // 第三方档案：原来 creds 为空直接走 envPrefix，有 ghToken 时也改成走 read/export，照旧 env -u 掉 Claude 凭据
+    const g = m.agentFor(used.find((x) => x.name === "glm")!, {}, undefined, undefined, "ghs_install_tok")
+      .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    expect(g.stdin).toBe("ghs_install_tok\nhi");
+    expect(g.command).not.toContain("ghs_install_tok");
+    expect(g.command.startsWith(`IFS= read -r __c0; export GH_TOKEN="$__c0"; exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY `)).toBe(true);
+  });
+
+  it("ghToken 和 .env 的 Claude 凭据同时给：token 排在凭据行最后，各读一行、一起 export", () => {
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, "CLAUDE_CODE_OAUTH_TOKEN=tok\n");
+    const p = m.inspectModels().used[0]!;
+    const r = m.agentFor(p, {}, undefined, undefined, "ghs_x").buildPrintCommand({ prompt: "go", dangerouslySkipPermissions: true });
+    expect(r.stdin).toBe("tok\nghs_x\ngo");
+    expect(r.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" GH_TOKEN="$__c1"; exec env `);
+    expect(r.command).not.toContain("ghs_x");
+    // ANTHROPIC_API_KEY 没从 stdin 给：照旧 env -u 掉（容器里是空串）
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY `);
+  });
+
   it("${VAR} 不在 .sandcastle/.env 里、或值为空且宿主机也没有：报错", () => {
     project({ profiles: { glm: glm() }, phases: phasesAll(["glm"]) }, "GH_TOKEN=x\n");
     expect(() => m.inspectModels()).toThrow(`profiles.glm.env.ANTHROPIC_AUTH_TOKEN 引用的 ${VAR} 不在 .sandcastle/.env 里`);

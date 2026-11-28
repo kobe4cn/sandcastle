@@ -375,6 +375,8 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * - Claude 档案：.env 里有值的凭据每个一行放在 prompt 前面从 stdin 送进去，sh 用 read 读进没导出的变量、export 后 exec 成 claude，
  *   值不进任何命令行，sh 被替换掉；没值的凭据 `env -u`（容器里是空串）。
  * - 别家档案：`env -u` 两个凭据，stdin 只有 prompt，这次会话起的进程都没有凭据（之前 Claude 会话留在后台的进程除外）。
+ * ghToken（#188，配了 agentApp 时 runAgent 传入的 GitHub App 安装 token）：两种档案都加进 stdin 凭据行（排在 Claude 凭据后面），
+ * 别家档案原来 creds 为空、直接走 envPrefix 的分支也因此走 read/export，照旧 `env -u` 掉 Claude 凭据。
  *
  * Profile env goes in front of the command because sandbox.run in createSandbox ignores the agent provider's env: `env -u … K=V claude --settings … …`,
  * plus SANDCASTLE_PROFILE. The command runs under sh -c in the container; `${VAR}` becomes "$VAR", so secrets never appear on the host's command line.
@@ -383,12 +385,16 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * - Claude profiles: each credential with a value goes as one stdin line ahead of the prompt; sh reads it into an unexported variable, exports it and execs claude,
  *   so the value is on no command line and sh is replaced; credentials without a value are `env -u`'d (they're empty strings in the container).
  * - Other vendors' profiles: both credentials are `env -u`'d and stdin is just the prompt, so no process the session starts has them (except background processes an earlier Claude session left running).
+ * ghToken (#188, the GitHub App installation token runAgent passes when agentApp is configured): added to the stdin credential lines for both kinds of
+ * profiles (after the Claude credentials); other vendors' profiles, whose creds used to be empty so the command went straight through envPrefix, take the
+ * read/export path too, still `env -u`ing the Claude credentials.
  */
 export function agentFor(
   profile: Profile,
   env: Record<string, string>,
   phase?: Phase,
   onModelUsage?: (mu: Record<string, ModelUsageEntry>) => void,
+  ghToken?: string,
 ): sandcastle.AgentProvider {
   const base = sandcastle.claudeCode(profile.model, { env, ...(profile.effort ? { effort: profile.effort } : {}) });
   // SANDCASTLE_PHASE 给 .claude/hooks/sandcastle-context.mjs：上下文到预算时按阶段给出不同的收尾要求。
@@ -428,7 +434,12 @@ export function agentFor(
         throw new Error(t(`agentFor 只认 claude 开头的命令，拿到的是「${cmd.command.slice(0, 40)}」`, `agentFor only knows commands starting with claude, got "${cmd.command.slice(0, 40)}"`));
       }
       const bare = `claude --settings ${shellQuote(JSON.stringify(NO_ATTRIBUTION_SETTINGS))} ${cmd.command.slice("claude ".length)}`;
-      const creds = profile.thirdParty ? [] : claudeCredentials();
+      // ghToken 是 #188 的 GitHub App 安装 token：两种档案都要（agent 在沙箱里读写 issue / PR 全靠它）。
+      // ghToken is #188's GitHub App installation token: both kinds of profiles need it (the agent reads and writes issues / PRs with it).
+      const creds: [string, string][] = [
+        ...(profile.thirdParty ? [] : claudeCredentials()),
+        ...(ghToken ? [["GH_TOKEN", ghToken] as [string, string]] : []),
+      ];
       if (creds.length === 0) return { ...cmd, command: envPrefix(CLAUDE_CREDENTIALS) + bare };
       const given = new Set(creds.map(([k]) => k));
       const reads = creds.map((_, i) => `IFS= read -r __c${i}; `).join("");
