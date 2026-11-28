@@ -83,7 +83,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  CLAUDE_CREDENTIALS_CLEARED, agentFor, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sessionPeak, usageTable,
+  agentFor, containerCredentialsCleared, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, nextLocalMidnight, ticketSpend } from "./budget.ts";
@@ -198,12 +198,12 @@ const claudeEnv = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CONTEXT_BUDGET) };
 /**
  * agent 的 GitHub 凭据（#188）：配了 agentApp 时宿主机用 App 私钥签只限本仓库的安装 token，runAgent 每个会话开始前
  * 取一次、由 agentFor 从 stdin 交给 agent（Claude 和别家档案都算）。私钥只在宿主机内存里（私钥文件不进沙箱，ADR 0004）；
- * 签出的 token 不进容器 env（见 GH_TOKEN_CLEARED）、不进任何命令行。仓库名从这里唯一取一次：App 装在账号下的所有仓库，
+ * 签出的 token 不进容器 env（见 containerCredentialsCleared）、不进任何命令行。仓库名从这里唯一取一次：App 装在账号下的所有仓库，
  * 签 token 必须用 repositories 限定到当前仓库（agent-token.ts）。env 注入先留在 main.ts，挪进 src/sandbox/ 是以后的事（ADR 0008）。
  * The agent's GitHub credential (#188): with agentApp configured, the host signs an installation token scoped to this
  * repository with the App's private key; runAgent fetches it before each session and agentFor hands it to the agent over
  * stdin (Claude and third-party profiles alike). The key lives only in host memory (the key file never enters the sandbox, ADR 0004);
- * the minted token reaches neither the container env (see GH_TOKEN_CLEARED) nor any command line. The repository name is
+ * the minted token reaches neither the container env (see containerCredentialsCleared) nor any command line. The repository name is
  * taken exactly once here: the App is installed on every repository of the account, so minting must scope repositories to
  * this one (agent-token.ts). Env injection stays in main.ts for now; moving it into src/sandbox/ is future work (ADR 0008).
  */
@@ -215,13 +215,6 @@ const agentTokens = project.agentApp
     repo: sh("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]),
   })
   : undefined;
-/**
- * 配了 agentApp 时容器级 env 里清空 GH_TOKEN（provider env 优先，盖掉 .sandcastle/.env 里残留的旧 token）：
- * 会话里用的 token 由 agentFor 按会话从 stdin 给，容器里的其他进程拿不到。
- * With agentApp configured, GH_TOKEN is blanked in the container-level env (provider env wins, overriding an old token
- * left in .sandcastle/.env): the session's token comes from agentFor over stdin, and no other process in the container gets it.
- */
-const GH_TOKEN_CLEARED: Readonly<Record<string, string>> = project.agentApp ? { GH_TOKEN: "" } : {};
 
 /**
  * 当天 token 合计是否已到上限（spendLimit.dayTokens，#152）：未配或没到返回 undefined，已到返回已用和上限。
@@ -445,7 +438,7 @@ const copyToWorktree = project.install.copyToWorktree;
 // With agentApp configured, GH_TOKEN is cleared too (#188): an old token left in .env never enters the container, and the session's
 // App installation token comes from agentFor, per session.
 const sandboxFor = (env: Record<string, string>) =>
-  project.sandbox({ ...claudeEnv, ...env, ...CLAUDE_CREDENTIALS_CLEARED, ...GH_TOKEN_CLEARED, [project.notify.env]: "" });
+  project.sandbox({ ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined), [project.notify.env]: "" });
 
 // ---------------------------------------------------------------------------
 // Host helpers
@@ -2561,7 +2554,7 @@ async function schedule(): Promise<ScheduleResult> {
       // 丢弃的数组：prep 用量落地时从 usage.jsonl 读回（可能是上一次进程跑的）。 / Discarded array: prep usage is read back from usage.jsonl on landing (it may have run in an earlier process).
       await runAgent("prep", String(issue.number), `prep-${issue.number}`, {}, [], (agent) => sandcastle.run({
         // 凭据清空的原因同 sandboxFor（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN）。 / Credentials cleared for the same reason as in sandboxFor (the notification webhook URL and, with agentApp configured, GH_TOKEN included).
-        sandbox: project.sandbox({ ...CLAUDE_CREDENTIALS_CLEARED, ...GH_TOKEN_CLEARED, [project.notify.env]: "" }),
+        sandbox: project.sandbox({ ...containerCredentialsCleared(project.agentApp !== undefined), [project.notify.env]: "" }),
         name: `prep-${issue.number}`,
         maxIterations: 1,
         idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,

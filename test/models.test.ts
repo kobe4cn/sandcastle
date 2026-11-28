@@ -432,6 +432,11 @@ describe("N1d 别家档案的环境变量", () => {
     expect(m.CLAUDE_CREDENTIALS_CLEARED).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "", ANTHROPIC_API_KEY: "" });
   });
 
+  it("容器级 env 清空凭据：配了 agentApp 时再清空 GH_TOKEN（盖掉 .env 残留），没配时跟 CLAUDE_CREDENTIALS_CLEARED 一样", () => {
+    expect(m.containerCredentialsCleared(true)).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "", ANTHROPIC_API_KEY: "", GH_TOKEN: "" });
+    expect(m.containerCredentialsCleared(false)).toEqual(m.CLAUDE_CREDENTIALS_CLEARED);
+  });
+
   it("命令带 --settings：关掉 Claude Code 自带的提交 / PR 署名，别家档案不留 Anthropic 模型名", () => {
     project({ profiles: { glm: glm() }, phases: phasesAll(["glm"]) }, `${VAR}=k\nGH_TOKEN=x\n`);
     const cmd = command(m.inspectModels().used[0]!);
