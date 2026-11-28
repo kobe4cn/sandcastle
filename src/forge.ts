@@ -128,6 +128,11 @@ export interface Forge {
    * All comments (body and author), oldest first. Callers filter by author and honour markers only from trusted authors (#80).
    */
   issueComments(id: string): ForgeComment[];
+  /**
+   * 最近一次给这张票打 label 的人（查 issue timeline）；一次都没打过时返回 undefined。可选：没实现时调用方视为标签有效（GitLab 留给 #192）。
+   * Whoever last applied label to this ticket (from the issue timeline); undefined when it was never applied. Optional: callers treat the label as valid when unimplemented (GitLab is #192).
+   */
+  labelActor?(id: string, label: string): Author | undefined;
   createIssue(issue: { title: string; body: string; labels: string[] }): string;
   editIssueBody(id: string, body: string): void;
   commentIssue(id: string, body: string): void;

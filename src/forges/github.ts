@@ -222,6 +222,22 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         return { body: c.body ?? "", author: toAuthor(c.login, c.bot) };
       });
     },
+    labelActor(id, label) {
+      // trusted 标签查是谁打的（#190）。标签名不在 jq 里过滤：gh api --jq 不支持 --arg，不要把标签名拼进 jq 字符串；
+      // --paginate 配 --jq 时每页单独跑一次 jq，「取最后一条」只能在 TS 里做，所以 TS 里过滤再 .at(-1)。
+      // Who applied the trusted label (#190). The label isn't filtered in jq: gh api --jq has no --arg, so never splice
+      // the label into the jq string; with --paginate and --jq each page runs jq separately, so "take the last" must
+      // happen in TS — filter in TS, then .at(-1).
+      const out = gh([
+        "api", `repos/{owner}/{repo}/issues/${id}/timeline`, "--paginate",
+        "--jq", '.[] | select(.event == "labeled") | {label: .label.name, login: .actor.login, bot: (.actor.type == "Bot")} | @json',
+      ]);
+      const events = lines(out)
+        .map((l) => JSON.parse(l) as { label: string | null; login: string | null; bot: boolean })
+        .filter((e) => e.label === label);
+      const last = events.at(-1);
+      return last === undefined ? undefined : toAuthor(last.login, last.bot);
+    },
     createIssue({ title, body, labels }) {
       const url = gh(["issue", "create", "--title", title, "--body", body, ...labels.flatMap((l) => ["--label", l])]);
       return url.split("/").pop()!;

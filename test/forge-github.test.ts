@@ -180,6 +180,34 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
   });
 
+  it("labelActor 走 issue timeline 分页，标签名在 TS 里比，取跨页最后一个匹配的 labeled 事件", () => {
+    const row = (label: string, login: string | null, bot: boolean) => JSON.stringify({ label, login, bot });
+    // --paginate 配 --jq 时每页单独跑一次 jq，gh 把各页输出拼在一起；「取最后一条」必须在 TS 里做
+    // With --paginate and --jq each page runs jq separately and gh concatenates them; "take the last" must happen in TS
+    const { forge, calls } = fakeGh(
+      [
+        row("needs-triage", "alice", false), // 别的标签，不匹配 / a different label, no match
+        row("sandcastle:trusted", "agent[bot]", true), // 第一页（前半段）里最后一个匹配 / last match of the first page
+        row("sandcastle:trusted", "kobe", false), // 第二页（后半段）的匹配，取这个 / match in the second page; this one wins
+      ].join("\n"),
+    );
+    expect(forge.labelActor!("7", "sandcastle:trusted")).toEqual({ login: "kobe", bot: false });
+    expect(calls[0]).toEqual([
+      "api", "repos/{owner}/{repo}/issues/7/timeline", "--paginate",
+      "--jq", '.[] | select(.event == "labeled") | {label: .label.name, login: .actor.login, bot: (.actor.type == "Bot")} | @json',
+    ]);
+  });
+
+  it("labelActor：timeline 里只有别的标签的 labeled 事件时返回 undefined", () => {
+    const { forge } = fakeGh(JSON.stringify({ label: "needs-triage", login: "alice", bot: false }));
+    expect(forge.labelActor!("7", "sandcastle:trusted")).toBeUndefined();
+  });
+
+  it("labelActor：打标签的账号没了（actor 为 null）时归一成 ghost", () => {
+    const { forge } = fakeGh(JSON.stringify({ label: "sandcastle:trusted", login: null, bot: false }));
+    expect(forge.labelActor!("7", "sandcastle:trusted")).toEqual({ login: "ghost", bot: false });
+  });
+
   it("issue 的增改与标签", () => {
     const { forge, calls } = fakeGh("https://github.com/o/r/issues/88");
     expect(forge.createIssue({ title: "T", body: "B", labels: ["flaky", "Sandcastle", "ready-for-agent"] })).toBe("88");
