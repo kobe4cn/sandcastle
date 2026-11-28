@@ -159,6 +159,9 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
   // issueUrl uses each ticket's own web_url, cached per issue (the Map tells "not probed" from "probed, undefined"); failures
   // cache too, with no retry and no throw — notifying is incidental, and issueUrl must never throw into the pipeline (#135).
   const urls = new Map<string, string | undefined>();
+  // 宿主机登录名（viewerLogin）：只缓存成功的结果——和 urls 不同，它出错时调用方要看得到（#189）。
+  // The host's login (viewerLogin): only successful results are cached — unlike urls, callers must see its failures (#189).
+  let login: string | undefined;
   const getIssue = (id: string): GlabIssue => JSON.parse(glab(["api", `projects/:id/issues/${id}`])) as GlabIssue;
   const getMr = (id: string): GlabMr => JSON.parse(glab(["api", `projects/:id/merge_requests/${id}`])) as GlabMr;
   /**
@@ -244,6 +247,15 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
         );
       }
       return t(`glab 已登录，仓库 ${path}（access level ${level}）`, `glab logged in, repository ${path} (access level ${level})`);
+    },
+    viewerLogin() {
+      if (login === undefined) {
+        const user = JSON.parse(glab(["api", "user"])) as { username?: string };
+        const name = user.username?.trim() ?? "";
+        if (!name) throw new Error(t("glab api user 没返回用户名", "glab api user returned no username"));
+        login = name;
+      }
+      return login;
     },
     checkAgentToken(token) {
       // 沙箱里的 agent 只用这个 token：读写 issue、读 MR 与评论。只读探一下，不留痕迹。

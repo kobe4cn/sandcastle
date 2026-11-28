@@ -22,12 +22,12 @@
 | `src/main.ts` | 编排（调度、build、land）。不含项目细节，不直接调 gh |
 | `src/detect.ts` `src/onboard.ts` `src/open-questions.ts` `prompts/onboard.md` | 接入新项目：探测、生成配置、agent 补全 PROJECT.md 并写缺口清单，校验清单格式和「写到哪」的节名 |
 | `src/claude-conflict.ts` | onboard / update 遇到 `.claude/` 下本工具的文件和模板不同时：显示差异，问保留 / 覆盖 / 另存 `.new` |
-| `src/forge.ts` | **Forge** 接口：托管平台上的 issue / 标签 / PR / 合并 |
+| `src/forge.ts` | **Forge** 接口：托管平台上的 issue / 标签 / PR / 合并；`viewerLogin`（宿主机登录名）和 `bodiesBy`（按登录名过滤评论正文，评论标记用，#189） |
 | `src/forges/github.ts` | GitHub 实现（gh CLI） |
 | `src/forges/gitlab.ts` | GitLab 实现（glab CLI；登录检查、标签、issue 与评论、`repoPermission`、MR 的查找 / 新建 / 读写描述 / 评论 / 合并 / 检查（pipeline job）/ 能否合并、截图附件上传、`agentGuide`） |
 | `src/merge-checks.ts` | 合并前等 forge 检查（CI）：检查结果归类、带超时的轮询 |
 | `src/browser-gate.ts` | 浏览器验收作为合并的硬条件：哪些改动算改了页面、验收缺什么、验收之后（revise / fix / rebase 解冲突）改了页面算截图过期、留不留 PR |
-| `src/trust.ts` | 票作者可不可信：机器人、`trustedAuthors` 白名单、仓库权限 admin / write（`createTrust`，按登录名缓存 1 小时，404 算 none）；带 `sandcastle:trusted` 的票不查作者（`needsHold`）。main.ts 的 `holdUntrusted` 在 prep / plan 里用它挡票；`trustedBodies` 与 `reopenRequestedRevisions` 用它过滤评论，只认可信作者写的标记（代拍板、评审已过、reprep、限额等待）和 PR 上的 `/sandcastle`、Request changes |
+| `src/trust.ts` | 票作者可不可信：机器人、`trustedAuthors` 白名单、仓库权限 admin / write（`createTrust`，按登录名缓存 1 小时，404 算 none）；带 `sandcastle:trusted` 的票不查作者（`needsHold`）。main.ts 的 `holdUntrusted` 在 prep / plan 里用它挡票；`reopenRequestedRevisions` 用它过滤评论，只认可信作者在 PR 上写的 `/sandcastle`、Request changes。issue 上的评论标记（代拍板、评审已过、reprep、限额等待）不走它：由 main.ts 的 `hostBodies` / `decidedBodies` 经 `src/forge.ts` 的 `bodiesBy` 按登录名过滤，只认宿主机身份（`viewerLogin`）写的，代拍板另认 `agentLogin`（#189） |
 | `src/protected-paths.ts` | 受保护路径作为合并关卡：票的 diff 里哪些文件命中 `protectedPaths`、各命中哪条规则、挡不挡合并（取不到 diff 时 fail-closed）；票实现指引 `- **Protected**` 允许的路径（`allowedProtected` / `splitAllowed`）和 PR 正文 Protected paths 一节（`allowedSection`，rebase 后补报新命中也用它） |
 | `src/merge-flow.ts` | 合并收尾的编排：等检查（不占空位、放开宿主机锁）→ 合并 → 分支保护 / rebase 补救 → 留 PR；依赖由 main.ts 注入 |
 | `src/profile.ts` | **ProjectProfile**：项目配置（测试隔离、门槛、安装、一致性检查、文案）与默认值 |

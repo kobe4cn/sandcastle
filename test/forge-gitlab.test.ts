@@ -208,6 +208,28 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(createTrust({ permission: notMember.repoPermission, trustedAuthors: [] })({ login: "alice", bot: false })).toBe(false);
   });
 
+  it("viewerLogin 走 glab api user 取 username：调一次、第二次走缓存，失败不缓存、下次重试（#189）", () => {
+    const { forge, calls } = fakeGlab(JSON.stringify({ username: "kobe4cn" }));
+    expect(forge.viewerLogin()).toBe("kobe4cn");
+    expect(forge.viewerLogin()).toBe("kobe4cn");
+    expect(calls).toEqual([["api", "user"]]);
+    let fails = true;
+    const flaky = gitlabForge(() => {
+      if (fails) throw Object.assign(new Error("glab"), { stderr: "HTTP 401" });
+      return JSON.stringify({ username: "other" });
+    });
+    expect(() => flaky.viewerLogin()).toThrow();
+    fails = false;
+    expect(flaky.viewerLogin()).toBe("other");
+  });
+
+  it("viewerLogin 返回的 username 为空或缺字段时抛错（#189）", () => {
+    const { forge: empty } = fakeGlab(JSON.stringify({ username: "" }));
+    expect(() => empty.viewerLogin()).toThrow();
+    const { forge: missing } = fakeGlab("{}");
+    expect(() => missing.viewerLogin()).toThrow();
+  });
+
   it("doctor 用的 checkAccess / listLabels：成功文案带仓库和 access level", () => {
     const { forge, calls } = fakeGlab(
       "",

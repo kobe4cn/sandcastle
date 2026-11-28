@@ -39,6 +39,27 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls).toEqual([["api", "repos/{owner}/{repo}/collaborators/alice/permission", "--jq", ".permission"]]);
   });
 
+  it("viewerLogin 调一次 gh api user、第二次走缓存；失败不缓存、下次重试（#189）", () => {
+    const { forge, calls } = fakeGh("kobe4cn\n");
+    expect(forge.viewerLogin()).toBe("kobe4cn");
+    expect(forge.viewerLogin()).toBe("kobe4cn");
+    expect(calls).toEqual([["api", "user", "-q", ".login"]]);
+    let fails = true;
+    const flaky = githubForge(() => {
+      if (fails) throw Object.assign(new Error("gh"), { stderr: "HTTP 401" });
+      return "other\n";
+    });
+    expect(() => flaky.viewerLogin()).toThrow();
+    fails = false;
+    expect(flaky.viewerLogin()).toBe("other");
+  });
+
+  it("viewerLogin 输出为空时抛错（#189）", () => {
+    const { forge, calls } = fakeGh("  \n");
+    expect(() => forge.viewerLogin()).toThrow();
+    expect(calls).toEqual([["api", "user", "-q", ".login"]]);
+  });
+
   it("listClosedIssueNumbers / listSplitParents", () => {
     const { forge, calls } = fakeGh("3\n5\n", "[]");
     expect(forge.listClosedIssueNumbers("sandcastle:stuck")).toEqual([3, 5]);
