@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { configDir, DEFAULT_LABELS, loadProject, resolveProject, type ProjectProfile } from "../src/profile.ts";
@@ -77,6 +77,52 @@ describe("resolveProject", () => {
     const p = resolveProject({ ...minimal, labels: { picked: "agent" } });
     expect(p.labels.picked).toBe("agent");
     expect(p.labels.stuck).toBe(DEFAULT_LABELS.stuck);
+  });
+
+  it("agentApp 不写时不设、agentLogin 也没有", () => {
+    const p = resolveProject(minimal);
+    expect(p.agentApp).toBeUndefined();
+    expect(p.agentLogin).toBeUndefined();
+  });
+
+  it("agentApp：privateKeyPath 开头的 ~ 展开成 home，四个字段带出；agentLogin 取 botLogin 的小写", () => {
+    const p = resolveProject({
+      ...minimal,
+      agentApp: { appId: 5970931, installationId: 186949070, privateKeyPath: "~/.config/sandcastle/agent-app.pem", botLogin: "Sandcastle-Agent-Kobe4cn[bot]" },
+    });
+    expect(p.agentApp).toEqual({
+      appId: 5970931,
+      installationId: 186949070,
+      privateKeyPath: join(homedir(), ".config/sandcastle/agent-app.pem"),
+      botLogin: "Sandcastle-Agent-Kobe4cn[bot]",
+    });
+    expect(p.agentLogin).toBe("sandcastle-agent-kobe4cn[bot]");
+    // 没有 ~ 开头的路径原样保留
+    const q = resolveProject({ ...minimal, agentApp: { appId: 1, installationId: 2, privateKeyPath: "/etc/keys/app.pem", botLogin: "b[bot]" } });
+    expect(q.agentApp!.privateKeyPath).toBe("/etc/keys/app.pem");
+  });
+
+  it("agentLogin 单独配：优先于 agentApp.botLogin，也转小写", () => {
+    expect(resolveProject({ ...minimal, agentLogin: "My-Agent" }).agentLogin).toBe("my-agent");
+    expect(resolveProject({ ...minimal, agentLogin: "My-Agent", agentApp: { appId: 1, installationId: 2, privateKeyPath: "/k.pem", botLogin: "other[bot]" } }).agentLogin).toBe("my-agent");
+  });
+
+  // 模拟漏写 / 写错字段的配置：对象故意不合 ProjectProfile 的类型，按坏配置原样喂给 resolveProject。
+  const badApp: [string, Record<string, unknown>, string][] = [
+    ["缺 appId", { installationId: 2, privateKeyPath: "/k.pem", botLogin: "b[bot]" }, "appId"],
+    ["缺 installationId", { appId: 1, privateKeyPath: "/k.pem", botLogin: "b[bot]" }, "installationId"],
+    ["缺 privateKeyPath", { appId: 1, installationId: 2, botLogin: "b[bot]" }, "privateKeyPath"],
+    ["缺 botLogin", { appId: 1, installationId: 2, privateKeyPath: "/k.pem" }, "botLogin"],
+    ["appId 是字符串", { appId: "5970931", installationId: 2, privateKeyPath: "/k.pem", botLogin: "b[bot]" }, "appId"],
+    ["privateKeyPath 是空串", { appId: 1, installationId: 2, privateKeyPath: "", botLogin: "b[bot]" }, "privateKeyPath"],
+  ];
+  it.each(badApp)("agentApp %s：报配置错误", (_name, app, field) => {
+    expect(() => resolveProject({ ...minimal, agentApp: app } as unknown as ProjectProfile)).toThrow("agentApp");
+    expect(() => resolveProject({ ...minimal, agentApp: app } as unknown as ProjectProfile)).toThrow(field);
+  });
+
+  it("agentApp 不是对象：报配置错误", () => {
+    expect(() => resolveProject({ ...minimal, agentApp: "app" } as unknown as ProjectProfile)).toThrow("agentApp");
   });
 });
 

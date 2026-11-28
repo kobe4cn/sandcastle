@@ -11,6 +11,7 @@
 // The output conventions between the gate script and main.ts are in GateConfig.
 
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -280,6 +281,26 @@ export interface ProjectProfile {
   notify?: { env?: string };
 
   /**
+   * agent 的 GitHub 凭据（可选，#185 / #188）：宿主机用 GitHub App 的私钥签只限当前仓库的安装 token，
+   * 按会话交给沙箱里的 agent（agentFor 的 stdin 凭据行），替代 .sandcastle/.env 里的 GH_TOKEN（配置后容器 env 里的
+   * GH_TOKEN 清空，.env 里残留的旧值进不了会话）。私钥留在宿主机（ADR 0004）：privateKeyPath 只在宿主机上读，
+   * 开头的 ~ 展开成 home；私钥内容和路径都不进容器。不写时行为和现在完全一样（.env 的 GH_TOKEN 照旧）。
+   * The agent's GitHub credential (optional, #185 / #188): the host signs an installation token scoped to this
+   * repository with the GitHub App's private key and hands it to the sandboxed agent per session (agentFor's stdin
+   * credential lines), replacing GH_TOKEN in .sandcastle/.env (once configured, GH_TOKEN in the container env is
+   * blanked, so an old value left in .env never reaches a session). The key stays on the host (ADR 0004):
+   * privateKeyPath is read on the host only, with a leading ~ expanded to the home directory; neither the key's
+   * content nor its path enters the container. Without it, behavior is exactly as before (.env's GH_TOKEN as usual).
+   */
+  agentApp?: { appId: number; installationId: number; privateKeyPath: string; botLogin: string };
+
+  /**
+   * agent 在平台上的登录名（#185）：不写时取 agentApp.botLogin；GitLab 没有 App，单独配它。统一转小写。
+   * The agent's login on the forge (#185): agentApp.botLogin when unset; GitLab has no App, so it's configured alone. Always lowercased.
+   */
+  agentLogin?: string;
+
+  /**
    * 自动开的票（偶发失败、main 坏了）与内联提示词的正文。不给时用通用版。
    * Bodies of auto-opened tickets (flaky, main broken) and inline prompts. Generic versions when not given.
    */
@@ -357,11 +378,35 @@ export type Project = Required<
   protectedPaths: RegExp[];
   trustedAuthors: string[];
   notify: { env: string };
+  /** agentApp 解析后保持可选（privateKeyPath 已展开 ~）；agentLogin = agentLogin ?? agentApp.botLogin，转小写。 / agentApp stays optional once resolved (~ expanded in privateKeyPath); agentLogin = agentLogin ?? agentApp.botLogin, lowercased. */
+  agentApp?: ProjectProfile["agentApp"];
+  agentLogin?: string;
   preflight: { minFreeGb: number };
   /** 花费上限：ticketTokens 为 undefined 时单票不限（#61 之一），dayTokens 为 undefined 时当天不限（#152）。 / Spend caps: a ticket is uncapped when ticketTokens is undefined (#61 part 1), a day when dayTokens is undefined (#152). */
   spendLimit: { ticketTokens: number | undefined; dayTokens: number | undefined };
   texts: Required<NonNullable<ProjectProfile["texts"]>>;
 };
+
+/**
+ * 校验并解析 agentApp：四个字段缺一个、类型不对就报配置错误；privateKeyPath 开头的 ~ 展开成 home。
+ * Validates and resolves agentApp: a missing or wrongly typed field is a config error; a leading ~ in privateKeyPath expands to the home directory.
+ */
+function resolveAgentApp(raw: ProjectProfile["agentApp"]): Project["agentApp"] {
+  if (raw === undefined) return undefined;
+  const at = "agentApp";
+  const bad = (message: string): never => {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad(t(`${at} 要是对象`, `${at} must be an object`));
+  if (typeof raw.appId !== "number" || !Number.isInteger(raw.appId)) bad(t(`${at}.appId 要是整数（GitHub App 的 ID）`, `${at}.appId must be an integer (the GitHub App's ID)`));
+  if (typeof raw.installationId !== "number" || !Number.isInteger(raw.installationId)) bad(t(`${at}.installationId 要是整数（App 安装的 ID）`, `${at}.installationId must be an integer (the App installation's ID)`));
+  if (typeof raw.privateKeyPath !== "string" || !raw.privateKeyPath) bad(t(`${at}.privateKeyPath 要是非空字符串（App 私钥在宿主机上的路径，开头可用 ~）`, `${at}.privateKeyPath must be a non-empty string (the App private key's path on the host; may start with ~)`));
+  if (typeof raw.botLogin !== "string" || !raw.botLogin) bad(t(`${at}.botLogin 要是非空字符串（App 机器人的登录名）`, `${at}.botLogin must be a non-empty string (the App bot's login)`));
+  const path = raw.privateKeyPath === "~" || raw.privateKeyPath.startsWith("~/")
+    ? join(homedir(), raw.privateKeyPath.slice(2))
+    : raw.privateKeyPath;
+  return { appId: raw.appId, installationId: raw.installationId, privateKeyPath: path, botLogin: raw.botLogin };
+}
 
 export function resolveProject(p: ProjectProfile): Project {
   return {
@@ -395,6 +440,8 @@ export function resolveProject(p: ProjectProfile): Project {
     protectedPaths: p.protectedPaths ?? [],
     trustedAuthors: p.trustedAuthors ?? [],
     notify: { env: p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK" },
+    agentApp: resolveAgentApp(p.agentApp),
+    agentLogin: (p.agentLogin ?? p.agentApp?.botLogin)?.toLowerCase(),
     preflight: { minFreeGb: p.preflight?.minFreeGb ?? DEFAULT_MIN_FREE_GB },
     spendLimit: { ticketTokens: p.spendLimit?.ticketTokens, dayTokens: p.spendLimit?.dayTokens },
     texts: { ...defaultTexts(p.language), ...p.texts },
