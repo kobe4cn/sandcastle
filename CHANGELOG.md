@@ -1,6 +1,6 @@
 # 更新记录
 
-## Unreleased
+## 0.3.6
 
 - GitLab 支持之五（文档）：README、docs/config、docs/onboarding-checklist 中英两版补上 GitLab 的说明，内部文档补 GitLab 的合并方式和已知缺口：「需要」一节写明 GitHub 用已登录的 `gh`、GitLab 用已登录的 `glab`（`glab auth login`，自建实例加 `--hostname`，`GITLAB_TOKEN` 环境变量会盖过钥匙串凭据）；「命令」之后的「现在只支持 GitHub」改成两个平台都支持，并写明 GitLab 上没有 Request changes、打回只认 `/sandcastle` 评论，可信作者是项目成员 Developer（30）及以上；config「可选」表加 `forge` 行（默认 `githubForge()`，GitLab 远端 onboard 生成 `gitlabForge()`，`.env` 的 token 是 `GITLAB_TOKEN`、要 `api` scope、项目至少 Developer）；onboarding-checklist 的 `.env` 一条补 `GITLAB_TOKEN`；docs/internal/sandcastle.md 写明 GitLab 的 `mergePr` 走 `glab api --method PUT projects/:id/merge_requests/<iid>/merge`（只传 `squash`，合并方式由 GitLab 项目设置决定）、分支保护报错的识别只按 gh 报错文本写、GitLab 还没覆盖（已知缺口）。只改文档，不改代码（closes #175）
 
