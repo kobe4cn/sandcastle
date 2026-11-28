@@ -202,6 +202,10 @@ const zh = {
     `\`## Blocked by\` 里的 ${blockers} 在本仓库查不到（票号写错，或者是从别的仓库复制来的）。改正 Blocked by 或者删掉这一行，然后去掉 ${stuckLabel} 就能继续。`,
   untrustedAuthor: (login: string, triage: string, trusted: string) =>
     `这张票的作者 @${login} 对本仓库没有写权限，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，打上 \`${trusted}\`、去掉 \`${triage}\` 就会照常调度。`,
+  untrustedLabelActor: (num: number, triage: string, trusted: string) =>
+    `  跳过 #${num}：\`${trusted}\` 标签不是宿主机身份或有 admin / write 权限的人打的，打 \`${triage}\` 等人确认`,
+  untrustedLabelComment: (triage: string, trusted: string) =>
+    `这张票的 \`${trusted}\` 标签不是宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打的，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，去掉 \`${trusted}\` 再由本人重新打上、并去掉 \`${triage}\`，就会照常调度。`,
   needsTriageLabelDesc: "票的作者没有写权限，等有写权限的人确认",
   trustedLabelDesc: "有写权限的人确认过这张票可以交给 Sandcastle",
   sandboxError: (err: string) => `沙箱出错：${err}`,
@@ -429,6 +433,10 @@ const en: Messages = {
     `${blockers} in \`## Blocked by\` can't be found in this repository (a mistyped number, or copied from another repository). Fix Blocked by or delete that line, then remove ${stuckLabel} to continue.`,
   untrustedAuthor: (login, triage, trusted) =>
     `This ticket's author @${login} doesn't have write access to this repository, so Sandcastle won't prep or implement it. Once someone with write access has reviewed it and confirmed it can go to Sandcastle, add \`${trusted}\` and remove \`${triage}\`, and it will be scheduled as usual.`,
+  untrustedLabelActor: (num, triage, trusted) =>
+    `  Skipping #${num}: the \`${trusted}\` label wasn't applied by the host identity or someone with admin / write; labelling \`${triage}\` for a maintainer to confirm`,
+  untrustedLabelComment: (triage, trusted) =>
+    `This ticket's \`${trusted}\` label wasn't applied by the host identity (the login running the pipeline) or someone with admin / write, so Sandcastle won't prep or implement it. Once someone with write access has reviewed it and confirmed it can go to Sandcastle, remove \`${trusted}\`, re-apply it themselves and remove \`${triage}\`, and it will be scheduled as usual.`,
   needsTriageLabelDesc: "Ticket author lacks write access; waiting for a maintainer",
   trustedLabelDesc: "A maintainer confirmed this ticket can go to Sandcastle",
   sandboxError: (err) => `sandbox error: ${err}`,

@@ -111,7 +111,7 @@ import {
   type BrowserCheck, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
 } from "./browser-gate.ts";
 import { allowedProtected, allowedSection, protectedBlock } from "./protected-paths.ts";
-import { createTrust, needsHold } from "./trust.ts";
+import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -494,8 +494,8 @@ type ListedIssue = ForgeIssue;
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
   forge.listOpenIssues(include).filter((issue) => !issue.labels.some((label) => exclude.includes(label)));
 
-/** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). */
-const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors });
+/** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
+const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
 
 /**
  * 只留宿主机身份写的评论正文（#189）：评审已过、reprep、限额等待这三个标记都是宿主机写的，别的可信作者
@@ -570,14 +570,32 @@ function stuckOnMissing(issue: { number: number }, missing: number[]) {
 
 /**
  * 作者不可信、又没有 trusted 标签的票：打 needs-triage、评论一次，返回 true 表示已挡住（调用方 continue）。
+ * 带了 trusted 标签、但标签不是宿主机身份或有写权限的人打的（agent 打的不算，#190）：一样挡住、评论另一条文案。
  * 打了 needs-triage 的票下次从候选里排除，所以不会重复评论。quiet 时只跳过，不打标签、不评论。
  * 查权限出错只警告、这一轮跳过，不打标签。
  * Tickets whose author isn't trusted and that lack the trusted label: label needs-triage and comment once; returns true when held (the caller continues).
+ * Tickets carrying the trusted label but not from the host identity or someone with write access (the agent's doesn't count, #190) are held the same way, with a different comment.
  * Tickets labelled needs-triage are excluded from candidates next time, so the comment isn't repeated. When quiet, only skip: no label, no comment.
  * A failed permission lookup only warns and skips the ticket this pass, without labelling it.
  */
 function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
-  const check = attempt(() => needsHold(issue, LABEL.trusted, isTrustedAuthor));
+  // trusted 标签看是谁打的（#190）：查 timeline 里最近一次打这个标签的人，只有宿主机身份或有 admin / write 权限的人打的才生效。
+  // labelOk 只在带标签时才会被调到（见 trust.ts 的 needsHold），不带标签的票不多查 timeline；抛错由外层 attempt 接住、按挡住处理。
+  // The trusted label depends on who applied it (#190): look up the last labeller in the timeline; only the host
+  // identity or someone with admin / write counts. labelOk runs only for labelled tickets (see needsHold in trust.ts),
+  // so unlabelled ones skip the timeline call; errors are caught by attempt below and fail closed.
+  const id = String(issue.number);
+  const labelledTrusted = issue.labels.includes(LABEL.trusted);
+  const check = attempt(() =>
+    needsHold(issue, LABEL.trusted, isTrustedAuthor, () =>
+      forge.labelActor === undefined ||
+      labelActorOk(forge.labelActor(id, LABEL.trusted), {
+        agentLogin: project.agentLogin,
+        viewerLogin: () => forge.viewerLogin(),
+        permission: (l) => forge.repoPermission(l),
+      }),
+    ),
+  );
   if (!check.ok) {
     if (!quiet)
       console.warn(
@@ -589,22 +607,24 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
   if (!check.value) return false;
   if (quiet) return true;
   console.log(
-    t(
-      `  跳过 #${issue.number}：作者 ${issue.author.login} 没有写权限，打 ${LABEL.needsTriage} 等人确认`,
-      `  Skipping #${issue.number}: author ${issue.author.login} lacks write access; labelling ${LABEL.needsTriage} for a maintainer to confirm`,
-    ),
+    labelledTrusted
+      ? M.untrustedLabelActor(issue.number, LABEL.needsTriage, LABEL.trusted)
+      : t(
+          `  跳过 #${issue.number}：作者 ${issue.author.login} 没有写权限，打 ${LABEL.needsTriage} 等人确认`,
+          `  Skipping #${issue.number}: author ${issue.author.login} lacks write access; labelling ${LABEL.needsTriage} for a maintainer to confirm`,
+        ),
   );
   attempt(() => forge.ensureLabel(LABEL.needsTriage, "d876e3", M.needsTriageLabelDesc));
   attempt(() => forge.ensureLabel(LABEL.trusted, "0e8a16", M.trustedLabelDesc));
   // 先打标签再评论：标签没打上就不评论（下一轮重来），免得每轮重复评论；评论失败只警告，不再补。
   // Label first, then comment: no comment when labelling fails (retried next pass), so comments never repeat; a failed comment only warns and isn't retried.
-  const id = String(issue.number);
   const labelled = attempt(() => forge.addLabel(id, LABEL.needsTriage));
   if (!labelled.ok) {
     console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.needsTriage} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.needsTriage} failed: `) + labelled.out.slice(0, 200));
     return true;
   }
-  const commented = attempt(() => forge.commentIssue(id, M.untrustedAuthor(issue.author.login, LABEL.needsTriage, LABEL.trusted)));
+  const body = labelledTrusted ? M.untrustedLabelComment(LABEL.needsTriage, LABEL.trusted) : M.untrustedAuthor(issue.author.login, LABEL.needsTriage, LABEL.trusted);
+  const commented = attempt(() => forge.commentIssue(id, body));
   if (!commented.ok) console.warn(t(`  ⚠ #${issue.number} 评论失败：`, `  ⚠ Commenting on #${issue.number} failed: `) + commented.out.slice(0, 200));
   return true;
 }

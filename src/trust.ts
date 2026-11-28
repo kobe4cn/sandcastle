@@ -2,18 +2,56 @@
 // 判定顺序：机器人 → 白名单（trustedAuthors）→ 仓库权限是 admin / write。查权限按登录名缓存 1 小时。
 // 机器人可信：只有仓库管理员装过的 App 才能在本仓库开票；PAT 开的票作者是 token 的主人，本来就有写权限。
 // 用权限接口而不是 authorAssociation：只读协作者也算 COLLABORATOR，没公开身份的组织成员会显示成 CONTRIBUTOR（#64）。
+// agent 身份例外（#190）：agent 的 token 能开票、发评论，把它当 bot 放行就成了它给自己背书，所以配了 agentLogin 就恒不可信。
+// sandcastle:trusted 也要看是谁打的：只认宿主机身份或有 admin / write 权限的人（labelActorOk 查 timeline 里最近打标签的人）。
 // Whether a ticket's author is trusted: Sandcastle doesn't prep or start tickets whose author lacks write access; it labels them needs-triage and waits for a maintainer to confirm (label trusted).
 // Order: bot → allow-list (trustedAuthors) → repo permission is admin / write. Permission lookups are cached per login for an hour.
 // Bots are trusted: only an App installed by a repo admin can open issues here; a PAT's tickets are authored by the token's owner, who already has write access.
 // The permission API rather than authorAssociation: read-only collaborators also show as COLLABORATOR, and org members with private membership show as CONTRIBUTOR (#64).
+// The agent identity is the exception (#190): its token can open tickets and post comments, so trusting it as a bot would let it vouch for itself — with agentLogin configured it is never trusted.
+// sandcastle:trusted also depends on who applied it: only the host identity or someone with admin / write counts (labelActorOk checks the last labeller in the timeline).
 
 export type Author = { login: string; bot: boolean };
 
 const TTL_MS = 60 * 60 * 1000;
-const TRUSTED_PERMISSIONS = ["admin", "write"];
+/** 标签算有效的人的仓库权限。 / Repo permissions that make a label actor count. */
+export const TRUSTED_PERMISSIONS: readonly string[] = ["admin", "write"];
 
 /** 查权限的错误是不是 404（用户不存在等），这种算 none。 / Whether a permission lookup error is a 404 (e.g. no such user); that counts as none. */
 const isNotFound = (e: unknown) => /HTTP 404|Not Found/.test(String((e as { stderr?: unknown }).stderr || (e as Error).message || e));
+
+/**
+ * login 是不是配置的 agent 身份：两边转小写，剥掉 `app/` 前缀和 `[bot]` 后缀再比——`gh issue list` 的作者是
+ * `app/xxx`、REST 的评论作者是 `xxx[bot]`、配置里的 botLogin 可能两者都没有，直接 `===` 会漏判（#190）。
+ * agentLogin 没配时恒为 false。
+ * Whether login is the configured agent identity: lowercase both sides and strip the `app/` prefix and `[bot]` suffix
+ * before comparing — `gh issue list` shows authors as `app/xxx`, REST shows App commenters as `xxx[bot]`, and the
+ * configured botLogin may carry neither, so a plain `===` would miss matches (#190). Always false without an agentLogin.
+ */
+export const isAgentLogin = (login: string, agentLogin: string | undefined): boolean => {
+  if (agentLogin === undefined) return false;
+  const bare = (s: string) => s.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
+  return bare(login) === bare(agentLogin);
+};
+
+/**
+ * trusted 标签是不是有效的人打的：actor 为 undefined（timeline 里没这个标签的 labeled 事件）不算；agent 身份打的不算；
+ * 宿主机身份（登录名两边转小写）打的算；否则要看仓库权限是不是 admin / write。bot 和 trustedAuthors 都不另算数——
+ * 打标签的 App 未必有写权限，白名单是给开票的人用的，不是给确认票的人用的。
+ * Whether the trusted label was applied by someone who counts: undefined (no labelled event for it in the timeline) doesn't
+ * count; the agent identity doesn't; the host identity does (logins lowercased on both sides); otherwise the repo permission
+ * must be admin / write. Neither the bot flag nor trustedAuthors counts here — an App that can label needn't have write
+ * access, and the allow-list is for ticket authors, not for confirmers.
+ */
+export const labelActorOk = (
+  actor: Author | undefined,
+  d: { agentLogin?: string; viewerLogin: () => string; permission: (login: string) => string },
+): boolean => {
+  if (actor === undefined) return false;
+  if (isAgentLogin(actor.login, d.agentLogin)) return false;
+  if (actor.login.toLowerCase() === d.viewerLogin().toLowerCase()) return true;
+  return TRUSTED_PERMISSIONS.includes(d.permission(actor.login));
+};
 
 /**
  * 返回判定作者可不可信的函数。permission 返回 admin / write / read / none，404 时抛错；其他错误照旧抛出，不缓存。
@@ -22,6 +60,7 @@ const isNotFound = (e: unknown) => /HTTP 404|Not Found/.test(String((e as { stde
 export function createTrust(deps: {
   permission(login: string): string;
   trustedAuthors: readonly string[];
+  agentLogin?: string;
   now?: () => number;
 }): (a: Author) => boolean {
   const now = deps.now ?? Date.now;
@@ -39,12 +78,18 @@ export function createTrust(deps: {
     cache.set(login, { at: now(), permission });
     return permission;
   };
-  return (a) => a.bot || deps.trustedAuthors.includes(a.login) || TRUSTED_PERMISSIONS.includes(permissionOf(a.login));
+  return (a) => !isAgentLogin(a.login, deps.agentLogin) && (a.bot || deps.trustedAuthors.includes(a.login) || TRUSTED_PERMISSIONS.includes(permissionOf(a.login)));
 }
 
 /**
- * 这张票要不要挡住：带 trusted 标签的不查作者；否则作者不可信就挡。isTrusted 出错照旧抛出。
- * Whether to hold this ticket: tickets labelled trusted skip the author check; otherwise hold when the author isn't trusted. Errors from isTrusted propagate.
+ * 这张票要不要挡住：带 trusted 标签时只看 labelOk（谁打的标签，只在带标签时才查，省一次 API）；不带标签时作者不可信就挡。
+ * isTrusted、labelOk 出错照旧抛出，由调用方 fail-closed。
+ * Whether to hold this ticket: with the trusted label only labelOk matters (who applied it — checked only when labelled, to save an API call);
+ * without it, hold when the author isn't trusted. Errors from isTrusted and labelOk propagate; callers fail closed.
  */
-export const needsHold = (issue: { labels: readonly string[]; author: Author }, trustedLabel: string, isTrusted: (a: Author) => boolean) =>
-  !issue.labels.includes(trustedLabel) && !isTrusted(issue.author);
+export const needsHold = (
+  issue: { labels: readonly string[]; author: Author },
+  trustedLabel: string,
+  isTrusted: (a: Author) => boolean,
+  labelOk: () => boolean,
+) => (issue.labels.includes(trustedLabel) ? !labelOk() : !isTrusted(issue.author));
