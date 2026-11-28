@@ -182,6 +182,7 @@ describe("isBranchProtectionError", () => {
     ["BASE BRANCH POLICY PROHIBITS THE MERGE", true],
     ["Pull request is not mergeable: the merge commit cannot be cleanly created", false],
     ["Could not resolve host: github.com", false],
+    ["", false],
     // glab 被挡时只回状态码；原文见 #180 的实测表。 / glab only returns a status code when blocked; verbatim from the measurements in #180.
     ["{\"message\":\"401 Unauthorized\"}glab: 401 Unauthorized (HTTP 401)", true],
     ["{\"message\":\"405 Method Not Allowed\"}glab: 405 Method Not Allowed (HTTP 405)", true],
