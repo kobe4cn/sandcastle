@@ -108,8 +108,14 @@ function prConflicts(forge: Pick<Forge, "prMergeable">, pr: string): boolean {
   }
 }
 
-/** gh 合并时被分支保护挡住的报错特征（不区分大小写）。 / Signatures of gh merge errors caused by branch protection (case-insensitive). */
-const BRANCH_PROTECTION_RE = /base branch policy prohibits the merge|required status check|review is required|approving review|protected branch/i;
+/**
+ * gh / glab 合并时被分支保护挡住的报错特征（不区分大小写）。GitLab 被挡时只回状态码、没有原因文字：
+ * 401 是受保护分支没人能合，405 是 Draft / pipeline 必须成功 / 需要审批；406 是冲突、不算，照旧走 rebase 补救。
+ * / Signatures of gh / glab merge errors caused by branch protection (case-insensitive). When GitLab blocks a merge it
+ * only returns a status code, with no reason text: 401 means nobody may merge into the protected branch, 405 means
+ * Draft / pipeline must succeed / approvals required; 406 is a conflict and does not count — rebase remediation handles it.
+ */
+const BRANCH_PROTECTION_RE = /base branch policy prohibits the merge|required status check|review is required|approving review|protected branch|glab: (?:401 Unauthorized|405 Method Not Allowed) \(HTTP 40[15]\)/i;
 
 /**
  * 合并失败的输出是不是分支保护挡住的（要求审批、必需检查、合并队列等）；只看报错文本，不查保护规则（那要 admin 权限）。
