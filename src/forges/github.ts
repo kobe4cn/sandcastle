@@ -97,6 +97,9 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
   // Repository URL for issueUrl: probed once on first use and cached (null = not yet probed). A failing or empty gh
   // output also caches undefined with no retry — notifying is incidental, and issueUrl must never throw into the pipeline (#135).
   let repoUrl: string | undefined | null = null;
+  // 宿主机登录名（viewerLogin）：只缓存成功的结果——和 repoUrl 不同，它出错时调用方要看得到（#189）。
+  // The host's login (viewerLogin): only successful results are cached — unlike repoUrl, callers must see its failures (#189).
+  let login: string | undefined;
   return {
     name: "github",
     tokenEnv: "GH_TOKEN",
@@ -118,6 +121,14 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         );
       }
       return t(`gh 已登录，仓库 ${name}（${permission}）`, `gh logged in, repository ${name} (${permission})`);
+    },
+    viewerLogin() {
+      if (login === undefined) {
+        const out = gh(["api", "user", "-q", ".login"]).trim();
+        if (!out) throw new Error(t("gh api user 没返回登录名", "gh api user returned no login"));
+        login = out;
+      }
+      return login;
     },
     checkAgentToken(token) {
       // 沙箱里的 agent 只用这个 token：读写 issue、读 PR 与评论。只读探一下，不留痕迹。

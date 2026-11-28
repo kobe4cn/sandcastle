@@ -92,7 +92,7 @@ import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
 import { blockersOf, changedFiles, type FlakySighting, flakyTickets, flakyTriage, idleSummary, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
-import type { ForgeComment, ForgeIssue, ForgePr, IssueState } from "./forge.ts";
+import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
@@ -498,10 +498,28 @@ const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors });
 
 /**
- * 只留可信作者写的评论正文：外部用户能在评论里伪造 sandcastle 的标记（#80）。查权限出错照旧抛出，调用方用 attempt 接住。
- * Keep only comment bodies written by trusted authors: outside users could forge sandcastle's markers in comments (#80). Permission lookup errors propagate; callers catch them with attempt.
+ * 只留宿主机身份写的评论正文（#189）：评审已过、reprep、限额等待这三个标记都是宿主机写的，别的可信作者
+ * 写的（agent 身份、有 write 权限的人）都不再采纳——agent 用的 token 能评论，再认它的就会绕过评审。
+ * viewerLogin 出错照旧抛出，调用方用 attempt 接住。
+ * Keep only comment bodies written by the host identity (#189): the review-passed, reprep and limit-wait markers are
+ * all written by the host, and no other trusted author's (the agent's identity, people with write access) counts any
+ * more — the agent's token can comment, so honouring it would skip review. viewerLogin errors propagate; callers catch them with attempt.
  */
-const trustedBodies = (comments: ForgeComment[]) => comments.filter((c) => isTrustedAuthor(c.author)).map((c) => c.body);
+const hostBodies = (comments: readonly ForgeComment[]) => bodiesBy(comments, [forge.viewerLogin()]);
+
+/**
+ * 代拍板标记另认 agent 身份（#189）：DECIDED_MARK 是 agent 写的。GitHub REST 返回的 App 评论作者是
+ * `name[bot]`，而 botLogin 配置里可能没写后缀，所以两种都认（登录名统一小写，agentLogin 在 profile 里已转过）。
+ * The decision marker additionally honours the agent's identity (#189): DECIDED_MARK is written by the agent. GitHub
+ * REST reports an App comment's author as `name[bot]`, while the configured botLogin may lack the suffix, so both count
+ * (logins are lowercased; agentLogin already is in profile.ts).
+ */
+const agentLogins = (() => {
+  if (project.agentLogin === undefined) return [];
+  // botLogin 配置里可能没写后缀，两种都认 / The configured botLogin may lack the suffix, so both count
+  return project.agentLogin.endsWith("[bot]") ? [project.agentLogin] : [project.agentLogin, `${project.agentLogin}[bot]`];
+})();
+const decidedBodies = (comments: readonly ForgeComment[]) => bodiesBy(comments, [forge.viewerLogin(), ...agentLogins]);
 
 // ---------------------------------------------------------------------------
 // Plan：确定性计算，不交给 agent（planner agent 曾把「同文件只留编号小的」比反）
@@ -928,10 +946,12 @@ function leaveForHuman(issue: Issue, pr: string, reason: string) {
 
 /**
  * agent 代拍板过的票：打 sandcastle:decided，把那些评论贴到 PR 上，人事后确认。平台出错只警告，不影响落地。
+ * 标记只认宿主机和 agent 身份写的（decidedBodies），别人冒写的贴不上 PR（#189）。
  * Tickets where the agent made decisions: label sandcastle:decided and copy those comments to the PR for a human to confirm later. Forge errors only warn and don't block landing.
+ * The marker honours only the host's and the agent's identities (decidedBodies); ones forged by anyone else don't reach the PR (#189).
  */
 function reportDecisions(issueId: string, pr: string) {
-  const r = attempt(() => trustedBodies(forge.issueComments(issueId)));
+  const r = attempt(() => decidedBodies(forge.issueComments(issueId)));
   if (!r.ok) return console.warn(t(`  ⚠ 读 #${issueId} 的代拍板评论失败：`, `  ⚠ Reading #${issueId}'s decision comments failed: `) + r.out.slice(0, 200));
   const decisions = r.value.filter((body) => body.startsWith(DECIDED_MARK)).map((body) => body.slice(DECIDED_MARK.length).trim());
   if (!decisions.length) return;
@@ -1192,8 +1212,8 @@ const diffNames = async (sandbox: Sandbox, range: string): Promise<string[] | un
 async function resumeReviewed(issue: Issue, sandbox: Sandbox): Promise<Reviewed | undefined> {
   // 读评论或取 HEAD 失败时不清状态，这次照常重做：一次网络抖动不该让下次重启也没法恢复。
   // If reading comments or HEAD fails, keep the state and just redo this time: one network blip shouldn't stop the next restart from resuming too.
-  // 只认可信作者的标记：外部用户伪造的「评审已过」会让重启跳过评审（#80）。 / Only trusted authors' markers count: a forged "review passed" would skip review on restart (#80).
-  const comments = attempt(() => trustedBodies(forge.issueComments(issue.id)));
+  // 只认宿主机写的标记（#189）：agent 身份或别人伪造的「评审已过」会让重启跳过评审。 / Only the host's markers count (#189): a "review passed" forged by the agent's identity or anyone else would skip review on restart.
+  const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
   const head = await sandboxHead(sandbox);
   if (!comments.ok || !head) return undefined;
   const state = parseReviewed(comments.value);
@@ -1605,16 +1625,16 @@ function issueClosed(id: string) {
 
 /**
  * 给 untilAfterLimit 的 deps.comment：全部档案撞限额时在票上评论一次，并随之发一条 limited 通知（#133）。
- * 已关的票不发；可信作者的最后一条评论已经带 LIMITED_MARK 不发（#80）；失败只警告。
+ * 已关的票不发；宿主机写的最后一条评论已经带 LIMITED_MARK 不发（#189）；失败只警告。
  * deps.comment for untilAfterLimit: comment once on the ticket when every profile hit its limit, and send one limited notification with it (#133).
- * Not on closed tickets, not when the last trusted author's comment already has LIMITED_MARK (#80); failures only warn.
+ * Not on closed tickets, not when the host's last comment already has LIMITED_MARK (#189); failures only warn.
  */
 function limitedComment(issueId: string) {
   return (limited: AllProfilesLimited) => {
     const r = attempt(() => {
       if (issueClosed(issueId)) return;
-      // 看可信作者的最后一条（#80） / Look at the last trusted comment (#80)
-      if (trustedBodies(forge.issueComments(issueId)).at(-1)?.includes(LIMITED_MARK)) return;
+      // 看宿主机写的最后一条（#189） / Look at the last comment the host wrote (#189)
+      if (hostBodies(forge.issueComments(issueId)).at(-1)?.includes(LIMITED_MARK)) return;
       forge.commentIssue(issueId, M.limitedWaiting(limited.phase, limited.profiles, new Date(limited.until).toLocaleString(), LIMITED_MARK));
       // 通知跟评论一起去重：只有评论真的发出去了才发，所以同一次等待只发一次、重启后不重复（#80）。
       // The notification deduplicates with the comment: sent only when the comment actually went out, so one per wait and none again after a restart (#80).
@@ -1819,8 +1839,8 @@ async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnTy
       console.log(t(`  ✋ #${issue.id} 要人拍板，打 ${LABEL.stuck}`, `  ✋ #${issue.id} needs a human decision; labelled ${LABEL.stuck}`));
       return;
     }
-    // 只认可信作者写的 REPREP_MARK（#80） / Only a REPREP_MARK written by a trusted author counts (#80)
-    const comments = trustedBodies(forge.issueComments(issue.id)).join("\n");
+    // 只认宿主机写的 REPREP_MARK（#189） / Only a REPREP_MARK written by the host counts (#189)
+    const comments = hostBodies(forge.issueComments(issue.id)).join("\n");
     if (comments.includes(REPREP_MARK)) {
       markStuck(
         issue.id,

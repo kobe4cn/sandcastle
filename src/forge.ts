@@ -27,6 +27,20 @@ export type ForgeIssue = {
 /** 一条评论：正文与作者。 / One comment: body and author. */
 export type ForgeComment = { body: string; author: Author };
 
+/**
+ * 只留 logins 里那些登录名写的评论正文，保持原顺序（#189）：评论标记（评审已过、reprep、限额等待、代拍板）
+ * 只认宿主机身份写的，代拍板另认 agent 身份，其他可信作者写的都不再采纳。登录名两边都转小写再比（GitHub
+ * 登录名不区分大小写）；logins 里的 undefined（比如没配 agentLogin）被忽略，bot 字段不起作用。
+ * Keep only the bodies of comments written by the logins, in order (#189): comment markers (review passed, reprep,
+ * limit wait, agent decisions) honour only the host identity — decisions additionally the agent's — and no other
+ * trusted author's. Both sides lowercase before comparing (GitHub logins are case-insensitive); undefined entries in
+ * logins (e.g. no agentLogin configured) are ignored, and the bot flag plays no part.
+ */
+export const bodiesBy = (comments: readonly ForgeComment[], logins: readonly (string | undefined)[]): string[] => {
+  const wanted = new Set(logins.filter((l): l is string => typeof l === "string" && l.length > 0).map((l) => l.toLowerCase()));
+  return comments.filter((c) => wanted.has(c.author.login.toLowerCase())).map((c) => c.body);
+};
+
 /** 一个 PR / MR 在 Sandcastle 里需要知道的东西。 / What Sandcastle needs to know about a PR / MR. */
 export type ForgePr = {
   id: string;
@@ -75,6 +89,11 @@ export interface Forge {
    * The host CLI is logged in and can access the current repo; returns a one-line summary (account, repo), otherwise throws with how to fix it.
    */
   checkAccess(): string;
+  /**
+   * 宿主机 CLI 当前登录的身份（登录名）：评论标记只认这个身份写的评论（#189）。出错就抛，调用方自己接。
+   * The identity (login) the host CLI is currently logged in as: comment markers honour only this identity's comments (#189). Throws on error; callers catch it.
+   */
+  viewerLogin(): string;
   /** 沙箱里 agent 用的 token 能访问当前仓库的 issue 和 PR；返回一行说明，不行就抛错，错误里写缺什么权限。 */
   checkAgentToken(token: string): string;
   /** 仓库里已有的全部标签名。 / All label names in the repo. */
