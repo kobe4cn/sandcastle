@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- agent 身份分离（一）：新可选配置 `agentApp`（GitHub App 的 appId / installationId / privateKeyPath / botLogin，四字段都要；`privateKeyPath` 是宿主机路径、开头 `~` 展开成 home）。配了之后宿主机用 App 私钥签出只限本仓库的安装 token，每个 agent 会话（Claude 档案和第三方档案都算）在 prompt 前面从 stdin 拿新签的一个，替代 `.sandcastle/.env` 的 `GH_TOKEN`；容器 env 里 `GH_TOKEN` 清空，`.env` 里残留的旧值进不了会话，私钥和 token 都不进容器、不进任何命令行（`src/agent-token.ts` 的 `createAgentTokenSource`：RS256 JWT 按 `expires_at` 缓存、离过期不到 10 分钟重签、并发共用一次签名；`src/models.ts` 的 `agentFor` 加 `ghToken`；`src/main.ts` 每个会话前取 token）。另有顶层可选 `agentLogin`（agent 在平台上的登录名，不写时取 `agentApp.botLogin`，统一转小写；GitLab 没有 App，单独配它）。不配 `agentApp` 时行为不变（closes #188）
 - GitLab 上合并被分支保护挡住（受保护分支没人能合的 401、Draft / pipeline 必须成功 / 需要审批的 405）现在能认出来：`src/merge-checks.ts` 的 `BRANCH_PROTECTION_RE` 加一个只认 glab 输出格式的分支 `glab: (401 Unauthorized|405 Method Not Allowed) \(HTTP 40[15]\)`，不再白白跑一轮 rebase 重试、留给人的原因也从「合并失败」变成「分支保护挡住」；glab 的 `406 Not Acceptable` 是冲突，不算，照旧走 rebase 补救；不泛匹配 `HTTP 405` 这类裸状态码（gh 的输出里也可能出现，含义不同）。GitHub 的报错匹配不变（closes #180）
 
 ## 0.3.6
