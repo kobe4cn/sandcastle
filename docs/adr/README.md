@@ -9,3 +9,5 @@
 - [0005 浏览器验收之后改了页面，截图作废](0005-browser-check-staleness.md)
 - [0006 票的来源只认可信作者](0006-trusted-ticket-sources.md)
 - [0007 main-broken 票开着时其他票不自动合并](0007-main-broken-holds-merge.md)
+- [0008 决定沙箱边界的代码受保护](0008-sandbox-boundary-protected.md)
+- [0009 交付状态分层：业务进度以 forge 为准，运行时状态放本地](0009-delivery-state-layering.md)
