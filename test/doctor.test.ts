@@ -199,6 +199,12 @@ function readyRepo() {
 const check = (checks: Check[], name: string) => checks.find((c) => c.name === name);
 const allLabels = Object.values(DEFAULT_LABELS);
 
+/** 把一段字段插进生成的配置（agentLogin、agentApp 等）。 / Insert fields (agentLogin, agentApp etc.) into the generated config. */
+const withConfig = (root: string, insert: string) => {
+  const config = join(root, ".sandcastle/sandcastle.config.ts");
+  writeFileSync(config, readFileSync(config, "utf8").replace("export default defineProject({", `export default defineProject({\n  ${insert},`));
+};
+
 describe("diagnose：--fix 建镜像", () => {
   /** 记录收到的参数的假 build；ok=false 时 out 是多行 stderr。 */
   const fakeBuild = (ok: boolean, out = "Error: registries.conf: invalid TOML\n第二行\n第三行\n第四行\n第五行\n第六行\n") => {
@@ -899,6 +905,8 @@ describe("diagnose：通知", () => {
 describe("diagnose 的出错分支", () => {
   it("准备好的项目全部通过", async () => {
     const root = readyRepo();
+    // agentLogin 认下 .env token 的登录名（fakeGh 默认 agent-bot[bot]），agent 身份一项才是 ok（#202）
+    withConfig(root, `agentLogin: "agent-bot[bot]"`);
     // 镜像是按当前 Containerfile 建的（label 记的哈希一致），沙箱镜像一项才不报过期
     const checks = await diagnose({
       cwd: root,
@@ -1094,12 +1102,6 @@ describe("diagnose：agent 身份（#191）", () => {
     return { appId: 5970931, installationId: 186949070, privateKeyPath, botLogin };
   }
 
-  /** 把一段字段插进生成的配置（agentApp 等）。 / Insert fields (agentApp etc.) into the generated config. */
-  const withConfig = (root: string, insert: string) => {
-    const config = join(root, ".sandcastle/sandcastle.config.ts");
-    writeFileSync(config, readFileSync(config, "utf8").replace("export default defineProject({", `export default defineProject({\n  ${insert},`));
-  };
-
   /** 假 agentFetch：签安装 token 的接口回一个未过期的 token（"x" 能过 fakeGh 的 checkAgentToken）；status 非 200 时回 message。 */
   const mintFetch = (status = 200) =>
     (async () =>
@@ -1116,9 +1118,35 @@ describe("diagnose：agent 身份（#191）", () => {
     // 宿主机 Kobe4cn、token 侧 kobe4cn[bot]：转小写、去 [bot] 后缀算同一个账号
     const cased = await diagnose({ ...base, forge: fakeGh(allLabels, [], true, {}, { host: "Kobe4cn", agent: "kobe4cn[bot]" }) });
     expect(check(cased, "agent 身份")).toMatchObject({ level: "fail" });
-    // 两边不同账号（fakeGh 默认）：ok，detail 写两边登录名
+    // 两边不同账号（fakeGh 默认）：没配 agentLogin 时是 warn（#202，下面的用例单测）
     const fine = await diagnose({ ...base, forge: fakeGh(allLabels, []) });
+    expect(check(fine, "agent 身份")).toMatchObject({ level: "warn" });
+  });
+
+  it("没配 agentApp、没配 agentLogin：token 和宿主机不同账号也只是 warn，detail 写 agent 登录名，fix 给出要填的值（#202）", async () => {
+    const root = readyRepo();
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+    const c = check(checks, "agent 身份");
+    expect(c).toMatchObject({ level: "warn" });
+    expect(c?.detail).toContain("agent-bot[bot]");
+    expect(c?.detail).toContain("kobe4cn");
+    expect(c?.fix).toContain('agentLogin: "agent-bot[bot]"');
+    expect(c?.fix).toContain("有写权限");
+  });
+
+  it("配了 agentLogin 且和 token 查到的一致（剥 [bot] 后缀也算）：ok；配错：warn 且 fix 给出查到的登录名（#202）", async () => {
+    const root = readyRepo();
+    withConfig(root, `agentLogin: "agent-bot"`);
+    const fine = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
     expect(check(fine, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("agent-bot[bot]") });
+    const wrong = readyRepo();
+    withConfig(wrong, `agentLogin: "someone-else"`);
+    const c = check(await diagnose({ cwd: wrong, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) }), "agent 身份");
+    expect(c).toMatchObject({ level: "warn" });
+    expect(c?.detail).toContain("someone-else");
+    expect(c?.detail).toContain("agent-bot[bot]");
+    expect(c?.fix).toContain("agentLogin");
+    expect(c?.fix).toContain('"agent-bot[bot]"');
   });
 
   it("配了 agentApp：.env 不写 GH_TOKEN 也不报缺，平台段用签出的 token 探权限，agent 身份与宿主机不同，全部通过", async () => {
@@ -1198,7 +1226,7 @@ describe("diagnose：agent 身份（#191）", () => {
       return "";
     });
 
-  it("GitLab：.env 的 GITLAB_TOKEN 和宿主机 glab 是同一个账号：agent 身份不通过，fix 写建 project access token 填进 .env；两边不同账号 ok（#192）", async () => {
+  it("GitLab：.env 的 GITLAB_TOKEN 和宿主机 glab 是同一个账号：agent 身份不通过，fix 写建 project access token 填进 .env（#192）", async () => {
     const root = readyRepo();
     // readyRepo 写的是 GH_TOKEN，GitLab 用 GITLAB_TOKEN（forge.tokenEnv）
     writeFileSync(join(root, ".sandcastle/.env"), "GITLAB_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
@@ -1208,9 +1236,22 @@ describe("diagnose：agent 身份（#191）", () => {
     expect(c?.detail).toContain("同一个账号");
     expect(c?.fix).toContain("project access token");
     expect(c?.fix).toContain("GITLAB_TOKEN");
-    // 两边不同账号（fakeGlab 默认）：ok，detail 写两边登录名
+    // 两边不同账号（fakeGlab 默认）：没配 agentLogin 时是 warn（#202，下面的用例单测）
     const fine = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGlab(allLabels, { host: "kobe4cn", agent: "agent-bot" }) });
-    expect(check(fine, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("agent-bot") });
+    expect(check(fine, "agent 身份")).toMatchObject({ level: "warn" });
+  });
+
+  it("GitLab：没配 agentLogin 时不同账号 warn、配对后 ok（#202）", async () => {
+    // 配置经动态 import 读入会被模块缓存：改同一份文件再 diagnose 不生效，配对的用例另起一个仓库
+    const root = readyRepo();
+    writeFileSync(join(root, ".sandcastle/.env"), "GITLAB_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const c = check(await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGlab(allLabels, { host: "kobe4cn", agent: "agent-bot" }) }), "agent 身份");
+    expect(c).toMatchObject({ level: "warn" });
+    expect(c?.fix).toContain('agentLogin: "agent-bot"');
+    const paired = readyRepo();
+    withConfig(paired, `agentLogin: "agent-bot"`);
+    writeFileSync(join(paired, ".sandcastle/.env"), "GITLAB_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    expect(check(await diagnose({ cwd: paired, env: {}, run: runner({ image: true }), forge: fakeGlab(allLabels, { host: "kobe4cn", agent: "agent-bot" }) }), "agent 身份")).toMatchObject({ level: "ok" });
   });
 
   it("agent 身份的文案是英文（GitLab、英文项目）", async () => {
@@ -1235,5 +1276,17 @@ describe("diagnose：agent 身份（#191）", () => {
     expect(c).toMatchObject({ level: "fail" });
     expect(c?.detail).toContain("same account");
     expect(c?.fix).toContain("another bot account");
+  });
+
+  it("agentLogin 没配的 warn 文案是英文（英文项目，#202）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+    const c = check(checks, "Agent identity");
+    expect(c).toMatchObject({ level: "warn" });
+    expect(c?.detail).toContain("agentLogin isn't configured");
+    expect(c?.fix).toContain('Set agentLogin: "agent-bot[bot]"');
   });
 });

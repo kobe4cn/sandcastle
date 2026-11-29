@@ -1,11 +1,11 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
 // 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
-// agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号）、
+// agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
 // 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
 // Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
-// the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host),
+// the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
 // labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
 
@@ -500,10 +500,12 @@ export async function diagnose(opts: {
     // agent 和宿主机必须不是同一个账号（#185、#191）：评论标记（viewerLogin）和 trusted 标签都靠两边身份分得开（ADR 0010）。
     // agent 登录名：配了 agentApp 时只用配置里的——安装 token 调 /user 会 403，不能现查；没配时用 .env 的 token 现查（tokenLogin）。
     // 取不到登录名只 warn 不 fail：拿不到信息不等于配错；平台没有 tokenLogin（没实现的自定义 forge）时按「无法核对」报 ok。
+    // 查到的登录名和宿主机不同、但 project.agentLogin 没认它（没配或配错）时也只 warn（#202）：修复步骤直接给出要填的值。
     // The agent and the host must not be the same account (#185, #191): comment markers (viewerLogin) and the trusted
     // label only stay separate while the two identities differ (ADR 0010). Agent login: from the config when agentApp is
     // set — an installation token gets 403 from /user, so it can't be probed; otherwise probed with the .env token (tokenLogin).
     // A lookup that fails only warns: missing information isn't a misconfiguration; without tokenLogin (an unimplemented custom forge) this reports ok as "not verified".
+    // A login that differs from the host but isn't recognized by project.agentLogin (unset or mismatched) also only warns (#202): the fix hands over the value to fill in.
     if (reachable) {
       const name = t("agent 身份", "Agent identity");
       let agentLogin: string | undefined;
@@ -547,6 +549,38 @@ export async function diagnose(opts: {
           t(`agent（${agentLogin}）和宿主机（${hostLogin}）是同一个账号：评论标记、trusted 标签都分不开两边`, `The agent (${agentLogin}) and the host (${hostLogin}) are the same account: comment markers and the trusted label can't tell them apart`),
           fix,
         );
+      }
+      // 不同账号、但配置没认这个身份（没配 agentApp 时 project.agentLogin 没参与上面的比较，#202）：agent 打的
+      // sandcastle:trusted、开的票、写的 /sandcastle 仍按有写权限算可信，warn 并直接给出要填的值。配了 agentApp 时
+      // agentLogin 就取自 project.agentLogin，进不了这里。
+      // Different accounts, but the config doesn't recognize the identity (project.agentLogin takes no part in the
+      // comparison above when agentApp is unset, #202): the agent's sandcastle:trusted labels, tickets and /sandcastle
+      // comments still count as write-access trusted; warn and hand over the value to fill in. With agentApp set,
+      // agentLogin comes from project.agentLogin, so this branch is unreachable.
+      else if (!project.agentApp && !isAgentLogin(agentLogin, project.agentLogin)) {
+        if (project.agentLogin === undefined)
+          add(
+            name,
+            "warn",
+            t(
+              `agent（${agentLogin}）和宿主机（${hostLogin}）不是同一个账号，但没配 agentLogin：agent 打的 sandcastle:trusted 标签、开的票、写的 /sandcastle 仍按有写权限算可信`,
+              `The agent (${agentLogin}) and the host (${hostLogin}) are different accounts, but agentLogin isn't configured: the agent's sandcastle:trusted labels, tickets and /sandcastle comments still count as write-access trusted`,
+            ),
+            t(
+              `在 sandcastle.config.ts 里配 agentLogin: "${agentLogin}"，否则 agent 打的 trusted 标签、开的票按有写权限算可信`,
+              `Set agentLogin: "${agentLogin}" in sandcastle.config.ts, otherwise the agent's trusted labels and tickets count as write-access trusted`,
+            ),
+          );
+        else
+          add(
+            name,
+            "warn",
+            t(
+              `agentLogin 配的是 ${project.agentLogin}，token 查到的登录名是 ${agentLogin}：agent 的身份没被认出来，打的 trusted 标签、开的票按有写权限算可信`,
+              `agentLogin is set to ${project.agentLogin} but the token's login is ${agentLogin}: the agent isn't recognized, so its trusted labels and tickets count as write-access trusted`,
+            ),
+            t(`把 sandcastle.config.ts 的 agentLogin 改成 "${agentLogin}"`, `Change agentLogin to "${agentLogin}" in sandcastle.config.ts`),
+          );
       }
       else add(name, "ok", t(`agent ${agentLogin}，宿主机 ${hostLogin}，不是同一个账号`, `agent ${agentLogin}, host ${hostLogin}: different accounts`));
     }
