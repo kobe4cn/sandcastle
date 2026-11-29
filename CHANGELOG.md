@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 产物索引（S11a，#286）：新模块 `src/delivery-index.ts` 的 `buildDeliveryIndex(root, issue?)` 把同一张票的本地数据按「票 → 交付 → 尝试」归并成一份只读索引——当前交付状态、各次尝试的产物清单和校验结论、对应的失败事件、该票的会话与门槛日志路径——给后面的 `sandpipe report` 用。不写任何文件、不调 `appendEvent`、不另建状态真相源（ADR 0009 / 0005）：坏事件行跳过、非数字的票 / 尝试目录忽略、越出 root 的 manifestPath 不跟，读不回的一律按「没有」。本片只有模块和测试，还没有接命令。（closes #286）
+
 - 运行锁空内容竞态（S10a 补，#284）：O_EXCL 建好锁文件到租约写入之间有窗口，另一进程这时启动会读到空文件、当垃圾删掉接管，两边都拿到锁。现在空内容（或只有空白）不当垃圾接管（`src/lifecycle.ts` 的 `acquireRunLock`）：先同步重读几毫秒（5 次 × 20ms）等持有者把租约写进去，仍为空且按 mtime 超过 5 秒才按残留接管，否则这次启动拿不到锁（报错显示 pid 0）；非空但损坏的内容照旧按垃圾接管。（closes #284）
 
 - 沙箱追赶 S10b：只读运维命令 `status` / `runs` / `inspect`（`src/ops.ts` 新模块）。`sandpipe status` 汇总控制进程租约（有没有有效的控制进程、pid、host、最后心跳）和每张票当前的交付 / 尝试 / 阶段 / 结果；`sandpipe runs` 按时间列出交付和各次尝试（含已结束的），每行带最后一条失败事件的类别；`sandpipe inspect <交付 ID>` 看一个交付的各次尝试、它的失败事件和产物清单校验，ID 没有本地记录时提示并以退出码 1 结束。三个命令不连平台、不写任何文件，本地文件缺失或损坏一律按「没有」显示、不报堆栈（本地视角，业务进度以票上的标记为准，ADR 0009）。为了 retry 不覆盖旧记录、历史看得见：`saveDeliveryState` 在写 `deliveries/<票>.json` 之外把同一份另存到 `deliveries/<票>/<交付>-<尝试>.json`（同一尝试重复写覆盖这一份、不同尝试各一份），`readDeliveryState` 行为不变。README 中英两份、DEVELOPMENT 和 `docs/internal/sandcastle.md` 同步。（closes #279）
