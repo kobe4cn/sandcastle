@@ -71,3 +71,7 @@ _Avoid_: 环境信息、机器指纹、环境 ID
 **依赖缓存**:
 配了 `install.cache.paths` 后，容器里装出来的依赖按 Linux 缓存键存进用户缓存目录（不在 `.sandcastle/` 里），下次命中恢复进各自的 worktree、省一次冷安装；只缓存容器里装出来的包，宿主机的原生包不复用。`env.jsonl` 的 `kind: "sandbox"` 记录里命中记 `hot`、未命中记 `cold`、没配置记 `off`。回滚 = 删缓存目录或去掉配置。
 _Avoid_: 包缓存、node_modules 缓存、制品库（artifact registry）
+
+**租约**:
+控制进程对 `.sandcastle/logs/run.lock` 的持有记录：pid、host、进程启动时间、拿锁时间和最近心跳（`src/lease.ts`，S10a）。接管只看 pid 死没死和进程启动时间对不对：pid 死了、或活着但启动时间不同（PID 被复用）才接管；另一台机器上的租约一律不接管，心跳停滞也不是接管理由（活着的进程可能只是卡住了）。旧格式（文件里只有一个 pid）按同 host、启动时间未知处理。
+_Avoid_: 运行锁记录、心跳锁

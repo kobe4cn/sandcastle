@@ -1,7 +1,7 @@
 // 运行的生命周期：运行锁、podman 检查、孤儿容器只删本仓库的、报错只取一行、Ctrl-C 提示、收尾兜底退出、镜像是否按当前 Containerfile 建（过期判断）。
 // Run lifecycle: run lock, podman check, orphan cleanup limited to this repo, one-line errors, the Ctrl-C notice, the exit fallback.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,7 @@ import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   parseContainers, podmanProblem, removeOrphanContainers, retryTransient, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
+import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import type { TryResult } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -21,38 +22,146 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 beforeEach(() => setTermLanguage("zh", {}));
 
 describe("acquireRunLock", () => {
-  it("没有锁时拿到，写入 pid；release 删掉", () => {
+  // 探测全注入：hostname 固定 here、procStart 固定 7、时钟从 tick 取，别碰真机器。 / All probes injected: hostname here, procStart 7, the clock from tick — no real machine touched.
+  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; tick?: number } = {}) => ({
+    hostname: () => "here",
+    procStart: over.procStart ?? (() => "7"),
+    now: () => new Date(over.tick ?? 0),
+  });
+  const readBack = (path: string) => readLease(readFileSync(path, "utf8"), "here");
+
+  it("没有锁时拿到，写入一份租约；release 删掉", () => {
     const path = join(dir, "a", "run.lock");
-    const lock = acquireRunLock(path, 111, () => true);
+    const lock = acquireRunLock(path, 111, () => true, deps());
     expect(lock.ok).toBe(true);
-    expect(readFileSync(path, "utf8").trim()).toBe("111");
+    expect(readBack(path)).toEqual({ pid: 111, host: "here", procStart: "7", startedAt: "1970-01-01T00:00:00.000Z", heartbeatAt: "1970-01-01T00:00:00.000Z" });
+    if (lock.ok) expect(lock.lease.pid).toBe(111);
     if (lock.ok) lock.release();
     expect(existsSync(path)).toBe(false);
   });
 
-  it("锁里的 pid 还活着：拿不到，返回对方 pid", () => {
+  it("锁里的 pid 还活着：拿不到，返回对方 pid 和持有者", () => {
     const path = join(dir, "b.lock");
     writeFileSync(path, "222\n");
-    const lock = acquireRunLock(path, 111, (pid) => pid === 222);
-    expect(lock).toEqual({ ok: false, pid: 222 });
+    const lock = acquireRunLock(path, 111, (pid) => pid === 222, deps());
+    expect(lock).toEqual({ ok: false, pid: 222, holder: { pid: 222, host: "here", startedAt: "", heartbeatAt: "" } });
     expect(readFileSync(path, "utf8").trim()).toBe("222");
   });
 
   it("锁里的 pid 已经死了（上次被 SIGKILL）：接管", () => {
     const path = join(dir, "c.lock");
     writeFileSync(path, "333\n");
-    const lock = acquireRunLock(path, 111, () => false);
+    const lock = acquireRunLock(path, 111, () => false, deps());
     expect(lock.ok).toBe(true);
     if (lock.ok) expect(lock.stale).toBe(333);
-    expect(readFileSync(path, "utf8").trim()).toBe("111");
+    expect(readBack(path)?.pid).toBe(111);
+  });
+
+  it("pid 活着但启动时间不同（PID 被别的进程复用）：接管", () => {
+    const path = join(dir, "e.lock");
+    writeLease(path, { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" });
+    const lock = acquireRunLock(path, 111, () => true, deps({ procStart: () => "999" }));
+    expect(lock.ok).toBe(true);
+    if (lock.ok) expect(lock.stale).toBe(333);
+    expect(readBack(path)?.pid).toBe(111);
+  });
+
+  it("pid 活着且启动时间相同：拿不到", () => {
+    const path = join(dir, "f.lock");
+    writeLease(path, { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" });
+    const lock = acquireRunLock(path, 111, () => true, deps({ procStart: () => "111" }));
+    expect(lock).toEqual({ ok: false, pid: 333, holder: { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" } });
+  });
+
+  it("租约 host 不是本机：拿不到（pid 在本机死了也不接管）", () => {
+    const path = join(dir, "g.lock");
+    writeLease(path, { pid: 333, host: "other", procStart: "111", startedAt: "t", heartbeatAt: "t" });
+    const lock = acquireRunLock(path, 111, () => false, deps({ procStart: () => "999" }));
+    expect(lock).toEqual({ ok: false, pid: 333, holder: { pid: 333, host: "other", procStart: "111", startedAt: "t", heartbeatAt: "t" } });
+  });
+
+  it("租约 host 不是本机、pid 和自己相同：拿不到，锁文件不动", () => {
+    const path = join(dir, "g2.lock");
+    writeLease(path, { pid: 4242, host: "other", procStart: "1", startedAt: "t", heartbeatAt: "t" });
+    const before = readFileSync(path, "utf8");
+    const lock = acquireRunLock(path, 4242, () => true, deps({ procStart: () => "9" }));
+    expect(lock.ok).toBe(false);
+    if (!lock.ok) expect(lock.pid).toBe(4242);
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
+  it("取不到 procStart：退回只看 pid 活不活", () => {
+    const live = join(dir, "h1.lock");
+    writeLease(live, { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" });
+    expect(acquireRunLock(live, 111, () => true, deps({ procStart: () => undefined })).ok).toBe(false);
+    const dead = join(dir, "h2.lock");
+    writeLease(dead, { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" });
+    expect(acquireRunLock(dead, 111, () => false, deps({ procStart: () => undefined })).ok).toBe(true);
   });
 
   it("release 不删别人的锁", () => {
     const path = join(dir, "d.lock");
-    const lock = acquireRunLock(path, 111, () => false);
+    const lock = acquireRunLock(path, 111, () => false, deps());
     writeFileSync(path, "444\n");
     if (lock.ok) lock.release();
     expect(readFileSync(path, "utf8").trim()).toBe("444");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("锁文件在但读不了（EACCES）：不当残留锁删，不接管，照旧抛错", () => {
+    const path = join(dir, "unreadable.lock");
+    writeLease(path, { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" });
+    chmodSync(path, 0o000);
+    try {
+      let lock: ReturnType<typeof acquireRunLock> | undefined;
+      expect(() => { lock = acquireRunLock(path, 111, () => false, deps()); }).toThrow(/EACCES/);
+      expect(lock?.ok).not.toBe(true);
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      chmodSync(path, 0o644);
+    }
+    expect(readBack(path)?.pid).toBe(333);
+  });
+
+  it("心跳：heartbeatAt 刷成新的 now，其余字段不动；文件被别人拿走后不再覆盖", () => {
+    const path = join(dir, "i.lock");
+    let tick = 0;
+    const lock = acquireRunLock(path, 111, () => true, deps({ get tick() { return tick; } }));
+    tick = 1000;
+    if (!lock.ok) throw new Error("expected the lock");
+    lock.heartbeat();
+    expect(readBack(path)).toEqual({ pid: 111, host: "here", procStart: "7", startedAt: "1970-01-01T00:00:00.000Z", heartbeatAt: "1970-01-01T00:00:01.000Z" });
+    expect(lock.lease.heartbeatAt).toBe("1970-01-01T00:00:01.000Z");
+    writeLease(path, { pid: 444, host: "here", procStart: "7", startedAt: "t", heartbeatAt: "t" });
+    lock.heartbeat();
+    expect(readBack(path)?.pid).toBe(444);
+  });
+
+  it("交付记的 resource 每次现取：心跳之后再取，heartbeatAt 是新值", () => {
+    const path = join(dir, "i2.lock");
+    let tick = 0;
+    const lock = acquireRunLock(path, 111, () => true, deps({ get tick() { return tick; } }));
+    if (!lock.ok) throw new Error("expected the lock");
+    const currentLease = () => lock.lease;
+    expect(leaseResource(currentLease(), "podman")).toEqual({ providerId: "podman", owner: "here:111:7", heartbeatAt: "1970-01-01T00:00:00.000Z" });
+    tick = 1000;
+    lock.heartbeat();
+    expect(leaseResource(currentLease(), "custom")).toEqual({ providerId: "custom", owner: "here:111:7", heartbeatAt: "1970-01-01T00:00:01.000Z" });
+    lock.release();
+  });
+
+  it("心跳写失败只警告，中英文案各一份", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const path = join(dir, "j.lock");
+    const lock = acquireRunLock(path, 111, () => true, deps());
+    if (!lock.ok) throw new Error("expected the lock");
+    mkdirSync(`${path}.tmp-${process.pid}`);
+    lock.heartbeat();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("运行锁心跳没写上"));
+    setTermLanguage("en", {});
+    lock.heartbeat();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Couldn't write the run-lock heartbeat"));
+    warn.mockRestore();
+    expect(readBack(path)?.heartbeatAt).toBe("1970-01-01T00:00:00.000Z");
   });
 });
 
@@ -770,5 +879,37 @@ describe("子进程", () => {
     expect(r.status).toBe(0);
     expect(Date.now() - started).toBeLessThan(9_000);
     expect(r.stdout).toContain("done");
+  }, 30_000);
+
+  // 另一控制进程持有租约时不被接管（原票 #213 第 5 条）：子进程真拿锁（真实 hostname、真实 /proc 的启动时间），
+  // 父进程再 acquire 拿不到，返回对方 pid。
+  // Another control process holding the lease is never taken over (parent #213, item 5): a real child takes the
+  // lock (real hostname, real /proc start time), then the parent's acquire fails and returns the child's pid.
+  it("真实子进程持有租约：另一进程拿不到，返回对方 pid", async () => {
+    const path = join(dir, "real.lock");
+    const file = join(dir, "hold.ts");
+    writeFileSync(
+      file,
+      `import { acquireRunLock } from ${JSON.stringify(LIFECYCLE)};\nconst lock = acquireRunLock(process.argv[2]);\nconsole.log("HELD " + (lock.ok ? process.pid : "no"));\nsetInterval(() => {}, 500);\nsetTimeout(() => process.exit(0), 8000);\n`,
+    );
+    const child = spawn(process.execPath, ["--import", TSX, file, path], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, SANDPIPE_LANG: "en" },
+    });
+    const held = await new Promise<number>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("child never reported holding the lock")), 15_000);
+      child.stdout?.on("data", (d: Buffer) => {
+        const m = /HELD (\d+)/.exec(String(d));
+        if (m) {
+          clearTimeout(timer);
+          resolve(Number(m[1]));
+        }
+      });
+      child.on("exit", () => reject(new Error("child exited before holding the lock")));
+    });
+    const lock = acquireRunLock(path);
+    expect(lock.ok).toBe(false);
+    if (!lock.ok) expect(lock.pid).toBe(held);
+    child.kill("SIGKILL");
+    await new Promise<void>((r) => child.on("exit", () => r()));
   }, 30_000);
 });
