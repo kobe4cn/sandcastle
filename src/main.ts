@@ -497,6 +497,8 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   const err = installError(r);
   if (err) throw new Error(err);
   if (key && cached && !hit) saveCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached);
+  let cache: EnvRecord["cache"] = "off";
+  if (cached) cache = hit ? "hot" : "cold";
   const rec: EnvRecord = {
     kind: "sandbox",
     at: new Date().toISOString(),
@@ -504,7 +506,7 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
     phase,
     lockHash,
     installMs: Date.now() - t0,
-    cache: cached ? (hit ? "hot" : "cold") : "off",
+    cache,
     key,
     ...runEnv,
   };
