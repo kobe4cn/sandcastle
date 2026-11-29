@@ -2330,11 +2330,11 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     result.browser?.shots ?? [],
   );
   // forge 上这个分支的 PR 已经合了（S08b，#259，票里的代拍板评论）：push 没做、PR 没新建，直接按已合并跳过落地——
-  // 不报告代拍板、不发 noTicketCheck / flaky 评论、不进合并流程、不打标签，本地状态有就记成 merged。issueClosed 管
+  // 不报告代拍板、不发 noTicketCheck / flaky 评论、不进合并流程，本地状态有就记成 merged，最后打 stuck 停下。issueClosed 管
   // 「票被关」，这里管「PR 被合」：把已合并的 PR 号喂给 mergePr 只会失败、掉进 rebase 补救，最后错记成合并失败。
   // The branch's PR is already merged on the forge (S08b, #259, per the ticket's decided comment): no push happened and
-  // no PR was filed, so skip landing as merged — no decision report, no noTicketCheck / flaky comments, no merge flow, no
-  // labels; record merged into the local state when one exists. issueClosed covers "ticket closed" while this covers
+  // no PR was filed, so skip landing as merged — no decision report, no noTicketCheck / flaky comments, no merge flow;
+  // record merged into the local state when one exists, then mark stuck. issueClosed covers "ticket closed" while this covers
   // "PR merged": feeding a merged PR number to mergePr would only fail, drop into the rebase rescue and end up recorded
   // as a failed merge.
   if (opened.kind === "merged") {
@@ -2346,6 +2346,20 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     );
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: opened.id, state: "merged" } });
+    // 票还开着、分支上的 PR 却已合并（票被重开，或 PR 合进了别的分支没关票）：打 stuck 停下等人，免得 plan() 下一轮
+    // 再选中它、重跑 implement 又撞上 merged 空转（PR #269 审查的需要人判断，维护者选 fail-closed）。
+    // The ticket is still open though the branch's PR is merged (ticket reopened, or the PR merged elsewhere without closing
+    // it): mark stuck and wait for a human, so plan() doesn't pick it again next round, rerun implement and hit merged in a
+    // loop (PR #269 review's human-judgement item; the maintainer chose fail-closed).
+    attempt(() =>
+      markStuck(
+        issue.id,
+        t(
+          `分支 ${issue.branch} 上的 PR #${opened.id} 已合并，但票仍开着；确认改动已落地就关票，要重做就换分支或删掉旧分支后去掉 ${LABEL.stuck}`,
+          `PR #${opened.id} on branch ${issue.branch} is merged but the ticket is still open; close it if the change landed, or to redo it use a new branch or delete the old one, then remove ${LABEL.stuck}`,
+        ),
+      ),
+    );
     return;
   }
   const pr = opened.id;

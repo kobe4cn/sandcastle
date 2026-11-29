@@ -3,7 +3,7 @@
 ## Unreleased
 
 - 沙箱追赶 S08a：交付标记与本地交付状态（ADR 0009「交付状态分层」）。`build` 开工时在票上留交付开始标记（首行 `<!-- sandcastle:delivery@<交付 ID> start -->`，交付 ID 为 `<票号>-<UTC 时间 yyyymmddHHMMss>`），`land` 结束时留结束标记（`... end ok|failed`：build 做完且落地走完任一出口算 ok，抛错或退回 prep 算 failed）；重启后读标记决定续用同一交付还是开新交付（`src/delivery-state.ts` 的 `deliveryDecision`），标记只认宿主机身份写的评论。运行时状态（执行身份、进度、代码 SHA、环境指纹、已开的 PR）记在本地 `.sandcastle/logs/deliveries/<票号>.json`（原子写、阶段切换时更新），只记录不拦截：文件缺失、损坏、字段不全或 headSha 对不上时当作没有，恢复决策照旧走 `sandcastle:reviewed` 那套，本地状态不产生任何「已通过」结论。术语表的「交付」「尝试」之外新增「交付标记」（refs #211）
-- 沙箱追赶 S08b：建 PR 前对账，不重复开 PR。`pushAndOpenPr` 在 push 之前先查 forge 上这个分支的 open / merged PR，加上本地交付状态里记的 PR 号，经 `src/delivery-state.ts` 新增的 `prDecision` 决定（ADR 0009：forge 为准，本地记的 PR 号不改变决定，只在 forge 上查不到时打一行「按 forge 重建」）：有 open 沿用（原行为），有 merged 不 push、不新建，`landTicket` 打一行日志后直接按已合并跳过落地（不发评论、不打标签、不进合并流程，本地状态记成 merged），都没有才新建，PR 一建好就把号写进本地交付状态——覆盖「PR 已建、本地状态没存就崩溃」的窗口（refs #211）
+- 沙箱追赶 S08b：建 PR 前对账，不重复开 PR。`pushAndOpenPr` 在 push 之前先查 forge 上这个分支的 open / merged PR，加上本地交付状态里记的 PR 号，经 `src/delivery-state.ts` 新增的 `prDecision` 决定（ADR 0009：forge 为准，本地记的 PR 号不改变决定，只在 forge 上查不到时打一行「按 forge 重建」）：有 open 沿用（原行为），有 merged 不 push、不新建，`landTicket` 打一行日志后按已合并跳过落地（不进合并流程，本地状态记成 merged），并打 `sandcastle:stuck`、在票上说明「PR 已合并但票仍开着」等人处理，不会下一轮再选中空转，都没有才新建，PR 一建好就把号写进本地交付状态——覆盖「PR 已建、本地状态没存就崩溃」的窗口（refs #211）
 
 ## 0.3.10
 
