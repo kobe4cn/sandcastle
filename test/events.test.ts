@@ -2,12 +2,13 @@
 // appendEvent 逐行追加与脱敏、deliveryAgeMs 从交付 ID 算耗时。
 // Failure events and the classifier (S09a, #273): classifyFailure's eight classes (signals in the error text / stderr,
 // an exit code never decides the class alone), appendEvent's line-by-line appends with redaction, deliveryAgeMs reading the age off a delivery id.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
-import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, withMergeEvents } from "../src/events.ts";
 import { AgentAuthError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -178,5 +179,127 @@ describe("deliveryAgeMs", () => {
     expect(deliveryAgeMs("273-20261131999999", now)).toBeUndefined(); // 月 / 日越界 / month / day out of range
     // 不晚于开始时刻（时钟回拨）时取 0，不写负数 / never negative when the clock reads before the start (NTP step)
     expect(deliveryAgeMs("273-20261129000200", now)).toBe(0);
+  });
+});
+
+describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的纯函数）", () => {
+  it("调用方给的类别 / reason / retry / notify 覆盖默认，没给的走 classifyFailure", () => {
+    // 重试事件：文本本身判 unknown，显式 transient 覆盖（S09b 重试出口固定 transient），不发通知 / a retry event: the text alone is unknown, the explicit transient wins (S09b's retry exit fixes the class), no notify
+    const retry = failureEventFor(new Error("something odd happened"), { issue: "274", phase: "implement", class: "transient", retry: 1 });
+    expect(retry).toMatchObject({ issue: "274", phase: "implement", class: "transient", reason: "no signal", retry: 1 });
+    expect(retry.notify).toBeUndefined();
+    // 类别没给时照分类器：预算超限归 resource，带 stuck 通知 / without an explicit class the classifier decides: a budget overrun is resource, with a stuck notify
+    const stuck = failureEventFor(new BudgetExceeded(1200, 1000), { issue: "274", phase: "prep", notify: "stuck" });
+    expect(stuck).toMatchObject({ class: "resource", reason: "ticket budget exceeded", notify: "stuck" });
+    // reason 覆盖：产物清单校验失败用校验返回的稳定英文 reason / a reason override: the manifest check's stable English reason wins
+    const manifest = failureEventFor(new Error("sha256 mismatch: shots/01.png"), { phase: "browser", class: "incomplete", reason: "sha256 mismatch: shots/01.png" });
+    expect(manifest).toMatchObject({ class: "incomplete", reason: "sha256 mismatch: shots/01.png" });
+  });
+
+  it("mergeFailureClass：held（main-broken 挡下，ADR 0007）归 policy，其余按 reason 文本分类", () => {
+    expect(mergeFailureClass({ reason: "#9 main 兜底测试失败，等它修好", held: { line: "  ◐ #10 等 #9 修好" } })).toBe("policy");
+    expect(mergeFailureClass({ reason: "PR #8 上的检查没通过：- ci (https://example)" })).toBe("unknown");
+    expect(mergeFailureClass({ reason: "ssh: handshake failed: connection reset by peer" })).toBe("transient");
+  });
+
+  it("withMergeEvents：等完检查直接被 main-broken 挡下（含 fail-closed）时留 PR 记 merge/policy；rebase 已记过时不记；其余留 PR 记 merge、类别交给分类器", () => {
+    const leave = (reason: string, event: { phase: string; class?: FailureClass } | null) => {
+      if (event !== null) events.push(failureEventFor(reason, { issue: "10", phase: event.phase, class: event.class, notify: "leftForHuman" }));
+    };
+    let events: FailureEvent[] = [];
+    let holdResult: { blocker: number } | { error: string } | undefined = { blocker: 9 };
+    const base = { leaveForHuman: (_: string) => {}, mainBrokenHold: () => holdResult, other: 1 };
+    let rebaseRecorded = false;
+    // merge-flow 的 holdOf：先查 hold，再留 PR / merge-flow's holdOf: look up the hold, then leave the PR
+    let d = withMergeEvents(base, leave, () => rebaseRecorded);
+    expect(d.mainBrokenHold()).toEqual({ blocker: 9 });
+    expect(d.other).toBe(1);
+    d.leaveForHuman("#9 main 兜底测试失败，等它修好");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ issue: "10", phase: "merge", class: "policy", notify: "leftForHuman" });
+    // fail-closed：列票出错也是 hold / fail-closed: a listing error is a hold too
+    events = [];
+    holdResult = { error: "gh: 502" };
+    d = withMergeEvents(base, leave, () => rebaseRecorded);
+    d.mainBrokenHold();
+    d.leaveForHuman("列 main-broken 票出错");
+    expect(events[0]).toMatchObject({ phase: "merge", class: "policy" });
+    // 没被挡：其余留 PR 原因交给分类器 / not held: other leave reasons go to the classifier
+    events = [];
+    holdResult = undefined;
+    d = withMergeEvents(base, leave, () => rebaseRecorded);
+    d.mainBrokenHold();
+    d.leaveForHuman("PR #8 上的检查没通过：- ci (https://example)");
+    expect(events[0]).toMatchObject({ phase: "merge", class: "unknown" });
+    // rebase 补救已记过事件：不再记 / the rebase recovery already recorded one: nothing more
+    events = [];
+    holdResult = { blocker: 9 };
+    rebaseRecorded = true;
+    d = withMergeEvents(base, leave, () => rebaseRecorded);
+    d.mainBrokenHold();
+    d.leaveForHuman("#9 main 兜底测试失败，等它修好");
+    expect(events).toHaveLength(0);
+  });
+});
+
+// 七类失败各一条，全部经各出口实际调用的 failureEventFor / mergeFailureClass 产生（验收 3）；
+// 在真实运行里分别构造这七类的方法写在 PR 正文里，供维护者合并前核对。
+// One event per failure class, each produced through failureEventFor / mergeFailureClass exactly as the exits call them
+// (acceptance 3); how to construct each of the seven in a real run is listed in the PR body for a maintainer to verify before merging.
+describe("接线：七类各一条（S09b，#274 其余失败出口）", () => {
+  it("code：门槛失败按 stderr 里的测试框架特征分类，阶段 gate、附退出码", () => {
+    const ev = failureEventFor(undefined, { issue: "274", phase: "gate", stderr: "FAIL  test/events.test.ts > appendEvent\nTest Files  1 failed (1)", exitCode: 1 });
+    expect(ev).toMatchObject({ phase: "gate", class: "code", reason: "test or assertion failure", exitCode: 1 });
+  });
+
+  it("transient：重试出口（onRetry）显式 transient、带 retry 序号、不发通知", () => {
+    const ev = failureEventFor(new Error("fatal: unknown error occurred while reading the configuration files"), { issue: "274", phase: "build", class: "transient", retry: 2 });
+    expect(ev).toMatchObject({ phase: "build", class: "transient", retry: 2 });
+    expect(ev.notify).toBeUndefined();
+  });
+
+  it("credential：认证失效出口（onAuthDown 的两个调用点）不发通知（#62）", () => {
+    const ev = failureEventFor("invalid API key · Please run /login", { issue: "274", phase: "build", class: "credential", reason: "credential failure (agent auth)" });
+    expect(ev).toMatchObject({ phase: "build", class: "credential", reason: "credential failure (agent auth)" });
+    expect(ev.notify).toBeUndefined();
+  });
+
+  it("resource：prep 的预算超限出口带 stuck 通知", () => {
+    const ev = failureEventFor(new BudgetExceeded(1200, 1000), { issue: "274", phase: "prep", notify: "stuck" });
+    expect(ev).toMatchObject({ phase: "prep", class: "resource", reason: "ticket budget exceeded", notify: "stuck" });
+  });
+
+  it("policy：受保护路径 / 浏览器验收挡合并带 leftForHuman；held（ADR 0007）与 enforce 拒绝启动同归 policy", () => {
+    const protectedPath = failureEventFor("改了 src/trust.ts（受保护路径）", { issue: "274", phase: "land", class: "policy", notify: "leftForHuman" });
+    expect(protectedPath).toMatchObject({ phase: "land", class: "policy", notify: "leftForHuman" });
+    expect(mergeFailureClass({ reason: "#9 main 兜底测试失败，等它修好", held: { line: "  ◐ #10 等 #9 修好" } })).toBe("policy");
+    const blocked = failureEventFor(new Error("runPolicy 为 enforce：以下策略落实不了"), { phase: "start", class: "policy", notify: "crashed" });
+    expect(blocked).toMatchObject({ phase: "start", class: "policy", notify: "crashed" });
+    // 拒绝启动发生在模块顶层，还没有票。 / The start refusal happens at module top level, before any ticket exists.
+    expect(blocked.issue).toBeUndefined();
+  });
+
+  it("cancelled：onInterrupt 的退出回调按信号名分类、阶段 interrupt、不发通知", () => {
+    const ev = failureEventFor("SIGTERM", { issue: "274", phase: "interrupt", class: "cancelled" });
+    expect(ev).toMatchObject({ phase: "interrupt", class: "cancelled", reason: "interrupt signal", evidence: "SIGTERM" });
+    expect(ev.notify).toBeUndefined();
+  });
+
+  it("incomplete：清单校验失败用真实 verifyManifest 的 reason、阶段 browser；恢复清评审标记同归 incomplete", () => {
+    const root = tempDir();
+    const store = localArtifactStore(root);
+    const to = store.dir("274", "274-20261129040506", 1);
+    mkdirSync(join(to, "shots"), { recursive: true });
+    writeFileSync(join(to, "shots", "01.png"), "png1");
+    store.writeManifest(to, buildManifest(to, { issue: "274", delivery: "274-20261129040506", attempt: 1, headSha: "head-aaa", createdAt: "2026-11-29T00:00:00.000Z" }));
+    // 改一字节：清单记着的 sha256 对不上（照 test/artifacts.test.ts 的写法造真实失败）。 / Flip one byte: the sha256 in the manifest no longer matches (a real failure, made the same way as test/artifacts.test.ts).
+    writeFileSync(join(to, "shots", "01.png"), "pngX");
+    const check = verifyManifest(to, store.readManifest(to));
+    if (check.ok) throw new Error("改一字节后清单校验应该失败 / the flipped byte should fail the manifest check");
+    const ev = failureEventFor(undefined, { issue: "274", delivery: "274-20261129040506", attempt: 1, phase: "browser", class: "incomplete", reason: check.reason });
+    expect(ev).toMatchObject({ phase: "browser", class: "incomplete" });
+    expect(ev.reason).toMatch(/^sha256 mismatch: /);
+    const resume = failureEventFor(undefined, { issue: "274", phase: "resume", class: "incomplete", reason: "reviewed marker mismatch with HEAD" });
+    expect(resume).toMatchObject({ phase: "resume", class: "incomplete" });
   });
 });

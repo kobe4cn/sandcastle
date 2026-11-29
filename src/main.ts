@@ -102,15 +102,15 @@ import {
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
-import { createNotifier, readNotifyUrl } from "./notify.ts";
+import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
   crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries, prDecision,
   readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
-import { buildManifest, localArtifactStore, sha256File } from "./artifacts.ts";
-import { appendEvent, classifyFailure, deliveryAgeMs } from "./events.ts";
+import { buildManifest, localArtifactStore, sha256File, verifyManifest } from "./artifacts.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
@@ -148,7 +148,14 @@ const blockingRunPolicy = blockingCapabilities(
   project.runPolicy,
   checkCapabilities(project.runPolicy, { customSandbox: project.customSandbox, agentIdleTimeoutS: project.agentIdleTimeoutS }),
 );
-if (blockingRunPolicy.length > 0) throw new Error(formatBlocking(blockingRunPolicy));
+if (blockingRunPolicy.length > 0) {
+  // enforce 拒绝启动记一条失败事件（S09b，#274）：发生在模块顶层、还没有票号，root 落在 process.cwd()；
+  // 此时统一脱敏还没设置，appendEvent 自己会过 redactKnown。事件是观测数据，先写再抛。
+  // The enforce start refusal appends one failure event (S09b, #274): it happens at module top level with no ticket yet,
+  // rooted at process.cwd(); unified redaction isn't set up yet, and appendEvent itself runs redactKnown. The event is observational: write it, then throw.
+  appendEvent(failureEventFor(new Error(formatBlocking(blockingRunPolicy)), { phase: "start", class: "policy", notify: "crashed" }));
+  throw new Error(formatBlocking(blockingRunPolicy));
+}
 // S05a（#236）：统一脱敏出口。已知敏感值——.sandcastle/.env 里有值的各项、通知 webhook URL（agentApp 现签的
 // token 在每个会话拿到时登记）——先登记进 redact.ts，之后写到平台、通知和异常出口的文字都过 redactKnown；
 // redactOutput: false 时全部原样输出（#208 的回滚开关）。
@@ -405,6 +412,22 @@ function collectBrowserCheck(worktreePath: string, issueId: string, binding: Che
         createdAt: new Date().toISOString(),
       }),
     );
+    // 写完立刻校验一次（S09b，#274）：清单或产物坏了记一条 incomplete 事件，不挡验收——清单是证据（ADR 0009），
+    // 验收结论不受它影响，返回值不变。交付 / 尝试有真实值才带上（unknown / 1 只是归档占位）。
+    // Verify once right after writing (S09b, #274): a broken manifest or artifact records one incomplete event without
+    // failing the check — the manifest is evidence (ADR 0009), the verdict doesn't depend on it, and the return value is unchanged.
+    // The delivery / attempt go in only when real (unknown / 1 are archive placeholders).
+    const check = verifyManifest(to, store.readManifest(to));
+    if (!check.ok) {
+      appendEvent(failureEventFor(undefined, {
+        issue: issueId,
+        delivery: binding.delivery,
+        attempt: binding.attempt,
+        phase: "browser",
+        class: "incomplete",
+        reason: check.reason,
+      }));
+    }
     manifest = { manifestPath, sha: sha256File(manifestPath) };
   } catch (e) {
     console.warn(t(`  ⠂ #${issueId} 验收产物清单没写上（不影响验收与合并）：`, `  ⠂ #${issueId} couldn't write the browser-check artifact manifest (the check and merge are unaffected): `) + errorLine(e));
@@ -784,7 +807,9 @@ function stuckOnMissing(issue: { number: number }, missing: number[]) {
       `  Skipping #${issue.number}: blocker ${refs.join(", ")} doesn't exist or isn't accessible`,
     ),
   );
-  const r = attempt(() => markStuck(String(issue.number), M.missingBlocker(M.list(refs), LABEL.stuck)));
+  // 发生在调度阶段，不是默认的 land（S09b，#274）；blocker 不存在是流水线按规则挡下，归 policy。
+  // This happens while scheduling, not the default land (S09b, #274); a missing blocker is the pipeline holding by rule, so policy.
+  const r = attempt(() => markStuck(String(issue.number), M.missingBlocker(M.list(refs), LABEL.stuck), { phase: "schedule", class: "policy" }));
   if (!r.ok) console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
 }
 
@@ -1265,11 +1290,72 @@ async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Pro
   return { kind: "created", id };
 }
 
-function leaveForHuman(issue: Issue, pr: string, reason: string) {
+/**
+ * 记一条票上失败事件（S09b，#274 各出口共用）：回读本地交付状态补 delivery / attempt / 产物引用，耗时没给就按交付开始推；
+ * 阶段用调用方给的（这条出口发生在哪，调用方最清楚）。state 传已读到的（gate 的钩子，null 表示 knowingly 没有），
+ * undefined 才自己回读。读状态等出错整条吞掉——事件只观测，绝不能影响控制流。
+ * Record one ticket's failure event (shared by every exit, S09b #274): the local delivery state fills in delivery / attempt /
+ * artifact references, with the duration derived from the delivery's start when not given; the phase is the caller's (it knows
+ * where the exit happened). state takes an already-read state (gate's hook; null means knowingly none) and undefined means read
+ * it here. Any failure reading the state drops the whole event — events observe, they never steer the flow.
+ */
+function recordIssueFailure(
+  e: unknown,
+  ctx: {
+    issue: string;
+    phase: string;
+    class?: FailureClass;
+    reason?: string;
+    stderr?: string;
+    exitCode?: number;
+    notify?: NotifyEvent;
+    retry?: number;
+    durationMs?: number;
+    state?: DeliveryState | null;
+  },
+): void {
+  try {
+    const local = ctx.state === undefined ? readDeliveryState(process.cwd(), ctx.issue) : ctx.state;
+    appendEvent(failureEventFor(e, {
+      issue: ctx.issue,
+      delivery: local?.delivery,
+      attempt: local?.attempt,
+      phase: ctx.phase,
+      class: ctx.class,
+      reason: ctx.reason,
+      stderr: ctx.stderr,
+      exitCode: ctx.exitCode,
+      notify: ctx.notify,
+      retry: ctx.retry,
+      durationMs: ctx.durationMs ?? deliveryAgeMs(local?.delivery),
+      artifacts: local?.artifacts,
+    }));
+  } catch {
+    // 读交付状态等出错只丢这一条事件 / a failure reading the delivery state only loses this one event
+  }
+}
+
+/**
+ * 认证失效记一条 credential 事件（S09b，#274）：onAuthDown 本身没有票号、不改签名，两个调用点（build 的
+ * untilAuthRecovered、prep 的 catch）各自包一层。#62 定了凭据失效只写终端、不发通知，这里也不带 notify。
+ * Record a credential event on an auth outage (S09b, #274): onAuthDown itself carries no ticket id and keeps its signature,
+ * so both call sites (build's untilAuthRecovered and prep's catch) wrap it. #62 decided dead credentials only go to the
+ * terminal — no notification — so no notify here either.
+ */
+function recordAuthDown(issueId: string, phase: string, reason: string) {
+  recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: "credential failure (agent auth)" });
+}
+
+function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }) {
   forge.addLabel(issue.id, LABEL.prOpen);
   forge.commentPr(pr, M.notMerged(reason));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
   void notifier({ event: "leftForHuman", issue: issue.id, url: forge.issueUrl?.(issue.id), reason });
+  // 留给人的出口记一条失败事件（S09b，#274）：策略阻断（受保护路径、浏览器验收）由调用方传显式 policy；
+  // 已经写过同一次失败事件的调用点传 null，一条失败只记一条（本票 decided 评论）。
+  // The leave-for-human exit appends one failure event (S09b, #274): policy blocks (protected paths, the browser check)
+  // come in as an explicit policy from the caller; call sites that already recorded this same failure pass null — one failure, one event (this ticket's decided comment).
+  if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, notify: "leftForHuman" });
 }
 
 /**
@@ -1289,11 +1375,16 @@ function reportDecisions(issueId: string, pr: string) {
   console.log(t(`  📝 #${issueId} 有 ${decisions.length} 个代拍板，打 ${LABEL.decided}`, `  📝 #${issueId} has ${decisions.length} agent decision(s); labelled ${LABEL.decided}`));
 }
 
-function markStuck(issueId: string, reason: string) {
+function markStuck(issueId: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }) {
   forge.addLabel(issueId, LABEL.stuck);
   forge.commentIssue(issueId, M.stuck(reason));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
   void notifier({ event: "stuck", issue: issueId, url: forge.issueUrl?.(issueId), reason });
+  // 打 stuck 的出口记一条失败事件（S09b，#274）；已经写过同一次失败事件的调用点（landTicket rejected、prep 的
+  // 预算 / 时长分支）传 null，一条失败只记一条（本票 decided 评论）。
+  // The stuck exit appends one failure event (S09b, #274); call sites that already recorded this same failure
+  // (landTicket's rejected branch, prep's budget / timeout branches) pass null — one failure, one event (this ticket's decided comment).
+  if (event !== null) recordIssueFailure(reason, { issue: issueId, phase: event.phase, class: event.class, notify: "stuck" });
 }
 
 /** PR 上以这个开头的评论或 review 正文表示「打回 Sandcastle」（作者不能对自己的 PR 点 Request changes）。 */
@@ -1631,6 +1722,11 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
     console.log(t(`  ↻ 接着上次：#${issue.id} 评审已过，直接跑门槛`, `  ↻ Resuming: #${issue.id} already passed review; going straight to the gate`));
     return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict };
   }
+  // 标记和 HEAD 对不上要清掉：先记一条 incomplete 事件（S09b，#274）——标记指的提交不在当前 HEAD 上，评审结论
+  // 不能沿用；上面读不到评论 / HEAD 的 return undefined 不清标记，不写。
+  // The marker not matching HEAD is about to be cleared: record one incomplete event first (S09b, #274) — the marker names
+  // a commit that isn't the current HEAD, so the review verdict can't carry over; the return above (unreadable comments / HEAD) keeps the state and writes nothing.
+  recordIssueFailure(undefined, { issue: issue.id, phase: "resume", class: "incomplete", reason: "reviewed marker mismatch with HEAD" });
   clearReviewed(issue);
   return undefined;
 }
@@ -1764,24 +1860,18 @@ async function gateAndCollect(
   let reReviewRun: sandcastle.SandboxRunResult | undefined;
   let fixHeadUnknown = false;
   if (gateResult.exitCode !== 0) {
-    // 门槛失败记一条失败事件（S09a，#273）：只观测、不影响后面的 fix；分类按 stderr 判、退出码只附记，
-    // 交付和产物从交付状态钩子取（恢复路径没有钩子就留空）。
-    // The gate failure appends one failure event (S09a, #273): observation only, never touching the fix below; the class
-    // comes from stderr with the exit code merely recorded, and the delivery / artifacts come from the state hook (absent on the resume path).
-    const gateState = delivery?.current();
-    const gateCls = classifyFailure(undefined, { phase: "gate", stderr: gateResult.stderr, exitCode: gateResult.exitCode });
-    appendEvent({
-      at: new Date().toISOString(),
+    // 门槛失败记一条失败事件（S09a，#273；S09b 起走 recordIssueFailure）：只观测、不影响后面的 fix；分类按 stderr 判、
+    // 退出码只附记，交付和产物从交付状态钩子取（恢复路径没有钩子就留空，不回读盘上的状态）。
+    // The gate failure appends one failure event (S09a, #273; through recordIssueFailure since S09b): observation only, never
+    // touching the fix below; the class comes from stderr with the exit code merely recorded, and the delivery / artifacts
+    // come from the state hook (absent on the resume path — the on-disk state isn't reread).
+    recordIssueFailure(undefined, {
       issue: issue.id,
-      delivery: gateState?.delivery,
-      attempt: gateState?.attempt,
       phase: "gate",
-      class: gateCls.class,
-      reason: gateCls.reason,
-      evidence: gateCls.evidence,
+      stderr: gateResult.stderr,
       exitCode: gateResult.exitCode,
       durationMs: Date.now() - gateStartedAt,
-      artifacts: gateState?.artifacts,
+      state: delivery?.current() ?? null,
     });
     // fix 前的 HEAD：fix 有没有新提交、复审看哪段 diff，都以它为起点。取不到就是空串，不复审也不自动合并（#73）。
     // The pre-fix HEAD: the start point for whether the fix committed and which diff the re-review sees. Empty when unreadable: no re-review and no auto-merge (#73).
@@ -2122,20 +2212,26 @@ function limitedComment(issueId: string) {
  */
 /**
  * 要留给人审的分支如果和最新的 origin/main 有文本冲突（或项目配置的一致性检查没过），走 rebaseAndMerge 但不合并。
- * 返回附在 leaveForHuman 说明后面的一句话；不需要 rebase 时为空串。
+ * 返回附在 leaveForHuman 说明后面的一句话（不需要 rebase 时为空串）和 skipEvent：rebase 失败的事件在这里记过了，
+ * 调用方随后的 leaveForHuman 传 null，同一次失败只记一条（S09b，#274 的 decided 评论）。
  * If a branch to be left for review has text conflicts with the latest origin/main (or fails the project's integrity check), go through rebaseAndMerge without merging.
- * Returns a sentence appended to leaveForHuman's note; an empty string when no rebase was needed.
+ * Returns the sentence appended to leaveForHuman's note (an empty string when no rebase was needed) plus skipEvent: a failed
+ * rebase's event is recorded here, so the caller's following leaveForHuman passes null — one failure, one event (S09b, #274's decided comment).
  */
-async function rebaseIfConflicting(issue: Issue, pr: string, host: HostGap): Promise<string> {
+async function rebaseIfConflicting(issue: Issue, pr: string, host: HostGap): Promise<{ note: string; skipEvent: boolean }> {
   await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
   const clean = trySh("git", ["merge-tree", "--write-tree", "--name-only", BASE_REF, issue.branch]).ok;
   const chainOk = trySh("sh", ["-c", integrityOk(issue.branch)]).ok;
-  if (clean && chainOk) return "";
+  if (clean && chainOk) return { note: "", skipEvent: false };
   console.log(t(`  ↻ #${issue.id} 和最新的 ${BASE_REF} 冲突，rebase 后再留给人审`, `  ↻ #${issue.id} conflicts with the latest ${BASE_REF}; rebasing before leaving it for review`));
   const r = await untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host, false), undefined, { comment: limitedComment(issue.id) });
-  return r.ok
-    ? M.rebasedForHuman(BASE_REF)
-    : M.rebaseForHumanFailed(BASE_REF, r.reason);
+  if (r.ok) return { note: M.rebasedForHuman(BASE_REF), skipEvent: false };
+  // rebase 失败（MergeResult 的 ok:false）记一条事件（S09b，#274）：类别按 mergeFailureClass 归（held → policy，
+  // ADR 0007）；这个出口最终留 PR 给人、发 leftForHuman 通知，事件跟着带。
+  // A failed rebase (MergeResult's ok:false) records one event (S09b, #274): the class comes from mergeFailureClass (held →
+  // policy, ADR 0007); this exit ends in a PR left for a human with a leftForHuman notification, which the event carries.
+  recordIssueFailure(r.reason, { issue: issue.id, phase: "rebase", class: mergeFailureClass(r), notify: "leftForHuman" });
+  return { note: M.rebaseForHumanFailed(BASE_REF, r.reason), skipEvent: true };
 }
 
 /**
@@ -2151,7 +2247,9 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   host,
   ciWaiting,
   signalSlotFreed,
-  leaveForHuman: (reason) => leaveForHuman(issue, pr, reason),
+  // 合并流程内的留 PR 出口默认记一条 merge 阶段事件（S09b，#274）；finishMerge 里 rebase 已记过事件的场合覆盖掉它。
+  // The merge flow's leave-PR exit records a merge-phase event by default (S09b, #274); finishMerge overrides it where the rebase already recorded one.
+  leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, { phase: "merge" }),
   markMerging: (on) => markMerging(issue.id, on),
   // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
   // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
@@ -2316,26 +2414,13 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     // 终端和评论只要一行，堆栈写进本地日志（评论里的 node_modules 堆栈对人没用）。
     // One line for the terminal and the comment; the stack goes to a local log (a node_modules stack in a comment helps nobody).
     logErrorDetail(ERROR_LOG, `#${issue.id}`, outcome.reason, appendFileSync);
-    // build 失败记一条失败事件（S09a，#273）：分类在 events.ts 的纯函数里；交付、尝试和产物从本地交付状态回读
-    // （这里拿不到 build 里的 delivery 变量），读不回就留空；阶段取 rejected 时所在的阶段，取不到写 land。
-    // The build failure appends one failure event (S09a, #273): classification lives in events.ts's pure function; the
-    // delivery, attempt and artifacts are read back from the local delivery state (build's delivery variable isn't
-    // reachable here) and stay absent when unreadable; the phase is where it was when rejected, or "land" when unknown.
+    // build 失败记一条失败事件（S09a，#273；S09b 起走 recordIssueFailure）：分类在 events.ts 的纯函数里；交付、尝试和
+    // 产物从本地交付状态回读（这里拿不到 build 里的 delivery 变量），读不回就留空；阶段取 rejected 时所在的阶段，取不到写 land。
+    // The build failure appends one failure event (S09a, #273; through recordIssueFailure since S09b): classification lives
+    // in events.ts's pure function; the delivery, attempt and artifacts are read back from the local delivery state (build's
+    // delivery variable isn't reachable here) and stay absent when unreadable; the phase is where it was when rejected, or "land" when unknown.
     const failedState = readDeliveryState(process.cwd(), issue.id);
-    const failedPhase = failedState?.phase ?? "land";
-    const failedCls = classifyFailure(outcome.reason, { phase: failedPhase });
-    appendEvent({
-      at: new Date().toISOString(),
-      issue: issue.id,
-      delivery: failedState?.delivery,
-      attempt: failedState?.attempt,
-      phase: failedPhase,
-      class: failedCls.class,
-      reason: failedCls.reason,
-      evidence: failedCls.evidence,
-      durationMs: deliveryAgeMs(failedState?.delivery),
-      artifacts: failedState?.artifacts,
-    });
+    recordIssueFailure(outcome.reason, { issue: issue.id, phase: failedState?.phase ?? "land", state: failedState });
     // 时长超限（S03，#206）的 message 已写明级别、阶段和限额，errorLine 原样用。 / A time-limit hit's message (S03, #206) already names the level, stage and limit; errorLine uses it as is.
     const why = isAgentIdleTimeout(outcome.reason)
       ? t(`agent ${AGENT_IDLE_TIMEOUT_S} 秒没有输出（空闲超时；测试或构建确实要这么久就调大 agentIdleTimeoutS）`, `agent produced no output for ${AGENT_IDLE_TIMEOUT_S}s (idle timeout; raise agentIdleTimeoutS if tests or builds really take this long)`)
@@ -2357,7 +2442,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     else if (envDown !== null) stuckMessage = M.gateEnvDown(envDown, LABEL.stuck);
     else if (PODMAN_TRANSIENT.test(String(outcome.reason))) stuckMessage = M.podmanDown(errorLine(outcome.reason));
     else stuckMessage = M.sandboxError(errorLine(outcome.reason));
-    markStuck(issue.id, stuckMessage);
+    // 事件已经在上面记过（一条失败一条），这里传 null。 / The event is already recorded above (one failure, one event); pass null here.
+    markStuck(issue.id, stuckMessage, null);
     return;
   }
   const result = outcome.value;
@@ -2538,23 +2624,26 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   if (result.verdict !== "merge") {
     // 开工后 main 上合进了改同一处的票：先 rebase 好再交给人，免得人审的是一个合不进去的 PR。
     // A ticket changing the same spot merged into main after this one started: rebase first, so the human doesn't review a PR that can't merge.
-    const rebaseNote = result.gate.ok ? await rebaseIfConflicting(issue, pr, host) : "";
+    const rebased = result.gate.ok ? await rebaseIfConflicting(issue, pr, host) : { note: "", skipEvent: false };
     leaveForHuman(
       issue,
       pr,
       (result.verdict === "revise"
         ? M.reasonReviseMax(REVISE_MAX)
         : M.reasonReviewerPr) +
-        rebaseNote +
+        rebased.note +
         notesNote +
         browserNote,
+      // rebase 失败的事件 rebaseIfConflicting 里记过了，这里不再记。 / A failed rebase's event is already recorded in rebaseIfConflicting; don't record again here.
+      rebased.skipEvent ? null : undefined,
     );
     console.log(t(`  ◐ #${issue.id} 留 PR #${pr} 等人审`, `  ◐ #${issue.id} PR #${pr} left for review`));
     logBrowserBlock();
     return;
   }
   if (!result.gate.ok) {
-    leaveForHuman(issue, pr, `${M.reasonGate}${notesNote}${browserNote}`);
+    // 门槛失败的事件 gateAndCollect 里已经记过（#273），这里传 null。 / The gate failure's event is already recorded in gateAndCollect (#273); pass null here.
+    leaveForHuman(issue, pr, `${M.reasonGate}${notesNote}${browserNote}`, null);
     console.log(t(`  ◐ #${issue.id} 门槛失败，留 PR #${pr}`, `  ◐ #${issue.id} gate failed; PR #${pr} left open`));
     logBrowserBlock();
     return;
@@ -2580,7 +2669,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // 票实现指引里 `- **Protected**` 允许的命中不算，原因只列没被允许的（#76）。 / Hits allowed by the ticket guide's `- **Protected**` don't count; the reason lists only the rest (#76).
   const protectedReason = protectedBlock(result.changed, project.protectedPaths, M, issue.allowProtected ?? []);
   if (protectedReason) {
-    leaveForHuman(issue, pr, `${protectedReason}${notesNote}${browserNote}`);
+    // 策略阻断归 policy（S09b，#274）：受保护路径挡合并是流水线主动挡的，不是代码或环境出错。
+    // A policy block lands in policy (S09b, #274): protected paths holding the merge is the pipeline actively blocking, not code or the environment failing.
+    leaveForHuman(issue, pr, `${protectedReason}${notesNote}${browserNote}`, { phase: "land", class: "policy" });
     console.log(t(`  ◐ #${issue.id} 受保护路径检查没通过，留 PR #${pr}`, `  ◐ #${issue.id} protected-path check failed; PR #${pr} left open`));
     logBrowserBlock();
     return;
@@ -2600,7 +2691,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // reviewer 给了 merge、门槛和验收说明都过了，但改了页面而浏览器验收不满足：不自动合并。
   // The reviewer said merge and the gate and acceptance notes passed, but pages changed and the browser check falls short: no auto-merge.
   if (browserBlock) {
-    leaveForHuman(issue, pr, browserBlock);
+    // 同上：浏览器验收挡合并也是策略阻断，归 policy。 / Same as above: the browser check holding the merge is a policy block too, class policy.
+    leaveForHuman(issue, pr, browserBlock, { phase: "land", class: "policy" });
     console.log(
       DOC.hasBrowser
         ? t(`  ◐ #${issue.id} 改了页面，浏览器验收不满足，留 PR #${pr}`, `  ◐ #${issue.id} changed pages and the browser check falls short; PR #${pr} left open`)
@@ -2612,8 +2704,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // 试跑期（autoMerge: false）：全程都过了也只留 PR，人看过再合并。
   // Trial period (autoMerge: false): even when everything passes, leave the PR for a human to check and merge.
   if (!project.autoMerge) {
-    const rebaseNote = await rebaseIfConflicting(issue, pr, host);
-    leaveForHuman(issue, pr, `${M.reasonAutoMergeOff}${rebaseNote}`);
+    const rebased = await rebaseIfConflicting(issue, pr, host);
+    leaveForHuman(issue, pr, `${M.reasonAutoMergeOff}${rebased.note}`, rebased.skipEvent ? null : undefined);
     console.log(t(`  ◐ #${issue.id} 全部通过，autoMerge 关着，留 PR #${pr} 等人合并`, `  ◐ #${issue.id} passed everything; autoMerge is off, PR #${pr} left for a human to merge`));
     return;
   }
@@ -2635,11 +2727,35 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // The resume after main-broken was fixed (#86) forces rebase recovery: the gate ran against the broken main and
   // must rerun, so checks aren't awaited and it goes straight to the rebase; brokenOut is the resume note for the comment if the rebase fails.
   const chainOk = forceRebase ? false : trySh("sh", ["-c", integrityOk(issue.branch)]).ok;
-  // 等检查 → 合并 → 分支保护 / rebase 补救 → 留 PR（merge-flow.ts）。
-  // Wait for checks → merge → branch protection / rebase recovery → leave the PR (merge-flow.ts).
+  // 等检查 → 合并 → 分支保护 / rebase 补救 → 留 PR（merge-flow.ts）。rebase 补救失败（MergeResult 的 ok:false）时在这里
+  // 记一条 rebase 事件（S09b，#274；类别 mergeFailureClass、held → policy，ADR 0007），并置 rebaseEvent：随后 merge-flow 的
+  // leaveForHuman 跳过默认的 merge 事件——同一次失败只记一条（本票 decided 评论）。merge-flow.ts 不能改（ADR 0003），
+  // 所以把传给它的 deps 的 leaveForHuman 包一层。
+  // Wait for checks → merge → branch protection → rebase recovery → leave the PR (merge-flow.ts). A failed rebase recovery
+  // (MergeResult's ok:false) records one rebase event here (S09b, #274; class from mergeFailureClass, held → policy, ADR 0007)
+  // and sets rebaseEvent, so merge-flow's leaveForHuman then skips its default merge event — one failure, one event (this
+  // ticket's decided comment). merge-flow.ts can't change (ADR 0003), so the leaveForHuman in its deps is wrapped here.
+  // 等完检查、合并前直接被 main-broken 挡下（merge-flow 的 holdOf）也归 policy：withMergeEvents 把 mainBrokenHold 一起包上，
+  // 返回非空（含 fail-closed）时 leaveForHuman 记 merge / policy，和 rebase 路径的 held → policy 一致（ADR 0007）。
+  // A direct main-broken hold after the checks (merge-flow's holdOf) is policy too: withMergeEvents also wraps mainBrokenHold,
+  // so a non-empty result (fail-closed included) makes leaveForHuman record merge / policy, matching held → policy on the rebase path (ADR 0007).
+  let rebaseEvent = false;
   const r = await mergeWhenReady(
-    { issueId: issue.id, pr, chainOk, brokenOut: forceRebase ? M.mainFixedRebase : `${integrityBroken()}。`, rebase: () => untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host), undefined, { comment: limitedComment(issue.id) }) },
-    mergeDeps(issue, pr, host),
+    {
+      issueId: issue.id,
+      pr,
+      chainOk,
+      brokenOut: forceRebase ? M.mainFixedRebase : `${integrityBroken()}。`,
+      rebase: async () => {
+        const rr = await untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host), undefined, { comment: limitedComment(issue.id) });
+        if (!rr.ok) {
+          recordIssueFailure(rr.reason, { issue: issue.id, phase: "rebase", class: mergeFailureClass(rr), notify: "leftForHuman" });
+          rebaseEvent = true;
+        }
+        return rr;
+      },
+    },
+    withMergeEvents(mergeDeps(issue, pr, host), (reason, event) => leaveForHuman(issue, pr, reason, event), () => rebaseEvent),
   );
   if (r === "left") return "left";
   await gitRemote(["push", REMOTE, "--delete", issue.branch]);
@@ -3017,9 +3133,17 @@ function start(issue: Issue, resume = false) {
     const [outcome] = resume
       ? [undefined]
       : await Promise.allSettled([
-          untilAuthRecovered(`#${issue.id}`, () => untilAfterLimit(`#${issue.id}`, () => retryTransient(`#${issue.id}`, () => build(issue)), () => pushIfAhead(issue), { comment: limitedComment(issue.id) }), {
+          untilAuthRecovered(`#${issue.id}`, () => untilAfterLimit(`#${issue.id}`, () => retryTransient(`#${issue.id}`, () => build(issue), {
+            // 临时错误每次重跑记一条 transient 事件（S09b，#274）：onRetry 只在真正等待并重跑时回调，认证失效和时长超限不会重跑、不记。
+            // Each transient rerun records one transient event (S09b, #274): onRetry fires only when it truly waits and reruns — auth failures and time-limit hits never rerun and record nothing.
+            onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "build", class: "transient", retry: n }),
+          }), () => pushIfAhead(issue), { comment: limitedComment(issue.id) }), {
             fingerprint: credentialsFingerprint,
-            onDown: onAuthDown,
+            // 认证失效记一条 credential 事件（S09b，#274；#62 定了不发通知），onAuthDown 本身不改签名。 / The auth outage records one credential event (S09b, #274; #62 decided no notification); onAuthDown itself keeps its signature.
+            onDown: (reason) => {
+              recordAuthDown(issue.id, "build", reason);
+              onAuthDown(reason);
+            },
             onUp: () => {
               agentAuthDown = undefined;
             },
@@ -3032,8 +3156,14 @@ function start(issue: Issue, resume = false) {
     // Each ticket is guarded separately: one ticket's landing error (network, a human merging or deleting the branch mid-run, etc.) doesn't crash the whole run.
     await withHost(async (host) => {
       try {
-        await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeMerging(issue, host)));
+        await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeMerging(issue, host)), {
+          // 落地的临时错误每次重跑同样记一条 transient 事件（S09b，#274）。 / Landing's transient reruns record one transient event each as well (S09b, #274).
+          onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "land", class: "transient", retry: n }),
+        });
       } catch (e) {
+        // 落地兜底出口记一条失败事件（S09b，#274）：重跑次数用尽或不可重跑的错误在这里打 stuck、发 stuck 通知。
+        // The landing fallback exit records one failure event (S09b, #274): attempts exhausted or not retriable, this exit labels stuck and sends the stuck notification.
+        recordIssueFailure(e, { issue: issue.id, phase: "land", notify: "stuck" });
         logErrorDetail(ERROR_LOG, t(`#${issue.id} 落地`, `#${issue.id} landing`), e, appendFileSync);
         const reason = errorLine(e);
         console.error(t(`  ✗ #${issue.id} 落地出错：`, `  ✗ #${issue.id} landing failed: `) + reason);
@@ -3180,16 +3310,24 @@ async function schedule(): Promise<ScheduleResult> {
       // Per-ticket spend cap (#151): the prep session never started (a BudgetExceeded thrown by runAgent before a session opens). The ticket is stopped —
       // markStuck comments the spend and the cap and sends the stuck notification — without taking the error exit below: it still falls through to prepTried.set, so this pass doesn't retry the ticket.
       if (e instanceof BudgetExceeded) {
-        markStuck(String(issue.number), M.ticketBudget(formatK(e.used), formatK(e.limit), LABEL.stuck));
+        // 花费超限记一条事件（S09b，#274）：classifyFailure 自动归 resource；随后的 markStuck 传 null，一条失败只记一条。
+        // The spend cap records one event (S09b, #274): classifyFailure classes it resource; the markStuck below then passes null — one failure, one event.
+        recordIssueFailure(e, { issue: String(issue.number), phase: "prep", notify: "stuck" });
+        markStuck(String(issue.number), M.ticketBudget(formatK(e.used), formatK(e.limit), LABEL.stuck), null);
         console.log(t(`  ✋ prep #${issue.number} 花费超限，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} is over its spend cap; labelled ${LABEL.stuck}`));
       } else if (e instanceof RunTimeout) {
         // 阶段时长超限（S03，#206）：同样停下这张票，评论写明哪个阶段、限多少秒。 / Stage time limit hit (S03, #206): stop the ticket the same way, the comment naming the stage and the limit.
+        // 时长超限同样先记事件再 markStuck（null），类别自动归 resource。 / A time-limit hit records its event first too, then markStuck (null); the class lands resource automatically.
+        recordIssueFailure(e, { issue: String(issue.number), phase: "prep", notify: "stuck" });
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
-        markStuck(String(issue.number), M.runTimeout(e.message, LABEL.stuck));
+        markStuck(String(issue.number), M.runTimeout(e.message, LABEL.stuck), null);
         console.log(t(`  ✋ prep #${issue.number} ${e.message}，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} ${e.message}; labelled ${LABEL.stuck}`));
       } else {
         const limit = limitWait(e);
         if (limit) {
+          // 撞用量限额记一条事件（S09b，#274，本票 decided 评论）：和花费超限同是配额类，归 resource、notify 带 limited。
+          // Hitting the usage limit records one event (S09b, #274, this ticket's decided comment): a quota like the spend cap, so resource, with limited as the notify.
+          recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: "usage limit", notify: "limited" });
           const until = new Date(limit.until).toLocaleString();
           console.log(t(`  ⏸ prep #${issue.number} 撞上用量限额，${limit.why}${until} 前不再 prep`, `  ⏸ prep #${issue.number} hit the usage limit; ${limit.why}no more prep until ${until}`));
           prepLimitedUntil = limit.until;
@@ -3208,12 +3346,17 @@ async function schedule(): Promise<ScheduleResult> {
           const hits = nextAuthHits(prepAuthHits.get(issue.number), credentialsFingerprint());
           if (!authHitCapped(hits)) {
             prepAuthHits.set(issue.number, hits);
+            // 认证失效记一条 credential 事件（S09b，#274；#62 定了不发通知），onAuthDown 本身不改签名。 / The auth outage records one credential event (S09b, #274; #62 decided no notification); onAuthDown itself keeps its signature.
+            recordAuthDown(String(issue.number), "prep", auth);
             onAuthDown(auth);
             break;
           }
           prepAuthHits.delete(issue.number);
           onAuthCapped();
         }
+        // 普通错误记一条不带 notify 的事件（S09b，#274）：类别交 classifyFailure（撞满 3 次落下来的认证错误自动归 credential）。
+        // An ordinary error records one event without a notify (S09b, #274): classifyFailure picks the class (an auth error that fell through at the cap lands credential automatically).
+        recordIssueFailure(e, { issue: String(issue.number), phase: "prep" });
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
         console.error(t(`  ✗ prep #${issue.number} 出错：`, `  ✗ prep #${issue.number} error: `) + errorLine(e) + t(`（详情见 ${ERROR_LOG}）`, ` (details in ${ERROR_LOG})`));
       }
@@ -3287,10 +3430,20 @@ process.on("exit", runLock.release);
 // 日志轮转（#155）：拿到锁之后清一次，主循环每轮开头再清一次，一直运行时 .sandcastle/logs/ 不再无限增长。
 // Log rotation (#155): prune once after taking the lock and again at the top of each main-loop pass, so an always-on run no longer grows .sandcastle/logs/ without bound.
 pruneLogDir();
-onInterrupt(() => ({
-  inProgress: [...running.keys()].filter((id) => !ciWaiting.has(id)),
-  waitingChecks: [...ciWaiting],
-}));
+onInterrupt(
+  () => ({
+    inProgress: [...running.keys()].filter((id) => !ciWaiting.has(id)),
+    waitingChecks: [...ciWaiting],
+  }),
+  // Ctrl-C / SIGTERM 给每张进行中的票同步写一条 cancelled 事件（S09b，#274）：signal 文本被 classifyFailure 归
+  // cancelled、reason 是 interrupt signal；recordIssueFailure 内部已包 try/catch，exit 处理里同步安全。
+  // Ctrl-C / SIGTERM records one cancelled event per in-progress ticket, synchronously (S09b, #274): classifyFailure
+  // classes the signal text cancelled with reason "interrupt signal"; recordIssueFailure already swallows its own
+  // failures, so it's sync-safe inside the exit handler.
+  (inProgress, signal) => {
+    for (const id of inProgress) recordIssueFailure(signal, { issue: id, phase: "interrupt", class: "cancelled" });
+  },
+);
 // 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的票」），
 // 再删掉本仓库上次运行留下的容器（主进程被 SIGKILL、运行中途 podman 挂掉时库来不及删）。持有运行锁，这时本仓库的容器全是孤儿；别的仓库的不碰。
 // With the default podman sandbox: first make sure podman works (on macOS with the podman machine stopped, prep used to print a long stack and end with "no tickets can start"),
