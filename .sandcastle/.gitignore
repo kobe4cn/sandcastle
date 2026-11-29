@@ -4,3 +4,7 @@
 logs/
 worktrees/
 tsconfig.json
+
+# Sandcastle：密钥、日志、worktree、验收产物，以及指向本机工具路径的 tsconfig.json
+# Sandcastle: secrets, logs, worktrees, browser-check artifacts, and tsconfig.json pointing at this machine's tool path
+artifacts/
