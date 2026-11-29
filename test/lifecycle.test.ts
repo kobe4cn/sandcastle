@@ -1,7 +1,7 @@
 // 运行的生命周期：运行锁、podman 检查、孤儿容器只删本仓库的、报错只取一行、Ctrl-C 提示、收尾兜底退出、镜像是否按当前 Containerfile 建（过期判断）。
 // Run lifecycle: run lock, podman check, orphan cleanup limited to this repo, one-line errors, the Ctrl-C notice, the exit fallback.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -95,6 +95,21 @@ describe("acquireRunLock", () => {
     writeFileSync(path, "444\n");
     if (lock.ok) lock.release();
     expect(readFileSync(path, "utf8").trim()).toBe("444");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("锁文件在但读不了（EACCES）：不当残留锁删，不接管，照旧抛错", () => {
+    const path = join(dir, "unreadable.lock");
+    writeLease(path, { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" });
+    chmodSync(path, 0o000);
+    try {
+      let lock: ReturnType<typeof acquireRunLock> | undefined;
+      expect(() => { lock = acquireRunLock(path, 111, () => false, deps()); }).toThrow(/EACCES/);
+      expect(lock?.ok).not.toBe(true);
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      chmodSync(path, 0o644);
+    }
+    expect(readBack(path)?.pid).toBe(333);
   });
 
   it("心跳：heartbeatAt 刷成新的 now，其余字段不动；文件被别人拿走后不再覆盖", () => {

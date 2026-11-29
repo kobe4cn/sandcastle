@@ -53,11 +53,17 @@ export function acquireRunLock(
 ): RunLock {
   mkdirSync(dirname(path), { recursive: true });
   const host = deps.hostname?.() ?? hostname();
+  // 只有 ENOENT（别人刚删掉）当没有、进下一轮；其他读错误（EACCES 等）照旧抛出——不当残留锁删、不接管（ADR 0009：
+  // 读不出来只能导向不接管）。release 里调用时外层 catch 兜住，照样不删。
+  // Only ENOENT (someone just deleted it) counts as absent and moves to the next round; other read errors (EACCES
+  // etc.) throw as before — never deleted as a stale lock, never taken over (ADR 0009: unreadable may only lead to
+  // not taking over). Inside release the outer catch absorbs it, so nothing is deleted there either.
   const readHeld = (): Lease | null => {
     try {
       return readLease(readFileSync(path, "utf8"), host);
-    } catch {
-      return null;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw e;
     }
   };
   let stale: number | undefined;
