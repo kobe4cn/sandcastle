@@ -346,6 +346,74 @@ describe("N1b 撞限额换档案", () => {
     expect((err2 as InstanceType<Models["AllProfilesLimited"]>).until).toBe(NOW + 60 * 60_000);
     expect(log.mock.calls.flat().join("\n")).toContain("认不出重置时间");
   });
+
+  it("认不出重置时间的报错片段先脱敏再截（#237）", async () => {
+    const redact = await import("../src/redact.ts");
+    redact.registerSecret("sk-test-FAKE-0123456789");
+    await m
+      .runWithProfile("implement", "#7", async () => {
+        throw new Error(`You've hit your limit, token sk-test-FAKE-0123456789, try later`);
+      })
+      .catch(() => {});
+    const out = log.mock.calls.flat().join("\n");
+    expect(out).toContain("认不出重置时间");
+    expect(out).not.toContain("sk-test-FAKE-0123456789");
+    expect(out).toContain("***");
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("会话日志脱敏（#237）", () => {
+  const TOKEN = "sk-test-FAKE-0123456789";
+  // vi.resetModules() 之后要再 import 一次，拿到的才是和 models.ts 同一份 redact.ts（同一个 Set）。
+  // After vi.resetModules() import it again: that's the same redact.ts instance models.ts holds (the same Set).
+  let redact: typeof import("../src/redact.ts");
+  beforeEach(async () => {
+    redact = await import("../src/redact.ts");
+    redact.resetSecretsForTest();
+  });
+  afterEach(() => redact.resetSecretsForTest());
+
+  const setUp = () => {
+    project({ profiles: { p1: claude() }, phases: phasesAll(["p1"]) });
+    m.reloadModels();
+  };
+
+  it("run 返回后按 logFilePath 把会话日志读出、脱敏、写回", async () => {
+    setUp();
+    redact.registerSecret(TOKEN);
+    const file = join(mkdtempSync(join(tmpdir(), "sc-session-")), "agent.log");
+    writeFileSync(file, `stdout 里带 token ${TOKEN}\n`);
+    const { run } = await m.runWithProfile("implement", "#7", async () => ({ ...done(), logFilePath: file }));
+    expect(run.logFilePath).toBe(file);
+    expect(readFileSync(file, "utf8")).toBe("stdout 里带 token ***\n");
+  });
+
+  it("撞限额换档案的那次 run 也改写", async () => {
+    setUp();
+    redact.registerSecret(TOKEN);
+    const file = join(mkdtempSync(join(tmpdir(), "sc-session-")), "agent.log");
+    writeFileSync(file, `token ${TOKEN}\n`);
+    const err = await m
+      .runWithProfile("implement", "#7", async () => ({ stdout: LIMIT, iterations: [], logFilePath: file }))
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(m.AllProfilesLimited);
+    expect(readFileSync(file, "utf8")).toBe("token ***\n");
+  });
+
+  it("logFilePath 指向不存在的文件：跳过，不抛错", async () => {
+    setUp();
+    const { profile } = await m.runWithProfile("implement", "#7", async () => ({ ...done(), logFilePath: "/nonexistent/agent.log" }));
+    expect(profile.name).toBe("p1");
+  });
+
+  it("logFilePath 是个目录（读不了）：只警告，会话结果照常返回", async () => {
+    setUp();
+    const dir = mkdtempSync(join(tmpdir(), "sc-session-"));
+    const { run } = await m.runWithProfile("implement", "#7", async () => ({ ...done(), logFilePath: dir }));
+    expect(run.stdout).toBe("ok");
+    expect(warn.mock.calls.flat().join("\n")).toContain("会话日志");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -900,6 +968,21 @@ describe("N1f 用量记录", () => {
     expect(lines[1]).toMatchObject({ issue: "#12", phase: "review", profile: "p1", model: "claude-opus-4-5", sessions: 1, peak: 0 });
     expect(lines[2]).toMatchObject({ issue: "#12", phase: "re-review", run: "re-review", sessions: 0 });
     for (const l of lines) expect(Object.keys(l)).toEqual(expect.arrayContaining(["issue", "phase", "profile", "model", "peak"]));
+  });
+
+  it("usage 记录整行过脱敏（#237）；redactOutput 关掉时原样", async () => {
+    const redact = await import("../src/redact.ts");
+    redact.registerSecret("sk-test-FAKE-0123456789");
+    const p = profile();
+    m.recordUsage("#12", "implement", { stdout: "", iterations: [] }, "implement sk-test-FAKE-0123456789", p);
+    redact.setRedaction(false);
+    m.recordUsage("#12", "review", { stdout: "", iterations: [] }, "review sk-test-FAKE-0123456789", p);
+    redact.resetSecretsForTest();
+    const lines = readFileSync(".sandcastle/logs/usage.jsonl", "utf8").trim().split("\n");
+    expect(lines[0]).not.toContain("sk-test-FAKE-0123456789");
+    expect(lines[0]).toContain("***");
+    expect(JSON.parse(lines[0]).run).toBe("implement ***");
+    expect(lines[1]).toContain("sk-test-FAKE-0123456789");
   });
 
   it("第三方档案的 model 是别名、env 里有对应的 ANTHROPIC_DEFAULT_*_MODEL：记成「别名→实际名」", () => {

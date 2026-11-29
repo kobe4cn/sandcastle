@@ -434,7 +434,8 @@ async function runGate<R extends ExecResult>(
     // With onLine passed, the sandbox's stdout may be only a tail (podman keeps 64KB), losing GATE_TIER at the top: use the full output accumulated here instead.
     // provider 没回调 onLine 时（第三方 provider 可能没实现）退回它返回的 stdout。
     // If the provider never called onLine (a third-party provider may not implement it), fall back to the stdout it returned.
-    // 兜底的 stdout 也去掉 ANSI 转义码，和 output() 一样是纯文本。 / Strip ANSI escape codes from the fallback stdout too, so it is plain text like output().
+    // 兜底的 stdout 也去掉 ANSI 转义码并过脱敏，和 output() 一样是纯文本、不含登记过的敏感值（#237）。
+    // Strip ANSI escape codes and redact the fallback stdout too, so it is plain text and free of registered secrets like output() (#237).
     // 门槛进程是被基础设施杀掉的（podman 断连、退出码 125 / 255、podman 断时的 137）：报「没跑成」，抛给 retryTransient 整步重跑，不打「失败」、不进 fix 会话。
     // podman 的连接错误在 r.stderr 里（门槛命令的 2>&1 在容器内）。排队的票断连时 exec 立刻失败，同样走这里。
     // If infrastructure killed the gate (podman disconnected, exit code 125 / 255, 137 while podman is down): report "didn't run" and throw to retryTransient to rerun the whole step; no "failed", no fix session.
@@ -444,7 +445,7 @@ async function runGate<R extends ExecResult>(
       console.warn(gateInfraLine(issueId, infra));
       throw new GateInfraError(infra);
     }
-    const stdout = progress.output() || stripVTControlCharacters(r.stdout);
+    const stdout = progress.output() || redactKnown(stripVTControlCharacters(r.stdout));
     // 门槛依赖的服务连不上（数据库 ECONNREFUSED、DNS 失败等，#54）：同样报「没跑成」，抛给 retryTransient，不进 fix 会话。
     // A service the gate depends on is unreachable (database ECONNREFUSED, DNS failure, etc., #54): likewise "didn't run", thrown to retryTransient, no fix session.
     const envLine = gateEnvError(r.exitCode, stdout, project.gate.envErrorPattern);

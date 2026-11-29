@@ -9,6 +9,7 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { redactKnown } from "./redact.ts";
 import { t } from "./term.ts";
 
 /**
@@ -73,7 +74,7 @@ const stamp = (ms: number) => {
 export interface GateProgress {
   /** 日志文件路径。 / Path of the log file. */
   path: string;
-  /** 传给 exec 的 onLine：去掉 ANSI 转义码后追加一行到日志文件并留在内存里。 / onLine for exec: strips ANSI escape codes, then appends the line to the log file and keeps it in memory. */
+  /** 传给 exec 的 onLine：去掉 ANSI 转义码、过脱敏后追加一行到日志文件并留在内存里。 / onLine for exec: strips ANSI escape codes and redacts, then appends the line to the log file and keeps it in memory. */
   onLine(line: string): void;
   /** 到目前为止的完整输出。 / The full output so far. */
   output(): string;
@@ -114,8 +115,9 @@ export function startGateProgress(opts: {
   return {
     path,
     onLine(raw) {
-      // 去掉 ANSI 转义码，日志文件和 output() 都是纯文本。 / Strip ANSI escape codes so the log file and output() are plain text.
-      const line = stripVTControlCharacters(raw);
+      // 去掉 ANSI 转义码、过脱敏（#237）：日志文件和 output() 都是纯文本，且不含登记过的敏感值。
+      // Strip ANSI escape codes and pass redaction (#237): the log file and output() are plain text and carry no registered secret.
+      const line = redactKnown(stripVTControlCharacters(raw));
       lines.push(line);
       if (writeFailed) return;
       // 写日志失败（磁盘满、目录被删）不能打断门槛：警告一次，之后不再写，完整输出仍留在内存里。

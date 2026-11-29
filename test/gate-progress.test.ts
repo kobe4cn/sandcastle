@@ -3,8 +3,9 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "../src/gate-progress.ts";
+import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "gate-progress-"));
@@ -70,6 +71,24 @@ describe("startGateProgress", () => {
     expect(p.output()).toBe(plain);
     expect(p.output()).not.toContain("\x1b");
     expect(readFileSync(p.path, "utf8")).toBe(`${plain}\n`);
+  });
+});
+
+describe("startGateProgress 门槛输出脱敏（#237）", () => {
+  const TOKEN = "sk-test-FAKE-0123456789";
+  beforeEach(resetSecretsForTest);
+  afterEach(resetSecretsForTest);
+
+  it("登记过的敏感值：日志文件和 output() 都不含原值，含 ***", () => {
+    registerSecret(TOKEN);
+    const p = startGateProgress({ issueId: "5", logDir: tmp(), log: () => {} });
+    p.onLine(`\x1b[31mFAIL\x1b[39m connect failed with token ${TOKEN}`);
+    p.stop();
+    expect(p.output()).not.toContain(TOKEN);
+    expect(p.output()).toContain("***");
+    const file = readFileSync(p.path, "utf8");
+    expect(file).not.toContain(TOKEN);
+    expect(file).toContain("***");
   });
 });
 
