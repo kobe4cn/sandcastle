@@ -95,6 +95,17 @@ describe("delivery-state", () => {
     expect(deliveryDecision(open, matching, "f".repeat(40))).toEqual({ kind: "continue", id: "258-1" });
   });
 
+  it("本地状态里的「结论性」字段不进决策：phaseResult ok / reviewedSha / pr 都不影响续跑还是新开（验收标准 3）", () => {
+    const open = { id: "258-1", ended: false };
+    const endedMark = { id: "258-1", ended: true };
+    // 本地状态说自己「成功过」（门槛、评审、PR 全有）：决策照样只看 forge 上的标记，不带出任何「已通过」结论。
+    // The local state claims success (gate, review, PR all present): the decision still looks only at the forge marks and never carries a "passed" conclusion out.
+    const rosy = { ...full(dir), delivery: "258-1", phaseResult: "ok" };
+    expect(deliveryDecision(open, rosy, rosy.headSha)).toEqual({ kind: "continue", id: "258-1", local: rosy });
+    expect(deliveryDecision(endedMark, rosy, rosy.headSha)).toEqual({ kind: "new" });
+    expect(deliveryDecision(null, rosy, rosy.headSha)).toEqual({ kind: "new" });
+  });
+
   it("saveDeliveryState → readDeliveryState 往返一致，落在 .sandcastle/logs/deliveries/<票号>.json", () => {
     saveDeliveryState(dir, full(dir));
     expect(existsSync(join(dir, ".sandcastle/logs/deliveries/258.json"))).toBe(true);
