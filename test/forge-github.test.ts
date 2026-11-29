@@ -230,6 +230,14 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
   });
 
+  it("issue / prReviewComments 在 gh 出错时把错误抛出去（不像 viewPr 返回 null，由调用方捕获）", () => {
+    const forge = githubForge(() => {
+      throw Object.assign(new Error("gh"), { stderr: "HTTP 404" });
+    });
+    expect(() => forge.issue("99")).toThrow();
+    expect(() => forge.prReviewComments("99")).toThrow();
+  });
+
   it("commentIssueAs 用 agent token 发评论：GH_TOKEN 覆盖、GITHUB_TOKEN 删掉、正文走临时文件不出现在 argv、发完删掉", () => {
     vi.stubEnv("GITHUB_TOKEN", "host-secret");
     let seen: { args: string[]; env?: NodeJS.ProcessEnv; fileBody?: string; file: string } | undefined;

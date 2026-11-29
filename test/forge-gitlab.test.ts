@@ -148,6 +148,10 @@ describe("gitlabForge 发给 glab 的参数", () => {
     ]);
   });
 
+  it("issue：票不存在时 glab 的错误原样抛出（由调用方捕获）", () => {
+    expect(() => failingGlab('HTTP 404: {"message":"404 Issue Not Found"}').issue("99")).toThrow();
+  });
+
   it("labelActor 读 resource_label_events：action 为 add 且标签名匹配的取最后一个（跨页，中间夹着 remove 和别的标签）", () => {
     const event = (action: string, name: string | null, username: string | null) =>
       JSON.stringify({ action, label: name === null ? null : { name }, user: username === null ? null : { username } });
