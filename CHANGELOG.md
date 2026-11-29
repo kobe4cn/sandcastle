@@ -1,6 +1,11 @@
 # 更新记录
 
-## Unreleased
+## 0.3.7
+
+升级注意：
+- 自己实现 `Forge` 接口的用户要补上 `viewerLogin()`（宿主机身份的登录名），评论标记只认它写的。`tokenLogin`、`labelActor` 是可选方法。
+- agent 身份（`agentLogin` / `agentApp.botLogin`）开的票和写的 `/sandcastle` 不再算可信。prep 拆出的子票由宿主机自动背书，其他 agent 开的票要人打 `sandcastle:trusted` 才会被调度。
+- 建议给 agent 配一个独立身份：GitHub 配 `agentApp`（见 docs/config.md），GitLab 用 project access token，再配上 `agentLogin`。`sandpipe doctor` 的「agent 身份」一项会给出要填的值。
 
 - agent 身份分离（七）：`sandpipe doctor` 在没配 `agentLogin` 时警告并给出要填的登录名。token 查到的 agent 登录名和宿主机不同、但配置没认下这个身份（`agentLogin` 没配，或配得和查到的对不上）时，「agent 身份」一项从通过改为警告：detail 写明两边的登录名，修复步骤直接给出要配的值（`agentLogin: "<查到的登录名>"`）——不配的话 agent 打的 `sandcastle:trusted` 标签、开的票、写的 `/sandcastle` 仍按有写权限算可信。配了 `agentApp` 的项目行为不变（`agentLogin` 恒取 `botLogin`，同一账号仍报不通过）（closes #202）
 
