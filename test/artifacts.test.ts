@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildManifest, localArtifactStore, sha256File, verifyArtifactRefs, verifyManifest } from "../src/artifacts.ts";
+import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyArtifactRefs, verifyManifest } from "../src/artifacts.ts";
+import type { DeliveryState } from "../src/delivery-state.ts";
 import { LOG_MAX_AGE_DAYS } from "../src/log-rotate.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -46,6 +47,19 @@ const META = {
   browserAt: "browser-ccc",
   createdAt: "2026-11-29T00:00:00.000Z",
 };
+/** 造一份最小交付状态（只填必填字段），artifacts 可选。 / Make a minimal delivery state (required fields only), artifacts optional. */
+const deliveryState = (issue: string, artifacts?: { manifestPath: string; sha: string }[]): DeliveryState => ({
+  repo: "/tmp/repo",
+  issue,
+  delivery: `${issue}-20261129040506`,
+  attempt: 1,
+  phase: "gate",
+  phaseResult: "ok",
+  attempts: 1,
+  baseSha: "base-000",
+  headSha: "head-111",
+  ...(artifacts ? { artifacts } : {}),
+});
 
 describe("artifacts", () => {
   it("目录布局是 .sandcastle/artifacts/<票>/<交付>/<尝试>；清单落盘读回、校验 ok，headSha / reviewedSha / browserAt 都记进清单", () => {
@@ -123,6 +137,33 @@ describe("artifacts", () => {
     const manifestPath = store.writeManifest(dir, buildManifest(dir, { ...META, issue: "290", attempt: 1 }));
     writeFileSync(join(dir, "shots/01-login.png"), "pngX");
     expect(verifyArtifactRefs([{ manifestPath, sha: sha256File(manifestPath) }], store)).toMatchObject({ ok: false });
+  });
+
+  // 恢复合并的整体判定（S09c-3，#291）：本地交付状态整份丢失（null）不过关，没记产物通过，记了产物按
+  // verifyArtifactRefs 判。/ The overall resume-merge verdict (S09c-3, #291): a wholly missing local delivery state
+  // (null) fails, no recorded artifacts passes, and recorded artifacts follow verifyArtifactRefs.
+  it("resumeMergeVerdict：本地交付状态整份丢失（null）不过关，reason 为 local delivery state missing", () => {
+    expect(resumeMergeVerdict(null)).toEqual({ ok: false, reason: "local delivery state missing" });
+  });
+
+  it("resumeMergeVerdict：状态存在但没记 artifacts 时通过", () => {
+    expect(resumeMergeVerdict(deliveryState("291"))).toEqual({ ok: true });
+  });
+
+  it("resumeMergeVerdict：状态记了 artifacts 且完好时通过", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const dir = stocked(store.dir("291", "291-20261129040506", 1));
+    const manifestPath = store.writeManifest(dir, buildManifest(dir, { ...META, issue: "291", attempt: 1 }));
+    expect(resumeMergeVerdict(deliveryState("291", [{ manifestPath, sha: sha256File(manifestPath) }]), store)).toEqual({ ok: true });
+  });
+
+  it("resumeMergeVerdict：清单缺失时不过关，结论与 verifyArtifactRefs 一致", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const missing = join(store.dir("291", "291-20261129040506", 1), "manifest.json");
+    const refs = [{ manifestPath: missing, sha: "whatever" }];
+    expect(resumeMergeVerdict(deliveryState("291", refs), store)).toEqual(verifyArtifactRefs(refs, store));
   });
 
   it("prune 删掉超过 14 天的 <票>/<交付> 目录（14 天整保留），删完空的票目录也删", () => {
