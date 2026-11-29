@@ -57,6 +57,14 @@ export function gateEnvLine(issueId: string, line: string): string {
 }
 
 /**
+ * 门槛撞上资源超限时的一行（S09c-1，#289）：不算门槛失败（不进 fix 会话），打 stuck 等人调大限额后重跑。
+ * The line when the gate hits a resource limit (S09c-1, #289): not a gate failure (no fix session); the ticket is marked stuck until a human raises the cap and reruns.
+ */
+export function gateResourceLine(issueId: string, line: string): string {
+  return t(`  ⚠ #${issueId} 门槛撞上资源超限（${line}），不算门槛失败，打 stuck、不进 fix`, `  ⚠ #${issueId} the gate hit a resource limit (${line}); not a gate failure — marked stuck, no fix session`);
+}
+
+/**
  * 票落地时门槛偶发失败记入了哪些 flaky 票（可能是复用的老票，所以说「记入」）；没有票时返回 undefined，不打。
  * Which flaky tickets the gate's flaky failures were recorded in when the ticket lands (may be reused existing tickets, hence "recorded in"); undefined when there are none, so nothing is printed.
  */

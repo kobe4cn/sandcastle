@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { messages } from "../src/i18n.ts";
 import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
-  parseContainers, podmanProblem, removeOrphanContainers, retryTransient, untilAuthRecovered, waitForPodman,
+  parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -403,6 +403,80 @@ describe("时长超限不重跑（S03，#206）", () => {
     const e = Object.assign(new Error("stage gate-1 timed out"), { name: "RunTimeout" });
     await expect(retryTransient("#206", async () => { throw e; }, { sleep: async (ms) => void sleeps.push(ms) })).rejects.toBe(e);
     expect(sleeps).toEqual([]);
+  });
+});
+
+describe("resourceLimitLine（S09c-1，#289）", () => {
+  it("内存 / PID 超限行（runPolicy.resources.）：取第一条，保留 [sandpipe] 前缀", () => {
+    const stderr = "FAIL test/a.test.ts\n[sandpipe] 资源超限：内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）\n[sandpipe] 资源超限：进程数到了上限 100，新进程起不来（runPolicy.resources.pids）\n";
+    expect(resourceLimitLine(stderr)).toBe("[sandpipe] 资源超限：内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）");
+  });
+  it("单条命令时长行（runPolicy.timeouts.，退出码 124 的 stderr）也认", () => {
+    const stderr = "\n[sandpipe] 命令超过 60 秒（runPolicy.timeouts.commandS），已终止它的进程组（3 个进程）\n";
+    expect(resourceLimitLine(stderr)).toBe("[sandpipe] 命令超过 60 秒（runPolicy.timeouts.commandS），已终止它的进程组（3 个进程）");
+  });
+  it("没有 [sandpipe] 前缀的 runPolicy 字样不算；空 stderr 返回 null", () => {
+    expect(resourceLimitLine("内存超过上限 512 MiB（runPolicy.resources.memoryMb）")).toBeNull();
+    expect(resourceLimitLine("[sandpipe] 别的说明行")).toBeNull();
+    expect(resourceLimitLine("")).toBeNull();
+  });
+  it("英文文案：describeLimitHit / describeTimeout 的英文行也认", () => {
+    expect(resourceLimitLine("Error: the gate failed\n[sandpipe] resource limit hit: memory exceeded its 512 MiB limit and a process was OOM-killed (runPolicy.resources.memoryMb)\n"))
+      .toBe("[sandpipe] resource limit hit: memory exceeded its 512 MiB limit and a process was OOM-killed (runPolicy.resources.memoryMb)");
+    expect(resourceLimitLine("[sandpipe] command ran past 60s (runPolicy.timeouts.commandS); its process group was killed (3 processes)"))
+      .toBe("[sandpipe] command ran past 60s (runPolicy.timeouts.commandS); its process group was killed (3 processes)");
+  });
+});
+
+describe("资源超限和取消 / 阻断不自动重试（S09c-1，#289）", () => {
+  it("ResourceLimitError 原样抛出：不等待、不回调 onRetry", async () => {
+    const e = new ResourceLimitError("[sandpipe] 资源超限：内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）");
+    expect(e.name).toBe("ResourceLimitError");
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    await expect(retryTransient("#289", async () => { throw e; }, { sleep: async (ms) => void sleeps.push(ms), onRetry: (n) => retries.push(n) })).rejects.toBe(e);
+    expect(sleeps).toEqual([]);
+    expect(retries).toEqual([]);
+  });
+  it("错误文本带人工取消痕迹（SIGTERM / operation was aborted）：即使同时像临时错误也直接抛出", async () => {
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    const deps = { sleep: async (ms: number) => void sleeps.push(ms), onRetry: (n: number) => retries.push(n) };
+    // 文本同时带 podman 断连（TRANSIENT 认得）和取消痕迹：防御在前，不进等待也不进 onRetry。
+    // The text carries both a podman disconnect (TRANSIENT matches) and a cancel mark: the defense comes first — no waiting, no onRetry.
+    const sig = new Error("Cannot connect to Podman. Please verify your connection\npodman exec failed: The operation was aborted");
+    const abort = new Error("Cannot connect to Podman\nError: AbortError: The operation was aborted due to timeout");
+    const term = new Error("ssh: handshake failed\nError: child process killed by SIGTERM");
+    await expect(retryTransient("#289", async () => { throw sig; }, deps)).rejects.toBe(sig);
+    await expect(retryTransient("#289", async () => { throw abort; }, deps)).rejects.toBe(abort);
+    await expect(retryTransient("#289", async () => { throw term; }, deps)).rejects.toBe(term);
+    expect(sleeps).toEqual([]);
+    expect(retries).toEqual([]);
+  });
+  it("错误文本带 enforce 阻断文案（中英）：即使同时像临时错误也直接抛出", async () => {
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    const deps = { sleep: async (ms: number) => void sleeps.push(ms), onRetry: (n: number) => retries.push(n) };
+    const zh = new Error("Cannot connect to Podman\nrunPolicy 为 enforce：未验证的自定义沙箱不允许启动");
+    const en = new Error("Cannot connect to Podman\nrunPolicy is enforce: an unverified custom sandbox isn't allowed to start");
+    await expect(retryTransient("#289", async () => { throw zh; }, deps)).rejects.toBe(zh);
+    await expect(retryTransient("#289", async () => { throw en; }, deps)).rejects.toBe(en);
+    expect(sleeps).toEqual([]);
+    expect(retries).toEqual([]);
+  });
+  it("不带这些痕迹的临时错误照旧等待重跑（防御只挡命中的文本）", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const out = await retryTransient(
+      "#289",
+      async () => {
+        if (++calls === 1) throw new Error("fatal: unknown error occurred while reading the configuration files");
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms) },
+    );
+    expect(out).toBe("done");
+    expect(sleeps).toEqual([60_000]);
   });
 });
 
