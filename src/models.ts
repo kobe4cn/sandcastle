@@ -104,13 +104,41 @@ export const CLAUDE_CREDENTIALS_CLEARED: Readonly<Record<string, string>> = Obje
  * 容器级 env 里要清空的凭据，main.ts 的 sandboxFor 和 prep 的 sandbox 都展开它：总有 Claude 凭据；配了 agentApp（#188）时
  * 再加 GH_TOKEN（provider env 优先，盖掉 .sandcastle/.env 里残留的旧 token），会话里的 token 由 agentFor 按会话从 stdin 给。
  * 没配 agentApp 时就是 CLAUDE_CREDENTIALS_CLEARED，容器 env 不变。
+ * extra（S05d2，#254）是按阶段清单额外要清空的键（credentialKeysToClear 的结果）：配了清单时被任一阶段排除的键也覆盖成空串；
+ * 不传或为空时输出不变。
  * Credentials to blank in the container-level env; main.ts's sandboxFor and prep's sandbox both spread it: always the Claude
  * credentials, plus GH_TOKEN when agentApp is configured (#188) (provider env wins, overriding an old token left in
  * .sandcastle/.env); the session's token comes from agentFor over stdin. Without agentApp it is exactly
  * CLAUDE_CREDENTIALS_CLEARED, so the container env is unchanged.
+ * extra (S05d2, #254) lists further keys to blank per the phase allow-list (credentialKeysToClear's output): with the list
+ * configured, keys excluded by any phase are also overridden with empty strings; without it the output is unchanged.
  */
-export function containerCredentialsCleared(agentApp: boolean): Record<string, string> {
-  return agentApp ? { ...CLAUDE_CREDENTIALS_CLEARED, GH_TOKEN: "" } : { ...CLAUDE_CREDENTIALS_CLEARED };
+export function containerCredentialsCleared(agentApp: boolean, extra?: readonly string[]): Record<string, string> {
+  const base = agentApp ? { ...CLAUDE_CREDENTIALS_CLEARED, GH_TOKEN: "" } : { ...CLAUDE_CREDENTIALS_CLEARED };
+  return extra && extra.length > 0 ? { ...base, ...Object.fromEntries(extra.map((k) => [k, ""])) } : base;
+}
+
+/**
+ * 凭据全集（S05d2，#254）：.sandcastle/.env 里有值的键 ∪ Claude 的两个凭据键（容器级 env 总要清空它们，无论 .env 列没列）
+ * ∪ forge 的 token 键（agentApp 现签的安装 token 用它，#188）。排序去重。main.ts 用它喂 phaseCredentials 算各阶段允许的键。
+ * The full credential set (S05d2, #254): the valued keys of .sandcastle/.env ∪ Claude's two credential keys (always blanked in
+ * the container-level env whether or not .env lists them) ∪ the forge's token key (for the installation token agentApp mints,
+ * #188). Sorted and deduped. main.ts feeds it to phaseCredentials to compute each phase's allowed keys.
+ */
+export function credentialUniverse(tokenEnv?: string): string[] {
+  return [...new Set([...Object.keys(sandcastleEnv()), ...CLAUDE_CREDENTIALS, ...(tokenEnv ? [tokenEnv] : [])])].sort();
+}
+
+/**
+ * 容器级 env 要额外清空的键（S05d2，#254）：全集里不在 containerKeys（所有阶段都允许的键）里的每一个——库里没法让 .env 的键
+ * 不进 `podman run -e`，只能空串覆盖，所以会话和门槛里还要 env -u（拿到的是空串而不是没有变量）。
+ * Keys to blank additionally in the container-level env (S05d2, #254): every universe key not among containerKeys (the keys
+ * every phase allows) — the library can't keep an .env key out of `podman run -e`, only override it with an empty string, so
+ * sessions and gates still env -u it (an empty string rather than a missing variable).
+ */
+export function credentialKeysToClear(universe: readonly string[], containerKeys: readonly string[]): string[] {
+  const keep = new Set(containerKeys);
+  return universe.filter((k) => !keep.has(k));
 }
 
 /** claude-code 撞订阅限额的报错，如「You've hit your 5-hour limit · resets 6:20am (UTC)」。 */
@@ -395,6 +423,11 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * ghToken（#188，配了 agentApp 时 runAgent 传入的 GitHub App 安装 token）：两种档案都加进 stdin 凭据行（排在 Claude 凭据后面），
  * 别家档案原来 creds 为空、直接走 envPrefix 的分支也因此走 read/export，照旧 `env -u` 掉 Claude 凭据。
  *
+ * allowed（S05d2，#254，配了 runPolicy.credentials.allow 时 runAgent 传入的本阶段允许凭据，键→现读的值，允许了但当前没有值的键值是 ""）：
+ * 受管键（credentialUniverse）里本阶段允许且有值的每个都走同样的 read/export 从 stdin 注入，其余受管键全部 `env -u`；
+ * ghToken 的键不在 allowed 里时不并入（token 不进这次会话）。第三方档案仍不给 Claude 的两个键，和清单无关。
+ * 参数不传（没配清单）时命令行和 stdin 与原来逐字相同。
+ *
  * Profile env goes in front of the command because sandbox.run in createSandbox ignores the agent provider's env: `env -u … K=V claude --settings … …`,
  * plus SANDCASTLE_PROFILE. The command runs under sh -c in the container; `${VAR}` becomes "$VAR", so secrets never appear on the host's command line.
  * `--settings` carries NO_ATTRIBUTION_SETTINGS: Claude's built-in attribution is off (the same for every profile and for resumed sessions).
@@ -405,6 +438,11 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * ghToken (#188, the GitHub App installation token runAgent passes when agentApp is configured): added to the stdin credential lines for both kinds of
  * profiles (after the Claude credentials); other vendors' profiles, whose creds used to be empty so the command went straight through envPrefix, take the
  * read/export path too, still `env -u`ing the Claude credentials.
+ *
+ * allowed (S05d2, #254, the phase's allowed credentials runAgent passes when runPolicy.credentials.allow is configured, key → freshly read value, ""
+ * for a key allowed but currently without one): every managed key (credentialUniverse) allowed for this phase with a value goes over stdin through the
+ * same read/export, and every other managed key is `env -u`'d; when ghToken's key isn't in allowed the token stays out of this session. Third-party
+ * profiles still never get Claude's two keys, list or not. Without the parameter (no list configured) the command line and stdin are byte-for-byte as before.
  */
 export function agentFor(
   profile: Profile,
@@ -412,6 +450,7 @@ export function agentFor(
   phase?: Phase,
   onModelUsage?: (mu: Record<string, ModelUsageEntry>) => void,
   ghToken?: string,
+  allowed?: Record<string, string>,
 ): sandcastle.AgentProvider {
   const base = sandcastle.claudeCode(profile.model, { env, ...(profile.effort ? { effort: profile.effort } : {}) });
   // SANDCASTLE_PHASE 给 .claude/hooks/sandcastle-context.mjs：上下文到预算时按阶段给出不同的收尾要求。
@@ -451,6 +490,30 @@ export function agentFor(
         throw new Error(t(`agentFor 只认 claude 开头的命令，拿到的是「${cmd.command.slice(0, 40)}」`, `agentFor only knows commands starting with claude, got "${cmd.command.slice(0, 40)}"`));
       }
       const bare = `claude --settings ${shellQuote(JSON.stringify(NO_ATTRIBUTION_SETTINGS))} ${cmd.command.slice("claude ".length)}`;
+      // 配了清单（S05d2，#254）：本阶段允许且有值的受管键从 stdin 注入、其余受管键 env -u，ghToken 的键不在清单里就不给。
+      // 受管键并上 allowed 的键：main 的全集按 forge.tokenEnv 算，GH_TOKEN 无条件算受管（GitHub 的 token 键；GitLab 没有 agentApp，
+      // env -u 一个容器里没有的键是无操作），保证被排除的键在会话里是 unset 而不是容器级的空串。
+      // With the list configured (S05d2, #254): the managed keys allowed for this phase with a value go over stdin and the rest are
+      // env -u'd; ghToken stays out when its key isn't in the list. The managed set is unioned with allowed's keys: main's universe
+      // uses forge.tokenEnv, while GH_TOKEN always counts as managed (GitHub's token key; GitLab has no agentApp, and env -u on a key
+      // absent from the container is a no-op), so an excluded key is unset in the session rather than the container's empty string.
+      if (allowed !== undefined) {
+        const managed = [...new Set([...credentialUniverse("GH_TOKEN"), ...Object.keys(allowed)])].sort();
+        const given = new Map<string, string>();
+        for (const k of managed) {
+          if (!allowed[k] || (profile.thirdParty && (CLAUDE_CREDENTIALS as readonly string[]).includes(k))) continue;
+          given.set(k, allowed[k]);
+        }
+        if (ghToken && allowed.GH_TOKEN !== undefined) given.set("GH_TOKEN", ghToken);
+        const entries = [...given];
+        const reads = entries.map((_, i) => `IFS= read -r __c${i}; `).join("");
+        const exports = entries.length > 0 ? `export ${entries.map(([k], i) => `${k}="$__c${i}"`).join(" ")}; ` : "";
+        return {
+          ...cmd,
+          command: `${reads}${exports}${entries.length > 0 ? "exec " : ""}${envPrefix(managed.filter((k) => !given.has(k)))}${bare}`,
+          stdin: entries.map(([, v]) => `${v}\n`).join("") + (cmd.stdin ?? ""),
+        };
+      }
       // ghToken 是 #188 的 GitHub App 安装 token：两种档案都要（agent 在沙箱里读写 issue / PR 全靠它）。
       // ghToken is #188's GitHub App installation token: both kinds of profiles need it (the agent reads and writes issues / PRs with it).
       const creds: [string, string][] = [
