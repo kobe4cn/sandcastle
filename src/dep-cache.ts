@@ -18,6 +18,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
+import type { EnvRecord } from "./env-fingerprint.ts";
 import { t } from "./term.ts";
 
 /**
@@ -140,4 +141,16 @@ export function withoutCached(copy: string[], paths: string[]): string[] {
   const norm = (p: string): string => p.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
   const cached = new Set(paths.map(norm));
   return copy.filter((p) => !cached.has(norm(p)));
+}
+
+/**
+ * env.jsonl 逐沙箱记录里的缓存字段（S06d 验收 3）：没配 install.cache 是 `"off"`，命中是 `"hot"`，否则是 `"cold"`；有缓存键时才带 `key`。
+ * 拿不到键（arch / toolchain / lockHash 缺一）时按冷安装跑，记成 `"cold"`、不带 key。
+ * The cache fields of env.jsonl's per-sandbox record (S06d criterion 3): `"off"` when install.cache isn't configured, `"hot"` on a hit, `"cold"` otherwise;
+ * `key` only when there is a cache key. Without a key (arch / toolchain / lockHash missing) the install runs cold and is recorded as `"cold"` with no key.
+ */
+export function cacheFields(configured: boolean, key: string | undefined, hit: boolean): Pick<EnvRecord, "cache" | "key"> {
+  if (!configured) return { cache: "off" };
+  const cache = hit ? "hot" : "cold";
+  return key === undefined ? { cache } : { cache, key };
 }
