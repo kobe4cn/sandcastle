@@ -32,6 +32,7 @@ import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, probeTc
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
 import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
 import { formatMount, stageMounts } from "./sandbox/mounts.ts";
+import { allowList, extraHosts, networkScope } from "./sandbox/network.ts";
 import { trySh, type TryResult } from "./shell.ts";
 import { isAgentLogin } from "./trust.ts";
 import { latestVersion, newer, VERSION } from "./version.ts";
@@ -364,6 +365,13 @@ export async function diagnose(opts: {
       const detail = [...s.mounts.map(formatMount), ...s.risks.map((r) => `${r.level === "high" ? "⚠ " : ""}${r.text}`)].join(t("；", "; "));
       add(`${t("挂载", "Mounts")} ${s.stage}`, "ok", detail);
     }
+    // 网络范围（S04b，#219）：所有阶段用同一个 provider，网络相同，列一行；白名单和 provider 用同一个 allowList / extraHosts。只报告、按通过，default 下带 ⚠。
+    // Network scope (S04b, #219): every stage uses the same provider and so the same network, listed once; the allow-list comes from the same allowList / extraHosts the provider uses. Report only, passing; ⚠ under default.
+    const networkMode = project.runPolicy.network?.mode ?? "default";
+    const remotes = run("git", ["-C", cwd, "remote", "-v"]);
+    const models = existsSync(join(cwd, ".sandcastle", "models.json")) ? readFileSync(join(cwd, ".sandcastle", "models.json"), "utf8") : undefined;
+    const scope = networkScope(networkMode, allowList(extraHosts(models, remotes.ok ? remotes.out : "")));
+    add(t("网络（所有阶段）", "Network (all stages)"), "ok", `${scope.high ? "⚠ " : ""}${scope.text}`);
   }
 
   // ---- 凭据读取路径 ---- / Credential read paths

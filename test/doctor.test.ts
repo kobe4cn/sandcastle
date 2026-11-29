@@ -128,6 +128,7 @@ describe("diagnose", () => {
       "挂载 prep": "ok",
       "挂载 票（implement / review / revise / fix / re-review / 门槛 / rebase）": "ok",
       "挂载 main 兜底检查": "ok",
+      "网络（所有阶段）": "ok",
       "凭据读取路径 私钥": "ok",
       "凭据读取路径 remote URL": "ok",
       项目知识: "warn",
@@ -658,22 +659,34 @@ describe("diagnose：运行策略", () => {
     expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(2);
   });
 
-  it("compat + network.mode：warn，detail 写不支持", async () => {
+  it("compat + credentials.allow：warn，detail 写不支持", async () => {
     const root = readyRepo();
-    setPolicy(root, '{ mode: "compat", network: { mode: "internal" } }');
+    setPolicy(root, '{ mode: "compat", credentials: { allow: { review: [] } } }');
     const checks = await run(root);
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "compat" });
-    expect(check(checks, "运行策略 network.mode")).toMatchObject({ level: "warn", detail: "生效值 internal；不支持；compat", fix: undefined });
+    expect(check(checks, "运行策略 credentials.allow")).toMatchObject({ level: "warn", detail: "生效值 review；不支持；compat", fix: undefined });
   });
 
-  it("enforce + network.mode：fail，带删项或改 compat 的修复步骤", async () => {
+  it("enforce + credentials.allow：fail，带删项或改 compat 的修复步骤", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "enforce", credentials: { allow: { review: [] } } }');
+    expect(check(await run(root), "运行策略 credentials.allow")).toMatchObject({
+      level: "fail",
+      detail: "生效值 review；不支持；enforce",
+      fix: '删掉 credentials.allow，或把 runPolicy.mode 改成 "compat"',
+    });
+  });
+
+  it("enforce + network.mode internal（S04b）：默认 Podman 上已实施，不拦", async () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "enforce", network: { mode: "internal" } }');
-    expect(check(await run(root), "运行策略 network.mode")).toMatchObject({
-      level: "fail",
-      detail: "生效值 internal；不支持；enforce",
-      fix: '删掉 network.mode，或把 runPolicy.mode 改成 "compat"',
-    });
+    const checks = await run(root);
+    expect(check(checks, "运行策略 network.mode")).toMatchObject({ level: "ok", detail: "生效值 internal；已实施；enforce" });
+    expect(check(checks, "网络（所有阶段）")!.detail).toMatch(/^internal 网络，只能经出口代理访问白名单的 HTTPS（\d+ 项：\.anthropic\.com、/);
+  });
+
+  it("不配 network：访问清单的网络一行带 ⚠", async () => {
+    expect(check(await run(readyRepo()), "网络（所有阶段）")!.detail).toMatch(/^⚠ 不限：/);
   });
 
   it("enforce + 资源限额（S02）：默认 Podman 上已实施，不拦", async () => {
@@ -699,15 +712,15 @@ describe("diagnose：运行策略", () => {
     expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(0);
   });
 
-  it("compat + network.mode（英文项目用英文）", async () => {
+  it("compat + credentials.allow（英文项目用英文）", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
-    setPolicy(root, '{ mode: "compat", network: { mode: "internal" } }');
+    setPolicy(root, '{ mode: "compat", credentials: { allow: { review: [] } } }');
     const checks = await run(root);
     expect(check(checks, "Run policy")).toMatchObject({ level: "ok", detail: "compat" });
-    expect(check(checks, "Run policy network.mode")).toMatchObject({
+    expect(check(checks, "Run policy credentials.allow")).toMatchObject({
       level: "warn",
-      detail: "effective value internal; unsupported; compat",
+      detail: "effective value review; unsupported; compat",
     });
   });
 });
