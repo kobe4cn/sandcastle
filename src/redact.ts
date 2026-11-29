@@ -8,6 +8,7 @@
 // and values under 8 characters are skipped (so 1, true and the like stay); encoded leaks are out of scope (#208) and
 // this is no substitute for access control. The config's redactOutput (true by default) turns it off wholesale.
 import type { Forge } from "./forge.ts";
+import type { Notifier } from "./notify.ts";
 
 /** 替换敏感值用的占位符。 / The placeholder a secret is replaced with. */
 const MASK = "***";
@@ -76,4 +77,13 @@ export function redactingForge(forge: Forge, redact: (s: string) => string): For
     editPrBody: (id, body, attachments) => forge.editPrBody(id, redact(body), attachments),
     commentPr: (id, body, attachments) => forge.commentPr(id, redact(body), attachments),
   };
+}
+
+/**
+ * 包一层通知发送器：消息的 reason（可能带命令输出）先过 redact 再发出去，event / issue / url 原样保留。
+ * Wraps a notifier: the message's reason (which may carry command output) passes through redact before being sent;
+ * event / issue / url carry over as-is.
+ */
+export function redactingNotifier(inner: Notifier, redact: (s: string) => string): Notifier {
+  return (e) => inner({ ...e, reason: redact(e.reason) });
 }

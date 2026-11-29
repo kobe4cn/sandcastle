@@ -1,7 +1,8 @@
 // 脱敏纯函数与 forge 包装（#236）：假凭据只作为测试值出现，从不是真凭据。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Forge } from "../src/forge.ts";
-import { redactKnown, redactSecrets, redactingForge, registerSecret, resetSecretsForTest, setRedaction } from "../src/redact.ts";
+import type { Notification } from "../src/notify.ts";
+import { redactKnown, redactSecrets, redactingForge, redactingNotifier, registerSecret, resetSecretsForTest, setRedaction } from "../src/redact.ts";
 
 const TOKEN = "sk-test-FAKE-0123456789";
 const PREFIX_LONG = "sk-test-FAKE-0123456789abcdef";
@@ -147,5 +148,32 @@ describe("redactingForge", () => {
     expect(calls).toEqual(["9"]);
     expect(wrapped.name).toBe("fake");
     expect(wrapped.tokenEnv).toBe("GH_TOKEN");
+  });
+});
+
+describe("redactingNotifier", () => {
+  it("通知的 reason 先过脱敏，event / issue 原样保留", async () => {
+    registerSecret(TOKEN);
+    const sent: Notification[] = [];
+    const notify = redactingNotifier(async (e) => {
+      sent.push(e);
+    }, redactKnown);
+    await notify({ event: "stuck", issue: "7", reason: `失败 ${TOKEN}` });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].reason).not.toContain(TOKEN);
+    expect(sent[0].reason).toContain("***");
+    expect(sent[0].event).toBe("stuck");
+    expect(sent[0].issue).toBe("7");
+  });
+
+  it("setRedaction(false) 后 reason 原样传过去", async () => {
+    registerSecret(TOKEN);
+    setRedaction(false);
+    const sent: Notification[] = [];
+    const notify = redactingNotifier(async (e) => {
+      sent.push(e);
+    }, redactKnown);
+    await notify({ event: "stuck", issue: "7", reason: `失败 ${TOKEN}` });
+    expect(sent[0].reason).toBe(`失败 ${TOKEN}`);
   });
 });
