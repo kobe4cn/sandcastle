@@ -110,6 +110,7 @@ import {
   readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, sha256File } from "./artifacts.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
@@ -1754,12 +1755,34 @@ async function gateAndCollect(
   delivery?: { current: () => DeliveryState; bump: (patch: Partial<DeliveryState>) => void },
 ) {
   const gate = () => runGate((c, o) => sandbox.exec(c, o), issue.id, env);
+  // 门槛这次从发起到跑多久（失败事件的 durationMs，S09a #273）：排队在 runGate 内部，从外面分不开，所以含排队时间（GATE_TIME 那行才是纯跑动用时）。
+  // How long from requesting this gate run to its end (the failure event's durationMs, S09a #273): queueing happens inside runGate and can't be split out here, so it's included (the GATE_TIME line is the pure run time).
+  const gateStartedAt = Date.now();
   let gateResult = await gate();
   let fix: sandcastle.SandboxRunResult | undefined;
   let reReview: ReReview | undefined;
   let reReviewRun: sandcastle.SandboxRunResult | undefined;
   let fixHeadUnknown = false;
   if (gateResult.exitCode !== 0) {
+    // 门槛失败记一条失败事件（S09a，#273）：只观测、不影响后面的 fix；分类按 stderr 判、退出码只附记，
+    // 交付和产物从交付状态钩子取（恢复路径没有钩子就留空）。
+    // The gate failure appends one failure event (S09a, #273): observation only, never touching the fix below; the class
+    // comes from stderr with the exit code merely recorded, and the delivery / artifacts come from the state hook (absent on the resume path).
+    const gateState = delivery?.current();
+    const gateCls = classifyFailure(undefined, { phase: "gate", stderr: gateResult.stderr, exitCode: gateResult.exitCode });
+    appendEvent({
+      at: new Date().toISOString(),
+      issue: issue.id,
+      delivery: gateState?.delivery,
+      attempt: gateState?.attempt,
+      phase: "gate",
+      class: gateCls.class,
+      reason: gateCls.reason,
+      evidence: gateCls.evidence,
+      exitCode: gateResult.exitCode,
+      durationMs: Date.now() - gateStartedAt,
+      artifacts: gateState?.artifacts,
+    });
     // fix 前的 HEAD：fix 有没有新提交、复审看哪段 diff，都以它为起点。取不到就是空串，不复审也不自动合并（#73）。
     // The pre-fix HEAD: the start point for whether the fix committed and which diff the re-review sees. Empty when unreadable: no re-review and no auto-merge (#73).
     const before = await sandboxHead(sandbox);
@@ -2293,6 +2316,26 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     // 终端和评论只要一行，堆栈写进本地日志（评论里的 node_modules 堆栈对人没用）。
     // One line for the terminal and the comment; the stack goes to a local log (a node_modules stack in a comment helps nobody).
     logErrorDetail(ERROR_LOG, `#${issue.id}`, outcome.reason, appendFileSync);
+    // build 失败记一条失败事件（S09a，#273）：分类在 events.ts 的纯函数里；交付、尝试和产物从本地交付状态回读
+    // （这里拿不到 build 里的 delivery 变量），读不回就留空；阶段取 rejected 时所在的阶段，取不到写 land。
+    // The build failure appends one failure event (S09a, #273): classification lives in events.ts's pure function; the
+    // delivery, attempt and artifacts are read back from the local delivery state (build's delivery variable isn't
+    // reachable here) and stay absent when unreadable; the phase is where it was when rejected, or "land" when unknown.
+    const failedState = readDeliveryState(process.cwd(), issue.id);
+    const failedPhase = failedState?.phase ?? "land";
+    const failedCls = classifyFailure(outcome.reason, { phase: failedPhase });
+    appendEvent({
+      at: new Date().toISOString(),
+      issue: issue.id,
+      delivery: failedState?.delivery,
+      attempt: failedState?.attempt,
+      phase: failedPhase,
+      class: failedCls.class,
+      reason: failedCls.reason,
+      evidence: failedCls.evidence,
+      durationMs: deliveryAgeMs(failedState?.delivery),
+      artifacts: failedState?.artifacts,
+    });
     // 时长超限（S03，#206）的 message 已写明级别、阶段和限额，errorLine 原样用。 / A time-limit hit's message (S03, #206) already names the level, stage and limit; errorLine uses it as is.
     const why = isAgentIdleTimeout(outcome.reason)
       ? t(`agent ${AGENT_IDLE_TIMEOUT_S} 秒没有输出（空闲超时；测试或构建确实要这么久就调大 agentIdleTimeoutS）`, `agent produced no output for ${AGENT_IDLE_TIMEOUT_S}s (idle timeout; raise agentIdleTimeoutS if tests or builds really take this long)`)

@@ -52,6 +52,14 @@ _Avoid_: 交付注释、交付评论
 一份浏览器验收产物的目录档案：`.sandcastle/artifacts/<票>/<交付>/<尝试>/` 里的 `manifest.json`，记每个文件的相对路径、sha256、字节数和绑定这次交付的 `headSha` / `reviewedSha` / `browserAt`（`src/artifacts.ts`，S08c）。校验值不符或清单缺失算校验失败，但只是证据，不参与任何门槛判定；超过 14 天随日志一起清理。
 _Avoid_: 验收记录、manifest 文件
 
+**失败事件**:
+一次失败的只读记录，一行 JSON 追加写进 `.sandcastle/logs/events.jsonl`：带票号、交付、尝试、阶段、失败类别、原因、脱敏后的证据（错误首行或 stderr 末尾几行）和耗时，有产物时带产物清单引用。先接 build 失败和门槛失败两个出口，后续片再接中断退出等；只追加、不轮转，写失败只警告，不影响流水线（`src/events.ts`，S09a）。
+_Avoid_: 失败日志、错误事件
+
+**失败类别**:
+失败事件的八类分类：`code`（代码或断言失败）、`transient`（网络或服务暂时不可用）、`credential`（凭据失效）、`resource`（内存、PID、总时长或预算超限）、`policy`（策略阻断）、`cancelled`（人工取消）、`incomplete`（状态或产物不完整）、`unknown`（无法确定）。分类由纯函数按错误类型、错误文本和 stderr 信号判断，退出码不单独决定类别；判断不了的归 `unknown`。
+_Avoid_: 错误类型、失败标签
+
 **脱敏**:
 诊断和日志里只说凭据存在、不回显原值；离开流水线的文字（平台上的评论和正文、通知、报错）里已知的敏感值替换成 `***`（`src/redact.ts`，S05a）。doctor 的凭据类检查（如 remote URL 带凭据）detail / fix 只描述形状，不写 URL、用户名或 token 本身；webhook 通知的警告里也不出现 URL。
 _Avoid_: 打码、遮蔽、redacted
