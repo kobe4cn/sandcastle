@@ -34,7 +34,8 @@ export const EVENTS_FILE = ".sandcastle/logs/events.jsonl";
  * credential (invalid credentials), resource (memory / PID / total-time limits, and the budget), policy (a policy block),
  * cancelled (a human cancelled), incomplete (state or artifacts incomplete), unknown (undecidable).
  */
-export type FailureClass = "code" | "transient" | "credential" | "resource" | "policy" | "cancelled" | "incomplete" | "unknown";
+export const FAILURE_CLASSES = ["code", "transient", "credential", "resource", "policy", "cancelled", "incomplete", "unknown"] as const;
+export type FailureClass = (typeof FAILURE_CLASSES)[number];
 
 /**
  * 一条失败事件。策略阻断发生在模块顶层，那时还没有票，所以 issue / delivery 允许为空；
