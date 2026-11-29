@@ -47,3 +47,7 @@ _Avoid_: attempt、重跑、轮次
 **脱敏**:
 诊断和日志里只说凭据存在、不回显原值；离开流水线的文字（平台上的评论和正文、通知、报错）里已知的敏感值替换成 `***`（`src/redact.ts`，S05a）。doctor 的凭据类检查（如 remote URL 带凭据）detail / fix 只描述形状，不写 URL、用户名或 token 本身；webhook 通知的警告里也不出现 URL。
 _Avoid_: 打码、遮蔽、redacted
+
+**环境指纹**:
+一次运行所处环境的只读记录：镜像 ID、架构、Containerfile 哈希（工具链）、配置指纹、lockfile 哈希，逐行写进 `.sandcastle/logs/env.jsonl`，只记录、不拦截。Linux 依赖缓存的键（缓存键）由 linux 平台、架构加上这几项的哈希组成，任意一项变了键就变。
+_Avoid_: 环境信息、机器指纹、环境 ID
