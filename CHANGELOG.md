@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 资源超限不进 fix、四类失败不自动重试（S09c-1，#289）：门槛命令因内存 / PID / 单条命令时长超限终止时（stderr 带 `[sandpipe]` 且含 `runPolicy.resources.` / `runPolicy.timeouts.` 的行，如 137 + 资源行、124 + commandS 超时行），不再当门槛失败开 fix 会话——`src/main.ts` 的 `runGate` 用新纯函数 `resourceLimitLine`（`src/lifecycle.ts`）认那一行并抛新错误 `ResourceLimitError`，第一次门槛和 fix 之后的第二次门槛走同一条路，票直接打 stuck，评论（`src/i18n.ts` 新增 `resourceLimit` 中英各一条）写明超限的那一行、证据在 events.jsonl / errors.log、调大 `runPolicy` 对应项后去掉 stuck 再跑；失败事件照记（message 带超限行即判 `resource`）。`retryTransient` 对 `ResourceLimitError` 直接抛出，并加防御：错误文本带人工取消（SIGINT / SIGTERM / AbortError）或 enforce 阻断文案时直接抛出、不等待也不记重试——策略阻断、凭据失效、人工取消、资源超限都不自动重试，人工取消跨运行照旧自动续跑。docs/config 中英两份、`docs/internal/sandcastle.md` 同步。（closes #289）
+
 - 静态报告命令（S11b，#287）：新命令 `sandpipe report [<票号>]`（`src/report.ts`）。把 #286 的产物索引渲染成一份本地 HTML 报告，写到 `.sandcastle/logs/reports/<票号>.html`（不传票号写 `all.html`），结束时打印报告路径：按「票 → 交付 → 尝试」展示各次交付与尝试的阶段和结果、清单校验结论、失败事件（类别、原因、证据、退出码）、相对路径引用的截图（不拷贝文件）、`RESULT.md` 等报告文件和会话 / 门槛日志链接。只读既有数据、不写交付状态和事件（ADR 0009）；报告里来自数据的文本全部 HTML 转义，`href` / `src` 只指向 root 内的相对路径，越出的只出文本；票号不是数字时退出码 1，没有任何本地数据时只提示、退出码 0。README 中英两份、docs/config 中英、DEVELOPMENT 同步。（closes #287）
 
 - 产物索引（S11a，#286）：新模块 `src/delivery-index.ts` 的 `buildDeliveryIndex(root, issue?)` 把同一张票的本地数据按「票 → 交付 → 尝试」归并成一份只读索引——当前交付状态、各次尝试的产物清单和校验结论、对应的失败事件、该票的会话与门槛日志路径——给后面的 `sandpipe report` 用。不写任何文件、不调 `appendEvent`、不另建状态真相源（ADR 0009 / 0005）：坏事件行跳过、非数字的票 / 尝试目录忽略、越出 root 的 manifestPath 不跟，读不回的一律按「没有」。本片只有模块和测试，还没有接命令。（closes #286）

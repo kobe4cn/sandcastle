@@ -211,6 +211,8 @@ const zh = {
   sandboxError: (err: string) => `沙箱出错：${err}`,
   runTimeout: (reason: string, stuckLabel: string) =>
     `${reason}，按卡住处理（RunTimeout）。时长限制在 \`.sandcastle/sandcastle.config.ts\` 的 \`runPolicy.timeouts\` 里；确实需要更久就调大对应一项，然后去掉 ${stuckLabel} 再运行。`,
+  resourceLimit: (line: string, stuckLabel: string) =>
+    `${line}，按卡住处理（资源超限，不进 fix）。超限的是哪一项见上面那一行；证据在 \`.sandcastle/logs/events.jsonl\` 和 \`.sandcastle/logs/errors.log\`。确实需要更多资源就调大 \`.sandcastle/sandcastle.config.ts\` 里 \`runPolicy.resources\`（或 \`runPolicy.timeouts\`）的对应一项，然后去掉 ${stuckLabel} 再运行。`,
   podmanDown: (err: string) => `podman 连不上（重试多次仍失败）：${err}`,
   gateEnvDown: (line: string, stuckLabel: string) => `门槛依赖的服务连不上（\`${line}\`），重试用完仍未恢复。先把服务起来，再去掉 ${stuckLabel}。`,
   authExhausted: (line: string, stuckLabel: string) =>
@@ -450,6 +452,8 @@ const en: Messages = {
   sandboxError: (err) => `sandbox error: ${err}`,
   runTimeout: (reason, stuckLabel) =>
     `${reason}; treated as stuck (RunTimeout). Time limits live in \`runPolicy.timeouts\` in \`.sandcastle/sandcastle.config.ts\`; if it really needs longer, raise that field, then remove ${stuckLabel} and run again.`,
+  resourceLimit: (line, stuckLabel) =>
+    `${line}; treated as stuck (resource limit; no fix session). The line above names which limit was hit; the evidence is in \`.sandcastle/logs/events.jsonl\` and \`.sandcastle/logs/errors.log\`. If it genuinely needs more, raise the matching field under \`runPolicy.resources\` (or \`runPolicy.timeouts\`) in \`.sandcastle/sandcastle.config.ts\`, then remove ${stuckLabel} and run again.`,
   podmanDown: (err) => `podman unreachable (still failing after several retries): ${err}`,
   gateEnvDown: (line, stuckLabel) => `A service the gate depends on is unreachable (\`${line}\`) and still wasn't back after the retries. Bring the service up, then remove ${stuckLabel}.`,
   authExhausted: (line, stuckLabel) =>

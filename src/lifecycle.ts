@@ -233,6 +233,38 @@ export class GateEnvError extends Error {
   }
 }
 
+/**
+ * 资源超限（S09c-1，#289）：门槛命令被内存 / PID / 单条命令时长上限终止，stderr 里带着 podman.ts 追加的 [sandpipe] 行。
+ * 不是门槛失败：fix 改代码救不了限额，抛出去停掉当前尝试、打 stuck；retryTransient 也不重跑（重跑只会原样再撞一次）。
+ * message 就是那一行（保留 [sandpipe] 前缀）：events.ts 的 RESOURCE 正则靠它把失败事件判成 resource。
+ * A resource limit (S09c-1, #289): a gate command was killed by the memory / PID / per-command time cap, with the [sandpipe] line podman.ts appends in stderr.
+ * Not a gate failure: a fix can't code its way past a cap; it's thrown out to stop the current attempt and mark the ticket stuck, and never rerun by retryTransient (a rerun would just hit it again).
+ * The message is that line (the [sandpipe] prefix kept): events.ts's RESOURCE regex relies on it to classify the failure event as resource.
+ */
+export class ResourceLimitError extends Error {
+  constructor(line: string) {
+    super(line);
+    this.name = "ResourceLimitError";
+  }
+}
+
+/** 资源超限行：[sandpipe] 开头且带 runPolicy.resources. / runPolicy.timeouts.（podman.ts 的 describeLimitHit / describeTimeout 写的，中英都算）。 / A resource-limit line: starts with [sandpipe] and carries runPolicy.resources. / runPolicy.timeouts. (written by podman.ts's describeLimitHit / describeTimeout, zh and en both). */
+const RESOURCE_LIMIT_LINE = /^\[sandpipe\].*(runPolicy\.resources\.|runPolicy\.timeouts\.)/;
+
+/**
+ * 取 stderr 里第一条资源超限行（[sandpipe] 且含 runPolicy.resources. / runPolicy.timeouts.），没有返回 null。
+ * 正则和 events.ts 的 RESOURCE 各留一份：那边依赖这边（agentAuthReason），反向 import 会成环。
+ * The first resource-limit line in stderr ([sandpipe] plus runPolicy.resources. / runPolicy.timeouts.); null when there's none.
+ * The regex is a second copy beside events.ts's RESOURCE: that module depends on this one (agentAuthReason), so importing back would be a cycle.
+ */
+export function resourceLimitLine(stderr: string): string | null {
+  for (const raw of stderr.split("\n")) {
+    const line = raw.trim();
+    if (RESOURCE_LIMIT_LINE.test(line)) return line;
+  }
+  return null;
+}
+
 /** 默认的环境类错误规则。 / Default environment-error rule. */
 const GATE_ENV_DEFAULT = /ECONNREFUSED|getaddrinfo (ENOTFOUND|EAI_AGAIN)|Cannot connect to the Docker daemon|Cannot connect to Podman/;
 
@@ -443,6 +475,15 @@ export const PODMAN_TRANSIENT = new RegExp(
 export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files`, "i");
 export const TRANSIENT_RETRY_WAITS_MS = [60_000, 300_000, 900_000];
 
+// 不重试的错误文本（S09c-1，#289 的防御）：人工取消传播途中的信号 / abort 痕迹（events.ts 的 INTERRUPT 同款）和
+// enforce 阻断的首行文案（POLICY 同款，formatBlocking 写的）。命中就直接抛出，不等待也不回调 onRetry——
+// 取消是人的意图，重跑违背它；策略拒绝换次重跑也一样被拒。正则各留一份：events 依赖这边，不能反向 import。
+// Error text that is never retried (the S09c-1, #289 defense): signal / abort marks left while a human cancel propagates
+// (the same as events.ts's INTERRUPT) and an enforce block's first line (POLICY's copy, written by formatBlocking). A hit
+// throws straight out — no waiting, no onRetry: a cancel is the human's intent and a rerun defies it; a policy rejection
+// would be rejected again on rerun. The regexes are second copies: events depends on this module, so no importing back.
+export const NEVER_RETRY_TEXT = /SIGINT|SIGTERM|AbortError|operation was aborted|runPolicy 为 enforce|runPolicy is enforce/i;
+
 /**
  * 跑 fn，撞上 TRANSIENT 认得的临时错误就按 TRANSIENT_RETRY_WAITS_MS 等一会儿整步重跑，用完重试次数把错误抛出去；
  * podman 类错误（PODMAN_TRANSIENT）改成等 podman 连上再重跑。认证失效不重试（agentAuthReason）。
@@ -469,6 +510,10 @@ export async function retryTransient<T>(
       if (agentAuthReason(e) !== null) throw e;
       // 时长超限（S03，#206）也不重跑：重跑同样会超，还白占空位。 / A time-limit hit (S03, #206) isn't rerun either: it would run out again and hold the slot for nothing.
       if (e instanceof Error && e.name === "RunTimeout") throw e;
+      // 资源超限（S09c-1，#289）同样不重跑：内存 / PID 到了上限，重跑只会原样再撞一次。 / A resource limit (S09c-1, #289) isn't rerun either: at a memory / PID cap a rerun would just hit it the same way.
+      if (e instanceof ResourceLimitError) throw e;
+      // 防御（#289）：错误文本带人工取消或 enforce 阻断的痕迹时不重跑（NEVER_RETRY_TEXT 的注释）。 / Defensive (#289): an error text carrying a human cancel or an enforce block is never rerun (see NEVER_RETRY_TEXT's comment).
+      if (NEVER_RETRY_TEXT.test(message)) throw e;
       const wait = TRANSIENT_RETRY_WAITS_MS[attempt];
       if (wait === undefined || !TRANSIENT.test(message)) throw e;
       const first = message.split("\n")[0].slice(0, 160);
