@@ -1,4 +1,5 @@
 // doctor：在 onboard 刚生成的项目上跑，逐项给出结论；--fix 补建缺的标签、按 Containerfile 建缺的镜像。
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +34,9 @@ const runner =
       if (args[0] === "info" && args.includes("{{.Store.GraphRoot}}")) return { ok: true, out: `${STORE_PATH}\n` };
       return args[0] === "image" ? { ok: opts.image, out: "" } : { ok: true, out: "arm64" };
     }
+    // 配了 agentApp 时 doctor 照 main.ts 的写法经 run 取仓库名（签安装 token 要用），不能真跑 gh
+    // With agentApp configured, doctor fetches the repository name via run (as in main.ts, needed to mint installation tokens); it must not really run gh
+    if (cmd === "gh") return { ok: true, out: "acme/shop\n" };
     return trySh(cmd, args);
   };
 
@@ -40,17 +44,23 @@ const runner =
  * tokenOk=false 时用 .env 的 token 调 gh api 返回 403（模拟 token 没给 Pull requests 权限）。
  * issues 是 issue list 按接入标签（Sandcastle）返回的 open 票，mainBroken 是按 sandcastle:main-broken 返回的票号；
  * missing 里的编号 issue view 报不存在，failing 里的报网络错误，其他返回 OPEN。
+ * logins 是 agent 身份检查的两边登录名（#191）：api user 不带 env 是 viewerLogin（宿主机，host），带 GH_TOKEN 是
+ * tokenLogin（agent，agent）；默认两边不同，doctor 才全绿。
  */
 function fakeGh(
   labels: string[],
   created: string[][],
   tokenOk = true,
   tickets: { issues?: { number: number; body: string }[]; mainBroken?: number[]; missing?: number[]; failing?: number[]; listError?: boolean } = {},
+  logins: { host?: string; agent?: string } = {},
 ) {
   return githubForge((args, env) => {
     if (args[0] === "auth") return "";
     if (args[0] === "repo") return args.includes(".nameWithOwner") ? "acme/shop" : "acme/shop WRITE";
     if (args[0] === "api") {
+      // gh api user：doctor 的 agent 身份检查查两边登录名（viewerLogin 不带 env、tokenLogin 带 token）
+      // gh api user: doctor's agent identity check looks up both logins (viewerLogin without env, tokenLogin with the token)
+      if (args[1] === "user") return env?.GH_TOKEN ? (logins.agent ?? "agent-bot[bot]") : (logins.host ?? "kobe4cn");
       if (env?.GH_TOKEN !== "x" && env?.GH_TOKEN !== "y") throw new Error(`没用 .env 的 token：${env?.GH_TOKEN}`);
       if (!tokenOk && args[1]!.includes("/pulls")) throw Object.assign(new Error("gh"), { stderr: "HTTP 403: Resource not accessible by personal access token" });
       return "";
@@ -109,6 +119,8 @@ describe("diagnose", () => {
       "models.json": "ok",
       ".env": "fail",
       "平台（github）": "ok",
+      // .env 还没有：没有 agent token 可查，这一项报 ok（缺 token 由 .env 那一项报）
+      "agent 身份": "ok",
       标签: "fail",
       "Blocked by": "ok",
       // 刚 onboard 的项目没有开着的 main-broken 票
@@ -1069,5 +1081,117 @@ describe("diagnose：沙箱用到的文件是否已推送", () => {
     expect(c.level).toBe("warn");
     expect(c.detail).toContain(".claude/settings.json");
     expect(c.fix).toContain("推送");
+  });
+});
+
+describe("diagnose：agent 身份（#191）", () => {
+  /** 现生成一对 RSA 密钥，私钥 PEM 写进仓库根，返回配置里 agentApp 的字段（botLogin 默认和宿主机不同）。 */
+  function agentApp(root: string, botLogin = "sandcastle-agent[bot]") {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privateKeyPath = join(root, "agent-key.pem");
+    writeFileSync(privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    return { appId: 5970931, installationId: 186949070, privateKeyPath, botLogin };
+  }
+
+  /** 把一段字段插进生成的配置（agentApp 等）。 / Insert fields (agentApp etc.) into the generated config. */
+  const withConfig = (root: string, insert: string) => {
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace("export default defineProject({", `export default defineProject({\n  ${insert},`));
+  };
+
+  /** 假 agentFetch：签安装 token 的接口回一个未过期的 token（"x" 能过 fakeGh 的 checkAgentToken）；status 非 200 时回 message。 */
+  const mintFetch = (status = 200) =>
+    (async () =>
+      new Response(JSON.stringify(status === 200 ? { token: "x", expires_at: "2099-01-01T00:00:00Z" } : { message: "Bad credentials" }), { status })) as typeof fetch;
+
+  it("没配 agentApp、.env 的 token 和宿主机是同一个账号：agent 身份不通过，fix 写配 agentApp 或换机器人 token；大小写和 [bot] 后缀不影响判断", async () => {
+    const root = readyRepo();
+    const base = { cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, {}, { host: "kobe4cn", agent: "kobe4cn" }) };
+    const c = check(await diagnose(base), "agent 身份");
+    expect(c).toMatchObject({ level: "fail" });
+    expect(c?.detail).toContain("同一个账号");
+    expect(c?.fix).toContain("agentApp");
+    expect(c?.fix).toContain("另一个机器人账号的 token");
+    // 宿主机 Kobe4cn、token 侧 kobe4cn[bot]：转小写、去 [bot] 后缀算同一个账号
+    const cased = await diagnose({ ...base, forge: fakeGh(allLabels, [], true, {}, { host: "Kobe4cn", agent: "kobe4cn[bot]" }) });
+    expect(check(cased, "agent 身份")).toMatchObject({ level: "fail" });
+    // 两边不同账号（fakeGh 默认）：ok，detail 写两边登录名
+    const fine = await diagnose({ ...base, forge: fakeGh(allLabels, []) });
+    expect(check(fine, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("agent-bot[bot]") });
+  });
+
+  it("配了 agentApp：.env 不写 GH_TOKEN 也不报缺，平台段用签出的 token 探权限，agent 身份与宿主机不同，全部通过", async () => {
+    const root = readyRepo();
+    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root))}`);
+    writeFileSync(join(root, ".sandcastle/.env"), "CLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const checks = await diagnose({
+      cwd: root,
+      env: {},
+      run: runner({ image: true, label: containerfileHash(join(root, ".sandcastle/Containerfile")) }),
+      forge: fakeGh(allLabels, []),
+      agentFetch: mintFetch(),
+    });
+    expect(check(checks, ".env")?.level).toBe("ok");
+    expect(check(checks, "GH_TOKEN")).toMatchObject({ level: "ok" });
+    expect(check(checks, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("sandcastle-agent[bot]") });
+    expect(checks.filter((c) => c.level !== "ok")).toEqual([]);
+  });
+
+  it("私钥路径不存在：GH_TOKEN 不通过，fix 带私钥路径和 App 安装检查", async () => {
+    const root = readyRepo();
+    const app = agentApp(root);
+    withConfig(root, `agentApp: ${JSON.stringify({ ...app, privateKeyPath: join(root, "no-such-key.pem") })}`);
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), agentFetch: mintFetch() });
+    const c = check(checks, "GH_TOKEN");
+    expect(c).toMatchObject({ level: "fail" });
+    expect(c?.fix).toContain("no-such-key.pem");
+    expect(c?.fix).toContain("已安装到本仓库");
+  });
+
+  it("签 token 失败（假 fetch 回 401）：GH_TOKEN 不通过，detail 带状态码、不带凭据", async () => {
+    const root = readyRepo();
+    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root))}`);
+    writeFileSync(join(root, ".sandcastle/.env"), "CLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), agentFetch: mintFetch(401) });
+    const c = check(checks, "GH_TOKEN");
+    expect(c).toMatchObject({ level: "fail", detail: expect.stringContaining("401") });
+    // detail 里不能出现私钥内容或 JWT（凭据不进日志）
+    expect(c?.detail).not.toMatch(/PRIVATE KEY/);
+    expect(c?.detail).not.toMatch(/eyJ/);
+  });
+
+  it("配了 agentApp、agentLogin 配成宿主机账号：agent 身份不通过，fix 写改成 App 的 bot 登录名", async () => {
+    const root = readyRepo();
+    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root))}`);
+    writeFileSync(join(root, ".sandcastle/.env"), "CLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const checks = await diagnose({
+      cwd: root,
+      env: {},
+      run: runner({ image: true, label: containerfileHash(join(root, ".sandcastle/Containerfile")) }),
+      forge: fakeGh(allLabels, [], true, {}, { host: "sandcastle-agent" }),
+      agentFetch: mintFetch(),
+    });
+    const c = check(checks, "agent 身份");
+    expect(c).toMatchObject({ level: "fail" });
+    expect(c?.fix).toContain("bot 登录名");
+  });
+
+  it("平台没有 tokenLogin（GitLab 的情形）：agent 身份按无法核对报 ok", async () => {
+    const root = readyRepo();
+    const forge = { ...fakeGh(allLabels, []), tokenLogin: undefined };
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge });
+    expect(check(checks, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("无法核对") });
+  });
+
+  it("agent 身份的文案是英文（英文项目）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, {}, { host: "kobe4cn", agent: "kobe4cn" }) });
+    const c = check(checks, "Agent identity");
+    expect(c).toMatchObject({ level: "fail" });
+    expect(c?.detail).toContain("same account");
+    expect(c?.fix).toContain("another bot account");
   });
 });

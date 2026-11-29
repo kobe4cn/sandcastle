@@ -155,6 +155,16 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       probe("PR", "pulls");
       return t(`GH_TOKEN 能读 ${repo} 的 issue 和 PR（写权限要等实际改标签时才知道）`, `GH_TOKEN can read ${repo}'s issues and PRs (write access is only known when labels are actually edited)`);
     },
+    tokenLogin(token) {
+      // doctor 核对 agent 身份用（#191）：env 照 checkAgentToken 的写法，去掉宿主机的 GITHUB_TOKEN、设 GH_TOKEN=token，
+      // 免得查成宿主机自己。不缓存：token 不同结果就不同。
+      // For doctor's agent identity check (#191): the env follows checkAgentToken — drop the host's GITHUB_TOKEN and set
+      // GH_TOKEN=token so we don't look up the host itself. Never cached: different tokens give different answers.
+      const { GITHUB_TOKEN: _, ...rest } = process.env;
+      const out = gh(["api", "user", "-q", ".login"], { ...rest, GH_TOKEN: token }).trim();
+      if (!out) throw new Error(t("gh api user 没返回登录名", "gh api user returned no login"));
+      return out;
+    },
     listLabels: () => lines(gh(["label", "list", "--limit", "1000", "--json", "name", "-q", ".[].name"])),
 
     listOpenIssues(labels) {

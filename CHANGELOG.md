@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- agent 身份分离（四）：`sandpipe doctor` 检查 agent 身份与宿主机身份不同。没配 `agentApp` 时用 `.env` 的 `GH_TOKEN` 查登录名（`Forge` 接口新可选方法 `tokenLogin`，GitHub 用 `gh api user` 实现、不带缓存），与宿主机 `gh` 的登录名（`viewerLogin`）相同（转小写、去 `[bot]` 后缀再比）就报不通过，修复步骤写明建一个 GitHub App 配 `agentApp` 或换成另一个机器人账号的 token；配了 `agentApp` 时 `.env` 段不再要求 `GH_TOKEN`，平台段用 App 私钥现签一个安装 token 跑 `checkAgentToken`（私钥读不到、签 token 失败都报不通过，修复步骤带私钥路径和 App 安装 / 权限检查），并核对 `agentLogin` 不是宿主机账号（安装 token 调 `/user` 会 403，所以只用配置里的值比）。查登录名出错只警告；GitLab 查不了 token 的登录名，这一项按「无法核对」报通过（closes #191）
+
 - agent 身份分离（三）：`sandcastle:trusted` 标签查 issue timeline（`Forge` 接口新可选方法 `labelActor`，GitHub 用 `gh api …/issues/<n>/timeline` 实现，取最近一次打这个标签的人），只认宿主机身份（`viewerLogin`）或有 admin / write 权限的人打的才生效——agent 身份打的不算，timeline 里查不到打标签事件的按无效处理（fail-closed）；没实现 `labelActor` 的平台（GitLab）照旧放行。同时 agent 身份（`agentLogin`，`src/trust.ts` 的 `isAgentLogin` 剥 `app/` 前缀和 `[bot]` 后缀再比）不再是可信作者：它开的票、写的评论（包括 PR 上的 `/sandcastle` 和 Request changes）都不算，其他 bot 照旧可信。agent 开的票从此会被挡住打 `needs-triage`，要人打 `sandcastle:trusted` 才放行（这是故意的：被注入的 agent 不能自己造票再自己调度）。新增 ADR 0010（closes #190）
 
 - agent 身份分离（二）：编排器读评论标记只认宿主机身份（`gh api user` / `glab api user` 的登录名，`Forge` 接口新方法 `viewerLogin`，只缓存成功结果）写的评论——评审已过（`sandcastle:reviewed@SHA`）、reprep、限额等待这三个标记其他可信作者写的不再采纳（agent 的 token 能发评论，认它的会让它自己标记「评审已过」绕过评审）；代拍板（`<!-- sandcastle:decided -->`）是 agent 写的，另认配置的 `project.agentLogin`（连同 GitHub App 评论作者的 `name[bot]` 写法）。过滤收成 `src/forge.ts` 的纯函数 `bodiesBy`（登录名两边转小写再比），main.ts 的四个读标记调用点换成 `hostBodies` / `decidedBodies`。没配 `agentApp` / `agentLogin`、agent 又用另一个账号的 GH_TOKEN 时，agent 写的代拍板评论不再被采纳（closes #189）

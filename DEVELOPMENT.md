@@ -18,11 +18,11 @@
 | 路径 | 内容 |
 |---|---|
 | `src/cli.ts` | 命令行入口：`run`（默认）、`onboard`、`doctor`、`baseline` |
-| `src/doctor.ts` | 跑之前的检查：配置、宿主机 env 文件、PROJECT.md、浏览器验收（有网页界面时）、合并条件（有 CI workflow 却设了 `checks: "none"` 时警告）、受保护路径（列出配置的正则）、缺口清单、models.json、.env、平台登录与权限、标签、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端分支、镜像、hook、.gitignore |
+| `src/doctor.ts` | 跑之前的检查：配置、宿主机 env 文件、PROJECT.md、浏览器验收（有网页界面时）、合并条件（有 CI workflow 却设了 `checks: "none"` 时警告）、受保护路径（列出配置的正则）、缺口清单、models.json、.env、平台登录与权限、agent 的 token（配了 `agentApp` 时现签一个探权限）与 agent 身份（和宿主机不是同一个账号）、标签、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端分支、镜像、hook、.gitignore |
 | `src/main.ts` | 编排（调度、build、land）。不含项目细节，不直接调 gh |
 | `src/detect.ts` `src/onboard.ts` `src/open-questions.ts` `prompts/onboard.md` | 接入新项目：探测、生成配置、agent 补全 PROJECT.md 并写缺口清单，校验清单格式和「写到哪」的节名 |
 | `src/claude-conflict.ts` | onboard / update 遇到 `.claude/` 下本工具的文件和模板不同时：显示差异，问保留 / 覆盖 / 另存 `.new` |
-| `src/forge.ts` | **Forge** 接口：托管平台上的 issue / 标签 / PR / 合并；`viewerLogin`（宿主机登录名）和 `bodiesBy`（按登录名过滤评论正文，评论标记用，#189）、`labelActor`（最近一次给票打某个标签的人，trusted 标签查是谁打的，#190） |
+| `src/forge.ts` | **Forge** 接口：托管平台上的 issue / 标签 / PR / 合并；`viewerLogin`（宿主机登录名）和 `bodiesBy`（按登录名过滤评论正文，评论标记用，#189）、`labelActor`（最近一次给票打某个标签的人，trusted 标签查是谁打的，#190）、`tokenLogin`（token 属于哪个登录名，doctor 核对 agent 身份用，#191） |
 | `src/forges/github.ts` | GitHub 实现（gh CLI） |
 | `src/forges/gitlab.ts` | GitLab 实现（glab CLI；登录检查、标签、issue 与评论、`repoPermission`、MR 的查找 / 新建 / 读写描述 / 评论 / 合并 / 检查（pipeline job）/ 能否合并、截图附件上传、`agentGuide`） |
 | `src/merge-checks.ts` | 合并前等 forge 检查（CI）：检查结果归类、带超时的轮询 |

@@ -96,6 +96,11 @@ export interface Forge {
   viewerLogin(): string;
   /** 沙箱里 agent 用的 token 能访问当前仓库的 issue 和 PR；返回一行说明，不行就抛错，错误里写缺什么权限。 */
   checkAgentToken(token: string): string;
+  /**
+   * 用这个 token 查它属于哪个登录名（doctor 核对 agent 身份用，#191）：出错就抛。不缓存——token 不同结果就不同。
+   * Looks up which login this token belongs to (doctor's agent identity check, #191): throws on error. Never cached — different tokens give different answers.
+   */
+  tokenLogin?(token: string): string;
   /** 仓库里已有的全部标签名。 / All label names in the repo. */
   listLabels(): string[];
 
