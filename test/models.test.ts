@@ -653,6 +653,97 @@ describe("N1d 别家档案的环境变量", () => {
 });
 
 // ---------------------------------------------------------------------------
+describe("S05d2 按阶段注入凭据（#254）", () => {
+  const VAR = "SC_MODELS_TEST_PHASE_KEY";
+  const glm = () => ({
+    model: "glm-4.6",
+    limitPattern: "quota",
+    env: { ANTHROPIC_BASE_URL: "https://glm.example/api", ANTHROPIC_AUTH_TOKEN: `\${${VAR}}` },
+  });
+  const run = (p: Profile, ghToken?: string, allowed?: Record<string, string>) =>
+    m.agentFor(p, {}, "review", undefined, ghToken, allowed).buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+  let savedCreds: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    delete process.env[VAR];
+    savedCreds = Object.fromEntries(m.CLAUDE_CREDENTIALS.map((k) => [k, process.env[k]]));
+    for (const k of m.CLAUDE_CREDENTIALS) delete process.env[k];
+  });
+  afterEach(() => {
+    for (const k of m.CLAUDE_CREDENTIALS) {
+      if (savedCreds[k] === undefined) delete process.env[k];
+      else process.env[k] = savedCreds[k]!;
+    }
+  });
+
+  it("credentialUniverse：.env 的键 ∪ Claude 两个键 ∪ tokenEnv，排序去重；不传 tokenEnv 时不加", () => {
+    project({ profiles: { a: claude() }, phases: phasesAll(["a"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok\n${VAR}=k\nGH_TOKEN=envtok\n`);
+    expect(m.credentialUniverse("GITLAB_TOKEN")).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITLAB_TOKEN", VAR]);
+    expect(m.credentialUniverse()).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", VAR]);
+    project({ profiles: { a: claude() }, phases: phasesAll(["a"]) });
+    expect(m.credentialUniverse("GH_TOKEN")).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"]);
+  });
+
+  it("credentialKeysToClear：全集减容器级可留的键；全部可留时为空", () => {
+    expect(m.credentialKeysToClear(["A", "B", "C"], ["B"])).toEqual(["A", "C"]);
+    expect(m.credentialKeysToClear(["A", "B"], ["A", "B"])).toEqual([]);
+    expect(m.credentialKeysToClear([], [])).toEqual([]);
+  });
+
+  it("containerCredentialsCleared 另外接收要清空的键：不传时输出不变，传了叠加成空串", () => {
+    expect(m.containerCredentialsCleared(false)).toEqual(m.CLAUDE_CREDENTIALS_CLEARED);
+    expect(m.containerCredentialsCleared(true, [])).toEqual({ ...m.CLAUDE_CREDENTIALS_CLEARED, GH_TOKEN: "" });
+    expect(m.containerCredentialsCleared(false, ["A", "GH_TOKEN"])).toEqual({ ...m.CLAUDE_CREDENTIALS_CLEARED, A: "", GH_TOKEN: "" });
+  });
+
+  it("配了清单：会话 stdin 只有本阶段允许的凭据，命令行里没有值，env -u 掉其余受管键", () => {
+    project({ profiles: { glm: glm(), opus: claude() }, phases: phasesAll(["opus", "glm"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok-secret\nANTHROPIC_API_KEY=key-secret\n${VAR}=k-secret\n`);
+    const used = m.inspectModels().used;
+    const allowed = { CLAUDE_CODE_OAUTH_TOKEN: "tok-secret", [VAR]: "k-secret" };
+    const r = run(used.find((x) => x.name === "opus")!, undefined, allowed);
+    expect(r.stdin).toBe("tok-secret\nk-secret\nhi");
+    expect(r.command).not.toContain("tok-secret");
+    expect(r.command).not.toContain("k-secret");
+    expect(r.command).not.toContain("key-secret");
+    expect(r.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" ${VAR}="$__c1"; `);
+    // 本阶段不允许的 ANTHROPIC_API_KEY 与允许了但没有值的 GH_TOKEN 都 env -u
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
+
+    // 第三方档案：清单里的 Claude 键照样不给，其余允许的键照给
+    const g = run(used.find((x) => x.name === "glm")!, undefined, { ...allowed, ANTHROPIC_API_KEY: "key-secret" });
+    expect(g.stdin).toBe("k-secret\nhi");
+    expect(g.command).not.toContain("key-secret");
+    expect(g.command.startsWith(`IFS= read -r __c0; export ${VAR}="$__c0"; exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN ANTHROPIC_BASE_URL='https://glm.example/api' `)).toBe(true);
+  });
+
+  it("ghToken 按清单过滤：被排除时不进 stdin、被 env -u；被允许时并入（值盖掉 .env 残留）", () => {
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok\nGH_TOKEN=stale-env-token\n`);
+    const p = m.inspectModels().used[0]!;
+    // review 阶段不允许 GH_TOKEN：token 不进 stdin，命令行里也没有
+    const out = run(p, "ghs_install_tok", { CLAUDE_CODE_OAUTH_TOKEN: "tok" });
+    expect(out.stdin).toBe("tok\nhi");
+    expect(out.command).not.toContain("ghs_install_tok");
+    expect(out.command).not.toContain("stale-env-token");
+    expect(out.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
+
+    // 允许 GH_TOKEN：agentApp 现签的 token 盖掉 .env 里的残留值
+    const inToken = run(p, "ghs_install_tok", { CLAUDE_CODE_OAUTH_TOKEN: "tok", GH_TOKEN: "stale-env-token" });
+    expect(inToken.stdin).toBe("tok\nghs_install_tok\nhi");
+    expect(inToken.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" GH_TOKEN="$__c1"; `);
+    expect(inToken.command).not.toContain("ghs_install_tok");
+    expect(inToken.command).toContain(`exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
+  });
+
+  it("清单允许的键没有值：不注入也不 read，只 env -u（容器级是空串）", () => {
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, `${VAR}=k\n`);
+    const p = m.inspectModels().used[0]!;
+    const r = run(p, undefined, { ANTHROPIC_API_KEY: "", [VAR]: "k" });
+    expect(r.stdin).toBe("k\nhi");
+    expect(r.command).toContain(`IFS= read -r __c0; export ${VAR}="$__c0"; `);
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN SANDCASTLE_PROFILE='opus' `);
+  });
+});
+
+// ---------------------------------------------------------------------------
 describe("missingCredentials（run 每轮预检用的凭据检查，#62）", () => {
   const VAR = "SC_MODELS_TEST_GLM_KEY";
   const glm = () => ({
