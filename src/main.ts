@@ -97,7 +97,7 @@ import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush
 import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
-  nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
@@ -113,7 +113,7 @@ import {
 import { buildManifest, localArtifactStore, sha256File, verifyManifest } from "./artifacts.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
-import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
+import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from "./project-doc.ts";
@@ -534,6 +534,18 @@ async function runGate<R extends ExecResult>(
     if (envLine !== null) {
       console.warn(gateEnvLine(issueId, envLine));
       throw new GateEnvError(envLine);
+    }
+    // 资源超限（S09c-1，#289）：门槛命令被内存 / PID / 单条命令时长上限终止（podman.ts 往 stderr 追加的 [sandpipe] 行，
+    // 137 + 资源行、124 + commandS 超时行）。不是门槛失败：fix 改代码救不了限额，直接抛出去停掉当前尝试、打 stuck；
+    // 第一次门槛和 fix 之后的第二次门槛走同一条路，事件由 landTicket 的失败分支统一记一次。
+    // A resource limit (S09c-1, #289): the gate command was killed by the memory / PID / per-command time cap (the [sandpipe]
+    // line podman.ts appends to stderr — 137 with a resource line, 124 with a commandS line). Not a gate failure: a fix
+    // can't code its way past a cap; thrown straight out to stop this attempt and mark the ticket stuck. The first gate
+    // and the post-fix second gate take the same path, and the event is recorded once by landTicket's failure branch.
+    const limit = resourceLimitLine(r.stderr ?? "");
+    if (limit !== null) {
+      console.warn(gateResourceLine(issueId, limit));
+      throw new ResourceLimitError(limit);
     }
     const tier = gateTierName(gateTier(stdout));
     const took = duration(Date.now() - started);
@@ -2445,6 +2457,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     if (outcome.reason instanceof BudgetExceeded) stuckMessage = M.ticketBudget(formatK(outcome.reason.used), formatK(outcome.reason.limit), LABEL.stuck);
     else if (isAgentIdleTimeout(outcome.reason)) stuckMessage = M.agentIdleTimeout(AGENT_IDLE_TIMEOUT_S, LABEL.stuck);
     else if (outcome.reason instanceof RunTimeout) stuckMessage = M.runTimeout(outcome.reason.message, LABEL.stuck);
+    // 资源超限（S09c-1，#289）：message 就是 stderr 里那条 [sandpipe] 行，写明哪一项超限。 / A resource limit (S09c-1, #289): the message is that [sandpipe] stderr line naming which limit was hit.
+    else if (outcome.reason instanceof ResourceLimitError) stuckMessage = M.resourceLimit(outcome.reason.message, LABEL.stuck);
     else if (authLine !== null) stuckMessage = M.authExhausted(authLine, LABEL.stuck);
     else if (envDown !== null) stuckMessage = M.gateEnvDown(envDown, LABEL.stuck);
     else if (PODMAN_TRANSIENT.test(String(outcome.reason))) stuckMessage = M.podmanDown(errorLine(outcome.reason));
@@ -2920,7 +2934,8 @@ async function fullGateAt(sha: string): Promise<ExecResult> {
   const sandbox = await sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree });
   try {
     await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate");
-    return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback");
+    // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
+    return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback").catch(fallbackGateResult);
   } finally {
     await closeQuietly(MAIN_CHECK_ID, () => sandbox.close());
     await dropTestResources(MAIN_CHECK_ID);

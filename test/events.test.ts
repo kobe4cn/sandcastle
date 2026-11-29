@@ -9,7 +9,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
 import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, withMergeEvents } from "../src/events.ts";
-import { AgentAuthError } from "../src/lifecycle.ts";
+import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -44,6 +44,10 @@ describe("classifyFailure", () => {
     // instanceof 之外兜底：同样文案以纯文本出现（Effect 包装、日志回放）也认 / fallback besides instanceof: the same wording in plain text (Effect-wrapped, replayed from a log) counts too
     expect(classifyFailure(new Error("阶段 implement 超过 600 秒（runPolicy.timeouts.stageS），已取消并停掉容器"), { phase: "implement" }).class).toBe("resource");
     expect(classifyFailure(new Error("ticket budget: used 1000 / cap 500"), { phase: "review" }).class).toBe("resource");
+    // runGate 抛的 ResourceLimitError（S09c-1，#289）：message 就是那条 [sandpipe] 行，resources / timeouts 两种都判 resource。
+    // A ResourceLimitError thrown by runGate (S09c-1, #289): the message is that [sandpipe] line; both the resources and timeouts variants classify as resource.
+    expect(classifyFailure(new ResourceLimitError("[sandpipe] 资源超限：内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）"), { phase: "gate" }).class).toBe("resource");
+    expect(classifyFailure(new ResourceLimitError("[sandpipe] 命令超过 60 秒（runPolicy.timeouts.commandS），已终止它的进程组（3 个进程）"), { phase: "gate", exitCode: 124 }).class).toBe("resource");
   });
 
   it("resource：stderr 的 [sandpipe] 行带 runPolicy.resources（中英）判资源超限，evidence 留 stderr 末尾", () => {

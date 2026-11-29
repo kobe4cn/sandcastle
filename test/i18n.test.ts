@@ -162,6 +162,28 @@ describe("gateEnvDown（#54）", () => {
   });
 });
 
+describe("resourceLimit（S09c-1，#289）", () => {
+  it("中文写明超限那一行、不进 fix、证据位置，并提示调大限额后去掉 stuck", () => {
+    const zh = messages("zh").resourceLimit("[sandpipe] 资源超限：内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）", "`sandcastle:stuck`");
+    expect(zh).toContain("内存超过上限 512 MiB");
+    expect(zh).toContain("按卡住处理（资源超限，不进 fix）");
+    expect(zh).toContain("`.sandcastle/logs/events.jsonl`");
+    expect(zh).toContain("`.sandcastle/logs/errors.log`");
+    expect(zh).toContain("调大 `.sandcastle/sandcastle.config.ts` 里 `runPolicy.resources`");
+    expect(zh).toContain("去掉 `sandcastle:stuck`");
+  });
+
+  it("英文写明超限那一行、不进 fix、证据位置，并提示调大限额后去掉 stuck", () => {
+    const en = messages("en").resourceLimit("[sandpipe] resource limit hit: memory exceeded its 512 MiB limit and a process was OOM-killed (runPolicy.resources.memoryMb)", "`sandcastle:stuck`");
+    expect(en).toContain("memory exceeded its 512 MiB limit");
+    expect(en).toContain("treated as stuck (resource limit; no fix session)");
+    expect(en).toContain("`.sandcastle/logs/events.jsonl`");
+    expect(en).toContain("`.sandcastle/logs/errors.log`");
+    expect(en).toContain("`runPolicy.resources`");
+    expect(en).toContain("remove `sandcastle:stuck`");
+  });
+});
+
 describe("authExhausted（#142 打回后的上限）", () => {
   it("中英文都写明 3 次、凭据未更换，并提示换凭据后去掉 stuck", () => {
     const zh = messages("zh").authExhausted("invalid API key", "`sandcastle:stuck`");
