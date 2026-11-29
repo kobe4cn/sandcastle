@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- 沙箱追赶 S05d1：`runPolicy` 新增 `credentials: { allow: { <阶段>: [键名] } }` 的阶段凭据允许清单（阶段集合 prep / implement / review / revise / fix / rebase / re-review / gate，含门槛这类非 agent 阶段）。形状校验进 `src/sandbox/policy.ts` 的 `resolveRunPolicy`（未知字段、未知阶段名、不是字符串数组都在 `run` / `doctor` 启动前报带字段路径的配置错误）；新文件 `src/sandbox/credentials.ts` 的纯函数 `phaseCredentials` 算出每个阶段的允许键和容器级 env 可留的键——`allow` 里写了的阶段只拿列出的键（严格允许清单，列了凭据全集之外的键忽略），没写的阶段拿全集，容器级只能留所有阶段都允许的键；不配清单时每个阶段都是全集、与现在一致。能力检查（`src/sandbox/capabilities.ts`）里 `credentials.allow` 不分 provider 都算已实施，enforce 下配了不拦。本版只解析和计算、不改运行行为；从容器 env 清掉、按会话 / 按 exec 注入和 doctor 展示在后续分片（refs #208）
+- 沙箱追赶 S05d1：`runPolicy` 新增 `credentials: { allow: { <阶段>: [键名] } }` 的阶段凭据允许清单（阶段集合 prep / implement / review / revise / fix / rebase / re-review / gate，含门槛这类非 agent 阶段）。形状校验进 `src/sandbox/policy.ts` 的 `resolveRunPolicy`（未知字段、未知阶段名、不是字符串数组都在 `run` / `doctor` 启动前报带字段路径的配置错误）；新文件 `src/sandbox/credentials.ts` 的纯函数 `phaseCredentials` 算出每个阶段的允许键和容器级 env 可留的键——`allow` 里写了的阶段只拿列出的键（严格允许清单，列了凭据全集之外的键忽略），没写的阶段拿全集，容器级只能留所有阶段都允许的键；不配清单时每个阶段都是全集、与现在一致。能力检查（`src/sandbox/capabilities.ts`）里 `credentials.allow` 在 S05d2 接线前算不支持（自定义 sandbox 算未验证），enforce 下配了会拒绝启动，免得误以为凭据已按阶段收紧。本版只解析和计算、不改运行行为；从容器 env 清掉、按会话 / 按 exec 注入和 doctor 展示在后续分片（refs #208）
 
 ## 0.3.8
 
