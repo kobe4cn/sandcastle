@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { messages } from "../src/i18n.ts";
 import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
-  fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -947,6 +947,48 @@ describe("interruptNotice", () => {
     expect(zh).toContain("不用手动清理");
     setTermLanguage("en", {});
     expect(interruptNotice([], [])).toContain("no ticket was in progress");
+  });
+});
+
+describe("调度轮临时失败的跳过与退出（#293 之二）", () => {
+  it("scheduleFailStep：0→{1,false}、1→{2,false}、2→{3,true}；SCHEDULE_FAIL_MAX 是 3；上限 1 时第一次即停", () => {
+    expect(SCHEDULE_FAIL_MAX).toBe(3);
+    expect(scheduleFailStep(0)).toEqual({ next: 1, stop: false });
+    expect(scheduleFailStep(1)).toEqual({ next: 2, stop: false });
+    expect(scheduleFailStep(2)).toEqual({ next: 3, stop: true });
+    expect(scheduleFailStep(0, 1)).toEqual({ next: 1, stop: true });
+  });
+
+  it("持续 504：前两轮返回跳过、第 3 轮返回停止（连续调用模拟）", () => {
+    let failures = 0;
+    const stops: boolean[] = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const step = scheduleFailStep(failures);
+      stops.push(step.stop);
+      failures = step.next;
+    }
+    expect(stops).toEqual([false, false, true]);
+    expect(failures).toBe(3);
+  });
+
+  it("中间一轮成功：计数清零，之后仍要连续 3 轮失败才停止", () => {
+    let failures = 0;
+    failures = scheduleFailStep(failures).next;
+    failures = scheduleFailStep(failures).next;
+    expect(failures).toBe(2);
+    failures = 0; // 成功的那一轮把计数清零（main.ts 在 try 成功后置 0）
+    const stops: boolean[] = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const step = scheduleFailStep(failures);
+      stops.push(step.stop);
+      failures = step.next;
+    }
+    expect(stops).toEqual([false, false, true]);
+  });
+
+  it("非临时错误直接抛出：TRANSIENT 认 HTTP 504、不认普通 git 报错", () => {
+    expect(TRANSIENT.test("HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)")).toBe(true);
+    expect(TRANSIENT.test("fatal: not a git repository")).toBe(false);
   });
 });
 

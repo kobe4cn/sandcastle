@@ -746,6 +746,26 @@ export function idleStop(idlePolls: number, max: number): boolean {
   return Number.isFinite(max) && idlePolls >= max;
 }
 
+/** 调度轮连续因临时错误失败的轮数上限（#293 之二，#293 的决定：常量 3、不加配置项）。 / The cap on scheduling passes failing consecutively from transient errors (#293 part 2; #293 decided: the constant 3, no config item). */
+export const SCHEDULE_FAIL_MAX = 3;
+
+/**
+ * 调度轮临时错误重试用完后的计数步进（#293 之二）：next 是算上这一轮的连续失败轮数，stop 为真表示到了 max、
+ * 该把错误抛出去结束运行（退出码 1、crashed 通知照旧）；否则本轮当空转跳过，由调用方等一个调度间隔再试、
+ * 不计入 idlePolls。任一轮成功由调用方把计数清零；一直运行模式（maxIdlePolls: Infinity）没有空转上限，
+ * 这个阈值照样生效。与 idleStop 一样是纯函数，方便测试注入 max。
+ * The counting step once a scheduling pass's transient retries ran out (#293 part 2): next is the number of consecutive
+ * failed passes including this one, and a true stop means max is reached and the error should be thrown to end the run
+ * (exit code 1, crashed notice as before); otherwise this pass is skipped like an idle one — the caller waits one
+ * scheduling interval and retries, without touching idlePolls. Any successful pass has the caller reset the count to
+ * zero; run-forever mode (maxIdlePolls: Infinity) has no idle cap, and this threshold still applies. A pure function
+ * like idleStop, so tests can inject max.
+ */
+export function scheduleFailStep(failures: number, max = SCHEDULE_FAIL_MAX): { next: number; stop: boolean } {
+  const next = failures + 1;
+  return { next, stop: next >= max };
+}
+
 /**
  * 空转进度的括号文案：有限上限带分母（「空转 3/12」）；一直运行模式没有分母，只给次数（「空转 3 次」），不打「/Infinity」。
  * The idle-progress parenthesis: a finite cap keeps the denominator ("idle 3/12"); run-forever mode has none and gives just the count ("idle 3"), never printing "/Infinity".
