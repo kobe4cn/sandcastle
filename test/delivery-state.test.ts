@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
-  newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState,
+  crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
+  newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic, type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
 import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -135,6 +135,57 @@ describe("delivery-state", () => {
 
     it("open 和 merged 同时有（老 PR 合过后分支上又开了新 PR）：取 open 沿用，不当作已合并", () => {
       expect(prDecision("312", "300", withPr)).toEqual({ kind: "reuse", id: "312" });
+    });
+  });
+
+  describe("crashIf（S08d：SANDCASTLE_CRASH_AT 强制中断点）", () => {
+    /** 四个中断点，测试里挨个用。 / The four crash points, exercised one by one. */
+    const points = ["implement", "review", "gate", "pr"] as const satisfies readonly CrashPoint[];
+
+    it("四个点命中时先打一行日志、再以 70 调 exit（验收标准：非零退出）", () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      for (const point of points) {
+        const exit = vi.fn();
+        crashIf(point, { SANDCASTLE_CRASH_AT: point }, exit);
+        expect(exit, point).toHaveBeenCalledTimes(1);
+        expect(exit, point).toHaveBeenCalledWith(70);
+        expect(String(log.mock.calls.at(-1)?.[0]), point).toContain(`SANDCASTLE_CRASH_AT=${point}`);
+      }
+    });
+
+    it("未设置、设成别的点、设成空串时都不退出、不警告", () => {
+      const exit = vi.fn();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      crashIf("gate", {}, exit);
+      crashIf("gate", { SANDCASTLE_CRASH_AT: "review" }, exit);
+      crashIf("gate", { SANDCASTLE_CRASH_AT: "" }, exit);
+      expect(exit).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("crashPointFrom 只认四个值：命中返回该值，未设置返回 undefined，空串也不警告", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(crashPointFrom({})).toBeUndefined();
+      expect(crashPointFrom({ SANDCASTLE_CRASH_AT: "" })).toBeUndefined();
+      expect(warn).not.toHaveBeenCalled();
+      for (const point of points) expect(crashPointFrom({ SANDCASTLE_CRASH_AT: point }), point).toBe(point);
+    });
+
+    it("非法值：crashPointFrom 返回 undefined 并警告一次（带原值），crashIf 不退出", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(crashPointFrom({ SANDCASTLE_CRASH_AT: "deploy" })).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("deploy");
+      const exit = vi.fn();
+      crashIf("gate", { SANDCASTLE_CRASH_AT: "deploy" }, exit);
+      expect(exit).not.toHaveBeenCalled();
+    });
+
+    it("英文文案：命中时的日志是英文（setTermLanguage(\"en\")）", () => {
+      setTermLanguage("en", {});
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      crashIf("gate", { SANDCASTLE_CRASH_AT: "gate" }, vi.fn());
+      expect(String(log.mock.calls[0]?.[0])).toContain("crashing on purpose");
     });
   });
 
