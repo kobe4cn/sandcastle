@@ -114,6 +114,15 @@ describe("tenantName", () => {
     expect(cut.length).toBe(63);
     expect(cut).toMatch(/^[a-z0-9_]+$/);
   });
+
+  it.each([
+    { issue: "314", rand: "ab-!" },
+    { issue: "314", rand: "a b" },
+    { issue: "314", rand: "12345" },
+    { issue: "#", rand: "abcd" },
+  ])("rand 不是 4 位 hex、或票号清洗后为空时抛错：$issue / $rand", ({ issue, rand }) => {
+    expect(() => tenantName({ repo: "/repo/x", issue, now: T0, rand })).toThrow(Error);
+  });
 });
 
 describe("parseTenantName", () => {

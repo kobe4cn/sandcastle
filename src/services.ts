@@ -111,16 +111,18 @@ const CUT_NAME = /^sp_([a-f0-9]{6})_([a-z0-9_]+)_([a-f0-9]{8})$/;
 
 /**
  * 每票租户的名字（ADR 0011）：`sp_<仓库路径 sha256 前 6 位>_<票号>_<UTC yyyymmddHHMMss>_<rand 4 位 hex>`，同一张票两次调用只要
- * 时间戳或 rand 不同就不同。票号只留小写字母数字（runId 是票号或 "main"），名字整体只含 [a-z0-9_]；超过 63 字节（PG 角色名上限）
+ * 时间戳或 rand 不同就不同。rand 不是 4 位 hex、票号清洗后为空时抛错。票号只留小写字母数字（runId 是票号或 "main"），名字整体只含 [a-z0-9_]；超过 63 字节（PG 角色名上限）
  * 时截断再接 `_` 加名字原文的 sha256 前 8 位，最终仍不超过 63、不同的长名字仍然不同。
  * The per-ticket tenant's name (ADR 0011): `sp_<first 6 hex of the repo path's sha256>_<issue>_<UTC yyyymmddHHMMss>_<4-hex rand>`; two calls
- * for one ticket differ whenever the timestamp or rand differs. The issue keeps lowercase alphanumerics only (runId is the ticket number or
+ * for one ticket differ whenever the timestamp or rand differs; it throws if rand isn't 4 hex digits or the issue cleans to empty. The issue keeps lowercase alphanumerics only (runId is the ticket number or
  * "main"), so the whole name stays [a-z0-9_]; over 63 bytes (PostgreSQL's role-name limit) it's truncated and suffixed with `_` plus the first
  * 8 hex of the original name's sha256, staying within 63 and keeping distinct long names distinct.
  */
 export function tenantName({ repo, issue, now, rand }: TenantNameInput): string {
   const hash = createHash("sha256").update(repo).digest("hex").slice(0, 6);
   const id = issue.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!/^[0-9a-f]{4}$/i.test(rand)) throw new Error(t(`租户名的 rand 必须是 4 位 hex，收到 ${JSON.stringify(rand)}`, `a tenant name's rand must be 4 hex digits, got ${JSON.stringify(rand)}`));
+  if (id === "") throw new Error(t(`租户名的票号去掉非字母数字后为空：${JSON.stringify(issue)}`, `a tenant name's issue is empty after dropping non-alphanumerics: ${JSON.stringify(issue)}`));
   const p2 = (n: number) => String(n).padStart(2, "0");
   const ts = `${now.getUTCFullYear()}${p2(now.getUTCMonth() + 1)}${p2(now.getUTCDate())}${p2(now.getUTCHours())}${p2(now.getUTCMinutes())}${p2(now.getUTCSeconds())}`;
   let name = `sp_${hash}_${id}_${ts}_${rand.toLowerCase()}`;
