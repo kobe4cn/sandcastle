@@ -19,10 +19,17 @@ import { nodeRepo, pythonRepo } from "./fixtures.ts";
 /** runner 给 podman info 的 GraphRoot 假路径。 / The fake GraphRoot path the runner returns for podman info. */
 const STORE_PATH = "/var/lib/containers/storage";
 
+/** 凭据读取路径检查里 remote 默认的干净 URL；remoteUrl=null 模拟没有该 remote（get-url 失败）。 / The clean default remote URL for the credential-read-path checks; remoteUrl=null simulates a missing remote (get-url fails). */
+const CLEAN_URL = "https://github.com/acme/shop.git";
+
 /** git 本地命令真跑；连远端和 podman 的换成假的（label 是 image inspect 返回的 `sandpipe.containerfile` 值，缺省当作没打）。 */
 const runner =
-  (opts: { image: boolean; pushed?: boolean; label?: string }): Runner =>
+  (opts: { image: boolean; pushed?: boolean; label?: string; remoteUrl?: string | null }): Runner =>
   (cmd, args) => {
+    if (cmd === "git" && args[2] === "remote") {
+      if (opts.remoteUrl === null) return { ok: false, out: "" };
+      return { ok: true, out: `${opts.remoteUrl ?? CLEAN_URL}\n` };
+    }
     if (cmd === "git" && args.includes("ls-remote")) return { ok: true, out: "abc\trefs/heads/main" };
     // git show origin/main:<文件>：默认当作已推送，返回工作区里的内容
     if (cmd === "git" && args.includes("show")) {
@@ -121,6 +128,8 @@ describe("diagnose", () => {
       "挂载 prep": "ok",
       "挂载 票（implement / review / revise / fix / re-review / 门槛 / rebase）": "ok",
       "挂载 main 兜底检查": "ok",
+      "凭据读取路径 私钥": "ok",
+      "凭据读取路径 remote URL": "ok",
       项目知识: "warn",
       "models.json": "ok",
       ".env": "fail",
@@ -203,6 +212,19 @@ function readyRepo() {
 }
 const check = (checks: Check[], name: string) => checks.find((c) => c.name === name);
 const allLabels = Object.values(DEFAULT_LABELS);
+
+/** 现生成一对 RSA 密钥，私钥 PEM 写进仓库根（keyDir 另给时写到那里，仓库外的用例用），返回配置里 agentApp 的字段（botLogin 默认和宿主机不同）。 / Generates a fresh RSA pair, writes the private-key PEM into the repo root (or keyDir when given, for the outside-the-repo case), and returns the agentApp fields for the config (botLogin differs from the host by default). */
+function agentApp(root: string, botLogin = "sandcastle-agent[bot]", keyDir?: string) {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const privateKeyPath = join(keyDir ?? root, "agent-key.pem");
+  writeFileSync(privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+  return { appId: 5970931, installationId: 186949070, privateKeyPath, botLogin };
+}
+
+/** 假 agentFetch：签安装 token 的接口回一个未过期的 token（"x" 能过 fakeGh 的 checkAgentToken）；status 非 200 时回 message。 / Fake agentFetch: the token-minting endpoint returns an unexpired token ("x" passes fakeGh's checkAgentToken); non-200 returns the message. */
+const mintFetch = (status = 200) =>
+  (async () =>
+    new Response(JSON.stringify(status === 200 ? { token: "x", expires_at: "2099-01-01T00:00:00Z" } : { message: "Bad credentials" }), { status })) as typeof fetch;
 
 /** 把一段字段插进生成的配置（agentLogin、agentApp 等）。 / Insert fields (agentLogin, agentApp etc.) into the generated config. */
 const withConfig = (root: string, insert: string) => {
@@ -687,6 +709,100 @@ describe("diagnose：运行策略", () => {
       level: "warn",
       detail: "effective value internal; unsupported; compat",
     });
+  });
+});
+
+describe("diagnose：凭据读取路径", () => {
+  const run = (root: string, remoteUrl?: string | null) =>
+    diagnose({ cwd: root, env: {}, run: runner({ image: true, remoteUrl }), forge: fakeGh(allLabels, []) });
+
+  it("agentApp 私钥放在仓库里：warn，fix 写挪出仓库并清 git 历史", async () => {
+    const root = readyRepo();
+    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root))}`);
+    // 配了 agentApp 才有私钥可查；签 token 的接口换成假的，不连网
+    const checks = await diagnose({
+      cwd: root,
+      env: {},
+      run: runner({ image: true }),
+      forge: fakeGh(allLabels, []),
+      agentFetch: mintFetch(),
+    });
+    expect(check(checks, "凭据读取路径 私钥")).toMatchObject({
+      level: "warn",
+      detail: expect.stringContaining("仓库目录"),
+      fix: expect.stringContaining("仓库外"),
+    });
+    expect(check(checks, "凭据读取路径 remote URL")).toMatchObject({ level: "ok" });
+  });
+
+  it("agentApp 私钥在仓库外：ok", async () => {
+    const root = readyRepo();
+    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root, "sandcastle-agent[bot]", mkdtempSync(join(tmpdir(), "keys-"))))}`);
+    const checks = await diagnose({
+      cwd: root,
+      env: {},
+      run: runner({ image: true }),
+      forge: fakeGh(allLabels, []),
+      agentFetch: mintFetch(),
+    });
+    expect(check(checks, "凭据读取路径 私钥")).toMatchObject({ level: "ok", detail: expect.stringContaining("仓库目录外") });
+  });
+
+  it("私钥在仓库里名字以 .. 开头的目录（..keys/）：仍算仓库内，warn", async () => {
+    const root = readyRepo();
+    mkdirSync(join(root, "..keys"));
+    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root, "sandcastle-agent[bot]", join(root, "..keys")))}`);
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), agentFetch: mintFetch() });
+    expect(check(checks, "凭据读取路径 私钥")).toMatchObject({ level: "warn" });
+  });
+
+  it("remote URL 带用户信息 / token（两种写法）：warn，detail 和 fix 不回显 token 原值", async () => {
+    const root = readyRepo();
+    const withUser = await run(root, "https://ghp_secr3t@github.com/acme/shop.git");
+    expect(check(withUser, "凭据读取路径 remote URL")).toMatchObject({
+      level: "warn",
+      detail: expect.stringContaining("带凭据"),
+      fix: expect.stringContaining("不带凭据"),
+    });
+    expect(check(withUser, "凭据读取路径 remote URL")?.detail).not.toContain("ghp_secr3t");
+    expect(check(withUser, "凭据读取路径 remote URL")?.fix).not.toContain("ghp_secr3t");
+    // https://<x>:<y>@… 的写法同样算
+    const withPair = await run(root, "https://bot:s3cr3t@github.com/acme/shop.git");
+    expect(check(withPair, "凭据读取路径 remote URL")).toMatchObject({ level: "warn" });
+    expect(check(withPair, "凭据读取路径 remote URL")?.detail).not.toContain("s3cr3t");
+    // http:// 和大写协议名同样算 / http:// and an upper-case scheme count too
+    expect(check(await run(root, "http://bot:s3cr3t@git.example.com/acme/shop.git"), "凭据读取路径 remote URL")).toMatchObject({ level: "warn" });
+    expect(check(await run(root, "HTTPS://ghp_secr3t@github.com/acme/shop.git"), "凭据读取路径 remote URL")).toMatchObject({ level: "warn" });
+  });
+
+  it("正常配置（没配 agentApp、URL 干净）：两条都 ok", async () => {
+    const checks = await run(readyRepo());
+    expect(check(checks, "凭据读取路径 私钥")).toMatchObject({ level: "ok", detail: expect.stringContaining("没配 agentApp") });
+    expect(check(checks, "凭据读取路径 remote URL")).toMatchObject({ level: "ok", detail: expect.stringContaining("没有凭据") });
+  });
+
+  it("get-url 失败（没有该 remote）：不报 remote URL 那一条，私钥那一条还在", async () => {
+    const checks = await run(readyRepo(), null);
+    expect(check(checks, "凭据读取路径 remote URL")).toBeUndefined();
+    expect(check(checks, "凭据读取路径 私钥")).toMatchObject({ level: "ok" });
+  });
+
+  it("配置加载失败：没有这一节", async () => {
+    const root = readyRepo();
+    writeFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "export default {;\n");
+    expect((await run(root)).filter((c) => c.name.startsWith("凭据读取路径"))).toHaveLength(0);
+  });
+
+  it("带凭据的 URL（英文项目用英文）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    const checks = await run(root, "https://ghp_secr3t@github.com/acme/shop.git");
+    expect(check(checks, "Credential read paths remote URL")).toMatchObject({
+      level: "warn",
+      detail: expect.stringContaining("credentials"),
+      fix: expect.stringContaining("credential helper"),
+    });
+    expect(check(checks, "Credential read paths private key")).toMatchObject({ level: "ok" });
   });
 });
 
@@ -1200,19 +1316,6 @@ describe("diagnose：沙箱用到的文件是否已推送", () => {
 });
 
 describe("diagnose：agent 身份（#191）", () => {
-  /** 现生成一对 RSA 密钥，私钥 PEM 写进仓库根，返回配置里 agentApp 的字段（botLogin 默认和宿主机不同）。 */
-  function agentApp(root: string, botLogin = "sandcastle-agent[bot]") {
-    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const privateKeyPath = join(root, "agent-key.pem");
-    writeFileSync(privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }).toString());
-    return { appId: 5970931, installationId: 186949070, privateKeyPath, botLogin };
-  }
-
-  /** 假 agentFetch：签安装 token 的接口回一个未过期的 token（"x" 能过 fakeGh 的 checkAgentToken）；status 非 200 时回 message。 */
-  const mintFetch = (status = 200) =>
-    (async () =>
-      new Response(JSON.stringify(status === 200 ? { token: "x", expires_at: "2099-01-01T00:00:00Z" } : { message: "Bad credentials" }), { status })) as typeof fetch;
-
   it("没配 agentApp、.env 的 token 和宿主机是同一个账号：agent 身份不通过，fix 写配 agentApp 或换机器人 token；大小写和 [bot] 后缀不影响判断", async () => {
     const root = readyRepo();
     const base = { cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, {}, { host: "kobe4cn", agent: "kobe4cn" }) };
@@ -1257,7 +1360,8 @@ describe("diagnose：agent 身份（#191）", () => {
 
   it("配了 agentApp：.env 不写 GH_TOKEN 也不报缺，平台段用签出的 token 探权限，agent 身份与宿主机不同，全部通过", async () => {
     const root = readyRepo();
-    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root))}`);
+    // 私钥放仓库外（#238 起仓库内的私钥会让「凭据读取路径」警告），这一条用例才仍然全绿
+    withConfig(root, `agentApp: ${JSON.stringify(agentApp(root, "sandcastle-agent[bot]", mkdtempSync(join(tmpdir(), "keys-"))))}`);
     writeFileSync(join(root, ".sandcastle/.env"), "CLAUDE_CODE_OAUTH_TOKEN=y\n");
     const checks = await diagnose({
       cwd: root,
