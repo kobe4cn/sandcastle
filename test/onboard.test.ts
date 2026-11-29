@@ -631,13 +631,13 @@ describe("containerfileSource", () => {
     const gl = containerfileSource(containerTemplate, { ...base, forge: { kind: "gitlab", host: "gitlab.com", path: "acme/shop" } });
     expect(gl).toContain("# 装 GitLab CLI");
     expect(gl).toMatch(/glab_[\d.]+_linux_\$\(dpkg --print-architecture\)\.deb/);
-    expect(gl).not.toContain("apt-get install -y gh");
+    expect(gl).not.toContain("gh.deb");
     expect(gl).not.toContain("TODO");
     expect(gl).toContain("playwright");
     // GitHub 远端不变：照旧装 gh，不出现 glab 的下载
     // A GitHub remote is unchanged: gh is still installed, no glab download appears
     const gh = containerfileSource(containerTemplate, base);
-    expect(gh).toContain("apt-get install -y gh");
+    expect(gh).toContain("apt-get install -y /tmp/gh.deb");
     expect(gh).not.toContain("glab_");
   });
 
