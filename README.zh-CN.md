@@ -64,9 +64,23 @@ sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
 ```
 
-新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。
+新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票，沙箱以限制模式运行（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。
 
 自动合并要门槛和 PR 上的检查都通过。CI 覆盖了门槛没覆盖的东西时，可以考虑把它们加进 `gate.script`；CI 不可靠时设 `mergeRequires: { checks: "none" }`（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。
+
+## 沙箱运行策略
+
+`sandcastle.config.ts` 里的 `runPolicy` 管沙箱能做什么，各项都可选，字段说明见 [docs/config.zh-CN.md](docs/config.zh-CN.md)：
+
+- **资源**：`cpus` / `memoryMb` / `pids` 限额，超限只杀这条命令，同机其他票不受影响。
+- **时长**：`commandS` / `stageS` / `ticketS` 分别限单条命令、单个阶段、单张票，按墙钟算，超时可靠取消、残留进程连容器一起停掉。
+- **挂载**：`mounts.mode: "minimal"` 让宿主 `.git` 只读（只放开提交要写的部分），prep 看不到 `.env`。
+- **网络**：`network.mode: "internal"` 让容器只经出口代理访问白名单域名（模型 API、forge、常见包仓库）。
+- **凭据**：`credentials.allow` 按阶段给键，凭据经 stdin 注入、不上命令行；日志、通知、forge 评论统一脱敏。
+
+`mode: "compat"`（不配时的默认）从不拦截；`mode: "enforce"` 下配了当前沙箱 provider 不支持或未验证的项就拒绝启动。新 onboard 的项目默认 `enforce`，且门槛拿不到 forge token 和 `.env` 里的其他键（`credentials.allow.gate: []`），测试要用的键自己加进清单。`sandpipe doctor` 逐项列出生效值和状态。
+
+流水线中途退出（崩溃、Ctrl-C、重启机器）后再跑会接着做：以 issue 上的交付标记为准，已开的 PR 复用不重开，评审过、提交没变的直接进门槛，提交变了就重新评审。
 
 ## 生成的文件
 
@@ -77,6 +91,8 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 | `.sandcastle/models.json` | 各阶段（prep / implement / review …）用哪个模型 |
 | `.sandcastle/.env` | token，不提交 |
 | `.sandcastle/Containerfile` | 沙箱镜像 |
+| `.sandcastle/logs/` | 运行时生成、不提交：会话和门槛日志（`.log` 14 天未动就删）、`usage.jsonl` 用量、`events.jsonl` 失败事件（阶段、类别、脱敏证据） |
+| `.sandcastle/artifacts/` | 运行时生成、不提交：浏览器验收截图和带 sha256 的清单，14 天后清理 |
 | `.claude/` | 上下文预算 hook、截图查看子代理、`/prep-ticket` 和 `/fill-project-docs` skill |
 
 ## 命令
