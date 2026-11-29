@@ -56,17 +56,22 @@ export function resetSecretsForTest(): void {
 }
 
 /**
- * 包一层 forge：七个写文字的方法（createIssue、createPr 的 title / body，editIssueBody、commentIssue、editPrBody、
- * commentPr 的 body，closeIssue 的 comment）先过 redact 再发出去，其余方法原样带过去。可选方法（tokenLogin、
- * issueUrl、labelActor、prChecks、prMergeable）靠「存在与否」做判断，所以不能用无条件 get 的 Proxy；readonly 的
- * name / tokenEnv 靠展开保留。githubForge 是闭包对象字面量，展开是安全的。
- * Wraps a forge: the seven text-writing methods (createIssue's and createPr's title / body, editIssueBody's,
- * commentIssue's, editPrBody's and commentPr's body, closeIssue's comment) pass through redact before being sent;
- * every other method carries over as-is. The optional methods (tokenLogin, issueUrl, labelActor, prChecks, prMergeable)
- * are judged by their presence, so no Proxy with an unconditional get; the readonly name / tokenEnv survive via the
- * spread. githubForge is a closure object literal, so spreading it is safe.
+ * 包一层 forge：八个写文字的方法（createIssue、createPr 的 title / body，editIssueBody、commentIssue、editPrBody、
+ * commentPr 的 body，closeIssue 的 comment，commentIssueAs 的 body）先过 redact 再发出去，其余方法原样带过去。
+ * 可选方法（tokenLogin、issueUrl、labelActor、prChecks、prMergeable、commentIssueAs）靠「存在与否」做判断，
+ * 所以不能用无条件 get 的 Proxy；commentIssueAs 存在时才包上（token 原样传，不脱敏——它不是正文）；
+ * readonly 的 name / tokenEnv 靠展开保留。githubForge 是闭包对象字面量，展开是安全的。
+ * Wraps a forge: the eight text-writing methods (createIssue's and createPr's title / body, editIssueBody's,
+ * commentIssue's, editPrBody's and commentPr's body, closeIssue's comment, commentIssueAs's body) pass through
+ * redact before being sent; every other method carries over as-is. The optional methods (tokenLogin, issueUrl,
+ * labelActor, prChecks, prMergeable, commentIssueAs) are judged by their presence, so no Proxy with an unconditional
+ * get; commentIssueAs is wrapped only when it exists (its token passes through untouched — it isn't body text);
+ * the readonly name / tokenEnv survive via the spread. githubForge is a closure object literal, so spreading it is safe.
  */
 export function redactingForge(forge: Forge, redact: (s: string) => string): Forge {
+  // 局部变量收窄可选方法，回调里也能保持「已确认存在」的类型，不用非空断言
+  // A local keeps the optional method narrowed inside the callback, with no non-null assertion
+  const as = forge.commentIssueAs;
   return {
     ...forge,
     createIssue: (issue) => forge.createIssue({ ...issue, title: redact(issue.title), body: redact(issue.body) }),
@@ -76,6 +81,7 @@ export function redactingForge(forge: Forge, redact: (s: string) => string): For
     createPr: (pr) => forge.createPr({ ...pr, title: redact(pr.title), body: redact(pr.body) }),
     editPrBody: (id, body, attachments) => forge.editPrBody(id, redact(body), attachments),
     commentPr: (id, body, attachments) => forge.commentPr(id, redact(body), attachments),
+    ...(as ? { commentIssueAs: (id: string, body: string, token: string) => as.call(forge, id, redact(body), token) } : {}),
   };
 }
 

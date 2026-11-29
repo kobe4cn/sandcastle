@@ -4,7 +4,10 @@
 // Arguments match the original calls word for word; test/forge-github.test.ts pins every method's argv.
 
 import { basename } from "node:path";
-import type { Forge, ForgePr, ForgeIssue, MergeMethod, PrCheck } from "../forge.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Forge, ForgePr, ForgeIssue, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
 import { sh } from "../shell.ts";
 import { t } from "../term.ts";
 import type { Author } from "../trust.ts";
@@ -232,6 +235,10 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         return { body: c.body ?? "", author: toAuthor(c.login, c.bot) };
       });
     },
+    issue(id) {
+      const i = JSON.parse(gh(["issue", "view", id, "--json", "title,body"])) as { title: string | null; body: string | null };
+      return { title: i.title ?? "", body: i.body ?? "" };
+    },
     labelActor(id, label) {
       // trusted 标签查是谁打的（#190）。标签名不在 jq 里过滤：gh api --jq 不支持 --arg，不要把标签名拼进 jq 字符串；
       // --paginate 配 --jq 时每页单独跑一次 jq，「取最后一条」只能在 TS 里做，所以 TS 里过滤再 .at(-1)。
@@ -258,6 +265,25 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
     commentIssue(id, body) {
       gh(["issue", "comment", id, "--body", body]);
     },
+    commentIssueAs(id, body, token) {
+      // ADR 0010：代发 decided 评论用 agent App 的安装 token。env 照 checkAgentToken / tokenLogin 的写法——
+      // 去掉宿主机的 GITHUB_TOKEN、设 GH_TOKEN=token，token 只经环境变量进 gh，绝不进命令行或日志；正文写进
+      // 临时文件走 --body-file（多行正文不进命令行），gh 返回后连同目录一起删掉，失败也删。
+      // ADR 0010: proxy-posting a decided comment uses the agent App's installation token. The env follows
+      // checkAgentToken / tokenLogin — drop the host's GITHUB_TOKEN and set GH_TOKEN=token, so the token reaches gh
+      // only through the environment and never lands on the command line or in logs; the body goes through a temp
+      // file via --body-file (multi-line bodies stay off the command line), and the file — and its directory — are
+      // deleted once gh returns, on failure too.
+      const { GITHUB_TOKEN: _, ...rest } = process.env;
+      const dir = mkdtempSync(join(tmpdir(), "sandcastle-comment-"));
+      const file = join(dir, "body.md");
+      try {
+        writeFileSync(file, body);
+        gh(["issue", "comment", id, "--body-file", file], { ...rest, GH_TOKEN: token });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
     closeIssue(id, comment) {
       gh(["issue", "close", id, "--comment", comment]);
     },
@@ -281,6 +307,22 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       } catch {
         return null;
       }
+    },
+    prReviewComments(ref) {
+      // 行内审查意见（REST 的 review comments，不是 issue 评论）：按创建时间升序。意见过时（outdated）时 line 为 null，
+      // 退回 original_line（旧提交里的行号，不一定对得上当前代码；jq 的 // 折算），两边都没有时没有行号。
+      // Inline review comments (the REST review comments, not issue comments): oldest first. When a comment is outdated
+      // its line is null and we fall back to original_line (the line number in the old commit, which may not match the
+      // current code; jq's // does this); with neither, there's no line number.
+      const out = gh([
+        "api", `repos/{owner}/{repo}/pulls/${ref}/comments`, "--paginate",
+        "--jq", '.[] | {body, login: .user.login, bot: (.user.type == "Bot"), path, line: (.line // .original_line), at: .created_at} | @json',
+      ]);
+      return lines(out).map((l) => {
+        const c = JSON.parse(l) as { body: string | null; login: string | null; bot: boolean; path: string | null; line: number | null; at: string };
+        const row: ForgeReviewComment = { body: c.body ?? "", author: toAuthor(c.login, c.bot), path: c.path ?? "", at: c.at };
+        return c.line === null ? row : { ...row, line: c.line };
+      });
     },
     findPr(branch, state) {
       const out = gh(["pr", "list", "--head", branch, "--state", state, "--json", "number", "--jq", ".[0].number"]);

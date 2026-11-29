@@ -51,7 +51,7 @@ describe("redactKnown 与开关", () => {
   });
 });
 
-/** 七个写文字的方法之一记下的参数。 / Arguments recorded for one of the seven text-writing methods. */
+/** 八个写文字的方法之一记下的参数。 / Arguments recorded for one of the eight text-writing methods. */
 interface Written {
   method: string;
   title?: string;
@@ -60,11 +60,12 @@ interface Written {
 }
 
 /**
- * 全量假 forge：createIssue / editIssueBody / commentIssue / closeIssue / createPr / editPrBody / commentPr 把收到的
- * 参数记进 written，其余方法都是占位（redactingForge 只包这七个，其余原样带过去，测试只断言这两类）。
- * A complete fake forge: createIssue / editIssueBody / commentIssue / closeIssue / createPr / editPrBody / commentPr record
- * their arguments into written; the rest are placeholders (redactingForge wraps only those seven and passes the rest
- * through, and the tests assert exactly those two groups).
+ * 全量假 forge：createIssue / editIssueBody / commentIssue / closeIssue / createPr / editPrBody / commentPr /
+ * commentIssueAs 把收到的参数记进 written，其余方法都是占位（redactingForge 只包这八个，其余原样带过去，
+ * 测试只断言这两类）。
+ * A complete fake forge: createIssue / editIssueBody / commentIssue / closeIssue / createPr / editPrBody / commentPr /
+ * commentIssueAs record their arguments into written; the rest are placeholders (redactingForge wraps only those
+ * eight and passes the rest through, and the tests assert exactly those two groups).
  */
 function recordingForge() {
   const written: Written[] = [];
@@ -81,10 +82,12 @@ function recordingForge() {
     listSplitParents: () => [],
     issueState: () => "open",
     issueUpdatedAt: () => "",
+    issue: () => ({ title: "", body: "" }),
     issueComments: () => [],
     createIssue: (issue) => (written.push({ method: "createIssue", title: issue.title, body: issue.body }), "1"),
     editIssueBody: (id, body) => void written.push({ method: "editIssueBody", body }),
     commentIssue: (id, body) => void written.push({ method: "commentIssue", body }),
+    commentIssueAs: (id, body) => void written.push({ method: "commentIssueAs", body }),
     closeIssue: (id, comment) => void written.push({ method: "closeIssue", comment }),
     addLabel: () => {},
     removeLabel: () => {},
@@ -92,6 +95,7 @@ function recordingForge() {
     closingRef: (id) => `Closes #${id}`,
     linkedPrIds: () => [],
     viewPr: () => null,
+    prReviewComments: () => [],
     findPr: () => undefined,
     createPr: (pr) => (written.push({ method: "createPr", title: pr.title, body: pr.body }), "1"),
     prBody: () => "",
@@ -105,7 +109,7 @@ function recordingForge() {
 }
 
 describe("redactingForge", () => {
-  it("七个写文字的方法发出去的文字不含原值、含 ***", () => {
+  it("八个写文字的方法发出去的文字不含原值、含 ***", () => {
     registerSecret(TOKEN);
     const fake = recordingForge();
     const wrapped = redactingForge(fake, redactKnown);
@@ -116,8 +120,9 @@ describe("redactingForge", () => {
     wrapped.createPr({ base: "main", head: "b", title: `标题 ${TOKEN}`, body: `正文 ${TOKEN}`, attachments: [] });
     wrapped.editPrBody("9", `正文 ${TOKEN}`);
     wrapped.commentPr("9", `评论 ${TOKEN}`);
+    wrapped.commentIssueAs?.("7", `代发评论 ${TOKEN}`, "agent-token");
     expect(fake.written.map((w) => w.method)).toEqual([
-      "createIssue", "editIssueBody", "commentIssue", "closeIssue", "createPr", "editPrBody", "commentPr",
+      "createIssue", "editIssueBody", "commentIssue", "closeIssue", "createPr", "editPrBody", "commentPr", "commentIssueAs",
     ]);
     for (const w of fake.written) {
       const text = [w.title, w.body, w.comment].filter(Boolean).join("|");
@@ -148,6 +153,12 @@ describe("redactingForge", () => {
     expect(calls).toEqual(["9"]);
     expect(wrapped.name).toBe("fake");
     expect(wrapped.tokenEnv).toBe("GH_TOKEN");
+
+    // commentIssueAs 原来没有的（GitLab），包装后仍然没有，不会变成一个函数
+    // A forge without commentIssueAs (GitLab) still lacks it after wrapping — it must not turn into a function
+    const gitlabLike = recordingForge();
+    delete gitlabLike.commentIssueAs;
+    expect(redactingForge(gitlabLike, redactKnown).commentIssueAs).toBeUndefined();
   });
 });
 
