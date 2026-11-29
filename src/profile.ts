@@ -463,6 +463,12 @@ function resolveInstall(raw: ProjectProfile["install"]): Project["install"] {
     if (typeof p !== "string" || p.trim() === "") bad(t(`${at}.paths[${i}] 要是非空字符串`, `${at}.paths[${i}] must be a non-empty string`));
     if (isAbsolute(p)) bad(t(`${at}.paths[${i}]（${p}）不能是绝对路径`, `${at}.paths[${i}] (${p}) must not be an absolute path`));
     if (p.split(/[\\/]/).includes("..")) bad(t(`${at}.paths[${i}]（${p}）不能含 .. 段`, `${at}.paths[${i}] (${p}) must not contain a .. segment`));
+    // 和 withoutCached 同样规范化（去前导 ./ 和末尾 /）：剩空串或 . 段就指向整个 worktree，恢复时会把 worktree 删掉。
+    // Normalized like withoutCached (strip leading ./ and trailing /): an empty result or a . segment means the whole worktree, which a restore would delete.
+    const norm = p.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+    if (norm === "" || norm.split(/[\\/]/).includes(".")) {
+      bad(t(`${at}.paths[${i}]（${p}）不能指向整个 worktree 或含 . 段`, `${at}.paths[${i}] (${p}) must not point at the whole worktree or contain a . segment`));
+    }
   });
   return { copyToWorktree: [], ...raw };
 }
