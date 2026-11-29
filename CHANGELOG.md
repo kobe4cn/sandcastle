@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- agent 身份分离（六 · 下）：prep 拆出的子票由宿主机背书。子票是 agent 在沙箱里用 `gh issue create` 开的，配了 `agentLogin` 后作者是 agent 身份，会被可信判定挡住打 `needs-triage`；prep 会话结束后（放在 finally 里，撞用量限额、认证失效中断也照跑），宿主机重新读 open 票，按父票的 `## Split into` 给每张 open、作者是 agent 身份（`isAgentLogin`，认 `X` / `X[bot]` / `app/X` 三种写法）、`## Parent` 指回父票、还没带 `sandcastle:trusted` 的子票用宿主机自己的身份打这个标签（判定在 `src/guide.ts` 的 `childrenToEndorse` / `parentOf`，`src/main.ts` 的 `endorseSplitChildren` 编排）——父票在这次 prep 前已通过可信判定，`labelActorOk` 认宿主机打的标签，子票照常调度。父票已关闭、`## Parent` 指向别的票、作者不是 agent、不在 `## Split into` 里的都不打；每步失败只警告，漏背书的子票下一轮照旧被打 `needs-triage` 等人确认。没配 `agentLogin` 时行为不变（closes #196）
+
 - agent 身份分离（五）：GitLab 平台补齐 trusted 标签与 agent 身份检查。`Forge` 的 `labelActor`（`src/forges/gitlab.ts`）查 issue 的 resource_label_events，取最近一次 `add` 这个标签的人（删标签的 `remove` 不算，标签已删、user 删号的事件跳过或归一成 ghost），agent 身份给不可信作者的票打 `sandcastle:trusted` 从此不生效（照 GitHub：只认宿主机 `glab` 或有写权限的人打的）；`tokenLogin` 同样实现（`glab api user`，用给的 token 覆盖宿主机的 `GITLAB_TOKEN`），`sandpipe doctor` 在 GitLab 上也核对 `.env` 的 `GITLAB_TOKEN` 和宿主机 `glab` 不是同一个账号——相同就报不通过，修复步骤写建一个 project access token（或换另一个用户的 token）填进 `.env`。docs/config 提醒 GitLab 的 token 不能和宿主机同一账号、要把 `agentLogin` 配成该 token 的用户名（closes #192）
 
 - agent 身份分离（六 · 上）：作者可信的票不再看 `sandcastle:trusted` 是谁打的——`src/trust.ts` 的 `needsHold` 改成先判作者（有缓存），可信直接放行（哪怕标签是 agent 打的），作者不可信时才看标签是谁打的、不带标签照旧挡住，可信作者的票也省一次 timeline 调用；`src/main.ts` 的 `holdUntrusted` 里查作者权限、查 `sandcastle:trusted` 是谁打的这两步查询失败时，日志按失败的步骤分开写明是哪一步（照旧 fail-closed 挡住、不打标签）。ADR 0010 和 docs/config、docs/internal 的判定顺序说明同步（refs #196）

@@ -9,6 +9,7 @@
 
 import { messages, type Messages } from "./i18n.ts";
 import { t } from "./term.ts";
+import { isAgentLogin, type Author } from "./trust.ts";
 
 /**
  * 正文里 `## <title>` 一节的内容（到下一个 `## ` 为止），没有这一节时为空串。
@@ -149,6 +150,45 @@ export const splitChildren = (body: string): number[] => {
     .filter((n): n is string => n !== undefined)
     .map(Number);
   return [...new Set(refs)];
+};
+
+/**
+ * 子票正文 `## Parent` 指回的父票号（一节里第一个 `#n`）：同一行的 `## Parent #12` 和下一行的 `#12`
+ * 两种写法都认，所以用独立的正则而不是 section()——它的捕获组从标题行的换行开始，会把 `## Parent #12`
+ * 里的票号丢掉。没有这一节、或一节里没有票号时返回 undefined。
+ * The parent ticket a child's `## Parent` points back to (the first `#n` in the section): both `## Parent #12` on the
+ * heading line and `#12` on the next line count, hence a dedicated regex rather than section() — its capture group
+ * starts after the heading line's newline and would drop the number in `## Parent #12`.
+ * Returns undefined when the section is absent or holds no ticket number.
+ */
+export const parentOf = (body: string): number | undefined => {
+  const heading = body.match(/^##\s*Parent[^\n]*(?:\n[\s\S]*?(?=^##\s|(?![\s\S])))?/mi)?.[0];
+  const n = heading?.match(/#(\d+)/);
+  return n ? Number(n[1]) : undefined;
+};
+
+/**
+ * prep 拆票后宿主机要背书（打 sandcastle:trusted）的子票（#198）：子票是 agent 在沙箱里用 gh issue create 开的，
+ * 配了 agentLogin 后作者是 agent 身份，会被可信判定挡住。返回同时满足三条的子票号：列在 parentBody 的
+ * `## Split into` 里、作者是 agent 身份（isAgentLogin）、正文 `## Parent` 指回 parent。
+ * agentLogin 没配时子票作者就是宿主机身份、本来就可信，返回空列表。
+ * Children the host should endorse (label sandcastle:trusted) after prep split a ticket (#198): they are opened in the
+ * sandbox by the agent with `gh issue create`, so with agentLogin configured their author is the agent identity and the
+ * trust check would hold them. Returns the numbers of children that are listed in parentBody's `## Split into`, authored
+ * by the agent identity (isAgentLogin) and whose `## Parent` points back to parent.
+ * Without an agentLogin the children are authored by the host identity and trusted already; returns an empty list.
+ */
+export const childrenToEndorse = (
+  parent: number,
+  parentBody: string,
+  children: { number: number; body: string; author: Author }[],
+  agentLogin?: string,
+): number[] => {
+  if (agentLogin === undefined) return [];
+  const listed = splitChildren(parentBody);
+  return children
+    .filter((c) => listed.includes(c.number) && isAgentLogin(c.author.login, agentLogin) && parentOf(c.body) === parent)
+    .map((c) => c.number);
 };
 
 /** 默认的测试文件路径（项目配置 gate.testFile）。 / Default test file path pattern (project config gate.testFile). */
