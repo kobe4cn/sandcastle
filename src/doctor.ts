@@ -1,9 +1,11 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
 // 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
+// agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号）、
 // 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
 // Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
+// the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host),
 // labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
 
@@ -12,6 +14,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
+import { createAgentTokenSource } from "./agent-token.ts";
 import { browserSetupWarning } from "./browser-gate.ts";
 import { daySpend } from "./budget.ts";
 import { detectProject } from "./detect.ts";
@@ -28,6 +31,7 @@ import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, probeTcp, type Probe, type Statfs } from "./preflight.ts";
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
 import { trySh, type TryResult } from "./shell.ts";
+import { isAgentLogin } from "./trust.ts";
 import { latestVersion, newer, VERSION } from "./version.ts";
 
 export type Level = "ok" | "warn" | "fail";
@@ -115,6 +119,8 @@ export async function diagnose(opts: {
   statfs?: Statfs;
   /** 检查通知 webhook；不给就跳过「通知」一节（测试里不连网） / Checks the notify webhook; the Notify section is skipped when absent (no network in tests) */
   notifyFetch?: typeof fetch;
+  /** 配了 agentApp 时签安装 token 用的 fetch；测试里换成假实现，不连网 / The fetch used to mint installation tokens when agentApp is set; a fake in tests, no network */
+  agentFetch?: typeof fetch;
   /** --notify-test：发一条测试消息（--fix 时不发，只做连通检查） / --notify-test: send a test message (not with --fix, which only checks reachability) */
   notifyTest?: boolean;
 }): Promise<Check[]> {
@@ -368,7 +374,9 @@ export async function diagnose(opts: {
     // 有阶段用 Claude 自家的档案（没设 ANTHROPIC_BASE_URL）才要 Claude 凭据
     // Claude credentials are only needed when some phase uses a Claude profile (no ANTHROPIC_BASE_URL)
     if ((!models || models.used.some((p) => !p.thirdParty)) && !CLAUDE_KEYS.some(has)) missing.push(CLAUDE_KEYS.join(t(" 或 ", " or ")));
-    if (forge && !has(forge.tokenEnv)) missing.push(forge.tokenEnv);
+    // 配了 agentApp 时沙箱改用现签的安装 token，.env 的 GH_TOKEN 不再需要（#188、#191）
+    // With agentApp configured the sandbox uses freshly minted installation tokens, so .env's GH_TOKEN is no longer needed (#188, #191)
+    if (forge && !project?.agentApp && !has(forge.tokenEnv)) missing.push(forge.tokenEnv);
     const ignored = run("git", ["-C", cwd, "check-ignore", "-q", ENV_FILE]).ok;
     if (!ignored) add(
         ".env",
@@ -387,7 +395,9 @@ export async function diagnose(opts: {
         t("Claude 订阅的 token 用 claude setup-token 生成", "Generate a Claude subscription token with claude setup-token"),
       );
     else add(".env", "ok", t("token 齐全，已被 git 忽略", "tokens present, ignored by git"));
-    agentToken = forge ? vars[forge.tokenEnv] || env[forge.tokenEnv] : undefined;
+    // 配了 agentApp 时不能拿 .env 残留的旧 GH_TOKEN 去测（#191）：平台段会现签一个安装 token。
+    // With agentApp configured, a stale GH_TOKEN left in .env must not be tested (#191): the forge section mints an installation token instead.
+    agentToken = forge && !project?.agentApp ? vars[forge.tokenEnv] || env[forge.tokenEnv] : undefined;
   }
 
   // ---- 通知 ---- / Notify
@@ -445,12 +455,88 @@ export async function diagnose(opts: {
     } catch (e) {
       add(t(`平台（${forge.name}）`, `Forge (${forge.name})`), "fail", errText(e));
     }
-    if (reachable && agentToken) {
+    // ---- agent 的 token ---- / The agent's token
+    // 配了 agentApp 时宿主机现签一个安装 token 来测（.env 里可能残留旧的 GH_TOKEN，不能用，#191）；没配时测 .env 的 token。
+    // 仓库名照 main.ts 的写法经 run 取一次（签 token 要用 repositories 限定到本仓库）；私钥在宿主机读，不进容器、不进输出（ADR 0004）。
+    // With agentApp configured the host mints an installation token to test (.env may hold a stale GH_TOKEN that must not
+    // be used, #191); without it the .env token is tested. The repository name is fetched once via run, as in main.ts
+    // (minting scopes repositories to this one); the key is read on the host and reaches neither the container nor the output (ADR 0004).
+    let agentProbe: string | undefined = agentToken;
+    if (reachable && project.agentApp) {
       try {
-        add(`${forge.tokenEnv}`, "ok", forge.checkAgentToken(agentToken));
+        const repo = run("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+        if (!repo.ok || !repo.out.trim())
+          throw new Error(t(`取仓库名失败（gh repo view）：${firstLine(repo.out)}`, `couldn't get the repository name (gh repo view): ${firstLine(repo.out)}`));
+        agentProbe = await createAgentTokenSource({
+          appId: project.agentApp.appId,
+          installationId: project.agentApp.installationId,
+          privateKey: readFileSync(project.agentApp.privateKeyPath, "utf8"),
+          repo: repo.out.trim(),
+          fetch: opts.agentFetch,
+        }).get();
       } catch (e) {
-        add(`${forge.tokenEnv}`, "fail", errText(e), t(`重新生成 token，填进 ${ENV_FILE}`, `Generate a new token and put it in ${ENV_FILE}`));
+        add(`${forge.tokenEnv}`, "fail", errText(e), t(
+          `确认私钥 ${rel(project.agentApp.privateKeyPath)} 可读，且 GitHub App 已安装到本仓库、有 Issues 读写和 Pull requests 读权限`,
+          `Make sure the private key ${rel(project.agentApp.privateKeyPath)} is readable and the GitHub App is installed on this repository with Issues read/write and Pull requests read`,
+        ));
       }
+    }
+    if (reachable && agentProbe) {
+      try {
+        add(`${forge.tokenEnv}`, "ok", forge.checkAgentToken(agentProbe));
+      } catch (e) {
+        add(
+          `${forge.tokenEnv}`,
+          "fail",
+          errText(e),
+          project.agentApp
+            ? t("检查 GitHub App 的安装和仓库权限（Issues 读写、Pull requests 读）", "Check the GitHub App's installation and repository permissions (Issues read/write, Pull requests read)")
+            : t(`重新生成 token，填进 ${ENV_FILE}`, `Generate a new token and put it in ${ENV_FILE}`),
+        );
+      }
+    }
+
+    // ---- agent 身份 ---- / Agent identity
+    // agent 和宿主机必须不是同一个账号（#185、#191）：评论标记（viewerLogin）和 trusted 标签都靠两边身份分得开（ADR 0010）。
+    // agent 登录名：配了 agentApp 时只用配置里的——安装 token 调 /user 会 403，不能现查；没配时用 .env 的 token 现查（tokenLogin）。
+    // 取不到登录名只 warn 不 fail：拿不到信息不等于配错；平台没有 tokenLogin（GitLab）时按「无法核对」报 ok。
+    // The agent and the host must not be the same account (#185, #191): comment markers (viewerLogin) and the trusted
+    // label only stay separate while the two identities differ (ADR 0010). Agent login: from the config when agentApp is
+    // set — an installation token gets 403 from /user, so it can't be probed; otherwise probed with the .env token (tokenLogin).
+    // A lookup that fails only warns: missing information isn't a misconfiguration; without tokenLogin (GitLab) this reports ok as "not verified".
+    if (reachable) {
+      const name = t("agent 身份", "Agent identity");
+      let agentLogin: string | undefined;
+      let hostLogin: string | undefined;
+      const errors: string[] = [];
+      try {
+        agentLogin = project.agentApp ? project.agentLogin : agentToken ? forge.tokenLogin?.(agentToken) : undefined;
+      } catch (e) {
+        errors.push(errText(e));
+      }
+      try {
+        hostLogin = forge.viewerLogin();
+      } catch (e) {
+        errors.push(errText(e));
+      }
+      // 比较复用 isAgentLogin（转小写、剥 app/ 前缀和 [bot] 后缀）：宿主机和 agent 的写法可能一边带后缀一边不带
+      // The comparison reuses isAgentLogin (lowercase, strip the app/ prefix and [bot] suffix): the host's and the agent's spellings may differ in the suffix
+      if (errors.length) add(name, "warn", errors.join(t("；", "; ")));
+      else if (agentLogin === undefined) {
+        // 配了 agentApp 时登录名一定有值（botLogin 必填）；到这里是没配 agentApp：.env 缺 token（那一项已报）或平台查不了
+        // With agentApp the login is always set (botLogin is required); reaching here means no agentApp: .env lacks the token (reported there) or the forge can't look it up
+        if (forge.tokenLogin) add(name, "ok", t("没有 agent token 可查（.env 缺 token 时那一项已报）", "no agent token to check (a missing .env token is reported by that check)"));
+        else add(name, "ok", t("平台查不了 token 的登录名，无法核对", "the forge can't look up a token's login; not verified"));
+      } else if (hostLogin !== undefined && isAgentLogin(hostLogin, agentLogin))
+        add(
+          name,
+          "fail",
+          t(`agent（${agentLogin}）和宿主机（${hostLogin}）是同一个账号：评论标记、trusted 标签都分不开两边`, `The agent (${agentLogin}) and the host (${hostLogin}) are the same account: comment markers and the trusted label can't tell them apart`),
+          project.agentApp
+            ? t("agentLogin / agentApp.botLogin 配成了宿主机账号，改成 App 的 bot 登录名", "agentLogin / agentApp.botLogin is set to the host's account; change it to the App's bot login")
+            : t("建一个 GitHub App 并在 sandcastle.config.ts 里配 agentApp（见 docs/config.md），或换成另一个机器人账号的 token", "Create a GitHub App and configure agentApp in sandcastle.config.ts (see docs/config.md), or switch to another bot account's token"),
+        );
+      else add(name, "ok", t(`agent ${agentLogin}，宿主机 ${hostLogin}，不是同一个账号`, `agent ${agentLogin}, host ${hostLogin}: different accounts`));
     }
     if (reachable) {
       try {
@@ -753,7 +839,7 @@ export function formatChecks(checks: Check[]): string {
 }
 
 export async function doctor(argv: string[]) {
-  const checks = await diagnose({ fix: argv.includes("--fix"), latest: () => latestVersion(), notifyFetch: fetch, notifyTest: argv.includes("--notify-test"), statfs: statfsSync });
+  const checks = await diagnose({ agentFetch: fetch, fix: argv.includes("--fix"), latest: () => latestVersion(), notifyFetch: fetch, notifyTest: argv.includes("--notify-test"), statfs: statfsSync });
   console.log(formatChecks(checks));
   const failed = checks.filter((c) => c.level === "fail").length;
   const warned = checks.filter((c) => c.level === "warn").length;

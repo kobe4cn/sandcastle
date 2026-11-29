@@ -60,6 +60,21 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls).toEqual([["api", "user", "-q", ".login"]]);
   });
 
+  it("tokenLogin 用给的 token 查登录名：env 只带 GH_TOKEN、不带 GITHUB_TOKEN，空输出抛错（#191）", () => {
+    let seen: { args: string[]; env?: NodeJS.ProcessEnv } | undefined;
+    const forge = githubForge((args, env) => {
+      seen = { args, env };
+      return "agent-bot\n";
+    });
+    expect(forge.tokenLogin!("tok")).toBe("agent-bot");
+    expect(seen!.args).toEqual(["api", "user", "-q", ".login"]);
+    expect(seen!.env!.GH_TOKEN).toBe("tok");
+    expect("GITHUB_TOKEN" in seen!.env!).toBe(false);
+    const { forge: empty, calls } = fakeGh("  \n");
+    expect(() => empty.tokenLogin!("tok")).toThrow();
+    expect(calls).toEqual([["api", "user", "-q", ".login"]]);
+  });
+
   it("listClosedIssueNumbers / listSplitParents", () => {
     const { forge, calls } = fakeGh("3\n5\n", "[]");
     expect(forge.listClosedIssueNumbers("sandcastle:stuck")).toEqual([3, 5]);
