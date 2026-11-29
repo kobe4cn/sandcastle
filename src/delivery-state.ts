@@ -26,7 +26,7 @@ import { t } from "./term.ts";
 export const DELIVERY_MARK_PREFIX = "<!-- sandcastle:delivery@";
 
 /** 日志目录已被 git 忽略，pruneLogs 只清一层的 `.log`，不会动这里的 `.json`。 / The log dir is git-ignored and pruneLogs only removes one level of `.log`, leaving the `.json` here alone. */
-const DELIVERIES_DIR = ".sandcastle/logs/deliveries";
+export const DELIVERIES_DIR = ".sandcastle/logs/deliveries";
 
 /**
  * 一次交付的最小状态模型（#211）：执行身份、进度、代码 SHA、环境、资源、产物引用、外部副作用。

@@ -19,7 +19,7 @@ import { writeJsonAtomic } from "./delivery-state.ts";
 import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 
 /** 产物根目录（仓库根下）。 / The artifacts root (under the repo root). */
-const ARTIFACTS_DIR = ".sandcastle/artifacts";
+export const ARTIFACTS_DIR = ".sandcastle/artifacts";
 /** 清单文件名；自身不进 files。 / The manifest file name; never listed in its own files. */
 const MANIFEST_NAME = "manifest.json";
 const DAY_MS = 24 * 60 * 60 * 1000;
