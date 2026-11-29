@@ -29,6 +29,7 @@ export default defineProject({
   // This repo's tests use no external services; parallelism is bounded by model quota and machine load, so 2 at a time.
   maxParallel: 2,
   // S04b 试运行（#219、ADR 0004）：沙箱只经出口代理按白名单出网。回滚：删掉 network 这一项。
+  // S04b trial (#219, ADR 0004): sandboxes reach the network only through the allowlisting egress proxy. Rollback: delete the network entry.
   runPolicy: { mode: "compat", network: { mode: "internal" } },
 
   install: {
