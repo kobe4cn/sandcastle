@@ -645,7 +645,7 @@ describe("containerfileSource", () => {
     const base = detectProject(nodeRepo());
     const node = containerfileSource(containerTemplate, base);
     expect(node).toMatch(/FROM node:22\.\d+\.\d+-bookworm/);
-    expect(node).toMatch(/gh=\d+\.\d+\.\d+/);
+    expect(node).toMatch(/gh_\d+\.\d+\.\d+_linux_/);
     expect(node).toMatch(/install\.sh \| bash -s \d/);
     const py = containerfileSource(containerTemplate, { ...base, language: "python", packageManagerSpec: undefined });
     expect(py).toMatch(/uv==\d+\.\d+\.\d+/);

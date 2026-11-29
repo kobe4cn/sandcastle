@@ -13,14 +13,12 @@ RUN apt-get update && apt-get install -y \
   fonts-noto-cjk \
   && rm -rf /var/lib/apt/lists/*
 
-# 装 GitHub CLI，固定版本（gh 的 apt 源只保留近期版本，升级时换成源里现有的版本号）
-# Install GitHub CLI, pinned (the gh apt repo keeps only recent versions; on upgrade pick a version still present there)
-RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-  | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
-  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-  | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-  && apt-get update && apt-get install -y gh=2.103.3 \
-  && rm -rf /var/lib/apt/lists/*
+# 装 GitHub CLI，固定版本：官方 release 的 .deb，按 CPU 架构下载（gh 的 apt 源只保留最新一版，按版本号装会在下次发版后失败）；升级时改版本号
+# Install GitHub CLI, pinned: the official release .deb, downloaded by CPU architecture (the gh apt repo keeps only the latest release, so installing a pinned version from it breaks at the next release); change the version to upgrade
+RUN curl -fsSL -o /tmp/gh.deb \
+  "https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_linux_$(dpkg --print-architecture).deb" \
+  && apt-get install -y /tmp/gh.deb \
+  && rm /tmp/gh.deb
 
 # 浏览器验收：playwright-cli 与无头 Chromium。
 # linux/arm64 没有 Google Chrome，所以用 Playwright 自带的 Chromium；浏览器装在共享目录，agent 用户也能用。
