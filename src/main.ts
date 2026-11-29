@@ -114,6 +114,7 @@ import {
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
+import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
@@ -1403,6 +1404,51 @@ function reportDecisions(issueId: string, pr: string) {
   console.log(t(`  📝 #${issueId} 有 ${decisions.length} 个代拍板，打 ${LABEL.decided}`, `  📝 #${issueId} has ${decisions.length} agent decision(s); labelled ${LABEL.decided}`));
 }
 
+/**
+ * review / re-review 会话注入的票上下文（#268 之三）：以宿主机身份读本票、评论、PR 意见和验收标准里引用的票，
+ * 拼成 {{TICKET_CONTEXT}} 的 Markdown，会话不再自己调 forge 读。每个 forge 调用都包 attempt，失败写成
+ * 「读取失败」小节，不抛错——读不全最多让评审少点信息，不该让会话起不来。评论的过滤在 review-context.ts
+ * （isTrustedAuthor + 代拍板标记，ADR 0006 / #189）。
+ * The ticket context injected into review / re-review sessions (#268 part 3): reads this ticket, its comments, PR
+ * feedback and the tickets referenced by the acceptance criteria as the host identity, and assembles the
+ * {{TICKET_CONTEXT}} Markdown — sessions no longer read the forge themselves. Every forge call is wrapped in attempt;
+ * failures become "read failed" sections and never throw — an incomplete context at most costs the review some info,
+ * it must not stop the session from starting. Comment filtering lives in review-context.ts (isTrustedAuthor plus the
+ * decision marker, ADR 0006 / #189).
+ */
+function ticketContext(issueId: string): string {
+  const issue = attempt(() => forge.issue(issueId));
+  const comments = attempt(() => forge.issueComments(issueId));
+  // viewerLogin 读不到就只认 agent 身份的代拍板评论（写法照 decidedBodies）。 / Without viewerLogin only the agent's decision comments count (as with decidedBodies).
+  const viewer = attempt(() => forge.viewerLogin());
+  const markLogins = [...(viewer.ok ? [viewer.value] : []), ...agentLogins];
+  // 第 0 轮通常还没有 PR（PR 在落地时才建），写「无」不算错误。 / Round 0 usually has no PR yet (it's created at landing); "none" is not an error.
+  const found = attempt(() => prFor(issueId));
+  let pr: ReviewContextInput["pr"] = null;
+  if (!found.ok) pr = { error: found.out };
+  else if (found.value !== null) {
+    const open = found.value;
+    const inline = attempt(() => forge.prReviewComments(open.id));
+    pr = inline.ok ? { comments: open.comments, reviews: open.reviews, inline: inline.value } : { error: inline.out };
+  }
+  const refs = referencedIssues(issue.ok ? issue.value.body : "", issueId).map((n) => {
+    const ref = attempt(() => forge.issue(n));
+    const refComments = attempt(() => forge.issueComments(n));
+    return ref.ok
+      ? { id: n, issue: ref.value, ...(refComments.ok ? { comments: refComments.value } : {}) }
+      : { id: n, error: ref.out };
+  });
+  return reviewContext(
+    {
+      issue: issue.ok ? issue.value : { error: issue.out },
+      comments: comments.ok ? comments.value : [],
+      pr,
+      refs,
+    },
+    { trusted: isTrustedAuthor, markLogins, decidedMark: DECIDED_MARK },
+  );
+}
+
 function markStuck(issueId: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }) {
   forge.addLabel(issueId, LABEL.stuck);
   forge.commentIssue(issueId, M.stuck(reason));
@@ -1830,7 +1876,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
       idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
       agent,
       promptFile: PROMPTS.review,
-      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: BASE_REF, ROUND: round, REVISE_MAX },
+      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: BASE_REF, ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketContext(issue.id) },
     }));
   // reviewer 给 revise：修改意见交给新的 implementer 会话，改完再审一次。
   // Reviewer says revise: the requested changes go to a new implementer session, then review again.
@@ -1881,7 +1927,7 @@ async function reReviewSession(issue: Issue, sandbox: Sandbox, run: RunAgent, ki
     idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
     agent,
     promptFile: PROMPTS["re-review"],
-    promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, KIND: kind, DIFF_CMD: diffCmd },
+    promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, KIND: kind, DIFF_CMD: diffCmd, TICKET_CONTEXT: ticketContext(issue.id) },
   }));
   const reAfter = await sandboxHead(sandbox);
   const parsed = reReviewVerdict(reRun.stdout, M);
