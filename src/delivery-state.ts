@@ -16,7 +16,7 @@
 // (S08b, #259) lives here too: prDecision honours only the branch's open / merged PRs on the forge; a locally recorded
 // PR number never changes it. The forced crash points (S08d, #261) live here as well: a point hit by
 // SANDCASTLE_CRASH_AT calls process.exit(70) outright, for the e2e to verify the resume step by step (docs/internal/e2e-plan.md).
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, type Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EnvRecord } from "./env-fingerprint.ts";
 import type { Messages } from "./i18n.ts";
@@ -249,13 +249,103 @@ export function readDeliveryState(root: string, issueId: string): DeliveryState 
 
 /**
  * 本地交付状态写盘（原子）；写不进只警告、不挡运行——本地状态可丢（ADR 0009）。
- * Persist the local delivery state (atomically); write failures only warn and never block the run — local state may be lost (ADR 0009).
+ * 同一份状态同时另存到 `deliveries/<票>/<交付>-<尝试>.json`（S10b，#279）：同一尝试重复写覆盖这一份，
+ * 不同尝试各一份，retry 不覆盖旧记录、`runs` / `inspect` 才看得到历史。两份写都在同一个 try 里，失败只警告一次。
+ * Persist the local delivery state (atomically); write failures only warn and never block the run — local state may
+ * be lost (ADR 0009). The same state also goes to `deliveries/<issue>/<delivery>-<attempt>.json` (S10b, #279):
+ * rewriting the same attempt overwrites that one file, a new attempt gets its own, so a retry never clobbers the old
+ * record and `runs` / `inspect` can see the history. Both writes sit in one try and a failure warns once.
  */
 export function saveDeliveryState(root: string, s: DeliveryState): void {
   const file = join(root, DELIVERIES_DIR, `${s.issue}.json`);
+  const history = join(root, DELIVERIES_DIR, s.issue, `${s.delivery}-${s.attempt}.json`);
   try {
     writeJsonAtomic(file, s);
+    writeJsonAtomic(history, s);
   } catch (e) {
-    console.warn(t(`  ⚠ 本地交付状态没写进 ${file}：`, `  ⚠ Couldn't write the local delivery state to ${file}: `) + String(e));
+    console.warn(t(`  ⚠ 本地交付状态没写进 ${file}（历史另存 ${history}）：`, `  ⚠ Couldn't write the local delivery state to ${file} (history copy ${history}): `) + String(e));
   }
+}
+
+/** 按码点比较字符串，排序与 locale 无关（照 artifacts.ts 的 byCodePoint）。 / Compare strings by code point so ordering never depends on the locale (as byCodePoint in artifacts.ts does). */
+function byText(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
+ * 一个目录下所有能用的历史状态：只收 `.json`（`.tmp-` 残留不是成品），坏 JSON、字段不全、票号和目录名对不上
+ * 的文件跳过（isDeliveryState，fail-closed）。读不了（目录不在等）返回空数组，不抛。
+ * Every usable history state under one directory: `.json` only (`.tmp-` leftovers aren't finished writes); a bad JSON,
+ * an incomplete record or an issue mismatching the directory is skipped (isDeliveryState, fail-closed). Unreadable
+ * (a missing directory etc.) gives an empty array, never a throw.
+ */
+function historyIn(root: string, issueId: string): DeliveryState[] {
+  const out: DeliveryState[] = [];
+  let files: string[];
+  try {
+    files = readdirSync(join(root, DELIVERIES_DIR, issueId));
+  } catch {
+    return out;
+  }
+  for (const f of files) {
+    if (!f.endsWith(".json") || f.includes(".tmp-")) continue;
+    try {
+      const d: unknown = JSON.parse(readFileSync(join(root, DELIVERIES_DIR, issueId, f), "utf8"));
+      if (isDeliveryState(d, issueId)) out.push(d);
+    } catch {
+      // 坏文件跳过：历史是观测数据，缺一份不影响别的。 / Skip a broken file: history is observational data and one loss doesn't affect the rest.
+    }
+  }
+  return out;
+}
+
+/**
+ * 尝试历史（S10b，#279，只读）：不给 issueId 时遍历 `deliveries/` 下所有 `<票>/` 子目录，给了只看那一票；
+ * 结果按 delivery、attempt 排序（时间序，交付 ID 尾部是 UTC 时间戳）。本地文件缺失或损坏一律按「没有」。
+ * The attempt history (S10b, #279, read-only): without an issueId every `<issue>/` subdirectory under `deliveries/`
+ * is walked, with one only that issue's; the result sorts by delivery then attempt (chronological — a delivery id ends
+ * in a UTC timestamp). Missing or corrupt local files all count as "none".
+ */
+export function listDeliveryHistory(root: string, issueId?: string): DeliveryState[] {
+  let issues: string[];
+  if (issueId !== undefined) issues = [issueId];
+  else {
+    try {
+      issues = readdirSync(join(root, DELIVERIES_DIR), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch {
+      return [];
+    }
+  }
+  return issues
+    .flatMap((issue) => historyIn(root, issue))
+    .sort((a, b) => (a.delivery === b.delivery ? a.attempt - b.attempt : byText(a.delivery, b.delivery)));
+}
+
+/**
+ * 每张票当前的交付状态（S10b，#279，`status` 用，只读）：只取 `deliveries/*.json`，跳过历史子目录和坏文件，
+ * 按票号排序。`readDeliveryState` 是单票读，这里是整仓一览。
+ * Every ticket's current delivery state (S10b, #279, for `status`, read-only): `deliveries/*.json` only, skipping the
+ * history subdirectories and broken files, sorted by issue. `readDeliveryState` reads one ticket; this is the whole-repo view.
+ */
+export function listCurrentDeliveries(root: string): DeliveryState[] {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(join(root, DELIVERIES_DIR), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: DeliveryState[] = [];
+  for (const e of entries) {
+    if (!e.isFile() || !e.name.endsWith(".json")) continue;
+    const issue = e.name.slice(0, -".json".length);
+    try {
+      const d: unknown = JSON.parse(readFileSync(join(root, DELIVERIES_DIR, e.name), "utf8"));
+      if (isDeliveryState(d, issue)) out.push(d);
+    } catch {
+      // 同 historyIn：坏文件跳过。 / As in historyIn: skip a broken file.
+    }
+  }
+  return out.sort((a, b) => byText(a.issue, b.issue));
 }

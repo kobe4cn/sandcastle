@@ -62,3 +62,40 @@ describe("在项目外运行", () => {
     expect(r.stderr).not.toMatch(/\n\s+at /);
   }, 30_000);
 });
+
+// 只读运维命令（S10b，#279）：在空临时目录（runCli 的默认 cwd）也要能跑——不连 forge、不加载项目配置，
+// 本地文件全缺按「没有」；退出码 status / runs 是 0，inspect 找不到交付是 1。
+// The read-only ops commands (S10b, #279) must run in an empty temp directory (runCli's default cwd) — no forge,
+// no project config; missing local files count as "none"; status / runs exit 0, an unknown delivery exits 1.
+describe("只读运维命令", () => {
+  it("status 在本地文件全缺的目录里退出码 0、不报堆栈，输出按「没有」显示（验收标准 2）", () => {
+    const r = runCli(["status"]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("Local view");
+    expect(r.stdout).toContain("No lease");
+    expect(r.stdout).toContain("(no local state)");
+  }, 30_000);
+
+  it("runs 在本地文件全缺的目录里退出码 0、不报堆栈（验收标准 2）", () => {
+    const r = runCli(["runs"]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("(no history)");
+  }, 30_000);
+
+  it("inspect 不存在的交付 ID：退出码 1、提示不带堆栈（验收标准 2）", () => {
+    const r = runCli(["inspect", "258-20990101000000"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("No local record of delivery 258-20990101000000");
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+  }, 30_000);
+
+  it("--help 中英两份都列出 status / runs / inspect（验收标准 3）", () => {
+    const en = runCli(["--help"]);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect"]) expect(en.stdout).toContain(cmd);
+    const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>"]) expect(zh.stdout).toContain(cmd);
+    expect(zh.stdout).toContain("只读汇总");
+  }, 30_000);
+});
