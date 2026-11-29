@@ -25,6 +25,15 @@ import { readEvents } from "./ops.ts";
 /** 票号、产物树里的票目录和尝试目录都得是纯数字，别的当垃圾忽略。 / Issue ids and the tree's issue / attempt directories must be plain digits; anything else is ignored as junk. */
 const DIGITS = /^\d+$/;
 /**
+ * 交付 ID 必须是单个安全路径段：只许字母数字和 . _ -，且不能是 . 或 ..。事件和状态文件里的 delivery 字段没人校验过，
+ * 它会被拼进 store.dir(票, 交付, 尝试)，带 / 或 .. 就能把尝试目录指到 root 外。
+ * A delivery id must be a single safe path segment: only letters, digits and . _ -, and never . or ... The delivery
+ * field in events and state files is unvalidated and gets joined into store.dir(issue, delivery, attempt), so a / or ..
+ * could point the attempt directory outside root.
+ */
+const SAFE_DELIVERY = /^[A-Za-z0-9._-]+$/;
+const safeDelivery = (d: string): boolean => SAFE_DELIVERY.test(d) && d !== "." && d !== "..";
+/**
  * 会话日志与门槛日志的文件名里认票号：日志名是「分支名（/ 等换成 -）＋ run 名」，run 名带票号——
  * `implement-<票>-<n>`、`review-<票>-<轮>`、`revise-<票>-<n>`、`re-review-<票>-<kind>`、`fix-<票>`，门槛是
  * `gate-<票>-<时间戳>`（gate-progress.ts）。从 run 名那段取票号，分支名部分不含这些前缀；errors.log 不属于
@@ -149,7 +158,8 @@ export function buildDeliveryIndex(root: string, issue?: string): DeliveryIndex 
     if (s === null) continue;
     const entry = issueOf(s.issue);
     entry.state = s;
-    attemptOf(entry, s.delivery, s.attempt);
+    // 交付 ID 不是安全路径段就不建尝试（会拼出 root 外的目录），state 照挂。 / An unsafe delivery id builds no attempt (it would join to a directory outside root); state still goes on the ticket.
+    if (safeDelivery(s.delivery)) attemptOf(entry, s.delivery, s.attempt);
     for (const a of s.artifacts ?? []) {
       // manifestPath 是写盘时用 process.cwd() 拼的绝对路径：仓库挪过位置就越出 root，跟过去会读到别人的文件，忽略。
       // manifestPath is an absolute path joined with process.cwd() at write time: a moved repo leaves it outside root, following it would read someone else's files, so ignore it.
@@ -173,7 +183,8 @@ export function buildDeliveryIndex(root: string, issue?: string): DeliveryIndex 
     }
     if (issue !== undefined && e.issue !== issue) continue;
     const entry = issueOf(e.issue);
-    if (typeof e.delivery === "string" && typeof e.attempt === "number" && Number.isInteger(e.attempt)) attemptOf(entry, e.delivery, e.attempt).events.push(e);
+    // 交付 ID 不是安全路径段的事件不建尝试，留在票级。 / An event whose delivery id is not a safe path segment builds no attempt and stays at ticket level.
+    if (typeof e.delivery === "string" && safeDelivery(e.delivery) && typeof e.attempt === "number" && Number.isInteger(e.attempt)) attemptOf(entry, e.delivery, e.attempt).events.push(e);
     else entry.events.push(e);
   }
 

@@ -6,7 +6,7 @@
 // root never followed).
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildManifest, localArtifactStore } from "../src/artifacts.ts";
 import type { DeliveryState } from "../src/delivery-state.ts";
@@ -169,6 +169,28 @@ describe("delivery-index", () => {
     expect(attempts.map((a) => a.attempt)).toEqual([1, 3]);
     expect(attempts[1].manifest).toBeNull();
     expect(attempts[1].check).toEqual({ ok: false, reason: "manifest missing or unreadable" });
+  });
+
+  it("事件和状态里的交付 ID 带 .. 时不跟去 root 外：不建尝试，事件留在票级", () => {
+    const root = tmp();
+    const outside = mkdtempSync(join(tmpdir(), "outside-"));
+    dirs.push(outside);
+    const evil = `../../../../${basename(outside)}/evil`;
+    const store = localArtifactStore(root);
+    const dir = store.dir("12", evil, 1);
+    expect(dir.startsWith(outside)).toBe(true);
+    file(dir, "RESULT.md", "secret");
+    store.writeManifest(dir, buildManifest(dir, { issue: "12", delivery: evil, attempt: 1, createdAt: "2026-11-29T00:00:00.000Z" }));
+    saveEvents(root, [ev({ issue: "12", delivery: evil, attempt: 1 })]);
+    saveState(root, state("12", "..", 1));
+    const idx = buildDeliveryIndex(root, "12");
+    expect(idx.issues).toHaveLength(1);
+    expect(idx.issues[0].state?.delivery).toBe("..");
+    expect(idx.issues[0].deliveries.map((d) => d.delivery)).not.toContain(evil);
+    expect(idx.issues[0].deliveries.map((d) => d.delivery)).not.toContain("..");
+    expect(idx.issues[0].deliveries.flatMap((d) => d.attempts).some((a) => a.manifest !== null)).toBe(false);
+    expect(idx.issues[0].events).toHaveLength(1);
+    expect(idx.issues[0].events[0].delivery).toBe(evil);
   });
 
   it("不传票号时列出全部票（按票号数值序），事件里没目录的交付也从事件找回来", () => {
