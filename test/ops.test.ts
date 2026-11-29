@@ -115,10 +115,12 @@ describe("summarize", () => {
 
   it("JSON 损坏：坏的事件行、坏的历史文件都跳过，好的照读（验收标准 2）", () => {
     const root = seeded();
-    // 追两行坏的和一行好的进 events.jsonl；再放一份坏的历史文件。
-    // Append two broken lines and one good one to events.jsonl; drop in one broken history file too.
+    // 追两行坏的、一行好的和两条结构不对的事件进 events.jsonl；再放一份坏的历史文件。
+    // Append two broken lines, one good one and two malformed events to events.jsonl; drop in one broken history file too.
     const file = join(root, EVENTS_FILE);
-    writeFileSync(file, `${readFileSync(file, "utf8")}{ 坏的 JSON\nnot json\n{"at":"2026-11-29T05:00:00.000Z","phase":"gate","class":"code","reason":"later"}\n`);
+    writeFileSync(file, `${readFileSync(file, "utf8")}{ 坏的 JSON\nnot json\n{"at":"2026-11-29T05:00:00.000Z","phase":"gate","class":"code","reason":"later"}\n` +
+      // 缺 reason、class 不在八类里：结构不对的事件也跳过。 / Missing reason, a class outside the eight: malformed events are skipped too.
+      `{"at":"2026-11-29T05:01:00.000Z","phase":"gate","class":"code"}\n{"at":"2026-11-29T05:02:00.000Z","phase":"gate","class":"oops","reason":"x"}\n`);
     writeFileSync(join(root, ".sandcastle/logs/deliveries/258/258-20261129040736-9.json"), "{ 坏的 JSON");
     const s = summarize(root, deps());
     expect(s.events.map((e) => e.at)).toEqual(["2026-11-29T04:08:00.000Z", "2026-11-29T04:09:30.000Z", "2026-11-29T04:09:40.000Z", "2026-11-29T04:09:50.000Z", "2026-11-29T05:00:00.000Z"]);

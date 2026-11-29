@@ -17,7 +17,7 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { listCurrentDeliveries, listDeliveryHistory, type DeliveryState } from "./delivery-state.ts";
-import { EVENTS_FILE, type FailureClass, type FailureEvent } from "./events.ts";
+import { EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent } from "./events.ts";
 import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
 import { t } from "./term.ts";
@@ -48,11 +48,11 @@ export type OpsSummary = {
 const isStr = (v: unknown): v is string => typeof v === "string";
 const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
 
-/** 事件行的最小校验：对象、at / phase 是字符串、class 是八个类别之一（外部输入先校验再用）。 / An event line's minimum check: an object, string at / phase, and one of the eight classes (validate external input before use). */
+/** 事件行的最小校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一（外部输入先校验再用）。 / An event line's minimum check: an object, string at / phase / reason, and one of FAILURE_CLASSES (validate external input before use). */
 function isFailureEvent(v: unknown): v is FailureEvent {
   const s = fields(v);
-  if (s === null || !isStr(s.at) || !isStr(s.phase)) return false;
-  return (["code", "transient", "credential", "resource", "policy", "cancelled", "incomplete", "unknown"] as readonly unknown[]).includes(s.class);
+  if (s === null || !isStr(s.at) || !isStr(s.phase) || !isStr(s.reason)) return false;
+  return (FAILURE_CLASSES as readonly unknown[]).includes(s.class);
 }
 
 /**
