@@ -91,11 +91,11 @@ describe("只读运维命令", () => {
     expect(r.stderr).not.toMatch(/\n\s+at /);
   }, 30_000);
 
-  it("--help 中英两份都列出 status / runs / inspect / report / cancel / gc（验收标准 3）", () => {
+  it("--help 中英两份都列出 status / runs / inspect / report / cancel / retry / resume / gc（验收标准 3）", () => {
     const en = runCli(["--help"]);
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report", "sandpipe cancel <delivery id>", "sandpipe gc [--dry-run]"]) expect(en.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report", "sandpipe cancel <delivery id>", "sandpipe retry <delivery id>", "sandpipe resume <delivery id>", "sandpipe gc [--dry-run]"]) expect(en.stdout).toContain(cmd);
     const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]", "sandpipe cancel <交付 ID>", "sandpipe gc [--dry-run]"]) expect(zh.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]", "sandpipe cancel <交付 ID>", "sandpipe retry <交付 ID>", "sandpipe resume <交付 ID>", "sandpipe gc [--dry-run]"]) expect(zh.stdout).toContain(cmd);
     expect(zh.stdout).toContain("只读汇总");
   }, 30_000);
 
@@ -106,6 +106,18 @@ describe("只读运维命令", () => {
     expect(r.stderr).not.toMatch(/\n\s+at /);
     expect(readdirSync(dir)).toEqual([]);
   }, 30_000);
+
+  // retry / resume（S10d，#281）：和 cancel 同一条 CLI 接线——找不到交付退出码 1、不写任何文件。
+  // retry / resume (S10d, #281): wired through the CLI the same way as cancel — an unknown delivery exits 1 and writes nothing.
+  it("retry / resume 不存在的交付 ID：退出码 1、提示不带堆栈、不写任何文件（验收标准 2）", () => {
+    for (const cmd of ["retry", "resume"]) {
+      const r = runCli([cmd, "258-20990101000000"]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("No local record of delivery 258-20990101000000");
+      expect(r.stderr).not.toMatch(/\n\s+at /);
+      expect(readdirSync(dir)).toEqual([]);
+    }
+  }, 60_000);
 
   it("report 非数字票号退出码 1，空目录退出码 0 并提示没有数据（验收标准 1）", () => {
     const bad = runCli(["report", "abc"]);
