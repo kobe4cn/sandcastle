@@ -117,6 +117,12 @@ describe("labelActorOk", () => {
     expect(labelActorOk(user("x[bot]"), d(perms, "host", "x"))).toBe(false);
     expect(labelActorOk(user("app/x"), d(perms, "host", "x"))).toBe(false);
   });
+  it("agentLogin 没配的边界：不按 agent 身份特判、走权限，没有写权限照样不算（#202 的缺口由此而来）", () => {
+    // 没配 agentLogin 时 isAgentLogin 恒为 false：同一个登录名按权限判，有 admin / write 的会算——这正是 doctor 警告要配 agentLogin 的原因
+    expect(labelActorOk(user("x"), d({ x: "admin" }, "host"))).toBe(true);
+    expect(labelActorOk(user("x"), d({ x: "read" }, "host"))).toBe(false);
+    expect(labelActorOk({ login: "x[bot]", bot: true }, d({}, "host"))).toBe(false);
+  });
   it("宿主机身份打的 → 算（登录名大小写不敏感，不查权限）", () => {
     const boom = () => {
       throw new Error("不该查权限");
