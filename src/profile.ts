@@ -23,6 +23,7 @@ import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
 import { limitedPodman } from "./sandbox/podman.ts";
 import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
+import { resolveServices, type ResolvedServices, type ServicesConfig } from "./services.ts";
 import { t } from "./term.ts";
 
 export const CONFIG_FILE = "sandcastle.config.ts";
@@ -258,6 +259,14 @@ export interface ProjectProfile {
      * Env files the config reads on the host (relative to the project root, e.g. .env, .env.test); doctor checks they exist. When absent, doctor guesses by scanning the config source for .env literals.
      */
     hostEnvFiles?: string[];
+    /**
+     * 声明测试服务（S07a、#210 之一；ADR 0011）：postgres / redis，全部可选，形状见 ServicesConfig（src/services.ts）。
+     * 声明后由 sandpipe 起服务容器、每张票一个租户（S07b 起生效，本票只做解析）；配了自定义 sandbox 时报配置错误——服务要用仓库内的 provider。
+     * Declares test services (S07a, part of #210; ADR 0011): postgres / redis, all optional, shaped like ServicesConfig (src/services.ts).
+     * Once declared, sandpipe starts the service containers with one tenant per ticket (in effect from S07b; this ticket only parses);
+     * a custom sandbox alongside is a config error — services require the in-repo provider.
+     */
+    services?: ServicesConfig;
   };
 
   gate: GateConfig;
@@ -390,10 +399,18 @@ export type Project = Required<
     ProjectProfile,
     | "forge" | "remote" | "baseBranch" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
     | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "contextBudget" | "mainCheckEvery" | "sandbox"
-    | "install" | "isolation" | "appendOnlyFiles"
+    | "install" | "appendOnlyFiles"
   >
 > & {
   labels: Labels;
+  /**
+   * isolation 解析后：没声明 services 时原样透传（对象上没有 services 键），声明了则 services 换成填好默认值的 ResolvedServices，
+   * 校验和默认值在 resolveServices（src/services.ts，S07a）。其余字段（env / cleanup / hostEnvFiles）原样。
+   * isolation once resolved: passed through verbatim when services is unset (no services key on the object); when declared, services becomes
+   * a ResolvedServices with defaults filled in — validation and defaults live in resolveServices (src/services.ts, S07a). The other fields
+   * (env / cleanup / hostEnvFiles) are carried as written.
+   */
+  isolation: Omit<ProjectProfile["isolation"], "services"> & { services?: ResolvedServices };
   mergeRequires: { checks: "none" | "required" | "all"; timeoutMinutes: number };
   gate: GateConfig & { rerunMax: number; selectedDescription: string };
   integrity?: IntegrityCheck;
@@ -519,7 +536,12 @@ export function resolveProject(p: ProjectProfile): Project {
     runPolicy,
     redactOutput: p.redactOutput ?? true,
     install: resolveInstall(p.install),
-    isolation: p.isolation,
+    // 没声明 services 时原样透传（同一个对象引用，不多出 services 键）；已经判过 undefined，断言成解析后的类型是校验过的。
+    // Unset services passes through verbatim (the same object reference, no extra services key); undefined has been checked, so the assertion to the resolved type is guarded.
+    isolation:
+      p.isolation.services === undefined
+        ? (p.isolation as Project["isolation"])
+        : { ...p.isolation, services: resolveServices(p.isolation.services, p.sandbox !== undefined) },
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language
     gate: { rerunMax: 3, selectedDescription: p.language === "en" ? "dependency-selected tests" : "按依赖选的测试", ...p.gate },
     integrity: p.integrity,

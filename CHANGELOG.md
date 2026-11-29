@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 测试服务声明配置与租户纯函数（S07a、#210 之一）：新增可选配置 `isolation.services`（`postgres` / `redis`，默认镜像 `postgres:17-alpine` / `redis:7-alpine`、`mode: "shared"`、`envKey` `DATABASE_URL` / `REDIS_URL`、`prefixKey` `REDIS_PREFIX`）。`src/services.ts` 的 `resolveServices` 经 `resolveProject` 填默认值，并对未知字段、非法 `mode`、空 `image` / `envKey` / `prefixKey`、配了自定义 `sandbox` 又声明服务报带字段路径的配置错误（ADR 0011：服务要用仓库内的 provider）；没声明时行为完全不变。`tenantName` 按 `sp_<仓库哈希>_<票号>_<UTC 时间戳>_<随机>` 生成租户名（超 63 字节截断后接原文哈希）、`parseTenantName` 反解，`pgTenantSql` / `pgInitSql` / `pgDropSql` 和 `redisTenantAcl` / `redisInitAcl` / `redisDropAcl` 渲染租户的 SQL 与 ACL（账号只能碰本票的数据，密码只在文本里、经 stdin 进容器），`tenantEnv` 生成进沙箱的连接环境变量、`newPassword` 生成随机密码，为 S07b 起容器备好纯逻辑。声明了服务暂不起容器；docs/config 中英同步。（closes #314）
+
 ## 0.3.11
 
 升级注意：

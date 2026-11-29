@@ -143,6 +143,42 @@ describe("resolveProject", () => {
   it("agentApp 不是对象：报配置错误", () => {
     expect(() => resolveProject({ ...minimal, agentApp: "app" } as unknown as ProjectProfile)).toThrow("agentApp");
   });
+
+  it("isolation.services 不写时 isolation 原样透传，对象不多出 services 键", () => {
+    const p = resolveProject(minimal);
+    expect(p.isolation).toBe(minimal.isolation);
+    expect("services" in p.isolation).toBe(false);
+  });
+
+  it("isolation.services 声明后填好默认值", () => {
+    const p = resolveProject({
+      ...minimal,
+      isolation: { env: (id) => ({ RUN: id }), services: { postgres: {}, redis: { envKey: "R_URL" } } },
+    });
+    expect(p.isolation.services).toEqual({
+      postgres: { image: "postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+      redis: { image: "redis:7-alpine", mode: "shared", envKey: "R_URL", prefixKey: "REDIS_PREFIX" },
+    });
+  });
+
+  it("isolation.services 配了自定义 sandbox：报配置错误", () => {
+    const bad = { ...minimal, sandbox: () => ({}), isolation: { env: (id: string) => ({ RUN: id }), services: { postgres: {} } } };
+    expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("isolation.services");
+    expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("sandbox");
+  });
+
+  // 坏的服务声明：对象故意不合 ProjectProfile 的类型，按坏配置原样喂给 resolveProject。
+  // Bad service declarations: the object deliberately fails ProjectProfile's types and is fed to resolveProject as a bad config.
+  const badServices: [string, unknown, string][] = [
+    ["未知字段", { mysql: {} }, "isolation.services.mysql"],
+    ["非法 mode", { redis: { mode: "per" } }, "isolation.services.redis.mode"],
+    ["空 image", { postgres: { image: "" } }, "isolation.services.postgres.image"],
+  ];
+  it.each(badServices)("isolation.services %s：报配置错误", (_name, services, fragment) => {
+    const withServices = { ...minimal, isolation: { env: (id: string) => ({ RUN: id }), services } };
+    expect(() => resolveProject(withServices as unknown as ProjectProfile)).toThrow("sandcastle.config.ts");
+    expect(() => resolveProject(withServices as unknown as ProjectProfile)).toThrow(fragment);
+  });
 });
 
 describe("loadProject", () => {
