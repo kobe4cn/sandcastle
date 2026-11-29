@@ -602,22 +602,31 @@ describe("diagnose：运行策略", () => {
     expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(2);
   });
 
-  it("compat + memoryMb：warn，detail 写不支持", async () => {
+  it("compat + commandS：warn，detail 写不支持", async () => {
     const root = readyRepo();
-    setPolicy(root, '{ mode: "compat", resources: { memoryMb: 2048 } }');
+    setPolicy(root, '{ mode: "compat", timeouts: { commandS: 600 } }');
     const checks = await run(root);
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "compat" });
-    expect(check(checks, "运行策略 resources.memoryMb")).toMatchObject({ level: "warn", detail: "生效值 2048；不支持；compat", fix: undefined });
+    expect(check(checks, "运行策略 timeouts.commandS")).toMatchObject({ level: "warn", detail: "生效值 600；不支持；compat", fix: undefined });
   });
 
-  it("enforce + memoryMb：fail，带删项或改 compat 的修复步骤", async () => {
+  it("enforce + commandS：fail，带删项或改 compat 的修复步骤", async () => {
     const root = readyRepo();
-    setPolicy(root, '{ mode: "enforce", resources: { memoryMb: 2048 } }');
-    expect(check(await run(root), "运行策略 resources.memoryMb")).toMatchObject({
+    setPolicy(root, '{ mode: "enforce", timeouts: { commandS: 600 } }');
+    expect(check(await run(root), "运行策略 timeouts.commandS")).toMatchObject({
       level: "fail",
-      detail: "生效值 2048；不支持；enforce",
-      fix: '删掉 resources.memoryMb，或把 runPolicy.mode 改成 "compat"',
+      detail: "生效值 600；不支持；enforce",
+      fix: '删掉 timeouts.commandS，或把 runPolicy.mode 改成 "compat"',
     });
+  });
+
+  it("enforce + 资源限额（S02）：默认 Podman 上已实施，不拦", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "enforce", resources: { cpus: 2, memoryMb: 4096, pids: 1024 } }');
+    const checks = await run(root);
+    expect(check(checks, "运行策略 resources.memoryMb")).toMatchObject({ level: "ok", detail: "生效值 4096；已实施；enforce" });
+    expect(check(checks, "运行策略 resources.pids")).toMatchObject({ level: "ok", detail: "生效值 1024；已实施；enforce" });
+    expect(check(checks, "运行策略 resources.cpus")).toMatchObject({ level: "ok" });
   });
 
   it("自定义 sandbox：配了的项算未验证", async () => {
@@ -634,15 +643,15 @@ describe("diagnose：运行策略", () => {
     expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(0);
   });
 
-  it("compat + memoryMb（英文项目用英文）", async () => {
+  it("compat + commandS（英文项目用英文）", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
-    setPolicy(root, '{ mode: "compat", resources: { memoryMb: 2048 } }');
+    setPolicy(root, '{ mode: "compat", timeouts: { commandS: 600 } }');
     const checks = await run(root);
     expect(check(checks, "Run policy")).toMatchObject({ level: "ok", detail: "compat" });
-    expect(check(checks, "Run policy resources.memoryMb")).toMatchObject({
+    expect(check(checks, "Run policy timeouts.commandS")).toMatchObject({
       level: "warn",
-      detail: "effective value 2048; unsupported; compat",
+      detail: "effective value 600; unsupported; compat",
     });
   });
 });

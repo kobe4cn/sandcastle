@@ -21,6 +21,7 @@ import type { Forge, MergeMethod } from "./forge.ts";
 import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
+import { limitedPodman } from "./sandbox/podman.ts";
 import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
 import { t } from "./term.ts";
 
@@ -422,7 +423,21 @@ function resolveAgentApp(raw: ProjectProfile["agentApp"]): Project["agentApp"] {
   return { appId: raw.appId, installationId: raw.installationId, privateKeyPath: path, botLogin: raw.botLogin };
 }
 
+/**
+ * 默认沙箱（S02，#205）：配了内存或 PID 限额时用仓库内的 limitedPodman（上游没有这两项，也加不了 --init），
+ * 否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，compat 只决定落实不了时拦不拦。
+ * The default sandbox (S02, #205): with a memory or PID limit configured, use the in-repo limitedPodman (upstream has neither and can't add
+ * --init); otherwise upstream podman() as before. cpus is passed either way. Both modes apply what's configured — the project wrote the
+ * limits; compat only decides whether an item that can't be honored blocks.
+ */
+function defaultSandbox(policy: ResolvedRunPolicy): (env: Record<string, string>) => SandboxProvider {
+  const { cpus, memoryMb, pids } = policy.resources ?? {};
+  if (memoryMb !== undefined || pids !== undefined) return (env) => limitedPodman({ env, cpus, memoryMb, pids });
+  return (env) => podman({ env, cpus });
+}
+
 export function resolveProject(p: ProjectProfile): Project {
+  const runPolicy = resolveRunPolicy(p.runPolicy);
   return {
     forge: p.forge ?? githubForge(),
     remote: p.remote ?? "origin",
@@ -440,9 +455,9 @@ export function resolveProject(p: ProjectProfile): Project {
     contextBudget: p.contextBudget ?? 150_000,
     mainCheckEvery: p.mainCheckEvery ?? 4,
     labels: { ...DEFAULT_LABELS, ...p.labels },
-    sandbox: p.sandbox ?? ((env) => podman({ env })),
+    sandbox: p.sandbox ?? defaultSandbox(runPolicy),
     customSandbox: p.sandbox !== undefined,
-    runPolicy: resolveRunPolicy(p.runPolicy),
+    runPolicy,
     install: { copyToWorktree: [], ...p.install },
     isolation: p.isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language
