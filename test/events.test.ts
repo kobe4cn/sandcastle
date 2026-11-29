@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, failureEventFor, type FailureEvent, mergeFailureClass } from "../src/events.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, withMergeEvents } from "../src/events.ts";
 import { AgentAuthError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -200,6 +200,45 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     expect(mergeFailureClass({ reason: "#9 main 兜底测试失败，等它修好", held: { line: "  ◐ #10 等 #9 修好" } })).toBe("policy");
     expect(mergeFailureClass({ reason: "PR #8 上的检查没通过：- ci (https://example)" })).toBe("unknown");
     expect(mergeFailureClass({ reason: "ssh: handshake failed: connection reset by peer" })).toBe("transient");
+  });
+
+  it("withMergeEvents：等完检查直接被 main-broken 挡下（含 fail-closed）时留 PR 记 merge/policy；rebase 已记过时不记；其余留 PR 记 merge、类别交给分类器", () => {
+    const leave = (reason: string, event: { phase: string; class?: FailureClass } | null) => {
+      if (event !== null) events.push(failureEventFor(reason, { issue: "10", phase: event.phase, class: event.class, notify: "leftForHuman" }));
+    };
+    let events: FailureEvent[] = [];
+    let holdResult: { blocker: number } | { error: string } | undefined = { blocker: 9 };
+    const base = { leaveForHuman: (_: string) => {}, mainBrokenHold: () => holdResult, other: 1 };
+    let rebaseRecorded = false;
+    // merge-flow 的 holdOf：先查 hold，再留 PR / merge-flow's holdOf: look up the hold, then leave the PR
+    let d = withMergeEvents(base, leave, () => rebaseRecorded);
+    expect(d.mainBrokenHold()).toEqual({ blocker: 9 });
+    expect(d.other).toBe(1);
+    d.leaveForHuman("#9 main 兜底测试失败，等它修好");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ issue: "10", phase: "merge", class: "policy", notify: "leftForHuman" });
+    // fail-closed：列票出错也是 hold / fail-closed: a listing error is a hold too
+    events = [];
+    holdResult = { error: "gh: 502" };
+    d = withMergeEvents(base, leave, () => rebaseRecorded);
+    d.mainBrokenHold();
+    d.leaveForHuman("列 main-broken 票出错");
+    expect(events[0]).toMatchObject({ phase: "merge", class: "policy" });
+    // 没被挡：其余留 PR 原因交给分类器 / not held: other leave reasons go to the classifier
+    events = [];
+    holdResult = undefined;
+    d = withMergeEvents(base, leave, () => rebaseRecorded);
+    d.mainBrokenHold();
+    d.leaveForHuman("PR #8 上的检查没通过：- ci (https://example)");
+    expect(events[0]).toMatchObject({ phase: "merge", class: "unknown" });
+    // rebase 补救已记过事件：不再记 / the rebase recovery already recorded one: nothing more
+    events = [];
+    holdResult = { blocker: 9 };
+    rebaseRecorded = true;
+    d = withMergeEvents(base, leave, () => rebaseRecorded);
+    d.mainBrokenHold();
+    d.leaveForHuman("#9 main 兜底测试失败，等它修好");
+    expect(events).toHaveLength(0);
   });
 });
 

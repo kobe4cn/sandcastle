@@ -110,7 +110,7 @@ import {
   readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, sha256File, verifyManifest } from "./artifacts.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass } from "./events.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
@@ -2733,6 +2733,10 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // (MergeResult's ok:false) records one rebase event here (S09b, #274; class from mergeFailureClass, held → policy, ADR 0007)
   // and sets rebaseEvent, so merge-flow's leaveForHuman then skips its default merge event — one failure, one event (this
   // ticket's decided comment). merge-flow.ts can't change (ADR 0003), so the leaveForHuman in its deps is wrapped here.
+  // 等完检查、合并前直接被 main-broken 挡下（merge-flow 的 holdOf）也归 policy：withMergeEvents 把 mainBrokenHold 一起包上，
+  // 返回非空（含 fail-closed）时 leaveForHuman 记 merge / policy，和 rebase 路径的 held → policy 一致（ADR 0007）。
+  // A direct main-broken hold after the checks (merge-flow's holdOf) is policy too: withMergeEvents also wraps mainBrokenHold,
+  // so a non-empty result (fail-closed included) makes leaveForHuman record merge / policy, matching held → policy on the rebase path (ADR 0007).
   let rebaseEvent = false;
   const r = await mergeWhenReady(
     {
@@ -2749,7 +2753,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
         return rr;
       },
     },
-    { ...mergeDeps(issue, pr, host), leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, rebaseEvent ? null : { phase: "merge" }) },
+    withMergeEvents(mergeDeps(issue, pr, host), (reason, event) => leaveForHuman(issue, pr, reason, event), () => rebaseEvent),
   );
   if (r === "left") return "left";
   await gitRemote(["push", REMOTE, "--delete", issue.branch]);
