@@ -111,7 +111,7 @@ import {
   crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries, prDecision,
   readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
-import { buildManifest, localArtifactStore, sha256File, verifyManifest } from "./artifacts.ts";
+import { buildManifest, localArtifactStore, sha256File, verifyArtifactRefs, verifyManifest } from "./artifacts.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, startGateProgress } from "./gate-progress.ts";
@@ -2852,6 +2852,29 @@ async function resumeMerging(issue: Issue, host: HostGap) {
     return;
   }
   if (!issue.afterMainFix) {
+    // 恢复先校验本地状态里记的产物（S09c-2，#290，ADR 0009）：清单缺失、文件缺失、sha 不符就不复用上次门槛 /
+    // 浏览器验收的通过结果，记一条 resume / incomplete 事件、去掉 merging 交回 build 重新验证（PR 保留；本票 decided
+    // 评论：不走 forceRebase，分支已最新会报 rebaseNotBehind；build 的 resumeReviewed 重跑门槛，浏览器验收恢复时
+    // 本就按过期重跑）。校验通过、没记产物或本地状态为 null（整份丢失，后续票 #291）时照旧 finishMerge。
+    // The resume first verifies the artifacts the local state records (S09c-2, #290, ADR 0009): a missing manifest or
+    // file, or a sha mismatch, means last run's gate / browser-check pass is not reused — record one resume / incomplete
+    // event, drop merging and hand the ticket back to build to re-verify (the PR stays; this ticket's decided comment:
+    // no forceRebase — an up-to-date branch would report rebaseNotBehind; build's resumeReviewed reruns the gate and the
+    // browser check is stale on a resume anyway). A passing check, no recorded artifacts, or a null local state (wholly
+    // lost, follow-up ticket #291) goes to finishMerge as before.
+    const local = readDeliveryState(process.cwd(), issue.id);
+    const check = local?.artifacts ? verifyArtifactRefs(local.artifacts) : undefined;
+    if (check && !check.ok) {
+      recordIssueFailure(undefined, { issue: issue.id, phase: "resume", class: "incomplete", reason: check.reason, state: local });
+      for (const label of labelsToRemoveOnLeave(LABEL, "merging")) attempt(() => forge.removeLabel(issue.id, label));
+      console.log(
+        t(
+          `  ↺ #${issue.id} 产物清单校验不通过（${check.reason}），去掉 ${LABEL.merging} 交回 build 重新验证，PR #${pr.id} 保留`,
+          `  ↺ #${issue.id} artifact manifest verification failed (${check.reason}); removing ${LABEL.merging} to hand it back to build for re-verification, PR #${pr.id} stays`,
+        ),
+      );
+      return;
+    }
     await finishMerge(issue, pr.id, host, "selected", false);
     return;
   }

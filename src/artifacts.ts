@@ -14,7 +14,7 @@
 // storage in S12 (out of scope here).
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { writeJsonAtomic } from "./delivery-state.ts";
 import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 
@@ -137,6 +137,34 @@ export function verifyManifest(dir: string, m: Manifest | null): ManifestCheck {
       return { ok: false, reason: `file missing: ${f.path}` };
     }
     if (sha !== f.sha256) return { ok: false, reason: `sha256 mismatch: ${f.path}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * 校验交付状态里记的产物引用（S09c-2，#290，resumeMerging 用）：逐个读清单、比对清单自身的 sha、再校验清单内容
+ * （产物文件齐全、sha 相符）。清单不在 manifest 自身的 files 里，所以要单独比它的 sha；任一失败整体失败（ADR 0009：
+ * 恢复时宁可多验证一次，也不能把可能损坏的产物当成上次通过的结果）。
+ * Verify the artifact references the delivery state records (S09c-2, #290, used by resumeMerging): read each manifest,
+ * compare the manifest's own sha, then verify its contents (every artifact file present with a matching sha). A manifest
+ * isn't listed in its own files, so its sha is compared separately; any failure fails the whole check (ADR 0009: on a
+ * resume, verifying once more beats treating possibly corrupted artifacts as last time's passed result).
+ */
+export function verifyArtifactRefs(
+  refs: { manifestPath: string; sha: string }[],
+  store: ArtifactStore = localArtifactStore(process.cwd()),
+): ManifestCheck {
+  for (const ref of refs) {
+    let sha: string;
+    try {
+      sha = sha256File(ref.manifestPath);
+    } catch {
+      return { ok: false, reason: `manifest missing or unreadable: ${ref.manifestPath}` };
+    }
+    if (sha !== ref.sha) return { ok: false, reason: `manifest sha256 mismatch: ${ref.manifestPath}` };
+    const dir = dirname(ref.manifestPath);
+    const check = verifyManifest(dir, store.readManifest(dir));
+    if (!check.ok) return { ok: false, reason: `${check.reason} (${ref.manifestPath})` };
   }
   return { ok: true };
 }
