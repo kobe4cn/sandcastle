@@ -1725,17 +1725,18 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
   // Continuing the same delivery: with the local state lost the attempt number restarts at 1 (a record only); the phase restarts at implement and the later bumps follow the real progress.
   // 已消费的 retry / resume 请求在本地状态里带 pending（S10d，#281）：认领它的尝试号（retry 已 +1、resume 不变），
   // 不看 headSha——取消后 worktree 多半被回收重建，HEAD 对不上时 deliveryDecision 会把 local 丢掉，这里单独认回来，
-  // 免得尝试号回到 1、覆盖 `<交付>-1.json`；reviewedSha / pr 一并保留，写回用 fresh 铺底自然去掉 pending。
+  // 免得尝试号回到 1、覆盖 `<交付>-1.json`；pr 一并保留，reviewedSha 只在 HEAD 没变时保留（变了就是上一次尝试的评审，不带进新尝试的证据），写回用 fresh 铺底自然去掉 pending。
   // A consumed retry / resume request carries pending in the local state (S10d, #281): claim its attempt number
   // (retry already +1, resume unchanged) regardless of headSha — after a cancel the worktree was most likely reclaimed
   // and rebuilt, a mismatched HEAD makes deliveryDecision drop the local state, and without this claim the attempt
-  // number would fall back to 1 and overwrite `<delivery>-1.json`; reviewedSha / pr carry over too, and writing back
-  // over a fresh base drops pending naturally.
+  // number would fall back to 1 and overwrite `<delivery>-1.json`; pr carries over, reviewedSha only while HEAD is
+  // unchanged (otherwise it's the previous attempt's review and stays out of the new attempt's evidence), and writing
+  // back over a fresh base drops pending naturally.
   const claimed = local !== null && local.pending !== undefined && local.delivery === decision.id ? local : undefined;
   const n = claimed?.attempt ?? (decision.local?.attempts ?? 0) + 1;
   console.log(t(`  ↻ #${issue.id} 续用交付 ${decision.id}（第 ${n} 次尝试）`, `  ↻ #${issue.id} continuing delivery ${decision.id} (attempt ${n})`));
   return claimed !== undefined
-    ? { ...fresh(decision.id, claimed.attempt), attempts: claimed.attempts, reviewedSha: claimed.reviewedSha, pr: claimed.pr }
+    ? { ...fresh(decision.id, claimed.attempt), attempts: claimed.attempts, reviewedSha: claimed.reviewedSha === head ? claimed.reviewedSha : undefined, pr: claimed.pr }
     : { ...fresh(decision.id, n), reviewedSha: decision.local?.reviewedSha, pr: decision.local?.pr };
 }
 
