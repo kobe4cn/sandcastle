@@ -125,6 +125,9 @@ describe("diagnose", () => {
       花费上限: "ok",
       运行策略: "ok",
       "运行策略 timeouts.idle": "ok",
+      // S05d4 起 onboard 预填 credentials.allow 的 gate 空清单，多出这一行（默认 Podman 上已实施）
+      // Since S05d4 onboard prefills credentials.allow with an empty gate list, this row appears (implemented on the default Podman)
+      "运行策略 credentials.allow": "ok",
       // 刚 onboard 还没有 .env：全集只有 Claude 两键加 forge 的 token 键
       "运行策略 凭据 prep": "ok",
       "运行策略 凭据 implement": "ok",
@@ -625,7 +628,9 @@ describe("diagnose：挂载（S04a，#218）", () => {
   const run = (root: string) => diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
   const setPolicy = (root: string, policy: string) => {
     const config = join(root, ".sandcastle/sandcastle.config.ts");
-    writeFileSync(config, readFileSync(config, "utf8").replace('  runPolicy: { mode: "enforce" },', `  runPolicy: ${policy},`));
+    // onboard 生成的是多行块（S05d4 预填 credentials.allow），按整块替换；块内注释都是 4 空格缩进，不会提前出现 \n  },
+    // onboard generates a multi-line block (S05d4 prefills credentials.allow); replace it whole — the comments inside are all indented 4 spaces, so no early \n  },
+    writeFileSync(config, readFileSync(config, "utf8").replace(/  runPolicy: \{[\s\S]*?\n  \},/, `  runPolicy: ${policy},`));
   };
 
   it("路径从仓库根算：prep 挂仓库根和 <根>/.git，default 下带两条 ⚠ 高风险", async () => {
@@ -655,17 +660,21 @@ describe("diagnose：挂载（S04a，#218）", () => {
 describe("diagnose：运行策略", () => {
   const run = (root: string) => diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
 
-  /** 替换 onboard 生成的整行 runPolicy（再插一个字段会变成后面那个生效）。 / Replace onboard's whole runPolicy line (inserting a second field would leave the later one in effect). */
+  /** 替换 onboard 生成的整个 runPolicy 块（再插一个字段会变成后面那个生效）。 / Replace onboard's whole runPolicy block (inserting a second field would leave the later one in effect). */
   const setPolicy = (root: string, policy: string) => {
     const config = join(root, ".sandcastle/sandcastle.config.ts");
-    writeFileSync(config, readFileSync(config, "utf8").replace('  runPolicy: { mode: "enforce" },', `  runPolicy: ${policy},`));
+    // 块内注释都是 4 空格缩进，不会提前出现 \n  },（S05d4 起 onboard 预填 credentials.allow 的多行块）
+    // The comments inside are all indented 4 spaces, so no early \n  }, (since S05d4 onboard prefills a multi-line block with credentials.allow)
+    writeFileSync(config, readFileSync(config, "utf8").replace(/  runPolicy: \{[\s\S]*?\n  \},/, `  runPolicy: ${policy},`));
   };
 
-  it("只配 idle（onboard 默认的 enforce）：模式一行 ok，idle 一行 ok，凭据八行 ok", async () => {
+  it("只配 idle 和 gate 空清单（onboard 默认，S05d4）：模式、idle、credentials.allow 各一行 ok，gate 一行是「无」", async () => {
     const checks = await run(readyRepo());
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "enforce" });
     expect(check(checks, "运行策略 timeouts.idle")).toMatchObject({ level: "ok", detail: "生效值 2400；已实施；enforce" });
-    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(10);
+    expect(check(checks, "运行策略 credentials.allow")).toMatchObject({ level: "ok", detail: "生效值 gate；已实施；enforce" });
+    expect(check(checks, "运行策略 凭据 gate")).toMatchObject({ level: "ok", detail: "无" });
+    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(11);
   });
 
   it("compat + credentials.allow（S05d2）：默认 Podman 上已实施", async () => {
@@ -681,7 +690,11 @@ describe("diagnose：运行策略", () => {
   const UNIVERSE = "ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,GH_TOKEN";
 
   it("凭据行（S05d3）：不配清单时每个阶段都是全集，键名逗号分隔、排序、不含值", async () => {
-    const checks = await run(readyRepo());
+    // onboard 默认预填 gate 空清单（S05d4），这里替换成不带清单的，才测得到「不配」
+    // onboard prefills an empty gate list by default (S05d4); replace it with no list to test the "unconfigured" case
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "enforce" }');
+    const checks = await run(root);
     for (const phase of ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "gate"]) {
       expect(check(checks, `运行策略 凭据 ${phase}`)).toMatchObject({ level: "ok", detail: UNIVERSE });
     }

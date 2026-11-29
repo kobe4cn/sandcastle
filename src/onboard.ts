@@ -181,8 +181,20 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
     "  autoMerge: false,",
     ...note("  ", "同时实现几张票：受测试依赖的服务（连接数）与机器负载限制", "How many tickets to implement at once: limited by the services the tests use (connections) and machine load"),
     "  maxParallel: 1,",
-    ...note("  ", "限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式", "Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode"),
-    "  runPolicy: { mode: \"enforce\" },",
+    "  runPolicy: {",
+    ...note("    ", "限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式", "Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode"),
+    "    mode: \"enforce\",",
+    // A1（#256 决定评论）：只对 gate 去掉 forge token，review / re-review 保留（它们的收紧在 #268）；键名照 forgeLine 的取法。
+    // A1 (decided in #256): only gate loses the forge token; review / re-review keep it (tightening them is #268); the key name follows forgeLine.
+    ...note(
+      "    ",
+      `阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 ${f.forge.kind === "gitlab" ? "GITLAB_TOKEN" : "GH_TOKEN"}，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
+      `Per-phase credential allow-list: a phase written here gets only the listed keys; unwritten phases keep the full set. Only gate is written here (the gate run, the post-rebase typecheck and main's fallback checks all count): it runs shell commands only, gets no ${
+        f.forge.kind === "gitlab" ? "GITLAB_TOKEN" : "GH_TOKEN"
+      } and none of the other keys in .sandcastle/.env — add the keys your tests need to this list yourself; install gets only the keys every phase allows, so it gets no .env keys either (a private-registry token, say). With a custom sandbox this item is "unverified" and enforce refuses to start.`,
+    ),
+    "    credentials: { allow: { gate: [] } },",
+    "  },",
     "",
     "  install: {",
     ...note("    ", "沙箱建好后装依赖（容器是 linux，宿主机拷进来的原生包可能用不了）", "Install dependencies once the sandbox is ready (the container is linux; native packages copied from the host may not work)"),
