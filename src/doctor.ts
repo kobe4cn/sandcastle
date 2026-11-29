@@ -1,10 +1,10 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
-// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
+// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
 // 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
-// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
+// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
 // labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
@@ -30,6 +30,7 @@ import { OPEN_QUESTIONS, readOpenQuestions } from "./open-questions.ts";
 import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "./profile.ts";
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, probeTcp, type Probe, type Statfs } from "./preflight.ts";
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
+import { checkCapabilities, type CapabilityStatus } from "./sandbox/capabilities.ts";
 import { trySh, type TryResult } from "./shell.ts";
 import { isAgentLogin } from "./trust.ts";
 import { latestVersion, newer, VERSION } from "./version.ts";
@@ -69,6 +70,23 @@ const LABEL_META: Record<keyof Labels, [color: string, zh: string, en: string]> 
 const AUTO_LABELS: (keyof Labels)[] = ["flaky", "mainBroken", "waitingMain", "merging", "reviewed", "needsTriage", "trusted"];
 
 const firstLine = (s: string) => s.trim().split("\n")[0] ?? "";
+
+/**
+ * 运行策略三态的文字。和 src/sandbox/capabilities.ts 私有的 statusWord 用同样的字，但那份不导出——
+ * 整个 src/sandbox/ 受保护（ADR 0008），doctor 这边各写一份，改字时要两边一起改。
+ * The wording for a run-policy tri-state. Same words as the private statusWord in src/sandbox/capabilities.ts,
+ * which isn't exported — the whole src/sandbox/ is protected (ADR 0008), so doctor keeps its own copy; change both together.
+ */
+const statusWord = (status: CapabilityStatus): string => {
+  switch (status) {
+    case "unsupported":
+      return t("不支持", "unsupported");
+    case "unverified":
+      return t("未验证", "unverified");
+    default:
+      return t("已实施", "implemented");
+  }
+};
 
 /**
  * 没声明 hostEnvFiles 时的启发式：取 config 源码里引号包着的 .env 或 .env.<后缀> 路径（.envrc 这类不算），去掉 .sandcastle/ 下的和示例文件；读不了源码就当没有。
@@ -319,6 +337,36 @@ export async function diagnose(opts: {
       "ok",
       t(`单票 ${ticket}；当天 ${day}；今日已用 ${used}`, `Per ticket ${ticket}; per day ${day}; used today ${used}`),
     );
+  }
+
+  // ---- 运行策略 ---- / Run policy
+  // 只展示当前模式和每项的三态（#231），doctor 不施加限制——S02–S04 才施加。已实施通过；未验证、不支持在
+  // compat 下只警告（可以不带走修复步骤），enforce 下不通过并给删项或改回 compat 的修复步骤（run 在同一
+  // 判定下直接拒绝启动，见 main.ts）。配置加载失败时没有这一节。
+  // Display only: the current mode and each field's tri-state (#231); doctor imposes nothing — S02–S04 do that.
+  // Implemented passes; unverified and unsupported only warn under compat (no fix needed), and fail under enforce
+  // with a fix to drop the field or switch back to compat (run refuses to start on the same verdict, see main.ts).
+  // Absent when the config fails to load.
+  if (project) {
+    const policyName = t("运行策略", "Run policy");
+    add(policyName, "ok", project.runPolicy.mode);
+    for (const r of checkCapabilities(project.runPolicy, { customSandbox: project.customSandbox, agentIdleTimeoutS: project.agentIdleTimeoutS })) {
+      // 状态 → 等级：已实施 ok；未验证、不支持 compat 下 warn、enforce 下 fail（不写嵌套三元）。
+      // Status → level: implemented ok; unverified and unsupported warn under compat, fail under enforce (no nested ternary).
+      let level: Level = "ok";
+      if (r.status !== "implemented") level = project.runPolicy.mode === "enforce" ? "fail" : "warn";
+      add(
+        `${policyName} ${r.key}`,
+        level,
+        t(
+          `生效值 ${r.value}；${statusWord(r.status)}；${project.runPolicy.mode}`,
+          `effective value ${r.value}; ${statusWord(r.status)}; ${project.runPolicy.mode}`,
+        ),
+        level === "fail"
+          ? t(`删掉 ${r.key}，或把 runPolicy.mode 改成 "compat"`, `Remove ${r.key}, or set runPolicy.mode to "compat"`)
+          : undefined,
+      );
+    }
   }
 
   // ---- 项目知识 ---- / Project knowledge

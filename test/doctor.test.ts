@@ -116,6 +116,8 @@ describe("diagnose", () => {
       合并条件: "ok",
       受保护路径: "ok",
       花费上限: "ok",
+      运行策略: "ok",
+      "运行策略 timeouts.idle": "ok",
       项目知识: "warn",
       "models.json": "ok",
       ".env": "fail",
@@ -581,6 +583,67 @@ describe("diagnose：花费上限", () => {
     const root = readyRepo();
     writeFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "export default {;\n");
     expect(check(await run(root), "花费上限")).toBeUndefined();
+  });
+});
+
+describe("diagnose：运行策略", () => {
+  const run = (root: string) => diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+
+  /** 替换 onboard 生成的整行 runPolicy（再插一个字段会变成后面那个生效）。 / Replace onboard's whole runPolicy line (inserting a second field would leave the later one in effect). */
+  const setPolicy = (root: string, policy: string) => {
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace('  runPolicy: { mode: "enforce" },', `  runPolicy: ${policy},`));
+  };
+
+  it("只配 idle（onboard 默认的 enforce）：模式一行 ok，idle 一行 ok", async () => {
+    const checks = await run(readyRepo());
+    expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "enforce" });
+    expect(check(checks, "运行策略 timeouts.idle")).toMatchObject({ level: "ok", detail: "生效值 2400；已实施；enforce" });
+    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(2);
+  });
+
+  it("compat + memoryMb：warn，detail 写不支持", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "compat", resources: { memoryMb: 2048 } }');
+    const checks = await run(root);
+    expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "compat" });
+    expect(check(checks, "运行策略 resources.memoryMb")).toMatchObject({ level: "warn", detail: "生效值 2048；不支持；compat", fix: undefined });
+  });
+
+  it("enforce + memoryMb：fail，带删项或改 compat 的修复步骤", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "enforce", resources: { memoryMb: 2048 } }');
+    expect(check(await run(root), "运行策略 resources.memoryMb")).toMatchObject({
+      level: "fail",
+      detail: "生效值 2048；不支持；enforce",
+      fix: '删掉 resources.memoryMb，或把 runPolicy.mode 改成 "compat"',
+    });
+  });
+
+  it("自定义 sandbox：配了的项算未验证", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "compat", resources: { memoryMb: 2048 } }');
+    withConfig(root, 'sandbox: () => ({}) as never');
+    expect(check(await run(root), "运行策略 resources.memoryMb")).toMatchObject({ level: "warn", detail: expect.stringContaining("未验证") });
+  });
+
+  it("配置加载失败：没有这一节", async () => {
+    const root = readyRepo();
+    writeFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "export default {;\n");
+    const checks = await run(root);
+    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(0);
+  });
+
+  it("compat + memoryMb（英文项目用英文）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    setPolicy(root, '{ mode: "compat", resources: { memoryMb: 2048 } }');
+    const checks = await run(root);
+    expect(check(checks, "Run policy")).toMatchObject({ level: "ok", detail: "compat" });
+    expect(check(checks, "Run policy resources.memoryMb")).toMatchObject({
+      level: "warn",
+      detail: "effective value 2048; unsupported; compat",
+    });
   });
 });
 

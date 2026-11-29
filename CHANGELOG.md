@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 沙箱追赶 S01b：`runPolicy` 的能力三态检查与限制模式拒绝启动。配了的每一项按沙箱 provider 分三态（`src/sandbox/capabilities.ts` 的 `checkCapabilities`，`formatBlocking` / `blockingCapabilities`）：已实施（目前只有 `timeouts.idle`，值来自 `agentIdleTimeoutS`）、不支持（默认 Podman 上其余任何一项）、未验证（自定义 `sandbox`）。`mode: "enforce"` 下出现不支持或未验证的项，`sandpipe run` 在开任何会话、读 agentApp 私钥、拿宿主机锁之前拒绝启动，逐项列出字段路径、配置值和状态，并提示改成 compat 或删掉这些项；`compat` 模式（默认、不配）行为不变。新 onboard 生成的配置默认写 `runPolicy: { mode: "enforce" }`（中英注释、不预填限额）；doctor 仍能加载 enforce 配置，逐项状态展示留给 #231（refs #204）
+- 沙箱追赶 S01c：`sandpipe doctor` 加「运行策略」一节，展示当前模式（compat / enforce）和每一项运行策略的最终生效值与三态（复用 `src/sandbox/capabilities.ts` 的 `checkCapabilities`）：已实施报通过，不支持、未验证在 compat 下报警告、enforce 下报不通过并给出删掉该项或把 `runPolicy.mode` 改回 `"compat"` 的修复步骤。只展示、不施加限制（S02–S04 才施加）；配置加载失败时没有这一节（refs #204）
 
 ## 0.3.7
 
