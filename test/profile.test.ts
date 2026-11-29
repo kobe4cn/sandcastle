@@ -72,6 +72,8 @@ describe("resolveProject", () => {
     ["含 .. 段", ["../outside"]],
     ["空数组", []],
     ["非字符串项", [42]],
+    ["整个 worktree（.）", ["."]],
+    ["整个 worktree（./）", ["./"]],
   ];
   it.each(badCachePaths)("install.cache.paths %s：报配置错误", (_name, paths) => {
     expect(() => resolveProject({ ...minimal, install: { onSandboxReady: "npm ci", cache: { paths } } } as unknown as ProjectProfile)).toThrow("install.cache.paths");
