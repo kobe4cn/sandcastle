@@ -135,6 +135,35 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(calls).toEqual([["api", "projects/:id/issues/4/notes?sort=asc&per_page=100", "--paginate", "--output", "ndjson"]]);
   });
 
+  it("labelActor 读 resource_label_events：action 为 add 且标签名匹配的取最后一个（跨页，中间夹着 remove 和别的标签）", () => {
+    const event = (action: string, name: string | null, username: string | null) =>
+      JSON.stringify({ action, label: name === null ? null : { name }, user: username === null ? null : { username } });
+    // list 按行收（页与页之间有空行），「取最后一个 add 匹配」只能在 TS 里做（照 github 版 #190 的教训）
+    const { forge, calls } = fakeGlab(
+      [
+        event("add", "needs-triage", "alice"), // 别的标签，不匹配
+        event("add", "sandcastle:trusted", "agent-bot"), // 第一页里最后一个匹配
+        event("remove", "sandcastle:trusted", "alice"), // 删标签是 remove，不算「打的」
+        "",
+        event("add", "sandcastle:trusted", "kobe"), // 第二页的匹配，取这个
+      ].join("\n"),
+    );
+    expect(forge.labelActor!("7", "sandcastle:trusted")).toEqual({ login: "kobe", bot: false });
+    expect(calls).toEqual([["api", "projects/:id/issues/7/resource_label_events?per_page=100", "--paginate", "--output", "ndjson"]]);
+  });
+
+  it("labelActor：只有别的标签的 add 事件、或标签已删（label 为 null）时返回 undefined", () => {
+    const onlyOthers = fakeGlab(JSON.stringify({ action: "add", label: { name: "needs-triage" }, user: { username: "alice" } }));
+    expect(onlyOthers.forge.labelActor!("7", "sandcastle:trusted")).toBeUndefined();
+    const deleted = fakeGlab(JSON.stringify({ action: "add", label: null, user: { username: "alice" } }));
+    expect(deleted.forge.labelActor!("7", "sandcastle:trusted")).toBeUndefined();
+  });
+
+  it("labelActor：打标签的账号没了（user 为 null）时归一成 ghost（toAuthor 对 bot 恒 false）", () => {
+    const { forge } = fakeGlab(JSON.stringify({ action: "add", label: { name: "sandcastle:trusted" }, user: null }));
+    expect(forge.labelActor!("7", "sandcastle:trusted")).toEqual({ login: "ghost", bot: false });
+  });
+
   it("issue 的增改与标签：createIssue 返回 iid、标签增删和改正文走 PUT、closeIssue 先评论再关", () => {
     const { forge, calls } = fakeGlab(JSON.stringify({ iid: 88 }), "", "", "", "", "", "");
     expect(forge.createIssue({ title: "T", body: "B", labels: ["flaky", "Sandcastle"] })).toBe("88");
@@ -296,6 +325,22 @@ describe("gitlabForge 发给 glab 的参数", () => {
     });
     expect(() => forge.checkAgentToken("bad")).toThrow(/api scope/);
     expect(() => forge.checkAgentToken("bad")).toThrow(/Developer/);
+  });
+
+  it("tokenLogin 用给的 token 查登录名：env 的 GITLAB_TOKEN 是给的这个、盖过宿主机的（#192）", () => {
+    vi.stubEnv("GITLAB_TOKEN", "glpat-host");
+    const { forge, calls, envs } = fakeGlab(JSON.stringify({ username: "agent-bot" }));
+    expect(forge.tokenLogin!("glpat-agent")).toBe("agent-bot");
+    expect(calls).toEqual([["api", "user"]]);
+    expect(envs[0]).toMatchObject({ GITLAB_TOKEN: "glpat-agent" });
+  });
+
+  it("tokenLogin 返回的 username 为空或缺字段时抛错，不缓存（换 token 再查还是一次调用）（#192）", () => {
+    const { forge: empty, calls } = fakeGlab(JSON.stringify({ username: "" }));
+    expect(() => empty.tokenLogin!("tok")).toThrow();
+    const { forge: missing } = fakeGlab("{}");
+    expect(() => missing.tokenLogin!("tok")).toThrow();
+    expect(calls).toEqual([["api", "user"]]);
   });
 
   it("英文文案：checkAccess 的成功与失败说明、checkAgentToken 的失败说明", () => {

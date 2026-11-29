@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- agent 身份分离（五）：GitLab 平台补齐 trusted 标签与 agent 身份检查。`Forge` 的 `labelActor`（`src/forges/gitlab.ts`）查 issue 的 resource_label_events，取最近一次 `add` 这个标签的人（删标签的 `remove` 不算，标签已删、user 删号的事件跳过或归一成 ghost），agent 身份给不可信作者的票打 `sandcastle:trusted` 从此不生效（照 GitHub：只认宿主机 `glab` 或有写权限的人打的）；`tokenLogin` 同样实现（`glab api user`，用给的 token 覆盖宿主机的 `GITLAB_TOKEN`），`sandpipe doctor` 在 GitLab 上也核对 `.env` 的 `GITLAB_TOKEN` 和宿主机 `glab` 不是同一个账号——相同就报不通过，修复步骤写建一个 project access token（或换另一个用户的 token）填进 `.env`。docs/config 提醒 GitLab 的 token 不能和宿主机同一账号、要把 `agentLogin` 配成该 token 的用户名（closes #192）
+
 - agent 身份分离（六 · 上）：作者可信的票不再看 `sandcastle:trusted` 是谁打的——`src/trust.ts` 的 `needsHold` 改成先判作者（有缓存），可信直接放行（哪怕标签是 agent 打的），作者不可信时才看标签是谁打的、不带标签照旧挡住，可信作者的票也省一次 timeline 调用；`src/main.ts` 的 `holdUntrusted` 里查作者权限、查 `sandcastle:trusted` 是谁打的这两步查询失败时，日志按失败的步骤分开写明是哪一步（照旧 fail-closed 挡住、不打标签）。ADR 0010 和 docs/config、docs/internal 的判定顺序说明同步（refs #196）
 
 - agent 身份分离（四）：`sandpipe doctor` 检查 agent 身份与宿主机身份不同。没配 `agentApp` 时用 `.env` 的 `GH_TOKEN` 查登录名（`Forge` 接口新可选方法 `tokenLogin`，GitHub 用 `gh api user` 实现、不带缓存），与宿主机 `gh` 的登录名（`viewerLogin`）相同（转小写、去 `[bot]` 后缀再比）就报不通过，修复步骤写明建一个 GitHub App 配 `agentApp` 或换成另一个机器人账号的 token；配了 `agentApp` 时 `.env` 段不再要求 `GH_TOKEN`，平台段用 App 私钥现签一个安装 token 跑 `checkAgentToken`（私钥读不到、签 token 失败都报不通过，修复步骤带私钥路径和 App 安装 / 权限检查），并核对 `agentLogin` 不是宿主机账号（安装 token 调 `/user` 会 403，所以只用配置里的值比）。查登录名出错只警告；GitLab 查不了 token 的登录名，这一项按「无法核对」报通过（closes #191）

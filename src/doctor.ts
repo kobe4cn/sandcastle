@@ -499,11 +499,11 @@ export async function diagnose(opts: {
     // ---- agent 身份 ---- / Agent identity
     // agent 和宿主机必须不是同一个账号（#185、#191）：评论标记（viewerLogin）和 trusted 标签都靠两边身份分得开（ADR 0010）。
     // agent 登录名：配了 agentApp 时只用配置里的——安装 token 调 /user 会 403，不能现查；没配时用 .env 的 token 现查（tokenLogin）。
-    // 取不到登录名只 warn 不 fail：拿不到信息不等于配错；平台没有 tokenLogin（GitLab）时按「无法核对」报 ok。
+    // 取不到登录名只 warn 不 fail：拿不到信息不等于配错；平台没有 tokenLogin（没实现的自定义 forge）时按「无法核对」报 ok。
     // The agent and the host must not be the same account (#185, #191): comment markers (viewerLogin) and the trusted
     // label only stay separate while the two identities differ (ADR 0010). Agent login: from the config when agentApp is
     // set — an installation token gets 403 from /user, so it can't be probed; otherwise probed with the .env token (tokenLogin).
-    // A lookup that fails only warns: missing information isn't a misconfiguration; without tokenLogin (GitLab) this reports ok as "not verified".
+    // A lookup that fails only warns: missing information isn't a misconfiguration; without tokenLogin (an unimplemented custom forge) this reports ok as "not verified".
     if (reachable) {
       const name = t("agent 身份", "Agent identity");
       let agentLogin: string | undefined;
@@ -528,15 +528,26 @@ export async function diagnose(opts: {
         // With agentApp the login is always set (botLogin is required); reaching here means no agentApp: .env lacks the token (reported there) or the forge can't look it up
         if (forge.tokenLogin) add(name, "ok", t("没有 agent token 可查（.env 缺 token 时那一项已报）", "no agent token to check (a missing .env token is reported by that check)"));
         else add(name, "ok", t("平台查不了 token 的登录名，无法核对", "the forge can't look up a token's login; not verified"));
-      } else if (hostLogin !== undefined && isAgentLogin(hostLogin, agentLogin))
+      } else if (hostLogin !== undefined && isAgentLogin(hostLogin, agentLogin)) {
+        // 修复步骤按平台分（#192）：GitHub 建 App 或换机器人 token；GitLab 没有 App，用另一个用户或 project access token 的 token
+        // The fix branches by host (#192): GitHub sets up an App or another bot's token; GitLab has no Apps, so a project access token or another user's token
+        let fix: string;
+        if (project.agentApp)
+          fix = t("agentLogin / agentApp.botLogin 配成了宿主机账号，改成 App 的 bot 登录名", "agentLogin / agentApp.botLogin is set to the host's account; change it to the App's bot login");
+        else if (forge.name === "gitlab")
+          fix = t(
+            `建一个 project access token（或换成另一个用户的 token），填进 ${ENV_FILE} 的 ${forge.tokenEnv}`,
+            `Create a project access token (or switch to another user's token) and put it in ${ENV_FILE} as ${forge.tokenEnv}`,
+          );
+        else
+          fix = t("建一个 GitHub App 并在 sandcastle.config.ts 里配 agentApp（见 docs/config.md），或换成另一个机器人账号的 token", "Create a GitHub App and configure agentApp in sandcastle.config.ts (see docs/config.md), or switch to another bot account's token");
         add(
           name,
           "fail",
           t(`agent（${agentLogin}）和宿主机（${hostLogin}）是同一个账号：评论标记、trusted 标签都分不开两边`, `The agent (${agentLogin}) and the host (${hostLogin}) are the same account: comment markers and the trusted label can't tell them apart`),
-          project.agentApp
-            ? t("agentLogin / agentApp.botLogin 配成了宿主机账号，改成 App 的 bot 登录名", "agentLogin / agentApp.botLogin is set to the host's account; change it to the App's bot login")
-            : t("建一个 GitHub App 并在 sandcastle.config.ts 里配 agentApp（见 docs/config.md），或换成另一个机器人账号的 token", "Create a GitHub App and configure agentApp in sandcastle.config.ts (see docs/config.md), or switch to another bot account's token"),
+          fix,
         );
+      }
       else add(name, "ok", t(`agent ${agentLogin}，宿主机 ${hostLogin}，不是同一个账号`, `agent ${agentLogin}, host ${hostLogin}: different accounts`));
     }
     if (reachable) {
