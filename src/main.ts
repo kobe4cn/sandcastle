@@ -101,6 +101,7 @@ import {
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
+import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
@@ -1047,6 +1048,20 @@ async function cleanupClosedIssues() {
 }
 
 /**
+ * 这张票的本地状态是不是「当前交付已被 cancel 命令取消」（S10c，#280）：plan 用它跳过，直到 retry / resume（#213
+ * 的后续子票）把状态换掉。phase 已是 ended 的不算（交付走完了）；本地状态读不回按没取消——本地状态可丢，丢了只会
+ * 导向多跑、不会导向放行合并（ADR 0009）。
+ * Whether this ticket's local state says "its current delivery was cancelled by the cancel command" (S10c, #280):
+ * plan skips on it until retry / resume (a follow-up of #213) replaces the state. A phase already ended doesn't count
+ * (that delivery finished); an unreadable local state counts as not cancelled — local state is disposable, and losing
+ * it can only lead to an extra run, never to a merged gate bypass (ADR 0009).
+ */
+function cancelledLocally(n: number): boolean {
+  const local = readDeliveryState(process.cwd(), String(n));
+  return local !== null && local.phaseResult === "cancelled" && local.phase !== "ended";
+}
+
+/**
  * 能在 main 上开工、且可以并行的票，按编号从小到大。
  * blocker 没关（包括已开 PR 未合并）的跳过；和已选的票、或等人审（pr-open）的票改同一个文件的跳过，
  * 所以冲突时总是编号小的先做，等人审的 PR 合入或关闭前不会有第二个 PR 改同一个文件。
@@ -1078,7 +1093,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     for (const f of changedFiles(r.body, APPEND_ONLY).files) if (!taken.has(f)) taken.set(f, r.number);
   }
   const picked: Issue[] = [];
-  for (const issue of candidates.filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c)).sort(byUrgency)) {
+  for (const issue of candidates.filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c) && !cancelledLocally(c.number)).sort(byUrgency)) {
     if (holdUntrusted(issue, quiet)) continue;
     const missing = missingBlockers(issue.body);
     if (missing.length > 0) {
@@ -1578,9 +1593,11 @@ async function build(issue: Issue) {
   const env = testEnv(issue.id);
   // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
   // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
+  // parent 是 cancel 的 controller（S10c，#280）：abort 后这个沙箱上的 run / exec 以 abort 的 reason 拒绝，start 的取消分支收尾。
   // Ticket total (S03, #206): one build attempt, counted from creating the sandbox (waiting out a limit or rerunning on a transient error starts a new one) to the end of the gate; landing happens on the host and isn't counted.
   // After the timeout guardSandbox makes every run / exec on this sandbox reject with a RunTimeout, and the finally closes the sandbox, stopping the container.
-  const ticket = timeoutScope("ticket", TIMEOUTS.ticketS, `#${issue.id}`);
+  // The parent is the cancel controller (S10c, #280): once aborted, run / exec on this sandbox reject with the abort's reason and start's cancel branch wraps up.
+  const ticket = timeoutScope("ticket", TIMEOUTS.ticketS, `#${issue.id}`, cancels.get(issue.id)?.signal);
   const creating = sandcastle.createSandbox({
     branch: issue.branch,
     baseBranch: BASE_REF,
@@ -1608,6 +1625,11 @@ async function build(issue: Issue) {
     const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
     const bodies = comments.ok ? comments.value : undefined;
     let delivery = await startDelivery(issue, sandbox, bodies);
+    // 交付一开始就落盘：implement 是最长的阶段，等到第一次切阶段才写的话，这段时间 sandpipe runs / status / cancel
+    // 都看不到这次交付（cancel 拿不到交付 ID）。只记录（ADR 0009）。
+    // Persist as soon as the delivery starts: implement is the longest phase, and waiting for the first phase switch
+    // left sandpipe runs / status / cancel blind to this delivery for all of it (cancel had no delivery id). Recorded only (ADR 0009).
+    saveDeliveryState(process.cwd(), delivery);
     // 阶段切换时更新本地交付状态：只记录，不参与任何门槛、评审或浏览器验收的判定（ADR 0009）。
     // Update the local delivery state on phase switches: recorded only, never part of any gate, review or browser-check decision (ADR 0009).
     const bumpDelivery = (patch: Partial<DeliveryState>) => {
@@ -3108,6 +3130,53 @@ const ciWaiting = new Set<string>();
 /** 占着空位的票数。 / Number of tickets holding a slot. */
 const busy = () => running.size - ciWaiting.size;
 
+/**
+ * 每张在跑的票的取消控制器（S10c，#280，#213 定的请求文件机制、无 IPC）：CLI 的 cancel 写请求文件，扫描定时器
+ * （scanCancelRequests）对上号后 abort 这张票的 controller，build 的 timeoutScope 拿它当 parent——abort 只作用于
+ * 沙箱里的 run / exec，已 fulfilled 进落地、resume 的票不受影响（请求文件在票让出空位后被下一次扫描删掉）。
+ * One AbortController per running ticket (S10c, #280; the request-file mechanism decided in #213, no IPC): the CLI's
+ * cancel writes a request file, the scan timer (scanCancelRequests) aborts the matching ticket's controller once
+ * matched, and build's timeoutScope takes it as parent — an abort reaches only run / exec in the sandbox, never a
+ * ticket already fulfilled into landing or resumed (the request file is deleted by a later scan once the ticket frees
+ * its slot).
+ */
+const cancels = new Map<string, AbortController>();
+/** 取消请求的扫描间隔（毫秒）。 / The cancel-request scan interval (ms). */
+const CANCEL_SCAN_MS = 5000;
+
+/**
+ * 扫一次取消请求目录（S10c，#280 的控制进程侧，定时器每 5 秒调一次）：`cancel-<交付 ID>` 对上正在跑的票（它本地
+ * 状态里的 delivery）就 abort 它的 controller（请求文件留给 start 的取消分支删，那里还要收尾）；对不上任何在跑
+ * 票的直接删掉（交付已结束 / 票让出了空位 / 状态丢了），免得以后误取消、也免得 CLI 一直回「已经取消」。目录不存在
+ * 安静返回，其他异常只警告——扫描是观测性的，绝不让它影响主流程。
+ * Scan the cancel-request directory once (the control-process side of S10c, #280, called by a timer every 5 s): a
+ * `cancel-<delivery id>` matching a running ticket (the delivery in its local state) aborts that ticket's controller
+ * (the request file is left for start's cancel branch to delete after its wrap-up); one matching no running ticket is
+ * deleted outright (the delivery ended / the ticket freed its slot / the state was lost), so it can't mis-cancel later
+ * and the CLI won't keep answering "already cancelled". A missing directory returns quietly; any other failure only
+ * warns — the scan is observational and never steers the main flow.
+ */
+function scanCancelRequests(): void {
+  let names: string[];
+  try {
+    names = readdirSync(join(process.cwd(), CANCEL_REQUESTS_DIR));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") console.warn(t("  ⚠ 扫取消请求目录失败：", "  ⚠ Couldn't scan the cancel-request directory: ") + String(e));
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith("cancel-")) continue;
+    const id = name.slice("cancel-".length);
+    try {
+      const owner = [...running.keys()].find((ticket) => readDeliveryState(process.cwd(), ticket)?.delivery === id);
+      if (owner !== undefined) cancels.get(owner)?.abort();
+      else rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, name), { force: true });
+    } catch (e) {
+      console.warn(t(`  ⚠ 处理取消请求 ${name} 失败：`, `  ⚠ Couldn't process the cancel request ${name}: `) + String(e));
+    }
+  }
+}
+
 // 会话中途认证失效的状态（#62 之三）：置上后主循环把它并进每轮预检，暂停开新会话；build 的 untilAuthRecovered 重跑成功（onUp）或预检发现凭据换过 / 等满 30 分钟时清掉。
 // State of a mid-session auth failure (#62 part 3): while set, the main loop folds it into the pass preflight, pausing new sessions; cleared when build's untilAuthRecovered reruns successfully (onUp) or the preflight sees the credentials replaced / the 30 minutes elapsed.
 let agentAuthDown: { reason: string; fingerprint: string; since: number } | undefined;
@@ -3145,6 +3214,9 @@ function onAuthCapped() {
  */
 function start(issue: Issue, resume = false) {
   running.set(issue.id, issue);
+  // 取消控制器随票建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
+  // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
+  cancels.set(issue.id, new AbortController());
   void (async () => {
     // 撞上限额的票等重置后在原分支上重跑，不打 stuck。接着等合并的票（resume）不 build。
     // 认证失效（#62 之三）在最外层等：凭据换过或满 30 分钟后在原分支上重跑，限额等待和临时错误重试都在它里面；不算失败、不打 stuck。
@@ -3172,6 +3244,29 @@ function start(issue: Issue, resume = false) {
             onCap: onAuthCapped,
           }),
         ]);
+    // 取消分支（S10c，#280）：cancel 请求文件已 abort 这张票的 controller，build 的 reject 落在这里收尾——记一条
+    // cancelled 事件、本地状态写 phaseResult "cancelled"（phase 保持原值）、删请求文件，然后直接 return：不走下面的
+    // withHost / land，否则会进 landTicket 的 rejected 分支打 stuck、盖掉 cancelled（#213 定了取消不打 stuck、不写
+    // forge）。只看 signal.aborted，不靠错误分类（abort 的 reject 可能被 Effect 包成 FiberFailure）。resume 的票
+    // （outcome 为 undefined）和已 fulfilled 进落地的票不受影响，请求文件由扫描定时器在票让出空位后删掉。
+    // The cancel branch (S10c, #280): a cancel request file has aborted this ticket's controller and build's rejection
+    // lands here for wrap-up — record one cancelled event, write phaseResult "cancelled" into the local state (phase
+    // keeps its value), delete the request file, then return outright: never reach withHost / land below, which would
+    // take landTicket's rejected branch, label stuck and overwrite cancelled (#213 decided a cancel neither labels
+    // stuck nor writes the forge). Only signal.aborted counts, never error classification (an abort's rejection may be
+    // wrapped by Effect as a FiberFailure). Resumed tickets (outcome undefined) and ones already fulfilled into landing
+    // are unaffected; their request file is deleted by the scan timer once the ticket frees its slot.
+    if (!resume && cancels.get(issue.id)?.signal.aborted && outcome?.status === "rejected") {
+      const local = readDeliveryState(process.cwd(), issue.id);
+      recordIssueFailure(outcome.reason, { issue: issue.id, phase: local?.phase ?? "build", class: "cancelled", reason: "cancel 命令", state: local });
+      if (local !== null) {
+        saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
+        // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
+        rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, `cancel-${local.delivery}`), { force: true });
+      }
+      console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：分支、产物、日志（worktree 有未提交改动才留，干净的由库回收、下次从分支重建）`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: branch, artifacts, logs (the worktree stays only with uncommitted changes; a clean one is reclaimed by the library and rebuilt from the branch next time)`));
+      return;
+    }
     // 落地在宿主机上做：用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。
     // 每张票单独兜底：一张票落地出错（网络、人在运行中途合并或删了分支等）不让整个运行崩掉。
     // Landing happens on the host with the host's git / forge credentials; the sandbox has no write access to the repo.
@@ -3209,6 +3304,8 @@ function start(issue: Issue, resume = false) {
     })
     .finally(() => {
       running.delete(issue.id);
+      // 取消控制器随票清掉（S10c，#280）：map 不留已结束票的条目。 / Drop the cancel controller with the ticket (S10c, #280): the map keeps no entry for a finished ticket.
+      cancels.delete(issue.id);
       console.log(t(`  ⇢ #${issue.id} 让出空位（还有 ${running.size} 张在做）`, `  ⇢ #${issue.id} freed its slot (${running.size} still running)`));
       signalSlotFreed();
     });
@@ -3468,6 +3565,11 @@ process.on("exit", runLock.release);
 // reports); never part of the takeover decision — a live but stuck process isn't taken over either. Write
 // failures only warn inside heartbeat.
 setInterval(runLock.heartbeat, LEASE_HEARTBEAT_MS).unref();
+// 取消请求扫描（S10c，#280）：unref 的定时器每 5 秒扫一次请求目录，对上正在跑的票就 abort 它的 controller；
+// unref 让它不挡进程退出（和心跳同一个写法）。
+// The cancel-request scan (S10c, #280): an unref'd timer scans the request directory every 5 s and aborts a running
+// ticket's controller on a match; unref keeps it from holding the process open (same style as the heartbeat).
+setInterval(scanCancelRequests, CANCEL_SCAN_MS).unref();
 // 每次现取：心跳会换掉租约对象，startDelivery 记 resource 要拿最新的 heartbeatAt。runLock 是 const，箭头函数里
 // ok 的收窄还在。 / Fetched fresh each time: heartbeats swap the lease object, and startDelivery recording resource
 // needs the latest heartbeatAt. runLock is const, so the ok narrowing survives inside the arrow.

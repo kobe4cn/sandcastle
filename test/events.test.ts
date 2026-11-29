@@ -289,6 +289,15 @@ describe("接线：七类各一条（S09b，#274 其余失败出口）", () => {
     expect(ev.notify).toBeUndefined();
   });
 
+  it("cancelled：cancel 命令的中止（S10c，#280）阶段取当前进度、reason 固定「cancel 命令」、不发通知", () => {
+    // 照 main.ts 取消分支的调用形状：abort 的 reason（DOMException「This operation was aborted」）作 e，
+    // class / reason 显式给，交付 / 尝试从本地状态补。 / Shaped as main.ts's cancel branch calls it: the abort's
+    // reason (the DOMException "This operation was aborted") as e, class / reason explicit, delivery / attempt from the local state.
+    const ev = failureEventFor(new Error("This operation was aborted"), { issue: "280", delivery: "280-20261129041000", attempt: 1, phase: "gate", class: "cancelled", reason: "cancel 命令" });
+    expect(ev).toMatchObject({ issue: "280", delivery: "280-20261129041000", attempt: 1, phase: "gate", class: "cancelled", reason: "cancel 命令" });
+    expect(ev.notify).toBeUndefined();
+  });
+
   it("incomplete：清单校验失败用真实 verifyManifest 的 reason、阶段 browser；恢复清评审标记同归 incomplete", () => {
     const root = tempDir();
     const store = localArtifactStore(root);

@@ -18,6 +18,8 @@ const help = () =>
   sandpipe status      只读汇总：控制进程租约 + 每张票当前的交付 / 尝试 / 阶段 / 结果（本地视角，不连平台）
   sandpipe runs        只读列出交付和各次尝试（含已结束的），带最后一条失败事件的类别
   sandpipe inspect <交付 ID>  只读看一个交付的各次尝试、失败事件和产物清单校验（找不到时退出码 1）
+  sandpipe cancel <交付 ID>  取消这个交付正在跑的尝试（幂等、保留证据）：写一个取消请求文件交控制进程中止；
+                      已结束 / 已取消 / 没有在跑的只提示（退出码 0），交付不存在退出码 1
   sandpipe report [<票号>]  生成本地 HTML 报告到 .sandcastle/logs/reports/：各次交付与尝试、失败事件、截图与
                       RESULT.md、日志链接（不传票号写 all.html，找不到数据只提示）
   sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不开票（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
@@ -41,6 +43,9 @@ const help = () =>
   sandpipe status      read-only summary: the control-process lease plus each ticket's current delivery / attempt / phase / result (local view, no forge)
   sandpipe runs        read-only list of deliveries and their attempts (finished ones included), with the last failure event's class
   sandpipe inspect <delivery id>  read-only view of one delivery's attempts, failure events and manifest checks (exit code 1 when not found)
+  sandpipe cancel <delivery id>  cancel this delivery's running attempt (idempotent, evidence kept): writes one
+                      cancel-request file for the control process to abort; already ended / cancelled or nothing
+                      running only notes (exit 0), an unknown delivery exits 1
   sandpipe report [<issue>]  generate a local HTML report under .sandcastle/logs/reports/: every delivery and
                       attempt, the failure events, screenshots and RESULT.md, log links (writes all.html
                       without an issue; only a note when there is no data)
@@ -73,10 +78,13 @@ try {
   } else if (cmd === "onboard") await (await import("./onboard.ts")).onboard(rest);
   else if (cmd === "doctor") await (await import("./doctor.ts")).doctor(rest);
   // 只读运维命令（S10b #279 的 status / runs / inspect、S11b #287 的 report）：动态 import，不加载 main.ts（有顶层副作用）。它们也不连 forge、不读项目配置。
+  // cancel（S10c #280）同路动态 import，也不连 forge、不读项目配置，但写一个取消请求文件（.sandcastle/logs/requests/），由控制进程的扫描定时器消费。
   // The read-only ops commands (status / runs / inspect from S10b #279, report from S11b #287): dynamically imported, never loading main.ts (top-level side effects). They contact no forge and read no project config either.
+  // cancel (S10c #280) is dynamically imported the same way, contacts no forge and reads no project config either, but writes one cancel-request file (.sandcastle/logs/requests/) for the control process's scan timer to consume.
   else if (cmd === "status") (await import("./ops.ts")).status(rest);
   else if (cmd === "runs") (await import("./ops.ts")).runs(rest);
   else if (cmd === "inspect") (await import("./ops.ts")).inspect(rest);
+  else if (cmd === "cancel") (await import("./ops.ts")).cancel(rest);
   else if (cmd === "report") (await import("./report.ts")).report(rest);
   else if (cmd === "update") {
     const { updateClaudeFiles, hasGlobalSkill, installGlobalSkill } = await import("./onboard.ts");

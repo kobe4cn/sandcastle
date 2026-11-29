@@ -1,7 +1,7 @@
 // 命令行入口：在项目外运行时只打一行提示，不打源码行和堆栈。
 // CLI entry: outside a project it prints a one-line message, not the source line and stack.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -91,12 +91,20 @@ describe("只读运维命令", () => {
     expect(r.stderr).not.toMatch(/\n\s+at /);
   }, 30_000);
 
-  it("--help 中英两份都列出 status / runs / inspect / report（验收标准 3）", () => {
+  it("--help 中英两份都列出 status / runs / inspect / report / cancel（验收标准 3）", () => {
     const en = runCli(["--help"]);
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report"]) expect(en.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report", "sandpipe cancel <delivery id>"]) expect(en.stdout).toContain(cmd);
     const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]"]) expect(zh.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]", "sandpipe cancel <交付 ID>"]) expect(zh.stdout).toContain(cmd);
     expect(zh.stdout).toContain("只读汇总");
+  }, 30_000);
+
+  it("cancel 不存在的交付 ID：退出码 1、提示不带堆栈、不写任何文件（验收标准 1）", () => {
+    const r = runCli(["cancel", "258-20990101000000"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("No local record of delivery 258-20990101000000");
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+    expect(readdirSync(dir)).toEqual([]);
   }, 30_000);
 
   it("report 非数字票号退出码 1，空目录退出码 0 并提示没有数据（验收标准 1）", () => {
