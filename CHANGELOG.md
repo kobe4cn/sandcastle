@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 报告的凭据扫描（S11c，#288）：`sandpipe report` 写文件前先把报告内嵌文本按已知凭据原值脱敏（`src/report.ts` 的 `text()`，过 `redactSecrets` / `redactKnown`），再用原值扫生成好的 HTML（原值与转义后的值各一遍）和报告链接到的文本文件（`.log` / `.md` / `.json` / `.jsonl` / `.txt`，读不了的跳过）——扫到原值就拒绝生成报告，逐处报「文件:行:列」和键名（不回显值）、退出码 1、不写文件；没扫到照常写出并在报告末尾附「凭据扫描结果」一节（键名清单、扫描的文件数、结论，注明截图不做 OCR、agentApp 现签的临时 token 离线拿不到），中英文案都有。已知原值三处来源：`.sandcastle/.env` 有值的键（`credentialUniverse()`）、Claude 凭据键（`CLAUDE_CREDENTIALS`）、通知 webhook——键写死 `SANDPIPE_NOTIFY_WEBHOOK`，报告不读项目配置，项目自定义了 `notify.env` 的键这一项会漏；少于 8 个字符的值跳过。新模块 `src/report-scan.ts`（`knownSecrets` / `scanText` / `scanReport`，纯函数），`renderReport` 返回 `{ html, links }` 并接受 `redact` / `scan` 选项。DEVELOPMENT、docs/config 中英同步。（closes #288）
+
 - 静态报告命令（S11b，#287）：新命令 `sandpipe report [<票号>]`（`src/report.ts`）。把 #286 的产物索引渲染成一份本地 HTML 报告，写到 `.sandcastle/logs/reports/<票号>.html`（不传票号写 `all.html`），结束时打印报告路径：按「票 → 交付 → 尝试」展示各次交付与尝试的阶段和结果、清单校验结论、失败事件（类别、原因、证据、退出码）、相对路径引用的截图（不拷贝文件）、`RESULT.md` 等报告文件和会话 / 门槛日志链接。只读既有数据、不写交付状态和事件（ADR 0009）；报告里来自数据的文本全部 HTML 转义，`href` / `src` 只指向 root 内的相对路径，越出的只出文本；票号不是数字时退出码 1，没有任何本地数据时只提示、退出码 0。README 中英两份、docs/config 中英、DEVELOPMENT 同步。（closes #287）
 
 - 产物索引（S11a，#286）：新模块 `src/delivery-index.ts` 的 `buildDeliveryIndex(root, issue?)` 把同一张票的本地数据按「票 → 交付 → 尝试」归并成一份只读索引——当前交付状态、各次尝试的产物清单和校验结论、对应的失败事件、该票的会话与门槛日志路径——给后面的 `sandpipe report` 用。不写任何文件、不调 `appendEvent`、不另建状态真相源（ADR 0009 / 0005）：坏事件行跳过、非数字的票 / 尝试目录忽略、越出 root 的 manifestPath 不跟，读不回的一律按「没有」。本片只有模块和测试，还没有接命令。（closes #286）

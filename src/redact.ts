@@ -12,8 +12,8 @@ import type { Notifier } from "./notify.ts";
 
 /** 替换敏感值用的占位符。 / The placeholder a secret is replaced with. */
 const MASK = "***";
-/** 短于它的值不替换：免得把 1、true 之类的短值也换掉。 / Values shorter than this stay, so 1, true and the like aren't replaced. */
-const MIN_SECRET_LEN = 8;
+/** 短于它的值不替换：免得把 1、true 之类的短值也换掉；report-scan.ts 复用同一阈值。 / Values shorter than this stay, so 1, true and the like aren't replaced; report-scan.ts reuses the same threshold. */
+export const MIN_SECRET_LEN = 8;
 
 /**
  * 把文本里出现的敏感值替换成 ***：纯函数。值去重后按长度降序替换——短值是长值的前缀时先换长的，不留残段；
