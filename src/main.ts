@@ -99,7 +99,8 @@ import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
-import { configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
+import { cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
+import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
 import { createNotifier, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
@@ -463,14 +464,15 @@ async function runGate<R extends ExecResult>(
   return gateQueue.run(go, prio);
 }
 
-// 沙箱建好后显式装依赖（S06c，#242）：不再交给 createSandbox 的 onSandboxReady hook——hook 只接受 shell 字符串，
-// S06d 要在 worktree 建好之后、安装之前先在宿主机把缓存恢复进 worktree，插不进去。拷进来的 node_modules 等是宿主机的，
-// 可能缺容器平台的原生包，所以要在容器里装一遍。
-// 每装完一次往 env.jsonl 记一条逐沙箱指纹并打一行耗时；非零退出抛错（上游会静默丢掉 hook 的结果），由 retryTransient 认临时错误重跑。
-// Install dependencies explicitly once the sandbox is ready (S06c, #242): no longer via createSandbox's onSandboxReady hook — the hook only takes a shell string,
-// and S06d needs to restore the cache into the worktree on the host after it exists but before the install, which doesn't fit. Copied node_modules etc. come from the host
-// and may lack the container platform's native packages, hence an install inside the container.
-// Each install appends a per-sandbox fingerprint record to env.jsonl and prints a duration line; a non-zero exit throws (upstream silently dropped the hook's result) and retryTransient reruns the transient ones.
+// 沙箱建好后显式装依赖（S06c，#242；S06d，#243）：不交给 createSandbox 的 onSandboxReady hook——hook 只接受 shell 字符串，
+// 依赖缓存要在 worktree 建好之后、安装之前先在宿主机恢复进 worktree，插不进去。配了 install.cache 时缓存路径从 copyToWorktree
+// 剔除，只恢复容器里装出来的包（拷进来的 node_modules 等是宿主机的，可能缺容器平台的原生包）。
+// 每装完一次往 env.jsonl 记一条逐沙箱指纹（冷 / 热、缓存键、耗时）并打一行；非零退出抛错（上游会静默丢掉 hook 的结果），由 retryTransient 认临时错误重跑。
+// Install dependencies explicitly once the sandbox is ready (S06c, #242; S06d, #243): not via createSandbox's onSandboxReady hook — the hook only takes a shell string,
+// and the dependency cache has to be restored into the worktree on the host after it exists but before the install, which doesn't fit. With install.cache configured the
+// cached paths are removed from copyToWorktree and only packages installed inside the container are restored (copied node_modules etc. come from the host
+// and may lack the container platform's native packages).
+// Each install appends a per-sandbox fingerprint record to env.jsonl (cold / hot, the cache key, the duration) and prints a line; a non-zero exit throws (upstream silently dropped the hook's result) and retryTransient reruns the transient ones.
 async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate"): Promise<void> {
   // 上游只在传了 hooks 时才设置 safe.directory（sandbox.run 自己也会设），rebase 的 git merge-base 和门槛都在任何 run 之前就跑 git，去掉 hooks 后得自己补。
   // Upstream sets safe.directory only when hooks are passed (sandbox.run sets it too); rebase's git merge-base and the gate run git before any run, so it must be set here once hooks are gone.
@@ -478,26 +480,40 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   // 没配置安装命令（decided 评论的选项 A）：跳过执行也不记录——没有「装依赖」这件事，记一条耗时 0 的记录只会给统计添噪声。
   // No install command configured (the decided comment's option A): skip the exec and the record — there is no "install" to time, and a zero-duration record would only add noise.
   if (project.install.onSandboxReady.trim() === "") return;
+  // 依赖缓存（S06d，#243）：键按装之前的锁文件算（安装可能改锁文件），记录里的 lockHash 也用这个值；
+  // arch / toolchain / lockHash 有一项拿不到就没有键——不恢复、不保存，按冷启动跑（键带 linux 和架构，别的架构天然不命中）。
+  // Dependency cache (S06d, #243): the key uses the pre-install lock files (an install may rewrite them), and the record's lockHash uses that same value;
+  // with arch, toolchain, or lockHash unavailable there is no key — nothing restored or saved, and the install runs cold (the key carries linux and the arch, so a foreign arch never hits).
+  const cached = project.install.cache?.paths;
+  const lockHash = lockfileHash(sandbox.worktreePath);
+  const key = cached && runEnv.arch && runEnv.toolchain && lockHash
+    ? cacheKey({ arch: runEnv.arch, toolchain: runEnv.toolchain, lockHash, config: runEnv.config })
+    : undefined;
+  const hit = key && cached ? restoreCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached) : false;
   const t0 = Date.now();
   const r = await sandbox.exec(project.install.onSandboxReady);
   // 不给 Error 设 .stderr 属性：会改变 retryTransient 匹配的内容。
   // No .stderr property on the Error: it would change what retryTransient matches.
   const err = installError(r);
   if (err) throw new Error(err);
+  if (key && cached && !hit) saveCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached);
   const rec: EnvRecord = {
     kind: "sandbox",
     at: new Date().toISOString(),
     issue: issueId,
     phase,
-    lockHash: lockfileHash(sandbox.worktreePath),
+    lockHash,
     installMs: Date.now() - t0,
-    cache: "off",
+    cache: cached ? (hit ? "hot" : "cold") : "off",
+    key,
     ...runEnv,
   };
   recordEnv(rec);
   console.log(installLine(rec));
 }
-const copyToWorktree = project.install.copyToWorktree;
+// copyToWorktree 剔除进了缓存的路径（S06d，#243）：宿主机的原生包不能当 Linux 缓存复用；三处 createSandbox（build / rebase / main 检查）传的都是这个常量。
+// copyToWorktree minus the cached paths (S06d, #243): host-native packages must not be reused as a Linux cache; all three createSandbox call sites (build / rebase / the main check) pass this same constant.
+const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], project.install.cache?.paths ?? []);
 
 // createSandbox 里的 sandbox.run 不使用 agent provider 的 env，只有容器启动时 podman({env}) 的 env
 // 才进得了 agent 的 shell，所以测试库连接与上下文预算都在这里注入。

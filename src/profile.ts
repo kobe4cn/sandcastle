@@ -12,7 +12,7 @@
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { SandboxProvider } from "@ai-hero/sandcastle";
@@ -235,6 +235,13 @@ export interface ProjectProfile {
     onSandboxReady: string;
     /** 从宿主机拷进 worktree 的路径（省掉从头安装）。 / Paths copied from the host into the worktree (saves a full install). */
     copyToWorktree?: string[];
+    /**
+     * 依赖缓存（S06d，#243）：`paths` 里的路径不再从宿主机拷进 worktree，改为按 Linux 缓存键从用户缓存目录恢复、装成功后保存。
+     * 不配等于关闭，行为与之前完全一致。 / Dependency cache (S06d, #243): paths listed here are no longer copied from the host into the
+     * worktree; they're restored from the user cache directory by the Linux cache key and saved after a successful install.
+     * Unset means off, with behavior exactly as before.
+     */
+    cache?: { paths: string[] };
   };
 
   /**
@@ -436,6 +443,31 @@ function resolveAgentApp(raw: ProjectProfile["agentApp"]): Project["agentApp"] {
 }
 
 /**
+ * 校验并带出 install（S06d，#243）：cache 没配等于关闭——不剔除 copyToWorktree、不恢复、不保存；配了时 `paths` 必须是
+ * 非空数组，每项是非空字符串、不是绝对路径、不含 `..` 段（缓存只往 worktree 里恢复，这几种写法只会指到 worktree 外面去）。
+ * Validates and carries install (S06d, #243): an unset cache means off — nothing is removed from copyToWorktree, restored, or saved; when set,
+ * `paths` must be a non-empty array whose entries are non-empty strings, not absolute, and free of `..` segments (the cache only restores into the worktree; those forms could only point outside it).
+ */
+function resolveInstall(raw: ProjectProfile["install"]): Project["install"] {
+  const { cache } = raw;
+  if (cache === undefined) return { copyToWorktree: [], ...raw };
+  const bad = (message: string): never => {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
+  };
+  const at = "install.cache";
+  if (typeof cache !== "object" || cache === null || Array.isArray(cache)) bad(t(`${at} 要是对象`, `${at} must be an object`));
+  if (!Array.isArray(cache.paths) || cache.paths.length === 0) {
+    bad(t(`${at}.paths 要是非空数组（要缓存的路径，比如 ["node_modules"]）`, `${at}.paths must be a non-empty array (paths to cache, e.g. ["node_modules"])`));
+  }
+  cache.paths.forEach((p, i) => {
+    if (typeof p !== "string" || p.trim() === "") bad(t(`${at}.paths[${i}] 要是非空字符串`, `${at}.paths[${i}] must be a non-empty string`));
+    if (isAbsolute(p)) bad(t(`${at}.paths[${i}]（${p}）不能是绝对路径`, `${at}.paths[${i}] (${p}) must not be an absolute path`));
+    if (p.split(/[\\/]/).includes("..")) bad(t(`${at}.paths[${i}]（${p}）不能含 .. 段`, `${at}.paths[${i}] (${p}) must not contain a .. segment`));
+  });
+  return { copyToWorktree: [], ...raw };
+}
+
+/**
  * 默认沙箱（S02，#205；S03，#206；S04a，#218）：配了内存或 PID 限额、任一项时长限制、或 mounts.mode 为 minimal 时用仓库内的 limitedPodman（上游没有这两项限额，
  * 也加不了 --init 和单条命令超时），否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，compat 只决定落实不了时拦不拦。
  * 阶段和单票时长（stageS / ticketS）由 main 用 AbortSignal 施加（sandbox/deadline.ts），这里换 provider 只为 --init 和退出时删容器。
@@ -478,7 +510,7 @@ export function resolveProject(p: ProjectProfile): Project {
     customSandbox: p.sandbox !== undefined,
     runPolicy,
     redactOutput: p.redactOutput ?? true,
-    install: { copyToWorktree: [], ...p.install },
+    install: resolveInstall(p.install),
     isolation: p.isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language
     gate: { rerunMax: 3, selectedDescription: p.language === "en" ? "dependency-selected tests" : "按依赖选的测试", ...p.gate },

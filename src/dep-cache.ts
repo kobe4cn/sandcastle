@@ -1,0 +1,101 @@
+// 依赖缓存（S06d，#243）：按 Linux 缓存键（env-fingerprint 的 cacheKey）把容器里装出来的依赖存进用户缓存目录，
+// 下次命中直接恢复进 worktree，省一次冷安装。只缓存容器里装出来的包——cache.paths 会从 copyToWorktree 剔除，
+// 宿主机的原生包不会被复用；恢复是整目录复制（不建符号链接、不共享目录），并行任务的 worktree 互不影响。
+// 保存先写 <key>.tmp-<pid>-<随机> 再 renameSync 原子改名，目标已存在或改名失败就丢弃临时目录，并发保存只留一份完整缓存。
+// 存不进、恢复不了都只当没缓存（冷安装兜底），不挡门槛；回滚 = 删缓存目录或去掉配置。
+// Dependency cache (S06d, #243): stores dependencies installed inside the container into the user cache directory keyed by the Linux cache key
+// (env-fingerprint's cacheKey); a hit restores straight into the worktree and skips a cold install. Only packages installed in the container are cached —
+// cache.paths are removed from copyToWorktree so host-native packages are never reused; restores are full directory copies (no symlinks, no shared
+// directories), so parallel worktrees never affect each other. Saving writes <key>.tmp-<pid>-<random> first and renames atomically; an existing target
+// or a failed rename discards the temp directory, so concurrent saves keep exactly one complete cache.
+// A save or restore that fails simply counts as no cache (a cold install covers it) and never blocks the gate; rollback = delete the cache directory or drop the config.
+
+import { createHash, randomBytes } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { t } from "./term.ts";
+
+/**
+ * 缓存根目录：用户缓存目录（`XDG_CACHE_HOME`，空串视同没设）下的 `sandpipe/<repoRoot 的 sha256 前 12 位>/deps`，
+ * 不放 `.sandcastle/`（那里受保护、还要动忽略表），也不会被 git 或 worktree 带走。
+ * The cache root: `sandpipe/<first 12 hex chars of repoRoot's sha256>/deps` under the user cache directory (`XDG_CACHE_HOME`,
+ * an empty string counts as unset) — not `.sandcastle/` (protected, and the ignore list would need editing), and git or worktrees never carry it away.
+ */
+export function cacheRoot(repoRoot: string, env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_CACHE_HOME || join(homedir(), ".cache");
+  return join(base, "sandpipe", createHash("sha256").update(repoRoot).digest("hex").slice(0, 12), "deps");
+}
+
+/**
+ * 恢复缓存：`<root>/<key>` 不存在返回 false；存在就把每个 path 先删掉 worktree 里的同名项，再整目录复制进去（不建符号链接）。
+ * 缓存里没有的 path 跳过（保存时 worktree 里没有它）；复制失败只警告并返回 false，当没命中走冷安装。
+ * Restore a cache: false when `<root>/<key>` doesn't exist; otherwise rm the worktree's entry for each path and copy the whole directory in (no symlinks).
+ * A path missing from the cache is skipped (it wasn't in the worktree at save time); a copy failure only warns and returns false — treat it as a miss and install cold.
+ */
+export function restoreCache(root: string, key: string, worktree: string, paths: string[]): boolean {
+  const src = join(root, key);
+  if (!existsSync(src)) return false;
+  try {
+    for (const p of paths) {
+      const from = join(src, p);
+      if (!existsSync(from)) continue;
+      rmSync(join(worktree, p), { recursive: true, force: true });
+      cpSync(from, join(worktree, p), { recursive: true });
+    }
+    return true;
+  } catch (e) {
+    console.warn(t(`  ⚠ 依赖缓存没恢复进去（${key}），按冷安装跑：`, `  ⚠ Dependency cache (${key}) wasn't restored; running a cold install: `) + String(e));
+    return false;
+  }
+}
+
+/**
+ * 保存缓存：目标 `<root>/<key>` 已存在直接返回（并发下先落地的赢，后来的丢弃临时目录，只留一份完整缓存）。
+ * 复制进 `` <key>.tmp-<pid>-<随机> `` 后 `renameSync` 原子改名；worktree 里不存在的 path 跳过，符号链接也跳过
+ * （不把链接指向的宿主机文件存进去）。整段包 try/catch，出错只警告不抛。
+ * Save a cache: return immediately when the target `<root>/<key>` already exists (under concurrency whoever lands first wins and the rest discard their temp
+ * directories, leaving exactly one complete cache). Copy into `` <key>.tmp-<pid>-<random> `` and rename atomically; paths missing from the worktree are skipped,
+ * and so are symlinks (the host files they point to must not be stored). Everything is wrapped in try/catch — failures warn and never throw.
+ */
+export function saveCache(root: string, key: string, worktree: string, paths: string[]): void {
+  try {
+    const target = join(root, key);
+    if (existsSync(target)) return;
+    mkdirSync(root, { recursive: true });
+    const tmp = join(root, `${key}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+    for (const p of paths) {
+      // lstatSync 看链接本身：符号链接 isSymbolicLink 为真，跳过；不存在的 path 抛 ENOENT，也跳过。
+      // lstatSync looks at the link itself: a symlink's isSymbolicLink is true and is skipped; a missing path throws ENOENT and is skipped too.
+      let st;
+      try {
+        st = lstatSync(join(worktree, p));
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      cpSync(join(worktree, p), join(tmp, p), { recursive: true });
+    }
+    try {
+      renameSync(tmp, target);
+    } catch {
+      // 目标已被并发保存占上（目录非空时 rename 报 ENOTEMPTY）或改名失败：丢弃临时目录，不留半份缓存。
+      // The target was taken by a concurrent save (renaming onto a non-empty directory fails with ENOTEMPTY) or the rename failed: discard the temp directory, never half a cache.
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } catch (e) {
+    console.warn(t("  ⚠ 依赖缓存没存进去，下次冷安装：", "  ⚠ Dependency cache wasn't saved; next install runs cold: ") + String(e));
+  }
+}
+
+/**
+ * 从 copyToWorktree 里剔除进了缓存的路径（S06d，#243）：宿主机的原生包不能当 Linux 缓存用。
+ * 比较前先规范化——去掉前导 `./` 和末尾 `/`，`node_modules`、`./node_modules`、`node_modules/` 算同一条。
+ * Remove the cached paths from copyToWorktree (S06d, #243): host-native packages must not be reused as a Linux cache.
+ * Both sides are normalized first — leading `./` and trailing `/` stripped — so `node_modules`, `./node_modules`, and `node_modules/` count as one entry.
+ */
+export function withoutCached(copy: string[], paths: string[]): string[] {
+  const norm = (p: string): string => p.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  const cached = new Set(paths.map(norm));
+  return copy.filter((p) => !cached.has(norm(p)));
+}

@@ -51,3 +51,7 @@ _Avoid_: 打码、遮蔽、redacted
 **环境指纹**:
 一次运行所处环境的只读记录：镜像 ID、架构、Containerfile 哈希（工具链）、配置指纹、lockfile 哈希，逐行写进 `.sandcastle/logs/env.jsonl`，只记录、不拦截。Linux 依赖缓存的键（缓存键）由 linux 平台、架构加上这几项的哈希组成，任意一项变了键就变。
 _Avoid_: 环境信息、机器指纹、环境 ID
+
+**依赖缓存**:
+配了 `install.cache.paths` 后，容器里装出来的依赖按 Linux 缓存键存进用户缓存目录（不在 `.sandcastle/` 里），下次命中恢复进各自的 worktree、省一次冷安装；只缓存容器里装出来的包，宿主机的原生包不复用。`env.jsonl` 的 `kind: "sandbox"` 记录里命中记 `hot`、未命中记 `cold`、没配置记 `off`。回滚 = 删缓存目录或去掉配置。
+_Avoid_: 包缓存、node_modules 缓存、制品库（artifact registry）

@@ -36,6 +36,7 @@ export default defineProject({
 |---|---|
 | `install.onSandboxReady` | Command that installs dependencies once the sandbox is ready (runs in a linux container) |
 | `install.copyToWorktree` | Optional. Paths copied from the host into the worktree to avoid installing from scratch |
+| `install.cache` | Optional. `{ paths: [...] }` turns on the dependency cache: the listed paths are no longer copied from the host into the worktree (only packages installed in the container's linux environment are cached), are restored from the user cache directory by the linux cache key, and are saved back after a successful install. Delete the cache directory or drop this setting to return to cold installs |
 | `isolation.env(runId)` | Environment variables passed into the sandbox: a separate test database, key prefixes, etc. |
 | `isolation.cleanup(runId)` | Optional. Reclaims this ticket's test resources after the sandbox closes |
 | `isolation.hostEnvFiles` | Optional. Env files the config reads on the host (relative to the project root, e.g. `[".env", ".env.test"]`); `sandpipe doctor` warns when any is missing. When absent, doctor scans the config source for quoted `.env` / `.env.*` paths (ignoring ones under `.sandcastle/` and `*.example` / `*.sample`) |

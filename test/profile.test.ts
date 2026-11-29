@@ -60,6 +60,23 @@ describe("resolveProject", () => {
     expect(resolveProject({ ...minimal, spendLimit: { dayTokens: 10_000_000 } }).spendLimit).toEqual({ ticketTokens: undefined, dayTokens: 10_000_000 });
   });
 
+  it("install.cache 不写时为 undefined、写了原样带出", () => {
+    expect(resolveProject(minimal).install.cache).toBeUndefined();
+    expect(resolveProject({ ...minimal, install: { onSandboxReady: "npm ci", cache: { paths: ["node_modules"] } } }).install.cache).toEqual({ paths: ["node_modules"] });
+  });
+
+  // install.cache.paths 的坏配置：paths 故意不合类型，按坏配置原样喂给 resolveProject。
+  // Bad install.cache.paths configs: paths deliberately mistyped, fed to resolveProject as the bad config it is.
+  const badCachePaths: [string, unknown][] = [
+    ["绝对路径", ["/etc/passwd"]],
+    ["含 .. 段", ["../outside"]],
+    ["空数组", []],
+    ["非字符串项", [42]],
+  ];
+  it.each(badCachePaths)("install.cache.paths %s：报配置错误", (_name, paths) => {
+    expect(() => resolveProject({ ...minimal, install: { onSandboxReady: "npm ci", cache: { paths } } } as unknown as ProjectProfile)).toThrow("install.cache.paths");
+  });
+
   it("needsTriage / trusted 标签默认值，只覆盖一个时另一个取默认值", () => {
     expect([DEFAULT_LABELS.needsTriage, DEFAULT_LABELS.trusted]).toEqual(["needs-triage", "sandcastle:trusted"]);
     const p = resolveProject({ ...minimal, labels: { trusted: "ok-to-run" } });
