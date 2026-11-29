@@ -105,6 +105,10 @@ import { messages } from "./i18n.ts";
 import { createNotifier, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
+import {
+  deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries,
+  readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
+} from "./delivery-state.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
@@ -1424,10 +1428,25 @@ async function build(issue: Issue) {
   const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn);
   try {
     await prepareSandbox(sandbox, issue.id, "build");
+    // 交付开始（S08a，#258）：读一次宿主机写的评论，交付标记（startDelivery）和评审恢复（resumeReviewed）共用，不多打一次接口。
+    // 读失败时两边都当没有标记：照常开新交付、照常恢复判断，不挡 build。
+    // Delivery start (S08a, #258): read the host's comments once, shared by the delivery marks (startDelivery) and
+    // review resume (resumeReviewed), instead of a second API call. On failure both see no marks: a new delivery opens
+    // and the resume check runs as usual; build is never blocked.
+    const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
+    const bodies = comments.ok ? comments.value : undefined;
+    let delivery = await startDelivery(issue, sandbox, bodies);
+    // 阶段切换时更新本地交付状态：只记录，不参与任何门槛、评审或浏览器验收的判定（ADR 0009）。
+    // Update the local delivery state on phase switches: recorded only, never part of any gate, review or browser-check decision (ADR 0009).
+    const bumpDelivery = (patch: Partial<DeliveryState>) => {
+      delivery = { ...delivery, ...patch };
+      saveDeliveryState(process.cwd(), delivery);
+    };
     // 上次评审已通过、分支 HEAD 没变（#49）：跳过 implement / review，直接跑门槛。HEAD 变了就清掉状态正常重做。
     // The last review passed and the branch HEAD is unchanged (#49): skip implement / review and go straight to the gate. If HEAD moved, clear the state and redo normally.
-    const resumed = issue.reviewed ? await resumeReviewed(issue, sandbox) : undefined;
+    const resumed = issue.reviewed ? await resumeReviewed(issue, sandbox, bodies) : undefined;
     if (resumed) {
+      bumpDelivery({ phase: "gate" });
       // 用量和预算从用量日志里补：这次进程里没有 implement / review 的会话结果。
       // Usage and budget come from the usage log: this process has no implement / review session results.
       const prior = readUsage(issue.id).filter((r) => r.phase === "implement" || r.phase === "review" || r.phase === "revise");
@@ -1439,13 +1458,16 @@ async function build(issue: Issue) {
       };
       return { ...(await gateAndCollect(issue, sandbox, run, env, implement, resumed, usage)), budget };
     }
-    const r = await implementAndReview(issue, sandbox, run);
+    const r = await implementAndReview(issue, sandbox, run, (phase) => bumpDelivery({ phase }));
     if (!r.done) return { done: false as const, implement: r.implement, usage };
     // 跑门槛之前落盘：门槛撞上临时错误、retryTransient 重跑 build 时也从门槛接着跑。
     // Persist before the gate: when the gate hits a transient error and retryTransient reruns build, it also continues from the gate.
     if (r.reviewed.verdict === "merge") {
       const head = (await sandbox.exec("git rev-parse HEAD")).stdout.trim();
       if (head) markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict });
+      bumpDelivery(head ? { phase: "gate", headSha: head, reviewedSha: head } : { phase: "gate" });
+    } else {
+      bumpDelivery({ phase: "gate" });
     }
     return { ...(await gateAndCollect(issue, sandbox, run, env, r.implement, r.reviewed, usage)), budget: undefined };
   } finally {
@@ -1453,6 +1475,49 @@ async function build(issue: Issue) {
     await closeQuietly(issue.id, () => sandbox.close());
     await dropTestResources(issue.id);
   }
+}
+
+/**
+ * 交付开始（S08a，#258，ADR 0009）：按票上的交付标记和本地状态决定续用还是新开（deliveryDecision），新开时在票上写开始标记，
+ * 两路都落一份本地交付状态。判断不依赖本地状态：标记读不到按新开、本地状态对不上被忽略，照常跑、不挡 build。
+ * Delivery start (S08a, #258, ADR 0009): continue or open anew per the ticket's delivery marks and the local state
+ * (deliveryDecision); opening anew posts the start mark on the ticket, and both paths persist a local delivery state.
+ * The decision never leans on the local state: unreadable marks mean a new delivery and a mismatched local state is
+ * dropped — the run goes on, build is never blocked.
+ */
+async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly string[] | undefined): Promise<DeliveryState> {
+  const head = await sandboxHead(sandbox);
+  const marks = comments === undefined ? null : parseDeliveries(comments);
+  const decision = deliveryDecision(marks, readDeliveryState(process.cwd(), issue.id), head);
+  // 起步状态：base / head 都取开工时的沙箱 HEAD（续跑时它就是这条交付目前的 head），环境用 run 的指纹（S06a）。
+  // The starting state: base / head both the sandbox HEAD at start (on a continue, that's the delivery's head so far), the environment from the run's fingerprint (S06a).
+  const fresh = (id: string, n: number): DeliveryState => ({
+    repo: process.cwd(),
+    issue: issue.id,
+    delivery: id,
+    attempt: n,
+    attempts: n,
+    phase: "implement",
+    phaseResult: "running",
+    baseSha: head,
+    headSha: head,
+    env: runEnv,
+  });
+  if (decision.kind === "new") {
+    const id = newDeliveryId(issue.id, new Date());
+    // 开始标记写不上只警告：业务进度以 forge 为准，但标记丢了最多让下次重启多开一次交付，不产生任何「已通过」结论。
+    // A start mark that can't be posted only warns: business progress lives on the forge, and a lost mark at worst makes the next restart open one delivery too many — it never produces any "passed" conclusion.
+    const noted = attempt(() => forge.commentIssue(issue.id, deliveryStartComment(id, M)));
+    if (!noted.ok) {
+      console.warn(t(`  ⚠ #${issue.id} 交付开始标记没写上（不影响本次运行）：`, `  ⚠ #${issue.id} couldn't post the delivery start mark (this run is unaffected): `) + noted.out.slice(0, 200));
+    }
+    return fresh(id, 1);
+  }
+  // 续用同一交付：本地状态丢过时尝试号从 1 数起（只影响记录）；阶段从 implement 重新记，随后的 bump 跟着实际进度走。
+  // Continuing the same delivery: with the local state lost the attempt number restarts at 1 (a record only); the phase restarts at implement and the later bumps follow the real progress.
+  const n = (decision.local?.attempts ?? 0) + 1;
+  console.log(t(`  ↻ #${issue.id} 续用交付 ${decision.id}（第 ${n} 次尝试）`, `  ↻ #${issue.id} continuing delivery ${decision.id} (attempt ${n})`));
+  return { ...fresh(decision.id, n), reviewedSha: decision.local?.reviewedSha, pr: decision.local?.pr };
 }
 
 /**
@@ -1480,14 +1545,13 @@ const diffNames = async (sandbox: Sandbox, range: string): Promise<string[] | un
  * 票带 reviewed 时读票上的标记评论，和 worktree 的 HEAD 比：一致返回评审结果；不一致或读不出来就清掉状态，返回 undefined 正常重做。
  * When the ticket is labelled reviewed, read its marker comment and compare with the worktree HEAD: return the review results when they match; otherwise clear the state and return undefined to redo normally.
  */
-async function resumeReviewed(issue: Issue, sandbox: Sandbox): Promise<Reviewed | undefined> {
+async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonly string[]): Promise<Reviewed | undefined> {
   // 读评论或取 HEAD 失败时不清状态，这次照常重做：一次网络抖动不该让下次重启也没法恢复。
   // If reading comments or HEAD fails, keep the state and just redo this time: one network blip shouldn't stop the next restart from resuming too.
   // 只认宿主机写的标记（#189）：agent 身份或别人伪造的「评审已过」会让重启跳过评审。 / Only the host's markers count (#189): a "review passed" forged by the agent's identity or anyone else would skip review on restart.
-  const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
   const head = await sandboxHead(sandbox);
-  if (!comments.ok || !head) return undefined;
-  const state = parseReviewed(comments.value);
+  if (comments === undefined || !head) return undefined;
+  const state = parseReviewed(comments);
   if (resumeDecision(state, head) === "resume" && state) {
     console.log(t(`  ↻ 接着上次：#${issue.id} 评审已过，直接跑门槛`, `  ↻ Resuming: #${issue.id} already passed review; going straight to the gate`));
     return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict };
@@ -1500,7 +1564,7 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox): Promise<Reviewed 
  * implement（多次会话，撞限额换档案）+ review / revise。没做完（没发 COMPLETE 或分支上没有提交）时 done 为 false。
  * implement (several sessions, switching profiles on limits) + review / revise. done is false when unfinished (no COMPLETE or no commits on the branch).
  */
-async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent) {
+async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent, note?: (phase: string) => void) {
   // 每次会话单独挑档案：撞了限额，下一次会话就换下一个档案接着做（交接靠 issue 上的进度评论）。
   // 档案名经环境变量 SANDCASTLE_PROFILE 给 implementer，不走 promptArgs：运行中的旧进程也会读到新提示词，多出的占位符会让它报错。
   // Each session picks its own profile: after a limit, the next session continues with the next profile (handover via progress comments on the issue).
@@ -1529,6 +1593,8 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent)
   // 浏览器验收在 implement 里做：记下这时的 HEAD，之后 revise / fix 改了页面就判截图过期（#58）。由编排器记，不靠 agent 写。
   // The browser check happens during implement: record HEAD now, so pages changed later by revise / fix mark the screenshots stale (#58). Recorded by the orchestrator, not the agent.
   const browserAt = existsSync(join(sandbox.worktreePath, ".browser-check")) ? (await sandboxHead(sandbox)) || undefined : undefined;
+  // 实现结束、进入评审：更新本地交付状态的阶段（S08a，只记录）。 / Implement done, review begins: update the local delivery state's phase (S08a, a record only).
+  note?.("review");
 
   const runReview = (round: number) =>
     run("review", `review-${issue.id}-${round}`, (agent) => sandbox.run({
@@ -2068,7 +2134,52 @@ function clearReviewed(issue: Issue) {
     );
 }
 
+/**
+ * 交付结束（S08a，#258）：读票上最后一条交付标记，有开始没结束才写结束标记（没有或已结束就跳过，落地重试不会重复写），
+ * 本地状态匹配同一交付时标成 ended。读不到评论、写不上标记都只跳过 / 警告：结束标记丢了最多让下次重启续用同一交付 ID，
+ * 不产生任何「已通过」结论（ADR 0009）。
+ * Delivery end (S08a, #258): reads the ticket's last delivery mark and posts the end mark only when it started and
+ * hasn't ended (none or already ended → skip, so a landing retry never double-posts), marking the local state ended when
+ * it matches the same delivery. Unreadable comments or an unpostable mark just skip / warn: a lost end mark at worst
+ * makes the next restart continue the same delivery id — it never produces any "passed" conclusion (ADR 0009).
+ */
+function endDeliveryMark(issue: Issue, ok: boolean) {
+  const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
+  if (!comments.ok) return;
+  const marks = parseDeliveries(comments.value);
+  if (marks === null || marks.ended) return;
+  const outcome: DeliveryOutcome = ok ? "ok" : "failed";
+  const noted = attempt(() => forge.commentIssue(issue.id, deliveryEndComment(marks.id, outcome, M)));
+  if (!noted.ok) {
+    console.warn(t(`  ⚠ #${issue.id} 交付结束标记没写上（不影响本次落地）：`, `  ⚠ #${issue.id} couldn't post the delivery end mark (this landing is unaffected): `) + noted.out.slice(0, 200));
+  }
+  const local = readDeliveryState(process.cwd(), issue.id);
+  if (local && local.delivery === marks.id) saveDeliveryState(process.cwd(), { ...local, phase: "ended", phaseResult: outcome });
+}
+
+/**
+ * 落地的外层包装（S08a，#258）：结束时在票上写交付结束标记——ok = build 做完（outcome fulfilled 且 done）且落地走完任一出口
+ * （自动合并、留 PR 给人都算，见票里的 decided 评论），failed = build 抛错或落地中途抛错；本地状态同时标成 ended。
+ * retryTransient 重试的是这层：第一次抛错写上 failed 后重试成功也不再改写（endDeliveryMark 见已结束就跳过），记录停在
+ * failed——outcome 只是 forge 上的记录，不影响任何恢复判定。
+ * The landing wrapper (S08a, #258): writes the delivery end mark on the ticket at the end — ok when build finished
+ * (outcome fulfilled and done) and landing ran through any exit (auto-merge or a PR left for a human both count, per the
+ * ticket's decided comment), failed when build threw or landing threw midway; the local state is marked ended too.
+ * retryTransient retries this layer: after a first throw posts failed, a successful retry doesn't rewrite it
+ * (endDeliveryMark skips an ended delivery), so the record stays failed — the outcome is a forge-side record only and
+ * never affects any resume decision.
+ */
 async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnType<typeof build>>>, host: HostGap) {
+  try {
+    await landTicket(issue, outcome, host);
+  } catch (e) {
+    endDeliveryMark(issue, false);
+    throw e;
+  }
+  endDeliveryMark(issue, outcome.status === "fulfilled" && outcome.value.done !== false);
+}
+
+async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnType<typeof build>>>, host: HostGap) {
   // 不论成败先清掉 reviewed（#49）：门槛失败留 PR 后人可能用 /sandcastle 打回，票重新进 build 时 sha 没变，不清会错误地跳过 implement。
   // Clear reviewed first whatever the outcome (#49): after a failed gate leaves a PR, a human may send it back with /sandcastle; the ticket re-enters build with the same sha and would wrongly skip implement.
   if (issue.reviewed) clearReviewed(issue);
@@ -2192,6 +2303,10 @@ async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnTy
     },
     result.browser?.shots ?? [],
   );
+  // 外部副作用（S08a 只记录）：已开的 PR 号写进本地交付状态，S08b 起恢复时和 forge 对账。
+  // External side effect (recorded only in S08a): the opened PR's number goes into the local delivery state, to be reconciled with the forge from S08b on.
+  const local = readDeliveryState(process.cwd(), issue.id);
+  if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: pr, state: "open" } });
   reportDecisions(issue.id, pr);
   if (noTicketCheck) attempt(() => forge.commentPr(pr, M.browserNoTicketCheck));
   if (flaky && result.gate.ok) {

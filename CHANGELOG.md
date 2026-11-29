@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- 沙箱追赶 S08a：交付标记与本地交付状态（ADR 0009「交付状态分层」）。`build` 开工时在票上留交付开始标记（首行 `<!-- sandcastle:delivery@<交付 ID> start -->`，交付 ID 为 `<票号>-<UTC 时间 yyyymmddHHMMss>`），`land` 结束时留结束标记（`... end ok|failed`：build 做完且落地走完任一出口算 ok，抛错或退回 prep 算 failed）；重启后读标记决定续用同一交付还是开新交付（`src/delivery-state.ts` 的 `deliveryDecision`），标记只认宿主机身份写的评论。运行时状态（执行身份、进度、代码 SHA、环境指纹、已开的 PR）记在本地 `.sandcastle/logs/deliveries/<票号>.json`（原子写、阶段切换时更新），只记录不拦截：文件缺失、损坏、字段不全或 headSha 对不上时当作没有，恢复决策照旧走 `sandcastle:reviewed` 那套，本地状态不产生任何「已通过」结论。术语表的「交付」「尝试」之外新增「交付标记」（refs #211）
+
 ## 0.3.10
 
 升级注意：
