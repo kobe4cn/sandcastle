@@ -277,8 +277,8 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       const { GITHUB_TOKEN: _, ...rest } = process.env;
       const dir = mkdtempSync(join(tmpdir(), "sandcastle-comment-"));
       const file = join(dir, "body.md");
-      writeFileSync(file, body);
       try {
+        writeFileSync(file, body);
         gh(["issue", "comment", id, "--body-file", file], { ...rest, GH_TOKEN: token });
       } finally {
         rmSync(dir, { recursive: true, force: true });

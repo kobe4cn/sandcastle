@@ -81,7 +81,7 @@ export function redactingForge(forge: Forge, redact: (s: string) => string): For
     createPr: (pr) => forge.createPr({ ...pr, title: redact(pr.title), body: redact(pr.body) }),
     editPrBody: (id, body, attachments) => forge.editPrBody(id, redact(body), attachments),
     commentPr: (id, body, attachments) => forge.commentPr(id, redact(body), attachments),
-    ...(as ? { commentIssueAs: (id: string, body: string, token: string) => as(id, redact(body), token) } : {}),
+    ...(as ? { commentIssueAs: (id: string, body: string, token: string) => as.call(forge, id, redact(body), token) } : {}),
   };
 }
 
