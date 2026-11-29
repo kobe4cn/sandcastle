@@ -2,7 +2,7 @@
 
 中文 | [English](README.md)
 
-把 GitHub issue 无人值守地做成 PR、过测试后合并的流水线，基于 [`@ai-hero/sandcastle`](https://github.com/mattpocock/sandcastle)。
+把 GitHub / GitLab 的 issue 无人值守地做成 PR（GitLab 上是 MR）、过测试后合并的流水线，基于 [`@ai-hero/sandcastle`](https://github.com/mattpocock/sandcastle)。
 
 流水线按顺序做这些事：
 
@@ -16,7 +16,7 @@
 
 - Node ≥ 22.18
 - GitHub 用已登录的 `gh`（`gh auth login`）；GitLab 用已登录的 `glab`（`glab auth login`，自建实例加 `--hostname`）。`GITLAB_TOKEN` 环境变量会盖过钥匙串里的 glab 凭据
-- podman（macOS 上还要 `podman machine start`）
+- podman（macOS 上还要 `podman machine start`）。不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
 - Claude Code 的凭据：订阅用户可用 `claude setup-token` 生成
 
 ## 前提

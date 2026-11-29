@@ -2,7 +2,7 @@
 
 [中文](README.zh-CN.md) | English
 
-An unattended pipeline that turns GitHub issues into PRs and merges them once tests pass, built on [`@ai-hero/sandcastle`](https://github.com/mattpocock/sandcastle).
+An unattended pipeline that turns GitHub or GitLab issues into PRs (MRs on GitLab) and merges them once tests pass, built on [`@ai-hero/sandcastle`](https://github.com/mattpocock/sandcastle).
 
 The pipeline runs these steps in order:
 
@@ -16,7 +16,7 @@ The pipeline runs these steps in order:
 
 - Node ≥ 22.18
 - GitHub: a logged-in `gh` (`gh auth login`); GitLab: a logged-in `glab` (`glab auth login`, add `--hostname` on a self-hosted instance). The `GITLAB_TOKEN` environment variable overrides glab's keychain credentials
-- podman (on macOS also `podman machine start`)
+- podman (on macOS also `podman machine start`). Docker is not supported: image builds, resource limits, the network policy and cleanup all call podman directly. Podman can be installed alongside Docker, and the two don't interfere
 - Claude Code credentials: subscribers can generate one with `claude setup-token`
 
 ## Before you start

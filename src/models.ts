@@ -429,7 +429,7 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * ghToken（#188，配了 agentApp 时 runAgent 传入的 GitHub App 安装 token）：两种档案都加进 stdin 凭据行（排在 Claude 凭据后面），
  * 别家档案原来 creds 为空、直接走 envPrefix 的分支也因此走 read/export，照旧 `env -u` 掉 Claude 凭据。
  *
- * allowed（S05d2，#254，配了 runPolicy.credentials.allow 时 runAgent 传入的本阶段允许凭据，键→现读的值，允许了但当前没有值的键值是 ""）：
+ * allowed（S05d2，#254，配了 runPolicy.credentials（allow / deny 任一）时 runAgent 传入的本阶段允许凭据，键→现读的值，允许了但当前没有值的键值是 ""）：
  * 受管键（credentialUniverse）里本阶段允许且有值的每个都走同样的 read/export 从 stdin 注入，其余受管键全部 `env -u`；
  * ghToken 的键不在 allowed 里时不并入（token 不进这次会话）。第三方档案仍不给 Claude 的两个键，和清单无关。
  * exclude（main.ts 传 [project.notify.env]）里的键算受管、总被 `env -u`，即使 allowed 里带了也不注入（fail-closed，ADR 0004）。
@@ -446,7 +446,7 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * profiles (after the Claude credentials); other vendors' profiles, whose creds used to be empty so the command went straight through envPrefix, take the
  * read/export path too, still `env -u`ing the Claude credentials.
  *
- * allowed (S05d2, #254, the phase's allowed credentials runAgent passes when runPolicy.credentials.allow is configured, key → freshly read value, ""
+ * allowed (S05d2, #254, the phase's allowed credentials runAgent passes when runPolicy.credentials (allow or deny — either) is configured, key → freshly read value, ""
  * for a key allowed but currently without one): every managed key (credentialUniverse) allowed for this phase with a value goes over stdin through the
  * same read/export, and every other managed key is `env -u`'d; when ghToken's key isn't in allowed the token stays out of this session. Third-party
  * profiles still never get Claude's two keys, list or not. Keys in exclude (main.ts passes [project.notify.env]) count as managed and are always
