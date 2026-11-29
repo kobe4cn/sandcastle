@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
+import { buildManifest, localArtifactStore, sha256File, verifyArtifactRefs, verifyManifest } from "../src/artifacts.ts";
 import { LOG_MAX_AGE_DAYS } from "../src/log-rotate.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -86,6 +86,43 @@ describe("artifacts", () => {
 
     rmSync(join(dir, "manifest.json"));
     expect(verifyManifest(dir, store.readManifest(dir))).toMatchObject({ ok: false });
+  });
+
+  // 恢复时产物引用校验（S09c-2，#290）：refs 是交付状态里记的 {manifestPath, sha}，四条覆盖通过、清单缺失、
+  // 清单自身 sha 不符、产物文件被改。/ The resume-side artifact-ref check (S09c-2, #290): refs are the delivery
+  // state's {manifestPath, sha} entries; four cases cover pass, missing manifest, manifest-sha mismatch, and a modified artifact file.
+  it("verifyArtifactRefs：清单和产物都完好时通过", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const dir = stocked(store.dir("290", "290-20261129040506", 1));
+    const manifestPath = store.writeManifest(dir, buildManifest(dir, { ...META, issue: "290", attempt: 1 }));
+    expect(verifyArtifactRefs([{ manifestPath, sha: sha256File(manifestPath) }], store)).toEqual({ ok: true });
+  });
+
+  it("verifyArtifactRefs：清单缺失（目录不在）失败", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const missing = join(store.dir("290", "290-20261129040506", 1), "manifest.json");
+    expect(verifyArtifactRefs([{ manifestPath: missing, sha: "whatever" }], store)).toMatchObject({ ok: false });
+  });
+
+  it("verifyArtifactRefs：清单自身 sha 不符（清单落盘后被动过）失败", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const dir = stocked(store.dir("290", "290-20261129040506", 1));
+    const manifestPath = store.writeManifest(dir, buildManifest(dir, { ...META, issue: "290", attempt: 1 }));
+    // 重写 manifest.json（内容变了但仍是合法清单）：产物文件没动，靠清单自身 sha 抓出来。 / Rewrite manifest.json (different content, still a valid manifest): the artifact files are untouched, so only the manifest's own sha catches it.
+    writeFileSync(manifestPath, `${JSON.stringify(store.readManifest(dir), null, 2)}\n`);
+    expect(verifyArtifactRefs([{ manifestPath, sha: sha256File(join(dir, "shots/01-login.png")) }], store)).toMatchObject({ ok: false });
+  });
+
+  it("verifyArtifactRefs：产物文件被改（清单自身 sha 吻合）失败", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const dir = stocked(store.dir("290", "290-20261129040506", 1));
+    const manifestPath = store.writeManifest(dir, buildManifest(dir, { ...META, issue: "290", attempt: 1 }));
+    writeFileSync(join(dir, "shots/01-login.png"), "pngX");
+    expect(verifyArtifactRefs([{ manifestPath, sha: sha256File(manifestPath) }], store)).toMatchObject({ ok: false });
   });
 
   it("prune 删掉超过 14 天的 <票>/<交付> 目录（14 天整保留），删完空的票目录也删", () => {
