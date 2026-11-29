@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 调度轮撞上临时错误整轮退避重跑（#293 之一）：主循环里的调度（列 prepped 票、查 PR 状态等 forge 读调用，`src/main.ts`）撞上临时错误（如 GitHub API 读超时 `HTTP 504`）不再直接崩掉运行，改用 `retryTransient` 按原有次数间隔（1、5、15 分钟）整轮重跑——每次重跑和最终用完各记一条不带票号的 `phase: "schedule"`、`class: "transient"` 失败事件（重跑的带 `retry` 序号），重试用完照旧把错误抛出结束运行；等待在宿主机锁之外，不影响进行中的落地 / 合并。docs/config 中英两份失败事件出口清单同步。（closes #294）
+
 - 恢复时产物校验不通过就重新验证（S09c-2，#290）：带 `sandcastle:merging` 恢复时（非 afterMainFix），本地交付状态里记了 `artifacts` 就先校验（`src/artifacts.ts` 新增纯函数 `verifyArtifactRefs`：逐个比对清单自身 sha、再验清单内容）：清单缺失、文件缺失或 sha 不符时，不复用上次门槛 / 浏览器验收的通过结果——记一条 `phase: "resume"`、`class: "incomplete"` 的失败事件（`src/main.ts` 的 `resumeMerging`），去掉 merging（连同 waiting-main）交回 build 重新验证，PR 保留，由 `resumeReviewed` 重跑门槛、浏览器验收按过期重跑；校验通过、没记产物或本地状态为 null（换机器整份丢失，#291）时行为不变，照旧接着等检查合并。`docs/internal/sandcastle.md` 恢复一节同步。（closes #290）
 
 - 取消命令（S10c，#280）：新命令 `sandpipe cancel <交付 ID>`（`src/ops.ts` 的 `cancel`，判定在纯函数 `cancelDecision`）。停一个在跑交付的当前尝试，证据全保留——分支、产物、日志、交付状态都不删（worktree 有未提交改动才留，干净的由库回收）；幂等：已取消 / 已结束的交付、重复 cancel 只提示（退出码 0、不写任何东西），没有有效的控制进程时也只说明（退出码 0），交付不存在退出码 1；只有「该发请求」这一种结果写取消请求文件 `.sandcastle/logs/requests/cancel-<交付 ID>`。控制进程（`src/main.ts`）每 5 秒扫一次请求目录，对上正在跑的票就 abort 它的 AbortController（`build` 的 `timeoutScope` 拿它当 parent）：记一条 `class: "cancelled"`、reason「cancel 命令」的失败事件（不打 stuck、不写 forge），本地状态写 `phaseResult: "cancelled"`，之后的调度不再自动重跑这张票，直到后续的 retry / resume；本地状态丢了照常重新调度（ADR 0009）。README 中英两份、docs/config 中英、`docs/internal/sandcastle.md`（含重复 cancel 的核对步骤）同步。交付一开始就写本地交付状态（原先要等第一次切阶段，整个 implement 期间 runs / status / cancel 都看不到这次交付）；cancel 在尝试历史里找不到时再查当前状态（尝试历史出现之前的交付）。（closes #280）
