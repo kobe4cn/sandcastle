@@ -5,7 +5,9 @@
 
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { leaseValid, procStartTime, readLease, refreshHeartbeat, type Lease, type LeaseDeps } from "./lease.ts";
 import { redactKnown } from "./redact.ts";
 import { REMOTE_TRANSIENT, trySh, type TryResult } from "./shell.ts";
 import { t } from "./term.ts";
@@ -27,45 +29,82 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
-export type RunLock = { ok: true; release: () => void; stale?: number } | { ok: false; pid: number };
+export type RunLock =
+  | { ok: true; release: () => void; heartbeat: () => void; lease: Lease; stale?: number }
+  | { ok: false; pid: number; holder?: Lease };
 
 /**
- * 拿运行锁：锁文件不存在就建（O_EXCL，写入 pid）；存在时看里面的 pid，进程还活着就拿不到，已经死了（上次被 SIGKILL）就接管。
- * release 只删内容仍是自己 pid 的锁文件。
- * Take the run lock: create the file (O_EXCL, containing the pid) if missing; if it exists, check its pid: still alive means we can't take it, dead (last run was SIGKILLed) means we take over.
- * release only deletes the file while it still holds our pid.
+ * 拿运行锁（S10a，#278 起是租约）：锁文件不存在就建（O_EXCL，写入一份租约——pid、host、进程启动时间、拿锁时间
+ * 和心跳）；存在时读出租约判有效性（leaseValid）：无效（pid 死了、PID 被复用）就接管，有效（另一控制进程活着，
+ * 或租约在另一台机器上）拿不到并带回持有者。旧格式（文件里只有一个 pid）照旧能读。
+ * 拿到后可用 heartbeat 刷 heartbeatAt（只作展示，不参与接管判断；写失败只警告）；release 只删内容仍是自己租约的锁文件。
+ * Take the run lock (a lease since S10a, #278): create the file (O_EXCL, holding a lease — pid, host, process start
+ * time, acquisition and heartbeat times) if missing; when it exists, read the lease and judge validity
+ * (leaseValid): invalid (dead pid, reused PID) means takeover; valid (another live control process, or a lease on
+ * another machine) means we can't take it and the holder comes back. The old format (a bare pid) still reads.
+ * Once held, heartbeat refreshes heartbeatAt (display only, never part of the takeover decision; write failures only
+ * warn); release only deletes the file while it still holds our lease.
  */
-export function acquireRunLock(path: string, pid = process.pid, alive: (pid: number) => boolean = pidAlive): RunLock {
+export function acquireRunLock(
+  path: string,
+  pid = process.pid,
+  alive: (pid: number) => boolean = pidAlive,
+  deps: LeaseDeps = {},
+): RunLock {
   mkdirSync(dirname(path), { recursive: true });
+  const host = deps.hostname?.() ?? hostname();
+  const readHeld = (): Lease | null => {
+    try {
+      return readLease(readFileSync(path, "utf8"), host);
+    } catch {
+      return null;
+    }
+  };
   let stale: number | undefined;
   for (let tries = 0; tries < 2; tries++) {
+    const stamp = (deps.now?.() ?? new Date()).toISOString();
+    let lease: Lease = { pid, host, procStart: (deps.procStart ?? procStartTime)(pid), startedAt: stamp, heartbeatAt: stamp };
     try {
       const fd = openSync(path, "wx");
-      writeSync(fd, `${pid}\n`);
+      writeSync(fd, `${JSON.stringify(lease)}\n`);
       closeSync(fd);
-      const release = () => {
-        try {
-          if (readFileSync(path, "utf8").trim() === String(pid)) unlinkSync(path);
-        } catch {
-          // 已经没了 / already gone
-        }
-      };
-      return stale === undefined ? { ok: true, release } : { ok: true, release, stale };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const held = readHeld();
+      if (held !== null && held.pid !== pid && leaseValid(held, { ...deps, alive })) return { ok: false, pid: held.pid, holder: held };
+      stale = held?.pid;
+      try {
+        unlinkSync(path);
+      } catch {
+        // 别的进程刚删掉 / another process just deleted it
+      }
+      continue;
     }
-    const held = Number.parseInt(readFileSync(path, "utf8").trim(), 10);
-    if (Number.isInteger(held) && held > 0 && held !== pid && alive(held)) return { ok: false, pid: held };
-    stale = Number.isInteger(held) ? held : undefined;
-    try {
-      unlinkSync(path);
-    } catch {
-      // 别的进程刚删掉 / another process just deleted it
-    }
+    const heartbeat = () => {
+      try {
+        const next = refreshHeartbeat(path, lease, deps);
+        if (next !== null) lease = next;
+      } catch (e) {
+        // 只记录不挡运行：心跳丢了不影响接管判断（接管从不看心跳）。 / Recorded only, never blocking: a lost heartbeat can't change takeover, which never looks at heartbeats.
+        console.warn(t(`  ⚠ 运行锁心跳没写上（不影响运行）：`, `  ⚠ Couldn't write the run-lock heartbeat (the run is unaffected): `) + errorLine(e));
+      }
+    };
+    const release = () => {
+      try {
+        const cur = readHeld();
+        if (cur !== null && cur.pid === lease.pid && cur.host === lease.host && cur.startedAt === lease.startedAt) unlinkSync(path);
+      } catch {
+        // 已经没了 / already gone
+      }
+    };
+    // lease 用 getter：心跳会换掉闭包里的租约对象，调用方（startDelivery 记 resource）要拿到最新的那份。 / lease as a getter: heartbeat swaps the closure's lease object, and callers (startDelivery recording resource) need the latest one.
+    return stale === undefined
+      ? { ok: true, release, heartbeat, get lease() { return lease; } }
+      : { ok: true, release, heartbeat, get lease() { return lease; }, stale };
   }
   // 两次都抢输了：当作有别的进程在跑。 / Lost the race twice: treat it as another process running.
-  const held = existsSync(path) ? Number.parseInt(readFileSync(path, "utf8").trim(), 10) : 0;
-  return { ok: false, pid: held };
+  const held = readHeld();
+  return { ok: false, pid: held?.pid ?? 0, holder: held ?? undefined };
 }
 
 // ---------------------------------------------------------------------------

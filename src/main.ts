@@ -99,6 +99,7 @@ import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
+import { LEASE_HEARTBEAT_MS, leaseOwner } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
@@ -1668,6 +1669,16 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
     baseSha: head,
     headSha: head,
     env: runEnv,
+    // 资源（S10a，#278）：控制进程租约的快照——沙箱 provider、租约标识（host:pid:启动时间）和当时的心跳，
+    // 重连与回收用（S08a 起只记录，不参与任何判定）。
+    // Resources (S10a, #278): a snapshot of the control-process lease — the sandbox provider, the lease identity
+    // (host:pid:start time) and the heartbeat at the time, for reconnect and reclaim (recorded only since S08a,
+    // never part of any decision).
+    resource: {
+      providerId: project.customSandbox ? "custom" : "podman",
+      owner: leaseOwner(runLease),
+      heartbeatAt: runLease.heartbeatAt,
+    },
   });
   if (decision.kind === "new") {
     const id = newDeliveryId(issue.id, new Date());
@@ -3415,18 +3426,38 @@ async function schedule(): Promise<ScheduleResult> {
 // Before starting: run lock → podman check → orphan container cleanup; the Ctrl-C notice (baseline too, since it also creates sandboxes)
 // ---------------------------------------------------------------------------
 // 同一仓库同时只跑一个 sandpipe：两个进程会抢同一张票、同一个 worktree，清孤儿容器也会删掉对方正在用的。
-// 锁文件里是 pid；上次被 SIGKILL 留下的锁，pid 已经不在了，直接接管。
+// 锁文件里是一份租约（S10a，#278）：pid、host、进程启动时间。上次被 SIGKILL 留下的锁 pid 已死、直接接管；
+// pid 活着但启动时间对不上（PID 被别的进程复用）也接管；pid 活着且是同一进程、或租约在另一台机器上就不接管。
 // Only one sandpipe per repository at a time: two processes would fight over the same tickets and worktrees, and orphan cleanup would remove the other's live containers.
-// The lock file holds the pid; a lock left by a SIGKILLed run has a dead pid and is taken over.
+// The lock file holds a lease (S10a, #278): pid, host, process start time. A lock left by a SIGKILLed run has a dead pid and is taken over; a live pid whose start time no longer matches (the pid was reused by another process) is taken over too; a live pid that is still the same process, or a lease on another machine, is never taken over.
 const runLock = acquireRunLock(runLockPath(process.cwd()));
-if (!runLock.ok)
+if (!runLock.ok) {
+  const h = runLock.holder;
+  let zhDesc = "";
+  let enDesc = "";
+  if (h !== undefined) {
+    zhDesc = `，host ${h.host}`;
+    enDesc = `, host ${h.host}`;
+    if (h.startedAt !== "") {
+      zhDesc += `，那次运行启动于 ${h.startedAt}`;
+      enDesc += `, that run started at ${h.startedAt}`;
+    }
+  }
   throw new Error(
     t(
-      `这个仓库里已经有一个 sandpipe 在跑（pid ${runLock.pid}）。等它结束或停掉它再运行；确认没有在跑的话删掉 ${RUN_LOCK_FILE}`,
-      `Another sandpipe is already running in this repository (pid ${runLock.pid}). Wait for it to finish or stop it; if you're sure none is running, delete ${RUN_LOCK_FILE}`,
+      `这个仓库里已经有一个 sandpipe 在跑（pid ${runLock.pid}${zhDesc}）。等它结束或停掉它再运行；确认没有在跑的话删掉 ${RUN_LOCK_FILE}`,
+      `Another sandpipe is already running in this repository (pid ${runLock.pid}${enDesc}). Wait for it to finish or stop it; if you're sure none is running, delete ${RUN_LOCK_FILE}`,
     ),
   );
+}
 process.on("exit", runLock.release);
+// 租约心跳（S10a，#278）：unref 的定时器只刷 heartbeatAt（展示和后续 gc 报告用），不参与接管判断——进程活着但
+// 卡住也不接管；写失败在 heartbeat 里只警告。
+// The lease heartbeat (S10a, #278): an unref'd timer that only refreshes heartbeatAt (display and future gc
+// reports); never part of the takeover decision — a live but stuck process isn't taken over either. Write
+// failures only warn inside heartbeat.
+setInterval(runLock.heartbeat, LEASE_HEARTBEAT_MS).unref();
+const runLease = runLock.lease;
 // 日志轮转（#155）：拿到锁之后清一次，主循环每轮开头再清一次，一直运行时 .sandcastle/logs/ 不再无限增长。
 // Log rotation (#155): prune once after taking the lock and again at the top of each main-loop pass, so an always-on run no longer grows .sandcastle/logs/ without bound.
 pruneLogDir();
