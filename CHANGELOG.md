@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Forge 接口补上 #268 后续要用的三个操作（编排器这版还不调用，只有接口与两平台的实现）：`issue(id)` 读一张票的标题与正文（GitHub `gh issue view --json title,body`、GitLab `projects/:id/issues/:iid` 的 description）；`prReviewComments(id)` 读 PR / MR 的行内审查意见（作者、路径、行号、正文，按时间先后；GitHub `gh api repos/{owner}/{repo}/pulls/N/comments --paginate`、行号 `line ?? original_line`，GitLab 从 MR notes 里取带 `position` 的、行号取 `new_line`），出错往外抛由调用方捕获；可选 `commentIssueAs?(id, body, token)` 用 agent App 的 token 代发 issue 评论——只有 GitHub 实现（token 经 `GH_TOKEN` 环境变量、删掉 `GITHUB_TOKEN`，正文写临时文件走 `--body-file`，都不进命令行，发完即删；ADR 0010），GitLab 为 undefined、调用方退回 `commentIssue`。`redactingForge` 相应把代发评论的正文也过脱敏（七个写文字的方法变八个）。**自定义 forge 要补 `issue` / `prReviewComments` 两个方法才能编译过**（`commentIssueAs` 可选）。（closes #309）
+- Forge 接口补上 #268 后续要用的三个操作（编排器这版还不调用，只有接口与两平台的实现）：`issue(id)` 读一张票的标题与正文（GitHub `gh issue view --json title,body`、GitLab `projects/:id/issues/:iid` 的 description）；`prReviewComments(id)` 读 PR / MR 的行内审查意见（作者、路径、行号、正文，按时间先后；GitHub `gh api repos/{owner}/{repo}/pulls/N/comments --paginate`、行号 `line ?? original_line`，GitLab 从 MR notes 里取带 `position` 的、行号取 `new_line`），出错往外抛由调用方捕获；可选 `commentIssueAs?(id, body, token)` 用 agent App 的 token 代发 issue 评论——只有 GitHub 实现（token 经 `GH_TOKEN` 环境变量、删掉 `GITHUB_TOKEN`，正文写临时文件走 `--body-file`，都不进命令行，发完即删；ADR 0010），GitLab 为 undefined、调用方退回 `commentIssue`。`redactingForge` 相应把代发评论的正文也过脱敏（七个写文字的方法变八个）。**自定义 forge 要补 `issue` / `prReviewComments` 两个方法才能编译过**（`commentIssueAs` 可选）。类型 `ForgeIssueBody` / `ForgeReviewComment` 从包入口导出。（closes #309）
 
 ## 0.3.11
 
