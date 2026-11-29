@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- agent 身份分离（六 · 上）：作者可信的票不再看 `sandcastle:trusted` 是谁打的——`src/trust.ts` 的 `needsHold` 改成先判作者（有缓存），可信直接放行（哪怕标签是 agent 打的），作者不可信时才看标签是谁打的、不带标签照旧挡住，可信作者的票也省一次 timeline 调用；`src/main.ts` 的 `holdUntrusted` 里查作者权限、查 `sandcastle:trusted` 是谁打的这两步查询失败时，日志按失败的步骤分开写明是哪一步（照旧 fail-closed 挡住、不打标签）。ADR 0010 和 docs/config、docs/internal 的判定顺序说明同步（refs #196）
+
 - agent 身份分离（四）：`sandpipe doctor` 检查 agent 身份与宿主机身份不同。没配 `agentApp` 时用 `.env` 的 `GH_TOKEN` 查登录名（`Forge` 接口新可选方法 `tokenLogin`，GitHub 用 `gh api user` 实现、不带缓存），与宿主机 `gh` 的登录名（`viewerLogin`）相同（转小写、去 `[bot]` 后缀再比）就报不通过，修复步骤写明建一个 GitHub App 配 `agentApp` 或换成另一个机器人账号的 token；配了 `agentApp` 时 `.env` 段不再要求 `GH_TOKEN`，平台段用 App 私钥现签一个安装 token 跑 `checkAgentToken`（私钥读不到、签 token 失败都报不通过，修复步骤带私钥路径和 App 安装 / 权限检查），并核对 `agentLogin` 不是宿主机账号（安装 token 调 `/user` 会 403，所以只用配置里的值比）。查登录名出错只警告；GitLab 查不了 token 的登录名，这一项按「无法核对」报通过（closes #191）
 
 - agent 身份分离（三）：`sandcastle:trusted` 标签查 issue timeline（`Forge` 接口新可选方法 `labelActor`，GitHub 用 `gh api …/issues/<n>/timeline` 实现，取最近一次打这个标签的人），只认宿主机身份（`viewerLogin`）或有 admin / write 权限的人打的才生效——agent 身份打的不算，timeline 里查不到打标签事件的按无效处理（fail-closed）；没实现 `labelActor` 的平台（GitLab）照旧放行。同时 agent 身份（`agentLogin`，`src/trust.ts` 的 `isAgentLogin` 剥 `app/` 前缀和 `[bot]` 后缀再比）不再是可信作者：它开的票、写的评论（包括 PR 上的 `/sandcastle` 和 Request changes）都不算，其他 bot 照旧可信。agent 开的票从此会被挡住打 `needs-triage`，要人打 `sandcastle:trusted` 才放行（这是故意的：被注入的 agent 不能自己造票再自己调度）。新增 ADR 0010（closes #190）

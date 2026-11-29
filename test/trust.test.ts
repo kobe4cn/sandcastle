@@ -146,14 +146,17 @@ describe("needsHold", () => {
   it("作者可信不挡", () => {
     expect(needsHold({ labels: [], author: user("ok") }, "sandcastle:trusted", isTrusted, () => false)).toBe(false);
   });
-  it("带 trusted 标签、labelOk 说有效时不挡，也不查作者", () => {
-    const check = () => {
+  it("带 trusted 标签、labelOk 说有效时不挡", () => {
+    expect(needsHold({ labels: ["sandcastle:trusted"], author: user("x") }, "sandcastle:trusted", isTrusted, () => true)).toBe(false);
+  });
+  it("作者可信时不挡、不调 labelOk（标签是谁打的都不看）", () => {
+    const labelOk = () => {
       throw new Error("不该查");
     };
-    expect(needsHold({ labels: ["sandcastle:trusted"], author: user("x") }, "sandcastle:trusted", check, () => true)).toBe(false);
+    expect(needsHold({ labels: ["sandcastle:trusted"], author: user("ok") }, "sandcastle:trusted", isTrusted, labelOk)).toBe(false);
   });
-  it("带 trusted 标签、labelOk 说无效时挡住（作者可信也挡）", () => {
-    expect(needsHold({ labels: ["sandcastle:trusted"], author: user("ok") }, "sandcastle:trusted", isTrusted, () => false)).toBe(true);
+  it("作者不可信、标签是 agent 打的（labelOk 为 false）挡住", () => {
+    expect(needsHold({ labels: ["sandcastle:trusted"], author: user("x") }, "sandcastle:trusted", isTrusted, () => false)).toBe(true);
   });
   it("labelOk 抛错时照旧向上传（调用方 fail-closed）", () => {
     expect(() =>

@@ -214,7 +214,7 @@ Which profile each phase uses lives in `.sandcastle/models.json` (an ordered pro
 | `sandcastle:waiting-main` | Tickets held as PRs by a main-broken ticket; once main is fixed they are auto-rebased and re-gated before merging (ADR 0007). Created by the pipeline on first use |
 | `ready-for-agent` / `ready-for-human` | Triage after splitting tickets |
 | `needs-triage` | The ticket's author lacks write access; waiting for a maintainer to confirm it (`labels.needsTriage`). Created by the pipeline on first use |
-| `sandcastle:trusted` | A maintainer confirmed this ticket can go to Sandcastle (`labels.trusted`; adding a label needs at least triage access). It only counts when applied by the host identity (the login running the pipeline) or someone with admin / write: the pipeline reads the last labeller from the issue timeline — the agent's doesn't count, and a label with no labelling event is treated as invalid. Created by the pipeline on first use |
+| `sandcastle:trusted` | A maintainer confirmed this ticket can go to Sandcastle (`labels.trusted`; adding a label needs at least triage access). Tickets with a trusted author ignore this label and pass outright; only for untrusted authors must it be applied by the host identity (the login running the pipeline) or someone with admin / write: the pipeline reads the last labeller from the issue timeline — the agent's doesn't count, and a label with no labelling event is treated as invalid. Created by the pipeline on first use |
 
 `sandpipe doctor --fix` creates any missing labels and builds the missing image from the Containerfile.
 
