@@ -621,11 +621,11 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
 // copyToWorktree minus the cached paths (S06d, #243): host-native packages must not be reused as a Linux cache; all three createSandbox call sites (build / rebase / the main check) pass this same constant.
 const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], project.install.cache?.paths ?? []);
 
-// 按阶段凭据的三个入口（S05d2，#254）：runPolicy.credentials.allow 配了之后，凭据从容器级 env 收进按阶段注入——
+// 按阶段凭据的三个入口（S05d2，#254；deny 也是 S05d5a、#308）：runPolicy.credentials（allow 或 deny 任一）配了之后，凭据从容器级 env 收进按阶段注入——
 // 会话（agentFor 的 allowed）、容器级清空（credentialKeysToClear）、门槛命令（gateCredentialHead）。凭据全集按
 // forge.tokenEnv 算（GitHub 是 GH_TOKEN、GitLab 是 GITLAB_TOKEN，不写死），值每次现读 sandcastleEnv()，运行中换了
 // 凭据下一个会话 / 门槛就用新的（#239 维护者决定：凭据值不得出现在 podman exec 命令行）。
-// The three entry points of per-phase credentials (S05d2, #254): once runPolicy.credentials.allow is configured,
+// The three entry points of per-phase credentials (S05d2, #254; deny since S05d5a, #308): once runPolicy.credentials (allow or deny — either) is configured,
 // credentials move out of the container-level env into per-phase injection — sessions (agentFor's allowed), container-level
 // blanking (credentialKeysToClear) and gate commands (gateCredentialHead). The universe uses forge.tokenEnv (GH_TOKEN on
 // GitHub, GITLAB_TOKEN on GitLab — not hardcoded), values are freshly read from sandcastleEnv() each time so credentials

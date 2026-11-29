@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runPolicy.credentials` 新增可选 `deny` 字段（S05d5a，#268 决定 3-a）：形如 `deny: { review: ["GH_TOKEN"] }`，写了的阶段从本该拿到的键（`allow` 算出的集合，没写 allow 就是全集）里再去掉列出的键，可与 `allow` 同时写、deny 优先。校验与 `allow` 一致（未知阶段、非字符串数组报 `runPolicy.credentials.deny.<阶段>`），capabilities 三态与 `allow` 同条（默认 Podman 已实施、自定义 sandbox 未验证，enforce 不因 deny 拒绝启动）。收窄落在 `src/sandbox/credentials.ts` 的 `phaseCredentials`，会话注入、容器级清空、门槛凭据和 doctor 的逐阶段列表自动跟上；不配 `credentials` 行为不变。docs/config 中英同步。（closes #308）
+
 ## 0.3.11
 
 升级注意：

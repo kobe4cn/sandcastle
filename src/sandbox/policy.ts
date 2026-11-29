@@ -1,10 +1,10 @@
-// 沙箱运行策略 runPolicy（S01a，#204）：用户在 sandcastle.config.ts 里配沙箱跑 agent 的资源、超时、挂载、网络和阶段凭据允许清单，
-// 这里做形状校验并填上默认值。不配 runPolicy 等于 { mode: "compat" }，行为与现在完全一致。
+// 沙箱运行策略 runPolicy（S01a，#204）：用户在 sandcastle.config.ts 里配沙箱跑 agent 的资源、超时、挂载、网络和阶段凭据清单
+//（allow / deny，deny 是 S05d5a、#268 决定 3-a），这里做形状校验并填上默认值。不配 runPolicy 等于 { mode: "compat" }，行为与现在完全一致。
 // 本片只解析和报告，不施加任何限制；之后的分片（资源限额、挂载、网络）在这里扩展并在 lifecycle 消费（ADR 0008）。
 // 只校验 runPolicy 这一个对象（含子对象）的未知字段，不动 ProjectProfile 的其余部分——否则已有项目会报错。
 //
 // The sandbox run policy runPolicy (S01a, #204): the project configures resources, timeouts, mounts, network and the per-phase
-// credential allow-list for sandboxed agents, and this module validates the shape and fills in defaults. An unset runPolicy
+// credential lists (allow / deny, deny being S05d5a, #268 decision 3-a) for sandboxed agents, and this module validates the shape and fills in defaults. An unset runPolicy
 // equals { mode: "compat" } — exactly today's behavior. This slice only parses and reports; later slices (resource limits,
 // mounts, network) extend it here and are consumed by lifecycle (ADR 0008). Unknown fields are checked only within runPolicy
 // and its sub-objects, never across the rest of ProjectProfile — existing projects must keep loading.
@@ -27,8 +27,12 @@ export interface RunPolicy {
   timeouts?: { commandS?: number; stageS?: number; ticketS?: number };
   mounts?: { mode?: "default" | "minimal" };
   network?: { mode?: "default" | "internal" };
-  // 阶段凭据允许清单（S05d1、#253）：allow 里写了的阶段只拿列出的键，没写的阶段拿全集。 / The per-phase credential allow-list (S05d1, #253): a phase written in allow gets only the listed keys, unwritten phases get the full set.
-  credentials?: { allow?: Partial<Record<CredentialPhase, string[]>> };
+  // 阶段凭据清单（S05d1、#253；deny 是 S05d5a、#268 决定 3-a）：allow 里写了的阶段只拿列出的键，没写的阶段拿全集；
+  // deny 里写了的阶段再从本该拿到的键（allow 算出的集合，没写 allow 就是全集）里去掉列出的键，deny 优先于 allow。
+  // The per-phase credential lists (S05d1, #253; deny is S05d5a, #268 decision 3-a): a phase written in allow gets only
+  // the listed keys, unwritten phases get the full set; a phase written in deny further loses the listed keys from what
+  // it would otherwise get (the allow-computed set, or the full set without allow) — deny wins over allow.
+  credentials?: { allow?: Partial<Record<CredentialPhase, string[]>>; deny?: Partial<Record<CredentialPhase, string[]>> };
 }
 
 /**
@@ -82,13 +86,16 @@ export function resolveRunPolicy(raw: unknown): ResolvedRunPolicy {
     if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) return bad(t(`${at} 要是字符串数组`, `${at} must be an array of strings`));
     return value;
   };
-  // credentials.allow 是「阶段 → 键名数组」的严格允许清单（#239）：未知阶段名走 onlyKeys，报 runPolicy.credentials.allow.<阶段>。
-  // credentials.allow is the phase-to-key-names strict allow-list (#239): an unknown phase name goes through onlyKeys as runPolicy.credentials.allow.<phase>.
-  const allowOf = (raw: unknown): Partial<Record<CredentialPhase, string[]>> => {
-    const o = onlyKeys("runPolicy.credentials.allow", raw, CREDENTIAL_PHASES);
+  // credentials.allow / credentials.deny 同是「阶段 → 键名数组」（#239；deny 是 S05d5a、#268 决定 3-a）：未知阶段名走
+  // onlyKeys，报 runPolicy.credentials.<allow|deny>.<阶段>；两份校验一模一样，共用这一个 helper，只差路径前缀。
+  // credentials.allow / credentials.deny are both phase-to-key-names maps (#239; deny is S05d5a, #268 decision 3-a): an
+  // unknown phase name goes through onlyKeys as runPolicy.credentials.<allow|deny>.<phase>; the two are validated
+  // identically and share this one helper, differing only in the path prefix.
+  const phaseListOf = (at: string, raw: unknown): Partial<Record<CredentialPhase, string[]>> => {
+    const o = onlyKeys(at, raw, CREDENTIAL_PHASES);
     const out: Partial<Record<CredentialPhase, string[]>> = {};
     for (const phase of CREDENTIAL_PHASES) {
-      const list = strList(`runPolicy.credentials.allow.${phase}`, o[phase]);
+      const list = strList(`${at}.${phase}`, o[phase]);
       if (list !== undefined) out[phase] = list;
     }
     return out;
@@ -100,8 +107,9 @@ export function resolveRunPolicy(raw: unknown): ResolvedRunPolicy {
   const timeouts = p.timeouts === undefined ? undefined : onlyKeys("runPolicy.timeouts", p.timeouts, ["commandS", "stageS", "ticketS"]);
   const mounts = p.mounts === undefined ? undefined : onlyKeys("runPolicy.mounts", p.mounts, ["mode"]);
   const network = p.network === undefined ? undefined : onlyKeys("runPolicy.network", p.network, ["mode"]);
-  const credentials = p.credentials === undefined ? undefined : onlyKeys("runPolicy.credentials", p.credentials, ["allow"]);
-  const allow = credentials?.allow === undefined ? undefined : allowOf(credentials.allow);
+  const credentials = p.credentials === undefined ? undefined : onlyKeys("runPolicy.credentials", p.credentials, ["allow", "deny"]);
+  const allow = credentials?.allow === undefined ? undefined : phaseListOf("runPolicy.credentials.allow", credentials.allow);
+  const deny = credentials?.deny === undefined ? undefined : phaseListOf("runPolicy.credentials.deny", credentials.deny);
 
   return {
     mode: mode ?? "compat",
@@ -117,6 +125,6 @@ export function resolveRunPolicy(raw: unknown): ResolvedRunPolicy {
     },
     mounts: mounts && { mode: oneOf("runPolicy.mounts.mode", mounts.mode, ["default", "minimal"]) },
     network: network && { mode: oneOf("runPolicy.network.mode", network.mode, ["default", "internal"]) },
-    credentials: credentials && { allow },
+    credentials: credentials && { allow, deny },
   };
 }

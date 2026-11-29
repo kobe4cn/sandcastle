@@ -1,5 +1,6 @@
-// 阶段凭据允许清单（S05d1、#253）：phaseCredentials 的纯函数行为——allow 写了的阶段只拿列出的键、
-// 没写的阶段拿全集、容器级 env 只留所有阶段都允许的键。
+// 阶段凭据清单（S05d1、#253；deny 是 S05d5a、#308）：phaseCredentials 的纯函数行为——allow 写了的阶段只拿
+// 列出的键、没写的阶段拿全集，deny 写了的阶段从本该拿到的键里再去掉列出的键（deny 优先于 allow）、
+// 容器级 env 只留所有阶段都允许的键。
 import { describe, expect, it } from "vitest";
 import { CREDENTIAL_PHASES, phaseCredentials } from "../src/sandbox/credentials.ts";
 import { resolveRunPolicy } from "../src/sandbox/policy.ts";
@@ -16,7 +17,7 @@ describe("CREDENTIAL_PHASES", () => {
 
 describe("phaseCredentials", () => {
   it("不配 credentials：每个阶段都是全集，容器级可留的键也是全集（与现在一致）", () => {
-    for (const policy of [resolveRunPolicy(undefined), resolveRunPolicy({}), resolveRunPolicy({ credentials: {} }), resolveRunPolicy({ credentials: { allow: {} } })]) {
+    for (const policy of [resolveRunPolicy(undefined), resolveRunPolicy({}), resolveRunPolicy({ credentials: {} }), resolveRunPolicy({ credentials: { allow: {} } }), resolveRunPolicy({ credentials: { deny: {} } })]) {
       const r = phaseCredentials(policy, ALL);
       expect(Object.keys(r.byPhase)).toEqual([...CREDENTIAL_PHASES]);
       for (const phase of CREDENTIAL_PHASES) expect(r.byPhase[phase]).toEqual(ALL);
@@ -57,5 +58,40 @@ describe("phaseCredentials", () => {
     expect(r.byPhase.prep).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN"]);
     expect(r.byPhase.review).toEqual(["GH_TOKEN"]);
     expect(r.containerKeys).toEqual(["GH_TOKEN"]);
+  });
+
+  it("只配 deny：写了的阶段去掉列出的键、其余阶段拿全集，容器级只剩去掉后的交集（S05d5a、#308）", () => {
+    const r = phaseCredentials(resolveRunPolicy({ credentials: { deny: { review: ["GH_TOKEN"] } } }), ALL);
+    expect(r.byPhase.review).toEqual(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    for (const phase of CREDENTIAL_PHASES) {
+      if (phase !== "review") expect(r.byPhase[phase], phase).toEqual(ALL);
+    }
+    expect(r.containerKeys).toEqual(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]);
+  });
+
+  it("deny 和 allow 同时写：deny 从 allow 算出的集合里再去掉，deny 优先", () => {
+    const r = phaseCredentials(resolveRunPolicy({ credentials: { allow: { review: ["GH_TOKEN", "ANTHROPIC_AUTH_TOKEN"] }, deny: { review: ["GH_TOKEN"] } } }), ALL);
+    expect(r.byPhase.review).toEqual(["ANTHROPIC_AUTH_TOKEN"]);
+    expect(r.byPhase.implement).toEqual(ALL);
+    expect(r.containerKeys).toEqual(["ANTHROPIC_AUTH_TOKEN"]);
+  });
+
+  it("allow 收窄一个阶段、deny 收窄另一个阶段：容器级取两者的交集（可以为空）", () => {
+    const r = phaseCredentials(resolveRunPolicy({ credentials: { allow: { review: ["GH_TOKEN"] }, deny: { gate: ["GH_TOKEN"] } } }), ALL);
+    expect(r.byPhase.review).toEqual(["GH_TOKEN"]);
+    expect(r.byPhase.gate).toEqual(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    expect(r.containerKeys).toEqual([]);
+  });
+
+  it("deny 列了全集之外的键：忽略、不报错（该阶段照旧拿本该拿到的键）", () => {
+    const r = phaseCredentials(resolveRunPolicy({ credentials: { deny: { review: ["NOT_IN_SET"] } } }), ALL);
+    expect(r.byPhase.review).toEqual(ALL);
+    expect(r.containerKeys).toEqual(ALL);
+  });
+
+  it("deny 配成空数组等于没配，该阶段拿全集", () => {
+    const r = phaseCredentials(resolveRunPolicy({ credentials: { deny: { gate: [] } } }), ALL);
+    expect(r.byPhase.gate).toEqual(ALL);
+    expect(r.containerKeys).toEqual(ALL);
   });
 });

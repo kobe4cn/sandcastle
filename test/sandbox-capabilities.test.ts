@@ -58,6 +58,20 @@ describe("checkCapabilities", () => {
     const policy = resolveRunPolicy({ mode: "enforce", credentials: { allow: {} } });
     expect(checkCapabilities(policy, podman).map((r) => r.key)).toEqual(["timeouts.idle"]);
   });
+
+  it("配了 credentials.deny 与 allow 同条待遇（S05d5a、#308）：默认 Podman 上 implemented、enforce 不拦，自定义 sandbox 仍 unverified", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", credentials: { deny: { review: ["GH_TOKEN"], gate: [] } } });
+    expect(checkCapabilities(policy, podman)).toContainEqual({ key: "credentials.deny", value: "review,gate", status: "implemented" });
+    expect(checkCapabilities(policy, custom)).toContainEqual({ key: "credentials.deny", value: "review,gate", status: "unverified" });
+    expect(blockingCapabilities(policy, checkCapabilities(policy, podman))).toEqual([]);
+  });
+
+  it("deny 留空等于没配，不产生条目；与 allow 同配时各一条", () => {
+    const empty = resolveRunPolicy({ mode: "enforce", credentials: { deny: {} } });
+    expect(checkCapabilities(empty, podman).map((r) => r.key)).toEqual(["timeouts.idle"]);
+    const both = resolveRunPolicy({ mode: "enforce", credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"] } } });
+    expect(checkCapabilities(both, podman).map((r) => r.key)).toEqual(["timeouts.idle", "credentials.allow", "credentials.deny"]);
+  });
 });
 
 describe("blockingCapabilities", () => {
