@@ -95,7 +95,7 @@ function isManifest(v: unknown): v is Manifest {
  * 按码点比较两个路径，让清单行的顺序与 locale 无关地稳定（好 diff）。 / Compare two paths by code point so the
  * manifest's line order is stable regardless of locale (easier to diff).
  */
-function byCodePoint(a: string, b: string): number {
+export function byCodePoint(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;

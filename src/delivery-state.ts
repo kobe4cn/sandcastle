@@ -18,6 +18,7 @@
 // SANDCASTLE_CRASH_AT calls process.exit(70) outright, for the e2e to verify the resume step by step (docs/internal/e2e-plan.md).
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, type Dirent } from "node:fs";
 import { dirname, join } from "node:path";
+import { byCodePoint } from "./artifacts.ts";
 import type { EnvRecord } from "./env-fingerprint.ts";
 import type { Messages } from "./i18n.ts";
 import { t } from "./term.ts";
@@ -277,13 +278,6 @@ export function saveDeliveryState(root: string, s: DeliveryState): void {
   }
 }
 
-/** 按码点比较字符串，排序与 locale 无关（照 artifacts.ts 的 byCodePoint）。 / Compare strings by code point so ordering never depends on the locale (as byCodePoint in artifacts.ts does). */
-function byText(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
-
 /**
  * 一个目录下所有能用的历史状态：只收 `.json`（`.tmp-` 残留不是成品），坏 JSON、字段不全、票号和目录名对不上
  * 的文件跳过（isDeliveryState，fail-closed）。读不了（目录不在等）返回空数组，不抛。
@@ -334,7 +328,7 @@ export function listDeliveryHistory(root: string, issueId?: string): DeliverySta
     .flatMap((issue) => historyIn(root, issue))
     .sort(
       (a, b) =>
-        byText(deliveryTimestamp(a.delivery) ?? "", deliveryTimestamp(b.delivery) ?? "") || byText(a.delivery, b.delivery) || a.attempt - b.attempt,
+        byCodePoint(deliveryTimestamp(a.delivery) ?? "", deliveryTimestamp(b.delivery) ?? "") || byCodePoint(a.delivery, b.delivery) || a.attempt - b.attempt,
     );
 }
 
@@ -362,5 +356,5 @@ export function listCurrentDeliveries(root: string): DeliveryState[] {
       // 同 historyIn：坏文件跳过。 / As in historyIn: skip a broken file.
     }
   }
-  return out.sort((a, b) => byText(a.issue, b.issue));
+  return out.sort((a, b) => byCodePoint(a.issue, b.issue));
 }
