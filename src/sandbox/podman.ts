@@ -34,12 +34,15 @@
 // escalates to podman kill, stopping the container. Killing only the host-side podman exec client isn't enough — the processes in the container
 // would keep running — so the client is closed last.
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { createBindMountSandboxProvider, type BindMountSandboxHandle, type ExecResult, type SandboxProvider } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
+import { type MountsMode, planMounts } from "./mounts.ts";
 
 /** limitedPodman 的选项：只有本仓库用到的部分，加上限额。 / limitedPodman options: only what this repo uses, plus limits. */
 export interface LimitedPodmanOptions {
@@ -50,6 +53,8 @@ export interface LimitedPodmanOptions {
   pids?: number;
   /** 单条命令的墙钟时长（秒，runPolicy.timeouts.commandS）。 / Wall-clock limit per command (seconds, runPolicy.timeouts.commandS). */
   commandS?: number;
+  /** 挂载模式（runPolicy.mounts.mode，S04a #218）：minimal 时按 mounts.ts 的 planMounts 收窄。 / Mount mode (runPolicy.mounts.mode, S04a #218): minimal narrows per planMounts in mounts.ts. */
+  mountsMode?: MountsMode;
 }
 
 /** cgroup 超限计数：oom 是 memory.events 的 oom_kill，pids 是 pids.events 的 max。 / cgroup limit counters: oom_kill from memory.events, max from pids.events. */
@@ -143,7 +148,8 @@ export function runArgs(o: {
     ...limits,
     "-w", o.workdir,
     ...Object.entries(o.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
-    ...o.mounts.flatMap((m) => ["-v", `${m.hostPath}:${m.sandboxPath}:${m.readonly ? "ro,z" : "z"}`]),
+    // /dev/null 盖凭据文件（S04a）：不加 :z，免得 SELinux 给设备文件重打标签。 / /dev/null covering a credential file (S04a): no :z, so SELinux never relabels the device.
+    ...o.mounts.flatMap((m) => ["-v", `${m.hostPath}:${m.sandboxPath}:${m.hostPath === "/dev/null" ? "ro" : m.readonly ? "ro,z" : "z"}`]),
     "--entrypoint", "sleep", o.image, "infinity",
   ];
 }
@@ -198,6 +204,31 @@ const run = (args: string[]): Promise<string> =>
   });
 
 /**
+ * worktree 的 .git 文件指向的 gitdir 和它检出的分支（读不到就是 undefined，minimal 下只少叠这两条可写目录，提交会失败而不是放宽）。
+ * The gitdir a worktree's .git file points to and the branch it has checked out (undefined when unreadable; under minimal that only drops those two writable layers, so commits fail rather than widen access).
+ */
+export function worktreeGit(worktreePath: string): { gitWorktreeDir?: string; branch?: string } {
+  try {
+    const gitWorktreeDir = readFileSync(join(worktreePath, ".git"), "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+    if (!gitWorktreeDir) return {};
+    const branch = readFileSync(join(gitWorktreeDir, "HEAD"), "utf8").match(/^ref: refs\/heads\/(.+)$/m)?.[1]?.trim();
+    return { gitWorktreeDir, branch };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 实际挂进容器的挂载（S04a）：按模式走 planMounts；minimal 下叠上去的可写目录在宿主机上先建好（分支 ref 打包后 refs/heads/<前缀> 可能不存在）。
+ * The mounts actually used (S04a): planMounts per the mode; under minimal the layered writable directories are created on the host first (after refs are packed, refs/heads/<prefix> may not exist).
+ */
+function actualMounts(co: { mounts: readonly { hostPath: string; sandboxPath: string; readonly?: boolean }[]; hostRepoPath: string; worktreePath: string }, mode: MountsMode) {
+  const planned = planMounts(co.mounts, { mode, hostRepoPath: co.hostRepoPath, worktreePath: co.worktreePath, ...(mode === "minimal" ? worktreeGit(co.worktreePath) : {}), exists: existsSync });
+  for (const m of planned) if (m.kind === "git-writable") mkdirSync(m.hostPath, { recursive: true });
+  return planned;
+}
+
+/**
  * 带内存 / PID 限额和 --init 的 Podman provider。镜像名默认用上游的 defaultImageName（sandcastle:<目录名小写>）。
  * A Podman provider with memory / PID limits and --init. The image defaults to upstream's defaultImageName (sandcastle:<lowercased dir>).
  */
@@ -213,7 +244,8 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
       await run(["image", "inspect", image]).catch(() => {
         throw new Error(`Image '${image}' not found locally. Build it first with 'podman build -t ${image} .'`);
       });
-      await run(runArgs({ name, image, workdir, env: { ...co.env, HOME }, mounts: co.mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids }));
+      const mounts = actualMounts(co, options.mountsMode ?? "default");
+      await run(runArgs({ name, image, workdir, env: { ...co.env, HOME }, mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids }));
       open.add(name);
       hookExit();
 

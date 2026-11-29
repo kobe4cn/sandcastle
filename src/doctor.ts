@@ -1,10 +1,10 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
-// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
+// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
 // 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
-// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
+// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
 // labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
@@ -31,6 +31,7 @@ import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, probeTcp, type Probe, type Statfs } from "./preflight.ts";
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
 import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
+import { formatMount, stageMounts } from "./sandbox/mounts.ts";
 import { trySh, type TryResult } from "./shell.ts";
 import { isAgentLogin } from "./trust.ts";
 import { latestVersion, newer, VERSION } from "./version.ts";
@@ -349,6 +350,19 @@ export async function diagnose(opts: {
           ? t(`删掉 ${r.key}，或把 runPolicy.mode 改成 "compat"`, `Remove ${r.key}, or set runPolicy.mode to "compat"`)
           : undefined,
       );
+    }
+  }
+
+  // ---- 挂载 ---- / Mounts
+  // 每阶段的访问清单（S04a，#218）：和 provider 用同一个 planMounts，所以与 podman inspect 的 Mounts 一致。只报告、都按通过：detail 列挂载和风险（高风险带 ⚠，
+  // 配 mounts: { mode: "minimal" } 可收窄）。新项目是否默认 minimal 等第一轮兼容试运行（#221）后再定。自定义 sandbox 的挂载由它自己决定，不列。
+  // The per-stage access list (S04a, #218): built by the same planMounts the provider uses, so it matches podman inspect's Mounts. Report only, always passing: the detail lists mounts and risks (high ones marked ⚠,
+  // narrowed by mounts: { mode: "minimal" }). Whether new projects default to minimal is decided after the first compat trial (#221). A custom sandbox decides its own mounts and isn't listed.
+  if (project && !project.customSandbox) {
+    const mode = project.runPolicy.mounts?.mode ?? "default";
+    for (const s of stageMounts(cwd, mode, existsSync)) {
+      const detail = [...s.mounts.map(formatMount), ...s.risks.map((r) => `${r.level === "high" ? "⚠ " : ""}${r.text}`)].join(t("；", "; "));
+      add(`${t("挂载", "Mounts")} ${s.stage}`, "ok", detail);
     }
   }
 
