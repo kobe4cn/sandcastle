@@ -1,0 +1,177 @@
+// 交付标记与本地交付状态（S08a，#258，ADR 0009「交付状态分层」）：业务进度以 forge 为准——交付的开始 / 结束
+// 标记评论写在票上（走现有 commentIssue / issueComments，只认宿主机写的，#189），控制进程重启后读标记判断
+// 续跑还是开新交付；运行时状态（执行身份、进度、代码 SHA、环境、资源、产物引用、外部副作用）放本地
+// `.sandcastle/logs/deliveries/<票号>.json`，原子写、只记录：文件缺失、损坏、字段不全或 SHA 对不上时一律
+// 当作没有状态（fail-closed），恢复决策照旧走 resume-state.ts 的老逻辑，本地状态不产生任何「已通过」结论。
+// Delivery marks and the local delivery state (S08a, #258, ADR 0009 "delivery state layering"): business progress lives
+// on the forge — the delivery's start / end marker comments go on the ticket (through the existing commentIssue /
+// issueComments, honouring only comments the host wrote, #189), and a restarted control process reads them to decide
+// whether to continue the delivery or open a new one. Runtime state (execution identity, progress, code SHAs,
+// environment, resources, artifact references, external side effects) lives in the local
+// `.sandcastle/logs/deliveries/<issue>.json`, written atomically and recorded only: a missing, corrupt or incomplete
+// file, or a SHA mismatch, all count as no state (fail-closed); the resume decision stays on the old logic in
+// resume-state.ts, and the local state never produces any "passed" conclusion.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { EnvRecord } from "./env-fingerprint.ts";
+import type { Messages } from "./i18n.ts";
+import { t } from "./term.ts";
+
+export const DELIVERY_MARK_PREFIX = "<!-- sandcastle:delivery@";
+
+/** 日志目录已被 git 忽略，pruneLogs 只清一层的 `.log`，不会动这里的 `.json`。 / The log dir is git-ignored and pruneLogs only removes one level of `.log`, leaving the `.json` here alone. */
+const DELIVERIES_DIR = ".sandcastle/logs/deliveries";
+
+/**
+ * 一次交付的最小状态模型（#211）：执行身份、进度、代码 SHA、环境、资源、产物引用、外部副作用。
+ * 只记录、不拦截：读不回或对不上时当没有（ADR 0009：本地状态可丢，丢了只能触发重新验证）。
+ * The minimal state model of one delivery (#211): execution identity, progress, code SHAs, environment, resources,
+ * artifact references, external side effects. Recorded, never enforced: unreadable or mismatched counts as none
+ * (ADR 0009: local state may be lost, and losing it may only trigger revalidation).
+ */
+export type DeliveryState = {
+  /** 执行身份：仓库根、票号、交付 ID、本次尝试的序号（第几次尝试）。 / Execution identity: repo root, issue id, delivery id, this attempt's number. */
+  repo: string;
+  issue: string;
+  delivery: string;
+  attempt: number;
+  /** 进度：当前阶段（implement / review / gate / ended）、阶段结果（running / ok / failed）。 / Progress: the current phase (implement / review / gate / ended) and its result (running / ok / failed). */
+  phase: string;
+  phaseResult: string;
+  /** 进度：这条交付到目前累计的尝试次数（本地状态丢过会少计，只影响记录）。 / Progress: attempts counted for this delivery so far (undercounted if the local state was lost; a record only). */
+  attempts: number;
+  /** 代码：开工时的 base、当前 head、评审通过时的 sha（没评审过就不带）。 / Code: the base at start, the current head, and the sha at the passed review (absent before one). */
+  baseSha: string;
+  headSha: string;
+  reviewedSha?: string;
+  /** 环境（S06a 的指纹字段）。 / Environment (S06a's fingerprint fields). */
+  env?: Pick<EnvRecord, "imageId" | "arch" | "toolchain" | "config">;
+  /** 资源：沙箱 provider、所有者、最近心跳（重连与回收用；S08a 只记录）。 / Resources: the sandbox provider, owner and latest heartbeat (for reconnect and reclaim; recorded only in S08a). */
+  resource?: { providerId: string; owner: string; heartbeatAt: string };
+  /** 产物引用：清单路径和校验值（S08c 起填）。 / Artifact references: manifest path and checksum (filled from S08c on). */
+  artifacts?: { manifestPath: string; sha: string }[];
+  /** 外部副作用：已开的 PR（S08b 起恢复时和 forge 对账）。 / External side effects: the opened PR (reconciled against the forge from S08b on). */
+  pr?: { id: string; state: string };
+};
+
+/** 交付结束标记的结果：走完落地（合并或留给人审）为 ok，失败或退回为 failed。 / The end marker's outcome: ok when landing ran through (merged or left for a human), failed otherwise. */
+export type DeliveryOutcome = "ok" | "failed";
+
+/**
+ * 交付 ID：`<票号>-<UTC 时间 yyyymmddHHMMss>`，可读、可排序、不用额外依赖（票里的 decided 评论）。
+ * The delivery id: `<issue>-<UTC yyyymmddHHMMss>`, readable and sortable with no extra dependency (the ticket's decided comment).
+ */
+export function newDeliveryId(issueId: string, now: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${issueId}-${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getSeconds())}`;
+}
+
+/**
+ * 开始标记评论：首行 `<!-- sandcastle:delivery@<id> start -->`，下面一行给人看的说明（中英按 Messages）。
+ * The start marker comment: first line `<!-- sandcastle:delivery@<id> start -->`, then a note for humans (Chinese / English via Messages).
+ */
+export function deliveryStartComment(id: string, m: Messages): string {
+  return `${DELIVERY_MARK_PREFIX}${id} start -->\n${m.deliveryStartNote(id)}`;
+}
+
+/**
+ * 结束标记评论：首行 `<!-- sandcastle:delivery@<id> end <outcome> -->`，下面一行说明。
+ * The end marker comment: first line `<!-- sandcastle:delivery@<id> end <outcome> -->`, then a note.
+ */
+export function deliveryEndComment(id: string, outcome: DeliveryOutcome, m: Messages): string {
+  return `${DELIVERY_MARK_PREFIX}${id} end ${outcome} -->\n${m.deliveryEndNote(id, outcome)}`;
+}
+
+/**
+ * 取最后一条交付标记；没有、或最后一条首行解析不了时返回 null（宁可开新交付，不拿不确定的数据续跑）。
+ * The last delivery mark; null when there's none or its first line can't be parsed (better a new delivery than continuing on uncertain data).
+ */
+export function parseDeliveries(comments: readonly string[]): { id: string; ended: boolean } | null {
+  const body = comments.findLast((c) => c.startsWith(DELIVERY_MARK_PREFIX));
+  if (body === undefined) return null;
+  const line = /^<!-- sandcastle:delivery@(\S+) (start|end)(?: (ok|failed))? -->/.exec(body.split("\n")[0] ?? "");
+  return line ? { id: line[1], ended: line[2] === "end" } : null;
+}
+
+/**
+ * 恢复时续跑还是开新交付：最后一条交付标记有开始没结束 → 续用同一交付 ID；已结束或没有标记 → 开新交付。
+ * 本地状态只在交付 ID 和 headSha 都对得上时才跟着续用（作为 local 返回）；对不上就忽略——本地状态可丢（ADR 0009），
+ * 它只影响尝试号这类记录，不改变任何门槛、评审或浏览器验收的判定。
+ * Whether a restart continues or opens a new delivery: the last delivery mark started but hasn't ended → continue with
+ * the same id; ended or no marks → a new delivery. The local state is carried over (returned as local) only when both
+ * its delivery id and headSha match, and dropped otherwise — local state may be lost (ADR 0009); it only affects records
+ * like the attempt number and never changes any gate, review or browser-check decision.
+ */
+export function deliveryDecision(
+  marks: { id: string; ended: boolean } | null,
+  local: DeliveryState | null,
+  headSha: string,
+): { kind: "continue"; id: string; local?: DeliveryState } | { kind: "new" } {
+  if (marks === null || marks.ended) return { kind: "new" };
+  if (local !== null && local.delivery === marks.id && local.headSha === headSha) return { kind: "continue", id: marks.id, local };
+  return { kind: "continue", id: marks.id };
+}
+
+/**
+ * 整份 JSON 原子写：先写 `<path>.tmp-<pid>` 再 `renameSync`（照 models.ts `saveLimits` 的写法），半截写的文件不会顶掉旧份。抛错由调用方处理。
+ * Atomically write whole-file JSON: `<path>.tmp-<pid>` first, then `renameSync` (following `saveLimits` in models.ts), so a half-written file never replaces the old one. Errors are the caller's.
+ */
+export function writeJsonAtomic(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 1)}\n`);
+  renameSync(tmp, path);
+}
+
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
+
+/** 必填字段齐全、可选字段类型对、issue 和文件名的票号一致才算一份能用的状态。 / Usable only with every required field present, optional fields well-typed, and issue matching the file name. */
+function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
+  const s = fields(d);
+  if (s === null) return false;
+  if (!isStr(s.repo) || !isStr(s.issue) || s.issue !== issueId || !isStr(s.delivery)) return false;
+  if (!isNum(s.attempt) || !isNum(s.attempts) || !isStr(s.phase) || !isStr(s.phaseResult)) return false;
+  if (!isStr(s.baseSha) || !isStr(s.headSha) || !(s.reviewedSha === undefined || isStr(s.reviewedSha))) return false;
+  const env = s.env === undefined ? {} : fields(s.env);
+  if (env === null) return false;
+  if (!["imageId", "arch", "toolchain", "config"].every((k) => env[k] === undefined || isStr(env[k]))) return false;
+  const resource = fields(s.resource);
+  if (s.resource !== undefined && (resource === null || !isStr(resource.providerId) || !isStr(resource.owner) || !isStr(resource.heartbeatAt))) return false;
+  if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
+  if (Array.isArray(s.artifacts) && !s.artifacts.every((a) => {
+    const x = fields(a);
+    return x !== null && isStr(x.manifestPath) && isStr(x.sha);
+  })) return false;
+  const pr = fields(s.pr);
+  if (s.pr !== undefined && (pr === null || !isStr(pr.id) || !isStr(pr.state))) return false;
+  return true;
+}
+
+/**
+ * 读一张票的本地交付状态：文件不存在、JSON 解析失败、必填字段缺失或类型不对、票号对不上都返回 null（不抛）。
+ * Read a ticket's local delivery state: a missing file, a JSON parse failure, missing or mistyped required fields, or a
+ * mismatched issue all return null (never throws).
+ */
+export function readDeliveryState(root: string, issueId: string): DeliveryState | null {
+  try {
+    const d: unknown = JSON.parse(readFileSync(join(root, DELIVERIES_DIR, `${issueId}.json`), "utf8"));
+    return isDeliveryState(d, issueId) ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 本地交付状态写盘（原子）；写不进只警告、不挡运行——本地状态可丢（ADR 0009）。
+ * Persist the local delivery state (atomically); write failures only warn and never block the run — local state may be lost (ADR 0009).
+ */
+export function saveDeliveryState(root: string, s: DeliveryState): void {
+  const file = join(root, DELIVERIES_DIR, `${s.issue}.json`);
+  try {
+    writeJsonAtomic(file, s);
+  } catch (e) {
+    console.warn(t(`  ⚠ 本地交付状态没写进 ${file}：`, `  ⚠ Couldn't write the local delivery state to ${file}: `) + String(e));
+  }
+}

@@ -245,6 +245,12 @@ const zh = {
   reviewedLabelDesc: "Sandcastle 评审已通过、正在跑门槛（中断重启后分支没变就直接跑门槛，不重新实现）",
   reviewedNote: (sha: string) =>
     `✅ 评审已通过（分支 HEAD \`${sha.slice(0, 12)}\`），接下来跑门槛。进程中断重启后分支没变就直接跑门槛，不重新实现和评审。`,
+  deliveryStartNote: (id: string) =>
+    `🚚 交付 \`${id}\` 开始：实现 → 评审 → 门槛 → 落地。控制进程中断后重启会接着这条交付做（交付标记，ADR 0009）。`,
+  deliveryEndNote: (id: string, outcome: "ok" | "failed") =>
+    outcome === "ok"
+      ? `🏁 交付 \`${id}\` 结束：已落地（合并或留给人审）。这张票下次开工时从一条新交付开始。`
+      : `⛔ 交付 \`${id}\` 结束：这次没有走完（失败或退回重新准备）。这张票下次开工时从一条新交付开始。`,
   flakySeen: (issueId: string, pr: string) => `#${issueId} 的门槛（PR #${pr}）`,
   flakyEnv: (others: string[], load: string, cores: number) =>
     `开票时：同时在做的票 ${others.length ? others.join("、") : "无"}；宿主机 1 / 5 / 15 分钟负载 ${load}（${cores} 核）。`,
@@ -477,6 +483,12 @@ const en: Messages = {
   reviewedLabelDesc: "Review passed; Sandcastle is running the gate (a restart goes straight to the gate)",
   reviewedNote: (sha) =>
     `✅ Review passed (branch HEAD \`${sha.slice(0, 12)}\`); the gate runs next. After an interrupt and restart, if the branch is unchanged, it goes straight to the gate without reimplementing or re-reviewing.`,
+  deliveryStartNote: (id) =>
+    `🚚 Delivery \`${id}\` started: implement → review → gate → landing. A restarted control process continues this delivery (delivery mark, ADR 0009).`,
+  deliveryEndNote: (id, outcome) =>
+    outcome === "ok"
+      ? `🏁 Delivery \`${id}\` ended: landed (merged or left for a human). The ticket's next start opens a new delivery.`
+      : `⛔ Delivery \`${id}\` ended without completing (failed or sent back to prep). The ticket's next start opens a new delivery.`,
   flakySeen: (issueId, pr) => `the gate of #${issueId} (PR #${pr})`,
   flakyEnv: (others, load, cores) =>
     `When opened: tickets in progress ${others.length ? others.join(", ") : "none"}; host load (1 / 5 / 15 min) ${load} (${cores} cores).`,
