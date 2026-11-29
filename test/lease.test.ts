@@ -27,6 +27,15 @@ describe("procStartTime", () => {
     expect(procStartTime(-1, () => ({ ok: false, out: "ps: no such process" }))).toBeUndefined();
     expect(procStartTime(-1, () => ({ ok: true, out: "  \n" }))).toBeUndefined();
   });
+
+  it("ps 固定在 LC_ALL=C、TZ=UTC0 下跑，输出不随调用者环境变", () => {
+    const calls: Array<[string, string[]]> = [];
+    procStartTime(-1, (cmd, args) => {
+      calls.push([cmd, args]);
+      return { ok: true, out: "x" };
+    });
+    expect(calls).toEqual([["env", ["LC_ALL=C", "TZ=UTC0", "ps", "-o", "lstart=", "-p", "-1"]]]);
+  });
 });
 
 describe("readLease", () => {

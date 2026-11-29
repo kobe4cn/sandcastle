@@ -46,11 +46,16 @@ export const LEASE_HEARTBEAT_MS = 30_000;
 /**
  * 进程启动时间：Linux 读 `/proc/<pid>/stat` 第 22 字段（自启动的时钟滴答；comm 里可有空格和括号，所以从最后一个
  * `)` 之后切开，剩余部分的首字段是第 3 字段 state）；读不到（macOS、别的平台或进程已不在）跑 `ps -o lstart=`。
- * 取不到返回 undefined——调用方退回只看 pid 活不活。
+ * 取不到返回 undefined——调用方退回只看 pid 活不活。ps 固定在 `LC_ALL=C`、`TZ=UTC0` 下跑：lstart 的输出跟着调用者的
+ * 语言环境和时区变，写租约和判租约的两个进程环境不同（launchd 拉起没设 LANG、终端设了 zh_CN）时同一个活进程会得到
+ * 两个字符串，被误判成 PID 复用而接管；固定环境后两边格式一致。
  * A process's start time: on Linux, field 22 of `/proc/<pid>/stat` (clock ticks since boot; comm may contain spaces
  * and parens, so cut after the last `)` — the first remaining field is field 3, state); when that fails (macOS,
  * other platforms, or the process is gone) run `ps -o lstart=`. Returns undefined when unavailable — callers fall
- * back to pid liveness alone.
+ * back to pid liveness alone. ps runs under fixed `LC_ALL=C` and `TZ=UTC0`: lstart's output follows the caller's
+ * locale and time zone, so when the process writing the lease and the one checking it run in different environments
+ * (launchd with no LANG vs a terminal with zh_CN) the same live process yields two strings and is wrongly taken over
+ * as a reused PID; a fixed environment makes both sides format alike.
  */
 export function procStartTime(pid: number, run: Run = trySh): string | undefined {
   try {
@@ -60,7 +65,7 @@ export function procStartTime(pid: number, run: Run = trySh): string | undefined
   } catch {
     // 没有 /proc（macOS 等）或进程没了：走 ps。 / No /proc (macOS etc.) or the process is gone: try ps.
   }
-  const r = run("ps", ["-o", "lstart=", "-p", String(pid)], 10_000);
+  const r = run("env", ["LC_ALL=C", "TZ=UTC0", "ps", "-o", "lstart=", "-p", String(pid)], 10_000);
   const out = r.out.trim();
   return r.ok && out !== "" ? out : undefined;
 }
