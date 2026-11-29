@@ -46,11 +46,12 @@ describe("checkCapabilities", () => {
     expect(reports).toContainEqual({ key: "network.mode", value: "internal", status: "unverified" });
   });
 
-  it("配了 credentials.allow 在接线前报不支持 / 未验证，enforce 下拦住（S05d1、#253）", () => {
+  it("配了 credentials.allow 在默认 Podman 上 implemented（S05d2、#254 接线），enforce 不拦；自定义 sandbox 仍 unverified", () => {
     const policy = resolveRunPolicy({ mode: "enforce", credentials: { allow: { review: ["GH_TOKEN"], gate: [] } } });
-    expect(checkCapabilities(policy, podman)).toContainEqual({ key: "credentials.allow", value: "review,gate", status: "unsupported" });
+    expect(checkCapabilities(policy, podman)).toContainEqual({ key: "credentials.allow", value: "review,gate", status: "implemented" });
     expect(checkCapabilities(policy, custom)).toContainEqual({ key: "credentials.allow", value: "review,gate", status: "unverified" });
-    expect(blockingCapabilities(policy, checkCapabilities(policy, podman)).map((r) => r.key)).toContain("credentials.allow");
+    expect(blockingCapabilities(policy, checkCapabilities(policy, podman))).toEqual([]);
+    expect(blockingCapabilities(policy, checkCapabilities(policy, custom)).map((r) => r.key)).toContain("credentials.allow");
   });
 
   it("allow 留空等于没配，不产生条目", () => {
@@ -60,15 +61,15 @@ describe("checkCapabilities", () => {
 });
 
 describe("blockingCapabilities", () => {
-  it("Podman 上配了 credentials.allow：enforce 阻断、compat 不阻断；资源限额、时长和网络不阻断", () => {
-    const limits = resolveRunPolicy({ mode: "enforce", resources: { memoryMb: 2048 }, timeouts: { commandS: 600 }, network: { mode: "internal" } });
+  it("Podman 上资源限额、时长、网络和 credentials.allow 都不阻断；自定义 provider 上 credentials.allow：enforce 阻断、compat 不阻断", () => {
+    const limits = resolveRunPolicy({ mode: "enforce", resources: { memoryMb: 2048 }, timeouts: { commandS: 600 }, network: { mode: "internal" }, credentials: { allow: { review: [] } } });
     expect(blockingCapabilities(limits, checkCapabilities(limits, podman))).toEqual([]);
     const enforce = resolveRunPolicy({ mode: "enforce", credentials: { allow: { review: [] } } });
-    expect(blockingCapabilities(enforce, checkCapabilities(enforce, podman))).toEqual([
-      { key: "credentials.allow", value: "review", status: "unsupported" },
+    expect(blockingCapabilities(enforce, checkCapabilities(enforce, custom))).toEqual([
+      { key: "credentials.allow", value: "review", status: "unverified" },
     ]);
     const compat = resolveRunPolicy({ mode: "compat", credentials: { allow: { review: [] } } });
-    expect(blockingCapabilities(compat, checkCapabilities(compat, podman))).toEqual([]);
+    expect(blockingCapabilities(compat, checkCapabilities(compat, custom))).toEqual([]);
   });
 
   it("不配 runPolicy 不阻断", () => {

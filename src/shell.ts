@@ -89,3 +89,25 @@ export async function gitRemoteOrThrow(args: string[]) {
 export const shellQuote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 export const envPrefix = (env: Record<string, string>) =>
   `env ${Object.entries(env).map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ")}`;
+
+/**
+ * 值不进命令行的 env 注入（S05d2，#254，#239 维护者决定：凭据值不得出现在 podman exec 命令行）：
+ * 前缀只有 `IFS= read -r` / `export` 和键名，值全部放在 stdin 里（按键的顺序每行一个）。
+ * 和 models.ts agentFor 的 read/export 同一骨架：sh 把每行读进未导出的变量、export 后接后面的命令。
+ * 值含换行时与 agentFor 的处理一致——read 只读到第一行、多出来的行流进命令的 stdin——所以调用方只放单行的凭据值。
+ * 空表返回空前缀和空 stdin，调用方据此不给 exec 传 stdin（把 stdin 从 ignore 变成已读完的管道会改行为）。
+ *
+ * Env injection that keeps values off the command line (S05d2, #254, decided in #239: no credential value on a
+ * podman exec command line): the prefix holds only the `IFS= read -r` / `export` lines and key names, with every
+ * value in stdin (one per line, in key order). Same skeleton as agentFor's read/export in models.ts: sh reads each
+ * line into an unexported variable, exports it and goes on to the command that follows. A value containing newlines
+ * behaves as in agentFor — read takes only the first line and the rest flows into the command's stdin — so callers
+ * pass only single-line credential values. An empty table yields an empty prefix and empty stdin, by which the caller
+ * leaves exec's stdin unset (switching stdin from ignore to a drained pipe would change behavior).
+ */
+export const stdinEnv = (env: Record<string, string>): { prefix: string; stdin: string } => {
+  const entries = Object.entries(env);
+  const reads = entries.map((_, i) => `IFS= read -r __s${i}; `).join("");
+  const exports = entries.length > 0 ? `export ${entries.map(([k], i) => `${k}="$__s${i}"`).join(" ")}; ` : "";
+  return { prefix: `${reads}${exports}`, stdin: entries.map(([, v]) => `${v}\n`).join("") };
+};

@@ -1,16 +1,16 @@
 // 沙箱能力三态检查（S01b，#230、#204 决定评论第 4 条、ADR 0008）：runPolicy 里配了的每一项，按当前 provider
 // 分三态——已实施（implemented）、不支持（unsupported）、未验证（unverified）。默认 Podman 上 idle 超时、
-// 资源三项（S02，#205）、时长三项（S03，#206）、mounts.mode（S04a，#218）和 network.mode（S04b，#219）已实施，其余配了的项算不支持；自定义 sandbox 一律算未验证。
-// credentials.allow（S05d1，#253）只解析、还没接线，照其余未施加项算不支持（自定义 sandbox 算未验证），S05d2 接线后加进 onPodman。
+// 资源三项（S02，#205）、时长三项（S03，#206）、mounts.mode（S04a，#218）、network.mode（S04b，#219）和 credentials.allow（S05d2，#254）已实施，
+// 其余配了的项算不支持；自定义 sandbox 一律算未验证（credentials.allow 也不例外：自定义 provider 的 exec 不保证支持 stdin 注入）。
 // enforce 模式下出现非已实施项，run 在开任何会话之前拒绝启动
 //（main.ts 调 checkCapabilities / blockingCapabilities，抛 formatBlocking 的结果）；compat 模式（默认、不配）不拦，
 // 医生（#231）与 main 共用 formatBlocking 展示同一份文案。资源限额、挂载、网络真正施加后在这里改状态判定。
 //
 // Sandbox capability tri-state check (S01b, #230, #204 decided comment item 4, ADR 0008): every configured runPolicy
 // field is classified per the current provider as implemented, unsupported or unverified. On the default Podman the idle
-// timeout, the three resource fields (S02, #205), the three time limits (S03, #206), mounts.mode (S04a, #218) and network.mode (S04b, #219) are implemented and any other configured field is unsupported; with a custom sandbox everything is unverified.
-// credentials.allow (S05d1, #253) is parsed but not wired yet, so like other unapplied fields it is unsupported (unverified
-// with a custom sandbox); S05d2 adds it to onPodman once the injection is wired.
+// timeout, the three resource fields (S02, #205), the three time limits (S03, #206), mounts.mode (S04a, #218), network.mode (S04b, #219) and
+// credentials.allow (S05d2, #254) are implemented and any other configured field is unsupported; with a custom sandbox
+// everything is unverified (credentials.allow included: a custom provider's exec isn't guaranteed to support stdin injection).
 // Under enforce a non-implemented item makes run refuse to start before any session opens (main.ts calls
 // checkCapabilities / blockingCapabilities and throws formatBlocking's result); compat mode (the default, and unset)
 // doesn't block — doctor (#231) and main share formatBlocking for the same wording. Once resource limits, mounts and
@@ -31,14 +31,15 @@ export interface CapabilityReport {
 /**
  * 按当前 provider 给 runPolicy 每一项分三态：timeouts.idle 总是 implemented（值取 agentIdleTimeoutS），
  * 其余只列配了的项（值 !== undefined 才算配；mounts.mode / network.mode 为 "default" 等于没配）。
- * 默认 Podman 上资源三项（cpus / memoryMb / pids）、时长三项（commandS / stageS / ticketS）、mounts.mode 和 network.mode 算 implemented、其余配了的项算 unsupported；ctx.customSandbox 为真（自带 sandbox provider）算 unverified——
- * 自定义 provider 有没有施加这些限制，沙箱库不知道，只能留给 #231 的 doctor 逐项核对。
+ * 默认 Podman 上资源三项（cpus / memoryMb / pids）、时长三项（commandS / stageS / ticketS）、mounts.mode、network.mode 和
+ * credentials.allow 算 implemented、其余配了的项算 unsupported；ctx.customSandbox 为真（自带 sandbox provider）算 unverified——
+ * 自定义 provider 有没有施加这些限制，沙箱库不知道，只能留给 #231 的 doctor 逐项核对（credentials.allow 也是：
+ * 它的 exec 不保证支持 stdin 注入）。
  * Classify every runPolicy field per the current provider: timeouts.idle is always implemented (the value is
  * agentIdleTimeoutS); the rest are listed only when configured (value !== undefined; mounts.mode / network.mode
- * "default" counts as unset). On the default Podman the three resource fields (cpus / memoryMb / pids), the three time limits (commandS / stageS / ticketS), mounts.mode and network.mode are implemented and other configured fields unsupported; all are unverified when
+ * "default" counts as unset). On the default Podman the three resource fields (cpus / memoryMb / pids), the three time limits (commandS / stageS / ticketS), mounts.mode, network.mode and credentials.allow are implemented and other configured fields unsupported; all are unverified when
  * ctx.customSandbox is set (a custom sandbox provider) — whether it enforces them is unknown to us and is left
- * for doctor (#231) to check item by item. credentials.allow (S05d1, #253) is listed with the configured phase names
- * as the value and stays unsupported until S05d2 wires it (an empty allow equals unset and yields no entry).
+ * for doctor (#231) to check item by item (credentials.allow too: its exec isn't guaranteed to support stdin injection).
  */
 export function checkCapabilities(policy: ResolvedRunPolicy, ctx: { customSandbox: boolean; agentIdleTimeoutS: number }): CapabilityReport[] {
   const configured: [string, unknown][] = [
@@ -57,13 +58,18 @@ export function checkCapabilities(policy: ResolvedRunPolicy, ctx: { customSandbo
   // S03 (#206): the three time limits are applied too (commandS kills the process group in sandbox/podman.ts; stageS / ticketS cancel and stop the container in sandbox/deadline.ts; verified 2026-11-29 on real containers).
   // S04a（#218）：mounts.mode minimal 也已施加（sandbox/mounts.ts 的 planMounts，2026-11-29 真实容器实测）。
   // S04a (#218): mounts.mode minimal is applied too (planMounts in sandbox/mounts.ts; verified 2026-11-29 on real containers).
-  const onPodman = new Set(["resources.cpus", "resources.memoryMb", "resources.pids", "timeouts.commandS", "timeouts.stageS", "timeouts.ticketS", "mounts.mode", "network.mode"]);
+  // S05d2（#254）：credentials.allow 也已接线——main.ts 把被任一阶段排除的键在容器级 env 覆盖成空串，会话和门槛
+  //（含 rebase 后的 typecheck、main 兜底）按阶段从 stdin 注入允许的键、env -u 其余（models.ts 的 agentFor、shell.ts 的 stdinEnv）。
+  // S05d2 (#254): credentials.allow is wired too — main.ts overrides keys excluded by any phase with empty strings in the
+  // container-level env, and sessions and gates (the post-rebase typecheck and main's fallback included) inject the
+  // allowed keys per phase over stdin and env -u the rest (agentFor in models.ts, stdinEnv in shell.ts).
+  const onPodman = new Set(["resources.cpus", "resources.memoryMb", "resources.pids", "timeouts.commandS", "timeouts.stageS", "timeouts.ticketS", "mounts.mode", "network.mode", "credentials.allow"]);
   const statusOf = (key: string): CapabilityStatus => (ctx.customSandbox ? "unverified" : onPodman.has(key) ? "implemented" : "unsupported");
-  // S05d1（#253）：credentials.allow 还没接线（按阶段注入在 S05d2），照 statusOf 算不支持 / 未验证，免得 enforce 下
-  // 用户以为凭据已按阶段收紧；值一栏列配了的阶段名（allow 留空等于没配，不产生条目，照 mounts.mode "default" 的先例）。
-  // S05d1 (#253): credentials.allow isn't wired yet (per-phase injection lands in S05d2), so statusOf rates it
-  // unsupported / unverified, lest enforce users think credentials are already narrowed per phase; the value column
-  // lists the configured phases (an empty allow equals unset and yields no entry, following the mounts.mode "default" precedent).
+  // credentials.allow 的值一栏列配了的阶段名（allow 留空等于没配，不产生条目，照 mounts.mode "default" 的先例）；
+  // 自定义 sandbox 走 statusOf 的 unverified——注入靠 exec 的 stdin，自定义 provider 不保证支持。
+  // credentials.allow's value column lists the configured phases (an empty allow equals unset and yields no entry,
+  // following the mounts.mode "default" precedent); a custom sandbox goes through statusOf's unverified — the injection
+  // relies on exec's stdin, which a custom provider isn't guaranteed to support.
   const allowPhases = policy.credentials?.allow ? Object.keys(policy.credentials.allow) : [];
   return [
     { key: "timeouts.idle", value: String(ctx.agentIdleTimeoutS), status: "implemented" },

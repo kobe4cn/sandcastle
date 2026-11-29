@@ -83,7 +83,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, containerCredentialsCleared, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
+  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, nextLocalMidnight, ticketSpend } from "./budget.ts";
@@ -116,11 +116,12 @@ import {
 import { allowedProtected, allowedSection, protectedBlock } from "./protected-paths.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
+import { phaseCredentials } from "./sandbox/credentials.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
-import { attempt, envPrefix, gitRemote, gitRemoteOrThrow, sh, shellQuote, trySh } from "./shell.ts";
+import { attempt, envPrefix, gitRemote, gitRemoteOrThrow, sh, shellQuote, stdinEnv, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 
 // ---------------------------------------------------------------------------
@@ -325,7 +326,11 @@ async function runAgent<T extends AgentRun>(
     name,
     (p) => {
       modelUsage = [];
-      return fn(agentFor(p, { ...claudeEnv, ...env }, phase, (mu) => modelUsage.push(mu), ghToken));
+      // allowedCredentials（S05d2，#254）：配了清单时传本阶段允许的凭据，agentFor 从 stdin 注入、env -u 其余；
+      // 不配时 undefined，agentFor 的命令行和 stdin 与原来逐字相同。
+      // allowedCredentials (S05d2, #254): with the list configured, passes this phase's allowed credentials — agentFor
+      // injects them over stdin and env -u's the rest; undefined without it, leaving agentFor's command line and stdin byte-for-byte as before.
+      return fn(agentFor(p, { ...claudeEnv, ...env }, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase)));
     },
     (p, r) => usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage)),
   );
@@ -427,7 +432,16 @@ async function runGate<R extends ExecResult>(
     try {
       // 一次门槛算一个阶段（S03，#206），排队的时间不算：超过 stageS 以 RunTimeout 拒绝，调用方关沙箱时容器一起停掉。
       // One gate run is one stage (S03, #206), queueing excluded: past stageS it rejects with a RunTimeout and the container stops when the caller closes the sandbox.
-      r = await asStage(`gate-${issueId}`, TIMEOUTS.stageS, undefined, () => exec(`${envPrefix(gateEnv(env, project.gate.env))} sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`, { onLine: progress.onLine }));
+      // 配了清单时（S05d2，#254）门槛只拿 gate 阶段允许的凭据、经 exec 的 stdin 注入（gateCredentialHead），
+      // 命令行里不出现凭据值；不配时命令与现在逐字相同、不给 exec 传 stdin（验收标准 3）。
+      // With the list configured (S05d2, #254) the gate gets only the gate phase's allowed credentials, injected over
+      // exec's stdin (gateCredentialHead), with no credential value on the command line; without it the command is
+      // byte-for-byte today's and exec gets no stdin (acceptance criterion 3).
+      const plain = gateEnv(env, project.gate.env);
+      const bare = `sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`;
+      const cred = gateCredentialHead(plain);
+      r = await asStage(`gate-${issueId}`, TIMEOUTS.stageS, undefined, () =>
+        exec(cred ? `${cred.head} ${bare}` : `${envPrefix(plain)} ${bare}`, cred ? { onLine: progress.onLine, stdin: cred.stdin } : { onLine: progress.onLine }));
     } finally {
       progress.stop();
     }
@@ -527,19 +541,99 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
 // copyToWorktree minus the cached paths (S06d, #243): host-native packages must not be reused as a Linux cache; all three createSandbox call sites (build / rebase / the main check) pass this same constant.
 const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], project.install.cache?.paths ?? []);
 
+// 按阶段凭据的三个入口（S05d2，#254）：runPolicy.credentials.allow 配了之后，凭据从容器级 env 收进按阶段注入——
+// 会话（agentFor 的 allowed）、容器级清空（credentialKeysToClear）、门槛命令（gateCredentialHead）。凭据全集按
+// forge.tokenEnv 算（GitHub 是 GH_TOKEN、GitLab 是 GITLAB_TOKEN，不写死），值每次现读 sandcastleEnv()，运行中换了
+// 凭据下一个会话 / 门槛就用新的（#239 维护者决定：凭据值不得出现在 podman exec 命令行）。
+// The three entry points of per-phase credentials (S05d2, #254): once runPolicy.credentials.allow is configured,
+// credentials move out of the container-level env into per-phase injection — sessions (agentFor's allowed), container-level
+// blanking (credentialKeysToClear) and gate commands (gateCredentialHead). The universe uses forge.tokenEnv (GH_TOKEN on
+// GitHub, GITLAB_TOKEN on GitLab — not hardcoded), values are freshly read from sandcastleEnv() each time so credentials
+// swapped mid-run are picked up by the next session / gate (decided in #239: no credential value on a podman exec command line).
+
+/**
+ * 本阶段允许的凭据键→现读值（S05d2，#254）：键来自 phaseCredentials，值每次现读 sandcastleEnv()；允许了但当前没有
+ * 值的键值是 ""，agentFor 对它只 env -u、不注入。不配清单时返回 undefined，agentFor 不收第 6 个参数，
+ * 命令行和 stdin 与原来逐字相同（验收标准 3）。
+ * The phase's allowed credential keys → freshly read values (S05d2, #254): keys come from phaseCredentials, values are
+ * freshly read from sandcastleEnv() each time; a key allowed but currently without a value maps to "", which agentFor only
+ * env -u's rather than injects. Without a list this returns undefined, agentFor takes no 6th argument, and the command
+ * line and stdin stay byte-for-byte as before (acceptance criterion 3).
+ */
+function allowedCredentials(phase: Phase): Record<string, string> | undefined {
+  if (project.runPolicy.credentials === undefined) return undefined;
+  const universe = credentialUniverse(project.forge.tokenEnv);
+  const keys = phaseCredentials(project.runPolicy, universe).byPhase[phase];
+  const fresh = sandcastleEnv();
+  return Object.fromEntries(keys.map((k) => [k, fresh[k] ?? ""]));
+}
+
+/**
+ * 容器级 env 额外清空的凭据键（S05d2，#254）：全集里不在 containerKeys（所有阶段都允许的键）里的每一个。
+ * install 的 onSandboxReady 由库执行、没有 stdin 注入，只能拿容器级键，所以被任一阶段排除的键只能空串覆盖
+ * （库里没法让 .env 的键不进 `podman run -e`），会话和门槛里再 env -u。不配清单时 undefined，容器 env 不变。
+ * Credential keys to blank additionally in the container-level env (S05d2, #254): every universe key not among
+ * containerKeys (the keys every phase allows). install's onSandboxReady runs inside the library with no stdin injection,
+ * so it can only get container-level keys — a key excluded by any phase can only be overridden with an empty string (the
+ * library can't keep an .env key out of `podman run -e`); sessions and gates env -u it afterwards. undefined without a
+ * list; the container env is unchanged.
+ */
+function credentialsToClear(): readonly string[] | undefined {
+  if (project.runPolicy.credentials === undefined) return undefined;
+  const universe = credentialUniverse(project.forge.tokenEnv);
+  return credentialKeysToClear(universe, phaseCredentials(project.runPolicy, universe).containerKeys);
+}
+
+/**
+ * 门槛命令的凭据头（S05d2，#254）：配了清单时 gate 阶段允许且有值的受管键走 stdinEnv（值只在 stdin 里），其余受管键
+ * 全部 env -u——容器级是空串覆盖，env -u 才是真没有；plain（gateEnv 的结果）里的受管键剔出 env 赋值：允许的带着
+ * plain 里的值进 stdin（保住 gate.env / isolation 的显式覆盖），不允许的丢掉，其余变量照旧 env 赋值。plain 没有、
+ * gate 允许的受管键用现读 sandcastleEnv() 的值。返回的 head 接在裸命令前面、stdin 传给 exec；不配清单时 undefined，
+ * 调用方照旧拼命令、不给 exec 传 stdin（不配清单时门槛命令与现在逐字一致）。
+ * The credential head for gate commands (S05d2, #254): with the list configured, the managed keys the gate phase allows
+ * and that have a value go through stdinEnv (values live only in stdin) and every other managed key is env -u'd — the
+ * container level carries an empty-string override, and only env -u truly unsets it. Managed keys inside plain
+ * (gateEnv's result) leave the env assignments: an allowed one goes over stdin with plain's value (keeping an explicit
+ * gate.env / isolation override), a disallowed one is dropped, and the rest of the variables stay as env assignments. A
+ * managed key gate allows that plain lacks uses the freshly read sandcastleEnv() value. The returned head goes in front
+ * of the bare command and the stdin goes to exec; undefined without a list, in which case the caller builds the command
+ * as before and passes exec no stdin (without the list the gate command is byte-for-byte today's).
+ */
+function gateCredentialHead(plain: Record<string, string>): { head: string; stdin: string } | undefined {
+  if (project.runPolicy.credentials === undefined) return undefined;
+  const universe = credentialUniverse(project.forge.tokenEnv);
+  const managed = new Set(universe);
+  const allowed = new Set(phaseCredentials(project.runPolicy, universe).byPhase.gate);
+  const fresh = sandcastleEnv();
+  const inject: Record<string, string> = {};
+  const keep: Record<string, string> = {};
+  for (const [k, v] of Object.entries(plain)) {
+    if (!managed.has(k)) keep[k] = v;
+    else if (allowed.has(k)) inject[k] = v;
+  }
+  for (const k of universe) {
+    if (allowed.has(k) && inject[k] === undefined && fresh[k]) inject[k] = fresh[k];
+  }
+  const se = stdinEnv(inject);
+  const envLine = [...universe.filter((k) => !(k in inject)).map((k) => `-u ${k}`), ...Object.entries(keep).map(([k, v]) => `${k}=${shellQuote(v)}`)].join(" ");
+  return { head: `${se.prefix}${se.stdin ? "exec " : ""}env ${envLine}`, stdin: se.stdin };
+}
+
 // createSandbox 里的 sandbox.run 不使用 agent provider 的 env，只有容器启动时 podman({env}) 的 env
 // 才进得了 agent 的 shell，所以测试库连接与上下文预算都在这里注入。
 // Claude 凭据在这里清空（覆盖 sandcastle 从 .sandcastle/.env 读到的值）：容器级 env 对同一个容器里的所有会话都可见，
 // 别家档案的会话不能有；Claude 档案的会话由 agentFor 从 stdin 按会话送进去（models.ts）。
 // 通知 webhook 的 URL 同样清空：它是宿主机用的凭据（ADR 0004），agent 不需要也拿不到。
 // 配了 agentApp 时 GH_TOKEN 也清空（#188）：.env 里残留的旧 token 进不了容器，会话用的 App 安装 token 由 agentFor 按会话给。
+// 配了清单时（S05d2，#254）被任一阶段排除的键也在这里清空（credentialsToClear），会话和门槛按阶段从 stdin 拿回允许的键。
 // Claude credentials are cleared here (overriding what sandcastle reads from .sandcastle/.env): the container-level env is visible to every session
 // in that container and other vendors' sessions must not have them; agentFor hands them to Claude profiles' sessions over stdin, per session (models.ts).
 // The notification webhook URL is cleared the same way: it's a host-side credential (ADR 0004) the agent neither needs nor can have.
 // With agentApp configured, GH_TOKEN is cleared too (#188): an old token left in .env never enters the container, and the session's
-// App installation token comes from agentFor, per session.
+// App installation token comes from agentFor, per session. With the list configured (S05d2, #254), keys excluded by any phase
+// are cleared here too (credentialsToClear); sessions and gates get the allowed keys back over stdin, per phase.
 const sandboxFor = (env: Record<string, string>) =>
-  project.sandbox({ ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined), [project.notify.env]: "" });
+  project.sandbox({ ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "" });
 
 // ---------------------------------------------------------------------------
 // Host helpers
@@ -1704,7 +1798,14 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // PRs left for review (merge is false) only run typecheck, not tests: before merging, a human checks the conflicting files in the PR comment
     // and reruns the gate if needed. Saves a full test run and doesn't take a slot in the full gate queue.
     if (!merge) {
-      const tc = await sandbox.exec(`${project.gate.typecheck} > /tmp/rebase-typecheck.log 2>&1 || { tail -40 /tmp/rebase-typecheck.log; exit 1; }`);
+      // 配了清单时（S05d2，#254）typecheck 同样只拿 gate 阶段允许的凭据、经 exec 的 stdin 注入；这条命令本来就没有
+      // envPrefix，plain 为空。不配时命令与现在逐字相同、不传 stdin。
+      // With the list configured (S05d2, #254) the typecheck likewise gets only the gate phase's allowed credentials,
+      // over exec's stdin; this command never had an envPrefix, so plain is empty. Without it the command is byte-for-byte
+      // today's and no stdin is passed.
+      const typecheck = `${project.gate.typecheck} > /tmp/rebase-typecheck.log 2>&1 || { tail -40 /tmp/rebase-typecheck.log; exit 1; }`;
+      const cred = gateCredentialHead({});
+      const tc = await sandbox.exec(cred ? `${cred.head} ${typecheck}` : typecheck, cred ? { stdin: cred.stdin } : undefined);
       if (tc.exitCode !== 0) {
         return { ok: false, reason: M.rebaseTypecheckFailed(tc.stdout.slice(-2000)) };
       }
@@ -2776,8 +2877,8 @@ async function schedule(): Promise<ScheduleResult> {
       // The prep session is one stage too (S03, #206): sandcastle.run closes the sandbox it created once aborted.
       await runAgent("prep", String(issue.number), `prep-${issue.number}`, {}, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
         signal,
-        // 凭据清空的原因同 sandboxFor（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN）。 / Credentials cleared for the same reason as in sandboxFor (the notification webhook URL and, with agentApp configured, GH_TOKEN included).
-        sandbox: project.sandbox({ ...containerCredentialsCleared(project.agentApp !== undefined), [project.notify.env]: "" }),
+        // 凭据清空的原因同 sandboxFor（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）。 / Credentials cleared for the same reason as in sandboxFor (the notification webhook URL, GH_TOKEN with agentApp configured, and keys excluded by any phase when the list is set, S05d2).
+        sandbox: project.sandbox({ ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "" }),
         name: `prep-${issue.number}`,
         maxIterations: 1,
         idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
