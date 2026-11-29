@@ -3,6 +3,7 @@
 // 续跑还是开新交付；运行时状态（执行身份、进度、代码 SHA、环境、资源、产物引用、外部副作用）放本地
 // `.sandcastle/logs/deliveries/<票号>.json`，原子写、只记录：文件缺失、损坏、字段不全或 SHA 对不上时一律
 // 当作没有状态（fail-closed），恢复决策照旧走 resume-state.ts 的老逻辑，本地状态不产生任何「已通过」结论。
+// 建 PR 前的对账决策（S08b，#259）也在这里：prDecision 只认 forge 上这个分支的 open / merged PR，本地记的 PR 号不改变决定。
 // Delivery marks and the local delivery state (S08a, #258, ADR 0009 "delivery state layering"): business progress lives
 // on the forge — the delivery's start / end marker comments go on the ticket (through the existing commentIssue /
 // issueComments, honouring only comments the host wrote, #189), and a restarted control process reads them to decide
@@ -10,7 +11,9 @@
 // environment, resources, artifact references, external side effects) lives in the local
 // `.sandcastle/logs/deliveries/<issue>.json`, written atomically and recorded only: a missing, corrupt or incomplete
 // file, or a SHA mismatch, all count as no state (fail-closed); the resume decision stays on the old logic in
-// resume-state.ts, and the local state never produces any "passed" conclusion.
+// resume-state.ts, and the local state never produces any "passed" conclusion. The pre-PR reconciliation decision
+// (S08b, #259) lives here too: prDecision honours only the branch's open / merged PRs on the forge; a locally recorded
+// PR number never changes it.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EnvRecord } from "./env-fingerprint.ts";
@@ -110,6 +113,31 @@ export function deliveryDecision(
   if (marks === null || marks.ended) return { kind: "new" };
   if (local !== null && local.delivery === marks.id && local.headSha === headSha) return { kind: "continue", id: marks.id, local };
   return { kind: "continue", id: marks.id };
+}
+
+/**
+ * 建 PR 前的对账决策（S08b，#259，ADR 0009「forge 为准」）：查 forge 上这个分支的 open / merged PR，
+ * 加上本地交付状态里记的 PR 号，决定沿用（reuse）、按已合并处理（merged，不 push、不新建）还是新建（create）。
+ * forge 有 open 就沿用（open 优先于 merged——老 PR 合过后分支上又开了新 PR 时，活着的是 open 那个）；没有 open
+ * 但有 merged 就按已合并；都没有就新建。本地的 PR 号永远不改变决定（本地状态可丢），只在 forge 上查不到时
+ * 作为 stale 带出来打一行日志，新建后把新号写回本地。
+ * The pre-PR reconciliation decision (S08b, #259, ADR 0009 "the forge wins"): given the branch's open / merged PRs on
+ * the forge plus the PR number recorded in the local delivery state, decide whether to reuse, to treat as already
+ * merged (no push, no new PR), or to create. An open forge PR means reuse (open beats merged — when an old PR was
+ * merged and a new one was later opened on the branch, the open one is the live one); no open but a merged one means
+ * merged; neither means create. The local PR number never changes the decision (local state may be lost); when the
+ * forge has neither it comes out as stale for a log line, and the new number is written back after creating.
+ */
+export type PrDecision =
+  | { kind: "reuse"; id: string }
+  | { kind: "merged"; id: string }
+  | { kind: "create"; stale?: string };
+
+export function prDecision(open: string | undefined, merged: string | undefined, local: DeliveryState | null): PrDecision {
+  if (open !== undefined) return { kind: "reuse", id: open };
+  if (merged !== undefined) return { kind: "merged", id: merged };
+  const stale = local?.pr?.id;
+  return stale === undefined ? { kind: "create" } : { kind: "create", stale };
 }
 
 /**

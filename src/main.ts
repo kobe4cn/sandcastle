@@ -106,7 +106,7 @@ import { createNotifier, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries,
+  deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries, prDecision,
   readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
@@ -1150,11 +1150,32 @@ async function syncExternalBranch(issue: Issue) {
  */
 type PrNotes = { acceptance: string; rest: string };
 
-async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Promise<string> {
+/** pushAndOpenPr 的结果：reuse / created 带上 PR 号往下走；merged = forge 上这个分支的 PR 已经合了（没 push 也没新建），调用方直接跳过落地。 / The result of pushAndOpenPr: reuse / created carry the PR number onward; merged = the branch's PR is already merged on the forge (neither pushed nor filed anew), and the caller skips landing. */
+type OpenedPr = { kind: "reuse" | "created"; id: string } | { kind: "merged"; id: string };
+
+async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Promise<OpenedPr> {
+  // 建 PR 前先和 forge 对账（S08b，#259，ADR 0009「forge 为准」）：覆盖「PR 已建、本地状态还没写就崩」的窗口——
+  // forge 上有 open 就沿用，有 merged 就按已合并处理（不 push、不新建，调用方跳过落地）；本地记的 PR 号不改变决定，
+  // 只在 forge 上查不到时打一行日志。findPr 抛错照常抛出去，不吞成「没有 PR」去新建（会重复开 PR），交给外层 retryTransient。
+  // Reconcile with the forge before creating the PR (S08b, #259, ADR 0009 "the forge wins"): this covers the "PR filed,
+  // but the process crashed before the local state was saved" window — an open forge PR is reused, a merged one counts as
+  // already merged (no push, no new PR; the caller skips landing); the locally recorded PR number never changes the
+  // decision, only logging a line when the forge has neither. A throwing findPr propagates rather than being swallowed
+  // into "no PR" (which would file a duplicate); the outer retryTransient handles it.
+  const local = readDeliveryState(process.cwd(), issue.id);
+  const decision = prDecision(forge.findPr(issue.branch, "open"), forge.findPr(issue.branch, "merged"), local);
+  if (decision.kind === "merged") return decision;
+  if (decision.kind === "create" && decision.stale !== undefined)
+    console.log(
+      t(
+        `  ↻ #${issue.id} 本地记的 PR #${decision.stale} 在 forge 上查不到，按 forge 重建`,
+        `  ↻ #${issue.id}: the locally recorded PR #${decision.stale} isn't on the forge; refiling per the forge`,
+      ),
+    );
   const pushed = await pushBranch(issue);
   if (!pushed.ok) throw new Error(`push ${issue.branch} ${t("失败：", "failed: ")}${pushed.out.slice(0, 500)}`);
-  const existing = forge.findPr(issue.branch, "open");
-  if (existing) {
+  if (decision.kind === "reuse") {
+    const existing = decision.id;
     // 已有 PR：自己的分支替换正文里的「验收说明」一节，其余工具生成的各节（Review / Browser check / Gate…）整段换成本轮的，
     // 上一轮的结论只留在更新评论里；写完读回核对 Review 一节，和本轮不一致就不往下走（不合并）。
     // 外部 PR 不动别人写的正文，验收说明贴在评论里。
@@ -1187,14 +1208,19 @@ async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Pro
       }
       forge.commentPr(existing, `${M.prUpdatedNotes}\n\n${notes.rest}`, shots);
     }
-    return existing;
+    return { kind: "reuse", id: existing };
   }
   // 外部 PR 不在这里新开：它被关了就说明人不要了。 / External PRs aren't reopened here: if it was closed, a human didn't want it.
   if (isExternal(issue))
     throw new Error(t(`分支 ${issue.branch} 上已经没有 open 的 PR，外部 PR 不由 Sandcastle 重开。`, `Branch ${issue.branch} no longer has an open PR; Sandcastle doesn't reopen external PRs.`));
   const commits = sh("git", ["log", `${BASE_REF}..${issue.branch}`, "--format=- %B"]);
   const body = `${forge.closingRef(issue.id)}\n\n## ${M.notesTitle}\n\n${notes.acceptance}\n\n${notes.rest}\n\n## Commits\n\n${commits}`;
-  return forge.createPr({ base: BASE_BRANCH, head: issue.branch, title: `${issue.title} (#${issue.id})`, body, attachments: shots });
+  const id = forge.createPr({ base: BASE_BRANCH, head: issue.branch, title: `${issue.title} (#${issue.id})`, body, attachments: shots });
+  // 外部副作用：PR 一建好就把号写进本地交付状态（S08b）——这正是上面要对账的窗口；local 为 null（本轮没有本地状态）时不写，与 #258 的现状一致。
+  // External side effect: the PR number goes into the local delivery state the moment it exists (S08b) — exactly the window
+  // reconciled above; with local null (no local state this round) nothing is written, as in #258.
+  if (local !== null) saveDeliveryState(process.cwd(), { ...local, pr: { id, state: "open" } });
+  return { kind: "created", id };
 }
 
 function leaveForHuman(issue: Issue, pr: string, reason: string) {
@@ -2287,7 +2313,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // 改了页面但票里没有 Browser check：PR 正文的 Browser check 一节写提示（没有 .browser-check/ 也写），另发一条评论。
   // Pages changed but the ticket has no Browser check: the PR body's Browser check section carries a notice (even without .browser-check/), plus a separate comment.
   const noTicketCheck = pageChanged && issue.browserCheck === false;
-  const pr = await pushAndOpenPr(
+  const opened = await pushAndOpenPr(
     issue,
     {
       acceptance: acceptanceSection(issue.branch, result.notes, { pageChanged, pagePrep: project.acceptancePrep, m: M }),
@@ -2303,10 +2329,47 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     },
     result.browser?.shots ?? [],
   );
-  // 外部副作用（S08a 只记录）：已开的 PR 号写进本地交付状态，S08b 起恢复时和 forge 对账。
-  // External side effect (recorded only in S08a): the opened PR's number goes into the local delivery state, to be reconciled with the forge from S08b on.
-  const local = readDeliveryState(process.cwd(), issue.id);
-  if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: pr, state: "open" } });
+  // forge 上这个分支的 PR 已经合了（S08b，#259，票里的代拍板评论）：push 没做、PR 没新建，直接按已合并跳过落地——
+  // 不报告代拍板、不发 noTicketCheck / flaky 评论、不进合并流程，本地状态有就记成 merged，最后打 stuck 停下。issueClosed 管
+  // 「票被关」，这里管「PR 被合」：把已合并的 PR 号喂给 mergePr 只会失败、掉进 rebase 补救，最后错记成合并失败。
+  // The branch's PR is already merged on the forge (S08b, #259, per the ticket's decided comment): no push happened and
+  // no PR was filed, so skip landing as merged — no decision report, no noTicketCheck / flaky comments, no merge flow;
+  // record merged into the local state when one exists, then mark stuck. issueClosed covers "ticket closed" while this covers
+  // "PR merged": feeding a merged PR number to mergePr would only fail, drop into the rebase rescue and end up recorded
+  // as a failed merge.
+  if (opened.kind === "merged") {
+    console.log(
+      t(
+        `  ⏭ #${issue.id} 分支 ${issue.branch} 上的 PR #${opened.id} 已合并，不再新建 PR，跳过落地`,
+        `  ⏭ #${issue.id}: PR #${opened.id} on branch ${issue.branch} is already merged; not refiling a PR and skipping landing`,
+      ),
+    );
+    const local = readDeliveryState(process.cwd(), issue.id);
+    if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: opened.id, state: "merged" } });
+    // 票还开着、分支上的 PR 却已合并（票被重开，或 PR 合进了别的分支没关票）：打 stuck 停下等人，免得 plan() 下一轮
+    // 再选中它、重跑 implement 又撞上 merged 空转（PR #269 审查的需要人判断，维护者选 fail-closed）。
+    // The ticket is still open though the branch's PR is merged (ticket reopened, or the PR merged elsewhere without closing
+    // it): mark stuck and wait for a human, so plan() doesn't pick it again next round, rerun implement and hit merged in a
+    // loop (PR #269 review's human-judgement item; the maintainer chose fail-closed).
+    attempt(() =>
+      markStuck(
+        issue.id,
+        t(
+          `分支 ${issue.branch} 上的 PR #${opened.id} 已合并，但票仍开着；确认改动已落地就关票，要重做就换分支或删掉旧分支后去掉 ${LABEL.stuck}`,
+          `PR #${opened.id} on branch ${issue.branch} is merged but the ticket is still open; close it if the change landed, or to redo it use a new branch or delete the old one, then remove ${LABEL.stuck}`,
+        ),
+      ),
+    );
+    return;
+  }
+  const pr = opened.id;
+  // 外部副作用（S08a 只记录，S08b 起和 forge 对账）：沿用的 PR 号写进本地交付状态；create 的号在 pushAndOpenPr 里建好就写了。
+  // External side effect (recorded only in S08a, reconciled with the forge from S08b on): the reused PR number goes into
+  // the local delivery state; the created one was written by pushAndOpenPr the moment it existed.
+  if (opened.kind === "reuse") {
+    const local = readDeliveryState(process.cwd(), issue.id);
+    if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: pr, state: "open" } });
+  }
   reportDecisions(issue.id, pr);
   if (noTicketCheck) attempt(() => forge.commentPr(pr, M.browserNoTicketCheck));
   if (flaky && result.gate.ok) {

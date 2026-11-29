@@ -47,7 +47,7 @@
 | `src/limit-wait.ts` | 撞用量限额后等到重置、醒来重读 models.json 再重跑 |
 | `src/budget.ts` | 花费上限（#151 单票、#152 当天）：`recordTokens` / `ticketSpend` / `daySpend` 把 `usage.jsonl` 里的记录折算成 token（有 `models` 取各模型合计、没有取主行，四项相加，`limited` 也算；`daySpend` 按本地日期只算当天的），`nextLocalMidnight` 按日历算下一个本地 0 点，`BudgetExceeded` 由 runAgent 在开会话之前检查 `spendLimit.ticketTokens` 时抛出，落地的失败分支和 prep 的 catch 都打 stuck |
 | `src/resume-state.ts` | 评审已过的状态（#49）：标记评论的写 / 解析、重启后是否直接跑门槛 |
-| `src/delivery-state.ts` | 交付标记与本地交付状态（S08a，#258）：开始 / 结束标记评论的生成与解析、交付 ID、续跑还是新开的决策、`.sandcastle/logs/deliveries/<票号>.json` 的原子读写（只记录，不参与门槛判定，ADR 0009） |
+| `src/delivery-state.ts` | 交付标记与本地交付状态（S08a，#258）：开始 / 结束标记评论的生成与解析、交付 ID、续跑还是新开的决策、`.sandcastle/logs/deliveries/<票号>.json` 的原子读写（只记录，不参与门槛判定，ADR 0009）；建 PR 前的对账决策 `prDecision`（S08b，#259：forge 上 open / merged 优先，本地记的 PR 号不改变决定） |
 | `src/re-review.ts` | fix / rebase 之后的复审（#70、#71、#72）：要不要复审、只看 fix 提交或 rebase 变化的 diff 命令、复审结论解析、复审前后 HEAD 不同或取不到按不通过 |
 | `src/waiting-main.ts` | main-broken 修好后的恢复（#86）：waiting-main 候选里没有被开着的 main-broken 票挡住的票号（复用 merge-flow 的 `mainBrokenBlocker`） |
 | `src/preflight.ts` | 启动预检（#55）：用 TCP 探测 `gate.services` 声明的门槛依赖服务，`sandpipe run` 启动时和 doctor 共用；磁盘剩余空间（`diskProblems` / `containerStorePath`，#62 之一）；run 每轮的凭据、磁盘预检（`preflightProblems`，#62 之二） |
