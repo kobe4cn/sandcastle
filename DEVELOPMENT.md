@@ -49,6 +49,7 @@
 | `src/resume-state.ts` | 评审已过的状态（#49）：标记评论的写 / 解析、重启后是否直接跑门槛 |
 | `src/delivery-state.ts` | 交付标记与本地交付状态（S08a，#258）：开始 / 结束标记评论的生成与解析、交付 ID、续跑还是新开的决策、`.sandcastle/logs/deliveries/<票号>.json` 的原子读写（只记录，不参与门槛判定，ADR 0009）；建 PR 前的对账决策 `prDecision`（S08b，#259：forge 上 open / merged 优先，本地记的 PR 号不改变决定） |
 | `src/artifacts.ts` | 验收产物持久化（S08c，#260，ADR 0009「本地目录 + 清单」）：浏览器验收产物存 `.sandcastle/artifacts/<票>/<交付>/<尝试>/`，`buildManifest` / `verifyManifest` 生成与校验清单（每文件相对路径、sha256、字节数，加 headSha / reviewedSha / browserAt 证据），`ArtifactStore` 接口 + `localArtifactStore` 本地目录实现（清单原子写、按 LOG_MAX_AGE_DAYS 清理，S12 换对象存储） |
+| `src/events.ts` | 失败事件与分类器（S09a，#273）：`FailureClass` 八类、`FailureEvent` 结构，纯函数 `classifyFailure` 按错误类型、错误文本和 stderr 信号分类（退出码只附记、判断不了归 `unknown`，evidence 过 `redactKnown`），`appendEvent` 往 `.sandcastle/logs/events.jsonl` 追加一行（只追加、不轮转、写失败只警告），`deliveryAgeMs` 从交付 ID 推交付耗时；main.ts 的 `landTicket`（build 失败）和 `gateAndCollect`（门槛失败）两个出口接了线 |
 | `src/re-review.ts` | fix / rebase 之后的复审（#70、#71、#72）：要不要复审、只看 fix 提交或 rebase 变化的 diff 命令、复审结论解析、复审前后 HEAD 不同或取不到按不通过 |
 | `src/waiting-main.ts` | main-broken 修好后的恢复（#86）：waiting-main 候选里没有被开着的 main-broken 票挡住的票号（复用 merge-flow 的 `mainBrokenBlocker`） |
 | `src/preflight.ts` | 启动预检（#55）：用 TCP 探测 `gate.services` 声明的门槛依赖服务，`sandpipe run` 启动时和 doctor 共用；磁盘剩余空间（`diskProblems` / `containerStorePath`，#62 之一）；run 每轮的凭据、磁盘预检（`preflightProblems`，#62 之二） |

@@ -1,0 +1,182 @@
+// 失败事件与分类器（S09a，#273）：classifyFailure 的八类判定（信号在错误文本 / stderr，退出码不单独决定类别）、
+// appendEvent 逐行追加与脱敏、deliveryAgeMs 从交付 ID 算耗时。
+// Failure events and the classifier (S09a, #273): classifyFailure's eight classes (signals in the error text / stderr,
+// an exit code never decides the class alone), appendEvent's line-by-line appends with redaction, deliveryAgeMs reading the age off a delivery id.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { BudgetExceeded } from "../src/budget.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { AgentAuthError } from "../src/lifecycle.ts";
+import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
+import { RunTimeout } from "../src/sandbox/deadline.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+/** 建临时目录，会话结束时统一清理。 / Make a temp directory, cleaned up together at the end of the session. */
+const tempDir = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "sandpipe-events-"));
+  dirs.push(d);
+  return d;
+};
+
+beforeEach(() => {
+  setTermLanguage("zh", {});
+  resetSecretsForTest();
+});
+
+describe("classifyFailure", () => {
+  it("credential：AgentAuthError 归凭据失效，Effect 包成 (FiberFailure) 的文本也判对", () => {
+    expect(classifyFailure(new AgentAuthError("401 token expired"), { phase: "implement" }).class).toBe("credential");
+    // 不用 instanceof（错误可能被 Effect 包住），文本里找前缀 / no instanceof (the error may be Effect-wrapped); find the prefix in the text
+    const wrapped = classifyFailure("(FiberFailure) Error: agent auth: 401 Unauthorized, run /login", { phase: "review" });
+    expect(wrapped.class).toBe("credential");
+    expect(wrapped.evidence).toContain("agent auth: 401 Unauthorized");
+  });
+
+  it("resource：RunTimeout（instanceof 认得出）和墙钟文案都归资源超限", () => {
+    expect(classifyFailure(new RunTimeout("stage", 600, "implement"), { phase: "implement" })).toMatchObject({ class: "resource" });
+    // instanceof 之外兜底：同样文案以纯文本出现（Effect 包装、日志回放）也认 / fallback besides instanceof: the same wording in plain text (Effect-wrapped, replayed from a log) counts too
+    expect(classifyFailure(new Error("阶段 implement 超过 600 秒（runPolicy.timeouts.stageS），已取消并停掉容器"), { phase: "implement" }).class).toBe("resource");
+    expect(classifyFailure(new Error("ticket budget: used 1000 / cap 500"), { phase: "review" }).class).toBe("resource");
+  });
+
+  it("resource：stderr 的 [sandpipe] 行带 runPolicy.resources（中英）判资源超限，evidence 留 stderr 末尾", () => {
+    const zh = classifyFailure(undefined, {
+      phase: "gate",
+      stderr: `npm test\n[sandpipe] 内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）\n`,
+      exitCode: 137,
+    });
+    expect(zh.class).toBe("resource");
+    expect(zh.evidence).toContain("runPolicy.resources.memoryMb");
+    const en = classifyFailure(undefined, {
+      phase: "gate",
+      stderr: `[sandpipe] the process count hit its limit of 256, new processes couldn't start (runPolicy.resources.pids)`,
+      exitCode: 1,
+    });
+    expect(en.class).toBe("resource");
+  });
+
+  it("transient：podman 断连、门槛依赖服务连不上（TRANSIENT 认得的）归临时错误", () => {
+    expect(classifyFailure(new Error("Cannot connect to Podman. Is the podman socket running?"), { phase: "implement" }).class).toBe("transient");
+    expect(classifyFailure(new Error("gate env: redis:6379 unreachable"), { phase: "gate" }).class).toBe("transient");
+    // stderr 里出现也一样 / the same when it's in stderr
+    expect(classifyFailure(undefined, { phase: "gate", stderr: "ssh: handshake failed: connection reset by peer" }).class).toBe("transient");
+  });
+
+  it("policy：enforce 拒绝启动的文案（formatBlocking，中英）归策略阻断", () => {
+    expect(classifyFailure(new Error("runPolicy 为 enforce，但有 2 项运行策略落实不了，拒绝启动"), { phase: "run" }).class).toBe("policy");
+    expect(classifyFailure(new Error(`runPolicy is enforce, but 1 run policy item can't be honored — refusing to start`), { phase: "run" }).class).toBe("policy");
+  });
+
+  it("cancelled：中断 / abort 的信号归人工取消", () => {
+    expect(classifyFailure(new Error("Error: The operation was aborted"), { phase: "implement" }).class).toBe("cancelled");
+    expect(classifyFailure(undefined, { phase: "gate", stderr: "terminated by SIGTERM" }).class).toBe("cancelled");
+  });
+
+  it("incomplete：产物清单校验失败的英文 reason 归状态或产物不完整", () => {
+    expect(classifyFailure(new Error("manifest missing or unreadable: .sandcastle/artifacts/273/d1/1/manifest.json"), { phase: "gate" }).class).toBe("incomplete");
+    expect(classifyFailure(new Error("sha256 mismatch: shots/01.png"), { phase: "gate" }).class).toBe("incomplete");
+  });
+
+  it("code：断言 / 测试失败的特征归代码失败", () => {
+    expect(classifyFailure(new Error("AssertionError: expected 1 to be 2"), { phase: "gate" }).class).toBe("code");
+    expect(classifyFailure(undefined, { phase: "gate", stderr: "Test Files  2 failed (3)" }).class).toBe("code");
+  });
+
+  it("unknown：判断不了的归 unknown，evidence 保留错误首行", () => {
+    const r = classifyFailure(new Error("something odd happened"), { phase: "implement" });
+    expect(r).toMatchObject({ class: "unknown" });
+    expect(r.evidence).toBe("Error: something odd happened");
+  });
+
+  it("退出码 137、stderr 没有 [sandpipe] 资源行时不归 resource（退出码不单独决定类别）", () => {
+    // 只有一个退出码、没有任何文本信号：判断不了，归 unknown；137 也不当作 OOM 的证据 / an exit code alone with no
+    // textual signal is undecidable, so unknown; 137 by itself isn't taken as evidence of an OOM kill
+    expect(classifyFailure(undefined, { phase: "gate", exitCode: 137 }).class).not.toBe("resource");
+    expect(classifyFailure(undefined, { phase: "gate", exitCode: 137 }).class).toBe("unknown");
+    expect(classifyFailure(new Error("child killed"), { phase: "gate", stderr: "some output\n", exitCode: 137 }).class).toBe("unknown");
+  });
+
+  it("evidence 里登记过的敏感值换成 ***", () => {
+    registerSecret("hunter2secret");
+    const r = classifyFailure(new Error("fetch failed with token=hunter2secret in the header"), { phase: "implement" });
+    expect(r.evidence).not.toContain("hunter2secret");
+    expect(r.evidence).toContain("***");
+  });
+});
+
+describe("appendEvent", () => {
+  it("往 events.jsonl 追加一行合法 JSON，整行过脱敏，undefined 字段不出现", () => {
+    const root = tempDir();
+    registerSecret("hunter2secret");
+    appendEvent({
+      at: "2026-11-29T00:00:00.000Z", issue: "273", delivery: "273-20261129000000", attempt: 1, phase: "gate",
+      class: "code", reason: "test or assertion failure", evidence: "AssertionError: token=hunter2secret",
+      exitCode: 1, durationMs: 1200, artifacts: [{ manifestPath: ".sandcastle/artifacts/273/d/1/manifest.json", sha: "abc" }],
+    }, root);
+    appendEvent({ at: "2026-11-29T00:01:00.000Z", phase: "land", class: "unknown", reason: "no signal" }, root);
+    const lines = readFileSync(join(root, EVENTS_FILE), "utf8").split("\n").filter((l) => l !== "");
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0])).toEqual({
+      at: "2026-11-29T00:00:00.000Z", issue: "273", delivery: "273-20261129000000", attempt: 1, phase: "gate",
+      class: "code", reason: "test or assertion failure", evidence: "AssertionError: token=***",
+      exitCode: 1, durationMs: 1200, artifacts: [{ manifestPath: ".sandcastle/artifacts/273/d/1/manifest.json", sha: "abc" }],
+    });
+    expect(lines[0]).not.toContain("hunter2secret");
+    expect(JSON.parse(lines[1])).toEqual({ at: "2026-11-29T00:01:00.000Z", phase: "land", class: "unknown", reason: "no signal" });
+  });
+
+  it("写入失败（root 指向普通文件）只打一次警告，不抛", () => {
+    const file = join(tempDir(), "not-a-dir");
+    writeFileSync(file, "x");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(() => appendEvent({ at: "x", phase: "gate", class: "code", reason: "r" }, file)).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain("events.jsonl");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("英文文案：写入失败的警告是英文", () => {
+    setTermLanguage("en", {});
+    const file = join(tempDir(), "not-a-dir");
+    writeFileSync(file, "x");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      appendEvent({ at: "x", phase: "gate", class: "code", reason: "r" }, file);
+      expect(String(warn.mock.calls[0][0])).toContain("failure event");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("deps.appendFile 由调用方注入（第二片的 onInterrupt 在退出钩子里同步调它）", () => {
+    const root = tempDir();
+    const seen: { path: string; text: string }[] = [];
+    const ev: FailureEvent = { at: "x", phase: "implement", class: "transient", reason: "transient error" };
+    appendEvent(ev, root, { appendFile: (path, text) => void seen.push({ path, text }) });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].path).toBe(join(root, EVENTS_FILE));
+    expect(JSON.parse(seen[0].text)).toEqual(ev);
+  });
+});
+
+describe("deliveryAgeMs", () => {
+  it("从交付 ID 尾部的 UTC yyyymmddHHMMss 算毫秒；解析不了返回 undefined", () => {
+    const now = Date.UTC(2026, 10, 29, 0, 1, 30); // 2026-11-29T00:01:30Z / Nov 29 2026, 00:01:30 UTC
+    expect(deliveryAgeMs("273-20261129000100", now)).toBe(30_000);
+    expect(deliveryAgeMs("273-20261129000130", now)).toBe(0);
+    expect(deliveryAgeMs(undefined, now)).toBeUndefined();
+    expect(deliveryAgeMs("no-timestamp-here", now)).toBeUndefined();
+    expect(deliveryAgeMs("273-20261131999999", now)).toBeUndefined(); // 月 / 日越界 / month / day out of range
+    // 不晚于开始时刻（时钟回拨）时取 0，不写负数 / never negative when the clock reads before the start (NTP step)
+    expect(deliveryAgeMs("273-20261129000200", now)).toBe(0);
+  });
+});

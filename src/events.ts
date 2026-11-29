@@ -1,0 +1,173 @@
+// 失败事件（S09a，#273，父票 #212 的 S09）：统一失败出口的 JSON 行事件流，追加写 <root>/.sandcastle/logs/events.jsonl。
+// 只追加、不轮转（pruneLogs 只清一层的 .log，.jsonl 同 usage.jsonl 一样保留，见 #212 的 decided 评论）；写失败只警告、
+// 不影响流水线——事件是观测数据不是门槛，回滚时停写这个文件即可。本片先接两个最主要的失败出口：落地时的 build 失败
+// （landTicket 的 rejected 分支）和门槛失败（gateAndCollect 的 exitCode !== 0），后续片再接中断退出等出口。
+// 分类是纯函数 classifyFailure：按错误类型、错误文本和 stderr 信号判断，退出码只作为附加字段记录、不单独决定类别；
+// 判断不了的归 unknown，evidence 保留脱敏后的错误首行或 stderr 末尾几行。
+// Failure events (S09a, #273, child of #212's S09): one JSON-lines stream for every failure exit, appended to
+// <root>/.sandcastle/logs/events.jsonl. Append-only, never rotated (pruneLogs removes only one level of .log files and leaves
+// .jsonl alone like usage.jsonl, per #212's decided comment); a write failure only warns and never affects the pipeline —
+// events are observational data, not a gate, and rolling back means stopping writing this file. This slice wires the two main
+// failure exits first: the build failure at landing (landTicket's rejected branch) and the gate failure (gateAndCollect's
+// exitCode !== 0); later slices add the interrupt exit and others.
+// Classification is the pure function classifyFailure: it decides by error type, error text and stderr signals, with the exit
+// code recorded as an extra field that never decides the class alone; anything undecidable becomes unknown, and evidence keeps
+// the redacted first line of the error or the tail of stderr.
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { BudgetExceeded } from "./budget.ts";
+import { agentAuthReason, errorLine, TRANSIENT } from "./lifecycle.ts";
+import { redactKnown } from "./redact.ts";
+import { RunTimeout } from "./sandbox/deadline.ts";
+import { t } from "./term.ts";
+
+/** 失败事件日志，在 .sandcastle/logs/ 下（已被 .sandcastle/.gitignore 忽略，不轮转）。 / The failure-event log, under .sandcastle/logs/ (git-ignored there, never rotated). */
+export const EVENTS_FILE = ".sandcastle/logs/events.jsonl";
+
+/**
+ * 失败的八类（#273）：code 代码或断言失败、transient 网络或服务暂时不可用、credential 凭据失效、
+ * resource 内存 / PID / 总时长（及预算）超限、policy 策略阻断、cancelled 人工取消、
+ * incomplete 状态或产物不完整、unknown 无法确定。
+ * The eight failure classes (#273): code (code or assertion failures), transient (network or a service briefly down),
+ * credential (invalid credentials), resource (memory / PID / total-time limits, and the budget), policy (a policy block),
+ * cancelled (a human cancelled), incomplete (state or artifacts incomplete), unknown (undecidable).
+ */
+export type FailureClass = "code" | "transient" | "credential" | "resource" | "policy" | "cancelled" | "incomplete" | "unknown";
+
+/**
+ * 一条失败事件。策略阻断发生在模块顶层，那时还没有票，所以 issue / delivery 允许为空；
+ * artifacts 引用交付状态里的清单（ADR 0009：只引用，不另存）。
+ * One failure event. A policy block happens at module top level, before any ticket exists, so issue / delivery may be
+ * absent; artifacts reference the delivery state's manifests (ADR 0009: referenced, never duplicated).
+ */
+export type FailureEvent = {
+  at: string;
+  issue?: string;
+  delivery?: string;
+  attempt?: number;
+  phase: string;
+  class: FailureClass;
+  reason: string;
+  evidence?: string;
+  exitCode?: number;
+  retry?: number;
+  durationMs?: number;
+  artifacts?: { manifestPath: string; sha: string }[];
+};
+
+// 人工取消：Ctrl-C / SIGTERM 走进程退出，但取消传播途中信号名或 abort 原因可能落进错误文本或 stderr。
+// A human cancelling: Ctrl-C / SIGTERM goes through process exit, but mid-propagation the signal name or abort reason can land in the error text or stderr.
+const INTERRUPT = /SIGINT|SIGTERM|AbortError|operation was aborted/i;
+// 策略阻断（main.ts 顶层的 formatBlocking，S01b #230）：首行必带 runPolicy 为 enforce / runPolicy is enforce（中英）。
+// A policy block (formatBlocking at main.ts's top level, S01b #230): the first line always carries "runPolicy 为 enforce" / "runPolicy is enforce" (zh / en).
+const POLICY = /runPolicy 为 enforce|runPolicy is enforce/;
+// 资源超限：内存 / PID 只有 podman.ts 往 stderr 追加的 [sandpipe] 一行，文案经 t() 本地化，只认前缀加 runPolicy.resources.；
+// runPolicy.timeouts. / ticket budget 是 RunTimeout / BudgetExceeded 的 message 特征（instanceof 之外的兜底）。
+// A resource limit: memory / PID only surface as the [sandpipe] line podman.ts appends to stderr, localized by t(), so match
+// the prefix plus runPolicy.resources.; runPolicy.timeouts. / ticket budget are the message signatures of RunTimeout / BudgetExceeded (a fallback besides instanceof).
+const RESOURCE = /\[sandpipe\][^\n]*runPolicy\.resources\.|runPolicy\.timeouts\.|ticket budget: used/;
+// 状态或产物不完整：artifacts.ts 的 verifyManifest 用稳定的英文 reason（进日志，不面向终端排版）。
+// Incomplete state or artifacts: verifyManifest in artifacts.ts uses stable English reasons (for logs, not terminal copy).
+const INCOMPLETE = /manifest missing or unreadable|file missing: |sha256 mismatch: /;
+// 代码或断言失败：测试框架与 JS 运行时在错误文本 / stderr 里最常留下的特征。
+// Code or assertion failures: the marks test frameworks and the JS runtime most often leave in the error text / stderr.
+const CODE = /AssertionError|Assertion failed|expect\(|Test Files[^\n]*failed|Tests[^\n]*failed|SyntaxError|TypeError|ReferenceError|Cannot find module/i;
+
+/**
+ * 错误全文：message 优先，exec 类结果只有 stderr 时补上（errorLine 同款读法）。Effect 的 `(FiberFailure) ` 前缀不剥——
+ * 信号全按子串匹配，包不包都一样。
+ * The whole error text: the message first, plus stderr when an exec-style result only has one (the same read as errorLine).
+ * Effect's `(FiberFailure) ` prefix isn't stripped — every signal matches by substring, wrapped or not.
+ */
+function errText(e: unknown): string {
+  const raw = e as { message?: unknown; stderr?: unknown } | undefined;
+  const message = typeof raw?.message === "string" ? raw.message : "";
+  const stderr = typeof raw?.stderr === "string" ? raw.stderr : "";
+  return message === "" && stderr === "" ? String(e ?? "") : `${message}\n${stderr}`;
+}
+
+/** evidence 里 stderr 保留的末尾行数（对齐 installError 的末 5 行）。 / How many trailing stderr lines evidence keeps (matching installError's last 5). */
+const EVIDENCE_TAIL_LINES = 5;
+
+/**
+ * 脱敏证据：错误首行优先（errorLine 已脱敏、截到 500 字，#236）；没有错误或首行为空时用 stderr 末尾几行，
+ * 整段先过 redactKnown 再截，免得截断劈开一个值露出残段。
+ * The redacted evidence: the error's first line first (errorLine already redacts and cuts to 500 chars, #236); with no
+ * error or an empty first line, the last few stderr lines — redacted whole before the cut so truncation can't split a value open.
+ */
+function evidenceOf(e: unknown, stderr?: string): string | undefined {
+  if (e !== undefined && e !== null) {
+    const line = errorLine(e);
+    if (line !== "" && line !== "undefined") return line;
+  }
+  const tail = (stderr ?? "").trim().split("\n").slice(-EVIDENCE_TAIL_LINES).join("\n").trim();
+  return tail === "" ? undefined : redactKnown(tail).slice(0, 500);
+}
+
+/**
+ * 失败分类（纯函数）：按错误类型、错误文本和 stderr 信号判断，退出码只作为附加字段由调用方记录，不进判定。
+ * 顺序上人工取消最先、unknown 兜底；instanceof 只用于本进程内创建、不会跨沙箱的 RunTimeout / BudgetExceeded
+ * （见 lifecycle.ts agentAuthReason 的注释），其余错误可能被 Effect 包成 `(FiberFailure) …` 文本，一律按文本匹配。
+ * Classify a failure (pure): decided by error type, error text and stderr signals; the exit code is recorded by the caller
+ * as an extra field and never enters the decision. A human cancel comes first and unknown catches the rest; instanceof is
+ * used only for RunTimeout / BudgetExceeded, which are created inside this process and never cross the sandbox (see the
+ * agentAuthReason comment in lifecycle.ts) — every other error may arrive Effect-wrapped as `(FiberFailure) …` text, so it's text matching all the way.
+ */
+export function classifyFailure(
+  e: unknown,
+  ctx: { phase: string; stderr?: string; exitCode?: number },
+): { class: FailureClass; reason: string; evidence?: string } {
+  const evidence = evidenceOf(e, ctx.stderr);
+  const hay = `${errText(e)}\n${ctx.stderr ?? ""}`;
+  // 人工取消最先：取消传播途中带出的其他错误（podman rm 失败等）都只是噪音。
+  // A human cancel first: other errors dragged along mid-propagation (a failed podman rm etc.) are noise.
+  if (INTERRUPT.test(hay)) return { class: "cancelled", reason: "interrupt signal", evidence };
+  const auth = agentAuthReason(e);
+  if (auth !== null) return { class: "credential", reason: "credential failure (agent auth)", evidence };
+  if (POLICY.test(hay)) return { class: "policy", reason: "policy blocking (runPolicy enforce)", evidence };
+  if (e instanceof RunTimeout) return { class: "resource", reason: "RunTimeout", evidence };
+  if (e instanceof BudgetExceeded) return { class: "resource", reason: "ticket budget exceeded", evidence };
+  if (RESOURCE.test(hay)) return { class: "resource", reason: "resources limit line", evidence };
+  if (TRANSIENT.test(hay)) return { class: "transient", reason: "transient error", evidence };
+  if (INCOMPLETE.test(hay)) return { class: "incomplete", reason: "incomplete state or artifacts", evidence };
+  if (CODE.test(hay)) return { class: "code", reason: "test or assertion failure", evidence };
+  return { class: "unknown", reason: "no signal", evidence };
+}
+
+/**
+ * 往 <root>/.sandcastle/logs/events.jsonl 追加一条事件（一行 JSON，整行过 redactKnown）；写不进只打警告、不挡运行。
+ * deps 让测试和第二片的 onInterrupt 注入同步写函数。
+ * Append one event (a JSON line, the whole line through redactKnown) to <root>/.sandcastle/logs/events.jsonl;
+ * write failures only warn and never block the run. deps lets tests and the next slice's onInterrupt inject the sync write.
+ */
+export function appendEvent(ev: FailureEvent, root = process.cwd(), deps: { appendFile?: (path: string, text: string) => void } = {}): void {
+  const { appendFile = appendFileSync } = deps;
+  try {
+    const file = join(root, EVENTS_FILE);
+    mkdirSync(dirname(file), { recursive: true });
+    appendFile(file, `${redactKnown(JSON.stringify(ev))}\n`);
+  } catch (e) {
+    console.warn(t(`  ⚠ 失败事件没写进 ${EVENTS_FILE}：`, `  ⚠ The failure event wasn't written to ${EVENTS_FILE}: `) + String(e));
+  }
+}
+
+/**
+ * 交付到现在的毫秒：开始时刻编码在交付 ID 尾部（<票号>-yyyymmddHHMMss UTC，newDeliveryId），解析不了（空、老格式、
+ * 数字越界）返回 undefined；不晚于开始时刻（时钟回拨）取 0。DeliveryState 没有起始时间字段，从这里推就不改状态结构。
+ * The delivery's age in milliseconds: the start is encoded in the delivery id's tail (<issue>-yyyymmddHHMMss UTC,
+ * newDeliveryId); when it doesn't parse (absent, an old format, out-of-range digits) the result is undefined, and a clock
+ * reading at or before the start (an NTP step) gives 0. DeliveryState has no start-time field, so deriving it here leaves the state's shape alone.
+ */
+export function deliveryAgeMs(delivery: string | undefined, now = Date.now()): number | undefined {
+  const s = delivery === undefined ? undefined : /\d{14}$/.exec(delivery)?.[0];
+  if (s === undefined) return undefined;
+  const part = (i: number, len: number) => +s.slice(i, i + len);
+  const year = part(0, 4);
+  const month = part(4, 2);
+  const day = part(6, 2);
+  const hour = part(8, 2);
+  const minute = part(10, 2);
+  const second = part(12, 2);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return undefined;
+  return Math.max(0, now - Date.UTC(year, month - 1, day, hour, minute, second));
+}
