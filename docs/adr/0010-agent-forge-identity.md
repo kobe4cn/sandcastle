@@ -20,7 +20,7 @@
 
 ## 后果
 
-- agent 开的票从此会被挡住：打 `needs-triage` 等人确认，要宿主机或有写权限的人打 `sandcastle:trusted` 才放行。这是故意的：被注入的 agent 不能自己造票再自己调度。
+- agent 开的票从此会被挡住：打 `needs-triage` 等人确认，要宿主机或有写权限的人打 `sandcastle:trusted` 才放行。这是故意的：被注入的 agent 不能自己造票再自己调度。例外是 prep 拆出的子票（#196 的要求、#198 实现）：prep 会话结束后，宿主机重新读父票的 `## Split into`，给每张 open、作者是 agent 身份、`## Parent` 指回父票的子票用自己的身份打 `sandcastle:trusted`——前提是父票在这次 prep 前已通过可信判定（`holdUntrusted` 没挡），背书规则是票正文明确要求的，不是编排器自己放宽。
 - 作者不可信、又带了 `sandcastle:trusted` 的票才查一次 issue timeline（作者可信的直接放行、不查，#197；`needsHold` 的 `labelOk` 惰性调用）；查不到 labeled 事件按无效处理、挡住，票会被打 `needs-triage` 等人重打标签。
 - `Forge.labelActor` GitHub 和 GitLab 都实现了（#192）：GitHub 查 issue timeline 的 labeled 事件，GitLab 查 resource_label_events 的 add 事件，都取最近一次的 actor。自定义 forge 没实现时才照旧放行（`labelActor` 为 undefined 视为有效）。
 - agent 能拿到 token，仍能绕过过滤自己读全部评论（见 ADR 0006）；这一层管的是编排器信什么，不是 agent 能看什么。

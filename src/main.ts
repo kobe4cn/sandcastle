@@ -90,7 +90,7 @@ import { BudgetExceeded, daySpend, nextLocalMidnight, ticketSpend } from "./budg
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, type FlakySighting, flakyTickets, flakyTriage, idleSummary, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -674,6 +674,50 @@ function closeFinishedParents() {
     } else {
       console.warn(t(`  ⚠ 关闭父票 #${parent.number} 失败：`, `  ⚠ Closing parent #${parent.number} failed: `) + closed.out.slice(0, 200));
     }
+  }
+}
+
+/**
+ * prep 拆出的子票由宿主机背书（#198）：子票是 agent 在沙箱里开的，配了 agentLogin 后作者是 agent 身份，
+ * 下一次调度的可信判定会把它们挡住（needs-triage）。prep 会话结束后重新读 open 票，找到父票的
+ * `## Split into`，对每张 open、作者是 agent 身份、`## Parent` 指回父票、还没带 trusted 标签的子票，
+ * 用宿主机自己的身份打 trusted——父票在这次 prep 前已通过可信判定（holdUntrusted 没挡），labelActorOk
+ * 认宿主机打的标签，子票照常调度。判定在 childrenToEndorse（guide.ts，有测试）。
+ * 不用 listSplitParents 找父票：它走搜索索引，prep 刚改的正文可能还搜不到；「上下文不够」那种父票
+ * 保留了 Sandcastle，会被 withoutLabel 排除。每步失败只警告：背书漏了的话子票下一轮会被打
+ * needs-triage 等人确认，可接受的降级。
+ * The host endorses prep's split children (#198): they are opened by the agent in the sandbox, so with agentLogin
+ * configured their author is the agent identity and the next pass's trust check would hold them (needs-triage).
+ * After the prep session, re-read the open tickets, find the parent's `## Split into`, and for every child that is
+ * open, authored by the agent identity, whose `## Parent` points back to the parent and that doesn't carry the
+ * trusted label yet, apply trusted as the host identity — the parent already passed the trust check before this prep
+ * (holdUntrusted didn't hold it), and labelActorOk honours host-applied labels, so the children stay schedulable.
+ * The decision lives in childrenToEndorse (guide.ts, tested).
+ * The parent isn't looked up via listSplitParents: it goes through the search index, which may not see a body prep
+ * just edited, and parents split for "not enough context" keep Sandcastle and would be excluded by withoutLabel.
+ * Every step only warns on failure: a missed endorsement means the child gets needs-triage next pass and waits for a
+ * human — an acceptable degradation.
+ */
+function endorseSplitChildren(parent: number) {
+  // 没配 agentLogin 时子票的作者就是宿主机身份，本来就可信，不打标签。
+  // Without an agentLogin the children are authored by the host identity, trusted already; no labelling.
+  if (project.agentLogin === undefined) return;
+  const open = attempt(() => forge.listOpenIssues([]));
+  if (!open.ok) {
+    console.warn(t("  ⚠ 查 open 票给拆出的子票背书失败：", "  ⚠ Listing open tickets to endorse split children failed: ") + open.out.slice(0, 200));
+    return;
+  }
+  const parentBody = open.value.find((i) => i.number === parent)?.body;
+  // 父票不在 open 列表里（已被关掉）就没有 Split into 可查，不打标签。/ The parent isn't in the open list (already closed): no Split into to read, nothing to endorse.
+  if (parentBody === undefined) return;
+  // 已带 trusted 的滤掉，不给同一张票重复打；已关闭的票不在 listOpenIssues 里，自然排除。
+  // Already-trusted tickets are filtered out so none is labelled twice; closed ones aren't in listOpenIssues and drop out on their own.
+  const candidates = open.value.filter((i) => !i.labels.includes(LABEL.trusted));
+  for (const n of childrenToEndorse(parent, parentBody, candidates, project.agentLogin)) {
+    attempt(() => forge.ensureLabel(LABEL.trusted, "0e8a16", M.trustedLabelDesc));
+    const labelled = attempt(() => forge.addLabel(String(n), LABEL.trusted));
+    if (labelled.ok) console.log(t(`  ✓ 给拆出的子票 #${n} 打上 ${LABEL.trusted}（宿主机背书）`, `  ✓ Labelled split child #${n} ${LABEL.trusted} (host endorsement)`));
+    else console.warn(t(`  ⚠ 给拆出的子票 #${n} 打 ${LABEL.trusted} 失败：`, `  ⚠ Labelling split child #${n} ${LABEL.trusted} failed: `) + labelled.out.slice(0, 200));
   }
 }
 
@@ -2663,6 +2707,14 @@ async function schedule(): Promise<ScheduleResult> {
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
         console.error(t(`  ✗ prep #${issue.number} 出错：`, `  ✗ prep #${issue.number} error: `) + errorLine(e) + t(`（详情见 ${ERROR_LOG}）`, ` (details in ${ERROR_LOG})`));
       }
+    } finally {
+      // prep 会话结束后给拆出的子票背书（#198，endorseSplitChildren）。放 finally 而不是 catch 之后：
+      // catch 里撞用量限额和认证失效的两个分支会 break，跳过循环体后面的代码，这时子票可能已经开好，
+      // 背书就漏了；finally 在 break 之前执行。
+      // Endorse the split children once the prep session ends (#198, endorseSplitChildren). In a finally rather
+      // than after the catch: the usage-limit and auth branches inside catch break out, skipping the rest of the
+      // loop body while the children may already exist, and the endorsement would be missed; finally runs before the break.
+      endorseSplitChildren(issue.number);
     }
     const after = attempt(() => forge.issueUpdatedAt(String(issue.number)));
     if (after.ok) prepTried.set(issue.number, after.value);
