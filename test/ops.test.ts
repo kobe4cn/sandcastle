@@ -5,7 +5,7 @@
 // lease, the current delivery states, the attempt history and events.jsonl into a structured result the three
 // read-only commands only format; every file-read failure counts as "none", the read-only commands write nothing and
 // contact no forge. cancel (idempotent) writes the request file for one outcome only and otherwise only notes.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import { appendEvent, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { DELIVERIES_DIR, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
-import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, inspect, readEvents, runs, status, summarize } from "../src/ops.ts";
+import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, inspect, readEvents, requestDecision, resume, retry, runs, status, summarize } from "../src/ops.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -368,7 +368,159 @@ describe("cancel（S10c，#280：幂等、保留证据）", () => {
   });
 });
 
+describe("retry / resume（S10d，#281：新尝试不覆盖旧记录、恢复前验证）", () => {
+  /** 一份能过校验的 #258 状态，按用例覆盖。 / A validating #258 state, overridable per case. */
+  const state = (over: Partial<DeliveryState> = {}): DeliveryState => ({
+    repo: "r", issue: "258", delivery: "258-20261129040735", attempt: 1, attempts: 1, phase: "gate", phaseResult: "running",
+    baseSha: "b".repeat(40), headSha: "a".repeat(40), ...over,
+  });
+  /** #258 的状态改成本地已取消（cancel 留下的样子）。 / #258's state as cancel leaves it (locally cancelled). */
+  const cancelled = (root: string): void => {
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, phaseResult: "cancelled" });
+  };
+
+  it("requestDecision 各分支：absent / notCurrent（含状态读不回）/ ended / notCheckpoint（只 resume）/ running / already / request（验收标准 1、2）", () => {
+    const id = "258-20261129040735";
+    // 找不到交付。 / No such delivery.
+    expect(requestDecision("retry", null, id, false, true, false)).toBe("absent");
+    expect(requestDecision("resume", null, id, false, true, false)).toBe("absent");
+    // 不是当前交付（票上有更新的）；当前状态读不回（null）也按对不上拒绝——请求的消费要拿它做变换。
+    // Not the current delivery (a newer one exists); an unreadable current state (null) is rejected as a mismatch too — consuming the request needs it.
+    expect(requestDecision("retry", state({ delivery: "258-20261129041000" }), id, true, true, false)).toBe("notCurrent");
+    expect(requestDecision("resume", state({ delivery: "258-20261129041000" }), id, true, true, false)).toBe("notCurrent");
+    expect(requestDecision("retry", null, id, true, true, false)).toBe("notCurrent");
+    expect(requestDecision("resume", null, id, true, true, false)).toBe("notCurrent");
+    // 已结束（retry 同样拒绝，本票 decided 评 论 5）。 / Ended (retry rejected the same way — this ticket's decided comment 5).
+    expect(requestDecision("retry", state({ phase: "ended", phaseResult: "ok" }), id, true, true, false)).toBe("ended");
+    expect(requestDecision("resume", state({ phase: "ended", phaseResult: "failed" }), id, true, true, false)).toBe("ended");
+    // 阶段不是检查点只有 resume 判；retry 不管阶段。 / Only resume checks the checkpoint; retry doesn't care about the phase.
+    expect(requestDecision("resume", state({ phase: "rebase", phaseResult: "failed" }), id, true, true, false)).toBe("notCheckpoint");
+    expect(requestDecision("retry", state({ phase: "rebase", phaseResult: "failed" }), id, true, true, false)).toBe("request");
+    // 正在跑：租约有效 + phaseResult running + 没 pending（ended 已在前面挡掉）。 / Running: a valid lease + phaseResult running + no pending (ended is filtered above).
+    expect(requestDecision("retry", state(), id, true, true, false)).toBe("running");
+    expect(requestDecision("resume", state(), id, true, true, false)).toBe("running");
+    // 带 pending（请求已消费、还没开工）不算正在跑；租约无效也不算（请求留给下一次 run 消费）。 / A pending state (consumed, not started) isn't running; neither is an invalid lease (the request waits for the next run).
+    expect(requestDecision("retry", state({ pending: "retry" }), id, true, true, false)).toBe("request");
+    expect(requestDecision("resume", state({ pending: "resume" }), id, true, true, false)).toBe("request");
+    expect(requestDecision("resume", state({ phaseResult: "failed" }), id, true, false, false)).toBe("request");
+    // 请求文件已在：幂等。 / The request file exists: idempotent.
+    expect(requestDecision("retry", state({ phaseResult: "cancelled" }), id, true, true, true)).toBe("already");
+    expect(requestDecision("resume", state({ phaseResult: "cancelled" }), id, true, true, true)).toBe("already");
+    // 其余：写请求。 / Otherwise: write the request.
+    expect(requestDecision("retry", state({ phaseResult: "cancelled" }), id, true, true, false)).toBe("request");
+    expect(requestDecision("resume", state({ phaseResult: "cancelled" }), id, true, true, false)).toBe("request");
+  });
+
+  it("resume 五种拒绝都退出码 1：不存在 / 不是当前交付 / 已结束 / 阶段不是检查点 / 正在跑（先 cancel）（验收标准 2）", () => {
+    const root = seeded();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    // 不存在。 / No such delivery.
+    resume(["258-20990101000000"], root, deps());
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls[0]?.[0])).toContain("找不到");
+    // 不是当前交付：票上开了更新的交付。 / Not the current delivery: a newer one exists on the ticket.
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, delivery: "258-20261129041000", attempt: 3, attempts: 3 });
+    resume(["258-20261129040735"], root, deps());
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls.at(-1)?.[0])).toContain("不是 #258 的当前交付");
+    // 已结束：#259 的交付走完了。 / Ended: #259's delivery finished.
+    resume(["259-20261129040800"], root, deps());
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls.at(-1)?.[0])).toContain("已经结束");
+    // 阶段不是检查点（rebase 不在 implement / review / gate / pr 里）。 / Not a checkpoint phase (rebase isn't in implement / review / gate / pr).
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, phase: "rebase", phaseResult: "failed" });
+    resume(["258-20261129041000"], root, deps());
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls.at(-1)?.[0])).toContain("不在允许恢复的检查点");
+    // 正在跑：提示先 cancel。 / Running: told to cancel first.
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, phase: "gate", phaseResult: "running" });
+    resume(["258-20261129041000"], root, deps());
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls.at(-1)?.[0])).toContain("sandpipe cancel");
+    // 五次都没写任何请求文件。 / None of the five wrote a request file.
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+  });
+
+  it("retry 在已取消的交付上写请求文件（含交付和请求时间）+ stuck 提示，退出码 0（验收标准 1）", () => {
+    const root = seeded();
+    cancelled(root);
+    const out = run((a) => retry(a, root, deps()), ["258-20261129040735"]);
+    expect(out).toContain("已请求重试");
+    expect(out).toContain("sandcastle:stuck");
+    expect(process.exitCode ?? 0).toBe(0);
+    const v = JSON.parse(readFileSync(join(root, CANCEL_REQUESTS_DIR, "retry-258-20261129040735"), "utf8")) as { delivery?: string; requestedAt?: string };
+    expect(v.delivery).toBe("258-20261129040735");
+    expect(v.requestedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("resume 验证通过（检查点、没在跑）写请求文件，退出码 0（验收标准 2）", () => {
+    const root = seeded();
+    cancelled(root);
+    const out = run((a) => resume(a, root, deps()), ["258-20261129040735"]);
+    expect(out).toContain("已请求恢复");
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR, "resume-258-20261129040735"))).toBe(true);
+  });
+
+  it("没有控制进程（租约无效）也照写：请求留给下一次 sandpipe run 消费，退出码 0", () => {
+    const root = seeded();
+    cancelled(root);
+    const out = run((a) => retry(a, root, deps({ alive: () => false })), ["258-20261129040735"]);
+    expect(out).toContain("已请求重试");
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR, "retry-258-20261129040735"))).toBe(true);
+  });
+
+  it("重复请求幂等：第二次「已请求」退出码 0、目录快照不变（验收标准 1、2）", () => {
+    const root = seeded();
+    cancelled(root);
+    run((a) => retry(a, root, deps()), ["258-20261129040735"]);
+    run((a) => resume(a, root, deps()), ["258-20261129040735"]);
+    const before = snapshot(root);
+    // 两种请求各写各的文件，第二次各自报「已请求」。 / Each kind writes its own file; the second call of each reports "already requested".
+    expect(run((a) => retry(a, root, deps()), ["258-20261129040735"])).toContain("已经请求过");
+    expect(run((a) => resume(a, root, deps()), ["258-20261129040735"])).toContain("已经请求过");
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("retry / resume 不写 forge、不改本地状态文件：只有请求目录多一个文件（验收标准 1）", () => {
+    const root = seeded();
+    cancelled(root);
+    const before = snapshot(root).filter((f) => !f.startsWith(join(CANCEL_REQUESTS_DIR)));
+    run((a) => retry(a, root, deps()), ["258-20261129040735"]);
+    expect(snapshot(root).filter((f) => !f.startsWith(join(CANCEL_REQUESTS_DIR)))).toEqual(before);
+    // 本地状态没被 CLI 动过（改状态的是控制进程消费请求的时候）。 / The CLI didn't touch the local state (the control process does that when consuming).
+    expect(readDeliveryState(root, "258")).toMatchObject({ phaseResult: "cancelled" });
+  });
+
+  it("不带参数：提示要给交付 ID、退出码 1", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    retry([], tempDir(), deps());
+    resume([], tempDir(), deps());
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls[0]?.[0])).toContain("sandpipe retry");
+    expect(String(err.mock.calls.at(-1)?.[0])).toContain("sandpipe resume");
+  });
+});
+
 describe("英文文案", () => {
+  it("retry / resume 都有英文（setTermLanguage(\"en\")）：拒绝（正在跑）/ 已请求 / 请求写入 + stuck 提示（验收标准 1、2）", () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    // 正在跑（租约有效、phaseResult running）。 / Running (a valid lease, phaseResult running).
+    resume(["258-20261129040735"], root, deps());
+    expect(String(err.mock.calls[0]?.[0])).toContain("stop it first");
+    process.exitCode = 0;
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, phaseResult: "cancelled" });
+    expect(run((a) => retry(a, root, deps()), ["258-20261129040735"])).toContain("Retry of delivery");
+    expect(run((a) => retry(a, root, deps()), ["258-20261129040735"])).toContain("already requested");
+    const resumed = run((a) => resume(a, root, deps()), ["258-20261129040735"]);
+    expect(resumed).toContain("Resume of delivery");
+    expect(resumed).toContain("sandcastle:stuck");
+  });
+
   it("status / runs / inspect 都有英文（setTermLanguage(\"en\")）", () => {
     setTermLanguage("en", {});
     const root = seeded();

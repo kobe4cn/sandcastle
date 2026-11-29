@@ -16,6 +16,9 @@
 // (S08b, #259) lives here too: prDecision honours only the branch's open / merged PRs on the forge; a locally recorded
 // PR number never changes it. The forced crash points (S08d, #261) live here as well: a point hit by
 // SANDCASTLE_CRASH_AT calls process.exit(70) outright, for the e2e to verify the resume step by step (docs/internal/e2e-plan.md).
+// retry / resume 的状态变换（S10d，#281）也在这里：applyRequest 是纯函数，控制进程消费请求只动本地尝试层，不碰 forge。
+// The retry / resume state transform (S10d, #281) lives here too: applyRequest is pure, and consuming a request touches
+// only the local attempt layer, never the forge.
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, type Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { byCodePoint } from "./artifacts.ts";
@@ -58,6 +61,12 @@ export type DeliveryState = {
   artifacts?: { manifestPath: string; sha: string }[];
   /** 外部副作用：已开的 PR（S08b 起恢复时和 forge 对账）。 / External side effects: the opened PR (reconciled against the forge from S08b on). */
   pr?: { id: string; state: string };
+  /**
+   * retry / resume 请求已被控制进程消费、还没开工（S10d，#281）：startDelivery 认领时沿用它的尝试号并去掉这个字段。
+   * / A retry / resume request has been consumed by the control process but not started yet (S10d, #281): startDelivery
+   * claims its attempt number and drops the field.
+   */
+  pending?: "retry" | "resume";
 };
 
 /** 交付结束标记的结果：走完落地（合并或留给人审）为 ok，失败或退回为 failed。 / The end marker's outcome: ok when landing ran through (merged or left for a human), failed otherwise. */
@@ -166,7 +175,26 @@ export function prDecision(open: string | undefined, merged: string | undefined,
  */
 export type CrashPoint = "implement" | "review" | "gate" | "pr";
 
-const CRASH_POINTS: readonly CrashPoint[] = ["implement", "review", "gate", "pr"];
+/** 允许恢复的检查点（S10d，#281 的 resume 按它判）：crashIf 的四个中断点同一张表。 / The resumable checkpoints (what S10d #281's resume accepts): the same table as crashIf's four crash points. */
+export const CRASH_POINTS: readonly CrashPoint[] = ["implement", "review", "gate", "pr"];
+
+/**
+ * 消费 retry / resume 请求后的状态变换（S10d，#281，纯函数）：retry 开一次新尝试——attempt、attempts 各 +1，
+ * 阶段回到起点 implement、结果 running；resume 尝试号不变、阶段保持原值，只有本地已取消（phaseResult cancelled）
+ * 时改回 running，好让 plan 的 cancelledLocally 跳过解除。两路都带上 pending 等 startDelivery 认领（认领时沿用
+ * 尝试号、去掉字段）。只动本地记录：不写 forge、不改标签，saveDeliveryState 另存新尝试的历史、旧尝试的文件不动。
+ * The state transform after consuming a retry / resume request (S10d, #281, pure): a retry opens a new attempt —
+ * attempt and attempts each +1, the phase back to the implement start, the result running; a resume keeps the attempt
+ * number and phase, only turning a locally cancelled phaseResult (cancelled) back to running so plan's cancelledLocally
+ * skip lifts. Both carry pending for startDelivery to claim (it adopts the attempt number and drops the field). Local
+ * records only: no forge writes, no labels; saveDeliveryState files the new attempt's history separately and the old
+ * attempt's file stays untouched.
+ */
+export function applyRequest(kind: "retry" | "resume", s: DeliveryState): DeliveryState {
+  if (kind === "retry")
+    return { ...s, attempt: s.attempt + 1, attempts: s.attempts + 1, phase: "implement", phaseResult: "running", pending: "retry" };
+  return { ...s, phaseResult: s.phaseResult === "cancelled" ? "running" : s.phaseResult, pending: "resume" };
+}
 
 /**
  * 从环境变量读中断点：只认四个值；其他非空值返回 undefined 并警告一次（空串当没设，不警告）。
@@ -241,6 +269,7 @@ function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
   })) return false;
   const pr = fields(s.pr);
   if (s.pr !== undefined && (pr === null || !isStr(pr.id) || !isStr(pr.state))) return false;
+  if (s.pending !== undefined && s.pending !== "retry" && s.pending !== "resume") return false;
   return true;
 }
 
