@@ -473,6 +473,12 @@ async function runGate<R extends ExecResult>(
 // cached paths are removed from copyToWorktree and only packages installed inside the container are restored (copied node_modules etc. come from the host
 // and may lack the container platform's native packages).
 // Each install appends a per-sandbox fingerprint record to env.jsonl (cold / hot, the cache key, the duration) and prints a line; a non-zero exit throws (upstream silently dropped the hook's result) and retryTransient reruns the transient ones.
+/** worktree 和 BASE_REF 一致：没有领先的提交、git status 干净。读不出来按不一致算。 / The worktree matches BASE_REF: no commits ahead and a clean git status. Unreadable counts as not matching. */
+async function pristine(sandbox: Sandbox): Promise<boolean> {
+  const ahead = await sandbox.exec(`git rev-list --count ${BASE_REF}..HEAD`).catch(() => undefined);
+  const status = await sandbox.exec("git status --porcelain").catch(() => undefined);
+  return ahead?.exitCode === 0 && ahead.stdout.trim() === "0" && status?.exitCode === 0 && status.stdout.trim() === "";
+}
 async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate"): Promise<void> {
   // 上游只在传了 hooks 时才设置 safe.directory（sandbox.run 自己也会设），rebase 的 git merge-base 和门槛都在任何 run 之前就跑 git，去掉 hooks 后得自己补。
   // Upstream sets safe.directory only when hooks are passed (sandbox.run sets it too); rebase's git merge-base and the gate run git before any run, so it must be set here once hooks are gone.
@@ -489,6 +495,13 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   const key = cached && runEnv.arch && runEnv.toolchain && lockHash
     ? cacheKey({ arch: runEnv.arch, toolchain: runEnv.toolchain, lockHash, config: runEnv.config })
     : undefined;
+  // 只从可信的 worktree 存缓存（#263 复核）：缓存键不含分支改过的安装脚本、.npmrc 和 agent 动过的 node_modules，从票分支存进去会污染之后所有票的门槛。
+  // 所以要同时满足：缓存路径装之前都不存在（这次是全新安装，不是上次会话留下的）、没有领先 BASE_REF 的提交、工作区干净。
+  // Save only from a trusted worktree (#263 review): the key doesn't cover install scripts or .npmrc changed on a branch, nor node_modules the agent touched, so saving from a ticket branch would poison every later ticket's gate.
+  // So all of these must hold: none of the cached paths existed before the install (a fresh install, not leftovers from an earlier session), no commits ahead of BASE_REF, a clean working tree.
+  const trusted = key && cached
+    ? cached.every((p) => !existsSync(join(sandbox.worktreePath, p))) && (await pristine(sandbox))
+    : false;
   const hit = key && cached ? restoreCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached) : false;
   const t0 = Date.now();
   const r = await sandbox.exec(project.install.onSandboxReady);
@@ -496,7 +509,7 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   // No .stderr property on the Error: it would change what retryTransient matches.
   const err = installError(r);
   if (err) throw new Error(err);
-  if (key && cached && !hit) saveCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached);
+  if (key && cached && !hit && trusted) saveCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached);
   const rec: EnvRecord = {
     kind: "sandbox",
     at: new Date().toISOString(),

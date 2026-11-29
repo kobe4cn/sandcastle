@@ -36,7 +36,7 @@ export default defineProject({
 |---|---|
 | `install.onSandboxReady` | 沙箱建好后装依赖的命令（在 linux 容器里跑） |
 | `install.copyToWorktree` | 可选。从宿主机拷进 worktree 的路径，省掉从头安装 |
-| `install.cache` | 可选。`{ paths: [...] }` 打开依赖缓存：列出的路径不再从宿主机拷进 worktree（只缓存容器里装出来的 linux 包），按 linux 缓存键从用户缓存目录恢复、装成功后存回。删掉缓存目录或去掉这项配置就回到冷启动 |
+| `install.cache` | 可选。`{ paths: [...] }` 打开依赖缓存：列出的路径不再从宿主机拷进 worktree（只缓存容器里装出来的 linux 包），按 linux 缓存键从用户缓存目录恢复、装成功后存回——只从可信的 worktree 存（装之前缓存路径都不存在、没有领先主干的提交、工作区干净），票分支的安装脚本污染不了缓存。删掉缓存目录或去掉这项配置就回到冷启动 |
 | `isolation.env(runId)` | 进沙箱的环境变量：独立的测试库、key 前缀等 |
 | `isolation.cleanup(runId)` | 可选。关沙箱后回收这张票的测试资源 |
 | `isolation.hostEnvFiles` | 可选。config 从宿主机读的 env 文件（相对项目根，比如 `[".env", ".env.test"]`），`sandpipe doctor` 检查它们存在，缺了警告。不写时 doctor 扫 config 源码里引号包着的 `.env` / `.env.*` 路径（不算 `.sandcastle/` 下的和 `*.example` / `*.sample`） |
