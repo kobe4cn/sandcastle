@@ -124,9 +124,14 @@ export function containerCredentialsCleared(agentApp: boolean, extra?: readonly 
  * The full credential set (S05d2, #254): the valued keys of .sandcastle/.env ∪ Claude's two credential keys (always blanked in
  * the container-level env whether or not .env lists them) ∪ the forge's token key (for the installation token agentApp mints,
  * #188). Sorted and deduped. main.ts feeds it to phaseCredentials to compute each phase's allowed keys.
+ * exclude 里的键（main.ts 传 [project.notify.env]）不进全集：宿主机用的凭据（ADR 0004）永远清空、不注入，任何阶段都不允许（fail-closed）。
+ * Keys in exclude (main.ts passes [project.notify.env]) stay out of the universe: host-side credentials (ADR 0004) are
+ * always blanked and never injected, allowed for no phase (fail-closed).
  */
-export function credentialUniverse(tokenEnv?: string): string[] {
-  return [...new Set([...Object.keys(sandcastleEnv()), ...CLAUDE_CREDENTIALS, ...(tokenEnv ? [tokenEnv] : [])])].sort();
+export function credentialUniverse(tokenEnv?: string, exclude: readonly string[] = []): string[] {
+  const out = new Set([...Object.keys(sandcastleEnv()), ...CLAUDE_CREDENTIALS, ...(tokenEnv ? [tokenEnv] : [])]);
+  for (const k of exclude) out.delete(k);
+  return [...out].sort();
 }
 
 /**
@@ -426,6 +431,7 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * allowed（S05d2，#254，配了 runPolicy.credentials.allow 时 runAgent 传入的本阶段允许凭据，键→现读的值，允许了但当前没有值的键值是 ""）：
  * 受管键（credentialUniverse）里本阶段允许且有值的每个都走同样的 read/export 从 stdin 注入，其余受管键全部 `env -u`；
  * ghToken 的键不在 allowed 里时不并入（token 不进这次会话）。第三方档案仍不给 Claude 的两个键，和清单无关。
+ * exclude（main.ts 传 [project.notify.env]）里的键算受管、总被 `env -u`，即使 allowed 里带了也不注入（fail-closed，ADR 0004）。
  * 参数不传（没配清单）时命令行和 stdin 与原来逐字相同。
  *
  * Profile env goes in front of the command because sandbox.run in createSandbox ignores the agent provider's env: `env -u … K=V claude --settings … …`,
@@ -442,7 +448,8 @@ export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution
  * allowed (S05d2, #254, the phase's allowed credentials runAgent passes when runPolicy.credentials.allow is configured, key → freshly read value, ""
  * for a key allowed but currently without one): every managed key (credentialUniverse) allowed for this phase with a value goes over stdin through the
  * same read/export, and every other managed key is `env -u`'d; when ghToken's key isn't in allowed the token stays out of this session. Third-party
- * profiles still never get Claude's two keys, list or not. Without the parameter (no list configured) the command line and stdin are byte-for-byte as before.
+ * profiles still never get Claude's two keys, list or not. Keys in exclude (main.ts passes [project.notify.env]) count as managed and are always
+ * `env -u`'d, never injected even when allowed carries them (fail-closed, ADR 0004). Without the parameter (no list configured) the command line and stdin are byte-for-byte as before.
  */
 export function agentFor(
   profile: Profile,
@@ -451,6 +458,7 @@ export function agentFor(
   onModelUsage?: (mu: Record<string, ModelUsageEntry>) => void,
   ghToken?: string,
   allowed?: Record<string, string>,
+  exclude: readonly string[] = [],
 ): sandcastle.AgentProvider {
   const base = sandcastle.claudeCode(profile.model, { env, ...(profile.effort ? { effort: profile.effort } : {}) });
   // SANDCASTLE_PHASE 给 .claude/hooks/sandcastle-context.mjs：上下文到预算时按阶段给出不同的收尾要求。
@@ -498,13 +506,16 @@ export function agentFor(
       // uses forge.tokenEnv, while GH_TOKEN always counts as managed (GitHub's token key; GitLab has no agentApp, and env -u on a key
       // absent from the container is a no-op), so an excluded key is unset in the session rather than the container's empty string.
       if (allowed !== undefined) {
-        const managed = [...new Set([...credentialUniverse("GH_TOKEN"), ...Object.keys(allowed)])].sort();
+        // exclude（main 传 [project.notify.env]）的键算受管、总被 env -u，无论 allowed 里有没有都不注入（fail-closed，ADR 0004）。
+        // Keys in exclude (main passes [project.notify.env]) count as managed and are always env -u'd, never injected
+        // whether or not allowed carries them (fail-closed, ADR 0004).
+        const managed = [...new Set([...credentialUniverse("GH_TOKEN"), ...Object.keys(allowed), ...exclude])].sort();
         const given = new Map<string, string>();
         for (const k of managed) {
-          if (!allowed[k] || (profile.thirdParty && (CLAUDE_CREDENTIALS as readonly string[]).includes(k))) continue;
+          if (!allowed[k] || exclude.includes(k) || (profile.thirdParty && (CLAUDE_CREDENTIALS as readonly string[]).includes(k))) continue;
           given.set(k, allowed[k]);
         }
-        if (ghToken && allowed.GH_TOKEN !== undefined) given.set("GH_TOKEN", ghToken);
+        if (ghToken && allowed.GH_TOKEN !== undefined && !exclude.includes("GH_TOKEN")) given.set("GH_TOKEN", ghToken);
         const entries = [...given];
         const reads = entries.map((_, i) => `IFS= read -r __c${i}; `).join("");
         const exports = entries.length > 0 ? `export ${entries.map(([k], i) => `${k}="$__c${i}"`).join(" ")}; ` : "";

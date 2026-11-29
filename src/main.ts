@@ -330,7 +330,7 @@ async function runAgent<T extends AgentRun>(
       // 不配时 undefined，agentFor 的命令行和 stdin 与原来逐字相同。
       // allowedCredentials (S05d2, #254): with the list configured, passes this phase's allowed credentials — agentFor
       // injects them over stdin and env -u's the rest; undefined without it, leaving agentFor's command line and stdin byte-for-byte as before.
-      return fn(agentFor(p, { ...claudeEnv, ...env }, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase)));
+      return fn(agentFor(p, { ...claudeEnv, ...env }, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]));
     },
     (p, r) => usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage)),
   );
@@ -562,7 +562,7 @@ const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], proje
  */
 function allowedCredentials(phase: Phase): Record<string, string> | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
-  const universe = credentialUniverse(project.forge.tokenEnv);
+  const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
   const keys = phaseCredentials(project.runPolicy, universe).byPhase[phase];
   const fresh = sandcastleEnv();
   return Object.fromEntries(keys.map((k) => [k, fresh[k] ?? ""]));
@@ -580,7 +580,7 @@ function allowedCredentials(phase: Phase): Record<string, string> | undefined {
  */
 function credentialsToClear(): readonly string[] | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
-  const universe = credentialUniverse(project.forge.tokenEnv);
+  const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
   return credentialKeysToClear(universe, phaseCredentials(project.runPolicy, universe).containerKeys);
 }
 
@@ -601,8 +601,8 @@ function credentialsToClear(): readonly string[] | undefined {
  */
 function gateCredentialHead(plain: Record<string, string>): { head: string; stdin: string } | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
-  const universe = credentialUniverse(project.forge.tokenEnv);
-  const managed = new Set(universe);
+  const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
+  const managed = new Set([...universe, project.notify.env]);
   const allowed = new Set(phaseCredentials(project.runPolicy, universe).byPhase.gate);
   const fresh = sandcastleEnv();
   const inject: Record<string, string> = {};
@@ -615,7 +615,7 @@ function gateCredentialHead(plain: Record<string, string>): { head: string; stdi
     if (allowed.has(k) && inject[k] === undefined && fresh[k]) inject[k] = fresh[k];
   }
   const se = stdinEnv(inject);
-  const envLine = [...universe.filter((k) => !(k in inject)).map((k) => `-u ${k}`), ...Object.entries(keep).map(([k, v]) => `${k}=${shellQuote(v)}`)].join(" ");
+  const envLine = [...[...managed].sort().filter((k) => !(k in inject)).map((k) => `-u ${k}`), ...Object.entries(keep).map(([k, v]) => `${k}=${shellQuote(v)}`)].join(" ");
   return { head: `${se.prefix}${se.stdin ? "exec " : ""}env ${envLine}`, stdin: se.stdin };
 }
 
