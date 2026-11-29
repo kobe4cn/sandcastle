@@ -107,6 +107,7 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 | `sandpipe runs` | 只读按时间列出交付和各次尝试（含已结束的），每行带最后一条失败事件的类别 |
 | `sandpipe inspect <交付 ID>` | 只读看一个交付：各次尝试、失败事件和产物清单校验；ID 没有本地记录时退出码为 1 |
 | `sandpipe report [<票号>]` | 只读：把本地产物索引渲染成一份静态 HTML 报告写到 `.sandcastle/logs/reports/`（`<票号>.html`，不传票号写 `all.html`）——各次交付与尝试的阶段、结果和清单校验结论，失败事件（类别、原因、证据、退出码），相对路径引用的截图、`RESULT.md` 等报告文件和会话 / 门槛日志链接；结束时打印报告路径（票号非数字退出码 1，没有数据只提示、退出码 0） |
+| `sandpipe cancel <交付 ID>` | 停一个在跑交付的当前尝试，证据全保留（worktree、分支、产物、日志、交付状态）；幂等——已取消 / 已结束的交付、重复 cancel 只提示（退出码 0），没有控制进程在跑时也只说明（退出码 0）；交付不存在退出码 1 |
 | `sandpipe baseline` | 对 `origin/main` 跑一次完整门槛，只报告 |
 | `sandpipe update` | 把 `.claude/` 下本工具的文件刷成当前版本，和模板不同的按 onboard 的规则询问；装过全局 skill 的话一起刷新 |
 | `sandpipe skill` | 把 `/prep-ticket` 装到 `~/.claude/skills/`，没接入 sandcastle 的仓库也能用（同名时它盖过项目里的那份，`update` 会顺带刷新） |

@@ -1048,6 +1048,20 @@ async function cleanupClosedIssues() {
 }
 
 /**
+ * 这张票的本地状态是不是「当前交付已被 cancel 命令取消」（S10c，#280）：plan 用它跳过，直到 retry / resume（#213
+ * 的后续子票）把状态换掉。phase 已是 ended 的不算（交付走完了）；本地状态读不回按没取消——本地状态可丢，丢了只会
+ * 导向多跑、不会导向放行合并（ADR 0009）。
+ * Whether this ticket's local state says "its current delivery was cancelled by the cancel command" (S10c, #280):
+ * plan skips on it until retry / resume (a follow-up of #213) replaces the state. A phase already ended doesn't count
+ * (that delivery finished); an unreadable local state counts as not cancelled — local state is disposable, and losing
+ * it can only lead to an extra run, never to a merged gate bypass (ADR 0009).
+ */
+function cancelledLocally(n: number): boolean {
+  const local = readDeliveryState(process.cwd(), String(n));
+  return local !== null && local.phaseResult === "cancelled" && local.phase !== "ended";
+}
+
+/**
  * 能在 main 上开工、且可以并行的票，按编号从小到大。
  * blocker 没关（包括已开 PR 未合并）的跳过；和已选的票、或等人审（pr-open）的票改同一个文件的跳过，
  * 所以冲突时总是编号小的先做，等人审的 PR 合入或关闭前不会有第二个 PR 改同一个文件。
@@ -1079,7 +1093,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     for (const f of changedFiles(r.body, APPEND_ONLY).files) if (!taken.has(f)) taken.set(f, r.number);
   }
   const picked: Issue[] = [];
-  for (const issue of candidates.filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c)).sort(byUrgency)) {
+  for (const issue of candidates.filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c) && !cancelledLocally(c.number)).sort(byUrgency)) {
     if (holdUntrusted(issue, quiet)) continue;
     const missing = missingBlockers(issue.body);
     if (missing.length > 0) {
@@ -3122,6 +3136,8 @@ const busy = () => running.size - ciWaiting.size;
  * its slot).
  */
 const cancels = new Map<string, AbortController>();
+/** 取消请求的扫描间隔（毫秒）。 / The cancel-request scan interval (ms). */
+const CANCEL_SCAN_MS = 5000;
 
 /**
  * 扫一次取消请求目录（S10c，#280 的控制进程侧，定时器每 5 秒调一次）：`cancel-<交付 ID>` 对上正在跑的票（它本地
@@ -3193,6 +3209,9 @@ function onAuthCapped() {
  */
 function start(issue: Issue, resume = false) {
   running.set(issue.id, issue);
+  // 取消控制器随票建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
+  // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
+  cancels.set(issue.id, new AbortController());
   void (async () => {
     // 撞上限额的票等重置后在原分支上重跑，不打 stuck。接着等合并的票（resume）不 build。
     // 认证失效（#62 之三）在最外层等：凭据换过或满 30 分钟后在原分支上重跑，限额等待和临时错误重试都在它里面；不算失败、不打 stuck。
@@ -3220,6 +3239,29 @@ function start(issue: Issue, resume = false) {
             onCap: onAuthCapped,
           }),
         ]);
+    // 取消分支（S10c，#280）：cancel 请求文件已 abort 这张票的 controller，build 的 reject 落在这里收尾——记一条
+    // cancelled 事件、本地状态写 phaseResult "cancelled"（phase 保持原值）、删请求文件，然后直接 return：不走下面的
+    // withHost / land，否则会进 landTicket 的 rejected 分支打 stuck、盖掉 cancelled（#213 定了取消不打 stuck、不写
+    // forge）。只看 signal.aborted，不靠错误分类（abort 的 reject 可能被 Effect 包成 FiberFailure）。resume 的票
+    // （outcome 为 undefined）和已 fulfilled 进落地的票不受影响，请求文件由扫描定时器在票让出空位后删掉。
+    // The cancel branch (S10c, #280): a cancel request file has aborted this ticket's controller and build's rejection
+    // lands here for wrap-up — record one cancelled event, write phaseResult "cancelled" into the local state (phase
+    // keeps its value), delete the request file, then return outright: never reach withHost / land below, which would
+    // take landTicket's rejected branch, label stuck and overwrite cancelled (#213 decided a cancel neither labels
+    // stuck nor writes the forge). Only signal.aborted counts, never error classification (an abort's rejection may be
+    // wrapped by Effect as a FiberFailure). Resumed tickets (outcome undefined) and ones already fulfilled into landing
+    // are unaffected; their request file is deleted by the scan timer once the ticket frees its slot.
+    if (!resume && cancels.get(issue.id)?.signal.aborted && outcome?.status === "rejected") {
+      const local = readDeliveryState(process.cwd(), issue.id);
+      recordIssueFailure(outcome.reason, { issue: issue.id, phase: local?.phase ?? "build", class: "cancelled", reason: "cancel 命令", state: local });
+      if (local !== null) {
+        saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
+        // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
+        rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, `cancel-${local.delivery}`), { force: true });
+      }
+      console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：worktree、分支、产物、日志`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: worktree, branch, artifacts, logs`));
+      return;
+    }
     // 落地在宿主机上做：用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。
     // 每张票单独兜底：一张票落地出错（网络、人在运行中途合并或删了分支等）不让整个运行崩掉。
     // Landing happens on the host with the host's git / forge credentials; the sandbox has no write access to the repo.
@@ -3257,6 +3299,8 @@ function start(issue: Issue, resume = false) {
     })
     .finally(() => {
       running.delete(issue.id);
+      // 取消控制器随票清掉（S10c，#280）：map 不留已结束票的条目。 / Drop the cancel controller with the ticket (S10c, #280): the map keeps no entry for a finished ticket.
+      cancels.delete(issue.id);
       console.log(t(`  ⇢ #${issue.id} 让出空位（还有 ${running.size} 张在做）`, `  ⇢ #${issue.id} freed its slot (${running.size} still running)`));
       signalSlotFreed();
     });
@@ -3516,6 +3560,11 @@ process.on("exit", runLock.release);
 // reports); never part of the takeover decision — a live but stuck process isn't taken over either. Write
 // failures only warn inside heartbeat.
 setInterval(runLock.heartbeat, LEASE_HEARTBEAT_MS).unref();
+// 取消请求扫描（S10c，#280）：unref 的定时器每 5 秒扫一次请求目录，对上正在跑的票就 abort 它的 controller；
+// unref 让它不挡进程退出（和心跳同一个写法）。
+// The cancel-request scan (S10c, #280): an unref'd timer scans the request directory every 5 s and aborts a running
+// ticket's controller on a match; unref keeps it from holding the process open (same style as the heartbeat).
+setInterval(scanCancelRequests, CANCEL_SCAN_MS).unref();
 // 每次现取：心跳会换掉租约对象，startDelivery 记 resource 要拿最新的 heartbeatAt。runLock 是 const，箭头函数里
 // ok 的收窄还在。 / Fetched fresh each time: heartbeats swap the lease object, and startDelivery recording resource
 // needs the latest heartbeatAt. runLock is const, so the ok narrowing survives inside the arrow.
