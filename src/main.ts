@@ -121,7 +121,7 @@ import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./s
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
-import { attempt, envPrefix, gateCredentialCommand, gitRemote, gitRemoteOrThrow, sh, shellQuote, trySh } from "./shell.ts";
+import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitRemote, gitRemoteOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 
 // ---------------------------------------------------------------------------
@@ -1781,13 +1781,16 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // and reruns the gate if needed. Saves a full test run and doesn't take a slot in the full gate queue.
     if (!merge) {
       // 配了清单时（S05d2，#254）typecheck 同样只拿 gate 阶段允许的凭据、经 exec 的 stdin 注入；这条命令本来就没有
-      // envPrefix，plain 为空。不配时命令与现在逐字相同、不传 stdin。
+      // envPrefix，plain 为空。配了清单时整条 typecheck 包进 sh -c（gatedShellCommand），否则 head 里的 exec 换掉 shell 后
+      // `|| { tail …; exit 1; }` 不执行、复合命令 && 之后不跑。不配时命令与现在逐字相同、不传 stdin。
       // With the list configured (S05d2, #254) the typecheck likewise gets only the gate phase's allowed credentials,
-      // over exec's stdin; this command never had an envPrefix, so plain is empty. Without it the command is byte-for-byte
-      // today's and no stdin is passed.
+      // over exec's stdin; this command never had an envPrefix, so plain is empty. With the list the whole typecheck is
+      // wrapped in sh -c (gatedShellCommand); otherwise the head's exec replaces the shell and `|| { tail …; exit 1; }`
+      // never runs, nor anything after && in a compound command. Without it the command is byte-for-byte today's and no
+      // stdin is passed.
       const typecheck = `${project.gate.typecheck} > /tmp/rebase-typecheck.log 2>&1 || { tail -40 /tmp/rebase-typecheck.log; exit 1; }`;
       const cred = gateCredentialHead({});
-      const tc = await sandbox.exec(cred ? `${cred.head} ${typecheck}` : typecheck, cred ? { stdin: cred.stdin } : undefined);
+      const tc = await sandbox.exec(gatedShellCommand(cred, typecheck), cred ? { stdin: cred.stdin } : undefined);
       if (tc.exitCode !== 0) {
         return { ok: false, reason: M.rebaseTypecheckFailed(tc.stdout.slice(-2000)) };
       }

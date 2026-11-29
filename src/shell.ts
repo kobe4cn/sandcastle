@@ -152,3 +152,16 @@ export function gateCredentialCommand(
   const envLine = [...managed.filter((k) => !(k in inject)).map((k) => `-u ${k}`), ...Object.entries(keep).map(([k, v]) => `${k}=${shellQuote(v)}`)].join(" ");
   return { head: `${se.prefix}${se.stdin ? "exec " : ""}env ${envLine}`, stdin: se.stdin };
 }
+
+/**
+ * 门槛凭据头 + 裸命令（S05d2，#254，纯函数）：cred 为 undefined（不配清单）时命令逐字不变；配了清单时整条命令包进
+ * `sh -c '<命令>'` 接在 head 后面。命令自带重定向、`||`、`&&`（例如 rebase 后的 typecheck）时必须这样：head 里的 `exec`
+ * 会把 shell 换成 env，裸接时 `|| { tail …; exit 1; }` 不执行、`&&` 之后不跑；`env -u` 也只管第一个简单命令。
+ * Gate credential head + bare command (S05d2, #254, pure): with cred undefined (no list configured) the command is
+ * byte-for-byte unchanged; with the list configured the whole command is wrapped in `sh -c '<command>'` after the head.
+ * Needed when the command carries redirects, `||` or `&&` (e.g. the post-rebase typecheck): the head's `exec` replaces
+ * the shell with env, so appended bare the `|| { tail …; exit 1; }` never runs and nothing after `&&` runs; `env -u`
+ * would also cover only the first simple command.
+ */
+export const gatedShellCommand = (cred: { head: string } | undefined, command: string): string =>
+  cred ? `${cred.head} sh -c ${shellQuote(command)}` : command;
