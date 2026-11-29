@@ -17,7 +17,7 @@ describe("checkCapabilities", () => {
     );
   });
 
-  it("Podman 上资源三项（S02）和时长三项（S03）算 implemented，网络算 unsupported", () => {
+  it("Podman 上资源三项（S02）、时长三项（S03）和网络（S04b）算 implemented", () => {
     const reports = checkCapabilities(resolveRunPolicy({ mode: "enforce", resources: { cpus: 2, memoryMb: 2048, pids: 512 }, timeouts: { commandS: 600, stageS: 3600, ticketS: 7200 }, network: { mode: "internal" } }), podman);
     expect(reports).toContainEqual({ key: "resources.cpus", value: "2", status: "implemented" });
     expect(reports).toContainEqual({ key: "resources.memoryMb", value: "2048", status: "implemented" });
@@ -25,7 +25,7 @@ describe("checkCapabilities", () => {
     expect(reports).toContainEqual({ key: "timeouts.commandS", value: "600", status: "implemented" });
     expect(reports).toContainEqual({ key: "timeouts.stageS", value: "3600", status: "implemented" });
     expect(reports).toContainEqual({ key: "timeouts.ticketS", value: "7200", status: "implemented" });
-    expect(reports).toContainEqual({ key: "network.mode", value: "internal", status: "unsupported" });
+    expect(reports).toContainEqual({ key: "network.mode", value: "internal", status: "implemented" });
   });
 
   it("resources: {} 不产生条目（解析后子对象带着键、值是 undefined）", () => {
@@ -60,14 +60,14 @@ describe("checkCapabilities", () => {
 });
 
 describe("blockingCapabilities", () => {
-  it("Podman 上配了 network.mode：enforce 阻断、compat 不阻断；资源限额和时长不阻断", () => {
-    const limits = resolveRunPolicy({ mode: "enforce", resources: { memoryMb: 2048 }, timeouts: { commandS: 600 } });
+  it("Podman 上配了 credentials.allow：enforce 阻断、compat 不阻断；资源限额、时长和网络不阻断", () => {
+    const limits = resolveRunPolicy({ mode: "enforce", resources: { memoryMb: 2048 }, timeouts: { commandS: 600 }, network: { mode: "internal" } });
     expect(blockingCapabilities(limits, checkCapabilities(limits, podman))).toEqual([]);
-    const enforce = resolveRunPolicy({ mode: "enforce", network: { mode: "internal" } });
+    const enforce = resolveRunPolicy({ mode: "enforce", credentials: { allow: { review: [] } } });
     expect(blockingCapabilities(enforce, checkCapabilities(enforce, podman))).toEqual([
-      { key: "network.mode", value: "internal", status: "unsupported" },
+      { key: "credentials.allow", value: "review", status: "unsupported" },
     ]);
-    const compat = resolveRunPolicy({ mode: "compat", network: { mode: "internal" } });
+    const compat = resolveRunPolicy({ mode: "compat", credentials: { allow: { review: [] } } });
     expect(blockingCapabilities(compat, checkCapabilities(compat, podman))).toEqual([]);
   });
 

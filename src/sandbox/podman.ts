@@ -43,6 +43,7 @@ import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
 import { type MountsMode, planMounts } from "./mounts.ts";
+import { ensureEgress, type NetworkMode, proxyEnv } from "./network.ts";
 
 /** limitedPodman 的选项：只有本仓库用到的部分，加上限额。 / limitedPodman options: only what this repo uses, plus limits. */
 export interface LimitedPodmanOptions {
@@ -55,6 +56,8 @@ export interface LimitedPodmanOptions {
   commandS?: number;
   /** 挂载模式（runPolicy.mounts.mode，S04a #218）：minimal 时按 mounts.ts 的 planMounts 收窄。 / Mount mode (runPolicy.mounts.mode, S04a #218): minimal narrows per planMounts in mounts.ts. */
   mountsMode?: MountsMode;
+  /** 网络模式（runPolicy.network.mode，S04b #219）：internal 时接 internal 网络、经出口代理出网（network.ts）。 / Network mode (runPolicy.network.mode, S04b #219): internal joins the internal network and gets out only via the egress proxy (network.ts). */
+  networkMode?: NetworkMode;
 }
 
 /** cgroup 超限计数：oom 是 memory.events 的 oom_kill，pids 是 pids.events 的 max。 / cgroup limit counters: oom_kill from memory.events, max from pids.events. */
@@ -136,6 +139,8 @@ export function runArgs(o: {
   cpus?: number;
   memoryMb?: number;
   pids?: number;
+  /** 只接这一张网络（internal 模式）；不给就用 podman 默认网络。 / Join only this network (internal mode); podman's default network when absent. */
+  network?: string;
 }): string[] {
   const limits = [
     ...(o.cpus !== undefined ? ["--cpus", String(o.cpus)] : []),
@@ -146,6 +151,7 @@ export function runArgs(o: {
     "run", "-d", "--init", "--name", o.name,
     "--user", `${UID}:${GID}`, `--userns=keep-id:uid=${UID},gid=${GID}`,
     ...limits,
+    ...(o.network !== undefined ? ["--network", o.network] : []),
     "-w", o.workdir,
     ...Object.entries(o.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     // /dev/null 盖凭据文件（S04a）：不加 :z，免得 SELinux 给设备文件重打标签。 / /dev/null covering a credential file (S04a): no :z, so SELinux never relabels the device.
@@ -245,7 +251,13 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
         throw new Error(`Image '${image}' not found locally. Build it first with 'podman build -t ${image} .'`);
       });
       const mounts = actualMounts(co, options.mountsMode ?? "default");
-      await run(runArgs({ name, image, workdir, env: { ...co.env, HOME }, mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids }));
+      // internal 网络（S04b）：先确保出口代理就绪（每个进程一次），容器只接 internal 网络，代理地址经环境变量给进去。代理容器退出时一起删。
+      // Internal network (S04b): make sure the egress proxy is up first (once per process); the container joins only the internal network and gets the proxy address via env. The proxy is removed on exit too.
+      const egress = options.networkMode === "internal"
+        ? await ensureEgress(run, { hostRepoPath: co.hostRepoPath, image, onCreated: (proxy) => { open.add(proxy); hookExit(); } })
+        : undefined;
+      const env = { ...co.env, ...(egress ? proxyEnv(egress.proxy) : {}), HOME };
+      await run(runArgs({ name, image, workdir, env, mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids, network: egress?.network }));
       open.add(name);
       hookExit();
 

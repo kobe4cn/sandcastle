@@ -474,10 +474,10 @@ function resolveInstall(raw: ProjectProfile["install"]): Project["install"] {
 }
 
 /**
- * 默认沙箱（S02，#205；S03，#206；S04a，#218）：配了内存或 PID 限额、任一项时长限制、或 mounts.mode 为 minimal 时用仓库内的 limitedPodman（上游没有这两项限额，
+ * 默认沙箱（S02，#205；S03，#206；S04a，#218；S04b，#219）：配了内存或 PID 限额、任一项时长限制、mounts.mode 为 minimal 或 network.mode 为 internal 时用仓库内的 limitedPodman（上游没有这两项限额，
  * 也加不了 --init 和单条命令超时），否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，compat 只决定落实不了时拦不拦。
  * 阶段和单票时长（stageS / ticketS）由 main 用 AbortSignal 施加（sandbox/deadline.ts），这里换 provider 只为 --init 和退出时删容器。
- * The default sandbox (S02, #205; S03, #206; S04a, #218): with a memory or PID limit, any time limit, or mounts.mode minimal configured, use the in-repo limitedPodman (upstream has neither
+ * The default sandbox (S02, #205; S03, #206; S04a, #218; S04b, #219): with a memory or PID limit, any time limit, mounts.mode minimal or network.mode internal configured, use the in-repo limitedPodman (upstream has neither
  * limit and can't add --init or per-command timeouts); otherwise upstream podman() as before. cpus is passed either way. Both modes apply what's configured — the project wrote the
  * limits; compat only decides whether an item that can't be honored blocks.
  * Stage and ticket limits (stageS / ticketS) are applied by main via AbortSignal (sandbox/deadline.ts); switching provider here is only for --init and removing containers on exit.
@@ -487,8 +487,10 @@ function defaultSandbox(policy: ResolvedRunPolicy): (env: Record<string, string>
   const { commandS, stageS, ticketS } = policy.timeouts ?? {};
   // 挂载收窄（S04a，#218）也只有仓库内 provider 做得到：上游的 -v 参数改不了。 / Mount narrowing (S04a, #218) needs the in-repo provider too: upstream's -v arguments can't be changed.
   const mountsMode = policy.mounts?.mode ?? "default";
-  if (memoryMb !== undefined || pids !== undefined || commandS !== undefined || stageS !== undefined || ticketS !== undefined || mountsMode !== "default") {
-    return (env) => limitedPodman({ env, cpus, memoryMb, pids, commandS, mountsMode });
+  // 网络策略（S04b，#219）同样只有仓库内 provider 做得到：上游不能指定网络。 / The network policy (S04b, #219) needs the in-repo provider too: upstream can't pick the network.
+  const networkMode = policy.network?.mode ?? "default";
+  if (memoryMb !== undefined || pids !== undefined || commandS !== undefined || stageS !== undefined || ticketS !== undefined || mountsMode !== "default" || networkMode !== "default") {
+    return (env) => limitedPodman({ env, cpus, memoryMb, pids, commandS, mountsMode, networkMode });
   }
   return (env) => podman({ env, cpus });
 }
