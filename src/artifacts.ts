@@ -16,6 +16,11 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { writeJsonAtomic } from "./delivery-state.ts";
+// 两个模块已经在互相引值（这里引 delivery-state 的 writeJsonAtomic，那边引本模块的 byCodePoint），DeliveryState
+// 只当类型用，按类型引（编译后擦掉）不给运行时的环再加一条边。 / The two modules already import values from each
+// other (this one takes writeJsonAtomic from delivery-state, that one takes byCodePoint from here); DeliveryState is
+// used as a type only, and a type import (erased after compilation) adds no edge to the runtime cycle.
+import type { DeliveryState } from "./delivery-state.ts";
 import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 
 /** 产物根目录（仓库根下）。 / The artifacts root (under the repo root). */
@@ -167,6 +172,26 @@ export function verifyArtifactRefs(
     if (!check.ok) return { ok: false, reason: `${check.reason} (${ref.manifestPath})` };
   }
   return { ok: true };
+}
+
+/**
+ * 恢复合并前的整体判定（S09c-3，#291，resumeMerging 用）：本地交付状态整份丢失（readDeliveryState 返回 null——
+ * 换机器、清掉 `.sandcastle/`、升级前就带 merging 的票）不过关（ADR 0009「本地状态丢失只会触发重新验证，不能让
+ * 任何结果被当成通过」）；状态在但没记产物（同机器没做浏览器验收的正常续跑）直接通过；记了产物就按
+ * verifyArtifactRefs 校验。
+ * The overall verdict before resuming a merge (S09c-3, #291, used by resumeMerging): a wholly missing local delivery
+ * state (readDeliveryState returning null — another machine, a wiped `.sandcastle/`, a ticket already labelled merging
+ * before the upgrade) fails (ADR 0009: "losing local state may only trigger revalidation; no result may count as
+ * passed on the strength of it"); a state with no recorded artifacts (an ordinary same-machine resume without a
+ * browser check) passes outright; recorded artifacts go through verifyArtifactRefs.
+ */
+export function resumeMergeVerdict(
+  local: DeliveryState | null,
+  store: ArtifactStore = localArtifactStore(process.cwd()),
+): ManifestCheck {
+  if (local === null) return { ok: false, reason: "local delivery state missing" };
+  if (!local.artifacts?.length) return { ok: true };
+  return verifyArtifactRefs(local.artifacts, store);
 }
 
 /**
