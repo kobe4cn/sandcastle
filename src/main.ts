@@ -100,8 +100,8 @@ import {
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
 import { messages } from "./i18n.ts";
-import { createNotifier, type Notifier, readNotifyUrl } from "./notify.ts";
-import { redactKnown, redactingForge, registerSecret, setRedaction } from "./redact.ts";
+import { createNotifier, readNotifyUrl } from "./notify.ts";
+import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
@@ -158,7 +158,7 @@ const forge = redactingForge(project.forge, redactKnown);
  * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output).
  */
 const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
-const notifier: Notifier = (e) => notifyInner({ ...e, reason: redactKnown(e.reason) });
+const notifier = redactingNotifier(notifyInner, redactKnown);
 
 // agent 多久没输出算卡死：库默认 600 秒，太短（门槛失败后的 fix 会话要在后台重跑慢测试，等通知期间没有输出）。
 // How long without agent output counts as stuck: the library default of 600 seconds is too short (fix sessions after a failed gate rerun slow tests in the background with no output while waiting).
