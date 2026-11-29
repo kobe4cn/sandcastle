@@ -76,7 +76,7 @@
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { cpus, loadavg, tmpdir } from "node:os";
+import { cpus, loadavg } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
@@ -109,6 +109,7 @@ import {
   deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries, prDecision,
   readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
+import { buildManifest, localArtifactStore, sha256File } from "./artifacts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
@@ -356,24 +357,61 @@ async function dropTestResources(runId: string) {
   }
 }
 
-// 浏览器验收的产物：implementer 写在 worktree 的 .browser-check/（.gitignore 忽略），
-// 关沙箱前拷到宿主机，开 PR 时把截图用 `gh --attach` 上传（正文 Browser check 一节里引用了路径，gh 改写成上传地址、显示在那里）、RESULT.md 写进正文。
-// Browser check output: the implementer writes it to .browser-check/ in the worktree (ignored by .gitignore);
-// it's copied to the host before the sandbox closes, and when opening the PR screenshots are uploaded with `gh --attach`
-// (the Browser check section of the body references their paths, which gh rewrites to the uploaded addresses so they show there) and RESULT.md goes into the body.
+// 浏览器验收的产物：implementer 写在 worktree 的 .browser-check/（.gitignore 忽略），关沙箱前拷到项目里的
+// `.sandcastle/artifacts/<票>/<交付>/<尝试>/`（S08c，#260，之前是系统临时目录），带 manifest.json 绑定这次交付的
+// SHA 证据（headSha / reviewedSha / browserAt，见 artifacts.ts）；开 PR 时把截图用 `gh --attach` 上传（正文
+// Browser check 一节里引用了路径，gh 改写成上传地址、显示在那里）、RESULT.md 写进正文。清单只是证据，不参与
+// 任何门槛判定（ADR 0005 的过期判定不动），按日志规则（14 天）由 pruneLogDir 清理。
+// Browser check output: the implementer writes it to .browser-check/ in the worktree (ignored by .gitignore); before
+// the sandbox closes it's copied into the project's `.sandcastle/artifacts/<issue>/<delivery>/<attempt>/` (S08c, #260;
+// previously the system temp directory), with a manifest.json binding this delivery's SHA evidence (headSha /
+// reviewedSha / browserAt, see artifacts.ts); when opening the PR screenshots are uploaded with `gh --attach` (the
+// Browser check section of the body references their paths, which gh rewrites to the uploaded addresses so they show
+// there) and RESULT.md goes into the body. The manifest is evidence only and feeds no gate decision (ADR 0005's
+// staleness rules stay put); pruneLogDir prunes it by the log rules (14 days).
 const BROWSER_DIR = ".browser-check";
-const SHOTS_ROOT = join(tmpdir(), "sandcastle-browser-check");
 
-function collectBrowserCheck(worktreePath: string, issueId: string): BrowserCheck | undefined {
+/** collectBrowserCheck 的产物绑定（S08c）：交付 ID / 尝试号取不到时由它兜底成 unknown / 1。 / The delivery binding for collectBrowserCheck (S08c): it falls back to unknown / 1 when the id or attempt is unavailable. */
+type CheckBinding = { delivery?: string; attempt?: number; headSha?: string; browserAt?: string; reviewedSha?: string };
+/** 收集结果：BrowserCheck 之外多带清单的路径和校验值（没写成就不带）。 / The collected result: BrowserCheck plus the manifest's path and checksum (absent when it couldn't be written). */
+type CollectedCheck = BrowserCheck & { manifest?: { manifestPath: string; sha: string } };
+
+function collectBrowserCheck(worktreePath: string, issueId: string, binding: CheckBinding = {}): CollectedCheck | undefined {
   const from = join(worktreePath, BROWSER_DIR);
   if (!existsSync(from)) return undefined;
-  const to = join(SHOTS_ROOT, `issue-${issueId}`);
+  // 交付 ID / 尝试号取不到（调用方没接交付状态）时落在 unknown / 1，产物照存：目录按交付分层只是归档，不参与判定。
+  // An unavailable id / attempt (the caller didn't wire the delivery state) lands under unknown / 1; the output is still stored — the per-delivery layout is an archive only and feeds no decision.
+  const delivery = binding.delivery ?? "unknown";
+  const attempt = binding.attempt ?? 1;
+  const store = localArtifactStore(process.cwd());
+  const to = store.dir(issueId, delivery, attempt);
   rmSync(to, { recursive: true, force: true });
   cpSync(from, to, { recursive: true });
   const resultFile = join(to, "RESULT.md");
+  // 清单失败只警告、不能让验收失败：清单是证据（ADR 0009），丢了不改变任何结论。
+  // A manifest failure only warns and never fails the check: it's evidence (ADR 0009), and losing it changes no conclusion.
+  let manifest: CollectedCheck["manifest"];
+  try {
+    const manifestPath = store.writeManifest(
+      to,
+      buildManifest(to, {
+        issue: issueId,
+        delivery,
+        attempt,
+        headSha: binding.headSha,
+        reviewedSha: binding.reviewedSha,
+        browserAt: binding.browserAt,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    manifest = { manifestPath, sha: sha256File(manifestPath) };
+  } catch (e) {
+    console.warn(t(`  ⠂ #${issueId} 验收产物清单没写上（不影响验收与合并）：`, `  ⠂ #${issueId} couldn't write the browser-check artifact manifest (the check and merge are unaffected): `) + errorLine(e));
+  }
   return {
     result: existsSync(resultFile) ? readFileSync(resultFile, "utf8").trim() : undefined,
     shots: readdirSync(to).filter((f) => /\.(png|jpe?g)$/i.test(f)).sort().map((f) => join(to, f)),
+    manifest,
   };
 }
 
@@ -1468,6 +1506,9 @@ async function build(issue: Issue) {
       delivery = { ...delivery, ...patch };
       saveDeliveryState(process.cwd(), delivery);
     };
+    // 交给 gateAndCollect 的交付状态钩子（S08c）：current 总读最新的（bump 会换掉整个对象），bump 原样转发。
+    // The delivery-state hooks handed to gateAndCollect (S08c): current always reads the latest (bump swaps the whole object), and bump forwards as-is.
+    const deliveryHooks = { current: () => delivery, bump: bumpDelivery };
     // 上次评审已通过、分支 HEAD 没变（#49）：跳过 implement / review，直接跑门槛。HEAD 变了就清掉状态正常重做。
     // The last review passed and the branch HEAD is unchanged (#49): skip implement / review and go straight to the gate. If HEAD moved, clear the state and redo normally.
     const resumed = issue.reviewed ? await resumeReviewed(issue, sandbox, bodies) : undefined;
@@ -1482,7 +1523,7 @@ async function build(issue: Issue) {
         peak: Math.max(0, ...prior.map((r) => r.peak)),
         sessions: prior.filter((r) => r.phase === "implement" && !r.limited).length,
       };
-      return { ...(await gateAndCollect(issue, sandbox, run, env, implement, resumed, usage)), budget };
+      return { ...(await gateAndCollect(issue, sandbox, run, env, implement, resumed, usage, deliveryHooks)), budget };
     }
     const r = await implementAndReview(issue, sandbox, run, (phase) => bumpDelivery({ phase }));
     if (!r.done) return { done: false as const, implement: r.implement, usage };
@@ -1495,7 +1536,7 @@ async function build(issue: Issue) {
     } else {
       bumpDelivery({ phase: "gate" });
     }
-    return { ...(await gateAndCollect(issue, sandbox, run, env, r.implement, r.reviewed, usage)), budget: undefined };
+    return { ...(await gateAndCollect(issue, sandbox, run, env, r.implement, r.reviewed, usage, deliveryHooks)), budget: undefined };
   } finally {
     ticket.dispose();
     await closeQuietly(issue.id, () => sandbox.close());
@@ -1701,6 +1742,7 @@ async function reReviewSession(issue: Issue, sandbox: Sandbox, run: RunAgent, ki
  */
 async function gateAndCollect(
   issue: Issue, sandbox: Sandbox, run: RunAgent, env: Record<string, string>, implement: Sessions, reviewed: Reviewed, usage: UsageRecord[],
+  delivery?: { current: () => DeliveryState; bump: (patch: Partial<DeliveryState>) => void },
 ) {
   const gate = () => runGate((c, o) => sandbox.exec(c, o), issue.id, env);
   let gateResult = await gate();
@@ -1750,6 +1792,25 @@ async function gateAndCollect(
     const since = reviewed.browserAt ? await diffNames(sandbox, `${reviewed.browserAt} HEAD`) : undefined;
     staleBrowser = browserStale(since, project.browser.pagePaths);
   }
+  // 验收产物绑定 SHA（S08c，#260）：清单记 browserAt（验收时的 HEAD；恢复路径没有，留空）和交付状态里的
+  // delivery / attempt / headSha / reviewedSha——reviewedSha 只在 build 里经 bumpDelivery 写进过本地状态，所以
+  // 从这取、不重读文件。拿到清单后把路径和校验值追加进本地状态（只记录）。清单与本地状态都不改变过期判定。
+  // Bind the browser-check output to SHAs (S08c, #260): the manifest records browserAt (HEAD at the check; empty on
+  // the resume path) plus the delivery state's delivery / attempt / headSha / reviewedSha — reviewedSha only ever
+  // reaches the local state through bumpDelivery in build, so read it here instead of the files. With the manifest in
+  // hand its path and checksum append to the local state (a record only). Neither the manifest nor the local state
+  // changes the staleness rules.
+  const cur = delivery?.current();
+  const browser = collectBrowserCheck(sandbox.worktreePath, issue.id, cur === undefined ? {} : {
+    delivery: cur.delivery,
+    attempt: cur.attempt,
+    headSha: cur.headSha,
+    reviewedSha: cur.reviewedSha,
+    browserAt: reviewed.browserAt,
+  });
+  if (browser?.manifest !== undefined && delivery !== undefined && cur !== undefined) {
+    delivery.bump({ artifacts: [...(cur.artifacts ?? []), browser.manifest] });
+  }
   return {
     done: true as const,
     implement,
@@ -1760,7 +1821,7 @@ async function gateAndCollect(
     gate: { ok: gateResult.exitCode === 0, output: gateResult.stdout.slice(-3000), tier: gateTier(gateResult.stdout) },
     reReview,
     fixHeadUnknown,
-    browser: collectBrowserCheck(sandbox.worktreePath, issue.id),
+    browser,
     browserTag: reviewed.browserTag,
     browserVerdict: reviewed.browserVerdict,
     browserStale: staleBrowser,
@@ -3246,16 +3307,31 @@ function reportOrphans(removed: string[]) {
 function pruneLogDir() {
   try {
     const r = pruneLogs(".sandcastle/logs");
-    if (r.removed.length === 0 && r.rotated.length === 0) return;
-    const rotated = r.rotated.length > 0 ? t("，errors.log 超过 10 MB 已轮转", "; errors.log over 10 MB rotated") : "";
+    if (r.removed.length > 0 || r.rotated.length > 0) {
+      const rotated = r.rotated.length > 0 ? t("，errors.log 超过 10 MB 已轮转", "; errors.log over 10 MB rotated") : "";
+      console.log(
+        t(
+          `  🧹 清理日志：删了 ${r.removed.length} 个超过 ${LOG_MAX_AGE_DAYS} 天的旧文件${rotated}`,
+          `  🧹 Log cleanup: removed ${r.removed.length} file(s) older than ${LOG_MAX_AGE_DAYS} days${rotated}`,
+        ),
+      );
+    }
+  } catch (e) {
+    console.warn(`  ⚠ ${t(`清理日志目录 .sandcastle/logs 失败：${errorLine(e)}`, `Failed to prune the logs directory .sandcastle/logs: ${errorLine(e)}`)}`);
+  }
+  // 验收产物（S08c，#260）按同一条过期线清理：删了东西才打一行，失败只警告（清单是证据，清不掉不挡运行）。
+  // Browser-check artifacts (S08c, #260) are pruned on the same expiry line: log only when something went, and failures only warn (a manifest is evidence; failing to prune never stops the run).
+  try {
+    const removed = localArtifactStore(process.cwd()).prune();
+    if (removed.length === 0) return;
     console.log(
       t(
-        `  🧹 清理日志：删了 ${r.removed.length} 个超过 ${LOG_MAX_AGE_DAYS} 天的旧文件${rotated}`,
-        `  🧹 Log cleanup: removed ${r.removed.length} file(s) older than ${LOG_MAX_AGE_DAYS} days${rotated}`,
+        `  🧹 清理验收产物：删了 ${removed.length} 个超过 ${LOG_MAX_AGE_DAYS} 天的旧目录`,
+        `  🧹 Artifact cleanup: removed ${removed.length} directories older than ${LOG_MAX_AGE_DAYS} days`,
       ),
     );
   } catch (e) {
-    console.warn(`  ⚠ ${t(`清理日志目录 .sandcastle/logs 失败：${errorLine(e)}`, `Failed to prune the logs directory .sandcastle/logs: ${errorLine(e)}`)}`);
+    console.warn(`  ⠂ ${t(`清理验收产物目录 .sandcastle/artifacts 失败：${errorLine(e)}`, `Failed to prune the artifacts directory .sandcastle/artifacts: ${errorLine(e)}`)}`);
   }
 }
 

@@ -441,12 +441,12 @@ export const mergeGitignore = (existing: string) =>
   );
 
 /** .sandcastle/ 下不提交的文件；onboard 按它生成 .sandcastle/.gitignore，老项目由 update 补上缺的。 / Files under .sandcastle/ that aren't committed; onboard writes .sandcastle/.gitignore from this, and update adds what older projects lack. */
-export const SANDCASTLE_IGNORES = [".env", "logs/", "worktrees/", "tsconfig.json"];
+export const SANDCASTLE_IGNORES = [".env", "logs/", "worktrees/", "tsconfig.json", "artifacts/"];
 export const mergeSandcastleIgnore = (existing: string) =>
   mergeIgnore(
     existing,
     SANDCASTLE_IGNORES,
-    "Sandcastle：密钥、日志、worktree，以及指向本机工具路径的 tsconfig.json\n# Sandcastle: secrets, logs, worktrees, and tsconfig.json pointing at this machine's tool path",
+    "Sandcastle：密钥、日志、worktree、验收产物，以及指向本机工具路径的 tsconfig.json\n# Sandcastle: secrets, logs, worktrees, browser-check artifacts, and tsconfig.json pointing at this machine's tool path",
   );
 
 /** 声明文件在工具里的位置（npm run build 生成）。 */

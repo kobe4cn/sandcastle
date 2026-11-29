@@ -1,0 +1,214 @@
+// 验收产物持久化（S08c，#260，ADR 0009「本地目录 + 清单」）：浏览器验收产物（截图、RESULT.md）不再放系统
+// 临时目录，改存项目内 `.sandcastle/artifacts/<票>/<交付>/<尝试>/`，每个目录带一份 manifest.json——每个文件的
+// 相对路径、sha256、字节数，加上清单级的 headSha / reviewedSha / browserAt（验收时的 HEAD 和评审通过时的 SHA，
+// 只作证据）。清单校验值不符或清单缺失时 verifyManifest 返回失败；但清单不参与任何门槛、评审或浏览器验收的
+// 判定（ADR 0005 的过期判定不动），按日志规则（LOG_MAX_AGE_DAYS）清理。存储接口可替换：第一版本地目录，
+// S12 换对象存储（非本票）。
+// Artifact persistence (S08c, #260, ADR 0009 "local directory + manifest"): browser-check output (screenshots,
+// RESULT.md) no longer lives in the system temp directory but under the project's
+// `.sandcastle/artifacts/<issue>/<delivery>/<attempt>/`, each with a manifest.json — every file's relative path,
+// sha256 and byte count, plus the manifest-level headSha / reviewedSha / browserAt (HEAD at the check and the SHA at
+// the passed review; evidence only). verifyManifest fails on a checksum mismatch or a missing manifest, yet the
+// manifest never feeds any gate, review or browser-staleness decision (ADR 0005's staleness rules stay put), and it's
+// pruned by the log rules (LOG_MAX_AGE_DAYS). The store interface is swappable: a local directory first, object
+// storage in S12 (out of scope here).
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { writeJsonAtomic } from "./delivery-state.ts";
+import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
+
+/** 产物根目录（仓库根下）。 / The artifacts root (under the repo root). */
+const ARTIFACTS_DIR = ".sandcastle/artifacts";
+/** 清单文件名；自身不进 files。 / The manifest file name; never listed in its own files. */
+const MANIFEST_NAME = "manifest.json";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 一份产物清单：dir 下每个文件的相对路径、sha256、字节数，加上绑定这次交付的 SHA 证据。 / One artifact manifest: each file's relative path, sha256 and bytes under dir, plus the SHA evidence bound to this delivery. */
+export type Manifest = {
+  issue: string;
+  delivery: string;
+  attempt: number;
+  /** 清单目录的文件对应的 head SHA（取不到就不带）。 / The head SHA the manifest directory's files correspond to (absent when unreadable). */
+  headSha?: string;
+  /** 评审通过时的 SHA（评审还没过就不带）。 / The SHA at the passed review (absent before one). */
+  reviewedSha?: string;
+  /** 验收时（implement 结束）的 HEAD；恢复路径没有，留空。 / HEAD at the browser check (end of implement); left empty on the resume path. */
+  browserAt?: string;
+  createdAt: string;
+  files: { path: string; sha256: string; bytes: number }[];
+};
+
+/** buildManifest 的元数据（清单里 files 以外的字段）。 / buildManifest's metadata (the manifest's fields other than files). */
+export type ManifestMeta = Omit<Manifest, "files">;
+
+/** 校验结果：失败带一个稳定的英文 reason（进日志，不面向终端排版）。 / The verification result: a failure carries a stable English reason (for logs, not terminal copy). */
+export type ManifestCheck = { ok: true } | { ok: false; reason: string };
+
+/**
+ * 产物存储：目录布局、清单落盘 / 读回、过期清理。接口可替换（S12 换对象存储时另给一个实现）。
+ * Artifact storage: directory layout, manifest persist / read-back, expiry pruning. The interface is swappable (S12's
+ * object storage will provide another implementation).
+ */
+export interface ArtifactStore {
+  dir(issue: string, delivery: string, attempt: number): string;
+  writeManifest(dir: string, m: Manifest): string;
+  readManifest(dir: string): Manifest | null;
+  prune(now?: number): string[];
+}
+
+/** store.prune 用到的文件操作，注入以便测试；rmSync 带 recursive 才删得了目录（log-rotate 的 PruneFs 删不了）。 / The file operations store.prune uses, injected for testing; rmSync needs recursive to remove directories (log-rotate's PruneFs can't). */
+export interface ArtifactFs {
+  readdirSync(path: string): string[];
+  statSync(path: string): { isDirectory(): boolean; mtimeMs: number };
+  rmSync(path: string, options: { recursive: true }): void;
+}
+
+// node:fs 的 rmSync 带 force 等可选参数，是 ArtifactFs.rmSync 的超集，直接当默认实现用。
+// node:fs's rmSync (with its optional force etc.) is a superset of ArtifactFs.rmSync, so it serves as the default.
+const nodeArtifactFs: ArtifactFs = { readdirSync, statSync, rmSync };
+
+/** 一个文件的 sha256（十六进制）。 / A file's sha256 (hex). */
+export function sha256File(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
+
+/** 必填字段齐全、可选字段类型对、files 每项三样俱全且路径不越出清单目录，才算一份能用的清单。 / Usable only with every required field present, optional fields well-typed, and each file entry complete with a path that stays inside the manifest's directory. */
+function isManifest(v: unknown): v is Manifest {
+  const m = fields(v);
+  if (m === null) return false;
+  if (!isStr(m.issue) || !isStr(m.delivery) || !isNum(m.attempt) || !isStr(m.createdAt)) return false;
+  if (!["headSha", "reviewedSha", "browserAt"].every((k) => m[k] === undefined || isStr(m[k]))) return false;
+  if (!Array.isArray(m.files)) return false;
+  return m.files.every((f) => {
+    const x = fields(f);
+    // 路径按 / 分段后不允许 ..（清单是外部输入，先校验再用）。 / The path split on / must not contain .. (a manifest is external input; validate before use).
+    return x !== null && isStr(x.path) && !x.path.split("/").includes("..") && isStr(x.sha256) && isNum(x.bytes);
+  });
+}
+
+/**
+ * 按码点比较两个路径，让清单行的顺序与 locale 无关地稳定（好 diff）。 / Compare two paths by code point so the
+ * manifest's line order is stable regardless of locale (easier to diff).
+ */
+function byCodePoint(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
+ * 扫 dir 下所有文件（递归、不含 manifest.json 自身）生成清单：每个文件相对 dir 的路径（/ 分隔）、sha256、字节数。
+ * 目录不存在会抛（调用方决定要不要 warn）。
+ * Scan every file under dir (recursively, excluding manifest.json itself) into a manifest: each file's path relative
+ * to dir (/-separated), sha256 and byte count. A missing directory throws (the caller decides whether to warn).
+ */
+export function buildManifest(dir: string, meta: ManifestMeta): Manifest {
+  const walk = (d: string): string[] =>
+    readdirSync(d, { withFileTypes: true }).flatMap((e) => {
+      const p = join(d, e.name);
+      if (e.isDirectory()) return walk(p);
+      return e.isFile() && e.name !== MANIFEST_NAME ? [p] : [];
+    });
+  const files = walk(dir)
+    .map((p) => ({ path: relative(dir, p).split(sep).join("/"), sha256: sha256File(p), bytes: statSync(p).size }))
+    .sort((a, b) => byCodePoint(a.path, b.path));
+  return { ...meta, files };
+}
+
+/**
+ * 校验一份清单：清单为 null（缺失 / 解析失败）、某个文件缺失或 sha256 不符都失败。不校验 meta 的 SHA（那只是证据，
+ * 见模块头注释）；文件比清单多不判失败（清单只担保它记下的文件）。
+ * Verify a manifest: null (missing / unparseable), a missing file, or a sha256 mismatch all fail. The meta SHAs aren't
+ * verified (evidence only, see the module header); extra files beyond the manifest don't fail it (it vouches only for
+ * what it lists).
+ */
+export function verifyManifest(dir: string, m: Manifest | null): ManifestCheck {
+  if (m === null) return { ok: false, reason: "manifest missing or unreadable" };
+  for (const f of m.files) {
+    let sha: string;
+    try {
+      sha = sha256File(join(dir, f.path));
+    } catch {
+      return { ok: false, reason: `file missing: ${f.path}` };
+    }
+    if (sha !== f.sha256) return { ok: false, reason: `sha256 mismatch: ${f.path}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * 本地目录实现（第一版）：目录布局 `<root>/.sandcastle/artifacts/<票>/<交付>/<尝试>/`，清单用 writeJsonAtomic
+ * 原子写；prune 删 mtime 超过 LOG_MAX_AGE_DAYS 的 `<票>/<交付>` 目录（mtime >= 14 天线算新，照 pruneLogs），
+ * 删完空的票目录也删。返回删掉的路径（相对 artifacts 根）。
+ * The local-directory implementation (first version): layout `<root>/.sandcastle/artifacts/<issue>/<delivery>/<attempt>/`,
+ * manifests written atomically via writeJsonAtomic; prune removes `<issue>/<delivery>` directories whose mtime is
+ * older than LOG_MAX_AGE_DAYS (mtime at or after the 14-day line counts as fresh, following pruneLogs), plus emptied
+ * issue directories. It returns the removed paths (relative to the artifacts root).
+ */
+export function localArtifactStore(root: string, fs: ArtifactFs = nodeArtifactFs): ArtifactStore {
+  const base = join(root, ARTIFACTS_DIR);
+  return {
+    dir: (issue, delivery, attempt) => join(base, issue, delivery, String(attempt)),
+    writeManifest: (dir, m) => {
+      const path = join(dir, MANIFEST_NAME);
+      writeJsonAtomic(path, m);
+      return path;
+    },
+    readManifest: (dir) => {
+      try {
+        const v: unknown = JSON.parse(readFileSync(join(dir, MANIFEST_NAME), "utf8"));
+        return isManifest(v) ? v : null;
+      } catch {
+        return null;
+      }
+    },
+    prune: (now = Date.now()) => {
+      let issues: string[];
+      try {
+        issues = fs.readdirSync(base);
+      } catch (e) {
+        // 目录不存在就是没有要清的；别的错误抛给调用方。 / A missing directory simply means nothing to prune; other errors propagate.
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw e;
+      }
+      const cutoff = now - LOG_MAX_AGE_DAYS * DAY_MS;
+      const removed: string[] = [];
+      for (const issue of issues) {
+        let deliveries: string[];
+        try {
+          deliveries = fs.readdirSync(join(base, issue));
+        } catch {
+          continue;
+        }
+        let left = 0;
+        for (const d of deliveries) {
+          const dir = join(base, issue, d);
+          let st: { isDirectory(): boolean; mtimeMs: number };
+          try {
+            st = fs.statSync(dir);
+          } catch {
+            // 列目录之后目录没了（并行的清理刚删掉等）：跳过它。 / The directory vanished after the listing (a parallel prune just removed it): skip it.
+            continue;
+          }
+          if (!st.isDirectory()) continue;
+          if (st.mtimeMs >= cutoff) {
+            left++;
+            continue;
+          }
+          fs.rmSync(dir, { recursive: true });
+          removed.push(`${issue}/${d}`);
+        }
+        if (left === 0) {
+          fs.rmSync(join(base, issue), { recursive: true });
+          removed.push(issue);
+        }
+      }
+      return removed;
+    },
+  };
+}

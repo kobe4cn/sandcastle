@@ -1,0 +1,114 @@
+// 验收产物持久化（S08c，#260）：清单的生成 / 落盘 / 读回 / 校验往返，目录布局，按日志规则（14 天）清理。
+// Artifact persistence (S08c, #260): manifest build / persist / read-back / verify round-trips, the directory layout, and log-rule (14-day) pruning.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
+import { LOG_MAX_AGE_DAYS } from "../src/log-rotate.ts";
+
+const DAY = 24 * 60 * 60 * 1000;
+// 文件的旧 mtime 和注入的 now：now 比 OLD 晚（上限 + 1）天，OLD 上的目录都算过期。
+// The directories' old mtime and the injected now: now is (the cap + 1) days after OLD, so a directory stamped OLD counts as expired.
+const OLD = new Date(2026, 0, 1).getTime();
+const NOW = OLD + (LOG_MAX_AGE_DAYS + 1) * DAY;
+
+const dirs: string[] = [];
+const tmp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "artifacts-"));
+  dirs.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  dirs.length = 0;
+});
+/** 建一个文件（相对路径可带子目录）。 / Create a file (the relative path may contain subdirectories). */
+const file = (dir: string, rel: string, content = "x") => {
+  const p = join(dir, rel);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, content);
+  return p;
+};
+/** 造一份带截图和 RESULT.md 的产物目录，返回它。 / Make an artifact directory with shots and RESULT.md, and return it. */
+const stocked = (dir: string) => {
+  file(dir, "RESULT.md", "ok");
+  file(dir, "shots/01-login.png", "png1");
+  file(dir, "shots/02-ops.png", "png2");
+  return dir;
+};
+const META = {
+  issue: "260",
+  delivery: "260-20261129040506",
+  attempt: 2,
+  headSha: "head-aaa",
+  reviewedSha: "reviewed-bbb",
+  browserAt: "browser-ccc",
+  createdAt: "2026-11-29T00:00:00.000Z",
+};
+
+describe("artifacts", () => {
+  it("目录布局是 .sandcastle/artifacts/<票>/<交付>/<尝试>；清单落盘读回、校验 ok，headSha / reviewedSha / browserAt 都记进清单", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const dir = store.dir("260", "260-20261129040506", 2);
+    expect(dir).toBe(join(root, ".sandcastle", "artifacts", "260", "260-20261129040506", "2"));
+    stocked(dir);
+    const manifestPath = store.writeManifest(dir, buildManifest(dir, META));
+    expect(manifestPath).toBe(join(dir, "manifest.json"));
+    const back = store.readManifest(dir);
+    expect(back).toMatchObject({ headSha: "head-aaa", reviewedSha: "reviewed-bbb", browserAt: "browser-ccc", attempt: 2 });
+    // 清单不含 manifest.json 自身，路径相对清单目录、递归带子目录。 / The manifest excludes manifest.json itself; paths are relative to its directory, recursing into subdirectories.
+    expect(back?.files.map((f) => f.path).sort()).toEqual(["RESULT.md", "shots/01-login.png", "shots/02-ops.png"]);
+    expect(back?.files.find((f) => f.path === "shots/01-login.png")).toMatchObject({ sha256: expect.any(String), bytes: 4 });
+    expect(verifyManifest(dir, back)).toEqual({ ok: true });
+  });
+
+  it("改一个字节、删一个文件、清单 JSON 损坏、清单缺失都校验失败", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const dir = stocked(store.dir("260", "260-20261129040506", 1));
+    store.writeManifest(dir, buildManifest(dir, { ...META, attempt: 1 }));
+
+    const changed = join(dir, "shots/01-login.png");
+    writeFileSync(changed, "pngX");
+    const back = store.readManifest(dir);
+    expect(verifyManifest(dir, back)).toMatchObject({ ok: false });
+
+    writeFileSync(changed, "png1");
+    rmSync(join(dir, "RESULT.md"));
+    expect(verifyManifest(dir, store.readManifest(dir))).toMatchObject({ ok: false });
+
+    file(dir, "RESULT.md", "ok");
+    writeFileSync(join(dir, "manifest.json"), "{oops");
+    expect(store.readManifest(dir)).toBeNull();
+    expect(verifyManifest(dir, null)).toMatchObject({ ok: false });
+
+    rmSync(join(dir, "manifest.json"));
+    expect(verifyManifest(dir, store.readManifest(dir))).toMatchObject({ ok: false });
+  });
+
+  it("prune 删掉超过 14 天的 <票>/<交付> 目录（14 天整保留），删完空的票目录也删", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const base = join(root, ".sandcastle", "artifacts");
+    const old1 = stocked(join(base, "12", "260-20260101-000000"));
+    const edge = stocked(join(base, "12", "260-20260115-000000"));
+    const fresh = stocked(join(base, "12", "260-20260116-000000"));
+    const old2 = stocked(join(base, "13", "260-20260101-000000"));
+    for (const [d, at] of [[old1, OLD], [edge, NOW - LOG_MAX_AGE_DAYS * DAY], [fresh, NOW], [old2, OLD]] as const) {
+      utimesSync(d, new Date(at), new Date(at));
+    }
+    const removed = store.prune(NOW);
+    expect(removed).toEqual(["12/260-20260101-000000", "13/260-20260101-000000", "13"]);
+    expect(existsSync(old1)).toBe(false);
+    expect(existsSync(old2)).toBe(false);
+    // 14 天内（含正好 14 天）的保留，票目录 12 还有剩、不删；13 删空了连票目录一起删。
+    // Within 14 days (exactly 14 included) stays; issue 12 still has deliveries so it stays, while emptied issue 13 goes with them.
+    expect(existsSync(edge)).toBe(true);
+    expect(existsSync(fresh)).toBe(true);
+    expect(existsSync(join(base, "12"))).toBe(true);
+    expect(existsSync(join(base, "13"))).toBe(false);
+    expect(store.prune(NOW)).toEqual([]);
+  });
+});
