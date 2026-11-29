@@ -1,0 +1,151 @@
+// 脱敏纯函数与 forge 包装（#236）：假凭据只作为测试值出现，从不是真凭据。
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Forge } from "../src/forge.ts";
+import { redactKnown, redactSecrets, redactingForge, registerSecret, resetSecretsForTest, setRedaction } from "../src/redact.ts";
+
+const TOKEN = "sk-test-FAKE-0123456789";
+const PREFIX_LONG = "sk-test-FAKE-0123456789abcdef";
+
+beforeEach(resetSecretsForTest);
+afterEach(resetSecretsForTest);
+
+describe("redactSecrets", () => {
+  it("出现的敏感值替换成 ***，重复登记的去重", () => {
+    expect(redactSecrets(`token ${TOKEN} 再次 ${TOKEN}`, [TOKEN, TOKEN])).toBe("token *** 再次 ***");
+  });
+
+  it("长的先替换：短值是长值的前缀时不留残段", () => {
+    expect(redactSecrets(`token ${PREFIX_LONG}`, [TOKEN, PREFIX_LONG])).toBe("token ***");
+  });
+
+  it("少于 8 个字符的值跳过", () => {
+    expect(redactSecrets("a 1 true short7 12345678", ["1", "true", "short7", "12345678"])).toBe("a 1 true short7 ***");
+  });
+});
+
+describe("redactKnown 与开关", () => {
+  it("登记过的值会被替换", () => {
+    registerSecret(TOKEN);
+    expect(redactKnown(`PR 正文里的 ${TOKEN}`)).toBe("PR 正文里的 ***");
+  });
+
+  it("registerSecret 收 undefined 什么都不登记", () => {
+    registerSecret(undefined);
+    expect(redactKnown(TOKEN)).toBe(TOKEN);
+  });
+
+  it("setRedaction(false) 后 redactKnown 原样返回", () => {
+    registerSecret(TOKEN);
+    setRedaction(false);
+    expect(redactKnown(`token ${TOKEN}`)).toBe(`token ${TOKEN}`);
+  });
+
+  it("resetSecretsForTest 清空登记并把开关恢复成开", () => {
+    registerSecret(TOKEN);
+    setRedaction(false);
+    resetSecretsForTest();
+    expect(redactKnown(TOKEN)).toBe(TOKEN);
+    registerSecret(TOKEN);
+    expect(redactKnown(TOKEN)).toBe("***");
+  });
+});
+
+/** 七个写文字的方法之一记下的参数。 / Arguments recorded for one of the seven text-writing methods. */
+interface Written {
+  method: string;
+  title?: string;
+  body?: string;
+  comment?: string;
+}
+
+/**
+ * 全量假 forge：createIssue / editIssueBody / commentIssue / closeIssue / createPr / editPrBody / commentPr 把收到的
+ * 参数记进 written，其余方法都是占位（redactingForge 只包这七个，其余原样带过去，测试只断言这两类）。
+ * A complete fake forge: createIssue / editIssueBody / commentIssue / closeIssue / createPr / editPrBody / commentPr record
+ * their arguments into written; the rest are placeholders (redactingForge wraps only those seven and passes the rest
+ * through, and the tests assert exactly those two groups).
+ */
+function recordingForge() {
+  const written: Written[] = [];
+  const forge: Forge = {
+    name: "fake",
+    tokenEnv: "GH_TOKEN",
+    checkAccess: () => "ok",
+    viewerLogin: () => "host",
+    checkAgentToken: () => "ok",
+    listLabels: () => [],
+    listOpenIssues: () => [],
+    repoPermission: () => "none",
+    listClosedIssueNumbers: () => [],
+    listSplitParents: () => [],
+    issueState: () => "open",
+    issueUpdatedAt: () => "",
+    issueComments: () => [],
+    createIssue: (issue) => (written.push({ method: "createIssue", title: issue.title, body: issue.body }), "1"),
+    editIssueBody: (id, body) => void written.push({ method: "editIssueBody", body }),
+    commentIssue: (id, body) => void written.push({ method: "commentIssue", body }),
+    closeIssue: (id, comment) => void written.push({ method: "closeIssue", comment }),
+    addLabel: () => {},
+    removeLabel: () => {},
+    ensureLabel: () => {},
+    closingRef: (id) => `Closes #${id}`,
+    linkedPrIds: () => [],
+    viewPr: () => null,
+    findPr: () => undefined,
+    createPr: (pr) => (written.push({ method: "createPr", title: pr.title, body: pr.body }), "1"),
+    prBody: () => "",
+    editPrBody: (id, body) => void written.push({ method: "editPrBody", body }),
+    commentPr: (id, body) => void written.push({ method: "commentPr", body }),
+    mergePr: () => {},
+    viewIssueCommand: (id) => `fake issue view ${id}`,
+    agentGuide: () => "",
+  };
+  return Object.assign(forge, { written });
+}
+
+describe("redactingForge", () => {
+  it("七个写文字的方法发出去的文字不含原值、含 ***", () => {
+    registerSecret(TOKEN);
+    const fake = recordingForge();
+    const wrapped = redactingForge(fake, redactKnown);
+    wrapped.createIssue({ title: `标题 ${TOKEN}`, body: `正文 ${TOKEN}`, labels: [] });
+    wrapped.editIssueBody("7", `正文 ${TOKEN}`);
+    wrapped.commentIssue("7", `评论 ${TOKEN}`);
+    wrapped.closeIssue("7", `关票评论 ${TOKEN}`);
+    wrapped.createPr({ base: "main", head: "b", title: `标题 ${TOKEN}`, body: `正文 ${TOKEN}`, attachments: [] });
+    wrapped.editPrBody("9", `正文 ${TOKEN}`);
+    wrapped.commentPr("9", `评论 ${TOKEN}`);
+    expect(fake.written.map((w) => w.method)).toEqual([
+      "createIssue", "editIssueBody", "commentIssue", "closeIssue", "createPr", "editPrBody", "commentPr",
+    ]);
+    for (const w of fake.written) {
+      const text = [w.title, w.body, w.comment].filter(Boolean).join("|");
+      expect(text).not.toContain(TOKEN);
+      expect(text).toContain("***");
+    }
+  });
+
+  it("不到 8 个字符的值不替换", () => {
+    registerSecret("short1");
+    const fake = recordingForge();
+    redactingForge(fake, redactKnown).commentIssue("7", "值 short1 留着");
+    expect(fake.written[0].body).toBe("值 short1 留着");
+  });
+
+  it("可选方法原来不存在的包装后仍然不存在，配了的照常能用；name / tokenEnv 保留", () => {
+    const absent = redactingForge(recordingForge(), redactKnown);
+    expect(absent.prChecks).toBeUndefined();
+    expect(absent.tokenLogin).toBeUndefined();
+    expect(absent.issueUrl).toBeUndefined();
+    expect(absent.prMergeable).toBeUndefined();
+
+    const withChecks = recordingForge();
+    const calls: string[] = [];
+    withChecks.prChecks = (id) => (calls.push(id), []);
+    const wrapped = redactingForge(withChecks, redactKnown);
+    expect(wrapped.prChecks?.("9", false)).toEqual([]);
+    expect(calls).toEqual(["9"]);
+    expect(wrapped.name).toBe("fake");
+    expect(wrapped.tokenEnv).toBe("GH_TOKEN");
+  });
+});

@@ -6,12 +6,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "../src/i18n.ts";
 import {
-  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, missingImage, orphanContainers,
+  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   parseContainers, podmanProblem, removeOrphanContainers, retryTransient, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
+import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import type { TryResult } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -591,6 +592,27 @@ describe("报错只取一行", () => {
       expect(text).toContain("1200");
       expect(text).not.toContain("--idle-timeout");
     }
+  });
+});
+
+describe("报错输出脱敏（#236）", () => {
+  beforeEach(() => {
+    resetSecretsForTest();
+    registerSecret("sk-test-FAKE-0123456789");
+  });
+  afterEach(resetSecretsForTest);
+
+  it("errorLine 的一行不含已登记的敏感值", () => {
+    expect(errorLine(new Error("gh 失败 sk-test-FAKE-0123456789"))).toBe("Error: gh 失败 ***");
+    expect(errorLine(Object.assign(new Error("x"), { stderr: "gh: sk-test-FAKE-0123456789 denied" }))).toBe("gh: *** denied");
+  });
+
+  it("logErrorDetail 的 what 和 detail（含堆栈）都不含原值", () => {
+    const written: string[] = [];
+    logErrorDetail(join(dir, "e.log"), "gate 失败 sk-test-FAKE-0123456789", new Error("boom sk-test-FAKE-0123456789"), (p, text) => written.push(text));
+    expect(written).toHaveLength(1);
+    expect(written[0]).not.toContain("sk-test-FAKE-0123456789");
+    expect(written[0]).toContain("***");
   });
 });
 
