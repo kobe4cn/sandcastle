@@ -510,7 +510,8 @@ export async function diagnose(opts: {
       let hostLogin: string | undefined;
       const errors: string[] = [];
       try {
-        agentLogin = project.agentApp ? project.agentLogin : agentToken ? forge.tokenLogin?.(agentToken) : undefined;
+        if (project.agentApp) agentLogin = project.agentLogin;
+        else if (agentToken) agentLogin = forge.tokenLogin?.(agentToken);
       } catch (e) {
         errors.push(errText(e));
       }
