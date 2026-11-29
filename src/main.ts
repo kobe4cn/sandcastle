@@ -572,35 +572,50 @@ function stuckOnMissing(issue: { number: number }, missing: number[]) {
  * 作者不可信、又没有 trusted 标签的票：打 needs-triage、评论一次，返回 true 表示已挡住（调用方 continue）。
  * 带了 trusted 标签、但标签不是宿主机身份或有写权限的人打的（agent 打的不算，#190）：一样挡住、评论另一条文案。
  * 打了 needs-triage 的票下次从候选里排除，所以不会重复评论。quiet 时只跳过，不打标签、不评论。
- * 查权限出错只警告、这一轮跳过，不打标签。
+ * 查权限、查打标签的人（#197）出错只警告、按失败的步骤写明、这一轮跳过，不打标签。
  * Tickets whose author isn't trusted and that lack the trusted label: label needs-triage and comment once; returns true when held (the caller continues).
  * Tickets carrying the trusted label but not from the host identity or someone with write access (the agent's doesn't count, #190) are held the same way, with a different comment.
  * Tickets labelled needs-triage are excluded from candidates next time, so the comment isn't repeated. When quiet, only skip: no label, no comment.
- * A failed permission lookup only warns and skips the ticket this pass, without labelling it.
+ * A failed lookup of either step — the author's permission or who applied the trusted label (#197) — only warns (naming that step) and skips the ticket this pass, without labelling it.
  */
 function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
-  // trusted 标签看是谁打的（#190）：查 timeline 里最近一次打这个标签的人，只有宿主机身份或有 admin / write 权限的人打的才生效。
-  // labelOk 只在带标签时才会被调到（见 trust.ts 的 needsHold），不带标签的票不多查 timeline；抛错由外层 attempt 接住、按挡住处理。
-  // The trusted label depends on who applied it (#190): look up the last labeller in the timeline; only the host
-  // identity or someone with admin / write counts. labelOk runs only for labelled tickets (see needsHold in trust.ts),
-  // so unlabelled ones skip the timeline call; errors are caught by attempt below and fail closed.
+  // 判定顺序（#197）：先查作者（isTrustedAuthor，按登录名缓存），可信直接放行，不看标签；作者不可信且带 trusted 标签时
+  // 才查打标签的人（#190）——timeline 里最近一次打这个标签的人，只有宿主机身份或有 admin / write 权限的人打的才生效。
+  // 失败日志按失败的是哪一步分开写：stage 在 labelOk 进门时置成 "label"，外层 attempt 失败时照它选文案；抛错照旧按挡住处理。
+  // Order of checks (#197): the author first (isTrustedAuthor, cached per login) — trusted passes outright, label unseen;
+  // an untrusted author carrying trusted is then judged by who applied it (#190) — the last labeller in the timeline,
+  // only the host identity or someone with admin / write counts. The failure log names the step that failed: stage is set
+  // to "label" on entering labelOk, and the outer attempt picks the message from it; errors still fail closed as holds.
+  // stage 用对象持有而不是 let：let 的联合类型会被流分析收窄、闭包里的赋值追不到，属性收窄才会被中间的函数调用打散。
+  // stage lives on an object rather than a let: flow analysis narrows a let's union and can't see the closure's assignment, while property narrowing is reset by the intervening call.
   const id = String(issue.number);
   const labelledTrusted = issue.labels.includes(LABEL.trusted);
+  const stage: { at: "author" | "label" } = { at: "author" };
   const check = attempt(() =>
-    needsHold(issue, LABEL.trusted, isTrustedAuthor, () =>
-      forge.labelActor === undefined ||
-      labelActorOk(forge.labelActor(id, LABEL.trusted), {
-        agentLogin: project.agentLogin,
-        viewerLogin: () => forge.viewerLogin(),
-        permission: (l) => forge.repoPermission(l),
-      }),
-    ),
+    needsHold(issue, LABEL.trusted, isTrustedAuthor, () => {
+      stage.at = "label";
+      return (
+        forge.labelActor === undefined ||
+        labelActorOk(forge.labelActor(id, LABEL.trusted), {
+          agentLogin: project.agentLogin,
+          viewerLogin: () => forge.viewerLogin(),
+          permission: (l) => forge.repoPermission(l),
+        })
+      );
+    }),
   );
   if (!check.ok) {
     if (!quiet)
       console.warn(
-        t(`  ⚠ 跳过 #${issue.number}：查作者 ${issue.author.login} 的权限失败：`, `  ⚠ Skipping #${issue.number}: looking up author ${issue.author.login}'s permission failed: `) +
-          check.out.slice(0, 200),
+        (stage.at === "label"
+          ? t(
+              `  ⚠ 跳过 #${issue.number}：查 #${issue.number} 的 ${LABEL.trusted} 是谁打的失败：`,
+              `  ⚠ Skipping #${issue.number}: looking up who added ${LABEL.trusted} on #${issue.number} failed: `,
+            )
+          : t(
+              `  ⚠ 跳过 #${issue.number}：查作者 ${issue.author.login} 的权限失败：`,
+              `  ⚠ Skipping #${issue.number}: looking up author ${issue.author.login}'s permission failed: `,
+            )) + check.out.slice(0, 200),
       );
     return true;
   }

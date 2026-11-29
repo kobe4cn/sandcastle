@@ -214,7 +214,7 @@ WantedBy=default.target
 | `sandcastle:waiting-main` | 被 main-broken 挡住留 PR 的票；main 修好后自动 rebase、重跑门槛再合并（ADR 0007）。流水线第一次用到时自己建 |
 | `ready-for-agent` / `ready-for-human` | 拆票后的分流 |
 | `needs-triage` | 票的作者没有写权限，等有写权限的人确认（`labels.needsTriage`）。流水线第一次用到时自己建 |
-| `sandcastle:trusted` | 有写权限的人确认过这张票可以交给 Sandcastle（`labels.trusted`；打标签至少要 triage 权限）。标签要由宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打才生效：流水线查 issue timeline 里最近一次打这个标签的人，agent 打的不算、查不到打标签事件的按无效处理。流水线第一次用到时自己建 |
+| `sandcastle:trusted` | 有写权限的人确认过这张票可以交给 Sandcastle（`labels.trusted`；打标签至少要 triage 权限）。作者可信的票不看这个标签、直接放行；作者不可信时标签才要由宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打才生效：流水线查 issue timeline 里最近一次打这个标签的人，agent 打的不算、查不到打标签事件的按无效处理。流水线第一次用到时自己建 |
 
 `sandpipe doctor --fix` 会建好缺的标签，并按 Containerfile 建好缺的镜像。
 
