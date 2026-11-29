@@ -1,6 +1,6 @@
 // stdinEnv（S05d2，#254）：凭据值不进命令行的 env 注入——前缀只有 read / export 和键名，值全部在 stdin 里。
 import { describe, expect, it } from "vitest";
-import { stdinEnv } from "../src/shell.ts";
+import { gateCredentialCommand, stdinEnv } from "../src/shell.ts";
 
 describe("stdinEnv", () => {
   it("前缀里只有 read / export 和键名，不出现任何值", () => {
@@ -17,5 +17,43 @@ describe("stdinEnv", () => {
 
   it("空表返回空前缀和空 stdin", () => {
     expect(stdinEnv({})).toEqual({ prefix: "", stdin: "" });
+  });
+});
+
+// gateCredentialCommand（S05d2，#254）：门槛命令的凭据头——只拿 gate 允许的键、值只在 stdin，其余受管键 env -u。
+describe("gateCredentialCommand", () => {
+  const universe = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "NPM_TOKEN"];
+  const fresh = { ANTHROPIC_API_KEY: "key-secret", GH_TOKEN: "gh-secret", NPM_TOKEN: "npm-secret", SANDPIPE_NOTIFY_WEBHOOK: "https://hook-secret" };
+  const exclude = ["SANDPIPE_NOTIFY_WEBHOOK"];
+
+  it("允许且有值的键只在 stdin；不允许的受管键（含 plain 显式带的）是 -u K、值不在 head；非受管变量照旧 K='v'", () => {
+    const plain = { CI: "1", DATABASE_URL: "postgres://x", ANTHROPIC_API_KEY: "plain-key-secret" };
+    const r = gateCredentialCommand(plain, universe, ["NPM_TOKEN"], fresh, exclude);
+    expect(r.stdin).toBe("npm-secret\n");
+    expect(r.head).toBe(
+      `IFS= read -r __s0; export NPM_TOKEN="$__s0"; exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK CI='1' DATABASE_URL='postgres://x'`,
+    );
+    for (const v of ["npm-secret", "key-secret", "plain-key-secret", "gh-secret", "hook-secret"]) expect(r.head).not.toContain(v);
+  });
+
+  it("plain 里有值的允许键用 plain 的值，盖掉 .env 的值", () => {
+    const r = gateCredentialCommand({ GH_TOKEN: "plain-gh" }, universe, ["GH_TOKEN"], fresh, exclude);
+    expect(r.stdin).toBe("plain-gh\n");
+    expect(r.head).not.toContain("plain-gh");
+    expect(r.head).toContain(`export GH_TOKEN="$__s0"; exec env -u ANTHROPIC_API_KEY `);
+  });
+
+  it("exclude 的键（通知 webhook）即使 plain 带了也不注入，总是 -u", () => {
+    const r = gateCredentialCommand({ SANDPIPE_NOTIFY_WEBHOOK: "https://hook-secret" }, universe, ["SANDPIPE_NOTIFY_WEBHOOK"], fresh, exclude);
+    expect(r.stdin).toBe("");
+    expect(r.head).not.toContain("hook-secret");
+    expect(r.head).toContain("-u SANDPIPE_NOTIFY_WEBHOOK");
+  });
+
+  it("空注入：stdin 为空，head 里没有 exec；允许但没有值的键也 -u", () => {
+    const r = gateCredentialCommand({ CI: "1" }, universe, ["CLAUDE_CODE_OAUTH_TOKEN"], fresh, exclude);
+    expect(r.stdin).toBe("");
+    expect(r.head).not.toContain("exec");
+    expect(r.head).toBe(`env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN -u NPM_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK CI='1'`);
   });
 });

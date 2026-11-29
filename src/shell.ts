@@ -111,3 +111,44 @@ export const stdinEnv = (env: Record<string, string>): { prefix: string; stdin: 
   const exports = entries.length > 0 ? `export ${entries.map(([k], i) => `${k}="$__s${i}"`).join(" ")}; ` : "";
   return { prefix: `${reads}${exports}`, stdin: entries.map(([, v]) => `${v}\n`).join("") };
 };
+
+/**
+ * 门槛命令的凭据头（S05d2，#254，纯函数；main.ts 的 gateCredentialHead 取 runPolicy 与现读值后调它）：
+ * 受管键 = universe ∪ exclude。plain（gateEnv 的结果）里的受管键剔出 env 赋值：gate 允许且不在 exclude 的带着 plain 的值
+ * 进 stdin（保住 gate.env / isolation 的显式覆盖），其余丢掉；非受管变量照旧 `K='v'`。plain 没有、gate 允许的受管键用
+ * fresh（现读 sandcastleEnv()）里有的值。注入的键走 stdinEnv（值只在 stdin），其余受管键全部 `env -u`——容器级是空串覆盖，
+ * env -u 才是真没有。exclude（main 传 [project.notify.env]）的键永远不注入（fail-closed，ADR 0004）。
+ * 没有可注入的键时 stdin 为空、head 里没有 exec，调用方仍可把空 stdin 传给 exec。
+ * The credential head for gate commands (S05d2, #254, pure; main.ts's gateCredentialHead reads runPolicy and fresh values
+ * and calls it): managed keys = universe ∪ exclude. Managed keys inside plain (gateEnv's result) leave the env assignments:
+ * one the gate allows and not in exclude goes over stdin with plain's value (keeping an explicit gate.env / isolation
+ * override), the rest are dropped; unmanaged variables stay `K='v'`. A managed key the gate allows that plain lacks uses
+ * fresh's value (freshly read sandcastleEnv()) when it has one. Injected keys go through stdinEnv (values only in stdin)
+ * and every other managed key is `env -u`'d — the container level carries an empty-string override, and only env -u truly
+ * unsets it. Keys in exclude (main passes [project.notify.env]) are never injected (fail-closed, ADR 0004). With nothing
+ * to inject, stdin is empty and the head has no exec.
+ */
+export function gateCredentialCommand(
+  plain: Record<string, string>,
+  universe: readonly string[],
+  allowedGate: readonly string[],
+  fresh: Record<string, string>,
+  exclude: readonly string[] = [],
+): { head: string; stdin: string } {
+  const managed = [...new Set([...universe, ...exclude])].sort();
+  const isManaged = new Set(managed);
+  const blocked = new Set(exclude);
+  const allowed = new Set(allowedGate.filter((k) => !blocked.has(k)));
+  const inject: Record<string, string> = {};
+  const keep: Record<string, string> = {};
+  for (const [k, v] of Object.entries(plain)) {
+    if (!isManaged.has(k)) keep[k] = v;
+    else if (allowed.has(k)) inject[k] = v;
+  }
+  for (const k of managed) {
+    if (allowed.has(k) && inject[k] === undefined && fresh[k]) inject[k] = fresh[k];
+  }
+  const se = stdinEnv(inject);
+  const envLine = [...managed.filter((k) => !(k in inject)).map((k) => `-u ${k}`), ...Object.entries(keep).map(([k, v]) => `${k}=${shellQuote(v)}`)].join(" ");
+  return { head: `${se.prefix}${se.stdin ? "exec " : ""}env ${envLine}`, stdin: se.stdin };
+}
