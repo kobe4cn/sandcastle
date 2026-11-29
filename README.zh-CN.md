@@ -91,7 +91,7 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 | `.sandcastle/models.json` | 各阶段（prep / implement / review …）用哪个模型 |
 | `.sandcastle/.env` | token，不提交 |
 | `.sandcastle/Containerfile` | 沙箱镜像 |
-| `.sandcastle/logs/` | 运行时生成、不提交：会话和门槛日志（`.log` 14 天未动就删）、`usage.jsonl` 用量、`events.jsonl` 失败事件（阶段、类别、脱敏证据） |
+| `.sandcastle/logs/` | 运行时生成、不提交：会话和门槛日志（`.log` 14 天未动就删）、`usage.jsonl` 用量、`events.jsonl` 失败事件（阶段、类别、脱敏证据），以及 `sandpipe report` 写的 `reports/` HTML 报告 |
 | `.sandcastle/artifacts/` | 运行时生成、不提交：浏览器验收截图和带 sha256 的清单，14 天后清理 |
 | `.claude/` | 上下文预算 hook、截图查看子代理、`/prep-ticket` 和 `/fill-project-docs` skill |
 
@@ -106,6 +106,7 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 | `sandpipe status` | 只读本地汇总（不连平台、不写文件）：控制进程租约（有没有有效的控制进程、pid、host、最后心跳）和每张票当前的交付 / 尝试 / 阶段 / 结果 |
 | `sandpipe runs` | 只读按时间列出交付和各次尝试（含已结束的），每行带最后一条失败事件的类别 |
 | `sandpipe inspect <交付 ID>` | 只读看一个交付：各次尝试、失败事件和产物清单校验；ID 没有本地记录时退出码为 1 |
+| `sandpipe report [<票号>]` | 只读：把本地产物索引渲染成一份静态 HTML 报告写到 `.sandcastle/logs/reports/`（`<票号>.html`，不传票号写 `all.html`）——各次交付与尝试的阶段、结果和清单校验结论，失败事件（类别、原因、证据、退出码），相对路径引用的截图、`RESULT.md` 等报告文件和会话 / 门槛日志链接；结束时打印报告路径（票号非数字退出码 1，没有数据只提示、退出码 0） |
 | `sandpipe baseline` | 对 `origin/main` 跑一次完整门槛，只报告 |
 | `sandpipe update` | 把 `.claude/` 下本工具的文件刷成当前版本，和模板不同的按 onboard 的规则询问；装过全局 skill 的话一起刷新 |
 | `sandpipe skill` | 把 `/prep-ticket` 装到 `~/.claude/skills/`，没接入 sandcastle 的仓库也能用（同名时它盖过项目里的那份，`update` 会顺带刷新） |

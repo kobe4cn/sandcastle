@@ -91,11 +91,22 @@ describe("只读运维命令", () => {
     expect(r.stderr).not.toMatch(/\n\s+at /);
   }, 30_000);
 
-  it("--help 中英两份都列出 status / runs / inspect（验收标准 3）", () => {
+  it("--help 中英两份都列出 status / runs / inspect / report（验收标准 3）", () => {
     const en = runCli(["--help"]);
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect"]) expect(en.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report"]) expect(en.stdout).toContain(cmd);
     const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>"]) expect(zh.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]"]) expect(zh.stdout).toContain(cmd);
     expect(zh.stdout).toContain("只读汇总");
+  }, 30_000);
+
+  it("report 非数字票号退出码 1，空目录退出码 0 并提示没有数据（验收标准 1）", () => {
+    const bad = runCli(["report", "abc"]);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain("must be digits");
+    expect(bad.stderr).not.toMatch(/\n\s+at /);
+    const empty = runCli(["report"]);
+    expect(empty.status).toBe(0);
+    expect(empty.stderr).toBe("");
+    expect(empty.stdout).toContain("No local data to report");
   }, 30_000);
 });
