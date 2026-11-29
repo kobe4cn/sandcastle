@@ -45,6 +45,19 @@ describe("checkCapabilities", () => {
     expect(reports).toContainEqual({ key: "resources.cpus", value: "1.5", status: "unverified" });
     expect(reports).toContainEqual({ key: "network.mode", value: "internal", status: "unverified" });
   });
+
+  it("配了 credentials.allow 报一行 implemented，不分 provider（S05d1、#253）", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", credentials: { allow: { review: ["GH_TOKEN"], gate: [] } } });
+    for (const ctx of [podman, custom]) {
+      expect(checkCapabilities(policy, ctx)).toContainEqual({ key: "credentials.allow", value: "review,gate", status: "implemented" });
+    }
+    expect(blockingCapabilities(policy, checkCapabilities(policy, custom))).toEqual([]);
+  });
+
+  it("allow 留空等于没配，不产生条目", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", credentials: { allow: {} } });
+    expect(checkCapabilities(policy, podman).map((r) => r.key)).toEqual(["timeouts.idle"]);
+  });
 });
 
 describe("blockingCapabilities", () => {
