@@ -181,6 +181,8 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
     "  autoMerge: false,",
     ...note("  ", "同时实现几张票：受测试依赖的服务（连接数）与机器负载限制", "How many tickets to implement at once: limited by the services the tests use (connections) and machine load"),
     "  maxParallel: 1,",
+    ...note("  ", "限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式", "Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode"),
+    "  runPolicy: { mode: \"enforce\" },",
     "",
     "  install: {",
     ...note("    ", "沙箱建好后装依赖（容器是 linux，宿主机拷进来的原生包可能用不了）", "Install dependencies once the sandbox is ready (the container is linux; native packages copied from the host may not work)"),

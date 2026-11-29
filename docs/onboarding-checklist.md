@@ -17,7 +17,7 @@ Run every command in the target project's root; if the config lives elsewhere, f
     - With a web UI, PROJECT.md needs a Browser check section and the dev server's variables must be in `isolation.env` (with a separate database); see [Browser check in config](config.md#browser-check). Without it `sandpipe doctor` warns; when onboard can't piece it together it lists the missing details in the open questions list. The sandbox image has the browser whether or not there's a web UI, so a frontend added later only needs this section
     - With a web UI, wire browser e2e into the merge gate: install `@playwright/test`, start the dev server inside the gate with Playwright's `webServer` config, add the e2e command to `gate.script`, and put the services it depends on into `gate.services`, following [Browser check in config](config.md#browser-check); without it `sandpipe doctor`'s "Browser e2e" check warns
   - `gate.script` is a gate you're willing to merge on; consider `integrity` if there are migrations
-  - Keep the `autoMerge: false` and `maxParallel: 1` that onboard generated
+  - Keep the `autoMerge: false`, `maxParallel: 1` and `runPolicy: { mode: "enforce" }` that onboard generated
 - [ ] `cp .sandcastle/.env.example .sandcastle/.env` and fill in the token the pipeline uses (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or `ANTHROPIC_API_KEY`; on GitLab also `GITLAB_TOKEN` — a personal or project access token with the `api` scope, at least Developer on the project); the pipeline reads only this file, independent of your local Claude Code login
 - [ ] Run `sandpipe doctor --fix` to build the image (the first build takes a few minutes)
 

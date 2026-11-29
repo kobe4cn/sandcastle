@@ -112,6 +112,7 @@ import {
 } from "./browser-gate.ts";
 import { allowedProtected, allowedSection, protectedBlock } from "./protected-paths.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
+import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -127,6 +128,16 @@ const project = await loadProject();
 const M = messages(project.language);
 // 终端输出也跟项目语言（设了 SANDPIPE_LANG 时以它为准） / Terminal output follows the project's language too (SANDPIPE_LANG wins when set)
 setTermLanguage(project.language);
+// S01b（#230）：enforce 下配了落实不了（不支持 / 未验证）的运行策略，就在这里拒绝启动——
+// 必须早于读 agentApp 私钥、调 gh、拿宿主机锁和清理孤儿容器（cli 的 crashed 通知只取 formatBlocking 的第一行）。
+// S01b (#230): under enforce, run-policy items that can't be honored (unsupported / unverified) refuse to start here,
+// before the agentApp private key is read, gh is called, the run lock is taken or orphan containers are cleaned
+// (the cli's crashed notification takes only formatBlocking's first line).
+const blockingRunPolicy = blockingCapabilities(
+  project.runPolicy,
+  checkCapabilities(project.runPolicy, { customSandbox: project.customSandbox, agentIdleTimeoutS: project.agentIdleTimeoutS }),
+);
+if (blockingRunPolicy.length > 0) throw new Error(formatBlocking(blockingRunPolicy));
 const forge = project.forge;
 /**
  * 主动通知（可选 webhook，notify.ts）：没配 URL 时是空操作；发送失败只警告、不阻塞。URL 是凭据，不进日志。

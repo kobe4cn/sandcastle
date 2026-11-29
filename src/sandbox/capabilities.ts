@@ -1,0 +1,94 @@
+// 沙箱能力三态检查（S01b，#230、#204 决定评论第 4 条、ADR 0008）：runPolicy 里配了的每一项，按当前 provider
+// 分三态——已实施（implemented）、不支持（unsupported）、未验证（unverified）。S01 只落地了 idle 超时，其余配了的项
+// 在默认 Podman 上算不支持、自定义 sandbox 算未验证。enforce 模式下出现非已实施项，run 在开任何会话之前拒绝启动
+//（main.ts 调 checkCapabilities / blockingCapabilities，抛 formatBlocking 的结果）；compat 模式（默认、不配）不拦，
+// 医生（#231）与 main 共用 formatBlocking 展示同一份文案。资源限额、挂载、网络真正施加后在这里改状态判定。
+//
+// Sandbox capability tri-state check (S01b, #230, #204 decided comment item 4, ADR 0008): every configured runPolicy
+// field is classified per the current provider as implemented, unsupported or unverified. S01 shipped only the idle
+// timeout; any other configured field is unsupported on the default Podman and unverified with a custom sandbox.
+// Under enforce a non-implemented item makes run refuse to start before any session opens (main.ts calls
+// checkCapabilities / blockingCapabilities and throws formatBlocking's result); compat mode (the default, and unset)
+// doesn't block — doctor (#231) and main share formatBlocking for the same wording. Once resource limits, mounts and
+// network are actually enforced, their status rules change here.
+import type { ResolvedRunPolicy } from "./policy.ts";
+import { t } from "../term.ts";
+
+/** 能力三态：已实施 / 不支持 / 未验证。 / Capability tri-state: implemented / unsupported / unverified. */
+export type CapabilityStatus = "implemented" | "unsupported" | "unverified";
+
+/** 一项运行策略的落实情况：key 是字段路径（如 resources.memoryMb），value 是配置里的值。 / How one run-policy field is honored: key is the field path (e.g. resources.memoryMb), value the configured one. */
+export interface CapabilityReport {
+  key: string;
+  value: string;
+  status: CapabilityStatus;
+}
+
+/**
+ * 按当前 provider 给 runPolicy 每一项分三态：timeouts.idle 总是 implemented（值取 agentIdleTimeoutS），
+ * 其余只列配了的项（值 !== undefined 才算配；mounts.mode / network.mode 为 "default" 等于没配）。
+ * 默认 Podman 上配了的项算 unsupported；ctx.customSandbox 为真（自带 sandbox provider）算 unverified——
+ * 自定义 provider 有没有施加这些限制，沙箱库不知道，只能留给 #231 的 doctor 逐项核对。
+ * Classify every runPolicy field per the current provider: timeouts.idle is always implemented (the value is
+ * agentIdleTimeoutS); the rest are listed only when configured (value !== undefined; mounts.mode / network.mode
+ * "default" counts as unset). Configured fields are unsupported on the default Podman and unverified when
+ * ctx.customSandbox is set (a custom sandbox provider) — whether it enforces them is unknown to us and is left
+ * for doctor (#231) to check item by item.
+ */
+export function checkCapabilities(policy: ResolvedRunPolicy, ctx: { customSandbox: boolean; agentIdleTimeoutS: number }): CapabilityReport[] {
+  const configured: [string, unknown][] = [
+    ["resources.cpus", policy.resources?.cpus],
+    ["resources.memoryMb", policy.resources?.memoryMb],
+    ["resources.pids", policy.resources?.pids],
+    ["timeouts.commandS", policy.timeouts?.commandS],
+    ["timeouts.stageS", policy.timeouts?.stageS],
+    ["timeouts.ticketS", policy.timeouts?.ticketS],
+    ["mounts.mode", policy.mounts?.mode],
+    ["network.mode", policy.network?.mode],
+  ];
+  const status: CapabilityStatus = ctx.customSandbox ? "unverified" : "unsupported";
+  return [
+    { key: "timeouts.idle", value: String(ctx.agentIdleTimeoutS), status: "implemented" },
+    ...configured
+      .filter(([key, value]) => value !== undefined && !(value === "default" && (key === "mounts.mode" || key === "network.mode")))
+      .map(([key, value]) => ({ key, value: String(value), status })),
+  ];
+}
+
+/**
+ * enforce 模式下返回非 implemented 的项（run 据此拒绝启动）；compat 模式返回空列表、不拦。
+ * Under enforce, return the non-implemented items (run refuses to start on them); compat returns an empty list.
+ */
+export function blockingCapabilities(policy: ResolvedRunPolicy, reports: CapabilityReport[]): CapabilityReport[] {
+  return policy.mode === "enforce" ? reports.filter((r) => r.status !== "implemented") : [];
+}
+
+const statusWord = (status: CapabilityStatus): string => {
+  switch (status) {
+    case "unsupported":
+      return t("不支持", "unsupported");
+    case "unverified":
+      return t("未验证", "unverified");
+    default:
+      return t("已实施", "implemented");
+  }
+};
+
+/**
+ * 把阻断项排成多行文案：第一行总述（cli 的 crashed 通知只取它），后面每项一行写 key = value：状态，
+ * 最后一行提示改成 compat 或删掉这些项。main（#230）和 doctor（#231）共用。
+ * Render the blocking items as multiple lines: an opening line (all the cli's crashed notification takes), one
+ * `key = value: status` line per item, and a closing hint to switch to compat or remove the fields.
+ * Shared by main (#230) and doctor (#231).
+ */
+export function formatBlocking(reports: CapabilityReport[]): string {
+  const n = reports.length;
+  return [
+    t(
+      `runPolicy 为 enforce，但有 ${n} 项运行策略落实不了，拒绝启动`,
+      `runPolicy is enforce, but ${n} run policy ${n === 1 ? "item" : "items"} can't be honored — refusing to start`,
+    ),
+    ...reports.map((r) => `${r.key} = ${r.value}${t("：", ": ")}${statusWord(r.status)}`),
+    t('把 runPolicy.mode 改成 "compat"，或删掉上面这些配置项再启动', 'Set runPolicy.mode to "compat", or remove the fields above before starting'),
+  ].join("\n");
+}
