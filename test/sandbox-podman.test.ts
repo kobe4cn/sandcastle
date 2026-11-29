@@ -1,7 +1,7 @@
-// 仓库内 Podman provider 的纯函数（S02，#205）：podman run 参数、cgroup 计数解析、超限说明。真实容器验证见 PR 里的 inspect 和压力测试记录。
-// Pure functions of the in-repo Podman provider (S02, #205): podman run args, cgroup counter parsing, limit-hit descriptions. Real-container evidence is in the PR's inspect and stress-test records.
+// 仓库内 Podman provider 的纯函数（S02，#205；S03，#206）：podman run 参数、cgroup 计数解析、超限说明、命令包装与超时收割。真实容器验证见 PR 里的 inspect 和压力测试记录。
+// Pure functions of the in-repo Podman provider (S02, #205; S03, #206): podman run args, cgroup counter parsing, limit-hit descriptions, command wrapping and timeout reaping. Real-container evidence is in the PR's inspect and stress-test records.
 import { describe, expect, it } from "vitest";
-import { describeLimitHit, parseCounters, runArgs } from "../src/sandbox/podman.ts";
+import { describeLimitHit, parseCounters, parseReap, REAP_SCRIPT, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const base = { name: "sandcastle-x", image: "sandcastle:repo", workdir: "/home/agent/workspace", env: { A: "1" }, mounts: [{ hostPath: "/h/w", sandboxPath: "/home/agent/workspace" }, { hostPath: "/h/g", sandboxPath: "/g", readonly: true }] };
@@ -55,5 +55,28 @@ describe("describeLimitHit", () => {
     setTermLanguage("en", {});
     expect(describeLimitHit(undefined, { oom: 1, pids: 0 }, limits)).toBe("resource limit hit: memory exceeded its 256 MiB limit and a process was OOM-killed (runPolicy.resources.memoryMb)");
     setTermLanguage("zh", {});
+  });
+});
+
+describe("wrapCommand / REAP_SCRIPT / parseReap（S03，#206）", () => {
+  it("包装命令先记下自己的 pid（= 进程组号）再 exec 成原命令，原命令作为 $1 原样传入", () => {
+    const cmd = `echo "a'b" && sleep 1`;
+    const args = wrapCommand("abc123", cmd);
+    expect(args.slice(0, 2)).toEqual(["sh", "-c"]);
+    expect(args[2]).toBe('mkdir -p /tmp/.sandpipe 2>/dev/null; echo $$ > /tmp/.sandpipe/abc123.pid 2>/dev/null; exec sh -c "$1"');
+    expect(args.slice(3)).toEqual(["sandpipe", cmd]);
+  });
+
+  it("收割脚本认进程组、SANDPIPE_EXEC 标记，扫全容器时跳过 PID 1 和 sleep infinity；TERM、宽限、KILL、查残留", () => {
+    expect(REAP_SCRIPT).toContain("${d#/proc/}");
+    expect(REAP_SCRIPT).toContain('grep -qx "SANDPIPE_EXEC=$id"');
+    expect(REAP_SCRIPT).toContain('"sleep infinity "');
+    expect(REAP_SCRIPT).toMatch(/kill -TERM[\s\S]*kill -KILL[\s\S]*LEFT/);
+  });
+
+  it("parseReap：REAPED n 是收掉的数量；LEFT 或读不懂的输出按有残留算", () => {
+    expect(parseReap("REAPED 7\n")).toEqual({ killed: 7, left: false });
+    expect(parseReap("LEFT 12 13")).toEqual({ killed: 0, left: true });
+    expect(parseReap("podman exec failed: no such container")).toEqual({ killed: 0, left: true });
   });
 });

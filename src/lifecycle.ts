@@ -347,6 +347,8 @@ export async function retryTransient<T>(what: string, fn: () => Promise<T>, deps
       // 认证失效不按临时错误重跑（重试也是同样的 401，白等约 21 分钟）：直接抛给 untilAuthRecovered 等凭据更换（#62 之三）。
       // An auth failure isn't retried as transient (each retry would just 401 again, wasting ~21 minutes): thrown straight out to untilAuthRecovered to wait for new credentials (#62 part 3).
       if (agentAuthReason(e) !== null) throw e;
+      // 时长超限（S03，#206）也不重跑：重跑同样会超，还白占空位。 / A time-limit hit (S03, #206) isn't rerun either: it would run out again and hold the slot for nothing.
+      if (e instanceof Error && e.name === "RunTimeout") throw e;
       const wait = TRANSIENT_RETRY_WAITS_MS[attempt];
       if (wait === undefined || !TRANSIENT.test(message)) throw e;
       const first = message.split("\n")[0].slice(0, 160);

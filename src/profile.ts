@@ -424,15 +424,20 @@ function resolveAgentApp(raw: ProjectProfile["agentApp"]): Project["agentApp"] {
 }
 
 /**
- * 默认沙箱（S02，#205）：配了内存或 PID 限额时用仓库内的 limitedPodman（上游没有这两项，也加不了 --init），
- * 否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，compat 只决定落实不了时拦不拦。
- * The default sandbox (S02, #205): with a memory or PID limit configured, use the in-repo limitedPodman (upstream has neither and can't add
- * --init); otherwise upstream podman() as before. cpus is passed either way. Both modes apply what's configured — the project wrote the
+ * 默认沙箱（S02，#205；S03，#206）：配了内存或 PID 限额、或任一项时长限制时用仓库内的 limitedPodman（上游没有这两项限额，
+ * 也加不了 --init 和单条命令超时），否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，compat 只决定落实不了时拦不拦。
+ * 阶段和单票时长（stageS / ticketS）由 main 用 AbortSignal 施加（sandbox/deadline.ts），这里换 provider 只为 --init 和退出时删容器。
+ * The default sandbox (S02, #205; S03, #206): with a memory or PID limit, or any time limit, configured, use the in-repo limitedPodman (upstream has neither
+ * limit and can't add --init or per-command timeouts); otherwise upstream podman() as before. cpus is passed either way. Both modes apply what's configured — the project wrote the
  * limits; compat only decides whether an item that can't be honored blocks.
+ * Stage and ticket limits (stageS / ticketS) are applied by main via AbortSignal (sandbox/deadline.ts); switching provider here is only for --init and removing containers on exit.
  */
 function defaultSandbox(policy: ResolvedRunPolicy): (env: Record<string, string>) => SandboxProvider {
   const { cpus, memoryMb, pids } = policy.resources ?? {};
-  if (memoryMb !== undefined || pids !== undefined) return (env) => limitedPodman({ env, cpus, memoryMb, pids });
+  const { commandS, stageS, ticketS } = policy.timeouts ?? {};
+  if (memoryMb !== undefined || pids !== undefined || commandS !== undefined || stageS !== undefined || ticketS !== undefined) {
+    return (env) => limitedPodman({ env, cpus, memoryMb, pids, commandS });
+  }
   return (env) => podman({ env, cpus });
 }
 

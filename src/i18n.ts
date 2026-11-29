@@ -209,6 +209,8 @@ const zh = {
   needsTriageLabelDesc: "票的作者没有写权限，等有写权限的人确认",
   trustedLabelDesc: "有写权限的人确认过这张票可以交给 Sandcastle",
   sandboxError: (err: string) => `沙箱出错：${err}`,
+  runTimeout: (reason: string, stuckLabel: string) =>
+    `${reason}，按卡住处理（RunTimeout）。时长限制在 \`.sandcastle/sandcastle.config.ts\` 的 \`runPolicy.timeouts\` 里；确实需要更久就调大对应一项，然后去掉 ${stuckLabel} 再运行。`,
   podmanDown: (err: string) => `podman 连不上（重试多次仍失败）：${err}`,
   gateEnvDown: (line: string, stuckLabel: string) => `门槛依赖的服务连不上（\`${line}\`），重试用完仍未恢复。先把服务起来，再去掉 ${stuckLabel}。`,
   authExhausted: (line: string, stuckLabel: string) =>
@@ -440,6 +442,8 @@ const en: Messages = {
   needsTriageLabelDesc: "Ticket author lacks write access; waiting for a maintainer",
   trustedLabelDesc: "A maintainer confirmed this ticket can go to Sandcastle",
   sandboxError: (err) => `sandbox error: ${err}`,
+  runTimeout: (reason, stuckLabel) =>
+    `${reason}; treated as stuck (RunTimeout). Time limits live in \`runPolicy.timeouts\` in \`.sandcastle/sandcastle.config.ts\`; if it really needs longer, raise that field, then remove ${stuckLabel} and run again.`,
   podmanDown: (err) => `podman unreachable (still failing after several retries): ${err}`,
   gateEnvDown: (line, stuckLabel) => `A service the gate depends on is unreachable (\`${line}\`) and still wasn't back after the retries. Bring the service up, then remove ${stuckLabel}.`,
   authExhausted: (line, stuckLabel) =>

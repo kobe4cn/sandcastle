@@ -623,6 +623,9 @@ export async function runWithProfile<T extends AgentRun>(
     } catch (e) {
       // 上面输出那条路抛的 AgentAuthError 直接照抛，不再包一层前缀。 / An AgentAuthError thrown on the output path above is rethrown as is, without another prefix.
       if (e instanceof AgentAuthError) throw e;
+      // 时长超限（S03，#206）不是限额，换档案也一样会超：照抛，不让项目自定义的 limitPattern 误认。按 name 认，免得引入 sandbox/ 的依赖。
+      // A time-limit hit (S03, #206) isn't a usage limit and another profile would run out the same way: rethrow so a project's custom limitPattern can't mistake it. Matched by name to avoid depending on sandbox/.
+      if (e instanceof Error && e.name === "RunTimeout") throw e;
       message = String(e);
       // 认证那一行不带「Error: 」前缀，reason 打出来干净。 / The auth line drops the "Error: " prefix so the printed reason stays clean.
       const auth = authLine(errorText(e));

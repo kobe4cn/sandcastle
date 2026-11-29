@@ -134,6 +134,16 @@ describe("N1b 撞限额换档案", () => {
     m.reloadModels();
   });
 
+  it("时长超限（RunTimeout，S03 #206）即使消息命中 limitPattern 也不换档案，原样抛出", async () => {
+    const tried: string[] = [];
+    const e = Object.assign(new Error(LIMIT), { name: "RunTimeout" });
+    await expect(m.runWithProfile("implement", "#7", async (p) => {
+      tried.push(p.name);
+      throw e;
+    })).rejects.toBe(e);
+    expect(tried).toEqual(["opus"]);
+  });
+
   it("第一个档案抛出的报错命中 limitPattern：换下一个，并记下重置时间", async () => {
     const tried: string[] = [];
     const { profile, run } = await m.runWithProfile("implement", "#7", async (p) => {
