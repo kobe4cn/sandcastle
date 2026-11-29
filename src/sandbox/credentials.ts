@@ -1,11 +1,13 @@
-// 阶段凭据允许清单的纯逻辑（S05d1、#253，#239 维护者决定）：runPolicy.credentials.allow 列出每个阶段能拿到
-// 哪些凭据键，这里只做计算——凭据全集（.sandcastle/.env 的键 ∪ Claude 的两个凭据键 ∪ forge token 键）由调用方
+// 阶段凭据清单的纯逻辑（S05d1、#253，#239 维护者决定；deny 是 S05d5a、#268 决定 3-a）：runPolicy.credentials.allow
+// 列出每个阶段能拿到哪些凭据键，deny 反向收窄（从本该拿到的键里再去掉列出的键），这里只做计算——凭据全集
+//（.sandcastle/.env 的键 ∪ Claude 的两个凭据键 ∪ forge token 键）由调用方
 // 传入，本模块不读文件、也不 import src/models.ts，避免循环依赖。阶段集合在 models.ts 的 PHASES 上加 gate
 //（门槛、rebase 后的 typecheck 和 main 兜底检查都算 gate），刻意不写回 PHASES——那会要求 models.json 配 phases.gate。
 // 本片只解析和计算，不改运行行为；从容器 env 清掉、按会话 / 按 exec 注入在 S05d2，doctor 展示在 S05d3。
 //
-// Pure logic for the per-phase credential allow-list (S05d1, #253, decided in #239): runPolicy.credentials.allow names
-// which credential keys each phase may receive, and this module only computes — the caller passes the full credential
+// Pure logic for the per-phase credential lists (S05d1, #253, decided in #239; deny is S05d5a, #268 decision 3-a):
+// runPolicy.credentials.allow names which credential keys each phase may receive, deny narrows the other way (removing
+// the listed keys from what a phase would otherwise get), and this module only computes — the caller passes the full credential
 // set (keys of .sandcastle/.env ∪ the two Claude credential keys ∪ the forge token key). It reads no files and doesn't
 // import src/models.ts, avoiding an import cycle. The phase set extends PHASES from models.ts with gate (the gate run,
 // the post-rebase typecheck and main's fallback checks all count as gate) and deliberately stays out of PHASES, which
@@ -27,24 +29,35 @@ export interface PhaseCredentials {
 }
 
 /**
- * 算每个阶段的允许键和容器级 env 可留的键（严格允许清单，#239 决定评论）：
+ * 算每个阶段的允许键和容器级 env 可留的键（严格允许清单，#239 决定评论；deny 是 S05d5a、#268 决定 3-a）：
  * allow 里写了的阶段只拿清单里列的、也在全集内的键；没写的阶段拿全集；不配清单时每个阶段都是全集。
+ * deny 里写了的阶段再从本该拿到的键（allow 算出的集合，没写 allow 就是全集）里去掉列出的键，deny 优先于 allow；
+ * 列了本阶段根本拿不到的键等于没去掉——天然无效，和 allow 一样忽略、不报错。
  * 容器级 env 只能留所有阶段都允许的键——install 的 onSandboxReady 由库执行、没有 stdin 注入，只能拿到它们。
  * 清单里列了全集之外的键：忽略、不报错（doctor 在 S05d3 里列实际拿到的键）。所有键列表都排序、去重。
  * Compute the allowed keys per phase and the keys that may stay in the container-level env (the strict allow-list
- * from the #239 decision): a phase written in allow gets only the listed keys that exist in the full set; an
- * unwritten phase gets the full set; with no list configured every phase gets the full set. The container-level env
- * may keep only keys that every phase allows — install's onSandboxReady runs inside the library with no stdin
- * injection, so it can only get those. Keys listed but outside the full set are ignored without an error (doctor
- * lists the actually granted keys in S05d3). Every returned list is sorted and deduped.
+ * from the #239 decision; deny is S05d5a, #268 decision 3-a): a phase written in allow gets only the listed keys that
+ * exist in the full set; an unwritten phase gets the full set; with no list configured every phase gets the full set.
+ * A phase written in deny further loses the listed keys from what it would otherwise get (the allow-computed set, or
+ * the full set without allow) — deny wins over allow; a key the phase wouldn't get anyway removes nothing and is
+ * ignored without an error, just like allow. The container-level env may keep only keys that every phase allows —
+ * install's onSandboxReady runs inside the library with no stdin injection, so it can only get those. Keys listed but
+ * outside the full set are ignored without an error (doctor lists the actually granted keys in S05d3). Every returned
+ * list is sorted and deduped.
  */
 export function phaseCredentials(policy: ResolvedRunPolicy, allKeys: string[]): PhaseCredentials {
   const full = [...new Set(allKeys)].sort();
   const allow = policy.credentials?.allow;
+  const deny = policy.credentials?.deny;
   const byPhase = {} as Record<CredentialPhase, string[]>;
   for (const phase of CREDENTIAL_PHASES) {
     const listed = allow?.[phase];
-    byPhase[phase] = listed === undefined ? [...full] : full.filter((key) => listed.includes(key));
+    const banned = deny?.[phase];
+    byPhase[phase] = (listed === undefined ? [...full] : full.filter((key) => listed.includes(key)))
+      // deny 在 allow 之后收窄（S05d5a、#268 决定 3-a）：从本阶段已算出的键里再去掉列出的键，没写 deny 就原样保留。
+      // deny narrows after allow (S05d5a, #268 decision 3-a): the listed keys are removed from what the phase already
+      // gets; without a deny entry the list stays as is.
+      .filter((key) => banned === undefined || !banned.includes(key));
   }
   return {
     byPhase,

@@ -25,7 +25,7 @@ describe("resolveRunPolicy", () => {
       timeouts: { commandS: 60, stageS: 1800, ticketS: 7200 },
       mounts: { mode: "minimal" },
       network: { mode: "internal" },
-      credentials: { allow: { review: ["GH_TOKEN"], gate: [] } },
+      credentials: { allow: { review: ["GH_TOKEN"], gate: [] }, deny: { "re-review": ["GH_TOKEN"] } },
     };
     expect(resolveRunPolicy(full)).toEqual(full);
   });
@@ -45,6 +45,17 @@ describe("resolveRunPolicy", () => {
     expect(resolveRunPolicy({ credentials: { allow: { gate: [], "re-review": ["GH_TOKEN"] } } })).toEqual({
       mode: "compat",
       credentials: { allow: { gate: [], "re-review": ["GH_TOKEN"] } },
+    });
+  });
+
+  it("credentials.deny 与 allow 同形状，可与 allow 同时写（S05d5a、#268 决定 3-a）", () => {
+    expect(resolveRunPolicy({ credentials: { deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } } })).toEqual({
+      mode: "compat",
+      credentials: { deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } },
+    });
+    expect(resolveRunPolicy({ credentials: { allow: { gate: [] }, deny: { gate: ["GH_TOKEN"] } } })).toEqual({
+      mode: "compat",
+      credentials: { allow: { gate: [] }, deny: { gate: ["GH_TOKEN"] } },
     });
   });
 
@@ -68,11 +79,15 @@ describe("resolveRunPolicy", () => {
     ["ticketS 是负数", { timeouts: { ticketS: -60 } }, "runPolicy.timeouts.ticketS"],
     ["resources 不是对象", { resources: 2 }, "runPolicy.resources 要是对象"],
     ["credentials 不是对象", { credentials: [] }, "runPolicy.credentials 要是对象"],
-    ["credentials 未知键", { credentials: { deny: ["GH_TOKEN"] } }, "runPolicy.credentials.deny"],
+    ["credentials 未知键", { credentials: { blocklist: { review: ["GH_TOKEN"] } } }, "runPolicy.credentials.blocklist"],
     ["credentials.allow 不是对象", { credentials: { allow: ["GH_TOKEN"] } }, "runPolicy.credentials.allow 要是对象"],
     ["credentials.allow 未知阶段", { credentials: { allow: { deploy: ["GH_TOKEN"] } } }, "runPolicy.credentials.allow.deploy"],
     ["credentials.allow.review 不是数组", { credentials: { allow: { review: "GH_TOKEN" } } }, "runPolicy.credentials.allow.review 要是字符串数组"],
     ["credentials.allow.gate 数组里有非字符串", { credentials: { allow: { gate: ["GH_TOKEN", 1] } } }, "runPolicy.credentials.allow.gate 要是字符串数组"],
+    ["credentials.deny 不是对象", { credentials: { deny: ["GH_TOKEN"] } }, "runPolicy.credentials.deny 要是对象"],
+    ["credentials.deny 未知阶段", { credentials: { deny: { deploy: ["GH_TOKEN"] } } }, "runPolicy.credentials.deny.deploy"],
+    ["credentials.deny.review 不是数组", { credentials: { deny: { review: "GH_TOKEN" } } }, "runPolicy.credentials.deny.review 要是字符串数组"],
+    ["credentials.deny.gate 数组里有非字符串", { credentials: { deny: { gate: ["GH_TOKEN", 1] } } }, "runPolicy.credentials.deny.gate 要是字符串数组"],
   ];
   it.each(bad)("%s：报带前缀和字段路径的配置错误", (_name, raw, fragment) => {
     expect(() => resolveRunPolicy(raw)).toThrow("sandcastle.config.ts");
@@ -85,6 +100,7 @@ describe("resolveRunPolicy", () => {
       expect(() => resolveRunPolicy({ mode: "strict" })).toThrow('runPolicy.mode must be "compat" or "enforce"');
       expect(() => resolveRunPolicy({ resources: { memoryMb: 0 } })).toThrow("runPolicy.resources.memoryMb must be a positive integer");
       expect(() => resolveRunPolicy({ credentials: { allow: { review: "GH_TOKEN" } } })).toThrow("runPolicy.credentials.allow.review must be an array of strings");
+      expect(() => resolveRunPolicy({ credentials: { deny: { deploy: ["GH_TOKEN"] } } })).toThrow("runPolicy.credentials.deny.deploy is an unknown field");
     } finally {
       setTermLanguage("zh", {});
     }

@@ -4,6 +4,8 @@
 
 - 测试服务声明配置与租户纯函数（S07a、#210 之一）：新增可选配置 `isolation.services`（`postgres` / `redis`，默认镜像 `postgres:17-alpine` / `redis:7-alpine`、`mode: "shared"`、`envKey` `DATABASE_URL` / `REDIS_URL`、`prefixKey` `REDIS_PREFIX`）。`src/services.ts` 的 `resolveServices` 经 `resolveProject` 填默认值，并对未知字段、非法 `mode`、空 `image` / `envKey` / `prefixKey`、配了自定义 `sandbox` 又声明服务报带字段路径的配置错误（ADR 0011：服务要用仓库内的 provider）；没声明时行为完全不变。`tenantName` 按 `sp_<仓库哈希>_<票号>_<UTC 时间戳>_<随机>` 生成租户名（超 63 字节截断后接原文哈希）、`parseTenantName` 反解，`pgTenantSql` / `pgInitSql` / `pgDropSql` 和 `redisTenantAcl` / `redisInitAcl` / `redisDropAcl` 渲染租户的 SQL 与 ACL（账号只能碰本票的数据，密码只在文本里、经 stdin 进容器），`tenantEnv` 生成进沙箱的连接环境变量、`newPassword` 生成随机密码，为 S07b 起容器备好纯逻辑。声明了服务暂不起容器；docs/config 中英同步。（closes #314）
 
+- `runPolicy.credentials` 新增可选 `deny` 字段（S05d5a，#268 决定 3-a）：形如 `deny: { review: ["GH_TOKEN"] }`，写了的阶段从本该拿到的键（`allow` 算出的集合，没写 allow 就是全集）里再去掉列出的键，可与 `allow` 同时写、deny 优先。校验与 `allow` 一致（未知阶段、非字符串数组报 `runPolicy.credentials.deny.<阶段>`），capabilities 三态与 `allow` 同条（默认 Podman 已实施、自定义 sandbox 未验证，enforce 不因 deny 拒绝启动）。收窄落在 `src/sandbox/credentials.ts` 的 `phaseCredentials`，会话注入、容器级清空、门槛凭据和 doctor 的逐阶段列表自动跟上；不配 `credentials` 行为不变。docs/config 中英同步。（closes #308）
+
 ## 0.3.11
 
 升级注意：
