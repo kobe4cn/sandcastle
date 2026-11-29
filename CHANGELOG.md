@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 沙箱追赶 S10a：控制进程租约，防 PID 重用与错误接管。`.sandcastle/logs/run.lock` 从只存 pid 升级为一份 JSON 租约（pid、host、进程启动时间、拿锁时间、最近心跳）：残留锁只在记下的 pid 已死、或 pid 活着但启动时间对不上（PID 被别的进程复用）时才被下一次启动接管；另一台机器上的租约一律不接管（多机调度是非目标）。心跳只作展示、不作接管依据（卡住但活着的进程不接管）；旧格式（文件里只有一个 pid）照旧可读。拿不到锁的报错带上持有者的 host 和那次运行的启动时间，交付状态开始记 `resource`（`src/lease.ts` 新模块，ADR 0009）。docs/config 中英两份、术语表和 `docs/internal/sandcastle.md` 同步。（closes #278）
+
 - 沙箱追赶 S09b：其余失败出口接事件、记重试与取消。`.sandcastle/logs/events.jsonl` 从 build / 门槛两个出口扩到全部失败出口，每条事件带对应的 notify 名（`stuck` / `leftForHuman` / `crashed` / `limited`，不发通知的出口没有该字段）：prep 会话失败（花费 / 时长超限、撞用量上限、认证失效、普通错误）、落地兜底、rebase / merge 失败（`held` 归 `policy`，ADR 0007）、受保护路径与浏览器验收挡合并、enforce 拒绝启动（发生在拿到票号之前，事件不带票号）、认证失效（照 #62 不发通知），以及恢复时清掉对不上的评审标记、产物清单校验不过这两类 `incomplete`；`markStuck` / `leaveForHuman` 打标时各写一条，同一次失败只记一条。临时错误的每次重跑各记一条 `transient` 事件带 `retry` 序号（`src/lifecycle.ts` 的 `retryTransient` 加 `onRetry`，认证失效和时长超限不重跑不记），Ctrl-C / SIGTERM 给每张进行中的票同步记一条 `cancelled`（`onInterrupt` 加 `onExit`）。只追加记录，所有处理行为（重试次数、stuck、留 PR、续跑）不变，按类别改默认处理在 #275。docs/config 中英两份和 `docs/internal/sandcastle.md` 同步。（closes #274）
 
 - 沙箱追赶 S09a：失败事件结构与分类器。build 失败（落地 rejected 分支）和门槛失败各往 `.sandcastle/logs/events.jsonl` 追加一条 JSON 行：带票号、交付、尝试、阶段、失败类别、原因、脱敏后的证据（错误首行或 stderr 末尾几行）和耗时，有产物清单时带引用（`src/events.ts` 新模块）。失败类别八类（code / transient / credential / resource / policy / cancelled / incomplete / unknown），由纯函数 `classifyFailure` 按错误类型、错误文本和 stderr 信号判断，退出码只附记、不单独决定类别，判断不了的归 `unknown`。只追加、不轮转（pruneLogs 不碰 `.jsonl`），写失败只警告、不影响流水线，现有 stuck 文案和通知不变；本片不改进 fix 的行为。docs/config 中英两份、DEVELOPMENT、`docs/internal/sandcastle.md` 和术语表同步。（closes #273）
