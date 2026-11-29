@@ -14,7 +14,7 @@
 - **代码位置**：服务容器的 run 参数、网络和健康检查放 `src/sandbox/services.ts`，和 ADR 0008 一样受保护；SQL、ACL、命名等纯函数放 `src/services.ts`，不受保护。
 - **健康检查**：分两步，都要通过。就绪：在服务容器里 `pg_isready` / `redis-cli ping`。可达：在沙箱里用 `node -e` 对服务名和端口做 TCP 连接（模板镜像自带 node）。
 - **归属**：
-  - 每票租户（PG 的库和角色、Redis 的 ACL 用户和键前缀）的名字由仓库哈希、票号、交付 ID、尝试号确定性生成，不能只用票号。main 兜底检查的票号记 `main`，交付 ID 每次随机。
+  - 每票租户（PG 的库和角色、Redis 的 ACL 用户和键前缀）的名字由仓库哈希、票号、建租户时的 UTC 时间戳（14 位）和 4 位随机十六进制生成，不能只用票号。交付 ID 和尝试号要等沙箱建好、`startDelivery` 之后才定，而租户要在建沙箱之前建好（env 要随容器传入），所以租户名再写进交付状态（`DeliveryState.services`），由交付和尝试追溯到租户。main 兜底检查的票号记 `main`，不写交付状态。
   - 服务容器打 label：`sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`<pid>@<host>`）、`sandpipe.expires`（ISO 时间）。每票独立实例另带 `sandpipe.issue`、`sandpipe.delivery`、`sandpipe.attempt`。
   - 管理员和租户密码只在控制进程内存里，随机生成、长度 ≥ 24、登记脱敏，不落盘。
 - **回收**：
