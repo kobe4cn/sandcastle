@@ -17,6 +17,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BudgetExceeded } from "./budget.ts";
 import { agentAuthReason, errorLine, TRANSIENT } from "./lifecycle.ts";
+import type { NotifyEvent } from "./notify.ts";
 import { redactKnown } from "./redact.ts";
 import { RunTimeout } from "./sandbox/deadline.ts";
 import { t } from "./term.ts";
@@ -53,6 +54,8 @@ export type FailureEvent = {
   retry?: number;
   durationMs?: number;
   artifacts?: { manifestPath: string; sha: string }[];
+  /** 对应的主动通知事件（notify.ts）；不发通知的出口（重试、取消、认证失效）不带。 / The matching proactive-notification event (notify.ts); absent on exits that don't notify (retries, cancels, auth failures). */
+  notify?: NotifyEvent;
 };
 
 // 人工取消：Ctrl-C / SIGTERM 走进程退出，但取消传播途中信号名或 abort 原因可能落进错误文本或 stderr。
@@ -170,4 +173,61 @@ export function deliveryAgeMs(delivery: string | undefined, now = Date.now()): n
   const second = part(12, 2);
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return undefined;
   return Math.max(0, now - Date.UTC(year, month - 1, day, hour, minute, second));
+}
+
+/**
+ * 把一次失败组装成一条事件（S09b，#274 各出口共用的纯函数）：类别调用方给了就用它（策略阻断、人工取消这类
+ * 比文本更清楚），否则交给 classifyFailure；reason / evidence 照 classifyFailure 的处理（evidence 从错误文本取、
+ * reason 是分类器的短标签，调用方带显式 reason 就覆盖——如 verifyManifest 返回的稳定英文 reason）。读交付状态等
+ * 副作用留在调用方（main.ts），这里不做；undefined 的字段 JSON 序列化时自然丢掉。
+ * Assemble one failure into an event (the pure function every exit shares, S09b #274): a class the caller supplies wins
+ * (policy blocks and human cancels are clearer than any text), otherwise classifyFailure decides; reason / evidence follow
+ * classifyFailure's handling (evidence from the error text, reason the classifier's short label, overridable by an explicit
+ * one — e.g. verifyManifest's stable English reason). Side effects like reading the delivery state stay with the caller
+ * (main.ts); undefined fields simply drop out of the JSON line.
+ */
+export function failureEventFor(
+  e: unknown,
+  ctx: {
+    phase: string;
+    issue?: string;
+    delivery?: string;
+    attempt?: number;
+    stderr?: string;
+    exitCode?: number;
+    notify?: NotifyEvent;
+    class?: FailureClass;
+    reason?: string;
+    retry?: number;
+    durationMs?: number;
+    artifacts?: FailureEvent["artifacts"];
+  },
+): FailureEvent {
+  const cls = classifyFailure(e, { phase: ctx.phase, stderr: ctx.stderr, exitCode: ctx.exitCode });
+  return {
+    at: new Date().toISOString(),
+    issue: ctx.issue,
+    delivery: ctx.delivery,
+    attempt: ctx.attempt,
+    phase: ctx.phase,
+    class: ctx.class ?? cls.class,
+    reason: ctx.reason ?? cls.reason,
+    evidence: cls.evidence,
+    exitCode: ctx.exitCode,
+    retry: ctx.retry,
+    durationMs: ctx.durationMs,
+    artifacts: ctx.artifacts,
+    notify: ctx.notify,
+  };
+}
+
+/**
+ * rebase / merge 失败（MergeResult 的 ok:false）归哪一类：held 是被 main-broken 票挡下（ADR 0007，流水线主动
+ * 挡住，本票 decided 评论选 policy），其余按 reason 文本走 classifyFailure。
+ * Which class a rebase / merge failure (MergeResult's ok:false) takes: held means held by a main-broken ticket (ADR 0007,
+ * the pipeline actively holding it — policy per this ticket's decided comment); the rest classify by the reason text via classifyFailure.
+ */
+export function mergeFailureClass(r: { reason: string; held?: unknown }): FailureClass {
+  if (r.held) return "policy";
+  return classifyFailure(r.reason, { phase: "merge" }).class;
 }

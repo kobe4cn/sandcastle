@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
-import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, failureEventFor, type FailureEvent, mergeFailureClass } from "../src/events.ts";
 import { AgentAuthError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -178,5 +178,26 @@ describe("deliveryAgeMs", () => {
     expect(deliveryAgeMs("273-20261131999999", now)).toBeUndefined(); // 月 / 日越界 / month / day out of range
     // 不晚于开始时刻（时钟回拨）时取 0，不写负数 / never negative when the clock reads before the start (NTP step)
     expect(deliveryAgeMs("273-20261129000200", now)).toBe(0);
+  });
+});
+
+describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的纯函数）", () => {
+  it("调用方给的类别 / reason / retry / notify 覆盖默认，没给的走 classifyFailure", () => {
+    // 重试事件：文本本身判 unknown，显式 transient 覆盖（S09b 重试出口固定 transient），不发通知 / a retry event: the text alone is unknown, the explicit transient wins (S09b's retry exit fixes the class), no notify
+    const retry = failureEventFor(new Error("something odd happened"), { issue: "274", phase: "implement", class: "transient", retry: 1 });
+    expect(retry).toMatchObject({ issue: "274", phase: "implement", class: "transient", reason: "no signal", retry: 1 });
+    expect(retry.notify).toBeUndefined();
+    // 类别没给时照分类器：预算超限归 resource，带 stuck 通知 / without an explicit class the classifier decides: a budget overrun is resource, with a stuck notify
+    const stuck = failureEventFor(new BudgetExceeded(1200, 1000), { issue: "274", phase: "prep", notify: "stuck" });
+    expect(stuck).toMatchObject({ class: "resource", reason: "ticket budget exceeded", notify: "stuck" });
+    // reason 覆盖：产物清单校验失败用校验返回的稳定英文 reason / a reason override: the manifest check's stable English reason wins
+    const manifest = failureEventFor(new Error("sha256 mismatch: shots/01.png"), { phase: "browser", class: "incomplete", reason: "sha256 mismatch: shots/01.png" });
+    expect(manifest).toMatchObject({ class: "incomplete", reason: "sha256 mismatch: shots/01.png" });
+  });
+
+  it("mergeFailureClass：held（main-broken 挡下，ADR 0007）归 policy，其余按 reason 文本分类", () => {
+    expect(mergeFailureClass({ reason: "#9 main 兜底测试失败，等它修好", held: { line: "  ◐ #10 等 #9 修好" } })).toBe("policy");
+    expect(mergeFailureClass({ reason: "PR #8 上的检查没通过：- ci (https://example)" })).toBe("unknown");
+    expect(mergeFailureClass({ reason: "ssh: handshake failed: connection reset by peer" })).toBe("transient");
   });
 });
