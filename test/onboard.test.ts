@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { detectProject, parseRemoteUrl } from "../src/detect.ts";
+import { credentialUniverse } from "../src/models.ts";
+import { checkCapabilities } from "../src/sandbox/capabilities.ts";
+import { phaseCredentials } from "../src/sandbox/credentials.ts";
 import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, installFiles, installGlobalSkill, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
 import { loadProject } from "../src/profile.ts";
 import { OPEN_QUESTIONS } from "../src/open-questions.ts";
@@ -265,6 +268,14 @@ describe("installFiles", () => {
     }
     // 新项目试跑期：只开 PR 不合并、一次一张（docs/onboarding-checklist.md）
     expect(project).toMatchObject({ autoMerge: false, maxParallel: 1, language: f.commitLanguage });
+    // S05d4（#256）：onboard 预填 gate 空清单——enforce 下能力检查全过，gate 拿不到 forge token、review 照旧拿
+    // S05d4 (#256): onboard prefills an empty gate list — every capability is implemented under enforce, gate gets no forge token while review still does
+    expect(project.runPolicy.credentials?.allow).toEqual({ gate: [] });
+    const reports = checkCapabilities(project.runPolicy, { customSandbox: false, agentIdleTimeoutS: project.agentIdleTimeoutS });
+    expect(reports.every((r) => r.status === "implemented")).toBe(true);
+    const byPhase = phaseCredentials(project.runPolicy, credentialUniverse(project.forge.tokenEnv, [project.notify.env])).byPhase;
+    expect(byPhase.gate).not.toContain("GH_TOKEN");
+    expect(byPhase.review).toContain("GH_TOKEN");
 
     expect(JSON.parse(readFileSync(join(root, ".sandcastle/package.json"), "utf8"))).toEqual({ type: "module" });
 
@@ -316,13 +327,34 @@ describe("configSource", () => {
     );
   });
 
-  it('默认写 runPolicy: { mode: "enforce" }（中英注释），不预填限额', () => {
+  it('默认写 runPolicy: { mode: "enforce", credentials: { allow: { gate: [] } } }（中英注释），不预填限额', () => {
     const src = configSource({ ...detectProject(nodeRepo()), services: [] }, "sandpipe");
-    expect(src).toContain('  runPolicy: { mode: "enforce" },');
-    expect(src).toContain("  // 限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式");
-    expect(src).toContain("  // Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode");
+    // 只写 gate 一个阶段（A1，#256）：gate 拿不到 GH_TOKEN 和 .env 的其他键，没写的阶段照旧拿全集
+    // Only gate is written (A1, #256): gate gets no GH_TOKEN and no other .env keys; unwritten phases keep the full set
+    expect(src).toContain(
+      [
+        "  runPolicy: {",
+        "    // 限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式",
+        "    // Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode",
+        '    mode: "enforce",',
+        `    // 阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 GH_TOKEN，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
+        `    // Per-phase credential allow-list: a phase written here gets only the listed keys; unwritten phases keep the full set. Only gate is written here (the gate run, the post-rebase typecheck and main's fallback checks all count): it runs shell commands only, gets no GH_TOKEN and none of the other keys in .sandcastle/.env — add the keys your tests need to this list yourself; install gets only the keys every phase allows, so it gets no .env keys either (a private-registry token, say). With a custom sandbox this item is "unverified" and enforce refuses to start.`,
+        "    credentials: { allow: { gate: [] } },",
+        "  },",
+      ].join("\n"),
+    );
+    expect(src).not.toContain("GITLAB_TOKEN");
     expect(src).not.toContain("memoryMb");
     expect(src).not.toContain("resources:");
+  });
+
+  it("远端是 GitLab：清单注释里的 token 键名是 GITLAB_TOKEN", () => {
+    const gitlab = { kind: "gitlab", host: "gitlab.com", path: "acme/shop" } as const;
+    const src = configSource({ ...detectProject(nodeRepo()), services: [], forge: gitlab }, "sandpipe");
+    expect(src).toContain("也拿不到 .sandcastle/.env 里的其他键");
+    expect(src).toContain("拿不到 GITLAB_TOKEN");
+    expect(src).toContain("gets no GITLAB_TOKEN");
+    expect(src).not.toContain("GH_TOKEN");
   });
 
   it("远端是 GitLab：import 行带 gitlabForge，forge 是真正生效的一行代码、不再有「还没做」", () => {
