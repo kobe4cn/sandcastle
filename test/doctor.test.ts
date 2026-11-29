@@ -125,6 +125,15 @@ describe("diagnose", () => {
       花费上限: "ok",
       运行策略: "ok",
       "运行策略 timeouts.idle": "ok",
+      // 刚 onboard 还没有 .env：全集只有 Claude 两键加 forge 的 token 键
+      "运行策略 凭据 prep": "ok",
+      "运行策略 凭据 implement": "ok",
+      "运行策略 凭据 review": "ok",
+      "运行策略 凭据 revise": "ok",
+      "运行策略 凭据 fix": "ok",
+      "运行策略 凭据 rebase": "ok",
+      "运行策略 凭据 re-review": "ok",
+      "运行策略 凭据 gate": "ok",
       "挂载 prep": "ok",
       "挂载 票（implement / review / revise / fix / re-review / 门槛 / rebase）": "ok",
       "挂载 main 兜底检查": "ok",
@@ -652,11 +661,11 @@ describe("diagnose：运行策略", () => {
     writeFileSync(config, readFileSync(config, "utf8").replace('  runPolicy: { mode: "enforce" },', `  runPolicy: ${policy},`));
   };
 
-  it("只配 idle（onboard 默认的 enforce）：模式一行 ok，idle 一行 ok", async () => {
+  it("只配 idle（onboard 默认的 enforce）：模式一行 ok，idle 一行 ok，凭据八行 ok", async () => {
     const checks = await run(readyRepo());
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "enforce" });
     expect(check(checks, "运行策略 timeouts.idle")).toMatchObject({ level: "ok", detail: "生效值 2400；已实施；enforce" });
-    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(2);
+    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(10);
   });
 
   it("compat + credentials.allow（S05d2）：默认 Podman 上已实施", async () => {
@@ -665,6 +674,35 @@ describe("diagnose：运行策略", () => {
     const checks = await run(root);
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "compat" });
     expect(check(checks, "运行策略 credentials.allow")).toMatchObject({ level: "ok", detail: "生效值 review；已实施；compat", fix: undefined });
+  });
+
+  // readyRepo 的 .sandcastle/.env 有 GH_TOKEN、CLAUDE_CODE_OAUTH_TOKEN，全集再加 Claude 两键（去重）：
+  // .env 各键 ∪ CLAUDE_CREDENTIALS ∪ forge.tokenEnv，排除通知 webhook 键（SANDPIPE_NOTIFY_WEBHOOK）。
+  const UNIVERSE = "ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,GH_TOKEN";
+
+  it("凭据行（S05d3）：不配清单时每个阶段都是全集，键名逗号分隔、排序、不含值", async () => {
+    const checks = await run(readyRepo());
+    for (const phase of ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "gate"]) {
+      expect(check(checks, `运行策略 凭据 ${phase}`)).toMatchObject({ level: "ok", detail: UNIVERSE });
+    }
+    expect(checks.some((c) => c.name.startsWith("运行策略 凭据") && c.detail.includes("SANDPIPE_NOTIFY_WEBHOOK"))).toBe(false);
+  });
+
+  it("凭据行（S05d3）：写了的阶段只拿列出的键、空数组是无，没写的阶段是全集", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "compat", credentials: { allow: { gate: ["GH_TOKEN"], prep: [] } } }');
+    const checks = await run(root);
+    expect(check(checks, "运行策略 凭据 prep")).toMatchObject({ level: "ok", detail: "无" });
+    expect(check(checks, "运行策略 凭据 gate")).toMatchObject({ level: "ok", detail: "GH_TOKEN" });
+    expect(check(checks, "运行策略 凭据 implement")).toMatchObject({ level: "ok", detail: UNIVERSE });
+  });
+
+  it("凭据行（S05d3）只列键名：.env 里的值不出现在任何检查的 name / detail / fix", async () => {
+    const root = readyRepo();
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\nGLM_API_KEY=sk-leak-123\n");
+    const checks = await run(root);
+    expect(check(checks, "运行策略 凭据 implement")!.detail).toContain("GLM_API_KEY");
+    expect(checks.some((c) => `${c.name}${c.detail}${c.fix ?? ""}`.includes("sk-leak-123"))).toBe(false);
   });
 
   it("enforce + 自定义 sandbox + credentials.allow：未验证即 fail，带删项或改 compat 的修复步骤", async () => {
@@ -723,6 +761,16 @@ describe("diagnose：运行策略", () => {
       level: "ok",
       detail: "effective value review; implemented; compat",
     });
+  });
+
+  it("凭据行（S05d3，英文项目用英文）：行名和空清单的 none", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    setPolicy(root, '{ mode: "compat", credentials: { allow: { review: [] } } }');
+    const checks = await run(root);
+    // pythonRepo 不写 .sandcastle/.env：全集是 Claude 两键加 forge 的 GH_TOKEN
+    expect(check(checks, "Run policy credentials gate")).toMatchObject({ level: "ok", detail: UNIVERSE });
+    expect(check(checks, "Run policy credentials review")).toMatchObject({ level: "ok", detail: "none" });
   });
 });
 
