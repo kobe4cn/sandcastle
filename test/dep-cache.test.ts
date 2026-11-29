@@ -1,8 +1,8 @@
 // 依赖缓存（S06d，#243）：键没命中返回 false、保存后恢复内容一致、恢复是复制（两个 worktree 互不影响）、
-// 并发保存只留一份完整缓存且无 .tmp- 残留、换架构的键不命中、符号链接不保存、withoutCached 规范化后过滤、cacheRoot 认 XDG_CACHE_HOME。
+// 并发保存只留一份完整缓存且无 .tmp- 残留、换架构的键不命中、符号链接不保存、父目录是指向 worktree 外的符号链接时不恢复也不保存、withoutCached 规范化后过滤、cacheRoot 认 XDG_CACHE_HOME。
 // Dependency cache (S06d, #243): a miss returns false, a save-then-restore round-trips the content, restores are copies (two worktrees don't affect each other),
-// concurrent saves keep exactly one complete cache with no .tmp- residue, a different arch's key misses, symlinks are never saved, withoutCached filters after normalization, cacheRoot honors XDG_CACHE_HOME.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+// concurrent saves keep exactly one complete cache with no .tmp- residue, a different arch's key misses, symlinks are never saved, a parent directory symlinked outside the worktree is neither restored nor saved, withoutCached filters after normalization, cacheRoot honors XDG_CACHE_HOME.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +87,31 @@ describe("restoreCache", () => {
     expect(restored).not.toContain(root);
   });
 
+  it("父目录是指向 worktree 外的符号链接（pkgs -> outside）：不删不复制，警告一行并返回 false，outside 原样", () => {
+    const root = tempDir("sandpipe-dep-root-");
+    const key = "linux-arm64-0000000000000000";
+    const src = tempDir("sandpipe-dep-wt-");
+    mkdirSync(join(src, "pkgs", "app", "node_modules"), { recursive: true });
+    writeFileSync(join(src, "pkgs", "app", "node_modules", "cached.js"), "c");
+    saveCache(root, key, src, ["pkgs/app/node_modules"]);
+    // agent 分支可以提交一个指向宿主机目录的父目录链接；顺着它 rm / cp 就越出了 worktree。
+    // An agent branch can commit a parent-directory link to a host directory; rm / cp through it would escape the worktree.
+    const outside = tempDir("sandpipe-dep-outside-");
+    mkdirSync(join(outside, "app", "node_modules"), { recursive: true });
+    writeFileSync(join(outside, "app", "node_modules", "keep"), "host");
+    const wt = tempDir("sandpipe-dep-wt-");
+    symlinkSync(outside, join(wt, "pkgs"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(restoreCache(root, key, wt, ["pkgs/app/node_modules"])).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(readdirSync(join(outside, "app", "node_modules"))).toEqual(["keep"]);
+    expect(readFileSync(join(outside, "app", "node_modules", "keep"), "utf8")).toBe("host");
+  });
+
   it("换架构的键（cacheKey）不命中", () => {
     const root = tempDir("sandpipe-dep-root-");
     const base = { toolchain: "abc", lockHash: "def", config: "0123456789abcdef" };
@@ -126,6 +151,25 @@ describe("saveCache", () => {
     saveCache(root, key, wt, ["node_modules", "linked", "venv"]);
     expect(readdirSync(join(root, key))).toEqual(["node_modules"]);
     expect(readFileSync(join(root, key, "node_modules", "kept.js"), "utf8")).toBe("x");
+  });
+
+  it("父目录是指向 worktree 外的符号链接（pkgs -> outside）：这条跳过，缓存里没有 outside 的内容", () => {
+    const root = tempDir("sandpipe-dep-root-");
+    const key = "linux-arm64-0000000000000000";
+    const outside = tempDir("sandpipe-dep-outside-");
+    mkdirSync(join(outside, "app", "node_modules"), { recursive: true });
+    writeFileSync(join(outside, "app", "node_modules", "secret.txt"), "s");
+    const wt = tempDir("sandpipe-dep-wt-");
+    symlinkSync(outside, join(wt, "pkgs"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      saveCache(root, key, wt, ["pkgs/app/node_modules"]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(existsSync(join(root, key, "pkgs"))).toBe(false);
+    const found = existsSync(root) ? readdirSync(root, { recursive: true }).map(String) : [];
+    expect(found.some((f) => f.includes("secret.txt"))).toBe(false);
   });
 
   it("写不进（root 指向普通文件里面）只打一次警告，不抛", () => {
