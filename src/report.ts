@@ -76,7 +76,7 @@ function eventTable(root: string, outDir: string, events: FailureEvent[]): strin
     .join("");
   const rows = events.map((e) => {
     const manifests = (e.artifacts ?? []).map((a) => anchor(root, outDir, a.manifestPath, a.manifestPath)).join("<br>");
-    return `<tr><td>${escapeHtml(e.at)}</td><td>${escapeHtml(e.phase)}</td><td>${escapeHtml(e.class)}</td><td>${escapeHtml(e.reason)}</td><td>${escapeHtml(e.evidence ?? "")}</td><td>${e.exitCode ?? "-"}</td><td>${manifests}</td></tr>`;
+    return `<tr><td>${escapeHtml(e.at)}</td><td>${escapeHtml(e.phase)}</td><td>${escapeHtml(e.class)}</td><td>${escapeHtml(e.reason)}</td><td>${escapeHtml(e.evidence ?? "")}</td><td>${escapeHtml(String(e.exitCode ?? "-"))}</td><td>${manifests}</td></tr>`;
   });
   return `<table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }

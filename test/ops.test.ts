@@ -120,7 +120,13 @@ describe("summarize", () => {
     const file = join(root, EVENTS_FILE);
     writeFileSync(file, `${readFileSync(file, "utf8")}{ 坏的 JSON\nnot json\n{"at":"2026-11-29T05:00:00.000Z","phase":"gate","class":"code","reason":"later"}\n` +
       // 缺 reason、class 不在八类里：结构不对的事件也跳过。 / Missing reason, a class outside the eight: malformed events are skipped too.
-      `{"at":"2026-11-29T05:01:00.000Z","phase":"gate","class":"code"}\n{"at":"2026-11-29T05:02:00.000Z","phase":"gate","class":"oops","reason":"x"}\n`);
+      `{"at":"2026-11-29T05:01:00.000Z","phase":"gate","class":"code"}\n{"at":"2026-11-29T05:02:00.000Z","phase":"gate","class":"oops","reason":"x"}\n` +
+      // 可选字段类型不对（exitCode 是字符串、evidence 是数字、artifacts 不是数组 / 项缺 sha）：整行跳过。
+      // Mistyped optional fields (string exitCode, numeric evidence, non-array artifacts / an item missing sha): the whole line is skipped.
+      `{"at":"2026-11-29T05:03:00.000Z","phase":"gate","class":"code","reason":"x","exitCode":"<script>alert(1)</script>"}\n` +
+      `{"at":"2026-11-29T05:04:00.000Z","phase":"gate","class":"code","reason":"x","evidence":3}\n` +
+      `{"at":"2026-11-29T05:05:00.000Z","phase":"gate","class":"code","reason":"x","artifacts":"m.json"}\n` +
+      `{"at":"2026-11-29T05:06:00.000Z","phase":"gate","class":"code","reason":"x","artifacts":[{"manifestPath":"m.json"}]}\n`);
     writeFileSync(join(root, ".sandcastle/logs/deliveries/258/258-20261129040736-9.json"), "{ 坏的 JSON");
     const s = summarize(root, deps());
     expect(s.events.map((e) => e.at)).toEqual(["2026-11-29T04:08:00.000Z", "2026-11-29T04:09:30.000Z", "2026-11-29T04:09:40.000Z", "2026-11-29T04:09:50.000Z", "2026-11-29T05:00:00.000Z"]);

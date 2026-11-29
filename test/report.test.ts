@@ -5,7 +5,7 @@
 // attempt, the failure-event table, screenshots referenced by relative path, log links), and the report command
 // parses the issue number, writes nothing when there's no data and prints the report path when done.
 // All data text is escaped, and an absolute path escaping root never becomes an href / src.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -188,6 +188,24 @@ describe("report", () => {
     report([], root);
     expect(existsSync(join(outDir(root), "all.html"))).toBe(true);
     expect(String(log.mock.calls.at(-1)?.[0])).toContain("all.html");
+  });
+
+  it("事件行的可选字段类型不对（exitCode 是 <script> 字符串、evidence 是数字）：整行跳过，不抛错、退出码不是 1、HTML 里没有 <script>（验收标准 2）", () => {
+    const root = tmp();
+    const d = "5-20261129040506";
+    stockAttempt(root, "5", d, 1);
+    saveState(root, state("5", d, 1));
+    saveEvents(root, [
+      { ...ev({ issue: "5", delivery: d, attempt: 1 }), exitCode: "<script>alert(1)</script>" },
+      { ...ev({ issue: "5", delivery: d, attempt: 1 }), evidence: 3 },
+      ev({ issue: "5", delivery: d, attempt: 1, reason: "good line" }),
+    ]);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(() => report([], root)).not.toThrow();
+    expect(process.exitCode ?? 0).not.toBe(1);
+    const html = readFileSync(join(outDir(root), "all.html"), "utf8");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("good line");
   });
 
   it("票号不是数字：报错、退出码 1、不写文件（验收标准 1）", () => {
