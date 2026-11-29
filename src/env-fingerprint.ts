@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { duration } from "./gate-progress.ts";
 import type { Run } from "./lifecycle.ts";
 import { trySh } from "./shell.ts";
 import { t } from "./term.ts";
@@ -131,4 +132,33 @@ export function recordEnv(rec: EnvRecord, root = process.cwd()): void {
   } catch (e) {
     console.warn(t(`  ⚠ 环境指纹没写进 ${ENV_LOG}：`, `  ⚠ Environment fingerprint wasn't written to ${ENV_LOG}: `) + String(e));
   }
+}
+
+/** sandbox.exec 的结果里装依赖要用的那部分（结构兼容 @ai-hero/sandcastle 的 ExecResult）。 / The part of sandbox.exec's result the install needs (structurally compatible with @ai-hero/sandcastle's ExecResult). */
+type ExecOutcome = { exitCode: number; stderr: string };
+
+/**
+ * 依赖安装失败的报错文案（S06c，#242）：退出码 0 返回 null；否则带退出码和 stderr 末 5 行（trim 后为空就不附）。
+ * 只拼文案不抛错；错误怎么走（retryTransient 重跑等）由调用方决定。
+ * Error text for a failed dependency install (S06c, #242): null on exit code 0; otherwise the exit code plus stderr's last 5 lines (omitted when they trim to empty).
+ * Only builds the text and never throws; how the error travels (retryTransient reruns etc.) is the caller's call.
+ */
+export function installError(r: ExecOutcome): string | null {
+  if (r.exitCode === 0) return null;
+  const tail = r.stderr.trim().split("\n").slice(-5).join("\n");
+  return t(
+    `依赖安装失败（退出码 ${r.exitCode}）${tail ? `：\n${tail}` : ""}`,
+    `Dependency install failed (exit code ${r.exitCode})${tail ? `:\n${tail}` : ""}`,
+  );
+}
+
+/**
+ * 装完依赖后在终端打的一行（S06c，#242）：票号、耗时（duration）、阶段、缓存状态。
+ * The terminal line after an install (S06c, #242): ticket, duration (duration), phase, cache state.
+ */
+export function installLine(rec: EnvRecord): string {
+  return t(
+    `  📦 #${rec.issue} 依赖安装 ${duration(rec.installMs ?? 0)}（${rec.phase}，缓存：${rec.cache}）`,
+    `  📦 #${rec.issue} dependency install ${duration(rec.installMs ?? 0)} (${rec.phase}, cache: ${rec.cache})`,
+  );
 }

@@ -40,7 +40,7 @@
 | `prompts/` | 通用提示词模板（implement / review / prep / rebase / re-review）与共享片段（设计决定、编码规范、票的大小） |
 | `src/gate-progress.ts` | 门槛进度：输出实时写进 `.sandcastle/logs/gate-*.log`、心跳、用时文案 |
 | `src/log-rotate.ts` | 日志轮转（#155）：`.sandcastle/logs/` 的清理——删最后修改超过 14 天的 `.log`（会话日志、门槛日志、`errors.log`）和过期的 `errors.log.1`，`errors.log` 超过 10 MB 轮转为 `errors.log.1`（`usage.jsonl` 等数据文件不碰）；启动拿到锁后和主循环每轮各清一次，失败只警告一行 |
-| `src/env-fingerprint.ts` | 环境指纹与 Linux 缓存键（S06a、#240）：镜像 ID / 宿主机架构从 podman 读、`configFingerprint`（对已解析的 {install, runPolicy} 键排序 JSON 求 sha256 前 16 位）、`lockfileHash`（认得的锁文件按文件名 + 内容一起哈希）、`cacheKey`（`linux-<arch>-<四项哈希>`，S06d 依赖缓存用）、`recordEnv` 往 `.sandcastle/logs/env.jsonl` 追加一行；run 启动时记一条 `kind: "run"`（自定义沙箱不调 podman），只记录、不拦截，S06c / S06d 复用 `EnvRecord` 的字段 |
+| `src/env-fingerprint.ts` | 环境指纹与 Linux 缓存键（S06a、#240）：镜像 ID / 宿主机架构从 podman 读、`configFingerprint`（对已解析的 {install, runPolicy} 键排序 JSON 求 sha256 前 16 位）、`lockfileHash`（认得的锁文件按文件名 + 内容一起哈希）、`cacheKey`（`linux-<arch>-<四项哈希>`，S06d 依赖缓存用）、`installError` / `installLine`（装依赖非零退出的报错带退出码和 stderr 末 5 行、装完打的一行耗时，S06c）、`recordEnv` 往 `.sandcastle/logs/env.jsonl` 追加一行；run 启动时记一条 `kind: "run"`（自定义沙箱不调 podman），只记录、不拦截，S06c / S06d 复用 `EnvRecord` 的字段 |
 | `src/shell.ts` | 宿主机命令（超时、远端重试） |
 | `src/guide.ts` `src/pr-body.ts` `src/models.ts` | 票正文解析、空转退出原因、PR 正文、模型档案 |
 | `src/limit-wait.ts` | 撞用量限额后等到重置、醒来重读 models.json 再重跑 |

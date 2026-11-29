@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cacheKey, configFingerprint, hostArch, imageId, lockfileHash, recordEnv } from "../src/env-fingerprint.ts";
+import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv } from "../src/env-fingerprint.ts";
 import type { Run } from "../src/lifecycle.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -97,6 +97,40 @@ describe("cacheKey", () => {
     expect(cacheKey({ ...base, toolchain: "abd" })).not.toBe(key);
     expect(cacheKey({ ...base, lockHash: "deg" })).not.toBe(key);
     expect(cacheKey({ ...base, config: "0123456789abcdeg" })).not.toBe(key);
+  });
+});
+
+describe("installError", () => {
+  it("退出码 0 返回 null", () => {
+    expect(installError({ exitCode: 0, stderr: "whatever" })).toBeNull();
+  });
+
+  it("非零退出码带退出码；stderr trim 后为空就不附", () => {
+    expect(installError({ exitCode: 3, stderr: "  \n" })).toContain("退出码 3");
+    expect(installError({ exitCode: 3, stderr: "  \n" })).not.toContain("\n");
+    expect(installError({ exitCode: 3, stderr: "ERR_PNPM_NO_MATCH" })).toContain("ERR_PNPM_NO_MATCH");
+  });
+
+  it("stderr 超过 5 行时只留最后 5 行", () => {
+    const err = installError({ exitCode: 1, stderr: "l1\nl2\nl3\nl4\nl5\nl6\nl7\n" }) ?? "";
+    expect(err).toContain("l7");
+    expect(err).toContain("l3");
+    expect(err).not.toContain("l2");
+  });
+});
+
+describe("installLine", () => {
+  it("中文一行：票号、耗时（duration 秒）、阶段、缓存", () => {
+    expect(installLine({ kind: "sandbox", at: "2026-11-29T00:00:00.000Z", issue: "12", phase: "build", installMs: 12_300, cache: "off" })).toBe(
+      "  📦 #12 依赖安装 12 秒（build，缓存：off）",
+    );
+  });
+
+  it("英文文案：耗时与括号都是英文", () => {
+    setTermLanguage("en", {});
+    expect(installLine({ kind: "sandbox", at: "2026-11-29T00:00:00.000Z", issue: "12", phase: "gate", installMs: 12_300, cache: "off" })).toBe(
+      "  📦 #12 dependency install 12s (gate, cache: off)",
+    );
   });
 });
 
