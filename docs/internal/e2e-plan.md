@@ -147,30 +147,35 @@ e2e 实跑（sandcastle-e2e）：
 - 每个点的核对都看这两个文件：本地交付状态 `.sandcastle/logs/deliveries/<票号>.json`（交付 ID、阶段、`artifacts`、`pr`），产物清单 `.sandcastle/artifacts/<票>/<交付>/<尝试>/manifest.json`。
 - 「版本」列填当时安装的 sandpipe 版本（源码跑就填提交哈希）。
 
-- [ ] O1 `implement` 点：`SANDCASTLE_CRASH_AT=implement sandpipe run` 跑一张能走完整流程的票 → 实现会话结束后进程退出（退出码 70），票上有交付开始标记、没有结束标记。再跑一次（不带环境变量）应看到：
+- [x] O1 `implement` 点：`SANDCASTLE_CRASH_AT=implement sandpipe run` 跑一张能走完整流程的票 → 实现会话结束后进程退出（退出码 70），票上有交付开始标记、没有结束标记。再跑一次（不带环境变量）应看到：
   - 终端打出「↻ #n 续用交付 <同一 ID>」，交付 ID 与中断前一致
   - 评审、门槛、浏览器验收照常跑完，只开一个 PR
-- [ ] O2 `review` 点：换 `SANDCASTLE_CRASH_AT=review` → 评审通过后（票上已有 `sandcastle:reviewed`）进程退出。再跑一次应看到：
+- [x] O2 `review` 点：换 `SANDCASTLE_CRASH_AT=review` → 评审通过后（票上已有 `sandcastle:reviewed`）进程退出。再跑一次应看到：
   - 打出「续用交付」，交付 ID 不变
   - 不重跑 implement / review（终端出现「↻ 接着上次：#n 评审已过，直接跑门槛」），门槛与浏览器验收照常跑
   - 只开一个 PR
-- [ ] O3 `gate` 点：换 `SANDCASTLE_CRASH_AT=gate` → 门槛与浏览器验收跑完、清单写进本地状态之后进程退出。再跑一次应看到：
+- [x] O3 `gate` 点：换 `SANDCASTLE_CRASH_AT=gate` → 门槛与浏览器验收跑完、清单写进本地状态之后进程退出。再跑一次应看到：
   - 打出「续用交付」，交付 ID 不变；产物清单落在新的 `<尝试>` 子目录，本地状态 `artifacts` 追加一条
   - 门槛与浏览器验收重跑（不是沿用上一次的结论），只开一个 PR
   - 不复用过期评审：中断后在分支上手动加一个提交再重启 → `sandcastle:reviewed` 被清掉，implement / review 重做
-- [ ] O4 `pr` 点：换 `SANDCASTLE_CRASH_AT=pr` → PR 建好后（forge 上已有 open PR）进程退出，本地状态里还没有 PR 号。再跑一次应看到：
+- [x] O4 `pr` 点：换 `SANDCASTLE_CRASH_AT=pr` → PR 建好后（forge 上已有 open PR）进程退出，本地状态里还没有 PR 号。再跑一次应看到：
   - 打出「续用交付」，交付 ID 不变
   - implement / review 重跑（落地开始时 `sandcastle:reviewed` 已被清掉，这是预期），然后沿用原来的 PR、不新开，PR 正文被本轮更新
-- [ ] O5 四个点各跑完后环境干净：无残留沙箱容器、无多余 worktree，票走完（合并或留 PR）、交付结束标记写上
+- [x] O5 四个点各跑完后环境干净：无残留沙箱容器、无多余 worktree，票走完（合并或留 PR）、交付结束标记写上
 
 记录表（维护者填）：
 
 | 中断点 | 日期 | 版本 | 交付 ID 前后 | PR 号前后 | 门槛与浏览器验收是否重跑 | 结果 |
 | --- | --- | --- | --- | --- | --- | --- |
-| implement | | | | | | |
-| review | | | | | | |
-| gate | | | | | | |
-| pr | | | | | | |
+| implement | 2026-11-29 | f12a345 | `118-20261129064520` → 同一个 | 无 → #119（只一个） | 是（评审、门槛都重跑） | 通过：打出 continuing delivery，合并，end ok |
+| review | 2026-11-29 | f12a345 | `120-20261129065210` → 同一个（attempt 2） | 无 → #121（只一个） | 门槛重跑（3 秒通过）；没有 implement / review 会话 | 通过：打出 already passed review; going straight to the gate，合并，end ok |
+| gate | 2026-11-29 | f12a345 | `122-20261129070729` → 同一个（attempt 2） | 无 → #123（只一个） | 门槛重跑（2 秒通过）；项目没有网页，浏览器验收与产物清单不适用（artifacts 为 0） | 通过：合并，end ok |
+| gate + 手动提交 | 2026-11-29 | f12a345 | `124-20261129071436` → 同一个 | 无 → #125（只一个） | 是：HEAD 不等于 reviewedSha（b018fac → 2cca4d3），implement / review 重做，门槛重跑 | 通过：没有复用过期评审；评审员把这个非 agent 的提交列进「需要人判断」，留 PR 等人审（测试 PR，之后关掉没合） |
+| pr | 2026-11-29 | f12a345 | `126-20261129081451` → 同一个（attempt 2） | 中断时 forge 上已有 #127、本地状态 pr 为空 → 沿用 #127，没开新 PR，正文 08:19 被本轮更新 | 是（implement / review / 门槛都重跑，符合预期） | 通过：合并，end ok |
+
+O5：每轮跑完都核对过——e2e 仓库只剩主 worktree，没有残留的 sandcastle 容器（列出来的只有别的项目的容器和出口代理），每张票都有交付结束标记。
+
+顺带看到的（不挡）：本地交付状态里的 `pr.state` 在合并后还是 `"open"`，只是记录、不参与决策；O4 那轮票上同一个 `sandcastle:reviewed@<sha>` 写了两次（同一 sha，无害）；O3b 恢复时打的是 attempt 1，其他点是 attempt 2。
 
 ## M. 复杂票、代码准确性与上下文
 
