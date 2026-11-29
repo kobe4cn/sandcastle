@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.9
+
+升级注意：
+- 新增 `runPolicy.network.mode: "internal"`：容器只经出口代理按域名白名单出网，宿主机上的服务连不上；镜像里要有 node。不配时网络不变。
+- 新增可选 `install.cache: { paths: [...] }` 依赖缓存（不配不变）；只从和主干一致的干净 worktree 保存。
+- `runPolicy.credentials.allow` 本版只解析，按阶段收窄要等后续版本，配了会在 enforce 下拒绝启动。
+
 - 沙箱追赶 S04b：网络策略。`runPolicy.network.mode: "internal"` 现在真正施加（默认 Podman 上算已实施，enforce 不再拦）：容器只接本项目的 Podman internal 网络，经出口代理容器按域名白名单出网（模型 API、forge、常见包仓库，加上 models.json 的 `ANTHROPIC_BASE_URL` 主机和 git remote 主机），直接 IP、IPv6、外部 DNS、宿主网关都不通，宿主机上的服务也连不上。代理用项目沙箱镜像里的 node 跑（镜像要有 node）。不配或 `default` 时网络与之前完全一致；doctor 新增「网络（所有阶段）」一行（default 下带 ⚠）。（refs #219）
 - 沙箱追赶 S05d1：`runPolicy` 新增 `credentials: { allow: { <阶段>: [键名] } }` 的阶段凭据允许清单（阶段集合 prep / implement / review / revise / fix / rebase / re-review / gate，含门槛这类非 agent 阶段）。形状校验进 `src/sandbox/policy.ts` 的 `resolveRunPolicy`（未知字段、未知阶段名、不是字符串数组都在 `run` / `doctor` 启动前报带字段路径的配置错误）；新文件 `src/sandbox/credentials.ts` 的纯函数 `phaseCredentials` 算出每个阶段的允许键和容器级 env 可留的键——`allow` 里写了的阶段只拿列出的键（严格允许清单，列了凭据全集之外的键忽略），没写的阶段拿全集，容器级只能留所有阶段都允许的键；不配清单时每个阶段都是全集、与现在一致。能力检查（`src/sandbox/capabilities.ts`）里 `credentials.allow` 在 S05d2 接线前算不支持（自定义 sandbox 算未验证），enforce 下配了会拒绝启动，免得误以为凭据已按阶段收紧。本版只解析和计算、不改运行行为；从容器 env 清掉、按会话 / 按 exec 注入和 doctor 展示在后续分片（refs #208）
 - 沙箱追赶 S06d：按 Linux 缓存键的依赖缓存与冷/热启动记录。配置加可选 `install.cache: { paths: [...] }`（不配等于关闭、行为与之前完全一致）：`paths` 里的路径（如 `node_modules`）不再从宿主机拷进 worktree（宿主机的原生包不能当 Linux 缓存复用），改为按 #240 的 Linux 缓存键（linux 平台 + 架构 + 工具链 + 配置指纹 + 安装前算的 lockfile 哈希）从用户缓存目录（`XDG_CACHE_HOME` 或 `~/.cache` 下的 `sandpipe/<仓库哈希>/deps`）恢复进 worktree，容器里安装成功且未命中时存回。恢复是整目录复制（不建符号链接、不共享目录，并行任务的 worktree 互不影响），保存先写 `<key>.tmp-<pid>-<随机>` 再原子改名、目标已存在就丢弃临时目录，并发保存同一个键最后只留一份完整缓存。`env.jsonl` 的 `kind: "sandbox"` 记录 `cache` 字段改为命中 `hot` / 未命中 `cold` / 没配 `off`，并带上缓存键（`key`）与安装耗时（`installMs`）。回滚：删掉缓存目录或去掉这项配置（refs #209） 只从可信的 worktree 保存：装之前缓存路径都不存在、没有领先主干的提交、工作区干净；票分支上改过的安装脚本或 agent 动过的 node_modules 不会进缓存。
