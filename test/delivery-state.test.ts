@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
-  newDeliveryId, parseDeliveries, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState,
+  newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState,
 } from "../src/delivery-state.ts";
 import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -104,6 +104,38 @@ describe("delivery-state", () => {
     expect(deliveryDecision(open, rosy, rosy.headSha)).toEqual({ kind: "continue", id: "258-1", local: rosy });
     expect(deliveryDecision(endedMark, rosy, rosy.headSha)).toEqual({ kind: "new" });
     expect(deliveryDecision(null, rosy, rosy.headSha)).toEqual({ kind: "new" });
+  });
+
+  describe("prDecision（S08b：建 PR 前对账，forge 优先）", () => {
+    /** 本地状态带 PR 号（full 的形状）/ A local state with a PR number (full's shape) */
+    const withPr = full("r");
+    /** 本地状态没记 PR / A local state without a recorded PR */
+    const noPr = { ...full("r"), pr: undefined };
+
+    it("forge 有 open PR 就沿用：本地记没记 PR、记的是不是同一个都不影响（验收标准：不重复开 PR）", () => {
+      expect(prDecision("312", undefined, withPr)).toEqual({ kind: "reuse", id: "312" });
+      expect(prDecision("312", undefined, noPr)).toEqual({ kind: "reuse", id: "312" });
+      expect(prDecision("312", undefined, null)).toEqual({ kind: "reuse", id: "312" });
+      // 本地记的 PR 号和 forge 上的 open 不是同一个：照样以 forge 为准（ADR 0009）
+      // The local PR number differs from the forge's open one: the forge still wins (ADR 0009)
+      expect(prDecision("77", undefined, { ...withPr, pr: { id: "312", state: "open" } })).toEqual({ kind: "reuse", id: "77" });
+    });
+
+    it("forge 只有 merged PR 时按已合并处理，本地记没记 PR 都一样（验收标准：不推送、不新建）", () => {
+      expect(prDecision(undefined, "300", withPr)).toEqual({ kind: "merged", id: "300" });
+      expect(prDecision(undefined, "300", noPr)).toEqual({ kind: "merged", id: "300" });
+      expect(prDecision(undefined, "300", null)).toEqual({ kind: "merged", id: "300" });
+    });
+
+    it("forge 上 open / merged 都没有就新建：本地记过 PR 号的放进 stale 供日志，本地没记（字段没有或整个状态没有）就不带", () => {
+      expect(prDecision(undefined, undefined, withPr)).toEqual({ kind: "create", stale: "312" });
+      expect(prDecision(undefined, undefined, noPr)).toEqual({ kind: "create" });
+      expect(prDecision(undefined, undefined, null)).toEqual({ kind: "create" });
+    });
+
+    it("open 和 merged 同时有（老 PR 合过后分支上又开了新 PR）：取 open 沿用，不当作已合并", () => {
+      expect(prDecision("312", "300", withPr)).toEqual({ kind: "reuse", id: "312" });
+    });
   });
 
   it("saveDeliveryState → readDeliveryState 往返一致，落在 .sandcastle/logs/deliveries/<票号>.json", () => {
