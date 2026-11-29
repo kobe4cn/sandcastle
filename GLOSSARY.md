@@ -43,3 +43,7 @@ _Avoid_: run、执行、运行（代码里历史上的 `runId` 指票号，不�
 **尝试**:
 交付里某个阶段的一次执行。fix / review 的每一轮、自动或人工的重试，都是一次新的尝试，旧尝试的记录保留不覆盖。
 _Avoid_: attempt、重跑、轮次
+
+**脱敏**:
+诊断和日志里只说凭据存在、不回显原值；离开流水线的文字（平台上的评论和正文、通知、报错）里已知的敏感值替换成 `***`（`src/redact.ts`，S05a）。doctor 的凭据类检查（如 remote URL 带凭据）detail / fix 只描述形状，不写 URL、用户名或 token 本身；webhook 通知的警告里也不出现 URL。
+_Avoid_: 打码、遮蔽、redacted
