@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "../src/i18n.ts";
 import {
-  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
+  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   parseContainers, podmanProblem, removeOrphanContainers, retryTransient, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
@@ -23,10 +23,12 @@ beforeEach(() => setTermLanguage("zh", {}));
 
 describe("acquireRunLock", () => {
   // 探测全注入：hostname 固定 here、procStart 固定 7、时钟从 tick 取，别碰真机器。 / All probes injected: hostname here, procStart 7, the clock from tick — no real machine touched.
-  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; tick?: number } = {}) => ({
+  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; tick?: number; sleepSync?: (ms: number) => void; mtimeMs?: (path: string) => number } = {}) => ({
     hostname: () => "here",
     procStart: over.procStart ?? (() => "7"),
     now: () => new Date(over.tick ?? 0),
+    sleepSync: over.sleepSync,
+    mtimeMs: over.mtimeMs,
   });
   const readBack = (path: string) => readLease(readFileSync(path, "utf8"), "here");
 
@@ -54,6 +56,52 @@ describe("acquireRunLock", () => {
     const lock = acquireRunLock(path, 111, () => false, deps());
     expect(lock.ok).toBe(true);
     if (lock.ok) expect(lock.stale).toBe(333);
+    expect(readBack(path)?.pid).toBe(111);
+  });
+
+  // 空内容竞态（#284）：O_EXCL 建好锁文件到租约写进去之间，另一进程读到空文件不能当垃圾接管。
+  // The empty-content race (#284): between O_EXCL creating the lock file and the lease being written in, another
+  // process reading an empty file must not take it over as garbage.
+  it("空锁文件且刚建（别人建好还没写进去）：拿不到，文件仍在且仍为空；期间短暂重读几次", () => {
+    const path = join(dir, "empty-fresh.lock");
+    writeFileSync(path, "");
+    const sleeps: number[] = [];
+    const lock = acquireRunLock(path, 111, () => true, deps({ sleepSync: (ms) => void sleeps.push(ms), mtimeMs: () => 0 }));
+    expect(lock).toEqual({ ok: false, pid: 0 });
+    expect(sleeps).toHaveLength(EMPTY_LOCK_RETRIES);
+    expect(sleeps.every((ms) => ms === EMPTY_LOCK_WAIT_MS)).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe("");
+  });
+
+  it("空锁文件且很旧（残留）：重读后按 mtime 接管", () => {
+    const path = join(dir, "empty-old.lock");
+    writeFileSync(path, "");
+    const lock = acquireRunLock(path, 111, () => true, deps({ sleepSync: () => {}, mtimeMs: () => -60_000 }));
+    expect(lock.ok).toBe(true);
+    expect(readBack(path)?.pid).toBe(111);
+  });
+
+  it("只有空白的锁且刚建：拿不到", () => {
+    const path = join(dir, "empty-blank.lock");
+    writeFileSync(path, "  \n");
+    const lock = acquireRunLock(path, 111, () => true, deps({ sleepSync: () => {}, mtimeMs: () => 0 }));
+    expect(lock).toEqual({ ok: false, pid: 0 });
+    expect(readFileSync(path, "utf8")).toBe("  \n");
+  });
+
+  it("空锁在重读的等待里被写进合法租约：按租约流程判断（持有者活着 → 拿不到并带回它）", () => {
+    const path = join(dir, "empty-filled.lock");
+    writeFileSync(path, "");
+    const holder = { pid: 555, host: "here", procStart: "7", startedAt: "t", heartbeatAt: "t" };
+    const lock = acquireRunLock(path, 111, (pid) => pid === 555, deps({ sleepSync: () => writeLease(path, holder) }));
+    expect(lock).toEqual({ ok: false, pid: 555, holder });
+  });
+
+  it("空锁在重读期间被删掉（ENOENT）：进下一轮抢锁、拿到", () => {
+    const path = join(dir, "empty-gone.lock");
+    writeFileSync(path, "");
+    const lock = acquireRunLock(path, 111, () => true, deps({ sleepSync: () => rmSync(path, { force: true }) }));
+    expect(lock.ok).toBe(true);
     expect(readBack(path)?.pid).toBe(111);
   });
 
