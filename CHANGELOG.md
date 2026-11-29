@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.3.11
+
+升级注意：
+- 升级前先停掉正在跑的控制进程：`.sandcastle/logs/run.lock` 改成 JSON 租约（旧的纯 pid 格式照旧能读）。
+- 新增运维命令：`status` / `runs` / `inspect` / `cancel` / `retry` / `resume` / `gc` / `report`（只动本地，不改 GitHub 状态；`gc` 先用 `--dry-run` 看候选）。
+- 票上开始出现交付开始 / 结束标记评论；升级前就带 `sandcastle:merging` 的票没有本地交付状态，恢复时会退回 build 重跑一次门槛。
+- 门槛因内存 / PID / 时长超限终止时不再开 fix 会话；调度轮撞上 forge 临时错误不再直接退出，连续 3 轮失败才退出。
+- `sandpipe update` 会给 `.sandcastle/.gitignore` 补上 `artifacts/`；onboard 的新项目默认 `runPolicy.mode: "enforce"` 且门槛不拿凭据，已接入项目不变。
+
 - 恢复时本地交付状态丢失也重新验证（S09c-3，#291）：带 `sandcastle:merging` 恢复时（非 afterMainFix），本地交付状态整份丢失（`readDeliveryState` 返回 null：换了机器、`.sandcastle/` 被清掉、升级前就带 merging 的票）不再照旧接着等检查合并——照 ADR 0009「本地状态丢失只会触发重新验证，不能让任何结果被当成通过」，记一条 `phase: "resume"`、`class: "incomplete"` 的失败事件（reason `local delivery state missing`），去掉 merging（连同 waiting-main）交回 build 重新验证，PR 保留，由 `resumeReviewed` 重跑门槛、浏览器验收按过期重跑。判定收进 `src/artifacts.ts` 新增的纯函数 `resumeMergeVerdict`（null 不过关、没记产物通过、记了产物按 `verifyArtifactRefs` 校验），`src/main.ts` 的 `resumeMerging` 改调它，中英日志分「本地交付状态缺失」和「产物清单校验不通过（原因）」两种原因；状态在且校验通过、没记产物（同机器正常续跑）和 afterMainFix 恢复行为不变。`docs/internal/sandcastle.md` 恢复一节同步。（closes #291）
 
 - 调度轮临时错误重试用完后本轮跳过、连续 3 轮才退出（#293 之二）：#294 的整轮退避重试用完时不再立刻把错误抛出去结束运行——`src/main.ts` 主循环记完那条不带 `retry` 的 transient 失败事件后（非临时错误照旧立刻抛出），按 `src/lifecycle.ts` 新增的常量 `SCHEDULE_FAIL_MAX`（3，#293 的决定：常量、不加配置项）和纯函数 `scheduleFailStep` 计数：没到 3 就打一行中英警告、等一个调度间隔（`pollIntervalMs`）后进下一轮，不计入空转、不动 `everStarted`，`maxIdlePolls: Infinity` 一直运行模式下也生效；连续 3 轮都因临时错误失败才把错误抛出结束运行（退出码 1、crashed 通知照旧），任一轮成功计数清零。docs/config 中英两份写明阈值、`docs/internal/sandcastle.md` 同步。（closes #295）
