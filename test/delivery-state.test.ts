@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
+  applyRequest, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
   listCurrentDeliveries, listDeliveryHistory, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
   type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
@@ -187,6 +187,43 @@ describe("delivery-state", () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
       crashIf("gate", { SANDCASTLE_CRASH_AT: "gate" }, vi.fn());
       expect(String(log.mock.calls[0]?.[0])).toContain("crashing on purpose");
+    });
+  });
+
+  describe("applyRequest（S10d，#281：retry / resume 请求消费后的状态变换，纯函数）", () => {
+    it("retry：attempt、attempts 各 +1，阶段回起点 implement、结果 running、带 pending；其余字段原样（验收标准 1）", () => {
+      const s = full(dir);
+      const r = applyRequest("retry", s);
+      expect(r).toEqual({ ...s, attempt: 3, attempts: 3, phase: "implement", phaseResult: "running", pending: "retry" });
+      // 已取消的状态（cancel 留下的）也照这个变换：跳过随 phaseResult running 解除。 / A cancelled state (left by cancel) transforms the same way: the skip lifts with phaseResult running.
+      expect(applyRequest("retry", { ...s, phaseResult: "cancelled" }).phaseResult).toBe("running");
+    });
+
+    it("resume：尝试号不变、带 pending；已取消的 phaseResult 改回 running（好解除 plan 的跳过），其余不变（验收标准 2）", () => {
+      const s = full(dir);
+      expect(applyRequest("resume", s)).toEqual({ ...s, pending: "resume" });
+      expect(applyRequest("resume", { ...s, phaseResult: "cancelled" })).toEqual({ ...s, phaseResult: "running", pending: "resume" });
+      // 阶段保持原值（恢复路径接着判）。 / The phase keeps its value (the resume path judges from there).
+      expect(applyRequest("resume", { ...s, phase: "gate" }).phase).toBe("gate");
+    });
+
+    it("retry 不覆盖旧记录：先存第 1 次尝试，再存 applyRequest 的结果，旧历史文件内容不变、runs 两次尝试都在（验收标准 1）", () => {
+      const first: DeliveryState = { ...full(dir), attempt: 1, attempts: 1, phase: "gate", phaseResult: "cancelled" };
+      saveDeliveryState(dir, first);
+      const file = join(dir, ".sandcastle/logs/deliveries/258", "258-20261129040735-1.json");
+      const before = readFileSync(file, "utf8");
+      saveDeliveryState(dir, applyRequest("retry", first));
+      expect(readFileSync(file, "utf8")).toBe(before);
+      expect(readDeliveryState(dir, "258")).toMatchObject({ attempt: 2, attempts: 2, phase: "implement", phaseResult: "running", pending: "retry" });
+      expect(listDeliveryHistory(dir).map((h) => h.attempt)).toEqual([1, 2]);
+    });
+
+    it("pending 字段可校验往返：合法值读得回，别的值按坏状态返回 null（fail-closed）", () => {
+      saveDeliveryState(dir, applyRequest("resume", full(dir)));
+      expect(readDeliveryState(dir, "258")).toMatchObject({ pending: "resume" });
+      const file = join(dir, ".sandcastle/logs/deliveries/258.json");
+      writeFileSync(file, JSON.stringify({ ...full(dir), pending: "reboot" }));
+      expect(readDeliveryState(dir, "258")).toBeNull();
     });
   });
 

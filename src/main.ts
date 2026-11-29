@@ -108,8 +108,8 @@ import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries, prDecision,
-  readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
+  applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, listCurrentDeliveries, newDeliveryId,
+  parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, sha256File, verifyArtifactRefs, verifyManifest } from "./artifacts.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
@@ -1689,7 +1689,8 @@ async function build(issue: Issue) {
 async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly string[] | undefined): Promise<DeliveryState> {
   const head = await sandboxHead(sandbox);
   const marks = comments === undefined ? null : parseDeliveries(comments);
-  const decision = deliveryDecision(marks, readDeliveryState(process.cwd(), issue.id), head);
+  const local = readDeliveryState(process.cwd(), issue.id);
+  const decision = deliveryDecision(marks, local, head);
   // 起步状态：base / head 都取开工时的沙箱 HEAD（续跑时它就是这条交付目前的 head），环境用 run 的指纹（S06a）。
   // The starting state: base / head both the sandbox HEAD at start (on a continue, that's the delivery's head so far), the environment from the run's fingerprint (S06a).
   const fresh = (id: string, n: number): DeliveryState => ({
@@ -1722,9 +1723,21 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
   }
   // 续用同一交付：本地状态丢过时尝试号从 1 数起（只影响记录）；阶段从 implement 重新记，随后的 bump 跟着实际进度走。
   // Continuing the same delivery: with the local state lost the attempt number restarts at 1 (a record only); the phase restarts at implement and the later bumps follow the real progress.
-  const n = (decision.local?.attempts ?? 0) + 1;
+  // 已消费的 retry / resume 请求在本地状态里带 pending（S10d，#281）：认领它的尝试号（retry 已 +1、resume 不变），
+  // 不看 headSha——取消后 worktree 多半被回收重建，HEAD 对不上时 deliveryDecision 会把 local 丢掉，这里单独认回来，
+  // 免得尝试号回到 1、覆盖 `<交付>-1.json`；pr 一并保留，reviewedSha 只在 HEAD 没变时保留（变了就是上一次尝试的评审，不带进新尝试的证据），写回用 fresh 铺底自然去掉 pending。
+  // A consumed retry / resume request carries pending in the local state (S10d, #281): claim its attempt number
+  // (retry already +1, resume unchanged) regardless of headSha — after a cancel the worktree was most likely reclaimed
+  // and rebuilt, a mismatched HEAD makes deliveryDecision drop the local state, and without this claim the attempt
+  // number would fall back to 1 and overwrite `<delivery>-1.json`; pr carries over, reviewedSha only while HEAD is
+  // unchanged (otherwise it's the previous attempt's review and stays out of the new attempt's evidence), and writing
+  // back over a fresh base drops pending naturally.
+  const claimed = local !== null && local.pending !== undefined && local.delivery === decision.id ? local : undefined;
+  const n = claimed?.attempt ?? (decision.local?.attempts ?? 0) + 1;
   console.log(t(`  ↻ #${issue.id} 续用交付 ${decision.id}（第 ${n} 次尝试）`, `  ↻ #${issue.id} continuing delivery ${decision.id} (attempt ${n})`));
-  return { ...fresh(decision.id, n), reviewedSha: decision.local?.reviewedSha, pr: decision.local?.pr };
+  return claimed !== undefined
+    ? { ...fresh(decision.id, claimed.attempt), attempts: claimed.attempts, reviewedSha: claimed.reviewedSha === head ? claimed.reviewedSha : undefined, pr: claimed.pr }
+    : { ...fresh(decision.id, n), reviewedSha: decision.local?.reviewedSha, pr: decision.local?.pr };
 }
 
 /**
@@ -3200,6 +3213,60 @@ function scanCancelRequests(): void {
   }
 }
 
+/**
+ * 消费一次 retry / resume 请求（S10d，#281 的控制进程侧，主循环每轮在 plan 之前调一次）：`retry-` / `resume-<交付 ID>`
+ * 对上某张票的当前交付（listCurrentDeliveries）、且这张票不在 running 里时，把 applyRequest 的结果写回本地状态再删
+ * 请求文件——retry 开一次新尝试（saveDeliveryState 另存新尝试的历史，旧尝试的文件不动）、resume 清掉本地已取消的
+ * 跳过，两路都留下 pending 等 startDelivery 认领（沿用尝试号、去掉字段）。在 running 里的先不动（下一轮再看：不能把
+ * 正在跑的尝试脚下的状态换掉）；对不上任何当前交付、phase 已 ended（请求挂着挂着交付走完了）或状态已带 pending
+ * （上一份请求已消费、还没开工，再应用一次会把尝试号加两回）的只删请求文件，免得一直挂着。目录不存在安静返回，
+ * 其他异常只警告——和 scanCancelRequests 一样是观测性的，绝不影响主流程。不写 forge、不改标签（ADR 0009）。
+ * Consume the retry / resume requests once (the control-process side of S10d, #281, called by the main loop before plan
+ * each pass): a `retry-` / `resume-<delivery id>` matching some ticket's current delivery (listCurrentDeliveries) with
+ * that ticket not in running writes applyRequest's result back to the local state and then deletes the request file —
+ * a retry opens a new attempt (saveDeliveryState files the new attempt's history separately, the old attempt's file
+ * untouched), a resume lifts the locally-cancelled skip, and both leave pending for startDelivery to claim (adopting
+ * the attempt number and dropping the field). One whose ticket is in running is left for the next pass (never swap the
+ * state underneath a running attempt); one matching no current delivery, whose phase already ended (the delivery
+ * finished while the request sat there), or whose state already carries pending (a previous request was consumed but
+ * not started; applying again would bump the attempt number twice) only gets its file deleted so it never just waits.
+ * A missing directory returns quietly; any other failure only warns — observational, like scanCancelRequests, and it
+ * never steers the main flow. No forge writes, no labels (ADR 0009).
+ */
+function consumeRequests(runningTickets: ReadonlySet<string>): void {
+  let names: string[];
+  try {
+    names = readdirSync(join(process.cwd(), CANCEL_REQUESTS_DIR));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") console.warn(t("  ⚠ 扫请求目录失败：", "  ⚠ Couldn't scan the request directory: ") + String(e));
+    return;
+  }
+  const current = listCurrentDeliveries(process.cwd());
+  for (const name of names) {
+    // 只认 retry- / resume-：cancel- 归 scanCancelRequests，其他文件不碰。 / retry- / resume- only: cancel- belongs to scanCancelRequests, other files untouched.
+    let kind: "retry" | "resume";
+    if (name.startsWith("retry-")) kind = "retry";
+    else if (name.startsWith("resume-")) kind = "resume";
+    else continue;
+    const id = name.slice(`${kind}-`.length);
+    try {
+      const state = current.find((c) => c.delivery === id);
+      // 在 running 里的先不动，下一轮再看。 / One in running is left alone for the next pass.
+      if (state !== undefined && runningTickets.has(state.issue)) continue;
+      if (state !== undefined && state.phase !== "ended" && state.pending === undefined) {
+        saveDeliveryState(process.cwd(), applyRequest(kind, state));
+        console.log(kind === "retry"
+          ? t(`  ↻ #${state.issue} 已消费重试请求：交付 ${id} 下次开工开一次新尝试（旧尝试的记录保留）`, `  ↻ #${state.issue} retry request consumed: delivery ${id} opens a new attempt at the next start (the old attempt's records stay)`)
+          : t(`  ↻ #${state.issue} 已消费恢复请求：交付 ${id} 下次开工按现有恢复路径继续（尝试号不变）`, `  ↻ #${state.issue} resume request consumed: delivery ${id} continues on the existing resume path at the next start (attempt number unchanged)`));
+      }
+      // 应用了的删请求文件；对不上 / ended / pending 的也删（见头注释），不留着一直挂。 / The applied one deletes its file; a mismatch / ended / pending one is deleted too (see the header) instead of waiting forever.
+      rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, name), { force: true });
+    } catch (e) {
+      console.warn(t(`  ⚠ 处理${kind === "retry" ? "重试" : "恢复"}请求 ${name} 失败：`, `  ⚠ Couldn't process the ${kind} request ${name}: `) + String(e));
+    }
+  }
+}
+
 // 会话中途认证失效的状态（#62 之三）：置上后主循环把它并进每轮预检，暂停开新会话；build 的 untilAuthRecovered 重跑成功（onUp）或预检发现凭据换过 / 等满 30 分钟时清掉。
 // State of a mid-session auth failure (#62 part 3): while set, the main loop folds it into the pass preflight, pausing new sessions; cleared when build's untilAuthRecovered reruns successfully (onUp) or the preflight sees the credentials replaced / the 30 minutes elapsed.
 let agentAuthDown: { reason: string; fingerprint: string; since: number } | undefined;
@@ -3524,6 +3591,13 @@ async function schedule(): Promise<ScheduleResult> {
     if (!allowed(issue.number) || running.has(String(issue.number))) continue;
     start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), allowProtected: allowedProtected(issue.body), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true);
   }
+
+  // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选
+  // 这张票。不放进 plan（prep 循环里还有一次 quiet 调用，那里不该消费）。
+  // Consume the retry / resume requests (S10d, #281) before plan — once consumed the phaseResult is no longer
+  // cancelled and this very pass can pick the ticket again. Never inside plan (the prep loop makes one quiet call
+  // there that must not consume).
+  consumeRequests(new Set(running.keys()));
 
   // Plan
   const issues = plan(new Set(running.keys()), MAX_PARALLEL - busy());
