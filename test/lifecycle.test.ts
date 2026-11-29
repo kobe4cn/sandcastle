@@ -76,7 +76,7 @@ describe("acquireRunLock", () => {
   it("空锁文件且很旧（残留）：重读后按 mtime 接管", () => {
     const path = join(dir, "empty-old.lock");
     writeFileSync(path, "");
-    const lock = acquireRunLock(path, 111, () => true, deps({ sleepSync: () => {}, mtimeMs: () => -60_000 }));
+    const lock = acquireRunLock(path, 111, () => true, deps({ sleepSync: () => {}, mtimeMs: () => -(EMPTY_LOCK_STALE_MS + 1) }));
     expect(lock.ok).toBe(true);
     expect(readBack(path)?.pid).toBe(111);
   });
