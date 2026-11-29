@@ -309,11 +309,11 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       }
     },
     prReviewComments(ref) {
-      // 行内审查意见（REST 的 review comments，不是 issue 评论）：按创建时间升序。意见落在删除一侧的行上时
-      // line 是 null、original_line 才有值（jq 的 // 折算成新旧行号里给得出的那个），两边都没有时没有行号。
-      // Inline review comments (the REST review comments, not issue comments): oldest first. A comment on the deleted
-      // side has a null line with the value in original_line (jq's // picks whichever of the old / new numbers exists);
-      // with neither, there's no line number.
+      // 行内审查意见（REST 的 review comments，不是 issue 评论）：按创建时间升序。意见过时（outdated）时 line 为 null，
+      // 退回 original_line（旧提交里的行号，不一定对得上当前代码；jq 的 // 折算），两边都没有时没有行号。
+      // Inline review comments (the REST review comments, not issue comments): oldest first. When a comment is outdated
+      // its line is null and we fall back to original_line (the line number in the old commit, which may not match the
+      // current code; jq's // does this); with neither, there's no line number.
       const out = gh([
         "api", `repos/{owner}/{repo}/pulls/${ref}/comments`, "--paginate",
         "--jq", '.[] | {body, login: .user.login, bot: (.user.type == "Bot"), path, line: (.line // .original_line), at: .created_at} | @json',

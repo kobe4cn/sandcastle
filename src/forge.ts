@@ -35,11 +35,13 @@ export type ForgeComment = { body: string; author: Author };
 export type ForgeIssueBody = { title: string; body: string };
 
 /**
- * 一条 PR / MR 的行内审查意见：落在某个文件的某一行上（#268 之二）。行号取平台给得出新旧行号的那一个
- * （GitHub 的 `line ?? original_line`、GitLab 的 `new_line`），两边都给不出时没有；调用方按作者过滤（ADR 0006）。
- * An inline review comment on a PR / MR: anchored to a file's line (#268 part 2). The line number is whichever of
- * the old / new line numbers the host can give (GitHub's `line ?? original_line`, GitLab's `new_line`); it's absent
- * when neither exists. Callers filter by author (ADR 0006).
+ * 一条 PR / MR 的行内审查意见：落在某个文件的某一行上（#268 之二）。行号：GitHub 取 `line`，意见过时（outdated）时
+ * line 为 null，退回 `original_line`（旧提交里的行号，不一定对得上当前代码）；GitLab 取 `new_line`。都给不出时没有；
+ * 调用方按作者过滤（ADR 0006）。
+ * An inline review comment on a PR / MR: anchored to a file's line (#268 part 2). Line number: GitHub uses `line`;
+ * when the comment is outdated, line is null and it falls back to `original_line` (the line number in the old commit,
+ * which may not match the current code); GitLab uses `new_line`. Absent when none is available. Callers filter by
+ * author (ADR 0006).
  */
 export type ForgeReviewComment = ForgeComment & {
   /** 文件路径 / File path */

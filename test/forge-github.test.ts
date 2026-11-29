@@ -215,13 +215,13 @@ describe("githubForge 发给 gh 的参数", () => {
     const { forge, calls } = fakeGh(
       [
         row({ body: "改成 const\n理由第二行", login: "alice", bot: false, path: "src/a.ts", line: 12, at: "2026-11-01T00:00:00Z" }),
-        row({ body: "这里已删", login: "kobe", bot: false, path: "src/b.ts", line: 8, at: "2026-11-02T00:00:00Z" }), // 原 .line 为 null、original_line 8，jq 已折算
+        row({ body: "意见已过时", login: "kobe", bot: false, path: "src/b.ts", line: 8, at: "2026-11-02T00:00:00Z" }), // 意见过时（outdated）：原 .line 为 null、original_line 8，jq 已折算
         row({ body: "两边都没行号", login: "reviewer[bot]", bot: true, path: "src/c.ts", line: null, at: "2026-11-03T00:00:00Z" }),
       ].join("\n"),
     );
     expect(forge.prReviewComments("13")).toEqual([
       { body: "改成 const\n理由第二行", author: { login: "alice", bot: false }, path: "src/a.ts", line: 12, at: "2026-11-01T00:00:00Z" },
-      { body: "这里已删", author: { login: "kobe", bot: false }, path: "src/b.ts", line: 8, at: "2026-11-02T00:00:00Z" },
+      { body: "意见已过时", author: { login: "kobe", bot: false }, path: "src/b.ts", line: 8, at: "2026-11-02T00:00:00Z" },
       { body: "两边都没行号", author: { login: "reviewer[bot]", bot: true }, path: "src/c.ts", at: "2026-11-03T00:00:00Z" },
     ]);
     expect(calls[0]).toEqual([
