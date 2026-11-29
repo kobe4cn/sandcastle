@@ -1,0 +1,162 @@
+// 交付标记与本地交付状态（S08a，#258）：标记评论往返、交付 ID、恢复判定、本地状态读写。
+// Delivery marks and the local delivery state (S08a, #258): marker comment round trips, delivery ids, the resume decision, local state I/O.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
+  newDeliveryId, parseDeliveries, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState,
+} from "../src/delivery-state.ts";
+import { messages } from "../src/i18n.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const zh = messages("zh");
+const en = messages("en");
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "delivery-state-"));
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  setTermLanguage("zh", {});
+  vi.restoreAllMocks();
+});
+
+/** 一份字段齐全的本地状态（可选字段都带上）。 / A fully populated local state (every optional field present). */
+const full = (root: string): DeliveryState => ({
+  repo: root,
+  issue: "258",
+  delivery: "258-20261129040735",
+  attempt: 2,
+  phase: "gate",
+  phaseResult: "running",
+  attempts: 2,
+  baseSha: "b".repeat(40),
+  headSha: "a".repeat(40),
+  reviewedSha: "a".repeat(40),
+  env: { imageId: "sha256:abc", arch: "arm64", toolchain: "t1", config: "c1" },
+  resource: { providerId: "podman", owner: "host", heartbeatAt: "2026-11-29T04:07:35Z" },
+  artifacts: [{ manifestPath: ".sandcastle/artifacts/258/m.json", sha: "0".repeat(40) }],
+  pr: { id: "312", state: "open" },
+});
+
+describe("delivery-state", () => {
+  it.each([zh, en])("开始 / 结束标记评论 → parseDeliveries 往返一致，首行是带交付 ID 的标记", (m) => {
+    const start = deliveryStartComment("258-20261129040735", m);
+    expect(start.split("\n")[0]).toBe(`${DELIVERY_MARK_PREFIX}258-20261129040735 start -->`);
+    expect(parseDeliveries([start])).toEqual({ id: "258-20261129040735", ended: false });
+    for (const outcome of ["ok", "failed"] as const) {
+      const end = deliveryEndComment("258-20261129040735", outcome, m);
+      expect(end.split("\n")[0]).toBe(`${DELIVERY_MARK_PREFIX}258-20261129040735 end ${outcome} -->`);
+      expect(parseDeliveries([end])).toEqual({ id: "258-20261129040735", ended: true });
+    }
+  });
+
+  it("有多条评论时取最后一条交付标记，普通评论和别的标记不算", () => {
+    const first = deliveryStartComment("258-1", zh);
+    const second = deliveryStartComment("258-2", zh);
+    expect(parseDeliveries([first, "<!-- sandcastle:reviewed@abc -->\n说明", second, "普通评论"])).toEqual({ id: "258-2", ended: false });
+    expect(parseDeliveries([first, "普通评论", deliveryEndComment("258-1", "ok", zh)])).toEqual({ id: "258-1", ended: true });
+  });
+
+  it("没有交付标记、或最后一条解析不了时返回 null（fail-closed）", () => {
+    expect(parseDeliveries([])).toBeNull();
+    expect(parseDeliveries(["普通评论"])).toBeNull();
+    expect(parseDeliveries(["<!-- sandcastle:delivery@258-1 start --> 后面有人把首行改坏了"])).toEqual({ id: "258-1", ended: false });
+    // 首行格式不对：当作没有标记，宁可开新交付也不拿不确定的数据续跑。
+    // A malformed first line counts as no marks: better a new delivery than continuing on uncertain data.
+    expect(parseDeliveries([`${DELIVERY_MARK_PREFIX}258-1 开始 -->`])).toBeNull();
+    expect(parseDeliveries([`${DELIVERY_MARK_PREFIX}258-1 end 也许 -->`])).toBeNull();
+    expect(parseDeliveries([`${DELIVERY_MARK_PREFIX}258-1 start`])).toBeNull();
+  });
+
+  it("newDeliveryId：票号-UTC 时间 yyyymmddHHMMss", () => {
+    expect(newDeliveryId("258", new Date(Date.UTC(2026, 10, 29, 4, 7, 35)))).toBe("258-20261129040735");
+    expect(newDeliveryId("7", new Date(Date.UTC(2026, 0, 2, 3, 4, 5)))).toBe("7-20260102030405");
+  });
+
+  it("deliveryDecision：有开始无结束续用同一交付；已结束或没有标记开新交付", () => {
+    const open = { id: "258-1", ended: false };
+    const ended = { id: "258-1", ended: true };
+    expect(deliveryDecision(open, null, full(dir).headSha)).toEqual({ kind: "continue", id: "258-1" });
+    expect(deliveryDecision(ended, full(dir), full(dir).headSha)).toEqual({ kind: "new" });
+    expect(deliveryDecision(null, full(dir), full(dir).headSha)).toEqual({ kind: "new" });
+  });
+
+  it("deliveryDecision：本地状态对得上才跟着续用，交付 ID 或 headSha 不符就忽略", () => {
+    const open = { id: "258-1", ended: false };
+    const matching = { ...full(dir), delivery: "258-1" };
+    expect(deliveryDecision(open, matching, matching.headSha)).toEqual({ kind: "continue", id: "258-1", local: matching });
+    // 交付 ID 对不上（标记是另一条交付） / The delivery id belongs to another delivery
+    expect(deliveryDecision(open, full(dir), full(dir).headSha)).toEqual({ kind: "continue", id: "258-1" });
+    // headSha 对不上（分支被推过） / The headSha doesn't match (the branch was pushed)
+    expect(deliveryDecision(open, matching, "f".repeat(40))).toEqual({ kind: "continue", id: "258-1" });
+  });
+
+  it("saveDeliveryState → readDeliveryState 往返一致，落在 .sandcastle/logs/deliveries/<票号>.json", () => {
+    saveDeliveryState(dir, full(dir));
+    expect(existsSync(join(dir, ".sandcastle/logs/deliveries/258.json"))).toBe(true);
+    expect(readDeliveryState(dir, "258")).toEqual(full(dir));
+    // 只写必填字段也能读回（可选字段都是 undefined） / Required fields only also read back (optionals all undefined)
+    const minimal: DeliveryState = { ...full(dir), env: undefined, resource: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
+    saveDeliveryState(dir, { ...minimal, issue: "259", delivery: "259-1" });
+    expect(readDeliveryState(dir, "259")).toEqual({ ...minimal, issue: "259", delivery: "259-1" });
+  });
+
+  it("readDeliveryState：文件不存在、JSON 损坏、缺字段、类型不对、票号对不上都返回 null", () => {
+    expect(readDeliveryState(dir, "258")).toBeNull();
+    const file = join(dir, ".sandcastle/logs/deliveries/258.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "{ 坏的 JSON");
+    expect(readDeliveryState(dir, "258")).toBeNull();
+    const cases: [string, unknown][] = [
+      ["缺 phase", { ...full(dir), phase: undefined }],
+      ["缺 delivery", { ...full(dir), delivery: undefined }],
+      ["缺 headSha", { ...full(dir), headSha: undefined }],
+      ["attempt 不是数字", { ...full(dir), attempt: "2" }],
+      ["attempts 不是数字", { ...full(dir), attempts: null }],
+      ["reviewedSha 不是字符串", { ...full(dir), reviewedSha: 1 }],
+      ["env.arch 不是字符串", { ...full(dir), env: { arch: 1 } }],
+      ["resource 缺 owner", { ...full(dir), resource: { providerId: "p", heartbeatAt: "h" } }],
+      ["artifacts 不是数组", { ...full(dir), artifacts: { manifestPath: "m" } }],
+      ["artifacts 里缺 sha", { ...full(dir), artifacts: [{ manifestPath: "m" }] }],
+      ["pr 缺 state", { ...full(dir), pr: { id: "312" } }],
+      ["不是对象", "258-1"],
+      ["票号对不上", { ...full(dir), issue: "259" }],
+    ];
+    for (const [name, value] of cases) {
+      writeFileSync(file, JSON.stringify(value));
+      expect(readDeliveryState(dir, "258"), name).toBeNull();
+    }
+  });
+
+  it("writeJsonAtomic：建目录、写完没有残留的 .tmp- 文件", () => {
+    const p = join(dir, "nested", "deeper", "state.json");
+    writeJsonAtomic(p, { a: 1 });
+    expect(JSON.parse(readFileSync(p, "utf8"))).toEqual({ a: 1 });
+    expect(readdirSync(dirname(p)).filter((f) => f.includes(".tmp-"))).toEqual([]);
+  });
+
+  it("saveDeliveryState 写不进只警告不抛（本地状态可丢），终恢复语言为中文", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // 把 deliveries 路径占成一个文件，mkdirSync 失败。 / Occupy the deliveries path with a file so mkdirSync fails.
+    const blocker = join(dir, ".sandcastle/logs/deliveries");
+    mkdirSync(dirname(blocker), { recursive: true });
+    writeFileSync(blocker, "");
+    expect(() => saveDeliveryState(dir, full(dir))).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("本地交付状态没写进");
+  });
+
+  it("英文文案：写不进时警告是英文（setTermLanguage(\"en\")）", () => {
+    setTermLanguage("en", {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const blocker = join(dir, ".sandcastle/logs/deliveries");
+    mkdirSync(dirname(blocker), { recursive: true });
+    writeFileSync(blocker, "");
+    saveDeliveryState(dir, full(dir));
+    expect(String(warn.mock.calls[0]?.[0])).toContain("Couldn't write the local delivery state");
+  });
+});
