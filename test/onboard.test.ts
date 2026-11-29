@@ -640,6 +640,16 @@ describe("containerfileSource", () => {
     expect(gh).toContain("apt-get install -y gh");
     expect(gh).not.toContain("glab_");
   });
+
+  it("工具链固定到精确版本：FROM、gh、Claude CLI、uv 都带版本号（镜像哈希即工具链指纹）", () => {
+    const base = detectProject(nodeRepo());
+    const node = containerfileSource(containerTemplate, base);
+    expect(node).toMatch(/FROM node:22\.\d+\.\d+-bookworm/);
+    expect(node).toMatch(/gh=\d+\.\d+\.\d+/);
+    expect(node).toMatch(/install\.sh \| bash -s \d/);
+    const py = containerfileSource(containerTemplate, { ...base, language: "python", packageManagerSpec: undefined });
+    expect(py).toMatch(/uv==\d+\.\d+\.\d+/);
+  });
 });
 
 describe("非网页项目也默认装好浏览器验收的产物", () => {
