@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 沙箱追赶 S09b：其余失败出口接事件、记重试与取消。`.sandcastle/logs/events.jsonl` 从 build / 门槛两个出口扩到全部失败出口，每条事件带对应的 notify 名（`stuck` / `leftForHuman` / `crashed` / `limited`，不发通知的出口没有该字段）：prep 会话失败（花费 / 时长超限、撞用量上限、认证失效、普通错误）、落地兜底、rebase / merge 失败（`held` 归 `policy`，ADR 0007）、受保护路径与浏览器验收挡合并、enforce 拒绝启动（发生在拿到票号之前，事件不带票号）、认证失效（照 #62 不发通知），以及恢复时清掉对不上的评审标记、产物清单校验不过这两类 `incomplete`；`markStuck` / `leaveForHuman` 打标时各写一条，同一次失败只记一条。临时错误的每次重跑各记一条 `transient` 事件带 `retry` 序号（`src/lifecycle.ts` 的 `retryTransient` 加 `onRetry`，认证失效和时长超限不重跑不记），Ctrl-C / SIGTERM 给每张进行中的票同步记一条 `cancelled`（`onInterrupt` 加 `onExit`）。只追加记录，所有处理行为（重试次数、stuck、留 PR、续跑）不变，按类别改默认处理在 #275。docs/config 中英两份和 `docs/internal/sandcastle.md` 同步。（closes #274）
+
 - 沙箱追赶 S09a：失败事件结构与分类器。build 失败（落地 rejected 分支）和门槛失败各往 `.sandcastle/logs/events.jsonl` 追加一条 JSON 行：带票号、交付、尝试、阶段、失败类别、原因、脱敏后的证据（错误首行或 stderr 末尾几行）和耗时，有产物清单时带引用（`src/events.ts` 新模块）。失败类别八类（code / transient / credential / resource / policy / cancelled / incomplete / unknown），由纯函数 `classifyFailure` 按错误类型、错误文本和 stderr 信号判断，退出码只附记、不单独决定类别，判断不了的归 `unknown`。只追加、不轮转（pruneLogs 不碰 `.jsonl`），写失败只警告、不影响流水线，现有 stuck 文案和通知不变；本片不改进 fix 的行为。docs/config 中英两份、DEVELOPMENT、`docs/internal/sandcastle.md` 和术语表同步。（closes #273）
 
 - 沙箱追赶 S05d4：onboard 预填阶段凭据允许清单。新生成的 `sandcastle.config.ts` 里 `runPolicy` 写成 `mode: "enforce"` 加 `credentials: { allow: { gate: [] } }`（多行块、中英注释）：门槛（含 rebase 后的 typecheck 和 main 兜底检查）只跑 shell 命令，拿不到 forge token（GitHub 是 `GH_TOKEN`、GitLab 是 `GITLAB_TOKEN`）和 `.sandcastle/.env` 里的其他键，install 也拿不到 `.env` 的键；没写的阶段照旧拿凭据全集。**这只影响新 onboard 的项目，已有项目的配置不动、照旧**（`src/onboard.ts` 的 `configSource`，A1 见 #256 决定评论，review 侧的收紧在 #268）。docs/config 中英两份、上线清单中英两份和 `docs/internal/sandcastle.md` 同步。（closes #256）

@@ -2245,7 +2245,9 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   host,
   ciWaiting,
   signalSlotFreed,
-  leaveForHuman: (reason) => leaveForHuman(issue, pr, reason),
+  // 合并流程内的留 PR 出口默认记一条 merge 阶段事件（S09b，#274）；finishMerge 里 rebase 已记过事件的场合覆盖掉它。
+  // The merge flow's leave-PR exit records a merge-phase event by default (S09b, #274); finishMerge overrides it where the rebase already recorded one.
+  leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, { phase: "merge" }),
   markMerging: (on) => markMerging(issue.id, on),
   // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
   // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
@@ -2723,11 +2725,31 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // The resume after main-broken was fixed (#86) forces rebase recovery: the gate ran against the broken main and
   // must rerun, so checks aren't awaited and it goes straight to the rebase; brokenOut is the resume note for the comment if the rebase fails.
   const chainOk = forceRebase ? false : trySh("sh", ["-c", integrityOk(issue.branch)]).ok;
-  // 等检查 → 合并 → 分支保护 / rebase 补救 → 留 PR（merge-flow.ts）。
-  // Wait for checks → merge → branch protection / rebase recovery → leave the PR (merge-flow.ts).
+  // 等检查 → 合并 → 分支保护 / rebase 补救 → 留 PR（merge-flow.ts）。rebase 补救失败（MergeResult 的 ok:false）时在这里
+  // 记一条 rebase 事件（S09b，#274；类别 mergeFailureClass、held → policy，ADR 0007），并置 rebaseEvent：随后 merge-flow 的
+  // leaveForHuman 跳过默认的 merge 事件——同一次失败只记一条（本票 decided 评论）。merge-flow.ts 不能改（ADR 0003），
+  // 所以把传给它的 deps 的 leaveForHuman 包一层。
+  // Wait for checks → merge → branch protection → rebase recovery → leave the PR (merge-flow.ts). A failed rebase recovery
+  // (MergeResult's ok:false) records one rebase event here (S09b, #274; class from mergeFailureClass, held → policy, ADR 0007)
+  // and sets rebaseEvent, so merge-flow's leaveForHuman then skips its default merge event — one failure, one event (this
+  // ticket's decided comment). merge-flow.ts can't change (ADR 0003), so the leaveForHuman in its deps is wrapped here.
+  let rebaseEvent = false;
   const r = await mergeWhenReady(
-    { issueId: issue.id, pr, chainOk, brokenOut: forceRebase ? M.mainFixedRebase : `${integrityBroken()}。`, rebase: () => untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host), undefined, { comment: limitedComment(issue.id) }) },
-    mergeDeps(issue, pr, host),
+    {
+      issueId: issue.id,
+      pr,
+      chainOk,
+      brokenOut: forceRebase ? M.mainFixedRebase : `${integrityBroken()}。`,
+      rebase: async () => {
+        const rr = await untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host), undefined, { comment: limitedComment(issue.id) });
+        if (!rr.ok) {
+          recordIssueFailure(rr.reason, { issue: issue.id, phase: "rebase", class: mergeFailureClass(rr), notify: "leftForHuman" });
+          rebaseEvent = true;
+        }
+        return rr;
+      },
+    },
+    { ...mergeDeps(issue, pr, host), leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, rebaseEvent ? null : { phase: "merge" }) },
   );
   if (r === "left") return "left";
   await gitRemote(["push", REMOTE, "--delete", issue.branch]);
@@ -3105,9 +3127,17 @@ function start(issue: Issue, resume = false) {
     const [outcome] = resume
       ? [undefined]
       : await Promise.allSettled([
-          untilAuthRecovered(`#${issue.id}`, () => untilAfterLimit(`#${issue.id}`, () => retryTransient(`#${issue.id}`, () => build(issue)), () => pushIfAhead(issue), { comment: limitedComment(issue.id) }), {
+          untilAuthRecovered(`#${issue.id}`, () => untilAfterLimit(`#${issue.id}`, () => retryTransient(`#${issue.id}`, () => build(issue), {
+            // 临时错误每次重跑记一条 transient 事件（S09b，#274）：onRetry 只在真正等待并重跑时回调，认证失效和时长超限不会重跑、不记。
+            // Each transient rerun records one transient event (S09b, #274): onRetry fires only when it truly waits and reruns — auth failures and time-limit hits never rerun and record nothing.
+            onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "build", class: "transient", retry: n }),
+          }), () => pushIfAhead(issue), { comment: limitedComment(issue.id) }), {
             fingerprint: credentialsFingerprint,
-            onDown: onAuthDown,
+            // 认证失效记一条 credential 事件（S09b，#274；#62 定了不发通知），onAuthDown 本身不改签名。 / The auth outage records one credential event (S09b, #274; #62 decided no notification); onAuthDown itself keeps its signature.
+            onDown: (reason) => {
+              recordAuthDown(issue.id, "build", reason);
+              onAuthDown(reason);
+            },
             onUp: () => {
               agentAuthDown = undefined;
             },
@@ -3120,8 +3150,14 @@ function start(issue: Issue, resume = false) {
     // Each ticket is guarded separately: one ticket's landing error (network, a human merging or deleting the branch mid-run, etc.) doesn't crash the whole run.
     await withHost(async (host) => {
       try {
-        await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeMerging(issue, host)));
+        await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeMerging(issue, host)), {
+          // 落地的临时错误每次重跑同样记一条 transient 事件（S09b，#274）。 / Landing's transient reruns record one transient event each as well (S09b, #274).
+          onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "land", class: "transient", retry: n }),
+        });
       } catch (e) {
+        // 落地兜底出口记一条失败事件（S09b，#274）：重跑次数用尽或不可重跑的错误在这里打 stuck、发 stuck 通知。
+        // The landing fallback exit records one failure event (S09b, #274): attempts exhausted or not retriable, this exit labels stuck and sends the stuck notification.
+        recordIssueFailure(e, { issue: issue.id, phase: "land", notify: "stuck" });
         logErrorDetail(ERROR_LOG, t(`#${issue.id} 落地`, `#${issue.id} landing`), e, appendFileSync);
         const reason = errorLine(e);
         console.error(t(`  ✗ #${issue.id} 落地出错：`, `  ✗ #${issue.id} landing failed: `) + reason);
@@ -3268,16 +3304,24 @@ async function schedule(): Promise<ScheduleResult> {
       // Per-ticket spend cap (#151): the prep session never started (a BudgetExceeded thrown by runAgent before a session opens). The ticket is stopped —
       // markStuck comments the spend and the cap and sends the stuck notification — without taking the error exit below: it still falls through to prepTried.set, so this pass doesn't retry the ticket.
       if (e instanceof BudgetExceeded) {
-        markStuck(String(issue.number), M.ticketBudget(formatK(e.used), formatK(e.limit), LABEL.stuck));
+        // 花费超限记一条事件（S09b，#274）：classifyFailure 自动归 resource；随后的 markStuck 传 null，一条失败只记一条。
+        // The spend cap records one event (S09b, #274): classifyFailure classes it resource; the markStuck below then passes null — one failure, one event.
+        recordIssueFailure(e, { issue: String(issue.number), phase: "prep", notify: "stuck" });
+        markStuck(String(issue.number), M.ticketBudget(formatK(e.used), formatK(e.limit), LABEL.stuck), null);
         console.log(t(`  ✋ prep #${issue.number} 花费超限，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} is over its spend cap; labelled ${LABEL.stuck}`));
       } else if (e instanceof RunTimeout) {
         // 阶段时长超限（S03，#206）：同样停下这张票，评论写明哪个阶段、限多少秒。 / Stage time limit hit (S03, #206): stop the ticket the same way, the comment naming the stage and the limit.
+        // 时长超限同样先记事件再 markStuck（null），类别自动归 resource。 / A time-limit hit records its event first too, then markStuck (null); the class lands resource automatically.
+        recordIssueFailure(e, { issue: String(issue.number), phase: "prep", notify: "stuck" });
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
-        markStuck(String(issue.number), M.runTimeout(e.message, LABEL.stuck));
+        markStuck(String(issue.number), M.runTimeout(e.message, LABEL.stuck), null);
         console.log(t(`  ✋ prep #${issue.number} ${e.message}，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} ${e.message}; labelled ${LABEL.stuck}`));
       } else {
         const limit = limitWait(e);
         if (limit) {
+          // 撞用量限额记一条事件（S09b，#274，本票 decided 评论）：和花费超限同是配额类，归 resource、notify 带 limited。
+          // Hitting the usage limit records one event (S09b, #274, this ticket's decided comment): a quota like the spend cap, so resource, with limited as the notify.
+          recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: "usage limit", notify: "limited" });
           const until = new Date(limit.until).toLocaleString();
           console.log(t(`  ⏸ prep #${issue.number} 撞上用量限额，${limit.why}${until} 前不再 prep`, `  ⏸ prep #${issue.number} hit the usage limit; ${limit.why}no more prep until ${until}`));
           prepLimitedUntil = limit.until;
@@ -3296,12 +3340,17 @@ async function schedule(): Promise<ScheduleResult> {
           const hits = nextAuthHits(prepAuthHits.get(issue.number), credentialsFingerprint());
           if (!authHitCapped(hits)) {
             prepAuthHits.set(issue.number, hits);
+            // 认证失效记一条 credential 事件（S09b，#274；#62 定了不发通知），onAuthDown 本身不改签名。 / The auth outage records one credential event (S09b, #274; #62 decided no notification); onAuthDown itself keeps its signature.
+            recordAuthDown(String(issue.number), "prep", auth);
             onAuthDown(auth);
             break;
           }
           prepAuthHits.delete(issue.number);
           onAuthCapped();
         }
+        // 普通错误记一条不带 notify 的事件（S09b，#274）：类别交 classifyFailure（撞满 3 次落下来的认证错误自动归 credential）。
+        // An ordinary error records one event without a notify (S09b, #274): classifyFailure picks the class (an auth error that fell through at the cap lands credential automatically).
+        recordIssueFailure(e, { issue: String(issue.number), phase: "prep" });
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
         console.error(t(`  ✗ prep #${issue.number} 出错：`, `  ✗ prep #${issue.number} error: `) + errorLine(e) + t(`（详情见 ${ERROR_LOG}）`, ` (details in ${ERROR_LOG})`));
       }
@@ -3375,10 +3424,20 @@ process.on("exit", runLock.release);
 // 日志轮转（#155）：拿到锁之后清一次，主循环每轮开头再清一次，一直运行时 .sandcastle/logs/ 不再无限增长。
 // Log rotation (#155): prune once after taking the lock and again at the top of each main-loop pass, so an always-on run no longer grows .sandcastle/logs/ without bound.
 pruneLogDir();
-onInterrupt(() => ({
-  inProgress: [...running.keys()].filter((id) => !ciWaiting.has(id)),
-  waitingChecks: [...ciWaiting],
-}));
+onInterrupt(
+  () => ({
+    inProgress: [...running.keys()].filter((id) => !ciWaiting.has(id)),
+    waitingChecks: [...ciWaiting],
+  }),
+  // Ctrl-C / SIGTERM 给每张进行中的票同步写一条 cancelled 事件（S09b，#274）：signal 文本被 classifyFailure 归
+  // cancelled、reason 是 interrupt signal；recordIssueFailure 内部已包 try/catch，exit 处理里同步安全。
+  // Ctrl-C / SIGTERM records one cancelled event per in-progress ticket, synchronously (S09b, #274): classifyFailure
+  // classes the signal text cancelled with reason "interrupt signal"; recordIssueFailure already swallows its own
+  // failures, so it's sync-safe inside the exit handler.
+  (inProgress, signal) => {
+    for (const id of inProgress) recordIssueFailure(signal, { issue: id, phase: "interrupt", class: "cancelled" });
+  },
+);
 // 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的票」），
 // 再删掉本仓库上次运行留下的容器（主进程被 SIGKILL、运行中途 podman 挂掉时库来不及删）。持有运行锁，这时本仓库的容器全是孤儿；别的仓库的不碰。
 // With the default podman sandbox: first make sure podman works (on macOS with the podman machine stopped, prep used to print a long stack and end with "no tickets can start"),
