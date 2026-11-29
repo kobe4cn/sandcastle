@@ -28,6 +28,8 @@ export default defineProject({
   // 本仓库测试不依赖外部服务，并行度受模型额度和机器负载限制；2 张同时做。
   // This repo's tests use no external services; parallelism is bounded by model quota and machine load, so 2 at a time.
   maxParallel: 2,
+  // S04b 试运行（#219、ADR 0004）：沙箱只经出口代理按白名单出网。回滚：删掉 network 这一项。
+  runPolicy: { mode: "compat", network: { mode: "internal" } },
 
   install: {
     // 沙箱建好后装依赖（容器是 linux，宿主机拷进来的原生包可能用不了）
