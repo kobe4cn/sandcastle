@@ -113,6 +113,7 @@ import {
 import { allowedProtected, allowedSection, protectedBlock } from "./protected-paths.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
+import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -148,6 +149,17 @@ const notifier = createNotifier({ url: readNotifyUrl(project.notify.env), langua
 // agent 多久没输出算卡死：库默认 600 秒，太短（门槛失败后的 fix 会话要在后台重跑慢测试，等通知期间没有输出）。
 // How long without agent output counts as stuck: the library default of 600 seconds is too short (fix sessions after a failed gate rerun slow tests in the background with no output while waiting).
 const AGENT_IDLE_TIMEOUT_S = project.agentIdleTimeoutS;
+// 阶段与单票时长（S03，#206）：不配时为空对象，guardSandbox / asStage / timeoutScope 什么都不加，只剩空闲超时。
+// Stage and ticket time limits (S03, #206): an empty object when unset, so guardSandbox / asStage / timeoutScope add nothing and only the idle timeout remains.
+const TIMEOUTS = project.runPolicy.timeouts ?? {};
+/**
+ * 把一次不经 guardSandbox 的会话（prep 的 sandcastle.run）当成一个阶段：signal 在 stageS 秒后以 RunTimeout 中断。
+ * Treat one session that doesn't go through guardSandbox (prep's sandcastle.run) as a stage: the signal aborts with a RunTimeout after stageS seconds.
+ */
+const withStage = <T>(stage: string, fn: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const scope = timeoutScope("stage", TIMEOUTS.stageS, stage);
+  return fn(scope.signal).finally(scope.dispose);
+};
 const POLL_INTERVAL_MS = project.pollIntervalMs; // 有空位时隔多久重新调度一次（整理 → prep → plan），看有没有新开得了工的票 / how often to reschedule when a slot is free (tidy → prep → plan), looking for newly startable tickets
 const MAX_ITERATIONS = project.maxIdlePolls; // 连续空转（没有票在做、也开不出新票）多少次就结束运行 / how many idle polls in a row (nothing running, nothing startable) end the run
 const MAX_PARALLEL = project.maxParallel; // 同时实现的票数：受测试依赖的服务与机器负载限制；门槛另外排队、同一时间只跑一个（runGate） / tickets implemented at once: limited by test services and machine load; gates queue separately, one at a time (runGate)
@@ -394,7 +406,9 @@ async function runGate<R extends ExecResult>(
     const progress = startGateProgress({ issueId, logDir: GATE_LOG_DIR });
     let r: R;
     try {
-      r = await exec(`${envPrefix(gateEnv(env, project.gate.env))} sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`, { onLine: progress.onLine });
+      // 一次门槛算一个阶段（S03，#206），排队的时间不算：超过 stageS 以 RunTimeout 拒绝，调用方关沙箱时容器一起停掉。
+      // One gate run is one stage (S03, #206), queueing excluded: past stageS it rejects with a RunTimeout and the container stops when the caller closes the sandbox.
+      r = await asStage(`gate-${issueId}`, TIMEOUTS.stageS, undefined, () => exec(`${envPrefix(gateEnv(env, project.gate.env))} sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`, { onLine: progress.onLine }));
     } finally {
       progress.stop();
     }
@@ -1234,13 +1248,27 @@ type Reviewed = {
 async function build(issue: Issue) {
   if (isExternal(issue)) await syncExternalBranch(issue);
   const env = testEnv(issue.id);
-  const sandbox = await sandcastle.createSandbox({
+  // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
+  // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
+  // Ticket total (S03, #206): one build attempt, counted from creating the sandbox (waiting out a limit or rerunning on a transient error starts a new one) to the end of the gate; landing happens on the host and isn't counted.
+  // After the timeout guardSandbox makes every run / exec on this sandbox reject with a RunTimeout, and the finally closes the sandbox, stopping the container.
+  const ticket = timeoutScope("ticket", TIMEOUTS.ticketS, `#${issue.id}`);
+  const creating = sandcastle.createSandbox({
     branch: issue.branch,
     baseBranch: BASE_REF,
     sandbox: sandboxFor(env),
     hooks,
     copyToWorktree,
   });
+  const sandbox = guardSandbox(
+    await raceSignal(creating, ticket.signal).catch((e: unknown) => {
+      // 建沙箱（含 onSandboxReady 装依赖）就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox (onSandboxReady install included): close it once it exists so no container is left.
+      void creating.then((s) => s.close()).catch(() => {});
+      ticket.dispose();
+      throw e;
+    }),
+    { stageS: TIMEOUTS.stageS, ticket: ticket.signal },
+  );
   const usage: UsageRecord[] = [];
   const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn);
   try {
@@ -1269,6 +1297,7 @@ async function build(issue: Issue) {
     }
     return { ...(await gateAndCollect(issue, sandbox, run, env, r.implement, r.reviewed, usage)), budget: undefined };
   } finally {
+    ticket.dispose();
     await closeQuietly(issue.id, () => sandbox.close());
     await dropTestResources(issue.id);
   }
@@ -1537,7 +1566,8 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
   let opened: Awaited<ReturnType<typeof sandcastle.createSandbox>> | undefined;
   try {
     await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-    const sandbox = await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), hooks, copyToWorktree });
+    // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。 / The conflict-resolving rebase session is bound by the stage limit too (S03, #206).
+    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), hooks, copyToWorktree }), { stageS: TIMEOUTS.stageS });
     opened = sandbox;
     const behind = await sandbox.exec(`git merge-base --is-ancestor ${BASE_REF} HEAD`);
     if (behind.exitCode === 0) {
@@ -1889,6 +1919,7 @@ async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnTy
     // 终端和评论只要一行，堆栈写进本地日志（评论里的 node_modules 堆栈对人没用）。
     // One line for the terminal and the comment; the stack goes to a local log (a node_modules stack in a comment helps nobody).
     logErrorDetail(ERROR_LOG, `#${issue.id}`, outcome.reason, appendFileSync);
+    // 时长超限（S03，#206）的 message 已写明级别、阶段和限额，errorLine 原样用。 / A time-limit hit's message (S03, #206) already names the level, stage and limit; errorLine uses it as is.
     const why = isAgentIdleTimeout(outcome.reason)
       ? t(`agent ${AGENT_IDLE_TIMEOUT_S} 秒没有输出（空闲超时；测试或构建确实要这么久就调大 agentIdleTimeoutS）`, `agent produced no output for ${AGENT_IDLE_TIMEOUT_S}s (idle timeout; raise agentIdleTimeoutS if tests or builds really take this long)`)
       : errorLine(outcome.reason);
@@ -1904,6 +1935,7 @@ async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnTy
     // Per-ticket spend cap (#151): a BudgetExceeded thrown by runAgent before a session starts reaches here unchanged (created inside this process, never crossing the sandbox, so instanceof works).
     if (outcome.reason instanceof BudgetExceeded) stuckMessage = M.ticketBudget(formatK(outcome.reason.used), formatK(outcome.reason.limit), LABEL.stuck);
     else if (isAgentIdleTimeout(outcome.reason)) stuckMessage = M.agentIdleTimeout(AGENT_IDLE_TIMEOUT_S, LABEL.stuck);
+    else if (outcome.reason instanceof RunTimeout) stuckMessage = M.runTimeout(outcome.reason.message, LABEL.stuck);
     else if (authLine !== null) stuckMessage = M.authExhausted(authLine, LABEL.stuck);
     else if (envDown !== null) stuckMessage = M.gateEnvDown(envDown, LABEL.stuck);
     else if (PODMAN_TRANSIENT.test(String(outcome.reason))) stuckMessage = M.podmanDown(errorLine(outcome.reason));
@@ -2662,7 +2694,10 @@ async function schedule(): Promise<ScheduleResult> {
     console.log(`Prep #${issue.number}: ${issue.title}`);
     try {
       // 丢弃的数组：prep 用量落地时从 usage.jsonl 读回（可能是上一次进程跑的）。 / Discarded array: prep usage is read back from usage.jsonl on landing (it may have run in an earlier process).
-      await runAgent("prep", String(issue.number), `prep-${issue.number}`, {}, [], (agent) => sandcastle.run({
+      // prep 会话同样是一个阶段（S03，#206）：sandcastle.run 收到中断后自己关掉它建的沙箱。
+      // The prep session is one stage too (S03, #206): sandcastle.run closes the sandbox it created once aborted.
+      await runAgent("prep", String(issue.number), `prep-${issue.number}`, {}, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
+        signal,
         // 凭据清空的原因同 sandboxFor（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN）。 / Credentials cleared for the same reason as in sandboxFor (the notification webhook URL and, with agentApp configured, GH_TOKEN included).
         sandbox: project.sandbox({ ...containerCredentialsCleared(project.agentApp !== undefined), [project.notify.env]: "" }),
         name: `prep-${issue.number}`,
@@ -2671,7 +2706,7 @@ async function schedule(): Promise<ScheduleResult> {
         agent,
         promptFile: PROMPTS.prep,
         promptArgs: { TASK_ID: issue.number, REPREP_MARK, BASE: BASE_REF },
-      }));
+      })));
       // 正常返回说明限额已过，下次再撞要重新通知。 / A normal return means the limit has passed; the next hit notifies again.
       prepLimitNotified = false;
       prepAuthHits.delete(issue.number);
@@ -2688,6 +2723,11 @@ async function schedule(): Promise<ScheduleResult> {
       if (e instanceof BudgetExceeded) {
         markStuck(String(issue.number), M.ticketBudget(formatK(e.used), formatK(e.limit), LABEL.stuck));
         console.log(t(`  ✋ prep #${issue.number} 花费超限，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} is over its spend cap; labelled ${LABEL.stuck}`));
+      } else if (e instanceof RunTimeout) {
+        // 阶段时长超限（S03，#206）：同样停下这张票，评论写明哪个阶段、限多少秒。 / Stage time limit hit (S03, #206): stop the ticket the same way, the comment naming the stage and the limit.
+        logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
+        markStuck(String(issue.number), M.runTimeout(e.message, LABEL.stuck));
+        console.log(t(`  ✋ prep #${issue.number} ${e.message}，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} ${e.message}; labelled ${LABEL.stuck}`));
       } else {
         const limit = limitWait(e);
         if (limit) {

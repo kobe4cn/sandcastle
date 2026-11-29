@@ -19,12 +19,27 @@
 // 3. when exec exits non-zero, read the container cgroup's memory.events (oom_kill) and pids.events (max) counters; if they grew, it was
 //    a resource limit — append a line to stderr and log it on the host, so a 137 exit isn't mistaken for an ordinary test failure.
 // Once upstream accepts limits and --init (#220), this becomes a thin wrapper.
+//
+// S03（#206）在这里加单条命令时长 runPolicy.timeouts.commandS：每条 exec 本来就是容器里独立的会话和进程组
+//（podman exec 起的进程 pid = pgid = sid，2026-11-29 实测），包装命令先把自己的 pid 写进 /tmp/.sandpipe/<id>.pid，
+// 再带上环境变量 SANDPIPE_EXEC=<id>（setsid 逃出进程组的子进程也继承它）。超时时以 root 在容器里跑 REAP_SCRIPT：
+// TERM 进程组和带标记的进程，等 REAP_GRACE_S 秒，还在的 KILL；这条 exec 是容器里唯一在跑的命令时，连清空了环境变量
+// 又 setsid 出去的进程也一并收（除 PID 1 和入口的 sleep infinity 外全杀）。KILL 后仍有残留就升级为 podman kill 停容器。
+// 只杀宿主机上的 podman exec 客户端不够：容器里的进程会接着跑，所以客户端最后才关。
+// S03 (#206) adds the single-command limit runPolicy.timeouts.commandS here: every exec is already its own session and process group in the container
+// (a process started by podman exec has pid = pgid = sid, measured 2026-11-29); the wrapper first writes its pid to /tmp/.sandpipe/<id>.pid and carries
+// the env var SANDPIPE_EXEC=<id> (children that setsid out of the group inherit it too). On timeout REAP_SCRIPT runs as root in the container:
+// TERM the process group and every marked process, wait REAP_GRACE_S seconds, KILL what's left; when this exec is the only command running in the
+// container, even env-cleared setsid escapees are collected (everything except PID 1 and the sleep infinity entrypoint). Anything still left after KILL
+// escalates to podman kill, stopping the container. Killing only the host-side podman exec client isn't enough — the processes in the container
+// would keep running — so the client is closed last.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { createBindMountSandboxProvider, type BindMountSandboxHandle, type ExecResult, type SandboxProvider } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { t } from "../term.ts";
+import { describeTimeout } from "./deadline.ts";
 
 /** limitedPodman 的选项：只有本仓库用到的部分，加上限额。 / limitedPodman options: only what this repo uses, plus limits. */
 export interface LimitedPodmanOptions {
@@ -33,6 +48,8 @@ export interface LimitedPodmanOptions {
   cpus?: number;
   memoryMb?: number;
   pids?: number;
+  /** 单条命令的墙钟时长（秒，runPolicy.timeouts.commandS）。 / Wall-clock limit per command (seconds, runPolicy.timeouts.commandS). */
+  commandS?: number;
 }
 
 /** cgroup 超限计数：oom 是 memory.events 的 oom_kill，pids 是 pids.events 的 max。 / cgroup limit counters: oom_kill from memory.events, max from pids.events. */
@@ -46,6 +63,60 @@ const UID = 1000;
 const GID = 1000;
 const TAIL_CHARS = 64 * 1024;
 const COUNTERS_CMD = "cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/pids.events 2>/dev/null";
+/** TERM 之后等多久再 KILL（秒）。 / How long to wait after TERM before KILL (seconds). */
+export const REAP_GRACE_S = 10;
+
+/**
+ * 包装一条 exec 的命令：记下自己的 pid（= 进程组号）再 exec 成真正的命令，命令本身作为 $1 传进去，不用再转义。
+ * Wrap one exec's command: record its own pid (= the process group id), then exec into the real command, passed as $1 so no further quoting is needed.
+ */
+export function wrapCommand(id: string, command: string): string[] {
+  return ["sh", "-c", `mkdir -p /tmp/.sandpipe 2>/dev/null; echo $$ > /tmp/.sandpipe/${id}.pid 2>/dev/null; exec sh -c "$1"`, "sandpipe", command];
+}
+
+/**
+ * 在容器里收掉一条命令的进程（$1 = exec id，$2 = 1 时扫全容器，$3 = TERM 后的宽限秒数）。
+ * 认三种进程：进程组是那条命令的、环境里有 SANDPIPE_EXEC=<id> 的、扫全容器时除 PID 1 和 sleep infinity 外的全部；跳过自己的进程组。
+ * 输出 REAPED <n> 退出 0；KILL 后还有残留输出 LEFT <pids> 退出 3。
+ * Collect one command's processes inside the container ($1 = exec id, $2 = 1 to sweep the whole container, $3 = grace seconds after TERM).
+ * Three kinds count: those in the command's process group, those with SANDPIPE_EXEC=<id> in their environment, and when sweeping everything except PID 1 and sleep infinity; its own group is skipped.
+ * Prints REAPED <n> and exits 0; anything left after KILL prints LEFT <pids> and exits 3.
+ */
+export const REAP_SCRIPT = `id=$1; sweep=$2; grace=$3; me=$$
+pg=$(cat /tmp/.sandpipe/$id.pid 2>/dev/null)
+list() {
+  for d in /proc/[0-9]*; do
+    p=\${d#/proc/}
+    [ "$p" = 1 ] && continue
+    st=$(sed 's/.*) //' $d/stat 2>/dev/null) || continue
+    [ -n "$st" ] || continue
+    set -- $st
+    [ "$3" = "$me" ] && continue
+    if [ -n "$pg" ] && [ "$3" = "$pg" ]; then echo $p; continue; fi
+    if tr '\\0' '\\n' < $d/environ 2>/dev/null | grep -qx "SANDPIPE_EXEC=$id"; then echo $p; continue; fi
+    if [ "$sweep" = 1 ]; then
+      [ "$2" = 1 ] && [ "$(tr '\\0' ' ' < $d/cmdline 2>/dev/null)" = "sleep infinity " ] && continue
+      echo $p
+    fi
+  done
+}
+pids=$(list); [ -z "$pids" ] && { echo "REAPED 0"; exit 0; }
+n=$(echo $pids | wc -w)
+kill -TERM $pids 2>/dev/null
+i=0; while [ $i -lt $((grace * 10)) ]; do pids=$(list); [ -z "$pids" ] && break; sleep 0.1; i=$((i + 1)); done
+[ -n "$pids" ] && kill -KILL $pids 2>/dev/null && sleep 0.5
+left=$(list)
+[ -n "$left" ] && { echo "LEFT" $left; exit 3; }
+echo "REAPED $n"`;
+
+/**
+ * 解析 REAP_SCRIPT 的输出：killed 是收掉的进程数，left 为真表示 KILL 后仍有残留（要停容器）。读不懂的输出按有残留算。
+ * Parse REAP_SCRIPT's output: killed is how many processes were collected; left means something survived KILL (stop the container). Unreadable output counts as left.
+ */
+export function parseReap(out: string): { killed: number; left: boolean } {
+  const reaped = out.match(/^REAPED (\d+)$/m);
+  return reaped ? { killed: Number(reaped[1]), left: false } : { killed: 0, left: true };
+}
 
 /**
  * podman run 的参数（纯函数，测试直接断言）：限额、--init、用户命名空间、挂载、env，入口 sleep infinity 与上游一致。
@@ -148,18 +219,45 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
 
       const readCounters = async (): Promise<LimitCounters | undefined> => parseCounters(await run(["exec", name, "sh", "-c", COUNTERS_CMD]).catch(() => ""));
 
+      // 正在跑的 exec 数：只有一条时超时收割才扫全容器（别的命令的进程不能误杀）。 / Execs in flight: only with exactly one does a timeout sweep the whole container (other commands' processes must not be killed).
+      let active = 0;
+      // 超时收割：容器里以 root 跑 REAP_SCRIPT（sudo 起的进程也收得掉），KILL 后仍有残留就 podman kill 停容器。返回给 stderr 的说明。
+      // Timeout reaping: run REAP_SCRIPT as root in the container (so sudo'd processes are collected too); anything left after KILL triggers podman kill. Returns the note for stderr.
+      const reap = async (id: string, sweep: boolean, limitS: number): Promise<string> => {
+        const out = await run(["exec", "--user", "0", name, "sh", "-c", REAP_SCRIPT, "sandpipe-reap", id, sweep ? "1" : "0", String(REAP_GRACE_S)]).catch((e: Error) => e.message);
+        const { killed, left } = parseReap(out);
+        const reason = describeTimeout("command", limitS, `${killed} ${t("个进程", killed === 1 ? "process" : "processes")}`);
+        console.warn(`  ⚠ ${name.slice(0, 22)}：${reason}`);
+        if (!left) return reason;
+        await run(["kill", name]).catch(() => "");
+        const stopped = t("KILL 之后仍有残留进程，已停掉容器", "processes survived KILL; the container was stopped");
+        console.warn(`  ⚠ ${name.slice(0, 22)}：${stopped}`);
+        return `${reason}${t("；", "; ")}${stopped}`;
+      };
+
       const execRaw = (command: string, opts?: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string }): Promise<ExecResult> =>
         new Promise((resolve, reject) => {
-          const args = ["exec"];
+          const id = randomUUID().slice(0, 12);
+          const args = ["exec", "-e", `SANDPIPE_EXEC=${id}`];
           if (opts?.stdin !== undefined) args.push("-i");
           if (opts?.cwd) args.push("-w", opts.cwd);
-          args.push(name, "sh", "-c", opts?.sudo ? `sudo ${command}` : command);
+          args.push(name, ...wrapCommand(id, opts?.sudo ? `sudo ${command}` : command));
           const proc = spawn("podman", args, { stdio: [opts?.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"] });
+          active++;
           if (opts?.stdin !== undefined) {
             proc.stdin?.write(opts.stdin);
             proc.stdin?.end();
           }
-          proc.on("error", (e) => reject(new Error(`podman exec failed: ${e.message}`)));
+          let timedOut: Promise<string> | undefined;
+          const limitS = options.commandS;
+          const timer = limitS === undefined ? undefined : setTimeout(() => {
+            timedOut = reap(id, active === 1, limitS).finally(() => proc.kill());
+          }, limitS * 1000);
+          proc.on("error", (e) => {
+            if (timer) clearTimeout(timer);
+            active--;
+            reject(new Error(`podman exec failed: ${e.message}`));
+          });
           let out = "";
           let err = "";
           const keep = (s: string) => (s.length > TAIL_CHARS ? s.slice(-TAIL_CHARS) : s);
@@ -171,7 +269,14 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
             });
           } else proc.stdout?.on("data", (c: Buffer) => (out += c.toString()));
           proc.stderr?.on("data", (c: Buffer) => (err = opts?.onLine ? keep(err + c.toString()) : err + c.toString()));
-          proc.on("close", (code) => resolve({ stdout: out, stderr: err, exitCode: code ?? 0 }));
+          proc.on("close", async (code) => {
+            if (timer) clearTimeout(timer);
+            active--;
+            // 超时：等收割做完再返回，退出码按 timeout(1) 的惯例给 124，stderr 末尾写明原因。
+            // Timed out: wait for reaping to finish, return exit code 124 per timeout(1)'s convention, and state the reason at the end of stderr.
+            if (timedOut) resolve({ stdout: out, stderr: `${err}\n[sandpipe] ${await timedOut}\n`, exitCode: 124 });
+            else resolve({ stdout: out, stderr: err, exitCode: code ?? 0 });
+          });
         });
 
       const limited = options.memoryMb !== undefined || options.pids !== undefined;

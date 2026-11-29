@@ -239,6 +239,15 @@ describe("临时错误重跑（#176）", () => {
   });
 });
 
+describe("时长超限不重跑（S03，#206）", () => {
+  it("RunTimeout 即使消息像临时错误也原样抛出，不等待", async () => {
+    const sleeps: number[] = [];
+    const e = Object.assign(new Error("stage gate-1 timed out"), { name: "RunTimeout" });
+    await expect(retryTransient("#206", async () => { throw e; }, { sleep: async (ms) => void sleeps.push(ms) })).rejects.toBe(e);
+    expect(sleeps).toEqual([]);
+  });
+});
+
 describe("会话认证失效（#62 之三）", () => {
   it("AgentAuthError 的消息带固定前缀；agentAuthReason 取出那一行，包了一层 (FiberFailure) 的也认，别的报错返回 null", () => {
     const e = new AgentAuthError("invalid API key · Please run /login");

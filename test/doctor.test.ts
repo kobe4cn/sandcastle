@@ -602,21 +602,21 @@ describe("diagnose：运行策略", () => {
     expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(2);
   });
 
-  it("compat + commandS：warn，detail 写不支持", async () => {
+  it("compat + network.mode：warn，detail 写不支持", async () => {
     const root = readyRepo();
-    setPolicy(root, '{ mode: "compat", timeouts: { commandS: 600 } }');
+    setPolicy(root, '{ mode: "compat", network: { mode: "internal" } }');
     const checks = await run(root);
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "compat" });
-    expect(check(checks, "运行策略 timeouts.commandS")).toMatchObject({ level: "warn", detail: "生效值 600；不支持；compat", fix: undefined });
+    expect(check(checks, "运行策略 network.mode")).toMatchObject({ level: "warn", detail: "生效值 internal；不支持；compat", fix: undefined });
   });
 
-  it("enforce + commandS：fail，带删项或改 compat 的修复步骤", async () => {
+  it("enforce + network.mode：fail，带删项或改 compat 的修复步骤", async () => {
     const root = readyRepo();
-    setPolicy(root, '{ mode: "enforce", timeouts: { commandS: 600 } }');
-    expect(check(await run(root), "运行策略 timeouts.commandS")).toMatchObject({
+    setPolicy(root, '{ mode: "enforce", network: { mode: "internal" } }');
+    expect(check(await run(root), "运行策略 network.mode")).toMatchObject({
       level: "fail",
-      detail: "生效值 600；不支持；enforce",
-      fix: '删掉 timeouts.commandS，或把 runPolicy.mode 改成 "compat"',
+      detail: "生效值 internal；不支持；enforce",
+      fix: '删掉 network.mode，或把 runPolicy.mode 改成 "compat"',
     });
   });
 
@@ -643,15 +643,15 @@ describe("diagnose：运行策略", () => {
     expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(0);
   });
 
-  it("compat + commandS（英文项目用英文）", async () => {
+  it("compat + network.mode（英文项目用英文）", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
-    setPolicy(root, '{ mode: "compat", timeouts: { commandS: 600 } }');
+    setPolicy(root, '{ mode: "compat", network: { mode: "internal" } }');
     const checks = await run(root);
     expect(check(checks, "Run policy")).toMatchObject({ level: "ok", detail: "compat" });
-    expect(check(checks, "Run policy timeouts.commandS")).toMatchObject({
+    expect(check(checks, "Run policy network.mode")).toMatchObject({
       level: "warn",
-      detail: "effective value 600; unsupported; compat",
+      detail: "effective value internal; unsupported; compat",
     });
   });
 });
