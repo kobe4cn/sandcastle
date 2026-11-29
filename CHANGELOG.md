@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 沙箱追赶 S05d3：doctor 列出每阶段的凭据键名。运行策略一节为每个凭据阶段（prep / implement / review / revise / fix / rebase / re-review / gate）加一行「运行策略 凭据 <阶段>」，detail 是该阶段允许的键名，逗号分隔、排序，空清单写「无」；与注入共用同一份全集和计算（`src/models.ts` 的 `credentialUniverse`、`src/sandbox/credentials.ts` 的 `phaseCredentials`，排除通知 webhook 键），只展示、一律通过，doctor 任何输出里都不出现凭据值。docs/config 中英两份的 `runPolicy` 行和 `docs/internal/sandcastle.md` 的「凭据生命周期与替代读取路径」同步写明允许清单语义（全集 = `.env` 有值的键 ∪ Claude 两键 ∪ forge 的 token 键，排除 `notify.env`）、install 只拿所有阶段都允许的键、配置错误的报法和「列出的是允许的键，不保证容器里有值」。（closes #255）
 - 沙箱追赶 S05d2：`runPolicy.credentials.allow` 的按阶段凭据注入接线完成。配了清单时，凭据全集（`.env` 有值的键、Claude 两键、forge 的 token 键——`src/models.ts` 的 `credentialUniverse`）里被任一阶段排除的键在容器级 env 覆盖成空串（`credentialKeysToClear`，经 `containerCredentialsCleared` 的 extra 叠加）；agent 会话按本阶段允许的键**现读** `.env` 取值、经 stdin 凭据行注入，本阶段不允许的受管键 `env -u`（`agentFor` 新增的 `allowed` 参数）；门槛命令（含 rebase 后的 typecheck 和 main 兜底检查）按 `gate` 阶段允许的键走 `sandbox.exec` 的 stdin 注入、其余受管键 `env -u`（`src/shell.ts` 的 `stdinEnv`、`src/main.ts` 的 `gateCredentialHead`），凭据值不出现在 `podman exec` 命令行上。install（`onSandboxReady` 装依赖）只能拿容器级键（所有阶段都允许的键）；不配清单时所有命令行和 stdin 逐字不变、门槛 exec 不传 stdin。能力检查里 `credentials.allow` 在默认 Podman 上改为已实施（自定义 sandbox 仍算未验证——exec 不保证支持 stdin）（closes #254）
 
 ## 0.3.9

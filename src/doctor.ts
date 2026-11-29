@@ -22,7 +22,7 @@ import type { Forge, IssueState } from "./forge.ts";
 import { blockersOf } from "./guide.ts";
 import { messages } from "./i18n.ts";
 import { buildImageArgs, containerfileHash, findContainerfile, imageLabel } from "./lifecycle.ts";
-import { formatK, inspectModels, readAllUsage } from "./models.ts";
+import { credentialUniverse, formatK, inspectModels, readAllUsage } from "./models.ts";
 import { createNotifier } from "./notify.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { CLAUDE_FILES, fillDocsHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
@@ -31,6 +31,7 @@ import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, probeTcp, type Probe, type Statfs } from "./preflight.ts";
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
 import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
+import { CREDENTIAL_PHASES, phaseCredentials } from "./sandbox/credentials.ts";
 import { formatMount, stageMounts } from "./sandbox/mounts.ts";
 import { allowList, extraHosts, networkScope } from "./sandbox/network.ts";
 import { trySh, type TryResult } from "./shell.ts";
@@ -327,11 +328,12 @@ export async function diagnose(opts: {
   // ---- 运行策略 ---- / Run policy
   // 只展示当前模式和每项的三态（#231），doctor 不施加限制——S02–S04 才施加。已实施通过；未验证、不支持在
   // compat 下只警告（可以不带走修复步骤），enforce 下不通过并给删项或改回 compat 的修复步骤（run 在同一
-  // 判定下直接拒绝启动，见 main.ts）。配置加载失败时没有这一节。
+  // 判定下直接拒绝启动，见 main.ts）。每阶段另列允许的凭据键名，不列值（S05d3）。配置加载失败时没有这一节。
   // Display only: the current mode and each field's tri-state (#231); doctor imposes nothing — S02–S04 do that.
   // Implemented passes; unverified and unsupported only warn under compat (no fix needed), and fail under enforce
   // with a fix to drop the field or switch back to compat (run refuses to start on the same verdict, see main.ts).
-  // Absent when the config fails to load.
+  // One line per phase also lists that phase's allowed credential key names, without values (S05d3). Absent when
+  // the config fails to load.
   if (project) {
     const policyName = t("运行策略", "Run policy");
     add(policyName, "ok", project.runPolicy.mode);
@@ -351,6 +353,22 @@ export async function diagnose(opts: {
           ? t(`删掉 ${r.key}，或把 runPolicy.mode 改成 "compat"`, `Remove ${r.key}, or set runPolicy.mode to "compat"`)
           : undefined,
       );
+    }
+    // 每阶段允许的凭据键名（S05d3，#255）：与注入共用同一份全集和 phaseCredentials（main.ts 同款调用，排除通知
+    // webhook 键），不另拼。只列键名、不读值，空清单写「无」——列出的是该阶段允许的键，不保证容器里真有值（不配
+    // 清单时 Claude 两键、配 agentApp 时的 GH_TOKEN 在容器级 env 里是空串，见 docs/internal/sandcastle.md）。
+    // The allowed credential key names per phase (S05d3, #255): the same universe and phaseCredentials as the
+    // injection (main.ts's call, the notify webhook key excluded), not a second copy. Key names only, no values
+    // read, an empty list prints "none" — what's listed is what the phase is allowed, not a guarantee the container
+    // holds a value (with no list the two Claude keys and agentApp's GH_TOKEN are empty strings in the container
+    // env, see docs/internal/sandcastle.md).
+    const tokenEnv = project.forge.tokenEnv;
+    const notifyEnv = project.notify.env;
+    const universe = withCwd(cwd, () => credentialUniverse(tokenEnv, [notifyEnv]));
+    const { byPhase } = phaseCredentials(project.runPolicy, universe);
+    const credentialWord = t("凭据", "credentials");
+    for (const phase of CREDENTIAL_PHASES) {
+      add(`${policyName} ${credentialWord} ${phase}`, "ok", byPhase[phase].join(",") || t("无", "none"));
     }
   }
 
