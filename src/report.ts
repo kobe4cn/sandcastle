@@ -61,8 +61,11 @@ const anchor = (root: string, outDir: string, abs: string, label: string): strin
 };
 
 /** 交付耗时：够一小时按小时、够一分按分，再短按秒。 / A delivery's age: hours once it reaches one, minutes past a minute, seconds below that. */
-const ageText = (ms: number): string =>
-  ms >= 3_600_000 ? `${(ms / 3_600_000).toFixed(1)} ${t("小时", "h")}` : ms >= 60_000 ? `${(ms / 60_000).toFixed(1)} ${t("分钟", "min")}` : `${Math.round(ms / 1000)} ${t("秒", "s")}`;
+function ageText(ms: number): string {
+  if (ms >= 3_600_000) return `${(ms / 3_600_000).toFixed(1)} ${t("小时", "h")}`;
+  if (ms >= 60_000) return `${(ms / 60_000).toFixed(1)} ${t("分钟", "min")}`;
+  return `${Math.round(ms / 1000)} ${t("秒", "s")}`;
+}
 
 /**
  * 失败事件表（尝试上、票级与 orphan 共用一张骨架）：时间、阶段、类别、原因、证据、退出码和事件引用的清单
