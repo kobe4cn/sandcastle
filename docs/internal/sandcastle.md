@@ -152,6 +152,25 @@ Sandcastle 处理期间，PR 作者不要往这个分支推提交。本地和远
 
 用量：每次 run 结束把档案、模型、会话数和输入 / 缓存写 / 缓存读 / 输出的 token 数追加到 `.sandcastle/logs/usage.jsonl`（每条会话 JSONL 里 assistant 消息的 usage 按消息 id 去重后相加；别家档案的 model 是 `opus` / `sonnet` / `haiku`（可带 `[1m]`）、env 里对应的 `ANTHROPIC_DEFAULT_*_MODEL` 有值时，model 记成 `opus→glm-5.3[1m]` 这样的「别名→实际名」，值是 `${VAR}` 或其余情况原样记；撞限额、换下一个档案的那次会话也记一条，带 `limited: true`，拿得到 run 就照常算 token，拿不到（报错是抛出来的）token 记 0、会话数 0；老记录没有这个字段），PR 正文的 **Usage** 一节是每次 run 一行的表（`limited` 的行「次数」格写「撞限额，换下一个档案」，其余数值格写 `—`；全部档案都撞限额、整次 build 重跑时，那几行只留在 `usage.jsonl`，不进表）：先列这张票的 prep（reprep 时有多次，落地时从 `usage.jsonl` 读回），再列 build 的各次 run，不含 rebase（发生在 PR 开出之后）；票关掉重开重做时旧的 prep 也会算进来。每条记录还带可选的 `models`：从这次 run 各会话 stream-json result 行的 `modelUsage` 按模型累加输入 / 缓存写 / 缓存读 / 输出 token（含子代理——主行的口径是主会话 JSONL，看不出子代理用的模型）；键是 Claude Code 实际请求的模型 ID，第三方档案下就是映射后的真实名，等于档案 env 某个 `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` 的明文值时记成 `haiku→glm-4.5-air`（与 `model` 字段同一写法；`${VAR}` 值只在容器里、反查不到，原样记），Claude 档案每个模型另带 `costUSD`、第三方档案不带（费用是 Claude Code 按 Claude 单价算的，没有意义），没拿到 result 行（idle 超时、报错、撞限额拿不到 run）时不写这个字段；PR 的 Usage 表不显示费用，`models` 有 2 个及以上模型时在这条 run 的行下面每个模型一行（档案格 `↳ <模型名>`、次数和上下文峰值格 `—`、四个 token 格照填；modelUsage 的键是完整模型 ID，和档案的 model 别名对不上，没法挑出「主模型」，所以全列），只有 1 个模型时不加行（#53）。配了 `spendLimit.ticketTokens`（可选，不配不限）时，这张票累计到这个数就不再开会话（#151）：每次开会话之前（implement、review、rebase、re-review、prep 都算，都在 runAgent 开头检查）把上面这些记录折算成 token 求和——每条有 `models` 取各模型四项之和、没有取主行；输入、缓存写、缓存读、输出四项相加；`limited` 记录、第三方档案的记录都算，跨运行、重启有效——已用 ≥ 上限就抛 `BudgetExceeded`（`src/budget.ts`），不开这个会话：implement / review 等走落地的失败分支、prep 走自己的 catch，都打 `sandcastle:stuck`、评论（i18n 的 `ticketBudget`）写明已用多少、上限多少，提示先调大 `spendLimit.ticketTokens` 再去掉标签，否则下一个会话马上再次停下；prep 停下时照常写 `prepTried`，不会每轮重跑。会话中途超出不打断，下一个会话才停。配了 `spendLimit.dayTokens`（可选，不配不限）时，当天（运行机器的本地日期）全部票的合计到这个数也停（#152）：主循环预检把它算成一条问题——本轮不调度、不打 stuck、不算空转，reason 用固定文本（`preflightFailed` 按文本去重，不放会变的数字），过了本地 0 点下一轮自然恢复；`runAgent` 开会话之前也查（`src/budget.ts` 的 `daySpend` 按本地日期筛 `readAllUsage` 的记录、`nextLocalMidnight` 按日历算下一个本地 0 点，不用 +24h——夏令时切换日不是 24 小时），超限就在终端打一行（已用、上限用 `formatK`、恢复时间）并睡到 0 点，醒来重查、没超才开——放在单票检查之前，醒来后单票读到的已是新一天的用量；等的时候票占着空位（#61 决定 5 接受的代价）。prep 持着宿主机锁、不能在里面睡：prep 循环每张票开始前查一次，超限打一行说明、跳出循环，不调 runAgent、不打 stuck、不写 `prepTried`，下一轮由预检挡住（代拍板选 A）。进行中的会话做完为止；超限通知不在 #152 范围。
 
+## 凭据生命周期与替代读取路径
+
+ADR 0008 的前提是沙箱里的进程够不到宿主机凭据。这一节把流水线经手的每种凭据从哪来、给到哪些阶段、走哪条路径（容器 env / stdin / 宿主机）、什么时候失效写在一起，再列已知绕过这个前提的替代读取路径。传递方式的细节（stdin 凭据行、env 清空）见上面「模型配置」，不重复。
+
+- **Claude 凭据**（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY`）：来源是 `.sandcastle/.env`（值为空时取宿主机同名环境变量）。给到 Claude 档案的会话（prep / implement / review / revise / fix / rebase / re-review 里用到 Claude 的那些）；路径是会话命令前从 stdin 凭据行 read/export 进去，值不进命令行；容器级 env 里被覆盖成空串（`CLAUDE_CREDENTIALS_CLEARED`），别家档案的会话整个 `env -u`。失效：OAuth token 到期或退登后认证失效（`AGENT_AUTH_PATTERN`），改 `.env` 换新值后 `credentialsFingerprint` 变化、build 重跑，下一个会话用新值；正在跑的会话做完为止。
+- **`.env` 各键**：`.sandcastle/.env` 列出的变量（模型密钥如 `GLM_API_KEY`、没配 agentApp 时的 `GH_TOKEN` / `GITLAB_TOKEN`、`DATABASE_URL` 一类项目变量）经 `podman run -e` 进**容器 env**，容器里所有阶段（含门槛、装依赖）都读得到；宿主机 `.env` / `.env.test` 的 `TEST_*` / `S3_*` 由 `sandboxFor` 换成 `host.containers.internal` 后注入，同一条路径。失效：改文件后新容器（新票的 build）才生效，跑着的容器里是旧值。模型密钥撞限额不等于失效（等重置）；认证失效同上。
+- **agentApp 私钥与现签 token**：私钥来源是配置里的 `agentApp.privateKeyPath`（`~` 已展开），**只在宿主机**被 `createAgentTokenSource` 读来签 RS256 JWT 换安装 token，内容和路径都不进容器（ADR 0010）。现签 token 每个会话前 `await` 一个（按 `expires_at` 缓存、离过期不到 10 分钟重签），经 stdin 凭据行给该会话的 gh，容器 env 里 `GH_TOKEN` 清空。失效：安装 token 寿命 1 小时，单个会话超过它仍会过期（#188 接受）；App 凭据吊销或私钥换位置后，下一次现签失败。
+- **宿主机 gh 凭据**：跑流水线的人的 git / gh 登录。给到宿主机上的阶段：plan、调度、push、开 PR、合并、打标签、读评论（`viewerLogin`）、prep 子票背书；不进容器，沙箱里的 agent 用的是上面自己的 token。失效：`gh auth` 过期——每轮调度的预检（`forge.checkAccess`）会拦住，不开新会话。
+- **通知 webhook**：URL 从 `.sandcastle/.env` 读（默认变量 `SANDPIPE_NOTIFY_WEBHOOK`，可配 `notify.env`）。只在宿主机发（stuck、留 PR、main 兜底失败、限额等待、crashed）；所有沙箱的 env 里清空，agent 拿不到。失效：URL 换掉或接收端下线——发送失败只重试一次、打警告，不阻塞主流程。
+
+**已知的替代读取路径**（agent 有 token、能跑 git 和读文件，这些口子堵不完，列出来只为对照威胁模型）：
+
+- prep / plan 的沙箱是挂载型的，bind-mount **宿主机工作区**：默认挂载（`runPolicy.mounts.mode` 不配或 `"default"`）下 prep 会话能读到整份 `.sandcastle/.env`（上面的 Claude 凭据、模型密钥都在里面）和 `.sandcastle/logs/`，还能写工作区和 `.git`。配 `mounts.mode: "minimal"`（S04a，#218）时工作区和 `.git` 只读，`.sandcastle/.env`、`.env`、`.env.local` 用 `/dev/null` 盖住，但 `.sandcastle/logs/` 和其他 git 忽略的文件仍可读。这是拆票要用本地代码换来的已知代价（ADR 0008）；彻底的整改是 prep 改用从 main 新建的 worktree。
+- 同一个容器先后跑不同档案的会话：前面 Claude 档案的会话在后台留下、还活着的进程（如 `&` 起的 dev server）环境里有凭据，后面别家档案的会话能从它的 `/proc/<pid>/environ` 读到（见「模型配置」的例外）。
+- 私钥放进仓库目录：prep 的 bind-mount 让容器读到的不止 `.env`，还有仓库里的文件——`agentApp.privateKeyPath` 落在仓库内就是私钥本体泄露给 prep 会话。
+- remote URL 里带凭据（`http(s)://<x>@…`、`http(s)://<x>:<y>@…` 的写法，协议名不分大小写）：每个跑 git 的阶段（沙箱里和宿主机上）都读得到这个 URL，等于把 token 常驻在配置里。
+
+后两条由 doctor 的「凭据读取路径」检查（#238）各报一条 warn（私钥在仓库内、URL 带凭据），detail 和 fix 只说「带凭据」、不回显 URL / 用户名 / token 原值（脱敏，见 GLOSSARY）。
+
 ## 运行前提
 
 - `.sandcastle/`、`.claude/skills/prep-ticket/`、`CLAUDE.md`、`docs/` 要**先提交并 push**：沙箱从 `origin/main` 建 worktree，看不到未提交的改动。
