@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { t } from "./term.ts";
 
 /**
@@ -32,14 +32,51 @@ export function cacheRoot(repoRoot: string, env: NodeJS.ProcessEnv = process.env
 }
 
 /**
+ * path 的父目录链是否安全：从 worktree 根开始逐段 `lstatSync` 到 `dirname(p)`，任何一段是符号链接或不是目录就不安全。
+ * worktree 的内容来自 agent 分支，它可以提交 `pkgs -> /home/user/x` 这样的父目录链接，顺着它 rm / cp 会删改 worktree 外的宿主机目录，
+ * 保存时也会把宿主机内容存进缓存。某一段还不存在算安全（后面的段也不存在，cpSync 会在 worktree 里新建）。
+ * Whether a path's parent chain is safe: `lstatSync` each segment from the worktree root down to `dirname(p)`; any segment that is a symlink or not a directory is unsafe.
+ * Worktree content comes from the agent branch, which can commit a parent-directory link such as `pkgs -> /home/user/x`; rm / cp through it would delete or
+ * overwrite host directories outside the worktree, and a save would store host content in the cache. A segment that doesn't exist yet counts as safe
+ * (nothing below it exists either, and cpSync creates it inside the worktree).
+ */
+function safeParents(worktree: string, p: string): boolean {
+  const segs = dirname(p).split(sep).filter((s) => s !== "" && s !== ".");
+  let cur = worktree;
+  for (const seg of segs) {
+    cur = join(cur, seg);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      return true;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  }
+  return true;
+}
+
+/**
  * 恢复缓存：`<root>/<key>` 不存在返回 false；存在就把每个 path 先删掉 worktree 里的同名项，再整目录复制进去（不建符号链接）。
  * 缓存里没有的 path 跳过（保存时 worktree 里没有它）；复制失败只警告并返回 false，当没命中走冷安装。
  * Restore a cache: false when `<root>/<key>` doesn't exist; otherwise rm the worktree's entry for each path and copy the whole directory in (no symlinks).
  * A path missing from the cache is skipped (it wasn't in the worktree at save time); a copy failure only warns and returns false — treat it as a miss and install cold.
+ * 先查所有 path 的父目录链（safeParents），有一条不安全就什么都不删不复制，警告一行返回 false（fail-closed，走冷安装）。
+ * Every path's parent chain is checked first (safeParents); if any is unsafe nothing is removed or copied — warn once and return false (fail-closed, cold install).
  */
 export function restoreCache(root: string, key: string, worktree: string, paths: string[]): boolean {
   const src = join(root, key);
   if (!existsSync(src)) return false;
+  const unsafe = paths.find((p) => !safeParents(worktree, p));
+  if (unsafe !== undefined) {
+    console.warn(
+      t(
+        `  ⚠ 依赖缓存路径 ${unsafe} 的父目录是符号链接或不是目录（可能指到 worktree 外），不恢复缓存，按冷安装跑`,
+        `  ⚠ A parent of dependency cache path ${unsafe} is a symlink or not a directory (it may point outside the worktree); not restoring the cache, running a cold install`,
+      ),
+    );
+    return false;
+  }
   try {
     for (const p of paths) {
       const from = join(src, p);
@@ -57,10 +94,10 @@ export function restoreCache(root: string, key: string, worktree: string, paths:
 /**
  * 保存缓存：目标 `<root>/<key>` 已存在直接返回（并发下先落地的赢，后来的丢弃临时目录，只留一份完整缓存）。
  * 复制进 `` <key>.tmp-<pid>-<随机> `` 后 `renameSync` 原子改名；worktree 里不存在的 path 跳过，符号链接也跳过
- * （不把链接指向的宿主机文件存进去）。整段包 try/catch，出错只警告不抛。
+ * （不把链接指向的宿主机文件存进去），父目录链不安全（safeParents）的 path 也跳过。整段包 try/catch，出错只警告不抛。
  * Save a cache: return immediately when the target `<root>/<key>` already exists (under concurrency whoever lands first wins and the rest discard their temp
  * directories, leaving exactly one complete cache). Copy into `` <key>.tmp-<pid>-<random> `` and rename atomically; paths missing from the worktree are skipped,
- * and so are symlinks (the host files they point to must not be stored). Everything is wrapped in try/catch — failures warn and never throw.
+ * and so are symlinks (the host files they point to must not be stored) and paths whose parent chain is unsafe (safeParents). Everything is wrapped in try/catch — failures warn and never throw.
  */
 export function saveCache(root: string, key: string, worktree: string, paths: string[]): void {
   try {
@@ -69,6 +106,7 @@ export function saveCache(root: string, key: string, worktree: string, paths: st
     mkdirSync(root, { recursive: true });
     const tmp = join(root, `${key}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
     for (const p of paths) {
+      if (!safeParents(worktree, p)) continue;
       // lstatSync 看链接本身：符号链接 isSymbolicLink 为真，跳过；不存在的 path 抛 ENOENT，也跳过。
       // lstatSync looks at the link itself: a symlink's isSymbolicLink is true and is skipped; a missing path throws ENOENT and is skipped too.
       let st;
