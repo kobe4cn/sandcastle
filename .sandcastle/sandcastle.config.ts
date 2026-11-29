@@ -60,6 +60,9 @@ export default defineProject({
     /^package\.json$/,
     /^src\/(merge-checks|merge-flow|re-review|browser-gate|gate-queue|trust|protected-paths|waiting-main)\.ts$/,
     /^src\/forges\/(github|gitlab)\.ts$/,
+    // 沙箱边界代码（运行策略、资源限额、挂载和网络）集中在 src/sandbox/，整个目录受保护（ADR 0008）。
+    // Sandbox-boundary code (run policy, resource limits, mounts and network) lives in src/sandbox/, protected as a whole (ADR 0008).
+    /^src\/sandbox\//,
   ],
 
   // 几张票会同时往末尾追加的索引文件（CHANGELOG、测试目录……），列在这里的不算「改同一个文件」，可以并行。

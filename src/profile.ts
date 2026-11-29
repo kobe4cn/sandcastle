@@ -21,6 +21,7 @@ import type { Forge, MergeMethod } from "./forge.ts";
 import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
+import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
 import { t } from "./term.ts";
 
 export const CONFIG_FILE = "sandcastle.config.ts";
@@ -207,6 +208,17 @@ export interface ProjectProfile {
    * Sandbox; podman by default. env holds the variables passed into the container and must be passed through as-is: it overrides the Claude credentials with empty strings, without which they stay in the container-level env where other vendors' sessions can read them.
    */
   sandbox?: (env: Record<string, string>) => SandboxProvider;
+
+  /**
+   * 沙箱运行策略（#204，S01a）：沙箱跑 agent 的资源、超时、挂载和网络，全部可选；不配等于 `{ mode: "compat" }`，
+   * 行为与现在完全一致。未知字段和无效值（枚举不认识、数值不是正整数，cpus 允许正小数）在 run / doctor 启动前
+   * 报带字段路径的配置错误（src/sandbox/policy.ts 的 resolveRunPolicy）。本版只解析和报告，不施加任何限制。
+   * The sandbox run policy (#204, S01a): resources, timeouts, mounts and network for sandboxed agents, all optional;
+   * unset equals `{ mode: "compat" }` — exactly today's behavior. Unknown fields and invalid values (an unrecognized enum,
+   * a non-positive-integer number; cpus accepts positive decimals) are config errors naming the field path before
+   * run / doctor starts (resolveRunPolicy in src/sandbox/policy.ts). This release only parses and reports, enforcing nothing.
+   */
+  runPolicy?: RunPolicy;
   install: {
     /** 沙箱建好后跑的命令（装依赖）。 / Command run once the sandbox is ready (installs dependencies). */
     onSandboxReady: string;
@@ -372,6 +384,8 @@ export type Project = Required<
    * The config provides its own sandbox (not the default podman): doctor doesn't check the podman image.
    */
   customSandbox: boolean;
+  /** 运行策略解析后 mode 已填默认值 "compat"（S01a）。 / The run policy once resolved; mode defaults to "compat" (S01a). */
+  runPolicy: ResolvedRunPolicy;
   beforeSchedule(): void;
   acceptancePrep?(branch: string): string;
   browser: { pagePaths: RegExp[] };
@@ -428,6 +442,7 @@ export function resolveProject(p: ProjectProfile): Project {
     labels: { ...DEFAULT_LABELS, ...p.labels },
     sandbox: p.sandbox ?? ((env) => podman({ env })),
     customSandbox: p.sandbox !== undefined,
+    runPolicy: resolveRunPolicy(p.runPolicy),
     install: { copyToWorktree: [], ...p.install },
     isolation: p.isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language
