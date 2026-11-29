@@ -659,20 +659,21 @@ describe("diagnose：运行策略", () => {
     expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(2);
   });
 
-  it("compat + credentials.allow：warn，detail 写不支持", async () => {
+  it("compat + credentials.allow（S05d2）：默认 Podman 上已实施", async () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "compat", credentials: { allow: { review: [] } } }');
     const checks = await run(root);
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "compat" });
-    expect(check(checks, "运行策略 credentials.allow")).toMatchObject({ level: "warn", detail: "生效值 review；不支持；compat", fix: undefined });
+    expect(check(checks, "运行策略 credentials.allow")).toMatchObject({ level: "ok", detail: "生效值 review；已实施；compat", fix: undefined });
   });
 
-  it("enforce + credentials.allow：fail，带删项或改 compat 的修复步骤", async () => {
+  it("enforce + 自定义 sandbox + credentials.allow：未验证即 fail，带删项或改 compat 的修复步骤", async () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "enforce", credentials: { allow: { review: [] } } }');
+    withConfig(root, 'sandbox: () => ({}) as never');
     expect(check(await run(root), "运行策略 credentials.allow")).toMatchObject({
       level: "fail",
-      detail: "生效值 review；不支持；enforce",
+      detail: "生效值 review；未验证；enforce",
       fix: '删掉 credentials.allow，或把 runPolicy.mode 改成 "compat"',
     });
   });
@@ -719,8 +720,8 @@ describe("diagnose：运行策略", () => {
     const checks = await run(root);
     expect(check(checks, "Run policy")).toMatchObject({ level: "ok", detail: "compat" });
     expect(check(checks, "Run policy credentials.allow")).toMatchObject({
-      level: "warn",
-      detail: "effective value review; unsupported; compat",
+      level: "ok",
+      detail: "effective value review; implemented; compat",
     });
   });
 });
