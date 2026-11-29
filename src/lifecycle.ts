@@ -333,13 +333,19 @@ export const TRANSIENT_RETRY_WAITS_MS = [60_000, 300_000, 900_000];
 /**
  * 跑 fn，撞上 TRANSIENT 认得的临时错误就按 TRANSIENT_RETRY_WAITS_MS 等一会儿整步重跑，用完重试次数把错误抛出去；
  * podman 类错误（PODMAN_TRANSIENT）改成等 podman 连上再重跑。认证失效不重试（agentAuthReason）。
- * deps 给测试注入假的 sleep。
+ * deps 给测试注入假的 sleep；onRetry（S09b，#274）只在真正等待并重跑的两个分支回调一次（n 从 1 起），
+ * 供调用方记 transient 失败事件——不重跑的认证失效、RunTimeout 不回调。回调里别抛错（要记的东西失败就吞掉）。
  * Run fn; on a transient error TRANSIENT recognises, wait per TRANSIENT_RETRY_WAITS_MS and rerun the whole step, rethrowing once the attempts run out;
  * podman errors (PODMAN_TRANSIENT) instead wait for podman to come back before rerunning. Auth failures aren't retried (agentAuthReason).
- * deps lets tests inject a fake sleep.
+ * deps lets tests inject a fake sleep; onRetry (S09b, #274) fires once per branch that actually waits and reruns (n from 1), so the
+ * caller can record a transient failure event — auth failures and RunTimeout, which never rerun, don't fire it. Keep the callback from throwing (swallow its own failures).
  */
-export async function retryTransient<T>(what: string, fn: () => Promise<T>, deps: { sleep?: (ms: number) => Promise<void> } = {}): Promise<T> {
-  const { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = deps;
+export async function retryTransient<T>(
+  what: string,
+  fn: () => Promise<T>,
+  deps: { sleep?: (ms: number) => Promise<void>; onRetry?: (n: number, e: unknown) => void } = {},
+): Promise<T> {
+  const { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), onRetry } = deps;
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
@@ -357,6 +363,7 @@ export async function retryTransient<T>(what: string, fn: () => Promise<T>, deps
       if (!PODMAN_TRANSIENT.test(message)) {
         console.warn(t(`  ⚠ ${what} 撞上临时错误（${first}），${wait / 1000} 秒后重跑（第 ${n} 次）`, `  ⚠ ${what} hit a transient error (${first}); rerunning in ${wait / 1000}s (attempt ${n})`));
         await sleep(wait);
+        onRetry?.(attempt + 1, e);
         continue;
       }
       // podman 类错误：等 podman 连上（最多等这次的间隔）再重跑；「镜像不在本地」在连上后复查，真缺镜像就按原路径报错。
@@ -365,6 +372,7 @@ export async function retryTransient<T>(what: string, fn: () => Promise<T>, deps
       const up = await waitForPodman(trySh, undefined, wait);
       const image = missingImage(message);
       if (up && image !== null && !imageExists(image)) throw e;
+      onRetry?.(attempt + 1, e);
     }
   }
 }
@@ -570,8 +578,13 @@ export function idleProgress(idlePolls: number, max: number): string {
  * On Ctrl-C (exit code 130) or SIGTERM (143, sent when systemd / launchd stops the service) print interruptNotice; both signals take the same path.
  * With sandboxes open the library installs its own SIGINT handler too (cleanup then process.exit(1)), registered later so it runs after this one;
  * the notice is written synchronously in the exit event so it lands after the library's "Worktree preserved" and isn't lost to the early exit, and the exit code is set back to 130 / 143 there. Without sandboxes the library installs nothing, so this exits.
+ * onExit (S09b, #274) is called synchronously in that exit handler with the in-progress issues and the signal name, so the caller
+ * can record a cancelled failure event per ticket; it is wrapped so a failure there never touches the exit code or the notice.
  */
-export function onInterrupt(state: () => { inProgress: string[]; waitingChecks: string[] }) {
+export function onInterrupt(
+  state: () => { inProgress: string[]; waitingChecks: string[] },
+  onExit?: (inProgress: string[], signal: string) => void,
+) {
   let exitCode: number | undefined;
   const onSignal = (code: number) => () => {
     if (exitCode !== undefined) return;
@@ -584,6 +597,17 @@ export function onInterrupt(state: () => { inProgress: string[]; waitingChecks: 
     if (exitCode === undefined) return;
     process.exitCode = exitCode;
     const s = state();
+    // onExit（S09b，#274）给每张进行中的票同步写 cancelled 失败事件（main.ts 的回调）；只能同步、包 try/catch，
+    // 回调失败不能影响退出码和中断提示。signal 从退出码反推（130 = SIGINT，143 = SIGTERM）。
+    // onExit (S09b, #274) writes a cancelled failure event synchronously for every in-progress ticket (main.ts's callback);
+    // sync-only, wrapped in try/catch — a callback failure must not touch the exit code or the notice. The signal is derived from the exit code (130 = SIGINT, 143 = SIGTERM).
+    if (onExit !== undefined) {
+      try {
+        onExit(s.inProgress, exitCode === 130 ? "SIGINT" : "SIGTERM");
+      } catch {
+        // 回调失败只丢事件 / a failed callback only loses the events
+      }
+    }
     try {
       writeSync(2, `${interruptNotice(s.inProgress, s.waitingChecks)}\n`);
     } catch {

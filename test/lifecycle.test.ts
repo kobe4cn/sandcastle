@@ -249,6 +249,56 @@ describe("时长超限不重跑（S03，#206）", () => {
   });
 });
 
+describe("重试记录回调（S09b，#274）", () => {
+  it("onRetry 每次真正等待并重跑时回调一次，序号从 1 起（S09b 的 transient 事件序号）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const retries: { n: number; message: string }[] = [];
+    const out = await retryTransient(
+      "#274",
+      async () => {
+        if (++calls <= 2) throw new Error("fatal: unknown error occurred while reading the configuration files");
+        return "done";
+      },
+      {
+        sleep: async () => {},
+        onRetry: (n, e) => retries.push({ n, message: String((e as Error).message) }),
+      },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(3);
+    expect(retries.map((r) => r.n)).toEqual([1, 2]);
+    // 回调拿到的错误文本带着触发重试的那一行。 / The error the callback sees carries the line that triggered the retry.
+    expect(retries.every((r) => r.message.includes("configuration files"))).toBe(true);
+    warn.mockRestore();
+  });
+
+  it("认证失效和 RunTimeout 直接抛出：不等待、不回调 onRetry", async () => {
+    const auth = new AgentAuthError("invalid API key · Please run /login");
+    const timeout = Object.assign(new Error("stage gate-1 timed out"), { name: "RunTimeout" });
+    const retries: number[] = [];
+    const deps = { sleep: async () => {}, onRetry: (n: number) => retries.push(n) };
+    await expect(retryTransient("#274", async () => { throw auth; }, deps)).rejects.toBe(auth);
+    await expect(retryTransient("#274", async () => { throw timeout; }, deps)).rejects.toBe(timeout);
+    expect(retries).toEqual([]);
+  });
+
+  it("不传 onRetry 行为不变：照常等待并重跑", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const out = await retryTransient(
+      "#274",
+      async () => {
+        if (++calls === 1) throw new Error("fatal: unknown error occurred while reading the configuration files");
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms) },
+    );
+    expect(out).toBe("done");
+    expect(sleeps).toEqual([60_000]);
+  });
+});
+
 describe("会话认证失效（#62 之三）", () => {
   it("AgentAuthError 的消息带固定前缀；agentAuthReason 取出那一行，包了一层 (FiberFailure) 的也认，别的报错返回 null", () => {
     const e = new AgentAuthError("invalid API key · Please run /login");
@@ -687,6 +737,24 @@ describe("子进程", () => {
     expect(r.status).toBe(143);
     expect(r.stderr).toContain("Interrupted. in progress: #47");
     expect(r.stderr).toContain("no manual cleanup needed");
+  }, 30_000);
+
+  it("onExit 同步拿到进行中的票和信号名（S09b，#274 的 cancelled 事件）：退出码仍是 130", () => {
+    const r = runScript(
+      "int-event.ts",
+      `onInterrupt(() => ({ inProgress: ["47", "48"], waitingChecks: [] }), (inProgress, signal) => console.error("EVENT " + signal + " " + inProgress.join(",")));\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGINT"), 50);`,
+    );
+    expect(r.status).toBe(130);
+    expect(r.stderr).toContain("EVENT SIGINT 47,48");
+  }, 30_000);
+
+  it("onExit 抛错被吞掉：不影响退出码和中断提示", () => {
+    const r = runScript(
+      "int-event-throw.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), () => { throw new Error("boom"); });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 50);`,
+    );
+    expect(r.status).toBe(143);
+    expect(r.stderr).toContain("Interrupted. in progress: #47");
   }, 30_000);
 
   it("收尾兜底：有漏掉的定时器时按 exitCode 退出（库的空闲提醒 fiber 漏掉后进程不退，e2e L6）", () => {
