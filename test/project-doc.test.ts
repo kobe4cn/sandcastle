@@ -28,10 +28,10 @@ const render = (md: string, language?: "zh" | "en") => {
 /** 每个阶段在运行时由 main.ts 经 promptArgs 提供的参数 */
 const RUNTIME_ARGS = {
   implement: ["TASK_ID", "ISSUE_TITLE", "BRANCH"],
-  review: ["TASK_ID", "BRANCH", "BASE", "ROUND", "REVISE_MAX"],
+  review: ["TASK_ID", "BRANCH", "BASE", "ROUND", "REVISE_MAX", "TICKET_CONTEXT"],
   prep: ["TASK_ID", "REPREP_MARK", "BASE"],
   rebase: ["TASK_ID", "BRANCH", "BASE", "SITUATION"],
-  "re-review": ["TASK_ID", "BRANCH", "KIND", "DIFF_CMD"],
+  "re-review": ["TASK_ID", "BRANCH", "KIND", "DIFF_CMD", "TICKET_CONTEXT"],
 };
 
 describe("parseProjectDoc", () => {

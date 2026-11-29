@@ -33,7 +33,7 @@ prep、implementer、reviewer 遇到票和指引都没写到的设计决定、�
 
 ## reviewer 打回（revise）
 
-reviewer 的结论有三种：`merge`、`revise`、`pr`（规则在 `prompts/review.md`）。
+reviewer 的结论有三种：`merge`、`revise`、`pr`（规则在 `prompts/review.md`）。每轮 review / re-review 会话开始前，编排器以宿主机身份读好票上下文（票正文、评论、PR 的评论 / 审查 / 行内意见、验收标准里引用的票，`src/review-context.ts` 拼成 Markdown 经 `{{TICKET_CONTEXT}}` 注入，#268 之三）：评论按 `isTrustedAuthor` 过滤、外加 agent / 宿主机身份写的代拍板评论（ADR 0006 / #189），读不到的小节写「无」/「读取失败」、不抛错；会话不再自己调 forge 读这些（发代拍板评论、开新票还用平台命令，#311 再收）。
 
 - `revise`：有要改行为、但正确做法明确的问题，比如漏了验收标准或测试、测试缺断言、重复已有 helper、术语不对。改动**新引入**的 fail-open（本该留给人审、或本该被关卡拦下的 PR / 票会因为这次改动被自动合并、绕过关卡）一律 `revise`，实现指引或票说「本票不处理」、按设计决定收窄范围推迟到后续票也不放过，`<revise>` 里写怎么改成 fail-closed；改动之前就存在的 fail-open 交给人（写进「需要人判断」）。reviewer 在 `<revise>` 里逐条写位置、改法和验证方式。脚本把这些意见交给一个新的 implementer 会话，改完后再审一次。最多打回 `REVISE_MAX = 2` 次。
 - 两次之后仍是 `revise`，就留 PR 给人审。PR 正文的 Review 一节会附上每次的意见。
