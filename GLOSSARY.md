@@ -75,3 +75,7 @@ _Avoid_: 包缓存、node_modules 缓存、制品库（artifact registry）
 **租约**:
 控制进程对 `.sandcastle/logs/run.lock` 的持有记录：pid、host、进程启动时间、拿锁时间和最近心跳（`src/lease.ts`，S10a）。接管只看 pid 死没死和进程启动时间对不对：pid 死了、或活着但启动时间不同（PID 被复用）才接管；另一台机器上的租约一律不接管，心跳停滞也不是接管理由（活着的进程可能只是卡住了）。旧格式（文件里只有一个 pid）按同 host、启动时间未知处理。
 _Avoid_: 运行锁记录、心跳锁
+
+**租户**:
+每张票在共享测试服务里独立的一份数据：PostgreSQL 的库加同名角色、Redis 的 ACL 用户加键前缀。名字由仓库哈希、票号、建租户时的 UTC 时间戳和随机后缀生成（`sp_` 开头，`src/services.ts`，S07a、ADR 0011），main 兜底检查的票号记 `main`；凭据只在控制进程内存里，交付结束或容器回收时一起消失。
+_Avoid_: 命名空间、schema

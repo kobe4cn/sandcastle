@@ -40,6 +40,7 @@ export default defineProject({
 | `isolation.env(runId)` | 进沙箱的环境变量：独立的测试库、key 前缀等 |
 | `isolation.cleanup(runId)` | 可选。关沙箱后回收这张票的测试资源 |
 | `isolation.hostEnvFiles` | 可选。config 从宿主机读的 env 文件（相对项目根，比如 `[".env", ".env.test"]`），`sandpipe doctor` 检查它们存在，缺了警告。不写时 doctor 扫 config 源码里引号包着的 `.env` / `.env.*` 路径（不算 `.sandcastle/` 下的和 `*.example` / `*.sample`） |
+| `isolation.services` | 可选。声明测试服务（S07、ADR 0011）：`postgres` / `redis`，各自 `{ image?, mode?, envKey? }`（`redis` 多一个 `prefixKey?`）。默认值：`postgres:17-alpine` / `redis:7-alpine`、`mode: "shared"`（`perTicket` 只解析、后续分片生效）、`envKey` `DATABASE_URL` / `REDIS_URL`、`prefixKey` `REDIS_PREFIX`。声明后由 sandpipe 起服务容器、每张票一个租户（下一个分片起生效，本分片只做校验）。未知字段、非法 `mode`、空的 `image` / `envKey`、配了自定义 `sandbox` 又声明服务都是带字段路径的配置错误 |
 | `gate.script({ baseRef })` | 合并门槛，在沙箱里用 `sh -c` 跑，退出码 0 算通过 |
 | `gate.testFile` | 测试文件路径的正则，用来从门槛输出里认出失败的文件 |
 | `gate.typecheck` | 等人审的 PR rebase 之后只跑这条命令 |
