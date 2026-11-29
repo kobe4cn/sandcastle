@@ -265,6 +265,20 @@ export function resourceLimitLine(stderr: string): string | null {
   return null;
 }
 
+/**
+ * main 兜底完整测试（fullGateAt）的门槛异常转成结果（S09c-1，#289 打回）：ResourceLimitError 当门槛失败（非 0，stdout / stderr 带超限行），
+ * runMainFullCheck 照常开 main-broken、挡住自动合并（ADR 0007），基线照样报失败；不能当「没跑成」吞掉，否则每次撞上限兜底都没结果，关卡被绕过（fail-closed）。
+ * 其他错误照旧抛出（没跑成，下一张票合并后再试）。票的门槛不走这里：那边照旧抛出、打 stuck、不进 fix。
+ * Turn a gate exception from the fallback full run on main (fullGateAt) into a result (S09c-1, #289 review): a ResourceLimitError counts as a gate failure
+ * (non-zero, the limit line in stdout / stderr), so runMainFullCheck opens main-broken and blocks auto-merge as usual (ADR 0007) and the baseline reports failure;
+ * swallowing it as "didn't run" would leave the fallback without a verdict every time it hits the cap, bypassing the gate (fail-closed).
+ * Any other error is rethrown (didn't run; retried after the next merge). Ticket gates don't come through here: they still throw, go stuck, and skip fix.
+ */
+export function fallbackGateResult(e: unknown): { stdout: string; stderr: string; exitCode: number } {
+  if (e instanceof ResourceLimitError) return { stdout: e.message, stderr: e.message, exitCode: 1 };
+  throw e;
+}
+
 /** 默认的环境类错误规则。 / Default environment-error rule. */
 const GATE_ENV_DEFAULT = /ECONNREFUSED|getaddrinfo (ENOTFOUND|EAI_AGAIN)|Cannot connect to the Docker daemon|Cannot connect to Podman/;
 
