@@ -15,6 +15,9 @@ import { buildDeliveryIndex } from "../src/delivery-index.ts";
 import { escapeHtml, renderReport, report } from "../src/report.ts";
 import { setTermLanguage } from "../src/term.ts";
 
+/** 假凭据（只作为测试值出现，从不是真凭据）；长于 8 个字符才会被扫描。 / A fake credential (a test value only, never real); longer than 8 characters so the scan picks it up. */
+const TOKEN = "sk-report-FAKE-0123456789";
+
 const dirs: string[] = [];
 const tmp = () => {
   const dir = mkdtempSync(join(tmpdir(), "report-"));
@@ -107,7 +110,7 @@ describe("renderReport", () => {
     file(root, join(".sandcastle", "logs", "sandcastle-issue-12-implement-12-1.log"));
     file(root, join(".sandcastle", "logs", "gate-12-20261129040506.log"));
 
-    const html = renderReport(buildDeliveryIndex(root), { root, outDir: outDir(root) });
+    const { html } = renderReport(buildDeliveryIndex(root), { root, outDir: outDir(root) });
     expect(html).toContain('lang="zh"');
     expect(html).toContain("sandpipe 交付报告");
     // 票级状态只描述最近一次交付。 / The ticket-level state describes only the latest delivery.
@@ -139,7 +142,7 @@ describe("renderReport", () => {
     stockAttempt(root, "12", d, 1);
     saveEvents(root, [ev({ issue: "12", delivery: d, attempt: 1, reason: '<script>alert("x")</script>', evidence: "<img src=x onerror=1>" })]);
     expect(escapeHtml(`&<>"'`)).toBe("&amp;&lt;&gt;&quot;&#39;");
-    const html = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
+    const { html } = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
     expect(html).toContain(escapeHtml('<script>alert("x")</script>'));
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<img src=x");
@@ -153,7 +156,7 @@ describe("renderReport", () => {
     stockAttempt(root, "12", d, 1);
     saveState(root, state("12", d, 1, { artifacts: [{ manifestPath: join(outside, "manifest.json"), sha: "aa" }] }));
     saveEvents(root, [ev({ issue: "12", delivery: d, attempt: 1, artifacts: [{ manifestPath: join(outside, "evil", "manifest.json"), sha: "bb" }] })]);
-    const html = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
+    const { html } = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
     const attrs = [...html.matchAll(/(?:href|src)="([^"]*)"/g)].map((m) => m[1] ?? "");
     expect(attrs.length).toBeGreaterThan(0);
     for (const a of attrs) {
@@ -169,7 +172,7 @@ describe("renderReport", () => {
     const root = tmp();
     const d = "12-20261129040506";
     stockAttempt(root, "12", d, 1);
-    const html = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
+    const { html } = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
     expect(html).toContain('lang="en"');
     expect(html).toContain("sandpipe delivery report");
   });
@@ -237,5 +240,55 @@ describe("report", () => {
     expect(String(err.mock.calls[0]?.[0])).toContain("digits");
     report([], root);
     expect(String(log.mock.calls[0]?.[0])).toContain("No local data to report");
+  });
+
+  it("会话日志里有已知凭据的原值：逐处报「文件:行:列 键名」、退出码 1、不写报告文件，输出不含值（验收标准 1）", () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1));
+    file(root, join(".sandcastle", "logs", "sandcastle-issue-12-implement-12-1.log"), `token ${TOKEN} 泄了`);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    report(["12"], root, { secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
+    expect(process.exitCode).toBe(1);
+    const lines = err.mock.calls.map((c) => String(c[0]));
+    expect(lines.some((l) => /sandcastle-issue-12-implement-12-1\.log:1:\d+ FAKE_TOKEN/.test(l))).toBe(true);
+    for (const l of lines) expect(l).not.toContain(TOKEN);
+    expect(existsSync(outDir(root))).toBe(false);
+  });
+
+  it("事件 reason 含原值、日志干净：报告照常生成、HTML 里被替换、末尾有扫描结果一节（键名 / 文件数 / 结论 / 两条说明）且不含值（验收标准 1、2）", () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1));
+    saveEvents(root, [ev({ issue: "12", delivery: d, attempt: 1, reason: `token ${TOKEN} 泄了` })]);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    report([], root, { secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
+    expect(process.exitCode ?? 0).toBe(0);
+    const html = readFileSync(join(outDir(root), "all.html"), "utf8");
+    expect(html).toContain("token *** 泄了");
+    expect(html).toContain("凭据扫描结果");
+    expect(html).toContain("FAKE_TOKEN");
+    expect(html).toContain("扫描的文件");
+    expect(html).toContain("未发现已知凭据的原值");
+    expect(html).toContain("截图不做 OCR");
+    expect(html).toContain("临时 token");
+    expect(html).not.toContain(TOKEN);
+  });
+
+  it("英文文案：扫描结果一节按 termLanguage 输出英文（验收标准 3）", () => {
+    setTermLanguage("en", {});
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    report(["12"], root, { secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
+    const html = readFileSync(join(outDir(root), "12.html"), "utf8");
+    expect(html).toContain("Credential scan");
+    expect(html).toContain("Screenshots get no OCR");
+    expect(html).toContain("freshly minted tokens");
+    expect(html).not.toContain(TOKEN);
   });
 });
