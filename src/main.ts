@@ -121,7 +121,7 @@ import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./s
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
-import { attempt, envPrefix, gitRemote, gitRemoteOrThrow, sh, shellQuote, stdinEnv, trySh } from "./shell.ts";
+import { attempt, envPrefix, gateCredentialCommand, gitRemote, gitRemoteOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 
 // ---------------------------------------------------------------------------
@@ -585,38 +585,20 @@ function credentialsToClear(): readonly string[] | undefined {
 }
 
 /**
- * 门槛命令的凭据头（S05d2，#254）：配了清单时 gate 阶段允许且有值的受管键走 stdinEnv（值只在 stdin 里），其余受管键
- * 全部 env -u——容器级是空串覆盖，env -u 才是真没有；plain（gateEnv 的结果）里的受管键剔出 env 赋值：允许的带着
- * plain 里的值进 stdin（保住 gate.env / isolation 的显式覆盖），不允许的丢掉，其余变量照旧 env 赋值。plain 没有、
- * gate 允许的受管键用现读 sandcastleEnv() 的值。返回的 head 接在裸命令前面、stdin 传给 exec；不配清单时 undefined，
- * 调用方照旧拼命令、不给 exec 传 stdin（不配清单时门槛命令与现在逐字一致）。
- * The credential head for gate commands (S05d2, #254): with the list configured, the managed keys the gate phase allows
- * and that have a value go through stdinEnv (values live only in stdin) and every other managed key is env -u'd — the
- * container level carries an empty-string override, and only env -u truly unsets it. Managed keys inside plain
- * (gateEnv's result) leave the env assignments: an allowed one goes over stdin with plain's value (keeping an explicit
- * gate.env / isolation override), a disallowed one is dropped, and the rest of the variables stay as env assignments. A
- * managed key gate allows that plain lacks uses the freshly read sandcastleEnv() value. The returned head goes in front
- * of the bare command and the stdin goes to exec; undefined without a list, in which case the caller builds the command
- * as before and passes exec no stdin (without the list the gate command is byte-for-byte today's).
+ * 门槛命令的凭据头（S05d2，#254）：配了清单时取 gate 阶段允许的键、现读 sandcastleEnv()，交给 shell.ts 的纯函数
+ * gateCredentialCommand（分流规则在那里）；通知 webhook 键算受管、总 env -u、永远不注入。返回的 head 接在裸命令前面、
+ * stdin 传给 exec；不配清单时 undefined，调用方照旧拼命令、不给 exec 传 stdin（不配清单时门槛命令与现在逐字一致）。
+ * The credential head for gate commands (S05d2, #254): with the list configured, takes the gate phase's allowed keys and
+ * freshly read sandcastleEnv() values and hands them to shell.ts's pure gateCredentialCommand (the routing rules live
+ * there); the notification webhook key counts as managed, is always env -u'd and never injected. The returned head goes
+ * in front of the bare command and the stdin goes to exec; undefined without a list, in which case the caller builds the
+ * command as before and passes exec no stdin (without the list the gate command is byte-for-byte today's).
  */
 function gateCredentialHead(plain: Record<string, string>): { head: string; stdin: string } | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
-  const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
-  const managed = new Set([...universe, project.notify.env]);
-  const allowed = new Set(phaseCredentials(project.runPolicy, universe).byPhase.gate);
-  const fresh = sandcastleEnv();
-  const inject: Record<string, string> = {};
-  const keep: Record<string, string> = {};
-  for (const [k, v] of Object.entries(plain)) {
-    if (!managed.has(k)) keep[k] = v;
-    else if (allowed.has(k)) inject[k] = v;
-  }
-  for (const k of universe) {
-    if (allowed.has(k) && inject[k] === undefined && fresh[k]) inject[k] = fresh[k];
-  }
-  const se = stdinEnv(inject);
-  const envLine = [...[...managed].sort().filter((k) => !(k in inject)).map((k) => `-u ${k}`), ...Object.entries(keep).map(([k, v]) => `${k}=${shellQuote(v)}`)].join(" ");
-  return { head: `${se.prefix}${se.stdin ? "exec " : ""}env ${envLine}`, stdin: se.stdin };
+  const exclude = [project.notify.env];
+  const universe = credentialUniverse(project.forge.tokenEnv, exclude);
+  return gateCredentialCommand(plain, universe, phaseCredentials(project.runPolicy, universe).byPhase.gate, sandcastleEnv(), exclude);
 }
 
 // createSandbox 里的 sandbox.run 不使用 agent provider 的 env，只有容器启动时 podman({env}) 的 env
