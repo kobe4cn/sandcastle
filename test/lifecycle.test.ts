@@ -402,6 +402,26 @@ describe("临时错误重跑（#176）", () => {
     expect(calls).toBe(1);
     expect(sleeps).toEqual([]);
   });
+
+  it("GitHub API 读超时（HTTP 504）：等 60 秒整步重跑，onRetry 回调一次、序号 1（#294 调度轮）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const sleeps: number[] = [];
+    const retries: { n: number; message: string }[] = [];
+    const out = await retryTransient(
+      "#294",
+      async () => {
+        if (++calls === 1) throw new Error("HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)");
+        return "done";
+      },
+      { sleep: async (ms) => void sleeps.push(ms), onRetry: (n, e) => retries.push({ n, message: String((e as Error).message) }) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    expect(sleeps).toEqual([60_000]);
+    expect(retries).toEqual([{ n: 1, message: "HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)" }]);
+    warn.mockRestore();
+  });
 });
 
 describe("时长超限不重跑（S03，#206）", () => {
