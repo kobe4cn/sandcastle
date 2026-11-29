@@ -98,7 +98,9 @@ export interface Forge {
   checkAgentToken(token: string): string;
   /**
    * 用这个 token 查它属于哪个登录名（doctor 核对 agent 身份用，#191）：出错就抛。不缓存——token 不同结果就不同。
+   * GitHub、GitLab 都实现了；自定义 forge 没实现时 doctor 按「无法核对」报 ok。
    * Looks up which login this token belongs to (doctor's agent identity check, #191): throws on error. Never cached — different tokens give different answers.
+   * Both GitHub and GitLab implement it; without it (a custom forge) doctor reports ok as "not verified".
    */
   tokenLogin?(token: string): string;
   /** 仓库里已有的全部标签名。 / All label names in the repo. */
@@ -134,8 +136,10 @@ export interface Forge {
    */
   issueComments(id: string): ForgeComment[];
   /**
-   * 最近一次给这张票打 label 的人（查 issue timeline）；一次都没打过时返回 undefined。可选：没实现时调用方视为标签有效（GitLab 留给 #192）。
-   * Whoever last applied label to this ticket (from the issue timeline); undefined when it was never applied. Optional: callers treat the label as valid when unimplemented (GitLab is #192).
+   * 最近一次给这张票打 label 的人（查 issue timeline）；一次都没打过时返回 undefined。可选：GitHub、GitLab 都实现了，
+   * 自定义 forge 没实现时调用方视为标签有效。
+   * Whoever last applied label to this ticket (from the issue timeline); undefined when it was never applied. Optional:
+   * both GitHub and GitLab implement it; a custom forge without it has callers treat the label as valid.
    */
   labelActor?(id: string, label: string): Author | undefined;
   createIssue(issue: { title: string; body: string; labels: string[] }): string;

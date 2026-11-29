@@ -22,7 +22,7 @@
 
 - agent 开的票从此会被挡住：打 `needs-triage` 等人确认，要宿主机或有写权限的人打 `sandcastle:trusted` 才放行。这是故意的：被注入的 agent 不能自己造票再自己调度。
 - 作者不可信、又带了 `sandcastle:trusted` 的票才查一次 issue timeline（作者可信的直接放行、不查，#197；`needsHold` 的 `labelOk` 惰性调用）；查不到 labeled 事件按无效处理、挡住，票会被打 `needs-triage` 等人重打标签。
-- `Forge.labelActor` 目前只有 GitHub 实现；GitLab 没实现时带标签的票照旧放行（`labelActor` 为 undefined 视为有效），留给 #192 补齐后收紧。
+- `Forge.labelActor` GitHub 和 GitLab 都实现了（#192）：GitHub 查 issue timeline 的 labeled 事件，GitLab 查 resource_label_events 的 add 事件，都取最近一次的 actor。自定义 forge 没实现时才照旧放行（`labelActor` 为 undefined 视为有效）。
 - agent 能拿到 token，仍能绕过过滤自己读全部评论（见 ADR 0006）；这一层管的是编排器信什么，不是 agent 能看什么。
 - ADR 0006 里「机器人账号是可信作者」一条、「带 `sandcastle:trusted` 的票不再查作者」的说法从此要按本篇理解（#197 起每张票都先查作者：可信放行，不可信才看标签是谁打的）。
 - 判定顺序换成先查作者、再看标签（#197）后，`holdUntrusted` 里两步查询（查作者权限、查标签是谁打的）失败时的日志按失败的步骤分开写明，照旧 fail-closed 挡住。

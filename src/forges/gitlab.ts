@@ -284,6 +284,17 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
         `GITLAB_TOKEN can read ${path}'s issues and MRs (write access is only known when labels are actually edited)`,
       );
     },
+    tokenLogin(token) {
+      // doctor 核对 agent 身份用（#192）：env 照 checkAgentToken 的写法，去掉宿主机的 GITLAB_TOKEN、设 GITLAB_TOKEN=token，
+      // 免得查成宿主机自己。不缓存：token 不同结果就不同。
+      // For doctor's agent identity check (#192): the env follows checkAgentToken — drop the host's GITLAB_TOKEN and set
+      // GITLAB_TOKEN=token so we don't look up the host itself. Never cached: different tokens give different answers.
+      const { GITLAB_TOKEN: _, ...rest } = process.env;
+      const user = JSON.parse(glab(["api", "user"], { ...rest, GITLAB_TOKEN: token })) as { username?: string };
+      const name = user.username?.trim() ?? "";
+      if (!name) throw new Error(t("glab api user 没返回用户名", "glab api user returned no username"));
+      return name;
+    },
     listLabels: () => list<{ name: string }>("projects/:id/labels?per_page=100").map((l) => l.name),
 
     listOpenIssues(labels) {
@@ -354,6 +365,20 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
       // System notes (title edits, label changes) aren't human comments and are dropped; sort=asc is oldest first.
       const notes = list<{ body: string | null; system?: boolean; author?: { username?: string } | null }>(`projects/:id/issues/${id}/notes?sort=asc&per_page=100`);
       return notes.filter((n) => !n.system).map((n) => ({ body: n.body ?? "", author: toAuthor(n.author?.username) }));
+    },
+    labelActor(id, label) {
+      // trusted 标签查是谁打的（#192）。resource_label_events 按事件流分页：action 是 add（删标签是 remove），标签名在
+      // TS 里比、取最后一个 add 匹配——list 按行收，「跨页的最后一个」只能在 TS 里取（照 github 版 #190 的写法）。
+      // 标签已删（label 为 null）的事件不匹配；user 为 null（删号）由 toAuthor 归一成 ghost，查权限 404 → 不可信。
+      // Who applied the trusted label (#192). resource_label_events streams events paginated: action is add (removing is
+      // remove), the label is compared in TS and the last add match wins — list collects line by line, so the cross-page
+      // "last" can only be taken in TS (as the GitHub forge does, #190). Events whose label is null (label deleted) don't
+      // match; a null user (deleted account) maps to ghost via toAuthor, whose permission lookup 404s → untrusted.
+      const events = list<{ action?: string; label?: { name?: string } | null; user?: { username?: string } | null }>(
+        `projects/:id/issues/${id}/resource_label_events?per_page=100`,
+      );
+      const last = events.filter((e) => e.action === "add" && e.label?.name === label).at(-1);
+      return last === undefined ? undefined : toAuthor(last.user?.username);
     },
     createIssue({ title, body, labels }) {
       // -f 是表单字段、不进 URL：标签名原样传（查询参数那边的编码不适用于这里），返回 JSON 里的 iid 而不是解析链接。

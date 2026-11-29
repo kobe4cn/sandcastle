@@ -8,6 +8,7 @@ import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { detectProject } from "../src/detect.ts";
 import { type Check, diagnose, formatChecks, type Runner } from "../src/doctor.ts";
 import { githubForge } from "../src/forges/github.ts";
+import { gitlabForge } from "../src/forges/gitlab.ts";
 import { buildImageArgs, containerfileHash, IMAGE_LABEL } from "../src/lifecycle.ts";
 import { installFiles, installGlobalSkill } from "../src/onboard.ts";
 import { VERSION } from "../src/version.ts";
@@ -1176,11 +1177,52 @@ describe("diagnose：agent 身份（#191）", () => {
     expect(c?.fix).toContain("bot 登录名");
   });
 
-  it("平台没有 tokenLogin（GitLab 的情形）：agent 身份按无法核对报 ok", async () => {
+  it("平台没有 tokenLogin（自定义 forge）：agent 身份按无法核对报 ok", async () => {
     const root = readyRepo();
     const forge = { ...fakeGh(allLabels, []), tokenLogin: undefined };
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge });
     expect(check(checks, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("无法核对") });
+  });
+
+  /**
+   * GitLab 的假 forge（#192）：api user 不带 env 回宿主机登录名（viewerLogin）、带 GITLAB_TOKEN 回 agent 登录名
+   * （tokenLogin）；checkAccess / checkAgentToken / listLabels 的输出形状照 test/forge-gitlab.test.ts，其余调用回空。
+   */
+  const fakeGlab = (labels: string[], logins: { host?: string; agent?: string } = {}) =>
+    gitlabForge((args, env) => {
+      if (args[0] === "auth") return "";
+      const path = args[1] ?? "";
+      if (path === "user") return JSON.stringify({ username: env?.GITLAB_TOKEN ? (logins.agent ?? "agent-bot") : (logins.host ?? "kobe4cn") });
+      if (path === "projects/:id") return JSON.stringify({ path_with_namespace: "acme/shop", permissions: { project_access: { access_level: 40 }, group_access: null } });
+      if (path.startsWith("projects/:id/labels")) return labels.map((l) => JSON.stringify({ name: l })).join("\n");
+      return "";
+    });
+
+  it("GitLab：.env 的 GITLAB_TOKEN 和宿主机 glab 是同一个账号：agent 身份不通过，fix 写建 project access token 填进 .env；两边不同账号 ok（#192）", async () => {
+    const root = readyRepo();
+    // readyRepo 写的是 GH_TOKEN，GitLab 用 GITLAB_TOKEN（forge.tokenEnv）
+    writeFileSync(join(root, ".sandcastle/.env"), "GITLAB_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGlab(allLabels, { host: "kobe4cn", agent: "kobe4cn" }) });
+    const c = check(checks, "agent 身份");
+    expect(c).toMatchObject({ level: "fail" });
+    expect(c?.detail).toContain("同一个账号");
+    expect(c?.fix).toContain("project access token");
+    expect(c?.fix).toContain("GITLAB_TOKEN");
+    // 两边不同账号（fakeGlab 默认）：ok，detail 写两边登录名
+    const fine = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGlab(allLabels, { host: "kobe4cn", agent: "agent-bot" }) });
+    expect(check(fine, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("agent-bot") });
+  });
+
+  it("agent 身份的文案是英文（GitLab、英文项目）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/.env"), "GITLAB_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGlab(allLabels, { host: "kobe4cn", agent: "kobe4cn" }) });
+    const c = check(checks, "Agent identity");
+    expect(c).toMatchObject({ level: "fail" });
+    expect(c?.detail).toContain("same account");
+    expect(c?.fix).toContain("project access token");
   });
 
   it("agent 身份的文案是英文（英文项目）", async () => {
