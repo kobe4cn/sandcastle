@@ -99,7 +99,7 @@ import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
-import { cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
+import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
 import { createNotifier, readNotifyUrl } from "./notify.ts";
@@ -497,8 +497,6 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   const err = installError(r);
   if (err) throw new Error(err);
   if (key && cached && !hit) saveCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached);
-  let cache: EnvRecord["cache"] = "off";
-  if (cached) cache = hit ? "hot" : "cold";
   const rec: EnvRecord = {
     kind: "sandbox",
     at: new Date().toISOString(),
@@ -506,8 +504,7 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
     phase,
     lockHash,
     installMs: Date.now() - t0,
-    cache,
-    key,
+    ...cacheFields(cached !== undefined, key, hit),
     ...runEnv,
   };
   recordEnv(rec);

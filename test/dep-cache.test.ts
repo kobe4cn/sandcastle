@@ -1,12 +1,12 @@
 // 依赖缓存（S06d，#243）：键没命中返回 false、保存后恢复内容一致、恢复是复制（两个 worktree 互不影响）、
-// 并发保存只留一份完整缓存且无 .tmp- 残留、换架构的键不命中、符号链接不保存、父目录是指向 worktree 外的符号链接时不恢复也不保存、withoutCached 规范化后过滤、cacheRoot 认 XDG_CACHE_HOME。
+// 并发保存只留一份完整缓存且无 .tmp- 残留、换架构的键不命中、符号链接不保存、父目录是指向 worktree 外的符号链接时不恢复也不保存、withoutCached 规范化后过滤、cacheFields 按配置与命中给出 off / hot / cold 和 key、cacheRoot 认 XDG_CACHE_HOME。
 // Dependency cache (S06d, #243): a miss returns false, a save-then-restore round-trips the content, restores are copies (two worktrees don't affect each other),
-// concurrent saves keep exactly one complete cache with no .tmp- residue, a different arch's key misses, symlinks are never saved, a parent directory symlinked outside the worktree is neither restored nor saved, withoutCached filters after normalization, cacheRoot honors XDG_CACHE_HOME.
+// concurrent saves keep exactly one complete cache with no .tmp- residue, a different arch's key misses, symlinks are never saved, a parent directory symlinked outside the worktree is neither restored nor saved, withoutCached filters after normalization, cacheFields yields off / hot / cold and the key from configuration and hits, cacheRoot honors XDG_CACHE_HOME.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cacheRoot, restoreCache, saveCache, withoutCached } from "../src/dep-cache.ts";
+import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "../src/dep-cache.ts";
 import { cacheKey } from "../src/env-fingerprint.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -206,6 +206,20 @@ describe("withoutCached", () => {
 
   it("没配缓存路径时原样返回", () => {
     expect(withoutCached(["pnpm-lock.yaml", "node_modules"], [])).toEqual(["pnpm-lock.yaml", "node_modules"]);
+  });
+});
+
+describe("cacheFields", () => {
+  it("没配是 off 且不带 key；配了命中 hot、未命中 cold，都带 key；配了但没有 key 是 cold、不带 key", () => {
+    const key = "linux-arm64-0000000000000000";
+    const off = cacheFields(false, undefined, false);
+    expect(off).toEqual({ cache: "off" });
+    expect(off.key).toBeUndefined();
+    expect(cacheFields(true, key, true)).toEqual({ cache: "hot", key });
+    expect(cacheFields(true, key, false)).toEqual({ cache: "cold", key });
+    const noKey = cacheFields(true, undefined, false);
+    expect(noKey).toEqual({ cache: "cold" });
+    expect("key" in noKey).toBe(false);
   });
 });
 
