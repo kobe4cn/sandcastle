@@ -1,11 +1,12 @@
-// 一次运行的生命周期：同一仓库只许一个 sandpipe 在跑（锁文件）、启动前查 podman、清理孤儿容器、中断时的提示、报错只取一行、临时错误等一会儿整步重跑。
+// 一次运行的生命周期：同一仓库只许一个 sandpipe 在跑（锁文件）、启动前查 podman、清理孤儿容器、中断时的提示、报错只取一行（已知敏感值脱敏，#236）、临时错误等一会儿整步重跑。
 // 纯函数和带注入的函数放在这里，main.ts 加载时就跑主循环、不能直接测。
-// Lifecycle of one run: only one sandpipe per repository (lock file), a podman check before starting, orphan container cleanup, the interrupt notice, one-line errors, transient errors rerun after a wait.
+// Lifecycle of one run: only one sandpipe per repository (lock file), a podman check before starting, orphan container cleanup, the interrupt notice, one-line errors (known secrets redacted, #236), transient errors rerun after a wait.
 // Pure and injectable functions live here; main.ts runs the main loop on load and can't be tested directly.
 
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { redactKnown } from "./redact.ts";
 import { REMOTE_TRANSIENT, trySh, type TryResult } from "./shell.ts";
 import { t } from "./term.ts";
 
@@ -496,23 +497,29 @@ export function removeOrphanContainers(root: string, stoppedOnly: boolean, run: 
 
 /**
  * 报错只取第一行（去掉 Effect 的 `(FiberFailure) ` 前缀）：写进 issue 评论和终端，堆栈另写本地日志。
+ * 已登记的敏感值替换成 ***（#236）；先脱敏再截到 500 字，免得截断劈开一个值露出残段。
  * Only the first line of an error (dropping Effect's `(FiberFailure) ` prefix): for issue comments and the terminal; the stack goes to a local log.
+ * Registered secrets become *** (#236), redacted before the 500-char cut so truncation can't split one open.
  */
 export function errorLine(e: unknown): string {
   const text = String((e as { stderr?: unknown } | undefined)?.stderr || e);
   const line = text.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
-  return line.replace(/^\(FiberFailure\)\s*/, "").slice(0, 500);
+  return redactKnown(line.replace(/^\(FiberFailure\)\s*/, "")).slice(0, 500);
 }
 
 /** 是不是 agent 空闲超时（库的 AgentIdleTimeoutError）。 / Whether this is the agent idle timeout (the library's AgentIdleTimeoutError). */
 export const isAgentIdleTimeout = (e: unknown) => /AgentIdleTimeoutError/.test(String(e)) || (e as { _tag?: unknown })?._tag === "AgentIdleTimeoutError";
 
-/** 完整报错（含堆栈）追加到本地日志；写不进时忽略。 / Append the full error (with stack) to a local log; ignore failures to write. */
+/**
+ * 完整报错（含堆栈）追加到本地日志；写不进时忽略。what 和 detail（含堆栈）都先过已知敏感值脱敏（#236）。
+ * Append the full error (with stack) to a local log; ignore failures to write. Both what and the detail (stack included)
+ * pass known-secret redaction first (#236).
+ */
 export function logErrorDetail(file: string, what: string, e: unknown, appendFile: (path: string, text: string) => void) {
   const detail = e instanceof Error && e.stack ? `${String(e)}\n${e.stack}` : String(e);
   try {
     mkdirSync(dirname(file), { recursive: true });
-    appendFile(file, `\n--- ${new Date().toISOString()} ${what} ---\n${detail}\n`);
+    appendFile(file, `\n--- ${new Date().toISOString()} ${redactKnown(what)} ---\n${redactKnown(detail)}\n`);
   } catch {
     // 日志写不进不影响运行 / a failed log write doesn't affect the run
   }

@@ -93,3 +93,13 @@ describe("resolveProject 的 runPolicy", () => {
     ).toThrow(/sandcastle\.config\.ts.*runPolicy\.resources\.memoryMb/);
   });
 });
+
+describe("resolveProject 的 redactOutput", () => {
+  it("不配 redactOutput 时取默认 true", () => {
+    expect(resolveProject(minimal).redactOutput).toBe(true);
+  });
+
+  it("配 false 时得到 false", () => {
+    expect(resolveProject({ ...minimal, redactOutput: false }).redactOutput).toBe(false);
+  });
+});

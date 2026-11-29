@@ -220,6 +220,16 @@ export interface ProjectProfile {
    * run / doctor starts (resolveRunPolicy in src/sandbox/policy.ts). This release only parses and reports, enforcing nothing.
    */
   runPolicy?: RunPolicy;
+  /**
+   * 输出脱敏（#208，S05a）：已知敏感值——`.sandcastle/.env` 里有值的各项、agentApp 现签的 token、通知 webhook
+   * URL——在写到平台的内容（issue / PR 的标题和正文、评论）、通知消息、一行报错和本地错误日志里替换成 `***`。
+   * 不配等于 `true`；配 `false` 时所有出口原样输出（回滚开关）。不承诺识别编码后的泄露。
+   * Output redaction (#208, S05a): known secrets — the values in `.sandcastle/.env`, the agentApp's freshly minted
+   * token, the notification webhook URL — become `***` in what reaches the forge (issue / PR titles and bodies,
+   * comments), notification messages, the one-line error and the local error log. Unset equals `true`; `false` sends
+   * everything verbatim (the rollback switch). Encoded leaks are out of scope.
+   */
+  redactOutput?: boolean;
   install: {
     /** 沙箱建好后跑的命令（装依赖）。 / Command run once the sandbox is ready (installs dependencies). */
     onSandboxReady: string;
@@ -387,6 +397,8 @@ export type Project = Required<
   customSandbox: boolean;
   /** 运行策略解析后 mode 已填默认值 "compat"（S01a）。 / The run policy once resolved; mode defaults to "compat" (S01a). */
   runPolicy: ResolvedRunPolicy;
+  /** 输出脱敏开关（S05a，不配等于 true）。 / The output-redaction switch (S05a, true unless configured off). */
+  redactOutput: boolean;
   beforeSchedule(): void;
   acceptancePrep?(branch: string): string;
   browser: { pagePaths: RegExp[] };
@@ -463,6 +475,7 @@ export function resolveProject(p: ProjectProfile): Project {
     sandbox: p.sandbox ?? defaultSandbox(runPolicy),
     customSandbox: p.sandbox !== undefined,
     runPolicy,
+    redactOutput: p.redactOutput ?? true,
     install: { copyToWorktree: [], ...p.install },
     isolation: p.isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language

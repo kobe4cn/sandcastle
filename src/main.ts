@@ -83,7 +83,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, containerCredentialsCleared, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sessionPeak, usageTable,
+  agentFor, containerCredentialsCleared, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, nextLocalMidnight, ticketSpend } from "./budget.ts";
@@ -100,7 +100,8 @@ import {
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
 import { messages } from "./i18n.ts";
-import { createNotifier, readNotifyUrl } from "./notify.ts";
+import { createNotifier, type Notifier, readNotifyUrl } from "./notify.ts";
+import { redactKnown, redactingForge, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "./gate-progress.ts";
@@ -139,12 +140,25 @@ const blockingRunPolicy = blockingCapabilities(
   checkCapabilities(project.runPolicy, { customSandbox: project.customSandbox, agentIdleTimeoutS: project.agentIdleTimeoutS }),
 );
 if (blockingRunPolicy.length > 0) throw new Error(formatBlocking(blockingRunPolicy));
-const forge = project.forge;
+// S05a（#236）：统一脱敏出口。已知敏感值——.sandcastle/.env 里有值的各项、通知 webhook URL（agentApp 现签的
+// token 在每个会话拿到时登记）——先登记进 redact.ts，之后写到平台、通知和异常出口的文字都过 redactKnown；
+// redactOutput: false 时全部原样输出（#208 的回滚开关）。
+// S05a (#236): one redaction exit. Known secrets — the valued entries in .sandcastle/.env and the notification webhook
+// URL (the agentApp's freshly minted token registers per session) — go into redact.ts first; text reaching the forge,
+// notifications or error outputs then passes redactKnown. With redactOutput: false everything goes out verbatim
+// (#208's rollback switch).
+const notifyUrl = readNotifyUrl(project.notify.env);
+setRedaction(project.redactOutput);
+for (const value of Object.values(sandcastleEnv())) registerSecret(value);
+registerSecret(notifyUrl);
+const forge = redactingForge(project.forge, redactKnown);
 /**
- * 主动通知（可选 webhook，notify.ts）：没配 URL 时是空操作；发送失败只警告、不阻塞。URL 是凭据，不进日志。
- * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs.
+ * 主动通知（可选 webhook，notify.ts）：没配 URL 时是空操作；发送失败只警告、不阻塞。URL 是凭据，不进日志；
+ * 消息里的 reason 先过脱敏（可能带命令输出）。
+ * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output).
  */
-const notifier = createNotifier({ url: readNotifyUrl(project.notify.env), language: project.language, warn: console.warn });
+const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
+const notifier: Notifier = (e) => notifyInner({ ...e, reason: redactKnown(e.reason) });
 
 // agent 多久没输出算卡死：库默认 600 秒，太短（门槛失败后的 fix 会话要在后台重跑慢测试，等通知期间没有输出）。
 // How long without agent output counts as stuck: the library default of 600 seconds is too short (fix sessions after a failed gate rerun slow tests in the background with no output while waiting).
@@ -301,6 +315,9 @@ async function runAgent<T extends AgentRun>(
   // Fetch the agent's GitHub App installation token before each session (#188): undefined without agentApp, so behavior is unchanged.
   // A cached token is reused (agent-token.ts renews by expiry), so this usually makes no network request.
   const ghToken = agentTokens === undefined ? undefined : await agentTokens.get();
+  // 现签的 agent token 也登记成敏感值（#236）：剩余不到 10 分钟时会重签，所以每个会话都登记一次；旧值保留。
+  // The freshly minted agent token registers as a secret too (#236): it's re-minted with under 10 minutes left, so every session registers once; old values stay.
+  registerSecret(ghToken);
   const { run, profile } = await runWithProfile(
     phase,
     name,

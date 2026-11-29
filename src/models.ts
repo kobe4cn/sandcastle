@@ -153,9 +153,11 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 /**
  * sandcastle 只把 .sandcastle/.env 里列出的键带进容器（值取文件里的，空的取宿主机环境变量），两边都没值的不带。
+ * 导出给 main.ts：把有值的各项登记成脱敏的敏感值（#236）。
  * sandcastle passes only the keys listed in .sandcastle/.env into the container (values from the file; empty ones from the host environment); keys with no value either way are dropped.
+ * Exported for main.ts, which registers the valued entries as redaction secrets (#236).
  */
-function sandcastleEnv(): Record<string, string> {
+export function sandcastleEnv(): Record<string, string> {
   if (!existsSync(SANDCASTLE_ENV_PATH)) return {};
   const vars = parseEnv(readFileSync(SANDCASTLE_ENV_PATH, "utf8"));
   const resolved: Record<string, string> = {};
