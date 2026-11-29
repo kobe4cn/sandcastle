@@ -704,7 +704,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(r.command).not.toContain("tok-secret");
     expect(r.command).not.toContain("k-secret");
     expect(r.command).not.toContain("key-secret");
-    expect(r.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" ${VAR}="$__c1"; `);
+    expect(r.command).toContain(`IFS= read -r __s0; IFS= read -r __s1; export CLAUDE_CODE_OAUTH_TOKEN="$__s0" ${VAR}="$__s1"; `);
     // 本阶段不允许的 ANTHROPIC_API_KEY 与允许了但没有值的 GH_TOKEN 都 env -u
     expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
 
@@ -712,7 +712,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     const g = run(used.find((x) => x.name === "glm")!, undefined, { ...allowed, ANTHROPIC_API_KEY: "key-secret" });
     expect(g.stdin).toBe("k-secret\nhi");
     expect(g.command).not.toContain("key-secret");
-    expect(g.command.startsWith(`IFS= read -r __c0; export ${VAR}="$__c0"; exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN ANTHROPIC_BASE_URL='https://glm.example/api' `)).toBe(true);
+    expect(g.command.startsWith(`IFS= read -r __s0; export ${VAR}="$__s0"; exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN ANTHROPIC_BASE_URL='https://glm.example/api' `)).toBe(true);
   });
 
   it("ghToken 按清单过滤：被排除时不进 stdin、被 env -u；被允许时并入（值盖掉 .env 残留）", () => {
@@ -728,7 +728,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     // 允许 GH_TOKEN：agentApp 现签的 token 盖掉 .env 里的残留值
     const inToken = run(p, "ghs_install_tok", { CLAUDE_CODE_OAUTH_TOKEN: "tok", GH_TOKEN: "stale-env-token" });
     expect(inToken.stdin).toBe("tok\nghs_install_tok\nhi");
-    expect(inToken.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" GH_TOKEN="$__c1"; `);
+    expect(inToken.command).toContain(`IFS= read -r __s0; IFS= read -r __s1; export CLAUDE_CODE_OAUTH_TOKEN="$__s0" GH_TOKEN="$__s1"; `);
     expect(inToken.command).not.toContain("ghs_install_tok");
     expect(inToken.command).toContain(`exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
   });
@@ -756,7 +756,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     const p = m.inspectModels().used[0]!;
     const r = run(p, undefined, { ANTHROPIC_API_KEY: "", [VAR]: "k" });
     expect(r.stdin).toBe("k\nhi");
-    expect(r.command).toContain(`IFS= read -r __c0; export ${VAR}="$__c0"; `);
+    expect(r.command).toContain(`IFS= read -r __s0; export ${VAR}="$__s0"; `);
     expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN SANDCASTLE_PROFILE='opus' `);
   });
 });

@@ -11,6 +11,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import { messages, type Messages } from "./i18n.ts";
 import { AgentAuthError } from "./lifecycle.ts";
 import { redactKnown } from "./redact.ts";
+import { stdinEnv } from "./shell.ts";
 import { t } from "./term.ts";
 
 export const PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review"] as const;
@@ -516,13 +517,11 @@ export function agentFor(
           given.set(k, allowed[k]);
         }
         if (ghToken && allowed.GH_TOKEN !== undefined && !exclude.includes("GH_TOKEN")) given.set("GH_TOKEN", ghToken);
-        const entries = [...given];
-        const reads = entries.map((_, i) => `IFS= read -r __c${i}; `).join("");
-        const exports = entries.length > 0 ? `export ${entries.map(([k], i) => `${k}="$__c${i}"`).join(" ")}; ` : "";
+        const se = stdinEnv(Object.fromEntries(given));
         return {
           ...cmd,
-          command: `${reads}${exports}${entries.length > 0 ? "exec " : ""}${envPrefix(managed.filter((k) => !given.has(k)))}${bare}`,
-          stdin: entries.map(([, v]) => `${v}\n`).join("") + (cmd.stdin ?? ""),
+          command: `${se.prefix}${given.size > 0 ? "exec " : ""}${envPrefix(managed.filter((k) => !given.has(k)))}${bare}`,
+          stdin: se.stdin + (cmd.stdin ?? ""),
         };
       }
       // ghToken 是 #188 的 GitHub App 安装 token：两种档案都要（agent 在沙箱里读写 issue / PR 全靠它）。
