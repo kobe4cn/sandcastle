@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.8
+
+升级注意：
+- 新增运行策略 `runPolicy`（见 docs/config.md）。不配或 `mode: "compat"` 时行为与 0.3.7 一致；`mode: "enforce"` 下当前沙箱做不到的限制会拒绝启动，`sandpipe doctor` 的「运行策略」一节列出每项的生效值。
+- onboard 的 Containerfile 模板改为固定工具版本，已接入项目的镜像哈希会变：`sandpipe doctor` 报镜像过期时用 `--fix` 重建。
+- 装依赖改由 sandpipe 在沙箱建好后显式执行：安装命令非零退出不再被静默忽略，会直接报错并按临时错误重试。
+- 会话日志、门槛日志、usage 记录、通知和 forge 写出的内容会把已知敏感值替换成 `***`。
+
 - 沙箱追赶 S06c：装依赖从 createSandbox 的 `onSandboxReady` hook 改为沙箱建好后由 sandpipe 显式执行（`src/main.ts` 新增 `prepareSandbox`，build / rebaseAndMerge / fullGateAt 三处调用），给 S06d 的依赖缓存留出「worktree 建好之后、安装之前」在宿主机恢复缓存的插入点。每装完一次往 `.sandcastle/logs/env.jsonl` 记一条 `kind: "sandbox"` 的逐沙箱指纹（票号、阶段、worktree 里的 lockfile 哈希、耗时、`cache: "off"`、#240 启动时取到的镜像 ID / 架构 / 工具链 / 配置指纹），终端打一行耗时；`installError` / `installLine` 在 `src/env-fingerprint.ts`。行为变化：原来装依赖非零退出会被上游静默忽略，现在直接抛错（带退出码和 stderr 末 5 行）、走 `retryTransient` 认临时错误重跑。未配安装命令（`install.onSandboxReady` 为空）时跳过执行、也不记录（refs #209）
 
 - 沙箱追赶 S05b：脱敏挂到四个本地出口。agent 会话日志：`runWithProfile` 在每次会话返回后按结果里的 `logFilePath` 把 `.sandcastle/logs/<name>*.log` 整读、过 `redactKnown` 写回（文件不存在跳过、改写失败只警告；会话抛错——超时、崩溃——时没有结果，那次日志不会被改写，已知缺口）；门槛日志：`src/gate-progress.ts` 的 `onLine` 去转义码后先脱敏再写文件和 `output()`，`src/main.ts` 的兜底 stdout 同样过脱敏，PR 里 Gate 一节的文字不再带敏感值；`usage.jsonl` 的每条记录整行 JSON 过脱敏（值里含 `"` 或 `\` 时 JSON 转义后匹配不上，已知限制）；CLI 异常退出的 crashed 通知的 reason 过脱敏（cli 与 main 同进程共用登记，配置加载前就崩时没有登记、原样发出）。撞限额「认不出重置时间」的报错片段也先脱敏再截（refs #208）
