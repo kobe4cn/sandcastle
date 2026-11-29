@@ -6,6 +6,7 @@
 
 - 沙箱追赶 S08a：交付标记与本地交付状态（ADR 0009「交付状态分层」）。`build` 开工时在票上留交付开始标记（首行 `<!-- sandcastle:delivery@<交付 ID> start -->`，交付 ID 为 `<票号>-<UTC 时间 yyyymmddHHMMss>`），`land` 结束时留结束标记（`... end ok|failed`：build 做完且落地走完任一出口算 ok，抛错或退回 prep 算 failed）；重启后读标记决定续用同一交付还是开新交付（`src/delivery-state.ts` 的 `deliveryDecision`），标记只认宿主机身份写的评论。运行时状态（执行身份、进度、代码 SHA、环境指纹、已开的 PR）记在本地 `.sandcastle/logs/deliveries/<票号>.json`（原子写、阶段切换时更新），只记录不拦截：文件缺失、损坏、字段不全或 headSha 对不上时当作没有，恢复决策照旧走 `sandcastle:reviewed` 那套，本地状态不产生任何「已通过」结论。术语表的「交付」「尝试」之外新增「交付标记」（refs #211）
 - 沙箱追赶 S08b：建 PR 前对账，不重复开 PR。`pushAndOpenPr` 在 push 之前先查 forge 上这个分支的 open / merged PR，加上本地交付状态里记的 PR 号，经 `src/delivery-state.ts` 新增的 `prDecision` 决定（ADR 0009：forge 为准，本地记的 PR 号不改变决定，只在 forge 上查不到时打一行「按 forge 重建」）：有 open 沿用（原行为），有 merged 不 push、不新建，`landTicket` 打一行日志后按已合并跳过落地（不进合并流程，本地状态记成 merged），并打 `sandcastle:stuck`、在票上说明「PR 已合并但票仍开着」等人处理，不会下一轮再选中空转，都没有才新建，PR 一建好就把号写进本地交付状态——覆盖「PR 已建、本地状态没存就崩溃」的窗口（refs #211）
+- 沙箱追赶 S08c：验收产物持久化与清单校验。浏览器验收产物（截图、`RESULT.md`）不再放系统临时目录，改存项目里的 `.sandcastle/artifacts/<票>/<交付>/<尝试>/`（`src/artifacts.ts` 新模块），目录里带 `manifest.json`：每个文件的相对路径、sha256、字节数，加上清单级的 `headSha` / `reviewedSha`（评审通过时的 SHA）/ `browserAt`（验收时的 HEAD，恢复路径留空），把截图绑到具体提交上；清单路径和它自己的 sha256 记进本地交付状态的 `artifacts` 字段。清单只是证据（ADR 0009）：`verifyManifest` 在校验值不符、文件缺失或清单损坏时返回失败，但不参与任何门槛判定，浏览器验收的过期判定不变。产物目录按日志规则清理（超过 14 天的随 `pruneLogDir` 一起删），onboard 的忽略清单（`SANDCASTLE_IGNORES`）加 `artifacts/`，老项目由 `sandpipe update` 补上；存储接口 `ArtifactStore` 可替换，第一版本地目录（对象存储在 S12）（refs #211）
 
 ## 0.3.10
 

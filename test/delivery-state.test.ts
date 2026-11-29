@@ -148,6 +148,19 @@ describe("delivery-state", () => {
     expect(readDeliveryState(dir, "259")).toEqual({ ...minimal, issue: "259", delivery: "259-1" });
   });
 
+  it("artifacts 指向清单路径和校验值（S08c），多条（多次收集）往返一致", () => {
+    // gateAndCollect 每拿到一份清单就追加一条：本地状态记的是清单路径加它自己的 sha256。 / gateAndCollect appends one entry per manifest: the local state records the manifest path plus its own sha256.
+    const state: DeliveryState = {
+      ...full(dir),
+      artifacts: [
+        { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/1/manifest.json"), sha: "f".repeat(64) },
+        { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/2/manifest.json"), sha: "0".repeat(64) },
+      ],
+    };
+    saveDeliveryState(dir, state);
+    expect(readDeliveryState(dir, "258")).toEqual(state);
+  });
+
   it("readDeliveryState：文件不存在、JSON 损坏、缺字段、类型不对、票号对不上都返回 null", () => {
     expect(readDeliveryState(dir, "258")).toBeNull();
     const file = join(dir, ".sandcastle/logs/deliveries/258.json");

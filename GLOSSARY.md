@@ -48,6 +48,10 @@ _Avoid_: attempt、重跑、轮次
 宿主机写在票上、标记一次交付开始或结束的评论，首行 `<!-- sandcastle:delivery@<交付 ID> start -->` 或 `<!-- sandcastle:delivery@<交付 ID> end <结果> -->`。控制进程重启后读它判断续用同一交付还是开新的；只认宿主机身份写的（`src/delivery-state.ts`，S08a）。
 _Avoid_: 交付注释、交付评论
 
+**产物清单**:
+一份浏览器验收产物的目录档案：`.sandcastle/artifacts/<票>/<交付>/<尝试>/` 里的 `manifest.json`，记每个文件的相对路径、sha256、字节数和绑定这次交付的 `headSha` / `reviewedSha` / `browserAt`（`src/artifacts.ts`，S08c）。校验值不符或清单缺失算校验失败，但只是证据，不参与任何门槛判定；超过 14 天随日志一起清理。
+_Avoid_: 验收记录、manifest 文件
+
 **脱敏**:
 诊断和日志里只说凭据存在、不回显原值；离开流水线的文字（平台上的评论和正文、通知、报错）里已知的敏感值替换成 `***`（`src/redact.ts`，S05a）。doctor 的凭据类检查（如 remote URL 带凭据）detail / fix 只描述形状，不写 URL、用户名或 token 本身；webhook 通知的警告里也不出现 URL。
 _Avoid_: 打码、遮蔽、redacted
