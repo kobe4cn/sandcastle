@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildManifest, localArtifactStore } from "../src/artifacts.ts";
 import { appendEvent, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
-import { readDeliveryState, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import { DELIVERIES_DIR, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, inspect, readEvents, runs, status, summarize } from "../src/ops.ts";
@@ -307,6 +307,14 @@ describe("cancel（S10c，#280：幂等、保留证据）", () => {
     expect(out).toContain("已经取消");
     expect(process.exitCode ?? 0).toBe(0);
     expect(snapshot(root)).toEqual(before);
+  });
+
+  it("只有当前状态、没有尝试历史的交付（历史出现之前留下的）也认得：已结束按 already 处理、退出码 0", () => {
+    const root = seeded();
+    writeJsonAtomic(join(root, DELIVERIES_DIR, "300.json"), state({ issue: "300", delivery: "300-20261129050000", phase: "ended", phaseResult: "ok" }));
+    const out = run((a) => cancel(a, root, deps()), ["300-20261129050000"]);
+    expect(out).toContain("已经取消");
+    expect(process.exitCode ?? 0).toBe(0);
   });
 
   it("已结束 / 已取消 / 已有更新交付的 cancel：只提示、退出码 0、不写任何文件（验收标准 1）", () => {

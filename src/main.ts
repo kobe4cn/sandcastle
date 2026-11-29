@@ -1625,6 +1625,11 @@ async function build(issue: Issue) {
     const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
     const bodies = comments.ok ? comments.value : undefined;
     let delivery = await startDelivery(issue, sandbox, bodies);
+    // 交付一开始就落盘：implement 是最长的阶段，等到第一次切阶段才写的话，这段时间 sandpipe runs / status / cancel
+    // 都看不到这次交付（cancel 拿不到交付 ID）。只记录（ADR 0009）。
+    // Persist as soon as the delivery starts: implement is the longest phase, and waiting for the first phase switch
+    // left sandpipe runs / status / cancel blind to this delivery for all of it (cancel had no delivery id). Recorded only (ADR 0009).
+    saveDeliveryState(process.cwd(), delivery);
     // 阶段切换时更新本地交付状态：只记录，不参与任何门槛、评审或浏览器验收的判定（ADR 0009）。
     // Update the local delivery state on phase switches: recorded only, never part of any gate, review or browser-check decision (ADR 0009).
     const bumpDelivery = (patch: Partial<DeliveryState>) => {
@@ -3259,7 +3264,7 @@ function start(issue: Issue, resume = false) {
         // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
         rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, `cancel-${local.delivery}`), { force: true });
       }
-      console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：worktree、分支、产物、日志`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: worktree, branch, artifacts, logs`));
+      console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：分支、产物、日志（worktree 有未提交改动才留，干净的由库回收、下次从分支重建）`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: branch, artifacts, logs (the worktree stays only with uncommitted changes; a clean one is reclaimed by the library and rebuilt from the branch next time)`));
       return;
     }
     // 落地在宿主机上做：用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。

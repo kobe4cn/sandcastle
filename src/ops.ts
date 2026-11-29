@@ -278,12 +278,12 @@ export function cancelDecision(current: DeliveryState | null, id: string, found:
 }
 
 /**
- * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（worktree、分支、产物、日志、交付状态
- * 都不删）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
+ * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（分支、产物、日志、交付状态都不删；worktree
+ * 有未提交改动才留，干净的由库回收）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
  * summarize 的判定，交给 `cancelDecision` 出结果；只有 `request` 写请求文件（原子写、内容含请求时间），由控制
  * 进程的扫描定时器消费——abort 该票的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。
- * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (worktree,
- * branch, artifacts, logs and the delivery state are all kept). The issue is found as inspect does (the first history
+ * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (branch,
+ * artifacts, logs and the delivery state are all kept; the worktree stays only with uncommitted changes, a clean one is reclaimed by the library). The issue is found as inspect does (the first history
  * row of the same delivery), the current state via readDeliveryState and the lease via summarize's verdict, all handed
  * to `cancelDecision`; only `request` writes the request file (atomic, with the request time) for the control process's
  * scan timer to consume — aborting the ticket's AbortController, with start's cancel branch wrapping up afterwards.
@@ -297,10 +297,13 @@ export function cancel(args: readonly string[], root = process.cwd(), deps: OpsD
     return;
   }
   const s = summarize(root, deps);
+  // 先按尝试历史找；历史没有（尝试历史出现之前的交付只有当前状态）再看当前状态。
+  // Look in the attempt history first; failing that (deliveries from before attempt history only have a current state), the current states.
   const rows = s.history.filter((r) => r.state.delivery === id);
-  const current = rows.length > 0 ? readDeliveryState(root, rows[0].state.issue) : null;
+  const issue = rows[0]?.state.issue ?? s.current.find((c) => c.delivery === id)?.issue;
+  const current = issue === undefined ? null : readDeliveryState(root, issue);
   const requestFile = join(root, CANCEL_REQUESTS_DIR, `cancel-${id}`);
-  switch (cancelDecision(current, id, rows.length > 0, s.lease.valid, existsSync(requestFile))) {
+  switch (cancelDecision(current, id, issue !== undefined, s.lease.valid, existsSync(requestFile))) {
     case "absent":
       console.error(t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`));
       process.exitCode = 1;
