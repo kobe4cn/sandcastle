@@ -91,7 +91,7 @@ If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up 
 | `.sandcastle/models.json` | Which model each phase (prep / implement / review …) uses |
 | `.sandcastle/.env` | Tokens, not committed |
 | `.sandcastle/Containerfile` | Sandbox image |
-| `.sandcastle/logs/` | Written at run time, not committed: session and gate logs (a `.log` untouched for 14 days is deleted), `usage.jsonl` usage, `events.jsonl` failure events (stage, class, redacted evidence) |
+| `.sandcastle/logs/` | Written at run time, not committed: session and gate logs (a `.log` untouched for 14 days is deleted), `usage.jsonl` usage, `events.jsonl` failure events (stage, class, redacted evidence), and the `reports/` HTML reports `sandpipe report` writes |
 | `.sandcastle/artifacts/` | Written at run time, not committed: browser-check screenshots with a sha256 manifest, pruned after 14 days |
 | `.claude/` | Context budget hook, screenshot-viewing subagent, `/prep-ticket` and `/fill-project-docs` skills |
 
@@ -106,6 +106,7 @@ If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up 
 | `sandpipe status` | Read-only local summary (no forge, writes nothing): the control-process lease (whether one holds, pid, host, last heartbeat) plus each ticket's current delivery / attempt / phase / result |
 | `sandpipe runs` | Read-only list of deliveries and their attempts over time (finished ones included), one line each with the last failure event's class |
 | `sandpipe inspect <delivery id>` | Read-only view of one delivery: its attempts, its failure events and the artifact-manifest checks; exit code 1 when the id has no local record |
+| `sandpipe report [<issue>]` | Read-only: render the local delivery index into a static HTML report under `.sandcastle/logs/reports/` (`<issue>.html`, or `all.html` without an issue) — every delivery and attempt with its phase, result and manifest verdict, the failure events (class, reason, evidence, exit code), screenshots referenced by relative path, report files like `RESULT.md`, and the session / gate log links; prints the report path (exit code 1 on a non-numeric issue, a note and exit code 0 when there is no data) |
 | `sandpipe baseline` | Run the full gate once against `origin/main`, report only |
 | `sandpipe update` | Refresh this tool's files under `.claude/` to the current version, asking the same way as onboard when one differs from the template; refreshes the global skill too if installed |
 | `sandpipe skill` | Install `/prep-ticket` into `~/.claude/skills/` so it works in repos without sandcastle (it shadows the project copy; `update` refreshes it too) |

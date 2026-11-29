@@ -18,6 +18,8 @@ const help = () =>
   sandpipe status      只读汇总：控制进程租约 + 每张票当前的交付 / 尝试 / 阶段 / 结果（本地视角，不连平台）
   sandpipe runs        只读列出交付和各次尝试（含已结束的），带最后一条失败事件的类别
   sandpipe inspect <交付 ID>  只读看一个交付的各次尝试、失败事件和产物清单校验（找不到时退出码 1）
+  sandpipe report [<票号>]  生成本地 HTML 报告到 .sandcastle/logs/reports/：各次交付与尝试、失败事件、截图与
+                      RESULT.md、日志链接（不传票号写 all.html，找不到数据只提示）
   sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不开票（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
@@ -39,6 +41,9 @@ const help = () =>
   sandpipe status      read-only summary: the control-process lease plus each ticket's current delivery / attempt / phase / result (local view, no forge)
   sandpipe runs        read-only list of deliveries and their attempts (finished ones included), with the last failure event's class
   sandpipe inspect <delivery id>  read-only view of one delivery's attempts, failure events and manifest checks (exit code 1 when not found)
+  sandpipe report [<issue>]  generate a local HTML report under .sandcastle/logs/reports/: every delivery and
+                      attempt, the failure events, screenshots and RESULT.md, log links (writes all.html
+                      without an issue; only a note when there is no data)
   sandpipe baseline    run the full gate once against origin/main in a sandbox, report only (when onboarding, see docs/onboarding-checklist.md)
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
@@ -67,11 +72,12 @@ try {
     await import("./main.ts");
   } else if (cmd === "onboard") await (await import("./onboard.ts")).onboard(rest);
   else if (cmd === "doctor") await (await import("./doctor.ts")).doctor(rest);
-  // 三个只读运维命令（S10b，#279）：动态 import，不加载 main.ts（有顶层副作用）。ops 自己也不连 forge、不读项目配置。
-  // Three read-only ops commands (S10b, #279): dynamically imported, never loading main.ts (top-level side effects). ops itself contacts no forge and reads no project config.
+  // 只读运维命令（S10b #279 的 status / runs / inspect、S11b #287 的 report）：动态 import，不加载 main.ts（有顶层副作用）。它们也不连 forge、不读项目配置。
+  // The read-only ops commands (status / runs / inspect from S10b #279, report from S11b #287): dynamically imported, never loading main.ts (top-level side effects). They contact no forge and read no project config either.
   else if (cmd === "status") (await import("./ops.ts")).status(rest);
   else if (cmd === "runs") (await import("./ops.ts")).runs(rest);
   else if (cmd === "inspect") (await import("./ops.ts")).inspect(rest);
+  else if (cmd === "report") (await import("./report.ts")).report(rest);
   else if (cmd === "update") {
     const { updateClaudeFiles, hasGlobalSkill, installGlobalSkill } = await import("./onboard.ts");
     // 全局 skill 盖过项目里的同名 skill，装过就一起刷新，免得项目里用到旧版
