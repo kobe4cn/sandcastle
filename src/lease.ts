@@ -136,6 +136,17 @@ export function leaseOwner(lease: Lease): string {
 }
 
 /**
+ * 交付状态里的 resource（S10a，#278）：沙箱 provider、租约标识和这份租约的心跳。调用方每次都要传现取的租约
+ * （`runLock.lease`），心跳会换掉租约对象，留启动时的快照会让 heartbeatAt 停在启动那一刻。
+ * The delivery state's resource (S10a, #278): the sandbox provider, the lease identity and this lease's heartbeat.
+ * Callers must pass the lease fetched fresh each time (`runLock.lease`) — heartbeats swap the lease object, so a
+ * snapshot taken at startup would freeze heartbeatAt at that moment.
+ */
+export function leaseResource(lease: Lease, providerId: string): { providerId: string; owner: string; heartbeatAt: string } {
+  return { providerId, owner: leaseOwner(lease), heartbeatAt: lease.heartbeatAt };
+}
+
+/**
  * 刷一次心跳：文件里还是这份租约（pid、host、startedAt 都对得上）时把 heartbeatAt 更新成 now 并原子写回，
  * 返回更新后的租约；文件没了、读不了或已经是别人的，返回 null、不动文件——读不了就当不是自己的（fail-closed），
  * 绝不覆盖别人的锁。写失败抛给调用方（只警告，不影响运行）。

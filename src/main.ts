@@ -99,7 +99,7 @@ import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
-import { LEASE_HEARTBEAT_MS, leaseOwner } from "./lease.ts";
+import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
@@ -1669,16 +1669,12 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
     baseSha: head,
     headSha: head,
     env: runEnv,
-    // 资源（S10a，#278）：控制进程租约的快照——沙箱 provider、租约标识（host:pid:启动时间）和当时的心跳，
+    // 资源（S10a，#278）：控制进程租约的快照——沙箱 provider、租约标识（host:pid:启动时间）和此刻（现取的租约）的心跳，
     // 重连与回收用（S08a 起只记录，不参与任何判定）。
     // Resources (S10a, #278): a snapshot of the control-process lease — the sandbox provider, the lease identity
-    // (host:pid:start time) and the heartbeat at the time, for reconnect and reclaim (recorded only since S08a,
-    // never part of any decision).
-    resource: {
-      providerId: project.customSandbox ? "custom" : "podman",
-      owner: leaseOwner(runLease),
-      heartbeatAt: runLease.heartbeatAt,
-    },
+    // (host:pid:start time) and the heartbeat as of now (lease fetched fresh), for reconnect and reclaim (recorded
+    // only since S08a, never part of any decision).
+    resource: leaseResource(currentLease(), project.customSandbox ? "custom" : "podman"),
   });
   if (decision.kind === "new") {
     const id = newDeliveryId(issue.id, new Date());
@@ -3457,7 +3453,10 @@ process.on("exit", runLock.release);
 // reports); never part of the takeover decision — a live but stuck process isn't taken over either. Write
 // failures only warn inside heartbeat.
 setInterval(runLock.heartbeat, LEASE_HEARTBEAT_MS).unref();
-const runLease = runLock.lease;
+// 每次现取：心跳会换掉租约对象，startDelivery 记 resource 要拿最新的 heartbeatAt。runLock 是 const，箭头函数里
+// ok 的收窄还在。 / Fetched fresh each time: heartbeats swap the lease object, and startDelivery recording resource
+// needs the latest heartbeatAt. runLock is const, so the ok narrowing survives inside the arrow.
+const currentLease = () => runLock.lease;
 // 日志轮转（#155）：拿到锁之后清一次，主循环每轮开头再清一次，一直运行时 .sandcastle/logs/ 不再无限增长。
 // Log rotation (#155): prune once after taking the lock and again at the top of each main-loop pass, so an always-on run no longer grows .sandcastle/logs/ without bound.
 pruneLogDir();

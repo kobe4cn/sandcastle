@@ -12,7 +12,7 @@ import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   parseContainers, podmanProblem, removeOrphanContainers, retryTransient, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
-import { readLease, writeLease } from "../src/lease.ts";
+import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import type { TryResult } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -109,6 +109,19 @@ describe("acquireRunLock", () => {
     writeLease(path, { pid: 444, host: "here", procStart: "7", startedAt: "t", heartbeatAt: "t" });
     lock.heartbeat();
     expect(readBack(path)?.pid).toBe(444);
+  });
+
+  it("交付记的 resource 每次现取：心跳之后再取，heartbeatAt 是新值", () => {
+    const path = join(dir, "i2.lock");
+    let tick = 0;
+    const lock = acquireRunLock(path, 111, () => true, deps({ get tick() { return tick; } }));
+    if (!lock.ok) throw new Error("expected the lock");
+    const currentLease = () => lock.lease;
+    expect(leaseResource(currentLease(), "podman")).toEqual({ providerId: "podman", owner: "here:111:7", heartbeatAt: "1970-01-01T00:00:00.000Z" });
+    tick = 1000;
+    lock.heartbeat();
+    expect(leaseResource(currentLease(), "custom")).toEqual({ providerId: "custom", owner: "here:111:7", heartbeatAt: "1970-01-01T00:00:01.000Z" });
+    lock.release();
   });
 
   it("心跳写失败只警告，中英文案各一份", () => {
