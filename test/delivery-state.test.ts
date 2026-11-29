@@ -289,6 +289,18 @@ describe("delivery-state", () => {
     expect(listDeliveryHistory(join(dir, "empty"))).toEqual([]);
   });
 
+  it("listDeliveryHistory 按交付 ID 尾部时间戳排：票 9 较早的交付排在票 10 较晚的前面，不按票号字面序", () => {
+    const minimal: DeliveryState = { ...full(dir), env: undefined, resource: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
+    saveDeliveryState(dir, { ...minimal, issue: "10", delivery: "10-20261129040735", attempt: 1, attempts: 1 });
+    saveDeliveryState(dir, { ...minimal, issue: "9", delivery: "9-20251129040735", attempt: 2, attempts: 2 });
+    saveDeliveryState(dir, { ...minimal, issue: "9", delivery: "9-20251129040735", attempt: 1, attempts: 1 });
+    expect(listDeliveryHistory(dir).map((h) => [h.delivery, h.attempt])).toEqual([
+      ["9-20251129040735", 1],
+      ["9-20251129040735", 2],
+      ["10-20261129040735", 1],
+    ]);
+  });
+
   it("listCurrentDeliveries：只取 deliveries/*.json、跳过新增的 <票>/ 子目录，坏文件跳过、按票号排序", () => {
     const minimal: DeliveryState = { ...full(dir), env: undefined, resource: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
     saveDeliveryState(dir, { ...minimal, issue: "259", delivery: "259-20261129040735" });
