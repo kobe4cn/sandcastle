@@ -106,7 +106,7 @@ export function resolveServices(raw: unknown, customSandbox: boolean): ResolvedS
 
 /** 完整租户名：sp_<仓库哈希>_<票号>_<14 位时间戳>_<4 位 hex>；截断名（超 63 字节时）结尾换成 _<原文哈希 8 位>。 / A full tenant name: sp_<repo hash>_<issue>_<14-digit timestamp>_<4 hex>; a truncated one (over 63 bytes) ends in _<8-hex hash of the original>. */
 const FULL_NAME = /^sp_([a-f0-9]{6})_([a-z0-9]+)_(\d{14})_([a-f0-9]{4})$/;
-/** 截断租户名：中段可能被截掉一截（仍含 _），结尾是原文哈希 8 位。 / A truncated tenant name: the middle may be cut short (still has _) and the tail is the 8-hex original hash. */
+/** 截断租户名：长度一定正好 63（parseTenantName 先查长度），中段可能被截掉一截（仍含 _），结尾是原文哈希 8 位。 / A truncated tenant name: always exactly 63 long (parseTenantName checks that first); the middle may be cut short (still has _) and the tail is the 8-hex original hash. */
 const CUT_NAME = /^sp_([a-f0-9]{6})_([a-z0-9_]+)_([a-f0-9]{8})$/;
 
 /**
@@ -138,7 +138,7 @@ export function tenantName({ repo, issue, now, rand }: TenantNameInput): string 
 export function parseTenantName(name: string): { repoHash: string; issue: string } | undefined {
   const full = FULL_NAME.exec(name);
   if (full) return { repoHash: full[1]!, issue: full[2]! };
-  const cut = CUT_NAME.exec(name);
+  const cut = name.length === 63 ? CUT_NAME.exec(name) : null;
   if (cut) return { repoHash: cut[1]!, issue: cut[2]! };
   return undefined;
 }

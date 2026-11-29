@@ -142,6 +142,7 @@ describe("parseTenantName", () => {
     expect(parseTenantName("sp_314_20261129123456_a1b2")).toBeUndefined();
     expect(parseTenantName("sp_abc12x_314_20261129123456_a1b2")).toBeUndefined();
     expect(parseTenantName("sp_abc123_my_db_20261129123456_a1b2")).toBeUndefined();
+    expect(parseTenantName("sp_abc123_mydb_deadbeef")).toBeUndefined();
   });
 });
 
