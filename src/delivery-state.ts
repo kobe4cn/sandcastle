@@ -72,6 +72,16 @@ export function newDeliveryId(issueId: string, now: Date): string {
 }
 
 /**
+ * 交付 ID 尾部的 UTC 时间戳（14 位 yyyymmddHHMMss，newDeliveryId 写的），没有（空、老格式）返回 undefined。
+ * 时间序排序（listDeliveryHistory）和交付耗时（events.ts 的 deliveryAgeMs）共用这一个解析。
+ * The UTC timestamp at a delivery id's tail (14 digits yyyymmddHHMMss, as newDeliveryId writes it); undefined when
+ * absent (empty, an old format). Shared by chronological sorting (listDeliveryHistory) and the delivery's age (deliveryAgeMs in events.ts).
+ */
+export function deliveryTimestamp(delivery: string | undefined): string | undefined {
+  return delivery === undefined ? undefined : /\d{14}$/.exec(delivery)?.[0];
+}
+
+/**
  * 开始标记评论：首行 `<!-- sandcastle:delivery@<id> start -->`，下面一行给人看的说明（中英按 Messages）。
  * The start marker comment: first line `<!-- sandcastle:delivery@<id> start -->`, then a note for humans (Chinese / English via Messages).
  */
@@ -303,10 +313,12 @@ function historyIn(root: string, issueId: string): DeliveryState[] {
 
 /**
  * 尝试历史（S10b，#279，只读）：不给 issueId 时遍历 `deliveries/` 下所有 `<票>/` 子目录，给了只看那一票；
- * 结果按 delivery、attempt 排序（时间序，交付 ID 尾部是 UTC 时间戳）。本地文件缺失或损坏一律按「没有」。
+ * 结果按时间序：先比交付 ID 尾部的 UTC 时间戳（deliveryTimestamp，不按票号字面序——`9-2025…` 排在 `10-2026…` 前），
+ * 时间戳相同（或都没有）再比整个交付 ID（码点序），最后比 attempt。本地文件缺失或损坏一律按「没有」。
  * The attempt history (S10b, #279, read-only): without an issueId every `<issue>/` subdirectory under `deliveries/`
- * is walked, with one only that issue's; the result sorts by delivery then attempt (chronological — a delivery id ends
- * in a UTC timestamp). Missing or corrupt local files all count as "none".
+ * is walked, with one only that issue's. The result is chronological: first by the UTC timestamp at the delivery id's
+ * tail (deliveryTimestamp, never the issue number's text order — `9-2025…` comes before `10-2026…`), then on a tie (or
+ * when both lack one) by the whole delivery id (code point order), finally by attempt. Missing or corrupt local files all count as "none".
  */
 export function listDeliveryHistory(root: string, issueId?: string): DeliveryState[] {
   let issues: string[];
@@ -320,7 +332,10 @@ export function listDeliveryHistory(root: string, issueId?: string): DeliverySta
   }
   return issues
     .flatMap((issue) => historyIn(root, issue))
-    .sort((a, b) => (a.delivery === b.delivery ? a.attempt - b.attempt : byText(a.delivery, b.delivery)));
+    .sort(
+      (a, b) =>
+        byText(deliveryTimestamp(a.delivery) ?? "", deliveryTimestamp(b.delivery) ?? "") || byText(a.delivery, b.delivery) || a.attempt - b.attempt,
+    );
 }
 
 /**

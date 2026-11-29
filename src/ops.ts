@@ -39,7 +39,7 @@ export type OpsSummary = {
   lease: { lease: Lease | null; valid: boolean };
   /** 每张票当前的交付状态（deliveries/*.json，按票号排）。 / Each ticket's current delivery state (deliveries/*.json, sorted by issue). */
   current: DeliveryState[];
-  /** 尝试历史（deliveries/<票>/<交付>-<尝试>.json，按 delivery、attempt 排）。 / The attempt history (deliveries/<issue>/<delivery>-<attempt>.json, sorted by delivery then attempt). */
+  /** 尝试历史（deliveries/<票>/<交付>-<尝试>.json，按时间序：交付 ID 尾部时间戳、交付 ID、attempt，见 listDeliveryHistory）。 / The attempt history (deliveries/<issue>/<delivery>-<attempt>.json, chronological: the delivery id's tail timestamp, the delivery id, then attempt — see listDeliveryHistory). */
   history: AttemptRow[];
   /** events.jsonl 里全部能读的事件（含不属于任何交付的，如 enforce 拒绝启动）。 / Every readable event in events.jsonl (including ones tied to no delivery, e.g. an enforce block). */
   events: FailureEvent[];

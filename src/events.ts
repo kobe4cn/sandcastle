@@ -16,6 +16,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BudgetExceeded } from "./budget.ts";
+import { deliveryTimestamp } from "./delivery-state.ts";
 import { agentAuthReason, errorLine, TRANSIENT } from "./lifecycle.ts";
 import type { NotifyEvent } from "./notify.ts";
 import { redactKnown } from "./redact.ts";
@@ -162,7 +163,7 @@ export function appendEvent(ev: FailureEvent, root = process.cwd(), deps: { appe
  * reading at or before the start (an NTP step) gives 0. DeliveryState has no start-time field, so deriving it here leaves the state's shape alone.
  */
 export function deliveryAgeMs(delivery: string | undefined, now = Date.now()): number | undefined {
-  const s = delivery === undefined ? undefined : /\d{14}$/.exec(delivery)?.[0];
+  const s = deliveryTimestamp(delivery);
   if (s === undefined) return undefined;
   const part = (i: number, len: number) => +s.slice(i, i + len);
   const year = part(0, 4);

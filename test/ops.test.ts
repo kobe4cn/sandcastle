@@ -170,6 +170,19 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out).toContain("#259");
   });
 
+  it("runs 按时间排：票 9 较早的交付排在票 10 较晚的前面，不按票号字面序", () => {
+    const root = tempDir();
+    const base: DeliveryState = {
+      repo: root, issue: "10", delivery: "10-20261129040735", attempt: 1, phase: "ended", phaseResult: "ok", attempts: 1,
+      baseSha: "b".repeat(40), headSha: "a".repeat(40),
+    };
+    saveDeliveryState(root, base);
+    saveDeliveryState(root, { ...base, issue: "9", delivery: "9-20251129040735" });
+    const out = run((a) => runs(a, root), []);
+    expect(out.indexOf("9-20251129040735")).toBeGreaterThan(-1);
+    expect(out.indexOf("9-20251129040735")).toBeLessThan(out.indexOf("10-20261129040735"));
+  });
+
   it("inspect：各次尝试、属于它的失败事件（每条一次）和产物清单校验（验收标准 2）", () => {
     const root = seeded();
     const out = run((a) => inspect(a, root), ["258-20261129040735"]);
