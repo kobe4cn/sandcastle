@@ -10,6 +10,14 @@ export default defineProject({
   // issue、PR、评论和终端输出用什么语言（"zh" / "en"）
   // Language for issues, PRs, comments and terminal output ("zh" / "en")
   language: "zh",
+  // 沙箱里的 agent 用 GitHub App 身份（ADR 0010）：宿主机用私钥签只限本仓库的安装 token，私钥不进容器。
+  // The agent in the sandbox uses a GitHub App identity (ADR 0010): the host signs a repo-scoped installation token; the private key never enters the container.
+  agentApp: {
+    appId: 5970931,
+    installationId: 186949070,
+    privateKeyPath: "~/.config/sandcastle/agent-app.pem",
+    botLogin: "sandcastle-agent-kobe4cn[bot]",
+  },
   // 自动合并按 ADR 0004 分阶段放开：#57、#60、#64 已完成，只开 PR 模式下连续 5 张 PR（#128 #130 #131 #136 #137）人没改就合了。
   // 受保护路径、需要人判断、浏览器验收没过、main-broken 时仍留 PR 给人。
   // Auto-merge enabled in stages per ADR 0004: #57, #60, #64 are done, and 5 PRs in a row (#128 #130 #131 #136 #137) were merged unchanged in PR-only mode.
