@@ -1,7 +1,12 @@
 // GitHub Forge 的契约：每个方法发给 gh 的 argv 与 duckdb_crm 原 main.ts 里的调用逐字一致，
 // 返回值按 forge.ts 的约定归一化。新加别的平台时照这个文件写它的契约测试。
-import { describe, expect, it } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 /** 记录 argv、按顺序回放输出的假 gh。 */
 function fakeGh(...outputs: string[]) {
@@ -193,6 +198,64 @@ describe("githubForge 发给 gh 的参数", () => {
       "api", "repos/{owner}/{repo}/issues/4/comments", "--paginate",
       "--jq", ".[] | {body, login: .user.login, bot: (.user.type == \"Bot\")} | @json",
     ]);
+  });
+
+  it("issue 读一张票的标题与正文（gh issue view --json），正文为 null 时是空串", () => {
+    const { forge, calls } = fakeGh(JSON.stringify({ title: "T", body: "B\n\n多行" }), JSON.stringify({ title: "T2", body: null }));
+    expect(forge.issue("7")).toEqual({ title: "T", body: "B\n\n多行" });
+    expect(forge.issue("8")).toEqual({ title: "T2", body: "" });
+    expect(calls).toEqual([
+      ["issue", "view", "7", "--json", "title,body"],
+      ["issue", "view", "8", "--json", "title,body"],
+    ]);
+  });
+
+  it("prReviewComments 走 pulls/N/comments 分页，行号 line 优先 original_line，多行正文不被拆开，按时间先后带作者", () => {
+    const row = (o: { body: string; login: string | null; bot: boolean; path: string; line: number | null; at: string }) => JSON.stringify(o);
+    const { forge, calls } = fakeGh(
+      [
+        row({ body: "改成 const\n理由第二行", login: "alice", bot: false, path: "src/a.ts", line: 12, at: "2026-11-01T00:00:00Z" }),
+        row({ body: "这里已删", login: "kobe", bot: false, path: "src/b.ts", line: 8, at: "2026-11-02T00:00:00Z" }), // 原 .line 为 null、original_line 8，jq 已折算
+        row({ body: "两边都没行号", login: "reviewer[bot]", bot: true, path: "src/c.ts", line: null, at: "2026-11-03T00:00:00Z" }),
+      ].join("\n"),
+    );
+    expect(forge.prReviewComments("13")).toEqual([
+      { body: "改成 const\n理由第二行", author: { login: "alice", bot: false }, path: "src/a.ts", line: 12, at: "2026-11-01T00:00:00Z" },
+      { body: "这里已删", author: { login: "kobe", bot: false }, path: "src/b.ts", line: 8, at: "2026-11-02T00:00:00Z" },
+      { body: "两边都没行号", author: { login: "reviewer[bot]", bot: true }, path: "src/c.ts", at: "2026-11-03T00:00:00Z" },
+    ]);
+    expect(calls[0]).toEqual([
+      "api", "repos/{owner}/{repo}/pulls/13/comments", "--paginate",
+      "--jq", '.[] | {body, login: .user.login, bot: (.user.type == "Bot"), path, line: (.line // .original_line), at: .created_at} | @json',
+    ]);
+  });
+
+  it("commentIssueAs 用 agent token 发评论：GH_TOKEN 覆盖、GITHUB_TOKEN 删掉、正文走临时文件不出现在 argv、发完删掉", () => {
+    vi.stubEnv("GITHUB_TOKEN", "host-secret");
+    let seen: { args: string[]; env?: NodeJS.ProcessEnv; fileBody?: string; file: string } | undefined;
+    const forge = githubForge((args, env) => {
+      const file = args[args.indexOf("--body-file") + 1];
+      seen = { args, env, file, fileBody: existsSync(file) ? readFileSync(file, "utf8") : undefined };
+      return "";
+    });
+    forge.commentIssueAs!("7", "正文\n多行", "agent-token");
+    expect(seen!.args).toEqual(["issue", "comment", "7", "--body-file", seen!.file]);
+    expect(seen!.args.join(" ")).not.toContain("正文");
+    expect(seen!.fileBody).toBe("正文\n多行");
+    expect(seen!.env!.GH_TOKEN).toBe("agent-token");
+    expect("GITHUB_TOKEN" in seen!.env!).toBe(false);
+    // gh 跑完临时文件就删掉，正文不留在盘上 / the temp file is deleted once gh returns, leaving no body on disk
+    expect(existsSync(seen!.file)).toBe(false);
+  });
+
+  it("commentIssueAs 在 gh 失败时把错误抛出去，临时文件照样删掉", () => {
+    let file = "";
+    const forge = githubForge((args) => {
+      file = args[args.indexOf("--body-file") + 1];
+      throw Object.assign(new Error("gh"), { stderr: "HTTP 401" });
+    });
+    expect(() => forge.commentIssueAs!("7", "B", "agent-token")).toThrow(); // 原样抛出 / rethrown as-is
+    expect(existsSync(file)).toBe(false);
   });
 
   it("labelActor 走 issue timeline 分页，标签名在 TS 里比，取跨页最后一个匹配的 labeled 事件", () => {

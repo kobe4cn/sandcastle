@@ -28,6 +28,29 @@ export type ForgeIssue = {
 export type ForgeComment = { body: string; author: Author };
 
 /**
+ * 一张票的标题与正文（#268 之二）：编排器以宿主机身份读单张票的正文用，比 `ForgeIssue`（列表行）少要字段。
+ * A ticket's title and body (#268 part 2): for the pipeline reading one ticket's body as the host identity,
+ * with fewer fields than `ForgeIssue` (a list row).
+ */
+export type ForgeIssueBody = { title: string; body: string };
+
+/**
+ * 一条 PR / MR 的行内审查意见：落在某个文件的某一行上（#268 之二）。行号取平台给得出新旧行号的那一个
+ * （GitHub 的 `line ?? original_line`、GitLab 的 `new_line`），两边都给不出时没有；调用方按作者过滤（ADR 0006）。
+ * An inline review comment on a PR / MR: anchored to a file's line (#268 part 2). The line number is whichever of
+ * the old / new line numbers the host can give (GitHub's `line ?? original_line`, GitLab's `new_line`); it's absent
+ * when neither exists. Callers filter by author (ADR 0006).
+ */
+export type ForgeReviewComment = ForgeComment & {
+  /** 文件路径 / File path */
+  path: string;
+  /** 行号；取不到时没有 / Line number; absent when unavailable */
+  line?: number;
+  /** 发表时间（ISO） / When it was posted (ISO) */
+  at: string;
+};
+
+/**
  * 只留 logins 里那些登录名写的评论正文，保持原顺序（#189）：评论标记（评审已过、reprep、限额等待、代拍板）
  * 只认宿主机身份写的，代拍板另认 agent 身份，其他可信作者写的都不再采纳。登录名两边都转小写再比（GitHub
  * 登录名不区分大小写）；logins 里的 undefined（比如没配 agentLogin）被忽略，bot 字段不起作用。
@@ -125,6 +148,13 @@ export interface Forge {
   issueState(id: string): IssueState;
   issueUpdatedAt(id: string): string;
   /**
+   * 读一张票的正文（标题与正文，#268 之二）。出错往外抛，由调用方捕获；和 agent 沙箱里的 viewIssueCommand 对应，
+   * 但这是编排器以宿主机身份读的。
+   * Reads a ticket's body (title and body, #268 part 2). Throws on error for callers to catch; it mirrors the
+   * sandbox's viewIssueCommand, but the pipeline reads as the host identity.
+   */
+  issue(id: string): ForgeIssueBody;
+  /**
    * 票在平台上的链接；可选：没实现或拿不到仓库信息时返回 undefined（不抛错），通知消息（notify.ts）只带 `#N`。
    * The ticket's URL on the host; optional: unimplemented or missing repository info returns undefined (never throws), and a
    * notification message (notify.ts) carries only `#N`.
@@ -145,6 +175,16 @@ export interface Forge {
   createIssue(issue: { title: string; body: string; labels: string[] }): string;
   editIssueBody(id: string, body: string): void;
   commentIssue(id: string, body: string): void;
+  /**
+   * 用指定 token（agent App 的身份）发一条 issue 评论（ADR 0010：#268 决定 1-a 的 decided 评论代发）。
+   * 可选：只有 GitHub 实现（token 经环境变量传给 gh、正文经临时文件，都不进命令行）；GitLab 和自定义 forge
+   * 没有这个方法时调用方退回自己的 `commentIssue`。
+   * Posts an issue comment as the given token's identity (the agent App, ADR 0010: proxy-posting #268 decision 1-a's
+   * decided comments). Optional: only GitHub implements it (the token reaches gh through the environment and the body
+   * through a temp file, neither on the command line); GitLab and custom forges without it have callers fall back to
+   * their own `commentIssue`.
+   */
+  commentIssueAs?(id: string, body: string, token: string): void;
   closeIssue(id: string, comment: string): void;
   addLabel(id: string, label: string): void;
   removeLabel(id: string, label: string): void;
@@ -158,6 +198,13 @@ export interface Forge {
   linkedPrIds(issueId: string): string[];
   /** 按编号或分支名查 PR；查不到返回 null。 / Look up a PR by number or branch; null when not found. */
   viewPr(ref: string): ForgePr | null;
+  /**
+   * PR 的行内审查意见（作者、路径、行号、正文），按时间先后（#268 之二）。ref 只认 PR 编号——要先用 viewPr /
+   * findPr 把分支名换成编号。PR 不存在等错误照旧往外抛，由调用方捕获。
+   * A PR's inline review comments (author, path, line, body), oldest first (#268 part 2). ref takes the PR number
+   * only — resolve a branch name with viewPr / findPr first. Errors such as a missing PR still throw for callers to catch.
+   */
+  prReviewComments(ref: string): ForgeReviewComment[];
   /** 某个分支上指定状态的 PR 编号，没有时 undefined。 / Number of the PR in the given state on a branch; undefined when none. */
   findPr(branch: string, state: "open" | "merged"): string | undefined;
   createPr(pr: { base: string; head: string; title: string; body: string; attachments: string[] }): string;

@@ -135,6 +135,19 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(calls).toEqual([["api", "projects/:id/issues/4/notes?sort=asc&per_page=100", "--paginate", "--output", "ndjson"]]);
   });
 
+  it("issue 读一张票的标题与 description（description 为 null 时是空串）", () => {
+    const { forge, calls } = fakeGlab(
+      JSON.stringify({ iid: 7, title: "T", description: "B\n\n多行" }),
+      JSON.stringify({ iid: 8, title: "T2", description: null }),
+    );
+    expect(forge.issue("7")).toEqual({ title: "T", body: "B\n\n多行" });
+    expect(forge.issue("8")).toEqual({ title: "T2", body: "" });
+    expect(calls).toEqual([
+      ["api", "projects/:id/issues/7"],
+      ["api", "projects/:id/issues/8"],
+    ]);
+  });
+
   it("labelActor 读 resource_label_events：action 为 add 且标签名匹配的取最后一个（跨页，中间夹着 remove 和别的标签）", () => {
     const event = (action: string, name: string | null, username: string | null) =>
       JSON.stringify({ action, label: name === null ? null : { name }, user: username === null ? null : { username } });
@@ -471,6 +484,32 @@ describe("gitlabForge 发给 glab 的参数", () => {
       ["api", "projects/:id/merge_requests/5/notes?sort=asc&per_page=100", "--paginate", "--output", "ndjson"],
       ["api", "projects/:id/merge_requests/5/commits", "--paginate", "--output", "ndjson"],
     ]);
+  });
+
+  it("prReviewComments 读 MR 的 notes，只取带 position 的行内意见：普通评论和 system note 去掉、行号取 new_line（删掉的行上没有）、时间转 UTC ISO", () => {
+    const note = (o: Record<string, unknown>) => JSON.stringify(o);
+    const { forge, calls } = fakeGlab(
+      [
+        note({ body: "普通评论", system: false, created_at: "2026-11-01T00:00:00Z", author: { username: "alice" } }), // 没有 position，不是行内意见
+        note({ body: "改成 const", system: false, created_at: "2026-11-02T10:00:00+08:00", author: { username: "kobe" }, position: { new_path: "src/a.ts", new_line: 12 } }),
+        "", // 页与页之间的空行 / the blank line between pages
+        note({ body: "删掉的行上", system: false, created_at: "2026-11-03T00:00:00Z", author: null, position: { new_path: "src/b.ts", new_line: null } }),
+        note({ body: "流水账", system: true, created_at: "2026-11-04T00:00:00Z", author: { username: "kobe" }, position: { new_path: "src/c.ts", new_line: 3 } }),
+      ].join("\n"),
+    );
+    expect(forge.prReviewComments("5")).toEqual([
+      { body: "改成 const", author: { login: "kobe", bot: false }, path: "src/a.ts", line: 12, at: "2026-11-02T02:00:00.000Z" },
+      { body: "删掉的行上", author: { login: "ghost", bot: false }, path: "src/b.ts", at: "2026-11-03T00:00:00.000Z" },
+    ]);
+    expect(calls).toEqual([["api", "projects/:id/merge_requests/5/notes?sort=asc&per_page=100", "--paginate", "--output", "ndjson"]]);
+  });
+
+  it("prReviewComments：MR 不存在时 glab 的错误原样抛出（不返回空列表）", () => {
+    expect(() => failingGlab('HTTP 404: {"message":"404 Merge Request Not Found"}').prReviewComments("99")).toThrow();
+  });
+
+  it("commentIssueAs 不实现（undefined）——GitLab 没有 agent App 身份的代发", () => {
+    expect(fakeGlab().forge.commentIssueAs).toBeUndefined();
   });
 
   it("viewPr 按分支名查（分支名带斜杠要编码，state=all 里挑最新的），跨项目的 MR 算 fromFork；查不到或出错返回 null", () => {

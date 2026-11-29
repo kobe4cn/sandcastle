@@ -2,14 +2,18 @@
 // （按当前目录的 remote 解析项目，自建实例的 host 也由 remote 推出）；分页列表加 `--output ndjson` 按行解析
 // （glab 的 --paginate 不合并 json 输出，见下方 list 的注释）。#171 实现登录检查、标签、issue 与评论、
 // repoPermission、closingRef；#172 补上 MR（查找 / 新建 / 读写描述 / 评论 / 合并 / 检查 / 能否合并）；
-// #173 收尾：截图附件走 projects/:id/uploads、agentGuide 与 viewIssueCommand，至此没有未实现的方法。
+// #173 收尾：截图附件走 projects/:id/uploads、agentGuide 与 viewIssueCommand；#309 补读票正文（issue）与
+// MR 行内意见（prReviewComments）——可选的 commentIssueAs（agent App 身份代发评论，ADR 0010）只有 GitHub 实现，
+// 这里恒为 undefined。
 // test/forge-gitlab.test.ts 锁住了每个方法的 argv。
 // GitLab: uses the glab CLI logged in on the host; every REST call goes through `glab api`, where `:id` in the path is glab's
 // project placeholder (resolved from the current directory's remote, which also gives the self-hosted host); paginated lists
 // add `--output ndjson` and parse per line (glab's --paginate doesn't merge the json output — see list's comment below).
 // #171 covers the login check, labels, issues with comments, repoPermission and closingRef; #172 adds MRs (lookup / creation /
 // description read-write / comments / merging / checks / mergeability); #173 wraps up with screenshot attachments via
-// projects/:id/uploads, agentGuide and viewIssueCommand — no method is left unimplemented.
+// projects/:id/uploads, agentGuide and viewIssueCommand; #309 adds reading a ticket's body (issue) and a MR's inline
+// review comments (prReviewComments) — the optional commentIssueAs (posting as the agent App, ADR 0010) is GitHub-only
+// and stays undefined here.
 // test/forge-gitlab.test.ts pins every method's argv.
 
 import type { Forge, ForgeIssue, ForgePr, MergeMethod, PrCheck } from "../forge.ts";
@@ -366,6 +370,14 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
       const notes = list<{ body: string | null; system?: boolean; author?: { username?: string } | null }>(`projects/:id/issues/${id}/notes?sort=asc&per_page=100`);
       return notes.filter((n) => !n.system).map((n) => ({ body: n.body ?? "", author: toAuthor(n.author?.username) }));
     },
+    issue(id) {
+      // GitLab 的票正文是 description（照 issueComments 的取法）；不实现 commentIssueAs——它只给
+      // GitHub 的 agent App 身份代发用（ADR 0010），这里恒为 undefined。
+      // A GitLab ticket's body is its description (as issueComments reads it); commentIssueAs isn't implemented —
+      // it exists only for GitHub's agent-App proxy posting (ADR 0010), so it stays undefined here.
+      const i = getIssue(id);
+      return { title: i.title, body: i.description ?? "" };
+    },
     labelActor(id, label) {
       // trusted 标签查是谁打的（#192）。resource_label_events 按事件流分页：action 是 add（删标签是 remove），标签名在
       // TS 里比、取最后一个 add 匹配——list 按行收，「跨页的最后一个」只能在 TS 里取（照 github 版 #190 的写法）。
@@ -464,6 +476,31 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
         glab(["api", `projects/:id/merge_requests?source_branch=${encodeURIComponent(branch)}&state=${state === "open" ? "opened" : "merged"}&per_page=1`]),
       ) as { iid: number }[];
       return found[0] ? String(found[0].iid) : undefined;
+    },
+    prReviewComments(id) {
+      // 行内审查意见就是 MR notes 里带 position 的那一部分（和 viewPr 读的是同一个接口，只是这里专取行内的）；
+      // 位置在已删除的行上时 new_line 是 null（agentGuide 的 jq 同理），行号就没有；MR 不存在时 glab 的
+      // 404 原样抛出，由调用方捕获。
+      // Inline review comments are exactly the MR notes carrying a position (the same endpoint viewPr reads; this
+      // method just picks the positioned ones); when the position sits on a deleted line, new_line is null (as in
+      // agentGuide's jq) and the line number is absent; a missing MR rethrows glab's 404 for callers to catch.
+      const notes = list<{
+        body: string | null;
+        system?: boolean;
+        created_at: string;
+        author?: { username?: string } | null;
+        position?: { new_path?: string | null; new_line?: number | null } | null;
+      }>(`projects/:id/merge_requests/${id}/notes?sort=asc&per_page=100`);
+      return notes.flatMap((n) => {
+        if (n.system || !n.position) return [];
+        return [{
+          body: n.body ?? "",
+          author: toAuthor(n.author?.username),
+          path: n.position.new_path ?? "",
+          ...(n.position.new_line != null ? { line: n.position.new_line } : {}),
+          at: new Date(n.created_at).toISOString(),
+        }];
+      });
     },
     createPr({ base, head, title, body, attachments }) {
       const created = JSON.parse(
