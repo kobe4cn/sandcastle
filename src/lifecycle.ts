@@ -575,6 +575,8 @@ export function idleProgress(idlePolls: number, max: number): string {
  * Ctrl-C（退出码 130）或 SIGTERM（143，systemd / launchd 停服务时发）时打 interruptNotice，两个信号走同一路径。
  * 库在有沙箱时也装了 SIGINT 处理（跑完清理后 process.exit(1)），它装得比这里晚、排在后面；
  * 提示放在 exit 事件里用同步写，保证打在库的「Worktree preserved」之后、不被提前退出吞掉，退出码也在这里改回 130 / 143。没有沙箱时库不装处理，就由这里退出。
+ * onExit（S09b，#274）在这个 exit 处理里同步调用，拿到进行中的票号和信号名，供调用方给每张票记一条 cancelled 失败事件；
+ * 它被包住，出错不影响退出码和中断提示。
  * On Ctrl-C (exit code 130) or SIGTERM (143, sent when systemd / launchd stops the service) print interruptNotice; both signals take the same path.
  * With sandboxes open the library installs its own SIGINT handler too (cleanup then process.exit(1)), registered later so it runs after this one;
  * the notice is written synchronously in the exit event so it lands after the library's "Worktree preserved" and isn't lost to the early exit, and the exit code is set back to 130 / 143 there. Without sandboxes the library installs nothing, so this exits.

@@ -259,6 +259,10 @@ export function withMergeEvents<D extends { leaveForHuman(reason: string): void;
         if (h) held = true;
         return h;
       }),
-    leaveForHuman: (reason: string) => leave(reason, rebaseRecorded() ? null : held ? { phase: "merge", class: "policy" } : { phase: "merge" }),
+    leaveForHuman: (reason: string) => {
+      if (rebaseRecorded()) leave(reason, null);
+      else if (held) leave(reason, { phase: "merge", class: "policy" });
+      else leave(reason, { phase: "merge" });
+    },
   };
 }
