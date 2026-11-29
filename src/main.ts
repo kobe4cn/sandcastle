@@ -807,7 +807,9 @@ function stuckOnMissing(issue: { number: number }, missing: number[]) {
       `  Skipping #${issue.number}: blocker ${refs.join(", ")} doesn't exist or isn't accessible`,
     ),
   );
-  const r = attempt(() => markStuck(String(issue.number), M.missingBlocker(M.list(refs), LABEL.stuck)));
+  // 发生在调度阶段，不是默认的 land（S09b，#274）；blocker 不存在是流水线按规则挡下，归 policy。
+  // This happens while scheduling, not the default land (S09b, #274); a missing blocker is the pipeline holding by rule, so policy.
+  const r = attempt(() => markStuck(String(issue.number), M.missingBlocker(M.list(refs), LABEL.stuck), { phase: "schedule", class: "policy" }));
   if (!r.ok) console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
 }
 
