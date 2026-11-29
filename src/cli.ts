@@ -96,8 +96,13 @@ try {
   if (cmd === "run") {
     try {
       const { createNotifier, readNotifyUrl } = await import("./notify.ts");
+      const { redactKnown, redactingNotifier } = await import("./redact.ts");
       const reason = (e instanceof Error ? e.message : String(e)).split("\n")[0] ?? "";
-      await createNotifier({ url: readNotifyUrl("SANDPIPE_NOTIFY_WEBHOOK"), language: termLanguage(), warn: console.warn, retry: false })({ event: "crashed", reason });
+      // crashed 通知也过脱敏（#237）：cli 和 main 同进程、共用 redact.ts 的模块状态——main 已登记过值则生效；
+      // 配置加载前就崩时 Set 为空，redactKnown 原样返回，不报错（cli 不额外读 .sandcastle/.env 补登记）。
+      // The crashed notification passes redaction too (#237): the CLI shares the process and redact.ts's module state with main — values main registered take effect;
+      // a crash before the config loaded finds an empty Set and redactKnown returns the text unchanged (the CLI doesn't read .sandcastle/.env to register more).
+      await redactingNotifier(createNotifier({ url: readNotifyUrl("SANDPIPE_NOTIFY_WEBHOOK"), language: termLanguage(), warn: console.warn, retry: false }), redactKnown)({ event: "crashed", reason });
     } catch {
       // 通知本身出错不改变退出行为。 / A failure in the notification doesn't change how the process exits.
     }

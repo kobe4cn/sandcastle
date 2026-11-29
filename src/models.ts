@@ -10,6 +10,7 @@ import { parseEnv } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { messages, type Messages } from "./i18n.ts";
 import { AgentAuthError } from "./lifecycle.ts";
+import { redactKnown } from "./redact.ts";
 import { t } from "./term.ts";
 
 export const PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review"] as const;
@@ -23,6 +24,8 @@ export interface AgentRun {
   readonly iterations: readonly sandcastle.IterationResult[];
   readonly completionSignal?: string;
   readonly stdout: string;
+  /** 会话日志的路径（库的 RunResult / SandboxRunResult / WorktreeRunResult 都带）：run 返回后整读、脱敏、写回。 / Path of the session log (present on the library's RunResult / SandboxRunResult / WorktreeRunResult): read whole, redact and write back once the run returns. */
+  readonly logFilePath?: string;
 }
 
 /**
@@ -584,6 +587,21 @@ const limitText = (run: AgentRun, p: Profile) =>
   run.completionSignal === undefined && p.limitPattern.test(run.stdout.slice(-2000)) ? run.stdout.slice(-2000) : undefined;
 
 /**
+ * 把会话日志整读、过 redactKnown 后写回（#237，S05b）：日志由 sandcastle 库写、拿不到写入时机，只能在 run 返回后补一道。
+ * 文件名不带时间戳、同名会话追加到同一文件，整读整写幂等。文件不存在跳过；改写失败只警告、不打断会话结果。
+ * Reads the session log whole, passes it through redactKnown and writes it back (#237, S05b): the library writes the log and offers no write hook, so this catches up after the run returns.
+ * The file name carries no timestamp and same-named sessions append to one file, so read-all write-all is idempotent. A missing file is skipped; a failed rewrite only warns and never disturbs the run's result.
+ */
+function redactSessionLog(logFilePath: string | undefined): void {
+  if (logFilePath === undefined || !existsSync(logFilePath)) return;
+  try {
+    writeFileSync(logFilePath, redactKnown(readFileSync(logFilePath, "utf8")));
+  } catch (e) {
+    console.warn(t(`  ⚠ 会话日志脱敏写回 ${logFilePath} 失败：`, `  ⚠ Couldn't rewrite the session log ${logFilePath} for redaction: `) + String(e));
+  }
+}
+
+/**
  * 用这个阶段第一个没在等限额的档案跑一次会话。撞上限额就记下重置时间（认不出跳过 1 小时）、换下一个；
  * 都在等时抛 AllProfilesLimited。其他错误照抛。撞限额时先调 onLimited（限额文本作为输出返回的带上那次 run，抛错的不带）。
  * 会话撞上认证失效（AGENT_AUTH_PATTERN，不管是抛出来的还是作为最后输出、不带完成信号返回的）改抛 AgentAuthError：
@@ -613,6 +631,7 @@ export async function runWithProfile<T extends AgentRun>(
     let limitedRun: T | undefined;
     try {
       const run = await fn(profile);
+      redactSessionLog(run.logFilePath);
       // 认证失效要赶在限额之前认：401 一类不是限额，换了档案也一样失败。输出那条路收窄过（#142 打回后定的）：
       // 没有完成信号的会话只有整段输出很短时才查，且只认以报错开头的行——review / prep 的结论里引用到关键词不算。
       // An auth failure must be caught before a limit: a 401 isn't a limit, and switching profiles would fail the same way. The output path is narrowed (decided after #142's review):
@@ -639,7 +658,10 @@ export async function runWithProfile<T extends AgentRun>(
     const until = resetAt === null ? now + UNKNOWN_RESET_SKIP_MS : resetAt + RESET_SLACK_MS;
     blockedUntil.set(name, until);
     saveLimits();
-    const why = resetAt === null ? t(`认不出重置时间（${message.slice(-200).trim()}），`, `couldn't read the reset time (${message.slice(-200).trim()}); `) : "";
+    // 片段先脱敏再截（#237）：免得截断劈开一个值；limitResetAt 拿到的仍是原文。
+    // Redact the fragment before slicing (#237): so a slice can't split a value in half; limitResetAt still gets the original text.
+    const tail = redactKnown(message).slice(-200).trim();
+    const why = resetAt === null ? t(`认不出重置时间（${tail}），`, `couldn't read the reset time (${tail}); `) : "";
     const at = new Date(until).toLocaleString();
     console.log(t(`  ⏸ ${what} 的档案 ${name} 撞上用量限额，${why}${at} 前跳过它`, `  ⏸ ${what}: profile ${name} hit its usage limit; ${why}skipping it until ${at}`));
   }
@@ -812,7 +834,9 @@ export function recordUsage(
   };
   try {
     mkdirSync(".sandcastle/logs", { recursive: true });
-    appendFileSync(USAGE_LOG, `${JSON.stringify(record)}\n`);
+    // 整行 JSON 过脱敏（#237）：哪个字段带出敏感值都盖住；值里含 " 或 \ 时 JSON 转义后匹配不上，作为已知限制接受。
+    // The whole JSON line passes redaction (#237): whichever field leaks a secret gets covered; a value with " or \ escapes past the match, an accepted limitation.
+    appendFileSync(USAGE_LOG, `${redactKnown(JSON.stringify(record))}\n`);
   } catch (e) {
     console.warn(t(`  ⚠ 用量没写进 ${USAGE_LOG}：`, `  ⚠ Usage wasn't written to ${USAGE_LOG}: `) + String(e));
   }
