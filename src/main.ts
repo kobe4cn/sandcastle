@@ -97,7 +97,7 @@ import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush
 import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
-  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, RUN_LOCK_FILE, runLockPath, TRANSIENT, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
@@ -3792,6 +3792,9 @@ if (process.env.SANDCASTLE_BASELINE === "1") {
   process.exitCode = (await runBaseline()) ? 0 : 1;
 } else {
 let idlePolls = 0;
+// 调度轮连续因临时错误重试用完而跳过的轮数（#293 之二）：任一轮成功清零，到 SCHEDULE_FAIL_MAX 结束运行。
+// The count of scheduling passes skipped consecutively because their transient retries ran out (#293 part 2): reset by any successful pass, ending the run at SCHEDULE_FAIL_MAX.
+let scheduleFailures = 0;
 // 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一张子票会读这个状态。
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
 let preflightFailed: string | undefined;
@@ -3866,12 +3869,32 @@ for (let pass = 1; ; pass++) {
         onRetry: (n, e) => appendEvent(failureEventFor(e, { phase: "schedule", class: "transient", retry: n })),
       });
     } catch (e) {
-      // 重试用完记一条（不带 retry）后照旧抛出结束运行；「本轮跳过、连续多轮才退出」是下一张子票的事。
-      // Attempts exhausted: record one line (no retry), then rethrow to end the run as before; "skip this pass, quit only after several passes" is the next sub-ticket.
-      if (TRANSIENT.test(String((e as { stderr?: unknown }).stderr || e)))
-        appendEvent(failureEventFor(e, { phase: "schedule", class: "transient" }));
-      throw e;
+      // 非临时错误照旧立刻抛出结束运行。 / A non-transient error still throws straight out to end the run.
+      if (!TRANSIENT.test(String((e as { stderr?: unknown }).stderr || e))) throw e;
+      // 重试用完记一条（不带 retry）。 / Attempts exhausted: record one line (no retry).
+      appendEvent(failureEventFor(e, { phase: "schedule", class: "transient" }));
+      // 连续 SCHEDULE_FAIL_MAX 轮都因临时错误失败才把错误抛出去结束运行（退出码 1、crashed 通知由 cli 照旧处理，
+      // 一直运行模式下也一样）；没到就本轮当空转跳过：等一个调度间隔再试，不计入 idlePolls、不动 everStarted
+      // （#293 之二）。一轮失败最长约 21 分钟重试加 schedule 开头 fetch 自带的一层等待，3 轮至少一个多小时。
+      // Only after SCHEDULE_FAIL_MAX passes fail consecutively from transient errors is the error thrown to end the run
+      // (exit code 1, crashed notice handled by cli as before, run-forever mode included); below that this pass is
+      // skipped like an idle one: wait one scheduling interval and retry, with no idlePolls counting and no touching
+      // everStarted (#293 part 2). One failed pass takes at most ~21 minutes of retries plus the fetch layer at the top
+      // of schedule, so 3 passes take over an hour.
+      const step = scheduleFailStep(scheduleFailures);
+      if (step.stop) throw e;
+      scheduleFailures = step.next;
+      console.warn(
+        t(
+          `  ⚠ 调度轮撞上临时错误，重试用完，本轮跳过（连续 ${step.next}/${SCHEDULE_FAIL_MAX}）`,
+          `  ⚠ The scheduling pass hit a transient error and its retries ran out; skipping this pass (${step.next}/${SCHEDULE_FAIL_MAX} in a row)`,
+        ),
+      );
+      await waitForSlotOrPoll(POLL_INTERVAL_MS);
+      continue;
     }
+    // 任一轮成功计数清零（#293 之二）。 / Any successful pass resets the count (#293 part 2).
+    scheduleFailures = 0;
     if (r.split) continue;
     if (running.size > 0 || r.started > 0) {
       idlePolls = 0;

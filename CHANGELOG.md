@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 调度轮临时错误重试用完后本轮跳过、连续 3 轮才退出（#293 之二）：#294 的整轮退避重试用完时不再立刻把错误抛出去结束运行——`src/main.ts` 主循环记完那条不带 `retry` 的 transient 失败事件后（非临时错误照旧立刻抛出），按 `src/lifecycle.ts` 新增的常量 `SCHEDULE_FAIL_MAX`（3，#293 的决定：常量、不加配置项）和纯函数 `scheduleFailStep` 计数：没到 3 就打一行中英警告、等一个调度间隔（`pollIntervalMs`）后进下一轮，不计入空转、不动 `everStarted`，`maxIdlePolls: Infinity` 一直运行模式下也生效；连续 3 轮都因临时错误失败才把错误抛出结束运行（退出码 1、crashed 通知照旧），任一轮成功计数清零。docs/config 中英两份写明阈值、`docs/internal/sandcastle.md` 同步。（closes #295）
+
 - 重试 / 恢复命令（S10d，#281）：新命令 `sandpipe retry <交付 ID>` / `sandpipe resume <交付 ID>`（`src/ops.ts` 的 `retry` / `resume`，判定在纯函数 `requestDecision`）。retry 为同一交付开一次新尝试，旧尝试的历史文件不覆盖（`runs` 两次尝试都能看到）；resume 先验证本地状态——交付存在、是这张票的当前交付、没结束、阶段在允许恢复的检查点（implement / review / gate / pr）、没在跑——通过才放行，尝试号不变、按现有恢复路径继续。两者都不写平台、不改标签、不删证据：只有「该发请求」这一种结果写 `retry-` / `resume-<交付 ID>` 请求文件（`.sandcastle/logs/requests/`），由控制进程（正在跑的，或下一次 run）在调度之前消费（`src/main.ts` 的 `consumeRequests` 用 `src/delivery-state.ts` 新纯函数 `applyRequest` 变换后写回：retry 把 attempt、attempts 各 +1、阶段回 implement，resume 只把本地已取消的 phaseResult 改回 running，`plan` 的跳过随之解除），带 `pending` 字段等 `startDelivery` 认领尝试号（不看 headSha、保留 reviewedSha / pr，写回去掉 pending）。拒绝一律退出码 1（正在跑提示先 cancel、已结束 / 不是当前交付 / 阶段不是检查点说明原因），重复请求打印「已请求」退出码 0；写完请求提示带 `sandcastle:stuck` 的票要手动去标签。README 中英两份、docs/config 中英、`docs/internal/sandcastle.md`（含 retry 真实运行证据的核对步骤）同步。（closes #281）
 
 - 调度轮撞上临时错误整轮退避重跑（#293 之一）：主循环里的调度（列 prepped 票、查 PR 状态等 forge 读调用，`src/main.ts`）撞上临时错误（如 GitHub API 读超时 `HTTP 504`）不再直接崩掉运行，改用 `retryTransient` 按原有次数间隔（1、5、15 分钟）整轮重跑——每次重跑和最终用完各记一条不带票号的 `phase: "schedule"`、`class: "transient"` 失败事件（重跑的带 `retry` 序号），重试用完照旧把错误抛出结束运行；等待在宿主机锁之外，不影响进行中的落地 / 合并。docs/config 中英两份失败事件出口清单同步。（closes #294）
