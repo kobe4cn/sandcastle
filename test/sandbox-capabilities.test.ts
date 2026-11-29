@@ -1,0 +1,96 @@
+// 沙箱能力三态检查（S01b、#230）：checkCapabilities / blockingCapabilities / formatBlocking 的纯函数行为。
+import { describe, expect, it } from "vitest";
+import { blockingCapabilities, checkCapabilities, formatBlocking } from "../src/sandbox/capabilities.ts";
+import { resolveRunPolicy } from "../src/sandbox/policy.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const podman = { customSandbox: false, agentIdleTimeoutS: 40 * 60 };
+const custom = { customSandbox: true, agentIdleTimeoutS: 40 * 60 };
+
+describe("checkCapabilities", () => {
+  it("timeouts.idle 总是 implemented，值取 agentIdleTimeoutS", () => {
+    expect(checkCapabilities(resolveRunPolicy({}), podman)).toEqual([
+      { key: "timeouts.idle", value: "2400", status: "implemented" },
+    ]);
+    expect(checkCapabilities(resolveRunPolicy({ mode: "enforce", resources: { memoryMb: 2048 } }), { ...podman, agentIdleTimeoutS: 600 })).toContainEqual(
+      { key: "timeouts.idle", value: "600", status: "implemented" },
+    );
+  });
+
+  it("Podman 上配了 memoryMb 算 unsupported", () => {
+    const reports = checkCapabilities(resolveRunPolicy({ mode: "enforce", resources: { memoryMb: 2048 } }), podman);
+    expect(reports).toContainEqual({ key: "resources.memoryMb", value: "2048", status: "unsupported" });
+  });
+
+  it("resources: {} 不产生条目（解析后子对象带着键、值是 undefined）", () => {
+    const reports = checkCapabilities(resolveRunPolicy({ mode: "enforce", resources: {} }), podman);
+    expect(reports.map((r) => r.key)).toEqual(["timeouts.idle"]);
+  });
+
+  it('mounts / network 为 "default" 时等于没配，两种 provider 都一样', () => {
+    const policy = resolveRunPolicy({ mode: "enforce", mounts: { mode: "default" }, network: { mode: "default" } });
+    expect(checkCapabilities(policy, podman).map((r) => r.key)).toEqual(["timeouts.idle"]);
+    expect(checkCapabilities(policy, custom).map((r) => r.key)).toEqual(["timeouts.idle"]);
+  });
+
+  it("自定义 provider 上配了任一项算 unverified", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", resources: { cpus: 1.5 }, network: { mode: "internal" } });
+    const reports = checkCapabilities(policy, custom);
+    expect(reports).toContainEqual({ key: "resources.cpus", value: "1.5", status: "unverified" });
+    expect(reports).toContainEqual({ key: "network.mode", value: "internal", status: "unverified" });
+  });
+});
+
+describe("blockingCapabilities", () => {
+  it("Podman 上配了 memoryMb：enforce 阻断、compat 不阻断", () => {
+    const enforce = resolveRunPolicy({ mode: "enforce", resources: { memoryMb: 2048 } });
+    expect(blockingCapabilities(enforce, checkCapabilities(enforce, podman))).toEqual([
+      { key: "resources.memoryMb", value: "2048", status: "unsupported" },
+    ]);
+    const compat = resolveRunPolicy({ mode: "compat", resources: { memoryMb: 2048 } });
+    expect(blockingCapabilities(compat, checkCapabilities(compat, podman))).toEqual([]);
+  });
+
+  it("不配 runPolicy 不阻断", () => {
+    const policy = resolveRunPolicy(undefined);
+    expect(blockingCapabilities(policy, checkCapabilities(policy, podman))).toEqual([]);
+  });
+
+  it("自定义 provider 上任一项 unverified，enforce 阻断", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", timeouts: { commandS: 60 } });
+    expect(blockingCapabilities(policy, checkCapabilities(policy, custom))).toEqual([
+      { key: "timeouts.commandS", value: "60", status: "unverified" },
+    ]);
+  });
+
+  it("enforce 什么都不配不阻断（timeouts.idle 是 implemented）", () => {
+    const policy = resolveRunPolicy({ mode: "enforce" });
+    expect(blockingCapabilities(policy, checkCapabilities(policy, podman))).toEqual([]);
+    expect(blockingCapabilities(policy, checkCapabilities(policy, custom))).toEqual([]);
+  });
+});
+
+describe("formatBlocking", () => {
+  it("中文文案：第一行总述、每项一行、最后一行提示", () => {
+    const lines = formatBlocking([
+      { key: "resources.memoryMb", value: "2048", status: "unsupported" },
+      { key: "network.mode", value: "internal", status: "unverified" },
+    ]).split("\n");
+    expect(lines[0]).toBe("runPolicy 为 enforce，但有 2 项运行策略落实不了，拒绝启动");
+    expect(lines[1]).toBe("resources.memoryMb = 2048：不支持");
+    expect(lines[2]).toBe("network.mode = internal：未验证");
+    expect(lines.at(-1)).toBe('把 runPolicy.mode 改成 "compat"，或删掉上面这些配置项再启动');
+  });
+
+  it("英文文案", () => {
+    setTermLanguage("en", {});
+    try {
+      const lines = formatBlocking([{ key: "resources.memoryMb", value: "2048", status: "unsupported" }]).split("\n");
+      expect(lines[0]).toBe("runPolicy is enforce, but 1 run policy item can't be honored — refusing to start");
+      expect(lines[1]).toBe("resources.memoryMb = 2048: unsupported");
+      expect(lines.at(-1)).toBe('Set runPolicy.mode to "compat", or remove the fields above before starting');
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+});

@@ -316,6 +316,15 @@ describe("configSource", () => {
     );
   });
 
+  it('默认写 runPolicy: { mode: "enforce" }（中英注释），不预填限额', () => {
+    const src = configSource({ ...detectProject(nodeRepo()), services: [] }, "sandpipe");
+    expect(src).toContain('  runPolicy: { mode: "enforce" },');
+    expect(src).toContain("  // 限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式");
+    expect(src).toContain("  // Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode");
+    expect(src).not.toContain("memoryMb");
+    expect(src).not.toContain("resources:");
+  });
+
   it("远端是 GitLab：import 行带 gitlabForge，forge 是真正生效的一行代码、不再有「还没做」", () => {
     const gitlab = { kind: "gitlab", host: "gitlab.com", path: "acme/shop" } as const;
     const src = configSource({ ...detectProject(nodeRepo()), services: [], forge: gitlab }, "sandpipe");
