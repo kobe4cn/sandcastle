@@ -97,7 +97,7 @@ import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush
 import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
-  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, RUN_LOCK_FILE, runLockPath, TRANSIENT, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
@@ -3774,7 +3774,30 @@ for (let pass = 1; ; pass++) {
       console.log(t("  ✔ 预检通过，继续调度", "  ✔ Preflight passed; resuming scheduling"));
       preflightFailed = undefined;
     }
-    const r = await withHost(schedule);
+    // 调度轮撞上临时错误（列 prepped 票、查 PR 状态等 forge 读调用的 HTTP 504 之类）整轮退避重跑（#293 之一）：
+    // 每轮重新查询，prepTried 和 running.has 防重复 prep / 重复开工。等待包在 withHost 外面——重试的 sleep 发生在
+    // withHost(schedule) 返回之后、不持宿主机锁，进行中的落地 / 合并不会被卡住；schedule 开头 gitRemoteOrThrow 的
+    // fetch 自己还有一层 REMOTE_RETRY_WAITS_MS 重试（约 33 分钟），外面这层会叠加等待，不改它。
+    // The scheduling pass reruns whole on a transient error (an HTTP 504 from forge reads like listing prepped tickets
+    // or checking PR state), backing off per TRANSIENT_RETRY_WAITS_MS (#293 part 1): every pass re-queries, and
+    // prepTried plus running.has prevent duplicate prep / duplicate starts. The waits sit outside withHost — a retry's
+    // sleep happens after withHost(schedule) returns, holding no host lock, so landings / merges in progress aren't
+    // stalled; the fetch at the top of schedule (gitRemoteOrThrow) already has its own REMOTE_RETRY_WAITS_MS layer
+    // (~33 minutes) that this outer layer stacks on — left as is.
+    let r: ScheduleResult;
+    try {
+      r = await retryTransient(t("调度", "scheduling"), () => withHost(schedule), {
+        // 每次整轮重跑记一条不带票号的 transient 事件（S09b，#274 的序号先例；recordIssueFailure 要求票号，不用）。
+        // Each whole-pass rerun records one ticket-less transient event (the ordinal precedent of S09b, #274; recordIssueFailure needs a ticket, so not that).
+        onRetry: (n, e) => appendEvent(failureEventFor(e, { phase: "schedule", class: "transient", retry: n })),
+      });
+    } catch (e) {
+      // 重试用完记一条（不带 retry）后照旧抛出结束运行；「本轮跳过、连续多轮才退出」是下一张子票的事。
+      // Attempts exhausted: record one line (no retry), then rethrow to end the run as before; "skip this pass, quit only after several passes" is the next sub-ticket.
+      if (TRANSIENT.test(String((e as { stderr?: unknown }).stderr || e)))
+        appendEvent(failureEventFor(e, { phase: "schedule", class: "transient" }));
+      throw e;
+    }
     if (r.split) continue;
     if (running.size > 0 || r.started > 0) {
       idlePolls = 0;
