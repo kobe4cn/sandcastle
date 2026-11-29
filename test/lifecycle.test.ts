@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { messages } from "../src/i18n.ts";
 import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
-  fallbackGateResult, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -247,6 +247,13 @@ describe("孤儿容器", () => {
 
   it("podman 列不出容器时什么都不做", () => {
     expect(removeOrphanContainers(ROOT, false, () => ({ ok: false, out: "Cannot connect to Podman" }))).toEqual([]);
+  });
+
+  it("listOrphanContainers：ps 失败或 inspect 失败返回 null，ps 输出为空返回 []（gc 用，#282）", () => {
+    expect(listOrphanContainers(ROOT, false, () => ({ ok: false, out: "Cannot connect to Podman" }))).toBeNull();
+    expect(listOrphanContainers(ROOT, false, (_cmd: string, args: string[]): TryResult => (args[0] === "ps" ? { ok: true, out: "  \n" } : { ok: true, out }))).toEqual([]);
+    const inspectFails = (_cmd: string, args: string[]): TryResult => (args[0] === "ps" ? { ok: true, out: "id1\nid2" } : { ok: false, out: "" });
+    expect(listOrphanContainers(ROOT, false, inspectFails)).toBeNull();
   });
 
   it("断连时 ps 失败返回 [] 不抛；恢复后下一次调用删掉已退出的", () => {

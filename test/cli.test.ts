@@ -91,11 +91,11 @@ describe("只读运维命令", () => {
     expect(r.stderr).not.toMatch(/\n\s+at /);
   }, 30_000);
 
-  it("--help 中英两份都列出 status / runs / inspect / report / cancel（验收标准 3）", () => {
+  it("--help 中英两份都列出 status / runs / inspect / report / cancel / gc（验收标准 3）", () => {
     const en = runCli(["--help"]);
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report", "sandpipe cancel <delivery id>"]) expect(en.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report", "sandpipe cancel <delivery id>", "sandpipe gc [--dry-run]"]) expect(en.stdout).toContain(cmd);
     const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]", "sandpipe cancel <交付 ID>"]) expect(zh.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]", "sandpipe cancel <交付 ID>", "sandpipe gc [--dry-run]"]) expect(zh.stdout).toContain(cmd);
     expect(zh.stdout).toContain("只读汇总");
   }, 30_000);
 
@@ -116,5 +116,16 @@ describe("只读运维命令", () => {
     expect(empty.status).toBe(0);
     expect(empty.stderr).toBe("");
     expect(empty.stdout).toContain("No local data to report");
+  }, 30_000);
+
+  it("gc --dry-run 在本地文件全缺的目录里退出码 0、不报堆栈、不写任何文件（验收标准 2）", () => {
+    const r = runCli(["gc", "--dry-run"]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe("");
+    // 空目录读不到项目配置，容器这一类打一行跳过（stdout），其余按「没有」处理。
+    // An empty directory's unreadable project config skips the container kind with one stdout line; the rest counts as "none".
+    expect(r.stdout).toContain("Skipping containers");
+    expect(r.stdout).toContain("Nothing to reclaim");
+    expect(readdirSync(dir)).toEqual([]);
   }, 30_000);
 });
