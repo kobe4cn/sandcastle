@@ -1,12 +1,12 @@
 // 沙箱能力三态检查（S01b，#230、#204 决定评论第 4 条、ADR 0008）：runPolicy 里配了的每一项，按当前 provider
-// 分三态——已实施（implemented）、不支持（unsupported）、未验证（unverified）。S01 只落地了 idle 超时，其余配了的项
-// 在默认 Podman 上算不支持、自定义 sandbox 算未验证。enforce 模式下出现非已实施项，run 在开任何会话之前拒绝启动
+// 分三态——已实施（implemented）、不支持（unsupported）、未验证（unverified）。默认 Podman 上 idle 超时和
+// 资源三项（S02，#205）已实施，其余配了的项算不支持；自定义 sandbox 一律算未验证。enforce 模式下出现非已实施项，run 在开任何会话之前拒绝启动
 //（main.ts 调 checkCapabilities / blockingCapabilities，抛 formatBlocking 的结果）；compat 模式（默认、不配）不拦，
 // 医生（#231）与 main 共用 formatBlocking 展示同一份文案。资源限额、挂载、网络真正施加后在这里改状态判定。
 //
 // Sandbox capability tri-state check (S01b, #230, #204 decided comment item 4, ADR 0008): every configured runPolicy
-// field is classified per the current provider as implemented, unsupported or unverified. S01 shipped only the idle
-// timeout; any other configured field is unsupported on the default Podman and unverified with a custom sandbox.
+// field is classified per the current provider as implemented, unsupported or unverified. On the default Podman the idle
+// timeout and the three resource fields (S02, #205) are implemented and any other configured field is unsupported; with a custom sandbox everything is unverified.
 // Under enforce a non-implemented item makes run refuse to start before any session opens (main.ts calls
 // checkCapabilities / blockingCapabilities and throws formatBlocking's result); compat mode (the default, and unset)
 // doesn't block — doctor (#231) and main share formatBlocking for the same wording. Once resource limits, mounts and
@@ -27,11 +27,11 @@ export interface CapabilityReport {
 /**
  * 按当前 provider 给 runPolicy 每一项分三态：timeouts.idle 总是 implemented（值取 agentIdleTimeoutS），
  * 其余只列配了的项（值 !== undefined 才算配；mounts.mode / network.mode 为 "default" 等于没配）。
- * 默认 Podman 上配了的项算 unsupported；ctx.customSandbox 为真（自带 sandbox provider）算 unverified——
+ * 默认 Podman 上资源三项（cpus / memoryMb / pids）算 implemented、其余配了的项算 unsupported；ctx.customSandbox 为真（自带 sandbox provider）算 unverified——
  * 自定义 provider 有没有施加这些限制，沙箱库不知道，只能留给 #231 的 doctor 逐项核对。
  * Classify every runPolicy field per the current provider: timeouts.idle is always implemented (the value is
  * agentIdleTimeoutS); the rest are listed only when configured (value !== undefined; mounts.mode / network.mode
- * "default" counts as unset). Configured fields are unsupported on the default Podman and unverified when
+ * "default" counts as unset). On the default Podman the three resource fields (cpus / memoryMb / pids) are implemented and other configured fields unsupported; all are unverified when
  * ctx.customSandbox is set (a custom sandbox provider) — whether it enforces them is unknown to us and is left
  * for doctor (#231) to check item by item.
  */
@@ -46,12 +46,15 @@ export function checkCapabilities(policy: ResolvedRunPolicy, ctx: { customSandbo
     ["mounts.mode", policy.mounts?.mode],
     ["network.mode", policy.network?.mode],
   ];
-  const status: CapabilityStatus = ctx.customSandbox ? "unverified" : "unsupported";
+  // S02（#205）：默认 Podman 上 cpus / memoryMb / pids 已经施加（profile.ts 的 defaultSandbox，2026-11-29 podman inspect 和压力测试实测）。
+  // S02 (#205): on the default Podman cpus / memoryMb / pids are applied (defaultSandbox in profile.ts; verified 2026-11-29 with podman inspect and stress tests).
+  const onPodman = new Set(["resources.cpus", "resources.memoryMb", "resources.pids"]);
+  const statusOf = (key: string): CapabilityStatus => (ctx.customSandbox ? "unverified" : onPodman.has(key) ? "implemented" : "unsupported");
   return [
     { key: "timeouts.idle", value: String(ctx.agentIdleTimeoutS), status: "implemented" },
     ...configured
       .filter(([key, value]) => value !== undefined && !(value === "default" && (key === "mounts.mode" || key === "network.mode")))
-      .map(([key, value]) => ({ key, value: String(value), status })),
+      .map(([key, value]) => ({ key, value: String(value), status: statusOf(key) })),
   ];
 }
 
@@ -63,7 +66,8 @@ export function blockingCapabilities(policy: ResolvedRunPolicy, reports: Capabil
   return policy.mode === "enforce" ? reports.filter((r) => r.status !== "implemented") : [];
 }
 
-const statusWord = (status: CapabilityStatus): string => {
+/** 三态的文字，main 和 doctor 共用。 / The tri-state wording, shared by main and doctor. */
+export const statusWord = (status: CapabilityStatus): string => {
   switch (status) {
     case "unsupported":
       return t("不支持", "unsupported");

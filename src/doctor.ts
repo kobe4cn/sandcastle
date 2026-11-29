@@ -30,7 +30,7 @@ import { OPEN_QUESTIONS, readOpenQuestions } from "./open-questions.ts";
 import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "./profile.ts";
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, probeTcp, type Probe, type Statfs } from "./preflight.ts";
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
-import { checkCapabilities, type CapabilityStatus } from "./sandbox/capabilities.ts";
+import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
 import { trySh, type TryResult } from "./shell.ts";
 import { isAgentLogin } from "./trust.ts";
 import { latestVersion, newer, VERSION } from "./version.ts";
@@ -70,23 +70,6 @@ const LABEL_META: Record<keyof Labels, [color: string, zh: string, en: string]> 
 const AUTO_LABELS: (keyof Labels)[] = ["flaky", "mainBroken", "waitingMain", "merging", "reviewed", "needsTriage", "trusted"];
 
 const firstLine = (s: string) => s.trim().split("\n")[0] ?? "";
-
-/**
- * 运行策略三态的文字。和 src/sandbox/capabilities.ts 私有的 statusWord 用同样的字，但那份不导出——
- * 整个 src/sandbox/ 受保护（ADR 0008），doctor 这边各写一份，改字时要两边一起改。
- * The wording for a run-policy tri-state. Same words as the private statusWord in src/sandbox/capabilities.ts,
- * which isn't exported — the whole src/sandbox/ is protected (ADR 0008), so doctor keeps its own copy; change both together.
- */
-const statusWord = (status: CapabilityStatus): string => {
-  switch (status) {
-    case "unsupported":
-      return t("不支持", "unsupported");
-    case "unverified":
-      return t("未验证", "unverified");
-    default:
-      return t("已实施", "implemented");
-  }
-};
 
 /**
  * 没声明 hostEnvFiles 时的启发式：取 config 源码里引号包着的 .env 或 .env.<后缀> 路径（.envrc 这类不算），去掉 .sandcastle/ 下的和示例文件；读不了源码就当没有。
