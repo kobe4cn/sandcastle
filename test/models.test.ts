@@ -733,6 +733,24 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(inToken.command).toContain(`exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
   });
 
+  it("通知 webhook 键 fail-closed：exclude 里的键不进全集；即使 allowed 带了它，agentFor 也不注入、照样 env -u", () => {
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok\nSANDPIPE_NOTIFY_WEBHOOK=https://hook-secret\n`);
+    expect(m.credentialUniverse("GH_TOKEN")).toContain("SANDPIPE_NOTIFY_WEBHOOK");
+    expect(m.credentialUniverse("GH_TOKEN", ["SANDPIPE_NOTIFY_WEBHOOK"])).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"]);
+    const p = m.inspectModels().used[0]!;
+    const r = m.agentFor(p, {}, "implement", undefined, undefined, { CLAUDE_CODE_OAUTH_TOKEN: "tok", SANDPIPE_NOTIFY_WEBHOOK: "https://hook-secret" }, ["SANDPIPE_NOTIFY_WEBHOOK"])
+      .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    expect(r.stdin).toBe("tok\nhi");
+    expect(r.stdin).not.toContain("hook-secret");
+    expect(r.command).not.toContain("hook-secret");
+    expect(r.command).toContain("-u SANDPIPE_NOTIFY_WEBHOOK");
+    // exclude 的键 .env 里没有时也照样 env -u
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok\n`);
+    const q = m.agentFor(m.inspectModels().used[0]!, {}, "implement", undefined, undefined, { CLAUDE_CODE_OAUTH_TOKEN: "tok" }, ["SANDPIPE_NOTIFY_WEBHOOK"])
+      .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    expect(q.command).toContain("-u SANDPIPE_NOTIFY_WEBHOOK");
+  });
+
   it("清单允许的键没有值：不注入也不 read，只 env -u（容器级是空串）", () => {
     project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, `${VAR}=k\n`);
     const p = m.inspectModels().used[0]!;
