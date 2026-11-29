@@ -101,6 +101,7 @@ import {
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
+import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
@@ -1578,9 +1579,11 @@ async function build(issue: Issue) {
   const env = testEnv(issue.id);
   // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
   // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
+  // parent 是 cancel 的 controller（S10c，#280）：abort 后这个沙箱上的 run / exec 以 abort 的 reason 拒绝，start 的取消分支收尾。
   // Ticket total (S03, #206): one build attempt, counted from creating the sandbox (waiting out a limit or rerunning on a transient error starts a new one) to the end of the gate; landing happens on the host and isn't counted.
   // After the timeout guardSandbox makes every run / exec on this sandbox reject with a RunTimeout, and the finally closes the sandbox, stopping the container.
-  const ticket = timeoutScope("ticket", TIMEOUTS.ticketS, `#${issue.id}`);
+  // The parent is the cancel controller (S10c, #280): once aborted, run / exec on this sandbox reject with the abort's reason and start's cancel branch wraps up.
+  const ticket = timeoutScope("ticket", TIMEOUTS.ticketS, `#${issue.id}`, cancels.get(issue.id)?.signal);
   const creating = sandcastle.createSandbox({
     branch: issue.branch,
     baseBranch: BASE_REF,
@@ -3107,6 +3110,51 @@ const running = new Map<string, Issue>();
 const ciWaiting = new Set<string>();
 /** 占着空位的票数。 / Number of tickets holding a slot. */
 const busy = () => running.size - ciWaiting.size;
+
+/**
+ * 每张在跑的票的取消控制器（S10c，#280，#213 定的请求文件机制、无 IPC）：CLI 的 cancel 写请求文件，扫描定时器
+ * （scanCancelRequests）对上号后 abort 这张票的 controller，build 的 timeoutScope 拿它当 parent——abort 只作用于
+ * 沙箱里的 run / exec，已 fulfilled 进落地、resume 的票不受影响（请求文件在票让出空位后被下一次扫描删掉）。
+ * One AbortController per running ticket (S10c, #280; the request-file mechanism decided in #213, no IPC): the CLI's
+ * cancel writes a request file, the scan timer (scanCancelRequests) aborts the matching ticket's controller once
+ * matched, and build's timeoutScope takes it as parent — an abort reaches only run / exec in the sandbox, never a
+ * ticket already fulfilled into landing or resumed (the request file is deleted by a later scan once the ticket frees
+ * its slot).
+ */
+const cancels = new Map<string, AbortController>();
+
+/**
+ * 扫一次取消请求目录（S10c，#280 的控制进程侧，定时器每 5 秒调一次）：`cancel-<交付 ID>` 对上正在跑的票（它本地
+ * 状态里的 delivery）就 abort 它的 controller（请求文件留给 start 的取消分支删，那里还要收尾）；对不上任何在跑
+ * 票的直接删掉（交付已结束 / 票让出了空位 / 状态丢了），免得以后误取消、也免得 CLI 一直回「已经取消」。目录不存在
+ * 安静返回，其他异常只警告——扫描是观测性的，绝不让它影响主流程。
+ * Scan the cancel-request directory once (the control-process side of S10c, #280, called by a timer every 5 s): a
+ * `cancel-<delivery id>` matching a running ticket (the delivery in its local state) aborts that ticket's controller
+ * (the request file is left for start's cancel branch to delete after its wrap-up); one matching no running ticket is
+ * deleted outright (the delivery ended / the ticket freed its slot / the state was lost), so it can't mis-cancel later
+ * and the CLI won't keep answering "already cancelled". A missing directory returns quietly; any other failure only
+ * warns — the scan is observational and never steers the main flow.
+ */
+function scanCancelRequests(): void {
+  let names: string[];
+  try {
+    names = readdirSync(join(process.cwd(), CANCEL_REQUESTS_DIR));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") console.warn(t("  ⚠ 扫取消请求目录失败：", "  ⚠ Couldn't scan the cancel-request directory: ") + String(e));
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith("cancel-")) continue;
+    const id = name.slice("cancel-".length);
+    try {
+      const owner = [...running.keys()].find((ticket) => readDeliveryState(process.cwd(), ticket)?.delivery === id);
+      if (owner !== undefined) cancels.get(owner)?.abort();
+      else rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, name), { force: true });
+    } catch (e) {
+      console.warn(t(`  ⚠ 处理取消请求 ${name} 失败：`, `  ⚠ Couldn't process the cancel request ${name}: `) + String(e));
+    }
+  }
+}
 
 // 会话中途认证失效的状态（#62 之三）：置上后主循环把它并进每轮预检，暂停开新会话；build 的 untilAuthRecovered 重跑成功（onUp）或预检发现凭据换过 / 等满 30 分钟时清掉。
 // State of a mid-session auth failure (#62 part 3): while set, the main loop folds it into the pass preflight, pausing new sessions; cleared when build's untilAuthRecovered reruns successfully (onUp) or the preflight sees the credentials replaced / the 30 minutes elapsed.

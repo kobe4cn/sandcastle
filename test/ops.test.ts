@@ -1,8 +1,10 @@
-// 只读运维命令（S10b，#279）：summarize 从租约、当前交付状态、尝试历史、events.jsonl 汇总出结构化结果，
-// status / runs / inspect 只做格式化；所有读文件失败一律按「没有」，不写任何文件、不连 forge。
-// Read-only ops commands (S10b, #279): summarize turns the lease, the current delivery states, the attempt history and
-// events.jsonl into a structured result that status / runs / inspect only format; every file-read failure counts as
-// "none", nothing is written and the forge is never contacted.
+// 运维命令（S10b，#279 的只读 status / runs / inspect、S10c，#280 的 cancel）：summarize 从租约、当前交付状态、
+// 尝试历史、events.jsonl 汇总出结构化结果，三个只读命令只做格式化；所有读文件失败一律按「没有」，只读命令
+// 不写任何文件、不连 forge。cancel（幂等）只有一种结果写请求文件，其余只提示。
+// Ops commands (the read-only status / runs / inspect of S10b #279, and cancel from S10c #280): summarize turns the
+// lease, the current delivery states, the attempt history and events.jsonl into a structured result the three
+// read-only commands only format; every file-read failure counts as "none", the read-only commands write nothing and
+// contact no forge. cancel (idempotent) writes the request file for one outcome only and otherwise only notes.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,10 +12,10 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildManifest, localArtifactStore } from "../src/artifacts.ts";
 import { appendEvent, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
-import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import { readDeliveryState, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
-import { artifactChecks, inspect, readEvents, runs, status, summarize } from "../src/ops.ts";
+import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, inspect, readEvents, runs, status, summarize } from "../src/ops.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -79,6 +81,23 @@ const seeded = (): string => {
   return root;
 };
 
+/** 递归列 root 下全部相对路径，跑命令前后各拍一张快照（只读命令和 cancel 共用）。 / List every relative path under root recursively; snapshot before and after running the commands (shared by the read-only commands and cancel). */
+const snapshot = (root: string): string[] => {
+  const walk = (rel: string): string[] =>
+    readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(rel, e.name)) : [join(rel, e.name)]));
+  try {
+    return walk("");
+  } catch {
+    return [];
+  }
+};
+/** 跑一个命令并收走 console 输出（不打进测试输出）。 / Run one command, capturing its console output. */
+const run = (fn: (args: string[]) => void, args: string[]): string => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  fn(args);
+  return log.mock.calls.map((c) => c.join(" ")).join("\n");
+};
+
 describe("summarize", () => {
   it("租约、当前每票状态、按时间排的历史、每行带最后失败类别；事件照读（验收标准 2）", () => {
     const root = seeded();
@@ -137,23 +156,6 @@ describe("summarize", () => {
 });
 
 describe("status / runs / inspect（只读命令）", () => {
-  /** 递归列 root 下全部相对路径，跑命令前后各拍一张快照。 / List every relative path under root recursively; snapshot before and after running the commands. */
-  const snapshot = (root: string): string[] => {
-    const walk = (rel: string): string[] =>
-      readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(rel, e.name)) : [join(rel, e.name)]));
-    try {
-      return walk("");
-    } catch {
-      return [];
-    }
-  };
-  /** 跑一个命令并收走 console 输出（不打进测试输出）。 / Run one command, capturing its console output. */
-  const run = (fn: (args: string[]) => void, args: string[]): string => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    fn(args);
-    return log.mock.calls.map((c) => c.join(" ")).join("\n");
-  };
-
   it("status：租约一行、每票当前的交付 / 尝试 / 阶段 / 结果，文案注明本地视角（验收标准 2）", () => {
     const root = seeded();
     const out = run((a) => status(a, root), []);
@@ -264,6 +266,97 @@ describe("artifactChecks（inspect 的产物清单校验）", () => {
     expect(artifactChecks(root, gone).map((a) => a.check)).toEqual([{ ok: false, reason: "manifest missing or unreadable" }]);
     // 状态里没记产物：空数组。 / No artifacts recorded in the state: an empty array.
     expect(artifactChecks(root, { ...gone, artifacts: undefined })).toEqual([]);
+  });
+});
+
+describe("cancel（S10c，#280：幂等、保留证据）", () => {
+  /** 一份能过校验的 #258 状态，按用例覆盖。 / A validating #258 state, overridable per case. */
+  const state = (over: Partial<DeliveryState> = {}): DeliveryState => ({
+    repo: "r", issue: "258", delivery: "258-20261129040735", attempt: 1, attempts: 1, phase: "gate", phaseResult: "running",
+    baseSha: "b".repeat(40), headSha: "a".repeat(40), ...over,
+  });
+
+  it("cancelDecision 四种结果：找不到 absent；别的交付 / 已结束 / 已取消 / 请求文件已在 already；租约无效 idle；其余 request（验收标准 1）", () => {
+    const id = "258-20261129040735";
+    expect(cancelDecision(null, id, false, true, false)).toBe("absent");
+    expect(cancelDecision(state({ delivery: "258-20261129041000" }), id, true, true, false)).toBe("already");
+    expect(cancelDecision(state({ phase: "ended" }), id, true, true, false)).toBe("already");
+    expect(cancelDecision(state({ phaseResult: "cancelled" }), id, true, true, false)).toBe("already");
+    expect(cancelDecision(state(), id, true, true, true)).toBe("already");
+    expect(cancelDecision(state(), id, true, false, false)).toBe("idle");
+    expect(cancelDecision(state(), id, true, true, false)).toBe("request");
+    // 当前状态读不回（null）不满足任何 already 条件，照常往下判；请求文件对不上在跑的票会被扫描删掉。 / An unreadable current state (null) matches no already condition and falls through; a request file matching no running ticket is deleted by the scan.
+    expect(cancelDecision(null, id, true, true, false)).toBe("request");
+  });
+
+  it("cancel 在跑的交付：写请求文件（含交付和请求时间）、打印已请求取消、退出码 0（验收标准 1）", () => {
+    const root = seeded();
+    const out = run((a) => cancel(a, root, deps()), ["258-20261129040735"]);
+    expect(out).toContain("已请求取消");
+    expect(process.exitCode ?? 0).toBe(0);
+    const v = JSON.parse(readFileSync(join(root, CANCEL_REQUESTS_DIR, "cancel-258-20261129040735"), "utf8")) as { delivery?: string; requestedAt?: string };
+    expect(v.delivery).toBe("258-20261129040735");
+    expect(v.requestedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("重复 cancel 无害：第二次 already、退出码 0、目录快照不变（验收标准 1）", () => {
+    const root = seeded();
+    run((a) => cancel(a, root, deps()), ["258-20261129040735"]);
+    const before = snapshot(root);
+    const out = run((a) => cancel(a, root, deps()), ["258-20261129040735"]);
+    expect(out).toContain("已经取消");
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("已结束 / 已取消 / 已有更新交付的 cancel：只提示、退出码 0、不写任何文件（验收标准 1）", () => {
+    const root = seeded();
+    const before = snapshot(root);
+    // #259 已结束（phase ended）。 / #259 has ended (phase ended).
+    expect(run((a) => cancel(a, root, deps()), ["259-20261129040800"])).toContain("已经取消");
+    // #258 的当前状态改成已取消。 / #258's current state becomes cancelled.
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, phaseResult: "cancelled" });
+    const cancelledBefore = snapshot(root);
+    expect(run((a) => cancel(a, root, deps()), ["258-20261129040735"])).toContain("已经取消");
+    expect(snapshot(root)).toEqual(cancelledBefore);
+    // #258 开了更新的交付：cancel 旧的按已经结束处理，不去打扰新交付。 / #258 opened a newer delivery: cancelling the old one counts as already, leaving the new one alone.
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, delivery: "258-20261129041000", phaseResult: "running", attempt: 3, attempts: 3 });
+    const newerBefore = snapshot(root);
+    expect(run((a) => cancel(a, root, deps()), ["258-20261129040735"])).toContain("已经取消");
+    expect(snapshot(root)).toEqual(newerBefore);
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(before.includes(join(CANCEL_REQUESTS_DIR, "cancel-258-20261129040735"))).toBe(false);
+  });
+
+  it("没有控制进程时 cancel：提示没有在跑的 sandpipe、退出码 0、不写任何文件（验收标准 1）", () => {
+    const root = seeded();
+    const before = snapshot(root);
+    const out = run((a) => cancel(a, root, deps({ alive: () => false })), ["258-20261129040735"]);
+    expect(out).toContain("没有在跑的 sandpipe");
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("cancel 不存在的交付：退出码 1、提示中英两份（验收标准 1）", () => {
+    const root = seeded();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    cancel(["258-20990101000000"], root, deps());
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls[0]?.[0])).toContain("258-20990101000000");
+    expect(String(err.mock.calls[0]?.[0])).toContain("找不到");
+    process.exitCode = 0;
+    setTermLanguage("en", {});
+    cancel(["258-20990101000000"], root, deps());
+    expect(String(err.mock.calls.at(-1)?.[0])).toContain("No local record of delivery");
+  });
+
+  it("cancel 有英文（setTermLanguage(\"en\")）：请求 / 已经取消 / 没有控制进程（验收标准 1）", () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    // 先测 idle（还没写请求文件），再写请求，最后 already 用另一张票的已结束交付。 / idle first (no request file yet), then the request, and already last via another ticket's ended delivery.
+    expect(run((a) => cancel(a, root, deps({ alive: () => false })), ["258-20261129040735"])).toContain("No sandpipe is running");
+    expect(run((a) => cancel(a, root, deps()), ["258-20261129040735"])).toContain("Cancellation of delivery");
+    expect(run((a) => cancel(a, root, deps()), ["259-20261129040800"])).toContain("already cancelled or ended");
   });
 });
 

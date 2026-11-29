@@ -1,22 +1,27 @@
-// 只读运维命令（S10b，#279，ADR 0009「本地状态可丢、forge 为准」）：sandpipe status / runs / inspect <交付 ID>。
-// 不连 forge、不加载项目配置、不写任何文件，只读本地文件：run.lock 租约（#278 的 readLease / leaseValid）、
+// 运维命令（S10b，#279 的只读 status / runs / inspect、S10c，#280 的 cancel，ADR 0009「本地状态可丢、forge 为准」）。
+// 都不连 forge、不加载项目配置，只碰本地文件：run.lock 租约（#278 的 readLease / leaseValid）、
 // `.sandcastle/logs/deliveries/` 的当前状态与尝试历史、`.sandcastle/logs/events.jsonl` 的失败事件、产物清单
 // （readManifest / verifyManifest，只读不 prune）。读不回的（文件缺失、JSON 损坏、字段不全）一律按「没有」，
 // 不抛、不打印堆栈——本地视角，业务进度以票上的标记为准。`summarize` 是给测试用的纯汇总：返回结构化结果，
-// 三个命令只做格式化；产物清单校验（要逐文件算 sha256）单独放在 `artifactChecks`，status / runs 不为它买单。
-// Read-only ops commands (S10b, #279, ADR 0009 "local state may be lost, the forge wins"): sandpipe status / runs /
-// inspect <delivery id>. No forge, no project config, no writes — local files only: the run.lock lease (#278's
-// readLease / leaseValid), the current states and attempt history under `.sandcastle/logs/deliveries/`, the failure
-// events in `.sandcastle/logs/events.jsonl`, and artifact manifests (readManifest / verifyManifest, read-only, never
-// prune). Anything unreadable (a missing file, broken JSON, incomplete fields) counts as "none" — no throw, no stack
-// trace: a local view, where business progress is what the marks on the tickets say. `summarize` is the pure summary
-// for tests: it returns a structured result the three commands only format; manifest verification (a sha256 per file)
-// lives separately in `artifactChecks` so status / runs don't pay for it.
-import { readFileSync } from "node:fs";
+// 命令只做格式化；产物清单校验（要逐文件算 sha256）单独放在 `artifactChecks`，status / runs 不为它买单。
+// cancel 是唯一写的：只有「该发请求」这一种结果写一个取消请求文件（`CANCEL_REQUESTS_DIR`，交给控制进程的
+// 扫描定时器消费），其余结果一律不写、只提示——幂等，重复取消无害（#213 的决定）。
+// Ops commands (the read-only status / runs / inspect of S10b #279, and cancel from S10c #280, ADR 0009 "local state
+// may be lost, the forge wins"). None contacts the forge or loads the project config; local files only: the run.lock
+// lease (#278's readLease / leaseValid), the current states and attempt history under `.sandcastle/logs/deliveries/`,
+// the failure events in `.sandcastle/logs/events.jsonl`, and artifact manifests (readManifest / verifyManifest,
+// read-only, never prune). Anything unreadable (a missing file, broken JSON, incomplete fields) counts as "none" — no
+// throw, no stack trace: a local view, where business progress is what the marks on the tickets say. `summarize` is the
+// pure summary for tests: it returns a structured result the commands only format; manifest verification (a sha256 per
+// file) lives separately in `artifactChecks` so status / runs don't pay for it. cancel is the one that writes: only the
+// "should request" outcome writes one cancel-request file (`CANCEL_REQUESTS_DIR`, for the control process's scan timer
+// to consume); every other outcome writes nothing and only notes — idempotent, repeated cancels are harmless (decided
+// in #213).
+import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
-import { listCurrentDeliveries, listDeliveryHistory, type DeliveryState } from "./delivery-state.ts";
+import { listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import { EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent } from "./events.ts";
 import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
@@ -248,4 +253,67 @@ export function inspect(args: readonly string[], root = process.cwd()): void {
     lines.push(`    ${t("失败事件", "failure event")} ${ev.at} ${t("尝试", "attempt")} ${ev.attempt ?? "-"} ${ev.phase} ${ev.class}: ${ev.reason}${evidence}`);
   }
   console.log(lines.join("\n"));
+}
+
+/** 取消请求目录（S10c，#280，#213 定的请求文件机制、无 IPC）：CLI 的 cancel 写 `cancel-<交付 ID>`，控制进程的扫描定时器消费。 / The cancel-request directory (S10c, #280; the request-file mechanism decided in #213, no IPC): cancel writes `cancel-<delivery id>`, consumed by the control process's scan timer. */
+export const CANCEL_REQUESTS_DIR = ".sandcastle/logs/requests";
+
+/**
+ * cancel 的判定（纯函数，S10c，#280）：找不到交付 → `absent`（退出码 1）；当前状态已是别的交付（有更新的）、
+ * 已结束（phase 为 ended）、已取消（phaseResult 为 cancelled）或请求文件已存在 → `already`（幂等：退出码 0、
+ * 不写）；租约无效（没有在跑的控制进程）→ `idle`（退出码 0、不写）；其余 → `request`（写请求文件）。current
+ * 读不回（null）不满足任何 already 条件、照常往下判——写出的请求文件对不上在跑的票时会被控制进程的扫描删掉，无害。
+ * The cancel decision (pure, S10c, #280): no such delivery → `absent` (exit 1); the current state is another delivery
+ * (a newer one), ended (phase ended), cancelled (phaseResult cancelled), or the request file already exists → `already`
+ * (idempotent: exit 0, no write); an invalid lease (no control process running) → `idle` (exit 0, no write); otherwise
+ * `request` (write the request file). An unreadable current state (null) matches no already condition and falls through —
+ * a request file matching no running ticket is deleted by the control process's scan, so it's harmless.
+ */
+export function cancelDecision(current: DeliveryState | null, id: string, found: boolean, leaseValid: boolean, requestExists: boolean): "absent" | "already" | "idle" | "request" {
+  if (!found) return "absent";
+  if (current !== null && (current.delivery !== id || current.phase === "ended" || current.phaseResult === "cancelled")) return "already";
+  if (requestExists) return "already";
+  if (!leaseValid) return "idle";
+  return "request";
+}
+
+/**
+ * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（worktree、分支、产物、日志、交付状态
+ * 都不删）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
+ * summarize 的判定，交给 `cancelDecision` 出结果；只有 `request` 写请求文件（原子写、内容含请求时间），由控制
+ * 进程的扫描定时器消费——abort 该票的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。
+ * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (worktree,
+ * branch, artifacts, logs and the delivery state are all kept). The issue is found as inspect does (the first history
+ * row of the same delivery), the current state via readDeliveryState and the lease via summarize's verdict, all handed
+ * to `cancelDecision`; only `request` writes the request file (atomic, with the request time) for the control process's
+ * scan timer to consume — aborting the ticket's AbortController, with start's cancel branch wrapping up afterwards.
+ * No forge, no project config.
+ */
+export function cancel(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
+  const id = args[0];
+  if (id === undefined || id === "") {
+    console.error(t("要给一个交付 ID（sandpipe runs 里能看到），如 sandpipe cancel 258-20261129040735", "A delivery id is required (see sandpipe runs), e.g. sandpipe cancel 258-20261129040735"));
+    process.exitCode = 1;
+    return;
+  }
+  const s = summarize(root, deps);
+  const rows = s.history.filter((r) => r.state.delivery === id);
+  const current = rows.length > 0 ? readDeliveryState(root, rows[0].state.issue) : null;
+  const requestFile = join(root, CANCEL_REQUESTS_DIR, `cancel-${id}`);
+  switch (cancelDecision(current, id, rows.length > 0, s.lease.valid, existsSync(requestFile))) {
+    case "absent":
+      console.error(t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`));
+      process.exitCode = 1;
+      return;
+    case "already":
+      console.log(t(`交付 ${id} 已经取消或已经结束，无需再取消。`, `Delivery ${id} is already cancelled or ended; nothing to cancel.`));
+      return;
+    case "idle":
+      console.log(t("没有在跑的 sandpipe，当前没有尝试在跑。", "No sandpipe is running; no attempt is in progress."));
+      return;
+    case "request":
+      writeJsonAtomic(requestFile, { delivery: id, requestedAt: new Date().toISOString() });
+      console.log(t(`已请求取消交付 ${id}：控制进程会在几秒内中止这次尝试（证据保留）。`, `Cancellation of delivery ${id} requested: the control process aborts this attempt within seconds (evidence kept).`));
+      return;
+  }
 }
