@@ -1,12 +1,16 @@
 // 依赖缓存（S06d，#243）：按 Linux 缓存键（env-fingerprint 的 cacheKey）把容器里装出来的依赖存进用户缓存目录，
 // 下次命中直接恢复进 worktree，省一次冷安装。只缓存容器里装出来的包——cache.paths 会从 copyToWorktree 剔除，
 // 宿主机的原生包不会被复用；恢复是整目录复制（不建符号链接、不共享目录），并行任务的 worktree 互不影响。
+// 目录内部的符号链接（pnpm 的 node_modules 里大量相对链接）用 verbatimSymlinks 原样复制：cpSync 默认会把相对链接改写成指向源目录的绝对路径，
+// 那样缓存和恢复出来的链接都会指回源 worktree（宿主机路径，容器里也不对）。
 // 保存先写 <key>.tmp-<pid>-<随机> 再 renameSync 原子改名，目标已存在或改名失败就丢弃临时目录，并发保存只留一份完整缓存。
 // 存不进、恢复不了都只当没缓存（冷安装兜底），不挡门槛；回滚 = 删缓存目录或去掉配置。
 // Dependency cache (S06d, #243): stores dependencies installed inside the container into the user cache directory keyed by the Linux cache key
 // (env-fingerprint's cacheKey); a hit restores straight into the worktree and skips a cold install. Only packages installed in the container are cached —
 // cache.paths are removed from copyToWorktree so host-native packages are never reused; restores are full directory copies (no symlinks, no shared
-// directories), so parallel worktrees never affect each other. Saving writes <key>.tmp-<pid>-<random> first and renames atomically; an existing target
+// directories), so parallel worktrees never affect each other. Symlinks inside the directories (pnpm's node_modules is full of relative ones) are copied
+// verbatim via verbatimSymlinks: by default cpSync rewrites relative links into absolute paths into the source directory, which would leave the cache and
+// every restore pointing back at the source worktree (a host path, wrong inside the container too). Saving writes <key>.tmp-<pid>-<random> first and renames atomically; an existing target
 // or a failed rename discards the temp directory, so concurrent saves keep exactly one complete cache.
 // A save or restore that fails simply counts as no cache (a cold install covers it) and never blocks the gate; rollback = delete the cache directory or drop the config.
 
@@ -41,7 +45,7 @@ export function restoreCache(root: string, key: string, worktree: string, paths:
       const from = join(src, p);
       if (!existsSync(from)) continue;
       rmSync(join(worktree, p), { recursive: true, force: true });
-      cpSync(from, join(worktree, p), { recursive: true });
+      cpSync(from, join(worktree, p), { recursive: true, verbatimSymlinks: true });
     }
     return true;
   } catch (e) {
@@ -74,7 +78,7 @@ export function saveCache(root: string, key: string, worktree: string, paths: st
         continue;
       }
       if (st.isSymbolicLink()) continue;
-      cpSync(join(worktree, p), join(tmp, p), { recursive: true });
+      cpSync(join(worktree, p), join(tmp, p), { recursive: true, verbatimSymlinks: true });
     }
     try {
       renameSync(tmp, target);

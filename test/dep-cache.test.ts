@@ -2,7 +2,7 @@
 // 并发保存只留一份完整缓存且无 .tmp- 残留、换架构的键不命中、符号链接不保存、withoutCached 规范化后过滤、cacheRoot 认 XDG_CACHE_HOME。
 // Dependency cache (S06d, #243): a miss returns false, a save-then-restore round-trips the content, restores are copies (two worktrees don't affect each other),
 // concurrent saves keep exactly one complete cache with no .tmp- residue, a different arch's key misses, symlinks are never saved, withoutCached filters after normalization, cacheRoot honors XDG_CACHE_HOME.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,6 +67,24 @@ describe("restoreCache", () => {
     const fresh = tempDir("sandpipe-dep-wt-");
     expect(restoreCache(root, key, fresh, ["node_modules", "venv"])).toBe(true);
     expect(readFileSync(join(fresh, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 1");
+  });
+
+  it("目录内部的相对符号链接原样保留（pnpm 的 node_modules），不改写成指向源 worktree 的绝对路径", () => {
+    const root = tempDir("sandpipe-dep-root-");
+    const key = "linux-arm64-0000000000000000";
+    const wt = worktreeWithDeps();
+    mkdirSync(join(wt, "node_modules", ".pnpm", "x"), { recursive: true });
+    symlinkSync(join(".pnpm", "x"), join(wt, "node_modules", "x"));
+    saveCache(root, key, wt, ["node_modules"]);
+    const cached = readlinkSync(join(root, key, "node_modules", "x"));
+    expect(cached).toBe(join(".pnpm", "x"));
+    expect(cached).not.toContain(wt);
+    const fresh = tempDir("sandpipe-dep-wt-");
+    expect(restoreCache(root, key, fresh, ["node_modules"])).toBe(true);
+    const restored = readlinkSync(join(fresh, "node_modules", "x"));
+    expect(restored).toBe(join(".pnpm", "x"));
+    expect(restored).not.toContain(wt);
+    expect(restored).not.toContain(root);
   });
 
   it("换架构的键（cacheKey）不命中", () => {
