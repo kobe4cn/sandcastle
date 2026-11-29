@@ -1,17 +1,17 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
-// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
+// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
 // 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
-// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
+// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
 // labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { createAgentTokenSource } from "./agent-token.ts";
@@ -363,6 +363,51 @@ export async function diagnose(opts: {
     for (const s of stageMounts(cwd, mode, existsSync)) {
       const detail = [...s.mounts.map(formatMount), ...s.risks.map((r) => `${r.level === "high" ? "⚠ " : ""}${r.text}`)].join(t("；", "; "));
       add(`${t("挂载", "Mounts")} ${s.stage}`, "ok", detail);
+    }
+  }
+
+  // ---- 凭据读取路径 ---- / Credential read paths
+  // ADR 0008 的前提是沙箱里的进程够不到宿主机凭据，两种配置会把凭据放进容器读得到的位置，各警告一条：
+  // agentApp 的私钥放在仓库目录里（prep 会话 bind-mount 宿主机仓库，容器能读到）、remote URL 里带用户信息 /
+  // token（每个跑 git 的阶段都读得到）。detail 和 fix 只说「带凭据」，不回显 URL、用户名或 token（脱敏，见
+  // GLOSSARY）。git remote get-url 失败（没有该 remote）时不报这一条：远端是否可达由下面的「远端分支」一项查。
+  // ADR 0008 assumes sandboxed processes can't reach host credentials; two config shapes drop credentials where the
+  // container can read them, each getting a warning: the agentApp private key inside the repository (prep sessions
+  // bind-mount the host repo, readable from the container), and userinfo/token in the remote URL (readable by every
+  // stage that runs git). The detail and fix only say "carries credentials" — the URL, username, and token are never
+  // echoed (redacted, see GLOSSARY). A failing git remote get-url (no such remote) adds no check: reachability is the
+  // remote-branch check's job below.
+  if (project) {
+    const credName = t("凭据读取路径", "Credential read paths");
+    const keyPath = project.agentApp?.privateKeyPath;
+    const keyRel = keyPath === undefined ? undefined : rel(keyPath);
+    if (keyRel !== undefined && keyRel !== ".." && !keyRel.startsWith(`..${sep}`) && !isAbsolute(keyRel))
+      add(
+        `${credName} ${t("私钥", "private key")}`,
+        "warn",
+        t("agentApp 的私钥在仓库目录里，prep 会话挂着宿主机仓库，容器读得到", "the agentApp private key sits inside the repository; prep sessions mount the host repo, which the container can read"),
+        t("把私钥挪到仓库外（如 ~/.sandcastle/），并把它从 git 历史里清掉", "Move the key outside the repository (e.g. ~/.sandcastle/) and purge it from git history"),
+      );
+    else
+      add(
+        `${credName} ${t("私钥", "private key")}`,
+        "ok",
+        keyPath === undefined
+          ? t("没配 agentApp，没有私钥", "agentApp isn't configured; no private key")
+          : t("agentApp 的私钥在仓库目录外", "the agentApp private key is outside the repository"),
+      );
+    const url = run("git", ["-C", cwd, "remote", "get-url", project.remote]);
+    if (url.ok) {
+      // http(s)://<x>@… 和 http(s)://<x>:<y>@… 两种写法都算带凭据（协议名不分大小写）：[^\s/@]+ 不含斜杠，匹配不到第一个斜杠之后。
+      // Both http(s)://<x>@… and http(s)://<x>:<y>@… count as carrying credentials (scheme case-insensitive): [^\s/@]+ excludes slashes, so it can't match past the first one.
+      if (/^https?:\/\/[^\s/@]+@/i.test(url.out.trim()))
+        add(
+          `${credName} remote URL`,
+          "warn",
+          t("remote 的 URL 里带凭据（用户信息段）", "the remote's URL carries credentials (userinfo)"),
+          t("改用不带凭据的 URL，token 放 .sandcastle/.env（GH_TOKEN）或 git 凭据助手", "Use a URL without credentials; put the token in .sandcastle/.env (GH_TOKEN) or a git credential helper"),
+        );
+      else add(`${credName} remote URL`, "ok", t("remote 的 URL 里没有凭据", "the remote's URL carries no credentials"));
     }
   }
 
