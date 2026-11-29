@@ -4,7 +4,7 @@
 // Pure and injectable functions live here; main.ts runs the main loop on load and can't be tested directly.
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { leaseValid, procStartTime, readLease, refreshHeartbeat, type Lease, type LeaseDeps } from "./lease.ts";
@@ -33,15 +33,36 @@ export type RunLock =
   | { ok: true; release: () => void; heartbeat: () => void; lease: Lease; stale?: number }
   | { ok: false; pid: number; holder?: Lease };
 
+/** 空锁（O_EXCL 建好、租约还没写进去）重读几次：等另一进程把租约写进来，共约 100ms（#284）。 / How many times an empty lock (created with O_EXCL, lease not yet written) is reread: waiting for the other process to write its lease in, ~100ms in total (#284). */
+export const EMPTY_LOCK_RETRIES = 5;
+/** 每次重读前同步等的毫秒数（#284）。 / Milliseconds to wait synchronously before each reread (#284). */
+export const EMPTY_LOCK_WAIT_MS = 20;
+/** 空锁要老过这个毫秒数才按残留接管（#284）。秒级：有的文件系统 mtime 精度只有 2 秒。 / An empty lock is taken over as leftover only beyond this many ms (#284). Seconds-scale: some filesystems' mtime granularity is 2 seconds. */
+export const EMPTY_LOCK_STALE_MS = 5_000;
+
+/** 拿运行锁的探测：租约探测之外加同步等待和 mtime（分辨刚建的空锁与残留的空锁，测试可注入，#284）。 / Probes for taking the run lock: the lease probes plus a synchronous wait and mtime (telling a freshly created empty lock from a leftover one; injectable for tests, #284). */
+export type RunLockDeps = LeaseDeps & {
+  /** 同步睡 ms 毫秒（默认 Atomics.wait）：空锁重读之间的间隔。 / Sleep for ms milliseconds synchronously (Atomics.wait by default): the gap between empty-lock rereads. */
+  sleepSync?: (ms: number) => void;
+  /** 锁文件的修改时间（毫秒）。 / The lock file's modification time (milliseconds). */
+  mtimeMs?: (path: string) => number;
+};
+
 /**
  * 拿运行锁（S10a，#278 起是租约）：锁文件不存在就建（O_EXCL，写入一份租约——pid、host、进程启动时间、拿锁时间
  * 和心跳）；存在时读出租约判有效性（leaseValid）：无效（pid 死了、PID 被复用）就接管，有效（另一控制进程活着，
  * 或租约在另一台机器上）拿不到并带回持有者。旧格式（文件里只有一个 pid）照旧能读。
+ * 读到空内容（或只有空白）是另一进程 O_EXCL 刚建好、租约还没写进去（#284）：不当垃圾接管——先短暂重读几次等它写完，
+ * 仍为空且按 mtime 超过 EMPTY_LOCK_STALE_MS 才按残留接管，否则拿不到（不带持有者）。非空但损坏的内容仍按垃圾接管。
  * 拿到后可用 heartbeat 刷 heartbeatAt（只作展示，不参与接管判断；写失败只警告）；release 只删内容仍是自己租约的锁文件。
  * Take the run lock (a lease since S10a, #278): create the file (O_EXCL, holding a lease — pid, host, process start
  * time, acquisition and heartbeat times) if missing; when it exists, read the lease and judge validity
  * (leaseValid): invalid (dead pid, reused PID) means takeover; valid (another live control process, or a lease on
  * another machine) means we can't take it and the holder comes back. The old format (a bare pid) still reads.
+ * Empty (or whitespace-only) contents mean another process just created the lock with O_EXCL and hasn't written its
+ * lease in yet (#284): it isn't taken over as garbage — the lock is reread briefly for the write to land, and only an
+ * empty lock still older than EMPTY_LOCK_STALE_MS by mtime is taken over as leftover; otherwise the lock can't be
+ * taken (no holder comes back). Non-empty but corrupt contents are still taken over as garbage.
  * Once held, heartbeat refreshes heartbeatAt (display only, never part of the takeover decision; write failures only
  * warn); release only deletes the file while it still holds our lease.
  */
@@ -49,10 +70,12 @@ export function acquireRunLock(
   path: string,
   pid = process.pid,
   alive: (pid: number) => boolean = pidAlive,
-  deps: LeaseDeps = {},
+  deps: RunLockDeps = {},
 ): RunLock {
   mkdirSync(dirname(path), { recursive: true });
   const host = deps.hostname?.() ?? hostname();
+  const sleepSync = deps.sleepSync ?? ((ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
+  const mtimeOf = deps.mtimeMs ?? ((p: string) => statSync(p).mtimeMs);
   // 只有 ENOENT（别人刚删掉）当没有、进下一轮；其他读错误（EACCES 等）照旧抛出——不当残留锁删、不接管（ADR 0009：
   // 读不出来只能导向不接管）。release 里调用时外层 catch 兜住，照样不删。
   // Only ENOENT (someone just deleted it) counts as absent and moves to the next round; other read errors (EACCES
@@ -61,6 +84,17 @@ export function acquireRunLock(
   const readHeld = (): Lease | null => {
     try {
       return readLease(readFileSync(path, "utf8"), host);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw e;
+    }
+  };
+  // 读原文（不解析）：空内容分支要看 trim 后的原文——readLease 把空串也归成 null，分不出「刚建的空锁」和「垃圾」。
+  // Reads the raw contents (no parsing): the empty branch needs the trimmed raw text — readLease folds an empty
+  // string into null too, which can't tell a freshly created empty lock from garbage.
+  const readRaw = (): string | null => {
+    try {
+      return readFileSync(path, "utf8");
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw e;
@@ -76,7 +110,41 @@ export function acquireRunLock(
       closeSync(fd);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      const held = readHeld();
+      let raw = readRaw();
+      if (raw !== null && raw.trim() === "") {
+        // 空内容（或只有空白）：多半是另一进程 O_EXCL 刚建好、租约还没写进去（#284）——当垃圾接管会让两边都拿到锁。
+        // 先短暂重读等它写完：读到 ENOENT 进下一轮抢锁，读到非空按租约流程判断。
+        // Empty (or whitespace-only): most likely another process just created it with O_EXCL and hasn't written its
+        // lease in yet (#284) — taking it over as garbage would leave both sides holding the lock. Reread briefly for
+        // the write to land: ENOENT moves on to the next round; non-empty goes through the lease flow.
+        for (let i = 0; i < EMPTY_LOCK_RETRIES; i++) {
+          sleepSync(EMPTY_LOCK_WAIT_MS);
+          raw = readRaw();
+          if (raw === null || raw.trim() !== "") break;
+        }
+        if (raw === null) continue;
+        if (raw.trim() === "") {
+          // 重读完仍为空：按 mtime 分辨刚建和残留；年龄为负（时钟回拨）当刚建，fail-closed 不接管。
+          // Still empty after the rereads: mtime tells fresh from leftover; a negative age (clock rolled back) counts
+          // as fresh — fail-closed, no takeover.
+          let mtime: number;
+          try {
+            mtime = mtimeOf(path);
+          } catch (e2) {
+            if ((e2 as NodeJS.ErrnoException).code === "ENOENT") continue;
+            throw e2;
+          }
+          const age = (deps.now?.() ?? new Date()).getTime() - mtime;
+          if (!(age > EMPTY_LOCK_STALE_MS)) return { ok: false, pid: 0 };
+          try {
+            unlinkSync(path);
+          } catch {
+            // 别的进程刚删掉 / another process just deleted it
+          }
+          continue;
+        }
+      }
+      const held = raw === null ? null : readLease(raw, host);
       if (held !== null && (held.pid !== pid || held.host !== host) && leaseValid(held, { ...deps, alive })) return { ok: false, pid: held.pid, holder: held };
       stale = held?.pid;
       try {
