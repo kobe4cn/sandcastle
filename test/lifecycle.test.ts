@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { messages } from "../src/i18n.ts";
 import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
-  parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, untilAuthRecovered, waitForPodman,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -425,6 +425,21 @@ describe("resourceLimitLine（S09c-1，#289）", () => {
       .toBe("[sandpipe] resource limit hit: memory exceeded its 512 MiB limit and a process was OOM-killed (runPolicy.resources.memoryMb)");
     expect(resourceLimitLine("[sandpipe] command ran past 60s (runPolicy.timeouts.commandS); its process group was killed (3 processes)"))
       .toBe("[sandpipe] command ran past 60s (runPolicy.timeouts.commandS); its process group was killed (3 processes)");
+  });
+});
+
+describe("main 兜底完整测试撞上限按失败处理（S09c-1，#289）", () => {
+  const line = "[sandpipe] 资源超限：内存超过上限 512 MiB，进程被 OOM 杀掉（runPolicy.resources.memoryMb）";
+  it("ResourceLimitError 转成非 0 的门槛结果，stdout / stderr 都带超限行", () => {
+    const r = fallbackGateResult(new ResourceLimitError(line));
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout).toContain(line);
+    expect(r.stderr).toContain(line);
+  });
+  it("其他错误照旧抛出（没跑成，下一次再试）", () => {
+    const e = new Error("podman 连不上");
+    expect(() => fallbackGateResult(e)).toThrow(e);
+    expect(() => fallbackGateResult("boom")).toThrow();
   });
 });
 
