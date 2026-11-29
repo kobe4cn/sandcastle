@@ -96,9 +96,10 @@ import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueS
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
-  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
+  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
+import { configFingerprint, hostArch, imageId, recordEnv } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
 import { createNotifier, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
@@ -2868,6 +2869,25 @@ if (!project.customSandbox) {
   const stale = imageStaleWarning(defaultImageName(process.cwd()), findContainerfile(process.cwd(), configDir(process.cwd())));
   if (stale) console.warn(`⚠ ${stale}`);
 }
+// 环境指纹（#240 / S06a）：每次 run 启动往 env.jsonl 记一条，只记录、不拦截（#209「配置兼容」）；
+// 自定义沙箱时不调 podman，镜像 ID / 架构 / Containerfile 哈希不写，配置指纹照记（见票里的 decided 评论）。
+// runEnv 留给 S06c（逐个沙箱记录）/ S06d（依赖缓存）复用。
+// Environment fingerprint (#240 / S06a): one record into env.jsonl per run startup, recorded but never enforced (#209 "config compat");
+// with a custom sandbox podman isn't called, so image ID / arch / Containerfile hash are omitted while the config fingerprint is still recorded (see the ticket's decided comment).
+// runEnv is kept for S06c (per-sandbox records) / S06d (dependency caching) to reuse.
+const runEnv = {
+  ...(project.customSandbox
+    ? {}
+    : {
+        imageId: imageId(defaultImageName(process.cwd())),
+        arch: hostArch(),
+        // 工具链 = Containerfile 哈希（imageLabel）：S06b 后工具版本都写在 Containerfile 里，不进容器探测。
+        // Toolchain = the Containerfile hash (imageLabel): after S06b every tool version lives in the Containerfile; nothing is probed inside the container.
+        toolchain: imageLabel(defaultImageName(process.cwd())),
+      }),
+  config: configFingerprint(project.install, project.runPolicy),
+};
+recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 // 门槛依赖的服务（gate.services）：启动时逐个连一次，连不上直接退出，不等第一张票跑到门槛才发现（#55）。
 // Services the gate depends on (gate.services): connect to each once at startup and exit if any is unreachable, instead of finding out when the first ticket reaches the gate (#55).
 {
