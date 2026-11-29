@@ -345,6 +345,9 @@ export function projectDocDraft(f: ProjectFacts, lang: Language = f.commitLangua
 /** Containerfile 里装的 glab 版本；官方 release 的 .deb 文件名里版本号出现两次，抽成常量免得改漏。 / The glab version the Containerfile installs; it appears twice in the release .deb's file name, kept as one constant so an upgrade can't miss one. */
 const GLAB_VERSION = "1.133.0";
 
+/** python 片段里固定的 uv 版本（浮动版本会让 Containerfile 哈希代表不了工具链）；升级时查发布页 https://github.com/astral-sh/uv/releases 。 / The uv version pinned in the python snippet (a floating version would stop the Containerfile hash from standing for the toolchain); check https://github.com/astral-sh/uv/releases to upgrade. */
+const UV_VERSION = "0.13.10";
+
 /**
  * 基于模板的 Containerfile：按项目语言补工具链。浏览器验收那段（playwright-cli + Chromium）所有项目都保留：后端项目后来加了前端，只要在 PROJECT.md 补「浏览器验收」一节，不用重建镜像模板。
  * Containerfile from the template: add the project's toolchain. The browser-check block (playwright-cli + Chromium) stays for every project: when a backend project later adds a frontend, adding the Browser check section to PROJECT.md is enough, no template change needed.
@@ -353,7 +356,7 @@ export function containerfileSource(template: string, f: ProjectFacts): string {
   let out = template;
   const toolchain: Partial<Record<ProjectFacts["language"], string>> = {
     python:
-      "RUN apt-get update && apt-get install -y python3 python3-pip python3-venv && rm -rf /var/lib/apt/lists/* && pip3 install --break-system-packages uv\n\n",
+      `RUN apt-get update && apt-get install -y python3 python3-pip python3-venv && rm -rf /var/lib/apt/lists/* && pip3 install --break-system-packages uv==${UV_VERSION}\n\n`,
     go: 'RUN curl -fsSL https://go.dev/dl/go1.24.0.linux-$(dpkg --print-architecture).tar.gz | tar -C /usr/local -xz\nENV PATH="/usr/local/go/bin:$PATH"\n\n',
     rust: "RUN apt-get update && apt-get install -y build-essential && rm -rf /var/lib/apt/lists/*\n\n",
   };
@@ -367,7 +370,7 @@ export function containerfileSource(template: string, f: ProjectFacts): string {
     // gh 的 apt 源整段换成 glab 的 .deb：非贪婪到第一个空行（rm -rf /var/lib/apt/lists/* 在模板里出现三次，不能当结尾）
     // The gh apt block becomes the glab .deb: non-greedy up to the first blank line (rm -rf /var/lib/apt/lists/* appears three times in the template, so it can't mark the end)
     out = out.replace(
-      /^# 装 GitHub CLI\n[\s\S]*?\n\n/m,
+      /^# 装 GitHub CLI[^\n]*\n[\s\S]*?\n\n/m,
       () =>
         `# 装 GitLab CLI：官方 release 的 .deb，按 CPU 架构下载\n` +
         `# GitLab CLI: the official release .deb, downloaded by CPU architecture\n` +
