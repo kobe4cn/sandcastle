@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
-  newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic, type CrashPoint, type DeliveryState,
+  listCurrentDeliveries, listDeliveryHistory, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
+  type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
 import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -244,6 +245,62 @@ describe("delivery-state", () => {
     writeJsonAtomic(p, { a: 1 });
     expect(JSON.parse(readFileSync(p, "utf8"))).toEqual({ a: 1 });
     expect(readdirSync(dirname(p)).filter((f) => f.includes(".tmp-"))).toEqual([]);
+  });
+
+  it("saveDeliveryState 每次尝试另存一份历史：同一尝试重复写只一份，换尝试号旧记录不覆盖（验收标准 1）", () => {
+    const first = full(dir);
+    saveDeliveryState(dir, first);
+    // 同一尝试再写（阶段推进）：覆盖的是同一份历史文件。 / Writing the same attempt again (a phase moved on): it overwrites the same history file.
+    saveDeliveryState(dir, { ...first, phase: "gate", phaseResult: "ok" });
+    expect(readdirSync(join(dir, ".sandcastle/logs/deliveries/258"))).toEqual(["258-20261129040735-2.json"]);
+    const second: DeliveryState = { ...first, delivery: "258-20261129040741", attempt: 3, attempts: 3, phase: "ended" };
+    saveDeliveryState(dir, second);
+    expect(readdirSync(join(dir, ".sandcastle/logs/deliveries/258")).sort()).toEqual(["258-20261129040735-2.json", "258-20261129040741-3.json"]);
+    // 历史里的第一份是同一尝试的最后一次写（gate / ok），不是最早那次。 / The first history entry is the same attempt's last write (gate / ok), not the earliest one.
+    expect(listDeliveryHistory(dir)[0]).toMatchObject({ delivery: "258-20261129040735", attempt: 2, phase: "gate", phaseResult: "ok" });
+    expect(listDeliveryHistory(dir)).toHaveLength(2);
+    expect(listDeliveryHistory(dir, "259")).toEqual([]);
+  });
+
+  it("readDeliveryState 照旧返回当前状态：历史另存不改变现有行为（验收标准 1）", () => {
+    const first = full(dir);
+    saveDeliveryState(dir, first);
+    const second: DeliveryState = { ...first, delivery: "258-20261129040741", attempt: 3, attempts: 3 };
+    saveDeliveryState(dir, second);
+    expect(readDeliveryState(dir, "258")).toEqual(second);
+    expect(readDeliveryState(dir, "257")).toBeNull();
+  });
+
+  it("listDeliveryHistory：坏 JSON、字段不全、票号对不上的文件和 .tmp- 残留都跳过，按 delivery、attempt 排序", () => {
+    const base = join(dir, ".sandcastle/logs/deliveries/258");
+    mkdirSync(base, { recursive: true });
+    writeFileSync(join(base, "258-20261129040735-1.json"), "{ 坏的 JSON");
+    writeFileSync(join(base, "258-20261129040736-1.json.tmp-123"), "");
+    writeFileSync(join(base, "258-20261129040736-1.json"), JSON.stringify({ ...full(dir), issue: "259" }));
+    writeFileSync(join(base, "258-20261129040737-1.json"), JSON.stringify({ ...full(dir), headSha: undefined }));
+    writeFileSync(join(base, "258-20261129040738-2.json"), JSON.stringify({ ...full(dir), delivery: "258-20261129040738", attempt: 2, attempts: 2 }));
+    writeFileSync(join(base, "258-20261129040738-1.json"), JSON.stringify({ ...full(dir), delivery: "258-20261129040738", attempt: 1, attempts: 1 }));
+    const history = listDeliveryHistory(dir);
+    expect(history.map((h) => [h.delivery, h.attempt])).toEqual([
+      ["258-20261129040738", 1],
+      ["258-20261129040738", 2],
+    ]);
+    // 目录整个不在（还没有任何历史）返回空数组。 / No directory at all (no history yet) gives an empty array.
+    expect(listDeliveryHistory(join(dir, "empty"))).toEqual([]);
+  });
+
+  it("listCurrentDeliveries：只取 deliveries/*.json、跳过新增的 <票>/ 子目录，坏文件跳过、按票号排序", () => {
+    const minimal: DeliveryState = { ...full(dir), env: undefined, resource: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
+    saveDeliveryState(dir, { ...minimal, issue: "259", delivery: "259-20261129040735" });
+    saveDeliveryState(dir, minimal);
+    const base = join(dir, ".sandcastle/logs/deliveries");
+    writeFileSync(join(base, "257.json"), "{ 坏的 JSON");
+    writeFileSync(join(base, "256.json"), JSON.stringify({ ...minimal, issue: "255" }));
+    const current = listCurrentDeliveries(dir);
+    expect(current.map((c) => c.issue)).toEqual(["258", "259"]);
+    expect(current[1]).toEqual({ ...minimal, issue: "259", delivery: "259-20261129040735" });
+    // 目录不在时返回空数组，不抛。 / A missing directory gives an empty array, never a throw.
+    expect(listCurrentDeliveries(join(dir, "empty"))).toEqual([]);
   });
 
   it("saveDeliveryState 写不进只警告不抛（本地状态可丢），终恢复语言为中文", () => {

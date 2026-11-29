@@ -1,0 +1,263 @@
+// 只读运维命令（S10b，#279）：summarize 从租约、当前交付状态、尝试历史、events.jsonl 汇总出结构化结果，
+// status / runs / inspect 只做格式化；所有读文件失败一律按「没有」，不写任何文件、不连 forge。
+// Read-only ops commands (S10b, #279): summarize turns the lease, the current delivery states, the attempt history and
+// events.jsonl into a structured result that status / runs / inspect only format; every file-read failure counts as
+// "none", nothing is written and the forge is never contacted.
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildManifest, localArtifactStore } from "../src/artifacts.ts";
+import { appendEvent, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import { writeLease } from "../src/lease.ts";
+import { runLockPath } from "../src/lifecycle.ts";
+import { artifactChecks, inspect, readEvents, runs, status, summarize } from "../src/ops.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+/** 建临时目录，会话结束时统一清理。 / Make a temp directory, cleaned up together at the end of the session. */
+const tempDir = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "sandpipe-ops-"));
+  dirs.push(d);
+  return d;
+};
+
+beforeEach(() => {
+  setTermLanguage("zh", {});
+});
+afterEach(() => {
+  setTermLanguage("zh", {});
+  vi.restoreAllMocks();
+  // inspect 会设 process.exitCode，测完还原，别影响 vitest 自己的退出码。 / inspect sets process.exitCode; restore it so vitest's own exit code is unaffected.
+  process.exitCode = 0;
+});
+
+/** 注入的租约探测：host 是 here、pid 活着、procStart 对得上（可按用例覆盖）。 / Injected lease probes: host "here", a live pid, a matching procStart (overridable per case). */
+const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined } = {}) => ({
+  hostname: "here",
+  lease: { alive: over.alive ?? (() => true), procStart: over.procStart ?? (() => "111") },
+});
+
+/** 建一个有租约、两票当前状态、三份尝试历史、四条事件和一份通过校验的产物清单的 root。 / Build a root with a lease, two tickets' current state, three attempt-history files, four events and one verifying artifact manifest. */
+const seeded = (): string => {
+  const root = tempDir();
+  writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-11-29T08:00:00.000Z", heartbeatAt: "2026-11-29T08:00:30.000Z" });
+  // 产物清单先建好（目录 + 文件 + manifest），交付状态里引用它的路径。
+  // The manifest first (directory + file + manifest); the delivery state references its path.
+  const store = localArtifactStore(root);
+  const dir = store.dir("258", "258-20261129040735", 2);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "RESULT.md"), "# ok\n");
+  store.writeManifest(dir, buildManifest(dir, { issue: "258", delivery: "258-20261129040735", attempt: 2, createdAt: "2026-11-29T04:09:00.000Z" }));
+  const base: DeliveryState = {
+    repo: root,
+    issue: "258",
+    delivery: "258-20261129040735",
+    attempt: 2,
+    phase: "gate",
+    phaseResult: "running",
+    attempts: 2,
+    baseSha: "b".repeat(40),
+    headSha: "a".repeat(40),
+    artifacts: [{ manifestPath: join(dir, "manifest.json"), sha: "f".repeat(64) }],
+  };
+  saveDeliveryState(root, { ...base, attempt: 1, attempts: 1, phaseResult: "failed", artifacts: undefined });
+  saveDeliveryState(root, base);
+  const events: FailureEvent[] = [
+    { at: "2026-11-29T04:08:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 1, phase: "gate", class: "code", reason: "test or assertion failure" },
+    { at: "2026-11-29T04:09:30.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "gate", class: "resource", reason: "resources limit line" },
+    { at: "2026-11-29T04:09:40.000Z", issue: "258", delivery: "258-20261129040735", phase: "gate", class: "policy", reason: "policy blocking" },
+    { at: "2026-11-29T04:09:50.000Z", phase: "start", class: "policy", reason: "policy blocking" },
+  ];
+  for (const ev of events) appendEvent(ev, root);
+  saveDeliveryState(root, { ...base, issue: "259", delivery: "259-20261129040800", phase: "ended", phaseResult: "ok", artifacts: undefined });
+  return root;
+};
+
+describe("summarize", () => {
+  it("租约、当前每票状态、按时间排的历史、每行带最后失败类别；事件照读（验收标准 2）", () => {
+    const root = seeded();
+    const s = summarize(root, deps());
+    expect(s.lease.lease).toMatchObject({ pid: 333, host: "here" });
+    expect(s.lease.valid).toBe(true);
+    expect(s.current.map((c) => [c.issue, c.delivery, c.attempt, c.phase, c.phaseResult])).toEqual([
+      ["258", "258-20261129040735", 2, "gate", "running"],
+      ["259", "259-20261129040800", 2, "ended", "ok"],
+    ]);
+    expect(s.history.map((r) => [r.state.issue, r.state.delivery, r.state.attempt, r.state.phaseResult])).toEqual([
+      ["258", "258-20261129040735", 1, "failed"],
+      ["258", "258-20261129040735", 2, "running"],
+      ["259", "259-20261129040800", 2, "ok"],
+    ]);
+    // 每行的最后失败类别只看这次尝试的事件；没带尝试号的事件不挂在具体尝试上（inspect 里按交付整段看）。
+    // A row's last failure class looks only at that attempt's events; one without an attempt number attaches to no row (inspect shows the whole delivery's).
+    expect(s.history[0]?.lastFailureClass).toBe("code");
+    expect(s.history[1]?.lastFailureClass).toBe("resource");
+    expect(s.history[2]?.lastFailureClass).toBeUndefined();
+    expect(s.events).toHaveLength(4);
+  });
+
+  it("租约无效（pid 死了）：valid false，照旧带出 pid / host / 心跳", () => {
+    const s = summarize(seeded(), deps({ alive: () => false }));
+    expect(s.lease.valid).toBe(false);
+    expect(s.lease.lease?.heartbeatAt).toBe("2026-11-29T08:00:30.000Z");
+  });
+
+  it("本地文件全缺：租约没有、状态和历史为空、事件为空，全部按「没有」（验收标准 2）", () => {
+    const s = summarize(tempDir(), deps());
+    expect(s).toEqual({ lease: { lease: null, valid: false }, current: [], history: [], events: [] });
+  });
+
+  it("JSON 损坏：坏的事件行、坏的历史文件都跳过，好的照读（验收标准 2）", () => {
+    const root = seeded();
+    // 追两行坏的和一行好的进 events.jsonl；再放一份坏的历史文件。
+    // Append two broken lines and one good one to events.jsonl; drop in one broken history file too.
+    const file = join(root, EVENTS_FILE);
+    writeFileSync(file, `${readFileSync(file, "utf8")}{ 坏的 JSON\nnot json\n{"at":"2026-11-29T05:00:00.000Z","phase":"gate","class":"code","reason":"later"}\n`);
+    writeFileSync(join(root, ".sandcastle/logs/deliveries/258/258-20261129040736-9.json"), "{ 坏的 JSON");
+    const s = summarize(root, deps());
+    expect(s.events.map((e) => e.at)).toEqual(["2026-11-29T04:08:00.000Z", "2026-11-29T04:09:30.000Z", "2026-11-29T04:09:40.000Z", "2026-11-29T04:09:50.000Z", "2026-11-29T05:00:00.000Z"]);
+    expect(s.history).toHaveLength(3);
+    expect(readEvents(root)).toHaveLength(5);
+    expect(readEvents(tempDir())).toEqual([]);
+  });
+});
+
+describe("status / runs / inspect（只读命令）", () => {
+  /** 递归列 root 下全部相对路径，跑命令前后各拍一张快照。 / List every relative path under root recursively; snapshot before and after running the commands. */
+  const snapshot = (root: string): string[] => {
+    const walk = (rel: string): string[] =>
+      readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(rel, e.name)) : [join(rel, e.name)]));
+    try {
+      return walk("");
+    } catch {
+      return [];
+    }
+  };
+  /** 跑一个命令并收走 console 输出（不打进测试输出）。 / Run one command, capturing its console output. */
+  const run = (fn: (args: string[]) => void, args: string[]): string => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    fn(args);
+    return log.mock.calls.map((c) => c.join(" ")).join("\n");
+  };
+
+  it("status：租约一行、每票当前的交付 / 尝试 / 阶段 / 结果，文案注明本地视角（验收标准 2）", () => {
+    const root = seeded();
+    const out = run((a) => status(a, root), []);
+    expect(out).toContain("本地视角");
+    expect(out).toContain("pid 333");
+    expect(out).toContain("here");
+    expect(out).toContain("2026-11-29T08:00:30.000Z");
+    expect(out).toContain("#258");
+    expect(out).toContain("258-20261129040735");
+    expect(out).toContain("gate");
+    expect(out).toContain("running");
+    expect(out).toContain("#259");
+  });
+
+  it("runs：按时间一行一次尝试，带票号、交付、尝试、阶段、结果、最后失败类别（验收标准 2）", () => {
+    const root = seeded();
+    const out = run((a) => runs(a, root), []);
+    const lines = out.split("\n").filter((l) => l.includes("258-2026112904073"));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("code");
+    expect(lines[1]).toContain("resource");
+    expect(out).toContain("#259");
+  });
+
+  it("inspect：各次尝试、属于它的失败事件（每条一次）和产物清单校验（验收标准 2）", () => {
+    const root = seeded();
+    const out = run((a) => inspect(a, root), ["258-20261129040735"]);
+    expect(out).toContain("失败事件（按写入序）：");
+    // 两行尝试、三条事件，每条只出现一次（不随尝试行重复）。 / Two attempt rows and three events, each event exactly once (never repeated per attempt row).
+    expect(out.split("尝试 1/").length - 1).toBe(1);
+    expect(out.split("尝试 2/").length - 1).toBe(1);
+    expect(out.split("failure event").length - 1 + out.split("失败事件 ").length - 1).toBe(3);
+    // 没带尝试号的事件也属于这个交付，inspect 看得见（行里尝试号显示 -）。 / An event without an attempt number still belongs to this delivery and inspect shows it (the line's attempt shows -).
+    expect(out).toContain("policy");
+    expect(out).toContain("manifest.json");
+    expect(out).toContain("✓");
+  });
+
+  it("inspect 找不到交付：退出码 1、提示中英两份（验收标准 2）", () => {
+    const root = seeded();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    inspect(["258-20990101000000"], root);
+    expect(process.exitCode).toBe(1);
+    expect(String(err.mock.calls[0]?.[0])).toContain("258-20990101000000");
+    expect(String(err.mock.calls[0]?.[0])).toContain("找不到");
+    process.exitCode = 0;
+    setTermLanguage("en", {});
+    inspect(["258-20990101000000"], root);
+    expect(String(err.mock.calls.at(-1)?.[0])).toContain("No local record of delivery");
+  });
+
+  it("本地文件全缺时三个命令都能跑：不报堆栈，status / runs 退出码 0，inspect 找不到交付退出码 1（验收标准 2）", () => {
+    const root = tempDir();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    status([], root);
+    runs([], root);
+    expect(err).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(process.exitCode ?? 0).toBe(0);
+    // inspect 在空 root 下只提示「找不到交付」，不打堆栈、退出码 1（验收标准里的例外）。 / On an empty root inspect only says the delivery is missing — no stack, exit code 1 (the criterion's exception).
+    inspect(["258-20261129040735"], root);
+    expect(String(err.mock.calls[0]?.[0])).toContain("找不到");
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+  });
+
+  it("三个命令都不写任何文件（验收标准 3）", () => {
+    const root = seeded();
+    const before = snapshot(root);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    status([], root);
+    runs([], root);
+    inspect(["258-20261129040735"], root);
+    expect(snapshot(root)).toEqual(before);
+    expect(log).toHaveBeenCalledTimes(3);
+  });
+
+  it("不连 forge、不加载项目配置：ops.ts 不 import forge / forges / main（验收标准 3）", () => {
+    const src = readFileSync(fileURLToPath(new URL("../src/ops.ts", import.meta.url)), "utf8");
+    expect(src).not.toMatch(/from "\.\/(forge|forges\/github|forges\/gitlab|main)\.ts"/);
+  });
+});
+
+describe("artifactChecks（inspect 的产物清单校验）", () => {
+  it("清单在且文件没动：ok；文件被改一字节：sha256 mismatch；清单缺失：missing", () => {
+    const root = seeded();
+    const s = summarize(root, deps());
+    const good = s.history.find((r) => r.state.attempt === 2 && r.state.issue === "258");
+    expect(good && artifactChecks(root, good.state).map((a) => a.check)).toEqual([{ ok: true }]);
+    writeFileSync(join(root, ".sandcastle/artifacts/258/258-20261129040735/2/RESULT.md"), "# 改过了\n");
+    const bad = good && artifactChecks(root, good.state).map((a) => a.check);
+    expect(bad && bad[0]).toMatchObject({ ok: false });
+    const gone = { ...(good?.state ?? null), artifacts: [{ manifestPath: join(root, ".sandcastle/artifacts/258/258-20261129040735/9/manifest.json"), sha: "0".repeat(64) }] } as DeliveryState;
+    expect(artifactChecks(root, gone).map((a) => a.check)).toEqual([{ ok: false, reason: "manifest missing or unreadable" }]);
+    // 状态里没记产物：空数组。 / No artifacts recorded in the state: an empty array.
+    expect(artifactChecks(root, { ...gone, artifacts: undefined })).toEqual([]);
+  });
+});
+
+describe("英文文案", () => {
+  it("status / runs / inspect 都有英文（setTermLanguage(\"en\")）", () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    status([], root);
+    const st = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(st).toContain("Local view");
+    expect(st).toContain("control process");
+    runs([], root);
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("failure class");
+    inspect(["258-20261129040735"], root);
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("verified");
+  });
+});
