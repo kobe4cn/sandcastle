@@ -48,11 +48,25 @@ export type OpsSummary = {
 const isStr = (v: unknown): v is string => typeof v === "string";
 const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
 
-/** 事件行的最小校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一（外部输入先校验再用）。 / An event line's minimum check: an object, string at / phase / reason, and one of FAILURE_CLASSES (validate external input before use). */
+/**
+ * 事件行的校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一；可选的 evidence 是字符串、
+ * exitCode 是有限数字、artifacts 是每项 manifestPath / sha 都是字符串的数组（外部输入先校验再用，不合格整行跳过）。
+ * An event line's check: an object, string at / phase / reason, and one of FAILURE_CLASSES; the optional evidence a
+ * string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha (validate
+ * external input before use; a failing line is skipped whole).
+ */
 function isFailureEvent(v: unknown): v is FailureEvent {
   const s = fields(v);
   if (s === null || !isStr(s.at) || !isStr(s.phase) || !isStr(s.reason)) return false;
-  return (FAILURE_CLASSES as readonly unknown[]).includes(s.class);
+  if (!(FAILURE_CLASSES as readonly unknown[]).includes(s.class)) return false;
+  if (s.evidence !== undefined && !isStr(s.evidence)) return false;
+  if (s.exitCode !== undefined && !(typeof s.exitCode === "number" && Number.isFinite(s.exitCode))) return false;
+  if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
+  if (Array.isArray(s.artifacts) && !s.artifacts.every((a) => {
+    const x = fields(a);
+    return x !== null && isStr(x.manifestPath) && isStr(x.sha);
+  })) return false;
+  return true;
 }
 
 /**
