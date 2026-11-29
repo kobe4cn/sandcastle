@@ -99,7 +99,7 @@ import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, retryTransient, RUN_LOCK_FILE, runLockPath, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
-import { configFingerprint, hostArch, imageId, recordEnv } from "./env-fingerprint.ts";
+import { configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
 import { createNotifier, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
@@ -463,11 +463,40 @@ async function runGate<R extends ExecResult>(
   return gateQueue.run(go, prio);
 }
 
-// 沙箱建好后装依赖（项目配置 install）：拷进来的 node_modules 等是宿主机的，可能缺容器平台的原生包。
-// Install dependencies once the sandbox is ready (project config install): copied node_modules etc. come from the host and may lack the container platform's native packages.
-const hooks = {
-  sandbox: { onSandboxReady: [{ command: project.install.onSandboxReady }] },
-};
+// 沙箱建好后显式装依赖（S06c，#242）：不再交给 createSandbox 的 onSandboxReady hook——hook 只接受 shell 字符串，
+// S06d 要在 worktree 建好之后、安装之前先在宿主机把缓存恢复进 worktree，插不进去。拷进来的 node_modules 等是宿主机的，
+// 可能缺容器平台的原生包，所以要在容器里装一遍。
+// 每装完一次往 env.jsonl 记一条逐沙箱指纹并打一行耗时；非零退出抛错（上游会静默丢掉 hook 的结果），由 retryTransient 认临时错误重跑。
+// Install dependencies explicitly once the sandbox is ready (S06c, #242): no longer via createSandbox's onSandboxReady hook — the hook only takes a shell string,
+// and S06d needs to restore the cache into the worktree on the host after it exists but before the install, which doesn't fit. Copied node_modules etc. come from the host
+// and may lack the container platform's native packages, hence an install inside the container.
+// Each install appends a per-sandbox fingerprint record to env.jsonl and prints a duration line; a non-zero exit throws (upstream silently dropped the hook's result) and retryTransient reruns the transient ones.
+async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate"): Promise<void> {
+  // 上游只在传了 hooks 时才设置 safe.directory（sandbox.run 自己也会设），rebase 的 git merge-base 和门槛都在任何 run 之前就跑 git，去掉 hooks 后得自己补。
+  // Upstream sets safe.directory only when hooks are passed (sandbox.run sets it too); rebase's git merge-base and the gate run git before any run, so it must be set here once hooks are gone.
+  await sandbox.exec(`git config --global --add safe.directory "$PWD"`);
+  // 没配置安装命令（decided 评论的选项 A）：跳过执行也不记录——没有「装依赖」这件事，记一条耗时 0 的记录只会给统计添噪声。
+  // No install command configured (the decided comment's option A): skip the exec and the record — there is no "install" to time, and a zero-duration record would only add noise.
+  if (project.install.onSandboxReady.trim() === "") return;
+  const t0 = Date.now();
+  const r = await sandbox.exec(project.install.onSandboxReady);
+  // 不给 Error 设 .stderr 属性：会改变 retryTransient 匹配的内容。
+  // No .stderr property on the Error: it would change what retryTransient matches.
+  const err = installError(r);
+  if (err) throw new Error(err);
+  const rec: EnvRecord = {
+    kind: "sandbox",
+    at: new Date().toISOString(),
+    issue: issueId,
+    phase,
+    lockHash: lockfileHash(sandbox.worktreePath),
+    installMs: Date.now() - t0,
+    cache: "off",
+    ...runEnv,
+  };
+  recordEnv(rec);
+  console.log(installLine(rec));
+}
 const copyToWorktree = project.install.copyToWorktree;
 
 // createSandbox 里的 sandbox.run 不使用 agent provider 的 env，只有容器启动时 podman({env}) 的 env
@@ -1276,12 +1305,11 @@ async function build(issue: Issue) {
     branch: issue.branch,
     baseBranch: BASE_REF,
     sandbox: sandboxFor(env),
-    hooks,
     copyToWorktree,
   });
   const sandbox = guardSandbox(
     await raceSignal(creating, ticket.signal).catch((e: unknown) => {
-      // 建沙箱（含 onSandboxReady 装依赖）就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox (onSandboxReady install included): close it once it exists so no container is left.
+      // 建沙箱就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox: close it once it exists so no container is left.
       void creating.then((s) => s.close()).catch(() => {});
       ticket.dispose();
       throw e;
@@ -1291,6 +1319,7 @@ async function build(issue: Issue) {
   const usage: UsageRecord[] = [];
   const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn);
   try {
+    await prepareSandbox(sandbox, issue.id, "build");
     // 上次评审已通过、分支 HEAD 没变（#49）：跳过 implement / review，直接跑门槛。HEAD 变了就清掉状态正常重做。
     // The last review passed and the branch HEAD is unchanged (#49): skip implement / review and go straight to the gate. If HEAD moved, clear the state and redo normally.
     const resumed = issue.reviewed ? await resumeReviewed(issue, sandbox) : undefined;
@@ -1586,8 +1615,9 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
   try {
     await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
     // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。 / The conflict-resolving rebase session is bound by the stage limit too (S03, #206).
-    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), hooks, copyToWorktree }), { stageS: TIMEOUTS.stageS });
+    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }), { stageS: TIMEOUTS.stageS });
     opened = sandbox;
+    await prepareSandbox(sandbox, issue.id, "rebase");
     const behind = await sandbox.exec(`git merge-base --is-ancestor ${BASE_REF} HEAD`);
     if (behind.exitCode === 0) {
       return { ok: false, reason: M.rebaseNotBehind(BASE_REF) };
@@ -2355,8 +2385,9 @@ async function fullGateAt(sha: string): Promise<ExecResult> {
   const branch = `sandcastle/main-check-${sha.slice(0, 8)}`;
   sh("git", ["branch", "-f", branch, sha]);
   const env = testEnv(MAIN_CHECK_ID);
-  const sandbox = await sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), hooks, copyToWorktree });
+  const sandbox = await sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree });
   try {
+    await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate");
     return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback");
   } finally {
     await closeQuietly(MAIN_CHECK_ID, () => sandbox.close());
