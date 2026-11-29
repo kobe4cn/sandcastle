@@ -80,6 +80,16 @@ describe("acquireRunLock", () => {
     expect(lock).toEqual({ ok: false, pid: 333, holder: { pid: 333, host: "other", procStart: "111", startedAt: "t", heartbeatAt: "t" } });
   });
 
+  it("租约 host 不是本机、pid 和自己相同：拿不到，锁文件不动", () => {
+    const path = join(dir, "g2.lock");
+    writeLease(path, { pid: 4242, host: "other", procStart: "1", startedAt: "t", heartbeatAt: "t" });
+    const before = readFileSync(path, "utf8");
+    const lock = acquireRunLock(path, 4242, () => true, deps({ procStart: () => "9" }));
+    expect(lock.ok).toBe(false);
+    if (!lock.ok) expect(lock.pid).toBe(4242);
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
   it("取不到 procStart：退回只看 pid 活不活", () => {
     const live = join(dir, "h1.lock");
     writeLease(live, { pid: 333, host: "here", procStart: "111", startedAt: "t", heartbeatAt: "t" });

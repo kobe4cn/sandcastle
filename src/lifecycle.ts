@@ -77,7 +77,7 @@ export function acquireRunLock(
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       const held = readHeld();
-      if (held !== null && held.pid !== pid && leaseValid(held, { ...deps, alive })) return { ok: false, pid: held.pid, holder: held };
+      if (held !== null && (held.pid !== pid || held.host !== host) && leaseValid(held, { ...deps, alive })) return { ok: false, pid: held.pid, holder: held };
       stale = held?.pid;
       try {
         unlinkSync(path);
