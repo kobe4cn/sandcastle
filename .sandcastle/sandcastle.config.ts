@@ -37,6 +37,9 @@ export default defineProject({
     // Install dependencies once the sandbox is ready (the container is linux; native packages copied from the host may not work)
     onSandboxReady: "pnpm install --frozen-lockfile",
     copyToWorktree: ["node_modules"],
+    // 依赖缓存：按 Linux 缓存键存容器里装出来的 node_modules，命中就不用冷安装（#244）
+    // Dependency cache: stores node_modules installed in the container under the Linux cache key; a hit skips the cold install (#244)
+    cache: { paths: ["node_modules"] },
   },
 
   isolation: {
