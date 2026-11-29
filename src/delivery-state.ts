@@ -63,7 +63,7 @@ export type DeliveryOutcome = "ok" | "failed";
  */
 export function newDeliveryId(issueId: string, now: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${issueId}-${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getSeconds())}`;
+  return `${issueId}-${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getUTCSeconds())}`;
 }
 
 /**
