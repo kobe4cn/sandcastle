@@ -4,6 +4,7 @@
 // `.sandcastle/logs/deliveries/<票号>.json`，原子写、只记录：文件缺失、损坏、字段不全或 SHA 对不上时一律
 // 当作没有状态（fail-closed），恢复决策照旧走 resume-state.ts 的老逻辑，本地状态不产生任何「已通过」结论。
 // 建 PR 前的对账决策（S08b，#259）也在这里：prDecision 只认 forge 上这个分支的 open / merged PR，本地记的 PR 号不改变决定。
+// 强制中断点（S08d，#261）也在这里：SANDCASTLE_CRASH_AT 命中的点直接 process.exit(70)，供 e2e 按步骤核对恢复（docs/internal/e2e-plan.md）。
 // Delivery marks and the local delivery state (S08a, #258, ADR 0009 "delivery state layering"): business progress lives
 // on the forge — the delivery's start / end marker comments go on the ticket (through the existing commentIssue /
 // issueComments, honouring only comments the host wrote, #189), and a restarted control process reads them to decide
@@ -13,7 +14,8 @@
 // file, or a SHA mismatch, all count as no state (fail-closed); the resume decision stays on the old logic in
 // resume-state.ts, and the local state never produces any "passed" conclusion. The pre-PR reconciliation decision
 // (S08b, #259) lives here too: prDecision honours only the branch's open / merged PRs on the forge; a locally recorded
-// PR number never changes it.
+// PR number never changes it. The forced crash points (S08d, #261) live here as well: a point hit by
+// SANDCASTLE_CRASH_AT calls process.exit(70) outright, for the e2e to verify the resume step by step (docs/internal/e2e-plan.md).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EnvRecord } from "./env-fingerprint.ts";
@@ -138,6 +140,60 @@ export function prDecision(open: string | undefined, merged: string | undefined,
   if (merged !== undefined) return { kind: "merged", id: merged };
   const stale = local?.pr?.id;
   return stale === undefined ? { kind: "create" } : { kind: "create", stale };
+}
+
+/**
+ * 强制中断点（S08d，#261）：`SANDCASTLE_CRASH_AT=implement|review|gate|pr` 是内部调试开关，只在
+ * docs/internal/e2e-plan.md 说明，不进 docs/config*.md、不进 CHANGELOG。命中时直接 `process.exit(70)` 而不是抛错：
+ * build 和 land 外面都套着 retryTransient，抛错会被当成临时错误重跑，测不到恢复；exit 则跳过 land 的 catch 和
+ * endDeliveryMark，票上不写交付结束标记，重启后续用同一交付——这正是要核对的行为。
+ * The forced crash points (S08d, #261): `SANDCASTLE_CRASH_AT=implement|review|gate|pr` is an internal debug switch,
+ * documented only in docs/internal/e2e-plan.md, never in docs/config*.md or the CHANGELOG. A hit calls
+ * `process.exit(70)` instead of throwing: build and land both sit inside retryTransient, which would rerun a throw as
+ * a transient error and never exercise the resume; exit instead skips land's catch and endDeliveryMark, so no delivery
+ * end marker lands on the ticket and a restart continues the same delivery — exactly the behaviour to verify.
+ */
+export type CrashPoint = "implement" | "review" | "gate" | "pr";
+
+const CRASH_POINTS: readonly CrashPoint[] = ["implement", "review", "gate", "pr"];
+
+/**
+ * 从环境变量读中断点：只认四个值；其他非空值返回 undefined 并警告一次（空串当没设，不警告）。
+ * Read the crash point from the environment: only the four values count; any other non-empty value returns undefined
+ * with one warning (an empty string counts as unset and doesn't warn).
+ */
+export function crashPointFrom(env: NodeJS.ProcessEnv): CrashPoint | undefined {
+  const value = env.SANDCASTLE_CRASH_AT;
+  if (value === undefined || value === "") return undefined;
+  const point = CRASH_POINTS.find((p) => p === value);
+  if (point === undefined)
+    console.warn(
+      t(
+        `  ⚠ SANDCASTLE_CRASH_AT=${value} 不是有效的中断点（implement / review / gate / pr），忽略`,
+        `  ⚠ SANDCASTLE_CRASH_AT=${value} isn't a valid crash point (implement / review / gate / pr); ignoring it`,
+      ),
+    );
+  return point;
+}
+
+/**
+ * 传给四个接线点（main.ts）：环境变量命中的点与当前点相同时先打一行日志再 exit(70)（默认 process.exit，测试注入）。
+ * Handed to the four wiring points (main.ts): when the point from the environment matches this one, log a line first,
+ * then exit(70) (process.exit by default; injectable for tests).
+ */
+export function crashIf(
+  point: CrashPoint,
+  env: NodeJS.ProcessEnv = process.env,
+  exit: (code: number) => void = process.exit,
+): void {
+  if (crashPointFrom(env) !== point) return;
+  console.log(
+    t(
+      `  ⏚ SANDCASTLE_CRASH_AT=${point} 命中，故意崩溃以验证恢复（退出码 70，不写交付结束标记）`,
+      `  ⏚ SANDCASTLE_CRASH_AT=${point} hit; crashing on purpose to verify the resume (exit code 70, no delivery end marker)`,
+    ),
+  );
+  exit(70);
 }
 
 /**

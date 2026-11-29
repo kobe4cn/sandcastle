@@ -127,6 +127,51 @@ e2e 实跑（sandcastle-e2e）：
 - [x] L9 （✓ 本项目无容器（剩下 3 个属于 duckdb_crm-trial）、只剩主 worktree、远端只剩 main、关掉的票只有 Sandcastle/decided 标签，#80 跑完时是 stuck + ready-for-human；检查后 #69–#80 标签已清、#80 以 not planned 关闭、配置已恢复）跑完后环境干净：无容器、无多余 worktree、远端只剩 main、标签都对
 - [ ] L11 （#156）守护进程 + `maxIdlePolls: Infinity` 连续运行 24 小时：每小时记录主进程 RSS、`.sandcastle/logs` 总大小（含 `usage.jsonl`）、`podman ps -a` 里本仓库的容器、`git worktree list` 和 `.sandcastle/worktrees`、`run.lock` 的状态；结束前各做一次 `systemctl stop`（SIGTERM）后再启动、一次重启机器后自动恢复
 
+## O. 强制中断点的恢复验证（S08d，#261）
+
+`SANDCASTLE_CRASH_AT=implement|review|gate|pr` 是内部调试开关（只写在本文件，不进 `docs/config*.md`，CHANGELOG 也不写）：命中的点直接 `process.exit(70)`、不抛错（抛错会被 `retryTransient` 当临时错误重跑，测不到恢复），并且跳过 land 的收尾，所以票上不写交付结束标记，重启后应续用同一交付。真实运行的证据由维护者合并前按本节步骤跑出来填进记录表（#211「分工」一节）。
+
+四个点的位置和崩掉前已发生的副作用：
+
+| 值 | 中断位置 | 此前已发生的副作用 |
+| --- | --- | --- |
+| `implement` | 实现结束、评审开始之前（`implementAndReview`） | 分支上已有实现提交；票上有交付开始标记 |
+| `review` | 评审通过、门槛开始之前（`build`；恢复路径没有评审，不加这个点） | 票上有 `sandcastle:reviewed`；本地状态记了 `reviewedSha` |
+| `gate` | 门槛与浏览器验收跑完、产物清单写进本地状态之后（`gateAndCollect`；正常与恢复路径都经过） | 产物清单已落 `.sandcastle/artifacts/<票>/<交付>/<尝试>/manifest.json` |
+| `pr` | PR 刚建好、PR 号还没写进本地状态（`pushAndOpenPr`） | forge 上已有这个分支的 open PR |
+
+测试准备与注意：
+
+- 配置 `maxParallel: 1`：`process.exit` 杀掉的是整个进程，并行的其他票会一起中断。
+- 中断跳过了 build 的收尾（关沙箱、`dropTestResources`）：留下的容器由下次启动的 `removeOrphanContainers` 清掉；运行锁靠 `process.on("exit")` 释放，不用手动删。
+- 每个点的核对都看这两个文件：本地交付状态 `.sandcastle/logs/deliveries/<票号>.json`（交付 ID、阶段、`artifacts`、`pr`），产物清单 `.sandcastle/artifacts/<票>/<交付>/<尝试>/manifest.json`。
+- 「版本」列填当时安装的 sandpipe 版本（源码跑就填提交哈希）。
+
+- [ ] O1 `implement` 点：`SANDCASTLE_CRASH_AT=implement sandpipe run` 跑一张能走完整流程的票 → 实现会话结束后进程退出（退出码 70），票上有交付开始标记、没有结束标记。再跑一次（不带环境变量）应看到：
+  - 终端打出「↻ #n 续用交付 <同一 ID>」，交付 ID 与中断前一致
+  - 评审、门槛、浏览器验收照常跑完，只开一个 PR
+- [ ] O2 `review` 点：换 `SANDCASTLE_CRASH_AT=review` → 评审通过后（票上已有 `sandcastle:reviewed`）进程退出。再跑一次应看到：
+  - 打出「续用交付」，交付 ID 不变
+  - 不重跑 implement / review（终端出现「↻ 接着上次：#n 评审已过，直接跑门槛」），门槛与浏览器验收照常跑
+  - 只开一个 PR
+- [ ] O3 `gate` 点：换 `SANDCASTLE_CRASH_AT=gate` → 门槛与浏览器验收跑完、清单写进本地状态之后进程退出。再跑一次应看到：
+  - 打出「续用交付」，交付 ID 不变；产物清单落在新的 `<尝试>` 子目录，本地状态 `artifacts` 追加一条
+  - 门槛与浏览器验收重跑（不是沿用上一次的结论），只开一个 PR
+  - 不复用过期评审：中断后在分支上手动加一个提交再重启 → `sandcastle:reviewed` 被清掉，implement / review 重做
+- [ ] O4 `pr` 点：换 `SANDCASTLE_CRASH_AT=pr` → PR 建好后（forge 上已有 open PR）进程退出，本地状态里还没有 PR 号。再跑一次应看到：
+  - 打出「续用交付」，交付 ID 不变
+  - implement / review 重跑（落地开始时 `sandcastle:reviewed` 已被清掉，这是预期），然后沿用原来的 PR、不新开，PR 正文被本轮更新
+- [ ] O5 四个点各跑完后环境干净：无残留沙箱容器、无多余 worktree，票走完（合并或留 PR）、交付结束标记写上
+
+记录表（维护者填）：
+
+| 中断点 | 日期 | 版本 | 交付 ID 前后 | PR 号前后 | 门槛与浏览器验收是否重跑 | 结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| implement | | | | | | |
+| review | | | | | | |
+| gate | | | | | | |
+| pr | | | | | | |
+
 ## M. 复杂票、代码准确性与上下文
 
 - [ ] M1 中等复杂度、改 3–4 个文件的票（带实现指引）：合并后的代码人工核对正确，按指引补了测试，测试真的覆盖验收条件

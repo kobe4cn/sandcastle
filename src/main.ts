@@ -106,7 +106,7 @@ import { createNotifier, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries, prDecision,
+  crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, newDeliveryId, parseDeliveries, prDecision,
   readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, sha256File } from "./artifacts.ts";
@@ -1254,6 +1254,9 @@ async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Pro
   const commits = sh("git", ["log", `${BASE_REF}..${issue.branch}`, "--format=- %B"]);
   const body = `${forge.closingRef(issue.id)}\n\n## ${M.notesTitle}\n\n${notes.acceptance}\n\n${notes.rest}\n\n## Commits\n\n${commits}`;
   const id = forge.createPr({ base: BASE_BRANCH, head: issue.branch, title: `${issue.title} (#${issue.id})`, body, attachments: shots });
+  // S08d 强制中断点「pr」：PR 刚建好、PR 号还没写进本地状态——上面 prDecision 对账要处理的窗口。
+  // The S08d forced crash point "pr": the PR just exists and its number isn't in the local state yet — the very window prDecision above reconciles.
+  crashIf("pr");
   // 外部副作用：PR 一建好就把号写进本地交付状态（S08b）——这正是上面要对账的窗口；local 为 null（本轮没有本地状态）时不写，与 #258 的现状一致。
   // External side effect: the PR number goes into the local delivery state the moment it exists (S08b) — exactly the window
   // reconciled above; with local null (no local state this round) nothing is written, as in #258.
@@ -1536,6 +1539,10 @@ async function build(issue: Issue) {
     } else {
       bumpDelivery({ phase: "gate" });
     }
+    // S08d 强制中断点「review」：评审刚结束（票上已带 reviewed 标记）、门槛还没开；恢复路径（上面 resumed 分支）没有评审，不加。
+    // The S08d forced crash point "review": the review just ended (the ticket already carries the reviewed mark) and the
+    // gate hasn't started; the resume path (the resumed branch above) has no review, so it gets no crash point.
+    crashIf("review");
     return { ...(await gateAndCollect(issue, sandbox, run, env, r.implement, r.reviewed, usage, deliveryHooks)), budget: undefined };
   } finally {
     ticket.dispose();
@@ -1662,6 +1669,8 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   const browserAt = existsSync(join(sandbox.worktreePath, ".browser-check")) ? (await sandboxHead(sandbox)) || undefined : undefined;
   // 实现结束、进入评审：更新本地交付状态的阶段（S08a，只记录）。 / Implement done, review begins: update the local delivery state's phase (S08a, a record only).
   note?.("review");
+  // S08d 强制中断点「implement」：实现刚结束、评审还没开。 / The S08d forced crash point "implement": implement just ended, the review hasn't started.
+  crashIf("implement");
 
   const runReview = (round: number) =>
     run("review", `review-${issue.id}-${round}`, (agent) => sandbox.run({
@@ -1811,6 +1820,10 @@ async function gateAndCollect(
   if (browser?.manifest !== undefined && delivery !== undefined && cur !== undefined) {
     delivery.bump({ artifacts: [...(cur.artifacts ?? []), browser.manifest] });
   }
+  // S08d 强制中断点「gate」：门槛和浏览器验收跑完、清单已写进本地状态之后；正常路径和恢复路径都经过这里。
+  // The S08d forced crash point "gate": the gate and browser check finished and the manifest is in the local state;
+  // both the normal and the resume path pass through here.
+  crashIf("gate");
   return {
     done: true as const,
     implement,
