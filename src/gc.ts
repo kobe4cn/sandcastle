@@ -1,0 +1,291 @@
+// gc 命令（S10e，#282：所有权 + 租约 + 回收策略，支持 --dry-run）：清理本工具拥有、无有效运行租约、满足回收
+// 策略的本地资源，不调 forge、不改 GitHub 业务状态。计划（gcPlan）和执行（applyPlan）分开：dry-run 只打印计划，
+// 真实运行先打印同一份计划再执行、不重新扫描，两边看到的候选完全一致。五类候选——容器（orphanContainers 的
+// 所有权判断：名字前缀 + 挂载来源是本仓库）、产物、日志、交付历史、请求文件；后四类都按 14 天（LOG_MAX_AGE_DAYS）
+// 的 mtime 线，且从不清当前交付的东西。worktree 和 sandcastle/issue-N 分支不在范围（run 的 cleanupClosedIssues
+// 管）；受保护的 src/sandbox/（网络等）不碰（ADR 0008）。读不出的一律按「没有」处理（ADR 0009）。
+// The gc command (S10e, #282: ownership + lease + reclaim policy, with --dry-run): reclaims local resources this tool
+// owns, that no valid run lease protects, and that are past the reclaim policy — never contacting the forge or touching
+// GitHub business state. Planning (gcPlan) and execution (applyPlan) are separate: dry-run only prints the plan, a real
+// run prints that same plan before executing it and never rescans, so both see exactly the same candidates. Five
+// candidate kinds — containers (orphanContainers' ownership test: the name prefix plus mount sources inside this repo),
+// artifacts, logs, delivery history, request files; the last four all use the 14-day (LOG_MAX_AGE_DAYS) mtime line and
+// never touch a current delivery's files. Worktrees and sandcastle/issue-N branches are out of scope (run's
+// cleanupClosedIssues owns them); the protected src/sandbox/ (networks, …) is untouched (ADR 0008). Anything unreadable
+// counts as "none" (ADR 0009).
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { ARTIFACTS_DIR } from "./artifacts.ts";
+import { DELIVERIES_DIR, listCurrentDeliveries, listDeliveryHistory, readDeliveryState } from "./delivery-state.ts";
+import { listOrphanContainers, type Run } from "./lifecycle.ts";
+import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
+import { CANCEL_REQUESTS_DIR, summarize } from "./ops.ts";
+import { configDir, loadProject } from "./profile.ts";
+import { trySh } from "./shell.ts";
+import { t } from "./term.ts";
+import type { LeaseDeps } from "./lease.ts";
+
+/** 日志目录（与 events / deliveries / requests 同级）。 / The logs directory (holding events / deliveries / requests too). */
+const LOGS_DIR = ".sandcastle/logs";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 一条回收候选：类别、目标（容器名或相对仓库根的路径）、原因。 / One reclaim candidate: its kind, target (a container name or a repo-root-relative path), and reason. */
+export type GcCandidate = {
+  kind: "container" | "artifact" | "log" | "history" | "request";
+  target: string;
+  reason: string;
+};
+
+/** gc 的注入：now 固定时间线、lease / hostname 照 LeaseDeps 判租约、run 覆盖 podman、loadProject 覆盖项目配置读取。 / gc's injections: now pins the timeline, lease / hostname judge the lease as LeaseDeps does, run overrides podman, loadProject the project-config read. */
+export type GcDeps = {
+  now?: number;
+  lease?: LeaseDeps;
+  hostname?: string;
+  run?: Run;
+  loadProject?: () => Promise<{ customSandbox: boolean }>;
+};
+
+/** 一层目录名，目录不在（或读不了）返回空数组。 / First-level names of a directory; an empty array when it's missing (or unreadable). */
+function listNames(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/** stat 取不到（文件没了、没权限）返回 null。 / null when stat fails (the file vanished, no permission). */
+function statOrNull(path: string): { isFile(): boolean; isDirectory(): boolean; mtimeMs: number } | null {
+  try {
+    return statSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 容器候选：项目配置读得到且不是自定义沙箱时，用 `listOrphanContainers` 认本仓库的 sandcastle 容器——
+ * 无有效租约全收（都算孤儿），有有效租约只收已退出的（运行中的可能是控制进程正在用的沙箱）。
+ * 配置读不到、自定义沙箱或 podman 列不出容器时打印一行「跳过容器」并返回空（gc 不因此失败）。
+ * Container candidates: when the project config reads and isn't a custom sandbox, `listOrphanContainers` picks this
+ * repo's sandcastle containers — with no valid lease all of them count as orphans, with a valid one only the exited
+ * (running ones may be the control process's live sandboxes). An unreadable config, a custom sandbox, or podman being
+ * unable to list containers prints one "skipping containers" line and yields none (gc never fails for this).
+ */
+async function containerCandidates(root: string, valid: boolean, deps: GcDeps): Promise<GcCandidate[]> {
+  let project: { customSandbox: boolean };
+  try {
+    project = await (deps.loadProject ?? (() => loadProject(configDir(root))))();
+  } catch {
+    console.log(t("  ⚠ 跳过容器：读不到项目配置。", "  ⚠ Skipping containers: the project config couldn't be read."));
+    return [];
+  }
+  if (project.customSandbox) {
+    console.log(t("  ⚠ 跳过容器：项目配置了自定义沙箱，容器不由本工具管。", "  ⚠ Skipping containers: the project configures its own sandbox; its containers aren't this tool's."));
+    return [];
+  }
+  const names = listOrphanContainers(root, valid, deps.run ?? trySh);
+  if (names === null) {
+    console.log(t("  ⚠ 跳过容器：podman 列不出容器。", "  ⚠ Skipping containers: podman can't list containers."));
+    return [];
+  }
+  const reason = valid ? t("有效租约下已退出", "exited under a valid lease") : t("无有效租约", "no valid lease");
+  return names.map((name) => ({ kind: "container" as const, target: name, reason }));
+}
+
+/**
+ * 产物候选（不走 prune()：它不认当前交付，会删掉过期但仍是当前交付的产物，票目录里只剩普通文件时还会把整个票目录
+ * 递归删掉）：`artifacts/<票>/<交付>` 目录 mtime 超过 14 天、且不是该票当前交付的，一条候选；票目录本身不删。
+ * Artifact candidates (not prune(): it ignores the current delivery, would remove an over-aged current delivery's
+ * artifacts, and recursively deletes a whole ticket directory holding only plain files): an `artifacts/<issue>/<delivery>`
+ * directory past 14 days by mtime that isn't that ticket's current delivery is one candidate; issue directories stay.
+ */
+function artifactCandidates(root: string, cutoff: number): GcCandidate[] {
+  const base = join(root, ARTIFACTS_DIR);
+  const current = new Map(listCurrentDeliveries(root).map((s) => [s.issue, s.delivery]));
+  const reason = t(`超过 ${LOG_MAX_AGE_DAYS} 天且不是该票的当前交付`, `older than ${LOG_MAX_AGE_DAYS} days and not the ticket's current delivery`);
+  const out: GcCandidate[] = [];
+  for (const issue of listNames(base)) {
+    for (const delivery of listNames(join(base, issue))) {
+      const st = statOrNull(join(base, issue, delivery));
+      if (st === null || !st.isDirectory() || st.mtimeMs >= cutoff) continue;
+      if (current.get(issue) === delivery) continue;
+      out.push({ kind: "artifact", target: `${ARTIFACTS_DIR}/${issue}/${delivery}`, reason });
+    }
+  }
+  return out;
+}
+
+/**
+ * 日志候选（不走 pruneLogs：它会轮转改名 errors.log，dry-run 列的和真跑删的对不上；也不轮转）：`.sandcastle/logs/`
+ * 第一层的普通文件，名字以 `.log` 结尾或等于 `errors.log.1`、mtime 超过 14 天——与 pruneLogs 第 1 步同一条规则；
+ * `usage.jsonl`、`*.json`、`run.lock`、子目录（deliveries / requests / reports）都不碰。
+ * Log candidates (not pruneLogs: it rotates errors.log under a new name, so dry-run's list wouldn't match what a real
+ * run removes; rotating is out of scope too): first-level regular files under `.sandcastle/logs/` named `*.log` or
+ * exactly `errors.log.1` and past 14 days by mtime — the same rule as pruneLogs's step 1; `usage.jsonl`, `*.json`,
+ * `run.lock` and the subdirectories (deliveries / requests / reports) are untouched.
+ */
+function logCandidates(root: string, cutoff: number): GcCandidate[] {
+  const reason = t(`超过 ${LOG_MAX_AGE_DAYS} 天`, `older than ${LOG_MAX_AGE_DAYS} days`);
+  const out: GcCandidate[] = [];
+  for (const name of listNames(join(root, LOGS_DIR))) {
+    if (name !== "errors.log.1" && !name.endsWith(".log")) continue;
+    const st = statOrNull(join(root, LOGS_DIR, name));
+    if (st === null || !st.isFile() || st.mtimeMs >= cutoff) continue;
+    out.push({ kind: "log", target: `${LOGS_DIR}/${name}`, reason });
+  }
+  return out;
+}
+
+/**
+ * 交付历史候选：`deliveries/<票>/*.json`（跳过 `.tmp-` 残留）mtime 超过 14 天、且文件里记的交付不是该票当前
+ * 交付的，一条候选；读不出 JSON 的只按 mtime 判断（坏文件是观测数据）。`deliveries/<票>.json`（当前状态）永远不碰。
+ * Delivery-history candidates: a `deliveries/<issue>/*.json` file (`.tmp-` leftovers skipped) past 14 days by mtime
+ * whose recorded delivery isn't that ticket's current one; an unreadable JSON is judged by mtime alone (history is
+ * observational data). `deliveries/<issue>.json` (the current state) is never touched.
+ */
+function historyCandidates(root: string, cutoff: number): GcCandidate[] {
+  const base = join(root, DELIVERIES_DIR);
+  const reason = t(`超过 ${LOG_MAX_AGE_DAYS} 天且不是该票的当前交付`, `older than ${LOG_MAX_AGE_DAYS} days and not the ticket's current delivery`);
+  const out: GcCandidate[] = [];
+  for (const issue of listNames(base)) {
+    const dir = join(base, issue);
+    if (statOrNull(dir)?.isDirectory() !== true) continue;
+    const current = readDeliveryState(root, issue)?.delivery;
+    for (const f of listNames(dir)) {
+      if (!f.endsWith(".json") || f.includes(".tmp-")) continue;
+      const file = join(dir, f);
+      const st = statOrNull(file);
+      if (st === null || !st.isFile() || st.mtimeMs >= cutoff) continue;
+      let delivery: string | undefined;
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+        delivery = typeof parsed === "object" && parsed !== null && typeof (parsed as Record<string, unknown>).delivery === "string"
+          ? (parsed as Record<string, unknown>).delivery as string
+          : undefined;
+      } catch {
+        // 坏 JSON：读不出交付，只按 mtime 判断。 / Broken JSON: no delivery to compare, mtime decides alone.
+      }
+      if (delivery !== undefined && delivery === current) continue;
+      out.push({ kind: "history", target: `${DELIVERIES_DIR}/${issue}/${f}`, reason });
+    }
+  }
+  return out;
+}
+
+/**
+ * 请求文件候选（#280 的 `logs/requests/`，文件名 `<种类>-<交付 ID>`）：mtime 超过 14 天；或对应交付在尝试历史里
+ * 找得到、而它票的当前状态已 `ended` 或当前交付已不是它（被新交付取代）——取消请求已经消费完了，留着只会让
+ * cancel 一直回「已经取消」。找不到交付的只按 mtime。目录不存在就没有候选。
+ * Request-file candidates (#280's `logs/requests/`, files named `<kind>-<delivery id>`): past 14 days by mtime; or the
+ * delivery turns up in the attempt history while its ticket's current state has `ended` or moved on to another delivery
+ * (superseded) — the cancel request is already consumed, and keeping it would keep cancel answering "already
+ * cancelled". An unknown delivery is judged by mtime alone. A missing directory simply has no candidates.
+ */
+function requestCandidates(root: string, cutoff: number): GcCandidate[] {
+  const dir = join(root, CANCEL_REQUESTS_DIR);
+  const names = listNames(dir);
+  if (names.length === 0) return [];
+  const history = listDeliveryHistory(root);
+  const out: GcCandidate[] = [];
+  for (const name of names) {
+    const st = statOrNull(join(dir, name));
+    if (st === null || !st.isFile()) continue;
+    const old = st.mtimeMs < cutoff;
+    // 第一个 - 之前是种类（如 cancel），之后整个是交付 ID（交付 ID 自己也带 -）。
+    // Before the first - is the kind (e.g. cancel); everything after it is the delivery id (which carries its own -).
+    const dash = name.indexOf("-");
+    const id = dash === -1 ? "" : name.slice(dash + 1);
+    const state = history.find((s) => s.delivery === id);
+    const current = state === undefined ? null : readDeliveryState(root, state.issue);
+    const done = state !== undefined && current !== null && (current.phase === "ended" || current.delivery !== id);
+    if (!old && !done) continue;
+    out.push({
+      kind: "request",
+      target: `${CANCEL_REQUESTS_DIR}/${name}`,
+      reason: old ? t(`超过 ${LOG_MAX_AGE_DAYS} 天`, `older than ${LOG_MAX_AGE_DAYS} days`) : t("对应交付已结束或被新交付取代", "its delivery has ended or was superseded by a newer one"),
+    });
+  }
+  return out;
+}
+
+/**
+ * 出一次回收计划（纯读，容器以外不执行任何命令）：先按 `summarize` 的租约判断有没有有效的控制进程——有，就只回收
+ * 和它不冲突的部分（已退出的本仓库容器、过期日志 / 产物 / 历史 / 请求）；没有（读不出 / 无锁 / pid 已死），本仓库
+ * 容器全算孤儿。host 不是本机的租约 `leaseValid` 本来就返回有效。整次只用一个 `now`。
+ * Build one reclaim plan (pure reads; no command runs outside the container part): the lease comes first via
+ * `summarize` — a valid control process limits reclaiming to what can't conflict with it (this repo's exited
+ * containers, over-aged logs / artifacts / history / requests); without one (unreadable / no lock / a dead pid) all of
+ * this repo's containers count as orphans. A lease on another host is already valid per `leaseValid`. One `now` for the
+ * whole call.
+ */
+export async function gcPlan(root: string, deps: GcDeps = {}): Promise<GcCandidate[]> {
+  const cutoff = (deps.now ?? Date.now()) - LOG_MAX_AGE_DAYS * DAY_MS;
+  const valid = summarize(root, { lease: deps.lease, hostname: deps.hostname }).lease.valid;
+  return [
+    ...(await containerCandidates(root, valid, deps)),
+    ...artifactCandidates(root, cutoff),
+    ...logCandidates(root, cutoff),
+    ...historyCandidates(root, cutoff),
+    ...requestCandidates(root, cutoff),
+  ];
+}
+
+/**
+ * 按计划删（不重新扫描，保证和 dry-run 看到的一致），返回真删掉的 target：容器走 `podman rm -f`（失败不算删掉），
+ * 文件 / 目录用 `rmSync(recursive, force)`——并发的主循环先删掉了也不抛。
+ * Remove per the plan (no rescan, matching exactly what dry-run listed), returning the targets actually removed:
+ * containers go through `podman rm -f` (a failure doesn't count as removed), files / directories through
+ * `rmSync(recursive, force)` — silently surviving the case where a concurrent main loop removed them first.
+ */
+export function applyPlan(root: string, plan: GcCandidate[], deps: GcDeps = {}): string[] {
+  const removed: string[] = [];
+  for (const c of plan) {
+    if (c.kind === "container") {
+      if ((deps.run ?? trySh)("podman", ["rm", "-f", c.target], 60_000).ok) removed.push(c.target);
+      continue;
+    }
+    rmSync(join(root, c.target), { recursive: true, force: true });
+    removed.push(c.target);
+  }
+  return removed;
+}
+
+/** 候选类别在输出里的说法，中英各一份。 / How each candidate kind is labelled in the output, one set per language. */
+const KIND_LABELS: Record<GcCandidate["kind"], [string, string]> = {
+  container: ["容器", "container"],
+  artifact: ["产物", "artifact"],
+  log: ["日志", "log"],
+  history: ["交付历史", "delivery history"],
+  request: ["请求文件", "request file"],
+};
+
+/**
+ * `sandpipe gc [--dry-run]`：dry-run 只打印计划（类别 / 目标 / 原因），不删不写任何文件；真实运行先打印同一份
+ * 计划、再 `applyPlan` 一次删完。不连 forge、不改 GitHub 业务状态。
+ * `sandpipe gc [--dry-run]`: dry-run only prints the plan (kind / target / reason), removing and writing nothing; a
+ * real run prints that same plan first, then removes it all with one `applyPlan`. No forge, no GitHub business state.
+ */
+export async function gc(args: readonly string[], root = process.cwd(), deps: GcDeps = {}): Promise<void> {
+  const dry = args.includes("--dry-run");
+  const plan = await gcPlan(root, deps);
+  if (plan.length === 0) {
+    console.log(
+      t(
+        "没有可回收的资源（gc 只清本工具拥有的过期本地资源；worktree 和分支由 run 在票关闭后清理）。",
+        "Nothing to reclaim (gc only reclaims this tool's stale local resources; worktrees and branches are cleaned by run once tickets close).",
+      ),
+    );
+    return;
+  }
+  console.log(
+    dry
+      ? t("gc 候选（--dry-run，不删任何东西；类别 / 目标 / 原因）：", "gc candidates (--dry-run, nothing removed; kind / target / reason):")
+      : t("gc 计划（类别 / 目标 / 原因）：", "gc plan (kind / target / reason):"),
+  );
+  for (const c of plan) console.log(`  ${t(...KIND_LABELS[c.kind])}  ${c.target}  ${c.reason}`);
+  if (dry) return;
+  const removed = applyPlan(root, plan, deps);
+  for (const missed of plan.filter((c) => !removed.includes(c.target))) console.warn(`  ⚠ ${t("没删掉", "couldn't remove")}: ${missed.target}`);
+  console.log(t(`已清理 ${removed.length}/${plan.length} 项。`, `Reclaimed ${removed.length} of ${plan.length}.`));
+}

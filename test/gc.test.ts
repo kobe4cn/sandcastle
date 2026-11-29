@@ -1,0 +1,300 @@
+// gc 命令（S10e，#282：所有权 + 租约 + 回收策略，支持 --dry-run）：gcPlan 按五类候选出计划（容器 / 产物 / 日志 /
+// 交付历史 / 请求文件），applyPlan 按同一份计划删，--dry-run 只列不删。用例覆盖验收 1（只清本工具拥有、无有效租约、
+// 满足回收策略的资源）和验收 2（dry-run 列的候选与真实运行删掉的完全一致，dry-run 本身不删不写）。
+// gc command (S10e, #282: ownership + lease + reclaim policy, with --dry-run): gcPlan builds the plan of five
+// candidate kinds (container / artifact / log / history / request), applyPlan removes per that same plan, --dry-run
+// only lists. The cases cover criterion 1 (only this tool's own resources with no valid lease and past the policy) and
+// criterion 2 (dry-run's candidates match exactly what a real run removes; dry-run itself deletes and writes nothing).
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import { applyPlan, gc, gcPlan } from "../src/gc.ts";
+import { writeLease } from "../src/lease.ts";
+import { runLockPath, type Run } from "../src/lifecycle.ts";
+import type { TryResult } from "../src/shell.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const DAY = 24 * 60 * 60 * 1000;
+/** 15 天前（超过 14 天线）和 1 天前（线内）两个时间点，用 utimesSync 钉在文件 / 目录上。 / Two timestamps — 15 days ago (past the 14-day line) and 1 day ago (within) — pinned onto files / directories via utimesSync. */
+const OLD = new Date(Date.now() - 15 * DAY);
+const FRESH = new Date(Date.now() - 1 * DAY);
+
+/** #258 的当前交付（在跑）和旧交付、#259 的当前交付（已结束）。 / #258's current (running) and old deliveries, #259's current (ended) one. */
+const A = "258-20261129040735";
+const B = "258-20261128000000";
+const C = "259-20261120000000";
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+/** 建临时目录，会话结束时统一清理。 / Make a temp directory, cleaned up together at the end of the session. */
+const tempDir = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "sandpipe-gc-"));
+  dirs.push(d);
+  return d;
+};
+
+beforeEach(() => {
+  setTermLanguage("zh", {});
+});
+afterEach(() => {
+  setTermLanguage("zh", {});
+  vi.restoreAllMocks();
+});
+
+/** 注入的租约探测（照 test/ops.test.ts）：host 是 here、pid 活着、procStart 对得上；loadProject 默认自定义沙箱（跳过容器），容器用例自己换。 / Injected lease probes (as in test/ops.test.ts): host "here", a live pid, a matching procStart; loadProject defaults to a custom sandbox (containers skipped) — the container cases swap their own. */
+const deps = (over: { alive?: (pid: number) => boolean } = {}) => ({
+  hostname: "here",
+  lease: { alive: over.alive ?? (() => true), procStart: () => "111" },
+  loadProject: async () => ({ customSandbox: true }),
+});
+
+/** 一份能过校验的 #258 状态，按用例覆盖。 / A validating #258 state, overridable per case. */
+const state = (over: Partial<DeliveryState> = {}): DeliveryState => ({
+  repo: "r", issue: "258", delivery: A, attempt: 1, attempts: 1, phase: "gate", phaseResult: "running",
+  baseSha: "b".repeat(40), headSha: "a".repeat(40), ...over,
+});
+
+/** 写一个文件并把所在目录的 mtime 一并钉住。 / Write one file and pin its holding directory's mtime too. */
+const put = (root: string, rel: string, text: string, mtime: Date): void => {
+  const file = join(root, rel);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  utimesSync(file, mtime, mtime);
+  utimesSync(dirname(file), mtime, mtime);
+};
+
+/** 把一个文件或目录的 mtime 钉住（gc 的产物候选看的是交付目录本身的 mtime，不是里面尝试目录的）。 / Pin a file or directory's mtime (gc's artifact candidates read the delivery directory's own mtime, not the attempt directory's inside). */
+const age = (root: string, rel: string, mtime: Date): void => utimesSync(join(root, rel), mtime, mtime);
+
+/** 假 Run：ps 给两个 id、inspect 给构造好的容器表、rm 记下名字并成功。 / Fake Run: ps gives two ids, inspect the fabricated container table, rm records the name and succeeds. */
+const fakeRun = (out: string, rms: string[] = []): Run =>
+  (_cmd: string, args: string[]): TryResult => {
+    if (args[0] === "ps") return { ok: true, out: "id1\nid2" };
+    if (args[0] === "inspect") return { ok: true, out };
+    if (args[0] === "rm") {
+      rms.push(args[2] ?? "");
+      return { ok: true, out: "" };
+    }
+    return { ok: false, out: "" };
+  };
+
+/** 本仓库两个容器（在跑 / 已退出）+ 别的仓库的 sandcastle 容器 + 名字不匹配的容器 + created 的。 / Two of this repo's containers (running / exited) + another repo's sandcastle container + a name-mismatched one + a created one. */
+const inspectOut = (root: string): string =>
+  [
+    `sandcastle-1|running|${root}/.git,`,
+    `sandcastle-2|exited|${root}/.sandcastle/worktrees/sandcastle-issue-3,${root}/.git,`,
+    `sandcastle-4|running|/Users/me/dev/other/.git,`,
+    `postgres|running|${root}/data,`,
+    `sandcastle-6|created|${root}/.git,`,
+  ].join("\n");
+
+/** 建一个有有效格式租约、两票当前状态和五类候选 / 非候选文件的 root。 / Build a root with a valid-format lease, two tickets' current states, and candidate / non-candidate files of all five kinds. */
+const seeded = (): string => {
+  const root = tempDir();
+  writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-11-29T08:00:00.000Z", heartbeatAt: "2026-11-29T08:00:30.000Z" });
+  saveDeliveryState(root, state());
+  saveDeliveryState(root, state({ issue: "259", delivery: C, phase: "ended", phaseResult: "ok" }));
+  // 尝试历史：旧交付 B 的（好 JSON，回收）、坏 JSON 的（只按 mtime，回收）、.tmp- 残留（不碰）、当前交付 A 的（过期也不删）。
+  // Attempt history: old delivery B's (good JSON, reclaimed), a broken-JSON one (mtime only, reclaimed), a .tmp- leftover (untouched), current delivery A's (kept however old).
+  put(root, `.sandcastle/logs/deliveries/258/${B}-1.json`, JSON.stringify(state({ delivery: B })), OLD);
+  put(root, ".sandcastle/logs/deliveries/258/258-20261126000000-1.json", "{ 坏 JSON", OLD);
+  put(root, ".sandcastle/logs/deliveries/258/.tmp-258-20261125000000-1.json", "{}", OLD);
+  utimesSync(join(root, `.sandcastle/logs/deliveries/258/${A}-1.json`), OLD, OLD);
+  // 产物：当前交付（过期也不删）、旧交付（删）、14 天内的（不删）、#259 当前交付已结束（过期也不删）、无当前状态的票（删）、票目录下的普通文件（不碰）。
+  // Artifacts: the current delivery (kept however old), an old one (removed), one within 14 days (kept), #259's ended current delivery (kept), a ticket with no current state (removed), a plain file in a ticket directory (untouched).
+  put(root, `.sandcastle/artifacts/258/${A}/1/RESULT.md`, "# ok\n", OLD);
+  put(root, `.sandcastle/artifacts/258/${B}/1/RESULT.md`, "# old\n", OLD);
+  put(root, ".sandcastle/artifacts/258/258-2026112877777/1/RESULT.md", "# new\n", FRESH);
+  put(root, `.sandcastle/artifacts/259/${C}/1/RESULT.md`, "# ok\n", OLD);
+  put(root, ".sandcastle/artifacts/260/260-20261101000000/1/RESULT.md", "# x\n", OLD);
+  put(root, ".sandcastle/artifacts/258/plain.txt", "x", OLD);
+  // 产物候选看的是交付目录自身的 mtime，单独钉一遍。
+  // Artifact candidates read the delivery directory's own mtime; pin those separately.
+  age(root, `.sandcastle/artifacts/258/${A}`, OLD);
+  age(root, `.sandcastle/artifacts/258/${B}`, OLD);
+  age(root, ".sandcastle/artifacts/258/258-2026112877777", FRESH);
+  age(root, `.sandcastle/artifacts/259/${C}`, OLD);
+  age(root, ".sandcastle/artifacts/260/260-20261101000000", OLD);
+  // 日志：过期的 .log 和 errors.log.1（删）、新的 .log（不删）、usage.jsonl / *.json（不碰）。
+  // Logs: an over-aged .log and errors.log.1 (removed), a fresh .log (kept), usage.jsonl / *.json (untouched).
+  put(root, ".sandcastle/logs/implement-12-1.log", "x", OLD);
+  put(root, ".sandcastle/logs/gate-9.log", "x", FRESH);
+  put(root, ".sandcastle/logs/errors.log", "x", FRESH);
+  put(root, ".sandcastle/logs/errors.log.1", "x", OLD);
+  put(root, ".sandcastle/logs/usage.jsonl", "x", OLD);
+  put(root, ".sandcastle/logs/env.json", "x", OLD);
+  // 请求文件：当前交付在跑（不删）、旧交付被新交付取代（新的也删）、找不到交付超 14 天（删）、找不到交付且新（不删）。
+  // Request files: the running current delivery (kept), an old delivery superseded by a newer one (removed even fresh), an unknown delivery past 14 days (removed), an unknown fresh one (kept).
+  put(root, `.sandcastle/logs/requests/cancel-${A}`, "x", FRESH);
+  put(root, `.sandcastle/logs/requests/cancel-${B}`, "x", FRESH);
+  put(root, ".sandcastle/logs/requests/cancel-776-20260101000000", "x", OLD);
+  put(root, ".sandcastle/logs/requests/cancel-777-20260101000000", "x", FRESH);
+  return root;
+};
+
+/** 递归列 root 下全部相对路径，跑命令前后各拍一张快照（dry-run 只读的证明）。 / List every relative path under root recursively; snapshot before and after (the proof dry-run is read-only). */
+const snapshot = (root: string): string[] => {
+  const walk = (rel: string): string[] =>
+    readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(rel, e.name)) : [join(rel, e.name)]));
+  try {
+    return walk("");
+  } catch {
+    return [];
+  }
+};
+
+describe("gcPlan：回收策略（验收标准 1）", () => {
+  it("五类候选：超过 14 天且不是当前交付的产物 / 历史、过期日志、被取代或过期请求；14 天内、当前交付、usage.jsonl / *.json / .tmp- / 票目录普通文件都不在计划里", async () => {
+    const plan = await gcPlan(seeded(), deps());
+    expect(plan.map((c) => c.target).sort()).toEqual(
+      [
+        `.sandcastle/artifacts/258/${B}`,
+        ".sandcastle/artifacts/260/260-20261101000000",
+        ".sandcastle/logs/implement-12-1.log",
+        ".sandcastle/logs/errors.log.1",
+        `.sandcastle/logs/deliveries/258/${B}-1.json`,
+        ".sandcastle/logs/deliveries/258/258-20261126000000-1.json",
+        `.sandcastle/logs/requests/cancel-${B}`,
+        ".sandcastle/logs/requests/cancel-776-20260101000000",
+      ].sort(),
+    );
+    expect(plan.map((c) => c.kind).sort()).toEqual(["artifact", "artifact", "history", "history", "log", "log", "request", "request"]);
+    // 受保护的：14 天内的、当前交付的（产物和历史，即使过期）、数据文件、当前状态 deliveries/<票>.json。
+    // Protected: the within-14-days ones, the current deliveries' (artifacts and history, however old), data files, the current states deliveries/<issue>.json.
+    const targets = plan.map((c) => c.target);
+    for (const keep of [
+      `.sandcastle/artifacts/258/${A}`,
+      ".sandcastle/artifacts/258/258-2026112877777",
+      `.sandcastle/artifacts/259/${C}`,
+      ".sandcastle/artifacts/258/plain.txt",
+      ".sandcastle/logs/gate-9.log",
+      ".sandcastle/logs/errors.log",
+      ".sandcastle/logs/usage.jsonl",
+      ".sandcastle/logs/env.json",
+      ".sandcastle/logs/run.lock",
+      `.sandcastle/logs/deliveries/258/${A}-1.json`,
+      ".sandcastle/logs/deliveries/258/.tmp-258-20261125000000-1.json",
+      ".sandcastle/logs/deliveries/258.json",
+      ".sandcastle/logs/deliveries/259.json",
+      `.sandcastle/logs/requests/cancel-${A}`,
+      ".sandcastle/logs/requests/cancel-777-20260101000000",
+    ]) {
+      expect(targets).not.toContain(keep);
+    }
+  });
+
+  it("无有效租约：本仓库全部容器都进计划；别的仓库和名字不匹配的不进（验收标准 1）", async () => {
+    const root = tempDir(); // 没有 run.lock：读不到租约 = 无有效租约
+    const plan = await gcPlan(root, { ...deps({ alive: () => false }), run: fakeRun(inspectOut(root)), loadProject: async () => ({ customSandbox: false }) });
+    const containers = plan.filter((c) => c.kind === "container");
+    expect(containers.map((c) => c.target).sort()).toEqual(["sandcastle-1", "sandcastle-2", "sandcastle-6"]);
+    expect(new Set(containers.map((c) => c.reason))).toEqual(new Set(["无有效租约"]));
+  });
+
+  it("有效租约：只回收已退出的容器，运行中的不进计划（验收标准 1）", async () => {
+    const root = seeded();
+    const plan = await gcPlan(root, { ...deps(), run: fakeRun(inspectOut(root)), loadProject: async () => ({ customSandbox: false }) });
+    const containers = plan.filter((c) => c.kind === "container");
+    expect(containers.map((c) => c.target)).toEqual(["sandcastle-2"]);
+    expect(containers[0]?.reason).toBe("有效租约下已退出");
+  });
+
+  it("loadProject 抛错或 customSandbox：跳过容器（打印一行原因，不进计划、不抛）", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const broken = await gcPlan(seeded(), { ...deps(), loadProject: async () => { throw new Error("找不到 sandcastle.config.ts"); } });
+    expect(broken.filter((c) => c.kind === "container")).toEqual([]);
+    const custom = await gcPlan(seeded(), deps());
+    expect(custom.filter((c) => c.kind === "container")).toEqual([]);
+    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(text).toContain("跳过容器");
+  });
+
+  it("podman 列不出容器（ps 失败）：gc 不抛、打印跳过、没有容器候选", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const root = seeded();
+    const plan = await gcPlan(root, { ...deps(), run: () => ({ ok: false, out: "Cannot connect to Podman" }), loadProject: async () => ({ customSandbox: false }) });
+    expect(plan.filter((c) => c.kind === "container")).toEqual([]);
+    await expect(gc(["--dry-run"], root, { ...deps(), run: () => ({ ok: false, out: "" }), loadProject: async () => ({ customSandbox: false }) })).resolves.toBeUndefined();
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("跳过容器");
+  });
+
+  it("空 root：没有候选", async () => {
+    expect(await gcPlan(tempDir(), deps())).toEqual([]);
+  });
+
+  it("不连 forge、不加载 main：gc.ts 不 import forge / forges / main（验收标准 1）", () => {
+    const src = readFileSync(fileURLToPath(new URL("../src/gc.ts", import.meta.url)), "utf8");
+    expect(src).not.toMatch(/from "\.\/(forge|forges\/github|forges\/gitlab|main)\.ts"/);
+  });
+});
+
+describe("dry-run 与真实运行一致（验收标准 2）", () => {
+  it("同一 now 下 gcPlan 的 target 与 applyPlan 返回值相同，真删后这些路径不存在", async () => {
+    const root = seeded();
+    const now = Date.now();
+    const d = { ...deps(), run: fakeRun(inspectOut(root)), loadProject: async () => ({ customSandbox: false }) };
+    const plan = await gcPlan(root, { ...d, now });
+    const removed = applyPlan(root, plan, d);
+    expect(removed.sort()).toEqual(plan.map((c) => c.target).sort());
+    for (const c of plan) {
+      if (c.kind === "container") continue; // 容器走假 podman，本地本就没有
+      expect(existsSync(join(root, c.target))).toBe(false);
+    }
+  });
+
+  it("gc --dry-run：前后 snapshot 相同、假 Run 没收到 rm、输出列出候选（验收标准 2）", async () => {
+    const root = seeded();
+    const rms: string[] = [];
+    const before = snapshot(root);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await gc(["--dry-run"], root, { ...deps(), run: fakeRun(inspectOut(root), rms), loadProject: async () => ({ customSandbox: false }) });
+    expect(snapshot(root)).toEqual(before);
+    expect(rms).toEqual([]);
+    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(text).toContain(".sandcastle/logs/implement-12-1.log");
+    expect(text).toContain("sandcastle-2");
+    expect(text).not.toContain("无有效租约"); // 有效租约下 reason 是「有效租约下已退出」
+  });
+
+  it("gc 真实运行：容器走 podman rm -f、文件真删、当前交付和数据文件保留、打印清理数（验收标准 2）", async () => {
+    const root = seeded();
+    const rms: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await gc([], root, { ...deps({ alive: () => false }), run: fakeRun(inspectOut(root), rms), loadProject: async () => ({ customSandbox: false }) });
+    expect(rms.sort()).toEqual(["sandcastle-1", "sandcastle-2", "sandcastle-6"]);
+    for (const gone of [".sandcastle/logs/implement-12-1.log", ".sandcastle/logs/errors.log.1", `.sandcastle/artifacts/258/${B}`, `.sandcastle/logs/deliveries/258/${B}-1.json`, `.sandcastle/logs/requests/cancel-${B}`]) {
+      expect(existsSync(join(root, gone))).toBe(false);
+    }
+    for (const keep of [`.sandcastle/artifacts/258/${A}`, `.sandcastle/artifacts/259/${C}`, ".sandcastle/logs/usage.jsonl", ".sandcastle/logs/errors.log", ".sandcastle/logs/deliveries/258.json", `.sandcastle/logs/deliveries/258/${A}-1.json`]) {
+      expect(existsSync(join(root, keep))).toBe(true);
+    }
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("已清理 11/11");
+  });
+
+  it("没有候选时只提示、退出码 0（不抛）", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await gc(["--dry-run"], tempDir(), deps());
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("没有可回收");
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+});
+
+describe("英文文案", () => {
+  it("reason 和命令输出都有英文（setTermLanguage en）", async () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    const d = { hostname: "here", lease: { alive: () => false, procStart: () => "111" }, run: fakeRun(inspectOut(root)), loadProject: async () => ({ customSandbox: false }) };
+    const plan = await gcPlan(root, d);
+    expect(plan.find((c) => c.kind === "container")?.reason).toBe("no valid lease");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await gc(["--dry-run"], root, d);
+    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(text).toContain("gc candidates");
+    expect(text).not.toContain("exited under a valid lease"); // 无租约时 reason 是 no valid lease
+  });
+});

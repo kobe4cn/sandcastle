@@ -659,16 +659,29 @@ export function orphanContainers(containers: ContainerInfo[], roots: string[], s
  * sandpipe runs in this repo, so at startup (before this process has created any sandbox) all of this repo's containers are orphans; mid-run only stopped ones are removed, since running ones may be this process's live sandboxes.
  */
 export function removeOrphanContainers(root: string, stoppedOnly: boolean, run: Run = trySh): string[] {
+  const names = listOrphanContainers(root, stoppedOnly, run) ?? [];
+  return names.filter((name) => run("podman", ["rm", "-f", name], 60_000).ok);
+}
+
+/**
+ * 列出（不删）本仓库该回收的 sandcastle 容器（gc 的计划阶段用，#282）：ps → inspect → `orphanContainers`。
+ * ps 或 inspect 失败（podman 不可用、断连等）返回 `null`，让调用方区别「查不到」和「没有」；ps 输出为空（没有
+ * sandcastle 容器）返回 `[]`。
+ * List (without removing) this repository's reclaimable sandcastle containers (gc's planning phase, #282): ps →
+ * inspect → `orphanContainers`. A failed ps or inspect (podman unavailable, a dropped connection, …) returns `null`
+ * so the caller can tell "couldn't list" from "none"; an empty ps output (no sandcastle containers) returns `[]`.
+ */
+export function listOrphanContainers(root: string, stoppedOnly: boolean, run: Run = trySh): string[] | null {
   const ids = run("podman", ["ps", "-aq", "--filter", "name=^sandcastle-"], 60_000);
-  if (!ids.ok || !ids.out.trim()) return [];
+  if (!ids.ok) return null;
+  if (!ids.out.trim()) return [];
   const inspected = run(
     "podman",
     ["inspect", "--format", "{{.Name}}|{{.State.Status}}|{{range .Mounts}}{{.Source}},{{end}}", ...ids.out.split(/\s+/).filter(Boolean)],
     60_000,
   );
-  if (!inspected.ok) return [];
-  const names = orphanContainers(parseContainers(inspected.out), repoRoots(root), stoppedOnly);
-  return names.filter((name) => run("podman", ["rm", "-f", name], 60_000).ok);
+  if (!inspected.ok) return null;
+  return orphanContainers(parseContainers(inspected.out), repoRoots(root), stoppedOnly);
 }
 
 // ---------------------------------------------------------------------------
