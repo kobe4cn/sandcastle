@@ -24,10 +24,10 @@ const ENV_LOG = ".sandcastle/logs/env.jsonl";
 const LOCKFILES = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "uv.lock", "poetry.lock", "Cargo.lock", "go.sum"];
 
 /**
- * 一条环境指纹记录。字段一次定全：S06c（逐个沙箱记录）和 S06d（依赖缓存）只往里填值，不加新字段；
+ * 一条环境指纹记录。字段在 S06a 一次定全：S06c（逐个沙箱记录）只往里填值；S06d（依赖缓存）补了 `key`（Linux 缓存键）这一个字段。
  * 拿不到的字段不写（JSON 序列化时 undefined 属性自动省略）。
- * One environment fingerprint record. The fields are fixed once: S06c (per-sandbox records) and S06d (dependency caching) only fill in values and never add fields;
- * unavailable fields are omitted (JSON serialization drops undefined properties).
+ * One environment fingerprint record. The fields were fixed once in S06a: S06c (per-sandbox records) only fills in values; S06d (dependency caching) added exactly one field, `key` (the Linux cache key).
+ * Unavailable fields are omitted (JSON serialization drops undefined properties).
  */
 export type EnvRecord = {
   /** run 启动 / 单个沙箱。 / A run's startup / a single sandbox. */
@@ -43,6 +43,8 @@ export type EnvRecord = {
   lockHash?: string;
   cache?: "off" | "cold" | "hot";
   installMs?: number;
+  /** Linux 缓存键（S06d，#243）：配了 install.cache 且 arch / toolchain / lockHash 都拿得到才有；键带平台和架构，冷热对比按它分组。 / The Linux cache key (S06d, #243): present only with install.cache configured and arch / toolchain / lockHash all available; it carries the platform and arch, so cold/hot comparisons group by it. */
+  key?: string;
 };
 
 /**
