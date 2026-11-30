@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `sandpipe inspect` 读产物清单时支持从 S3 镜像补下载（S12a-2）：配了 `artifacts.s3` 且本地产物目录或清单缺失时，先从镜像下载回本地（`src/ops.ts` 的 `artifactChecks` 调 `src/artifact-mirror.ts` 的 `ensureLocal`），再照常过 `verifyManifest` 校验；项目配置尽力读——读不到就跳过补下载、其余行为与从前完全一样，下载失败只告警、照旧报校验失败。`report` 的补下载不在本条范围（#338）；不配 `artifacts.s3` 时一次 aws 命令都不跑。docs / README 中英同步。（closes #328）
+
 ## 0.3.14
 
 - 修 0.3.13 每张票一开工就失败（`Overlapping env keys between agent provider and sandbox provider`）：@ai-hero/sandcastle 0.14 起 agent 与沙箱两边的 env 不许有同名键，上下文预算和项目 env 改为只走容器级 env；prep 的沙箱补上上下文预算
