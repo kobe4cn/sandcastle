@@ -5,25 +5,41 @@
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { describe, expect, it, vi } from "vitest";
-import { describeLimitHit, limitedPodman, parseCounters, parseReap, REAP_SCRIPT, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
+import { ALIVE_SCRIPT, describeLimitHit, EXIT_GRACE_MS, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
 
-// 换 execFile（provider 内部 run 走它）：成功一律回 "ok"；execFileSync（只有退出清理用）只记参数不真跑；spawn 留真的（本文件不触发会真跑 podman 的路径）。
-// execFile is replaced (the provider's internal run goes through it): every call succeeds with "ok"; execFileSync (used only by exit cleanup)
-// just records its arguments without running anything; spawn stays real (this file never reaches a path that would really run podman).
+// 换 execFile（provider 内部 run 走它）：默认成功回 "ok"，`execReply` 可按参数改回复或报错；execFileSync（只有退出清理用）只记参数不真跑；
+// spawn 换成假进程（EventEmitter + PassThrough 管道 + kill spy），测试自己发 exit / close（#340）。
+// execFile is replaced (the provider's internal run goes through it): it succeeds with "ok" by default, and `execReply` can change the reply or
+// fail by arguments; execFileSync (used only by exit cleanup) just records its arguments; spawn becomes a fake process (EventEmitter +
+// PassThrough pipes + a kill spy) and tests emit exit / close themselves (#340).
 const podmanCalls = vi.hoisted(() => [] as string[][]);
 const syncCalls = vi.hoisted(() => [] as string[][]);
+const runOpts = vi.hoisted(() => [] as unknown[]);
+const execReply = vi.hoisted(() => ({ fn: undefined as ((args: string[]) => string | Error) | undefined }));
+const spawned = vi.hoisted(() => [] as { proc: import("node:events").EventEmitter & { stdout: import("node:stream").PassThrough; stderr: import("node:stream").PassThrough; kill: (s?: string) => boolean }; kills: string[] }[]);
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  const fake = (_cmd: string, args: string[], callback: (error: Error | null, stdout: string) => void) => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const fake = (_cmd: string, args: string[], opts: unknown, callback: (error: Error | null, stdout: string) => void) => {
     podmanCalls.push(args);
-    callback(null, "ok");
+    runOpts.push(opts);
+    const r = execReply.fn?.(args) ?? "ok";
+    if (r instanceof Error) callback(r, "");
+    else callback(null, r);
+  };
+  const fakeSpawn = () => {
+    const kills: string[] = [];
+    const proc = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: (s?: string) => (kills.push(s ?? "SIGTERM"), true) });
+    spawned.push({ proc, kills });
+    return proc;
   };
   const fakeSync = (_cmd: string, args: string[]) => {
     syncCalls.push(args);
     return "";
   };
-  return { ...actual, execFile: fake as unknown as typeof actual.execFile, execFileSync: fakeSync as unknown as typeof actual.execFileSync };
+  return { ...actual, execFile: fake as unknown as typeof actual.execFile, execFileSync: fakeSync as unknown as typeof actual.execFileSync, spawn: fakeSpawn as unknown as typeof actual.spawn };
 });
 
 
@@ -73,6 +89,11 @@ describe("describeLimitHit", () => {
   it("之后读不到且配了 PID 限额：报可能是进程数超限；没配不报", () => {
     expect(describeLimitHit({ oom: 0, pids: 0 }, undefined, limits)).toContain("可能是进程数到了上限 64");
     expect(describeLimitHit({ oom: 0, pids: 0 }, undefined, { memoryMb: 256 })).toBeUndefined();
+  });
+  it("容器已关闭（或正在关闭）时读不到计数不报；读得到时真实超限照报（#331）", () => {
+    expect(describeLimitHit({ oom: 0, pids: 0 }, undefined, limits, true)).toBeUndefined();
+    expect(describeLimitHit({ oom: 0, pids: 0 }, undefined, limits, false)).toContain("可能是进程数到了上限 64");
+    expect(describeLimitHit({ oom: 0, pids: 0 }, { oom: 1, pids: 0 }, limits, true)).toContain("内存超过上限 256 MiB");
   });
   it("英文文案", () => {
     setTermLanguage("en", {});
@@ -176,6 +197,130 @@ describe("trackContainer", () => {
       expect(syncCalls).toContainEqual(["rm", "-f", "--ignore", "sandpipe-preview-abc", "sandcastle-abc"]);
     } finally {
       once.mockRestore();
+    }
+  });
+});
+
+// exec 收尾（#340）：假 spawn + 假计时器，测宽限期、看门狗和只 settle 一次；#331 的 closing 走 handle 的 exec。
+// Exec teardown (#340): fake spawn + fake timers test the grace, the watchdog and settling once; #331's closing goes through the handle's exec.
+describe("limitedPodman 的 exec 收尾（#331、#340）", () => {
+  type Box = { exec: (c: string) => Promise<{ stdout: string; stderr: string; exitCode: number }>; close: () => Promise<void> };
+  const co: BindMountCreateOptions = { hostRepoPath: "/h/repo", worktreePath: "/h/wt", mounts: [{ hostPath: "/h/wt", sandboxPath: "/home/agent/workspace" }], env: {} };
+  const make = async (o: { pids?: number } = {}) => {
+    const box = await (limitedPodman(o) as unknown as { create: (o: BindMountCreateOptions) => Promise<Box> }).create(co);
+    spawned.length = 0;
+    return box;
+  };
+  const isAlive = (args: string[]) => args.includes(ALIVE_SCRIPT);
+
+  it("ALIVE_SCRIPT 跳过僵尸和 PID 1，按 pid 文件的进程组或 SANDPIPE_EXEC 认；parseAlive 读不懂返回 undefined", () => {
+    expect(ALIVE_SCRIPT).toContain('[ "$1" = Z ] && continue');
+    expect(ALIVE_SCRIPT).toContain('[ "$p" = 1 ] && continue');
+    expect(ALIVE_SCRIPT).toContain("/tmp/.sandpipe/$id.pid");
+    expect(ALIVE_SCRIPT).toContain('grep -qx "SANDPIPE_EXEC=$id"');
+    expect(parseAlive("ALIVE 0\n")).toBe(0);
+    expect(parseAlive("x\nALIVE 3")).toBe(3);
+    expect(parseAlive("podman exec failed")).toBeUndefined();
+  });
+
+  it("宿主机 podman 辅助调用都带超时，超时用 SIGKILL", async () => {
+    runOpts.length = 0;
+    await make();
+    expect(runOpts.length).toBeGreaterThan(0);
+    for (const o of runOpts) expect(o).toEqual({ timeout: RUN_TIMEOUT_MS, killSignal: "SIGKILL" });
+  });
+
+  it("只发 exit 不发 close：宽限期后按退出码返回", async () => {
+    vi.useFakeTimers();
+    try {
+      const box = await make();
+      const p = box.exec("true");
+      await vi.advanceTimersByTimeAsync(0);
+      spawned[0]!.proc.stdout.write("hi");
+      spawned[0]!.proc.emit("exit", 3);
+      await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS - 1);
+      let done = false;
+      void p.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await p).toEqual({ stdout: "hi", stderr: "", exitCode: 3 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("close 先到：只返回一次，之后的宽限期和看门狗不再动它", async () => {
+    vi.useFakeTimers();
+    try {
+      const box = await make();
+      const p = box.exec("true");
+      await vi.advanceTimersByTimeAsync(0);
+      spawned[0]!.proc.emit("exit", 0);
+      spawned[0]!.proc.emit("close", 0);
+      expect(await p).toEqual({ stdout: "", stderr: "", exitCode: 0 });
+      podmanCalls.length = 0;
+      await vi.advanceTimersByTimeAsync(EXIT_GRACE_MS + PROBE_MS * 3);
+      expect(podmanCalls.filter(isAlive)).toHaveLength(0);
+      expect(spawned[0]!.kills).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("看门狗：连续两次探测为 0 就 SIGKILL 掉 podman exec，返回非零并在 stderr 写 timed out；探测一次 0 不判死", async () => {
+    vi.useFakeTimers();
+    execReply.fn = (args) => (isAlive(args) ? "ALIVE 0" : "ok");
+    try {
+      const box = await make();
+      const p = box.exec("claude");
+      await vi.advanceTimersByTimeAsync(PROBE_MS);
+      expect(spawned[0]!.kills).toEqual([]);
+      await vi.advanceTimersByTimeAsync(PROBE_MS);
+      const r = await p;
+      expect(spawned[0]!.kills).toEqual(["SIGKILL"]);
+      expect(r.exitCode).toBe(137);
+      expect(r.stderr).toMatch(/\[sandpipe\] .*timed out/);
+      expect(r.stderr).not.toMatch(/SIGTERM|SIGINT|runPolicy\./);
+    } finally {
+      execReply.fn = undefined;
+      vi.useRealTimers();
+    }
+  });
+
+  it("看门狗：探测失败（podman 卡死或报错）只算未知，不判死", async () => {
+    vi.useFakeTimers();
+    execReply.fn = (args) => (isAlive(args) ? new Error("timed out") : "ok");
+    try {
+      const box = await make();
+      const p = box.exec("claude");
+      await vi.advanceTimersByTimeAsync(PROBE_MS * 5);
+      expect(spawned[0]!.kills).toEqual([]);
+      spawned[0]!.proc.emit("close", 0);
+      expect((await p).exitCode).toBe(0);
+    } finally {
+      execReply.fn = undefined;
+      vi.useRealTimers();
+    }
+  });
+
+  it("close() 之后结束的 exec 读不到计数不报 PID 超限；没关闭时照旧报（#331）", async () => {
+    execReply.fn = (args) => (args.includes("sh") && args.some((a) => a.includes("pids.events")) ? new Error("no such container") : "ok");
+    try {
+      let box = await make({ pids: 64 });
+      let p = box.exec("x");
+      await new Promise((r) => setTimeout(r, 0));
+      await box.close();
+      spawned[0]!.proc.emit("close", 1);
+      expect((await p).stderr).not.toContain("[sandpipe]");
+
+      box = await make({ pids: 64 });
+      p = box.exec("x");
+      await new Promise((r) => setTimeout(r, 0));
+      spawned[0]!.proc.emit("close", 1);
+      expect((await p).stderr).toContain("可能是进程数到了上限 64");
+    } finally {
+      execReply.fn = undefined;
     }
   });
 });
