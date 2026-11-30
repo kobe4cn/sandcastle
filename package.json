@@ -49,13 +49,13 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@ai-hero/sandcastle": "^0.12.0"
+    "@ai-hero/sandcastle": "^0.14.1"
   },
   "devDependencies": {
     "@types/node": "^22",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.0",
-    "esbuild": "^0.28.2"
+    "vitest": "^3.2.0"
   }
 }

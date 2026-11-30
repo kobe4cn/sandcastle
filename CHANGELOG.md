@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 依赖 @ai-hero/sandcastle 升到 0.14.1（#220）：修掉 agent 打出 COMPLETE 后挂住、被空闲超时判失败的问题；宿主机 git 不再跑仓库 hook。上游已有 memory / pidsLimit，但没有 --init、超限计数和超时收割，仓库内 Podman provider 保留。
+
 ## 0.3.12
 
 升级注意：
