@@ -9,7 +9,7 @@ import { hostname } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { egressNames } from "../src/sandbox/network.ts";
 import { createTenants, dropTenants, ensureServices, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, type ExecStdin, type RunningServices, type Tenant } from "../src/sandbox/services.ts";
-import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, type ResolvedServices } from "../src/services.ts";
+import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, tenantName, type ResolvedServices } from "../src/services.ts";
 import { redactKnown } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -278,6 +278,32 @@ describe("createTenants / dropTenants", () => {
     expect(seen[1]).toContain("rd-c AUTH");
     expect(seen[2]).toContain("pg-c DROP DATABASE");
     expect(seen[2]).toContain("WITH (FORCE)");
+  });
+
+  it("pg 建租户失败时，这个还没建完的租户也回收（角色可能已建好，DROP 带 IF EXISTS 兜底），redis 不碰", async () => {
+    const r = execRig({ container: "pg-c", nth: 1 });
+    const name = tenantName({ repo: REPO, issue: "317", now: T0, rand: "00aa" });
+    await expect(createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })).rejects.toThrow("exec pg-c failed");
+    // 第二次调用是回滚：同一个租户名跑 pgDropSql（DROP DATABASE IF EXISTS … WITH (FORCE) + DROP ROLE IF EXISTS）。
+    // The second call is the rollback: the same tenant name through pgDropSql (DROP DATABASE IF EXISTS … WITH (FORCE) + DROP ROLE IF EXISTS).
+    expect(r.calls.map((c) => c.container)).toEqual(["pg-c", "pg-c"]);
+    expect(r.calls[1]!.input).toBe(pgDropSql(name));
+    expect(r.calls.some((c) => c.container === "rd-c")).toBe(false);
+  });
+
+  it("失败抛的错写明哪个服务、哪一步（建租户），原文附在后面", async () => {
+    const r = execRig({ container: "rd-c", nth: 1 });
+    const err = await createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })
+      .then(() => undefined, (e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("redis");
+    expect(err!.message).toContain("建租户");
+    expect(err!.message).toContain("exec rd-c failed");
+    const pg = execRig({ container: "pg-c", nth: 1 });
+    const err2 = await createTenants(pg.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })
+      .then(() => undefined, (e: unknown) => e as Error);
+    expect(err2!.message).toContain("postgres");
+    expect(err2!.message).toContain("建租户");
   });
 
   it("dropTenants：单个失败只警告、继续删下一个，不抛错", async () => {

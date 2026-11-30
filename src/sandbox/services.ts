@@ -231,28 +231,49 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
   // The two services' tenants share one name (no clash across services); each password is generated on its own.
   const name = tenantName({ repo: o.repo, issue: o.issue, now: o.now, rand });
   const tenants: Tenant[] = [];
+  // 正在执行的那一步（S07d）：kind 进报错；pg 的租户还要进回滚列表——它的 SQL 分多条语句，角色建好、后面的语句
+  // 失败时这个租户还不在 tenants 里，不带上角色就留下了（pgDropSql 带 IF EXISTS，重复删安全）。redis 的 ACL 是
+  // 单条命令，失败时什么都没建，不用带。
+  // The step in flight (S07d): kind feeds the error; a postgres tenant also joins the rollback list — its SQL is several
+  // statements, and with the role created but a later statement failed the tenant isn't in tenants yet, so without it the
+  // role would survive (pgDropSql is IF EXISTS, re-dropping is safe). Redis's ACL is a single command that creates nothing
+  // on failure and needs no such treatment.
+  let doing: { kind: ServiceKind; tenant?: Tenant } | undefined;
   try {
     const pg = running.containers.postgres;
     const pgCfg = cfg.postgres;
     if (pg !== undefined && pgCfg !== undefined) {
       const password = newPassword();
       registerSecret(password);
+      const tenant: Tenant = { kind: "postgres", name, password, env: tenantEnv("postgres", pgCfg, { host: pg.host, name, password }) };
+      doing = { kind: "postgres", tenant };
       await exec(pg.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgTenantSql(name, password));
-      tenants.push({ kind: "postgres", name, password, env: tenantEnv("postgres", pgCfg, { host: pg.host, name, password }) });
+      tenants.push(tenant);
+      doing = undefined;
     }
     const rd = running.containers.redis;
     const rdCfg = cfg.redis;
     if (rd !== undefined && rdCfg !== undefined) {
       const password = newPassword();
       registerSecret(password);
+      const tenant: Tenant = { kind: "redis", name, password, env: tenantEnv("redis", rdCfg, { host: rd.host, name, password }) };
+      doing = { kind: "redis" };
       await exec(rd.name, ["redis-cli"], `AUTH sp_admin ${rd.adminPassword}\n${redisTenantAcl(name, password)}`);
-      tenants.push({ kind: "redis", name, password, env: tenantEnv("redis", rdCfg, { host: rd.host, name, password }) });
+      tenants.push(tenant);
+      doing = undefined;
     }
     return tenants;
   } catch (e) {
-    // 中途失败按已完成的步骤逆序删掉（ADR 0011），然后原样抛错。 / A mid-way failure drops the finished tenants in reverse order (ADR 0011) and rethrows the original error.
-    await dropTenants(exec, running, [...tenants].reverse());
-    throw e;
+    // 中途失败按已完成的步骤逆序删掉（ADR 0011）：失败中的 pg 租户排最前（最新），已建好的跟在后面逆序。
+    // 报错写明哪个服务、哪一步，原文过 redactKnown 后附上。
+    // A mid-way failure drops the steps in reverse order (ADR 0011): the in-flight postgres tenant first (the newest),
+    // the finished ones after it in reverse. The error names the service and step, appending the original text through redactKnown.
+    await dropTenants(exec, running, doing?.tenant === undefined ? [...tenants].reverse() : [...tenants, doing.tenant].reverse());
+    const orig = redactKnown(e instanceof Error ? e.message : String(e));
+    throw new Error(t(
+      `给 ${doing?.kind} 建租户一步失败（已按逆序回滚已建好的租户）：${orig}`,
+      `the tenant-creation step for ${doing?.kind} failed (finished tenants rolled back in reverse order): ${orig}`,
+    ));
   }
 }
 
