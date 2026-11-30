@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- docs/config 中英两份 `runPolicy` 一行补「边界」：runPolicy 降低的是单机误操作和凭据泄露风险，不是强多租户隔离，doctor 带 ⚠ 和标不支持 / 未验证的项就是还没落实的部分（M1 出口第 5 条，refs #222）。
+
 - onboard 生成的配置给 review / re-review 配 `credentials.deny` 去掉 forge token（S05d5e，#268 之五）：`src/onboard.ts` 的 `configSource` 在 `allow: { gate: [] }` 之外再写 `deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] }`（GitLab 上是 `GITLAB_TOKEN`，键名提成 `tokenKey` 与 gate 注释共用），并附中英注释说明原因——票正文、评论和 PR 意见由编排器在宿主机读好注入、代拍板评论由编排器代发、push 由宿主机做，这两个会话用不到 forge token；回滚方法是删掉 deny。已接入项目的配置不动、不受影响。docs/config、docs/onboarding-checklist 中英同步。（closes #312）
 
 - 共享服务容器（S07b、#210 之二、ADR 0011）：声明了 `isolation.services` 时 `sandpipe run` 启动会起一套共享容器并接项目网络——internal 模式接出口网络，default 模式建 `sandpipe-svc-<仓库路径哈希>` 普通网络、沙箱也改接它（`src/sandbox/services.ts` 的 `ensureServices`，main.ts 在 gate.services 预检后接线，容器打 `sandpipe.repo` / `sandpipe.owner` / `sandpipe.service` label、`--network-alias postgres` / `redis`，控制进程退出时 `podman rm -f`）。起好每秒轮询就绪（postgres `pg_isready -h 127.0.0.1`、redis 等 `PONG`，最多 60 秒，超时报错带容器日志尾部），就绪后经 stdin 做管理员初始化（`pgInitSql` / `redisInitAcl`；管理员密码内存里生成、登记脱敏，除 postgres 的 `-e POSTGRES_PASSWORD` 外不进命令行）。没声明服务时行为逐字不变；每票租户在下一分片。docs/config 中英同步。（closes #315）
