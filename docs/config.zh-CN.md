@@ -202,6 +202,16 @@ WantedBy=default.target
 </plist>
 ```
 
+## 迁移与回滚
+
+控制进程换机器（Mac 和 Linux 主机互换），或回退到旧版本时，按下面的顺序做。业务进度以票上的标记为准，本地状态只是加速恢复（ADR 0009）。
+
+1. **先停旧的**：停服务（`systemctl --user stop sandpipe` 或 `launchctl unload …`），等它退出（退出码 143，运行锁随之释放）。运行锁只防同一台机器上的第二个实例，**两台机器同时跑同一个项目它防不住**，一定要先停再起。
+2. **带上本地状态（可选）**：把 `.sandcastle/logs/`（交付状态、产物、事件）拷到新机器的同一路径。不拷也行：进行中的票按票上的交付开始标记续用同一交付，本地状态缺失时重新验证（不复用过期评审，门槛重跑）；配了 `artifacts.s3` 的产物从 S3 补回。
+3. **凭据**：`.sandcastle/.env` 不进仓库，要单独放到新机器上；Daytona 等托管沙箱的密钥放新机器的 `~/.config/sandpipe/`。
+4. **起新的**：在新机器上建好镜像，跑 `sandpipe doctor`，再启动服务。已经建好的 PR 会被沿用（按分支查 forge），不会重复建。旧机器上没推送的实现提交会丢，这张票从实现阶段重跑。
+5. **回退版本**：把服务里的 `sandpipe@<版本>` 改回旧版本再启动。0.3.x 之间的本地状态格式兼容（S14 演练：0.3.16 建好 PR 后崩溃，换 0.3.15 续用同一交付和原 PR，正常合并）。
+
 ## 模型
 
 每个阶段用哪些档案写在 `.sandcastle/models.json`（每个阶段一个有序的档案列表、撞限额时换下一个，档案带 model、effort、env；当前的选择看 `sandpipe doctor`）。无论哪个档案，沙箱里的每条 claude 命令都关掉了 Claude Code 自带的提交 / PR 署名：`--settings '{"includeCoAuthoredBy":false,"attribution":{"commit":"","pr":""}}'`，优先级高于项目自己的 `.claude/settings.json`，在那里改不回来。提交和 PR 因此不带模型名的 `Co-Authored-By` 署名；不这么做的话，别家档案（把 `opus` 经 `ANTHROPIC_BASE_URL` 转到别家）的提交仍会被署名成 Anthropic 的模型，因为 Claude Code 只看得到别名。各阶段实际用的档案 / 模型记在 PR 正文的 Usage 表里。
