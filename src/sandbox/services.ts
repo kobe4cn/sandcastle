@@ -11,11 +11,11 @@
 // password via -e POSTGRES_PASSWORD (visible only to the host's podman inspect, not to sandboxes) and redis gets its ACL text via stdin —
 // neither ever lands on a command line. Per-ticket tenants (databases / roles, ACL users) are S07c's business; this module only manages
 // the container layer.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { newPassword, pgInitSql, redisInitAcl, type ResolvedServices, type ServiceKind } from "../services.ts";
-import { registerSecret } from "../redact.ts";
+import { redactKnown, registerSecret } from "../redact.ts";
 import { t } from "../term.ts";
 import { egressNames, type NetworkMode } from "./network.ts";
 
@@ -103,9 +103,29 @@ let started: Promise<RunningServices> | undefined;
 export function ensureServices(podman: Podman, o: EnsureServicesOptions): Promise<RunningServices> {
   started ??= startServices(podman, o).catch((e: unknown) => {
     started = undefined;
-    throw e;
+    // podman 的报错可能带整条命令行（execFile 的 Command failed: podman run … -e POSTGRES_PASSWORD=<管理员密码>），顶层原样打 e.message：
+    // 这里统一过 redactKnown（密码在 run 之前已登记），注入的 podman / exec 怎么报错都不会把密码带出去。
+    // podman errors may carry the whole command line (execFile's Command failed: podman run … -e POSTGRES_PASSWORD=<admin password>) and the
+    // top level prints e.message verbatim: run it through redactKnown here (the password is registered before run), whatever the injected podman / exec throws.
+    throw new Error(redactKnown(e instanceof Error ? e.message : String(e)));
   });
   return started;
+}
+
+/**
+ * 默认的 Podman 实现（main 注入 ensureServices）：execFile 跑 podman，非零退出抛双语错误。error.message 带整条命令行，可能含
+ * -e POSTGRES_PASSWORD=<管理员密码>，所以先过 redactKnown 再拼进错误。
+ * The default Podman (main injects it into ensureServices): runs podman via execFile and throws a bilingual error on a non-zero exit.
+ * error.message carries the whole command line, possibly including -e POSTGRES_PASSWORD=<admin password>, so it goes through redactKnown first.
+ */
+export function podmanRun(args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("podman", args, (error, stdout) => {
+      if (!error) return resolve(String(stdout));
+      const msg = redactKnown(error.message);
+      reject(new Error(t(`podman ${args[0]} 失败：${msg}`, `podman ${args[0]} failed: ${msg}`)));
+    });
+  });
 }
 
 /** 测试用：清掉进程级的服务缓存。 / For tests: drop the per-process services cache. */

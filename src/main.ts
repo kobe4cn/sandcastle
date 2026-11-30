@@ -75,7 +75,6 @@
 //        SANDCASTLE_ONLY=328,329 npx tsx <this repo>/src/main.ts   only these tickets (trial runs, reruns)
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
-import { execFile } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -130,7 +129,7 @@ import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandb
 import { phaseCredentials } from "./sandbox/credentials.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
-import { ensureServices, hasDeclaredServices, type RunningServices } from "./sandbox/services.ts";
+import { ensureServices, hasDeclaredServices, podmanRun, type RunningServices } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -3835,12 +3834,6 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
   const problem = await servicesProblem(project.gate.services ?? [], probeTcp);
   if (problem) throw new Error(problem);
 }
-/** 起共享服务容器的 podman 调用（ensureServices 注入）：非零退出抛错。 / The podman call injected into ensureServices: a non-zero exit throws. */
-const podmanRun = (args: string[]): Promise<string> =>
-  new Promise((resolve, reject) => {
-    execFile("podman", args, (error, stdout) =>
-      (error ? reject(new Error(t(`podman ${args[0]} 失败：${error.message}`, `podman ${args[0]} failed: ${error.message}`))) : resolve(String(stdout))));
-  });
 // 共享服务容器（S07b、#315、ADR 0011）：声明 isolation.services 时启动起一套共享容器（网络、label、就绪检查、管理员初始化都在
 // ensureServices 里），起好就 trackContainer 登记，进程退出时统一 podman rm -f。internal 模式接出口网络；default 模式建
 // sandpipe-svc-* 普通网络，沙箱也改接它——profile.ts 给 limitedPodman 的名字同用 process.cwd() 算，两边必须一致。失败直接抛，顶层退出码就是 1。

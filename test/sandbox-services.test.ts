@@ -169,4 +169,22 @@ describe("ensureServices", () => {
     const ok2 = await ensureServices(r.podman, { hostRepoPath: REPO, services: { postgres: BOTH.postgres! }, networkMode: "default", exec: r.exec, sleep: r.sleep });
     expect(ok2.containers.postgres!.name).toBe(pgName);
   });
+
+  it("podman run 失败的错误信息里带了管理员密码（execFile 的 Command failed: podman run … -e POSTGRES_PASSWORD=…）：拒绝时已脱敏", async () => {
+    const r = rig();
+    let pw = "";
+    const failing: typeof r.podman = async (args) => {
+      if (args[0] === "run") {
+        pw = args.find((a) => a.startsWith("POSTGRES_PASSWORD="))!.slice("POSTGRES_PASSWORD=".length);
+        throw new Error(`Command failed: podman ${args.join(" ")}\nError: image not known`);
+      }
+      return r.podman(args);
+    };
+    const err = await ensureServices(failing, { hostRepoPath: REPO, services: { postgres: BOTH.postgres! }, networkMode: "default", exec: r.exec, sleep: r.sleep })
+      .then(() => undefined, (e: unknown) => e as Error);
+    expect(pw.length).toBeGreaterThan(0);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("image not known");
+    expect(err!.message).not.toContain(pw);
+  });
 });
