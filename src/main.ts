@@ -90,7 +90,7 @@ import { BudgetExceeded, daySpend, nextLocalMidnight, ticketSpend } from "./budg
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, newlySplit, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -3825,12 +3825,17 @@ async function schedule(): Promise<ScheduleResult> {
   if (issues.length === 0) {
     // 这次 prep 拆出的子票还没 prep 过（下次才看到），这时不能当作没活可做。
     // 只认这次新出现的票：留在 toPrep 里的票（如等 blocker）下次仍不会有新票。
+    // 带 needs-triage 的票（等维护者确认）进不了 toPrep，不算新拆出的子票，否则每轮都立即重排（#329）。
     // Children split off by this prep haven't been prepped yet (they're seen next pass), so this can't count as having nothing to do.
     // Only tickets that newly appeared count: tickets left in toPrep (e.g. waiting on blockers) won't yield new ones next time either.
+    // Tickets with needs-triage (waiting for a maintainer) never enter toPrep and don't count as newly split, or every pass would reschedule immediately (#329).
     const prepped = new Set(toPrep.map((issue) => issue.number));
-    const split = listIssues([LABEL.picked], [LABEL.prepped, LABEL.prOpen, LABEL.stuck])
-      .filter((issue) => allowed(issue.number) && !prepped.has(issue.number));
-    const children = split.map((issue) => `#${issue.number}`);
+    const split = newlySplit(
+      listIssues([LABEL.picked], [LABEL.prepped, LABEL.prOpen, LABEL.stuck]).filter((issue) => allowed(issue.number)),
+      prepped,
+      [LABEL.needsTriage],
+    );
+    const children = split.map((n) => `#${n}`);
     if (split.length > 0) console.log(t(`拆出了子票 ${children.join("、")}，马上 prep。`, `Split off ${children.join(", ")}; prepping them now.`));
     return { started: 0, split: split.length > 0 && prepLimitedUntil === undefined, prepLimitedUntil };
   }

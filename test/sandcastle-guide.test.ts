@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenToEndorse, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, parentOf, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenToEndorse, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, parentOf, splitChildren } from '../src/guide.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
 
@@ -156,6 +156,28 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
     const parentBody = ['## Split into', '', '- [ ] #301'].join('\n');
     const children = [{ number: 301, body: '## Parent\n\n#300\n', author: { login: 'someone', bot: false } }];
     expect(childrenToEndorse(300, parentBody, children, undefined)).toEqual([]);
+  });
+});
+
+describe('prep 拆出的新子票 newlySplit', () => {
+  const issue = (number: number, labels: string[]) => ({ number, labels });
+
+  it('新出现、不带 held 标签的票返回（可信子票仍触发立即再调度）', () => {
+    expect(newlySplit([issue(330, ['Sandcastle']), issue(331, ['Sandcastle'])], new Set(), ['needs-triage'])).toEqual([330, 331]);
+  });
+
+  it('带 needs-triage 的票不返回（等维护者确认，不算新拆出的子票，否则调度每轮空转重排）', () => {
+    expect(newlySplit([issue(328, ['Sandcastle', 'needs-triage'])], new Set(), ['needs-triage'])).toEqual([]);
+  });
+
+  it('在 prepped 里的票不返回（这轮已经进过 prep 列表，不是新票）', () => {
+    expect(newlySplit([issue(329, ['Sandcastle'])], new Set([329]), ['needs-triage'])).toEqual([]);
+  });
+
+  it('混合时只返回新出现又没被挡的票，保持输入顺序', () => {
+    const issues = [issue(328, ['Sandcastle', 'needs-triage']), issue(329, ['Sandcastle']), issue(330, ['Sandcastle', 'sandcastle:stuck'])];
+    expect(newlySplit(issues, new Set([329]), ['needs-triage', 'sandcastle:stuck'])).toEqual([]);
+    expect(newlySplit(issues, new Set(), ['needs-triage', 'sandcastle:stuck'])).toEqual([329]);
   });
 });
 
