@@ -1,13 +1,19 @@
 // 静态报告（S11b，#287）：renderReport 把 #286 的产物索引渲染成一份本地 HTML（票 → 交付 → 尝试、失败事件表、
 // 截图相对路径引用、日志链接），report 命令解析票号、空数据不写文件、结束时打印报告路径。
-// 数据文本全部转义，越出 root 的绝对路径不渲染成 href / src。
+// 数据文本全部转义，越出 root 的绝对路径不渲染成 href / src。report 现在是 async：配了 artifacts.s3 时尽力读
+// 项目配置、建索引前从 S3 镜像补下载本地缺的交付（S12a-3，#338），测试都注入抛错的 loadProject，避免动态读到
+// 本仓库真实的 .sandcastle 配置。
 // The static report (S11b, #287): renderReport turns #286's delivery index into one local HTML (issue → delivery →
 // attempt, the failure-event table, screenshots referenced by relative path, log links), and the report command
 // parses the issue number, writes nothing when there's no data and prints the report path when done.
-// All data text is escaped, and an absolute path escaping root never becomes an href / src.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// All data text is escaped, and an absolute path escaping root never becomes an href / src. report is async now: with
+// artifacts.s3 set it reads the project config best-effort and backfills deliveries missing locally from the S3 mirror
+// before building the index (S12a-3, #338); tests inject a throwing loadProject so this repo's real .sandcastle
+// config is never read dynamically.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildManifest, localArtifactStore } from "../src/artifacts.ts";
 import type { DeliveryState } from "../src/delivery-state.ts";
@@ -39,6 +45,14 @@ const file = (root: string, rel: string, content = "x") => {
 
 /** 报告输出目录（report() 用同一个）。 / The report output directory (the one report() uses). */
 const outDir = (root: string) => join(root, ".sandcastle", "logs", "reports");
+
+/** 抛错的 loadProject：注入它，避免 report 动态读到本仓库真实的 .sandcastle 配置。 / A throwing loadProject: injected so report never dynamically reads this repo's real .sandcastle config. */
+const noConfig = async (): Promise<never> => {
+  throw new Error("no project config in tests");
+};
+
+/** 耗时文案由 deliveryAgeMs 的 Date.now 推出，两次渲染可能差一个刻度，比较 HTML 前剥掉。 / The age text is derived from deliveryAgeMs's Date.now and can straddle a tick between two renders; strip it before comparing HTML. */
+const withoutAge = (html: string) => html.replace(/ <small>\((?:耗时|age) [^<]*<\/small>/g, "");
 
 /** 一份最小可用的交付状态。 / A minimal usable delivery state. */
 const state = (issue: string, delivery: string, attempt: number, extra: Partial<DeliveryState> = {}): DeliveryState => ({
@@ -179,21 +193,21 @@ describe("renderReport", () => {
 });
 
 describe("report", () => {
-  it("带票号写 <票号>.html、不带写 all.html，打印报告路径、退出码 0（验收标准 1）", () => {
+  it("带票号写 <票号>.html、不带写 all.html，打印报告路径、退出码 0（验收标准 1）", async () => {
     const root = tmp();
     const d = "12-20261129040506";
     stockAttempt(root, "12", d, 1);
     saveState(root, state("12", d, 1));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    report(["12"], root);
+    await report(["12"], root, { loadProject: noConfig });
     expect(existsSync(join(outDir(root), "12.html"))).toBe(true);
     expect(process.exitCode ?? 0).toBe(0);
-    report([], root);
+    await report([], root, { loadProject: noConfig });
     expect(existsSync(join(outDir(root), "all.html"))).toBe(true);
     expect(String(log.mock.calls.at(-1)?.[0])).toContain("all.html");
   });
 
-  it("事件行的可选字段类型不对（exitCode 是 <script> 字符串、evidence 是数字）：整行跳过，不抛错、退出码不是 1、HTML 里没有 <script>（验收标准 2）", () => {
+  it("事件行的可选字段类型不对（exitCode 是 <script> 字符串、evidence 是数字）：整行跳过，不抛错、退出码不是 1、HTML 里没有 <script>（验收标准 2）", async () => {
     const root = tmp();
     const d = "5-20261129040506";
     stockAttempt(root, "5", d, 1);
@@ -204,52 +218,52 @@ describe("report", () => {
       ev({ issue: "5", delivery: d, attempt: 1, reason: "good line" }),
     ]);
     vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(() => report([], root)).not.toThrow();
+    await expect(report([], root, { loadProject: noConfig })).resolves.toBeUndefined();
     expect(process.exitCode ?? 0).not.toBe(1);
     const html = readFileSync(join(outDir(root), "all.html"), "utf8");
     expect(html).not.toContain("<script>");
     expect(html).toContain("good line");
   });
 
-  it("票号不是数字：报错、退出码 1、不写文件（验收标准 1）", () => {
+  it("票号不是数字：报错、退出码 1、不写文件（验收标准 1）", async () => {
     const root = tmp();
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    report(["abc"], root);
+    await report(["abc"], root, { loadProject: noConfig });
     expect(process.exitCode).toBe(1);
     expect(String(err.mock.calls[0]?.[0])).toContain("票号");
     expect(log).not.toHaveBeenCalled();
     expect(existsSync(outDir(root))).toBe(false);
   });
 
-  it("空 root：打印提示、退出码 0、不写文件（验收标准 1）", () => {
+  it("空 root：打印提示、退出码 0、不写文件（验收标准 1）", async () => {
     const root = tmp();
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    report([], root);
+    await report([], root, { loadProject: noConfig });
     expect(process.exitCode ?? 0).toBe(0);
     expect(String(log.mock.calls[0]?.[0])).toContain("没有");
     expect(existsSync(outDir(root))).toBe(false);
   });
 
-  it("英文提示：非数字票号和空数据都按 termLanguage 输出（验收标准 3）", () => {
+  it("英文提示：非数字票号和空数据都按 termLanguage 输出（验收标准 3）", async () => {
     setTermLanguage("en", {});
     const root = tmp();
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    report(["abc"], root);
+    await report(["abc"], root, { loadProject: noConfig });
     expect(String(err.mock.calls[0]?.[0])).toContain("digits");
-    report([], root);
+    await report([], root, { loadProject: noConfig });
     expect(String(log.mock.calls[0]?.[0])).toContain("No local data to report");
   });
 
-  it("会话日志里有已知凭据的原值：逐处报「文件:行:列 键名」、退出码 1、不写报告文件，输出不含值（验收标准 1）", () => {
+  it("会话日志里有已知凭据的原值：逐处报「文件:行:列 键名」、退出码 1、不写报告文件，输出不含值（验收标准 1）", async () => {
     const root = tmp();
     const d = "12-20261129040506";
     stockAttempt(root, "12", d, 1);
     saveState(root, state("12", d, 1));
     file(root, join(".sandcastle", "logs", "sandcastle-issue-12-implement-12-1.log"), `token ${TOKEN} 泄了`);
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    report(["12"], root, { secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
+    await report(["12"], root, { loadProject: noConfig, secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
     expect(process.exitCode).toBe(1);
     const lines = err.mock.calls.map((c) => String(c[0]));
     expect(lines.some((l) => /sandcastle-issue-12-implement-12-1\.log:1:\d+ FAKE_TOKEN/.test(l))).toBe(true);
@@ -257,14 +271,14 @@ describe("report", () => {
     expect(existsSync(outDir(root))).toBe(false);
   });
 
-  it("事件 reason 含原值、日志干净：报告照常生成、HTML 里被替换、末尾有扫描结果一节（键名 / 文件数 / 结论 / 两条说明）且不含值（验收标准 1、2）", () => {
+  it("事件 reason 含原值、日志干净：报告照常生成、HTML 里被替换、末尾有扫描结果一节（键名 / 文件数 / 结论 / 两条说明）且不含值（验收标准 1、2）", async () => {
     const root = tmp();
     const d = "12-20261129040506";
     stockAttempt(root, "12", d, 1);
     saveState(root, state("12", d, 1));
     saveEvents(root, [ev({ issue: "12", delivery: d, attempt: 1, reason: `token ${TOKEN} 泄了` })]);
     vi.spyOn(console, "log").mockImplementation(() => {});
-    report([], root, { secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
+    await report([], root, { loadProject: noConfig, secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
     expect(process.exitCode ?? 0).toBe(0);
     const html = readFileSync(join(outDir(root), "all.html"), "utf8");
     expect(html).toContain("token *** 泄了");
@@ -277,18 +291,140 @@ describe("report", () => {
     expect(html).not.toContain(TOKEN);
   });
 
-  it("英文文案：扫描结果一节按 termLanguage 输出英文（验收标准 3）", () => {
+  it("英文文案：扫描结果一节按 termLanguage 输出英文（验收标准 3）", async () => {
     setTermLanguage("en", {});
     const root = tmp();
     const d = "12-20261129040506";
     stockAttempt(root, "12", d, 1);
     saveState(root, state("12", d, 1));
     vi.spyOn(console, "log").mockImplementation(() => {});
-    report(["12"], root, { secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
+    await report(["12"], root, { loadProject: noConfig, secrets: [{ key: "FAKE_TOKEN", value: TOKEN }] });
     const html = readFileSync(join(outDir(root), "12.html"), "utf8");
     expect(html).toContain("Credential scan");
     expect(html).toContain("Screenshots get no OCR");
     expect(html).toContain("freshly minted tokens");
     expect(html).not.toContain(TOKEN);
+  });
+});
+
+describe("report 接 S3 镜像补下载（S12a-3，#338）", () => {
+  /** 配了 S3 镜像的注入（bucket 有用，prefix / region 这里不带）。 / Injections with the S3 mirror configured (only bucket matters here; no prefix / region). */
+  const withS3 = (run?: (cmd: string, args: string[]) => { ok: boolean; out: string }) => ({
+    loadProject: async () => ({ artifacts: { s3: { bucket: "b" } } }),
+    ...(run === undefined ? {} : { run }),
+  });
+  /** 假 runner：ls 返回一行清单 key，sync 把造好的远端目录拷回本地。 / A fake runner: ls answers one manifest key line, sync copies the crafted remote directory back. */
+  const fakeRunner = (dir: string, remote: string, issue: string, delivery: string, lsOut: string, syncResult: { ok: boolean; out: string } = { ok: true, out: "" }) => {
+    const calls: [string, string[]][] = [];
+    return {
+      calls,
+      run: (_cmd: string, args: string[]): { ok: boolean; out: string } => {
+        calls.push(["aws", args]);
+        if (args[1] === "ls") return { ok: true, out: lsOut };
+        // ensureLocal 先 mkdir 了空目录，删掉再整体拷，免得远端变成它的子目录。 / ensureLocal has mkdir'd an empty directory; remove it and copy as a whole so the remote doesn't land inside it.
+        rmSync(dir, { recursive: true, force: true });
+        cpSync(remote, dir, { recursive: true });
+        return syncResult;
+      },
+    };
+  };
+
+  it("不连 forge：report.ts 不静态 import profile.ts——只能经 ops.ts 的 s3ConfigOf 动态读（类型引入放过）（验收标准 3）", () => {
+    const src = readFileSync(fileURLToPath(new URL("../src/report.ts", import.meta.url)), "utf8");
+    expect(src).not.toMatch(/^import (?!type\b)[^;]*from "\.\/profile\.ts"/m);
+  });
+
+  it("配了 artifacts.s3、本地没有某交付时先从镜像补下载，报告出现该交付且清单校验通过（验收标准 1）", async () => {
+    const root = tmp();
+    const issue = "12";
+    const d = "12-20261129040506";
+    const dir = localArtifactStore(root).dir(issue, d, 1);
+    // 「远端」副本先拷走，本地删掉模拟换主机后的缺失。 / The "remote" copy is taken first, the local directory removed to simulate the loss after a host switch.
+    const remote = join(root, "remote");
+    stockAttempt(root, issue, d, 1);
+    cpSync(dir, remote, { recursive: true });
+    rmSync(dir, { recursive: true });
+    const { calls, run } = fakeRunner(dir, remote, issue, d, `2026-11-30 03:00:09        123 ${issue}/${d}/1/manifest.json\n`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await report([issue], root, withS3(run));
+    // 先列前缀（带票号收窄）再下载，下载参数是目录对应的 S3 地址（尾斜杠留住）。 / List the prefix (narrowed to the issue) first, then download to the directory's S3 address (trailing slash kept).
+    expect(calls).toEqual([
+      ["aws", ["s3", "ls", `s3://b/${issue}/`, "--recursive"]],
+      ["aws", ["s3", "sync", `s3://b/${issue}/${d}/1/`, dir]],
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+    const html = readFileSync(join(outDir(root), "12.html"), "utf8");
+    expect(html).toContain(d);
+    expect(html).toContain("✓");
+    expect(html).toContain("校验通过");
+    expect(existsSync(join(dir, "manifest.json"))).toBe(true);
+  });
+
+  it("下载失败只告警：新建目录被清掉，报告照常生成，HTML 与不配 s3 时一致（验收标准 1）", async () => {
+    const root = tmp();
+    const d1 = "12-20261129040506";
+    stockAttempt(root, "12", d1, 1);
+    saveState(root, state("12", d1, 1));
+    // S3 上另有一个本地没有的交付，sync 失败。 / S3 holds another delivery the tree lacks, and its sync fails.
+    const d2 = "12-20261129040600";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await report(["12"], root, withS3((_cmd, args) => (args[1] === "ls" ? { ok: true, out: `2026-11-30 03:00:09        123 12/${d2}/1/manifest.json\n` } : { ok: false, out: "download failed: AccessDenied" })));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.flat().join("\n")).toContain("下载失败");
+    const withFailure = readFileSync(join(outDir(root), "12.html"), "utf8");
+    expect(withFailure).toContain(d1);
+    expect(withFailure).not.toContain(d2);
+    // 失败的下载按缺失算（新建的目录被清掉），其余结果与不配 s3 完全一致（耗时文案可能差一个刻度，剥掉再比）。
+    // A failed download counts as missing (its created directory is cleaned), everything else identical to running
+    // without s3 (the age text may straddle a tick; stripped before comparing).
+    rmSync(join(outDir(root), "12.html"));
+    await report(["12"], root, { loadProject: noConfig });
+    expect(withoutAge(readFileSync(join(outDir(root), "12.html"), "utf8"))).toBe(withoutAge(withFailure));
+  });
+
+  it("列 S3 失败只告警：不下载，报告照常生成，HTML 与不配 s3 时一致（验收标准 1）", async () => {
+    const root = tmp();
+    const d1 = "12-20261129040506";
+    stockAttempt(root, "12", d1, 1);
+    saveState(root, state("12", d1, 1));
+    const calls: string[][] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await report(["12"], root, withS3((_cmd, args) => {
+      calls.push(args);
+      return args[1] === "ls" ? { ok: false, out: "An error occurred (AccessDenied)" } : { ok: true, out: "" };
+    }));
+    expect(warn).toHaveBeenCalledTimes(1);
+    // 只列了一次前缀，列失败就没有可下载的尝试，不跑 sync。 / Only the one prefix listing; with it failed there is nothing to download, so no sync.
+    expect(calls).toEqual([["s3", "ls", "s3://b/12/", "--recursive"]]);
+    const withFailure = readFileSync(join(outDir(root), "12.html"), "utf8");
+    expect(withFailure).toContain(d1);
+    // 与不配 s3 完全一致（耗时文案剥掉再比）。 / Identical to running without s3 (age text stripped before comparing).
+    rmSync(join(outDir(root), "12.html"));
+    await report(["12"], root, { loadProject: noConfig });
+    expect(withoutAge(readFileSync(join(outDir(root), "12.html"), "utf8"))).toBe(withoutAge(withFailure));
+  });
+
+  it("不配 s3 或读不到项目配置：runner 一次都不跑，输出与写出的文件和从前一致（验收标准 2）", async () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1));
+    const run = vi.fn(() => ({ ok: true, out: "" }));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    // 配置读到了但没配 artifacts.s3：不跑 aws。 / The config reads fine but artifacts.s3 is unset: no aws.
+    await report(["12"], root, { loadProject: async () => ({}), run });
+    expect(run).not.toHaveBeenCalled();
+    const withoutS3 = readFileSync(join(outDir(root), "12.html"), "utf8");
+    // 配置读不到（loadProject 抛错）：跳过补下载、不告警，结果一样。 / The config is unreadable (loadProject throws): the backfill is skipped, no warning, same result.
+    rmSync(join(outDir(root), "12.html"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await report(["12"], root, { loadProject: noConfig, run });
+    expect(run).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(withoutAge(readFileSync(join(outDir(root), "12.html"), "utf8"))).toBe(withoutAge(withoutS3));
   });
 });

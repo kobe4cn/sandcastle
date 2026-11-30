@@ -3,7 +3,7 @@
 // 清单是证据，下载回来的副本同样要过 sha256 校验）。上传 / 下载用宿主机的 aws 命令——不引 AWS SDK，凭据也不进容器
 // （ADR 0004）；失败只记终端告警（stderr 先过 redactKnown）不让交付失败，镜像是备份不是门槛。地址按目录相对
 // artifacts 根的 `<票>/<交付>/<尝试>` 拼，不用绝对路径（换主机会对不上）。S3 上的过期副本不由代码删（prune 只删
-// 本地），交给桶的生命周期规则。本票只覆盖恢复 merging 的路径；inspect 的补下载在 #328，report 的在 #338。
+// 本地），交给桶的生命周期规则。本票只覆盖恢复 merging 的路径；inspect 的补下载在 #328，report 已接上（经 buildDeliveryIndex 传镜像，#338）。
 // The artifact S3 mirror (S12a, #326): the local directory stays the working copy (the `ArtifactStore` interface is
 // untouched); with `artifacts.s3` set, every written manifest is followed by an `aws s3 sync` of that directory, and a
 // merging resume downloads it back when missing locally before reading the manifest and running verifyManifest as
@@ -13,7 +13,7 @@
 // backup, not a gate. Addresses are built from the directory's `<issue>/<delivery>/<attempt>` relative to the
 // artifacts root, never from absolute paths (they wouldn't match after a host switch). Expired copies on S3 are left
 // to the bucket's lifecycle rules (prune only deletes locally). This ticket covers only the merging-resume path; the
-// inspect backfill lives in #328, report's in #338.
+// inspect backfill lives in #328, and report passes the mirror through buildDeliveryIndex (#338).
 import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { ARTIFACTS_DIR, DIGITS, MANIFEST_NAME, safeDelivery } from "./artifacts.ts";
