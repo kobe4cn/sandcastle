@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 支持 isolated 沙箱 provider（Daytona 等远程沙箱，S13）：worktree 在远端时，编排脚本读验收说明（`.pr-notes/`）和浏览器验收产物（`.browser-check/`）前，先在沙箱里打包、经 stdout 取回到宿主机临时目录（`src/sandbox/outputs.ts`），解出来的符号链接一律删掉。之前这些文件在宿主机上读不到，PR 一律因「验收说明缺失」留给人。默认的 Podman（bind-mount）行为不变。（#216）
 - 新增 `sandpipe preview <票号> [--ttl <分钟>] [--close]`（S11d）：在本机 127.0.0.1 的随机端口打开这张票正在跑的沙箱里的应用，经预览网关容器转发（internal 网络也通）。链接带一次性 token（32 字节随机，只显示一次，网关只存哈希），首次访问换 HttpOnly cookie；默认 60 分钟到期（`preview.ttlMinutes`，最多 1440），到期回 410；`--close` 提前撤销；沙箱关闭时连同网关一起关。每个请求在 `podman logs` 里留 AUTH / ALLOW / DENY / EXPIRED 记录。要在配置里加 `preview: { port, command?, ttlMinutes? }`，不配时其余行为不变。实现提示词加了一句：别停掉不是自己起的预览服务。docs / README 中英同步。（closes #285）
 - `sandpipe inspect` 读产物清单时支持从 S3 镜像补下载（S12a-2）：配了 `artifacts.s3` 且本地产物目录或清单缺失时，先从镜像下载回本地（`src/ops.ts` 的 `artifactChecks` 调 `src/artifact-mirror.ts` 的 `ensureLocal`），再照常过 `verifyManifest` 校验；项目配置尽力读——读不到就跳过补下载、其余行为与从前完全一样，下载失败只告警、照旧报校验失败。`report` 的补下载不在本条范围（#338）；不配 `artifacts.s3` 时一次 aws 命令都不跑。docs / README 中英同步。（closes #328）
 

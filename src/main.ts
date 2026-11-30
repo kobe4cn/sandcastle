@@ -129,6 +129,7 @@ import { allowedProtected, allowedSection, protectedBlock } from "./protected-pa
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { phaseCredentials } from "./sandbox/credentials.ts";
+import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
 import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
@@ -514,6 +515,28 @@ function readAcceptanceNotes(worktreePath: string): string | undefined {
 // 输出里有一行 GATE_TIER: full|selected，脚本据此计数、写进 PR；重跑才通过时有 GATE_FLAKY。
 // Merge gate: the script runs it itself rather than trusting the agent's word. Script and output conventions: the project's gate (GateConfig in profile.ts).
 // The output has a line GATE_TIER: full|selected, which the script counts and writes into the PR; GATE_FLAKY appears when a rerun was needed to pass.
+/**
+ * 沙箱 provider 是不是 isolated（Daytona 等远程沙箱，S13，#216）：是的话 worktree 在远端，宿主机读不到没提交的产出。只算一次。
+ * Whether the sandbox provider is isolated (Daytona and other remote sandboxes, S13, #216): if so the worktree is remote
+ * and the host can't read uncommitted outputs. Computed once.
+ */
+let isolatedProvider: boolean | undefined;
+const isIsolated = (): boolean => (isolatedProvider ??= (() => {
+  try {
+    return (project.sandbox({}) as { tag?: string }).tag === "isolated";
+  } catch {
+    return false;
+  }
+})());
+
+/**
+ * 读没提交的产出（`.pr-notes/`、`.browser-check/`）用的宿主机目录：bind-mount 下就是 worktree，isolated 下先从沙箱取回到临时目录。
+ * The host directory to read uncommitted outputs (`.pr-notes/`, `.browser-check/`) from: the worktree under bind-mount,
+ * a temp dir fetched from the sandbox under isolated.
+ */
+const outputsDir = (sandbox: Sandbox): Promise<string> =>
+  isIsolated() ? pullOutputs((c) => sandbox.exec(c)) : Promise.resolve(sandbox.worktreePath);
+
 const GATE_RERUN_MAX = project.gate.rerunMax;
 type GateTier = "selected" | "full";
 const gateTier = (stdout: string): GateTier => (stdout.includes("GATE_TIER: selected") ? "selected" : "full");
@@ -1991,7 +2014,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   }
   // 浏览器验收在 implement 里做：记下这时的 HEAD，之后 revise / fix 改了页面就判截图过期（#58）。由编排器记，不靠 agent 写。
   // The browser check happens during implement: record HEAD now, so pages changed later by revise / fix mark the screenshots stale (#58). Recorded by the orchestrator, not the agent.
-  const browserAt = existsSync(join(sandbox.worktreePath, ".browser-check")) ? (await sandboxHead(sandbox)) || undefined : undefined;
+  const browserAt = existsSync(join(await outputsDir(sandbox), ".browser-check")) ? (await sandboxHead(sandbox)) || undefined : undefined;
   // 实现结束、进入评审：更新本地交付状态的阶段（S08a，只记录）。 / Implement done, review begins: update the local delivery state's phase (S08a, a record only).
   note?.("review");
   // S08d 强制中断点「implement」：实现刚结束、评审还没开。 / The S08d forced crash point "implement": implement just ended, the review hasn't started.
@@ -2143,7 +2166,10 @@ async function gateAndCollect(
   // With .browser-check/, check whether pages changed since the check (browserAt..HEAD); no browserAt (resume path) or no diff counts as stale (#58).
   // revise / fix only append commits in the same sandbox, so the two-dot diff is exactly what changed since the check.
   let staleBrowser: string[] | "unknown" | undefined;
-  if (existsSync(join(sandbox.worktreePath, ".browser-check"))) {
+  // isolated 沙箱的产出先取回宿主机（S13，#216），下面的判断、收集和验收说明都读这一份。
+  // An isolated sandbox's outputs are fetched to the host first (S13, #216); the check, collection and notes below read that copy.
+  const outputs = await outputsDir(sandbox);
+  if (existsSync(join(outputs, ".browser-check"))) {
     const since = reviewed.browserAt ? await diffNames(sandbox, `${reviewed.browserAt} HEAD`) : undefined;
     staleBrowser = browserStale(since, project.browser.pagePaths);
   }
@@ -2156,7 +2182,7 @@ async function gateAndCollect(
   // hand its path and checksum append to the local state (a record only). Neither the manifest nor the local state
   // changes the staleness rules.
   const cur = delivery?.current();
-  const browser = collectBrowserCheck(sandbox.worktreePath, issue.id, cur === undefined ? {} : {
+  const browser = collectBrowserCheck(outputs, issue.id, cur === undefined ? {} : {
     delivery: cur.delivery,
     attempt: cur.attempt,
     headSha: cur.headSha,
@@ -2184,7 +2210,7 @@ async function gateAndCollect(
     browserTag: reviewed.browserTag,
     browserVerdict: reviewed.browserVerdict,
     browserStale: staleBrowser,
-    notes: readAcceptanceNotes(sandbox.worktreePath),
+    notes: readAcceptanceNotes(outputs),
     changed,
     usage,
   };
