@@ -410,6 +410,25 @@ export async function diagnose(opts: {
     const models = existsSync(join(cwd, ".sandcastle", "models.json")) ? readFileSync(join(cwd, ".sandcastle", "models.json"), "utf8") : undefined;
     const scope = networkScope(networkMode, allowList(extraHosts(models, remotes.ok ? remotes.out : "")));
     add(t("网络（所有阶段）", "Network (all stages)"), "ok", `${scope.high ? "⚠ " : ""}${scope.text}`);
+    // 测试服务（S07，#210；验收 C1）：声明了 isolation.services 的每项列一行，写明镜像、实例模式、注入的环境变量和每票账号能碰到的范围。只报告、按通过；没声明不列。
+    // Test services (S07, #210; acceptance C1): one line per declared isolation.services entry, naming the image, instance mode, injected env vars, and what each ticket's account can reach. Report only, passing; nothing listed when none are declared.
+    const svc = project.isolation.services ?? {};
+    const sep2 = t("；", "; ");
+    const created = t("run 启动时创建", "created at run start");
+    if (svc.postgres) {
+      const p = svc.postgres;
+      const reach = p.mode === "perTicket"
+        ? t("每票一个独立实例", "one instance per ticket")
+        : t("共享实例，每票一个同名库和角色，其他角色（含 PUBLIC）连不上该库", "shared instance; each ticket gets its own database and role, and no other role (PUBLIC included) can connect to it");
+      add(`${t("测试服务", "Test service")} postgres`, "ok", [p.image, reach, `${t("注入", "injects")} ${p.envKey}`, created].join(sep2));
+    }
+    if (svc.redis) {
+      const r = svc.redis;
+      const reach = r.mode === "perTicket"
+        ? t("每票一个独立实例", "one instance per ticket")
+        : t("共享实例，每票一个 ACL 用户，只能读写自己前缀的键和频道，admin / dangerous 命令禁用，default 用户关闭", "shared instance; each ticket gets its own ACL user limited to keys and channels under its prefix, admin / dangerous commands denied, default user off");
+      add(`${t("测试服务", "Test service")} redis`, "ok", [r.image, reach, `${t("注入", "injects")} ${r.envKey}, ${r.prefixKey}`, created].join(sep2));
+    }
   }
 
   // ---- 凭据读取路径 ---- / Credential read paths
