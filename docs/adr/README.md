@@ -11,5 +11,5 @@
 - [0007 main-broken 票开着时其他票不自动合并](0007-main-broken-holds-merge.md)
 - [0008 决定沙箱边界的代码受保护](0008-sandbox-boundary-protected.md)
 - [0009 交付状态分层：业务进度以 forge 为准，运行时状态放本地](0009-delivery-state-layering.md)
-- [0010 agent 与宿主机身份分离：agent 不算可信作者，标记只认宿主机](0010-agent-forge-identity.md)
+- [0010 agent 与宿主机身份分离：agent 不算可信作者，标记只认宿主机（例外：review 的代拍板评论由编排器代发）](0010-agent-forge-identity.md)
 - [0011 测试服务：网络、归属与回收](0011-test-services-network-and-ownership.md)

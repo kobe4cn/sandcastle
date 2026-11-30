@@ -115,6 +115,7 @@ import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, veri
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
+import { decidedBlocks, decidedComment } from "./review-decided.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
@@ -1405,6 +1406,45 @@ function reportDecisions(issueId: string, pr: string) {
 }
 
 /**
+ * review 会话的代拍板块代发成 issue 评论（#268 决定 1-a，ADR 0010 的例外）：review 不再自己写 forge，
+ * 每轮 review 结束后取 stdout 里的 `<decided>…</decided>` 块（src/review-decided.ts）逐条发。配了 agentApp
+ * 且 forge 支持 commentIssueAs（GitHub）时用 agent token 发——decidedBodies 认 agent 身份，正文不用转义；
+ * 否则（没配 agentApp、GitLab 没有 commentIssueAs、取 token 失败）退回宿主机身份 commentIssue，正文里的
+ * `<!--` 一律转义（decidedComment 的 escape），免得被当成宿主机写的标记（#189）。每次发送包 attempt、
+ * 失败只记日志，不让 review 失败——评论没发出去最多少一条代拍板记录，落地时 reportDecisions 只认票上已有的。
+ * Proxy-post the review session's decision blocks as issue comments (#268 decision 1-a, ADR 0010's exception):
+ * review no longer writes to the forge itself; after each review round the `<decided>…</decided>` blocks from stdout
+ * (src/review-decided.ts) are posted one by one. With agentApp configured and a forge supporting commentIssueAs
+ * (GitHub) they go out under the agent token — decidedBodies honours the agent identity, so the body needs no
+ * escaping; otherwise (no agentApp, GitLab without commentIssueAs, token minting failed) it falls back to the host's
+ * commentIssue with every `<!--` in the body escaped (decidedComment's escape) so it can't pass for a host-written
+ * marker (#189). Each post is wrapped in attempt and only logs on failure — a lost comment at most drops one decision
+ * record, and reportDecisions on landing honours only what's already on the ticket.
+ */
+async function postDecided(issueId: string, stdout: string) {
+  for (const block of decidedBlocks(stdout)) {
+    const as = forge.commentIssueAs;
+    let token: string | undefined;
+    if (agentTokens && as) {
+      try {
+        token = await agentTokens.get();
+      } catch (e) {
+        // attempt 包不住 async，取 token 单独 try/catch；失败不发阻断，退宿主机身份。
+        // attempt can't wrap async, so the token fetch gets its own try/catch; a failure falls back to the host identity.
+        console.warn(t(
+          `  ⚠ #${issueId} 取 agent token 失败，代拍板评论改用宿主机身份发：${e instanceof Error ? e.message : e}`,
+          `  ⚠ #${issueId}: minting the agent token failed, posting the decision comment as the host instead: ${e instanceof Error ? e.message : e}`,
+        ));
+      }
+    }
+    const r = token !== undefined && as
+      ? attempt(() => as(issueId, decidedComment(block, DECIDED_MARK, false), token))
+      : attempt(() => forge.commentIssue(issueId, decidedComment(block, DECIDED_MARK, true)));
+    if (!r.ok) console.warn(t(`  ⚠ #${issueId} 的代拍板评论没发出去：${r.out}`, `  ⚠ #${issueId}: couldn't post the decision comment: ${r.out}`));
+  }
+}
+
+/**
  * review / re-review 会话注入的票上下文（#268 之三）：以宿主机身份读本票、评论、PR 意见和验收标准里引用的票，
  * 拼成 {{TICKET_CONTEXT}} 的 Markdown，会话不再自己调 forge 读。每个 forge 调用都包 attempt，失败写成
  * 「读取失败」小节，不抛错——读不全最多让评审少点信息，不该让会话起不来。评论的过滤在 review-context.ts
@@ -1869,8 +1909,10 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   // S08d 强制中断点「implement」：实现刚结束、评审还没开。 / The S08d forced crash point "implement": implement just ended, the review hasn't started.
   crashIf("implement");
 
-  const runReview = (round: number) =>
-    run("review", `review-${issue.id}-${round}`, (agent) => sandbox.run({
+  // 会话结束后把 stdout 里的代拍板块代发成 issue 评论（#268 决定 1-a）：首轮和每次 revise 后的轮次都经过这里。
+  // After the session, the decision blocks in stdout are proxy-posted as issue comments (#268 decision 1-a): the first round and every post-revise round go through here.
+  const runReview = async (round: number) => {
+    const result = await run("review", `review-${issue.id}-${round}`, (agent) => sandbox.run({
       name: `review-${issue.id}-${round}`,
       maxIterations: 1,
       idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
@@ -1878,6 +1920,9 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
       promptFile: PROMPTS.review,
       promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: BASE_REF, ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketContext(issue.id) },
     }));
+    await postDecided(issue.id, result.stdout);
+    return result;
+  };
   // reviewer 给 revise：修改意见交给新的 implementer 会话，改完再审一次。
   // Reviewer says revise: the requested changes go to a new implementer session, then review again.
   const reviews = [await runReview(0)];

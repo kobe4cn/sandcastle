@@ -123,6 +123,15 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.review).toContain("这次改动之前就存在");
   });
 
+  it("review 不再用平台命令，代拍板改成输出 <decided> 块、不能收窄范围（#268 决定 1-a、2-a）", () => {
+    // 会话不拿 forge token：平台命令一节整个删掉，代拍板由编排器代发（#311）。
+    // The session gets no forge token: the platform-commands section is gone and decisions are proxy-posted (#311).
+    expect(out.review).not.toContain("平台命令");
+    expect(out.review).not.toContain("{{FORGE}}");
+    expect(out.review).toContain("<decided>");
+    expect(out.review).toContain("不能收窄范围");
+  });
+
   it("Blocked by 的写法：一个 blocker 一行列表项，不写在标题行上（#100）", () => {
     expect(out.prep).toContain("`- #{{TASK_ID}}`");
     expect(out.prep).not.toContain("## Blocked by #{{TASK_ID}}");
