@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 依赖 @ai-hero/sandcastle 升到 0.14.1（#220）：修掉 agent 打出 COMPLETE 后挂住、被空闲超时判失败的问题；宿主机 git 不再跑仓库 hook。上游已有 memory / pidsLimit，但没有 --init、超限计数和超时收割，仓库内 Podman provider 保留。
+- 遗留服务容器按归属、期限回收与租户部分失败回滚（S07d、#210 之四、ADR 0011）：`createTenants` 中途失败时按已完成的步骤逆序回滚，正在失败的 pg 租户（角色建好、后续语句失败，还不在列表里）也计入，错误写明失败的服务与步骤（`src/sandbox/services.ts`）。`sandpipe run` 拿到运行锁之后、起服务容器之前按 label 回收本仓库遗留的服务容器（没声明服务也做——旧容器挂在项目网络上占着 `postgres` / `redis` 别名，会让新沙箱连到旧容器、新租户认证失败；owner 在别的主机上的报错退出、不共用项目网络，podman 列不出只警告继续）；`sandpipe gc` 新增服务容器一类（已过 `sandpipe.expires` 任何时候收，别的属主的只在本仓库无有效租约时收，`--dry-run` 只列不删）。GLOSSARY 加「测试服务」条，README 的 gc 一行中英同步。（closes #317）
 
 ## 0.3.12
 

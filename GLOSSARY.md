@@ -76,6 +76,10 @@ _Avoid_: 包缓存、node_modules 缓存、制品库（artifact registry）
 控制进程对 `.sandcastle/logs/run.lock` 的持有记录：pid、host、进程启动时间、拿锁时间和最近心跳（`src/lease.ts`，S10a）。接管只看 pid 死没死和进程启动时间对不对：pid 死了、或活着但启动时间不同（PID 被复用）才接管；另一台机器上的租约一律不接管，心跳停滞也不是接管理由（活着的进程可能只是卡住了）。旧格式（文件里只有一个 pid）按同 host、启动时间未知处理。
 _Avoid_: 运行锁记录、心跳锁
 
+**测试服务**:
+`isolation.services` 声明的共享服务容器（postgres / redis 各一），给每张票的租户提供独立数据。容器名 `sandpipe-svc-<仓库哈希>-<服务>-<pid>`，按 `sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`pid@host`）、`sandpipe.service` 三个 label 归属；属主进程正常退出时删除，异常退出后由下次启动（`ensureServices` 之前）和 `sandpipe gc` 按 label 回收——「已过 `sandpipe.expires`」或「owner 不是当前进程且本仓库无有效租约」算遗留，owner 在别的主机上的报错退出、不共用项目网络（`src/sandbox/services.ts`，S07b / S07d、ADR 0011）。
+_Avoid_: 测试数据库、依赖服务、docker services
+
 **租户**:
-每张票在共享测试服务里独立的一份数据：PostgreSQL 的库加同名角色、Redis 的 ACL 用户加键前缀。名字由仓库哈希、票号、建租户时的 UTC 时间戳和随机后缀生成（`sp_` 开头，`src/services.ts`，S07a、ADR 0011），main 兜底检查的票号记 `main`；凭据只在控制进程内存里。租户在每次 build / rebase / main 兜底检查建沙箱之前创建（`src/sandbox/services.ts` 的 `createTenants`，S07c、#316），连接串并进沙箱 env（项目 env 后并、可覆盖），名字记进交付状态的 `services` 字段（main 兜底检查不写、rebase 追加）；交付结束删除（单个失败只警告），残留随共享容器在进程退出时消失。
+每张票在共享测试服务里独立的一份数据：PostgreSQL 的库加同名角色、Redis 的 ACL 用户加键前缀。名字由仓库哈希、票号、建租户时的 UTC 时间戳和随机后缀生成（`sp_` 开头，`src/services.ts`，S07a、ADR 0011），main 兜底检查的票号记 `main`；凭据只在控制进程内存里。租户在每次 build / rebase / main 兜底检查建沙箱之前创建（`src/sandbox/services.ts` 的 `createTenants`，S07c、#316），连接串并进沙箱 env（项目 env 后并、可覆盖），名字记进交付状态的 `services` 字段（main 兜底检查不写、rebase 追加）；创建中途任何一步失败时按已完成的步骤逆序回滚，正在失败的那个服务的租户也计入（pg 的角色建好、后续语句失败时它还不在列表里），错误写明失败的服务与步骤（S07d、#317）；交付结束删除（单个失败只警告），残留随共享容器在进程退出时消失。
 _Avoid_: 命名空间、schema
