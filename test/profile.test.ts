@@ -153,6 +153,29 @@ describe("resolveProject", () => {
     expect(() => resolveProject({ ...minimal, agentApp: "app" } as unknown as ProjectProfile)).toThrow("agentApp");
   });
 
+  it("artifacts.s3 不写时不设；写了带出（prefix / region 可选）", () => {
+    expect(resolveProject(minimal).artifacts).toBeUndefined();
+    const p = resolveProject({ ...minimal, artifacts: { s3: { bucket: "artifacts", prefix: "/prod/", region: "us-east-1" } } });
+    expect(p.artifacts).toEqual({ s3: { bucket: "artifacts", prefix: "/prod/", region: "us-east-1" } });
+  });
+
+  // 模拟漏写 / 写错字段的配置：对象故意不合 ProjectProfile 的类型，按坏配置原样喂给 resolveProject。
+  const badS3: [string, Record<string, unknown>, string][] = [
+    ["缺 bucket", { prefix: "p" }, "artifacts.s3.bucket"],
+    ["bucket 是空串", { bucket: "" }, "artifacts.s3.bucket"],
+    ["bucket 不是字符串", { bucket: 7 }, "artifacts.s3.bucket"],
+    ["prefix 不是字符串", { bucket: "b", prefix: 1 }, "artifacts.s3.prefix"],
+    ["region 不是字符串", { bucket: "b", region: true }, "artifacts.s3.region"],
+  ];
+  it.each(badS3)("artifacts.s3 %s：报配置错误", (_name, s3, field) => {
+    expect(() => resolveProject({ ...minimal, artifacts: { s3 } } as unknown as ProjectProfile)).toThrow(field);
+  });
+
+  it("artifacts.s3 不是对象 / artifacts 不是对象：报配置错误", () => {
+    expect(() => resolveProject({ ...minimal, artifacts: { s3: "bucket" } } as unknown as ProjectProfile)).toThrow("artifacts.s3");
+    expect(() => resolveProject({ ...minimal, artifacts: "x" } as unknown as ProjectProfile)).toThrow("artifacts");
+  });
+
   it("isolation.services 不写时 isolation 原样透传，对象不多出 services 键", () => {
     const p = resolveProject(minimal);
     expect(p.isolation).toBe(minimal.isolation);

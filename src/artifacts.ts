@@ -3,15 +3,16 @@
 // 相对路径、sha256、字节数，加上清单级的 headSha / reviewedSha / browserAt（验收时的 HEAD 和评审通过时的 SHA，
 // 只作证据）。清单校验值不符或清单缺失时 verifyManifest 返回失败；但清单不参与任何门槛、评审或浏览器验收的
 // 判定（ADR 0005 的过期判定不动），按日志规则（LOG_MAX_AGE_DAYS）清理。存储接口可替换：第一版本地目录，
-// S12 换对象存储（非本票）。
+// S12a（#326）起本地目录之外可配 S3 镜像（src/artifact-mirror.ts，本地仍是工作副本、接口不变）。
 // Artifact persistence (S08c, #260, ADR 0009 "local directory + manifest"): browser-check output (screenshots,
 // RESULT.md) no longer lives in the system temp directory but under the project's
 // `.sandcastle/artifacts/<issue>/<delivery>/<attempt>/`, each with a manifest.json — every file's relative path,
 // sha256 and byte count, plus the manifest-level headSha / reviewedSha / browserAt (HEAD at the check and the SHA at
 // the passed review; evidence only). verifyManifest fails on a checksum mismatch or a missing manifest, yet the
 // manifest never feeds any gate, review or browser-staleness decision (ADR 0005's staleness rules stay put), and it's
-// pruned by the log rules (LOG_MAX_AGE_DAYS). The store interface is swappable: a local directory first, object
-// storage in S12 (out of scope here).
+// pruned by the log rules (LOG_MAX_AGE_DAYS). The store interface is swappable: a local directory first; since S12a
+// (#326) an S3 mirror can sit alongside it (src/artifact-mirror.ts; the local directory stays the working copy and the
+// interface is unchanged).
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -25,8 +26,8 @@ import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 
 /** 产物根目录（仓库根下）。 / The artifacts root (under the repo root). */
 export const ARTIFACTS_DIR = ".sandcastle/artifacts";
-/** 清单文件名；自身不进 files。 / The manifest file name; never listed in its own files. */
-const MANIFEST_NAME = "manifest.json";
+/** 清单文件名；自身不进 files。镜像（artifact-mirror.ts）也靠它判断本地是否已有清单。 / The manifest file name; never listed in its own files. The mirror (artifact-mirror.ts) also uses it to tell whether the manifest is already local. */
+export const MANIFEST_NAME = "manifest.json";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 一份产物清单：dir 下每个文件的相对路径、sha256、字节数，加上绑定这次交付的 SHA 证据。 / One artifact manifest: each file's relative path, sha256 and bytes under dir, plus the SHA evidence bound to this delivery. */
