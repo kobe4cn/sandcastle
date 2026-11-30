@@ -63,6 +63,22 @@ describe("reviewContext", () => {
     expect(out).toMatch(/读取失败/);
   });
 
+  it("本票评论读失败时评论小节写「读取失败」，不写「无」", () => {
+    const out = reviewContext(base({ comments: { error: "HTTP 502" } }), { trusted: () => true, markLogins: [], decidedMark: DECIDED });
+    expect(out).toMatch(/### 评论\s+读取失败：HTTP 502/);
+    expect(out).not.toMatch(/### 评论\s+无/);
+  });
+
+  it("引用票评论读失败时该票的评论写「读取失败」，不写「无」", () => {
+    const out = reviewContext(
+      base({ refs: [{ id: "99", issue: { title: "引用票", body: "正文" }, comments: { error: "HTTP 503" } }] }),
+      { trusted: () => true, markLogins: [], decidedMark: DECIDED },
+    );
+    expect(out).toContain("正文");
+    expect(out).toMatch(/评论：\s+读取失败：HTTP 503/);
+    expect(out).not.toMatch(/评论：\s+无/);
+  });
+
   it("票读失败时票的小节写「读取失败」，不抛", () => {
     const out = reviewContext(base({ issue: { error: "HTTP 502" } }), { trusted: () => true, markLogins: [], decidedMark: DECIDED });
     expect(out).toMatch(/### 票\s+读取失败/);
