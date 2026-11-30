@@ -96,7 +96,14 @@ export async function daytonaSandbox(o: DaytonaSandboxOptions = {}, deps: { sdk?
   // 模块名放变量里：可选依赖，类型检查和打包都不去解析它。 / The module name sits in a variable: an optional dependency that neither the type check nor the bundle resolves.
   const sdkName = "@daytona/sdk";
   const sdk = deps.sdk ?? ((await import(sdkName).catch(() => {
-    throw new Error(t("用 Daytona 要在项目里装 @daytona/sdk（pnpm add -D @daytona/sdk）", "Daytona needs @daytona/sdk installed in the project (pnpm add -D @daytona/sdk)"));
+    // SDK 从 sandpipe 自己所在的位置解析（上游 provider 也一样），所以要和 sandpipe 装在一起，只装在项目里而用 pnpm dlx 跑是找不到的；上游的 peer 范围是 0.x。
+    // The SDK resolves from where sandpipe itself lives (so does the upstream provider), so it must sit next to sandpipe: installing it in the project but running via pnpm dlx won't find it. The upstream peer range is 0.x.
+    throw new Error(
+      t(
+        "用 Daytona 要把 @daytona/sdk（0.x）和 sandpipe 装在一起：pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run；或在项目里 pnpm add -D sandpipe @daytona/sdk@^0.234 后用 pnpm exec sandpipe run",
+        "Daytona needs @daytona/sdk (0.x) installed next to sandpipe: pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run, or pnpm add -D sandpipe @daytona/sdk@^0.234 in the project and use pnpm exec sandpipe run",
+      ),
+    );
   })) as unknown as NonNullable<typeof deps.sdk>);
   const root = deps.root ?? process.cwd();
   const apiKey = readApiKey(process.env, o.apiKeyFile);
