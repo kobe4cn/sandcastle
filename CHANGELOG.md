@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Daytona 缺 SDK 时的提示改对：`@daytona/sdk` 要 0.x、和 sandpipe 装在一起（`pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`），只装在项目里用 `pnpm dlx sandpipe` 找不到（整体验收 G2）。
+
 ## 0.3.19
 
 - 受保护路径的放行收紧：票实现指引里的 `- **Protected**` 只是声明，票还要带 `sandcastle:allow-protected` 标签、且是有写权限的人（不是 agent 身份）打的才自动合并；否则照旧留 PR，评论说明声明了哪些、怎么确认。之前 prep 写进指引就放行，受保护路径不再保证有人看过（整体验收 H2 发现）。
