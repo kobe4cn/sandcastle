@@ -3170,7 +3170,10 @@ async function fullGateAt(sha: string): Promise<ExecResult> {
   // main 兜底检查也建租户（票号记 "main"），但不写交付状态——它没有自己的交付状态对象（ADR 0011）。
   // The main fallback check creates tenants too (issue "main") but records no delivery state — it has none of its own (ADR 0011).
   const { env, tenants } = await testEnv(MAIN_CHECK_ID);
-  const sandbox = await sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree });
+  // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
+  const sandbox = await createdOrDropTenants(MAIN_CHECK_ID, tenants, () =>
+    sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }),
+  );
   try {
     await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate");
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
