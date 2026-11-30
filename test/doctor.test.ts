@@ -805,6 +805,20 @@ describe("diagnose：运行策略", () => {
     expect(check(await run(readyRepo()), "网络（所有阶段）")!.detail).toMatch(/^⚠ 不限：/);
   });
 
+  it("声明了 isolation.services：每项列一行测试服务，写明镜像、每票能碰到的范围和注入的变量（验收 C1）", async () => {
+    const root = readyRepo();
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace("  isolation: {", "  isolation: {\n    services: { postgres: {}, redis: { mode: \"perTicket\" } },"));
+    const checks = await run(root);
+    expect(check(checks, "测试服务 postgres")).toMatchObject({ level: "ok" });
+    expect(check(checks, "测试服务 postgres")!.detail).toBe("postgres:17-alpine；共享实例，每票一个同名库和角色，其他角色（含 PUBLIC）连不上该库；注入 DATABASE_URL；run 启动时创建");
+    expect(check(checks, "测试服务 redis")!.detail).toBe("redis:7-alpine；每票一个独立实例；注入 REDIS_URL, REDIS_PREFIX；run 启动时创建");
+  });
+
+  it("没声明 isolation.services：不列测试服务", async () => {
+    expect((await run(readyRepo())).some((c) => c.name.startsWith("测试服务"))).toBe(false);
+  });
+
   it("enforce + 资源限额（S02）：默认 Podman 上已实施，不拦", async () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "enforce", resources: { cpus: 2, memoryMb: 4096, pids: 1024 } }');
