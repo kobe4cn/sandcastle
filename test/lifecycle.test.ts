@@ -12,6 +12,7 @@ import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   sandboxGoneLine,
+  serviceDownContainer,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -1144,5 +1145,19 @@ describe("sandboxGoneLine", () => {
     expect(sandboxGoneLine(new Error("the sandbox container is gone"))).toBeNull();
     expect(sandboxGoneLine(new Error("claude-code exited with code 137:"))).toBeNull();
     expect(sandboxGoneLine(undefined)).toBeNull();
+  });
+});
+
+// 整体验收 D5：服务容器停掉后，重试时建租户报容器不在运行。 / Acceptance D5: after the service container stops, creating the tenant on retry says it isn't running.
+describe("serviceDownContainer", () => {
+  const msg = "the tenant-creation step for postgres failed (finished tenants rolled back in reverse order): podman exec -i sandpipe-svc-092e02-postgres-59211 psql -v ON_ERROR_STOP=1 -U postgres exited 125: Error: can only create exec sessions on running containers: container state improper";
+  it("names the stopped service container", () => {
+    expect(serviceDownContainer(new Error(msg))).toBe("sandpipe-svc-092e02-postgres-59211");
+    expect(serviceDownContainer({ stderr: "Error: no such container sandpipe-svc-ab-redis-1" })).toBeNull();
+    expect(serviceDownContainer({ stderr: "podman exec sandpipe-svc-ab-redis-1 x: Error: no such container" })).toBe("sandpipe-svc-ab-redis-1");
+  });
+  it("ignores sandbox containers and unrelated errors", () => {
+    expect(serviceDownContainer(new Error("podman exec sandcastle-1 x: container state improper"))).toBeNull();
+    expect(serviceDownContainer(new Error("psql exited 1 on sandpipe-svc-ab-postgres-1: syntax error"))).toBeNull();
   });
 });

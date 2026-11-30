@@ -17,7 +17,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BudgetExceeded } from "./budget.ts";
 import { deliveryTimestamp } from "./delivery-state.ts";
-import { agentAuthReason, errorLine, sandboxGoneLine, TRANSIENT } from "./lifecycle.ts";
+import { agentAuthReason, errorLine, sandboxGoneLine, serviceDownContainer, TRANSIENT } from "./lifecycle.ts";
 import type { NotifyEvent } from "./notify.ts";
 import { redactKnown } from "./redact.ts";
 import { RunTimeout } from "./sandbox/deadline.ts";
@@ -137,6 +137,8 @@ export function classifyFailure(
   // The sandbox container was stopped outside (podman kill / rm, a VM restart): an environment interruption, not a code problem; the evidence is that line so it isn't just "exit 137" (acceptance D4).
   const gone = sandboxGoneLine(e) ?? sandboxGoneLine({ stderr: ctx.stderr });
   if (gone !== null) return { class: "transient", reason: "sandbox container gone", evidence: redactKnown(gone).slice(0, 500) };
+  // 测试服务容器没在运行（整体验收 D5）：服务的问题，不是代码问题。 / A test service container isn't running (acceptance D5): a service problem, not a code one.
+  if (serviceDownContainer(e) !== null || serviceDownContainer({ stderr: ctx.stderr }) !== null) return { class: "transient", reason: "service container not running", evidence };
   if (TRANSIENT.test(hay)) return { class: "transient", reason: "transient error", evidence };
   if (INCOMPLETE.test(hay)) return { class: "incomplete", reason: "incomplete state or artifacts", evidence };
   if (CODE.test(hay)) return { class: "code", reason: "test or assertion failure", evidence };
