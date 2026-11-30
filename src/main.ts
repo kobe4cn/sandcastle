@@ -130,7 +130,7 @@ import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandb
 import { phaseCredentials } from "./sandbox/credentials.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
-import { ensureServices, type RunningServices } from "./sandbox/services.ts";
+import { ensureServices, hasDeclaredServices, type RunningServices } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -3851,7 +3851,7 @@ const podmanRun = (args: string[]): Promise<string> =>
 let runningServices: RunningServices | undefined; // 留给 S07c（每票租户）：连接串和管理员密码从这里取 / Kept for S07c (per-ticket tenants): connection strings and admin passwords are read from here
 {
   const services = project.isolation.services;
-  if (services !== undefined && (services.postgres !== undefined || services.redis !== undefined)) {
+  if (hasDeclaredServices(services)) {
     runningServices = await ensureServices(podmanRun, {
       hostRepoPath: process.cwd(),
       services,

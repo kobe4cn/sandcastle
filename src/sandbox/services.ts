@@ -80,6 +80,15 @@ export type EnsureServicesOptions = {
   onCreated?: (name: string) => void;
 };
 
+/**
+ * 解析后的服务里是否真的声明了至少一个服务（`services: {}` 算没有）。main 决定起不起服务容器、profile 决定沙箱改不改接服务网络都用它，两边不会对不上。
+ * Whether the resolved services declare at least one service (`services: {}` counts as none). main uses it to decide whether to start
+ * service containers and profile to decide whether sandboxes join the services network, so the two always agree.
+ */
+export function hasDeclaredServices(s?: ResolvedServices): s is ResolvedServices {
+  return s !== undefined && (s.postgres !== undefined || s.redis !== undefined);
+}
+
 let started: Promise<RunningServices> | undefined;
 
 /**

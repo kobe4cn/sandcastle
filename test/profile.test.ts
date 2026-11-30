@@ -197,6 +197,12 @@ describe("resolveProject", () => {
     limitedPodmanMock.mockClear();
     resolveProject(minimal).sandbox({});
     expect(limitedPodmanMock).not.toHaveBeenCalled();
+
+    // services: {} 解析后一个服务都没有：main 不建服务网络，这里也不能改接它，照旧走上游。
+    // services: {} resolves to no services at all: main creates no services network, so the sandbox must not join one — upstream as before.
+    limitedPodmanMock.mockClear();
+    resolveProject({ ...minimal, isolation: { env: (id) => ({ RUN: id }), services: {} } }).sandbox({});
+    expect(limitedPodmanMock).not.toHaveBeenCalled();
   });
 
   // 坏的服务声明：对象故意不合 ProjectProfile 的类型，按坏配置原样喂给 resolveProject。

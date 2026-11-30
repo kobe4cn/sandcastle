@@ -22,7 +22,7 @@ import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
 import { limitedPodman } from "./sandbox/podman.ts";
-import { serviceNetwork } from "./sandbox/services.ts";
+import { hasDeclaredServices, serviceNetwork } from "./sandbox/services.ts";
 import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
 import { resolveServices, type ResolvedServices, type ServicesConfig } from "./services.ts";
 import { t } from "./term.ts";
@@ -512,8 +512,8 @@ function defaultSandbox(policy: ResolvedRunPolicy, hasServices: boolean): (env: 
   if (memoryMb !== undefined || pids !== undefined || commandS !== undefined || stageS !== undefined || ticketS !== undefined || mountsMode !== "default" || networkMode !== "default" || hasServices) {
     return (env) => limitedPodman({
       env, cpus, memoryMb, pids, commandS, mountsMode, networkMode,
-      // 服务到这之后才解析（resolveServices 在下面），但这里只需要「有没有声明」；网络名和 main 的 ensureServices 同用 process.cwd() 算，两边要一致。
-      // Services are resolved later (resolveServices below); only "declared or not" matters here. The network name is derived from process.cwd(), the same as main's ensureServices — the two must agree.
+      // hasServices 是 hasDeclaredServices 对解析后服务的结果；网络名和 main 的 ensureServices 同用 process.cwd() 算，两边要一致。
+      // hasServices is hasDeclaredServices on the resolved services; the network name is derived from process.cwd(), the same as main's ensureServices — the two must agree.
       serviceNetwork: hasServices && networkMode === "default" ? serviceNetwork(process.cwd(), "default") : undefined,
     });
   }
@@ -522,6 +522,14 @@ function defaultSandbox(policy: ResolvedRunPolicy, hasServices: boolean): (env: 
 
 export function resolveProject(p: ProjectProfile): Project {
   const runPolicy = resolveRunPolicy(p.runPolicy);
+  // 没声明 services 时原样透传（同一个对象引用，不多出 services 键）；已经判过 undefined，断言成解析后的类型是校验过的。
+  // 先算出来：沙箱要不要接服务网络按解析后的服务判断（hasDeclaredServices），和 main 起不起服务容器同一个条件。
+  // Unset services passes through verbatim (the same object reference, no extra services key); undefined has been checked, so the assertion to the resolved type is guarded.
+  // Computed up front: whether sandboxes join the services network follows the resolved services (hasDeclaredServices), the same test main uses to start the containers.
+  const isolation: Project["isolation"] =
+    p.isolation.services === undefined
+      ? (p.isolation as Project["isolation"])
+      : { ...p.isolation, services: resolveServices(p.isolation.services, p.sandbox !== undefined) };
   return {
     forge: p.forge ?? githubForge(),
     remote: p.remote ?? "origin",
@@ -539,17 +547,12 @@ export function resolveProject(p: ProjectProfile): Project {
     contextBudget: p.contextBudget ?? 150_000,
     mainCheckEvery: p.mainCheckEvery ?? 4,
     labels: { ...DEFAULT_LABELS, ...p.labels },
-    sandbox: p.sandbox ?? defaultSandbox(runPolicy, p.isolation.services !== undefined),
+    sandbox: p.sandbox ?? defaultSandbox(runPolicy, hasDeclaredServices(isolation.services)),
     customSandbox: p.sandbox !== undefined,
     runPolicy,
     redactOutput: p.redactOutput ?? true,
     install: resolveInstall(p.install),
-    // 没声明 services 时原样透传（同一个对象引用，不多出 services 键）；已经判过 undefined，断言成解析后的类型是校验过的。
-    // Unset services passes through verbatim (the same object reference, no extra services key); undefined has been checked, so the assertion to the resolved type is guarded.
-    isolation:
-      p.isolation.services === undefined
-        ? (p.isolation as Project["isolation"])
-        : { ...p.isolation, services: resolveServices(p.isolation.services, p.sandbox !== undefined) },
+    isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language
     gate: { rerunMax: 3, selectedDescription: p.language === "en" ? "dependency-selected tests" : "按依赖选的测试", ...p.gate },
     integrity: p.integrity,
