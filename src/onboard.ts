@@ -95,6 +95,8 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
   // The e2e command goes at the end of the gate: broken pages are caught even when they miss browser.pagePaths (decided in #66: no new config field).
   const gateSteps = [f.commands.typecheck, f.commands.lint, f.commands.test, f.commands.e2e].filter(Boolean) as string[];
   const gate = gateSteps.length ? gateSteps.join(" && ") : "echo 'gate.script not configured / 门槛还没配：.sandcastle/sandcastle.config.ts' && exit 1";
+  // forge token 的 env 键名：gate 注释和 credentials.deny 共用 / The forge token's env key name, shared by the gate note and credentials.deny
+  const tokenKey = f.forge.kind === "gitlab" ? "GITLAB_TOKEN" : "GH_TOKEN";
   const forgeLine =
     f.forge.kind === "gitlab"
       ? [
@@ -184,16 +186,19 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
     "  runPolicy: {",
     ...note("    ", "限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式", "Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode"),
     "    mode: \"enforce\",",
-    // A1（#256 决定评论）：只对 gate 去掉 forge token，review / re-review 保留（它们的收紧在 #268）；键名照 forgeLine 的取法。
-    // A1 (decided in #256): only gate loses the forge token; review / re-review keep it (tightening them is #268); the key name follows forgeLine.
+    // A1（#256 决定评论）给 gate 空清单；review / re-review 也去掉 forge token（#268 决定 3-a）；键名提成 tokenKey，gate 注释和 deny 共用。
+    // A1 (decided in #256) gives gate the empty list; review / re-review also lose the forge token (#268 decision 3-a); the key name is hoisted into tokenKey, shared by the gate note and deny.
     ...note(
       "    ",
-      `阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 ${f.forge.kind === "gitlab" ? "GITLAB_TOKEN" : "GH_TOKEN"}，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
-      `Per-phase credential allow-list: a phase written here gets only the listed keys; unwritten phases keep the full set. Only gate is written here (the gate run, the post-rebase typecheck and main's fallback checks all count): it runs shell commands only, gets no ${
-        f.forge.kind === "gitlab" ? "GITLAB_TOKEN" : "GH_TOKEN"
-      } and none of the other keys in .sandcastle/.env — add the keys your tests need to this list yourself; install gets only the keys every phase allows, so it gets no .env keys either (a private-registry token, say). With a custom sandbox this item is "unverified" and enforce refuses to start.`,
+      `阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 ${tokenKey}，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
+      `Per-phase credential allow-list: a phase written here gets only the listed keys; unwritten phases keep the full set. Only gate is written here (the gate run, the post-rebase typecheck and main's fallback checks all count): it runs shell commands only, gets no ${tokenKey} and none of the other keys in .sandcastle/.env — add the keys your tests need to this list yourself; install gets only the keys every phase allows, so it gets no .env keys either (a private-registry token, say). With a custom sandbox this item is "unverified" and enforce refuses to start.`,
     ),
-    "    credentials: { allow: { gate: [] } },",
+    ...note(
+      "    ",
+      `阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 ${tokenKey}——票正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
+      `Per-phase credential deny-list: a phase written in deny loses the listed keys from what it would otherwise get. review / re-review have no use for ${tokenKey} — the ticket body, comments and PR feedback are read on the host and injected by the orchestrator, decided comments are posted by it, and pushes happen on the host; delete the deny to roll back.`,
+    ),
+    `    credentials: { allow: { gate: [] }, deny: { review: [${q(tokenKey)}], "re-review": [${q(tokenKey)}] } },`,
     "  },",
     "",
     "  install: {",

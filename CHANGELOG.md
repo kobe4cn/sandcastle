@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- onboard 生成的配置给 review / re-review 配 `credentials.deny` 去掉 forge token（S05d5e，#268 之五）：`src/onboard.ts` 的 `configSource` 在 `allow: { gate: [] }` 之外再写 `deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] }`（GitLab 上是 `GITLAB_TOKEN`，键名提成 `tokenKey` 与 gate 注释共用），并附中英注释说明原因——票正文、评论和 PR 意见由编排器在宿主机读好注入、代拍板评论由编排器代发、push 由宿主机做，这两个会话用不到 forge token；回滚方法是删掉 deny。已接入项目的配置不动、不受影响。docs/config、docs/onboarding-checklist 中英同步。（closes #312）
+
 - review 的代拍板评论改由编排器代发、review 会话不再写平台（#268 决定 1-a、2-a）：reviewer 遇到可以代拍板的设计决定时不再自己发 issue 评论，而是在输出里给 `<decided>…</decided>` 块（一个决定一块），每轮 review 结束后由编排器代发成 `<!-- sandcastle:decided -->` 开头的评论——配了 `agentApp` 用 `forge.commentIssueAs` + agent token 发（GitHub），否则用宿主机身份发、正文里开头标记之后所有 `<!--` 转义成 `&lt;!--`（`src/review-decided.ts` 的 `decidedBlocks` / `decidedComment`，main.ts 的 `postDecided`，ADR 0010 的例外）；review 不能再做「收窄范围」类代拍板，需要收窄的写进 `<revise>` 交回 implementer。`prompts/review.md` 的「平台命令」一节（`{{FORGE}}`）整个删掉，review 不发评论、不改票、不开票。落地时照旧打 `sandcastle:decided` 并把评论贴到 PR。（closes #311）
 
 - review / re-review 会话不再自己调平台命令读票（#268 之三）：编排器在每轮会话前以宿主机身份读好票正文、评论、这个分支的 PR 意见和验收标准里引用的票，`src/review-context.ts` 的 `reviewContext` 拼成 Markdown 经新占位符 `{{TICKET_CONTEXT}}` 注入 `prompts/review.md` / `prompts/re-review.md`（main.ts 的 `ticketContext` 包每次读取，评论按 `isTrustedAuthor` 过滤、外加 agent / 宿主机身份写的代拍板评论，ADR 0006 / #189；还没有 PR、读取失败的小节写「无」/「读取失败」，不抛错——评论读失败也写「读取失败」，不当成没有评论；作者权限查询出错的评论略去但在该小节末尾写明条数）。两份提示词里读票、读评论、读 PR 意见、跨票核对的步骤改成读注入内容；re-review 的「平台命令」一节整个删掉（复审只评不写），review 的保留——发代拍板评论、开新票还要用，#311 再收。**升级注意**：运行中的旧进程读到新提示词会因多出的 `{{TICKET_CONTEXT}}` 占位符报错，升级后重启 `sandpipe run` 即可。（closes #310）
