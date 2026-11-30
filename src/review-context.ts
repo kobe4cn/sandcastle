@@ -46,10 +46,10 @@ export type ReviewContextInput = {
 };
 
 /**
- * 拼注入 Markdown 的选项。trusted 是 main.ts 的 isTrustedAuthor（查权限出错会抛，这里接住按不可信丢掉）；
+ * 拼注入 Markdown 的选项。trusted 是 main.ts 的 isTrustedAuthor（查权限出错会抛，这里接住按不可信丢掉并统计条数）；
  * markLogins 是宿主机和 agent 的登录名（代拍板评论按身份放行，写法照 decidedBodies）；decidedMark 是代拍板标记。
  * Options for assembling the injected Markdown. trusted is main.ts's isTrustedAuthor (it throws when the permission
- * lookup fails; that's caught here and the comment is dropped as untrusted); markLogins are the host's and the agent's
+ * lookup fails; that's caught here, the comment is dropped as untrusted and counted); markLogins are the host's and the agent's
  * logins (decision comments pass by identity, as with decidedBodies); decidedMark is the decision marker.
  */
 export type ReviewContextOpts = { trusted: (a: Author) => boolean; markLogins: string[]; decidedMark: string };
@@ -61,18 +61,40 @@ const readFailed = (error: string) => `读取失败：${error.slice(0, ERROR_LEN
 
 /**
  * 一条评论保不保留：可信作者写的；或宿主机 / agent 身份写的代拍板评论（登录名不分大小写，照 bodiesBy）。
- * trusted 抛错（权限查询失败）时这一条按不可信丢掉，不往外抛——注入内容读不全最多让评审少点信息。
+ * trusted 抛错（权限查询失败）时这一条按不可信丢掉、不往外抛，但返回 "unknown"，由调用方统计条数并在小节末尾
+ * 写明略去了几条——不能让评审以为它不存在（它可能是有写权限的人提的意见或「要求修改」）。
  * Whether a comment stays: written by a trusted author; or a decision comment by the host / agent identity
  * (logins compared case-insensitively, as bodiesBy does). When trusted throws (a failed permission lookup) the
- * comment is dropped as untrusted instead of propagating — an incomplete context at most costs the review some info.
+ * comment is dropped as untrusted without propagating, but reported as "unknown" so the caller counts it and says at
+ * the end of the section how many were omitted — the review must not assume it doesn't exist (it may be feedback or a
+ * changes request from someone with write access).
  */
-const kept = (c: ForgeComment, opts: ReviewContextOpts): boolean => {
-  if (c.body.startsWith(opts.decidedMark) && opts.markLogins.some((l) => l.toLowerCase() === c.author.login.toLowerCase())) return true;
+const verdict = (c: ForgeComment, opts: ReviewContextOpts): "keep" | "drop" | "unknown" => {
+  if (c.body.startsWith(opts.decidedMark) && opts.markLogins.some((l) => l.toLowerCase() === c.author.login.toLowerCase())) return "keep";
   try {
-    return opts.trusted(c.author);
+    return opts.trusted(c.author) ? "keep" : "drop";
   } catch {
-    return false;
+    return "unknown";
   }
+};
+
+/**
+ * 过滤一个列表并渲染：保留的逐条渲染，都没有时「无」；因权限查询失败略去的条数大于 0 时在末尾加一行提示
+ * （此时不写「无」）。
+ * Filters and renders one list: kept items rendered one by one, "none" when there are none; when items were omitted
+ * because the permission lookup failed, a trailing line says how many (and "none" is not written).
+ */
+const filteredList = <T extends ForgeComment>(items: readonly T[], opts: ReviewContextOpts, render: (item: T) => string): string => {
+  const keptOnes: T[] = [];
+  let unknown = 0;
+  for (const item of items) {
+    const v = verdict(item, opts);
+    if (v === "keep") keptOnes.push(item);
+    else if (v === "unknown") unknown++;
+  }
+  const lines = keptOnes.map(render);
+  if (unknown > 0) lines.push(`另有 ${unknown} 条评论因作者权限查询失败无法判定，已略去`);
+  return lines.length ? lines.join("\n\n") : "无";
 };
 
 /** 正文放进引用块（不可信来源的文本，明确标注）。 / A body inside a quote block (untrusted text, clearly marked). */
@@ -96,27 +118,16 @@ const fenced = (body: string) => {
 };
 
 /** 评论列表 → 引用块列表；空时「无」。 / A comment list as quoted blocks; "none" when empty. */
-const commentList = (comments: readonly ForgeComment[], opts: ReviewContextOpts): string => {
-  const keptOnes = comments.filter((c) => kept(c, opts));
-  if (!keptOnes.length) return "无";
-  return keptOnes.map((c) => `- **${c.author.login}**：\n${quoted(c.body)}`).join("\n\n");
-};
+const commentList = (comments: readonly ForgeComment[], opts: ReviewContextOpts): string =>
+  filteredList(comments, opts, (c) => `- **${c.author.login}**：\n${quoted(c.body)}`);
 
 /** 审查（review）列表：要求修改的标注出来。 / The review list: ones requesting changes are marked. */
-const reviewList = (reviews: readonly { changesRequested: boolean; body: string; author: Author }[], opts: ReviewContextOpts): string => {
-  const keptOnes = reviews.filter((r) => kept(r, opts));
-  if (!keptOnes.length) return "无";
-  return keptOnes
-    .map((r) => `- **${r.author.login}**${r.changesRequested ? "（要求修改）" : ""}：\n${quoted(r.body)}`)
-    .join("\n\n");
-};
+const reviewList = (reviews: readonly { changesRequested: boolean; body: string; author: Author }[], opts: ReviewContextOpts): string =>
+  filteredList(reviews, opts, (r) => `- **${r.author.login}**${r.changesRequested ? "（要求修改）" : ""}：\n${quoted(r.body)}`);
 
 /** 行内意见列表：带文件和行号（行号取不到就只写路径）。 / The inline-comment list: with file and line (path only when no line is available). */
-const inlineList = (comments: readonly ForgeReviewComment[], opts: ReviewContextOpts): string => {
-  const keptOnes = comments.filter((c) => kept(c, opts));
-  if (!keptOnes.length) return "无";
-  return keptOnes.map((c) => `- **${c.author.login}**（\`${c.line === undefined ? c.path : `${c.path}:${c.line}`}\`）：\n${quoted(c.body)}`).join("\n\n");
-};
+const inlineList = (comments: readonly ForgeReviewComment[], opts: ReviewContextOpts): string =>
+  filteredList(comments, opts, (c) => `- **${c.author.login}**（\`${c.line === undefined ? c.path : `${c.path}:${c.line}`}\`）：\n${quoted(c.body)}`);
 
 /**
  * 把票、评论、PR 意见和引用票拼成一段 Markdown（给提示词的「票的内容」一节用）。读不到的小节写「无」或

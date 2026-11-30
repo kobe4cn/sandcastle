@@ -44,14 +44,43 @@ describe("reviewContext", () => {
     expect(out).not.toContain("普通评论");
   });
 
-  it("trusted 抛错时丢掉那一条，不往外抛", () => {
+  it("trusted 抛错时丢掉那一条，不往外抛，并在该小节末尾写明略去的条数", () => {
     const out = reviewContext(
-      base({ comments: [comment("alice", "留下"), comment("bob", "炸掉的"), comment("carol", "也留下")] }),
-      { trusted: trustedBy({ alice: true, bob: new Error("HTTP 502"), carol: true }), markLogins: [], decidedMark: DECIDED },
+      base({ comments: [comment("alice", "留下"), comment("bob", "炸掉的"), comment("carol", "也留下"), comment("dave", "也炸了")] }),
+      {
+        trusted: trustedBy({ alice: true, bob: new Error("HTTP 502"), carol: true, dave: new Error("HTTP 500") }),
+        markLogins: [],
+        decidedMark: DECIDED,
+      },
     );
     expect(out).toContain("留下");
     expect(out).toContain("也留下");
     expect(out).not.toContain("炸掉的");
+    expect(out).not.toContain("也炸了");
+    expect(out).toMatch(/### 评论[\s\S]*也留下[\s\S]*另有 2 条评论因作者权限查询失败无法判定，已略去[\s\S]*### PR/);
+  });
+
+  it("全部因 trusted 抛错略去时不写「无」，只写略去提示；PR 和引用票的列表同样统计", () => {
+    const boom = trustedBy({ bob: new Error("HTTP 502") });
+    const inline: ForgeReviewComment = { ...comment("bob", "行内炸"), path: "src/x.ts", line: 1, at: "2026-11-29T00:00:00Z" };
+    const out = reviewContext(
+      base({
+        comments: [comment("bob", "炸")],
+        pr: {
+          comments: [{ ...comment("bob", "PR 炸"), at: "2026-11-29T00:00:00Z" }],
+          reviews: [{ changesRequested: true, body: "审查炸", at: "2026-11-29T00:00:00Z", author: user("bob") }],
+          inline: [inline],
+        },
+        refs: [{ id: "99", issue: { title: "引用票", body: "正文" }, comments: [comment("bob", "引用炸")] }],
+      }),
+      { trusted: boom, markLogins: [], decidedMark: DECIDED },
+    );
+    expect(out).toMatch(/### 评论\s+另有 1 条评论因作者权限查询失败无法判定，已略去/);
+    expect(out).toMatch(/#### 评论\s+另有 1 条评论因作者权限查询失败无法判定，已略去/);
+    expect(out).toMatch(/#### 审查\s+另有 1 条评论因作者权限查询失败无法判定，已略去/);
+    expect(out).toMatch(/#### 行内意见\s+另有 1 条评论因作者权限查询失败无法判定，已略去/);
+    expect(out).toMatch(/评论：\s+另有 1 条评论因作者权限查询失败无法判定，已略去/);
+    expect(out).not.toMatch(/炸$/m);
   });
 
   it("无 PR 时 PR 小节写「无」，引用票读失败写「读取失败」", () => {
