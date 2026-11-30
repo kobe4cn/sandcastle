@@ -384,6 +384,29 @@ describe("report 接 S3 镜像补下载（S12a-3，#338）", () => {
     expect(withoutAge(readFileSync(join(outDir(root), "12.html"), "utf8"))).toBe(withoutAge(withFailure));
   });
 
+  it("列 S3 失败只告警：不下载，报告照常生成，HTML 与不配 s3 时一致（验收标准 1）", async () => {
+    const root = tmp();
+    const d1 = "12-20261129040506";
+    stockAttempt(root, "12", d1, 1);
+    saveState(root, state("12", d1, 1));
+    const calls: string[][] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await report(["12"], root, withS3((_cmd, args) => {
+      calls.push(args);
+      return args[1] === "ls" ? { ok: false, out: "An error occurred (AccessDenied)" } : { ok: true, out: "" };
+    }));
+    expect(warn).toHaveBeenCalledTimes(1);
+    // 只列了一次前缀，列失败就没有可下载的尝试，不跑 sync。 / Only the one prefix listing; with it failed there is nothing to download, so no sync.
+    expect(calls).toEqual([["s3", "ls", "s3://b/12/", "--recursive"]]);
+    const withFailure = readFileSync(join(outDir(root), "12.html"), "utf8");
+    expect(withFailure).toContain(d1);
+    // 与不配 s3 完全一致（耗时文案剥掉再比）。 / Identical to running without s3 (age text stripped before comparing).
+    rmSync(join(outDir(root), "12.html"));
+    await report(["12"], root, { loadProject: noConfig });
+    expect(withoutAge(readFileSync(join(outDir(root), "12.html"), "utf8"))).toBe(withoutAge(withFailure));
+  });
+
   it("不配 s3 或读不到项目配置：runner 一次都不跑，输出与写出的文件和从前一致（验收标准 2）", async () => {
     const root = tmp();
     const d = "12-20261129040506";
