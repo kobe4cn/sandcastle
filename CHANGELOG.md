@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.15
+
 - 新增托管沙箱 Daytona（S13）：配置里 `sandbox: await daytonaSandbox()`（`import { daytonaSandbox } from "sandpipe"`，项目装 `@daytona/sdk`，可选 peer 依赖）。默认用 `.sandcastle/Containerfile` 在 Daytona 上建镜像，密钥只在宿主机读（`DAYTONA_API_KEY` 或 `~/.config/sandpipe/daytona.env`）。沙箱带仓库和运行标签，run 拿到运行锁后先删本仓库上次运行留下的远端沙箱，宿主机崩溃或断网后不会有旧会话和新会话并行；闲置 30 分钟由 Daytona 停掉兜底。docs 中英同步。（#216）
 - 支持 isolated 沙箱 provider（Daytona 等远程沙箱，S13）：worktree 在远端时，编排脚本读验收说明（`.pr-notes/`）和浏览器验收产物（`.browser-check/`）前，先在沙箱里打包、经 stdout 取回到宿主机临时目录（`src/sandbox/outputs.ts`），解出来的符号链接一律删掉。之前这些文件在宿主机上读不到，PR 一律因「验收说明缺失」留给人。默认的 Podman（bind-mount）行为不变。（#216）
 - 新增 `sandpipe preview <票号> [--ttl <分钟>] [--close]`（S11d）：在本机 127.0.0.1 的随机端口打开这张票正在跑的沙箱里的应用，经预览网关容器转发（internal 网络也通）。链接带一次性 token（32 字节随机，只显示一次，网关只存哈希），首次访问换 HttpOnly cookie；默认 60 分钟到期（`preview.ttlMinutes`，最多 1440），到期回 410；`--close` 提前撤销；沙箱关闭时连同网关一起关。每个请求在 `podman logs` 里留 AUTH / ALLOW / DENY / EXPIRED 记录。要在配置里加 `preview: { port, command?, ttlMinutes? }`，不配时其余行为不变。实现提示词加了一句：别停掉不是自己起的预览服务。docs / README 中英同步。（closes #285）

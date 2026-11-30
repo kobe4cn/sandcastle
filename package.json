@@ -1,6 +1,6 @@
 {
   "name": "sandpipe",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "license": "UNLICENSED",
   "publishConfig": {
     "access": "public"
@@ -55,7 +55,9 @@
     "@daytona/sdk": ">=0.164.0 <1.0.0"
   },
   "peerDependenciesMeta": {
-    "@daytona/sdk": { "optional": true }
+    "@daytona/sdk": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^22",
