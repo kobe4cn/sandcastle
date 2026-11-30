@@ -8,8 +8,9 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { egressNames } from "../src/sandbox/network.ts";
-import { ensureServices, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, type ExecStdin } from "../src/sandbox/services.ts";
-import { pgInitSql, redisInitAcl, type ResolvedServices } from "../src/services.ts";
+import { createTenants, dropTenants, ensureServices, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, type ExecStdin, type RunningServices, type Tenant } from "../src/sandbox/services.ts";
+import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, type ResolvedServices } from "../src/services.ts";
+import { redactKnown } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const REPO = "/home/x/sandcastle";
@@ -186,5 +187,127 @@ describe("ensureServices", () => {
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).toContain("image not known");
     expect(err!.message).not.toContain(pw);
+  });
+});
+
+describe("createTenants / dropTenants", () => {
+  setTermLanguage("zh");
+  // 固定时间点（UTC 2026-11-29 12:34:56），租户名可预期。 / A fixed moment (UTC 2026-11-29 12:34:56) so tenant names are predictable.
+  const T0 = new Date(Date.UTC(2026, 10, 29, 12, 34, 56));
+  const BOTH: ResolvedServices = {
+    postgres: { image: "postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+    redis: { image: "redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+  };
+  const RUNNING: RunningServices = {
+    network: "n1",
+    containers: {
+      postgres: { name: "pg-c", host: "postgres", adminPassword: "pg-admin-pw" },
+      redis: { name: "rd-c", host: "redis", adminPassword: "rd-admin-pw" },
+    },
+  };
+
+  // 假 exec：记下容器、argv 和 stdin；可指定让哪个容器第几次调用失败。
+  // Fake exec: records container, argv and stdin; can be told to fail the nth call of one container.
+  const execRig = (fail?: { container: string; nth: number }) => {
+    const calls: { container: string; argv: string[]; input: string }[] = [];
+    const exec = async (container: string, argv: string[], input: string) => {
+      calls.push({ container, argv, input });
+      if (fail && container === fail.container && calls.filter((c) => c.container === fail.container).length >= fail.nth) {
+        throw new Error(`exec ${container} failed`);
+      }
+      return "";
+    };
+    return { calls, exec };
+  };
+
+  it("两张票并行建租户：名字 / 库 / 角色 / 前缀两两不同，env 键名一致（假 podman 下的逻辑层断言）", async () => {
+    const a = execRig();
+    const b = execRig();
+    const [ta, tb] = await Promise.all([
+      createTenants(a.exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa" }),
+      createTenants(b.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" }),
+    ]);
+    expect(ta.map((t) => t.name)).not.toEqual(tb.map((t) => t.name));
+    expect(ta.map((t) => t.name).sort()).toEqual(tb.map((t) => t.name).sort().map((n) => n.replace("317", "316")));
+    // 连接串里的库和角色（同名）两两不同，redis 前缀也是。 / Database and role in the URL (same name) all pairwise distinct, the redis prefix too.
+    expect(ta[0]!.env.DATABASE_URL).not.toBe(tb[0]!.env.DATABASE_URL);
+    expect(ta[1]!.env.REDIS_PREFIX).not.toBe(tb[1]!.env.REDIS_PREFIX);
+    expect(ta.map((t) => Object.keys(t.env).sort())).toEqual([["DATABASE_URL"], ["REDIS_PREFIX", "REDIS_URL"]]);
+    // 环境变量指向服务容器的 DNS 名。 / The env points at the service containers' DNS names.
+    expect(ta[0]!.env.DATABASE_URL).toContain("@postgres:5432/");
+    expect(ta[1]!.env.REDIS_URL).toContain("@redis:6379");
+  });
+
+  it("SQL 和 ACL 经 stdin 传入：psql 带 ON_ERROR_STOP 跑 pgTenantSql，redis 的 stdin 首行是 AUTH sp_admin …，argv 里不含任何密码", async () => {
+    const r = execRig();
+    const tenants = await createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "beef" });
+    expect(r.calls).toHaveLength(2);
+    const pg = r.calls.find((c) => c.container === "pg-c")!;
+    expect(pg.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
+    expect(pg.input).toBe(pgTenantSql(tenants[0]!.name, tenants[0]!.password));
+    const rd = r.calls.find((c) => c.container === "rd-c")!;
+    expect(rd.argv).toEqual(["redis-cli"]);
+    expect(rd.input.split("\n")[0]).toBe(`AUTH sp_admin ${RUNNING.containers.redis!.adminPassword}`);
+    expect(rd.input.split("\n").slice(1).join("\n")).toBe(redisTenantAcl(tenants[1]!.name, tenants[1]!.password));
+    for (const c of r.calls) {
+      expect(c.argv.join(" ")).not.toContain(tenants[0]!.password);
+      expect(c.argv.join(" ")).not.toContain(tenants[1]!.password);
+      expect(c.argv.join(" ")).not.toContain(RUNNING.containers.redis!.adminPassword);
+    }
+    // 密码都登记脱敏。 / Every password is registered for redaction.
+    for (const t of tenants) expect(redactKnown(t.password)).not.toBe(t.password);
+  });
+
+  it("只声明 redis 时跳过 postgres", async () => {
+    const r = execRig();
+    const tenants = await createTenants(r.exec, RUNNING, { redis: BOTH.redis! }, { repo: REPO, issue: "316", now: T0, rand: "00aa" });
+    expect(tenants.map((t) => t.kind)).toEqual(["redis"]);
+    expect(r.calls.map((c) => c.container)).toEqual(["rd-c"]);
+  });
+
+  it("第二个服务失败时，已建好的第一个按逆序删掉并抛错", async () => {
+    const r = execRig({ container: "rd-c", nth: 1 });
+    const seen: string[] = [];
+    const exec = async (c: string, argv: string[], input: string) => {
+      seen.push(`${c} ${input.split("\n")[0]}`);
+      return r.exec(c, argv, input);
+    };
+    await expect(createTenants(exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa" })).rejects.toThrow("exec rd-c failed");
+    // 先建 pg，失败后删 pg（DROP DATABASE WITH (FORCE) 打头）。 / Postgres first, dropped after the redis failure (DROP DATABASE WITH (FORCE) leads).
+    expect(seen[0]).toContain("pg-c CREATE ROLE");
+    expect(seen[1]).toContain("rd-c AUTH");
+    expect(seen[2]).toContain("pg-c DROP DATABASE");
+    expect(seen[2]).toContain("WITH (FORCE)");
+  });
+
+  it("dropTenants：单个失败只警告、继续删下一个，不抛错", async () => {
+    const calls: { container: string; input: string }[] = [];
+    const exec = async (container: string, argv: string[], input: string) => {
+      calls.push({ container, input });
+      if (container === "pg-c") throw new Error("pg down");
+      return "";
+    };
+    const warns: string[] = [];
+    const orig = console.warn;
+    console.warn = (m?: unknown) => warns.push(String(m));
+    try {
+      await dropTenants(exec, RUNNING, [
+        { kind: "postgres", name: "sp_a", password: "p1", env: {} },
+        { kind: "redis", name: "sp_b", password: "p2", env: {} },
+      ]);
+    } finally {
+      console.warn = orig;
+    }
+    expect(calls.map((c) => c.container)).toEqual(["pg-c", "rd-c"]);
+    expect(calls[1]!.input).toBe(`AUTH sp_admin ${RUNNING.containers.redis!.adminPassword}\n${redisDropAcl("sp_b")}`);
+    expect(warns.length).toBe(1);
+    expect(warns[0]).toContain("sp_a");
+  });
+
+  it("dropTenants：pg 的 DROP SQL 经 stdin 跑 pgDropSql", async () => {
+    const calls: { container: string; argv: string[]; input: string }[] = [];
+    await dropTenants(async (c, argv, input) => { calls.push({ container: c, argv, input }); return ""; }, RUNNING, [{ kind: "postgres", name: "sp_a", password: "p1", env: {} }]);
+    expect(calls[0]!.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
+    expect(calls[0]!.input).toBe(pgDropSql("sp_a"));
   });
 });

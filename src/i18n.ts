@@ -215,6 +215,10 @@ const zh = {
     `${line}，按卡住处理（资源超限，不进 fix）。超限的是哪一项见上面那一行；证据在 \`.sandcastle/logs/events.jsonl\` 和 \`.sandcastle/logs/errors.log\`。确实需要更多资源就调大 \`.sandcastle/sandcastle.config.ts\` 里 \`runPolicy.resources\`（或 \`runPolicy.timeouts\`）的对应一项，然后去掉 ${stuckLabel} 再运行。`,
   podmanDown: (err: string) => `podman 连不上（重试多次仍失败）：${err}`,
   gateEnvDown: (line: string, stuckLabel: string) => `门槛依赖的服务连不上（\`${line}\`），重试用完仍未恢复。先把服务起来，再去掉 ${stuckLabel}。`,
+  // S07c（#316）：沙箱内可达检查的失败文案，ECONNREFUSED 是门槛环境类错误（GATE_ENV_DEFAULT）的既有标记，即使 stderr 为空也要带上——
+  // 让这条错误走「服务连不上」的同一条重跑路径、不进 fix 会话；en 版是 Messages 的键、类型自动对齐。
+  // S07c (#316): the in-sandbox reachability check's failure text; ECONNREFUSED is the existing marker for gate environment errors (GATE_ENV_DEFAULT) and is kept even when stderr is empty — the error then takes the same rerun path as any unreachable gate service and never opens a fix session; the en entry is a Messages key with its types aligned automatically.
+  serviceUnreachable: (targets: string) => `服务不可达（在沙箱内连不上服务的 host:port，ECONNREFUSED）：${targets}`,
   authExhausted: (line: string, stuckLabel: string) =>
     `连续 3 次撞上认证失效、凭据一直没换（\`${line}\`）。这不是代码的问题：换好凭据（Claude 档案用 claude setup-token 生成新 token 填进 \`.sandcastle/.env\`，别家换 .env 里的 key）后去掉 ${stuckLabel}，票会在原分支上重跑。`,
   agentIdleTimeout: (seconds: number, stuckLabel: string) =>
@@ -456,6 +460,7 @@ const en: Messages = {
     `${line}; treated as stuck (resource limit; no fix session). The line above names which limit was hit; the evidence is in \`.sandcastle/logs/events.jsonl\` and \`.sandcastle/logs/errors.log\`. If it genuinely needs more, raise the matching field under \`runPolicy.resources\` (or \`runPolicy.timeouts\`) in \`.sandcastle/sandcastle.config.ts\`, then remove ${stuckLabel} and run again.`,
   podmanDown: (err) => `podman unreachable (still failing after several retries): ${err}`,
   gateEnvDown: (line, stuckLabel) => `A service the gate depends on is unreachable (\`${line}\`) and still wasn't back after the retries. Bring the service up, then remove ${stuckLabel}.`,
+  serviceUnreachable: (targets) => `service unreachable (the sandbox can't reach a service's host:port, ECONNREFUSED): ${targets}`,
   authExhausted: (line, stuckLabel) =>
     `Hit an authentication failure 3 times in a row with the credentials never replaced (\`${line}\`). This isn't a code problem: once the credentials are fixed (for Claude profiles, generate a new token with claude setup-token and put it in \`.sandcastle/.env\`; for other vendors, swap the key in .env), remove ${stuckLabel} and the ticket reruns on its branch.`,
   agentIdleTimeout: (seconds, stuckLabel) =>

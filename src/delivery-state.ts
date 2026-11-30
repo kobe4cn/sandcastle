@@ -62,6 +62,12 @@ export type DeliveryState = {
   /** 外部副作用：已开的 PR（S08b 起恢复时和 forge 对账）。 / External side effects: the opened PR (reconciled against the forge from S08b on). */
   pr?: { id: string; state: string };
   /**
+   * 本票建过的每票租户名（S07c，ADR 0011），只记录——由交付和尝试追溯到租户；main 兜底检查没有自己的交付状态，不写。
+   * / The per-ticket tenants this ticket created (S07c, ADR 0011), recorded only — the delivery and attempt trace back to the tenants;
+   * the main fallback check has no delivery state of its own and doesn't write it.
+   */
+  services?: string[];
+  /**
    * retry / resume 请求已被控制进程消费、还没开工（S10d，#281）：startDelivery 认领时沿用它的尝试号并去掉这个字段。
    * / A retry / resume request has been consumed by the control process but not started yet (S10d, #281): startDelivery
    * claims its attempt number and drops the field.
@@ -269,6 +275,7 @@ function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
   })) return false;
   const pr = fields(s.pr);
   if (s.pr !== undefined && (pr === null || !isStr(pr.id) || !isStr(pr.state))) return false;
+  if (s.services !== undefined && (!Array.isArray(s.services) || !s.services.every((x) => isStr(x)))) return false;
   if (s.pending !== undefined && s.pending !== "retry" && s.pending !== "resume") return false;
   return true;
 }

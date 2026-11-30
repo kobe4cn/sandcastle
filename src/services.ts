@@ -229,11 +229,48 @@ export function tenantEnv(kind: "redis", cfg: NonNullable<ResolvedServices["redi
 export function tenantEnv(kind: ServiceKind, cfg: { envKey: string; prefixKey?: string }, opts: TenantEnvOpts): Record<string, string> {
   const { host, name, password } = opts;
   const pw = encodeURIComponent(password);
-  if (kind === "postgres") return { [cfg.envKey]: `postgres://${name}:${pw}@${host}:5432/${name}` };
-  return { [cfg.envKey]: `redis://${name}:${pw}@${host}:6379`, [cfg.prefixKey ?? "REDIS_PREFIX"]: `${name}:` };
+  if (kind === "postgres") return { [cfg.envKey]: `postgres://${name}:${pw}@${host}:${SERVICE_PORTS.postgres}/${name}` };
+  return { [cfg.envKey]: `redis://${name}:${pw}@${host}:${SERVICE_PORTS.redis}`, [cfg.prefixKey ?? "REDIS_PREFIX"]: `${name}:` };
 }
+
+/** 服务在沙箱网络里的端口：连接串（tenantEnv）和可达检查（reachScript）用同一个值，写死不进配置。 / Each service's port on the sandbox network: connection strings (tenantEnv) and the reachability check (reachScript) share one value; hardcoded, not configurable. */
+export const SERVICE_PORTS: Record<ServiceKind, number> = { postgres: 5432, redis: 6379 };
 
 /** 租户 / 管理员密码：18 字节 base64url，24 个 URL 安全字符（ADR 0011：只在内存里，不落盘）。 / Tenant / admin password: 18 bytes as base64url — 24 URL-safe characters (ADR 0011: memory only, never on disk). */
 export function newPassword(): string {
   return randomBytes(18).toString("base64url");
+}
+
+/** reachScript 的输入：host 是服务在沙箱网络里的 DNS 名，port 是服务端口。 / reachScript's input: host is the service's DNS name on the sandbox network, port the service port. */
+export type ReachTarget = { host: string; port: number };
+
+/**
+ * 沙箱内可达检查的脚本（S07c、ADR 0011；给 `node -e` 用）：对每个 target 做 TCP 连接（timeoutMs 超时，各自并行），连不上或超时的把
+ * `host:port` 和 ECONNREFUSED 字样写进 stderr——ECONNREFUSED 是门槛环境类错误（GATE_ENV_DEFAULT）的既有标记，超时也带上，让
+ * 「容器没就绪」和「检查超时」走同一条不进 fix 会话的重跑路径。有失败 exit 1，全部连通 exit 0。只依赖 node:net，字符串一律双引号，
+ * 不出现单引号（调用方按 shell 单引号包进命令行，不用再转义）。
+ * The script for the in-sandbox reachability check (S07c, ADR 0011; run via `node -e`): TCP-connects to each target (timeoutMs each, in
+ * parallel); a failure or timeout writes `host:port` plus the literal ECONNREFUSED to stderr — ECONNREFUSED is the existing marker for
+ * gate environment errors (GATE_ENV_DEFAULT), kept for timeouts too so "container not ready" and "check timed out" take the same rerun
+ * path that never opens a fix session. Any failure exits 1, all reachable exits 0. Depends only on node:net, every string uses double
+ * quotes and no single quote appears (the caller wraps it in shell single quotes without further escaping).
+ */
+export function reachScript(targets: readonly ReachTarget[], timeoutMs = 5000): string {
+  return [
+    `const net = require("node:net");`,
+    `const targets = ${JSON.stringify(targets)};`,
+    `const probe = ({ host, port }) => new Promise((resolve) => {`,
+    `  const s = net.connect({ host, port, timeout: ${Number(timeoutMs)} });`,
+    `  const stop = (why) => { s.destroy(); resolve(why); };`,
+    `  s.on("error", (e) => stop(e.code || String(e)));`,
+    `  s.on("timeout", () => stop("ETIMEDOUT"));`,
+    `  s.on("connect", () => stop(null));`,
+    `});`,
+    `(async () => {`,
+    `  const bad = (await Promise.all(targets.map(async (t) => ({ t, why: await probe(t) }))))`,
+    `    .filter((x) => x.why !== null).map((x) => x.t.host + ":" + x.t.port + " ECONNREFUSED (" + x.why + ")");`,
+    `  if (bad.length) { for (const l of bad) console.error(l); process.exit(1); }`,
+    `  process.exit(0);`,
+    `})();`,
+  ].join("\n");
 }

@@ -2,19 +2,23 @@
 // 接到项目网络上（internal 接 egress 的 internal 网络；default 建项目自建的普通 bridge 网络，沙箱也改接这张网），打归属 label，
 // 就绪后经 stdin 做管理员初始化。密码只用 newPassword 生成、存内存、登记脱敏；postgres 经 -e POSTGRES_PASSWORD 传入
 //（只有宿主机 podman inspect 看得到，沙箱看不到），redis 的 ACL 文本经 stdin 送进容器，都不进命令行参数。
-// 每票租户（建库建角色、ACL 用户）是 S07c 的事，本模块只管容器这一层。
+// 每票租户（S07c）也在这里：createTenants / dropTenants 按票建删租户（pg 的库加角色、redis 的 ACL 用户），SQL / ACL 文本同样经 stdin。
+// Per-ticket tenants (S07c) also live here: createTenants / dropTenants create and drop a ticket's tenants (postgres database plus role,
+// redis ACL user), with the SQL / ACL texts fed via stdin the same way.
 //
 // Shared service containers (S07b, part of #210; ADR 0011, in the protected src/sandbox/ directory per ADR 0008): at control-process
 // startup, one container per declared service, attached to the project network (internal joins the egress internal network; default
 // creates a project-owned ordinary bridge network that sandboxes switch to as well), labeled for ownership, and initialized as admin via
 // stdin once ready. Passwords come from newPassword, live in memory only and are registered for redaction; postgres receives its admin
 // password via -e POSTGRES_PASSWORD (visible only to the host's podman inspect, not to sandboxes) and redis gets its ACL text via stdin —
-// neither ever lands on a command line. Per-ticket tenants (databases / roles, ACL users) are S07c's business; this module only manages
-// the container layer.
+// neither ever lands on a command line.
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
-import { newPassword, pgInitSql, redisInitAcl, type ResolvedServices, type ServiceKind } from "../services.ts";
+import {
+  newPassword, pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, tenantEnv, tenantName,
+  type ResolvedServices, type ServiceKind,
+} from "../services.ts";
 import { redactKnown, registerSecret } from "../redact.ts";
 import { t } from "../term.ts";
 import { egressNames, type NetworkMode } from "./network.ts";
@@ -202,4 +206,75 @@ export function execStdin(container: string, argv: string[], input: string): Pro
       ? resolve(out)
       : reject(new Error(`podman exec -i ${container} ${argv.join(" ")} ${t("退出", "exited")} ${code}: ${err}`))));
   });
+}
+
+/** 一个建好的每票租户（S07c、ADR 0011）：name 是租户名（pg 的库和角色、redis 的 ACL 用户同名），password 只在内存里，env 是进沙箱的连接变量。 / One created per-ticket tenant (S07c, ADR 0011): name is the tenant name (the postgres database and role, the redis ACL user — all the same), password memory-only, env the connection variables for the sandbox. */
+export type Tenant = { kind: ServiceKind; name: string; password: string; env: Record<string, string> };
+
+/** createTenants 的选项：repo / issue / now 拼进租户名（同 TenantNameInput），rand 注入以便测试，缺省随机 4 位 hex。 / createTenants options: repo / issue / now feed the tenant name (as TenantNameInput); rand is injected for tests and defaults to a random 4-hex string. */
+export type CreateTenantsOptions = { repo: string; issue: string; now: Date; rand?: string };
+
+/**
+ * 给这张票在每个声明的服务里建一个租户（S07c、ADR 0011、受保护目录）：pg 经 stdin 跑 pgTenantSql（psql 带 ON_ERROR_STOP，SQL 失败
+ * 不至于静默漏过），redis 经 stdin 先 `AUTH sp_admin` 再跑 redisTenantAcl——argv 里不含任何密码。密码 newPassword 生成、立刻
+ * registerSecret 登记脱敏，env 用 tenantEnv（host 是服务容器的 DNS 名）。一次调用里两个服务的租户共用同一个名字（不同服务不冲突）。
+ * 中途失败把已建好的租户按逆序删掉（ADR 0011），然后原样抛错。
+ * Create one tenant per declared service for this ticket (S07c, ADR 0011, protected directory): postgres runs pgTenantSql via stdin (psql
+ * with ON_ERROR_STOP so a failed statement doesn't slip through silently), redis `AUTH sp_admin` first and then redisTenantAcl, both via
+ * stdin — no password ever lands in argv. The password comes from newPassword and is registered with registerSecret right away, env comes
+ * from tenantEnv (host is the service container's DNS name), and the two services' tenants in one call share one name (no clash across
+ * services). A mid-way failure drops the finished tenants in reverse order (ADR 0011) and rethrows the original error.
+ */
+export async function createTenants(exec: ExecStdin, running: RunningServices, cfg: ResolvedServices, o: CreateTenantsOptions): Promise<Tenant[]> {
+  const rand = o.rand ?? randomBytes(2).toString("hex");
+  // 两个服务的租户共用同一个名字（不同服务不冲突），密码各自随机生成。
+  // The two services' tenants share one name (no clash across services); each password is generated on its own.
+  const name = tenantName({ repo: o.repo, issue: o.issue, now: o.now, rand });
+  const tenants: Tenant[] = [];
+  try {
+    const pg = running.containers.postgres;
+    const pgCfg = cfg.postgres;
+    if (pg !== undefined && pgCfg !== undefined) {
+      const password = newPassword();
+      registerSecret(password);
+      await exec(pg.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgTenantSql(name, password));
+      tenants.push({ kind: "postgres", name, password, env: tenantEnv("postgres", pgCfg, { host: pg.host, name, password }) });
+    }
+    const rd = running.containers.redis;
+    const rdCfg = cfg.redis;
+    if (rd !== undefined && rdCfg !== undefined) {
+      const password = newPassword();
+      registerSecret(password);
+      await exec(rd.name, ["redis-cli"], `AUTH sp_admin ${rd.adminPassword}\n${redisTenantAcl(name, password)}`);
+      tenants.push({ kind: "redis", name, password, env: tenantEnv("redis", rdCfg, { host: rd.host, name, password }) });
+    }
+    return tenants;
+  } catch (e) {
+    // 中途失败按已完成的步骤逆序删掉（ADR 0011），然后原样抛错。 / A mid-way failure drops the finished tenants in reverse order (ADR 0011) and rethrows the original error.
+    await dropTenants(exec, running, [...tenants].reverse());
+    throw e;
+  }
+}
+
+/**
+ * 删掉这批租户（S07c、ADR 0011）：pg 经 stdin 跑 pgDropSql（先 DROP DATABASE WITH (FORCE) 踢掉残留连接再 DROP ROLE，幂等），
+ * redis 经 stdin 先 `AUTH sp_admin` 再跑 redisDropAcl。单个出错只警告并继续删下一个，不抛错——交付结束的清理不能因为一个服务
+ * 挂了就中断；删不掉的租户随共享容器在进程退出时一起消失。
+ * Drop these tenants (S07c, ADR 0011): postgres runs pgDropSql via stdin (DROP DATABASE WITH (FORCE) kicks lingering connections before
+ * DROP ROLE; idempotent), redis `AUTH sp_admin` first and then redisDropAcl, both via stdin. One failure only warns and moves on to the
+ * next — end-of-delivery cleanup must not stop because one service went down, and whatever can't be dropped dies with the shared
+ * containers at process exit.
+ */
+export async function dropTenants(exec: ExecStdin, running: RunningServices, tenants: readonly Tenant[]): Promise<void> {
+  for (const tn of tenants) {
+    const c = running.containers[tn.kind];
+    if (c === undefined) continue;
+    try {
+      if (tn.kind === "postgres") await exec(c.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgDropSql(tn.name));
+      else await exec(c.name, ["redis-cli"], `AUTH sp_admin ${c.adminPassword}\n${redisDropAcl(tn.name)}`);
+    } catch (e) {
+      // 报错过 redactKnown：错误文本可能带上下游拼进来的内容，密码反正已登记。 / The warning goes through redactKnown: error text may carry whatever upstream strung in, and the passwords are registered anyway.
+      console.warn(redactKnown(t(`  ⚠ 删租户 ${tn.name} 出错（继续删下一个）：`, `  ⚠ dropping tenant ${tn.name} failed (continuing with the next): `) + String(e instanceof Error ? e.message : e).slice(0, 300)));
+    }
+  }
 }
