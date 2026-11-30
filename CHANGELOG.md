@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.16
+
 - 修 Podman 沙箱的 exec 收尾（`src/sandbox/podman.ts`）：
   - agent 进程退出后 `podman exec` 不返回、会话无限挂住的问题：子进程退出后 5 秒内 stdio 还不关，就按退出码返回。
   - 新增看门狗：每分钟探测容器里这条命令还剩几个存活进程（不算僵尸），连续两次为 0 就强制结束 `podman exec`，判这次会话失败（退出码 137，stderr 带 `[sandpipe] … timed out …`），交给正常的重试 / stuck 流程。探测失败只算未知，不判死。
