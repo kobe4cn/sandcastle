@@ -51,6 +51,12 @@
   "dependencies": {
     "@ai-hero/sandcastle": "^0.14.1"
   },
+  "peerDependencies": {
+    "@daytona/sdk": ">=0.164.0 <1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@daytona/sdk": { "optional": true }
+  },
   "devDependencies": {
     "@types/node": "^22",
     "esbuild": "^0.28.2",

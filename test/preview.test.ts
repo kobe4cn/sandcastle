@@ -1,0 +1,245 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { request } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  closePreview,
+  GATEWAY_SOURCE,
+  gatewayRoute,
+  gatewayRunArgs,
+  newToken,
+  openPreview,
+  pickSandbox,
+  preview,
+  previewName,
+  resolvePreview,
+  type SandboxInfo,
+} from "../src/sandbox/preview.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+beforeEach(() => {
+  setTermLanguage("zh", {});
+});
+
+const ROOT = "/r/repo";
+const box = (name: string, issue: string, o: { root?: string; created?: string; net?: string; ip?: string } = {}): SandboxInfo => ({
+  Name: name,
+  Created: o.created ?? "2026-12-01T00:00:00Z",
+  Image: "sha",
+  ImageName: "localhost/sandcastle:repo",
+  Mounts: [{ Source: `${o.root ?? ROOT}/.sandcastle/worktrees/sandcastle-issue-${issue}`, Destination: "/home/agent/workspace" }],
+  NetworkSettings: { Networks: { [o.net ?? "sandpipe-int-abc"]: { IPAddress: o.ip ?? "10.89.0.5" } } },
+});
+
+describe("resolvePreview", () => {
+  it("不配是 undefined；合法配置原样带出", () => {
+    expect(resolvePreview(undefined)).toBeUndefined();
+    expect(resolvePreview({ port: 5173, command: "pnpm dev --host 0.0.0.0", ttlMinutes: 30 })).toEqual({ port: 5173, command: "pnpm dev --host 0.0.0.0", ttlMinutes: 30 });
+    expect(resolvePreview({ port: 3000 })).toEqual({ port: 3000 });
+  });
+  it("端口、命令、有效期、未知键写错时报出字段路径", () => {
+    expect(() => resolvePreview({ port: 0 })).toThrow("preview.port");
+    expect(() => resolvePreview({ port: 80, command: " " })).toThrow("preview.command");
+    expect(() => resolvePreview({ port: 80, ttlMinutes: 1441 })).toThrow("preview.ttlMinutes");
+    expect(() => resolvePreview({ port: 80, host: "x" })).toThrow("host");
+    expect(() => resolvePreview([])).toThrow("preview 要是对象");
+  });
+});
+
+describe("网关参数与路由", () => {
+  it("网关名由沙箱名派生", () => {
+    expect(previewName("sandcastle-1234-abcd")).toBe("sandpipe-preview-1234-abcd");
+  });
+  it("token 是 32 字节随机数，哈希是它的 sha256", () => {
+    const { token, hash } = newToken();
+    expect(Buffer.from(token, "base64url")).toHaveLength(32);
+    expect(hash).toBe(createHash("sha256").update(token).digest("hex"));
+  });
+  it("--rm、只映射到 127.0.0.1 的随机端口、加固参数；env 里只有哈希", () => {
+    const { token, hash } = newToken();
+    const args = gatewayRunArgs({ name: "sandpipe-preview-x", image: "img", networks: ["sandpipe-egress", "sandpipe-int-abc"], target: "10.0.0.2:5173", hash, expiresAt: 42, issue: "7" });
+    const s = args.join(" ");
+    expect(args.slice(0, 5)).toEqual(["run", "-d", "--rm", "--name", "sandpipe-preview-x"]);
+    expect(s).toContain("--label sandpipe.preview=7");
+    expect(s).toContain("--network sandpipe-egress --network sandpipe-int-abc");
+    expect(s).toContain("-p 127.0.0.1::8080");
+    expect(s).toContain("--cap-drop all --security-opt no-new-privileges --read-only");
+    expect(args).toContain(`TOKEN_SHA256=${hash}`);
+    expect(args).toContain("EXPIRES_AT=42");
+    expect(s).not.toContain(token);
+  });
+  it("pickSandbox 只认本仓库这张票的工作区，多个取最新", () => {
+    const infos = [
+      box("sandcastle-old", "7", { created: "2026-12-01T00:00:00Z" }),
+      box("sandcastle-new", "7", { created: "2026-12-01T01:00:00Z" }),
+      box("sandcastle-other", "7", { root: "/r/other" }),
+      box("sandcastle-70", "70"),
+    ];
+    expect(pickSandbox(infos, ROOT, "7")?.Name).toBe("sandcastle-new");
+    expect(pickSandbox(infos, "/r/other/", "7")?.Name).toBe("sandcastle-other");
+    expect(pickSandbox(infos, ROOT, "8")).toBeUndefined();
+  });
+  it("internal 网络先接 sandpipe-egress；其他网络只接沙箱那张；转发到沙箱 IP", () => {
+    expect(gatewayRoute(box("s", "1"), 5173)).toEqual({ networks: ["sandpipe-egress", "sandpipe-int-abc"], target: "10.89.0.5:5173" });
+    expect(gatewayRoute(box("s", "1", { net: "podman", ip: "10.88.0.3" }), 80)).toEqual({ networks: ["podman"], target: "10.88.0.3:80" });
+    expect(gatewayRoute({ ...box("s", "1"), NetworkSettings: { Networks: {} } }, 80)).toBeUndefined();
+  });
+});
+
+/** 假 podman：按子命令回放，记下所有调用。 / A fake podman: answers per subcommand and records every call. */
+function fakePodman(o: { infos: SandboxInfo[]; probeOk?: boolean; gateways?: string[] }) {
+  const calls: string[][] = [];
+  const podman = async (args: string[]): Promise<string> => {
+    calls.push(args);
+    const [cmd] = args;
+    if (cmd === "ps" && args.includes("-a")) return (o.gateways ?? []).join("\n");
+    if (cmd === "ps") return o.infos.map((i) => i.Name).join("\n");
+    if (cmd === "inspect") {
+      const found = o.infos.filter((i) => args.slice(1).includes(i.Name));
+      if (!found.length) throw new Error("no such container");
+      return JSON.stringify(found);
+    }
+    if (cmd === "exec" && args.includes("node")) {
+      if (o.probeOk === false) throw new Error("exit 1");
+      return "";
+    }
+    if (cmd === "logs") return "listening\n";
+    if (cmd === "port") return "127.0.0.1:41234\n";
+    return "";
+  };
+  return { calls, podman };
+}
+
+describe("openPreview / closePreview", () => {
+  const config = { port: 5173, command: "pnpm dev --host 0.0.0.0" };
+  const sleep = async () => {};
+
+  it("起应用、等端口、先删旧网关再起新网关，返回带 token 的本机地址；网关 env 里只有哈希", async () => {
+    const f = fakePodman({ infos: [box("sandcastle-a1", "7")] });
+    const r = await openPreview({ root: ROOT, issue: "7", config, ttlMinutes: 5 }, { podman: f.podman, sleep, now: () => 1_000 });
+    expect(r.sandbox).toBe("sandcastle-a1");
+    expect(r.gateway).toBe("sandpipe-preview-a1");
+    expect(r.expiresAt).toBe(1_000 + 5 * 60_000);
+    const token = new URL(r.url).searchParams.get("sandpipe_token")!;
+    expect(r.url.startsWith("http://127.0.0.1:41234/?sandpipe_token=")).toBe(true);
+    expect(f.calls).toContainEqual(["exec", "-d", "sandcastle-a1", "sh", "-c", "pnpm dev --host 0.0.0.0 > /tmp/sandpipe-preview.log 2>&1"]);
+    const rm = f.calls.findIndex((c) => c[0] === "rm" && c.includes("sandpipe-preview-a1"));
+    const run = f.calls.findIndex((c) => c[0] === "run");
+    expect(rm).toBeGreaterThan(-1);
+    expect(run).toBeGreaterThan(rm);
+    const runArgs = f.calls[run]!;
+    expect(runArgs).toContain(`TOKEN_SHA256=${createHash("sha256").update(token).digest("hex")}`);
+    expect(runArgs).toContain("TARGET=10.89.0.5:5173");
+    expect(runArgs).toContain("localhost/sandcastle:repo");
+    expect(runArgs.join(" ")).not.toContain(token);
+  });
+
+  it("没有在跑的沙箱、端口一直不通：报错且不起网关", async () => {
+    await expect(openPreview({ root: ROOT, issue: "9", config }, { podman: fakePodman({ infos: [box("sandcastle-a1", "7")] }).podman, sleep })).rejects.toThrow("#9 现在没有在跑的沙箱");
+    const f = fakePodman({ infos: [box("sandcastle-a1", "7")], probeOk: false });
+    await expect(openPreview({ root: ROOT, issue: "7", config }, { podman: f.podman, sleep })).rejects.toThrow("要监听 0.0.0.0:5173");
+    expect(f.calls.some((c) => c[0] === "run")).toBe(false);
+  });
+
+  it("撤销只删本仓库这张票的网关", async () => {
+    const f = fakePodman({ infos: [box("sandcastle-a1", "7"), box("sandcastle-b2", "7", { root: "/r/other" })], gateways: ["sandpipe-preview-a1", "sandpipe-preview-b2", "sandpipe-preview-gone"] });
+    expect(await closePreview(ROOT, "7", { podman: f.podman })).toBe(1);
+    expect(f.calls.filter((c) => c[0] === "rm")).toEqual([["rm", "-f", "sandpipe-preview-a1"]]);
+  });
+
+  it("CLI：缺票号或 --ttl 不合法时打用法、退出码 1；没配 preview 时提示", async () => {
+    const errs: string[] = [];
+    const orig = console.error;
+    console.error = (m: string) => void errs.push(m);
+    try {
+      await preview([]);
+      await preview(["7", "--ttl", "0"]);
+      expect(errs.filter((e) => e.includes("用法"))).toHaveLength(2);
+      await preview(["7"], { loadConfig: async () => undefined });
+      expect(errs.at(-1)).toContain("没配 preview");
+      expect(process.exitCode).toBe(1);
+    } finally {
+      console.error = orig;
+      process.exitCode = 0;
+    }
+  });
+});
+
+/** 在本机直接跑 GATEWAY_SOURCE，前面放一个回显上游。 / Runs GATEWAY_SOURCE directly on this machine behind an echo upstream. */
+describe("网关脚本（真实 node 进程）", () => {
+  let upstream: Server;
+  let gw: ChildProcess;
+  let base = "";
+  const { token, hash } = newToken();
+  const logs: string[] = [];
+  let expireAt = 0;
+
+  // 网关的日志行经 stdout 异步到达，可能晚于响应：轮询等到出现为止（最多 2 秒）。
+  // The gateway's log lines arrive asynchronously over stdout, possibly after the response: poll until one shows up (at most 2 seconds).
+  const logged = async (needle: string, count = 1): Promise<boolean> => {
+    for (let i = 0; i < 100; i++) {
+      if (logs.filter((l) => l.includes(needle)).length >= count) return true;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return false;
+  };
+
+  const get = (path: string, headers: Record<string, string> = {}) =>
+    new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>((resolve, reject) => {
+      const req = request(`${base}${path}`, { headers }, (res) => {
+        let body = "";
+        res.on("data", (c) => (body += c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+
+  beforeAll(async () => {
+    upstream = createServer((q, r) => r.end(`APP ${q.url} cookie=[${q.headers.cookie ?? ""}]`));
+    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+    const up = (upstream.address() as AddressInfo).port;
+    const port = 20_000 + Math.floor(Math.random() * 20_000);
+    expireAt = Date.now() + 3_000;
+    gw = spawn(process.execPath, ["-e", GATEWAY_SOURCE], { env: { TOKEN_SHA256: hash, EXPIRES_AT: String(expireAt), TARGET: `127.0.0.1:${up}`, PORT: String(port) } });
+    gw.stdout!.on("data", (d) => logs.push(...String(d).trim().split("\n")));
+    await new Promise<void>((resolve) => {
+      const check = () => (logs.some((l) => l.endsWith("listening")) ? resolve() : setTimeout(check, 20));
+      check();
+    });
+    base = `http://127.0.0.1:${port}`;
+  });
+
+  afterAll(() => {
+    gw.kill();
+    upstream.close();
+  });
+
+  it("没 token、错 token 回 401 并记 DENY；对的 token 换 HttpOnly cookie 并跳回去掉 token 的地址", async () => {
+    expect((await get("/x")).status).toBe(401);
+    expect((await get("/?sandpipe_token=nope")).status).toBe(401);
+    const r = await get(`/page?a=1&sandpipe_token=${token}`);
+    expect(r.status).toBe(302);
+    expect(r.headers.location).toBe("/page?a=1");
+    expect(String(r.headers["set-cookie"])).toContain(`sandpipe_preview=${token}; HttpOnly; SameSite=Strict`);
+    expect(await logged("DENY GET /x no-token")).toBe(true);
+    expect(await logged("DENY GET / bad-token")).toBe(true);
+    expect(await logged("AUTH /page")).toBe(true);
+  });
+
+  it("带 cookie 转发到应用，转发前去掉预览 cookie、保留应用自己的 cookie", async () => {
+    const r = await get("/page?a=1", { cookie: `other=1; sandpipe_preview=${token}` });
+    expect(r.status).toBe(200);
+    expect(r.body).toBe("APP /page?a=1 cookie=[other=1]");
+    expect(await logged("ALLOW GET /page")).toBe(true);
+  });
+
+  it("到期后带 cookie 或 token 都回 410 并记 EXPIRED", async () => {
+    await new Promise((r) => setTimeout(r, Math.max(0, expireAt - Date.now()) + 50));
+    expect((await get("/page", { cookie: `sandpipe_preview=${token}` })).status).toBe(410);
+    expect((await get(`/?sandpipe_token=${token}`)).status).toBe(410);
+    expect(await logged("EXPIRED", 2)).toBe(true);
+  }, 10_000);
+});

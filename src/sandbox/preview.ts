@@ -1,0 +1,324 @@
+// 动态预览（S11d，#285，ADR 0008）：维护者按需用 `sandpipe preview <票号>` 打开某张票正在跑的沙箱里的应用。
+// 宿主机不直接连沙箱（internal 网络没有宿主路由，podman.ts 也不暴露端口），而是另起一个预览网关容器：它接沙箱所在的网络
+// （internal 网络时另接普通网络 sandpipe-egress，端口映射才通），只在宿主机 127.0.0.1 的随机端口上映射出来，
+// 校验一次性 token 后把请求转给沙箱里的应用。
+// - 鉴权：token 是 32 字节随机数，只打印给运行命令的人一次；网关只拿到它的 sha256（容器 env 里只有哈希）。
+//   第一次带 ?sandpipe_token= 访问时换成 HttpOnly cookie，之后每个请求（含 WebSocket 升级）都校验；转给应用前去掉这个 cookie。
+// - 有效期：ttlMinutes（默认 60，最多 1440）。到期后所有请求回 410 并记 EXPIRED，宽限 5 分钟后网关自己退出（--rm，容器随之删除）。
+// - 撤销：`sandpipe preview <票号> --close` 删掉网关，token 立即失效。
+// - 任务结束：沙箱关闭时（podman.ts 的 close 和进程退出钩子）连同它的预览网关一起删——应用本来就在沙箱里，沙箱没了预览也就没了。
+// - 访问记录：网关每个请求打一行 AUTH / ALLOW / DENY / EXPIRED（podman logs 可查），用作 ADR 0008 的真实容器证据。
+//
+// Dynamic preview (S11d, #285, ADR 0008): the maintainer opens, on demand, the app running in a ticket's live sandbox with
+// `sandpipe preview <issue>`. The host never connects to the sandbox directly (internal networks have no host route and
+// podman.ts publishes no ports); instead a preview gateway container joins the sandbox's network (plus the ordinary
+// sandpipe-egress network when that network is internal, so port publishing works), is published only on a random port of
+// the host's 127.0.0.1, and forwards to the app once a one-time token checks out.
+// - Auth: the token is 32 random bytes printed once to whoever ran the command; the gateway only gets its sha256 (only the
+//   hash is in the container env). The first visit with ?sandpipe_token= swaps it for an HttpOnly cookie, checked on every
+//   later request (WebSocket upgrades too); the cookie is stripped before forwarding to the app.
+// - Lifetime: ttlMinutes (default 60, at most 1440). After expiry every request gets 410 and logs EXPIRED; after a 5-minute
+//   grace the gateway exits on its own (--rm removes the container).
+// - Revocation: `sandpipe preview <issue> --close` removes the gateway and the token stops working at once.
+// - Task end: when a sandbox closes (podman.ts's close and the exit hook) its preview gateway goes with it — the app lives in
+//   the sandbox, so without the sandbox there is nothing to preview.
+// - Access log: the gateway logs one AUTH / ALLOW / DENY / EXPIRED line per request (see podman logs), the real-container
+//   evidence ADR 0008 asks for.
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { t } from "../term.ts";
+import { EGRESS_NETWORK } from "./network.ts";
+
+/** 配置里的 preview。 / The preview config. */
+export type PreviewConfig = {
+  /** 应用在沙箱里监听的端口（要监听 0.0.0.0，网关从另一个容器连过来）。 / The port the app listens on in the sandbox (must listen on 0.0.0.0; the gateway connects from another container). */
+  port: number;
+  /** 可选：在沙箱里后台起应用的命令；不配就要求应用已经在跑。 / Optional: the command that starts the app in the background in the sandbox; unset means the app must already be running. */
+  command?: string;
+  /** token 有效期（分钟），默认 60，最多 1440。 / Token lifetime in minutes, default 60, at most 1440. */
+  ttlMinutes?: number;
+};
+
+export const DEFAULT_TTL_MIN = 60;
+export const MAX_TTL_MIN = 1440;
+/** 网关在容器里监听的端口。 / The port the gateway listens on inside its container. */
+export const GATEWAY_PORT = 8080;
+/** 到期后网关再留多久（回 410、记 EXPIRED）才退出。 / How long the gateway lingers after expiry (answering 410, logging EXPIRED) before exiting. */
+export const GRACE_MS = 5 * 60_000;
+
+/**
+ * 校验并带出 preview（不配就是 undefined）。字段路径写进错误信息。
+ * Validates and carries preview (undefined when unset). Field paths go into the error messages.
+ */
+export function resolvePreview(raw: unknown): PreviewConfig | undefined {
+  if (raw === undefined) return undefined;
+  const bad = (zh: string, en: string): never => {
+    throw new Error(t(`配置错误：${zh}`, `Config error: ${en}`));
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad("preview 要是对象", "preview must be an object");
+  const o = raw as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (!["port", "command", "ttlMinutes"].includes(k)) bad(`preview 不认识 ${k}（只有 port / command / ttlMinutes）`, `preview has no ${k} (only port / command / ttlMinutes)`);
+  if (!Number.isInteger(o.port) || (o.port as number) < 1 || (o.port as number) > 65535) bad("preview.port 要是 1–65535 的整数", "preview.port must be an integer in 1–65535");
+  if (o.command !== undefined && (typeof o.command !== "string" || o.command.trim() === "")) bad("preview.command 要是非空字符串", "preview.command must be a non-empty string");
+  if (o.ttlMinutes !== undefined && (!Number.isInteger(o.ttlMinutes) || (o.ttlMinutes as number) < 1 || (o.ttlMinutes as number) > MAX_TTL_MIN)) {
+    bad(`preview.ttlMinutes 要是 1–${MAX_TTL_MIN} 的整数`, `preview.ttlMinutes must be an integer in 1–${MAX_TTL_MIN}`);
+  }
+  return { port: o.port as number, ...(o.command !== undefined ? { command: o.command as string } : {}), ...(o.ttlMinutes !== undefined ? { ttlMinutes: o.ttlMinutes as number } : {}) };
+}
+
+/** 沙箱容器对应的预览网关名（close 时按名字删）。 / The preview gateway name for a sandbox container (close removes it by name). */
+export function previewName(sandbox: string): string {
+  return `sandpipe-preview-${sandbox.replace(/^sandcastle-/, "")}`;
+}
+
+/** 新 token 和它的 sha256。 / A fresh token and its sha256. */
+export function newToken(): { token: string; hash: string } {
+  const token = randomBytes(32).toString("base64url");
+  return { token, hash: createHash("sha256").update(token).digest("hex") };
+}
+
+export const GATEWAY_SOURCE = `"use strict";
+const http = require("node:http");
+const net = require("node:net");
+const crypto = require("node:crypto");
+const HASH = process.env.TOKEN_SHA256 || "";
+const EXP = Number(process.env.EXPIRES_AT);
+const [TH, TP] = (process.env.TARGET || "").split(":");
+const C = "sandpipe_preview";
+const log = (s) => console.log(new Date().toISOString() + " " + s);
+const ok = (tok) => {
+  if (!tok || !HASH) return false;
+  const a = Buffer.from(crypto.createHash("sha256").update(tok).digest("hex"));
+  const b = Buffer.from(HASH);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+const cookieOf = (h) => { const m = /(?:^|;\\s*)sandpipe_preview=([^;]+)/.exec(h || ""); return m ? m[1] : ""; };
+const strip = (h) => { const v = (h || "").split(/;\\s*/).filter((p) => p && !p.startsWith(C + "=")).join("; "); return v || undefined; };
+const expired = () => !(Date.now() < EXP);
+const pathOf = (url) => (url || "/").split("?")[0];
+const server = http.createServer((req, res) => {
+  const p = pathOf(req.url);
+  if (expired()) { log("EXPIRED " + req.method + " " + p); res.writeHead(410, { "content-type": "text/plain" }); res.end("sandpipe preview: expired\\n"); return; }
+  const u = new URL(req.url || "/", "http://x");
+  const q = u.searchParams.get("sandpipe_token");
+  if (q !== null) {
+    if (!ok(q)) { log("DENY " + req.method + " " + p + " bad-token"); res.writeHead(401, { "content-type": "text/plain" }); res.end("sandpipe preview: bad token\\n"); return; }
+    u.searchParams.delete("sandpipe_token");
+    log("AUTH " + p);
+    const age = Math.max(1, Math.floor((EXP - Date.now()) / 1000));
+    res.writeHead(302, { "set-cookie": C + "=" + q + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=" + age, location: u.pathname + u.search });
+    res.end();
+    return;
+  }
+  if (!ok(cookieOf(req.headers.cookie))) { log("DENY " + req.method + " " + p + " no-token"); res.writeHead(401, { "content-type": "text/plain" }); res.end("sandpipe preview: open the link with ?sandpipe_token=\\n"); return; }
+  log("ALLOW " + req.method + " " + p);
+  const headers = { ...req.headers, cookie: strip(req.headers.cookie) };
+  if (headers.cookie === undefined) delete headers.cookie;
+  const up = http.request({ host: TH, port: Number(TP), method: req.method, path: req.url, headers }, (r) => { res.writeHead(r.statusCode || 502, r.headers); r.pipe(res); });
+  up.on("error", (e) => { log("FAIL " + p + " " + e.code); if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" }); res.end("sandpipe preview: app not reachable (" + e.code + ")\\n"); });
+  req.pipe(up);
+});
+server.on("upgrade", (req, sock, head) => {
+  const p = pathOf(req.url);
+  if (expired() || !ok(cookieOf(req.headers.cookie))) { log((expired() ? "EXPIRED" : "DENY") + " UPGRADE " + p); sock.end("HTTP/1.1 401 Unauthorized\\r\\n\\r\\n"); return; }
+  log("ALLOW UPGRADE " + p);
+  const up = net.connect(Number(TP), TH, () => {
+    const lines = [req.method + " " + req.url + " HTTP/1.1"];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const k = req.rawHeaders[i];
+      let v = req.rawHeaders[i + 1];
+      if (k.toLowerCase() === "cookie") { v = strip(v); if (v === undefined) continue; }
+      lines.push(k + ": " + v);
+    }
+    up.write(lines.join("\\r\\n") + "\\r\\n\\r\\n");
+    if (head && head.length) up.write(head);
+    up.pipe(sock);
+    sock.pipe(up);
+  });
+  up.on("error", () => sock.destroy());
+  sock.on("error", () => up.destroy());
+});
+setTimeout(() => { log("CLOSED ttl"); process.exit(0); }, Math.max(0, EXP - Date.now()) + ${GRACE_MS});
+server.listen(Number(process.env.PORT || ${GATEWAY_PORT}), () => log("listening"));
+`;
+
+/**
+ * podman run 起网关的参数（纯函数，测试直接断言）：--rm（自己退出就删）、只映射到宿主机 127.0.0.1 的随机端口，
+ * 和出口代理一样非 root、去掉所有 capability、根文件系统只读、内存和进程数设上限。容器 env 里只有 token 的哈希。
+ * The podman run arguments for the gateway (pure, asserted in tests): --rm (removed once it exits), published only on a
+ * random port of the host's 127.0.0.1, and like the egress proxy non-root, all capabilities dropped, a read-only root
+ * filesystem, capped memory and process count. Only the token's hash is in the container env.
+ */
+export function gatewayRunArgs(o: { name: string; image: string; networks: readonly string[]; target: string; hash: string; expiresAt: number; issue: string }): string[] {
+  return [
+    "run", "-d", "--rm", "--name", o.name, "--label", `sandpipe.preview=${o.issue}`,
+    ...o.networks.flatMap((n) => ["--network", n]),
+    "-p", `127.0.0.1::${GATEWAY_PORT}`,
+    "--user", "1000:1000", "--cap-drop", "all", "--security-opt", "no-new-privileges", "--read-only",
+    "--memory", "128m", "--pids-limit", "128",
+    "-e", `TOKEN_SHA256=${o.hash}`, "-e", `EXPIRES_AT=${o.expiresAt}`, "-e", `TARGET=${o.target}`,
+    "--entrypoint", "node", o.image, "-e", GATEWAY_SOURCE,
+  ];
+}
+
+/** podman inspect 里用到的字段。 / The podman inspect fields used here. */
+export type SandboxInfo = {
+  Name: string;
+  Created: string;
+  Image: string;
+  ImageName?: string;
+  Mounts?: { Source: string; Destination: string }[];
+  NetworkSettings?: { Networks?: Record<string, { IPAddress?: string }> };
+};
+
+/**
+ * 在 podman inspect 的结果里找这个仓库、这张票正在跑的沙箱：挂载源是 `<仓库>/.sandcastle/worktrees/sandcastle-issue-<票号>`
+ * 的容器（别的项目同号的票不算）；有多个取最新建的。
+ * Finds this repository's live sandbox for the ticket among podman inspect results: the container whose mount source is
+ * `<repo>/.sandcastle/worktrees/sandcastle-issue-<issue>` (same-numbered tickets of other projects don't count); the
+ * newest when there are several.
+ */
+export function pickSandbox(infos: readonly SandboxInfo[], root: string, issue: string): SandboxInfo | undefined {
+  const want = `${root.replace(/\/+$/, "")}/.sandcastle/worktrees/sandcastle-issue-${issue}`;
+  return infos
+    .filter((c) => (c.Mounts ?? []).some((m) => m.Source === want))
+    .sort((a, b) => Date.parse(b.Created) - Date.parse(a.Created))[0];
+}
+
+/**
+ * 网关要接的网络和要转发到的地址：沙箱的第一张网络和它在那张网络上的 IP（默认 podman 网络没有 DNS，只能用 IP）。
+ * internal 网络（sandpipe-int-*）没有宿主路由、端口映射不通，前面先接普通网络 sandpipe-egress。
+ * The networks the gateway joins and the address it forwards to: the sandbox's first network and its IP there (podman's
+ * default network has no DNS, so only an IP works). Internal networks (sandpipe-int-*) have no host route and port
+ * publishing doesn't work there, so the ordinary sandpipe-egress network goes first.
+ */
+export function gatewayRoute(info: SandboxInfo, port: number): { networks: string[]; target: string } | undefined {
+  const entry = Object.entries(info.NetworkSettings?.Networks ?? {}).find(([, v]) => v.IPAddress);
+  if (!entry) return undefined;
+  const [network, { IPAddress }] = entry;
+  return { networks: network.startsWith("sandpipe-int-") ? [EGRESS_NETWORK, network] : [network], target: `${IPAddress}:${port}` };
+}
+
+type Podman = (args: string[]) => Promise<string>;
+
+const podman: Podman = (args) =>
+  new Promise((resolve, reject) => {
+    execFile("podman", args, (error, stdout, stderr) => (error ? reject(new Error(`podman ${args[0]} failed: ${String(stderr).trim() || error.message}`)) : resolve(String(stdout))));
+  });
+
+/** 在沙箱里探测应用端口：用沙箱自己的 node 连它在网络上的 IP（只监听 127.0.0.1 的应用网关连不到，要当作没起来）。 / Probes the app port from inside the sandbox using its own node against its network IP (an app bound to 127.0.0.1 is unreachable for the gateway, so it counts as down). */
+const probeArgs = (sandbox: string, target: string): string[] => {
+  const [host, port] = target.split(":");
+  return ["exec", sandbox, "node", "-e", `require("net").connect(${Number(port)},${JSON.stringify(host)}).on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))`];
+};
+
+export type PreviewDeps = { podman?: Podman; sleep?: (ms: number) => Promise<void>; now?: () => number };
+
+/**
+ * 打开预览：找沙箱、按需起应用、等端口通、起网关，返回访问地址（含 token，只给这一次）和到期时间。
+ * 同一沙箱已有网关时先删掉旧的（旧 token 随之作废）。
+ * Opens a preview: finds the sandbox, starts the app if configured, waits for the port, starts the gateway, and returns the
+ * URL (with the token, given only this once) and the expiry. An existing gateway for the same sandbox is removed first (its
+ * token dies with it).
+ */
+export async function openPreview(
+  o: { root: string; issue: string; config: PreviewConfig; ttlMinutes?: number },
+  deps: PreviewDeps = {},
+): Promise<{ url: string; expiresAt: number; gateway: string; sandbox: string }> {
+  const pm = deps.podman ?? podman;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = deps.now ?? Date.now;
+  const names = (await pm(["ps", "--filter", "name=^sandcastle-", "--format", "{{.Names}}"])).split("\n").map((s) => s.trim()).filter(Boolean);
+  const infos: SandboxInfo[] = names.length ? JSON.parse(await pm(["inspect", ...names])) : [];
+  const sandbox = pickSandbox(infos, o.root, o.issue);
+  if (!sandbox) throw new Error(t(`#${o.issue} 现在没有在跑的沙箱（预览只能开在正在跑的票上）`, `#${o.issue} has no live sandbox right now (a preview opens only on a running ticket)`));
+  const name = sandbox.Name.replace(/^\//, "");
+  const route = gatewayRoute(sandbox, o.config.port);
+  if (!route) throw new Error(t(`读不到沙箱 ${name} 的网络地址`, `couldn't read sandbox ${name}'s network address`));
+  if (o.config.command) await pm(["exec", "-d", name, "sh", "-c", `${o.config.command} > /tmp/sandpipe-preview.log 2>&1`]);
+  let up = false;
+  for (let i = 0; i < 60 && !up; i++) {
+    up = await pm(probeArgs(name, route.target)).then(() => true, () => false);
+    if (!up) await sleep(1000);
+  }
+  if (!up) {
+    throw new Error(t(
+      `沙箱里 ${route.target} 60 秒内连不上：应用要监听 0.0.0.0:${o.config.port}${o.config.command ? "（启动输出在沙箱的 /tmp/sandpipe-preview.log）" : "（没配 preview.command，要求应用已经在跑）"}`,
+      `${route.target} in the sandbox stayed unreachable for 60 seconds: the app must listen on 0.0.0.0:${o.config.port}${o.config.command ? " (startup output is in the sandbox's /tmp/sandpipe-preview.log)" : " (no preview.command is set, so the app must already be running)"}`,
+    ));
+  }
+  const gateway = previewName(name);
+  if (route.networks[0] === EGRESS_NETWORK) await pm(["network", "exists", EGRESS_NETWORK]).catch(() => pm(["network", "create", EGRESS_NETWORK]));
+  await pm(["rm", "-f", gateway]).catch(() => "");
+  const { token, hash } = newToken();
+  const expiresAt = now() + (o.ttlMinutes ?? o.config.ttlMinutes ?? DEFAULT_TTL_MIN) * 60_000;
+  const image = sandbox.ImageName ?? sandbox.Image;
+  await pm(gatewayRunArgs({ name: gateway, image, networks: route.networks, target: route.target, hash, expiresAt, issue: o.issue }));
+  let listening = false;
+  for (let i = 0; i < 50 && !listening; i++) {
+    listening = (await pm(["logs", gateway]).catch(() => "")).includes("listening");
+    if (!listening) await sleep(200);
+  }
+  if (!listening) {
+    await pm(["rm", "-f", gateway]).catch(() => "");
+    throw new Error(t(`预览网关 ${gateway} 10 秒内没起来`, `preview gateway ${gateway} didn't come up within 10 seconds`));
+  }
+  const port = (await pm(["port", gateway, String(GATEWAY_PORT)])).trim().split("\n")[0].split(":").pop();
+  return { url: `http://127.0.0.1:${port}/?sandpipe_token=${token}`, expiresAt, gateway, sandbox: name };
+}
+
+/** 撤销：删掉这张票的预览网关（按 label 找，不需要沙箱还在）。返回删掉了几个。 / Revoke: remove this ticket's preview gateways (found by label, the sandbox needn't exist). Returns how many were removed. */
+export async function closePreview(root: string, issue: string, deps: PreviewDeps = {}): Promise<number> {
+  const pm = deps.podman ?? podman;
+  const names = (await pm(["ps", "-a", "--filter", `label=sandpipe.preview=${issue}`, "--format", "{{.Names}}"])).split("\n").map((s) => s.trim()).filter(Boolean);
+  // 只删本仓库的：label 只有票号，别的项目同号的票也会匹配，所以还要求网关对应的沙箱挂的是本仓库这张票的工作区。
+  // 沙箱已经没了的网关查不到归属、这里不删，它会在到期后自己退出。
+  // Only this repository's: the label carries only the issue number, which other projects' tickets can share, so the
+  // gateway's sandbox must also mount this repository's worktree for the ticket. A gateway whose sandbox is gone can't be
+  // attributed and is left alone; it exits by itself after expiry.
+  let removed = 0;
+  for (const g of names) {
+    const sandbox = `sandcastle-${g.replace(/^sandpipe-preview-/, "")}`;
+    const info: SandboxInfo[] = await pm(["inspect", sandbox]).then((s) => JSON.parse(s) as SandboxInfo[], () => []);
+    if (!pickSandbox(info, root, issue)) continue;
+    await pm(["rm", "-f", g]);
+    removed++;
+  }
+  return removed;
+}
+
+/**
+ * `sandpipe preview <票号> [--ttl <分钟>] [--close]`：打开预览并打印一次性链接，或带 --close 撤销。
+ * `sandpipe preview <issue> [--ttl <minutes>] [--close]`: opens a preview and prints the one-time link, or revokes it with --close.
+ */
+export async function preview(argv: string[], deps: PreviewDeps & { loadConfig?: () => Promise<PreviewConfig | undefined>; root?: string } = {}): Promise<void> {
+  const issue = argv.find((a) => /^\d+$/.test(a));
+  const close = argv.includes("--close");
+  const ttlAt = argv.indexOf("--ttl");
+  const ttl = ttlAt >= 0 ? Number(argv[ttlAt + 1]) : undefined;
+  const usage = t("用法：sandpipe preview <票号> [--ttl <分钟>] [--close]", "Usage: sandpipe preview <issue> [--ttl <minutes>] [--close]");
+  if (!issue || (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > MAX_TTL_MIN))) {
+    console.error(usage);
+    process.exitCode = 1;
+    return;
+  }
+  const root = deps.root ?? process.cwd();
+  if (close) {
+    const n = await closePreview(root, issue, deps);
+    console.log(n ? t(`✓ #${issue} 的预览已关闭，token 已失效`, `✓ #${issue}'s preview is closed; its token no longer works`) : t(`#${issue} 没有开着的预览`, `#${issue} has no open preview`));
+    return;
+  }
+  const config = await (deps.loadConfig ?? (async () => {
+    const p = await import("../profile.ts");
+    return (await p.loadProject(p.configDir(root))).preview;
+  }))();
+  if (!config) {
+    console.error(t("没配 preview（sandcastle.config.ts 里加 preview: { port, command?, ttlMinutes? }）", "preview isn't configured (add preview: { port, command?, ttlMinutes? } to sandcastle.config.ts)"));
+    process.exitCode = 1;
+    return;
+  }
+  const r = await openPreview({ root, issue, config, ttlMinutes: ttl }, deps);
+  console.log(t(`✓ #${issue} 的预览已打开（只在本机可访问），到期 ${new Date(r.expiresAt).toLocaleString()}：`, `✓ #${issue}'s preview is open (this machine only), expires ${new Date(r.expiresAt).toLocaleString()}:`));
+  console.log(`  ${r.url}`);
+  console.log(t(`  链接里的 token 只显示这一次。提前关闭：sandpipe preview ${issue} --close；访问记录：podman logs ${r.gateway}`, `  The token in the link is shown only this once. Close early: sandpipe preview ${issue} --close; access log: podman logs ${r.gateway}`));
+}

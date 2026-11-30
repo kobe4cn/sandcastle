@@ -22,6 +22,7 @@ import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
 import { limitedPodman } from "./sandbox/podman.ts";
+import { resolvePreview, type PreviewConfig } from "./sandbox/preview.ts";
 import { hasDeclaredServices, serviceNetwork } from "./sandbox/services.ts";
 import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
 import { resolveServices, type ResolvedServices, type ServicesConfig } from "./services.ts";
@@ -358,6 +359,17 @@ export interface ProjectProfile {
   artifacts?: { s3?: S3Config };
 
   /**
+   * 动态预览（S11d，#285）：`sandpipe preview <票号>` 打开票正在跑的沙箱里的应用，带 token 鉴权、有效期，可撤销，
+   * 沙箱关闭时一起关（`src/sandbox/preview.ts`）。port 是应用在沙箱里监听的端口（要监听 0.0.0.0）；command 可选，
+   * 在沙箱里后台起应用；ttlMinutes 默认 60、最多 1440。不配时 preview 命令报错，其余行为不变。
+   * Dynamic preview (S11d, #285): `sandpipe preview <issue>` opens the app in the ticket's live sandbox behind token auth
+   * with a lifetime, revocable, closed together with the sandbox (`src/sandbox/preview.ts`). port is where the app
+   * listens in the sandbox (must be 0.0.0.0); command optionally starts the app in the background there; ttlMinutes
+   * defaults to 60, at most 1440. Unset, the preview command errors and nothing else changes.
+   */
+  preview?: PreviewConfig;
+
+  /**
    * 自动开的票（偶发失败、main 坏了）与内联提示词的正文。不给时用通用版。
    * Bodies of auto-opened tickets (flaky, main broken) and inline prompts. Generic versions when not given.
    */
@@ -452,6 +464,8 @@ export type Project = Required<
   agentLogin?: string;
   /** artifacts.s3 校验后带出；不配时 undefined（不开镜像、不跑任何 aws 命令）。 / artifacts.s3 carried over once validated; undefined when unset (no mirror, no aws commands). */
   artifacts?: ProjectProfile["artifacts"];
+  /** preview 校验后带出；不配时 undefined。 / preview once validated; undefined when unset. */
+  preview?: PreviewConfig;
   preflight: { minFreeGb: number };
   /** 花费上限：ticketTokens 为 undefined 时单票不限（#61 之一），dayTokens 为 undefined 时当天不限（#152）。 / Spend caps: a ticket is uncapped when ticketTokens is undefined (#61 part 1), a day when dayTokens is undefined (#152). */
   spendLimit: { ticketTokens: number | undefined; dayTokens: number | undefined };
@@ -608,6 +622,7 @@ export function resolveProject(p: ProjectProfile): Project {
     agentApp: resolveAgentApp(p.agentApp),
     agentLogin: (p.agentLogin ?? p.agentApp?.botLogin)?.toLowerCase(),
     artifacts: resolveArtifacts(p.artifacts),
+    preview: resolvePreview(p.preview),
     preflight: { minFreeGb: p.preflight?.minFreeGb ?? DEFAULT_MIN_FREE_GB },
     spendLimit: { ticketTokens: p.spendLimit?.ticketTokens, dayTokens: p.spendLimit?.dayTokens },
     texts: { ...defaultTexts(p.language), ...p.texts },

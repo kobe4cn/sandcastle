@@ -69,7 +69,7 @@
    - 动画用断言等它结束，或在测试里把动画关掉。
    本地跑通后再写 RESULT.md。
 7. 写 `.browser-check/RESULT.md`（中文，会原样进 PR 正文）：Browser check 每一步 ✅/❌/⚠️ 一行，引用对应截图文件名；页面或服务端报错；没能验证的及原因。项目没接浏览器 e2e 时，末尾单独写一行普通文字「本项目没接浏览器 e2e，未沉淀测试」。
-8. 收尾：`playwright-cli close`，停掉 dev server。`.browser-check/` 不提交，编排脚本会把它拷出来附到 PR 上。
+8. 收尾：`playwright-cli close`，停掉你自己起的 dev server（只停自己起的进程；维护者用 `sandpipe preview` 起的预览服务会写到 `/tmp/sandpipe-preview.log`，别停它）。`.browser-check/` 不提交，编排脚本会把它拷出来附到 PR 上。
 
 浏览器验收通过与否都不影响你输出 COMPLETE；改了页面的票只有 `RESULT.md` 每一步都是 ✅ 时才可能自动合并，否则留 PR 由人看截图。
 

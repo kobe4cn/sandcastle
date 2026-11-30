@@ -28,6 +28,8 @@ const help = () =>
                       RESULT.md、日志链接（不传票号写 all.html，找不到数据只提示）
   sandpipe gc [--dry-run]  清理本工具拥有的过期本地资源：容器、服务容器、产物、日志、交付历史、请求文件（不连平台；
                       --dry-run 只列候选，不删任何东西）
+  sandpipe preview <票号> [--ttl <分钟>] [--close]  打开这张票正在跑的沙箱里的应用（本机 127.0.0.1、token 鉴权、
+                      到期自动失效，沙箱关闭时一起关；--close 提前撤销；要配 preview）
   sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不开票（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
@@ -63,6 +65,8 @@ const help = () =>
                       without an issue; only a note when there is no data)
   sandpipe gc [--dry-run]  reclaim this tool's stale local resources: containers, service containers, artifacts, logs,
                       delivery history, request files (no forge); --dry-run only lists candidates, removing nothing
+  sandpipe preview <issue> [--ttl <minutes>] [--close]  open the app in the ticket's live sandbox (host 127.0.0.1 only,
+                      token auth, expires on its own, closed with the sandbox; --close revokes early; needs preview)
   sandpipe baseline    run the full gate once against origin/main in a sandbox, report only (when onboarding, see docs/onboarding-checklist.md)
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
@@ -107,6 +111,9 @@ try {
   else if (cmd === "resume") (await import("./ops.ts")).resume(rest);
   else if (cmd === "report") await (await import("./report.ts")).report(rest);
   else if (cmd === "gc") await (await import("./gc.ts")).gc(rest);
+  // preview（S11d #285）：动态 import，不加载 main.ts；读项目配置的 preview、起预览网关容器，不连 forge。
+  // preview (S11d #285): dynamically imported, never loading main.ts; reads the project's preview config and starts a preview gateway container, contacting no forge.
+  else if (cmd === "preview") await (await import("./sandbox/preview.ts")).preview(rest);
   else if (cmd === "update") {
     const { updateClaudeFiles, hasGlobalSkill, installGlobalSkill } = await import("./onboard.ts");
     // 全局 skill 盖过项目里的同名 skill，装过就一起刷新，免得项目里用到旧版

@@ -209,6 +209,17 @@ ADR 0008 的前提是沙箱里的进程够不到宿主机凭据。这一节把�
 
 onboard 探测到 Playwright（根目录的 `playwright.config.*` 或 package.json 的 `test:e2e` / `e2e` script）时，把 e2e 命令接在生成的 `gate.script` 末尾由门槛跑，`-snapshots/` 基准截图目录默认进 protectedPaths——更新基准只能由人确认后合并（#157）。
 
+### 动态预览（S11d，#285）
+
+维护者想看某张票正在做的页面时，跑 `sandpipe preview <票号>`（配置里要有 `preview: { port, command?, ttlMinutes? }`，实现在 `src/sandbox/preview.ts`）：
+
+- 找本仓库这张票正在跑的沙箱（按挂载的工作区认，别的项目同号的票不算），配了 `command` 就在沙箱里后台起应用，等 `port` 在沙箱 IP 上连得通（应用要监听 `0.0.0.0`）。
+- 另起一个预览网关容器接沙箱所在的网络（internal 网络时先接 `sandpipe-egress`，端口映射才通），只映射到宿主机 127.0.0.1 的随机端口。沙箱本身仍不暴露任何端口。
+- 鉴权：链接里的 token 是 32 字节随机数，只打印这一次，网关只拿到 sha256。首次访问换 HttpOnly cookie；之后每个请求（含 WebSocket 升级）都校验，转发给应用前去掉这个 cookie。
+- 有效期默认 60 分钟（`ttlMinutes` 或 `--ttl`，最多 1440）。到期后回 410，宽限 5 分钟后网关自己退出（`--rm`）。`--close` 立即撤销。
+- 任务结束：沙箱 close（和进程退出钩子）先删它的预览网关再删沙箱。
+- 访问记录：`podman logs sandpipe-preview-<沙箱 UUID>`，每个请求一行 AUTH / ALLOW / DENY / EXPIRED。
+
 ## 验收说明
 
 每个 Sandcastle PR 的正文都以 `## 验收说明` 一节开头，写给验收 PR 的人：这个 PR 做了什么、在宿主机上怎么一步步验证、最终效果。来源是 implementer 写在 worktree `.pr-notes/验收说明.md`（不提交）的中文说明，格式要求在 `prompts/implement.md`：`### 做了什么`、`### 怎么验证`（编号步骤，每条验收标准至少一步）、`### 最终效果` 三个小标题，不能出现 `## ` 二级标题（替换这一节时会切错）；多行命令或多行内容用代码块写，行内代码只放不换行的短片段——行内代码跨不过空行，跨空行的内容会被当成 Markdown 渲染（图片语法会变成破图）。
