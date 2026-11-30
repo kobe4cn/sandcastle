@@ -3909,6 +3909,22 @@ if (!runLock.ok) {
   );
 }
 process.on("exit", runLock.release);
+// 托管沙箱的孤儿回收（S13，#216）：provider 工厂带 reapOrphans（daytonaSandbox）时，拿到运行锁后先删本仓库其他运行留下的远端沙箱——
+// 宿主机崩溃或断网时它们可能还在跑旧会话，删掉才不会和这次的会话并行。失败只告警。
+// Hosted-sandbox orphan reclaim (S13, #216): when the provider factory has reapOrphans (daytonaSandbox), once the run lock is held, first
+// delete this repo's remote sandboxes left by other runs — after a host crash or network loss they may still be running an old session,
+// and deleting them keeps it from running alongside this one. Failure only warns.
+{
+  const reap = (project.sandbox as { reapOrphans?: () => Promise<number> }).reapOrphans;
+  if (typeof reap === "function") {
+    try {
+      const n = await reap();
+      if (n > 0) console.log(t(`  🧹 删掉了本仓库上次运行留下的 ${n} 个远端沙箱`, `  🧹 Deleted ${n} remote sandbox(es) left by this repo's previous runs`));
+    } catch (e) {
+      console.warn(t("  ⚠ 远端沙箱孤儿回收失败：", "  ⚠ Remote sandbox orphan reclaim failed: ") + errorLine(e));
+    }
+  }
+}
 // 租约心跳（S10a，#278）：unref 的定时器只刷 heartbeatAt（展示和后续 gc 报告用），不参与接管判断——进程活着但
 // 卡住也不接管；写失败在 heartbeat 里只警告。
 // The lease heartbeat (S10a, #278): an unref'd timer that only refreshes heartbeatAt (display and future gc
