@@ -108,6 +108,7 @@ onboard 生成的 Containerfile 不管有没有网页界面都装好 playwright-
 | `agentApp` | 无 | 沙箱里的 agent 用的 GitHub App，替代 `.env` 的 `GH_TOKEN`：`{ appId, installationId, privateKeyPath, botLogin }`——缺字段或类型不对算配置错误；`privateKeyPath` 是宿主机路径（开头 `~` 展开成 home）。配了之后，宿主机用 App 私钥签出只限本仓库的安装 token，每个 agent 会话（Claude 档案和第三方档案都算）在 prompt 前面从 stdin 拿新签的一个：私钥和签出的 token 都不进容器，容器 env 里 `GH_TOKEN` 清空，`.env` 里残留的旧值进不了会话。不配时行为不变：照用 `.env` 的 `GH_TOKEN` |
 | `agentLogin` | `agentApp.botLogin` | agent 在平台上的登录名，统一转小写：不写时取 `agentApp.botLogin`；GitLab 没有 App，单独配它。没配或和 token 查到的登录名对不上时 doctor 会警告，并给出要填的值 |
 | `artifacts.s3` | 无 | 验收产物在本地目录之外的 S3 镜像：`{ bucket, prefix?, region? }`——`bucket` 必填非空，`prefix` / `region` 可选（`prefix` 首尾的 `/` 拼地址时去掉），形状不对算配置错误（报 `artifacts.s3.<字段>`）。配了之后本地目录仍是工作副本：浏览器验收写完清单，编排器就在宿主机用 `aws s3 sync` 把 `.sandcastle/artifacts/<票>/<交付>/<尝试>/` 整目录上传（不引 AWS SDK，aws 凭据只留在宿主机；上传失败只告警，不影响验收和合并）；恢复 `sandcastle:merging` 时本地目录没了而桶里还在，先下载回本地再照常做清单的 sha256 校验；只读的 `sandpipe inspect` 对产物清单校验也一样：本地目录或清单缺失先补下载（尽力读项目配置，读不到就跳过），下载失败只告警、照旧报校验失败。清理照旧只删本地，S3 上的过期副本交给桶的生命周期规则；`sandpipe doctor` 配了它时检查 `aws` 命令可用、能列出桶。不配时行为完全不变（一次 aws 命令也不跑） |
+| `preview` | 无 | 动态预览（S11d，#285）：`{ port, command?, ttlMinutes? }`。`port` 是应用在沙箱里监听的端口（必须监听 `0.0.0.0`，网关从另一个容器连过来）；`command` 可选，`sandpipe preview` 时在沙箱里后台起应用（输出写沙箱的 `/tmp/sandpipe-preview.log`），不配就要求应用已经在跑；`ttlMinutes` 是 token 有效期，默认 60、最多 1440。形状不对算配置错误（报 `preview.<字段>`）。不配时 `sandpipe preview` 报错，其余行为不变。 |
 | `mergeMethod` | `rebase` | |
 | `mainCheckEvery` | 4 | 按依赖选测试的票每合并几张，对 main 跑一次完整测试 |
 | `implementMaxSessions` | 3 | 一张票最多开几次全新的 implement 会话 |
