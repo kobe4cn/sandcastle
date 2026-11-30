@@ -1,8 +1,25 @@
 // 仓库内 Podman provider 的纯函数（S02，#205；S03，#206）：podman run 参数、cgroup 计数解析、超限说明、命令包装与超时收割。真实容器验证见 PR 里的 inspect 和压力测试记录。
+// S07b（#315）补一条 limitedPodman 的网络选择：mock node:child_process 的 execFile 记下参数，不真跑 podman。
 // Pure functions of the in-repo Podman provider (S02, #205; S03, #206): podman run args, cgroup counter parsing, limit-hit descriptions, command wrapping and timeout reaping. Real-container evidence is in the PR's inspect and stress-test records.
-import { describe, expect, it } from "vitest";
-import { describeLimitHit, parseCounters, parseReap, REAP_SCRIPT, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
+// S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
+import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
+import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
+import { describe, expect, it, vi } from "vitest";
+import { describeLimitHit, limitedPodman, parseCounters, parseReap, REAP_SCRIPT, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
+
+// 只换 execFile（provider 内部 run 走它）：成功一律回 "ok"；spawn / execFileSync 留真的（本文件不触发会真跑 podman 的路径）。
+// Only execFile is replaced (the provider's internal run goes through it): every call succeeds with "ok"; spawn / execFileSync stay real (this file never reaches a path that would really run podman).
+const podmanCalls = vi.hoisted(() => [] as string[][]);
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fake = (_cmd: string, args: string[], callback: (error: Error | null, stdout: string) => void) => {
+    podmanCalls.push(args);
+    callback(null, "ok");
+  };
+  return { ...actual, execFile: fake as unknown as typeof actual.execFile };
+});
+
 
 const base = { name: "sandcastle-x", image: "sandcastle:repo", workdir: "/home/agent/workspace", env: { A: "1" }, mounts: [{ hostPath: "/h/w", sandboxPath: "/home/agent/workspace" }, { hostPath: "/h/g", sandboxPath: "/g", readonly: true }] };
 
@@ -78,5 +95,42 @@ describe("wrapCommand / REAP_SCRIPT / parseReap（S03，#206）", () => {
     expect(parseReap("REAPED 7\n")).toEqual({ killed: 7, left: false });
     expect(parseReap("LEFT 12 13")).toEqual({ killed: 0, left: true });
     expect(parseReap("podman exec failed: no such container")).toEqual({ killed: 0, left: true });
+  });
+});
+
+describe("limitedPodman 的网络选择（S07b，#315）", () => {
+  const co: BindMountCreateOptions = { hostRepoPath: "/h/repo", worktreePath: "/h/wt", mounts: [{ hostPath: "/h/wt", sandboxPath: "/home/agent/workspace" }], env: {} };
+  // 上游的 provider 类型没把 create 写出来（运行时有、结构上鸭子类型），这里断言成带 create 的形状再调。 / Upstream's provider type omits create (present at runtime; the shape is duck-typed), so assert the create-bearing shape before calling.
+  const create = (options: Parameters<typeof limitedPodman>[0]) => (limitedPodman(options) as unknown as { create: (o: BindMountCreateOptions) => Promise<{ close: () => Promise<void> }> }).create(co);
+  const runCall = () => podmanCalls.find((c) => c[0] === "run")!;
+  // 把 --network <net> 两个参数剥掉、容器名（随机 UUID）归一化再比，其余应逐字一致。 / Strip the --network <net> pair and normalize the random-UUID container name before comparing; everything else must match verbatim.
+  const stripNetwork = (args: string[]) => args.filter((a, i) => a !== "--network" && args[i - 1] !== "--network").map((a) => /^sandcastle-/.test(a) ? "sandcastle-x" : a);
+
+  it("不给 serviceNetwork 时 run 参数和现在逐字一致，没有 --network", async () => {
+    podmanCalls.length = 0;
+    const box = await create({});
+    const args = runCall();
+    const name = args[4]!;
+    expect(name).toMatch(/^sandcastle-/);
+    expect(args).toEqual([
+      "run", "-d", "--init", "--name", name, "--user", "1000:1000", "--userns=keep-id:uid=1000,gid=1000",
+      "-w", "/home/agent/workspace", "-e", "HOME=/home/agent", "-v", "/h/wt:/home/agent/workspace:z",
+      "--entrypoint", "sleep", defaultImageName("/h/repo"), "infinity",
+    ]);
+    await box.close();
+  });
+
+  it("给了 serviceNetwork 且不是 internal 时加 --network <serviceNetwork>，其余逐字一致", async () => {
+    podmanCalls.length = 0;
+    const box = await create({ serviceNetwork: "sandpipe-svc-abc1234567" });
+    const withNet = runCall();
+    expect(withNet.join(" ")).toContain("--network sandpipe-svc-abc1234567");
+    podmanCalls.length = 0;
+    const plain = await create({});
+    const withoutNet = runCall();
+    expect(withoutNet).not.toContain("--network");
+    expect(stripNetwork(withNet)).toEqual(stripNetwork(withoutNet));
+    await box.close();
+    await plain.close();
   });
 });

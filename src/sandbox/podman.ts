@@ -58,6 +58,8 @@ export interface LimitedPodmanOptions {
   mountsMode?: MountsMode;
   /** 网络模式（runPolicy.network.mode，S04b #219）：internal 时接 internal 网络、经出口代理出网（network.ts）。 / Network mode (runPolicy.network.mode, S04b #219): internal joins the internal network and gets out only via the egress proxy (network.ts). */
   networkMode?: NetworkMode;
+  /** 服务网络（S07b，#315，ADR 0011）：声明了服务且不是 internal 时，沙箱改接这张项目自建网络（sandbox/services.ts 的 serviceNetwork）；internal 时服务已在 egress 网上，不给。 / The services network (S07b, #315, ADR 0011): with services declared and not internal, sandboxes switch to this project-owned network (serviceNetwork in sandbox/services.ts); internal services already sit on the egress network, so it stays unset. */
+  serviceNetwork?: string;
 }
 
 /** cgroup 超限计数：oom 是 memory.events 的 oom_kill，pids 是 pids.events 的 max。 / cgroup limit counters: oom_kill from memory.events, max from pids.events. */
@@ -210,6 +212,17 @@ const run = (args: string[]): Promise<string> =>
   });
 
 /**
+ * 把一个容器登记进「退出时删」的集合（沙箱、出口代理、共享服务容器都走它；ensureServices 的 onCreated 传它，
+ * 服务容器超时没就绪也会在进程退出时被清掉）。
+ * Register a container into the "remove on exit" set (sandboxes, the egress proxy and shared service containers all go through it;
+ * ensureServices passes it as onCreated, so a service container that never became ready is still cleaned up on process exit).
+ */
+export function trackContainer(name: string): void {
+  open.add(name);
+  hookExit();
+}
+
+/**
  * worktree 的 .git 文件指向的 gitdir 和它检出的分支（读不到就是 undefined，minimal 下只少叠这两条可写目录，提交会失败而不是放宽）。
  * The gitdir a worktree's .git file points to and the branch it has checked out (undefined when unreadable; under minimal that only drops those two writable layers, so commits fail rather than widen access).
  */
@@ -254,12 +267,13 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
       // internal 网络（S04b）：先确保出口代理就绪（每个进程一次），容器只接 internal 网络，代理地址经环境变量给进去。代理容器退出时一起删。
       // Internal network (S04b): make sure the egress proxy is up first (once per process); the container joins only the internal network and gets the proxy address via env. The proxy is removed on exit too.
       const egress = options.networkMode === "internal"
-        ? await ensureEgress(run, { hostRepoPath: co.hostRepoPath, image, onCreated: (proxy) => { open.add(proxy); hookExit(); } })
+        ? await ensureEgress(run, { hostRepoPath: co.hostRepoPath, image, onCreated: trackContainer })
         : undefined;
       const env = { ...co.env, ...(egress ? proxyEnv(egress.proxy) : {}), HOME };
-      await run(runArgs({ name, image, workdir, env, mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids, network: egress?.network }));
-      open.add(name);
-      hookExit();
+      // 沙箱网络（S07b，#315）：internal 接 egress 的网络；default 下声明了服务时接服务网络，没声明就保持 podman 默认网络。
+      // The sandbox network (S07b, #315): internal joins the egress network; under default with services declared it joins the services network, otherwise podman's default network stays.
+      await run(runArgs({ name, image, workdir, env, mounts, cpus: options.cpus, memoryMb: options.memoryMb, pids: options.pids, network: egress?.network ?? options.serviceNetwork }));
+      trackContainer(name);
 
       const readCounters = async (): Promise<LimitCounters | undefined> => parseCounters(await run(["exec", name, "sh", "-c", COUNTERS_CMD]).catch(() => ""));
 

@@ -1,0 +1,176 @@
+// 共享服务容器（S07b、#210 之二；ADR 0011、受保护目录 src/sandbox/、ADR 0008）：控制进程启动时为声明了的服务各起一个容器，
+// 接到项目网络上（internal 接 egress 的 internal 网络；default 建项目自建的普通 bridge 网络，沙箱也改接这张网），打归属 label，
+// 就绪后经 stdin 做管理员初始化。密码只用 newPassword 生成、存内存、登记脱敏；postgres 经 -e POSTGRES_PASSWORD 传入
+//（只有宿主机 podman inspect 看得到，沙箱看不到），redis 的 ACL 文本经 stdin 送进容器，都不进命令行参数。
+// 每票租户（建库建角色、ACL 用户）是 S07c 的事，本模块只管容器这一层。
+//
+// Shared service containers (S07b, part of #210; ADR 0011, in the protected src/sandbox/ directory per ADR 0008): at control-process
+// startup, one container per declared service, attached to the project network (internal joins the egress internal network; default
+// creates a project-owned ordinary bridge network that sandboxes switch to as well), labeled for ownership, and initialized as admin via
+// stdin once ready. Passwords come from newPassword, live in memory only and are registered for redaction; postgres receives its admin
+// password via -e POSTGRES_PASSWORD (visible only to the host's podman inspect, not to sandboxes) and redis gets its ACL text via stdin —
+// neither ever lands on a command line. Per-ticket tenants (databases / roles, ACL users) are S07c's business; this module only manages
+// the container layer.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { hostname } from "node:os";
+import { newPassword, pgInitSql, redisInitAcl, type ResolvedServices, type ServiceKind } from "../services.ts";
+import { registerSecret } from "../redact.ts";
+import { t } from "../term.ts";
+import { egressNames, type NetworkMode } from "./network.ts";
+
+/**
+ * podman 调用（network.ts:184 的 Podman 类型没导出，这里照抄一份，不改 network.ts）：返回 stdout，非零退出按错误拒绝。
+ * A podman call (the Podman type at network.ts:184 isn't exported, so this is a copy — network.ts stays untouched): resolves stdout, rejects on a non-zero exit.
+ */
+export type Podman = (args: string[]) => Promise<string>;
+
+/** 经 stdin 在容器里跑一条命令（默认实现见 execStdin，ensureServices 里可注入）。 / Run a command in a container with stdin (default in execStdin; injectable in ensureServices). */
+export type ExecStdin = (container: string, argv: string[], input: string) => Promise<string>;
+
+/** 服务容器和沙箱同接的网络：internal 复用 egress 的 internal 网络（服务已在那张网上、没有出网路由），default 用项目自建的 `sandpipe-svc-<路径 sha256 前 10 位>` 普通网络（和 egressNames 同一哈希写法）。 / The network service containers and sandboxes share: internal reuses the egress internal network (services sit on it already, no outbound route); default uses the project's own ordinary `sandpipe-svc-<first 10 hex of the path's sha256>` network (the same hash style as egressNames). */
+export function serviceNetwork(hostRepoPath: string, mode: NetworkMode): string {
+  if (mode === "internal") return egressNames(hostRepoPath).network;
+  return `sandpipe-svc-${createHash("sha256").update(hostRepoPath).digest("hex").slice(0, 10)}`;
+}
+
+/** 服务容器名：`sandpipe-svc-<仓库哈希6>-<kind>-<pid>`，同仓库同 pid 只有一个。 / A service container's name: `sandpipe-svc-<repo hash 6>-<kind>-<pid>`; one per repo, pid and kind. */
+export function serviceContainerName(repoHash6: string, kind: ServiceKind, pid: number): string {
+  return `sandpipe-svc-${repoHash6}-${kind}-${pid}`;
+}
+
+/**
+ * 归属 label（ADR 0011 的回收依据）：仓库、属主进程（`<pid>@<host>`）、服务种类。`sandpipe.expires` 本票不打——共享容器靠属主回收。
+ * Ownership labels (what recovery goes by, ADR 0011): repo, owning process (`<pid>@<host>`) and service kind. No `sandpipe.expires` here — shared containers are recovered by owner.
+ */
+export function serviceLabels(repoHash6: string, kind: ServiceKind, pid: number): Record<string, string> {
+  return { "sandpipe.repo": repoHash6, "sandpipe.owner": `${pid}@${hostname()}`, "sandpipe.service": kind };
+}
+
+/**
+ * 服务容器的 podman run 参数（纯函数，测试直接断言）：-d、--name、--network、--network-alias（沙箱里用 kind 当主机名访问）、
+ * 每个 label 一条 --label、env 各一条 -e（postgres 的 POSTGRES_PASSWORD 从这里传）；redis 不用默认命令，改跑不落盘的
+ * `redis-server --save "" --appendonly no`（测试数据随容器删掉，别写进镜像层的卷）。
+ * The podman run arguments for a service container (pure, asserted in tests): -d, --name, --network, --network-alias (sandboxes reach the
+ * service by the kind as host name), one --label per label, one -e per env entry (postgres's POSTGRES_PASSWORD goes through here); redis
+ * replaces the default command with the no-persistence `redis-server --save "" --appendonly no` (test data dies with the container instead of landing in an image-layer volume).
+ */
+export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: string; network: string; labels: Record<string, string>; env: Record<string, string> }): string[] {
+  return [
+    "run", "-d", "--name", o.name,
+    "--network", o.network, "--network-alias", o.kind,
+    ...Object.entries(o.labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]),
+    ...Object.entries(o.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+    o.image,
+    ...(o.kind === "redis" ? ["redis-server", "--save", "", "--appendonly", "no"] : []),
+  ];
+}
+
+/** 一次成功启动后的服务：network 是它们和沙箱同接的网络，containers 按服务种类给容器名、DNS 主机名（= --network-alias）和管理员密码。 / The services after one successful start: network is the one they share with sandboxes; containers maps each kind to its name, DNS host (= --network-alias) and admin password. */
+export type RunningServices = { network: string; containers: Partial<Record<ServiceKind, { name: string; host: ServiceKind; adminPassword: string }>> };
+
+/** ensureServices 的选项；exec / sleep / onCreated 注入以便测试。 / ensureServices options; exec / sleep / onCreated are injected for tests. */
+export type EnsureServicesOptions = {
+  hostRepoPath: string;
+  services: ResolvedServices;
+  networkMode: NetworkMode;
+  exec?: ExecStdin;
+  sleep?: (ms: number) => Promise<void>;
+  /** 容器刚 run 完就调（就绪检查之前），main 传 trackContainer，让超时退出的容器也在进程退出时被删。 / Called right after a container runs (before readiness checks); main passes trackContainer so a container that times out is still removed on process exit. */
+  onCreated?: (name: string) => void;
+};
+
+let started: Promise<RunningServices> | undefined;
+
+/**
+ * 确保共享服务容器就绪，每个进程只跑一次（写法照 ensureEgress）：建网络（缺了才建，internal 建 --internal 的——这时
+ * ensureEgress 还没跑过），每个声明的服务先 `rm -f` 同名容器再 run、onCreated、轮询就绪、经 stdin 做管理员初始化。
+ * 失败时清掉缓存的 Promise，下次调用重试。管理员密码 newPassword 生成、只存内存、registerSecret 登记脱敏。
+ * Make sure the shared service containers are up, once per process (mirroring ensureEgress): create the network if missing
+ * (--internal in internal mode — ensureEgress hasn't run yet at that point), and for each declared service `rm -f` the same-named
+ * container, run it, call onCreated, poll readiness, then run admin init via stdin. On failure the cached Promise is dropped so the
+ * next call retries. Admin passwords come from newPassword, live in memory only and are registered with registerSecret for redaction.
+ */
+export function ensureServices(podman: Podman, o: EnsureServicesOptions): Promise<RunningServices> {
+  started ??= startServices(podman, o).catch((e: unknown) => {
+    started = undefined;
+    throw e;
+  });
+  return started;
+}
+
+/** 测试用：清掉进程级的服务缓存。 / For tests: drop the per-process services cache. */
+export function resetServicesForTest(): void {
+  started = undefined;
+}
+
+const startServices = async (podman: Podman, o: EnsureServicesOptions): Promise<RunningServices> => {
+  const network = serviceNetwork(o.hostRepoPath, o.networkMode);
+  await podman(["network", "exists", network]).catch(() =>
+    podman(["network", "create", ...(o.networkMode === "internal" ? ["--internal"] : []), network]));
+  const repoHash = createHash("sha256").update(o.hostRepoPath).digest("hex").slice(0, 6);
+  const exec = o.exec ?? execStdin;
+  const containers: RunningServices["containers"] = {};
+  for (const kind of ["postgres", "redis"] as const satisfies readonly ServiceKind[]) {
+    const cfg = o.services[kind];
+    if (cfg === undefined) continue;
+    const adminPassword = newPassword();
+    registerSecret(adminPassword);
+    const name = serviceContainerName(repoHash, kind, process.pid);
+    await podman(["rm", "-f", name]).catch(() => "");
+    await podman(serviceRunArgs({
+      name, kind, image: cfg.image, network,
+      labels: serviceLabels(repoHash, kind, process.pid),
+      env: kind === "postgres" ? { POSTGRES_PASSWORD: adminPassword } : {},
+    }));
+    o.onCreated?.(name);
+    await waitReady(podman, kind, name, o.sleep);
+    // 管理员初始化经 stdin：postgres 带 ON_ERROR_STOP（SQL 失败也返回 0，不带就静默漏过）；redis 就绪 ping 必须在初始化之前——
+    // redisInitAcl 最后把 default 用户 off 掉，之后的匿名 ping 就再也不通了。
+    // Admin init goes via stdin: postgres with ON_ERROR_STOP (SQL failures still exit 0 without it, silently); redis's readiness
+    // ping must precede init — redisInitAcl turns the default user off at the end, after which the anonymous ping never answers again.
+    if (kind === "postgres") await exec(name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgInitSql());
+    else await exec(name, ["redis-cli"], redisInitAcl(adminPassword));
+    containers[kind] = { name, host: kind, adminPassword };
+  }
+  return { network, containers };
+};
+
+/** 就绪轮询：每秒一次、最多 60 次。postgres 带 -h 127.0.0.1——镜像初始化会先起一个只听 socket 的临时 server，不带它 pg_isready 一开始就「就绪」；redis 等 ping 回 PONG。超时抛双语错误并附容器日志尾部。 / Readiness polling: once per second, at most 60 tries. postgres passes -h 127.0.0.1 — the image's init first starts a temporary socket-only server, without it pg_isready looks "ready" immediately; redis waits for a PONG. A timeout throws a bilingual error with the container log tail. */
+async function waitReady(podman: Podman, kind: ServiceKind, name: string, sleep?: (ms: number) => Promise<void>): Promise<void> {
+  const wait = sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  for (let i = 0; i < 60; i++) {
+    const ok = kind === "postgres"
+      ? await podman(["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]).then(() => true, () => false)
+      : await podman(["exec", name, "redis-cli", "ping"]).then((out) => out.includes("PONG"), () => false);
+    if (ok) return;
+    await wait(1000);
+  }
+  const logs = await podman(["logs", "--tail", "20", name]).catch(() => "");
+  throw new Error(t(
+    `服务容器 ${name} 60 秒内没就绪（isolation.services 声明的镜像要自带 pg_isready / redis-cli）；podman logs ${name} 尾部：\n${logs}`,
+    `service container ${name} wasn't ready within 60 seconds (images declared in isolation.services must ship pg_isready / redis-cli); tail of podman logs ${name}:\n${logs}`,
+  ));
+}
+
+/**
+ * 默认的 ExecStdin 实现：spawn `podman exec -i` 把 input 写进 stdin（写法照 podman.ts 的 execRaw），非零退出抛错带 stderr。
+ * stdin 的写错（对端提前退出时的 EPIPE）吞掉：退出码那条路已经报了原因。
+ * The default ExecStdin: spawns `podman exec -i`, writes input to stdin (mirroring execRaw in podman.ts) and throws with stderr on a
+ * non-zero exit. Write errors on stdin (EPIPE when the far end exited early) are swallowed: the exit-code path already reports why.
+ */
+export function execStdin(container: string, argv: string[], input: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("podman", ["exec", "-i", container, ...argv]);
+    proc.stdin?.on("error", () => {});
+    proc.stdin?.end(input);
+    let out = "";
+    let err = "";
+    proc.stdout?.on("data", (c: Buffer) => (out += c.toString()));
+    proc.stderr?.on("data", (c: Buffer) => (err += c.toString()));
+    proc.on("error", (e) => reject(new Error(`podman exec failed: ${e.message}`)));
+    proc.on("close", (code) => (code === 0
+      ? resolve(out)
+      : reject(new Error(`podman exec -i ${container} ${argv.join(" ")} ${t("退出", "exited")} ${code}: ${err}`))));
+  });
+}

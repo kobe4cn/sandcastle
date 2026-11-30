@@ -1,8 +1,17 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { configDir, DEFAULT_LABELS, loadProject, resolveProject, type ProjectProfile } from "../src/profile.ts";
+import { serviceNetwork } from "../src/sandbox/services.ts";
+
+// 只换 limitedPodman（defaultSandbox 换 provider 的选择靠它观察），其余导出留真的。
+// Only limitedPodman is replaced (defaultSandbox's provider choice is observed through it); the other exports stay real.
+const limitedPodmanMock = vi.hoisted(() => vi.fn((_options: { cpus?: number; networkMode?: string; serviceNetwork?: string }) => ({ tag: "bind-mount", name: "limited", env: {} })));
+vi.mock("../src/sandbox/podman.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/sandbox/podman.ts")>();
+  return { ...actual, limitedPodman: limitedPodmanMock as unknown as typeof actual.limitedPodman };
+});
 
 const minimal: ProjectProfile = {
   install: { onSandboxReady: "npm ci" },
@@ -165,6 +174,29 @@ describe("resolveProject", () => {
     const bad = { ...minimal, sandbox: () => ({}), isolation: { env: (id: string) => ({ RUN: id }), services: { postgres: {} } } };
     expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("isolation.services");
     expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("sandbox");
+  });
+
+  it("isolation.services 声明后 sandbox 走 limitedPodman 并接服务网络；internal 不给 serviceNetwork；没声明照旧用上游", () => {
+    limitedPodmanMock.mockClear();
+    const withServices = resolveProject({ ...minimal, isolation: { env: (id) => ({ RUN: id }), services: { postgres: {} } } });
+    withServices.sandbox({});
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    expect(limitedPodmanMock.mock.calls[0]![0]).toMatchObject({ serviceNetwork: serviceNetwork(process.cwd(), "default"), networkMode: "default" });
+
+    limitedPodmanMock.mockClear();
+    const internal = resolveProject({
+      ...minimal,
+      runPolicy: { network: { mode: "internal" } },
+      isolation: { env: (id) => ({ RUN: id }), services: { redis: {} } },
+    });
+    internal.sandbox({});
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    expect(limitedPodmanMock.mock.calls[0]![0]).toMatchObject({ networkMode: "internal" });
+    expect(limitedPodmanMock.mock.calls[0]![0].serviceNetwork).toBeUndefined();
+
+    limitedPodmanMock.mockClear();
+    resolveProject(minimal).sandbox({});
+    expect(limitedPodmanMock).not.toHaveBeenCalled();
   });
 
   // 坏的服务声明：对象故意不合 ProjectProfile 的类型，按坏配置原样喂给 resolveProject。
