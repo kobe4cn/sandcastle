@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- Daytona 缺 SDK 时的提示改对：`@daytona/sdk` 要 0.x、和 sandpipe 装在一起（`pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`），只装在项目里用 `pnpm dlx sandpipe` 找不到（整体验收 G2）。
+## 0.3.21
+
 - 进程数打满时判成资源超限：cgroup 的 `pids.events` 在命令刚失败时可能还没涨，失败后再用 `podman stats` 从宿主机看进程数，离 `runPolicy.resources.pids` 上限不超过 2%（至少 3 个）就算超限，票打 stuck、不进 fix 会话（整体验收 B2）。
 - `sandpipe inspect` 的环境行加上锁文件哈希（`lock …`），改了锁文件能从指纹看出来（整体验收 E2）。
+
+## 0.3.20
+
+- Daytona 缺 SDK 时的提示改对：`@daytona/sdk` 要 0.x、和 sandpipe 装在一起（`pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`），只装在项目里用 `pnpm dlx sandpipe` 找不到（整体验收 G2）。
 
 ## 0.3.19
 
