@@ -2375,13 +2375,21 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
       await closeQuietly(issue.id, () => opened!.close());
       await dropTestResources(issue.id, tenants);
       opened = undefined;
+      tenants = [];
     }
     // 等检查、再重试合并（merge-flow.ts）。 / Wait for checks, then retry the merge (merge-flow.ts).
     return await mergeAfterPush(issue.id, pr, mergeDeps(issue, pr, host));
   } finally {
+    // 删租户和关沙箱分开：沙箱没建成（saveDeliveryState、fetch 或 createSandbox 抛错）时也要删本次租户，
+    // 这时只删租户、不调 isolation.cleanup，和 build / fullGateAt 建沙箱失败时一致；等检查前已删过的 tenants 已清空，不重删。
+    // Dropping tenants is separate from closing the sandbox: when the sandbox never opened (saveDeliveryState, fetch or
+    // createSandbox threw) this run's tenants are still dropped, without calling isolation.cleanup, matching build /
+    // fullGateAt when sandbox creation fails; tenants already dropped before waiting for checks were cleared, so no double drop.
     if (opened) {
       await closeQuietly(issue.id, () => opened!.close());
       await dropTestResources(issue.id, tenants);
+    } else if (tenants.length > 0) {
+      await dropTenantsQuietly(issue.id, tenants);
     }
     await host.reacquire();
   }
