@@ -5,7 +5,7 @@
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { describe, expect, it, vi } from "vitest";
-import { ALIVE_SCRIPT, describeLimitHit, EXIT_GRACE_MS, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
+import { ALIVE_SCRIPT, describeLimitHit, describePidsAtLimit, EXIT_GRACE_MS, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 // 换 execFile（provider 内部 run 走它）：默认成功回 "ok"，`execReply` 可按参数改回复或报错；execFileSync（只有退出清理用）只记参数不真跑；
@@ -89,6 +89,15 @@ describe("describeLimitHit", () => {
   it("之后读不到且配了 PID 限额：报可能是进程数超限；没配不报", () => {
     expect(describeLimitHit({ oom: 0, pids: 0 }, undefined, limits)).toContain("可能是进程数到了上限 64");
     expect(describeLimitHit({ oom: 0, pids: 0 }, undefined, { memoryMb: 256 })).toBeUndefined();
+  });
+  it("宿主机看到的进程数离上限不超过 3 个（上限的 2%，至少 3）：算进程数打满；远低于上限或读不懂不报（整体验收 B2）", () => {
+    expect(describePidsAtLimit("63\n", 64)).toBe("资源超限：进程数到了上限 64（现有 63 个），新进程起不来（runPolicy.resources.pids）");
+    expect(describePidsAtLimit("61", 64)).toContain("runPolicy.resources.pids");
+    expect(describePidsAtLimit("60", 64)).toBeUndefined();
+    expect(describePidsAtLimit("501", 512)).toContain("上限 512");
+    expect(describePidsAtLimit("10\n", 64)).toBeUndefined();
+    expect(describePidsAtLimit("ok", 64)).toBeUndefined();
+    expect(describePidsAtLimit("", 64)).toBeUndefined();
   });
   it("容器已关闭（或正在关闭）时读不到计数不报；读得到时真实超限照报（#331）", () => {
     expect(describeLimitHit({ oom: 0, pids: 0 }, undefined, limits, true)).toBeUndefined();
@@ -319,6 +328,17 @@ describe("limitedPodman 的 exec 收尾（#331、#340）", () => {
       await new Promise((r) => setTimeout(r, 0));
       spawned[0]!.proc.emit("close", 1);
       expect((await p).stderr).toContain("可能是进程数到了上限 64");
+
+      // 计数读得到但没涨（pids.events 滞后），宿主机 podman stats 看到进程数已满：照样报 PID 超限（整体验收 B2）。
+      // Counters readable but unchanged (pids.events lags) while podman stats on the host shows the PID quota full: still a PID-limit hit (acceptance B2).
+      const unreadable = execReply.fn;
+      execReply.fn = (args) => (args[0] === "stats" ? "63\n" : args.some((a) => a.includes("pids.events")) ? "oom_kill 0\nmax 0\n" : unreadable!(args));
+      box = await make({ pids: 64 });
+      p = box.exec("x");
+      await new Promise((r) => setTimeout(r, 0));
+      spawned[spawned.length - 1]!.proc.emit("close", 2);
+      expect((await p).stderr).toContain("[sandpipe] 资源超限：进程数到了上限 64（现有 63 个）");
+      execReply.fn = unreadable;
 
       // 容器被外部杀掉（inspect 显示没在跑）：说明容器不在了，不报 PID 超限（S14 演练 D2）。
       // The container was killed outside (inspect shows it isn't running): say it's gone, no PID-limit report (S14 drill D2).

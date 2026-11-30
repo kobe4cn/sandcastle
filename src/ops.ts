@@ -310,12 +310,12 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
   console.log(lines.join("\n"));
 }
 
-/** 尝试行下的环境一行（交付状态里记了才有）：架构、镜像、工具链、配置指纹（哈希取前 12 位）。 / The environment line under an attempt (only when the delivery state recorded it): arch, image, toolchain, config fingerprint (hashes cut to 12). */
+/** 尝试行下的环境一行（交付状态里记了才有）：架构、镜像、工具链、配置指纹，记了锁文件哈希时再加 lock（哈希取前 12 位）。 / The environment line under an attempt (only when the delivery state recorded it): arch, image, toolchain, config fingerprint, plus lock when the lockfile hash was recorded (hashes cut to 12). */
 export function envLine(state: DeliveryState): string | undefined {
   const e = state.env;
   if (!e) return undefined;
   const short = (v: string | undefined) => (v ? v.replace(/^sha256:/, "").slice(0, 12) : "?");
-  return `${t("环境", "environment")}: ${e.arch ?? "?"} image ${short(e.imageId)} toolchain ${short(e.toolchain)} config ${short(e.config)}`;
+  return `${t("环境", "environment")}: ${e.arch ?? "?"} image ${short(e.imageId)} toolchain ${short(e.toolchain)} config ${short(e.config)}${e.lockHash ? ` lock ${short(e.lockHash)}` : ""}`;
 }
 
 /**

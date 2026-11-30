@@ -1921,7 +1921,8 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
     phaseResult: "running",
     baseSha: head,
     headSha: head,
-    env: runEnv,
+    // 锁文件哈希按本票 worktree 算（整体验收 E2）：inspect 的环境行能看出锁文件变了。 / Lock hash from this ticket's worktree (acceptance E2): inspect's environment line shows a lockfile change.
+    env: { ...runEnv, ...(lockfileHash(sandbox.worktreePath) ? { lockHash: lockfileHash(sandbox.worktreePath) } : {}) },
     // 本票的租户名（S07c，ADR 0011）：只记录，由交付和尝试追溯到租户；没建租户（没声明服务）就不写这个键，状态文件和以前一样。
     // This ticket's tenant names (S07c, ADR 0011): recorded only, so the delivery and attempt trace back to the tenants; without
     // tenants (no services declared) the key isn't written and the state file stays exactly as before.
