@@ -17,7 +17,7 @@ const help = () =>
                       [--notify-test] 发一条测试通知
   sandpipe status      只读汇总：控制进程租约 + 每张票当前的交付 / 尝试 / 阶段 / 结果（本地视角，不连平台）
   sandpipe runs        只读列出交付和各次尝试（含已结束的），带最后一条失败事件的类别
-  sandpipe inspect <交付 ID>  只读看一个交付的各次尝试、失败事件和产物清单校验（找不到时退出码 1）
+  sandpipe inspect <交付 ID>  只读看一个交付的各次尝试、环境、失败事件、产物清单校验和下一步可执行的操作（找不到时退出码 1）
   sandpipe cancel <交付 ID>  取消这个交付正在跑的尝试（幂等、保留证据）：写一个取消请求文件交控制进程中止；
                       已结束 / 已取消 / 没有在跑的只提示（退出码 0），交付不存在退出码 1
   sandpipe retry <交付 ID>  同一交付再开一次新尝试（旧尝试的记录保留）：写一个 retry 请求文件，由控制进程（正在
@@ -50,7 +50,7 @@ const help = () =>
                       [--notify-test] send a test notification
   sandpipe status      read-only summary: the control-process lease plus each ticket's current delivery / attempt / phase / result (local view, no forge)
   sandpipe runs        read-only list of deliveries and their attempts (finished ones included), with the last failure event's class
-  sandpipe inspect <delivery id>  read-only view of one delivery's attempts, failure events and manifest checks (exit code 1 when not found)
+  sandpipe inspect <delivery id>  read-only view of one delivery's attempts, environment, failure events, manifest checks and allowed next actions (exit code 1 when not found)
   sandpipe cancel <delivery id>  cancel this delivery's running attempt (idempotent, evidence kept): writes one
                       cancel-request file for the control process to abort; already ended / cancelled or nothing
                       running only notes (exit 0), an unknown delivery exits 1

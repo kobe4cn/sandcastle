@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `sandpipe inspect` 补齐失败交付要回答的问题（M3 出口）：每次尝试下面列出当时的环境（架构、镜像、工具链、配置指纹），另列会话日志和门槛日志的位置，以及「下一步可执行」——和 cancel / retry / resume 用同一套判定，只列此刻真能执行的命令，已经请求过的会标出来；一个都不能执行时说明原因。README 中英文同步。（#225）
+
 ## 0.3.16
 
 - 修 Podman 沙箱的 exec 收尾（`src/sandbox/podman.ts`）：

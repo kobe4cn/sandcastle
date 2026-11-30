@@ -18,7 +18,7 @@ import { appendEvent, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { DELIVERIES_DIR, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
-import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, inspect, readEvents, requestDecision, resume, retry, runs, status, summarize } from "../src/ops.ts";
+import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, envLine, inspect, nextActions, readEvents, requestDecision, resume, retry, runs, status, summarize } from "../src/ops.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -612,5 +612,42 @@ describe("inspect 从 S3 镜像补下载（S12a-2，#328）", () => {
     expect(run).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expect(unreadable).toBe(noS3);
+  });
+});
+
+// M3 出口（#225）：inspect 补上环境、日志位置和下一步可执行的操作。 / M3 exit (#225): inspect adds the environment, the log location and the allowed next actions.
+describe("inspect 的环境与下一步（#225）", () => {
+  const st = (over: Partial<DeliveryState> = {}): DeliveryState => ({
+    repo: "/r", issue: "7", delivery: "7-20261201000000", attempt: 1, attempts: 1, phase: "gate", phaseResult: "running", baseSha: "b", headSha: "a", ...over,
+  });
+  const id = "7-20261201000000";
+
+  it("envLine：有 env 时列架构、镜像、工具链、配置（哈希截 12 位），没有时 undefined", () => {
+    setTermLanguage("zh", {});
+    expect(envLine(st({ env: { arch: "arm64", imageId: "sha256:" + "1".repeat(64), toolchain: "2".repeat(64), config: "3".repeat(16) } }))).toBe(`环境: arm64 image ${"1".repeat(12)} toolchain ${"2".repeat(12)} config ${"3".repeat(12)}`);
+    expect(envLine(st())).toBeUndefined();
+  });
+
+  it("nextActions：在跑只能 cancel；失败且没控制进程可 retry / resume；取消后可 retry / resume；已结束、不是当前交付给原因", () => {
+    setTermLanguage("zh", {});
+    expect(nextActions(st(), id, true)).toBe(`sandpipe cancel ${id}`);
+    expect(nextActions(st({ phaseResult: "failed" }), id, false)).toBe(`sandpipe retry ${id}, sandpipe resume ${id}`);
+    expect(nextActions(st({ phaseResult: "cancelled" }), id, true)).toBe(`sandpipe retry ${id}, sandpipe resume ${id}`);
+    expect(nextActions(st({ phase: "prep", phaseResult: "failed" }), id, false)).toBe(`sandpipe retry ${id}`);
+    expect(nextActions(st({ phase: "ended", phaseResult: "ok" }), id, false)).toBe("无（交付已结束）");
+    expect(nextActions(st({ delivery: "7-20261202000000" }), id, false)).toBe("无（不是这张票的当前交付）");
+    expect(nextActions(null, id, false)).toBe("无（不是这张票的当前交付）");
+    expect(nextActions(st({ phaseResult: "failed" }), id, false, (k) => k === "retry")).toBe(`（已请求重试）, sandpipe resume ${id}`);
+    expect(nextActions(st(), id, true, (k) => k === "cancel")).toBe("（已请求取消）");
+  });
+
+  it("inspect 输出带环境、日志路径和下一步（用注入的租约探测）", async () => {
+    const root = seeded();
+    const cur = readDeliveryState(root, "258")!;
+    saveDeliveryState(root, { ...cur, env: { arch: "arm64", imageId: "9".repeat(64), toolchain: "8".repeat(64), config: "7".repeat(16) } });
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig, ...deps() }), ["258-20261129040735"]);
+    expect(out).toContain("环境: arm64 image 999999999999");
+    expect(out).toContain(".sandcastle/logs/sandcastle-issue-258-*.log");
+    expect(out).toContain("下一步可执行: sandpipe cancel 258-20261129040735");
   });
 });

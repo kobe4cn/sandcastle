@@ -43,7 +43,7 @@ export type OpsDeps = { lease?: LeaseDeps; hostname?: string };
  * inspect's injections: loadProject overrides the project-config read (tests inject a throwing one so this repo's real
  * config is never read), run the aws command (s3Mirror's Runner).
  */
-export type InspectDeps = { loadProject?: () => Promise<{ artifacts?: { s3?: S3Config } }>; run?: Runner };
+export type InspectDeps = { loadProject?: () => Promise<{ artifacts?: { s3?: S3Config } }>; run?: Runner } & OpsDeps;
 
 /** 历史里一次尝试的一行：状态、属于这次尝试的失败事件、最后一条的类别。 / One attempt row of the history: the state, the failure events of this attempt, and the last one's class. */
 export type AttemptRow = {
@@ -272,7 +272,7 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
     process.exitCode = 1;
     return;
   }
-  const s = summarize(root);
+  const s = summarize(root, deps);
   const rows = s.history.filter((r) => r.state.delivery === id);
   if (rows.length === 0) {
     console.error(t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`));
@@ -284,6 +284,8 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
   const lines = [t(`交付 ${id}（#${rows[0].state.issue}，本地视角）：`, `Delivery ${id} (#${rows[0].state.issue}, local view):`)];
   for (const row of rows) {
     lines.push(`  ${t("尝试", "attempt")} ${row.state.attempt}/${row.state.attempts} ${t("阶段", "phase")} ${row.state.phase} ${row.state.phaseResult}`);
+    const env = envLine(row.state);
+    if (env) lines.push(`    ${env}`);
     for (const a of artifactChecks(root, row.state, mirror)) {
       const verdict = a.check.ok ? t("校验通过", "verified") : a.check.reason;
       lines.push(`    ${a.check.ok ? "✓" : "✗"} ${t("产物清单", "artifact manifest")} ${a.manifestPath} (${verdict})`);
@@ -298,7 +300,44 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
     const evidence = ev.evidence === undefined ? "" : ` | ${ev.evidence}`;
     lines.push(`    ${t("失败事件", "failure event")} ${ev.at} ${t("尝试", "attempt")} ${ev.attempt ?? "-"} ${ev.phase} ${ev.class}: ${ev.reason}${evidence}`);
   }
+  // 证据位置与下一步（M3 出口，#225）：会话 / 门槛日志的路径，和按 cancel / retry / resume 同一套判定算出的可执行操作。
+  // Evidence location and next steps (M3 exit, #225): the session / gate log paths, and the actions allowed by the same decisions cancel / retry / resume use.
+  const issue = rows[0].state.issue;
+  lines.push(`  ${t("日志", "logs")}: .sandcastle/logs/sandcastle-issue-${issue}-*.log, .sandcastle/logs/gate-${issue}-*.log`);
+  const current = readDeliveryState(root, issue);
+  const has = (kind: string) => existsSync(join(root, CANCEL_REQUESTS_DIR, `${kind}-${id}`));
+  lines.push(`  ${t("下一步可执行", "next actions")}: ${nextActions(current, id, s.lease.valid, has)}`);
   console.log(lines.join("\n"));
+}
+
+/** 尝试行下的环境一行（交付状态里记了才有）：架构、镜像、工具链、配置指纹（哈希取前 12 位）。 / The environment line under an attempt (only when the delivery state recorded it): arch, image, toolchain, config fingerprint (hashes cut to 12). */
+export function envLine(state: DeliveryState): string | undefined {
+  const e = state.env;
+  if (!e) return undefined;
+  const short = (v: string | undefined) => (v ? v.replace(/^sha256:/, "").slice(0, 12) : "?");
+  return `${t("环境", "environment")}: ${e.arch ?? "?"} image ${short(e.imageId)} toolchain ${short(e.toolchain)} config ${short(e.config)}`;
+}
+
+/**
+ * inspect 的「下一步可执行」（纯函数，M3 出口，#225）：和 cancel / retry / resume 用同一套判定，只列此刻会写请求文件的命令；
+ * 已经请求过的标出来；一个都没有时说明原因（已结束、不是当前交付）。
+ * inspect's "next actions" (pure, M3 exit, #225): the same decisions cancel / retry / resume use, listing only the
+ * commands that would write a request now; already-requested ones are marked; with none, the reason (ended, not current).
+ */
+export function nextActions(current: DeliveryState | null, id: string, leaseValid: boolean, requested: (kind: string) => boolean = () => false): string {
+  const out: string[] = [];
+  const c = cancelDecision(current, id, true, leaseValid, requested("cancel"));
+  if (c === "request") out.push(`sandpipe cancel ${id}`);
+  else if (c === "already" && requested("cancel")) out.push(t("（已请求取消）", "(cancel requested)"));
+  for (const kind of ["retry", "resume"] as const) {
+    const d = requestDecision(kind, current, id, true, leaseValid, requested(kind));
+    if (d === "request") out.push(`sandpipe ${kind} ${id}`);
+    else if (d === "already") out.push(kind === "retry" ? t("（已请求重试）", "(retry requested)") : t("（已请求恢复）", "(resume requested)"));
+  }
+  if (out.length > 0) return out.join(", ");
+  if (current === null || current.delivery !== id) return t("无（不是这张票的当前交付）", "none (not the ticket's current delivery)");
+  if (current.phase === "ended") return t("无（交付已结束）", "none (the delivery has ended)");
+  return t("无", "none");
 }
 
 /** 取消请求目录（S10c，#280，#213 定的请求文件机制、无 IPC）：CLI 的 cancel 写 `cancel-<交付 ID>`，控制进程的扫描定时器消费。 / The cancel-request directory (S10c, #280; the request-file mechanism decided in #213, no IPC): cancel writes `cancel-<delivery id>`, consumed by the control process's scan timer. */
