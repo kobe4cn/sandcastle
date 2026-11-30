@@ -141,6 +141,17 @@ describe("limitedPodman 的网络选择（S07b，#315）", () => {
   });
 });
 
+describe("limitedPodman 的 close（S11d，#285）", () => {
+  it("关沙箱时先删它的预览网关（--ignore，没开过预览也不报错），再删沙箱", async () => {
+    const co: BindMountCreateOptions = { hostRepoPath: "/h/repo", worktreePath: "/h/wt", mounts: [{ hostPath: "/h/wt", sandboxPath: "/home/agent/workspace" }], env: {} };
+    const box = await (limitedPodman({}) as unknown as { create: (o: BindMountCreateOptions) => Promise<{ close: () => Promise<void> }> }).create(co);
+    const name = podmanCalls.findLast((c) => c[0] === "run")![4]!;
+    podmanCalls.length = 0;
+    await box.close();
+    expect(podmanCalls).toEqual([["rm", "-f", "--ignore", `sandpipe-preview-${name.replace(/^sandcastle-/, "")}`], ["rm", "-f", name]]);
+  });
+});
+
 describe("trackContainer", () => {
   it("登记的容器在进程 exit 时用 podman rm -f 删掉", async () => {
     // hookExit 的「已挂过」标记是模块级的：重新加载模块，保证这次的 process.once 被 spy 抓到。
@@ -158,6 +169,11 @@ describe("trackContainer", () => {
       syncCalls.length = 0;
       handlers[0]!();
       expect(syncCalls).toContainEqual(["rm", "-f", "sandpipe-svc-x"]);
+      // 沙箱容器连同预览网关一起删（S11d，#285）。 / A sandbox container goes with its preview gateway (S11d, #285).
+      trackContainer("sandcastle-abc");
+      syncCalls.length = 0;
+      handlers[0]!();
+      expect(syncCalls).toContainEqual(["rm", "-f", "--ignore", "sandpipe-preview-abc", "sandcastle-abc"]);
     } finally {
       once.mockRestore();
     }

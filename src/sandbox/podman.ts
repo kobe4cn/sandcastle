@@ -44,6 +44,7 @@ import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
 import { type MountsMode, planMounts } from "./mounts.ts";
 import { ensureEgress, type NetworkMode, proxyEnv } from "./network.ts";
+import { previewName } from "./preview.ts";
 
 /** limitedPodman 的选项：只有本仓库用到的部分，加上限额。 / limitedPodman options: only what this repo uses, plus limits. */
 export interface LimitedPodmanOptions {
@@ -198,7 +199,9 @@ const hookExit = () => {
   process.once("exit", () => {
     for (const name of open) {
       try {
-        execFileSync("podman", ["rm", "-f", name], { stdio: "ignore", timeout: 5_000 });
+        // 沙箱容器连同它的预览网关（S11d，#285）；出口代理、服务容器没有预览网关。
+        // A sandbox goes with its preview gateway (S11d, #285); the egress proxy and service containers have none.
+        execFileSync("podman", ["rm", "-f", ...(name.startsWith("sandcastle-") ? ["--ignore", previewName(name)] : []), name], { stdio: "ignore", timeout: 5_000 });
       } catch {
         // 退出时删不掉就留给下次启动的孤儿清理（removeOrphanContainers）。 / Left for the next startup's orphan cleanup (removeOrphanContainers).
       }
@@ -361,6 +364,9 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
         copyFileOut: async (sandboxPath, hostPath) => void (await run(["cp", `${name}:${sandboxPath}`, hostPath])),
         close: async () => {
           open.delete(name);
+          // 任务结束连同预览网关一起关（S11d，#285）；没开过预览时 --ignore 什么也不做。
+          // Task end closes the preview gateway too (S11d, #285); --ignore makes it a no-op when no preview was opened.
+          await run(["rm", "-f", "--ignore", previewName(name)]).catch(() => "");
           await run(["rm", "-f", name]);
         },
       };
