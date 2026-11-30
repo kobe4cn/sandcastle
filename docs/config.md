@@ -202,6 +202,16 @@ Example (launchd agent, `~/Library/LaunchAgents/com.example.sandpipe.plist`; on 
 </plist>
 ```
 
+## Migration and rollback
+
+To move the control process between machines (Mac and a Linux host either way), or to fall back to an older version, follow these steps in order. Business progress lives in the marks on the tickets; local state only speeds recovery up (ADR 0009).
+
+1. **Stop the old one first**: stop the service (`systemctl --user stop sandpipe` or `launchctl unload …`) and wait for it to exit (exit code 143, releasing the run lock). The run lock only blocks a second instance on the same machine; **it can't stop two machines running the same project**, so always stop before starting.
+2. **Bring the local state along (optional)**: copy `.sandcastle/logs/` (delivery state, artifacts, events) to the same path on the new machine. Skipping it is fine: an in-progress ticket continues the same delivery from the delivery-start mark on the ticket, and with the local state missing it re-verifies (no stale review reused, the gate reruns); with `artifacts.s3` set, artifacts come back from S3.
+3. **Credentials**: `.sandcastle/.env` isn't in the repo; put it on the new machine separately. Keys for hosted sandboxes such as Daytona go into `~/.config/sandpipe/` on the new machine.
+4. **Start the new one**: build the image on the new machine, run `sandpipe doctor`, then start the service. A PR that already exists is reused (looked up on the forge by branch), never opened twice. Implementation commits the old machine never pushed are lost; that ticket reruns from implement.
+5. **Version rollback**: change `sandpipe@<version>` in the service back to the older version and start it. Local state is compatible across 0.3.x (S14 drill: 0.3.16 crashed right after opening the PR; 0.3.15 continued the same delivery and the original PR and merged normally).
+
 ## Models
 
 Which profile each phase uses lives in `.sandcastle/models.json` (an ordered profile list per phase with fallback on usage limits, and each profile's model, effort and env; `sandpipe doctor` shows the current picks). Whatever the profile, every `claude` invocation in the sandbox is launched with Claude Code's built-in commit / PR attribution turned off: `--settings '{"includeCoAuthoredBy":false,"attribution":{"commit":"","pr":""}}'`, which outranks the project's own `.claude/settings.json`, so it can't be turned back on there. Commits and PRs therefore carry no model-name `Co-Authored-By` trailer; without this, a third-party profile — one routing `opus` through `ANTHROPIC_BASE_URL` to another vendor — would still be attributed to an Anthropic model, because Claude Code only sees the alias. Which profile / model each phase actually used is recorded in the PR body's Usage table.
