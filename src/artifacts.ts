@@ -28,6 +28,20 @@ import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 export const ARTIFACTS_DIR = ".sandcastle/artifacts";
 /** 清单文件名；自身不进 files。镜像（artifact-mirror.ts）也靠它判断本地是否已有清单。 / The manifest file name; never listed in its own files. The mirror (artifact-mirror.ts) also uses it to tell whether the manifest is already local. */
 export const MANIFEST_NAME = "manifest.json";
+/** 票号、产物树里的票 / 尝试目录、S3 镜像 key 的票 / 尝试段都得是纯数字，别的当垃圾忽略。 / Issue ids, the tree's issue / attempt directories and a mirror key's issue / attempt segments must be plain digits; anything else is ignored as junk. */
+export const DIGITS = /^\d+$/;
+/**
+ * 交付 ID 必须是单个安全路径段：只许字母数字和 . _ -，且不能是 . 或 ..。事件和状态文件里的 delivery 字段、S3 镜像
+ * key 的交付段（桶里的对象名）都没人校验过，而它们会被拼进 store.dir(票, 交付, 尝试)，带 / 或 .. 就能把尝试目录
+ * 指到 root 外。
+ * A delivery id must be a single safe path segment: only letters, digits and . _ -, and never . or ... The delivery
+ * field in events and state files, and the delivery segment of a mirror key (an object name in the bucket), are both
+ * unvalidated and get joined into store.dir(issue, delivery, attempt), where a / or .. could point the attempt
+ * directory outside root.
+ */
+const SAFE_DELIVERY = /^[A-Za-z0-9._-]+$/;
+/** 交付 ID 能不能安全拼进产物路径。 / Whether a delivery id can be safely joined into an artifact path. */
+export const safeDelivery = (d: string): boolean => SAFE_DELIVERY.test(d) && d !== "." && d !== "..";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 一份产物清单：dir 下每个文件的相对路径、sha256、字节数，加上绑定这次交付的 SHA 证据。 / One artifact manifest: each file's relative path, sha256 and bytes under dir, plus the SHA evidence bound to this delivery. */

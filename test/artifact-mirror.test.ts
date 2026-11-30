@@ -1,6 +1,8 @@
-// 产物 S3 镜像（S12a，#326）：aws s3 sync 上传 / 缺失时下载的命令参数、失败不抛、告警脱敏、下载回来照常校验清单。
+// 产物 S3 镜像（S12a，#326）：aws s3 sync 上传 / 缺失时下载的命令参数、失败不抛、告警脱敏、下载回来照常校验清单；
+// list 列前缀的参数与 key 解析（#343）。
 // Artifact S3 mirror (S12a, #326): the aws s3 sync upload / download-on-missing command arguments, never throwing on
-// failure, redacted warnings, and the downloaded copy still going through manifest verification.
+// failure, redacted warnings, and the downloaded copy still going through manifest verification; list's prefix listing
+// arguments and key parsing (#343).
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -152,5 +154,69 @@ describe("s3Mirror", () => {
     };
     s3Mirror(root, { bucket: "artifacts" }, tampered).ensureLocal(dir);
     expect(verifyManifest(dir, store.readManifest(dir))).toMatchObject({ ok: false, reason: "sha256 mismatch: RESULT.md" });
+  });
+
+  it("list：无 prefix / region 时只带 --recursive，带 prefix 和 region 时照加，空 prefix 不留 //", () => {
+    const root = tmp();
+    const bare = recording();
+    s3Mirror(root, { bucket: "artifacts" }, bare.run).list("326");
+    expect(bare.calls).toEqual([["aws", ["s3", "ls", "s3://artifacts/326/", "--recursive"]]]);
+    const withPrefix = recording();
+    s3Mirror(root, { bucket: "artifacts", prefix: "/prod//", region: "us-east-1" }, withPrefix.run).list();
+    expect(withPrefix.calls).toEqual([["aws", ["s3", "ls", "s3://artifacts/prod/", "--recursive", "--region", "us-east-1"]]]);
+    const emptyPrefix = recording();
+    s3Mirror(root, { bucket: "artifacts", prefix: "" }, emptyPrefix.run).list();
+    expect(emptyPrefix.calls[0]![1][2]).toBe("s3://artifacts/");
+  });
+
+  it("list：取每行最后一列、剥掉 prefix，只认 <票>/<交付>/<尝试>/manifest.json，同一尝试去重", () => {
+    const root = tmp();
+    const out = [
+      "2026-11-30 03:00:09        123 prod/326/326-20261130030009/2/manifest.json",
+      "2026-11-30 03:00:10         45 prod/326/326-20261130030009/2/RESULT.md",
+      "2026-11-30 03:00:11         12 prod/326/326-20261130030009/2/shots/01-login.png",
+      "2026-11-30 03:00:12        123 prod/326/326-20261130030009/2/manifest.json",
+      "2026-11-30 03:00:13        123 prod/326/326-20261130030010/1/manifest.json",
+    ].join("\n");
+    const run: Runner = () => ({ ok: true, out });
+    expect(s3Mirror(root, { bucket: "artifacts", prefix: "prod" }, run).list("326")).toEqual([
+      { issue: "326", delivery: "326-20261130030009", attempt: 2 },
+      { issue: "326", delivery: "326-20261130030010", attempt: 1 },
+    ]);
+  });
+
+  it("list：票或尝试不是纯数字、交付 ID 带 .. 或 / 的 key 丢掉", () => {
+    const root = tmp();
+    const out = [
+      "2026-11-30 03:00:09        123 abc/326-20261130030009/2/manifest.json",
+      "2026-11-30 03:00:10        123 326/326-20261130030009/x/manifest.json",
+      "2026-11-30 03:00:11        123 326/../2/manifest.json",
+      "2026-11-30 03:00:12        123 326/a/b/2/manifest.json",
+      "2026-11-30 03:00:13        123 326/326-20261130030009/2/other.json",
+      "2026-11-30 03:00:14        123 326/326-20261130030009/2/manifest.json",
+    ].join("\n");
+    const run: Runner = () => ({ ok: true, out });
+    expect(s3Mirror(root, { bucket: "artifacts" }, run).list("326")).toEqual([
+      { issue: "326", delivery: "326-20261130030009", attempt: 2 },
+    ]);
+  });
+
+  it("list：aws 失败只告警、返回空数组，stderr 先脱敏再打印", () => {
+    const root = tmp();
+    registerSecret("AKIAIOSFODNN7EXAMPLE");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failing: Runner = () => ({ ok: false, out: "list failed: AKIAIOSFODNN7EXAMPLE" });
+    expect(s3Mirror(root, { bucket: "artifacts" }, failing).list("326")).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(warn.mock.calls.flat().join("\n")).toContain("***");
+  });
+
+  it("list：前缀下没有对象（退出码非 0、输出为空）不告警，返回空数组", () => {
+    const root = tmp();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const run: Runner = () => ({ ok: false, out: "" });
+    expect(s3Mirror(root, { bucket: "artifacts" }, run).list("326")).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
