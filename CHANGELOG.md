@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.20
+
 - Daytona 缺 SDK 时的提示改对：`@daytona/sdk` 要 0.x、和 sandpipe 装在一起（`pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`），只装在项目里用 `pnpm dlx sandpipe` 找不到（整体验收 G2）。
 
 ## 0.3.19
