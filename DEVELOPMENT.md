@@ -59,6 +59,7 @@
 | `src/report-scan.ts` | 报告的凭据扫描（S11c，#288，父票 #214 评论的决定 3A）：`knownSecrets` 汇集已知凭据原值（`credentialUniverse()` 的键 ∪ Claude 凭据键，加通知 webhook——键写死 `SANDPIPE_NOTIFY_WEBHOOK`，项目自定义 notify.env 键会漏；短于 8 字符跳过，同 redact.ts 阈值），`scanText` 报行 / 列 / 键名（列按 UTF-16 下标），`scanReport` 扫 HTML（原值与 escapeHtml 后的值各一遍、file 记 `<report>`、同一处去重）和被链接的文本文件（逐个读、读不了跳过不抛）；一切输出只有键名没有值 |
 | `src/re-review.ts` | fix / rebase 之后的复审（#70、#71、#72）：要不要复审、只看 fix 提交或 rebase 变化的 diff 命令、复审结论解析、复审前后 HEAD 不同或取不到按不通过 |
 | `src/review-context.ts` | review / re-review 会话的票上下文（#268 之三）：`reviewContext` 把票、评论、PR 意见和验收标准引用的票拼成注入 `{{TICKET_CONTEXT}}` 的 Markdown（评论按 `isTrustedAuthor` 过滤、外加 agent / 宿主机身份写的代拍板评论，读不到写「无」/「读取失败」，不抛错），`referencedIssues` 取验收标准一节里引用的票号；读取的包装在 main.ts 的 `ticketContext`（每个 forge 调用包 attempt） |
+| `src/review-decided.ts` | review 代拍板的代发（#268 决定 1-a，#311）：`decidedBlocks` 取 review 输出里全部 `<decided>…</decided>` 块，`decidedComment` 拼成 `<!-- sandcastle:decided -->` 开头的评论正文（宿主机身份发时把开头标记之后所有 `<!--` 转义，挡住宿主机标记的匹配）；发送在 main.ts 的 `postDecided`（配 agentApp 用 `commentIssueAs` + agent token，否则宿主机 `commentIssue`，ADR 0010 的例外） |
 | `src/waiting-main.ts` | main-broken 修好后的恢复（#86）：waiting-main 候选里没有被开着的 main-broken 票挡住的票号（复用 merge-flow 的 `mainBrokenBlocker`） |
 | `src/preflight.ts` | 启动预检（#55）：用 TCP 探测 `gate.services` 声明的门槛依赖服务，`sandpipe run` 启动时和 doctor 共用；磁盘剩余空间（`diskProblems` / `containerStorePath`，#62 之一）；run 每轮的凭据、磁盘预检（`preflightProblems`，#62 之二） |
 | `templates/.sandcastle/` | 装到新项目的 PROJECT.md 模板、配置模板、Containerfile、models.json |

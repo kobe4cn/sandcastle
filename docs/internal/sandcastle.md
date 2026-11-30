@@ -27,15 +27,15 @@
 prep、implementer、reviewer 遇到票和指引都没写到的设计决定、或票里写了待决定项但没写明选了哪个时，按 `.sandcastle/DECISIONS.md` 分两类处理。票正文列了待决定的选项、正文和人的评论（不以 `<!-- sandcastle:decided -->` 开头的）里又没有人的决定时，按必须停下处理：`ready-for-agent` 标签只说明可以排期，不算决定；碰到「必须停下」（含修订 ADR）的，不管票带什么标签都交给人。reviewer 看到 decided 评论选的正是票正文的待决定项、或内容碰了「必须停下」时，写进「需要人判断」，票留 PR（#18）。
 
 - **必须停下**：要改 ADR 的方向、改公共接口语义或数据库 schema、涉及权限和敏感字段、删改用户数据、选项都难以撤回或给不出推荐。prep 打 `sandcastle:stuck` + `ready-for-human`；implementer 提交已完成的部分、评论选项后输出 `<promise>NEEDS_DECISION</promise>`，脚本推上分支、直接打 stuck，不再开新会话，也不退回 prep。
-- **可以代拍板**：收窄范围（没做到的部分记进 `KNOWN_GAPS`、另开后续票）或可以撤回的局部取舍。agent 按推荐做，在 issue 上留 `<!-- sandcastle:decided -->` 开头的评论，写清选项和理由，照常做完。落地时脚本给票打 `sandcastle:decided`，把这些评论贴到 PR 上。reviewer 会核对代拍板属于这一类，不属于的写进「需要人判断」，留 PR。
+- **可以代拍板**：收窄范围（没做到的部分记进 `KNOWN_GAPS`、另开后续票）或可以撤回的局部取舍。agent 按推荐做：implementer / prep 在 issue 上留 `<!-- sandcastle:decided -->` 开头的评论，写清选项和理由，照常做完；reviewer 不自己写 forge，在输出里给 `<decided>…</decided>` 块（一个决定一块），每轮 review 结束后由编排器代发成同样开头的 issue 评论（`src/review-decided.ts` 的 decidedBlocks / decidedComment：配了 agentApp 用 `forge.commentIssueAs` + agent token 发，否则用宿主机身份发、正文里开头标记之后所有 `<!--` 转义，ADR 0010 的例外）。落地时脚本给票打 `sandcastle:decided`，把这些评论贴到 PR 上。reviewer 会核对代拍板属于这一类，不属于的写进「需要人判断」，留 PR。**review 不能收窄范围**（#268 决定 2-a）：需要收窄的写进 `<revise>` 交回 implementer。
 
 找所有待确认的代拍板：`gh issue list --state all --label sandcastle:decided`。
 
 ## reviewer 打回（revise）
 
-reviewer 的结论有三种：`merge`、`revise`、`pr`（规则在 `prompts/review.md`）。每轮 review / re-review 会话开始前，编排器以宿主机身份读好票上下文（票正文、评论、PR 的评论 / 审查 / 行内意见、验收标准里引用的票，`src/review-context.ts` 拼成 Markdown 经 `{{TICKET_CONTEXT}}` 注入，#268 之三）：评论按 `isTrustedAuthor` 过滤、外加 agent / 宿主机身份写的代拍板评论（ADR 0006 / #189），读不到的小节写「无」/「读取失败」、不抛错；会话不再自己调 forge 读这些（发代拍板评论、开新票还用平台命令，#311 再收）。
+reviewer 的结论有三种：`merge`、`revise`、`pr`（规则在 `prompts/review.md`）。每轮 review / re-review 会话开始前，编排器以宿主机身份读好票上下文（票正文、评论、PR 的评论 / 审查 / 行内意见、验收标准里引用的票，`src/review-context.ts` 拼成 Markdown 经 `{{TICKET_CONTEXT}}` 注入，#268 之三）：评论按 `isTrustedAuthor` 过滤、外加 agent / 宿主机身份写的代拍板评论（ADR 0006 / #189），读不到的小节写「无」/「读取失败」、不抛错；会话不再自己调 forge——读票、发代拍板评论、开票都不做，代拍板改成输出 `<decided>` 块由编排器代发（#268 决定 1-a，见上面「设计决定」一节）。
 
-- `revise`：有要改行为、但正确做法明确的问题，比如漏了验收标准或测试、测试缺断言、重复已有 helper、术语不对。改动**新引入**的 fail-open（本该留给人审、或本该被关卡拦下的 PR / 票会因为这次改动被自动合并、绕过关卡）一律 `revise`，实现指引或票说「本票不处理」、按设计决定收窄范围推迟到后续票也不放过，`<revise>` 里写怎么改成 fail-closed；改动之前就存在的 fail-open 交给人（写进「需要人判断」）。reviewer 在 `<revise>` 里逐条写位置、改法和验证方式。脚本把这些意见交给一个新的 implementer 会话，改完后再审一次。最多打回 `REVISE_MAX = 2` 次。
+- `revise`：有要改行为、但正确做法明确的问题，比如漏了验收标准或测试、测试缺断言、重复已有 helper、术语不对。改动**新引入**的 fail-open（本该留给人审、或本该被关卡拦下的 PR / 票会因为这次改动被自动合并、绕过关卡）一律 `revise`，实现指引或票说「本票不处理」推迟到后续票也不放过，`<revise>` 里写怎么改成 fail-closed；改动之前就存在的 fail-open 交给人（写进「需要人判断」）。reviewer 在 `<revise>` 里逐条写位置、改法和验证方式。脚本把这些意见交给一个新的 implementer 会话，改完后再审一次。最多打回 `REVISE_MAX = 2` 次。
 - 两次之后仍是 `revise`，就留 PR 给人审。PR 正文的 Review 一节会附上每次的意见。
 - 要人判断的问题会决定怎么改时，reviewer 直接给 `pr`，不打回。
 - review 只验本票：验收标准涉及别的 issue 时（开新票、给别的票加评论或标签），只核对本票确实做过这件事，不拿那张票当前的标签和状态去比对指引——对不上视为人后来改过。review / revise / fix / implement 会话不改本票和本次会话里自己新开的 issue 以外任何 issue 的标签或正文（评论除外）；本次会话之前开出的票也不能改。
