@@ -22,6 +22,7 @@ import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
 import { limitedPodman } from "./sandbox/podman.ts";
+import { hasDeclaredServices, serviceNetwork } from "./sandbox/services.ts";
 import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
 import { resolveServices, type ResolvedServices, type ServicesConfig } from "./services.ts";
 import { t } from "./term.ts";
@@ -491,29 +492,44 @@ function resolveInstall(raw: ProjectProfile["install"]): Project["install"] {
 }
 
 /**
- * 默认沙箱（S02，#205；S03，#206；S04a，#218；S04b，#219）：配了内存或 PID 限额、任一项时长限制、mounts.mode 为 minimal 或 network.mode 为 internal 时用仓库内的 limitedPodman（上游没有这两项限额，
- * 也加不了 --init 和单条命令超时），否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，compat 只决定落实不了时拦不拦。
+ * 默认沙箱（S02，#205；S03，#206；S04a，#218；S04b，#219；S07b，#315）：配了内存或 PID 限额、任一项时长限制、mounts.mode 为 minimal 或 network.mode 为 internal，或声明了 isolation.services（服务要用仓库内的
+ * provider，ADR 0011）时用仓库内的 limitedPodman（上游没有这两项限额，也加不了 --init、单条命令超时和指定网络），否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，
+ * compat 只决定落实不了时拦不拦。声明服务且是 default 网络时沙箱改接项目自建的服务网络（sandbox/services.ts 的 serviceNetwork），internal 时服务已在 egress 网上、不用另给。
  * 阶段和单票时长（stageS / ticketS）由 main 用 AbortSignal 施加（sandbox/deadline.ts），这里换 provider 只为 --init 和退出时删容器。
- * The default sandbox (S02, #205; S03, #206; S04a, #218; S04b, #219): with a memory or PID limit, any time limit, mounts.mode minimal or network.mode internal configured, use the in-repo limitedPodman (upstream has neither
- * limit and can't add --init or per-command timeouts); otherwise upstream podman() as before. cpus is passed either way. Both modes apply what's configured — the project wrote the
- * limits; compat only decides whether an item that can't be honored blocks.
+ * The default sandbox (S02, #205; S03, #206; S04a, #218; S04b, #219; S07b, #315): with a memory or PID limit, any time limit, mounts.mode minimal or network.mode internal, or isolation.services declared
+ * (services require the in-repo provider, ADR 0011), use the in-repo limitedPodman (upstream has neither limit and can't add --init, per-command timeouts or a chosen network); otherwise upstream podman() as
+ * before. cpus is passed either way. Both modes apply what's configured — the project wrote the limits; compat only decides whether an item that can't be honored blocks. With services declared under the
+ * default network, sandboxes switch to the project's own services network (serviceNetwork in sandbox/services.ts); under internal the services already sit on the egress network, so nothing extra is passed.
  * Stage and ticket limits (stageS / ticketS) are applied by main via AbortSignal (sandbox/deadline.ts); switching provider here is only for --init and removing containers on exit.
  */
-function defaultSandbox(policy: ResolvedRunPolicy): (env: Record<string, string>) => SandboxProvider {
+function defaultSandbox(policy: ResolvedRunPolicy, hasServices: boolean): (env: Record<string, string>) => SandboxProvider {
   const { cpus, memoryMb, pids } = policy.resources ?? {};
   const { commandS, stageS, ticketS } = policy.timeouts ?? {};
   // 挂载收窄（S04a，#218）也只有仓库内 provider 做得到：上游的 -v 参数改不了。 / Mount narrowing (S04a, #218) needs the in-repo provider too: upstream's -v arguments can't be changed.
   const mountsMode = policy.mounts?.mode ?? "default";
   // 网络策略（S04b，#219）同样只有仓库内 provider 做得到：上游不能指定网络。 / The network policy (S04b, #219) needs the in-repo provider too: upstream can't pick the network.
   const networkMode = policy.network?.mode ?? "default";
-  if (memoryMb !== undefined || pids !== undefined || commandS !== undefined || stageS !== undefined || ticketS !== undefined || mountsMode !== "default" || networkMode !== "default") {
-    return (env) => limitedPodman({ env, cpus, memoryMb, pids, commandS, mountsMode, networkMode });
+  if (memoryMb !== undefined || pids !== undefined || commandS !== undefined || stageS !== undefined || ticketS !== undefined || mountsMode !== "default" || networkMode !== "default" || hasServices) {
+    return (env) => limitedPodman({
+      env, cpus, memoryMb, pids, commandS, mountsMode, networkMode,
+      // hasServices 是 hasDeclaredServices 对解析后服务的结果；网络名和 main 的 ensureServices 同用 process.cwd() 算，两边要一致。
+      // hasServices is hasDeclaredServices on the resolved services; the network name is derived from process.cwd(), the same as main's ensureServices — the two must agree.
+      serviceNetwork: hasServices && networkMode === "default" ? serviceNetwork(process.cwd(), "default") : undefined,
+    });
   }
   return (env) => podman({ env, cpus });
 }
 
 export function resolveProject(p: ProjectProfile): Project {
   const runPolicy = resolveRunPolicy(p.runPolicy);
+  // 没声明 services 时原样透传（同一个对象引用，不多出 services 键）；已经判过 undefined，断言成解析后的类型是校验过的。
+  // 先算出来：沙箱要不要接服务网络按解析后的服务判断（hasDeclaredServices），和 main 起不起服务容器同一个条件。
+  // Unset services passes through verbatim (the same object reference, no extra services key); undefined has been checked, so the assertion to the resolved type is guarded.
+  // Computed up front: whether sandboxes join the services network follows the resolved services (hasDeclaredServices), the same test main uses to start the containers.
+  const isolation: Project["isolation"] =
+    p.isolation.services === undefined
+      ? (p.isolation as Project["isolation"])
+      : { ...p.isolation, services: resolveServices(p.isolation.services, p.sandbox !== undefined) };
   return {
     forge: p.forge ?? githubForge(),
     remote: p.remote ?? "origin",
@@ -531,17 +547,12 @@ export function resolveProject(p: ProjectProfile): Project {
     contextBudget: p.contextBudget ?? 150_000,
     mainCheckEvery: p.mainCheckEvery ?? 4,
     labels: { ...DEFAULT_LABELS, ...p.labels },
-    sandbox: p.sandbox ?? defaultSandbox(runPolicy),
+    sandbox: p.sandbox ?? defaultSandbox(runPolicy, hasDeclaredServices(isolation.services)),
     customSandbox: p.sandbox !== undefined,
     runPolicy,
     redactOutput: p.redactOutput ?? true,
     install: resolveInstall(p.install),
-    // 没声明 services 时原样透传（同一个对象引用，不多出 services 键）；已经判过 undefined，断言成解析后的类型是校验过的。
-    // Unset services passes through verbatim (the same object reference, no extra services key); undefined has been checked, so the assertion to the resolved type is guarded.
-    isolation:
-      p.isolation.services === undefined
-        ? (p.isolation as Project["isolation"])
-        : { ...p.isolation, services: resolveServices(p.isolation.services, p.sandbox !== undefined) },
+    isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language
     gate: { rerunMax: 3, selectedDescription: p.language === "en" ? "dependency-selected tests" : "按依赖选的测试", ...p.gate },
     integrity: p.integrity,

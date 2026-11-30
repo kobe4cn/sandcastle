@@ -1,0 +1,190 @@
+// 共享服务容器（S07b、#210 之二、ADR 0011）：网络选择、容器名 / label / run 参数的纯函数，以及 ensureServices 的编排
+//（建网络、先删后建容器、就绪轮询、经 stdin 的管理员初始化、每进程一次）。podman / execStdin / sleep 全部注入，不真跑 podman。
+//
+// Shared service containers (S07b, part of #210, ADR 0011): pure functions for network choice, container name / labels / run arguments,
+// and the ensureServices orchestration (create the network, remove-then-run the containers, readiness polling, admin init via stdin,
+// once per process). podman / execStdin / sleep are all injected; no real podman runs.
+import { createHash } from "node:crypto";
+import { hostname } from "node:os";
+import { beforeEach, describe, expect, it } from "vitest";
+import { egressNames } from "../src/sandbox/network.ts";
+import { ensureServices, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, type ExecStdin } from "../src/sandbox/services.ts";
+import { pgInitSql, redisInitAcl, type ResolvedServices } from "../src/services.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const REPO = "/home/x/sandcastle";
+
+describe("serviceNetwork / serviceContainerName / serviceLabels", () => {
+  it("default 接项目自建 sandpipe-svc-<hash10>，internal 接 egress 的 internal 网络", () => {
+    expect(serviceNetwork(REPO, "default")).toBe(`sandpipe-svc-${createHash("sha256").update(REPO).digest("hex").slice(0, 10)}`);
+    expect(serviceNetwork(REPO, "internal")).toBe(egressNames(REPO).network);
+    expect(serviceNetwork(REPO, "default")).not.toBe(serviceNetwork("/home/x/other", "default"));
+  });
+
+  it("容器名是 sandpipe-svc-<仓库哈希6>-<kind>-<pid>，label 打仓库、属主和服务三项", () => {
+    const hash6 = createHash("sha256").update(REPO).digest("hex").slice(0, 6);
+    expect(serviceContainerName(hash6, "postgres", 1234)).toBe(`sandpipe-svc-${hash6}-postgres-1234`);
+    expect(serviceLabels(hash6, "redis", 1234)).toEqual({
+      "sandpipe.repo": hash6,
+      "sandpipe.owner": `1234@${hostname()}`,
+      "sandpipe.service": "redis",
+    });
+  });
+});
+
+describe("serviceRunArgs", () => {
+  const hash6 = createHash("sha256").update(REPO).digest("hex").slice(0, 6);
+  const labels = serviceLabels(hash6, "postgres", 1234);
+
+  it("postgres：-d、--name、--network、--network-alias、三个 label、-e POSTGRES_PASSWORD，镜像在最后", () => {
+    const args = serviceRunArgs({ name: "c1", kind: "postgres", image: "postgres:17-alpine", network: "net1", labels, env: { POSTGRES_PASSWORD: "pw" } });
+    expect(args.slice(0, 7)).toEqual(["run", "-d", "--name", "c1", "--network", "net1", "--network-alias"]);
+    expect(args[7]).toBe("postgres");
+    expect(args).toEqual([
+      "run", "-d", "--name", "c1", "--network", "net1", "--network-alias", "postgres",
+      "--label", `sandpipe.repo=${hash6}`, "--label", `sandpipe.owner=1234@${hostname()}`, "--label", "sandpipe.service=postgres",
+      "-e", "POSTGRES_PASSWORD=pw", "postgres:17-alpine",
+    ]);
+  });
+
+  it("redis：命令是 redis-server --save \"\" --appendonly no，没有 -e", () => {
+    const args = serviceRunArgs({ name: "c2", kind: "redis", image: "redis:7-alpine", network: "net1", labels: serviceLabels(hash6, "redis", 1234), env: {} });
+    expect(args.slice(-6)).toEqual(["redis:7-alpine", "redis-server", "--save", "", "--appendonly", "no"]);
+    expect(args).not.toContain("-e");
+  });
+});
+
+describe("ensureServices", () => {
+  beforeEach(() => resetServicesForTest());
+  setTermLanguage("zh");
+
+  const BOTH: ResolvedServices = {
+    postgres: { image: "postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+    redis: { image: "redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+  };
+  const hash6 = createHash("sha256").update(REPO).digest("hex").slice(0, 6);
+  const pgName = `sandpipe-svc-${hash6}-postgres-${process.pid}`;
+  const rdName = `sandpipe-svc-${hash6}-redis-${process.pid}`;
+
+  // 假 podman：记下参数、按命令给输出；network exists 抛错模拟不存在，redis 的 ping 回 PONG。
+  // Fake podman: records arguments and answers per command; network exists throws to simulate absence, redis ping answers PONG.
+  const rig = () => {
+    const calls: string[][] = [];
+    const events: string[] = [];
+    const execCalls: { container: string; argv: string[]; input: string }[] = [];
+    const podman = async (args: string[]): Promise<string> => {
+      calls.push(args);
+      if (args[0] === "network" && args[1] === "exists") throw new Error("missing");
+      if (args[0] === "run") {
+        events.push(`run ${args[3]}`);
+        return "cid";
+      }
+      if (args[0] === "exec") {
+        events.push(`poll ${args[1]} ${args[2]}`);
+        if (args[2] === "redis-cli") return "PONG\n";
+        return "";
+      }
+      if (args[0] === "logs") return "BOOT FAIL: bad config line1\nline2\n";
+      return "";
+    };
+    const exec = async (container: string, argv: string[], input: string) => {
+      execCalls.push({ container, argv, input });
+      events.push(`init ${container} ${argv[0]}`);
+      return "";
+    };
+    return { calls, events, execCalls, podman, exec, sleep: async () => {} };
+  };
+
+  it("default：建项目自建网络（不带 --internal），容器名 / --network-alias / 三个 label 都打上，先 rm -f 再 run", async () => {
+    const r = rig();
+    const rs = await ensureServices(r.podman, { hostRepoPath: REPO, services: BOTH, networkMode: "default", exec: r.exec, sleep: r.sleep, onCreated: (n) => r.events.push(`created ${n}`) });
+    expect(rs.network).toBe(serviceNetwork(REPO, "default"));
+    expect(Object.keys(rs.containers).sort()).toEqual(["postgres", "redis"]);
+    expect(rs.containers.postgres).toMatchObject({ name: pgName, host: "postgres" });
+    expect(rs.containers.redis).toMatchObject({ name: rdName, host: "redis" });
+    expect(r.calls).toContainEqual(["network", "create", serviceNetwork(REPO, "default")]);
+    const pgRun = r.calls.find((c) => c[0] === "run" && c.includes("postgres:17-alpine"))!;
+    expect(pgRun.join(" ")).toContain(`--network ${rs.network} --network-alias postgres`);
+    expect(pgRun).toContain(`sandpipe.repo=${hash6}`);
+    expect(pgRun).toContain(`sandpipe.owner=${process.pid}@${hostname()}`);
+    expect(pgRun).toContain("sandpipe.service=postgres");
+    expect(r.calls.findIndex((c) => c[0] === "rm" && c[2] === pgName)).toBeLessThan(r.calls.findIndex((c) => c[0] === "run" && c.includes(pgName)));
+  });
+
+  it("internal：容器接 egress 的 internal 网络，网络缺了建 --internal 的", async () => {
+    const r = rig();
+    const rs = await ensureServices(r.podman, { hostRepoPath: REPO, services: { redis: BOTH.redis! }, networkMode: "internal", exec: r.exec, sleep: r.sleep });
+    expect(rs.network).toBe(egressNames(REPO).network);
+    expect(r.calls).toContainEqual(["network", "create", "--internal", egressNames(REPO).network]);
+    expect(r.calls.find((c) => c[0] === "run")!.join(" ")).toContain(`--network ${egressNames(REPO).network}`);
+  });
+
+  it("就绪后经 stdin 初始化：psql 带 ON_ERROR_STOP 跑 pgInitSql、redis-cli 跑 redisInitAcl；密码只在 stdin 里（postgres 的 -e 除外）", async () => {
+    const r = rig();
+    const rs = await ensureServices(r.podman, { hostRepoPath: REPO, services: BOTH, networkMode: "default", exec: r.exec, sleep: r.sleep });
+    const psql = r.execCalls.find((c) => c.argv[0] === "psql")!;
+    expect(psql.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
+    expect(psql.input).toBe(pgInitSql());
+    const cli = r.execCalls.find((c) => c.argv[0] === "redis-cli")!;
+    expect(cli.input).toBe(redisInitAcl(rs.containers.redis!.adminPassword));
+    for (const args of r.calls) {
+      if (args[0] === "run" && args.includes("postgres:17-alpine")) {
+        expect(args.join(" ")).toContain(`POSTGRES_PASSWORD=${rs.containers.postgres!.adminPassword}`);
+        continue;
+      }
+      expect(args.join(" ")).not.toContain(rs.containers.postgres!.adminPassword);
+      expect(args.join(" ")).not.toContain(rs.containers.redis!.adminPassword);
+    }
+  });
+
+  it("onCreated 在 run 之后、就绪轮询之前调（超时退出也要被清掉）；同一进程只起一次", async () => {
+    const r = rig();
+    const once = rig();
+    await Promise.all([
+      ensureServices(r.podman, { hostRepoPath: REPO, services: BOTH, networkMode: "default", exec: r.exec, sleep: r.sleep, onCreated: (n) => r.events.push(`created ${n}`) }),
+      ensureServices(once.podman, { hostRepoPath: REPO, services: BOTH, networkMode: "default", exec: once.exec, sleep: once.sleep }),
+    ]);
+    expect(r.events.indexOf(`created ${pgName}`)).toBeGreaterThan(r.events.indexOf(`run ${pgName}`));
+    expect(r.events.indexOf(`created ${pgName}`)).toBeLessThan(r.events.indexOf(`poll ${pgName} pg_isready`));
+    // 第二个 promise 共用第一次的结果：它的 podman 一次都没被调。 / The second call shares the first result: its podman is never called.
+    expect(once.calls).toEqual([]);
+  });
+
+  it("就绪轮询每秒一次、60 次后超时，错误带容器日志尾部；失败清缓存，下次重试", async () => {
+    const r = rig();
+    const never: typeof r.podman = async (args) => {
+      r.calls.push(args);
+      if (args[0] === "network" && args[1] === "exists") throw new Error("missing");
+      if (args[0] === "run") return "cid";
+      if (args[0] === "exec") throw new Error("not ready");
+      if (args[0] === "logs") return "BOOT FAIL: bad config line1\nline2\n";
+      return "";
+    };
+    let sleeps = 0;
+    await expect(ensureServices(never, { hostRepoPath: REPO, services: { postgres: BOTH.postgres! }, networkMode: "default", exec: r.exec, sleep: async () => { sleeps++; } }))
+      .rejects.toThrow(/60 秒[\s\S]*BOOT FAIL: bad config line1/);
+    expect(sleeps).toBe(60);
+    expect(r.calls).toContainEqual(["logs", "--tail", "20", pgName]);
+    // 失败后缓存已清：再来一次（这次能就绪）会重跑。 / The cache was dropped on failure: a retry (ready this time) runs again.
+    const ok2 = await ensureServices(r.podman, { hostRepoPath: REPO, services: { postgres: BOTH.postgres! }, networkMode: "default", exec: r.exec, sleep: r.sleep });
+    expect(ok2.containers.postgres!.name).toBe(pgName);
+  });
+
+  it("podman run 失败的错误信息里带了管理员密码（execFile 的 Command failed: podman run … -e POSTGRES_PASSWORD=…）：拒绝时已脱敏", async () => {
+    const r = rig();
+    let pw = "";
+    const failing: typeof r.podman = async (args) => {
+      if (args[0] === "run") {
+        pw = args.find((a) => a.startsWith("POSTGRES_PASSWORD="))!.slice("POSTGRES_PASSWORD=".length);
+        throw new Error(`Command failed: podman ${args.join(" ")}\nError: image not known`);
+      }
+      return r.podman(args);
+    };
+    const err = await ensureServices(failing, { hostRepoPath: REPO, services: { postgres: BOTH.postgres! }, networkMode: "default", exec: r.exec, sleep: r.sleep })
+      .then(() => undefined, (e: unknown) => e as Error);
+    expect(pw.length).toBeGreaterThan(0);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("image not known");
+    expect(err!.message).not.toContain(pw);
+  });
+});
