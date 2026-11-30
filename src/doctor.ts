@@ -182,6 +182,26 @@ export async function diagnose(opts: {
     else add(t("宿主机依赖", "Host dependencies"), "ok", paths.join(t("、", ", ")));
   }
 
+  // ---- 产物 S3 镜像 ---- / Artifact S3 mirror
+  // 配了 artifacts.s3（#326）才有这一行：镜像靠宿主机的 aws 命令（凭据不进容器，ADR 0004），aws 得在、桶得列得出，
+  // 上传 / 下载才工作。列桶带上配了的 region。
+  // This row appears only with artifacts.s3 configured (#326): the mirror relies on the host's aws command (no
+  // credentials inside the container, ADR 0004), so aws must exist and the bucket must be listable for uploads and
+  // downloads to work. The listing carries the configured region.
+  if (project?.artifacts?.s3) {
+    const s3 = project.artifacts.s3;
+    const name = t("产物 S3 镜像", "Artifact S3 mirror");
+    const version = run("aws", ["--version"]);
+    if (!version.ok)
+      add(name, "fail", t("aws 用不了：", "aws isn't usable: ") + firstLine(version.out), t("装 AWS CLI（aws）并配好它的凭据", "Install the AWS CLI (aws) and set up its credentials"));
+    else {
+      const ls = run("aws", ["s3", "ls", `s3://${s3.bucket}`, ...(s3.region ? ["--region", s3.region] : [])]);
+      if (!ls.ok)
+        add(name, "fail", t(`列不出桶 ${s3.bucket}：`, `can't list the bucket ${s3.bucket}: `) + firstLine(ls.out), t("核对桶名、区域和 aws 凭据", "Check the bucket name, the region and the aws credentials"));
+      else add(name, "ok", `s3://${s3.bucket}`);
+    }
+  }
+
   // ---- 宿主机 env 文件 ---- / Host env files
   // isolation.env 常在宿主机读项目根的 .env / .env.test；新克隆的仓库没有它们（被 gitignore），config 不报错，只是悄悄少注入变量。
   // isolation.env often reads .env / .env.test from the project root on the host; a fresh clone lacks them (gitignored), and the config doesn't fail, it just silently injects fewer variables.

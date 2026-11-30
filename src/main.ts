@@ -113,6 +113,7 @@ import {
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
+import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -146,6 +147,10 @@ const project = await loadProject();
 const M = messages(project.language);
 // 终端输出也跟项目语言（设了 SANDPIPE_LANG 时以它为准） / Terminal output follows the project's language too (SANDPIPE_LANG wins when set)
 setTermLanguage(project.language);
+// 产物 S3 镜像（S12a，#326）：不配 artifacts.s3 时整个是 undefined，一次 aws 命令都不会跑。
+// The artifact S3 mirror (S12a, #326): without artifacts.s3 it's undefined throughout and no aws command ever runs.
+const s3Config = project.artifacts?.s3;
+const artifactMirror = s3Config ? s3Mirror(process.cwd(), s3Config) : undefined;
 // S01b（#230）：enforce 下配了落实不了（不支持 / 未验证）的运行策略，就在这里拒绝启动——
 // 必须早于读 agentApp 私钥、调 gh、拿宿主机锁和清理孤儿容器（cli 的 crashed 通知只取 formatBlocking 的第一行）。
 // S01b (#230): under enforce, run-policy items that can't be honored (unsupported / unverified) refuse to start here,
@@ -466,6 +471,10 @@ function collectBrowserCheck(worktreePath: string, issueId: string, binding: Che
         createdAt: new Date().toISOString(),
       }),
     );
+    // 配了 S3 镜像（S12a，#326）就写完清单立刻上传该目录；upload 失败只告警不抛，不影响这里的返回值。
+    // With the S3 mirror configured (S12a, #326), the directory goes up right after the manifest is written; an upload
+    // failure only warns and never changes this return value.
+    artifactMirror?.upload(to);
     // 写完立刻校验一次（S09b，#274）：清单或产物坏了记一条 incomplete 事件，不挡验收——清单是证据（ADR 0009），
     // 验收结论不受它影响，返回值不变。交付 / 尝试有真实值才带上（unknown / 1 只是归档占位）。
     // Verify once right after writing (S09b, #274): a broken manifest or artifact records one incomplete event without
@@ -3069,6 +3078,15 @@ async function resumeMerging(issue: Issue, host: HostGap) {
     // stale on a resume anyway). A present, passing state, or no recorded artifacts (an ordinary same-machine resume
     // without a browser check), goes to finishMerge as before.
     const local = readDeliveryState(process.cwd(), issue.id);
+    // 配了 S3 镜像（S12a，#326）先按交付状态里记的产物引用补下载：本地目录没了（换主机、清掉 .sandcastle/artifacts）
+    // 而桶里还在就拉回来，再走下面的校验；桶里也没有就什么都没下回来，照旧校验失败交回 build 重新验证（本票只覆盖
+    // 这条恢复路径，inspect / report 的补下载在 #328）。下载的副本同样要过 verifyManifest 的 sha256 校验。
+    // With the S3 mirror configured (S12a, #326), first backfill per the artifact references the delivery state records:
+    // a directory gone locally (another host, a wiped .sandcastle/artifacts) but still in the bucket comes back down
+    // before the checks below; nothing comes back when the bucket lacks it too, and the check fails as before, handing
+    // the ticket back to build for re-verification (this ticket covers only this resume path; the inspect / report
+    // backfill lives in #328). A downloaded copy still goes through verifyManifest's sha256 check.
+    for (const ref of local?.artifacts ?? []) artifactMirror?.ensureLocal(dirname(ref.manifestPath));
     const check = resumeMergeVerdict(local);
     if (!check.ok) {
       recordIssueFailure(undefined, { issue: issue.id, phase: "resume", class: "incomplete", reason: check.reason, state: local });

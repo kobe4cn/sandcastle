@@ -123,6 +123,13 @@ export type MainBrokenContext = { sha: string; summary: string; commits: string 
 
 export type PromptContext = { issueId: string; branch: string; title: string; viewIssue: string };
 
+/**
+ * 产物 S3 镜像（#326）的配置：bucket 必填非空，prefix / region 可选（prefix 的首尾 `/` 由镜像拼地址时去掉）。
+ * The S3-mirror (#326) config: bucket required and non-empty, prefix / region optional (the mirror trims a leading /
+ * trailing `/` off the prefix when it builds the address).
+ */
+export type S3Config = { bucket: string; prefix?: string; region?: string };
+
 export interface ProjectProfile {
   /** 托管平台，默认 GitHub（宿主机的 gh）。 / The forge; GitHub by default (the host's gh). */
   forge?: Forge;
@@ -341,6 +348,16 @@ export interface ProjectProfile {
   agentLogin?: string;
 
   /**
+   * 验收产物的 S3 镜像（#326，S12a）：配了 `s3` 时每次写完清单就把产物目录 `aws s3 sync` 上去、恢复 merging 时本地
+   * 缺失先拉回来（`src/artifact-mirror.ts`）。本地目录仍是工作副本，`ArtifactStore` 接口不动；不配时行为完全不变。
+   * The S3 mirror for acceptance artifacts (#326, S12a): with `s3` set, every written manifest is followed by an
+   * `aws s3 sync` upload of the artifact directory, and a merging resume downloads it back when missing locally
+   * (`src/artifact-mirror.ts`). The local directory stays the working copy and the `ArtifactStore` interface is
+   * untouched; unset, nothing changes.
+   */
+  artifacts?: { s3?: S3Config };
+
+  /**
    * 自动开的票（偶发失败、main 坏了）与内联提示词的正文。不给时用通用版。
    * Bodies of auto-opened tickets (flaky, main broken) and inline prompts. Generic versions when not given.
    */
@@ -433,6 +450,8 @@ export type Project = Required<
   /** agentApp 解析后保持可选（privateKeyPath 已展开 ~）；agentLogin = agentLogin ?? agentApp.botLogin，转小写。 / agentApp stays optional once resolved (~ expanded in privateKeyPath); agentLogin = agentLogin ?? agentApp.botLogin, lowercased. */
   agentApp?: ProjectProfile["agentApp"];
   agentLogin?: string;
+  /** artifacts.s3 校验后带出；不配时 undefined（不开镜像、不跑任何 aws 命令）。 / artifacts.s3 carried over once validated; undefined when unset (no mirror, no aws commands). */
+  artifacts?: ProjectProfile["artifacts"];
   preflight: { minFreeGb: number };
   /** 花费上限：ticketTokens 为 undefined 时单票不限（#61 之一），dayTokens 为 undefined 时当天不限（#152）。 / Spend caps: a ticket is uncapped when ticketTokens is undefined (#61 part 1), a day when dayTokens is undefined (#152). */
   spendLimit: { ticketTokens: number | undefined; dayTokens: number | undefined };
@@ -458,6 +477,29 @@ function resolveAgentApp(raw: ProjectProfile["agentApp"]): Project["agentApp"] {
     ? join(homedir(), raw.privateKeyPath.slice(2))
     : raw.privateKeyPath;
   return { appId: raw.appId, installationId: raw.installationId, privateKeyPath: path, botLogin: raw.botLogin };
+}
+
+/**
+ * 校验并带出 artifacts（#326，S12a）：s3 没配等于不开镜像；配了时 s3 要是对象，bucket 要是非空字符串，prefix /
+ * region 只能是字符串（其他键不认也不报，留给后续的存储后端）。字段路径写进错误信息（artifacts.s3.bucket 等）。
+ * Validates and carries artifacts (#326, S12a): an unset s3 means no mirror; when set, s3 must be an object, bucket a
+ * non-empty string, prefix / region strings (other keys are neither honored nor rejected — left for later storage
+ * backends). Field paths go into the error messages (artifacts.s3.bucket etc.).
+ */
+function resolveArtifacts(raw: ProjectProfile["artifacts"]): Project["artifacts"] {
+  if (raw === undefined) return undefined;
+  const bad = (message: string): never => {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) bad(t("artifacts 要是对象", "artifacts must be an object"));
+  const { s3 } = raw;
+  if (s3 === undefined) return undefined;
+  const at = "artifacts.s3";
+  if (typeof s3 !== "object" || s3 === null || Array.isArray(s3)) bad(t(`${at} 要是对象`, `${at} must be an object`));
+  if (typeof s3.bucket !== "string" || !s3.bucket) bad(t(`${at}.bucket 要是非空字符串（存产物镜像的桶名）`, `${at}.bucket must be a non-empty string (the bucket holding the artifact mirror)`));
+  if (s3.prefix !== undefined && typeof s3.prefix !== "string") bad(t(`${at}.prefix 要是字符串（桶内前缀，可选）`, `${at}.prefix must be a string (an in-bucket prefix; optional)`));
+  if (s3.region !== undefined && typeof s3.region !== "string") bad(t(`${at}.region 要是字符串（桶所在区域，可选）`, `${at}.region must be a string (the bucket's region; optional)`));
+  return { s3 };
 }
 
 /**
@@ -565,6 +607,7 @@ export function resolveProject(p: ProjectProfile): Project {
     notify: { env: p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK" },
     agentApp: resolveAgentApp(p.agentApp),
     agentLogin: (p.agentLogin ?? p.agentApp?.botLogin)?.toLowerCase(),
+    artifacts: resolveArtifacts(p.artifacts),
     preflight: { minFreeGb: p.preflight?.minFreeGb ?? DEFAULT_MIN_FREE_GB },
     spendLimit: { ticketTokens: p.spendLimit?.ticketTokens, dayTokens: p.spendLimit?.dayTokens },
     texts: { ...defaultTexts(p.language), ...p.texts },

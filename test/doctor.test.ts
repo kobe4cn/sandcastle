@@ -24,7 +24,7 @@ const CLEAN_URL = "https://github.com/acme/shop.git";
 
 /** git 本地命令真跑；连远端和 podman 的换成假的（label 是 image inspect 返回的 `sandpipe.containerfile` 值，缺省当作没打）。 */
 const runner =
-  (opts: { image: boolean; pushed?: boolean; label?: string; remoteUrl?: string | null }): Runner =>
+  (opts: { image: boolean; pushed?: boolean; label?: string; remoteUrl?: string | null; aws?: { version?: boolean; ls?: boolean } }): Runner =>
   (cmd, args) => {
     if (cmd === "git" && args[2] === "remote") {
       if (opts.remoteUrl === null) return { ok: false, out: "" };
@@ -45,6 +45,12 @@ const runner =
     // 配了 agentApp 时 doctor 照 main.ts 的写法经 run 取仓库名（签安装 token 要用），不能真跑 gh
     // With agentApp configured, doctor fetches the repository name via run (as in main.ts, needed to mint installation tokens); it must not really run gh
     if (cmd === "gh") return { ok: true, out: "acme/shop\n" };
+    // 产物 S3 镜像那一行（配了 artifacts.s3 才会问）：--version 和 s3 ls 按注入的结果回，不能真跑 aws
+    // The artifact-S3-mirror row (asked only with artifacts.s3 configured): --version and s3 ls answer per the injected result; aws must not really run
+    if (cmd === "aws") {
+      if (args[0] === "--version") return { ok: opts.aws?.version ?? true, out: "aws-cli/2.17.0 Python/3.12" };
+      return { ok: opts.aws?.ls ?? true, out: "" };
+    }
     return trySh(cmd, args);
   };
 
@@ -284,6 +290,59 @@ describe("diagnose：--fix 建镜像", () => {
     const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []), fix: true, build });
     expect(calls).toEqual([]);
     expect(check(checks, "沙箱镜像")).toMatchObject({ level: "fail", detail: "podman 用不了：Cannot connect to Podman" });
+  });
+
+  it("配了 artifacts.s3：aws 可用、列得出桶时 ok", async () => {
+    const root = readyRepo();
+    withConfig(root, 'artifacts: { s3: { bucket: "artifacts", prefix: "prod", region: "us-east-1" } }');
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+    expect(check(checks, "产物 S3 镜像")).toMatchObject({ level: "ok", detail: "s3://artifacts" });
+  });
+
+  it("配了 artifacts.s3：aws 用不了时 fail，detail 给 stderr 首行", async () => {
+    const root = readyRepo();
+    withConfig(root, 'artifacts: { s3: { bucket: "artifacts" } }');
+    const run: Runner = (cmd, args) =>
+      cmd === "aws" ? { ok: false, out: "command not found: aws\nmore" } : runner({ image: true })(cmd, args);
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "产物 S3 镜像")).toMatchObject({ level: "fail", detail: "aws 用不了：command not found: aws" });
+  });
+
+  it("配了 artifacts.s3：桶列不出时 fail，detail 带 stderr 首行", async () => {
+    const root = readyRepo();
+    withConfig(root, 'artifacts: { s3: { bucket: "artifacts", region: "us-east-1" } }');
+    const run: Runner = (cmd, args) =>
+      cmd === "aws" && args[0] === "s3" ? { ok: false, out: "An error occurred (NoSuchBucket) when calling the ListObjectsV2 operation: The specified bucket does not exist" } : runner({ image: true })(cmd, args);
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "产物 S3 镜像")).toMatchObject({
+      level: "fail",
+      detail: "列不出桶 artifacts：An error occurred (NoSuchBucket) when calling the ListObjectsV2 operation: The specified bucket does not exist",
+    });
+  });
+
+  it("不配 artifacts.s3：没有这一行，一次 aws 都不跑", async () => {
+    const root = readyRepo();
+    const awsCalls: string[][] = [];
+    const run: Runner = (cmd, args) => {
+      if (cmd === "aws") {
+        awsCalls.push(args);
+        return { ok: false, out: "should not run" };
+      }
+      return runner({ image: true })(cmd, args);
+    };
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "产物 S3 镜像")).toBeUndefined();
+    expect(awsCalls).toEqual([]);
+  });
+
+  it("英文文案：配了 artifacts.s3 时行名和文案都是英文", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    withConfig(root, 'artifacts: { s3: { bucket: "artifacts" } }');
+    const run: Runner = (cmd, args) =>
+      cmd === "aws" ? { ok: false, out: "command not found: aws" } : runner({ image: true })(cmd, args);
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "Artifact S3 mirror")).toMatchObject({ level: "fail", detail: "aws isn't usable: command not found: aws" });
   });
 
   it("构建失败：fail，detail 给 stderr 的前几行，fix 给构建命令", async () => {
