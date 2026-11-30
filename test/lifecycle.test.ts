@@ -11,6 +11,7 @@ import { messages } from "../src/i18n.ts";
 import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
+  sandboxGoneLine,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -278,6 +279,14 @@ describe("门槛环境类错误", () => {
   it("DNS 失败：getaddrinfo EAI_AGAIN / ENOTFOUND", () => {
     expect(gateEnvError(1, "x\n  getaddrinfo EAI_AGAIN db\n")).toBe("getaddrinfo EAI_AGAIN db");
     expect(gateEnvError(1, "getaddrinfo ENOTFOUND redis")).toBe("getaddrinfo ENOTFOUND redis");
+  });
+  it("Python / libpq / Go 的解析失败和 Connection refused（整体验收 D5）", () => {
+    expect(gateEnvError(1, "E   socket.gaierror: [Errno -2] Name or service not known\n")).toBe("E   socket.gaierror: [Errno -2] Name or service not known");
+    expect(gateEnvError(1, "socket.gaierror: [Errno -3] Temporary failure in name resolution")).toContain("Temporary failure");
+    expect(gateEnvError(1, 'psycopg.OperationalError: could not translate host name "postgres" to address')).toContain("could not translate host name");
+    expect(gateEnvError(1, "ConnectionRefusedError: [Errno 111] Connection refused")).toContain("Connection refused");
+    expect(gateEnvError(1, "dial tcp: lookup postgres on 10.89.0.1:53: no such host")).toContain("no such host");
+    expect(gateEnvError(1, "AssertionError: expected the host to exist")).toBeNull();
   });
   it("容器运行时连不上", () => {
     expect(gateEnvError(1, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock")).toContain("Docker daemon");
@@ -1118,4 +1127,22 @@ describe("子进程", () => {
     child.kill("SIGKILL");
     await new Promise<void>((r) => child.on("exit", () => r()));
   }, 30_000);
+});
+
+// 整体验收 D4：停止评论要从 AgentError 第二行之后找出「容器不在了」那一行。 / Acceptance D4: the stop comment must find the container-gone line past the AgentError's first line.
+describe("sandboxGoneLine", () => {
+  const en = "[sandpipe] the sandbox container is gone (stopped or removed outside this run), so the command was cut off";
+  const zh = "[sandpipe] 沙箱容器已经不在了（被外部停掉或删掉），这次命令随之中断";
+  it("finds the line after the first line of the message", () => {
+    expect(sandboxGoneLine(new Error(`claude-code exited with code 137:\n${en}`))).toBe(en);
+    expect(sandboxGoneLine(new Error(`claude-code exited with code 137:\n  ${zh}  `))).toBe(zh);
+  });
+  it("reads an exec-style stderr", () => {
+    expect(sandboxGoneLine({ stderr: `boom\n${en}\n` })).toBe(en);
+  });
+  it("returns null without the [sandpipe] prefix or the phrase", () => {
+    expect(sandboxGoneLine(new Error("the sandbox container is gone"))).toBeNull();
+    expect(sandboxGoneLine(new Error("claude-code exited with code 137:"))).toBeNull();
+    expect(sandboxGoneLine(undefined)).toBeNull();
+  });
 });

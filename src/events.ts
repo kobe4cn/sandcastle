@@ -17,7 +17,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BudgetExceeded } from "./budget.ts";
 import { deliveryTimestamp } from "./delivery-state.ts";
-import { agentAuthReason, errorLine, TRANSIENT } from "./lifecycle.ts";
+import { agentAuthReason, errorLine, sandboxGoneLine, TRANSIENT } from "./lifecycle.ts";
 import type { NotifyEvent } from "./notify.ts";
 import { redactKnown } from "./redact.ts";
 import { RunTimeout } from "./sandbox/deadline.ts";
@@ -133,6 +133,10 @@ export function classifyFailure(
   if (e instanceof RunTimeout) return { class: "resource", reason: "RunTimeout", evidence };
   if (e instanceof BudgetExceeded) return { class: "resource", reason: "ticket budget exceeded", evidence };
   if (RESOURCE.test(hay)) return { class: "resource", reason: "resources limit line", evidence };
+  // 沙箱容器被外部停掉（podman kill / rm、虚拟机重启）：环境中断，不是代码问题；证据用那一行，免得只剩「exit 137」（整体验收 D4）。
+  // The sandbox container was stopped outside (podman kill / rm, a VM restart): an environment interruption, not a code problem; the evidence is that line so it isn't just "exit 137" (acceptance D4).
+  const gone = sandboxGoneLine(e) ?? sandboxGoneLine({ stderr: ctx.stderr });
+  if (gone !== null) return { class: "transient", reason: "sandbox container gone", evidence: redactKnown(gone).slice(0, 500) };
   if (TRANSIENT.test(hay)) return { class: "transient", reason: "transient error", evidence };
   if (INCOMPLETE.test(hay)) return { class: "incomplete", reason: "incomplete state or artifacts", evidence };
   if (CODE.test(hay)) return { class: "code", reason: "test or assertion failure", evidence };

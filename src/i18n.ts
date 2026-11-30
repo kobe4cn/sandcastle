@@ -213,6 +213,8 @@ const zh = {
   allowProtectedLabelDesc: "有写权限的人确认指引里列的受保护路径可以自动合并",
   trustedLabelDesc: "有写权限的人确认过这张票可以交给 Sandcastle",
   sandboxError: (err: string) => `沙箱出错：${err}`,
+  sandboxGone: (line: string, stuckLabel: string) =>
+    `${line}。沙箱容器在运行中被外部停掉或删掉（podman kill / rm、Podman 虚拟机重启或资源回收），不是代码问题；Sandcastle 不会自动重试。确认没有别的东西在停容器后，去掉 ${stuckLabel} 再运行。`,
   runTimeout: (reason: string, stuckLabel: string) =>
     `${reason}，按卡住处理（RunTimeout）。时长限制在 \`.sandcastle/sandcastle.config.ts\` 的 \`runPolicy.timeouts\` 里；确实需要更久就调大对应一项，然后去掉 ${stuckLabel} 再运行。`,
   resourceLimit: (line: string, stuckLabel: string) =>
@@ -461,6 +463,8 @@ const en: Messages = {
   allowProtectedLabelDesc: "A maintainer confirmed the protected paths listed in the guide may auto-merge",
   trustedLabelDesc: "A maintainer confirmed this ticket can go to Sandcastle",
   sandboxError: (err) => `sandbox error: ${err}`,
+  sandboxGone: (line, stuckLabel) =>
+    `${line}. The sandbox container was stopped or removed outside the run (podman kill / rm, a Podman VM restart, or resource reclaiming); this isn't a code problem, and Sandcastle won't retry it automatically. Once nothing else is stopping containers, remove ${stuckLabel} and run again.`,
   runTimeout: (reason, stuckLabel) =>
     `${reason}; treated as stuck (RunTimeout). Time limits live in \`runPolicy.timeouts\` in \`.sandcastle/sandcastle.config.ts\`; if it really needs longer, raise that field, then remove ${stuckLabel} and run again.`,
   resourceLimit: (line, stuckLabel) =>

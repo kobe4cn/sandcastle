@@ -316,3 +316,23 @@ describe("接线：七类各一条（S09b，#274 其余失败出口）", () => {
     expect(resume).toMatchObject({ phase: "resume", class: "incomplete" });
   });
 });
+
+// 整体验收 D4：沙箱被 podman kill 后，agent 的报错首行只有 exit 137，容器不在了那行在后面。
+// Acceptance D4: after podman kill, the agent error's first line is only exit 137; the container-gone line comes later.
+describe("classifyFailure: sandbox container gone", () => {
+  const agentError = (line: string) => new Error(`claude-code exited with code 137:\n\n${line}\n`);
+  it.each([
+    "[sandpipe] the sandbox container is gone (stopped or removed outside this run), so the command was cut off",
+    "[sandpipe] 沙箱容器已经不在了（被外部停掉或删掉），这次命令随之中断",
+  ])("classifies %s as transient with that line as evidence", (line) => {
+    const r = classifyFailure(agentError(line), { phase: "review" });
+    expect(r).toEqual({ class: "transient", reason: "sandbox container gone", evidence: line });
+  });
+  it("reads the line from ctx.stderr too", () => {
+    const line = "[sandpipe] the sandbox container is gone (stopped or removed outside this run), so the command was cut off";
+    expect(classifyFailure(new Error("exit 137"), { phase: "gate", stderr: `x\n${line}` }).reason).toBe("sandbox container gone");
+  });
+  it("leaves an unrelated exit 137 as unknown", () => {
+    expect(classifyFailure(new Error("claude-code exited with code 137:\n"), { phase: "review" }).class).toBe("unknown");
+  });
+});
