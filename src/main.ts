@@ -75,6 +75,7 @@
 //        SANDCASTLE_ONLY=328,329 npx tsx <this repo>/src/main.ts   only these tickets (trial runs, reruns)
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
+import { execFile } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -128,6 +129,8 @@ import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { phaseCredentials } from "./sandbox/credentials.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
+import { trackContainer } from "./sandbox/podman.ts";
+import { ensureServices, type RunningServices } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -3831,6 +3834,35 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 {
   const problem = await servicesProblem(project.gate.services ?? [], probeTcp);
   if (problem) throw new Error(problem);
+}
+/** 起共享服务容器的 podman 调用（ensureServices 注入）：非零退出抛错。 / The podman call injected into ensureServices: a non-zero exit throws. */
+const podmanRun = (args: string[]): Promise<string> =>
+  new Promise((resolve, reject) => {
+    execFile("podman", args, (error, stdout) =>
+      (error ? reject(new Error(t(`podman ${args[0]} 失败：${error.message}`, `podman ${args[0]} failed: ${error.message}`))) : resolve(String(stdout))));
+  });
+// 共享服务容器（S07b、#315、ADR 0011）：声明 isolation.services 时启动起一套共享容器（网络、label、就绪检查、管理员初始化都在
+// ensureServices 里），起好就 trackContainer 登记，进程退出时统一 podman rm -f。internal 模式接出口网络；default 模式建
+// sandpipe-svc-* 普通网络，沙箱也改接它——profile.ts 给 limitedPodman 的名字同用 process.cwd() 算，两边必须一致。失败直接抛，顶层退出码就是 1。
+// Shared service containers (S07b, #315, ADR 0011): with isolation.services declared, one shared set is started at startup (network,
+// labels, readiness and admin init all live in ensureServices); each container is registered with trackContainer right after creation and
+// removed with podman rm -f on process exit. Internal mode joins the egress network; default mode creates the plain sandpipe-svc-* network,
+// which the sandbox joins too — profile.ts derives limitedPodman's name from process.cwd() as well, the two must agree. A failure throws: the top level turns it into exit code 1.
+let runningServices: RunningServices | undefined; // 留给 S07c（每票租户）：连接串和管理员密码从这里取 / Kept for S07c (per-ticket tenants): connection strings and admin passwords are read from here
+{
+  const services = project.isolation.services;
+  if (services !== undefined && (services.postgres !== undefined || services.redis !== undefined)) {
+    runningServices = await ensureServices(podmanRun, {
+      hostRepoPath: process.cwd(),
+      services,
+      networkMode: project.runPolicy.network?.mode ?? "default",
+      onCreated: trackContainer,
+    });
+    console.log(t(
+      `  🐳 共享服务容器就绪：${Object.keys(runningServices.containers).join("、")}，网络 ${runningServices.network}`,
+      `  🐳 Shared service containers ready: ${Object.keys(runningServices.containers).join(", ")}, network ${runningServices.network}`,
+    ));
+  }
 }
 // 每轮预检（#62 之二）量磁盘的路径：容器存储的 GraphRoot 启动时取一次（每轮都起 podman info 太贵），之后循环里复用。
 // The paths the per-pass preflight (#62 part 2) measures: the container storage's GraphRoot is fetched once at startup (a podman info every pass would cost too much) and reused in the loop.
