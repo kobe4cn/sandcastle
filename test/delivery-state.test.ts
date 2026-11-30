@@ -41,6 +41,7 @@ const full = (root: string): DeliveryState => ({
   resource: { providerId: "podman", owner: "host", heartbeatAt: "2026-11-29T04:07:35Z" },
   artifacts: [{ manifestPath: ".sandcastle/artifacts/258/m.json", sha: "0".repeat(40) }],
   pr: { id: "312", state: "open" },
+  services: ["sp_abc123_316_20261129123456_aabb"],
 });
 
 describe("delivery-state", () => {
@@ -250,6 +251,12 @@ describe("delivery-state", () => {
     expect(readDeliveryState(dir, "258")).toEqual(state);
   });
 
+  it("services 记本票建过的租户名（S07c，ADR 0011）：多个名字往返一致", () => {
+    const state: DeliveryState = { ...full(dir), services: ["sp_abc123_316_20261129123456_aabb", "sp_abc123_316_20261129123457_ccdd"] };
+    saveDeliveryState(dir, state);
+    expect(readDeliveryState(dir, "258")).toEqual(state);
+  });
+
   it("readDeliveryState：文件不存在、JSON 损坏、缺字段、类型不对、票号对不上都返回 null", () => {
     expect(readDeliveryState(dir, "258")).toBeNull();
     const file = join(dir, ".sandcastle/logs/deliveries/258.json");
@@ -268,6 +275,8 @@ describe("delivery-state", () => {
       ["artifacts 不是数组", { ...full(dir), artifacts: { manifestPath: "m" } }],
       ["artifacts 里缺 sha", { ...full(dir), artifacts: [{ manifestPath: "m" }] }],
       ["pr 缺 state", { ...full(dir), pr: { id: "312" } }],
+      ["services 不是数组", { ...full(dir), services: "sp_a" }],
+      ["services 里不是字符串", { ...full(dir), services: [1] }],
       ["不是对象", "258-1"],
       ["票号对不上", { ...full(dir), issue: "259" }],
     ];

@@ -3,6 +3,8 @@
 // Test-services pure functions (S07a, part of #210): resolveServices defaults and validation, tenant-name
 // generation and parsing, the PostgreSQL SQL and Redis ACL texts, tenantEnv connection variables, newPassword.
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createServer, type AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   newPassword,
@@ -12,6 +14,7 @@ import {
   pgTenantSql,
   redisDropAcl,
   redisInitAcl,
+  reachScript,
   redisTenantAcl,
   resolveServices,
   tenantEnv,
@@ -232,5 +235,50 @@ describe("newPassword", () => {
     const a = newPassword();
     expect(a).toMatch(/^[A-Za-z0-9_-]{24}$/);
     expect(newPassword()).not.toBe(a);
+  });
+});
+
+
+describe("reachScript", () => {
+  // 本机临时端口跑真 node -e（只连 127.0.0.1，不出网）：监听中的端口应退出 0；已关闭的端口应退出非 0，
+  // stderr 写明 host:port 和 ECONNREFUSED（超时也一样，让走门槛环境错误的同一条路）。
+  // Run the generated script with a real node -e against local throwaway ports (loopback only, no outbound network): a listening port
+  // exits 0; a closed one exits non-zero with host:port and ECONNREFUSED in stderr (a timeout too, so it takes the gate-env path).
+  const runScript = (targets: { host: string; port: number }[]) => {
+    try {
+      execFileSync(process.execPath, ["-e", reachScript(targets, 2000)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      return { code: 0, stderr: "" };
+    } catch (e) {
+      const err = e as { status?: number; stderr?: string };
+      return { code: err.status ?? -1, stderr: err.stderr ?? "" };
+    }
+  };
+  const listenOnEphemeral = async (mode: "keep" | "close") => {
+    const server = createServer();
+    const port: number = await new Promise((r) => server.listen(0, "127.0.0.1", () => r((server.address() as AddressInfo).port)));
+    if (mode === "close") server.close();
+    return { server, port };
+  };
+
+  it("全部连通时退出 0", async () => {
+    const { server, port } = await listenOnEphemeral("keep");
+    try {
+      expect(runScript([{ host: "127.0.0.1", port }]).code).toBe(0);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("连不上时退出非 0，stderr 写明 host:port 和 ECONNREFUSED", async () => {
+    const { server, port } = await listenOnEphemeral("close");
+    await new Promise((r) => setTimeout(r, 50)); // 等操作系统真正释放端口 / wait for the OS to actually release the port
+    try {
+      const r = runScript([{ host: "127.0.0.1", port }]);
+      expect(r.code).not.toBe(0);
+      expect(r.stderr).toContain("127.0.0.1");
+      expect(r.stderr).toContain("ECONNREFUSED");
+    } finally {
+      server.close();
+    }
   });
 });

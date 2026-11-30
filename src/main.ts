@@ -104,6 +104,7 @@ import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
+import { reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
@@ -129,7 +130,7 @@ import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandb
 import { phaseCredentials } from "./sandbox/credentials.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
-import { ensureServices, hasDeclaredServices, podmanRun, type RunningServices } from "./sandbox/services.ts";
+import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, podmanRun, type RunningServices, type Tenant } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -362,8 +363,49 @@ async function runAgent<T extends AgentRun>(
 // Each ticket's test environment: the project's isolation (separate test databases, prefixes…), reclaimed after the sandbox closes.
 // ---------------------------------------------------------------------------
 
-const testEnv = (runId: string) => project.isolation.env(runId);
-async function dropTestResources(runId: string) {
+/**
+ * 这张票进沙箱的测试环境（S07c、ADR 0011）：声明了服务时先建每票租户（名字以 runId 作票号），连接串并进 env；项目
+ * isolation.env 写的值后并进去、优先——项目可以覆盖连接串。没声明服务时 env 和租户都和以前完全一样。
+ * 租户名由调用方写进交付状态（build 写；main 兜底检查不写），密码已在 createTenants 里登记脱敏。
+ * This ticket's test env for the sandbox (S07c, ADR 0011): with services declared, the per-ticket tenants are created first (runId
+ * doubling as the issue in the tenant name) and their connection strings merge into env; the project's isolation.env values merge last
+ * and win, so a project can override. Without services, both env and tenants are exactly as before. The caller records tenant names
+ * in the delivery state (build does; the main fallback check doesn't), and the passwords are already registered for redaction.
+ */
+async function testEnv(runId: string): Promise<{ env: Record<string, string>; tenants: Tenant[] }> {
+  const projectEnv = project.isolation.env(runId);
+  const services = project.isolation.services;
+  if (!runningServices || !hasDeclaredServices(services)) return { env: projectEnv, tenants: [] };
+  const tenants = await createTenants(execStdin, runningServices, services, { repo: process.cwd(), issue: runId, now: new Date() });
+  return { env: { ...Object.assign({}, ...tenants.map((tn) => tn.env)), ...projectEnv }, tenants };
+}
+async function dropTenantsQuietly(runId: string, tenants: readonly Tenant[]) {
+  // 删租户的报错不外抛（dropTenants 自己也只警告）：清理要走到底，残留的租户随共享容器在进程退出时一起消失（ADR 0011）。
+  // 没租户（没声明服务）时什么都不做。
+  // Tenant-drop errors don't escape (dropTenants only warns on its own): cleanup runs to the end, and leftover tenants die with the shared containers at process exit (ADR 0011).
+  // With no tenants (no services declared) this does nothing.
+  if (!runningServices || tenants.length === 0) return;
+  try {
+    await dropTenants(execStdin, runningServices, tenants);
+  } catch (e) {
+    console.warn(t(`  ⚠ #${runId} 删租户出错：`, `  ⚠ #${runId} dropping tenants failed: `) + String(e).slice(0, 500));
+  }
+}
+/**
+ * 建沙箱失败或超时（还没进带 finally 的 try）时只删本次的租户再抛原错：isolation.cleanup 照旧不调，没声明服务时行为不变。
+ * When creating the sandbox fails or times out (before the try with the finally), drop only this run's tenants and rethrow:
+ * isolation.cleanup is still not called, so without services nothing changes.
+ */
+async function createdOrDropTenants<T>(runId: string, tenants: readonly Tenant[], create: () => Promise<T>): Promise<T> {
+  try {
+    return await create();
+  } catch (e) {
+    await dropTenantsQuietly(runId, tenants);
+    throw e;
+  }
+}
+async function dropTestResources(runId: string, tenants: readonly Tenant[]) {
+  await dropTenantsQuietly(runId, tenants);
   try {
     await project.isolation.cleanup?.(runId);
   } catch (e) {
@@ -581,6 +623,20 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   // 上游只在传了 hooks 时才设置 safe.directory（sandbox.run 自己也会设），rebase 的 git merge-base 和门槛都在任何 run 之前就跑 git，去掉 hooks 后得自己补。
   // Upstream sets safe.directory only when hooks are passed (sandbox.run sets it too); rebase's git merge-base and the gate run git before any run, so it must be set here once hooks are gone.
   await sandbox.exec(`git config --global --add safe.directory "$PWD"`);
+  // 服务可达检查（S07c、ADR 0011）：宿主机启动时的预检证明不了沙箱网络通，声明了服务就从沙箱内部对每个服务的 host:port
+  // 做 TCP 连接（5 秒超时，reachScript 生成的脚本经 shellQuote 进命令行，脚本里没有单引号）。连不上抛 GateEnvError：
+  // 文案带 ECONNREFUSED（TRANSIENT / 门槛环境错误认它），按「服务连不上」定时重跑、打 stuck，不进 fix 会话。
+  // Service reachability (S07c, ADR 0011): the host-side preflight at startup can't prove the sandbox network works, so with services
+  // declared, TCP-connect to each service's host:port from inside the sandbox (5s timeout; the script reachScript generates goes into the
+  // command line through shellQuote and contains no single quotes). Unreachable throws GateEnvError: the message carries ECONNREFUSED
+  // (matched by TRANSIENT / gate environment errors), so it reruns on a timer and goes stuck like any unreachable gate service — no fix session.
+  if (runningServices) {
+    const targets = Object.values(runningServices.containers).map((c) => ({ host: c.host, port: SERVICE_PORTS[c.host] }));
+    const probe = await sandbox.exec(`node -e ${shellQuote(reachScript(targets))}`);
+    if (probe.exitCode !== 0) {
+      throw new GateEnvError(`${M.serviceUnreachable(targets.map((x) => `${x.host}:${x.port}`).join(", "))} ${probe.stderr.trim()}`.trimEnd());
+    }
+  }
   // 没配置安装命令（decided 评论的选项 A）：跳过执行也不记录——没有「装依赖」这件事，记一条耗时 0 的记录只会给统计添噪声。
   // No install command configured (the decided comment's option A): skip the exec and the record — there is no "install" to time, and a zero-duration record would only add noise.
   if (project.install.onSandboxReady.trim() === "") return;
@@ -1678,7 +1734,7 @@ type Reviewed = {
 
 async function build(issue: Issue) {
   if (isExternal(issue)) await syncExternalBranch(issue);
-  const env = testEnv(issue.id);
+  const { env, tenants } = await testEnv(issue.id);
   // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
   // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
   // parent 是 cancel 的 controller（S10c，#280）：abort 后这个沙箱上的 run / exec 以 abort 的 reason 拒绝，start 的取消分支收尾。
@@ -1686,21 +1742,25 @@ async function build(issue: Issue) {
   // After the timeout guardSandbox makes every run / exec on this sandbox reject with a RunTimeout, and the finally closes the sandbox, stopping the container.
   // The parent is the cancel controller (S10c, #280): once aborted, run / exec on this sandbox reject with the abort's reason and start's cancel branch wraps up.
   const ticket = timeoutScope("ticket", TIMEOUTS.ticketS, `#${issue.id}`, cancels.get(issue.id)?.signal);
-  const creating = sandcastle.createSandbox({
-    branch: issue.branch,
-    baseBranch: BASE_REF,
-    sandbox: sandboxFor(env),
-    copyToWorktree,
+  // 建沙箱失败或超时也删本次的租户（下面的 finally 还没生效），retryTransient 重跑时不会越积越多。
+  // A failed or timed-out sandbox creation drops this run's tenants too (the finally below isn't in effect yet), so retryTransient reruns don't pile them up.
+  const sandbox = await createdOrDropTenants(issue.id, tenants, async () => {
+    const creating = sandcastle.createSandbox({
+      branch: issue.branch,
+      baseBranch: BASE_REF,
+      sandbox: sandboxFor(env),
+      copyToWorktree,
+    });
+    return guardSandbox(
+      await raceSignal(creating, ticket.signal).catch((e: unknown) => {
+        // 建沙箱就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox: close it once it exists so no container is left.
+        void creating.then((s) => s.close()).catch(() => {});
+        ticket.dispose();
+        throw e;
+      }),
+      { stageS: TIMEOUTS.stageS, ticket: ticket.signal },
+    );
   });
-  const sandbox = guardSandbox(
-    await raceSignal(creating, ticket.signal).catch((e: unknown) => {
-      // 建沙箱就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox: close it once it exists so no container is left.
-      void creating.then((s) => s.close()).catch(() => {});
-      ticket.dispose();
-      throw e;
-    }),
-    { stageS: TIMEOUTS.stageS, ticket: ticket.signal },
-  );
   const usage: UsageRecord[] = [];
   const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn);
   try {
@@ -1712,7 +1772,7 @@ async function build(issue: Issue) {
     // and the resume check runs as usual; build is never blocked.
     const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
     const bodies = comments.ok ? comments.value : undefined;
-    let delivery = await startDelivery(issue, sandbox, bodies);
+    let delivery = await startDelivery(issue, sandbox, bodies, tenants.map((tn) => tn.name));
     // 交付一开始就落盘：implement 是最长的阶段，等到第一次切阶段才写的话，这段时间 sandpipe runs / status / cancel
     // 都看不到这次交付（cancel 拿不到交付 ID）。只记录（ADR 0009）。
     // Persist as soon as the delivery starts: implement is the longest phase, and waiting for the first phase switch
@@ -1762,7 +1822,7 @@ async function build(issue: Issue) {
   } finally {
     ticket.dispose();
     await closeQuietly(issue.id, () => sandbox.close());
-    await dropTestResources(issue.id);
+    await dropTestResources(issue.id, tenants);
   }
 }
 
@@ -1772,9 +1832,10 @@ async function build(issue: Issue) {
  * Delivery start (S08a, #258, ADR 0009): continue or open anew per the ticket's delivery marks and the local state
  * (deliveryDecision); opening anew posts the start mark on the ticket, and both paths persist a local delivery state.
  * The decision never leans on the local state: unreadable marks mean a new delivery and a mismatched local state is
- * dropped — the run goes on, build is never blocked.
+ * dropped — the run goes on, build is never blocked. `services` (S07c, ADR 0011) carries this attempt's tenant names
+ * into the fresh state; recorded only.
  */
-async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly string[] | undefined): Promise<DeliveryState> {
+async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly string[] | undefined, services: readonly string[]): Promise<DeliveryState> {
   const head = await sandboxHead(sandbox);
   const marks = comments === undefined ? null : parseDeliveries(comments);
   const local = readDeliveryState(process.cwd(), issue.id);
@@ -1792,6 +1853,10 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
     baseSha: head,
     headSha: head,
     env: runEnv,
+    // 本票的租户名（S07c，ADR 0011）：只记录，由交付和尝试追溯到租户；没建租户（没声明服务）就不写这个键，状态文件和以前一样。
+    // This ticket's tenant names (S07c, ADR 0011): recorded only, so the delivery and attempt trace back to the tenants; without
+    // tenants (no services declared) the key isn't written and the state file stays exactly as before.
+    ...(services.length > 0 ? { services: [...services] } : {}),
     // 资源（S10a，#278）：控制进程租约的快照——沙箱 provider、租约标识（host:pid:启动时间）和此刻（现取的租约）的心跳，
     // 重连与回收用（S08a 起只记录，不参与任何判定）。
     // Resources (S10a, #278): a snapshot of the control-process lease — the sandbox provider, the lease identity
@@ -2139,10 +2204,22 @@ type HostGap = { release: () => void; reacquire: () => Promise<void> };
  */
 async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = true): Promise<MergeResult> {
   if (isExternal(issue)) return { ok: false, reason: M.rebaseExternal(issue.branch) };
-  const env = testEnv(issue.id);
   host.release();
   let opened: Awaited<ReturnType<typeof sandcastle.createSandbox>> | undefined;
+  let tenants: Tenant[] = [];
   try {
+    // 建租户挪到 release 之后、try 之内：不占宿主机锁（建租户只动共享容器，不动本票的分支和 worktree），
+    // 失败时 finally 照样把已建好的删掉（createTenants 自己还会逆序回滚）。
+    // Tenant creation moves after release and inside the try: it holds no host lock (tenants touch only the shared
+    // containers, not this ticket's branch or worktree), and on failure the finally still drops whatever got created
+    // (createTenants rolls back in reverse order on its own).
+    const { env, tenants: ts } = await testEnv(issue.id);
+    tenants = ts;
+    // rebase 没有自己的交付状态对象：把本次租户名追加进已有状态的 services（代拍板评论的选项 A），状态不存在时跳过。
+    // The rebase has no delivery-state object of its own: append this run's tenant names to the existing state's services
+    // (the decided comment's option A), skipping when there is no state.
+    const local = readDeliveryState(process.cwd(), issue.id);
+    if (local) saveDeliveryState(process.cwd(), { ...local, services: [...(local.services ?? []), ...tenants.map((tn) => tn.name)] });
     await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
     // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。 / The conflict-resolving rebase session is bound by the stage limit too (S03, #206).
     const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }), { stageS: TIMEOUTS.stageS });
@@ -2296,15 +2373,23 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // Close the sandbox and drop test resources before waiting for checks: the slot is freed meanwhile, so a newly started ticket shouldn't overlap this ticket's resources.
     if (opened) {
       await closeQuietly(issue.id, () => opened!.close());
-      await dropTestResources(issue.id);
+      await dropTestResources(issue.id, tenants);
       opened = undefined;
+      tenants = [];
     }
     // 等检查、再重试合并（merge-flow.ts）。 / Wait for checks, then retry the merge (merge-flow.ts).
     return await mergeAfterPush(issue.id, pr, mergeDeps(issue, pr, host));
   } finally {
+    // 删租户和关沙箱分开：沙箱没建成（saveDeliveryState、fetch 或 createSandbox 抛错）时也要删本次租户，
+    // 这时只删租户、不调 isolation.cleanup，和 build / fullGateAt 建沙箱失败时一致；等检查前已删过的 tenants 已清空，不重删。
+    // Dropping tenants is separate from closing the sandbox: when the sandbox never opened (saveDeliveryState, fetch or
+    // createSandbox threw) this run's tenants are still dropped, without calling isolation.cleanup, matching build /
+    // fullGateAt when sandbox creation fails; tenants already dropped before waiting for checks were cleared, so no double drop.
     if (opened) {
       await closeQuietly(issue.id, () => opened!.close());
-      await dropTestResources(issue.id);
+      await dropTestResources(issue.id, tenants);
+    } else if (tenants.length > 0) {
+      await dropTenantsQuietly(issue.id, tenants);
     }
     await host.reacquire();
   }
@@ -3090,15 +3175,20 @@ async function fullGateAt(sha: string): Promise<ExecResult> {
   // Point a local branch at this commit first: createSandbox builds the worktree from the local branch (only without one does it branch from main, which may have moved on).
   const branch = `sandcastle/main-check-${sha.slice(0, 8)}`;
   sh("git", ["branch", "-f", branch, sha]);
-  const env = testEnv(MAIN_CHECK_ID);
-  const sandbox = await sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree });
+  // main 兜底检查也建租户（票号记 "main"），但不写交付状态——它没有自己的交付状态对象（ADR 0011）。
+  // The main fallback check creates tenants too (issue "main") but records no delivery state — it has none of its own (ADR 0011).
+  const { env, tenants } = await testEnv(MAIN_CHECK_ID);
+  // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
+  const sandbox = await createdOrDropTenants(MAIN_CHECK_ID, tenants, () =>
+    sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }),
+  );
   try {
     await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate");
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
     return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback").catch(fallbackGateResult);
   } finally {
     await closeQuietly(MAIN_CHECK_ID, () => sandbox.close());
-    await dropTestResources(MAIN_CHECK_ID);
+    await dropTestResources(MAIN_CHECK_ID, tenants);
     // 跑完就扔：worktree 里测试留下的文件不要（close 没删掉时强删），再删本地分支
     // Discard when done: files the tests left in the worktree aren't needed (force-remove if close didn't), then delete the local branch
     trySh("git", ["worktree", "remove", "--force", sandbox.worktreePath]);

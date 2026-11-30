@@ -77,5 +77,5 @@ _Avoid_: 包缓存、node_modules 缓存、制品库（artifact registry）
 _Avoid_: 运行锁记录、心跳锁
 
 **租户**:
-每张票在共享测试服务里独立的一份数据：PostgreSQL 的库加同名角色、Redis 的 ACL 用户加键前缀。名字由仓库哈希、票号、建租户时的 UTC 时间戳和随机后缀生成（`sp_` 开头，`src/services.ts`，S07a、ADR 0011），main 兜底检查的票号记 `main`；凭据只在控制进程内存里，交付结束或容器回收时一起消失。
+每张票在共享测试服务里独立的一份数据：PostgreSQL 的库加同名角色、Redis 的 ACL 用户加键前缀。名字由仓库哈希、票号、建租户时的 UTC 时间戳和随机后缀生成（`sp_` 开头，`src/services.ts`，S07a、ADR 0011），main 兜底检查的票号记 `main`；凭据只在控制进程内存里。租户在每次 build / rebase / main 兜底检查建沙箱之前创建（`src/sandbox/services.ts` 的 `createTenants`，S07c、#316），连接串并进沙箱 env（项目 env 后并、可覆盖），名字记进交付状态的 `services` 字段（main 兜底检查不写、rebase 追加）；交付结束删除（单个失败只警告），残留随共享容器在进程退出时消失。
 _Avoid_: 命名空间、schema
