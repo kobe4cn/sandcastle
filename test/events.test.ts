@@ -336,3 +336,10 @@ describe("classifyFailure: sandbox container gone", () => {
     expect(classifyFailure(new Error("claude-code exited with code 137:\n"), { phase: "review" }).class).toBe("unknown");
   });
 });
+
+describe("classifyFailure: service container not running", () => {
+  it("classifies the D5 tenant failure as transient", () => {
+    const e = new Error("the tenant-creation step for postgres failed (finished tenants rolled back in reverse order): podman exec -i sandpipe-svc-092e02-postgres-59211 psql exited 125: Error: can only create exec sessions on running containers: container state improper");
+    expect(classifyFailure(e, { phase: "gate" })).toMatchObject({ class: "transient", reason: "service container not running" });
+  });
+});

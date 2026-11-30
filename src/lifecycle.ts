@@ -282,6 +282,20 @@ export function sandboxGoneLine(e: unknown): string | null {
   return null;
 }
 
+/** 测试服务容器没在运行：对 sandpipe-svc-* 的 podman exec 报容器不在运行 / 不存在。 / A test service container isn't running: podman exec on a sandpipe-svc-* container reports it not running / missing. */
+const SERVICE_DOWN = /(sandpipe-svc-[\w.-]+)[^\n]*(container state improper|can only create exec sessions on running containers|no such container|is not running)/i;
+
+/**
+ * 报错里测试服务容器没在运行时返回容器名，否则 null（整体验收 D5：服务容器被停掉后，重试时建租户失败）。服务只在 run 启动时创建，这次 run 里不会回来，所以不重试。
+ * The service container's name when the error says a test service container isn't running, else null (acceptance D5: once the service container is stopped,
+ * creating the tenant on retry fails). Services are only created at run start and won't come back within this run, so this isn't retried.
+ */
+export function serviceDownContainer(e: unknown): string | null {
+  const raw = e as { message?: unknown; stderr?: unknown } | undefined;
+  const text = [String(e ?? ""), typeof raw?.message === "string" ? raw.message : "", typeof raw?.stderr === "string" ? raw.stderr : ""].join("\n");
+  return SERVICE_DOWN.exec(text)?.[1] ?? null;
+}
+
 /**
  * main 兜底完整测试（fullGateAt）的门槛异常转成结果（S09c-1，#289 打回）：ResourceLimitError 当门槛失败（非 0，stdout / stderr 带超限行），
  * runMainFullCheck 照常开 main-broken、挡住自动合并（ADR 0007），基线照样报失败；不能当「没跑成」吞掉，否则每次撞上限兜底都没结果，关卡被绕过（fail-closed）。

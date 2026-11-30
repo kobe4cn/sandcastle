@@ -97,7 +97,7 @@ import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush
 import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
-  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
@@ -2750,6 +2750,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     else if (PODMAN_TRANSIENT.test(String(outcome.reason))) stuckMessage = M.podmanDown(errorLine(outcome.reason));
     // 沙箱容器被外部停掉（整体验收 D4）：写明是容器没了，不只写 exit 137；不自动重试（#357）。
     // The sandbox container was stopped outside (acceptance D4): say the container is gone rather than just exit 137; no automatic retry (#357).
+    // 测试服务容器没在运行（整体验收 D5）：写明哪个服务容器停了、要重启 run 才会重建。 / A test service container isn't running (acceptance D5): name it and say a new run recreates it.
+    else if (serviceDownContainer(outcome.reason) !== null) stuckMessage = M.serviceDown(serviceDownContainer(outcome.reason)!, LABEL.stuck);
     else if (sandboxGoneLine(outcome.reason) !== null) stuckMessage = M.sandboxGone(sandboxGoneLine(outcome.reason)!, LABEL.stuck);
     else stuckMessage = M.sandboxError(errorLine(outcome.reason));
     // 事件已经在上面记过（一条失败一条），这里传 null。 / The event is already recorded above (one failure, one event); pass null here.

@@ -213,6 +213,8 @@ const zh = {
   allowProtectedLabelDesc: "有写权限的人确认指引里列的受保护路径可以自动合并",
   trustedLabelDesc: "有写权限的人确认过这张票可以交给 Sandcastle",
   sandboxError: (err: string) => `沙箱出错：${err}`,
+  serviceDown: (container: string, stuckLabel: string) =>
+    `测试服务容器 \`${container}\` 没在运行（被外部停掉或删掉），这张票用不了它的服务，不是代码问题。服务只在 \`sandpipe run\` 启动时创建：停掉这次 run 再重新启动会重建服务，然后去掉 ${stuckLabel}。`,
   sandboxGone: (line: string, stuckLabel: string) =>
     `${line}。沙箱容器在运行中被外部停掉或删掉（podman kill / rm、Podman 虚拟机重启或资源回收），不是代码问题；Sandcastle 不会自动重试。确认没有别的东西在停容器后，去掉 ${stuckLabel} 再运行。`,
   runTimeout: (reason: string, stuckLabel: string) =>
@@ -463,6 +465,8 @@ const en: Messages = {
   allowProtectedLabelDesc: "A maintainer confirmed the protected paths listed in the guide may auto-merge",
   trustedLabelDesc: "A maintainer confirmed this ticket can go to Sandcastle",
   sandboxError: (err) => `sandbox error: ${err}`,
+  serviceDown: (container, stuckLabel) =>
+    `The test service container \`${container}\` isn't running (stopped or removed outside the run), so this ticket can't use its service; this isn't a code problem. Services are only created when \`sandpipe run\` starts: stop this run and start a new one to recreate them, then remove ${stuckLabel}.`,
   sandboxGone: (line, stuckLabel) =>
     `${line}. The sandbox container was stopped or removed outside the run (podman kill / rm, a Podman VM restart, or resource reclaiming); this isn't a code problem, and Sandcastle won't retry it automatically. Once nothing else is stopping containers, remove ${stuckLabel} and run again.`,
   runTimeout: (reason, stuckLabel) =>

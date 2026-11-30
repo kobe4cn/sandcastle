@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 测试服务容器在运行中被停掉后，重试时建租户失败不再记成 `unknown`：失败事件归 `transient`（原因 `service container not running`），停止评论写明哪个服务容器停了、要重新启动 `sandpipe run` 才会重建（整体验收 D5）。
+
 ## 0.3.22
 
 - 门槛的服务类错误默认规则加上 Python / libpq / Go 的写法（`Name or service not known`、`Temporary failure in name resolution`、`could not translate host name`、`no such host`、`Connection refused`）：服务容器停掉后，非 Node 项目的门槛连不上服务也按「服务连不上」重试、打 stuck，不再当成代码失败开 fix 会话（整体验收 D5）。
