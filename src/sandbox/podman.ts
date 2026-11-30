@@ -222,6 +222,21 @@ export function describeLimitHit(before: LimitCounters | undefined, after: Limit
   return hits.length ? t("资源超限：", "resource limit hit: ") + hits.join(t("；", "; ")) : undefined;
 }
 
+/**
+ * 宿主机侧看进程数（podman stats 的 PIDs）：离 PID 上限不超过 pidsMargin 个时算进程数打满（失败的 shell 自己退了，名额会空出几个）。cgroup 的 pids.events 计数在
+ * 命令刚失败时可能还没涨（整体验收 B2：门槛 "Cannot fork" 后读到 max 0），容器里的进程又还占着名额，所以失败后再从宿主机看一眼。
+ * Process count from the host side (podman stats PIDs): within pidsMargin of the PID limit counts as full (the failed shell has exited, freeing a few slots). The cgroup pids.events counter
+ * may not have moved yet when the command fails (acceptance B2: max 0 right after the gate's "Cannot fork") while the container's processes
+ * still hold the slots, so after a failure we also look from the host.
+ */
+/** 上限的 2%，至少 3 个。 / 2% of the limit, at least 3. */
+export const pidsMargin = (limit: number): number => Math.max(3, Math.ceil(limit * 0.02));
+export function describePidsAtLimit(statsOut: string, limit: number): string | undefined {
+  const now = Number(statsOut.trim().split("\n")[0]);
+  if (!Number.isFinite(now) || statsOut.trim() === "" || now < limit - pidsMargin(limit)) return undefined;
+  return t(`资源超限：进程数到了上限 ${limit}（现有 ${now} 个），新进程起不来（runPolicy.resources.pids）`, `resource limit hit: the process count hit its limit of ${limit} (${now} now) and new processes couldn't start (runPolicy.resources.pids)`);
+}
+
 // 进程退出时同步删掉还开着的容器（上游 registerShutdown 的简化版；正常路径由 close 删）。
 // Synchronously remove still-open containers on process exit (a simplified upstream registerShutdown; close removes them normally).
 const open = new Set<string>();
@@ -441,7 +456,9 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
             console.warn(`  ⚠ ${name.slice(0, 22)}：${gone}`);
             return { ...result, stderr: `${result.stderr}\n[sandpipe] ${gone}\n` };
           }
-          const hit = describeLimitHit(before, after, options, closing);
+          // 计数没涨也再从宿主机看一眼进程数（B2）；容器在关时不看。 / Counters unchanged: also check the process count from the host (B2); not while closing.
+          const hit = describeLimitHit(before, after, options, closing)
+            ?? (options.pids !== undefined && !closing ? await run(["stats", "--no-stream", "--format", "{{.PIDs}}", name]).then((o) => describePidsAtLimit(o, options.pids!), () => undefined) : undefined);
           if (!hit) return result;
           console.warn(`  ⚠ ${name.slice(0, 22)}：${hit}`);
           return { ...result, stderr: `${result.stderr}\n[sandpipe] ${hit}\n` };

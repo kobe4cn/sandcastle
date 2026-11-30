@@ -625,6 +625,7 @@ describe("inspect 的环境与下一步（#225）", () => {
   it("envLine：有 env 时列架构、镜像、工具链、配置（哈希截 12 位），没有时 undefined", () => {
     setTermLanguage("zh", {});
     expect(envLine(st({ env: { arch: "arm64", imageId: "sha256:" + "1".repeat(64), toolchain: "2".repeat(64), config: "3".repeat(16) } }))).toBe(`环境: arm64 image ${"1".repeat(12)} toolchain ${"2".repeat(12)} config ${"3".repeat(12)}`);
+    expect(envLine(st({ env: { arch: "arm64", config: "3".repeat(16), lockHash: "4".repeat(64) } }))).toBe(`环境: arm64 image ? toolchain ? config ${"3".repeat(12)} lock ${"4".repeat(12)}`);
     expect(envLine(st())).toBeUndefined();
   });
 

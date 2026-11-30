@@ -54,7 +54,7 @@ export type DeliveryState = {
   headSha: string;
   reviewedSha?: string;
   /** 环境（S06a 的指纹字段）。 / Environment (S06a's fingerprint fields). */
-  env?: Pick<EnvRecord, "imageId" | "arch" | "toolchain" | "config">;
+  env?: Pick<EnvRecord, "imageId" | "arch" | "toolchain" | "config" | "lockHash">;
   /** 资源：沙箱 provider、所有者、最近心跳（重连与回收用；S08a 只记录）。 / Resources: the sandbox provider, owner and latest heartbeat (for reconnect and reclaim; recorded only in S08a). */
   resource?: { providerId: string; owner: string; heartbeatAt: string };
   /** 产物引用：清单路径和校验值（S08c 起填）。 / Artifact references: manifest path and checksum (filled from S08c on). */
@@ -265,7 +265,7 @@ function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
   if (!isStr(s.baseSha) || !isStr(s.headSha) || !(s.reviewedSha === undefined || isStr(s.reviewedSha))) return false;
   const env = s.env === undefined ? {} : fields(s.env);
   if (env === null) return false;
-  if (!["imageId", "arch", "toolchain", "config"].every((k) => env[k] === undefined || isStr(env[k]))) return false;
+  if (!["imageId", "arch", "toolchain", "config", "lockHash"].every((k) => env[k] === undefined || isStr(env[k]))) return false;
   const resource = fields(s.resource);
   if (s.resource !== undefined && (resource === null || !isStr(resource.providerId) || !isStr(resource.owner) || !isStr(resource.heartbeatAt))) return false;
   if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
