@@ -8,16 +8,22 @@ import { describe, expect, it, vi } from "vitest";
 import { describeLimitHit, limitedPodman, parseCounters, parseReap, REAP_SCRIPT, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
 
-// 只换 execFile（provider 内部 run 走它）：成功一律回 "ok"；spawn / execFileSync 留真的（本文件不触发会真跑 podman 的路径）。
-// Only execFile is replaced (the provider's internal run goes through it): every call succeeds with "ok"; spawn / execFileSync stay real (this file never reaches a path that would really run podman).
+// 换 execFile（provider 内部 run 走它）：成功一律回 "ok"；execFileSync（只有退出清理用）只记参数不真跑；spawn 留真的（本文件不触发会真跑 podman 的路径）。
+// execFile is replaced (the provider's internal run goes through it): every call succeeds with "ok"; execFileSync (used only by exit cleanup)
+// just records its arguments without running anything; spawn stays real (this file never reaches a path that would really run podman).
 const podmanCalls = vi.hoisted(() => [] as string[][]);
+const syncCalls = vi.hoisted(() => [] as string[][]);
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const fake = (_cmd: string, args: string[], callback: (error: Error | null, stdout: string) => void) => {
     podmanCalls.push(args);
     callback(null, "ok");
   };
-  return { ...actual, execFile: fake as unknown as typeof actual.execFile };
+  const fakeSync = (_cmd: string, args: string[]) => {
+    syncCalls.push(args);
+    return "";
+  };
+  return { ...actual, execFile: fake as unknown as typeof actual.execFile, execFileSync: fakeSync as unknown as typeof actual.execFileSync };
 });
 
 
@@ -132,5 +138,28 @@ describe("limitedPodman 的网络选择（S07b，#315）", () => {
     expect(stripNetwork(withNet)).toEqual(stripNetwork(withoutNet));
     await box.close();
     await plain.close();
+  });
+});
+
+describe("trackContainer", () => {
+  it("登记的容器在进程 exit 时用 podman rm -f 删掉", async () => {
+    // hookExit 的「已挂过」标记是模块级的：重新加载模块，保证这次的 process.once 被 spy 抓到。
+    // hookExit's "already hooked" flag is module-level: reload the module so this process.once is the one the spy catches.
+    vi.resetModules();
+    const { trackContainer } = await import("../src/sandbox/podman.ts");
+    const handlers: (() => void)[] = [];
+    const once = vi.spyOn(process, "once").mockImplementation(((event: string, fn: () => void) => {
+      if (event === "exit") handlers.push(fn);
+      return process;
+    }) as typeof process.once);
+    try {
+      trackContainer("sandpipe-svc-x");
+      expect(handlers).toHaveLength(1);
+      syncCalls.length = 0;
+      handlers[0]!();
+      expect(syncCalls).toContainEqual(["rm", "-f", "sandpipe-svc-x"]);
+    } finally {
+      once.mockRestore();
+    }
   });
 });
