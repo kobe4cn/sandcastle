@@ -6,7 +6,7 @@
 //    后台进程退出后留下的僵尸会一直占着 PID 额度，额度满了以后整个容器都 exec 不进去（2026-11-29 实测 63 个僵尸填满 64 的额度）；
 // 3. exec 非零退出时读容器 cgroup 的 memory.events（oom_kill）和 pids.events（max）计数，比开头多了就判定为资源超限，
 //    在 stderr 末尾追加一行说明并打到宿主机日志，免得 137 退出被当成普通的测试失败。
-// 上游接受限额和 --init 后（#220），这里改成薄包装。
+// 上游 0.14.1 已有 memory / pidsLimit（#220 核对过），但仍没有 --init、超限计数和超时收割，换成上游的 podman() 会丢掉 2、3 两条和 S03 的收割，所以继续用这里。
 //
 // The in-repo Podman provider (S02, #205, ADR 0008): upstream @ai-hero/sandcastle 0.12.0's podman() only has --cpus — no memory or PID
 // limits and no way to add --init. profile.ts switches to limitedPodman only when runPolicy.resources.memoryMb / pids is configured;
@@ -18,7 +18,7 @@
 //    63 zombies filled a quota of 64);
 // 3. when exec exits non-zero, read the container cgroup's memory.events (oom_kill) and pids.events (max) counters; if they grew, it was
 //    a resource limit — append a line to stderr and log it on the host, so a 137 exit isn't mistaken for an ordinary test failure.
-// Once upstream accepts limits and --init (#220), this becomes a thin wrapper.
+// Upstream 0.14.1 now has memory / pidsLimit (checked in #220) but still no --init, limit counters or timeout reaping; switching to upstream podman() would lose items 2 and 3 plus S03's reaping, so this stays.
 //
 // S03（#206）在这里加单条命令时长 runPolicy.timeouts.commandS：每条 exec 本来就是容器里独立的会话和进程组
 //（podman exec 起的进程 pid = pgid = sid，2026-11-29 实测），包装命令先把自己的 pid 写进 /tmp/.sandpipe/<id>.pid，
