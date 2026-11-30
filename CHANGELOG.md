@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.23
+
 - 测试服务容器在运行中被停掉后，重试时建租户失败不再记成 `unknown`：失败事件归 `transient`（原因 `service container not running`），停止评论写明哪个服务容器停了、要重新启动 `sandpipe run` 才会重建（整体验收 D5）。
 
 ## 0.3.22
