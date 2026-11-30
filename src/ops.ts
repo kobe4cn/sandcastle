@@ -234,15 +234,15 @@ export function runs(_args: readonly string[], root = process.cwd()): void {
 }
 
 /**
- * 尽力读项目配置里的 artifacts.s3（inspect 的软依赖）：loadProject 可注入；读不到（文件缺失、配置坏了）当没配、
- * 跳过补下载——不抛，inspect 的其余行为不变。profile.ts 静态引入会把 forges / podman provider 一起拉进来
+ * 尽力读项目配置里的 artifacts.s3（inspect / report 共用的软依赖）：loadProject 可注入；读不到（文件缺失、配置坏了）当没配、
+ * 跳过补下载——不抛，调用方的其余行为不变。profile.ts 静态引入会把 forges / podman provider 一起拉进来
  * （违反只读命令不连 forge 的约定），只能在这里动态 import。
- * Best-effort read of artifacts.s3 from the project config (inspect's soft dependency): loadProject is injectable; an
- * unreadable one (missing file, broken config) counts as unset and skips the backfill — never a throw, the rest of
- * inspect is unchanged. A static import of profile.ts pulls forges / the podman provider in with it (against the
- * read-only commands' no-forge convention), so it can only be imported dynamically here.
+ * Best-effort read of artifacts.s3 from the project config (the soft dependency inspect / report share): loadProject is
+ * injectable; an unreadable one (missing file, broken config) counts as unset and skips the backfill — never a throw,
+ * the rest of the caller's behavior is unchanged. A static import of profile.ts pulls forges / the podman provider in
+ * with it (against the read-only commands' no-forge convention), so it can only be imported dynamically here.
  */
-async function s3ConfigOf(root: string, deps: InspectDeps): Promise<S3Config | undefined> {
+export async function s3ConfigOf(root: string, deps: InspectDeps): Promise<S3Config | undefined> {
   try {
     const project = await (deps.loadProject ?? (async () => {
       const p = await import("./profile.ts");

@@ -2,7 +2,8 @@
 // HTML 报告，写到 `.sandcastle/logs/reports/<票号>.html`（不带票号写 all.html），不起 HTTP 服务。报告按
 // 「票 → 交付 → 尝试」展示各次交付与尝试的阶段和结果、失败事件（类别、原因、证据、退出码）、截图（相对路径
 // <img> 引用，不拷贝文件）、RESULT.md 等产物和会话 / 门槛日志链接。只读既有数据（ADR 0009：不写交付状态和
-// 事件、不调 appendEvent；ADR 0005：清单校验结论只作证据展示），除报告文件本身外不写任何文件。安全：来自数据
+// 事件、不调 appendEvent；ADR 0005：清单校验结论只作证据展示），除报告文件本身和配了 `artifacts.s3` 时补下载
+// 回来的产物目录外不写任何文件（尽力读项目配置，读不到就跳过，#338）。安全：来自数据
 // 的文本先脱敏（#288 的已知凭据原值，text() 过 redactSecrets / redactKnown）再过 escapeHtml，href / src 只指向
 // root 内的相对路径，越界的只出转义文本；渲染和写文件之间有凭据扫描（report-scan.ts）：HTML（原值和转义后的
 // 值）与被链接的文本文件扫到原值就拒绝写报告（逐处报「文件:行:列 键名」、退出码 1），没扫到才写文件并在报告
@@ -13,7 +14,8 @@
 // the failure events (class, reason, evidence, exit code), screenshots (referenced by a relative-path <img>, never
 // copied), the other artifacts such as RESULT.md, and the session / gate log links. It reads existing data only
 // (ADR 0009: no delivery state or events written, no appendEvent; ADR 0005: manifest verdicts show as evidence
-// only) and writes nothing but the report file itself. Safety: text coming from data is redacted first (#288's known
+// only) and writes nothing but the report file itself and the artifact directories backfilled when `artifacts.s3` is
+// set (the project config is read best-effort and skipped when unreadable, #338). Safety: text coming from data is redacted first (#288's known
 // credential values, text() through redactSecrets / redactKnown) and then goes through escapeHtml; an href / src only
 // ever points at a relative path inside root — one escaping root degrades to escaped text. Between rendering and
 // writing sits the credential scan (report-scan.ts): a raw value found in the HTML (raw and escaped forms) or in a
@@ -21,10 +23,12 @@
 // scan writes the file and appends the "credential scan" section at the report's end.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { s3Mirror } from "./artifact-mirror.ts";
 import { buildDeliveryIndex, type AttemptEntry, type DeliveryEntry, type DeliveryIndex, type IssueEntry } from "./delivery-index.ts";
 import type { FailureEvent } from "./events.ts";
 import { credentialUniverse, sandcastleEnv } from "./models.ts";
 import { readNotifyUrl } from "./notify.ts";
+import { s3ConfigOf, type InspectDeps } from "./ops.ts";
 import { redactKnown, redactSecrets } from "./redact.ts";
 import { knownSecrets, scanReport, type ScanSummary, type Secret } from "./report-scan.ts";
 import { t, termLanguage } from "./term.ts";
@@ -246,7 +250,8 @@ ${body.join("\n")}
  * HTML——原值和转义后的值——以及报告链接到的文本文件）→ 扫到原值逐处报「文件:行:列 键名」（值不回显）、
  * 以退出码 1 结束、不建目录不写文件；没扫到才带扫描结果渲染、建目录写文件、打印报告路径。已知原值的来源
  * 见 report-scan.ts（webhook 键写死 SANDPIPE_NOTIFY_WEBHOOK）。照 inspect 用 process.exitCode，不
- * process.exit。
+ * process.exit。配了 `artifacts.s3` 时尽力读项目配置，建索引前把 S3 上有、本地缺的交付先补下载回来，再照常
+ * 校验（照 inspect 的软依赖，读不到配置就跳过；不传票号会列整个桶并全部拉回，下载失败只告警、该交付按缺失算）。
  * `sandpipe report [<issue>]`: the issue is optional, and a non-numeric one prints a note and ends with exit code
  * 1; an empty index (no tickets and no orphan events) only prints a note with exit code 0 and writes nothing;
  * otherwise render → credential scan (#288: the embedded text is redacted first, then the known raw values scan
@@ -254,16 +259,26 @@ ${body.join("\n")}
  * key" per occurrence (values never echoed), ends with exit code 1, and creates no directory and no file; a clean
  * scan re-renders with the scan summary, mkdir + write, and prints the report path. Where the known values come
  * from is in report-scan.ts (the webhook key hardcoded as SANDPIPE_NOTIFY_WEBHOOK). As inspect does, it sets
- * process.exitCode rather than calling process.exit.
+ * process.exitCode rather than calling process.exit. With `artifacts.s3` set, the project config is read
+ * best-effort and deliveries S3 holds but the tree lacks are backfilled before the index is built, then verified
+ * as usual (inspect's soft dependency, skipped when the config is unreadable; without an issue number the whole
+ * bucket is listed and everything comes back; a failed download only warns and the delivery counts as missing).
  */
-export function report(argv: string[], root = process.cwd(), deps?: { secrets?: Secret[] }): void {
+export async function report(argv: string[], root = process.cwd(), deps?: InspectDeps & { secrets?: Secret[] }): Promise<void> {
   const issue = argv[0];
   if (issue !== undefined && !/^\d+$/.test(issue)) {
     console.error(t("票号须是纯数字，如 sandpipe report 287", "The issue number must be digits only, e.g. sandpipe report 287"));
     process.exitCode = 1;
     return;
   }
-  const index = buildDeliveryIndex(root, issue);
+  // 配了 artifacts.s3 时尽力读项目配置，把 S3 上有、本地缺的交付先补下载回来（放在空索引早退之前——本地全空、
+  // 只在 S3 上有也要能报出来；读不到配置就跳过，一次 aws 都不跑）。
+  // With artifacts.s3 set, the project config is read best-effort and deliveries S3 holds but the tree lacks are
+  // backfilled first (before the empty-index early return — a tree with nothing local but deliveries on S3 must
+  // still be reportable; skipped when the config is unreadable, not a single aws run then).
+  const s3 = await s3ConfigOf(root, deps ?? {});
+  const mirror = s3 === undefined ? undefined : s3Mirror(root, s3, deps?.run);
+  const index = buildDeliveryIndex(root, issue, mirror);
   if (index.issues.length === 0 && index.orphanEvents.length === 0) {
     console.log(t("没有可报告的本地数据（交付、尝试、失败事件都没有）。", "No local data to report (no deliveries, attempts or failure events)."));
     return;
