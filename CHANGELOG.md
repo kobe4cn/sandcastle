@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 修 Podman 沙箱的 exec 收尾（`src/sandbox/podman.ts`）：
+  - agent 进程退出后 `podman exec` 不返回、会话无限挂住的问题：子进程退出后 5 秒内 stdio 还不关，就按退出码返回。
+  - 新增看门狗：每分钟探测容器里这条命令还剩几个存活进程（不算僵尸），连续两次为 0 就强制结束 `podman exec`，判这次会话失败（退出码 137，stderr 带 `[sandpipe] … timed out …`），交给正常的重试 / stuck 流程。探测失败只算未知，不判死。
+  - 宿主机上的 podman 辅助调用（`rm -f`、读计数、收割）加了 120 秒超时，收尾不会卡死。（closes #340）
+- 单票取消、容器关闭后，被取消的命令结束时不再误报「可能是进程数到了上限」；没关闭时读不到计数仍照旧报。（closes #331）
+
 ## 0.3.15
 
 - 新增托管沙箱 Daytona（S13）：配置里 `sandbox: await daytonaSandbox()`（`import { daytonaSandbox } from "sandpipe"`，项目装 `@daytona/sdk`，可选 peer 依赖）。默认用 `.sandcastle/Containerfile` 在 Daytona 上建镜像，密钥只在宿主机读（`DAYTONA_API_KEY` 或 `~/.config/sandpipe/daytona.env`）。沙箱带仓库和运行标签，run 拿到运行锁后先删本仓库上次运行留下的远端沙箱，宿主机崩溃或断网后不会有旧会话和新会话并行；闲置 30 分钟由 Daytona 停掉兜底。docs 中英同步。（#216）

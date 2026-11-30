@@ -130,6 +130,36 @@ export function parseReap(out: string): { killed: number; left: boolean } {
 }
 
 /**
+ * 数一条命令在容器里的存活进程（#340 看门狗用，$1 = exec id）：认法同 REAP_SCRIPT（进程组或 SANDPIPE_EXEC=<id>），跳过 PID 1、自己的进程组和僵尸进程。
+ * 输出 ALIVE <n>。
+ * Count one command's live processes in the container (for the #340 watchdog, $1 = exec id): matched as in REAP_SCRIPT (process group or
+ * SANDPIPE_EXEC=<id>), skipping PID 1, its own group and zombies. Prints ALIVE <n>.
+ */
+export const ALIVE_SCRIPT = `id=$1; me=$$; n=0
+pg=$(cat /tmp/.sandpipe/$id.pid 2>/dev/null)
+for d in /proc/[0-9]*; do
+  p=\${d#/proc/}
+  [ "$p" = 1 ] && continue
+  st=$(sed 's/.*) //' $d/stat 2>/dev/null) || continue
+  [ -n "$st" ] || continue
+  set -- $st
+  [ "$3" = "$me" ] && continue
+  [ "$1" = Z ] && continue
+  if [ -n "$pg" ] && [ "$3" = "$pg" ]; then n=$((n + 1)); continue; fi
+  if tr '\\0' '\\n' < $d/environ 2>/dev/null | grep -qx "SANDPIPE_EXEC=$id"; then n=$((n + 1)); fi
+done
+echo "ALIVE $n"`;
+
+/**
+ * 解析 ALIVE_SCRIPT 的输出；读不懂（探测失败、podman 卡死）返回 undefined，表示未知、不判死。
+ * Parse ALIVE_SCRIPT's output; unreadable (probe failed, podman hung) returns undefined, meaning unknown, never judged dead.
+ */
+export function parseAlive(out: string): number | undefined {
+  const m = out.match(/^ALIVE (\d+)$/m);
+  return m ? Number(m[1]) : undefined;
+}
+
+/**
  * podman run 的参数（纯函数，测试直接断言）：限额、--init、用户命名空间、挂载、env，入口 sleep infinity 与上游一致。
  * The podman run arguments (pure, asserted directly in tests): limits, --init, user namespace, mounts, env; the sleep infinity entrypoint matches upstream.
  */
@@ -179,8 +209,11 @@ export function parseCounters(out: string): LimitCounters | undefined {
  *（PID 满了 exec 不进去本身就是超限的迹象），不当成没超限。
  * Compare counters and describe the limit hit (in the project language); undefined when none. When after is unreadable and a PID limit is set,
  * that's reported too (being unable to exec in is itself a sign the PID quota is full) rather than treated as no hit.
+ * closed 为真（容器已关或正在关）时读不到计数不报（#331）。 / With closed set (the container is closed or closing), unreadable counters aren't reported (#331).
  */
-export function describeLimitHit(before: LimitCounters | undefined, after: LimitCounters | undefined, limits: { memoryMb?: number; pids?: number }): string | undefined {
+export function describeLimitHit(before: LimitCounters | undefined, after: LimitCounters | undefined, limits: { memoryMb?: number; pids?: number }, closed = false): string | undefined {
+  // 容器已经（或正在）关闭时读不到计数是因为容器没了，不是 PID 满了（#331）。 / Unreadable counters on a closed (or closing) container mean it's gone, not a full PID quota (#331).
+  if (!after && closed) return undefined;
   if (!after) return limits.pids !== undefined ? t(`读不到容器的 cgroup 计数，可能是进程数到了上限 ${limits.pids}（runPolicy.resources.pids）`, `couldn't read the container's cgroup counters; the process count may have hit its limit of ${limits.pids} (runPolicy.resources.pids)`) : undefined;
   const base = before ?? { oom: 0, pids: 0 };
   const hits: string[] = [];
@@ -209,9 +242,18 @@ const hookExit = () => {
   });
 };
 
+// 宿主机 podman 辅助调用的超时（#340）：`podman rm -f` 等卡住时收尾也能在有限时间内结束，超时按失败处理。
+// Timeout for host-side podman helper calls (#340): when `podman rm -f` and the like hang, teardown still ends in bounded time; a timeout counts as a failure.
+export const RUN_TIMEOUT_MS = 120_000;
+// exec 子进程退出后等 stdio 关闭的宽限期（#340）：过了还不关就按退出码返回。
+// Grace after the exec child exits for its stdio to close (#340): past it, return by the exit code.
+export const EXIT_GRACE_MS = 5_000;
+// 看门狗探测容器里这条 exec 是否还有存活进程的间隔（#340）。 / How often the watchdog probes whether this exec still has live processes in the container (#340).
+export const PROBE_MS = 60_000;
+
 const run = (args: string[]): Promise<string> =>
   new Promise((resolve, reject) => {
-    execFile("podman", args, (error, stdout) => (error ? reject(new Error(`podman ${args[0]} failed: ${error.message}`)) : resolve(String(stdout))));
+    execFile("podman", args, { timeout: RUN_TIMEOUT_MS, killSignal: "SIGKILL" }, (error, stdout) => (error ? reject(new Error(`podman ${args[0]} failed: ${error.message}`)) : resolve(String(stdout))));
   });
 
 /**
@@ -314,11 +356,21 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
           const timer = limitS === undefined ? undefined : setTimeout(() => {
             timedOut = reap(id, active === 1, limitS).finally(() => proc.kill());
           }, limitS * 1000);
-          proc.on("error", (e) => {
+          // settle 只发生一次（#340）：close、exit 宽限期、看门狗三条路谁先到算谁，active 也只减一次。
+          // Settle exactly once (#340): close, the exit grace and the watchdog race and the first wins; active drops exactly once too.
+          let settled = false;
+          let grace: NodeJS.Timeout | undefined;
+          let watchdog: NodeJS.Timeout | undefined;
+          const settle = (finish: () => void) => {
+            if (settled) return;
+            settled = true;
             if (timer) clearTimeout(timer);
+            if (grace) clearTimeout(grace);
+            if (watchdog) clearInterval(watchdog);
             active--;
-            reject(new Error(`podman exec failed: ${e.message}`));
-          });
+            finish();
+          };
+          proc.on("error", (e) => settle(() => reject(new Error(`podman exec failed: ${e.message}`))));
           let out = "";
           let err = "";
           const keep = (s: string) => (s.length > TAIL_CHARS ? s.slice(-TAIL_CHARS) : s);
@@ -330,24 +382,58 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
             });
           } else proc.stdout?.on("data", (c: Buffer) => (out += c.toString()));
           proc.stderr?.on("data", (c: Buffer) => (err = opts?.onLine ? keep(err + c.toString()) : err + c.toString()));
-          proc.on("close", async (code) => {
-            if (timer) clearTimeout(timer);
-            active--;
+          const finish = async (code: number | null) => {
             // 超时：等收割做完再返回，退出码按 timeout(1) 的惯例给 124，stderr 末尾写明原因。
             // Timed out: wait for reaping to finish, return exit code 124 per timeout(1)'s convention, and state the reason at the end of stderr.
-            if (timedOut) resolve({ stdout: out, stderr: `${err}\n[sandpipe] ${await timedOut}\n`, exitCode: 124 });
-            else resolve({ stdout: out, stderr: err, exitCode: code ?? 0 });
+            const note = timedOut ? await timedOut : undefined;
+            settle(() => resolve(note !== undefined ? { stdout: out, stderr: `${err}\n[sandpipe] ${note}\n`, exitCode: 124 } : { stdout: out, stderr: err, exitCode: code ?? 0 }));
+          };
+          proc.on("close", (code) => void finish(code));
+          // 子进程退出了但 stdio 管道一直不关（容器里有后台进程攥着管道）：宽限期后按退出码返回（#340）。
+          // The child exited but its stdio never closes (a background process in the container holds the pipe): return by the exit code after the grace (#340).
+          proc.on("exit", (code) => {
+            grace = setTimeout(() => {
+              proc.stdout?.destroy();
+              proc.stderr?.destroy();
+              void finish(code);
+            }, EXIT_GRACE_MS);
+            grace.unref();
           });
+          // 看门狗（#340）：容器里这条 exec 已经没有存活进程（连续两次探测为 0）而 podman exec 还不返回，就杀掉它判失败。
+          // 探测失败只算未知、不判死。说明里带 timed out（走临时错误重试），不写 SIGTERM / SIGINT 或 runPolicy 键名。
+          // Watchdog (#340): when this exec has no live processes left in the container (two probes in a row say 0) yet podman exec hasn't
+          // returned, kill it and fail. A failed probe is unknown, never dead. The note says timed out (retried as transient) and never
+          // SIGTERM / SIGINT or a runPolicy key.
+          let zeros = 0;
+          watchdog = setInterval(() => {
+            void run(["exec", "--user", "0", name, "sh", "-c", ALIVE_SCRIPT, "sandpipe-alive", id]).then(parseAlive, () => undefined).then((alive) => {
+              if (settled) return;
+              zeros = alive === 0 ? zeros + 1 : 0;
+              if (zeros < 2) return;
+              proc.kill("SIGKILL");
+              proc.stdout?.destroy();
+              proc.stderr?.destroy();
+              const note = t("agent 进程已退出但 podman exec 没有返回，会话 timed out，已强制结束", "the agent process exited but podman exec never returned; the session timed out and was force-ended");
+              console.warn(`  ⚠ ${name.slice(0, 22)}：${note}`);
+              settle(() => resolve({ stdout: out, stderr: `${err}\n[sandpipe] ${note}\n`, exitCode: 137 }));
+            });
+          }, PROBE_MS);
+          watchdog.unref();
         });
 
       const limited = options.memoryMb !== undefined || options.pids !== undefined;
+      // close() 一开始就置位（#331）：之后结束的 exec 读不到计数不报 PID 超限。 / Set at the start of close() (#331): execs ending afterwards don't report a PID limit for unreadable counters.
+      let closing = false;
       return {
         worktreePath: workdir,
         exec: async (command, opts) => {
           const before = limited ? await readCounters() : undefined;
           const result = await execRaw(command, opts);
           if (!limited || result.exitCode === 0) return result;
-          const hit = describeLimitHit(before, await readCounters(), options);
+          // 先读完计数再看 closing：被取消的 exec 要等容器删掉才结束，那时 close() 已经同步置位（#331）。
+          // Read the counters before checking closing: a cancelled exec only ends once the container is removed, by which time close() has set it synchronously (#331).
+          const after = await readCounters();
+          const hit = describeLimitHit(before, after, options, closing);
           if (!hit) return result;
           console.warn(`  ⚠ ${name.slice(0, 22)}：${hit}`);
           return { ...result, stderr: `${result.stderr}\n[sandpipe] ${hit}\n` };
@@ -363,6 +449,7 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
         copyFileIn: async (hostPath, sandboxPath) => void (await run(["cp", hostPath, `${name}:${sandboxPath}`])),
         copyFileOut: async (sandboxPath, hostPath) => void (await run(["cp", `${name}:${sandboxPath}`, hostPath])),
         close: async () => {
+          closing = true;
           open.delete(name);
           // 任务结束连同预览网关一起关（S11d，#285）；没开过预览时 --ignore 什么也不做。
           // Task end closes the preview gateway too (S11d, #285); --ignore makes it a no-op when no preview was opened.
