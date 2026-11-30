@@ -191,6 +191,23 @@ export const childrenToEndorse = (
     .map((c) => c.number);
 };
 
+/**
+ * 这次 prep 新拆出的子票：不在 prepped（这轮已进过 prep 列表的票号）里、也不带 held 中任何标签的票号（保持输入顺序）。
+ * 带 needs-triage 的票（作者没写权限，等维护者确认）进不了 toPrep，也不算新拆出的子票：否则调度每一轮都把它当成
+ * 「刚拆出」，立即重排、不再按 POLL_INTERVAL 等待，30 秒空转一轮（#329）。held 由调用方传 LABEL.needsTriage（可配置）。
+ * Children newly split off by this prep: numbers not in prepped (tickets already in this pass's prep list) and carrying
+ * none of the held labels, in input order. Tickets with needs-triage (author lacks write access; waiting for a maintainer)
+ * never enter toPrep and don't count as newly split either: otherwise every pass would take them for "just split off",
+ * reschedule immediately instead of waiting POLL_INTERVAL, and idle-spin once per 30 seconds (#329). The caller passes
+ * LABEL.needsTriage (configurable) as held.
+ */
+export const newlySplit = (
+  issues: { number: number; labels: string[] }[],
+  prepped: ReadonlySet<number>,
+  held: readonly string[],
+): number[] =>
+  issues.filter((issue) => !prepped.has(issue.number) && !held.some((label) => issue.labels.includes(label))).map((issue) => issue.number);
+
 /** 默认的测试文件路径（项目配置 gate.testFile）。 / Default test file path pattern (project config gate.testFile). */
 export const DEFAULT_TEST_FILE = /test\/\S+\.test\.tsx?/;
 /**
