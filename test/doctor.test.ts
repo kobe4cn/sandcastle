@@ -128,6 +128,9 @@ describe("diagnose", () => {
       // S05d4 起 onboard 预填 credentials.allow 的 gate 空清单，多出这一行（默认 Podman 上已实施）
       // Since S05d4 onboard prefills credentials.allow with an empty gate list, this row appears (implemented on the default Podman)
       "运行策略 credentials.allow": "ok",
+      // #312 起 onboard 还预填 credentials.deny（review / re-review 去掉 forge token），多出这一行
+      // Since #312 onboard also prefills credentials.deny (review / re-review drop the forge token), so this row appears
+      "运行策略 credentials.deny": "ok",
       // 刚 onboard 还没有 .env：全集只有 Claude 两键加 forge 的 token 键
       "运行策略 凭据 prep": "ok",
       "运行策略 凭据 implement": "ok",
@@ -674,7 +677,9 @@ describe("diagnose：运行策略", () => {
     expect(check(checks, "运行策略 timeouts.idle")).toMatchObject({ level: "ok", detail: "生效值 2400；已实施；enforce" });
     expect(check(checks, "运行策略 credentials.allow")).toMatchObject({ level: "ok", detail: "生效值 gate；已实施；enforce" });
     expect(check(checks, "运行策略 凭据 gate")).toMatchObject({ level: "ok", detail: "无" });
-    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(11);
+    // #312 起 onboard 还预填 credentials.deny / Since #312 onboard also prefills credentials.deny
+    expect(check(checks, "运行策略 credentials.deny")).toMatchObject({ level: "ok", detail: "生效值 review,re-review；已实施；enforce" });
+    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(12);
   });
 
   it("compat + credentials.allow（S05d2）：默认 Podman 上已实施", async () => {
