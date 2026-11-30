@@ -379,14 +379,33 @@ async function testEnv(runId: string): Promise<{ env: Record<string, string>; te
   const tenants = await createTenants(execStdin, runningServices, services, { repo: process.cwd(), issue: runId, now: new Date() });
   return { env: { ...Object.assign({}, ...tenants.map((tn) => tn.env)), ...projectEnv }, tenants };
 }
-async function dropTestResources(runId: string, tenants: readonly Tenant[]) {
+async function dropTenantsQuietly(runId: string, tenants: readonly Tenant[]) {
   // 删租户的报错不外抛（dropTenants 自己也只警告）：清理要走到底，残留的租户随共享容器在进程退出时一起消失（ADR 0011）。
+  // 没租户（没声明服务）时什么都不做。
   // Tenant-drop errors don't escape (dropTenants only warns on its own): cleanup runs to the end, and leftover tenants die with the shared containers at process exit (ADR 0011).
+  // With no tenants (no services declared) this does nothing.
+  if (!runningServices || tenants.length === 0) return;
   try {
-    if (runningServices) await dropTenants(execStdin, runningServices, tenants);
+    await dropTenants(execStdin, runningServices, tenants);
   } catch (e) {
     console.warn(t(`  ⚠ #${runId} 删租户出错：`, `  ⚠ #${runId} dropping tenants failed: `) + String(e).slice(0, 500));
   }
+}
+/**
+ * 建沙箱失败或超时（还没进带 finally 的 try）时只删本次的租户再抛原错：isolation.cleanup 照旧不调，没声明服务时行为不变。
+ * When creating the sandbox fails or times out (before the try with the finally), drop only this run's tenants and rethrow:
+ * isolation.cleanup is still not called, so without services nothing changes.
+ */
+async function createdOrDropTenants<T>(runId: string, tenants: readonly Tenant[], create: () => Promise<T>): Promise<T> {
+  try {
+    return await create();
+  } catch (e) {
+    await dropTenantsQuietly(runId, tenants);
+    throw e;
+  }
+}
+async function dropTestResources(runId: string, tenants: readonly Tenant[]) {
+  await dropTenantsQuietly(runId, tenants);
   try {
     await project.isolation.cleanup?.(runId);
   } catch (e) {
@@ -1723,21 +1742,25 @@ async function build(issue: Issue) {
   // After the timeout guardSandbox makes every run / exec on this sandbox reject with a RunTimeout, and the finally closes the sandbox, stopping the container.
   // The parent is the cancel controller (S10c, #280): once aborted, run / exec on this sandbox reject with the abort's reason and start's cancel branch wraps up.
   const ticket = timeoutScope("ticket", TIMEOUTS.ticketS, `#${issue.id}`, cancels.get(issue.id)?.signal);
-  const creating = sandcastle.createSandbox({
-    branch: issue.branch,
-    baseBranch: BASE_REF,
-    sandbox: sandboxFor(env),
-    copyToWorktree,
+  // 建沙箱失败或超时也删本次的租户（下面的 finally 还没生效），retryTransient 重跑时不会越积越多。
+  // A failed or timed-out sandbox creation drops this run's tenants too (the finally below isn't in effect yet), so retryTransient reruns don't pile them up.
+  const sandbox = await createdOrDropTenants(issue.id, tenants, async () => {
+    const creating = sandcastle.createSandbox({
+      branch: issue.branch,
+      baseBranch: BASE_REF,
+      sandbox: sandboxFor(env),
+      copyToWorktree,
+    });
+    return guardSandbox(
+      await raceSignal(creating, ticket.signal).catch((e: unknown) => {
+        // 建沙箱就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox: close it once it exists so no container is left.
+        void creating.then((s) => s.close()).catch(() => {});
+        ticket.dispose();
+        throw e;
+      }),
+      { stageS: TIMEOUTS.stageS, ticket: ticket.signal },
+    );
   });
-  const sandbox = guardSandbox(
-    await raceSignal(creating, ticket.signal).catch((e: unknown) => {
-      // 建沙箱就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox: close it once it exists so no container is left.
-      void creating.then((s) => s.close()).catch(() => {});
-      ticket.dispose();
-      throw e;
-    }),
-    { stageS: TIMEOUTS.stageS, ticket: ticket.signal },
-  );
   const usage: UsageRecord[] = [];
   const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn);
   try {
