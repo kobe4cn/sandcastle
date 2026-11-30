@@ -22,8 +22,12 @@ import type { Author } from "./trust.ts";
 export type ReviewContextInput = {
   /** 本票；读失败时只有 error。 / This ticket; error-only when the read failed. */
   issue: { title: string; body: string } | { error: string };
-  /** 本票的全部评论（读失败时由调用方传空数组）。 / All comments on this ticket (callers pass an empty array when the read failed). */
-  comments: ForgeComment[];
+  /**
+   * 本票的全部评论；读失败时只有 error（写「读取失败」，不能当成没有评论——否则评审看不到代拍板评论和有写权限的人的意见）。
+   * All comments on this ticket; error-only when the read failed (rendered as "read failed", never as "none" — otherwise
+   * the review would miss decision comments and feedback from people with write access).
+   */
+  comments: ForgeComment[] | { error: string };
   /**
    * 本票的 PR：还没有（通常是第 0 轮，PR 在落地时才建）、读失败、或读到的意见（ForgePr 的 comments / reviews
    * 加上另读的行内意见）。 / This ticket's PR: none yet (usually round 0 — the PR is created at landing), a failed
@@ -38,7 +42,7 @@ export type ReviewContextInput = {
         inline: ForgeReviewComment[];
       };
   /** 验收标准里引用的票。 / Tickets referenced by the acceptance criteria. */
-  refs: { id: string; issue?: { title: string; body: string }; comments?: ForgeComment[]; error?: string }[];
+  refs: { id: string; issue?: { title: string; body: string }; comments?: ForgeComment[] | { error: string }; error?: string }[];
 };
 
 /**
@@ -127,7 +131,7 @@ export const reviewContext = (input: ReviewContextInput, opts: ReviewContextOpts
   if ("error" in input.issue) parts.push(readFailed(input.issue.error), "");
   else parts.push(`**${input.issue.title}**`, "", fenced(input.issue.body), "");
 
-  parts.push("### 评论\n", commentList(input.comments, opts), "");
+  parts.push("### 评论\n", "error" in input.comments ? readFailed(input.comments.error) : commentList(input.comments, opts), "");
 
   parts.push("### PR\n");
   if (input.pr === null) parts.push("无", "");
@@ -142,7 +146,11 @@ export const reviewContext = (input: ReviewContextInput, opts: ReviewContextOpts
   if (!input.refs.length) parts.push("无", "");
   for (const ref of input.refs) {
     if (ref.error !== undefined || ref.issue === undefined) parts.push(`#### #${ref.id}\n`, readFailed(ref.error ?? ""), "");
-    else parts.push(`#### #${ref.id}：${ref.issue.title}\n`, fenced(ref.issue.body), "", "评论：\n", commentList(ref.comments ?? [], opts), "");
+    else {
+      const refComments = ref.comments ?? [];
+      const rendered = "error" in refComments ? readFailed(refComments.error) : commentList(refComments, opts);
+      parts.push(`#### #${ref.id}：${ref.issue.title}\n`, fenced(ref.issue.body), "", "评论：\n", rendered, "");
+    }
   }
 
   return parts.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();

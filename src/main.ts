@@ -1435,13 +1435,13 @@ function ticketContext(issueId: string): string {
     const ref = attempt(() => forge.issue(n));
     const refComments = attempt(() => forge.issueComments(n));
     return ref.ok
-      ? { id: n, issue: ref.value, ...(refComments.ok ? { comments: refComments.value } : {}) }
+      ? { id: n, issue: ref.value, comments: refComments.ok ? refComments.value : { error: refComments.out } }
       : { id: n, error: ref.out };
   });
   return reviewContext(
     {
       issue: issue.ok ? issue.value : { error: issue.out },
-      comments: comments.ok ? comments.value : [],
+      comments: comments.ok ? comments.value : { error: comments.out },
       pr,
       refs,
     },
