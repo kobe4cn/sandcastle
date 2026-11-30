@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 门槛的服务类错误默认规则加上 Python / libpq / Go 的写法（`Name or service not known`、`Temporary failure in name resolution`、`could not translate host name`、`no such host`、`Connection refused`）：服务容器停掉后，非 Node 项目的门槛连不上服务也按「服务连不上」重试、打 stuck，不再当成代码失败开 fix 会话（整体验收 D5）。
+- 沙箱容器在运行中被外部停掉（`podman kill` / `rm`、虚拟机重启）时，票上的停止评论写明「沙箱容器已经不在了」，`sandpipe inspect` 的失败事件归为 `transient`（原因 `sandbox container gone`），不再只显示 `exit 137` / `unknown`；仍不自动重试（#357）（整体验收 D4）。
+
 ## 0.3.21
 
 - 进程数打满时判成资源超限：cgroup 的 `pids.events` 在命令刚失败时可能还没涨，失败后再用 `podman stats` 从宿主机看进程数，离 `runPolicy.resources.pids` 上限不超过 2%（至少 3 个）就算超限，票打 stuck、不进 fix 会话（整体验收 B2）。

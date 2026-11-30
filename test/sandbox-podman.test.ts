@@ -7,6 +7,7 @@ import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { describe, expect, it, vi } from "vitest";
 import { ALIVE_SCRIPT, describeLimitHit, describePidsAtLimit, EXIT_GRACE_MS, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
+import { sandboxGoneLine } from "../src/lifecycle.ts";
 
 // 换 execFile（provider 内部 run 走它）：默认成功回 "ok"，`execReply` 可按参数改回复或报错；execFileSync（只有退出清理用）只记参数不真跑；
 // spawn 换成假进程（EventEmitter + PassThrough 管道 + kill spy），测试自己发 exit / close（#340）。
@@ -350,6 +351,7 @@ describe("limitedPodman 的 exec 收尾（#331、#340）", () => {
       spawned[0]!.proc.emit("close", 137);
       const r = await p;
       expect(r.stderr).toContain("沙箱容器已经不在了");
+      expect(sandboxGoneLine({ stderr: r.stderr })).not.toBeNull();
       expect(r.stderr).not.toContain("进程数");
     } finally {
       execReply.fn = undefined;

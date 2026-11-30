@@ -265,6 +265,23 @@ export function resourceLimitLine(stderr: string): string | null {
   return null;
 }
 
+/** 沙箱容器被外部停掉的那一行：podman.ts 在 exec 的 stderr 里追加的 [sandpipe] 行（中英两种文案都认）。 / The sandbox-gone line: the [sandpipe] line podman.ts appends to an exec's stderr (both zh and en wording). */
+const SANDBOX_GONE_LINE = /^\[sandpipe\].*(沙箱容器已经不在了|sandbox container is gone)/;
+
+/**
+ * 报错里第一条「沙箱容器已经不在了」行，没有返回 null。agent 的 AgentError 把 stderr 拼在 message 第二行之后，errorLine 只取首行会丢掉它，所以逐行找。
+ * The first "sandbox container is gone" line in an error, or null. The agent's AgentError puts stderr after the message's first line, which errorLine alone would drop, so scan every line.
+ */
+export function sandboxGoneLine(e: unknown): string | null {
+  const raw = e as { message?: unknown; stderr?: unknown } | undefined;
+  const text = [String(e ?? ""), typeof raw?.message === "string" ? raw.message : "", typeof raw?.stderr === "string" ? raw.stderr : ""].join("\n");
+  for (const l of text.split("\n")) {
+    const line = l.trim();
+    if (SANDBOX_GONE_LINE.test(line)) return line;
+  }
+  return null;
+}
+
 /**
  * main 兜底完整测试（fullGateAt）的门槛异常转成结果（S09c-1，#289 打回）：ResourceLimitError 当门槛失败（非 0，stdout / stderr 带超限行），
  * runMainFullCheck 照常开 main-broken、挡住自动合并（ADR 0007），基线照样报失败；不能当「没跑成」吞掉，否则每次撞上限兜底都没结果，关卡被绕过（fail-closed）。
@@ -279,8 +296,14 @@ export function fallbackGateResult(e: unknown): { stdout: string; stderr: string
   throw e;
 }
 
-/** 默认的环境类错误规则。 / Default environment-error rule. */
-const GATE_ENV_DEFAULT = /ECONNREFUSED|getaddrinfo (ENOTFOUND|EAI_AGAIN)|Cannot connect to the Docker daemon|Cannot connect to Podman/;
+/**
+ * 默认的环境类错误规则。除了 Node 的 ECONNREFUSED / getaddrinfo，也认 glibc 解析失败（Python、libpq 等，服务容器停掉后名字就解析不了）、
+ * libpq 的 could not translate host name、Go 的 no such host 和各语言的 Connection refused（整体验收 D5：Python 项目的门槛连不上 Postgres 被当成代码失败、开了 fix 会话）。
+ * The default environment-error rule. Besides Node's ECONNREFUSED / getaddrinfo it matches glibc resolver failures (Python, libpq, etc.: once a service container
+ * stops its name no longer resolves), libpq's could not translate host name, Go's no such host, and every language's Connection refused (acceptance D5: a Python
+ * project's gate that couldn't reach Postgres was treated as a code failure and got a fix session).
+ */
+const GATE_ENV_DEFAULT = /ECONNREFUSED|getaddrinfo (ENOTFOUND|EAI_AGAIN)|Cannot connect to the Docker daemon|Cannot connect to Podman|Name or service not known|Temporary failure in name resolution|could not translate host name|lookup \S+[^\n]*no such host|[Cc]onnection refused/;
 
 /**
  * 门槛输出里第一条环境类错误的那一行（截到 200 个字符），没有返回 null。extra 是项目配置的 gate.envErrorPattern，追加在默认规则之后。
