@@ -1,10 +1,12 @@
 // 产物索引（S11a，#286）：buildDeliveryIndex 把交付状态、产物清单（附校验结论）、失败事件、会话 / 门槛日志
 // 按「票 → 交付 → 尝试」归并成一份只读索引；只读容错（坏行跳过、非数字目录忽略、越出 root 的 manifestPath 不跟）。
+// 传镜像时先补下载 S3 上有、本地缺的尝试，下载失败清掉新建的目录（#343）。
 // Delivery index (S11a, #286): buildDeliveryIndex merges the delivery states, artifact manifests (with their
 // verification verdicts), failure events and session / gate logs into one read-only index by "issue → delivery →
 // attempt"; read-only and tolerant (broken lines skipped, non-numeric directories ignored, a manifestPath escaping
-// root never followed).
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// root never followed). With a mirror, attempts S3 holds and the tree lacks are pulled back first, and a failed
+// download cleans the directory it created (#343).
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -226,6 +228,99 @@ describe("delivery-index", () => {
   it("空 root：没有票、没有事件，不抛", () => {
     const root = tmp();
     expect(buildDeliveryIndex(root)).toEqual({ issues: [], orphanEvents: [] });
+  });
+
+  it("传镜像：S3 上有、本地缺的尝试先补下载，照常进索引并通过校验；已在本地的不调 ensureLocal", () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    // 「S3」：尝试 2 只存在于远端副本里。 / "S3": attempt 2 lives only in the remote copy.
+    const remote = tmp();
+    const remoteDir = dirname(stockAttempt(remote, "12", d, 2));
+    const pulled: string[] = [];
+    const mirror = {
+      list: (issue?: string) => (issue === undefined || issue === "12" ? [{ issue: "12", delivery: d, attempt: 2 }, { issue: "12", delivery: d, attempt: 1 }] : []),
+      ensureLocal: (dir: string) => {
+        pulled.push(dir);
+        cpSync(remoteDir, dir, { recursive: true });
+      },
+    };
+    const idx = buildDeliveryIndex(root, "12", mirror);
+    // 尝试 1 已在本地，不调 ensureLocal（省一次 aws）。 / Attempt 1 is local already, ensureLocal is never called for it (saves an aws run).
+    expect(pulled).toEqual([join(root, ".sandcastle", "artifacts", "12", d, "2")]);
+    const attempts = idx.issues[0].deliveries[0].attempts;
+    expect(attempts.map((a) => a.attempt)).toEqual([1, 2]);
+    expect(attempts[1].dir).toBe(`.sandcastle/artifacts/12/${d}/2`);
+    expect(attempts[1].check).toEqual({ ok: true });
+    expect(attempts[1].manifest?.files.map((f) => f.path)).toEqual(["RESULT.md", "shots/01-login.png"]);
+  });
+
+  it("传镜像：下载回来的尝试照常校验清单，篡改过的报失败", () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    const remote = tmp();
+    const remoteDir = dirname(stockAttempt(remote, "12", d, 2, true));
+    const mirror = {
+      list: () => [{ issue: "12", delivery: d, attempt: 2 }],
+      ensureLocal: (dir: string) => cpSync(remoteDir, dir, { recursive: true }),
+    };
+    const idx = buildDeliveryIndex(root, "12", mirror);
+    expect(idx.issues[0].deliveries[0].attempts.map((a) => a.attempt)).toEqual([2]);
+    expect(idx.issues[0].deliveries[0].attempts[0].check).toEqual({ ok: false, reason: "sha256 mismatch: shots/01-login.png" });
+  });
+
+  it("传镜像：下载失败（清单仍不在）清掉新建的目录，该尝试不进索引；不安全的交付 ID 不拼路径", () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1));
+    saveEvents(root, [ev({ issue: "12", delivery: d, attempt: 1 })]);
+    file(root, join(".sandcastle", "logs", "gate-12-20261129040506.log"), "…\n");
+    const before = snapshot(root);
+    const pulled: string[] = [];
+    const mirror = {
+      list: () => [
+        { issue: "12", delivery: d, attempt: 2 },
+        { issue: "12", delivery: "12-20261129040507", attempt: 3 },
+        { issue: "12", delivery: "../evil", attempt: 1 },
+      ],
+      ensureLocal: (dir: string) => {
+        pulled.push(dir);
+        mkdirSync(dir, { recursive: true });
+      },
+    };
+    const idx = buildDeliveryIndex(root, "12", mirror);
+    expect(idx.issues[0].deliveries.map((x) => x.delivery)).toEqual([d]);
+    expect(idx.issues[0].deliveries[0].attempts.map((a) => a.attempt)).toEqual([1]);
+    // 前两个尝试的目录建了又清（尝试层、交付层各一种）；`../evil` 不调 ensureLocal、不拼路径。
+    // The first two attempts' directories are created and cleaned again (one at the attempt level, one at the delivery level); `../evil` never reaches ensureLocal and is never joined into a path.
+    expect(pulled).toEqual([
+      join(root, ".sandcastle", "artifacts", "12", d, "2"),
+      join(root, ".sandcastle", "artifacts", "12", "12-20261129040507", "3"),
+    ]);
+    expect(existsSync(join(root, ".sandcastle", "artifacts", "evil"))).toBe(false);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("传镜像且传了票号：镜像给出别票的尝试不跟，只补下载本票的", () => {
+    const root = tmp();
+    const remote = tmp();
+    const remoteDir = dirname(stockAttempt(remote, "13", "13-20261129040506", 1));
+    const pulled: string[] = [];
+    const mirror = {
+      list: () => [
+        { issue: "13", delivery: "13-20261129040506", attempt: 1 },
+        { issue: "12", delivery: "12-20261129040506", attempt: 2 },
+      ],
+      ensureLocal: (dir: string) => {
+        pulled.push(dir);
+        cpSync(remoteDir, dir, { recursive: true });
+      },
+    };
+    const idx = buildDeliveryIndex(root, "12", mirror);
+    expect(pulled).toEqual([join(root, ".sandcastle", "artifacts", "12", "12-20261129040506", "2")]);
+    expect(idx.issues.map((i) => i.issue)).toEqual(["12"]);
+    expect(idx.issues[0].deliveries[0].attempts[0].check).toEqual({ ok: true });
   });
 
   it("兜底交付 ID（unknown）不带 ageMs；票号不是数字的事件进 orphanEvents", () => {

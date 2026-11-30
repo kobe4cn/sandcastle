@@ -1,8 +1,9 @@
 // 产物索引（S11a，#286，父票 #214 的决定 1A / 2A / 3A）：把同一张票散在本地几处的数据按「票 → 交付 → 尝试」
 // 归并成一份只读索引，后面的 `sandpipe report` 只读它。数据全部来自既有文件——交付状态
 // `.sandcastle/logs/deliveries/<票>.json`、产物清单 `.sandcastle/artifacts/<票>/<交付>/<尝试>/manifest.json`、
-// 失败事件 `.sandcastle/logs/events.jsonl`、会话与门槛日志 `.sandcastle/logs/*.log`——不写任何文件、不调
-// appendEvent，也不另建状态真相源（ADR 0009：本地状态只记录；ADR 0005：产物只是证据，校验结论不参与判定）。
+// 失败事件 `.sandcastle/logs/events.jsonl`、会话与门槛日志 `.sandcastle/logs/*.log`——只在传了镜像时补下载
+// S3 上有、本地缺的产物目录（下载失败清掉新建的目录），不调 appendEvent，也不另建状态真相源（ADR 0009：本地状态
+// 只记录；ADR 0005：产物只是证据，校验结论不参与判定）。
 // 只读且容错：坏事件行跳过（readEvents）、非数字的票 / 尝试目录忽略、越出 root 的 manifestPath 不跟，
 // 读不回或对不上的一律按「没有」，不抛。
 // The delivery index (S11a, #286, parent #214's decisions 1A / 2A / 3A): one read-only index merging, per
@@ -10,29 +11,21 @@
 // to read and nothing else. Everything comes from existing files — the delivery state
 // `.sandcastle/logs/deliveries/<issue>.json`, the artifact manifests
 // `.sandcastle/artifacts/<issue>/<delivery>/<attempt>/manifest.json`, the failure events
-// `.sandcastle/logs/events.jsonl`, and the session / gate logs `.sandcastle/logs/*.log` — with no file written,
-// no appendEvent call, and no second source of truth (ADR 0009: local state is a record; ADR 0005: artifacts are
-// evidence, their verification verdicts feed no decision). Read-only and tolerant: broken event lines are skipped
+// `.sandcastle/logs/events.jsonl`, and the session / gate logs `.sandcastle/logs/*.log` — writing nothing beyond the
+// mirror backfill (only when a mirror is passed: artifact directories S3 has and the local tree lacks are pulled back,
+// and a failed download's freshly created directory is cleaned up), with no appendEvent call and no second source of
+// truth (ADR 0009: local state is a record; ADR 0005: artifacts are evidence, their verification verdicts feed no
+// decision). Read-only and tolerant: broken event lines are skipped
 // (readEvents), non-numeric issue / attempt directories are ignored, a manifestPath escaping root is never followed,
 // and anything unreadable or mismatching counts as "none", never a throw.
-import { readdirSync, type Dirent } from "node:fs";
+import { existsSync, readdirSync, rmSync, type Dirent } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { ARTIFACTS_DIR, byCodePoint, localArtifactStore, verifyManifest, type Manifest, type ManifestCheck } from "./artifacts.ts";
+import type { ArtifactMirror } from "./artifact-mirror.ts";
+import { ARTIFACTS_DIR, byCodePoint, DIGITS, localArtifactStore, MANIFEST_NAME, safeDelivery, verifyManifest, type Manifest, type ManifestCheck } from "./artifacts.ts";
 import { DELIVERIES_DIR, readDeliveryState, type DeliveryState } from "./delivery-state.ts";
 import { deliveryAgeMs, EVENTS_FILE, type FailureEvent } from "./events.ts";
 import { readEvents } from "./ops.ts";
 
-/** 票号、产物树里的票目录和尝试目录都得是纯数字，别的当垃圾忽略。 / Issue ids and the tree's issue / attempt directories must be plain digits; anything else is ignored as junk. */
-const DIGITS = /^\d+$/;
-/**
- * 交付 ID 必须是单个安全路径段：只许字母数字和 . _ -，且不能是 . 或 ..。事件和状态文件里的 delivery 字段没人校验过，
- * 它会被拼进 store.dir(票, 交付, 尝试)，带 / 或 .. 就能把尝试目录指到 root 外。
- * A delivery id must be a single safe path segment: only letters, digits and . _ -, and never . or ... The delivery
- * field in events and state files is unvalidated and gets joined into store.dir(issue, delivery, attempt), so a / or ..
- * could point the attempt directory outside root.
- */
-const SAFE_DELIVERY = /^[A-Za-z0-9._-]+$/;
-const safeDelivery = (d: string): boolean => SAFE_DELIVERY.test(d) && d !== "." && d !== "..";
 /**
  * 会话日志与门槛日志的文件名里认票号：日志名是「分支名（/ 等换成 -）＋ run 名」，run 名带票号——
  * `implement-<票>-<n>`、`review-<票>-<轮>`、`revise-<票>-<n>`、`re-review-<票>-<kind>`、`fix-<票>`，门槛是
@@ -94,16 +87,21 @@ const listDir = (path: string): Dirent[] => {
  * `deliveries/<票>.json` 的当前状态（状态只记最近一次交付，旧交付从目录树和事件找回来；状态记的
  * manifestPath 落在 root 里且是产物布局的，也照它补出尝试，越出 root 的不跟），然后挂 events.jsonl 的事件
  * （readEvents，坏行已跳过），最后收该票的会话 / 门槛日志。给 issue 时只看那一张票（别票的事件和 orphanEvents
- * 都不进结果）；票按数值序、交付按 ID、尝试按序号排。
+ * 都不进结果）；票按数值序、交付按 ID、尝试按序号排。传镜像时先补下载 S3 上有、本地缺的尝试（不传 issue 会列
+ * 整个桶、全部拉回来——下载回来的目录 mtime 是新的，prune 要再等 14 天才清；下载失败清掉新建的目录，该尝试按
+ * 缺失算），随后照常枚举。
  * Build the delivery index (read-only): enumerate the artifact tree first (`<issue>/<delivery>/<attempt>`, issue and
  * attempt directories plain digits), then merge in the current state from `deliveries/<issue>.json` (it records only
  * the latest delivery, so old ones come back from the tree and the events; a manifestPath the state records also
  * yields its attempt when it sits inside root in the artifact layout, and is never followed outside), then attach the
  * events.jsonl events (readEvents, broken lines already skipped), and finally collect the ticket's session / gate
  * logs. With issue given only that ticket is read (other tickets' events and orphanEvents stay out); issues sort
- * numerically, deliveries by id, attempts by number.
+ * numerically, deliveries by id, attempts by number. With a mirror, attempts S3 holds and the tree lacks are pulled
+ * back first (without an issue the whole bucket is listed and everything comes back; a downloaded directory's mtime is
+ * fresh, so prune waits another 14 days; a failed download cleans the directory it created and the attempt counts as
+ * missing), then enumeration runs as usual.
  */
-export function buildDeliveryIndex(root: string, issue?: string): DeliveryIndex {
+export function buildDeliveryIndex(root: string, issue?: string, mirror?: Pick<ArtifactMirror, "list" | "ensureLocal">): DeliveryIndex {
   const store = localArtifactStore(root);
   const issues = new Map<string, IssueEntry>();
   const issueOf = (id: string): IssueEntry => {
@@ -135,6 +133,38 @@ export function buildDeliveryIndex(root: string, issue?: string): DeliveryIndex 
     }
     return a;
   };
+
+  // 0) S3 镜像补下载：镜像上列出、本地还没有的尝试先拉回来，步骤 1 扫树自然算上；下载失败清掉新建的目录，该尝试
+  //    按缺失算，其余结果与不传镜像完全一致。key 的交付段来自桶，先过纯数字和安全段再拼路径。
+  // 0) Mirror backfill: attempts the mirror lists and the tree lacks are pulled back first, and the tree scan in step 1
+  //    picks them up naturally; a failed download cleans the directory it created and the attempt counts as missing,
+  //    with every other result identical to building without a mirror. A key's delivery segment comes from the bucket,
+  //    so digits and a safe segment are checked before any path is joined.
+  if (mirror) {
+    for (const item of mirror.list(issue)) {
+      if (!DIGITS.test(item.issue) || !DIGITS.test(String(item.attempt)) || !safeDelivery(item.delivery)) continue;
+      // 传了 issue 时别票的尝试不跟（正常镜像按前缀只给这张票，这里是兜底）。 / With an issue given, another ticket's attempts are never followed (a proper mirror narrows by prefix; this is the fallback).
+      if (issue !== undefined && item.issue !== issue) continue;
+      const dir = join(root, ARTIFACTS_DIR, item.issue, item.delivery, String(item.attempt));
+      // 本地已有清单的不动（省一次 aws）。 / One already holding a manifest locally is left alone (saves an aws run).
+      if (existsSync(join(dir, MANIFEST_NAME))) continue;
+      // 记下第一个还不存在的祖先目录：下载失败只删它，别的交付 / 尝试的已有目录不动。
+      // Remember the first ancestor directory not there yet: a failed download removes only it, never existing directories of other deliveries / attempts.
+      let created: string | null = null;
+      for (const p of [join(root, ARTIFACTS_DIR, item.issue), join(root, ARTIFACTS_DIR, item.issue, item.delivery), dir]) {
+        if (!existsSync(p)) {
+          created = p;
+          break;
+        }
+      }
+      try {
+        mirror.ensureLocal(dir);
+      } catch {
+        // 镜像实现自己出错（如产物树里混进同名文件挡住 mkdir）按缺失算，不让建索引抛。 / A mirror error of its own (say a same-named file in the tree blocking mkdir) counts as missing; index building never throws.
+      }
+      if (created !== null && !existsSync(join(dir, MANIFEST_NAME))) rmSync(created, { recursive: true, force: true });
+    }
+  }
 
   // 1) 产物目录树：以它为准枚举交付（状态文件每票只有一份）。 / The artifact tree: deliveries enumerate from it (there's one state file per ticket).
   const base = join(root, ARTIFACTS_DIR);

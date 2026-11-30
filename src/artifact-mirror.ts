@@ -16,7 +16,7 @@
 // inspect backfill lives in #328, report's in #338.
 import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { ARTIFACTS_DIR, MANIFEST_NAME } from "./artifacts.ts";
+import { ARTIFACTS_DIR, DIGITS, MANIFEST_NAME, safeDelivery } from "./artifacts.ts";
 import type { Runner } from "./doctor.ts";
 import type { S3Config } from "./profile.ts";
 import { redactKnown } from "./redact.ts";
@@ -27,15 +27,32 @@ import { trySh } from "./shell.ts";
 const SYNC_TIMEOUT_MS = 2 * 60_000;
 
 /**
- * S3 镜像：upload 把一个产物目录同步上去，ensureLocal 在本地没有清单时把它拉回来。两者的失败都只告警不抛。
- * The S3 mirror: upload syncs an artifact directory up, ensureLocal pulls it back when no manifest is present locally.
- * Failures of either only warn and never throw.
+ * 镜像能力：upload 是写路径用的，交付索引（delivery-index.ts）只取 list / ensureLocal（Pick）。
+ * The mirror capability: upload is for the write paths, while the delivery index (delivery-index.ts) takes only
+ * list / ensureLocal (Pick).
+ */
+export type ArtifactMirror = {
+  /** 把一个产物目录同步上去（写清单后）。 / Syncs one artifact directory up (after a manifest write). */
+  upload(dir: string): void;
+  /** 列出 S3 上已有的尝试（key `<票>/<交付>/<尝试>/manifest.json`；可选按票收窄）。 / The attempts S3 already holds (keys `<issue>/<delivery>/<attempt>/manifest.json`; optionally narrowed to one ticket). */
+  list(issue?: string): { issue: string; delivery: string; attempt: number }[];
+  /** 本地没有清单时把一个产物目录拉回来。 / Pulls an artifact directory back when no manifest is present locally. */
+  ensureLocal(dir: string): void;
+};
+
+/**
+ * S3 镜像：upload 把一个产物目录同步上去，ensureLocal 在本地没有清单时把它拉回来，list 用
+ * `aws s3 ls --recursive` 列出前缀下已有的尝试（可选按票收窄）。失败都只告警不抛；前缀下没有对象（退出码非 0、
+ * 输出为空）不算失败。
+ * The S3 mirror: upload syncs an artifact directory up, ensureLocal pulls one back when no manifest is present
+ * locally, and list enumerates via `aws s3 ls --recursive` the attempts a prefix already holds (optionally narrowed to
+ * one ticket). Failures only warn and never throw; an empty prefix (non-zero exit, no output) is not a failure.
  */
 export function s3Mirror(
   root: string,
   cfg: S3Config,
   run: Runner = (cmd, args) => trySh(cmd, args, SYNC_TIMEOUT_MS),
-): { upload(dir: string): void; ensureLocal(dir: string): void } {
+): ArtifactMirror {
   const base = join(root, ARTIFACTS_DIR);
 
   /** dir 相对 artifacts 根的 key（`<票>/<交付>/<尝试>`）；dir 不在根之下时 null（绝对路径换主机会对不上）。 / The key of dir relative to the artifacts root (`<issue>/<delivery>/<attempt>`); null when dir isn't under the root (absolute paths wouldn't match after a host switch). */
@@ -45,11 +62,14 @@ export function s3Mirror(
     return rel.split(sep).join("/");
   };
 
+  /** prefix 去掉首尾 /（空串表示桶根）。 / The prefix with leading and trailing slashes stripped (empty means the bucket root). */
+  const normPrefix = (): string => cfg.prefix?.replace(/^\/+|\/+$/g, "") ?? "";
+
   /** dir 对应的 S3 地址（尾斜杠留住，sync 才按目录对待）；不在根之下时 null。 / dir's S3 address (the trailing slash kept so sync treats it as a directory); null when not under the root. */
   const uriOf = (dir: string): string | null => {
     const key = keyOf(dir);
     if (key === null) return null;
-    const prefix = cfg.prefix?.replace(/^\/+|\/+$/g, "") ?? "";
+    const prefix = normPrefix();
     return `s3://${cfg.bucket}/${prefix ? `${prefix}/` : ""}${key}/`;
   };
 
@@ -74,6 +94,33 @@ export function s3Mirror(
         return;
       }
       sync(t("上传", "upload"), dir, uri, dir);
+    },
+    list(issue?: string) {
+      const prefix = normPrefix();
+      const uri = `s3://${cfg.bucket}/${prefix ? `${prefix}/` : ""}${issue !== undefined ? `${issue}/` : ""}`;
+      const r = run("aws", ["s3", "ls", uri, "--recursive", ...(cfg.region ? ["--region", cfg.region] : [])]);
+      // 前缀下没有对象时 aws 退出码非 0、输出为空：和 ensureLocal 的「不存在的前缀也返回 0」一样不算失败，不告警。
+      // An empty prefix has aws exit non-zero with no output: not a failure, as with ensureLocal's missing prefix exiting 0 — no warning.
+      if (!r.ok && r.out.trim() !== "") {
+        warn(t(`产物 S3 镜像列前缀失败（${uri}）`, `artifact S3 mirror failed to list the prefix (${uri})`), r.out);
+        return [];
+      }
+      // 每行取最后一列当 key（带空格的 key 拼不回原样，过不了下面的布局检查，按垃圾丢）。
+      // The last column of each line is the key (a key with spaces can't be reassembled and fails the layout check below — junk).
+      const out = new Map<string, { issue: string; delivery: string; attempt: number }>();
+      for (const line of r.out.split("\n")) {
+        let key = line.trim().split(/\s+/).pop() ?? "";
+        if (prefix) {
+          if (!key.startsWith(`${prefix}/`)) continue;
+          key = key.slice(prefix.length + 1);
+        }
+        // 只认恰好 `<票>/<交付>/<尝试>/manifest.json` 四段；票、尝试要纯数字，交付段要能安全拼路径。同一尝试去重。
+        // Only exactly the four segments `<issue>/<delivery>/<attempt>/manifest.json` count; issue and attempt must be plain digits and the delivery segment safe to join into a path. Attempts dedupe.
+        const segs = key.split("/");
+        if (segs.length !== 4 || segs[3] !== MANIFEST_NAME || !DIGITS.test(segs[0]) || !DIGITS.test(segs[2]) || !safeDelivery(segs[1])) continue;
+        out.set(segs.join("/"), { issue: segs[0], delivery: segs[1], attempt: Number(segs[2]) });
+      }
+      return [...out.values()];
     },
     ensureLocal(dir: string): void {
       const uri = uriOf(dir);
