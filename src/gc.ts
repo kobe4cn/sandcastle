@@ -1,19 +1,22 @@
 // gc 命令（S10e，#282：所有权 + 租约 + 回收策略，支持 --dry-run）：清理本工具拥有、无有效运行租约、满足回收
 // 策略的本地资源，不调 forge、不改 GitHub 业务状态。计划（gcPlan）和执行（applyPlan）分开：dry-run 只打印计划，
-// 真实运行先打印同一份计划再执行、不重新扫描，两边看到的候选完全一致。五类候选——容器（orphanContainers 的
-// 所有权判断：名字前缀 + 挂载来源是本仓库）、产物、日志、交付历史、请求文件；后四类都按 14 天（LOG_MAX_AGE_DAYS）
+// 真实运行先打印同一份计划再执行、不重新扫描，两边看到的候选完全一致。六类候选——容器（orphanContainers 的
+// 所有权判断：名字前缀 + 挂载来源是本仓库）、服务容器（S07d、ADR 0011：按 sandpipe.repo / owner / expires
+// label，staleServiceContainers 判定）、产物、日志、交付历史、请求文件；后四类都按 14 天（LOG_MAX_AGE_DAYS）
 // 的 mtime 线，且从不清当前交付的东西。worktree 和 sandcastle/issue-N 分支不在范围（run 的 cleanupClosedIssues
-// 管）；受保护的 src/sandbox/（网络等）不碰（ADR 0008）。读不出的一律按「没有」处理（ADR 0009）。
+// 管）；受保护的 src/sandbox/ 只读它的纯函数，不动网络（ADR 0008）。读不出的一律按「没有」处理（ADR 0009）。
 // The gc command (S10e, #282: ownership + lease + reclaim policy, with --dry-run): reclaims local resources this tool
 // owns, that no valid run lease protects, and that are past the reclaim policy — never contacting the forge or touching
 // GitHub business state. Planning (gcPlan) and execution (applyPlan) are separate: dry-run only prints the plan, a real
-// run prints that same plan before executing it and never rescans, so both see exactly the same candidates. Five
+// run prints that same plan before executing it and never rescans, so both see exactly the same candidates. Six
 // candidate kinds — containers (orphanContainers' ownership test: the name prefix plus mount sources inside this repo),
+// service containers (S07d, ADR 0011: by the sandpipe.repo / owner / expires labels, judged by staleServiceContainers),
 // artifacts, logs, delivery history, request files; the last four all use the 14-day (LOG_MAX_AGE_DAYS) mtime line and
 // never touch a current delivery's files. Worktrees and sandcastle/issue-N branches are out of scope (run's
-// cleanupClosedIssues owns them); the protected src/sandbox/ (networks, …) is untouched (ADR 0008). Anything unreadable
-// counts as "none" (ADR 0009).
+// cleanupClosedIssues owns them); the protected src/sandbox/ contributes only pure functions here, networks untouched
+// (ADR 0008). Anything unreadable counts as "none" (ADR 0009).
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { ARTIFACTS_DIR } from "./artifacts.ts";
 import { DELIVERIES_DIR, listCurrentDeliveries, listDeliveryHistory, readDeliveryState } from "./delivery-state.ts";
@@ -21,6 +24,7 @@ import { listOrphanContainers, type Run } from "./lifecycle.ts";
 import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
 import { CANCEL_REQUESTS_DIR, summarize } from "./ops.ts";
 import { configDir, loadProject } from "./profile.ts";
+import { listServiceContainers, repoHash6, staleServiceContainers } from "./sandbox/services.ts";
 import { trySh } from "./shell.ts";
 import { t } from "./term.ts";
 import type { LeaseDeps } from "./lease.ts";
@@ -31,7 +35,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 一条回收候选：类别、目标（容器名或相对仓库根的路径）、原因。 / One reclaim candidate: its kind, target (a container name or a repo-root-relative path), and reason. */
 export type GcCandidate = {
-  kind: "container" | "artifact" | "log" | "history" | "request";
+  kind: "container" | "service" | "artifact" | "log" | "history" | "request";
   target: string;
   reason: string;
 };
@@ -91,6 +95,49 @@ async function containerCandidates(root: string, valid: boolean, deps: GcDeps): 
   }
   const reason = valid ? t("有效租约下已退出", "exited under a valid lease") : t("无有效租约", "no valid lease");
   return names.map((name) => ({ kind: "container" as const, target: name, reason }));
+}
+
+/**
+ * 服务容器候选（S07d、#317、ADR 0011）：本仓库的共享服务容器里已过 `sandpipe.expires`、或 owner 不是当前进程且
+ * 本仓库没有有效租约的（staleServiceContainers 判定；有有效租约时别的 owner 的不列——删不得）。配置读不到、自定义
+ * 沙箱或 podman 列不出时和容器一类一样打一行跳过（gc 不因此失败）；别的仓库的 label 对不上，天然不进计划。
+ * Service-container candidates (S07d, #317, ADR 0011): among this repo's shared service containers, those past their
+ * `sandpipe.expires` or owned by someone else while the repo has no valid lease (judged by staleServiceContainers;
+ * under a valid lease another owner's aren't listed — not ours to remove). An unreadable config, a custom sandbox or
+ * podman failing to list prints one skip line, as with containers (gc never fails for this); another repo's labels
+ * never match, so they stay out of the plan on their own.
+ */
+async function serviceCandidates(root: string, valid: boolean, now: number, deps: GcDeps): Promise<GcCandidate[]> {
+  let project: { customSandbox: boolean };
+  try {
+    project = await (deps.loadProject ?? (() => loadProject(configDir(root))))();
+  } catch {
+    console.log(t("  ⚠ 跳过服务容器：读不到项目配置。", "  ⚠ Skipping service containers: the project config couldn't be read."));
+    return [];
+  }
+  if (project.customSandbox) {
+    console.log(t("  ⚠ 跳过服务容器：项目配置了自定义沙箱，容器不由本工具管。", "  ⚠ Skipping service containers: the project configures its own sandbox; its containers aren't this tool's."));
+    return [];
+  }
+  const listed = listServiceContainers(deps.run ?? trySh, root);
+  if (listed === null) {
+    console.log(t("  ⚠ 跳过服务容器：podman 列不出容器。", "  ⚠ Skipping service containers: podman can't list containers."));
+    return [];
+  }
+  const stale = staleServiceContainers(listed, {
+    repoHash: repoHash6(root),
+    self: `${process.pid}@${deps.hostname ?? hostname()}`,
+    now,
+    leaseValid: valid,
+  });
+  return stale.map((c) => {
+    const expires = Date.parse(c.labels["sandpipe.expires"] ?? "");
+    return {
+      kind: "service" as const,
+      target: c.name,
+      reason: !Number.isNaN(expires) && expires <= now ? t("已过 sandpipe.expires", "past sandpipe.expires") : t("无有效租约", "no valid lease"),
+    };
+  });
 }
 
 /**
@@ -211,19 +258,22 @@ function requestCandidates(root: string, cutoff: number): GcCandidate[] {
 
 /**
  * 出一次回收计划（纯读，容器以外不执行任何命令）：先按 `summarize` 的租约判断有没有有效的控制进程——有，就只回收
- * 和它不冲突的部分（已退出的本仓库容器、过期日志 / 产物 / 历史 / 请求）；没有（读不出 / 无锁 / pid 已死），本仓库
- * 容器全算孤儿。host 不是本机的租约 `leaseValid` 本来就返回有效。整次只用一个 `now`。
+ * 和它不冲突的部分（已退出的本仓库容器、已过期的服务容器、过期日志 / 产物 / 历史 / 请求）；没有（读不出 / 无锁 /
+ * pid 已死），本仓库容器全算孤儿，别的 owner 的服务容器也进计划。host 不是本机的租约 `leaseValid` 本来就返回有效。
+ * 整次只用一个 `now`。
  * Build one reclaim plan (pure reads; no command runs outside the container part): the lease comes first via
  * `summarize` — a valid control process limits reclaiming to what can't conflict with it (this repo's exited
- * containers, over-aged logs / artifacts / history / requests); without one (unreadable / no lock / a dead pid) all of
- * this repo's containers count as orphans. A lease on another host is already valid per `leaseValid`. One `now` for the
- * whole call.
+ * containers, expired service containers, over-aged logs / artifacts / history / requests); without one (unreadable /
+ * no lock / a dead pid) all of this repo's containers count as orphans and other owners' service containers join the
+ * plan. A lease on another host is already valid per `leaseValid`. One `now` for the whole call.
  */
 export async function gcPlan(root: string, deps: GcDeps = {}): Promise<GcCandidate[]> {
-  const cutoff = (deps.now ?? Date.now()) - LOG_MAX_AGE_DAYS * DAY_MS;
+  const now = deps.now ?? Date.now();
+  const cutoff = now - LOG_MAX_AGE_DAYS * DAY_MS;
   const valid = summarize(root, { lease: deps.lease, hostname: deps.hostname }).lease.valid;
   return [
     ...(await containerCandidates(root, valid, deps)),
+    ...(await serviceCandidates(root, valid, now, deps)),
     ...artifactCandidates(root, cutoff),
     ...logCandidates(root, cutoff),
     ...historyCandidates(root, cutoff),
@@ -232,16 +282,16 @@ export async function gcPlan(root: string, deps: GcDeps = {}): Promise<GcCandida
 }
 
 /**
- * 按计划删（不重新扫描，保证和 dry-run 看到的一致），返回真删掉的 target：容器走 `podman rm -f`（失败不算删掉），
- * 文件 / 目录用 `rmSync(recursive, force)`——并发的主循环先删掉了也不抛。
+ * 按计划删（不重新扫描，保证和 dry-run 看到的一致），返回真删掉的 target：容器和服务容器走 `podman rm -f`
+ * （失败不算删掉），文件 / 目录用 `rmSync(recursive, force)`——并发的主循环先删掉了也不抛。
  * Remove per the plan (no rescan, matching exactly what dry-run listed), returning the targets actually removed:
- * containers go through `podman rm -f` (a failure doesn't count as removed), files / directories through
- * `rmSync(recursive, force)` — silently surviving the case where a concurrent main loop removed them first.
+ * containers and service containers go through `podman rm -f` (a failure doesn't count as removed), files /
+ * directories through `rmSync(recursive, force)` — silently surviving the case where a concurrent main loop removed them first.
  */
 export function applyPlan(root: string, plan: GcCandidate[], deps: GcDeps = {}): string[] {
   const removed: string[] = [];
   for (const c of plan) {
-    if (c.kind === "container") {
+    if (c.kind === "container" || c.kind === "service") {
       if ((deps.run ?? trySh)("podman", ["rm", "-f", c.target], 60_000).ok) removed.push(c.target);
       continue;
     }
@@ -254,6 +304,7 @@ export function applyPlan(root: string, plan: GcCandidate[], deps: GcDeps = {}):
 /** 候选类别在输出里的说法，中英各一份。 / How each candidate kind is labelled in the output, one set per language. */
 const KIND_LABELS: Record<GcCandidate["kind"], [string, string]> = {
   container: ["容器", "container"],
+  service: ["服务容器", "service container"],
   artifact: ["产物", "artifact"],
   log: ["日志", "log"],
   history: ["交付历史", "delivery history"],

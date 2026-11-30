@@ -26,7 +26,7 @@ const help = () =>
                       交付、没结束、在允许恢复的检查点、没在跑——通过才写 resume 请求文件；验证不过退出码 1
   sandpipe report [<票号>]  生成本地 HTML 报告到 .sandcastle/logs/reports/：各次交付与尝试、失败事件、截图与
                       RESULT.md、日志链接（不传票号写 all.html，找不到数据只提示）
-  sandpipe gc [--dry-run]  清理本工具拥有的过期本地资源：容器、产物、日志、交付历史、请求文件（不连平台；
+  sandpipe gc [--dry-run]  清理本工具拥有的过期本地资源：容器、服务容器、产物、日志、交付历史、请求文件（不连平台；
                       --dry-run 只列候选，不删任何东西）
   sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不开票（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
@@ -61,8 +61,8 @@ const help = () =>
   sandpipe report [<issue>]  generate a local HTML report under .sandcastle/logs/reports/: every delivery and
                       attempt, the failure events, screenshots and RESULT.md, log links (writes all.html
                       without an issue; only a note when there is no data)
-  sandpipe gc [--dry-run]  reclaim this tool's stale local resources: containers, artifacts, logs, delivery history,
-                      request files (no forge); --dry-run only lists candidates, removing nothing
+  sandpipe gc [--dry-run]  reclaim this tool's stale local resources: containers, service containers, artifacts, logs,
+                      delivery history, request files (no forge); --dry-run only lists candidates, removing nothing
   sandpipe baseline    run the full gate once against origin/main in a sandbox, report only (when onboarding, see docs/onboarding-checklist.md)
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
@@ -94,11 +94,11 @@ try {
   // 只读运维命令（S10b #279 的 status / runs / inspect、S11b #287 的 report）：动态 import，不加载 main.ts（有顶层副作用）。它们也不连 forge、不读项目配置。
   // cancel（S10c #280）同路动态 import，也不连 forge、不读项目配置，但写一个取消请求文件（.sandcastle/logs/requests/），由控制进程的扫描定时器消费。
   // retry / resume（S10d #281）也同路：同样只写一个请求文件（retry- / resume-<交付 ID>），由控制进程（正在跑的，或下一次 run）在 plan 之前消费。
-  // gc（S10e #282）也同路：本地清理（要 await，它是 async），连不连平台无关、只删本地文件和容器；读不到项目配置时跳过容器这一类。
+  // gc（S10e #282）也同路：本地清理（要 await，它是 async），连不连平台无关、只删本地文件和容器（含 S07d 的遗留服务容器）；读不到项目配置时跳过容器和服务容器这两类。
   // The read-only ops commands (status / runs / inspect from S10b #279, report from S11b #287): dynamically imported, never loading main.ts (top-level side effects). They contact no forge and read no project config either.
   // cancel (S10c #280) is dynamically imported the same way, contacts no forge and reads no project config either, but writes one cancel-request file (.sandcastle/logs/requests/) for the control process's scan timer to consume.
   // retry / resume (S10d #281) take the same path: they too only write one request file (retry- / resume-<delivery id>), consumed by the control process (the running one, or the next run) before plan.
-  // gc (S10e #282) takes the same path: a local cleanup (awaited — it's async), forge-irrelevant, removing only local files and containers; it skips the container kind when the project config can't be read.
+  // gc (S10e #282) takes the same path: a local cleanup (awaited — it's async), forge-irrelevant, removing only local files and containers (S07d's stale service containers included); it skips the container and service-container kinds when the project config can't be read.
   else if (cmd === "status") (await import("./ops.ts")).status(rest);
   else if (cmd === "runs") (await import("./ops.ts")).runs(rest);
   else if (cmd === "inspect") (await import("./ops.ts")).inspect(rest);

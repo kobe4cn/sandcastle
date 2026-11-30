@@ -76,7 +76,7 @@
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { cpus, loadavg } from "node:os";
+import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
@@ -130,7 +130,7 @@ import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandb
 import { phaseCredentials } from "./sandbox/credentials.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
-import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, podmanRun, type RunningServices, type Tenant } from "./sandbox/services.ts";
+import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -3923,6 +3923,46 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 {
   const problem = await servicesProblem(project.gate.services ?? [], probeTcp);
   if (problem) throw new Error(problem);
+}
+// 遗留服务容器回收（S07d、#317、ADR 0011）：拿到运行锁之后、ensureServices 起新容器之前，按 label 认出本仓库遗留的
+// 服务容器并删掉。旧容器还挂在同一张项目网络上、用同样的 postgres / redis 别名，不删的话新沙箱按别名可能解析到旧
+// 容器，新租户认证失败（#330 真实容器验证时发现）。没声明服务也要做：配置里已经去掉的服务对应的旧容器还挂在网络上。
+// 拿到锁就没有别的活属主（acquireRunLock 的规则），leaseValid 按 false 传；owner 在别的主机上的没法判断死活，明确
+// 报错退出，不和它共用项目网络（维护者评论）；podman ps 失败只警告继续（上面的 podmanProblem 已挡过完全不可用）。
+// Stale service-container recovery (S07d, #317, ADR 0011): after the run lock and before ensureServices starts new
+// containers, identify this repo's leftover service containers by label and remove them. The old ones stay on the same
+// project network under the same postgres / redis aliases, and without this a new sandbox can resolve an alias onto an
+// old container and the new tenant fails authentication (found during #330's real-container check). It runs even with
+// no declared services: containers of services since dropped from the config still hang on the network. Holding the
+// lock means no other live owner (acquireRunLock's rule), so leaseValid passes as false; an owner on another host can't
+// be checked for life, so the run aborts with an explicit error instead of sharing the project network with it
+// (maintainer comment); a failed podman ps only warns and continues (podmanProblem above already caught full unavailability).
+if (!project.customSandbox) {
+  const listed = listServiceContainers(trySh, process.cwd());
+  if (listed === null) {
+    console.warn(`  ⚠ ${t("podman 列不出服务容器，跳过遗留回收（不影响运行）。", "podman can't list service containers; stale recovery is skipped (the run is unaffected).")}`);
+  } else {
+    const stale = staleServiceContainers(listed, {
+      repoHash: repoHash6(process.cwd()),
+      self: `${process.pid}@${hostname()}`,
+      now: Date.now(),
+      // 拿到运行锁就说明本仓库没有别的活属主，别的 owner 一律算遗留。 / Holding the run lock means no other live owner in this repo; every other owner counts as stale.
+      leaseValid: false,
+    });
+    // owner 的 host 不是本机：删不得也不能共用网络（那张网上的 postgres / redis 别名会指到它）。 / The owner's host isn't this one: it can't be removed and the network can't be shared (the postgres / redis aliases on it would point at it).
+    const foreign = stale.filter((c) => (c.labels["sandpipe.owner"] ?? "").split("@")[1] !== hostname());
+    if (foreign.length > 0)
+      throw new Error(t(
+        `本仓库的服务容器 ${foreign.map((c) => c.name).join("、")} 的属主在别的主机上，这里删不掉、也不能和它共用项目网络；确认那台机器没有在跑 sandpipe 后手动 podman rm -f 再重试`,
+        `This repo's service containers ${foreign.map((c) => c.name).join(", ")} belong to another host: they can't be removed here and the project network can't be shared with them — after making sure no sandpipe runs on that machine, remove them with podman rm -f by hand and retry`,
+      ));
+    for (const c of stale) await podmanRun(["rm", "-f", c.name]);
+    if (stale.length > 0)
+      console.log(t(
+        `  🧹 已回收 ${stale.length} 个遗留服务容器：${stale.map((c) => c.name).join("、")}`,
+        `  🧹 Reclaimed ${stale.length} stale service container(s): ${stale.map((c) => c.name).join(", ")}`,
+      ));
+  }
 }
 // 共享服务容器（S07b、#315、ADR 0011）：声明 isolation.services 时启动起一套共享容器（网络、label、就绪检查、管理员初始化都在
 // ensureServices 里），起好就 trackContainer 登记，进程退出时统一 podman rm -f。internal 模式接出口网络；default 模式建

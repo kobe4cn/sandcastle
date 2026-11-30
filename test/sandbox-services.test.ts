@@ -8,10 +8,12 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { egressNames } from "../src/sandbox/network.ts";
-import { createTenants, dropTenants, ensureServices, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, type ExecStdin, type RunningServices, type Tenant } from "../src/sandbox/services.ts";
-import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, type ResolvedServices } from "../src/services.ts";
+import { createTenants, dropTenants, ensureServices, listServiceContainers, repoHash6, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, staleServiceContainers, type ExecStdin, type RunningServices, type ServiceContainer, type Tenant } from "../src/sandbox/services.ts";
+import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, tenantName, type ResolvedServices } from "../src/services.ts";
 import { redactKnown } from "../src/redact.ts";
+import type { Run } from "../src/lifecycle.ts";
 import { setTermLanguage } from "../src/term.ts";
+import type { TryResult } from "../src/shell.ts";
 
 const REPO = "/home/x/sandcastle";
 
@@ -280,6 +282,32 @@ describe("createTenants / dropTenants", () => {
     expect(seen[2]).toContain("WITH (FORCE)");
   });
 
+  it("pg 建租户失败时，这个还没建完的租户也回收（角色可能已建好，DROP 带 IF EXISTS 兜底），redis 不碰", async () => {
+    const r = execRig({ container: "pg-c", nth: 1 });
+    const name = tenantName({ repo: REPO, issue: "317", now: T0, rand: "00aa" });
+    await expect(createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })).rejects.toThrow("exec pg-c failed");
+    // 第二次调用是回滚：同一个租户名跑 pgDropSql（DROP DATABASE IF EXISTS … WITH (FORCE) + DROP ROLE IF EXISTS）。
+    // The second call is the rollback: the same tenant name through pgDropSql (DROP DATABASE IF EXISTS … WITH (FORCE) + DROP ROLE IF EXISTS).
+    expect(r.calls.map((c) => c.container)).toEqual(["pg-c", "pg-c"]);
+    expect(r.calls[1]!.input).toBe(pgDropSql(name));
+    expect(r.calls.some((c) => c.container === "rd-c")).toBe(false);
+  });
+
+  it("失败抛的错写明哪个服务、哪一步（建租户），原文附在后面", async () => {
+    const r = execRig({ container: "rd-c", nth: 1 });
+    const err = await createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })
+      .then(() => undefined, (e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("redis");
+    expect(err!.message).toContain("建租户");
+    expect(err!.message).toContain("exec rd-c failed");
+    const pg = execRig({ container: "pg-c", nth: 1 });
+    const err2 = await createTenants(pg.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })
+      .then(() => undefined, (e: unknown) => e as Error);
+    expect(err2!.message).toContain("postgres");
+    expect(err2!.message).toContain("建租户");
+  });
+
   it("dropTenants：单个失败只警告、继续删下一个，不抛错", async () => {
     const calls: { container: string; input: string }[] = [];
     const exec = async (container: string, argv: string[], input: string) => {
@@ -309,5 +337,81 @@ describe("createTenants / dropTenants", () => {
     await dropTenants(async (c, argv, input) => { calls.push({ container: c, argv, input }); return ""; }, RUNNING, [{ kind: "postgres", name: "sp_a", password: "p1", env: {} }]);
     expect(calls[0]!.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
     expect(calls[0]!.input).toBe(pgDropSql("sp_a"));
+  });
+});
+
+describe("repoHash6 / listServiceContainers / staleServiceContainers（S07d 遗留回收）", () => {
+  setTermLanguage("zh");
+  const h = repoHash6(REPO);
+
+  // 假 Run（同步，照 lifecycle.ts 的 Run 类型）：记录参数，ps 给指定输出（false = ps 失败）。 / Fake Run (sync, per lifecycle.ts's Run): records args, ps answers with the given output (false = ps fails).
+  const runRig = (psOut: string | false) => {
+    const calls: string[][] = [];
+    const run: Run = (_cmd: string, args: string[]): TryResult => {
+      calls.push(args);
+      if (args[0] === "ps") return psOut === false ? { ok: false, out: "Cannot connect to Podman" } : { ok: true, out: psOut };
+      return { ok: true, out: "" };
+    };
+    return { calls, run };
+  };
+
+  it("repoHash6：仓库路径的 sha256 前 6 位，和容器名 / label 共用一份", () => {
+    expect(repoHash6(REPO)).toBe(createHash("sha256").update(REPO).digest("hex").slice(0, 6));
+    expect(repoHash6(REPO)).not.toBe(repoHash6("/home/x/other"));
+    expect(repoHash6(REPO)).toBe(serviceContainerName(repoHash6(REPO), "redis", 1).split("-")[2]);
+  });
+
+  it("listServiceContainers：ps 带 -a、--filter label=sandpipe.repo=<h>、--format json", () => {
+    const r = runRig("[]");
+    expect(listServiceContainers(r.run, REPO)).toEqual([]);
+    expect(r.calls[0]).toEqual(["ps", "-a", "--filter", `label=sandpipe.repo=${h}`, "--format", "json"]);
+  });
+
+  it("Names 数组和 Name 字符串都认，Labels 只收 string 值，取不出名字的跳过", () => {
+    const out = JSON.stringify([
+      { Names: ["c-a", "c-a2"], Labels: { "sandpipe.repo": h, "sandpipe.owner": "1@x", port: 5432 } },
+      { Name: "c-b", Labels: { "sandpipe.repo": h } },
+      { Id: "no-name-here", Labels: { "sandpipe.repo": h } },
+    ]);
+    expect(listServiceContainers(runRig(out).run, REPO)).toEqual([
+      { name: "c-a", labels: { "sandpipe.repo": h, "sandpipe.owner": "1@x" } },
+      { name: "c-b", labels: { "sandpipe.repo": h } },
+    ]);
+  });
+
+  it("ps 失败、坏 JSON、非数组都返回 null；podman 的空结果打 null 返回 []", () => {
+    expect(listServiceContainers(runRig(false).run, REPO)).toBeNull();
+    expect(listServiceContainers(runRig("id1\nid2").run, REPO)).toBeNull();
+    expect(listServiceContainers(runRig("{ 坏 JSON").run, REPO)).toBeNull();
+    expect(listServiceContainers(runRig('{"Names":["x"]}').run, REPO)).toBeNull();
+    expect(listServiceContainers(runRig("null").run, REPO)).toEqual([]);
+  });
+
+  it("staleServiceContainers：别的 owner、已过期的算遗留；本进程未过期、别的仓库不算（验收标准 2）", () => {
+    const now = Date.parse("2026-11-30T00:00:00Z");
+    const mine = `${process.pid}@${hostname()}`;
+    const cs: ServiceContainer[] = [
+      { name: "other-owner", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@other" } },
+      { name: "expired", labels: { "sandpipe.repo": h, "sandpipe.owner": mine, "sandpipe.expires": "2026-11-29T00:00:00Z" } },
+      { name: "mine-live", labels: { "sandpipe.repo": h, "sandpipe.owner": mine, "sandpipe.expires": "2026-12-31T00:00:00Z" } },
+      { name: "mine-no-expiry", labels: { "sandpipe.repo": h, "sandpipe.owner": mine } },
+      { name: "no-owner", labels: { "sandpipe.repo": h } },
+      { name: "other-repo", labels: { "sandpipe.repo": "zzzzzz", "sandpipe.owner": "999@other" } },
+    ];
+    // 无有效租约：别的 owner（含没有 owner label 的）和已过期的都算。 / No valid lease: other owners (a missing owner label counts) and the expired one are all stale.
+    expect(staleServiceContainers(cs, { repoHash: h, self: mine, now, leaseValid: false }).map((c) => c.name))
+      .toEqual(["other-owner", "expired", "no-owner"]);
+    // 有效租约：别的 owner 不列（删不得），只剩已过期的。 / With a valid lease other owners stay out (not ours to remove); only the expired one remains.
+    expect(staleServiceContainers(cs, { repoHash: h, self: mine, now, leaseValid: true }).map((c) => c.name))
+      .toEqual(["expired"]);
+    // expires 解析不出按没过期（fail-closed）：自己的留着，别的 owner 仍按 owner 一条判遗留。 / An unparsable expiry counts as not expired (fail-closed): ours stays, another owner's is still stale by the owner rule alone.
+    expect(staleServiceContainers(
+      [{ name: "bad-date", labels: { "sandpipe.repo": h, "sandpipe.owner": mine, "sandpipe.expires": "下周二" } }],
+      { repoHash: h, self: mine, now, leaseValid: false },
+    )).toEqual([]);
+    expect(staleServiceContainers(
+      [{ name: "bad-date-other", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@other", "sandpipe.expires": "下周二" } }],
+      { repoHash: h, self: mine, now, leaseValid: false },
+    ).map((c) => c.name)).toEqual(["bad-date-other"]);
   });
 });

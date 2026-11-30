@@ -14,6 +14,7 @@ import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts"
 import { applyPlan, gc, gcPlan } from "../src/gc.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath, type Run } from "../src/lifecycle.ts";
+import { repoHash6 } from "../src/sandbox/services.ts";
 import type { TryResult } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -92,6 +93,25 @@ const inspectOut = (root: string): string =>
     `postgres|running|${root}/data,`,
     `sandcastle-6|created|${root}/.git,`,
   ].join("\n");
+
+// 服务容器一路的假 Run（S07d、#317）：ps --format json 给构造的服务容器表，其余照 fakeRun（不带 json 的 ps 仍回 id1\nid2）。
+// The service-container lane's fake Run (S07d, #317): a ps --format json answers with the fabricated service table; everything else matches fakeRun (a ps without json still gets id1\nid2).
+const svcRun = (services: string, rms: string[] = []): Run => {
+  const base = fakeRun("", rms);
+  return (cmd: string, args: string[]): TryResult =>
+    args[0] === "ps" && args.includes("json") ? { ok: true, out: services } : base(cmd, args);
+};
+
+// 本仓库四个服务容器 + 别的仓库一个：别的 owner（无 expires）、别的 owner 且已过期、自己的（无 expires）、自己的且未过期（未来的 expires）。
+// This repo's four service containers plus another repo's one: another owner (no expires), another owner past expiry, ours (no expires), ours with a future expires.
+const svcOut = (h: string, self: string, now: number): string =>
+  JSON.stringify([
+    { Names: [`sandpipe-svc-${h}-postgres-999`], Labels: { "sandpipe.repo": h, "sandpipe.owner": "999@here" } },
+    { Names: [`sandpipe-svc-${h}-redis-998`], Labels: { "sandpipe.repo": h, "sandpipe.owner": "998@here", "sandpipe.expires": new Date(now - 3600_000).toISOString() } },
+    { Names: [`sandpipe-svc-${h}-postgres-${process.pid}`], Labels: { "sandpipe.repo": h, "sandpipe.owner": self } },
+    { Names: [`sandpipe-svc-${h}-redis-${process.pid}`], Labels: { "sandpipe.repo": h, "sandpipe.owner": self, "sandpipe.expires": new Date(now + 3600_000).toISOString() } },
+    { Names: ["sandpipe-svc-zzzzzz-postgres-7"], Labels: { "sandpipe.repo": "zzzzzz", "sandpipe.owner": "7@here" } },
+  ]);
 
 /** 建一个有有效格式租约、两票当前状态和五类候选 / 非候选文件的 root。 / Build a root with a valid-format lease, two tickets' current states, and candidate / non-candidate files of all five kinds. */
 const seeded = (): string => {
@@ -204,6 +224,34 @@ describe("gcPlan：回收策略（验收标准 1）", () => {
     expect(containers[0]?.reason).toBe("有效租约下已退出");
   });
 
+  it("service 候选：无有效租约时别的 owner 的服务容器进计划（过期的另有原因），自己的和别的仓库的不进（验收标准 2）", async () => {
+    const root = tempDir(); // 没有 run.lock：读不到租约 = 无有效租约
+    const now = Date.now();
+    const h = repoHash6(root);
+    const plan = await gcPlan(root, {
+      ...deps({ alive: () => false }), now,
+      run: svcRun(svcOut(h, `${process.pid}@here`, now)),
+      loadProject: async () => ({ customSandbox: false }),
+    });
+    const services = plan.filter((c) => c.kind === "service");
+    expect(services.map((c) => c.target).sort()).toEqual([`sandpipe-svc-${h}-postgres-999`, `sandpipe-svc-${h}-redis-998`].sort());
+    expect(services.map((c) => c.reason).sort()).toEqual(["已过 sandpipe.expires", "无有效租约"].sort());
+  });
+
+  it("service 候选：有效租约时只列已过期的服务容器，别的 owner 的不进（验收标准 2）", async () => {
+    const root = seeded();
+    const now = Date.now();
+    const h = repoHash6(root);
+    const plan = await gcPlan(root, {
+      ...deps(), now,
+      run: svcRun(svcOut(h, `${process.pid}@here`, now)),
+      loadProject: async () => ({ customSandbox: false }),
+    });
+    const services = plan.filter((c) => c.kind === "service");
+    expect(services.map((c) => c.target)).toEqual([`sandpipe-svc-${h}-redis-998`]);
+    expect(services[0]?.reason).toBe("已过 sandpipe.expires");
+  });
+
   it("loadProject 抛错或 customSandbox：跳过容器（打印一行原因，不进计划、不抛）", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const broken = await gcPlan(seeded(), { ...deps(), loadProject: async () => { throw new Error("找不到 sandcastle.config.ts"); } });
@@ -259,6 +307,38 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
     expect(text).toContain(".sandcastle/logs/implement-12-1.log");
     expect(text).toContain("sandcastle-2");
     expect(text).not.toContain("无有效租约"); // 有效租约下 reason 是「有效租约下已退出」
+  });
+
+  it("gc --dry-run：服务容器只列不删，假 Run 没收到 rm（验收标准 2）", async () => {
+    const root = tempDir();
+    const now = Date.now();
+    const h = repoHash6(root);
+    const rms: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await gc(["--dry-run"], root, {
+      ...deps({ alive: () => false }), now,
+      run: svcRun(svcOut(h, `${process.pid}@here`, now), rms),
+      loadProject: async () => ({ customSandbox: false }),
+    });
+    expect(rms).toEqual([]);
+    const text = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(text).toContain(`sandpipe-svc-${h}-postgres-999`);
+    expect(text).toContain("服务容器");
+  });
+
+  it("gc 真实运行：服务容器走 podman rm -f、打印清理数（验收标准 2）", async () => {
+    const root = tempDir();
+    const now = Date.now();
+    const h = repoHash6(root);
+    const rms: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await gc([], root, {
+      ...deps({ alive: () => false }), now,
+      run: svcRun(svcOut(h, `${process.pid}@here`, now), rms),
+      loadProject: async () => ({ customSandbox: false }),
+    });
+    expect(rms.sort()).toEqual([`sandpipe-svc-${h}-postgres-999`, `sandpipe-svc-${h}-redis-998`].sort());
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("已清理 2/2");
   });
 
   it("gc 真实运行：容器走 podman rm -f、文件真删、当前交付和数据文件保留、打印清理数（验收标准 2）", async () => {
