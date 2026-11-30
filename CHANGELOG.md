@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.12
+
+升级注意：
+- 升级前先停掉正在跑的控制进程：review / re-review 提示词新增 `{{TICKET_CONTEXT}}` 占位符，旧进程读到新提示词会报错。
+- review / re-review 改由编排器注入票、评论和 PR 意见，代拍板评论由编排器代发；会话里不再需要 forge token，可以用新增的 `runPolicy.credentials.deny` 拿掉（新 onboard 的配置默认就拿掉）。
+- 新增 `isolation.services`（postgres / redis 共享容器 + 每票租户）；不声明时行为不变。
+
 - 每票租户、env 注入、沙箱内可达检查与交付结束删除（S07c、#210 之三、ADR 0011）：声明了 `isolation.services` 时，build、rebaseAndMerge、main 兜底检查在建沙箱前给每个声明的服务建一个新租户（`src/sandbox/services.ts` 的 `createTenants`：postgres 建同名库和 LOGIN 角色、redis 建 ACL 用户和键前缀，SQL / ACL 文本经 stdin 进容器、argv 里没有密码；租户名 `sp_<仓库哈希>_<票号>_<UTC 时间戳>_<4 位 hex>`，密码随机、只存内存、`registerSecret` 登记脱敏），连接串并进沙箱 env（项目 `isolation.env(runId)` 的值后并、优先，项目可覆盖），租户名记进本地交付状态的 `services` 字段（main 兜底检查不写；rebase 是追加）；沙箱建好后、装依赖前从沙箱内部对每个服务的 host:port 做 TCP 可达检查（`src/services.ts` 的 `reachScript`，5 秒超时，连不上抛 `GateEnvError`、带 ECONNREFUSED，按「服务连不上」定时重跑、打 stuck，不进 fix 会话）；交付结束时先删租户再回收（`dropTenants`，单个失败只警告，残留随共享容器在进程退出时消失）。没声明服务时行为逐字不变。docs/config 中英同步。（closes #316）
 
 - docs/config 中英两份 `runPolicy` 一行补「边界」：runPolicy 降低的是单机误操作和凭据泄露风险，不是强多租户隔离，doctor 带 ⚠ 和标不支持 / 未验证的项就是还没落实的部分（M1 出口第 5 条，refs #222）。
