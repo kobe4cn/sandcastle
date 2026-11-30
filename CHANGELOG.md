@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 受保护路径的放行收紧：票实现指引里的 `- **Protected**` 只是声明，票还要带 `sandcastle:allow-protected` 标签、且是有写权限的人（不是 agent 身份）打的才自动合并；否则照旧留 PR，评论说明声明了哪些、怎么确认。之前 prep 写进指引就放行，受保护路径不再保证有人看过（整体验收 H2 发现）。
+
 ## 0.3.18
 
 - `sandpipe doctor` 的访问清单补上测试服务：声明了 `isolation.services` 的 postgres / redis 各列一行，写明镜像、实例模式、每票账号能碰到的范围和注入的环境变量（整体验收 C1 发现）。

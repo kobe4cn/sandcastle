@@ -401,6 +401,7 @@ export type Labels = {
   readyForHuman: string;
   needsTriage: string;
   trusted: string;
+  allowProtected: string;
 };
 
 export const DEFAULT_LABELS: Labels = {
@@ -418,6 +419,7 @@ export const DEFAULT_LABELS: Labels = {
   readyForHuman: "ready-for-human",
   needsTriage: "needs-triage", // 票作者没有写权限，等有写权限的人确认（脚本自动建标签） / Ticket author lacks write access; waiting for a maintainer (created by the pipeline)
   trusted: "sandcastle:trusted", // 有写权限的人确认过这张票可以交给 Sandcastle（脚本自动建标签） / A maintainer confirmed the ticket can go to Sandcastle (created by the pipeline)
+  allowProtected: "sandcastle:allow-protected", // 有写权限的人确认指引里 `- **Protected**` 列的受保护路径可以自动合并（脚本自动建标签） / A maintainer confirmed the protected paths listed in the guide may auto-merge (created by the pipeline)
 };
 
 /** 项目配置文件里用：只做类型检查，原样返回。 / For project config files: type checking only, returns its argument unchanged. */

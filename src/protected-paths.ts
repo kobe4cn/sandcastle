@@ -48,6 +48,19 @@ const covers = (a: string, file: string) => (a.endsWith("/") ? file.startsWith(a
 const isAllowed = (file: string, allowed: string[]) => allowed.some((a) => covers(a, file));
 
 /**
+ * 指引里的 `- **Protected**` 项只是声明；要有人确认（票带 allow-protected 标签，且标签是有写权限的人、不是 agent 打的）才真正放行（验收 H2）。
+ * 没确认时返回 pending（声明了但没生效的项），留 PR 时提示人可以怎么做。actorOk 只在带标签时才调用（省一次 timeline），出错由调用方按没确认处理。
+ * The guide's `- **Protected**` entries are only a declaration; they take effect once a human confirms them (the ticket carries the allow-protected label,
+ * applied by someone with write access rather than the agent) (acceptance H2). Unconfirmed entries come back as pending so the leave-for-human reason
+ * can say what to do. actorOk is called only when the label is present (saving a timeline call); callers treat its errors as unconfirmed.
+ */
+export function grantedProtected(body: string, labelled: boolean, actorOk: () => boolean): { allowed: string[]; pending: string[] } {
+  const listed = allowedProtected(body);
+  if (listed.length === 0) return { allowed: [], pending: [] };
+  return labelled && actorOk() ? { allowed: listed, pending: [] } : { allowed: [], pending: listed };
+}
+
+/**
  * 把命中分成票允许的和仍要挡的，各自保持原顺序。
  * Split hits into those the ticket allows and those still blocked, each in the original order.
  */

@@ -64,13 +64,14 @@ const LABEL_META: Record<keyof Labels, [color: string, zh: string, en: string]> 
   readyForHuman: ["e4e669", "需要人来做", "Needs a human"],
   needsTriage: ["d876e3", "票的作者没有写权限，等有写权限的人确认", "Ticket author lacks write access; waiting for a maintainer"],
   trusted: ["0e8a16", "有写权限的人确认过这张票可以交给 Sandcastle", "A maintainer confirmed this ticket can go to Sandcastle"],
+  allowProtected: ["b60205", "有写权限的人确认指引里列的受保护路径可以自动合并", "A maintainer confirmed the protected paths listed in the guide may auto-merge"],
 };
 
 /**
  * 流水线第一次用到时自己建（main.ts 里 ensureLabel），缺了不算问题。
  * Created by the pipeline when first needed (ensureLabel in main.ts), so missing ones aren't a problem.
  */
-const AUTO_LABELS: (keyof Labels)[] = ["flaky", "mainBroken", "waitingMain", "merging", "reviewed", "needsTriage", "trusted"];
+const AUTO_LABELS: (keyof Labels)[] = ["flaky", "mainBroken", "waitingMain", "merging", "reviewed", "needsTriage", "trusted", "allowProtected"];
 
 const firstLine = (s: string) => s.trim().split("\n")[0] ?? "";
 
