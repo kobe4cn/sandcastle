@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.14
+
 - 修 0.3.13 每张票一开工就失败（`Overlapping env keys between agent provider and sandbox provider`）：@ai-hero/sandcastle 0.14 起 agent 与沙箱两边的 env 不许有同名键，上下文预算和项目 env 改为只走容器级 env；prep 的沙箱补上上下文预算
 
 ## 0.3.13
