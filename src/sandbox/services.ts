@@ -21,6 +21,7 @@ import {
 } from "../services.ts";
 import { redactKnown, registerSecret } from "../redact.ts";
 import { t } from "../term.ts";
+import type { Run } from "../lifecycle.ts";
 import { egressNames, type NetworkMode } from "./network.ts";
 
 /**
@@ -49,6 +50,73 @@ export function serviceContainerName(repoHash6: string, kind: ServiceKind, pid: 
  */
 export function serviceLabels(repoHash6: string, kind: ServiceKind, pid: number): Record<string, string> {
   return { "sandpipe.repo": repoHash6, "sandpipe.owner": `${pid}@${hostname()}`, "sandpipe.service": kind };
+}
+
+/** 仓库路径的 sha256 前 6 位：容器名（serviceContainerName）和 `sandpipe.repo` label 共用，gc 和启动回收都按它认本仓库的容器。 / The first 6 hex of the repo path's sha256: shared by container names (serviceContainerName) and the `sandpipe.repo` label; gc and startup recovery both recognize this repo's containers by it. */
+export function repoHash6(hostRepoPath: string): string {
+  return createHash("sha256").update(hostRepoPath).digest("hex").slice(0, 6);
+}
+
+/** 一个服务容器的最小画像：容器名 + label，回收判定只用这两样。 / A service container's minimal portrait: name plus labels — all recovery judgments need just these two. */
+export type ServiceContainer = { name: string; labels: Record<string, string> };
+
+/**
+ * 按归属 label 列出本仓库的服务容器（S07d、ADR 0011）：`podman ps -a --filter label=sandpipe.repo=<h> --format json`。
+ * Run 是 lifecycle.ts 的同步执行器（gc 复用它跑 podman，别和本文件异步的 Podman 混）。ps 失败、JSON 解析不了或不是
+ * 数组返回 null（调用方区别「查不到」和「没有」）；podman 对空结果打 `null`，按没有返回 `[]`。名字认 `Names` 数组里
+ * 第一个字符串或 `Name` 字符串（两版输出都见过），取不出名字的项跳过；`Labels` 只收 string 值。
+ * List this repo's service containers by their ownership label (S07d, ADR 0011): `podman ps -a --filter
+ * label=sandpipe.repo=<h> --format json`. Run is lifecycle.ts's synchronous runner (gc reuses it for podman; don't mix it
+ * with this file's async Podman). A failed ps, an unparsable JSON or a non-array returns null (so the caller can tell
+ * "couldn't list" from "none"); podman prints `null` for an empty result, which counts as none (`[]`). The name is the
+ * first string of `Names` or the `Name` string (both output shapes have been seen), items without one are skipped, and
+ * `Labels` keeps only its string values.
+ */
+export function listServiceContainers(run: Run, hostRepoPath: string): ServiceContainer[] | null {
+  const r = run("podman", ["ps", "-a", "--filter", `label=sandpipe.repo=${repoHash6(hostRepoPath)}`, "--format", "json"], 60_000);
+  if (!r.ok) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(r.out);
+  } catch {
+    return null;
+  }
+  if (parsed === null) return [];
+  if (!Array.isArray(parsed)) return null;
+  const out: ServiceContainer[] = [];
+  for (const item of parsed) {
+    if (typeof item !== "object" || item === null) continue;
+    const rec: Record<string, unknown> = item;
+    const name = Array.isArray(rec.Names) ? rec.Names.find((n): n is string => typeof n === "string") : undefined;
+    const final = name ?? (typeof rec.Name === "string" ? rec.Name : undefined);
+    if (final === undefined) continue;
+    const labels: Record<string, string> = {};
+    if (typeof rec.Labels === "object" && rec.Labels !== null) {
+      for (const [k, v] of Object.entries(rec.Labels as Record<string, unknown>)) {
+        if (typeof v === "string") labels[k] = v;
+      }
+    }
+    out.push({ name: final, labels });
+  }
+  return out;
+}
+
+/**
+ * 纯函数：这批容器里哪些算本仓库的遗留（S07d、#317、ADR 0011）——`sandpipe.repo` 对得上本仓库，且满足任一条：
+ * 带 `sandpipe.expires`（ISO 时间）且已过 `now`；或 owner 不是当前进程、且本仓库没有有效租约（删不得的就不列，
+ * 调用方决定怎么报）。expires 解析不出按没过期留着（fail-closed）。别的仓库的一律不碰。
+ * Pure: which of these containers count as this repo's leftovers (S07d, #317, ADR 0011) — `sandpipe.repo` matches this
+ * repo and either it carries an `sandpipe.expires` (ISO) already past `now`, or its owner isn't the current process while
+ * the repo has no valid lease (what mustn't be removed isn't listed; the caller decides how to report that). An unparsable
+ * expiry counts as not expired (fail-closed). Another repo's containers are never touched.
+ */
+export function staleServiceContainers(containers: readonly ServiceContainer[], o: { repoHash: string; self: string; now: number; leaseValid: boolean }): ServiceContainer[] {
+  return containers.filter((c) => {
+    if (c.labels["sandpipe.repo"] !== o.repoHash) return false;
+    const expires = Date.parse(c.labels["sandpipe.expires"] ?? "");
+    if (!Number.isNaN(expires) && expires <= o.now) return true;
+    return c.labels["sandpipe.owner"] !== o.self && !o.leaseValid;
+  });
 }
 
 /**
@@ -141,7 +209,7 @@ const startServices = async (podman: Podman, o: EnsureServicesOptions): Promise<
   const network = serviceNetwork(o.hostRepoPath, o.networkMode);
   await podman(["network", "exists", network]).catch(() =>
     podman(["network", "create", ...(o.networkMode === "internal" ? ["--internal"] : []), network]));
-  const repoHash = createHash("sha256").update(o.hostRepoPath).digest("hex").slice(0, 6);
+  const repoHash = repoHash6(o.hostRepoPath);
   const exec = o.exec ?? execStdin;
   const containers: RunningServices["containers"] = {};
   for (const kind of ["postgres", "redis"] as const satisfies readonly ServiceKind[]) {
