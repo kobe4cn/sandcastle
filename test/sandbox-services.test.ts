@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { egressNames } from "../src/sandbox/network.ts";
-import { createTenants, dropTenants, ensureServices, listServiceContainers, repoHash6, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, staleServiceContainers, type ExecStdin, type RunningServices, type ServiceContainer, type Tenant } from "../src/sandbox/services.ts";
+import { createTenants, dropTenants, ensureServices, listServiceContainers, perTicketContainerName, perTicketLabels, repoHash6, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, staleServiceContainers, type ExecStdin, type RunningServices, type ServiceContainer, type Tenant } from "../src/sandbox/services.ts";
 import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, tenantName, type ResolvedServices } from "../src/services.ts";
 import { redactKnown } from "../src/redact.ts";
 import type { Run } from "../src/lifecycle.ts";
@@ -221,13 +221,18 @@ describe("createTenants / dropTenants", () => {
     };
     return { calls, exec };
   };
+  // 共享路径不该碰 podman（起容器是 perTicket 的事）：守门的假实现，被调就抛。
+  // The shared path must not touch podman (starting containers is perTicket's job): a guard fake that throws when called.
+  const noPodman = async (): Promise<string> => {
+    throw new Error("podman 不该被调");
+  };
 
   it("两张票并行建租户：名字 / 库 / 角色 / 前缀两两不同，env 键名一致（假 podman 下的逻辑层断言）", async () => {
     const a = execRig();
     const b = execRig();
     const [ta, tb] = await Promise.all([
-      createTenants(a.exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa" }),
-      createTenants(b.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" }),
+      createTenants(a.exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa", podman: noPodman }),
+      createTenants(b.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa", podman: noPodman }),
     ]);
     expect(ta.map((t) => t.name)).not.toEqual(tb.map((t) => t.name));
     expect(ta.map((t) => t.name).sort()).toEqual(tb.map((t) => t.name).sort().map((n) => n.replace("317", "316")));
@@ -242,7 +247,7 @@ describe("createTenants / dropTenants", () => {
 
   it("SQL 和 ACL 经 stdin 传入：psql 带 ON_ERROR_STOP 跑 pgTenantSql，redis 的 stdin 首行是 AUTH sp_admin …，argv 里不含任何密码", async () => {
     const r = execRig();
-    const tenants = await createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "beef" });
+    const tenants = await createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "beef", podman: noPodman });
     expect(r.calls).toHaveLength(2);
     const pg = r.calls.find((c) => c.container === "pg-c")!;
     expect(pg.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
@@ -262,7 +267,7 @@ describe("createTenants / dropTenants", () => {
 
   it("只声明 redis 时跳过 postgres", async () => {
     const r = execRig();
-    const tenants = await createTenants(r.exec, RUNNING, { redis: BOTH.redis! }, { repo: REPO, issue: "316", now: T0, rand: "00aa" });
+    const tenants = await createTenants(r.exec, RUNNING, { redis: BOTH.redis! }, { repo: REPO, issue: "316", now: T0, rand: "00aa", podman: noPodman });
     expect(tenants.map((t) => t.kind)).toEqual(["redis"]);
     expect(r.calls.map((c) => c.container)).toEqual(["rd-c"]);
   });
@@ -274,7 +279,7 @@ describe("createTenants / dropTenants", () => {
       seen.push(`${c} ${input.split("\n")[0]}`);
       return r.exec(c, argv, input);
     };
-    await expect(createTenants(exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa" })).rejects.toThrow("exec rd-c failed");
+    await expect(createTenants(exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa", podman: noPodman })).rejects.toThrow("exec rd-c failed");
     // 先建 pg，失败后删 pg（DROP DATABASE WITH (FORCE) 打头）。 / Postgres first, dropped after the redis failure (DROP DATABASE WITH (FORCE) leads).
     expect(seen[0]).toContain("pg-c CREATE ROLE");
     expect(seen[1]).toContain("rd-c AUTH");
@@ -285,7 +290,7 @@ describe("createTenants / dropTenants", () => {
   it("pg 建租户失败时，这个还没建完的租户也回收（角色可能已建好，DROP 带 IF EXISTS 兜底），redis 不碰", async () => {
     const r = execRig({ container: "pg-c", nth: 1 });
     const name = tenantName({ repo: REPO, issue: "317", now: T0, rand: "00aa" });
-    await expect(createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })).rejects.toThrow("exec pg-c failed");
+    await expect(createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa", podman: noPodman })).rejects.toThrow("exec pg-c failed");
     // 第二次调用是回滚：同一个租户名跑 pgDropSql（DROP DATABASE IF EXISTS … WITH (FORCE) + DROP ROLE IF EXISTS）。
     // The second call is the rollback: the same tenant name through pgDropSql (DROP DATABASE IF EXISTS … WITH (FORCE) + DROP ROLE IF EXISTS).
     expect(r.calls.map((c) => c.container)).toEqual(["pg-c", "pg-c"]);
@@ -295,14 +300,14 @@ describe("createTenants / dropTenants", () => {
 
   it("失败抛的错写明哪个服务、哪一步（建租户），原文附在后面", async () => {
     const r = execRig({ container: "rd-c", nth: 1 });
-    const err = await createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })
+    const err = await createTenants(r.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa", podman: noPodman })
       .then(() => undefined, (e: unknown) => e as Error);
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).toContain("redis");
     expect(err!.message).toContain("建租户");
     expect(err!.message).toContain("exec rd-c failed");
     const pg = execRig({ container: "pg-c", nth: 1 });
-    const err2 = await createTenants(pg.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa" })
+    const err2 = await createTenants(pg.exec, RUNNING, BOTH, { repo: REPO, issue: "317", now: T0, rand: "00aa", podman: noPodman })
       .then(() => undefined, (e: unknown) => e as Error);
     expect(err2!.message).toContain("postgres");
     expect(err2!.message).toContain("建租户");
@@ -319,7 +324,7 @@ describe("createTenants / dropTenants", () => {
     const orig = console.warn;
     console.warn = (m?: unknown) => warns.push(String(m));
     try {
-      await dropTenants(exec, RUNNING, [
+      await dropTenants(noPodman, exec, RUNNING, [
         { kind: "postgres", name: "sp_a", password: "p1", env: {} },
         { kind: "redis", name: "sp_b", password: "p2", env: {} },
       ]);
@@ -334,7 +339,7 @@ describe("createTenants / dropTenants", () => {
 
   it("dropTenants：pg 的 DROP SQL 经 stdin 跑 pgDropSql", async () => {
     const calls: { container: string; argv: string[]; input: string }[] = [];
-    await dropTenants(async (c, argv, input) => { calls.push({ container: c, argv, input }); return ""; }, RUNNING, [{ kind: "postgres", name: "sp_a", password: "p1", env: {} }]);
+    await dropTenants(noPodman, async (c, argv, input) => { calls.push({ container: c, argv, input }); return ""; }, RUNNING, [{ kind: "postgres", name: "sp_a", password: "p1", env: {} }]);
     expect(calls[0]!.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
     expect(calls[0]!.input).toBe(pgDropSql("sp_a"));
   });
@@ -413,5 +418,237 @@ describe("repoHash6 / listServiceContainers / staleServiceContainers（S07d 遗�
       [{ name: "bad-date-other", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@other", "sandpipe.expires": "下周二" } }],
       { repoHash: h, self: mine, now, leaseValid: false },
     ).map((c) => c.name)).toEqual(["bad-date-other"]);
+  });
+});
+
+describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
+  setTermLanguage("zh");
+  beforeEach(() => resetServicesForTest());
+  // 固定时间点（UTC 2026-11-29 12:34:56），租户名和 expires 可预期。 / A fixed moment (UTC 2026-11-29 12:34:56) so tenant names and expiry are predictable.
+  const T0 = new Date(Date.UTC(2026, 10, 29, 12, 34, 56));
+  const hash6 = createHash("sha256").update(REPO).digest("hex").slice(0, 6);
+  const PG_PER: ResolvedServices = { postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "DATABASE_URL" } };
+  const RD_PER: ResolvedServices = { redis: { image: "redis:7-alpine", mode: "perTicket", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" } };
+  const RD_SHARED = { image: "redis:7-alpine", mode: "shared" as const, envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" };
+
+  // perTicket 的组合假件：podman 管 run / rm / 就绪轮询 / logs，exec 管 stdin（管理员初始化、建删租户）；
+  // fail 让某个容器第 n 次 stdin 失败（容器名里带 kind，按 contains 匹配）。
+  // Combined fakes for perTicket: podman answers run / rm / readiness polls / logs, exec answers stdin (admin init,
+  // tenant create/drop); fail makes one container's nth stdin call throw (container names carry the kind, matched by contains).
+  const rig = (fail?: { contains: string; nth: number }) => {
+    const calls: string[][] = [];
+    const execCalls: { container: string; argv: string[]; input: string }[] = [];
+    const events: string[] = [];
+    const podman = async (args: string[]): Promise<string> => {
+      calls.push(args);
+      if (args[0] === "network" && args[1] === "exists") throw new Error("missing");
+      if (args[0] === "run") {
+        events.push(`run ${args[3]}`);
+        return "cid";
+      }
+      if (args[0] === "rm") {
+        events.push(`rm ${args[2]}`);
+        return "";
+      }
+      if (args[0] === "exec") {
+        events.push(`poll ${args[1]} ${args[2]}`);
+        if (args[2] === "redis-cli") return "PONG\n";
+        return "";
+      }
+      if (args[0] === "logs") return "BOOT FAIL: bad config line1\nline2\n";
+      return "";
+    };
+    const exec = async (container: string, argv: string[], input: string) => {
+      execCalls.push({ container, argv, input });
+      events.push(`stdin ${container} ${argv[0]}`);
+      if (fail && container.includes(fail.contains) && execCalls.filter((c) => c.container.includes(fail.contains)).length >= fail.nth) {
+        throw new Error(`exec ${container} failed`);
+      }
+      return "";
+    };
+    return { calls, execCalls, events, podman, exec, sleep: async () => {} };
+  };
+
+  it("perTicketContainerName / perTicketLabels：名字带租户名，label 是共享三个加 issue / tenant / expires（ticketS 缺省按 6 小时 + 1 小时余量）", () => {
+    const name = tenantName({ repo: REPO, issue: "318", now: T0, rand: "00aa" });
+    expect(perTicketContainerName(hash6, "postgres", name)).toBe(`sandpipe-svc-${hash6}-postgres-${name}`);
+    expect(perTicketLabels(hash6, "postgres", 4321, { issue: "318", tenant: name, now: T0 })).toEqual({
+      "sandpipe.repo": hash6,
+      "sandpipe.owner": `4321@${hostname()}`,
+      "sandpipe.service": "postgres",
+      "sandpipe.issue": "318",
+      "sandpipe.tenant": name,
+      "sandpipe.expires": "2026-11-29T19:34:56.000Z",
+    });
+    // 配了 ticketS 就用它：1 小时 + 1 小时余量。 / With ticketS set it's used: 1 hour plus the 1-hour grace.
+    expect(perTicketLabels(hash6, "redis", 4321, { issue: "318", tenant: name, now: T0, ticketS: 3600 })["sandpipe.expires"]).toBe("2026-11-29T14:34:56.000Z");
+  });
+
+  it("容器名长度：4 位票号和 main 正好 63 字节（DNS 单段上限），不超", () => {
+    for (const issue of ["1234", "main"]) {
+      const name = tenantName({ repo: REPO, issue, now: T0, rand: "00aa" });
+      const cname = perTicketContainerName(hash6, "postgres", name);
+      expect(cname.length).toBeLessThanOrEqual(63);
+      expect(cname.length).toBe(63);
+    }
+  });
+
+  it("ensureServices 混用时只起 shared 的容器，perTicket 的跳过但网络照建", async () => {
+    const r = rig();
+    const rs = await ensureServices(r.podman, { hostRepoPath: REPO, services: { postgres: PG_PER.postgres!, redis: RD_SHARED }, networkMode: "default", exec: r.exec, sleep: r.sleep });
+    expect(rs.network).toBe(serviceNetwork(REPO, "default"));
+    expect(Object.keys(rs.containers)).toEqual(["redis"]);
+    expect(r.calls.some((c) => c[0] === "run" && c.includes("postgres:17-alpine"))).toBe(false);
+  });
+
+  it("ensureServices 全是 perTicket 时只建网络、containers 为空但返回值有值（main 靠它决定建不建租户）", async () => {
+    const r = rig();
+    const rs = await ensureServices(r.podman, { hostRepoPath: REPO, services: PG_PER, networkMode: "default", exec: r.exec, sleep: r.sleep });
+    expect(rs).toEqual({ network: serviceNetwork(REPO, "default"), containers: {} });
+    expect(r.calls).toContainEqual(["network", "create", serviceNetwork(REPO, "default")]);
+    expect(r.calls.some((c) => c[0] === "run")).toBe(false);
+  });
+
+  it("混用：只为 perTicket 的服务起容器（名字、六个 label、expires、无 --network-alias、onCreated 在轮询之前），shared 的照旧走共享容器", async () => {
+    const name = tenantName({ repo: REPO, issue: "316", now: T0, rand: "beef" });
+    const cname = perTicketContainerName(hash6, "postgres", name);
+    const r = rig();
+    const tenants = await createTenants(r.exec, { network: "n1", containers: { redis: { name: "rd-c", host: "redis", adminPassword: "rd-admin-pw" } } }, { postgres: PG_PER.postgres!, redis: RD_SHARED }, {
+      repo: REPO, issue: "316", now: T0, rand: "beef", podman: r.podman, sleep: r.sleep, onCreated: (n) => r.events.push(`created ${n}`),
+    });
+    const pg = tenants.find((t) => t.kind === "postgres")!;
+    const rd = tenants.find((t) => t.kind === "redis")!;
+    expect(pg.container).toBe(cname);
+    // env 的 host 是容器名（不用别名）；shared 的 redis 租户没有 container、host 还是别名。 / The env's host is the container name (no alias); the shared redis tenant has no container and keeps the alias.
+    expect(pg.env.DATABASE_URL).toContain(`@${cname}:5432/${name}`);
+    expect(rd.container).toBeUndefined();
+    expect(rd.env.REDIS_URL).toContain("@redis:6379");
+    // run 参数：名字、网络、不打 --network-alias、六个 label（expires 用固定 now 算）、镜像最后。
+    // Run arguments: name, network, no --network-alias, the six labels (expires computed from the fixed now), image last.
+    const pgRun = r.calls.find((c) => c[0] === "run")!;
+    expect(pgRun.slice(0, 6)).toEqual(["run", "-d", "--name", cname, "--network", "n1"]);
+    expect(pgRun.join(" ")).not.toContain("--network-alias");
+    expect(pgRun).toContain(`sandpipe.repo=${hash6}`);
+    expect(pgRun).toContain(`sandpipe.owner=${process.pid}@${hostname()}`);
+    expect(pgRun).toContain("sandpipe.service=postgres");
+    expect(pgRun).toContain("sandpipe.issue=316");
+    expect(pgRun).toContain(`sandpipe.tenant=${name}`);
+    expect(pgRun).toContain("sandpipe.expires=2026-11-29T19:34:56.000Z");
+    expect(pgRun.at(-1)).toBe("postgres:17-alpine");
+    // onCreated 在 run 之后、就绪轮询之前（退出时统一删，没就绪也会被清）。 / onCreated runs after run and before the readiness poll.
+    expect(r.events.indexOf(`created ${cname}`)).toBeGreaterThan(r.events.indexOf(`run ${cname}`));
+    expect(r.events.indexOf(`created ${cname}`)).toBeLessThan(r.events.indexOf(`poll ${cname} pg_isready`));
+    // 管理员初始化和建租户都在这个容器里做：先 pgInitSql 再 pgTenantSql。 / Admin init and tenant creation both happen in this container: pgInitSql first, then pgTenantSql.
+    const inits = r.execCalls.filter((c) => c.container === cname);
+    expect(inits).toHaveLength(2);
+    expect(inits[0]!.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
+    expect(inits[0]!.input).toBe(pgInitSql());
+    expect(inits[1]!.input).toBe(pgTenantSql(name, pg.password));
+    // shared 的 redis 照旧：AUTH 用共享容器的管理员密码，租户 ACL 送到 rd-c。 / Shared redis as before: AUTH with the shared container's admin password, tenant ACL to rd-c.
+    const rdCall = r.execCalls.find((c) => c.container === "rd-c")!;
+    expect(rdCall.input.split("\n")[0]).toBe("AUTH sp_admin rd-admin-pw");
+    expect(rdCall.input.split("\n").slice(1).join("\n")).toBe(redisTenantAcl(name, rd.password));
+    // 管理员密码登记脱敏、租户密码不进任何 argv。 / The admin password is registered for redaction and tenant passwords never hit argv.
+    const adminPw = pgRun[pgRun.indexOf("-e") + 1]!.slice("POSTGRES_PASSWORD=".length);
+    expect(redactKnown(adminPw)).not.toBe(adminPw);
+    for (const t of tenants) {
+      for (const c of r.calls) expect(c.join(" ")).not.toContain(t.password);
+      for (const c of r.execCalls) expect(c.argv.join(" ")).not.toContain(t.password);
+      expect(redactKnown(t.password)).not.toBe(t.password);
+    }
+  });
+
+  it("全是 perTicket：running.containers 为空也照建（tenant 的 env host 是各自的容器名，redis 的 AUTH 用这个容器自己的管理员密码）", async () => {
+    const name = tenantName({ repo: REPO, issue: "318", now: T0, rand: "00aa" });
+    const pgC = perTicketContainerName(hash6, "postgres", name);
+    const rdC = perTicketContainerName(hash6, "redis", name);
+    const r = rig();
+    const tenants = await createTenants(r.exec, { network: "n1", containers: {} }, { ...PG_PER, ...RD_PER }, {
+      repo: REPO, issue: "318", now: T0, rand: "00aa", podman: r.podman, sleep: r.sleep,
+    });
+    expect(tenants.map((t) => t.container)).toEqual([pgC, rdC]);
+    expect(tenants[0]!.env.DATABASE_URL).toContain(`@${pgC}:5432/`);
+    expect(tenants[1]!.env.REDIS_URL).toContain(`@${rdC}:6379`);
+    // 两个容器各跑一次 run，名字互不相同。 / One run per container, names all distinct.
+    expect(r.calls.filter((c) => c[0] === "run").map((c) => c[3])).toEqual([pgC, rdC]);
+    // redis 的管理员初始化（redisInitAcl）和租户 AUTH 用同一个密码——这个容器自己的 sp_admin。 / Redis's admin init (redisInitAcl) and the tenant AUTH share one password — this container's own sp_admin.
+    const redisStdin = r.execCalls.filter((c) => c.container === rdC);
+    expect(redisStdin).toHaveLength(2);
+    const initPw = redisStdin[0]!.input.split("\n")[0]!.split(" >")[1]!.split(" ")[0]!;
+    expect(redisStdin[0]!.input).toBe(redisInitAcl(initPw));
+    expect(redisStdin[1]!.input).toBe(`AUTH sp_admin ${initPw}\n${redisTenantAcl(name, tenants[1]!.password)}`);
+    expect(redactKnown(initPw)).not.toBe(initPw);
+  });
+
+  it("dropTenants：perTicket 租户直接 rm -f 容器（不走 DROP），shared 的照旧走 stdin；rm 失败只警告、继续删下一个", async () => {
+    const r = rig();
+    const warns: string[] = [];
+    const orig = console.warn;
+    console.warn = (m?: unknown) => warns.push(String(m));
+    try {
+      await dropTenants(r.podman, r.exec, { network: "n1", containers: { postgres: { name: "pg-c", host: "postgres", adminPassword: "pg-admin-pw" } } }, [
+        { kind: "postgres", name: "sp_per", password: "p1", env: {}, container: "per-c" },
+        { kind: "postgres", name: "sp_shared", password: "p2", env: {} },
+      ]);
+    } finally {
+      console.warn = orig;
+    }
+    expect(r.calls).toContainEqual(["rm", "-f", "per-c"]);
+    expect(r.execCalls.map((c) => c.container)).toEqual(["pg-c"]);
+    expect(r.execCalls[0]!.input).toBe(pgDropSql("sp_shared"));
+    // rm -f 失败：警告一次，清理走到底。 / An rm -f failure warns once and cleanup still runs to the end.
+    const r2 = rig();
+    const failing: typeof r2.podman = async (args) => {
+      if (args[0] === "rm") throw new Error("no such container");
+      return r2.podman(args);
+    };
+    const warns2: string[] = [];
+    console.warn = (m?: unknown) => warns2.push(String(m));
+    try {
+      await dropTenants(failing, r2.exec, { network: "n1", containers: {} }, [{ kind: "redis", name: "sp_per2", password: "p3", env: {}, container: "per-c2" }]);
+    } finally {
+      console.warn = orig;
+    }
+    expect(warns2.length).toBe(1);
+    expect(warns2[0]).toContain("sp_per2");
+  });
+
+  it("回滚：第二个服务（perTicket）建租户失败时，先删正在起的容器、已建好的按逆序删（都是 rm -f，不走 DROP），并抛错", async () => {
+    const name = tenantName({ repo: REPO, issue: "317", now: T0, rand: "00aa" });
+    const pgC = perTicketContainerName(hash6, "postgres", name);
+    const rdC = perTicketContainerName(hash6, "redis", name);
+    const r = rig({ contains: "redis", nth: 2 });
+    await expect(createTenants(r.exec, { network: "n1", containers: {} }, { ...PG_PER, ...RD_PER }, {
+      repo: REPO, issue: "317", now: T0, rand: "00aa", podman: r.podman, sleep: r.sleep,
+    })).rejects.toThrow("建租户");
+    // 逆序：redis 的容器最先删（最新），pg 的随后；回收是整容器 rm -f，没有 DROP 语句。 / Reverse: redis's container first (the newest), then pg's; recovery removes whole containers, no DROP statements.
+    expect(r.events.filter((e) => e.startsWith("rm "))).toEqual([`rm ${rdC}`, `rm ${pgC}`]);
+    expect(r.execCalls.some((c) => c.input.includes("DROP"))).toBe(false);
+  });
+
+  it("回滚：perTicket 容器没就绪（60 秒超时）时也删掉，错误带日志尾部", async () => {
+    const name = tenantName({ repo: REPO, issue: "317", now: T0, rand: "00aa" });
+    const pgC = perTicketContainerName(hash6, "postgres", name);
+    const r = rig();
+    const never: typeof r.podman = async (args) => {
+      if (args[0] === "exec") throw new Error("not ready");
+      return r.podman(args);
+    };
+    await expect(createTenants(r.exec, { network: "n1", containers: {} }, PG_PER, {
+      repo: REPO, issue: "317", now: T0, rand: "00aa", podman: never, sleep: r.sleep,
+    })).rejects.toThrow(/60 秒[\s\S]*BOOT FAIL/);
+    expect(r.events).toContain(`rm ${pgC}`);
+  });
+
+  it("staleServiceContainers：perTicket 容器到期后被列进回收（验收标准 3），没到期的不算", () => {
+    const now = Date.parse("2026-11-30T00:00:00Z");
+    const mine = `${process.pid}@${hostname()}`;
+    // now - 8h 建的容器，expires 是 now - 1h：已过期。 / Built at now - 8h with expires at now - 1h: already past.
+    const expired = perTicketLabels(hash6, "postgres", process.pid, { issue: "318", tenant: "sp_x", now: new Date(now - 8 * 3600_000) });
+    const live = perTicketLabels(hash6, "redis", process.pid, { issue: "318", tenant: "sp_y", now: new Date(now - 1000) });
+    expect(staleServiceContainers(
+      [{ name: "expired-per", labels: expired }, { name: "live-per", labels: live }],
+      { repoHash: hash6, self: mine, now, leaseValid: true },
+    ).map((c) => c.name)).toEqual(["expired-per"]);
   });
 });

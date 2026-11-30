@@ -376,7 +376,13 @@ async function testEnv(runId: string): Promise<{ env: Record<string, string>; te
   const projectEnv = project.isolation.env(runId);
   const services = project.isolation.services;
   if (!runningServices || !hasDeclaredServices(services)) return { env: projectEnv, tenants: [] };
-  const tenants = await createTenants(execStdin, runningServices, services, { repo: process.cwd(), issue: runId, now: new Date() });
+  const tenants = await createTenants(execStdin, runningServices, services, {
+    repo: process.cwd(), issue: runId, now: new Date(),
+    // perTicket 实例（S07e）由 podmanRun 按票起，起好就 trackContainer 登记（退出时统一删，没就绪也清）；expires 按单票时长算。
+    // A perTicket instance (S07e) is started per ticket by podmanRun and tracked with trackContainer right away (removed on exit
+    // even when it never became ready); expires follows the per-ticket duration.
+    podman: podmanRun, onCreated: trackContainer, ticketS: TIMEOUTS.ticketS,
+  });
   return { env: { ...Object.assign({}, ...tenants.map((tn) => tn.env)), ...projectEnv }, tenants };
 }
 async function dropTenantsQuietly(runId: string, tenants: readonly Tenant[]) {
@@ -386,7 +392,7 @@ async function dropTenantsQuietly(runId: string, tenants: readonly Tenant[]) {
   // With no tenants (no services declared) this does nothing.
   if (!runningServices || tenants.length === 0) return;
   try {
-    await dropTenants(execStdin, runningServices, tenants);
+    await dropTenants(podmanRun, execStdin, runningServices, tenants);
   } catch (e) {
     console.warn(t(`  ⚠ #${runId} 删租户出错：`, `  ⚠ #${runId} dropping tenants failed: `) + String(e).slice(0, 500));
   }
@@ -619,7 +625,7 @@ async function pristine(sandbox: Sandbox): Promise<boolean> {
   const status = await sandbox.exec("git status --porcelain").catch(() => undefined);
   return ahead?.exitCode === 0 && ahead.stdout.trim() === "0" && status?.exitCode === 0 && status.stdout.trim() === "";
 }
-async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate"): Promise<void> {
+async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate", tenants: readonly Tenant[] = []): Promise<void> {
   // 上游只在传了 hooks 时才设置 safe.directory（sandbox.run 自己也会设），rebase 的 git merge-base 和门槛都在任何 run 之前就跑 git，去掉 hooks 后得自己补。
   // Upstream sets safe.directory only when hooks are passed (sandbox.run sets it too); rebase's git merge-base and the gate run git before any run, so it must be set here once hooks are gone.
   await sandbox.exec(`git config --global --add safe.directory "$PWD"`);
@@ -631,7 +637,12 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   // command line through shellQuote and contains no single quotes). Unreachable throws GateEnvError: the message carries ECONNREFUSED
   // (matched by TRANSIENT / gate environment errors), so it reruns on a timer and goes stuck like any unreachable gate service — no fix session.
   if (runningServices) {
-    const targets = Object.values(runningServices.containers).map((c) => ({ host: c.host, port: SERVICE_PORTS[c.host] }));
+    // perTicket 实例（S07e）的 host 是容器名（不打别名），target 从本次建好的租户取，沙箱里一样做 TCP 检查。
+    // A perTicket instance's host (S07e) is the container name (no alias): its targets come from this run's tenants, and the same TCP check runs for them.
+    const targets = [
+      ...Object.values(runningServices.containers).map((c) => ({ host: c.host, port: SERVICE_PORTS[c.host] })),
+      ...tenants.flatMap((tn) => tn.container === undefined ? [] : [{ host: tn.container, port: SERVICE_PORTS[tn.kind] }]),
+    ];
     const probe = await sandbox.exec(`node -e ${shellQuote(reachScript(targets))}`);
     if (probe.exitCode !== 0) {
       throw new GateEnvError(`${M.serviceUnreachable(targets.map((x) => `${x.host}:${x.port}`).join(", "))} ${probe.stderr.trim()}`.trimEnd());
@@ -1764,7 +1775,7 @@ async function build(issue: Issue) {
   const usage: UsageRecord[] = [];
   const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn);
   try {
-    await prepareSandbox(sandbox, issue.id, "build");
+    await prepareSandbox(sandbox, issue.id, "build", tenants);
     // 交付开始（S08a，#258）：读一次宿主机写的评论，交付标记（startDelivery）和评审恢复（resumeReviewed）共用，不多打一次接口。
     // 读失败时两边都当没有标记：照常开新交付、照常恢复判断，不挡 build。
     // Delivery start (S08a, #258): read the host's comments once, shared by the delivery marks (startDelivery) and
@@ -2224,7 +2235,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。 / The conflict-resolving rebase session is bound by the stage limit too (S03, #206).
     const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }), { stageS: TIMEOUTS.stageS });
     opened = sandbox;
-    await prepareSandbox(sandbox, issue.id, "rebase");
+    await prepareSandbox(sandbox, issue.id, "rebase", ts);
     const behind = await sandbox.exec(`git merge-base --is-ancestor ${BASE_REF} HEAD`);
     if (behind.exitCode === 0) {
       return { ok: false, reason: M.rebaseNotBehind(BASE_REF) };
@@ -3183,7 +3194,7 @@ async function fullGateAt(sha: string): Promise<ExecResult> {
     sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }),
   );
   try {
-    await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate");
+    await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
     return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback").catch(fallbackGateResult);
   } finally {
@@ -3981,10 +3992,14 @@ let runningServices: RunningServices | undefined; // 留给 S07c（每票租户�
       networkMode: project.runPolicy.network?.mode ?? "default",
       onCreated: trackContainer,
     });
-    console.log(t(
-      `  🐳 共享服务容器就绪：${Object.keys(runningServices.containers).join("、")}，网络 ${runningServices.network}`,
-      `  🐳 Shared service containers ready: ${Object.keys(runningServices.containers).join(", ")}, network ${runningServices.network}`,
-    ));
+    // 只列 shared 容器（perTicket 的不起在这里）；有 perTicket 服务时注明它们按票起。 / List shared containers only (perTicket ones don't start here); note perTicket services when declared.
+    const shared = Object.keys(runningServices.containers);
+    const perTicket = (["postgres", "redis"] as const).filter((k) => services[k]?.mode === "perTicket");
+    let line: string;
+    if (shared.length > 0) line = t(`  🐳 共享服务容器就绪：${shared.join("、")}，网络 ${runningServices.network}`, `  🐳 Shared service containers ready: ${shared.join(", ")}, network ${runningServices.network}`);
+    else line = t(`  🐳 服务网络就绪：${runningServices.network}`, `  🐳 Services network ready: ${runningServices.network}`);
+    if (perTicket.length > 0) line += t(`；perTicket 服务（${perTicket.join("、")}）每票单独起容器、交付结束删除`, `; perTicket services (${perTicket.join(", ")}) start one container per ticket, removed when the delivery ends`);
+    console.log(line);
   }
 }
 // 每轮预检（#62 之二）量磁盘的路径：容器存储的 GraphRoot 启动时取一次（每轮都起 podman info 太贵），之后循环里复用。

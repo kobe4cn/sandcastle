@@ -5,6 +5,11 @@
 // 每票租户（S07c）也在这里：createTenants / dropTenants 按票建删租户（pg 的库加角色、redis 的 ACL 用户），SQL / ACL 文本同样经 stdin。
 // Per-ticket tenants (S07c) also live here: createTenants / dropTenants create and drop a ticket's tenants (postgres database plus role,
 // redis ACL user), with the SQL / ACL texts fed via stdin the same way.
+// 每票独立实例（S07e、#318）也在这里：mode 为 perTicket 的服务不起共享容器，而是 createTenants 每次建租户时单独起一个容器
+//（名字带租户名、label 加 issue / tenant / expires），就绪和管理员初始化都在这个容器里做，交付结束时整个容器 rm -f。
+// Per-ticket instances (S07e, #318) live here too: a service with mode "perTicket" gets no shared container — createTenants starts
+// one container per tenant instead (name carries the tenant name, labels add issue / tenant / expires), readiness and admin init
+// happen in that container, and the whole container is removed when the delivery ends.
 //
 // Shared service containers (S07b, part of #210; ADR 0011, in the protected src/sandbox/ directory per ADR 0008): at control-process
 // startup, one container per declared service, attached to the project network (internal joins the egress internal network; default
@@ -50,6 +55,26 @@ export function serviceContainerName(repoHash6: string, kind: ServiceKind, pid: 
  */
 export function serviceLabels(repoHash6: string, kind: ServiceKind, pid: number): Record<string, string> {
   return { "sandpipe.repo": repoHash6, "sandpipe.owner": `${pid}@${hostname()}`, "sandpipe.service": kind };
+}
+
+/** 单票时长的默认值（runPolicy.timeouts.ticketS 没配时）：6 小时。 / The default per-ticket duration when runPolicy.timeouts.ticketS is unset: 6 hours. */
+const DEFAULT_TICKET_S = 6 * 3600;
+/** perTicket 容器 expires 的余量：单票时长之上再加 1 小时，免得门槛跑满整票时长的票刚交付完容器就成遗留。 / The grace on a perTicket container's expires: 1 hour on top of the ticket duration, so a ticket that runs its full length doesn't leave a stale container the moment the delivery ends. */
+const EXPIRES_GRACE_S = 3600;
+
+/** perTicket 实例的容器名：`sandpipe-svc-<仓库哈希6>-<kind>-<租户名>`，沙箱用容器名当主机名访问（不打 --network-alias，两票的别名不会撞）。4 位票号或 main 正好 63 字节（DNS 单段上限），更长的票号会超。 / A perTicket instance's container name: `sandpipe-svc-<repo hash 6>-<kind>-<tenant>`; sandboxes reach it by the container name as host (no --network-alias, so two tickets never collide on one). A 4-digit issue or "main" lands exactly on 63 bytes (the DNS label limit); longer issues overflow. */
+export function perTicketContainerName(repoHash6: string, kind: ServiceKind, tenant: string): string {
+  return `sandpipe-svc-${repoHash6}-${kind}-${tenant}`;
+}
+
+/** perTicket 实例的 label：共享那三个（serviceLabels）之外再加 issue、tenant、expires——expires 是 now + 单票时长（ticketS，缺省 6 小时）+ 1 小时余量的 ISO 时间，到期后 staleServiceContainers 把它列进回收。 / A perTicket instance's labels: the three shared ones (serviceLabels) plus issue, tenant and expires — expires is the ISO time at now + the ticket duration (ticketS, 6 hours by default) + a 1-hour grace, and staleServiceContainers lists the container for recovery once past it. */
+export function perTicketLabels(repoHash6: string, kind: ServiceKind, pid: number, o: { issue: string; tenant: string; now: Date; ticketS?: number }): Record<string, string> {
+  return {
+    ...serviceLabels(repoHash6, kind, pid),
+    "sandpipe.issue": o.issue,
+    "sandpipe.tenant": o.tenant,
+    "sandpipe.expires": new Date(o.now.getTime() + ((o.ticketS ?? DEFAULT_TICKET_S) + EXPIRES_GRACE_S) * 1000).toISOString(),
+  };
 }
 
 /** 仓库路径的 sha256 前 6 位：容器名（serviceContainerName）和 `sandpipe.repo` label 共用，gc 和启动回收都按它认本仓库的容器。 / The first 6 hex of the repo path's sha256: shared by container names (serviceContainerName) and the `sandpipe.repo` label; gc and startup recovery both recognize this repo's containers by it. */
@@ -127,10 +152,10 @@ export function staleServiceContainers(containers: readonly ServiceContainer[], 
  * service by the kind as host name), one --label per label, one -e per env entry (postgres's POSTGRES_PASSWORD goes through here); redis
  * replaces the default command with the no-persistence `redis-server --save "" --appendonly no` (test data dies with the container instead of landing in an image-layer volume).
  */
-export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: string; network: string; labels: Record<string, string>; env: Record<string, string> }): string[] {
+export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: string; network: string; labels: Record<string, string>; env: Record<string, string>; /** 打 --network-alias <kind>（shared 的默认）：沙箱里用 kind 当 DNS 主机名访问；perTicket 用容器名访问，传 false 不打别名，免得两票的别名冲突。 / Emits --network-alias <kind> (the shared default): sandboxes reach a shared container by the kind as DNS host; a perTicket instance is reached by its container name and passes false so two tickets never collide on an alias. */ alias?: boolean }): string[] {
   return [
     "run", "-d", "--name", o.name,
-    "--network", o.network, "--network-alias", o.kind,
+    "--network", o.network, ...(o.alias === false ? [] : ["--network-alias", o.kind]),
     ...Object.entries(o.labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]),
     ...Object.entries(o.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     o.image,
@@ -138,7 +163,7 @@ export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: stri
   ];
 }
 
-/** 一次成功启动后的服务：network 是它们和沙箱同接的网络，containers 按服务种类给容器名、DNS 主机名（= --network-alias）和管理员密码。 / The services after one successful start: network is the one they share with sandboxes; containers maps each kind to its name, DNS host (= --network-alias) and admin password. */
+/** 一次成功启动后的服务：network 是它们和沙箱同接的网络，containers 按服务种类给容器名、DNS 主机名（= --network-alias）和管理员密码（只列 shared 的；perTicket 的实例由 createTenants 按票起、不在这里）。 / The services after one successful start: network is the one they share with sandboxes; containers maps each kind to its name, DNS host (= --network-alias) and admin password (shared ones only — a perTicket instance is started per ticket by createTenants and isn't listed here). */
 export type RunningServices = { network: string; containers: Partial<Record<ServiceKind, { name: string; host: ServiceKind; adminPassword: string }>> };
 
 /** ensureServices 的选项；exec / sleep / onCreated 注入以便测试。 / ensureServices options; exec / sleep / onCreated are injected for tests. */
@@ -165,12 +190,15 @@ let started: Promise<RunningServices> | undefined;
 
 /**
  * 确保共享服务容器就绪，每个进程只跑一次（写法照 ensureEgress）：建网络（缺了才建，internal 建 --internal 的——这时
- * ensureEgress 还没跑过），每个声明的服务先 `rm -f` 同名容器再 run、onCreated、轮询就绪、经 stdin 做管理员初始化。
+ * ensureEgress 还没跑过），每个声明为 shared 的服务先 `rm -f` 同名容器再 run、onCreated、轮询就绪、经 stdin 做管理员初始化；
+ * 声明为 perTicket 的服务在这里跳过（每票的容器由 createTenants 起），全是 perTicket 时只建网络、containers 为空但返回值有值。
  * 失败时清掉缓存的 Promise，下次调用重试。管理员密码 newPassword 生成、只存内存、registerSecret 登记脱敏。
  * Make sure the shared service containers are up, once per process (mirroring ensureEgress): create the network if missing
- * (--internal in internal mode — ensureEgress hasn't run yet at that point), and for each declared service `rm -f` the same-named
- * container, run it, call onCreated, poll readiness, then run admin init via stdin. On failure the cached Promise is dropped so the
- * next call retries. Admin passwords come from newPassword, live in memory only and are registered with registerSecret for redaction.
+ * (--internal in internal mode — ensureEgress hasn't run yet at that point), and for each service declared shared `rm -f` the
+ * same-named container, run it, call onCreated, poll readiness, then run admin init via stdin; a service declared perTicket is
+ * skipped here (its containers are started by createTenants per ticket), and an all-perTicket config only creates the network,
+ * returning a value with empty containers. On failure the cached Promise is dropped so the next call retries. Admin passwords
+ * come from newPassword, live in memory only and are registered with registerSecret for redaction.
  */
 export function ensureServices(podman: Podman, o: EnsureServicesOptions): Promise<RunningServices> {
   started ??= startServices(podman, o).catch((e: unknown) => {
@@ -214,7 +242,10 @@ const startServices = async (podman: Podman, o: EnsureServicesOptions): Promise<
   const containers: RunningServices["containers"] = {};
   for (const kind of ["postgres", "redis"] as const satisfies readonly ServiceKind[]) {
     const cfg = o.services[kind];
-    if (cfg === undefined) continue;
+    // perTicket 的服务不在这里起（这里每进程只跑一次、起容器却是每票的事）：createTenants 建租户时单独起，网络照建。
+    // A perTicket service doesn't start here (this runs once per process while instances are per ticket): createTenants starts
+    // one per tenant, but the network is still created.
+    if (cfg === undefined || cfg.mode === "perTicket") continue;
     const adminPassword = newPassword();
     registerSecret(adminPassword);
     const name = serviceContainerName(repoHash, kind, process.pid);
@@ -276,41 +307,77 @@ export function execStdin(container: string, argv: string[], input: string): Pro
   });
 }
 
-/** 一个建好的每票租户（S07c、ADR 0011）：name 是租户名（pg 的库和角色、redis 的 ACL 用户同名），password 只在内存里，env 是进沙箱的连接变量。 / One created per-ticket tenant (S07c, ADR 0011): name is the tenant name (the postgres database and role, the redis ACL user — all the same), password memory-only, env the connection variables for the sandbox. */
-export type Tenant = { kind: ServiceKind; name: string; password: string; env: Record<string, string> };
+/** 一个建好的每票租户（S07c、ADR 0011）：name 是租户名（pg 的库和角色、redis 的 ACL 用户同名），password 只在内存里，env 是进沙箱的连接变量；perTicket 的实例（S07e）另有 container——dropTenants 见它直接 rm -f 整个容器。 / One created per-ticket tenant (S07c, ADR 0011): name is the tenant name (the postgres database and role, the redis ACL user — all the same), password memory-only, env the connection variables for the sandbox; a perTicket instance (S07e) also carries container — dropTenants sees it and removes the whole container. */
+export type Tenant = { kind: ServiceKind; name: string; password: string; env: Record<string, string>; container?: string };
 
-/** createTenants 的选项：repo / issue / now 拼进租户名（同 TenantNameInput），rand 注入以便测试，缺省随机 4 位 hex。 / createTenants options: repo / issue / now feed the tenant name (as TenantNameInput); rand is injected for tests and defaults to a random 4-hex string. */
-export type CreateTenantsOptions = { repo: string; issue: string; now: Date; rand?: string };
+/** createTenants 的选项：repo / issue / now 拼进租户名（同 TenantNameInput），rand 注入以便测试，缺省随机 4 位 hex；podman 起 perTicket 的实例（main 传 podmanRun），sleep / onCreated 注入以便测试（onCreated main 传 trackContainer），ticketS 算 expires 用。 / createTenants options: repo / issue / now feed the tenant name (as TenantNameInput); rand is injected for tests and defaults to a random 4-hex string; podman starts perTicket instances (main passes podmanRun); sleep / onCreated are injected for tests (main passes trackContainer as onCreated); ticketS feeds the expires computation. */
+export type CreateTenantsOptions = { repo: string; issue: string; now: Date; rand?: string; podman: Podman; sleep?: (ms: number) => Promise<void>; onCreated?: (name: string) => void; ticketS?: number };
 
 /**
- * 给这张票在每个声明的服务里建一个租户（S07c、ADR 0011、受保护目录）：pg 经 stdin 跑 pgTenantSql（psql 带 ON_ERROR_STOP，SQL 失败
- * 不至于静默漏过），redis 经 stdin 先 `AUTH sp_admin` 再跑 redisTenantAcl——argv 里不含任何密码。密码 newPassword 生成、立刻
- * registerSecret 登记脱敏，env 用 tenantEnv（host 是服务容器的 DNS 名）。一次调用里两个服务的租户共用同一个名字（不同服务不冲突）。
- * 中途失败把已建好的租户按逆序删掉（ADR 0011），然后原样抛错。
- * Create one tenant per declared service for this ticket (S07c, ADR 0011, protected directory): postgres runs pgTenantSql via stdin (psql
- * with ON_ERROR_STOP so a failed statement doesn't slip through silently), redis `AUTH sp_admin` first and then redisTenantAcl, both via
- * stdin — no password ever lands in argv. The password comes from newPassword and is registered with registerSecret right away, env comes
- * from tenantEnv (host is the service container's DNS name), and the two services' tenants in one call share one name (no clash across
- * services). A mid-way failure drops the finished tenants in reverse order (ADR 0011) and rethrows the original error.
+ * 给这张票在每个声明的服务里建一个租户（S07c、ADR 0011、受保护目录）：shared 的服务在共享容器里经 stdin 跑 pgTenantSql / redisTenantAcl
+ *（psql 带 ON_ERROR_STOP，SQL 失败不至于静默漏过；redis 先 `AUTH sp_admin`）——argv 里不含任何密码。perTicket 的服务（S07e）改为
+ * 每票起一个独立容器（serviceRunArgs 不打网络别名，沙箱用容器名访问），先生成管理员密码并登记脱敏，run → onCreated → 就绪轮询 →
+ * 管理员初始化 → 在这个容器里建租户，凭据形状和 shared 一样。密码 newPassword 生成、立刻 registerSecret 登记脱敏，env 用 tenantEnv
+ *（shared 的 host 是容器别名、perTicket 是容器名）。一次调用里两个服务的租户共用同一个名字（不同服务不冲突）。
+ * 中途失败把已起的容器和已建好的租户按逆序删掉（ADR 0011），然后原样抛错。
+ * Create one tenant per declared service for this ticket (S07c, ADR 0011, protected directory): a shared service runs pgTenantSql /
+ * redisTenantAcl via stdin in the shared container (psql with ON_ERROR_STOP so a failed statement doesn't slip through silently; redis
+ * `AUTH sp_admin` first) — no password ever lands in argv. A perTicket service (S07e) starts one container per ticket instead (serviceRunArgs
+ * with no network alias; sandboxes reach it by container name): the admin password is generated and registered first, then run → onCreated →
+ * readiness polling → admin init → tenant creation, all in that container, with credentials shaped exactly like shared. Passwords come from
+ * newPassword and are registered with registerSecret right away; env comes from tenantEnv (the host is the container alias for shared, the
+ * container name for perTicket), and the two services' tenants in one call share one name (no clash across services). A mid-way failure
+ * removes the started containers and finished tenants in reverse order (ADR 0011) and rethrows the original error.
  */
 export async function createTenants(exec: ExecStdin, running: RunningServices, cfg: ResolvedServices, o: CreateTenantsOptions): Promise<Tenant[]> {
   const rand = o.rand ?? randomBytes(2).toString("hex");
   // 两个服务的租户共用同一个名字（不同服务不冲突），密码各自随机生成。
   // The two services' tenants share one name (no clash across services); each password is generated on its own.
   const name = tenantName({ repo: o.repo, issue: o.issue, now: o.now, rand });
+  const h6 = repoHash6(o.repo);
   const tenants: Tenant[] = [];
   // 正在执行的那一步（S07d）：kind 进报错；pg 的租户还要进回滚列表——它的 SQL 分多条语句，角色建好、后面的语句
   // 失败时这个租户还不在 tenants 里，不带上角色就留下了（pgDropSql 带 IF EXISTS，重复删安全）。redis 的 ACL 是
-  // 单条命令，失败时什么都没建，不用带。
+  // 单条命令，失败时什么都没建，不用带。perTicket 的服务（S07e）改为记 container——回滚直接 rm -f 整个容器
+  //（run 失败时容器不存在，rm -f 的报错吞掉），正在起的这个最先删。
   // The step in flight (S07d): kind feeds the error; a postgres tenant also joins the rollback list — its SQL is several
   // statements, and with the role created but a later statement failed the tenant isn't in tenants yet, so without it the
   // role would survive (pgDropSql is IF EXISTS, re-dropping is safe). Redis's ACL is a single command that creates nothing
-  // on failure and needs no such treatment.
-  let doing: { kind: ServiceKind; tenant?: Tenant } | undefined;
+  // on failure and needs no such treatment. A perTicket service (S07e) records container instead — the rollback removes
+  // the whole container (when the run itself failed it doesn't exist and the rm error is swallowed), the one being started first.
+  let doing: { kind: ServiceKind; tenant?: Tenant; container?: string } | undefined;
+  // 起 perTicket 实例（S07e）：不打网络别名（沙箱用容器名当主机名，两票的别名不会撞），网络用共享服务的那张；
+  // 管理员密码由调用方生成并在 run 之前登记脱敏（run 的报错可能带整条命令行）。
+  // Start a perTicket instance (S07e): no network alias (sandboxes reach it by container name, so two tickets never collide
+  // on one) on the shared services' network; the caller generates the admin password and registers it before run (a run
+  // failure may carry the whole command line).
+  const startInstance = async (kind: ServiceKind, image: string, env: Record<string, string>, initArgv: string[], initInput: string): Promise<string> => {
+    const container = perTicketContainerName(h6, kind, name);
+    doing = { kind, container };
+    await o.podman(serviceRunArgs({
+      name: container, kind, image, network: running.network,
+      labels: perTicketLabels(h6, kind, process.pid, { issue: o.issue, tenant: name, now: o.now, ticketS: o.ticketS }),
+      env, alias: false,
+    }));
+    o.onCreated?.(container);
+    await waitReady(o.podman, kind, container, o.sleep);
+    await exec(container, initArgv, initInput);
+    return container;
+  };
   try {
-    const pg = running.containers.postgres;
     const pgCfg = cfg.postgres;
-    if (pg !== undefined && pgCfg !== undefined) {
+    if (pgCfg?.mode === "perTicket") {
+      const adminPassword = newPassword();
+      registerSecret(adminPassword);
+      const container = await startInstance("postgres", pgCfg.image, { POSTGRES_PASSWORD: adminPassword }, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgInitSql());
+      const password = newPassword();
+      registerSecret(password);
+      const tenant: Tenant = { kind: "postgres", name, password, container, env: tenantEnv("postgres", pgCfg, { host: container, name, password }) };
+      await exec(container, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgTenantSql(name, password));
+      tenants.push(tenant);
+      doing = undefined;
+    } else if (pgCfg !== undefined && running.containers.postgres !== undefined) {
+      const pg = running.containers.postgres;
       const password = newPassword();
       registerSecret(password);
       const tenant: Tenant = { kind: "postgres", name, password, env: tenantEnv("postgres", pgCfg, { host: pg.host, name, password }) };
@@ -319,9 +386,19 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
       tenants.push(tenant);
       doing = undefined;
     }
-    const rd = running.containers.redis;
     const rdCfg = cfg.redis;
-    if (rd !== undefined && rdCfg !== undefined) {
+    if (rdCfg?.mode === "perTicket") {
+      const adminPassword = newPassword();
+      registerSecret(adminPassword);
+      const container = await startInstance("redis", rdCfg.image, {}, ["redis-cli"], redisInitAcl(adminPassword));
+      const password = newPassword();
+      registerSecret(password);
+      const tenant: Tenant = { kind: "redis", name, password, container, env: tenantEnv("redis", rdCfg, { host: container, name, password }) };
+      await exec(container, ["redis-cli"], `AUTH sp_admin ${adminPassword}\n${redisTenantAcl(name, password)}`);
+      tenants.push(tenant);
+      doing = undefined;
+    } else if (rdCfg !== undefined && running.containers.redis !== undefined) {
+      const rd = running.containers.redis;
       const password = newPassword();
       registerSecret(password);
       const tenant: Tenant = { kind: "redis", name, password, env: tenantEnv("redis", rdCfg, { host: rd.host, name, password }) };
@@ -332,11 +409,14 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
     }
     return tenants;
   } catch (e) {
-    // 中途失败按已完成的步骤逆序删掉（ADR 0011）：失败中的 pg 租户排最前（最新），已建好的跟在后面逆序。
+    // 中途失败按已完成的步骤逆序删掉（ADR 0011）：perTicket 正在起的容器最先删（最新），然后失败中的 shared 租户
+    // 排最前、已建好的跟在后面逆序——perTicket 的租户同样 rm -f 容器，shared 的走 DROP。
     // 报错写明哪个服务、哪一步，原文过 redactKnown 后附上。
-    // A mid-way failure drops the steps in reverse order (ADR 0011): the in-flight postgres tenant first (the newest),
-    // the finished ones after it in reverse. The error names the service and step, appending the original text through redactKnown.
-    await dropTenants(exec, running, doing?.tenant === undefined ? [...tenants].reverse() : [...tenants, doing.tenant].reverse());
+    // A mid-way failure drops the steps in reverse order (ADR 0011): the perTicket container being started first (the
+    // newest), then the in-flight shared tenant leading the finished ones in reverse — a perTicket tenant is removed the
+    // same way, a shared one goes through DROP. The error names the service and step, appending the original text through redactKnown.
+    if (doing?.container !== undefined) await o.podman(["rm", "-f", doing.container]).catch(() => "");
+    await dropTenants(o.podman, exec, running, doing?.tenant === undefined ? [...tenants].reverse() : [...tenants, doing.tenant].reverse());
     const orig = redactKnown(e instanceof Error ? e.message : String(e));
     throw new Error(t(
       `给 ${doing?.kind} 建租户一步失败（已按逆序回滚已建好的租户）：${orig}`,
@@ -346,19 +426,29 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
 }
 
 /**
- * 删掉这批租户（S07c、ADR 0011）：pg 经 stdin 跑 pgDropSql（先 DROP DATABASE WITH (FORCE) 踢掉残留连接再 DROP ROLE，幂等），
- * redis 经 stdin 先 `AUTH sp_admin` 再跑 redisDropAcl。单个出错只警告并继续删下一个，不抛错——交付结束的清理不能因为一个服务
- * 挂了就中断；删不掉的租户随共享容器在进程退出时一起消失。
- * Drop these tenants (S07c, ADR 0011): postgres runs pgDropSql via stdin (DROP DATABASE WITH (FORCE) kicks lingering connections before
- * DROP ROLE; idempotent), redis `AUTH sp_admin` first and then redisDropAcl, both via stdin. One failure only warns and moves on to the
- * next — end-of-delivery cleanup must not stop because one service went down, and whatever can't be dropped dies with the shared
- * containers at process exit.
+ * 删掉这批租户（S07c、ADR 0011）：perTicket 的租户（S07e）先判——带 container 就直接 `podman rm -f` 整个容器，不走 DROP
+ *（库、角色、ACL 随容器一起消失）；shared 的 pg 经 stdin 跑 pgDropSql（先 DROP DATABASE WITH (FORCE) 踢掉残留连接再 DROP ROLE，
+ * 幂等），redis 经 stdin 先 `AUTH sp_admin` 再跑 redisDropAcl。单个出错只警告并继续删下一个，不抛错——交付结束的清理不能因为
+ * 一个服务挂了就中断；shared 删不掉的租户随共享容器在进程退出时消失，perTicket 没删掉的容器按 expires 由下次启动和 gc 回收。
+ * Drop these tenants (S07c, ADR 0011): a perTicket tenant (S07e) is checked first — with container, the whole container is
+ * `podman rm -f`'d and DROP is skipped (database, role and ACL all vanish with the container); shared postgres runs pgDropSql via
+ * stdin (DROP DATABASE WITH (FORCE) kicks lingering connections before DROP ROLE; idempotent), shared redis `AUTH sp_admin` first
+ * and then redisDropAcl, both via stdin. One failure only warns and moves on to the next — end-of-delivery cleanup must not stop
+ * because one service went down; a shared tenant that can't be dropped dies with the shared containers at process exit, and a
+ * perTicket container that survives is recovered by expires at the next startup and by gc.
  */
-export async function dropTenants(exec: ExecStdin, running: RunningServices, tenants: readonly Tenant[]): Promise<void> {
+export async function dropTenants(podman: Podman, exec: ExecStdin, running: RunningServices, tenants: readonly Tenant[]): Promise<void> {
   for (const tn of tenants) {
-    const c = running.containers[tn.kind];
-    if (c === undefined) continue;
     try {
+      // perTicket 实例（S07e）先判：整个容器随票建删，直接 rm -f，不走 DROP；共享容器的租户才查 running.containers。
+      // A perTicket instance (S07e) is checked first: the whole container lives and dies with the ticket, so rm -f it and skip
+      // DROP; only a shared container's tenant looks up running.containers.
+      if (tn.container !== undefined) {
+        await podman(["rm", "-f", tn.container]);
+        continue;
+      }
+      const c = running.containers[tn.kind];
+      if (c === undefined) continue;
       if (tn.kind === "postgres") await exec(c.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgDropSql(tn.name));
       else await exec(c.name, ["redis-cli"], `AUTH sp_admin ${c.adminPassword}\n${redisDropAcl(tn.name)}`);
     } catch (e) {
