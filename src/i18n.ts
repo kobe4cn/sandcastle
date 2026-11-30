@@ -144,6 +144,9 @@ const zh = {
   /** 票的放行项一个命中都没覆盖，附在留 PR 的原因后（#76）。 / The ticket's allowed entries that cover no hit, appended to the leave-for-human reason (#76). */
   protectedAllowedUnmatched: (entries: string[]) =>
     `\n\n票的实现指引里这些 \`- **Protected**\` 放行项没匹配上任何命中的文件：${entries.map((e) => `\`${e}\``).join("、")}。路径要相对仓库根，目录以 \`/\` 结尾，文件要与 diff 里的完全相同。`,
+  /** 指引列了 `- **Protected**` 但没人确认（没有有效的 allow-protected 标签），附在留 PR 的原因后（验收 H2）。 / The guide lists `- **Protected**` entries no human confirmed (no valid allow-protected label), appended to the leave-for-human reason (acceptance H2). */
+  protectedNeedsLabel: (entries: string[], label: string) =>
+    `\n\n票的实现指引用 \`- **Protected**\` 列了 ${entries.map((e) => `\`${e}\``).join("、")}，但这只是声明，要有写权限的人确认才放行：看过后直接合并这个 PR；或者以后同类票开工前由有写权限的人给票打 \`${label}\`，就会自动合并。`,
   /** rebase 解冲突后新改到了票放行的受保护路径，PR 补一条评论（#76）。 / Conflict resolution in the rebase touched new ticket-allowed protected paths; a PR comment reports them (#76). */
   protectedAllowedAfterRebase: (section: string) => `rebase 解冲突后新改到了票放行的受保护路径：\n\n## Protected paths\n\n${section}`,
   /** 配了 protectedPaths 但取不到 diff，按命中处理（fail-closed）。 / protectedPaths is configured but the diff is unavailable; treated as a hit (fail-closed). */
@@ -207,6 +210,7 @@ const zh = {
   untrustedLabelComment: (triage: string, trusted: string) =>
     `这张票的 \`${trusted}\` 标签不是宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打的，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，去掉 \`${trusted}\` 再由本人重新打上、并去掉 \`${triage}\`，就会照常调度。`,
   needsTriageLabelDesc: "票的作者没有写权限，等有写权限的人确认",
+  allowProtectedLabelDesc: "有写权限的人确认指引里列的受保护路径可以自动合并",
   trustedLabelDesc: "有写权限的人确认过这张票可以交给 Sandcastle",
   sandboxError: (err: string) => `沙箱出错：${err}`,
   runTimeout: (reason: string, stuckLabel: string) =>
@@ -396,6 +400,8 @@ const en: Messages = {
   protectedAllowed: (hits) => hitLines(hits, " (ticket allowed)"),
   protectedAllowedUnmatched: (entries) =>
     `\n\nThese \`- **Protected**\` entries in the ticket's implementation guide matched no hit: ${entries.map((e) => `\`${e}\``).join(", ")}. Paths are relative to the repo root, directories end with \`/\`, and files must equal the path in the diff exactly.`,
+  protectedNeedsLabel: (entries, label) =>
+    `\n\nThe ticket's implementation guide lists ${entries.map((e) => `\`${e}\``).join(", ")} under \`- **Protected**\`, but that's only a declaration and needs confirmation from someone with write access: review and merge this PR yourself, or for similar tickets have someone with write access add \`${label}\` before the work starts, and it will auto-merge.`,
   protectedAllowedAfterRebase: (section) => `Resolving the rebase conflicts touched more protected paths the ticket allows:\n\n## Protected paths\n\n${section}`,
   reasonProtectedUnknown: "Couldn't read this ticket's diff, so whether it changes protected paths (protectedPaths) is unknown; a human needs to look before merging.",
   reasonAutoMergeOff: "The project config has autoMerge: false (trial period). Reviewer and gate both passed; waiting for a human to merge.",
@@ -452,6 +458,7 @@ const en: Messages = {
   untrustedLabelComment: (triage, trusted) =>
     `This ticket's \`${trusted}\` label wasn't applied by the host identity (the login running the pipeline) or someone with admin / write, so Sandcastle won't prep or implement it. Once someone with write access has reviewed it and confirmed it can go to Sandcastle, remove \`${trusted}\`, re-apply it themselves and remove \`${triage}\`, and it will be scheduled as usual.`,
   needsTriageLabelDesc: "Ticket author lacks write access; waiting for a maintainer",
+  allowProtectedLabelDesc: "A maintainer confirmed the protected paths listed in the guide may auto-merge",
   trustedLabelDesc: "A maintainer confirmed this ticket can go to Sandcastle",
   sandboxError: (err) => `sandbox error: ${err}`,
   runTimeout: (reason, stuckLabel) =>

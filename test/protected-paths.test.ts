@@ -2,7 +2,7 @@
 // 票的 diff 里哪些文件命中 protectedPaths，每个文件报第一条命中的规则（规则源码 String(re)）；挡不挡合并（取不到 diff 时 fail-closed）。
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { allowedProtected, allowedSection, protectedBlock, protectedHits, splitAllowed } from "../src/protected-paths.ts";
+import { allowedProtected, grantedProtected, allowedSection, protectedBlock, protectedHits, splitAllowed } from "../src/protected-paths.ts";
 
 describe("protectedHits：diff 里命中 protectedPaths 的文件和规则", () => {
   it("没配规则时一个都不算", () => {
@@ -140,5 +140,23 @@ describe("allowedSection：PR 正文 Protected paths 一节", () => {
     expect(allowedSection([".github/a.yml"], rules, [], messages("zh"))).toBeUndefined();
     expect(allowedSection([".github/a.yml"], [], [".github/"], messages("zh"))).toBeUndefined();
     expect(allowedSection(undefined, rules, [".github/"], messages("zh"))).toBeUndefined();
+  });
+});
+
+describe("grantedProtected：指引的放行项要有人用标签确认才生效（验收 H2）", () => {
+  const body = "## Implementation guide\n\n- **Protected**: `.gitlab-ci.yml`\n";
+  it("没带标签：不放行，放行项进 pending，也不查是谁打的", () => {
+    let asked = false;
+    expect(grantedProtected(body, false, () => (asked = true))).toEqual({ allowed: [], pending: [".gitlab-ci.yml"] });
+    expect(asked).toBe(false);
+  });
+  it("带标签但打标签的人不算数（agent 或没写权限）：不放行", () => {
+    expect(grantedProtected(body, true, () => false)).toEqual({ allowed: [], pending: [".gitlab-ci.yml"] });
+  });
+  it("带标签且有写权限的人打的：放行", () => {
+    expect(grantedProtected(body, true, () => true)).toEqual({ allowed: [".gitlab-ci.yml"], pending: [] });
+  });
+  it("指引没列放行项：都为空，不查标签", () => {
+    expect(grantedProtected("## Implementation guide\n\n- **Change**: `a.ts`\n", true, () => { throw new Error("不该查"); })).toEqual({ allowed: [], pending: [] });
   });
 });

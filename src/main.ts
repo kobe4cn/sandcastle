@@ -125,7 +125,7 @@ import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from
 import {
   type BrowserCheck, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
 } from "./browser-gate.ts";
-import { allowedProtected, allowedSection, protectedBlock } from "./protected-paths.ts";
+import { allowedSection, grantedProtected, protectedBlock } from "./protected-paths.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { phaseCredentials } from "./sandbox/credentials.ts";
@@ -1238,7 +1238,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     const branch = pr && !pr.branch.startsWith("sandcastle/") ? pr.branch : ownBranch(issue.number);
     picked.push({
       id: String(issue.number), title: issue.title, branch, browserCheck: ticketHasBrowserCheck(issue.body), reviewed: issue.labels.includes(LABEL.reviewed),
-      allowProtected: allowedProtected(issue.body),
+      ...protectedGrant(issue),
     });
   }
   return picked;
@@ -1255,16 +1255,41 @@ const peakContext = (...runs: ({ readonly iterations: readonly sandcastle.Iterat
   );
 
 /**
+ * 票能放行的受保护路径：指引里的 `- **Protected**` 项，且票带 allow-protected 标签、标签是有写权限的人（不是 agent）打的（验收 H2）。
+ * 查标签是谁打的出错，或 forge 查不了，都按没确认处理（fail-closed）；没确认的项放进 protectedPending，留 PR 时提示。
+ * The protected paths a ticket may change: the guide's `- **Protected**` entries, provided the ticket carries the allow-protected label applied by
+ * someone with write access (not the agent) (acceptance H2). An error looking up who applied it, or a forge that can't tell, counts as unconfirmed
+ * (fail-closed); unconfirmed entries go into protectedPending for the leave-for-human hint.
+ */
+const protectedGrant = (issue: { number: number; body: string; labels: readonly string[] }): { allowProtected: string[]; protectedPending: string[] } => {
+  const actorOk = () => {
+    if (forge.labelActor === undefined) return false;
+    const r = attempt(() =>
+      labelActorOk(forge.labelActor!(String(issue.number), LABEL.allowProtected), {
+        agentLogin: project.agentLogin,
+        viewerLogin: () => forge.viewerLogin(),
+        permission: (l) => forge.repoPermission(l),
+      }),
+    );
+    return r.ok && r.value;
+  };
+  const { allowed, pending } = grantedProtected(issue.body, issue.labels.includes(LABEL.allowProtected), actorOk);
+  return { allowProtected: allowed, protectedPending: pending };
+};
+
+/**
  * browserCheck：票正文有没有 `- **Browser check**`（plan 时设；resume 构造的不带，那条路不走 land）。
  * reviewed：票带 sandcastle:reviewed（#49，plan 时设）；build 打 / 去这个标签时同步改它，retryTransient 重跑 build 时看得到。
  * browserCheck: whether the ticket body has `- **Browser check**` (set by plan; the ones built on resume lack it, and that path doesn't go through land).
  * reviewed: the ticket is labelled sandcastle:reviewed (#49, set by plan); build updates it when adding / removing the label so a retryTransient rerun of build sees it.
- * allowProtected：票实现指引里 `- **Protected**` 允许改的受保护路径（protected-paths.ts 的 allowedProtected，#76）；plan 和恢复路径从票正文取，缺省（如外部 PR）按 [] 处理，命中全挡。
- * allowProtected: protected paths the ticket's implementation guide allows via `- **Protected**` (allowedProtected in protected-paths.ts, #76); plan and the resume path read it from the ticket body, and when absent (e.g. external PRs) it's treated as [], so every hit blocks.
+ * allowProtected：票实现指引里 `- **Protected**` 允许改、且有人用 allow-protected 标签确认过的受保护路径（protected-paths.ts 的 grantedProtected，#76、验收 H2）；plan 和恢复路径从票正文取，缺省（如外部 PR）按 [] 处理，命中全挡。
+ * allowProtected: protected paths the ticket's implementation guide allows via `- **Protected**` and a human confirmed with the allow-protected label (grantedProtected in protected-paths.ts, #76, acceptance H2); plan and the resume path read it from the ticket body, and when absent (e.g. external PRs) it's treated as [], so every hit blocks.
+ * protectedPending：指引列了、但没人用 allow-protected 标签确认的放行项（验收 H2），只用来在留 PR 时提示。
+ * protectedPending: entries the guide lists but nobody confirmed with the allow-protected label (acceptance H2), used only for the leave-for-human hint.
  * afterMainFix：票带 sandcastle:waiting-main（#86），是 main-broken 修好后的恢复：强制 rebase、重跑门槛后合并，waiting-main 留到结果出来再去（#119）。
  * afterMainFix: the ticket carries sandcastle:waiting-main (#86), a resume after main-broken was fixed: a forced rebase reruns the gate before merging, and waiting-main comes off only once the outcome is in (#119).
  */
-type Issue = { id: string; title: string; branch: string; browserCheck?: boolean; reviewed?: boolean; allowProtected?: string[]; afterMainFix?: boolean };
+type Issue = { id: string; title: string; branch: string; browserCheck?: boolean; reviewed?: boolean; allowProtected?: string[]; protectedPending?: string[]; afterMainFix?: boolean };
 
 const ownBranch = (issueId: string | number) => `sandcastle/issue-${issueId}`;
 /**
@@ -2952,7 +2977,12 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   if (protectedReason) {
     // 策略阻断归 policy（S09b，#274）：受保护路径挡合并是流水线主动挡的，不是代码或环境出错。
     // A policy block lands in policy (S09b, #274): protected paths holding the merge is the pipeline actively blocking, not code or the environment failing.
-    leaveForHuman(issue, pr, `${protectedReason}${notesNote}${browserNote}`, { phase: "land", class: "policy" });
+    // 指引列了放行项但没人确认时，告诉人怎么放行（验收 H2）；标签先建好，人才打得上。
+    // When the guide lists entries nobody confirmed, tell the human how to allow them (acceptance H2); create the label first so they can apply it.
+    const pending = issue.protectedPending ?? [];
+    if (pending.length > 0) attempt(() => forge.ensureLabel(LABEL.allowProtected, "b60205", M.allowProtectedLabelDesc));
+    const grantHint = pending.length > 0 ? M.protectedNeedsLabel(pending, LABEL.allowProtected) : "";
+    leaveForHuman(issue, pr, `${protectedReason}${grantHint}${notesNote}${browserNote}`, { phase: "land", class: "policy" });
     console.log(t(`  ◐ #${issue.id} 受保护路径检查没通过，留 PR #${pr}`, `  ◐ #${issue.id} protected-path check failed; PR #${pr} left open`));
     logBrowserBlock();
     return;
@@ -3837,7 +3867,7 @@ async function schedule(): Promise<ScheduleResult> {
   // pr-open, or the previous resume was interrupted before the label came off, #119); it takes the forced-rebase path.
   for (const issue of listIssues([LABEL.picked, LABEL.merging], [LABEL.prOpen, LABEL.stuck]).sort(byUrgency)) {
     if (!allowed(issue.number) || running.has(String(issue.number))) continue;
-    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), allowProtected: allowedProtected(issue.body), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true);
+    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true);
   }
 
   // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选
