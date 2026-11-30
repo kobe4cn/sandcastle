@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 修 0.3.13 每张票一开工就失败（`Overlapping env keys between agent provider and sandbox provider`）：@ai-hero/sandcastle 0.14 起 agent 与沙箱两边的 env 不许有同名键，上下文预算和项目 env 改为只走容器级 env；prep 的沙箱补上上下文预算
+
 ## 0.3.13
 
 - 修调度空转：带 `needs-triage` 的 picked 票不再被当成「这次 prep 拆出的新子票」。这类票进不了 prep 列表，以前每一轮调度都把它们算成新票、立即重排而不再按轮询间隔（`pollIntervalMs`）等待，约 30 秒空转一轮，票卡在等维护者确认时空转打满 GitHub API（#326 后实测 1.5 小时 170 多轮）。拆子票检查抽成 `src/guide.ts` 的 `newlySplit`（排除这轮已进过 prep 列表的票和带 `needs-triage` 标签的票，标签名按配置取 `LABEL.needsTriage`，不写死），`src/main.ts` 的 `schedule()` 改用它；只剩这类票时按正常空转计数与间隔等待，最终可触发空转退出。（closes #329）

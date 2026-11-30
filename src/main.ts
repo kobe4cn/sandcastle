@@ -306,7 +306,6 @@ async function runAgent<T extends AgentRun>(
   phase: Phase,
   issue: string,
   name: string,
-  env: Record<string, string>,
   usage: UsageRecord[],
   fn: (agent: sandcastle.AgentProvider) => Promise<T>,
 ): Promise<T> {
@@ -355,7 +354,9 @@ async function runAgent<T extends AgentRun>(
       // 不配时 undefined，agentFor 的命令行和 stdin 与原来逐字相同。
       // allowedCredentials (S05d2, #254): with the list configured, passes this phase's allowed credentials — agentFor
       // injects them over stdin and env -u's the rest; undefined without it, leaving agentFor's command line and stdin byte-for-byte as before.
-      return fn(agentFor(p, { ...claudeEnv, ...env }, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]));
+      // claudeEnv 和项目 env 只由 sandboxFor 放进容器级 env，这里不再重复传：@ai-hero/sandcastle 0.14 起两边有同名键就直接报错。
+      // claudeEnv and the project env reach the container-level env through sandboxFor only; passing them here too makes @ai-hero/sandcastle 0.14+ throw on the overlapping keys.
+      return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]));
     },
     (p, r) => usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage)),
   );
@@ -1782,7 +1783,7 @@ async function build(issue: Issue) {
     );
   });
   const usage: UsageRecord[] = [];
-  const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn);
+  const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, usage, fn);
   try {
     await prepareSandbox(sandbox, issue.id, "build", tenants);
     // 交付开始（S08a，#258）：读一次宿主机写的评论，交付标记（startDelivery）和评审恢复（resumeReviewed）共用，不多打一次接口。
@@ -2271,7 +2272,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     const chainBroken = !conflicted && (await sandbox.exec(INTEGRITY_OK)).exitCode !== 0;
     if (conflicted || chainBroken) {
       // 用量只进 usage.jsonl：这时 PR 已经开了。 / Usage only goes to usage.jsonl: the PR is already open at this point.
-      await runAgent("rebase", issue.id, `rebase-${issue.id}`, env, [], (agent) => sandbox.run({
+      await runAgent("rebase", issue.id, `rebase-${issue.id}`, [], (agent) => sandbox.run({
         name: `rebase-${issue.id}`,
         maxIterations: 1,
         idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
@@ -2360,7 +2361,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
       // 取不到 rebase 前的范围时 range-diff 没法对比：按不通过处理（fail-closed），不白起会话。
       // Without the pre-rebase range the range-diff can't compare: treat it as not passing (fail-closed) without starting a session.
       const verdict = oldBase && oldHead
-        ? (await reReviewSession(issue, sandbox, (phase, name, fn) => runAgent(phase, issue.id, name, env, usage, fn), "rebase", rebaseDiffCmd(oldBase, oldHead, BASE_REF))).verdict
+        ? (await reReviewSession(issue, sandbox, (phase, name, fn) => runAgent(phase, issue.id, name, usage, fn), "rebase", rebaseDiffCmd(oldBase, oldHead, BASE_REF))).verdict
         : { pass: false, summary: M.reReviewNoRange };
       if (!verdict.pass) {
         console.log(t(`  ◐ #${issue.id} rebase 解冲突之后的复审没通过，不 push`, `  ◐ #${issue.id} re-review after resolving rebase conflicts failed; not pushing`));
@@ -3715,10 +3716,10 @@ async function schedule(): Promise<ScheduleResult> {
       // 丢弃的数组：prep 用量落地时从 usage.jsonl 读回（可能是上一次进程跑的）。 / Discarded array: prep usage is read back from usage.jsonl on landing (it may have run in an earlier process).
       // prep 会话同样是一个阶段（S03，#206）：sandcastle.run 收到中断后自己关掉它建的沙箱。
       // The prep session is one stage too (S03, #206): sandcastle.run closes the sandbox it created once aborted.
-      await runAgent("prep", String(issue.number), `prep-${issue.number}`, {}, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
+      await runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
         signal,
         // 凭据清空的原因同 sandboxFor（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）。 / Credentials cleared for the same reason as in sandboxFor (the notification webhook URL, GH_TOKEN with agentApp configured, and keys excluded by any phase when the list is set, S05d2).
-        sandbox: project.sandbox({ ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "" }),
+        sandbox: project.sandbox({ ...claudeEnv, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "" }),
         name: `prep-${issue.number}`,
         maxIterations: 1,
         idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
