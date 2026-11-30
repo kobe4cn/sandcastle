@@ -28,9 +28,20 @@ export default defineProject({
   // 本仓库测试不依赖外部服务，并行度受模型额度和机器负载限制；2 张同时做。
   // This repo's tests use no external services; parallelism is bounded by model quota and machine load, so 2 at a time.
   maxParallel: 2,
-  // S04b 试运行（#219、ADR 0004）：沙箱只经出口代理按白名单出网。回滚：删掉 network 这一项。
-  // S04b trial (#219, ADR 0004): sandboxes reach the network only through the allowlisting egress proxy. Rollback: delete the network entry.
-  runPolicy: { mode: "compat", network: { mode: "internal" } },
+  // 限制模式（#223、ADR 0004，M1 出口 #222 通过后切换）：不支持 / 未验证的项拒绝启动；沙箱只经出口代理按白名单出网；
+  // 宿主 .git 只读（只叠提交要写的目录）、prep 看不到 .env；内存 / PID 限额；门槛不拿任何凭据；review / re-review 不拿 forge token
+  // （票和评论由编排器注入）。回滚：mode 改回 "compat"，或整段换回 { mode: "compat", network: { mode: "internal" } }。
+  // Enforce mode (#223, ADR 0004, switched after the M1 exit #222 passed): unsupported / unverified fields refuse to start; sandboxes reach
+  // the network only through the allowlisting egress proxy; the host .git is read-only (only what commits write is layered back) and prep
+  // can't see .env; memory / PID limits; the gate gets no credentials; review / re-review get no forge token (the orchestrator injects the
+  // ticket and comments). Rollback: set mode back to "compat", or replace the block with { mode: "compat", network: { mode: "internal" } }.
+  runPolicy: {
+    mode: "enforce",
+    resources: { memoryMb: 8192, pids: 4096 },
+    mounts: { mode: "minimal" },
+    network: { mode: "internal" },
+    credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } },
+  },
 
   install: {
     // 沙箱建好后装依赖（容器是 linux，宿主机拷进来的原生包可能用不了）
