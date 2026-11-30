@@ -433,6 +433,14 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
           // 先读完计数再看 closing：被取消的 exec 要等容器删掉才结束，那时 close() 已经同步置位（#331）。
           // Read the counters before checking closing: a cancelled exec only ends once the container is removed, by which time close() has set it synchronously (#331).
           const after = await readCounters();
+          // 读不到计数、又不是自己在关：先看容器还在不在跑。被外部删掉或杀掉（podman kill / rm、虚拟机重启）时如实说明，不当成 PID 满了（S14 演练 D2，#217）。
+          // Unreadable counters and not closing ourselves: check whether the container is still running first. When it was killed or removed
+          // outside (podman kill / rm, a VM restart) say so instead of calling it a full PID quota (S14 drill D2, #217).
+          if (!after && !closing && !(await run(["inspect", "--format", "{{.State.Running}}", name]).then((o) => o.trim() === "true", () => false))) {
+            const gone = t("沙箱容器已经不在了（被外部停掉或删掉），这次命令随之中断", "the sandbox container is gone (stopped or removed outside this run), so the command was cut off");
+            console.warn(`  ⚠ ${name.slice(0, 22)}：${gone}`);
+            return { ...result, stderr: `${result.stderr}\n[sandpipe] ${gone}\n` };
+          }
           const hit = describeLimitHit(before, after, options, closing);
           if (!hit) return result;
           console.warn(`  ⚠ ${name.slice(0, 22)}：${hit}`);

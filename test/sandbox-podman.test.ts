@@ -305,7 +305,7 @@ describe("limitedPodman 的 exec 收尾（#331、#340）", () => {
   });
 
   it("close() 之后结束的 exec 读不到计数不报 PID 超限；没关闭时照旧报（#331）", async () => {
-    execReply.fn = (args) => (args.includes("sh") && args.some((a) => a.includes("pids.events")) ? new Error("no such container") : "ok");
+    execReply.fn = (args) => (args.includes("sh") && args.some((a) => a.includes("pids.events")) ? new Error("no such container") : args[0] === "inspect" ? "true\n" : "ok");
     try {
       let box = await make({ pids: 64 });
       let p = box.exec("x");
@@ -319,6 +319,18 @@ describe("limitedPodman 的 exec 收尾（#331、#340）", () => {
       await new Promise((r) => setTimeout(r, 0));
       spawned[0]!.proc.emit("close", 1);
       expect((await p).stderr).toContain("可能是进程数到了上限 64");
+
+      // 容器被外部杀掉（inspect 显示没在跑）：说明容器不在了，不报 PID 超限（S14 演练 D2）。
+      // The container was killed outside (inspect shows it isn't running): say it's gone, no PID-limit report (S14 drill D2).
+      const counters = execReply.fn;
+      execReply.fn = (args) => (args[0] === "inspect" ? "false\n" : counters!(args));
+      box = await make({ pids: 64 });
+      p = box.exec("x");
+      await new Promise((r) => setTimeout(r, 0));
+      spawned[0]!.proc.emit("close", 137);
+      const r = await p;
+      expect(r.stderr).toContain("沙箱容器已经不在了");
+      expect(r.stderr).not.toContain("进程数");
     } finally {
       execReply.fn = undefined;
     }
