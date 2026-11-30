@@ -1,5 +1,6 @@
 // 运维命令（S10b，#279 的只读 status / runs / inspect、S10c，#280 的 cancel，ADR 0009「本地状态可丢、forge 为准」）。
-// 都不连 forge、不加载项目配置，只碰本地文件：run.lock 租约（#278 的 readLease / leaseValid）、
+// 都不连 forge；项目配置只有 inspect 碰——尽力读 artifacts.s3，本地目录或清单缺失时先从 S3 镜像补下载（软依赖，
+// 读不到配置就跳过，#328），其余只碰本地文件：run.lock 租约（#278 的 readLease / leaseValid）、
 // `.sandcastle/logs/deliveries/` 的当前状态与尝试历史、`.sandcastle/logs/events.jsonl` 的失败事件、产物清单
 // （readManifest / verifyManifest，只读不 prune）。读不回的（文件缺失、JSON 损坏、字段不全）一律按「没有」，
 // 不抛、不打印堆栈——本地视角，业务进度以票上的标记为准。`summarize` 是给测试用的纯汇总：返回结构化结果，
@@ -8,7 +9,9 @@
 // 扫描定时器消费），其余结果一律不写、只提示——幂等，重复取消无害（#213 的决定）。retry / resume（S10d，#281）同走
 // 请求文件：先在本地验证，通过才写 `retry-` / `resume-<交付 ID>`，由控制进程在调度前消费，同样不写 forge、不改标签。
 // Ops commands (the read-only status / runs / inspect of S10b #279, and cancel from S10c #280, ADR 0009 "local state
-// may be lost, the forge wins"). None contacts the forge or loads the project config; local files only: the run.lock
+// may be lost, the forge wins"). None contacts the forge; only inspect touches the project config — a best-effort
+// artifacts.s3 read that backfills artifacts from the S3 mirror when missing locally (a soft dependency, skipped when
+// the config is unreadable, #328); the rest is local files only: the run.lock
 // lease (#278's readLease / leaseValid), the current states and attempt history under `.sandcastle/logs/deliveries/`,
 // the failure events in `.sandcastle/logs/events.jsonl`, and artifact manifests (readManifest / verifyManifest,
 // read-only, never prune). Anything unreadable (a missing file, broken JSON, incomplete fields) counts as "none" — no
@@ -21,15 +24,26 @@
 import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { s3Mirror } from "./artifact-mirror.ts";
 import { localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
+import type { Runner } from "./doctor.ts";
 import { EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent } from "./events.ts";
 import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
+import type { S3Config } from "./profile.ts";
 import { t } from "./term.ts";
 
 /** summarize 的注入：hostname 覆盖本机名（readLease 和 leaseValid 都用它），lease 覆盖租约探测（照 LeaseDeps）。 / summarize's injections: hostname overrides this machine's name (both readLease and leaseValid see it), lease the lease probes (as LeaseDeps). */
 export type OpsDeps = { lease?: LeaseDeps; hostname?: string };
+
+/**
+ * inspect 的注入：loadProject 覆盖项目配置的读取（测试注入抛错版，避免读到本仓库的真实配置），run 覆盖 aws 命令
+ * （s3Mirror 的 Runner）。
+ * inspect's injections: loadProject overrides the project-config read (tests inject a throwing one so this repo's real
+ * config is never read), run the aws command (s3Mirror's Runner).
+ */
+export type InspectDeps = { loadProject?: () => Promise<{ artifacts?: { s3?: S3Config } }>; run?: Runner };
 
 /** 历史里一次尝试的一行：状态、属于这次尝试的失败事件、最后一条的类别。 / One attempt row of the history: the state, the failure events of this attempt, and the last one's class. */
 export type AttemptRow = {
@@ -137,15 +151,20 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
 
 /**
  * 一份交付状态里记的产物清单逐个校验（inspect 用）：目录取 manifestPath 的 dirname，readManifest 读回、
- * verifyManifest 校验；读不了按失败算（不抛）。只读，不调 store.prune / writeManifest。
+ * verifyManifest 校验；读不了按失败算（不抛）。传了 mirror（inspect 配了 artifacts.s3 时）先对每个目录
+ * ensureLocal 从 S3 补下载（本地已有清单时是空操作），再照常校验；下载失败镜像只告警，结果照旧按读不到算。
+ * 只读，不调 store.prune / writeManifest。
  * Verify each manifest a delivery state records (for inspect): the directory is manifestPath's dirname, read back by
- * readManifest and checked by verifyManifest; unreadable counts as a failure (never a throw). Read-only — store.prune /
- * writeManifest are never called.
+ * readManifest and checked by verifyManifest; unreadable counts as a failure (never a throw). With a mirror passed
+ * (inspect with artifacts.s3 set) each directory is backfilled by ensureLocal from S3 first (a no-op when the manifest
+ * is already local), then verified as usual; a failed download only warns inside the mirror and the result still
+ * counts as unreadable. Read-only — store.prune / writeManifest are never called.
  */
-export function artifactChecks(root: string, state: DeliveryState): { manifestPath: string; sha: string; check: ManifestCheck }[] {
+export function artifactChecks(root: string, state: DeliveryState, mirror?: { ensureLocal(dir: string): void }): { manifestPath: string; sha: string; check: ManifestCheck }[] {
   const store = localArtifactStore(root);
   return (state.artifacts ?? []).map((a) => {
     const dir = dirname(a.manifestPath);
+    mirror?.ensureLocal(dir);
     let check: ManifestCheck;
     try {
       check = verifyManifest(dir, store.readManifest(dir));
@@ -215,14 +234,38 @@ export function runs(_args: readonly string[], root = process.cwd()): void {
 }
 
 /**
+ * 尽力读项目配置里的 artifacts.s3（inspect 的软依赖）：loadProject 可注入；读不到（文件缺失、配置坏了）当没配、
+ * 跳过补下载——不抛，inspect 的其余行为不变。profile.ts 静态引入会把 forges / podman provider 一起拉进来
+ * （违反只读命令不连 forge 的约定），只能在这里动态 import。
+ * Best-effort read of artifacts.s3 from the project config (inspect's soft dependency): loadProject is injectable; an
+ * unreadable one (missing file, broken config) counts as unset and skips the backfill — never a throw, the rest of
+ * inspect is unchanged. A static import of profile.ts pulls forges / the podman provider in with it (against the
+ * read-only commands' no-forge convention), so it can only be imported dynamically here.
+ */
+async function s3ConfigOf(root: string, deps: InspectDeps): Promise<S3Config | undefined> {
+  try {
+    const project = await (deps.loadProject ?? (async () => {
+      const p = await import("./profile.ts");
+      return p.loadProject(p.configDir(root));
+    }))();
+    return project.artifacts?.s3;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * `sandpipe inspect <交付 ID>`：这个交付的各次尝试、events.jsonl 里属于它的失败事件、产物清单路径和校验结果。
  * 找不到交付时提示（中英）并以退出码 1 结束（照 doctor 的写法用 process.exitCode，不 process.exit——留默认
- * 0 的出口给别的路径）。
+ * 0 的出口给别的路径）。配了 artifacts.s3 时本地目录或清单缺失先从 S3 镜像补下载再校验（尽力读配置，读不到就
+ * 跳过；下载失败只告警，结果照旧报校验失败）。
  * `sandpipe inspect <delivery id>`: this delivery's attempts, its failure events in events.jsonl, and its manifest
  * paths with their verification results. An unknown delivery prints a note (zh / en) and ends with exit code 1
- * (process.exitCode as doctor does, not process.exit — the default-0 exit stays for the other paths).
+ * (process.exitCode as doctor does, not process.exit — the default-0 exit stays for the other paths). With
+ * artifacts.s3 set, a missing local directory or manifest is backfilled from the S3 mirror before the check (the
+ * config is read best-effort and skipped when unreadable; a failed download only warns, still reporting the failure).
  */
-export function inspect(args: readonly string[], root = process.cwd()): void {
+export async function inspect(args: readonly string[], root = process.cwd(), deps: InspectDeps = {}): Promise<void> {
   const id = args[0];
   if (id === undefined || id === "") {
     console.error(t("要给一个交付 ID（sandpipe runs 里能看到），如 sandpipe inspect 258-20261129040735", "A delivery id is required (see sandpipe runs), e.g. sandpipe inspect 258-20261129040735"));
@@ -236,10 +279,12 @@ export function inspect(args: readonly string[], root = process.cwd()): void {
     process.exitCode = 1;
     return;
   }
+  const s3 = await s3ConfigOf(root, deps);
+  const mirror = s3 === undefined ? undefined : s3Mirror(root, s3, deps.run);
   const lines = [t(`交付 ${id}（#${rows[0].state.issue}，本地视角）：`, `Delivery ${id} (#${rows[0].state.issue}, local view):`)];
   for (const row of rows) {
     lines.push(`  ${t("尝试", "attempt")} ${row.state.attempt}/${row.state.attempts} ${t("阶段", "phase")} ${row.state.phase} ${row.state.phaseResult}`);
-    for (const a of artifactChecks(root, row.state)) {
+    for (const a of artifactChecks(root, row.state, mirror)) {
       const verdict = a.check.ok ? t("校验通过", "verified") : a.check.reason;
       lines.push(`    ${a.check.ok ? "✓" : "✗"} ${t("产物清单", "artifact manifest")} ${a.manifestPath} (${verdict})`);
     }

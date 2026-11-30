@@ -1,11 +1,14 @@
 // 运维命令（S10b，#279 的只读 status / runs / inspect、S10c，#280 的 cancel）：summarize 从租约、当前交付状态、
 // 尝试历史、events.jsonl 汇总出结构化结果，三个只读命令只做格式化；所有读文件失败一律按「没有」，只读命令
-// 不写任何文件、不连 forge。cancel（幂等）只有一种结果写请求文件，其余只提示。
+// 不写任何文件、不连 forge（inspect 例外：配了 artifacts.s3 时尽力读配置、先从 S3 镜像补下载产物再校验，
+// #328）。cancel（幂等）只有一种结果写请求文件，其余只提示。
 // Ops commands (the read-only status / runs / inspect of S10b #279, and cancel from S10c #280): summarize turns the
 // lease, the current delivery states, the attempt history and events.jsonl into a structured result the three
 // read-only commands only format; every file-read failure counts as "none", the read-only commands write nothing and
-// contact no forge. cancel (idempotent) writes the request file for one outcome only and otherwise only notes.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// contact no forge (inspect excepted: with artifacts.s3 set it reads the config best-effort, backfills artifacts from
+// the S3 mirror before verifying, #328). cancel (idempotent) writes the request file for one outcome only and
+// otherwise only notes.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,6 +99,16 @@ const run = (fn: (args: string[]) => void, args: string[]): string => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   fn(args);
   return log.mock.calls.map((c) => c.join(" ")).join("\n");
+};
+/** 跑一个 async 命令并收走 console 输出（inspect 现在是 async，要等动态读配置和补下载完再断言）。 / Run one async command, capturing its console output (inspect is async now — wait for the dynamic config read and the backfill before asserting). */
+const runA = async (fn: (args: string[]) => Promise<void>, args: string[]): Promise<string> => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await fn(args);
+  return log.mock.calls.map((c) => c.join(" ")).join("\n");
+};
+/** 抛错的 loadProject：注入它，避免读到本仓库真实的 .sandcastle 配置。 / A throwing loadProject: injected so this repo's real .sandcastle config is never read. */
+const noConfig = async (): Promise<never> => {
+  throw new Error("no project config in tests");
 };
 
 describe("summarize", () => {
@@ -193,9 +206,9 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out.indexOf("9-20251129040735")).toBeLessThan(out.indexOf("10-20261129040735"));
   });
 
-  it("inspect：各次尝试、属于它的失败事件（每条一次）和产物清单校验（验收标准 2）", () => {
+  it("inspect：各次尝试、属于它的失败事件（每条一次）和产物清单校验（验收标准 2）", async () => {
     const root = seeded();
-    const out = run((a) => inspect(a, root), ["258-20261129040735"]);
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig }), ["258-20261129040735"]);
     expect(out).toContain("失败事件（按写入序）：");
     // 两行尝试、三条事件，每条只出现一次（不随尝试行重复）。 / Two attempt rows and three events, each event exactly once (never repeated per attempt row).
     expect(out.split("尝试 1/").length - 1).toBe(1);
@@ -207,20 +220,20 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out).toContain("✓");
   });
 
-  it("inspect 找不到交付：退出码 1、提示中英两份（验收标准 2）", () => {
+  it("inspect 找不到交付：退出码 1、提示中英两份（验收标准 2）", async () => {
     const root = seeded();
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    inspect(["258-20990101000000"], root);
+    await inspect(["258-20990101000000"], root, { loadProject: noConfig });
     expect(process.exitCode).toBe(1);
     expect(String(err.mock.calls[0]?.[0])).toContain("258-20990101000000");
     expect(String(err.mock.calls[0]?.[0])).toContain("找不到");
     process.exitCode = 0;
     setTermLanguage("en", {});
-    inspect(["258-20990101000000"], root);
+    await inspect(["258-20990101000000"], root, { loadProject: noConfig });
     expect(String(err.mock.calls.at(-1)?.[0])).toContain("No local record of delivery");
   });
 
-  it("本地文件全缺时三个命令都能跑：不报堆栈，status / runs 退出码 0，inspect 找不到交付退出码 1（验收标准 2）", () => {
+  it("本地文件全缺时三个命令都能跑：不报堆栈，status / runs 退出码 0，inspect 找不到交付退出码 1（验收标准 2）", async () => {
     const root = tempDir();
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -230,26 +243,31 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(log).toHaveBeenCalledTimes(2);
     expect(process.exitCode ?? 0).toBe(0);
     // inspect 在空 root 下只提示「找不到交付」，不打堆栈、退出码 1（验收标准里的例外）。 / On an empty root inspect only says the delivery is missing — no stack, exit code 1 (the criterion's exception).
-    inspect(["258-20261129040735"], root);
+    await inspect(["258-20261129040735"], root, { loadProject: noConfig });
     expect(String(err.mock.calls[0]?.[0])).toContain("找不到");
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;
   });
 
-  it("三个命令都不写任何文件（验收标准 3）", () => {
+  it("三个命令都不写任何文件（验收标准 3）", async () => {
     const root = seeded();
     const before = snapshot(root);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     status([], root);
     runs([], root);
-    inspect(["258-20261129040735"], root);
+    await inspect(["258-20261129040735"], root, { loadProject: noConfig });
     expect(snapshot(root)).toEqual(before);
     expect(log).toHaveBeenCalledTimes(3);
   });
 
-  it("不连 forge、不加载项目配置：ops.ts 不 import forge / forges / main（验收标准 3）", () => {
+  it("不连 forge：ops.ts 不 import forge / forges / main，profile.ts 只能动态 import（验收标准 3）", () => {
     const src = readFileSync(fileURLToPath(new URL("../src/ops.ts", import.meta.url)), "utf8");
     expect(src).not.toMatch(/from "\.\/(forge|forges\/github|forges\/gitlab|main)\.ts"/);
+    // 静态 import profile.ts 会把 forges / podman provider 一起拉进来，违反只读命令的约定；inspect 只动态读它
+    // （类型引入会被编译器擦掉，允许）。 / A static import of profile.ts pulls forges / the podman provider in with
+    // it, against the read-only convention; inspect may only import it dynamically (type-only imports are erased by
+    // the compiler, so those are fine).
+    expect(src).not.toMatch(/^import (?!type\b)[^;]*from "\.\/profile\.ts"/m);
   });
 });
 
@@ -521,7 +539,7 @@ describe("英文文案", () => {
     expect(resumed).toContain("sandcastle:stuck");
   });
 
-  it("status / runs / inspect 都有英文（setTermLanguage(\"en\")）", () => {
+  it("status / runs / inspect 都有英文（setTermLanguage(\"en\")）", async () => {
     setTermLanguage("en", {});
     const root = seeded();
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -531,7 +549,68 @@ describe("英文文案", () => {
     expect(st).toContain("control process");
     runs([], root);
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("failure class");
-    inspect(["258-20261129040735"], root);
+    await inspect(["258-20261129040735"], root, { loadProject: noConfig });
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("verified");
+  });
+});
+
+describe("inspect 从 S3 镜像补下载（S12a-2，#328）", () => {
+  /** 配了 S3 镜像的注入（bucket 有用，prefix / region 这里不带）。 / Injections with the S3 mirror configured (only bucket matters here; no prefix / region). */
+  const withS3 = (run?: (cmd: string, args: string[]) => { ok: boolean; out: string }) => ({
+    loadProject: async () => ({ artifacts: { s3: { bucket: "b" } } }),
+    ...(run === undefined ? {} : { run }),
+  });
+
+  it("配了 artifacts.s3、本地目录缺失时先从镜像下载回本地，再照常校验显示 ✓（验收标准 1）", async () => {
+    const root = seeded();
+    const dir = localArtifactStore(root).dir("258", "258-20261129040735", 2);
+    // 「远端」副本先拷走，本地删掉模拟换主机后的缺失。 / The "remote" copy is taken first, the local directory removed to simulate the loss after a host switch.
+    const remote = join(root, "remote");
+    cpSync(dir, remote, { recursive: true });
+    rmSync(dir, { recursive: true });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const calls: [string, string[]][] = [];
+    const out = await runA((a) => inspect(a, root, withS3((_cmd, args) => {
+      calls.push(["aws", args]);
+      // ensureLocal 先 mkdir 了空目录，删掉再整体拷，免得远端变成它的子目录。 / ensureLocal has mkdir'd an empty directory; remove it and copy as a whole so the remote doesn't land inside it.
+      rmSync(dir, { recursive: true, force: true });
+      cpSync(remote, dir, { recursive: true });
+      return { ok: true, out: "" };
+    })), ["258-20261129040735"]);
+    // 下载参数是目录对应的 S3 地址（尾斜杠留住），不带 prefix / region。 / The download targets the directory's S3 address (trailing slash kept), without prefix / region.
+    expect(calls).toEqual([["aws", ["s3", "sync", "s3://b/258/258-20261129040735/2/", dir]]]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(out).toContain("✓");
+  });
+
+  it("下载失败只告警（stderr），结果照旧报校验失败 ✗（验收标准 1）", async () => {
+    const root = seeded();
+    const dir = localArtifactStore(root).dir("258", "258-20261129040735", 2);
+    rmSync(dir, { recursive: true });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const out = await runA((a) => inspect(a, root, withS3(() => ({ ok: false, out: "download failed: AccessDenied" }))), ["258-20261129040735"]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.flat().join("\n")).toContain("下载失败");
+    // 目录被 ensureLocal mkdir 成空目录，清单照旧缺失，校验失败。 / The directory was mkdir'd empty by ensureLocal; the manifest is still missing and the check fails.
+    expect(out).toContain("✗");
+    expect(out).not.toContain("✓");
+    expect(out).toContain("manifest missing or unreadable");
+  });
+
+  it("不配 s3 或读不到项目配置：runner 一次都不跑，行为与从前完全一样（验收标准 2）", async () => {
+    const root = seeded();
+    const dir = localArtifactStore(root).dir("258", "258-20261129040735", 2);
+    rmSync(dir, { recursive: true });
+    const run = vi.fn(() => ({ ok: true, out: "" }));
+    // 配置读到了但没配 artifacts.s3：不跑 aws。 / The config reads fine but artifacts.s3 is unset: no aws.
+    const noS3 = await runA((a) => inspect(a, root, { loadProject: async () => ({}), run }), ["258-20261129040735"]);
+    expect(run).not.toHaveBeenCalled();
+    expect(noS3).toContain("✗");
+    // 配置读不到（loadProject 抛错）：跳过补下载、不告警，结果一样。 / The config is unreadable (loadProject throws): the backfill is skipped, no warning, same result.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unreadable = await runA((a) => inspect(a, root, { loadProject: noConfig, run }), ["258-20261129040735"]);
+    expect(run).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(unreadable).toBe(noS3);
   });
 });
