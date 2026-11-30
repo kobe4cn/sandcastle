@@ -176,6 +176,16 @@ describe("网关脚本（真实 node 进程）", () => {
   const logs: string[] = [];
   let expireAt = 0;
 
+  // 网关的日志行经 stdout 异步到达，可能晚于响应：轮询等到出现为止（最多 2 秒）。
+  // The gateway's log lines arrive asynchronously over stdout, possibly after the response: poll until one shows up (at most 2 seconds).
+  const logged = async (needle: string, count = 1): Promise<boolean> => {
+    for (let i = 0; i < 100; i++) {
+      if (logs.filter((l) => l.includes(needle)).length >= count) return true;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return false;
+  };
+
   const get = (path: string, headers: Record<string, string> = {}) =>
     new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>((resolve, reject) => {
       const req = request(`${base}${path}`, { headers }, (res) => {
@@ -214,22 +224,22 @@ describe("网关脚本（真实 node 进程）", () => {
     expect(r.status).toBe(302);
     expect(r.headers.location).toBe("/page?a=1");
     expect(String(r.headers["set-cookie"])).toContain(`sandpipe_preview=${token}; HttpOnly; SameSite=Strict`);
-    expect(logs.some((l) => l.includes("DENY GET /x no-token"))).toBe(true);
-    expect(logs.some((l) => l.includes("DENY GET / bad-token"))).toBe(true);
-    expect(logs.some((l) => l.includes("AUTH /page"))).toBe(true);
+    expect(await logged("DENY GET /x no-token")).toBe(true);
+    expect(await logged("DENY GET / bad-token")).toBe(true);
+    expect(await logged("AUTH /page")).toBe(true);
   });
 
   it("带 cookie 转发到应用，转发前去掉预览 cookie、保留应用自己的 cookie", async () => {
     const r = await get("/page?a=1", { cookie: `other=1; sandpipe_preview=${token}` });
     expect(r.status).toBe(200);
     expect(r.body).toBe("APP /page?a=1 cookie=[other=1]");
-    expect(logs.some((l) => l.includes("ALLOW GET /page"))).toBe(true);
+    expect(await logged("ALLOW GET /page")).toBe(true);
   });
 
   it("到期后带 cookie 或 token 都回 410 并记 EXPIRED", async () => {
     await new Promise((r) => setTimeout(r, Math.max(0, expireAt - Date.now()) + 50));
     expect((await get("/page", { cookie: `sandpipe_preview=${token}` })).status).toBe(410);
     expect((await get(`/?sandpipe_token=${token}`)).status).toBe(410);
-    expect(logs.filter((l) => l.includes("EXPIRED"))).toHaveLength(2);
+    expect(await logged("EXPIRED", 2)).toBe(true);
   }, 10_000);
 });
