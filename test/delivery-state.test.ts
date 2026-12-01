@@ -255,12 +255,13 @@ describe("delivery-state", () => {
   // 不上、或 #410 之前的旧记录）都要能读回。/ The artifacts signature (#410, #375's decision 1A): sig /
   // publicKey are optional — with them (collectBrowserCheck signed) and without (signing failed, or a record
   // predating #410) both read back.
-  it("artifacts 带 sig / publicKey（#410）往返一致；只带一半（老数据混写）也照样能读", () => {
+  it("artifacts 带 sig / publicKey（#410）往返一致；只带 sig 的一半和都不带的旧项混写也照样能读（判定交给 manifestSignature）", () => {
     const state: DeliveryState = {
       ...full(dir),
       artifacts: [
         { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/2/manifest.json"), sha: "f".repeat(64), sig: "c2ln", publicKey: "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n" },
         { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/1/manifest.json"), sha: "0".repeat(64) },
+        { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/3/manifest.json"), sha: "a".repeat(64), sig: "c2ln" },
       ],
     };
     saveDeliveryState(dir, state);
