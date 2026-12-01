@@ -91,10 +91,12 @@ export type ForgePr = {
 export type MergeMethod = "rebase" | "squash" | "merge";
 
 /**
- * PR 上的一项检查（CI、状态检查）；state 已归一成通过 / 失败 / 还在跑。
- * One check on a PR (CI, status check); state is normalized to pass / fail / still running.
+ * PR 上的一项检查（CI、状态检查）；state 已归一成通过 / 失败 / 还在跑。description 是失败的原始说明（Actions 的
+ * 额度 / 付款问题只写在这里，#392），取不到时缺省。
+ * One check on a PR (CI, status check); state is normalized to pass / fail / still running. description is the raw
+ * failure text (an Actions quota / payment problem only shows up there, #392); absent when unavailable.
  */
-export type PrCheck = { name: string; state: "pass" | "fail" | "pending"; link?: string };
+export type PrCheck = { name: string; state: "pass" | "fail" | "pending"; link?: string; description?: string };
 
 /** 票的状态。 / A ticket's state. */
 export type IssueState = "open" | "closed" | "missing";

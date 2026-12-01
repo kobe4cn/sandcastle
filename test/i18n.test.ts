@@ -106,6 +106,41 @@ describe("英文分钟数单复数 / minute pluralization", () => {
   });
 });
 
+describe("外部额度文案（#392）", () => {
+  it("reasonChecksQuota 中文写明外部额度、不是代码失败、检查额度的下一步，带上检查列表", () => {
+    const m = messages("zh");
+    const body = m.reasonChecksQuota("- build：account payments have failed");
+    expect(body).toContain("外部额度");
+    expect(body).toContain("不是代码失败");
+    expect(body).toContain("Settings → Billing");
+    expect(body).toContain("sandpipe retry");
+    expect(body).toContain("- build：account payments have failed");
+  });
+
+  it("reasonMergeQuota 中文写明外部额度、限流的下一步（等恢复后 retry），带上 gh 的报错", () => {
+    const m = messages("zh");
+    const body = m.reasonMergeQuota("API rate limit exceeded");
+    expect(body).toContain("外部额度");
+    expect(body).toContain("限流");
+    expect(body).toContain("等限流恢复");
+    expect(body).toContain("sandpipe retry");
+    expect(body).toContain("API rate limit exceeded");
+  });
+
+  it("英文两条都写明 external quota、not a code failure 和下一步", () => {
+    const checks = en.reasonChecksQuota("- build: account payments have failed");
+    expect(checks).toContain("external quota");
+    expect(checks).toContain("not a code failure");
+    expect(checks).toContain("Settings → Billing");
+    expect(checks).toContain("sandpipe retry");
+    expect(checks).toContain("- build: account payments have failed");
+    const merge = en.reasonMergeQuota("API rate limit exceeded");
+    expect(merge).toContain("rate limit");
+    expect(merge).toContain("sandpipe retry");
+    expect(merge).toContain("API rate limit exceeded");
+  });
+});
+
 describe("标签描述长度", () => {
   // GitHub 标签描述最多 100 个字符，超了 gh label create 报 422、标签建不起来（e2e R3：英文 merging 标签）。
   // GitHub label descriptions are capped at 100 characters; longer ones make gh label create fail with 422 (e2e R3: the English merging label).

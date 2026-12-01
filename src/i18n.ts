@@ -182,6 +182,15 @@ const zh = {
     `门槛已通过，但仓库的分支保护不让 Sandcastle 合并（要求审批、必需检查或合并队列等）。请人合并，或调整分支保护 / 配置里的 \`mergeRequires\`。gh 的报错：${out}`,
   reasonChecksFailed: (list: string) =>
     `门槛已通过，但 PR 上的检查没通过，没有合并。合并条件是门槛加 forge 检查都通过；CI 本身不可靠时，可以在配置里设 \`mergeRequires: { checks: "none" }\` 只看门槛。没通过的检查：\n\n${list}`,
+  // 外部额度两段文案（#392）：写明不是代码失败并给下一步；必须带上检查 description / gh 输出的原文，
+  // 失败事件靠它命中 EXTERNAL_QUOTA 归 external quota，不能删（也别写进 SIGINT 一类会被更早规则截走的字样）。
+  // The two external-quota copies (#392): they say it's not a code failure and give the next step; the check
+  // description / gh output must ride along verbatim — the failure event keys on it to hit EXTERNAL_QUOTA — so it
+  // can't be dropped (and must not carry wording like SIGINT that an earlier rule would capture).
+  reasonChecksQuota: (list: string) =>
+    `门槛已通过，但 PR 上的检查因 GitHub Actions 额度或付款问题没跑成——这是外部额度问题，不是代码失败，没有合并。下一步：到仓库或组织的 Settings → Billing 提高 Actions 额度或等额度重置，之后用 sandpipe retry 重跑，或人工合并 PR。没跑成的检查（原始报错）：\n\n${list}`,
+  reasonMergeQuota: (out: string) =>
+    `门槛已通过，但合并被 forge 的 API 限流挡住——这是外部额度问题，不是代码失败，没有合并。下一步：等限流恢复后用 sandpipe retry 重跑，或人工合并 PR。gh 的报错：${out}`,
   reasonChecksTimeout: (list: string, minutes: number) =>
     `门槛已通过，但等了 ${minutes} 分钟 PR 上的检查还没跑完，没有合并。合并条件是门槛加 forge 检查都通过；CI 本身不可靠时，可以在配置里设 \`mergeRequires: { checks: "none" }\` 只看门槛。还在跑的检查：\n\n${list}`,
   rebasedForHuman: (base: string) => `\n\n分支和最新的 ${base} 冲突，已 rebase，只重跑了 typecheck（通过），没有重跑测试。`,
@@ -438,6 +447,10 @@ const en: Messages = {
     `The gate passed, but the repository's branch protection won't let Sandcastle merge (required reviews, required checks, merge queue, etc.). Please merge it yourself, or adjust the branch protection / \`mergeRequires\` in the config. gh's error: ${out}`,
   reasonChecksFailed: (list) =>
     `The gate passed, but checks on the PR failed, so it was not merged. Merging requires both the gate and the forge checks to pass; if the CI itself is unreliable, set \`mergeRequires: { checks: "none" }\` in the config to rely on the gate alone. Failed checks:\n\n${list}`,
+  reasonChecksQuota: (list) =>
+    `The gate passed, but the checks on the PR couldn't run because of a GitHub Actions quota or payment problem — an external quota issue, not a code failure, so it was not merged. Next: raise the Actions spending limit under the repository or organization's Settings → Billing, or wait for the quota to reset; then rerun with sandpipe retry, or merge the PR by hand. Checks that couldn't run (their raw output):\n\n${list}`,
+  reasonMergeQuota: (out) =>
+    `The gate passed, but the merge was blocked by a forge API rate limit — an external quota issue, not a code failure, so it was not merged. Next: wait for the rate limit to recover, then rerun with sandpipe retry, or merge the PR by hand. gh's error: ${out}`,
   reasonChecksTimeout: (list, minutes) =>
     `The gate passed, but checks on the PR were still running after ${minutes} minute${minutes === 1 ? "" : "s"}, so it was not merged. Merging requires both the gate and the forge checks to pass; if the CI itself is unreliable, set \`mergeRequires: { checks: "none" }\` in the config to rely on the gate alone. Checks still running:\n\n${list}`,
   rebasedForHuman: (base) => `\n\nThe branch conflicted with the latest ${base} and was rebased; only typecheck was rerun (passed), tests were not.`,
