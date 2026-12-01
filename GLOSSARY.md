@@ -99,3 +99,7 @@ _Avoid_: 沙箱边界（那指决定边界的受保护代码，ADR 0008）、安
 **隔离探针**:
 在真容器里验证隔离边界的测试（#412 起，`test/probes/`）：按生产口径起临时仓库、两张票的 worktree、沙箱和服务容器，断言边界真的挡住跨票访问。默认 `npx vitest run`（含 CI）整组跳过、不调 podman，人在装了 Podman 的宿主机上设 `SANDPIPE_PROBES=1` 实跑（步骤见 `docs/internal/e2e-plan.md`「P. 隔离探针」）。已覆盖跨票文件、跨票数据库、宿主网络、凭据（env / 文件 / 进程参数）四条边界，其余边界陆续补。
 _Avoid_: e2e、渗透测试
+
+**范围**:
+多人同仓库并行时每个控制进程只处理的那部分票（#370、ADR 0014）：`label:<标签名>` 写法，逗号分隔多项表示「且」。来源每人本地设——`.sandcastle/.env` 的 `SANDCASTLE_SCOPE`（不提交）或 `sandpipe run --scope`（命令行优先），不写进提交的配置；共享配置只放 `scope.required` 团队规则（没设范围就拒绝启动）。范围外的票完全不碰（不 prep、不评论、不加减标签），main-broken、flaky 这类仓库级票不受限制；没设范围时行为和单人使用一样（`src/scope.ts`）。
+_Avoid_: 过滤器、分区（partition）
