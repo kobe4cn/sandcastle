@@ -374,10 +374,8 @@ describe("configSource", () => {
         "    // 限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式",
         '    mode: "enforce",',
         "    // 挂载收窄：宿主 .git 只读（只放开提交要写的部分），prep 看不到 .env；删掉这行回到现在的挂载",
-        "    // Narrow the mounts: the host .git is read-only (only what a commit writes stays writable) and prep can't see .env; delete this line to go back to today's mounts",
         '    mounts: { mode: "minimal" },',
         "    // 内网隔离：只经出口代理访问白名单域名（模型 API、forge、常见包仓库），宿主机上的服务连不上；删掉这行回到现在的网络",
-        "    // Internal network: only allow-listed hosts (model APIs, forges, common package registries) are reachable through the egress proxy, and services on the host aren't; delete this line to go back to today's network",
         '    network: { mode: "internal" },',
         `    // 阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 GH_TOKEN，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
         `    // 阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 GH_TOKEN——票正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
@@ -401,7 +399,7 @@ describe("configSource", () => {
     // internal 网络下连不上宿主机上的服务（#375 里 agent 代拍板的例外）：注释要说清为什么没开、怎么改
     // Host services are unreachable under the internal network (the exception the agent decided in #375): the note must say why it's off and how to change it
     expect(src).toContain("网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一张票会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }");
-    expect(src).toContain("The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }");
+    expect(configSource(detectProject(root), "sandpipe", "en")).toContain("The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }");
   });
 
   it("远端是 GitLab：清单注释里的 token 键名是 GITLAB_TOKEN", () => {
