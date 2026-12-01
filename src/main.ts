@@ -101,7 +101,7 @@ import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueS
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
-  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
+  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
@@ -4104,6 +4104,12 @@ onInterrupt(
   (inProgress, signal) => {
     for (const id of inProgress) recordIssueFailure(signal, { issue: id, phase: "interrupt", class: "cancelled" });
   },
+  // Ctrl-C / SIGTERM 退出前发一条 exited（#398）：onInterrupt 里先 await 它再退出（capWait 封顶 10 秒、第二次
+  // 信号不等），原因写明信号和退出时还在进行中的票。notifier 从不 reject，重试一次最坏约 25 秒，靠封顶兜住。
+  // Before exiting on Ctrl-C / SIGTERM one exited goes out (#398): onInterrupt awaits it first (capped at 10 s by
+  // capWait, a second signal doesn't wait), the reason naming the signal and the tickets still in progress. The
+  // notifier never rejects, but one retry can take ~25 s at worst — the cap covers that.
+  (signal, inProgress) => notifier({ event: "exited", reason: M.notifyExitedSignal(signal, inProgress) }),
 );
 // 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的票」），
 // 再删掉本仓库上次运行留下的容器（主进程被 SIGKILL、运行中途 podman 挂掉时库来不及删）。持有运行锁，这时本仓库的容器全是孤儿；别的仓库的不碰。
@@ -4301,6 +4307,10 @@ let lastDiskAlert: string | undefined;
 // Whether today's token total was over the day cap last pass (alerts.ts, #397): budget goes out on the pass entering the cap.
 let lastDayCapHit = false;
 let everStarted = false; // 这次运行开工过票没有 / whether this run ever started a ticket
+// 结束方式（#398 的 exited 通知）：SANDCASTLE_ONLY 的票都交给人时是 "only"，正常走完循环是 undefined
+//（再按 everStarted 分「全部完成 / 空转」）。 / How the run ended (the exited notice, #398): "only" when every
+// SANDCASTLE_ONLY ticket is with a human, undefined for the normal loop end (everStarted then splits done / idle).
+let endedBy: "only" | undefined;
 /**
  * 写一份指标快照（#395）：collectMetrics 按设计缺文件坏行都不抛，这里再包一层 try/catch 兜住意料外的读错，
  * 只警告、不挡调度（writeMetrics 内部对写失败同样只警告）。
@@ -4454,6 +4464,7 @@ for (let pass = 1; ; pass++) {
       const onlyExit = onlyMode ? onlyStop(onlyStates()) : undefined;
       if (onlyExit !== undefined) {
         console.log(onlyExit);
+        endedBy = "only";
         break;
       }
       idlePolls++;
@@ -4504,6 +4515,13 @@ console.log(
       )
     : `\n${idleSummary(waitingOn, LABEL)}`,
 );
+// 正常结束也发一条 exited（#398）：capWait 封顶 10 秒——notifier 重试最坏约 25 秒，不能拖住退出；
+// 原因按结束方式写明（全部完成 / 连续空转 / 指定的票都已交给人）。baseline 分支（SANDCASTLE_BASELINE）
+// 不是运行循环，不发。
+// The normal end also sends one exited (#398): capped at 10 s by capWait — a notifier retry can take ~25 s at
+// worst and must not hold the exit; the reason names how the run ended (all done / idle cap / named tickets with
+// a human). The baseline branch (SANDCASTLE_BASELINE) isn't the run loop and sends nothing.
+await capWait(notifier({ event: "exited", reason: M.notifyExitedEnd(endedBy ?? (everStarted ? "done" : "idle")) }), 10_000);
 }
 
 // 运行结束：事件循环空了就照常退出；依赖里漏掉的定时器还挂着时，过一会儿按退出码强制退出（原因见 lifecycle.ts 的 exitWhenDone）。

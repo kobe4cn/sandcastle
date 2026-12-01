@@ -1,6 +1,6 @@
 // 「需要人管」的运行级告警（#397）：去重纯函数——磁盘问题文本的出现 / 变化 / 消失、当天上限的进出、
-// 连续调度失败的计数到阈值；再加一条五类事件各触发一次的整合用例（stuck / mainBroken 已有渠道直接用
-// 真 notifier 发，三类新事件由 alerts 的判断结果决定，假 fetch 收到对应的 event）。
+// 连续调度失败的计数到阈值；再加一条六类事件各触发一次的整合用例（stuck / mainBroken 已有渠道直接用
+// 真 notifier 发，三类新事件由 alerts 的判断结果决定，exited 由 main.ts 接线时发，假 fetch 收到对应的 event）。
 import { describe, expect, it } from "vitest";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "../src/alerts.ts";
 import { SCHEDULE_FAIL_MAX } from "../src/lifecycle.ts";
@@ -75,7 +75,7 @@ describe("scheduleFailAlert", () => {
   });
 });
 
-describe("五类「需要人管」的事件各触发一次", () => {
+describe("六类「需要人管」的事件各触发一次", () => {
   /** 记下每次 POST 的假 fetch（照 notify.test.ts 的 capture）。 / A fake fetch recording each POST (capture from notify.test.ts). */
   const capture = () => {
     const calls: { url: string; init: RequestInit }[] = [];
@@ -88,7 +88,7 @@ describe("五类「需要人管」的事件各触发一次", () => {
     };
   };
 
-  it("stuck / mainBroken 已有渠道直接发；diskLow / budget / scheduleFailing 由 alerts 的判断决定，假 notifier 收到对应 event 各一次", async () => {
+  it("stuck / mainBroken 已有渠道直接发；diskLow / budget / scheduleFailing 由 alerts 的判断决定，exited 由 main.ts 的中断 / 结束接线发，假 notifier 收到对应 event 各一次", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     // stuck / mainBroken 已有渠道（markStuck / runMainFullCheck），这里直接发，表示这两类发得出去。
@@ -116,9 +116,15 @@ describe("五类「需要人管」的事件各触发一次", () => {
       if (scheduleFailAlert(next, SCHEDULE_FAIL_MAX))
         await notify({ event: "scheduleFailing", reason: messages("zh").notifyScheduleFailing(next, SCHEDULE_FAIL_MAX) });
     }
+    // exited（#398）：main.ts 在 Ctrl-C / SIGTERM 和正常结束时发（onInterrupt 的 beforeExit / 收尾 await），
+    // 这里照接线的方式发一条信号版，凑齐六类。
+    // exited (#398): main.ts sends it on Ctrl-C / SIGTERM and at the normal end (onInterrupt's beforeExit / the final await);
+    // one signal-worded send here, matching the wiring, completes the six.
+    await notify({ event: "exited", reason: messages("zh").notifyExitedSignal("SIGINT", ["47"]) });
     const events = calls.map((c) => JSON.parse(String(c.init.body)).event);
-    expect(events).toEqual(["stuck", "mainBroken", "diskLow", "budget", "scheduleFailing"]);
-    // 三类新事件不属于某张票：body 不带 issue / url 字段。 / The three new events belong to no ticket: no issue / url field in the body.
+    expect(events).toEqual(["stuck", "mainBroken", "diskLow", "budget", "scheduleFailing", "exited"]);
+    // 不属于某张票的事件（三类新事件加 exited）：body 不带 issue / url 字段。 / Events tied to no ticket (the
+    // three new ones plus exited): no issue / url field in the body.
     for (const body of calls.slice(2).map((c) => JSON.parse(String(c.init.body)))) {
       expect("issue" in body).toBe(false);
       expect("url" in body).toBe(false);
