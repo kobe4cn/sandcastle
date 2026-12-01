@@ -98,6 +98,7 @@ import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
+  implementOutcome,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
@@ -1889,7 +1890,7 @@ async function build(issue: Issue) {
       return { ...(await gateAndCollect(issue, sandbox, run, env, implement, resumed, usage, deliveryHooks)), budget };
     }
     const r = await implementAndReview(issue, sandbox, run, (phase) => bumpDelivery({ phase }));
-    if (!r.done) return { done: false as const, implement: r.implement, usage };
+    if (!r.done) return { done: false as const, implement: r.implement, usage, noChange: r.noChange };
     // 跑门槛之前落盘：门槛撞上临时错误、retryTransient 重跑 build 时也从门槛接着跑。
     // Persist before the gate: when the gate hits a transient error and retryTransient reruns build, it also continues from the gate.
     if (r.reviewed.verdict === "merge") {
@@ -2028,8 +2029,8 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
 }
 
 /**
- * implement（多次会话，撞限额换档案）+ review / revise。没做完（没发 COMPLETE 或分支上没有提交）时 done 为 false。
- * implement (several sessions, switching profiles on limits) + review / revise. done is false when unfinished (no COMPLETE or no commits on the branch).
+ * implement（多次会话，撞限额换档案）+ review / revise。没做完（没发 COMPLETE）或相对 main 没有文件改动时 done 为 false，后者 noChange 为 true。
+ * implement (several sessions, switching profiles on limits) + review / revise. done is false when unfinished (no COMPLETE) or with no file changes against main; noChange is true for the latter.
  */
 async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent, note?: (phase: string) => void) {
   // 每次会话单独挑档案：撞了限额，下一次会话就换下一个档案接着做（交接靠 issue 上的进度评论）。
@@ -2054,8 +2055,12 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   // 看分支上的提交，不看这次会话的：重新准备后父票只剩已完成的部分，收尾时可能不再提交。
   // Look at the branch's commits, not this session's: after re-prep the parent may only have finished parts left, and wrapping up may not commit anything.
   const ahead = Number((await sandbox.exec(`git rev-list --count ${BASE_REF}..HEAD`)).stdout.trim()) || 0;
-  if (implement.completionSignal !== COMPLETE || ahead === 0) {
-    return { done: false as const, implement };
+  // 有提交不等于有改动：只有空提交时 isolated provider 同步回宿主机会丢掉它，本地会开一个空 PR（#377）。按文件差异判断。
+  // Commits aren't changes: with only empty commits the isolated provider drops them when syncing back and local would open an empty PR (#377). Judge by the file diff.
+  const changed = ahead > 0 && (await sandbox.exec(`git diff --quiet ${BASE_REF} HEAD`)).exitCode !== 0;
+  const outcome = implementOutcome(implement.completionSignal === COMPLETE, ahead, changed);
+  if (outcome !== "done") {
+    return { done: false as const, implement, noChange: outcome === "no-change" };
   }
   // 浏览器验收在 implement 里做：记下这时的 HEAD，之后 revise / fix 改了页面就判截图过期（#58）。由编排器记，不靠 agent 写。
   // The browser check happens during implement: record HEAD now, so pages changed later by revise / fix mark the screenshots stale (#58). Recorded by the orchestrator, not the agent.
@@ -2795,6 +2800,14 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       attempt(() => forge.addLabel(issue.id, LABEL.readyForHuman));
       markStuck(issue.id, M.needsDecision(budgetNote, pushed ? M.pushedTo(issue.branch) : M.notPushed, LABEL.stuck));
       console.log(t(`  ✋ #${issue.id} 要人拍板，打 ${LABEL.stuck}`, `  ✋ #${issue.id} needs a human decision; labelled ${LABEL.stuck}`));
+      return;
+    }
+    // 做完了但相对 main 没有文件改动（#377）：不开 PR，写明原因交给人确认后关票。
+    // Finished but no file changes against main (#377): no PR; explain why and hand it to a human to confirm and close.
+    if (result.noChange) {
+      attempt(() => forge.addLabel(issue.id, LABEL.readyForHuman));
+      markStuck(issue.id, M.noChange(BASE_BRANCH, budgetNote, LABEL.stuck));
+      console.log(t(`  ∅ #${issue.id} 做完了但相对 ${BASE_BRANCH} 没有改动，不开 PR，交给人确认`, `  ∅ #${issue.id} finished with no changes against ${BASE_BRANCH}; no PR, handed to a human`));
       return;
     }
     // 只认宿主机写的 REPREP_MARK（#189） / Only a REPREP_MARK written by the host counts (#189)

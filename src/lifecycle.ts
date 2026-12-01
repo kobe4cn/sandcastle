@@ -891,3 +891,14 @@ export function onInterrupt(
 export function exitWhenDone(graceMs = 2000) {
   setTimeout(() => process.exit(), graceMs).unref();
 }
+
+/**
+ * implement 结束后的结论（#377）：没发 COMPLETE 是没做完；发了 COMPLETE 但相对 main 没有文件改动（没有提交，或只有空提交）是「无需改动」，
+ * 不开 PR、交给人确认；有提交且有文件改动才进评审。
+ * The verdict after implement (#377): no COMPLETE means unfinished; COMPLETE with no file changes against main (no commits, or only empty ones)
+ * means "no change needed" — no PR, handed to a human to confirm; only commits with file changes go on to review.
+ */
+export function implementOutcome(complete: boolean, ahead: number, filesChanged: boolean): "done" | "no-change" | "unfinished" {
+  if (!complete) return "unfinished";
+  return ahead > 0 && filesChanged ? "done" : "no-change";
+}

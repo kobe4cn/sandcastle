@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 票做完了但相对 main 没有文件改动（没有提交或只有空提交）时不再开 PR：本地不再合并空 PR，Daytona 上不再报 No commits；票上写明原因、打 stuck 交给人确认后关票（#377）。
+
 ## 0.3.25
 
 - 修复 Daytona 上 Claude 凭据进了模型输入：远端沙箱的 stdin 是普通文件，sandpipe 读完凭据行后，claude 重新打开 `/dev/stdin` 又从头读，`CLAUDE_CODE_OAUTH_TOKEN`（配了 agentApp 时还有 GH_TOKEN）跟着提示词发给了模型（会话记录里有，本地日志里没有完整值）。现在读完凭据行后经管道把剩下的提示词交给 claude；门槛读完凭据后 stdin 换成 /dev/null。Podman 上 stdin 本来就是管道，不受影响。**用过 Daytona 的项目请轮换 `CLAUDE_CODE_OAUTH_TOKEN`**（整体验收 G2 回归发现）。
