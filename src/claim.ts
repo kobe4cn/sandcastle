@@ -41,19 +41,32 @@ export type ClaimDecision = { kind: "mine" } | { kind: "taken"; by: string } | {
  * 这台机器（me）对这张票能不能开工。按评论顺序找最早一条有效认领：有效指同一认领者后面没有 release，
  * 并且 `now - at < ttlMs`。最早的有效认领是自己的 → mine；是别人的 → taken；没有（含只剩过期的，过期接手归 #404）→ free。
  * 同一认领者后发的认领替换它自己的旧认领：kill -9 后过了 TTL 再重启的机器重新认领，旧认领的时间不能把新的也拖成过期。
+ * 旧认领已经过期时，新认领排到它自己这条评论的位置（不沿用旧位置），否则旧认领过期后别人先认领、已经开工，
+ * 原认领者重启再认领会借旧位置抢回来，两台一起开工；旧认领还有效时保留原位置、只更新时间（重启后仍在 TTL 内的自己不被挤到后面）。
  * Whether this machine (me) may start the ticket. The earliest live claim in comment order wins: live means the same claimant
  * released nothing after it and `now - at < ttlMs`. That claim being its own → mine; someone else's → taken; none (only expired
  * ones left — takeover of those is #404) → free. A claimant's later claim replaces its own earlier one: a machine killed with
  * kill -9 and restarted past the TTL re-claims, and the stale timestamp must not drag the fresh claim down with it.
+ * When the old claim has already expired, the new one takes its own comment's position (not the old one): otherwise someone who
+ * claimed after the expiry and already started would be overtaken by the original claimant re-claiming after a restart, and both
+ * would start. While the old claim is still live it keeps its position and only its time is updated (a restart within the TTL stays first).
  */
 export function claimDecision(bodies: readonly string[], me: string, now: number, ttlMs: number): ClaimDecision {
-  // 认领者 → 它最新一条认领的时间。同一个人再认领就覆盖（不丢掉），release 删掉、之后再认领会重新排到后面。
-  // Claimant → the time of its latest claim. Re-claiming by the same one overwrites (never drops it); a release removes it,
-  // and claiming again afterwards lands at the later position.
+  // 认领者 → 它最新一条认领的时间。同一个人再认领就覆盖时间（不丢掉）：旧认领还有效时保留原位置，旧认领已过期时先删再加、
+  // 排到这条新认领的位置；release 删掉、之后再认领也重新排到后面。
+  // Claimant → the time of its latest claim. Re-claiming by the same one overwrites the time (never drops it): a still-live old claim
+  // keeps its position, an expired one is deleted first so the new claim lands at its own position; a release removes it, and
+  // claiming again afterwards likewise lands at the later position.
   const open = new Map<string, string>();
+  const live = (at: string) => {
+    const t = Date.parse(at);
+    return Number.isFinite(t) && now - t < ttlMs;
+  };
   for (const body of bodies) {
     const c = CLAIM_RE.exec(body);
     if (c) {
+      const prev = open.get(c[1]);
+      if (prev !== undefined && !live(prev)) open.delete(c[1]);
       open.set(c[1], c[2]);
       continue;
     }
@@ -63,8 +76,7 @@ export function claimDecision(bodies: readonly string[], me: string, now: number
   // Map 的迭代顺序 = 首次认领的评论顺序；跳过过期的，第一条新鲜的定胜负。at 解析不出时间按过期（fail-closed）。
   // The Map iterates in first-claim comment order; skip expired ones and the first fresh one decides. An unparseable at counts as expired (fail-closed).
   for (const [by, at] of open) {
-    const t = Date.parse(at);
-    if (Number.isFinite(t) && now - t < ttlMs) return by === me ? { kind: "mine" } : { kind: "taken", by };
+    if (live(at)) return by === me ? { kind: "mine" } : { kind: "taken", by };
   }
   return { kind: "free" };
 }

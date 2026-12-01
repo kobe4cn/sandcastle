@@ -1,5 +1,5 @@
 // claim（#370、ADR 0014）：范围重叠时票上的认领评论决定谁能开工——claimDecision 按评论顺序找最早一条有效认领，
-// 同一认领者后发的认领替换自己的旧认领（kill -9 后过 TTL 重启不丢）、release 之后可以再认领、认领者不带 pid
+// 同一认领者后发的认领替换自己的旧认领（kill -9 后过 TTL 重启不丢；旧认领已过期时按新评论的位置排）、release 之后可以再认领、认领者不带 pid
 // （同一台机器同一个 clone 重启后还是同一个认领者）；agent 身份写的认领经 isTrustedAuthor 过滤后进不了 claimDecision。
 // Claims (#370, ADR 0014): when scopes overlap, the claim comment on a ticket decides who starts — claimDecision finds the earliest
 // live claim in comment order; a claimant's later claim replaces its own older one (a kill -9 restart past the TTL loses nothing),
@@ -52,6 +52,15 @@ describe("claimDecision", () => {
     const bodies = [claim("a", 0), claim("a", ttl / 60_000 + 1)];
     expect(claimDecision(bodies, "b", later, ttl)).toEqual({ kind: "taken", by: "a" });
     expect(claimDecision(bodies, "a", later, ttl)).toEqual({ kind: "mine" });
+  });
+
+  it("旧认领过期后别人先认领，原认领者重启再认领判 taken", () => {
+    // a 的旧认领过期后 b 认领并已开工；a 重启再认领要排到 b 后面，不能借旧认领的位置抢回来
+    // After a's old claim expires b claims and starts; a re-claiming after a restart must land behind b, not reuse its old position
+    const bodies = [claim("a", 0), claim("b", ttl / 60_000 + 1), claim("a", ttl / 60_000 + 2)];
+    const now = T0 + ttl + 3 * 60_000;
+    expect(claimDecision(bodies, "a", now, ttl)).toEqual({ kind: "taken", by: "b" });
+    expect(claimDecision(bodies, "b", now, ttl)).toEqual({ kind: "mine" });
   });
 
   it("只剩过期的认领算 free（过期接手归 #404）", () => {
