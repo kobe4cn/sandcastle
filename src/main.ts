@@ -2748,8 +2748,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     else if (authLine !== null) stuckMessage = M.authExhausted(authLine, LABEL.stuck);
     else if (envDown !== null) stuckMessage = M.gateEnvDown(envDown, LABEL.stuck);
     else if (PODMAN_TRANSIENT.test(String(outcome.reason))) stuckMessage = M.podmanDown(errorLine(outcome.reason));
-    // 沙箱容器被外部停掉（整体验收 D4）：写明是容器没了，不只写 exit 137；不自动重试（#357）。
-    // The sandbox container was stopped outside (acceptance D4): say the container is gone rather than just exit 137; no automatic retry (#357).
+    // 沙箱容器被外部停掉（整体验收 D4）：写明是容器没了，不只写 exit 137；retryTransient 已新建沙箱重跑过（#357），到这里是重跑用完。
+    // The sandbox container was stopped outside (acceptance D4): say the container is gone rather than just exit 137; retryTransient already reran in fresh sandboxes (#357), so reaching here means the reruns ran out.
     // 测试服务容器没在运行（整体验收 D5）：写明哪个服务容器停了、要重启 run 才会重建。 / A test service container isn't running (acceptance D5): name it and say a new run recreates it.
     else if (serviceDownContainer(outcome.reason) !== null) stuckMessage = M.serviceDown(serviceDownContainer(outcome.reason)!, LABEL.stuck);
     else if (sandboxGoneLine(outcome.reason) !== null) stuckMessage = M.sandboxGone(sandboxGoneLine(outcome.reason)!, LABEL.stuck);
@@ -3605,6 +3605,7 @@ function start(issue: Issue, resume = false) {
             // 临时错误每次重跑记一条 transient 事件（S09b，#274）：onRetry 只在真正等待并重跑时回调，认证失效和时长超限不会重跑、不记。
             // Each transient rerun records one transient event (S09b, #274): onRetry fires only when it truly waits and reruns — auth failures and time-limit hits never rerun and record nothing.
             onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "build", class: "transient", retry: n }),
+            stop: () => cancels.get(issue.id)?.signal.aborted === true,
           }), () => pushIfAhead(issue), { comment: limitedComment(issue.id) }), {
             fingerprint: credentialsFingerprint,
             // 认证失效记一条 credential 事件（S09b，#274；#62 定了不发通知），onAuthDown 本身不改签名。 / The auth outage records one credential event (S09b, #274; #62 decided no notification); onAuthDown itself keeps its signature.

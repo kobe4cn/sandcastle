@@ -1161,3 +1161,68 @@ describe("serviceDownContainer", () => {
     expect(serviceDownContainer(new Error("psql exited 1 on sandpipe-svc-ab-postgres-1: syntax error"))).toBeNull();
   });
 });
+
+// #357：基础设施被外部停掉后自动重跑——沙箱不在了就新建沙箱重跑，测试服务容器停了先 podman start 再重跑；人工取消一律不重跑。
+// #357: automatic reruns after infrastructure is stopped from outside — a gone sandbox reruns in a new one, a stopped service container is
+// podman-started first; a human cancel is never rerun.
+describe("基础设施被外部停掉后自动重跑（#357）", () => {
+  const gone = new Error("claude-code exited with code 137:\n[sandpipe] 沙箱容器已经不在了（被外部停掉或删掉），这次命令随之中断");
+  const svc = new Error("podman exec -i sandpipe-svc-092e02-postgres-59211 psql exited 125: Error: can only create exec sessions on running containers: container state improper");
+  const quiet = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  it("沙箱容器不在了：等 60 秒整步重跑，onRetry 记一次", async () => {
+    const warn = quiet();
+    let calls = 0;
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    const out = await retryTransient("#75", async () => {
+      if (++calls === 1) throw gone;
+      return "done";
+    }, { sleep: async (ms) => void sleeps.push(ms), onRetry: (n) => retries.push(n) });
+    expect([out, calls, sleeps, retries]).toEqual(["done", 2, [60_000], [1]]);
+    expect(warn.mock.calls.flat().join("\n")).toContain("沙箱容器被外部停掉了");
+    warn.mockRestore();
+  });
+
+  it("一直被停：重跑 3 次后原样抛出（之后照旧 stuck）", async () => {
+    const warn = quiet();
+    const sleeps: number[] = [];
+    await expect(retryTransient("#75", async () => { throw gone; }, { sleep: async (ms) => void sleeps.push(ms) })).rejects.toBe(gone);
+    expect(sleeps).toEqual([60_000, 300_000, 900_000]);
+    warn.mockRestore();
+  });
+
+  it("测试服务容器停了：先 podman start 那个容器再重跑", async () => {
+    const warn = quiet();
+    const started: string[] = [];
+    let calls = 0;
+    const out = await retryTransient("#77", async () => {
+      if (++calls === 1) throw svc;
+      return "done";
+    }, { sleep: async () => {}, startContainer: (n) => (started.push(n), true) });
+    expect([out, started]).toEqual(["done", ["sandpipe-svc-092e02-postgres-59211"]]);
+    warn.mockRestore();
+  });
+
+  it("服务容器拉不起来（已被删）：不等待，原样抛出", async () => {
+    const sleeps: number[] = [];
+    await expect(retryTransient("#77", async () => { throw svc; }, { sleep: async (ms) => void sleeps.push(ms), startContainer: () => false })).rejects.toBe(svc);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("人工取消（stop 为真）：沙箱不在了也不重跑、不等待", async () => {
+    const sleeps: number[] = [];
+    let calls = 0;
+    await expect(retryTransient("#75", async () => { calls++; throw gone; }, { sleep: async (ms) => void sleeps.push(ms), stop: () => true })).rejects.toBe(gone);
+    expect([calls, sleeps]).toEqual([1, []]);
+  });
+
+  it("等待期间被取消：醒来后不重跑", async () => {
+    const warn = quiet();
+    let cancelled = false;
+    let calls = 0;
+    await expect(retryTransient("#75", async () => { calls++; throw gone; }, { sleep: async () => { cancelled = true; }, stop: () => cancelled })).rejects.toBe(gone);
+    expect(calls).toBe(1);
+    warn.mockRestore();
+  });
+});
