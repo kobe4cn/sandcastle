@@ -76,8 +76,8 @@ const seeded = (): string => {
   const events: FailureEvent[] = [
     { at: "2026-11-29T04:08:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 1, phase: "gate", class: "code", reason: "test or assertion failure" },
     { at: "2026-11-29T04:09:30.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "gate", class: "resource", reason: "resources limit line" },
-    { at: "2026-11-29T04:09:40.000Z", issue: "258", delivery: "258-20261129040735", phase: "gate", class: "policy", reason: "policy blocking" },
-    { at: "2026-11-29T04:09:50.000Z", phase: "start", class: "policy", reason: "policy blocking" },
+    { at: "2026-11-29T04:09:40.000Z", issue: "258", delivery: "258-20261129040735", phase: "gate", class: "policy", reason: "policy blocking (runPolicy enforce)" },
+    { at: "2026-11-29T04:09:50.000Z", phase: "start", class: "policy", reason: "policy blocking (runPolicy enforce)" },
   ];
   for (const ev of events) appendEvent(ev, root);
   saveDeliveryState(root, { ...base, issue: "259", delivery: "259-20261129040800", phase: "ended", phaseResult: "ok", artifacts: undefined });
@@ -215,9 +215,25 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out.split("尝试 2/").length - 1).toBe(1);
     expect(out.split("failure event").length - 1 + out.split("失败事件 ").length - 1).toBe(3);
     // 没带尝试号的事件也属于这个交付，inspect 看得见（行里尝试号显示 -）。 / An event without an attempt number still belongs to this delivery and inspect shows it (the line's attempt shows -).
-    expect(out).toContain("policy");
+    expect(out).toContain("策略阻断");
     expect(out).toContain("manifest.json");
     expect(out).toContain("✓");
+  });
+
+  it("inspect 的失败事件行按界面语言显示（#394）：中文界面类别和原因不再是英文码（events.jsonl 里存的是旧英文码），evidence 不动", async () => {
+    const root = seeded();
+    // cancel 命令的事件：main.ts 写的英文码（验收标准 3），显示时翻成中文。
+    // A cancel-command event: the English code main.ts writes (acceptance criterion 3), translated for display.
+    appendEvent({ at: "2026-11-29T04:09:45.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "build", class: "cancelled", reason: "cancel command" }, root);
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig }), ["258-20261129040735"]);
+    expect(out).toContain("代码或断言失败: 测试或断言失败");
+    expect(out).toContain("资源超限: 内存或 PID 资源超限");
+    expect(out).toContain("策略阻断: 策略阻断（runPolicy enforce）");
+    expect(out).toContain("人工取消: 取消命令");
+    expect(out).not.toContain("test or assertion failure");
+    expect(out).not.toContain("resources limit line");
+    expect(out).not.toContain("policy blocking");
+    expect(out).not.toContain("cancel command");
   });
 
   it("inspect 找不到交付：退出码 1、提示中英两份（验收标准 2）", async () => {
@@ -551,6 +567,9 @@ describe("英文文案", () => {
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("failure class");
     await inspect(["258-20261129040735"], root, { loadProject: noConfig });
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("verified");
+    // 失败事件行照旧显示英文码（#394：英文界面不变）。 / The failure-event line still shows the English codes (#394: English interface unchanged).
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("code: test or assertion failure");
+    expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("resource: resources limit line");
   });
 
   it("inspect 的外部额度提示有英文（#391）：写明不是代码失败，下一步带 sandpipe retry", async () => {

@@ -25,7 +25,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { buildDeliveryIndex, type AttemptEntry, type DeliveryEntry, type DeliveryIndex, type IssueEntry } from "./delivery-index.ts";
-import type { FailureEvent } from "./events.ts";
+import { classText, type FailureEvent, reasonText } from "./events.ts";
 import { credentialUniverse, sandcastleEnv } from "./models.ts";
 import { readNotifyUrl } from "./notify.ts";
 import { s3ConfigOf, type InspectDeps } from "./ops.ts";
@@ -113,7 +113,10 @@ function eventTable(ctx: RenderCtx, events: FailureEvent[]): string {
     .join("");
   const rows = events.map((e) => {
     const manifests = (e.artifacts ?? []).map((a) => anchor(ctx, a.manifestPath, a.manifestPath)).join("<br>");
-    return `<tr><td>${text(ctx, e.at)}</td><td>${text(ctx, e.phase)}</td><td>${text(ctx, e.class)}</td><td>${text(ctx, e.reason)}</td><td>${text(ctx, e.evidence ?? "")}</td><td>${text(ctx, String(e.exitCode ?? "-"))}</td><td>${manifests}</td></tr>`;
+    // 类别和原因先按界面语言翻译（#394：存储值是英文码），翻译后的文本照旧过 text() 脱敏和转义。
+    // The class and reason are translated for the interface language first (#394: stored values are English codes),
+    // and the translated text still goes through text() for redaction and escaping.
+    return `<tr><td>${text(ctx, e.at)}</td><td>${text(ctx, e.phase)}</td><td>${text(ctx, classText(e.class))}</td><td>${text(ctx, reasonText(e.reason))}</td><td>${text(ctx, e.evidence ?? "")}</td><td>${text(ctx, String(e.exitCode ?? "-"))}</td><td>${manifests}</td></tr>`;
   });
   return `<table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
