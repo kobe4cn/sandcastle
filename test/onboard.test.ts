@@ -1486,6 +1486,14 @@ describe("isOwnDraft：草稿识别容忍项目事实变化（#388 第 4 项）"
     expect(isOwnDraft(projectDocDraft(facts, "zh"), renamed, "zh")).toBe(true);
     expect(isOwnDraft(projectDocDraft(facts, "en"), { ...facts, name: "ledger-pro" }, "en")).toBe(true);
   });
+  it("有服务的项目改名后仍认是自己的草稿 / a project with services still counts after a rename", () => {
+    const withSvc = { ...facts, services: ["postgres"] };
+    for (const lang of ["zh", "en"] as const) {
+      const draft = projectDocDraft(withSvc, lang);
+      expect(isOwnDraft(draft, withSvc, lang)).toBe(true);
+      expect(isOwnDraft(draft, { ...withSvc, name: "ledger-pro" }, lang)).toBe(true);
+    }
+  });
   it("章节变了（如后来加了服务）不算，宁可当作人改过 / a different section set (services added later) doesn't count", () => {
     expect(isOwnDraft(projectDocDraft(facts, "zh"), { ...renamed, services: ["postgres"] }, "zh")).toBe(false);
   });
