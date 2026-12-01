@@ -28,7 +28,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { checkReasonText, localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import type { Runner } from "./doctor.ts";
-import { EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent } from "./events.ts";
+import { EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON } from "./events.ts";
 import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
 import type { S3Config } from "./profile.ts";
@@ -299,6 +299,17 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
   for (const ev of mine) {
     const evidence = ev.evidence === undefined ? "" : ` | ${ev.evidence}`;
     lines.push(`    ${t("失败事件", "failure event")} ${ev.at} ${t("尝试", "attempt")} ${ev.attempt ?? "-"} ${ev.phase} ${ev.class}: ${ev.reason}${evidence}`);
+    // 外部额度（#391）：不是代码失败，给能照做的下一步；reason 不分 CI 额度还是限流（事件格式固定），一行把两种都写上。
+    // External quota (#391): not a code failure — give an actionable next step; the reason doesn't say CI quota or rate
+    // limit (the event shape is fixed), so one line covers both.
+    if (ev.reason === EXTERNAL_QUOTA_REASON) {
+      lines.push(
+        `      ${t(
+          `外部额度问题（不是代码失败）：CI 额度去仓库或组织的 Settings → Billing 提高 Actions 额度，或等额度重置；限流就等限流恢复。之后用 sandpipe retry ${id} 重跑，或人工合并 PR。`,
+          `External quota problem (not a code failure): for CI quota, raise the Actions spending limit under the repository or organization's Settings → Billing, or wait for the quota to reset; for rate limits, wait until they recover. Then rerun with sandpipe retry ${id}, or merge the PR by hand.`,
+        )}`,
+      );
+    }
   }
   // 证据位置与下一步（M3 出口，#225）：会话 / 门槛日志的路径，和按 cancel / retry / resume 同一套判定算出的可执行操作。
   // Evidence location and next steps (M3 exit, #225): the session / gate log paths, and the actions allowed by the same decisions cancel / retry / resume use.

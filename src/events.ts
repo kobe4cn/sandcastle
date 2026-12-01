@@ -71,6 +71,16 @@ const POLICY = /runPolicy 为 enforce|runPolicy is enforce/;
 // A resource limit: memory / PID only surface as the [sandpipe] line podman.ts appends to stderr, localized by t(), so match
 // the prefix plus runPolicy.resources.; runPolicy.timeouts. / ticket budget are the message signatures of RunTimeout / BudgetExceeded (a fallback besides instanceof).
 const RESOURCE = /\[sandpipe\][^\n]*runPolicy\.resources\.|runPolicy\.timeouts\.|ticket budget: used/;
+// 外部额度（#391，#373 子票 3）：GitHub Actions 额度 / 付款问题或 forge（GitHub API）限流的原文特征。要窄：Claude 自己的
+// 用量限额（models.ts 的 CLAUDE_LIMIT_PATTERN，"hit your …limit"）走换档案重试，不能被这里截走，所以只认 GitHub 的原文，
+// 不单独匹配光秃秃的 rate limit、429 或 billing（见票里的 watch out）。
+// External quota (#391, #373's sub-ticket 3): the verbatim marks of GitHub Actions quota / payment problems or a forge
+// (GitHub API) rate limit. Kept narrow: Claude's own usage limit (CLAUDE_LIMIT_PATTERN in models.ts, "hit your …limit")
+// goes to profile switching and must not be captured here, so only GitHub's exact wording counts — never a bare rate limit,
+// 429 or billing alone (the ticket's watch out).
+export const EXTERNAL_QUOTA = /API rate limit exceeded|secondary rate limit|spending limit|account payments have failed/i;
+/** 外部额度的固定 reason（#391）：inspect 据此在事件行下给下一步，类别沿用 resource、不改事件格式。 / The fixed reason for external quota (#391): inspect keys its next-step line on it; the class stays resource and the event shape is unchanged. */
+export const EXTERNAL_QUOTA_REASON = "external quota (CI billing / forge rate limit)";
 // 状态或产物不完整：artifacts.ts 的 verifyManifest 用稳定的英文 reason（进日志，不面向终端排版）。
 // Incomplete state or artifacts: verifyManifest in artifacts.ts uses stable English reasons (for logs, not terminal copy).
 const INCOMPLETE = /manifest missing or unreadable|file missing: |sha256 mismatch: /;
@@ -133,6 +143,11 @@ export function classifyFailure(
   if (e instanceof RunTimeout) return { class: "resource", reason: "RunTimeout", evidence };
   if (e instanceof BudgetExceeded) return { class: "resource", reason: "ticket budget exceeded", evidence };
   if (RESOURCE.test(hay)) return { class: "resource", reason: "resources limit line", evidence };
+  // 外部额度（#391）排在 TRANSIENT 之前：限流文字里常夹着 timed out / HTTP 5xx 一类词，得先归外部额度；
+  // 额度用完也仍然不合并（ADR 0002），这里只改分类和 inspect 的提示。
+  // External quota (#391) sits before TRANSIENT: rate-limit wording often wraps timed out / HTTP 5xx words, and the
+  // quota verdict must win; a spent quota still never merges (ADR 0002) — this only changes the class and inspect's hint.
+  if (EXTERNAL_QUOTA.test(hay)) return { class: "resource", reason: EXTERNAL_QUOTA_REASON, evidence };
   // 沙箱容器被外部停掉（podman kill / rm、虚拟机重启）：环境中断，不是代码问题；证据用那一行，免得只剩「exit 137」（整体验收 D4）。
   // The sandbox container was stopped outside (podman kill / rm, a VM restart): an environment interruption, not a code problem; the evidence is that line so it isn't just "exit 137" (acceptance D4).
   const gone = sandboxGoneLine(e) ?? sandboxGoneLine({ stderr: ctx.stderr });

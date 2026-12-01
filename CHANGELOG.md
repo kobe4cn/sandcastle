@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 外部额度问题（GitHub Actions 额度 / 付款问题、GitHub API 限流）在失败事件里单独认出：`src/events.ts` 的 `classifyFailure` 新增 `EXTERNAL_QUOTA` 特征（`API rate limit exceeded`、`secondary rate limit`、`spending limit`、`account payments have failed`），归 `resource`、reason 固定 `external quota (CI billing / forge rate limit)`，判断排在 `TRANSIENT` 之前，merge 失败原因（`mergeFailureClass`）同样适用；`sandpipe inspect` 在这类事件行下加一行中英提示和下一步——提高 Actions 额度或等重置 / 等限流恢复，之后 `sandpipe retry` 或人工合并 PR（closes #391）。
 - 新增只读命令 `sandpipe usage [<票号>]`：按票、按本地日期、按阶段（prep / implement / review / revise / fix / rebase / re-review）列出 token 用量，配了 `spendLimit.ticketTokens` / `dayTokens` 时合计行写占比；数据只从 `.sandcastle/logs/usage.jsonl` 读，不连平台、不写文件（`src/usage-report.ts` 的 `summarizeUsage` / `renderUsage`，`readAllUsage` 加可选 root；票号非数字退出码 1、没有记录只提示）（closes #390）。
 - `pnpm-workspace.yaml` 写明不执行 protobufjs 的构建脚本，修复沙箱里装依赖报 ERR_PNPM_IGNORED_BUILDS（#399）。
 - README「需要」补上本机 Claude Code 和给 agent 的单独平台身份（另一个账号或 GitHub App），接入步骤加「提交并推送生成的文件」；`.env.example` 的 GH_TOKEN 注释写明用 agent 账号的 token（#380）。
