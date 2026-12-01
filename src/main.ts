@@ -119,6 +119,7 @@ import {
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
+import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
@@ -456,8 +457,8 @@ const BROWSER_DIR = ".browser-check";
 
 /** collectBrowserCheck 的产物绑定（S08c）：交付 ID / 尝试号取不到时由它兜底成 unknown / 1。 / The delivery binding for collectBrowserCheck (S08c): it falls back to unknown / 1 when the id or attempt is unavailable. */
 type CheckBinding = { delivery?: string; attempt?: number; headSha?: string; browserAt?: string; reviewedSha?: string };
-/** 收集结果：BrowserCheck 之外多带清单的路径和校验值（没写成就不带）。 / The collected result: BrowserCheck plus the manifest's path and checksum (absent when it couldn't be written). */
-type CollectedCheck = BrowserCheck & { manifest?: { manifestPath: string; sha: string } };
+/** 收集结果：BrowserCheck 之外多带清单的路径、校验值和签名（没写成就不带；sig / publicKey 签不上时不带，#410）。 / The collected result: BrowserCheck plus the manifest's path, checksum and signature (absent when it couldn't be written; sig / publicKey drop out when signing fails, #410). */
+type CollectedCheck = BrowserCheck & { manifest?: { manifestPath: string; sha: string; sig?: string; publicKey?: string } };
 
 function collectBrowserCheck(worktreePath: string, issueId: string, binding: CheckBinding = {}): CollectedCheck | undefined {
   const from = join(worktreePath, BROWSER_DIR);
@@ -508,6 +509,22 @@ function collectBrowserCheck(worktreePath: string, issueId: string, binding: Che
       }));
     }
     manifest = { manifestPath, sha: sha256File(manifestPath) };
+    // 清单签名（#410，#375 决定 1A）：签落盘后 manifest.json 的原始字节，sig / publicKey 随交付记录保存，私钥
+    // 只在本机（~/.config/sandpipe/signing/ed25519.key，见 src/signing.ts），不进记录、日志或沙箱。签名放在
+    // 单独的 try 里：读不到 home、写不了密钥目录时只警告、不带 sig / publicKey，manifest 照样返回，验收结论
+    // 不变（照上面「清单失败只警告」的原则——清单是证据，ADR 0009）。
+    // Manifest signing (#410, #375's decision 1A): sign the raw bytes of the manifest.json just written; sig /
+    // publicKey travel with the delivery record while the private key stays on this machine
+    // (~/.config/sandpipe/signing/ed25519.key, see src/signing.ts) and never enters a record, log or sandbox. Signing
+    // sits in its own try: an unreadable home or an unwritable key directory only warns and leaves sig / publicKey
+    // out — the manifest still returns and the verdict is unchanged (the "manifest failures only warn" principle
+    // above; a manifest is evidence, ADR 0009).
+    try {
+      const { privateKey, publicKeyPem } = loadOrCreateKey(signingKeyDir());
+      manifest = { ...manifest, sig: signBytes(readFileSync(manifestPath), privateKey), publicKey: publicKeyPem };
+    } catch (e) {
+      console.warn(t(`  ⠂ #${issueId} 清单没签上（不影响验收与合并）：`, `  ⠂ #${issueId} couldn't sign the artifact manifest (the check and merge are unaffected): `) + errorLine(e));
+    }
   } catch (e) {
     console.warn(t(`  ⠂ #${issueId} 验收产物清单没写上（不影响验收与合并）：`, `  ⠂ #${issueId} couldn't write the browser-check artifact manifest (the check and merge are unaffected): `) + errorLine(e));
   }

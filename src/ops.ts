@@ -32,7 +32,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { checkReasonText, localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
+import { checkReasonText, localArtifactStore, manifestSignature, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import type { Runner } from "./doctor.ts";
 import { classText, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON, reasonText, readEvents } from "./events.ts";
@@ -135,25 +135,39 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
  * 一份交付状态里记的产物清单逐个校验（inspect 用）：目录取 manifestPath 的 dirname，readManifest 读回、
  * verifyManifest 校验；读不了按失败算（不抛）。传了 mirror（inspect 配了 artifacts.s3 时）先对每个目录
  * ensureLocal 从 S3 补下载（本地已有清单时是空操作），再照常校验；下载失败镜像只告警，结果照旧按读不到算。
+ * 签名（#410）先经 manifestSignature 判：不符（清单被换）时直接报 signature mismatch，不再跑逐文件比对——
+ * 清单本身不可信，比它列出的 sha256 没有意义；旧记录没签是 unsigned，照常逐文件校验、不算失败。
  * 只读，不调 store.prune / writeManifest。
  * Verify each manifest a delivery state records (for inspect): the directory is manifestPath's dirname, read back by
  * readManifest and checked by verifyManifest; unreadable counts as a failure (never a throw). With a mirror passed
  * (inspect with artifacts.s3 set) each directory is backfilled by ensureLocal from S3 first (a no-op when the manifest
  * is already local), then verified as usual; a failed download only warns inside the mirror and the result still
- * counts as unreadable. Read-only — store.prune / writeManifest are never called.
+ * counts as unreadable. The signature (#410) is judged first by manifestSignature: a mismatch (the manifest was
+ * replaced) reports signature mismatch outright and skips the per-file comparison — the manifest itself is untrusted,
+ * so the sha256s it lists prove nothing; an unsigned old record stays unsigned, verifies per file as before, and
+ * never counts as a failure. Read-only — store.prune / writeManifest are never called.
  */
-export function artifactChecks(root: string, state: DeliveryState, mirror?: { ensureLocal(dir: string): void }): { manifestPath: string; sha: string; check: ManifestCheck }[] {
+export function artifactChecks(
+  root: string,
+  state: DeliveryState,
+  mirror?: { ensureLocal(dir: string): void },
+): { manifestPath: string; sha: string; check: ManifestCheck; signature: "ok" | "unsigned" | "mismatch" }[] {
   const store = localArtifactStore(root);
   return (state.artifacts ?? []).map((a) => {
     const dir = dirname(a.manifestPath);
     mirror?.ensureLocal(dir);
+    const signature = manifestSignature(a.manifestPath, a);
     let check: ManifestCheck;
-    try {
-      check = verifyManifest(dir, store.readManifest(dir));
-    } catch {
-      check = { ok: false, reason: "manifest unreadable" };
+    if (signature === "mismatch") {
+      check = { ok: false, reason: "signature mismatch (manifest replaced)" };
+    } else {
+      try {
+        check = verifyManifest(dir, store.readManifest(dir));
+      } catch {
+        check = { ok: false, reason: "manifest unreadable" };
+      }
     }
-    return { manifestPath: a.manifestPath, sha: a.sha, check };
+    return { manifestPath: a.manifestPath, sha: a.sha, check, signature };
   });
 }
 
@@ -334,7 +348,9 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
     if (env) lines.push(`    ${env}`);
     for (const a of artifactChecks(root, row.state, mirror)) {
       const verdict = a.check.ok ? t("校验通过", "verified") : checkReasonText(a.check.reason);
-      lines.push(`    ${a.check.ok ? "✓" : "✗"} ${t("产物清单", "artifact manifest")} ${a.manifestPath} (${verdict})`);
+      // 没签的旧记录在结论后标注，不算失败（#410）。 / An unsigned old record is noted after the verdict and never fails (#410).
+      const unsigned = a.signature === "unsigned" ? t("，未签名", ", unsigned") : "";
+      lines.push(`    ${a.check.ok ? "✓" : "✗"} ${t("产物清单", "artifact manifest")} ${a.manifestPath} (${verdict}${unsigned})`);
     }
   }
   // 属于这个交付的事件单独一节、每条只出现一次（挂到哪个尝试行会重复 N 遍）；行里自带尝试号，没带的显示 -。
