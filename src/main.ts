@@ -76,7 +76,6 @@
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -109,7 +108,6 @@ import { messages } from "./i18n.ts";
 import { reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
-import { claimDecision, claimMarker, claimTtlMs, releaseMarker } from "./claim.ts";
 import { inScope, parseScope, resolveScope, scopeMarks, scopeMissing } from "./scope.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
@@ -2571,58 +2569,6 @@ async function pushIfAhead(issue: Issue) {
  * issue 已关闭（人在运行中途合并了 PR、或手动关了票）。查不到时当作没关。
  * The issue is closed (a human merged the PR or closed the ticket mid-run). Treated as open when the lookup fails.
  */
-// 认领者（#370）：主机名 + 仓库路径哈希，重启后不变；过期时长 = ticketS + 30 分钟。claimed 是本进程持有认领的票。
-// The claimant (#370): hostname + a hash of the repo path, stable across restarts; claims last ticketS + 30 minutes. claimed holds the tickets this process has claimed.
-const CLAIMANT = `${hostname()}-${createHash("sha256").update(process.cwd()).digest("hex").slice(0, 8)}`;
-const CLAIM_TTL = claimTtlMs(TIMEOUTS.ticketS);
-const claimed = new Set<string>();
-
-/**
- * 认领一张票（#370，ADR 0012）。没设分票范围时不认领（单人使用不多发评论），直接放行。
- * 有效认领是自己的就放行；是别人的就跳过；没有就发认领评论、重读一次，最早的有效认领不是自己的就发释放、让出。
- * 读评论或发评论出错时这一轮跳过（宁可晚做，不重复做），只警告。
- * Claim a ticket (#370, ADR 0012). Without a ticket scope there is no claiming (no extra comments for single-person use); it just passes.
- * A live claim of its own passes; someone else's skips; none means post a claim, re-read once, and release and step back if the earliest live claim isn't its own.
- * Errors reading or posting comments skip the ticket this pass (better late than twice), with only a warning.
- */
-function claimTicket(id: string): boolean {
-  if (!SCOPE || claimed.has(id)) return true;
-  const bodies = () => attempt(() => forge.issueComments(id).filter((c) => isTrustedAuthor(c.author)).map((c) => c.body));
-  const warnSkip = (out: string) => {
-    console.warn(t(`  ⚠ #${id} 认领失败，这一轮跳过：`, `  ⚠ Claiming #${id} failed; skipped this pass: `) + out.slice(0, 200));
-    return false;
-  };
-  const before = bodies();
-  if (!before.ok) return warnSkip(before.out);
-  const first = claimDecision(before.value, CLAIMANT, Date.now(), CLAIM_TTL);
-  if (first.kind === "taken") {
-    console.log(t(`  ⇢ #${id} 已被 ${first.by.by} 认领，跳过`, `  ⇢ #${id} is claimed by ${first.by.by}; skipped`));
-    return false;
-  }
-  if (first.kind === "free") {
-    const posted = attempt(() => forge.commentIssue(id, `${M.claimed(CLAIMANT, first.expired?.by)}\n\n${claimMarker(CLAIMANT, new Date().toISOString())}`));
-    if (!posted.ok) return warnSkip(posted.out);
-    const after = bodies();
-    if (after.ok) {
-      const second = claimDecision(after.value, CLAIMANT, Date.now(), CLAIM_TTL);
-      if (second.kind === "taken") {
-        attempt(() => forge.commentIssue(id, `${M.claimLost(second.by.by)}\n\n${releaseMarker(CLAIMANT, new Date().toISOString())}`));
-        console.log(t(`  ⇢ #${id} 同时被 ${second.by.by} 认领，让出`, `  ⇢ #${id} was claimed by ${second.by.by} at the same time; stepping back`));
-        return false;
-      }
-    }
-  }
-  claimed.add(id);
-  return true;
-}
-
-/** 释放本进程持有的认领（#370）；票已关闭就不再发评论。出错只警告。 / Release a claim this process holds (#370); no comment once the ticket is closed. Errors only warn. */
-function releaseTicket(id: string) {
-  if (!claimed.delete(id) || issueClosed(id)) return;
-  const r = attempt(() => forge.commentIssue(id, `${M.released(CLAIMANT)}\n\n${releaseMarker(CLAIMANT, new Date().toISOString())}`));
-  if (!r.ok) console.warn(t(`  ⚠ #${id} 释放认领失败：`, `  ⚠ Releasing the claim on #${id} failed: `) + r.out.slice(0, 200));
-}
-
 function issueClosed(id: string) {
   const r = attempt(() => forge.issueState(id));
   return r.ok && r.value === "closed";
@@ -3733,9 +3679,6 @@ function onAuthCapped() {
  * One ticket runs build → land on its own and frees its slot when done, without waiting for others in the same batch.
  */
 function start(issue: Issue, resume = false) {
-  // 认领（#370）：接着等合并（resume）的票不再认领；别的机器认领着就不开工。
-  // Claim (#370): tickets resuming a merge don't claim again; don't start while another machine holds it.
-  if (!resume && !claimTicket(issue.id)) return;
   running.set(issue.id, issue);
   // 取消控制器随票建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
   // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
@@ -3828,7 +3771,6 @@ function start(issue: Issue, resume = false) {
     })
     .finally(() => {
       running.delete(issue.id);
-      releaseTicket(issue.id);
       // 取消控制器随票清掉（S10c，#280）：map 不留已结束票的条目。 / Drop the cancel controller with the ticket (S10c, #280): the map keeps no entry for a finished ticket.
       cancels.delete(issue.id);
       console.log(t(`  ⇢ #${issue.id} 让出空位（还有 ${running.size} 张在做）`, `  ⇢ #${issue.id} freed its slot (${running.size} still running)`));
@@ -3924,9 +3866,6 @@ async function schedule(): Promise<ScheduleResult> {
       continue;
     }
     if (prepTried.get(issue.number) === issue.updatedAt) continue;
-    // 认领（#370）：别的机器认领着就跳过；prep 完不释放，开工结束（start 的 finally）时一起释放。
-    // Claim (#370): skip while another machine holds it; not released after prep but when the build ends (start's finally).
-    if (!claimTicket(String(issue.number))) continue;
     console.log(`Prep #${issue.number}: ${issue.title}`);
     try {
       // 丢弃的数组：prep 用量落地时从 usage.jsonl 读回（可能是上一次进程跑的）。 / Discarded array: prep usage is read back from usage.jsonl on landing (it may have run in an earlier process).

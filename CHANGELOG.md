@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- 多人分票第二步：设了分票范围时，开工和 prep 前在票上发认领评论（隐藏标记带认领者和时间），先发的胜出，后发的让出；结束时释放，持有方崩溃后过 ticketS + 30 分钟由别的机器接手并写明接了谁的（#370，ADR 0012）。
 - 多人分票（#370，ADR 0012）：每台机器用 `SANDCASTLE_SCOPE`（写在 `.sandcastle/.env`，或 `sandpipe run --scope`）只接自己范围内的票，写法 `assignee:@me`、`assignee:<login>`、`label:<名字>`，多项逗号分隔表示「且」；main-broken、flaky 票不受限。配置 `scope: { required: true }` 时没设范围就拒绝启动。拆出的子票自动补上范围里的指派人和标签。启动行、doctor、status 都显示当前范围。
 - README「需要」补上本机 Claude Code 和给 agent 的单独平台身份（另一个账号或 GitHub App），接入步骤加「提交并推送生成的文件」；`.env.example` 的 GH_TOKEN 注释写明用 agent 账号的 token（#380）。
 - 用 `SANDCASTLE_ONLY` 指定票时，这几张票一轮都开不了工（做完了、等人合并或需要人处理）就结束运行，不再按 maxIdlePolls 空转约 2 小时（#380）。
