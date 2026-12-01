@@ -100,17 +100,32 @@ describe.skipIf(!probesEnabled)("隔离探针：跨票文件与跨票数据库",
     expect(denied, "票 A 的凭据连票 B 的库应被拒").toBeInstanceOf(Error);
     expect(denied!.message).toContain("permission denied");
 
-    // Redis：沙箱镜像里没有 redis-cli，用 node 原生 RESP 探。退出码 0=读到、10=被 ACL 拒、11=连不上、12=超时。
-    const get = (key: string) => box!.exec(`node -e 'const u=new URL(process.env.REDIS_URL);const net=require("node:net");const s=net.connect(Number(u.port||6379),u.hostname);s.setTimeout(5000);let buf="";const fail=c=>{process.stderr.write(buf);process.exit(c)};s.on("timeout",()=>fail(12));s.on("error",()=>fail(11));s.on("connect",()=>{s.write("AUTH "+decodeURIComponent(u.username)+" "+decodeURIComponent(u.password)+"\\r\\n");s.write("GET "+process.argv[1]+"\\r\\n")});s.on("data",d=>{buf+=d;if(buf.includes("\\r\\n"))fail(buf.startsWith("-")?10:0)})' ${key}`);
+    // Redis：沙箱镜像里没有 redis-cli，用 node 原生 RESP 探。先发 AUTH、等到它的回复再发 GET，只按 GET 的回复判断。
+    // 退出码：0=读到（值写 stdout）、10=GET 被拒（如 ACL 的 NOPERM）、11=连不上、12=超时、13=AUTH 被拒、14=键不存在、15=看不懂的回复；非 0 时回复写 stderr。
+    const redisGet = [
+      'const u=new URL(process.env.REDIS_URL),net=require("node:net");',
+      'const s=net.connect(Number(u.port||6379),u.hostname);s.setTimeout(5000);',
+      'let buf="",authed=false;',
+      'const out=(c,t)=>{(c===0?process.stdout:process.stderr).write(t);process.exit(c)};',
+      's.on("timeout",()=>out(12,buf));s.on("error",e=>out(11,String(e)));',
+      's.on("connect",()=>s.write("AUTH "+decodeURIComponent(u.username)+" "+decodeURIComponent(u.password)+"\\r\\n"));',
+      's.on("data",d=>{buf+=d;for(;;){const i=buf.indexOf("\\r\\n");if(i<0)return;const line=buf.slice(0,i);',
+      'if(!authed){if(line[0]==="-")out(13,line);authed=true;buf=buf.slice(i+2);s.write("GET "+process.argv[1]+"\\r\\n");continue}',
+      'if(line[0]==="-")out(10,line);',
+      'if(line[0]==="$"){const n=Number(line.slice(1));if(n<0)out(14,line);if(buf.length<i+2+n+2)return;out(0,buf.slice(i+2,i+2+n))}',
+      'out(15,line)}})',
+    ].join("");
+    const get = (key: string) => box!.exec(`node -e '${redisGet}' ${key}`);
     const rdA = tenantsA!.find((t) => t.kind === "redis");
     if (!rdA) throw new Error("探针前置失败：redis 租户没建出来。");
     const k = (t: { env: Record<string, string> }) => `${t.env.REDIS_PREFIX.replace(/:$/u, "")}:probe`;
     // 正控：票 A 的沙箱用票 A 的凭据读自己的键。
     const own = await get(k(rdA));
     expect(own.exitCode, `自己的键应可读（stderr：${own.stderr}）`).toBe(0);
+    expect(own.stdout).toContain("owned-by-a");
     // 反控：同一沙箱读票 B 的键——ACL 的键前缀 (~name:*) 把它挡下。
     const cross = await get(k(tenantsB!.find((t) => t.kind === "redis")!));
     expect(cross.exitCode, "读票 B 的键应被 ACL 拒").toBe(10);
-    expect(cross.stderr.trim()).toMatch(/^-/u);
+    expect(cross.stderr).toContain("NOPERM");
   });
 });
