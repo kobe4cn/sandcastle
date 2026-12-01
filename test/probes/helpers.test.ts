@@ -3,22 +3,12 @@
 // Unit tests for the pure logic in helpers.ts: host-side string assembly only, no podman and no SANDPIPE_PROBES
 // switch (what skips as a group are the probes proper — the two real-container files).
 import { describe, expect, it } from "vitest";
-import { agentFor, type Profile } from "../../src/models.ts";
-import { swapClaudeTail } from "./helpers.ts";
-
-// P4 用的 thirdParty 档案：agentFor 在这条分支不读宿主机的真 .sandcastle/.env（探针绝不读真凭据）。
-// The thirdParty profile P4 uses: on this branch agentFor never reads the host's real .sandcastle/.env (probes never touch real credentials).
-const vendor: Profile = {
-  name: "probe-vendor",
-  model: "probe-model",
-  env: { ANTHROPIC_BASE_URL: "https://probe.invalid/api", ANTHROPIC_AUTH_TOKEN: "probe-vendor-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-haiku" },
-  thirdParty: true,
-  limitPattern: /quota exceeded/i,
-};
+import { agentFor } from "../../src/models.ts";
+import { PROBE_VENDOR, swapClaudeTail } from "./helpers.ts";
 
 describe("swapClaudeTail", () => {
   it("保留 read/export、cat 管道和 env 前缀，只换掉尾部的 claude 命令", () => {
-    const built = agentFor(vendor, {}, undefined, undefined, "tok-probe").buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    const built = agentFor(PROBE_VENDOR, {}, undefined, undefined, "tok-probe").buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
     const swapped = swapClaudeTail(built.command, "sleep 30");
     // 凭据注入路径必须一字不动：stdin 凭据行 → read → export → cat 管道 → env 前缀，之后才是被换上的占位程序。
     // The credential path must stay byte-for-byte: stdin credential line → read → export → cat pipe → env prefix, then the placeholder.

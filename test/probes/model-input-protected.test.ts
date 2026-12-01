@@ -15,21 +15,11 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { messages } from "../../src/i18n.ts";
-import { STDIN_PIPE, agentFor, type Profile } from "../../src/models.ts";
+import { STDIN_PIPE, agentFor } from "../../src/models.ts";
 import { protectedBlock } from "../../src/protected-paths.ts";
-import { type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, resetProbeCaches, tempRepoWithTickets } from "./helpers.ts";
+import { PROBE_VENDOR, type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, resetProbeCaches, tempRepoWithTickets } from "./helpers.ts";
 
 const TICKET = "425";
-
-// thirdParty 档案（不用 Claude 档案：claudeCredentials 会读宿主 cwd 的真 .sandcastle/.env）：token 由测试传假值。
-// A thirdParty profile (never a Claude one: claudeCredentials would read the host cwd's real .sandcastle/.env); the token is a fake passed by the test.
-const VENDOR: Profile = {
-  name: "probe-vendor",
-  model: "probe-model",
-  env: { ANTHROPIC_BASE_URL: "https://probe.invalid/api", ANTHROPIC_AUTH_TOKEN: "probe-vendor-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-haiku" },
-  thirdParty: true,
-  limitPattern: /quota exceeded/i,
-};
 
 /**
  * 假 claude（P5）：真 claude 是重新打开 /dev/stdin 读输入的（#369 泄漏的正是重开这条路），默认照做；PROBE_READ=fd0
@@ -82,7 +72,7 @@ describe.skipIf(!probesEnabled)("隔离探针：凭据进模型输入与受保�
     // The production shape first (agentFor in src/models.ts): the token is only stdin's first line; the command line reads/exports it, then STDIN_PIPE turns the rest into a pipe and execs.
     const ghToken = `ghs_probe_${randomBytes(9).toString("hex")}`;
     const prompt = "probe-model-input-prompt";
-    const built = agentFor(VENDOR, {}, undefined, undefined, ghToken).buildPrintCommand({ prompt, dangerouslySkipPermissions: true });
+    const built = agentFor(PROBE_VENDOR, {}, undefined, undefined, ghToken).buildPrintCommand({ prompt, dangerouslySkipPermissions: true });
     expect(built.stdin, "token 应只在 stdin 第一行、后面是提示词").toBe(`${ghToken}\n${prompt}`);
     expect(built.command.startsWith(`IFS= read -r __c0; export GH_TOKEN="$__c0"; ${STDIN_PIPE}`), "命令应以 read/export + STDIN_PIPE 开头").toBe(true);
     expect(built.command, "token 不应出现在命令行上").not.toContain(ghToken);

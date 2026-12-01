@@ -17,13 +17,13 @@ import { writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agentFor, containerCredentialsCleared, credentialKeysToClear, type Profile } from "../../src/models.ts";
+import { agentFor, containerCredentialsCleared, credentialKeysToClear } from "../../src/models.ts";
 import { phaseCredentials } from "../../src/sandbox/credentials.ts";
 import { SANDBOX_WORKSPACE } from "../../src/sandbox/mounts.ts";
 import { egressNames } from "../../src/sandbox/network.ts";
 import { resolveRunPolicy } from "../../src/sandbox/policy.ts";
 import { podmanRun } from "../../src/sandbox/services.ts";
-import { type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, resetProbeCaches, swapClaudeTail, tempRepoWithTickets } from "./helpers.ts";
+import { PROBE_VENDOR, type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, resetProbeCaches, swapClaudeTail, tempRepoWithTickets } from "./helpers.ts";
 
 const TICKET = "424";
 
@@ -39,16 +39,6 @@ const MANAGED: Record<string, string> = {
 };
 /** 手工拼的凭据全集（credentialUniverse 会读宿主 cwd 的真 .env，探针不读真值）。 / The hand-built credential universe (credentialUniverse would read the host's real .env; probes never touch real values). */
 const UNIVERSE = Object.keys(MANAGED).sort();
-
-// thirdParty 档案（P4 进程参数用）：agentFor 这条分支不读宿主机凭据，token 由测试传假值。
-// A thirdParty profile (for P4's argv check): this agentFor branch reads no host credentials; the token is a fake passed by the test.
-const VENDOR: Profile = {
-  name: "probe-vendor",
-  model: "probe-model",
-  env: { ANTHROPIC_BASE_URL: "https://probe.invalid/api", ANTHROPIC_AUTH_TOKEN: "probe-vendor-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-haiku" },
-  thirdParty: true,
-  limitPattern: /quota exceeded/i,
-};
 
 /** P4 扫 /proc 的 node 脚本：token 经 stdin（文件重定向）进来，不上扫描器自己的 argv；输出一行 JSON。 / The node script P4 uses to scan /proc: the token arrives over stdin (a file redirect), never on the scanner's own argv; it prints one JSON line. */
 const SCAN_SOURCE = `const fs = require("node:fs");
@@ -262,7 +252,7 @@ describe.skipIf(!probesEnabled)("隔离探针：宿主网络与凭据", { timeou
     // "credential line read from stdin" path — no argv in the whole container carries the token, while the same processes'
     // environ does (the read/export really delivered the value; the probe isn't just dead).
     const ghToken = `ghs_probe_${randomBytes(9).toString("hex")}`;
-    const built = agentFor(VENDOR, {}, undefined, undefined, ghToken).buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    const built = agentFor(PROBE_VENDOR, {}, undefined, undefined, ghToken).buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
     const probeCmd = swapClaudeTail(built.command, "sleep 30");
     expect(probeCmd.endsWith("sleep 30")).toBe(true);
     expect(built.stdin?.startsWith(`${ghToken}\n`)).toBe(true);

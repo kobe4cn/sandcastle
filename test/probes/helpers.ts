@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
+import { type Profile } from "../../src/models.ts";
 import { SANDBOX_WORKSPACE, type MountSpec } from "../../src/sandbox/mounts.ts";
 import { type NetworkMode, resetEgressForTest } from "../../src/sandbox/network.ts";
 import { limitedPodman, trackContainer } from "../../src/sandbox/podman.ts";
@@ -28,6 +29,20 @@ export const probesEnabled = Boolean(process.env.SANDPIPE_PROBES);
 
 /** 本仓库根（算默认镜像名用，和生产里 defaultImageName(process.cwd()) 同一口径）。 / This repo's root (for the default image name, the same basis as production's defaultImageName(process.cwd())). */
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/**
+ * 探针用的 thirdParty 档案（P4 进程参数、P5 模型输入共用）。不用 Claude 档案：claudeCredentials 会读宿主 cwd 的真
+ * .sandcastle/.env，token 由测试传假值。
+ * The thirdParty profile probes share (P4's argv check, P5's model input). Never a Claude profile: claudeCredentials
+ * would read the host cwd's real .sandcastle/.env; the token is a fake passed by the test.
+ */
+export const PROBE_VENDOR: Profile = {
+  name: "probe-vendor",
+  model: "probe-model",
+  env: { ANTHROPIC_BASE_URL: "https://probe.invalid/api", ANTHROPIC_AUTH_TOKEN: "probe-vendor-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-haiku" },
+  thirdParty: true,
+  limitPattern: /quota exceeded/i,
+};
 
 /** Podman 是否可用（探针起真容器的前提；不可用时 beforeAll 直接报错，不静默跳过——是人在要求实跑）。 / Whether Podman is usable (probes start real containers; when it isn't, beforeAll fails loudly instead of skipping — a human asked for the run). */
 export function podmanAvailable(): Promise<boolean> {
