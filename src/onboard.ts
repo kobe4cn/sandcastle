@@ -157,8 +157,6 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
         ...note("    ", "cleanup: async (runId) => { /* 关沙箱后删掉这张票的测试库 */ },", "cleanup: async (runId) => { /* drop this ticket's test database after the sandbox closes */ },"),
         "  },",
       ];
-  // GitLab 时 forge 是真正生效的一行代码，gitlabForge 必须跟着 import（有没有探测到服务都一样）
-  // For GitLab the forge is a live line of code, so gitlabForge must be imported (with or without detected services)
   // #408（#375 子票）：onboard 默认收紧沙箱。挂载总是 minimal；网络默认 internal，但要从宿主机 .env 读服务地址的项目
   // （keys 非空，isolation 里生成了 toContainerHost）在 internal 下连不上宿主机上的服务，第一张票会跑不通——
   // 这类项目网络留 default（#375 里 agent 代拍板的例外），注释写明改用 isolation.services 后怎么开 internal。
@@ -177,6 +175,8 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
         "内网隔离：只经出口代理访问白名单域名（模型 API、forge、常见包仓库），宿主机上的服务连不上；删掉这行回到现在的网络",
         "Internal network: only allow-listed hosts (model APIs, forges, common package registries) are reachable through the egress proxy, and services on the host aren't; delete this line to go back to today's network",
       );
+  // GitLab 时 forge 是真正生效的一行代码，gitlabForge 必须跟着 import（有没有探测到服务都一样）
+  // For GitLab the forge is a live line of code, so gitlabForge must be imported (with or without detected services)
   const imports = [
     "defineProject",
     ...(f.forge.kind === "gitlab" ? ["gitlabForge"] : []),
