@@ -26,6 +26,8 @@ const help = () =>
                       交付、没结束、在允许恢复的检查点、没在跑——通过才写 resume 请求文件；验证不过退出码 1
   sandpipe report [<票号>]  生成本地 HTML 报告到 .sandcastle/logs/reports/：各次交付与尝试、失败事件、截图与
                       RESULT.md、日志链接（不传票号写 all.html，找不到数据只提示）
+  sandpipe usage [<票号>]  只读列出 token 用量（.sandcastle/logs/usage.jsonl）：按票、按本地日期、按阶段
+                      （prep / implement / review / revise / fix / rebase / re-review），配了花费上限时合计行给占比
   sandpipe gc [--dry-run]  清理本工具拥有的过期本地资源：容器、服务容器、产物、日志、交付历史、请求文件（不连平台；
                       --dry-run 只列候选，不删任何东西）
   sandpipe preview <票号> [--ttl <分钟>] [--close]  打开这张票正在跑的沙箱里的应用（本机 127.0.0.1、token 鉴权、
@@ -63,6 +65,9 @@ const help = () =>
   sandpipe report [<issue>]  generate a local HTML report under .sandcastle/logs/reports/: every delivery and
                       attempt, the failure events, screenshots and RESULT.md, log links (writes all.html
                       without an issue; only a note when there is no data)
+  sandpipe usage [<issue>]  read-only token usage listing from .sandcastle/logs/usage.jsonl: by ticket, by local
+                      date and by phase (prep / implement / review / revise / fix / rebase / re-review), total
+                      rows carrying the cap share when spend limits are set
   sandpipe gc [--dry-run]  reclaim this tool's stale local resources: containers, service containers, artifacts, logs,
                       delivery history, request files (no forge); --dry-run only lists candidates, removing nothing
   sandpipe preview <issue> [--ttl <minutes>] [--close]  open the app in the ticket's live sandbox (host 127.0.0.1 only,
@@ -110,6 +115,12 @@ try {
   else if (cmd === "retry") (await import("./ops.ts")).retry(rest);
   else if (cmd === "resume") (await import("./ops.ts")).resume(rest);
   else if (cmd === "report") await (await import("./report.ts")).report(rest);
+  // usage（#373 子票 2，#390）同路只读：只读 usage.jsonl 按票 / 按天 / 按阶段汇总 token，不连 forge、不写任何文件；
+  // 项目配置的 spendLimit 尽力读来算合计行的占比，读不到当没配。
+  // usage (sub-ticket 2 of #373, #390) takes the same read-only path: usage.jsonl only, folded into per-ticket /
+  // per-day / per-phase token totals, no forge, nothing written; the config's spendLimit is read best-effort for
+  // the total rows' shares, unreadable counting as unset.
+  else if (cmd === "usage") await (await import("./usage-report.ts")).usage(rest);
   else if (cmd === "gc") await (await import("./gc.ts")).gc(rest);
   // preview（S11d #285）：动态 import，不加载 main.ts；读项目配置的 preview、起预览网关容器，不连 forge。
   // preview (S11d #285): dynamically imported, never loading main.ts; reads the project's preview config and starts a preview gateway container, contacting no forge.

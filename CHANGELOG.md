@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 新增只读命令 `sandpipe usage [<票号>]`：按票、按本地日期、按阶段（prep / implement / review / revise / fix / rebase / re-review）列出 token 用量，配了 `spendLimit.ticketTokens` / `dayTokens` 时合计行写占比；数据只从 `.sandcastle/logs/usage.jsonl` 读，不连平台、不写文件（`src/usage-report.ts` 的 `summarizeUsage` / `renderUsage`，`readAllUsage` 加可选 root；票号非数字退出码 1、没有记录只提示）（closes #390）。
 - `pnpm-workspace.yaml` 写明不执行 protobufjs 的构建脚本，修复沙箱里装依赖报 ERR_PNPM_IGNORED_BUILDS（#399）。
 - README「需要」补上本机 Claude Code 和给 agent 的单独平台身份（另一个账号或 GitHub App），接入步骤加「提交并推送生成的文件」；`.env.example` 的 GH_TOKEN 注释写明用 agent 账号的 token（#380）。
 - 用 `SANDCASTLE_ONLY` 指定票时，这几张票一轮都开不了工（做完了、等人合并或需要人处理）就结束运行，不再按 maxIdlePolls 空转约 2 小时（#380）。
