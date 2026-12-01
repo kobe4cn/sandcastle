@@ -2,11 +2,14 @@
 // sandpipe 的命令行入口（在目标项目根目录运行）。用法见 help()。终端语言先按环境（SANDPIPE_LANG / LANG），读到项目配置后跟项目。
 // sandpipe CLI entry (run in the target project's root). Usage is in help(). Terminal language starts from the environment (SANDPIPE_LANG / LANG) and follows the project once its config is loaded.
 import { t, termLanguage } from "./term.ts";
+import { scopeArg } from "./scope.ts";
 
 const help = () =>
   t(
     `用法（在目标项目根目录运行）：
   sandpipe [run]       跑流水线；SANDCASTLE_ONLY=12,13 只做这几张票
+                      [--scope label:<名字>] 多人分票：只处理带这个标签（且带 Sandcastle 标签）的票；
+                      也可以在 .sandcastle/.env 里写 SANDCASTLE_SCOPE（不提交、每人一份），命令行优先
   sandpipe onboard     接入新项目：生成 .sandcastle/ 配置与 PROJECT.md，装上下文预算 hook
                       [--no-agent] 不让 agent 补全 PROJECT.md；[--model <名>] agent 用的模型，默认 opus
                       [--lang zh|en] PROJECT.md 草稿和 issue / PR / 终端用的语言，默认按提交信息判断（提交少于 5 条时按项目文档）
@@ -44,6 +47,9 @@ const help = () =>
 终端语言：项目配置的 language；没有项目配置时看 LANG。设 SANDPIPE_LANG=zh|en 可以强制指定。`,
     `Usage (run in the target project's root):
   sandpipe [run]       run the pipeline; SANDCASTLE_ONLY=12,13 only works these tickets
+                      [--scope label:<name>] multi-person scoping: handle only tickets with that label (and the
+                      Sandcastle label); SANDCASTLE_SCOPE in .sandcastle/.env works too (uncommitted, one per person),
+                      the command line winning
   sandpipe onboard     onboard a new project: generate the .sandcastle/ config and PROJECT.md, install the context budget hook
                       [--no-agent] don't let the agent complete PROJECT.md; [--model <name>] model for the agent, default opus
                       [--lang zh|en] language of the PROJECT.md draft and of issues / PRs / the terminal, default from the commit messages (from the project docs with fewer than 5 commits)
@@ -99,7 +105,15 @@ if (rest.includes("--help") || rest.includes("-h")) {
 // 没接住的错误（多半是在项目外运行、配置写错）只打消息，不打压缩后的源码行和堆栈；SANDPIPE_DEBUG=1 时打完整堆栈。
 // Uncaught errors (usually running outside a project or a broken config) print only the message, not the minified source line and stack; SANDPIPE_DEBUG=1 prints the full stack.
 try {
-  if (cmd === "run") await import("./main.ts");
+  // run 的 --scope（#370、ADR 0014）：写进进程环境变量再加载 main.ts——main 里它排在 .sandcastle/.env 的
+  // SANDCASTLE_SCOPE 前面，所以命令行优先。
+  // run's --scope (#370, ADR 0014): written into the process env before main.ts loads — main ranks it ahead of
+  // .sandcastle/.env's SANDCASTLE_SCOPE, so the command line wins.
+  if (cmd === "run") {
+    const scope = scopeArg(rest);
+    if (scope !== undefined) process.env.SANDCASTLE_SCOPE = scope;
+    await import("./main.ts");
+  }
   else if (cmd === "baseline") {
     process.env.SANDCASTLE_BASELINE = "1";
     await import("./main.ts");

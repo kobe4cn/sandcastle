@@ -15,3 +15,4 @@
 - [0011 测试服务：网络、归属与回收](0011-test-services-network-and-ownership.md)
 - [0012 隔离威胁模型：承诺的边界与不承诺的](0012-isolation-threat-model.md)
 - [0013 状态与配置兼容：1.x 内向后兼容，不兼容改动只在大版本](0013-state-and-config-compatibility.md)
+- [0014 多人同仓库：控制进程的范围与认领](0014-multi-controller-scope-and-claim.md)

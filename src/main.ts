@@ -147,6 +147,7 @@ import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems
 import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
+import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -187,7 +188,9 @@ if (blockingRunPolicy.length > 0) {
 // (#208's rollback switch).
 const notifyUrl = readNotifyUrl(project.notify.env);
 setRedaction(project.redactOutput);
-for (const value of Object.values(sandcastleEnv())) registerSecret(value);
+// SANDCASTLE_SCOPE 不登记成敏感值：它是标签名不是凭据，登记了启动日志的范围一行会被打成 `***`（#370、ADR 0014）。
+// SANDCASTLE_SCOPE isn't registered as a secret: it's a label name, not a credential, and registering it would turn the startup log's scope line into `***` (#370, ADR 0014).
+for (const [envKey, value] of Object.entries(sandcastleEnv())) if (envKey !== "SANDCASTLE_SCOPE") registerSecret(value);
 registerSecret(notifyUrl);
 const forge = redactingForge(project.forge, redactKnown);
 /**
@@ -197,6 +200,16 @@ const forge = redactingForge(project.forge, redactKnown);
  */
 const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
 const notifier = redactingNotifier(notifyInner, redactKnown);
+// 范围（#370、ADR 0014）：命令行 --scope（cli 写进进程环境变量）在前、.sandcastle/.env 的 SANDCASTLE_SCOPE 在后。
+// required 打开而没设范围时拒绝启动；设了就在启动日志第一行写明这次只处理哪些票；没设时行为不变。
+// Scope (#370, ADR 0014): --scope from the command line (cli writes it into the process env) first, then .sandcastle/.env's
+// SANDCASTLE_SCOPE. With required on and nothing set, startup is refused; set, the startup log's first line names which
+// tickets this run handles; unset keeps the old behavior.
+const SCOPE_RAW = rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE);
+const scopeRefusal = checkScope(SCOPE_RAW, project.scope.required);
+if (scopeRefusal !== undefined) throw new Error(scopeRefusal);
+const SCOPE = resolveScope(SCOPE_RAW, () => forge.viewerLogin());
+if (SCOPE !== undefined) console.log(scopeLine(SCOPE));
 
 // agent 多久没输出算卡死：库默认 600 秒，太短（门槛失败后的 fix 会话要在后台重跑慢测试，等通知期间没有输出）。
 // How long without agent output counts as stuck: the library default of 600 seconds is too short (fix sessions after a failed gate rerun slow tests in the background with no output while waiting).
@@ -863,8 +876,17 @@ function syncHostBase() {
  * Open tickets with every `include` label and none of the `exclude` labels (exclusions are filtered locally).
  */
 type ListedIssue = ForgeIssue;
+// 仓库级标签（#370、ADR 0014）：main-broken、flaky 是全仓库的票，不受分票范围限制，任何控制进程都可以处理。
+// Repo-wide labels (#370, ADR 0014): main-broken and flaky belong to the whole repository, exempt from per-person
+// scoping; any control process may handle them.
+const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
-  forge.listOpenIssues(include).filter((issue) => !issue.labels.some((label) => exclude.includes(label)));
+  forge
+    .listOpenIssues(include)
+    // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
+    // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
+    .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
+    .filter((issue) => listedInScope(SCOPE, issue, include, REPO_WIDE_LABELS));
 
 /** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });

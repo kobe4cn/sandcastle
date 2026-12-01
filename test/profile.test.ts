@@ -56,6 +56,11 @@ describe("resolveProject", () => {
     expect(resolveProject({ ...minimal, trustedAuthors: ["renovate-bot"] }).trustedAuthors).toEqual(["renovate-bot"]);
   });
 
+  it("scope 不写时 required 为 false（可选字段），写了原样保留", () => {
+    expect(resolveProject(minimal).scope).toEqual({ required: false });
+    expect(resolveProject({ ...minimal, scope: { required: true } }).scope).toEqual({ required: true });
+  });
+
   it("notify 不写时用默认变量名、写了只覆盖给的字段", () => {
     expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK" });
     expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK" });
