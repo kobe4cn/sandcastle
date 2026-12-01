@@ -30,6 +30,17 @@ describe("resume-state", () => {
     expect(parseReviewed([bad])).toBeNull();
   });
 
+  it("验收说明随标记往返（重试删了 worktree 后恢复要用）；旧评论没有 notes 时为 undefined", () => {
+    const notes = "## 验收说明\n- 打开 <b>列表</b> --> 看到三行";
+    expect(parseReviewed([reviewedComment("abc", { ...data, notes }, zh)])).toEqual({ sha: "abc", ...data, notes });
+    expect(parseReviewed([reviewedComment("abc", data, zh)])?.notes).toBeUndefined();
+  });
+
+  it("notes 不是字符串：解析失败", () => {
+    const bad = `${REVIEWED_MARK_PREFIX}abc -->\n<!-- sandcastle:reviewed-data {"summary":"s","revisions":[],"browserTag":null,"notes":1} -->`;
+    expect(parseReviewed([bad])).toBeNull();
+  });
+
   it("有多条评论时取最后一条带标记的", () => {
     const first = reviewedComment("old", { ...data, summary: "旧" }, zh);
     const second = reviewedComment("new", { ...data, summary: "新" }, zh);

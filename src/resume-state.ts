@@ -8,7 +8,11 @@ export const REVIEWED_MARK_PREFIX = "<!-- sandcastle:reviewed@";
 const DATA_PREFIX = "<!-- sandcastle:reviewed-data ";
 
 /** 恢复时 PR 正文要用的评审结果。 / Review results the PR body needs on resume. */
-export type ReviewedData = { summary: string; revisions: string[]; browserTag: string | undefined; browserVerdict: string | undefined };
+/**
+ * notes 是 implementer 写的验收说明（`.pr-notes/验收说明.md`）：它不提交，重试关掉沙箱后 worktree 被删就没了，所以随标记一起存，恢复时补回 PR 正文。
+ * notes are the implementer's acceptance notes (`.pr-notes/验收说明.md`): they're not committed and vanish with the worktree once a retry closes the sandbox, so they're stored with the marker and restored into the PR body on resume.
+ */
+export type ReviewedData = { summary: string; revisions: string[]; browserTag: string | undefined; browserVerdict: string | undefined; notes?: string | undefined };
 export type ReviewedState = ReviewedData & { sha: string };
 
 /**
@@ -18,7 +22,7 @@ export type ReviewedState = ReviewedData & { sha: string };
  * `<` and `>` in the JSON become `\u003c` / `\u003e` so a `-->` in the summary can't end the comment early.
  */
 export function reviewedComment(sha: string, data: ReviewedData, m: Messages): string {
-  const json = JSON.stringify({ summary: data.summary, revisions: data.revisions, browserTag: data.browserTag ?? null, browserVerdict: data.browserVerdict ?? null })
+  const json = JSON.stringify({ summary: data.summary, revisions: data.revisions, browserTag: data.browserTag ?? null, browserVerdict: data.browserVerdict ?? null, notes: data.notes ?? null })
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e");
   return `${REVIEWED_MARK_PREFIX}${sha} -->\n${m.reviewedNote(sha)}\n\n${DATA_PREFIX}${json} -->`;
@@ -43,7 +47,10 @@ export function parseReviewed(comments: readonly string[]): ReviewedState | null
     // 旧评论没有 browserVerdict 字段：当成缺失，门槛按 browserNoVerdict 挡（fail-closed，#84）。
     // Old comments have no browserVerdict field: treated as missing, and the gate blocks with browserNoVerdict (fail-closed, #84).
     if (d.browserVerdict != null && typeof d.browserVerdict !== "string") return null;
-    return { sha, summary: d.summary, revisions: d.revisions, browserTag: d.browserTag ?? undefined, browserVerdict: d.browserVerdict ?? undefined };
+    // 旧评论没有 notes 字段：当成没存，恢复后照旧按验收说明缺失留给人。
+    // Old comments have no notes field: treated as not stored, and the resume leaves the PR for a human as missing notes, as before.
+    if (d.notes != null && typeof d.notes !== "string") return null;
+    return { sha, summary: d.summary, revisions: d.revisions, browserTag: d.browserTag ?? undefined, browserVerdict: d.browserVerdict ?? undefined, notes: d.notes ?? undefined };
   } catch {
     return null;
   }
