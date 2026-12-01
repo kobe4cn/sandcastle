@@ -22,6 +22,13 @@ export type ForgeIssue = {
   updatedAt: string;
   /** 开票的人；bot 是机器人账号（GitHub App 等）。 / Who opened the ticket; bot marks a bot account (GitHub App etc.). */
   author: Author;
+  /**
+   * 指派人的登录名列表（#370、ADR 0014 的 assignee: 范围用）。没指派、或平台没带回时缺省；GitHub 取 `login`、
+   * GitLab 取 `username`，由各实现归一成同样的字段。
+   * The assignees' logins (for the assignee: scope of #370, ADR 0014). Absent when unassigned or not returned by the
+   * host; GitHub's `login` and GitLab's `username` are normalised into this same field by each implementation.
+   */
+  assignees?: string[];
 };
 
 /** 一条评论：正文与作者。 / One comment: body and author. */
