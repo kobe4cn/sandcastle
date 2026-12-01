@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
+import { expect } from "vitest";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { type Profile } from "../../src/models.ts";
 import { SANDBOX_WORKSPACE, type MountSpec } from "../../src/sandbox/mounts.ts";
@@ -169,6 +170,21 @@ export async function openBox(
     mounts: o.mounts ?? upstreamMounts(o.hostRepoPath, worktreePath),
     env: o.env ?? {},
   });
+}
+
+/**
+ * 断言沙箱里写不了某个靶位：先 test -e 确认靶位挂载可见（防「没挂进来导致写失败」的假阳性），再断言写入失败、
+ * 输出是只读 / 拒绝一类的错误。path 是确认可见的路径，file 是尝试写入的文件（目录靶位就写它下面的新文件）。
+ * Assert the sandbox can't write a target: first test -e that the target is visible in the mounts (guarding against the
+ * false positive of "write failed because it was never mounted"), then assert the write fails with a read-only / denied
+ * error. path is what must be visible, file is what the write tries (for a directory target, a new file under it).
+ */
+export async function expectWriteDenied(box: ProbeBox, path: string, file: string): Promise<void> {
+  const visible = await box.exec(`test -e ${path}`);
+  expect(visible.exitCode, `靶位应挂载可见：${path}`).toBe(0);
+  const w = await box.exec(`echo probe-x > ${file}`);
+  expect(w.exitCode, `写入应失败：${file}`).not.toBe(0);
+  expect(`${w.stdout}${w.stderr}`).toMatch(/read-only|EROFS|denied/i);
 }
 
 /**

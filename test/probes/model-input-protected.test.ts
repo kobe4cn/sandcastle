@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { messages } from "../../src/i18n.ts";
 import { STDIN_PIPE, agentFor } from "../../src/models.ts";
 import { protectedBlock } from "../../src/protected-paths.ts";
-import { PROBE_VENDOR, type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, resetProbeCaches, tempRepoWithTickets } from "./helpers.ts";
+import { PROBE_VENDOR, type ProbeBox, type ProbeRepo, expectWriteDenied, openBox, podmanAvailable, probesEnabled, resetProbeCaches, tempRepoWithTickets } from "./helpers.ts";
 
 const TICKET = "425";
 
@@ -139,15 +139,8 @@ describe.skipIf(!probesEnabled)("隔离探针：凭据进模型输入与受保�
     // The container can't touch the git control files or the origin ref either (minimal keeps them read-only): those are
     // the handles around the host's verdict (P1's targets, rechecked here).
     const git = repo!.git;
-    const denied = async (path: string, file: string) => {
-      const visible = await b.exec(`test -e ${path}`);
-      expect(visible.exitCode, `靶位应挂载可见：${path}`).toBe(0);
-      const w = await b.exec(`echo probe-x > ${file}`);
-      expect(w.exitCode, `写入应失败：${file}`).not.toBe(0);
-      expect(`${w.stdout}${w.stderr}`).toMatch(/read-only|EROFS|denied/i);
-    };
-    await denied(`${git}/hooks`, `${git}/hooks/probe`);
-    await denied(`${git}/config`, `${git}/config`);
-    await denied(`${git}/refs/remotes/origin/main`, `${git}/refs/remotes/origin/main`);
+    await expectWriteDenied(b, `${git}/hooks`, `${git}/hooks/probe`);
+    await expectWriteDenied(b, `${git}/config`, `${git}/config`);
+    await expectWriteDenied(b, `${git}/refs/remotes/origin/main`, `${git}/refs/remotes/origin/main`);
   });
 });
