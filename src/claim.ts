@@ -120,3 +120,19 @@ export function takenOver(
   // Reaching here means me isn't in open (called without a claim); treat as no takeover.
   return undefined;
 }
+
+/**
+ * 仓库级票开票后的去重（#405、ADR 0014 决定 3A）：两个控制进程同时开了同类票（开票前的「先查」之间有竞态）时，
+ * 各自重新列一遍票会拿到同一组号码，把除最小号以外的全部关掉——两边结论一致，号最小的那张谁都不会关、一定留下。
+ * 少于两张（含空数组）没有重复可关，返回空数组；号码先去重，调用方传重复号也没关系。
+ * Post-open dedup for repo-wide tickets (#405, ADR 0014 decision 3A): when two controllers open the same kind of ticket
+ * at once (a race between their look-before-opening checks), each re-lists the same set of numbers and closes all but the
+ * smallest — the two sides agree, and the lowest-numbered ticket is never closed by anyone, so it always survives.
+ * Fewer than two tickets (an empty array included) means nothing to close, returning an empty array; numbers are
+ * deduped first, so callers may pass duplicates.
+ */
+export function duplicatesToClose(numbers: readonly number[]): number[] {
+  const unique = [...new Set(numbers)];
+  const min = Math.min(...unique);
+  return unique.filter((n) => n !== min);
+}
