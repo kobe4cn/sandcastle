@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitlabForge } from "../src/forges/gitlab.ts";
+import { listedInScope, parseScope } from "../src/scope.ts";
 import { createTrust } from "../src/trust.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -44,6 +45,25 @@ describe("gitlabForge 发给 glab 的参数", () => {
     ]);
     // 逗号分隔符原样保留（编码了服务器就当成一个标签名）；标签名里的 : 编码成 %3A，服务器解码回来
     expect(calls).toEqual([["api", "projects/:id/issues?state=opened&labels=Sandcastle,sandcastle%3Aprepped&per_page=100", "--paginate", "--output", "ndjson"]]);
+  });
+
+  it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的票也在范围内（#456）", () => {
+    const { forge, calls } = fakeGlab(
+      [
+        JSON.stringify({ iid: 1, title: "t", description: "b", labels: ["Sandcastle"], updated_at: "2026-12-01T00:00:00Z", author: { username: "alice" }, assignees: [{ username: "alice" }] }),
+        JSON.stringify({ iid: 2, title: "t", description: "b", labels: ["Sandcastle"], updated_at: "2026-12-01T00:00:00Z", author: { username: "alice" }, assignees: [] }),
+        JSON.stringify({ iid: 3, title: "t", description: "b", labels: ["Sandcastle"], updated_at: "2026-12-01T00:00:00Z", author: { username: "alice" }, assignees: null }),
+        JSON.stringify({ iid: 4, title: "t", description: "b", labels: ["Sandcastle"], updated_at: "2026-12-01T00:00:00Z", author: { username: "alice" }, assignees: [{ username: "bob" }] }),
+      ].join("\n"),
+    );
+    const scope = parseScope("assignee:alice");
+    const listed = forge
+      .listOpenIssues(["Sandcastle"])
+      .filter((i) => listedInScope(scope, i, ["Sandcastle"], ["sandcastle:main-broken", "flaky"]));
+    // 指派给 alice 的和没指派人（空数组、null 都算）的留下，只指派给 bob 的被 inScope 挡掉
+    expect(listed.map((i) => i.number)).toEqual([1, 2, 3]);
+    expect(calls[0][1]).not.toContain("assignee_username");
+    expect(calls[0][1]).not.toContain("assignee_id");
   });
 
   it("listOpenIssues 没有标签时整段省掉 labels（GitLab 的空 labels= 是「无标签的票」）", () => {
