@@ -802,6 +802,24 @@ export function idleStop(idlePolls: number, max: number): boolean {
 }
 
 /**
+ * 把 SANDCASTLE_ONLY 里的名字解析成票号（#388）：与 main.ts 的 allowed 一致去掉开头的 #；有任一名字去掉 # 后不是
+ * 正整数就返回 undefined，调用方这一轮不做退出判定（宁可按 maxIdlePolls 空转，也不因漏掉一张票提前结束）。
+ * Parses the names in SANDCASTLE_ONLY into ticket numbers (#388): strips a leading # like main.ts's allowed; if any
+ * name still isn't a positive integer after that, returns undefined and the caller skips this pass's exit decision
+ * (better to idle per maxIdlePolls than end early by silently dropping a ticket).
+ */
+export function onlyTicketNumbers(names: Iterable<string>): number[] | undefined {
+  const out: number[] = [];
+  for (const name of names) {
+    const raw = name.replace(/^#/, "");
+    const n = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n <= 0) return undefined;
+    out.push(n);
+  }
+  return out;
+}
+
+/**
  * SANDCASTLE_ONLY 指定票的退出判定（#388，取代 #380 一轮即停的 idleLimit）：每张指定票一个状态，
  * 全部进入需要人处理的状态（等人合并、stuck、已关闭）才返回退出文案立即结束；有任一在等（在跑 / 等 CI、
  * 等 blocker、等 main 修好，或 needs-triage 等其他情形）就返回 undefined，由调用方照常按 maxIdlePolls 空转
