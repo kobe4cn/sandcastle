@@ -1273,7 +1273,7 @@ describe("hasTicketChanges (#387)", () => {
       git(root, "checkout", "-q", "ticket");
       // 两点比较会把 main 新进的改动算成分支的（退出码 1），正是 #387 要修的误判。
       // The two-dot diff counts main's new change as the branch's (exit code 1) — exactly the misjudge #387 fixes.
-      expect(repoExec(root)("git diff --quiet main HEAD")).resolves.toEqual({ exitCode: 1 });
+      await expect(repoExec(root)("git diff --quiet main HEAD")).resolves.toEqual({ exitCode: 1 });
       await expect(hasTicketChanges(repoExec(root), "main")).resolves.toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
