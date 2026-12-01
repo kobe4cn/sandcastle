@@ -109,6 +109,8 @@ npm run build      # esbuild 打包、压缩到 dist/（npm pack 前自动跑）
 
 开发时可以不打包，直接 `npx tsx <本仓库>/src/cli.ts <命令>`。
 
+隔离探针（`test/probes/`）默认跳过、不调 podman，在装了 Podman 的机器上用 `SANDPIPE_PROBES=1 npx vitest run test/probes` 实跑（前置条件和步骤见 `docs/internal/e2e-plan.md`「P. 隔离探针」）。
+
 ## 发版
 
 1. 改 `package.json` 的 `version`，在 `CHANGELOG.md` 加一节 `## <版本>`。
