@@ -1162,14 +1162,17 @@ export const envStepHint = () =>
  * 有宿主机服务的项目改 internal 的下一步（#413，决定 B：只提示，生成的配置仍写 default）。
  * 能映射的服务给可直接粘贴、能通过 resolveServices 校验的 isolation.services 片段——postgres 每票一个实例（mode: "perTicket"）、
  * redis 默认共享按前缀隔离，envKey 都用扫到的键名；每种服务最多一个键（services 只注入一个 envKey），多出来的键和
- * 映射不了的键（MySQL、Mongo……）列成「只能留 default」。末尾写明改完后删掉 isolation.env 里 toContainerHost 那段、
- * network 改 internal。没有宿主机服务（键为空）时返回空，onboard 摘要和 doctor 网络一行都不出这段。
+ * 映射不了的键（MySQL、Mongo……）列成「只能留 default」。全都能映射时末尾写明删掉 isolation.env 里 toContainerHost 那段、
+ * network 改 internal；有映射不了的键时只让把换成 services 的键从那段去掉、network 留 default；一个能映射的都没有时
+ * 不给片段，只说网络只能留 default。没有宿主机服务（键为空）时返回空，onboard 摘要和 doctor 网络一行都不出这段。
  * The switch-to-internal next step for projects with host services (#413, decision B: hint only — the generated config
  * still says default). Services that map get a paste-ready isolation.services snippet that passes resolveServices —
  * postgres as one instance per ticket (mode: "perTicket"), redis shared with prefix isolation by default, envKey from
  * the scanned key; at most one key per service (services inject a single envKey), with extra keys and unmappable ones
- * (MySQL, Mongo…) listed as "must stay default". The last line says to delete the toContainerHost block in
- * isolation.env and switch network to internal once done. With no host services (no keys) it returns an empty array,
+ * (MySQL, Mongo…) listed as "must stay default". When everything maps, the last line says to delete the toContainerHost
+ * block in isolation.env and switch network to internal; with unmappable keys it says to remove only the switched keys
+ * from that block and keep network default; when nothing maps there is no snippet, just "the network must stay
+ * default". With no host services (no keys) it returns an empty array,
  * and neither onboard's summary nor doctor's network row prints it.
  */
 export function internalNetworkHint(f: ProjectFacts): string[] {
@@ -1179,18 +1182,34 @@ export function internalNetworkHint(f: ProjectFacts): string[] {
   // The first key per service kind goes into the snippet; services inject one envKey only, so the rest (plus unmappable ones) keep going through the host
   const pg = keys.find((k) => k.kind === "postgres");
   const rd = keys.find((k) => k.kind === "redis");
+  const rest = keys.filter((k) => k !== pg && k !== rd).map((k) => k.key);
+  // 一个能映射的都没有：不给片段、不提 internal，只说这些服务只能留 default（onboard 摘要和 doctor 共用这一句）
+  // Nothing maps: no snippet, no mention of internal, just say these services keep the network default (shared by onboard's summary and doctor)
+  if (!pg && !rd)
+    return [
+      t(
+        `网络留 default：isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${rest.join("、")}），这些服务 isolation.services 映射不了（只内置 postgres / redis），仍连着宿主机，网络只能留 default。`,
+        `The network stays default: isolation generates toContainerHost (the host's .env supplies ${rest.join(", ")}), and isolation.services can't map these services (it ships only postgres / redis); they still reach the host, so the network must stay default.`,
+      ),
+    ];
   const snippet = [
     "    services: {",
     ...(pg ? [`      postgres: { mode: "perTicket", envKey: ${q(pg.key)} },`] : []),
     ...(rd ? [`      redis: { envKey: ${q(rd.key)} },`] : []),
     "    },",
   ];
-  const rest = keys.filter((k) => k !== pg && k !== rd).map((k) => k.key);
+  const mapped = [pg, rd].flatMap((k) => (k ? [k.key] : []));
+  const allKeys = keys.map((k) => k.key);
   return [
-    t(
-      `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${keys.map((k) => k.key).join("、")}）。把测试服务换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），就能把 network 改成 internal；片段可直接粘贴进 isolation：`,
-      `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${keys.map((k) => k.key).join(", ")}). Declare the test services with isolation.services instead (each ticket gets its own database / key prefix, ADR 0011) and network can go internal; paste this snippet straight into isolation:`,
-    ),
+    rest.length
+      ? t(
+          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。可以把能映射的测试服务（${mapped.join("、")}）换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），但还有映射不了的键，network 仍得留 default；片段可直接粘贴进 isolation：`,
+          `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${allKeys.join(", ")}). The test services that map (${mapped.join(", ")}) can move to isolation.services (each ticket gets its own database / key prefix, ADR 0011), but some keys can't be mapped, so the network still has to stay default; paste this snippet straight into isolation:`,
+        )
+      : t(
+          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。把测试服务换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），就能把 network 改成 internal；片段可直接粘贴进 isolation：`,
+          `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${allKeys.join(", ")}). Declare the test services with isolation.services instead (each ticket gets its own database / key prefix, ADR 0011) and network can go internal; paste this snippet straight into isolation:`,
+        ),
     ...snippet,
     ...(rest.length
       ? [
@@ -1198,12 +1217,17 @@ export function internalNetworkHint(f: ProjectFacts): string[] {
             `映射不了的键：${rest.join("、")}——isolation.services 只内置 postgres / redis，这些仍连着宿主机，网络只能留 default。`,
             `Keys that can't be mapped: ${rest.join(", ")} — isolation.services ships only postgres / redis, these still reach the host, so the network must stay default.`,
           ),
+          t(
+            `改完后只把 ${mapped.join("、")} 从 isolation.env 里 toContainerHost 那段去掉，其余的键（${rest.join("、")}）仍从宿主机 .env 读，network 留 default。`,
+            `Once switched, remove only ${mapped.join(", ")} from the toContainerHost block in isolation.env; the other keys (${rest.join(", ")}) still come from the host's .env, so the network stays default.`,
+          ),
         ]
-      : []),
-    t(
-      `改完后删掉 isolation.env 里读宿主机 .env 的那段（readHostEnv / toContainerHost / withDbSuffix 一并不再需要），network 那行改成 { mode: "internal" }。`,
-      `Once switched, delete the block in isolation.env that reads the host's .env (readHostEnv / toContainerHost / withDbSuffix are no longer needed) and change the network line to { mode: "internal" }.`,
-    ),
+      : [
+          t(
+            `改完后删掉 isolation.env 里读宿主机 .env 的那段（readHostEnv / toContainerHost / withDbSuffix 一并不再需要），network 那行改成 { mode: "internal" }。`,
+            `Once switched, delete the block in isolation.env that reads the host's .env (readHostEnv / toContainerHost / withDbSuffix are no longer needed) and change the network line to { mode: "internal" }.`,
+          ),
+        ]),
   ];
 }
 
