@@ -621,7 +621,7 @@ export function resolveProject(p: ProjectProfile): Project {
     customSandbox: p.sandbox !== undefined,
     runPolicy,
     redactOutput: p.redactOutput ?? true,
-    scope: { required: false, ...p.scope },
+    scope: { required: p.scope?.required ?? false },
     install: resolveInstall(p.install),
     isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language
