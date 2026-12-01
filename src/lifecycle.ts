@@ -286,9 +286,9 @@ export function sandboxGoneLine(e: unknown): string | null {
 const SERVICE_DOWN = /(sandpipe-svc-[\w.-]+)[^\n]*(container state improper|can only create exec sessions on running containers|no such container|is not running)/i;
 
 /**
- * 报错里测试服务容器没在运行时返回容器名，否则 null（整体验收 D5：服务容器被停掉后，重试时建租户失败）。服务只在 run 启动时创建，这次 run 里不会回来，所以不重试。
+ * 报错里测试服务容器没在运行时返回容器名，否则 null（整体验收 D5：服务容器被停掉后，重试时建租户失败）。retryTransient 会先 podman start 它再重跑（#357）。
  * The service container's name when the error says a test service container isn't running, else null (acceptance D5: once the service container is stopped,
- * creating the tenant on retry fails). Services are only created at run start and won't come back within this run, so this isn't retried.
+ * creating the tenant on retry fails). retryTransient podman-starts it before rerunning (#357).
  */
 export function serviceDownContainer(e: unknown): string | null {
   const raw = e as { message?: unknown; stderr?: unknown } | undefined;
@@ -548,14 +548,17 @@ export const NEVER_RETRY_TEXT = /SIGINT|SIGTERM|AbortError|operation was aborted
 export async function retryTransient<T>(
   what: string,
   fn: () => Promise<T>,
-  deps: { sleep?: (ms: number) => Promise<void>; onRetry?: (n: number, e: unknown) => void } = {},
+  deps: { sleep?: (ms: number) => Promise<void>; onRetry?: (n: number, e: unknown) => void; startContainer?: (name: string) => boolean; stop?: () => boolean } = {},
 ): Promise<T> {
-  const { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), onRetry } = deps;
+  const { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), onRetry, stop = () => false, startContainer = (name) => trySh("podman", ["start", name]).ok } = deps;
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
     } catch (e) {
       const message = String((e as { stderr?: unknown }).stderr || e);
+      // 人工取消（stop 为真，main 传票的 cancel signal）一律不重跑：取消会停掉沙箱，错误文本里不一定有取消痕迹（#357）。
+      // A human cancel (stop true; main passes the ticket's cancel signal) is never rerun: cancelling stops the sandbox and the error text may carry no cancel mark (#357).
+      if (stop()) throw e;
       // 认证失效不按临时错误重跑（重试也是同样的 401，白等约 21 分钟）：直接抛给 untilAuthRecovered 等凭据更换（#62 之三）。
       // An auth failure isn't retried as transient (each retry would just 401 again, wasting ~21 minutes): thrown straight out to untilAuthRecovered to wait for new credentials (#62 part 3).
       if (agentAuthReason(e) !== null) throw e;
@@ -566,6 +569,21 @@ export async function retryTransient<T>(
       // 防御（#289）：错误文本带人工取消或 enforce 阻断的痕迹时不重跑（NEVER_RETRY_TEXT 的注释）。 / Defensive (#289): an error text carrying a human cancel or an enforce block is never rerun (see NEVER_RETRY_TEXT's comment).
       if (NEVER_RETRY_TEXT.test(message)) throw e;
       const wait = TRANSIENT_RETRY_WAITS_MS[attempt];
+      // 基础设施被外部停掉（#357）：沙箱容器不在了（整步重跑会新建沙箱），或测试服务容器停了（先 podman start 拉起来，
+      // 容器没 --rm，数据和管理员密码都还在；拉不起来就照旧 stuck）。人工取消、超时、资源超限在上面已先排除。
+      // Infrastructure stopped from outside (#357): the sandbox container is gone (rerunning the step creates a new one), or a test
+      // service container stopped (podman start it first — it isn't --rm, so its data and admin password survive; if it won't start, stuck as before).
+      // Human cancels, time limits and resource limits were already excluded above.
+      const service = serviceDownContainer(e);
+      if (wait !== undefined && (service !== null || sandboxGoneLine(e) !== null)) {
+        if (service !== null && !startContainer(service)) throw e;
+        const which = service !== null ? t(`测试服务容器 ${service} 停了，已重新启动`, `test service container ${service} had stopped and was restarted`) : t("沙箱容器被外部停掉了", "the sandbox container was stopped from outside");
+        console.warn(t(`  ⚠ ${what}：${which}，${wait / 1000} 秒后重跑（第 ${attempt + 1}/${TRANSIENT_RETRY_WAITS_MS.length} 次）`, `  ⚠ ${what}: ${which}; rerunning in ${wait / 1000}s (attempt ${attempt + 1}/${TRANSIENT_RETRY_WAITS_MS.length})`));
+        await sleep(wait);
+        if (stop()) throw e;
+        onRetry?.(attempt + 1, e);
+        continue;
+      }
       if (wait === undefined || !TRANSIENT.test(message)) throw e;
       const first = message.split("\n")[0].slice(0, 160);
       const n = `${attempt + 1}/${TRANSIENT_RETRY_WAITS_MS.length}`;
