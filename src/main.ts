@@ -883,17 +883,17 @@ function syncHostBase() {
 }
 
 /**
- * 带全部 `include` 标签、不带任何 `exclude` 标签的 open 票（排除的标签在本地过滤）。
- * Open tickets with every `include` label and none of the `exclude` labels (exclusions are filtered locally).
+ * 带全部 `include` 标签、不带任何 `exclude` 标签的 open 票（排除的标签在本地过滤）；`scoped` 时只留分票范围内的（#370）。
+ * Open tickets with every `include` label and none of the `exclude` labels (exclusions are filtered locally); with `scoped`, only those in the ticket scope (#370).
  */
 type ListedIssue = ForgeIssue;
-const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
+const listIssues = (include: string[], exclude: string[] = [], scoped = true): ListedIssue[] =>
   forge
     .listOpenIssues(include)
     .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
     // 范围外的票不碰（#370）；main-broken、flaky 是全仓库的票，不受范围限制。
     // Tickets out of scope are left alone (#370); main-broken and flaky are repo-wide and exempt.
-    .filter((issue) => inScope(issue, SCOPE, [LABEL.mainBroken, LABEL.flaky]));
+    .filter((issue) => !scoped || inScope(issue, SCOPE, [LABEL.mainBroken, LABEL.flaky]));
 
 /** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
@@ -1251,7 +1251,9 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   const candidates = listIssues([LABEL.picked, LABEL.prepped], [LABEL.prOpen, LABEL.stuck, LABEL.needsTriage]);
   // 等人审的 PR 还没合进 main：它们改的文件先占上，免得新票在旧 main 上改同一个文件，两个 PR 互相冲突。
   // PRs under review aren't in main yet: claim their files first, so a new ticket doesn't change the same file on an old main and make the two PRs conflict.
-  const waiting = listIssues([LABEL.picked, LABEL.prOpen]);
+  // 不按分票范围过滤（#370）：别人范围内的 PR 改的文件也要占上，不然两个人的 PR 会改同一个文件。
+  // Not filtered by ticket scope (#370): files changed by PRs in other people's scopes are claimed too, or two people's PRs would change the same file.
+  const waiting = listIssues([LABEL.picked, LABEL.prOpen], [], false);
   const taken = new Map<string, number>();
   const awaitingReview = new Set<number>();
   for (const w of waiting.sort((a, b) => a.number - b.number)) {
