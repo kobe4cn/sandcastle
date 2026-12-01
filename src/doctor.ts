@@ -1,22 +1,24 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
 // 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
-// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
+// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、分票范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
 // Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
-// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
+// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { browserSetupWarning } from "./browser-gate.ts";
 import { daySpend } from "./budget.ts";
+import { claimDecision, claimTtlMs, claimant } from "./claim.ts";
 import { detectProject } from "./detect.ts";
 import type { Forge, IssueState } from "./forge.ts";
 import { blockersOf } from "./guide.ts";
@@ -34,8 +36,9 @@ import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
 import { CREDENTIAL_PHASES, phaseCredentials } from "./sandbox/credentials.ts";
 import { formatMount, stageMounts } from "./sandbox/mounts.ts";
 import { allowList, extraHosts, networkScope } from "./sandbox/network.ts";
+import { checkScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { trySh, type TryResult } from "./shell.ts";
-import { isAgentLogin } from "./trust.ts";
+import { createTrust, isAgentLogin } from "./trust.ts";
 import { latestVersion, newer, VERSION } from "./version.ts";
 
 export type Level = "ok" | "warn" | "fail";
@@ -579,6 +582,31 @@ export async function diagnose(opts: {
     agentToken = forge && !project?.agentApp ? vars[forge.tokenEnv] || env[forge.tokenEnv] : undefined;
   }
 
+  // ---- 分票范围 ---- / Work scope
+  // 本进程的范围（#370、ADR 0014）：与 main.ts 启动时同一条路——两个来源（命令行写进的环境变量、.sandcastle/.env）
+  // 合并出原文再解析。scope.required 打开而没设时报错（main.ts 会拒绝启动），设了但写错也报错；
+  // 没设也不要求是单人口径，处理所有 Sandcastle 票。
+  // This process's scope (#370, ADR 0014): the same path main.ts takes at startup — the two sources (the environment
+  // variable the command line wrote, and .sandcastle/.env) merge into the raw text, then parse. required without a
+  // scope fails (main.ts refuses to start), and so does a malformed one; unset and not required is the single-user
+  // case, handling every Sandcastle ticket.
+  if (project) {
+    const name = t("分票范围", "Work scope");
+    const raw = rawScope(env.SANDCASTLE_SCOPE, vars.SANDCASTLE_SCOPE);
+    const missing = checkScope(raw, project.scope.required);
+    if (missing) add(name, "fail", t("没设范围", "No scope set"), missing);
+    else {
+      try {
+        // me 这张票用不上（范围只支持 label:，#402），给了以防万一；viewerLogin 出错也算解析失败。
+        // me is unused here (scopes are label:-only, #402), passed just in case; a viewerLogin failure counts as a parse failure.
+        const scope = resolveScope(raw, () => forge?.viewerLogin() ?? "");
+        add(name, "ok", scope ? scopeLine(scope) : t("未设范围，处理所有 Sandcastle 票", "No scope set; handling all Sandcastle tickets"));
+      } catch (e) {
+        add(name, "fail", errText(e));
+      }
+    }
+  }
+
   // ---- 通知 ---- / Notify
   // 可选功能：连不上 / 发不出去只 warn，不挡运行。URL 是凭据，绝不能进 detail / fix（错误消息里带出来时先抹掉）。
   // Optional: an unreachable webhook or a failed send only warns and doesn't block the run. The URL is a credential and must never reach detail / fix (scrub it from error messages).
@@ -841,6 +869,46 @@ export async function diagnose(opts: {
             t("先修好这些票；期间其他票做完只开 PR、不自动合并", "Fix these tickets first; until then other tickets only get PRs and aren't merged automatically"),
           );
         } else add(name, "ok", t("没有开着的 main-broken 票", "No open main-broken tickets"));
+      } catch (e) {
+        add(name, "warn", errText(e));
+      }
+    }
+
+    // ---- 其他控制进程 ---- / Other controllers
+    // 多人分票（#370、ADR 0014）：开着的 Sandcastle 票上有别的机器的有效认领时提醒——那些票正被范围重叠的机器做，
+    // 本机开工前会自己放弃（main.ts 的 claimTicket），这里只是让 doctor 一眼看得见。口径与控制进程完全一致：
+    // 评论先经可信作者过滤（ADR 0006，agent 身份写的不算），认领者按本机的主机名 + 仓库路径算，TTL 同 claimTtlMs。
+    // 只警告、不挡运行；doctor 只读，不发评论、不加减标签。
+    // Other controllers (#370, ADR 0014): warn when an open Sandcastle ticket carries another machine's live claim —
+    // machines with overlapping scopes are working on those tickets, and this machine gives them up on its own before
+    // starting (claimTicket in main.ts); this check only makes that visible to doctor. The judgement is exactly the
+    // controller's: comments pass the trusted-author filter first (ADR 0006; a claim by the agent identity never counts),
+    // the claimant is this machine's hostname + repo path, and the TTL is the same claimTtlMs. Warn only, never blocking;
+    // doctor is read-only — no comments, no label changes.
+    if (reachable) {
+      const name = t("其他控制进程", "Other controllers");
+      try {
+        const isTrustedComment = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
+        const me = claimant(hostname(), resolve(cwd));
+        const ttlMs = claimTtlMs(project.runPolicy.timeouts?.ticketS);
+        const taken = forge
+          .listOpenIssues([project.labels.picked])
+          .flatMap((issue) => {
+            const bodies = forge.issueComments(String(issue.number)).filter((c) => isTrustedComment(c.author)).map((c) => c.body);
+            const decision = claimDecision(bodies, me, Date.now(), ttlMs);
+            return decision.kind === "taken" ? [t(`#${issue.number}（${decision.by}）`, `#${issue.number} (${decision.by})`)] : [];
+          });
+        if (taken.length)
+          add(
+            name,
+            "warn",
+            t(`其他机器认领中的票：${taken.join(t("、", ", "))}`, `Tickets claimed by other machines: ${taken.join(t("、", ", "))}`),
+            t(
+              "那些票开工前会自动让给认领的机器；要与它们并行，调整各自的 SANDCASTLE_SCOPE 不重叠",
+              "Those tickets are yielded to the claiming machines before starting; to work in parallel, adjust the scopes so they don't overlap",
+            ),
+          );
+        else add(name, "ok", t("没有其他机器认领中的票", "No tickets claimed by other machines"));
       } catch (e) {
         add(name, "warn", errText(e));
       }
