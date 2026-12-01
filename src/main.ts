@@ -101,7 +101,7 @@ import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueS
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
-  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
+  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
@@ -3979,9 +3979,12 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
   };
   const stuck = withLabel(LABEL.stuck);
   const waitingMain = withLabel(LABEL.waitingMain);
-  for (const name of ONLY) {
-    const n = Number(name);
-    if (!Number.isInteger(n)) continue;
+  // 名字与 allowed 一致去掉开头的 #；有认不出的名字就返回空 Map（onlyStop 判 undefined），这一轮不退出，不静默漏票。
+  // Names drop a leading # like allowed; an unparsable name returns an empty Map (onlyStop says undefined) so this
+  // pass doesn't exit, instead of silently dropping a ticket.
+  const numbers = onlyTicketNumbers(ONLY);
+  if (numbers === undefined) return states;
+  for (const n of numbers) {
     if (issueState(n) === "closed") states.set(n, { kind: "closed" });
     else if (running.has(String(n))) states.set(n, { kind: "waiting" });
     else if (stuck?.has(n)) states.set(n, { kind: "stuck" });

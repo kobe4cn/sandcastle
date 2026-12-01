@@ -17,6 +17,7 @@ import {
   hasTicketChanges,
   landNoChange,
   onlyStop,
+  onlyTicketNumbers,
 } from "../src/lifecycle.ts";
 import { nodeRepo } from "./fixtures.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
@@ -1241,6 +1242,18 @@ describe("implementOutcome (#377)", () => {
   });
   it("发了 COMPLETE 但没有文件改动是无需改动 / COMPLETE without file changes is no-change", () => {
     expect(implementOutcome(true, false)).toBe("no-change");
+  });
+});
+
+describe("onlyTicketNumbers（#388：SANDCASTLE_ONLY 的票号解析）", () => {
+  it("去掉开头的 # 再转数字 / strips a leading # before parsing", () => {
+    expect(onlyTicketNumbers(["#5", "6"])).toEqual([5, 6]);
+  });
+  it("有认不出的名字就整轮不判定，不会提前退出 / an unparsable name skips the decision rather than ending the run", () => {
+    expect(onlyTicketNumbers(["5", "abc"])).toBeUndefined();
+    expect(onlyTicketNumbers(["#", "1.5"])).toBeUndefined();
+    const states = new Map((onlyTicketNumbers(["6", "x"]) ?? []).map((n) => [n, { kind: "closed" } as const]));
+    expect(onlyStop(states)).toBeUndefined();
   });
 });
 
