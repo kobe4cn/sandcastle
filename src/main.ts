@@ -100,7 +100,7 @@ import {
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
-import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "./dep-cache.ts";
+import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
@@ -700,7 +700,18 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   const trusted = key && cached
     ? cached.every((p) => !existsSync(join(sandbox.worktreePath, p))) && (await pristine(sandbox))
     : false;
-  const hit = key && cached ? restoreCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached) : false;
+  // 命中时先在宿主机复制到新名字，再在沙箱里换位（#361：宿主机原地替换沙箱已读过的目录，容器看到不一致的旧目录项）。换位失败当没命中、冷安装。
+  // On a hit, copy to new names on the host, then swap inside the sandbox (#361: replacing a directory in place on the host after the sandbox has read it leaves the container with stale entries). A failed swap counts as a miss and installs cold.
+  const staged = key && cached ? stageCache(cacheRoot(process.cwd()), key, sandbox.worktreePath, cached) : null;
+  let hit = false;
+  if (key && staged !== null) {
+    const swapped = await sandbox.exec(swapCommand(staged));
+    hit = swapped.exitCode === 0;
+    if (!hit) {
+      dropStaged(sandbox.worktreePath, staged);
+      console.warn(t(`  ⚠ 依赖缓存没换进沙箱（${key}），按冷安装跑：`, `  ⚠ Dependency cache (${key}) couldn't be swapped into the sandbox; running a cold install: `) + `${swapped.stderr}`.trim().slice(0, 300));
+    }
+  }
   const t0 = Date.now();
   const r = await sandbox.exec(project.install.onSandboxReady);
   // 不给 Error 设 .stderr 属性：会改变 retryTransient 匹配的内容。
