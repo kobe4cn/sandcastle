@@ -3,7 +3,9 @@
 // 调度（不分轮）：最多 MAX_PARALLEL 个空位。有空位时做一次「整理 → prep → plan」，把空位补满；每张票
 // 独立跑 build → land，做完马上让出空位并触发下一次调度。有空位但开不了工时每 POLL_INTERVAL_MS 轮询一次
 // （人合并了 PR、blocker 关了、去掉了 stuck，都能在下一次轮询开工）；没票在做、也开不出新票算一次空转，
-// 连续 MAX_ITERATIONS 次空转就结束。宿主机上的 git / 标签操作（调度与落地）串行，build 在沙箱里并行。
+// 连续 MAX_ITERATIONS 次空转就结束。设了 SANDCASTLE_ONLY 时空转不立即结束：指定的票还有没到人手里的
+// （等 CI、等 blocker、等 main 修好）就照常计空转，全部等人合并（写明 PR 号）、stuck 或已关闭才结束。
+// 宿主机上的 git / 标签操作（调度与落地）串行，build 在沙箱里并行。
 //
 // 每次调度与每张票：
 //   Phase 0 (Prep):  人工给 issue 打上 `Sandcastle` 标签即为「选中」。还没有
@@ -43,7 +45,10 @@
 // Scheduling (no rounds): at most MAX_PARALLEL slots. When a slot is free, run one "tidy → prep → plan" pass to fill the slots; each ticket
 // runs build → land on its own and frees its slot as soon as it's done, triggering the next pass. With free slots but nothing startable, poll every POLL_INTERVAL_MS
 // (a merged PR, a closed blocker or a removed stuck label can start work at the next poll); a pass with nothing running and nothing startable is an idle poll,
-// and MAX_ITERATIONS idle polls in a row end the run. git / label operations on the host (scheduling and landing) are serialized; builds run in parallel in sandboxes.
+// and MAX_ITERATIONS idle polls in a row end the run. With SANDCASTLE_ONLY set, an idle poll doesn't end the run at once:
+// while any named ticket can still progress on its own (waiting for CI, a blocker or main to be fixed) idle polls keep counting,
+// and the run ends only once every named ticket is awaiting merge (naming its PR), stuck or closed.
+// git / label operations on the host (scheduling and landing) are serialized; builds run in parallel in sandboxes.
 // Each pass and each ticket:
 //   Phase 0 (Prep):  a human adding the `Sandcastle` label "picks" an issue. Picked tickets without
 //                    `sandcastle:prepped` run prep-ticket one at a time (tickets whose `## Blocked by` still has
@@ -135,7 +140,7 @@ import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./s
 import { trackContainer } from "./sandbox/podman.ts";
 import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
-import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
+import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem, type DiskResult } from "./preflight.ts";
 import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
@@ -4188,9 +4193,18 @@ let runningServices: RunningServices | undefined; // 留给 S07c（每票租户�
 // 每轮预检（#62 之二）量磁盘的路径：容器存储的 GraphRoot 启动时取一次（每轮都起 podman info 太贵），之后循环里复用。
 // The paths the per-pass preflight (#62 part 2) measures: the container storage's GraphRoot is fetched once at startup (a podman info every pass would cost too much) and reused in the loop.
 const containerStore = project.customSandbox ? null : containerStorePath();
+/**
+ * 宿主机磁盘检查（#388 第 6 项）：量当前目录和容器存储的 GraphRoot，阈值取 project.preflight.minFreeGb。
+ * 启动警告和每轮预检两处共用，参数表只写这一份。
+ * The host disk check (#388 item 6): measures the working directory and the container storage's GraphRoot, per
+ * project.preflight.minFreeGb. Shared by the startup warning and the per-pass preflight; the argument list lives here once.
+ */
+function hostDiskProblems(): DiskResult[] {
+  return diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs());
+}
 // 「量不到」的磁盘不挡运行（#62 上定的）：只在启动时警告这一次，循环里的预检只认「不够」。
 // An unmeasurable disk doesn't block the run (decided on #62): warned only this once at startup; the loop's preflight counts only "low".
-for (const d of diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs())) {
+for (const d of hostDiskProblems()) {
   if (d.status === "unknown")
     console.warn(`  ⚠ ${t(`${d.path} 剩余空间量不到：${d.error}（不挡运行）`, `${d.path}: free space couldn't be measured: ${d.error} (doesn't block the run)`)}`);
 }
@@ -4275,7 +4289,7 @@ for (let pass = 1; ; pass++) {
     const problems = preflightProblems({
       checkAccess: () => forge.checkAccess(),
       missingCredentials,
-      disk: () => diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs()),
+      disk: () => hostDiskProblems(),
     });
     if (agentAuthDown !== undefined) problems.push({ reason: authReasonLine(agentAuthDown.reason), fix: authFixLine() });
     // 当天 token 合计到上限（#152）也并进预检问题：本轮不调度、不打 stuck、不算空转，过了本地 0 点下一轮自然恢复（恢复的那轮打「预检通过」）。

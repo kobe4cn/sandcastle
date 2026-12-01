@@ -13,7 +13,9 @@
 - 新增只读命令 `sandpipe usage [<票号>]`：按票、按本地日期、按阶段（prep / implement / review / revise / fix / rebase / re-review）列出 token 用量，配了 `spendLimit.ticketTokens` / `dayTokens` 时合计行写占比；数据只从 `.sandcastle/logs/usage.jsonl` 读，不连平台、不写文件（`src/usage-report.ts` 的 `summarizeUsage` / `renderUsage`，`readAllUsage` 加可选 root；票号非数字退出码 1、没有记录只提示）（closes #390）。
 - `pnpm-workspace.yaml` 写明不执行 protobufjs 的构建脚本，修复沙箱里装依赖报 ERR_PNPM_IGNORED_BUILDS（#399）。
 - README「需要」补上本机 Claude Code 和给 agent 的单独平台身份（另一个账号或 GitHub App），接入步骤加「提交并推送生成的文件」；`.env.example` 的 GH_TOKEN 注释写明用 agent 账号的 token（#380）。
-- 用 `SANDCASTLE_ONLY` 指定票时，这几张票一轮都开不了工（做完了、等人合并或需要人处理）就结束运行，不再按 maxIdlePolls 空转约 2 小时（#380）。
+- 用 `SANDCASTLE_ONLY` 指定票时，指定的票全部到了人手里才结束运行——等人合并（逐张写明 PR 号）、stuck 或已关闭；还能自己往下走的票（等 CI、等 blocker、等 main 修好）不算完，照常按 maxIdlePolls 空转计数，不再一轮开不了工就退出。README 与 docs/config 的说明同步（#380、#388）。
+- onboard 生成的配置注释只用项目语言（中文项目中文、英文项目英文；Containerfile 的注释仍中英两行）；草稿识别改用 `isOwnDraft` 按结构比对（章节、待补行、行首模式），项目改名、目录变化后重跑 onboard 仍能重补 PROJECT.md 草稿，只有真被人改过的不覆盖（#388）。
+- README「需要」里给 agent 的单独平台身份补上 GitLab：另一个账号的 token 填 `GITLAB_TOKEN`，`agentLogin` 设成它的登录名（#388）。
 - onboard：Python 项目名读 `pyproject.toml` 的 `[project].name`；上次 agent 失败只留了草稿时，重跑 onboard 会再补 PROJECT.md，失败提示写明怎么重试（#381）。
 - doctor：`.env` 里键列了但没值时说清楚缺的是值，并提示平台 token 用 agent 账号生成；macOS 上到 podman machine 里量容器存储的剩余空间，run 启动时也不再报 ENOENT（#381）。
 
