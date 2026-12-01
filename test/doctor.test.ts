@@ -883,8 +883,8 @@ describe("diagnose：运行策略", () => {
     writeFileSync(config, readFileSync(config, "utf8").replace("  isolation: {", "  isolation: {\n    services: { postgres: {}, redis: { mode: \"perTicket\" } },"));
     const checks = await run(root);
     expect(check(checks, "测试服务 postgres")).toMatchObject({ level: "ok" });
-    expect(check(checks, "测试服务 postgres")!.detail).toBe("postgres:17-alpine；共享实例，每票一个同名库和角色，其他角色（含 PUBLIC）连不上该库；注入 DATABASE_URL；run 启动时创建");
-    expect(check(checks, "测试服务 redis")!.detail).toBe("redis:7-alpine；每票一个独立实例；注入 REDIS_URL, REDIS_PREFIX；run 启动时创建");
+    expect(check(checks, "测试服务 postgres")!.detail).toBe("docker.io/library/postgres:17-alpine；共享实例，每票一个同名库和角色，其他角色（含 PUBLIC）连不上该库；注入 DATABASE_URL；run 启动时创建");
+    expect(check(checks, "测试服务 redis")!.detail).toBe("docker.io/library/redis:7-alpine；每票一个独立实例；注入 REDIS_URL, REDIS_PREFIX；run 启动时创建");
   });
 
   it("没声明 isolation.services：不列测试服务", async () => {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 测试服务默认镜像改为完整名，修 Linux 上起不来：`isolation.services` 不配 `image` 时的默认值从短名 `postgres:17-alpine` / `redis:7-alpine` 改为 `docker.io/library/postgres:17-alpine` / `docker.io/library/redis:7-alpine`——Ubuntu 24.04 自带的 Podman 4.9 默认没配 `unqualified-search-registries`，`podman run` 遇到短名直接失败，控制进程在启动时就起不来服务（Mac 的 podman machine 配了 docker.io 搜索所以以前没暴露）；用户自己配的 `image` 原样使用、不改写（含短名）；`src/services.ts` 的 `resolveServices` 只改 `??` 后的默认值；doctor「测试服务」的 detail 随之显示完整名；docs/config 中英默认值、docs/internal/e2e-plan 同步（closes #451）。
 - 多人同仓库并行第二步：范围支持按指派人划分（#370、ADR 0014）：`assignee:<登录名>`，推荐 `assignee:@me`（本机 `gh` / `glab` 登录的账号，宿主机身份）——`.sandcastle/.env` 里写 `SANDCASTLE_SCOPE=assignee:@me`（本地、不提交、每人一份），或运行时 `sandpipe run --scope assignee:@me`（命令行优先）；设了就只处理指派给该登录名、且带 `Sandcastle` 标签的票，与 `label:<标签名>` 混写表示「且」，`assignee:` 最多写一个（写两个报错），没设范围时行为不变；GitHub / GitLab 列票都带回指派人（`src/forge.ts` 的 `ForgeIssue.assignees`），启动日志第一行写出「本次只处理：指派给 <登录名> 且带 Sandcastle 标签的票」，doctor「分票范围」和 `scope.required` 的提示同步用 `assignee:@me` 做示例；docs/config 中英 `scope` 行、`.env.example`、术语表「范围」、ADR 0014 同步（closes #402）。
 - 测试框架 vitest 从 3.2 升到 4，去掉带 critical 漏洞（GHSA-5gmw-xhrv-c9v3、GHSA-85c8-ppgw-ccpr）的 tinypool 依赖，为 CI 的 `pnpm audit --audit-level=high` 铺路（closes #429）。
 

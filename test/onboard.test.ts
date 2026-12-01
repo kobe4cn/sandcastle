@@ -558,8 +558,8 @@ describe("internalNetworkHint", () => {
     );
     expect(hint.length).toBeGreaterThan(0);
     expect(resolveServices(snippetOf(hint), false)).toEqual({
-      postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "DATABASE_URL" },
-      redis: { image: "redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "perTicket", envKey: "DATABASE_URL" },
+      redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
     });
     expect(hint.join("\n")).toContain('network 那行改成 { mode: "internal" }');
     expect(hint.join("\n")).not.toContain("映射不了");

@@ -202,7 +202,7 @@ O5：每轮跑完都核对过——e2e 仓库只剩主 worktree，没有残留�
 
 - rootless Podman 可用（`podman --version` 有输出即可）。
 - 沙箱镜像已 build：默认按仓库目录名找 `sandcastle:<目录名小写>`（doctor 检查的就是它），在目录名不同的 worktree 里跑时用 `SANDPIPE_PROBE_IMAGE` 指定镜像名。镜像里要有 node（P2 的 Redis 探测用 node 原生 RESP；P3 的网络探测和 P4 的 /proc 扫描也是 node 脚本；P5/P6 不用 node——假 claude 是 sh 脚本）。
-- 服务镜像 `postgres:17-alpine`、`redis:7-alpine` 能拉取；postgres 初始化就绪最多等 60 秒（只有 P1/P2 用到服务）。
+- 服务镜像 `docker.io/library/postgres:17-alpine`、`docker.io/library/redis:7-alpine` 能拉取；postgres 初始化就绪最多等 60 秒（只有 P1/P2 用到服务）。
 - 探针自建临时仓库和两张票的 worktree（服务容器名按临时仓库路径哈希，不会碰本机正在跑的 sandpipe），跑完自动清理；P1/P2 的网络用 default 档接服务网络，P3/P4 用 internal 档——会按临时仓库路径起出口代理容器和 internal 网络（代理用沙箱镜像里的 node 跑，启动只等 10 秒），跑完一并清理；P5/P6 不接服务也不起代理（podman 默认网络）。
 
 实跑命令（在仓库根）：
