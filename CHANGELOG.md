@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.26
+
 - 多人分票的 `assignee:` 范围也接没指派任何人的票，已指派给别人的不碰（#370、ADR 0014）：`SANDCASTLE_SCOPE=assignee:@me` 之类的范围原本只处理指派给该登录名的票，没指派人的票所有控制进程都不碰；现在没指派人的票谁先认领谁做——两个控制进程同时盯上同一张时靠已有的认领评论（ADR 0014）去重，后到的一方日志写「已被 <主机> 认领，跳过」并释放。列票不在服务端按指派人过滤，范围判定只在 `src/scope.ts` 的 `inScope`（缺字段、空数组和没指派人都算「没指派」），GitHub / GitLab 行为一致；启动日志第一行改写「指派给 <登录名> 或没指派人」（`scopeLine`）；docs/config 中英 `scope` 行、`.env.example`、术语表「范围」、ADR 0014 同步（closes #456）。
 - 测试服务默认镜像改为完整名，修 Linux 上起不来：`isolation.services` 不配 `image` 时的默认值从短名 `postgres:17-alpine` / `redis:7-alpine` 改为 `docker.io/library/postgres:17-alpine` / `docker.io/library/redis:7-alpine`——Ubuntu 24.04 自带的 Podman 4.9 默认没配 `unqualified-search-registries`，`podman run` 遇到短名直接失败，控制进程在启动时就起不来服务（Mac 的 podman machine 配了 docker.io 搜索所以以前没暴露）；用户自己配的 `image` 原样使用、不改写（含短名）；`src/services.ts` 的 `resolveServices` 只改 `??` 后的默认值；doctor「测试服务」的 detail 随之显示完整名；docs/config 中英默认值、docs/internal/e2e-plan 同步（closes #451）。
 - 依赖审计修复：ws 内存耗尽 DoS 公告（GHSA-37g9-w4hg-h9qr，受影响 `>=8.0.0 <8.23.0`）经 `@daytona/sdk > socket.io-client > engine.io-client > ws` 带进锁里，挡住全部 PR 的 CI（上游 `engine.io-client` 仍把 ws 钉在 `~8.21.0`，升级依赖解决不了）——pnpm 的 override 把 ws 钉到 `^8.23.0`，写在 `pnpm-workspace.yaml` 的 `overrides`（pnpm 10 起的配置位置；`package.json` 的 `pnpm` 字段 pnpm 12 起不再读，沙箱的 `pnpm install --frozen-lockfile` 会因锁里的 overrides 对不上而失败），`pnpm-lock.yaml` 里 `ws@8.21.3` 换成 `ws@8.23.0`（`isomorphic-ws` 原本就带 `ws@8.23.0`，合并成同一版本）；override 只对本仓库安装生效，`pnpm-workspace.yaml` 不在 `files` 里、不随包发布，用户项目的依赖不受影响（closes #453）。
