@@ -137,6 +137,9 @@ describe("diagnose", () => {
       // #312 起 onboard 还预填 credentials.deny（review / re-review 去掉 forge token），多出这一行
       // Since #312 onboard also prefills credentials.deny (review / re-review drop the forge token), so this row appears
       "运行策略 credentials.deny": "ok",
+      // #408 起 onboard 默认写 mounts minimal，多出这一行（nodeRepo 有 compose 服务，网络留 default、按未配不产生条目）
+      // Since #408 onboard defaults to mounts minimal, so this row appears (nodeRepo has compose services, the network stays default and yields no row, counted as unset)
+      "运行策略 mounts.mode": "ok",
       // 刚 onboard 还没有 .env：全集只有 Claude 两键加 forge 的 token 键
       "运行策略 凭据 prep": "ok",
       "运行策略 凭据 implement": "ok",
@@ -697,6 +700,9 @@ describe("diagnose：挂载（S04a，#218）", () => {
 
   it("路径从仓库根算：prep 挂仓库根和 <根>/.git，default 下带两条 ⚠ 高风险", async () => {
     const root = readyRepo();
+    // #408 起 onboard 默认写 mounts minimal，这里换成不配（default）才测得到 default 下的两条 ⚠
+    // Since #408 onboard defaults to mounts minimal; unset it here so the two ⚠ under default stay covered
+    setPolicy(root, '{ mode: "enforce" }');
     const prep = check(await run(root), "挂载 prep")!;
     expect(prep.level).toBe("ok");
     expect(prep.detail).toContain(`${root} → /home/agent/workspace（读写）`);
@@ -730,7 +736,7 @@ describe("diagnose：运行策略", () => {
     writeFileSync(config, readFileSync(config, "utf8").replace(/  runPolicy: \{[\s\S]*?\n  \},/, `  runPolicy: ${policy},`));
   };
 
-  it("只配 idle 和 gate 空清单（onboard 默认，S05d4）：模式、idle、credentials.allow 各一行 ok，gate 一行是「无」", async () => {
+  it("onboard 默认（S05d4、#408）：模式、idle、mounts、credentials 各一行 ok，gate 一行是「无」", async () => {
     const checks = await run(readyRepo());
     expect(check(checks, "运行策略")).toMatchObject({ level: "ok", detail: "enforce" });
     expect(check(checks, "运行策略 timeouts.idle")).toMatchObject({ level: "ok", detail: "生效值 2400；已实施；enforce" });
@@ -738,7 +744,9 @@ describe("diagnose：运行策略", () => {
     expect(check(checks, "运行策略 凭据 gate")).toMatchObject({ level: "ok", detail: "无" });
     // #312 起 onboard 还预填 credentials.deny / Since #312 onboard also prefills credentials.deny
     expect(check(checks, "运行策略 credentials.deny")).toMatchObject({ level: "ok", detail: "生效值 review,re-review；已实施；enforce" });
-    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(12);
+    // #408 起 onboard 默认写 mounts minimal（readyRepo 有 compose 服务，网络留 default、按未配不列） / Since #408 onboard defaults to mounts minimal (readyRepo has compose services, the network stays default, counted as unset and not listed)
+    expect(check(checks, "运行策略 mounts.mode")).toMatchObject({ level: "ok", detail: "生效值 minimal；已实施；enforce" });
+    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(13);
   });
 
   it("compat + credentials.allow（S05d2）：默认 Podman 上已实施", async () => {

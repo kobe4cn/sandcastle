@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- onboard 生成的 `sandcastle.config.ts` 默认收紧沙箱（#375 子票）：`runPolicy` 里默认写 `mounts: { mode: "minimal" }`，没有宿主机服务（不从宿主机 `.env` 读服务地址）时再写 `network: { mode: "internal" }`，新项目的 doctor 不再出现「网络不受限」「宿主 .git 可写」「prep 能读 .sandcastle/.env」三条 ⚠；要从宿主机 `.env` 读服务地址的项目（isolation 里生成了 `toContainerHost`）internal 下连不上宿主机服务、第一张票会跑不通，这类项目网络留 `default` 并在配置里配中英注释，说明改用 `isolation.services` 声明测试服务后再改成 internal（`src/onboard.ts` 的 `configSource`；README、docs/config 中英、docs/onboarding-checklist 中英同步）（closes #408）。
 - 外部额度问题（GitHub Actions 额度 / 付款问题、GitHub API 限流）在失败事件里单独认出：`src/events.ts` 的 `classifyFailure` 新增 `EXTERNAL_QUOTA` 特征（`API rate limit exceeded`、`secondary rate limit`、`spending limit`、`account payments have failed`），归 `resource`、reason 固定 `external quota (CI billing / forge rate limit)`，判断排在 `TRANSIENT` 之前，merge 失败原因（`mergeFailureClass`）同样适用；`sandpipe inspect` 在这类事件行下加一行中英提示和下一步——提高 Actions 额度或等重置 / 等限流恢复，之后 `sandpipe retry` 或人工合并 PR（closes #391）。
 - 新增只读命令 `sandpipe usage [<票号>]`：按票、按本地日期、按阶段（prep / implement / review / revise / fix / rebase / re-review）列出 token 用量，配了 `spendLimit.ticketTokens` / `dayTokens` 时合计行写占比；数据只从 `.sandcastle/logs/usage.jsonl` 读，不连平台、不写文件（`src/usage-report.ts` 的 `summarizeUsage` / `renderUsage`，`readAllUsage` 加可选 root；票号非数字退出码 1、没有记录只提示）（closes #390）。
 - `pnpm-workspace.yaml` 写明不执行 protobufjs 的构建脚本，修复沙箱里装依赖报 ERR_PNPM_IGNORED_BUILDS（#399）。
