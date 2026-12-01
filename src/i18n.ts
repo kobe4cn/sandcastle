@@ -262,6 +262,11 @@ const zh = {
   reprep: (max: number, budget: string, stuckLabel: string) =>
     `${max} 次会话内没有完成。${budget} 下次调度时 prep 会按上面 implementer 的进度评论重新准备：指引不对就重写，票太大就把没完成的验收标准拆成子票。再没做完就打 ${stuckLabel}。`,
   reprepCommits: (branch: string, log: string) => `\n\n分支 \`${branch}\` 上已有的提交：\n\n${log}`,
+  // 认领 / 释放（#370、ADR 0014）：随隐藏标记一起发的人能读懂的说明；claimTaken 是控制进程的终端日志。
+  // Claim / release (#370, ADR 0014): the human-readable note posted with the hidden marker; claimTaken is the controller's terminal log.
+  claimed: "本机认领了这张票，马上开工；范围重叠的其他控制进程会跳过它（ADR 0014）。结束时再发一条释放评论。",
+  claimTaken: (id: string, by: string) => `  ⏸ #${id} 已被 ${by} 认领，跳过`,
+  released: "本机已释放这张票的认领，其他控制进程可以接手。",
   noChange: (base: string, budget: string, stuckLabel: string) =>
     `implementer 认为这张票已经做完，但分支相对 \`${base}\` 没有任何文件改动，所以没有开 PR（要求的改动可能已经在 \`${base}\` 上了，见上面 implementer 的评论）。${budget} 确认无需改动就关掉这张票；要改的话在票上写明，去掉 ${stuckLabel} 重跑。`,
   reprepNoCommits: "\n\n分支上还没有提交。",
@@ -533,6 +538,9 @@ const en: Messages = {
   reprep: (max, budget, stuckLabel) =>
     `Not done within ${max} session(s). ${budget} At the next schedule prep will re-prepare from the implementer's progress comments above: rewrite the guide if it is wrong, or split the unfinished acceptance criteria into sub-tickets if the ticket is too big. If it still is not done, it gets ${stuckLabel}.`,
   reprepCommits: (branch, log) => `\n\nCommits already on \`${branch}\`:\n\n${log}`,
+  claimed: "This machine has claimed the ticket and is starting on it; controllers with overlapping scopes will skip it (ADR 0014). A release comment follows when it's done.",
+  claimTaken: (id, by) => `  ⏸ #${id} is claimed by ${by}; skipping`,
+  released: "This machine has released its claim on the ticket; other controllers may take it over.",
   noChange: (base, budget, stuckLabel) =>
     `The implementer considers this ticket done, but the branch has no file changes against \`${base}\`, so no PR was opened (the requested change may already be on \`${base}\`; see the implementer's comment above). ${budget} If no change is needed, close this ticket; otherwise say what to change on the ticket and remove ${stuckLabel} to rerun.`,
   reprepNoCommits: "\n\nNo commits on the branch yet.",

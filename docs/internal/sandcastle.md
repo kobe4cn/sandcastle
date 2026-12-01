@@ -22,6 +22,7 @@
 | 需要人 | + `sandcastle:stuck`（评论里写原因） | 脚本（重新准备后仍没做完、沙箱出错、implementer 输出 `NEEDS_DECISION`、Blocked by 引用的票不存在、implementer 发了 COMPLETE 但分支相对合并基点没有文件改动，见下一行）或 agent（含 prep 缺意图信息：评论写明缺什么、写进哪份文档，提示 `/fill-project-docs`） | 人处理后去掉 `sandcastle:stuck`；带 `ready-for-human` 的（prep 打的、implementer 输出 `NEEDS_DECISION` 的）一并去掉 |
 | 无需改动 | + `sandcastle:stuck` + `ready-for-human` | 脚本（implementer 发了 COMPLETE，但分支相对合并基点没有文件改动：没有提交或只有空提交，不开 PR） | 人确认无需改动就关票，要改就在票上写明、去掉两个标签重跑 |
 | 代拍板 | + `sandcastle:decided`（票仍照常合并或留 PR） | 脚本（落地时 issue 上有 `<!-- sandcastle:decided -->` 开头的评论） | 人看 PR 上的「代拍板」评论：同意就去掉标签；不同意在 issue 上回复，另开票改 |
+| 已认领 | 无标签，issue 上留 `<!-- sandcastle:claim by=<认领者> at=<ISO 时间> -->` 评论（认领者 = 主机名 + 仓库绝对路径 sha256 前 8 位，不带 pid，`src/claim.ts`） | 控制进程，以宿主机身份（prep 前、实现 start 前、恢复 merging 前；只在设了范围时启用，ADR 0014，单人使用不发评论） | 发完重读评论，最早一条有效认领（可信作者发的、同一认领者后面没有 release、没过期——`runPolicy.timeouts.ticketS` 没配按 3 小时再加 30 分钟，无心跳）是自己的照常开工，是别人的跳过这张票、日志写「已被 X 认领」并补发一条 release；结束时（实现结束、prep 各出口，含拆票、stuck、限额 / 认证 break）发 `<!-- sandcastle:release by=<认领者> -->` 释放；agent 身份写的认领不算（ADR 0006）；过期接手在 #404 |
 
 ## 设计决定：代拍板还是停下
 
