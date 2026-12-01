@@ -16,7 +16,7 @@ import {
   implementOutcome,
   hasTicketChanges,
   landNoChange,
-  idleLimit,
+  onlyStop,
 } from "../src/lifecycle.ts";
 import { nodeRepo } from "./fixtures.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
@@ -1244,11 +1244,24 @@ describe("implementOutcome (#377)", () => {
   });
 });
 
-describe("idleLimit (#380)", () => {
-  it("指定了票就一轮开不了工即停，没指定用配置的上限 / named tickets stop after one idle pass, otherwise the configured cap", () => {
-    expect(idleLimit(1, 12)).toBe(1);
-    expect(idleLimit(0, 12)).toBe(12);
-    expect(idleLimit(0, Infinity)).toBe(Infinity);
+describe("onlyStop（#388：SANDCASTLE_ONLY 的退出判定）", () => {
+  it("有票还在等（等 CI / blocker / main 修好）就不退出 / any waiting ticket keeps the run going", () => {
+    expect(onlyStop(new Map())).toBeUndefined();
+    expect(onlyStop(new Map([[1, { kind: "waiting" }]]))).toBeUndefined();
+    expect(onlyStop(new Map([[1, { kind: "awaitingMerge", pr: "9" }], [2, { kind: "waiting" }]]))).toBeUndefined();
+  });
+  it("全是等人合并 / stuck / 已关闭才退出，等人合并的写明 PR 号 / all human-held tickets end the run, awaiting merge names the PR", () => {
+    const stop = onlyStop(new Map([[3, { kind: "closed" }], [1, { kind: "awaitingMerge", pr: "12" }], [2, { kind: "stuck" }]]));
+    expect(stop).toBeDefined();
+    expect(stop).toContain("PR #12 等人合并");
+    expect(stop).toContain("#3");
+    expect(stop).toContain("#2");
+  });
+  it("英文文案：awaiting merge names the PR", () => {
+    setTermLanguage("en", {});
+    const stop = onlyStop(new Map([[1, { kind: "awaitingMerge", pr: "12" }]]));
+    expect(stop).toContain("PR #12");
+    expect(stop).toContain("awaiting merge");
   });
 });
 
