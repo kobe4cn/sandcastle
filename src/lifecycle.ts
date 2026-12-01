@@ -801,6 +801,16 @@ export function idleStop(idlePolls: number, max: number): boolean {
   return Number.isFinite(max) && idlePolls >= max;
 }
 
+/**
+ * 实际用的空转上限（#380）：用 SANDCASTLE_ONLY 指定了票时，指定的票一轮都开不了工（做完了、在等人合并或需要人处理）就结束，
+ * 不再按 maxIdlePolls 空转几个小时；没指定时照旧用配置的上限。
+ * The idle cap actually used (#380): with tickets named in SANDCASTLE_ONLY, the run ends after one pass where none of them can start
+ * (done, waiting for a human merge, or needing a human) instead of idling for hours per maxIdlePolls; unnamed, the configured cap applies.
+ */
+export function idleLimit(onlyCount: number, max: number): number {
+  return onlyCount > 0 ? 1 : max;
+}
+
 /** 调度轮连续因临时错误失败的轮数上限（#293 之二，#293 的决定：常量 3、不加配置项）。 / The cap on scheduling passes failing consecutively from transient errors (#293 part 2; #293 decided: the constant 3, no config item). */
 export const SCHEDULE_FAIL_MAX = 3;
 

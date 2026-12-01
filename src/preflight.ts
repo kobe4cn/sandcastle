@@ -99,6 +99,26 @@ export function containerStorePath(run: Run = trySh): string | null {
   return path === "" ? null : path;
 }
 
+/**
+ * 认得 podman machine 的 statfs：宿主机上量不到（macOS 下 GraphRoot 在虚拟机里，ENOENT）时，在 darwin 上改用
+ * `podman machine ssh df -Pk <路径>` 到虚拟机里量，按 1 KiB 块返回可用块数；虚拟机里也量不到就抛宿主机那次的错。
+ * A podman-machine-aware statfs: when the host can't measure the path (under macOS the GraphRoot is inside the VM, ENOENT), on darwin
+ * measure it inside the VM with `podman machine ssh df -Pk <path>` and return the available 1 KiB blocks; if that fails too, throw the host's error.
+ */
+export function machineAwareStatfs(run: Run = trySh, local: Statfs = statfsSync, platform: string = process.platform): Statfs {
+  return (path) => {
+    try {
+      return local(path);
+    } catch (e) {
+      if (platform !== "darwin") throw e;
+      const r = run("podman", ["machine", "ssh", "df", "-Pk", path], 60_000);
+      const kb = r.ok ? Number(r.out.trim().split("\n").at(-1)?.trim().split(/\s+/)[3]) : NaN;
+      if (!Number.isFinite(kb)) throw e;
+      return { bavail: kb, bsize: 1024 };
+    }
+  };
+}
+
 /** 报错的文字：Error 只取 message，不带「Error: 」前缀。 / An error's text: just the message for an Error, without the "Error: " prefix. */
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

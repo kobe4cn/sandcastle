@@ -96,7 +96,7 @@ import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueS
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
-  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
+  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleLimit, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome,
 } from "./lifecycle.ts";
@@ -135,7 +135,7 @@ import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./s
 import { trackContainer } from "./sandbox/podman.ts";
 import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
-import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
+import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
@@ -4144,7 +4144,7 @@ let runningServices: RunningServices | undefined; // 留给 S07c（每票租户�
 const containerStore = project.customSandbox ? null : containerStorePath();
 // 「量不到」的磁盘不挡运行（#62 上定的）：只在启动时警告这一次，循环里的预检只认「不够」。
 // An unmeasurable disk doesn't block the run (decided on #62): warned only this once at startup; the loop's preflight counts only "low".
-for (const d of diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3)) {
+for (const d of diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs())) {
   if (d.status === "unknown")
     console.warn(`  ⚠ ${t(`${d.path} 剩余空间量不到：${d.error}（不挡运行）`, `${d.path}: free space couldn't be measured: ${d.error} (doesn't block the run)`)}`);
 }
@@ -4229,7 +4229,7 @@ for (let pass = 1; ; pass++) {
     const problems = preflightProblems({
       checkAccess: () => forge.checkAccess(),
       missingCredentials,
-      disk: () => diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3),
+      disk: () => diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs()),
     });
     if (agentAuthDown !== undefined) problems.push({ reason: authReasonLine(agentAuthDown.reason), fix: authFixLine() });
     // 当天 token 合计到上限（#152）也并进预检问题：本轮不调度、不打 stuck、不算空转，过了本地 0 点下一轮自然恢复（恢复的那轮打「预检通过」）。
@@ -4314,9 +4314,12 @@ for (let pass = 1; ; pass++) {
       continue;
     } else {
       idlePolls++;
-      if (idleStop(idlePolls, MAX_ITERATIONS)) {
+      if (idleStop(idlePolls, idleLimit(ONLY.size, MAX_ITERATIONS))) {
         console.log(
-          t(
+          ONLY.size > 0 ? t(
+            `指定的票（${[...ONLY].map((n) => `#${n}`).join("、")}）都做完了，或在等人合并 / 处理，结束运行。`,
+            `The named tickets (${[...ONLY].map((n) => `#${n}`).join(", ")}) are done or waiting for a human (merge or action); stopping.`,
+          ) : t(
             `没有可以开工的票（都在等 blocker、等人审 PR，或需要人处理），连续空转 ${idlePolls} 次，结束运行。`,
             `No tickets can start (all waiting on blockers, PR reviews, or a human); ${idlePolls} idle polls in a row, stopping.`,
           ),
