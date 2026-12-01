@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 测试框架 vitest 从 3.2 升到 4，去掉带 critical 漏洞（GHSA-5gmw-xhrv-c9v3、GHSA-85c8-ppgw-ccpr）的 tinypool 依赖，为 CI 的 `pnpm audit --audit-level=high` 铺路（closes #429）。
+
 - 有宿主机服务的项目也给出走到 internal 的下一步（#408 后续，决定 B：只提示、不改生成的配置）：onboard 探测到要从宿主机 `.env` 读服务地址时，结束摘要的「下一步」多一步「改成 `isolation.services` + `network: { mode: "internal" }`」——能映射成 postgres / redis 的服务给可直接粘贴、能通过 `resolveServices` 校验的 `services` 片段（`envKey` 用扫到的键名），多出来的键和映射不了的（MySQL、Mongo……）写明只能留 default（`src/onboard.ts` 新增 `internalNetworkHint` / `hostServiceKeys`，`src/detect.ts` 的 `ServiceEnvKey` 加 `kind`）；`sandpipe doctor` 的「网络（所有阶段）」一行在网络 default、配置用了 `toContainerHost` 且没声明 `isolation.services` 时给出同样的下一步（level 仍 ok，fix 有就打进终端输出）；docs/config 中英「已知限制」各加一条（closes #413）。
 
 - 新增「兼容和升级策略」和「已知限制」两节（docs/config 中英两份，README 两份加链接）和 ADR 0013：1.x 内配置与 `.sandcastle/` 状态文件向后兼容、读不回只触发重验、不兼容改动只在大版本做，0.x 按同样规则执行但不作承诺；DEVELOPMENT「发版」补发版前必须重跑的验收子集。新增 `test/state-compat.test.ts` 和手写的 `test/state-snapshots/v0.3/` 快照守护「旧版本状态文件能被新版本读」（closes #376）。
