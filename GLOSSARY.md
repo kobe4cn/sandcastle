@@ -60,6 +60,10 @@ _Avoid_: 失败日志、错误事件
 失败事件的八类分类：`code`（代码或断言失败）、`transient`（网络或服务暂时不可用）、`credential`（凭据失效）、`resource`（内存、PID、总时长或预算超限）、`policy`（策略阻断）、`cancelled`（人工取消）、`incomplete`（状态或产物不完整）、`unknown`（无法确定）。分类由纯函数按错误类型、错误文本和 stderr 信号判断，退出码不单独决定类别；判断不了的归 `unknown`。
 _Avoid_: 错误类型、失败标签
 
+**指标文件**:
+控制进程每轮调度后写出的一份流水线状态快照：`.sandcastle/logs/metrics.json`，加一份内容相同的 Prometheus 文本格式 `metrics.prom`（`sandpipe_` 前缀，给 node_exporter 的 textfile collector 读，不开 HTTP 端点）。字段（在跑、队列、最近 24 小时合并数 / stuck 数 / 按类别失败数 / 平均交付耗时、当天 token）全部从本地文件算出，是派生视图不是真相源，缺文件坏行按「没有」；合并记录单独追加写 `merges.jsonl`（`src/metrics.ts`，#374 子票 2）。
+_Avoid_: 监控数据、监控端点
+
 **脱敏**:
 诊断和日志里只说凭据存在、不回显原值；离开流水线的文字（平台上的评论和正文、通知、报错）里已知的敏感值替换成 `***`（`src/redact.ts`，S05a）。doctor 的凭据类检查（如 remote URL 带凭据）detail / fix 只描述形状，不写 URL、用户名或 token 本身；webhook 通知的警告里也不出现 URL。
 _Avoid_: 打码、遮蔽、redacted
