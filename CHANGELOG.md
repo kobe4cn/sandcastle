@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 多人同仓库并行第二步：范围支持按指派人划分（#370、ADR 0014）：`assignee:<登录名>`，推荐 `assignee:@me`（本机 `gh` / `glab` 登录的账号，宿主机身份）——`.sandcastle/.env` 里写 `SANDCASTLE_SCOPE=assignee:@me`（本地、不提交、每人一份），或运行时 `sandpipe run --scope assignee:@me`（命令行优先）；设了就只处理指派给该登录名、且带 `Sandcastle` 标签的票，与 `label:<标签名>` 混写表示「且」，`assignee:` 最多写一个（写两个报错），没设范围时行为不变；GitHub / GitLab 列票都带回指派人（`src/forge.ts` 的 `ForgeIssue.assignees`），启动日志第一行写出「本次只处理：指派给 <登录名> 且带 Sandcastle 标签的票」，doctor「分票范围」和 `scope.required` 的提示同步用 `assignee:@me` 做示例；docs/config 中英 `scope` 行、`.env.example`、术语表「范围」、ADR 0014 同步（closes #402）。
 - 测试框架 vitest 从 3.2 升到 4，去掉带 critical 漏洞（GHSA-5gmw-xhrv-c9v3、GHSA-85c8-ppgw-ccpr）的 tinypool 依赖，为 CI 的 `pnpm audit --audit-level=high` 铺路（closes #429）。
 
 - 等检查时撞 forge 限流到超时，票上写明外部额度：`waitForChecks`（`src/merge-checks.ts`）记下最近一轮 `gh pr checks` 报错的原文，超时且命中 #391 的外部额度特征时结果带 `quota`（原文截 300 字），留 PR 的评论改用外部额度文案（`reasonMergeQuota`，带 gh 报错原文），终端行写「被外部额度（forge 限流）挡住」，不再写成普通的「检查超时没跑完」，失败事件据此归 external quota；轮询成功一次（含空列表）就清掉记下的报错，非额度报错（网络抖动）的行为和文案不变，也不因限流提前返回（额度可能在超时前恢复），照旧等到超时、仍然不合并（ADR 0002）（closes #393）。

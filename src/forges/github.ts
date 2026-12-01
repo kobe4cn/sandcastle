@@ -178,10 +178,10 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       const raw = JSON.parse(
         gh([
           "issue", "list", "--state", "open", "--limit", "200",
-          ...labels.flatMap((label) => ["--label", label]), "--json", "number,title,body,labels,updatedAt,author",
+          ...labels.flatMap((label) => ["--label", label]), "--json", "number,title,body,labels,updatedAt,author,assignees",
         ]),
-      ) as (Omit<ForgeIssue, "labels" | "author"> & { labels: { name: string }[]; author: { login?: string; is_bot?: boolean } | null })[];
-      return raw.map((i) => ({ ...i, labels: i.labels.map((l) => l.name), author: toAuthor(i.author?.login, i.author?.is_bot) }));
+      ) as (Omit<ForgeIssue, "labels" | "author" | "assignees"> & { labels: { name: string }[]; author: { login?: string; is_bot?: boolean } | null; assignees?: { login: string }[] })[];
+      return raw.map((i) => ({ ...i, labels: i.labels.map((l) => l.name), author: toAuthor(i.author?.login, i.author?.is_bot), assignees: i.assignees?.map((a) => a.login) }));
     },
     repoPermission(login) {
       return gh(["api", `repos/{owner}/{repo}/collaborators/${login}/permission`, "--jq", ".permission"]);

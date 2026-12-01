@@ -37,6 +37,7 @@ type GlabIssue = {
   state: string;
   web_url?: string;
   author?: { username?: string } | null;
+  assignees?: { username?: string }[] | null;
 };
 
 /** GitLab MR 在 REST 里的形状，只取用到的字段（状态是 opened / merged …，源分支是 source_branch）。 / A GitLab MR as REST returns it, only the fields used (state is opened / merged …, the source branch is source_branch). */
@@ -70,6 +71,10 @@ const toIssue = (i: GlabIssue): ForgeIssue => ({
   labels: i.labels ?? [],
   updatedAt: new Date(i.updated_at).toISOString(),
   author: toAuthor(i.author?.username),
+  // REST 列票本来就带 assignees[].username；空用户名（删号等）滤掉，null / 缺字段时整段没有。
+  // The REST issue list carries assignees[].username anyway; empty usernames (deleted accounts etc.) are dropped,
+  // and null / a missing field yields no field at all.
+  assignees: i.assignees?.flatMap((a) => (a.username ? [a.username] : [])),
 });
 
 /**

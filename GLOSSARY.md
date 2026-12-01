@@ -101,7 +101,7 @@ _Avoid_: 沙箱边界（那指决定边界的受保护代码，ADR 0008）、安
 _Avoid_: e2e、渗透测试
 
 **范围**:
-多人同仓库并行时每个控制进程只处理的那部分票（#370、ADR 0014）：`label:<标签名>` 写法，逗号分隔多项表示「且」。来源每人本地设——`.sandcastle/.env` 的 `SANDCASTLE_SCOPE`（不提交）或 `sandpipe run --scope`（命令行优先），不写进提交的配置；共享配置只放 `scope.required` 团队规则（没设范围就拒绝启动）。范围外的票完全不碰（不 prep、不评论、不加减标签），main-broken、flaky 这类仓库级票不受限制；没设范围时行为和单人使用一样（`src/scope.ts`）。
+多人同仓库并行时每个控制进程只处理的那部分票（#370、ADR 0014）：`label:<标签名>` 按标签、`assignee:<登录名>` 按指派人划分（`assignee:@me` 是本机 `gh` / `glab` 登录的账号，推荐写法；最多写一个），逗号分隔多项表示「且」。来源每人本地设——`.sandcastle/.env` 的 `SANDCASTLE_SCOPE`（不提交）或 `sandpipe run --scope`（命令行优先），不写进提交的配置；共享配置只放 `scope.required` 团队规则（没设范围就拒绝启动）。范围外的票完全不碰（不 prep、不评论、不加减标签），main-broken、flaky 这类仓库级票不受限制；没设范围时行为和单人使用一样（`src/scope.ts`）。
 _Avoid_: 过滤器、分区（partition）
 
 **认领**:

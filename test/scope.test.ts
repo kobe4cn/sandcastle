@@ -1,6 +1,6 @@
-// 范围（#370 子票 1、ADR 0014）：SANDCASTLE_SCOPE / --scope 的 label: 写法——解析、票在不在范围内、
+// 范围（#370、ADR 0014）：SANDCASTLE_SCOPE / --scope 的 label: 和 assignee: 写法——解析、票在不在范围内、
 // listIssues 的过滤。两个控制进程用不同范围各跑各的票，靠这些纯函数挡住范围外的票。
-// Scope (#370 sub-ticket 1, ADR 0014): the label: form of SANDCASTLE_SCOPE / --scope — parsing, whether a ticket
+// Scope (#370, ADR 0014): the label: and assignee: forms of SANDCASTLE_SCOPE / --scope — parsing, whether a ticket
 // is in scope, and the listIssues filter. Two control processes with different scopes each mind their own tickets;
 // these pure functions keep out-of-scope tickets out.
 import { describe, expect, it } from "vitest";
@@ -47,10 +47,33 @@ describe("resolveScope", () => {
     expect(resolveScope(undefined, () => "alice")).toBeUndefined();
     expect(resolveScope("  ", () => "alice")).toBeUndefined();
     expect(resolveScope("label:owner:alice", () => "alice")).toEqual({ labels: ["owner:alice"], text: "label:owner:alice" });
+    expect(resolveScope("assignee:alice", () => "alice")).toEqual({ labels: [], assignee: "alice", text: "assignee:alice" });
+  });
+
+  it("assignee:@me 的 @me 换成本机登录账号（me() 的结果）", () => {
+    expect(resolveScope("assignee:@me", () => "alice")).toEqual({ labels: [], assignee: "alice", text: "assignee:@me" });
+    expect(resolveScope("label:team-a, assignee:@me", () => "bob")).toEqual({ labels: ["team-a"], assignee: "bob", text: "label:team-a, assignee:@me" });
+  });
+
+  it("只在写了 @me 时才调一次 me()：label: 和 assignee:<登录名> 都不调", () => {
+    let calls = 0;
+    const me = () => {
+      calls++;
+      return "alice";
+    };
+    expect(resolveScope("label:team-a", me)).toEqual({ labels: ["team-a"], text: "label:team-a" });
+    expect(resolveScope("assignee:alice", me)).toEqual({ labels: [], assignee: "alice", text: "assignee:alice" });
+    expect(calls).toBe(0);
+    expect(resolveScope("assignee:@me", me)).toEqual({ labels: [], assignee: "alice", text: "assignee:@me" });
+    expect(calls).toBe(1);
+  });
+
+  it("me() 返回空串时不抛错、@me 原样保留（checkScope 用空 me 探测 required，登录失败由 viewerLogin 自己抛）", () => {
+    expect(resolveScope("assignee:@me", () => "")).toEqual({ labels: [], assignee: "@me", text: "assignee:@me" });
   });
 
   it("写错时照 parseScope 抛错", () => {
-    expect(() => resolveScope("assignee:alice", () => "alice")).toThrow(/暂不支持/u);
+    expect(() => resolveScope("owner:alice", () => "alice")).toThrow(/label:/u);
   });
 });
 
@@ -65,6 +88,7 @@ describe("checkScope（scope.required 的拒绝启动）", () => {
 
   it("required 打开、设了范围时不拒绝；required 关掉时设不设都不拒绝", () => {
     expect(checkScope("label:owner:alice", true)).toBeUndefined();
+    expect(checkScope("assignee:@me", true)).toBeUndefined();
     expect(checkScope(undefined, false)).toBeUndefined();
     expect(checkScope("label:owner:alice", false)).toBeUndefined();
   });
@@ -76,17 +100,33 @@ describe("scopeLine（启动日志第一行）", () => {
     expect(scopeLine(parseScope("label:team-a, label:owner:alice"))).toBe("本次只处理：带 team-a、owner:alice 标签且带 Sandcastle 标签的票");
   });
 
+  it("写了指派人：只处理指派给该 login 且带 Sandcastle 标签的票", () => {
+    expect(scopeLine(parseScope("assignee:alice"))).toBe("本次只处理：指派给 alice 且带 Sandcastle 标签的票");
+  });
+
+  it("指派人和标签混写：两段都写出来（「且」）", () => {
+    expect(scopeLine(parseScope("label:team-a, assignee:alice"))).toBe(
+      "本次只处理：带 team-a 标签、指派给 alice，且带 Sandcastle 标签的票",
+    );
+  });
+
   it("英文文案：setTermLanguage(\"en\") 后是英文", () => {
     setTermLanguage("en", {});
     expect(scopeLine(parseScope("label:owner:alice"))).toBe(
       "This run handles only tickets with both the owner:alice and Sandcastle labels",
+    );
+    expect(scopeLine(parseScope("assignee:alice"))).toBe(
+      "This run handles only tickets assigned to alice that carry the Sandcastle label",
+    );
+    expect(scopeLine(parseScope("label:team-a, assignee:alice"))).toBe(
+      "This run handles only tickets with the team-a label, assigned to alice, and carrying the Sandcastle label",
     );
     expect(checkScope(undefined, true)).toContain("scope.required");
     setTermLanguage("zh", {});
   });
 });
 
-const issue = (labels: string[]) => ({ labels });
+const issue = (labels: string[], assignees?: string[]) => ({ labels, assignees });
 
 describe("parseScope", () => {
   it("第一个冒号后面的全部内容都算标签名：label:owner:alice 的标签是 owner:alice", () => {
@@ -97,14 +137,38 @@ describe("parseScope", () => {
     expect(parseScope("label:team-a, label:owner:alice").labels).toEqual(["team-a", "owner:alice"]);
   });
 
-  it("写法不合法时报错，错误里给出正确写法", () => {
+  it("assignee:<登录名> 解析成功；@me 原样保留（resolveScope 里换成本机登录账号）", () => {
+    expect(parseScope("assignee:alice")).toEqual({ labels: [], assignee: "alice", text: "assignee:alice" });
+    expect(parseScope("assignee:@me")).toEqual({ labels: [], assignee: "@me", text: "assignee:@me" });
+  });
+
+  it("assignee: 和 label: 混写是「且」", () => {
+    expect(parseScope("label:team-a, assignee:alice")).toEqual({
+      labels: ["team-a"],
+      assignee: "alice",
+      text: "label:team-a, assignee:alice",
+    });
+  });
+
+  it("写法不合法时报错，错误里给出两种写法", () => {
     expect(() => parseScope("owner:alice")).toThrow(/label:/u);
+    expect(() => parseScope("owner:alice")).toThrow(/assignee:/u);
     expect(() => parseScope("label:")).toThrow(/label:/u);
   });
 
-  it("assignee: 写法暂不支持（下一张子票放开），错误里写明", () => {
-    expect(() => parseScope("assignee:alice")).toThrow(/暂不支持/u);
-    expect(() => parseScope("assignee:@me")).toThrow(/label:/u);
+  it("assignee: 值为空报错，错误里写明 assignee:<登录名> / assignee:@me", () => {
+    expect(() => parseScope("assignee:")).toThrow(/assignee:/u);
+    expect(() => parseScope("assignee:  ")).toThrow(/assignee:/u);
+  });
+
+  it("写了两个及以上 assignee: 报错：一人跑一台控制进程，只认一个指派人（#402 代拍板）", () => {
+    expect(() => parseScope("assignee:alice, assignee:bob")).toThrow(/assignee/u);
+  });
+
+  it("空文本报错，错误里写明 label: 和 assignee: 两种写法", () => {
+    expect(() => parseScope("")).toThrow(/label:/u);
+    expect(() => parseScope("")).toThrow(/assignee:/u);
+    expect(() => parseScope(" , ")).toThrow(/assignee:/u);
   });
 });
 
@@ -125,6 +189,27 @@ describe("inScope", () => {
     const both = parseScope("label:team-a,label:owner:alice");
     expect(inScope(both, issue(["team-a", "owner:alice"]))).toBe(true);
     expect(inScope(both, issue(["team-a"]))).toBe(false);
+  });
+
+  it("assignee: 范围只留指派给该 login 的票；比较不区分大小写", () => {
+    const byAssignee = parseScope("assignee:alice");
+    expect(inScope(byAssignee, issue(["Sandcastle"], ["alice"]))).toBe(true);
+    expect(inScope(byAssignee, issue(["Sandcastle"], ["Alice"]))).toBe(true);
+    expect(inScope(byAssignee, issue(["Sandcastle"], ["ALICE"]))).toBe(true);
+    expect(inScope(byAssignee, issue(["Sandcastle"], ["bob", "Alice"]))).toBe(true);
+    expect(inScope(byAssignee, issue(["Sandcastle"], ["bob"]))).toBe(false);
+    expect(inScope(byAssignee, issue(["Sandcastle"]))).toBe(false);
+  });
+
+  it("assignees 缺字段当空（没指派的票不在 assignee: 范围内）", () => {
+    expect(inScope(parseScope("assignee:alice"), { labels: ["Sandcastle"] })).toBe(false);
+  });
+
+  it("assignee: 和 label: 混写是「且」：标签带齐且指派人才在范围内", () => {
+    const both = parseScope("label:team-a, assignee:alice");
+    expect(inScope(both, issue(["team-a"], ["alice"]))).toBe(true);
+    expect(inScope(both, issue(["team-a"], ["bob"]))).toBe(false);
+    expect(inScope(both, issue(["team-b"], ["alice"]))).toBe(false);
   });
 });
 
