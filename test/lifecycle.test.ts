@@ -14,8 +14,11 @@ import {
   sandboxGoneLine,
   serviceDownContainer,
   implementOutcome,
+  hasTicketChanges,
+  landNoChange,
   idleLimit,
 } from "../src/lifecycle.ts";
+import { nodeRepo } from "./fixtures.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import type { TryResult } from "../src/shell.ts";
@@ -1231,14 +1234,13 @@ describe("基础设施被外部停掉后自动重跑（#357）", () => {
 
 describe("implementOutcome (#377)", () => {
   it("没发 COMPLETE 就是没做完 / no COMPLETE is unfinished", () => {
-    expect(implementOutcome(false, 2, true)).toBe("unfinished");
+    expect(implementOutcome(false, true)).toBe("unfinished");
   });
-  it("有提交且有文件改动才算做完 / done needs commits with file changes", () => {
-    expect(implementOutcome(true, 1, true)).toBe("done");
+  it("发了 COMPLETE 且有文件改动才算做完 / done needs COMPLETE with file changes", () => {
+    expect(implementOutcome(true, true)).toBe("done");
   });
-  it("只有空提交或没有提交是无需改动 / only empty commits or none is no-change", () => {
-    expect(implementOutcome(true, 1, false)).toBe("no-change");
-    expect(implementOutcome(true, 0, false)).toBe("no-change");
+  it("发了 COMPLETE 但没有文件改动是无需改动 / COMPLETE without file changes is no-change", () => {
+    expect(implementOutcome(true, false)).toBe("no-change");
   });
 });
 
@@ -1247,5 +1249,78 @@ describe("idleLimit (#380)", () => {
     expect(idleLimit(1, 12)).toBe(1);
     expect(idleLimit(0, 12)).toBe(12);
     expect(idleLimit(0, Infinity)).toBe(Infinity);
+  });
+});
+
+describe("hasTicketChanges (#387)", () => {
+  // 真实 git 仓库里跑命令（nodeRepo 的 origin 是假 URL，拿 main 当 baseRef）；exec 注入成在该目录跑 sh，只回退出码。
+  // Run the commands in a real git repo (nodeRepo's origin is a fake URL, so main is the baseRef); exec runs sh in that dir and returns only the exit code.
+  const repoExec = (root: string) => (cmd: string) => {
+    const r = spawnSync("sh", ["-c", cmd], { cwd: root });
+    return Promise.resolve({ exitCode: r.status ?? -1 });
+  };
+  const git = (root: string, ...a: string[]) => spawnSync("git", ["-C", root, ...a], { stdio: "ignore" });
+
+  it("分支只有空提交且落后 main：三点比较判无改动（两点的 bug 在这里复现） / empty-only commits on a branch behind main: three-dot says no change (two-dot bug reproduced)", async () => {
+    const root = nodeRepo();
+    try {
+      git(root, "checkout", "-q", "-b", "ticket");
+      git(root, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "空提交");
+      git(root, "checkout", "-q", "main");
+      writeFileSync(join(root, "app", "real.ts"), "export const x = 1;\n");
+      git(root, "add", "app/real.ts");
+      git(root, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "main 上新进的改动");
+      git(root, "checkout", "-q", "ticket");
+      // 两点比较会把 main 新进的改动算成分支的（退出码 1），正是 #387 要修的误判。
+      // The two-dot diff counts main's new change as the branch's (exit code 1) — exactly the misjudge #387 fixes.
+      await expect(repoExec(root)("git diff --quiet main HEAD")).resolves.toEqual({ exitCode: 1 });
+      await expect(hasTicketChanges(repoExec(root), "main")).resolves.toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("分支上有真实改动判有改动；git 出错（如 baseRef 不存在）也偏保守判有改动 / real changes count; a git error (e.g. missing baseRef) conservatively counts too", async () => {
+    const root = nodeRepo();
+    try {
+      git(root, "checkout", "-q", "-b", "ticket");
+      writeFileSync(join(root, "app", "new.ts"), "export const y = 2;\n");
+      git(root, "add", "app/new.ts");
+      git(root, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", "真实改动");
+      await expect(hasTicketChanges(repoExec(root), "main")).resolves.toBe(true);
+      await expect(hasTicketChanges(repoExec(root), "no-such-ref")).resolves.toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("landNoChange (#387)", () => {
+  it("按顺序加 ready-for-human、写明原因的 stuck 评论、打日志；原因含 stuck 标签名和 base 分支名 / adds ready-for-human, then the stuck comment with the reason, then logs; the reason names the stuck label and the base branch", () => {
+    const calls: string[] = [];
+    // 原因按 main.ts 的拼法传入（M.noChange），这里顺带断言真实文案里带 base 分支名和 stuck 标签名。
+    // The reason is passed as main.ts builds it (M.noChange); assert the real text names the base branch and the stuck label too.
+    const reason = messages("zh").noChange("main", "预算：一半。", "sandcastle:stuck");
+    landNoChange(
+      { addLabel: (l) => void calls.push(`label:${l}`), markStuck: (r) => void calls.push(`stuck:${r}`), log: (l) => void calls.push(`log:${l}`) },
+      { issueId: "387", baseBranch: "main", reason, readyForHumanLabel: "ready-for-human" },
+    );
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toBe("label:ready-for-human");
+    expect(calls[1]).toBe(`stuck:${reason}`);
+    expect(calls[1]).toContain("`main`");
+    expect(calls[1]).toContain("sandcastle:stuck");
+    expect(calls[2]).toContain("#387");
+    expect(calls[2]).toContain("main");
+  });
+
+  it("英文文案：日志按终端语言出英文 / English text: the log line follows the terminal language", () => {
+    setTermLanguage("en", {});
+    const lines: string[] = [];
+    landNoChange(
+      { addLabel: () => {}, markStuck: () => {}, log: (l) => void lines.push(l) },
+      { issueId: "7", baseBranch: "main", reason: "reason", readyForHumanLabel: "ready-for-human" },
+    );
+    expect(lines).toEqual(["  ∅ #7 finished with no changes against main; no PR, handed to a human"]);
   });
 });
