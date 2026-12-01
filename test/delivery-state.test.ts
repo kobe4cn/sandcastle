@@ -251,6 +251,23 @@ describe("delivery-state", () => {
     expect(readDeliveryState(dir, "258")).toEqual(state);
   });
 
+  // artifacts 的签名（#410，#375 决定 1A）：sig / publicKey 可选——带（collectBrowserCheck 签上了）与不带（签
+  // 不上、或 #410 之前的旧记录）都要能读回。/ The artifacts signature (#410, #375's decision 1A): sig /
+  // publicKey are optional — with them (collectBrowserCheck signed) and without (signing failed, or a record
+  // predating #410) both read back.
+  it("artifacts 带 sig / publicKey（#410）往返一致；只带 sig 的一半和都不带的旧项混写也照样能读（判定交给 manifestSignature）", () => {
+    const state: DeliveryState = {
+      ...full(dir),
+      artifacts: [
+        { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/2/manifest.json"), sha: "f".repeat(64), sig: "c2ln", publicKey: "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n" },
+        { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/1/manifest.json"), sha: "0".repeat(64) },
+        { manifestPath: join(dir, ".sandcastle/artifacts/258/258-20261129040735/3/manifest.json"), sha: "a".repeat(64), sig: "c2ln" },
+      ],
+    };
+    saveDeliveryState(dir, state);
+    expect(readDeliveryState(dir, "258")).toEqual(state);
+  });
+
   it("services 记本票建过的租户名（S07c，ADR 0011）：多个名字往返一致", () => {
     const state: DeliveryState = { ...full(dir), services: ["sp_abc123_316_20261129123456_aabb", "sp_abc123_316_20261129123457_ccdd"] };
     saveDeliveryState(dir, state);
@@ -274,6 +291,8 @@ describe("delivery-state", () => {
       ["resource 缺 owner", { ...full(dir), resource: { providerId: "p", heartbeatAt: "h" } }],
       ["artifacts 不是数组", { ...full(dir), artifacts: { manifestPath: "m" } }],
       ["artifacts 里缺 sha", { ...full(dir), artifacts: [{ manifestPath: "m" }] }],
+      ["artifacts 里 sig 不是字符串", { ...full(dir), artifacts: [{ manifestPath: "m", sha: "s", sig: 1 }] }],
+      ["artifacts 里 publicKey 不是字符串", { ...full(dir), artifacts: [{ manifestPath: "m", sha: "s", publicKey: null }] }],
       ["pr 缺 state", { ...full(dir), pr: { id: "312" } }],
       ["services 不是数组", { ...full(dir), services: "sp_a" }],
       ["services 里不是字符串", { ...full(dir), services: [1] }],

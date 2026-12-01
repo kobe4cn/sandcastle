@@ -878,26 +878,85 @@ export function idleProgress(idlePolls: number, max: number): string {
 }
 
 /**
+ * 异步等待的封顶（#398）：p 先完成就立即返回，挂住时最多等 ms；p 的拒绝（含同步抛错转成的拒绝）被吞掉——
+ * 调用方（退出前的通知）发不出去也不能挡住退出。封顶定时器 unref，p 先完成时不拖住进程。
+ * The cap on an async wait (#398): returns as soon as p settles, at most ms otherwise; a rejection of p (one thrown
+ * synchronously turned into a rejection included) is swallowed — the caller (a notification before exiting) must never
+ * block the exit on a failed send. The cap timer is unref'd so it doesn't hold the process once p settles first.
+ */
+export async function capWait(p: Promise<unknown>, ms: number): Promise<void> {
+  await Promise.race([
+    p.catch(() => {}),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms).unref();
+    }),
+  ]);
+}
+
+/**
  * Ctrl-C（退出码 130）或 SIGTERM（143，systemd / launchd 停服务时发）时打 interruptNotice，两个信号走同一路径。
  * 库在有沙箱时也装了 SIGINT 处理（跑完清理后 process.exit(1)），它装得比这里晚、排在后面；
  * 提示放在 exit 事件里用同步写，保证打在库的「Worktree preserved」之后、不被提前退出吞掉，退出码也在这里改回 130 / 143。没有沙箱时库不装处理，就由这里退出。
  * onExit（S09b，#274）在这个 exit 处理里同步调用，拿到进行中的票号和信号名，供调用方给每张票记一条 cancelled 失败事件；
  * 它被包住，出错不影响退出码和中断提示。
+ * beforeExit（#398）在退出前 await（参数：信号名和进行中的票），总等待 capWait 封顶 capMs、默认 10 秒；回调抛错或超时都不影响
+ * 退出码和中断提示，第二次信号不再等、立即退出。等待前把 process.exit 临时换成只记录不退出的桩：库的处理在同一信号的同一次
+ * emit 里接着跑、会同步 process.exit(1)，emit 遍历的是 listener 拷贝、removeListener 拦不住，不换掉 await 根本来不及；
+ * 桩只推迟退出，库的照常清理，finally 里恢复真的 process.exit 再按信号退出。库的处理会自己 detach，第二次信号只进到这里。
  * On Ctrl-C (exit code 130) or SIGTERM (143, sent when systemd / launchd stops the service) print interruptNotice; both signals take the same path.
  * With sandboxes open the library installs its own SIGINT handler too (cleanup then process.exit(1)), registered later so it runs after this one;
  * the notice is written synchronously in the exit event so it lands after the library's "Worktree preserved" and isn't lost to the early exit, and the exit code is set back to 130 / 143 there. Without sandboxes the library installs nothing, so this exits.
  * onExit (S09b, #274) is called synchronously in that exit handler with the in-progress issues and the signal name, so the caller
  * can record a cancelled failure event per ticket; it is wrapped so a failure there never touches the exit code or the notice.
+ * beforeExit (#398) is awaited before the exit (arguments: the signal name and the in-progress tickets), capped at capMs (default 10 s)
+ * by capWait; a throwing callback or a timeout never touches the exit code or the notice, and a second signal stops waiting and exits at
+ * once. Ahead of the wait process.exit is temporarily swapped for a record-only stub: the library's handler runs next in the same signal
+ * emit and calls process.exit(1) synchronously — the emit walks a copy of the listener array so removeListener can't stop it, and without
+ * the swap the await would never get to run. The stub only defers the exit; the library still cleans up, and finally restores the real
+ * process.exit and exits by the signal. The library's handler detaches itself, so a second signal only reaches this one.
  */
 export function onInterrupt(
   state: () => { inProgress: string[]; waitingChecks: string[] },
   onExit?: (inProgress: string[], signal: string) => void,
+  beforeExit?: (signal: string, inProgress: string[]) => Promise<void>,
+  capMs = 10_000,
 ) {
   let exitCode: number | undefined;
+  // 等待期间换出去的真 process.exit：finally 和第二次信号都靠它恢复。 / The real process.exit swapped out during
+  // the wait; both finally and the second signal restore through it.
+  let realExit: ((code?: number) => never) | undefined;
   const onSignal = (code: number) => () => {
-    if (exitCode !== undefined) return;
+    // 第二次信号不再等通知（#398）：恢复真 exit 后立刻按第一次信号的退出码退出。
+    // A second signal stops waiting for the notification (#398): restore the real exit and exit at once with the first signal's code.
+    if (exitCode !== undefined) {
+      const exit = realExit;
+      if (exit !== undefined) process.exit = exit;
+      process.exit(exitCode);
+      return;
+    }
     exitCode = code;
-    setImmediate(() => process.exit(code));
+    if (beforeExit === undefined) {
+      setImmediate(() => process.exit(code));
+      return;
+    }
+    const exit = process.exit;
+    realExit = exit;
+    // 只记录、不退出的桩：退出码弃用（库固定传 1，真正的退出码是信号的 130 / 143）；断言只为满足
+    // process.exit 的 never 返回类型，桩本来就「不会返回」——它不退出。
+    // A record-only, non-exiting stub: the code is dropped (the library always passes 1; the real code is the
+    // signal's 130 / 143); the cast only satisfies process.exit's never return type — the stub "never returns"
+    // because it doesn't exit.
+    process.exit = ((stubCode?: number) => {
+      void stubCode;
+    }) as typeof process.exit;
+    // beforeExit 可能同步抛错（不是 async 函数时），先 Promise.resolve().then 包一层再交给 capWait，
+    // 否则错误会从信号处理里直接抛出去。
+    // beforeExit may throw synchronously (when it isn't an async function); wrap it in Promise.resolve().then
+    // before handing it to capWait, or the error would propagate straight out of the signal handler.
+    void capWait(Promise.resolve().then(() => beforeExit(code === 130 ? "SIGINT" : "SIGTERM", state().inProgress)), capMs).finally(() => {
+      process.exit = exit;
+      exit(code);
+    });
   };
   process.on("SIGINT", onSignal(130));
   process.on("SIGTERM", onSignal(143));

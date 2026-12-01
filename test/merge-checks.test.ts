@@ -85,6 +85,29 @@ describe("waitForChecks", () => {
     expect(c.now()).toBe(2 * 60_000);
   });
 
+  it("等检查时撞 forge 限流到超时：timeout 结果带 quota（最近一次报错的原文）（#393）", async () => {
+    const c = clock();
+    const forge = fakeForge([pending("ci")], Object.assign(new Error("gh failed"), { stderr: "API rate limit exceeded" }));
+    expect(await waitForChecks(forge, "13", { checks: "all", timeoutMinutes: 2 }, c)).toEqual({
+      ok: false,
+      why: "timeout",
+      checks: [pending("ci")],
+      quota: "API rate limit exceeded",
+    });
+  });
+
+  it("限流报错后又有一轮轮询成功：记下的报错被清掉，超时结果不带 quota", async () => {
+    const c = clock();
+    const forge = fakeForge(Object.assign(new Error("gh failed"), { stderr: "API rate limit exceeded" }), [pending("ci")]);
+    expect(await waitForChecks(forge, "13", { checks: "all", timeoutMinutes: 2 }, c)).toEqual({ ok: false, why: "timeout", checks: [pending("ci")] });
+  });
+
+  it("非额度报错（网络抖动）到超时：结果不带 quota，和现在一样", async () => {
+    const c = clock();
+    const forge = fakeForge(Object.assign(new Error("net"), { stderr: "connection reset" }));
+    expect(await waitForChecks(forge, "13", { checks: "all", timeoutMinutes: 2 }, c)).toEqual({ ok: false, why: "timeout", checks: [] });
+  });
+
   it("空列表宽限期内继续等，宽限期过了仍为空当作没有 CI", async () => {
     const c = clock();
     const forge = fakeForge([]);

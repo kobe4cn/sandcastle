@@ -124,10 +124,13 @@ const quotaChecks = (r: Extract<ChecksWait, { why: "fail" }>) => r.checks.some((
 
 /**
  * 检查没通过或超时时留给人的原因；CI 额度 / 付款问题（#392）换外部额度文案，原始报错跟着 list 走（事件分类靠它）。
+ * 等检查时撞 forge 限流到超时（#393）用合并限流的文案，gh 报错原文跟着走（事件同样据此归 external quota）。
  * The reason left for a human when checks failed or timed out; a CI quota / payment problem (#392) switches to the
  * external-quota copy, with the raw failure text riding along in the list (the event classification keys on it).
+ * A wait that timed out on a forge rate limit (#393) uses the merge-quota copy, with gh's verbatim error riding along (the event keys on it as external quota too).
  */
 function checksReason(r: Extract<ChecksWait, { why: "fail" | "timeout" }>, d: MergeFlowDeps): string {
+  if (r.why === "timeout" && r.quota) return d.M.reasonMergeQuota(r.quota);
   if (r.why === "fail" && quotaChecks(r)) return d.M.reasonChecksQuota(checksList(r.checks, true));
   const list = checksList(r.checks);
   return r.why === "fail" ? d.M.reasonChecksFailed(list) : d.M.reasonChecksTimeout(list, d.mergeRequires.timeoutMinutes);
@@ -208,6 +211,10 @@ async function mergeWhenReadyMarked(
       // A CI quota (#392): the checks didn't fail, they couldn't run — the terminal says external quota too instead of a plain "checks failed".
       if (checks.why === "fail" && quotaChecks(checks)) {
         log(t(`  ◐ #${issueId} 检查被 CI 额度挡住（外部额度，不是代码失败），留 PR #${pr}`, `  ◐ #${issueId} checks couldn't run due to a CI quota (external, not a code failure); PR #${pr} left open`));
+      } else if (checks.why === "timeout" && checks.quota) {
+        // 等检查撞 forge 限流到超时（#393）：终端也写明外部额度，不写成普通的「检查超时没跑完」。
+        // A wait that timed out on a forge rate limit (#393): the terminal says external quota too instead of a plain "checks timed out".
+        log(t(`  ◐ #${issueId} 被外部额度（forge 限流）挡住，留 PR #${pr}`, `  ◐ #${issueId} blocked by an external quota (forge rate limit); PR #${pr} left open`));
       } else {
         log(
           checks.why === "fail"

@@ -17,8 +17,15 @@ import { parseEnv } from "node:util";
 import { messages, type Language } from "./i18n.ts";
 import { t } from "./term.ts";
 
-/** 通知事件；test 给 doctor 的 --notify-test（发一条测试消息）。 / Notify events; test is for doctor's --notify-test (sends a test message). */
-export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test";
+/**
+ * 通知事件；test 给 doctor 的 --notify-test（发一条测试消息）。budget / scheduleFailing / diskLow / exited 是「需要人管」
+ * 的运行级事件（#397 / #398，不带票号）：exited 由 main.ts 在 Ctrl-C / SIGTERM（onInterrupt 的 beforeExit）和正常结束时发，
+ * 异常退出仍走 cli 的 crashed、不重复。
+ * Notify events; test is for doctor's --notify-test (sends a test message). budget / scheduleFailing / diskLow / exited
+ * are run-level "needs a human" events (#397 / #398, sent without a ticket): exited is sent by main.ts on Ctrl-C /
+ * SIGTERM (onInterrupt's beforeExit) and at the normal end, while an abnormal exit still goes through cli's crashed — never both.
+ */
+export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test" | "budget" | "scheduleFailing" | "diskLow" | "exited";
 
 /** 发出的一条通知。 / One notification being sent. */
 export interface Notification {
