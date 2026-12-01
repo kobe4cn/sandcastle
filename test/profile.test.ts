@@ -193,8 +193,8 @@ describe("resolveProject", () => {
       isolation: { env: (id) => ({ RUN: id }), services: { postgres: {}, redis: { envKey: "R_URL" } } },
     });
     expect(p.isolation.services).toEqual({
-      postgres: { image: "postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
-      redis: { image: "redis:7-alpine", mode: "shared", envKey: "R_URL", prefixKey: "REDIS_PREFIX" },
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+      redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "R_URL", prefixKey: "REDIS_PREFIX" },
     });
   });
 

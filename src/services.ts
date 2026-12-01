@@ -25,17 +25,18 @@ export type ServiceMode = "shared" | "perTicket";
  * container started by sandpipe (in effect from S07b; this ticket only parses).
  */
 export type ServicesConfig = {
-  /** PostgreSQL：image 默认 postgres:17-alpine，envKey 默认 DATABASE_URL。 / PostgreSQL: image defaults to postgres:17-alpine, envKey to DATABASE_URL. */
+  /** PostgreSQL：image 默认 docker.io/library/postgres:17-alpine（完整名：Ubuntu 自带的 Podman 没配 unqualified-search-registries，短名起不来，#451），envKey 默认 DATABASE_URL。 / PostgreSQL: image defaults to docker.io/library/postgres:17-alpine (fully qualified: Ubuntu's stock Podman has no unqualified-search-registries, where short names fail, #451), envKey to DATABASE_URL. */
   postgres?: { image?: string; mode?: ServiceMode; envKey?: string };
-  /** Redis：image 默认 redis:7-alpine，envKey 默认 REDIS_URL，prefixKey 默认 REDIS_PREFIX。 / Redis: image defaults to redis:7-alpine, envKey to REDIS_URL, prefixKey to REDIS_PREFIX. */
+  /** Redis：image 默认 docker.io/library/redis:7-alpine（完整名，同 postgres），envKey 默认 REDIS_URL，prefixKey 默认 REDIS_PREFIX。 / Redis: image defaults to docker.io/library/redis:7-alpine (fully qualified, same as postgres), envKey to REDIS_URL, prefixKey to REDIS_PREFIX. */
   redis?: { image?: string; mode?: ServiceMode; envKey?: string; prefixKey?: string };
 };
 
 /**
- * 解析后的服务配置：声明的项都填好默认值（postgres：image postgres:17-alpine、envKey DATABASE_URL；redis：image redis:7-alpine、
- * envKey REDIS_URL、prefixKey REDIS_PREFIX；mode 两边都默认 shared）。没声明的项键不存在。
- * The resolved services: every declared entry has its defaults filled in (postgres: image postgres:17-alpine, envKey DATABASE_URL; redis:
- * image redis:7-alpine, envKey REDIS_URL, prefixKey REDIS_PREFIX; mode defaults to shared for both). Undeclared entries have no key.
+ * 解析后的服务配置：声明的项都填好默认值（postgres：image docker.io/library/postgres:17-alpine、envKey DATABASE_URL；redis：
+ * image docker.io/library/redis:7-alpine、envKey REDIS_URL、prefixKey REDIS_PREFIX；mode 两边都默认 shared）。没声明的项键不存在。
+ * The resolved services: every declared entry has its defaults filled in (postgres: image docker.io/library/postgres:17-alpine, envKey
+ * DATABASE_URL; redis: image docker.io/library/redis:7-alpine, envKey REDIS_URL, prefixKey REDIS_PREFIX; mode defaults to shared for
+ * both). Undeclared entries have no key.
  */
 export type ResolvedServices = {
   postgres?: { image: string; mode: ServiceMode; envKey: string };
@@ -86,7 +87,7 @@ export function resolveServices(raw: unknown, customSandbox: boolean): ResolvedS
     const at = "isolation.services.postgres";
     const pg = onlyKeys(at, root.postgres, ["image", "mode", "envKey"]);
     resolved.postgres = {
-      image: str(`${at}.image`, pg.image) ?? "postgres:17-alpine",
+      image: str(`${at}.image`, pg.image) ?? "docker.io/library/postgres:17-alpine",
       mode: mode(`${at}.mode`, pg.mode),
       envKey: str(`${at}.envKey`, pg.envKey) ?? "DATABASE_URL",
     };
@@ -95,7 +96,7 @@ export function resolveServices(raw: unknown, customSandbox: boolean): ResolvedS
     const at = "isolation.services.redis";
     const rd = onlyKeys(at, root.redis, ["image", "mode", "envKey", "prefixKey"]);
     resolved.redis = {
-      image: str(`${at}.image`, rd.image) ?? "redis:7-alpine",
+      image: str(`${at}.image`, rd.image) ?? "docker.io/library/redis:7-alpine",
       mode: mode(`${at}.mode`, rd.mode),
       envKey: str(`${at}.envKey`, rd.envKey) ?? "REDIS_URL",
       prefixKey: str(`${at}.prefixKey`, rd.prefixKey) ?? "REDIS_PREFIX",

@@ -36,24 +36,27 @@ describe("resolveServices", () => {
     expect(resolveServices({}, false)).toEqual({});
   });
 
-  it("postgres 全默认", () => {
+  it("postgres 全默认：镜像是带 docker.io/library/ 前缀的完整名（#451）", () => {
     expect(resolveServices({ postgres: {} }, false)).toEqual({
-      postgres: { image: "postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
     });
   });
 
-  it("redis 全默认（含 prefixKey）", () => {
+  it("redis 全默认（含 prefixKey）：镜像是带 docker.io/library/ 前缀的完整名（#451）", () => {
     expect(resolveServices({ redis: {} }, false)).toEqual({
-      redis: { image: "redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+      redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
     });
   });
 
-  it("自定义值保留；perTicket 这张票只解析", () => {
+  it("自定义值保留；用户写的短名不改写；perTicket 这张票只解析", () => {
     expect(
-      resolveServices({ postgres: { image: "postgres:16", mode: "perTicket", envKey: "PG_URL" }, redis: { envKey: "R_URL" } }, false),
+      resolveServices(
+        { postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "PG_URL" }, redis: { image: "redis:7", envKey: "R_URL" } },
+        false,
+      ),
     ).toEqual({
-      postgres: { image: "postgres:16", mode: "perTicket", envKey: "PG_URL" },
-      redis: { image: "redis:7-alpine", mode: "shared", envKey: "R_URL", prefixKey: "REDIS_PREFIX" },
+      postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "PG_URL" },
+      redis: { image: "redis:7", mode: "shared", envKey: "R_URL", prefixKey: "REDIS_PREFIX" },
     });
   });
 
