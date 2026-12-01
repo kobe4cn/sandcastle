@@ -67,6 +67,8 @@ sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
 ```
 
+几个人共用一个仓库时，每个人在自己的 `.sandcastle/.env` 写 `SANDCASTLE_SCOPE=assignee:@me`，各自的 Sandcastle 只接指派给自己的票（也可用 `label:<名字>`；见 [docs/config.zh-CN.md](docs/config.zh-CN.md) 的 `scope.required`）。
+
 新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票，沙箱以限制模式运行（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。
 
 自动合并要门槛和 PR 上的检查都通过。CI 覆盖了门槛没覆盖的东西时，可以考虑把它们加进 `gate.script`；CI 不可靠时设 `mergeRequires: { checks: "none" }`（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。

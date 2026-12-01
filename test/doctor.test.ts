@@ -157,6 +157,7 @@ describe("diagnose", () => {
       ".env": "fail",
       "平台（github）": "ok",
       // .env 还没有：没有 agent token 可查，这一项报 ok（缺 token 由 .env 那一项报）
+      "分票范围": "ok",
       "agent 身份": "ok",
       标签: "fail",
       "Blocked by": "ok",

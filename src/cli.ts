@@ -89,7 +89,13 @@ if (rest.includes("--help") || rest.includes("-h")) {
 // 没接住的错误（多半是在项目外运行、配置写错）只打消息，不打压缩后的源码行和堆栈；SANDPIPE_DEBUG=1 时打完整堆栈。
 // Uncaught errors (usually running outside a project or a broken config) print only the message, not the minified source line and stack; SANDPIPE_DEBUG=1 prints the full stack.
 try {
-  if (cmd === "run") await import("./main.ts");
+  if (cmd === "run") {
+    // `--scope` 优先于环境变量（#370）：转成进程环境变量交给 main.ts。
+    // `--scope` beats the env var (#370): hand it to main.ts as the process env var.
+    const scope = (await import("./scope.ts")).scopeArg(rest);
+    if (scope !== undefined) process.env.SANDCASTLE_SCOPE = scope;
+    await import("./main.ts");
+  }
   else if (cmd === "baseline") {
     process.env.SANDCASTLE_BASELINE = "1";
     await import("./main.ts");
