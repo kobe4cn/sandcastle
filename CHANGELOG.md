@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 从零接入的文档缺口补齐（#371 的反馈）：`GH_TOKEN` 的 token 类型写明白——仓库在个人账号下、bot 只是协作者时 fine-grained token 选不到这个仓库，要用 classic token（`repo` 范围），仓库在组织下才可以用 fine-grained（`templates/.sandcastle/.env.example` 和 README 中英同步，doctor 对 404 的修复提示也追加这句，`src/doctor.ts`）；onboard 结尾的「下一步」补两步：.env 那步点名 `<平台 token 键名>` 填 agent 账号的 token（`envStepHint` 加 tokenKey 参数），新增提交推送一步 `pushStepHint()`（排在 doctor --fix 之前，沙箱从 origin/main 建分支）；README 中英的 Requirements 写明 GitHub 用第二个账号当 bot 时要在 `sandcastle.config.ts` 设 `agentLogin`（closes #460）。
+
 ## 0.3.26
 
 - 多人分票的 `assignee:` 范围也接没指派任何人的票，已指派给别人的不碰（#370、ADR 0014）：`SANDCASTLE_SCOPE=assignee:@me` 之类的范围原本只处理指派给该登录名的票，没指派人的票所有控制进程都不碰；现在没指派人的票谁先认领谁做——两个控制进程同时盯上同一张时靠已有的认领评论（ADR 0014）去重，后到的一方日志写「已被 <主机> 认领，跳过」并释放。列票不在服务端按指派人过滤，范围判定只在 `src/scope.ts` 的 `inScope`（缺字段、空数组和没指派人都算「没指派」），GitHub / GitLab 行为一致；启动日志第一行改写「指派给 <登录名> 或没指派人」（`scopeLine`）；docs/config 中英 `scope` 行、`.env.example`、术语表「范围」、ADR 0014 同步（closes #456）。

@@ -56,7 +56,8 @@ const runner =
   };
 
 /**
- * tokenOk=false 时用 .env 的 token 调 gh api 返回 403（模拟 token 没给 Pull requests 权限）。
+ * tokenOk=false 时用 .env 的 token 调 gh api 返回 403（模拟 token 没给 Pull requests 权限）；
+ * tokenOk="issues404" 时 issue 探针返回 404（模拟 fine-grained token 选不到个人账号下的仓库，#460）。
  * issues 是 issue list 按接入标签（Sandcastle）返回的 open 票，mainBroken 是按 sandcastle:main-broken 返回的票号；
  * missing 里的编号 issue view 报不存在，failing 里的报网络错误，其他返回 OPEN。
  * comments 是「其他控制进程」一节按号读的票评论（{body, login, bot}，与 github forge 的 issueComments 同构）。
@@ -66,7 +67,7 @@ const runner =
 function fakeGh(
   labels: string[],
   created: string[][],
-  tokenOk = true,
+  tokenOk: boolean | "issues404" = true,
   tickets: {
     issues?: { number: number; body: string }[];
     mainBroken?: number[];
@@ -91,7 +92,8 @@ function fakeGh(
         return (tickets.comments?.[Number(commentsPath[1])] ?? []).map((c) => JSON.stringify({ body: c.body, login: c.login, bot: c.bot === true })).join("\n");
       if (/^repos\/\{owner\}\/\{repo\}\/collaborators\/[^/]+\/permission$/.test(args[1] ?? "")) return "write";
       if (env?.GH_TOKEN !== "x" && env?.GH_TOKEN !== "y") throw new Error(`没用 .env 的 token：${env?.GH_TOKEN}`);
-      if (!tokenOk && args[1]!.includes("/pulls")) throw Object.assign(new Error("gh"), { stderr: "HTTP 403: Resource not accessible by personal access token" });
+      if (tokenOk === "issues404" && args[1]!.includes("/issues")) throw Object.assign(new Error("gh"), { stderr: "HTTP 404: Not Found" });
+      if (tokenOk === false && args[1]!.includes("/pulls")) throw Object.assign(new Error("gh"), { stderr: "HTTP 403: Resource not accessible by personal access token" });
       return "";
     }
     if (args[0] === "label" && args[1] === "list") return labels.join("\n");
@@ -1478,6 +1480,12 @@ describe("diagnose 的出错分支", () => {
     const root = readyRepo();
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], false) });
     expect(check(checks, "GH_TOKEN")).toMatchObject({ level: "fail", detail: expect.stringMatching(/PR.*403.*Pull requests/) });
+  });
+
+  it(".env 的 GH_TOKEN 读不了 issue（404）：不通过，fix 提示换 classic token（#460）", async () => {
+    const root = readyRepo();
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], "issues404") });
+    expect(check(checks, "GH_TOKEN")).toMatchObject({ level: "fail", detail: expect.stringContaining("404"), fix: expect.stringMatching(/classic.*repo/) });
   });
 
   it("在子目录运行、没有配置：仓库和配置都不通过", async () => {

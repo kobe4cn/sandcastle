@@ -19,7 +19,7 @@
 - podman（macOS 上还要 `podman machine start`）。不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
 - 本机装好 Claude Code（`claude` 命令）：`sandpipe onboard` 在本机用它写 PROJECT.md，`claude setup-token` 也来自它
 - 沙箱用的 Claude Code 凭据：订阅用户可用 `claude setup-token` 生成
-- 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`）；GitLab 上用另一个 GitLab 账号的 token 填 `GITLAB_TOKEN`，并把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
+- 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`）；GitLab 上用另一个 GitLab 账号的 token 填 `GITLAB_TOKEN`，并把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。`GH_TOKEN` 的类型有讲究：仓库在你的个人账号下、机器人只是协作者时，fine-grained token 选不到这个仓库，这时要用 classic token（`repo` 范围）；仓库在组织下才可以用 fine-grained。GitHub 上用第二个账号当机器人时，还要在 `sandcastle.config.ts` 里把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）；不设 doctor 会警告。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
 
 ## 前提
 

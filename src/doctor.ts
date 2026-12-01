@@ -692,13 +692,25 @@ export async function diagnose(opts: {
       try {
         add(`${forge.tokenEnv}`, "ok", forge.checkAgentToken(agentProbe));
       } catch (e) {
+        // GitHub 上 404 多半是 fine-grained token 选不到个人账号下的仓库（#460）：非 App、平台是 GitHub、错误带 404 三个条件
+        // 都满足时，fix 才追加换 classic token 的指引；其他错误（403 等）保持原 fix。
+        // A 404 on GitHub usually means a fine-grained token can't select a repository under a personal account (#460): the
+        // classic-token guidance is appended only when all three hold — no App, the forge is GitHub, and the error says 404;
+        // other errors (403 …) keep the original fix.
+        const classicHint =
+          !project.agentApp && forge.tokenEnv === "GH_TOKEN" && errText(e).includes("404")
+            ? t(
+                "；仓库在个人账号下、bot 只是协作者时，fine-grained token 选不到这个仓库，要换 classic token（repo 范围）或把仓库放进组织",
+                "; when the repository lives under a personal account and the bot is only a collaborator, a fine-grained token can't select it — switch to a classic token (repo scope) or move the repository into an organization",
+              )
+            : "";
         add(
           `${forge.tokenEnv}`,
           "fail",
           errText(e),
           project.agentApp
             ? t("检查 GitHub App 的安装和仓库权限（Issues 读写、Pull requests 读）", "Check the GitHub App's installation and repository permissions (Issues read/write, Pull requests read)")
-            : t(`重新生成 token，填进 ${ENV_FILE}`, `Generate a new token and put it in ${ENV_FILE}`),
+            : t(`重新生成 token，填进 ${ENV_FILE}`, `Generate a new token and put it in ${ENV_FILE}`) + classicHint,
         );
       }
     }
