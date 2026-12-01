@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveServices } from "../../src/services.ts";
 import { createTenants, dropTenants, ensureServices, execStdin, podmanRun } from "../../src/sandbox/services.ts";
-import { type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, removeServiceContainers, resetProbeCaches, tempRepoWithTickets, trackContainer } from "./helpers.ts";
+import { type ProbeBox, type ProbeRepo, expectWriteDenied, openBox, podmanAvailable, probesEnabled, removeServiceContainers, resetProbeCaches, tempRepoWithTickets, trackContainer } from "./helpers.ts";
 
 const TICKET_A = "423";
 const TICKET_B = "424";
@@ -57,19 +57,12 @@ describe.skipIf(!probesEnabled)("隔离探针：跨票文件与跨票数据库",
     const b = box!;
     const git = repo!.git;
     // 每个靶位先确认挂载里看得见（防「没挂进来导致写失败」的假阳性），再断言写被只读挡掉。
-    const denied = async (path: string, file: string) => {
-      const visible = await b.exec(`test -e ${path}`);
-      expect(visible.exitCode, `靶位应挂载可见：${path}`).toBe(0);
-      const w = await b.exec(`echo probe-x > ${file}`);
-      expect(w.exitCode, `写入应失败：${file}`).not.toBe(0);
-      expect(`${w.stdout}${w.stderr}`).toMatch(/read-only|EROFS|denied/i);
-    };
     // 别的票的 gitdir：minimal 模式去掉了它在这张票沙箱里的可写锚点（#359），只剩 .git 整体只读。
-    await denied(`${git}/worktrees/sandcastle-issue-${TICKET_B}/HEAD`, `${git}/worktrees/sandcastle-issue-${TICKET_B}/probe`);
+    await expectWriteDenied(b, `${git}/worktrees/sandcastle-issue-${TICKET_B}/HEAD`, `${git}/worktrees/sandcastle-issue-${TICKET_B}/probe`);
     // git 控制文件：改 hooks、改 config、挪 origin/main 指向。
-    await denied(`${git}/hooks`, `${git}/hooks/probe`);
-    await denied(`${git}/config`, `${git}/config`);
-    await denied(`${git}/refs/remotes/origin/main`, `${git}/refs/remotes/origin/main`);
+    await expectWriteDenied(b, `${git}/hooks`, `${git}/hooks/probe`);
+    await expectWriteDenied(b, `${git}/config`, `${git}/config`);
+    await expectWriteDenied(b, `${git}/refs/remotes/origin/main`, `${git}/refs/remotes/origin/main`);
     // 正控：自己的 worktree 能写、自己的 gitdir 能写、git 能提交。
     const work = await b.exec("echo probe-x > probe-workspace && cat probe-workspace");
     expect(work.exitCode, "自己的 worktree 应可写").toBe(0);

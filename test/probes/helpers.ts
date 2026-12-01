@@ -17,7 +17,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
+import { expect } from "vitest";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
+import { type Profile } from "../../src/models.ts";
 import { SANDBOX_WORKSPACE, type MountSpec } from "../../src/sandbox/mounts.ts";
 import { type NetworkMode, resetEgressForTest } from "../../src/sandbox/network.ts";
 import { limitedPodman, trackContainer } from "../../src/sandbox/podman.ts";
@@ -28,6 +30,20 @@ export const probesEnabled = Boolean(process.env.SANDPIPE_PROBES);
 
 /** 本仓库根（算默认镜像名用，和生产里 defaultImageName(process.cwd()) 同一口径）。 / This repo's root (for the default image name, the same basis as production's defaultImageName(process.cwd())). */
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/**
+ * 探针用的 thirdParty 档案（P4 进程参数、P5 模型输入共用）。不用 Claude 档案：claudeCredentials 会读宿主 cwd 的真
+ * .sandcastle/.env，token 由测试传假值。
+ * The thirdParty profile probes share (P4's argv check, P5's model input). Never a Claude profile: claudeCredentials
+ * would read the host cwd's real .sandcastle/.env; the token is a fake passed by the test.
+ */
+export const PROBE_VENDOR: Profile = {
+  name: "probe-vendor",
+  model: "probe-model",
+  env: { ANTHROPIC_BASE_URL: "https://probe.invalid/api", ANTHROPIC_AUTH_TOKEN: "probe-vendor-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-haiku" },
+  thirdParty: true,
+  limitPattern: /quota exceeded/i,
+};
 
 /** Podman 是否可用（探针起真容器的前提；不可用时 beforeAll 直接报错，不静默跳过——是人在要求实跑）。 / Whether Podman is usable (probes start real containers; when it isn't, beforeAll fails loudly instead of skipping — a human asked for the run). */
 export function podmanAvailable(): Promise<boolean> {
@@ -154,6 +170,21 @@ export async function openBox(
     mounts: o.mounts ?? upstreamMounts(o.hostRepoPath, worktreePath),
     env: o.env ?? {},
   });
+}
+
+/**
+ * 断言沙箱里写不了某个靶位：先 test -e 确认靶位挂载可见（防「没挂进来导致写失败」的假阳性），再断言写入失败、
+ * 输出是只读 / 拒绝一类的错误。path 是确认可见的路径，file 是尝试写入的文件（目录靶位就写它下面的新文件）。
+ * Assert the sandbox can't write a target: first test -e that the target is visible in the mounts (guarding against the
+ * false positive of "write failed because it was never mounted"), then assert the write fails with a read-only / denied
+ * error. path is what must be visible, file is what the write tries (for a directory target, a new file under it).
+ */
+export async function expectWriteDenied(box: ProbeBox, path: string, file: string): Promise<void> {
+  const visible = await box.exec(`test -e ${path}`);
+  expect(visible.exitCode, `靶位应挂载可见：${path}`).toBe(0);
+  const w = await box.exec(`echo probe-x > ${file}`);
+  expect(w.exitCode, `写入应失败：${file}`).not.toBe(0);
+  expect(`${w.stdout}${w.stderr}`).toMatch(/read-only|EROFS|denied/i);
 }
 
 /**
