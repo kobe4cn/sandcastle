@@ -245,6 +245,8 @@ const zh = {
   reprep: (max: number, budget: string, stuckLabel: string) =>
     `${max} 次会话内没有完成。${budget} 下次调度时 prep 会按上面 implementer 的进度评论重新准备：指引不对就重写，票太大就把没完成的验收标准拆成子票。再没做完就打 ${stuckLabel}。`,
   reprepCommits: (branch: string, log: string) => `\n\n分支 \`${branch}\` 上已有的提交：\n\n${log}`,
+  noChange: (base: string, budget: string, stuckLabel: string) =>
+    `implementer 认为这张票已经做完，但分支相对 \`${base}\` 没有任何文件改动，所以没有开 PR（要求的改动可能已经在 \`${base}\` 上了，见上面 implementer 的评论）。${budget} 确认无需改动就关掉这张票；要改的话在票上写明，去掉 ${stuckLabel} 重跑。`,
   reprepNoCommits: "\n\n分支上还没有提交。",
   reprepNotPushed: "\n\n（分支没能推到远端，下一轮会在本地的同名分支上接着做。）",
   landError: (branch: string, reason: string, stuckLabel: string) =>
@@ -494,6 +496,8 @@ const en: Messages = {
   reprep: (max, budget, stuckLabel) =>
     `Not done within ${max} session(s). ${budget} At the next schedule prep will re-prepare from the implementer's progress comments above: rewrite the guide if it is wrong, or split the unfinished acceptance criteria into sub-tickets if the ticket is too big. If it still is not done, it gets ${stuckLabel}.`,
   reprepCommits: (branch, log) => `\n\nCommits already on \`${branch}\`:\n\n${log}`,
+  noChange: (base, budget, stuckLabel) =>
+    `The implementer considers this ticket done, but the branch has no file changes against \`${base}\`, so no PR was opened (the requested change may already be on \`${base}\`; see the implementer's comment above). ${budget} If no change is needed, close this ticket; otherwise say what to change on the ticket and remove ${stuckLabel} to rerun.`,
   reprepNoCommits: "\n\nNo commits on the branch yet.",
   reprepNotPushed: "\n\n(The branch could not be pushed; the next round continues on the local branch of the same name.)",
   landError: (branch, reason, stuckLabel) =>

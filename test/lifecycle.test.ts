@@ -13,6 +13,7 @@ import {
   fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   sandboxGoneLine,
   serviceDownContainer,
+  implementOutcome,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -1224,5 +1225,18 @@ describe("基础设施被外部停掉后自动重跑（#357）", () => {
     await expect(retryTransient("#75", async () => { calls++; throw gone; }, { sleep: async () => { cancelled = true; }, stop: () => cancelled })).rejects.toBe(gone);
     expect(calls).toBe(1);
     warn.mockRestore();
+  });
+});
+
+describe("implementOutcome (#377)", () => {
+  it("没发 COMPLETE 就是没做完 / no COMPLETE is unfinished", () => {
+    expect(implementOutcome(false, 2, true)).toBe("unfinished");
+  });
+  it("有提交且有文件改动才算做完 / done needs commits with file changes", () => {
+    expect(implementOutcome(true, 1, true)).toBe("done");
+  });
+  it("只有空提交或没有提交是无需改动 / only empty commits or none is no-change", () => {
+    expect(implementOutcome(true, 1, false)).toBe("no-change");
+    expect(implementOutcome(true, 0, false)).toBe("no-change");
   });
 });
