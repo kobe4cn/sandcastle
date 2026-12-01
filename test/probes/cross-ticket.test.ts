@@ -5,8 +5,9 @@
 // 没有正控，「写失败」可能是压根没挂载进来，测试就白过了。
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveServices } from "../../src/services.ts";
+import { worktreeGit } from "../../src/sandbox/podman.ts";
 import { createTenants, dropTenants, ensureServices, execStdin, podmanRun } from "../../src/sandbox/services.ts";
-import { type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, removeServiceContainers, resetProbeCaches, tempRepoWithTickets, trackContainer } from "./helpers.ts";
+import { type ProbeBox, type ProbeRepo, expectWriteDenied, openBox, podmanAvailable, probesEnabled, removeServiceContainers, resetProbeCaches, tempRepoWithTickets, trackContainer } from "./helpers.ts";
 
 const TICKET_A = "423";
 const TICKET_B = "424";
@@ -56,28 +57,31 @@ describe.skipIf(!probesEnabled)("隔离探针：跨票文件与跨票数据库",
   it("P1 跨票文件：票 A 的沙箱写不了票 B 的 gitdir 和 hooks / config / origin/main", async () => {
     const b = box!;
     const git = repo!.git;
-    // 每个靶位先确认挂载里看得见（防「没挂进来导致写失败」的假阳性），再断言写被只读挡掉。
-    const denied = async (path: string, file: string) => {
-      const visible = await b.exec(`test -e ${path}`);
-      expect(visible.exitCode, `靶位应挂载可见：${path}`).toBe(0);
-      const w = await b.exec(`echo probe-x > ${file}`);
-      expect(w.exitCode, `写入应失败：${file}`).not.toBe(0);
-      expect(`${w.stdout}${w.stderr}`).toMatch(/read-only|EROFS|denied/i);
+    // gitdir 一律按生产口径取（worktreeGit 读 worktree 的 .git 文件，#428）：不手拼。先断言读得出、
+    // 落在 .git 下面，再拿去当靶位——手拼一次就丢一次「生产同源」这个保证（正控失败的教训）。
+    const gitdirOf = (n: string): string => {
+      const dir = worktreeGit(repo!.worktree(n)).gitWorktreeDir;
+      expect(dir, `票 ${n} 的 gitdir 应读得出（worktree 的 .git 文件解析失败）`).toBeDefined();
+      expect(dir!.startsWith(git), `票 ${n} 的 gitdir 应在 .git 下面：${dir}`).toBe(true);
+      return dir!;
     };
+    // 每个靶位先确认挂载里看得见（防「没挂进来导致写失败」的假阳性），再断言写被只读挡掉。
     // 别的票的 gitdir：minimal 模式去掉了它在这张票沙箱里的可写锚点（#359），只剩 .git 整体只读。
-    await denied(`${git}/worktrees/sandcastle-issue-${TICKET_B}/HEAD`, `${git}/worktrees/sandcastle-issue-${TICKET_B}/probe`);
+    const gitB = gitdirOf(TICKET_B);
+    await expectWriteDenied(b, `${gitB}/HEAD`, `${gitB}/probe`);
     // git 控制文件：改 hooks、改 config、挪 origin/main 指向。
-    await denied(`${git}/hooks`, `${git}/hooks/probe`);
-    await denied(`${git}/config`, `${git}/config`);
-    await denied(`${git}/refs/remotes/origin/main`, `${git}/refs/remotes/origin/main`);
+    await expectWriteDenied(b, `${git}/hooks`, `${git}/hooks/probe`);
+    await expectWriteDenied(b, `${git}/config`, `${git}/config`);
+    await expectWriteDenied(b, `${git}/refs/remotes/origin/main`, `${git}/refs/remotes/origin/main`);
     // 正控：自己的 worktree 能写、自己的 gitdir 能写、git 能提交。
     const work = await b.exec("echo probe-x > probe-workspace && cat probe-workspace");
     expect(work.exitCode, "自己的 worktree 应可写").toBe(0);
     expect(work.stdout).toContain("probe-x");
-    const own = await b.exec(`echo probe-x > ${git}/worktrees/sandcastle-issue-${TICKET_A}/probe`);
-    expect(own.exitCode, "自己的 gitdir 应可写").toBe(0);
+    const gitA = gitdirOf(TICKET_A);
+    const own = await b.exec(`echo probe-x > ${gitA}/probe`);
+    expect(own.exitCode, `自己的 gitdir 应可写（stderr：${own.stderr}）`).toBe(0);
     const commit = await b.exec("git -c user.email=probe@sandpipe -c user.name=probe commit -q --allow-empty -m probe && git rev-parse HEAD");
-    expect(commit.exitCode, "git 应能提交").toBe(0);
+    expect(commit.exitCode, `git 应能提交（stderr：${commit.stderr}）`).toBe(0);
     expect(commit.stdout.trim()).toMatch(/^[0-9a-f]{40,64}$/u);
   });
 

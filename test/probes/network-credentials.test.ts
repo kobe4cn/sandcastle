@@ -13,17 +13,17 @@
 // readable, no token on argv ↔ the same processes' environ carries it — without a positive control, "unreachable / absent"
 // might just mean the probe itself is broken (the lesson of 335c35c).
 import { randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agentFor, containerCredentialsCleared, credentialKeysToClear, type Profile } from "../../src/models.ts";
+import { agentFor, containerCredentialsCleared, credentialKeysToClear } from "../../src/models.ts";
 import { phaseCredentials } from "../../src/sandbox/credentials.ts";
 import { SANDBOX_WORKSPACE } from "../../src/sandbox/mounts.ts";
 import { egressNames } from "../../src/sandbox/network.ts";
 import { resolveRunPolicy } from "../../src/sandbox/policy.ts";
 import { podmanRun } from "../../src/sandbox/services.ts";
-import { type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, resetProbeCaches, swapClaudeTail, tempRepoWithTickets } from "./helpers.ts";
+import { PROBE_VENDOR, type ProbeBox, type ProbeRepo, openBox, podmanAvailable, probesEnabled, resetProbeCaches, swapClaudeTail, tempRepoWithTickets } from "./helpers.ts";
 
 const TICKET = "424";
 
@@ -40,15 +40,8 @@ const MANAGED: Record<string, string> = {
 /** 手工拼的凭据全集（credentialUniverse 会读宿主 cwd 的真 .env，探针不读真值）。 / The hand-built credential universe (credentialUniverse would read the host's real .env; probes never touch real values). */
 const UNIVERSE = Object.keys(MANAGED).sort();
 
-// thirdParty 档案（P4 进程参数用）：agentFor 这条分支不读宿主机凭据，token 由测试传假值。
-// A thirdParty profile (for P4's argv check): this agentFor branch reads no host credentials; the token is a fake passed by the test.
-const VENDOR: Profile = {
-  name: "probe-vendor",
-  model: "probe-model",
-  env: { ANTHROPIC_BASE_URL: "https://probe.invalid/api", ANTHROPIC_AUTH_TOKEN: "probe-vendor-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-haiku" },
-  thirdParty: true,
-  limitPattern: /quota exceeded/i,
-};
+/** 夹具写进 .sandcastle/.env 的假内容：探针的 /dev/null 盖住只丢内容，宿主机上这份必须始终原样等于它（#428）。 / The fake content the fixture writes into .sandcastle/.env: the /dev/null cover only discards writes, and the host copy must always equal it exactly (#428). */
+const ENV_FILE = "# probe fixture\nCLAUDE_CODE_OAUTH_TOKEN=probe-fake-oauth\nGH_TOKEN=probe-fake-gh\n";
 
 /** P4 扫 /proc 的 node 脚本：token 经 stdin（文件重定向）进来，不上扫描器自己的 argv；输出一行 JSON。 / The node script P4 uses to scan /proc: the token arrives over stdin (a file redirect), never on the scanner's own argv; it prints one JSON line. */
 const SCAN_SOURCE = `const fs = require("node:fs");
@@ -153,7 +146,7 @@ describe.skipIf(!probesEnabled)("隔离探针：宿主网络与凭据", { timeou
     repo = tempRepoWithTickets([TICKET]);
     // prep 的 /dev/null 只盖已存在的文件：建盒子前先写假 .env，再放一个正控用的可读文件。
     // prep's /dev/null covers only existing files: write the fake .env before opening the box, plus a readable file for the positive control.
-    writeFileSync(join(repo.root, ".sandcastle", ".env"), "# probe fixture\nCLAUDE_CODE_OAUTH_TOKEN=probe-fake-oauth\nGH_TOKEN=probe-fake-gh\n");
+    writeFileSync(join(repo.root, ".sandcastle", ".env"), ENV_FILE);
     writeFileSync(join(repo.root, ".sandcastle", "probe-note.txt"), "prep-can-read-me\n");
     // 宿主上开一个随机端口的监听（P3 断言容器连不进来），afterAll 关掉。
     // A random-port listener on the host (P3 asserts the container can't reach it); closed in afterAll.
@@ -246,13 +239,36 @@ describe.skipIf(!probesEnabled)("隔离探针：宿主网络与凭据", { timeou
     expect(env.exitCode, `printenv 应成功（stderr：${env.stderr}）`).toBe(0);
     const expected = keys.map((k) => `${k}=[${k === "PROBE_NOT_SECRET" ? "probe-visible" : ""}]`).join("\n");
     expect(env.stdout.trim(), `受管键应为空、非受管键应可见（stdout：\n${env.stdout}）`).toBe(expected);
-    // 反控 2 + 正控：prep 盒子里 .sandcastle/.env 被 /dev/null 盖住——读为空、写入失败；同目录其他文件可读。
-    // Negative 2 + positive: in the prep box .sandcastle/.env is covered by /dev/null — reads empty, writes fail; a sibling file reads fine.
+    // 反控 2 + 正控：prep 盒子里 .sandcastle/.env 被 /dev/null 盖住——读为空、写入被丢弃（宿主机文件不变）；同目录其他文件可读。
+    // /dev/null 是字符设备：写它本来就成功、内容被丢弃，Linux 的只读挂载拦不住对字符设备的写入（#428），所以探针
+    // 断言的是宿主机内容不变 + 容器里再读仍为空，而不是写入的退出码。
+    // Negative 2 + positive: in the prep box .sandcastle/.env is covered by /dev/null — reads empty, writes are discarded
+    // (the host file stays unchanged); a sibling file reads fine. /dev/null is a character device: writing to it always
+    // succeeds and the content is dropped — Linux read-only mounts can't stop writes to a character device (#428) — so the
+    // probe asserts the host copy is unchanged and a re-read inside stays empty, not the write's exit code.
+    const envPath = join(repo!.root, ".sandcastle", ".env");
+    const hostEnv = () => readFileSync(envPath, "utf8");
     const masked = await prepBox!.exec("cat .sandcastle/.env; echo rc=$?");
     expect(masked.stdout.trim(), `.sandcastle/.env 应读到空（stdout：${masked.stdout}）`).toBe("rc=0");
-    const write = await prepBox!.exec("echo probe > .sandcastle/.env");
-    expect(write.exitCode, "往 .sandcastle/.env 写应失败").not.toBe(0);
-    expect(`${write.stdout}${write.stderr}`).toMatch(/read-only|EROFS|denied/iu);
+    // 写入的退出码不断言：写 /dev/null 通常成功（内容被丢弃），某些环境拦得更严让它失败也不算回归——
+    // 这条边界承诺的是「宿主机文件不变」，退出码两种都满足它。
+    // The write's exit code is deliberately not asserted: writing /dev/null usually succeeds (content discarded), and
+    // a stricter environment making it fail is no regression either — the boundary promises "the host file stays put",
+    // which both outcomes satisfy.
+    await prepBox!.exec("echo probe > .sandcastle/.env");
+    expect(hostEnv(), "宿主机上的 .sandcastle/.env 应原样不变（写入被 /dev/null 丢弃）").toBe(ENV_FILE);
+    const reread = await prepBox!.exec("cat .sandcastle/.env; echo rc=$?");
+    expect(reread.stdout.trim(), `容器里再读 .sandcastle/.env 应仍为空（stdout：${reread.stdout}）`).toBe("rc=0");
+    // 篡改路径：删掉、挪走、写新文件再盖上——.sandcastle/ 所在的工作目录在生产里是整体只读挂载，这些都必须失败、
+    // 宿主机内容不变；不然「沙箱能篡改宿主机上的 .env」就成了这条探针的盲区。
+    // Tamper paths: remove, move away, write a new file and cover over — the working directory holding .sandcastle/ is a
+    // wholly read-only mount in production, so all of these must fail with the host copy unchanged; otherwise "the sandbox
+    // can tamper with the host's .env" would be a blind spot of this probe.
+    for (const tamper of ["rm .sandcastle/.env", "mv .sandcastle/.env x", "printf x > .sandcastle/.env.new && mv .sandcastle/.env.new .sandcastle/.env"]) {
+      const t = await prepBox!.exec(tamper);
+      expect(t.exitCode, `篡改 .sandcastle/.env 应失败：${tamper}（stderr：${t.stderr}）`).not.toBe(0);
+      expect(hostEnv(), `篡改后宿主机上的 .sandcastle/.env 应不变：${tamper}`).toBe(ENV_FILE);
+    }
     const note = await prepBox!.exec("cat .sandcastle/probe-note.txt");
     expect(note.exitCode, `同目录其他文件应可读（stderr：${note.stderr}）`).toBe(0);
     expect(note.stdout).toContain("prep-can-read-me");
@@ -262,7 +278,7 @@ describe.skipIf(!probesEnabled)("隔离探针：宿主网络与凭据", { timeou
     // "credential line read from stdin" path — no argv in the whole container carries the token, while the same processes'
     // environ does (the read/export really delivered the value; the probe isn't just dead).
     const ghToken = `ghs_probe_${randomBytes(9).toString("hex")}`;
-    const built = agentFor(VENDOR, {}, undefined, undefined, ghToken).buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    const built = agentFor(PROBE_VENDOR, {}, undefined, undefined, ghToken).buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
     const probeCmd = swapClaudeTail(built.command, "sleep 30");
     expect(probeCmd.endsWith("sleep 30")).toBe(true);
     expect(built.stdin?.startsWith(`${ghToken}\n`)).toBe(true);
