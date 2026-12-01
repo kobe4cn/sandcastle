@@ -67,7 +67,7 @@ sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
 ```
 
-新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票，沙箱以限制模式运行（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。
+新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票，沙箱以限制模式运行、挂载和网络默认收紧（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。
 
 自动合并要门槛和 PR 上的检查都通过。CI 覆盖了门槛没覆盖的东西时，可以考虑把它们加进 `gate.script`；CI 不可靠时设 `mergeRequires: { checks: "none" }`（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。
 
@@ -81,7 +81,7 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 - **网络**：`network.mode: "internal"` 让容器只经出口代理访问白名单域名（模型 API、forge、常见包仓库）。
 - **凭据**：`credentials.allow` 按阶段给键，凭据经 stdin 注入、不上命令行；日志、通知、forge 评论统一脱敏。
 
-`mode: "compat"`（不配时的默认）从不拦截；`mode: "enforce"` 下配了当前沙箱 provider 不支持或未验证的项就拒绝启动。新 onboard 的项目默认 `enforce`，且门槛拿不到 forge token 和 `.env` 里的其他键（`credentials.allow.gate: []`），测试要用的键自己加进清单。`sandpipe doctor` 逐项列出生效值和状态。
+`mode: "compat"`（不配时的默认）从不拦截；`mode: "enforce"` 下配了当前沙箱 provider 不支持或未验证的项就拒绝启动。新 onboard 的项目默认 `enforce`，挂载 `minimal`、网络 `internal`（要从宿主机 `.env` 读服务地址的项目网络留 `default`，配置里带注释说明怎么改），且门槛拿不到 forge token 和 `.env` 里的其他键（`credentials.allow.gate: []`），测试要用的键自己加进清单。`sandpipe doctor` 逐项列出生效值和状态。
 
 流水线中途退出（崩溃、Ctrl-C、重启机器）后再跑会接着做：以 issue 上的交付标记为准，已开的 PR 复用不重开，评审过、提交没变的直接进门槛，提交变了就重新评审。
 

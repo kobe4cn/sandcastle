@@ -395,9 +395,9 @@ export async function diagnose(opts: {
 
   // ---- 挂载 ---- / Mounts
   // 每阶段的访问清单（S04a，#218）：和 provider 用同一个 planMounts，所以与 podman inspect 的 Mounts 一致。只报告、都按通过：detail 列挂载和风险（高风险带 ⚠，
-  // 配 mounts: { mode: "minimal" } 可收窄）。新项目是否默认 minimal 等第一轮兼容试运行（#221）后再定。自定义 sandbox 的挂载由它自己决定，不列。
+  // 配 mounts: { mode: "minimal" } 可收窄；新 onboard 生成的配置默认就带，#408）。自定义 sandbox 的挂载由它自己决定，不列。
   // The per-stage access list (S04a, #218): built by the same planMounts the provider uses, so it matches podman inspect's Mounts. Report only, always passing: the detail lists mounts and risks (high ones marked ⚠,
-  // narrowed by mounts: { mode: "minimal" }). Whether new projects default to minimal is decided after the first compat trial (#221). A custom sandbox decides its own mounts and isn't listed.
+  // narrowed by mounts: { mode: "minimal" }, which newly onboarded configs now carry by default, #408). A custom sandbox decides its own mounts and isn't listed.
   if (project && !project.customSandbox) {
     const mode = project.runPolicy.mounts?.mode ?? "default";
     for (const s of stageMounts(cwd, mode, existsSync)) {

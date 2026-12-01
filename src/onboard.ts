@@ -159,6 +159,24 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
       ];
   // GitLab 时 forge 是真正生效的一行代码，gitlabForge 必须跟着 import（有没有探测到服务都一样）
   // For GitLab the forge is a live line of code, so gitlabForge must be imported (with or without detected services)
+  // #408（#375 子票）：onboard 默认收紧沙箱。挂载总是 minimal；网络默认 internal，但要从宿主机 .env 读服务地址的项目
+  // （keys 非空，isolation 里生成了 toContainerHost）在 internal 下连不上宿主机上的服务，第一张票会跑不通——
+  // 这类项目网络留 default（#375 里 agent 代拍板的例外），注释写明改用 isolation.services 后怎么开 internal。
+  // #408 (child of #375): onboard tightens the sandbox by default. Mounts are always minimal; the network defaults to
+  // internal, but a project that reads service addresses from the host's .env (keys non-empty, toContainerHost generated
+  // in isolation) can't reach services on the host under internal, so its first ticket would fail — those keep default
+  // (the exception the agent decided in #375), with a note on how to enable internal after switching to isolation.services.
+  const networkNote = keys.length
+    ? note(
+        "    ",
+        "网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一张票会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }",
+        "The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }",
+      )
+    : note(
+        "    ",
+        "内网隔离：只经出口代理访问白名单域名（模型 API、forge、常见包仓库），宿主机上的服务连不上；删掉这行回到现在的网络",
+        "Internal network: only allow-listed hosts (model APIs, forges, common package registries) are reachable through the egress proxy, and services on the host aren't; delete this line to go back to today's network",
+      );
   const imports = [
     "defineProject",
     ...(f.forge.kind === "gitlab" ? ["gitlabForge"] : []),
@@ -186,6 +204,14 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
     "  runPolicy: {",
     ...note("    ", "限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式", "Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode"),
     "    mode: \"enforce\",",
+    ...note(
+      "    ",
+      "挂载收窄：宿主 .git 只读（只放开提交要写的部分），prep 看不到 .env；删掉这行回到现在的挂载",
+      "Narrow the mounts: the host .git is read-only (only what a commit writes stays writable) and prep can't see .env; delete this line to go back to today's mounts",
+    ),
+    "    mounts: { mode: \"minimal\" },",
+    ...networkNote,
+    `    network: { mode: "${keys.length ? "default" : "internal"}" },`,
     // A1（#256 决定评论）给 gate 空清单；review / re-review 也去掉 forge token（#268 决定 3-a）；键名提成 tokenKey，gate 注释和 deny 共用。
     // A1 (decided in #256) gives gate the empty list; review / re-review also lose the forge token (#268 decision 3-a); the key name is hoisted into tokenKey, shared by the gate note and deny.
     ...note(
