@@ -48,6 +48,34 @@ describe("planMounts", () => {
     ]);
   });
 
+  it("minimal 下去掉上游挂在 .git 之下的可写锚点（别的票的 gitdir 不可写），只读保护保留，本票 gitdir 只挂一次可写（#359）", () => {
+    const upstream = [
+      ...ticketMounts,
+      { hostPath: `${git}/config`, sandboxPath: `${git}/config`, readonly: true },
+      { hostPath: `${git}/worktrees`, sandboxPath: `${git}/worktrees` },
+      { hostPath: `${git}/worktrees/sandcastle-issue-7`, sandboxPath: `${git}/worktrees/sandcastle-issue-7` },
+      { hostPath: `${git}/worktrees/sandcastle-issue-52`, sandboxPath: `${git}/worktrees/sandcastle-issue-52` },
+      { hostPath: `${git}/worktrees/sandcastle-issue-7/config.worktree`, sandboxPath: `${git}/worktrees/sandcastle-issue-7/config.worktree`, readonly: true },
+      { hostPath: `${git}/worktrees/sandcastle-issue-52/config.worktree`, sandboxPath: `${git}/worktrees/sandcastle-issue-52/config.worktree`, readonly: true },
+    ];
+    const planned = planMounts(upstream, { ...ticketCtx, mode: "minimal" });
+    const writable = planned.filter((m) => !m.readonly).map((m) => m.sandboxPath);
+    expect(writable).toEqual([SANDBOX_WORKSPACE, `${git}/objects`, `${git}/logs`, `${git}/refs/heads/sandcastle`, `${git}/worktrees/sandcastle-issue-7`]);
+    expect(planned.filter((m) => m.readonly && m.kind === "other").map((m) => m.sandboxPath)).toEqual([
+      `${git}/config`,
+      `${git}/worktrees/sandcastle-issue-7/config.worktree`,
+      `${git}/worktrees/sandcastle-issue-52/config.worktree`,
+    ]);
+    // 本票 gitdir 里的只读保护排在它的可写挂载之后，不会被盖住。 / The read-only protection inside this ticket's gitdir comes after its writable mount, so it isn't covered.
+    const paths = planned.map((m) => m.sandboxPath);
+    expect(paths.indexOf(`${git}/worktrees/sandcastle-issue-7/config.worktree`)).toBeGreaterThan(paths.indexOf(`${git}/worktrees/sandcastle-issue-7`));
+  });
+
+  it("default 下上游锚点原样保留（.git 本来就可写）", () => {
+    const anchors = [...ticketMounts, { hostPath: `${git}/worktrees`, sandboxPath: `${git}/worktrees` }];
+    expect(planMounts(anchors, { ...ticketCtx, mode: "default" }).map((m) => m.readonly)).toEqual([false, false, false]);
+  });
+
   it("不认识的挂载原样带过去", () => {
     const extra = { hostPath: "/h/cache", sandboxPath: "/cache", readonly: true };
     expect(planMounts([...ticketMounts, extra], { ...ticketCtx, mode: "minimal" }).at(-1)).toEqual({ ...extra, kind: "other" });

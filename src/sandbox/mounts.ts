@@ -82,6 +82,13 @@ export function planMounts(mounts: readonly MountSpec[], ctx: MountContext): Pla
       // prep（head 模式）不提交，.git 整体只读即可。 / prep (head mode) doesn't commit; a fully read-only .git is enough.
       if (headMode) continue;
       for (const p of writableGitPaths(gitDir, ctx)) out.push({ hostPath: p, sandboxPath: join(m.sandboxPath, p.slice(gitDir.length)), readonly: false, kind: "git-writable" });
+    } else if (!m.readonly && m.hostPath.startsWith(`${gitDir}/`)) {
+      // 上游保护 git 控制文件时为叠只读层挂进来的可写锚点（.git/worktrees、.git/worktrees/<各票>，#359）：.git 已整体只读，
+      // 本票要写的已在上面叠好，其余一律去掉，免得别的票的 gitdir 可写、或盖住本票的可写 gitdir。只读的保护挂载照样保留。
+      // Writable anchors upstream mounts to layer its read-only git control files (.git/worktrees, .git/worktrees/<each ticket>, #359):
+      // .git is already read-only and this ticket's writes are layered above, so the rest are dropped — otherwise other tickets' gitdirs
+      // stay writable or this ticket's writable gitdir gets covered. Read-only protections are kept.
+      continue;
     } else out.push(m);
   }
   return out;
