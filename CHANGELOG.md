@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 人关掉 PR 并删了远端分支后，票再交给 Sandcastle 重做时推分支不再被拒成 `stale info`、票停在 stuck：确认远端确实没有这个分支后，清掉本地过期的跟踪 ref 再推；远端分支还在（别人推过）时照旧拒绝、不覆盖。推送失败的说明把 `! [rejected]` / `error:` 那一行放在最前，终端和 `sandpipe inspect` 不再只显示 `To github.com:…`（整体验收 A7）。
+
 ## 0.3.23
 
 - 测试服务容器在运行中被停掉后，重试时建租户失败不再记成 `unknown`：失败事件归 `transient`（原因 `service container not running`），停止评论写明哪个服务容器停了、要重新启动 `sandpipe run` 才会重建（整体验收 D5）。

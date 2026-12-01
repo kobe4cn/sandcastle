@@ -136,7 +136,7 @@ import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServi
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
 import { manual } from "./onboard.ts";
-import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitRemote, gitRemoteOrThrow, sh, shellQuote, trySh } from "./shell.ts";
+import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 
 // ---------------------------------------------------------------------------
@@ -1301,13 +1301,13 @@ const ownBranch = (issueId: string | number) => `sandcastle/issue-${issueId}`;
 const isExternal = (issue: Issue) => !issue.branch.startsWith("sandcastle/");
 
 /**
- * 推分支：自己的分支照旧 force-with-lease（rebase 过）；外部分支只做普通 push，被拒就报错。
- * Push the branch: our own branches use force-with-lease as before (they were rebased); external branches get plain pushes and error when rejected.
+ * 推分支：自己的分支照旧 force-with-lease（rebase 过；远端分支被删时见 pushWithLease）；外部分支只做普通 push，被拒就报错。
+ * Push the branch: our own branches use force-with-lease as before (they were rebased; for a deleted remote branch see pushWithLease); external branches get plain pushes and error when rejected.
  */
 function pushBranch(issue: Issue) {
-  return gitRemote(isExternal(issue)
-    ? ["push", REMOTE, `${issue.branch}:${issue.branch}`]
-    : ["push", "--force-with-lease", "-u", REMOTE, issue.branch]);
+  return isExternal(issue)
+    ? gitRemote(["push", REMOTE, `${issue.branch}:${issue.branch}`])
+    : pushWithLease(REMOTE, issue.branch, ["-u"]);
 }
 
 /**
@@ -1394,7 +1394,7 @@ async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Pro
       ),
     );
   const pushed = await pushBranch(issue);
-  if (!pushed.ok) throw new Error(`push ${issue.branch} ${t("失败：", "failed: ")}${pushed.out.slice(0, 500)}`);
+  if (!pushed.ok) throw new Error(`push ${issue.branch} ${t("失败：", "failed: ")}${gitFailureText(pushed.out)}`);
   if (decision.kind === "reuse") {
     const existing = decision.id;
     // 已有 PR：自己的分支替换正文里的「验收说明」一节，其余工具生成的各节（Review / Browser check / Gate…）整段换成本轮的，
@@ -2371,7 +2371,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
         return { ok: false, reason: M.rebaseTypecheckFailed(tc.stdout.slice(-2000)) };
       }
       await host.reacquire();
-      await gitRemoteOrThrow(["push", "--force-with-lease", REMOTE, issue.branch]);
+      await pushWithLeaseOrThrow(REMOTE, issue.branch);
       const files = conflictFiles.length ? M.list(conflictFiles.map((f) => `\`${f}\``)) : M.rebaseNoTextConflict(integrityName);
       const how = conflicted || chainBroken ? M.rebaseHowAgent : M.rebaseHowClean;
       console.log(t(`  ↻ #${issue.id} rebase 后 typecheck 通过，不重跑测试，留给人审`, `  ↻ #${issue.id} typecheck passed after the rebase; tests not rerun, left for review`));
@@ -2435,7 +2435,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     }
 
     await host.reacquire();
-    await gitRemoteOrThrow(["push", "--force-with-lease", REMOTE, issue.branch]);
+    await pushWithLeaseOrThrow(REMOTE, issue.branch);
     // 评论发不出去不影响合并：放行项本来就不挡，只是少一条记录，打一行警告。
     // A failed comment doesn't affect the merge: allowed entries never block, it only loses a record; print a warning.
     if (allowedAfterRebase) {
