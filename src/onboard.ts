@@ -59,14 +59,16 @@ const regexLiterals = (sources: string[]) => sources.map((p) => String(new RegEx
 export const manual = (name: "config" | "onboarding-checklist", lang: Language) => `docs/${name}${lang === "en" ? "" : ".zh-CN"}.md`;
 
 /**
- * env 文件里没扫到时的兜底：探测到的服务 → 按惯例的键名；perTicketDb 表示要加库名后缀（每张票独立的库），否则只换主机。
- * Fallback when the env files yield nothing: detected service → conventional key; perTicketDb means add a database-name suffix (one database per ticket), otherwise only swap the host.
+ * env 文件里没扫到时的兜底：探测到的服务 → 按惯例的键名；perTicketDb 表示要加库名后缀（每张票独立的库），否则只换主机；
+ * kind 只在能映射成 isolation.services 的服务上填（#413 的提示用）。
+ * Fallback when the env files yield nothing: detected service → conventional key; perTicketDb means add a database-name suffix
+ * (one database per ticket), otherwise only swap the host; kind is filled only for services that map to isolation.services (#413's hint).
  */
 const SERVICE_ENV_KEYS: Record<string, ServiceEnvKey> = {
-  postgres: { key: "DATABASE_URL", perTicketDb: true },
+  postgres: { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
   mysql: { key: "DATABASE_URL", perTicketDb: true },
   mongodb: { key: "MONGODB_URI", perTicketDb: true },
-  redis: { key: "REDIS_URL", perTicketDb: false },
+  redis: { key: "REDIS_URL", perTicketDb: false, kind: "redis" },
   s3: { key: "S3_ENDPOINT", perTicketDb: false },
   elasticsearch: { key: "ELASTICSEARCH_URL", perTicketDb: false },
   rabbitmq: { key: "RABBITMQ_URL", perTicketDb: false },
@@ -84,6 +86,17 @@ const guessServiceEnv = (services: string[]) =>
     if (!k) return keys;
     return [...keys, keys.some((x) => x.key === k.key) ? { ...k, key: `${s.toUpperCase()}_URL` } : k];
   }, []);
+
+/**
+ * 项目要从宿主机 .env 读地址的服务键（#413）：env 文件扫到的优先，没扫到时按 compose 服务猜。
+ * configSource（isolation.env 里的 toContainerHost 那段）和 internalNetworkHint（改 internal 的下一步）共用同一份，
+ * 非空即「要连宿主机上的服务」，网络因此留 default（#375 的例外）。
+ * The service keys whose addresses the project reads from the host's .env (#413): what the env files yielded first,
+ * guesses from the compose services otherwise. configSource (the toContainerHost block in isolation.env) and
+ * internalNetworkHint (the switch-to-internal next step) share it; non-empty means "reaches services on the host",
+ * which is why the network stays default (#375's exception).
+ */
+export const hostServiceKeys = (f: ProjectFacts): ServiceEnvKey[] => (f.serviceEnv.length ? f.serviceEnv : guessServiceEnv(f.services));
 
 /** 生成代码里取 env 的属性：合法标识符用点，否则用方括号。 / Property access in generated code: dot for valid identifiers, brackets otherwise. */
 const prop = (obj: string, key: string) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `${obj}.${key}` : `${obj}[${q(key)}]`);
@@ -106,7 +119,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
         ]
       : note("  ", "forge: githubForge(),  默认 GitHub（宿主机的 gh）", "forge: githubForge(),  GitHub by default (the host's gh)");
   const scanned = f.serviceEnv.length > 0;
-  const keys = scanned ? f.serviceEnv : guessServiceEnv(f.services);
+  const keys = hostServiceKeys(f);
   const listed = keys.map((k) => k.key);
   const isolation = keys.length
     ? [
@@ -1146,6 +1159,55 @@ export const envStepHint = () =>
   );
 
 /**
+ * 有宿主机服务的项目改 internal 的下一步（#413，决定 B：只提示，生成的配置仍写 default）。
+ * 能映射的服务给可直接粘贴、能通过 resolveServices 校验的 isolation.services 片段——postgres 每票一个实例（mode: "perTicket"）、
+ * redis 默认共享按前缀隔离，envKey 都用扫到的键名；每种服务最多一个键（services 只注入一个 envKey），多出来的键和
+ * 映射不了的键（MySQL、Mongo……）列成「只能留 default」。末尾写明改完后删掉 isolation.env 里 toContainerHost 那段、
+ * network 改 internal。没有宿主机服务（键为空）时返回空，onboard 摘要和 doctor 网络一行都不出这段。
+ * The switch-to-internal next step for projects with host services (#413, decision B: hint only — the generated config
+ * still says default). Services that map get a paste-ready isolation.services snippet that passes resolveServices —
+ * postgres as one instance per ticket (mode: "perTicket"), redis shared with prefix isolation by default, envKey from
+ * the scanned key; at most one key per service (services inject a single envKey), with extra keys and unmappable ones
+ * (MySQL, Mongo…) listed as "must stay default". The last line says to delete the toContainerHost block in
+ * isolation.env and switch network to internal once done. With no host services (no keys) it returns an empty array,
+ * and neither onboard's summary nor doctor's network row prints it.
+ */
+export function internalNetworkHint(f: ProjectFacts): string[] {
+  const keys = hostServiceKeys(f);
+  if (!keys.length) return [];
+  // 每种服务取第一个键进片段；services 只注入一个 envKey，剩下的键（连同映射不了的）只能继续走宿主机
+  // The first key per service kind goes into the snippet; services inject one envKey only, so the rest (plus unmappable ones) keep going through the host
+  const pg = keys.find((k) => k.kind === "postgres");
+  const rd = keys.find((k) => k.kind === "redis");
+  const snippet = [
+    "    services: {",
+    ...(pg ? [`      postgres: { mode: "perTicket", envKey: ${q(pg.key)} },`] : []),
+    ...(rd ? [`      redis: { envKey: ${q(rd.key)} },`] : []),
+    "    },",
+  ];
+  const rest = keys.filter((k) => k !== pg && k !== rd).map((k) => k.key);
+  return [
+    t(
+      `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${keys.map((k) => k.key).join("、")}）。把测试服务换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），就能把 network 改成 internal；片段可直接粘贴进 isolation：`,
+      `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${keys.map((k) => k.key).join(", ")}). Declare the test services with isolation.services instead (each ticket gets its own database / key prefix, ADR 0011) and network can go internal; paste this snippet straight into isolation:`,
+    ),
+    ...snippet,
+    ...(rest.length
+      ? [
+          t(
+            `映射不了的键：${rest.join("、")}——isolation.services 只内置 postgres / redis，这些仍连着宿主机，网络只能留 default。`,
+            `Keys that can't be mapped: ${rest.join(", ")} — isolation.services ships only postgres / redis, these still reach the host, so the network must stay default.`,
+          ),
+        ]
+      : []),
+    t(
+      `改完后删掉 isolation.env 里读宿主机 .env 的那段（readHostEnv / toContainerHost / withDbSuffix 一并不再需要），network 那行改成 { mode: "internal" }。`,
+      `Once switched, delete the block in isolation.env that reads the host's .env (readHostEnv / toContainerHost / withDbSuffix are no longer needed) and change the network line to { mode: "internal" }.`,
+    ),
+  ];
+}
+
+/**
  * 提交历史不够判断时，显式给的 --lang 决定提交语言；提交够多时不动（界面语言和提交语言可以不同）。
  * When the history is too short to judge, an explicit --lang decides the commit language; with enough commits it's left alone (UI and commit language may differ).
  */
@@ -1406,6 +1468,9 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
   // 给网页链接而不是本机路径：pnpm 全局装的包路径很长，在终端里没法点。
   // Print a web link rather than a local path: packages installed globally with pnpm live under a very long path that can't be clicked in a terminal.
   const checklist = `https://github.com/${RELEASES_REPO}/blob/HEAD/${manual("onboarding-checklist", lang)}`;
+  // 有宿主机服务的项目加一步改 internal 的下一步（#413 决定 B）：片段多行，续行缩进对齐编号
+  // Projects with host services get one more step, the switch to internal (#413 decision B): the snippet spans lines, its continuation indented to the number
+  const internalHint = internalNetworkHint(f).join("\n      ");
   console.log(
     [
       "",
@@ -1416,6 +1481,7 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
         t("看一遍 .sandcastle/PROJECT.md 和 sandcastle.config.ts，按项目实际修改", "Read .sandcastle/PROJECT.md and sandcastle.config.ts, adjust them to fit the project"),
         ...(remaining > 0 ? [fillDocsHint(remaining)] : []),
         envStepHint(),
+        ...(internalHint ? [internalHint] : []),
         // 生成的 Containerfile 只是草稿，镜像等 doctor --fix 看过配置后再建（#89 决定）
         // The generated Containerfile is only a draft; the image is built after doctor --fix has seen the config (decided in #89)
         t("sandpipe doctor --fix 检查一遍（顺带建好标签和镜像，第一次建镜像要几分钟）", "sandpipe doctor --fix to check everything (and create the labels and the image; the first image build takes a few minutes)"),

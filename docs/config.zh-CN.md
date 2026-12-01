@@ -231,6 +231,7 @@ WantedBy=default.target
 - **产物清单还没有签名**，校验只能证明文件没被改过、仍和写在旁边的清单一致。
 - **测试服务只在 run 启动时创建一次**：run 中途服务容器挂了不会重建——重启 run 才恢复。
 - **Podman 以外的自定义沙箱**上 `runPolicy` 各项都算未验证；**换机器**时旧机器上没推送的实现提交会丢（那张票从实现阶段重跑）。
+- **onboard 不自动生成 `isolation.services`**：探测到要从宿主机 `.env` 读服务地址的项目（isolation 里生成了 `toContainerHost`），网络默认仍留 `default`——internal 网络下宿主机上的服务连不上。要收紧就照 onboard 结束摘要、`sandpipe doctor` 网络一行给的下一步手动改：能映射成 postgres / redis 的服务有可直接粘贴的 `services` 片段；MySQL、Mongo 这类映射不了的只能留 `default`（#413）。
 
 ## 模型
 

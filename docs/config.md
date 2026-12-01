@@ -231,6 +231,7 @@ One page of what doesn't hold (yet), so expectations are set before you rely on 
 - **Artifact manifests aren't signed** yet, so verification only proves the files still match the manifest that was written next to them.
 - **Test services are created once at run startup**: a service container dying mid-run isn't recreated — restart the run to recover.
 - **Custom sandboxes** other than the default Podman have every `runPolicy` item unverified, and **moving between machines** loses implementation commits the old machine never pushed (that ticket reruns from implement).
+- **onboard doesn't generate `isolation.services` automatically**: a project that reads service addresses from the host's `.env` (where isolation gets a `toContainerHost` block) keeps `network: "default"` — under the internal network, services on the host are unreachable. To tighten, follow the next step given in onboard's closing summary and the network row of `sandpipe doctor`: services that map to postgres / redis get a paste-ready `services` snippet, while unmappable ones (MySQL, Mongo…) must stay on `default` (#413).
 
 ## Models
 

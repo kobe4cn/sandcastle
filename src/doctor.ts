@@ -25,7 +25,7 @@ import { buildImageArgs, containerfileHash, findContainerfile, imageLabel } from
 import { credentialUniverse, formatK, inspectModels, readAllUsage } from "./models.ts";
 import { createNotifier } from "./notify.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
-import { CLAUDE_FILES, fillDocsHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
+import { CLAUDE_FILES, fillDocsHint, internalNetworkHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
 import { OPEN_QUESTIONS, readOpenQuestions } from "./open-questions.ts";
 import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "./profile.ts";
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, machineAwareStatfs, probeTcp, type Probe, type Statfs } from "./preflight.ts";
@@ -88,6 +88,15 @@ function scanEnvFiles(configFile: string): string[] {
   }
   const found = [...source.matchAll(/["'`](\.env(?:\.[\w.-]+)?)["'`]/g)].map((m) => m[1]!);
   return [...new Set(found)].filter((p) => !p.startsWith(".sandcastle/") && !p.endsWith(".example") && !p.endsWith(".sample"));
+}
+
+/** 读配置源码文本，读不了当空串（同 scanEnvFiles 的容错）。 / Reads the config's source text, an unreadable file counting as empty (the same fallback as scanEnvFiles). */
+function readConfigText(configFile: string): string {
+  try {
+    return readFileSync(configFile, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -405,15 +414,24 @@ export async function diagnose(opts: {
       add(`${t("挂载", "Mounts")} ${s.stage}`, "ok", detail);
     }
     // 网络范围（S04b，#219）：所有阶段用同一个 provider，网络相同，列一行；白名单和 provider 用同一个 allowList / extraHosts。只报告、按通过，default 下带 ⚠。
+    // #413（决定 B）：网络 default、配置还在用 toContainerHost 连宿主机服务、也没声明 isolation.services 时，fix 给出和
+    // onboard 摘要一样的下一步（internalNetworkHint）；level 仍 ok，配置读不出来（同 scanEnvFiles）时不提示。
     // Network scope (S04b, #219): every stage uses the same provider and so the same network, listed once; the allow-list comes from the same allowList / extraHosts the provider uses. Report only, passing; ⚠ under default.
+    // #413 (decision B): with the network default, the config still reaching host services through toContainerHost and
+    // no isolation.services declared, the fix carries the same next step as onboard's summary (internalNetworkHint); the
+    // level stays ok, and an unreadable config (same fallback as scanEnvFiles) means no hint.
     const networkMode = project.runPolicy.network?.mode ?? "default";
     const remotes = run("git", ["-C", cwd, "remote", "-v"]);
     const models = existsSync(join(cwd, ".sandcastle", "models.json")) ? readFileSync(join(cwd, ".sandcastle", "models.json"), "utf8") : undefined;
     const scope = networkScope(networkMode, allowList(extraHosts(models, remotes.ok ? remotes.out : "")));
-    add(t("网络（所有阶段）", "Network (all stages)"), "ok", `${scope.high ? "⚠ " : ""}${scope.text}`);
+    const svc = project.isolation.services ?? {};
+    const internalFix =
+      networkMode === "default" && !svc.postgres && !svc.redis && readConfigText(join(dir, CONFIG_FILE)).includes("toContainerHost")
+        ? internalNetworkHint(facts).join("\n      ")
+        : undefined;
+    add(t("网络（所有阶段）", "Network (all stages)"), "ok", `${scope.high ? "⚠ " : ""}${scope.text}`, internalFix);
     // 测试服务（S07，#210；验收 C1）：声明了 isolation.services 的每项列一行，写明镜像、实例模式、注入的环境变量和每票账号能碰到的范围。只报告、按通过；没声明不列。
     // Test services (S07, #210; acceptance C1): one line per declared isolation.services entry, naming the image, instance mode, injected env vars, and what each ticket's account can reach. Report only, passing; nothing listed when none are declared.
-    const svc = project.isolation.services ?? {};
     const sep2 = t("；", "; ");
     const created = t("run 启动时创建", "created at run start");
     if (svc.postgres) {
@@ -1043,7 +1061,9 @@ const MARK: Record<Level, string> = { ok: "✓", warn: "⚠", fail: "✗" };
 
 export function formatChecks(checks: Check[]): string {
   return checks
-    .flatMap((c) => [`${MARK[c.level]} ${c.name}${t("：", ": ")}${c.detail}`, ...(c.level !== "ok" && c.fix ? [`    → ${c.fix}`] : [])])
+    // fix 有就打：#413 起个别 ok 的行也带 fix（网络一行给改 internal 的下一步），不再按 level 收掉
+    // Print the fix whenever present: since #413 a few ok rows carry one too (the network row's switch-to-internal step), no longer folded away by level
+    .flatMap((c) => [`${MARK[c.level]} ${c.name}${t("：", ": ")}${c.detail}`, ...(c.fix ? [`    → ${c.fix}`] : [])])
     .join("\n");
 }
 

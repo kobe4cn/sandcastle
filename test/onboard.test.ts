@@ -4,13 +4,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { detectProject, parseRemoteUrl, pyprojectName } from "../src/detect.ts";
+import { detectProject, parseRemoteUrl, pyprojectName, type ProjectFacts, type ServiceEnvKey } from "../src/detect.ts";
 import { credentialUniverse } from "../src/models.ts";
+import { resolveServices } from "../src/services.ts";
 import { checkCapabilities } from "../src/sandbox/capabilities.ts";
 import { phaseCredentials } from "../src/sandbox/credentials.ts";
 import { stageMounts } from "../src/sandbox/mounts.ts";
 import { networkScope } from "../src/sandbox/network.ts";
-import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, installFiles, installGlobalSkill, isOwnDraft, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
+import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, hostServiceKeys, installFiles, installGlobalSkill, internalNetworkHint, isOwnDraft, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
 import { loadProject } from "../src/profile.ts";
 import { OPEN_QUESTIONS } from "../src/open-questions.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -76,10 +77,10 @@ describe("detectProject", () => {
     const f = detectProject(root);
     const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key);
     expect([...f.serviceEnv].sort(byKey)).toEqual([
-      { key: "DATABASE_URL", perTicketDb: true },
-      { key: "ANALYTICS_DATABASE_URL", perTicketDb: true },
+      { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+      { key: "ANALYTICS_DATABASE_URL", perTicketDb: true, kind: "postgres" },
       { key: "MONGO_URL", perTicketDb: true },
-      { key: "REDIS_URL", perTicketDb: false },
+      { key: "REDIS_URL", perTicketDb: false, kind: "redis" },
       { key: "KAFKA_BROKERS", perTicketDb: false },
       { key: "S3_ENDPOINT", perTicketDb: false },
       { key: "REPORT_DB_HOST", perTicketDb: false },
@@ -529,6 +530,83 @@ describe("configSource", () => {
 });
 
 const overwrite = async () => "overwrite" as const;
+
+// internalNetworkHint（#413 决定 B）：有宿主机服务的项目改 internal 的下一步——可直接粘贴、能通过 resolveServices 校验的
+// isolation.services 片段，映射不了的键写明只能留 default。
+// internalNetworkHint (#413 decision B): the switch-to-internal next step for projects with host services — a
+// paste-ready isolation.services snippet that passes resolveServices, with unmappable keys named as stuck on default.
+describe("internalNetworkHint", () => {
+  const factsWith = (serviceEnv: ServiceEnvKey[]): ProjectFacts => ({ ...detectProject(nodeRepo()), serviceEnv });
+
+  /** 从提示文本里抠出 services 片段，解析成 resolveServices 能吃的对象。 / Carves the services snippet out of the hint text into an object resolveServices can take. */
+  const snippetOf = (hint: string[]) => {
+    const m = hint.join("\n").match(/services: \{([\s\S]*?)\n\s*\},/);
+    return Object.fromEntries(
+      [...(m?.[1] ?? "").matchAll(/(\w+): \{ ([^}]*)\}/g)].map(([, name, body]) => [
+        name,
+        Object.fromEntries([...body.matchAll(/(\w+): "([^"]*)"/g)].map(([, k, v]) => [k, v])),
+      ]),
+    );
+  };
+
+  it("只有 postgres / redis：给出片段（envKey 用扫到的键名），能通过 resolveServices 校验", () => {
+    const hint = internalNetworkHint(
+      factsWith([
+        { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "REDIS_URL", perTicketDb: false, kind: "redis" },
+      ]),
+    );
+    expect(hint.length).toBeGreaterThan(0);
+    expect(resolveServices(snippetOf(hint), false)).toEqual({
+      postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "DATABASE_URL" },
+      redis: { image: "redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+    });
+    expect(hint.join("\n")).toContain('network 那行改成 { mode: "internal" }');
+    expect(hint.join("\n")).not.toContain("映射不了");
+  });
+
+  it("混了映射不了的键：每种服务只取第一个键，多出来的键和没 kind 的键列成映射不了、写明只能留 default", () => {
+    const text = internalNetworkHint(
+      factsWith([
+        { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "ANALYTICS_DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "MONGO_URL", perTicketDb: true },
+        { key: "REPORT_DB_NAME", perTicketDb: true },
+      ]),
+    ).join("\n");
+    expect(text).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(text).not.toContain("redis: {");
+    expect(text).toContain("映射不了的键：ANALYTICS_DATABASE_URL、MONGO_URL、REPORT_DB_NAME");
+    expect(text).toContain("只能留 default");
+  });
+
+  it("env 没扫到但 compose 有服务：hostServiceKeys 按猜的键名出提示", () => {
+    const f = detectProject(nodeRepo()); // compose 里有 postgres、redis，没写 .env / compose has postgres and redis, no .env written
+    expect(hostServiceKeys(f).map((k) => k.key)).toEqual(["DATABASE_URL", "REDIS_URL"]);
+    const text = internalNetworkHint(f).join("\n");
+    expect(text).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(text).toContain('redis: { envKey: "REDIS_URL" }');
+  });
+
+  it("没有宿主机服务：返回空，不出这段", () => {
+    expect(internalNetworkHint({ ...detectProject(nodeRepo()), serviceEnv: [], services: [] })).toEqual([]);
+  });
+
+  it("英文文案", () => {
+    try {
+      setTermLanguage("en", {});
+      const mappable = internalNetworkHint(factsWith([{ key: "DATABASE_URL", perTicketDb: true, kind: "postgres" }])).join("\n");
+      expect(mappable).toContain("Declare the test services with isolation.services");
+      expect(mappable).toContain('change the network line to { mode: "internal" }');
+      expect(mappable).not.toContain("can't be mapped");
+      const mixed = internalNetworkHint(factsWith([{ key: "DATABASE_URL", perTicketDb: true, kind: "postgres" }, { key: "MONGO_URL", perTicketDb: true }])).join("\n");
+      expect(mixed).toContain("Keys that can't be mapped: MONGO_URL");
+      expect(mixed).toContain("must stay default");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+});
 
 describe("updateClaudeFiles", () => {
   it("改过的 CLAUDE_FILES 按选择处理：选另存时不算改动、留下 .new；tsconfig 照旧直接刷新", async () => {
@@ -1082,6 +1160,47 @@ describe("起 agent 的提示和 .env 那一步", () => {
       expect(en).toMatch(/independent of .*local Claude Code login/);
     } finally {
       setTermLanguage("zh", {});
+    }
+  });
+
+  it("有宿主机服务：「下一步」里有改成 isolation.services + internal 的一步，生成的配置仍写 default（#413 决定 B）", async () => {
+    const root = nodeRepo();
+    writeFileSync(join(root, ".env"), "DATABASE_URL=postgres://u:p@localhost:5432/app\nREDIS_URL=redis://localhost:6379/0\n");
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/PROJECT.md"), "人改过");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await onboard(["--no-agent"], root, async () => "keep");
+      const out = log.mock.calls.flat().join("\n");
+      expect(out).toContain("isolation.services");
+      expect(out).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+      expect(out).toContain('redis: { envKey: "REDIS_URL" }');
+      expect(out).toContain('network 那行改成 { mode: "internal" }');
+      // 只提示，不改生成的配置（#413 决定 B：第一张票照样跑通）/ Hint only, the generated config stays (#413 decision B: the first ticket still runs)
+      const config = readFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "utf8");
+      expect(config).toContain('network: { mode: "default" }');
+      expect(config).not.toContain("services:");
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("没有宿主机服务：「下一步」里没有这段", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/PROJECT.md"), "人改过");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await onboard(["--no-agent"], root, async () => "keep");
+      const out = log.mock.calls.flat().join("\n");
+      expect(out).not.toContain("isolation.services");
+      expect(out).not.toContain("internal");
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
     }
   });
 
