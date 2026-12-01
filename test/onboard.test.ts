@@ -580,6 +580,28 @@ describe("internalNetworkHint", () => {
     expect(text).toContain("只能留 default");
   });
 
+  it("只有映射不了的键：不给 services 片段、不让改 internal，只说网络只能留 default", () => {
+    const text = internalNetworkHint(factsWith([{ key: "MONGO_URL", perTicketDb: true }])).join("\n");
+    expect(text).not.toContain("services: {");
+    expect(text).not.toContain('{ mode: "internal" }');
+    expect(text).toContain("MONGO_URL");
+    expect(text).toContain("只能留 default");
+  });
+
+  it("能映射的和映射不了的混在一起：只让把换成 services 的键从 toContainerHost 那段去掉，network 留 default", () => {
+    const text = internalNetworkHint(
+      factsWith([
+        { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "MONGO_URL", perTicketDb: true },
+      ]),
+    ).join("\n");
+    expect(text).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(text).not.toContain('network 那行改成 { mode: "internal" }');
+    expect(text).not.toContain("就能把 network 改成 internal");
+    expect(text).toContain("只把 DATABASE_URL 从");
+    expect(text).toContain("network 留 default");
+  });
+
   it("env 没扫到但 compose 有服务：hostServiceKeys 按猜的键名出提示", () => {
     const f = detectProject(nodeRepo()); // compose 里有 postgres、redis，没写 .env / compose has postgres and redis, no .env written
     expect(hostServiceKeys(f).map((k) => k.key)).toEqual(["DATABASE_URL", "REDIS_URL"]);
@@ -602,6 +624,14 @@ describe("internalNetworkHint", () => {
       const mixed = internalNetworkHint(factsWith([{ key: "DATABASE_URL", perTicketDb: true, kind: "postgres" }, { key: "MONGO_URL", perTicketDb: true }])).join("\n");
       expect(mixed).toContain("Keys that can't be mapped: MONGO_URL");
       expect(mixed).toContain("must stay default");
+      expect(mixed).not.toContain('change the network line to { mode: "internal" }');
+      expect(mixed).not.toContain("network can go internal");
+      expect(mixed).toContain("remove only DATABASE_URL from");
+      expect(mixed).toContain("network stays default");
+      const unmappable = internalNetworkHint(factsWith([{ key: "MONGO_URL", perTicketDb: true }])).join("\n");
+      expect(unmappable).not.toContain("services: {");
+      expect(unmappable).not.toContain('{ mode: "internal" }');
+      expect(unmappable).toContain("must stay default");
     } finally {
       setTermLanguage("zh", {});
     }
