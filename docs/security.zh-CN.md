@@ -28,7 +28,7 @@ sandpipe 在沙箱里跑 agent、自动合并 PR。这份文档是它的威胁�
 | 宿主网络 | `network.mode: "internal"` 下容器只接没有出网路由的 internal 网络，经出口代理按域名白名单转发 443 的 HTTPS；直连 IP、外部 DNS、宿主网关都没有路由；测试服务不发布端口到宿主机（ADR 0011） | `runPolicy.network.mode` | `test/sandbox-network.test.ts`（白名单外的请求一律 403、doctor 列网络范围） |
 | 凭据不外泄 | 凭据不在容器环境变量里（受管键清空）、不在文件里（prep 的 `.env` 用 `/dev/null` 盖住）、不在进程命令行上（按阶段经 stdin 注入）、不进模型输入（凭据行后经 `cat` 转成管道，#369）；离开流水线的文字统一脱敏 | `runPolicy.credentials`、`redactOutput`、`agentApp` | `test/sandbox-credentials.test.ts`、`test/models.test.ts`、`test/redact.test.ts` |
 | 注入推到受保护路径 | 票的最终 diff 命中 `protectedPaths` 就不自动合并、留 PR 给人；判合并的源文件（`src/sandbox/`、`src/trust.ts`、forge 评论过滤、`protected-paths`）本身受保护，改它们要人打 `sandcastle:allow-protected`；取不到 diff 时也留 PR（fail-closed）；评论和标记只认可信作者 | `protectedPaths`、`trustedAuthors` | `test/protected-paths.test.ts`、`test/trust.test.ts`（agent 身份开的票不可信） |
-| 产物清单 | 浏览器验收截图带 sha256 清单，合并前和恢复合并时校验，篡改文件、损坏清单都能报出来；清单签名（区分「文件被改」和「清单被换」，#410）计划中，上线前不承诺防清单替换 | 无（自动） | `test/artifacts.test.ts`（改一个字节、清单 JSON 损坏、清单缺失都校验失败） |
+| 产物清单 | 浏览器验收截图带 sha256 清单：写完立刻校验一次，不通过只记一条 incomplete 事件、不挡验收（清单是证据）；恢复合并时再校验，不通过就不复用上次的验收结果、交回 build 重新验证；篡改文件、损坏清单都能报出来；清单签名（区分「文件被改」和「清单被换」，#410）计划中，上线前不承诺防清单替换 | 无（自动） | `test/artifacts.test.ts`（改一个字节、清单 JSON 损坏、清单缺失都校验失败） |
 
 新项目 onboard 生成的默认配置就是收紧的：
 
