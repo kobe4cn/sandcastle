@@ -8,9 +8,11 @@
 // after a restart); a claim written by the agent identity never reaches claimDecision through the isTrustedAuthor filter.
 // #404's takenOver: a claim landing behind someone's expired one reports whose claim is taken over, the takeover comment carries
 // their release, and later claimers don't report it again.
+// #456: an unassigned ticket sits inside every assignee: scope (inScope), so the claim is what dedupes concurrent starters.
 import { describe, expect, it } from "vitest";
 import { claimDecision, claimant, claimMarker, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "../src/claim.ts";
 import { messages } from "../src/i18n.ts";
+import { inScope, parseScope } from "../src/scope.ts";
 import { createTrust } from "../src/trust.ts";
 
 const T0 = Date.parse("2026-12-01T00:00:00Z");
@@ -34,6 +36,21 @@ describe("claimDecision", () => {
     const bodies = [claim("a", 0), claim("b", 0)];
     expect(claimDecision(bodies, "a", T0, ttl)).toEqual({ kind: "mine" });
     expect(claimDecision(bodies, "b", T0, ttl)).toEqual({ kind: "taken", by: "a" });
+  });
+
+  it("没指派人的票两个 assignee: 范围都能接（#456）：谁先认领谁做，后到的一方判 taken、日志写「已被认领」", () => {
+    // 一张没指派任何人的票，两个写了 assignee: 范围的控制进程都看到它在自己范围内（inScope），靠认领评论定胜负
+    // An unassigned ticket lands inside two assignee:-scoped controllers' scopes (inScope); the claim comments decide the winner
+    const unassigned = { labels: ["Sandcastle"] };
+    expect(inScope(parseScope("assignee:alice"), unassigned)).toBe(true);
+    expect(inScope(parseScope("assignee:bob"), unassigned)).toBe(true);
+    const bodies = [claim("box-0123456789ab", 0), claim("box-1111111111cd", 0)];
+    expect(claimDecision(bodies, "box-0123456789ab", T0, ttl)).toEqual({ kind: "mine" });
+    expect(claimDecision(bodies, "box-1111111111cd", T0, ttl)).toEqual({ kind: "taken", by: "box-0123456789ab" });
+    // 后到一方的终端日志（claimTaken）：认领者是主机名-哈希，不是登录名
+    // The losing side's terminal log (claimTaken): the claimant is the hostname-hash id, not a login
+    expect(messages("zh").claimTaken("7", "box-0123456789ab")).toContain("已被 box-0123456789ab 认领");
+    expect(messages("en").claimTaken("7", "box-0123456789ab")).toContain("is claimed by box-0123456789ab");
   });
 
   it("释放之后别人可以认领", () => {

@@ -1,19 +1,23 @@
 // 多人分票的范围（#370、ADR 0014）：每个控制进程只处理自己范围内的票。写法两种：label:<标签名>（逗号分隔
 // 多项是「且」）和 assignee:<登录名>（推荐 assignee:@me，指本机 gh / glab 登录的账号，宿主机身份、ADR 0010）。
+// assignee: 的范围也接没指派任何人的票，已指派给别人的不碰——没指派的票谁先认领谁做（#456，认领防重见 ADR 0014）。
 // 范围来自本地、不提交的 .sandcastle/.env 或命令行 --scope，不写进提交的 sandcastle.config.ts；没设范围时
 // 行为和单人使用完全一样。
 // Per-person scope (#370, ADR 0014): each control process handles only the tickets inside its scope. Two forms:
 // label:<name> (comma-separate several to AND them) and assignee:<login> (assignee:@me — this machine's gh / glab
-// login, the host identity, ADR 0010 — recommended). The scope comes from the local, uncommitted .sandcastle/.env or
+// login, the host identity, ADR 0010 — recommended). The assignee: scope also takes tickets assigned to nobody, while
+// tickets assigned to someone else are left alone — an unassigned ticket goes to whoever claims it first (#456; claims
+// dedupe concurrent starters, ADR 0014). The scope comes from the local, uncommitted .sandcastle/.env or
 // the --scope flag, never from the committed sandcastle.config.ts; with no scope set, behavior is exactly single-user as before.
 import type { ForgeIssue } from "./forge.ts";
 import { t } from "./term.ts";
 
 /**
- * 解析后的范围：labels 是要同时带齐（「且」）的标签名，assignee 是要指派给的登录名（`@me` 在 resolveScope
- * 里换成真实 login；没写时缺省），text 是去掉首尾空白的原文（日志用）。
- * The parsed scope: labels are ANDed label names; assignee is the login a ticket must be assigned to (`@me` is swapped
- * for the real login in resolveScope; absent when unset); text is the trimmed original (for logs).
+ * 解析后的范围：labels 是要同时带齐（「且」）的标签名，assignee 是要指派给的登录名（票没指派人也算在范围内，
+ * #456；`@me` 在 resolveScope 里换成真实 login；没写时缺省），text 是去掉首尾空白的原文（日志用）。
+ * The parsed scope: labels are ANDed label names; assignee is the login a ticket must be assigned to (unassigned
+ * tickets count as in scope too, #456; `@me` is swapped for the real login in resolveScope; absent when unset);
+ * text is the trimmed original (for logs).
  */
 export type Scope = { labels: string[]; assignee?: string; text: string };
 
@@ -98,26 +102,36 @@ export function resolveScope(raw: string | undefined, me: () => string): Scope |
 
 /**
  * 票在不在范围内：没设范围时都在；设了时票上的标签要带齐范围里的每一个（「且」）、指派人里要有范围里的那
- * 一个（两边登录名都转小写再比）。「带 Sandcastle 标签」不归这里管：列票本来就按它筛。
+ * 一个、或票没指派任何人（两边登录名都转小写再比；只指派给别人的票不在范围内，#456）。「带 Sandcastle 标签」
+ * 不归这里管：列票本来就按它筛。
  * Whether a ticket is in scope: everything is when no scope is set; otherwise the ticket carries every scope label
- * (ANDed) and the scope's login among its assignees (logins compare lower-cased on both sides). The "Sandcastle label"
- * part isn't checked here — listing already filters on it.
+ * (ANDed) and either lists the scope's login among its assignees or is assigned to nobody (logins compare lower-cased
+ * on both sides; a ticket assigned only to someone else stays out of scope, #456). The "Sandcastle label" part isn't
+ * checked here — listing already filters on it.
  */
 export function inScope(scope: Scope | undefined, issue: Pick<ForgeIssue, "labels" | "assignees">): boolean {
   if (scope === undefined) return true;
   const labelsOk = scope.labels.every((name) => issue.labels.includes(name));
+  const assignees = issue.assignees ?? [];
   const assignee = scope.assignee;
+  // assignee: 也接没指派任何人的票（#456）：缺字段（GitLab null / GitHub 没带）和空数组都算没指派，
+  // 谁先认领谁做（认领防重，ADR 0014）；已指派给别人的不碰。
+  // The assignee: scope also takes tickets assigned to nobody (#456): a missing field (GitLab's null / GitHub
+  // returning none) and an empty array both count as unassigned, and whoever claims first does the ticket (claims
+  // dedupe concurrent starters, ADR 0014); tickets assigned to someone else are left alone.
   const assigneeOk =
-    assignee === undefined || (issue.assignees ?? []).some((login) => login.toLowerCase() === assignee.toLowerCase());
+    assignee === undefined || assignees.length === 0 || assignees.some((login) => login.toLowerCase() === assignee.toLowerCase());
   return labelsOk && assigneeOk;
 }
 
 /**
- * listIssues 的过滤（main.ts）：设了范围时只留范围内的票（标签带齐且指派人对，见 inScope），两种豁免——带
- * 仓库级标签（main-broken、flaky）的票，和 include 里含这些标签的调用（专列这两类票时整次调用都不受范围限制）。
+ * listIssues 的过滤（main.ts）：设了范围时只留范围内的票（标签带齐且指派人对或没指派人，见 inScope），两种
+ * 豁免——带仓库级标签（main-broken、flaky）的票，和 include 里含这些标签的调用（专列这两类票时整次调用都
+ * 不受范围限制）。
  * The listIssues filter (main.ts): with a scope set, only in-scope tickets stay (labels all carried and the assignee
- * matched, see inScope), with two exemptions — tickets carrying a repo-wide label (main-broken, flaky), and calls
- * whose include lists one of those labels (a call set up to list exactly those tickets isn't scope-limited at all).
+ * matched or none assigned, see inScope), with two exemptions — tickets carrying a repo-wide label (main-broken,
+ * flaky), and calls whose include lists one of those labels (a call set up to list exactly those tickets isn't
+ * scope-limited at all).
  */
 export function listedInScope(
   scope: Scope | undefined,
@@ -180,23 +194,24 @@ export function checkScope(raw: string | undefined, required: boolean): string |
 }
 
 /**
- * 启动日志的第一行：写明这次只处理哪些票。指派人和标签混写时两段都写出来（都是「且」）；范围标签、指派人
- * 之外还要带 Sandcastle 标签，列票本来就按它筛。
+ * 启动日志的第一行：写明这次只处理哪些票。指派人和标签混写时两段都写出来（都是「且」）；指派段写「指派给
+ * X 或没指派人」（#456）；范围标签、指派人之外还要带 Sandcastle 标签，列票本来就按它筛。
  * The startup log's first line: which tickets this run handles. With both an assignee and labels written, both parts
- * show (ANDed); besides the scope labels and the assignee, the Sandcastle label too — listing already filters on it.
+ * show (ANDed); the assignee part reads "assigned to X or unassigned" (#456); besides the scope labels and the
+ * assignee, the Sandcastle label too — listing already filters on it.
  */
 export function scopeLine(scope: Scope): string {
   const list = scope.labels.join(t("、", ", "));
   if (scope.labels.length === 0 && scope.assignee !== undefined) {
     return t(
-      `本次只处理：指派给 ${scope.assignee} 且带 Sandcastle 标签的票`,
-      `This run handles only tickets assigned to ${scope.assignee} that carry the Sandcastle label`,
+      `本次只处理：指派给 ${scope.assignee} 或没指派人、且带 Sandcastle 标签的票`,
+      `This run handles only tickets assigned to ${scope.assignee} or unassigned that carry the Sandcastle label`,
     );
   }
   if (scope.labels.length > 0 && scope.assignee !== undefined) {
     return t(
-      `本次只处理：带 ${list} 标签、指派给 ${scope.assignee}，且带 Sandcastle 标签的票`,
-      `This run handles only tickets with the ${list} label, assigned to ${scope.assignee}, and carrying the Sandcastle label`,
+      `本次只处理：带 ${list} 标签、指派给 ${scope.assignee} 或没指派人，且带 Sandcastle 标签的票`,
+      `This run handles only tickets with the ${list} label, assigned to ${scope.assignee} or unassigned, and carrying the Sandcastle label`,
     );
   }
   return t(

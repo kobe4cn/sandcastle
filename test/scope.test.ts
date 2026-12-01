@@ -100,13 +100,13 @@ describe("scopeLine（启动日志第一行）", () => {
     expect(scopeLine(parseScope("label:team-a, label:owner:alice"))).toBe("本次只处理：带 team-a、owner:alice 标签且带 Sandcastle 标签的票");
   });
 
-  it("写了指派人：只处理指派给该 login 且带 Sandcastle 标签的票", () => {
-    expect(scopeLine(parseScope("assignee:alice"))).toBe("本次只处理：指派给 alice 且带 Sandcastle 标签的票");
+  it("写了指派人：只处理指派给该 login 或没指派人、且带 Sandcastle 标签的票（#456）", () => {
+    expect(scopeLine(parseScope("assignee:alice"))).toBe("本次只处理：指派给 alice 或没指派人、且带 Sandcastle 标签的票");
   });
 
   it("指派人和标签混写：两段都写出来（「且」）", () => {
     expect(scopeLine(parseScope("label:team-a, assignee:alice"))).toBe(
-      "本次只处理：带 team-a 标签、指派给 alice，且带 Sandcastle 标签的票",
+      "本次只处理：带 team-a 标签、指派给 alice 或没指派人，且带 Sandcastle 标签的票",
     );
   });
 
@@ -116,10 +116,10 @@ describe("scopeLine（启动日志第一行）", () => {
       "This run handles only tickets with both the owner:alice and Sandcastle labels",
     );
     expect(scopeLine(parseScope("assignee:alice"))).toBe(
-      "This run handles only tickets assigned to alice that carry the Sandcastle label",
+      "This run handles only tickets assigned to alice or unassigned that carry the Sandcastle label",
     );
     expect(scopeLine(parseScope("label:team-a, assignee:alice"))).toBe(
-      "This run handles only tickets with the team-a label, assigned to alice, and carrying the Sandcastle label",
+      "This run handles only tickets with the team-a label, assigned to alice or unassigned, and carrying the Sandcastle label",
     );
     expect(checkScope(undefined, true)).toContain("scope.required");
     setTermLanguage("zh", {});
@@ -191,25 +191,28 @@ describe("inScope", () => {
     expect(inScope(both, issue(["team-a"]))).toBe(false);
   });
 
-  it("assignee: 范围只留指派给该 login 的票；比较不区分大小写", () => {
+  it("assignee: 范围留指派给该 login 和没指派人的票，只指派给别人的不留；比较不区分大小写（#456）", () => {
     const byAssignee = parseScope("assignee:alice");
     expect(inScope(byAssignee, issue(["Sandcastle"], ["alice"]))).toBe(true);
     expect(inScope(byAssignee, issue(["Sandcastle"], ["Alice"]))).toBe(true);
     expect(inScope(byAssignee, issue(["Sandcastle"], ["ALICE"]))).toBe(true);
     expect(inScope(byAssignee, issue(["Sandcastle"], ["bob", "Alice"]))).toBe(true);
     expect(inScope(byAssignee, issue(["Sandcastle"], ["bob"]))).toBe(false);
-    expect(inScope(byAssignee, issue(["Sandcastle"]))).toBe(false);
+    expect(inScope(byAssignee, issue(["Sandcastle"]))).toBe(true);
+    expect(inScope(byAssignee, issue(["Sandcastle"], []))).toBe(true);
   });
 
-  it("assignees 缺字段当空（没指派的票不在 assignee: 范围内）", () => {
-    expect(inScope(parseScope("assignee:alice"), { labels: ["Sandcastle"] })).toBe(false);
+  it("assignees 缺字段当空（没指派的票也在 assignee: 范围内，#456）", () => {
+    expect(inScope(parseScope("assignee:alice"), { labels: ["Sandcastle"] })).toBe(true);
   });
 
-  it("assignee: 和 label: 混写是「且」：标签带齐且指派人才在范围内", () => {
+  it("assignee: 和 label: 混写是「且」：（没指派人或指派给 X）且标签带齐才在范围内", () => {
     const both = parseScope("label:team-a, assignee:alice");
     expect(inScope(both, issue(["team-a"], ["alice"]))).toBe(true);
     expect(inScope(both, issue(["team-a"], ["bob"]))).toBe(false);
     expect(inScope(both, issue(["team-b"], ["alice"]))).toBe(false);
+    expect(inScope(both, issue(["team-a"]))).toBe(true);
+    expect(inScope(both, issue(["team-b"]))).toBe(false);
   });
 });
 

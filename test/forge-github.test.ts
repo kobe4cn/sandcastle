@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
+import { listedInScope, parseScope } from "../src/scope.ts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -36,6 +37,23 @@ describe("githubForge 发给 gh 的参数", () => {
       "issue", "list", "--state", "open", "--limit", "200",
       "--label", "Sandcastle", "--label", "sandcastle:prepped", "--json", "number,title,body,labels,updatedAt,author,assignees",
     ]);
+  });
+
+  it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的票也在范围内（#456）", () => {
+    const { forge, calls } = fakeGh(
+      JSON.stringify([
+        { number: 1, title: "t", body: "b", labels: [{ name: "Sandcastle" }], updatedAt: "u", author: { login: "alice", is_bot: false }, assignees: [{ login: "alice" }] },
+        { number: 2, title: "t", body: "b", labels: [{ name: "Sandcastle" }], updatedAt: "u", author: { login: "alice", is_bot: false }, assignees: [] },
+        { number: 3, title: "t", body: "b", labels: [{ name: "Sandcastle" }], updatedAt: "u", author: { login: "alice", is_bot: false }, assignees: [{ login: "bob" }] },
+      ]),
+    );
+    const scope = parseScope("assignee:alice");
+    const listed = forge
+      .listOpenIssues(["Sandcastle"])
+      .filter((i) => listedInScope(scope, i, ["Sandcastle"], ["sandcastle:main-broken", "flaky"]));
+    // 指派给 alice 的和没指派人（空数组）的留下，只指派给 bob 的被 inScope 挡掉
+    expect(listed.map((i) => i.number)).toEqual([1, 2]);
+    expect(calls[0]).not.toContain("--assignee");
   });
 
   it("repoPermission 查协作者权限接口", () => {
