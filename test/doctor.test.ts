@@ -1,10 +1,11 @@
 // doctor：在 onboard 刚生成的项目上跑，逐项给出结论；--fix 补建缺的标签、按 Containerfile 建缺的镜像。
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { hostname, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
+import { claimMarker, claimant } from "../src/claim.ts";
 import { detectProject } from "../src/detect.ts";
 import { type Check, diagnose, formatChecks, type Runner } from "../src/doctor.ts";
 import { githubForge } from "../src/forges/github.ts";
@@ -58,6 +59,7 @@ const runner =
  * tokenOk=false 时用 .env 的 token 调 gh api 返回 403（模拟 token 没给 Pull requests 权限）。
  * issues 是 issue list 按接入标签（Sandcastle）返回的 open 票，mainBroken 是按 sandcastle:main-broken 返回的票号；
  * missing 里的编号 issue view 报不存在，failing 里的报网络错误，其他返回 OPEN。
+ * comments 是「其他控制进程」一节按号读的票评论（{body, login, bot}，与 github forge 的 issueComments 同构）。
  * logins 是 agent 身份检查的两边登录名（#191）：api user 不带 env 是 viewerLogin（宿主机，host），带 GH_TOKEN 是
  * tokenLogin（agent，agent）；默认两边不同，doctor 才全绿。
  */
@@ -65,7 +67,14 @@ function fakeGh(
   labels: string[],
   created: string[][],
   tokenOk = true,
-  tickets: { issues?: { number: number; body: string }[]; mainBroken?: number[]; missing?: number[]; failing?: number[]; listError?: boolean } = {},
+  tickets: {
+    issues?: { number: number; body: string }[];
+    mainBroken?: number[];
+    missing?: number[];
+    failing?: number[];
+    listError?: boolean;
+    comments?: Record<number, { body: string; login: string; bot?: boolean }[]>;
+  } = {},
   logins: { host?: string; agent?: string } = {},
 ) {
   return githubForge((args, env) => {
@@ -75,6 +84,12 @@ function fakeGh(
       // gh api user：doctor 的 agent 身份检查查两边登录名（viewerLogin 不带 env、tokenLogin 带 token）
       // gh api user: doctor's agent identity check looks up both logins (viewerLogin without env, tokenLogin with the token)
       if (args[1] === "user") return env?.GH_TOKEN ? (logins.agent ?? "agent-bot[bot]") : (logins.host ?? "kobe4cn");
+      // 这两个 api 不带 token 跑（issueComments / repoPermission），必须排在「没用 .env 的 token」那条之前
+      // These two api calls carry no token (issueComments / repoPermission) and must answer before the "not the .env token" throw
+      const commentsPath = /^repos\/\{owner\}\/\{repo\}\/issues\/(\d+)\/comments$/.exec(args[1] ?? "");
+      if (commentsPath)
+        return (tickets.comments?.[Number(commentsPath[1])] ?? []).map((c) => JSON.stringify({ body: c.body, login: c.login, bot: c.bot === true })).join("\n");
+      if (/^repos\/\{owner\}\/\{repo\}\/collaborators\/[^/]+\/permission$/.test(args[1] ?? "")) return "write";
       if (env?.GH_TOKEN !== "x" && env?.GH_TOKEN !== "y") throw new Error(`没用 .env 的 token：${env?.GH_TOKEN}`);
       if (!tokenOk && args[1]!.includes("/pulls")) throw Object.assign(new Error("gh"), { stderr: "HTTP 403: Resource not accessible by personal access token" });
       return "";
@@ -158,6 +173,8 @@ describe("diagnose", () => {
       项目知识: "warn",
       "models.json": "ok",
       ".env": "fail",
+      // 没设范围也不要求：按「处理所有 Sandcastle 票」通过
+      分票范围: "ok",
       "平台（github）": "ok",
       // .env 还没有：没有 agent token 可查，这一项报 ok（缺 token 由 .env 那一项报）
       "agent 身份": "ok",
@@ -165,6 +182,8 @@ describe("diagnose", () => {
       "Blocked by": "ok",
       // 刚 onboard 的项目没有开着的 main-broken 票
       "main 兜底测试": "ok",
+      // 没有 Sandcastle 票，也就没有别的机器的认领
+      "其他控制进程": "ok",
       远端分支: "ok",
       沙箱镜像: "fail",
       编辑器类型: "ok",
@@ -813,6 +832,51 @@ describe("diagnose：运行策略", () => {
     expect(check(await run(readyRepo()), "网络（所有阶段）")!.detail).toMatch(/^⚠ 不限：/);
   });
 
+  // #413 决定 B：网络 default、配置还在用 toContainerHost 连宿主机服务、也没声明 isolation.services 时，
+  // 网络一行的 fix 给出和 onboard 摘要一样的下一步；level 仍 ok（只报告）。
+  // #413 decision B: with the network default, the config still reaching host services through toContainerHost and
+  // no isolation.services declared, the network row's fix carries the same next step as onboard's summary; the level stays ok (report only).
+  it("网络 default + toContainerHost + 没配 services：网络一行的 fix 给改 internal 的下一步，终端也打得出来", async () => {
+    const checks = await run(readyRepo());
+    const net = check(checks, "网络（所有阶段）")!;
+    expect(net.level).toBe("ok");
+    expect(net.fix).toContain("isolation.services");
+    // readyRepo 的 .env 有 postgres 连接串 / readyRepo's .env has a postgres connection string
+    expect(net.fix).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(net.fix).toContain('{ mode: "internal" }');
+    expect(formatChecks(checks)).toContain("→ 想收紧网络");
+  });
+
+  it("声明了 isolation.services：网络一行不再给这段提示", async () => {
+    const root = readyRepo();
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace("  isolation: {", "  isolation: {\n    services: { postgres: {} },"));
+    expect(check(await run(root), "网络（所有阶段）")!.fix).toBeUndefined();
+  });
+
+  it("网络已是 internal：不给这段提示", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "enforce", network: { mode: "internal" } }');
+    expect(check(await run(root), "网络（所有阶段）")!.fix).toBeUndefined();
+  });
+
+  it("配置里没用 toContainerHost：不给这段提示", async () => {
+    const root = readyRepo();
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace(/toContainerHost/g, "containerHostSwap"));
+    expect(check(await run(root), "网络（所有阶段）")!.fix).toBeUndefined();
+  });
+
+  it("网络一行提示的英文文案（英文项目）", async () => {
+    const root = nodeRepo();
+    writeFileSync(join(root, ".env"), "DATABASE_URL=postgres://u:p@localhost:5432/app\n");
+    installFiles(root, detectProject(root), "en");
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const fix = check(await run(root), "Network (all stages)")!.fix!;
+    expect(fix).toContain("isolation.services");
+    expect(fix).toContain('change the network line to { mode: "internal" }');
+  });
+
   it("声明了 isolation.services：每项列一行测试服务，写明镜像、每票能碰到的范围和注入的变量（验收 C1）", async () => {
     const root = readyRepo();
     const config = join(root, ".sandcastle/sandcastle.config.ts");
@@ -1143,6 +1207,116 @@ describe("diagnose：main 兜底测试", () => {
     writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, { mainBroken: [12] }) });
     expect(check(checks, "Main fallback test")).toMatchObject({ level: "warn", detail: expect.stringContaining("#12") });
+  });
+});
+
+describe("diagnose：分票范围", () => {
+  const scopeCheck = (root: string, env: NodeJS.ProcessEnv) =>
+    diagnose({ cwd: root, env, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+
+  it("没设也不要求：ok，写明处理所有 Sandcastle 票", async () => {
+    expect(check(await scopeCheck(readyRepo(), {}), "分票范围")).toMatchObject({ level: "ok", detail: "未设范围，处理所有 Sandcastle 票" });
+  });
+
+  it("写法合法：ok，detail 是启动日志同一句", async () => {
+    expect(check(await scopeCheck(readyRepo(), { SANDCASTLE_SCOPE: "label:owner:alice" }), "分票范围")).toMatchObject({
+      level: "ok",
+      detail: "本次只处理：带 owner:alice 标签且带 Sandcastle 标签的票",
+    });
+  });
+
+  it(".sandcastle/.env 里的 SANDCASTLE_SCOPE 也算（命令行写进的环境变量优先）", async () => {
+    const root = readyRepo();
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\nSANDCASTLE_SCOPE=label:team-b\n");
+    expect(check(await scopeCheck(root, { SANDCASTLE_SCOPE: "label:team-a" }), "分票范围")?.detail).toContain("team-a");
+    expect(check(await scopeCheck(root, {}), "分票范围")?.detail).toContain("team-b");
+  });
+
+  it("写法不合法：fail，detail 是解析错误", async () => {
+    expect(check(await scopeCheck(readyRepo(), { SANDCASTLE_SCOPE: "foo:bar" }), "分票范围")).toMatchObject({
+      level: "fail",
+      detail: expect.stringContaining("不认识"),
+    });
+  });
+
+  it("required 打开但没设范围：fail，fix 写明两种设置方法", async () => {
+    const root = readyRepo();
+    withConfig(root, "scope: { required: true }");
+    const c = check(await scopeCheck(root, {}), "分票范围");
+    expect(c).toMatchObject({ level: "fail", detail: "没设范围" });
+    expect(c?.fix).toContain("SANDCASTLE_SCOPE");
+    expect(c?.fix).toContain("--scope");
+  });
+
+  it("没设也不要求（英文项目）：文案是英文", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    expect(check(await scopeCheck(root, {}), "Work scope")).toMatchObject({ level: "ok", detail: "No scope set; handling all Sandcastle tickets" });
+  });
+});
+
+describe("diagnose：其他控制进程", () => {
+  const now = new Date().toISOString();
+  /** 开着一张 #5 的 Sandcastle 票，评论按参数给。 / One open Sandcastle ticket #5, comments per the argument. */
+  const claimedBy = (root: string, comments: { body: string; login: string; bot?: boolean }[], issues: { number: number; body: string }[] = [{ number: 5, body: "无" }]) =>
+    diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, { issues, comments: Object.fromEntries(issues.map((i) => [i.number, comments])) }) });
+
+  it("别的认领者有有效认领：warn，列出票号和认领者", async () => {
+    const c = check(await claimedBy(readyRepo(), [{ body: `${claimMarker("box-11111111", now)}\n\n开工`, login: "kobe4cn", bot: true }]), "其他控制进程");
+    expect(c).toMatchObject({ level: "warn" });
+    expect(c?.detail).toContain("#5");
+    expect(c?.detail).toContain("box-11111111");
+  });
+
+  it("多张票被认领：票号之间用顿号连接", async () => {
+    const c = check(
+      await claimedBy(
+        readyRepo(),
+        [{ body: claimMarker("box-11111111", now), login: "kobe4cn", bot: true }],
+        [
+          { number: 5, body: "无" },
+          { number: 7, body: "无" },
+        ],
+      ),
+      "其他控制进程",
+    );
+    expect(c?.detail).toContain("#5");
+    expect(c?.detail).toContain("、#7");
+  });
+
+  it("只有本机认领：ok", async () => {
+    const root = readyRepo();
+    const me = claimant(hostname(), resolve(root));
+    expect(check(await claimedBy(root, [{ body: claimMarker(me, now), login: "kobe4cn", bot: true }]), "其他控制进程")).toMatchObject({ level: "ok" });
+  });
+
+  it("认领已过期：ok", async () => {
+    const stale = new Date(Date.now() - 5 * 3600_000).toISOString();
+    expect(check(await claimedBy(readyRepo(), [{ body: claimMarker("box-11111111", stale), login: "kobe4cn", bot: true }]), "其他控制进程")).toMatchObject({ level: "ok" });
+  });
+
+  it("agent 身份写的认领被忽略：ok", async () => {
+    const root = readyRepo();
+    withConfig(root, 'agentLogin: "sandcastle-agent[bot]"');
+    expect(
+      check(await claimedBy(root, [{ body: claimMarker("box-11111111", now), login: "sandcastle-agent[bot]", bot: true }]), "其他控制进程"),
+    ).toMatchObject({ level: "ok" });
+  });
+
+  it("别的认领者有有效认领（英文项目）：文案是英文，票号用括号和逗号", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    const checks = await diagnose({
+      cwd: root,
+      env: {},
+      run: runner({ image: true }),
+      forge: fakeGh(allLabels, [], true, { issues: [{ number: 5, body: "无" }], comments: { 5: [{ body: claimMarker("box-11111111", now), login: "kobe4cn", bot: true }] } }),
+    });
+    expect(check(checks, "Other controllers")).toMatchObject({ level: "warn", detail: expect.stringContaining("#5 (box-11111111)") });
   });
 });
 

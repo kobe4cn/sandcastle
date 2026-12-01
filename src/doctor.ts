@@ -1,22 +1,24 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
 // 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
-// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
+// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、分票范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
 // Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
-// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
+// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { browserSetupWarning } from "./browser-gate.ts";
 import { daySpend } from "./budget.ts";
+import { claimDecision, claimTtlMs, claimant } from "./claim.ts";
 import { detectProject } from "./detect.ts";
 import type { Forge, IssueState } from "./forge.ts";
 import { blockersOf } from "./guide.ts";
@@ -25,7 +27,7 @@ import { buildImageArgs, containerfileHash, findContainerfile, imageLabel } from
 import { credentialUniverse, formatK, inspectModels, readAllUsage } from "./models.ts";
 import { createNotifier } from "./notify.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
-import { CLAUDE_FILES, fillDocsHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
+import { CLAUDE_FILES, fillDocsHint, internalNetworkHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
 import { OPEN_QUESTIONS, readOpenQuestions } from "./open-questions.ts";
 import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "./profile.ts";
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, machineAwareStatfs, probeTcp, type Probe, type Statfs } from "./preflight.ts";
@@ -34,8 +36,9 @@ import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
 import { CREDENTIAL_PHASES, phaseCredentials } from "./sandbox/credentials.ts";
 import { formatMount, stageMounts } from "./sandbox/mounts.ts";
 import { allowList, extraHosts, networkScope } from "./sandbox/network.ts";
+import { checkScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { trySh, type TryResult } from "./shell.ts";
-import { isAgentLogin } from "./trust.ts";
+import { createTrust, isAgentLogin } from "./trust.ts";
 import { latestVersion, newer, VERSION } from "./version.ts";
 
 export type Level = "ok" | "warn" | "fail";
@@ -88,6 +91,15 @@ function scanEnvFiles(configFile: string): string[] {
   }
   const found = [...source.matchAll(/["'`](\.env(?:\.[\w.-]+)?)["'`]/g)].map((m) => m[1]!);
   return [...new Set(found)].filter((p) => !p.startsWith(".sandcastle/") && !p.endsWith(".example") && !p.endsWith(".sample"));
+}
+
+/** 读配置源码文本，读不了当空串（同 scanEnvFiles 的容错）。 / Reads the config's source text, an unreadable file counting as empty (the same fallback as scanEnvFiles). */
+function readConfigText(configFile: string): string {
+  try {
+    return readFileSync(configFile, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -405,15 +417,24 @@ export async function diagnose(opts: {
       add(`${t("挂载", "Mounts")} ${s.stage}`, "ok", detail);
     }
     // 网络范围（S04b，#219）：所有阶段用同一个 provider，网络相同，列一行；白名单和 provider 用同一个 allowList / extraHosts。只报告、按通过，default 下带 ⚠。
+    // #413（决定 B）：网络 default、配置还在用 toContainerHost 连宿主机服务、也没声明 isolation.services 时，fix 给出和
+    // onboard 摘要一样的下一步（internalNetworkHint）；level 仍 ok，配置读不出来（同 scanEnvFiles）时不提示。
     // Network scope (S04b, #219): every stage uses the same provider and so the same network, listed once; the allow-list comes from the same allowList / extraHosts the provider uses. Report only, passing; ⚠ under default.
+    // #413 (decision B): with the network default, the config still reaching host services through toContainerHost and
+    // no isolation.services declared, the fix carries the same next step as onboard's summary (internalNetworkHint); the
+    // level stays ok, and an unreadable config (same fallback as scanEnvFiles) means no hint.
     const networkMode = project.runPolicy.network?.mode ?? "default";
     const remotes = run("git", ["-C", cwd, "remote", "-v"]);
     const models = existsSync(join(cwd, ".sandcastle", "models.json")) ? readFileSync(join(cwd, ".sandcastle", "models.json"), "utf8") : undefined;
     const scope = networkScope(networkMode, allowList(extraHosts(models, remotes.ok ? remotes.out : "")));
-    add(t("网络（所有阶段）", "Network (all stages)"), "ok", `${scope.high ? "⚠ " : ""}${scope.text}`);
+    const svc = project.isolation.services ?? {};
+    const internalFix =
+      networkMode === "default" && !svc.postgres && !svc.redis && readConfigText(join(dir, CONFIG_FILE)).includes("toContainerHost")
+        ? internalNetworkHint(facts).join("\n      ")
+        : undefined;
+    add(t("网络（所有阶段）", "Network (all stages)"), "ok", `${scope.high ? "⚠ " : ""}${scope.text}`, internalFix);
     // 测试服务（S07，#210；验收 C1）：声明了 isolation.services 的每项列一行，写明镜像、实例模式、注入的环境变量和每票账号能碰到的范围。只报告、按通过；没声明不列。
     // Test services (S07, #210; acceptance C1): one line per declared isolation.services entry, naming the image, instance mode, injected env vars, and what each ticket's account can reach. Report only, passing; nothing listed when none are declared.
-    const svc = project.isolation.services ?? {};
     const sep2 = t("；", "; ");
     const created = t("run 启动时创建", "created at run start");
     if (svc.postgres) {
@@ -559,6 +580,31 @@ export async function diagnose(opts: {
     // 配了 agentApp 时不能拿 .env 残留的旧 GH_TOKEN 去测（#191）：平台段会现签一个安装 token。
     // With agentApp configured, a stale GH_TOKEN left in .env must not be tested (#191): the forge section mints an installation token instead.
     agentToken = forge && !project?.agentApp ? vars[forge.tokenEnv] || env[forge.tokenEnv] : undefined;
+  }
+
+  // ---- 分票范围 ---- / Work scope
+  // 本进程的范围（#370、ADR 0014）：与 main.ts 启动时同一条路——两个来源（命令行写进的环境变量、.sandcastle/.env）
+  // 合并出原文再解析。scope.required 打开而没设时报错（main.ts 会拒绝启动），设了但写错也报错；
+  // 没设也不要求是单人口径，处理所有 Sandcastle 票。
+  // This process's scope (#370, ADR 0014): the same path main.ts takes at startup — the two sources (the environment
+  // variable the command line wrote, and .sandcastle/.env) merge into the raw text, then parse. required without a
+  // scope fails (main.ts refuses to start), and so does a malformed one; unset and not required is the single-user
+  // case, handling every Sandcastle ticket.
+  if (project) {
+    const name = t("分票范围", "Work scope");
+    const raw = rawScope(env.SANDCASTLE_SCOPE, vars.SANDCASTLE_SCOPE);
+    const missing = checkScope(raw, project.scope.required);
+    if (missing) add(name, "fail", t("没设范围", "No scope set"), missing);
+    else {
+      try {
+        // me 这张票用不上（范围只支持 label:，#402），给了以防万一；viewerLogin 出错也算解析失败。
+        // me is unused here (scopes are label:-only, #402), passed just in case; a viewerLogin failure counts as a parse failure.
+        const scope = resolveScope(raw, () => forge?.viewerLogin() ?? "");
+        add(name, "ok", scope ? scopeLine(scope) : t("未设范围，处理所有 Sandcastle 票", "No scope set; handling all Sandcastle tickets"));
+      } catch (e) {
+        add(name, "fail", errText(e));
+      }
+    }
   }
 
   // ---- 通知 ---- / Notify
@@ -828,6 +874,46 @@ export async function diagnose(opts: {
       }
     }
 
+    // ---- 其他控制进程 ---- / Other controllers
+    // 多人分票（#370、ADR 0014）：开着的 Sandcastle 票上有别的机器的有效认领时提醒——那些票正被范围重叠的机器做，
+    // 本机开工前会自己放弃（main.ts 的 claimTicket），这里只是让 doctor 一眼看得见。口径与控制进程完全一致：
+    // 评论先经可信作者过滤（ADR 0006，agent 身份写的不算），认领者按本机的主机名 + 仓库路径算，TTL 同 claimTtlMs。
+    // 只警告、不挡运行；doctor 只读，不发评论、不加减标签。
+    // Other controllers (#370, ADR 0014): warn when an open Sandcastle ticket carries another machine's live claim —
+    // machines with overlapping scopes are working on those tickets, and this machine gives them up on its own before
+    // starting (claimTicket in main.ts); this check only makes that visible to doctor. The judgement is exactly the
+    // controller's: comments pass the trusted-author filter first (ADR 0006; a claim by the agent identity never counts),
+    // the claimant is this machine's hostname + repo path, and the TTL is the same claimTtlMs. Warn only, never blocking;
+    // doctor is read-only — no comments, no label changes.
+    if (reachable) {
+      const name = t("其他控制进程", "Other controllers");
+      try {
+        const isTrustedComment = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
+        const me = claimant(hostname(), resolve(cwd));
+        const ttlMs = claimTtlMs(project.runPolicy.timeouts?.ticketS);
+        const taken = forge
+          .listOpenIssues([project.labels.picked])
+          .flatMap((issue) => {
+            const bodies = forge.issueComments(String(issue.number)).filter((c) => isTrustedComment(c.author)).map((c) => c.body);
+            const decision = claimDecision(bodies, me, Date.now(), ttlMs);
+            return decision.kind === "taken" ? [t(`#${issue.number}（${decision.by}）`, `#${issue.number} (${decision.by})`)] : [];
+          });
+        if (taken.length)
+          add(
+            name,
+            "warn",
+            t(`其他机器认领中的票：${taken.join(t("、", ", "))}`, `Tickets claimed by other machines: ${taken.join(t("、", ", "))}`),
+            t(
+              "那些票开工前会自动让给认领的机器；要与它们并行，调整各自的 SANDCASTLE_SCOPE 不重叠",
+              "Those tickets are yielded to the claiming machines before starting; to work in parallel, adjust the scopes so they don't overlap",
+            ),
+          );
+        else add(name, "ok", t("没有其他机器认领中的票", "No tickets claimed by other machines"));
+      } catch (e) {
+        add(name, "warn", errText(e));
+      }
+    }
+
     const ref = `refs/heads/${project.baseBranch}`;
     const remote = run("git", ["-C", cwd, "ls-remote", "--exit-code", project.remote, ref]);
     if (remote.ok) add(t("远端分支", "Remote branch"), "ok", `${project.remote}/${project.baseBranch}`);
@@ -1043,7 +1129,9 @@ const MARK: Record<Level, string> = { ok: "✓", warn: "⚠", fail: "✗" };
 
 export function formatChecks(checks: Check[]): string {
   return checks
-    .flatMap((c) => [`${MARK[c.level]} ${c.name}${t("：", ": ")}${c.detail}`, ...(c.level !== "ok" && c.fix ? [`    → ${c.fix}`] : [])])
+    // fix 有就打：#413 起个别 ok 的行也带 fix（网络一行给改 internal 的下一步），不再按 level 收掉
+    // Print the fix whenever present: since #413 a few ok rows carry one too (the network row's switch-to-internal step), no longer folded away by level
+    .flatMap((c) => [`${MARK[c.level]} ${c.name}${t("：", ": ")}${c.detail}`, ...(c.fix ? [`    → ${c.fix}`] : [])])
     .join("\n");
 }
 

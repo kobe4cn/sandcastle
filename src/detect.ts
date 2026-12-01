@@ -349,7 +349,13 @@ function composeServices(root: string): string[] {
   return [...new Set(images.flatMap((img) => SERVICE_IMAGES.filter(([re]) => re.test(img.toLowerCase())).map(([, name]) => name)))];
 }
 
-export type ServiceEnvKey = { key: string; perTicketDb: boolean };
+/**
+ * env 变量指向的服务：kind 是 isolation.services 内置的种类（postgres / redis，#413 的提示用），
+ * 值里认不出 URL scheme 时（DB_NAME 这类库名变量、MySQL / Mongo 等不内置的服务）空缺。
+ * The service an env variable points at: kind is one isolation.services ships (postgres / redis, for #413's hint);
+ * absent when the value has no recognizable URL scheme (a db-name variable like DB_NAME) or the service isn't built in (MySQL, Mongo…).
+ */
+export type ServiceEnvKey = { key: string; perTicketDb: boolean; kind?: "postgres" | "redis" };
 
 /**
  * 要扫的 env 文件：只扫 .env 和它的示例，因为生成的配置运行时只读 .env。
@@ -361,14 +367,17 @@ const DB_SCHEMES = new Set(["postgres", "postgresql", "mysql", "mariadb", "mongo
 const LOCAL_HOST = /\b(localhost|127\.0\.0\.1)\b/;
 /** 库名单独一个变量（DB_NAME、REPORT_DATABASE……）。 / The db name in its own variable (DB_NAME, REPORT_DATABASE…). */
 const DB_NAME_KEY = /(^|_)(DB|DATABASE|DB_NAME|DBNAME|DATABASE_NAME)$/;
+/** URL scheme → isolation.services 内置的服务种类（rediss 是 TLS 的 redis；scheme 已去掉 +驱动 后缀，MySQL / Mongo 等不内置的不在里面）。 / URL scheme → a service kind isolation.services ships (rediss is TLS redis; the scheme has dropped its +driver suffix — unbuilt ones like MySQL / Mongo aren't in it). */
+const SCHEME_KINDS: Record<string, ServiceEnvKey["kind"]> = { postgres: "postgres", postgresql: "postgres", redis: "redis", rediss: "redis" };
 
 /**
- * 判断一个 env 变量是否指向本机服务、要不要按票加库名后缀；不相关的返回 undefined。
- * Decides whether an env variable points at a local service and whether it needs a per-ticket db suffix; returns undefined for unrelated ones.
+ * 判断一个 env 变量是否指向本机服务、要不要按票加库名后缀、能不能映射成 isolation.services 的服务（kind）；不相关的返回 undefined。
+ * Decides whether an env variable points at a local service, whether it needs a per-ticket db suffix, and whether it maps to an isolation.services service (kind); returns undefined for unrelated ones.
  */
 export function classifyEnvEntry(key: string, value: string): ServiceEnvKey | undefined {
   const scheme = /^([a-z][\w.+-]*):\/\//i.exec(value)?.[1].toLowerCase().split("+")[0];
-  if (LOCAL_HOST.test(value)) return { key, perTicketDb: scheme !== undefined && DB_SCHEMES.has(scheme) };
+  const kind = scheme === undefined ? undefined : SCHEME_KINDS[scheme];
+  if (LOCAL_HOST.test(value)) return { key, perTicketDb: scheme !== undefined && DB_SCHEMES.has(scheme), ...(kind ? { kind } : {}) };
   if (DB_NAME_KEY.test(key) && value !== "" && !/^\d+$/.test(value) && scheme === undefined) return { key, perTicketDb: true };
   return undefined;
 }

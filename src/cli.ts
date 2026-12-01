@@ -2,11 +2,14 @@
 // sandpipe 的命令行入口（在目标项目根目录运行）。用法见 help()。终端语言先按环境（SANDPIPE_LANG / LANG），读到项目配置后跟项目。
 // sandpipe CLI entry (run in the target project's root). Usage is in help(). Terminal language starts from the environment (SANDPIPE_LANG / LANG) and follows the project once its config is loaded.
 import { t, termLanguage } from "./term.ts";
+import { scopeArg } from "./scope.ts";
 
 const help = () =>
   t(
     `用法（在目标项目根目录运行）：
   sandpipe [run]       跑流水线；SANDCASTLE_ONLY=12,13 只做这几张票
+                      [--scope label:<名字>] 多人分票：只处理带这个标签（且带 Sandcastle 标签）的票；
+                      也可以在 .sandcastle/.env 里写 SANDCASTLE_SCOPE（不提交、每人一份），命令行优先
   sandpipe onboard     接入新项目：生成 .sandcastle/ 配置与 PROJECT.md，装上下文预算 hook
                       [--no-agent] 不让 agent 补全 PROJECT.md；[--model <名>] agent 用的模型，默认 opus
                       [--lang zh|en] PROJECT.md 草稿和 issue / PR / 终端用的语言，默认按提交信息判断（提交少于 5 条时按项目文档）
@@ -15,7 +18,9 @@ const help = () =>
   sandpipe doctor      跑之前的检查：配置、PROJECT.md、项目知识、models.json、.env、平台登录、标签、镜像、hook
                       [--fix] 缺的标签和镜像直接建上
                       [--notify-test] 发一条测试通知
-  sandpipe status      只读汇总：控制进程租约 + 每张票当前的交付 / 尝试 / 阶段 / 结果（本地视角，不连平台）
+  sandpipe status      只读汇总（本地视角，不连平台）：控制进程租约（本机还是其他机器）+ 全局视图（在跑 / 排队的票、
+                      最近 24 小时合并 / stuck / 失败分布、平均耗时、当天 token）+ 每张票当前的交付 / 尝试 / 阶段 / 结果
+                      [--json] 上面的信息改输出一份 JSON（指标 + 租约 + 快照时刻），给脚本消费
   sandpipe runs        只读列出交付和各次尝试（含已结束的），带最后一条失败事件的类别
   sandpipe inspect <交付 ID>  只读看一个交付的各次尝试、环境、失败事件、产物清单校验和下一步可执行的操作（找不到时退出码 1）
   sandpipe cancel <交付 ID>  取消这个交付正在跑的尝试（幂等、保留证据）：写一个取消请求文件交控制进程中止；
@@ -42,6 +47,9 @@ const help = () =>
 终端语言：项目配置的 language；没有项目配置时看 LANG。设 SANDPIPE_LANG=zh|en 可以强制指定。`,
     `Usage (run in the target project's root):
   sandpipe [run]       run the pipeline; SANDCASTLE_ONLY=12,13 only works these tickets
+                      [--scope label:<name>] multi-person scoping: handle only tickets with that label (and the
+                      Sandcastle label); SANDCASTLE_SCOPE in .sandcastle/.env works too (uncommitted, one per person),
+                      the command line winning
   sandpipe onboard     onboard a new project: generate the .sandcastle/ config and PROJECT.md, install the context budget hook
                       [--no-agent] don't let the agent complete PROJECT.md; [--model <name>] model for the agent, default opus
                       [--lang zh|en] language of the PROJECT.md draft and of issues / PRs / the terminal, default from the commit messages (from the project docs with fewer than 5 commits)
@@ -50,7 +58,10 @@ const help = () =>
   sandpipe doctor      pre-run checks: config, PROJECT.md, project knowledge, models.json, .env, forge login, labels, image, hook
                       [--fix] create missing labels and the image
                       [--notify-test] send a test notification
-  sandpipe status      read-only summary: the control-process lease plus each ticket's current delivery / attempt / phase / result (local view, no forge)
+  sandpipe status      read-only summary (local view, no forge): the control-process lease (this or another machine) plus
+                      a global view (running / queued tickets, the last 24 hours' merges / stuck / failure distribution,
+                      average duration, today's tokens) plus each ticket's current delivery / attempt / phase / result
+                      [--json] print it all as one JSON object (metrics + lease + snapshot moment) for scripts
   sandpipe runs        read-only list of deliveries and their attempts (finished ones included), with the last failure event's class
   sandpipe inspect <delivery id>  read-only view of one delivery's attempts, environment, failure events, manifest checks and allowed next actions (exit code 1 when not found)
   sandpipe cancel <delivery id>  cancel this delivery's running attempt (idempotent, evidence kept): writes one
@@ -94,7 +105,15 @@ if (rest.includes("--help") || rest.includes("-h")) {
 // 没接住的错误（多半是在项目外运行、配置写错）只打消息，不打压缩后的源码行和堆栈；SANDPIPE_DEBUG=1 时打完整堆栈。
 // Uncaught errors (usually running outside a project or a broken config) print only the message, not the minified source line and stack; SANDPIPE_DEBUG=1 prints the full stack.
 try {
-  if (cmd === "run") await import("./main.ts");
+  // run 的 --scope（#370、ADR 0014）：写进进程环境变量再加载 main.ts——main 里它排在 .sandcastle/.env 的
+  // SANDCASTLE_SCOPE 前面，所以命令行优先。
+  // run's --scope (#370, ADR 0014): written into the process env before main.ts loads — main ranks it ahead of
+  // .sandcastle/.env's SANDCASTLE_SCOPE, so the command line wins.
+  if (cmd === "run") {
+    const scope = scopeArg(rest);
+    if (scope !== undefined) process.env.SANDCASTLE_SCOPE = scope;
+    await import("./main.ts");
+  }
   else if (cmd === "baseline") {
     process.env.SANDCASTLE_BASELINE = "1";
     await import("./main.ts");

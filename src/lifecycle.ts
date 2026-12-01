@@ -802,13 +802,49 @@ export function idleStop(idlePolls: number, max: number): boolean {
 }
 
 /**
- * 实际用的空转上限（#380）：用 SANDCASTLE_ONLY 指定了票时，指定的票一轮都开不了工（做完了、在等人合并或需要人处理）就结束，
- * 不再按 maxIdlePolls 空转几个小时；没指定时照旧用配置的上限。
- * The idle cap actually used (#380): with tickets named in SANDCASTLE_ONLY, the run ends after one pass where none of them can start
- * (done, waiting for a human merge, or needing a human) instead of idling for hours per maxIdlePolls; unnamed, the configured cap applies.
+ * 把 SANDCASTLE_ONLY 里的名字解析成票号（#388）：与 main.ts 的 allowed 一致去掉开头的 #；有任一名字去掉 # 后不是
+ * 正整数就返回 undefined，调用方这一轮不做退出判定（宁可按 maxIdlePolls 空转，也不因漏掉一张票提前结束）。
+ * Parses the names in SANDCASTLE_ONLY into ticket numbers (#388): strips a leading # like main.ts's allowed; if any
+ * name still isn't a positive integer after that, returns undefined and the caller skips this pass's exit decision
+ * (better to idle per maxIdlePolls than end early by silently dropping a ticket).
  */
-export function idleLimit(onlyCount: number, max: number): number {
-  return onlyCount > 0 ? 1 : max;
+export function onlyTicketNumbers(names: Iterable<string>): number[] | undefined {
+  const out: number[] = [];
+  for (const name of names) {
+    const raw = name.replace(/^#/, "");
+    const n = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n <= 0) return undefined;
+    out.push(n);
+  }
+  return out;
+}
+
+/**
+ * SANDCASTLE_ONLY 指定票的退出判定（#388，取代 #380 一轮即停的 idleLimit）：每张指定票一个状态，
+ * 全部进入需要人处理的状态（等人合并、stuck、已关闭）才返回退出文案立即结束；有任一在等（在跑 / 等 CI、
+ * 等 blocker、等 main 修好，或 needs-triage 等其他情形）就返回 undefined，由调用方照常按 maxIdlePolls 空转
+ * 计数（票上 sandcastle:decided 评论选了 A）。等人合并的票在文案里写明 PR 号（#380 的要求）。
+ * The exit decision for tickets named in SANDCASTLE_ONLY (#388, replacing #380's one-pass idleLimit): one state per
+ * named ticket; the exit message (ending the run at once) comes back only when every one is in a human's hands
+ * (awaiting merge, stuck, closed), and with any one still waiting (running / waiting for CI, on a blocker, on main to
+ * be fixed, or anything else like needs-triage) it's undefined and the caller keeps counting idle polls per
+ * maxIdlePolls (choice A in the ticket's sandcastle:decided comment). An awaiting-merge ticket names its PR (#380).
+ */
+export type OnlyState = { kind: "closed" } | { kind: "stuck" } | { kind: "awaitingMerge"; pr: string } | { kind: "waiting" };
+export function onlyStop(states: ReadonlyMap<number, OnlyState>): string | undefined {
+  if (states.size === 0 || [...states.values()].some((s) => s.kind === "waiting")) return undefined;
+  const ids = [...states.keys()].sort((a, b) => a - b);
+  const line = (n: number, s: OnlyState): string => {
+    if (s.kind === "awaitingMerge") return t(`#${n}：PR #${s.pr} 等人合并`, `#${n}: PR #${s.pr} awaiting merge`);
+    if (s.kind === "closed") return t(`#${n} 已关闭`, `#${n} closed`);
+    return t(`#${n} 已打 stuck 标签，等人处理`, `#${n} is labelled stuck, needs a human`);
+  };
+  const refs = ids.map((n) => `#${n}`).join(t("、", ", "));
+  const detail = ids.map((n) => line(n, states.get(n) as OnlyState)).join(t("；", "; "));
+  return t(
+    `指定的票（${refs}）都做完了，或在等人合并 / 处理，结束运行：${detail}。`,
+    `The named tickets (${refs}) are done or waiting for a human (merge or action); stopping: ${detail}.`,
+  );
 }
 
 /** 调度轮连续因临时错误失败的轮数上限（#293 之二，#293 的决定：常量 3、不加配置项）。 / The cap on scheduling passes failing consecutively from transient errors (#293 part 2; #293 decided: the constant 3, no config item). */
@@ -842,26 +878,85 @@ export function idleProgress(idlePolls: number, max: number): string {
 }
 
 /**
+ * 异步等待的封顶（#398）：p 先完成就立即返回，挂住时最多等 ms；p 的拒绝（含同步抛错转成的拒绝）被吞掉——
+ * 调用方（退出前的通知）发不出去也不能挡住退出。封顶定时器 unref，p 先完成时不拖住进程。
+ * The cap on an async wait (#398): returns as soon as p settles, at most ms otherwise; a rejection of p (one thrown
+ * synchronously turned into a rejection included) is swallowed — the caller (a notification before exiting) must never
+ * block the exit on a failed send. The cap timer is unref'd so it doesn't hold the process once p settles first.
+ */
+export async function capWait(p: Promise<unknown>, ms: number): Promise<void> {
+  await Promise.race([
+    p.catch(() => {}),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms).unref();
+    }),
+  ]);
+}
+
+/**
  * Ctrl-C（退出码 130）或 SIGTERM（143，systemd / launchd 停服务时发）时打 interruptNotice，两个信号走同一路径。
  * 库在有沙箱时也装了 SIGINT 处理（跑完清理后 process.exit(1)），它装得比这里晚、排在后面；
  * 提示放在 exit 事件里用同步写，保证打在库的「Worktree preserved」之后、不被提前退出吞掉，退出码也在这里改回 130 / 143。没有沙箱时库不装处理，就由这里退出。
  * onExit（S09b，#274）在这个 exit 处理里同步调用，拿到进行中的票号和信号名，供调用方给每张票记一条 cancelled 失败事件；
  * 它被包住，出错不影响退出码和中断提示。
+ * beforeExit（#398）在退出前 await（参数：信号名和进行中的票），总等待 capWait 封顶 capMs、默认 10 秒；回调抛错或超时都不影响
+ * 退出码和中断提示，第二次信号不再等、立即退出。等待前把 process.exit 临时换成只记录不退出的桩：库的处理在同一信号的同一次
+ * emit 里接着跑、会同步 process.exit(1)，emit 遍历的是 listener 拷贝、removeListener 拦不住，不换掉 await 根本来不及；
+ * 桩只推迟退出，库的照常清理，finally 里恢复真的 process.exit 再按信号退出。库的处理会自己 detach，第二次信号只进到这里。
  * On Ctrl-C (exit code 130) or SIGTERM (143, sent when systemd / launchd stops the service) print interruptNotice; both signals take the same path.
  * With sandboxes open the library installs its own SIGINT handler too (cleanup then process.exit(1)), registered later so it runs after this one;
  * the notice is written synchronously in the exit event so it lands after the library's "Worktree preserved" and isn't lost to the early exit, and the exit code is set back to 130 / 143 there. Without sandboxes the library installs nothing, so this exits.
  * onExit (S09b, #274) is called synchronously in that exit handler with the in-progress issues and the signal name, so the caller
  * can record a cancelled failure event per ticket; it is wrapped so a failure there never touches the exit code or the notice.
+ * beforeExit (#398) is awaited before the exit (arguments: the signal name and the in-progress tickets), capped at capMs (default 10 s)
+ * by capWait; a throwing callback or a timeout never touches the exit code or the notice, and a second signal stops waiting and exits at
+ * once. Ahead of the wait process.exit is temporarily swapped for a record-only stub: the library's handler runs next in the same signal
+ * emit and calls process.exit(1) synchronously — the emit walks a copy of the listener array so removeListener can't stop it, and without
+ * the swap the await would never get to run. The stub only defers the exit; the library still cleans up, and finally restores the real
+ * process.exit and exits by the signal. The library's handler detaches itself, so a second signal only reaches this one.
  */
 export function onInterrupt(
   state: () => { inProgress: string[]; waitingChecks: string[] },
   onExit?: (inProgress: string[], signal: string) => void,
+  beforeExit?: (signal: string, inProgress: string[]) => Promise<void>,
+  capMs = 10_000,
 ) {
   let exitCode: number | undefined;
+  // 等待期间换出去的真 process.exit：finally 和第二次信号都靠它恢复。 / The real process.exit swapped out during
+  // the wait; both finally and the second signal restore through it.
+  let realExit: ((code?: number) => never) | undefined;
   const onSignal = (code: number) => () => {
-    if (exitCode !== undefined) return;
+    // 第二次信号不再等通知（#398）：恢复真 exit 后立刻按第一次信号的退出码退出。
+    // A second signal stops waiting for the notification (#398): restore the real exit and exit at once with the first signal's code.
+    if (exitCode !== undefined) {
+      const exit = realExit;
+      if (exit !== undefined) process.exit = exit;
+      process.exit(exitCode);
+      return;
+    }
     exitCode = code;
-    setImmediate(() => process.exit(code));
+    if (beforeExit === undefined) {
+      setImmediate(() => process.exit(code));
+      return;
+    }
+    const exit = process.exit;
+    realExit = exit;
+    // 只记录、不退出的桩：退出码弃用（库固定传 1，真正的退出码是信号的 130 / 143）；断言只为满足
+    // process.exit 的 never 返回类型，桩本来就「不会返回」——它不退出。
+    // A record-only, non-exiting stub: the code is dropped (the library always passes 1; the real code is the
+    // signal's 130 / 143); the cast only satisfies process.exit's never return type — the stub "never returns"
+    // because it doesn't exit.
+    process.exit = ((stubCode?: number) => {
+      void stubCode;
+    }) as typeof process.exit;
+    // beforeExit 可能同步抛错（不是 async 函数时），先 Promise.resolve().then 包一层再交给 capWait，
+    // 否则错误会从信号处理里直接抛出去。
+    // beforeExit may throw synchronously (when it isn't an async function); wrap it in Promise.resolve().then
+    // before handing it to capWait, or the error would propagate straight out of the signal handler.
+    void capWait(Promise.resolve().then(() => beforeExit(code === 130 ? "SIGINT" : "SIGTERM", state().inProgress)), capMs).finally(() => {
+      process.exit = exit;
+      exit(code);
+    });
   };
   process.on("SIGINT", onSignal(130));
   process.on("SIGTERM", onSignal(143));

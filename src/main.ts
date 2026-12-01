@@ -3,7 +3,9 @@
 // 调度（不分轮）：最多 MAX_PARALLEL 个空位。有空位时做一次「整理 → prep → plan」，把空位补满；每张票
 // 独立跑 build → land，做完马上让出空位并触发下一次调度。有空位但开不了工时每 POLL_INTERVAL_MS 轮询一次
 // （人合并了 PR、blocker 关了、去掉了 stuck，都能在下一次轮询开工）；没票在做、也开不出新票算一次空转，
-// 连续 MAX_ITERATIONS 次空转就结束。宿主机上的 git / 标签操作（调度与落地）串行，build 在沙箱里并行。
+// 连续 MAX_ITERATIONS 次空转就结束。设了 SANDCASTLE_ONLY 时空转不立即结束：指定的票还有没到人手里的
+// （等 CI、等 blocker、等 main 修好）就照常计空转，全部等人合并（写明 PR 号）、stuck 或已关闭才结束。
+// 宿主机上的 git / 标签操作（调度与落地）串行，build 在沙箱里并行。
 //
 // 每次调度与每张票：
 //   Phase 0 (Prep):  人工给 issue 打上 `Sandcastle` 标签即为「选中」。还没有
@@ -43,7 +45,10 @@
 // Scheduling (no rounds): at most MAX_PARALLEL slots. When a slot is free, run one "tidy → prep → plan" pass to fill the slots; each ticket
 // runs build → land on its own and frees its slot as soon as it's done, triggering the next pass. With free slots but nothing startable, poll every POLL_INTERVAL_MS
 // (a merged PR, a closed blocker or a removed stuck label can start work at the next poll); a pass with nothing running and nothing startable is an idle poll,
-// and MAX_ITERATIONS idle polls in a row end the run. git / label operations on the host (scheduling and landing) are serialized; builds run in parallel in sandboxes.
+// and MAX_ITERATIONS idle polls in a row end the run. With SANDCASTLE_ONLY set, an idle poll doesn't end the run at once:
+// while any named ticket can still progress on its own (waiting for CI, a blocker or main to be fixed) idle polls keep counting,
+// and the run ends only once every named ticket is awaiting merge (naming its PR), stuck or closed.
+// git / label operations on the host (scheduling and landing) are serialized; builds run in parallel in sandboxes.
 // Each pass and each ticket:
 //   Phase 0 (Prep):  a human adding the `Sandcastle` label "picks" an issue. Picked tickets without
 //                    `sandcastle:prepped` run prep-ticket one at a time (tickets whose `## Blocked by` still has
@@ -77,7 +82,7 @@
 
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
@@ -86,7 +91,7 @@ import {
   agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
-import { BudgetExceeded, daySpend, nextLocalMidnight, ticketSpend } from "./budget.ts";
+import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
@@ -96,7 +101,7 @@ import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueS
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
-  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleLimit, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
+  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
@@ -114,8 +119,12 @@ import {
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
+import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
+import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
+import { resetStaleBranch } from "./ticket-branch.ts";
+import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -135,10 +144,12 @@ import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./s
 import { trackContainer } from "./sandbox/podman.ts";
 import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
-import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem } from "./preflight.ts";
+import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem, type DiskResult } from "./preflight.ts";
 import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
+import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
+import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -179,7 +190,9 @@ if (blockingRunPolicy.length > 0) {
 // (#208's rollback switch).
 const notifyUrl = readNotifyUrl(project.notify.env);
 setRedaction(project.redactOutput);
-for (const value of Object.values(sandcastleEnv())) registerSecret(value);
+// SANDCASTLE_SCOPE 不登记成敏感值：它是标签名不是凭据，登记了启动日志的范围一行会被打成 `***`（#370、ADR 0014）。
+// SANDCASTLE_SCOPE isn't registered as a secret: it's a label name, not a credential, and registering it would turn the startup log's scope line into `***` (#370, ADR 0014).
+for (const [envKey, value] of Object.entries(sandcastleEnv())) if (envKey !== "SANDCASTLE_SCOPE") registerSecret(value);
 registerSecret(notifyUrl);
 const forge = redactingForge(project.forge, redactKnown);
 /**
@@ -189,6 +202,16 @@ const forge = redactingForge(project.forge, redactKnown);
  */
 const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
 const notifier = redactingNotifier(notifyInner, redactKnown);
+// 范围（#370、ADR 0014）：命令行 --scope（cli 写进进程环境变量）在前、.sandcastle/.env 的 SANDCASTLE_SCOPE 在后。
+// required 打开而没设范围时拒绝启动；设了就在启动日志第一行写明这次只处理哪些票；没设时行为不变。
+// Scope (#370, ADR 0014): --scope from the command line (cli writes it into the process env) first, then .sandcastle/.env's
+// SANDCASTLE_SCOPE. With required on and nothing set, startup is refused; set, the startup log's first line names which
+// tickets this run handles; unset keeps the old behavior.
+const SCOPE_RAW = rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE);
+const scopeRefusal = checkScope(SCOPE_RAW, project.scope.required);
+if (scopeRefusal !== undefined) throw new Error(scopeRefusal);
+const SCOPE = resolveScope(SCOPE_RAW, () => forge.viewerLogin());
+if (SCOPE !== undefined) console.log(scopeLine(SCOPE));
 
 // agent 多久没输出算卡死：库默认 600 秒，太短（门槛失败后的 fix 会话要在后台重跑慢测试，等通知期间没有输出）。
 // How long without agent output counts as stuck: the library default of 600 seconds is too short (fix sessions after a failed gate rerun slow tests in the background with no output while waiting).
@@ -239,7 +262,10 @@ const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
 // 只处理这几张票（逗号分隔）；不设则处理全部带 Sandcastle 标签的票。拆出来的子票不在名单里，要另外加。
 // Only these tickets (comma separated); when unset, all tickets labelled Sandcastle. Split-off children aren't in the list and must be added separately.
 const ONLY = new Set((process.env.SANDCASTLE_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean));
-const allowed = (id: string | number) => ONLY.size === 0 || ONLY.has(String(id).replace(/^#/, ""));
+// 是否只做指定票（#388）：空转退出的判定和文案都随它变，别在多处重复写 ONLY.size > 0。
+// Whether only the named tickets are done (#388): the idle-exit decision and message follow it; don't repeat ONLY.size > 0.
+const onlyMode = ONLY.size > 0;
+const allowed = (id: string | number) => !onlyMode || ONLY.has(String(id).replace(/^#/, ""));
 
 const LABEL = project.labels;
 // 提示词：通用模板 + .sandcastle/PROJECT.md 的章节 + 平台命令，启动时渲染一次（改了 PROJECT.md 要重启才生效，主循环每轮检查、变了警告一次，#52）
@@ -316,29 +342,17 @@ async function runAgent<T extends AgentRun>(
   // The modelUsage of this attempt's session result lines (collected by agentFor's onModelUsage callback, subagent models included);
   // reset at the start of every (p) => call: after a limit switches profiles, the limited record carries only its own, the final one none of the failed attempts'.
   let modelUsage: Record<string, ModelUsageEntry>[] = [];
-  // 单票花费上限（#151）：开每个会话之前先算这张票已经用掉的 token（usage.jsonl 里它的全部记录，各阶段、各次运行、limited 的都算），
-  // 已用 ≥ 上限就不开这个会话，BudgetExceeded 抛给调用方——implement / review 等走落地的失败分支、prep 走自己的 catch，都打 stuck。
-  // 会话中途超出不打断，下一个会话才停；rebase、re-review 也走这里，同样受检。
-  // Per-ticket spend cap (#151): before each session starts, sum what this ticket has already spent (all its records in usage.jsonl — every phase, every run, limited ones included);
-  // at or over the cap the session doesn't open and BudgetExceeded goes to the caller — implement / review etc. take the landing's failure branch, prep its own catch, both marking the ticket stuck.
-  // A session already running is never cut short; the next one just doesn't start. Rebase and re-review go through here too and are checked the same way.
-  // 当天合计上限（#152）：放在单票检查之前——睡到本地 0 点醒来后，单票检查读到的才是醒来后的用量（0 点后别的票新开的会话已在 usage.jsonl 里）。
-  // 等的时候这张票占着空位（#61 决定 5 接受的代价）；正在跑的其他会话照常做完。
-  // The day total cap (#152): ahead of the per-ticket check — after sleeping to local midnight, the per-ticket check reads the post-midnight spend (sessions other tickets opened after midnight are already in usage.jsonl).
-  // While waiting this ticket holds its slot (the accepted cost of #61 decision 5); other sessions already running finish normally.
-  for (let day = dayCapHit(); day !== undefined; day = dayCapHit()) {
-    const next = nextLocalMidnight(new Date());
-    console.log(t(
-      `  ⏸ 当天 token 合计已到上限：已用 ${formatK(day.used)} / 上限 ${formatK(day.limit)}，本地 0 点（${new Date(next).toLocaleString()}）后恢复，先不开这个会话`,
-      `  ⏸ Today's token total is over the day cap: used ${formatK(day.used)} / cap ${formatK(day.limit)}, resuming after local midnight (${new Date(next).toLocaleString()}); holding this session`,
-    ));
-    await sleepUntil(next);
-  }
-  const cap = project.spendLimit.ticketTokens;
-  if (cap !== undefined) {
-    const used = ticketSpend(readUsage(issue));
-    if (used >= cap) throw new BudgetExceeded(used, cap);
-  }
+  // 花费上限（#151 单票 / #152 每天）：开每个会话之前先过 spendGate（从 runAgent 抽出的可注入检查，budget.ts；行为不变——
+  // 每天超限睡到本地 0 点后恢复，单票超限抛 BudgetExceeded 给调用方，implement / review 等走落地的失败分支、prep 走自己的 catch，都打 stuck）。
+  // Spend caps (#151 per ticket, #152 per day): every session passes spendGate first (the injectable check extracted from runAgent, budget.ts; behavior unchanged —
+  // over the day cap it sleeps to local midnight and resumes; over the ticket cap BudgetExceeded goes to the caller, implement / review etc. taking the landing's failure branch and prep its own catch, both marking stuck).
+  await spendGate(issue, {
+    records: readAllUsage,
+    caps: project.spendLimit,
+    now: () => new Date(),
+    sleepUntil,
+    log: console.log,
+  });
   // 每个会话开始前取一次 agent 的 GitHub App 安装 token（#188）：没配 agentApp 时是 undefined，行为不变。
   // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。
   // Fetch the agent's GitHub App installation token before each session (#188): undefined without agentApp, so behavior is unchanged.
@@ -443,8 +457,8 @@ const BROWSER_DIR = ".browser-check";
 
 /** collectBrowserCheck 的产物绑定（S08c）：交付 ID / 尝试号取不到时由它兜底成 unknown / 1。 / The delivery binding for collectBrowserCheck (S08c): it falls back to unknown / 1 when the id or attempt is unavailable. */
 type CheckBinding = { delivery?: string; attempt?: number; headSha?: string; browserAt?: string; reviewedSha?: string };
-/** 收集结果：BrowserCheck 之外多带清单的路径和校验值（没写成就不带）。 / The collected result: BrowserCheck plus the manifest's path and checksum (absent when it couldn't be written). */
-type CollectedCheck = BrowserCheck & { manifest?: { manifestPath: string; sha: string } };
+/** 收集结果：BrowserCheck 之外多带清单的路径、校验值和签名（没写成就不带；sig / publicKey 签不上时不带，#410）。 / The collected result: BrowserCheck plus the manifest's path, checksum and signature (absent when it couldn't be written; sig / publicKey drop out when signing fails, #410). */
+type CollectedCheck = BrowserCheck & { manifest?: { manifestPath: string; sha: string; sig?: string; publicKey?: string } };
 
 function collectBrowserCheck(worktreePath: string, issueId: string, binding: CheckBinding = {}): CollectedCheck | undefined {
   const from = join(worktreePath, BROWSER_DIR);
@@ -495,6 +509,22 @@ function collectBrowserCheck(worktreePath: string, issueId: string, binding: Che
       }));
     }
     manifest = { manifestPath, sha: sha256File(manifestPath) };
+    // 清单签名（#410，#375 决定 1A）：签落盘后 manifest.json 的原始字节，sig / publicKey 随交付记录保存，私钥
+    // 只在本机（~/.config/sandpipe/signing/ed25519.key，见 src/signing.ts），不进记录、日志或沙箱。签名放在
+    // 单独的 try 里：读不到 home、写不了密钥目录时只警告、不带 sig / publicKey，manifest 照样返回，验收结论
+    // 不变（照上面「清单失败只警告」的原则——清单是证据，ADR 0009）。
+    // Manifest signing (#410, #375's decision 1A): sign the raw bytes of the manifest.json just written; sig /
+    // publicKey travel with the delivery record while the private key stays on this machine
+    // (~/.config/sandpipe/signing/ed25519.key, see src/signing.ts) and never enters a record, log or sandbox. Signing
+    // sits in its own try: an unreadable home or an unwritable key directory only warns and leaves sig / publicKey
+    // out — the manifest still returns and the verdict is unchanged (the "manifest failures only warn" principle
+    // above; a manifest is evidence, ADR 0009).
+    try {
+      const { privateKey, publicKeyPem } = loadOrCreateKey(signingKeyDir());
+      manifest = { ...manifest, sig: signBytes(readFileSync(manifestPath), privateKey), publicKey: publicKeyPem };
+    } catch (e) {
+      console.warn(t(`  ⠂ #${issueId} 清单没签上（不影响验收与合并）：`, `  ⠂ #${issueId} couldn't sign the artifact manifest (the check and merge are unaffected): `) + errorLine(e));
+    }
   } catch (e) {
     console.warn(t(`  ⠂ #${issueId} 验收产物清单没写上（不影响验收与合并）：`, `  ⠂ #${issueId} couldn't write the browser-check artifact manifest (the check and merge are unaffected): `) + errorLine(e));
   }
@@ -864,8 +894,17 @@ function syncHostBase() {
  * Open tickets with every `include` label and none of the `exclude` labels (exclusions are filtered locally).
  */
 type ListedIssue = ForgeIssue;
+// 仓库级标签（#370、ADR 0014）：main-broken、flaky 是全仓库的票，不受分票范围限制，任何控制进程都可以处理。
+// Repo-wide labels (#370, ADR 0014): main-broken and flaky belong to the whole repository, exempt from per-person
+// scoping; any control process may handle them.
+const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
-  forge.listOpenIssues(include).filter((issue) => !issue.labels.some((label) => exclude.includes(label)));
+  forge
+    .listOpenIssues(include)
+    // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
+    // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
+    .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
+    .filter((issue) => listedInScope(SCOPE, issue, include, REPO_WIDE_LABELS));
 
 /** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
@@ -918,6 +957,15 @@ const isOpen = (n: number) => issueState(n) === "open";
  * Tickets blocked by still-open blockers in the last pass (ticket → blocker numbers), cleared at the start of every pass. Used to explain an idle exit when no ticket was ever started.
  */
 const waitingOn = new Map<number, number[]>();
+
+/**
+ * 最后一轮调度的队列（#395）：plan 非 quiet 调用时更新为 candidates 里没在跑、没开工的票号，主循环每轮写进指标文件；
+ * 队列只有控制进程知道，本地文件里查不到（ADR 0009：metrics 是派生视图）。还没调度过时是空数组（按「没有」）。
+ * The queue as of the last scheduling pass (#395): plan's non-quiet call updates it to the candidates neither running nor
+ * started, and the main loop writes it into the metrics files each pass; the queue is known only to the control process and
+ * isn't in any local file (ADR 0009: metrics are a derived view). Before the first pass it's an empty array ("none").
+ */
+let lastQueued: string[] = [];
 
 /** `## Blocked by` 里还没关的票。 / Tickets in `## Blocked by` that are still open. */
 const openBlockers = (body: string) => blockersOf(body).filter(isOpen);
@@ -1253,6 +1301,14 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
       ...protectedGrant(issue),
     });
   }
+  // 队列快照（#395）：非 quiet 的调度调用把没在跑、没开工的候选票号留给指标文件；prep 里那次 quiet 调用只探
+  // 剩余空位、不代表一次调度，不更新它。
+  // The queue snapshot (#395): the non-quiet scheduling call leaves the candidates neither running nor started for the
+  // metrics files; the quiet call inside prep only probes the remaining slots, stands for no scheduling pass, and doesn't update it.
+  if (!quiet) {
+    const started = new Set(picked.map((p) => p.id));
+    lastQueued = candidates.filter((c) => !running.has(String(c.number)) && !started.has(String(c.number))).map((c) => String(c.number));
+  }
   return picked;
 }
 
@@ -1512,7 +1568,7 @@ function recordIssueFailure(
  * terminal — no notification — so no notify here either.
  */
 function recordAuthDown(issueId: string, phase: string, reason: string) {
-  recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: "credential failure (agent auth)" });
+  recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: REASON.agentAuth });
 }
 
 function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }) {
@@ -1690,6 +1746,7 @@ function reopenRequestedRevisions() {
  * 标签顺序：先加 merging、再去 pr-open。中途崩了的票同时带两个标签，恢复循环会排除它，但这里的筛选
  * 不排除 merging，下一轮会把 pr-open 去掉补完；反过来先去 pr-open 的话，崩了会被 plan 重新实现。
  * 打 merging 失败时同理不去 pr-open（shouldRemovePrOpenOnResume），下一轮再试。
+ * 恢复前先认领（#405、ADR 0014）：打 merging、去 pr-open 也会被两个进程同时做；没认上就留给持有方，打 merging 失败时释放。
  * 列 main-broken 票出错时这一轮不恢复（fail-closed，和挡住时的判定同口径）。
  * The resume after main-broken was fixed (#86, ADR 0007 "Resume"): tickets with waiting-main + pr-open and no open
  * main-broken holding them go back to the merge flow — labelled merging, pr-open removed — and the merging-resume
@@ -1697,7 +1754,9 @@ function reopenRequestedRevisions() {
  * Label order: merging on first, pr-open off second. A ticket crashed in between carries both labels; the resume loop
  * skips it, but the filter here doesn't exclude merging, so the next pass finishes removing pr-open. Removing pr-open
  * first would let plan reimplement a crashed ticket. Likewise, if adding merging fails pr-open stays on
- * (shouldRemovePrOpenOnResume) and the next pass retries. A main-broken listing error skips resuming for the pass
+ * (shouldRemovePrOpenOnResume) and the next pass retries. The resume claims the ticket first (#405, ADR 0014): marking
+ * merging and removing pr-open are also done by both processes at once; a failed claim leaves the ticket to the holder,
+ * and a failed markMerging releases. A main-broken listing error skips resuming for the pass
  * (fail-closed, the same call the hold itself makes).
  */
 function resumeWaitingMain() {
@@ -1709,9 +1768,22 @@ function resumeWaitingMain() {
   const candidates = listIssues([LABEL.picked, LABEL.waitingMain, LABEL.prOpen], [LABEL.stuck]);
   const resumable = resumableWaitingMain(candidates, open.value).filter((n) => allowed(n) && !running.has(String(n)));
   for (const n of resumable) {
+    // 认领（#405、ADR 0014）：打 merging、去 pr-open 这两步仍会被两个进程同时做，先认领；没认上（被别的
+    // 进程持有或出错）就留给持有方。认领成功、恢复成功时不在这里释放：同一轮下面的 merging 恢复循环调
+    // start，开头的 claimTicket 被 claimed 集合短路放行，由 start 的 finally 释放。
+    // Claim first (#405, ADR 0014): marking merging and removing pr-open are still done by both processes at once, so
+    // claim before them; a failed claim (held elsewhere or an error) leaves the ticket to the holder. On a successful
+    // claim and recovery there is no release here: the merging-resume loop below calls start on the same pass, whose
+    // leading claimTicket short-circuits through the claimed set, and start's finally releases.
+    if (!claimTicket(String(n), true)) continue;
     // 打 merging 失败就不去 pr-open，下一轮再试：否则票只剩 picked，会被 plan 重新实现，带着 waiting-main 留下的新 PR 会被自动合并。
     // If adding merging failed, keep pr-open and retry next pass: otherwise plan would reimplement the ticket and a new PR left with waiting-main would be auto-merged.
-    if (!shouldRemovePrOpenOnResume(markMerging(String(n), true))) continue;
+    // 这时还要释放认领：票还带 pr-open，下面的 merging 恢复循环捡不到它，不释放的话认领会挂到 TTL 过期。
+    // Release the claim too: the ticket still carries pr-open, so the merging-resume loop below won't pick it up; without a release the claim hangs until the TTL passes.
+    if (!shouldRemovePrOpenOnResume(markMerging(String(n), true))) {
+      releaseTicket(String(n));
+      continue;
+    }
     const off = attempt(() => forge.removeLabel(String(n), LABEL.prOpen));
     if (!off.ok && !issueClosed(String(n)))
       console.warn(t(`  ⚠ 去掉 #${n} 的 ${LABEL.prOpen} 失败：`, `  ⚠ Removing ${LABEL.prOpen} from #${n} failed: `) + off.out.slice(0, 200));
@@ -1779,7 +1851,26 @@ function reportFlaky(issue: Issue, pr: string, gateOutput: string): { tickets: s
     const id = forge.createIssue({
       title, body: marker ? `${body}\n${marker}` : body, labels: [LABEL.flaky, LABEL.picked, LABEL.readyForAgent],
     });
-    return `#${id}`;
+    // 同一组的票开了不止一张（两个进程同时开票的竞态，#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、
+    // 评论注明重复；号小的一定留下——两边重新列票拿到同一组号码、算出的「要关的」集合一致（可能都去关同一
+    // 张，失败只警告）。PR 评论只报留下的那张，不指向已关掉的票。列票失败就跳过去重：同组两张票同时开着
+    // 不挡任何合并，下次出现会追加到其中一张上。
+    // More than one ticket open for the same group (two processes racing to open one, #405, ADR 0014 decision 3A):
+    // re-list, close the higher-numbered ones with a duplicate note; the lowest always survives — both sides re-list
+    // the same numbers and compute the same to-close set (they may both close the same one; failures only warn). The
+    // PR comment names only the survivor, never a closed one. A listing failure skips the dedup: two open tickets of
+    // one group hold no merges, and the next occurrence appends to one of them.
+    const same = attempt(() => forge.listOpenIssues([LABEL.flaky]));
+    if (!same.ok) return `#${id}`;
+    const group = same.value
+      .filter((i) => (marker ? i.body.includes(marker) : i.title === title))
+      .map((i) => i.number);
+    const min = group.length ? Math.min(...group) : Number(id);
+    for (const n of duplicatesToClose(group)) {
+      const close = attempt(() => forge.closeIssue(String(n), M.duplicateOf(String(min))));
+      if (!close.ok) console.warn(t(`  ⚠ 关重复的偶发失败票 #${n} 失败：`, `  ⚠ Closing duplicate flaky ticket #${n} failed: `) + close.out.slice(0, 200));
+    }
+    return `#${min}`;
   });
   return { tickets, deferred };
 }
@@ -1819,7 +1910,32 @@ type Reviewed = {
 };
 
 async function build(issue: Issue) {
+  // 自家票：开工前把关没有自己提交的旧分支，重置到最新 base（#414，根因与判断顺序见 ticket-branch.ts）；
+  // 外部 PR 分支照旧只走 syncExternalBranch。
+  // Our own ticket: guard the stale branch with no commits of its own before starting, resetting it to the latest
+  // base (#414; root cause and check order in ticket-branch.ts); external PR branches keep going through syncExternalBranch only.
   if (isExternal(issue)) await syncExternalBranch(issue);
+  else {
+    // 接手（#404）：分支在别的机器上开的、本机没有时先从远端取回（不抛错，远端没有这个分支就忽略），
+    // 否则建沙箱会从 base 新建本地分支，丢掉远端已有的提交，之后推送也被 lease 拒掉；取回后
+    // resetStaleBranch 看到只剩有提交的远端分支、判 absent，库按远端跟踪 ref 建本地分支（ticket-branch.ts
+    // 头注释）。恢复 merging 的同类取回见 resumeMerging。
+    // Takeover (#404): when the branch was started on another machine and is missing locally, fetch it from the remote
+    // first (no throwing; a branch absent remotely is ignored) — otherwise the sandbox creates the local branch from the
+    // base, losing the remote's commits, and the later push gets rejected by the lease; after the fetch resetStaleBranch
+    // sees only a commit-carrying remote branch and says absent, and the library builds the local branch off the
+    // remote-tracking ref (ticket-branch.ts header). The merging-resume fetch does the same (resumeMerging).
+    if (!trySh("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${issue.branch}`]).ok) {
+      await gitRemote(["fetch", REMOTE, issue.branch]);
+    }
+    if (resetStaleBranch(issue.branch, BASE_REF, REMOTE) === "reset")
+      console.log(
+        t(
+          `  ↻ #${issue.id} 的分支没有自己的提交，已重置到 ${BASE_REF}`,
+          `  ↻ Branch of #${issue.id} had no commits of its own; reset to ${BASE_REF}`,
+        ),
+      );
+  }
   const { env, tenants } = await testEnv(issue.id);
   // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
   // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
@@ -2023,7 +2139,7 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
   // 不能沿用；上面读不到评论 / HEAD 的 return undefined 不清标记，不写。
   // The marker not matching HEAD is about to be cleared: record one incomplete event first (S09b, #274) — the marker names
   // a commit that isn't the current HEAD, so the review verdict can't carry over; the return above (unreadable comments / HEAD) keeps the state and writes nothing.
-  recordIssueFailure(undefined, { issue: issue.id, phase: "resume", class: "incomplete", reason: "reviewed marker mismatch with HEAD" });
+  recordIssueFailure(undefined, { issue: issue.id, phase: "resume", class: "incomplete", reason: REASON.reviewedMismatch });
   clearReviewed(issue);
   return undefined;
 }
@@ -2507,6 +2623,98 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
 async function pushIfAhead(issue: Issue) {
   const ahead = trySh("git", ["rev-list", "--count", `${BASE_REF}..${issue.branch}`]);
   if (ahead.ok && Number(ahead.out) > 0) await pushBranch(issue);
+}
+
+// 认领（#370、ADR 0014）：范围重叠的两台机器同时看上同一张票时，靠票上的认领评论保证只有一台开工。
+// 只在设了范围时启用（ADR 0014），没设范围时单人使用、行为不变。认领者不带 pid（claim.ts），
+// 同一台机器同一个 clone 重启后还认得是自己的。过期时长 = 单票时长上限 + 30 分钟；持有方被 kill -9 后认领
+// 过期，别的控制进程认领即接手（评论写明接手了谁并代发释放，#404）。
+// Claims (#370, ADR 0014): when two machines with overlapping scopes go for the same ticket, a claim comment on it makes
+// sure only one starts. Enabled only with a scope set (ADR 0014); a single user without a scope keeps the old behavior.
+// The claimant carries no pid (claim.ts), so the same machine, same clone still recognises its own claim after a restart.
+// TTL = the per-ticket cap + 30 minutes; after the holder is killed with kill -9 and the claim expires, another
+// controller's claim takes the ticket over (a comment says whose claim and releases it on their behalf, #404).
+const CLAIMANT = claimant(hostname(), resolve(process.cwd()));
+const CLAIM_TTL_MS = claimTtlMs(TIMEOUTS.ticketS);
+const claimed = new Set<string>();
+
+/**
+ * 开工前认领（#370、ADR 0014）：发认领评论后重读全部评论，最早一条有效认领是别人的就放弃这张票、
+ * 并按 ADR 0014 补发一条自己的释放（输了不释放会把坑占到 TTL 过期）。认领排在别人的过期认领后面时即接手
+ * （#404）：评论写明接手了谁、何时认领，并代发对方的 release。没设范围时不认领；本进程已持有的直接放行；
+ * 任一步出错都按放弃处理（fail-closed：取不到评论时不能放行开工），认领评论已发出的再尽力补发释放。quiet 压掉「已被认领」日志（恢复 merging 的循环每轮都跑）。
+ * Claim before starting (#370, ADR 0014): post the claim comment, re-read all comments, and give up on the ticket when the
+ * earliest live claim is someone else's — posting a release of one's own per ADR 0014 (losing without releasing would squat
+ * on the ticket until the TTL passes). Landing behind someone's expired claim means taking it over (#404): a comment names
+ * whose claim it was, when it was posted, and releases it on their behalf. No claiming without a scope; tickets this process already holds pass straight through;
+ * any step failing counts as giving up (fail-closed: unreadable comments must not admit work), with a best-effort release when the
+ * claim comment was already posted. quiet silences the taken log
+ * (the merging-resume loop runs every pass).
+ */
+function claimTicket(id: string, quiet = false): boolean {
+  if (SCOPE === undefined) return true;
+  if (claimed.has(id)) return true;
+  // 认领评论已发出、还没释放：之后任一步出错时要补发释放，否则票上留着认领又没进 claimed，别人要等 TTL 过了才能做。
+  // The claim comment is out and not yet released: if a later step fails, post a release, or the claim stays on the ticket
+  // without being in claimed and others have to wait out the TTL.
+  let posted = false;
+  const r = attempt((): boolean => {
+    forge.commentIssue(id, `${claimMarker(CLAIMANT, new Date().toISOString())}\n\n${M.claimed}`);
+    posted = true;
+    const bodies = forge.issueComments(id).filter((c) => isTrustedAuthor(c.author)).map((c) => c.body);
+    const now = Date.now();
+    const decision = claimDecision(bodies, CLAIMANT, now, CLAIM_TTL_MS);
+    if (decision.kind === "taken") {
+      if (!quiet) console.log(M.claimTaken(id, decision.by));
+      forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`);
+      posted = false;
+      return false;
+    }
+    // 接手（#404）：本机的认领排在了别人的过期认领后面——评论写明接手了谁、何时认领，并代对方发 release
+    // （这条过期认领从判定里消失，以后的认领者不会重复报接手；RELEASE_RE 只看 by=）。失败只警告：过期认领
+    // 本来就不挡人，接手照常开工。
+    // Takeover (#404): our claim landed behind someone's expired one — a comment says whose claim we took over and when
+    // they posted it, plus a release on their behalf (the expired claim vanishes from the decision so later claimers don't
+    // report the takeover again; RELEASE_RE only looks at by=). Failures only warn: an expired claim blocks nobody, so the
+    // takeover proceeds either way.
+    const over = takenOver(bodies, CLAIMANT, now, CLAIM_TTL_MS);
+    if (over) {
+      const c = attempt(() => forge.commentIssue(id, `${releaseMarker(over.by)}\n\n${M.claimTakenOver(over.by, over.at)}`));
+      if (!c.ok) console.warn(t(`  ⚠ #${id} 接手评论没发出去：`, `  ⚠ #${id}: couldn't post the takeover comment: `) + c.out.slice(0, 200));
+    }
+    claimed.add(id);
+    return true;
+  });
+  if (!r.ok) {
+    console.warn(t(`  ⚠ #${id} 认领没发成，本轮跳过：`, `  ⚠ #${id}: couldn't post the claim; skipping this pass: `) + r.out.slice(0, 200));
+    // 认领评论已发出时尽力补发释放（ADR 0014：放弃要发释放标记）；失败只警告，仍按放弃返回（fail-closed）。
+    // When the claim comment is already out, try to post a release (ADR 0014: giving up posts a release); failures only warn,
+    // and we still give up (fail-closed).
+    if (posted) {
+      const rel = attempt(() => forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`));
+      if (!rel.ok) console.warn(t(`  ⚠ #${id} 释放认领的评论没发出去：`, `  ⚠ #${id}: couldn't post the claim-release comment: `) + rel.out.slice(0, 200));
+    }
+    return false;
+  }
+  return r.value;
+}
+
+/**
+ * 结束时释放认领（#370、ADR 0014）：所有出口都要释放——实现结束（start 的 finally）、prep 结束（含拆票、stuck、
+ * 限额 / 认证 break 这些不开工的出口）。没设范围、或本进程没持有这张票时什么都不做；票已关闭就不发评论（人已收尾，
+ * 留着只会打扰）；失败只警告，不影响票本身的出口。
+ * Release the claim on the way out (#370, ADR 0014): every exit releases — the implementation's end (start's finally) and
+ * prep's end (including the split / stuck / limit / auth exits that never start work). Nothing happens without a scope or
+ * when this process doesn't hold the ticket; a closed ticket gets no comment (a human already wrapped it up — a leftover
+ * would only be noise); failures only warn and never disturb the ticket's own exit.
+ */
+function releaseTicket(id: string): void {
+  if (SCOPE === undefined || !claimed.has(id)) return;
+  claimed.delete(id);
+  if (issueClosed(id)) return;
+  const r = attempt(() => forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`));
+  if (r.ok) console.log(t(`  ○ #${id} 已释放认领`, `  ○ #${id}: claim released`));
+  else console.warn(t(`  ⚠ #${id} 释放认领的评论没发出去：`, `  ⚠ #${id}: couldn't post the claim-release comment: `) + r.out.slice(0, 200));
 }
 
 /**
@@ -3120,6 +3328,10 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   trySh("git", ["branch", "-D", issue.branch]);
   console.log(t(`  ✓ #${issue.id} 已合并（PR #${pr}）`, `  ✓ #${issue.id} merged (PR #${pr})`));
   noteMerged(tier);
+  // 合并成功记进本地 merges.jsonl（#395）：merged24h 从这里算；rebase 后的合并也走这条尾路，不漏记。追加失败只警告。
+  // Record the successful merge in local merges.jsonl (#395): merged24h is derived from it; merges after a rebase flow
+  // through this same tail, so they aren't missed. An append failure only warns.
+  appendMerge(process.cwd(), { issue: issue.id, pr, at: new Date().toISOString() });
   return "merged";
 }
 
@@ -3389,11 +3601,13 @@ async function runMainFullCheck() {
     : `${M.mainBrokenNoHistory}\n${trySh("git", ["log", "--oneline", "-n", "20", sha]).out}`;
   const summary = `\`\`\`\n${gate.stdout.slice(-3000)}\n\`\`\``;
   const open = forge.listOpenIssues([LABEL.mainBroken]);
-  if (open[0]) {
-    forge.commentIssue(String(open[0].number), M.mainBrokenAgain(short, summary));
-    console.log(t(`  🛡 main 兜底完整测试失败：${short}，已记在 #${open[0].number}`, `  🛡 Fallback full run on main failed: ${short}, recorded on #${open[0].number}`));
+  // 取号最小的那张，不依赖 forge 返回的顺序。 / Take the lowest-numbered one, not whatever order the forge returns.
+  const existing = open.map((i) => i.number).sort((a, b) => a - b)[0];
+  if (existing !== undefined) {
+    forge.commentIssue(String(existing), M.mainBrokenAgain(short, summary));
+    console.log(t(`  🛡 main 兜底完整测试失败：${short}，已记在 #${existing}`, `  🛡 Fallback full run on main failed: ${short}, recorded on #${existing}`));
     // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
-    void notifier({ event: "mainBroken", issue: String(open[0].number), url: forge.issueUrl?.(String(open[0].number)), reason: short });
+    void notifier({ event: "mainBroken", issue: String(existing), url: forge.issueUrl?.(String(existing)), reason: short });
     return;
   }
   attempt(() => forge.ensureLabel(LABEL.mainBroken, "d73a4a", M.mainBrokenLabelDesc));
@@ -3402,9 +3616,28 @@ async function runMainFullCheck() {
     body: project.texts.mainBrokenIssueBody({ sha, summary, commits }),
     labels: [LABEL.mainBroken, LABEL.picked, LABEL.readyForAgent],
   });
-  console.log(t(`  🛡 main 兜底完整测试失败：${short}，已开票 #${id}`, `  🛡 Fallback full run on main failed: ${short}, opened #${id}`));
+  // 两个进程同时判定 main 坏了、各开了一张票（#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、评论注明
+  // 重复；号小的一定留下——两边算出的「要关的」集合一致（可能都去关同一张，失败只警告）。计数在各自本地
+  // 文件里、不试图共享，靠事后去重收敛。日志和通知报留下的那张。列票失败就跳过去重：两张 main-broken 票
+  // 同时开着互不挡合并（ADR 0007）。
+  // Both processes judged main broken and each opened a ticket (#405, ADR 0014 decision 3A): re-list, close the
+  // higher-numbered ones with a duplicate note; the lowest always survives — both sides compute the same to-close set
+  // (they may both close the same one; failures only warn). The counter lives in each machine's local file with no
+  // sharing attempted; the post-open dedup converges instead. The log and the notification name the survivor. A
+  // listing failure skips the dedup: two open main-broken tickets hold no merges (ADR 0007).
+  const relist = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
+  let keep = id;
+  if (relist.ok) {
+    const numbers = relist.value.map((i) => i.number);
+    if (numbers.length) keep = String(Math.min(...numbers));
+    for (const n of duplicatesToClose(numbers)) {
+      const close = attempt(() => forge.closeIssue(String(n), M.duplicateOf(keep)));
+      if (!close.ok) console.warn(t(`  ⚠ 关重复的 main-broken 票 #${n} 失败：`, `  ⚠ Closing duplicate main-broken ticket #${n} failed: `) + close.out.slice(0, 200));
+    }
+  }
+  console.log(t(`  🛡 main 兜底完整测试失败：${short}，已开票 #${keep}`, `  🛡 Fallback full run on main failed: ${short}, opened #${keep}`));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
-  void notifier({ event: "mainBroken", issue: id, url: forge.issueUrl?.(id), reason: short });
+  void notifier({ event: "mainBroken", issue: keep, url: forge.issueUrl?.(keep), reason: short });
 }
 
 // ---------------------------------------------------------------------------
@@ -3627,7 +3860,10 @@ function onAuthCapped() {
  * 一张票独立跑完 build → 落地，做完就让出空位，不等同批的其他票。
  * One ticket runs build → land on its own and frees its slot when done, without waiting for others in the same batch.
  */
-function start(issue: Issue, resume = false) {
+function start(issue: Issue, resume = false, quiet = false): boolean {
+  // 开工前认领（#370、ADR 0014）：恢复 merging 的 resume 也一样要认领。被别人认领时返回 false，这张票本轮不开工。
+  // Claim before starting (#370, ADR 0014): resuming a merge claims too. Someone else's claim returns false and the ticket doesn't start this pass.
+  if (!claimTicket(issue.id, quiet)) return false;
   running.set(issue.id, issue);
   // 取消控制器随票建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
   // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
@@ -3674,7 +3910,7 @@ function start(issue: Issue, resume = false) {
     // are unaffected; their request file is deleted by the scan timer once the ticket frees its slot.
     if (!resume && cancels.get(issue.id)?.signal.aborted && outcome?.status === "rejected") {
       const local = readDeliveryState(process.cwd(), issue.id);
-      recordIssueFailure(outcome.reason, { issue: issue.id, phase: local?.phase ?? "build", class: "cancelled", reason: "cancel 命令", state: local });
+      recordIssueFailure(outcome.reason, { issue: issue.id, phase: local?.phase ?? "build", class: "cancelled", reason: REASON.cancelCommand, state: local });
       if (local !== null) {
         saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
         // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
@@ -3719,12 +3955,18 @@ function start(issue: Issue, resume = false) {
       console.error(t(`  ✗ #${issue.id} 出错：`, `  ✗ #${issue.id} error: `) + errorLine(e));
     })
     .finally(() => {
+      // 结束释放认领（#370、ADR 0014）：同步、不 await，在锁外执行也没问题（prep 持的宿主机锁这时已让出）。
+      // Release the claim on the way out (#370, ADR 0014): synchronous, never awaited — safe even outside the host lock (prep's lock is already released by now).
+      releaseTicket(issue.id);
       running.delete(issue.id);
       // 取消控制器随票清掉（S10c，#280）：map 不留已结束票的条目。 / Drop the cancel controller with the ticket (S10c, #280): the map keeps no entry for a finished ticket.
       cancels.delete(issue.id);
       console.log(t(`  ⇢ #${issue.id} 让出空位（还有 ${running.size} 张在做）`, `  ⇢ #${issue.id} freed its slot (${running.size} still running)`));
       signalSlotFreed();
     });
+  // 认领成功即算开工：后面的 build / 落地都在上面的异步链里各自兜错，不会抛到这里。
+  // A successful claim counts as started: build / landing above guard their own errors inside the async chain and never throw here.
+  return true;
 }
 
 /**
@@ -3815,6 +4057,12 @@ async function schedule(): Promise<ScheduleResult> {
       continue;
     }
     if (prepTried.get(issue.number) === issue.updatedAt) continue;
+    // 开工前认领（#370、ADR 0014）：被别人认领的票本轮不 prep、也不写 prepTried（这张票本进程没动过）。
+    // 认领到下面 runAgent 之间不能再出现别的 continue，否则认领了不跑、白占一张。
+    // Claim before prepping (#370, ADR 0014): a ticket claimed by someone else is neither prepped nor recorded in
+    // prepTried this pass (this process never touched it). No other continue may appear between the claim and runAgent
+    // below, or the ticket would be held without being worked on.
+    if (!claimTicket(String(issue.number))) continue;
     console.log(`Prep #${issue.number}: ${issue.title}`);
     try {
       // 丢弃的数组：prep 用量落地时从 usage.jsonl 读回（可能是上一次进程跑的）。 / Discarded array: prep usage is read back from usage.jsonl on landing (it may have run in an earlier process).
@@ -3862,7 +4110,7 @@ async function schedule(): Promise<ScheduleResult> {
         if (limit) {
           // 撞用量限额记一条事件（S09b，#274，本票 decided 评论）：和花费超限同是配额类，归 resource、notify 带 limited。
           // Hitting the usage limit records one event (S09b, #274, this ticket's decided comment): a quota like the spend cap, so resource, with limited as the notify.
-          recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: "usage limit", notify: "limited" });
+          recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: REASON.usageLimit, notify: "limited" });
           const until = new Date(limit.until).toLocaleString();
           console.log(t(`  ⏸ prep #${issue.number} 撞上用量限额，${limit.why}${until} 前不再 prep`, `  ⏸ prep #${issue.number} hit the usage limit; ${limit.why}no more prep until ${until}`));
           prepLimitedUntil = limit.until;
@@ -3896,6 +4144,12 @@ async function schedule(): Promise<ScheduleResult> {
         console.error(t(`  ✗ prep #${issue.number} 出错：`, `  ✗ prep #${issue.number} error: `) + errorLine(e) + t(`（详情见 ${ERROR_LOG}）`, ` (details in ${ERROR_LOG})`));
       }
     } finally {
+      // prep 结束释放认领（#370、ADR 0014）：放 finally 才能覆盖所有出口——正常结束、拆票、stuck（花费 / 时长超限）、
+      // 限额 break、认证失效 break 和普通错误，都先释放再离开。放在 endorseSplitChildren 之前：背书抛错也不把认领带出去。
+      // Release the claim when prep ends (#370, ADR 0014): only a finally covers every exit — normal end, splitting,
+      // stuck (spend / time cap), the limit break, the auth break and ordinary errors all release before leaving.
+      // Before endorseSplitChildren so an endorsement error can't carry the claim out of the loop.
+      releaseTicket(String(issue.number));
       // prep 会话结束后给拆出的子票背书（#198，endorseSplitChildren）。放 finally 而不是 catch 之后：
       // catch 里撞用量限额和认证失效的两个分支会 break，跳过循环体后面的代码，这时子票可能已经开好，
       // 背书就漏了；finally 在 break 之前执行。
@@ -3915,7 +4169,11 @@ async function schedule(): Promise<ScheduleResult> {
   // pr-open, or the previous resume was interrupted before the label came off, #119); it takes the forced-rebase path.
   for (const issue of listIssues([LABEL.picked, LABEL.merging], [LABEL.prOpen, LABEL.stuck]).sort(byUrgency)) {
     if (!allowed(issue.number) || running.has(String(issue.number))) continue;
-    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true);
+    // 恢复 merging 同样要认领（#370）：resume 跳过认领是 f9f96e5 旧实现的漏洞。这个循环每轮都跑，
+    // 传 quiet 压掉「已被认领」日志，免得每轮刷屏。
+    // Resuming a merge claims too (#370): skipping the claim on resume was the old f9f96e5 implementation's flaw.
+    // This loop runs every pass, so quiet is passed to keep the taken log from spamming every round.
+    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true, true);
   }
 
   // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选
@@ -3944,11 +4202,55 @@ async function schedule(): Promise<ScheduleResult> {
     if (split.length > 0) console.log(t(`拆出了子票 ${children.join("、")}，马上 prep。`, `Split off ${children.join(", ")}; prepping them now.`));
     return { started: 0, split: split.length > 0 && prepLimitedUntil === undefined, prepLimitedUntil };
   }
+  let started = 0;
   for (const issue of issues) {
+    // 认领成功才打「开工」日志、才数进 started（#370）：被别人认领的票本轮不开工，留给认领它的那台。
+    // The start log and the started count come only after a successful claim (#370): a ticket claimed by someone else
+    // doesn't start this pass and stays with whoever claimed it.
+    if (!start(issue)) continue;
     console.log(`  ${t("开工", "Starting")} #${issue.id}: ${issue.title} → ${issue.branch}`);
-    start(issue);
+    started += 1;
   }
-  return { started: issues.length, split: false, prepLimitedUntil };
+  return { started, split: false, prepLimitedUntil };
+}
+
+/**
+ * SANDCASTLE_ONLY 指定票当前的状态（#388）：已关闭看 issueState（查询出错按 open，missing / 没 prep、被可信
+ * 作者过滤挡住等都不算「要人处理」，归 waiting）；stuck 按标签；等人合并 = 有 open PR 且不在等 main 修好
+ * （ADR 0007：等 main 修好属于继续等）；在跑 / 等 CI 看 running。查不到的信息（标签、PR 查询出错）一律按
+ * waiting 算：宁可多空转到 maxIdlePolls，也不提前结束还有机会自己往下走的运行（票上 sandcastle:decided 评论选了 A）。
+ * The current state of each ticket named in SANDCASTLE_ONLY (#388): closed via issueState (a failed lookup counts as
+ * open; missing / not prepped / held by the trusted-author filter isn't human work and lands in waiting); stuck via its
+ * label; awaiting merge = an open PR without waiting-for-main (ADR 0007: waiting for main to be fixed counts as still
+ * waiting); running / waiting for CI via running. Unavailable information (a failed label or PR lookup) always counts
+ * as waiting: better to idle up to maxIdlePolls than end a run that could still progress on its own (choice A in the
+ * ticket's sandcastle:decided comment).
+ */
+function onlyStates(): ReadonlyMap<number, OnlyState> {
+  const states = new Map<number, OnlyState>();
+  const withLabel = (label: string): Set<number> | null => {
+    const r = attempt(() => forge.listOpenIssues([label]));
+    return r.ok ? new Set(r.value.map((i) => i.number)) : null;
+  };
+  const stuck = withLabel(LABEL.stuck);
+  const waitingMain = withLabel(LABEL.waitingMain);
+  // 名字与 allowed 一致去掉开头的 #；有认不出的名字就返回空 Map（onlyStop 判 undefined），这一轮不退出，不静默漏票。
+  // Names drop a leading # like allowed; an unparsable name returns an empty Map (onlyStop says undefined) so this
+  // pass doesn't exit, instead of silently dropping a ticket.
+  const numbers = onlyTicketNumbers(ONLY);
+  if (numbers === undefined) return states;
+  for (const n of numbers) {
+    if (issueState(n) === "closed") states.set(n, { kind: "closed" });
+    else if (running.has(String(n))) states.set(n, { kind: "waiting" });
+    else if (stuck?.has(n)) states.set(n, { kind: "stuck" });
+    else if (waitingMain?.has(n)) states.set(n, { kind: "waiting" });
+    else {
+      const pr = attempt(() => prFor(n));
+      if (pr.ok && pr.value) states.set(n, { kind: "awaitingMerge", pr: pr.value.id });
+      else states.set(n, { kind: "waiting" });
+    }
+  }
+  return states;
 }
 
 // 有空位就调度一次；然后等「有票做完」或「过了 POLL_INTERVAL_MS」，先到哪个算哪个。
@@ -4034,6 +4336,12 @@ onInterrupt(
   (inProgress, signal) => {
     for (const id of inProgress) recordIssueFailure(signal, { issue: id, phase: "interrupt", class: "cancelled" });
   },
+  // Ctrl-C / SIGTERM 退出前发一条 exited（#398）：onInterrupt 里先 await 它再退出（capWait 封顶 10 秒、第二次
+  // 信号不等），原因写明信号和退出时还在进行中的票。notifier 从不 reject，重试一次最坏约 25 秒，靠封顶兜住。
+  // Before exiting on Ctrl-C / SIGTERM one exited goes out (#398): onInterrupt awaits it first (capped at 10 s by
+  // capWait, a second signal doesn't wait), the reason naming the signal and the tickets still in progress. The
+  // notifier never rejects, but one retry can take ~25 s at worst — the cap covers that.
+  (signal, inProgress) => notifier({ event: "exited", reason: M.notifyExitedSignal(signal, inProgress) }),
 );
 // 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的票」），
 // 再删掉本仓库上次运行留下的容器（主进程被 SIGKILL、运行中途 podman 挂掉时库来不及删）。持有运行锁，这时本仓库的容器全是孤儿；别的仓库的不碰。
@@ -4149,9 +4457,18 @@ let runningServices: RunningServices | undefined; // 留给 S07c（每票租户�
 // 每轮预检（#62 之二）量磁盘的路径：容器存储的 GraphRoot 启动时取一次（每轮都起 podman info 太贵），之后循环里复用。
 // The paths the per-pass preflight (#62 part 2) measures: the container storage's GraphRoot is fetched once at startup (a podman info every pass would cost too much) and reused in the loop.
 const containerStore = project.customSandbox ? null : containerStorePath();
+/**
+ * 宿主机磁盘检查（#388 第 6 项）：量当前目录和容器存储的 GraphRoot，阈值取 project.preflight.minFreeGb。
+ * 启动警告和每轮预检两处共用，参数表只写这一份。
+ * The host disk check (#388 item 6): measures the working directory and the container storage's GraphRoot, per
+ * project.preflight.minFreeGb. Shared by the startup warning and the per-pass preflight; the argument list lives here once.
+ */
+function hostDiskProblems(): DiskResult[] {
+  return diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs());
+}
 // 「量不到」的磁盘不挡运行（#62 上定的）：只在启动时警告这一次，循环里的预检只认「不够」。
 // An unmeasurable disk doesn't block the run (decided on #62): warned only this once at startup; the loop's preflight counts only "low".
-for (const d of diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs())) {
+for (const d of hostDiskProblems()) {
   if (d.status === "unknown")
     console.warn(`  ⚠ ${t(`${d.path} 剩余空间量不到：${d.error}（不挡运行）`, `${d.path}: free space couldn't be measured: ${d.error} (doesn't block the run)`)}`);
 }
@@ -4212,7 +4529,34 @@ let scheduleFailures = 0;
 // 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一张子票会读这个状态。
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
 let preflightFailed: string | undefined;
+// 磁盘告警上一轮的去重文本（alerts.ts，#397）：文本变了才发 diskLow。单独记、不复用 preflightFailed——
+// 那是按全部预检问题的文本去重的，混着凭据 / 平台登录的问题，磁盘告警要只认自己。
+// The disk alert's previous dedup text (alerts.ts, #397): diskLow goes out only when the text changes. Tracked
+// separately from preflightFailed — that dedupes by the full preflight problem text, which mixes in credential and
+// forge-login problems, while the disk alert must track only its own.
+let lastDiskAlert: string | undefined;
+// 当天 token 合计上一轮是否已到上限（alerts.ts，#397）：从没到变成到的那一轮发 budget。
+// Whether today's token total was over the day cap last pass (alerts.ts, #397): budget goes out on the pass entering the cap.
+let lastDayCapHit = false;
 let everStarted = false; // 这次运行开工过票没有 / whether this run ever started a ticket
+// 结束方式（#398 的 exited 通知）：SANDCASTLE_ONLY 的票都交给人时是 "only"，正常走完循环是 undefined
+//（再按 everStarted 分「全部完成 / 空转」）。 / How the run ended (the exited notice, #398): "only" when every
+// SANDCASTLE_ONLY ticket is with a human, undefined for the normal loop end (everStarted then splits done / idle).
+let endedBy: "only" | undefined;
+/**
+ * 写一份指标快照（#395）：collectMetrics 按设计缺文件坏行都不抛，这里再包一层 try/catch 兜住意料外的读错，
+ * 只警告、不挡调度（writeMetrics 内部对写失败同样只警告）。
+ * Write one metrics snapshot (#395): collectMetrics by design never throws on missing files or broken lines; this
+ * extra try/catch backs up unexpected read errors, warning only and never blocking scheduling (writeMetrics itself
+ * also only warns on write failures).
+ */
+function writeMetricsPass(): void {
+  try {
+    writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued }));
+  } catch (e) {
+    console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300));
+  }
+}
 for (let pass = 1; ; pass++) {
   // 日志轮转（#155）：每轮开头清一次（删过期 .log、按大小轮转 errors.log），失败只警告、不挡这一轮。
   // Log rotation (#155): prune at the top of each pass (expired .log removed, errors.log rotated by size); a failure only warns and never blocks the pass.
@@ -4233,22 +4577,39 @@ for (let pass = 1; ; pass++) {
     // 会话中途认证失效的标志（#62 之三）先看能不能清：凭据换过或等满 30 分钟就清掉（prep 置的标志没有 onUp 去清，靠这里）；还在的话并进预检问题，同样暂停开新会话。
     // First see whether the mid-session auth-failure flag (#62 part 3) can be cleared: gone once the credentials changed or the 30 minutes elapsed (a flag set by prep has no onUp; this is what clears it); while set it joins the preflight problems and pauses new sessions the same way.
     if (agentAuthDown !== undefined && authRecovered(agentAuthDown, credentialsFingerprint(), Date.now())) agentAuthDown = undefined;
+    // 磁盘结果先存局部变量再交给预检：alerts.ts 的 diskLow 告警用同一份结果拼去重文本，不重量一遍。
+    // The disk results go into a local first, then to the preflight: alerts.ts's diskLow alert builds its dedup text from the same results instead of measuring again.
+    let passDisk: DiskResult[] = [];
     const problems = preflightProblems({
       checkAccess: () => forge.checkAccess(),
       missingCredentials,
-      disk: () => diskProblems([process.cwd(), ...(containerStore ? [containerStore] : [])], project.preflight.minFreeGb * 1024 ** 3, machineAwareStatfs()),
+      disk: () => {
+        passDisk = hostDiskProblems();
+        return passDisk;
+      },
     });
     if (agentAuthDown !== undefined) problems.push({ reason: authReasonLine(agentAuthDown.reason), fix: authFixLine() });
     // 当天 token 合计到上限（#152）也并进预检问题：本轮不调度、不打 stuck、不算空转，过了本地 0 点下一轮自然恢复（恢复的那轮打「预检通过」）。
     // reason 用固定文本、不放已用 / 上限这类会变的数字：preflightFailed 按文本去重，带数字会每轮重打一遍。
     // The day token cap reached (#152) joins the preflight problems too: no scheduling this pass, no stuck label, no idle counting, and the next pass after local midnight recovers on its own (printing "preflight passed" above).
     // The reason is fixed text without varying numbers like the spend or the cap: preflightFailed dedupes by text, and numbers would re-print every pass.
-    if (dayCapHit() !== undefined) {
+    const dayHit = dayCapHit() !== undefined;
+    if (dayHit) {
       problems.push({
         reason: t("当天 token 合计已到上限（spendLimit.dayTokens），本地 0 点后恢复", "Today's token total is over the day cap (spendLimit.dayTokens); it recovers after local midnight"),
         fix: t("等到次日，或调大 spendLimit.dayTokens", "Wait until tomorrow, or raise spendLimit.dayTokens"),
       });
     }
+    // 「需要人管」的运行级告警（#397，alerts.ts）：判断放在预检 continue 之前——磁盘不足、当天上限正是预检
+    // 不通过的原因，那一轮也要能发出去；两类都不带 issue（不属于某张票）。
+    // Run-level "needs a human" alerts (#397, alerts.ts): decided before the preflight continue — low disk and the
+    // day cap are exactly what fails the preflight, so their passes must still send; neither carries an issue (no ticket).
+    const diskText = diskAlertText(passDisk);
+    const diskReason = diskAlert(lastDiskAlert, diskText);
+    if (diskReason !== undefined) void notifier({ event: "diskLow", reason: diskReason });
+    lastDiskAlert = diskText; // 问题消失时置回 undefined，下次再出现会再发 / undefined again once the problem is gone, so the next appearance sends again
+    if (dayCapAlert(lastDayCapHit, dayHit)) void notifier({ event: "budget", reason: M.notifyDayCap });
+    lastDayCapHit = dayHit;
     if (problems.length > 0) {
       const text = problems.map((p) => `${p.reason}\n${p.fix}`).join("\n");
       if (text !== preflightFailed)
@@ -4298,6 +4659,12 @@ for (let pass = 1; ; pass++) {
       const step = scheduleFailStep(scheduleFailures);
       if (step.stop) throw e;
       scheduleFailures = step.next;
+      // 连续第 SCHEDULE_FAIL_MAX - 1 轮时先叫人来看（#397，alerts.ts）：下一轮再失败就结束运行、发 crashed；
+      // 不带 issue（不属于某张票）。
+      // At SCHEDULE_FAIL_MAX - 1 passes in a row the human gets a heads-up first (#397, alerts.ts): one more failed
+      // pass ends the run and sends crashed; no issue (no single ticket).
+      if (scheduleFailAlert(step.next, SCHEDULE_FAIL_MAX))
+        void notifier({ event: "scheduleFailing", reason: M.notifyScheduleFailing(step.next, SCHEDULE_FAIL_MAX) });
       console.warn(
         t(
           `  ⚠ 调度轮撞上临时错误，重试用完，本轮跳过（连续 ${step.next}/${SCHEDULE_FAIL_MAX}）`,
@@ -4309,6 +4676,7 @@ for (let pass = 1; ; pass++) {
     }
     // 任一轮成功计数清零（#293 之二）。 / Any successful pass resets the count (#293 part 2).
     scheduleFailures = 0;
+    writeMetricsPass(); // 每轮调度后写指标快照（#395） / a metrics snapshot after each scheduling pass (#395)
     if (r.split) continue;
     if (running.size > 0 || r.started > 0) {
       idlePolls = 0;
@@ -4320,13 +4688,21 @@ for (let pass = 1; ; pass++) {
       await sleepUntil(r.prepLimitedUntil);
       continue;
     } else {
+      // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的票还会自己往下走，
+      // 只有指定票全部进入需要人处理的状态才立即结束（等人合并的写明 PR 号）；否则照常按 maxIdlePolls 空转计数。
+      // SANDCASTLE_ONLY (#388): one idle pass doesn't mean done — tickets waiting for CI, a blocker or main to be
+      // fixed can still progress on their own; the run ends at once only when every named ticket is in a human's
+      // hands (awaiting merge naming its PR); otherwise idle polls keep counting per maxIdlePolls.
+      const onlyExit = onlyMode ? onlyStop(onlyStates()) : undefined;
+      if (onlyExit !== undefined) {
+        console.log(onlyExit);
+        endedBy = "only";
+        break;
+      }
       idlePolls++;
-      if (idleStop(idlePolls, idleLimit(ONLY.size, MAX_ITERATIONS))) {
+      if (idleStop(idlePolls, MAX_ITERATIONS)) {
         console.log(
-          ONLY.size > 0 ? t(
-            `指定的票（${[...ONLY].map((n) => `#${n}`).join("、")}）都做完了，或在等人合并 / 处理，结束运行。`,
-            `The named tickets (${[...ONLY].map((n) => `#${n}`).join(", ")}) are done or waiting for a human (merge or action); stopping.`,
-          ) : t(
+          t(
             `没有可以开工的票（都在等 blocker、等人审 PR，或需要人处理），连续空转 ${idlePolls} 次，结束运行。`,
             `No tickets can start (all waiting on blockers, PR reviews, or a human); ${idlePolls} idle polls in a row, stopping.`,
           ),
@@ -4342,6 +4718,11 @@ for (let pass = 1; ; pass++) {
         ),
       );
     }
+  } else {
+    // 空位全满、这轮不调度（#395）：指标照写——running 会变（沙箱里的票自己在走），队列沿用上一轮的 lastQueued。
+    // Every slot taken, no scheduling this pass (#395): metrics are still written — running changes (sandboxed tickets
+    // progress on their own) — with the previous pass's lastQueued as the queue.
+    writeMetricsPass();
   }
   await waitForSlotOrPoll(POLL_INTERVAL_MS);
 }
@@ -4366,6 +4747,13 @@ console.log(
       )
     : `\n${idleSummary(waitingOn, LABEL)}`,
 );
+// 正常结束也发一条 exited（#398）：capWait 封顶 10 秒——notifier 重试最坏约 25 秒，不能拖住退出；
+// 原因按结束方式写明（全部完成 / 连续空转 / 指定的票都已交给人）。baseline 分支（SANDCASTLE_BASELINE）
+// 不是运行循环，不发。
+// The normal end also sends one exited (#398): capped at 10 s by capWait — a notifier retry can take ~25 s at
+// worst and must not hold the exit; the reason names how the run ended (all done / idle cap / named tickets with
+// a human). The baseline branch (SANDCASTLE_BASELINE) isn't the run loop and sends nothing.
+await capWait(notifier({ event: "exited", reason: M.notifyExitedEnd(endedBy ?? (everStarted ? "done" : "idle")) }), 10_000);
 }
 
 // 运行结束：事件循环空了就照常退出；依赖里漏掉的定时器还挂着时，过一会儿按退出码强制退出（原因见 lifecycle.ts 的 exitWhenDone）。

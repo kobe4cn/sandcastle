@@ -112,7 +112,10 @@ export function machineAwareStatfs(run: Run = trySh, local: Statfs = statfsSync,
     } catch (e) {
       if (platform !== "darwin") throw e;
       const r = run("podman", ["machine", "ssh", "df", "-Pk", path], 60_000);
-      const kb = r.ok ? Number(r.out.trim().split("\n").at(-1)?.trim().split(/\s+/)[3]) : NaN;
+      // df -Pk 的列（0 起）：0 文件系统、1 容量、2 已用、3 可用、4 百分比、5 挂载点；要的是第 3 列「可用」。
+      // Columns of df -Pk (0-based): 0 filesystem, 1 capacity, 2 used, 3 available, 4 percentage, 5 mount point; column 3, "available", is the one wanted.
+      const DF_AVAIL_COL = 3;
+      const kb = r.ok ? Number(r.out.trim().split("\n").at(-1)?.trim().split(/\s+/)[DF_AVAIL_COL]) : NaN;
       if (!Number.isFinite(kb)) throw e;
       return { bavail: kb, bsize: 1024 };
     }

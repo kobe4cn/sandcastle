@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { BudgetExceeded, daySpend, nextLocalMidnight, recordTokens, ticketSpend } from "../src/budget.ts";
-import type { UsageRecord } from "../src/models.ts";
+import { beforeEach, describe, expect, it } from "vitest";
+import { BudgetExceeded, daySpend, nextLocalMidnight, recordTokens, spendGate, ticketSpend } from "../src/budget.ts";
+import { formatK, type UsageRecord } from "../src/models.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+beforeEach(() => setTermLanguage("zh", {}));
 
 /** 造一条用量记录：只填要断言的字段，其余给 0 / 占位值。 / Make a usage record: only the asserted fields matter, the rest get 0 / placeholders. */
 const rec = (over: Partial<UsageRecord>): UsageRecord => ({
@@ -90,5 +93,92 @@ describe("BudgetExceeded", () => {
     expect(e).toBeInstanceOf(Error);
     expect(e.name).toBe("BudgetExceeded");
     expect([e.used, e.limit]).toEqual([250_000, 200_000]);
+  });
+});
+
+describe("spendGate（#373 单票 / 每天上限场景）", () => {
+  it("单票上限：这张票已用 ≥ ticketTokens 时抛 BudgetExceeded（带已用和上限），不开会话、不睡也不写日志", async () => {
+    const records = [
+      rec({ at: new Date(2026, 0, 1, 10, 0).toISOString(), issue: "5", input: 150_000 }),
+      rec({ at: new Date(2026, 0, 1, 11, 0).toISOString(), issue: "5", phase: "review", input: 100_000 }),
+      // 别的票的记录不算进这张票的用量 / Another ticket's records don't count towards this ticket
+      rec({ at: new Date(2026, 0, 1, 12, 0).toISOString(), issue: "6", input: 900_000 }),
+    ];
+    const slept: number[] = [];
+    const logs: string[] = [];
+    const err = await spendGate("5", {
+      records: () => records,
+      caps: { ticketTokens: 200_000 },
+      now: () => new Date(2026, 0, 1, 13, 0),
+      sleepUntil: async (at) => { slept.push(at); },
+      log: (s) => logs.push(s),
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BudgetExceeded);
+    const { used, limit } = err as BudgetExceeded;
+    expect([used, limit]).toEqual([250_000, 200_000]);
+    expect(slept).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  it("没配上限或没到：不拦，直接返回", async () => {
+    const slept: number[] = [];
+    const logs: string[] = [];
+    await expect(spendGate("5", {
+      records: () => [rec({ at: new Date(2026, 0, 1, 10, 0).toISOString(), issue: "5", input: 100 })],
+      caps: { ticketTokens: 200, dayTokens: 1000 },
+      now: () => new Date(2026, 0, 1, 11, 0),
+      sleepUntil: async (at) => { slept.push(at); },
+      log: (s) => logs.push(s),
+    })).resolves.toBeUndefined();
+    expect(slept).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  it("每天上限：当天合计 ≥ dayTokens 时用 nextLocalMidnight(now) 睡一次，日志写明已用、上限和恢复时间；醒来当天用量归零后返回、不抛错（先查每天、再查单票：单票读到的是醒来后的用量）", async () => {
+    let now = new Date(2026, 0, 1, 23, 0);
+    // 睡前这张票当天已用 1200 ≥ ticketTokens 500：单票检查若在睡前做、或用量取的是睡前快照，这里就会抛（检查顺序错了测得出）。
+    // Before sleeping this ticket already spent 1200 today, over its ticketTokens 500: had the ticket check run before the day one, or read a pre-sleep snapshot, this would throw (a wrong order shows up here).
+    let records = [
+      rec({ at: new Date(2026, 0, 1, 10, 0).toISOString(), issue: "5", input: 700 }),
+      rec({ at: new Date(2026, 0, 1, 22, 0).toISOString(), issue: "5", input: 500 }),
+    ];
+    const slept: number[] = [];
+    const logs: string[] = [];
+    await spendGate("5", {
+      records: () => records,
+      caps: { ticketTokens: 500, dayTokens: 1000 },
+      now: () => now,
+      sleepUntil: async (at) => {
+        slept.push(at);
+        now = new Date(at);
+        // 0 点后别的票新开的会话已写进 usage.jsonl：records() 只剩 0 点后的记录，当天合计归零。
+        // Sessions other tickets opened after midnight are already in usage.jsonl: records() holds only post-midnight records, and the day total resets.
+        records = [rec({ at: new Date(2026, 0, 2, 0, 30).toISOString(), issue: "9", input: 100 })];
+      },
+      log: (s) => logs.push(s),
+    });
+    // 睡到本地 0 点，而且只睡一次（醒来后当天没超，不再睡） / Slept to local midnight, exactly once (the new day is under the cap, so no more sleeping)
+    expect(slept).toEqual([nextLocalMidnight(new Date(2026, 0, 1, 23, 0))]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain(`已用 ${formatK(1200)}`);
+    expect(logs[0]).toContain(`上限 ${formatK(1000)}`);
+    expect(logs[0]).toContain(new Date(new Date(2026, 0, 2).getTime()).toLocaleString());
+  });
+
+  it("英文文案：每天超限的日志是英文（setTermLanguage(\"en\")）", async () => {
+    setTermLanguage("en", {});
+    let now = new Date(2026, 0, 1, 23, 0);
+    const logs: string[] = [];
+    await spendGate("5", {
+      records: () => [rec({ at: new Date(2026, 0, 1, 10, 0).toISOString(), issue: "5", input: 1200 })],
+      caps: { dayTokens: 1000 },
+      now: () => now,
+      sleepUntil: async (at) => { now = new Date(at); },
+      log: (s) => logs.push(s),
+    });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain(`used ${formatK(1200)}`);
+    expect(logs[0]).toContain(`cap ${formatK(1000)}`);
+    expect(logs[0]).toContain("resuming after local midnight");
   });
 });
