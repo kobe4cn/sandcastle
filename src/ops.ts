@@ -28,7 +28,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { checkReasonText, localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import type { Runner } from "./doctor.ts";
-import { EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON } from "./events.ts";
+import { classText, EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON, reasonText } from "./events.ts";
 import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
 import type { S3Config } from "./profile.ts";
@@ -298,7 +298,10 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
   if (mine.length > 0) lines.push(`  ${t("失败事件（按写入序）：", "Failure events (in write order):")}`);
   for (const ev of mine) {
     const evidence = ev.evidence === undefined ? "" : ` | ${ev.evidence}`;
-    lines.push(`    ${t("失败事件", "failure event")} ${ev.at} ${t("尝试", "attempt")} ${ev.attempt ?? "-"} ${ev.phase} ${ev.class}: ${ev.reason}${evidence}`);
+    // 类别和原因按界面语言显示（#394）：存储值是英文码，行里换成翻译；判定（下一行的外部额度）仍用原码比对。
+    // The class and reason show in the interface language (#394): the stored values are English codes, translated for
+    // the line; the verdict below (external quota) still compares the raw code.
+    lines.push(`    ${t("失败事件", "failure event")} ${ev.at} ${t("尝试", "attempt")} ${ev.attempt ?? "-"} ${ev.phase} ${classText(ev.class)}: ${reasonText(ev.reason)}${evidence}`);
     // 外部额度（#391）：不是代码失败，给能照做的下一步；reason 不分 CI 额度还是限流（事件格式固定），一行把两种都写上。
     // External quota (#391): not a code failure — give an actionable next step; the reason doesn't say CI quota or rate
     // limit (the event shape is fixed), so one line covers both.

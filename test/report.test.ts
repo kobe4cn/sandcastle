@@ -132,9 +132,11 @@ describe("renderReport", () => {
     expect(html).toContain("gate");
     // 尝试：清单校验通过与失败两份结论都展示。 / Attempts: both the passing and failing manifest verdicts show.
     expect(html).toContain("sha256 不符（文件被改过）：shots/01-login.png");
-    // 失败事件表：类别、原因、证据、退出码。 / The failure-event table: class, reason, evidence, exit code.
+    // 失败事件表：类别、原因、证据、退出码；类别和原因按界面语言显示（#394），认不出的原因（network down 等）原样。
+    // The failure-event table: class, reason, evidence, exit code; the class and reason show in the interface language
+    // (#394), unrecognized reasons (network down etc.) stay verbatim.
     expect(html).toContain("tests failed");
-    expect(html).toContain("transient");
+    expect(html).toContain("网络或服务暂时不可用");
     expect(html).toContain("network down");
     expect(html).toContain("Tests  failed");
     expect(html).toContain("1");
@@ -148,6 +150,18 @@ describe("renderReport", () => {
     // 会话与门槛日志的链接。 / Links to the session and gate logs.
     expect(html).toContain(`href="../gate-12-20261129040506.log"`);
     expect(html).toContain(`href="../sandcastle-issue-12-implement-12-1.log"`);
+  });
+
+  it("失败事件表的原因和类别按界面语言显示（#394）：中文界面是中文、不再是英文码，翻译后的文本照旧转义", () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1));
+    saveEvents(root, [ev({ issue: "12", delivery: d, attempt: 1, class: "resource", reason: "ticket budget exceeded" })]);
+    const { html } = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
+    expect(html).toContain("资源超限");
+    expect(html).toContain("单票预算超限");
+    expect(html).not.toContain("ticket budget exceeded");
   });
 
   it("数据文本里的 HTML 全部转义（验收标准 2）", () => {

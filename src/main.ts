@@ -120,7 +120,7 @@ import {
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, withMergeEvents } from "./events.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -1508,7 +1508,7 @@ function recordIssueFailure(
  * terminal — no notification — so no notify here either.
  */
 function recordAuthDown(issueId: string, phase: string, reason: string) {
-  recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: "credential failure (agent auth)" });
+  recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: REASON.agentAuth });
 }
 
 function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }) {
@@ -2019,7 +2019,7 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
   // 不能沿用；上面读不到评论 / HEAD 的 return undefined 不清标记，不写。
   // The marker not matching HEAD is about to be cleared: record one incomplete event first (S09b, #274) — the marker names
   // a commit that isn't the current HEAD, so the review verdict can't carry over; the return above (unreadable comments / HEAD) keeps the state and writes nothing.
-  recordIssueFailure(undefined, { issue: issue.id, phase: "resume", class: "incomplete", reason: "reviewed marker mismatch with HEAD" });
+  recordIssueFailure(undefined, { issue: issue.id, phase: "resume", class: "incomplete", reason: REASON.reviewedMismatch });
   clearReviewed(issue);
   return undefined;
 }
@@ -3670,7 +3670,7 @@ function start(issue: Issue, resume = false) {
     // are unaffected; their request file is deleted by the scan timer once the ticket frees its slot.
     if (!resume && cancels.get(issue.id)?.signal.aborted && outcome?.status === "rejected") {
       const local = readDeliveryState(process.cwd(), issue.id);
-      recordIssueFailure(outcome.reason, { issue: issue.id, phase: local?.phase ?? "build", class: "cancelled", reason: "cancel 命令", state: local });
+      recordIssueFailure(outcome.reason, { issue: issue.id, phase: local?.phase ?? "build", class: "cancelled", reason: REASON.cancelCommand, state: local });
       if (local !== null) {
         saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
         // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
@@ -3858,7 +3858,7 @@ async function schedule(): Promise<ScheduleResult> {
         if (limit) {
           // 撞用量限额记一条事件（S09b，#274，本票 decided 评论）：和花费超限同是配额类，归 resource、notify 带 limited。
           // Hitting the usage limit records one event (S09b, #274, this ticket's decided comment): a quota like the spend cap, so resource, with limited as the notify.
-          recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: "usage limit", notify: "limited" });
+          recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: REASON.usageLimit, notify: "limited" });
           const until = new Date(limit.until).toLocaleString();
           console.log(t(`  ⏸ prep #${issue.number} 撞上用量限额，${limit.why}${until} 前不再 prep`, `  ⏸ prep #${issue.number} hit the usage limit; ${limit.why}no more prep until ${until}`));
           prepLimitedUntil = limit.until;
