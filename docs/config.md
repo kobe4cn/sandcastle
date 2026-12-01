@@ -210,7 +210,7 @@ To move the control process between machines (Mac and a Linux host either way), 
 2. **Bring the local state along (optional)**: copy `.sandcastle/logs/` (delivery state, artifacts, events) to the same path on the new machine. Skipping it is fine: an in-progress ticket continues the same delivery from the delivery-start mark on the ticket, and with the local state missing it re-verifies (no stale review reused, the gate reruns); with `artifacts.s3` set, artifacts come back from S3.
 3. **Credentials**: `.sandcastle/.env` isn't in the repo; put it on the new machine separately. Keys for hosted sandboxes such as Daytona go into `~/.config/sandpipe/` on the new machine.
 4. **Start the new one**: build the image on the new machine, run `sandpipe doctor`, then start the service. A PR that already exists is reused (looked up on the forge by branch), never opened twice. Implementation commits the old machine never pushed are lost; that ticket reruns from implement.
-5. **Version rollback**: change `sandpipe@<version>` in the service back to the older version and start it. Local state stays readable across patch versions — the promise, its scope and the rollback drill live in [Compatibility and upgrade policy](#compatibility-and-upgrade-policy) below.
+5. **Version rollback**: change `sandpipe@<version>` in the service back to the older version and start it. Local state stays readable across patch versions — the promise and its scope are in [Compatibility and upgrade policy](#compatibility-and-upgrade-policy) below.
 
 ## Compatibility and upgrade policy
 
