@@ -22,6 +22,8 @@ export type ForgeIssue = {
   updatedAt: string;
   /** 开票的人；bot 是机器人账号（GitHub App 等）。 / Who opened the ticket; bot marks a bot account (GitHub App etc.). */
   author: Author;
+  /** 指派人登录名（#370 按人分票）；没取到时缺省。 / Assignee logins (#370 per-person scope); absent when not fetched. */
+  assignees?: string[];
 };
 
 /** 一条评论：正文与作者。 / One comment: body and author. */
@@ -189,6 +191,11 @@ export interface Forge {
   commentIssueAs?(id: string, body: string, token: string): void;
   closeIssue(id: string, comment: string): void;
   addLabel(id: string, label: string): void;
+  /**
+   * 追加一个指派人（#370：拆出的子票继承分票范围）。可选：没实现的 forge 只是不追加，子票要人自己指派。
+   * Add one assignee (#370: split children inherit the ticket scope). Optional: forges without it just skip, and a person assigns the children.
+   */
+  addAssignee?(id: string, login: string): void;
   removeLabel(id: string, label: string): void;
   /** 建标签；已存在时抛错（调用方忽略）。 / Create a label; throws when it exists (callers ignore that). */
   ensureLabel(name: string, color: string, description: string): void;
