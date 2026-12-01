@@ -212,7 +212,7 @@ describe("artifacts", () => {
   // 区分 ok / unsigned（旧记录没签）/ mismatch（清单被换）。/ Manifest signing (#410, #375's decision 1A):
   // manifestSignature checks the on-disk manifest's raw bytes against the sig / publicKey recorded in the delivery
   // state, telling ok / unsigned (an old unsigned record) / mismatch (the manifest was replaced) apart.
-  it("manifestSignature：没签的旧记录 unsigned；签过且清单没动 ok；清单被改（签名不变）或读不出 mismatch（验收标准 3）", () => {
+  it("manifestSignature：没签的旧记录 unsigned；签过且清单没动 ok；只带 sig 或 publicKey 之一 mismatch；清单被改（签名不变）或读不出 mismatch（验收标准 3）", () => {
     const root = tmp();
     const store = localArtifactStore(root);
     const dir = stocked(store.dir("410", "410-20261129040506", 1));
@@ -220,8 +220,8 @@ describe("artifacts", () => {
     const { privateKey, publicKeyPem } = loadOrCreateKey(join(tmp(), "signing"));
     const sig = signBytes(readFileSync(manifestPath), privateKey);
     expect(manifestSignature(manifestPath, {})).toBe("unsigned");
-    expect(manifestSignature(manifestPath, { sig })).toBe("unsigned");
-    expect(manifestSignature(manifestPath, { publicKey: publicKeyPem })).toBe("unsigned");
+    expect(manifestSignature(manifestPath, { sig })).toBe("mismatch");
+    expect(manifestSignature(manifestPath, { publicKey: publicKeyPem })).toBe("mismatch");
     expect(manifestSignature(manifestPath, { sig, publicKey: publicKeyPem })).toBe("ok");
     // 改清单 JSON（内容仍是合法清单）、签名不变：签的原始字节对不上。 / Rewrite the manifest JSON (still a valid manifest) with the signature unchanged: the signed raw bytes no longer match.
     writeFileSync(manifestPath, `${JSON.stringify(store.readManifest(dir), null, 2)}\n`);
