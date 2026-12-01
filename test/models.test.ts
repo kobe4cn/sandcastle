@@ -1,6 +1,7 @@
 // src/models.ts 的纯逻辑：按阶段挑档案、撞限额换档案、重置时间解析、别家档案的环境变量、热重载、用量记录（e2e 计划 N1a–N1f）。
 // 不起容器、不调真实 claude：runWithProfile 传假的 fn，agentFor 只看拼出的命令行。
 // models.ts 的配置和「跳过到何时」是模块级状态，每个用例重新 import 一份；路径是相对当前目录的，用例在临时目录里 chdir。
+import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -543,7 +544,18 @@ describe("N1d 别家档案的环境变量", () => {
     const { command: cmd, stdin } = print(used.find((x) => x.name === "opus")!);
     expect(stdin).toBe("tok-secret\nhi");
     expect(cmd).not.toContain("tok-secret");
-    expect(cmd.startsWith(`IFS= read -r __c0; export CLAUDE_CODE_OAUTH_TOKEN="$__c0"; exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' claude `)).toBe(true);
+    expect(cmd.startsWith(`IFS= read -r __c0; export CLAUDE_CODE_OAUTH_TOKEN="$__c0"; cat | exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' claude `)).toBe(true);
+
+    // stdin 是普通文件（Daytona 的 `{ …; } < 文件`）时，claude 重新打开 /dev/stdin 也只读到提示词：Linux 上重新打开普通文件会从头读，
+    // 不经 cat 转成管道 token 就进了提示词（CI 在 Linux 上跑，这里能复现；macOS 上 /dev/stdin 是 dup，本来就不会）。
+    // With stdin a regular file (Daytona's `{ …; } < file`), claude reopening /dev/stdin still reads only the prompt: on Linux a reopened
+    // regular file starts from the top, so without cat turning it into a pipe the token reached the prompt (CI runs on Linux and reproduces it; on macOS /dev/stdin is a dup and never did).
+    const bin = mkdtempSync(join(tmpdir(), "fake-claude-"));
+    writeFileSync(join(bin, "claude"), '#!/bin/sh\necho "tok=$CLAUDE_CODE_OAUTH_TOKEN"\necho "in=$(cat /dev/stdin)"\n', { mode: 0o755 });
+    const stdinFile = join(bin, "stdin");
+    writeFileSync(stdinFile, stdin ?? "");
+    const out = execFileSync("sh", ["-c", `{ ${cmd}\n} < '${stdinFile}'`], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: "utf8" });
+    expect(out).toBe("tok=tok-secret\nin=hi\n");
 
     // 第三方档案：stdin 和命令都没有 token
     const g = print(used.find((x) => x.name === "glm")!);
@@ -561,7 +573,7 @@ describe("N1d 别家档案的环境变量", () => {
     const p = m.inspectModels().used[0]!;
     const r = m.agentFor(p, {}, "revise").buildPrintCommand({ prompt: "go", dangerouslySkipPermissions: true, resumeSession: "sess-1" });
     expect(r.stdin).toBe("tok\nkey-from-host\ngo");
-    expect(r.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" ANTHROPIC_API_KEY="$__c1"; exec env SANDCASTLE_PROFILE='opus' `);
+    expect(r.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" ANTHROPIC_API_KEY="$__c1"; cat | exec env SANDCASTLE_PROFILE='opus' `);
     expect(r.command).not.toContain("-u ");
     expect(r.command).toContain("--resume 'sess-1'");
     expect(r.command).not.toContain("key-from-host");
@@ -580,14 +592,14 @@ describe("N1d 别家档案的环境变量", () => {
       .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
     expect(r.stdin).toBe("ghs_install_tok\nhi");
     expect(r.command).not.toContain("ghs_install_tok");
-    expect(r.command.startsWith(`IFS= read -r __c0; export GH_TOKEN="$__c0"; exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY `)).toBe(true);
+    expect(r.command.startsWith(`IFS= read -r __c0; export GH_TOKEN="$__c0"; cat | exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY `)).toBe(true);
 
     // 第三方档案：原来 creds 为空直接走 envPrefix，有 ghToken 时也改成走 read/export，照旧 env -u 掉 Claude 凭据
     const g = m.agentFor(used.find((x) => x.name === "glm")!, {}, undefined, undefined, "ghs_install_tok")
       .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
     expect(g.stdin).toBe("ghs_install_tok\nhi");
     expect(g.command).not.toContain("ghs_install_tok");
-    expect(g.command.startsWith(`IFS= read -r __c0; export GH_TOKEN="$__c0"; exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY `)).toBe(true);
+    expect(g.command.startsWith(`IFS= read -r __c0; export GH_TOKEN="$__c0"; cat | exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY `)).toBe(true);
   });
 
   it("ghToken 和 .env 的 Claude 凭据同时给：token 排在凭据行最后，各读一行、一起 export", () => {
@@ -595,7 +607,7 @@ describe("N1d 别家档案的环境变量", () => {
     const p = m.inspectModels().used[0]!;
     const r = m.agentFor(p, {}, undefined, undefined, "ghs_x").buildPrintCommand({ prompt: "go", dangerouslySkipPermissions: true });
     expect(r.stdin).toBe("tok\nghs_x\ngo");
-    expect(r.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" GH_TOKEN="$__c1"; exec env `);
+    expect(r.command).toContain(`IFS= read -r __c0; IFS= read -r __c1; export CLAUDE_CODE_OAUTH_TOKEN="$__c0" GH_TOKEN="$__c1"; cat | exec env `);
     expect(r.command).not.toContain("ghs_x");
     // ANTHROPIC_API_KEY 没从 stdin 给：照旧 env -u 掉（容器里是空串）
     expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY `);
@@ -712,7 +724,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     const g = run(used.find((x) => x.name === "glm")!, undefined, { ...allowed, ANTHROPIC_API_KEY: "key-secret" });
     expect(g.stdin).toBe("k-secret\nhi");
     expect(g.command).not.toContain("key-secret");
-    expect(g.command.startsWith(`IFS= read -r __s0; export ${VAR}="$__s0"; exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN ANTHROPIC_BASE_URL='https://glm.example/api' `)).toBe(true);
+    expect(g.command.startsWith(`IFS= read -r __s0; export ${VAR}="$__s0"; cat | exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN ANTHROPIC_BASE_URL='https://glm.example/api' `)).toBe(true);
   });
 
   it("ghToken 按清单过滤：被排除时不进 stdin、被 env -u；被允许时并入（值盖掉 .env 残留）", () => {

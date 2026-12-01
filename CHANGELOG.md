@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 修复 Daytona 上 Claude 凭据进了模型输入：远端沙箱的 stdin 是普通文件，sandpipe 读完凭据行后，claude 重新打开 `/dev/stdin` 又从头读，`CLAUDE_CODE_OAUTH_TOKEN`（配了 agentApp 时还有 GH_TOKEN）跟着提示词发给了模型（会话记录里有，本地日志里没有完整值）。现在读完凭据行后经管道把剩下的提示词交给 claude；门槛读完凭据后 stdin 换成 /dev/null。Podman 上 stdin 本来就是管道，不受影响。**用过 Daytona 的项目请轮换 `CLAUDE_CODE_OAUTH_TOKEN`**（整体验收 G2 回归发现）。
+
 - `sandpipe inspect` 和 `sandpipe report` 里产物清单校验失败的原因跟随界面语言显示（如「sha256 不符（文件被改过）：a.png」「文件缺失：RESULT.md」），不再只有英文；事件里记的原因仍是稳定的英文，归类不变（整体验收 D7）。
 
 ## 0.3.24

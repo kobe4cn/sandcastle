@@ -418,6 +418,20 @@ const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export const NO_ATTRIBUTION_SETTINGS = { includeCoAuthoredBy: false, attribution: { commit: "", pr: "" } } as const;
 
 /**
+ * 凭据行读完后接在 claude 前面：`cat |` 把 stdin 里剩下的提示词转成管道再 exec claude。Daytona 等远端沙箱把 stdin 落成
+ * 普通文件（`{ …; } < 文件`），read 读完凭据行后文件位置停在提示词开头；但 claude 是重新打开 `/dev/stdin` 读输入的，
+ * Linux 上重新打开普通文件会从头读，凭据行就跟着提示词进了模型的输入（整体验收发现、Daytona 上实测复现）。管道没有
+ * 「从头读」，重新打开也只拿到剩下的提示词；Podman 本来就是管道，多一层 cat 行为不变。
+ * Goes in front of claude once the credential lines are read: `cat |` turns the prompt left on stdin into a pipe, then
+ * exec's claude. Remote sandboxes such as Daytona put stdin in a regular file (`{ …; } < file`); after read takes the
+ * credential lines the file offset sits at the prompt, but claude reopens `/dev/stdin` to read its input, and on Linux
+ * reopening a regular file starts from the top, so the credential lines reached the model's input along with the prompt
+ * (found in the full acceptance run, reproduced on Daytona). A pipe can't be reread from the top, so a reopen sees only
+ * the remaining prompt; Podman already uses a pipe, where the extra cat changes nothing.
+ */
+export const STDIN_PIPE = "cat | exec ";
+
+/**
  * createSandbox 里的 sandbox.run 不用 agent provider 的 env（只用容器启动时的），所以档案的 env 加在命令前面：
  * `env -u … K=V claude --settings … …`，另加 SANDCASTLE_PROFILE（implementer 在进度评论里写明用的档案）。命令在容器里由 sh -c 执行，`${VAR}` 写成 "$VAR"，密钥不出现在宿主机的命令行里。
  * `--settings` 带 NO_ATTRIBUTION_SETTINGS：claude 的自带署名关掉（所有档案、resume 会话都一样）。
@@ -520,7 +534,8 @@ export function agentFor(
         const se = stdinEnv(Object.fromEntries(given));
         return {
           ...cmd,
-          command: `${se.prefix}${given.size > 0 ? "exec " : ""}${envPrefix(managed.filter((k) => !given.has(k)))}${bare}`,
+          // 读完凭据行后经 cat 把剩下的提示词转成管道再交给 claude（STDIN_PIPE 的注释）。 / After the credential lines, cat turns the remaining prompt into a pipe for claude (see STDIN_PIPE).
+          command: `${se.prefix}${given.size > 0 ? STDIN_PIPE : ""}${envPrefix(managed.filter((k) => !given.has(k)))}${bare}`,
           stdin: se.stdin + (cmd.stdin ?? ""),
         };
       }
@@ -536,7 +551,7 @@ export function agentFor(
       const exports = `export ${creds.map(([k], i) => `${k}="$__c${i}"`).join(" ")}; `;
       return {
         ...cmd,
-        command: `${reads}${exports}exec ${envPrefix(CLAUDE_CREDENTIALS.filter((k) => !given.has(k)))}${bare}`,
+        command: `${reads}${exports}${STDIN_PIPE}${envPrefix(CLAUDE_CREDENTIALS.filter((k) => !given.has(k)))}${bare}`,
         stdin: creds.map(([, v]) => `${v}\n`).join("") + (cmd.stdin ?? ""),
       };
     },

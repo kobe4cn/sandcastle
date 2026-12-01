@@ -31,7 +31,7 @@ describe("gateCredentialCommand", () => {
     const r = gateCredentialCommand(plain, universe, ["NPM_TOKEN"], fresh, exclude);
     expect(r.stdin).toBe("npm-secret\n");
     expect(r.head).toBe(
-      `IFS= read -r __s0; export NPM_TOKEN="$__s0"; exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK CI='1' DATABASE_URL='postgres://x'`,
+      `IFS= read -r __s0; export NPM_TOKEN="$__s0"; exec 0</dev/null; exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK CI='1' DATABASE_URL='postgres://x'`,
     );
     for (const v of ["npm-secret", "key-secret", "plain-key-secret", "gh-secret", "hook-secret"]) expect(r.head).not.toContain(v);
   });
@@ -40,7 +40,7 @@ describe("gateCredentialCommand", () => {
     const r = gateCredentialCommand({ GH_TOKEN: "plain-gh" }, universe, ["GH_TOKEN"], fresh, exclude);
     expect(r.stdin).toBe("plain-gh\n");
     expect(r.head).not.toContain("plain-gh");
-    expect(r.head).toContain(`export GH_TOKEN="$__s0"; exec env -u ANTHROPIC_API_KEY `);
+    expect(r.head).toContain(`export GH_TOKEN="$__s0"; exec 0</dev/null; exec env -u ANTHROPIC_API_KEY `);
   });
 
   it("exclude 的键（通知 webhook）即使 plain 带了也不注入，总是 -u", () => {
@@ -67,7 +67,7 @@ describe("gatedShellCommand", () => {
   it("配了清单且有注入：形如 … exec env … sh -c '<原文>'，|| { tail 在被引起来的 sh -c 参数里，值不在命令行", () => {
     const cred = gateCredentialCommand({}, universe, ["NPM_TOKEN"], { NPM_TOKEN: "npm-secret" });
     const cmd = gatedShellCommand(cred, typecheck);
-    expect(cmd).toBe(`IFS= read -r __s0; export NPM_TOKEN="$__s0"; exec env -u GH_TOKEN sh -c '${typecheck}'`);
+    expect(cmd).toBe(`IFS= read -r __s0; export NPM_TOKEN="$__s0"; exec 0</dev/null; exec env -u GH_TOKEN sh -c '${typecheck}'`);
     expect(cmd.indexOf("sh -c '")).toBeLessThan(cmd.indexOf("|| { tail"));
     expect(cmd.endsWith("exit 1; }'")).toBe(true);
     expect(cmd).not.toContain("npm-secret");

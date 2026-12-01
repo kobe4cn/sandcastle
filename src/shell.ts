@@ -191,7 +191,9 @@ export function gateCredentialCommand(
   }
   const se = stdinEnv(inject);
   const envLine = [...managed.filter((k) => !(k in inject)).map((k) => `-u ${k}`), ...Object.entries(keep).map(([k, v]) => `${k}=${shellQuote(v)}`)].join(" ");
-  return { head: `${se.prefix}${se.stdin ? "exec " : ""}env ${envLine}`, stdin: se.stdin };
+  // 凭据行读完就把 stdin 换成 /dev/null：远端沙箱的 stdin 是普通文件，门槛里谁重新打开 /dev/stdin 都会从头读到凭据（见 models.ts 的 STDIN_PIPE）。
+  // Once the credential lines are read, stdin becomes /dev/null: a remote sandbox's stdin is a regular file, and anything in the gate reopening /dev/stdin would read the credentials from the top (see STDIN_PIPE in models.ts).
+  return { head: `${se.prefix}${se.stdin ? "exec 0</dev/null; exec " : ""}env ${envLine}`, stdin: se.stdin };
 }
 
 /**
