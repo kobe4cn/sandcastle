@@ -19,7 +19,7 @@
 - podman（macOS 上还要 `podman machine start`）。不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
 - 本机装好 Claude Code（`claude` 命令）：`sandpipe onboard` 在本机用它写 PROJECT.md，`claude setup-token` 也来自它
 - 沙箱用的 Claude Code 凭据：订阅用户可用 `claude setup-token` 生成
-- 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`，见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
+- 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`）；GitLab 上用另一个 GitLab 账号的 token 填 `GITLAB_TOKEN`，并把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
 
 ## 前提
 
@@ -61,7 +61,7 @@ sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 
 这里涉及两套凭据，互不相干：`sandpipe onboard` 补全 `.sandcastle/PROJECT.md` 时在本机跑 `claude -p`，用的是你本机 Claude Code 的登录；流水线在沙箱里只用 `.sandcastle/.env` 里的 `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` 生成）或 `ANTHROPIC_API_KEY`。所以本机登录过期的提醒不影响流水线。
 
-然后给 issue 打上 `Sandcastle` 标签，运行（设了 `SANDCASTLE_ONLY` 时，这几张票都做完或都在等人，比如 PR 等人合并，就退出）：
+然后给 issue 打上 `Sandcastle` 标签，运行（设了 `SANDCASTLE_ONLY` 时，指定的票全部到了人手里才退出——等人合并（逐张写明 PR 号）、stuck 或已关闭；还能自己往下走的票，比如等 CI、等 blocker，会让运行继续等）：
 
 ```bash
 SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
