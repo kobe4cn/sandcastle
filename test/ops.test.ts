@@ -144,7 +144,9 @@ const run = (fn: (args: string[]) => void, args: string[]): string => {
 };
 /** 跑一个 async 命令并收走 console 输出（inspect 现在是 async，要等动态读配置和补下载完再断言）。 / Run one async command, capturing its console output (inspect is async now — wait for the dynamic config read and the backfill before asserting). */
 const runA = async (fn: (args: string[]) => Promise<void>, args: string[]): Promise<string> => {
-  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  // vitest 4 里重复 vi.spyOn 不清调用记录，同一个 it 里跑两次时先 mockClear，行为与 v3 一致。
+  // In vitest 4 re-spying keeps old calls; mockClear first so a second run inside one it behaves like v3.
+  const log = vi.spyOn(console, "log").mockClear().mockImplementation(() => {});
   await fn(args);
   return log.mock.calls.map((c) => c.join(" ")).join("\n");
 };
