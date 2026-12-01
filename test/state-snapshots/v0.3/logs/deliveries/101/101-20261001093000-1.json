@@ -1,0 +1,22 @@
+{
+ "repo": "/home/dev/proj",
+ "issue": "101",
+ "delivery": "101-20261001093000",
+ "attempt": 1,
+ "phase": "gate",
+ "phaseResult": "failed",
+ "attempts": 1,
+ "baseSha": "1f0a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4",
+ "headSha": "1f0a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4",
+ "env": {
+  "imageId": "sha256:9f1e2d3c4b5a6978877665544332211fffee0d0c9b8a79605e4d3c2b1a0f9e8d",
+  "arch": "arm64",
+  "toolchain": "node v22.18.0, pnpm 9",
+  "config": "7c3d",
+  "lockHash": "5a1b"
+ },
+ "services": [
+  "sp_1a2b3c_101_20261001093000_9f1e"
+ ],
+ "futureField": "written by a newer version; readers must ignore unknown fields"
+}
