@@ -594,7 +594,7 @@ describe("inspect 从 S3 镜像补下载（S12a-2，#328）", () => {
     // 目录被 ensureLocal mkdir 成空目录，清单照旧缺失，校验失败。 / The directory was mkdir'd empty by ensureLocal; the manifest is still missing and the check fails.
     expect(out).toContain("✗");
     expect(out).not.toContain("✓");
-    expect(out).toContain("manifest missing or unreadable");
+    expect(out).toContain("清单缺失或读不出");
   });
 
   it("不配 s3 或读不到项目配置：runner 一次都不跑，行为与从前完全一样（验收标准 2）", async () => {

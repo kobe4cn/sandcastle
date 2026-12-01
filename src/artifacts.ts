@@ -23,6 +23,7 @@ import { writeJsonAtomic } from "./delivery-state.ts";
 // used as a type only, and a type import (erased after compilation) adds no edge to the runtime cycle.
 import type { DeliveryState } from "./delivery-state.ts";
 import { LOG_MAX_AGE_DAYS } from "./log-rotate.ts";
+import { t } from "./term.ts";
 
 /** 产物根目录（仓库根下）。 / The artifacts root (under the repo root). */
 export const ARTIFACTS_DIR = ".sandcastle/artifacts";
@@ -159,6 +160,19 @@ export function verifyManifest(dir: string, m: Manifest | null): ManifestCheck {
     if (sha !== f.sha256) return { ok: false, reason: `sha256 mismatch: ${f.path}` };
   }
   return { ok: true };
+}
+
+/**
+ * 校验失败原因的终端 / 报告文案：reason 本身保持稳定的英文（events.ts 按它归类），给人看时按界面语言翻译前缀，路径原样保留。
+ * The terminal / report wording of a failed check: the reason itself stays stable English (events.ts classifies by it); for people,
+ * its prefixes are translated to the UI language, with paths kept as they are.
+ */
+export function checkReasonText(reason: string): string {
+  return reason
+    .replace(/^manifest sha256 mismatch: /, t("清单本身的 sha256 不符：", "manifest sha256 mismatch: "))
+    .replace(/^manifest missing or unreadable/, t("清单缺失或读不出", "manifest missing or unreadable"))
+    .replace(/^file missing: /, t("文件缺失：", "file missing: "))
+    .replace(/^sha256 mismatch: /, t("sha256 不符（文件被改过）：", "sha256 mismatch: "));
 }
 
 /**
