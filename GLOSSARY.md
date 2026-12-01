@@ -49,7 +49,7 @@ _Avoid_: attempt、重跑、轮次
 _Avoid_: 交付注释、交付评论
 
 **产物清单**:
-一份浏览器验收产物的目录档案：`.sandcastle/artifacts/<票>/<交付>/<尝试>/` 里的 `manifest.json`，记每个文件的相对路径、sha256、字节数和绑定这次交付的 `headSha` / `reviewedSha` / `browserAt`（`src/artifacts.ts`，S08c）。校验值不符或清单缺失算校验失败，但只是证据，不参与任何门槛判定；超过 14 天随日志一起清理。
+一份浏览器验收产物的目录档案：`.sandcastle/artifacts/<票>/<交付>/<尝试>/` 里的 `manifest.json`，记每个文件的相对路径、sha256、字节数和绑定这次交付的 `headSha` / `reviewedSha` / `browserAt`（`src/artifacts.ts`，S08c）。落盘时用本机 ed25519 私钥签名（`~/.config/sandpipe/signing/ed25519.key`，0600、首次自动生成；签名和公钥随交付记录保存，私钥不出本机，`src/signing.ts`，#410），`sandpipe inspect` 靠它区分「文件被改」（逐文件 sha256 不符）和「清单被换」（签名不符）。校验值不符或清单缺失算校验失败，但只是证据，不参与任何门槛判定；超过 14 天随日志一起清理。
 _Avoid_: 验收记录、manifest 文件
 
 **失败事件**:

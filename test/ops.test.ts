@@ -20,6 +20,7 @@ import { DELIVERIES_DIR, readDeliveryState, saveDeliveryState, writeJsonAtomic, 
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, envLine, inspect, nextActions, readEvents, requestDecision, resume, retry, runs, status, summarize } from "../src/ops.ts";
+import { loadOrCreateKey, signBytes } from "../src/signing.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -101,6 +102,27 @@ const seeded = (): string => {
   });
   appendMerge(root, { issue: "258", pr: "88", at: "2026-11-29T06:00:00.000Z" });
   writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `${JSON.stringify({ at: "2026-11-29T12:00:00.000Z", issue: "396", phase: "implement", run: "r1", profile: "p", model: "m", sessions: 1, input: 100, cacheCreation: 200, cacheRead: 5000, output: 50, peak: 5300 })}\n`);
+  return root;
+};
+
+/** seeded root 里 2 号尝试的清单路径。 / The seeded root's attempt-2 manifest path. */
+const SEEDED_MANIFEST = join(".sandcastle", "artifacts", "258", "258-20261129040735", "2", "manifest.json");
+/**
+ * 建一个签了名的 seeded root（#410，#375 决定 1A）：密钥目录用临时目录注入（不写真的 ~/.config），给 2 号尝试的
+ * 清单原始字节签名，sig / publicKey 记进交付状态的 artifacts（照 collectBrowserCheck 落盘的口径）。
+ * Build a signed seeded root (#410, #375's decision 1A): the key directory is an injected temp directory (the real
+ * ~/.config is never written), the attempt-2 manifest's raw bytes are signed, and sig / publicKey go into the
+ * delivery state's artifacts (the same shape collectBrowserCheck persists).
+ */
+const signedRoot = (): string => {
+  const root = seeded();
+  const manifestPath = join(root, SEEDED_MANIFEST);
+  const { privateKey, publicKeyPem } = loadOrCreateKey(join(tempDir(), "signing"));
+  const state = readDeliveryState(root, "258")!;
+  saveDeliveryState(root, {
+    ...state,
+    artifacts: [{ manifestPath, sha: state.artifacts![0].sha, sig: signBytes(readFileSync(manifestPath), privateKey), publicKey: publicKeyPem }],
+  });
   return root;
 };
 
@@ -422,6 +444,43 @@ describe("artifactChecks（inspect 的产物清单校验）", () => {
     // 状态里没记产物：空数组。 / No artifacts recorded in the state: an empty array.
     expect(artifactChecks(root, { ...gone, artifacts: undefined })).toEqual([]);
   });
+
+  // 清单签名（#410，#375 决定 1A）：inspect 用签名区分「文件被改」（逐文件 sha256 不符，signature 仍是 ok）和
+  // 「清单被换」（签名不符，不再跑逐文件比对——清单本身不可信）。/ Manifest signing (#410, #375's decision 1A):
+  // inspect uses the signature to tell "a file was modified" (a per-file sha256 mismatch, signature still ok) from
+  // "the manifest was replaced" (a signature mismatch; the per-file comparison no longer runs — the manifest itself is untrusted).
+  it("清单被改（签名不变）：signature mismatch、不再逐文件比对；inspect 显示「签名不符（清单被换）」（验收标准 3）", async () => {
+    const root = signedRoot();
+    const manifestPath = join(root, SEEDED_MANIFEST);
+    // 改清单 JSON（只动 createdAt，仍是合法清单、files 没变）：逐文件比对照样会过，只有签名抓得住。
+    // Rewrite the manifest JSON (createdAt only — still a valid manifest with the same files): the per-file comparison still passes; only the signature catches it.
+    const m = JSON.parse(readFileSync(manifestPath, "utf8")) as { createdAt: string };
+    writeFileSync(manifestPath, JSON.stringify({ ...m, createdAt: "2026-11-29T05:00:00.000Z" }, null, 2));
+    const rows = artifactChecks(root, readDeliveryState(root, "258")!);
+    expect(rows[0].signature).toBe("mismatch");
+    expect(rows[0].check).toEqual({ ok: false, reason: "signature mismatch (manifest replaced)" });
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig }), ["258-20261129040735"]);
+    expect(out).toContain("签名不符（清单被换）");
+    expect(out).toContain("✗");
+  });
+
+  it("清单没动、只改产物文件：还是原来的 sha256 不符（文件被改过），signature ok（验收标准 3）", async () => {
+    const root = signedRoot();
+    writeFileSync(join(root, ".sandcastle/artifacts/258/258-20261129040735/2/RESULT.md"), "# 改过了\n");
+    const rows = artifactChecks(root, readDeliveryState(root, "258")!);
+    expect(rows[0].signature).toBe("ok");
+    expect(rows[0].check).toEqual({ ok: false, reason: "sha256 mismatch: RESULT.md" });
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig }), ["258-20261129040735"]);
+    expect(out).toContain("sha256 不符（文件被改过）：RESULT.md");
+  });
+
+  it("旧记录没有签名：✓ 且标「未签名」，不算失败（验收标准 3）", async () => {
+    const root = seeded();
+    expect(artifactChecks(root, readDeliveryState(root, "258")!)[0].signature).toBe("unsigned");
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig }), ["258-20261129040735"]);
+    expect(out).toContain("✓");
+    expect(out).toContain("校验通过，未签名");
+  });
 });
 
 describe("cancel（S10c，#280：幂等、保留证据）", () => {
@@ -710,6 +769,20 @@ describe("英文文案", () => {
     expect(out).toContain("Tokens today: 5350");
     expect(out).toContain("other machine here");
     expect(out).not.toContain("this machine");
+  });
+
+  it("inspect 的清单签名有英文（#410）：signature mismatch (manifest replaced) 和 unsigned（验收标准 3）", async () => {
+    // 换过的清单：英文界面报 signature mismatch (manifest replaced)。 / A replaced manifest: the English interface says signature mismatch (manifest replaced).
+    const root = signedRoot();
+    const manifestPath = join(root, SEEDED_MANIFEST);
+    const m = JSON.parse(readFileSync(manifestPath, "utf8")) as { createdAt: string };
+    writeFileSync(manifestPath, JSON.stringify({ ...m, createdAt: "2026-11-29T05:00:00.000Z" }, null, 2));
+    setTermLanguage("en", {});
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig }), ["258-20261129040735"]);
+    expect(out).toContain("signature mismatch (manifest replaced)");
+    // 没签的旧记录：verified 后带 , unsigned。 / An unsigned old record: verified followed by ", unsigned".
+    const unsigned = await runA((a) => inspect(a, seeded(), { loadProject: noConfig }), ["258-20261129040735"]);
+    expect(unsigned).toContain("verified, unsigned");
   });
 
   it("inspect 的外部额度提示有英文（#391）：写明不是代码失败，下一步带 sandpipe retry", async () => {
