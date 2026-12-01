@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, withMergeEvents } from "../src/events.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -71,6 +71,20 @@ describe("classifyFailure", () => {
     expect(classifyFailure(new Error("gate env: redis:6379 unreachable"), { phase: "gate" }).class).toBe("transient");
     // stderr 里出现也一样 / the same when it's in stderr
     expect(classifyFailure(undefined, { phase: "gate", stderr: "ssh: handshake failed: connection reset by peer" }).class).toBe("transient");
+  });
+
+  it("resource：GitHub 限流 / Actions 额度的原文归外部额度（#391），reason 固定，不归 transient、code 或 unknown", () => {
+    const quota = (r: { class: FailureClass; reason: string }) => expect(r).toMatchObject({ class: "resource", reason: EXTERNAL_QUOTA_REASON });
+    quota(classifyFailure(new Error("API rate limit exceeded for 140.82.115.6. (But here's the good news: Authenticated requests get a higher rate limit.)"), { phase: "schedule" }));
+    quota(classifyFailure(new Error("You have exceeded a secondary rate limit and must wait before trying again."), { phase: "merge" }));
+    quota(classifyFailure(new Error("The job was not started because recent account payments have failed or your spending limit needs to be increased."), { phase: "gate" }));
+    // stderr 里出现也一样 / the same when it's in stderr
+    quota(classifyFailure(undefined, { phase: "gate", stderr: "gh: API rate limit exceeded for 140.82.115.6" }));
+    // 限流文字里夹着 TRANSIENT 认得的词（timed out / HTTP 5xx）也先归外部额度：这条判断排在 TRANSIENT 之前。
+    // Rate-limit wording wrapping words TRANSIENT knows (timed out / HTTP 5xx) still classifies as external quota first: this check sits before TRANSIENT.
+    quota(classifyFailure(new Error("API rate limit exceeded (after 3 retries, request timed out)"), { phase: "merge" }));
+    // 反面：Claude 自己的用量限额走 models.ts 的 CLAUDE_LIMIT_PATTERN 换档案重试，不能被这里截走 / the flip side: Claude's own usage limit goes to profile switching via CLAUDE_LIMIT_PATTERN in models.ts and must not be captured here
+    expect(classifyFailure(new Error("You've hit your usage limit and your session will be terminated"), { phase: "implement" }).reason).not.toBe(EXTERNAL_QUOTA_REASON);
   });
 
   it("policy：enforce 拒绝启动的文案（formatBlocking，中英）归策略阻断", () => {
@@ -204,6 +218,8 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     expect(mergeFailureClass({ reason: "#9 main 兜底测试失败，等它修好", held: { line: "  ◐ #10 等 #9 修好" } })).toBe("policy");
     expect(mergeFailureClass({ reason: "PR #8 上的检查没通过：- ci (https://example)" })).toBe("unknown");
     expect(mergeFailureClass({ reason: "ssh: handshake failed: connection reset by peer" })).toBe("transient");
+    // merge 失败的 reason 文字撞限流 / 额度也归 resource（外部额度，#391） / a merge failure whose reason text hits a rate limit / quota also takes resource (external quota, #391)
+    expect(mergeFailureClass({ reason: "gh: API rate limit exceeded for 140.82.115.6" })).toBe("resource");
   });
 
   it("withMergeEvents：等完检查直接被 main-broken 挡下（含 fail-closed）时留 PR 记 merge/policy；rebase 已记过时不记；其余留 PR 记 merge、类别交给分类器", () => {

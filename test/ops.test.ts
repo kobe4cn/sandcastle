@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildManifest, localArtifactStore } from "../src/artifacts.ts";
-import { appendEvent, EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { appendEvent, EVENTS_FILE, EXTERNAL_QUOTA_REASON, type FailureEvent } from "../src/events.ts";
 import { DELIVERIES_DIR, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
@@ -552,6 +552,20 @@ describe("英文文案", () => {
     await inspect(["258-20261129040735"], root, { loadProject: noConfig });
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("verified");
   });
+
+  it("inspect 的外部额度提示有英文（#391）：写明不是代码失败，下一步带 sandpipe retry", async () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    appendEvent(
+      { at: "2026-11-29T04:10:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "merge", class: "resource", reason: EXTERNAL_QUOTA_REASON },
+      root,
+    );
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig, ...deps() }), ["258-20261129040735"]);
+    expect(out).toContain("External quota problem (not a code failure)");
+    expect(out).toContain("Settings → Billing");
+    expect(out).toContain("sandpipe retry 258-20261129040735");
+    expect(out).toContain("merge the PR by hand");
+  });
 });
 
 describe("inspect 从 S3 镜像补下载（S12a-2，#328）", () => {
@@ -650,5 +664,19 @@ describe("inspect 的环境与下一步（#225）", () => {
     expect(out).toContain("环境: arm64 image 999999999999");
     expect(out).toContain(".sandcastle/logs/sandcastle-issue-258-*.log");
     expect(out).toContain("下一步可执行: sandpipe cancel 258-20261129040735");
+  });
+
+  it("外部额度的失败事件下加一行提示和下一步（#391）：写明不是代码失败，最后落到 sandpipe retry", async () => {
+    const root = seeded();
+    appendEvent(
+      { at: "2026-11-29T04:10:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "merge", class: "resource", reason: EXTERNAL_QUOTA_REASON },
+      root,
+    );
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig, ...deps() }), ["258-20261129040735"]);
+    expect(out).toContain("外部额度问题（不是代码失败）");
+    expect(out).toContain("Settings → Billing");
+    expect(out).toContain("等限流恢复");
+    expect(out).toContain("sandpipe retry 258-20261129040735");
+    expect(out).toContain("人工合并 PR");
   });
 });
