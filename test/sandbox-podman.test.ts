@@ -1,7 +1,12 @@
 // 仓库内 Podman provider 的纯函数（S02，#205；S03，#206）：podman run 参数、cgroup 计数解析、超限说明、命令包装与超时收割。真实容器验证见 PR 里的 inspect 和压力测试记录。
 // S07b（#315）补一条 limitedPodman 的网络选择：mock node:child_process 的 execFile 记下参数，不真跑 podman。
+// #416 补 packed-refs-only 分支的 minimal 挂载用例：分支只在 packed-refs 里时 refs/heads/<分支>/ 不存在，create 要先建目录再挂，否则可写层落空、会话没法提交。
 // Pure functions of the in-repo Podman provider (S02, #205; S03, #206): podman run args, cgroup counter parsing, limit-hit descriptions, command wrapping and timeout reaping. Real-container evidence is in the PR's inspect and stress-test records.
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
+// #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { describe, expect, it, vi } from "vitest";
@@ -169,6 +174,69 @@ describe("limitedPodman 的网络选择（S07b，#315）", () => {
     expect(stripNetwork(withNet)).toEqual(stripNetwork(withoutNet));
     await box.close();
     await plain.close();
+  });
+});
+
+describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）", () => {
+  // 分支只存在于 packed-refs（git pack-refs --all 收走松散 ref，git 2.39 实测连空的 refs/heads/sandcastle/ 一起删）时，
+  // refs/heads/<分支>/ 在宿主机上不存在：minimal 的 git-writable 挂载必须先建目录再挂，否则可写层落空、会话没法提交。
+  // 本文件把 node:child_process 换成了假的（execFileSync 只记参数），跑 git 要用 vi.importActual 拿真的，probes 的 helpers 不能直接用。
+  // When a branch lives only in packed-refs (git pack-refs --all takes the loose refs away — on git 2.39 it removes the
+  // now-empty refs/heads/sandcastle/ too), refs/heads/<branch>/ is gone on the host: the minimal git-writable mounts must
+  // mkdir before mounting, or the writable layer silently goes missing and the session can't commit. This file swaps
+  // node:child_process for fakes (execFileSync only records), so running git needs the real one via vi.importActual; the probes helpers can't be used directly.
+  const makePackedRefsRepo = async () => {
+    const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    // 临时目录先 realpath：git 往 worktree 的 .git 文件里写的是解析后的真实路径，不 realpath 会和 hostRepoPath 前缀对不上（#428）。
+    // realpath the temp dir first: git writes the resolved real path into the worktree's .git file; without it the prefix disagrees with hostRepoPath (#428).
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "sandpipe-416-")));
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    git("-c", "user.email=t@sandpipe", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+    git("worktree", "add", "-q", "-b", "sandcastle/issue-7", join(root, ".sandcastle", "worktrees", "sandcastle-issue-7"));
+    git("pack-refs", "--all");
+    return { root, wt: join(root, ".sandcastle", "worktrees", "sandcastle-issue-7") };
+  };
+  // 上游的 provider 类型没把 create 写出来（运行时有、结构上鸭子类型），这里断言成带 create 的形状再调。 / Upstream's provider type omits create (present at runtime; the shape is duck-typed), so assert the create-bearing shape before calling.
+  const create = (options: Parameters<typeof limitedPodman>[0], co: BindMountCreateOptions) => (limitedPodman(options) as unknown as { create: (o: BindMountCreateOptions) => Promise<{ close: () => Promise<void> }> }).create(co);
+  // podman run 的 -v 值列表。 / The list of -v values of the podman run call.
+  const volumes = () => (podmanCalls.find((c) => c[0] === "run")!).flatMap((a, i, args) => (args[i - 1] === "-v" ? [a] : []));
+
+  it("minimal：create 把 refs/heads/sandcastle 建出来并叠 rw 挂载，.git 整体只读", async () => {
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const git = join(root, ".git");
+      const heads = join(git, "refs", "heads", "sandcastle");
+      expect(existsSync(heads)).toBe(false);
+      podmanCalls.length = 0;
+      const box = await create({ mountsMode: "minimal" }, { hostRepoPath: root, worktreePath: wt, mounts: [{ hostPath: wt, sandboxPath: "/home/agent/workspace" }, { hostPath: git, sandboxPath: git }], env: {} });
+      expect(existsSync(heads)).toBe(true);
+      const vs = volumes();
+      expect(vs).toContain(`${heads}:${heads}:z`);
+      expect(vs).toContain(`${git}:${git}:ro,z`);
+      expect(vs).toContain(`${git}/objects:${git}/objects:z`);
+      expect(vs).toContain(`${git}/logs:${git}/logs:z`);
+      expect(vs).toContain(`${git}/worktrees/sandcastle-issue-7:${git}/worktrees/sandcastle-issue-7:z`);
+      await box.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("default：不建 refs/heads/sandcastle，-v 只有原样的整仓挂载、没有 refs 子目录", async () => {
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const git = join(root, ".git");
+      const heads = join(git, "refs", "heads", "sandcastle");
+      expect(existsSync(heads)).toBe(false);
+      podmanCalls.length = 0;
+      const box = await create({}, { hostRepoPath: root, worktreePath: wt, mounts: [{ hostPath: wt, sandboxPath: "/home/agent/workspace" }, { hostPath: git, sandboxPath: git }], env: {} });
+      expect(existsSync(heads)).toBe(false);
+      expect(volumes()).toEqual([`${wt}:/home/agent/workspace:z`, `${git}:${git}:z`]);
+      await box.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
