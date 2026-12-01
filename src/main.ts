@@ -148,7 +148,7 @@ import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
-import { claimDecision, claimMarker, claimant, claimTtlMs, releaseMarker, takenOver } from "./claim.ts";
+import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -1729,6 +1729,7 @@ function reopenRequestedRevisions() {
  * 标签顺序：先加 merging、再去 pr-open。中途崩了的票同时带两个标签，恢复循环会排除它，但这里的筛选
  * 不排除 merging，下一轮会把 pr-open 去掉补完；反过来先去 pr-open 的话，崩了会被 plan 重新实现。
  * 打 merging 失败时同理不去 pr-open（shouldRemovePrOpenOnResume），下一轮再试。
+ * 恢复前先认领（#405、ADR 0014）：打 merging、去 pr-open 也会被两个进程同时做；没认上就留给持有方，打 merging 失败时释放。
  * 列 main-broken 票出错时这一轮不恢复（fail-closed，和挡住时的判定同口径）。
  * The resume after main-broken was fixed (#86, ADR 0007 "Resume"): tickets with waiting-main + pr-open and no open
  * main-broken holding them go back to the merge flow — labelled merging, pr-open removed — and the merging-resume
@@ -1736,7 +1737,9 @@ function reopenRequestedRevisions() {
  * Label order: merging on first, pr-open off second. A ticket crashed in between carries both labels; the resume loop
  * skips it, but the filter here doesn't exclude merging, so the next pass finishes removing pr-open. Removing pr-open
  * first would let plan reimplement a crashed ticket. Likewise, if adding merging fails pr-open stays on
- * (shouldRemovePrOpenOnResume) and the next pass retries. A main-broken listing error skips resuming for the pass
+ * (shouldRemovePrOpenOnResume) and the next pass retries. The resume claims the ticket first (#405, ADR 0014): marking
+ * merging and removing pr-open are also done by both processes at once; a failed claim leaves the ticket to the holder,
+ * and a failed markMerging releases. A main-broken listing error skips resuming for the pass
  * (fail-closed, the same call the hold itself makes).
  */
 function resumeWaitingMain() {
@@ -1748,9 +1751,22 @@ function resumeWaitingMain() {
   const candidates = listIssues([LABEL.picked, LABEL.waitingMain, LABEL.prOpen], [LABEL.stuck]);
   const resumable = resumableWaitingMain(candidates, open.value).filter((n) => allowed(n) && !running.has(String(n)));
   for (const n of resumable) {
+    // 认领（#405、ADR 0014）：打 merging、去 pr-open 这两步仍会被两个进程同时做，先认领；没认上（被别的
+    // 进程持有或出错）就留给持有方。认领成功、恢复成功时不在这里释放：同一轮下面的 merging 恢复循环调
+    // start，开头的 claimTicket 被 claimed 集合短路放行，由 start 的 finally 释放。
+    // Claim first (#405, ADR 0014): marking merging and removing pr-open are still done by both processes at once, so
+    // claim before them; a failed claim (held elsewhere or an error) leaves the ticket to the holder. On a successful
+    // claim and recovery there is no release here: the merging-resume loop below calls start on the same pass, whose
+    // leading claimTicket short-circuits through the claimed set, and start's finally releases.
+    if (!claimTicket(String(n), true)) continue;
     // 打 merging 失败就不去 pr-open，下一轮再试：否则票只剩 picked，会被 plan 重新实现，带着 waiting-main 留下的新 PR 会被自动合并。
     // If adding merging failed, keep pr-open and retry next pass: otherwise plan would reimplement the ticket and a new PR left with waiting-main would be auto-merged.
-    if (!shouldRemovePrOpenOnResume(markMerging(String(n), true))) continue;
+    // 这时还要释放认领：票还带 pr-open，下面的 merging 恢复循环捡不到它，不释放的话认领会挂到 TTL 过期。
+    // Release the claim too: the ticket still carries pr-open, so the merging-resume loop below won't pick it up; without a release the claim hangs until the TTL passes.
+    if (!shouldRemovePrOpenOnResume(markMerging(String(n), true))) {
+      releaseTicket(String(n));
+      continue;
+    }
     const off = attempt(() => forge.removeLabel(String(n), LABEL.prOpen));
     if (!off.ok && !issueClosed(String(n)))
       console.warn(t(`  ⚠ 去掉 #${n} 的 ${LABEL.prOpen} 失败：`, `  ⚠ Removing ${LABEL.prOpen} from #${n} failed: `) + off.out.slice(0, 200));
@@ -1818,7 +1834,26 @@ function reportFlaky(issue: Issue, pr: string, gateOutput: string): { tickets: s
     const id = forge.createIssue({
       title, body: marker ? `${body}\n${marker}` : body, labels: [LABEL.flaky, LABEL.picked, LABEL.readyForAgent],
     });
-    return `#${id}`;
+    // 同一组的票开了不止一张（两个进程同时开票的竞态，#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、
+    // 评论注明重复；号小的一定留下——两边重新列票拿到同一组号码、算出的「要关的」集合一致（可能都去关同一
+    // 张，失败只警告）。PR 评论只报留下的那张，不指向已关掉的票。列票失败就跳过去重：同组两张票同时开着
+    // 不挡任何合并，下次出现会追加到其中一张上。
+    // More than one ticket open for the same group (two processes racing to open one, #405, ADR 0014 decision 3A):
+    // re-list, close the higher-numbered ones with a duplicate note; the lowest always survives — both sides re-list
+    // the same numbers and compute the same to-close set (they may both close the same one; failures only warn). The
+    // PR comment names only the survivor, never a closed one. A listing failure skips the dedup: two open tickets of
+    // one group hold no merges, and the next occurrence appends to one of them.
+    const same = attempt(() => forge.listOpenIssues([LABEL.flaky]));
+    if (!same.ok) return `#${id}`;
+    const group = same.value
+      .filter((i) => (marker ? i.body.includes(marker) : i.title === title))
+      .map((i) => i.number);
+    const min = group.length ? Math.min(...group) : Number(id);
+    for (const n of duplicatesToClose(group)) {
+      const close = attempt(() => forge.closeIssue(String(n), M.duplicateOf(String(min))));
+      if (!close.ok) console.warn(t(`  ⚠ 关重复的偶发失败票 #${n} 失败：`, `  ⚠ Closing duplicate flaky ticket #${n} failed: `) + close.out.slice(0, 200));
+    }
+    return `#${min}`;
   });
   return { tickets, deferred };
 }
@@ -3549,11 +3584,13 @@ async function runMainFullCheck() {
     : `${M.mainBrokenNoHistory}\n${trySh("git", ["log", "--oneline", "-n", "20", sha]).out}`;
   const summary = `\`\`\`\n${gate.stdout.slice(-3000)}\n\`\`\``;
   const open = forge.listOpenIssues([LABEL.mainBroken]);
-  if (open[0]) {
-    forge.commentIssue(String(open[0].number), M.mainBrokenAgain(short, summary));
-    console.log(t(`  🛡 main 兜底完整测试失败：${short}，已记在 #${open[0].number}`, `  🛡 Fallback full run on main failed: ${short}, recorded on #${open[0].number}`));
+  // 取号最小的那张，不依赖 forge 返回的顺序。 / Take the lowest-numbered one, not whatever order the forge returns.
+  const existing = open.map((i) => i.number).sort((a, b) => a - b)[0];
+  if (existing !== undefined) {
+    forge.commentIssue(String(existing), M.mainBrokenAgain(short, summary));
+    console.log(t(`  🛡 main 兜底完整测试失败：${short}，已记在 #${existing}`, `  🛡 Fallback full run on main failed: ${short}, recorded on #${existing}`));
     // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
-    void notifier({ event: "mainBroken", issue: String(open[0].number), url: forge.issueUrl?.(String(open[0].number)), reason: short });
+    void notifier({ event: "mainBroken", issue: String(existing), url: forge.issueUrl?.(String(existing)), reason: short });
     return;
   }
   attempt(() => forge.ensureLabel(LABEL.mainBroken, "d73a4a", M.mainBrokenLabelDesc));
@@ -3562,9 +3599,28 @@ async function runMainFullCheck() {
     body: project.texts.mainBrokenIssueBody({ sha, summary, commits }),
     labels: [LABEL.mainBroken, LABEL.picked, LABEL.readyForAgent],
   });
-  console.log(t(`  🛡 main 兜底完整测试失败：${short}，已开票 #${id}`, `  🛡 Fallback full run on main failed: ${short}, opened #${id}`));
+  // 两个进程同时判定 main 坏了、各开了一张票（#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、评论注明
+  // 重复；号小的一定留下——两边算出的「要关的」集合一致（可能都去关同一张，失败只警告）。计数在各自本地
+  // 文件里、不试图共享，靠事后去重收敛。日志和通知报留下的那张。列票失败就跳过去重：两张 main-broken 票
+  // 同时开着互不挡合并（ADR 0007）。
+  // Both processes judged main broken and each opened a ticket (#405, ADR 0014 decision 3A): re-list, close the
+  // higher-numbered ones with a duplicate note; the lowest always survives — both sides compute the same to-close set
+  // (they may both close the same one; failures only warn). The counter lives in each machine's local file with no
+  // sharing attempted; the post-open dedup converges instead. The log and the notification name the survivor. A
+  // listing failure skips the dedup: two open main-broken tickets hold no merges (ADR 0007).
+  const relist = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
+  let keep = id;
+  if (relist.ok) {
+    const numbers = relist.value.map((i) => i.number);
+    if (numbers.length) keep = String(Math.min(...numbers));
+    for (const n of duplicatesToClose(numbers)) {
+      const close = attempt(() => forge.closeIssue(String(n), M.duplicateOf(keep)));
+      if (!close.ok) console.warn(t(`  ⚠ 关重复的 main-broken 票 #${n} 失败：`, `  ⚠ Closing duplicate main-broken ticket #${n} failed: `) + close.out.slice(0, 200));
+    }
+  }
+  console.log(t(`  🛡 main 兜底完整测试失败：${short}，已开票 #${keep}`, `  🛡 Fallback full run on main failed: ${short}, opened #${keep}`));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
-  void notifier({ event: "mainBroken", issue: id, url: forge.issueUrl?.(id), reason: short });
+  void notifier({ event: "mainBroken", issue: keep, url: forge.issueUrl?.(keep), reason: short });
 }
 
 // ---------------------------------------------------------------------------

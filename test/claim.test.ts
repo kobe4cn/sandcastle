@@ -9,7 +9,7 @@
 // #404's takenOver: a claim landing behind someone's expired one reports whose claim is taken over, the takeover comment carries
 // their release, and later claimers don't report it again.
 import { describe, expect, it } from "vitest";
-import { claimDecision, claimant, claimMarker, claimTtlMs, releaseMarker, takenOver } from "../src/claim.ts";
+import { claimDecision, claimant, claimMarker, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "../src/claim.ts";
 import { messages } from "../src/i18n.ts";
 import { createTrust } from "../src/trust.ts";
 
@@ -135,6 +135,24 @@ describe("takenOver（接手，#404）", () => {
     expect(messages("zh").claimTakenOver("box-aaaaaaaa", at(0))).toContain("过期");
     expect(messages("en").claimTakenOver("box-aaaaaaaa", at(0))).toContain("box-aaaaaaaa");
     expect(messages("en").claimTakenOver("box-aaaaaaaa", at(0))).toContain("expired");
+  });
+});
+
+describe("duplicatesToClose（重复开票去重，#405）", () => {
+  it("空数组和只有一张时没有重复要关", () => {
+    expect(duplicatesToClose([])).toEqual([]);
+    expect(duplicatesToClose([41])).toEqual([]);
+  });
+
+  it("乱序多张：除号最小的那张都要关，两边进程算出同一组号码结论一致", () => {
+    // 两个进程重新列票拿到同一组号码（顺序可能不同），各自关掉除最小号以外的票，号小的谁都不关
+    // Both processes re-list the same set of numbers (possibly in a different order) and each closes all but the smallest; nobody closes the lowest one
+    expect(duplicatesToClose([43, 41, 42])).toEqual([43, 42]);
+    expect(duplicatesToClose([41, 42, 43])).toEqual([42, 43]);
+  });
+
+  it("有重复号时先去重再留最小", () => {
+    expect(duplicatesToClose([42, 41, 42, 43])).toEqual([42, 43]);
   });
 });
 

@@ -44,6 +44,7 @@ describe("language", () => {
     expect(usageTable([], en)).toBe("(no usage recorded)");
     expect(flakyTickets(["t/a.py", "t/b.py"], "", [], /\S+\.py/, en).map((t) => t.title)).toEqual(["Flaky test: t/a.py", "Flaky test: t/b.py"]);
     expect(flakyTickets(["t/a.py"], "", [{ number: 7, title: "Flaky test: t/a.py", body: "" }], /\S+\.py/, en)[0]!.existing).toBe(7);
+    expect(en.duplicateOf("41")).toContain("#41");
     const texts = defaultTexts("en");
     expect(texts.flakyIssueBody({ files: ["t/a.py"], seen: "s", env: "e", prior: "", summary: "x" })).toContain("## How to fix");
     expect(texts.revisePrompt({ issueId: "1", branch: "b", title: "t", viewIssue: "v", items: "i" })).toMatch(/^Output language: .*English/);
