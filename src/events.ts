@@ -13,7 +13,7 @@
 // Classification is the pure function classifyFailure: it decides by error type, error text and stderr signals, with the exit
 // code recorded as an extra field that never decides the class alone; anything undecidable becomes unknown, and evidence keeps
 // the redacted first line of the error or the tail of stderr.
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkReasonText } from "./artifacts.ts";
 import { BudgetExceeded } from "./budget.ts";
@@ -261,6 +261,60 @@ export function appendEvent(ev: FailureEvent, root = process.cwd(), deps: { appe
   } catch (e) {
     console.warn(t(`  ⚠ 失败事件没写进 ${EVENTS_FILE}：`, `  ⚠ The failure event wasn't written to ${EVENTS_FILE}: `) + String(e));
   }
+}
+
+const isStr = (v: unknown): v is string => typeof v === "string";
+const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
+
+/**
+ * 事件行的校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一；可选的 evidence 是字符串、
+ * exitCode 是有限数字、artifacts 是每项 manifestPath / sha 都是字符串的数组（外部输入先校验再用，不合格整行跳过）。
+ * An event line's check: an object, string at / phase / reason, and one of FAILURE_CLASSES; the optional evidence a
+ * string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha (validate
+ * external input before use; a failing line is skipped whole).
+ */
+function isFailureEvent(v: unknown): v is FailureEvent {
+  const s = fields(v);
+  if (s === null || !isStr(s.at) || !isStr(s.phase) || !isStr(s.reason)) return false;
+  if (!(FAILURE_CLASSES as readonly unknown[]).includes(s.class)) return false;
+  if (s.evidence !== undefined && !isStr(s.evidence)) return false;
+  if (s.exitCode !== undefined && !(typeof s.exitCode === "number" && Number.isFinite(s.exitCode))) return false;
+  if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
+  if (Array.isArray(s.artifacts) && !s.artifacts.every((a) => {
+    const x = fields(a);
+    return x !== null && isStr(x.manifestPath) && isStr(x.sha);
+  })) return false;
+  return true;
+}
+
+/**
+ * 读全部失败事件：逐行 JSON.parse，坏行跳过，文件不在（或读不了）返回空数组。行序即写入序（追加写）。
+ * 原在 ops.ts（#279），#395 挪到这里：metrics.ts 也要读事件，而 ops.ts 将来会 import metrics.ts（status 用
+ * collectMetrics），留在 ops 会循环 import；ops.ts 再导出，老 import 不变。
+ * Read every failure event: JSON.parse line by line, skipping broken ones; a missing (or unreadable) file gives an
+ * empty array. Line order is write order (append-only). Originally in ops.ts (#279), moved here by #395: metrics.ts
+ * reads events too while ops.ts will import metrics.ts (status using collectMetrics), so keeping it there would cycle;
+ * ops.ts re-exports it, leaving older imports unchanged.
+ */
+export function readEvents(root: string): FailureEvent[] {
+  let text: string;
+  try {
+    text = readFileSync(join(root, EVENTS_FILE), "utf8");
+  } catch {
+    return [];
+  }
+  const out: FailureEvent[] = [];
+  for (const line of text.split("\n")) {
+    const s = line.trim();
+    if (s === "") continue;
+    try {
+      const v: unknown = JSON.parse(s);
+      if (isFailureEvent(v)) out.push(v);
+    } catch {
+      // 坏行跳过：事件是观测数据，丢一行不影响别的。 / Skip a broken line: events are observational data and one loss doesn't affect the rest.
+    }
+  }
+  return out;
 }
 
 /**
