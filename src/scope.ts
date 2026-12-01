@@ -1,84 +1,127 @@
-// 多人分票的范围（#370 子票 1、ADR 0014）：每个控制进程只处理自己范围内的票。这张票只做 label:<名字>，
-// assignee:<登录名> / assignee:@me 在下一张子票放开（#402）。范围来自本地、不提交的 .sandcastle/.env 或
-// 命令行 --scope，不写进提交的 sandcastle.config.ts；没设范围时行为和单人使用完全一样。
-// Per-person scope (sub-ticket 1 of #370, ADR 0014): each control process handles only the tickets inside its scope.
-// This ticket does label:<name> only; assignee:<login> / assignee:@me open up in the follow-up (#402). The scope comes
-// from the local, uncommitted .sandcastle/.env or the --scope flag, never from the committed sandcastle.config.ts;
-// with no scope set, behavior is exactly single-user as before.
+// 多人分票的范围（#370、ADR 0014）：每个控制进程只处理自己范围内的票。写法两种：label:<标签名>（逗号分隔
+// 多项是「且」）和 assignee:<登录名>（推荐 assignee:@me，指本机 gh / glab 登录的账号，宿主机身份、ADR 0010）。
+// 范围来自本地、不提交的 .sandcastle/.env 或命令行 --scope，不写进提交的 sandcastle.config.ts；没设范围时
+// 行为和单人使用完全一样。
+// Per-person scope (#370, ADR 0014): each control process handles only the tickets inside its scope. Two forms:
+// label:<name> (comma-separate several to AND them) and assignee:<login> (assignee:@me — this machine's gh / glab
+// login, the host identity, ADR 0010 — recommended). The scope comes from the local, uncommitted .sandcastle/.env or
+// the --scope flag, never from the committed sandcastle.config.ts; with no scope set, behavior is exactly single-user as before.
 import type { ForgeIssue } from "./forge.ts";
 import { t } from "./term.ts";
 
-/** 解析后的范围：labels 是要同时带齐（「且」）的标签名，text 是去掉首尾空白的原文（日志用）。 / The parsed scope: labels are ANDed label names; text is the trimmed original (for logs). */
-export type Scope = { labels: string[]; text: string };
+/**
+ * 解析后的范围：labels 是要同时带齐（「且」）的标签名，assignee 是要指派给的登录名（`@me` 在 resolveScope
+ * 里换成真实 login；没写时缺省），text 是去掉首尾空白的原文（日志用）。
+ * The parsed scope: labels are ANDed label names; assignee is the login a ticket must be assigned to (`@me` is swapped
+ * for the real login in resolveScope; absent when unset); text is the trimmed original (for logs).
+ */
+export type Scope = { labels: string[]; assignee?: string; text: string };
 
 /**
  * 解析范围文本。写法不合法时抛错并给出正确写法；`label:` 后面的全部内容都算标签名（`label:owner:alice`
- * 的标签是 `owner:alice`），所以只按第一个冒号切。逗号分隔的多项是「且」。`assignee:` 这张票先抛「暂不支持」。
+ * 的标签是 `owner:alice`），所以只按第一个冒号切。逗号分隔的多项是「且」，`assignee:` 和 `label:` 混写也是
+ * 「且」；`assignee:` 的值是登录名，`@me` 原样保留（resolveScope 里换成本机登录账号），写了两个及以上时报错
+ * ——一人跑一台控制进程，范围通常只有一个指派人（#402 代拍板）。
  * Parse the scope text. A bad form throws naming the correct one; everything after the first `label:` colon is the
  * label name (`label:owner:alice` means the label `owner:alice`), so it splits on the first colon only.
- * Comma-separated entries are ANDed. `assignee:` throws "not supported yet" in this ticket.
+ * Comma-separated entries are ANDed, and so is mixing `assignee:` with `label:`; the `assignee:` value is a login,
+ * `@me` stays literal (resolveScope swaps it for this machine's login), and two or more of them throw — one person
+ * runs one control process, so a scope has a single assignee (decided in #402).
  */
 export function parseScope(raw: string): Scope {
-  const labels = raw.split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+  const labels: string[] = [];
+  let assignee: string | undefined;
+  let assigneeCount = 0;
+  for (const part of raw.split(",").map((p) => p.trim()).filter(Boolean)) {
     if (part.startsWith("assignee:")) {
-      throw new Error(
-        t(
-          `SANDCASTLE_SCOPE 里的「${part}」暂不支持（按指派人划分在下一张子票放开），现在只能写 label:<标签名>`,
-          `SANDCASTLE_SCOPE "${part}" is not supported yet (assigning per assignee opens up in the follow-up ticket); for now only label:<name>`,
-        ),
-      );
+      const login = part.slice("assignee:".length).trim();
+      if (login === "") {
+        throw new Error(
+          t(
+            `SANDCASTLE_SCOPE 里的「${part}」没写登录名；可写 assignee:<登录名> 或 assignee:@me（本机登录账号）`,
+            `SANDCASTLE_SCOPE "${part}" has no login; write assignee:<login> or assignee:@me (this machine's login)`,
+          ),
+        );
+      }
+      assigneeCount++;
+      if (assigneeCount > 1) {
+        throw new Error(
+          t(
+            "SANDCASTLE_SCOPE 里 assignee: 只能写一个：一人跑一台控制进程，只认一个指派人；要和标签取「且」就另写 label:<标签名>",
+            "SANDCASTLE_SCOPE can carry a single assignee: entry — one person runs one control process, one assignee; AND a separate label:<name> to combine with labels",
+          ),
+        );
+      }
+      assignee = login;
+      continue;
     }
     const name = part.startsWith("label:") ? part.slice("label:".length).trim() : "";
     if (name === "") {
       throw new Error(
         t(
-          `SANDCASTLE_SCOPE 里的「${part}」不认识，可写 label:<标签名>，多个用逗号分开表示「且」`,
-          `SANDCASTLE_SCOPE "${part}" is not recognised; use label:<name>, comma-separating several to AND them`,
+          `SANDCASTLE_SCOPE 里的「${part}」不认识，可写 label:<标签名> 或 assignee:<登录名>（assignee:@me 是本机登录账号），多个用逗号分开表示「且」`,
+          `SANDCASTLE_SCOPE "${part}" is not recognised; use label:<name> or assignee:<login> (assignee:@me is this machine's login), comma-separating several to AND them`,
         ),
       );
     }
-    return name;
-  });
-  if (labels.length === 0) {
+    labels.push(name);
+  }
+  if (labels.length === 0 && assignee === undefined) {
     throw new Error(
       t(
-        "SANDCASTLE_SCOPE 是空的；可写 label:<标签名>，多个用逗号分开表示「且」",
-        "SANDCASTLE_SCOPE is empty; use label:<name>, comma-separating several to AND them",
+        "SANDCASTLE_SCOPE 是空的；可写 label:<标签名> 或 assignee:<登录名>（推荐 assignee:@me，本机登录账号），多个用逗号分开表示「且」",
+        "SANDCASTLE_SCOPE is empty; use label:<name> or assignee:<login> (assignee:@me, this machine's login, recommended), comma-separating several to AND them",
       ),
     );
   }
-  return { labels, text: raw.trim() };
+  return { labels, assignee, text: raw.trim() };
 }
 
 /**
- * 解析设置的范围：空（没设、或只有空白）得 undefined（不限范围）。`me`（宿主机登录名）这张票用不上，
- * 留给下一张子票解析 `assignee:@me`，main.ts 到时只改这里的调用、不用再改签名。
- * Resolve the configured scope: empty (unset or whitespace) gives undefined (no scope). `me` (the host login) is
- * unused in this ticket, kept for the follow-up that resolves `assignee:@me`, so main.ts won't need a new signature then.
+ * 解析设置的范围：空（没设、或只有空白）得 undefined（不限范围）。写了 `assignee:@me` 时调一次 `me()`，把
+ * `@me` 换成真实登录名（宿主机身份，ADR 0010）；`me()` 返回空串不抛错也不换——checkScope 用空 `me` 探测
+ * required，登录失败由 viewerLogin 自己抛。
+ * Resolve the configured scope: empty (unset or whitespace) gives undefined (no scope). With `assignee:@me` written,
+ * calls `me()` once to swap `@me` for the real login (the host identity, ADR 0010); an empty `me()` return neither
+ * throws nor swaps — checkScope probes required with an empty `me`, and a failed login throws inside viewerLogin itself.
  */
 export function resolveScope(raw: string | undefined, me: () => string): Scope | undefined {
   const text = (raw ?? "").trim();
-  return text === "" ? undefined : parseScope(text);
+  if (text === "") return undefined;
+  const scope = parseScope(text);
+  if (scope.assignee === "@me") {
+    const login = me();
+    if (login !== "") return { ...scope, assignee: login };
+  }
+  return scope;
 }
 
 /**
- * 票在不在范围内：没设范围时都在；设了时票上的标签要带齐范围里的每一个（「且」）。
- * Whether a ticket is in scope: everything is when no scope is set; otherwise the ticket carries every scope label (ANDed).
+ * 票在不在范围内：没设范围时都在；设了时票上的标签要带齐范围里的每一个（「且」）、指派人里要有范围里的那
+ * 一个（两边登录名都转小写再比）。「带 Sandcastle 标签」不归这里管：列票本来就按它筛。
+ * Whether a ticket is in scope: everything is when no scope is set; otherwise the ticket carries every scope label
+ * (ANDed) and the scope's login among its assignees (logins compare lower-cased on both sides). The "Sandcastle label"
+ * part isn't checked here — listing already filters on it.
  */
-export function inScope(scope: Scope | undefined, issue: Pick<ForgeIssue, "labels">): boolean {
-  return scope === undefined || scope.labels.every((name) => issue.labels.includes(name));
+export function inScope(scope: Scope | undefined, issue: Pick<ForgeIssue, "labels" | "assignees">): boolean {
+  if (scope === undefined) return true;
+  const labelsOk = scope.labels.every((name) => issue.labels.includes(name));
+  const assignee = scope.assignee;
+  const assigneeOk =
+    assignee === undefined || (issue.assignees ?? []).some((login) => login.toLowerCase() === assignee.toLowerCase());
+  return labelsOk && assigneeOk;
 }
 
 /**
- * listIssues 的过滤（main.ts）：设了范围时只留范围内的票，两种豁免——带仓库级标签（main-broken、flaky）的票，
- * 和 include 里含这些标签的调用（专列这两类票时整次调用都不受范围限制）。
- * The listIssues filter (main.ts): with a scope set, only in-scope tickets stay, with two exemptions — tickets
- * carrying a repo-wide label (main-broken, flaky), and calls whose include lists one of those labels (a call set up
- * to list exactly those tickets isn't scope-limited at all).
+ * listIssues 的过滤（main.ts）：设了范围时只留范围内的票（标签带齐且指派人对，见 inScope），两种豁免——带
+ * 仓库级标签（main-broken、flaky）的票，和 include 里含这些标签的调用（专列这两类票时整次调用都不受范围限制）。
+ * The listIssues filter (main.ts): with a scope set, only in-scope tickets stay (labels all carried and the assignee
+ * matched, see inScope), with two exemptions — tickets carrying a repo-wide label (main-broken, flaky), and calls
+ * whose include lists one of those labels (a call set up to list exactly those tickets isn't scope-limited at all).
  */
 export function listedInScope(
   scope: Scope | undefined,
-  issue: Pick<ForgeIssue, "labels">,
+  issue: Pick<ForgeIssue, "labels" | "assignees">,
   include: readonly string[],
   repoWideLabels: readonly string[],
 ): boolean {
@@ -137,12 +180,25 @@ export function checkScope(raw: string | undefined, required: boolean): string |
 }
 
 /**
- * 启动日志的第一行：写明这次只处理哪些票（范围标签之外还要带 Sandcastle 标签，列票本来就按它筛）。
- * The startup log's first line: which tickets this run handles (besides the scope labels, the Sandcastle label too —
- * listing already filters on it).
+ * 启动日志的第一行：写明这次只处理哪些票。指派人和标签混写时两段都写出来（都是「且」）；范围标签、指派人
+ * 之外还要带 Sandcastle 标签，列票本来就按它筛。
+ * The startup log's first line: which tickets this run handles. With both an assignee and labels written, both parts
+ * show (ANDed); besides the scope labels and the assignee, the Sandcastle label too — listing already filters on it.
  */
 export function scopeLine(scope: Scope): string {
   const list = scope.labels.join(t("、", ", "));
+  if (scope.labels.length === 0 && scope.assignee !== undefined) {
+    return t(
+      `本次只处理：指派给 ${scope.assignee} 且带 Sandcastle 标签的票`,
+      `This run handles only tickets assigned to ${scope.assignee} that carry the Sandcastle label`,
+    );
+  }
+  if (scope.labels.length > 0 && scope.assignee !== undefined) {
+    return t(
+      `本次只处理：带 ${list} 标签、指派给 ${scope.assignee}，且带 Sandcastle 标签的票`,
+      `This run handles only tickets with the ${list} label, assigned to ${scope.assignee}, and carrying the Sandcastle label`,
+    );
+  }
   return t(
     `本次只处理：带 ${list} 标签且带 Sandcastle 标签的票`,
     `This run handles only tickets with both the ${list} and Sandcastle labels`,
@@ -151,17 +207,18 @@ export function scopeLine(scope: Scope): string {
 
 /**
  * scope.required 打开而没设范围时的提示：写明两种设置方法（.sandcastle/.env 的 SANDCASTLE_SCOPE、
- * 运行时的 --scope，命令行优先）。
+ * 运行时的 --scope，命令行优先），示例用推荐的 assignee:@me（label:<标签名> 也保留）。
  * The message when scope.required is on but no scope is set: naming both ways to set one (SANDCASTLE_SCOPE in
- * .sandcastle/.env, or --scope at run time; the command line wins).
+ * .sandcastle/.env, or --scope at run time; the command line wins), with the recommended assignee:@me as the example
+ * (label:<name> kept too).
  */
 export function scopeMissing(): string {
   return t(
     "配置里 scope.required 打开了，但这次没设范围。两种设置方法（任选其一，命令行优先）：\n" +
-      "- 在 .sandcastle/.env 里加一行（本地、不提交，每人一份）：SANDCASTLE_SCOPE=label:<标签名>\n" +
-      "- 或运行时临时指定：sandpipe run --scope label:<标签名>",
+      "- 在 .sandcastle/.env 里加一行（本地、不提交，每人一份）：SANDCASTLE_SCOPE=assignee:@me（推荐；也可写 label:<标签名>）\n" +
+      "- 或运行时临时指定：sandpipe run --scope assignee:@me",
     "scope.required is on in the config, but no scope is set. Two ways to set one (either works; the command line wins):\n" +
-      "- add a line to .sandcastle/.env (local, uncommitted, one per person): SANDCASTLE_SCOPE=label:<name>\n" +
-      "- or pass it per run: sandpipe run --scope label:<name>",
+      "- add a line to .sandcastle/.env (local, uncommitted, one per person): SANDCASTLE_SCOPE=assignee:@me (recommended; label:<name> works too)\n" +
+      "- or pass it per run: sandpipe run --scope assignee:@me",
   );
 }
