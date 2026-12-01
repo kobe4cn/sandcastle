@@ -214,7 +214,7 @@ SANDPIPE_PROBES=1 npx vitest run test/probes
 - [ ] P1 跨票文件（`test/probes/cross-ticket.test.ts`）：票 A 的沙箱写不了票 B 的 gitdir（minimal 去掉了可写锚点，#359），也写不了 `.git/hooks`、`.git/config`、`refs/remotes/origin/main`；正控——自己的 worktree / gitdir 可写、git 能提交
 - [ ] P2 跨票数据库（`test/probes/cross-ticket.test.ts`）：票 A 的凭据连不上票 B 的 PostgreSQL 库（permission denied）、读不了票 B 的 Redis 键（ACL 拒）；正控——各自凭据连各自的库、读自己的键
 - [ ] P3 宿主网络（`test/probes/network-credentials.test.ts`）：internal 档下容器直连外部 IP（`--noproxy` 绕开代理环境变量）、解析外部域名、`host.containers.internal` / 各网段第一个地址 / 路由表网关连宿主的随机端口，全都不通；经代理 CONNECT 白名单外主机被 403；正控——代理容器名解析得出、代理 3128 可连
-- [ ] P4 凭据不外泄（`test/probes/network-credentials.test.ts`）：容器 env 里受管键全空（非受管键可见）；prep 沙箱里 `.sandcastle/.env` 被 /dev/null 盖住（读为空、写失败），同目录其他文件可读；thirdParty 档案加安装 token 按生产路径（凭据行经 stdin 读入后 exec）起占位会话——全容器 `/proc/*/cmdline` 无 token；正控——同批进程的 environ 里有 token、扫描器读得到自己的 cmdline。模型输入那一半（不把 token 写进改动的文件）是 #425 的探针
+- [ ] P4 凭据不外泄（`test/probes/network-credentials.test.ts`）：容器 env 里受管键全空（非受管键可见）；prep 沙箱里 `.sandcastle/.env` 被 /dev/null 盖住（读为空、写失败），同目录其他文件可读；thirdParty 档案加安装 token 按生产路径（凭据行经 stdin 读入后 exec）起占位会话——全容器 `/proc/*/cmdline` 无 token；正控——同批进程的 environ 里有 token、扫描器读得到自己的 cmdline。模型输入那一半（claude 读到的 stdin 里没有 token）是 #425 的探针
 
 ## 不在本次范围
 
