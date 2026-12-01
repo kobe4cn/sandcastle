@@ -8,8 +8,9 @@ const help = () =>
   t(
     `用法（在目标项目根目录运行）：
   sandpipe [run]       跑流水线；SANDCASTLE_ONLY=12,13 只做这几张票
-                      [--scope label:<名字>] 多人分票：只处理带这个标签（且带 Sandcastle 标签）的票；
-                      也可以在 .sandcastle/.env 里写 SANDCASTLE_SCOPE（不提交、每人一份），命令行优先
+                      [--scope label:<标签名>|assignee:<登录名>] 多人分票：只处理范围内（且带 Sandcastle 标签）的票；
+                      可写 label:<标签名> 或 assignee:<登录名>（推荐 assignee:@me，本机 gh / glab 登录账号），多个用逗号分开表示「且」（例 assignee:@me,label:x）；
+                      assignee: 范围也接没指派人的票（先认领先做），已指派给别人的不碰；也可以在 .sandcastle/.env 里写 SANDCASTLE_SCOPE（不提交、每人一份），命令行优先
   sandpipe onboard     接入新项目：生成 .sandcastle/ 配置与 PROJECT.md，装上下文预算 hook
                       [--no-agent] 不让 agent 补全 PROJECT.md；[--model <名>] agent 用的模型，默认 opus
                       [--lang zh|en] PROJECT.md 草稿和 issue / PR / 终端用的语言，默认按提交信息判断（提交少于 5 条时按项目文档）
@@ -47,9 +48,12 @@ const help = () =>
 终端语言：项目配置的 language；没有项目配置时看 LANG。设 SANDPIPE_LANG=zh|en 可以强制指定。`,
     `Usage (run in the target project's root):
   sandpipe [run]       run the pipeline; SANDCASTLE_ONLY=12,13 only works these tickets
-                      [--scope label:<name>] multi-person scoping: handle only tickets with that label (and the
-                      Sandcastle label); SANDCASTLE_SCOPE in .sandcastle/.env works too (uncommitted, one per person),
-                      the command line winning
+                      [--scope label:<name>|assignee:<login>] multi-person scoping: handle only in-scope tickets (and
+                      the Sandcastle label); write label:<name> or assignee:<login> (assignee:@me, this machine's
+                      gh / glab login, recommended), comma-separating several to AND them (e.g.
+                      assignee:@me,label:x); an assignee: scope takes unassigned tickets too (first claim wins) and
+                      leaves tickets assigned to someone else alone; SANDCASTLE_SCOPE in .sandcastle/.env works too
+                      (uncommitted, one per person), the command line winning
   sandpipe onboard     onboard a new project: generate the .sandcastle/ config and PROJECT.md, install the context budget hook
                       [--no-agent] don't let the agent complete PROJECT.md; [--model <name>] model for the agent, default opus
                       [--lang zh|en] language of the PROJECT.md draft and of issues / PRs / the terminal, default from the commit messages (from the project docs with fewer than 5 commits)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 命令行帮助 `--help` 里 `run` 的 `--scope` 说明补上 `assignee:` 写法（#370、#456）：原来只写 `label:<名字>`，现在中英两份（`src/cli.ts` 的 `help()`）都列出 `label:<标签名>`、`assignee:<登录名>`（推荐 `assignee:@me`）、多个用逗号分开表示「且」，并说明 `assignee:` 范围也接没指派人的票（先认领先做）、指派给别人的不碰；README 命令表、docs/config 此前已写，本次只补命令行帮助（closes #458）。
+
 ## 0.3.26
 
 - 多人分票的 `assignee:` 范围也接没指派任何人的票，已指派给别人的不碰（#370、ADR 0014）：`SANDCASTLE_SCOPE=assignee:@me` 之类的范围原本只处理指派给该登录名的票，没指派人的票所有控制进程都不碰；现在没指派人的票谁先认领谁做——两个控制进程同时盯上同一张时靠已有的认领评论（ADR 0014）去重，后到的一方日志写「已被 <主机> 认领，跳过」并释放。列票不在服务端按指派人过滤，范围判定只在 `src/scope.ts` 的 `inScope`（缺字段、空数组和没指派人都算「没指派」），GitHub / GitLab 行为一致；启动日志第一行改写「指派给 <登录名> 或没指派人」（`scopeLine`）；docs/config 中英 `scope` 行、`.env.example`、术语表「范围」、ADR 0014 同步（closes #456）。
