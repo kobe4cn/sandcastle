@@ -122,6 +122,7 @@ import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, veri
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
+import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -4278,6 +4279,15 @@ let scheduleFailures = 0;
 // 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一张子票会读这个状态。
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
 let preflightFailed: string | undefined;
+// 磁盘告警上一轮的去重文本（alerts.ts，#397）：文本变了才发 diskLow。单独记、不复用 preflightFailed——
+// 那是按全部预检问题的文本去重的，混着凭据 / 平台登录的问题，磁盘告警要只认自己。
+// The disk alert's previous dedup text (alerts.ts, #397): diskLow goes out only when the text changes. Tracked
+// separately from preflightFailed — that dedupes by the full preflight problem text, which mixes in credential and
+// forge-login problems, while the disk alert must track only its own.
+let lastDiskAlert: string | undefined;
+// 当天 token 合计上一轮是否已到上限（alerts.ts，#397）：从没到变成到的那一轮发 budget。
+// Whether today's token total was over the day cap last pass (alerts.ts, #397): budget goes out on the pass entering the cap.
+let lastDayCapHit = false;
 let everStarted = false; // 这次运行开工过票没有 / whether this run ever started a ticket
 /**
  * 写一份指标快照（#395）：collectMetrics 按设计缺文件坏行都不抛，这里再包一层 try/catch 兜住意料外的读错，
@@ -4313,22 +4323,39 @@ for (let pass = 1; ; pass++) {
     // 会话中途认证失效的标志（#62 之三）先看能不能清：凭据换过或等满 30 分钟就清掉（prep 置的标志没有 onUp 去清，靠这里）；还在的话并进预检问题，同样暂停开新会话。
     // First see whether the mid-session auth-failure flag (#62 part 3) can be cleared: gone once the credentials changed or the 30 minutes elapsed (a flag set by prep has no onUp; this is what clears it); while set it joins the preflight problems and pauses new sessions the same way.
     if (agentAuthDown !== undefined && authRecovered(agentAuthDown, credentialsFingerprint(), Date.now())) agentAuthDown = undefined;
+    // 磁盘结果先存局部变量再交给预检：alerts.ts 的 diskLow 告警用同一份结果拼去重文本，不重量一遍。
+    // The disk results go into a local first, then to the preflight: alerts.ts's diskLow alert builds its dedup text from the same results instead of measuring again.
+    let passDisk: DiskResult[] = [];
     const problems = preflightProblems({
       checkAccess: () => forge.checkAccess(),
       missingCredentials,
-      disk: () => hostDiskProblems(),
+      disk: () => {
+        passDisk = hostDiskProblems();
+        return passDisk;
+      },
     });
     if (agentAuthDown !== undefined) problems.push({ reason: authReasonLine(agentAuthDown.reason), fix: authFixLine() });
     // 当天 token 合计到上限（#152）也并进预检问题：本轮不调度、不打 stuck、不算空转，过了本地 0 点下一轮自然恢复（恢复的那轮打「预检通过」）。
     // reason 用固定文本、不放已用 / 上限这类会变的数字：preflightFailed 按文本去重，带数字会每轮重打一遍。
     // The day token cap reached (#152) joins the preflight problems too: no scheduling this pass, no stuck label, no idle counting, and the next pass after local midnight recovers on its own (printing "preflight passed" above).
     // The reason is fixed text without varying numbers like the spend or the cap: preflightFailed dedupes by text, and numbers would re-print every pass.
-    if (dayCapHit() !== undefined) {
+    const dayHit = dayCapHit() !== undefined;
+    if (dayHit) {
       problems.push({
         reason: t("当天 token 合计已到上限（spendLimit.dayTokens），本地 0 点后恢复", "Today's token total is over the day cap (spendLimit.dayTokens); it recovers after local midnight"),
         fix: t("等到次日，或调大 spendLimit.dayTokens", "Wait until tomorrow, or raise spendLimit.dayTokens"),
       });
     }
+    // 「需要人管」的运行级告警（#397，alerts.ts）：判断放在预检 continue 之前——磁盘不足、当天上限正是预检
+    // 不通过的原因，那一轮也要能发出去；两类都不带 issue（不属于某张票）。
+    // Run-level "needs a human" alerts (#397, alerts.ts): decided before the preflight continue — low disk and the
+    // day cap are exactly what fails the preflight, so their passes must still send; neither carries an issue (no ticket).
+    const diskText = diskAlertText(passDisk);
+    const diskReason = diskAlert(lastDiskAlert, diskText);
+    if (diskReason !== undefined) void notifier({ event: "diskLow", reason: diskReason });
+    lastDiskAlert = diskText; // 问题消失时置回 undefined，下次再出现会再发 / undefined again once the problem is gone, so the next appearance sends again
+    if (dayCapAlert(lastDayCapHit, dayHit)) void notifier({ event: "budget", reason: M.notifyDayCap });
+    lastDayCapHit = dayHit;
     if (problems.length > 0) {
       const text = problems.map((p) => `${p.reason}\n${p.fix}`).join("\n");
       if (text !== preflightFailed)
@@ -4378,6 +4405,12 @@ for (let pass = 1; ; pass++) {
       const step = scheduleFailStep(scheduleFailures);
       if (step.stop) throw e;
       scheduleFailures = step.next;
+      // 连续第 SCHEDULE_FAIL_MAX - 1 轮时先叫人来看（#397，alerts.ts）：下一轮再失败就结束运行、发 crashed；
+      // 不带 issue（不属于某张票）。
+      // At SCHEDULE_FAIL_MAX - 1 passes in a row the human gets a heads-up first (#397, alerts.ts): one more failed
+      // pass ends the run and sends crashed; no issue (no single ticket).
+      if (scheduleFailAlert(step.next, SCHEDULE_FAIL_MAX))
+        void notifier({ event: "scheduleFailing", reason: M.notifyScheduleFailing(step.next, SCHEDULE_FAIL_MAX) });
       console.warn(
         t(
           `  ⚠ 调度轮撞上临时错误，重试用完，本轮跳过（连续 ${step.next}/${SCHEDULE_FAIL_MAX}）`,
