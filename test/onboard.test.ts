@@ -10,7 +10,7 @@ import { checkCapabilities } from "../src/sandbox/capabilities.ts";
 import { phaseCredentials } from "../src/sandbox/credentials.ts";
 import { stageMounts } from "../src/sandbox/mounts.ts";
 import { networkScope } from "../src/sandbox/network.ts";
-import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, installFiles, installGlobalSkill, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
+import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, installFiles, installGlobalSkill, isOwnDraft, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
 import { loadProject } from "../src/profile.ts";
 import { OPEN_QUESTIONS } from "../src/open-questions.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -354,11 +354,9 @@ describe("configSource", () => {
         "  isolation: {",
         "    env: (runId) => ({",
         "      // 测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每张票独立的库名 / 前缀（加 runId）。",
-        "      // If tests use external services (database, cache, object storage), give each ticket its own database name / prefix here (add runId).",
         "      SANDCASTLE_RUN_ID: runId,",
         "    }),",
         "    // cleanup: async (runId) => { /* 关沙箱后删掉这张票的测试库 */ },",
-        "    // cleanup: async (runId) => { /* drop this ticket's test database after the sandbox closes */ },",
         "  },",
       ].join("\n"),
     );
@@ -374,7 +372,6 @@ describe("configSource", () => {
       [
         "  runPolicy: {",
         "    // 限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式",
-        "    // Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode",
         '    mode: "enforce",',
         "    // 挂载收窄：宿主 .git 只读（只放开提交要写的部分），prep 看不到 .env；删掉这行回到现在的挂载",
         "    // Narrow the mounts: the host .git is read-only (only what a commit writes stays writable) and prep can't see .env; delete this line to go back to today's mounts",
@@ -383,9 +380,7 @@ describe("configSource", () => {
         "    // Internal network: only allow-listed hosts (model APIs, forges, common package registries) are reachable through the egress proxy, and services on the host aren't; delete this line to go back to today's network",
         '    network: { mode: "internal" },',
         `    // 阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 GH_TOKEN，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
-        `    // Per-phase credential allow-list: a phase written here gets only the listed keys; unwritten phases keep the full set. Only gate is written here (the gate run, the post-rebase typecheck and main's fallback checks all count): it runs shell commands only, gets no GH_TOKEN and none of the other keys in .sandcastle/.env — add the keys your tests need to this list yourself; install gets only the keys every phase allows, so it gets no .env keys either (a private-registry token, say). With a custom sandbox this item is "unverified" and enforce refuses to start.`,
         `    // 阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 GH_TOKEN——票正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
-        `    // Per-phase credential deny-list: a phase written in deny loses the listed keys from what it would otherwise get. review / re-review have no use for GH_TOKEN — the ticket body, comments and PR feedback are read on the host and injected by the orchestrator, decided comments are posted by it, and pushes happen on the host; delete the deny to roll back.`,
         `    credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } },`,
         "  },",
       ].join("\n"),
@@ -414,7 +409,7 @@ describe("configSource", () => {
     const src = configSource({ ...detectProject(nodeRepo()), services: [], forge: gitlab }, "sandpipe");
     expect(src).toContain("也拿不到 .sandcastle/.env 里的其他键");
     expect(src).toContain("拿不到 GITLAB_TOKEN");
-    expect(src).toContain("gets no GITLAB_TOKEN");
+    expect(src).not.toContain("gets no GITLAB_TOKEN"); // 配置注释只用项目语言（#388），zh 项目没有英文注释行
     expect(src).toContain('deny: { review: ["GITLAB_TOKEN"], "re-review": ["GITLAB_TOKEN"] }');
     expect(src).not.toContain("GH_TOKEN");
   });
@@ -447,8 +442,8 @@ describe("configSource", () => {
     const f = detectProject(root);
     const src = configSource(f, "sandpipe");
     expect(src).toContain("  browser: { pagePaths: [/^src\\/.*\\.(tsx|jsx|vue|svelte|css)$/] },");
-    expect(src).toContain("// Page file paths");
     expect(src).toContain("// 页面文件的路径");
+    expect(src).not.toContain("// Page file paths");
     installFiles(root, f);
     const project = await loadProject(join(root, ".sandcastle"));
     expect(project.browser.pagePaths).toHaveLength(1);
@@ -493,8 +488,8 @@ describe("configSource", () => {
     const f = { ...detectProject(root), protectedPaths: ["(^|/)__snapshots__/", "\\.snap$", "-snapshots/", "^\\.github/workflows/", "^drizzle/"] };
     const src = configSource(f, "sandpipe");
     expect(src).toContain("  protectedPaths: [/(^|\\/)__snapshots__\\//, /\\.snap$/, /-snapshots\\//, /^\\.github\\/workflows\\//, /^drizzle\\//],");
-    expect(src).toContain("// Protected paths");
     expect(src).toContain("// 受保护路径");
+    expect(src).not.toContain("// Protected paths");
     installFiles(root, f);
     const project = await loadProject(join(root, ".sandcastle"));
     const hit = (file: string) => project.protectedPaths.some((re) => re.test(file));
@@ -931,14 +926,24 @@ describe("questionsPrompt / --questions-only", () => {
 
 describe("生成文件的语言 / language of generated files", () => {
   const han = /\p{Script=Han}/u;
-  it("配置和 Containerfile 的注释中英成对：每行中文注释后面跟一行英文", () => {
+  it("Containerfile 的注释中英成对：每行中文注释后面跟一行英文", () => {
     const f = { ...detectProject(nodeRepo()), language: "python" as const };
-    for (const src of [configSource(f, "sandpipe"), containerfileSource(containerTemplate, f)]) {
-      const comments = src.split("\n").map((l) => l.trim()).filter((l) => /^(\/\/|#) /.test(l) && !l.startsWith("//   "));
-      for (const [i, l] of comments.entries()) if (han.test(l)) expect(comments.slice(i + 1).find((x) => !han.test(x)), l).toBeDefined();
-      expect(comments.filter((l) => han.test(l)).length).toBeGreaterThan(0);
-      expect(comments.filter((l) => !han.test(l)).length).toBeGreaterThan(0);
-    }
+    const comments = containerfileSource(containerTemplate, f).split("\n").map((l) => l.trim()).filter((l) => /^(\/\/|#) /.test(l) && !l.startsWith("//   "));
+    for (const [i, l] of comments.entries()) if (han.test(l)) expect(comments.slice(i + 1).find((x) => !han.test(x)), l).toBeDefined();
+    expect(comments.filter((l) => han.test(l)).length).toBeGreaterThan(0);
+    expect(comments.filter((l) => !han.test(l)).length).toBeGreaterThan(0);
+  });
+
+  it("配置注释只用项目语言（#388）：zh 项目的注释全中文，en 项目全英文，两边行数相同", () => {
+    const f = { ...detectProject(nodeRepo()), language: "python" as const };
+    const commentsOf = (lang: "zh" | "en") =>
+      configSource(f, "sandpipe", lang).split("\n").map((l) => l.trim()).filter((l) => /^(\/\/|#) /.test(l) && !l.startsWith("//   "));
+    const zh = commentsOf("zh");
+    expect(zh.length).toBeGreaterThan(0);
+    expect(zh.every((l) => han.test(l)), zh.join("\n")).toBe(true);
+    const en = commentsOf("en");
+    expect(en.length).toBe(zh.length);
+    expect(en.every((l) => !han.test(l)), en.join("\n")).toBe(true);
   });
 
   it("英文项目：PROJECT.md 草稿用英文标题和 TODO，能通过校验；配置写 language: en；提示词开头是输出语言", () => {
@@ -1468,5 +1473,33 @@ describe("pyprojectName (#381)", () => {
     expect(pyprojectName('[tool.poetry]\nname = "x"\n\n[project]\nversion = "1"\nname = \'y\'\n')).toBe("y");
     expect(pyprojectName('[tool.poetry]\nname = "x"\n')).toBeUndefined();
     expect(pyprojectName(undefined)).toBeUndefined();
+  });
+});
+
+describe("isOwnDraft：草稿识别容忍项目事实变化（#388 第 4 项）", () => {
+  const facts = detectProject(pythonRepo());
+  // 项目升级后改名、提交历史变长：事实变了，草稿还是 onboard 自己的
+  // A rename after an upgrade and a longer history: the facts changed, the draft is still onboard's own
+  const renamed = { ...facts, name: "ledger-pro", recentCommits: [...facts.recentCommits, "chore: bump"] };
+  it("项目名、提交条数变了仍认是自己的草稿 / fact changes still count as the own draft", () => {
+    expect(isOwnDraft(projectDocDraft(facts, "zh"), facts, "zh")).toBe(true);
+    expect(isOwnDraft(projectDocDraft(facts, "zh"), renamed, "zh")).toBe(true);
+    expect(isOwnDraft(projectDocDraft(facts, "en"), { ...facts, name: "ledger-pro" }, "en")).toBe(true);
+  });
+  it("章节变了（如后来加了服务）不算，宁可当作人改过 / a different section set (services added later) doesn't count", () => {
+    expect(isOwnDraft(projectDocDraft(facts, "zh"), { ...renamed, services: ["postgres"] }, "zh")).toBe(false);
+  });
+  it("改过事实行、加过行、改过或删过 TODO、动过生成标记都不算 / edited fact lines, added lines, touched TODOs or marker don't count", () => {
+    const draft = projectDocDraft(facts, "zh");
+    const edited = (change: (lines: string[]) => string[]) => change(draft.split("\n")).join("\n");
+    expect(isOwnDraft(edited((ls) => ls.map((l) => (l.startsWith("- 语言：") ? `- 项目语言：${l.slice("- 语言：".length)}` : l))), facts, "zh")).toBe(false);
+    expect(isOwnDraft(edited((ls) => [...ls, "- 人自己补的备注"]), facts, "zh")).toBe(false);
+    const todos = draft.split("\n").filter((l) => /<!--\s*待补/.test(l));
+    expect(todos.length).toBeGreaterThan(0);
+    expect(isOwnDraft(edited((ls) => ls.filter((l) => l !== todos[0])), facts, "zh")).toBe(false);
+    expect(isOwnDraft(edited((ls) => ls.map((l) => (l === todos[0] ? l.replace("待补", "待填") : l))), facts, "zh")).toBe(false);
+    const marker = draft.split("\n").find((l) => l.includes("由 sandpipe onboard 生成")) ?? "";
+    expect(marker).not.toBe("");
+    expect(isOwnDraft(edited((ls) => ls.map((l) => (l === marker ? "<!-- 人写的说明 -->" : l))), facts, "zh")).toBe(false);
   });
 });

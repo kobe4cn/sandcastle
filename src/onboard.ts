@@ -4,9 +4,9 @@
 // 1. 探测（detect.ts，只读文件和 git）：语言、包管理、命令、托管平台、文档、测试、迁移、依赖的服务。
 //    Detect (detect.ts, reads files and git only): language, package manager, commands, forge, docs, tests, migrations, services.
 // 2. 生成文件，.sandcastle/ 下已存在的一律跳过、不覆盖；.claude/ 下本工具的文件已存在且和模板不同时，问保留 / 覆盖 / 另存 .new（claude-conflict.ts）。
-//    注释都是中英两行；PROJECT.md 草稿和配置的 language 按 --lang（没给时按提交信息的语言）：
+//    Containerfile 的注释中英两行；PROJECT.md 草稿、配置和配置注释只用 --lang 的语言（没给时按提交信息的语言）：
 //    Generate files, skipping existing ones under .sandcastle/; for this tool's .claude/ files that exist but differ from the template, ask keep / overwrite / save as .new (claude-conflict.ts).
-//    Comments are always a Chinese line plus an English line; the PROJECT.md draft and the config's language follow --lang (default: the commit message language):
+//    Containerfile comments are bilingual; the PROJECT.md draft, the config and its comments use --lang's language only (default: the commit message language):
 //      .sandcastle/sandcastle.config.ts  怎么跑（安装、隔离、门槛） / how to run (install, isolation, gate)
 //      .sandcastle/PROJECT.md            项目知识草稿 / project knowledge draft
 //      .sandcastle/models.json、.env.example、.gitignore、Containerfile
@@ -52,10 +52,8 @@ export const HOOK_FILE = "sandcastle-context.mjs";
 const q = (s: string) => JSON.stringify(s);
 /** 按语言二选一（PROJECT.md 草稿正文、终端以外的单语内容）。 / Pick by language (PROJECT.md draft body and other single-language content). */
 const pick = (lang: Language) => (zh: string, en: string) => (lang === "en" ? en : zh);
-/** 生成文件里的注释：中文一行、英文一行。 / Comments in generated files: one Chinese line, one English line. */
 /** 正则源码写成配置里的字面量（/.../） / Regex sources as literals for the config (/.../) */
 const regexLiterals = (sources: string[]) => sources.map((p) => String(new RegExp(p)));
-const note = (indent: string, zh: string, en: string) => [`${indent}// ${zh}`, `${indent}// ${en}`];
 
 /** 用户手册在工具里的路径，按语言选中文版或英文版。 / Path of a user manual in the tool, Chinese or English copy by language. */
 export const manual = (name: "config" | "onboarding-checklist", lang: Language) => `docs/${name}${lang === "en" ? "" : ".zh-CN"}.md`;
@@ -91,6 +89,9 @@ const guessServiceEnv = (services: string[]) =>
 const prop = (obj: string, key: string) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `${obj}.${key}` : `${obj}[${q(key)}]`);
 
 export function configSource(f: ProjectFacts, importFrom: string, lang: Language = f.commitLanguage): string {
+  // 配置注释只用项目语言（#388）：zh 项目中文一行、en 项目英文一行；Containerfile 的注释仍中英两行（containerfileSource）。
+  // Config comments are in the project's language only (#388): one Chinese line for zh, one English line for en; Containerfile comments stay bilingual (containerfileSource).
+  const note = (indent: string, zh: string, en: string) => [`${indent}// ${pick(lang)(zh, en)}`];
   // e2e 接在门槛末尾：改坏了页面即使没命中 browser.pagePaths，门槛也拦得下（#66 的决定：不新增配置字段）。
   // The e2e command goes at the end of the gate: broken pages are caught even when they miss browser.pagePaths (decided in #66: no new config field).
   const gateSteps = [f.commands.typecheck, f.commands.lint, f.commands.test, f.commands.e2e].filter(Boolean) as string[];
@@ -383,6 +384,80 @@ export function projectDocDraft(f: ProjectFacts, lang: Language = f.commitLangua
     "",
   ];
   return sections.join("\n");
+}
+
+/**
+ * 草稿按 `## ` 标题切成的段（第一段 heading 为空串，是标题和生成标记）。
+ * A draft split at its `## ` headings (the first part has an empty heading: the title and the generated marker).
+ */
+type DraftPart = { heading: string; body: string[] };
+const draftParts = (text: string): DraftPart[] => {
+  const parts: DraftPart[] = [{ heading: "", body: [] }];
+  for (const line of text.split("\n")) {
+    if (line.startsWith("## ")) parts.push({ heading: line, body: [] });
+    else parts[parts.length - 1].body.push(line);
+  }
+  return parts;
+};
+
+/** 草稿里留给 agent / 人补的待办行（与 TODO_MARK 同一个开头）。 / A draft's TODO line (the same opening TODO_MARK matches). */
+const isTodoLine = (line: string) => /<!--\s*(待补|TODO)/.test(line);
+
+/**
+ * 判断 PROJECT.md 是不是 onboard 自己生成、没被人改过的草稿（#388 第 4 项）：项目名、包管理器、命令、提交条数
+ * 这类事实变了（如 Python 项目升级后改名）仍要认得出，重跑 onboard 才能接着补；人加过行、删过或改过 TODO
+ * 就不认。判定保守：章节顺序、每节的 TODO 注释要和按当前事实重新生成的草稿完全一致，其余非空行只认
+ * onboard 生成句子的开头（事实内容会变，认不出开头就当人写的）；宁可当作人改过（agent 不重写），也不冒
+ * 覆盖人写内容的风险。章节集合随事实变（如后来加了服务）时按人改过处理。
+ * Whether PROJECT.md is onboard's own unedited draft (#388 item 4): it must still be recognized after fact changes
+ * (project name, package manager, commands, commit count — e.g. a Python project renamed after an upgrade) so a rerun
+ * can complete it; a human-added line or a deleted or edited TODO disqualifies it. The check is conservative: the
+ * section order and each section's TODO comments must match a draft regenerated from the current facts, and every other
+ * non-blank line must open like a sentence onboard generates (fact contents vary, so an unrecognized opening counts as
+ * human-written); better to treat the file as human-edited (no agent rewrite) than risk overwriting human content.
+ * A fact-driven change in which sections appear (services added later) counts as human-edited too.
+ */
+export function isOwnDraft(text: string, f: ProjectFacts, lang: Language): boolean {
+  const current = draftParts(projectDocDraft(f, lang));
+  const given = draftParts(text);
+  if (given.length !== current.length || given.some((p, i) => p.heading !== current[i].heading)) return false;
+  const h = (key: keyof typeof SECTIONS) => `## ${lang === "en" ? SECTIONS_EN[key] : SECTIONS[key]}`;
+  // 每段事实行允许的开头，与 projectDocDraft 的句子一一对应；改草稿文案时同步这里，认不出的行按人写处理。
+  // The allowed openings of each part's fact lines, one per sentence of projectDocDraft; keep in sync when the draft
+  // wording changes — a line matching none of them counts as human-written.
+  const stems: Record<string, RegExp[]> =
+    lang === "en"
+      ? {
+          "": [/^# PROJECT\.md \(.+\)$/],
+          [h("overview")]: [/^- Language: /, /^- Top-level directories: /],
+          [h("environment")]: [/^- Services the tests use: /],
+          [h("commands")]: [/^- Type check: /, /^- lint: /, /^- Run one test file: /, /^- Format: /],
+          [h("testing")]: [/^- Tests live in /],
+          [h("domain")]: [/^- Read first: /],
+          [h("conflicts")]: [/^- Don't merge .+ migration \(/],
+          [h("commit")]: [/^- Write commit messages in (Chinese|English), following the repo's existing style \(see /],
+        }
+      : {
+          "": [/^# PROJECT\.md（.+）$/],
+          [h("overview")]: [/^- 语言：/, /^- 顶层目录：/],
+          [h("environment")]: [/^- 测试依赖的服务：/],
+          [h("commands")]: [/^- 类型检查：/, /^- lint：/, /^- 跑单个测试文件：/, /^- 格式化：/],
+          [h("testing")]: [/^- 测试在 /],
+          [h("domain")]: [/^- 先读：/],
+          [h("conflicts")]: [/^- .+ 迁移（/],
+          [h("commit")]: [/^- 按仓库现有风格写(中文|英文)提交信息（看 /],
+        };
+  // 生成标记事实无关，必须原样还在。 / The generated marker is fact-independent and must still be there verbatim.
+  const marker = current[0].body.find((l) => l.startsWith("<!--"));
+  if (marker === undefined) return false;
+  return given.every((part, i) => {
+    if (part.heading === "" && !part.body.includes(marker)) return false;
+    const todos = part.body.filter(isTodoLine).join("\n");
+    if (todos !== current[i].body.filter(isTodoLine).join("\n")) return false;
+    return part.body
+      .filter((l) => l.trim() !== "" && !isTodoLine(l) && l !== marker)
+      .every((l) => (stems[part.heading] ?? []).some((r) => r.test(l)));
+  });
 }
 
 /** Containerfile 里装的 glab 版本；官方 release 的 .deb 文件名里版本号出现两次，抽成常量免得改漏。 / The glab version the Containerfile installs; it appears twice in the release .deb's file name, kept as one constant so an upgrade can't miss one. */
@@ -1267,10 +1342,10 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
 
   if (questionsOnly) return await questionsOnlyRun(root, f, model, lang, verbose);
 
-  // 和 onboard 自己的草稿一字不差就当没有（#381）：上次 agent 失败只留了草稿时，重跑 onboard 会再补；人改过的不碰。
-  // Identical to onboard's own draft counts as absent (#381): when the agent failed last time and left only the draft, rerunning onboard completes it; human edits are left alone.
+  // 是 onboard 自己的草稿（项目名等事实变了也算，#388）就当没有（#381）：上次 agent 失败只留了草稿时，重跑 onboard 会再补；人改过的不碰。
+  // Onboard's own draft (fact changes tolerated, #388) counts as absent (#381): when the agent failed last time and left only the draft, rerunning onboard completes it; human edits are left alone.
   const docPath = join(root, ".sandcastle/PROJECT.md");
-  const docExisted = existsSync(docPath) && readFileSync(docPath, "utf8") !== projectDocDraft(f, lang);
+  const docExisted = existsSync(docPath) && !isOwnDraft(readFileSync(docPath, "utf8"), f, lang);
   // 在生成文件和 agent 之前算：清单已存在就不让 agent 碰。
   // Computed before generating files and running the agent: an existing open questions list is off limits.
   const writable = agentWritable(root);

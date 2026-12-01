@@ -96,7 +96,7 @@ import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueS
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
-  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleLimit, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
+  acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
@@ -239,7 +239,10 @@ const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
 // 只处理这几张票（逗号分隔）；不设则处理全部带 Sandcastle 标签的票。拆出来的子票不在名单里，要另外加。
 // Only these tickets (comma separated); when unset, all tickets labelled Sandcastle. Split-off children aren't in the list and must be added separately.
 const ONLY = new Set((process.env.SANDCASTLE_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean));
-const allowed = (id: string | number) => ONLY.size === 0 || ONLY.has(String(id).replace(/^#/, ""));
+// 是否只做指定票（#388）：空转退出的判定和文案都随它变，别在多处重复写 ONLY.size > 0。
+// Whether only the named tickets are done (#388): the idle-exit decision and message follow it; don't repeat ONLY.size > 0.
+const onlyMode = ONLY.size > 0;
+const allowed = (id: string | number) => !onlyMode || ONLY.has(String(id).replace(/^#/, ""));
 
 const LABEL = project.labels;
 // 提示词：通用模板 + .sandcastle/PROJECT.md 的章节 + 平台命令，启动时渲染一次（改了 PROJECT.md 要重启才生效，主循环每轮检查、变了警告一次，#52）
@@ -3951,6 +3954,42 @@ async function schedule(): Promise<ScheduleResult> {
   return { started: issues.length, split: false, prepLimitedUntil };
 }
 
+/**
+ * SANDCASTLE_ONLY 指定票当前的状态（#388）：已关闭看 issueState（查询出错按 open，missing / 没 prep、被可信
+ * 作者过滤挡住等都不算「要人处理」，归 waiting）；stuck 按标签；等人合并 = 有 open PR 且不在等 main 修好
+ * （ADR 0007：等 main 修好属于继续等）；在跑 / 等 CI 看 running。查不到的信息（标签、PR 查询出错）一律按
+ * waiting 算：宁可多空转到 maxIdlePolls，也不提前结束还有机会自己往下走的运行（票上 sandcastle:decided 评论选了 A）。
+ * The current state of each ticket named in SANDCASTLE_ONLY (#388): closed via issueState (a failed lookup counts as
+ * open; missing / not prepped / held by the trusted-author filter isn't human work and lands in waiting); stuck via its
+ * label; awaiting merge = an open PR without waiting-for-main (ADR 0007: waiting for main to be fixed counts as still
+ * waiting); running / waiting for CI via running. Unavailable information (a failed label or PR lookup) always counts
+ * as waiting: better to idle up to maxIdlePolls than end a run that could still progress on its own (choice A in the
+ * ticket's sandcastle:decided comment).
+ */
+function onlyStates(): ReadonlyMap<number, OnlyState> {
+  const states = new Map<number, OnlyState>();
+  const withLabel = (label: string): Set<number> | null => {
+    const r = attempt(() => forge.listOpenIssues([label]));
+    return r.ok ? new Set(r.value.map((i) => i.number)) : null;
+  };
+  const stuck = withLabel(LABEL.stuck);
+  const waitingMain = withLabel(LABEL.waitingMain);
+  for (const name of ONLY) {
+    const n = Number(name);
+    if (!Number.isInteger(n)) continue;
+    if (issueState(n) === "closed") states.set(n, { kind: "closed" });
+    else if (running.has(String(n))) states.set(n, { kind: "waiting" });
+    else if (stuck?.has(n)) states.set(n, { kind: "stuck" });
+    else if (waitingMain?.has(n)) states.set(n, { kind: "waiting" });
+    else {
+      const pr = attempt(() => prFor(n));
+      if (pr.ok && pr.value) states.set(n, { kind: "awaitingMerge", pr: pr.value.id });
+      else states.set(n, { kind: "waiting" });
+    }
+  }
+  return states;
+}
+
 // 有空位就调度一次；然后等「有票做完」或「过了 POLL_INTERVAL_MS」，先到哪个算哪个。
 // 等人审的 PR 合入、blocker 关闭、人去掉 stuck 之后，下一次轮询就能开工，不用等正在做的票做完。
 // 没有票在做、也开不出新票时算一次空转；连续 MAX_ITERATIONS 次空转就结束运行。
@@ -4320,13 +4359,20 @@ for (let pass = 1; ; pass++) {
       await sleepUntil(r.prepLimitedUntil);
       continue;
     } else {
+      // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的票还会自己往下走，
+      // 只有指定票全部进入需要人处理的状态才立即结束（等人合并的写明 PR 号）；否则照常按 maxIdlePolls 空转计数。
+      // SANDCASTLE_ONLY (#388): one idle pass doesn't mean done — tickets waiting for CI, a blocker or main to be
+      // fixed can still progress on their own; the run ends at once only when every named ticket is in a human's
+      // hands (awaiting merge naming its PR); otherwise idle polls keep counting per maxIdlePolls.
+      const onlyExit = onlyMode ? onlyStop(onlyStates()) : undefined;
+      if (onlyExit !== undefined) {
+        console.log(onlyExit);
+        break;
+      }
       idlePolls++;
-      if (idleStop(idlePolls, idleLimit(ONLY.size, MAX_ITERATIONS))) {
+      if (idleStop(idlePolls, MAX_ITERATIONS)) {
         console.log(
-          ONLY.size > 0 ? t(
-            `指定的票（${[...ONLY].map((n) => `#${n}`).join("、")}）都做完了，或在等人合并 / 处理，结束运行。`,
-            `The named tickets (${[...ONLY].map((n) => `#${n}`).join(", ")}) are done or waiting for a human (merge or action); stopping.`,
-          ) : t(
+          t(
             `没有可以开工的票（都在等 blocker、等人审 PR，或需要人处理），连续空转 ${idlePolls} 次，结束运行。`,
             `No tickets can start (all waiting on blockers, PR reviews, or a human); ${idlePolls} idle polls in a row, stopping.`,
           ),

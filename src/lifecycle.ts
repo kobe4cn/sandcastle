@@ -802,13 +802,31 @@ export function idleStop(idlePolls: number, max: number): boolean {
 }
 
 /**
- * 实际用的空转上限（#380）：用 SANDCASTLE_ONLY 指定了票时，指定的票一轮都开不了工（做完了、在等人合并或需要人处理）就结束，
- * 不再按 maxIdlePolls 空转几个小时；没指定时照旧用配置的上限。
- * The idle cap actually used (#380): with tickets named in SANDCASTLE_ONLY, the run ends after one pass where none of them can start
- * (done, waiting for a human merge, or needing a human) instead of idling for hours per maxIdlePolls; unnamed, the configured cap applies.
+ * SANDCASTLE_ONLY 指定票的退出判定（#388，取代 #380 一轮即停的 idleLimit）：每张指定票一个状态，
+ * 全部进入需要人处理的状态（等人合并、stuck、已关闭）才返回退出文案立即结束；有任一在等（在跑 / 等 CI、
+ * 等 blocker、等 main 修好，或 needs-triage 等其他情形）就返回 undefined，由调用方照常按 maxIdlePolls 空转
+ * 计数（票上 sandcastle:decided 评论选了 A）。等人合并的票在文案里写明 PR 号（#380 的要求）。
+ * The exit decision for tickets named in SANDCASTLE_ONLY (#388, replacing #380's one-pass idleLimit): one state per
+ * named ticket; the exit message (ending the run at once) comes back only when every one is in a human's hands
+ * (awaiting merge, stuck, closed), and with any one still waiting (running / waiting for CI, on a blocker, on main to
+ * be fixed, or anything else like needs-triage) it's undefined and the caller keeps counting idle polls per
+ * maxIdlePolls (choice A in the ticket's sandcastle:decided comment). An awaiting-merge ticket names its PR (#380).
  */
-export function idleLimit(onlyCount: number, max: number): number {
-  return onlyCount > 0 ? 1 : max;
+export type OnlyState = { kind: "closed" } | { kind: "stuck" } | { kind: "awaitingMerge"; pr: string } | { kind: "waiting" };
+export function onlyStop(states: ReadonlyMap<number, OnlyState>): string | undefined {
+  if (states.size === 0 || [...states.values()].some((s) => s.kind === "waiting")) return undefined;
+  const ids = [...states.keys()].sort((a, b) => a - b);
+  const line = (n: number, s: OnlyState): string => {
+    if (s.kind === "awaitingMerge") return t(`#${n}：PR #${s.pr} 等人合并`, `#${n}: PR #${s.pr} awaiting merge`);
+    if (s.kind === "closed") return t(`#${n} 已关闭`, `#${n} closed`);
+    return t(`#${n} 已打 stuck 标签，等人处理`, `#${n} is labelled stuck, needs a human`);
+  };
+  const refs = ids.map((n) => `#${n}`).join(t("、", ", "));
+  const detail = ids.map((n) => line(n, states.get(n) as OnlyState)).join(t("；", "; "));
+  return t(
+    `指定的票（${refs}）都做完了，或在等人合并 / 处理，结束运行：${detail}。`,
+    `The named tickets (${refs}) are done or waiting for a human (merge or action); stopping: ${detail}.`,
+  );
 }
 
 /** 调度轮连续因临时错误失败的轮数上限（#293 之二，#293 的决定：常量 3、不加配置项）。 / The cap on scheduling passes failing consecutively from transient errors (#293 part 2; #293 decided: the constant 3, no config item). */
