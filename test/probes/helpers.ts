@@ -12,7 +12,7 @@
 // hands the provider, container start through sandpipe's actual config (the in-repo limitedPodman, mounts minimal),
 // and cleanup (close sandboxes, remove service containers, drop the per-process caches).
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,13 +72,21 @@ export interface ProbeRepo {
  * 建一个临时 git 仓库加两张票的 worktree（分支 sandcastle/issue-<票号>、worktree 按流水线命名放在
  * .sandcastle/worktrees/ 下），并补上上游 protectGitControlFiles 会先确保存在的 config.worktree 和
  * refs/remotes/origin/main——前者不先建，podman 会把缺失的挂载源建成目录；后者是 P1 要写失败的靶子。
+ * root 先 realpath 再用：macOS 的 tmpdir() 是 /var/folders → /private/var 的符号链接，git 往 worktree 的
+ * .git 文件里写的是解析后的真实路径，planMounts 又拿 hostRepoPath 当前缀算容器侧路径——不 realpath，
+ * 两边前缀对不上，可写层挂到错位路径上、容器里的 git 也找不到自己的 gitdir（P1/P6 正控失败的根因，
+ * #428）。生产里 hostRepoPath 来自 process.cwd()，本来就是真实路径。
  * Create a temp git repo with two ticket worktrees (branch sandcastle/issue-<n>, worktrees under .sandcastle/worktrees/
  * per the pipeline's naming), plus the config.worktree files upstream's protectGitControlFiles ensures first and
  * refs/remotes/origin/main — without the former podman would turn each missing mount source into a directory; the
- * latter is what P1 tries and fails to write.
+ * latter is what P1 tries and fails to write. The root is realpath'd before use: macOS's tmpdir() is a /var/folders →
+ * /private/var symlink, git writes the resolved real path into the worktree's .git file, and planMounts derives the
+ * container-side paths by slicing off hostRepoPath — without realpath the prefixes disagree, the writable layer lands
+ * on a misaligned path and in-container git can't find its gitdir (the root cause of the P1/P6 positive-control
+ * failures, #428). In production hostRepoPath comes from process.cwd(), already a real path.
  */
 export function tempRepoWithTickets(tickets: readonly [string, string] | readonly string[]): ProbeRepo {
-  const root = mkdtempSync(join(tmpdir(), "sandpipe-probe-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sandpipe-probe-")));
   const git = join(root, ".git");
   const gitRun = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "ignore" });
   gitRun("init", "-q", "-b", "main");
