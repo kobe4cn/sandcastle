@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createNotifier, readNotifyUrl } from "../src/notify.ts";
+import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 /** 临时目录，带空的 .sandcastle/。 / Temp directory with an empty .sandcastle/. */
@@ -110,6 +111,24 @@ describe("createNotifier", () => {
     expect(bodies[2].text).toContain("scheduling failing in a row");
     expect(bodies[3].text).toContain("the control process exited");
     expect(bodies[0].text).toContain("/var/lib/containers/storage: low");
+  });
+
+  it("exited 的原因文案（#398）：信号版写明信号和进行中的票（空时写明），结束版分全部完成 / 空转 / 指定票交给人", () => {
+    expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("SIGINT");
+    expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("#47、#48");
+    expect(messages("zh").notifyExitedSignal("SIGTERM", [])).toContain("没有进行中的票");
+    expect(messages("zh").notifyExitedEnd("done")).toContain("全部完成");
+    expect(messages("zh").notifyExitedEnd("idle")).toContain("空转");
+    expect(messages("zh").notifyExitedEnd("only")).toContain("交给人");
+  });
+
+  it("exited 的原因文案英文单独一版", () => {
+    expect(messages("en").notifyExitedSignal("SIGTERM", ["47"])).toContain("SIGTERM");
+    expect(messages("en").notifyExitedSignal("SIGTERM", ["47"])).toContain("#47");
+    expect(messages("en").notifyExitedSignal("SIGINT", [])).toContain("no ticket was in progress");
+    expect(messages("en").notifyExitedEnd("done")).toContain("all done");
+    expect(messages("en").notifyExitedEnd("idle")).toContain("idle");
+    expect(messages("en").notifyExitedEnd("only")).toContain("with a human");
   });
 
   it("fetch 抛错或非 2xx 时只 warn 一行、不 reject，警告里没有 webhook URL", async () => {

@@ -346,8 +346,17 @@ const zh = {
   /** 通知 scheduleFailing 事件的原因（#397）：连续第 n 轮撞临时错误，上限 max，再失败一轮就结束运行。 / The scheduleFailing event's reason (#397): n failed passes in a row, the cap being max; one more failed pass ends the run. */
   notifyScheduleFailing: (n: number, max: number) =>
     `调度轮连续第 ${n} 轮撞上临时错误（连续 ${max} 轮结束运行）：再失败一轮 run 就退出了，需要人看看托管平台或网络是不是出了问题。`,
-  /** 通知 exited 事件的原因（#398 接线；异常退出另发 crashed，不重复）。 / The exited event's reason (wired by #398; an abnormal exit sends crashed instead, never both). */
-  notifyExited: "控制进程结束运行：正常跑完，或被 Ctrl-C / SIGTERM 取消。",
+  /** 通知 exited 事件的原因（#398）：Ctrl-C / SIGTERM 中断，写明信号和退出时还在进行中的票（空时写明没有）。异常退出另发 crashed，不重复。 / The exited event's reason (#398): interrupted by Ctrl-C / SIGTERM, naming the signal and the tickets still in progress ("none" when empty). An abnormal exit sends crashed instead, never both. */
+  notifyExitedSignal: (signal: string, inProgress: string[]) =>
+    inProgress.length === 0
+      ? `控制进程收到 ${signal} 退出，退出时没有进行中的票。`
+      : `控制进程收到 ${signal} 退出，退出时还在进行中的票：${inProgress.map((id) => `#${id}`).join("、")}。`,
+  /** 通知 exited 事件的原因（#398）：正常结束的三种方式——全部完成、连续空转到上限、SANDCASTLE_ONLY 指定的票都已交给人。 / The exited event's reason (#398): the three normal endings — all done, idle polls at the cap, every SANDCASTLE_ONLY ticket with a human. */
+  notifyExitedEnd: (how: "done" | "idle" | "only"): string => {
+    if (how === "done") return "控制进程正常结束：全部完成。";
+    if (how === "idle") return "控制进程正常结束：连续空转到上限，结束运行。";
+    return "控制进程正常结束：指定的票都已交给人。";
+  },
 
   // —— 给 agent 的输出语言规则（渲染进每个提示词开头，以及内联的 revise / fix 提示词） ——
   // Output language rule for the agent (rendered at the top of every prompt, and in the inline revise / fix prompts)
@@ -599,7 +608,15 @@ const en: Messages = {
     "Today's token total is over the day cap (spendLimit.dayTokens); no new sessions open and it recovers after local midnight — raise the cap and restart if that's too slow.",
   notifyScheduleFailing: (n, max) =>
     `The scheduling pass hit a transient error ${n} passes in a row (the run ends at ${max}): one more failed pass stops it — check whether the forge or the network is having trouble.`,
-  notifyExited: "The control process is done: it finished normally, or was cancelled by Ctrl-C / SIGTERM.",
+  notifyExitedSignal: (signal, inProgress) =>
+    inProgress.length === 0
+      ? `The control process exited on ${signal}; no ticket was in progress.`
+      : `The control process exited on ${signal}; still in progress: ${inProgress.map((id) => `#${id}`).join(", ")}.`,
+  notifyExitedEnd: (how) => {
+    if (how === "done") return "The control process finished normally: all done.";
+    if (how === "idle") return "The control process finished normally: idle polls reached the cap.";
+    return "The control process finished normally: the named tickets are all with a human.";
+  },
 
   outputLanguage:
     "Output language: write everything that goes onto the issue tracker or a PR in English: ticket titles and bodies, progress comments, acceptance notes, the review summary (translate the fixed labels in the output templates below, but keep `<tags>`, HTML comments, `## Implementation guide`, `## Blocked by`, `## Acceptance criteria` and the other `##` section names exactly as written). Commit messages follow the “提交” section of PROJECT.md. The instructions below are in Chinese; read them, but answer in English.",

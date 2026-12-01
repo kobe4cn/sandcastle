@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "../src/i18n.ts";
 import {
-  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
+  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, capWait, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   sandboxGoneLine,
   serviceDownContainer,
@@ -1027,6 +1027,21 @@ describe("空转停止与进度（一直运行模式，#154）", () => {
   });
 });
 
+describe("capWait（#398：异步等待封顶）", () => {
+  it("p 先完成时立即返回、不被封顶时间拖住；p 拒绝或同步抛错被吞掉", async () => {
+    const start = Date.now();
+    await capWait(Promise.resolve("x"), 60_000);
+    await capWait(Promise.reject(new Error("boom")), 60_000);
+    expect(Date.now() - start).toBeLessThan(1_000);
+  });
+
+  it("p 永不完成时到 ms 返回", async () => {
+    const start = Date.now();
+    await capWait(new Promise<void>(() => {}), 50);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(50);
+  });
+});
+
 // 起子进程：真的发 SIGINT、真的留一个漏掉的定时器。 / Child processes: a real SIGINT, a real leaked timer.
 const LIFECYCLE = pathToFileURL(fileURLToPath(new URL("../src/lifecycle.ts", import.meta.url))).href;
 const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
@@ -1086,6 +1101,67 @@ describe("子进程", () => {
     );
     expect(r.status).toBe(143);
     expect(r.stderr).toContain("Interrupted. in progress: #47");
+  }, 30_000);
+
+  it("beforeExit（#398）：await 完通知再退出，通知打在中断提示之前，退出码仍是 130", () => {
+    const r = runScript(
+      "int-before.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), undefined, async (signal, inProgress) => { await new Promise((r) => setTimeout(r, 100)); console.error("NOTIFIED " + signal + " " + inProgress.join(",")); });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGINT"), 50);`,
+    );
+    expect(r.status).toBe(130);
+    expect(r.stderr).toContain("NOTIFIED SIGINT 47");
+    expect(r.stderr).toContain("Interrupted. in progress: #47");
+    expect(r.stderr.indexOf("NOTIFIED")).toBeLessThan(r.stderr.indexOf("Interrupted."));
+  }, 30_000);
+
+  it("beforeExit 永不 resolve：capMs 封顶后照常退出（不等默认 10 秒），退出码 143、提示照打", () => {
+    const started = Date.now();
+    const r = runScript(
+      "int-hang.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), undefined, () => new Promise<void>(() => {}), 300);\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 50);`,
+    );
+    expect(r.status).toBe(143);
+    expect(r.stderr).toContain("Interrupted. in progress: #47");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  it("beforeExit 同步抛错：被吞掉，不影响退出码和中断提示", () => {
+    const r = runScript(
+      "int-before-throw.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), undefined, (signal) => { throw new Error("boom " + signal); });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGINT"), 50);`,
+    );
+    expect(r.status).toBe(130);
+    expect(r.stderr).toContain("Interrupted. in progress: #47");
+  }, 30_000);
+
+  it("beforeExit reject：同样被吞掉，退出码和提示照旧", () => {
+    const r = runScript(
+      "int-before-reject.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), undefined, () => Promise.reject(new Error("boom")), 300);\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 50);`,
+    );
+    expect(r.status).toBe(143);
+    expect(r.stderr).toContain("Interrupted. in progress: #47");
+  }, 30_000);
+
+  it("库的 SIGINT 处理同步 process.exit(1)（装得比这里晚）：exit 被推迟到通知之后，库输出仍在提示之前，退出码 130", () => {
+    const r = runScript(
+      "int-lib-exit.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), undefined, async () => { await new Promise((r) => setTimeout(r, 100)); console.error("NOTIFIED"); });\nprocess.on("SIGINT", () => { console.error("Worktree preserved at /x"); process.exit(1); });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGINT"), 50);`,
+    );
+    expect(r.status).toBe(130);
+    expect(r.stderr).toContain("NOTIFIED");
+    expect(r.stderr.indexOf("Worktree preserved")).toBeLessThan(r.stderr.indexOf("Interrupted. in progress: #47"));
+  }, 30_000);
+
+  it("第二次信号不再等 beforeExit：立刻按第一次的退出码退出", () => {
+    const started = Date.now();
+    const r = runScript(
+      "int-double.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), undefined, () => new Promise<void>(() => {}));\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGINT"), 50);\nsetTimeout(() => process.kill(process.pid, "SIGINT"), 200);`,
+    );
+    expect(r.status).toBe(130);
+    expect(r.stderr).toContain("Interrupted. in progress: #47");
+    expect(Date.now() - started).toBeLessThan(5_000);
   }, 30_000);
 
   it("收尾兜底：有漏掉的定时器时按 exitCode 退出（库的空闲提醒 fiber 漏掉后进程不退，e2e L6）", () => {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 控制进程退出也发 `exited` 通知（#374 子票 5）：Ctrl-C / SIGTERM 时先 await 发一条再退出，原因写明信号和退出时还在进行中的票；正常结束（全部完成、连续空转到上限、`SANDCASTLE_ONLY` 指定的票都已交给人）收尾时也发一条，写明结束方式（`src/lifecycle.ts` 的 `onInterrupt` 加可选 beforeExit 回调和 `capWait`：等待封顶 10 秒、回调抛错或超时都不影响退出码和中断提示，第二次信号不再等；等待期间把 `process.exit` 换成只记录的桩，库的信号处理里同步的 `process.exit(1)` 被推迟到通知之后）；异常退出仍走 `crashed` 不重复，未配 `notify.env` 时照旧什么都不发（closes #398）。
 - `sandpipe status` 加全局视图和 `--json`（#374 子票 3）：租约一行标控制进程在本机还是其他机器（租约的 host 和本机名比），原来的「每票当前的交付 / 尝试 / 阶段 / 结果」之外加一段全局视图——在跑的票和阶段、排队（读控制进程写的指标快照、注明「截至 <快照时间>」，没有快照写「不知道」）、最近 24 小时合并数 / stuck 数 / 按类别失败分布（`classText` 按界面语言）/ 平均交付耗时 / 当天 token，全部只读本地（`src/metrics.ts` 的 `collectMetrics`，缺的按「没有」、退出码 0）；`--json` 改为输出一个 JSON 对象（collectMetrics 的字段加 `lease` / `otherHost` / `snapshotAt`，缺的值写 null、键一直在），仍不连平台、不写文件（closes #396）。
 - 重新开工时，相对 `origin/main` 没有自己提交的旧票分支先重置到最新 main（`src/ticket-branch.ts` 的 `resetStaleBranch`，main.ts 的 build 建沙箱前调用）：票第一次开工失败后留下的空分支不再被原样复用（`@ai-hero/sandcastle` 的 createSandbox 不看 baseBranch），修复合并进 main 后重新开工能真正带上修复；本地分支已删、只剩无提交的远端同名分支时也从最新 main 重建（`git worktree add` 的 guess-remote 会落回旧 main）；有自己提交的分支不动（照旧交给 rebase 流程）、被 worktree 检出的不动，重置时终端打一行日志（closes #414）。
 - 「需要人管」的运行级事件也发通知（#374 子票 4）：配置了 `notify.env` 时，磁盘剩余不足（diskLow：预检问题文本变了才发，从没问题变成有问题也算）、当天 token 合计到上限（budget：从没到变成到的那轮发，回到上限以下后再到会再发）、调度轮连续第 2 轮撞临时错误（scheduleFailing：结束运行的前一轮叫人来看，第 3 轮照旧结束并发 crashed）各发一条，不属于某张票、不带票号；去重判定收进 `src/alerts.ts` 纯函数（去重靠状态变化，文本不放剩余字节 / 已用 token 这类每轮都变的数字）；`exited`（控制进程退出）的事件名和文案备好、下张子票接线，异常退出仍走 crashed 不重复；docs/config 中英 `notify.env` 行同步（closes #397）。
