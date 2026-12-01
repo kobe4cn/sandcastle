@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- README「需要」补上本机 Claude Code 和给 agent 的单独平台身份（另一个账号或 GitHub App），接入步骤加「提交并推送生成的文件」；`.env.example` 的 GH_TOKEN 注释写明用 agent 账号的 token（#380）。
+- 用 `SANDCASTLE_ONLY` 指定票时，这几张票一轮都开不了工（做完了、等人合并或需要人处理）就结束运行，不再按 maxIdlePolls 空转约 2 小时（#380）。
+- onboard：Python 项目名读 `pyproject.toml` 的 `[project].name`；上次 agent 失败只留了草稿时，重跑 onboard 会再补 PROJECT.md，失败提示写明怎么重试（#381）。
+- doctor：`.env` 里键列了但没值时说清楚缺的是值，并提示平台 token 用 agent 账号生成；macOS 上到 podman machine 里量容器存储的剩余空间，run 启动时也不再报 ENOENT（#381）。
+
 - 票做完了但相对 main 没有文件改动（没有提交或只有空提交）时不再开 PR：本地不再合并空 PR，Daytona 上不再报 No commits；票上写明原因、打 stuck 交给人确认后关票（#377）。
 
 ## 0.3.25

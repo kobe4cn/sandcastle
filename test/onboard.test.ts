@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { detectProject, parseRemoteUrl } from "../src/detect.ts";
+import { detectProject, parseRemoteUrl, pyprojectName } from "../src/detect.ts";
 import { credentialUniverse } from "../src/models.ts";
 import { checkCapabilities } from "../src/sandbox/capabilities.ts";
 import { phaseCredentials } from "../src/sandbox/credentials.ts";
@@ -1407,5 +1407,14 @@ describe("onboard 的阶段摘要（--verbose 才打明细）", () => {
     expect((cli.match(/stderr/g) ?? []).length).toBeGreaterThanOrEqual(2);
     for (const p of ["../README.md", "../README.zh-CN.md"])
       expect(readFileSync(new URL(p, import.meta.url), "utf8")).toMatch(/--questions-only \[--model[^\n]*\] \[--verbose\]/);
+  });
+});
+
+describe("pyprojectName (#381)", () => {
+  it("读 [project] 表的 name，别的表里的 name 不算 / reads name from [project], not from other tables", () => {
+    expect(pyprojectName('[project]\nname = "habits"\nversion = "0.1.0"\n')).toBe("habits");
+    expect(pyprojectName('[tool.poetry]\nname = "x"\n\n[project]\nversion = "1"\nname = \'y\'\n')).toBe("y");
+    expect(pyprojectName('[tool.poetry]\nname = "x"\n')).toBeUndefined();
+    expect(pyprojectName(undefined)).toBeUndefined();
   });
 });

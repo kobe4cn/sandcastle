@@ -17,7 +17,9 @@ The pipeline runs these steps in order:
 - Node ≥ 22.18
 - GitHub: a logged-in `gh` (`gh auth login`); GitLab: a logged-in `glab` (`glab auth login`, add `--hostname` on a self-hosted instance). The `GITLAB_TOKEN` environment variable overrides glab's keychain credentials
 - podman (on macOS also `podman machine start`). Docker is not supported: image builds, resource limits, the network policy and cleanup all call podman directly. Podman can be installed alongside Docker, and the two don't interfere
-- Claude Code credentials: subscribers can generate one with `claude setup-token`
+- Claude Code installed on this machine (`claude`): `sandpipe onboard` runs it locally to write PROJECT.md, and `claude setup-token` comes from it
+- Claude Code credentials for the sandbox: subscribers can generate one with `claude setup-token`
+- A separate forge identity for the agent: a second GitHub account (bot) whose token goes into `GH_TOKEN`, or a GitHub App (`agentApp`, see [docs/config.md](docs/config.md)). Your own token works but `sandpipe doctor` fails the identity check, because comment markers and the `sandcastle:trusted` label can then no longer tell you and the agent apart
 
 ## Before you start
 
@@ -51,14 +53,15 @@ In the project root:
 
 ```bash
 sandpipe onboard          # detect the project, generate .sandcastle/, let claude read the code and write PROJECT.md
-cp .sandcastle/.env.example .sandcastle/.env    # fill in tokens
+cp .sandcastle/.env.example .sandcastle/.env    # fill in tokens (GH_TOKEN: the agent's account, see Requirements)
+git add .sandcastle .claude .gitignore && git commit -m "Onboard sandpipe" && git push   # sandboxes branch from origin/main
 sandpipe doctor --fix     # check everything, creating labels and the image along the way (the first image build takes a few minutes)
 sandpipe baseline         # run the full gate once against main in a sandbox
 ```
 
 Two unrelated credentials are involved: `sandpipe onboard` completes `.sandcastle/PROJECT.md` by running `claude -p` locally under your own Claude Code login, while the pipeline's sandboxed agents use only `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` in `.sandcastle/.env`. A local login-expiry warning doesn't affect the pipeline.
 
-Then label issues with `Sandcastle` and run:
+Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exits once those tickets are done or waiting for a human, e.g. a PR to merge):
 
 ```bash
 SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are processed

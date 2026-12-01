@@ -28,7 +28,7 @@ import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { CLAUDE_FILES, fillDocsHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
 import { OPEN_QUESTIONS, readOpenQuestions } from "./open-questions.ts";
 import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "./profile.ts";
-import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, probeTcp, type Probe, type Statfs } from "./preflight.ts";
+import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, machineAwareStatfs, probeTcp, type Probe, type Statfs } from "./preflight.ts";
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
 import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
 import { CREDENTIAL_PHASES, phaseCredentials } from "./sandbox/credentials.ts";
@@ -545,10 +545,15 @@ export async function diagnose(opts: {
         ".env",
         "fail",
         t(
-          `缺 ${missing.join("、")}（文件里要列出这个键；值可以空着、取宿主机的同名环境变量）`,
-          `Missing ${missing.join(", ")} (the key must be listed in the file; the value may be empty to use the host's environment variable of the same name)`,
+          `缺 ${missing.join("、")} 的值：${ENV_FILE} 里没填，宿主机也没有同名环境变量（键要列在文件里，值空着时取宿主机的环境变量）`,
+          `No value for ${missing.join(", ")}: empty in ${ENV_FILE} and not set in the host environment (the key must be listed in the file; an empty value falls back to the host's variable of the same name)`,
         ),
-        t("Claude 订阅的 token 用 claude setup-token 生成", "Generate a Claude subscription token with claude setup-token"),
+        // 新用户常拿自己账号的 token 填 GH_TOKEN，下一项身份检查就报同账号（#380），这里先说清楚。
+        // New users often fill GH_TOKEN with their own account's token and the identity check right after flags it as the same account (#380), so say it here first.
+        t(
+          "Claude 订阅的 token 用 claude setup-token 生成；平台 token 用给 agent 的另一个账号生成（或配 agentApp），见 docs/config.zh-CN.md 的 agentApp",
+          "Generate a Claude subscription token with claude setup-token; generate the forge token from a separate account for the agent (or configure agentApp), see agentApp in docs/config.md",
+        ),
       );
     else add(".env", "ok", t("token 齐全，已被 git 忽略", "tokens present, ignored by git"));
     // 配了 agentApp 时不能拿 .env 残留的旧 GH_TOKEN 去测（#191）：平台段会现签一个安装 token。
@@ -897,8 +902,8 @@ export async function diagnose(opts: {
     const statfs = opts.statfs;
     const minFreeGb = project?.preflight.minFreeGb ?? DEFAULT_MIN_FREE_GB;
     const gb = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
-    const diskRow = (name: string, path: string, unmeasurableFix?: string) => {
-      const r = diskProblems([path], minFreeGb * 1024 ** 3, statfs)[0]!;
+    const diskRow = (name: string, path: string, unmeasurableFix?: string, via: Statfs = statfs) => {
+      const r = diskProblems([path], minFreeGb * 1024 ** 3, via)[0]!;
       if (r.status === "enough") add(name, "ok", t(`剩余 ${gb(r.freeBytes)} GB`, `${gb(r.freeBytes)} GB free`));
       else if (r.status === "low")
         add(
@@ -920,7 +925,9 @@ export async function diagnose(opts: {
         diskRow(
           name,
           store,
-          t("macOS 的 podman machine 下 GraphRoot 在虚拟机里，宿主机上量不到，可以忽略", "under macOS's podman machine the GraphRoot is inside the VM, so the host can't measure it; safe to ignore"),
+          t("macOS 的 podman machine 下 GraphRoot 在虚拟机里：podman machine ssh df -h 查看", "under macOS's podman machine the GraphRoot is inside the VM: check with podman machine ssh df -h"),
+          // macOS 下宿主机量不到就进 podman machine 里量（#381）。 / On macOS, measure inside the podman machine when the host can't (#381).
+          machineAwareStatfs(run, statfs),
         );
     }
   }

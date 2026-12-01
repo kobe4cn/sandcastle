@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:net";
 import { describe, expect, it } from "vitest";
-import { checkServices, containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, preflightProblems, probeTcp, servicesProblem, type DiskResult } from "../src/preflight.ts";
+import { checkServices, containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem, type DiskResult } from "../src/preflight.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const listen = () =>
@@ -201,5 +201,24 @@ describe("containerStorePath（podman 的 GraphRoot）", () => {
   it("podman info 失败或输出为空：null", () => {
     expect(containerStorePath(() => ({ ok: false, out: "Cannot connect to Podman" }))).toBeNull();
     expect(containerStorePath(() => ({ ok: true, out: "  \n" }))).toBeNull();
+  });
+});
+
+describe("machineAwareStatfs (#381)", () => {
+  const enoent = () => { throw new Error("ENOENT: no such file or directory, statfs '/var/lib/containers/storage'"); };
+  const df = "Filesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/vda4         96581836 24005332  72576504      25% /var\n";
+  it("宿主机量得到就用宿主机的 / uses the host's result when it can measure", () => {
+    const s = machineAwareStatfs(() => { throw new Error("should not run"); }, () => ({ bavail: 10, bsize: 4096 }), "darwin");
+    expect(s("/x")).toEqual({ bavail: 10, bsize: 4096 });
+  });
+  it("macOS 上量不到就进 podman machine 里量 / on macOS falls back to the podman machine", () => {
+    const calls: string[][] = [];
+    const s = machineAwareStatfs((_c, args) => { calls.push(args); return { ok: true, out: df }; }, enoent, "darwin");
+    expect(s("/var/lib/containers/storage")).toEqual({ bavail: 72576504, bsize: 1024 });
+    expect(calls[0]).toEqual(["machine", "ssh", "df", "-Pk", "/var/lib/containers/storage"]);
+  });
+  it("Linux 上或虚拟机里也量不到就抛宿主机的错 / throws the host's error on Linux or when the VM fails too", () => {
+    expect(() => machineAwareStatfs(() => ({ ok: true, out: df }), enoent, "linux")("/p")).toThrow(/ENOENT/);
+    expect(() => machineAwareStatfs(() => ({ ok: false, out: "" }), enoent, "darwin")("/p")).toThrow(/ENOENT/);
   });
 });

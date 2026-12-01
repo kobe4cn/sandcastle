@@ -464,7 +464,8 @@ export function detectProject(root = process.cwd()): ProjectFacts {
 
   return {
     root,
-    name: pkg.name ?? root.split("/").filter(Boolean).pop() ?? "project",
+    // Python 项目读 pyproject.toml 的 [project].name（#381），都没有才用目录名。 / Python projects read [project].name from pyproject.toml (#381); the directory name only as a last resort.
+    name: pkg.name ?? pyprojectName(read(root, "pyproject.toml")) ?? root.split("/").filter(Boolean).pop() ?? "project",
     language,
     packageManager: lang.packageManager,
     packageManagerSpec: lang.packageManagerSpec,
@@ -489,4 +490,10 @@ export function detectProject(root = process.cwd()): ProjectFacts {
     commitLanguage: fromDocs ?? fromCommits,
     commitLanguageBasis,
   };
+}
+
+/** pyproject.toml 里 [project] 表的 name；没有这个表或这一项时返回 undefined。 / The name in pyproject.toml's [project] table; undefined without that table or key. */
+export function pyprojectName(text: string | undefined): string | undefined {
+  const table = text?.match(/^\[project\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
+  return table?.match(/^name\s*=\s*["']([^"']+)["']/m)?.[1];
 }

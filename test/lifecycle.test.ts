@@ -14,6 +14,7 @@ import {
   sandboxGoneLine,
   serviceDownContainer,
   implementOutcome,
+  idleLimit,
 } from "../src/lifecycle.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -1238,5 +1239,13 @@ describe("implementOutcome (#377)", () => {
   it("只有空提交或没有提交是无需改动 / only empty commits or none is no-change", () => {
     expect(implementOutcome(true, 1, false)).toBe("no-change");
     expect(implementOutcome(true, 0, false)).toBe("no-change");
+  });
+});
+
+describe("idleLimit (#380)", () => {
+  it("指定了票就一轮开不了工即停，没指定用配置的上限 / named tickets stop after one idle pass, otherwise the configured cap", () => {
+    expect(idleLimit(1, 12)).toBe(1);
+    expect(idleLimit(0, 12)).toBe(12);
+    expect(idleLimit(0, Infinity)).toBe(Infinity);
   });
 });

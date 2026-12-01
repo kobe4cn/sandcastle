@@ -1241,7 +1241,10 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
 
   if (questionsOnly) return await questionsOnlyRun(root, f, model, lang, verbose);
 
-  const docExisted = existsSync(join(root, ".sandcastle/PROJECT.md"));
+  // 和 onboard 自己的草稿一字不差就当没有（#381）：上次 agent 失败只留了草稿时，重跑 onboard 会再补；人改过的不碰。
+  // Identical to onboard's own draft counts as absent (#381): when the agent failed last time and left only the draft, rerunning onboard completes it; human edits are left alone.
+  const docPath = join(root, ".sandcastle/PROJECT.md");
+  const docExisted = existsSync(docPath) && readFileSync(docPath, "utf8") !== projectDocDraft(f, lang);
   // 在生成文件和 agent 之前算：清单已存在就不让 agent 碰。
   // Computed before generating files and running the agent: an existing open questions list is off limits.
   const writable = agentWritable(root);
@@ -1277,6 +1280,7 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
       else console.log(agentDoneLine("doc"));
     } catch (e) {
       console.warn(t("  ⚠ agent 补全失败，PROJECT.md 保留草稿：", "  ⚠ The agent failed; PROJECT.md keeps the draft: ") + String((e as Error).message));
+      console.warn(t("    解决后重跑 sandpipe onboard 会再补（草稿没改过的话）。", "    Once fixed, rerun sandpipe onboard to complete it (as long as the draft is unedited)."));
     }
   }
 

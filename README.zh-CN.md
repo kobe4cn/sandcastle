@@ -17,7 +17,9 @@
 - Node ≥ 22.18
 - GitHub 用已登录的 `gh`（`gh auth login`）；GitLab 用已登录的 `glab`（`glab auth login`，自建实例加 `--hostname`）。`GITLAB_TOKEN` 环境变量会盖过钥匙串里的 glab 凭据
 - podman（macOS 上还要 `podman machine start`）。不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
-- Claude Code 的凭据：订阅用户可用 `claude setup-token` 生成
+- 本机装好 Claude Code（`claude` 命令）：`sandpipe onboard` 在本机用它写 PROJECT.md，`claude setup-token` 也来自它
+- 沙箱用的 Claude Code 凭据：订阅用户可用 `claude setup-token` 生成
+- 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`，见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
 
 ## 前提
 
@@ -51,14 +53,15 @@ pnpm add -g sandpipe   # 第一次用 pnpm 装全局包：先跑 `pnpm setup` �
 
 ```bash
 sandpipe onboard          # 探测项目，生成 .sandcastle/，让 claude 读代码写好 PROJECT.md
-cp .sandcastle/.env.example .sandcastle/.env    # 填 token
+cp .sandcastle/.env.example .sandcastle/.env    # 填 token（GH_TOKEN 填 agent 账号的，见「需要」）
+git add .sandcastle .claude .gitignore && git commit -m "接入 sandpipe" && git push   # 沙箱从 origin/main 开分支
 sandpipe doctor --fix     # 逐项检查，顺带建好标签和镜像（第一次建镜像要几分钟）
 sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 ```
 
 这里涉及两套凭据，互不相干：`sandpipe onboard` 补全 `.sandcastle/PROJECT.md` 时在本机跑 `claude -p`，用的是你本机 Claude Code 的登录；流水线在沙箱里只用 `.sandcastle/.env` 里的 `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` 生成）或 `ANTHROPIC_API_KEY`。所以本机登录过期的提醒不影响流水线。
 
-然后给 issue 打上 `Sandcastle` 标签，运行：
+然后给 issue 打上 `Sandcastle` 标签，运行（设了 `SANDCASTLE_ONLY` 时，这几张票都做完或都在等人，比如 PR 等人合并，就退出）：
 
 ```bash
 SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
