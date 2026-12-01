@@ -122,6 +122,7 @@ import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, veri
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
+import { resetStaleBranch } from "./ticket-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -1834,7 +1835,18 @@ type Reviewed = {
 };
 
 async function build(issue: Issue) {
+  // 自家票：开工前把关没有自己提交的旧分支，重置到最新 base（#414，根因与判断顺序见 ticket-branch.ts）；
+  // 外部 PR 分支照旧只走 syncExternalBranch。
+  // Our own ticket: guard the stale branch with no commits of its own before starting, resetting it to the latest
+  // base (#414; root cause and check order in ticket-branch.ts); external PR branches keep going through syncExternalBranch only.
   if (isExternal(issue)) await syncExternalBranch(issue);
+  else if (resetStaleBranch(issue.branch, BASE_REF, REMOTE) === "reset")
+    console.log(
+      t(
+        `  ↻ #${issue.id} 的分支没有自己的提交，已重置到 ${BASE_REF}`,
+        `  ↻ Branch of #${issue.id} had no commits of its own; reset to ${BASE_REF}`,
+      ),
+    );
   const { env, tenants } = await testEnv(issue.id);
   // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
   // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
