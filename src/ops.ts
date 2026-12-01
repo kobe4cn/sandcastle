@@ -28,7 +28,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { checkReasonText, localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import type { Runner } from "./doctor.ts";
-import { classText, EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON, reasonText } from "./events.ts";
+import { classText, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON, reasonText, readEvents } from "./events.ts";
 import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
 import type { S3Config } from "./profile.ts";
@@ -65,55 +65,12 @@ export type OpsSummary = {
   events: FailureEvent[];
 };
 
-const isStr = (v: unknown): v is string => typeof v === "string";
-const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
-
-/**
- * 事件行的校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一；可选的 evidence 是字符串、
- * exitCode 是有限数字、artifacts 是每项 manifestPath / sha 都是字符串的数组（外部输入先校验再用，不合格整行跳过）。
- * An event line's check: an object, string at / phase / reason, and one of FAILURE_CLASSES; the optional evidence a
- * string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha (validate
- * external input before use; a failing line is skipped whole).
- */
-function isFailureEvent(v: unknown): v is FailureEvent {
-  const s = fields(v);
-  if (s === null || !isStr(s.at) || !isStr(s.phase) || !isStr(s.reason)) return false;
-  if (!(FAILURE_CLASSES as readonly unknown[]).includes(s.class)) return false;
-  if (s.evidence !== undefined && !isStr(s.evidence)) return false;
-  if (s.exitCode !== undefined && !(typeof s.exitCode === "number" && Number.isFinite(s.exitCode))) return false;
-  if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
-  if (Array.isArray(s.artifacts) && !s.artifacts.every((a) => {
-    const x = fields(a);
-    return x !== null && isStr(x.manifestPath) && isStr(x.sha);
-  })) return false;
-  return true;
-}
-
-/**
- * 读全部失败事件：逐行 JSON.parse，坏行跳过，文件不在（或读不了）返回空数组。行序即写入序（追加写）。
- * Read every failure event: JSON.parse line by line, skipping broken ones; a missing (or unreadable) file gives an
- * empty array. Line order is write order (append-only).
- */
-export function readEvents(root: string): FailureEvent[] {
-  let text: string;
-  try {
-    text = readFileSync(join(root, EVENTS_FILE), "utf8");
-  } catch {
-    return [];
-  }
-  const out: FailureEvent[] = [];
-  for (const line of text.split("\n")) {
-    const s = line.trim();
-    if (s === "") continue;
-    try {
-      const v: unknown = JSON.parse(s);
-      if (isFailureEvent(v)) out.push(v);
-    } catch {
-      // 坏行跳过：事件是观测数据，丢一行不影响别的。 / Skip a broken line: events are observational data and one loss doesn't affect the rest.
-    }
-  }
-  return out;
-}
+// readEvents（含事件行校验 isFailureEvent）挪在 events.ts（#395）：metrics.ts 也要读事件，而 ops.ts 将来会 import
+// metrics.ts（status 用 collectMetrics），留在 ops 会循环 import；这里再导出，delivery-index.ts 和老测试的 import 不变。
+// readEvents (with the line check isFailureEvent) moved to events.ts (#395): metrics.ts reads events too while ops.ts
+// will import metrics.ts (status using collectMetrics), so keeping it here would cycle; re-exported so delivery-index.ts
+// and the existing tests import unchanged.
+export { readEvents };
 
 /**
  * 汇总（纯读，三个命令的数据源）：租约（readLease 解析、leaseValid 判有效）、当前交付状态、尝试历史（每行带上
