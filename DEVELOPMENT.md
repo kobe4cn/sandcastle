@@ -118,6 +118,13 @@ npm run build      # esbuild 打包、压缩到 dist/（npm pack 前自动跑）
 3. `.github/workflows/release.yml` 跑类型检查和测试，`npm pack` 后把 `sandpipe.tgz` 发到公开仓库 `package.json` 的 `sandcastle.releases`。
 4. 自举（ADR 0004）：先别升级本机的运行版本。用新版（`npx sandpipe@<版本>`）在本仓库跑一张试点票，确认流水线本身没坏，再把本机命令（`pnpm dlx sandpipe@<版本>`，或它的 alias）里的版本号改过去，并在本仓库跑 `sandpipe update`，同步 `.claude/` 里的副本，提交推送。
 
+发版前必须重跑的整体验收子集（`docs/internal/e2e-plan.md` 的对应小节，维护者跑出来记进该文件）：
+
+- 「H. 升级」：装着旧版本时 doctor 提示新版本；`sandpipe upgrade` 升级、`sandpipe update` 补上新文件后 doctor 全绿。
+- 「L. 意外退出的兜底与长时间运行」的 L1–L4：implement / 门槛 / 等 CI 中途 kill 主进程，重启后分别续做、重跑门槛、接着等原 PR，不重复开工、不合并没过门槛的改动；podman 不可用时提示明确、票不坏。
+- 「O. 强制中断点的恢复验证」：`SANDCASTLE_CRASH_AT` 的四个点各崩一次，重启后都续用同一交付。
+- 回滚一个版本后旧状态能被读：把服务里的版本改回上一个再启动（`docs/config.md`「迁移与回滚」第 5 条），`npx vitest run test/state-compat.test.ts` 全绿。
+
 公开的只有安装包（压缩过的 JS、提示词、模板、`docs/config`、`docs/onboarding-checklist` 的中英两份），见 `package.json` 的 `files`。
 `examples/`、其余 `docs/`、测试和源码都不发布。往这些发布的文件里写东西时，不要写进具体项目（比如 duckdb_crm）的内部信息。
 

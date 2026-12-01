@@ -47,6 +47,8 @@ pnpm add -g sandpipe   # 第一次用 pnpm 装全局包：先跑 `pnpm setup` �
 
 以后升级：`sandpipe upgrade`，然后在各项目里跑 `sandpipe update`。
 
+升级之间能依赖什么已经写下来了：配置和 `.sandcastle/` 状态文件的[兼容和升级策略](docs/config.zh-CN.md#兼容和升级策略)，以及当前版本的[已知限制](docs/config.zh-CN.md#已知限制)。
+
 ## 接入一个项目
 
 在项目根目录：

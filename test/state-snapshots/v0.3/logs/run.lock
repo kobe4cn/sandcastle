@@ -1,0 +1,8 @@
+{
+ "pid": 4242,
+ "host": "old-machine",
+ "procStart": "777",
+ "startedAt": "2026-10-01T08:50:00.000Z",
+ "heartbeatAt": "2026-10-01T09:31:00.000Z",
+ "futureField": "written by a newer version; readers must ignore unknown fields"
+}

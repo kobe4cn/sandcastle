@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 新增「兼容和升级策略」和「已知限制」两节（docs/config 中英两份，README 两份加链接）和 ADR 0013：1.x 内配置与 `.sandcastle/` 状态文件向后兼容、读不回只触发重验、不兼容改动只在大版本做，0.x 按同样规则执行但不作承诺；DEVELOPMENT「发版」补发版前必须重跑的验收子集。新增 `test/state-compat.test.ts` 和手写的 `test/state-snapshots/v0.3/` 快照守护「旧版本状态文件能被新版本读」（closes #376）。
 - 合并被外部额度挡住时，票上写明原因和下一步：PR 检查因 GitHub Actions 额度 / 付款问题没跑成（`gh pr checks` 的 description 为空时，GitHub forge 用失败检查链接里的 job id 尽力查一次 check-run 的 annotations 补原文，出错忽略）或 `gh pr merge` 撞 forge 限流时，不再写成普通的「检查没通过 / 合并失败」，留 PR 的评论改用外部额度文案（`src/i18n.ts` 新增 `reasonChecksQuota` / `reasonMergeQuota`）——写明不是代码失败，下一步分别是 Settings → Billing 提高额度或等重置、等限流恢复后 `sandpipe retry` 或人工合并；限流的合并不再走 rebase 重试。合并条件不变，额度用完仍然不合并（ADR 0002），事件归 external quota（closes #392）。
 - 判断票的分支有没有改动改为相对合并基点的三点比较（`src/lifecycle.ts` 的 `hasTicketChanges`）：复用的分支落后 main 时，只有空提交不再被判成有改动、再开空 PR / 报 No commits；「无改动 → stuck + ready-for-human」的落地顺序收进 `src/lifecycle.ts` 的 `landNoChange`，`implementOutcome` 去掉冗余的 `ahead` 参数（#387）。
 - 隔离探针第二张（#412 子票）：`test/probes/` 新增宿主网络、凭据不外泄两条边界的真容器探针（`network-credentials.test.ts`，internal 档起沙箱：容器直连外部 IP、解析外部域名、`host.containers.internal` 和宿主端口都不通，经代理访问白名单外主机 403；容器 env 里受管键全空、prep 的 `.sandcastle/.env` 被 /dev/null 盖住、thirdParty 档案加安装 token 按生产路径起占位会话后全容器 `/proc/*/cmdline` 无 token，各带正控；凭据不进模型输入那一半留给 #425 的探针）；`helpers.ts` 的 openBox 支持 internal 网络档和自定义挂载清单，`swapClaudeTail` 只换会话命令尾部的 claude、保留凭据经 stdin 的注入路径；默认 `npx vitest run`（含 CI）跳过、不调 podman；e2e-plan「P. 隔离探针」加 P3 / P4 两条复选项，docs/security 中英边界表的「自动化探针」列补上这两行（closes #424）。

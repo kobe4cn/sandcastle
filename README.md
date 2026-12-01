@@ -47,6 +47,8 @@ You can also install the package from the GitHub Release: `npm i -g https://gith
 
 To upgrade later: `sandpipe upgrade`, then run `sandpipe update` in each project.
 
+What you can rely on across upgrades is written down: the [compatibility and upgrade policy](docs/config.md#compatibility-and-upgrade-policy) for config and `.sandcastle/` state files, and the [known limitations](docs/config.md#known-limitations) of the current version.
+
 ## Onboard a project
 
 In the project root:

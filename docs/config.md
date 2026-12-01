@@ -210,7 +210,27 @@ To move the control process between machines (Mac and a Linux host either way), 
 2. **Bring the local state along (optional)**: copy `.sandcastle/logs/` (delivery state, artifacts, events) to the same path on the new machine. Skipping it is fine: an in-progress ticket continues the same delivery from the delivery-start mark on the ticket, and with the local state missing it re-verifies (no stale review reused, the gate reruns); with `artifacts.s3` set, artifacts come back from S3.
 3. **Credentials**: `.sandcastle/.env` isn't in the repo; put it on the new machine separately. Keys for hosted sandboxes such as Daytona go into `~/.config/sandpipe/` on the new machine.
 4. **Start the new one**: build the image on the new machine, run `sandpipe doctor`, then start the service. A PR that already exists is reused (looked up on the forge by branch), never opened twice. Implementation commits the old machine never pushed are lost; that ticket reruns from implement.
-5. **Version rollback**: change `sandpipe@<version>` in the service back to the older version and start it. Local state is compatible across 0.3.x (S14 drill: 0.3.16 crashed right after opening the PR; 0.3.15 continued the same delivery and the original PR and merged normally).
+5. **Version rollback**: change `sandpipe@<version>` in the service back to the older version and start it. Local state stays readable across patch versions — the promise, its scope and the rollback drill live in [Compatibility and upgrade policy](#compatibility-and-upgrade-policy) below.
+
+## Compatibility and upgrade policy
+
+From 1.0 on this is a promise; during 0.x the same rules are already followed, just not promised.
+
+- **What is covered**: the config files (`.sandcastle/sandcastle.config.ts` via `defineProject`, `.sandcastle/models.json`) and the state files under `.sandcastle/` — delivery state and attempt history (`logs/deliveries/`), the run lock (`logs/run.lock`), failure events (`logs/events.jsonl`) and artifact manifests (`artifacts/<issue>/<delivery>/<attempt>/manifest.json`).
+- **New reads old**: a new version reads what an older one wrote. Readers validate the required fields and ignore unknown ones, so state carrying newer fields still loads, and an old version reading a newer version's state ignores what it doesn't know — which is what makes rolling back one version safe ("Migration and rollback" above). Anything unreadable counts as no state and only triggers re-verification (ADR 0009); it never produces a "passed" conclusion. The delivery index is computed on the fly and never persisted, so there is no index file to keep compatible.
+- **Config**: new versions only add optional fields with defaults; an unchanged config keeps working. Breaking changes — removing or renaming fields, changing meanings, new required fields — happen only in a major version, together with a migration command or an automatic migration at startup, with the steps in the CHANGELOG.
+- **Guard**: `test/state-compat.test.ts` in the source repository keeps hand-written snapshots of the 0.3 formats (each carrying an unknown field) and runs in CI, so "state files written by an old version are read by the new one" is enforced on every change. The decision is recorded as ADR 0013.
+
+## Known limitations
+
+One page of what doesn't hold (yet), so expectations are set before you rely on it:
+
+- **The run lock is per machine**: `logs/run.lock` only blocks a second control process on the same machine; a lease held on another host always counts as valid and is never taken over. Two machines each with their own clone don't see each other — always stop the old control process before starting a new one ("Migration and rollback" above). Multi-machine coordination isn't supported yet (#370).
+- **Daytona sandboxes**: no CPU or memory limits are applied; every enforced `runPolicy` item is unverified on Daytona, so `mode: "enforce"` refuses to start; test services (`isolation.services`) are unsupported (see the `sandbox` row under "Optional").
+- **GitLab**: merged-results pipelines and merge trains aren't supported — a pipeline only counts when it ran on the MR's head commit; there is no "Request changes" review state (a `/sandcastle` comment is used instead).
+- **Artifact manifests aren't signed** yet, so verification only proves the files still match the manifest that was written next to them.
+- **Test services are created once at run startup**: a service container dying mid-run isn't recreated — restart the run to recover.
+- **Custom sandboxes** other than the default Podman have every `runPolicy` item unverified, and **moving between machines** loses implementation commits the old machine never pushed (that ticket reruns from implement).
 
 ## Models
 
