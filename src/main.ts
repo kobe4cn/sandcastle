@@ -121,6 +121,7 @@ import {
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
+import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -915,6 +916,15 @@ const isOpen = (n: number) => issueState(n) === "open";
  */
 const waitingOn = new Map<number, number[]>();
 
+/**
+ * 最后一轮调度的队列（#395）：plan 非 quiet 调用时更新为 candidates 里没在跑、没开工的票号，主循环每轮写进指标文件；
+ * 队列只有控制进程知道，本地文件里查不到（ADR 0009：metrics 是派生视图）。还没调度过时是空数组（按「没有」）。
+ * The queue as of the last scheduling pass (#395): plan's non-quiet call updates it to the candidates neither running nor
+ * started, and the main loop writes it into the metrics files each pass; the queue is known only to the control process and
+ * isn't in any local file (ADR 0009: metrics are a derived view). Before the first pass it's an empty array ("none").
+ */
+let lastQueued: string[] = [];
+
 /** `## Blocked by` 里还没关的票。 / Tickets in `## Blocked by` that are still open. */
 const openBlockers = (body: string) => blockersOf(body).filter(isOpen);
 
@@ -1248,6 +1258,14 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
       id: String(issue.number), title: issue.title, branch, browserCheck: ticketHasBrowserCheck(issue.body), reviewed: issue.labels.includes(LABEL.reviewed),
       ...protectedGrant(issue),
     });
+  }
+  // 队列快照（#395）：非 quiet 的调度调用把没在跑、没开工的候选票号留给指标文件；prep 里那次 quiet 调用只探
+  // 剩余空位、不代表一次调度，不更新它。
+  // The queue snapshot (#395): the non-quiet scheduling call leaves the candidates neither running nor started for the
+  // metrics files; the quiet call inside prep only probes the remaining slots, stands for no scheduling pass, and doesn't update it.
+  if (!quiet) {
+    const started = new Set(picked.map((p) => p.id));
+    lastQueued = candidates.filter((c) => !running.has(String(c.number)) && !started.has(String(c.number))).map((c) => String(c.number));
   }
   return picked;
 }
@@ -3116,6 +3134,10 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   trySh("git", ["branch", "-D", issue.branch]);
   console.log(t(`  ✓ #${issue.id} 已合并（PR #${pr}）`, `  ✓ #${issue.id} merged (PR #${pr})`));
   noteMerged(tier);
+  // 合并成功记进本地 merges.jsonl（#395）：merged24h 从这里算；rebase 后的合并也走这条尾路，不漏记。追加失败只警告。
+  // Record the successful merge in local merges.jsonl (#395): merged24h is derived from it; merges after a rebase flow
+  // through this same tail, so they aren't missed. An append failure only warns.
+  appendMerge(process.cwd(), { issue: issue.id, pr, at: new Date().toISOString() });
   return "merged";
 }
 
@@ -4257,6 +4279,20 @@ let scheduleFailures = 0;
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
 let preflightFailed: string | undefined;
 let everStarted = false; // 这次运行开工过票没有 / whether this run ever started a ticket
+/**
+ * 写一份指标快照（#395）：collectMetrics 按设计缺文件坏行都不抛，这里再包一层 try/catch 兜住意料外的读错，
+ * 只警告、不挡调度（writeMetrics 内部对写失败同样只警告）。
+ * Write one metrics snapshot (#395): collectMetrics by design never throws on missing files or broken lines; this
+ * extra try/catch backs up unexpected read errors, warning only and never blocking scheduling (writeMetrics itself
+ * also only warns on write failures).
+ */
+function writeMetricsPass(): void {
+  try {
+    writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued }));
+  } catch (e) {
+    console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300));
+  }
+}
 for (let pass = 1; ; pass++) {
   // 日志轮转（#155）：每轮开头清一次（删过期 .log、按大小轮转 errors.log），失败只警告、不挡这一轮。
   // Log rotation (#155): prune at the top of each pass (expired .log removed, errors.log rotated by size); a failure only warns and never blocks the pass.
@@ -4353,6 +4389,7 @@ for (let pass = 1; ; pass++) {
     }
     // 任一轮成功计数清零（#293 之二）。 / Any successful pass resets the count (#293 part 2).
     scheduleFailures = 0;
+    writeMetricsPass(); // 每轮调度后写指标快照（#395） / a metrics snapshot after each scheduling pass (#395)
     if (r.split) continue;
     if (running.size > 0 || r.started > 0) {
       idlePolls = 0;
@@ -4393,6 +4430,11 @@ for (let pass = 1; ; pass++) {
         ),
       );
     }
+  } else {
+    // 空位全满、这轮不调度（#395）：指标照写——running 会变（沙箱里的票自己在走），队列沿用上一轮的 lastQueued。
+    // Every slot taken, no scheduling this pass (#395): metrics are still written — running changes (sandboxed tickets
+    // progress on their own) — with the previous pass's lastQueued as the queue.
+    writeMetricsPass();
   }
   await waitForSlotOrPoll(POLL_INTERVAL_MS);
 }
