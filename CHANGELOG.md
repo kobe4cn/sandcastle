@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- 命令行帮助 `--help` 里 `run` 的 `--scope` 说明补上 `assignee:` 写法（#370、#456）：原来只写 `label:<名字>`，现在中英两份（`src/cli.ts` 的 `help()`）都列出 `label:<标签名>`、`assignee:<登录名>`（推荐 `assignee:@me`）、多个用逗号分开表示「且」，并说明 `assignee:` 范围也接没指派人的票（先认领先做）、指派给别人的不碰；README 命令表、docs/config 此前已写，本次只补命令行帮助（closes #458）。
+- 命令行帮助 `--help` 里 `run` 的 `--scope` 说明补上 `assignee:` 写法（#370、#456）：原来只写 `label:<名字>`，现在中英两份（`src/cli.ts` 的 `help()`）都列出 `label:<标签名>`、`assignee:<登录名>`（推荐 `assignee:@me`）、多个用逗号分开表示「且」，并说明 `assignee:` 范围也接没指派人的票（先认领先做）、指派给别人的不碰；docs/config 此前已写，本次只补命令行帮助（README 中英两份都没有 `scope` 说明，不在本票范围）（closes #458）。
 
 ## 0.3.26
 

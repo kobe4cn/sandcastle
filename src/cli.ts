@@ -48,8 +48,8 @@ const help = () =>
 终端语言：项目配置的 language；没有项目配置时看 LANG。设 SANDPIPE_LANG=zh|en 可以强制指定。`,
     `Usage (run in the target project's root):
   sandpipe [run]       run the pipeline; SANDCASTLE_ONLY=12,13 only works these tickets
-                      [--scope label:<name>|assignee:<login>] multi-person scoping: handle only in-scope tickets (and
-                      the Sandcastle label); write label:<name> or assignee:<login> (assignee:@me, this machine's
+                      [--scope label:<name>|assignee:<login>] multi-person scoping: handle only in-scope tickets (that
+                      also carry the Sandcastle label); write label:<name> or assignee:<login> (assignee:@me, this machine's
                       gh / glab login, recommended), comma-separating several to AND them (e.g.
                       assignee:@me,label:x); an assignee: scope takes unassigned tickets too (first claim wins) and
                       leaves tickets assigned to someone else alone; SANDCASTLE_SCOPE in .sandcastle/.env works too
