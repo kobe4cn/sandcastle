@@ -32,7 +32,7 @@ describe("swapClaudeTail", () => {
 
 describe("tempRepoWithTickets", () => {
   it("root 是真实路径，worktreeGit 读出的 gitdir 与 .git/worktrees 下的命名对齐", () => {
-    // 不需要 podman（CI 可跑）。Linux 的 tmpdir() 不是符号链接，两条断言在本就通过；它防的是 macOS 上
+    // 不需要 podman（CI 可跑）。Linux 的 tmpdir() 不是符号链接，两条断言在这里本就通过；它防的是 macOS 上
     // /var/folders 符号链接让 root 和 git 写进 .git 文件的真实路径错位（P1/P6 正控失败的根因，#428），
     // 以及以后又有人手拼 gitdir 路径、绕开生产的 worktreeGit。
     // No podman needed (CI can run it). Linux's tmpdir() isn't a symlink, so both assertions pass here anyway; what
