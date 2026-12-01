@@ -597,8 +597,8 @@ export async function diagnose(opts: {
     if (missing) add(name, "fail", t("没设范围", "No scope set"), missing);
     else {
       try {
-        // me 这张票用不上（范围只支持 label:，#402），给了以防万一；viewerLogin 出错也算解析失败。
-        // me is unused here (scopes are label:-only, #402), passed just in case; a viewerLogin failure counts as a parse failure.
+        // me 是本机宿主机登录账号，给 assignee:@me 解析用（ADR 0010）；viewerLogin 出错也算解析失败。
+        // me is this machine's host login, used to resolve assignee:@me (ADR 0010); a viewerLogin failure counts as a parse failure.
         const scope = resolveScope(raw, () => forge?.viewerLogin() ?? "");
         add(name, "ok", scope ? scopeLine(scope) : t("未设范围，处理所有 Sandcastle 票", "No scope set; handling all Sandcastle tickets"));
       } catch (e) {
