@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 人关掉 PR 并删了远端分支后，票再交给 Sandcastle 重做时推分支不再被拒成 `stale info`、票停在 stuck：确认远端确实没有这个分支后，清掉本地过期的跟踪 ref 再推；远端分支还在（别人推过）时照旧拒绝、不覆盖。推送失败的说明把 `! [rejected]` / `error:` 那一行放在最前，终端和 `sandpipe inspect` 不再只显示 `To github.com:…`（整体验收 A7）。
+- minimal 档案下，上游为挂只读保护而加的 `.git` 下可写锚点目录不再挂进沙箱：票的沙箱写不到别的 worktree 的 gitdir（#359）。
 
 ## 0.3.23
 
