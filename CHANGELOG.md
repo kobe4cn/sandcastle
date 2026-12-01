@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 判断票的分支有没有改动改为相对合并基点的三点比较（`src/lifecycle.ts` 的 `hasTicketChanges`）：复用的分支落后 main 时，只有空提交不再被判成有改动、再开空 PR / 报 No commits；「无改动 → stuck + ready-for-human」的落地顺序收进 `src/lifecycle.ts` 的 `landNoChange`，`implementOutcome` 去掉冗余的 `ahead` 参数（#387）。
 - 外部额度问题（GitHub Actions 额度 / 付款问题、GitHub API 限流）在失败事件里单独认出：`src/events.ts` 的 `classifyFailure` 新增 `EXTERNAL_QUOTA` 特征（`API rate limit exceeded`、`secondary rate limit`、`spending limit`、`account payments have failed`），归 `resource`、reason 固定 `external quota (CI billing / forge rate limit)`，判断排在 `TRANSIENT` 之前，merge 失败原因（`mergeFailureClass`）同样适用；`sandpipe inspect` 在这类事件行下加一行中英提示和下一步——提高 Actions 额度或等重置 / 等限流恢复，之后 `sandpipe retry` 或人工合并 PR（closes #391）。
 - 新增只读命令 `sandpipe usage [<票号>]`：按票、按本地日期、按阶段（prep / implement / review / revise / fix / rebase / re-review）列出 token 用量，配了 `spendLimit.ticketTokens` / `dayTokens` 时合计行写占比；数据只从 `.sandcastle/logs/usage.jsonl` 读，不连平台、不写文件（`src/usage-report.ts` 的 `summarizeUsage` / `renderUsage`，`readAllUsage` 加可选 root；票号非数字退出码 1、没有记录只提示）（closes #390）。
 - `pnpm-workspace.yaml` 写明不执行 protobufjs 的构建脚本，修复沙箱里装依赖报 ERR_PNPM_IGNORED_BUILDS（#399）。
