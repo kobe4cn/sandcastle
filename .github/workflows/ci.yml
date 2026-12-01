@@ -20,11 +20,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      # pnpm 只用来跑 audit（读的是 pnpm-lock.yaml，不需要 pnpm install；装依赖仍是后面的 npm ci）。
+      # 要放在 setup-node 之前（pnpm/action-setup 的要求）；固定大版本 10，和 lockfileVersion '9.0' 匹配（pnpm 9 / 10 同格式）。
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      # 依赖审计：high 及以上才失败（#375 的决定 3A），moderate 及以下不拦。
+      - run: pnpm audit --audit-level=high
       - run: npm run typecheck
       - run: npm test
       - run: npm run check:comments
