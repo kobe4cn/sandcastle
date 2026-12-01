@@ -91,7 +91,7 @@ import {
   agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
-import { BudgetExceeded, daySpend, nextLocalMidnight, ticketSpend } from "./budget.ts";
+import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
@@ -324,29 +324,17 @@ async function runAgent<T extends AgentRun>(
   // The modelUsage of this attempt's session result lines (collected by agentFor's onModelUsage callback, subagent models included);
   // reset at the start of every (p) => call: after a limit switches profiles, the limited record carries only its own, the final one none of the failed attempts'.
   let modelUsage: Record<string, ModelUsageEntry>[] = [];
-  // 单票花费上限（#151）：开每个会话之前先算这张票已经用掉的 token（usage.jsonl 里它的全部记录，各阶段、各次运行、limited 的都算），
-  // 已用 ≥ 上限就不开这个会话，BudgetExceeded 抛给调用方——implement / review 等走落地的失败分支、prep 走自己的 catch，都打 stuck。
-  // 会话中途超出不打断，下一个会话才停；rebase、re-review 也走这里，同样受检。
-  // Per-ticket spend cap (#151): before each session starts, sum what this ticket has already spent (all its records in usage.jsonl — every phase, every run, limited ones included);
-  // at or over the cap the session doesn't open and BudgetExceeded goes to the caller — implement / review etc. take the landing's failure branch, prep its own catch, both marking the ticket stuck.
-  // A session already running is never cut short; the next one just doesn't start. Rebase and re-review go through here too and are checked the same way.
-  // 当天合计上限（#152）：放在单票检查之前——睡到本地 0 点醒来后，单票检查读到的才是醒来后的用量（0 点后别的票新开的会话已在 usage.jsonl 里）。
-  // 等的时候这张票占着空位（#61 决定 5 接受的代价）；正在跑的其他会话照常做完。
-  // The day total cap (#152): ahead of the per-ticket check — after sleeping to local midnight, the per-ticket check reads the post-midnight spend (sessions other tickets opened after midnight are already in usage.jsonl).
-  // While waiting this ticket holds its slot (the accepted cost of #61 decision 5); other sessions already running finish normally.
-  for (let day = dayCapHit(); day !== undefined; day = dayCapHit()) {
-    const next = nextLocalMidnight(new Date());
-    console.log(t(
-      `  ⏸ 当天 token 合计已到上限：已用 ${formatK(day.used)} / 上限 ${formatK(day.limit)}，本地 0 点（${new Date(next).toLocaleString()}）后恢复，先不开这个会话`,
-      `  ⏸ Today's token total is over the day cap: used ${formatK(day.used)} / cap ${formatK(day.limit)}, resuming after local midnight (${new Date(next).toLocaleString()}); holding this session`,
-    ));
-    await sleepUntil(next);
-  }
-  const cap = project.spendLimit.ticketTokens;
-  if (cap !== undefined) {
-    const used = ticketSpend(readUsage(issue));
-    if (used >= cap) throw new BudgetExceeded(used, cap);
-  }
+  // 花费上限（#151 单票 / #152 每天）：开每个会话之前先过 spendGate（从 runAgent 抽出的可注入检查，budget.ts；行为不变——
+  // 每天超限睡到本地 0 点后恢复，单票超限抛 BudgetExceeded 给调用方，implement / review 等走落地的失败分支、prep 走自己的 catch，都打 stuck）。
+  // Spend caps (#151 per ticket, #152 per day): every session passes spendGate first (the injectable check extracted from runAgent, budget.ts; behavior unchanged —
+  // over the day cap it sleeps to local midnight and resumes; over the ticket cap BudgetExceeded goes to the caller, implement / review etc. taking the landing's failure branch and prep its own catch, both marking stuck).
+  await spendGate(issue, {
+    records: readAllUsage,
+    caps: project.spendLimit,
+    now: () => new Date(),
+    sleepUntil,
+    log: console.log,
+  });
   // 每个会话开始前取一次 agent 的 GitHub App 安装 token（#188）：没配 agentApp 时是 undefined，行为不变。
   // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。
   // Fetch the agent's GitHub App installation token before each session (#188): undefined without agentApp, so behavior is unchanged.
