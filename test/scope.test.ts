@@ -13,10 +13,20 @@ describe("scopeArg（命令行 --scope）", () => {
     expect(scopeArg(["--scope=label:owner:alice"])).toBe("label:owner:alice");
   });
 
-  it("没写时 undefined；--scope 后面没值时按空串交给解析报错", () => {
+  it("没写时 undefined", () => {
     expect(scopeArg([])).toBeUndefined();
     expect(scopeArg(["--verbose"])).toBeUndefined();
-    expect(scopeArg(["--scope"])).toBe("");
+  });
+
+  it("明确给了 --scope 但值缺失、为空或只有空白时抛错并给出正确写法（不当作没设、不放行全仓库）", () => {
+    for (const args of [["--scope"], ["--scope="], ["--scope", ""], ["--scope", "  "], ["--scope=  "], ["--scope", "--verbose"]]) {
+      expect(() => scopeArg(args)).toThrow(/label:<标签名>|label:<name>/);
+    }
+  });
+
+  it("命令行给了空值、.env 有值时也报错，不静默改用 .env", () => {
+    expect(() => rawScope(scopeArg(["--scope="]), "label:team-b")).toThrow(/label:<标签名>|label:<name>/);
+    expect(() => rawScope(scopeArg(["--scope"]), "label:team-b")).toThrow(/label:<标签名>|label:<name>/);
   });
 });
 

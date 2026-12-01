@@ -90,15 +90,25 @@ export function listedInScope(
 
 /**
  * 从命令行参数里取 `--scope <值>` / `--scope=<值>`；没写时 undefined。cli.ts 取到后写进
- * process.env.SANDCASTLE_SCOPE 再加载 main.ts。
+ * process.env.SANDCASTLE_SCOPE 再加载 main.ts。明确写了 --scope 但值缺失（后面没参数、或紧跟另一个 `--` 开头的
+ * 参数）、为空或只有空白时抛 parseScope("") 的错（给出正确写法）——不能当作没设，否则会回落到 .env 或干脆不限范围、
+ * 把全仓库的票都扫走。
  * Take `--scope <value>` / `--scope=<value>` from the command-line arguments; undefined when absent.
- * cli.ts writes what it finds into process.env.SANDCASTLE_SCOPE before loading main.ts.
+ * cli.ts writes what it finds into process.env.SANDCASTLE_SCOPE before loading main.ts. An explicit --scope whose
+ * value is missing (nothing follows, or another `--` argument follows), empty or whitespace throws parseScope("")'s
+ * error (naming the correct form) — treating it as unset would fall back to .env or to no scope at all, sweeping up every ticket.
  */
 export function scopeArg(args: readonly string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--scope") return args[i + 1] ?? "";
-    if (arg.startsWith("--scope=")) return arg.slice("--scope=".length);
+    let value: string | undefined;
+    if (arg === "--scope") {
+      const next = args[i + 1];
+      value = next === undefined || next.startsWith("--") ? "" : next;
+    } else if (arg.startsWith("--scope=")) value = arg.slice("--scope=".length);
+    else continue;
+    if (value.trim() === "") parseScope("");
+    return value;
   }
   return undefined;
 }
