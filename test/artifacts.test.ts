@@ -1,11 +1,12 @@
 // 验收产物持久化（S08c，#260）：清单的生成 / 落盘 / 读回 / 校验往返，目录布局，按日志规则（14 天）清理。
 // Artifact persistence (S08c, #260): manifest build / persist / read-back / verify round-trips, the directory layout, and log-rule (14-day) pruning.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { setTermLanguage } from "../src/term.ts";
-import { buildManifest, checkReasonText, localArtifactStore, resumeMergeVerdict, sha256File, verifyArtifactRefs, verifyManifest } from "../src/artifacts.ts";
+import { loadOrCreateKey, signBytes } from "../src/signing.ts";
+import { buildManifest, checkReasonText, localArtifactStore, manifestSignature, resumeMergeVerdict, sha256File, verifyArtifactRefs, verifyManifest } from "../src/artifacts.ts";
 import type { DeliveryState } from "../src/delivery-state.ts";
 import { LOG_MAX_AGE_DAYS } from "../src/log-rotate.ts";
 
@@ -198,10 +199,34 @@ describe("artifacts", () => {
       expect(checkReasonText("file missing: RESULT.md")).toBe("文件缺失：RESULT.md");
       expect(checkReasonText("manifest sha256 mismatch: /x/manifest.json")).toBe("清单本身的 sha256 不符：/x/manifest.json");
       expect(checkReasonText("manifest missing or unreadable")).toBe("清单缺失或读不出");
+      expect(checkReasonText("signature mismatch (manifest replaced)")).toBe("签名不符（清单被换）");
       setTermLanguage("en", {});
       expect(checkReasonText("file missing: RESULT.md")).toBe("file missing: RESULT.md");
+      expect(checkReasonText("signature mismatch (manifest replaced)")).toBe("signature mismatch (manifest replaced)");
     } finally {
       setTermLanguage("zh", {});
     }
+  });
+
+  // 清单签名（#410，#375 决定 1A）：manifestSignature 按交付记录里记的 sig / publicKey 验落盘清单的原始字节，
+  // 区分 ok / unsigned（旧记录没签）/ mismatch（清单被换）。/ Manifest signing (#410, #375's decision 1A):
+  // manifestSignature checks the on-disk manifest's raw bytes against the sig / publicKey recorded in the delivery
+  // state, telling ok / unsigned (an old unsigned record) / mismatch (the manifest was replaced) apart.
+  it("manifestSignature：没签的旧记录 unsigned；签过且清单没动 ok；只带 sig 或 publicKey 之一 mismatch；清单被改（签名不变）或读不出 mismatch（验收标准 3）", () => {
+    const root = tmp();
+    const store = localArtifactStore(root);
+    const dir = stocked(store.dir("410", "410-20261129040506", 1));
+    const manifestPath = store.writeManifest(dir, buildManifest(dir, { ...META, issue: "410", attempt: 1 }));
+    const { privateKey, publicKeyPem } = loadOrCreateKey(join(tmp(), "signing"));
+    const sig = signBytes(readFileSync(manifestPath), privateKey);
+    expect(manifestSignature(manifestPath, {})).toBe("unsigned");
+    expect(manifestSignature(manifestPath, { sig })).toBe("mismatch");
+    expect(manifestSignature(manifestPath, { publicKey: publicKeyPem })).toBe("mismatch");
+    expect(manifestSignature(manifestPath, { sig, publicKey: publicKeyPem })).toBe("ok");
+    // 改清单 JSON（内容仍是合法清单）、签名不变：签的原始字节对不上。 / Rewrite the manifest JSON (still a valid manifest) with the signature unchanged: the signed raw bytes no longer match.
+    writeFileSync(manifestPath, `${JSON.stringify(store.readManifest(dir), null, 2)}\n`);
+    expect(manifestSignature(manifestPath, { sig, publicKey: publicKeyPem })).toBe("mismatch");
+    // 清单读不出也判 mismatch：验签的输入没了，按不通过处理（fail-closed）。 / An unreadable manifest is a mismatch too: the input to verification is gone, which fails closed.
+    expect(manifestSignature(join(dir, "gone.json"), { sig, publicKey: publicKeyPem })).toBe("mismatch");
   });
 });

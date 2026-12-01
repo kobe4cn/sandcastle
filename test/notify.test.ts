@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createNotifier, readNotifyUrl } from "../src/notify.ts";
+import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 /** 临时目录，带空的 .sandcastle/。 / Temp directory with an empty .sandcastle/. */
@@ -75,6 +76,59 @@ describe("createNotifier", () => {
     expect(body.text).toContain("#7");
     expect(body.text).toContain("left for a human");
     expect(body.text).toContain("not merged");
+  });
+
+  it("新事件 diskLow / budget / scheduleFailing / exited：不带票号也能发，body 无 issue / url 字段，中文文案含事件说法和原因", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+    await notify({ event: "diskLow", reason: "/var/lib/containers/storage: low" });
+    await notify({ event: "budget", reason: "当天 token 合计已到上限" });
+    await notify({ event: "scheduleFailing", reason: "连续第 2 轮撞上临时错误" });
+    await notify({ event: "exited", reason: "运行结束" });
+    const bodies = calls.map((c) => JSON.parse(String(c.init.body)));
+    expect(bodies.map((b) => b.event)).toEqual(["diskLow", "budget", "scheduleFailing", "exited"]);
+    for (const b of bodies) {
+      expect("issue" in b).toBe(false);
+      expect("url" in b).toBe(false);
+    }
+    expect(bodies[0].reason).toBe("/var/lib/containers/storage: low");
+    expect(bodies[0].text).toContain("磁盘剩余不足");
+    expect(bodies[1].text).toContain("当天预算到上限");
+    expect(bodies[2].text).toContain("调度连续失败");
+    expect(bodies[3].text).toContain("控制进程退出了");
+  });
+
+  it("新事件的英文文案单独一版：event 名是代码，text 用英文事件说法和原因", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "en", fetcher });
+    await notify({ event: "diskLow", reason: "/var/lib/containers/storage: low" });
+    await notify({ event: "budget", reason: "today's token total is over the cap" });
+    await notify({ event: "scheduleFailing", reason: "2 failed passes in a row" });
+    await notify({ event: "exited", reason: "the run finished" });
+    const bodies = calls.map((c) => JSON.parse(String(c.init.body)));
+    expect(bodies[0].text).toContain("disk space low");
+    expect(bodies[1].text).toContain("day budget cap reached");
+    expect(bodies[2].text).toContain("scheduling failing in a row");
+    expect(bodies[3].text).toContain("the control process exited");
+    expect(bodies[0].text).toContain("/var/lib/containers/storage: low");
+  });
+
+  it("exited 的原因文案（#398）：信号版写明信号和进行中的票（空时写明），结束版分全部完成 / 空转 / 指定票交给人", () => {
+    expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("SIGINT");
+    expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("#47、#48");
+    expect(messages("zh").notifyExitedSignal("SIGTERM", [])).toContain("没有进行中的票");
+    expect(messages("zh").notifyExitedEnd("done")).toContain("全部完成");
+    expect(messages("zh").notifyExitedEnd("idle")).toContain("空转");
+    expect(messages("zh").notifyExitedEnd("only")).toContain("交给人");
+  });
+
+  it("exited 的原因文案英文单独一版", () => {
+    expect(messages("en").notifyExitedSignal("SIGTERM", ["47"])).toContain("SIGTERM");
+    expect(messages("en").notifyExitedSignal("SIGTERM", ["47"])).toContain("#47");
+    expect(messages("en").notifyExitedSignal("SIGINT", [])).toContain("no ticket was in progress");
+    expect(messages("en").notifyExitedEnd("done")).toContain("all done");
+    expect(messages("en").notifyExitedEnd("idle")).toContain("idle");
+    expect(messages("en").notifyExitedEnd("only")).toContain("with a human");
   });
 
   it("fetch 抛错或非 2xx 时只 warn 一行、不 reject，警告里没有 webhook URL", async () => {

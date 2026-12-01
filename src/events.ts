@@ -13,8 +13,9 @@
 // Classification is the pure function classifyFailure: it decides by error type, error text and stderr signals, with the exit
 // code recorded as an extra field that never decides the class alone; anything undecidable becomes unknown, and evidence keeps
 // the redacted first line of the error or the tail of stderr.
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { checkReasonText } from "./artifacts.ts";
 import { BudgetExceeded } from "./budget.ts";
 import { deliveryTimestamp } from "./delivery-state.ts";
 import { agentAuthReason, errorLine, sandboxGoneLine, serviceDownContainer, TRANSIENT } from "./lifecycle.ts";
@@ -136,13 +137,13 @@ export function classifyFailure(
   const hay = `${errText(e)}\n${ctx.stderr ?? ""}`;
   // 人工取消最先：取消传播途中带出的其他错误（podman rm 失败等）都只是噪音。
   // A human cancel first: other errors dragged along mid-propagation (a failed podman rm etc.) are noise.
-  if (INTERRUPT.test(hay)) return { class: "cancelled", reason: "interrupt signal", evidence };
+  if (INTERRUPT.test(hay)) return { class: "cancelled", reason: REASON.interruptSignal, evidence };
   const auth = agentAuthReason(e);
-  if (auth !== null) return { class: "credential", reason: "credential failure (agent auth)", evidence };
-  if (POLICY.test(hay)) return { class: "policy", reason: "policy blocking (runPolicy enforce)", evidence };
-  if (e instanceof RunTimeout) return { class: "resource", reason: "RunTimeout", evidence };
-  if (e instanceof BudgetExceeded) return { class: "resource", reason: "ticket budget exceeded", evidence };
-  if (RESOURCE.test(hay)) return { class: "resource", reason: "resources limit line", evidence };
+  if (auth !== null) return { class: "credential", reason: REASON.agentAuth, evidence };
+  if (POLICY.test(hay)) return { class: "policy", reason: REASON.policyEnforce, evidence };
+  if (e instanceof RunTimeout) return { class: "resource", reason: REASON.runTimeout, evidence };
+  if (e instanceof BudgetExceeded) return { class: "resource", reason: REASON.ticketBudget, evidence };
+  if (RESOURCE.test(hay)) return { class: "resource", reason: REASON.resourcesLine, evidence };
   // 外部额度（#391）排在 TRANSIENT 之前：限流文字里常夹着 timed out / HTTP 5xx 一类词，得先归外部额度；
   // 额度用完也仍然不合并（ADR 0002），这里只改分类和 inspect 的提示。
   // External quota (#391) sits before TRANSIENT: rate-limit wording often wraps timed out / HTTP 5xx words, and the
@@ -151,13 +152,98 @@ export function classifyFailure(
   // 沙箱容器被外部停掉（podman kill / rm、虚拟机重启）：环境中断，不是代码问题；证据用那一行，免得只剩「exit 137」（整体验收 D4）。
   // The sandbox container was stopped outside (podman kill / rm, a VM restart): an environment interruption, not a code problem; the evidence is that line so it isn't just "exit 137" (acceptance D4).
   const gone = sandboxGoneLine(e) ?? sandboxGoneLine({ stderr: ctx.stderr });
-  if (gone !== null) return { class: "transient", reason: "sandbox container gone", evidence: redactKnown(gone).slice(0, 500) };
+  if (gone !== null) return { class: "transient", reason: REASON.sandboxGone, evidence: redactKnown(gone).slice(0, 500) };
   // 测试服务容器没在运行（整体验收 D5）：服务的问题，不是代码问题。 / A test service container isn't running (acceptance D5): a service problem, not a code one.
-  if (serviceDownContainer(e) !== null || serviceDownContainer({ stderr: ctx.stderr }) !== null) return { class: "transient", reason: "service container not running", evidence };
-  if (TRANSIENT.test(hay)) return { class: "transient", reason: "transient error", evidence };
-  if (INCOMPLETE.test(hay)) return { class: "incomplete", reason: "incomplete state or artifacts", evidence };
-  if (CODE.test(hay)) return { class: "code", reason: "test or assertion failure", evidence };
-  return { class: "unknown", reason: "no signal", evidence };
+  if (serviceDownContainer(e) !== null || serviceDownContainer({ stderr: ctx.stderr }) !== null) return { class: "transient", reason: REASON.serviceDown, evidence };
+  if (TRANSIENT.test(hay)) return { class: "transient", reason: REASON.transient, evidence };
+  if (INCOMPLETE.test(hay)) return { class: "incomplete", reason: REASON.incomplete, evidence };
+  if (CODE.test(hay)) return { class: "code", reason: REASON.testFailure, evidence };
+  return { class: "unknown", reason: REASON.noSignal, evidence };
+}
+
+/**
+ * 原因码表（#394）：这些英文短码就是 events.jsonl 的存储值（ADR 0009 存储分层——只读不改，旧文件天然兼容），
+ * 分类器、main.ts 各失败出口和 reasonText 的中文表都以这里为唯一来源；外部额度的固定码单独见 EXTERNAL_QUOTA_REASON。
+ * The reason-code table (#394): these short English codes are exactly what events.jsonl stores (ADR 0009's storage
+ * layering — read, never rewritten, so old files stay compatible); the classifier, main.ts's failure exits and
+ * reasonText's Chinese table all take them from this one source; the fixed external-quota code stays separate in EXTERNAL_QUOTA_REASON.
+ */
+export const REASON = {
+  interruptSignal: "interrupt signal",
+  agentAuth: "credential failure (agent auth)",
+  policyEnforce: "policy blocking (runPolicy enforce)",
+  runTimeout: "RunTimeout",
+  ticketBudget: "ticket budget exceeded",
+  resourcesLine: "resources limit line",
+  sandboxGone: "sandbox container gone",
+  serviceDown: "service container not running",
+  transient: "transient error",
+  incomplete: "incomplete state or artifacts",
+  testFailure: "test or assertion failure",
+  noSignal: "no signal",
+  cancelCommand: "cancel command",
+  usageLimit: "usage limit",
+  reviewedMismatch: "reviewed marker mismatch with HEAD",
+} as const;
+
+// 原因码 → 中文显示：按界面语言二选一（t() 在调用时取语言，不能提到模块顶层）；#374 定的范围只翻 sandpipe
+// 自己生成的原因，外部命令的原始错误输出走 evidence、原样透传。
+// Reason code → Chinese display: picked per interface language (t() reads the language at call time, so this can't
+// hoist to module top level); #374 scoped this to sandpipe's own reasons only — external commands' raw error output
+// goes through evidence and passes through verbatim.
+const REASON_TEXT: Readonly<Record<string, string>> = {
+  [REASON.interruptSignal]: "中断信号",
+  [REASON.agentAuth]: "凭据失效（agent 认证）",
+  [REASON.policyEnforce]: "策略阻断（runPolicy enforce）",
+  [REASON.runTimeout]: "总时长超限",
+  [REASON.ticketBudget]: "单票预算超限",
+  [REASON.resourcesLine]: "内存或 PID 资源超限",
+  [EXTERNAL_QUOTA_REASON]: "外部额度（CI 账单 / forge 限流）",
+  [REASON.sandboxGone]: "沙箱容器被外部停掉",
+  [REASON.serviceDown]: "测试服务容器没在运行",
+  [REASON.transient]: "暂时性错误",
+  [REASON.incomplete]: "状态或产物不完整",
+  [REASON.testFailure]: "测试或断言失败",
+  [REASON.noSignal]: "无线索",
+  [REASON.cancelCommand]: "取消命令",
+  [REASON.usageLimit]: "用量限额",
+  [REASON.reviewedMismatch]: "reviewed 标记与 HEAD 不一致",
+};
+
+// 类别码 → 中文显示（口径照 FAILURE_CLASSES 的注释）；英文界面照旧显示英文码。
+// Class code → Chinese display (worded after the FAILURE_CLASSES comment); an English interface shows the English code as before.
+const CLASS_TEXT: Readonly<Record<FailureClass, string>> = {
+  code: "代码或断言失败",
+  transient: "网络或服务暂时不可用",
+  credential: "凭据失效",
+  resource: "资源超限",
+  policy: "策略阻断",
+  cancelled: "人工取消",
+  incomplete: "状态或产物不完整",
+  unknown: "无法确定",
+};
+
+/**
+ * 失败原因的显示文案（#394，#374 子票 1）：存储值保持英文码，中文界面翻成中文、英文界面照旧；认不出的原样返回
+ * （外部命令写进 reason 的原文、后续版本新增的码）。带路径的清单校验原因复用 artifacts.ts 的 checkReasonText
+ * 按前缀翻译（artifacts.ts 不 import events.ts，无循环 import）。
+ * The display text of a failure reason (#394, #374's sub-ticket 1): the stored value stays an English code — Chinese
+ * on a Chinese interface, the code as before on English; anything unrecognized returns as-is (verbatim reasons written
+ * by external commands, codes added by later versions). Path-carrying manifest-check reasons reuse artifacts.ts's
+ * checkReasonText for their prefix (artifacts.ts never imports events.ts, so no import cycle).
+ */
+export function reasonText(reason: string): string {
+  const zh = REASON_TEXT[reason];
+  return zh === undefined ? checkReasonText(reason) : t(zh, reason);
+}
+
+/**
+ * 失败类别的显示文案（#394）：中文界面翻成中文、英文界面照旧显示英文码；#374 的后续子票在 status 里显示类别分布也用它。
+ * The display text of a failure class (#394): Chinese on a Chinese interface, the English code as before on English;
+ * #374's later sub-ticket reuses it for the class distribution in status.
+ */
+export function classText(c: FailureClass): string {
+  return t(CLASS_TEXT[c], c);
 }
 
 /**
@@ -175,6 +261,60 @@ export function appendEvent(ev: FailureEvent, root = process.cwd(), deps: { appe
   } catch (e) {
     console.warn(t(`  ⚠ 失败事件没写进 ${EVENTS_FILE}：`, `  ⚠ The failure event wasn't written to ${EVENTS_FILE}: `) + String(e));
   }
+}
+
+const isStr = (v: unknown): v is string => typeof v === "string";
+const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
+
+/**
+ * 事件行的校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一；可选的 evidence 是字符串、
+ * exitCode 是有限数字、artifacts 是每项 manifestPath / sha 都是字符串的数组（外部输入先校验再用，不合格整行跳过）。
+ * An event line's check: an object, string at / phase / reason, and one of FAILURE_CLASSES; the optional evidence a
+ * string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha (validate
+ * external input before use; a failing line is skipped whole).
+ */
+function isFailureEvent(v: unknown): v is FailureEvent {
+  const s = fields(v);
+  if (s === null || !isStr(s.at) || !isStr(s.phase) || !isStr(s.reason)) return false;
+  if (!(FAILURE_CLASSES as readonly unknown[]).includes(s.class)) return false;
+  if (s.evidence !== undefined && !isStr(s.evidence)) return false;
+  if (s.exitCode !== undefined && !(typeof s.exitCode === "number" && Number.isFinite(s.exitCode))) return false;
+  if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
+  if (Array.isArray(s.artifacts) && !s.artifacts.every((a) => {
+    const x = fields(a);
+    return x !== null && isStr(x.manifestPath) && isStr(x.sha);
+  })) return false;
+  return true;
+}
+
+/**
+ * 读全部失败事件：逐行 JSON.parse，坏行跳过，文件不在（或读不了）返回空数组。行序即写入序（追加写）。
+ * 原在 ops.ts（#279），#395 挪到这里：metrics.ts 也要读事件，而 ops.ts 将来会 import metrics.ts（status 用
+ * collectMetrics），留在 ops 会循环 import；ops.ts 再导出，老 import 不变。
+ * Read every failure event: JSON.parse line by line, skipping broken ones; a missing (or unreadable) file gives an
+ * empty array. Line order is write order (append-only). Originally in ops.ts (#279), moved here by #395: metrics.ts
+ * reads events too while ops.ts will import metrics.ts (status using collectMetrics), so keeping it there would cycle;
+ * ops.ts re-exports it, leaving older imports unchanged.
+ */
+export function readEvents(root: string): FailureEvent[] {
+  let text: string;
+  try {
+    text = readFileSync(join(root, EVENTS_FILE), "utf8");
+  } catch {
+    return [];
+  }
+  const out: FailureEvent[] = [];
+  for (const line of text.split("\n")) {
+    const s = line.trim();
+    if (s === "") continue;
+    try {
+      const v: unknown = JSON.parse(s);
+      if (isFailureEvent(v)) out.push(v);
+    } catch {
+      // 坏行跳过：事件是观测数据，丢一行不影响别的。 / Skip a broken line: events are observational data and one loss doesn't affect the rest.
+    }
+  }
+  return out;
 }
 
 /**
