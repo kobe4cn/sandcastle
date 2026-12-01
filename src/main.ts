@@ -1806,6 +1806,11 @@ type Reviewed = {
    */
   browserVerdict: string | undefined;
   /**
+   * 恢复时从标记评论取回的验收说明；worktree 里的 `.pr-notes/验收说明.md` 还在时以文件为准。正常路径不设。
+   * The acceptance notes recovered from the marker comment on resume; the worktree's `.pr-notes/验收说明.md` wins while it still exists. Unset on the normal path.
+   */
+  notes?: string;
+  /**
    * 浏览器验收时（implement 结束）的 HEAD；没有 .browser-check/ 或取不到时不设。恢复路径没有它，按过期处理（#58）。
    * HEAD at the browser check (end of implement); unset without .browser-check/ or when unreadable. The resume path lacks it and is treated as stale (#58).
    */
@@ -1889,7 +1894,10 @@ async function build(issue: Issue) {
     // Persist before the gate: when the gate hits a transient error and retryTransient reruns build, it also continues from the gate.
     if (r.reviewed.verdict === "merge") {
       const head = (await sandbox.exec("git rev-parse HEAD")).stdout.trim();
-      if (head) markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict });
+      if (head) {
+        const notes = readAcceptanceNotes(await outputsDir(sandbox));
+        markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict, notes });
+      }
       bumpDelivery(head ? { phase: "gate", headSha: head, reviewedSha: head } : { phase: "gate" });
     } else {
       bumpDelivery({ phase: "gate" });
@@ -2008,7 +2016,7 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
   const state = parseReviewed(comments);
   if (resumeDecision(state, head) === "resume" && state) {
     console.log(t(`  ↻ 接着上次：#${issue.id} 评审已过，直接跑门槛`, `  ↻ Resuming: #${issue.id} already passed review; going straight to the gate`));
-    return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict };
+    return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict, notes: state.notes };
   }
   // 标记和 HEAD 对不上要清掉：先记一条 incomplete 事件（S09b，#274）——标记指的提交不在当前 HEAD 上，评审结论
   // 不能沿用；上面读不到评论 / HEAD 的 return undefined 不清标记，不写。
@@ -2247,7 +2255,9 @@ async function gateAndCollect(
     browserTag: reviewed.browserTag,
     browserVerdict: reviewed.browserVerdict,
     browserStale: staleBrowser,
-    notes: readAcceptanceNotes(outputs),
+    // 重试关掉沙箱后 worktree 里的验收说明没了：用评审标记里存的那份（恢复路径才有）。
+    // After a retry closed the sandbox the worktree's notes are gone: use the copy stored with the reviewed marker (only the resume path has one).
+    notes: readAcceptanceNotes(outputs) ?? reviewed.notes,
     changed,
     usage,
   };
