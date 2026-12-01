@@ -219,7 +219,8 @@ describe("writeMetrics / readMetricsSnapshot", () => {
     const root = tempDir();
     // .sandcastle 是普通文件时建不出 logs 目录，两个文件都写不进。 / With .sandcastle a regular file the logs directory can't be created, so neither file can be written.
     writeFileSync(join(root, ".sandcastle"), "");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // vitest 4 里重复 vi.spyOn 不清调用记录，跨用例会累积，先 mockClear 再用 / vitest 4 keeps calls when re-spying the same target; clear first so counts start at zero
+    const warn = vi.spyOn(console, "warn").mockClear().mockImplementation(() => {});
     expect(() => writeMetrics(root, collectMetrics(root, NOW))).not.toThrow();
     expect(warn).toHaveBeenCalledTimes(1);
   });
@@ -228,7 +229,8 @@ describe("writeMetrics / readMetricsSnapshot", () => {
     setTermLanguage("en", {});
     const root = tempDir();
     writeFileSync(join(root, ".sandcastle"), "");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // 同上：先 mockClear，保证 mock.calls[0] 是本用例的英文警告 / Same as above: mockClear so mock.calls[0] is this case's English warning
+    const warn = vi.spyOn(console, "warn").mockClear().mockImplementation(() => {});
     writeMetrics(root, collectMetrics(root, NOW));
     expect(warn.mock.calls[0]?.[0]).toContain("metrics");
     setTermLanguage("zh", {});
@@ -250,7 +252,8 @@ describe("appendMerge", () => {
   it("写失败只警告、不抛（验收标准 3）", () => {
     const root = tempDir();
     writeFileSync(join(root, ".sandcastle"), "");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // 同上：先 mockClear，appendMerge 的警告次数从零数起 / Same as above: mockClear so appendMerge's warning count starts at zero
+    const warn = vi.spyOn(console, "warn").mockClear().mockImplementation(() => {});
     expect(() => appendMerge(root, { issue: "395", pr: "99", at: NOW.toISOString() })).not.toThrow();
     expect(warn).toHaveBeenCalledTimes(1);
   });

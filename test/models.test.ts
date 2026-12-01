@@ -1009,7 +1009,7 @@ describe("N1e 热重载 reloadModels", () => {
     writeModels("{ not json");
     m.reloadModels();
     m.reloadModels();
-    expect(warn.mock.calls.flat().filter((s) => String(s).includes("沿用上一次读到的配置"))).toHaveLength(2);
+    expect(warn.mock.calls.flat().filter((s: unknown) => String(s).includes("沿用上一次读到的配置"))).toHaveLength(2);
     writeModels(models);
     m.reloadModels();
     expect(log).toHaveBeenCalledTimes(1);
