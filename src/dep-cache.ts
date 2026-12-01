@@ -15,10 +15,11 @@
 // A save or restore that fails simply counts as no cache (a cold install covers it) and never blocks the gate; rollback = delete the cache directory or drop the config.
 
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import type { EnvRecord } from "./env-fingerprint.ts";
+import { shellQuote } from "./shell.ts";
 import { t } from "./term.ts";
 
 /**
@@ -57,17 +58,27 @@ function safeParents(worktree: string, p: string): boolean {
   return true;
 }
 
+/** 暂存的一项：缓存复制到 worktree 里的新名字 staged，换位后成为 path（都相对 worktree）。 / One staged entry: the cache copied into the worktree under the new name staged, which becomes path after the swap (both relative to the worktree). */
+export interface StagedPath {
+  path: string;
+  staged: string;
+}
+
 /**
- * 恢复缓存：`<root>/<key>` 不存在返回 false；存在就把每个 path 先删掉 worktree 里的同名项，再整目录复制进去（不建符号链接）。
- * 缓存里没有的 path 跳过（保存时 worktree 里没有它）；复制失败只警告并返回 false，当没命中走冷安装。
- * Restore a cache: false when `<root>/<key>` doesn't exist; otherwise rm the worktree's entry for each path and copy the whole directory in (no symlinks).
- * A path missing from the cache is skipped (it wasn't in the worktree at save time); a copy failure only warns and returns false — treat it as a miss and install cold.
- * 先查所有 path 的父目录链（safeParents），有一条不安全就什么都不删不复制，警告一行返回 false（fail-closed，走冷安装）。
- * Every path's parent chain is checked first (safeParents); if any is unsafe nothing is removed or copied — warn once and return false (fail-closed, cold install).
+ * 把缓存复制进 worktree 的新名字（`<path>.sandpipe-restore-<随机>`），不动原来的 path；换位交给调用方（main 在沙箱里做，见 swapCommand）。
+ * `<root>/<key>` 不存在、父目录链不安全、复制失败都返回 null（复制了一半的暂存目录会删掉），当没命中走冷安装。缓存里没有的 path 跳过。
+ * 为什么不在宿主机上原地删了再复制（#361）：沙箱已挂着 worktree，macOS 上 Podman 虚拟机的共享目录有缓存，容器里读过的 `.venv`
+ * 被宿主机换掉后，容器看到的是不一致的旧目录项，uv 判定 `.venv` 无效、重建失败（复现 20/20）；新名字容器没见过，在容器里换位就一致（0/20）。
+ * Copy the cache into the worktree under new names (`<path>.sandpipe-restore-<random>`) without touching path itself; the swap is the caller's job
+ * (main does it inside the sandbox, see swapCommand). A missing `<root>/<key>`, an unsafe parent chain or a failed copy returns null (half-copied
+ * staging directories are removed), counting as a miss and a cold install. Paths missing from the cache are skipped.
+ * Why not rm and copy in place on the host (#361): the sandbox already has the worktree mounted, and on macOS the Podman VM caches the shared directory;
+ * once the host replaces a `.venv` the container has read, the container sees stale, inconsistent entries and uv decides `.venv` is invalid and fails to
+ * rebuild it (reproduced 20/20). The new name is one the container has never seen, and swapping inside the container stays consistent (0/20).
  */
-export function restoreCache(root: string, key: string, worktree: string, paths: string[]): boolean {
+export function stageCache(root: string, key: string, worktree: string, paths: string[]): StagedPath[] | null {
   const src = join(root, key);
-  if (!existsSync(src)) return false;
+  if (!existsSync(src)) return null;
   const unsafe = paths.find((p) => !safeParents(worktree, p));
   if (unsafe !== undefined) {
     console.warn(
@@ -76,20 +87,56 @@ export function restoreCache(root: string, key: string, worktree: string, paths:
         `  ⚠ A parent of dependency cache path ${unsafe} is a symlink or not a directory (it may point outside the worktree); not restoring the cache, running a cold install`,
       ),
     );
-    return false;
+    return null;
   }
+  const staged: StagedPath[] = [];
   try {
+    // 上次进程在复制和换位之间被杀留下的暂存目录先清掉，免得被当成未跟踪文件提交。 / First clear staging directories left by a process killed between copy and swap, so they never get committed as untracked files.
+    for (const p of paths) {
+      const dir = dirname(join(worktree, p));
+      const prefix = `${basename(p)}.sandpipe-restore-`;
+      if (existsSync(dir)) for (const name of readdirSync(dir)) if (name.startsWith(prefix)) rmSync(join(dir, name), { recursive: true, force: true });
+    }
     for (const p of paths) {
       const from = join(src, p);
       if (!existsSync(from)) continue;
-      rmSync(join(worktree, p), { recursive: true, force: true });
-      cpSync(from, join(worktree, p), { recursive: true, verbatimSymlinks: true });
+      const entry = { path: p, staged: `${p}.sandpipe-restore-${randomBytes(4).toString("hex")}` };
+      staged.push(entry);
+      cpSync(from, join(worktree, entry.staged), { recursive: true, verbatimSymlinks: true });
     }
-    return true;
+    return staged;
   } catch (e) {
+    dropStaged(worktree, staged);
     console.warn(t(`  ⚠ 依赖缓存没恢复进去（${key}），按冷安装跑：`, `  ⚠ Dependency cache (${key}) wasn't restored; running a cold install: `) + String(e));
-    return false;
+    return null;
   }
+}
+
+/** 删掉暂存目录（换位失败或复制失败时）。 / Remove staging directories (after a failed swap or copy). */
+export function dropStaged(worktree: string, staged: readonly StagedPath[]): void {
+  for (const s of staged) rmSync(join(worktree, s.staged), { recursive: true, force: true });
+}
+
+/**
+ * 在沙箱工作目录里把暂存目录换到位的 shell 命令：每项先删旧的 path 再 mv。路径都加引号；没有暂存项时是 `true`。
+ * The shell command that swaps the staged directories into place inside the sandbox's working directory: for each, remove the old path then mv. Paths are quoted; with nothing staged it is `true`.
+ */
+export function swapCommand(staged: readonly StagedPath[]): string {
+  return staged.length === 0 ? "true" : staged.map((s) => `rm -rf -- ${shellQuote(s.path)} && mv -- ${shellQuote(s.staged)} ${shellQuote(s.path)}`).join(" && ");
+}
+
+/**
+ * 恢复缓存（宿主机上直接换位，没有沙箱挂着 worktree 时用；测试也走这里）：stageCache 后在宿主机上删旧的再改名。命中返回 true。
+ * Restore a cache with the swap done on the host (for when no sandbox has the worktree mounted; tests use it too): stageCache, then remove and rename on the host. True on a hit.
+ */
+export function restoreCache(root: string, key: string, worktree: string, paths: string[]): boolean {
+  const staged = stageCache(root, key, worktree, paths);
+  if (staged === null) return false;
+  for (const s of staged) {
+    rmSync(join(worktree, s.path), { recursive: true, force: true });
+    renameSync(join(worktree, s.staged), join(worktree, s.path));
+  }
+  return true;
 }
 
 /**

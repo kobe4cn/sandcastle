@@ -2,11 +2,12 @@
 // 并发保存只留一份完整缓存且无 .tmp- 残留、换架构的键不命中、符号链接不保存、父目录是指向 worktree 外的符号链接时不恢复也不保存、withoutCached 规范化后过滤、cacheFields 按配置与命中给出 off / hot / cold 和 key、cacheRoot 认 XDG_CACHE_HOME。
 // Dependency cache (S06d, #243): a miss returns false, a save-then-restore round-trips the content, restores are copies (two worktrees don't affect each other),
 // concurrent saves keep exactly one complete cache with no .tmp- residue, a different arch's key misses, symlinks are never saved, a parent directory symlinked outside the worktree is neither restored nor saved, withoutCached filters after normalization, cacheFields yields off / hot / cold and the key from configuration and hits, cacheRoot honors XDG_CACHE_HOME.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cacheFields, cacheRoot, restoreCache, saveCache, withoutCached } from "../src/dep-cache.ts";
+import { cacheFields, cacheRoot, dropStaged, restoreCache, saveCache, stageCache, swapCommand, withoutCached } from "../src/dep-cache.ts";
 import { cacheKey } from "../src/env-fingerprint.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -233,5 +234,44 @@ describe("cacheRoot", () => {
     expect(home.endsWith("deps")).toBe(true);
     expect(home.split("/sandpipe/")[1]).toBe(withXdg.split("/sandpipe/")[1]);
     expect(cacheRoot("/other", { XDG_CACHE_HOME: "/xdg" })).not.toBe(withXdg);
+  });
+});
+
+// #361：命中时先复制到新名字，换位交给沙箱；宿主机原地替换沙箱读过的目录会让容器看到不一致的旧目录项。
+// #361: on a hit, copy to new names first and let the sandbox do the swap; replacing in place on the host a directory the sandbox has read leaves the container with stale entries.
+describe("stageCache / swapCommand（#361）", () => {
+  const key = "linux-arm64-0000000000000000";
+
+  it("复制到新名字、不动原来的目录；swapCommand 在 worktree 里换位后内容是缓存的", () => {
+    const root = tempDir("sandpipe-dep-root-");
+    saveCache(root, key, worktreeWithDeps(), ["node_modules"]);
+    const wt = tempDir("sandpipe-dep-wt-");
+    mkdirSync(join(wt, "node_modules"));
+    writeFileSync(join(wt, "node_modules", "old.js"), "old");
+    const staged = stageCache(root, key, wt, ["node_modules", "venv"]);
+    expect(staged?.map((s) => s.path)).toEqual(["node_modules"]);
+    expect(staged?.[0].staged).toMatch(/^node_modules\.sandpipe-restore-[0-9a-f]{8}$/);
+    expect(readFileSync(join(wt, "node_modules", "old.js"), "utf8")).toBe("old");
+    execFileSync("sh", ["-c", swapCommand(staged!)], { cwd: wt });
+    expect(existsSync(join(wt, "node_modules", "old.js"))).toBe(false);
+    expect(readFileSync(join(wt, "node_modules", "left-pad", "index.js"), "utf8")).toBe("module.exports = 1");
+    expect(existsSync(join(wt, staged![0].staged))).toBe(false);
+  });
+
+  it("没命中返回 null；上次留下的暂存目录会先清掉", () => {
+    expect(stageCache(tempDir("sandpipe-dep-root-"), key, tempDir("sandpipe-dep-wt-"), ["node_modules"])).toBeNull();
+    const root = tempDir("sandpipe-dep-root-");
+    saveCache(root, key, worktreeWithDeps(), ["node_modules"]);
+    const wt = tempDir("sandpipe-dep-wt-");
+    mkdirSync(join(wt, "node_modules.sandpipe-restore-deadbeef"));
+    const staged = stageCache(root, key, wt, ["node_modules"]);
+    expect(existsSync(join(wt, "node_modules.sandpipe-restore-deadbeef"))).toBe(false);
+    dropStaged(wt, staged!);
+    expect(existsSync(join(wt, staged![0].staged))).toBe(false);
+  });
+
+  it("swapCommand 给路径加引号；没有暂存项时是 true", () => {
+    expect(swapCommand([{ path: "a b", staged: "a b.sandpipe-restore-1" }])).toBe("rm -rf -- 'a b' && mv -- 'a b.sandpipe-restore-1' 'a b'");
+    expect(swapCommand([])).toBe("true");
   });
 });
