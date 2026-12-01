@@ -813,6 +813,51 @@ describe("diagnose：运行策略", () => {
     expect(check(await run(readyRepo()), "网络（所有阶段）")!.detail).toMatch(/^⚠ 不限：/);
   });
 
+  // #413 决定 B：网络 default、配置还在用 toContainerHost 连宿主机服务、也没声明 isolation.services 时，
+  // 网络一行的 fix 给出和 onboard 摘要一样的下一步；level 仍 ok（只报告）。
+  // #413 decision B: with the network default, the config still reaching host services through toContainerHost and
+  // no isolation.services declared, the network row's fix carries the same next step as onboard's summary; the level stays ok (report only).
+  it("网络 default + toContainerHost + 没配 services：网络一行的 fix 给改 internal 的下一步，终端也打得出来", async () => {
+    const checks = await run(readyRepo());
+    const net = check(checks, "网络（所有阶段）")!;
+    expect(net.level).toBe("ok");
+    expect(net.fix).toContain("isolation.services");
+    // readyRepo 的 .env 有 postgres 连接串 / readyRepo's .env has a postgres connection string
+    expect(net.fix).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(net.fix).toContain('{ mode: "internal" }');
+    expect(formatChecks(checks)).toContain("→ 想收紧网络");
+  });
+
+  it("声明了 isolation.services：网络一行不再给这段提示", async () => {
+    const root = readyRepo();
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace("  isolation: {", "  isolation: {\n    services: { postgres: {} },"));
+    expect(check(await run(root), "网络（所有阶段）")!.fix).toBeUndefined();
+  });
+
+  it("网络已是 internal：不给这段提示", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "enforce", network: { mode: "internal" } }');
+    expect(check(await run(root), "网络（所有阶段）")!.fix).toBeUndefined();
+  });
+
+  it("配置里没用 toContainerHost：不给这段提示", async () => {
+    const root = readyRepo();
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace(/toContainerHost/g, "containerHostSwap"));
+    expect(check(await run(root), "网络（所有阶段）")!.fix).toBeUndefined();
+  });
+
+  it("网络一行提示的英文文案（英文项目）", async () => {
+    const root = nodeRepo();
+    writeFileSync(join(root, ".env"), "DATABASE_URL=postgres://u:p@localhost:5432/app\n");
+    installFiles(root, detectProject(root), "en");
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const fix = check(await run(root), "Network (all stages)")!.fix!;
+    expect(fix).toContain("isolation.services");
+    expect(fix).toContain('change the network line to { mode: "internal" }');
+  });
+
   it("声明了 isolation.services：每项列一行测试服务，写明镜像、每票能碰到的范围和注入的变量（验收 C1）", async () => {
     const root = readyRepo();
     const config = join(root, ".sandcastle/sandcastle.config.ts");
