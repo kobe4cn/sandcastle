@@ -24,7 +24,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { parseEnv } from "node:util";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { checkReasonText, localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
@@ -206,23 +205,6 @@ function attemptLine(row: AttemptRow): string {
 }
 
 /**
- * 这台机器的分票范围（#370）：进程环境变量优先，其次 .sandcastle/.env；只显示原文，不查 forge（status 不连网）。
- * This machine's ticket scope (#370): the process env first, then .sandcastle/.env; shown verbatim without contacting the forge (status stays offline).
- */
-function scopeLine(root: string): string {
-  const envPath = join(root, ".sandcastle", ".env");
-  let text = process.env.SANDCASTLE_SCOPE;
-  if (!text && existsSync(envPath)) {
-    try {
-      text = parseEnv(readFileSync(envPath, "utf8")).SANDCASTLE_SCOPE;
-    } catch {
-      text = undefined;
-    }
-  }
-  return text ? t(`分票范围：${text}`, `Ticket scope: ${text}`) : t("分票范围：没设（处理全部带 Sandcastle 标签的票）", "Ticket scope: unset (all tickets labelled Sandcastle)");
-}
-
-/**
  * `sandpipe status`：控制进程租约（有没有有效的控制进程、pid、host、最后心跳）+ 每张票当前的交付 / 尝试 / 阶段 / 结果。
  * `sandpipe status`: the control-process lease (whether one holds, its pid, host, last heartbeat) plus each ticket's
  * current delivery / attempt / phase / result.
@@ -233,7 +215,6 @@ export function status(_args: readonly string[], root = process.cwd()): void {
     t("本地视角：只读本地文件，业务进度以票上的标记为准（ADR 0009）。", "Local view: local files only; business progress is what the marks on the tickets say (ADR 0009)."),
     t("控制进程租约：", "Control-process lease:"),
     ...leaseLines(s.lease),
-    scopeLine(root),
     t("票（当前的交付 / 尝试 / 阶段 / 结果）：", "Tickets (current delivery / attempt / phase / result):"),
     ...currentLines(s.current),
   ];

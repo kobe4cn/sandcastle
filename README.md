@@ -67,8 +67,6 @@ Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exit
 SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are processed
 ```
 
-When several people share a repository, each sets `SANDCASTLE_SCOPE=assignee:@me` in their own `.sandcastle/.env`, and each Sandcastle only takes tickets assigned to that person (`label:<name>` works too; see `scope.required` in [docs/config.md](docs/config.md)).
-
 New projects only open PRs by default and don't auto-merge (`autoMerge: false`), one ticket at a time, with the sandbox in enforce mode (see the next section). Follow [docs/onboarding-checklist.md](docs/onboarding-checklist.md) through a canary ticket and real small tickets, and loosen the limits once you're confident.
 
 Auto-merge requires both the gate and the checks on the PR to pass. If your CI covers things the gate doesn't, consider adding them to `gate.script`; if your CI is unreliable, set `mergeRequires: { checks: "none" }` (see [docs/config.md](docs/config.md)).

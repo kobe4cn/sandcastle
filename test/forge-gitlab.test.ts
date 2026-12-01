@@ -34,13 +34,13 @@ describe("gitlabForge 发给 glab 的参数", () => {
   it("listOpenIssues 走实时列表接口：iid→number、正文取 description、updated_at 转 UTC ISO、作者恒为 bot: false", () => {
     const { forge, calls } = fakeGlab(
       [
-        JSON.stringify({ iid: 7, title: "t", description: "b", labels: ["Sandcastle", "sandcastle:stuck"], updated_at: "2026-11-27T10:00:00+08:00", author: { username: "alice" }, assignees: [{ username: "bob" }] }),
+        JSON.stringify({ iid: 7, title: "t", description: "b", labels: ["Sandcastle", "sandcastle:stuck"], updated_at: "2026-11-27T10:00:00+08:00", author: { username: "alice" } }),
         JSON.stringify({ iid: 8, title: "t", description: null, labels: [], updated_at: "2026-11-28T00:00:00Z", author: null }),
       ].join("\n"),
     );
     expect(forge.listOpenIssues(["Sandcastle", "sandcastle:prepped"])).toEqual([
-      { number: 7, title: "t", body: "b", labels: ["Sandcastle", "sandcastle:stuck"], updatedAt: "2026-11-27T02:00:00.000Z", author: { login: "alice", bot: false }, assignees: ["bob"] },
-      { number: 8, title: "t", body: "", labels: [], updatedAt: "2026-11-28T00:00:00.000Z", author: { login: "ghost", bot: false }, assignees: [] },
+      { number: 7, title: "t", body: "b", labels: ["Sandcastle", "sandcastle:stuck"], updatedAt: "2026-11-27T02:00:00.000Z", author: { login: "alice", bot: false } },
+      { number: 8, title: "t", body: "", labels: [], updatedAt: "2026-11-28T00:00:00.000Z", author: { login: "ghost", bot: false } },
     ]);
     // 逗号分隔符原样保留（编码了服务器就当成一个标签名）；标签名里的 : 编码成 %3A，服务器解码回来
     expect(calls).toEqual([["api", "projects/:id/issues?state=opened&labels=Sandcastle,sandcastle%3Aprepped&per_page=100", "--paginate", "--output", "ndjson"]]);
