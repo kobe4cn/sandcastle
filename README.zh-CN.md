@@ -112,7 +112,7 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 | `sandpipe onboard [--no-agent] [--model <名>] [--lang zh\|en] [--verbose]` | 接入新项目，`.sandcastle/` 下已有的文件不覆盖；`.claude/` 下本工具的文件和模板不同时显示差异，问保留、覆盖还是另存为 `.new`（非交互时另存 `.new`）；输出按探测 / 文件 / agent / 校验收成阶段摘要、另有语言一行，agent 的笔记存进 `.sandcastle/logs/onboard.md`，`--verbose` 打印完整明细和 agent 的 stderr 与笔记全文 |
 | `sandpipe onboard --questions-only [--model <名>] [--lang zh\|en] [--verbose]` | 只生成缺口清单 `.sandcastle/OPEN-QUESTIONS.md`，给早于清单接入的项目；不动其他文件；agent 的 stderr 与笔记全文只在 `--verbose` 打 |
 | `sandpipe doctor [--fix]` | 跑之前的检查；有 ✗ 时退出码为 1 |
-| `sandpipe status` | 只读本地汇总（不连平台、不写文件）：控制进程租约（有没有有效的控制进程、pid、host、最后心跳）和每张票当前的交付 / 尝试 / 阶段 / 结果 |
+| `sandpipe status [--json]` | 只读本地汇总（不连平台、不写文件）：控制进程租约（有没有有效的控制进程、pid、host——本机还是其他机器——最后心跳）、每张票当前的交付 / 尝试 / 阶段 / 结果，另有一段全局视图（在跑的票、排队——注明「截至 <指标快照时刻>」，没有快照写「不知道」——最近 24 小时的合并数 / stuck 数 / 按类别失败分布 / 平均交付耗时、当天 token）；`--json` 改为输出一个 JSON 对象（`collectMetrics` 的字段加 `lease` / `otherHost` / `snapshotAt`，缺的值写 null、键一直在） |
 | `sandpipe runs` | 只读按时间列出交付和各次尝试（含已结束的），每行带最后一条失败事件的类别 |
 | `sandpipe inspect <交付 ID>` | 只读看一个交付：各次尝试（含当时的环境指纹）、失败事件、产物清单校验、日志位置和下一步可执行的 cancel / retry / resume（配了 `artifacts.s3` 时本地缺失的产物先从 S3 镜像补下载，读不到项目配置就跳过）；ID 没有本地记录时退出码为 1 |
 | `sandpipe preview <票号> [--ttl <分钟>] [--close]` | 打开这张票正在跑的沙箱里的应用：只在本机 127.0.0.1 的随机端口可访问，链接带一次性 token（只显示一次），到期自动失效，沙箱关闭时一起关；`--close` 提前撤销。要配 `preview`，访问记录用 `podman logs` 看 |
