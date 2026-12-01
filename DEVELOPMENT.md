@@ -46,7 +46,7 @@
 | `src/shell.ts` | 宿主机命令（超时、远端重试） |
 | `src/guide.ts` `src/pr-body.ts` `src/models.ts` | 票正文解析、空转退出原因、PR 正文、模型档案 |
 | `src/limit-wait.ts` | 撞用量限额后等到重置、醒来重读 models.json 再重跑 |
-| `src/budget.ts` | 花费上限（#151 单票、#152 当天）：`recordTokens` / `ticketSpend` / `daySpend` 把 `usage.jsonl` 里的记录折算成 token（有 `models` 取各模型合计、没有取主行，四项相加，`limited` 也算；`daySpend` 按本地日期只算当天的），`nextLocalMidnight` 按日历算下一个本地 0 点，`BudgetExceeded` 由 runAgent 在开会话之前检查 `spendLimit.ticketTokens` 时抛出，落地的失败分支和 prep 的 catch 都打 stuck |
+| `src/budget.ts` | 花费上限（#151 单票、#152 当天）：`recordTokens` / `ticketSpend` / `daySpend` 把 `usage.jsonl` 里的记录折算成 token（有 `models` 取各模型合计、没有取主行，四项相加，`limited` 也算；`daySpend` 按本地日期只算当天的），`nextLocalMidnight` 按日历算下一个本地 0 点；`spendGate`（#373 从 runAgent 抽出，用量记录、上限、时钟、sleepUntil、日志都由调用方注入）在开会话之前先查每天上限——超了打一行日志睡到本地 0 点、醒来重读用量再查，后查单票上限——超了抛 `BudgetExceeded`，落地的失败分支和 prep 的 catch 都打 stuck |
 | `src/resume-state.ts` | 评审已过的状态（#49）：标记评论的写 / 解析、重启后是否直接跑门槛 |
 | `src/delivery-state.ts` | 交付标记与本地交付状态（S08a，#258）：开始 / 结束标记评论的生成与解析、交付 ID、续跑还是新开的决策、`.sandcastle/logs/deliveries/<票号>.json` 的原子读写（只记录，不参与门槛判定，ADR 0009）；建 PR 前的对账决策 `prDecision`（S08b，#259：forge 上 open / merged 优先，本地记的 PR 号不改变决定） |
 | `src/artifacts.ts` | 验收产物持久化（S08c，#260，ADR 0009「本地目录 + 清单」）：浏览器验收产物存 `.sandcastle/artifacts/<票>/<交付>/<尝试>/`，`buildManifest` / `verifyManifest` 生成与校验清单（每文件相对路径、sha256、字节数，加 headSha / reviewedSha / browserAt 证据），`ArtifactStore` 接口 + `localArtifactStore` 本地目录实现（清单原子写、按 LOG_MAX_AGE_DAYS 清理；S12a 起可配 S3 镜像，见 artifact-mirror.ts） |
