@@ -4,6 +4,7 @@
 // Results are reduced to pass / pending / fail; any failure returns at once, pending checks are polled until the timeout. The clock is injectable so tests don't really wait.
 
 import { setTimeout as delay } from "node:timers/promises";
+import { EXTERNAL_QUOTA } from "./events.ts";
 import type { Forge, PrCheck } from "./forge.ts";
 import type { Project } from "./profile.ts";
 
@@ -29,7 +30,7 @@ export function checksVerdict(checks: PrCheck[]): ChecksVerdict {
 export type ChecksWait =
   | { ok: true; noChecks?: true }
   | { ok: false; why: "fail"; checks: PrCheck[] }
-  | { ok: false; why: "timeout"; checks: PrCheck[] }
+  | { ok: false; why: "timeout"; checks: PrCheck[]; quota?: string }
   | { ok: false; why: "conflict" };
 
 /** waitForChecks 的可选参数（测试注入时钟）。 / Optional parameters for waitForChecks (tests inject the clock). */
@@ -48,8 +49,10 @@ export type ChecksWaitOptions = {
 /**
  * 轮询 PR 上的检查直到全部通过、有失败或超时。checks 为 "none" 或 forge 没有 prChecks 时直接通过；prChecks 抛错当作这一轮还在跑。
  * 检查列表为空的轮次先问 prMergeable：连续两轮都说 PR 和目标分支冲突就返回 conflict（平台不会跑 CI），不等满宽限期。
+ * 最近一轮报错是外部额度（forge 限流）时超时结果带 quota（报错原文）；轮询一旦成功（含空列表）就清掉记下的报错。
  * Poll the PR's checks until all pass, one fails, or the timeout hits. Passes at once when checks is "none" or the forge has no prChecks; a prChecks error counts as pending for that round.
  * On rounds with an empty list, ask prMergeable first: two rounds in a row reporting a conflict with the base return conflict (the host won't run CI) without waiting out the grace period.
+ * When the most recent round's error is an external quota (forge rate limit) the timeout result carries quota (the verbatim error); one successful poll (an empty list included) clears the remembered error.
  */
 export async function waitForChecks(
   forge: Pick<Forge, "prChecks" | "prMergeable">,
@@ -66,16 +69,21 @@ export async function waitForChecks(
   const deadline = start + req.timeoutMinutes * 60_000;
   let pending: PrCheck[] = [];
   let conflictSeen = false; // 上一轮空列表时看到了冲突 / The previous empty-list round saw a conflict
+  // 最近一轮 prChecks 报错的原文（写法照 forges/github.ts 的 prChecks）：超时且命中外部额度特征时随结果带出（#393）。
+  // The verbatim error of the most recent prChecks round (read the same way as prChecks in forges/github.ts): carried on the timeout result when it matches the external-quota signature (#393).
+  let lastError: string | undefined;
   for (;;) {
     let checks: PrCheck[] | undefined;
     try {
       checks = forge.prChecks(pr, req.checks === "required");
-    } catch {
+    } catch (e) {
       // 网络抖动：当作这一轮还在跑 / Network hiccup: treat this round as pending
+      lastError = String((e as { stderr?: unknown }).stderr || (e as Error).message);
       checks = undefined;
     }
     const expired = now() >= deadline;
     if (checks) {
+      lastError = undefined;
       if (checks.length === 0) {
         // 连续两轮都冲突才算：刚 force-push 完平台可能还报着旧提交的冲突 / Only two conflicting rounds in a row count: right after a force-push the host may still report the old commit's conflict
         const conflicting = prConflicts(forge, pr);
@@ -91,7 +99,12 @@ export async function waitForChecks(
         pending = v.pending;
       }
     }
-    if (expired) return { ok: false, why: "timeout", checks: pending };
+    if (expired) {
+      // 不因限流提前返回：额度可能在超时前恢复，照旧等到超时；命中外部额度才带 quota，返回值不多个 quota: undefined 键。
+      // Never return early on a rate limit: the quota may recover before the deadline, so wait it out; only an external quota adds quota, and the return never gains a quota: undefined key.
+      if (lastError !== undefined && EXTERNAL_QUOTA.test(lastError)) return { ok: false, why: "timeout", checks: pending, quota: lastError.slice(0, 300) };
+      return { ok: false, why: "timeout", checks: pending };
+    }
     await sleep(pollMs);
   }
 }
