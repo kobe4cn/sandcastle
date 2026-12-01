@@ -86,6 +86,47 @@ export async function gitRemoteOrThrow(args: string[]) {
   return result.out;
 }
 
+/**
+ * force-with-lease 推分支。被拒成 `(stale info)` 且远端已经没有这个分支（人关 PR 时删了分支）时，
+ * 删掉本地过期的远端跟踪 ref 再推一次；远端分支还在就照旧返回被拒，lease 防覆盖别人提交的作用不变。
+ * Push a branch with force-with-lease. When it's rejected as `(stale info)` and the remote no longer has the branch
+ * (someone deleted it when closing the PR), drop the stale local remote-tracking ref and push once more; if the remote
+ * branch still exists the rejection is returned as before, so the lease still guards against overwriting others' commits.
+ */
+export async function pushWithLease(remote: string, branch: string, extra: string[] = []) {
+  const args = ["push", "--force-with-lease", ...extra, remote, branch];
+  const first = await gitRemote(args);
+  if (first.ok || !first.out.includes("(stale info)")) return first;
+  const heads = await gitRemote(["ls-remote", "--heads", remote, `refs/heads/${branch}`]);
+  if (!heads.ok || heads.out.trim() !== "") return first;
+  if (!trySh("git", ["update-ref", "-d", `refs/remotes/${remote}/${branch}`]).ok) return first;
+  console.log(
+    t(
+      `  ↻ 远端已没有分支 ${branch}（PR 关闭时删了？），清掉本地过期的跟踪 ref 后重推`,
+      `  ↻ the remote no longer has branch ${branch} (deleted when the PR was closed?); dropped the stale tracking ref and pushing again`,
+    ),
+  );
+  return gitRemote(args);
+}
+
+/**
+ * git 远端命令失败时的说明：把关键一行（`! [rejected] …`、`error:`、`fatal:`、`remote:`）提到最前，后面跟原文。
+ * 失败只显示第一行的地方（终端、inspect）就不会只剩一行 `To github.com:…`。
+ * The description of a failed remote git command: the key line (`! [rejected] …`, `error:`, `fatal:`, `remote:`) first, then the original text,
+ * so places that show only the first line (terminal, inspect) aren't left with a bare `To github.com:…`.
+ */
+export function gitFailureText(out: string): string {
+  const key = out.split("\n").map((l) => l.trim()).find((l) => /^(! \[|error:|fatal:|remote: error)/.test(l));
+  return (key ? `${key}\n${out}` : out).slice(0, 500);
+}
+
+/** 同 pushWithLease，失败就抛错。 / Like pushWithLease, but throws on failure. */
+export async function pushWithLeaseOrThrow(remote: string, branch: string) {
+  const result = await pushWithLease(remote, branch);
+  if (!result.ok) throw new Error(`git push --force-with-lease ${remote} ${branch} ${t("失败：", "failed: ")}${gitFailureText(result.out)}`);
+  return result.out;
+}
+
 export const shellQuote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 export const envPrefix = (env: Record<string, string>) =>
   `env ${Object.entries(env).map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ")}`;
