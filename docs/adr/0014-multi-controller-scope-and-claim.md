@@ -10,7 +10,7 @@
   - 写法：`label:<标签名>`（先落地）、`assignee:<登录名>` / `assignee:@me`（按指派人划分，后续子票放开）；逗号分隔多项时同时满足。`@me` 是本机 `gh` / `glab` 登录的账号。
   - 来源优先级：`sandpipe run --scope <值>` > 进程环境变量 `SANDCASTLE_SCOPE` > `.sandcastle/.env` 里的 `SANDCASTLE_SCOPE`（不提交、每人一份）。不写进提交的 `sandcastle.config.ts`。
   - 共享配置只放团队规则：`scope: { required: true }` 时没设置范围就拒绝启动，提示两种设置方法。默认 `false`，不设置范围时行为和单人使用完全一样。
-  - 范围外的票完全不碰：不 prep、不评论、不加减标签、不清理。
+  - 范围外的票不 prep、不评论、不加减标签（列票 `listIssues` 按范围过滤）。两项收尾动作暂不按范围过滤：勾清单并关闭子票全关了的拆分父票（`closeFinishedParents`）、给已关闭的票去掉状态标签并删分支（`cleanupClosedIssues`）——它们只处理已关闭的票和子票全关了的拆分父票、操作幂等，多个控制进程都做也只是重复一次；按范围过滤要 forge 接口返回标签，留给后续子票（如仓库级动作去重 #405）。
   - **例外**：`sandcastle:main-broken` 和 `flaky` 票是仓库级的，不受范围限制，任何控制进程都可以做；靠下面的认领保证只有一个在做。开这两类票之前照旧先查有没有开着的同类票（已有的去重）。
   - 启动日志第一行写出当前范围；`doctor` / `status` 的显示在后续子票补。
 - **认领（claim）防止重复开工**：
