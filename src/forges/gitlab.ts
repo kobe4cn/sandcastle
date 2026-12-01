@@ -37,7 +37,6 @@ type GlabIssue = {
   state: string;
   web_url?: string;
   author?: { username?: string } | null;
-  assignees?: { username: string }[];
 };
 
 /** GitLab MR 在 REST 里的形状，只取用到的字段（状态是 opened / merged …，源分支是 source_branch）。 / A GitLab MR as REST returns it, only the fields used (state is opened / merged …, the source branch is source_branch). */
@@ -71,7 +70,6 @@ const toIssue = (i: GlabIssue): ForgeIssue => ({
   labels: i.labels ?? [],
   updatedAt: new Date(i.updated_at).toISOString(),
   author: toAuthor(i.author?.username),
-  assignees: (i.assignees ?? []).map((a) => a.username),
 });
 
 /**
@@ -420,10 +418,6 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
     },
     addLabel(id, label) {
       glab(["api", "--method", "PUT", `projects/:id/issues/${id}`, "-f", `add_labels=${label}`]);
-    },
-    addAssignee(id, login) {
-      // glab 的 `--assignee +login` 是在原有指派人之上追加。 / glab's `--assignee +login` adds to the existing assignees.
-      glab(["issue", "update", id, "--assignee", `+${login}`]);
     },
     removeLabel(id, label) {
       glab(["api", "--method", "PUT", `projects/:id/issues/${id}`, "-f", `remove_labels=${label}`]);

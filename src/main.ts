@@ -108,7 +108,6 @@ import { messages } from "./i18n.ts";
 import { reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
-import { inScope, parseScope, resolveScope, scopeMarks, scopeMissing } from "./scope.ts";
 import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
   applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, listCurrentDeliveries, newDeliveryId,
@@ -180,9 +179,7 @@ if (blockingRunPolicy.length > 0) {
 // (#208's rollback switch).
 const notifyUrl = readNotifyUrl(project.notify.env);
 setRedaction(project.redactOutput);
-// SANDCASTLE_SCOPE 是分票范围（#370），不是凭据，不登记，免得票上的登录名 / 标签被打成 ***。
-// SANDCASTLE_SCOPE is the ticket scope (#370), not a credential; left unregistered so logins / labels on tickets aren't turned into ***.
-for (const [key, value] of Object.entries(sandcastleEnv())) if (key !== "SANDCASTLE_SCOPE") registerSecret(value);
+for (const value of Object.values(sandcastleEnv())) registerSecret(value);
 registerSecret(notifyUrl);
 const forge = redactingForge(project.forge, redactKnown);
 /**
@@ -243,26 +240,6 @@ const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
 // Only these tickets (comma separated); when unset, all tickets labelled Sandcastle. Split-off children aren't in the list and must be added separately.
 const ONLY = new Set((process.env.SANDCASTLE_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean));
 const allowed = (id: string | number) => ONLY.size === 0 || ONLY.has(String(id).replace(/^#/, ""));
-// 分票范围（#370，ADR 0012）：`--scope`（cli 已转成进程环境变量）> 进程环境变量 > .sandcastle/.env。
-// 配置要求必须有范围（scope.required）而没设时拒绝启动；@me 换成宿主机登录名。
-// Ticket scope (#370, ADR 0012): `--scope` (already turned into the process env var by cli) > process env > .sandcastle/.env.
-// Refuse to start when the config requires a scope (scope.required) and none is set; @me becomes the host login.
-const SCOPE = (() => {
-  const parsed = parseScope(process.env.SANDCASTLE_SCOPE || sandcastleEnv().SANDCASTLE_SCOPE);
-  if (scopeMissing(parsed, project.scope.required)) {
-    throw new Error(
-      t(
-        "这个仓库要求每台机器设分票范围（scope.required）：在 .sandcastle/.env 写 SANDCASTLE_SCOPE=assignee:@me（或 label:<名字>），或者 sandpipe run --scope assignee:@me",
-        "This repository requires a ticket scope per machine (scope.required): set SANDCASTLE_SCOPE=assignee:@me (or label:<name>) in .sandcastle/.env, or run sandpipe run --scope assignee:@me",
-      ),
-    );
-  }
-  return parsed && resolveScope(parsed, () => forge.viewerLogin());
-})();
-if (SCOPE) {
-  const shown = SCOPE.terms.map((term) => (term.kind === "assignee" ? `assignee:${term.login}` : `label:${term.name}`)).join(", ");
-  console.log(t(`分票范围：${shown}（只处理范围内的票；main-broken、flaky 票不受限）`, `Ticket scope: ${shown} (only tickets in scope are handled; main-broken and flaky tickets are exempt)`));
-}
 
 const LABEL = project.labels;
 // 提示词：通用模板 + .sandcastle/PROJECT.md 的章节 + 平台命令，启动时渲染一次（改了 PROJECT.md 要重启才生效，主循环每轮检查、变了警告一次，#52）
@@ -883,17 +860,12 @@ function syncHostBase() {
 }
 
 /**
- * 带全部 `include` 标签、不带任何 `exclude` 标签的 open 票（排除的标签在本地过滤）；`scoped` 时只留分票范围内的（#370）。
- * Open tickets with every `include` label and none of the `exclude` labels (exclusions are filtered locally); with `scoped`, only those in the ticket scope (#370).
+ * 带全部 `include` 标签、不带任何 `exclude` 标签的 open 票（排除的标签在本地过滤）。
+ * Open tickets with every `include` label and none of the `exclude` labels (exclusions are filtered locally).
  */
 type ListedIssue = ForgeIssue;
-const listIssues = (include: string[], exclude: string[] = [], scoped = true): ListedIssue[] =>
-  forge
-    .listOpenIssues(include)
-    .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
-    // 范围外的票不碰（#370）；main-broken、flaky 是全仓库的票，不受范围限制。
-    // Tickets out of scope are left alone (#370); main-broken and flaky are repo-wide and exempt.
-    .filter((issue) => !scoped || inScope(issue, SCOPE, [LABEL.mainBroken, LABEL.flaky]));
+const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
+  forge.listOpenIssues(include).filter((issue) => !issue.labels.some((label) => exclude.includes(label)));
 
 /** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
@@ -1125,34 +1097,6 @@ function endorseSplitChildren(parent: number) {
 }
 
 /**
- * 拆出的子票继承分票范围（#370）：没设范围时什么都不做；设了就给 `## Split into` 里还开着的子票补上范围里的指派人和标签，
- * 否则子票落在范围外，哪台机器都不接。出错只警告。
- * Split children inherit the ticket scope (#370): nothing without a scope; with one, open children in `## Split into` get the scope's
- * assignees and labels, or they would fall outside every machine's scope. Errors only warn.
- */
-function scopeSplitChildren(parent: number) {
-  const { assignees, labels } = scopeMarks(SCOPE);
-  if (assignees.length === 0 && labels.length === 0) return;
-  const open = attempt(() => forge.listOpenIssues([]));
-  if (!open.ok) {
-    console.warn(t("  ⚠ 查 open 票给拆出的子票补分票范围失败：", "  ⚠ Listing open tickets to scope split children failed: ") + open.out.slice(0, 200));
-    return;
-  }
-  const parentBody = open.value.find((i) => i.number === parent)?.body;
-  if (parentBody === undefined) return;
-  for (const n of splitChildren(parentBody)) {
-    const child = open.value.find((i) => i.number === n);
-    if (!child || inScope(child, SCOPE)) continue;
-    const done = attempt(() => {
-      for (const login of assignees) if (!(child.assignees ?? []).includes(login)) forge.addAssignee?.(String(n), login);
-      for (const label of labels) if (!child.labels.includes(label)) forge.addLabel(String(n), label);
-    });
-    if (done.ok) console.log(t(`  ✓ 拆出的子票 #${n} 补上分票范围 ${SCOPE!.text}`, `  ✓ Split child #${n} given the ticket scope ${SCOPE!.text}`));
-    else console.warn(t(`  ⚠ 给拆出的子票 #${n} 补分票范围失败：`, `  ⚠ Scoping split child #${n} failed: `) + done.out.slice(0, 200));
-  }
-}
-
-/**
  * 已关闭票的残留：人在 GitHub 上手动合并 Sandcastle 的 PR、或在运行中途合并 / 关掉正在做的票时，
  * land 不会走到删分支那一步（2026-11-08 #450：PR #456 由人合并），远端分支、本地 worktree 与分支、
  * sandcastle:* 状态标签都留着。每次调度开头清一次：
@@ -1251,9 +1195,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   const candidates = listIssues([LABEL.picked, LABEL.prepped], [LABEL.prOpen, LABEL.stuck, LABEL.needsTriage]);
   // 等人审的 PR 还没合进 main：它们改的文件先占上，免得新票在旧 main 上改同一个文件，两个 PR 互相冲突。
   // PRs under review aren't in main yet: claim their files first, so a new ticket doesn't change the same file on an old main and make the two PRs conflict.
-  // 不按分票范围过滤（#370）：别人范围内的 PR 改的文件也要占上，不然两个人的 PR 会改同一个文件。
-  // Not filtered by ticket scope (#370): files changed by PRs in other people's scopes are claimed too, or two people's PRs would change the same file.
-  const waiting = listIssues([LABEL.picked, LABEL.prOpen], [], false);
+  const waiting = listIssues([LABEL.picked, LABEL.prOpen]);
   const taken = new Map<string, number>();
   const awaitingReview = new Set<number>();
   for (const w of waiting.sort((a, b) => a.number - b.number)) {
@@ -3954,7 +3896,6 @@ async function schedule(): Promise<ScheduleResult> {
       // than after the catch: the usage-limit and auth branches inside catch break out, skipping the rest of the
       // loop body while the children may already exist, and the endorsement would be missed; finally runs before the break.
       endorseSplitChildren(issue.number);
-      scopeSplitChildren(issue.number);
     }
     const after = attempt(() => forge.issueUpdatedAt(String(issue.number)));
     if (after.ok) prepTried.set(issue.number, after.value);

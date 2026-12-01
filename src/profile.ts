@@ -240,14 +240,6 @@ export interface ProjectProfile {
    * everything verbatim (the rollback switch). Encoded leaks are out of scope.
    */
   redactOutput?: boolean;
-  /**
-   * 多人分票（#370，ADR 0012）：`required: true` 时没设 SANDCASTLE_SCOPE（或 `--scope`）就拒绝启动，免得一台机器把整个仓库的票都接走。
-   * 不配等于 `false`。范围本身是每个人自己的，写在 `.sandcastle/.env` 或命令行，不写进这份共享配置。
-   * Multi-person ticket scoping (#370, ADR 0012): with `required: true`, refuse to start without SANDCASTLE_SCOPE (or `--scope`),
-   * so one machine never takes the whole repo's tickets. Unset equals `false`. The scope itself is per person and lives in
-   * `.sandcastle/.env` or on the command line, not in this shared config.
-   */
-  scope?: { required?: boolean };
   install: {
     /** 沙箱建好后跑的命令（装依赖）。 / Command run once the sandbox is ready (installs dependencies). */
     onSandboxReady: string;
@@ -463,8 +455,6 @@ export type Project = Required<
   runPolicy: ResolvedRunPolicy;
   /** 输出脱敏开关（S05a，不配等于 true）。 / The output-redaction switch (S05a, true unless configured off). */
   redactOutput: boolean;
-  /** 分票规则解析后（#370）。 / The scoping rule once resolved (#370). */
-  scope: { required: boolean };
   beforeSchedule(): void;
   acceptancePrep?(branch: string): string;
   browser: { pagePaths: RegExp[] };
@@ -619,7 +609,6 @@ export function resolveProject(p: ProjectProfile): Project {
     customSandbox: p.sandbox !== undefined,
     runPolicy,
     redactOutput: p.redactOutput ?? true,
-    scope: { required: p.scope?.required ?? false },
     install: resolveInstall(p.install),
     isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language

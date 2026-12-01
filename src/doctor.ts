@@ -13,7 +13,6 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
-import { parseScope, scopeMissing } from "./scope.ts";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { browserSetupWarning } from "./browser-gate.ts";
@@ -655,25 +654,6 @@ export async function diagnose(opts: {
             ? t("检查 GitHub App 的安装和仓库权限（Issues 读写、Pull requests 读）", "Check the GitHub App's installation and repository permissions (Issues read/write, Pull requests read)")
             : t(`重新生成 token，填进 ${ENV_FILE}`, `Generate a new token and put it in ${ENV_FILE}`),
         );
-      }
-    }
-
-    // ---- 分票范围（#370）---- / Ticket scope
-    // 只读：显示这台机器会接哪些票；写错或者配置要求必须有范围而没设时 fail（run 会拒绝启动）。
-    // Read-only: shows which tickets this machine takes; a bad entry, or a required scope left unset, fails (run would refuse to start).
-    {
-      const text = env.SANDCASTLE_SCOPE || vars.SANDCASTLE_SCOPE;
-      const fix = t(
-        `在 ${ENV_FILE} 写 SANDCASTLE_SCOPE=assignee:@me（或 label:<名字>），或者 sandpipe run --scope assignee:@me`,
-        `Set SANDCASTLE_SCOPE=assignee:@me (or label:<name>) in ${ENV_FILE}, or run sandpipe run --scope assignee:@me`,
-      );
-      try {
-        const scope = parseScope(text);
-        if (scopeMissing(scope, project.scope.required)) add(t("分票范围", "Ticket scope"), "fail", t("配置要求每台机器设分票范围（scope.required），这里没设", "The config requires a ticket scope per machine (scope.required); none is set"), fix);
-        else if (scope) add(t("分票范围", "Ticket scope"), "ok", t(`${scope.text}（只处理范围内的票）`, `${scope.text} (only tickets in scope are handled)`));
-        else add(t("分票范围", "Ticket scope"), "ok", t("没设：处理全部带 Sandcastle 标签的票", "Unset: all tickets labelled Sandcastle are handled"));
-      } catch (e) {
-        add(t("分票范围", "Ticket scope"), "fail", errText(e), fix);
       }
     }
 
