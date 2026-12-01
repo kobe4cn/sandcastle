@@ -57,8 +57,14 @@ export type DeliveryState = {
   env?: Pick<EnvRecord, "imageId" | "arch" | "toolchain" | "config" | "lockHash">;
   /** 资源：沙箱 provider、所有者、最近心跳（重连与回收用；S08a 只记录）。 / Resources: the sandbox provider, owner and latest heartbeat (for reconnect and reclaim; recorded only in S08a). */
   resource?: { providerId: string; owner: string; heartbeatAt: string };
-  /** 产物引用：清单路径和校验值（S08c 起填）。 / Artifact references: manifest path and checksum (filled from S08c on). */
-  artifacts?: { manifestPath: string; sha: string }[];
+  /**
+   * 产物引用：清单路径、校验值和清单签名（S08c 起填；sig / publicKey 是 #410（#375 决定 1A）起的可选字段，
+   * 旧记录没有，读旧记录照样能用）。公钥是 SPKI PEM，私钥绝不在记录里（见 src/signing.ts）。
+   * / Artifact references: the manifest path, checksum and manifest signature (filled from S08c on; sig / publicKey
+   * are optional from #410 / #375's decision 1A on — old records lack them and still read fine). The public key is an
+   * SPKI PEM; the private key never enters a record (see src/signing.ts).
+   */
+  artifacts?: { manifestPath: string; sha: string; sig?: string; publicKey?: string }[];
   /** 外部副作用：已开的 PR（S08b 起恢复时和 forge 对账）。 / External side effects: the opened PR (reconciled against the forge from S08b on). */
   pr?: { id: string; state: string };
   /**
@@ -269,9 +275,12 @@ function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
   const resource = fields(s.resource);
   if (s.resource !== undefined && (resource === null || !isStr(resource.providerId) || !isStr(resource.owner) || !isStr(resource.heartbeatAt))) return false;
   if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
+  // sig / publicKey 可缺省（#410 之前的旧记录），带的时候必须是字符串，其他类型判坏。 / sig / publicKey may be
+  // absent (records predate #410); when present they must be strings — anything else is malformed.
   if (Array.isArray(s.artifacts) && !s.artifacts.every((a) => {
     const x = fields(a);
-    return x !== null && isStr(x.manifestPath) && isStr(x.sha);
+    return x !== null && isStr(x.manifestPath) && isStr(x.sha)
+      && (x.sig === undefined || isStr(x.sig)) && (x.publicKey === undefined || isStr(x.publicKey));
   })) return false;
   const pr = fields(s.pr);
   if (s.pr !== undefined && (pr === null || !isStr(pr.id) || !isStr(pr.state))) return false;

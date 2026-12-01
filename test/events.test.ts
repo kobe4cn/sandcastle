@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, REASON, reasonText, withMergeEvents } from "../src/events.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -126,6 +126,84 @@ describe("classifyFailure", () => {
     const r = classifyFailure(new Error("fetch failed with token=hunter2secret in the header"), { phase: "implement" });
     expect(r.evidence).not.toContain("hunter2secret");
     expect(r.evidence).toContain("***");
+  });
+});
+
+// 显示层的翻译（#394，#374 子票 1）：events.jsonl 里的存储值保持英文码（ADR 0009，旧文件天然兼容），reasonText /
+// classText 在中文界面给中文、英文界面照旧给英文码；认不出的原样返回（外部命令写进 reason 的原文、后续版本新增的码）。
+// The display layer's translation (#394, #374's sub-ticket 1): what events.jsonl stores stays an English code (ADR 0009,
+// so old files stay compatible); reasonText / classText give Chinese on a Chinese interface and the English code as before
+// on English; anything unrecognized returns as-is (verbatim reasons written by external commands, codes added later).
+describe("reasonText / classText", () => {
+  /** classifyFailure 每条分支的真实输入，收齐它可能产出的原因码。 / Real inputs for every classifyFailure branch, collecting the reason codes it can produce. */
+  const branchCodes = (): string[] => [
+    classifyFailure(new Error("terminated by SIGINT"), { phase: "gate" }).reason,
+    classifyFailure(new AgentAuthError("401 token expired"), { phase: "implement" }).reason,
+    classifyFailure(new Error("runPolicy 为 enforce，拒绝启动"), { phase: "start" }).reason,
+    classifyFailure(new RunTimeout("ticket", 3600, "implement"), { phase: "gate" }).reason,
+    classifyFailure(new BudgetExceeded(120_000, 100_000), { phase: "prep" }).reason,
+    classifyFailure(undefined, { phase: "gate", stderr: "[sandpipe] 内存超限：runPolicy.resources.memory exceeded" }).reason,
+    classifyFailure(new Error("API rate limit exceeded"), { phase: "merge" }).reason,
+    classifyFailure(new Error("claude-code exited with code 137:\n\n[sandpipe] 沙箱容器已经不在了\n"), { phase: "implement" }).reason,
+    classifyFailure(new Error("Error: Exec on sandpipe-svc-pg: container state improper"), { phase: "gate" }).reason,
+    classifyFailure(new Error("fetch timed out"), { phase: "gate" }).reason,
+    classifyFailure(new Error("manifest missing or unreadable: m.json"), { phase: "gate" }).reason,
+    classifyFailure(new Error("AssertionError: expected 1 to be 2"), { phase: "gate" }).reason,
+    classifyFailure(new Error("something odd happened"), { phase: "gate" }).reason,
+  ];
+
+  it("覆盖：classifyFailure 每条分支产出的原因码、REASON 表里的每个值都有中文（验收标准 1）", () => {
+    for (const code of [...branchCodes(), ...Object.values(REASON)]) expect(reasonText(code)).not.toBe(code);
+  });
+
+  it("中文：原因码翻成中文（含 cancel 命令、用量限额、reviewed 不一致），认不出的原样返回（验收标准 1）", () => {
+    expect(reasonText("interrupt signal")).toBe("中断信号");
+    expect(reasonText("credential failure (agent auth)")).toBe("凭据失效（agent 认证）");
+    expect(reasonText("policy blocking (runPolicy enforce)")).toBe("策略阻断（runPolicy enforce）");
+    expect(reasonText("RunTimeout")).toBe("总时长超限");
+    expect(reasonText("ticket budget exceeded")).toBe("单票预算超限");
+    expect(reasonText("resources limit line")).toBe("内存或 PID 资源超限");
+    expect(reasonText(EXTERNAL_QUOTA_REASON)).toBe("外部额度（CI 账单 / forge 限流）");
+    expect(reasonText("sandbox container gone")).toBe("沙箱容器被外部停掉");
+    expect(reasonText("service container not running")).toBe("测试服务容器没在运行");
+    expect(reasonText("transient error")).toBe("暂时性错误");
+    expect(reasonText("incomplete state or artifacts")).toBe("状态或产物不完整");
+    expect(reasonText("test or assertion failure")).toBe("测试或断言失败");
+    expect(reasonText("no signal")).toBe("无线索");
+    expect(reasonText("cancel command")).toBe("取消命令");
+    expect(reasonText("usage limit")).toBe("用量限额");
+    expect(reasonText("reviewed marker mismatch with HEAD")).toBe("reviewed 标记与 HEAD 不一致");
+    // 认不出的原样返回：外部命令写进 reason 的原文、后续版本新增的码。 / Unrecognized ones return as-is: verbatim reasons written by external commands, codes added by later versions.
+    expect(reasonText("network down")).toBe("network down");
+    expect(reasonText("")).toBe("");
+  });
+
+  it("带路径的清单校验原因按前缀翻译、路径保留（复用 artifacts.ts 的 checkReasonText，验收标准 1）", () => {
+    expect(reasonText("file missing: .sandcastle/artifacts/273/d1/1/RESULT.md")).toBe("文件缺失：.sandcastle/artifacts/273/d1/1/RESULT.md");
+    expect(reasonText("sha256 mismatch: shots/01.png")).toBe("sha256 不符（文件被改过）：shots/01.png");
+    expect(reasonText("manifest missing or unreadable")).toBe("清单缺失或读不出");
+  });
+
+  it("classText：八类各有中文（验收标准 1）", () => {
+    expect(classText("code")).toBe("代码或断言失败");
+    expect(classText("transient")).toBe("网络或服务暂时不可用");
+    expect(classText("credential")).toBe("凭据失效");
+    expect(classText("resource")).toBe("资源超限");
+    expect(classText("policy")).toBe("策略阻断");
+    expect(classText("cancelled")).toBe("人工取消");
+    expect(classText("incomplete")).toBe("状态或产物不完整");
+    expect(classText("unknown")).toBe("无法确定");
+  });
+
+  it("英文文案：reasonText / classText 照旧返回英文码（setTermLanguage(\"en\")，英文界面照旧）", () => {
+    setTermLanguage("en", {});
+    expect(reasonText("interrupt signal")).toBe("interrupt signal");
+    expect(reasonText(EXTERNAL_QUOTA_REASON)).toBe(EXTERNAL_QUOTA_REASON);
+    expect(reasonText("cancel command")).toBe("cancel command");
+    expect(reasonText("file missing: shots/01.png")).toBe("file missing: shots/01.png");
+    expect(reasonText("network down")).toBe("network down");
+    expect(classText("resource")).toBe("resource");
+    expect(classText("unknown")).toBe("unknown");
   });
 });
 
@@ -305,12 +383,12 @@ describe("接线：七类各一条（S09b，#274 其余失败出口）", () => {
     expect(ev.notify).toBeUndefined();
   });
 
-  it("cancelled：cancel 命令的中止（S10c，#280）阶段取当前进度、reason 固定「cancel 命令」、不发通知", () => {
+  it("cancelled：cancel 命令的中止（S10c，#280）阶段取当前进度、reason 固定英文码「cancel command」（#394，显示时翻译）、不发通知", () => {
     // 照 main.ts 取消分支的调用形状：abort 的 reason（DOMException「This operation was aborted」）作 e，
     // class / reason 显式给，交付 / 尝试从本地状态补。 / Shaped as main.ts's cancel branch calls it: the abort's
     // reason (the DOMException "This operation was aborted") as e, class / reason explicit, delivery / attempt from the local state.
-    const ev = failureEventFor(new Error("This operation was aborted"), { issue: "280", delivery: "280-20261129041000", attempt: 1, phase: "gate", class: "cancelled", reason: "cancel 命令" });
-    expect(ev).toMatchObject({ issue: "280", delivery: "280-20261129041000", attempt: 1, phase: "gate", class: "cancelled", reason: "cancel 命令" });
+    const ev = failureEventFor(new Error("This operation was aborted"), { issue: "280", delivery: "280-20261129041000", attempt: 1, phase: "gate", class: "cancelled", reason: REASON.cancelCommand });
+    expect(ev).toMatchObject({ issue: "280", delivery: "280-20261129041000", attempt: 1, phase: "gate", class: "cancelled", reason: "cancel command" });
     expect(ev.notify).toBeUndefined();
   });
 

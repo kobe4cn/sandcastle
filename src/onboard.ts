@@ -4,9 +4,9 @@
 // 1. 探测（detect.ts，只读文件和 git）：语言、包管理、命令、托管平台、文档、测试、迁移、依赖的服务。
 //    Detect (detect.ts, reads files and git only): language, package manager, commands, forge, docs, tests, migrations, services.
 // 2. 生成文件，.sandcastle/ 下已存在的一律跳过、不覆盖；.claude/ 下本工具的文件已存在且和模板不同时，问保留 / 覆盖 / 另存 .new（claude-conflict.ts）。
-//    注释都是中英两行；PROJECT.md 草稿和配置的 language 按 --lang（没给时按提交信息的语言）：
+//    Containerfile 的注释中英两行；PROJECT.md 草稿、配置和配置注释只用 --lang 的语言（没给时按提交信息的语言）：
 //    Generate files, skipping existing ones under .sandcastle/; for this tool's .claude/ files that exist but differ from the template, ask keep / overwrite / save as .new (claude-conflict.ts).
-//    Comments are always a Chinese line plus an English line; the PROJECT.md draft and the config's language follow --lang (default: the commit message language):
+//    Containerfile comments are bilingual; the PROJECT.md draft, the config and its comments use --lang's language only (default: the commit message language):
 //      .sandcastle/sandcastle.config.ts  怎么跑（安装、隔离、门槛） / how to run (install, isolation, gate)
 //      .sandcastle/PROJECT.md            项目知识草稿 / project knowledge draft
 //      .sandcastle/models.json、.env.example、.gitignore、Containerfile
@@ -52,23 +52,23 @@ export const HOOK_FILE = "sandcastle-context.mjs";
 const q = (s: string) => JSON.stringify(s);
 /** 按语言二选一（PROJECT.md 草稿正文、终端以外的单语内容）。 / Pick by language (PROJECT.md draft body and other single-language content). */
 const pick = (lang: Language) => (zh: string, en: string) => (lang === "en" ? en : zh);
-/** 生成文件里的注释：中文一行、英文一行。 / Comments in generated files: one Chinese line, one English line. */
 /** 正则源码写成配置里的字面量（/.../） / Regex sources as literals for the config (/.../) */
 const regexLiterals = (sources: string[]) => sources.map((p) => String(new RegExp(p)));
-const note = (indent: string, zh: string, en: string) => [`${indent}// ${zh}`, `${indent}// ${en}`];
 
 /** 用户手册在工具里的路径，按语言选中文版或英文版。 / Path of a user manual in the tool, Chinese or English copy by language. */
 export const manual = (name: "config" | "onboarding-checklist", lang: Language) => `docs/${name}${lang === "en" ? "" : ".zh-CN"}.md`;
 
 /**
- * env 文件里没扫到时的兜底：探测到的服务 → 按惯例的键名；perTicketDb 表示要加库名后缀（每张票独立的库），否则只换主机。
- * Fallback when the env files yield nothing: detected service → conventional key; perTicketDb means add a database-name suffix (one database per ticket), otherwise only swap the host.
+ * env 文件里没扫到时的兜底：探测到的服务 → 按惯例的键名；perTicketDb 表示要加库名后缀（每张票独立的库），否则只换主机；
+ * kind 只在能映射成 isolation.services 的服务上填（#413 的提示用）。
+ * Fallback when the env files yield nothing: detected service → conventional key; perTicketDb means add a database-name suffix
+ * (one database per ticket), otherwise only swap the host; kind is filled only for services that map to isolation.services (#413's hint).
  */
 const SERVICE_ENV_KEYS: Record<string, ServiceEnvKey> = {
-  postgres: { key: "DATABASE_URL", perTicketDb: true },
+  postgres: { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
   mysql: { key: "DATABASE_URL", perTicketDb: true },
   mongodb: { key: "MONGODB_URI", perTicketDb: true },
-  redis: { key: "REDIS_URL", perTicketDb: false },
+  redis: { key: "REDIS_URL", perTicketDb: false, kind: "redis" },
   s3: { key: "S3_ENDPOINT", perTicketDb: false },
   elasticsearch: { key: "ELASTICSEARCH_URL", perTicketDb: false },
   rabbitmq: { key: "RABBITMQ_URL", perTicketDb: false },
@@ -87,10 +87,24 @@ const guessServiceEnv = (services: string[]) =>
     return [...keys, keys.some((x) => x.key === k.key) ? { ...k, key: `${s.toUpperCase()}_URL` } : k];
   }, []);
 
+/**
+ * 项目要从宿主机 .env 读地址的服务键（#413）：env 文件扫到的优先，没扫到时按 compose 服务猜。
+ * configSource（isolation.env 里的 toContainerHost 那段）和 internalNetworkHint（改 internal 的下一步）共用同一份，
+ * 非空即「要连宿主机上的服务」，网络因此留 default（#375 的例外）。
+ * The service keys whose addresses the project reads from the host's .env (#413): what the env files yielded first,
+ * guesses from the compose services otherwise. configSource (the toContainerHost block in isolation.env) and
+ * internalNetworkHint (the switch-to-internal next step) share it; non-empty means "reaches services on the host",
+ * which is why the network stays default (#375's exception).
+ */
+export const hostServiceKeys = (f: ProjectFacts): ServiceEnvKey[] => (f.serviceEnv.length ? f.serviceEnv : guessServiceEnv(f.services));
+
 /** 生成代码里取 env 的属性：合法标识符用点，否则用方括号。 / Property access in generated code: dot for valid identifiers, brackets otherwise. */
 const prop = (obj: string, key: string) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `${obj}.${key}` : `${obj}[${q(key)}]`);
 
 export function configSource(f: ProjectFacts, importFrom: string, lang: Language = f.commitLanguage): string {
+  // 配置注释只用项目语言（#388）：zh 项目中文一行、en 项目英文一行；Containerfile 的注释仍中英两行（containerfileSource）。
+  // Config comments are in the project's language only (#388): one Chinese line for zh, one English line for en; Containerfile comments stay bilingual (containerfileSource).
+  const note = (indent: string, zh: string, en: string) => [`${indent}// ${pick(lang)(zh, en)}`];
   // e2e 接在门槛末尾：改坏了页面即使没命中 browser.pagePaths，门槛也拦得下（#66 的决定：不新增配置字段）。
   // The e2e command goes at the end of the gate: broken pages are caught even when they miss browser.pagePaths (decided in #66: no new config field).
   const gateSteps = [f.commands.typecheck, f.commands.lint, f.commands.test, f.commands.e2e].filter(Boolean) as string[];
@@ -105,7 +119,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
         ]
       : note("  ", "forge: githubForge(),  默认 GitHub（宿主机的 gh）", "forge: githubForge(),  GitHub by default (the host's gh)");
   const scanned = f.serviceEnv.length > 0;
-  const keys = scanned ? f.serviceEnv : guessServiceEnv(f.services);
+  const keys = hostServiceKeys(f);
   const listed = keys.map((k) => k.key);
   const isolation = keys.length
     ? [
@@ -383,6 +397,80 @@ export function projectDocDraft(f: ProjectFacts, lang: Language = f.commitLangua
     "",
   ];
   return sections.join("\n");
+}
+
+/**
+ * 草稿按 `## ` 标题切成的段（第一段 heading 为空串，是标题和生成标记）。
+ * A draft split at its `## ` headings (the first part has an empty heading: the title and the generated marker).
+ */
+type DraftPart = { heading: string; body: string[] };
+const draftParts = (text: string): DraftPart[] => {
+  const parts: DraftPart[] = [{ heading: "", body: [] }];
+  for (const line of text.split("\n")) {
+    if (line.startsWith("## ")) parts.push({ heading: line, body: [] });
+    else parts[parts.length - 1].body.push(line);
+  }
+  return parts;
+};
+
+/** 草稿里留给 agent / 人补的待办行（与 TODO_MARK 同一个开头）。 / A draft's TODO line (the same opening TODO_MARK matches). */
+const isTodoLine = (line: string) => /<!--\s*(待补|TODO)/.test(line);
+
+/**
+ * 判断 PROJECT.md 是不是 onboard 自己生成、没被人改过的草稿（#388 第 4 项）：项目名、包管理器、命令、提交条数
+ * 这类事实变了（如 Python 项目升级后改名）仍要认得出，重跑 onboard 才能接着补；人加过行、删过或改过 TODO
+ * 就不认。判定保守：章节顺序、每节的 TODO 注释要和按当前事实重新生成的草稿完全一致，其余非空行只认
+ * onboard 生成句子的开头（事实内容会变，认不出开头就当人写的）；宁可当作人改过（agent 不重写），也不冒
+ * 覆盖人写内容的风险。章节集合随事实变（如后来加了服务）时按人改过处理。
+ * Whether PROJECT.md is onboard's own unedited draft (#388 item 4): it must still be recognized after fact changes
+ * (project name, package manager, commands, commit count — e.g. a Python project renamed after an upgrade) so a rerun
+ * can complete it; a human-added line or a deleted or edited TODO disqualifies it. The check is conservative: the
+ * section order and each section's TODO comments must match a draft regenerated from the current facts, and every other
+ * non-blank line must open like a sentence onboard generates (fact contents vary, so an unrecognized opening counts as
+ * human-written); better to treat the file as human-edited (no agent rewrite) than risk overwriting human content.
+ * A fact-driven change in which sections appear (services added later) counts as human-edited too.
+ */
+export function isOwnDraft(text: string, f: ProjectFacts, lang: Language): boolean {
+  const current = draftParts(projectDocDraft(f, lang));
+  const given = draftParts(text);
+  if (given.length !== current.length || given.some((p, i) => p.heading !== current[i].heading)) return false;
+  const h = (key: keyof typeof SECTIONS) => `## ${lang === "en" ? SECTIONS_EN[key] : SECTIONS[key]}`;
+  // 每段事实行允许的开头，与 projectDocDraft 的句子一一对应；改草稿文案时同步这里，认不出的行按人写处理。
+  // The allowed openings of each part's fact lines, one per sentence of projectDocDraft; keep in sync when the draft
+  // wording changes — a line matching none of them counts as human-written.
+  const stems: Record<string, RegExp[]> =
+    lang === "en"
+      ? {
+          "": [/^# PROJECT\.md \(.+\)$/],
+          [h("overview")]: [/^- Language: /, /^- Top-level directories: /],
+          [h("environment")]: [/^Services the tests use: /],
+          [h("commands")]: [/^- Type check: /, /^- lint: /, /^- Run one test file: /, /^- Format: /],
+          [h("testing")]: [/^- Tests live in /],
+          [h("domain")]: [/^- Read first: /],
+          [h("conflicts")]: [/^- Don't merge .+ migration \(/],
+          [h("commit")]: [/^- Write commit messages in (Chinese|English), following the repo's existing style \(see /],
+        }
+      : {
+          "": [/^# PROJECT\.md（.+）$/],
+          [h("overview")]: [/^- 语言：/, /^- 顶层目录：/],
+          [h("environment")]: [/^测试依赖的服务：/],
+          [h("commands")]: [/^- 类型检查：/, /^- lint：/, /^- 跑单个测试文件：/, /^- 格式化：/],
+          [h("testing")]: [/^- 测试在 /],
+          [h("domain")]: [/^- 先读：/],
+          [h("conflicts")]: [/^- .+ 迁移（/],
+          [h("commit")]: [/^- 按仓库现有风格写(中文|英文)提交信息（看 /],
+        };
+  // 生成标记事实无关，必须原样还在。 / The generated marker is fact-independent and must still be there verbatim.
+  const marker = current[0].body.find((l) => l.startsWith("<!--"));
+  if (marker === undefined) return false;
+  return given.every((part, i) => {
+    if (part.heading === "" && !part.body.includes(marker)) return false;
+    const todos = part.body.filter(isTodoLine).join("\n");
+    if (todos !== current[i].body.filter(isTodoLine).join("\n")) return false;
+    return part.body
+      .filter((l) => l.trim() !== "" && !isTodoLine(l) && l !== marker)
+      .every((l) => (stems[part.heading] ?? []).some((r) => r.test(l)));
+  });
 }
 
 /** Containerfile 里装的 glab 版本；官方 release 的 .deb 文件名里版本号出现两次，抽成常量免得改漏。 / The glab version the Containerfile installs; it appears twice in the release .deb's file name, kept as one constant so an upgrade can't miss one. */
@@ -1071,6 +1159,79 @@ export const envStepHint = () =>
   );
 
 /**
+ * 有宿主机服务的项目改 internal 的下一步（#413，决定 B：只提示，生成的配置仍写 default）。
+ * 能映射的服务给可直接粘贴、能通过 resolveServices 校验的 isolation.services 片段——postgres 每票一个实例（mode: "perTicket"）、
+ * redis 默认共享按前缀隔离，envKey 都用扫到的键名；每种服务最多一个键（services 只注入一个 envKey），多出来的键和
+ * 映射不了的键（MySQL、Mongo……）列成「只能留 default」。全都能映射时末尾写明删掉 isolation.env 里 toContainerHost 那段、
+ * network 改 internal；有映射不了的键时只让把换成 services 的键从那段去掉、network 留 default；一个能映射的都没有时
+ * 不给片段，只说网络只能留 default。没有宿主机服务（键为空）时返回空，onboard 摘要和 doctor 网络一行都不出这段。
+ * The switch-to-internal next step for projects with host services (#413, decision B: hint only — the generated config
+ * still says default). Services that map get a paste-ready isolation.services snippet that passes resolveServices —
+ * postgres as one instance per ticket (mode: "perTicket"), redis shared with prefix isolation by default, envKey from
+ * the scanned key; at most one key per service (services inject a single envKey), with extra keys and unmappable ones
+ * (MySQL, Mongo…) listed as "must stay default". When everything maps, the last line says to delete the toContainerHost
+ * block in isolation.env and switch network to internal; with unmappable keys it says to remove only the switched keys
+ * from that block and keep network default; when nothing maps there is no snippet, just "the network must stay
+ * default". With no host services (no keys) it returns an empty array,
+ * and neither onboard's summary nor doctor's network row prints it.
+ */
+export function internalNetworkHint(f: ProjectFacts): string[] {
+  const keys = hostServiceKeys(f);
+  if (!keys.length) return [];
+  // 每种服务取第一个键进片段；services 只注入一个 envKey，剩下的键（连同映射不了的）只能继续走宿主机
+  // The first key per service kind goes into the snippet; services inject one envKey only, so the rest (plus unmappable ones) keep going through the host
+  const pg = keys.find((k) => k.kind === "postgres");
+  const rd = keys.find((k) => k.kind === "redis");
+  const rest = keys.filter((k) => k !== pg && k !== rd).map((k) => k.key);
+  // 一个能映射的都没有：不给片段、不提 internal，只说这些服务只能留 default（onboard 摘要和 doctor 共用这一句）
+  // Nothing maps: no snippet, no mention of internal, just say these services keep the network default (shared by onboard's summary and doctor)
+  if (!pg && !rd)
+    return [
+      t(
+        `网络留 default：isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${rest.join("、")}），这些服务 isolation.services 映射不了（只内置 postgres / redis），仍连着宿主机，网络只能留 default。`,
+        `The network stays default: isolation generates toContainerHost (the host's .env supplies ${rest.join(", ")}), and isolation.services can't map these services (it ships only postgres / redis); they still reach the host, so the network must stay default.`,
+      ),
+    ];
+  const snippet = [
+    "    services: {",
+    ...(pg ? [`      postgres: { mode: "perTicket", envKey: ${q(pg.key)} },`] : []),
+    ...(rd ? [`      redis: { envKey: ${q(rd.key)} },`] : []),
+    "    },",
+  ];
+  const mapped = [pg, rd].flatMap((k) => (k ? [k.key] : []));
+  const allKeys = keys.map((k) => k.key);
+  return [
+    rest.length
+      ? t(
+          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。可以把能映射的测试服务（${mapped.join("、")}）换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），但还有映射不了的键，network 仍得留 default；片段可直接粘贴进 isolation：`,
+          `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${allKeys.join(", ")}). The test services that map (${mapped.join(", ")}) can move to isolation.services (each ticket gets its own database / key prefix, ADR 0011), but some keys can't be mapped, so the network still has to stay default; paste this snippet straight into isolation:`,
+        )
+      : t(
+          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。把测试服务换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），就能把 network 改成 internal；片段可直接粘贴进 isolation：`,
+          `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${allKeys.join(", ")}). Declare the test services with isolation.services instead (each ticket gets its own database / key prefix, ADR 0011) and network can go internal; paste this snippet straight into isolation:`,
+        ),
+    ...snippet,
+    ...(rest.length
+      ? [
+          t(
+            `映射不了的键：${rest.join("、")}——isolation.services 只内置 postgres / redis，这些仍连着宿主机，网络只能留 default。`,
+            `Keys that can't be mapped: ${rest.join(", ")} — isolation.services ships only postgres / redis, these still reach the host, so the network must stay default.`,
+          ),
+          t(
+            `改完后只把 ${mapped.join("、")} 从 isolation.env 里 toContainerHost 那段去掉，其余的键（${rest.join("、")}）仍从宿主机 .env 读，network 留 default。`,
+            `Once switched, remove only ${mapped.join(", ")} from the toContainerHost block in isolation.env; the other keys (${rest.join(", ")}) still come from the host's .env, so the network stays default.`,
+          ),
+        ]
+      : [
+          t(
+            `改完后删掉 isolation.env 里读宿主机 .env 的那段（readHostEnv / toContainerHost / withDbSuffix 一并不再需要），network 那行改成 { mode: "internal" }。`,
+            `Once switched, delete the block in isolation.env that reads the host's .env (readHostEnv / toContainerHost / withDbSuffix are no longer needed) and change the network line to { mode: "internal" }.`,
+          ),
+        ]),
+  ];
+}
+
+/**
  * 提交历史不够判断时，显式给的 --lang 决定提交语言；提交够多时不动（界面语言和提交语言可以不同）。
  * When the history is too short to judge, an explicit --lang decides the commit language; with enough commits it's left alone (UI and commit language may differ).
  */
@@ -1267,10 +1428,10 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
 
   if (questionsOnly) return await questionsOnlyRun(root, f, model, lang, verbose);
 
-  // 和 onboard 自己的草稿一字不差就当没有（#381）：上次 agent 失败只留了草稿时，重跑 onboard 会再补；人改过的不碰。
-  // Identical to onboard's own draft counts as absent (#381): when the agent failed last time and left only the draft, rerunning onboard completes it; human edits are left alone.
+  // 是 onboard 自己的草稿（项目名等事实变了也算，#388）就当没有（#381）：上次 agent 失败只留了草稿时，重跑 onboard 会再补；人改过的不碰。
+  // Onboard's own draft (fact changes tolerated, #388) counts as absent (#381): when the agent failed last time and left only the draft, rerunning onboard completes it; human edits are left alone.
   const docPath = join(root, ".sandcastle/PROJECT.md");
-  const docExisted = existsSync(docPath) && readFileSync(docPath, "utf8") !== projectDocDraft(f, lang);
+  const docExisted = existsSync(docPath) && !isOwnDraft(readFileSync(docPath, "utf8"), f, lang);
   // 在生成文件和 agent 之前算：清单已存在就不让 agent 碰。
   // Computed before generating files and running the agent: an existing open questions list is off limits.
   const writable = agentWritable(root);
@@ -1331,6 +1492,9 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
   // 给网页链接而不是本机路径：pnpm 全局装的包路径很长，在终端里没法点。
   // Print a web link rather than a local path: packages installed globally with pnpm live under a very long path that can't be clicked in a terminal.
   const checklist = `https://github.com/${RELEASES_REPO}/blob/HEAD/${manual("onboarding-checklist", lang)}`;
+  // 有宿主机服务的项目加一步改 internal 的下一步（#413 决定 B）：片段多行，续行缩进对齐编号
+  // Projects with host services get one more step, the switch to internal (#413 decision B): the snippet spans lines, its continuation indented to the number
+  const internalHint = internalNetworkHint(f).join("\n      ");
   console.log(
     [
       "",
@@ -1341,6 +1505,7 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
         t("看一遍 .sandcastle/PROJECT.md 和 sandcastle.config.ts，按项目实际修改", "Read .sandcastle/PROJECT.md and sandcastle.config.ts, adjust them to fit the project"),
         ...(remaining > 0 ? [fillDocsHint(remaining)] : []),
         envStepHint(),
+        ...(internalHint ? [internalHint] : []),
         // 生成的 Containerfile 只是草稿，镜像等 doctor --fix 看过配置后再建（#89 决定）
         // The generated Containerfile is only a draft; the image is built after doctor --fix has seen the config (decided in #89)
         t("sandpipe doctor --fix 检查一遍（顺带建好标签和镜像，第一次建镜像要几分钟）", "sandpipe doctor --fix to check everything (and create the labels and the image; the first image build takes a few minutes)"),

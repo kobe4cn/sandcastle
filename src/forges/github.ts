@@ -348,7 +348,7 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       let out: string;
       try {
         // 不用 --watch（会阻塞）；轮询由 merge-checks.ts 负责 / No --watch (it blocks); polling lives in merge-checks.ts
-        out = gh(["pr", "checks", id, "--json", "name,bucket,link", ...(requiredOnly ? ["--required"] : [])]);
+        out = gh(["pr", "checks", id, "--json", "name,bucket,link,description", ...(requiredOnly ? ["--required"] : [])]);
       } catch (e) {
         const err = e as { stdout?: unknown; stderr?: unknown };
         if (/no checks reported/i.test(String(err.stderr || (e as Error).message))) return [];
@@ -357,12 +357,28 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         if (!stdout) throw e;
         out = stdout;
       }
-      const rows = JSON.parse(out || "[]") as { name: string; bucket: string; link?: string }[];
-      return rows.map((r): PrCheck => ({
-        name: r.name,
-        state: r.bucket === "pass" || r.bucket === "skipping" ? "pass" : r.bucket === "fail" || r.bucket === "cancel" ? "fail" : "pending",
-        ...(r.link ? { link: r.link } : {}),
-      }));
+      const rows = JSON.parse(out || "[]") as { name: string; bucket: string; link?: string; description?: string }[];
+      return rows.map((r): PrCheck => {
+        const state = r.bucket === "pass" || r.bucket === "skipping" ? "pass" : r.bucket === "fail" || r.bucket === "cancel" ? "fail" : "pending";
+        // CI 额度 / 付款问题（#392）：Actions 只把它写进 job 的 annotations，gh pr checks 的 description 常为空。
+        // fail 时用链接里的 job id（就是 check-run id）尽力补一次；整段 try 住，出错忽略——这里每轮轮询都会调，
+        // 抛出去会被 merge-checks.ts 吞成 pending，最后误报 timeout。
+        // A CI quota / payment problem (#392): Actions only writes it into the job's annotations and gh pr checks's
+        // description is often empty. On fail, best-effort fetch it via the job id in the link (that id is the check-run
+        // id); the whole call is wrapped so errors are ignored — this runs on every poll round and a throw would be
+        // swallowed into pending by merge-checks.ts and end up as a bogus timeout.
+        let description = r.description || undefined;
+        const job = /\/actions\/runs\/\d+\/job\/(\d+)/.exec(r.link ?? "")?.[1];
+        if (r.bucket === "fail" && !description && job) {
+          try {
+            const notes = gh(["api", `repos/{owner}/{repo}/check-runs/${job}/annotations`, "--jq", '[.[].message] | join("\\n")']);
+            if (notes.trim() !== "") description = notes;
+          } catch {
+            // 忽略、按没有 description 处理 / Ignore and treat as no description
+          }
+        }
+        return { name: r.name, state, ...(r.link ? { link: r.link } : {}), ...(description ? { description } : {}) };
+      });
     },
     prMergeable(id) {
       // 有冲突的 PR 上 GitHub 不跑 pull_request 工作流，检查一直为空 / GitHub doesn't run pull_request workflows on a conflicting PR, so its checks stay empty

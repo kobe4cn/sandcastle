@@ -13,3 +13,6 @@
 - [0009 交付状态分层：业务进度以 forge 为准，运行时状态放本地](0009-delivery-state-layering.md)
 - [0010 agent 与宿主机身份分离：agent 不算可信作者，标记只认宿主机（例外：review 的代拍板评论由编排器代发）](0010-agent-forge-identity.md)
 - [0011 测试服务：网络、归属与回收](0011-test-services-network-and-ownership.md)
+- [0012 隔离威胁模型：承诺的边界与不承诺的](0012-isolation-threat-model.md)
+- [0013 状态与配置兼容：1.x 内向后兼容，不兼容改动只在大版本](0013-state-and-config-compatibility.md)
+- [0014 多人同仓库：控制进程的范围与认领](0014-multi-controller-scope-and-claim.md)

@@ -19,7 +19,7 @@ The pipeline runs these steps in order:
 - podman (on macOS also `podman machine start`). Docker is not supported: image builds, resource limits, the network policy and cleanup all call podman directly. Podman can be installed alongside Docker, and the two don't interfere
 - Claude Code installed on this machine (`claude`): `sandpipe onboard` runs it locally to write PROJECT.md, and `claude setup-token` comes from it
 - Claude Code credentials for the sandbox: subscribers can generate one with `claude setup-token`
-- A separate forge identity for the agent: a second GitHub account (bot) whose token goes into `GH_TOKEN`, or a GitHub App (`agentApp`, see [docs/config.md](docs/config.md)). Your own token works but `sandpipe doctor` fails the identity check, because comment markers and the `sandcastle:trusted` label can then no longer tell you and the agent apart
+- A separate forge identity for the agent: a second GitHub account (bot) whose token goes into `GH_TOKEN`, or a GitHub App (`agentApp`); on GitLab, another GitLab account's token goes into `GITLAB_TOKEN` with `agentLogin` set to its login (see [docs/config.md](docs/config.md)). Your own token works but `sandpipe doctor` fails the identity check, because comment markers and the `sandcastle:trusted` label can then no longer tell you and the agent apart
 
 ## Before you start
 
@@ -47,6 +47,8 @@ You can also install the package from the GitHub Release: `npm i -g https://gith
 
 To upgrade later: `sandpipe upgrade`, then run `sandpipe update` in each project.
 
+What you can rely on across upgrades is written down: the [compatibility and upgrade policy](docs/config.md#compatibility-and-upgrade-policy) for config and `.sandcastle/` state files, and the [known limitations](docs/config.md#known-limitations) of the current version.
+
 ## Onboard a project
 
 In the project root:
@@ -61,7 +63,7 @@ sandpipe baseline         # run the full gate once against main in a sandbox
 
 Two unrelated credentials are involved: `sandpipe onboard` completes `.sandcastle/PROJECT.md` by running `claude -p` locally under your own Claude Code login, while the pipeline's sandboxed agents use only `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` in `.sandcastle/.env`. A local login-expiry warning doesn't affect the pipeline.
 
-Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exits once those tickets are done or waiting for a human, e.g. a PR to merge):
+Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exits once every named ticket is in a human's hands — awaiting merge, each named with its PR, stuck, or closed; tickets that can still progress on their own, e.g. waiting for CI or a blocker, keep the run waiting):
 
 ```bash
 SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are processed
@@ -85,6 +87,10 @@ Auto-merge requires both the gate and the checks on the PR to pass. If your CI c
 
 If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up where it left off: the delivery marker on the issue is the source of truth, an open PR is reused rather than reopened, a reviewed commit that hasn't changed goes straight to the gate, and a changed one is reviewed again.
 
+## Security
+
+The sandbox policy above is one layer of the security model. It spells out what's protected (credentials, write access to the host repository, other tickets' code and databases), which attackers are assumed (malicious ticket text, injected dependencies, a steered agent), which boundary is enforced by which mechanism and config option, and how each is verified today — and, just as important, what is **not** promised: all tickets share one Podman host kernel and runtime user, so strong multi-tenancy, container escape, kernel vulnerabilities and side channels are out of scope. See [docs/security.md](docs/security.md).
+
 ## Generated files
 
 | File | Purpose |
@@ -106,7 +112,7 @@ If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up 
 | `sandpipe onboard [--no-agent] [--model <name>] [--lang zh\|en] [--verbose]` | Onboard a new project; existing files under `.sandcastle/` are not overwritten, and for this tool's files under `.claude/` that differ from the template it shows the diff and asks to keep, overwrite or save as `.new` (non-interactive: saves `.new`); the output is a short summary per stage (detect / files / agent / checks) plus a language line, the agent's notes are saved to `.sandcastle/logs/onboard.md`, `--verbose` prints the full details plus the agent's stderr and notes |
 | `sandpipe onboard --questions-only [--model <name>] [--lang zh\|en] [--verbose]` | Only write the open questions list `.sandcastle/OPEN-QUESTIONS.md`, for projects onboarded before it existed; touches no other file; the agent's stderr and notes print only under `--verbose` |
 | `sandpipe doctor [--fix]` | Pre-run checks; exit code 1 when anything shows ✗ |
-| `sandpipe status` | Read-only local summary (no forge, writes nothing): the control-process lease (whether one holds, pid, host, last heartbeat) plus each ticket's current delivery / attempt / phase / result |
+| `sandpipe status [--json]` | Read-only local summary (no forge, writes nothing): the control-process lease (whether one holds, pid, host — this or another machine — last heartbeat), each ticket's current delivery / attempt / phase / result, and a global view (running tickets, the queue as of the control process's metrics snapshot — "unknown" when no snapshot exists — the last 24 hours' merges / stuck / per-class failures / average delivery duration, today's tokens); `--json` prints one JSON object instead (the metrics fields plus `lease` / `otherHost` / `snapshotAt`; missing values are null, the keys always present) |
 | `sandpipe runs` | Read-only list of deliveries and their attempts over time (finished ones included), one line each with the last failure event's class |
 | `sandpipe inspect <delivery id>` | Read-only view of one delivery: its attempts (with the environment fingerprint), its failure events, the artifact-manifest checks, the log location and which of cancel / retry / resume can run next (with `artifacts.s3` configured, artifacts missing locally are backfilled from the S3 mirror first — an unreadable project config skips the backfill); exit code 1 when the id has no local record |
 | `sandpipe preview <issue> [--ttl <minutes>] [--close]` | Open the app in the ticket's live sandbox: reachable only on a random port of this machine's 127.0.0.1, behind a one-time token in the link (shown once), expiring on its own and closed together with the sandbox; `--close` revokes it early. Needs `preview`; the access log is in `podman logs` |

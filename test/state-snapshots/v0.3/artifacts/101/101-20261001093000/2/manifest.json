@@ -1,0 +1,22 @@
+{
+ "issue": "101",
+ "delivery": "101-20261001093000",
+ "attempt": 2,
+ "headSha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+ "reviewedSha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+ "browserAt": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5",
+ "createdAt": "2026-10-01T09:29:00.000Z",
+ "files": [
+  {
+   "path": "RESULT.md",
+   "sha256": "048616ae125aa7f8e5205346cfb81ea98ec07acb8a4f1c8a3919b80dff85d856",
+   "bytes": 41
+  },
+  {
+   "path": "evidence.md",
+   "sha256": "a8c53cd9dc6f6b619d21a9e3d58c5c158d0237d40edb5e33cf75926d758d21c4",
+   "bytes": 52
+  }
+ ],
+ "futureField": "written by a newer version; readers must ignore unknown fields"
+}

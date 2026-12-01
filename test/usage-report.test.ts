@@ -132,7 +132,9 @@ describe("usage 命令", () => {
     return d;
   };
   const run = async (args: readonly string[], root: string, loadProject = noConfig as () => Promise<unknown>) => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    // vitest 4 里重复 vi.spyOn 不清调用记录，同一个 it 里跑两次时先 mockClear，行为与 v3 一致。
+    // In vitest 4 re-spying keeps old calls; mockClear first so a second run inside one it behaves like v3.
+    const log = vi.spyOn(console, "log").mockClear().mockImplementation(() => {});
     await usage(args, root, { loadProject: loadProject as () => Promise<{ spendLimit?: { ticketTokens?: number; dayTokens?: number } }> });
     return log.mock.calls.map((c) => c.join(" ")).join("\n");
   };

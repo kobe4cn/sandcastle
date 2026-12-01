@@ -27,6 +27,10 @@ const zhEventNames: Record<NotifyEvent, string> = {
   limited: "撞上用量限额",
   crashed: "运行中断了",
   test: "测试消息",
+  budget: "当天预算到上限",
+  scheduleFailing: "调度连续失败",
+  diskLow: "磁盘剩余不足",
+  exited: "控制进程退出了",
 };
 const enEventNames: Record<NotifyEvent, string> = {
   stuck: "ticket stuck",
@@ -35,6 +39,10 @@ const enEventNames: Record<NotifyEvent, string> = {
   limited: "usage limit hit",
   crashed: "the run crashed",
   test: "test message",
+  budget: "day budget cap reached",
+  scheduleFailing: "scheduling failing in a row",
+  diskLow: "disk space low",
+  exited: "the control process exited",
 };
 
 /**
@@ -182,6 +190,15 @@ const zh = {
     `门槛已通过，但仓库的分支保护不让 Sandcastle 合并（要求审批、必需检查或合并队列等）。请人合并，或调整分支保护 / 配置里的 \`mergeRequires\`。gh 的报错：${out}`,
   reasonChecksFailed: (list: string) =>
     `门槛已通过，但 PR 上的检查没通过，没有合并。合并条件是门槛加 forge 检查都通过；CI 本身不可靠时，可以在配置里设 \`mergeRequires: { checks: "none" }\` 只看门槛。没通过的检查：\n\n${list}`,
+  // 外部额度两段文案（#392）：写明不是代码失败并给下一步；必须带上检查 description / gh 输出的原文，
+  // 失败事件靠它命中 EXTERNAL_QUOTA 归 external quota，不能删（也别写进 SIGINT 一类会被更早规则截走的字样）。
+  // The two external-quota copies (#392): they say it's not a code failure and give the next step; the check
+  // description / gh output must ride along verbatim — the failure event keys on it to hit EXTERNAL_QUOTA — so it
+  // can't be dropped (and must not carry wording like SIGINT that an earlier rule would capture).
+  reasonChecksQuota: (list: string) =>
+    `门槛已通过，但 PR 上的检查因 GitHub Actions 额度或付款问题没跑成——这是外部额度问题，不是代码失败，没有合并。下一步：到仓库或组织的 Settings → Billing 提高 Actions 额度或等额度重置，之后用 sandpipe retry 重跑，或人工合并 PR。没跑成的检查（原始报错）：\n\n${list}`,
+  reasonMergeQuota: (out: string) =>
+    `门槛已通过，但合并被 forge 的 API 限流挡住——这是外部额度问题，不是代码失败，没有合并。下一步：等限流恢复后用 sandpipe retry 重跑，或人工合并 PR。gh 的报错：${out}`,
   reasonChecksTimeout: (list: string, minutes: number) =>
     `门槛已通过，但等了 ${minutes} 分钟 PR 上的检查还没跑完，没有合并。合并条件是门槛加 forge 检查都通过；CI 本身不可靠时，可以在配置里设 \`mergeRequires: { checks: "none" }\` 只看门槛。还在跑的检查：\n\n${list}`,
   rebasedForHuman: (base: string) => `\n\n分支和最新的 ${base} 冲突，已 rebase，只重跑了 typecheck（通过），没有重跑测试。`,
@@ -245,6 +262,18 @@ const zh = {
   reprep: (max: number, budget: string, stuckLabel: string) =>
     `${max} 次会话内没有完成。${budget} 下次调度时 prep 会按上面 implementer 的进度评论重新准备：指引不对就重写，票太大就把没完成的验收标准拆成子票。再没做完就打 ${stuckLabel}。`,
   reprepCommits: (branch: string, log: string) => `\n\n分支 \`${branch}\` 上已有的提交：\n\n${log}`,
+  // 认领 / 释放（#370、ADR 0014）：随隐藏标记一起发的人能读懂的说明；claimTaken 是控制进程的终端日志。
+  // Claim / release (#370, ADR 0014): the human-readable note posted with the hidden marker; claimTaken is the controller's terminal log.
+  claimed: "本机认领了这张票，马上开工；范围重叠的其他控制进程会跳过它（ADR 0014）。结束时再发一条释放评论。",
+  claimTaken: (id: string, by: string) => `  ⏸ #${id} 已被 ${by} 认领，跳过`,
+  released: "本机已释放这张票的认领，其他控制进程可以接手。",
+  // 接手（#404）：认领排在别人的过期认领后面时，随代发的 release 一起发的说明。
+  // Takeover (#404): the note posted with the release-on-their-behalf when our claim lands behind someone's expired one.
+  claimTakenOver: (by: string, at: string) =>
+    `本机接手了这张票：${by} 在 ${at} 发的认领已过期（ADR 0014），本机代为释放后开工，接着远端分支续跑、不重开 PR（#404）。`,
+  // 重复开票去重（#405、ADR 0014 决定 3A）：关掉号大的同类票时随评论发的说明。
+  // Duplicate-ticket dedup (#405, ADR 0014 decision 3A): the note posted when closing a higher-numbered duplicate.
+  duplicateOf: (n: string) => `与 #${n} 重复，保留号小的那张。`,
   noChange: (base: string, budget: string, stuckLabel: string) =>
     `implementer 认为这张票已经做完，但分支相对 \`${base}\` 没有任何文件改动，所以没有开 PR（要求的改动可能已经在 \`${base}\` 上了，见上面 implementer 的评论）。${budget} 确认无需改动就关掉这张票；要改的话在票上写明，去掉 ${stuckLabel} 重跑。`,
   reprepNoCommits: "\n\n分支上还没有提交。",
@@ -324,6 +353,22 @@ const zh = {
   notifyPrepStuck: "prep 要人拍板或缺信息，见票上的评论。",
   /** 通知 test 事件的原因：doctor --notify-test 发的测试消息（#134）。 / The test event's reason: the test message sent by doctor --notify-test (#134). */
   notifyTest: "这是 sandpipe doctor --notify-test 发的测试消息。",
+  /** 通知 budget 事件的原因（#397）：当天 token 合计到上限，固定文本不放会变的数字（去重靠状态变化）。 / The budget event's reason (#397): today's token total is over the day cap; fixed text without varying numbers (deduplication relies on the state transition). */
+  notifyDayCap: "当天 token 合计已到上限（spendLimit.dayTokens），不再开新会话，本地 0 点后自动恢复；等不及就调大上限再重启。",
+  /** 通知 scheduleFailing 事件的原因（#397）：连续第 n 轮撞临时错误，上限 max，再失败一轮就结束运行。 / The scheduleFailing event's reason (#397): n failed passes in a row, the cap being max; one more failed pass ends the run. */
+  notifyScheduleFailing: (n: number, max: number) =>
+    `调度轮连续第 ${n} 轮撞上临时错误（连续 ${max} 轮结束运行）：再失败一轮 run 就退出了，需要人看看托管平台或网络是不是出了问题。`,
+  /** 通知 exited 事件的原因（#398）：Ctrl-C / SIGTERM 中断，写明信号和退出时还在进行中的票（空时写明没有）。异常退出另发 crashed，不重复。 / The exited event's reason (#398): interrupted by Ctrl-C / SIGTERM, naming the signal and the tickets still in progress ("none" when empty). An abnormal exit sends crashed instead, never both. */
+  notifyExitedSignal: (signal: string, inProgress: string[]) =>
+    inProgress.length === 0
+      ? `控制进程收到 ${signal} 退出，退出时没有进行中的票。`
+      : `控制进程收到 ${signal} 退出，退出时还在进行中的票：${inProgress.map((id) => `#${id}`).join("、")}。`,
+  /** 通知 exited 事件的原因（#398）：正常结束的三种方式——全部完成、连续空转到上限、SANDCASTLE_ONLY 指定的票都已交给人。 / The exited event's reason (#398): the three normal endings — all done, idle polls at the cap, every SANDCASTLE_ONLY ticket with a human. */
+  notifyExitedEnd: (how: "done" | "idle" | "only"): string => {
+    if (how === "done") return "控制进程正常结束：全部完成。";
+    if (how === "idle") return "控制进程正常结束：连续空转到上限，结束运行。";
+    return "控制进程正常结束：指定的票都已交给人。";
+  },
 
   // —— 给 agent 的输出语言规则（渲染进每个提示词开头，以及内联的 revise / fix 提示词） ——
   // Output language rule for the agent (rendered at the top of every prompt, and in the inline revise / fix prompts)
@@ -438,6 +483,10 @@ const en: Messages = {
     `The gate passed, but the repository's branch protection won't let Sandcastle merge (required reviews, required checks, merge queue, etc.). Please merge it yourself, or adjust the branch protection / \`mergeRequires\` in the config. gh's error: ${out}`,
   reasonChecksFailed: (list) =>
     `The gate passed, but checks on the PR failed, so it was not merged. Merging requires both the gate and the forge checks to pass; if the CI itself is unreliable, set \`mergeRequires: { checks: "none" }\` in the config to rely on the gate alone. Failed checks:\n\n${list}`,
+  reasonChecksQuota: (list) =>
+    `The gate passed, but the checks on the PR couldn't run because of a GitHub Actions quota or payment problem — an external quota issue, not a code failure, so it was not merged. Next: raise the Actions spending limit under the repository or organization's Settings → Billing, or wait for the quota to reset; then rerun with sandpipe retry, or merge the PR by hand. Checks that couldn't run (their raw output):\n\n${list}`,
+  reasonMergeQuota: (out) =>
+    `The gate passed, but the merge was blocked by a forge API rate limit — an external quota issue, not a code failure, so it was not merged. Next: wait for the rate limit to recover, then rerun with sandpipe retry, or merge the PR by hand. gh's error: ${out}`,
   reasonChecksTimeout: (list, minutes) =>
     `The gate passed, but checks on the PR were still running after ${minutes} minute${minutes === 1 ? "" : "s"}, so it was not merged. Merging requires both the gate and the forge checks to pass; if the CI itself is unreliable, set \`mergeRequires: { checks: "none" }\` in the config to rely on the gate alone. Checks still running:\n\n${list}`,
   rebasedForHuman: (base) => `\n\nThe branch conflicted with the latest ${base} and was rebased; only typecheck was rerun (passed), tests were not.`,
@@ -496,6 +545,12 @@ const en: Messages = {
   reprep: (max, budget, stuckLabel) =>
     `Not done within ${max} session(s). ${budget} At the next schedule prep will re-prepare from the implementer's progress comments above: rewrite the guide if it is wrong, or split the unfinished acceptance criteria into sub-tickets if the ticket is too big. If it still is not done, it gets ${stuckLabel}.`,
   reprepCommits: (branch, log) => `\n\nCommits already on \`${branch}\`:\n\n${log}`,
+  claimed: "This machine has claimed the ticket and is starting on it; controllers with overlapping scopes will skip it (ADR 0014). A release comment follows when it's done.",
+  claimTaken: (id, by) => `  ⏸ #${id} is claimed by ${by}; skipping`,
+  released: "This machine has released its claim on the ticket; other controllers may take it over.",
+  claimTakenOver: (by, at) =>
+    `This machine has taken over the ticket: the claim ${by} posted at ${at} has expired (ADR 0014) and is released on their behalf; work resumes from the remote branch with no new PR (#404).`,
+  duplicateOf: (n) => `Duplicate of #${n}; the lower-numbered ticket is kept.`,
   noChange: (base, budget, stuckLabel) =>
     `The implementer considers this ticket done, but the branch has no file changes against \`${base}\`, so no PR was opened (the requested change may already be on \`${base}\`; see the implementer's comment above). ${budget} If no change is needed, close this ticket; otherwise say what to change on the ticket and remove ${stuckLabel} to rerun.`,
   reprepNoCommits: "\n\nNo commits on the branch yet.",
@@ -567,6 +622,19 @@ const en: Messages = {
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,
   notifyPrepStuck: "prep needs a human decision or more information; see the comments on the ticket.",
   notifyTest: "this is a test message from sandpipe doctor --notify-test.",
+  notifyDayCap:
+    "Today's token total is over the day cap (spendLimit.dayTokens); no new sessions open and it recovers after local midnight — raise the cap and restart if that's too slow.",
+  notifyScheduleFailing: (n, max) =>
+    `The scheduling pass hit a transient error ${n} passes in a row (the run ends at ${max}): one more failed pass stops it — check whether the forge or the network is having trouble.`,
+  notifyExitedSignal: (signal, inProgress) =>
+    inProgress.length === 0
+      ? `The control process exited on ${signal}; no ticket was in progress.`
+      : `The control process exited on ${signal}; still in progress: ${inProgress.map((id) => `#${id}`).join(", ")}.`,
+  notifyExitedEnd: (how) => {
+    if (how === "done") return "The control process finished normally: all done.";
+    if (how === "idle") return "The control process finished normally: idle polls reached the cap.";
+    return "The control process finished normally: the named tickets are all with a human.";
+  },
 
   outputLanguage:
     "Output language: write everything that goes onto the issue tracker or a PR in English: ticket titles and bodies, progress comments, acceptance notes, the review summary (translate the fixed labels in the output templates below, but keep `<tags>`, HTML comments, `## Implementation guide`, `## Blocked by`, `## Acceptance criteria` and the other `##` section names exactly as written). Commit messages follow the “提交” section of PROJECT.md. The instructions below are in Chinese; read them, but answer in English.",

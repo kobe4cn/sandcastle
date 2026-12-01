@@ -4,13 +4,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { detectProject, parseRemoteUrl, pyprojectName } from "../src/detect.ts";
+import { detectProject, parseRemoteUrl, pyprojectName, type ProjectFacts, type ServiceEnvKey } from "../src/detect.ts";
 import { credentialUniverse } from "../src/models.ts";
+import { resolveServices } from "../src/services.ts";
 import { checkCapabilities } from "../src/sandbox/capabilities.ts";
 import { phaseCredentials } from "../src/sandbox/credentials.ts";
 import { stageMounts } from "../src/sandbox/mounts.ts";
 import { networkScope } from "../src/sandbox/network.ts";
-import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, installFiles, installGlobalSkill, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
+import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, hostServiceKeys, installFiles, installGlobalSkill, internalNetworkHint, isOwnDraft, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
 import { loadProject } from "../src/profile.ts";
 import { OPEN_QUESTIONS } from "../src/open-questions.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -76,10 +77,10 @@ describe("detectProject", () => {
     const f = detectProject(root);
     const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key);
     expect([...f.serviceEnv].sort(byKey)).toEqual([
-      { key: "DATABASE_URL", perTicketDb: true },
-      { key: "ANALYTICS_DATABASE_URL", perTicketDb: true },
+      { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+      { key: "ANALYTICS_DATABASE_URL", perTicketDb: true, kind: "postgres" },
       { key: "MONGO_URL", perTicketDb: true },
-      { key: "REDIS_URL", perTicketDb: false },
+      { key: "REDIS_URL", perTicketDb: false, kind: "redis" },
       { key: "KAFKA_BROKERS", perTicketDb: false },
       { key: "S3_ENDPOINT", perTicketDb: false },
       { key: "REPORT_DB_HOST", perTicketDb: false },
@@ -354,11 +355,9 @@ describe("configSource", () => {
         "  isolation: {",
         "    env: (runId) => ({",
         "      // 测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每张票独立的库名 / 前缀（加 runId）。",
-        "      // If tests use external services (database, cache, object storage), give each ticket its own database name / prefix here (add runId).",
         "      SANDCASTLE_RUN_ID: runId,",
         "    }),",
         "    // cleanup: async (runId) => { /* 关沙箱后删掉这张票的测试库 */ },",
-        "    // cleanup: async (runId) => { /* drop this ticket's test database after the sandbox closes */ },",
         "  },",
       ].join("\n"),
     );
@@ -374,18 +373,13 @@ describe("configSource", () => {
       [
         "  runPolicy: {",
         "    // 限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式",
-        "    // Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode",
         '    mode: "enforce",',
         "    // 挂载收窄：宿主 .git 只读（只放开提交要写的部分），prep 看不到 .env；删掉这行回到现在的挂载",
-        "    // Narrow the mounts: the host .git is read-only (only what a commit writes stays writable) and prep can't see .env; delete this line to go back to today's mounts",
         '    mounts: { mode: "minimal" },',
         "    // 内网隔离：只经出口代理访问白名单域名（模型 API、forge、常见包仓库），宿主机上的服务连不上；删掉这行回到现在的网络",
-        "    // Internal network: only allow-listed hosts (model APIs, forges, common package registries) are reachable through the egress proxy, and services on the host aren't; delete this line to go back to today's network",
         '    network: { mode: "internal" },',
         `    // 阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 GH_TOKEN，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
-        `    // Per-phase credential allow-list: a phase written here gets only the listed keys; unwritten phases keep the full set. Only gate is written here (the gate run, the post-rebase typecheck and main's fallback checks all count): it runs shell commands only, gets no GH_TOKEN and none of the other keys in .sandcastle/.env — add the keys your tests need to this list yourself; install gets only the keys every phase allows, so it gets no .env keys either (a private-registry token, say). With a custom sandbox this item is "unverified" and enforce refuses to start.`,
         `    // 阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 GH_TOKEN——票正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
-        `    // Per-phase credential deny-list: a phase written in deny loses the listed keys from what it would otherwise get. review / re-review have no use for GH_TOKEN — the ticket body, comments and PR feedback are read on the host and injected by the orchestrator, decided comments are posted by it, and pushes happen on the host; delete the deny to roll back.`,
         `    credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } },`,
         "  },",
       ].join("\n"),
@@ -406,7 +400,7 @@ describe("configSource", () => {
     // internal 网络下连不上宿主机上的服务（#375 里 agent 代拍板的例外）：注释要说清为什么没开、怎么改
     // Host services are unreachable under the internal network (the exception the agent decided in #375): the note must say why it's off and how to change it
     expect(src).toContain("网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一张票会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }");
-    expect(src).toContain("The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }");
+    expect(configSource(detectProject(root), "sandpipe", "en")).toContain("The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }");
   });
 
   it("远端是 GitLab：清单注释里的 token 键名是 GITLAB_TOKEN", () => {
@@ -414,7 +408,7 @@ describe("configSource", () => {
     const src = configSource({ ...detectProject(nodeRepo()), services: [], forge: gitlab }, "sandpipe");
     expect(src).toContain("也拿不到 .sandcastle/.env 里的其他键");
     expect(src).toContain("拿不到 GITLAB_TOKEN");
-    expect(src).toContain("gets no GITLAB_TOKEN");
+    expect(src).not.toContain("gets no GITLAB_TOKEN"); // 配置注释只用项目语言（#388），zh 项目没有英文注释行
     expect(src).toContain('deny: { review: ["GITLAB_TOKEN"], "re-review": ["GITLAB_TOKEN"] }');
     expect(src).not.toContain("GH_TOKEN");
   });
@@ -447,8 +441,8 @@ describe("configSource", () => {
     const f = detectProject(root);
     const src = configSource(f, "sandpipe");
     expect(src).toContain("  browser: { pagePaths: [/^src\\/.*\\.(tsx|jsx|vue|svelte|css)$/] },");
-    expect(src).toContain("// Page file paths");
     expect(src).toContain("// 页面文件的路径");
+    expect(src).not.toContain("// Page file paths");
     installFiles(root, f);
     const project = await loadProject(join(root, ".sandcastle"));
     expect(project.browser.pagePaths).toHaveLength(1);
@@ -493,8 +487,8 @@ describe("configSource", () => {
     const f = { ...detectProject(root), protectedPaths: ["(^|/)__snapshots__/", "\\.snap$", "-snapshots/", "^\\.github/workflows/", "^drizzle/"] };
     const src = configSource(f, "sandpipe");
     expect(src).toContain("  protectedPaths: [/(^|\\/)__snapshots__\\//, /\\.snap$/, /-snapshots\\//, /^\\.github\\/workflows\\//, /^drizzle\\//],");
-    expect(src).toContain("// Protected paths");
     expect(src).toContain("// 受保护路径");
+    expect(src).not.toContain("// Protected paths");
     installFiles(root, f);
     const project = await loadProject(join(root, ".sandcastle"));
     const hit = (file: string) => project.protectedPaths.some((re) => re.test(file));
@@ -536,6 +530,113 @@ describe("configSource", () => {
 });
 
 const overwrite = async () => "overwrite" as const;
+
+// internalNetworkHint（#413 决定 B）：有宿主机服务的项目改 internal 的下一步——可直接粘贴、能通过 resolveServices 校验的
+// isolation.services 片段，映射不了的键写明只能留 default。
+// internalNetworkHint (#413 decision B): the switch-to-internal next step for projects with host services — a
+// paste-ready isolation.services snippet that passes resolveServices, with unmappable keys named as stuck on default.
+describe("internalNetworkHint", () => {
+  const factsWith = (serviceEnv: ServiceEnvKey[]): ProjectFacts => ({ ...detectProject(nodeRepo()), serviceEnv });
+
+  /** 从提示文本里抠出 services 片段，解析成 resolveServices 能吃的对象。 / Carves the services snippet out of the hint text into an object resolveServices can take. */
+  const snippetOf = (hint: string[]) => {
+    const m = hint.join("\n").match(/services: \{([\s\S]*?)\n\s*\},/);
+    return Object.fromEntries(
+      [...(m?.[1] ?? "").matchAll(/(\w+): \{ ([^}]*)\}/g)].map(([, name, body]) => [
+        name,
+        Object.fromEntries([...body.matchAll(/(\w+): "([^"]*)"/g)].map(([, k, v]) => [k, v])),
+      ]),
+    );
+  };
+
+  it("只有 postgres / redis：给出片段（envKey 用扫到的键名），能通过 resolveServices 校验", () => {
+    const hint = internalNetworkHint(
+      factsWith([
+        { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "REDIS_URL", perTicketDb: false, kind: "redis" },
+      ]),
+    );
+    expect(hint.length).toBeGreaterThan(0);
+    expect(resolveServices(snippetOf(hint), false)).toEqual({
+      postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "DATABASE_URL" },
+      redis: { image: "redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+    });
+    expect(hint.join("\n")).toContain('network 那行改成 { mode: "internal" }');
+    expect(hint.join("\n")).not.toContain("映射不了");
+  });
+
+  it("混了映射不了的键：每种服务只取第一个键，多出来的键和没 kind 的键列成映射不了、写明只能留 default", () => {
+    const text = internalNetworkHint(
+      factsWith([
+        { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "ANALYTICS_DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "MONGO_URL", perTicketDb: true },
+        { key: "REPORT_DB_NAME", perTicketDb: true },
+      ]),
+    ).join("\n");
+    expect(text).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(text).not.toContain("redis: {");
+    expect(text).toContain("映射不了的键：ANALYTICS_DATABASE_URL、MONGO_URL、REPORT_DB_NAME");
+    expect(text).toContain("只能留 default");
+  });
+
+  it("只有映射不了的键：不给 services 片段、不让改 internal，只说网络只能留 default", () => {
+    const text = internalNetworkHint(factsWith([{ key: "MONGO_URL", perTicketDb: true }])).join("\n");
+    expect(text).not.toContain("services: {");
+    expect(text).not.toContain('{ mode: "internal" }');
+    expect(text).toContain("MONGO_URL");
+    expect(text).toContain("只能留 default");
+  });
+
+  it("能映射的和映射不了的混在一起：只让把换成 services 的键从 toContainerHost 那段去掉，network 留 default", () => {
+    const text = internalNetworkHint(
+      factsWith([
+        { key: "DATABASE_URL", perTicketDb: true, kind: "postgres" },
+        { key: "MONGO_URL", perTicketDb: true },
+      ]),
+    ).join("\n");
+    expect(text).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(text).not.toContain('network 那行改成 { mode: "internal" }');
+    expect(text).not.toContain("就能把 network 改成 internal");
+    expect(text).toContain("只把 DATABASE_URL 从");
+    expect(text).toContain("network 留 default");
+  });
+
+  it("env 没扫到但 compose 有服务：hostServiceKeys 按猜的键名出提示", () => {
+    const f = detectProject(nodeRepo()); // compose 里有 postgres、redis，没写 .env / compose has postgres and redis, no .env written
+    expect(hostServiceKeys(f).map((k) => k.key)).toEqual(["DATABASE_URL", "REDIS_URL"]);
+    const text = internalNetworkHint(f).join("\n");
+    expect(text).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+    expect(text).toContain('redis: { envKey: "REDIS_URL" }');
+  });
+
+  it("没有宿主机服务：返回空，不出这段", () => {
+    expect(internalNetworkHint({ ...detectProject(nodeRepo()), serviceEnv: [], services: [] })).toEqual([]);
+  });
+
+  it("英文文案", () => {
+    try {
+      setTermLanguage("en", {});
+      const mappable = internalNetworkHint(factsWith([{ key: "DATABASE_URL", perTicketDb: true, kind: "postgres" }])).join("\n");
+      expect(mappable).toContain("Declare the test services with isolation.services");
+      expect(mappable).toContain('change the network line to { mode: "internal" }');
+      expect(mappable).not.toContain("can't be mapped");
+      const mixed = internalNetworkHint(factsWith([{ key: "DATABASE_URL", perTicketDb: true, kind: "postgres" }, { key: "MONGO_URL", perTicketDb: true }])).join("\n");
+      expect(mixed).toContain("Keys that can't be mapped: MONGO_URL");
+      expect(mixed).toContain("must stay default");
+      expect(mixed).not.toContain('change the network line to { mode: "internal" }');
+      expect(mixed).not.toContain("network can go internal");
+      expect(mixed).toContain("remove only DATABASE_URL from");
+      expect(mixed).toContain("network stays default");
+      const unmappable = internalNetworkHint(factsWith([{ key: "MONGO_URL", perTicketDb: true }])).join("\n");
+      expect(unmappable).not.toContain("services: {");
+      expect(unmappable).not.toContain('{ mode: "internal" }');
+      expect(unmappable).toContain("must stay default");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+});
 
 describe("updateClaudeFiles", () => {
   it("改过的 CLAUDE_FILES 按选择处理：选另存时不算改动、留下 .new；tsconfig 照旧直接刷新", async () => {
@@ -931,14 +1032,24 @@ describe("questionsPrompt / --questions-only", () => {
 
 describe("生成文件的语言 / language of generated files", () => {
   const han = /\p{Script=Han}/u;
-  it("配置和 Containerfile 的注释中英成对：每行中文注释后面跟一行英文", () => {
+  it("Containerfile 的注释中英成对：每行中文注释后面跟一行英文", () => {
     const f = { ...detectProject(nodeRepo()), language: "python" as const };
-    for (const src of [configSource(f, "sandpipe"), containerfileSource(containerTemplate, f)]) {
-      const comments = src.split("\n").map((l) => l.trim()).filter((l) => /^(\/\/|#) /.test(l) && !l.startsWith("//   "));
-      for (const [i, l] of comments.entries()) if (han.test(l)) expect(comments.slice(i + 1).find((x) => !han.test(x)), l).toBeDefined();
-      expect(comments.filter((l) => han.test(l)).length).toBeGreaterThan(0);
-      expect(comments.filter((l) => !han.test(l)).length).toBeGreaterThan(0);
-    }
+    const comments = containerfileSource(containerTemplate, f).split("\n").map((l) => l.trim()).filter((l) => /^(\/\/|#) /.test(l) && !l.startsWith("//   "));
+    for (const [i, l] of comments.entries()) if (han.test(l)) expect(comments.slice(i + 1).find((x) => !han.test(x)), l).toBeDefined();
+    expect(comments.filter((l) => han.test(l)).length).toBeGreaterThan(0);
+    expect(comments.filter((l) => !han.test(l)).length).toBeGreaterThan(0);
+  });
+
+  it("配置注释只用项目语言（#388）：zh 项目的注释全中文，en 项目全英文，两边行数相同", () => {
+    const f = { ...detectProject(nodeRepo()), language: "python" as const };
+    const commentsOf = (lang: "zh" | "en") =>
+      configSource(f, "sandpipe", lang).split("\n").map((l) => l.trim()).filter((l) => /^(\/\/|#) /.test(l) && !l.startsWith("//   "));
+    const zh = commentsOf("zh");
+    expect(zh.length).toBeGreaterThan(0);
+    expect(zh.every((l) => han.test(l)), zh.join("\n")).toBe(true);
+    const en = commentsOf("en");
+    expect(en.length).toBe(zh.length);
+    expect(en.every((l) => !han.test(l)), en.join("\n")).toBe(true);
   });
 
   it("英文项目：PROJECT.md 草稿用英文标题和 TODO，能通过校验；配置写 language: en；提示词开头是输出语言", () => {
@@ -1079,6 +1190,47 @@ describe("起 agent 的提示和 .env 那一步", () => {
       expect(en).toMatch(/independent of .*local Claude Code login/);
     } finally {
       setTermLanguage("zh", {});
+    }
+  });
+
+  it("有宿主机服务：「下一步」里有改成 isolation.services + internal 的一步，生成的配置仍写 default（#413 决定 B）", async () => {
+    const root = nodeRepo();
+    writeFileSync(join(root, ".env"), "DATABASE_URL=postgres://u:p@localhost:5432/app\nREDIS_URL=redis://localhost:6379/0\n");
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/PROJECT.md"), "人改过");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await onboard(["--no-agent"], root, async () => "keep");
+      const out = log.mock.calls.flat().join("\n");
+      expect(out).toContain("isolation.services");
+      expect(out).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
+      expect(out).toContain('redis: { envKey: "REDIS_URL" }');
+      expect(out).toContain('network 那行改成 { mode: "internal" }');
+      // 只提示，不改生成的配置（#413 决定 B：第一张票照样跑通）/ Hint only, the generated config stays (#413 decision B: the first ticket still runs)
+      const config = readFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "utf8");
+      expect(config).toContain('network: { mode: "default" }');
+      expect(config).not.toContain("services:");
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("没有宿主机服务：「下一步」里没有这段", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/PROJECT.md"), "人改过");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await onboard(["--no-agent"], root, async () => "keep");
+      const out = log.mock.calls.flat().join("\n");
+      expect(out).not.toContain("isolation.services");
+      expect(out).not.toContain("internal");
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
     }
   });
 
@@ -1468,5 +1620,41 @@ describe("pyprojectName (#381)", () => {
     expect(pyprojectName('[tool.poetry]\nname = "x"\n\n[project]\nversion = "1"\nname = \'y\'\n')).toBe("y");
     expect(pyprojectName('[tool.poetry]\nname = "x"\n')).toBeUndefined();
     expect(pyprojectName(undefined)).toBeUndefined();
+  });
+});
+
+describe("isOwnDraft：草稿识别容忍项目事实变化（#388 第 4 项）", () => {
+  const facts = detectProject(pythonRepo());
+  // 项目升级后改名、提交历史变长：事实变了，草稿还是 onboard 自己的
+  // A rename after an upgrade and a longer history: the facts changed, the draft is still onboard's own
+  const renamed = { ...facts, name: "ledger-pro", recentCommits: [...facts.recentCommits, "chore: bump"] };
+  it("项目名、提交条数变了仍认是自己的草稿 / fact changes still count as the own draft", () => {
+    expect(isOwnDraft(projectDocDraft(facts, "zh"), facts, "zh")).toBe(true);
+    expect(isOwnDraft(projectDocDraft(facts, "zh"), renamed, "zh")).toBe(true);
+    expect(isOwnDraft(projectDocDraft(facts, "en"), { ...facts, name: "ledger-pro" }, "en")).toBe(true);
+  });
+  it("有服务的项目改名后仍认是自己的草稿 / a project with services still counts after a rename", () => {
+    const withSvc = { ...facts, services: ["postgres"] };
+    for (const lang of ["zh", "en"] as const) {
+      const draft = projectDocDraft(withSvc, lang);
+      expect(isOwnDraft(draft, withSvc, lang)).toBe(true);
+      expect(isOwnDraft(draft, { ...withSvc, name: "ledger-pro" }, lang)).toBe(true);
+    }
+  });
+  it("章节变了（如后来加了服务）不算，宁可当作人改过 / a different section set (services added later) doesn't count", () => {
+    expect(isOwnDraft(projectDocDraft(facts, "zh"), { ...renamed, services: ["postgres"] }, "zh")).toBe(false);
+  });
+  it("改过事实行、加过行、改过或删过 TODO、动过生成标记都不算 / edited fact lines, added lines, touched TODOs or marker don't count", () => {
+    const draft = projectDocDraft(facts, "zh");
+    const edited = (change: (lines: string[]) => string[]) => change(draft.split("\n")).join("\n");
+    expect(isOwnDraft(edited((ls) => ls.map((l) => (l.startsWith("- 语言：") ? `- 项目语言：${l.slice("- 语言：".length)}` : l))), facts, "zh")).toBe(false);
+    expect(isOwnDraft(edited((ls) => [...ls, "- 人自己补的备注"]), facts, "zh")).toBe(false);
+    const todos = draft.split("\n").filter((l) => /<!--\s*待补/.test(l));
+    expect(todos.length).toBeGreaterThan(0);
+    expect(isOwnDraft(edited((ls) => ls.filter((l) => l !== todos[0])), facts, "zh")).toBe(false);
+    expect(isOwnDraft(edited((ls) => ls.map((l) => (l === todos[0] ? l.replace("待补", "待填") : l))), facts, "zh")).toBe(false);
+    const marker = draft.split("\n").find((l) => l.includes("由 sandpipe onboard 生成")) ?? "";
+    expect(marker).not.toBe("");
+    expect(isOwnDraft(edited((ls) => ls.map((l) => (l === marker ? "<!-- 人写的说明 -->" : l))), facts, "zh")).toBe(false);
   });
 });

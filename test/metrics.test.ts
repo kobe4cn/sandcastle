@@ -1,0 +1,260 @@
+// 指标文件导出（#395，#374 子票 2）的测试：collectMetrics 从本地文件算字段（缺文件、坏行按「没有」）、
+// writeMetrics 原子写 metrics.json 并写同内容的 metrics.prom、appendMerge 追加 merges.jsonl、24 小时边界。
+// Metrics-file export tests (#395, #374's sub-ticket 2): collectMetrics computes fields from local files (missing
+// files and broken lines count as none), writeMetrics writes metrics.json atomically plus the same-content metrics.prom,
+// appendMerge appends to merges.jsonl, and the 24-hour boundary.
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { DELIVERIES_DIR, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import { appendEvent, type FailureEvent } from "../src/events.ts";
+import { appendMerge, collectMetrics, MERGES_FILE, METRICS_JSON, METRICS_PROM, promText, readMetricsSnapshot, writeMetrics, type Metrics } from "../src/metrics.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+/** 建临时目录，会话结束时统一清理。 / Make a temp directory, cleaned up together at the end of the session. */
+const tempDir = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "sandpipe-metrics-"));
+  dirs.push(d);
+  return d;
+};
+
+/** 注入的当前时刻（2026-12-01T12:00Z）；所有「24 小时内 / 外」都相对它算。 / The injected now (2026-12-01T12:00Z); every "within / outside 24 hours" is relative to it. */
+const NOW = new Date("2026-12-01T12:00:00.000Z");
+const NOW_MS = NOW.getTime();
+const DAY_MS = 86_400_000;
+/** 往状态文件设 mtime（collectMetrics 用它当交付结束时刻）。 / Set a state file's mtime (collectMetrics reads it as the delivery's end time). */
+const mtimeOf = (root: string, issue: string, at: Date): void => utimesSync(join(root, DELIVERIES_DIR, `${issue}.json`), at, at);
+
+/** 一条用量记录（只写 daySpend 要用的字段，其余按 0 补齐）。 / One usage record (only the fields daySpend reads; the rest pad to 0). */
+const usageLine = (at: string, over: Record<string, unknown> = {}): string =>
+  `${JSON.stringify({ at, issue: "395", phase: "implement", run: "r1", profile: "p", model: "m", sessions: 1, input: 100, cacheCreation: 200, cacheRead: 5000, output: 50, peak: 5300, ...over })}\n`;
+
+/** 建一个有一张在跑、两张已结束（一张 24 小时内、一张更早）的交付状态、五条事件、一份 merges.jsonl 和一份 usage.jsonl 的 root。 / Build a root with one running and two ended delivery states (one within 24 hours, one older), five events, a merges.jsonl and a usage.jsonl. */
+const seeded = (): string => {
+  const root = tempDir();
+  const base: DeliveryState = {
+    repo: root,
+    issue: "395",
+    delivery: "395-20261130120000",
+    attempt: 1,
+    phase: "implement",
+    phaseResult: "running",
+    attempts: 1,
+    baseSha: "b".repeat(40),
+    headSha: "a".repeat(40),
+  };
+  saveDeliveryState(root, base);
+  // 396：2026-11-30T06:00Z 开工，状态文件 mtime 设为 NOW 前 2 小时 → 24 小时内结束，耗时 (NOW-2h) - 开工 = 28h。
+  // 396: started 2026-11-30T06:00Z, state mtime set to 2 hours before NOW → ended within 24 hours, duration (NOW-2h) - start = 28h.
+  saveDeliveryState(root, { ...base, issue: "396", delivery: "396-20261130060000", phase: "ended", phaseResult: "ok" });
+  mtimeOf(root, "396", new Date(NOW_MS - 2 * 3_600_000));
+  // 397：mtime 在 25 小时前 → 不进 24 小时窗口，不进平均值。 / 397: mtime 25 hours ago → outside the 24-hour window, excluded from the average.
+  saveDeliveryState(root, { ...base, issue: "397", delivery: "397-20261128060000", phase: "ended", phaseResult: "failed" });
+  mtimeOf(root, "397", new Date(NOW_MS - 25 * 3_600_000));
+  const events: FailureEvent[] = [
+    { at: new Date(NOW_MS - 25 * 3_600_000).toISOString(), issue: "390", phase: "gate", class: "code", reason: "test or assertion failure" },
+    { at: new Date(NOW_MS - DAY_MS).toISOString(), issue: "391", phase: "gate", class: "transient", reason: "transient error" },
+    { at: new Date(NOW_MS - 3 * 3_600_000).toISOString(), issue: "392", phase: "land", class: "code", reason: "test or assertion failure", notify: "stuck" },
+    { at: new Date(NOW_MS - 2 * 3_600_000).toISOString(), issue: "393", phase: "merge", class: "transient", reason: "transient error" },
+    { at: new Date(NOW_MS - 3_600_000).toISOString(), issue: "394", phase: "gate", class: "code", reason: "test or assertion failure" },
+    { at: new Date(NOW_MS - 25 * 3_600_000).toISOString(), issue: "389", phase: "land", class: "policy", reason: "policy blocking (runPolicy enforce)", notify: "stuck" },
+  ];
+  for (const ev of events) appendEvent(ev, root);
+  writeFileSync(
+    join(root, MERGES_FILE),
+    `${JSON.stringify({ issue: "380", pr: "80", at: new Date(NOW_MS - 25 * 3_600_000).toISOString() })}\n` +
+      `{ 坏的 JSON\n` +
+      `${JSON.stringify({ issue: "390", pr: "88", at: new Date(NOW_MS - 3_600_000).toISOString() })}\n` +
+      `${JSON.stringify({ issue: "381", pr: "81" })}\n`,
+  );
+  writeFileSync(
+    join(root, ".sandcastle/logs/usage.jsonl"),
+    usageLine(new Date(NOW_MS - 2 * DAY_MS).toISOString()) +
+      `{ 坏的 JSON\n` +
+      usageLine(NOW.toISOString(), { models: [{ model: "haiku", input: 10, cacheCreation: 0, cacheRead: 0, output: 5 }] }) +
+      usageLine(NOW.toISOString()),
+  );
+  return root;
+};
+
+describe("collectMetrics", () => {
+  it("从交付状态、events、merges、usage 算出各字段，queued 由 extra 带入（验收标准 1）", () => {
+    const root = seeded();
+    const m = collectMetrics(root, NOW, { queued: ["398", "399"] });
+    expect(m).toEqual({
+      at: NOW.toISOString(),
+      running: [{ issue: "395", phase: "implement" }],
+      queued: ["398", "399"],
+      merged24h: 1,
+      // 24 小时内的四条事件：两条 code、两条 transient（边界上那条算），notify 为 stuck 的只有 392 那条。
+      // The four events within 24 hours: two code and two transient (the one on the boundary counts); only #392's notified stuck.
+      stuck: 1,
+      failuresByClass: { code: 2, transient: 2 },
+      // 只有 396 进窗口：(NOW-2h) - 2026-11-30T06:00Z = 28 小时。 / Only 396 is in the window: (NOW-2h) - 2026-11-30T06:00Z = 28 hours.
+      avgTicketMs: 28 * 3_600_000,
+      tokensToday: 5350 + 15,
+    });
+  });
+
+  it("本地文件全缺：全部按「没有」，不抛错（验收标准 1）", () => {
+    const root = tempDir();
+    expect(collectMetrics(root, NOW)).toEqual({
+      at: NOW.toISOString(),
+      running: [],
+      queued: [],
+      merged24h: 0,
+      stuck: 0,
+      failuresByClass: {},
+      avgTicketMs: undefined,
+      tokensToday: 0,
+    });
+  });
+
+  it("坏行跳过：events / merges / usage 的坏行和缺字段的行不算，好的照读（验收标准 1）", () => {
+    const root = seeded();
+    // 再往三个文件里塞坏行和缺字段的行；断言只少不少——上面那条好记录仍然被读到。
+    // Stuff broken and field-less lines into the three files; assert nothing good is lost — the good record above is still read.
+    writeFileSync(
+      join(root, ".sandcastle/logs/events.jsonl"),
+      `{ 坏的 JSON\n{"at":"2026-11-29T05:00:00.000Z","phase":"gate","class":"oops","reason":"x"}\n`,
+      { flag: "a" },
+    );
+    writeFileSync(join(root, MERGES_FILE), `not json\n{"issue":"382","pr":"82"}\n`, { flag: "a" });
+    writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `not json\n{"phase":"implement"}\n`, { flag: "a" });
+    const m = collectMetrics(root, NOW, { queued: [] });
+    expect(m.merged24h).toBe(1);
+    expect(m.tokensToday).toBe(5350 + 15);
+    expect(m.stuck).toBe(1);
+  });
+
+  it("24 小时边界：恰好 24 小时前的 merge 和事件算，早 1 毫秒的不算（验收标准 3）", () => {
+    const root = tempDir();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    appendMerge(root, { issue: "1", pr: "1", at: iso(NOW_MS - DAY_MS) });
+    appendMerge(root, { issue: "2", pr: "2", at: iso(NOW_MS - DAY_MS - 1) });
+    appendEvent({ at: iso(NOW_MS - DAY_MS), phase: "gate", class: "code", reason: "r", notify: "stuck" }, root);
+    appendEvent({ at: iso(NOW_MS - DAY_MS - 1), phase: "gate", class: "code", reason: "r", notify: "stuck" }, root);
+    const m = collectMetrics(root, NOW);
+    expect(m.merged24h).toBe(1);
+    expect(m.failuresByClass).toEqual({ code: 1 });
+    expect(m.stuck).toBe(1);
+  });
+});
+
+describe("promText", () => {
+  it("sandpipe_ 前缀、计数 gauge、按类别的失败带 class 标签；类别按固定顺序排（验收标准 2）", () => {
+    const m: Metrics = {
+      at: NOW.toISOString(),
+      running: [{ issue: "395", phase: "implement" }, { issue: "396", phase: "review" }],
+      queued: ["398", "399"],
+      merged24h: 2,
+      stuck: 1,
+      failuresByClass: { transient: 1, code: 2 },
+      avgTicketMs: 100_800_000,
+      tokensToday: 5365,
+    };
+    expect(promText(m)).toBe(
+      `# TYPE sandpipe_running gauge
+sandpipe_running{issue="395",phase="implement"} 1
+sandpipe_running{issue="396",phase="review"} 1
+# TYPE sandpipe_queued gauge
+sandpipe_queued{issue="398"} 1
+sandpipe_queued{issue="399"} 1
+# TYPE sandpipe_merged_24h gauge
+sandpipe_merged_24h 2
+# TYPE sandpipe_stuck_24h gauge
+sandpipe_stuck_24h 1
+# TYPE sandpipe_failures_24h gauge
+sandpipe_failures_24h{class="code"} 2
+sandpipe_failures_24h{class="transient"} 1
+# TYPE sandpipe_avg_ticket_ms gauge
+sandpipe_avg_ticket_ms 100800000
+# TYPE sandpipe_tokens_today gauge
+sandpipe_tokens_today 5365
+`,
+    );
+  });
+
+  it("avgTicketMs 没有时不出那一行；标签值里的引号和反斜杠转义", () => {
+    const m: Metrics = {
+      at: NOW.toISOString(),
+      running: [{ issue: "395", phase: 're"view\\' }],
+      queued: [],
+      merged24h: 0,
+      stuck: 0,
+      failuresByClass: {},
+      avgTicketMs: undefined,
+      tokensToday: 0,
+    };
+    const text = promText(m);
+    expect(text).not.toContain("sandpipe_avg_ticket_ms");
+    expect(text).toContain('sandpipe_running{issue="395",phase="re\\"view\\\\"} 1');
+  });
+});
+
+describe("writeMetrics / readMetricsSnapshot", () => {
+  it("写出 metrics.json 和同内容的 metrics.prom，快照读得回（验收标准 2）", () => {
+    const root = tempDir();
+    const m = collectMetrics(seeded(), NOW, { queued: ["398"] });
+    writeMetrics(root, m);
+    expect(JSON.parse(readFileSync(join(root, METRICS_JSON), "utf8"))).toEqual(m);
+    expect(readFileSync(join(root, METRICS_PROM), "utf8")).toBe(promText(m));
+    expect(readMetricsSnapshot(root)).toEqual(m);
+  });
+
+  it("读不回按 undefined：文件缺失或坏 JSON 都不抛（验收标准 2）", () => {
+    const root = tempDir();
+    expect(readMetricsSnapshot(root)).toBeUndefined();
+    writeMetrics(root, collectMetrics(root, NOW));
+    writeFileSync(join(root, METRICS_JSON), "{ 坏的 JSON");
+    expect(readMetricsSnapshot(root)).toBeUndefined();
+  });
+
+  it("写失败只警告、不抛（验收标准 2）", () => {
+    const root = tempDir();
+    // .sandcastle 是普通文件时建不出 logs 目录，两个文件都写不进。 / With .sandcastle a regular file the logs directory can't be created, so neither file can be written.
+    writeFileSync(join(root, ".sandcastle"), "");
+    // vitest 4 里重复 vi.spyOn 不清调用记录，跨用例会累积，先 mockClear 再用 / vitest 4 keeps calls when re-spying the same target; clear first so counts start at zero
+    const warn = vi.spyOn(console, "warn").mockClear().mockImplementation(() => {});
+    expect(() => writeMetrics(root, collectMetrics(root, NOW))).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("英文文案：写失败的警告是英文", () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    writeFileSync(join(root, ".sandcastle"), "");
+    // 同上：先 mockClear，保证 mock.calls[0] 是本用例的英文警告 / Same as above: mockClear so mock.calls[0] is this case's English warning
+    const warn = vi.spyOn(console, "warn").mockClear().mockImplementation(() => {});
+    writeMetrics(root, collectMetrics(root, NOW));
+    expect(warn.mock.calls[0]?.[0]).toContain("metrics");
+    setTermLanguage("zh", {});
+  });
+});
+
+describe("appendMerge", () => {
+  it("追加一行（票号、PR、时间），merged24h 读得到（验收标准 3）", () => {
+    const root = tempDir();
+    const at = NOW.toISOString();
+    appendMerge(root, { issue: "395", pr: "99", at });
+    expect(JSON.parse(readFileSync(join(root, MERGES_FILE), "utf8"))).toEqual({ issue: "395", pr: "99", at });
+    expect(collectMetrics(root, NOW).merged24h).toBe(1);
+    // 再追加一条 25 小时前的：merged24h 只算 24 小时内的。 / Append one from 25 hours ago: merged24h counts only the last 24 hours.
+    appendMerge(root, { issue: "390", pr: "88", at: new Date(NOW_MS - 25 * 3_600_000).toISOString() });
+    expect(collectMetrics(root, NOW).merged24h).toBe(1);
+  });
+
+  it("写失败只警告、不抛（验收标准 3）", () => {
+    const root = tempDir();
+    writeFileSync(join(root, ".sandcastle"), "");
+    // 同上：先 mockClear，appendMerge 的警告次数从零数起 / Same as above: mockClear so appendMerge's warning count starts at zero
+    const warn = vi.spyOn(console, "warn").mockClear().mockImplementation(() => {});
+    expect(() => appendMerge(root, { issue: "395", pr: "99", at: NOW.toISOString() })).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});

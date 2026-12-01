@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { writeJsonAtomic } from "./delivery-state.ts";
+import { verifyBytes } from "./signing.ts";
 // 两个模块已经在互相引值（这里引 delivery-state 的 writeJsonAtomic，那边引本模块的 byCodePoint），DeliveryState
 // 只当类型用，按类型引（编译后擦掉）不给运行时的环再加一条边。 / The two modules already import values from each
 // other (this one takes writeJsonAtomic from delivery-state, that one takes byCodePoint from here); DeliveryState is
@@ -172,7 +173,35 @@ export function checkReasonText(reason: string): string {
     .replace(/^manifest sha256 mismatch: /, t("清单本身的 sha256 不符：", "manifest sha256 mismatch: "))
     .replace(/^manifest missing or unreadable/, t("清单缺失或读不出", "manifest missing or unreadable"))
     .replace(/^file missing: /, t("文件缺失：", "file missing: "))
-    .replace(/^sha256 mismatch: /, t("sha256 不符（文件被改过）：", "sha256 mismatch: "));
+    .replace(/^sha256 mismatch: /, t("sha256 不符（文件被改过）：", "sha256 mismatch: "))
+    // 整句替换：这条 reason 不带路径后缀，只换前缀会把英文尾巴留在中文界面里。
+    // The whole phrase: this reason carries no path suffix, and replacing only the prefix would leave the English tail in the Chinese interface.
+    .replace(/^signature mismatch \(manifest replaced\)/, t("签名不符（清单被换）", "signature mismatch (manifest replaced)"));
+}
+
+/**
+ * 清单签名判定（#410，#375 决定 1A，inspect 用）：交付记录里的 `sig` / `publicKey` 都缺（旧记录没签）是
+ * `"unsigned"`，不算失败；只带一个字段判 `"mismatch"`（旧记录两个都没有，只剩一个只能是记录坏了或被改过，
+ * fail-closed）；否则读清单落盘后的原始字节交给 verifyBytes——验不过或读不出是 `"mismatch"`（清单
+ * 被换）。只看签名，不重算清单内容；不进 verifyArtifactRefs / resumeMergeVerdict（那是合并判断，签名只进
+ * inspect）。
+ * The manifest-signature verdict (#410, #375's decision 1A, for inspect): with both `sig` and `publicKey` absent from
+ * the delivery record (an old unsigned one) it's `"unsigned"`, never a failure; carrying only one of the two is
+ * `"mismatch"` (old records have neither, so a lone field means a broken or tampered record — fail-closed);
+ * otherwise the manifest's raw on-disk bytes go to verifyBytes — a failed verification or an unreadable file is `"mismatch"` (the manifest was
+ * replaced). It checks the signature only, never recomputes the manifest, and deliberately stays out of
+ * verifyArtifactRefs / resumeMergeVerdict (those are merge decisions; the signature feeds inspect alone).
+ */
+export function manifestSignature(manifestPath: string, ref: { sig?: string; publicKey?: string }): "ok" | "unsigned" | "mismatch" {
+  if (ref.sig === undefined && ref.publicKey === undefined) return "unsigned";
+  if (ref.sig === undefined || ref.publicKey === undefined) return "mismatch";
+  let buf: Buffer;
+  try {
+    buf = readFileSync(manifestPath);
+  } catch {
+    return "mismatch";
+  }
+  return verifyBytes(buf, ref.sig, ref.publicKey) ? "ok" : "mismatch";
 }
 
 /**

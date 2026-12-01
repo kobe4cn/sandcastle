@@ -49,7 +49,7 @@ _Avoid_: attempt、重跑、轮次
 _Avoid_: 交付注释、交付评论
 
 **产物清单**:
-一份浏览器验收产物的目录档案：`.sandcastle/artifacts/<票>/<交付>/<尝试>/` 里的 `manifest.json`，记每个文件的相对路径、sha256、字节数和绑定这次交付的 `headSha` / `reviewedSha` / `browserAt`（`src/artifacts.ts`，S08c）。校验值不符或清单缺失算校验失败，但只是证据，不参与任何门槛判定；超过 14 天随日志一起清理。
+一份浏览器验收产物的目录档案：`.sandcastle/artifacts/<票>/<交付>/<尝试>/` 里的 `manifest.json`，记每个文件的相对路径、sha256、字节数和绑定这次交付的 `headSha` / `reviewedSha` / `browserAt`（`src/artifacts.ts`，S08c）。落盘时用本机 ed25519 私钥签名（`~/.config/sandpipe/signing/ed25519.key`，0600、首次自动生成；签名和公钥随交付记录保存，私钥不出本机，`src/signing.ts`，#410），`sandpipe inspect` 靠它区分「文件被改」（逐文件 sha256 不符）和「清单被换」（签名不符）。校验值不符或清单缺失算校验失败，但只是证据，不参与任何门槛判定；超过 14 天随日志一起清理。
 _Avoid_: 验收记录、manifest 文件
 
 **失败事件**:
@@ -59,6 +59,10 @@ _Avoid_: 失败日志、错误事件
 **失败类别**:
 失败事件的八类分类：`code`（代码或断言失败）、`transient`（网络或服务暂时不可用）、`credential`（凭据失效）、`resource`（内存、PID、总时长或预算超限）、`policy`（策略阻断）、`cancelled`（人工取消）、`incomplete`（状态或产物不完整）、`unknown`（无法确定）。分类由纯函数按错误类型、错误文本和 stderr 信号判断，退出码不单独决定类别；判断不了的归 `unknown`。
 _Avoid_: 错误类型、失败标签
+
+**指标文件**:
+控制进程每轮调度后写出的一份流水线状态快照：`.sandcastle/logs/metrics.json`，加一份内容相同的 Prometheus 文本格式 `metrics.prom`（`sandpipe_` 前缀，给 node_exporter 的 textfile collector 读，不开 HTTP 端点）。字段（在跑、队列、最近 24 小时合并数 / stuck 数 / 按类别失败数 / 平均交付耗时、当天 token）全部从本地文件算出，是派生视图不是真相源，缺文件坏行按「没有」；合并记录单独追加写 `merges.jsonl`（`src/metrics.ts`，#374 子票 2）。
+_Avoid_: 监控数据、监控端点
 
 **脱敏**:
 诊断和日志里只说凭据存在、不回显原值；离开流水线的文字（平台上的评论和正文、通知、报错）里已知的敏感值替换成 `***`（`src/redact.ts`，S05a）。doctor 的凭据类检查（如 remote URL 带凭据）detail / fix 只描述形状，不写 URL、用户名或 token 本身；webhook 通知的警告里也不出现 URL。
@@ -83,3 +87,23 @@ _Avoid_: 测试数据库、依赖服务、docker services
 **租户**:
 每张票在共享测试服务里独立的一份数据：PostgreSQL 的库加同名角色、Redis 的 ACL 用户加键前缀。名字由仓库哈希、票号、建租户时的 UTC 时间戳和随机后缀生成（`sp_` 开头，`src/services.ts`，S07a、ADR 0011），main 兜底检查的票号记 `main`；凭据只在控制进程内存里。租户在每次 build / rebase / main 兜底检查建沙箱之前创建（`src/sandbox/services.ts` 的 `createTenants`，S07c、#316），连接串并进沙箱 env（项目 env 后并、可覆盖），名字记进交付状态的 `services` 字段（main 兜底检查不写、rebase 追加）；创建中途任何一步失败时按已完成的步骤逆序回滚，正在失败的那个服务的租户也计入（pg 的角色建好、后续语句失败时它还不在列表里），错误写明失败的服务与步骤（S07d、#317）；交付结束删除（单个失败只警告），shared 模式的残留随共享容器在进程退出时消失；服务配成 `perTicket` 时（S07e、#318）租户落在自己的容器里——host 是容器名，交付结束时整个容器删除，异常退出的残留按 `sandpipe.expires` 由下次启动和 gc 回收。
 _Avoid_: 命名空间、schema
+
+**威胁模型**:
+系统梳理「保护哪些资产、防哪些攻击者、每条边界靠什么机制、哪些不承诺」的文档（ADR 0012 决定，`docs/security` 中英两份给用户看）。资产包括凭据、宿主机仓库的写权限、其他票的代码和测试数据、验收产物；攻击者按恶意票内容、被注入的依赖、被诱导的 agent 三类算；明确不承诺强多租户。
+_Avoid_: 安全说明、安全清单
+
+**隔离边界**:
+威胁模型里的一条具体承诺：某个资产在某类攻击者面前由什么机制保护（跨票文件、跨票数据库、宿主网络、凭据不外泄、受保护路径、产物清单），对应配置项（`runPolicy.mounts` / `network` / `credentials`、`protectedPaths`、可信作者）和验证方式。加宽或收窄一条边界是改 ADR 0012 的决定，不只是局部配置问题。
+_Avoid_: 沙箱边界（那指决定边界的受保护代码，ADR 0008）、安全边界
+
+**隔离探针**:
+在真容器里验证隔离边界的测试（#412 起，`test/probes/`）：按生产口径起临时仓库、两张票的 worktree、沙箱和服务容器，断言边界真的挡住跨票访问。默认 `npx vitest run`（含 CI）整组跳过、不调 podman，人在装了 Podman 的宿主机上设 `SANDPIPE_PROBES=1` 实跑（步骤见 `docs/internal/e2e-plan.md`「P. 隔离探针」）。已覆盖跨票文件、跨票数据库、宿主网络、凭据（env / 文件 / 进程参数）四条边界，其余边界陆续补。
+_Avoid_: e2e、渗透测试
+
+**范围**:
+多人同仓库并行时每个控制进程只处理的那部分票（#370、ADR 0014）：`label:<标签名>` 写法，逗号分隔多项表示「且」。来源每人本地设——`.sandcastle/.env` 的 `SANDCASTLE_SCOPE`（不提交）或 `sandpipe run --scope`（命令行优先），不写进提交的配置；共享配置只放 `scope.required` 团队规则（没设范围就拒绝启动）。范围外的票完全不碰（不 prep、不评论、不加减标签），main-broken、flaky 这类仓库级票不受限制；没设范围时行为和单人使用一样（`src/scope.ts`）。
+_Avoid_: 过滤器、分区（partition）
+
+**认领**:
+范围重叠的多台机器抢同一张票时的互斥（#370、ADR 0014）：控制进程开工前（prep 前、实现 start 前、恢复 merging 前）以宿主机身份在票上发一条带隐藏标记 `<!-- sandcastle:claim by=<认领者> at=<时间> -->` 的评论，重读后最早一条有效认领（可信作者发的、同一认领者后面没有释放、没过期——单票时长上限加 30 分钟，无心跳）不是自己的就放弃并补发释放；结束时（实现结束、prep 各出口）发 `<!-- sandcastle:release by=<认领者> -->`。认领者 = 主机名 + 仓库绝对路径 sha256 前 8 位，不带 pid，同一台机器同一个 clone 重启后还认得是自己的；只在设了范围时认领，agent 身份写的不算（`src/claim.ts`）；持有方的认领过期后，别的控制进程认领即接手：评论写明接手了谁、何时认领，并附对方的 release 标记，接手的机器从远端票分支续跑、不重开 PR（#404）。
+_Avoid_: 锁（跨机器不靠运行锁，`src/lease.ts` 只管本机）、指派

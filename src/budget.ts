@@ -1,15 +1,16 @@
-// 花费上限（#61 之一，#151、#152）：单票累计和当天合计的 token 口径，以及单票超限的报错。
+// 花费上限（#61 之一，#151、#152）：单票累计和当天合计的 token 口径、单票超限的报错，以及会话开始前的检查 spendGate（#373 从 main.ts 的 runAgent 抽出）。
 // 口径是 #61 决定评论定的：只按 token（别家档案的记录没有 costUSD，按金额算等于不计费）；
 // 四项相加（输入、缓存写、缓存读、输出——缓存读往往比其他几项大一个数量级，上限要按这个口径设）；
 // 算这张票在 usage.jsonl 里的全部记录（各阶段、各次运行、limited 的都算），重启后照样有效。
 // 当天合计（#152）按运行机器的本地日期筛当天的记录，超限时暂停开新会话、本地 0 点后恢复。
-// Spend caps (#61 part 1, #151, #152): how tokens are counted, per ticket cumulatively and per day, plus the per-ticket over-cap error.
+// Spend caps (#61 part 1, #151, #152): how tokens are counted, per ticket cumulatively and per day; the per-ticket over-cap error; and spendGate, the pre-session check (extracted from runAgent in main.ts for #373).
 // The counting follows #61's decision comment: tokens only (other vendors' records carry no costUSD, so a money cap would bill nothing);
 // four fields summed (input, cache write, cache read, output — cache reads are often an order of magnitude larger, so set the cap with this in mind);
 // every record of this ticket in usage.jsonl counts (all phases, all runs, limited ones included), so it survives restarts.
 // The day total (#152) picks the current day's records by the running machine's local date; over the cap new sessions pause and resume after local midnight.
 
-import type { UsageRecord } from "./models.ts";
+import { formatK, type UsageRecord } from "./models.ts";
+import { t } from "./term.ts";
 
 /**
  * 一条记录折算成 token：有 `models`（含子代理的各模型合计）就取它，没有（老记录、或没拿到 result 行）退回主行的四项之和。
@@ -73,5 +74,53 @@ export class BudgetExceeded extends Error {
     this.name = "BudgetExceeded";
     this.used = used;
     this.limit = limit;
+  }
+}
+
+/**
+ * 会话开始前的花费上限检查（#373 从 main.ts 的 runAgent 抽出，行为不变）：用量记录、上限、时钟、sleepUntil、日志都由调用方注入，
+ * 假时钟和假用量能把「单票超限」「每天超限睡到本地 0 点」两个场景真正跑一遍（main.ts 有顶层副作用，测试不 import 它）。
+ * 顺序：先每天上限、后单票上限——睡到本地 0 点醒来后，单票检查读到的才是醒来后的用量（每次都重新调 records() / now()，不取睡前快照）。
+ * 每天上限不抛错：睡过去再开；单票上限抛 BudgetExceeded 给调用方——implement / review 等走落地的失败分支、prep 走自己的 catch，都打 stuck。
+ * 会话中途超出不打断，下一个会话才停；rebase、re-review 也走这里，同样受检。
+ * The pre-session spend-cap check (extracted from runAgent in main.ts for #373, behavior unchanged): usage records, caps, clock, sleepUntil and logging are all injected by the caller,
+ * so a fake clock and fake usage can actually run the "per-ticket over cap" and "day cap sleeps to local midnight" scenarios (main.ts has top-level side effects; tests don't import it).
+ * Order: day cap first, per-ticket second — after sleeping to local midnight the per-ticket check reads the post-wake spend (records() / now() are called fresh every time, never a pre-sleep snapshot).
+ * The day cap never throws: sleep through it and start; the per-ticket cap throws BudgetExceeded to the caller — implement / review etc. take the landing's failure branch, prep its own catch, both marking the ticket stuck.
+ * A session already running is never cut short; the next one just doesn't start. Rebase and re-review go through here too and are checked the same way.
+ */
+export async function spendGate(
+  issue: string,
+  deps: {
+    records(): UsageRecord[];
+    caps: { ticketTokens?: number; dayTokens?: number };
+    now(): Date;
+    sleepUntil(ms: number): Promise<void>;
+    log(s: string): void;
+  },
+): Promise<void> {
+  // 当天合计上限（#152）：放在单票检查之前——睡到本地 0 点醒来后，单票检查读到的才是醒来后的用量（0 点后别的票新开的会话已在 usage.jsonl 里）。
+  // 等的时候这张票占着空位（#61 决定 5 接受的代价）；正在跑的其他会话照常做完。
+  // The day total cap (#152): ahead of the per-ticket check — after sleeping to local midnight, the per-ticket check reads the post-midnight spend (sessions other tickets opened after midnight are already in usage.jsonl).
+  // While waiting this ticket holds its slot (the accepted cost of #61 decision 5); other sessions already running finish normally.
+  const dayLimit = deps.caps.dayTokens;
+  if (dayLimit !== undefined) {
+    for (let used = daySpend(deps.records(), deps.now()); used >= dayLimit; used = daySpend(deps.records(), deps.now())) {
+      const next = nextLocalMidnight(deps.now());
+      deps.log(t(
+        `  ⏸ 当天 token 合计已到上限：已用 ${formatK(used)} / 上限 ${formatK(dayLimit)}，本地 0 点（${new Date(next).toLocaleString()}）后恢复，先不开这个会话`,
+        `  ⏸ Today's token total is over the day cap: used ${formatK(used)} / cap ${formatK(dayLimit)}, resuming after local midnight (${new Date(next).toLocaleString()}); holding this session`,
+      ));
+      await deps.sleepUntil(next);
+    }
+  }
+  // 单票花费上限（#151）：开每个会话之前先算这张票已经用掉的 token（它的全部记录，各阶段、各次运行、limited 的都算），
+  // 已用 ≥ 上限就不开这个会话，BudgetExceeded 抛给调用方。
+  // Per-ticket spend cap (#151): before each session starts, sum what this ticket has already spent (all its records — every phase, every run, limited ones included);
+  // at or over the cap the session doesn't open and BudgetExceeded goes to the caller.
+  const cap = deps.caps.ticketTokens;
+  if (cap !== undefined) {
+    const used = ticketSpend(deps.records().filter((r) => r.issue === issue));
+    if (used >= cap) throw new BudgetExceeded(used, cap);
   }
 }

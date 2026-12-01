@@ -148,9 +148,33 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
     expect(forge.prChecks!("13", true)).toEqual([]);
     expect(calls).toEqual([
-      ["pr", "checks", "13", "--json", "name,bucket,link"],
-      ["pr", "checks", "13", "--json", "name,bucket,link", "--required"],
+      ["pr", "checks", "13", "--json", "name,bucket,link,description"],
+      ["pr", "checks", "13", "--json", "name,bucket,link,description", "--required"],
     ]);
+  });
+
+  it("prChecks：description 透传；fail 且没有 description 时用 check-run annotations 补，调用抛错或结果为空时忽略（#392）", () => {
+    const row = { name: "ci", bucket: "fail", link: "https://github.com/o/r/actions/runs/11/job/22" };
+    const note = "The job was not started because recent account payments have failed or your spending limit needs to be increased";
+    // gh pr checks 已经带了 description：原样透传，不调 annotations
+    const plain = fakeGh(JSON.stringify([{ ...row, description: note }]));
+    expect(plain.forge.prChecks!("13", false)).toEqual([{ name: "ci", state: "fail", link: row.link, description: note }]);
+    expect(plain.calls).toEqual([["pr", "checks", "13", "--json", "name,bucket,link,description"]]);
+    // description 为空：用链接里的 job id（就是 check-run id）调 annotations 补原文
+    const filled = fakeGh(JSON.stringify([row]), note);
+    expect(filled.forge.prChecks!("13", false)).toEqual([{ name: "ci", state: "fail", link: row.link, description: note }]);
+    expect(filled.calls[1]).toEqual(["api", "repos/{owner}/{repo}/check-runs/22/annotations", "--jq", '[.[].message] | join("\\n")']);
+    // annotations 结果为空（--jq 的 join 输出空串）：不带 description 照常返回
+    expect(fakeGh(JSON.stringify([row]), "\n").forge.prChecks!("13", false)).toEqual([{ name: "ci", state: "fail", link: row.link }]);
+    // annotations 抛错：忽略、不抛、state 不变（每轮轮询都会调，抛出去会被 merge-checks 吞成 pending）
+    let apiFails = false;
+    const flaky = githubForge((args) => {
+      if (apiFails && args[0] === "api") throw Object.assign(new Error("gh"), { stderr: "HTTP 500" });
+      return args[0] === "pr" ? JSON.stringify([row]) : note;
+    });
+    expect(flaky.prChecks!("13", false)).toEqual([{ name: "ci", state: "fail", link: row.link, description: note }]);
+    apiFails = true;
+    expect(flaky.prChecks!("13", false)).toEqual([{ name: "ci", state: "fail", link: row.link }]);
   });
 
   it("prChecks：没有检查返回 []，退出码 8 带 stdout 照常解析，其他错误照旧抛出", () => {

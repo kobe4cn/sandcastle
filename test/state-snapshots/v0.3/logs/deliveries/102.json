@@ -1,0 +1,16 @@
+{
+ "repo": "/home/dev/proj",
+ "issue": "102",
+ "delivery": "102-20260930090000",
+ "attempt": 1,
+ "phase": "ended",
+ "phaseResult": "ok",
+ "attempts": 1,
+ "baseSha": "0e9d8c7b6a5f4e3d2c1b0a9988776655443322110f",
+ "headSha": "1f0a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4",
+ "pr": {
+  "id": "911",
+  "state": "merged"
+ },
+ "futureField": "written by a newer version; readers must ignore unknown fields"
+}
