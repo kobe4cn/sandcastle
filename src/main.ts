@@ -82,7 +82,7 @@
 
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
@@ -148,6 +148,7 @@ import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
+import { claimDecision, claimMarker, claimant, claimTtlMs, releaseMarker } from "./claim.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -2558,6 +2559,67 @@ async function pushIfAhead(issue: Issue) {
   if (ahead.ok && Number(ahead.out) > 0) await pushBranch(issue);
 }
 
+// 认领（#370、ADR 0014）：范围重叠的两台机器同时看上同一张票时，靠票上的认领评论保证只有一台开工。
+// 只在设了范围时启用（ADR 0014），没设范围时单人使用、行为不变。认领者不带 pid（claim.ts），
+// 同一台机器同一个 clone 重启后还认得是自己的。过期时长 = 单票时长上限 + 30 分钟，过期接手归 #404。
+// Claims (#370, ADR 0014): when two machines with overlapping scopes go for the same ticket, a claim comment on it makes
+// sure only one starts. Enabled only with a scope set (ADR 0014); a single user without a scope keeps the old behavior.
+// The claimant carries no pid (claim.ts), so the same machine, same clone still recognises its own claim after a restart.
+// TTL = the per-ticket cap + 30 minutes; taking over an expired claim is #404.
+const CLAIMANT = claimant(hostname(), resolve(process.cwd()));
+const CLAIM_TTL_MS = claimTtlMs(TIMEOUTS.ticketS);
+const claimed = new Set<string>();
+
+/**
+ * 开工前认领（#370、ADR 0014）：发认领评论后重读全部评论，最早一条有效认领是别人的就放弃这张票、
+ * 并按 ADR 0014 补发一条自己的释放（输了不释放会把坑占到 TTL 过期）。没设范围时不认领；本进程已持有的直接放行；
+ * 任一步出错都按放弃处理（fail-closed：取不到评论时不能放行开工）。quiet 压掉「已被认领」日志（恢复 merging 的循环每轮都跑）。
+ * Claim before starting (#370, ADR 0014): post the claim comment, re-read all comments, and give up on the ticket when the
+ * earliest live claim is someone else's — posting a release of one's own per ADR 0014 (losing without releasing would squat
+ * on the ticket until the TTL passes). No claiming without a scope; tickets this process already holds pass straight through;
+ * any step failing counts as giving up (fail-closed: unreadable comments must not admit work). quiet silences the taken log
+ * (the merging-resume loop runs every pass).
+ */
+function claimTicket(id: string, quiet = false): boolean {
+  if (SCOPE === undefined) return true;
+  if (claimed.has(id)) return true;
+  const r = attempt((): boolean => {
+    forge.commentIssue(id, `${claimMarker(CLAIMANT, new Date().toISOString())}\n\n${M.claimed}`);
+    const bodies = forge.issueComments(id).filter((c) => isTrustedAuthor(c.author)).map((c) => c.body);
+    const decision = claimDecision(bodies, CLAIMANT, Date.now(), CLAIM_TTL_MS);
+    if (decision.kind === "taken") {
+      if (!quiet) console.log(M.claimTaken(id, decision.by));
+      forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`);
+      return false;
+    }
+    claimed.add(id);
+    return true;
+  });
+  if (!r.ok) {
+    console.warn(t(`  ⚠ #${id} 认领没发成，本轮跳过：`, `  ⚠ #${id}: couldn't post the claim; skipping this pass: `) + r.out.slice(0, 200));
+    return false;
+  }
+  return r.value;
+}
+
+/**
+ * 结束时释放认领（#370、ADR 0014）：所有出口都要释放——实现结束（start 的 finally）、prep 结束（含拆票、stuck、
+ * 限额 / 认证 break 这些不开工的出口）。没设范围、或本进程没持有这张票时什么都不做；票已关闭就不发评论（人已收尾，
+ * 留着只会打扰）；失败只警告，不影响票本身的出口。
+ * Release the claim on the way out (#370, ADR 0014): every exit releases — the implementation's end (start's finally) and
+ * prep's end (including the split / stuck / limit / auth exits that never start work). Nothing happens without a scope or
+ * when this process doesn't hold the ticket; a closed ticket gets no comment (a human already wrapped it up — a leftover
+ * would only be noise); failures only warn and never disturb the ticket's own exit.
+ */
+function releaseTicket(id: string): void {
+  if (SCOPE === undefined || !claimed.has(id)) return;
+  claimed.delete(id);
+  if (issueClosed(id)) return;
+  const r = attempt(() => forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`));
+  if (r.ok) console.log(t(`  ○ #${id} 已释放认领`, `  ○ #${id}: claim released`));
+  else console.warn(t(`  ⚠ #${id} 释放认领的评论没发出去：`, `  ⚠ #${id}: couldn't post the claim-release comment: `) + r.out.slice(0, 200));
+}
+
 /**
  * issue 已关闭（人在运行中途合并了 PR、或手动关了票）。查不到时当作没关。
  * The issue is closed (a human merged the PR or closed the ticket mid-run). Treated as open when the lookup fails.
@@ -3680,7 +3742,10 @@ function onAuthCapped() {
  * 一张票独立跑完 build → 落地，做完就让出空位，不等同批的其他票。
  * One ticket runs build → land on its own and frees its slot when done, without waiting for others in the same batch.
  */
-function start(issue: Issue, resume = false) {
+function start(issue: Issue, resume = false, quiet = false): boolean {
+  // 开工前认领（#370、ADR 0014）：恢复 merging 的 resume 也一样要认领。被别人认领时返回 false，这张票本轮不开工。
+  // Claim before starting (#370, ADR 0014): resuming a merge claims too. Someone else's claim returns false and the ticket doesn't start this pass.
+  if (!claimTicket(issue.id, quiet)) return false;
   running.set(issue.id, issue);
   // 取消控制器随票建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
   // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
@@ -3772,12 +3837,18 @@ function start(issue: Issue, resume = false) {
       console.error(t(`  ✗ #${issue.id} 出错：`, `  ✗ #${issue.id} error: `) + errorLine(e));
     })
     .finally(() => {
+      // 结束释放认领（#370、ADR 0014）：同步、不 await，在锁外执行也没问题（prep 持的宿主机锁这时已让出）。
+      // Release the claim on the way out (#370, ADR 0014): synchronous, never awaited — safe even outside the host lock (prep's lock is already released by now).
+      releaseTicket(issue.id);
       running.delete(issue.id);
       // 取消控制器随票清掉（S10c，#280）：map 不留已结束票的条目。 / Drop the cancel controller with the ticket (S10c, #280): the map keeps no entry for a finished ticket.
       cancels.delete(issue.id);
       console.log(t(`  ⇢ #${issue.id} 让出空位（还有 ${running.size} 张在做）`, `  ⇢ #${issue.id} freed its slot (${running.size} still running)`));
       signalSlotFreed();
     });
+  // 认领成功即算开工：后面的 build / 落地都在上面的异步链里各自兜错，不会抛到这里。
+  // A successful claim counts as started: build / landing above guard their own errors inside the async chain and never throw here.
+  return true;
 }
 
 /**
@@ -3868,6 +3939,12 @@ async function schedule(): Promise<ScheduleResult> {
       continue;
     }
     if (prepTried.get(issue.number) === issue.updatedAt) continue;
+    // 开工前认领（#370、ADR 0014）：被别人认领的票本轮不 prep、也不写 prepTried（这张票本进程没动过）。
+    // 认领到下面 runAgent 之间不能再出现别的 continue，否则认领了不跑、白占一张。
+    // Claim before prepping (#370, ADR 0014): a ticket claimed by someone else is neither prepped nor recorded in
+    // prepTried this pass (this process never touched it). No other continue may appear between the claim and runAgent
+    // below, or the ticket would be held without being worked on.
+    if (!claimTicket(String(issue.number))) continue;
     console.log(`Prep #${issue.number}: ${issue.title}`);
     try {
       // 丢弃的数组：prep 用量落地时从 usage.jsonl 读回（可能是上一次进程跑的）。 / Discarded array: prep usage is read back from usage.jsonl on landing (it may have run in an earlier process).
@@ -3949,6 +4026,12 @@ async function schedule(): Promise<ScheduleResult> {
         console.error(t(`  ✗ prep #${issue.number} 出错：`, `  ✗ prep #${issue.number} error: `) + errorLine(e) + t(`（详情见 ${ERROR_LOG}）`, ` (details in ${ERROR_LOG})`));
       }
     } finally {
+      // prep 结束释放认领（#370、ADR 0014）：放 finally 才能覆盖所有出口——正常结束、拆票、stuck（花费 / 时长超限）、
+      // 限额 break、认证失效 break 和普通错误，都先释放再离开。放在 endorseSplitChildren 之前：背书抛错也不把认领带出去。
+      // Release the claim when prep ends (#370, ADR 0014): only a finally covers every exit — normal end, splitting,
+      // stuck (spend / time cap), the limit break, the auth break and ordinary errors all release before leaving.
+      // Before endorseSplitChildren so an endorsement error can't carry the claim out of the loop.
+      releaseTicket(String(issue.number));
       // prep 会话结束后给拆出的子票背书（#198，endorseSplitChildren）。放 finally 而不是 catch 之后：
       // catch 里撞用量限额和认证失效的两个分支会 break，跳过循环体后面的代码，这时子票可能已经开好，
       // 背书就漏了；finally 在 break 之前执行。
@@ -3968,7 +4051,11 @@ async function schedule(): Promise<ScheduleResult> {
   // pr-open, or the previous resume was interrupted before the label came off, #119); it takes the forced-rebase path.
   for (const issue of listIssues([LABEL.picked, LABEL.merging], [LABEL.prOpen, LABEL.stuck]).sort(byUrgency)) {
     if (!allowed(issue.number) || running.has(String(issue.number))) continue;
-    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true);
+    // 恢复 merging 同样要认领（#370）：resume 跳过认领是 f9f96e5 旧实现的漏洞。这个循环每轮都跑，
+    // 传 quiet 压掉「已被认领」日志，免得每轮刷屏。
+    // Resuming a merge claims too (#370): skipping the claim on resume was the old f9f96e5 implementation's flaw.
+    // This loop runs every pass, so quiet is passed to keep the taken log from spamming every round.
+    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true, true);
   }
 
   // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选
@@ -3997,11 +4084,16 @@ async function schedule(): Promise<ScheduleResult> {
     if (split.length > 0) console.log(t(`拆出了子票 ${children.join("、")}，马上 prep。`, `Split off ${children.join(", ")}; prepping them now.`));
     return { started: 0, split: split.length > 0 && prepLimitedUntil === undefined, prepLimitedUntil };
   }
+  let started = 0;
   for (const issue of issues) {
+    // 认领成功才打「开工」日志、才数进 started（#370）：被别人认领的票本轮不开工，留给认领它的那台。
+    // The start log and the started count come only after a successful claim (#370): a ticket claimed by someone else
+    // doesn't start this pass and stays with whoever claimed it.
+    if (!start(issue)) continue;
     console.log(`  ${t("开工", "Starting")} #${issue.id}: ${issue.title} → ${issue.branch}`);
-    start(issue);
+    started += 1;
   }
-  return { started: issues.length, split: false, prepLimitedUntil };
+  return { started, split: false, prepLimitedUntil };
 }
 
 /**
