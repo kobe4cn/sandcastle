@@ -17,7 +17,7 @@
     - 有网页界面时，PROJECT.md 要有「浏览器验收」，dev server 要的变量也要在 `isolation.env` 里（用独立的库），写法见 [config 的「浏览器验收」](config.zh-CN.md#浏览器验收)；没有这一节 `sandpipe doctor` 会警告；onboard 拼不全时会把缺的信息列进缺口清单。沙箱镜像不管有没有网页界面都装了浏览器，后来加前端只需补这一节
     - 有网页界面时，把浏览器 e2e 接进合并门槛：装 `@playwright/test`，用 Playwright 配置里的 `webServer` 在门槛内起 dev server，e2e 命令接进 `gate.script`，依赖的服务写进 `gate.services`，步骤见 [config 的「浏览器验收」](config.zh-CN.md#浏览器验收)；没接上时 `sandpipe doctor` 的「浏览器 e2e」一项会提示
   - `gate.script` 就是你愿意据此合并的门槛；有迁移时考虑配 `integrity`
-  - 保持 onboard 生成的 `autoMerge: false`、`maxParallel: 1`、`runPolicy: { mode: "enforce", credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } } }`（gate 的空清单让门槛拿不到 forge token 和 `.env` 的其他键；deny 让 review / re-review 也拿不到 forge token——票内容由编排器读好注入、代拍板评论由编排器代发，回滚就是删掉 deny；测试要用的键自己加）
+  - 保持 onboard 生成的 `autoMerge: false`、`maxParallel: 1`、`runPolicy: { mode: "enforce", mounts: { mode: "minimal" }, network: { mode: "internal" }, credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } } }`（挂载收窄、网络隔离——要从宿主机 `.env` 读服务地址的项目网络留 `default`，配置里的注释写了怎么改；gate 的空清单让门槛拿不到 forge token 和 `.env` 的其他键；deny 让 review / re-review 也拿不到 forge token——票内容由编排器读好注入、代拍板评论由编排器代发，回滚就是删掉 deny；测试要用的键自己加）
 - [ ] `cp .sandcastle/.env.example .sandcastle/.env`，填好流水线用的 token（`CLAUDE_CODE_OAUTH_TOKEN`，`claude setup-token` 生成，或 `ANTHROPIC_API_KEY`；GitLab 上还要填 `GITLAB_TOKEN`——个人或项目访问令牌，要 `api` scope、对项目至少 Developer）；流水线只用这里面的 token，与本机 Claude Code 登录无关
 - [ ] 跑 `sandpipe doctor --fix` 建镜像（第一次要几分钟）
 

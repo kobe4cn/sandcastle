@@ -67,7 +67,7 @@ Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exit
 SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are processed
 ```
 
-New projects only open PRs by default and don't auto-merge (`autoMerge: false`), one ticket at a time, with the sandbox in enforce mode (see the next section). Follow [docs/onboarding-checklist.md](docs/onboarding-checklist.md) through a canary ticket and real small tickets, and loosen the limits once you're confident.
+New projects only open PRs by default and don't auto-merge (`autoMerge: false`), one ticket at a time, with the sandbox in enforce mode and the mounts and network tightened by default (see the next section). Follow [docs/onboarding-checklist.md](docs/onboarding-checklist.md) through a canary ticket and real small tickets, and loosen the limits once you're confident.
 
 Auto-merge requires both the gate and the checks on the PR to pass. If your CI covers things the gate doesn't, consider adding them to `gate.script`; if your CI is unreliable, set `mergeRequires: { checks: "none" }` (see [docs/config.md](docs/config.md)).
 
@@ -81,9 +81,13 @@ Auto-merge requires both the gate and the checks on the PR to pass. If your CI c
 - **Network**: `network.mode: "internal"` lets containers reach only allowlisted hosts (model APIs, forges, common package registries) through an egress proxy.
 - **Credentials**: `credentials.allow` hands out keys per stage, injected over stdin and never on a command line; logs, notifications and forge comments are redacted.
 
-`mode: "compat"` (the default when unset) never blocks; under `mode: "enforce"` a configured item the current sandbox provider doesn't support or hasn't verified refuses to start. Newly onboarded projects default to `enforce`, and the gate gets neither the forge token nor the other `.env` keys (`credentials.allow.gate: []`); add the keys your tests need to the list. `sandpipe doctor` lists each item's effective value and status.
+`mode: "compat"` (the default when unset) never blocks; under `mode: "enforce"` a configured item the current sandbox provider doesn't support or hasn't verified refuses to start. Newly onboarded projects default to `enforce` with `minimal` mounts and an `internal` network (a project that reads service addresses from the host's `.env` keeps `default` for the network, with a note in the config explaining how to change it), and the gate gets neither the forge token nor the other `.env` keys (`credentials.allow.gate: []`); add the keys your tests need to the list. `sandpipe doctor` lists each item's effective value and status.
 
 If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up where it left off: the delivery marker on the issue is the source of truth, an open PR is reused rather than reopened, a reviewed commit that hasn't changed goes straight to the gate, and a changed one is reviewed again.
+
+## Security
+
+The sandbox policy above is one layer of the security model. It spells out what's protected (credentials, write access to the host repository, other tickets' code and databases), which attackers are assumed (malicious ticket text, injected dependencies, a steered agent), which boundary is enforced by which mechanism and config option, and how each is verified today — and, just as important, what is **not** promised: all tickets share one Podman host kernel and runtime user, so strong multi-tenancy, container escape, kernel vulnerabilities and side channels are out of scope. See [docs/security.md](docs/security.md).
 
 ## Generated files
 
