@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { SANDBOX_WORKSPACE, type MountSpec } from "../../src/sandbox/mounts.ts";
-import { resetEgressForTest } from "../../src/sandbox/network.ts";
+import { type NetworkMode, resetEgressForTest } from "../../src/sandbox/network.ts";
 import { limitedPodman, trackContainer } from "../../src/sandbox/podman.ts";
 import { type RunningServices, podmanRun, resetServicesForTest } from "../../src/sandbox/services.ts";
 
@@ -134,14 +134,41 @@ export interface ProbeBox {
  * the services' DNS names). The call mirrors test/sandbox-podman.test.ts — upstream's provider type omits create, so
  * assert the create-bearing shape before calling.
  */
-export async function openBox(worktreePath: string, o: { hostRepoPath: string; env?: Record<string, string>; network?: string }): Promise<ProbeBox> {
-  const provider = limitedPodman({ imageName: probeImage(), mountsMode: "minimal", serviceNetwork: o.network });
+export async function openBox(
+  worktreePath: string,
+  o: { hostRepoPath: string; env?: Record<string, string>; network?: string; networkMode?: NetworkMode; mounts?: MountSpec[] },
+): Promise<ProbeBox> {
+  const provider = limitedPodman({
+    imageName: probeImage(),
+    mountsMode: "minimal",
+    serviceNetwork: o.network,
+    // P3/P4 用 internal 档（#424）：和生产同一条路——limitedPodman 自己 ensureEgress、上 proxyEnv、接 internal 网络。
+    // P3/P4 use the internal mode (#424): the same path as production — limitedPodman itself ensures the egress proxy, adds proxyEnv and joins the internal network.
+    ...(o.networkMode ? { networkMode: o.networkMode } : {}),
+  });
   return (provider as unknown as { create: (co: BindMountCreateOptions) => Promise<ProbeBox> }).create({
     hostRepoPath: o.hostRepoPath,
     worktreePath,
-    mounts: upstreamMounts(o.hostRepoPath, worktreePath),
+    // prep 场景（head 模式）显式给 mounts（仓库根 + .git）：不传就用 worktree 的上游清单。
+    // The prep case (head mode) passes mounts explicitly (repo root + .git); without it the worktree's upstream list is used.
+    mounts: o.mounts ?? upstreamMounts(o.hostRepoPath, worktreePath),
     env: o.env ?? {},
   });
+}
+
+/**
+ * 把 agentFor 拼的会话命令尾部的 `claude …` 换成占位命令（P4 探针用）：前面的 stdin 凭据行 read/export、cat 管道
+ * 和 env 前缀一字不动，生产路径「凭据经 stdin 读入、export 后 exec」保持原样，换掉的只是最后 exec 的程序（sleep），
+ * 这样 /proc 里扫到的就是这条真路径产生的进程。
+ * Swap the trailing `claude …` of an agentFor-built session command for a placeholder (used by the P4 probe): everything ahead —
+ * the stdin credential read/export, the cat pipe and the env prefix — stays byte-for-byte, so the production path (credentials
+ * read from stdin, exported, then exec'd) is unchanged and only the final exec'd program (sleep) differs; what /proc then shows
+ * is exactly what that real path produces.
+ */
+export function swapClaudeTail(command: string, replacement: string): string {
+  const at = command.indexOf("claude --settings ");
+  if (at < 0) throw new Error(`swapClaudeTail：命令里找不到「claude --settings」尾巴：${command.slice(0, 80)}`);
+  return `${command.slice(0, at)}${replacement}`;
 }
 
 /**

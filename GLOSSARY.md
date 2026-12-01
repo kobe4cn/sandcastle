@@ -93,5 +93,5 @@ _Avoid_: 安全说明、安全清单
 _Avoid_: 沙箱边界（那指决定边界的受保护代码，ADR 0008）、安全边界
 
 **隔离探针**:
-在真容器里验证隔离边界的测试（#412 起，`test/probes/`）：按生产口径起临时仓库、两张票的 worktree、沙箱和服务容器，断言边界真的挡住跨票访问。默认 `npx vitest run`（含 CI）整组跳过、不调 podman，人在装了 Podman 的宿主机上设 `SANDPIPE_PROBES=1` 实跑（步骤见 `docs/internal/e2e-plan.md`「P. 隔离探针」）。已覆盖跨票文件、跨票数据库两条边界，其余边界陆续补。
+在真容器里验证隔离边界的测试（#412 起，`test/probes/`）：按生产口径起临时仓库、两张票的 worktree、沙箱和服务容器，断言边界真的挡住跨票访问。默认 `npx vitest run`（含 CI）整组跳过、不调 podman，人在装了 Podman 的宿主机上设 `SANDPIPE_PROBES=1` 实跑（步骤见 `docs/internal/e2e-plan.md`「P. 隔离探针」）。已覆盖跨票文件、跨票数据库、宿主网络、凭据（env / 文件 / 进程参数）四条边界，其余边界陆续补。
 _Avoid_: e2e、渗透测试
