@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { messages, type Messages } from "./i18n.ts";
@@ -933,15 +933,19 @@ export function recordUsage(
 
 /**
  * 从 .sandcastle/logs/usage.jsonl 读回全部票的全部用量记录，按文件顺序即时间顺序（当天合计 #152 在它上面筛）。
- * 文件不存在返回空数组；坏行和并发写入时写了一半的末行跳过。
+ * 文件不存在返回空数组；坏行和并发写入时写了一半的末行跳过。传 root 时读它下面的同名文件（usage 命令用，#390）。
  * Read every ticket's usage records back from .sandcastle/logs/usage.jsonl, in file order, i.e. time order (the day total #152 filters on this).
  * A missing file gives an empty array; broken lines and a half-written last line from concurrent writers are skipped.
+ * With root the same file under it is read instead (for the usage command, #390).
  */
-export function readAllUsage(): UsageRecord[] {
-  if (!existsSync(USAGE_LOG)) return [];
+export function readAllUsage(root?: string): UsageRecord[] {
+  // 传 root 时读它下面的 usage.jsonl（usage 命令在任意目录跑，root 默认是 process.cwd）；不传时行为不变。
+  // With root the log is read under it (the usage command runs from any directory, root defaulting to process.cwd); without it nothing changes.
+  const log = root === undefined ? USAGE_LOG : join(root, USAGE_LOG);
+  if (!existsSync(log)) return [];
   let text: string;
   try {
-    text = readFileSync(USAGE_LOG, "utf8");
+    text = readFileSync(log, "utf8");
   } catch {
     return [];
   }
