@@ -85,6 +85,10 @@ Auto-merge requires both the gate and the checks on the PR to pass. If your CI c
 
 If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up where it left off: the delivery marker on the issue is the source of truth, an open PR is reused rather than reopened, a reviewed commit that hasn't changed goes straight to the gate, and a changed one is reviewed again.
 
+## Security
+
+The sandbox policy above is one layer of the security model. It spells out what's protected (credentials, write access to the host repository, other tickets' code and databases), which attackers are assumed (malicious ticket text, injected dependencies, a steered agent), which boundary is enforced by which mechanism and config option, and how each is verified today — and, just as important, what is **not** promised: all tickets share one Podman host kernel and runtime user, so strong multi-tenancy, container escape, kernel vulnerabilities and side channels are out of scope. See [docs/security.md](docs/security.md).
+
 ## Generated files
 
 | File | Purpose |
