@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 依赖审计放行：node-tar 公告（GHSA-25mm-r35j-6hgm，受影响 `>=7.5.22 <8.0.0`，`UnpackSync` 遇到失败条目后同步解包永不结束）经 `@daytona/sdk > tar`（锁里 `tar@7.5.24`）带进锁里，挡住全部 PR 的 `pnpm audit`——不用 override 钉到 tar 8：tar 8 的 `create()` 不传 `file` 时返回 web `ReadableStream`、不再是 Node 流，daytona `ObjectStorage.uploadAsTar` 里的 `tar.create(...).pipe(...)` 会在 `Image.fromDockerfile` 建快照时运行时报错（本仓库测试用 fakeSdk，override 后测试照样绿，会掩盖问题）；改为在 `pnpm-workspace.yaml` 的 `auditConfig.ignoreGhsas` 单独放行这条公告（pnpm 10 / 12 都认，不改 `.github/workflows` 的 audit 步骤、不重新生成锁文件）——漏洞在 `UnpackSync` 同步解包，daytona 只用 `create` 打包、不走受影响的路径，可以放行；daytona 上游依赖改到 tar 8 后删掉这条 ignoreGhsas（closes #461）。
+
 ## 0.3.26
 
 - 多人分票的 `assignee:` 范围也接没指派任何人的票，已指派给别人的不碰（#370、ADR 0014）：`SANDCASTLE_SCOPE=assignee:@me` 之类的范围原本只处理指派给该登录名的票，没指派人的票所有控制进程都不碰；现在没指派人的票谁先认领谁做——两个控制进程同时盯上同一张时靠已有的认领评论（ADR 0014）去重，后到的一方日志写「已被 <主机> 认领，跳过」并释放。列票不在服务端按指派人过滤，范围判定只在 `src/scope.ts` 的 `inScope`（缺字段、空数组和没指派人都算「没指派」），GitHub / GitLab 行为一致；启动日志第一行改写「指派给 <登录名> 或没指派人」（`scopeLine`）；docs/config 中英 `scope` 行、`.env.example`、术语表「范围」、ADR 0014 同步（closes #456）。
