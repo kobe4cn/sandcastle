@@ -27,6 +27,10 @@ const zhEventNames: Record<NotifyEvent, string> = {
   limited: "撞上用量限额",
   crashed: "运行中断了",
   test: "测试消息",
+  budget: "当天预算到上限",
+  scheduleFailing: "调度连续失败",
+  diskLow: "磁盘剩余不足",
+  exited: "控制进程退出了",
 };
 const enEventNames: Record<NotifyEvent, string> = {
   stuck: "ticket stuck",
@@ -35,6 +39,10 @@ const enEventNames: Record<NotifyEvent, string> = {
   limited: "usage limit hit",
   crashed: "the run crashed",
   test: "test message",
+  budget: "day budget cap reached",
+  scheduleFailing: "scheduling failing in a row",
+  diskLow: "disk space low",
+  exited: "the control process exited",
 };
 
 /**
@@ -333,6 +341,13 @@ const zh = {
   notifyPrepStuck: "prep 要人拍板或缺信息，见票上的评论。",
   /** 通知 test 事件的原因：doctor --notify-test 发的测试消息（#134）。 / The test event's reason: the test message sent by doctor --notify-test (#134). */
   notifyTest: "这是 sandpipe doctor --notify-test 发的测试消息。",
+  /** 通知 budget 事件的原因（#397）：当天 token 合计到上限，固定文本不放会变的数字（去重靠状态变化）。 / The budget event's reason (#397): today's token total is over the day cap; fixed text without varying numbers (deduplication relies on the state transition). */
+  notifyDayCap: "当天 token 合计已到上限（spendLimit.dayTokens），不再开新会话，本地 0 点后自动恢复；等不及就调大上限再重启。",
+  /** 通知 scheduleFailing 事件的原因（#397）：连续第 n 轮撞临时错误，上限 max，再失败一轮就结束运行。 / The scheduleFailing event's reason (#397): n failed passes in a row, the cap being max; one more failed pass ends the run. */
+  notifyScheduleFailing: (n: number, max: number) =>
+    `调度轮连续第 ${n} 轮撞上临时错误（连续 ${max} 轮结束运行）：再失败一轮 run 就退出了，需要人看看托管平台或网络是不是出了问题。`,
+  /** 通知 exited 事件的原因（#398 接线；异常退出另发 crashed，不重复）。 / The exited event's reason (wired by #398; an abnormal exit sends crashed instead, never both). */
+  notifyExited: "控制进程结束运行：正常跑完，或被 Ctrl-C / SIGTERM 取消。",
 
   // —— 给 agent 的输出语言规则（渲染进每个提示词开头，以及内联的 revise / fix 提示词） ——
   // Output language rule for the agent (rendered at the top of every prompt, and in the inline revise / fix prompts)
@@ -580,6 +595,11 @@ const en: Messages = {
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,
   notifyPrepStuck: "prep needs a human decision or more information; see the comments on the ticket.",
   notifyTest: "this is a test message from sandpipe doctor --notify-test.",
+  notifyDayCap:
+    "Today's token total is over the day cap (spendLimit.dayTokens); no new sessions open and it recovers after local midnight — raise the cap and restart if that's too slow.",
+  notifyScheduleFailing: (n, max) =>
+    `The scheduling pass hit a transient error ${n} passes in a row (the run ends at ${max}): one more failed pass stops it — check whether the forge or the network is having trouble.`,
+  notifyExited: "The control process is done: it finished normally, or was cancelled by Ctrl-C / SIGTERM.",
 
   outputLanguage:
     "Output language: write everything that goes onto the issue tracker or a PR in English: ticket titles and bodies, progress comments, acceptance notes, the review summary (translate the fixed labels in the output templates below, but keep `<tags>`, HTML comments, `## Implementation guide`, `## Blocked by`, `## Acceptance criteria` and the other `##` section names exactly as written). Commit messages follow the “提交” section of PROJECT.md. The instructions below are in Chinese; read them, but answer in English.",

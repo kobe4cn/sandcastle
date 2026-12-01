@@ -17,8 +17,14 @@ import { parseEnv } from "node:util";
 import { messages, type Language } from "./i18n.ts";
 import { t } from "./term.ts";
 
-/** 通知事件；test 给 doctor 的 --notify-test（发一条测试消息）。 / Notify events; test is for doctor's --notify-test (sends a test message). */
-export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test";
+/**
+ * 通知事件；test 给 doctor 的 --notify-test（发一条测试消息）。budget / scheduleFailing / diskLow 是「需要人管」
+ * 的运行级事件（#397，不带票号）；exited（控制进程退出）的事件名和文案先备好，接线在下一张子票。
+ * Notify events; test is for doctor's --notify-test (sends a test message). budget / scheduleFailing / diskLow are
+ * run-level "needs a human" events (#397, sent without a ticket); exited (the control process leaving) has its event
+ * name and wording ready here, wired by the next child ticket.
+ */
+export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test" | "budget" | "scheduleFailing" | "diskLow" | "exited";
 
 /** 发出的一条通知。 / One notification being sent. */
 export interface Notification {
