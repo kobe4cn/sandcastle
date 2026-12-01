@@ -25,7 +25,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
+import { checkReasonText, localArtifactStore, verifyManifest, type ManifestCheck } from "./artifacts.ts";
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import type { Runner } from "./doctor.ts";
 import { EVENTS_FILE, FAILURE_CLASSES, type FailureClass, type FailureEvent } from "./events.ts";
@@ -287,7 +287,7 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
     const env = envLine(row.state);
     if (env) lines.push(`    ${env}`);
     for (const a of artifactChecks(root, row.state, mirror)) {
-      const verdict = a.check.ok ? t("校验通过", "verified") : a.check.reason;
+      const verdict = a.check.ok ? t("校验通过", "verified") : checkReasonText(a.check.reason);
       lines.push(`    ${a.check.ok ? "✓" : "✗"} ${t("产物清单", "artifact manifest")} ${a.manifestPath} (${verdict})`);
     }
   }

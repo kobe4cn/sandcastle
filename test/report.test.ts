@@ -131,7 +131,7 @@ describe("renderReport", () => {
     expect(html).toContain(d2);
     expect(html).toContain("gate");
     // 尝试：清单校验通过与失败两份结论都展示。 / Attempts: both the passing and failing manifest verdicts show.
-    expect(html).toContain("sha256 mismatch: shots/01-login.png");
+    expect(html).toContain("sha256 不符（文件被改过）：shots/01-login.png");
     // 失败事件表：类别、原因、证据、退出码。 / The failure-event table: class, reason, evidence, exit code.
     expect(html).toContain("tests failed");
     expect(html).toContain("transient");

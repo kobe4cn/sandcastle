@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyArtifactRefs, verifyManifest } from "../src/artifacts.ts";
+import { setTermLanguage } from "../src/term.ts";
+import { buildManifest, checkReasonText, localArtifactStore, resumeMergeVerdict, sha256File, verifyArtifactRefs, verifyManifest } from "../src/artifacts.ts";
 import type { DeliveryState } from "../src/delivery-state.ts";
 import { LOG_MAX_AGE_DAYS } from "../src/log-rotate.ts";
 
@@ -188,5 +189,19 @@ describe("artifacts", () => {
     expect(existsSync(join(base, "12"))).toBe(true);
     expect(existsSync(join(base, "13"))).toBe(false);
     expect(store.prune(NOW)).toEqual([]);
+  });
+
+  it("校验失败原因按界面语言显示，路径原样 / failure reasons follow the UI language, paths kept", () => {
+    try {
+      setTermLanguage("zh", {});
+      expect(checkReasonText("sha256 mismatch: a.png")).toBe("sha256 不符（文件被改过）：a.png");
+      expect(checkReasonText("file missing: RESULT.md")).toBe("文件缺失：RESULT.md");
+      expect(checkReasonText("manifest sha256 mismatch: /x/manifest.json")).toBe("清单本身的 sha256 不符：/x/manifest.json");
+      expect(checkReasonText("manifest missing or unreadable")).toBe("清单缺失或读不出");
+      setTermLanguage("en", {});
+      expect(checkReasonText("file missing: RESULT.md")).toBe("file missing: RESULT.md");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 });

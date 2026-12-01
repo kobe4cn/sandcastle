@@ -29,6 +29,7 @@ import type { FailureEvent } from "./events.ts";
 import { credentialUniverse, sandcastleEnv } from "./models.ts";
 import { readNotifyUrl } from "./notify.ts";
 import { s3ConfigOf, type InspectDeps } from "./ops.ts";
+import { checkReasonText } from "./artifacts.ts";
 import { redactKnown, redactSecrets } from "./redact.ts";
 import { knownSecrets, scanReport, type ScanSummary, type Secret } from "./report-scan.ts";
 import { t, termLanguage } from "./term.ts";
@@ -127,7 +128,7 @@ function eventTable(ctx: RenderCtx, events: FailureEvent[]): string {
 function attemptHtml(ctx: RenderCtx, a: AttemptEntry): string {
   const dirAbs = resolve(ctx.root, a.dir);
   const phases = [...new Set(a.events.map((e) => e.phase))].join(", ");
-  const check = a.check.ok ? `✓ ${t("校验通过", "verified")}` : `✗ ${text(ctx, a.check.reason)}`;
+  const check = a.check.ok ? `✓ ${t("校验通过", "verified")}` : `✗ ${text(ctx, checkReasonText(a.check.reason))}`;
   const parts = [
     `<h4>${t("尝试", "attempt")} #${a.attempt}${phases === "" ? "" : ` · ${text(ctx, phases)}`}</h4>`,
     `<p>${t("产物目录", "artifact directory")}: ${anchor(ctx, dirAbs, a.dir)} · ${t("清单校验", "manifest check")}: ${check}</p>`,
