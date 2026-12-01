@@ -1,3 +1,5 @@
 allowBuilds:
   esbuild: true
   protobufjs: false
+overrides:
+  ws: ^8.23.0
