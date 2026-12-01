@@ -267,6 +267,10 @@ const zh = {
   claimed: "本机认领了这张票，马上开工；范围重叠的其他控制进程会跳过它（ADR 0014）。结束时再发一条释放评论。",
   claimTaken: (id: string, by: string) => `  ⏸ #${id} 已被 ${by} 认领，跳过`,
   released: "本机已释放这张票的认领，其他控制进程可以接手。",
+  // 接手（#404）：认领排在别人的过期认领后面时，随代发的 release 一起发的说明。
+  // Takeover (#404): the note posted with the release-on-their-behalf when our claim lands behind someone's expired one.
+  claimTakenOver: (by: string, at: string) =>
+    `本机接手了这张票：${by} 在 ${at} 发的认领已过期（ADR 0014），本机代为释放后开工，接着远端分支续跑、不重开 PR（#404）。`,
   noChange: (base: string, budget: string, stuckLabel: string) =>
     `implementer 认为这张票已经做完，但分支相对 \`${base}\` 没有任何文件改动，所以没有开 PR（要求的改动可能已经在 \`${base}\` 上了，见上面 implementer 的评论）。${budget} 确认无需改动就关掉这张票；要改的话在票上写明，去掉 ${stuckLabel} 重跑。`,
   reprepNoCommits: "\n\n分支上还没有提交。",
@@ -541,6 +545,8 @@ const en: Messages = {
   claimed: "This machine has claimed the ticket and is starting on it; controllers with overlapping scopes will skip it (ADR 0014). A release comment follows when it's done.",
   claimTaken: (id, by) => `  ⏸ #${id} is claimed by ${by}; skipping`,
   released: "This machine has released its claim on the ticket; other controllers may take it over.",
+  claimTakenOver: (by, at) =>
+    `This machine has taken over the ticket: the claim ${by} posted at ${at} has expired (ADR 0014) and is released on their behalf; work resumes from the remote branch with no new PR (#404).`,
   noChange: (base, budget, stuckLabel) =>
     `The implementer considers this ticket done, but the branch has no file changes against \`${base}\`, so no PR was opened (the requested change may already be on \`${base}\`; see the implementer's comment above). ${budget} If no change is needed, close this ticket; otherwise say what to change on the ticket and remove ${stuckLabel} to rerun.`,
   reprepNoCommits: "\n\nNo commits on the branch yet.",

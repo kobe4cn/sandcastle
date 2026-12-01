@@ -148,7 +148,7 @@ import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
-import { claimDecision, claimMarker, claimant, claimTtlMs, releaseMarker } from "./claim.ts";
+import { claimDecision, claimMarker, claimant, claimTtlMs, releaseMarker, takenOver } from "./claim.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -1863,13 +1863,27 @@ async function build(issue: Issue) {
   // Our own ticket: guard the stale branch with no commits of its own before starting, resetting it to the latest
   // base (#414; root cause and check order in ticket-branch.ts); external PR branches keep going through syncExternalBranch only.
   if (isExternal(issue)) await syncExternalBranch(issue);
-  else if (resetStaleBranch(issue.branch, BASE_REF, REMOTE) === "reset")
-    console.log(
-      t(
-        `  ↻ #${issue.id} 的分支没有自己的提交，已重置到 ${BASE_REF}`,
-        `  ↻ Branch of #${issue.id} had no commits of its own; reset to ${BASE_REF}`,
-      ),
-    );
+  else {
+    // 接手（#404）：分支在别的机器上开的、本机没有时先从远端取回（不抛错，远端没有这个分支就忽略），
+    // 否则建沙箱会从 base 新建本地分支，丢掉远端已有的提交，之后推送也被 lease 拒掉；取回后
+    // resetStaleBranch 看到只剩有提交的远端分支、判 absent，库按远端跟踪 ref 建本地分支（ticket-branch.ts
+    // 头注释）。恢复 merging 的同类取回见 resumeMerging。
+    // Takeover (#404): when the branch was started on another machine and is missing locally, fetch it from the remote
+    // first (no throwing; a branch absent remotely is ignored) — otherwise the sandbox creates the local branch from the
+    // base, losing the remote's commits, and the later push gets rejected by the lease; after the fetch resetStaleBranch
+    // sees only a commit-carrying remote branch and says absent, and the library builds the local branch off the
+    // remote-tracking ref (ticket-branch.ts header). The merging-resume fetch does the same (resumeMerging).
+    if (!trySh("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${issue.branch}`]).ok) {
+      await gitRemote(["fetch", REMOTE, issue.branch]);
+    }
+    if (resetStaleBranch(issue.branch, BASE_REF, REMOTE) === "reset")
+      console.log(
+        t(
+          `  ↻ #${issue.id} 的分支没有自己的提交，已重置到 ${BASE_REF}`,
+          `  ↻ Branch of #${issue.id} had no commits of its own; reset to ${BASE_REF}`,
+        ),
+      );
+  }
   const { env, tenants } = await testEnv(issue.id);
   // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
   // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
@@ -2561,22 +2575,26 @@ async function pushIfAhead(issue: Issue) {
 
 // 认领（#370、ADR 0014）：范围重叠的两台机器同时看上同一张票时，靠票上的认领评论保证只有一台开工。
 // 只在设了范围时启用（ADR 0014），没设范围时单人使用、行为不变。认领者不带 pid（claim.ts），
-// 同一台机器同一个 clone 重启后还认得是自己的。过期时长 = 单票时长上限 + 30 分钟，过期接手归 #404。
+// 同一台机器同一个 clone 重启后还认得是自己的。过期时长 = 单票时长上限 + 30 分钟；持有方被 kill -9 后认领
+// 过期，别的控制进程认领即接手（评论写明接手了谁并代发释放，#404）。
 // Claims (#370, ADR 0014): when two machines with overlapping scopes go for the same ticket, a claim comment on it makes
 // sure only one starts. Enabled only with a scope set (ADR 0014); a single user without a scope keeps the old behavior.
 // The claimant carries no pid (claim.ts), so the same machine, same clone still recognises its own claim after a restart.
-// TTL = the per-ticket cap + 30 minutes; taking over an expired claim is #404.
+// TTL = the per-ticket cap + 30 minutes; after the holder is killed with kill -9 and the claim expires, another
+// controller's claim takes the ticket over (a comment says whose claim and releases it on their behalf, #404).
 const CLAIMANT = claimant(hostname(), resolve(process.cwd()));
 const CLAIM_TTL_MS = claimTtlMs(TIMEOUTS.ticketS);
 const claimed = new Set<string>();
 
 /**
  * 开工前认领（#370、ADR 0014）：发认领评论后重读全部评论，最早一条有效认领是别人的就放弃这张票、
- * 并按 ADR 0014 补发一条自己的释放（输了不释放会把坑占到 TTL 过期）。没设范围时不认领；本进程已持有的直接放行；
+ * 并按 ADR 0014 补发一条自己的释放（输了不释放会把坑占到 TTL 过期）。认领排在别人的过期认领后面时即接手
+ * （#404）：评论写明接手了谁、何时认领，并代发对方的 release。没设范围时不认领；本进程已持有的直接放行；
  * 任一步出错都按放弃处理（fail-closed：取不到评论时不能放行开工），认领评论已发出的再尽力补发释放。quiet 压掉「已被认领」日志（恢复 merging 的循环每轮都跑）。
  * Claim before starting (#370, ADR 0014): post the claim comment, re-read all comments, and give up on the ticket when the
  * earliest live claim is someone else's — posting a release of one's own per ADR 0014 (losing without releasing would squat
- * on the ticket until the TTL passes). No claiming without a scope; tickets this process already holds pass straight through;
+ * on the ticket until the TTL passes). Landing behind someone's expired claim means taking it over (#404): a comment names
+ * whose claim it was, when it was posted, and releases it on their behalf. No claiming without a scope; tickets this process already holds pass straight through;
  * any step failing counts as giving up (fail-closed: unreadable comments must not admit work), with a best-effort release when the
  * claim comment was already posted. quiet silences the taken log
  * (the merging-resume loop runs every pass).
@@ -2592,12 +2610,25 @@ function claimTicket(id: string, quiet = false): boolean {
     forge.commentIssue(id, `${claimMarker(CLAIMANT, new Date().toISOString())}\n\n${M.claimed}`);
     posted = true;
     const bodies = forge.issueComments(id).filter((c) => isTrustedAuthor(c.author)).map((c) => c.body);
-    const decision = claimDecision(bodies, CLAIMANT, Date.now(), CLAIM_TTL_MS);
+    const now = Date.now();
+    const decision = claimDecision(bodies, CLAIMANT, now, CLAIM_TTL_MS);
     if (decision.kind === "taken") {
       if (!quiet) console.log(M.claimTaken(id, decision.by));
       forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`);
       posted = false;
       return false;
+    }
+    // 接手（#404）：本机的认领排在了别人的过期认领后面——评论写明接手了谁、何时认领，并代对方发 release
+    // （这条过期认领从判定里消失，以后的认领者不会重复报接手；RELEASE_RE 只看 by=）。失败只警告：过期认领
+    // 本来就不挡人，接手照常开工。
+    // Takeover (#404): our claim landed behind someone's expired one — a comment says whose claim we took over and when
+    // they posted it, plus a release on their behalf (the expired claim vanishes from the decision so later claimers don't
+    // report the takeover again; RELEASE_RE only looks at by=). Failures only warn: an expired claim blocks nobody, so the
+    // takeover proceeds either way.
+    const over = takenOver(bodies, CLAIMANT, now, CLAIM_TTL_MS);
+    if (over) {
+      const c = attempt(() => forge.commentIssue(id, `${releaseMarker(over.by)}\n\n${M.claimTakenOver(over.by, over.at)}`));
+      if (!c.ok) console.warn(t(`  ⚠ #${id} 接手评论没发出去：`, `  ⚠ #${id}: couldn't post the takeover comment: `) + c.out.slice(0, 200));
     }
     claimed.add(id);
     return true;
