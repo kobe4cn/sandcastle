@@ -8,6 +8,8 @@ import { detectProject, parseRemoteUrl, pyprojectName } from "../src/detect.ts";
 import { credentialUniverse } from "../src/models.ts";
 import { checkCapabilities } from "../src/sandbox/capabilities.ts";
 import { phaseCredentials } from "../src/sandbox/credentials.ts";
+import { stageMounts } from "../src/sandbox/mounts.ts";
+import { networkScope } from "../src/sandbox/network.ts";
 import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, installFiles, installGlobalSkill, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
 import { loadProject } from "../src/profile.ts";
 import { OPEN_QUESTIONS } from "../src/open-questions.ts";
@@ -272,8 +274,13 @@ describe("installFiles", () => {
     // S05d5e (#312): besides the empty gate list (A1, #256), onboard also denies the forge token to review / re-review (#268 decision 3-a)
     expect(project.runPolicy.credentials?.allow).toEqual({ gate: [] });
     expect(project.runPolicy.credentials?.deny).toEqual({ review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] });
+    // #408（#375 子票）：沙箱默认收紧——mounts 总是 minimal；nodeRepo 有 compose 服务（keys 非空），network 留 default
+    // #408 (child of #375): the sandbox is tightened by default — mounts always minimal; nodeRepo has compose services (keys non-empty), so network stays default
+    expect(project.runPolicy.mounts?.mode).toBe("minimal");
+    expect(project.runPolicy.network?.mode).toBe("default");
     const reports = checkCapabilities(project.runPolicy, { customSandbox: false, agentIdleTimeoutS: project.agentIdleTimeoutS });
     expect(reports.every((r) => r.status === "implemented")).toBe(true);
+    expect(reports.some((r) => r.status === "unsupported" || r.status === "unverified")).toBe(false);
     const byPhase = phaseCredentials(project.runPolicy, credentialUniverse(project.forge.tokenEnv, [project.notify.env])).byPhase;
     expect(byPhase.gate).not.toContain("GH_TOKEN");
     expect(byPhase.review).not.toContain("GH_TOKEN");
@@ -312,6 +319,29 @@ describe("installFiles", () => {
     expect(env).toContain("glab auth login --hostname");
     expect(env).not.toContain("GH_TOKEN=");
   });
+
+  it("没有宿主机服务：默认 minimal + internal，checkCapabilities 全部已实施，doctor 的挂载 / 网络两节没有 ⚠", async () => {
+    // pythonRepo 没有 compose 服务：keys 为空，网络可以默认 internal（#408，#375 子票）
+    // pythonRepo has no compose services: keys is empty, so the network can default to internal (#408, child of #375)
+    const root = pythonRepo();
+    const f = detectProject(root);
+    expect(f.services).toEqual([]);
+    installFiles(root, f);
+    const project = await loadProject(join(root, ".sandcastle"));
+    expect(project.runPolicy.mounts?.mode).toBe("minimal");
+    expect(project.runPolicy.network?.mode).toBe("internal");
+    // 默认 Podman 上没有不支持 / 未验证项（照 doctor.test.ts 的断言方式，纯函数，不起 podman）
+    // No unsupported / unverified items on the default Podman (asserted like doctor.test.ts, pure functions, no podman)
+    const reports = checkCapabilities(project.runPolicy, { customSandbox: false, agentIdleTimeoutS: project.agentIdleTimeoutS });
+    expect(reports.every((r) => r.status === "implemented")).toBe(true);
+    expect(reports.some((r) => r.status === "unsupported" || r.status === "unverified")).toBe(false);
+    // 挂载：minimal 下 mountRisks 没有高风险；网络：internal 时 networkScope 不带 ⚠
+    // Mounts: no high risks under minimal; network: networkScope carries no ⚠ when internal
+    for (const s of stageMounts(root, "minimal", () => true)) {
+      expect(s.risks.some((r) => r.level === "high")).toBe(false);
+    }
+    expect(networkScope("internal", []).high).toBe(false);
+  });
 });
 
 describe("configSource", () => {
@@ -334,16 +364,24 @@ describe("configSource", () => {
     );
   });
 
-  it('默认写 runPolicy: { mode: "enforce", credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } } }（中英注释），不预填限额', () => {
+  it('默认写 runPolicy: { mode: "enforce", mounts: { mode: "minimal" }, network: { mode: "internal" }, credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } } }（中英注释），不预填限额', () => {
     const src = configSource({ ...detectProject(nodeRepo()), services: [] }, "sandpipe");
     // gate 空清单（A1，#256）之外再 deny 掉 review / re-review 的 GH_TOKEN（#268 决定 3-a）：review / re-review 拿不到 forge token
     // Besides the empty gate list (A1, #256), review / re-review's GH_TOKEN is also denied (#268 decision 3-a): review / re-review get no forge token
+    // #408（#375 子票）：没有宿主机服务时沙箱默认收紧——mounts minimal + network internal（#375 评论里人的决定）
+    // #408 (child of #375): with no host services the sandbox is tightened by default — mounts minimal + network internal (the human's decision in #375's comments)
     expect(src).toContain(
       [
         "  runPolicy: {",
         "    // 限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式",
         "    // Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode",
         '    mode: "enforce",',
+        "    // 挂载收窄：宿主 .git 只读（只放开提交要写的部分），prep 看不到 .env；删掉这行回到现在的挂载",
+        "    // Narrow the mounts: the host .git is read-only (only what a commit writes stays writable) and prep can't see .env; delete this line to go back to today's mounts",
+        '    mounts: { mode: "minimal" },',
+        "    // 内网隔离：只经出口代理访问白名单域名（模型 API、forge、常见包仓库），宿主机上的服务连不上；删掉这行回到现在的网络",
+        "    // Internal network: only allow-listed hosts (model APIs, forges, common package registries) are reachable through the egress proxy, and services on the host aren't; delete this line to go back to today's network",
+        '    network: { mode: "internal" },',
         `    // 阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 GH_TOKEN，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
         `    // Per-phase credential allow-list: a phase written here gets only the listed keys; unwritten phases keep the full set. Only gate is written here (the gate run, the post-rebase typecheck and main's fallback checks all count): it runs shell commands only, gets no GH_TOKEN and none of the other keys in .sandcastle/.env — add the keys your tests need to this list yourself; install gets only the keys every phase allows, so it gets no .env keys either (a private-registry token, say). With a custom sandbox this item is "unverified" and enforce refuses to start.`,
         `    // 阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 GH_TOKEN——票正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
@@ -355,6 +393,20 @@ describe("configSource", () => {
     expect(src).not.toContain("GITLAB_TOKEN");
     expect(src).not.toContain("memoryMb");
     expect(src).not.toContain("resources:");
+  });
+
+  it("有宿主机服务（生成了 toContainerHost）：mounts 仍 minimal，network 留 default 并用中英注释写明原因和改法", () => {
+    const root = nodeRepo();
+    writeFileSync(join(root, ".env"), "DATABASE_URL=postgres://u:p@localhost:5432/app\n");
+    const src = configSource(detectProject(root), "sandpipe");
+    expect(src).toContain("toContainerHost");
+    expect(src).toContain('mounts: { mode: "minimal" }');
+    expect(src).toContain('network: { mode: "default" }');
+    expect(src).not.toContain('network: { mode: "internal" }');
+    // internal 网络下连不上宿主机上的服务（#375 里 agent 代拍板的例外）：注释要说清为什么没开、怎么改
+    // Host services are unreachable under the internal network (the exception the agent decided in #375): the note must say why it's off and how to change it
+    expect(src).toContain("网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一张票会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }");
+    expect(src).toContain("The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }");
   });
 
   it("远端是 GitLab：清单注释里的 token 键名是 GITLAB_TOKEN", () => {

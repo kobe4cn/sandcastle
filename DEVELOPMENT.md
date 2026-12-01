@@ -4,7 +4,7 @@
 
 ## 文档的语言
 
-- 给人看的手册（README、`docs/config`、`docs/onboarding-checklist`）中英各一份：`X.md` 是英文，`X.zh-CN.md` 是中文。改一份就同步另一份；`test/docs-i18n.test.ts` 检查两份的标题结构和表格行数一致。
+- 给人看的手册（README、`docs/config`、`docs/onboarding-checklist`、`docs/security`）中英各一份：`X.md` 是英文，`X.zh-CN.md` 是中文。改一份就同步另一份；`test/docs-i18n.test.ts` 检查两份的标题结构和表格行数一致。
 - 给 agent 看的（`prompts/`、`claude/`）只有一份，不翻译。
 - `docs/internal/` 是内部文档（设计说明、测试计划），只用中文，不发布。
 - 代码注释中英对照：模块头和 JSDoc 先写中文、再写对应的英文（JSDoc 会进 `dist/types/` 的声明文件）；短注释写成 `// 中文 / English`。`npm run check:comments` 列出不合格的注释，`test/comments.test.ts` 在 `npm test` 里检查（范围是 `src/`、`scripts/`、`claude/hooks/`，测试文件不查）。
@@ -108,6 +108,8 @@ npm run build      # esbuild 打包、压缩到 dist/（npm pack 前自动跑）
 ```
 
 开发时可以不打包，直接 `npx tsx <本仓库>/src/cli.ts <命令>`。
+
+隔离探针（`test/probes/`）默认跳过、不调 podman，在装了 Podman 的机器上用 `SANDPIPE_PROBES=1 npx vitest run test/probes` 实跑（前置条件和步骤见 `docs/internal/e2e-plan.md`「P. 隔离探针」）。
 
 ## 发版
 

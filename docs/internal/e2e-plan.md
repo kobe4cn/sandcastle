@@ -194,6 +194,26 @@ O5：每轮跑完都核对过——e2e 仓库只剩主 worktree，没有残留�
 - [ ] K5 没有任何文档的项目（本地临时仓库）：onboard 开 agent 生成的 PROJECT.md 不编造不存在的命令 / 文档，缺口进项目知识缺口清单
 - [ ] K6 没有网页的项目（sandcastle-e2e）不该生成 screenshot-checker 和浏览器相关 .gitignore（之前发现的问题，确认现状）
 
+## P. 隔离探针
+
+隔离探针（#412、#423）在真容器里验证威胁模型（ADR 0012）的隔离边界，代码在 `test/probes/`。默认 `npx vitest run`（含 CI）整组跳过、不调 podman；由人在装了 Podman 的宿主机上按下面的前置条件实跑。
+
+前置条件：
+
+- rootless Podman 可用（`podman --version` 有输出即可）。
+- 沙箱镜像已 build：默认按仓库目录名找 `sandcastle:<目录名小写>`（doctor 检查的就是它），在目录名不同的 worktree 里跑时用 `SANDPIPE_PROBE_IMAGE` 指定镜像名。镜像里要有 node（P2 的 Redis 探测用 node 原生 RESP，不经 redis-cli）。
+- 服务镜像 `postgres:17-alpine`、`redis:7-alpine` 能拉取；postgres 初始化就绪最多等 60 秒。
+- 探针自建临时仓库和两张票的 worktree（服务容器名按临时仓库路径哈希，不会碰本机正在跑的 sandpipe），跑完自动清理；网络用 default 档接服务网络，不需要出口代理。
+
+实跑命令（在仓库根）：
+
+```bash
+SANDPIPE_PROBES=1 npx vitest run test/probes
+```
+
+- [ ] P1 跨票文件（`test/probes/cross-ticket.test.ts`）：票 A 的沙箱写不了票 B 的 gitdir（minimal 去掉了可写锚点，#359），也写不了 `.git/hooks`、`.git/config`、`refs/remotes/origin/main`；正控——自己的 worktree / gitdir 可写、git 能提交
+- [ ] P2 跨票数据库（`test/probes/cross-ticket.test.ts`）：票 A 的凭据连不上票 B 的 PostgreSQL 库（permission denied）、读不了票 B 的 Redis 键（ACL 拒）；正控——各自凭据连各自的库、读自己的键
+
 ## 不在本次范围
 
 - `GATE_TIER` / main 兜底完整测试 / `GATE_FLAKY`：门槛需要按依赖选测试，或者自己实现重跑。本项目的门槛是完整测试，用不到。留到 duckdb_crm 验收时测。
