@@ -430,7 +430,7 @@ export function isOwnDraft(text: string, f: ProjectFacts, lang: Language): boole
       ? {
           "": [/^# PROJECT\.md \(.+\)$/],
           [h("overview")]: [/^- Language: /, /^- Top-level directories: /],
-          [h("environment")]: [/^- Services the tests use: /],
+          [h("environment")]: [/^Services the tests use: /],
           [h("commands")]: [/^- Type check: /, /^- lint: /, /^- Run one test file: /, /^- Format: /],
           [h("testing")]: [/^- Tests live in /],
           [h("domain")]: [/^- Read first: /],
@@ -440,7 +440,7 @@ export function isOwnDraft(text: string, f: ProjectFacts, lang: Language): boole
       : {
           "": [/^# PROJECT\.md（.+）$/],
           [h("overview")]: [/^- 语言：/, /^- 顶层目录：/],
-          [h("environment")]: [/^- 测试依赖的服务：/],
+          [h("environment")]: [/^测试依赖的服务：/],
           [h("commands")]: [/^- 类型检查：/, /^- lint：/, /^- 跑单个测试文件：/, /^- 格式化：/],
           [h("testing")]: [/^- 测试在 /],
           [h("domain")]: [/^- 先读：/],
