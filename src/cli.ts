@@ -15,7 +15,9 @@ const help = () =>
   sandpipe doctor      跑之前的检查：配置、PROJECT.md、项目知识、models.json、.env、平台登录、标签、镜像、hook
                       [--fix] 缺的标签和镜像直接建上
                       [--notify-test] 发一条测试通知
-  sandpipe status      只读汇总：控制进程租约 + 每张票当前的交付 / 尝试 / 阶段 / 结果（本地视角，不连平台）
+  sandpipe status      只读汇总（本地视角，不连平台）：控制进程租约（本机还是其他机器）+ 全局视图（在跑 / 排队的票、
+                      最近 24 小时合并 / stuck / 失败分布、平均耗时、当天 token）+ 每张票当前的交付 / 尝试 / 阶段 / 结果
+                      [--json] 上面的信息改输出一份 JSON（指标 + 租约 + 快照时刻），给脚本消费
   sandpipe runs        只读列出交付和各次尝试（含已结束的），带最后一条失败事件的类别
   sandpipe inspect <交付 ID>  只读看一个交付的各次尝试、环境、失败事件、产物清单校验和下一步可执行的操作（找不到时退出码 1）
   sandpipe cancel <交付 ID>  取消这个交付正在跑的尝试（幂等、保留证据）：写一个取消请求文件交控制进程中止；
@@ -50,7 +52,10 @@ const help = () =>
   sandpipe doctor      pre-run checks: config, PROJECT.md, project knowledge, models.json, .env, forge login, labels, image, hook
                       [--fix] create missing labels and the image
                       [--notify-test] send a test notification
-  sandpipe status      read-only summary: the control-process lease plus each ticket's current delivery / attempt / phase / result (local view, no forge)
+  sandpipe status      read-only summary (local view, no forge): the control-process lease (this or another machine) plus
+                      a global view (running / queued tickets, the last 24 hours' merges / stuck / failure distribution,
+                      average duration, today's tokens) plus each ticket's current delivery / attempt / phase / result
+                      [--json] print it all as one JSON object (metrics + lease + snapshot moment) for scripts
   sandpipe runs        read-only list of deliveries and their attempts (finished ones included), with the last failure event's class
   sandpipe inspect <delivery id>  read-only view of one delivery's attempts, environment, failure events, manifest checks and allowed next actions (exit code 1 when not found)
   sandpipe cancel <delivery id>  cancel this delivery's running attempt (idempotent, evidence kept): writes one

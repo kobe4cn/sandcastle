@@ -8,13 +8,14 @@
 // contact no forge (inspect excepted: with artifacts.s3 set it reads the config best-effort, backfills artifacts from
 // the S3 mirror before verifying, #328). cancel (idempotent) writes the request file for one outcome only and
 // otherwise only notes.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildManifest, localArtifactStore } from "../src/artifacts.ts";
 import { appendEvent, EVENTS_FILE, EXTERNAL_QUOTA_REASON, type FailureEvent } from "../src/events.ts";
+import { appendMerge, writeMetrics } from "../src/metrics.ts";
 import { DELIVERIES_DIR, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
@@ -47,6 +48,9 @@ const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number
   hostname: "here",
   lease: { alive: over.alive ?? (() => true), procStart: over.procStart ?? (() => "111") },
 });
+
+/** 注入的当前时刻（2026-11-29T12:00Z，种子数据都在这天）：24 小时窗口和当天 token 都相对它算。 / The injected now (2026-11-29T12:00Z; the seed's data is all this day): the 24-hour window and today's tokens count relative to it. */
+const NOW = new Date("2026-11-29T12:00:00.000Z");
 
 /** 建一个有租约、两票当前状态、三份尝试历史、四条事件和一份通过校验的产物清单的 root。 / Build a root with a lease, two tickets' current state, three attempt-history files, four events and one verifying artifact manifest. */
 const seeded = (): string => {
@@ -81,6 +85,22 @@ const seeded = (): string => {
   ];
   for (const ev of events) appendEvent(ev, root);
   saveDeliveryState(root, { ...base, issue: "259", delivery: "259-20261129040800", phase: "ended", phaseResult: "ok", artifacts: undefined });
+  // #396 全局视图的数据：控制进程写的指标快照（队列 #300、#301，截至 11:00）、一条 24 小时内的合并记录、
+  // 一条和注入 now 同一时刻的用量（当天 token = 100+200+5000+50 = 5350）。
+  // The data for #396's global view: the control process's metrics snapshot (queue #300, #301, as of 11:00), one merge
+  // record within 24 hours, and one usage line at the injected now's moment (today's tokens = 100+200+5000+50 = 5350).
+  writeMetrics(root, {
+    at: "2026-11-29T11:00:00.000Z",
+    running: [{ issue: "258", phase: "gate" }],
+    queued: ["300", "301"],
+    merged24h: 1,
+    stuck: 1,
+    failuresByClass: { code: 2 },
+    avgTicketMs: 28 * 3_600_000,
+    tokensToday: 5350,
+  });
+  appendMerge(root, { issue: "258", pr: "88", at: "2026-11-29T06:00:00.000Z" });
+  writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `${JSON.stringify({ at: "2026-11-29T12:00:00.000Z", issue: "396", phase: "implement", run: "r1", profile: "p", model: "m", sessions: 1, input: 100, cacheCreation: 200, cacheRead: 5000, output: 50, peak: 5300 })}\n`);
   return root;
 };
 
@@ -140,9 +160,17 @@ describe("summarize", () => {
     expect(s.lease.lease?.heartbeatAt).toBe("2026-11-29T08:00:30.000Z");
   });
 
-  it("本地文件全缺：租约没有、状态和历史为空、事件为空，全部按「没有」（验收标准 2）", () => {
-    const s = summarize(tempDir(), deps());
-    expect(s).toEqual({ lease: { lease: null, valid: false }, current: [], history: [], events: [] });
+  it("本地文件全缺：租约没有、状态和历史为空、事件为空、指标各项为空或 0，全部按「没有」（验收标准 2）", () => {
+    const s = summarize(tempDir(), { ...deps(), now: () => NOW });
+    expect(s).toEqual({
+      lease: { lease: null, valid: false },
+      current: [],
+      history: [],
+      events: [],
+      metrics: { at: NOW.toISOString(), running: [], queued: [], merged24h: 0, stuck: 0, failuresByClass: {}, avgTicketMs: undefined, tokensToday: 0 },
+      snapshotAt: null,
+      otherHost: false,
+    });
   });
 
   it("JSON 损坏：坏的事件行、坏的历史文件都跳过，好的照读（验收标准 2）", () => {
@@ -181,6 +209,99 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out).toContain("gate");
     expect(out).toContain("running");
     expect(out).toContain("#259");
+  });
+
+  it("status 全局视图：在跑的票和阶段、排队（截至快照时刻）、24 小时合并 / stuck、失败分布（类别中文）、平均耗时、当天 token，租约标「本机」（验收标准 1）", () => {
+    const root = seeded();
+    // 种子四条事件没有 notify: stuck，补一条 24 小时内的 stuck（#258 的 land 阶段）让 stuck 计 1、code 计 2。
+    // The seed's four events carry no notify: stuck; add one within 24 hours (#258's land phase) so stuck counts 1 and code 2.
+    appendEvent({ at: "2026-11-29T05:00:00.000Z", issue: "258", phase: "land", class: "code", reason: "test or assertion failure", notify: "stuck" }, root);
+    // #259 已结束：把状态文件 mtime 设进 24 小时窗口，平均耗时 = 12:00 - 04:08 = 7h52m = 472.0 分钟。
+    // #259 has ended: set its state file's mtime inside the 24-hour window — average duration = 12:00 - 04:08 = 7h52m = 472.0 minutes.
+    utimesSync(join(root, DELIVERIES_DIR, "259.json"), NOW, NOW);
+    const out = run((a) => status(a, root, { ...deps(), now: () => NOW }), []);
+    expect(out).toContain("全局视图");
+    expect(out).toContain("在跑 1 张：#258 gate");
+    // 队列读控制进程写的指标快照，注明「截至」；快照里排了 #300、#301。
+    // The queue reads the control process's metrics snapshot with the as-of moment; the snapshot queues #300, #301.
+    expect(out).toContain("排队（截至 2026-11-29T11:00:00.000Z）：#300、#301");
+    expect(out).toContain("最近 24 小时：合并 1 张、stuck 1 张");
+    // 失败分布按类别计数、类别经 classText 显示中文：种子的 code 1 / resource 1 / policy 2 加补的那条 code。
+    // The failure distribution counts by class, classes shown in Chinese via classText: the seed's code 1 / resource 1 / policy 2 plus the appended code.
+    expect(out).toContain("代码或断言失败: 2");
+    expect(out).toContain("资源超限: 1");
+    expect(out).toContain("策略阻断: 2");
+    expect(out).toContain("平均耗时：472.0 分钟");
+    expect(out).toContain("当天 token：5350");
+    // 租约 host 就是注入的本机名：标「本机」、不标「其他机器」。 / The lease's host is the injected local name: marked "this machine", not "another".
+    expect(out).toContain("@ here (本机");
+    expect(out).not.toContain("其他机器");
+  });
+
+  it("注入的租约 host 不是本机（云上的机器看）：标明「其他机器 <host>」（验收标准 1，#374 代拍板第 2 条）", () => {
+    const root = seeded();
+    const out = run((a) => status(a, root, { ...deps(), hostname: "elsewhere", now: () => NOW }), []);
+    expect(out).toContain("其他机器 here");
+    expect(out).not.toContain("本机)");
+  });
+
+  it("没有指标快照时排队写「不知道」，不显示成空队列；各项没有的写「没有」（验收标准 1）", () => {
+    const root = seeded();
+    rmSync(join(root, ".sandcastle/logs/metrics.json"));
+    // #259 的 mtime 挪到 24 小时窗口外（27 号），窗口里就没有已结束的交付 → 平均耗时「没有」。
+    // Move #259's mtime outside the 24-hour window (the 27th) so no ended delivery sits in it → average duration "none".
+    const old = new Date("2026-11-27T00:00:00.000Z");
+    utimesSync(join(root, DELIVERIES_DIR, "259.json"), old, old);
+    const out = run((a) => status(a, root, { ...deps(), now: () => NOW }), []);
+    expect(out).toContain("排队：不知道");
+    expect(out).not.toContain("排队（截至");
+    expect(out).toContain("平均耗时：没有");
+    expect(out).toContain("失败分布：");
+  });
+
+  it("status --json：一份合法 JSON——字段和 Metrics 一致（队列来自快照、at 是注入的 now），另有 lease / otherHost / snapshotAt，退出码 0（验收标准 2）", () => {
+    const root = seeded();
+    const out = run((a) => status(a, root, { ...deps(), now: () => NOW }), ["--json"]);
+    const v = JSON.parse(out) as Record<string, unknown>;
+    expect(v).toMatchObject({
+      at: NOW.toISOString(),
+      running: [{ issue: "258", phase: "gate" }],
+      queued: ["300", "301"],
+      merged24h: 1,
+      snapshotAt: "2026-11-29T11:00:00.000Z",
+      otherHost: false,
+    });
+    expect(v.lease).toMatchObject({ valid: true });
+    // 只调一次 console.log（整份 JSON 一口气输出，前面不打任何行）。 / Exactly one console.log (the whole JSON at once, no line before it).
+    expect(out.startsWith("{")).toBe(true);
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it("status --json 本地文件全缺：仍是合法 JSON，各项为空或 0、avgTicketMs / snapshotAt 为 null、lease.lease 为 null、退出码 0（验收标准 2）", () => {
+    const root = tempDir();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    status(["--json"], root, { ...deps(), now: () => NOW });
+    expect(log).toHaveBeenCalledTimes(1);
+    const v = JSON.parse(log.mock.calls[0]!.join(" ")) as Record<string, unknown>;
+    expect(v.running).toEqual([]);
+    expect(v.queued).toEqual([]);
+    expect(v.merged24h).toBe(0);
+    expect(v.stuck).toBe(0);
+    expect(v.tokensToday).toBe(0);
+    expect(v.failuresByClass).toEqual({});
+    // 没有的值写 null：键一直在，消费方不用猜（#396 代拍板第 1 条）。 / Missing values are null: the key always exists, consumers need not guess (#396's decided comment 1).
+    expect(v.avgTicketMs).toBeNull();
+    expect(v.snapshotAt).toBeNull();
+    expect(v.otherHost).toBe(false);
+    expect(v.lease).toEqual({ lease: null, valid: false });
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it("status --json 不写任何文件（验收标准 3）", () => {
+    const root = seeded();
+    const before = snapshot(root);
+    run((a) => status(a, root, deps()), ["--json"]);
+    expect(snapshot(root)).toEqual(before);
   });
 
   it("runs：按时间一行一次尝试，带票号、交付、尝试、阶段、结果、最后失败类别（验收标准 2）", () => {
@@ -570,6 +691,25 @@ describe("英文文案", () => {
     // 失败事件行照旧显示英文码（#394：英文界面不变）。 / The failure-event line still shows the English codes (#394: English interface unchanged).
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("code: test or assertion failure");
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("resource: resources limit line");
+  });
+
+  it("status 的全局视图有英文（#396）：在跑 / 排队 / 24 小时 / 失败类别（经 classText 的英文码）/ 平均耗时 / 当天 token、租约标 other machine", () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    appendEvent({ at: "2026-11-29T05:00:00.000Z", issue: "258", phase: "land", class: "code", reason: "test or assertion failure", notify: "stuck" }, root);
+    utimesSync(join(root, DELIVERIES_DIR, "259.json"), NOW, NOW);
+    const out = run((a) => status(a, root, { ...deps(), hostname: "elsewhere", now: () => NOW }), []);
+    expect(out).toContain("Global view:");
+    expect(out).toContain("Running 1: #258 gate");
+    expect(out).toContain("Queue (as of 2026-11-29T11:00:00.000Z): #300, #301");
+    expect(out).toContain("Last 24 hours: 1 merged, 1 stuck");
+    // 类别照旧显示英文码（classText 英文界面不变）。 / Classes still show the English codes (classText keeps English interfaces unchanged).
+    expect(out).toContain("code: 2");
+    expect(out).toContain("resource: 1");
+    expect(out).toContain("Average duration: 472.0 min");
+    expect(out).toContain("Tokens today: 5350");
+    expect(out).toContain("other machine here");
+    expect(out).not.toContain("this machine");
   });
 
   it("inspect 的外部额度提示有英文（#391）：写明不是代码失败，下一步带 sandpipe retry", async () => {
