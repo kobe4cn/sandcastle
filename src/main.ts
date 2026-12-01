@@ -2573,23 +2573,30 @@ const claimed = new Set<string>();
 /**
  * 开工前认领（#370、ADR 0014）：发认领评论后重读全部评论，最早一条有效认领是别人的就放弃这张票、
  * 并按 ADR 0014 补发一条自己的释放（输了不释放会把坑占到 TTL 过期）。没设范围时不认领；本进程已持有的直接放行；
- * 任一步出错都按放弃处理（fail-closed：取不到评论时不能放行开工）。quiet 压掉「已被认领」日志（恢复 merging 的循环每轮都跑）。
+ * 任一步出错都按放弃处理（fail-closed：取不到评论时不能放行开工），认领评论已发出的再尽力补发释放。quiet 压掉「已被认领」日志（恢复 merging 的循环每轮都跑）。
  * Claim before starting (#370, ADR 0014): post the claim comment, re-read all comments, and give up on the ticket when the
  * earliest live claim is someone else's — posting a release of one's own per ADR 0014 (losing without releasing would squat
  * on the ticket until the TTL passes). No claiming without a scope; tickets this process already holds pass straight through;
- * any step failing counts as giving up (fail-closed: unreadable comments must not admit work). quiet silences the taken log
+ * any step failing counts as giving up (fail-closed: unreadable comments must not admit work), with a best-effort release when the
+ * claim comment was already posted. quiet silences the taken log
  * (the merging-resume loop runs every pass).
  */
 function claimTicket(id: string, quiet = false): boolean {
   if (SCOPE === undefined) return true;
   if (claimed.has(id)) return true;
+  // 认领评论已发出、还没释放：之后任一步出错时要补发释放，否则票上留着认领又没进 claimed，别人要等 TTL 过了才能做。
+  // The claim comment is out and not yet released: if a later step fails, post a release, or the claim stays on the ticket
+  // without being in claimed and others have to wait out the TTL.
+  let posted = false;
   const r = attempt((): boolean => {
     forge.commentIssue(id, `${claimMarker(CLAIMANT, new Date().toISOString())}\n\n${M.claimed}`);
+    posted = true;
     const bodies = forge.issueComments(id).filter((c) => isTrustedAuthor(c.author)).map((c) => c.body);
     const decision = claimDecision(bodies, CLAIMANT, Date.now(), CLAIM_TTL_MS);
     if (decision.kind === "taken") {
       if (!quiet) console.log(M.claimTaken(id, decision.by));
       forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`);
+      posted = false;
       return false;
     }
     claimed.add(id);
@@ -2597,6 +2604,13 @@ function claimTicket(id: string, quiet = false): boolean {
   });
   if (!r.ok) {
     console.warn(t(`  ⚠ #${id} 认领没发成，本轮跳过：`, `  ⚠ #${id}: couldn't post the claim; skipping this pass: `) + r.out.slice(0, 200));
+    // 认领评论已发出时尽力补发释放（ADR 0014：放弃要发释放标记）；失败只警告，仍按放弃返回（fail-closed）。
+    // When the claim comment is already out, try to post a release (ADR 0014: giving up posts a release); failures only warn,
+    // and we still give up (fail-closed).
+    if (posted) {
+      const rel = attempt(() => forge.commentIssue(id, `${releaseMarker(CLAIMANT)}\n\n${M.released}`));
+      if (!rel.ok) console.warn(t(`  ⚠ #${id} 释放认领的评论没发出去：`, `  ⚠ #${id}: couldn't post the claim-release comment: `) + rel.out.slice(0, 200));
+    }
     return false;
   }
   return r.value;
