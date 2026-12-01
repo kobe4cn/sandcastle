@@ -1,4 +1,11 @@
 // 运维命令（S10b，#279 的只读 status / runs / inspect、S10c，#280 的 cancel，ADR 0009「本地状态可丢、forge 为准」）。
+// status 从 #396 起是全局视图：租约标本机 / 其他机器，collectMetrics 的在跑 / 排队（取自控制进程写的指标快照）/
+// 24 小时合并 / stuck / 失败分布 / 平均耗时 / 当天 token；`--json` 把这些收成一个 JSON 对象输出（缺的值写 null）。
+// Ops commands (the read-only status / runs / inspect of S10b #279, and cancel from S10c #280, ADR 0009 "local state
+// may be lost, the forge wins"). As of #396 status is a global view: the lease marked this or another machine, and
+// collectMetrics' running / queued (taken from the control process's metrics snapshot) / 24-hour merges / stuck /
+// failure distribution / average duration / today's tokens; `--json` folds it all into one JSON object (missing
+// values written as null).
 // 都不连 forge；项目配置只有 inspect 碰——尽力读 artifacts.s3，本地目录或清单缺失时先从 S3 镜像补下载（软依赖，
 // 读不到配置就跳过，#328），其余只碰本地文件：run.lock 租约（#278 的 readLease / leaseValid）、
 // `.sandcastle/logs/deliveries/` 的当前状态与尝试历史、`.sandcastle/logs/events.jsonl` 的失败事件、产物清单
@@ -29,13 +36,15 @@ import { checkReasonText, localArtifactStore, verifyManifest, type ManifestCheck
 import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryState, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import type { Runner } from "./doctor.ts";
 import { classText, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON, reasonText, readEvents } from "./events.ts";
+import { duration } from "./gate-progress.ts";
 import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
+import { collectMetrics, readMetricsSnapshot, type Metrics } from "./metrics.ts";
 import type { S3Config } from "./profile.ts";
 import { t } from "./term.ts";
 
-/** summarize 的注入：hostname 覆盖本机名（readLease 和 leaseValid 都用它），lease 覆盖租约探测（照 LeaseDeps）。 / summarize's injections: hostname overrides this machine's name (both readLease and leaseValid see it), lease the lease probes (as LeaseDeps). */
-export type OpsDeps = { lease?: LeaseDeps; hostname?: string };
+/** summarize 的注入：hostname 覆盖本机名（readLease 和 leaseValid 都用它），lease 覆盖租约探测（照 LeaseDeps），now 覆盖当前时刻（指标的 24 小时窗口和当天 token）。 / summarize's injections: hostname overrides this machine's name (both readLease and leaseValid see it), lease the lease probes (as LeaseDeps), now the clock (the metrics' 24-hour window and today's tokens). */
+export type OpsDeps = { lease?: LeaseDeps; hostname?: string; now?: () => Date };
 
 /**
  * inspect 的注入：loadProject 覆盖项目配置的读取（测试注入抛错版，避免读到本仓库的真实配置），run 覆盖 aws 命令
@@ -63,6 +72,12 @@ export type OpsSummary = {
   history: AttemptRow[];
   /** events.jsonl 里全部能读的事件（含不属于任何交付的，如 enforce 拒绝启动）。 / Every readable event in events.jsonl (including ones tied to no delivery, e.g. an enforce block). */
   events: FailureEvent[];
+  /** 全局指标（#396：collectMetrics 只读本地算出；队列只有控制进程知道，来自它写的指标快照）。 / The global metrics (#396: collectMetrics from local reads only; the queue is known only to the control process and comes from its metrics snapshot). */
+  metrics: Metrics;
+  /** 指标快照的时刻（metrics.json 的 at；没有快照为 null——队列此时「不知道」而不是空）。 / The metrics snapshot's moment (metrics.json's at; null without one — the queue is then "unknown", not empty). */
+  snapshotAt: string | null;
+  /** 控制进程是否在其他机器（租约 host ≠ 本机；没有租约为 false）。 / Whether the control process sits on another machine (lease host ≠ this one; false with no lease). */
+  otherHost: boolean;
 };
 
 // readEvents（含事件行校验 isFailureEvent）挪在 events.ts（#395）：metrics.ts 也要读事件，而 ops.ts 将来会 import
@@ -74,14 +89,17 @@ export { readEvents };
 
 /**
  * 汇总（纯读，三个命令的数据源）：租约（readLease 解析、leaseValid 判有效）、当前交付状态、尝试历史（每行带上
- * 属于这次尝试的事件和最后失败类别）、全部事件。deps.hostname 同时作为 readLease 的本机名和 leaseValid 的默认
- * hostname，注入一个就能让两边看到同一台机器；deps.lease 原样传给 leaseValid（不调 acquireRunLock /
- * refreshHeartbeat——它们会建锁、写心跳）。
+ * 属于这次尝试的事件和最后失败类别）、全部事件、全局指标（#396：collectMetrics 只读本地，队列取自控制进程写的
+ * 指标快照，快照时刻和「租约是否在其他机器」一并带出）。deps.hostname 同时作为 readLease 的本机名和 leaseValid
+ * 的默认 hostname，注入一个就能让两边看到同一台机器；deps.lease 原样传给 leaseValid（不调 acquireRunLock /
+ * refreshHeartbeat——它们会建锁、写心跳）；deps.now 覆盖 collectMetrics 的时钟。
  * The summary (pure reads, the three commands' data source): the lease (parsed by readLease, judged by leaseValid),
  * the current delivery states, the attempt history (each row carrying its attempt's events and last failure class),
- * and every event. deps.hostname serves as both readLease's local host and leaseValid's default hostname, so one
- * injection makes both sides see the same machine; deps.lease goes to leaseValid as is (acquireRunLock /
- * refreshHeartbeat are never called — they create the lock and write heartbeats).
+ * every event, and the global metrics (#396: collectMetrics from local reads only, the queue taken from the control
+ * process's metrics snapshot, whose moment and "is the lease on another machine" come along). deps.hostname serves as
+ * both readLease's local host and leaseValid's default hostname, so one injection makes both sides see the same
+ * machine; deps.lease goes to leaseValid as is (acquireRunLock / refreshHeartbeat are never called — they create the
+ * lock and write heartbeats); deps.now overrides collectMetrics' clock.
  */
 export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
   const localHost = deps.hostname ?? hostname();
@@ -93,6 +111,10 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
   }
   const leaseDeps: LeaseDeps = { ...deps.lease, hostname: deps.lease?.hostname ?? (() => localHost) };
   const events = readEvents(root);
+  // 队列只有控制进程知道：读它写的指标快照（#395），读不回时按「不知道」处理（queued 为空、snapshotAt 为 null）。
+  // The queue is known only to the control process: read the metrics snapshot it writes (#395); unreadable counts as
+  // "unknown" (queued empty, snapshotAt null).
+  const snap = readMetricsSnapshot(root);
   return {
     lease: { lease, valid: lease !== null && leaseValid(lease, leaseDeps) },
     current: listCurrentDeliveries(root),
@@ -103,6 +125,9 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
       return { state, events: mine, lastFailureClass: mine.at(-1)?.class };
     }),
     events,
+    metrics: collectMetrics(root, deps.now?.() ?? new Date(), { queued: snap?.queued ?? [] }),
+    snapshotAt: snap?.at ?? null,
+    otherHost: lease !== null && lease.host !== localHost,
   };
 }
 
@@ -135,13 +160,16 @@ export function artifactChecks(root: string, state: DeliveryState, mirror?: { en
 /** 空串（旧格式租约的 startedAt / heartbeatAt）显示成「没有」。 / An empty string (an old-format lease's startedAt / heartbeatAt) shows as "none". */
 const orNone = (v: string | undefined): string => (v === undefined || v === "" ? t("没有", "none") : v);
 
-/** 租约两行：有没有有效的控制进程、pid、host、最后心跳。 / The lease's two lines: whether a control process holds, its pid, host and last heartbeat. */
-function leaseLines(l: { lease: Lease | null; valid: boolean }): string[] {
+/** 租约两行：有没有有效的控制进程、pid、host（#396 标「本机」或「其他机器 <host>」）、最后心跳。 / The lease's two lines: whether a control process holds, its pid, host (#396 marked "this machine" or "other machine <host>"), last heartbeat. */
+function leaseLines(l: { lease: Lease | null; valid: boolean }, otherHost: boolean): string[] {
   if (l.lease === null)
     return [t("  没有租约（run.lock 缺失或读不了），看不到在跑的控制进程。", "  No lease (run.lock missing or unreadable); no control process to report.")];
   const verdict = l.valid ? t("有效", "valid") : t("无效（pid 已死或被复用，下一次启动可接管）", "invalid (the pid is dead or reused; the next start may take it over)");
+  // 控制进程在本机还是其他机器：租约的 host 和本机名比（#374 子票 3 的全局视图第一问）。
+  // Whether the control process is on this or another machine: the lease's host against the local name (sub-ticket 3 of #374's first question).
+  const where = otherHost ? t(`其他机器 ${l.lease.host}`, `other machine ${l.lease.host}`) : t("本机", "this machine");
   return [
-    `  ${l.valid ? "✓" : "✗"} ${t("控制进程", "control process")}: pid ${l.lease.pid} @ ${l.lease.host} (${verdict})`,
+    `  ${l.valid ? "✓" : "✗"} ${t("控制进程", "control process")}: pid ${l.lease.pid} @ ${l.lease.host} (${where}, ${verdict})`,
     `    ${t("拿锁", "acquired")}: ${orNone(l.lease.startedAt)}, ${t("最近心跳", "last heartbeat")}: ${orNone(l.lease.heartbeatAt)}`,
   ];
 }
@@ -161,19 +189,80 @@ function attemptLine(row: AttemptRow): string {
   return `  #${row.state.issue} ${row.state.delivery} ${t("尝试", "attempt")} ${row.state.attempt} ${row.state.phase} ${row.state.phaseResult} ${t("失败类别", "failure class")} ${cls}`;
 }
 
+/** 在跑的一行：张数 + 每张「#票 阶段」。 / The running line: the count plus each "#issue phase". */
+function runningLine(running: Metrics["running"]): string {
+  if (running.length === 0) return t("  在跑 0 张", "  Running 0");
+  const xs = running.map((r) => `#${r.issue} ${r.phase}`);
+  return t(`  在跑 ${running.length} 张：${xs.join("、")}`, `  Running ${running.length}: ${xs.join(", ")}`);
+}
+
 /**
- * `sandpipe status`：控制进程租约（有没有有效的控制进程、pid、host、最后心跳）+ 每张票当前的交付 / 尝试 / 阶段 / 结果。
- * `sandpipe status`: the control-process lease (whether one holds, its pid, host, last heartbeat) plus each ticket's
- * current delivery / attempt / phase / result.
+ * 排队的一行：有快照时列票号并注明「截至 <快照时刻>」（快照里没排队的写「没有」）；没有快照写「不知道」——
+ * 队列只有控制进程知道，快照读不回时不显示成空队列，那会是谎话。
+ * The queue line: with a snapshot, the ticket numbers noted "as of <snapshot moment>" ("none" when the snapshot's queue
+ * is empty); without one, "unknown" — the queue is known only to the control process, and showing an empty queue when
+ * the snapshot can't be read would be a lie.
  */
-export function status(_args: readonly string[], root = process.cwd()): void {
-  const s = summarize(root);
+function queueLine(queued: string[], snapshotAt: string | null): string {
+  if (snapshotAt === null) return t("  排队：不知道（没有指标快照）", "  Queue: unknown (no metrics snapshot)");
+  if (queued.length === 0) return t(`  排队（截至 ${snapshotAt}）：没有`, `  Queue (as of ${snapshotAt}): none`);
+  const xs = queued.map((q) => `#${q}`);
+  return t(`  排队（截至 ${snapshotAt}）：${xs.join("、")}`, `  Queue (as of ${snapshotAt}): ${xs.join(", ")}`);
+}
+
+/**
+ * 全局视图一段（#396，#374 子票 3）：在跑 / 排队 / 最近 24 小时的合并与 stuck / 按类别的失败分布（类别经
+ * classText 按界面语言显示）/ 平均耗时（gate-progress 的 duration：不到一分钟秒、否则分钟）/ 当天 token。
+ * 数据全来自 summarize 的 metrics（collectMetrics 只读本地），没有的项写「没有」。
+ * The global-view section (#396, #374's sub-ticket 3): running / queued / the last 24 hours' merges and stuck / the
+ * per-class failure distribution (classes shown in the interface language via classText) / the average duration
+ * (gate-progress's duration: seconds under a minute, minutes otherwise) / today's tokens. All of it comes from
+ * summarize's metrics (collectMetrics, local reads only); missing items say "none".
+ */
+function globalLines(m: Metrics, snapshotAt: string | null): string[] {
+  const none = t("没有", "none");
+  const byClass = Object.entries(m.failuresByClass).map(([c, n]) => `${classText(c as FailureClass)}: ${n ?? 0}`);
+  const failures = byClass.length === 0
+    ? `  ${t("失败分布：", "Failures: ")}${none}`
+    : t(`  失败分布：${byClass.join("、")}`, `  Failures: ${byClass.join(", ")}`);
+  const avg = m.avgTicketMs === undefined ? none : duration(m.avgTicketMs);
+  return [
+    t("全局视图：", "Global view:"),
+    runningLine(m.running),
+    queueLine(m.queued, snapshotAt),
+    t(`  最近 24 小时：合并 ${m.merged24h} 张、stuck ${m.stuck} 张`, `  Last 24 hours: ${m.merged24h} merged, ${m.stuck} stuck`),
+    failures,
+    `  ${t("平均耗时：", "Average duration: ")}${avg}`,
+    t(`  当天 token：${m.tokensToday}`, `  Tokens today: ${m.tokensToday}`),
+  ];
+}
+
+/**
+ * `sandpipe status`：控制进程租约（有没有有效的控制进程、pid、host、最后心跳，本机还是其他机器）+ 每张票当前的
+ * 交付 / 尝试 / 阶段 / 结果 + 全局视图一段（在跑 / 排队 / 24 小时合并 / stuck / 失败分布 / 平均耗时 / 当天 token，
+ * #396）。`--json` 把这些收成一个 JSON 对象（collectMetrics 的字段——avgTicketMs 没有时写 null，键一直在——加
+ * lease / otherHost / snapshotAt）一口气输出，前面不打任何行；两种输出都只调一次 console.log，照旧不连 forge、
+ * 不写文件、退出码 0（ADR 0009）。
+ * `sandpipe status`: the control-process lease (whether one holds, its pid, host, last heartbeat, this or another
+ * machine) + each ticket's current delivery / attempt / phase / result + one global-view section (running / queued /
+ * 24-hour merges / stuck / failure distribution / average duration / today's tokens, #396). `--json` folds it all into
+ * one JSON object (collectMetrics' fields — avgTicketMs null when absent, the key always there — plus lease /
+ * otherHost / snapshotAt) printed in one go with no line before it; either output makes exactly one console.log call
+ * and still contacts no forge, writes nothing, exits 0 (ADR 0009).
+ */
+export function status(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
+  const s = summarize(root, deps);
+  if (args.includes("--json")) {
+    console.log(JSON.stringify({ ...s.metrics, avgTicketMs: s.metrics.avgTicketMs ?? null, lease: s.lease, otherHost: s.otherHost, snapshotAt: s.snapshotAt }, null, 2));
+    return;
+  }
   const lines = [
     t("本地视角：只读本地文件，业务进度以票上的标记为准（ADR 0009）。", "Local view: local files only; business progress is what the marks on the tickets say (ADR 0009)."),
     t("控制进程租约：", "Control-process lease:"),
-    ...leaseLines(s.lease),
+    ...leaseLines(s.lease, s.otherHost),
     t("票（当前的交付 / 尝试 / 阶段 / 结果）：", "Tickets (current delivery / attempt / phase / result):"),
     ...currentLines(s.current),
+    ...globalLines(s.metrics, s.snapshotAt),
   ];
   console.log(lines.join("\n"));
 }
