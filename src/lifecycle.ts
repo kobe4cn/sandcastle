@@ -904,11 +904,39 @@ export function exitWhenDone(graceMs = 2000) {
 
 /**
  * implement 结束后的结论（#377）：没发 COMPLETE 是没做完；发了 COMPLETE 但相对 main 没有文件改动（没有提交，或只有空提交）是「无需改动」，
- * 不开 PR、交给人确认；有提交且有文件改动才进评审。
+ * 不开 PR、交给人确认；有文件改动才进评审。
  * The verdict after implement (#377): no COMPLETE means unfinished; COMPLETE with no file changes against main (no commits, or only empty ones)
- * means "no change needed" — no PR, handed to a human to confirm; only commits with file changes go on to review.
+ * means "no change needed" — no PR, handed to a human to confirm; only file changes go on to review.
  */
-export function implementOutcome(complete: boolean, ahead: number, filesChanged: boolean): "done" | "no-change" | "unfinished" {
+export function implementOutcome(complete: boolean, filesChanged: boolean): "done" | "no-change" | "unfinished" {
   if (!complete) return "unfinished";
-  return ahead > 0 && filesChanged ? "done" : "no-change";
+  return filesChanged ? "done" : "no-change";
+}
+
+/**
+ * 沙箱里判断票的分支相对 baseRef 有没有文件改动：三点 diff（相对合并基点，写法同 main.ts 的 ticketDiffFiles）。
+ * 复用的分支可能落后 main：两点 diff 会把 main 上新进的改动算到分支头上，只有空提交也会被判成有改动、再开空 PR（#387）。
+ * 退出码非 0 一律算有改动——包括 git 出错（如 baseRef 不在时的 128）：判「有改动」最坏开出空 PR 给人看，判「无改动」会把票按无需改动交给人，偏保守取前者。
+ * Whether the ticket branch has file changes against baseRef in the sandbox: a three-dot diff (against the merge base, as ticketDiffFiles in main.ts does).
+ * A reused branch may lag main: a two-dot diff would count main's new changes as the branch's, and even empty-only commits as changes, reopening empty PRs (#387).
+ * Any non-zero exit counts as changed — including git errors (e.g. 128 when baseRef is missing): "changed" at worst opens an empty PR for a human, while "no change" hands the ticket over as no-change-needed, so the conservative pick is the former.
+ */
+export async function hasTicketChanges(exec: (cmd: string) => Promise<{ exitCode: number }>, baseRef: string): Promise<boolean> {
+  const diff = await exec(`git diff --quiet ${baseRef}...HEAD`);
+  return diff.exitCode !== 0;
+}
+
+/**
+ * 「无需改动」的落地（#377、#387）：不开 PR，按顺序加 ready-for-human、写明原因的 stuck 评论、打一行日志。
+ * 原因不在这里拼：i18n 的消息按项目语言选（M = messages(project.language)），lifecycle.ts 不知道项目语言，由 main.ts 算好传入。
+ * Landing the "no change" verdict (#377, #387): no PR; in order, add ready-for-human, post the stuck comment with the reason, and log one line.
+ * The reason isn't built here: i18n messages follow the project's language (M = messages(project.language)), which lifecycle.ts doesn't know, so main.ts computes and passes it in.
+ */
+export function landNoChange(
+  deps: { addLabel: (label: string) => void; markStuck: (reason: string) => void; log: (line: string) => void },
+  args: { issueId: string; baseBranch: string; reason: string; readyForHumanLabel: string },
+): void {
+  deps.addLabel(args.readyForHumanLabel);
+  deps.markStuck(args.reason);
+  deps.log(t(`  ∅ #${args.issueId} 做完了但相对 ${args.baseBranch} 没有改动，不开 PR，交给人确认`, `  ∅ #${args.issueId} finished with no changes against ${args.baseBranch}; no PR, handed to a human`));
 }

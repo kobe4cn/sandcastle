@@ -98,7 +98,7 @@ import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleLimit, idleProgress, idleStop, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
-  implementOutcome,
+  implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
@@ -2052,13 +2052,15 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
     implement.stdout += r.stdout;
     implement.completionSignal = r.completionSignal;
   }
-  // 看分支上的提交，不看这次会话的：重新准备后父票只剩已完成的部分，收尾时可能不再提交。
-  // Look at the branch's commits, not this session's: after re-prep the parent may only have finished parts left, and wrapping up may not commit anything.
-  const ahead = Number((await sandbox.exec(`git rev-list --count ${BASE_REF}..HEAD`)).stdout.trim()) || 0;
-  // 有提交不等于有改动：只有空提交时 isolated provider 同步回宿主机会丢掉它，本地会开一个空 PR（#377）。按文件差异判断。
-  // Commits aren't changes: with only empty commits the isolated provider drops them when syncing back and local would open an empty PR (#377). Judge by the file diff.
-  const changed = ahead > 0 && (await sandbox.exec(`git diff --quiet ${BASE_REF} HEAD`)).exitCode !== 0;
-  const outcome = implementOutcome(implement.completionSignal === COMPLETE, ahead, changed);
+  // 有没有改动看分支本身，不看这次会话的输出（重新准备后父票只剩已完成的部分，收尾时可能不再提交），且按相对合并基点的
+  // 三点 diff 比：只有空提交时 isolated provider 同步回宿主机会丢掉它、本地会开一个空 PR（#377）；复用的分支落后
+  // BASE_REF 时，两点 diff 会把 main 上新进的改动也算成这张票的（#387）。
+  // Whether anything changed is judged from the branch itself, not this session's output (after re-prep the parent may only have finished
+  // parts left, and wrapping up may not commit), and via a three-dot diff against the merge base: with only empty commits the isolated
+  // provider drops them when syncing back and local would open an empty PR (#377); when a reused branch lags BASE_REF, a two-dot diff
+  // would count main's new changes as this ticket's (#387).
+  const changed = await hasTicketChanges((c) => sandbox.exec(c), BASE_REF);
+  const outcome = implementOutcome(implement.completionSignal === COMPLETE, changed);
   if (outcome !== "done") {
     return { done: false as const, implement, noChange: outcome === "no-change" };
   }
@@ -2802,12 +2804,17 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       console.log(t(`  ✋ #${issue.id} 要人拍板，打 ${LABEL.stuck}`, `  ✋ #${issue.id} needs a human decision; labelled ${LABEL.stuck}`));
       return;
     }
-    // 做完了但相对 main 没有文件改动（#377）：不开 PR，写明原因交给人确认后关票。
-    // Finished but no file changes against main (#377): no PR; explain why and hand it to a human to confirm and close.
+    // 做完了但相对 main 没有文件改动（#377）：不开 PR，写明原因交给人确认后关票。顺序收在 lifecycle 的 landNoChange 里（#387）。
+    // Finished but no file changes against main (#377): no PR; explain why and hand it to a human to confirm and close. The ordering lives in landNoChange in lifecycle (#387).
     if (result.noChange) {
-      attempt(() => forge.addLabel(issue.id, LABEL.readyForHuman));
-      markStuck(issue.id, M.noChange(BASE_BRANCH, budgetNote, LABEL.stuck));
-      console.log(t(`  ∅ #${issue.id} 做完了但相对 ${BASE_BRANCH} 没有改动，不开 PR，交给人确认`, `  ∅ #${issue.id} finished with no changes against ${BASE_BRANCH}; no PR, handed to a human`));
+      landNoChange(
+        {
+          addLabel: (l) => attempt(() => forge.addLabel(issue.id, l)),
+          markStuck: (reason) => markStuck(issue.id, reason),
+          log: (line) => console.log(line),
+        },
+        { issueId: issue.id, baseBranch: BASE_BRANCH, reason: M.noChange(BASE_BRANCH, budgetNote, LABEL.stuck), readyForHumanLabel: LABEL.readyForHuman },
+      );
       return;
     }
     // 只认宿主机写的 REPREP_MARK（#189） / Only a REPREP_MARK written by the host counts (#189)
