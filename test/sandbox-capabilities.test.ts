@@ -64,7 +64,7 @@ describe("checkCapabilities", () => {
     expect(checkCapabilities(policy, podman).map((r) => r.key)).toEqual(["timeouts.idle"]);
   });
 
-  it("ECS 上各项的三态（#510）：cpus / memoryMb 与任务定义一致算 implemented、不一致 unsupported，stageS / ticketS implemented，commandS / pids / services unsupported，mounts / network / credentials unverified", () => {
+  it("ECS 上各项的三态（#510、#515）：cpus / memoryMb 与任务定义一致算 implemented、不一致 unsupported，stageS / ticketS / commandS implemented，pids / services unsupported，mounts / network / credentials unverified", () => {
     const policy = resolveRunPolicy({
       mode: "enforce",
       resources: { cpus: 2, memoryMb: 4096, pids: 512 },
@@ -78,7 +78,7 @@ describe("checkCapabilities", () => {
       ["resources.cpus", "2", "implemented"], // fargateSize(2, 4096) 的组合与任务定义一致。 / the fargateSize(2, 4096) combination matches the definition.
       ["resources.memoryMb", "4096", "implemented"],
       ["resources.pids", "512", "unsupported"], // ADR 0015：任务里没有 pids 限额。 / ADR 0015: no pid limit inside the task.
-      ["timeouts.commandS", "600", "unsupported"], // exec 不施加单条命令时长（#515）。 / exec applies no per-command limit (#515).
+      ["timeouts.commandS", "600", "implemented"], // exec 超时中断 /exec、执行服务 SIGKILL 进程组（#515）。 / a timeout aborts /exec and the exec service SIGKILLs the group (#515).
       ["timeouts.stageS", "3600", "implemented"], // deadline 取消 → close → StopTask。 / the deadline cancels → close → StopTask.
       ["timeouts.ticketS", "7200", "implemented"],
       ["mounts.mode", "minimal", "unverified"],

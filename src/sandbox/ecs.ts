@@ -12,6 +12,9 @@
 // - Spot 回收前的 checkpoint（E4b，#516）：会话中每 checkpointS 秒在任务里 git bundle 新提交、经 /file 拉回宿主机
 //   fetch 进旁路 ref refs/sandpipe/checkpoint/<票分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
 //   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。
+// - 单条命令时长（#515）：工厂的第二个可选参数 limits.commandS（resolveProject 从 runPolicy.timeouts.commandS 注入，
+//   用户不用在 opts 里再配）给 exec 加墙钟超时——超时中断 /exec，执行服务在客户端断开时对进程组直接 SIGKILL，返回
+//   124 加 [sandpipe] 超时说明行；没有 podman 的 TERM→宽限→KILL，setsid 逃出进程组的进程收不到。
 // 配置里这样用：`sandbox: await ecsSandbox(opts)`。要把 @aws-sdk/client-ecs、@aws-sdk/client-ecr 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起
 // （可选依赖，还没声明进 package.json，见 #507）。
 //
@@ -35,6 +38,11 @@
 //   bundled with git bundle, pulled back over /file and fetched into the host's sidecar ref
 //   refs/sandpipe/checkpoint/<ticket branch> (exec channel only — credentials never enter the task, ADR 0012 / 0015);
 //   at the rerun's start ticket-branch.ts's adoptCheckpoint fast-forwards the sidecar ref into the ticket branch.
+// - The per-command limit (#515): the factory's second, optional argument limits.commandS (injected from
+//   runPolicy.timeouts.commandS by resolveProject — nothing to configure again in opts) gives exec a wall-clock
+//   timeout — on timeout /exec is aborted, the exec service SIGKILLs the process group outright on the client's
+//   disconnect, and 124 plus the [sandpipe] timeout line comes back; no podman-style TERM → grace → KILL, and a
+//   process that setsid'd out of the group escapes it.
 // Use it in the config as `sandbox: await ecsSandbox(opts)`. @aws-sdk/client-ecs, @aws-sdk/client-ecr and @aws-sdk/client-cloudformation must be installed
 // next to sandpipe (optional dependencies, not yet declared in package.json — see #507).
 import { spawn } from "node:child_process";
@@ -43,12 +51,13 @@ import { createReadStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
-import { createIsolatedSandboxProvider } from "@ai-hero/sandcastle";
+import { createIsolatedSandboxProvider, type SandboxProvider } from "@ai-hero/sandcastle";
 import { findContainerfile } from "../lifecycle.ts";
 import { sleepUntil } from "../limit-wait.ts";
 import { configDir } from "../profile.ts";
 import { trySh } from "../shell.ts";
 import { t } from "../term.ts";
+import { describeTimeout } from "./deadline.ts";
 import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
 import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, type Arch, type Exec } from "./ecs-image.ts";
 import type { RunPolicy } from "./policy.ts";
@@ -69,8 +78,24 @@ export type EcsInfo = {
   memoryMiB?: number;
 };
 
-/** 带 ECS 标记的工厂：`ecsSandbox` 的返回类型，只加字段、向后兼容。 / The factory with the ECS marker: `ecsSandbox`'s return type, additive and backward compatible. */
-export type EcsSandboxFactory = ReapingSandboxFactory & { ecs: EcsInfo };
+/**
+ * exec 的时长限制（#515）：resolveProject 包工厂时从 runPolicy.timeouts 注入，用户不用在 `ecsSandbox(opts)` 里再配一遍
+ *（本票 decided 评论选的方案：值只配一处，不动 `EcsSandboxOptions`）。
+ * exec's time limits (#515): injected from runPolicy.timeouts when resolveProject wraps the factory, so the user doesn't
+ * configure them again in `ecsSandbox(opts)` (this ticket's decided comment's choice: the value is configured once, and
+ * `EcsSandboxOptions` stays untouched).
+ */
+export type EcsExecLimits = { commandS?: number };
+
+/**
+ * 带 ECS 标记的工厂：`ecsSandbox` 的返回类型，只加字段、向后兼容。第二个可选参数是时长限制（#515）——
+ * resolveProject 传 `runPolicy.timeouts.commandS`；不传（或 commandS 没配）时 exec 没有单条命令超时。
+ * The factory with the ECS marker: `ecsSandbox`'s return type, additive and backward compatible. The second, optional
+ * parameter is the time limits (#515) — resolveProject passes `runPolicy.timeouts.commandS`; without it (or with
+ * commandS unset) exec carries no per-command timeout.
+ */
+export type EcsSandboxFactory = ((env: Record<string, string>, limits?: EcsExecLimits) => SandboxProvider) &
+  Pick<ReapingSandboxFactory, "reapOrphans"> & { ecs: EcsInfo };
 
 /**
  * 鸭子类型读工厂上的 `ecs` 标记：不是对象、没带标记就 undefined（Podman / 其他自定义 provider）。
@@ -419,7 +444,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     }
   }
 
-  const provider = ((env: Record<string, string>) =>
+  const provider = ((env: Record<string, string>, limits?: EcsExecLimits) =>
     createIsolatedSandboxProvider({
       name: "ecs",
       env,
@@ -479,11 +504,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // Stream /exec's NDJSON: split on \n ourselves (chunks break mid-line); {"line":…} feeds onLine and accumulates stdout, {"exit":…} closes.
         const execOnServer = async (
           command: string,
-          execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string } = {},
+          execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string; signal?: AbortSignal } = {},
         ): Promise<{ stdout: string; exitCode: number }> => {
           const res = await fetch(`${base}/exec`, {
             method: "POST",
             headers: { ...auth, "content-type": "application/json" },
+            signal: execOpts.signal,
             // 字段名是 cmd（执行服务的约定），不是 command；taskEnv 随请求走（见 create 里的说明）。 / The field is cmd (the exec service's
             // contract), not command; taskEnv rides the request (see the note in create).
             body: JSON.stringify({ cmd: command, cwd: execOpts.cwd ?? workdir, sudo: execOpts.sudo, stdin: execOpts.stdin, env: taskEnv }),
@@ -691,13 +717,72 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // timer never keeps the process alive.
         const ckptTimer = checkpointMs > 0 ? setInterval(() => void checkpointTick().catch(() => undefined), checkpointMs) : undefined;
         ckptTimer?.unref();
+
+        // 单条命令的超时武装（#515）：limitS 秒后 abort（中断 /exec），armed.isTimedOut() 是「这次失败是不是超时引起」
+        // 的唯一判据（不靠错误类型——AbortError 进 Spot 轮询会被当回收）；timer unref，正常收尾 cancel。
+        // The per-command timeout arming (#515): aborts after limitS seconds (severing /exec); armed.isTimedOut() is the
+        // only test for "was this failure caused by the timeout" (not the error type — an AbortError reaching the Spot
+        // poll would read as a reclaim); the timer is unref'd and cancelled on a normal end.
+        const armTimeout = (limitS: number) => {
+          const controller = new AbortController();
+          let timedOut = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, limitS * 1000);
+          timer.unref();
+          return {
+            limitS,
+            signal: controller.signal,
+            isTimedOut: () => timedOut,
+            cancel: () => clearTimeout(timer),
+          };
+        };
         return {
           worktreePath: workdir,
           sandboxId: taskArn,
-          // 执行服务不分流，stdout 放全部输出、stderr 空串。 / The exec service doesn't split streams: stdout carries everything, stderr stays empty.
-          exec: (command: string, execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string } = {}) =>
-            execOnServer(command, execOpts)
-              .then((r) => ({ ...r, stderr: "" }))
+          // 单条命令时长（#515，对齐 podman 的 limitedPodman）：limits.commandS 给了才施加（resolveProject 从
+          // runPolicy.timeouts.commandS 注入）。超时中断对 /exec 的请求：执行服务在客户端断开时对整个进程组直接
+          // SIGKILL（没有 podman 的 TERM→宽限→KILL，setsid 逃出进程组的进程也收不到），返回 124 加 [sandpipe] 超时
+          // 说明行——前缀和 runPolicy.timeouts. 字样是 lifecycle / events 认超时行的契约，不能丢。stdout 保留中断前
+          // 已到的行（自己攒一份：execOnServer 的 stdout 只在正常收尾返回）；中断后不等执行服务的 exit 行。中断可能
+          // 打在 fetch 拿到响应头之前，也可能打在读流中间，两处都会以 rejection 冒上来，由同一个 timedOut 判据接住。
+          // 超时结果必须在下面的 Spot 轮询 catch 之前转成 124：AbortError 落进那个 catch，Spot 下会被当回收、按需下
+          // 直接抛。create 里建工作目录的 mkdir 和 checkpoint 都直连 execOnServer，不受这条超时约束。
+          // The per-command limit (#515, aligned with podman's limitedPodman): applied only when limits.commandS is set
+          // (injected from runPolicy.timeouts.commandS by resolveProject). On timeout the /exec request is aborted: the
+          // exec service SIGKILLs the whole process group outright on the client's disconnect (no podman-style TERM →
+          // grace → KILL, and a process that setsid'd out of the group escapes), and 124 plus the [sandpipe] timeout line
+          // comes back — the prefix and the runPolicy.timeouts. wording are lifecycle's / events' contract for recognizing
+          // the line and must stay. stdout keeps the lines that arrived before the abort (kept in our own copy:
+          // execOnServer's stdout is only returned on a normal end); the exec service's exit line isn't waited for. The
+          // abort can land before fetch has the response headers or mid-stream — both surface as rejections caught by the
+          // same timedOut test. The timeout result must turn into 124 before the Spot-polling catch below: an AbortError
+          // reaching that catch reads as a reclaim under Spot and throws outright on demand. The workdir mkdir in create
+          // and the checkpoint call execOnServer directly, outside this limit.
+          exec: (command: string, execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string } = {}) => {
+            const armed = limits?.commandS === undefined ? undefined : armTimeout(limits.commandS);
+            const lines: string[] = [];
+            return execOnServer(command, {
+              ...execOpts,
+              signal: armed?.signal,
+              onLine: (line) => {
+                lines.push(line);
+                execOpts.onLine?.(line);
+              },
+            })
+              .then((r) => {
+                armed?.cancel();
+                // 执行服务不分流，stdout 放全部输出、stderr 空串。 / The exec service doesn't split streams: stdout carries everything, stderr stays empty.
+                return { ...r, stderr: "" };
+              })
+              .catch((err: unknown) => {
+                armed?.cancel();
+                // 不是超时引起的失败留给下面的 Spot 轮询。 / A failure the timeout didn't cause is left for the Spot polling below.
+                if (armed === undefined || !armed.isTimedOut()) throw err;
+                const note = describeTimeout("command", armed.limitS, t("执行服务已 SIGKILL 进程组", "exec service SIGKILLed the process group"));
+                return { stdout: lines.map((l) => `${l}\n`).join(""), exitCode: 124, stderr: `\n[sandpipe] ${note}\n` };
+              })
               // Spot 回收（E4，#501）时任务直接消失：/exec 断开或没等到退出码。stopCode 在 DescribeTasks 里要过几秒才
               // 出现（任务先走 DEPROVISIONING），所以短暂轮询而不是只问一次：只要 stopCode 是 SpotInterruption 就判回收
               // （不要求 lastStatus 已是 STOPPED）；desiredStatus 已是 STOPPED 却不是 Spot 停的、轮询到上限也没等到
@@ -726,7 +811,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
                   if (Date.now() >= until) throw err;
                   await sleepUntil(Date.now() + spotPollMs);
                 }
-              }),
+              });
+          },
           copyIn: async (hostPath: string, sandboxPath: string) => {
             const route = statSync(hostPath).isDirectory() ? "tar" : "file";
             const init: RequestInit = { method: "PUT", headers: auth };
