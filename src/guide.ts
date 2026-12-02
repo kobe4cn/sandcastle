@@ -371,3 +371,20 @@ export const idleSummary = (waiting: ReadonlyMap<number, number[]>, labels: { pi
     });
   return [t("一张票都没开工就结束了，原因：", "Stopped without starting any ticket:"), ...lines].join("\n");
 };
+
+/**
+ * 运行结束时还有范围内的票因 prep 出错被跳过时打印的说明（#471）：这些票没 stuck、没 blocker，空转退出照旧打
+ * 「全部完成」会让人以为都做完了（S2 压测里 30 张只合并 6 张）。`nums` 按票号升序列出，提示详情在错误日志、下次运行会重试。
+ * 不说「全部完成」，也不写 All done。
+ * Printed when the run ends with in-scope tickets skipped by prep errors (#471): those tickets are neither stuck nor
+ * blocked, so an idle exit claiming "All done" would read as everything finished (the S2 load run merged only 6 of 30).
+ * `nums` is listed in ascending ticket order, pointing at the error log and the next run's retry.
+ * Never says "全部完成" or "All done".
+ */
+export const prepErrorSummary = (nums: readonly number[]): string => {
+  const sorted = [...nums].sort((a, b) => a - b);
+  return t(
+    `这次运行有 ${sorted.length} 张范围内的票 prep 出错被跳过：${sorted.map((n) => `#${n}`).join("、")}，详情见错误日志；下次运行会重试`,
+    `${sorted.length} in-scope ticket${sorted.length === 1 ? "" : "s"} were skipped by prep errors this run: ${sorted.map((n) => `#${n}`).join(", ")}; details are in the error log, and the next run will retry them`,
+  );
+};

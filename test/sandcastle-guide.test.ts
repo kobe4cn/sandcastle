@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenToEndorse, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, parentOf, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenToEndorse, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, parentOf, prepErrorSummary, splitChildren } from '../src/guide.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
 
@@ -216,6 +216,30 @@ describe('Sandcastle 空转退出的原因 idleSummary', () => {
     expect(s).toContain('没有可以开工的票');
     expect(s).toContain('Sandcastle');
     expect(s).toContain('sandcastle:stuck');
+  });
+});
+
+describe('Sandcastle prep 出错被跳过时的结尾说明 prepErrorSummary', () => {
+  const original = termLanguage();
+  afterEach(() => setTermLanguage(original, {}));
+
+  it('中文：按票号升序列出被跳过的票，不说「全部完成」，写明下次运行会重试', () => {
+    setTermLanguage('zh', {});
+    expect(prepErrorSummary([193, 189, 190])).toBe(
+      '这次运行有 3 张范围内的票 prep 出错被跳过：#189、#190、#193，详情见错误日志；下次运行会重试',
+    );
+  });
+
+  it('英文：按票号升序列出被跳过的票，不出现 All done', () => {
+    setTermLanguage('en', {});
+    const s = prepErrorSummary([191, 189]);
+    expect(s).toBe('2 in-scope tickets were skipped by prep errors this run: #189, #191; details are in the error log, and the next run will retry them');
+    expect(s).not.toContain('All done');
+  });
+
+  it('单张票的英文用单数', () => {
+    setTermLanguage('en', {});
+    expect(prepErrorSummary([189])).toContain('1 in-scope ticket ');
   });
 });
 

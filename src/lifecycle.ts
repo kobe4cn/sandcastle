@@ -510,9 +510,11 @@ export function imageExists(tag: string, run: Run = trySh): boolean {
 // GitHub API read timeouts) don't mark the ticket stuck right away: wait, then rerun the whole step. build reruns on the same branch, and the implementer continues from existing commits;
 // land first checks whether the issue is closed or a PR already exists, so a rerun adds at most one extra comment.
 // podman 连接短暂断开（2026-11-26：ssh: handshake failed … connection reset by peer）也算：门槛没跑成、podman create 报镜像不在（其实只是连不上）、podman rm 失败。
+// 会话记录收集失败（#471，S2 压测：ssh: handshake failed: EOF 断连时收会话记录的 podman cp 报错）也是 podman 类，同样等连上再重跑。
 // A brief podman disconnect counts too (2026-11-26: ssh: handshake failed … connection reset by peer): the gate didn't run, podman create reporting a missing image (really just unreachable), podman rm failing.
+// A failed session-record capture counts as podman too (#471, the S2 load run: during the ssh: handshake failed: EOF disconnect, the collecting podman cp errored): wait for podman and rerun the same way.
 export const PODMAN_TRANSIENT = new RegExp(
-  [GATE_INFRA_PREFIX, "Cannot connect to Podman", "ssh: handshake failed", "Image '.*' not found locally", "podman rm failed"].join("|"),
+  [GATE_INFRA_PREFIX, "Cannot connect to Podman", "ssh: handshake failed", "Image '.*' not found locally", "podman rm failed", "podman cp failed"].join("|"),
   "i",
 );
 // 门槛依赖的服务连不上（GATE_ENV_PREFIX，#54）也定时重跑，但不进 PODMAN_TRANSIENT（不用等 podman）。
@@ -538,7 +540,7 @@ export const NEVER_RETRY_TEXT = /SIGINT|SIGTERM|AbortError|operation was aborted
 /**
  * 跑 fn，撞上 TRANSIENT 认得的临时错误就按 TRANSIENT_RETRY_WAITS_MS 等一会儿整步重跑，用完重试次数把错误抛出去；
  * podman 类错误（PODMAN_TRANSIENT）改成等 podman 连上再重跑。认证失效不重试（agentAuthReason）。
- * deps 给测试注入假的 sleep；onRetry（S09b，#274）只在真正等待并重跑的两个分支回调一次（n 从 1 起），
+ * deps 给测试注入假的 sleep 和 run（podman 探测、镜像检查）；onRetry（S09b，#274）只在真正等待并重跑的两个分支回调一次（n 从 1 起），
  * 供调用方记 transient 失败事件——不重跑的认证失效、RunTimeout 不回调。回调里别抛错（要记的东西失败就吞掉）。
  * Run fn; on a transient error TRANSIENT recognises, wait per TRANSIENT_RETRY_WAITS_MS and rerun the whole step, rethrowing once the attempts run out;
  * podman errors (PODMAN_TRANSIENT) instead wait for podman to come back before rerunning. Auth failures aren't retried (agentAuthReason).
@@ -548,9 +550,9 @@ export const NEVER_RETRY_TEXT = /SIGINT|SIGTERM|AbortError|operation was aborted
 export async function retryTransient<T>(
   what: string,
   fn: () => Promise<T>,
-  deps: { sleep?: (ms: number) => Promise<void>; onRetry?: (n: number, e: unknown) => void; startContainer?: (name: string) => boolean; stop?: () => boolean } = {},
+  deps: { sleep?: (ms: number) => Promise<void>; onRetry?: (n: number, e: unknown) => void; startContainer?: (name: string) => boolean; stop?: () => boolean; run?: Run } = {},
 ): Promise<T> {
-  const { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), onRetry, stop = () => false, startContainer = (name) => trySh("podman", ["start", name]).ok } = deps;
+  const { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), onRetry, stop = () => false, startContainer = (name) => trySh("podman", ["start", name]).ok, run = trySh } = deps;
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
@@ -596,12 +598,30 @@ export async function retryTransient<T>(
       // podman 类错误：等 podman 连上（最多等这次的间隔）再重跑；「镜像不在本地」在连上后复查，真缺镜像就按原路径报错。
       // podman errors: wait until podman is reachable (at most this attempt's interval), then rerun; "image not found locally" is rechecked once connected, and a truly missing image fails as before.
       console.warn(t(`  ⚠ ${what} 撞上 podman 连接问题（${first}），等 podman 连上（最多 ${wait / 1000} 秒）后重跑（第 ${n} 次）`, `  ⚠ ${what} hit a podman connection problem (${first}); rerunning once podman is reachable (up to ${wait / 1000}s, attempt ${n})`));
-      const up = await waitForPodman(trySh, undefined, wait);
+      const up = await waitForPodman(run, sleep, wait);
       const image = missingImage(message);
-      if (up && image !== null && !imageExists(image)) throw e;
+      if (up && image !== null && !imageExists(image, run)) throw e;
       onRetry?.(attempt + 1, e);
     }
   }
+}
+
+/**
+ * prep 的普通错误出口要不要跳过 prepTried（#471）：错误命中 TRANSIENT 时返回 true——podman 短暂断连这类环境错误
+ * 不能按「票没变化」记住（否则本次运行里再也不 prep 它，结尾还误报「全部完成」），下次调度要再试。
+ * 唯一的例外是真缺镜像（decided 评论第 1 点）：报错说镜像不在本地、podman 又连得上、`podman image exists` 也说没有，
+ * 这时返回 false，按普通失败写 prepTried——和 build 一致，等 podman 也救不了，别让每轮调度都白等。
+ * Whether prep's ordinary error exit skips prepTried (#471): true when the error hits TRANSIENT — an environment error like a
+ * brief podman disconnect must not be remembered as "the ticket didn't change" (this run would never prep it again and the
+ * ending would still claim "All done"); the next pass retries. The only exception is a truly missing image (decided comment,
+ * point 1): the error says the image isn't local, podman is reachable and `podman image exists` says no — then false, an
+ * ordinary failure that writes prepTried: like build, waiting for podman can't help, and every pass shouldn't wait for nothing.
+ */
+export function prepKeepsUntried(e: unknown, run: Run = trySh): boolean {
+  const message = String((e as { stderr?: unknown }).stderr || e);
+  if (!TRANSIENT.test(message)) return false;
+  const image = missingImage(message);
+  return !(image !== null && podmanProblem(run) === null && !imageExists(image, run));
 }
 
 /**
