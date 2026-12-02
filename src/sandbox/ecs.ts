@@ -107,6 +107,8 @@ export type EcsSandboxDeps = {
   endpoint?: (ip: string) => string;
   /** 轮询间隔毫秒，默认 1000。 / The poll interval in milliseconds, default 1000. */
   pollMs?: number;
+  /** 任务里的工作目录，只给测试用（指到临时目录，免得在宿主机上真去建它），默认 /home/agent/workspace。 / The workdir inside the task, for tests only (points at a temp dir so the host never actually creates it), default /home/agent/workspace. */
+  workdir?: string;
 };
 
 type StackSummary = { Outputs?: { OutputKey?: string; OutputValue?: string }[] };
@@ -148,6 +150,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const ecs = deps.ecs ?? new ecsMod.ECSClient(region ? { region } : {});
   const cfn = deps.cfn ?? new cfnMod.CloudFormationClient(region ? { region } : {});
   const pollMs = deps.pollMs ?? 1000;
+  const workdir = deps.workdir ?? WORKTREE;
   const repo = repoLabel(deps.root ?? process.cwd());
   // 地址在拿到任务 IP 之后才解析（见 deps.endpoint）。 / The address resolves only after the task IP (see deps.endpoint).
   const endpointOf = deps.endpoint ?? ((ip: string) => `http://${ip}:${EXEC_PORT}`);
@@ -247,7 +250,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             headers: { ...auth, "content-type": "application/json" },
             // 字段名是 cmd（执行服务的约定），不是 command；taskEnv 随请求走（见 create 里的说明）。 / The field is cmd (the exec service's
             // contract), not command; taskEnv rides the request (see the note in create).
-            body: JSON.stringify({ cmd: command, cwd: execOpts.cwd ?? WORKTREE, sudo: execOpts.sudo, stdin: execOpts.stdin, env: taskEnv }),
+            body: JSON.stringify({ cmd: command, cwd: execOpts.cwd ?? workdir, sudo: execOpts.sudo, stdin: execOpts.stdin, env: taskEnv }),
           });
           const text = res.ok ? "" : await res.text();
           if (!res.ok || !res.body) throw new Error(t(`执行服务 /exec 返回 ${res.status}：${text}`, `Exec service /exec answered ${res.status}: ${text}`));
@@ -321,14 +324,14 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             if (Date.now() >= deadline) overdue(why);
             await sleepUntil(Date.now() + pollMs);
           }
-          // cwd 显式给 /：工作目录这时还不存在，默认的 WORKTREE 会让执行服务的 spawn 直接 ENOENT（真实 AWS 实测）。
-          // cwd is explicitly /: the workdir doesn't exist yet, and the default WORKTREE makes the exec service's spawn fail with ENOENT (seen on real AWS).
-          const made = await execOnServer(`mkdir -p ${WORKTREE}`, { cwd: "/" });
+          // cwd 显式给 /：工作目录这时还不存在，默认的工作目录会让执行服务的 spawn 直接 ENOENT（真实 AWS 实测）。
+          // cwd is explicitly /: the workdir doesn't exist yet, and the default workdir makes the exec service's spawn fail with ENOENT (seen on real AWS).
+          const made = await execOnServer(`mkdir -p ${workdir}`, { cwd: "/" });
           if (made.exitCode !== 0) {
             throw new Error(
               t(
-                `在 ECS 任务里建工作目录 ${WORKTREE} 失败（退出码 ${made.exitCode}）：${made.stdout}`,
-                `Creating the workdir ${WORKTREE} in the ECS task failed (exit code ${made.exitCode}): ${made.stdout}`,
+                `在 ECS 任务里建工作目录 ${workdir} 失败（退出码 ${made.exitCode}）：${made.stdout}`,
+                `Creating the workdir ${workdir} in the ECS task failed (exit code ${made.exitCode}): ${made.stdout}`,
               ),
             );
           }
@@ -340,7 +343,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           throw e;
         }
         return {
-          worktreePath: WORKTREE,
+          worktreePath: workdir,
           sandboxId: taskArn,
           // 执行服务不分流，stdout 放全部输出、stderr 空串。 / The exec service doesn't split streams: stdout carries everything, stderr stays empty.
           exec: (command: string, execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string } = {}) =>

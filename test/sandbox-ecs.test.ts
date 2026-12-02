@@ -6,7 +6,7 @@
 import { execSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,9 +186,12 @@ async function makeFactory(
     listTasks?: (input: ListTasksInput) => unknown;
     describeTaskDefinition?: () => unknown;
   } = {},
-  opts: { readyTimeoutS?: number; endpoint?: (ip: string) => string } = {},
+  opts: { readyTimeoutS?: number; endpoint?: (ip: string) => string; workdir?: string | null } = {},
 ) {
   const calls: Call[] = [];
+  // 工作目录放在临时目录下一个还不存在的子目录：mkdir 照样要从无到有建它，又不碰 /home/agent（CI 用户没写权限）；null 表示不传、走默认。
+  // The workdir is a not-yet-existing subdirectory of a temp dir: mkdir still has to create it from scratch without touching /home/agent (the CI user can't write there); null means leave it out and use the default.
+  const workdir = opts.workdir === undefined ? join(mkdtempSync(join(tmpdir(), "ecs-workdir-")), "ws") : opts.workdir;
   let port = 0;
   let describeCalls = 0;
   const ecs = fakeClient(calls, (name, input) => {
@@ -228,19 +231,29 @@ async function makeFactory(
   }));
   const factory = await ecsSandbox(
     { stack: "sandpipe-ecs-sandbox", image: "ecr/agent:1", taskDefinition: "sandpipe-agent", ...opts },
-    { ecs, cfn, ecsSdk, cfnSdk, root: "/r/repo", pollMs: 5, endpoint: opts.endpoint ?? ((ip) => `http://${ip}:${port}`) },
+    {
+      ecs,
+      cfn,
+      ecsSdk,
+      cfnSdk,
+      root: "/r/repo",
+      pollMs: 5,
+      endpoint: opts.endpoint ?? ((ip) => `http://${ip}:${port}`),
+      ...(workdir === null ? {} : { workdir }),
+    },
   );
-  return { factory: factory as unknown as Factory, calls };
+  return { factory: factory as unknown as Factory, calls, workdir };
 }
 
 describe("ecsSandbox（E1c，#497）", () => {
   it("工厂给出 isolated 的 ecs provider；RunTask 参数齐全、环境变量只有令牌 sha256（env 随 exec 请求走）；exec 逐行、拷入拷出往返、close 调 StopTask", async () => {
-    const { factory, calls } = await makeFactory();
+    const { factory, calls, workdir } = await makeFactory();
     const provider = factory({ A: "1" });
     expect(provider.tag).toBe("isolated");
     expect(provider.name).toBe("ecs");
     const handle = await provider.create({ env: { B: "2" } });
-    expect(handle.worktreePath).toBe("/home/agent/workspace");
+    expect(handle.worktreePath).toBe(workdir);
+    expect(existsSync(workdir as string)).toBe(true);
     expect(handle.sandboxId).toBe(ARN);
 
     const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
@@ -386,11 +399,44 @@ describe("ecsSandbox（E1c，#497）", () => {
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const { port } = server.address() as AddressInfo;
     try {
-      const { factory } = await makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }) }, { endpoint: (ip) => `http://${ip}:${port}` });
+      const { factory, workdir } = await makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }) }, { endpoint: (ip) => `http://${ip}:${port}` });
       await factory({}).create({ env: {} });
       const mkdir = bodies.find((b) => typeof b.cmd === "string" && b.cmd.includes("mkdir"));
       expect(mkdir).toBeTruthy();
       expect(mkdir?.cwd).toBe("/");
+      expect(mkdir?.cmd).toBe(`mkdir -p ${workdir as string}`);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
+
+  it("不传 deps.workdir 时 worktreePath 仍是 /home/agent/workspace（假执行服务只回 exit 0，不真去建）", async () => {
+    const bodies: { cmd?: unknown; cwd?: unknown }[] = [];
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: unknown; cwd?: unknown });
+        res.end('{"exit":0}\n');
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}`, workdir: null },
+      );
+      const handle = await factory({}).create({ env: {} });
+      expect(handle.worktreePath).toBe("/home/agent/workspace");
+      expect(bodies.find((b) => typeof b.cmd === "string" && b.cmd.includes("mkdir"))?.cmd).toBe("mkdir -p /home/agent/workspace");
+      // exec 不传 cwd 时默认用工作目录。 / exec without cwd defaults to the workdir.
+      await handle.exec("true");
+      expect(bodies.at(-1)?.cwd).toBe("/home/agent/workspace");
     } finally {
       await new Promise((done) => server.close(done));
     }
