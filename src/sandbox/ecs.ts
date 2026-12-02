@@ -316,7 +316,15 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             if (Date.now() >= deadline) overdue(why);
             await sleepUntil(Date.now() + pollMs);
           }
-          await execOnServer(`mkdir -p ${WORKTREE}`);
+          const made = await execOnServer(`mkdir -p ${WORKTREE}`);
+          if (made.exitCode !== 0) {
+            throw new Error(
+              t(
+                `在 ECS 任务里建工作目录 ${WORKTREE} 失败（退出码 ${made.exitCode}）：${made.stdout}`,
+                `Creating the workdir ${WORKTREE} in the ECS task failed (exit code ${made.exitCode}): ${made.stdout}`,
+              ),
+            );
+          }
         } catch (e) {
           await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: not ready" })).then(
             () => undefined,

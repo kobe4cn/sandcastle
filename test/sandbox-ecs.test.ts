@@ -4,6 +4,8 @@
 // record what they get; the exec service is #496's real child process; the "private IP" is 127.0.0.1 with the port injected via deps.endpoint
 // (the service starts only after RunTask hands over the token sha256).
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -330,6 +332,30 @@ describe("ecsSandbox（E1c，#497）", () => {
     });
     await expect(factory({}).create({ env: {} })).rejects.toThrow("Throttling");
     expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
+  });
+
+  it("建工作目录的 mkdir 退出码非 0 时 create 拒绝、错误带退出码与输出，并停掉任务", async () => {
+    // 假执行服务：/health 通，/exec 回一行输出加 {"exit":1}。 / A fake exec service: /health is fine, /exec answers one line plus {"exit":1}.
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") res.end('{"ok":true}');
+      else res.end('{"line":"mkdir: Permission denied"}\n{"exit":1}\n');
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory, calls } = await makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }) }, { endpoint: (ip) => `http://${ip}:${port}` });
+      const err = await factory({}).create({ env: {} }).then(
+        () => {
+          throw new Error("should have thrown");
+        },
+        (e: unknown) => String(e),
+      );
+      expect(err).toContain("退出码 1");
+      expect(err).toContain("Permission denied");
+      expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
   });
 
   it("reapOrphans 翻页列 RUNNING 任务，只停本仓库其他运行的，停失败的不计数", async () => {
