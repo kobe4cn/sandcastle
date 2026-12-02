@@ -74,12 +74,14 @@ const POLICY = /runPolicy 为 enforce|runPolicy is enforce/;
 const RESOURCE = /\[sandpipe\][^\n]*runPolicy\.resources\.|runPolicy\.timeouts\.|ticket budget: used/;
 // 外部额度（#391，#373 子票 3）：GitHub Actions 额度 / 付款问题或 forge（GitHub API）限流的原文特征。要窄：Claude 自己的
 // 用量限额（models.ts 的 CLAUDE_LIMIT_PATTERN，"hit your …limit"）走换档案重试，不能被这里截走，所以只认 GitHub 的原文，
-// 不单独匹配光秃秃的 rate limit、429 或 billing（见票里的 watch out）。
+// 不单独匹配光秃秃的 rate limit、429 或 billing（见票里的 watch out）。限流文案含 exceeded 和 already exceeded 两种
+//（#482：GraphQL 短时限流实际返回 API rate limit already exceeded for user ID …）。
 // External quota (#391, #373's sub-ticket 3): the verbatim marks of GitHub Actions quota / payment problems or a forge
 // (GitHub API) rate limit. Kept narrow: Claude's own usage limit (CLAUDE_LIMIT_PATTERN in models.ts, "hit your …limit")
 // goes to profile switching and must not be captured here, so only GitHub's exact wording counts — never a bare rate limit,
-// 429 or billing alone (the ticket's watch out).
-export const EXTERNAL_QUOTA = /API rate limit exceeded|secondary rate limit|spending limit|account payments have failed/i;
+// 429 or billing alone (the ticket's watch out). The rate-limit wording covers both exceeded and already exceeded (#482:
+// a short-lived GraphQL limit actually returns "API rate limit already exceeded for user ID …").
+export const EXTERNAL_QUOTA = /API rate limit (already )?exceeded|secondary rate limit|spending limit|account payments have failed/i;
 /** 外部额度的固定 reason（#391）：inspect 据此在事件行下给下一步，类别沿用 resource、不改事件格式。 / The fixed reason for external quota (#391): inspect keys its next-step line on it; the class stays resource and the event shape is unchanged. */
 export const EXTERNAL_QUOTA_REASON = "external quota (CI billing / forge rate limit)";
 // 状态或产物不完整：artifacts.ts 的 verifyManifest 用稳定的英文 reason（进日志，不面向终端排版）。

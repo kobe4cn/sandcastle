@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, REASON, reasonText, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, REASON, reasonText, withMergeEvents } from "../src/events.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -83,6 +83,9 @@ describe("classifyFailure", () => {
     // 限流文字里夹着 TRANSIENT 认得的词（timed out / HTTP 5xx）也先归外部额度：这条判断排在 TRANSIENT 之前。
     // Rate-limit wording wrapping words TRANSIENT knows (timed out / HTTP 5xx) still classifies as external quota first: this check sits before TRANSIENT.
     quota(classifyFailure(new Error("API rate limit exceeded (after 3 retries, request timed out)"), { phase: "merge" }));
+    // #482 验收里 GitHub 实际返回的 already exceeded（GraphQL 文案）也认 / the "already exceeded" GraphQL wording GitHub actually returned in #482's acceptance also matches
+    quota(classifyFailure(new Error("GraphQL: API rate limit already exceeded for user ID 123."), { phase: "schedule" }));
+    expect(EXTERNAL_QUOTA.test("GraphQL: API rate limit already exceeded for user ID 123.")).toBe(true);
     // 反面：Claude 自己的用量限额走 models.ts 的 CLAUDE_LIMIT_PATTERN 换档案重试，不能被这里截走 / the flip side: Claude's own usage limit goes to profile switching via CLAUDE_LIMIT_PATTERN in models.ts and must not be captured here
     expect(classifyFailure(new Error("You've hit your usage limit and your session will be terminated"), { phase: "implement" }).reason).not.toBe(EXTERNAL_QUOTA_REASON);
   });

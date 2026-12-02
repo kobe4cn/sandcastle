@@ -150,6 +150,7 @@ import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailur
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
+import { SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -4557,6 +4558,11 @@ let idlePolls = 0;
 // 调度轮连续因临时错误重试用完而跳过的轮数（#293 之二）：任一轮成功清零，到 SCHEDULE_FAIL_MAX 结束运行。
 // The count of scheduling passes skipped consecutively because their transient retries ran out (#293 part 2): reset by any successful pass, ending the run at SCHEDULE_FAIL_MAX.
 let scheduleFailures = 0;
+// 调度轮连续碰到 GitHub 限流（EXTERNAL_QUOTA，#482）的轮数：和上面的临时错误分开计数，任一轮成功清零，
+// 超过 SCHEDULE_QUOTA_FAIL_MAX（10）才结束运行。
+// The count of scheduling passes hitting a GitHub rate limit consecutively (EXTERNAL_QUOTA, #482): counted separately
+// from the transient errors above, reset by any successful pass, ending the run only past SCHEDULE_QUOTA_FAIL_MAX (10).
+let scheduleQuotaFailures = 0;
 // 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一张子票会读这个状态。
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
 let preflightFailed: string | undefined;
@@ -4675,6 +4681,37 @@ for (let pass = 1; ; pass++) {
         onRetry: (n, e) => appendEvent(failureEventFor(e, { phase: "schedule", class: "transient", retry: n })),
       });
     } catch (e) {
+      // GitHub 限流（EXTERNAL_QUOTA，含 already exceeded）先于 TRANSIENT 判断（#482）：短时限流不该结束运行，
+      // 本轮当空转跳过、等一个调度间隔再试，连续超过 SCHEDULE_QUOTA_FAIL_MAX 轮才退出；夹着 timed out 之类
+      // TRANSIENT 认得的词的限流文案也走这里，不被 3 轮的临时错误上限先截走。
+      // A GitHub rate limit (EXTERNAL_QUOTA, already exceeded included) is decided before TRANSIENT (#482): a short-lived
+      // limit must not end the run — this pass is skipped like an idle one and retried after one scheduling interval, and
+      // only SCHEDULE_QUOTA_FAIL_MAX consecutive passes end it; rate-limit wording wrapping words TRANSIENT knows (timed out)
+      // also lands here instead of being cut off by the 3-pass transient cap first.
+      const quota = schedulePassQuota(e, scheduleQuotaFailures);
+      if (quota !== undefined) {
+        // 不传 class：classifyFailure 会把命中 EXTERNAL_QUOTA 的错误归 resource（reason 是外部额度）。
+        // No class passed: classifyFailure sorts an EXTERNAL_QUOTA hit as resource (reason is the external quota).
+        appendEvent(failureEventFor(e, { phase: "schedule" }));
+        if (quota.stop)
+          throw new Error(
+            t(
+              `GitHub 限流连续 ${SCHEDULE_QUOTA_FAIL_MAX} 轮，结束运行：`,
+              `A GitHub rate limit has lasted ${SCHEDULE_QUOTA_FAIL_MAX} passes in a row; ending the run: `,
+            ) + errorLine(e).slice(0, 200),
+          );
+        scheduleQuotaFailures = quota.next;
+        // 和 TRANSIENT 跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开票）。
+        // Same as a TRANSIENT skip: no idlePolls counting, no touching everStarted, no notifier (a notice would be its own ticket).
+        console.warn(
+          t(
+            `  ⚠ 调度轮碰到 GitHub 限流，本轮跳过（连续 ${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX}）：`,
+            `  ⚠ The scheduling pass hit a GitHub rate limit; skipping this pass (${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row): `,
+          ) + errorLine(e).slice(0, 200),
+        );
+        await waitForSlotOrPoll(POLL_INTERVAL_MS);
+        continue;
+      }
       // 非临时错误照旧立刻抛出结束运行。 / A non-transient error still throws straight out to end the run.
       if (!TRANSIENT.test(String((e as { stderr?: unknown }).stderr || e))) throw e;
       // 重试用完记一条（不带 retry）。 / Attempts exhausted: record one line (no retry).
@@ -4705,8 +4742,9 @@ for (let pass = 1; ; pass++) {
       await waitForSlotOrPoll(POLL_INTERVAL_MS);
       continue;
     }
-    // 任一轮成功计数清零（#293 之二）。 / Any successful pass resets the count (#293 part 2).
+    // 任一轮成功计数清零（#293 之二）；限流计数一并清零（#482）。 / Any successful pass resets the count (#293 part 2); the rate-limit count resets with it (#482).
     scheduleFailures = 0;
+    scheduleQuotaFailures = 0;
     writeMetricsPass(); // 每轮调度后写指标快照（#395） / a metrics snapshot after each scheduling pass (#395)
     if (r.split) continue;
     if (running.size > 0 || r.started > 0) {

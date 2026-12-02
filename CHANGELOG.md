@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 控制进程碰到一次 GitHub 限流不再整个退出（#372 S2 压测：第 46 分钟一次 GraphQL 短时限流直接退出、扔下 15 张票）：调度轮列票 / 查票撞上限流（`EXTERNAL_QUOTA` 认的 GitHub 原文）时打一行 ⚠、本轮当空转跳过、等一个调度间隔再试，连续超过 10 轮（`src/schedule-quota.ts` 新增 `schedulePassQuota` / `SCHEDULE_QUOTA_FAIL_MAX`，判断排在 TRANSIENT 之前）才退出并写明原因；非限流错误行为不变。`EXTERNAL_QUOTA` 同时认得 GitHub 实际返回的 `API rate limit already exceeded`（`src/events.ts`，合并流程的外部额度判断随之认出新文案），仍不匹配 Claude 自身的用量上限（closes #482）。
+
 ## 0.3.27
 
 - 并行资源建议（#372 S2：12 CPU / 24 GiB 同时跑约 6 个沙箱和服务容器就打满）：doctor 新增「机器资源」检查（`src/doctor.ts`，磁盘一节之后）——用 `podman info` 取 Podman 虚拟机（macOS）或宿主机（Linux）的 CPU 和内存，按「每个并行槽 2 CPU / 4 GiB、槽数 = `maxParallel + 1`（门槛单独排队、同时只跑一个）、另留 1 CPU / 2 GiB」估算（按 S2 现象估的保守值，待 #475 实测校准；配了 `runPolicy.resources` 时每槽按它算），够用 ✓，超过建议值 ⚠（不挡 `sandpipe run`）并给「降到 N；同一台机器上的其他控制进程和项目要算进总数」的修法；docs/config 中英的 `maxParallel` 一节写同一套建议（含 macOS Podman 虚拟机的 `podman machine set` 配法）；README 中英安装一节补 Linux 全局安装说明（发行版自带 node 时 `npm i -g` 会 `EACCES`，配 `~/.npm-global` 用户级 prefix 或改用 nvm / fnm）（closes #472）。
