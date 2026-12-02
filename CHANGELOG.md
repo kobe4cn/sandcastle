@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- GitHub 限流不再被预检误报成登录问题，限流跳过改按连续次数退避：预检的 `checkAccess` 抛错命中外部额度特征（`src/events.ts` 的 `EXTERNAL_QUOTA`）时，`preflightProblems`（`src/preflight.ts`）的这一条 reason 换成「GitHub 限流」加命中的那一行、fix 写「等限流恢复，不用重新登录」（中英），不再建议 `gh auth login`，并带 `quota` 标记；`main.ts` 的预检碰到它时不打 ⛔、和调度轮走同一个限流计数（`quotaStep` 步进，超过 10 轮才结束运行），打 ⚠ 写明连续第几次、等几分钟。调度轮限流跳过的等待从固定一个调度间隔改为随连续次数翻倍、封顶 10 分钟（`src/schedule-quota.ts` 新增 `quotaBackoffMs` / `QUOTA_BACKOFF_CAP_MS`，基数取 `pollIntervalMs`：配 1 分钟时 1、2、4、8、10…分钟，10 轮合计约 75 分钟；默认 10 分钟时每轮 10 分钟），改用 `sleepUntil` 真等满、不被跑完的票提前唤醒，任一轮成功照旧清零（closes #488）。
+
 ## 0.3.28
 
 - macOS 改 hostname 后本机的死运行锁不再被当成别的机器的锁（无法自动接管、只能手动删 `run.lock`）：租约新记录稳定的本机标识 `machineId`（Linux 读 `/etc/machine-id` / `/var/lib/dbus/machine-id`，macOS 走 `ioreg` 取 `IOPlatformUUID`，取不到不带；`src/lease.ts` 新增 `machineId` / `sameMachine` / `lockHeldMessage`），同机判断先比它、任一边没有才比 hostname——hostname 变了、pid 已死的本机锁照常接管；`machineId` 不同（hostname 相同也一样）仍按别的机器 fail-closed 不接管；`sandpipe status` 的「其他机器」标记用同一判断，不再把 hostname 变了的本机锁标成别的机器；拒绝启动的提示在持有者没有本机标识且 hostname 和本机不同时补一句「若确认是本机的旧锁（hostname 可能变过），删掉 run.lock」（中英）。旧格式的锁照常能读、行为不变（closes #483）。
