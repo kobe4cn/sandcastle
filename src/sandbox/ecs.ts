@@ -525,6 +525,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
               // failed DescribeTasks all rethrow the original error (fail-safe). A reclaim swaps in a new error (original
               // first line + the reclaim marker line) that retryTransient / classifyFailure recognize.
               .catch(async (err: unknown) => {
+                // 只有 Spot 任务会被回收，按需任务出错立刻抛原错误。 / Only Spot tasks get reclaimed; an on-demand task's error is rethrown at once.
+                if (!o.spot) throw err;
                 const until = Date.now() + spotPollBudgetMs;
                 for (;;) {
                   let task: TaskSummary | undefined;

@@ -491,7 +491,7 @@ describe("ecsSandbox（E1c，#497）", () => {
       // During create DescribeTasks follows the default sequence (calls 1 and 2); later calls come from exec's catch poll
       // and return whatever state the case hands over.
       const handleWith = (describeTasks: (input: DescribeTasksInput, call: number) => unknown) =>
-        makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }), describeTasks }, { endpoint: (ip) => `http://${ip}:${port}` })
+        makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }), describeTasks }, { endpoint: (ip) => `http://${ip}:${port}`, spot: true })
           .then((m) => m.factory({}).create({ env: {} }));
       const execErr = (h: Handle) =>
         h.exec("echo boom").then(
@@ -529,7 +529,7 @@ describe("ecsSandbox（E1c，#497）", () => {
       // with no stopCode, so the original error is thrown (fail-safe).
       const running = await makeFactory(
         { runTask: () => ({ tasks: [{ taskArn: ARN }] }), describeTasks: (_input: DescribeTasksInput, call: number) => (call <= 2 ? defaultTask(call) : { tasks: [{ taskArn: ARN, lastStatus: "RUNNING" }] }) },
-        { endpoint: (ip) => `http://${ip}:${port}` },
+        { endpoint: (ip) => `http://${ip}:${port}`, spot: true },
       );
       const runningHandle = await running.factory({}).create({ env: {} });
       const describeCalls = () => running.calls.filter((c) => c.name === "DescribeTasksCommand").length;
@@ -546,6 +546,19 @@ describe("ecsSandbox（E1c，#497）", () => {
         }),
       );
       expect(spotReclaimedLine(describeErr)).toBeNull();
+
+      // 不开 spot（按需任务不会被回收）：exec 断开立刻抛原错误，create 之后不再调 DescribeTasks。 / Without spot (an
+      // on-demand task is never reclaimed): a severed exec rethrows the original error at once, with no DescribeTasks after create.
+      const onDemand = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }), describeTasks: (_input: DescribeTasksInput, call: number) => (call <= 2 ? defaultTask(call) : { tasks: [{ taskArn: ARN, lastStatus: "RUNNING" }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}` },
+      );
+      const onDemandHandle = await onDemand.factory({}).create({ env: {} });
+      const onDemandDescribes = () => onDemand.calls.filter((c) => c.name === "DescribeTasksCommand").length;
+      const afterCreate = onDemandDescribes();
+      const onDemandErr = await execErr(onDemandHandle);
+      expect(spotReclaimedLine(onDemandErr)).toBeNull();
+      expect(onDemandDescribes()).toBe(afterCreate);
     } finally {
       await new Promise((done) => server.close(done));
     }
