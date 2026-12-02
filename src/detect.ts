@@ -292,7 +292,7 @@ function otherLanguageFacts(root: string, language: Language): Pick<ProjectFacts
           ? "poetry install"
           : existsSync(join(root, "requirements.txt"))
             ? "uv venv --allow-existing && uv pip install -r requirements.txt"
-            : `uv venv --allow-existing && uv pip install -e ${pyprojectHasDevExtra(pyproject) ? '".[dev]"' : "."}`,
+            : `uv venv --allow-existing && uv pip install -e ${pyprojectHasDevExtra(pyproject) ? '".[dev]"' : "."}${pyprojectHasDevGroup(pyproject) ? " --group dev" : ""}`,
       copyToWorktree: [] as string[],
       commands: {
         typecheck: /mypy/.test(pyproject)
@@ -511,8 +511,14 @@ export function pyprojectName(text: string | undefined): string | undefined {
   return table?.match(/^name\s*=\s*["']([^"']+)["']/m)?.[1];
 }
 
-/** pyproject.toml 的 [project.optional-dependencies] 里有没有 dev 这个组（无锁 python 的 install 据此用 -e ".[dev]"）。[dependency-groups] 的 dev 是另一回事，见 #467。 / Whether pyproject.toml's [project.optional-dependencies] has a dev group (lockless python's install uses -e ".[dev]" for that). A dev under [dependency-groups] is a different thing, see #467. */
+/** pyproject.toml 的 [project.optional-dependencies] 里有没有 dev 这个组（无锁 python 的 install 据此用 -e ".[dev]"）。[dependency-groups] 的 dev 由 pyprojectHasDevGroup 另行判断。 / Whether pyproject.toml's [project.optional-dependencies] has a dev group (lockless python's install uses -e ".[dev]" for that). A dev under [dependency-groups] is judged separately by pyprojectHasDevGroup. */
 export function pyprojectHasDevExtra(text: string): boolean {
   const table = text.match(/^\[project\.optional-dependencies\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
+  return table !== undefined && /^dev\s*=/m.test(table);
+}
+
+/** pyproject.toml 的 [dependency-groups]（PEP 735）里有没有 dev 这个组（无锁 python 的 install 据此追加 uv pip 的 --group dev，不加路径、读当前目录的 pyproject.toml）。[project.optional-dependencies] 的 dev 由 pyprojectHasDevExtra 判断。 / Whether pyproject.toml's [dependency-groups] (PEP 735) has a dev group (lockless python's install appends uv pip's --group dev for that, without a path so it reads the pyproject.toml in the current directory). A dev under [project.optional-dependencies] is pyprojectHasDevExtra's job. */
+export function pyprojectHasDevGroup(text: string): boolean {
+  const table = text.match(/^\[dependency-groups\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
   return table !== undefined && /^dev\s*=/m.test(table);
 }
