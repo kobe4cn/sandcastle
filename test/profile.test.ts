@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { configDir, DEFAULT_LABELS, loadProject, resolveProject, type ProjectProfile } from "../src/profile.ts";
+import { ecsInfoOf } from "../src/sandbox/ecs.ts";
 import { serviceNetwork } from "../src/sandbox/services.ts";
 
 // 只换 limitedPodman（defaultSandbox 换 provider 的选择靠它观察），其余导出留真的。
@@ -244,6 +245,35 @@ describe("resolveProject", () => {
     const withServices = { ...minimal, isolation: { env: (id: string) => ({ RUN: id }), services } };
     expect(() => resolveProject(withServices as unknown as ProjectProfile)).toThrow("sandcastle.config.ts");
     expect(() => resolveProject(withServices as unknown as ProjectProfile)).toThrow(fragment);
+  });
+
+  it("带 ecs 标记的 sandbox 被包一层注入 runPolicy.timeouts.commandS、ecs 属性保留；不带标记的自定义 sandbox 原样透传（#515）", () => {
+    const calls: { env: Record<string, string>; limits?: { commandS?: number } }[] = [];
+    const ecsFactory = Object.assign(
+      (env: Record<string, string>, limits?: { commandS?: number }) => {
+        calls.push({ env, limits });
+        return { name: "fake-ecs", env };
+      },
+      { ecs: { stack: "staging" } },
+    );
+    const wrapped = resolveProject({ ...minimal, sandbox: ecsFactory, runPolicy: { timeouts: { commandS: 42 } } });
+    void wrapped.sandbox({ A: "1" });
+    expect(calls).toEqual([{ env: { A: "1" }, limits: { commandS: 42 } }]);
+    // Object.assign 把工厂自有的 ecs 属性带过去：ecsInfoOf 的鸭子判断照常可用。
+    // Object.assign carries the factory's own ecs property over: ecsInfoOf's duck check keeps working.
+    expect(ecsInfoOf(wrapped.sandbox)?.stack).toBe("staging");
+
+    // 不带标记的自定义 sandbox 原样透传：第二个参数只有 ecsSandbox 的工厂认识，不会被传。
+    // A custom sandbox without the marker passes through verbatim: only ecsSandbox's factory knows the second argument, which stays unpassed.
+    const plainArgs: unknown[][] = [];
+    const plain = (...args: unknown[]) => {
+      plainArgs.push(args);
+      return { name: "plain", env: {} };
+    };
+    const untouched = resolveProject({ ...minimal, sandbox: plain, runPolicy: { timeouts: { commandS: 42 } } });
+    expect(untouched.sandbox).toBe(plain);
+    void untouched.sandbox({ B: "2" });
+    expect(plainArgs).toEqual([[{ B: "2" }]]);
   });
 });
 

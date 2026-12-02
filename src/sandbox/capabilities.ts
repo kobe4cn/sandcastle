@@ -7,8 +7,9 @@
 // 先经 fargateSize 换算成期望的 Fargate 组合再比对（自动注册的任务定义存的就是取整后的组合，#498），任务定义的
 // cpuUnits / memoryMiB 与组合都相等才双双 implemented（RunTask 不传覆盖，任务拿到的是任务定义里的值；只配一项时
 // 另一项按 fargateSize 的默认值参与比对），否则双双 unsupported（fail-closed）；stageS / ticketS implemented
-//（deadline 取消 → close → StopTask）；commandS（exec 不施加单条命令时长，#515）、pids（任务里没有 pids 限额）
-// unsupported；mounts / network / credentials 照自定义 provider 的规则 unverified。isolation.services 只在
+//（deadline 取消 → close → StopTask）、commandS implemented（#515：exec 超时中断 /exec、执行服务 SIGKILL 进程组、
+// 返回 124）；pids（任务里没有 pids 限额）unsupported；mounts / network / credentials 照自定义 provider 的规则
+// unverified。isolation.services 只在
 // ECS 下产生一条（值是声明的服务名，逗号分隔），unsupported——现在 ECS 配了服务在加载配置时直接报错（ADR 0011），
 // #500 接上辅助容器后放开并改 implemented。
 // enforce 模式下出现非已实施项，run 在开任何会话之前拒绝启动
@@ -26,8 +27,9 @@
 // auto-registered task definition stores exactly that rounded combination, #498); both count as implemented only when the
 // definition's cpuUnits / memoryMiB equal the combination (RunTask passes no overrides, so the task gets the definition's
 // values; with only one configured the other compares against fargateSize's default), otherwise both are unsupported
-// (fail-closed); stageS / ticketS are implemented (the deadline cancels → close → StopTask); commandS (exec applies no
-// per-command limit, #515) and pids (no pid limit inside the task) are unsupported; mounts / network / credentials stay
+// (fail-closed); stageS / ticketS are implemented (the deadline cancels → close → StopTask) and so is commandS (#515:
+// on timeout exec aborts /exec, the exec service SIGKILLs the process group and 124 comes back); pids (no pid limit
+// inside the task) is unsupported; mounts / network / credentials stay
 // unverified under the custom-provider rule. isolation.services appears only under ECS (the value is the declared service
 // names, comma-separated) as unsupported — services with ECS error out at config load today (ADR 0011), to be lifted and
 // reclassified implemented once #500 wires the sidecar containers.
@@ -57,8 +59,8 @@ export interface CapabilityReport {
  * 自定义 provider 有没有施加这些限制，沙箱库不知道，只能留给 #231 的 doctor 逐项核对（credentials.allow / deny 也是：
  * 它的 exec 不保证支持 stdin 注入）。ctx.ecs 存在（#510，ECS 标记）时先按 ECS 的规则判：cpus / memoryMb 先经 fargateSize
  * 换算成期望组合（只配一项时另一项用默认值），任务定义的 cpuUnits / memoryMiB 与组合都相等才双双 implemented、
- * 否则双双 unsupported，stageS / ticketS implemented，
- * commandS / pids unsupported，其余照自定义 provider 的规则 unverified；ctx.services 非空时追加一条 isolation.services
+ * 否则双双 unsupported，stageS / ticketS / commandS implemented（commandS：exec 超时中断 /exec、执行服务 SIGKILL 进程组、返回 124，#515），
+ * pids unsupported，其余照自定义 provider 的规则 unverified；ctx.services 非空时追加一条 isolation.services
  * （值是服务名，逗号分隔）算 unsupported。
  * Classify every runPolicy field per the current provider: timeouts.idle is always implemented (the value is
  * agentIdleTimeoutS); the rest are listed only when configured (value !== undefined; mounts.mode / network.mode
@@ -67,8 +69,9 @@ export interface CapabilityReport {
  * for doctor (#231) to check item by item (credentials.allow / deny too: its exec isn't guaranteed to support stdin injection).
  * When ctx.ecs is present (the ECS marker, #510) the ECS rules go first: cpus / memoryMb first convert through
  * fargateSize into the expected combination (an unset one compares against its default) and both are implemented only
- * when the definition's cpuUnits / memoryMiB equal that combination, otherwise both unsupported; stageS / ticketS are
- * implemented; commandS / pids are unsupported; the rest stay unverified per the custom-provider rule. A non-empty
+ * when the definition's cpuUnits / memoryMiB equal that combination, otherwise both unsupported; stageS / ticketS /
+ * commandS are implemented (commandS: on timeout exec aborts /exec, the exec service SIGKILLs the process group and
+ * 124 comes back, #515); pids is unsupported; the rest stay unverified per the custom-provider rule. A non-empty
  * ctx.services appends one isolation.services entry (the service names, comma-separated) as unsupported.
  */
 export function checkCapabilities(
@@ -114,7 +117,7 @@ export function checkCapabilities(
   // other passes undefined and fargateSize fills its default. A missing marker or an out-of-range conversion (a config
   // beyond Fargate's limits throws) can't compare and counts as unsupported (fail-closed); the auto-registration path
   // still throws its explained error from ensureTaskDefinition.
-  const onEcs = new Set(["timeouts.stageS", "timeouts.ticketS"]);
+  const onEcs = new Set(["timeouts.stageS", "timeouts.ticketS", "timeouts.commandS"]);
   let ecsResourcesOk: boolean | undefined;
   if (ctx.ecs) {
     try {
@@ -128,7 +131,7 @@ export function checkCapabilities(
     if (ctx.ecs) {
       if (key === "resources.cpus" || key === "resources.memoryMb") return ecsResourcesOk ? "implemented" : "unsupported";
       if (onEcs.has(key)) return "implemented";
-      if (key === "timeouts.commandS" || key === "resources.pids") return "unsupported";
+      if (key === "resources.pids") return "unsupported";
     }
     return ctx.customSandbox ? "unverified" : onPodman.has(key) ? "implemented" : "unsupported";
   };
