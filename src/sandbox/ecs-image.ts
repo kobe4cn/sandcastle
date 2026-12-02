@@ -1,0 +1,325 @@
+// ECS 沙箱的镜像与任务定义自动化（E1d，#498，ADR 0015「镜像」）：`ecsSandbox` 不给 `opts.image` / `opts.taskDefinition` 时走这里。
+// - 镜像：派生 Containerfile = 项目的 `.sandcastle/Containerfile` + `COPY` 执行服务脚本 + `ENTRYPOINT` node，标签 = sha256(派生内容 +
+//   脚本内容 + 架构) 前 16 位；ECR（BatchGetImage——控制进程策略没有 ecr:DescribeImages，decided 评论 1）已有这个标签就跳过，否则宿主机
+//   的 podman（没有再用 docker）`build --platform linux/arm64|amd64 --build-context sandpipe=<assets 目录>`，GetAuthorizationToken 解出的
+//   密码 registerSecret 登记、只经 `login --password-stdin` 的标准输入走；登录 / 构建 / 推送失败的报错先过 redactKnown 再抛。
+// - 任务定义：族名 `sandpipe-<仓库哈希前 8 位>`，cpu / 内存由 runPolicy.resources 经 fargateSize 换算成 Fargate 合法组合；
+//   DescribeTaskDefinition 比对镜像、cpu、内存和架构，一致就复用，否则 RegisterTaskDefinition；旧版本不清理（控制进程策略没有
+//   ecs:DeregisterTaskDefinition，见 #495 实测备注、decided 评论 2）。
+//
+// The ECS sandbox's image and task-definition automation (E1d, #498, ADR 0015 "image"): this is where `ecsSandbox` goes when
+// `opts.image` / `opts.taskDefinition` are absent.
+// - Image: the derived Containerfile = the project's `.sandcastle/Containerfile` + a `COPY` of the exec-service script + an `ENTRYPOINT`
+//   of node; the tag is the first 16 hex of sha256(derived content + script content + arch). When ECR already has the tag (BatchGetImage —
+//   the control-process policy lacks ecr:DescribeImages, decided comment 1) skip; otherwise the host's podman (docker when absent) runs
+//   `build --platform linux/arm64|amd64 --build-context sandpipe=<assets dir>`; the password decoded from GetAuthorizationToken registers
+//   with registerSecret and only ever rides `login --password-stdin`'s standard input. Login / build / push failures pass through
+//   redactKnown before being thrown.
+// - Task definition: the family `sandpipe-<first 8 of the repo hash>`; cpu / memory come from runPolicy.resources via fargateSize into a
+//   legal Fargate combination. DescribeTaskDefinition compares the image, cpu, memory and architecture and reuses on a match, otherwise
+//   RegisterTaskDefinition; old revisions are never cleaned up (the control-process policy lacks ecs:DeregisterTaskDefinition — see the
+//   #495 field note and decided comment 2).
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { redactKnown, registerSecret } from "../redact.ts";
+import { t } from "../term.ts";
+import type { AwsClient, EcrModule, EcsModule } from "./ecs.ts";
+
+/** 镜像 / 任务的架构，默认 arm64（ADR 0015）。 / The image / task architecture, arm64 by default (ADR 0015). */
+export type Arch = "arm64" | "x86_64";
+
+/** 执行服务端口：和 ecs.ts 的 EXEC_PORT、任务安全组唯一放行的端口一致。 / The exec service port: matches ecs.ts's EXEC_PORT and the task security group's only admitted port. */
+const EXEC_PORT = 7000;
+
+/** 任务定义里唯一容器的名字。 / The name of the task definition's only container. */
+const CONTAINER_NAME = "sandbox";
+
+/** Fargate 的一个 CPU 档和它的合法内存集合。 / One Fargate cpu tier and its legal memory set. */
+type Tier = { cpu: number; memories: number[] };
+
+/** 枚举 [min, max] 里按 step 的内存值。 / Enumerates the memory values of [min, max] by step. */
+const tier = (cpu: number, min: number, max: number, step: number): Tier => {
+  const memories: number[] = [];
+  for (let m = min; m <= max; m += step) memories.push(m);
+  return { cpu, memories };
+};
+
+/** Fargate 的合法 CPU / 内存组合（AWS 文档）：256 档只有三个离散值（没有 1536），其余档按步长枚举。 / Fargate's legal cpu / memory combinations (AWS docs): the 256 tier has three discrete values (no 1536); the rest enumerate by step. */
+const FARGATE_TIERS: readonly Tier[] = [
+  { cpu: 256, memories: [512, 1024, 2048] },
+  tier(512, 1024, 4096, 1024),
+  tier(1024, 2048, 8192, 1024),
+  tier(2048, 4096, 16384, 1024),
+  tier(4096, 8192, 30720, 1024),
+  tier(8192, 16384, 61440, 4096),
+  tier(16384, 32768, 122880, 8192),
+];
+
+/**
+ * 把 runPolicy.resources 的 cpus / memoryMb 换算成 Fargate 的合法组合（纯函数）：CPU 取 ≥ cpus*1024 的最小档（没配按 2 vCPU），
+ * 内存在该档里向上取最小合法值（没配按 4096 MB）；内存超过该档上限时升 CPU 档（decided 评论 4），CPU 超过 16 vCPU 或内存超过
+ * 最大组合（16 vCPU / 122880 MB）时报错（中英）。
+ * Converts runPolicy.resources' cpus / memoryMb into a legal Fargate combination (pure): the cpu is the smallest tier ≥ cpus*1024
+ * (2 vCPU when unset); the memory rounds up to the tier's smallest legal value (4096 MB when unset). A memory beyond the tier's ceiling
+ * raises the cpu tier (decided comment 4); a cpu above 16 vCPU or a memory beyond the top combination (16 vCPU / 122880 MB) errors (zh/en).
+ */
+export function fargateSize(cpus?: number, memoryMb?: number): { cpu: number; memory: number } {
+  const wantCpu = (cpus ?? 2) * 1024;
+  const start = FARGATE_TIERS.findIndex((x) => x.cpu >= wantCpu);
+  if (start < 0) {
+    throw new Error(t(`Fargate 最多 16 vCPU，配的 ${cpus} vCPU 超了`, `Fargate tops out at 16 vCPU; the configured ${cpus} vCPU is over`));
+  }
+  const wantMemory = memoryMb ?? 4096;
+  for (let i = start; i < FARGATE_TIERS.length; i++) {
+    const memory = FARGATE_TIERS[i].memories.find((m) => m >= wantMemory);
+    if (memory !== undefined) return { cpu: FARGATE_TIERS[i].cpu, memory };
+  }
+  throw new Error(
+    t(`Fargate 最多 16 vCPU / 122880 MB，配的 ${memoryMb} MB 内存超了`, `Fargate tops out at 16 vCPU / 122880 MB; the configured ${memoryMb} MB of memory is over`),
+  );
+}
+
+/**
+ * 在项目的 Containerfile 后追加执行服务的 COPY 和 ENTRYPOINT（纯函数）：COPY 从 podman build 的 `--build-context sandpipe=<assets 目录>`
+ * 拿脚本，ENTRYPOINT 用 node 跑它——基础镜像里要有 node（≥ 22）和 bash（执行服务用 `bash -lc`）。
+ * Appends the exec service's COPY and ENTRYPOINT to the project's Containerfile (pure): COPY pulls the script from the podman build's
+ * `--build-context sandpipe=<assets dir>`, and ENTRYPOINT runs it with node — the base image must carry node (≥ 22) and bash (the exec
+ * service uses `bash -lc`).
+ */
+export function derivedContainerfile(base: string): string {
+  return `${base.trimEnd()}\nCOPY --from=sandpipe ecs-exec-server.mjs /opt/sandpipe/ecs-exec-server.mjs\nENTRYPOINT ["node","/opt/sandpipe/ecs-exec-server.mjs"]\n`;
+}
+
+/** 镜像标签：sha256(派生 Containerfile + 执行服务脚本 + 架构) 前 16 位——内容或架构变了标签就变。 / The image tag: the first 16 hex of sha256(derived Containerfile + exec-service script + arch) — change the content or the arch and the tag changes. */
+export function imageTag(derived: string, script: string, arch: Arch): string {
+  return createHash("sha256").update(derived).update(script).update(arch).digest("hex").slice(0, 16);
+}
+
+/**
+ * 命令执行器（podman / docker 的 `--version` / `login` / `build` / `push`）：默认 spawnExec，测试注入假的记录调用。总会 resolve：
+ * out 是 stdout 加 stderr（podman 把构建进度打到 stderr），spawn 失败（命令不存在）按 127 带消息返回，引擎探测靠 code === 0 判断。
+ * The command runner (podman / docker's `--version` / `login` / `build` / `push`): spawnExec by default, with fakes recording calls in
+ * tests. Always resolves: out is stdout plus stderr (podman logs build progress to stderr), a spawn failure (no such command) resolves
+ * 127 with the message, and engine detection goes by code === 0.
+ */
+export type Exec = (cmd: string, args: string[], opts?: { stdin?: string }) => Promise<{ code: number; out: string }>;
+
+/**
+ * 默认的命令执行器：异步 spawn（不能用 shell.ts 的 sh / trySh——它们是同步的、stdin 是 ignore）。stdin 的写错（对端提前退出时的
+ * EPIPE）吞掉：退出码那条路已经报了原因（照 services.ts 的 execStdin）。
+ * The default runner: an async spawn (not shell.ts's sh / trySh — those are synchronous with stdin ignored). Write errors on stdin (EPIPE
+ * when the far end exited early) are swallowed: the exit-code path already reports why (as in services.ts's execStdin).
+ */
+export const spawnExec: Exec = (cmd, args, opts = {}) =>
+  new Promise((resolve) => {
+    const child = spawn(cmd, args);
+    let out = "";
+    let settled = false;
+    // error 之后 close 可能还来（spawn 失败），只结算一次；命令不存在按 127（shell 的习惯码）。 / After error a close may still
+    // arrive (spawn failure); settle once. A missing command maps to 127 (the shell's convention).
+    const settle = (code: number, note = ""): void => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, out: out + note });
+    };
+    child.stdout.on("data", (c: Buffer) => (out += String(c)));
+    child.stderr.on("data", (c: Buffer) => (out += String(c)));
+    child.on("error", (e) => settle(127, String(e)));
+    child.on("close", (code) => settle(code ?? 127));
+    child.stdin.on("error", () => {});
+    // stdin 总要 EOF（没内容也要关，否则 login 等着读）；密码在这里、只在管道里。 / stdin always gets EOF (close it even with no
+    // content, or login waits for input); the password rides here, in the pipe only.
+    child.stdin.end(opts.stdin);
+  });
+
+/** 挑容器引擎：`podman --version` 成功就用 podman，否则 docker，都没有时报错（中英，写明宿主机要装其一）。 / Picks the container engine: podman when `podman --version` succeeds, else docker, an error (zh/en, naming the host requirement) when neither. */
+async function pickEngine(exec: Exec): Promise<string> {
+  for (const engine of ["podman", "docker"]) {
+    if ((await exec(engine, ["--version"])).code === 0) return engine;
+  }
+  throw new Error(
+    t(
+      "宿主机上没有 podman 也没有 docker，自动构建 ECS 镜像需要其中之一：装好再跑，或给 opts.image 用已推好的镜像",
+      "The host has neither podman nor docker, and the automatic ECS image build needs one of them: install one and rerun, or pass opts.image to use an already-pushed image",
+    ),
+  );
+}
+
+/** 架构 → 容器构建的 --platform。 / The architecture → the container build's --platform. */
+const buildPlatform = (arch: Arch): string => (arch === "arm64" ? "linux/arm64" : "linux/amd64");
+
+/** 架构 → ECS runtimePlatform 的 cpuArchitecture。 / The architecture → ECS runtimePlatform's cpuArchitecture. */
+const cpuArchitecture = (arch: Arch): string => (arch === "arm64" ? "ARM64" : "X86_64");
+
+/** ensureImage 的入参。 / ensureImage's inputs. */
+export type EnsureImageOptions = {
+  /** ECR 客户端与命令类（测试注入假的）。 / The ECR client and command classes (fakes in tests). */
+  ecr: AwsClient;
+  ecrSdk: EcrModule;
+  /** 命令执行器，默认 spawnExec。 / The command runner, spawnExec by default. */
+  exec?: Exec;
+  /** 栈 Outputs 的 RepositoryUri。 / The stack Outputs' RepositoryUri. */
+  repositoryUri: string;
+  /** 镜像标签（imageTag 算出）。 / The image tag (from imageTag). */
+  tag: string;
+  /** 派生 Containerfile 全文。 / The derived Containerfile's full text. */
+  derived: string;
+  /** 构建上下文：项目 Containerfile 所在目录。 / The build context: the project Containerfile's directory. */
+  contextDir: string;
+  /** 镜像架构。 / The image architecture. */
+  arch: Arch;
+  /** assets 目录（--build-context sandpipe 指过去）。 / The assets dir (--build-context sandpipe points here). */
+  assetsDir: string;
+};
+
+/**
+ * 确保 ECR 里有 `<repositoryUri>:<tag>`：BatchGetImage 查标签（控制进程策略没有 ecr:DescribeImages，用有的 BatchGetImage，
+ * decided 评论 1），已有就返回、不碰引擎；没有则 GetAuthorizationToken 拿 `AWS:<密码>`（base64），密码 registerSecret 登记、只经
+ * `login --password-stdin` 的 stdin 走，派生 Containerfile 写进临时目录后按 `--platform`、`--build-context sandpipe=<assets 目录>`
+ * 构建、推送；构建和推送各打一行耗时日志（中英）。失败的报错先过 redactKnown 再抛（密码不跟着出去）。
+ * Ensures ECR holds `<repositoryUri>:<tag>`: BatchGetImage looks the tag up (the control-process policy lacks ecr:DescribeImages, so this
+ * uses the BatchGetImage it has — decided comment 1) and returns without touching any engine when it's there. Otherwise GetAuthorizationToken
+ * yields `AWS:<password>` (base64); the password registers with registerSecret and only ever rides `login --password-stdin`'s stdin. The
+ * derived Containerfile lands in a temp directory for the `--platform` / `--build-context sandpipe=<assets dir>` build and the push; build
+ * and push each log one line with their duration (zh/en). Failures pass through redactKnown before being thrown (the password stays out).
+ */
+export async function ensureImage(o: EnsureImageOptions): Promise<void> {
+  // RepositoryUri 形如 <registry 主机>/<repositoryName>。 / RepositoryUri looks like <registry host>/<repositoryName>.
+  const slash = o.repositoryUri.indexOf("/");
+  const registry = o.repositoryUri.slice(0, slash);
+  const repositoryName = o.repositoryUri.slice(slash + 1);
+  const got = (await o.ecr.send(new o.ecrSdk.BatchGetImageCommand({ repositoryName, imageIds: [{ imageTag: o.tag }] }))) as {
+    images?: unknown[];
+  };
+  if ((got.images?.length ?? 0) > 0) return;
+  const token = (await o.ecr.send(new o.ecrSdk.GetAuthorizationTokenCommand({}))) as { authorizationData?: { authorizationToken?: string }[] };
+  const authorizationToken = token.authorizationData?.[0]?.authorizationToken;
+  if (!authorizationToken) throw new Error(t("ECR 的 GetAuthorizationToken 没返回令牌", "ECR's GetAuthorizationToken returned no token"));
+  const decoded = Buffer.from(authorizationToken, "base64").toString();
+  const password = decoded.slice(decoded.indexOf(":") + 1);
+  registerSecret(password);
+  const exec = o.exec ?? spawnExec;
+  const engine = await pickEngine(exec);
+  // 引擎子命令失败时带退出码和输出报错；输出先过 redactKnown（密码已登记，万一被带出来也换成 ***）。 / A failing engine
+  // subcommand errors with its exit code and output; the output passes redactKnown first (the password is registered, so a leak
+  // becomes ***).
+  const run = async (args: string[], opts?: { stdin?: string }) => {
+    const r = await exec(engine, args, opts);
+    if (r.code !== 0) {
+      throw new Error(redactKnown(t(`${engine} ${args[0]} 失败（退出码 ${r.code}）：${r.out}`, `${engine} ${args[0]} failed (exit ${r.code}): ${r.out}`)));
+    }
+  };
+  await run(["login", "--username", "AWS", "--password-stdin", registry], { stdin: password });
+  // 派生文件放临时目录：不能写进项目里（会弄脏 worktree），构建完就删。 / The derived file sits in a temp dir: writing it
+  // into the project would dirty the worktree, and it's deleted once built.
+  const tmp = mkdtempSync(join(tmpdir(), "sandpipe-ecs-"));
+  try {
+    const derivedPath = join(tmp, "Containerfile");
+    writeFileSync(derivedPath, o.derived);
+    const image = `${o.repositoryUri}:${o.tag}`;
+    const secs = (from: number) => ((Date.now() - from) / 1000).toFixed(1);
+    let started = Date.now();
+    await run(["build", "--platform", buildPlatform(o.arch), "--build-context", `sandpipe=${o.assetsDir}`, "-t", image, "-f", derivedPath, o.contextDir]);
+    console.log(t(`镜像构建完成：${image} 用了 ${secs(started)} 秒`, `Image built: ${image} in ${secs(started)}s`));
+    started = Date.now();
+    await run(["push", image]);
+    console.log(t(`镜像推送完成：${image} 用了 ${secs(started)} 秒`, `Image pushed: ${image} in ${secs(started)}s`));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** ensureTaskDefinition 的入参。 / ensureTaskDefinition's inputs. */
+export type EnsureTaskDefinitionOptions = {
+  /** ECS 客户端与命令类（测试注入假的）。 / The ECS client and command classes (fakes in tests). */
+  ecs: AwsClient;
+  ecsSdk: EcsModule;
+  /** 仓库标签（daytona.ts 的 repoLabel），族名取前 8 位。 / The repo label (daytona.ts's repoLabel); the family takes its first 8 chars. */
+  repo: string;
+  /** 镜像全名（含标签）。 / The full image name (tag included). */
+  image: string;
+  /** Fargate CPU 单位 / MB（AWS API 要字符串）。 / Fargate cpu units / MB (the AWS API wants strings). */
+  cpu: string;
+  memory: string;
+  /** 任务架构。 / The task architecture. */
+  arch: Arch;
+  /** 栈 Outputs 的 ExecutionRoleArn。 / The stack Outputs' ExecutionRoleArn. */
+  executionRoleArn: string;
+  /** 栈 Outputs 的 LogGroupName。 / The stack Outputs' LogGroupName. */
+  logGroupName: string;
+  /** AWS 区域（awslogs-region 用）。 / The AWS region (for awslogs-region). */
+  region: string;
+};
+
+/**
+ * 确保任务定义和 (镜像, cpu, memory, 架构) 一致：族名 `sandpipe-<repo 前 8 位>`（控制进程策略放行 sandpipe-*）。先 DescribeTaskDefinition
+ * 取最新 ACTIVE 版本，四样都对上就复用；族不存在（ClientException 当作「没有」）或对不上就 RegisterTaskDefinition（FARGATE / awsvpc /
+ * ARM64|X86_64 + LINUX、一个 essential 容器映射 7000、awslogs 写进栈的日志组，不写 taskRoleArn——栈没有这个输出）。返回族名和容器名。
+ * Ensures a task definition matching (image, cpu, memory, arch): the family `sandpipe-<first 8 of repo>` (the control-process policy
+ * admits sandpipe-*). DescribeTaskDefinition first fetches the latest ACTIVE revision and reuses it when all four match; a missing family
+ * (ClientException counts as "none") or a mismatch triggers RegisterTaskDefinition (FARGATE / awsvpc / ARM64|X86_64 + LINUX, one essential
+ * container mapping 7000, awslogs into the stack's log group, no taskRoleArn — the stack exports none). Returns the family and container name.
+ */
+export async function ensureTaskDefinition(o: EnsureTaskDefinitionOptions): Promise<{ taskDefinition: string; containerName: string }> {
+  const family = `sandpipe-${o.repo.slice(0, 8)}`;
+  let reuse = false;
+  try {
+    const d = (await o.ecs.send(new o.ecsSdk.DescribeTaskDefinitionCommand({ taskDefinition: family }))) as {
+      taskDefinition?: {
+        containerDefinitions?: { name?: string; image?: string }[];
+        cpu?: string;
+        memory?: string;
+        runtimePlatform?: { cpuArchitecture?: string };
+      };
+    };
+    const td = d.taskDefinition;
+    reuse =
+      td?.containerDefinitions?.find((c) => c.name === CONTAINER_NAME)?.image === o.image &&
+      td.cpu === o.cpu &&
+      td.memory === o.memory &&
+      td.runtimePlatform?.cpuArchitecture === cpuArchitecture(o.arch);
+  } catch (e) {
+    // 族不存在时 ECS 抛 ClientException，当作「没有」走注册；别的错误照抛。 / A missing family throws ECS's ClientException —
+    // that counts as "none" and registers; anything else propagates.
+    if (!(e instanceof Error && (e as { name?: string }).name === "ClientException")) throw e;
+  }
+  if (!reuse) {
+    await o.ecs.send(
+      new o.ecsSdk.RegisterTaskDefinitionCommand({
+        family,
+        requiresCompatibilities: ["FARGATE"],
+        networkMode: "awsvpc",
+        cpu: o.cpu,
+        memory: o.memory,
+        executionRoleArn: o.executionRoleArn,
+        runtimePlatform: { cpuArchitecture: cpuArchitecture(o.arch), operatingSystemFamily: "LINUX" },
+        containerDefinitions: [
+          {
+            name: CONTAINER_NAME,
+            image: o.image,
+            essential: true,
+            portMappings: [{ containerPort: EXEC_PORT }],
+            logConfiguration: {
+              logDriver: "awslogs",
+              options: { "awslogs-group": o.logGroupName, "awslogs-region": o.region, "awslogs-stream-prefix": "sandpipe" },
+            },
+          },
+        ],
+      }),
+    );
+  }
+  return { taskDefinition: family, containerName: CONTAINER_NAME };
+}
+
+/**
+ * 默认的 assets 目录：源码时 src/sandbox/ 往上两级到仓库根、打包后 dist/ 平铺往上一级（照 profile.ts 对 INDEX_URL 的推法）。
+ * The default assets dir: from src/sandbox/ two levels up to the repo root in source, one level up from the flat dist/ once bundled
+ * (mirroring how profile.ts derives INDEX_URL).
+ */
+export function defaultAssetsDir(): string {
+  return fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "../../assets/" : "../assets/", import.meta.url));
+}

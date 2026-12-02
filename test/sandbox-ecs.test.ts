@@ -100,6 +100,9 @@ class ListTasksCommand {
 class DescribeTaskDefinitionCommand {
   constructor(public input: { taskDefinition?: string }) {}
 }
+class RegisterTaskDefinitionCommand {
+  constructor(public input: Record<string, unknown>) {}
+}
 class DescribeStacksCommand {
   constructor(public input: { StackName?: string }) {}
 }
@@ -117,6 +120,7 @@ const ecsSdk = {
   StopTaskCommand,
   ListTasksCommand,
   DescribeTaskDefinitionCommand,
+  RegisterTaskDefinitionCommand,
 };
 const cfnSdk = {
   CloudFormationClient: class {
@@ -514,7 +518,7 @@ describe("ecsSandbox（E1c，#497）", () => {
       await ecsSandbox({ stack: "s", image: "i", taskDefinition: "sandpipe-agent" });
       throw new Error("should have thrown");
     } catch (e) {
-      expect(String(e)).toContain("pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-cloudformation");
+      expect(String(e)).toContain("pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-ecr @aws-sdk/client-cloudformation");
     } finally {
       setTermLanguage("zh", {});
     }

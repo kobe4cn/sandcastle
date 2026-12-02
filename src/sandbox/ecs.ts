@@ -1,19 +1,22 @@
-// ECS Fargate 沙箱（E1c，#497，ADR 0015）：第三种隔离型 provider，每张票一个 Fargate 任务，票结束 StopTask。
-// - 资源：CloudFormation 栈（deploy/aws/ecs-sandbox.yaml 部署）的 Outputs 给集群、子网、任务安全组；镜像已推好（opts.image，还要能在任务定义的
-//   containerDefinitions 里对上号，用来定 containerOverrides 的容器名，对不上就报错）；任务定义也由调用方给（本票不自动注册）。
+// ECS Fargate 沙箱（E1c，#497；E1d 的镜像 / 任务定义自动化，#498；ADR 0015）：第三种隔离型 provider，每张票一个 Fargate 任务，票结束 StopTask。
+// - 资源：CloudFormation 栈（deploy/aws/ecs-sandbox.yaml 部署）的 Outputs 给集群、子网、任务安全组；镜像和任务定义可以由调用方给（opts.image 要能在
+//   任务定义的 containerDefinitions 里对上号，用来定 containerOverrides 的容器名，对不上就报错），也都不给走 ecs-image.ts 的自动构建（Containerfile
+//   内容哈希做标签、宿主机 podman / docker 构建推送）和自动注册（族名 sandpipe-*，cpus / 内存取 Fargate 合法组合）。
 // - 执行通道：任务里的执行服务（assets/ecs-exec-server.mjs，#496），控制进程和任务同 VPC、只按 privateIPv4Address 访问，不用 ECS Exec。
 // - 令牌：每个任务一个 32 字节随机令牌，任务环境变量里只放它的 sha256（SANDPIPE_EXEC_TOKEN_SHA256），明文只在控制进程内存里、只进
 //   Authorization 头；AWS 凭据走宿主机默认凭据链（EC2 实例角色），从不进任务环境。
 // - 环境：沙箱的环境变量不进 RunTask（请求会被 CloudTrail 原样记录、ecs:DescribeTasks 也读得到），留在控制进程闭包里、随每次 /exec
 //   请求体走带令牌的通道发给执行服务。
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务。
-// 配置里这样用：`sandbox: await ecsSandbox(opts)`。要把 @aws-sdk/client-ecs 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起（可选依赖，
-// 还没声明进 package.json，见 #507）。
+// 配置里这样用：`sandbox: await ecsSandbox(opts)`。要把 @aws-sdk/client-ecs、@aws-sdk/client-ecr 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起
+// （可选依赖，还没声明进 package.json，见 #507）。
 //
-// The ECS Fargate sandbox (E1c, #497, ADR 0015): the third isolated provider — one Fargate task per ticket, StopTask when the ticket ends.
-// - Resources: a CloudFormation stack (deployed from deploy/aws/ecs-sandbox.yaml) exports the cluster, subnets and task security group; the image is already
-//   pushed (opts.image, and it must match a container in the task definition, which picks the containerOverrides name — a mismatch errors out); the task
-//   definition is caller-supplied too (not auto-registered in this ticket).
+// The ECS Fargate sandbox (E1c, #497; the image / task-definition automation is E1d, #498; ADR 0015): the third isolated provider — one Fargate task per
+// ticket, StopTask when the ticket ends.
+// - Resources: a CloudFormation stack (deployed from deploy/aws/ecs-sandbox.yaml) exports the cluster, subnets and task security group; the image and task
+//   definition may be caller-supplied (opts.image must match a container in the task definition, which picks the containerOverrides name — a mismatch errors
+//   out) or both left out for ecs-image.ts's automatic build (content-hash tag, built and pushed by the host's podman / docker) and registration (the
+//   sandpipe-* family, cpus / memory in a legal Fargate combination).
 // - Exec channel: the in-task exec service (assets/ecs-exec-server.mjs, #496); the control process sits in the same VPC and only uses the
 //   privateIPv4Address, never ECS Exec.
 // - Token: a fresh 32-byte random token per task; only its sha256 (SANDPIPE_EXEC_TOKEN_SHA256) enters the task environment — the plaintext stays in
@@ -23,17 +26,21 @@
 //   control process's closure and rides each /exec request body over the tokened channel to the exec service.
 // - Ownership and orphan reclaim: tasks carry sandpipe.repo (repo path hash) / sandpipe.run (this run's id) labels; reapOrphans stops this repo's tasks
 //   left by other runs.
-// Use it in the config as `sandbox: await ecsSandbox(opts)`. @aws-sdk/client-ecs and @aws-sdk/client-cloudformation must be installed next to sandpipe
-// (optional dependencies, not yet declared in package.json — see #507).
+// Use it in the config as `sandbox: await ecsSandbox(opts)`. @aws-sdk/client-ecs, @aws-sdk/client-ecr and @aws-sdk/client-cloudformation must be installed
+// next to sandpipe (optional dependencies, not yet declared in package.json — see #507).
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { createIsolatedSandboxProvider } from "@ai-hero/sandcastle";
+import { findContainerfile } from "../lifecycle.ts";
 import { sleepUntil } from "../limit-wait.ts";
+import { configDir } from "../profile.ts";
 import { t } from "../term.ts";
 import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
+import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, type Arch, type Exec } from "./ecs-image.ts";
+import type { RunPolicy } from "./policy.ts";
 
 /** 任务里的工作目录（.sandcastle/Containerfile 的 WORKDIR 是 /home/agent）。 / The work directory inside the task (the Containerfile's WORKDIR is /home/agent). */
 const WORKTREE = "/home/agent/workspace";
@@ -48,10 +55,16 @@ export type EcsSandboxOptions = {
   stack: string;
   /** AWS 区域，默认环境变量 AWS_REGION。 / The AWS region, default the AWS_REGION env var. */
   region?: string;
-  /** 已推好的镜像；必须和任务定义里某个容器的 image 一致（用来定 containerOverrides 的容器名，对不上就报错）。 / The already-pushed image; it must equal some container's image in the task definition (that picks the containerOverrides name — a mismatch errors out). */
-  image: string;
-  /** 任务定义（族名或完整 ARN；控制进程的策略只允许族名 sandpipe / sandpipe-*）。 / The task definition (family or full ARN; the control-process policy only admits the sandpipe / sandpipe-* families). */
-  taskDefinition: string;
+  /** 已推好的镜像；必须和任务定义里某个容器的 image 一致（用来定 containerOverrides 的容器名，对不上就报错）。不给时按 Containerfile 内容哈希自动构建推送（ecs-image.ts，需要宿主机有 podman 或 docker）。 / The already-pushed image; it must equal some container's image in the task definition (that picks the containerOverrides name — a mismatch errors out). When absent the image is built and pushed automatically by content hash (ecs-image.ts; the host needs podman or docker). */
+  image?: string;
+  /** 任务定义（族名或完整 ARN；控制进程的策略只允许族名 sandpipe / sandpipe-*）。不给时按镜像和大小自动注册（族名 sandpipe-<仓库哈希前 8 位>）。 / The task definition (family or full ARN; the control-process policy only admits the sandpipe / sandpipe-* families). When absent one is registered automatically from the image and sizes (the family sandpipe-<first 8 of the repo hash>). */
+  taskDefinition?: string;
+  /** 自动构建用的 Containerfile，默认 `.sandcastle/Containerfile`（相对当前目录）。 / The Containerfile for the automatic build, default `.sandcastle/Containerfile` (relative to cwd). */
+  containerfile?: string;
+  /** 镜像 / 任务架构，默认 arm64（ADR 0015）。 / The image / task architecture, arm64 by default (ADR 0015). */
+  arch?: Arch;
+  /** 任务定义的 cpu / 内存（配了 runPolicy.resources 就传它），向上取到 Fargate 合法组合，默认 2 vCPU / 4096 MB。 / The task definition's cpu / memory (pass runPolicy.resources when configured), rounded up to a legal Fargate combination; default 2 vCPU / 4096 MB. */
+  resources?: RunPolicy["resources"];
   /** 任务要不要公有 IP，默认 true（ADR 0015 第一版：公有子网、出站不限）。 / Whether the task gets a public IP, default true (ADR 0015 first cut: public subnet, unrestricted egress). */
   assignPublicIp?: boolean;
   /** 从 RunTask 到执行服务 /health 通的总超时（秒），默认 300。 / The total timeout (seconds) from RunTask to the exec service answering /health, default 300. */
@@ -73,18 +86,41 @@ export type RunTaskInput = {
 export type DescribeTasksInput = { cluster?: string; tasks?: string[]; include?: string[] };
 export type ListTasksInput = { cluster?: string; desiredStatus?: string; nextToken?: string };
 export type StopTaskInput = { cluster?: string; task?: string; reason?: string };
+export type RegisterTaskDefinitionInput = {
+  family?: string;
+  requiresCompatibilities?: string[];
+  networkMode?: string;
+  cpu?: string;
+  memory?: string;
+  executionRoleArn?: string;
+  runtimePlatform?: { cpuArchitecture?: string; operatingSystemFamily?: string };
+  containerDefinitions?: {
+    name?: string;
+    image?: string;
+    essential?: boolean;
+    portMappings?: { containerPort?: number }[];
+    logConfiguration?: { logDriver?: string; options?: Record<string, string> };
+  }[];
+};
 
 /** AWS 命令对象的最小形状。 / The minimal shape of an AWS command object. */
-type AwsCommand = { readonly input?: unknown };
+export type AwsCommand = { readonly input?: unknown };
 /** AWS 客户端的最小形状：只用 send(command)。 / The minimal shape of an AWS client: only send(command). */
-type AwsClient = { send(command: AwsCommand): Promise<unknown> };
-type EcsModule = {
+export type AwsClient = { send(command: AwsCommand): Promise<unknown> };
+export type EcsModule = {
   ECSClient: new (config: { region?: string }) => AwsClient;
   RunTaskCommand: new (input: RunTaskInput) => AwsCommand;
   DescribeTasksCommand: new (input: DescribeTasksInput) => AwsCommand;
   StopTaskCommand: new (input: StopTaskInput) => AwsCommand;
   ListTasksCommand: new (input: ListTasksInput) => AwsCommand;
   DescribeTaskDefinitionCommand: new (input: { taskDefinition?: string }) => AwsCommand;
+  RegisterTaskDefinitionCommand: new (input: RegisterTaskDefinitionInput) => AwsCommand;
+};
+export type BatchGetImageInput = { repositoryName?: string; imageIds?: { imageTag?: string }[] };
+export type EcrModule = {
+  ECRClient: new (config: { region?: string }) => AwsClient;
+  BatchGetImageCommand: new (input: BatchGetImageInput) => AwsCommand;
+  GetAuthorizationTokenCommand: new (input?: { registryIds?: string[] }) => AwsCommand;
 };
 type CfnModule = {
   CloudFormationClient: new (config: { region?: string }) => AwsClient;
@@ -101,6 +137,14 @@ export type EcsSandboxDeps = {
   cfn?: AwsClient;
   /** @aws-sdk/client-cloudformation 的替代（命令类）。 / A stand-in for @aws-sdk/client-cloudformation (command classes). */
   cfnSdk?: CfnModule;
+  /** 建好的 ECR 客户端（自动构建镜像时用）。 / A ready ECR client (for the automatic image build). */
+  ecr?: AwsClient;
+  /** @aws-sdk/client-ecr 的替代（命令类）。 / A stand-in for @aws-sdk/client-ecr (command classes). */
+  ecrSdk?: EcrModule;
+  /** 命令执行器（podman / docker 的 login / build / push），默认 ecs-image.ts 的 spawnExec。 / The command runner (podman / docker's login / build / push); default ecs-image.ts's spawnExec. */
+  exec?: Exec;
+  /** assets 目录（执行服务脚本所在），默认按本模块位置推；测试指到仓库的 assets/。 / The assets dir (holding the exec-service script), derived from this module's location by default; tests point it at the repo's assets/. */
+  assetsDir?: string;
   /** 仓库根（仓库标签用），默认当前目录。 / The repo root (for the repo label), default cwd. */
   root?: string;
   /** 执行服务地址；只在拿到任务 IP 之后才调（测试里服务要等 RunTask 送出令牌 sha256 后才起、那时才知道端口）。 / The exec service's base URL; called only after the task IP is known (the test service starts once RunTask hands over the token sha256 — only then is its port known). */
@@ -134,11 +178,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   // The module names sit in variables: optional dependencies (declared in package.json only by #507) that neither the type check nor the bundle resolves.
   // The SDK resolves from where sandpipe itself lives, so it must sit next to sandpipe: installing it in the project but running via pnpm dlx won't find it.
   const ecsName = "@aws-sdk/client-ecs";
+  const ecrName = "@aws-sdk/client-ecr";
   const cfnName = "@aws-sdk/client-cloudformation";
   const hint = () =>
     t(
-      "用 ECS 沙箱要把 @aws-sdk/client-ecs 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起：pnpm dlx --package sandpipe --package @aws-sdk/client-ecs --package @aws-sdk/client-cloudformation sandpipe run；或在项目里 pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-cloudformation 后用 pnpm exec sandpipe run",
-      "The ECS sandbox needs @aws-sdk/client-ecs and @aws-sdk/client-cloudformation installed next to sandpipe: pnpm dlx --package sandpipe --package @aws-sdk/client-ecs --package @aws-sdk/client-cloudformation sandpipe run, or pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-cloudformation in the project and use pnpm exec sandpipe run",
+      "用 ECS 沙箱要把 @aws-sdk/client-ecs、@aws-sdk/client-ecr 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起：pnpm dlx --package sandpipe --package @aws-sdk/client-ecs --package @aws-sdk/client-ecr --package @aws-sdk/client-cloudformation sandpipe run；或在项目里 pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-ecr @aws-sdk/client-cloudformation 后用 pnpm exec sandpipe run",
+      "The ECS sandbox needs @aws-sdk/client-ecs, @aws-sdk/client-ecr and @aws-sdk/client-cloudformation installed next to sandpipe: pnpm dlx --package sandpipe --package @aws-sdk/client-ecs --package @aws-sdk/client-ecr --package @aws-sdk/client-cloudformation sandpipe run, or pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-ecr @aws-sdk/client-cloudformation in the project and use pnpm exec sandpipe run",
     );
   const ecsMod = (deps.ecsSdk ?? (await import(ecsName).catch(() => {
     throw new Error(hint());
@@ -151,7 +196,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const cfn = deps.cfn ?? new cfnMod.CloudFormationClient(region ? { region } : {});
   const pollMs = deps.pollMs ?? 1000;
   const workdir = deps.workdir ?? WORKTREE;
-  const repo = repoLabel(deps.root ?? process.cwd());
+  const root = deps.root ?? process.cwd();
+  const repo = repoLabel(root);
   // 地址在拿到任务 IP 之后才解析（见 deps.endpoint）。 / The address resolves only after the task IP (see deps.endpoint).
   const endpointOf = deps.endpoint ?? ((ip: string) => `http://${ip}:${EXEC_PORT}`);
 
@@ -171,22 +217,102 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
       ),
     );
   }
+  const repositoryUri = outputs.get("RepositoryUri");
+  const executionRoleArn = outputs.get("ExecutionRoleArn");
+  const logGroupName = outputs.get("LogGroupName");
 
-  // 任务定义里找 opts.image 对应的容器，定 containerOverrides 的名字（RunTask 覆盖不了镜像，只能按名字传环境变量）。
-  // Find the container whose image is opts.image to name the override (RunTask can't swap the image; env rides on the container's name).
-  const td = (await ecs.send(new ecsMod.DescribeTaskDefinitionCommand({ taskDefinition: o.taskDefinition }))) as {
-    taskDefinition?: { containerDefinitions?: { name?: string; image?: string }[] };
-  };
-  const containerDefinitions = td.taskDefinition?.containerDefinitions ?? [];
-  const containerName = containerDefinitions.find((c) => c.image === o.image)?.name;
-  if (!containerName) {
-    const images = containerDefinitions.map((c) => c.image ?? "?").join(", ") || t("无", "none");
+  // 镜像与任务定义的解析（E1d，#498）：都不给时走自动构建 + 自动注册；只给 image 时为它自动注册；只给 taskDefinition 不给 image 是配置错误。
+  // Resolving the image and task definition (E1d, #498): neither given means the automatic build + registration; image alone
+  // auto-registers for it; taskDefinition without image is a config error.
+  let image = o.image;
+  let taskDefinition = o.taskDefinition;
+  let containerName: string | undefined;
+  if (taskDefinition !== undefined && image === undefined) {
     throw new Error(
       t(
-        `任务定义 ${o.taskDefinition} 里没有镜像 ${o.image} 的容器（现有：${images}），RunTask 没法给这个镜像传环境变量`,
-        `Task definition ${o.taskDefinition} has no container with image ${o.image} (has: ${images}); RunTask cannot pass env to that image`,
+        `给了 taskDefinition（${taskDefinition}）但没给 image：两者一起给，或都不给走自动构建和自动注册`,
+        `taskDefinition (${taskDefinition}) was given without image: give both, or neither for the automatic build and registration`,
       ),
     );
+  }
+  if (image === undefined) {
+    if (!repositoryUri) {
+      throw new Error(
+        t(`栈 ${o.stack} 的 Outputs 缺 RepositoryUri（自动构建镜像需要它）`, `Stack ${o.stack}'s Outputs lack RepositoryUri (the automatic image build needs it)`),
+      );
+    }
+    // ECR 的 SDK 只在自动构建时才加载：给了 image + taskDefinition 的老配置不必装它。
+    // The ECR SDK loads only for the automatic build: an image + taskDefinition config doesn't need it installed.
+    const ecrMod = (deps.ecrSdk ?? (await import(ecrName).catch(() => {
+      throw new Error(hint());
+    }))) as EcrModule;
+    const ecr = deps.ecr ?? new ecrMod.ECRClient(region ? { region } : {});
+    const base = o.containerfile !== undefined ? resolve(root, o.containerfile) : findContainerfile(root, configDir(root));
+    if (base === undefined) {
+      throw new Error(
+        t(
+          `自动构建镜像需要 Containerfile：${join(root, ".sandcastle", "Containerfile")} 不存在（或用 opts.containerfile 指定）`,
+          `The automatic image build needs a Containerfile: ${join(root, ".sandcastle", "Containerfile")} is missing (or point opts.containerfile at one)`,
+        ),
+      );
+    }
+    const arch = o.arch ?? "arm64";
+    const assetsDir = deps.assetsDir ?? defaultAssetsDir();
+    const derived = derivedContainerfile(readFileSync(base, "utf8"));
+    // 脚本内容进标签：执行服务脚本变了（比如 #496 升级）标签也变，不会拿旧脚本接着用。
+    // The script's content feeds the tag: a changed exec-service script (a #496 upgrade, say) changes the tag, so the old one never lingers.
+    const script = readFileSync(join(assetsDir, "ecs-exec-server.mjs"), "utf8");
+    const tag = imageTag(derived, script, arch);
+    image = `${repositoryUri}:${tag}`;
+    const size = fargateSize(o.resources?.cpus, o.resources?.memoryMb);
+    if (!region) {
+      throw new Error(
+        t("自动注册任务定义需要 AWS 区域：给 opts.region 或设 AWS_REGION", "The automatic task-definition registration needs an AWS region: pass opts.region or set AWS_REGION"),
+      );
+    }
+    if (!executionRoleArn || !logGroupName) {
+      throw new Error(
+        t(
+          `栈 ${o.stack} 的 Outputs 缺 ExecutionRoleArn / LogGroupName（自动注册任务定义需要它们）`,
+          `Stack ${o.stack}'s Outputs lack ExecutionRoleArn / LogGroupName (the automatic task-definition registration needs them)`,
+        ),
+      );
+    }
+    await ensureImage({ ecr, ecrSdk: ecrMod, exec: deps.exec, repositoryUri, tag, derived, contextDir: dirname(base), arch, assetsDir });
+    const registered = await ensureTaskDefinition({
+      ecs,
+      ecsSdk: ecsMod,
+      repo,
+      image,
+      cpu: String(size.cpu),
+      memory: String(size.memory),
+      arch,
+      executionRoleArn,
+      logGroupName,
+      region,
+    });
+    taskDefinition = registered.taskDefinition;
+    containerName = registered.containerName;
+  }
+
+  // 任务定义由调用方给时：在里面找 opts.image 对应的容器，定 containerOverrides 的名字（RunTask 覆盖不了镜像，只能按名字传环境变量）。
+  // With a caller-supplied task definition: find the container whose image is opts.image to name the override (RunTask can't swap the
+  // image; env rides on the container's name).
+  if (taskDefinition !== undefined && containerName === undefined) {
+    const td = (await ecs.send(new ecsMod.DescribeTaskDefinitionCommand({ taskDefinition }))) as {
+      taskDefinition?: { containerDefinitions?: { name?: string; image?: string }[] };
+    };
+    const containerDefinitions = td.taskDefinition?.containerDefinitions ?? [];
+    containerName = containerDefinitions.find((c) => c.image === image)?.name;
+    if (!containerName) {
+      const images = containerDefinitions.map((c) => c.image ?? "?").join(", ") || t("无", "none");
+      throw new Error(
+        t(
+          `任务定义 ${taskDefinition} 里没有镜像 ${image} 的容器（现有：${images}），RunTask 没法给这个镜像传环境变量`,
+          `Task definition ${taskDefinition} has no container with image ${image} (has: ${images}); RunTask cannot pass env to that image`,
+        ),
+      );
+    }
   }
 
   const provider = ((env: Record<string, string>) =>
@@ -204,7 +330,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         const run = (await ecs.send(
           new ecsMod.RunTaskCommand({
             cluster,
-            taskDefinition: o.taskDefinition,
+            taskDefinition,
             launchType: "FARGATE",
             count: 1,
             networkConfiguration: {
