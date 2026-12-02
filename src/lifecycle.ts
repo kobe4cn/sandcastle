@@ -285,6 +285,37 @@ export function sandboxGoneLine(e: unknown): string | null {
   return null;
 }
 
+/** Fargate Spot 回收标记行：src/sandbox/ecs.ts 在 Spot 回收错误里另起一行加的 [sandpipe] 行（中英两种文案都认）。 / The Fargate Spot reclaim line: the [sandpipe] line src/sandbox/ecs.ts appends to a Spot-reclaim error (both zh and en wording). */
+const SPOT_RECLAIMED_LINE = /^\[sandpipe\].*(Fargate Spot 回收了沙箱任务|Fargate Spot reclaimed the sandbox task)/;
+
+/**
+ * 报错里第一条 Fargate Spot 回收标记行，没有返回 null（E4，#501）。照 sandboxGoneLine 逐行找：原错误首行是 exec 断开的
+ * TypeError: fetch failed，标记行在第二行。正则和 ecs.ts 的标记文案各留一份（SANDBOX_GONE_LINE 同款约定：标记文案是
+ * 两个模块间的稳定契约，不互相 import）。
+ * The first Fargate Spot reclaim marker line in an error, or null (E4, #501). Scans every line like sandboxGoneLine: the
+ * original first line is a severed exec's TypeError: fetch failed and the marker rides the second line. The regex is a second
+ * copy beside ecs.ts's marker wording (the same convention as SANDBOX_GONE_LINE: the marker wording is a stable contract
+ * between the two modules, never imported across).
+ */
+export function spotReclaimedLine(e: unknown): string | null {
+  const raw = e as { message?: unknown; stderr?: unknown } | undefined;
+  const text = [String(e ?? ""), typeof raw?.message === "string" ? raw.message : "", typeof raw?.stderr === "string" ? raw.stderr : ""].join("\n");
+  for (const l of text.split("\n")) {
+    const line = l.trim();
+    if (SPOT_RECLAIMED_LINE.test(line)) return line;
+  }
+  return null;
+}
+
+/**
+ * Fargate Spot 回收的单独重跑上限（E4，#501）：不占 TRANSIENT_RETRY_WAITS_MS 的三次普通重试——回收是外部容量事件，
+ * 重跑同样能落到 Spot；但设上限，Spot 容量持续紧张时也不会无限循环，超了就按原错误走落地 / stuck 路径。
+ * The separate rerun cap for Fargate Spot reclaims (E4, #501): it never eats the three ordinary TRANSIENT_RETRY_WAITS_MS
+ * retries — a reclaim is an external capacity event and a rerun can land on Spot again; still capped so sustained Spot
+ * scarcity can't loop forever, and past the cap the original error takes the ordinary landing / stuck path.
+ */
+export const SPOT_RERUN_LIMIT = 5;
+
 /** 测试服务容器没在运行：对 sandpipe-svc-* 的 podman exec 报容器不在运行 / 不存在。 / A test service container isn't running: podman exec on a sandpipe-svc-* container reports it not running / missing. */
 const SERVICE_DOWN = /(sandpipe-svc-[\w.-]+)[^\n]*(container state improper|can only create exec sessions on running containers|no such container|is not running)/i;
 
@@ -582,11 +613,14 @@ export const NEVER_RETRY_TEXT = /SIGINT|SIGTERM|AbortError|operation was aborted
 
 /**
  * 跑 fn，撞上 TRANSIENT 认得的临时错误就按 TRANSIENT_RETRY_WAITS_MS 等一会儿整步重跑，用完重试次数把错误抛出去；
- * podman 类错误（PODMAN_TRANSIENT）改成等 podman 连上再重跑。认证失效不重试（agentAuthReason）。
+ * podman 类错误（PODMAN_TRANSIENT）改成等 podman 连上再重跑。认证失效不重试（agentAuthReason）。Fargate Spot 回收
+ * （spotReclaimedLine，E4 #501）单独计数：最多 SPOT_RERUN_LIMIT 次、每次等 60 秒，不占上面那三次机会。
  * deps 给测试注入假的 sleep 和 run（podman 探测、镜像检查）；onRetry（S09b，#274）只在真正等待并重跑的两个分支回调一次（n 从 1 起），
  * 供调用方记 transient 失败事件——不重跑的认证失效、RunTimeout 不回调。回调里别抛错（要记的东西失败就吞掉）。
  * Run fn; on a transient error TRANSIENT recognises, wait per TRANSIENT_RETRY_WAITS_MS and rerun the whole step, rethrowing once the attempts run out;
  * podman errors (PODMAN_TRANSIENT) instead wait for podman to come back before rerunning. Auth failures aren't retried (agentAuthReason).
+ * A Fargate Spot reclaim (spotReclaimedLine, E4 #501) counts on its own: at most SPOT_RERUN_LIMIT reruns, 60s apart, never
+ * eating the three attempts above.
  * deps lets tests inject a fake sleep; onRetry (S09b, #274) fires once per branch that actually waits and reruns (n from 1), so the
  * caller can record a transient failure event — auth failures and RunTimeout, which never rerun, don't fire it. Keep the callback from throwing (swallow its own failures).
  */
@@ -596,6 +630,8 @@ export async function retryTransient<T>(
   deps: { sleep?: (ms: number) => Promise<void>; onRetry?: (n: number, e: unknown) => void; startContainer?: (name: string) => boolean; stop?: () => boolean; run?: Run } = {},
 ): Promise<T> {
   const { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), onRetry, stop = () => false, startContainer = (name) => trySh("podman", ["start", name]).ok, run = trySh } = deps;
+  // Spot 回收单独计数（E4，#501），跨整步重跑累计。 / Spot reclaims count on their own (E4, #501), accumulated across whole-step reruns.
+  let spotReruns = 0;
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
@@ -613,6 +649,23 @@ export async function retryTransient<T>(
       if (e instanceof ResourceLimitError) throw e;
       // 防御（#289）：错误文本带人工取消或 enforce 阻断的痕迹时不重跑（NEVER_RETRY_TEXT 的注释）。 / Defensive (#289): an error text carrying a human cancel or an enforce block is never rerun (see NEVER_RETRY_TEXT's comment).
       if (NEVER_RETRY_TEXT.test(message)) throw e;
+      // Fargate Spot 回收（E4，#501）：环境问题不是 agent 失败，单独计数（SPOT_RERUN_LIMIT 次）、每次等 60 秒后整步重跑；
+      // attempt-- 让 for 的 attempt++ 抵消，普通临时错误的重试次数一分不占。重跑照「沙箱容器被外部停掉」路径基于宿主机上的
+      // 票分支——任务里还没同步回宿主机的提交会丢（已知缺口，保全是 #516）。超上限就落到下面的原有逻辑（TRANSIENT 不匹配就抛出）。
+      // A Fargate Spot reclaim (E4, #501): an environment problem, not an agent failure — counted separately (SPOT_RERUN_LIMIT
+      // times), each waiting 60s and rerunning the whole step; attempt-- cancels the for's attempt++ so the ordinary transient
+      // retries lose nothing. Like the sandbox-gone path, the rerun builds on the ticket branch on the host — commits not yet
+      // synced back from the task are lost (known gap; saving them is #516). Past the cap it falls through to the logic below
+      // (thrown unless TRANSIENT matches).
+      if (spotReclaimedLine(e) !== null && spotReruns < SPOT_RERUN_LIMIT) {
+        spotReruns++;
+        console.warn(t(`  ⚠ ${what}：沙箱任务被 Fargate Spot 回收，60 秒后重跑（第 ${spotReruns}/${SPOT_RERUN_LIMIT} 次）`, `  ⚠ ${what}: the sandbox task was reclaimed by Fargate Spot; rerunning in 60s (attempt ${spotReruns}/${SPOT_RERUN_LIMIT})`));
+        await sleep(60_000);
+        if (stop()) throw e;
+        onRetry?.(attempt + 1, e);
+        attempt--;
+        continue;
+      }
       const wait = TRANSIENT_RETRY_WAITS_MS[attempt];
       // 基础设施被外部停掉（#357）：沙箱容器不在了（整步重跑会新建沙箱），或测试服务容器停了（先 podman start 拉起来，
       // 容器没 --rm，数据和管理员密码都还在；拉不起来就照旧 stuck）。人工取消、超时、资源超限在上面已先排除。

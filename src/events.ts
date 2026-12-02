@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { checkReasonText } from "./artifacts.ts";
 import { BudgetExceeded } from "./budget.ts";
 import { deliveryTimestamp } from "./delivery-state.ts";
-import { agentAuthReason, errorLine, sandboxGoneLine, serviceDownContainer, TRANSIENT } from "./lifecycle.ts";
+import { agentAuthReason, errorLine, sandboxGoneLine, serviceDownContainer, spotReclaimedLine, TRANSIENT } from "./lifecycle.ts";
 import type { NotifyEvent } from "./notify.ts";
 import { redactKnown } from "./redact.ts";
 import { RunTimeout } from "./sandbox/deadline.ts";
@@ -153,6 +153,11 @@ export function classifyFailure(
   if (EXTERNAL_QUOTA.test(hay)) return { class: "resource", reason: EXTERNAL_QUOTA_REASON, evidence };
   // 沙箱容器被外部停掉（podman kill / rm、虚拟机重启）：环境中断，不是代码问题；证据用那一行，免得只剩「exit 137」（整体验收 D4）。
   // The sandbox container was stopped outside (podman kill / rm, a VM restart): an environment interruption, not a code problem; the evidence is that line so it isn't just "exit 137" (acceptance D4).
+  // Fargate Spot 回收（E4，#501）同一性质，排在 CODE 之前——exec 断开时首行常是 TypeError: fetch failed，晚判会被误归 code 类。
+  // A Fargate Spot reclaim (E4, #501) is the same kind and sits before CODE — a severed exec's first line is usually
+  // TypeError: fetch failed, which a later check would misclassify as code.
+  const spot = spotReclaimedLine(e) ?? spotReclaimedLine({ stderr: ctx.stderr });
+  if (spot !== null) return { class: "transient", reason: REASON.spotReclaimed, evidence: redactKnown(spot).slice(0, 500) };
   const gone = sandboxGoneLine(e) ?? sandboxGoneLine({ stderr: ctx.stderr });
   if (gone !== null) return { class: "transient", reason: REASON.sandboxGone, evidence: redactKnown(gone).slice(0, 500) };
   // 测试服务容器没在运行（整体验收 D5）：服务的问题，不是代码问题。 / A test service container isn't running (acceptance D5): a service problem, not a code one.
@@ -178,6 +183,7 @@ export const REASON = {
   ticketBudget: "ticket budget exceeded",
   resourcesLine: "resources limit line",
   sandboxGone: "sandbox container gone",
+  spotReclaimed: "sandbox task reclaimed by Fargate Spot",
   serviceDown: "service container not running",
   transient: "transient error",
   incomplete: "incomplete state or artifacts",
@@ -202,6 +208,7 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   [REASON.resourcesLine]: "内存或 PID 资源超限",
   [EXTERNAL_QUOTA_REASON]: "外部额度（CI 账单 / forge 限流）",
   [REASON.sandboxGone]: "沙箱容器被外部停掉",
+  [REASON.spotReclaimed]: "沙箱任务被 Fargate Spot 回收",
   [REASON.serviceDown]: "测试服务容器没在运行",
   [REASON.transient]: "暂时性错误",
   [REASON.incomplete]: "状态或产物不完整",

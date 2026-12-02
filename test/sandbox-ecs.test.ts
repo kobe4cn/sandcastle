@@ -23,6 +23,7 @@ import {
 } from "../src/sandbox/ecs.ts";
 import { derivedContainerfile, imageTag, type Exec } from "../src/sandbox/ecs-image.ts";
 import { repoLabel } from "../src/sandbox/daytona.ts";
+import { spotReclaimedLine } from "../src/lifecycle.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const SCRIPT = fileURLToPath(new URL("../assets/ecs-exec-server.mjs", import.meta.url));
@@ -253,6 +254,8 @@ async function makeFactory(
     exec?: Exec;
     /** 假 ECR 客户端（不给就没有镜像、走构建）。 / The fake ECR client (no image by default, so the build runs). */
     ecr?: AwsClient;
+    /** 用 Fargate Spot（E4，#501）。 / Use Fargate Spot (E4, #501). */
+    spot?: boolean;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -309,6 +312,7 @@ async function makeFactory(
       image: "ecr/agent:1",
       taskDefinition: "sandpipe-agent",
       ...(opts.readyTimeoutS !== undefined ? { readyTimeoutS: opts.readyTimeoutS } : {}),
+      ...(opts.spot !== undefined ? { spot: opts.spot } : {}),
       ...opts.sandbox,
     },
     {
@@ -321,6 +325,10 @@ async function makeFactory(
       exec: opts.exec ?? recordingExec(execCalls),
       root: opts.root ?? "/r/repo",
       pollMs: 5,
+      // Spot 回收确认的轮询也走可注入参数（默认 2 秒 / 30 秒），测试里别真等。 / The Spot-reclaim confirmation poll is
+      // injectable too (defaults 2 s / 30 s); tests must not actually wait.
+      spotPollMs: 5,
+      spotPollBudgetMs: 100,
       endpoint: opts.endpoint ?? ((ip) => `http://${ip}:${port}`),
       ...(opts.assetsDir !== undefined ? { assetsDir: opts.assetsDir } : {}),
       ...(workdir === null ? {} : { workdir }),
@@ -397,6 +405,22 @@ describe("ecsSandbox（E1c，#497）", () => {
     expect(stop.task).toBe(ARN);
   });
 
+  it("spot 为真时 RunTask 带 FARGATE_SPOT 容量提供者策略、不放 launchType 键；为假时照旧 launchType FARGATE、无策略", async () => {
+    const on = await makeFactory({}, { spot: true });
+    await on.factory({}).create({ env: {} });
+    const spotRun = inputOf<RunTaskInput>(on.calls, "RunTaskCommand");
+    expect(spotRun.capacityProviderStrategy).toEqual([{ capacityProvider: "FARGATE_SPOT", weight: 1 }]);
+    // launchType 和 capacityProviderStrategy 互斥：键本身不能在（undefined 也会被 SDK 当成传了）。
+    // launchType and capacityProviderStrategy are mutually exclusive: the key itself must be absent (undefined would still count as sent).
+    expect("launchType" in spotRun).toBe(false);
+
+    const off = await makeFactory();
+    await off.factory({}).create({ env: {} });
+    const plainRun = inputOf<RunTaskInput>(off.calls, "RunTaskCommand");
+    expect(plainRun.launchType).toBe("FARGATE");
+    expect("capacityProviderStrategy" in plainRun).toBe(false);
+  });
+
   it("任务 STOPPED 时 create 抛出带 stoppedReason 与容器 reason 的错误", async () => {
     const { factory } = await makeFactory({
       runTask: () => ({ tasks: [{ taskArn: ARN }] }),
@@ -412,6 +436,130 @@ describe("ecsSandbox（E1c，#497）", () => {
     );
     expect(err).toContain("Essential container exited");
     expect(err).toContain("CrashLoopBackOff");
+  });
+
+  it("create 就绪阶段任务因 Spot 回收 STOPPED：错误里另起一行带回收标记行（#501）", async () => {
+    const { factory } = await makeFactory({
+      runTask: () => ({ tasks: [{ taskArn: ARN }] }),
+      describeTasks: () => ({
+        tasks: [
+          {
+            taskArn: ARN,
+            lastStatus: "STOPPED",
+            stopCode: "SpotInterruption",
+            stoppedReason: "Spot Task was interrupted",
+            containers: [{ reason: "Task interrupted by EC2" }],
+          },
+        ],
+      }),
+    });
+    const err = await factory({}).create({ env: {} }).then(
+      () => {
+        throw new Error("should have thrown");
+      },
+      (e: unknown) => e,
+    );
+    expect(String(err)).toContain("Spot Task was interrupted");
+    expect(spotReclaimedLine(err)).toBe("[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）");
+  });
+
+  it("exec 中途任务被 Spot 回收：连接断开后短暂轮询 DescribeTasks，stopCode 出现 SpotInterruption 就判回收（不要求 lastStatus 已 STOPPED）；desiredStatus 已 STOPPED 却非 Spot、轮询到上限没等到 stopCode、DescribeTasks 失败都原样抛原错误（#501）", async () => {
+    // 假执行服务：/health 通、create 的 mkdir（/exec）正常回 exit 0，之后的 /exec 回一行就掐断连接（Spot 回收时任务直接消失）。
+    // A fake exec service: /health fine, create's mkdir (/exec) answers exit 0; every later /exec writes one line and destroys
+    // the socket (a reclaimed task just vanishes).
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: unknown };
+        if (typeof body.cmd === "string" && body.cmd.includes("mkdir")) {
+          res.end('{"exit":0}\n');
+          return;
+        }
+        res.write('{"line":"partial"}\n');
+        res.destroy();
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      // create 期间 DescribeTasks 走默认序列（第 1、2 次），之后的调用来自 exec 的 catch 轮询，按用例给的状态回。
+      // During create DescribeTasks follows the default sequence (calls 1 and 2); later calls come from exec's catch poll
+      // and return whatever state the case hands over.
+      const handleWith = (describeTasks: (input: DescribeTasksInput, call: number) => unknown) =>
+        makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }), describeTasks }, { endpoint: (ip) => `http://${ip}:${port}`, spot: true })
+          .then((m) => m.factory({}).create({ env: {} }));
+      const execErr = (h: Handle) =>
+        h.exec("echo boom").then(
+          () => {
+            throw new Error("should have thrown");
+          },
+          (e: unknown) => e,
+        );
+
+      // 第一次轮询还查不到 stopCode，下一次 DEPROVISIONING 带 SpotInterruption：就认作回收。 / The first poll sees no
+      // stopCode yet; the next one carries SpotInterruption on DEPROVISIONING: that already counts as a reclaim.
+      const spotErr = await execErr(
+        await handleWith((_input, call) => {
+          if (call <= 2) return defaultTask(call);
+          if (call === 3) return { tasks: [{ taskArn: ARN, lastStatus: "RUNNING" }] };
+          return { tasks: [{ taskArn: ARN, lastStatus: "DEPROVISIONING", stopCode: "SpotInterruption" }] };
+        }),
+      );
+      expect(spotReclaimedLine(spotErr)).toBe("[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）");
+      // 首行保留原错误（连接断开），标记行另起一行。 / The first line keeps the original error (the severed connection); the marker rides its own line.
+      expect(String(spotErr).split("\n")).toHaveLength(2);
+
+      // 被别的原因停掉（desiredStatus 已 STOPPED、stopCode 不是 Spot）：不再等，原样抛原错误。 / Stopped by another
+      // cause (desiredStatus STOPPED, stopCode not Spot): stop waiting and rethrow the original error.
+      const plainErr = await execErr(
+        await handleWith((_input, call) =>
+          call <= 2 ? defaultTask(call) : { tasks: [{ taskArn: ARN, lastStatus: "STOPPED", desiredStatus: "STOPPED", stopCode: "UserInitiated", stoppedReason: "User initiated" }] },
+        ),
+      );
+      expect(spotReclaimedLine(plainErr)).toBeNull();
+
+      // 一直 RUNNING：轮询到上限也没等到 stopCode，按原错误抛出（fail-safe）。 / RUNNING forever: the budget runs out
+      // with no stopCode, so the original error is thrown (fail-safe).
+      const running = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }), describeTasks: (_input: DescribeTasksInput, call: number) => (call <= 2 ? defaultTask(call) : { tasks: [{ taskArn: ARN, lastStatus: "RUNNING" }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}`, spot: true },
+      );
+      const runningHandle = await running.factory({}).create({ env: {} });
+      const describeCalls = () => running.calls.filter((c) => c.name === "DescribeTasksCommand").length;
+      const before = describeCalls();
+      const timeoutErr = await execErr(runningHandle);
+      expect(spotReclaimedLine(timeoutErr)).toBeNull();
+      // 轮询真发生了不止一次（上限 100ms、间隔 5ms 注入）。 / The poll really ran more than once (budget 100 ms, interval 5 ms injected).
+      expect(describeCalls() - before).toBeGreaterThanOrEqual(3);
+
+      const describeErr = await execErr(
+        await handleWith((_input, call) => {
+          if (call > 2) throw new Error("Throttling");
+          return defaultTask(call);
+        }),
+      );
+      expect(spotReclaimedLine(describeErr)).toBeNull();
+
+      // 不开 spot（按需任务不会被回收）：exec 断开立刻抛原错误，create 之后不再调 DescribeTasks。 / Without spot (an
+      // on-demand task is never reclaimed): a severed exec rethrows the original error at once, with no DescribeTasks after create.
+      const onDemand = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }), describeTasks: (_input: DescribeTasksInput, call: number) => (call <= 2 ? defaultTask(call) : { tasks: [{ taskArn: ARN, lastStatus: "RUNNING" }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}` },
+      );
+      const onDemandHandle = await onDemand.factory({}).create({ env: {} });
+      const onDemandDescribes = () => onDemand.calls.filter((c) => c.name === "DescribeTasksCommand").length;
+      const afterCreate = onDemandDescribes();
+      const onDemandErr = await execErr(onDemandHandle);
+      expect(spotReclaimedLine(onDemandErr)).toBeNull();
+      expect(onDemandDescribes()).toBe(afterCreate);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
   });
 
   it("/health 一直不通时超时抛错，并停掉没就绪的任务", async () => {

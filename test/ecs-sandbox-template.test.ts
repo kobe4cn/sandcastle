@@ -62,6 +62,12 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     };
     for (const [name, type] of Object.entries(expected)) expect(template.Resources[name]?.Type).toBe(type);
     expect(Object.keys(template.Resources).sort()).toEqual(Object.keys(expected).sort());
+    // E4（#501）：集群注册 FARGATE / FARGATE_SPOT 两个容量提供者但不设默认策略——按需路径继续用 launchType，
+    // Spot 只在配置 spot: true 时由 RunTask 的 capacityProviderStrategy 显式选。
+    // E4 (#501): the cluster registers both FARGATE and FARGATE_SPOT but sets no default strategy — the on-demand path
+    // keeps launchType, and Spot is picked explicitly by RunTask's capacityProviderStrategy only with spot: true.
+    expect(props("Cluster").CapacityProviders).toEqual(["FARGATE", "FARGATE_SPOT"]);
+    expect(props("Cluster").DefaultCapacityProviderStrategy).toBeUndefined();
   });
 
   it("任务安全组入站只有一条：控制进程安全组的 TCP 7000；出站全开", () => {

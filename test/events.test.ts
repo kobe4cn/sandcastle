@@ -148,6 +148,7 @@ describe("reasonText / classText", () => {
     classifyFailure(undefined, { phase: "gate", stderr: "[sandpipe] 内存超限：runPolicy.resources.memory exceeded" }).reason,
     classifyFailure(new Error("API rate limit exceeded"), { phase: "merge" }).reason,
     classifyFailure(new Error("claude-code exited with code 137:\n\n[sandpipe] 沙箱容器已经不在了\n"), { phase: "implement" }).reason,
+    classifyFailure(new Error("TypeError: fetch failed\n[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）"), { phase: "build" }).reason,
     classifyFailure(new Error("Error: Exec on sandpipe-svc-pg: container state improper"), { phase: "gate" }).reason,
     classifyFailure(new Error("fetch timed out"), { phase: "gate" }).reason,
     classifyFailure(new Error("manifest missing or unreadable: m.json"), { phase: "gate" }).reason,
@@ -168,6 +169,7 @@ describe("reasonText / classText", () => {
     expect(reasonText("resources limit line")).toBe("内存或 PID 资源超限");
     expect(reasonText(EXTERNAL_QUOTA_REASON)).toBe("外部额度（CI 账单 / forge 限流）");
     expect(reasonText("sandbox container gone")).toBe("沙箱容器被外部停掉");
+    expect(reasonText("sandbox task reclaimed by Fargate Spot")).toBe("沙箱任务被 Fargate Spot 回收");
     expect(reasonText("service container not running")).toBe("测试服务容器没在运行");
     expect(reasonText("transient error")).toBe("暂时性错误");
     expect(reasonText("incomplete state or artifacts")).toBe("状态或产物不完整");
@@ -431,6 +433,25 @@ describe("classifyFailure: sandbox container gone", () => {
   });
   it("leaves an unrelated exit 137 as unknown", () => {
     expect(classifyFailure(new Error("claude-code exited with code 137:\n"), { phase: "review" }).class).toBe("unknown");
+  });
+});
+
+// E4（#501）：Fargate Spot 回收了沙箱任务——环境问题不是代码问题；exec 断开时首行常是 TypeError: fetch failed，
+// 判断必须排在 CODE 之前，否则会被误归 code 类。
+// E4 (#501): the sandbox task was reclaimed by Fargate Spot — an environment problem, not a code one; the first line of
+// a severed exec is usually TypeError: fetch failed, so the check must sit before CODE or it would misclassify as code.
+describe("classifyFailure: Fargate Spot reclaim", () => {
+  const zh = "[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）";
+  const en = "[sandpipe] Fargate Spot reclaimed the sandbox task (SpotInterruption)";
+  it.each([zh, en])("classifies %s as transient with that line as evidence, ahead of the TypeError first line", (line) => {
+    const r = classifyFailure(new Error(`TypeError: fetch failed\n${line}`), { phase: "build" });
+    expect(r).toEqual({ class: "transient", reason: REASON.spotReclaimed, evidence: line });
+  });
+  it("reads the line from ctx.stderr too", () => {
+    expect(classifyFailure(new Error("TypeError: fetch failed"), { phase: "gate", stderr: `x\n${zh}` }).reason).toBe(REASON.spotReclaimed);
+  });
+  it("leaves a bare TypeError: fetch failed to the ordinary code/unknown paths", () => {
+    expect(classifyFailure(new Error("TypeError: fetch failed"), { phase: "gate" }).reason).not.toBe(REASON.spotReclaimed);
   });
 });
 
