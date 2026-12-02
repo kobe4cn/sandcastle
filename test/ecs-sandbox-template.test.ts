@@ -38,7 +38,9 @@ const props = (name: string): Record<string, unknown> => template.Resources[name
 /** 一条语句的 Action 展平成字符串数组 / Flatten a statement's Action into a string array */
 const actionsOf = (statement: Record<string, unknown>): string[] => {
   const a = statement.Action;
-  return typeof a === "string" ? [a] : Array.isArray(a) ? a.map(String) : [];
+  if (typeof a === "string") return [a];
+  if (Array.isArray(a)) return a.map(String);
+  return [];
 };
 const policyStatements = (): Record<string, unknown>[] =>
   (props("ControllerPolicy").PolicyDocument as { Statement: Record<string, unknown>[] }).Statement;
