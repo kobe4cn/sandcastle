@@ -219,12 +219,15 @@ aws cloudformation deploy --template-file deploy/aws/ecs-sandbox.yaml --stack-na
 - `ControllerSecurityGroupId`——把这个安全组挂到控制进程的 EC2 实例上（任务安全组只放行来自它的 TCP 7000）。
 - `ControllerPolicyArn`——把这个策略挂到控制进程的实例角色上。
 
-要全部删掉，先清空 ECR 镜像库（镜像库不空时栈删不掉），再删栈：
+要全部删掉，先清空 ECR 镜像库（镜像库不空时栈删不掉），再删栈。镜像库名由 CloudFormation 自动生成，要从栈输出 `RepositoryUri` 取（第一个 `/` 之后的部分）；镜像库已经是空的时跳过删除镜像这一步：
 
 ```sh
-aws ecr list-images --repository-name sandpipe-ecs-sandbox \
-  | jq -R 'fromjson? | .imageIds[] | "imageDigest=\(.imageDigest)"' \
-  | xargs --no-run-if-empty aws ecr batch-delete-image --repository-name sandpipe-ecs-sandbox --image-ids
+REPO=$(aws cloudformation describe-stacks --stack-name sandpipe-ecs-sandbox \
+  --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text | cut -d/ -f2-)
+aws ecr list-images --repository-name "$REPO" --query 'imageIds[*]' --output json > /tmp/ids.json
+if grep -q imageDigest /tmp/ids.json; then
+  aws ecr batch-delete-image --repository-name "$REPO" --image-ids file:///tmp/ids.json
+fi
 aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 ```
 
