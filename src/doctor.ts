@@ -1,12 +1,12 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
 // 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
-// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、分票范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、机器资源（CPU / 内存 vs maxParallel，估算）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
+// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、分票范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、ECS 沙箱（配了 ecsSandbox 时查栈、权限、配额、本机容器工具）、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、机器资源（CPU / 内存 vs maxParallel，估算）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
 // Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
-// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), machine resources (CPU / memory vs maxParallel, estimated), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
+// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, the ECS sandbox (stack, permissions, quota and local container tooling when ecsSandbox is configured), gate services, free disk space (working directory, container storage), machine resources (CPU / memory vs maxParallel, estimated), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
 
 import { spawnSync } from "node:child_process";
@@ -213,6 +213,121 @@ export async function diagnose(opts: {
       if (!ls.ok)
         add(name, "fail", t(`列不出桶 ${s3.bucket}：`, `can't list the bucket ${s3.bucket}: `) + firstLine(ls.out), t("核对桶名、区域和 aws 凭据", "Check the bucket name, the region and the aws credentials"));
       else add(name, "ok", `s3://${s3.bucket}`);
+    }
+  }
+
+  // ---- ECS 沙箱 ---- / ECS sandbox
+  // 配了带 ecs 标记的沙箱（ecsSandbox，#511）才有这一组：栈、权限、配额、本机容器工具都经 run 调宿主机的 aws CLI
+  //（不加 SDK 依赖，#499 决定 5）。aws 用不了时整组只出一行 fail，不再逐项跑；region 一律用标记里的
+  //（未配时不带 --region，走 aws 自己的默认）。
+  // This group appears only with a sandbox carrying the ecs marker (ecsSandbox, #511): the stack, permissions, quota and
+  // local container tooling are all probed via the host's aws CLI through run (no SDK dependency, #499 decision 5). When
+  // aws itself is unusable the group emits a single fail row instead of running each item; the region always comes from
+  // the marker (omitted when unset, so aws's own default applies).
+  const ecs = project ? ecsInfoOf(project.sandbox) : undefined;
+  if (ecs && project) {
+    const groupName = t("ECS 沙箱", "ECS sandbox");
+    const region = ecs.region ? ["--region", ecs.region] : [];
+    const version = run("aws", ["--version"]);
+    if (!version.ok)
+      add(groupName, "fail", t("aws 用不了：", "aws isn't usable: ") + firstLine(version.out), t("装 AWS CLI（aws）并配好它的凭据", "Install the AWS CLI (aws) and set up its credentials"));
+    else {
+      // 栈：Outputs 缺 ClusterArn / TaskSecurityGroupId / SubnetIds 任一个沙箱都起不来（src/sandbox/ecs.ts 同款判定），
+      // detail 列出缺的键名、修法指向部署文档。
+      // Stack: the sandbox can't start when any of ClusterArn / TaskSecurityGroupId / SubnetIds is missing from the
+      // Outputs (the same judgement as src/sandbox/ecs.ts); the detail names the missing keys and the fix points at the deployment docs.
+      const stackName = `${groupName} ${t("栈", "stack")}`;
+      const deployFix = t(`按 docs/config 的「ECS sandbox (deployment)」一节部署栈 ${ecs.stack}`, `Deploy the stack ${ecs.stack} per the "ECS sandbox (deployment)" section of docs/config`);
+      const stack = run("aws", ["cloudformation", "describe-stacks", "--stack-name", ecs.stack, ...region, "--output", "json"]);
+      let cluster: string | undefined;
+      if (!stack.ok) {
+        const gone = /does not exist/.test(stack.out);
+        add(
+          stackName,
+          "fail",
+          gone ? t(`栈 ${ecs.stack} 不存在`, `stack ${ecs.stack} does not exist`) : t(`查不到栈 ${ecs.stack}：`, `can't describe the stack ${ecs.stack}: `) + firstLine(stack.out),
+          gone ? deployFix : t("核对栈名、区域和 aws 凭据", "Check the stack name, the region and the aws credentials"),
+        );
+      } else {
+        const outputs = new Map<string, string>();
+        let parsed = true;
+        try {
+          const described = JSON.parse(stack.out) as { Stacks?: { Outputs?: { OutputKey?: unknown; OutputValue?: unknown }[] }[] };
+          for (const o of described.Stacks?.[0]?.Outputs ?? [])
+            if (typeof o.OutputKey === "string" && typeof o.OutputValue === "string") outputs.set(o.OutputKey, o.OutputValue);
+        } catch {
+          parsed = false;
+        }
+        const missing = ["ClusterArn", "TaskSecurityGroupId", "SubnetIds"].filter((key) => !outputs.get(key));
+        if (!parsed)
+          add(stackName, "fail", t("describe-stacks 的输出解析不了：", "can't parse describe-stacks's output: ") + firstLine(stack.out), deployFix);
+        else if (missing.length)
+          add(stackName, "fail", t(`栈 ${ecs.stack} 的 Outputs 缺 ${missing.join(" / ")}`, `Stack ${ecs.stack}'s Outputs lack ${missing.join(" / ")}`), deployFix);
+        else {
+          cluster = outputs.get("ClusterArn");
+          add(stackName, "ok", t(`Outputs 完整（集群 ${cluster}）`, `outputs complete (cluster ${cluster})`));
+        }
+      }
+      // 权限：DescribeTasks 用假任务 ARN 探——有权限时 AWS 对不存在的任务返回 failures、命令本身成功；AccessDenied
+      // 才是权限不足。ARN 从 ClusterArn 派生（:cluster/ → :task/ 再接 32 个 0）：ControllerPolicy 把 DescribeTasks
+      // 限定在 task/<集群>/* 资源并带 ecs:cluster 条件，随手写的 ARN 会误报 AccessDenied。
+      // Permissions: probe DescribeTasks with a fake task ARN — with permission, AWS answers failures for a nonexistent
+      // task and the command itself succeeds; only AccessDenied means missing permission. The ARN derives from the
+      // ClusterArn (:cluster/ → :task/ plus 32 zeros): the ControllerPolicy scopes DescribeTasks to task/<cluster>/*
+      // resources with an ecs:cluster condition, so a made-up ARN would falsely read as AccessDenied.
+      if (cluster) {
+        const permName = `${groupName} ${t("权限", "permissions")}`;
+        const fakeTask = `${cluster.replace(":cluster/", ":task/")}/${"0".repeat(32)}`;
+        const tasks = run("aws", ["ecs", "describe-tasks", "--cluster", cluster, "--tasks", fakeTask, ...region]);
+        if (!tasks.ok && /AccessDenied|not authorized/.test(tasks.out))
+          add(
+            permName,
+            "fail",
+            t("控制进程没有 ecs:DescribeTasks 权限：", "the control process lacks ecs:DescribeTasks permission: ") + firstLine(tasks.out),
+            t("把栈输出 ControllerPolicyArn 指向的策略挂到控制进程的角色（或用户）上", "Attach the policy the stack's ControllerPolicyArn output points at to the control process's role (or user)"),
+          );
+        else if (!tasks.ok) add(permName, "fail", t("ecs describe-tasks 失败：", "ecs describe-tasks failed: ") + firstLine(tasks.out), t("核对集群和区域", "Check the cluster and the region"));
+        else add(permName, "ok", t("ecs:DescribeTasks 有权限", "ecs:DescribeTasks allowed"));
+      }
+      // 配额：按需 Fargate vCPU（L-3032A538）要装得下 maxParallel 个任务，需要 vCPU = maxParallel × cpuUnits / 1024
+      //（1 vCPU = 1024 单位；cpuUnits 取自任务定义，缺了算不出需要值只警告）。查不了配额也只警告——模板权限要人来定，不在本组拦。
+      // Quota: on-demand Fargate vCPUs (L-3032A538) must fit maxParallel tasks; needed vCPUs = maxParallel × cpuUnits /
+      // 1024 (1 vCPU = 1024 units; cpuUnits comes from the task definition, and without it the needed value can't be
+      // computed — warn only). An unreadable quota also just warns: the template's permissions are a human call, not this group's to block.
+      const quotaName = `${groupName} ${t("配额", "quota")}`;
+      if (ecs.cpuUnits === undefined)
+        add(quotaName, "warn", t("任务定义没有 CPU 值，算不出需要的 vCPU", "the task definition has no CPU value, so the needed vCPUs can't be computed"));
+      else {
+        const need = (project.maxParallel * ecs.cpuUnits) / 1024;
+        const quota = run("aws", ["service-quotas", "get-service-quota", "--service-code", "fargate", "--quota-code", "L-3032A538", "--query", "Quota.Value", "--output", "text", ...region]);
+        // Quota.Value 是浮点文本（如 6.0）；解析不出按查不了处理。 / Quota.Value is float text (e.g. 6.0); unparseable counts as unreadable.
+        const value = Number(quota.out.trim());
+        if (!quota.ok || !Number.isFinite(value))
+          add(
+            quotaName,
+            "warn",
+            t("查不了 Fargate vCPU 配额：", "couldn't read the Fargate vCPU quota: ") + firstLine(quota.out),
+            t("到 Service Quotas 控制台手动核对，或给控制进程加 servicequotas:GetServiceQuota 权限", "Check it by hand in the Service Quotas console, or grant the control process servicequotas:GetServiceQuota"),
+          );
+        else if (value < need)
+          add(
+            quotaName,
+            "fail",
+            t(`配额 ${value} vCPU，不够 ${project.maxParallel} 个任务要的 ${need} vCPU`, `the quota is ${value} vCPUs, short of the ${need} vCPUs ${project.maxParallel} tasks need`),
+            `aws service-quotas request-service-quota-increase --service-code fargate --quota-code L-3032A538 --desired-value ${Math.ceil(need)}`,
+          );
+        else add(quotaName, "ok", t(`配额 ${value} vCPU，够 ${project.maxParallel} 个任务要的 ${need} vCPU`, `quota ${value} vCPUs, enough for the ${need} vCPUs ${project.maxParallel} tasks need`));
+      }
+      // 本机容器工具：自动构建 / 推送镜像用宿主机的 podman（没有再 docker，src/sandbox/ecs-image.ts）。配了 ECS 时
+      // customSandbox 为 true，后面的 Podman 相关检查都跳过，所以这里自己查。
+      // Local container tooling: the auto build / push path uses the host's podman, falling back to docker
+      // (src/sandbox/ecs-image.ts). With ECS configured customSandbox is true, so the Podman checks below are skipped — probe here.
+      const toolName = `${groupName} ${t("容器工具", "container tooling")}`;
+      const podmanV = run("podman", ["--version"]);
+      const dockerV = podmanV.ok ? undefined : run("docker", ["--version"]);
+      if (!podmanV.ok && !dockerV?.ok)
+        add(toolName, "fail", t("宿主机上 podman 和 docker 都用不了", "neither podman nor docker works on the host"), t("装 podman（或 docker）：自动构建 / 推送镜像要用", "Install podman (or docker): the automatic build / push needs it"));
+      else add(toolName, "ok", firstLine((dockerV ?? podmanV).out));
     }
   }
 
