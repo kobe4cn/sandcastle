@@ -240,7 +240,7 @@ describe("ECS 任务里的执行服务", () => {
       peerDependencies?: Record<string, unknown>;
       peerDependenciesMeta?: Record<string, { optional?: unknown }>;
     };
-    for (const name of ["@aws-sdk/client-ecs", "@aws-sdk/client-cloudformation"]) {
+    for (const name of ["@aws-sdk/client-ecs", "@aws-sdk/client-ecr", "@aws-sdk/client-cloudformation"]) {
       expect(pkg.peerDependencies?.[name]).toBe("^3.0.0");
       expect(pkg.peerDependenciesMeta?.[name]?.optional).toBe(true);
     }
