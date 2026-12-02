@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { detectProject, parseRemoteUrl, pyprojectName, type ProjectFacts, type ServiceEnvKey } from "../src/detect.ts";
+import { detectProject, parseRemoteUrl, pyprojectHasDevExtra, pyprojectName, type ProjectFacts, type ServiceEnvKey } from "../src/detect.ts";
 import { credentialUniverse } from "../src/models.ts";
 import { resolveServices } from "../src/services.ts";
 import { checkCapabilities } from "../src/sandbox/capabilities.ts";
@@ -189,6 +189,45 @@ describe("detectProject", () => {
     });
     expect(detectProject(pythonRepo('[project]\nname = "x"\n[tool.ruff]\n[dependency-groups]\ndev = ["mypy"]\n')).commands.typecheck).toBe("uv run mypy .");
   });
+
+  // 无锁 python（#463）：沙箱系统 Python 受 PEP 668 保护，改用镜像里的 uv 建虚拟环境，命令直接走 .venv/bin/。
+  // Lockless python (#463): the sandbox's system python is PEP 668 protected, so build a virtualenv with the image's uv and run commands straight from .venv/bin/.
+  it("python 无锁 + requirements.txt：install 用 uv 建虚拟环境，命令带 .venv/bin/ 前缀", () => {
+    const root = pythonRepo('[project]\nname = "ledger"\n\n[tool.mypy]\nstrict = true\n\n[tool.ruff]\nline-length = 100\n');
+    rmSync(join(root, "uv.lock"));
+    writeFileSync(join(root, "requirements.txt"), "requests\n");
+    const f = detectProject(root);
+    expect(f).toMatchObject({
+      install: "uv venv --allow-existing && uv pip install -r requirements.txt",
+      commands: {
+        typecheck: ".venv/bin/mypy .",
+        lint: ".venv/bin/ruff check .",
+        test: ".venv/bin/pytest",
+        testFile: ".venv/bin/pytest <file>",
+      },
+    });
+  });
+
+  it("python 无锁 + pyproject 的 optional-dependencies 有 dev 组：install 用 -e \".[dev]\"，命令也带前缀", () => {
+    const root = pythonRepo('[project]\nname = "ledger"\n\n[project.optional-dependencies]\ndev = ["pytest", "ruff", "mypy"]\n');
+    rmSync(join(root, "uv.lock"));
+    expect(detectProject(root)).toMatchObject({
+      install: 'uv venv --allow-existing && uv pip install -e ".[dev]"',
+      commands: { test: ".venv/bin/pytest", testFile: ".venv/bin/pytest <file>" },
+    });
+  });
+
+  it("python 无锁 + pyproject 没有 dev 组：install 用 -e .（dependency-groups 的 dev 不算，见 #467）", () => {
+    const root = pythonRepo('[project]\nname = "ledger"\n\n[dependency-groups]\ndev = ["pytest"]\n');
+    rmSync(join(root, "uv.lock"));
+    expect(detectProject(root).install).toBe("uv venv --allow-existing && uv pip install -e .");
+  });
+
+  it("python 无锁的 pyproject 没有 dev 组但有别的 extra：不算", () => {
+    const root = pythonRepo('[project]\nname = "ledger"\n\n[project.optional-dependencies]\ntest = ["pytest"]\n');
+    rmSync(join(root, "uv.lock"));
+    expect(detectProject(root).install).toBe("uv venv --allow-existing && uv pip install -e .");
+  });
 });
 
 describe("提交语言：提交太少时的推断", () => {
@@ -355,6 +394,20 @@ describe("installFiles", () => {
       expect(s.risks.some((r) => r.level === "high")).toBe(false);
     }
     expect(networkScope("internal", []).high).toBe(false);
+  });
+
+  it("无锁 python 项目的 .gitignore 含 .venv/，uv 项目不含（#463）", () => {
+    // 无锁：install 含 uv venv，项目根会建 .venv，agent 的 git add -A 不能带它进提交
+    // Lockless: install contains uv venv, so .venv appears at the root and the agent's git add -A must not commit it
+    const root = pythonRepo();
+    rmSync(join(root, "uv.lock"));
+    installFiles(root, detectProject(root));
+    expect(readFileSync(join(root, ".gitignore"), "utf8").split("\n")).toContain(".venv/");
+    // 有 uv.lock：不建虚拟环境，不该多这一行
+    // With uv.lock: no virtualenv, the line must not appear
+    const locked = pythonRepo();
+    installFiles(locked, detectProject(locked));
+    expect(readFileSync(join(locked, ".gitignore"), "utf8")).not.toContain(".venv/");
   });
 });
 
@@ -1680,6 +1733,20 @@ describe("pyprojectName (#381)", () => {
     expect(pyprojectName('[tool.poetry]\nname = "x"\n\n[project]\nversion = "1"\nname = \'y\'\n')).toBe("y");
     expect(pyprojectName('[tool.poetry]\nname = "x"\n')).toBeUndefined();
     expect(pyprojectName(undefined)).toBeUndefined();
+  });
+});
+
+describe("pyprojectHasDevExtra (#463)", () => {
+  it("只认 [project.optional-dependencies] 表里的 dev，别的表和别的组名不算 / only a dev inside [project.optional-dependencies] counts, not other tables or group names", () => {
+    expect(pyprojectHasDevExtra('[project.optional-dependencies]\ndev = ["pytest"]\n')).toBe(true);
+    expect(pyprojectHasDevExtra('[project.optional-dependencies]\ndev  =  ["pytest"]\n')).toBe(true);
+    expect(pyprojectHasDevExtra('[project.optional-dependencies]\ntest = ["pytest"]\n')).toBe(false);
+    // 表到下一个 [ 头为止：后面的表里有 dev 也不算 / The table ends at the next [ header: a dev in a later table doesn't count
+    expect(pyprojectHasDevExtra('[project.optional-dependencies]\ntest = ["x"]\n\n[tool.uv]\ndev = true\n')).toBe(false);
+    // PEP 735 的 [dependency-groups] 是另一回事（#467），不算
+    // PEP 735's [dependency-groups] is a different thing (#467) and doesn't count
+    expect(pyprojectHasDevExtra('[dependency-groups]\ndev = ["pytest"]\n')).toBe(false);
+    expect(pyprojectHasDevExtra("")).toBe(false);
   });
 });
 
