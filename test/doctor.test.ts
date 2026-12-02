@@ -23,9 +23,9 @@ const STORE_PATH = "/var/lib/containers/storage";
 /** 凭据读取路径检查里 remote 默认的干净 URL；remoteUrl=null 模拟没有该 remote（get-url 失败）。 / The clean default remote URL for the credential-read-path checks; remoteUrl=null simulates a missing remote (get-url fails). */
 const CLEAN_URL = "https://github.com/acme/shop.git";
 
-/** git 本地命令真跑；连远端和 podman 的换成假的（label 是 image inspect 返回的 `sandpipe.containerfile` 值，缺省当作没打）。 */
+/** git 本地命令真跑；连远端和 podman 的换成假的（label 是 image inspect 返回的 `sandpipe.containerfile` 值，缺省当作没打）。hostRes 是机器资源检查问的 `{{.Host.CPUs}} {{.Host.MemTotal}}` 输出，不给时回 arm64（解析不出 → 该行不出现）。 / git commands run for real; remote and podman calls are faked (label is the `sandpipe.containerfile` value from image inspect, absent by default). hostRes is what the machine-resources check's `{{.Host.CPUs}} {{.Host.MemTotal}}` probe returns; without it the runner answers arm64 (unparseable → no row). */
 const runner =
-  (opts: { image: boolean; pushed?: boolean; label?: string; remoteUrl?: string | null; aws?: { version?: boolean; ls?: boolean } }): Runner =>
+  (opts: { image: boolean; pushed?: boolean; label?: string; remoteUrl?: string | null; aws?: { version?: boolean; ls?: boolean }; hostRes?: string }): Runner =>
   (cmd, args) => {
     if (cmd === "git" && args[2] === "remote") {
       if (opts.remoteUrl === null) return { ok: false, out: "" };
@@ -41,6 +41,9 @@ const runner =
       if (args[0] === "image" && args[1] === "inspect") return { ok: true, out: opts.label ?? "" };
       // 磁盘预检要量的容器存储路径（假路径，配假 statfs 用）
       if (args[0] === "info" && args.includes("{{.Store.GraphRoot}}")) return { ok: true, out: `${STORE_PATH}\n` };
+      // 机器资源检查的 CPU / 内存探针（格式串是整个一个参数，得按子串认）
+      // The machine-resources check's CPU / memory probe (the format string is one whole argument, so match by substring)
+      if (args[0] === "info" && args.some((a) => a.includes("{{.Host.CPUs}}"))) return { ok: true, out: opts.hostRes ?? "arm64" };
       return args[0] === "image" ? { ok: opts.image, out: "" } : { ok: true, out: "arm64" };
     }
     // 配了 agentApp 时 doctor 照 main.ts 的写法经 run 取仓库名（签安装 token 要用），不能真跑 gh
@@ -1143,6 +1146,67 @@ describe("diagnose：磁盘", () => {
     const checks = await run(root, statfsWith({ [root]: 3 * GB, [STORE_PATH]: 6 * GB }));
     expect(check(checks, "Disk (working dir)")).toMatchObject({ level: "fail", detail: "3.0 GB free, below the 5 GB threshold" });
     expect(check(checks, "Disk (container storage)")).toMatchObject({ level: "ok", detail: "6.0 GB free" });
+  });
+});
+
+describe("diagnose：机器资源", () => {
+  /** 12 CPU / 24 GiB 机器的 podman info 输出（MemTotal 是字节）。 / The podman info output of a 12 CPU / 24 GiB machine (MemTotal in bytes). */
+  const HOST_12_24 = `12 ${24 * 1024 ** 3}`;
+  const run = (root: string, hostRes?: string) =>
+    diagnose({ cwd: root, env: {}, run: runner({ image: true, hostRes }), forge: fakeGh(allLabels, []) });
+
+  /** 把 onboard 生成的 `maxParallel: 1` 换成 n（模板试跑期写死 1，withConfig 插开头会被它覆盖）。 / Replace onboard's generated `maxParallel: 1` with n (the trial template hardcodes 1, which would override a withConfig insert placed earlier). */
+  const withMaxParallel = (root: string, n: number) => {
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace("  maxParallel: 1,", `  maxParallel: ${n},`));
+  };
+
+  it("12 CPU / 24 GiB、maxParallel 2：ok，detail 写 CPU、内存、maxParallel 和建议值", async () => {
+    const root = readyRepo();
+    withMaxParallel(root, 2);
+    const c = check(await run(root, HOST_12_24), "机器资源");
+    expect(c).toMatchObject({ level: "ok" });
+    expect(c?.detail).toContain("12 CPU");
+    expect(c?.detail).toContain("24.0 GiB");
+    expect(c?.detail).toContain("maxParallel 2");
+    expect(c?.detail).toContain("建议 ≤ 4");
+  });
+
+  it("同一台机器 maxParallel 6：warn，fix 写建议值 4，并提醒其他控制进程和项目算总数", async () => {
+    const root = readyRepo();
+    withMaxParallel(root, 6);
+    const c = check(await run(root, HOST_12_24), "机器资源");
+    expect(c?.level).toBe("warn");
+    expect(c?.detail).toContain("CPU 和内存都不够");
+    expect(c?.fix).toContain("降到 4");
+    expect(c?.fix).toContain("算进总数");
+  });
+
+  it("配了 runPolicy.resources：每槽按它算（cpus: 4 → 建议 1），detail 写缺的是 CPU", async () => {
+    const root = readyRepo();
+    withMaxParallel(root, 2);
+    // onboard 生成的 runPolicy 是多行块（S05d4 预填 credentials），整块替换（写法同「运行策略」一节的用例）
+    // onboard's generated runPolicy is a multi-line block (S05d4 prefills credentials); replace it whole (same as the run-policy describe's cases)
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace(/  runPolicy: \{[\s\S]*?\n  \},/, "  runPolicy: { resources: { cpus: 4 } },"));
+    const c = check(await run(root, HOST_12_24), "机器资源");
+    expect(c?.level).toBe("warn");
+    expect(c?.detail).toContain("CPU 不够");
+    expect(c?.fix).toContain("降到 1");
+  });
+
+  it("podman info 解析不出：没有这一行", async () => {
+    expect(check(await run(readyRepo()), "机器资源")).toBeUndefined();
+  });
+
+  it("英文项目：行名 Machine resources，detail 是英文（模板的 maxParallel 1 也够）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    const c = check(await run(root, HOST_12_24), "Machine resources");
+    expect(c).toMatchObject({ level: "ok" });
+    expect(c?.detail).toContain("enough for maxParallel 1");
   });
 });
 
