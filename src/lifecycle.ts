@@ -326,28 +326,53 @@ const GATE_ENV_DEFAULT = /ECONNREFUSED|getaddrinfo (ENOTFOUND|EAI_AGAIN)|Cannot 
  * 测试运行器的「通过」报告行，gateEnvError 匹配环境类错误前先跳过它们（#476：通过用例名里带 ECONNREFUSED 被当成服务连不上，真失败白转 stuck）：
  * vitest / jest 的行首 ✓ / √，pytest 的 PASSED（进度行「… PASSED [ 50%]」和 -rA 汇总的行首「PASSED …」），go test 的 --- PASS 子测试行，
  * go 包行「ok  \t<pkg>\t0.01s」和 TAP / node:test 的「ok 1 - …」——ok 后面必须还有非空字符，单独一个 ok 不算通过行（免得误伤别的输出）。
+ * 被测代码在测试运行期间打的日志不是通过行，里面带连接报错时由下面的 FAIL_REPORT 兜住（#514）。
  * Test-runner pass report lines, skipped by gateEnvError before matching environment errors (#476: a passing case whose name mentions ECONNREFUSED was taken
  * for an unreachable service, sending real failures to stuck for nothing): the leading ✓ / √ of vitest / jest, pytest's PASSED (the progress line "… PASSED [ 50%]"
  * and the -rA summary line starting with "PASSED …"), go test's --- PASS subtest line, the go package line "ok  \t<pkg>\t0.01s", and TAP / node:test's "ok 1 - …" —
  * ok must be followed by more non-space characters, a bare ok is not a pass line (keeps other output from being skipped).
+ * Logs printed by the code under test are not pass lines; when they carry connection errors FAIL_REPORT below covers them (#514).
  */
 const PASS_LINE = /^[✓√]|(^| )PASSED\b|^--- PASS\b|^ok\s+\S/;
 
 /**
+ * 测试运行器的失败报告标记行（#514：被测代码在通过用例里打的连接报错日志被当成服务连不上，真失败白跑三次重试、fix 会话开不了）：
+ * vitest 的「⎯ Failed Tests N ⎯」「⎯ Failed Suites N ⎯」（⎯ 是 U+23AF；Suites 节排在 Tests 前，beforeAll 连库失败报在那里）、jest 的 Summary of all failing tests、
+ * pytest 的「= FAILURES =」「= ERRORS =」（ERRORS 节排在 FAILURES 前）、go test 的 --- FAIL（-v 的子测试行有缩进，trim 后同样命中）。
+ * go 没有集中的失败报告，多包时后面包的日志仍会参与匹配，是已知局限。
+ * Test-runner failure-report marker lines (#514: connection-error logs printed from a passing test were taken for an unreachable service, wasting three retries
+ * on a real failure and never opening the fix session): vitest's "⎯ Failed Tests N ⎯" / "⎯ Failed Suites N ⎯" (⎯ is U+23AF; the Suites section precedes Tests,
+ * where a beforeAll connection failure is reported), jest's Summary of all failing tests, pytest's "= FAILURES =" / "= ERRORS =" (the ERRORS section precedes
+ * FAILURES), and go test's --- FAIL (-v subtest lines are indented but still match once trimmed).
+ * go has no central failure report, so with multiple packages later packages' logs still take part in matching — a known limitation.
+ */
+const FAIL_REPORT = /^⎯+ Failed (Tests|Suites) \d+ ⎯+$|Summary of all failing tests|^=+ (FAILURES|ERRORS) =+$|^--- FAIL\b/;
+
+/**
  * 门槛输出里第一条环境类错误的那一行（截到 200 个字符），没有返回 null。extra 是项目配置的 gate.envErrorPattern，追加在默认规则之后。
  * 测试运行器的通过报告行（PASS_LINE）先跳过再匹配，自定义规则同样跳过——通过的用例名里带 ECONNREFUSED 不代表服务连不上（#476）。
+ * 输出里有失败报告标记（FAIL_REPORT）时只从第一个标记的下一行起找（标记行本身不参与，go 的 --- FAIL: TestECONNREFUSED 自身会命中环境正则）：
+ * 真失败时错误自己会出现在报告里；被测代码打的连接报错日志在标记之前，不代表服务连不上（#514）。取最早的标记。
+ * stdout 退回 r.stdout 时可能只剩末尾约 64KB，第一个标记被截掉就退化成找后面的标记或旧行为，不会更差。
  * 退出码 0 直接返回 null。测试本身断言 ECONNREFUSED 又真失败时（失败行不是通过行）仍会误判，靠重试用完后转 stuck 兜底。
  * The first environment-error line in the gate output (truncated to 200 characters), or null. extra is the project's gate.envErrorPattern, added on top of the default rule.
  * Test-runner pass report lines (PASS_LINE) are skipped before matching, custom rules included — a passing case whose name mentions ECONNREFUSED doesn't mean the
- * service is unreachable (#476). Exit code 0 returns null. A test that asserts on ECONNREFUSED and really fails (a failing line, not a pass line) is still
+ * service is unreachable (#476). When the output carries a failure-report marker (FAIL_REPORT) only lines after the first marker are searched (the marker line
+ * itself is excluded: go's --- FAIL: TestECONNREFUSED would hit the environment regex) — a real failure's own error shows up inside the report, while
+ * connection-error logs printed by the code under test sit before the marker and don't mean the service is unreachable (#514). The earliest marker wins.
+ * When stdout falls back to r.stdout only the last ~64KB may remain; a truncated first marker degrades to a later marker or the old behavior, never worse.
+ * Exit code 0 returns null. A test that asserts on ECONNREFUSED and really fails (a failing line, not a pass line) is still
  * misjudged; falling back to stuck once retries run out covers that.
  */
 export function gateEnvError(exitCode: number, output: string, extra?: RegExp): string | null {
   if (exitCode === 0) return null;
   // 去掉 g / y：带状态的正则逐行 test 会受 lastIndex 影响。 / Drop g / y: a stateful regex tested line by line is thrown off by lastIndex.
   const custom = extra && new RegExp(extra.source, extra.flags.replace(/[gy]/g, ""));
-  // 行已 trim 过，PASS_LINE 可以用 ^ 锚定。 / Lines are already trimmed, so PASS_LINE can anchor on ^.
-  const line = output.split("\n").map((l) => l.trim()).find((l) => !PASS_LINE.test(l) && (GATE_ENV_DEFAULT.test(l) || custom?.test(l) === true));
+  // 行已 trim 过，PASS_LINE / FAIL_REPORT 可以用 ^ 锚定。 / Lines are already trimmed, so PASS_LINE / FAIL_REPORT can anchor on ^.
+  const lines = output.split("\n").map((l) => l.trim());
+  // 第一个失败报告标记：找不到是 -1，slice(0) 即从头找，行为同旧版。 / The first failure-report marker: -1 when absent, slice(0) searches from the top as before.
+  const report = lines.findIndex((l) => FAIL_REPORT.test(l));
+  const line = lines.slice(report + 1).find((l) => !PASS_LINE.test(l) && (GATE_ENV_DEFAULT.test(l) || custom?.test(l) === true));
   return line === undefined ? null : line.slice(0, 200);
 }
 
