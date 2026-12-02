@@ -99,6 +99,13 @@ describe("只读运维命令", () => {
     expect(zh.stdout).toContain("只读汇总");
   }, 30_000);
 
+  it("--help 的 --scope 说明中英两份都列出 label / assignee 写法、逗号「且」和没指派人也接（验收标准 1、2）", () => {
+    const en = runCli(["--help"]);
+    for (const part of ["label:<name>", "assignee:<login>", "assignee:@me", "unassigned"]) expect(en.stdout).toContain(part);
+    const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
+    for (const part of ["label:<标签名>", "assignee:<登录名>", "assignee:@me", "没指派人", "且"]) expect(zh.stdout).toContain(part);
+  }, 30_000);
+
   it("cancel 不存在的交付 ID：退出码 1、提示不带堆栈、不写任何文件（验收标准 1）", () => {
     const r = runCli(["cancel", "258-20990101000000"]);
     expect(r.status).toBe(1);
