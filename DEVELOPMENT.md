@@ -72,6 +72,7 @@
 | `src/waiting-main.ts` | main-broken 修好后的恢复（#86）：waiting-main 候选里没有被开着的 main-broken 票挡住的票号（复用 merge-flow 的 `mainBrokenBlocker`） |
 | `src/preflight.ts` | 启动预检（#55）：用 TCP 探测 `gate.services` 声明的门槛依赖服务，`sandpipe run` 启动时和 doctor 共用；磁盘剩余空间（`diskProblems` / `containerStorePath`，#62 之一）；run 每轮的凭据、磁盘预检（`preflightProblems`，#62 之二），checkAccess 抛限流（`EXTERNAL_QUOTA`）时该条换限流文案并带 `quota` 标记（#488） |
 | `templates/.sandcastle/` | 装到新项目的 PROJECT.md 模板、配置模板、Containerfile、models.json |
+| `assets/ecs-exec-server.mjs` | ECS 任务里的执行服务（E1b，ADR 0015「执行通道」）：零依赖 Node 脚本当镜像 ENTRYPOINT，Bearer 令牌鉴权的 exec / 文件 / tar HTTP 服务，随 npm 包发布 |
 | `claude/` | 上下文预算 hook、screenshot-checker 子代理、prep-ticket 和 fill-project-docs skill（后者附 NOTICE，改编自 mattpocock/skills，MIT） |
 | `examples/duckdb_crm/` | 第一个接入方的完整配置 |
 | `deploy/aws/` | ECS 沙箱的 CloudFormation 模板（ADR 0015：集群、ECR 镜像库、安全组、IAM、日志组，部署一次；不随 npm 包发布） |
