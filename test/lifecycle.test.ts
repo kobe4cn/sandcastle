@@ -321,6 +321,42 @@ describe("门槛环境类错误", () => {
   it("太长的行截到 200 个字符", () => {
     expect(gateEnvError(1, `connect ECONNREFUSED ${"x".repeat(500)}`)?.length).toBe(200);
   });
+  it("vitest 的 ✓ 通过行不算环境错误", () => {
+    const out = "✓ test/x.test.ts > 取含 ECONNREFUSED 的那一行 0ms\n FAIL  test/a.test.ts > adds\nAssertionError: expected 2 to be 3\n";
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("jest 的 √ 通过行不算环境错误", () => {
+    const out = "√ survives connection refused\nAssertionError: expected 2 to be 3\n";
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("pytest 的 PASSED 通过行不算环境错误", () => {
+    const out = "tests/test_x.py::test_econnrefused PASSED [ 50%]\nE   AssertionError: assert 2 == 3\n";
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("go test 的 --- PASS 通过行不算环境错误", () => {
+    const out = "--- PASS: TestECONNREFUSED (0.00s)\n    x_test.go:12: expected 2, got 3\n";
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("go 包行 ok 通过行不算环境错误", () => {
+    const out = "ok  \texample.com/econnrefused\t0.01s\n--- FAIL: TestAdds (0.00s)\n    x_test.go:12: expected 2, got 3\n";
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("TAP / node:test 的 ok N 通过行不算环境错误", () => {
+    const out = "ok 1 - handles ECONNREFUSED\nnot ok 2 - adds\n    error: expected 2 to be 3\n";
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("通过行混着真实的 ECONNREFUSED 报错行时取真实那一行", () => {
+    const out = "✓ test/x.test.ts > 取含 ECONNREFUSED 的那一行 0ms\nError: connect ECONNREFUSED 127.0.0.1:5432\n";
+    expect(gateEnvError(1, out)).toBe("Error: connect ECONNREFUSED 127.0.0.1:5432");
+  });
+  it("自定义 envErrorPattern 也跳过通过行", () => {
+    const out = "✓ test/x.test.ts > DB down is retried 0ms\nAssertionError: expected 2 to be 3\n";
+    expect(gateEnvError(1, out, /DB down/)).toBeNull();
+  });
+  it("失败标记的行不跳过：not ok / × 仍取那一行", () => {
+    expect(gateEnvError(1, "not ok 1 - handles ECONNREFUSED\n")).toBe("not ok 1 - handles ECONNREFUSED");
+    expect(gateEnvError(1, "× test/x.test.ts > ECONNREFUSED is thrown\n")).toBe("× test/x.test.ts > ECONNREFUSED is thrown");
+  });
   it("GateEnvError 的消息带固定前缀", () => {
     const e = new GateEnvError("connect ECONNREFUSED 127.0.0.1:5432");
     expect(e.message).toBe(`${GATE_ENV_PREFIX} connect ECONNREFUSED 127.0.0.1:5432`);
