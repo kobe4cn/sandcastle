@@ -75,7 +75,7 @@ describe("checkCapabilities", () => {
     });
     // 表驱动：每项一条 key、配的值和期望状态。 / Table-driven: key, the configured value and the expected status per item.
     const expected: [string, string, CapStatus][] = [
-      ["resources.cpus", "2", "implemented"], // cpus × 1024 === cpu 单位。 / cpus × 1024 === the cpu units.
+      ["resources.cpus", "2", "implemented"], // fargateSize(2, 4096) 的组合与任务定义一致。 / the fargateSize(2, 4096) combination matches the definition.
       ["resources.memoryMb", "4096", "implemented"],
       ["resources.pids", "512", "unsupported"], // ADR 0015：任务里没有 pids 限额。 / ADR 0015: no pid limit inside the task.
       ["timeouts.commandS", "600", "unsupported"], // exec 不施加单条命令时长（#515）。 / exec applies no per-command limit (#515).
@@ -99,6 +99,30 @@ describe("checkCapabilities", () => {
     expect(reports).toContainEqual({ key: "resources.cpus", value: "1", status: "unsupported" });
     expect(reports).toContainEqual({ key: "resources.memoryMb", value: "2048", status: "unsupported" });
     expect(blockingCapabilities(policy, reports).map((r) => r.key)).toEqual(["resources.cpus", "resources.memoryMb"]);
+  });
+
+  it("ECS 上 cpus / memoryMb 先经 fargateSize 换算再比对（#510 打回）：被取整的配置与任务定义的合法组合相等算 implemented、比组合小算 unsupported", () => {
+    // #498 的自动注册把配置向上取到 Fargate 合法组合（memoryMb 3000 → 3072、cpus 1.5 → 2048 单位）；完全相等比对会把这些配置误判 unsupported。
+    // #498's auto-registration rounds the config up to a legal Fargate combination (memoryMb 3000 → 3072, cpus 1.5 → 2048 units); an exact-equality comparison would misjudge them unsupported.
+    const rounded = checkCapabilities(resolveRunPolicy({ mode: "enforce", resources: { cpus: 1, memoryMb: 3000 } }), { ...ecs, ecs: { cpuUnits: 1024, memoryMiB: 3072 }, services: [] });
+    expect(rounded).toContainEqual({ key: "resources.cpus", value: "1", status: "implemented" });
+    expect(rounded).toContainEqual({ key: "resources.memoryMb", value: "3000", status: "implemented" });
+    const smaller = checkCapabilities(resolveRunPolicy({ mode: "enforce", resources: { cpus: 2, memoryMb: 4096 } }), { ...ecs, ecs: { cpuUnits: 1024, memoryMiB: 2048 }, services: [] });
+    expect(smaller).toContainEqual({ key: "resources.cpus", value: "2", status: "unsupported" });
+    expect(smaller).toContainEqual({ key: "resources.memoryMb", value: "4096", status: "unsupported" });
+  });
+
+  it("ECS 上只配 cpus 时 memoryMb 按 fargateSize 的默认值（4096）参与组合比对", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", resources: { cpus: 1 } });
+    const match = checkCapabilities(policy, { ...ecs, ecs: { cpuUnits: 1024, memoryMiB: 4096 }, services: [] });
+    expect(match).toContainEqual({ key: "resources.cpus", value: "1", status: "implemented" });
+    const mismatch = checkCapabilities(policy, { ...ecs, ecs: { cpuUnits: 1024, memoryMiB: 2048 }, services: [] });
+    expect(mismatch).toContainEqual({ key: "resources.cpus", value: "1", status: "unsupported" });
+  });
+
+  it("ECS 上配置超出 Fargate 上限时 cpus / memoryMb 算 unsupported（fail-closed，不把报错抛进报告）", () => {
+    const reports = checkCapabilities(resolveRunPolicy({ mode: "enforce", resources: { cpus: 20 } }), { ...ecs, services: [] });
+    expect(reports).toContainEqual({ key: "resources.cpus", value: "20", status: "unsupported" });
   });
 
   it("ECS 的标记缺了（cpuUnits / memoryMiB undefined）时 cpus / memoryMb 算 unsupported（fail-closed）", () => {
