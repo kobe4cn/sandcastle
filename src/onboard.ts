@@ -793,7 +793,7 @@ export function installFiles(root: string, f: ProjectFacts, lang: Language = f.c
         afterWorkspace ?? ignoreBefore,
         [".venv/"],
         "onboard：无锁 Python 项目用 uv venv 建的虚拟环境（在沙箱里用，不提交）\n# onboard: the virtualenv a lockless Python project creates with uv venv (used in the sandbox, not committed)",
-      )
+      ) ?? afterWorkspace
     : afterWorkspace;
   if (ignoreAfter !== undefined) writeFileSync(ignorePath, ignoreAfter);
   out.push({ file: ".gitignore", status: ignoreAfter === undefined ? "unchanged" : ignoreBefore ? "updated" : "written" });

@@ -409,6 +409,19 @@ describe("installFiles", () => {
     installFiles(locked, detectProject(locked));
     expect(readFileSync(join(locked, ".gitignore"), "utf8")).not.toContain(".venv/");
   });
+
+  it("无锁 python 项目 .gitignore 已有 .venv：仍补上工作区忽略行，.venv 不重复（#463）", () => {
+    // .venv 已在时 mergeIgnore 返回 undefined，不能连带丢掉 mergeGitignore 刚补的工作区行
+    // With .venv already present mergeIgnore returns undefined; that must not drop the workspace lines mergeGitignore just added
+    const root = pythonRepo();
+    rmSync(join(root, "uv.lock"));
+    writeFileSync(join(root, ".gitignore"), ".venv\n__pycache__/\n");
+    const out = installFiles(root, detectProject(root));
+    const lines = readFileSync(join(root, ".gitignore"), "utf8").split("\n");
+    expect(lines).toEqual(expect.arrayContaining([".pr-notes/", ".browser-check/", ".playwright-cli/"]));
+    expect(lines.filter((l) => l === ".venv" || l === ".venv/")).toEqual([".venv"]);
+    expect(out.find((o) => o.file === ".gitignore")?.status).toBe("updated");
+  });
 });
 
 describe("configSource", () => {
