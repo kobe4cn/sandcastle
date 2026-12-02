@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { messages } from "../src/i18n.ts";
 import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, capWait, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
-  fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   sandboxGoneLine,
   serviceDownContainer,
   implementOutcome,
@@ -440,6 +440,78 @@ describe("临时错误重跑（#176）", () => {
     expect(sleeps).toEqual([60_000]);
     expect(retries).toEqual([{ n: 1, message: "HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)" }]);
     warn.mockRestore();
+  });
+
+  it("prep 撞上 podman 断连报镜像不在（#471）：podman 连着且镜像在本地，等探测后重跑成功，onRetry 回调一次", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    const out = await retryTransient(
+      "prep #471",
+      async () => {
+        if (++calls === 1) throw new Error("Image 'sandcastle:sandcastle-acceptance' not found locally");
+        return "done";
+      },
+      // 注入的 run 让 `podman info` 和 `podman image exists` 都 ok：连得上、镜像在。 / The injected run answers ok to both `podman info` and `podman image exists`: reachable, image present.
+      { sleep: async (ms) => void sleeps.push(ms), run: () => ({ ok: true, out: "arm64" }), onRetry: (n) => void retries.push(n) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    // podman 连着：不等 TRANSIENT_RETRY_WAITS_MS，只做一次同步探测。 / Podman is reachable: no TRANSIENT_RETRY_WAITS_MS wait, just one synchronous probe.
+    expect(sleeps).toEqual([]);
+    expect(retries).toEqual([1]);
+    warn.mockRestore();
+  });
+
+  it("会话记录收集失败（podman cp failed，#471）：算 podman 类临时错误，等 podman 连上后重跑成功，不直接抛出", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const out = await retryTransient(
+      "gate #471",
+      async () => {
+        if (++calls === 1) throw new Error("SessionCaptureError: Session capture failed: podman cp failed: lsetxattr …: unsupported file");
+        return "done";
+      },
+      { sleep: async () => {}, run: () => ({ ok: true, out: "arm64" }) },
+    );
+    expect(out).toBe("done");
+    expect(calls).toBe(2);
+    warn.mockRestore();
+  });
+
+  it("PODMAN_TRANSIENT 认会话记录收集失败（podman cp failed，#471）", () => {
+    expect(PODMAN_TRANSIENT.test("SessionCaptureError: Session capture failed: podman cp failed: lsetxattr …: unsupported file")).toBe(true);
+  });
+
+  it("重试用完仍连不上（#471）：错误原样抛出，main 据此不写 prepTried（prepKeepsUntried 为真）", async () => {
+    let calls = 0;
+    const e = new Error("Cannot connect to Podman: ssh: handshake failed: EOF");
+    const down = (): TryResult => ({ ok: false, out: "Cannot connect to Podman" });
+    await expect(
+      retryTransient("prep #471", async () => {
+        calls++;
+        throw e;
+      }, { sleep: async () => {}, run: down }),
+    ).rejects.toBe(e);
+    expect(calls).toBe(4); // 第一次 + 3 次重跑（等 podman 都没等来）。 / The first call plus 3 reruns (podman never came back).
+    expect(prepKeepsUntried(e, down)).toBe(true);
+  });
+});
+
+describe("prepKeepsUntried（#471）", () => {
+  it("podman 连不上时报镜像不在：临时错误，不写 prepTried", () => {
+    expect(prepKeepsUntried(new Error("Image 'sandcastle:sandcastle-acceptance' not found locally"), () => ({ ok: false, out: "Cannot connect to Podman" }))).toBe(true);
+  });
+  it("podman 连得上、镜像也确实不在：真缺镜像，按普通失败写 prepTried", () => {
+    const upWithoutImage = (_cmd: string, args: string[]): TryResult => (args[0] === "info" ? { ok: true, out: "arm64" } : { ok: false, out: "" });
+    expect(prepKeepsUntried(new Error("Image 'sandcastle:sandcastle-acceptance' not found locally"), upWithoutImage)).toBe(false);
+  });
+  it("GitHub API 读超时（HTTP 504）：临时错误，不写 prepTried", () => {
+    expect(prepKeepsUntried(new Error("HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)"), () => ({ ok: true, out: "arm64" }))).toBe(true);
+  });
+  it("普通错误：按普通失败写 prepTried", () => {
+    expect(prepKeepsUntried(new Error("boom"), () => ({ ok: true, out: "arm64" }))).toBe(false);
   });
 });
 

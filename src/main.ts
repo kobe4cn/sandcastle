@@ -95,14 +95,14 @@ import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, newlySplit, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, newlySplit, prepErrorSummary, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
-  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
@@ -3976,6 +3976,15 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
 const prepTried = new Map<number, string>();
 
 /**
+ * 本次运行里因 prep 出错被跳过的票（#471，S2 压测）：prep 的 catch 落到普通错误出口时记入、正常返回时移除。
+ * 这些票没 stuck、没 blocker，仍在范围内；空转退出时若还有它们，结尾不说「全部完成」，改列票号提示下次重试。
+ * Tickets skipped by prep errors in this run (#471, the S2 load run): added when prep's catch falls to the ordinary-error
+ * exit, removed on a normal return. They are neither stuck nor blocked and stay in scope; if any remain at the idle exit,
+ * the ending lists them and notes the retry instead of claiming "All done".
+ */
+const prepErrored = new Set<number>();
+
+/**
  * prep 撞限额的通知这次进程里发过没有：`prepLimitedUntil` 是 schedule() 的局部变量、每轮从 undefined 开始，
  * 不能拿它判断「从无到有」；撞限额后置 true，任一张票的 prep 正常返回（限额已过）置回 false。重启后会再发一次，可以接受。
  * Whether the prep limit notification already went out in this process: prepLimitedUntil is local to schedule() and starts
@@ -4064,11 +4073,18 @@ async function schedule(): Promise<ScheduleResult> {
     // below, or the ticket would be held without being worked on.
     if (!claimTicket(String(issue.number))) continue;
     console.log(`Prep #${issue.number}: ${issue.title}`);
+    // prep 撞上临时错误重跑用完时为真：跳过下面的 prepTried.set，下次调度再试（#471）。 / True when prep exhausted its transient retries: skip prepTried.set below so the next pass retries (#471).
+    let keepUntried = false;
     try {
       // 丢弃的数组：prep 用量落地时从 usage.jsonl 读回（可能是上一次进程跑的）。 / Discarded array: prep usage is read back from usage.jsonl on landing (it may have run in an earlier process).
       // prep 会话同样是一个阶段（S03，#206）：sandcastle.run 收到中断后自己关掉它建的沙箱。
       // The prep session is one stage too (S03, #206): sandcastle.run closes the sandbox it created once aborted.
-      await runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
+      // prep 也走 retryTransient（#471，S2 压测）：podman 短暂断连时 podman create 报「镜像不在本地」，不重跑就落到
+      // 普通失败出口写 prepTried，本次运行里再也不 prep 这张票。等待期间照旧持宿主机锁（本票 decided 评论第 2 点）。
+      // Prep goes through retryTransient too (#471, the S2 load run): during a brief podman disconnect podman create reports
+      // "image not found locally"; without a rerun that falls to the ordinary-error exit writing prepTried, and this run
+      // never preps the ticket again. The host lock is held while waiting (this ticket's decided comment, point 2).
+      await retryTransient(`prep #${issue.number}`, () => runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
         signal,
         // 凭据清空的原因同 sandboxFor（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）。 / Credentials cleared for the same reason as in sandboxFor (the notification webhook URL, GH_TOKEN with agentApp configured, and keys excluded by any phase when the list is set, S05d2).
         sandbox: project.sandbox({ ...claudeEnv, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "" }),
@@ -4078,10 +4094,15 @@ async function schedule(): Promise<ScheduleResult> {
         agent,
         promptFile: PROMPTS.prep,
         promptArgs: { TASK_ID: issue.number, REPREP_MARK, BASE: BASE_REF },
-      })));
+      }))), {
+        // 临时错误每次重跑记一条 transient 事件（S09b，#274），写法同 build。 / Each transient rerun records one transient event (S09b, #274), same as build.
+        onRetry: (n, e) => recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "transient", retry: n }),
+      });
       // 正常返回说明限额已过，下次再撞要重新通知。 / A normal return means the limit has passed; the next hit notifies again.
       prepLimitNotified = false;
       prepAuthHits.delete(issue.number);
+      // prep 成功：这张票不再算「被跳过」（可能在更早的调度轮里出过错，#471）。 / Prep succeeded: the ticket no longer counts as skipped (it may have errored in an earlier pass, #471).
+      prepErrored.delete(issue.number);
       // prep 会话在沙箱里打的 stuck 宿主机看不到，结束后查一次标签补发通知（#133）；prep 前这张票一定没带 stuck（toPrep 已排除）。
       // A stuck label the prep session added in the sandbox is invisible to the host; check the label once after it ends and notify (#133). Before prep the ticket never carries stuck (toPrep excludes it).
       const s = attempt(() => forge.listOpenIssues([LABEL.stuck]).some((i) => i.number === issue.number));
@@ -4098,6 +4119,8 @@ async function schedule(): Promise<ScheduleResult> {
         recordIssueFailure(e, { issue: String(issue.number), phase: "prep", notify: "stuck" });
         markStuck(String(issue.number), M.ticketBudget(formatK(e.used), formatK(e.limit), LABEL.stuck), null);
         console.log(t(`  ✋ prep #${issue.number} 花费超限，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} is over its spend cap; labelled ${LABEL.stuck}`));
+        // 打了 stuck 就不再算「被跳过等下次重试」（可能早先轮次出过错记着，#471）。 / Stuck means no longer "skipped, retried next run" (an earlier pass may have recorded it, #471).
+        prepErrored.delete(issue.number);
       } else if (e instanceof RunTimeout) {
         // 阶段时长超限（S03，#206）：同样停下这张票，评论写明哪个阶段、限多少秒。 / Stage time limit hit (S03, #206): stop the ticket the same way, the comment naming the stage and the limit.
         // 时长超限同样先记事件再 markStuck（null），类别自动归 resource。 / A time-limit hit records its event first too, then markStuck (null); the class lands resource automatically.
@@ -4105,6 +4128,7 @@ async function schedule(): Promise<ScheduleResult> {
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
         markStuck(String(issue.number), M.runTimeout(e.message, LABEL.stuck), null);
         console.log(t(`  ✋ prep #${issue.number} ${e.message}，打 ${LABEL.stuck}`, `  ✋ prep #${issue.number} ${e.message}; labelled ${LABEL.stuck}`));
+        prepErrored.delete(issue.number);
       } else {
         const limit = limitWait(e);
         if (limit) {
@@ -4142,6 +4166,11 @@ async function schedule(): Promise<ScheduleResult> {
         recordIssueFailure(e, { issue: String(issue.number), phase: "prep" });
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
         console.error(t(`  ✗ prep #${issue.number} 出错：`, `  ✗ prep #${issue.number} error: `) + errorLine(e) + t(`（详情见 ${ERROR_LOG}）`, ` (details in ${ERROR_LOG})`));
+        // 票还在范围内（没 stuck、没 blocker）：记下来，结尾若仍剩这些票就不说「全部完成」（#471）。 / The ticket is still in scope (not stuck, unblocked): remember it, and the ending won't claim "All done" while any remain (#471).
+        prepErrored.add(issue.number);
+        // 临时错误重跑用完（真缺镜像除外，decided 评论第 1 点）：不写 prepTried，下次调度再试这张票（#471）。
+        // Transient retries exhausted (a truly missing image excepted, decided comment point 1): no prepTried entry, the next pass tries the ticket again (#471).
+        if (prepKeepsUntried(e)) keepUntried = true;
       }
     } finally {
       // prep 结束释放认领（#370、ADR 0014）：放 finally 才能覆盖所有出口——正常结束、拆票、stuck（花费 / 时长超限）、
@@ -4159,7 +4188,9 @@ async function schedule(): Promise<ScheduleResult> {
       endorseSplitChildren(issue.number);
     }
     const after = attempt(() => forge.issueUpdatedAt(String(issue.number)));
-    if (after.ok) prepTried.set(issue.number, after.value);
+    // keepUntried（临时错误重跑用完）时跳过：写了就会「票没变化不再 prep」，断连恢复后这张票也回不来（#471）。
+    // Skipped when keepUntried (transient retries exhausted): an entry would mean "the ticket didn't change, don't prep again", and the ticket would stay dead even after the disconnect heals (#471).
+    if (after.ok && !keepUntried) prepTried.set(issue.number, after.value);
   }
 
   // 上次运行在等检查 / 合并时中断的票：接着等，不重新实现（见 resumeMerging）。带 waiting-main 的是
@@ -4736,24 +4767,31 @@ function prOpenLeft(): boolean {
   const r = attempt(() => listIssues([LABEL.prOpen]));
   return !r.ok || r.value.length > 0;
 }
-// 一张票都没开工时不说「全部完成」，改为说明空转原因。 / When no ticket was ever started, explain the idle exit instead of "All done".
-console.log(
-  everStarted
-    ? t(
-        `\n全部完成。本地 main 已快进到 ${BASE_REF}（不在 main 上时除外，见上面的警告）` +
-          (prOpenLeft() ? `；带 ${LABEL.prOpen} 的票在 ${forge.name} 上等你审。` : "。"),
-        `\nAll done. Local main is fast-forwarded to ${BASE_REF} (unless the host isn't on main, see the warnings above)` +
-          (prOpenLeft() ? `; tickets labelled ${LABEL.prOpen} are waiting for your review on ${forge.name}.` : "."),
-      )
-    : `\n${idleSummary(waitingOn, LABEL)}`,
-);
+// 结尾文案：范围内还有因 prep 出错被跳过的票时不打「全部完成」（#471，S2 压测 30 张只合并 6 张），列出票号、
+// 写明下次运行会重试；一张票都没开工的空转退出照旧说明原因，其余才说「全部完成」。
+// Ending text: while in-scope tickets skipped by prep errors remain, never claim "All done" (#471, the S2 load run
+// merged only 6 of 30) — list the numbers and note the next run retries; an idle exit that never started a ticket keeps
+// explaining why; everything else still says "All done".
+const prepSkipped = [...prepErrored].sort((a, b) => a - b);
+if (prepSkipped.length > 0) console.log(`\n${prepErrorSummary(prepSkipped)}`);
+else if (everStarted)
+  console.log(
+    t(
+      `\n全部完成。本地 main 已快进到 ${BASE_REF}（不在 main 上时除外，见上面的警告）` +
+        (prOpenLeft() ? `；带 ${LABEL.prOpen} 的票在 ${forge.name} 上等你审。` : "。"),
+      `\nAll done. Local main is fast-forwarded to ${BASE_REF} (unless the host isn't on main, see the warnings above)` +
+        (prOpenLeft() ? `; tickets labelled ${LABEL.prOpen} are waiting for your review on ${forge.name}.` : "."),
+    ),
+  );
+else console.log(`\n${idleSummary(waitingOn, LABEL)}`);
 // 正常结束也发一条 exited（#398）：capWait 封顶 10 秒——notifier 重试最坏约 25 秒，不能拖住退出；
 // 原因按结束方式写明（全部完成 / 连续空转 / 指定的票都已交给人）。baseline 分支（SANDCASTLE_BASELINE）
 // 不是运行循环，不发。
 // The normal end also sends one exited (#398): capped at 10 s by capWait — a notifier retry can take ~25 s at
 // worst and must not hold the exit; the reason names how the run ended (all done / idle cap / named tickets with
 // a human). The baseline branch (SANDCASTLE_BASELINE) isn't the run loop and sends nothing.
-await capWait(notifier({ event: "exited", reason: M.notifyExitedEnd(endedBy ?? (everStarted ? "done" : "idle")) }), 10_000);
+// prep 出错被跳过的票还剩着时按「空转」报（#471）：说 done 会让用户以为都做完了。 / With skipped prep tickets remaining the reason is "idle" (#471): "done" would read as everything finished.
+await capWait(notifier({ event: "exited", reason: M.notifyExitedEnd(endedBy ?? (everStarted && prepErrored.size === 0 ? "done" : "idle")) }), 10_000);
 }
 
 // 运行结束：事件循环空了就照常退出；依赖里漏掉的定时器还挂着时，过一会儿按退出码强制退出（原因见 lifecycle.ts 的 exitWhenDone）。
