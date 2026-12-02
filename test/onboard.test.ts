@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { detectProject, parseRemoteUrl, pyprojectHasDevExtra, pyprojectName, type ProjectFacts, type ServiceEnvKey } from "../src/detect.ts";
+import { detectProject, parseRemoteUrl, pyprojectHasDevExtra, pyprojectHasDevGroup, pyprojectName, type ProjectFacts, type ServiceEnvKey } from "../src/detect.ts";
 import { credentialUniverse } from "../src/models.ts";
 import { resolveServices } from "../src/services.ts";
 import { checkCapabilities } from "../src/sandbox/capabilities.ts";
@@ -217,10 +217,16 @@ describe("detectProject", () => {
     });
   });
 
-  it("python 无锁 + pyproject 没有 dev 组：install 用 -e .（dependency-groups 的 dev 不算，见 #467）", () => {
+  it("python 无锁 + pyproject 只有 [dependency-groups] 的 dev 组：install 追加 --group dev（#467）", () => {
     const root = pythonRepo('[project]\nname = "ledger"\n\n[dependency-groups]\ndev = ["pytest"]\n');
     rmSync(join(root, "uv.lock"));
-    expect(detectProject(root).install).toBe("uv venv --allow-existing && uv pip install -e .");
+    expect(detectProject(root).install).toBe("uv venv --allow-existing && uv pip install -e . --group dev");
+  });
+
+  it("python 无锁 + optional-dependencies 和 dependency-groups 都有 dev：两边都装（-e \".[dev]\" --group dev）", () => {
+    const root = pythonRepo('[project]\nname = "ledger"\n\n[project.optional-dependencies]\ndev = ["pytest"]\n\n[dependency-groups]\ndev = ["ruff"]\n');
+    rmSync(join(root, "uv.lock"));
+    expect(detectProject(root).install).toBe('uv venv --allow-existing && uv pip install -e ".[dev]" --group dev');
   });
 
   it("python 无锁的 pyproject 没有 dev 组但有别的 extra：不算", () => {
@@ -1760,6 +1766,21 @@ describe("pyprojectHasDevExtra (#463)", () => {
     // PEP 735's [dependency-groups] is a different thing (#467) and doesn't count
     expect(pyprojectHasDevExtra('[dependency-groups]\ndev = ["pytest"]\n')).toBe(false);
     expect(pyprojectHasDevExtra("")).toBe(false);
+  });
+});
+
+describe("pyprojectHasDevGroup (#467)", () => {
+  it("只认 [dependency-groups] 表里的 dev，别的表和别的组名不算 / only a dev inside [dependency-groups] counts, not other tables or group names", () => {
+    expect(pyprojectHasDevGroup('[dependency-groups]\ndev = ["pytest"]\n')).toBe(true);
+    expect(pyprojectHasDevGroup('[dependency-groups]\ndev  =  ["pytest"]\n')).toBe(true);
+    expect(pyprojectHasDevGroup('[dependency-groups]\ntest = ["pytest"]\n')).toBe(false);
+    // 表到下一个 [ 头为止：后面的表里有 dev 也不算 / The table ends at the next [ header: a dev in a later table doesn't count
+    expect(pyprojectHasDevGroup('[dependency-groups]\ntest = ["x"]\n\n[tool.uv]\ndev = true\n')).toBe(false);
+    // [project.optional-dependencies] 的 dev 由 pyprojectHasDevExtra 判断，这里不算
+    // A dev under [project.optional-dependencies] is pyprojectHasDevExtra's job and doesn't count here
+    expect(pyprojectHasDevGroup('[project.optional-dependencies]\ndev = ["pytest"]\n')).toBe(false);
+    expect(pyprojectHasDevGroup('[tool.uv]\ndev-dependencies = ["pytest"]\n')).toBe(false);
+    expect(pyprojectHasDevGroup("")).toBe(false);
   });
 });
 
