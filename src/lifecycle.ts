@@ -651,12 +651,13 @@ export async function retryTransient<T>(
       if (NEVER_RETRY_TEXT.test(message)) throw e;
       // Fargate Spot 回收（E4，#501）：环境问题不是 agent 失败，单独计数（SPOT_RERUN_LIMIT 次）、每次等 60 秒后整步重跑；
       // attempt-- 让 for 的 attempt++ 抵消，普通临时错误的重试次数一分不占。重跑照「沙箱容器被外部停掉」路径基于宿主机上的
-      // 票分支——任务里还没同步回宿主机的提交会丢（已知缺口，保全是 #516）。超上限就落到下面的原有逻辑（TRANSIENT 不匹配就抛出）。
+      // 票分支——回收前的提交由 ecs.ts 的 checkpoint 拉回，build 开头 adoptCheckpoint 快进进票分支（E4b，#516）。
+      // 超上限就落到下面的原有逻辑（TRANSIENT 不匹配就抛出）。
       // A Fargate Spot reclaim (E4, #501): an environment problem, not an agent failure — counted separately (SPOT_RERUN_LIMIT
       // times), each waiting 60s and rerunning the whole step; attempt-- cancels the for's attempt++ so the ordinary transient
-      // retries lose nothing. Like the sandbox-gone path, the rerun builds on the ticket branch on the host — commits not yet
-      // synced back from the task are lost (known gap; saving them is #516). Past the cap it falls through to the logic below
-      // (thrown unless TRANSIENT matches).
+      // retries lose nothing. Like the sandbox-gone path, the rerun builds on the ticket branch on the host — pre-reclaim
+      // commits are pulled back by ecs.ts's checkpoint and fast-forwarded into the ticket branch by adoptCheckpoint at the
+      // top of build (E4b, #516). Past the cap it falls through to the logic below (thrown unless TRANSIENT matches).
       if (spotReclaimedLine(e) !== null && spotReruns < SPOT_RERUN_LIMIT) {
         spotReruns++;
         console.warn(t(`  ⚠ ${what}：沙箱任务被 Fargate Spot 回收，60 秒后重跑（第 ${spotReruns}/${SPOT_RERUN_LIMIT} 次）`, `  ⚠ ${what}: the sandbox task was reclaimed by Fargate Spot; rerunning in 60s (attempt ${spotReruns}/${SPOT_RERUN_LIMIT})`));
