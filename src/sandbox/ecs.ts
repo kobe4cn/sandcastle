@@ -599,7 +599,6 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
               );
               return;
             }
-            const headRun = await execOnServer("git rev-parse HEAD");
             const hostDir = mkdtempSync(join(tmpdir(), "sandpipe-ckpt-"));
             try {
               const hostBundle = join(hostDir, "ckpt.bundle");
@@ -612,9 +611,15 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
                 );
                 return;
               }
-              // 基点推进到这次的 HEAD：下一拍没有新提交就不再打 bundle。 / The base advances to this
-              // beat's HEAD: the next beat with nothing new builds no bundle.
-              if (headRun.exitCode === 0) ckptBase = headRun.stdout.trim();
+              // 基点推进到宿主机旁路 ref 实际拿到的提交（这次 bundle 的顶端），而不是事后在任务里再问一次 HEAD：
+              // bundle 打完后 agent 可能又提交了，拿那个当基点，下一个 bundle 的前置提交宿主机上没有，fetch 会一直失败。
+              // 读不到就不动基点（下一拍从旧基点重打，宿主机上有）。 / The base advances to the commit the host's
+              // sidecar ref actually received (this bundle's tip), not a fresh HEAD asked of the task afterwards: the
+              // agent may have committed after the bundle, and using that as the base leaves the next bundle with a
+              // prerequisite the host lacks, so every later fetch would fail. If the read fails the base stays put
+              // (the next beat rebuilds from the old base, which the host has).
+              const tip = trySh("git", ["-C", root, "rev-parse", "--verify", `refs/sandpipe/checkpoint/${branch}`]);
+              if (tip.ok && tip.out.trim() !== "") ckptBase = tip.out.trim();
             } finally {
               rmSync(hostDir, { recursive: true, force: true });
               await execOnServer(`rm -f ${CHECKPOINT_BUNDLE}`).catch(() => undefined);

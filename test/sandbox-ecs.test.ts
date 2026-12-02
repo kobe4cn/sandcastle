@@ -698,6 +698,100 @@ describe("ecsSandbox（E1c，#497）", () => {
     }
   });
 
+  it("bundle 打完到 fetch 之间任务又提交：基点取宿主机旁路 ref 实际拿到的提交，下一拍照样 fetch 成功；同一沙箱两轮新提交后旁路 ref 都跟上任务 HEAD（#516 review）", async () => {
+    const branch = "sandcastle/issue-516";
+    const dir = mkdtempSync(join(tmpdir(), "ecs-ckpt-race-"));
+    const gitIn = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
+    const commitIn = (cwd: string, name: string) => {
+      writeFileSync(join(cwd, name), name);
+      gitIn(cwd, "add", name);
+      gitIn(cwd, "commit", "-qm", name);
+      return gitIn(cwd, "rev-parse", "HEAD").trim();
+    };
+    const bare = join(dir, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    const seed = join(dir, "seed");
+    gitIn(dir, "clone", "-q", bare, seed);
+    commitIn(seed, "a.txt");
+    gitIn(seed, "push", "-q", "origin", "main", `main:refs/heads/${branch}`);
+    const host = join(dir, "host");
+    gitIn(dir, "clone", "-q", bare, host);
+    gitIn(host, "branch", branch, `origin/${branch}`);
+    const task = join(dir, "task");
+    gitIn(dir, "clone", "-q", bare, task);
+    gitIn(task, "checkout", "-qb", branch, `origin/${branch}`);
+    commitIn(task, "c1.txt");
+    // 假执行服务：真在任务仓库里跑命令；第一次 git bundle create 跑完后立刻在任务里再提交一次（模拟 agent 在
+    // bundle 与下一条命令之间提交）。 / A fake exec service that really runs commands in the task repo; right after
+    // the first git bundle create it commits once more in the task (the agent committing between the bundle and
+    // the next command).
+    let raced = false;
+    let c2 = "";
+    const server: Server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://x");
+      if (url.pathname === "/health") {
+        res.end();
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/file") {
+        res.end(readFileSync(url.searchParams.get("path") ?? ""));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string };
+        const cmd = body.cmd ?? "";
+        let out = "";
+        let exit = 0;
+        try {
+          out = execFileSync("bash", ["-c", cmd], { cwd: task, encoding: "utf8", stdio: "pipe" });
+        } catch (e) {
+          exit = (e as { status?: number }).status ?? 1;
+          out = String((e as { stdout?: string }).stdout ?? "");
+        }
+        if (cmd.includes("git bundle create") && !raced) {
+          raced = true;
+          c2 = commitIn(task, "c2.txt");
+        }
+        const lines = out.split("\n").filter((l) => l !== "").map((line) => JSON.stringify({ line }));
+        res.end([...lines, JSON.stringify({ exit })].join("\n") + "\n");
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    const ckptRef = `refs/sandpipe/checkpoint/${branch}`;
+    const waitRef = async (want: () => string) => {
+      const until = Date.now() + 4_000;
+      for (;;) {
+        const r = trySh("git", ["-C", host, "rev-parse", "--verify", "--quiet", ckptRef]);
+        if (want() !== "" && r.ok && r.out.trim() === want()) return;
+        if (Date.now() > until) throw new Error(`checkpoint ref ${r.out.trim()} never reached ${want()}`);
+        await new Promise((done) => setTimeout(done, 50));
+      }
+    };
+    try {
+      const { factory } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}`, spot: true, workdir: task, root: host, checkpointMs: 50 },
+      );
+      const handle = await factory({}).create({ env: {} });
+      // 竞态那一拍拉回的是 c1，之后几拍要把 c2 补上。 / The racing beat pulls c1; later beats must catch c2 up.
+      await waitRef(() => c2);
+      // 同一沙箱再来两轮新提交，旁路 ref 每轮都跟上任务 HEAD。 / Two more rounds in the same sandbox; the sidecar ref follows the task HEAD each time.
+      const c3 = commitIn(task, "c3.txt");
+      await waitRef(() => c3);
+      commitIn(task, "c4.txt");
+      const c5 = commitIn(task, "c5.txt");
+      await waitRef(() => c5);
+      await handle.close();
+    } finally {
+      await new Promise((done) => server.close(done));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it("/health 一直不通时超时抛错，并停掉没就绪的任务", async () => {
     const { factory, calls } = await makeFactory(
       { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
