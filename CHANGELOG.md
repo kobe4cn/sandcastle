@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 依赖审计放行：node-tar 新公布的 15 条 high 公告（GHSA-3wwj-8j6r-q339、GHSA-4pf9-5fpx-xmr6、GHSA-6wwr-g865-f46r、GHSA-72fp-85cc-g945、GHSA-7c32-79xj-j3jp、GHSA-98v3-7xjr-fg83、GHSA-ffhw-4r4q-5cwv、GHSA-gvrf-jx37-rjv5、GHSA-hqgx-p3r3-2cfg、GHSA-jmj2-9c5q-vw73、GHSA-mhqm-9wj8-w7r4、GHSA-mpg7-vg3p-wc3m、GHSA-qv2w-fc3h-pm27、GHSA-rgjp-p5j7-w36x、GHSA-wpwg-r92p-fjjh，全部只修在 `tar >=8.0.0`，其中 GHSA-7c32-79xj-j3jp 要 8.0.2）经 `@daytona/sdk > tar`（锁里 `tar@7.5.24`，升级 SDK 到 2.5.0 也一样要 `tar ^7.5.23`）带进锁里，挡住 CI 的 `pnpm audit --audit-level=high`——与 #461 同理不用 override 钉到 tar 8：tar 8 的 `create()` 不传 `file` 时返回 web `ReadableStream`、不再是 Node 流，daytona `ObjectStorage.uploadAsTar` 里的 `tar.create(...).pipe(...)` 会在 `Image.fromDockerfile` 上传构建上下文时运行时报错（本仓库测试用 fakeSdk，override 后测试照样绿，会掩盖问题）；改为在 `pnpm-workspace.yaml` 的 `auditConfig.ignoreGhsas` 逐条放行这 15 条（保留 #461 的 GHSA-25mm-r35j-6hgm，`overrides` 的 ws 不动）。大部分公告在解包 / PAX 读取路径上，daytona 只用 `create` 打包、不走；涉及写入端的 GHSA-mpg7-vg3p-wc3m（PAX 换行注入）放行理由：打包的是本机仓库的构建上下文、来源可信；daytona 上游依赖改到 tar 8 后删掉这些 ignoreGhsas（closes #485）。
+
 ## 0.3.27
 
 - 并行资源建议（#372 S2：12 CPU / 24 GiB 同时跑约 6 个沙箱和服务容器就打满）：doctor 新增「机器资源」检查（`src/doctor.ts`，磁盘一节之后）——用 `podman info` 取 Podman 虚拟机（macOS）或宿主机（Linux）的 CPU 和内存，按「每个并行槽 2 CPU / 4 GiB、槽数 = `maxParallel + 1`（门槛单独排队、同时只跑一个）、另留 1 CPU / 2 GiB」估算（按 S2 现象估的保守值，待 #475 实测校准；配了 `runPolicy.resources` 时每槽按它算），够用 ✓，超过建议值 ⚠（不挡 `sandpipe run`）并给「降到 N；同一台机器上的其他控制进程和项目要算进总数」的修法；docs/config 中英的 `maxParallel` 一节写同一套建议（含 macOS Podman 虚拟机的 `podman machine set` 配法）；README 中英安装一节补 Linux 全局安装说明（发行版自带 node 时 `npm i -g` 会 `EACCES`，配 `~/.npm-global` 用户级 prefix 或改用 nvm / fnm）（closes #472）。
