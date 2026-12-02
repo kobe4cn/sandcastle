@@ -124,6 +124,14 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     );
   });
 
+  it("任务动作的任务定义资源同时盖住单一族 sandpipe 和 sandpipe-<后缀> 族", () => {
+    const statement = policyStatements().find((s) => s.Sid === "TasksInThisCluster")!;
+    const prefix = "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/";
+    expect(statement.Resource).toEqual(
+      expect.arrayContaining([{ "Fn::Sub": `${prefix}sandpipe:*` }, { "Fn::Sub": `${prefix}sandpipe-*` }]),
+    );
+  });
+
   it("iam:PassRole 只限执行角色、ECR 推镜像只限本镜像库、DescribeStacks 只限本栈", () => {
     const byAction = (action: string) =>
       policyStatements().find((s) => actionsOf(s).includes(action)) as Record<string, unknown>;

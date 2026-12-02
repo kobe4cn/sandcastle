@@ -110,14 +110,16 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
-          # 能限定资源的四个任务动作：本集群的任务和 sandpipe-* 族的任务定义（族名以 sandpipe 开头）/ The four
-          # task actions that support resource-level permissions: this cluster's tasks and sandpipe-* task definitions
+          # 能限定资源的四个任务动作：本集群的任务和 sandpipe 族的任务定义（族名为 `sandpipe` 或以 `sandpipe-` 开头）/
+          # The four task actions that support resource-level permissions: this cluster's tasks and sandpipe task
+          # definitions (family named `sandpipe` or starting with `sandpipe-`)
           - Sid: TasksInThisCluster
             Effect: Allow
             Action: [ecs:RunTask, ecs:StopTask, ecs:DescribeTasks, ecs:TagResource]
             Resource:
               - !GetAtt Cluster.Arn
               - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*"
+              - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/sandpipe:*"
               - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/sandpipe-*"
             Condition:
               ArnEquals:
