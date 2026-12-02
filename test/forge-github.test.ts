@@ -382,6 +382,20 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(forge.viewIssueCommand("1")).toBe("gh issue view 1");
   });
 
+  it("listOpenPrs 只留本仓库、分支带前缀的 PR，id 是字符串编号（#524：打回候选的补充路径）", () => {
+    const { forge, calls } = fakeGh(
+      JSON.stringify([
+        { number: 522, headRefName: "sandcastle/issue-510", isCrossRepository: false },
+        { number: 523, headRefName: "feature/other", isCrossRepository: false },
+        { number: 524, headRefName: "sandcastle/issue-514", isCrossRepository: true },
+      ]),
+    );
+    expect(forge.listOpenPrs!("sandcastle/issue-")).toEqual([{ id: "522", branch: "sandcastle/issue-510" }]);
+    expect(calls[0]).toEqual([
+      "pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,isCrossRepository",
+    ]);
+  });
+
   it("viewPr 归一化审查信号与最新提交时间；gh 出错时返回 null", () => {
     const { forge, calls } = fakeGh(
       JSON.stringify({

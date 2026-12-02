@@ -328,6 +328,13 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       const out = gh(["pr", "list", "--head", branch, "--state", state, "--json", "number", "--jq", ".[0].number"]);
       return out && out !== "null" ? out : undefined;
     },
+    listOpenPrs(headPrefix) {
+      const out = gh(["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,isCrossRepository"]);
+      // fork 的 PR 不接手（和 prFor 同口径），前缀不匹配的在这里就丢掉，不往外传。
+      // Fork PRs are never taken over (the same rule as prFor); non-matching prefixes drop here instead of leaking out.
+      const rows = JSON.parse(out) as { number: number; headRefName: string; isCrossRepository: boolean }[];
+      return rows.filter((r) => !r.isCrossRepository && r.headRefName.startsWith(headPrefix)).map((r) => ({ id: String(r.number), branch: r.headRefName }));
+    },
     createPr({ base, head, title, body, attachments }) {
       const url = gh(["pr", "create", "--base", base, "--head", head, "--title", title, "--body", body, ...attachArgs(attachments)]);
       return url.split("/").pop()!;

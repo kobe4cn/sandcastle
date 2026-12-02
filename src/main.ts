@@ -152,6 +152,7 @@ import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, re
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
+import { freshSendBacks, reopenCandidates, splitPicked } from "./issue-lists.ts";
 import { quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
@@ -1268,10 +1269,14 @@ function cancelledLocally(n: number): boolean {
 function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue[] {
   const log = quiet ? () => {} : console.log;
   const warn = quiet ? () => {} : console.warn;
-  const candidates = listIssues([LABEL.picked, LABEL.prepped], [LABEL.prOpen, LABEL.stuck, LABEL.needsTriage]);
+  // 只列一次 picked 的票、在本地按标签分成 candidates / waiting（#524）：按标签的列表接口有延迟，两次列票
+  // 会看到同一张票的不同标签状态，「等人审的它」把「候选的它」挡住。同一份列表分组后两边视图一致。
+  // List the picked tickets once and split them locally into candidates / waiting (#524): the label-based listing
+  // lags, and two listings could see the same ticket with different labels, making "itself under review" block
+  // "itself as a candidate". Grouping one listing keeps both sides consistent.
+  const { candidates, waiting } = splitPicked(listIssues([LABEL.picked]), LABEL);
   // 等人审的 PR 还没合进 main：它们改的文件先占上，免得新票在旧 main 上改同一个文件，两个 PR 互相冲突。
   // PRs under review aren't in main yet: claim their files first, so a new ticket doesn't change the same file on an old main and make the two PRs conflict.
-  const waiting = listIssues([LABEL.picked, LABEL.prOpen]);
   const taken = new Map<string, number>();
   const awaitingReview = new Set<number>();
   for (const w of waiting.sort((a, b) => a.number - b.number)) {
@@ -1319,6 +1324,15 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
       continue;
     }
     if (picked.length >= slots) break;
+    // 列表索引有滞后（#524）：宿主机手动合并后票已关、按标签的列表还把它报成 OPEN。只对要开工的票再确认一次
+    // state；查询出错时 issueState 按 open 处理，行为退回现状。
+    // The listing index lags (#524): after a manual merge on the host the ticket is closed while the label-based
+    // listing still reports it OPEN. Confirm the state of just the tickets about to be picked; a failed lookup counts
+    // as open in issueState, falling back to today's behaviour.
+    if (issueState(issue.number) !== "open") {
+      log(t(`  跳过 #${issue.number}：票其实已关闭（列表滞后）`, `  Skipping #${issue.number}: it is already closed (stale listing)`));
+      continue;
+    }
     for (const f of files) taken.set(f, issue.number);
     // 已有外部 PR（`Closes` 了这张票）时在它的分支上接着改；否则照旧用自己的分支。
     // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
@@ -1731,35 +1745,58 @@ const REVISE_COMMAND = "/sandcastle";
  * 等人审的票：PR 上有晚于分支最新提交的打回信号（`/sandcastle` 开头的评论或 review，或别人点的
  * Request changes）→ 去掉 issue 的 pr-open，让它回到 plan。比较时间是为了不重复回流：
  * Sandcastle 改完推上新提交后，同一条意见不再算数。
+ * 候选不只来自 pr-open 标签列表（索引有延迟，会漏票，#524）：也看开着的 `sandcastle/issue-*` PR 列表，
+ * 分组和筛信号在 src/issue-lists.ts；可信作者判断仍在这里（#80）。
  * Tickets under review: a send-back signal on the PR newer than the branch's latest commit (a comment or review starting with `/sandcastle`, or someone else's
  * Request changes) → remove the issue's pr-open so it returns to plan. Comparing times avoids repeated send-backs:
  * once Sandcastle pushes new commits, the same feedback no longer counts.
+ * Candidates come not only from the pr-open label listing (its index lags and misses tickets, #524) but also from the
+ * open `sandcastle/issue-*` PR listing; grouping and signal filtering live in src/issue-lists.ts, while the
+ * trusted-author judgement stays here (#80).
  */
 function reopenRequestedRevisions() {
-  for (const { number: issueId } of listIssues([LABEL.prOpen], [LABEL.stuck])) {
+  // 候选取三路的并集（#524）：按标签的列表可能漏掉带 pr-open 的票（索引延迟，去掉再加回标签也没用），PR
+  // 列表是另一个索引；PR 路径找到的票必须仍在 picked 列表里（scope 过滤的同一口径，ADR 0014）、且标签带
+  // pr-open，已经回流、去掉了 pr-open 的票才不会每轮重复回流、重复评论。
+  // Candidates are the union of three paths (#524): the label-based listing can miss a pr-open ticket (index lag;
+  // removing and re-adding the label doesn't help), while the PR listing is a different index; a ticket found via the
+  // PR path must still be in the picked listing (the same scope filtering, ADR 0014) and carry pr-open, so a ticket
+  // already sent back — pr-open removed — isn't re-sent and re-commented every pass.
+  const prOpenListed = listIssues([LABEL.prOpen], [LABEL.stuck]);
+  const picked = listIssues([LABEL.picked]);
+  const openPrs = attempt(() => forge.listOpenPrs?.("sandcastle/issue-") ?? []);
+  if (!openPrs.ok)
+    console.warn(t("  ⚠ 列开着的 PR 失败，打回检查只看标签列表：", "  ⚠ Listing open PRs failed; the send-back check uses only the label listing: ") + openPrs.out.slice(0, 200));
+  for (const issueId of reopenCandidates(prOpenListed, picked, openPrs.ok ? openPrs.value : [], LABEL)) {
     if (!allowed(issueId)) continue;
     const pr = prFor(issueId);
     if (!pr) continue;
-    const lastCommit = pr.lastCommitAt;
     // 只认可信作者的打回：外部用户的 /sandcastle 和 Request changes 不让票回流（#80）。查权限出错只警告，这一轮跳过。
     // Only trusted authors can send a ticket back: outside users' /sandcastle and Request changes don't requeue it (#80). Permission lookup errors only warn and skip this pass.
     // 先按时间筛，只对晚于最新提交的信号查权限。 / Filter by time first, so only signals newer than the latest commit need a permission lookup.
-    const fresh = [
-      ...pr.reviews.filter((r) => r.changesRequested || r.body.trim().startsWith(REVISE_COMMAND)),
-      ...pr.comments.filter((c) => c.body.trim().startsWith(REVISE_COMMAND)),
-    ].filter((s) => s.at > lastCommit);
+    const fresh = freshSendBacks(pr, REVISE_COMMAND);
     const sentBack = attempt(() => fresh.some((s) => isTrustedAuthor(s.author)));
     if (!sentBack.ok) {
       console.warn(t(`  ⚠ #${issueId} 查打回人的权限失败，这一轮跳过：`, `  ⚠ #${issueId}: checking who sent it back failed; skipping this pass: `) + sentBack.out.slice(0, 200));
       continue;
     }
     if (!sentBack.value) continue;
+    // 列表滞后（#524）：票其实已关闭（宿主机手动合并后索引还报 OPEN）时不回流，免得对已合并的 PR 留言、
+    // 下一轮又把它当候选。查询出错时 issueState 按 open 处理，行为退回现状。
+    // Stale listing (#524): a ticket that is actually closed (the index still says OPEN after a manual merge on the
+    // host) isn't requeued, avoiding a comment on a merged PR and a ghost candidate next pass. A failed lookup counts
+    // as open in issueState, falling back to today's behaviour.
+    if (issueState(issueId) !== "open") {
+      console.log(t(`  ↺ #${issueId} 收到打回信号，但票已关闭（列表滞后），不回流`, `  ↺ #${issueId} has a send-back signal but is already closed (stale listing); not requeued`));
+      continue;
+    }
     // 一并去掉 waiting-main：它只表示「其他关卡都过了、只被 main-broken 挡住」，打回后票离开这个状态；
     // 残留的话，重新实现后因别的原因留下的 PR 会被 resumeWaitingMain 自动合并（#86）。去 waiting-main 出错只警告。
     // Also remove waiting-main: it only means "every other gate passed; held only by main-broken", and a send-back leaves that state;
     // if it lingered, a PR left for another reason after reimplementing would be auto-merged by resumeWaitingMain (#86). Errors removing waiting-main only warn.
     const [stateLabel, waitingLabel] = labelsToRemoveOnLeave(LABEL, "prOpen");
-    forge.removeLabel(String(issueId), stateLabel);
+    const unlabel = attempt(() => forge.removeLabel(String(issueId), stateLabel));
+    if (!unlabel.ok) console.warn(t(`  ⚠ #${issueId} 去掉 ${stateLabel} 失败：`, `  ⚠ #${issueId}: removing ${stateLabel} failed: `) + unlabel.out.slice(0, 200));
     const unwait = attempt(() => forge.removeLabel(String(issueId), waitingLabel));
     if (!unwait.ok) console.warn(t(`  ⚠ #${issueId} 去掉 ${waitingLabel} 失败：`, `  ⚠ #${issueId}: removing ${waitingLabel} failed: `) + unwait.out.slice(0, 200));
     forge.commentPr(pr.id, M.reopened);
