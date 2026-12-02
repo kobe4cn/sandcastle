@@ -123,7 +123,7 @@ import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
-import { resetStaleBranch } from "./ticket-branch.ts";
+import { adoptCheckpoint, resetStaleBranch } from "./ticket-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -1956,6 +1956,24 @@ async function build(issue: Issue) {
     if (!trySh("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${issue.branch}`]).ok) {
       await gitRemote(["fetch", REMOTE, issue.branch]);
     }
+    // Spot 回收续跑（E4b，#516）：上次会话被回收前，ecs.ts 的 checkpoint 已把任务里的提交 fetch 进旁路 ref；
+    // 开工前在这里只快进地提升进票分支（沙箱已关、不会和 syncOut 互踩）。不能快进（分叉，比如第一个会话
+    // syncOut 重放换了 SHA）就不覆盖，记警告，旁路 ref 已被 adoptCheckpoint 删掉、不会反复警告。
+    // Spot-reclaim resume (E4b, #516): before the last session was reclaimed, ecs.ts's checkpoint had fetched the task's
+    // commits into a sidecar ref; adopt them into the ticket branch fast-forward-only right before starting (the sandbox
+    // is closed, so no clashing with syncOut). When it can't fast-forward (diverged, e.g. the first session's syncOut
+    // replay changed the SHAs) the branch stays put with a warning — adoptCheckpoint already dropped the sidecar ref, so
+    // the warning won't repeat.
+    const adopted = adoptCheckpoint(issue.branch);
+    if (adopted === "adopted")
+      console.log(t(`  ↻ #${issue.id} 从回收前的 checkpoint 续跑`, `  ↻ #${issue.id} resumes from the pre-reclaim checkpoint`));
+    else if (adopted === "diverged")
+      console.warn(
+        t(
+          `  ⚠ #${issue.id} 的 checkpoint 不能快进到票分支，未覆盖`,
+          `  ⚠ #${issue.id}'s checkpoint cannot fast-forward onto the ticket branch; left it alone`,
+        ),
+      );
     if (resetStaleBranch(issue.branch, BASE_REF, REMOTE) === "reset")
       console.log(
         t(

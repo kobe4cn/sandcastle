@@ -36,6 +36,12 @@ const aheadOf = (run: Run, range: string): number | undefined => {
   return Number.isFinite(n) ? n : undefined;
 };
 
+/** ref 的 sha，取不到时 undefined。 / A ref's sha, undefined when it can't be read. */
+const shaOf = (run: Run, ref: string): string | undefined => {
+  const r = run("git", ["rev-parse", "--verify", "--quiet", ref]);
+  return r.ok ? r.out.trim() : undefined;
+};
+
 /**
  * 把没有自己提交的票分支重置到 base（在宿主机当前目录跑 git，调用方先 fetch 好 base）。git 命令失败时
  * 按不重置处理，不抛错打断开工。
@@ -59,4 +65,82 @@ export function resetStaleBranch(branch: string, base: string, remote: string, r
     return run("git", ["branch", branch, base]).ok ? "reset" : "absent";
   }
   return "absent";
+}
+
+/**
+ * Spot 回收前 checkpoint 的提升结果（E4b，#516）：`adopted` 旁路 ref 只快进地进了票分支；`stale` checkpoint
+ * 已在票分支历史里（比如上一次提升过、或 syncOut 重放已带上了这些提交）；`diverged` 两者分叉或快进失败，票
+ * 分支不动；`none` 没有旁路 ref（或本地票分支不存在、git 判断不了），什么都没动。
+ * The outcome of promoting a pre-reclaim checkpoint (E4b, #516): `adopted` the sidecar ref fast-forwarded into the
+ * ticket branch; `stale` the checkpoint already sits in the branch's history (a previous promotion, or syncOut's
+ * replay already carrying the commits); `diverged` the two diverged or the fast-forward failed — the ticket branch
+ * stays untouched; `none` no sidecar ref (or no local ticket branch, or git couldn't tell) — nothing moved.
+ */
+export type CheckpointResult = "none" | "adopted" | "stale" | "diverged";
+
+/**
+ * 把 Spot 回收前拉回的旁路 ref `refs/sandpipe/checkpoint/<branch>`（ecs.ts 的 checkpoint 每隔 checkpointS 秒
+ * 经执行通道 fetch 进宿主机，E4b #516）只快进地提升进票分支，重跑进 build 时在 resetStaleBranch 之前调。会话
+ * 中只写旁路 ref、不碰票分支：票分支被上游的 worktree 检出着，fetch 进已检出的分支会被 git 拒绝，update-ref
+ * 又不更新工作区，还会和上游 syncOut 的 `git am` 互相踩——所以等沙箱已关、重跑开工前才在这里提升。被 worktree
+ * 检出时在那个 worktree 里 `merge --ff-only`（工作区跟着走），没检出时 `update-ref` 带旧 sha 防竞争。旁路 ref
+ * 处理完就删（stale / diverged 也删，免得每次重跑都警告）。git 失败一律不抛、按不动处理。
+ * Fast-forward the pre-reclaim sidecar ref `refs/sandpipe/checkpoint/<branch>` (fetched into the host every
+ * checkpointS seconds by ecs.ts's checkpoint over the exec channel, E4b #516) into the ticket branch; build calls
+ * this before resetStaleBranch on a rerun. During a session only the sidecar ref is written — the ticket branch
+ * sits checked out in the upstream worktree, where a fetch into it is refused by git, update-ref leaves the working
+ * tree behind, and both would trample upstream syncOut's `git am` — so the promotion waits until the sandbox is
+ * closed and the rerun starts. Checked out in a worktree it's a `merge --ff-only` there (the working tree follows);
+ * otherwise an `update-ref` carrying the old sha against races. The sidecar ref is dropped once handled (stale and
+ * diverged drop it too, so reruns don't warn every time). Git failures never throw and count as "left alone".
+ */
+export function adoptCheckpoint(branch: string, run: Run = trySh): CheckpointResult {
+  const ckptRef = `refs/sandpipe/checkpoint/${branch}`;
+  const localRef = `refs/heads/${branch}`;
+  const ckpt = shaOf(run, ckptRef);
+  if (ckpt === undefined) return "none";
+  const head = shaOf(run, localRef);
+  if (head === undefined) return "none";
+  const drop = () => run("git", ["update-ref", "-d", ckptRef]);
+  // checkpoint 已在票分支历史里：不用动。 / The checkpoint already sits in the branch's history: nothing to move.
+  if (run("git", ["merge-base", "--is-ancestor", ckpt, head]).ok) {
+    drop();
+    return "stale";
+  }
+  // 判断不了快不快进（fail-closed）和真的分叉都按 diverged：不动票分支，只删旁路 ref。
+  // Both an undeterminable fast-forward (fail-closed) and a real divergence count as diverged: the ticket branch
+  // stays put, only the sidecar ref is dropped.
+  if (!run("git", ["merge-base", "--is-ancestor", head, ckpt]).ok) {
+    drop();
+    return "diverged";
+  }
+  // 分支被某个 worktree 检出（porcelain 里 branch 行所属块的 worktree 行）：update-ref 不更新那个工作区，在
+  // 那个 worktree 里快进；列表读不出来时按 diverged 不动（fail-closed，同 resetStaleBranch 的处理）。
+  // The branch is checked out in some worktree (the worktree line of the branch line's block): update-ref wouldn't
+  // update that working tree, so fast-forward inside the worktree; an unreadable list counts as diverged — leave it
+  // alone (fail-closed, as in resetStaleBranch).
+  const list = run("git", ["worktree", "list", "--porcelain"]);
+  if (!list.ok) {
+    drop();
+    return "diverged";
+  }
+  const lines = list.out.split("\n");
+  const at = lines.indexOf(`branch ${localRef}`);
+  if (at >= 0) {
+    const wt = lines
+      .slice(0, at + 1)
+      .reverse()
+      .find((l) => l.startsWith("worktree "))
+      ?.slice("worktree ".length);
+    if (wt !== undefined) {
+      const merged = run("git", ["-C", wt, "merge", "--ff-only", ckpt]);
+      drop();
+      return merged.ok ? "adopted" : "diverged";
+    }
+  }
+  // 没检出：update-ref 带旧 sha，撞上并发移动会失败、落到 diverged。 / Not checked out: update-ref with the old
+  // sha — a concurrent move makes it fail and land on diverged.
+  const moved = run("git", ["update-ref", localRef, ckpt, head]);
+  drop();
+  return moved.ok ? "adopted" : "diverged";
 }

@@ -9,6 +9,9 @@
 // - 环境：沙箱的环境变量不进 RunTask（请求会被 CloudTrail 原样记录、ecs:DescribeTasks 也读得到），留在控制进程闭包里、随每次 /exec
 //   请求体走带令牌的通道发给执行服务。
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务。
+// - Spot 回收前的 checkpoint（E4b，#516）：会话中每 checkpointS 秒在任务里 git bundle 新提交、经 /file 拉回宿主机
+//   fetch 进旁路 ref refs/sandpipe/checkpoint/<票分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
+//   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。
 // 配置里这样用：`sandbox: await ecsSandbox(opts)`。要把 @aws-sdk/client-ecs、@aws-sdk/client-ecr 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起
 // （可选依赖，还没声明进 package.json，见 #507）。
 //
@@ -28,17 +31,23 @@
 //   control process's closure and rides each /exec request body over the tokened channel to the exec service.
 // - Ownership and orphan reclaim: tasks carry sandpipe.repo (repo path hash) / sandpipe.run (this run's id) labels; reapOrphans stops this repo's tasks
 //   left by other runs.
+// - The pre-reclaim checkpoint (E4b, #516): every checkpointS seconds during a session the task's new commits are
+//   bundled with git bundle, pulled back over /file and fetched into the host's sidecar ref
+//   refs/sandpipe/checkpoint/<ticket branch> (exec channel only — credentials never enter the task, ADR 0012 / 0015);
+//   at the rerun's start ticket-branch.ts's adoptCheckpoint fast-forwards the sidecar ref into the ticket branch.
 // Use it in the config as `sandbox: await ecsSandbox(opts)`. @aws-sdk/client-ecs, @aws-sdk/client-ecr and @aws-sdk/client-cloudformation must be installed
 // next to sandpipe (optional dependencies, not yet declared in package.json — see #507).
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { createIsolatedSandboxProvider } from "@ai-hero/sandcastle";
 import { findContainerfile } from "../lifecycle.ts";
 import { sleepUntil } from "../limit-wait.ts";
 import { configDir } from "../profile.ts";
+import { trySh } from "../shell.ts";
 import { t } from "../term.ts";
 import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
 import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, type Arch, type Exec } from "./ecs-image.ts";
@@ -113,8 +122,10 @@ export type EcsSandboxOptions = {
   assignPublicIp?: boolean;
   /** 从 RunTask 到执行服务 /health 通的总超时（秒），默认 300。 / The total timeout (seconds) from RunTask to the exec service answering /health, default 300. */
   readyTimeoutS?: number;
-  /** 用 Fargate Spot 容量，默认 false（按需 FARGATE，ADR 0015「计费方式」）：为真时 RunTask 改走 FARGATE_SPOT 容量提供者策略、不发 launchType；任务被 Spot 回收时按「沙箱被外部终止」处理——不算 agent 失败、不占普通临时错误的重试次数（lifecycle.ts 单独最多重跑 SPOT_RERUN_LIMIT 次）。已知缺口：任务里还没同步回宿主机的提交会丢（#516）。 / Run on Fargate Spot capacity, default false (on-demand FARGATE, ADR 0015 "billing"): when true, RunTask uses a FARGATE_SPOT capacity-provider strategy and sends no launchType; a Spot reclaim is treated as the sandbox being terminated from outside — not an agent failure, and it never eats the ordinary transient retries (lifecycle.ts reruns at most SPOT_RERUN_LIMIT times on its own count). Known gap: commits not yet synced back from the task are lost (#516). */
+  /** 用 Fargate Spot 容量，默认 false（按需 FARGATE，ADR 0015「计费方式」）：为真时 RunTask 改走 FARGATE_SPOT 容量提供者策略、不发 launchType；任务被 Spot 回收时按「沙箱被外部终止」处理——不算 agent 失败、不占普通临时错误的重试次数（lifecycle.ts 单独最多重跑 SPOT_RERUN_LIMIT 次）。回收前任务里的提交由 checkpointS 的 checkpoint 拉回保住（E4b，#516）。 / Run on Fargate Spot capacity, default false (on-demand FARGATE, ADR 0015 "billing"): when true, RunTask uses a FARGATE_SPOT capacity-provider strategy and sends no launchType; a Spot reclaim is treated as the sandbox being terminated from outside — not an agent failure, and it never eats the ordinary transient retries (lifecycle.ts reruns at most SPOT_RERUN_LIMIT times on its own count). Commits still sitting in the task before a reclaim are saved by the checkpointS checkpoint (E4b, #516). */
   spot?: boolean;
+  /** 会话中每隔这么久把任务里的新提交经执行通道拉回宿主机（任务里 `git bundle`，宿主机 fetch 进旁路 ref `refs/sandpipe/checkpoint/<票分支>`，只快进、不碰票分支），Spot 回收后的整步重跑由 `adoptCheckpoint` 从票分支续跑；默认 300 秒，0 关闭。上游 syncOut 用 format-patch 重放同步回宿主机，第一个会话之后提交 SHA 会变，那时的 checkpoint 不能快进、只记警告不覆盖。 / Every this many seconds during a session the task's new commits are pulled back to the host over the exec channel (`git bundle` in the task, fetched on the host into the sidecar ref `refs/sandpipe/checkpoint/<ticket branch>` — fast-forward only, the ticket branch untouched); after a Spot reclaim the whole-step rerun resumes from the ticket branch via `adoptCheckpoint`. Default 300 seconds; 0 disables. Upstream syncOut replays sync-backs as format patches, so commit SHAs change after the first session — checkpoints from then on can't fast-forward and only warn, never overwrite. */
+  checkpointS?: number;
 };
 
 // 真 SDK 的类型没装（可选依赖），本地只声明用到的最小形状。
@@ -202,6 +213,8 @@ export type EcsSandboxDeps = {
   spotPollMs?: number;
   /** Spot 回收确认的轮询总时长毫秒，默认 30000；到上限还没等到 stopCode 就按原错误抛出。 / The total budget of the Spot-reclaim confirmation poll, in milliseconds, default 30000; past it with no stopCode the original error is thrown. */
   spotPollBudgetMs?: number;
+  /** checkpoint 定时器间隔毫秒（E4b，#516），默认 checkpointS（300 秒）×1000；测试注入用。 / The checkpoint timer interval in milliseconds (E4b, #516), default checkpointS (300 s) ×1000; for test injection. */
+  checkpointMs?: number;
   /** 任务里的工作目录，只给测试用（指到临时目录，免得在宿主机上真去建它），默认 /home/agent/workspace。 / The workdir inside the task, for tests only (points at a temp dir so the host never actually creates it), default /home/agent/workspace. */
   workdir?: string;
 };
@@ -263,6 +276,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const pollMs = deps.pollMs ?? 1000;
   const spotPollMs = deps.spotPollMs ?? 2000;
   const spotPollBudgetMs = deps.spotPollBudgetMs ?? 30_000;
+  const checkpointMs = deps.checkpointMs ?? (o.checkpointS ?? 300) * 1000;
   const workdir = deps.workdir ?? WORKTREE;
   const root = deps.root ?? process.cwd();
   const repo = repoLabel(root);
@@ -505,6 +519,16 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           return { stdout, exitCode };
         };
 
+        // GET /file 拉回一个任务文件（copyFileOut 与下面的 checkpoint 共用）。 / GET /file pulls back one task file (shared by copyFileOut and the checkpoint below).
+        const fileOut = async (sandboxPath: string): Promise<Buffer> => {
+          const res = await fetch(`${base}/file?path=${encodeURIComponent(sandboxPath)}`, { headers: auth });
+          if (!res.ok) {
+            const text = await res.text();
+            throw new Error(t(`拷出 ${sandboxPath} 失败（/file ${res.status}）：${text}`, `Copying out ${sandboxPath} failed (/file ${res.status}): ${text}`));
+          }
+          return Buffer.from(await res.arrayBuffer());
+        };
+
         // RunTask 之后任务已在计费：就绪流程（轮询 RUNNING、/health、建工作目录）任何一步失败都先停任务再抛原错误，不留僵尸。
         // The task bills from RunTask on: if any readiness step (polling RUNNING, /health, the workdir) fails, stop it and rethrow; no zombie left behind.
         try {
@@ -565,6 +589,108 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           );
           throw e;
         }
+
+        // Spot 回收前的 checkpoint（E4b，#516）：会话中每隔 checkpointMs 在任务里取分支名和基点（首次取
+        // refs/remotes/origin/<分支>——沙箱里的仓库由上游 syncIn 从宿主机 bundle 进来再 clone，这个基点一定在），
+        // 有新提交就 `git bundle` 经 /file 拉回宿主机、fetch 进旁路 ref（带 + 强制更新这条旁路 ref；票分支被上游
+        // worktree 检出着，在这里动会和 syncOut 的 `git am` 互相踩，所以会话中只写旁路 ref，等沙箱关掉、重跑进
+        // build 时由 ticket-branch.ts 的 adoptCheckpoint 只快进地提升）。全程只用执行通道，不往任务推远端、不注入
+        // forge 凭据（ADR 0012 / 0015）。bundle 是任务里的不可信数据：分支名先校验字符集，只写进固定格式的旁路
+        // ref，临时文件用完就删。tick 绝不抛（定时器回调里是未处理的 rejection）、上一次还在跑就跳过、同一种
+        // 警告每个沙箱只记一次（免得每 300 秒刷一行）。
+        // The pre-reclaim checkpoint (E4b, #516): every checkpointMs during a session the branch name and base are
+        // read in the task (the base once, from refs/remotes/origin/<branch> — upstream syncIn bundles the host's
+        // repo into the task and clones it, so the base is always there); with new commits a `git bundle` rides /file
+        // back to the host and is fetched into a sidecar ref (with + to force that one ref; the ticket branch sits
+        // checked out in the upstream worktree, where touching it would trample syncOut's `git am`, so a session
+        // only writes the sidecar ref and ticket-branch.ts's adoptCheckpoint fast-forwards it once the sandbox is
+        // closed and a rerun enters build). Everything rides the exec channel — no remote pushed into the task, no
+        // forge credentials injected (ADR 0012 / 0015). The bundle is untrusted data from the task: the branch name
+        // is charset-checked and only ever lands in the fixed sidecar-ref pattern, and the temp files are deleted
+        // after use. A tick never throws (in a timer callback that would be an unhandled rejection), a still-running
+        // previous tick is skipped, and each warning logs once per sandbox (not every 300 seconds).
+        const CHECKPOINT_BUNDLE = "/tmp/sandpipe-ckpt.bundle";
+        let ckptBase: string | undefined;
+        let ckptDisabled = false;
+        let ckptBusy = false;
+        const ckptWarned = new Set<string>();
+        const warnOnce = (key: string, message: string) => {
+          if (ckptWarned.has(key)) return;
+          ckptWarned.add(key);
+          console.warn(message);
+        };
+        const checkpointTick = async (): Promise<void> => {
+          if (ckptBusy || ckptDisabled) return;
+          ckptBusy = true;
+          try {
+            const branchRun = await execOnServer("git rev-parse --abbrev-ref HEAD");
+            const branch = branchRun.exitCode === 0 ? branchRun.stdout.trim() : "";
+            // 分支名来自任务里的不可信输出：只放行安全字符集（也排除裸 HEAD 的分离检出），否则这一拍跳过。
+            // The branch name is untrusted output from the task: only the safe charset passes (a bare detached HEAD
+            // excluded too); otherwise this beat is skipped.
+            if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch === "HEAD") return;
+            if (ckptBase === undefined) {
+              const baseRun = await execOnServer(`git rev-parse --verify refs/remotes/origin/${branch}`);
+              if (baseRun.exitCode !== 0) {
+                ckptDisabled = true;
+                warnOnce(
+                  "base",
+                  t(
+                    `ECS 任务里的仓库没有 refs/remotes/origin/${branch}，本沙箱不做回收前 checkpoint`,
+                    `The repo in the ECS task lacks refs/remotes/origin/${branch}; no pre-reclaim checkpoint for this sandbox`,
+                  ),
+                );
+                return;
+              }
+              ckptBase = baseRun.stdout.trim();
+            }
+            const countRun = await execOnServer(`git rev-list --count ${ckptBase}..HEAD`);
+            const ahead = countRun.exitCode === 0 ? Number.parseInt(countRun.stdout, 10) : Number.NaN;
+            if (!Number.isFinite(ahead) || ahead === 0) return; // 没有新提交：不打 bundle、不发 /file。 / No new commits: no bundle, no /file.
+            const bundleRun = await execOnServer(`git bundle create ${CHECKPOINT_BUNDLE} ${ckptBase}..HEAD`);
+            if (bundleRun.exitCode !== 0) {
+              warnOnce(
+                "bundle",
+                t(
+                  `在 ECS 任务里打 checkpoint bundle 失败（退出码 ${bundleRun.exitCode}）：${bundleRun.stdout}`,
+                  `Creating the checkpoint bundle in the ECS task failed (exit ${bundleRun.exitCode}): ${bundleRun.stdout}`,
+                ),
+              );
+              return;
+            }
+            const hostDir = mkdtempSync(join(tmpdir(), "sandpipe-ckpt-"));
+            try {
+              const hostBundle = join(hostDir, "ckpt.bundle");
+              writeFileSync(hostBundle, await fileOut(CHECKPOINT_BUNDLE));
+              const fetched = trySh("git", ["-C", root, "fetch", hostBundle, `+HEAD:refs/sandpipe/checkpoint/${branch}`]);
+              if (!fetched.ok) {
+                warnOnce(
+                  "fetch",
+                  t(`把 checkpoint fetch 进宿主机旁路 ref 失败：${fetched.out}`, `Fetching the checkpoint into the host's sidecar ref failed: ${fetched.out}`),
+                );
+                return;
+              }
+              // 基点推进到宿主机旁路 ref 实际拿到的提交（这次 bundle 的顶端），而不是事后在任务里再问一次 HEAD：
+              // bundle 打完后 agent 可能又提交了，拿那个当基点，下一个 bundle 的前置提交宿主机上没有，fetch 会一直失败。
+              // 读不到就不动基点（下一拍从旧基点重打，宿主机上有）。 / The base advances to the commit the host's
+              // sidecar ref actually received (this bundle's tip), not a fresh HEAD asked of the task afterwards: the
+              // agent may have committed after the bundle, and using that as the base leaves the next bundle with a
+              // prerequisite the host lacks, so every later fetch would fail. If the read fails the base stays put
+              // (the next beat rebuilds from the old base, which the host has).
+              const tip = trySh("git", ["-C", root, "rev-parse", "--verify", `refs/sandpipe/checkpoint/${branch}`]);
+              if (tip.ok && tip.out.trim() !== "") ckptBase = tip.out.trim();
+            } finally {
+              rmSync(hostDir, { recursive: true, force: true });
+              await execOnServer(`rm -f ${CHECKPOINT_BUNDLE}`).catch(() => undefined);
+            }
+          } finally {
+            ckptBusy = false;
+          }
+        };
+        // 0（或负数）关闭；unref：只剩这个定时器时不拖住进程退出。 / 0 (or negative) disables; unref: a lone
+        // timer never keeps the process alive.
+        const ckptTimer = checkpointMs > 0 ? setInterval(() => void checkpointTick().catch(() => undefined), checkpointMs) : undefined;
+        ckptTimer?.unref();
         return {
           worktreePath: workdir,
           sandboxId: taskArn,
@@ -618,15 +744,14 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             }
           },
           copyFileOut: async (sandboxPath: string, hostPath: string) => {
-            const res = await fetch(`${base}/file?path=${encodeURIComponent(sandboxPath)}`, { headers: auth });
-            if (!res.ok) {
-              const text = await res.text();
-              throw new Error(t(`拷出 ${sandboxPath} 失败（/file ${res.status}）：${text}`, `Copying out ${sandboxPath} failed (/file ${res.status}): ${text}`));
-            }
+            const buf = await fileOut(sandboxPath);
             mkdirSync(dirname(hostPath), { recursive: true });
-            writeFileSync(hostPath, Buffer.from(await res.arrayBuffer()));
+            writeFileSync(hostPath, buf);
           },
           close: async () => {
+            // 先停 checkpoint 定时器再停任务，别让下一拍打在已停的任务上。 / Stop the checkpoint timer
+            // before the task, so no next beat fires at a stopped task.
+            if (ckptTimer !== undefined) clearInterval(ckptTimer);
             // 不等 STOPPED：票已结束，任务自己收尾。 / No waiting for STOPPED: the ticket is done; the task winds down on its own.
             await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: ticket finished" }));
           },
