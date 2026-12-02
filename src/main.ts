@@ -901,18 +901,19 @@ type ListedIssue = ForgeIssue;
 // scoping; any control process may handle them.
 const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
-  forge
-    .listOpenIssues(include)
-    // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
-    // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
-    .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
-    .filter((issue) => listedInScope(SCOPE, issue, include, REPO_WIDE_LABELS))
+  closedThisRun.filterOpen(
+    forge
+      .listOpenIssues(include)
+      // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
+      // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
+      .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
+      .filter((issue) => listedInScope(SCOPE, issue, include, REPO_WIDE_LABELS)),
     // 本次运行里已合并 / 已认定关闭的票不再出现（#519）：`closes #n` 异步关票时 forge 列表有滞后，plan 的
     // candidates、toPrep、resume-merging / newlySplit 的列票都经过这里，一处生效。
     // Tickets merged / confirmed closed during this run drop out here (#519): the forge's listing lags while `closes #n`
     // closes asynchronously; plan's candidates, toPrep and the resume-merging / newlySplit listings all flow through
     // here, so one filter covers them all.
-    .filter((issue) => !closedThisRun.has(issue.number));
+  );
 
 /** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
