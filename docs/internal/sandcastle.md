@@ -13,7 +13,7 @@
 | 选中 | `Sandcastle` + `ready-for-agent` | 人 | 下次调度 prep |
 | 已准备 | + `sandcastle:prepped` | prep agent（指引新鲜、≤3 条验收标准、blocker 都已关闭） | plan 选中后实现 |
 | 已拆分 | 父票去掉 `Sandcastle`；子票带 `Sandcastle` + `ready-for-agent` | prep agent | 子票马上各自 prep；配了 `agentLogin` 时，prep 会话结束后宿主机给 open、`## Parent` 指回父票的子票打 `sandcastle:trusted` 背书（子票作者是 agent 身份，不打会被挡，#198）；子票全关后，脚本在下次调度开头勾上 `## Split into` 清单并关掉父票（子票只认列表项开头的票号） |
-| 评审已过 | + `sandcastle:reviewed`，issue 上留 `<!-- sandcastle:reviewed@<sha> -->` 评论（末尾 JSON 存 summary、修改轮次、browser-check、评审逐条的 browser-verdict；旧评论没有 browser-verdict 时按缺失，门槛挡下） | 脚本（review 给出 merge 后、跑门槛前；落地开头不论成败都去掉标签） | 进程中断重启后票照常被 plan 选中；build 里 worktree HEAD 还是这个 sha 就打「接着上次：#n 评审已过，直接跑门槛」，跳过 implement / review，PR 用量表和预算取 `usage.jsonl` 里的 implement / review / revise 记录；HEAD 变了就去掉标签正常重做（#49） |
+| 评审已过 | + `sandcastle:reviewed`，issue 上留 `<!-- sandcastle:reviewed@<sha> -->` 评论（末尾 JSON 存 summary、修改轮次、browser-check、评审逐条的 browser-verdict；旧评论没有 browser-verdict 时按缺失，门槛挡下） | 脚本（review 给出 merge 后、跑门槛前；sha 取宿主机票分支的 HEAD，不是隔离沙箱里的——那里的提交经 format-patch 重放回宿主机、SHA 对不上，#536；落地开头不论成败都去掉标签） | 进程中断重启后票照常被 plan 选中；build 里宿主机票分支 HEAD 还是这个 sha 就打「接着上次：#n 评审已过，直接跑门槛」，跳过 implement / review，PR 用量表和预算取 `usage.jsonl` 里的 implement / review / revise 记录；HEAD 变了就去掉标签正常重做（#49） |
 | 已合并 | issue 关闭（PR 正文 `Closes #n`，#519 起合并成功后脚本也主动关一次：先查状态已关就不调，关不上只警告） | 脚本 | 依赖它的票下次调度开工；本次运行里脚本记住这张票（内存集合，不落盘），列表 / 搜索滞后时也不再 plan |
 | 等人审 | + `sandcastle:pr-open` | 脚本（没能自动合并时，含 forge 检查失败或超时） | 人审 PR：没问题就合并（issue 自动关闭）；要改就在 PR 上发 `/sandcastle` 开头的评论或 review |
 | 等 main 修好 | + `sandcastle:waiting-main`（同时带 `sandcastle:pr-open`） | 脚本（被开着的 main-broken 票挡住留 PR 时，含查不到票的 fail-closed） | main-broken 票都关掉后，下次调度自动回到合并流程：强制 rebase、重跑门槛、等检查后合并（ADR 0007「恢复」；恢复前先认领，同一张票只有一个进程做，#405、ADR 0014） |

@@ -113,7 +113,7 @@ import { messages } from "./i18n.ts";
 import { reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
-import { parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
+import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
   applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
@@ -2093,7 +2093,16 @@ async function build(issue: Issue) {
     // 跑门槛之前落盘：门槛撞上临时错误、retryTransient 重跑 build 时也从门槛接着跑。
     // Persist before the gate: when the gate hits a transient error and retryTransient reruns build, it also continues from the gate.
     if (r.reviewed.verdict === "merge") {
-      const head = (await sandbox.exec("git rev-parse HEAD")).stdout.trim();
+      // 标记记宿主机 worktree 的 HEAD（#536）：隔离型沙箱的提交经上游 syncOut 用 format-patch 重放回宿主机，沙箱里的
+      // SHA 和推到 PR 的对不上、重启恢复永远不命中。这里之前最后一次 sandbox.run 是 review / revise 会话，上游
+      // withSandboxLifecycle 在每次 run 结束后对隔离沙箱调 syncOut，宿主机 worktree 已经是要推的提交，不必显式同步；
+      // podman 挂载 worktree，宿主机 HEAD 等于沙箱 HEAD。
+      // The marker records the host worktree's HEAD (#536): an isolated sandbox's commits are replayed to the host by
+      // the upstream syncOut via format-patch, so the sandbox sha never matches the PR head and a resume would never
+      // hit. The last sandbox.run before this point is the review / revise session, and the upstream
+      // withSandboxLifecycle syncs out after every run, so the host worktree already holds the commits to push — no
+      // explicit sync needed; podman bind-mounts the worktree, where host HEAD equals sandbox HEAD.
+      const head = hostHead(sandbox.worktreePath);
       if (head) {
         const notes = readAcceptanceNotes(await outputsDir(sandbox));
         markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict, notes });
@@ -2124,7 +2133,9 @@ async function build(issue: Issue) {
  * into the fresh state; recorded only.
  */
 async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly string[] | undefined, services: readonly string[]): Promise<DeliveryState> {
-  const head = await sandboxHead(sandbox);
+  // 与标记 / bumpDelivery 同一来源：宿主机 worktree 的 HEAD（#536），和本地状态里上次记的 headSha 可比。
+  // The same source as the marker / bumpDelivery: the host worktree's HEAD (#536), comparable with the headSha last recorded in the local state.
+  const head = hostHead(sandbox.worktreePath);
   const marks = comments === undefined ? null : parseDeliveries(comments);
   const local = readDeliveryState(process.cwd(), issue.id);
   const decision = deliveryDecision(marks, local, head);
@@ -2183,7 +2194,13 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
 }
 
 /**
- * 沙箱 worktree 的 HEAD；取不到时返回空串。 / The sandbox worktree's HEAD; an empty string when it can't be read.
+ * 沙箱 worktree 的 HEAD；取不到时返回空串。标记 / 恢复比较不用它——那些走 {@link hostHead}（#536）。这里的 SHA
+ * 只在沙箱内自洽地用：browserAt、fix 前后、rebase 前的 HEAD 都会拼进**在沙箱里执行**的 diff 命令，隔离型沙箱的
+ * 宿主机 SHA 在沙箱仓库里不存在，换源会让那些 diff 必然失败。
+ * The sandbox worktree's HEAD; an empty string when it can't be read. Not for the marker / resume comparison — those
+ * go through {@link hostHead} (#536). The sha here is only ever used sandbox-internally: browserAt and the heads
+ * around fix / rebase feed diff commands **executed in the sandbox**, and a host sha doesn't exist in the sandbox
+ * repo under isolation, so switching the source would make those diffs fail outright.
  */
 const sandboxHead = async (sandbox: Sandbox) =>
   (await sandbox.exec("git rev-parse HEAD").catch(() => undefined))?.stdout.trim() ?? "";
@@ -2211,7 +2228,10 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
   // 读评论或取 HEAD 失败时不清状态，这次照常重做：一次网络抖动不该让下次重启也没法恢复。
   // If reading comments or HEAD fails, keep the state and just redo this time: one network blip shouldn't stop the next restart from resuming too.
   // 只认宿主机写的标记（#189）：agent 身份或别人伪造的「评审已过」会让重启跳过评审。 / Only the host's markers count (#189): a "review passed" forged by the agent's identity or anyone else would skip review on restart.
-  const head = await sandboxHead(sandbox);
+  // 和写标记同一来源（#536）：读宿主机 worktree 的 HEAD——重启后沙箱经 syncIn 从宿主机同步进来，HEAD 就是宿主机 SHA。
+  // The same source as writing the marker (#536): the host worktree's HEAD — after a restart the sandbox was synced in
+  // from the host, so its HEAD is the host sha.
+  const head = hostHead(sandbox.worktreePath);
   if (comments === undefined || !head) return undefined;
   const state = parseReviewed(comments);
   if (resumeDecision(state, head) === "resume" && state) {
