@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ECS 沙箱第一块（E1a）：新增 `deploy/aws/ecs-sandbox.yaml`（CloudFormation 一次部署出沙箱需要的全部 AWS 资源：ECS 集群、只留最近 10 个镜像的 ECR 镜像库、保留天数可配的日志组、两个安全组——任务安全组入站只放行控制进程安全组的 TCP 7000、任务执行角色、控制进程最小权限托管策略，输出八项；模板在仓库里、不随包发布），docs/config 中英各加「ECS 沙箱（部署）」一节写部署命令、控制进程挂载与删除方法；`test/ecs-sandbox-template.test.ts` 静态解析模板断言资源与权限形状（devDependencies 加 `yaml` 解析 `!Ref` 等短标签）（closes #495）。
+
 ## 1.0.0
 
 - 1.0：整体验收全部通过（结果表与已知限制见 `docs/internal/acceptance-plan.md`，跟踪 #378）。

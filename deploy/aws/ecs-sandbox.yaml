@@ -1,0 +1,186 @@
+# ECS 沙箱的 CloudFormation 模板（ADR 0015）：部署一次就得到 ECS 沙箱需要的全部 AWS 资源——
+# 集群、ECR 镜像库（只留最近 10 个镜像）、日志组、两个安全组、任务执行角色、控制进程最小权限托管策略。
+# CloudFormation template for the ECS sandbox (ADR 0015): one deployment creates every AWS resource the sandbox
+# needs - cluster, ECR repository (keeping the latest 10 images), log group, two security groups, task execution
+# role, and a least-privilege managed policy for the control process.
+#
+# 用法（模板在仓库里、不随 npm 包发布，从仓库的检出版署）/ Usage (the template lives in the repository, not in
+# the npm package; deploy from a checkout):
+#   aws cloudformation deploy --template-file deploy/aws/ecs-sandbox.yaml --stack-name <名字> \
+#     --parameter-overrides VpcId=vpc-… SubnetIds=subnet-…,subnet-… --capabilities CAPABILITY_IAM
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  sandpipe ECS sandbox (ADR 0015): ECS cluster, ECR repository (latest 10 images), log group, security groups,
+  task execution role and the control process policy. 控制进程的 EC2 要和任务在同一个 VPC。
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: 任务所在的 VPC；控制进程的 EC2 必须也在这个 VPC / The VPC for the tasks; the control process EC2 must be in it too
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: 任务放的子网，第一版用公有子网（任务带公网 IP、出站不限）/ Subnets for the tasks; public subnets in this first version (public IP, unrestricted egress)
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    Description: 任务日志的保留天数 / Retention in days for task logs
+
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      # 只保留最近 10 个镜像（按 Containerfile 内容哈希打标签，内容不变不重推）/ Keep only the latest 10
+      # images (tagged by Containerfile content hash; unchanged content is not pushed again)
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules": [{"rulePriority": 1, "description": "keep the latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 10}, "action": {"type": "expire"}}]}
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  # 控制进程安全组：无入站规则，只作为任务安全组入站的来源 / Control process security group: no ingress
+  # rules; it exists as the ingress source for the task security group
+  ControllerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: sandpipe ECS sandbox control process (no ingress) / 控制进程，无入站
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  # 任务安全组：入站只放行控制进程安全组的 TCP 7000（执行服务端口，ADR 0015），出站全开 / Task security
+  # group: ingress only TCP 7000 (the exec service port, ADR 0015) from the control process security group; egress open
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: sandpipe ECS sandbox tasks (TCP 7000 from the control process) / 任务，只收控制进程的 7000
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 7000
+          ToPort: 7000
+          SourceSecurityGroupId: !Ref ControllerSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  # 任务执行角色：Fargate 替任务拉 ECR 镜像、写日志 / Task execution role: lets Fargate pull the ECR image and
+  # write logs on behalf of the task
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [sts:AssumeRole]
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  # 控制进程的最小权限（挂到控制进程 EC2 的实例角色上）/ Least privilege for the control process (attach to
+  # the control process EC2 instance role)
+  ControllerPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: sandpipe ECS sandbox control process policy (ADR 0015) / 控制进程的最小权限
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # 能限定资源的四个任务动作：本集群的任务和 sandpipe 族的任务定义（族名为 `sandpipe` 或以 `sandpipe-` 开头）/
+          # The four task actions that support resource-level permissions: this cluster's tasks and sandpipe task
+          # definitions (family named `sandpipe` or starting with `sandpipe-`)
+          - Sid: TasksInThisCluster
+            Effect: Allow
+            Action: [ecs:RunTask, ecs:StopTask, ecs:DescribeTasks, ecs:TagResource]
+            Resource:
+              - !GetAtt Cluster.Arn
+              - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*"
+              - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/sandpipe:*"
+              - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/sandpipe-*"
+            Condition:
+              ArnEquals:
+                ecs:cluster: !GetAtt Cluster.Arn
+          # 不支持资源级限定，只能 Resource "*"（只读或按资源前缀无法收窄）/ No resource-level permissions
+          # supported, Resource has to be "*"
+          - Sid: TaskDefinitionAndListNoResourceLevel
+            Effect: Allow
+            Action: [ecs:RegisterTaskDefinition, ecs:DescribeTaskDefinition, ecs:ListTasks]
+            Resource: "*"
+          # 只许把执行角色传给任务 / Only allowed to pass the execution role to tasks
+          - Sid: PassExecutionRoleOnly
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt ExecutionRole.Arn
+          # 推镜像只限本镜像库 / Image pushes limited to this repository
+          - Sid: PushToThisRepository
+            Effect: Allow
+            Action:
+              - ecr:BatchCheckLayerAvailability
+              - ecr:InitiateLayerUpload
+              - ecr:UploadLayerPart
+              - ecr:CompleteLayerUpload
+              - ecr:PutImage
+              - ecr:BatchGetImage
+            Resource: !GetAtt Repository.Arn
+          # 取登录令牌不支持资源级限定 / The auth token call has no resource-level permissions
+          - Sid: EcrTokenNoResourceLevel
+            Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: "*"
+          # 只许看本栈（读 Outputs）/ Only this stack (reading Outputs)
+          - Sid: DescribeThisStack
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Ref AWS::StackId
+
+Outputs:
+  ClusterArn:
+    Description: ECS 集群的 ARN / The ECS cluster ARN
+    Value: !GetAtt Cluster.Arn
+  RepositoryUri:
+    Description: ECR 镜像库的推送地址 / The ECR repository push URI
+    Value: !GetAtt Repository.RepositoryUri
+  TaskSecurityGroupId:
+    Description: 任务安全组（填进沙箱配置）/ The task security group (for the sandbox config)
+    Value: !Ref TaskSecurityGroup
+  ControllerSecurityGroupId:
+    Description: 挂到控制进程 EC2 上的安全组 / The security group to attach to the control process EC2
+    Value: !Ref ControllerSecurityGroup
+  ExecutionRoleArn:
+    Description: 任务执行角色的 ARN / The task execution role ARN
+    Value: !GetAtt ExecutionRole.Arn
+  LogGroupName:
+    Description: 任务日志组 / The log group for task logs
+    Value: !Ref LogGroup
+  SubnetIds:
+    Description: 任务子网（逗号分隔）/ The task subnets (comma-separated)
+    Value: !Join
+      - ","
+      - !Ref SubnetIds
+  ControllerPolicyArn:
+    Description: 挂到控制进程实例角色的策略 / The policy to attach to the control process instance role
+    Value: !Ref ControllerPolicy
