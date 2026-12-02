@@ -4,6 +4,8 @@
 // - 执行通道：任务里的执行服务（assets/ecs-exec-server.mjs，#496），控制进程和任务同 VPC、只按 privateIPv4Address 访问，不用 ECS Exec。
 // - 令牌：每个任务一个 32 字节随机令牌，任务环境变量里只放它的 sha256（SANDPIPE_EXEC_TOKEN_SHA256），明文只在控制进程内存里、只进
 //   Authorization 头；AWS 凭据走宿主机默认凭据链（EC2 实例角色），从不进任务环境。
+// - 环境：沙箱的环境变量不进 RunTask（请求会被 CloudTrail 原样记录、ecs:DescribeTasks 也读得到），留在控制进程闭包里、随每次 /exec
+//   请求体走带令牌的通道发给执行服务。
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务。
 // 配置里这样用：`sandbox: await ecsSandbox(opts)`。要把 @aws-sdk/client-ecs 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起（可选依赖，
 // 还没声明进 package.json，见 #507）。
@@ -17,6 +19,8 @@
 // - Token: a fresh 32-byte random token per task; only its sha256 (SANDPIPE_EXEC_TOKEN_SHA256) enters the task environment — the plaintext stays in
 //   control-process memory and only ever goes into the Authorization header; AWS credentials use the host's default credential chain (the EC2 instance
 //   role) and never enter the task.
+// - Environment: the sandbox's env never enters RunTask (CloudTrail records the request verbatim and ecs:DescribeTasks can read it); it stays in the
+//   control process's closure and rides each /exec request body over the tokened channel to the exec service.
 // - Ownership and orphan reclaim: tasks carry sandpipe.repo (repo path hash) / sandpipe.run (this run's id) labels; reapOrphans stops this repo's tasks
 //   left by other runs.
 // Use it in the config as `sandbox: await ecsSandbox(opts)`. @aws-sdk/client-ecs and @aws-sdk/client-cloudformation must be installed next to sandpipe
@@ -188,12 +192,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
       env,
       create: async ({ env: taskEnv }) => {
         // 每个任务一个随机令牌；任务环境只放它的 sha256，明文只在下面的 auth 头里（ADR 0015「令牌」）。
+        // 上游的 taskEnv 不进 RunTask（CloudTrail 会原样记录请求，ecs:DescribeTasks 也读得到），留在闭包里随每次 /exec 请求体发给执行服务。
         // A fresh random token per task; the task env only gets its sha256 — the plaintext lives only in the auth header below (ADR 0015 "token").
+        // The upstream taskEnv never enters RunTask (CloudTrail records the request verbatim and ecs:DescribeTasks can read it); it stays in this
+        // closure and rides each /exec request body to the exec service instead.
         const token = randomBytes(32).toString("hex");
-        const environment = [
-          ...Object.entries(taskEnv).map(([name, value]) => ({ name, value })),
-          { name: "SANDPIPE_EXEC_TOKEN_SHA256", value: createHash("sha256").update(token).digest("hex") },
-        ];
+        const environment = [{ name: "SANDPIPE_EXEC_TOKEN_SHA256", value: createHash("sha256").update(token).digest("hex") }];
         const run = (await ecs.send(
           new ecsMod.RunTaskCommand({
             cluster,
@@ -241,8 +245,9 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           const res = await fetch(`${base}/exec`, {
             method: "POST",
             headers: { ...auth, "content-type": "application/json" },
-            // 字段名是 cmd（执行服务的约定），不是 command。 / The field is cmd (the exec service's contract), not command.
-            body: JSON.stringify({ cmd: command, cwd: execOpts.cwd ?? WORKTREE, sudo: execOpts.sudo, stdin: execOpts.stdin }),
+            // 字段名是 cmd（执行服务的约定），不是 command；taskEnv 随请求走（见 create 里的说明）。 / The field is cmd (the exec service's
+            // contract), not command; taskEnv rides the request (see the note in create).
+            body: JSON.stringify({ cmd: command, cwd: execOpts.cwd ?? WORKTREE, sudo: execOpts.sudo, stdin: execOpts.stdin, env: taskEnv }),
           });
           const text = res.ok ? "" : await res.text();
           if (!res.ok || !res.body) throw new Error(t(`执行服务 /exec 返回 ${res.status}：${text}`, `Exec service /exec answered ${res.status}: ${text}`));

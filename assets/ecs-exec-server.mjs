@@ -3,8 +3,8 @@
 // The exec service inside an ECS task (ADR 0015 "exec channel"): the image ENTRYPOINT, zero-dependency, node: builtins only, shipped with the npm package.
 // 鉴权：所有路由（含 /health）都要 Bearer 令牌，对令牌取 sha256 与环境变量 SANDPIPE_EXEC_TOKEN_SHA256 恒时比较——明文令牌只在控制进程内存里，不进任务环境（ADR 0015「令牌」）。
 // Auth: every route (including /health) requires the bearer token, sha256-hashed and compared constant-time against SANDPIPE_EXEC_TOKEN_SHA256 — the plaintext token lives only in the control process's memory, never in task env (ADR 0015 "token").
-// 路由：GET /health → {"ok":true}；POST /exec {cmd,cwd?,stdin?,sudo?} → NDJSON：stdout、stderr 逐行 {"line":…}（末尾不完整的行也发），最后 {"exit":n}；PUT /file?path= 写文件；GET /file?path= 读文件；PUT /tar?path= 把请求体解到目录。
-// Routes: GET /health → {"ok":true}; POST /exec {cmd,cwd?,stdin?,sudo?} → NDJSON: {"line":…} per line of stdout and stderr (a trailing partial line is flushed too), then {"exit":n}; PUT /file?path= writes a file; GET /file?path= reads one; PUT /tar?path= extracts the request body into a directory.
+// 路由：GET /health → {"ok":true}；POST /exec {cmd,cwd?,stdin?,sudo?,env?} → NDJSON：stdout、stderr 逐行 {"line":…}（末尾不完整的行也发），最后 {"exit":n}；PUT /file?path= 写文件；GET /file?path= 读文件；PUT /tar?path= 把请求体解到目录。
+// Routes: GET /health → {"ok":true}; POST /exec {cmd,cwd?,stdin?,sudo?,env?} → NDJSON: {"line":…} per line of stdout and stderr (a trailing partial line is flushed too), then {"exit":n}; PUT /file?path= writes a file; GET /file?path= reads one; PUT /tar?path= extracts the request body into a directory.
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -48,6 +48,16 @@ function lineSplitter(onLine) {
   };
 }
 
+// 请求体 env（可选）：沙箱的环境变量随每次 /exec 走这条带令牌的通道，不进任务环境（RunTask 请求会被 CloudTrail 原样记录）；
+// 必须是值全为字符串的对象。子进程环境 = 服务自己的环境叠加它。
+// The request-body env (optional): the sandbox's environment rides each /exec over this tokened channel instead of the task environment (CloudTrail
+// records RunTask requests verbatim); it must be an object whose values are all strings. The child's env is the service's own plus it.
+function validEnv(env) {
+  if (env === undefined) return true;
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return false;
+  return Object.values(env).every((v) => typeof v === "string");
+}
+
 // POST /exec：bash -lc 执行、独立进程组；sudo 为真时 sudo -n bash -lc。客户端断开（响应没写完）就杀整个进程组。
 // POST /exec: run via bash -lc in its own process group; with sudo true, sudo -n bash -lc. If the client disconnects (response unfinished), kill the whole group.
 function handleExec(req, res) {
@@ -59,13 +69,14 @@ function handleExec(req, res) {
     } catch {
       return res.writeHead(400).end();
     }
-    const { cmd, cwd, stdin, sudo } = job ?? {};
+    const { cmd, cwd, stdin, sudo, env } = job ?? {};
     // 外部输入先校验再用；类型不对按坏请求处理。 / Validate external input first; a wrong type is a bad request.
     if (
       typeof cmd !== "string" ||
       (cwd !== undefined && typeof cwd !== "string") ||
       (stdin !== undefined && typeof stdin !== "string") ||
-      (sudo !== undefined && typeof sudo !== "boolean")
+      (sudo !== undefined && typeof sudo !== "boolean") ||
+      !validEnv(env)
     ) {
       return res.writeHead(400).end();
     }
@@ -76,6 +87,9 @@ function handleExec(req, res) {
     const child = spawn(sudo ? "sudo" : "bash", sudo ? ["-n", "bash", "-lc", cmd] : ["-lc", cmd], {
       cwd,
       detached: true,
+      // env 是控制进程随请求带来的沙箱变量（不进任务环境，见文件头），叠在服务自己的环境上。 / env is the sandbox vars the control process
+      // sends per request (kept out of the task env — see the header), layered over the service's own environment.
+      env: { ...process.env, ...env },
     });
     // 命令不读 stdin 就退出时，写它的 stdin 会 EPIPE，吞掉（close 事件照样带退出码）。 / A command that exits without reading stdin EPIPEs the write; swallow it (close still reports the exit code).
     child.stdin.on("error", () => {});

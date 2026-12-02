@@ -142,6 +142,24 @@ describe("ECS 任务里的执行服务", () => {
     expect(r.exit).toBe(0);
   });
 
+  it("exec 的 env 随请求生效，并保留服务自己的环境", async () => {
+    // 请求 env 里的变量能被命令看到；服务进程自己的变量（HOME）还在，即合并不是替换。
+    // A variable from the request env is visible to the command; the service's own (HOME) survives — a merge, not a replace.
+    const r = await exec({ cmd: 'printf "%s\\n%s\\n" "$EC_FROM_REQ" "${HOME:-}"', env: { EC_FROM_REQ: "yes-env-496" } });
+    expect(r.status).toBe(200);
+    expect(r.lines[0]).toBe("yes-env-496");
+    expect(r.lines[1]).toBe(home);
+    expect(r.exit).toBe(0);
+  });
+
+  it("exec 的 env 类型不对回 400", async () => {
+    // 不是对象、或值里有非字符串，都按坏请求处理。 / Not an object, or a non-string value in it — both are bad requests.
+    const notObject = await exec({ cmd: "true", env: "nope" });
+    expect(notObject.status).toBe(400);
+    const badValue = await exec({ cmd: "true", env: { A: 1 } });
+    expect(badValue.status).toBe(400);
+  });
+
   it("exec 的 sudo 为真时用 sudo -n bash -lc", async () => {
     const r = await exec({ cmd: "echo via-sudo-496", sudo: true });
     expect(r.exit).toBe(0);

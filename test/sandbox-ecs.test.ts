@@ -234,7 +234,7 @@ async function makeFactory(
 }
 
 describe("ecsSandbox（E1c，#497）", () => {
-  it("工厂给出 isolated 的 ecs provider；RunTask 参数齐全、环境变量只多一个令牌 sha256；exec 逐行、拷入拷出往返、close 调 StopTask", async () => {
+  it("工厂给出 isolated 的 ecs provider；RunTask 参数齐全、环境变量只有令牌 sha256（env 随 exec 请求走）；exec 逐行、拷入拷出往返、close 调 StopTask", async () => {
     const { factory, calls } = await makeFactory();
     const provider = factory({ A: "1" });
     expect(provider.tag).toBe("isolated");
@@ -256,8 +256,9 @@ describe("ecsSandbox（E1c，#497）", () => {
     ]);
     expect(run.overrides?.containerOverrides?.[0]?.name).toBe("agent");
     const environment = run.overrides?.containerOverrides?.[0]?.environment ?? [];
-    // 只有上游 env 加令牌 sha256，别无其他。 / Only the upstream env plus the token sha256, nothing else.
-    expect(environment.map((e) => e.name)).toEqual(["B", "SANDPIPE_EXEC_TOKEN_SHA256"]);
+    // RunTask 的环境只有令牌 sha256，别无其他：RunTask 请求会被 CloudTrail 原样记录，上游 env（B）不能进去。
+    // The RunTask environment holds only the token sha256, nothing else: CloudTrail records RunTask requests verbatim, so the upstream env (B) stays out.
+    expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256"]);
     expect(environment.find((e) => e.name === "SANDPIPE_EXEC_TOKEN_SHA256")?.value ?? "").toMatch(/^[0-9a-f]{64}$/);
     // 明文令牌不进任务环境：服务只认 sha256（拿任务 env 里的值当期望值起的服务），下面的 exec 全靠 Authorization 头里的明文才通得过。
     // The plaintext token never enters the task env: the service was started with the env's value as the expected sha256, so the exec calls below pass
@@ -269,6 +270,11 @@ describe("ecsSandbox（E1c，#497）", () => {
     expect(r.exitCode).toBe(5);
     expect(r.stdout).toBe("one\ntwo\n");
     expect(r.stderr).toBe("");
+    // 上游 env 随每次 /exec 请求体发给执行服务（任务环境里没有 B，见上），命令里看得到。 / The upstream env rides each /exec request body to
+    // the exec service (B is absent from the task env, see above) and is visible to the command.
+    const withEnv = await handle.exec('printf "%s" "$B"');
+    expect(withEnv.stdout).toBe("2\n");
+    expect(withEnv.exitCode).toBe(0);
 
     const src = mkdtempSync(join(tmpdir(), "ecs-copyin-src-"));
     mkdirSync(join(src, "nested"));
