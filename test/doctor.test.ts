@@ -14,7 +14,7 @@ import { buildImageArgs, containerfileHash, IMAGE_LABEL } from "../src/lifecycle
 import { installFiles, installGlobalSkill } from "../src/onboard.ts";
 import { VERSION } from "../src/version.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
-import { trySh } from "../src/shell.ts";
+import { trySh, type TryResult } from "../src/shell.ts";
 import { nodeRepo, pythonRepo } from "./fixtures.ts";
 
 /** runner 给 podman info 的 GraphRoot 假路径。 / The fake GraphRoot path the runner returns for podman info. */
@@ -966,6 +966,204 @@ describe("diagnose：运行策略", () => {
     // pythonRepo 不写 .sandcastle/.env：全集是 Claude 两键加 forge 的 GH_TOKEN
     expect(check(checks, "Run policy credentials gate")).toMatchObject({ level: "ok", detail: UNIVERSE });
     expect(check(checks, "Run policy credentials review")).toMatchObject({ level: "ok", detail: "none" });
+  });
+});
+
+// #511：配了带 ecs 标记的沙箱（ecsSandbox 挂的形状）时 doctor 的「ECS 沙箱」一组：栈、权限、配额、本机容器工具，
+// 都走宿主机的 aws CLI（按 #499 的决定不加 SDK 依赖）。aws 用不了时整组只出一行 fail。
+// #511: the "ECS sandbox" group doctor runs when the sandbox carries the ecs marker (the shape ecsSandbox attaches):
+// stack, permissions, quota and the local container tooling, all via the host's aws CLI (no SDK dependency, per the
+// decision on #499). When aws itself is unusable the group emits a single fail row.
+describe("diagnose：ECS 沙箱", () => {
+  /** describe-stacks --output json 的完整回显（Outputs 四个键都在）。 / A complete describe-stacks --output json answer (all four output keys present). */
+  const STACK = JSON.stringify({
+    Stacks: [
+      {
+        Outputs: [
+          { OutputKey: "ClusterArn", OutputValue: "arn:aws:ecs:ap-southeast-2:1:cluster/sandbox" },
+          { OutputKey: "TaskSecurityGroupId", OutputValue: "sg-1" },
+          { OutputKey: "SubnetIds", OutputValue: "subnet-a,subnet-b" },
+          { OutputKey: "ControllerPolicyArn", OutputValue: "arn:aws:iam::1:policy/sandpipe-controller" },
+        ],
+      },
+    ],
+  });
+  /** 有权限时 DescribeTasks 对假任务的回显（任务不存在，返回 failures、命令本身成功）。 / DescribeTasks's answer for the fake task when allowed (nonexistent task → failures, the command itself succeeds). */
+  const TASKS = JSON.stringify({ failures: [{ arn: "arn:aws:ecs:ap-southeast-2:1:task/sandbox/00000000000000000000000000000000", reason: "MISSING" }] });
+  /** 权限探针该用的假任务 ARN：ClusterArn 的 :cluster/ 换 :task/ 再接 32 个 0（ControllerPolicy 限定 task/<集群>/*，别的 ARN 会误报 AccessDenied）。 / The fake task ARN the permission probe should use: the ClusterArn's :cluster/ becomes :task/ plus 32 zeros (the ControllerPolicy scopes task/<cluster>/*; any other ARN would falsely read as AccessDenied). */
+  const FAKE_TASK = "arn:aws:ecs:ap-southeast-2:1:task/sandbox/00000000000000000000000000000000";
+
+  /**
+   * 按子命令注入 aws 结果（键是 "cloudformation describe-stacks" 这样的前两个词，--version 恒可用）、podman / docker
+   * --version 用 container（默认 podman 可用），其余转给原 runner；awsCalls 记下每次 aws 调用的参数，没注入的子命令
+   * 返回失败，避免落到 trySh 真跑。
+   * Injects aws results per subcommand (the key is the first two words, e.g. "cloudformation describe-stacks"; --version
+   * always works), answers podman / docker --version with container (podman works by default) and delegates the rest to the
+   * original runner; awsCalls records every aws call's args, and an uninjected subcommand fails rather than falling through to a real trySh.
+   */
+  const ecsRunner = (aws: Record<string, TryResult>, container: TryResult = { ok: true, out: "podman version 5.0.0\n" }) => {
+    const awsCalls: string[][] = [];
+    const run: Runner = (cmd, args) => {
+      if (cmd === "aws") {
+        awsCalls.push(args);
+        if (args[0] === "--version") return { ok: true, out: "aws-cli/2.17.0 Python/3.12" };
+        return aws[`${args[0]} ${args[1] ?? ""}`] ?? { ok: false, out: `没料到的 aws ${args.join(" ")}` };
+      }
+      if ((cmd === "podman" || cmd === "docker") && args[0] === "--version") return container;
+      return runner({ image: true })(cmd, args);
+    };
+    return { run, awsCalls };
+  };
+
+  /** 给配置挂上带 ecs 标记的沙箱工厂（不真调 ecsSandbox，形状同 #510 的用例）。 / Attaches a sandbox factory carrying the ecs marker (ecsSandbox isn't really called; the shape matches #510's case). */
+  const withEcs = (root: string, ecs = '{ stack: "s", region: "ap-southeast-2", cpuUnits: 2048, memoryMiB: 4096 }') =>
+    withConfig(root, `sandbox: Object.assign(() => ({}) as never, { ecs: ${ecs} })`);
+
+  it("栈缺失：fail，fix 指向部署文档；解析不了 Outputs 也 fail", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const { run } = ecsRunner({ "cloudformation describe-stacks": { ok: false, out: "Stack [s] does not exist\nmore" } });
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "ECS 沙箱 栈")).toMatchObject({
+      level: "fail",
+      detail: expect.stringContaining("不存在"),
+      fix: expect.stringContaining("ECS sandbox (deployment)"),
+    });
+    // 没拿到 ClusterArn，权限探针不跑 / No ClusterArn, so the permission probe doesn't run
+    expect(check(checks, "ECS 沙箱 权限")).toBeUndefined();
+    // describe-stacks 成功但输出不是合法 JSON：也 fail
+    // describe-stacks succeeds but the output isn't valid JSON: fail too
+    const other = readyRepo();
+    withEcs(other);
+    const broken = ecsRunner({ "cloudformation describe-stacks": { ok: true, out: "<Output>" } });
+    const again = await diagnose({ cwd: other, env: {}, run: broken.run, forge: fakeGh(allLabels, []) });
+    expect(check(again, "ECS 沙箱 栈")).toMatchObject({ level: "fail", detail: expect.stringContaining("解析不了") });
+  });
+
+  it("Outputs 缺键：fail，detail 列出缺的键名", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const out = JSON.stringify({ Stacks: [{ Outputs: [{ OutputKey: "ClusterArn", OutputValue: "arn:aws:ecs:ap-southeast-2:1:cluster/sandbox" }] }] });
+    const { run } = ecsRunner({ "cloudformation describe-stacks": { ok: true, out } });
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    const c = check(checks, "ECS 沙箱 栈");
+    expect(c).toMatchObject({ level: "fail", fix: expect.stringContaining("ECS sandbox (deployment)") });
+    expect(c?.detail).toContain("TaskSecurityGroupId");
+    expect(c?.detail).toContain("SubnetIds");
+  });
+
+  it("DescribeTasks 被拒：fail，fix 写挂 ControllerPolicyArn 的策略", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const { run } = ecsRunner({
+      "cloudformation describe-stacks": { ok: true, out: STACK },
+      "ecs describe-tasks": { ok: false, out: "An error occurred (AccessDeniedException) when calling the DescribeTasks operation: User is not authorized to perform: ecs:DescribeTasks" },
+    });
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "ECS 沙箱 权限")).toMatchObject({
+      level: "fail",
+      fix: expect.stringContaining("ControllerPolicyArn"),
+    });
+  });
+
+  it("配额不够（2 vCPU、maxParallel 2、cpu 2048 要 4）：fail，fix 给申请命令和 --desired-value 4", async () => {
+    const root = readyRepo();
+    // onboard 生成的配置自带 maxParallel: 1（后写的会覆盖插进去的），改成 2 才凑出「配额 2、要 4」的场景
+    // The onboarded config carries maxParallel: 1 (later keys override inserted ones); change it to 2 to build the "quota 2, needed 4" scenario
+    const config = join(root, ".sandcastle/sandcastle.config.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace("maxParallel: 1,", "maxParallel: 2,"));
+    withEcs(root);
+    const { run } = ecsRunner({
+      "cloudformation describe-stacks": { ok: true, out: STACK },
+      "ecs describe-tasks": { ok: true, out: TASKS },
+      "service-quotas get-service-quota": { ok: true, out: "2.0\n" },
+    });
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    const c = check(checks, "ECS 沙箱 配额");
+    expect(c).toMatchObject({ level: "fail", detail: expect.stringContaining("4 vCPU") });
+    expect(c?.fix).toContain("request-service-quota-increase");
+    expect(c?.fix).toContain("--desired-value 4");
+  });
+
+  it("配额查不了：warn；任务定义没有 CPU 值也算不出需要值，warn 且不查", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const { run } = ecsRunner({
+      "cloudformation describe-stacks": { ok: true, out: STACK },
+      "ecs describe-tasks": { ok: true, out: TASKS },
+      "service-quotas get-service-quota": { ok: false, out: "An error occurred (AccessDeniedException) when calling the GetServiceQuota operation" },
+    });
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "ECS 沙箱 配额")).toMatchObject({ level: "warn", detail: expect.stringContaining("查不了") });
+    // cpuUnits 缺了：直接 warn，一次 service-quotas 都不调；region 不配时命令也不带 --region
+    // cpuUnits missing: warn right away without a single service-quotas call; with no region configured the commands carry no --region either
+    const other = readyRepo();
+    withEcs(other, '{ stack: "s" }');
+    const noCpu = ecsRunner({ "cloudformation describe-stacks": { ok: true, out: STACK }, "ecs describe-tasks": { ok: true, out: TASKS } });
+    const again = await diagnose({ cwd: other, env: {}, run: noCpu.run, forge: fakeGh(allLabels, []) });
+    expect(check(again, "ECS 沙箱 配额")).toMatchObject({ level: "warn", detail: expect.stringContaining("算不出") });
+    expect(noCpu.awsCalls.some((a) => a[0] === "service-quotas")).toBe(false);
+    for (const args of noCpu.awsCalls) expect(args).not.toContain("--region");
+  });
+
+  it("podman、docker 都没有：fail", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const { run } = ecsRunner(
+      { "cloudformation describe-stacks": { ok: true, out: STACK }, "ecs describe-tasks": { ok: true, out: TASKS }, "service-quotas get-service-quota": { ok: true, out: "6.0\n" } },
+      { ok: false, out: "command not found: docker" },
+    );
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "ECS 沙箱 容器工具")).toMatchObject({ level: "fail", fix: expect.stringContaining("podman") });
+  });
+
+  it("全部正常：整组 ok，aws 命令带 region、权限探针用派生的假任务 ARN", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const { run, awsCalls } = ecsRunner({
+      "cloudformation describe-stacks": { ok: true, out: STACK },
+      "ecs describe-tasks": { ok: true, out: TASKS },
+      "service-quotas get-service-quota": { ok: true, out: "6.0\n" },
+    });
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(checks.filter((c) => c.name.startsWith("ECS 沙箱")).map((c) => [c.name, c.level])).toEqual([
+      ["ECS 沙箱 栈", "ok"],
+      ["ECS 沙箱 权限", "ok"],
+      ["ECS 沙箱 配额", "ok"],
+      ["ECS 沙箱 容器工具", "ok"],
+    ]);
+    // 除 --version 外每条 aws 命令都带配了的 region / Every aws command but --version carries the configured region
+    for (const args of awsCalls.filter((a) => a[0] !== "--version")) expect(args).toContain("ap-southeast-2");
+    const describeTasks = awsCalls.find((a) => a[0] === "ecs")!;
+    expect(describeTasks).toContain(FAKE_TASK);
+    expect(describeTasks).toContain("arn:aws:ecs:ap-southeast-2:1:cluster/sandbox");
+  });
+
+  it("aws 用不了：整组只出一行 fail，修法同产物 S3 镜像", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const run: Runner = (cmd, args) => (cmd === "aws" ? { ok: false, out: "command not found: aws\nmore" } : runner({ image: true })(cmd, args));
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(checks.filter((c) => c.name.startsWith("ECS 沙箱"))).toEqual([
+      { name: "ECS 沙箱", level: "fail", detail: "aws 用不了：command not found: aws", fix: "装 AWS CLI（aws）并配好它的凭据" },
+    ]);
+  });
+
+  it("没配 ECS：没有这组行，一次 aws 都不跑", async () => {
+    const root = readyRepo();
+    const { run, awsCalls } = ecsRunner({});
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(checks.some((c) => c.name.startsWith("ECS 沙箱"))).toBe(false);
+    expect(awsCalls).toEqual([]);
+  });
+
+  it("英文文案：行名和文案都是英文（aws 用不了）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    withEcs(root);
+    const run: Runner = (cmd, args) => (cmd === "aws" ? { ok: false, out: "command not found: aws" } : runner({ image: true })(cmd, args));
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    expect(check(checks, "ECS sandbox")).toMatchObject({ level: "fail", detail: "aws isn't usable: command not found: aws" });
   });
 });
 
