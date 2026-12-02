@@ -113,6 +113,8 @@ export type EcsSandboxOptions = {
   assignPublicIp?: boolean;
   /** 从 RunTask 到执行服务 /health 通的总超时（秒），默认 300。 / The total timeout (seconds) from RunTask to the exec service answering /health, default 300. */
   readyTimeoutS?: number;
+  /** 用 Fargate Spot 容量，默认 false（按需 FARGATE，ADR 0015「计费方式」）：为真时 RunTask 改走 FARGATE_SPOT 容量提供者策略、不发 launchType；任务被 Spot 回收时按「沙箱被外部终止」处理——不算 agent 失败、不占普通临时错误的重试次数（lifecycle.ts 单独最多重跑 SPOT_RERUN_LIMIT 次）。已知缺口：任务里还没同步回宿主机的提交会丢（#516）。 / Run on Fargate Spot capacity, default false (on-demand FARGATE, ADR 0015 "billing"): when true, RunTask uses a FARGATE_SPOT capacity-provider strategy and sends no launchType; a Spot reclaim is treated as the sandbox being terminated from outside — not an agent failure, and it never eats the ordinary transient retries (lifecycle.ts reruns at most SPOT_RERUN_LIMIT times on its own count). Known gap: commits not yet synced back from the task are lost (#516). */
+  spot?: boolean;
 };
 
 // 真 SDK 的类型没装（可选依赖），本地只声明用到的最小形状。
@@ -122,6 +124,7 @@ export type RunTaskInput = {
   cluster?: string;
   taskDefinition?: string;
   launchType?: string;
+  capacityProviderStrategy?: { capacityProvider: string; weight?: number }[];
   count?: number;
   networkConfiguration?: { awsvpcConfiguration?: { subnets?: string[]; securityGroups?: string[]; assignPublicIp?: string } };
   overrides?: { containerOverrides?: { name?: string; environment?: { name: string; value: string }[] }[] };
@@ -195,6 +198,10 @@ export type EcsSandboxDeps = {
   endpoint?: (ip: string) => string;
   /** 轮询间隔毫秒，默认 1000。 / The poll interval in milliseconds, default 1000. */
   pollMs?: number;
+  /** Spot 回收确认（exec 断开后的 DescribeTasks 轮询）的间隔毫秒，默认 2000。 / The interval of the Spot-reclaim confirmation (the DescribeTasks poll after /exec severs), in milliseconds, default 2000. */
+  spotPollMs?: number;
+  /** Spot 回收确认的轮询总时长毫秒，默认 30000；到上限还没等到 stopCode 就按原错误抛出。 / The total budget of the Spot-reclaim confirmation poll, in milliseconds, default 30000; past it with no stopCode the original error is thrown. */
+  spotPollBudgetMs?: number;
   /** 任务里的工作目录，只给测试用（指到临时目录，免得在宿主机上真去建它），默认 /home/agent/workspace。 / The workdir inside the task, for tests only (points at a temp dir so the host never actually creates it), default /home/agent/workspace. */
   workdir?: string;
 };
@@ -203,11 +210,26 @@ type StackSummary = { Outputs?: { OutputKey?: string; OutputValue?: string }[] }
 type TaskSummary = {
   taskArn?: string;
   lastStatus?: string;
+  desiredStatus?: string;
   stoppedReason?: string;
+  stopCode?: string;
   containers?: { reason?: string }[];
   attachments?: { details?: { name?: string; value?: string }[] }[];
   tags?: { key?: string; value?: string }[];
 };
+
+/** Spot 回收停止的文案特征（stoppedReason 里，AWS 的说法不止一种）。 / The wording marks of a Spot-reclaim stop (in stoppedReason; AWS phrases it more than one way). */
+const SPOT_STOPPED_REASON = /SpotInterruption|Spot Task was interrupted/i;
+/** 任务是不是因 Fargate Spot 回收停止（E4，#501）：stopCode 是 SpotInterruption，或 stoppedReason 带 Spot 中断文案。 / Whether the task stopped because Fargate Spot reclaimed it (E4, #501): stopCode SpotInterruption, or a stoppedReason carrying the Spot-interruption wording. */
+const spotStopped = (task: TaskSummary): boolean =>
+  task.stopCode === "SpotInterruption" || SPOT_STOPPED_REASON.test(task.stoppedReason ?? "");
+/**
+ * 回收标记行：lifecycle.ts 的 spotReclaimedLine 按这段文案认（那边另留一份正则，标记文案是两个模块间的稳定契约）。
+ * The reclaim marker line: lifecycle.ts's spotReclaimedLine matches this wording (it keeps its own copy of the regex; the
+ * marker wording is a stable contract between the two modules).
+ */
+const spotReclaimedMark = () =>
+  t("[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）", "[sandpipe] Fargate Spot reclaimed the sandbox task (SpotInterruption)");
 
 /**
  * 建 ECS 沙箱 provider 工厂（配置里 `sandbox: await ecsSandbox(opts)`）。async 是因为要先加载两个 AWS SDK 模块、读栈 Outputs、
@@ -239,6 +261,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const ecs = deps.ecs ?? new ecsMod.ECSClient(region ? { region } : {});
   const cfn = deps.cfn ?? new cfnMod.CloudFormationClient(region ? { region } : {});
   const pollMs = deps.pollMs ?? 1000;
+  const spotPollMs = deps.spotPollMs ?? 2000;
+  const spotPollBudgetMs = deps.spotPollBudgetMs ?? 30_000;
   const workdir = deps.workdir ?? WORKTREE;
   const root = deps.root ?? process.cwd();
   const repo = repoLabel(root);
@@ -397,7 +421,13 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           new ecsMod.RunTaskCommand({
             cluster,
             taskDefinition,
-            launchType: "FARGATE",
+            // Spot 为真时不放 launchType 键（与 capacityProviderStrategy 互斥，undefined 也会被 SDK 当成传了），改走 FARGATE_SPOT 容量提供者策略；
+            // 为假时完全不变（launchType FARGATE，无策略）。/ With spot true the launchType key is absent (mutually
+            // exclusive with capacityProviderStrategy, and undefined would still count as sent) and a FARGATE_SPOT
+            // capacity-provider strategy rides instead; with spot false nothing changes (launchType FARGATE, no strategy).
+            ...(o.spot
+              ? { capacityProviderStrategy: [{ capacityProvider: "FARGATE_SPOT", weight: 1 }] }
+              : { launchType: "FARGATE" }),
             count: 1,
             networkConfiguration: {
               awsvpcConfiguration: { subnets, securityGroups: [securityGroup], assignPublicIp: o.assignPublicIp === false ? "DISABLED" : "ENABLED" },
@@ -487,12 +517,13 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             const task = d.tasks?.[0];
             if (task?.lastStatus === "STOPPED") {
               const containers = (task.containers ?? []).map((c) => c.reason).filter(Boolean).join("; ");
-              throw new Error(
-                t(
-                  `ECS 任务 STOPPED：${task.stoppedReason ?? "没给原因"}${containers ? `（容器：${containers}）` : ""}`,
-                  `The ECS task STOPPED: ${task.stoppedReason ?? "no reason"}${containers ? ` (containers: ${containers})` : ""}`,
-                ),
+              const head = t(
+                `ECS 任务 STOPPED：${task.stoppedReason ?? "没给原因"}${containers ? `（容器：${containers}）` : ""}`,
+                `The ECS task STOPPED: ${task.stoppedReason ?? "no reason"}${containers ? ` (containers: ${containers})` : ""}`,
               );
+              // Spot 回收（E4，#501）在错误里另起一行加标记行：lifecycle 的 spotReclaimedLine 认它、整步重跑。
+              // A Spot reclaim (E4, #501) appends the marker on its own line for lifecycle's spotReclaimedLine to read and rerun the step.
+              throw new Error(spotStopped(task) ? `${head}\n${spotReclaimedMark()}` : head);
             }
             if (task?.lastStatus === "RUNNING") {
               ip = task.attachments?.flatMap((a) => a.details ?? []).find((x) => x.name === "privateIPv4Address")?.value;
@@ -539,7 +570,37 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           sandboxId: taskArn,
           // 执行服务不分流，stdout 放全部输出、stderr 空串。 / The exec service doesn't split streams: stdout carries everything, stderr stays empty.
           exec: (command: string, execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string } = {}) =>
-            execOnServer(command, execOpts).then((r) => ({ ...r, stderr: "" })),
+            execOnServer(command, execOpts)
+              .then((r) => ({ ...r, stderr: "" }))
+              // Spot 回收（E4，#501）时任务直接消失：/exec 断开或没等到退出码。stopCode 在 DescribeTasks 里要过几秒才
+              // 出现（任务先走 DEPROVISIONING），所以短暂轮询而不是只问一次：只要 stopCode 是 SpotInterruption 就判回收
+              // （不要求 lastStatus 已是 STOPPED）；desiredStatus 已是 STOPPED 却不是 Spot 停的、轮询到上限也没等到
+              // stopCode、或 DescribeTasks 自己失败，都原样抛原错误（fail-safe）。是回收就换成「原错误首行 + 回收标记行」
+              // 的新错误（retryTransient / classifyFailure 认标记行）。
+              // On a Spot reclaim (E4, #501) the task just vanishes: /exec severs or never sends the exit code. stopCode
+              // takes a few seconds to show up in DescribeTasks (the task passes through DEPROVISIONING first), so poll
+              // briefly instead of asking once: stopCode SpotInterruption alone counts as a reclaim (lastStatus need not be
+              // STOPPED yet); a desiredStatus of STOPPED without a Spot stop, the budget running out with no stopCode, or a
+              // failed DescribeTasks all rethrow the original error (fail-safe). A reclaim swaps in a new error (original
+              // first line + the reclaim marker line) that retryTransient / classifyFailure recognize.
+              .catch(async (err: unknown) => {
+                // 只有 Spot 任务会被回收，按需任务出错立刻抛原错误。 / Only Spot tasks get reclaimed; an on-demand task's error is rethrown at once.
+                if (!o.spot) throw err;
+                const until = Date.now() + spotPollBudgetMs;
+                for (;;) {
+                  let task: TaskSummary | undefined;
+                  try {
+                    const d = (await ecs.send(new ecsMod.DescribeTasksCommand({ cluster, tasks: [taskArn] }))) as { tasks?: TaskSummary[] };
+                    task = d.tasks?.[0];
+                  } catch {
+                    throw err;
+                  }
+                  if (task?.stopCode === "SpotInterruption") throw new Error(`${String(err).split("\n")[0]}\n${spotReclaimedMark()}`);
+                  if (task?.desiredStatus === "STOPPED") throw err;
+                  if (Date.now() >= until) throw err;
+                  await sleepUntil(Date.now() + spotPollMs);
+                }
+              }),
           copyIn: async (hostPath: string, sandboxPath: string) => {
             const route = statSync(hostPath).isDirectory() ? "tar" : "file";
             const init: RequestInit = { method: "PUT", headers: auth };

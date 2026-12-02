@@ -151,6 +151,7 @@ import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailur
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
+import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
 import { quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
@@ -911,12 +912,19 @@ type ListedIssue = ForgeIssue;
 // scoping; any control process may handle them.
 const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
-  forge
-    .listOpenIssues(include)
-    // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
-    // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
-    .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
-    .filter((issue) => listedInScope(SCOPE, issue, include, REPO_WIDE_LABELS));
+  closedThisRun.filterOpen(
+    forge
+      .listOpenIssues(include)
+      // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
+      // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
+      .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
+      .filter((issue) => listedInScope(SCOPE, issue, include, REPO_WIDE_LABELS)),
+    // 本次运行里已合并 / 已认定关闭的票不再出现（#519）：`closes #n` 异步关票时 forge 列表有滞后，plan 的
+    // candidates、toPrep、resume-merging / newlySplit 的列票都经过这里，一处生效。
+    // Tickets merged / confirmed closed during this run drop out here (#519): the forge's listing lags while `closes #n`
+    // closes asynchronously; plan's candidates, toPrep and the resume-merging / newlySplit listings all flow through
+    // here, so one filter covers them all.
+  );
 
 /** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
@@ -1200,6 +1208,14 @@ async function cleanupClosedIssues() {
   for (const branch of new Set([...remoteBranches, ...localBranches])) {
     const id = branch.match(branchOf)![1]!;
     if (!issueClosed(id)) continue;
+    // 清理这一步认定票已关了，同一轮的 plan 却还可能列它（forge 列表 / 搜索索引滞后，#519）：记进集合后
+    // listIssues 就不再返回它，打断「同一轮先清理、又开工」的循环。issueClosed 查询出错按「没关」走 continue，
+    // 不会误记。
+    // This pass's cleanup has confirmed the ticket closed, yet the same pass's plan may still list it (the forge's
+    // listing / search index lags, #519): noting it makes listIssues drop it, breaking the "cleanup first, then start
+    // it again in the same pass" loop. An issueClosed lookup error counts as "not closed" and continues, so it is never
+    // noted by mistake.
+    closedThisRun.note(id);
     const pr = attempt(() => forge.findPr(branch, "merged"));
     if (!pr.ok || !pr.value) continue;
     const removed: string[] = [];
@@ -2961,6 +2977,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // A human already merged this ticket's PR or closed it during the run: no push, PR or labels; the local branch is kept for reference.
   if (issueClosed(issue.id)) {
     console.log(t(`  ⏭ #${issue.id} 已被关闭（运行期间有人合并了 PR 或关了票），跳过落地`, `  ⏭ #${issue.id} was closed (someone merged the PR or closed it during the run); skipping landing`));
+    // 票确认已关（#519）：记进集合，forge 列表滞后时本轮之后的调度也不再选中它。
+    // The ticket is confirmed closed (#519): note it, so later passes in this run don't pick it while the forge's listing lags.
+    closedThisRun.note(issue.id);
     return;
   }
   if (outcome.status === "rejected") {
@@ -3120,6 +3139,10 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
         `  ⏭ #${issue.id}: PR #${opened.id} on branch ${issue.branch} is already merged; not refiling a PR and skipping landing`,
       ),
     );
+    // PR 已合并是和 finishMerge 同一的事实（#519）：记进集合，票被重开、人又去掉 stuck 时也先别让本次运行再选它。
+    // A merged PR is the same fact as finishMerge's (#519): note it, so a reopened ticket whose stuck a human removed
+    // isn't picked again by this run either.
+    closedThisRun.note(issue.id);
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: opened.id, state: "merged" } });
     // 票还开着、分支上的 PR 却已合并（票被重开，或 PR 合进了别的分支没关票）：打 stuck 停下等人，免得 plan() 下一轮
@@ -3340,6 +3363,23 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   trySh("git", ["branch", "-D", issue.branch]);
   console.log(t(`  ✓ #${issue.id} 已合并（PR #${pr}）`, `  ✓ #${issue.id} merged (PR #${pr})`));
   noteMerged(tier);
+  // 合并成功就记进集合（#519）：`closes #n` 异步关票时 forge 列表有滞后，不记的话下一轮调度又把刚合并的票
+  // 开工一次（白占一个空位、白跑一次 implement——票分支已删，会话只能落到「没有改动」）。记录不看 issueState
+  // 的查询结果：合并成功本身就是要记的事实。
+  // Note the ticket on merge success (#519): the forge's listing lags while `closes #n` closes asynchronously; without
+  // this the next pass starts the just-merged ticket again (a wasted slot and implement session — its branch is gone,
+  // so the session can only end with "no changes"). The note ignores issueState's result: the merge itself is the fact.
+  closedThisRun.note(issue.id);
+  // 不再只依赖 forge 的 `closes` 关键字：合并后主动关票，先查已关就不调（GitLab 的 closeIssue 先评论再关，
+  // 已关闭时会多留一条评论）。关不上只警告、绝不抛——这里抛了会让已合并的票走失败出口被打 stuck。
+  // Don't rely on the forge's `closes` keyword alone: close the ticket proactively after the merge, checking first so
+  // it isn't called when already closed (GitLab's closeIssue comments before closing and would leave an extra comment).
+  // A failure only warns and never throws — throwing here would send the already-merged ticket down the failure exit
+  // and get it stuck.
+  const closedIssue = closeAfterMerge(forge, issue.id, M.mergedClosed(`#${pr}`));
+  if (closedIssue.warn !== undefined) {
+    console.warn(t(`  ⚠ #${issue.id} 关票失败：`, `  ⚠ #${issue.id}: closing the issue failed: `) + closedIssue.warn.slice(0, 200));
+  }
   // 合并成功记进本地 merges.jsonl（#395）：merged24h 从这里算；rebase 后的合并也走这条尾路，不漏记。追加失败只警告。
   // Record the successful merge in local merges.jsonl (#395): merged24h is derived from it; merges after a rebase flow
   // through this same tail, so they aren't missed. An append failure only warns.
@@ -3995,6 +4035,20 @@ const prepTried = new Map<number, string>();
  * the ending lists them and notes the retry instead of claiming "All done".
  */
 const prepErrored = new Set<number>();
+
+/**
+ * 本次运行里已合并 / 已认定关闭的票号（#519）：`closes #n` 异步关票时 forge 列表有滞后，不记的话刚合并的
+ * 票下一轮调度又被开工（白占一个空位、白跑一次 implement），同一轮的清理也修「知道票关了、plan 还列它」的
+ * 循环。模块级、活过多轮调度，不能放进 issueStates（每轮开头 clear）。只在内存、不落盘（ADR 0009）；只管
+ * 本进程，别的控制进程靠 forge 状态兜底（ADR 0014）。逻辑在 src/closed-this-run.ts（有测试）。
+ * Ticket numbers merged / confirmed closed during this run (#519): the forge's listing lags while `closes #n` closes
+ * asynchronously; without this the just-merged ticket gets started again by the next pass (a wasted slot and implement
+ * session), and the same-pass cleanup fixes the loop where cleanup knows a ticket is closed while plan still lists it.
+ * Module-level so it survives every scheduling pass; it can't live in issueStates (cleared at the top of each pass).
+ * Memory-only (ADR 0009) and per-process (ADR 0014): other control processes fall back to forge state. The logic lives
+ * in src/closed-this-run.ts (tested there).
+ */
+const closedThisRun = createClosedThisRun();
 
 /**
  * prep 撞限额的通知这次进程里发过没有：`prepLimitedUntil` 是 schedule() 的局部变量、每轮从 undefined 开始，
