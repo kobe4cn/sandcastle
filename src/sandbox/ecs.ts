@@ -222,12 +222,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         if (!taskArn) throw new Error(t("RunTask 没返回任务", "RunTask returned no task"));
         const auth = { authorization: `Bearer ${token}` };
         const deadline = Date.now() + (o.readyTimeoutS ?? 300) * 1000;
-        const overdue = async (why: string): Promise<never> => {
-          // 没就绪的任务停掉再抛，不留计费的僵尸。 / Stop the unready task before throwing; no billable zombie left behind.
-          await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: not ready in time" })).then(
-            () => undefined,
-            () => undefined,
-          );
+        const overdue = (why: string): never => {
           throw new Error(
             t(
               `ECS 任务 ${taskArn} 在 ${o.readyTimeoutS ?? 300} 秒内没就绪（${why}），已停止`,
@@ -235,45 +230,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             ),
           );
         };
-
-        // 等任务 RUNNING、拿私有 IP（控制进程和任务同 VPC，只走私有地址，ADR 0015「网络位置」）。
-        // Wait for RUNNING and the private IP (control process and task share the VPC; private address only, ADR 0015 "network position").
-        let ip: string | undefined;
-        let why = "";
-        for (;;) {
-          const d = (await ecs.send(new ecsMod.DescribeTasksCommand({ cluster, tasks: [taskArn] }))) as { tasks?: TaskSummary[] };
-          const task = d.tasks?.[0];
-          if (task?.lastStatus === "STOPPED") {
-            const containers = (task.containers ?? []).map((c) => c.reason).filter(Boolean).join("; ");
-            throw new Error(
-              t(
-                `ECS 任务 STOPPED：${task.stoppedReason ?? "没给原因"}${containers ? `（容器：${containers}）` : ""}`,
-                `The ECS task STOPPED: ${task.stoppedReason ?? "no reason"}${containers ? ` (containers: ${containers})` : ""}`,
-              ),
-            );
-          }
-          if (task?.lastStatus === "RUNNING") {
-            ip = task.attachments?.flatMap((a) => a.details ?? []).find((x) => x.name === "privateIPv4Address")?.value;
-            if (ip) break;
-            why = t("RUNNING 但还没有 privateIPv4Address", "RUNNING but no privateIPv4Address yet");
-          } else {
-            why = `lastStatus=${task?.lastStatus ?? "?"}`;
-          }
-          if (Date.now() >= deadline) await overdue(why);
-          await sleepUntil(Date.now() + pollMs);
-        }
-        const base = endpointOf(ip);
-        for (;;) {
-          try {
-            const res = await fetch(`${base}/health`, { headers: auth });
-            if (res.status === 200) break;
-            why = t(`/health 返回 ${res.status}`, `/health answered ${res.status}`);
-          } catch (e) {
-            why = t(`/health 连不上（${String(e)}）`, `/health unreachable (${String(e)})`);
-          }
-          if (Date.now() >= deadline) await overdue(why);
-          await sleepUntil(Date.now() + pollMs);
-        }
+        let base = "";
 
         // NDJSON 流式读 /exec：自己按 \n 切行（分块会断在行中间），{"line":…} 回调 onLine 并攒进 stdout，{"exit":…} 收尾。
         // Stream /exec's NDJSON: split on \n ourselves (chunks break mid-line); {"line":…} feeds onLine and accumulates stdout, {"exit":…} closes.
@@ -318,7 +275,55 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           return { stdout, exitCode };
         };
 
-        await execOnServer(`mkdir -p ${WORKTREE}`);
+        // RunTask 之后任务已在计费：就绪流程（轮询 RUNNING、/health、建工作目录）任何一步失败都先停任务再抛原错误，不留僵尸。
+        // The task bills from RunTask on: if any readiness step (polling RUNNING, /health, the workdir) fails, stop it and rethrow; no zombie left behind.
+        try {
+          // 等任务 RUNNING、拿私有 IP（控制进程和任务同 VPC，只走私有地址，ADR 0015「网络位置」）。
+          // Wait for RUNNING and the private IP (control process and task share the VPC; private address only, ADR 0015 "network position").
+          let ip: string | undefined;
+          let why = "";
+          for (;;) {
+            const d = (await ecs.send(new ecsMod.DescribeTasksCommand({ cluster, tasks: [taskArn] }))) as { tasks?: TaskSummary[] };
+            const task = d.tasks?.[0];
+            if (task?.lastStatus === "STOPPED") {
+              const containers = (task.containers ?? []).map((c) => c.reason).filter(Boolean).join("; ");
+              throw new Error(
+                t(
+                  `ECS 任务 STOPPED：${task.stoppedReason ?? "没给原因"}${containers ? `（容器：${containers}）` : ""}`,
+                  `The ECS task STOPPED: ${task.stoppedReason ?? "no reason"}${containers ? ` (containers: ${containers})` : ""}`,
+                ),
+              );
+            }
+            if (task?.lastStatus === "RUNNING") {
+              ip = task.attachments?.flatMap((a) => a.details ?? []).find((x) => x.name === "privateIPv4Address")?.value;
+              if (ip) break;
+              why = t("RUNNING 但还没有 privateIPv4Address", "RUNNING but no privateIPv4Address yet");
+            } else {
+              why = `lastStatus=${task?.lastStatus ?? "?"}`;
+            }
+            if (Date.now() >= deadline) overdue(why);
+            await sleepUntil(Date.now() + pollMs);
+          }
+          base = endpointOf(ip);
+          for (;;) {
+            try {
+              const res = await fetch(`${base}/health`, { headers: auth });
+              if (res.status === 200) break;
+              why = t(`/health 返回 ${res.status}`, `/health answered ${res.status}`);
+            } catch (e) {
+              why = t(`/health 连不上（${String(e)}）`, `/health unreachable (${String(e)})`);
+            }
+            if (Date.now() >= deadline) overdue(why);
+            await sleepUntil(Date.now() + pollMs);
+          }
+          await execOnServer(`mkdir -p ${WORKTREE}`);
+        } catch (e) {
+          await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: not ready" })).then(
+            () => undefined,
+            () => undefined,
+          );
+          throw e;
+        }
         return {
           worktreePath: WORKTREE,
           sandboxId: taskArn,

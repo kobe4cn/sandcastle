@@ -317,6 +317,19 @@ describe("ecsSandbox（E1c，#497）", () => {
     const provider = factory({});
     await expect(provider.create({ env: {} })).rejects.toThrow("没就绪");
     expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
+    // 超时只停一次。 / A timeout stops the task exactly once.
+    expect(calls.filter((c) => c.name === "StopTaskCommand")).toHaveLength(1);
+  });
+
+  it("RunTask 之后 DescribeTasks 抛异常时 create 带原错误拒绝，并停掉已启动的任务", async () => {
+    const { factory, calls } = await makeFactory({
+      runTask: () => ({ tasks: [{ taskArn: ARN }] }),
+      describeTasks: () => {
+        throw new Error("Throttling");
+      },
+    });
+    await expect(factory({}).create({ env: {} })).rejects.toThrow("Throttling");
+    expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
   });
 
   it("reapOrphans 翻页列 RUNNING 任务，只停本仓库其他运行的，停失败的不计数", async () => {
