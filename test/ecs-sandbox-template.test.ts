@@ -1,0 +1,170 @@
+// ECS 沙箱 CloudFormation 模板的静态检查：不连 AWS，只解析 YAML 断言资源形状与最小权限（#495）。
+// Static checks for the ECS sandbox CloudFormation template: parses the YAML locally and asserts resource shapes and least-privilege policies, with no AWS access (#495).
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import type { CollectionTag, ScalarTag } from "yaml";
+
+// CloudFormation 短标签解析成长标签对象：!Ref x → { Ref: "x" }，其余 !Tag v → { "Fn::Tag": v }（序列值收 items）。
+// Parse CloudFormation short-form tags into long-form objects: !Ref x → { Ref: "x" }, any other !Tag v → { "Fn::Tag": v } (sequences yield items).
+const scalarTag = (name: string): ScalarTag => ({
+  tag: `!${name}`,
+  resolve: (value: string) => (name === "Ref" ? { Ref: value } : { [`Fn::${name}`]: value }),
+});
+const seqTag = (name: string): CollectionTag => ({
+  tag: `!${name}`,
+  collection: "seq",
+  resolve: (value: { items: unknown[] }) => ({ [`Fn::${name}`]: value.items }),
+});
+const customTags = [
+  ...["Ref", "GetAtt", "Sub", "Base64", "ImportValue", "FindInMap", "GetAZs"].map(scalarTag),
+  ...["Join", "Select", "Split", "If", "Equals", "And", "Or", "Not", "Cidr"].map(seqTag),
+];
+
+interface Resource {
+  Type: string;
+  Properties: Record<string, unknown>;
+}
+interface Template {
+  Parameters: Record<string, { Type?: string; Default?: unknown }>;
+  Resources: Record<string, Resource>;
+  Outputs: Record<string, { Value: unknown }>;
+}
+const template = parse(readFileSync(new URL("../deploy/aws/ecs-sandbox.yaml", import.meta.url), "utf8"), {
+  customTags,
+}) as Template;
+const props = (name: string): Record<string, unknown> => template.Resources[name]!.Properties;
+
+/** 一条语句的 Action 展平成字符串数组 / Flatten a statement's Action into a string array */
+const actionsOf = (statement: Record<string, unknown>): string[] => {
+  const a = statement.Action;
+  return typeof a === "string" ? [a] : Array.isArray(a) ? a.map(String) : [];
+};
+const policyStatements = (): Record<string, unknown>[] =>
+  (props("ControllerPolicy").PolicyDocument as { Statement: Record<string, unknown>[] }).Statement;
+
+describe("ECS 沙箱 CloudFormation 模板", () => {
+  it("参数与资源类型齐全", () => {
+    expect(template.Parameters.VpcId?.Type).toBe("AWS::EC2::VPC::Id");
+    expect(template.Parameters.SubnetIds?.Type).toBe("List<AWS::EC2::Subnet::Id>");
+    expect(template.Parameters.LogRetentionDays?.Type).toBe("Number");
+    expect(template.Parameters.LogRetentionDays?.Default).toBe(7);
+    const expected: Record<string, string> = {
+      Cluster: "AWS::ECS::Cluster",
+      Repository: "AWS::ECR::Repository",
+      LogGroup: "AWS::Logs::LogGroup",
+      ControllerSecurityGroup: "AWS::EC2::SecurityGroup",
+      TaskSecurityGroup: "AWS::EC2::SecurityGroup",
+      ExecutionRole: "AWS::IAM::Role",
+      ControllerPolicy: "AWS::IAM::ManagedPolicy",
+    };
+    for (const [name, type] of Object.entries(expected)) expect(template.Resources[name]?.Type).toBe(type);
+    expect(Object.keys(template.Resources).sort()).toEqual(Object.keys(expected).sort());
+  });
+
+  it("任务安全组入站只有一条：控制进程安全组的 TCP 7000；出站全开", () => {
+    const ingress = props("TaskSecurityGroup").SecurityGroupIngress as Record<string, unknown>[];
+    expect(ingress).toHaveLength(1);
+    expect(ingress[0]).toMatchObject({
+      IpProtocol: "tcp",
+      FromPort: 7000,
+      ToPort: 7000,
+      SourceSecurityGroupId: { Ref: "ControllerSecurityGroup" },
+    });
+    const egress = props("TaskSecurityGroup").SecurityGroupEgress as Record<string, unknown>[];
+    expect(egress).toHaveLength(1);
+    expect(egress[0]).toMatchObject({ IpProtocol: "-1", CidrIp: "0.0.0.0/0" });
+  });
+
+  it("控制进程安全组没有入站规则", () => {
+    expect(props("ControllerSecurityGroup").SecurityGroupIngress).toBeUndefined();
+  });
+
+  it("执行角色信任 ecs-tasks 并挂 AmazonECSTaskExecutionRolePolicy", () => {
+    const role = props("ExecutionRole");
+    const trust = role.AssumeRolePolicyDocument as { Statement: Record<string, unknown>[] };
+    expect(trust.Statement[0]).toMatchObject({
+      Effect: "Allow",
+      Action: ["sts:AssumeRole"],
+      Principal: { Service: "ecs-tasks.amazonaws.com" },
+    });
+    expect(role.ManagedPolicyArns).toEqual([
+      { "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy" },
+    ]);
+  });
+
+  it("控制进程策略动作齐全且没有通配（动作不是 \"*\"、也不是 ecs:* 这类服务通配）", () => {
+    const all = policyStatements().flatMap(actionsOf);
+    expect(all.length).toBeGreaterThan(0);
+    for (const action of all) expect(action.includes("*"), action).toBe(false);
+    expect(all).toEqual(
+      expect.arrayContaining([
+        "ecs:RunTask",
+        "ecs:StopTask",
+        "ecs:DescribeTasks",
+        "ecs:ListTasks",
+        "ecs:TagResource",
+        "ecs:RegisterTaskDefinition",
+        "ecs:DescribeTaskDefinition",
+        "iam:PassRole",
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "cloudformation:DescribeStacks",
+      ]),
+    );
+  });
+
+  it("iam:PassRole 只限执行角色、ECR 推镜像只限本镜像库、DescribeStacks 只限本栈", () => {
+    const byAction = (action: string) =>
+      policyStatements().find((s) => actionsOf(s).includes(action)) as Record<string, unknown>;
+    expect(byAction("iam:PassRole").Resource).toEqual({ "Fn::GetAtt": "ExecutionRole.Arn" });
+    expect(byAction("ecr:PutImage").Resource).toEqual({ "Fn::GetAtt": "Repository.Arn" });
+    expect(byAction("cloudformation:DescribeStacks").Resource).toEqual({ Ref: "AWS::StackId" });
+  });
+
+  it("ECR 生命周期只保留最近 10 个镜像", () => {
+    const lifecycle = props("Repository").LifecyclePolicy as { LifecyclePolicyText: string };
+    const policy = JSON.parse(lifecycle.LifecyclePolicyText) as {
+      rules: { selection: { countType: string; countNumber: number }; action: { type: string } }[];
+    };
+    expect(policy.rules).toHaveLength(1);
+    expect(policy.rules[0]).toMatchObject({
+      selection: { countType: "imageCountMoreThan", countNumber: 10 },
+      action: { type: "expire" },
+    });
+  });
+
+  it("支持 Tags 的资源都打 sandpipe=ecs-sandbox", () => {
+    const taggedTypes = [
+      "AWS::ECS::Cluster",
+      "AWS::ECR::Repository",
+      "AWS::Logs::LogGroup",
+      "AWS::EC2::SecurityGroup",
+      "AWS::IAM::Role",
+    ];
+    for (const [name, resource] of Object.entries(template.Resources)) {
+      if (!taggedTypes.includes(resource.Type)) continue;
+      expect(resource.Properties.Tags, name).toContainEqual({ Key: "sandpipe", Value: "ecs-sandbox" });
+    }
+  });
+
+  it("Outputs 八项齐全", () => {
+    expect(Object.keys(template.Outputs).sort()).toEqual(
+      [
+        "ClusterArn",
+        "RepositoryUri",
+        "TaskSecurityGroupId",
+        "ControllerSecurityGroupId",
+        "ExecutionRoleArn",
+        "LogGroupName",
+        "SubnetIds",
+        "ControllerPolicyArn",
+      ].sort(),
+    );
+  });
+});

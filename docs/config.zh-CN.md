@@ -203,6 +203,31 @@ WantedBy=default.target
 </plist>
 ```
 
+## ECS 沙箱（部署）
+
+ECS 沙箱在用户自己的 AWS 账号里、每张票一个 Fargate 任务地跑（ADR 0015）。它需要的全部资源——ECS 集群、ECR 镜像库（只保留最近 10 个镜像）、CloudWatch 日志组、两个安全组、任务执行角色、控制进程的最小权限托管策略——由一次 CloudFormation 部署创建。模板在本仓库里（不随 npm 包发布）：从仓库的检出版部署。
+
+```sh
+aws cloudformation deploy --template-file deploy/aws/ecs-sandbox.yaml --stack-name sandpipe-ecs-sandbox \
+  --parameter-overrides VpcId=vpc-0123456789abcdef0 SubnetIds=subnet-0aaa1111,subnet-0bbb2222 \
+  --capabilities CAPABILITY_IAM
+```
+
+`VpcId` 是任务所在的 VPC（控制进程的 EC2 必须在同一个 VPC），`SubnetIds` 是任务放的子网——第一版用公有子网：任务带公网 IP、出站不限——`LogRetentionDays`（默认 7）是日志组的保留天数。创建出来的资源都带 `sandpipe=ecs-sandbox` 标签。栈的输出用 `aws cloudformation describe-stacks --stack-name sandpipe-ecs-sandbox --query 'Stacks[0].Outputs'` 读：
+
+- `ClusterArn`、`RepositoryUri`、`TaskSecurityGroupId`、`ExecutionRoleArn`、`LogGroupName`、`SubnetIds`——沙箱配置要填的值。
+- `ControllerSecurityGroupId`——把这个安全组挂到控制进程的 EC2 实例上（任务安全组只放行来自它的 TCP 7000）。
+- `ControllerPolicyArn`——把这个策略挂到控制进程的实例角色上。
+
+要全部删掉，先清空 ECR 镜像库（镜像库不空时栈删不掉），再删栈：
+
+```sh
+aws ecr list-images --repository-name sandpipe-ecs-sandbox \
+  | jq -R 'fromjson? | .imageIds[] | "imageDigest=\(.imageDigest)"' \
+  | xargs --no-run-if-empty aws ecr batch-delete-image --repository-name sandpipe-ecs-sandbox --image-ids
+aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
+```
+
 ## 迁移与回滚
 
 控制进程换机器（Mac 和 Linux 主机互换），或回退到旧版本时，按下面的顺序做。业务进度以票上的标记为准，本地状态只是加速恢复（ADR 0009）。
