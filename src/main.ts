@@ -102,10 +102,10 @@ import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush
 import { configDir, loadProject } from "./profile.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
-  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, RUN_LOCK_FILE, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
+  fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
-import { LEASE_HEARTBEAT_MS, leaseResource } from "./lease.ts";
+import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
@@ -4296,30 +4296,14 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
 // Before starting: run lock → podman check → orphan container cleanup; the Ctrl-C notice (baseline too, since it also creates sandboxes)
 // ---------------------------------------------------------------------------
 // 同一仓库同时只跑一个 sandpipe：两个进程会抢同一张票、同一个 worktree，清孤儿容器也会删掉对方正在用的。
-// 锁文件里是一份租约（S10a，#278）：pid、host、进程启动时间。上次被 SIGKILL 留下的锁 pid 已死、直接接管；
-// pid 活着但启动时间对不上（PID 被别的进程复用）也接管；pid 活着且是同一进程、或租约在另一台机器上就不接管。
+// 锁文件里是一份租约（S10a，#278）：pid、host、本机标识、进程启动时间。上次被 SIGKILL 留下的锁 pid 已死、直接接管；
+// pid 活着但启动时间对不上（PID 被别的进程复用）也接管；pid 活着且是同一进程、或租约在另一台机器上就不接管——
+// 同一台机器按本机标识判断（#483）：先比稳定的 machineId，缺了才比 hostname，hostname 变了不再挡本机死锁的接管。
 // Only one sandpipe per repository at a time: two processes would fight over the same tickets and worktrees, and orphan cleanup would remove the other's live containers.
-// The lock file holds a lease (S10a, #278): pid, host, process start time. A lock left by a SIGKILLed run has a dead pid and is taken over; a live pid whose start time no longer matches (the pid was reused by another process) is taken over too; a live pid that is still the same process, or a lease on another machine, is never taken over.
+// The lock file holds a lease (S10a, #278): pid, host, machine identity, process start time. A lock left by a SIGKILLed run has a dead pid and is taken over; a live pid whose start time no longer matches (the pid was reused by another process) is taken over too; a live pid that is still the same process, or a lease on another machine, is never taken over —
+// same-machine is decided by the machine identity (#483): the stable machineId first, hostname only when it's missing, so a changed hostname no longer blocks taking over this machine's own dead lock.
 const runLock = acquireRunLock(runLockPath(process.cwd()));
-if (!runLock.ok) {
-  const h = runLock.holder;
-  let zhDesc = "";
-  let enDesc = "";
-  if (h !== undefined) {
-    zhDesc = `，host ${h.host}`;
-    enDesc = `, host ${h.host}`;
-    if (h.startedAt !== "") {
-      zhDesc += `，那次运行启动于 ${h.startedAt}`;
-      enDesc += `, that run started at ${h.startedAt}`;
-    }
-  }
-  throw new Error(
-    t(
-      `这个仓库里已经有一个 sandpipe 在跑（pid ${runLock.pid}${zhDesc}）。等它结束或停掉它再运行；确认没有在跑的话删掉 ${RUN_LOCK_FILE}`,
-      `Another sandpipe is already running in this repository (pid ${runLock.pid}${enDesc}). Wait for it to finish or stop it; if you're sure none is running, delete ${RUN_LOCK_FILE}`,
-    ),
-  );
-}
+if (!runLock.ok) throw new Error(lockHeldMessage(runLock.holder, runLock.pid));
 process.on("exit", runLock.release);
 // 托管沙箱的孤儿回收（S13，#216）：provider 工厂带 reapOrphans（daytonaSandbox）时，拿到运行锁后先删本仓库其他运行留下的远端沙箱——
 // 宿主机崩溃或断网时它们可能还在跑旧会话，删掉才不会和这次的会话并行。失败只告警。

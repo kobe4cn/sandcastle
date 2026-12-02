@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { leaseOwner, leaseValid, procStartTime, readLease, refreshHeartbeat, writeLease, type Lease } from "../src/lease.ts";
+import { leaseOwner, leaseValid, lockHeldMessage, machineId, procStartTime, readLease, refreshHeartbeat, writeLease, type Lease } from "../src/lease.ts";
+import { setTermLanguage } from "../src/term.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sandpipe-lease-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -61,17 +62,93 @@ describe("readLease", () => {
     const l = readLease('{"pid":5,"startedAt":"t"}', "here");
     expect(l?.host).toBe("");
   });
+
+  it("machineId：非空串读回；空串、缺席（旧锁）、别的类型都按没有（#483）", () => {
+    expect(readLease('{"pid":5,"host":"here","machineId":"m1","startedAt":"t","heartbeatAt":"t"}', "here")?.machineId).toBe("m1");
+    expect(readLease('{"pid":5,"host":"here","machineId":"","startedAt":"t","heartbeatAt":"t"}', "here")?.machineId).toBeUndefined();
+    expect(readLease('{"pid":5,"host":"here","startedAt":"t","heartbeatAt":"t"}', "here")?.machineId).toBeUndefined();
+    expect(readLease('{"pid":5,"host":"here","machineId":7,"startedAt":"t","heartbeatAt":"t"}', "here")?.machineId).toBeUndefined();
+  });
+});
+
+describe("machineId (#483)", () => {
+  // 读文件注入：按路径查表，查不到抛错（当文件不存在），不碰宿主机。 / The read injection: a path table, a miss throws (counts as no file) — the host machine is never touched.
+  const readFrom = (files: Record<string, string>) => (p: string): string => {
+    const v = files[p];
+    if (v === undefined) throw new Error("ENOENT");
+    return v;
+  };
+
+  it("/etc/machine-id 有值：trim 后直接用，不再碰 dbus 路径和 ioreg", () => {
+    const runs: Array<[string, string[]]> = [];
+    const id = machineId((cmd, args) => {
+      runs.push([cmd, args]);
+      return { ok: true, out: "" };
+    }, readFrom({ "/etc/machine-id": " abc123 \n" }));
+    expect(id).toBe("abc123");
+    expect(runs).toEqual([]);
+  });
+
+  it("/etc/machine-id 缺或空：/var/lib/dbus/machine-id 补位，空文件当缺失", () => {
+    expect(machineId(() => ({ ok: false, out: "" }), readFrom({ "/var/lib/dbus/machine-id": "dbus-id" }))).toBe("dbus-id");
+    expect(machineId(() => ({ ok: true, out: '  "IOPlatformUUID" = "UUID-1"\n' }), readFrom({ "/etc/machine-id": "  \n", "/var/lib/dbus/machine-id": " \n" }))).toBe("UUID-1");
+  });
+
+  it("machine-id 文件都没有（macOS）：ioreg 取 IOPlatformUUID", () => {
+    const runs: Array<[string, string[]]> = [];
+    const id = machineId((cmd, args) => {
+      runs.push([cmd, args]);
+      return { ok: true, out: '+-o IOPlatformExpertDevice\n    "IOPlatformUUID" = "DE30AF98-1234"\n' };
+    }, readFrom({}));
+    expect(id).toBe("DE30AF98-1234");
+    expect(runs).toEqual([["ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]]]);
+  });
+
+  it("全失败（ioreg 报错、输出没有 UUID、只有空白）：undefined", () => {
+    expect(machineId(() => ({ ok: false, out: "ioreg: not available" }), readFrom({}))).toBeUndefined();
+    expect(machineId(() => ({ ok: true, out: "+-o IOPlatformExpertDevice\n" }), readFrom({}))).toBeUndefined();
+    expect(machineId(() => ({ ok: true, out: "  \n" }), readFrom({}))).toBeUndefined();
+  });
 });
 
 describe("leaseValid", () => {
-  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined } = {}) => ({
+  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; machineId?: () => string | undefined } = {}) => ({
     hostname: () => "here",
     alive: over.alive ?? (() => true),
     procStart: over.procStart ?? (() => "111"),
+    machineId: over.machineId ?? (() => undefined),
   });
 
   it("host 不是本机：一律有效，pid 在本机死了也不接管", () => {
     expect(leaseValid(lease({ host: "other" }), deps({ alive: () => false }))).toBe(true);
+  });
+
+  it("hostname 变了（macOS）但本机标识相同、pid 已死：无效，可接管（#483）", () => {
+    expect(leaseValid(lease({ host: "KevindeMacBook-Pro.local", machineId: "m1" }), deps({ machineId: () => "m1", alive: () => false }))).toBe(false);
+  });
+
+  it("hostname 变了但本机标识相同、pid 活着且 procStart 相同：有效（仍是同一进程）（#483）", () => {
+    expect(leaseValid(lease({ host: "Mac", machineId: "m1" }), deps({ machineId: () => "m1" }))).toBe(true);
+  });
+
+  it("本机标识不同：别的机器，一律有效——hostname 相同也一样、pid 死了也不接管（#483）", () => {
+    expect(leaseValid(lease({ machineId: "m2" }), deps({ machineId: () => "m1", alive: () => false }))).toBe(true);
+    expect(leaseValid(lease({ host: "other", machineId: "m2" }), deps({ machineId: () => "m1", alive: () => false }))).toBe(true);
+  });
+
+  it("旧锁没有 machineId、hostname 不同：一律有效，且不去取本机标识（#483）", () => {
+    let called = false;
+    const probe = (): string | undefined => {
+      called = true;
+      return "m1";
+    };
+    expect(leaseValid(lease({ host: "other", machineId: undefined }), deps({ machineId: probe, alive: () => false }))).toBe(true);
+    expect(called).toBe(false);
+  });
+
+  it("租约有 machineId 但本机取不到：退回比 hostname（#483）", () => {
+    expect(leaseValid(lease({ host: "here", machineId: "m1" }), deps({ machineId: () => undefined, alive: () => false }))).toBe(false);
+    expect(leaseValid(lease({ host: "other", machineId: "m1" }), deps({ machineId: () => undefined, alive: () => false }))).toBe(true);
   });
 
   it("同 host、pid 死了：无效，可接管", () => {
@@ -94,6 +171,39 @@ describe("leaseValid", () => {
   it("取不到 procStart（平台不支持）：同样退回只看 pid 活不活", () => {
     expect(leaseValid(lease(), deps({ procStart: () => undefined }))).toBe(true);
     expect(leaseValid(lease(), deps({ procStart: () => undefined, alive: () => false }))).toBe(false);
+  });
+});
+
+describe("lockHeldMessage (#483)", () => {
+  it("host 和本机不同、租约没有本机标识：末尾补一句「若确认是本机的旧锁，删掉 run.lock」", () => {
+    const msg = lockHeldMessage(lease({ host: "KevindeMacBook-Pro.local", startedAt: "2026-12-01T18:49:48.248Z" }), 94896, { hostname: () => "Mac" });
+    expect(msg).toContain("pid 94896");
+    expect(msg).toContain("host KevindeMacBook-Pro.local");
+    expect(msg).toContain("那次运行启动于 2026-12-01T18:49:48.248Z");
+    expect(msg).toContain("若确认是本机的旧锁（hostname 可能变过），删掉 .sandcastle/logs/run.lock");
+  });
+
+  it("租约带本机标识、或 host 就是本机：不补那句", () => {
+    expect(lockHeldMessage(lease({ host: "other", machineId: "m1" }), 1, { hostname: () => "here" })).not.toContain("旧锁");
+    expect(lockHeldMessage(lease({ host: "here" }), 1, { hostname: () => "here" })).not.toContain("旧锁");
+  });
+
+  it("没有持有者：只有 pid，不带 host 也不补那句", () => {
+    const msg = lockHeldMessage(undefined, 0);
+    expect(msg).toContain("pid 0");
+    expect(msg).not.toContain("host ");
+    expect(msg).not.toContain("旧锁");
+  });
+
+  it("英文文案：补的那句是英文", () => {
+    setTermLanguage("en", {});
+    try {
+      const msg = lockHeldMessage(lease({ host: "other" }), 9, { hostname: () => "here" });
+      expect(msg).toContain("Another sandpipe is already running");
+      expect(msg).toContain("If you're sure this is a stale lock from this machine (its hostname may have changed), delete .sandcastle/logs/run.lock");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 });
 

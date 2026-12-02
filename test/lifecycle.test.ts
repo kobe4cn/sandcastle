@@ -30,10 +30,11 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 beforeEach(() => setTermLanguage("zh", {}));
 
 describe("acquireRunLock", () => {
-  // 探测全注入：hostname 固定 here、procStart 固定 7、时钟从 tick 取，别碰真机器。 / All probes injected: hostname here, procStart 7, the clock from tick — no real machine touched.
-  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; tick?: number; sleepSync?: (ms: number) => void; mtimeMs?: (path: string) => number } = {}) => ({
+  // 探测全注入：hostname 固定 here、procStart 固定 7、时钟从 tick 取，别碰真机器；machineId 默认取不到（不读宿主机的 machine-id、不在 macOS 真调 ioreg）。 / All probes injected: hostname here, procStart 7, the clock from tick, machineId unavailable by default (no host machine-id read, no real ioreg on macOS) — no real machine touched.
+  const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; machineId?: () => string | undefined; tick?: number; sleepSync?: (ms: number) => void; mtimeMs?: (path: string) => number } = {}) => ({
     hostname: () => "here",
     procStart: over.procStart ?? (() => "7"),
+    machineId: over.machineId ?? (() => undefined),
     now: () => new Date(over.tick ?? 0),
     sleepSync: over.sleepSync,
     mtimeMs: over.mtimeMs,
@@ -48,6 +49,18 @@ describe("acquireRunLock", () => {
     if (lock.ok) expect(lock.lease.pid).toBe(111);
     if (lock.ok) lock.release();
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("注入 machineId 时写出的租约带本机标识；取不到时不带该字段（#483）", () => {
+    const path = join(dir, "id.lock");
+    const lock = acquireRunLock(path, 111, () => true, deps({ machineId: () => "m1" }));
+    expect(lock.ok).toBe(true);
+    expect(readBack(path)).toMatchObject({ pid: 111, host: "here", machineId: "m1" });
+    expect(readFileSync(path, "utf8")).toContain('"machineId":"m1"');
+    if (lock.ok) lock.release();
+    const bare = join(dir, "bare.lock");
+    acquireRunLock(bare, 112, () => true, deps());
+    expect(readFileSync(bare, "utf8")).not.toContain("machineId");
   });
 
   it("锁里的 pid 还活着：拿不到，返回对方 pid 和持有者", () => {

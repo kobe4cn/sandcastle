@@ -1,19 +1,25 @@
 // 控制进程租约（S10a，#278）：`.sandcastle/logs/run.lock` 从「只有 pid」升级成一份租约——pid、host、
 // 进程启动时间（procStart）、拿锁时间、最近心跳。有效性判断防两类错误接管：PID 重用（pid 活着但已经是
-// 别的进程）和另一台机器上的控制进程（多机调度是非目标，一律不接管，fail-closed）。heartbeatAt 只作展示
-// 和后续 gc 报告，永不作为接管依据——进程活着但卡住也不接管。旧格式（文件里只有一个 pid 数字）照旧能读，
-// 按「同 host、procStart 未知」处理。
+// 别的进程）和另一台机器上的控制进程（多机调度是非目标，一律不接管，fail-closed）。同一台机器的判定
+// （#483）先比稳定的本机标识（machineId：Linux 的 /etc/machine-id、macOS 的 IOPlatformUUID），任一边
+// 没有才退回比 hostname——macOS 的 hostname 会随网络 / 共享名变，只比它会把本机的死锁当成别的机器的。
+// heartbeatAt 只作展示和后续 gc 报告，永不作为接管依据——进程活着但卡住也不接管。旧格式（文件里只有
+// 一个 pid 数字）照旧能读，按「同 host、procStart 未知」处理。
 // 纯函数和带注入的函数放在这里（同 lifecycle.ts 的约定），main.ts 只接线。
 // The control-process lease (S10a, #278): `.sandcastle/logs/run.lock` is upgraded from a bare pid to a lease —
 // pid, host, process start time (procStart), acquisition time, latest heartbeat. Validity guards against two
 // wrong takeovers: PID reuse (the pid is alive but is another process now) and a control process on another
-// machine (multi-host scheduling is a non-goal; never taken over — fail-closed). heartbeatAt is display and
-// future-gc-report material only, never a takeover criterion — a live but stuck process isn't taken over either.
-// The old format (a bare pid number in the file) still reads, as "same host, unknown procStart".
+// machine (multi-host scheduling is a non-goal; never taken over — fail-closed). Whether two leases sit on the
+// same machine (#483) compares a stable machine identity first (machineId: Linux's /etc/machine-id, macOS's
+// IOPlatformUUID), falling back to hostname only when either side lacks it — macOS's hostname changes with the
+// network and sharing name, so hostname alone would read this machine's dead lock as another machine's.
+// heartbeatAt is display and future-gc-report material only, never a takeover criterion — a live but stuck process
+// isn't taken over either. The old format (a bare pid number in the file) still reads, as "same host, unknown procStart".
 // Pure and injectable functions live here (as in lifecycle.ts); main.ts only wires them up.
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { pidAlive, type Run } from "./lifecycle.ts";
+import { pidAlive, RUN_LOCK_FILE, type Run } from "./lifecycle.ts";
+import { t } from "./term.ts";
 import { trySh } from "./shell.ts";
 import { writeJsonAtomic } from "./delivery-state.ts";
 
@@ -26,6 +32,8 @@ export type Lease = {
   host: string;
   /** 持有进程的启动时间（Linux 是 /proc stat 第 22 字段的滴答数，macOS 是 ps 的 lstart 串）；取不到不带。 / The holder's start time (Linux: /proc stat field 22 in ticks; macOS: the ps lstart string); absent when unavailable. */
   procStart?: string;
+  /** 写锁机器的稳定标识（Linux 的 machine-id、macOS 的 IOPlatformUUID；取不到不带，旧锁也没有）——同机判断优先比它，缺了才比 hostname。 / The writing machine's stable identity (Linux's machine-id, macOS's IOPlatformUUID; absent when unavailable and on old leases) — the same-machine check compares it first, hostname only when it's missing. */
+  machineId?: string;
   startedAt: string;
   heartbeatAt: string;
 };
@@ -36,6 +44,8 @@ export type LeaseDeps = {
   alive?: (pid: number) => boolean;
   /** pid 的进程启动时间。 / A pid's process start time. */
   procStart?: (pid: number) => string | undefined;
+  /** 本机的稳定标识（machineId）。 / This machine's stable identity (machineId). */
+  machineId?: () => string | undefined;
   hostname?: () => string;
   now?: () => Date;
 };
@@ -70,6 +80,52 @@ export function procStartTime(pid: number, run: Run = trySh): string | undefined
   return r.ok && out !== "" ? out : undefined;
 }
 
+/** 默认的文件读取（真实机器）。 / The default file read (a real machine). */
+const readText = (p: string): string => readFileSync(p, "utf8");
+
+/** 默认注入的结果缓存：{ value } 只在第一次真正取过才有（undefined 的结果也缓存）。 / The default injections' cache: { value } exists only after the first real fetch (an undefined result is cached too). */
+let machineIdCache: { value: string | undefined } | undefined;
+
+const computeMachineId = (run: Run, read: (path: string) => string): string | undefined => {
+  for (const p of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+    try {
+      const v = read(p).trim();
+      if (v !== "") return v;
+    } catch {
+      // 没有这个文件（macOS 等）：看下一个来源。 / No such file (macOS etc.): try the next source.
+    }
+  }
+  const r = run("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], 10_000);
+  const uuid = /"IOPlatformUUID"\s*=\s*"([^"]*)"/.exec(r.out)?.[1]?.trim();
+  return r.ok && uuid !== undefined && uuid !== "" ? uuid : undefined;
+};
+
+/**
+ * 稳定的本机标识（#483）：依次读 `/etc/machine-id`、`/var/lib/dbus/machine-id`（Linux；macOS 没有），都没有
+ * 再跑 `ioreg -rd1 -c IOPlatformExpertDevice` 取 `"IOPlatformUUID" = "..."`（macOS）。trim 后非空才算，都取不到
+ * 返回 undefined（调用方退回比 hostname）。模块级缓存只用于默认注入的调用——ioreg 要几十毫秒，
+ * `acquireRunLock` 和 `leaseValid` 都会取；测试注入自己的 run / read 时不走缓存，也不会读到宿主机。
+ * 容器 / 克隆镜像的 machine-id 可能为空或多台共用：空值当缺失；共用时理论上会把别的机器的锁当成同机，但
+ * 接管还要求 pid 已死（或被复用）才发生，且运行锁只在各自机器的仓库目录里，影响有限。
+ * A stable machine identity (#483): read `/etc/machine-id`, then `/var/lib/dbus/machine-id` (Linux; absent on
+ * macOS); when both fail run `ioreg -rd1 -c IOPlatformExpertDevice` for `"IOPlatformUUID" = "..."` (macOS). Only
+ * non-empty-after-trim counts; when nothing works return undefined (callers fall back to hostname). The module-level
+ * cache applies only to calls with the default injections — ioreg takes tens of milliseconds and both
+ * `acquireRunLock` and `leaseValid` ask for it; tests injecting their own run / read bypass the cache and never
+ * touch the host machine. A container / cloned image's machine-id may be empty or shared by several machines: empty
+ * counts as missing; when shared, another machine's lock could in theory read as this machine's, but takeover still
+ * requires a dead (or reused) pid, and run locks live in each machine's own repo directory — the exposure is limited.
+ */
+export function machineId(run: Run = trySh, read: (path: string) => string = readText): string | undefined {
+  // 缓存只认默认注入（真实机器）；注入版每次现算，测试因此不受缓存影响。 / The cache covers only the default
+  // injections (a real machine); injected ones recompute, so tests are never affected by the cache.
+  if (run === trySh && read === readText) {
+    if (machineIdCache === undefined) machineIdCache = { value: computeMachineId(run, read) };
+    return machineIdCache.value;
+  }
+  return computeMachineId(run, read);
+}
+
 /**
  * 读锁文件内容成一份租约：新的 JSON 格式直接读；旧格式（文件里只有一个 pid 数字）按「同 host、procStart 未知」
  * 处理；解析不了（垃圾、pid 不是正整数）返回 null，调用方照旧按垃圾接管。JSON 里缺 host 记成空串——空串永不
@@ -96,6 +152,7 @@ export function readLease(content: string, localHost: string): Lease | null {
     pid: s.pid,
     host: str(s.host),
     procStart: typeof s.procStart === "string" && s.procStart !== "" ? s.procStart : undefined,
+    machineId: typeof s.machineId === "string" && s.machineId !== "" ? s.machineId : undefined,
     startedAt: str(s.startedAt),
     heartbeatAt: str(s.heartbeatAt),
   };
@@ -107,27 +164,88 @@ export function writeLease(path: string, lease: Lease): void {
 }
 
 /**
+ * 是不是同一台机器（#483）：租约带了本机标识（machineId）就先比它——两边都有时以它为准（相同即同机，
+ * hostname 变了也算；不同即别的机器，hostname 相同也算），任一边没有才退回比 hostname。macOS 的 hostname
+ * 会随网络 / 共享名变，只比 hostname 会把本机的死锁当成别的机器的而不接管。本机标识只在租约带 machineId
+ * 时才去取（ioreg 要几十毫秒），旧锁不多花这笔。
+ * Same machine or not (#483): when the lease carries a machine identity (machineId) compare that first — with it
+ * on both sides it decides (equal means the same machine even with a changed hostname; unequal means another
+ * machine even with an equal hostname); only when either side lacks it does the comparison fall back to hostname.
+ * macOS's hostname changes with the network and sharing name, so hostname alone would read this machine's dead lock
+ * as another machine's and never take it over. The local identity is fetched only when the lease has a machineId
+ * (ioreg takes tens of milliseconds); old leases never pay for it.
+ */
+export function sameMachine(lease: Lease, deps: LeaseDeps = {}): boolean {
+  if (lease.machineId !== undefined) {
+    const mine = (deps.machineId ?? machineId)();
+    // 两边都有 machineId 才比得出：以它为准，hostname 不再参与。 / Comparable only with a machineId on both
+    // sides: it decides and hostname drops out.
+    if (mine !== undefined) return lease.machineId === mine;
+  }
+  return lease.host === (deps.hostname?.() ?? hostname());
+}
+
+/**
  * 租约还有没有效（别人能不能接管走）：
- * - host 不是本机：一律有效。锁可能来自另一台机器（共享盘），多机调度是非目标，fail-closed 不接管。
- * - 同 host：pid 死了，或 pid 活着但进程启动时间和租约里记的不同（PID 被复用）→ 无效，可接管。
+ * - 不是本机（sameMachine：先比本机标识，缺了比 hostname）：一律有效。锁可能来自另一台机器（共享盘），
+ *   多机调度是非目标，fail-closed 不接管。
+ * - 同机：pid 死了，或 pid 活着但进程启动时间和租约里记的不同（PID 被复用）→ 无效，可接管。
  * - 取不到 procStart（平台不支持、读失败）或租约里没记：退回只看 pid 活不活（老行为）。
  * heartbeatAt 不参与判断。
  * Whether a lease still holds (whether someone else may take it over):
- * - A different host: always valid. The lock may have come from another machine (a shared disk); multi-host
- *   scheduling is a non-goal — fail-closed, never taken over.
- * - Same host: a dead pid, or a live pid whose process start time differs from the recorded one (PID reuse) →
+ * - Not this machine (sameMachine: the machine identity first, hostname when it's missing): always valid. The lock
+ *   may have come from another machine (a shared disk); multi-host scheduling is a non-goal — fail-closed, never
+ *   taken over.
+ * - Same machine: a dead pid, or a live pid whose process start time differs from the recorded one (PID reuse) →
  *   invalid, may be taken over.
  * - Without a procStart (unsupported platform, read failure, or not recorded): fall back to pid liveness alone
  *   (the old behavior).
  * heartbeatAt never counts.
  */
 export function leaseValid(lease: Lease, deps: LeaseDeps = {}): boolean {
-  if (lease.host !== (deps.hostname?.() ?? hostname())) return true;
+  if (!sameMachine(lease, deps)) return true;
   if (!(deps.alive ?? pidAlive)(lease.pid)) return false;
   const mine = (deps.procStart ?? procStartTime)(lease.pid);
   // 任一边没有 procStart 就比不了：退回 pid 判断（活着即有效）。 / Without a procStart on either side there's nothing to compare: pid liveness decides (alive means valid).
   if (lease.procStart === undefined || mine === undefined) return true;
   return lease.procStart === mine;
+}
+
+/**
+ * 拿不到运行锁时的报错文案（#483 起从 main.ts 抽成纯函数，中英文案都在这里测）：带持有者的 pid、host 和那次
+ * 运行的启动时间；持有者没有本机标识（旧锁）且 host 和本机 hostname 不同时，末尾补一句「若确认是本机的旧锁
+ * （hostname 可能变过），删掉 run.lock」——macOS 的 hostname 会变，这种情况没法自动判定同机，只能让人删。
+ * RUN_LOCK_FILE 从 lifecycle.ts 导入：lease.ts 和 lifecycle.ts 本就互相引用（pidAlive / leaseValid），这里只在
+ * 调用时取值，不引入新的求值顺序问题。
+ * The startup error when the run lock can't be taken (a pure function since #483, so both languages are tested
+ * here): the holder's pid, host and the run's start time; when the holder carries no machine identity (an old
+ * lease) and its host differs from this machine's hostname, a closing hint is appended — "if you're sure this is a
+ * stale lock from this machine (its hostname may have changed), delete run.lock": macOS hostnames change, and
+ * without a machine identity sameness can't be decided automatically, so a human deletes it. RUN_LOCK_FILE comes
+ * from lifecycle.ts: lease.ts and lifecycle.ts already import each other (pidAlive / leaseValid), and it's only
+ * read at call time, adding no evaluation-order trouble.
+ */
+export function lockHeldMessage(holder: Lease | undefined, pid: number, deps: LeaseDeps = {}): string {
+  let zhDesc = "";
+  let enDesc = "";
+  if (holder !== undefined) {
+    zhDesc = `，host ${holder.host}`;
+    enDesc = `, host ${holder.host}`;
+    if (holder.startedAt !== "") {
+      zhDesc += `，那次运行启动于 ${holder.startedAt}`;
+      enDesc += `, that run started at ${holder.startedAt}`;
+    }
+  }
+  // 只有「没有本机标识 + hostname 不同」才补删锁提示：带标识的锁能自动判定，同 hostname 的锁本来就能接管。 / The
+  // delete-lock hint only for "no machine identity + a different hostname": leases with an identity are decided
+  // automatically, same-hostname ones are already takeable.
+  const hint = holder !== undefined && holder.machineId === undefined && holder.host !== (deps.hostname?.() ?? hostname());
+  return t(
+    `这个仓库里已经有一个 sandpipe 在跑（pid ${pid}${zhDesc}）。等它结束或停掉它再运行；确认没有在跑的话删掉 ${RUN_LOCK_FILE}` +
+      (hint ? `。若确认是本机的旧锁（hostname 可能变过），删掉 ${RUN_LOCK_FILE}` : ""),
+    `Another sandpipe is already running in this repository (pid ${pid}${enDesc}). Wait for it to finish or stop it; if you're sure none is running, delete ${RUN_LOCK_FILE}` +
+      (hint ? `. If you're sure this is a stale lock from this machine (its hostname may have changed), delete ${RUN_LOCK_FILE}` : ""),
+  );
 }
 
 /**
