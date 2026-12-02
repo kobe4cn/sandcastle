@@ -25,7 +25,7 @@ import {
 } from "../src/sandbox/ecs.ts";
 import { derivedContainerfile, imageTag, type Exec } from "../src/sandbox/ecs-image.ts";
 import { repoLabel } from "../src/sandbox/daytona.ts";
-import { spotReclaimedLine } from "../src/lifecycle.ts";
+import { resourceLimitLine, spotReclaimedLine } from "../src/lifecycle.ts";
 import { adoptCheckpoint } from "../src/ticket-branch.ts";
 import { trySh } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -724,6 +724,74 @@ describe("ecsSandbox（E1c，#497）", () => {
     } finally {
       await new Promise((done) => server.close(done));
     }
+  });
+
+  // ---- exec 非零退出时的内存超限识别（#535）。 / Recognizing an OOM kill on a non-zero exec exit (#535). ----
+
+  // 假执行服务跑一条门槛命令：mkdir 回 exit 0，含 memory.events 的计数命令按 counters 回（第 n 次读），其余命令回 exit 1。
+  // 任务内存走 makeFactory 默认的任务定义（memory 4096）。默认 makeFactory 起的服务在宿主机上真执行，读到的是宿主机的
+  // cgroup，造不出「计数涨了」，所以要自建服务（同上面 mkdir cwd 用例的做法）。
+  // A fake exec service running one gate command: mkdir answers exit 0, the counters command (containing memory.events)
+  // answers per counters (the n-th read), every other command gets exit 1. The task memory comes from makeFactory's default
+  // task definition (memory 4096). The default makeFactory runs commands for real on the host, reading the host's cgroup — a
+  // rise can't be staged there — so this builds its own service (as the mkdir-cwd case above does).
+  async function gateExec(counters: (n: number) => string) {
+    let reads = 0;
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: unknown };
+        const cmd = typeof body.cmd === "string" ? body.cmd : "";
+        if (cmd.includes("mkdir")) res.end('{"exit":0}\n');
+        else if (cmd.includes("memory.events")) res.end(counters(++reads));
+        else res.end('{"exit":1}\n');
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory } = await makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }) }, { endpoint: (ip) => `http://${ip}:${port}` });
+      const handle = await factory({}).create({ env: {} });
+      const r = await handle.exec("gate");
+      await handle.close();
+      return r;
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  }
+
+  it("exec 非零退出且 oom_kill 计数上涨：stderr 带 [sandpipe] 资源超限行，内存写任务的 4096（验收标准 1）", async () => {
+    const r = await gateExec((n) => (n === 1 ? '{"line":"oom_kill 0"}\n{"exit":0}\n' : '{"line":"oom_kill 1"}\n{"exit":0}\n'));
+    expect(r.exitCode).toBe(1);
+    const line = resourceLimitLine(r.stderr);
+    expect(line).not.toBeNull();
+    expect(line).toContain("4096");
+    expect(line).toContain("runPolicy.resources.memoryMb");
+  });
+
+  it("计数没涨：stderr 仍是空串、退出码不变（验收标准 1）", async () => {
+    const r = await gateExec(() => '{"line":"oom_kill 0"}\n{"exit":0}\n');
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toBe("");
+  });
+
+  it("计数读不到（空输出）：stderr 仍是空串、退出码不变（验收标准 1）", async () => {
+    const r = await gateExec(() => '{"exit":0}\n');
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toBe("");
+  });
+
+  it("资源超限说明行的英文文案（#535）", async () => {
+    setTermLanguage("en", {});
+    const r = await gateExec((n) => (n === 1 ? '{"line":"oom_kill 0"}\n{"exit":0}\n' : '{"line":"oom_kill 1"}\n{"exit":0}\n'));
+    expect(r.stderr).toContain(
+      "[sandpipe] resource limit hit: memory exceeded its 4096 MiB limit and a process was OOM-killed (runPolicy.resources.memoryMb)",
+    );
   });
 
   // ---- Spot 回收前的 checkpoint（E4b，#516）。 / The pre-reclaim checkpoint (E4b, #516). ----

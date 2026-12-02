@@ -73,7 +73,7 @@ const HOME = "/home/agent";
 const UID = 1000;
 const GID = 1000;
 const TAIL_CHARS = 64 * 1024;
-const COUNTERS_CMD = "cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/pids.events 2>/dev/null";
+export const COUNTERS_CMD = "cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/pids.events 2>/dev/null";
 /** TERM 之后等多久再 KILL（秒）。 / How long to wait after TERM before KILL (seconds). */
 export const REAP_GRACE_S = 10;
 
