@@ -362,6 +362,50 @@ describe("门槛环境类错误", () => {
     const out = "✓ test/x.test.ts > 取含 ECONNREFUSED 的那一行 0ms\nError: connect ECONNREFUSED 127.0.0.1:5432\n";
     expect(gateEnvError(1, out)).toBe("Error: connect ECONNREFUSED 127.0.0.1:5432");
   });
+  it("vitest 失败报告之前被测代码打的连接报错日志不算（#514）", () => {
+    const out = [
+      "⚠ prep #471 撞上 podman 连接问题（Error: Cannot connect to Podman: ssh: handshake failed: EOF），跳过",
+      "stdout | connect ECONNREFUSED 127.0.0.1:5432（被测代码打的模拟日志）",
+      "⎯⎯⎯ Failed Tests 1 ⎯⎯⎯",
+      " FAIL  test/sandbox-ecs.test.ts > 缺 AWS SDK 时给出英文安装提示",
+      "AssertionError: expected '请先安装' to be 'install @aws-sdk/client-ecs'",
+      "",
+      " Tests  1 failed | 1901 passed",
+    ].join("\n");
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("vitest 失败报告里带 ECONNREFUSED：仍取报告里的那一行（#514）", () => {
+    const out = [
+      "⚠ prep 撞上 podman 连接问题（Error: Cannot connect to Podman: ssh: handshake failed: EOF）",
+      "⎯⎯⎯ Failed Tests 1 ⎯⎯⎯",
+      " FAIL  test/db.test.ts > 连库",
+      "Error: connect ECONNREFUSED 127.0.0.1:5432",
+    ].join("\n");
+    expect(gateEnvError(1, out)).toBe("Error: connect ECONNREFUSED 127.0.0.1:5432");
+  });
+  it("vitest 的 Failed Suites 排在 Failed Tests 前：取最早的标记（#514）", () => {
+    const out = [
+      "⎯⎯⎯ Failed Suites 1 ⎯⎯⎯",
+      " FAIL  test/db.setup.test.ts (1 test)",
+      "Error: connect ECONNREFUSED 127.0.0.1:5432",
+      "⎯⎯⎯ Failed Tests 1 ⎯⎯⎯",
+      "AssertionError: expected 2 to be 3",
+    ].join("\n");
+    expect(gateEnvError(1, out)).toBe("Error: connect ECONNREFUSED 127.0.0.1:5432");
+  });
+  it("jest 的 Summary of all failing tests 也是失败报告标记（#514）", () => {
+    const out = "console.error: Connection refused（被测代码打的模拟日志）\nSummary of all failing tests\nFAIL src/a.test.js\nAssertionError: expected 2 to be 3\n";
+    expect(gateEnvError(1, out)).toBeNull();
+  });
+  it("pytest 的 = FAILURES = 标记：之前的日志不算，报告里的算（#514）", () => {
+    const head = "tests/test_a.py::test_x Connection refused（被测代码打的模拟日志）\n================= FAILURES =================\n";
+    expect(gateEnvError(1, `${head}E   AssertionError: assert 2 == 3`)).toBeNull();
+    expect(gateEnvError(1, `${head}E   ConnectionRefusedError: [Errno 111] Connection refused`)).toBe("E   ConnectionRefusedError: [Errno 111] Connection refused");
+  });
+  it("go 的 --- FAIL 标记：之前的日志不算，标记行本身也不参与（#514）", () => {
+    expect(gateEnvError(1, "log: dial tcp 127.0.0.1:5432: connect ECONNREFUSED（被测代码打的模拟日志）\n--- FAIL: TestECONNREFUSED (0.00s)\n    x_test.go:12: expected 2, got 3\n")).toBeNull();
+    expect(gateEnvError(1, "log: connect ECONNREFUSED（被测代码打的模拟日志）\n    --- FAIL: TestMain/sub\n        x_test.go:12: expected 2, got 3\n")).toBeNull();
+  });
   it("自定义 envErrorPattern 也跳过通过行", () => {
     const out = "✓ test/x.test.ts > DB down is retried 0ms\nAssertionError: expected 2 to be 3\n";
     expect(gateEnvError(1, out, /DB down/)).toBeNull();
