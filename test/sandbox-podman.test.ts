@@ -241,18 +241,19 @@ describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）",
 });
 
 describe("limitedPodman 的 close（S11d，#285）", () => {
-  it("关沙箱时先删它的预览网关（--ignore，没开过预览也不报错），再删沙箱", async () => {
+  it("关沙箱时先删它的预览网关（--ignore，没开过预览也不报错），再删沙箱（带 -v 连匿名卷）", async () => {
     const co: BindMountCreateOptions = { hostRepoPath: "/h/repo", worktreePath: "/h/wt", mounts: [{ hostPath: "/h/wt", sandboxPath: "/home/agent/workspace" }], env: {} };
     const box = await (limitedPodman({}) as unknown as { create: (o: BindMountCreateOptions) => Promise<{ close: () => Promise<void> }> }).create(co);
     const name = podmanCalls.findLast((c) => c[0] === "run")![4]!;
     podmanCalls.length = 0;
     await box.close();
-    expect(podmanCalls).toEqual([["rm", "-f", "--ignore", `sandpipe-preview-${name.replace(/^sandcastle-/, "")}`], ["rm", "-f", name]]);
+    // 预览网关 --rm 起、没有卷，不带 -v；沙箱容器带 -v（#465）。 / The preview gateway runs --rm and has no volumes, so no -v; the sandbox itself goes with -v (#465).
+    expect(podmanCalls).toEqual([["rm", "-f", "--ignore", `sandpipe-preview-${name.replace(/^sandcastle-/, "")}`], ["rm", "-f", "-v", name]]);
   });
 });
 
 describe("trackContainer", () => {
-  it("登记的容器在进程 exit 时用 podman rm -f 删掉", async () => {
+  it("登记的容器在进程 exit 时用 podman rm -f -v 删掉（连匿名卷，#465）", async () => {
     // hookExit 的「已挂过」标记是模块级的：重新加载模块，保证这次的 process.once 被 spy 抓到。
     // hookExit's "already hooked" flag is module-level: reload the module so this process.once is the one the spy catches.
     vi.resetModules();
@@ -267,12 +268,12 @@ describe("trackContainer", () => {
       expect(handlers).toHaveLength(1);
       syncCalls.length = 0;
       handlers[0]!();
-      expect(syncCalls).toContainEqual(["rm", "-f", "sandpipe-svc-x"]);
+      expect(syncCalls).toContainEqual(["rm", "-f", "-v", "sandpipe-svc-x"]);
       // 沙箱容器连同预览网关一起删（S11d，#285）。 / A sandbox container goes with its preview gateway (S11d, #285).
       trackContainer("sandcastle-abc");
       syncCalls.length = 0;
       handlers[0]!();
-      expect(syncCalls).toContainEqual(["rm", "-f", "--ignore", "sandpipe-preview-abc", "sandcastle-abc"]);
+      expect(syncCalls).toContainEqual(["rm", "-f", "-v", "--ignore", "sandpipe-preview-abc", "sandcastle-abc"]);
     } finally {
       once.mockRestore();
     }

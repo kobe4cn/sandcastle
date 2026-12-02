@@ -3,6 +3,9 @@
 ## Unreleased
 
 - 从零接入的文档缺口补齐（#371 的反馈）：`GH_TOKEN` 的 token 类型写明白——仓库在个人账号下、bot 只是协作者时 fine-grained token 选不到这个仓库，要用 classic token（`repo` 范围），仓库在组织下才可以用 fine-grained（`templates/.sandcastle/.env.example` 和 README 中英同步，doctor 对 404 的修复提示也追加这句，`src/doctor.ts`）；onboard 结尾的「下一步」补两步：.env 那步点名 `<平台 token 键名>` 填 agent 账号的 token（`envStepHint` 加 tokenKey 参数），新增提交推送一步 `pushStepHint()`（排在 doctor --fix 之前，沙箱从 origin/main 建分支）；README 中英的 Requirements 写明 GitHub 用第二个账号当 bot 时要在 `sandcastle.config.ts` 设 `agentLogin`（closes #460）。
+- 沙箱模块删服务容器和沙箱容器连匿名卷一起删（#462）：`podman rm -f` 一律改为 `podman rm -f -v`——postgres / redis 官方镜像的 Dockerfile 都带 `VOLUME`，容器一起带出匿名卷，`rm` 不带 `-v` 时卷留在宿主机上，控制进程长期跑下来无名卷不断积累；覆盖共享服务（启动时删同名旧容器、进程退出钩子删登记的容器——共享 postgres / redis 正常就是在退出钩子里删的）、perTicket 每票实例（建租户失败时的回滚、交付结束的 `dropTenants`）和沙箱容器本身（退出钩子与 close），预览网关、出口代理本来没有卷、不涉及（`src/sandbox/services.ts` 三处 + `src/sandbox/podman.ts` 两处，`containerRmArgs` 统一 argv）；已经泄漏的旧卷不清理（匿名卷没标签，分不清是不是别的工具的），需要腾空间时先 `podman volume ls --filter dangling=true` 确认再 `podman volume prune`（closes #465）。
+- 命令行帮助 `--help` 里 `run` 的 `--scope` 说明补上 `assignee:` 写法（#370、#456）：原来只写 `label:<名字>`，现在中英两份（`src/cli.ts` 的 `help()`）都列出 `label:<标签名>`、`assignee:<登录名>`（推荐 `assignee:@me`）、多个用逗号分开表示「且」，并说明 `assignee:` 范围也接没指派人的票（先认领先做）、指派给别人的不碰；docs/config 此前已写，本次只补命令行帮助（README 中英两份都没有 `scope` 说明，不在本票范围）（closes #458）。
+- 依赖审计放行：node-tar 公告（GHSA-25mm-r35j-6hgm，受影响 `>=7.5.22 <8.0.0`，`UnpackSync` 遇到失败条目后同步解包永不结束）经 `@daytona/sdk > tar`（锁里 `tar@7.5.24`）带进锁里，挡住全部 PR 的 `pnpm audit`——不用 override 钉到 tar 8：tar 8 的 `create()` 不传 `file` 时返回 web `ReadableStream`、不再是 Node 流，daytona `ObjectStorage.uploadAsTar` 里的 `tar.create(...).pipe(...)` 会在 `Image.fromDockerfile` 建快照时运行时报错（本仓库测试用 fakeSdk，override 后测试照样绿，会掩盖问题）；改为在 `pnpm-workspace.yaml` 的 `auditConfig.ignoreGhsas` 单独放行这条公告（pnpm 10 / 12 都认，不改 `.github/workflows` 的 audit 步骤、不重新生成锁文件）——漏洞在 `UnpackSync` 同步解包，daytona 只用 `create` 打包、不走受影响的路径，可以放行；daytona 上游依赖改到 tar 8 后删掉这条 ignoreGhsas（closes #461）。
 
 ## 0.3.26
 
