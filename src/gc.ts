@@ -282,17 +282,17 @@ export async function gcPlan(root: string, deps: GcDeps = {}): Promise<GcCandida
 }
 
 /**
- * 按计划删（不重新扫描，保证和 dry-run 看到的一致），返回真删掉的 target：容器和服务容器走 `podman rm -f`
- * （失败不算删掉），文件 / 目录用 `rmSync(recursive, force)`——并发的主循环先删掉了也不抛。
+ * 按计划删（不重新扫描，保证和 dry-run 看到的一致），返回真删掉的 target：容器和服务容器走 `podman rm -f -v`
+ * （连匿名卷一起删，失败不算删掉），文件 / 目录用 `rmSync(recursive, force)`——并发的主循环先删掉了也不抛。
  * Remove per the plan (no rescan, matching exactly what dry-run listed), returning the targets actually removed:
- * containers and service containers go through `podman rm -f` (a failure doesn't count as removed), files /
+ * containers and service containers go through `podman rm -f -v` (anonymous volumes go too; a failure doesn't count as removed), files /
  * directories through `rmSync(recursive, force)` — silently surviving the case where a concurrent main loop removed them first.
  */
 export function applyPlan(root: string, plan: GcCandidate[], deps: GcDeps = {}): string[] {
   const removed: string[] = [];
   for (const c of plan) {
     if (c.kind === "container" || c.kind === "service") {
-      if ((deps.run ?? trySh)("podman", ["rm", "-f", c.target], 60_000).ok) removed.push(c.target);
+      if ((deps.run ?? trySh)("podman", ["rm", "-f", "-v", c.target], 60_000).ok) removed.push(c.target);
       continue;
     }
     rmSync(join(root, c.target), { recursive: true, force: true });
