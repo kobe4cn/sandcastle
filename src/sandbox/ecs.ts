@@ -243,8 +243,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         t(`栈 ${o.stack} 的 Outputs 缺 RepositoryUri（自动构建镜像需要它）`, `Stack ${o.stack}'s Outputs lack RepositoryUri (the automatic image build needs it)`),
       );
     }
-    // ECR 的 SDK 只在自动构建时才加载：给了 image + taskDefinition 的老配置不必装它。
-    // The ECR SDK loads only for the automatic build: an image + taskDefinition config doesn't need it installed.
+    // ECR 的 SDK 只在自动构建时才加载：给了 image 的配置不必装它。
+    // The ECR SDK loads only for the automatic build: a config giving image doesn't need it installed.
     const ecrMod = (deps.ecrSdk ?? (await import(ecrName).catch(() => {
       throw new Error(hint());
     }))) as EcrModule;
