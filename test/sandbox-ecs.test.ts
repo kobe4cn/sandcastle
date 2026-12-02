@@ -713,9 +713,25 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
     expect(build.args[build.args.indexOf("-t") + 1]).toBe(`${REPO_URI}:${tag}`);
   });
 
+  it("只给 image 不给 taskDefinition：不查 ECR 不构建，用这个镜像自动注册任务定义，RunTask 用族名、容器名 sandbox", async () => {
+    const image = `${REPO_URI}:mytag`;
+    const { factory, calls, execCalls } = await makeFactory({}, { sandbox: { image, taskDefinition: undefined, region: "ap-southeast-2" } });
+    const handle = await factory({}).create({ env: {} });
+    await handle.close();
+    expect(calls.filter((c) => c.name === "BatchGetImageCommand")).toHaveLength(0);
+    expect(execCalls.filter((c) => c.args[0] === "build" || c.args[0] === "push")).toEqual([]);
+    const reg = inputOf<{ containerDefinitions: { name: string; image: string }[] }>(calls, "RegisterTaskDefinitionCommand");
+    expect(reg.containerDefinitions[0].image).toBe(image);
+    const family = `sandpipe-${repoLabel("/r/repo").slice(0, 8)}`;
+    expect(reg).toMatchObject({ family });
+    const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
+    expect(run.taskDefinition).toBe(family);
+    expect(run.overrides?.containerOverrides?.[0]?.name).toBe("sandbox");
+  });
+
   it("只给 taskDefinition 不给 image 报错（中文）", async () => {
     await expect(makeFactory({}, { sandbox: { image: undefined, taskDefinition: "sandpipe-x", region: "ap-southeast-2" } })).rejects.toThrow(
-      "两者一起给，或都不给",
+      "只给 image 自动注册任务定义",
     );
   });
 
@@ -724,7 +740,7 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
     try {
       await expect(
         makeFactory({}, { sandbox: { image: undefined, taskDefinition: "sandpipe-x", region: "ap-southeast-2" } }),
-      ).rejects.toThrow("give both, or neither");
+      ).rejects.toThrow("image alone to auto-register");
     } finally {
       setTermLanguage("zh", {});
     }

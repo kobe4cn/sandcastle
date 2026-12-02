@@ -1,7 +1,8 @@
 // ECS Fargate 沙箱（E1c，#497；E1d 的镜像 / 任务定义自动化，#498；ADR 0015）：第三种隔离型 provider，每张票一个 Fargate 任务，票结束 StopTask。
 // - 资源：CloudFormation 栈（deploy/aws/ecs-sandbox.yaml 部署）的 Outputs 给集群、子网、任务安全组；镜像和任务定义可以由调用方给（opts.image 要能在
-//   任务定义的 containerDefinitions 里对上号，用来定 containerOverrides 的容器名，对不上就报错），也都不给走 ecs-image.ts 的自动构建（Containerfile
-//   内容哈希做标签、宿主机 podman / docker 构建推送）和自动注册（族名 sandpipe-*，cpus / 内存取 Fargate 合法组合）。
+//   任务定义的 containerDefinitions 里对上号，用来定 containerOverrides 的容器名，对不上就报错）；不给 image 时走 ecs-image.ts 的自动构建（Containerfile
+//   内容哈希做标签、宿主机 podman / docker 构建推送），不给 taskDefinition 时为（给的或构建出的）镜像自动注册（族名 sandpipe-*，cpus / 内存取 Fargate
+//   合法组合）；只给 taskDefinition 不给 image 报错。
 // - 执行通道：任务里的执行服务（assets/ecs-exec-server.mjs，#496），控制进程和任务同 VPC、只按 privateIPv4Address 访问，不用 ECS Exec。
 // - 令牌：每个任务一个 32 字节随机令牌，任务环境变量里只放它的 sha256（SANDPIPE_EXEC_TOKEN_SHA256），明文只在控制进程内存里、只进
 //   Authorization 头；AWS 凭据走宿主机默认凭据链（EC2 实例角色），从不进任务环境。
@@ -15,8 +16,9 @@
 // ticket, StopTask when the ticket ends.
 // - Resources: a CloudFormation stack (deployed from deploy/aws/ecs-sandbox.yaml) exports the cluster, subnets and task security group; the image and task
 //   definition may be caller-supplied (opts.image must match a container in the task definition, which picks the containerOverrides name — a mismatch errors
-//   out) or both left out for ecs-image.ts's automatic build (content-hash tag, built and pushed by the host's podman / docker) and registration (the
-//   sandpipe-* family, cpus / memory in a legal Fargate combination).
+//   out); without image, ecs-image.ts builds one automatically (content-hash tag, built and pushed by the host's podman / docker), and without
+//   taskDefinition it registers one for the (given or built) image (the sandpipe-* family, cpus / memory in a legal Fargate combination); taskDefinition
+//   without image is an error.
 // - Exec channel: the in-task exec service (assets/ecs-exec-server.mjs, #496); the control process sits in the same VPC and only uses the
 //   privateIPv4Address, never ECS Exec.
 // - Token: a fresh 32-byte random token per task; only its sha256 (SANDPIPE_EXEC_TOKEN_SHA256) enters the task environment — the plaintext stays in
@@ -230,8 +232,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   if (taskDefinition !== undefined && image === undefined) {
     throw new Error(
       t(
-        `给了 taskDefinition（${taskDefinition}）但没给 image：两者一起给，或都不给走自动构建和自动注册`,
-        `taskDefinition (${taskDefinition}) was given without image: give both, or neither for the automatic build and registration`,
+        `给了 taskDefinition（${taskDefinition}）但没给 image：两者一起给；或只给 image 自动注册任务定义；或都不给走自动构建和自动注册`,
+        `taskDefinition (${taskDefinition}) was given without image: give both; or image alone to auto-register the task definition; or neither for the automatic build and registration`,
       ),
     );
   }
@@ -264,7 +266,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     const script = readFileSync(join(assetsDir, "ecs-exec-server.mjs"), "utf8");
     const tag = imageTag(derived, script, arch);
     image = `${repositoryUri}:${tag}`;
-    const size = fargateSize(o.resources?.cpus, o.resources?.memoryMb);
+    await ensureImage({ ecr, ecrSdk: ecrMod, exec: deps.exec, repositoryUri, tag, derived, contextDir: dirname(base), arch, assetsDir });
+  }
+
+  // 没给 taskDefinition 时（镜像不论是用户给的还是上面构建的）按镜像与大小自动注册或复用。
+  // Without a taskDefinition (whether the image was given or built above), register or reuse one for the image and size.
+  if (taskDefinition === undefined) {
     if (!region) {
       throw new Error(
         t("自动注册任务定义需要 AWS 区域：给 opts.region 或设 AWS_REGION", "The automatic task-definition registration needs an AWS region: pass opts.region or set AWS_REGION"),
@@ -278,7 +285,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         ),
       );
     }
-    await ensureImage({ ecr, ecrSdk: ecrMod, exec: deps.exec, repositoryUri, tag, derived, contextDir: dirname(base), arch, assetsDir });
+    const size = fargateSize(o.resources?.cpus, o.resources?.memoryMb);
     const registered = await ensureTaskDefinition({
       ecs,
       ecsSdk: ecsMod,
@@ -286,7 +293,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
       image,
       cpu: String(size.cpu),
       memory: String(size.memory),
-      arch,
+      arch: o.arch ?? "arm64",
       executionRoleArn,
       logGroupName,
       region,
