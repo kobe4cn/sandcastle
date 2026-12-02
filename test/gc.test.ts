@@ -72,13 +72,13 @@ const put = (root: string, rel: string, text: string, mtime: Date): void => {
 /** 把一个文件或目录的 mtime 钉住（gc 的产物候选看的是交付目录本身的 mtime，不是里面尝试目录的）。 / Pin a file or directory's mtime (gc's artifact candidates read the delivery directory's own mtime, not the attempt directory's inside). */
 const age = (root: string, rel: string, mtime: Date): void => utimesSync(join(root, rel), mtime, mtime);
 
-/** 假 Run：ps 给两个 id、inspect 给构造好的容器表、rm 记下名字并成功。 / Fake Run: ps gives two ids, inspect the fabricated container table, rm records the name and succeeds. */
-const fakeRun = (out: string, rms: string[] = []): Run =>
+/** 假 Run：ps 给两个 id、inspect 给构造好的容器表、rm 记下完整 argv 并成功。 / Fake Run: ps gives two ids, inspect the fabricated container table, rm records the full argv and succeeds. */
+const fakeRun = (out: string, rms: string[][] = []): Run =>
   (_cmd: string, args: string[]): TryResult => {
     if (args[0] === "ps") return { ok: true, out: "id1\nid2" };
     if (args[0] === "inspect") return { ok: true, out };
     if (args[0] === "rm") {
-      rms.push(args[2] ?? "");
+      rms.push(args);
       return { ok: true, out: "" };
     }
     return { ok: false, out: "" };
@@ -96,7 +96,7 @@ const inspectOut = (root: string): string =>
 
 // 服务容器一路的假 Run（S07d、#317）：ps --format json 给构造的服务容器表，其余照 fakeRun（不带 json 的 ps 仍回 id1\nid2）。
 // The service-container lane's fake Run (S07d, #317): a ps --format json answers with the fabricated service table; everything else matches fakeRun (a ps without json still gets id1\nid2).
-const svcRun = (services: string, rms: string[] = []): Run => {
+const svcRun = (services: string, rms: string[][] = []): Run => {
   const base = fakeRun("", rms);
   return (cmd: string, args: string[]): TryResult =>
     args[0] === "ps" && args.includes("json") ? { ok: true, out: services } : base(cmd, args);
@@ -297,7 +297,7 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
 
   it("gc --dry-run：前后 snapshot 相同、假 Run 没收到 rm、输出列出候选（验收标准 2）", async () => {
     const root = seeded();
-    const rms: string[] = [];
+    const rms: string[][] = [];
     const before = snapshot(root);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await gc(["--dry-run"], root, { ...deps(), run: fakeRun(inspectOut(root), rms), loadProject: async () => ({ customSandbox: false }) });
@@ -313,7 +313,7 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
     const root = tempDir();
     const now = Date.now();
     const h = repoHash6(root);
-    const rms: string[] = [];
+    const rms: string[][] = [];
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await gc(["--dry-run"], root, {
       ...deps({ alive: () => false }), now,
@@ -326,27 +326,27 @@ describe("dry-run 与真实运行一致（验收标准 2）", () => {
     expect(text).toContain("服务容器");
   });
 
-  it("gc 真实运行：服务容器走 podman rm -f、打印清理数（验收标准 2）", async () => {
+  it("gc 真实运行：服务容器走 podman rm -f -v、打印清理数（验收标准 2）", async () => {
     const root = tempDir();
     const now = Date.now();
     const h = repoHash6(root);
-    const rms: string[] = [];
+    const rms: string[][] = [];
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await gc([], root, {
       ...deps({ alive: () => false }), now,
       run: svcRun(svcOut(h, `${process.pid}@here`, now), rms),
       loadProject: async () => ({ customSandbox: false }),
     });
-    expect(rms.sort()).toEqual([`sandpipe-svc-${h}-postgres-999`, `sandpipe-svc-${h}-redis-998`].sort());
+    expect(rms.map((argv) => argv.join(" ")).sort()).toEqual([`rm -f -v sandpipe-svc-${h}-postgres-999`, `rm -f -v sandpipe-svc-${h}-redis-998`].sort());
     expect(log.mock.calls.map((c) => c.join(" ")).join("\n")).toContain("已清理 2/2");
   });
 
-  it("gc 真实运行：容器走 podman rm -f、文件真删、当前交付和数据文件保留、打印清理数（验收标准 2）", async () => {
+  it("gc 真实运行：容器走 podman rm -f -v、文件真删、当前交付和数据文件保留、打印清理数（验收标准 2）", async () => {
     const root = seeded();
-    const rms: string[] = [];
+    const rms: string[][] = [];
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await gc([], root, { ...deps({ alive: () => false }), run: fakeRun(inspectOut(root), rms), loadProject: async () => ({ customSandbox: false }) });
-    expect(rms.sort()).toEqual(["sandcastle-1", "sandcastle-2", "sandcastle-6"]);
+    expect(rms.map((argv) => argv.join(" ")).sort()).toEqual(["rm -f -v sandcastle-1", "rm -f -v sandcastle-2", "rm -f -v sandcastle-6"].sort());
     for (const gone of [".sandcastle/logs/implement-12-1.log", ".sandcastle/logs/errors.log.1", `.sandcastle/artifacts/258/${B}`, `.sandcastle/logs/deliveries/258/${B}-1.json`, `.sandcastle/logs/requests/cancel-${B}`]) {
       expect(existsSync(join(root, gone))).toBe(false);
     }

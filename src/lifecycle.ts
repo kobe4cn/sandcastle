@@ -715,7 +715,7 @@ export function orphanContainers(containers: ContainerInfo[], roots: string[], s
  */
 export function removeOrphanContainers(root: string, stoppedOnly: boolean, run: Run = trySh): string[] {
   const names = listOrphanContainers(root, stoppedOnly, run) ?? [];
-  return names.filter((name) => run("podman", ["rm", "-f", name], 60_000).ok);
+  return names.filter((name) => run("podman", ["rm", "-f", "-v", name], 60_000).ok);
 }
 
 /**

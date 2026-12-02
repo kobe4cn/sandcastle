@@ -241,16 +241,19 @@ describe("孤儿容器", () => {
     expect(orphanContainers(parseContainers(out), [ROOT], true)).toEqual(["sandcastle-2"]);
   });
 
-  it("removeOrphanContainers：ps → inspect → 逐个 rm，返回删掉的", () => {
+  it("removeOrphanContainers：ps → inspect → 逐个 rm -f -v，返回删掉的", () => {
     const calls: string[] = [];
+    const rms: string[] = [];
     const run = (cmd: string, args: string[]): TryResult => {
       calls.push(`${cmd} ${args[0]}`);
       if (args[0] === "ps") return { ok: true, out: "id1\nid2" };
       if (args[0] === "inspect") return { ok: true, out };
-      return { ok: args[2] !== "sandcastle-3", out: "" };
+      if (args[0] === "rm") rms.push(args.join(" "));
+      return { ok: args.at(-1) !== "sandcastle-3", out: "" };
     };
     expect(removeOrphanContainers(ROOT, false, run)).toEqual(["sandcastle-1", "sandcastle-2", "sandcastle-6"]);
     expect(calls.filter((c) => c === "podman rm")).toHaveLength(4);
+    expect(rms).toEqual(["rm -f -v sandcastle-1", "rm -f -v sandcastle-2", "rm -f -v sandcastle-3", "rm -f -v sandcastle-6"]);
   });
 
   it("podman 列不出容器时什么都不做", () => {

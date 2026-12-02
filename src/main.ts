@@ -4419,7 +4419,7 @@ if (!project.customSandbox) {
         `本仓库的服务容器 ${foreign.map((c) => c.name).join("、")} 的属主在别的主机上，这里删不掉、也不能和它共用项目网络；确认那台机器没有在跑 sandpipe 后手动 podman rm -f 再重试`,
         `This repo's service containers ${foreign.map((c) => c.name).join(", ")} belong to another host: they can't be removed here and the project network can't be shared with them — after making sure no sandpipe runs on that machine, remove them with podman rm -f by hand and retry`,
       ));
-    for (const c of stale) await podmanRun(["rm", "-f", c.name]);
+    for (const c of stale) await podmanRun(["rm", "-f", "-v", c.name]);
     if (stale.length > 0)
       console.log(t(
         `  🧹 已回收 ${stale.length} 个遗留服务容器：${stale.map((c) => c.name).join("、")}`,
