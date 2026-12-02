@@ -76,6 +76,11 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(egress[0]).toMatchObject({ IpProtocol: "-1", CidrIp: "0.0.0.0/0" });
   });
 
+  it("两个安全组都建在参数 VpcId 指定的 VPC 里", () => {
+    expect(props("ControllerSecurityGroup").VpcId).toEqual({ Ref: "VpcId" });
+    expect(props("TaskSecurityGroup").VpcId).toEqual({ Ref: "VpcId" });
+  });
+
   it("控制进程安全组没有入站规则", () => {
     expect(props("ControllerSecurityGroup").SecurityGroupIngress).toBeUndefined();
   });

@@ -59,6 +59,7 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupDescription: sandpipe ECS sandbox control process (no ingress) / 控制进程，无入站
+      VpcId: !Ref VpcId
       Tags:
         - Key: sandpipe
           Value: ecs-sandbox
@@ -69,6 +70,7 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupDescription: sandpipe ECS sandbox tasks (TCP 7000 from the control process) / 任务，只收控制进程的 7000
+      VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 7000
