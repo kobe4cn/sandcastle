@@ -22,6 +22,9 @@ import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
 import { limitedPodman } from "./sandbox/podman.ts";
+// 只引类型（#515）：ecs.ts 值导入本模块的 configDir，值导入回去会循环。 / Type-only (#515): ecs.ts value-imports this
+// module's configDir; a value import back would be circular.
+import type { EcsExecLimits } from "./sandbox/ecs.ts";
 import { resolvePreview, type PreviewConfig } from "./sandbox/preview.ts";
 import { hasDeclaredServices, serviceNetwork } from "./sandbox/services.ts";
 import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
@@ -600,6 +603,25 @@ export function resolveProject(p: ProjectProfile): Project {
     p.isolation.services === undefined
       ? (p.isolation as Project["isolation"])
       : { ...p.isolation, services: resolveServices(p.isolation.services, p.sandbox !== undefined) };
+  // 带 ecs 标记的自定义沙箱（#515）：包一层把 runPolicy.timeouts.commandS 注入工厂的第二个可选参数——时长只在
+  // runPolicy 配一处，用户不用在 ecsSandbox(opts) 里再写一遍；Object.assign 把工厂自有的 ecs / reapOrphans 属性
+  // 带过去，ecsInfoOf 的鸭子判断照常可用。标记判断内联做（ecs.ts 已从本模块导入 configDir，值导入它就循环了）。
+  // 不带标记的自定义沙箱原样透传：第二个参数只有 ecsSandbox 的工厂认识。
+  // A custom sandbox carrying the ecs marker (#515): wrap it to inject runPolicy.timeouts.commandS as the factory's
+  // second, optional argument — the limit is configured once in runPolicy, not again in ecsSandbox(opts); Object.assign
+  // carries the factory's own ecs / reapOrphans properties over, so ecsInfoOf's duck check keeps working. The marker is
+  // checked inline (ecs.ts already imports configDir from this module; a value import back would be circular). A custom
+  // sandbox without the marker passes through verbatim: only ecsSandbox's factory knows the second argument.
+  const sandbox =
+    p.sandbox !== undefined && (p.sandbox as { ecs?: unknown }).ecs !== undefined
+      ? Object.assign(
+          (env: Record<string, string>) =>
+            (p.sandbox as (env: Record<string, string>, limits?: EcsExecLimits) => SandboxProvider)(env, {
+              commandS: runPolicy.timeouts?.commandS,
+            }),
+          p.sandbox,
+        )
+      : (p.sandbox ?? defaultSandbox(runPolicy, hasDeclaredServices(isolation.services)));
   return {
     forge: p.forge ?? githubForge(),
     remote: p.remote ?? "origin",
@@ -617,7 +639,7 @@ export function resolveProject(p: ProjectProfile): Project {
     contextBudget: p.contextBudget ?? 150_000,
     mainCheckEvery: p.mainCheckEvery ?? 4,
     labels: { ...DEFAULT_LABELS, ...p.labels },
-    sandbox: p.sandbox ?? defaultSandbox(runPolicy, hasDeclaredServices(isolation.services)),
+    sandbox,
     customSandbox: p.sandbox !== undefined,
     runPolicy,
     redactOutput: p.redactOutput ?? true,

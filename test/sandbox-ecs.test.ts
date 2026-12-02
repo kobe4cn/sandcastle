@@ -209,7 +209,7 @@ type Handle = {
   copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
   close(): Promise<void>;
 };
-type Factory = (env: Record<string, string>) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
+type Factory = (env: Record<string, string>, limits?: { commandS?: number }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
 
 // 挑某条命令的入参，没调过就报错。 / Picks a command's input; errors when it was never called.
 function inputOf<T>(calls: Call[], name: string): T {
@@ -410,6 +410,90 @@ describe("ecsSandbox（E1c，#497）", () => {
     const stop = inputOf<StopTaskInput>(calls, "StopTaskCommand");
     expect(stop.cluster).toBe(CLUSTER);
     expect(stop.task).toBe(ARN);
+  });
+
+  // 轮询等 pid 消失（或成僵尸）：≤2 秒内每 100 毫秒查一次 ps（ps 对不存在的 pid 退出非 0）。
+  // Poll until the pid is gone (or a zombie): ps every 100 ms for up to 2 s (ps exits non-zero for a missing pid).
+  async function pollGone(pid: string): Promise<boolean> {
+    for (let i = 0; i < 20; i++) {
+      const stat = (() => {
+        try {
+          return execFileSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" }).trim();
+        } catch {
+          return "";
+        }
+      })();
+      if (stat === "" || stat.startsWith("Z")) return true;
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    return false;
+  }
+
+  it("exec 超过 limits.commandS 返回 124 加超时说明行、stdout 保留已到的行，执行服务 SIGKILL 掉整个进程组（#515）", async () => {
+    const { factory } = await makeFactory();
+    const provider = factory({}, { commandS: 1 });
+    const handle = await provider.create({ env: {} });
+    const started = Date.now();
+    let pid = "";
+    // sleep 30 放后台并 echo 它的 pid：onLine 拿到 pid，wait 挂住命令；1 秒超时中断后 sleep 要被执行服务杀掉。
+    // sleep 30 in the background with its pid echoed: onLine captures the pid and wait hangs the command; after the 1 s
+    // timeout aborts, the exec service must kill the sleep.
+    const r = await handle.exec("sleep 30 & echo $!; wait", { onLine: (l) => { if (!pid) pid = l.trim(); } });
+    // 远小于 30 秒：超时 1 秒加收尾，命令本身跑不完。 / Far under 30 s: a 1 s timeout plus the wind-down; the command itself can't finish.
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(r.exitCode).toBe(124);
+    // [sandpipe] 前缀和 runPolicy.timeouts. 字样不能丢：lifecycle / events 靠它们认超时行。 / The [sandpipe] prefix
+    // and the runPolicy.timeouts. wording must stay: lifecycle / events recognize the timeout line by them.
+    expect(r.stderr).toMatch(/\[sandpipe\].*runPolicy\.timeouts\.commandS/);
+    expect(r.stderr).toContain("执行服务已 SIGKILL 进程组");
+    // 中断前已到的行保留在 stdout 里（echo $! 的那一行）。 / Lines that arrived before the abort stay in stdout (the echo $! line).
+    expect(pid).toMatch(/^\d+$/);
+    expect(r.stdout).toContain(pid);
+    // 执行服务在客户端断开时对整个进程组 SIGKILL：sleep（bash 的子进程、同组）≤2 秒内消失或成僵尸。
+    // The exec service SIGKILLs the whole group on the client's disconnect: sleep (bash's child, same group) is gone or a zombie within 2 s.
+    expect(await pollGone(pid)).toBe(true);
+    await handle.close();
+  });
+
+  it("没配 limits.commandS 时 exec 不设超时，长命令照常跑完（#515）", async () => {
+    const { factory } = await makeFactory();
+    const provider = factory({});
+    const handle = await provider.create({ env: {} });
+    // 2 秒的命令在没有任何超时下要自然结束：不传 limits 时行为与 #497 一致，不引入默认超时。
+    // A 2 s command must finish naturally with no timeout at all: without limits the behavior matches #497 — no default limit sneaks in.
+    const r = await handle.exec("sleep 2; echo done");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe("done\n");
+    expect(r.stderr).toBe("");
+    await handle.close();
+  });
+
+  it("Spot 下 exec 超时也直接返回 124，不落进回收轮询（#515）", async () => {
+    const { factory, calls } = await makeFactory({}, { spot: true });
+    const provider = factory({}, { commandS: 1 });
+    const handle = await provider.create({ env: {} });
+    const describeCount = () => calls.filter((c) => c.name === "DescribeTasksCommand").length;
+    const afterCreate = describeCount();
+    const r = await handle.exec("sleep 30 & wait");
+    // 超时中断要是落进 Spot 轮询的 catch，DescribeTasks 会被轮询、最终抛回收 / 断开错误而不是 124。
+    // Had the timeout abort fallen into the Spot-polling catch, DescribeTasks would be polled and a reclaim / severed
+    // error thrown instead of 124.
+    expect(r.exitCode).toBe(124);
+    expect(r.stderr).toMatch(/\[sandpipe\].*runPolicy\.timeouts\.commandS/);
+    expect(describeCount()).toBe(afterCreate);
+    await handle.close();
+  });
+
+  it("exec 超时说明行的英文文案（#515）", async () => {
+    setTermLanguage("en", {});
+    const { factory } = await makeFactory();
+    const handle = await factory({}, { commandS: 1 }).create({ env: {} });
+    const r = await handle.exec("sleep 30 & wait");
+    expect(r.exitCode).toBe(124);
+    expect(r.stderr).toContain(
+      "[sandpipe] command ran past 1s (runPolicy.timeouts.commandS); its process group was killed (exec service SIGKILLed the process group)",
+    );
+    await handle.close();
   });
 
   it("spot 为真时 RunTask 带 FARGATE_SPOT 容量提供者策略、不放 launchType 键；为假时照旧 launchType FARGATE、无策略", async () => {
