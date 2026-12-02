@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 控制进程碰到一次 GitHub 限流不再整个退出（#372 S2 压测：第 46 分钟一次 GraphQL 短时限流直接退出、扔下 15 张票）：调度轮列票 / 查票撞上限流（`EXTERNAL_QUOTA` 认的 GitHub 原文）时打一行 ⚠、本轮当空转跳过、等一个调度间隔再试，连续超过 10 轮（`src/schedule-quota.ts` 新增 `schedulePassQuota` / `SCHEDULE_QUOTA_FAIL_MAX`，判断排在 TRANSIENT 之前）才退出并写明原因；非限流错误行为不变。`EXTERNAL_QUOTA` 同时认得 GitHub 实际返回的 `API rate limit already exceeded`（`src/events.ts`，合并流程的外部额度判断随之认出新文案），仍不匹配 Claude 自身的用量上限（closes #482）。
+- 依赖审计放行：node-tar 新公布的 15 条 high 公告（GHSA-3wwj-8j6r-q339、GHSA-4pf9-5fpx-xmr6、GHSA-6wwr-g865-f46r、GHSA-72fp-85cc-g945、GHSA-7c32-79xj-j3jp、GHSA-98v3-7xjr-fg83、GHSA-ffhw-4r4q-5cwv、GHSA-gvrf-jx37-rjv5、GHSA-hqgx-p3r3-2cfg、GHSA-jmj2-9c5q-vw73、GHSA-mhqm-9wj8-w7r4、GHSA-mpg7-vg3p-wc3m、GHSA-qv2w-fc3h-pm27、GHSA-rgjp-p5j7-w36x、GHSA-wpwg-r92p-fjjh，全部只修在 `tar >=8.0.0`，其中 GHSA-7c32-79xj-j3jp 要 8.0.2）经 `@daytona/sdk > tar`（锁里 `tar@7.5.24`，升级 SDK 到 2.5.0 也一样要 `tar ^7.5.23`）带进锁里，挡住 CI 的 `pnpm audit --audit-level=high`——与 #461 同理不用 override 钉到 tar 8：tar 8 的 `create()` 不传 `file` 时返回 web `ReadableStream`、不再是 Node 流，daytona `ObjectStorage.uploadAsTar` 里的 `tar.create(...).pipe(...)` 会在 `Image.fromDockerfile` 上传构建上下文时运行时报错（本仓库测试用 fakeSdk，override 后测试照样绿，会掩盖问题）；改为在 `pnpm-workspace.yaml` 的 `auditConfig.ignoreGhsas` 逐条放行这 15 条（保留 #461 的 GHSA-25mm-r35j-6hgm，`overrides` 的 ws 不动）。大部分公告在解包 / PAX 读取路径上，daytona 只用 `create` 打包、不走；涉及写入端的 GHSA-mpg7-vg3p-wc3m（PAX 换行注入）放行理由：打包的是本机仓库的构建上下文、来源可信；daytona 上游依赖改到 tar 8 后删掉这些 ignoreGhsas（closes #485）。
 
 ## 0.3.27
 
