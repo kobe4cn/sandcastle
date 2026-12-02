@@ -504,13 +504,11 @@ describe("ecsSandbox（E1c，#497）", () => {
       // 第一次轮询还查不到 stopCode，下一次 DEPROVISIONING 带 SpotInterruption：就认作回收。 / The first poll sees no
       // stopCode yet; the next one carries SpotInterruption on DEPROVISIONING: that already counts as a reclaim.
       const spotErr = await execErr(
-        await handleWith((_input, call) =>
-          call <= 2
-            ? defaultTask(call)
-            : call === 3
-              ? { tasks: [{ taskArn: ARN, lastStatus: "RUNNING" }] }
-              : { tasks: [{ taskArn: ARN, lastStatus: "DEPROVISIONING", stopCode: "SpotInterruption" }] },
-        ),
+        await handleWith((_input, call) => {
+          if (call <= 2) return defaultTask(call);
+          if (call === 3) return { tasks: [{ taskArn: ARN, lastStatus: "RUNNING" }] };
+          return { tasks: [{ taskArn: ARN, lastStatus: "DEPROVISIONING", stopCode: "SpotInterruption" }] };
+        }),
       );
       expect(spotReclaimedLine(spotErr)).toBe("[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）");
       // 首行保留原错误（连接断开），标记行另起一行。 / The first line keeps the original error (the severed connection); the marker rides its own line.
