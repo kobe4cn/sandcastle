@@ -347,6 +347,76 @@ async function makeFactory(
   return { factory: factory as unknown as Factory, calls, execCalls, workdir };
 }
 
+// checkpoint 用例的四个仓库：bare（origin）→ seed（推出 main 与票分支）→ host（宿主机，建好票分支）→ task（任务里，检出票分支）。
+// The four repos of the checkpoint cases: bare (origin) → seed (pushes main and the ticket branch) → host (the host, with the
+// ticket branch created) → task (inside the task, the ticket branch checked out).
+function setupCkptRepos(prefix: string, branch: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const gitIn = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
+  const commitIn = (cwd: string, name: string) => {
+    writeFileSync(join(cwd, name), name);
+    gitIn(cwd, "add", name);
+    gitIn(cwd, "commit", "-qm", name);
+    return gitIn(cwd, "rev-parse", "HEAD").trim();
+  };
+  const bare = join(dir, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
+  const seed = join(dir, "seed");
+  gitIn(dir, "clone", "-q", bare, seed);
+  commitIn(seed, "a.txt");
+  gitIn(seed, "push", "-q", "origin", "main", `main:refs/heads/${branch}`);
+  const host = join(dir, "host");
+  gitIn(dir, "clone", "-q", bare, host);
+  gitIn(host, "branch", branch, `origin/${branch}`);
+  const task = join(dir, "task");
+  gitIn(dir, "clone", "-q", bare, task);
+  gitIn(task, "checkout", "-qb", branch, `origin/${branch}`);
+  return { dir, host, task, gitIn, commitIn };
+}
+
+// 假执行服务：真在任务仓库里用 bash 跑 /exec 的命令、逐行回 JSON；holdFile 为真时 /file 请求压进 held 不作答（等用例放开），
+// 否则照常回文件内容；afterExec 在命令跑完、回响应之前调用。
+// A fake exec service that really runs /exec commands with bash in the task repo, answering line by line in JSON; with holdFile,
+// /file requests are pushed onto held unanswered (until the case releases them), otherwise answered with the file; afterExec
+// runs after the command and before the response.
+async function startTaskExecServer(task: string, opts: { holdFile?: boolean; afterExec?: (cmd: string) => void } = {}) {
+  const held: { res: ServerResponse; path: string }[] = [];
+  const server: Server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    if (url.pathname === "/health") {
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/file") {
+      const path = url.searchParams.get("path") ?? "";
+      if (opts.holdFile) held.push({ res, path });
+      else res.end(readFileSync(path));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string };
+      const cmd = body.cmd ?? "";
+      let out = "";
+      let exit = 0;
+      try {
+        out = execFileSync("bash", ["-c", cmd], { cwd: task, encoding: "utf8", stdio: "pipe" });
+      } catch (e) {
+        exit = (e as { status?: number }).status ?? 1;
+        out = String((e as { stdout?: string }).stdout ?? "");
+      }
+      opts.afterExec?.(cmd);
+      const lines = out.split("\n").filter((l) => l !== "").map((line) => JSON.stringify({ line }));
+      res.end([...lines, JSON.stringify({ exit })].join("\n") + "\n");
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  return { server, port, held };
+}
+
 describe("ecsSandbox（E1c，#497）", () => {
   it("工厂给出 isolated 的 ecs provider；RunTask 参数齐全、环境变量只有令牌 sha256（env 随 exec 请求走）；exec 逐行、拷入拷出往返、close 调 StopTask", async () => {
     const { factory, calls, workdir } = await makeFactory();
@@ -789,27 +859,7 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   it("bundle 打完到 fetch 之间任务又提交：基点取宿主机旁路 ref 实际拿到的提交，下一拍照样 fetch 成功；同一沙箱两轮新提交后旁路 ref 都跟上任务 HEAD（#516 review）", async () => {
     const branch = "sandcastle/issue-516";
-    const dir = mkdtempSync(join(tmpdir(), "ecs-ckpt-race-"));
-    const gitIn = (cwd: string, ...args: string[]) =>
-      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
-    const commitIn = (cwd: string, name: string) => {
-      writeFileSync(join(cwd, name), name);
-      gitIn(cwd, "add", name);
-      gitIn(cwd, "commit", "-qm", name);
-      return gitIn(cwd, "rev-parse", "HEAD").trim();
-    };
-    const bare = join(dir, "origin.git");
-    execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
-    const seed = join(dir, "seed");
-    gitIn(dir, "clone", "-q", bare, seed);
-    commitIn(seed, "a.txt");
-    gitIn(seed, "push", "-q", "origin", "main", `main:refs/heads/${branch}`);
-    const host = join(dir, "host");
-    gitIn(dir, "clone", "-q", bare, host);
-    gitIn(host, "branch", branch, `origin/${branch}`);
-    const task = join(dir, "task");
-    gitIn(dir, "clone", "-q", bare, task);
-    gitIn(task, "checkout", "-qb", branch, `origin/${branch}`);
+    const { dir, host, task, commitIn } = setupCkptRepos("ecs-ckpt-race-", branch);
     commitIn(task, "c1.txt");
     // 假执行服务：真在任务仓库里跑命令；第一次 git bundle create 跑完后立刻在任务里再提交一次（模拟 agent 在
     // bundle 与下一条命令之间提交）。 / A fake exec service that really runs commands in the task repo; right after
@@ -817,39 +867,14 @@ describe("ecsSandbox（E1c，#497）", () => {
     // the next command).
     let raced = false;
     let c2 = "";
-    const server: Server = createServer((req, res) => {
-      const url = new URL(req.url ?? "/", "http://x");
-      if (url.pathname === "/health") {
-        res.end();
-        return;
-      }
-      if (req.method === "GET" && url.pathname === "/file") {
-        res.end(readFileSync(url.searchParams.get("path") ?? ""));
-        return;
-      }
-      const chunks: Buffer[] = [];
-      req.on("data", (c: Buffer) => chunks.push(c));
-      req.on("end", () => {
-        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string };
-        const cmd = body.cmd ?? "";
-        let out = "";
-        let exit = 0;
-        try {
-          out = execFileSync("bash", ["-c", cmd], { cwd: task, encoding: "utf8", stdio: "pipe" });
-        } catch (e) {
-          exit = (e as { status?: number }).status ?? 1;
-          out = String((e as { stdout?: string }).stdout ?? "");
-        }
+    const { server, port } = await startTaskExecServer(task, {
+      afterExec: (cmd) => {
         if (cmd.includes("git bundle create") && !raced) {
           raced = true;
           c2 = commitIn(task, "c2.txt");
         }
-        const lines = out.split("\n").filter((l) => l !== "").map((line) => JSON.stringify({ line }));
-        res.end([...lines, JSON.stringify({ exit })].join("\n") + "\n");
-      });
+      },
     });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    const { port } = server.address() as AddressInfo;
     const ckptRef = `refs/sandpipe/checkpoint/${branch}`;
     const waitRef = async (want: () => string) => {
       const until = Date.now() + 4_000;
@@ -889,61 +914,12 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   it("close 停任务前等在跑的 checkpoint tick 结束；close 之后宿主机仓库不再被写（#532，验收标准 1）", async () => {
     const branch = "sandcastle/issue-532";
-    const dir = mkdtempSync(join(tmpdir(), "ecs-ckpt-close-"));
-    const gitIn = (cwd: string, ...args: string[]) =>
-      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
-    const commitIn = (cwd: string, name: string) => {
-      writeFileSync(join(cwd, name), name);
-      gitIn(cwd, "add", name);
-      gitIn(cwd, "commit", "-qm", name);
-      return gitIn(cwd, "rev-parse", "HEAD").trim();
-    };
-    const bare = join(dir, "origin.git");
-    execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
-    const seed = join(dir, "seed");
-    gitIn(dir, "clone", "-q", bare, seed);
-    commitIn(seed, "a.txt");
-    gitIn(seed, "push", "-q", "origin", "main", `main:refs/heads/${branch}`);
-    const host = join(dir, "host");
-    gitIn(dir, "clone", "-q", bare, host);
-    gitIn(host, "branch", branch, `origin/${branch}`);
-    const task = join(dir, "task");
-    gitIn(dir, "clone", "-q", bare, task);
-    gitIn(task, "checkout", "-qb", branch, `origin/${branch}`);
+    const { dir, host, task, commitIn } = setupCkptRepos("ecs-ckpt-close-", branch);
     const c1 = commitIn(task, "c1.txt");
     // 假执行服务：真在任务仓库里跑命令；/file 收到请求不答、攒着等测试放开——在跑的那一拍就此挂在 /file 上。
     // A fake exec service that really runs commands in the task repo; a /file request is held instead of answered
     // until the test releases it — the in-flight beat now hangs on /file.
-    const held: { res: ServerResponse; path: string }[] = [];
-    const server: Server = createServer((req, res) => {
-      const url = new URL(req.url ?? "/", "http://x");
-      if (url.pathname === "/health") {
-        res.end();
-        return;
-      }
-      if (req.method === "GET" && url.pathname === "/file") {
-        held.push({ res, path: url.searchParams.get("path") ?? "" });
-        return;
-      }
-      const chunks: Buffer[] = [];
-      req.on("data", (c: Buffer) => chunks.push(c));
-      req.on("end", () => {
-        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string };
-        const cmd = body.cmd ?? "";
-        let out = "";
-        let exit = 0;
-        try {
-          out = execFileSync("bash", ["-c", cmd], { cwd: task, encoding: "utf8", stdio: "pipe" });
-        } catch (e) {
-          exit = (e as { status?: number }).status ?? 1;
-          out = String((e as { stdout?: string }).stdout ?? "");
-        }
-        const lines = out.split("\n").filter((l) => l !== "").map((line) => JSON.stringify({ line }));
-        res.end([...lines, JSON.stringify({ exit })].join("\n") + "\n");
-      });
-    });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    const { port } = server.address() as AddressInfo;
+    const { server, port, held } = await startTaskExecServer(task, { holdFile: true });
     const ckptRef = `refs/sandpipe/checkpoint/${branch}`;
     try {
       const { factory, calls } = await makeFactory(
@@ -989,58 +965,11 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   it("挂在 /file 上的一拍放不开时：close 等满上限照样停任务，不永远卡住（#532）", async () => {
     const branch = "sandcastle/issue-532";
-    const dir = mkdtempSync(join(tmpdir(), "ecs-ckpt-cap-"));
-    const gitIn = (cwd: string, ...args: string[]) =>
-      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
-    const commitIn = (cwd: string, name: string) => {
-      writeFileSync(join(cwd, name), name);
-      gitIn(cwd, "add", name);
-      gitIn(cwd, "commit", "-qm", name);
-    };
-    const bare = join(dir, "origin.git");
-    execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
-    const seed = join(dir, "seed");
-    gitIn(dir, "clone", "-q", bare, seed);
-    commitIn(seed, "a.txt");
-    gitIn(seed, "push", "-q", "origin", "main", `main:refs/heads/${branch}`);
-    const host = join(dir, "host");
-    gitIn(dir, "clone", "-q", bare, host);
-    gitIn(host, "branch", branch, `origin/${branch}`);
-    const task = join(dir, "task");
-    gitIn(dir, "clone", "-q", bare, task);
-    gitIn(task, "checkout", "-qb", branch, `origin/${branch}`);
+    const { dir, host, task, commitIn } = setupCkptRepos("ecs-ckpt-cap-", branch);
     commitIn(task, "c1.txt");
     // /file 挂住不答——那一拍永远放不开，close 只能靠等待上限脱身。
     // /file is held with no answer — the beat never finishes, so close gets out only via its wait cap.
-    const held: { res: ServerResponse; path: string }[] = [];
-    const server: Server = createServer((req, res) => {
-      const url = new URL(req.url ?? "/", "http://x");
-      if (url.pathname === "/health") {
-        res.end();
-        return;
-      }
-      if (req.method === "GET" && url.pathname === "/file") {
-        held.push({ res, path: url.searchParams.get("path") ?? "" });
-        return;
-      }
-      const chunks: Buffer[] = [];
-      req.on("data", (c: Buffer) => chunks.push(c));
-      req.on("end", () => {
-        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string };
-        let out = "";
-        let exit = 0;
-        try {
-          out = execFileSync("bash", ["-c", body.cmd ?? ""], { cwd: task, encoding: "utf8", stdio: "pipe" });
-        } catch (e) {
-          exit = (e as { status?: number }).status ?? 1;
-          out = String((e as { stdout?: string }).stdout ?? "");
-        }
-        const lines = out.split("\n").filter((l) => l !== "").map((line) => JSON.stringify({ line }));
-        res.end([...lines, JSON.stringify({ exit })].join("\n") + "\n");
-      });
-    });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    const { port } = server.address() as AddressInfo;
+    const { server, port, held } = await startTaskExecServer(task, { holdFile: true });
     try {
       // 上限注入成 150 毫秒：close 最多等这么久就停任务（真上限 30 秒，等不起才注入）。 / The cap is
       // injected as 150 ms: close waits at most that long before stopping the task (the real cap is 30 s — far too
