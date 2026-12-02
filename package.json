@@ -1,6 +1,6 @@
 {
   "name": "sandpipe",
-  "version": "0.3.28",
+  "version": "1.0.0",
   "license": "UNLICENSED",
   "publishConfig": {
     "access": "public"
