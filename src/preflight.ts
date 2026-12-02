@@ -9,6 +9,7 @@ import type { GateService } from "./profile.ts";
 import type { Run } from "./lifecycle.ts";
 import { trySh } from "./shell.ts";
 import { t } from "./term.ts";
+import { EXTERNAL_QUOTA } from "./events.ts";
 
 /** 探测一个地址：连得上返回 null，连不上返回错误文本。 / Probe one address: null when reachable, the error text otherwise. */
 export type Probe = (host: string, port: number) => Promise<string | null>;
@@ -125,26 +126,45 @@ export function machineAwareStatfs(run: Run = trySh, local: Statfs = statfsSync,
 /** 报错的文字：Error 只取 message，不带「Error: 」前缀。 / An error's text: just the message for an Error, without the "Error: " prefix. */
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** 预检发现的一个问题：原因（写明是哪一项、差多少）和处理方法（写具体命令）。 / One preflight problem: its reason (which item, by how much) and its fix (concrete commands). */
-export type PreflightProblem = { reason: string; fix: string };
+/** 预检发现的一个问题：原因（写明是哪一项、差多少）和处理方法（写具体命令）；quota 为真表示这条是 GitHub 限流，不是配置问题（#488）。 / One preflight problem: its reason (which item, by how much) and its fix (concrete commands); a true quota marks it as a GitHub rate limit, not a configuration problem (#488). */
+export type PreflightProblem = { reason: string; fix: string; quota?: true };
 
 /**
  * run 每轮调度前的预检（#62 之二）：平台登录（checkAccess 抛错算一条，错误文本自带说明）、Claude 凭据（missingCredentials 非空算一条）、
  * 磁盘剩余空间（disk() 里只有 status: "low" 的算问题）。依赖全部可注入，空数组 = 全部通过。
  * 量不到的磁盘不算失败（只在启动时警告一次）；别家档案缺 ${VAR} 的警告 reloadModels 已经在打，这里不管。
+ * checkAccess 抛限流（错误文本命中 events.ts 的 EXTERNAL_QUOTA，#488）不算登录问题：reason 换成「GitHub 限流」加命中的那一行、
+ * fix 写等限流恢复、带 quota: true，main.ts 据此走调度轮同一个限流计数而不是给 gh auth 建议。
  * The preflight before each scheduling pass of run (#62 part 2): the forge login (a throwing checkAccess counts, its error text explains itself), the Claude credentials
  * (a non-empty missingCredentials counts) and free disk space (only a status of "low" from disk() is a problem). All deps are injectable; an empty array means all clear.
  * An unmeasurable disk isn't a failure (warned once at startup); warnings about another vendor's missing ${VAR} are already printed by reloadModels, so they're not here.
+ * A rate limit thrown by checkAccess (the error text matching events.ts's EXTERNAL_QUOTA, #488) isn't a login problem: the reason becomes "GitHub rate limit" plus the
+ * matching line, the fix says to wait it out, and quota: true is set, on which main.ts uses the scheduling pass's rate-limit count instead of gh auth advice.
  */
 export function preflightProblems(deps: { checkAccess: () => string; missingCredentials: () => string[]; disk: () => DiskResult[] }): PreflightProblem[] {
   const problems: PreflightProblem[] = [];
   try {
     deps.checkAccess();
   } catch (e) {
-    problems.push({
-      reason: t(`平台访问检查没过：${errText(e)}`, `Forge access check failed: ${errText(e)}`),
-      fix: t("重新 gh auth login，登录过期用 gh auth refresh（sandpipe doctor 可以检查）", "Run gh auth login again, or gh auth refresh to renew an expired login (sandpipe doctor can check)"),
-    });
+    // 限流原文可能在 stderr 或 message（exec 类错误在 stderr、forge 的 checkAccess 前缀在 message），取命中的那一行进
+    // reason：前缀行带着「先 gh auth login」的误导建议，整段放会把登录提示带进限流文案（#488）。
+    // The rate-limit text may sit in stderr or the message (exec-style errors carry it in stderr, the forge's checkAccess prefix in the message); the matching line
+    // goes into the reason: the prefixed line carries the misleading "run gh auth login first" advice, and the whole text would drag it into the limit wording (#488).
+    const quotaLine = [String((e as { stderr?: unknown }).stderr || ""), errText(e)]
+      .flatMap((s) => s.split("\n"))
+      .find((line) => EXTERNAL_QUOTA.test(line));
+    if (quotaLine !== undefined) {
+      problems.push({
+        reason: t(`GitHub 限流：${quotaLine.trim()}`, `GitHub rate limit: ${quotaLine.trim()}`),
+        fix: t("等限流恢复，不用重新登录", "Wait for the rate limit to clear; no need to log in again"),
+        quota: true,
+      });
+    } else {
+      problems.push({
+        reason: t(`平台访问检查没过：${errText(e)}`, `Forge access check failed: ${errText(e)}`),
+        fix: t("重新 gh auth login，登录过期用 gh auth refresh（sandpipe doctor 可以检查）", "Run gh auth login again, or gh auth refresh to renew an expired login (sandpipe doctor can check)"),
+      });
+    }
   }
   const missing = deps.missingCredentials();
   if (missing.length > 0)

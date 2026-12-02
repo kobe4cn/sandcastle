@@ -10,6 +10,13 @@ const listen = () =>
   });
 const close = (s: Server) => new Promise<void>((done) => s.close(() => done()));
 
+/** execFileSync 风格的 gh 报错（照 test/schedule-quota.test.ts 的构造）：message 以 Command failed: 开头、限流原文在 stderr。 / An execFileSync-style gh error (built like test/schedule-quota.test.ts): the message starts with "Command failed:" and the rate-limit text sits in stderr. */
+function ghLimitError(): Error & { stderr: string } {
+  const e = new Error("Command failed: gh repo view --json nameWithOwner,viewerPermission -q '.nameWithOwner + \" \" + .viewerPermission'") as Error & { stderr: string };
+  e.stderr = "GraphQL: API rate limit already exceeded for user ID 1.";
+  return e;
+}
+
 describe("probeTcp", () => {
   it("连得上返回 null", async () => {
     const { server, port } = await listen();
@@ -146,6 +153,39 @@ describe("preflightProblems（run 每轮的预检）", () => {
     expect(problems[0]!.reason).toBe("平台访问检查没过：gh 没登录（先 gh auth login）：not logged in");
     expect(problems[0]!.fix).toContain("gh auth login");
     expect(problems[0]!.fix).toContain("gh auth refresh");
+  });
+
+  it("checkAccess 抛限流错误（already exceeded）：一条 quota，原因写 GitHub 限流和命中的那一行，处理方法不提 gh auth login（#488）", () => {
+    const problems = preflightProblems(deps({ checkAccess: (): string => { throw ghLimitError(); } }));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]!.quota).toBe(true);
+    expect(problems[0]!.reason).toBe("GitHub 限流：GraphQL: API rate limit already exceeded for user ID 1.");
+    expect(problems[0]!.fix).toBe("等限流恢复，不用重新登录");
+    expect(problems[0]!.reason + problems[0]!.fix).not.toContain("gh auth login");
+  });
+
+  it("checkAccess 的错误带「先 gh auth login」前缀、限流原文在 stderr：原因只放命中的那一行，不带前缀（#488）", () => {
+    const e = new Error("gh 没登录（先 gh auth login）：Command failed: gh auth status --active") as Error & { stderr: string };
+    e.stderr = "GraphQL: API rate limit already exceeded for user ID 1.";
+    const problems = preflightProblems(deps({ checkAccess: (): string => { throw e; } }));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]!.quota).toBe(true);
+    expect(problems[0]!.reason).toBe("GitHub 限流：GraphQL: API rate limit already exceeded for user ID 1.");
+    expect(problems[0]!.reason + problems[0]!.fix).not.toContain("gh auth login");
+  });
+
+  it("英文文案：限流时原因是 GitHub rate limit 加命中的那一行、处理方法不提 gh auth login（#488）", () => {
+    setTermLanguage("en", {});
+    try {
+      const problems = preflightProblems(deps({ checkAccess: (): string => { throw ghLimitError(); } }));
+      expect(problems).toHaveLength(1);
+      expect(problems[0]!.quota).toBe(true);
+      expect(problems[0]!.reason).toBe("GitHub rate limit: GraphQL: API rate limit already exceeded for user ID 1.");
+      expect(problems[0]!.fix).toBe("Wait for the rate limit to clear; no need to log in again");
+      expect(problems[0]!.reason + problems[0]!.fix).not.toContain("gh auth login");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   it("缺 Claude 凭据：一条，原因带变量名（不带值），处理方法提 claude setup-token 和 .sandcastle/.env", () => {

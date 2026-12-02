@@ -10,6 +10,36 @@ import { EXTERNAL_QUOTA } from "./events.ts";
 /** 调度轮连续碰到限流的上限（#482 的局部取舍：常量 10、和 TRANSIENT 的 3 轮分开计数）。 / The cap on scheduling passes hitting a rate limit consecutively (a #482 local trade-off: the constant 10, counted separately from TRANSIENT's 3). */
 export const SCHEDULE_QUOTA_FAIL_MAX = 10;
 
+/** 限流退避的封顶（#488）：连续次数翻倍上来后每轮最多等这么久。 / The cap of the rate-limit backoff (#488): once the doubling climbs past it, each pass waits at most this long. */
+export const QUOTA_BACKOFF_CAP_MS = 10 * 60_000;
+
+/**
+ * 限流退避要等多久（#488）：基数 × 2^(failures - 1)，封顶 max(cap, 基数)——基数 1 分钟时 1、2、4、8、10、10…分钟，
+ * SCHEDULE_QUOTA_FAIL_MAX（10）轮合计约 75 分钟，盖得住一次十几分钟的短时限流；基数不小于封顶（默认配置
+ * pollIntervalMs 10 分钟）时每轮就是基数。failures ≥ 1（调用方先步进再取等待）；基数从调用方传，不写死。
+ * How long a rate-limit backoff waits (#488): base × 2^(failures - 1), capped at max(cap, base) — with a 1-minute base,
+ * 1, 2, 4, 8, 10, 10… minutes, so SCHEDULE_QUOTA_FAIL_MAX (10) passes total ~75 minutes, outlasting a limit of a dozen
+ * or so minutes; with a base at or above the cap (the default pollIntervalMs of 10 minutes) every pass waits the base.
+ * failures ≥ 1 (the caller steps first, then asks for the wait); the base comes from the caller, never hard-coded.
+ */
+export function quotaBackoffMs(failures: number, baseMs: number, capMs = QUOTA_BACKOFF_CAP_MS): number {
+  return Math.min(baseMs * 2 ** (failures - 1), Math.max(capMs, baseMs));
+}
+
+/**
+ * 限流计数的步进（#488 抽出给两处共用）：next 是算上这一轮的连续限流轮数，stop 为真表示超过了 max（next > max，
+ * 即第 max + 1 次）、该抛错结束运行并写明原因；预检里的限流（preflightProblems 的 quota）没有错误对象可测，
+ * 也走这一份步进。
+ * The stepping of the rate-limit count (#488, extracted for two callers): next is the number of consecutive limited
+ * passes including this one, and a true stop means max is exceeded (next > max, the max + 1st hit) and the error should
+ * be thrown to end the run with the reason spelled out; a rate limit in the preflight (preflightProblems's quota) has no
+ * error object to test and steps through this same function.
+ */
+export function quotaStep(failures: number, max = SCHEDULE_QUOTA_FAIL_MAX): { next: number; stop: boolean } {
+  const next = failures + 1;
+  return { next, stop: next > max };
+}
+
 /**
  * 调度轮限流的计数步进（#482）：错误文本（stderr 优先，同 main.ts 对 TRANSIENT 的取法）不命中 EXTERNAL_QUOTA
  * 返回 undefined，交回原来的 TRANSIENT 逻辑；命中则 next 是算上这一轮的连续限流轮数，stop 为真表示超过了
@@ -27,6 +57,5 @@ export const SCHEDULE_QUOTA_FAIL_MAX = 10;
  */
 export function schedulePassQuota(e: unknown, failures: number, max = SCHEDULE_QUOTA_FAIL_MAX): { next: number; stop: boolean } | undefined {
   if (!EXTERNAL_QUOTA.test(String((e as { stderr?: unknown }).stderr || e))) return undefined;
-  const next = failures + 1;
-  return { next, stop: next > max };
+  return quotaStep(failures, max);
 }

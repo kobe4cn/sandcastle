@@ -150,7 +150,7 @@ import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailur
 import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
-import { SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota } from "./schedule-quota.ts";
+import { quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -4543,9 +4543,12 @@ let idlePolls = 0;
 // The count of scheduling passes skipped consecutively because their transient retries ran out (#293 part 2): reset by any successful pass, ending the run at SCHEDULE_FAIL_MAX.
 let scheduleFailures = 0;
 // 调度轮连续碰到 GitHub 限流（EXTERNAL_QUOTA，#482）的轮数：和上面的临时错误分开计数，任一轮成功清零，
-// 超过 SCHEDULE_QUOTA_FAIL_MAX（10）才结束运行。
+// 超过 SCHEDULE_QUOTA_FAIL_MAX（10）才结束运行。预检因限流失败也计入同一个计数（#488）：预检和调度轮交替时
+// 不会一边清零一边计数、永远攒不到上限。
 // The count of scheduling passes hitting a GitHub rate limit consecutively (EXTERNAL_QUOTA, #482): counted separately
 // from the transient errors above, reset by any successful pass, ending the run only past SCHEDULE_QUOTA_FAIL_MAX (10).
+// A preflight failing on a rate limit counts into the same counter (#488): alternating preflight and scheduling passes
+// can't reset one side while the other counts, never reaching the cap.
 let scheduleQuotaFailures = 0;
 // 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一张子票会读这个状态。
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
@@ -4632,6 +4635,42 @@ for (let pass = 1; ; pass++) {
     if (dayCapAlert(lastDayCapHit, dayHit)) void notifier({ event: "budget", reason: M.notifyDayCap });
     lastDayCapHit = dayHit;
     if (problems.length > 0) {
+      // 预检里的 GitHub 限流（#488）不是配置问题：不打 ⛔、不给 gh auth 建议，改走调度轮同一个限流计数
+      // （quotaStep 步进、quotaBackoffMs 退避、超过 SCHEDULE_QUOTA_FAIL_MAX 才结束运行），打一行 ⚠ 写明第几次、
+      // 等几分钟。不记失败事件（只调度轮记，保持 #482 的行为）、不动 preflightFailed（限流过了不需要「预检通过」一行）。
+      // 用 sleepUntil 真等满退避：waitForSlotOrPoll 会被跑完的票提前唤醒，限流没恢复就再撞一次，计数比退避消耗得快。
+      // 夹着别的预检问题（磁盘不足之类）时也先按限流退避——那些问题不带 quota，下一轮没有限流时会照常 ⛔ 报出来。
+      // A GitHub rate limit among the preflight problems (#488) isn't a configuration problem: no ⛔ and no gh auth
+      // advice — it goes through the scheduling pass's same rate-limit count (quotaStep for stepping, quotaBackoffMs for
+      // the backoff, ending the run only past SCHEDULE_QUOTA_FAIL_MAX) and prints one ⚠ line naming the streak and the
+      // minutes to wait. No failure event (only the scheduling pass records one, keeping #482's behavior) and no touching
+      // preflightFailed (once the limit clears there is no "preflight passed" line to print). sleepUntil waits the backoff
+      // out for real: waitForSlotOrPoll gets woken early by finished tickets, hitting the limit again before it recovers
+      // and burning the count faster than the backoff. Other preflight problems riding along (low disk and the like) still
+      // back off with the limit — they don't carry quota and get their ⛔ lines on a later pass without one.
+      const quotaProblem = problems.find((p) => p.quota);
+      if (quotaProblem !== undefined) {
+        const step = quotaStep(scheduleQuotaFailures);
+        if (step.stop)
+          throw new Error(
+            t(
+              `GitHub 限流连续 ${SCHEDULE_QUOTA_FAIL_MAX} 轮，结束运行：`,
+              `A GitHub rate limit has lasted ${SCHEDULE_QUOTA_FAIL_MAX} passes in a row; ending the run: `,
+            ) + quotaProblem.reason.slice(0, 200),
+          );
+        scheduleQuotaFailures = step.next;
+        const waitMs = quotaBackoffMs(scheduleQuotaFailures, POLL_INTERVAL_MS);
+        // 和调度轮的限流跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开票）。
+        // Same as the scheduling pass's rate-limit skip: no idlePolls counting, no touching everStarted, no notifier (a notice would be its own ticket).
+        console.warn(
+          t(
+            `  ⚠ 预检碰到 GitHub 限流，本轮不开新会话（连续 ${step.next}/${SCHEDULE_QUOTA_FAIL_MAX}），等 ${Math.round(waitMs / 60_000)} 分钟再试：`,
+            `  ⚠ The preflight hit a GitHub rate limit; no new sessions this pass (${step.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row); retrying in ${Math.round(waitMs / 60_000)} minutes: `,
+          ) + quotaProblem.reason,
+        );
+        await sleepUntil(Date.now() + waitMs);
+        continue;
+      }
       const text = problems.map((p) => `${p.reason}\n${p.fix}`).join("\n");
       if (text !== preflightFailed)
         for (const p of problems) {
@@ -4666,12 +4705,12 @@ for (let pass = 1; ; pass++) {
       });
     } catch (e) {
       // GitHub 限流（EXTERNAL_QUOTA，含 already exceeded）先于 TRANSIENT 判断（#482）：短时限流不该结束运行，
-      // 本轮当空转跳过、等一个调度间隔再试，连续超过 SCHEDULE_QUOTA_FAIL_MAX 轮才退出；夹着 timed out 之类
-      // TRANSIENT 认得的词的限流文案也走这里，不被 3 轮的临时错误上限先截走。
+      // 本轮当空转跳过、按连续次数翻倍封顶的退避再试（#488），连续超过 SCHEDULE_QUOTA_FAIL_MAX 轮才退出；夹着
+      // timed out 之类 TRANSIENT 认得的词的限流文案也走这里，不被 3 轮的临时错误上限先截走。
       // A GitHub rate limit (EXTERNAL_QUOTA, already exceeded included) is decided before TRANSIENT (#482): a short-lived
-      // limit must not end the run — this pass is skipped like an idle one and retried after one scheduling interval, and
-      // only SCHEDULE_QUOTA_FAIL_MAX consecutive passes end it; rate-limit wording wrapping words TRANSIENT knows (timed out)
-      // also lands here instead of being cut off by the 3-pass transient cap first.
+      // limit must not end the run — this pass is skipped like an idle one and retried after a backoff that doubles per
+      // consecutive hit and caps out (#488), and only SCHEDULE_QUOTA_FAIL_MAX consecutive passes end it; rate-limit wording
+      // wrapping words TRANSIENT knows (timed out) also lands here instead of being cut off by the 3-pass transient cap first.
       const quota = schedulePassQuota(e, scheduleQuotaFailures);
       if (quota !== undefined) {
         // 不传 class：classifyFailure 会把命中 EXTERNAL_QUOTA 的错误归 resource（reason 是外部额度）。
@@ -4685,15 +4724,21 @@ for (let pass = 1; ; pass++) {
             ) + errorLine(e).slice(0, 200),
           );
         scheduleQuotaFailures = quota.next;
+        // 退避随连续次数翻倍、封顶 QUOTA_BACKOFF_CAP_MS（#488）：空位全空时一轮约一个调度间隔，固定等一个间隔
+        // 10 轮只扛约 10 分钟；用 sleepUntil 真等满——waitForSlotOrPoll 会被跑完的票提前唤醒，计数比退避消耗得快。
+        // The backoff doubles per consecutive hit, capped at QUOTA_BACKOFF_CAP_MS (#488): a pass takes about one
+        // scheduling interval when all slots are free, so a flat one-interval wait covers only ~10 minutes in 10 passes;
+        // sleepUntil waits it out for real — waitForSlotOrPoll gets woken early by finished tickets, burning the count faster than the backoff.
+        const waitMs = quotaBackoffMs(scheduleQuotaFailures, POLL_INTERVAL_MS);
         // 和 TRANSIENT 跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开票）。
         // Same as a TRANSIENT skip: no idlePolls counting, no touching everStarted, no notifier (a notice would be its own ticket).
         console.warn(
           t(
-            `  ⚠ 调度轮碰到 GitHub 限流，本轮跳过（连续 ${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX}）：`,
-            `  ⚠ The scheduling pass hit a GitHub rate limit; skipping this pass (${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row): `,
+            `  ⚠ 调度轮碰到 GitHub 限流，本轮跳过（连续 ${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX}），等 ${Math.round(waitMs / 60_000)} 分钟再试：`,
+            `  ⚠ The scheduling pass hit a GitHub rate limit; skipping this pass (${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row); retrying in ${Math.round(waitMs / 60_000)} minutes: `,
           ) + errorLine(e).slice(0, 200),
         );
-        await waitForSlotOrPoll(POLL_INTERVAL_MS);
+        await sleepUntil(Date.now() + waitMs);
         continue;
       }
       // 非临时错误照旧立刻抛出结束运行。 / A non-transient error still throws straight out to end the run.
