@@ -12,10 +12,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ecsInfoOf,
   ecsSandbox,
   runIdForTest,
   type AwsClient,
   type DescribeTasksInput,
+  type EcsSandboxFactory,
   type EcsSandboxOptions,
   type ListTasksInput,
   type RunTaskInput,
@@ -268,7 +270,7 @@ async function makeFactory(
   const ecs = fakeClient(calls, (name, input) => {
     switch (name) {
       case "DescribeTaskDefinitionCommand":
-        return overrides.describeTaskDefinition?.() ?? { taskDefinition: { containerDefinitions: [{ name: "agent", image: "ecr/agent:1" }] } };
+        return overrides.describeTaskDefinition?.() ?? { taskDefinition: { containerDefinitions: [{ name: "agent", image: "ecr/agent:1" }], cpu: "2048", memory: "4096" } };
       case "RegisterTaskDefinitionCommand":
         return {};
       case "RunTaskCommand": {
@@ -756,6 +758,56 @@ describe("ecsSandbox（E1c，#497）", () => {
       setTermLanguage("zh", {});
       vi.doUnmock("@aws-sdk/client-ecs");
     }
+  });
+});
+
+// ---- E2a（#510）：工厂上的 ecs 标记（能力档位用，capabilities.ts 的 checkCapabilities 读它）。 ----
+// ---- E2a (#510): the ecs marker on the factory (for the capability tiers; capabilities.ts's checkCapabilities reads it). ----
+
+describe("ecs 标记与能力档位（E2a，#510）", () => {
+  it("工厂带 ecs 标记：stack、region、cpuUnits / memoryMiB 取自 DescribeTaskDefinition（字符串转数字）", async () => {
+    const { factory } = await makeFactory({}, { sandbox: { region: "ap-southeast-2" } });
+    expect((factory as unknown as EcsSandboxFactory).ecs).toEqual({
+      stack: "sandpipe-ecs-sandbox",
+      region: "ap-southeast-2",
+      cpuUnits: 2048,
+      memoryMiB: 4096,
+    });
+  });
+
+  it("region 没显式给时取 AWS_REGION，两者都没有就 undefined", async () => {
+    const saved = process.env.AWS_REGION;
+    try {
+      delete process.env.AWS_REGION;
+      const bare = await makeFactory();
+      expect((bare.factory as unknown as EcsSandboxFactory).ecs.region).toBeUndefined();
+      process.env.AWS_REGION = "eu-central-1";
+      const fromEnv = await makeFactory();
+      expect((fromEnv.factory as unknown as EcsSandboxFactory).ecs.region).toBe("eu-central-1");
+    } finally {
+      if (saved === undefined) delete process.env.AWS_REGION;
+      else process.env.AWS_REGION = saved;
+    }
+  });
+
+  it("任务定义缺 cpu / memory 字符串时标记的 cpuUnits / memoryMiB 留 undefined", async () => {
+    const { factory } = await makeFactory({
+      describeTaskDefinition: () => ({ taskDefinition: { containerDefinitions: [{ name: "agent", image: "ecr/agent:1" }] } }),
+    });
+    expect((factory as unknown as EcsSandboxFactory).ecs).toEqual({ stack: "sandpipe-ecs-sandbox", cpuUnits: undefined, memoryMiB: undefined });
+  });
+
+  it("自动注册路径的 cpuUnits / memoryMiB 取换算出的 Fargate 组合（默认 2 vCPU / 4096 MB）", async () => {
+    const { factory } = await makeFactory({}, { sandbox: { image: "ecr/agent:1", taskDefinition: undefined, region: "ap-southeast-2" } });
+    expect((factory as unknown as EcsSandboxFactory).ecs).toMatchObject({ cpuUnits: 2048, memoryMiB: 4096 });
+  });
+
+  it("ecsInfoOf：鸭子类型读 .ecs，不是带它的对象就 undefined", async () => {
+    const { factory } = await makeFactory();
+    expect(ecsInfoOf(factory)).toEqual({ stack: "sandpipe-ecs-sandbox", cpuUnits: 2048, memoryMiB: 4096 });
+    expect(ecsInfoOf(() => ({}))).toBeUndefined();
+    expect(ecsInfoOf(undefined)).toBeUndefined();
+    expect(ecsInfoOf("ecs")).toBeUndefined();
   });
 });
 

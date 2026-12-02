@@ -44,6 +44,48 @@ import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
 import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, type Arch, type Exec } from "./ecs-image.ts";
 import type { RunPolicy } from "./policy.ts";
 
+/**
+ * ECS 沙箱的纯数据标记（#510，ADR 0015「能力档位」）：挂在工厂的 `ecs` 字段上，`checkCapabilities` 据此识别 ECS 并按
+ * 任务定义判 cpus / memoryMb。stack 是配置里的栈名、region 是实际生效的区域；cpuUnits / memoryMiB 取自任务定义
+ *（DescribeTaskDefinition 的字符串转数字，缺了留 undefined——比不了算 unsupported）。
+ * The ECS sandbox's plain-data marker (#510, ADR 0015 "capability tiers"): it rides the factory's `ecs` field, by which
+ * `checkCapabilities` recognizes ECS and judges cpus / memoryMb against the task definition. The stack is the configured
+ * stack name and the region the effective one; cpuUnits / memoryMiB come from the task definition (DescribeTaskDefinition's
+ * strings converted to numbers; a missing one stays undefined — what can't be compared counts as unsupported).
+ */
+export type EcsInfo = {
+  stack: string;
+  region?: string;
+  cpuUnits?: number;
+  memoryMiB?: number;
+};
+
+/** 带 ECS 标记的工厂：`ecsSandbox` 的返回类型，只加字段、向后兼容。 / The factory with the ECS marker: `ecsSandbox`'s return type, additive and backward compatible. */
+export type EcsSandboxFactory = ReapingSandboxFactory & { ecs: EcsInfo };
+
+/**
+ * 鸭子类型读工厂上的 `ecs` 标记：不是对象、没带标记就 undefined（Podman / 其他自定义 provider）。
+ * main.ts 和 doctor.ts 用它把 ECS 的信息传给 checkCapabilities，不必 instanceof 任何类。
+ * Duck-reads the factory's `ecs` marker: undefined when the value isn't an object carrying it (Podman / other custom
+ * providers). main.ts and doctor.ts pass the ECS info into checkCapabilities through it, without instanceof on any class.
+ */
+export function ecsInfoOf(factory: unknown): EcsInfo | undefined {
+  // 工厂是函数（typeof "function"），对象只是另一种可能；两种之外都不是标记的载体。
+  // The factory is a function (typeof "function"); an object is the other possibility — anything else can't carry the marker.
+  if (typeof factory !== "function" && (typeof factory !== "object" || factory === null)) return undefined;
+  const ecs = (factory as { ecs?: unknown }).ecs;
+  if (typeof ecs !== "object" || ecs === null) return undefined;
+  return ecs as EcsInfo;
+}
+
+/** ECS API 的字符串数字（"2048"）转 number；空 / 非有限值留 undefined。 / An ECS API string number ("2048") to number; empty / non-finite stays undefined. */
+function asNumber(value: string | undefined): number | undefined {
+  // Number("") 是 0，空串要先挡掉。 / Number("") is 0, so the empty string is ruled out first.
+  if (value === undefined || value.trim() === "") return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 /** 任务里的工作目录（.sandcastle/Containerfile 的 WORKDIR 是 /home/agent）。 / The work directory inside the task (the Containerfile's WORKDIR is /home/agent). */
 const WORKTREE = "/home/agent/workspace";
 /** 执行服务端口（任务安全组只放行 7000）。 / The exec service port (the task security group only admits 7000). */
@@ -196,7 +238,7 @@ const spotReclaimedMark = () =>
  * stack Outputs are read and the task definition's container name resolved. Credentials use the host's default credential chain (the EC2 instance role);
  * this code never touches them.
  */
-export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}): Promise<ReapingSandboxFactory> {
+export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}): Promise<EcsSandboxFactory> {
   // 模块名放变量里：可选依赖（#507 才声明进 package.json），类型检查和打包都不去解析它；SDK 从 sandpipe 自己所在的位置解析，
   // 所以要和 sandpipe 装在一起，只装在项目里而用 pnpm dlx 跑是找不到的。
   // The module names sit in variables: optional dependencies (declared in package.json only by #507) that neither the type check nor the bundle resolves.
@@ -253,6 +295,11 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   let image = o.image;
   let taskDefinition = o.taskDefinition;
   let containerName: string | undefined;
+  // 任务定义的 CPU / 内存（能力档位用，#510）：自动注册路径取刚换算的组合，用户给的任务定义从 DescribeTaskDefinition 读。
+  // The task definition's cpu / memory (for the capability tiers, #510): the automatic path takes the just-computed
+  // combination; a caller-supplied task definition is described.
+  let cpuUnits: number | undefined;
+  let memoryMiB: number | undefined;
   if (taskDefinition !== undefined && image === undefined) {
     throw new Error(
       t(
@@ -310,6 +357,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
       );
     }
     const size = fargateSize(o.resources?.cpus, o.resources?.memoryMb);
+    // 自动注册路径的 cpu / memory 就是刚换算出的组合（注册时传的就是它，复用时比对也要求它相等——
+    // ecs-image.ts 的 ensureTaskDefinition），不必再 DescribeTaskDefinition 一次。
+    // The automatic path's cpu / memory are exactly the combination just computed (registration passes them verbatim, and
+    // reuse requires them equal — ensureTaskDefinition in ecs-image.ts); no second DescribeTaskDefinition needed.
+    cpuUnits = size.cpu;
+    memoryMiB = size.memory;
     const registered = await ensureTaskDefinition({
       ecs,
       ecsSdk: ecsMod,
@@ -327,12 +380,18 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   }
 
   // 任务定义由调用方给时：在里面找 opts.image 对应的容器，定 containerOverrides 的名字（RunTask 覆盖不了镜像，只能按名字传环境变量）。
+  // 顺带取任务级的 cpu / memory 做能力档位（#510）：ECS API 里是字符串，转数字；Fargate 任务定义一定有这两个值，
+  // 缺了就留 undefined——capabilities.ts 比不了会判 unsupported（fail-closed）。
   // With a caller-supplied task definition: find the container whose image is opts.image to name the override (RunTask can't swap the
-  // image; env rides on the container's name).
+  // image; env rides on the container's name). The task-level cpu / memory ride along for the capability tiers (#510): the
+  // ECS API returns them as strings, converted to numbers; a Fargate task definition always has both, and a missing one stays
+  // undefined — capabilities.ts classifies what it can't compare as unsupported (fail-closed).
   if (taskDefinition !== undefined && containerName === undefined) {
     const td = (await ecs.send(new ecsMod.DescribeTaskDefinitionCommand({ taskDefinition }))) as {
-      taskDefinition?: { containerDefinitions?: { name?: string; image?: string }[] };
+      taskDefinition?: { containerDefinitions?: { name?: string; image?: string }[]; cpu?: string; memory?: string };
     };
+    cpuUnits = asNumber(td.taskDefinition?.cpu);
+    memoryMiB = asNumber(td.taskDefinition?.memory);
     const containerDefinitions = td.taskDefinition?.containerDefinitions ?? [];
     containerName = containerDefinitions.find((c) => c.image === image)?.name;
     if (!containerName) {
@@ -573,7 +632,13 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           },
         };
       },
-    })) as ReapingSandboxFactory;
+    // as 断言到 EcsSandboxFactory：createIsolatedSandboxProvider 的返回不带 ecs / reapOrphans 字段，两个都在下面挂上。
+    // The assertion lands on EcsSandboxFactory: createIsolatedSandboxProvider's return carries neither ecs nor reapOrphans; both are attached below.
+    })) as EcsSandboxFactory;
+
+  // ECS 标记（#510）：能力档位的纯数据，checkCapabilities 经 ecsInfoOf 鸭子类型读它；region 用实际生效的值。
+  // The ECS marker (#510): plain data for the capability tiers, duck-read by checkCapabilities through ecsInfoOf; the region is the effective one.
+  provider.ecs = { stack: o.stack, region, cpuUnits, memoryMiB };
 
   provider.reapOrphans = async () => {
     // 翻页列全集群里 RUNNING 的任务，再带 TAGS 查详情（100 个一批，DescribeTasks 的上限）。

@@ -3,6 +3,14 @@
 // 资源三项（S02，#205）、时长三项（S03，#206）、mounts.mode（S04a，#218）、network.mode（S04b，#219）和 credentials.allow / credentials.deny
 //（S05d2，#254；deny 是 S05d5a、#308）已实施，其余配了的项算不支持；自定义 sandbox 一律算未验证
 //（credentials.allow / deny 也不例外：自定义 provider 的 exec 不保证支持 stdin 注入）。
+// ECS 沙箱（#510，ADR 0015「能力档位」）是自定义 sandbox 的一种，但带 ecs 标记（ecs.ts 的 EcsInfo）：cpus / memoryMb
+// 先经 fargateSize 换算成期望的 Fargate 组合再比对（自动注册的任务定义存的就是取整后的组合，#498），任务定义的
+// cpuUnits / memoryMiB 与组合都相等才双双 implemented（RunTask 不传覆盖，任务拿到的是任务定义里的值；只配一项时
+// 另一项按 fargateSize 的默认值参与比对），否则双双 unsupported（fail-closed）；stageS / ticketS implemented
+//（deadline 取消 → close → StopTask）；commandS（exec 不施加单条命令时长，#515）、pids（任务里没有 pids 限额）
+// unsupported；mounts / network / credentials 照自定义 provider 的规则 unverified。isolation.services 只在
+// ECS 下产生一条（值是声明的服务名，逗号分隔），unsupported——现在 ECS 配了服务在加载配置时直接报错（ADR 0011），
+// #500 接上辅助容器后放开并改 implemented。
 // enforce 模式下出现非已实施项，run 在开任何会话之前拒绝启动
 //（main.ts 调 checkCapabilities / blockingCapabilities，抛 formatBlocking 的结果）；compat 模式（默认、不配）不拦，
 // 医生（#231）与 main 共用 formatBlocking 展示同一份文案。资源限额、挂载、网络真正施加后在这里改状态判定。
@@ -13,11 +21,22 @@
 // credentials.allow / credentials.deny (S05d2, #254; deny is S05d5a, #308) are implemented and any other configured field is
 // unsupported; with a custom sandbox everything is unverified (credentials.allow / deny included: a custom provider's
 // exec isn't guaranteed to support stdin injection).
+// The ECS sandbox (#510, ADR 0015 "capability tiers") is a custom sandbox that carries the ecs marker (EcsInfo in ecs.ts):
+// cpus / memoryMb first convert through fargateSize into the expected Fargate combination before comparing (the
+// auto-registered task definition stores exactly that rounded combination, #498); both count as implemented only when the
+// definition's cpuUnits / memoryMiB equal the combination (RunTask passes no overrides, so the task gets the definition's
+// values; with only one configured the other compares against fargateSize's default), otherwise both are unsupported
+// (fail-closed); stageS / ticketS are implemented (the deadline cancels → close → StopTask); commandS (exec applies no
+// per-command limit, #515) and pids (no pid limit inside the task) are unsupported; mounts / network / credentials stay
+// unverified under the custom-provider rule. isolation.services appears only under ECS (the value is the declared service
+// names, comma-separated) as unsupported — services with ECS error out at config load today (ADR 0011), to be lifted and
+// reclassified implemented once #500 wires the sidecar containers.
 // Under enforce a non-implemented item makes run refuse to start before any session opens (main.ts calls
 // checkCapabilities / blockingCapabilities and throws formatBlocking's result); compat mode (the default, and unset)
 // doesn't block — doctor (#231) and main share formatBlocking for the same wording. Once resource limits, mounts and
 // network are actually enforced, their status rules change here (network.mode since S04b, #219).
 import type { ResolvedRunPolicy } from "./policy.ts";
+import { fargateSize } from "./ecs-image.ts";
 import { t } from "../term.ts";
 
 /** 能力三态：已实施 / 不支持 / 未验证。 / Capability tri-state: implemented / unsupported / unverified. */
@@ -36,14 +55,26 @@ export interface CapabilityReport {
  * 默认 Podman 上资源三项（cpus / memoryMb / pids）、时长三项（commandS / stageS / ticketS）、mounts.mode、network.mode 和
  * credentials.allow / credentials.deny（S05d5a、#308）算 implemented、其余配了的项算 unsupported；ctx.customSandbox 为真（自带 sandbox provider）算 unverified——
  * 自定义 provider 有没有施加这些限制，沙箱库不知道，只能留给 #231 的 doctor 逐项核对（credentials.allow / deny 也是：
- * 它的 exec 不保证支持 stdin 注入）。
+ * 它的 exec 不保证支持 stdin 注入）。ctx.ecs 存在（#510，ECS 标记）时先按 ECS 的规则判：cpus / memoryMb 先经 fargateSize
+ * 换算成期望组合（只配一项时另一项用默认值），任务定义的 cpuUnits / memoryMiB 与组合都相等才双双 implemented、
+ * 否则双双 unsupported，stageS / ticketS implemented，
+ * commandS / pids unsupported，其余照自定义 provider 的规则 unverified；ctx.services 非空时追加一条 isolation.services
+ * （值是服务名，逗号分隔）算 unsupported。
  * Classify every runPolicy field per the current provider: timeouts.idle is always implemented (the value is
  * agentIdleTimeoutS); the rest are listed only when configured (value !== undefined; mounts.mode / network.mode
  * "default" counts as unset). On the default Podman the three resource fields (cpus / memoryMb / pids), the three time limits (commandS / stageS / ticketS), mounts.mode, network.mode and credentials.allow / credentials.deny (S05d5a, #308) are implemented and other configured fields unsupported; all are unverified when
  * ctx.customSandbox is set (a custom sandbox provider) — whether it enforces them is unknown to us and is left
  * for doctor (#231) to check item by item (credentials.allow / deny too: its exec isn't guaranteed to support stdin injection).
+ * When ctx.ecs is present (the ECS marker, #510) the ECS rules go first: cpus / memoryMb first convert through
+ * fargateSize into the expected combination (an unset one compares against its default) and both are implemented only
+ * when the definition's cpuUnits / memoryMiB equal that combination, otherwise both unsupported; stageS / ticketS are
+ * implemented; commandS / pids are unsupported; the rest stay unverified per the custom-provider rule. A non-empty
+ * ctx.services appends one isolation.services entry (the service names, comma-separated) as unsupported.
  */
-export function checkCapabilities(policy: ResolvedRunPolicy, ctx: { customSandbox: boolean; agentIdleTimeoutS: number }): CapabilityReport[] {
+export function checkCapabilities(
+  policy: ResolvedRunPolicy,
+  ctx: { customSandbox: boolean; agentIdleTimeoutS: number; ecs?: { cpuUnits?: number; memoryMiB?: number }; services?: string[] },
+): CapabilityReport[] {
   const configured: [string, unknown][] = [
     ["resources.cpus", policy.resources?.cpus],
     ["resources.memoryMb", policy.resources?.memoryMb],
@@ -66,7 +97,41 @@ export function checkCapabilities(policy: ResolvedRunPolicy, ctx: { customSandbo
   // container-level env, and sessions and gates (the post-rebase typecheck and main's fallback included) inject the
   // allowed keys per phase over stdin and env -u the rest (agentFor in models.ts, stdinEnv in shell.ts).
   const onPodman = new Set(["resources.cpus", "resources.memoryMb", "resources.pids", "timeouts.commandS", "timeouts.stageS", "timeouts.ticketS", "mounts.mode", "network.mode", "credentials.allow", "credentials.deny"]);
-  const statusOf = (key: string): CapabilityStatus => (ctx.customSandbox ? "unverified" : onPodman.has(key) ? "implemented" : "unsupported");
+  // ECS 的规则（#510，decided 评论 1 / 2 / 4）：放在 customSandbox 分支前面——ECS 下 customSandbox 也是 true。
+  // The ECS rules (#510, decided comments 1 / 2 / 4): they precede the customSandbox branch — customSandbox is true under
+  // ECS too.
+  // #510 打回：不能拿配置值与任务定义完全相等比对——自动注册的任务定义存的是 fargateSize 向上取整后的合法组合
+  //（#498：memoryMb 3000 → 3072、cpus 1.5 → 2048 单位），取整过的配置会被误判 unsupported、enforce 下拒跑。先换算出
+  // 期望组合，cpuUnits / memoryMiB 都与之相等，cpus / memoryMb 两项才双双 implemented——Fargate 的 CPU / 内存是一对
+  // 耦合的组合，分不出谁单独被落实；只配一项时另一项传 undefined，由 fargateSize 补默认值。标记缺了或换算越界
+  //（配置超 Fargate 上限会抛错）比不了，都按 unsupported（fail-closed）；自动注册路径照旧在 ensureTaskDefinition
+  // 里抛出带原因的报错。
+  // #510 re-review: the configured values must not compare for exact equality against the definition — the
+  // auto-registered definition stores the combination fargateSize rounded up to (#498: memoryMb 3000 → 3072,
+  // cpus 1.5 → 2048 units), so a rounded config would misjudge unsupported and block under enforce. Convert to the
+  // expected combination first; cpus / memoryMb both turn implemented only when cpuUnits / memoryMiB equal it —
+  // Fargate's cpu / memory are one coupled combination, so neither item is honored alone; with only one configured the
+  // other passes undefined and fargateSize fills its default. A missing marker or an out-of-range conversion (a config
+  // beyond Fargate's limits throws) can't compare and counts as unsupported (fail-closed); the auto-registration path
+  // still throws its explained error from ensureTaskDefinition.
+  const onEcs = new Set(["timeouts.stageS", "timeouts.ticketS"]);
+  let ecsResourcesOk: boolean | undefined;
+  if (ctx.ecs) {
+    try {
+      const want = fargateSize(policy.resources?.cpus, policy.resources?.memoryMb);
+      ecsResourcesOk = ctx.ecs.cpuUnits === want.cpu && ctx.ecs.memoryMiB === want.memory;
+    } catch {
+      ecsResourcesOk = false;
+    }
+  }
+  const statusOf = (key: string): CapabilityStatus => {
+    if (ctx.ecs) {
+      if (key === "resources.cpus" || key === "resources.memoryMb") return ecsResourcesOk ? "implemented" : "unsupported";
+      if (onEcs.has(key)) return "implemented";
+      if (key === "timeouts.commandS" || key === "resources.pids") return "unsupported";
+    }
+    return ctx.customSandbox ? "unverified" : onPodman.has(key) ? "implemented" : "unsupported";
+  };
   // credentials.allow / credentials.deny 的值一栏列配了的阶段名（留空等于没配，不产生条目，照 mounts.mode "default" 的先例）；
   // 两份清单走同一条注入路径，deny 的状态判定与 allow 完全一样（S05d5a、#308）；自定义 sandbox 走 statusOf 的
   // unverified——注入靠 exec 的 stdin，自定义 provider 不保证支持。
@@ -83,6 +148,11 @@ export function checkCapabilities(policy: ResolvedRunPolicy, ctx: { customSandbo
       .map(([key, value]) => ({ key, value: String(value), status: statusOf(key) })),
     ...(allowPhases.length > 0 ? [{ key: "credentials.allow", value: allowPhases.join(","), status: statusOf("credentials.allow") }] : []),
     ...(denyPhases.length > 0 ? [{ key: "credentials.deny", value: denyPhases.join(","), status: statusOf("credentials.deny") }] : []),
+    // isolation.services 只在 ECS 下产生（#510，decided 评论 3）：现在 ECS 配了服务在加载配置时直接报错（ADR 0011），
+    // 这条给 doctor / enforce 的展示用；#500 接上辅助容器后改成 implemented。
+    // isolation.services appears only under ECS (#510, decided comment 3): services with ECS error out at config load
+    // today (ADR 0011), so this entry is for doctor / enforce display; it turns implemented once #500 wires the sidecars.
+    ...(ctx.ecs && ctx.services?.length ? [{ key: "isolation.services", value: ctx.services.join(","), status: "unsupported" as const }] : []),
   ];
 }
 
