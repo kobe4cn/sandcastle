@@ -119,6 +119,9 @@ const zh = {
   rebaseHowAgent: "冲突由 agent 处理",
   rebaseHowClean: "rebase 没有冲突",
   parentClosed: (children: string) => `子票 ${children} 都已关闭，Sandcastle 关闭父票。`,
+  // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
+  // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
+  mergedClosed: (pr: string) => `PR ${pr} 已合并，Sandcastle 关闭本票。`,
   rebaseNoTextConflict: (integrity: string) => `（没有文本冲突，${integrity}分叉）`,
   rebasedMerged: (base: string) => `Sandcastle 把分支 rebase 到最新的 ${base}，门槛重跑通过后合并。`,
 
@@ -429,6 +432,9 @@ const en: Messages = {
   rebaseHowAgent: "the agent resolved the conflicts",
   rebaseHowClean: "the rebase had no conflicts",
   parentClosed: (children: string) => `Child tickets ${children} are all closed; Sandcastle closed this parent ticket.`,
+  // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
+  // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
+  mergedClosed: (pr: string) => `PR ${pr} is merged; Sandcastle closed this ticket.`,
   rebaseNoTextConflict: (integrity) => `(no textual conflicts; ${integrity} diverged)`,
   rebasedMerged: (base) => `Sandcastle rebased this branch onto the latest ${base} and merged it after the gate passed again.`,
 
