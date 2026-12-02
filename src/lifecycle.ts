@@ -320,16 +320,31 @@ export function fallbackGateResult(e: unknown): { stdout: string; stderr: string
 const GATE_ENV_DEFAULT = /ECONNREFUSED|getaddrinfo (ENOTFOUND|EAI_AGAIN)|Cannot connect to the Docker daemon|Cannot connect to Podman|Name or service not known|Temporary failure in name resolution|could not translate host name|lookup \S+[^\n]*no such host|[Cc]onnection refused/;
 
 /**
+ * 测试运行器的「通过」报告行，gateEnvError 匹配环境类错误前先跳过它们（#476：通过用例名里带 ECONNREFUSED 被当成服务连不上，真失败白转 stuck）：
+ * vitest / jest 的行首 ✓ / √，pytest 的 PASSED（进度行「… PASSED [ 50%]」和 -rA 汇总的行首「PASSED …」），go test 的 --- PASS 子测试行，
+ * go 包行「ok  \t<pkg>\t0.01s」和 TAP / node:test 的「ok 1 - …」——ok 后面必须还有非空字符，单独一个 ok 不算通过行（免得误伤别的输出）。
+ * Test-runner pass report lines, skipped by gateEnvError before matching environment errors (#476: a passing case whose name mentions ECONNREFUSED was taken
+ * for an unreachable service, sending real failures to stuck for nothing): the leading ✓ / √ of vitest / jest, pytest's PASSED (the progress line "… PASSED [ 50%]"
+ * and the -rA summary line starting with "PASSED …"), go test's --- PASS subtest line, the go package line "ok  \t<pkg>\t0.01s", and TAP / node:test's "ok 1 - …" —
+ * ok must be followed by more non-space characters, a bare ok is not a pass line (keeps other output from being skipped).
+ */
+const PASS_LINE = /^[✓√]|(^| )PASSED\b|^--- PASS\b|^ok\s+\S/;
+
+/**
  * 门槛输出里第一条环境类错误的那一行（截到 200 个字符），没有返回 null。extra 是项目配置的 gate.envErrorPattern，追加在默认规则之后。
- * 退出码 0 直接返回 null。测试本身断言 ECONNREFUSED 又真失败时会误判，靠重试用完后转 stuck 兜底。
+ * 测试运行器的通过报告行（PASS_LINE）先跳过再匹配，自定义规则同样跳过——通过的用例名里带 ECONNREFUSED 不代表服务连不上（#476）。
+ * 退出码 0 直接返回 null。测试本身断言 ECONNREFUSED 又真失败时（失败行不是通过行）仍会误判，靠重试用完后转 stuck 兜底。
  * The first environment-error line in the gate output (truncated to 200 characters), or null. extra is the project's gate.envErrorPattern, added on top of the default rule.
- * Exit code 0 returns null. A test that asserts on ECONNREFUSED and really fails is misjudged; falling back to stuck once retries run out covers that.
+ * Test-runner pass report lines (PASS_LINE) are skipped before matching, custom rules included — a passing case whose name mentions ECONNREFUSED doesn't mean the
+ * service is unreachable (#476). Exit code 0 returns null. A test that asserts on ECONNREFUSED and really fails (a failing line, not a pass line) is still
+ * misjudged; falling back to stuck once retries run out covers that.
  */
 export function gateEnvError(exitCode: number, output: string, extra?: RegExp): string | null {
   if (exitCode === 0) return null;
   // 去掉 g / y：带状态的正则逐行 test 会受 lastIndex 影响。 / Drop g / y: a stateful regex tested line by line is thrown off by lastIndex.
   const custom = extra && new RegExp(extra.source, extra.flags.replace(/[gy]/g, ""));
-  const line = output.split("\n").map((l) => l.trim()).find((l) => GATE_ENV_DEFAULT.test(l) || custom?.test(l) === true);
+  // 行已 trim 过，PASS_LINE 可以用 ^ 锚定。 / Lines are already trimmed, so PASS_LINE can anchor on ^.
+  const line = output.split("\n").map((l) => l.trim()).find((l) => !PASS_LINE.test(l) && (GATE_ENV_DEFAULT.test(l) || custom?.test(l) === true));
   return line === undefined ? null : line.slice(0, 200);
 }
 
