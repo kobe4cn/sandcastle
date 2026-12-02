@@ -914,7 +914,7 @@ describe("diagnose：运行策略", () => {
 
   // #510：带 ecs 标记的沙箱（ecsSandbox 挂的形状，不 import AWS SDK）下，doctor 的运行策略行按 ECS 规则判。
   // #510: with a sandbox carrying the ecs marker (the shape ecsSandbox attaches; no AWS SDK import), doctor's run-policy rows follow the ECS rules.
-  it("ECS 沙箱（#510）：cpus / memoryMb 与换算出的 Fargate 组合一致 ok、不一致 fail；stageS ok；commandS / pids 不支持；没配服务没有 isolation.services 行", async () => {
+  it("ECS 沙箱（#510）：cpus / memoryMb 与换算出的 Fargate 组合一致 ok、不一致 fail；stageS / commandS ok（#515）；pids 不支持；没配服务没有 isolation.services 行", async () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "enforce", resources: { cpus: 2, memoryMb: 2048, pids: 512 }, timeouts: { commandS: 600, stageS: 3600 } }');
     // 2048 单位 / 4096 MiB 正是 fargateSize(2, 2048) 的组合（2048 档内存最小 4096，#510 打回）：两项都 ok。
@@ -925,7 +925,7 @@ describe("diagnose：运行策略", () => {
     expect(check(checks, "运行策略 resources.memoryMb")).toMatchObject({ level: "ok", detail: "生效值 2048；已实施；enforce" });
     expect(check(checks, "运行策略 resources.pids")).toMatchObject({ level: "fail", detail: "生效值 512；不支持；enforce" });
     expect(check(checks, "运行策略 timeouts.stageS")).toMatchObject({ level: "ok", detail: "生效值 3600；已实施；enforce" });
-    expect(check(checks, "运行策略 timeouts.commandS")).toMatchObject({ level: "fail", detail: "生效值 600；不支持；enforce" });
+    expect(check(checks, "运行策略 timeouts.commandS")).toMatchObject({ level: "ok", detail: "生效值 600；已实施；enforce" });
     // ECS + isolation.services 在加载配置时就报错（ADR 0011），doctor 走不到那条路；不配服务时也没有这一行。
     // ECS + isolation.services errors out at config load (ADR 0011), which doctor never reaches; no services declared, no such row either.
     expect(checks.some((c) => c.name === "运行策略 isolation.services")).toBe(false);
