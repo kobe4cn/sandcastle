@@ -912,6 +912,33 @@ describe("diagnose：运行策略", () => {
     expect(check(await run(root), "运行策略 resources.memoryMb")).toMatchObject({ level: "warn", detail: expect.stringContaining("未验证") });
   });
 
+  // #510：带 ecs 标记的沙箱（ecsSandbox 挂的形状，不 import AWS SDK）下，doctor 的运行策略行按 ECS 规则判。
+  // #510: with a sandbox carrying the ecs marker (the shape ecsSandbox attaches; no AWS SDK import), doctor's run-policy rows follow the ECS rules.
+  it("ECS 沙箱（#510）：cpus / memoryMb 与换算出的 Fargate 组合一致 ok、不一致 fail；stageS ok；commandS / pids 不支持；没配服务没有 isolation.services 行", async () => {
+    const root = readyRepo();
+    setPolicy(root, '{ mode: "enforce", resources: { cpus: 2, memoryMb: 2048, pids: 512 }, timeouts: { commandS: 600, stageS: 3600 } }');
+    // 2048 单位 / 4096 MiB 正是 fargateSize(2, 2048) 的组合（2048 档内存最小 4096，#510 打回）：两项都 ok。
+    // 2048 units / 4096 MiB is exactly fargateSize(2, 2048)'s combination (the 2048 tier starts at 4096, #510 re-review): both items ok.
+    withConfig(root, 'sandbox: Object.assign(() => ({}) as never, { ecs: { stack: "sandpipe-ecs-sandbox", cpuUnits: 2048, memoryMiB: 4096 } })');
+    const checks = await run(root);
+    expect(check(checks, "运行策略 resources.cpus")).toMatchObject({ level: "ok", detail: "生效值 2；已实施；enforce" });
+    expect(check(checks, "运行策略 resources.memoryMb")).toMatchObject({ level: "ok", detail: "生效值 2048；已实施；enforce" });
+    expect(check(checks, "运行策略 resources.pids")).toMatchObject({ level: "fail", detail: "生效值 512；不支持；enforce" });
+    expect(check(checks, "运行策略 timeouts.stageS")).toMatchObject({ level: "ok", detail: "生效值 3600；已实施；enforce" });
+    expect(check(checks, "运行策略 timeouts.commandS")).toMatchObject({ level: "fail", detail: "生效值 600；不支持；enforce" });
+    // ECS + isolation.services 在加载配置时就报错（ADR 0011），doctor 走不到那条路；不配服务时也没有这一行。
+    // ECS + isolation.services errors out at config load (ADR 0011), which doctor never reaches; no services declared, no such row either.
+    expect(checks.some((c) => c.name === "运行策略 isolation.services")).toBe(false);
+    // 任务定义比配置的组合小（fargateSize(2, 2048) = 2048 / 4096，定义是 1024 / 2048）：两项都 fail。
+    // The definition is smaller than the config's combination (fargateSize(2, 2048) = 2048 / 4096; the definition is 1024 / 2048): both items fail.
+    const other = readyRepo();
+    setPolicy(other, '{ mode: "enforce", resources: { cpus: 2, memoryMb: 2048 }, timeouts: { stageS: 3600 } }');
+    withConfig(other, 'sandbox: Object.assign(() => ({}) as never, { ecs: { stack: "sandpipe-ecs-sandbox", cpuUnits: 1024, memoryMiB: 2048 } })');
+    const smaller = await run(other);
+    expect(check(smaller, "运行策略 resources.cpus")).toMatchObject({ level: "fail", detail: "生效值 2；不支持；enforce" });
+    expect(check(smaller, "运行策略 resources.memoryMb")).toMatchObject({ level: "fail", detail: "生效值 2048；不支持；enforce" });
+  });
+
   it("配置加载失败：没有这一节", async () => {
     const root = readyRepo();
     writeFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "export default {;\n");
