@@ -1,0 +1,3 @@
+FROM localhost/sandcastle:sandcastle-acceptance
+COPY exec-server.mjs /opt/exec-server.mjs
+ENTRYPOINT ["node","/opt/exec-server.mjs"]
