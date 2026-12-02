@@ -1,8 +1,14 @@
 // 评审通过的状态落盘（#49）：评论往返、取最后一条、坏评论、恢复判定。
 // Persisting the passed review (#49): comment round trip, last one wins, broken comments, the resume decision.
-import { describe, expect, it } from "vitest";
+// hostHead（#536）：标记与恢复比较读宿主机 worktree 的 HEAD，用真 git 和临时仓库覆盖。
+// hostHead (#536): the marker and the resume comparison read the host worktree's HEAD, covered with real git and a temp repo.
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { parseReviewed, REVIEWED_MARK_PREFIX, resumeDecision, reviewedComment } from "../src/resume-state.ts";
+import { hostHead, parseReviewed, REVIEWED_MARK_PREFIX, resumeDecision, reviewedComment } from "../src/resume-state.ts";
 
 const zh = messages("zh");
 const en = messages("en");
@@ -61,5 +67,49 @@ describe("resume-state", () => {
     expect(resumeDecision(state, "abc")).toBe("resume");
     expect(resumeDecision(state, "def")).toBe("stale");
     expect(resumeDecision(null, "abc")).toBe("none");
+  });
+});
+
+// 隔离型沙箱（ECS / Daytona，#536）：提交经上游 syncOut 用 format-patch + git am 重放回宿主机，沙箱里的 SHA
+// 和推到 PR 的对不上；评审标记与恢复比较必须用宿主机侧的 SHA。假沙箱让「沙箱 HEAD ≠ 宿主机 HEAD」。
+// Isolated sandboxes (ECS / Daytona, #536): commits are replayed to the host by the upstream syncOut via
+// format-patch + git am, so the sandbox SHAs don't match the PR's; the review marker and the resume comparison
+// must use the host-side sha. The fake sandbox makes "sandbox HEAD ≠ host HEAD".
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", cwd, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
+
+describe("hostHead", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "resume-state-"));
+    git(dir, "init", "-q", "-b", "main");
+    writeFileSync(join(dir, "a.txt"), "a");
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "a");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("返回宿主机 worktree 的 HEAD，不是沙箱 exec 读到的 SHA（验收标准 1）", async () => {
+    const sandbox = { worktreePath: dir, exec: async (_command: string) => ({ stdout: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n", exitCode: 0 }) };
+    expect(hostHead(sandbox.worktreePath)).toBe(git(dir, "rev-parse", "HEAD"));
+    expect(hostHead(dir)).not.toBe((await sandbox.exec("git rev-parse HEAD")).stdout.trim());
+  });
+
+  it("标记与恢复比较同用 hostHead 时分支没变就命中 resume（验收标准 2）", () => {
+    const state = parseReviewed([reviewedComment(hostHead(dir), data, zh)]);
+    expect(resumeDecision(state, hostHead(dir))).toBe("resume");
+    // 标记里存的要是沙箱 SHA（旧 bug），恢复就永远 stale。
+    // A marker holding the sandbox sha (the old bug) never resumes.
+    expect(resumeDecision(parseReviewed([reviewedComment("deadbeef", data, zh)]), hostHead(dir))).toBe("stale");
+  });
+
+  it("路径不存在或不是 git 仓库时返回空串（空串时不清标记）", () => {
+    expect(hostHead(join(dir, "nope"))).toBe("");
+    const plain = mkdtempSync(join(tmpdir(), "resume-state-plain-"));
+    try {
+      expect(hostHead(plain)).toBe("");
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
   });
 });

@@ -1,8 +1,12 @@
 // 评审通过的状态落盘（#49）：review 给出 merge 后、跑门槛前在票上留一条带 sha 的标记评论（另打 sandcastle:reviewed 标签），
-// 进程中断重启后分支 HEAD 还是这个 sha，就跳过 implement / review 直接跑门槛。这里只放纯函数，读写票在 main.ts。
+// 进程中断重启后分支 HEAD 还是这个 sha，就跳过 implement / review 直接跑门槛。这里只放纯函数和可注入的 helper
+// （hostHead 默认跑宿主机 git），读写票在 main.ts。
 // Persisting a passed review (#49): after review says merge and before the gate, leave a marker comment with the sha on the ticket (plus the sandcastle:reviewed label);
-// after an interrupt and restart, if the branch HEAD is still that sha, skip implement / review and go straight to the gate. Only pure functions here; main.ts reads and writes the ticket.
+// after an interrupt and restart, if the branch HEAD is still that sha, skip implement / review and go straight to the gate. Only pure functions
+// and injectable helpers here (hostHead runs host git by default); main.ts reads and writes the ticket.
+import type { Run } from "./lifecycle.ts";
 import type { Messages } from "./i18n.ts";
+import { trySh } from "./shell.ts";
 
 export const REVIEWED_MARK_PREFIX = "<!-- sandcastle:reviewed@";
 const DATA_PREFIX = "<!-- sandcastle:reviewed-data ";
@@ -63,4 +67,21 @@ export function parseReviewed(comments: readonly string[]): ReviewedState | null
 export function resumeDecision(state: ReviewedState | null, headSha: string): "resume" | "stale" | "none" {
   if (!state) return "none";
   return state.sha === headSha ? "resume" : "stale";
+}
+
+/**
+ * 宿主机 worktree 的 HEAD；读失败返回空串（#536）。评审标记与恢复比较都用它：隔离型沙箱（ECS / Daytona）的提交由上游
+ * syncOut 用 format-patch + git am 重放回宿主机，SHA 会变，沙箱里的 HEAD 和随后推到 PR 的 head 对不上；恢复时上游
+ * syncIn 从宿主机做 bundle 同步进沙箱、SHA 不变，所以两边统一读宿主机就能命中。podman 挂载 worktree，宿主机 HEAD
+ * 等于沙箱 HEAD，行为不变。空串时调用方（resumeReviewed）不清标记、照常重做，语义与以前一致。
+ * The host worktree's HEAD; an empty string when it can't be read (#536). Both the review marker and the resume
+ * comparison use it: an isolated sandbox's (ECS / Daytona) commits are replayed to the host by the upstream syncOut via
+ * format-patch + git am, so SHAs change and the sandbox HEAD never matches the head later pushed to the PR; on resume
+ * the upstream syncIn bundles from the host worktree and preserves SHAs, so reading the host on both sides matches.
+ * podman bind-mounts the worktree, where host HEAD equals sandbox HEAD and nothing changes. On an empty string the
+ * caller (resumeReviewed) keeps the marker and just redoes, same semantics as before.
+ */
+export function hostHead(worktreePath: string, run: Run = trySh): string {
+  const r = run("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
+  return r.ok ? r.out.trim() : "";
 }
