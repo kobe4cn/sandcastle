@@ -247,9 +247,12 @@ const hookExit = () => {
   process.once("exit", () => {
     for (const name of open) {
       try {
-        // 沙箱容器连同它的预览网关（S11d，#285）；出口代理、服务容器没有预览网关。
-        // A sandbox goes with its preview gateway (S11d, #285); the egress proxy and service containers have none.
-        execFileSync("podman", ["rm", "-f", ...(name.startsWith("sandcastle-") ? ["--ignore", previewName(name)] : []), name], { stdio: "ignore", timeout: 5_000 });
+        // 沙箱容器连同它的预览网关（S11d，#285）；出口代理、服务容器没有预览网关。rm 带 -v 连匿名卷一起删（#462、#465）：
+        // postgres / redis 镜像带 VOLUME，共享服务容器正常就是在退出钩子里删的，不带 -v 会留无名卷。
+        // A sandbox goes with its preview gateway (S11d, #285); the egress proxy and service containers have none. The rm carries
+        // -v so anonymous volumes go too (#462, #465): the postgres / redis images declare VOLUME, shared service containers are
+        // normally removed right here, and without -v a nameless volume would be left behind.
+        execFileSync("podman", ["rm", "-f", "-v", ...(name.startsWith("sandcastle-") ? ["--ignore", previewName(name)] : []), name], { stdio: "ignore", timeout: 5_000 });
       } catch {
         // 退出时删不掉就留给下次启动的孤儿清理（removeOrphanContainers）。 / Left for the next startup's orphan cleanup (removeOrphanContainers).
       }
@@ -476,10 +479,12 @@ export function limitedPodman(options: LimitedPodmanOptions): SandboxProvider {
         close: async () => {
           closing = true;
           open.delete(name);
-          // 任务结束连同预览网关一起关（S11d，#285）；没开过预览时 --ignore 什么也不做。
-          // Task end closes the preview gateway too (S11d, #285); --ignore makes it a no-op when no preview was opened.
+          // 任务结束连同预览网关一起关（S11d，#285）；没开过预览时 --ignore 什么也不做。沙箱容器带 -v 连匿名卷删（#462、#465）；
+          // 预览网关 --rm 起、没有卷，不用带。
+          // Task end closes the preview gateway too (S11d, #285); --ignore makes it a no-op when no preview was opened. The sandbox's
+          // rm carries -v so anonymous volumes go with it (#462, #465); the gateway runs --rm and has no volumes, so no -v there.
           await run(["rm", "-f", "--ignore", previewName(name)]).catch(() => "");
-          await run(["rm", "-f", name]);
+          await run(["rm", "-f", "-v", name]);
         },
       };
     },

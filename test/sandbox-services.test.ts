@@ -98,7 +98,7 @@ describe("ensureServices", () => {
     return { calls, events, execCalls, podman, exec, sleep: async () => {} };
   };
 
-  it("default：建项目自建网络（不带 --internal），容器名 / --network-alias / 三个 label 都打上，先 rm -f 再 run", async () => {
+  it("default：建项目自建网络（不带 --internal），容器名 / --network-alias / 三个 label 都打上，先 rm -f -v 再 run", async () => {
     const r = rig();
     const rs = await ensureServices(r.podman, { hostRepoPath: REPO, services: BOTH, networkMode: "default", exec: r.exec, sleep: r.sleep, onCreated: (n) => r.events.push(`created ${n}`) });
     expect(rs.network).toBe(serviceNetwork(REPO, "default"));
@@ -111,7 +111,10 @@ describe("ensureServices", () => {
     expect(pgRun).toContain(`sandpipe.repo=${hash6}`);
     expect(pgRun).toContain(`sandpipe.owner=${process.pid}@${hostname()}`);
     expect(pgRun).toContain("sandpipe.service=postgres");
-    expect(r.calls.findIndex((c) => c[0] === "rm" && c[2] === pgName)).toBeLessThan(r.calls.findIndex((c) => c[0] === "run" && c.includes(pgName)));
+    // 删同名旧容器是完整 argv `rm -f -v <名字>`（连匿名卷一起删，#465），且在 run 之前。 / Removing the same-named old container is the full argv `rm -f -v <name>` (anonymous volumes go too, #465) and precedes the run.
+    const rmIdx = r.calls.findIndex((c) => c.join(" ") === `rm -f -v ${pgName}`);
+    expect(rmIdx).toBeGreaterThanOrEqual(0);
+    expect(rmIdx).toBeLessThan(r.calls.findIndex((c) => c[0] === "run" && c.includes(pgName)));
   });
 
   it("internal：容器接 egress 的 internal 网络，网络缺了建 --internal 的", async () => {
@@ -447,7 +450,8 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
         return "cid";
       }
       if (args[0] === "rm") {
-        events.push(`rm ${args[2]}`);
+        // 容器名在最后一位（rm -f -v <名字>），别按固定下标取，否则 -v 一插就取错。 / The container name is last (rm -f -v <name>); don't index it, or the inserted -v breaks it.
+        events.push(`rm ${args.at(-1)}`);
         return "";
       }
       if (args[0] === "exec") {
@@ -580,7 +584,7 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     expect(redactKnown(initPw)).not.toBe(initPw);
   });
 
-  it("dropTenants：perTicket 租户直接 rm -f 容器（不走 DROP），shared 的照旧走 stdin；rm 失败只警告、继续删下一个", async () => {
+  it("dropTenants：perTicket 租户直接 rm -f -v 容器（连匿名卷，不走 DROP），shared 的照旧走 stdin；rm 失败只警告、继续删下一个", async () => {
     const r = rig();
     const warns: string[] = [];
     const orig = console.warn;
@@ -593,7 +597,7 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     } finally {
       console.warn = orig;
     }
-    expect(r.calls).toContainEqual(["rm", "-f", "per-c"]);
+    expect(r.calls).toContainEqual(["rm", "-f", "-v", "per-c"]);
     expect(r.execCalls.map((c) => c.container)).toEqual(["pg-c"]);
     expect(r.execCalls[0]!.input).toBe(pgDropSql("sp_shared"));
     // rm -f 失败：警告一次，清理走到底。 / An rm -f failure warns once and cleanup still runs to the end.
@@ -613,7 +617,7 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     expect(warns2[0]).toContain("sp_per2");
   });
 
-  it("回滚：第二个服务（perTicket）建租户失败时，先删正在起的容器、已建好的按逆序删（都是 rm -f，不走 DROP），并抛错", async () => {
+  it("回滚：第二个服务（perTicket）建租户失败时，先删正在起的容器、已建好的按逆序删（都是 rm -f -v，不走 DROP），并抛错", async () => {
     const name = tenantName({ repo: REPO, issue: "317", now: T0, rand: "00aa" });
     const pgC = perTicketContainerName(hash6, "postgres", name);
     const rdC = perTicketContainerName(hash6, "redis", name);
@@ -623,6 +627,9 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     })).rejects.toThrow("建租户");
     // 逆序：redis 的容器最先删（最新），pg 的随后；回收是整容器 rm -f，没有 DROP 语句。 / Reverse: redis's container first (the newest), then pg's; recovery removes whole containers, no DROP statements.
     expect(r.events.filter((e) => e.startsWith("rm "))).toEqual([`rm ${rdC}`, `rm ${pgC}`]);
+    // 两处 rm 都是完整 argv `rm -f -v <名字>`（连匿名卷，#465）。 / Both rms are the full argv `rm -f -v <name>` (anonymous volumes too, #465).
+    expect(r.calls).toContainEqual(["rm", "-f", "-v", rdC]);
+    expect(r.calls).toContainEqual(["rm", "-f", "-v", pgC]);
     expect(r.execCalls.some((c) => c.input.includes("DROP"))).toBe(false);
   });
 
@@ -638,6 +645,7 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
       repo: REPO, issue: "317", now: T0, rand: "00aa", podman: never, sleep: r.sleep,
     })).rejects.toThrow(/60 秒[\s\S]*BOOT FAIL/);
     expect(r.events).toContain(`rm ${pgC}`);
+    expect(r.calls).toContainEqual(["rm", "-f", "-v", pgC]);
   });
 
   it("staleServiceContainers：perTicket 容器到期后被列进回收（验收标准 3），没到期的不算", () => {
