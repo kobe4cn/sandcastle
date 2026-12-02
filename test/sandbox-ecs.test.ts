@@ -1233,6 +1233,35 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
     expect(build.args[build.args.indexOf("-t") + 1]).toBe(`${REPO_URI}:${tag}`);
   });
 
+  it("opts.containerfile 指到不存在的文件时报错，带解析后的绝对路径与默认位置（中文）", async () => {
+    const root = autoRoot();
+    const err = await makeFactory({}, { sandbox: { ...auto(), containerfile: "no-such/Containerfile" }, root, assetsDir: ASSETS }).then(
+      () => {
+        throw new Error("should have thrown");
+      },
+      (e: unknown) => String(e),
+    );
+    expect(err).toContain(join(root, "no-such", "Containerfile"));
+    expect(err).toContain(join(root, ".sandcastle", "Containerfile"));
+  });
+
+  it("opts.containerfile 指到不存在的文件时报错（英文）", async () => {
+    setTermLanguage("en", {});
+    try {
+      const root = autoRoot();
+      const err = await makeFactory({}, { sandbox: { ...auto(), containerfile: "no-such/Containerfile" }, root, assetsDir: ASSETS }).then(
+        () => {
+          throw new Error("should have thrown");
+        },
+        (e: unknown) => String(e),
+      );
+      expect(err).toContain(join(root, "no-such", "Containerfile"));
+      expect(err).toContain("the default location is");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
   it("只给 image 不给 taskDefinition：不查 ECR 不构建，用这个镜像自动注册任务定义，RunTask 用族名、容器名 sandbox", async () => {
     const image = `${REPO_URI}:mytag`;
     const { factory, calls, execCalls } = await makeFactory({}, { sandbox: { image, taskDefinition: undefined, region: "ap-southeast-2" } });

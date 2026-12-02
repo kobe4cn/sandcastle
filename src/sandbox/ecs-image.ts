@@ -188,8 +188,19 @@ export type EnsureImageOptions = {
  * and push each log one line with their duration (zh/en). Failures pass through redactKnown before being thrown (the password stays out).
  */
 export async function ensureImage(o: EnsureImageOptions): Promise<void> {
-  // RepositoryUri 形如 <registry 主机>/<repositoryName>。 / RepositoryUri looks like <registry host>/<repositoryName>.
+  // RepositoryUri 形如 <registry 主机>/<repositoryName>；没有 /（或 / 在开头 / 结尾）时 registry 和仓库名会拆错，
+  // 先带着原值报错，别拿拆错的仓库名去碰 ECR。 / RepositoryUri looks like <registry host>/<repositoryName>; without a /
+  // (or with one at the head / tail) the registry and repository name would split wrong, so error out with the original
+  // value first instead of hitting ECR with the mangled repository name.
   const slash = o.repositoryUri.indexOf("/");
+  if (slash <= 0 || slash === o.repositoryUri.length - 1) {
+    throw new Error(
+      t(
+        `栈 Outputs 的 RepositoryUri 格式不对：${o.repositoryUri}，应形如 <registry 主机>/<仓库名>`,
+        `The stack Outputs' RepositoryUri is malformed: ${o.repositoryUri}; it should look like <registry host>/<repository name>`,
+      ),
+    );
+  }
   const registry = o.repositoryUri.slice(0, slash);
   const repositoryName = o.repositoryUri.slice(slash + 1);
   const got = (await o.ecr.send(new o.ecrSdk.BatchGetImageCommand({ repositoryName, imageIds: [{ imageTag: o.tag }] }))) as {
