@@ -138,6 +138,7 @@ import {
 import { allowedSection, grantedProtected, protectedBlock } from "./protected-paths.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
+import { ecsInfoOf } from "./sandbox/ecs.ts";
 import { phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
@@ -172,7 +173,17 @@ const artifactMirror = s3Config ? s3Mirror(process.cwd(), s3Config) : undefined;
 // (the cli's crashed notification takes only formatBlocking's first line).
 const blockingRunPolicy = blockingCapabilities(
   project.runPolicy,
-  checkCapabilities(project.runPolicy, { customSandbox: project.customSandbox, agentIdleTimeoutS: project.agentIdleTimeoutS }),
+  // #510：带 ecs 标记的沙箱（ECS）按任务定义判 cpus / memoryMb；声明的服务名进 isolation.services 一项（现在
+  // ECS 配了服务在加载配置时就报错，ADR 0011，这条到不了 enforce——#500 接上辅助容器后放开）。
+  // #510: a sandbox carrying the ecs marker (ECS) judges cpus / memoryMb against the task definition; declared
+  // service names go into the isolation.services row (services with ECS error out at config load today, ADR 0011,
+  // so this never reaches enforce — to be lifted once #500 wires the sidecars).
+  checkCapabilities(project.runPolicy, {
+    customSandbox: project.customSandbox,
+    agentIdleTimeoutS: project.agentIdleTimeoutS,
+    ecs: ecsInfoOf(project.sandbox),
+    services: Object.keys(project.isolation.services ?? {}),
+  }),
 );
 if (blockingRunPolicy.length > 0) {
   // enforce 拒绝启动记一条失败事件（S09b，#274）：发生在模块顶层、还没有票号，root 落在 process.cwd()；

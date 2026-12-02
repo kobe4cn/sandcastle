@@ -33,6 +33,7 @@ import { CONFIG_FILE, configDir, loadProject, type Labels, type Project } from "
 import { containerStorePath, DEFAULT_MIN_FREE_GB, diskProblems, errText, machineAwareStatfs, probeTcp, type Probe, type Statfs } from "./preflight.ts";
 import { loadProjectDoc, renderPrompts } from "./project-doc.ts";
 import { checkCapabilities, statusWord } from "./sandbox/capabilities.ts";
+import { ecsInfoOf } from "./sandbox/ecs.ts";
 import { CREDENTIAL_PHASES, phaseCredentials } from "./sandbox/credentials.ts";
 import { formatMount, stageMounts } from "./sandbox/mounts.ts";
 import { allowList, extraHosts, networkScope } from "./sandbox/network.ts";
@@ -370,7 +371,14 @@ export async function diagnose(opts: {
   if (project) {
     const policyName = t("运行策略", "Run policy");
     add(policyName, "ok", project.runPolicy.mode);
-    for (const r of checkCapabilities(project.runPolicy, { customSandbox: project.customSandbox, agentIdleTimeoutS: project.agentIdleTimeoutS })) {
+    // #510：带 ecs 标记的沙箱（ECS）按任务定义判 cpus / memoryMb；声明的服务名进 isolation.services 一项。
+    // #510: a sandbox carrying the ecs marker (ECS) judges cpus / memoryMb against the task definition; declared service names go into the isolation.services row.
+    for (const r of checkCapabilities(project.runPolicy, {
+      customSandbox: project.customSandbox,
+      agentIdleTimeoutS: project.agentIdleTimeoutS,
+      ecs: ecsInfoOf(project.sandbox),
+      services: Object.keys(project.isolation.services ?? {}),
+    })) {
       // 状态 → 等级：已实施 ok；未验证、不支持 compat 下 warn、enforce 下 fail（不写嵌套三元）。
       // Status → level: implemented ok; unverified and unsupported warn under compat, fail under enforce (no nested ternary).
       let level: Level = "ok";

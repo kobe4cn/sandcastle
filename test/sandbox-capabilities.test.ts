@@ -1,11 +1,16 @@
 // 沙箱能力三态检查（S01b、#230）：checkCapabilities / blockingCapabilities / formatBlocking 的纯函数行为。
 import { describe, expect, it } from "vitest";
-import { blockingCapabilities, checkCapabilities, formatBlocking } from "../src/sandbox/capabilities.ts";
+import { blockingCapabilities, checkCapabilities, formatBlocking, type CapabilityStatus as CapStatus } from "../src/sandbox/capabilities.ts";
 import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const podman = { customSandbox: false, agentIdleTimeoutS: 40 * 60 };
 const custom = { customSandbox: true, agentIdleTimeoutS: 40 * 60 };
+
+// 配了测试服务的 ECS ctx（checkCapabilities 只把它们接起来，配置加载那道关在 src/services.ts：ECS 配了服务直接报错）。
+// The ECS ctx with test services declared (checkCapabilities only ties them together; the config-time gate lives in src/services.ts:
+// services with ECS error out at load time).
+const ecs = { customSandbox: true, agentIdleTimeoutS: 40 * 60, ecs: { cpuUnits: 2048, memoryMiB: 4096 }, services: ["postgres"] };
 
 describe("checkCapabilities", () => {
   it("timeouts.idle 总是 implemented，值取 agentIdleTimeoutS", () => {
@@ -59,6 +64,62 @@ describe("checkCapabilities", () => {
     expect(checkCapabilities(policy, podman).map((r) => r.key)).toEqual(["timeouts.idle"]);
   });
 
+  it("ECS 上各项的三态（#510）：cpus / memoryMb 与任务定义一致算 implemented、不一致 unsupported，stageS / ticketS implemented，commandS / pids / services unsupported，mounts / network / credentials unverified", () => {
+    const policy = resolveRunPolicy({
+      mode: "enforce",
+      resources: { cpus: 2, memoryMb: 4096, pids: 512 },
+      timeouts: { commandS: 600, stageS: 3600, ticketS: 7200 },
+      mounts: { mode: "minimal" },
+      network: { mode: "internal" },
+      credentials: { allow: { review: ["GH_TOKEN"] } },
+    });
+    // 表驱动：每项一条 key、配的值和期望状态。 / Table-driven: key, the configured value and the expected status per item.
+    const expected: [string, string, CapStatus][] = [
+      ["resources.cpus", "2", "implemented"], // cpus × 1024 === cpu 单位。 / cpus × 1024 === the cpu units.
+      ["resources.memoryMb", "4096", "implemented"],
+      ["resources.pids", "512", "unsupported"], // ADR 0015：任务里没有 pids 限额。 / ADR 0015: no pid limit inside the task.
+      ["timeouts.commandS", "600", "unsupported"], // exec 不施加单条命令时长（#515）。 / exec applies no per-command limit (#515).
+      ["timeouts.stageS", "3600", "implemented"], // deadline 取消 → close → StopTask。 / the deadline cancels → close → StopTask.
+      ["timeouts.ticketS", "7200", "implemented"],
+      ["mounts.mode", "minimal", "unverified"],
+      ["network.mode", "internal", "unverified"],
+      ["credentials.allow", "review", "unverified"],
+      ["isolation.services", "postgres", "unsupported"], // 辅助容器是 #500。 / sidecar containers are #500.
+    ];
+    const reports = checkCapabilities(policy, ecs);
+    for (const [key, value, status] of expected) {
+      expect(reports).toContainEqual({ key, value, status });
+    }
+    expect(reports).toHaveLength(expected.length + 1); // 加 timeouts.idle。 / plus timeouts.idle.
+  });
+
+  it("ECS 上 cpus / memoryMb 与任务定义不一致算 unsupported（enforce 拒绝启动）", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", resources: { cpus: 1, memoryMb: 2048 } });
+    const reports = checkCapabilities(policy, { ...ecs, services: [] }); // 排除服务条目，聚焦资源比对。 / No services entry; the focus is the resource comparison.
+    expect(reports).toContainEqual({ key: "resources.cpus", value: "1", status: "unsupported" });
+    expect(reports).toContainEqual({ key: "resources.memoryMb", value: "2048", status: "unsupported" });
+    expect(blockingCapabilities(policy, reports).map((r) => r.key)).toEqual(["resources.cpus", "resources.memoryMb"]);
+  });
+
+  it("ECS 的标记缺了（cpuUnits / memoryMiB undefined）时 cpus / memoryMb 算 unsupported（fail-closed）", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", resources: { cpus: 2, memoryMb: 4096 } });
+    const reports = checkCapabilities(policy, { ...ecs, ecs: {} });
+    expect(reports).toContainEqual({ key: "resources.cpus", value: "2", status: "unsupported" });
+    expect(reports).toContainEqual({ key: "resources.memoryMb", value: "4096", status: "unsupported" });
+  });
+
+  it("ECS 下没声明服务不产生 isolation.services 条目（服务项只在 ctx.ecs && ctx.services 有值时追加）", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", timeouts: { stageS: 3600 } });
+    expect(checkCapabilities(policy, { ...ecs, services: undefined }).map((r) => r.key)).toEqual(["timeouts.idle", "timeouts.stageS"]);
+    expect(checkCapabilities(policy, { ...ecs, services: [] }).map((r) => r.key)).toEqual(["timeouts.idle", "timeouts.stageS"]);
+  });
+
+  it("没配 ECS 的 provider 不产生 isolation.services 条目：Podman 和自定义 provider 的输出不变", () => {
+    const policy = resolveRunPolicy({ mode: "enforce", resources: { cpus: 2 } });
+    expect(checkCapabilities(policy, podman).some((r) => r.key === "isolation.services")).toBe(false);
+    expect(checkCapabilities(policy, custom).some((r) => r.key === "isolation.services")).toBe(false);
+  });
+
   it("配了 credentials.deny 与 allow 同条待遇（S05d5a、#308）：默认 Podman 上 implemented、enforce 不拦，自定义 sandbox 仍 unverified", () => {
     const policy = resolveRunPolicy({ mode: "enforce", credentials: { deny: { review: ["GH_TOKEN"], gate: [] } } });
     expect(checkCapabilities(policy, podman)).toContainEqual({ key: "credentials.deny", value: "review,gate", status: "implemented" });
@@ -96,6 +157,18 @@ describe("blockingCapabilities", () => {
     expect(blockingCapabilities(policy, checkCapabilities(policy, custom))).toEqual([
       { key: "timeouts.commandS", value: "60", status: "unverified" },
     ]);
+  });
+
+  it("ECS 下配了测试服务：enforce 的阻断文案含 isolation.services = postgres：不支持（#510）", () => {
+    const policy = resolveRunPolicy({ mode: "enforce" });
+    const blocking = blockingCapabilities(policy, checkCapabilities(policy, ecs));
+    expect(formatBlocking(blocking)).toContain("isolation.services = postgres：不支持");
+    setTermLanguage("en", {});
+    try {
+      expect(formatBlocking(blocking)).toContain("isolation.services = postgres: unsupported");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   it("enforce 什么都不配不阻断（timeouts.idle 是 implemented）", () => {
