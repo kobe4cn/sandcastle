@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 修复 ECS 沙箱模板真部署回滚：EC2 安全组描述（`GroupDescription`）和 IAM 托管策略描述（`Description`）只收 ASCII，`deploy/aws/ecs-sandbox.yaml` 里两个安全组和 `ControllerPolicy` 的描述原带 ` / 中文` 后半段，ap-southeast-2 真部署时 EC2 报 "Character sets beyond ASCII are not supported" 栈回滚——三处删掉中文只留英文（中文说明仍在资源上方的注释里）；`test/ecs-sandbox-template.test.ts` 加用例断言这三处只含 ASCII（closes #504）。
 - ECS 沙箱第一块（E1a）：新增 `deploy/aws/ecs-sandbox.yaml`（CloudFormation 一次部署出沙箱需要的全部 AWS 资源：ECS 集群、只留最近 10 个镜像的 ECR 镜像库、保留天数可配的日志组、两个安全组——任务安全组入站只放行控制进程安全组的 TCP 7000、任务执行角色、控制进程最小权限托管策略，输出八项；模板在仓库里、不随包发布），docs/config 中英各加「ECS 沙箱（部署）」一节写部署命令、控制进程挂载与删除方法；`test/ecs-sandbox-template.test.ts` 静态解析模板断言资源与权限形状（devDependencies 加 `yaml` 解析 `!Ref` 等短标签）（closes #495）。
 
 ## 1.0.0
