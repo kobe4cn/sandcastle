@@ -53,10 +53,18 @@
     "@ai-hero/sandcastle": "^0.14.1"
   },
   "peerDependencies": {
-    "@daytona/sdk": ">=0.164.0 <1.0.0"
+    "@daytona/sdk": ">=0.164.0 <1.0.0",
+    "@aws-sdk/client-ecs": "^3.0.0",
+    "@aws-sdk/client-cloudformation": "^3.0.0"
   },
   "peerDependenciesMeta": {
     "@daytona/sdk": {
+      "optional": true
+    },
+    "@aws-sdk/client-ecs": {
+      "optional": true
+    },
+    "@aws-sdk/client-cloudformation": {
       "optional": true
     }
   },

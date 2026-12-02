@@ -234,4 +234,15 @@ describe("ECS 任务里的执行服务", () => {
     if (!Array.isArray(pkg.files)) throw new Error("package.json has no files array");
     expect(pkg.files).toContain("assets");
   });
+
+  it("AWS SDK 声明为可选 peer 依赖（package.json 的 peerDependencies）", () => {
+    const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as {
+      peerDependencies?: Record<string, unknown>;
+      peerDependenciesMeta?: Record<string, { optional?: unknown }>;
+    };
+    for (const name of ["@aws-sdk/client-ecs", "@aws-sdk/client-cloudformation"]) {
+      expect(pkg.peerDependencies?.[name]).toBe("^3.0.0");
+      expect(pkg.peerDependenciesMeta?.[name]?.optional).toBe(true);
+    }
+  });
 });
