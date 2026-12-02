@@ -80,6 +80,8 @@ export function ecsInfoOf(factory: unknown): EcsInfo | undefined {
 
 /** ECS API 的字符串数字（"2048"）转 number；空 / 非有限值留 undefined。 / An ECS API string number ("2048") to number; empty / non-finite stays undefined. */
 function asNumber(value: string | undefined): number | undefined {
+  // Number("") 是 0，空串要先挡掉。 / Number("") is 0, so the empty string is ruled out first.
+  if (value === undefined || value.trim() === "") return undefined;
   const n = Number(value);
   return Number.isFinite(n) ? n : undefined;
 }
