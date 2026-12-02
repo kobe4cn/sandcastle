@@ -3,6 +3,7 @@
 ## Unreleased
 
 - ECS 沙箱第一块（E1a）：新增 `deploy/aws/ecs-sandbox.yaml`（CloudFormation 一次部署出沙箱需要的全部 AWS 资源：ECS 集群、只留最近 10 个镜像的 ECR 镜像库、保留天数可配的日志组、两个安全组——任务安全组入站只放行控制进程安全组的 TCP 7000、任务执行角色、控制进程最小权限托管策略，输出八项；模板在仓库里、不随包发布），docs/config 中英各加「ECS 沙箱（部署）」一节写部署命令、控制进程挂载与删除方法；`test/ecs-sandbox-template.test.ts` 静态解析模板断言资源与权限形状（devDependencies 加 `yaml` 解析 `!Ref` 等短标签）（closes #495）。
+- ECS 沙箱 E1b：新增 `assets/ecs-exec-server.mjs`（ECS 任务里的执行服务，随 npm 包发布，`package.json` 的 `files` 加上 `assets`）：零依赖 Node 脚本当镜像 ENTRYPOINT，监听 7000（`SANDPIPE_EXEC_PORT` 可覆盖、支持随机端口并在 stdout 打就绪行），所有路由都要 Bearer 令牌、对令牌取 sha256 与环境变量 `SANDPIPE_EXEC_TOKEN_SHA256` 恒时比较（明文不进任务环境，ADR 0015），`POST /exec` NDJSON 流式返回逐行输出与退出码、客户端断开杀整个进程组，`PUT`/`GET /file` 读写文件，`PUT /tar` 解包目录，收到 SIGTERM 立即退出；`test/ecs-exec-server.test.ts` 本机起真实子进程断言鉴权、exec 流、文件与 tar 路由（closes #496）。
 
 ## 1.0.0
 
