@@ -47,7 +47,7 @@
 // next to sandpipe (optional dependencies, not yet declared in package.json — see #507).
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -365,6 +365,16 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         t(
           `自动构建镜像需要 Containerfile：${join(root, ".sandcastle", "Containerfile")} 不存在（或用 opts.containerfile 指定）`,
           `The automatic image build needs a Containerfile: ${join(root, ".sandcastle", "Containerfile")} is missing (or point opts.containerfile at one)`,
+        ),
+      );
+    }
+    // 先查存在再读：readFileSync 的裸 ENOENT 不带默认位置，containerfile 配错路径时不好懂。 / Existence is checked before
+    // reading: readFileSync's bare ENOENT lacks the default location, which makes a mistyped containerfile hard to follow.
+    if (!existsSync(base)) {
+      throw new Error(
+        t(
+          `自动构建镜像的 opts.containerfile 指到的 Containerfile 不存在：${base}（默认位置是 ${join(root, ".sandcastle", "Containerfile")}）`,
+          `The automatic image build's opts.containerfile points at a missing Containerfile: ${base} (the default location is ${join(root, ".sandcastle", "Containerfile")})`,
         ),
       );
     }

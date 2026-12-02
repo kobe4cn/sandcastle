@@ -285,6 +285,61 @@ describe("ensureImage", () => {
     }
   });
 
+  it("RepositoryUri 没有 / 时报错带原值与应有形状，且不碰 ECR 与引擎（中文）", async () => {
+    const log: ExecCall[] = [];
+    const { exec } = fakeExec(log);
+    const calls: Call[] = [];
+    const err = await ensureImage({
+      ecr: fakeEcr(calls, false),
+      ecrSdk,
+      exec,
+      repositoryUri: "no-slash-uri",
+      tag: "abc123def4567890",
+      derived: derivedContainerfile("FROM node:22\n"),
+      contextDir: "/w/repo/.sandcastle",
+      arch: "arm64",
+      assetsDir: ASSETS,
+    }).then(
+      () => {
+        throw new Error("should have thrown");
+      },
+      (e: unknown) => String(e),
+    );
+    expect(err).toContain("no-slash-uri");
+    expect(err).toContain("<registry 主机>/<仓库名>");
+    // 校验在 BatchGetImage 之前：ECR 与引擎都没被碰。 / The check sits before BatchGetImage: neither ECR nor the engine was touched.
+    expect(calls).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it("RepositoryUri 没有 / 时报错带原值与应有形状（英文）", async () => {
+    setTermLanguage("en", {});
+    try {
+      const log: ExecCall[] = [];
+      const { exec } = fakeExec(log);
+      const err = await ensureImage({
+        ecr: fakeEcr([], false),
+        ecrSdk,
+        exec,
+        repositoryUri: "no-slash-uri",
+        tag: "abc123def4567890",
+        derived: derivedContainerfile("FROM node:22\n"),
+        contextDir: "/w/repo/.sandcastle",
+        arch: "arm64",
+        assetsDir: ASSETS,
+      }).then(
+        () => {
+          throw new Error("should have thrown");
+        },
+        (e: unknown) => String(e),
+      );
+      expect(err).toContain("no-slash-uri");
+      expect(err).toContain("<registry host>/<repository name>");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
   it("构建失败的报错带退出码与输出，且先过 redactKnown（输出里的密码换成 ***）", async () => {
     const log: ExecCall[] = [];
     // login 后的 build 失败，输出里被塞了密码（模拟引擎把 stdin 回显进日志）。 / The build after login fails, its output
