@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { leaseValid, procStartTime, readLease, refreshHeartbeat, type Lease, type LeaseDeps } from "./lease.ts";
+import { leaseValid, machineId, procStartTime, readLease, refreshHeartbeat, type Lease, type LeaseDeps } from "./lease.ts";
 import { redactKnown } from "./redact.ts";
 import { REMOTE_TRANSIENT, trySh, type TryResult } from "./shell.ts";
 import { t } from "./term.ts";
@@ -49,14 +49,15 @@ export type RunLockDeps = LeaseDeps & {
 };
 
 /**
- * 拿运行锁（S10a，#278 起是租约）：锁文件不存在就建（O_EXCL，写入一份租约——pid、host、进程启动时间、拿锁时间
- * 和心跳）；存在时读出租约判有效性（leaseValid）：无效（pid 死了、PID 被复用）就接管，有效（另一控制进程活着，
+ * 拿运行锁（S10a，#278 起是租约）：锁文件不存在就建（O_EXCL，写入一份租约——pid、host、本机标识（#483，取得到才带）、
+ * 进程启动时间、拿锁时间和心跳）；存在时读出租约判有效性（leaseValid）：无效（pid 死了、PID 被复用）就接管，有效（另一控制进程活着，
  * 或租约在另一台机器上）拿不到并带回持有者。旧格式（文件里只有一个 pid）照旧能读。
  * 读到空内容（或只有空白）是另一进程 O_EXCL 刚建好、租约还没写进去（#284）：不当垃圾接管——先短暂重读几次等它写完，
  * 仍为空且按 mtime 超过 EMPTY_LOCK_STALE_MS 才按残留接管，否则拿不到（不带持有者）。非空但损坏的内容仍按垃圾接管。
  * 拿到后可用 heartbeat 刷 heartbeatAt（只作展示，不参与接管判断；写失败只警告）；release 只删内容仍是自己租约的锁文件。
- * Take the run lock (a lease since S10a, #278): create the file (O_EXCL, holding a lease — pid, host, process start
- * time, acquisition and heartbeat times) if missing; when it exists, read the lease and judge validity
+ * Take the run lock (a lease since S10a, #278): create the file (O_EXCL, holding a lease — pid, host, the machine
+ * identity when available (#483), process start time, acquisition and heartbeat times) if missing; when it exists,
+ * read the lease and judge validity
  * (leaseValid): invalid (dead pid, reused PID) means takeover; valid (another live control process, or a lease on
  * another machine) means we can't take it and the holder comes back. The old format (a bare pid) still reads.
  * Empty (or whitespace-only) contents mean another process just created the lock with O_EXCL and hasn't written its
@@ -103,7 +104,9 @@ export function acquireRunLock(
   let stale: number | undefined;
   for (let tries = 0; tries < 2; tries++) {
     const stamp = (deps.now?.() ?? new Date()).toISOString();
-    let lease: Lease = { pid, host, procStart: (deps.procStart ?? procStartTime)(pid), startedAt: stamp, heartbeatAt: stamp };
+    // machineId 取不到时是 undefined，JSON.stringify 自然省略（旧读法照旧）。 / machineId is undefined when
+    // unavailable, and JSON.stringify omits it (the old readers are unaffected).
+    let lease: Lease = { pid, host, machineId: (deps.machineId ?? machineId)(), procStart: (deps.procStart ?? procStartTime)(pid), startedAt: stamp, heartbeatAt: stamp };
     try {
       const fd = openSync(path, "wx");
       writeSync(fd, `${JSON.stringify(lease)}\n`);

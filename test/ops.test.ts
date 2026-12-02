@@ -44,9 +44,10 @@ afterEach(() => {
   process.exitCode = 0;
 });
 
-/** 注入的租约探测：host 是 here、pid 活着、procStart 对得上（可按用例覆盖）。 / Injected lease probes: host "here", a live pid, a matching procStart (overridable per case). */
-const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined } = {}) => ({
+/** 注入的租约探测：host 是 here、pid 活着、procStart 对得上、本机标识取不到（可按用例覆盖）。 / Injected lease probes: host "here", a live pid, a matching procStart, no machine identity (overridable per case). */
+const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number) => string | undefined; machineId?: () => string | undefined } = {}) => ({
   hostname: "here",
+  machineId: over.machineId ?? (() => undefined),
   lease: { alive: over.alive ?? (() => true), procStart: over.procStart ?? (() => "111") },
 });
 
@@ -267,6 +268,17 @@ describe("status / runs / inspect（只读命令）", () => {
     const out = run((a) => status(a, root, { ...deps(), hostname: "elsewhere", now: () => NOW }), []);
     expect(out).toContain("其他机器 here");
     expect(out).not.toContain("本机)");
+  });
+
+  it("hostname 不同（macOS 变过名）但本机标识相同：不标「其他机器」（#483）", () => {
+    const root = seeded();
+    // 租约带 machineId、本机也取到同一个：hostname 变了仍算同一台机器（otherHost false）。
+    // The lease carries a machineId and this machine resolves the same one: a changed hostname still means the same machine (otherHost false).
+    writeLease(runLockPath(root), { pid: 333, host: "here", machineId: "m1", procStart: "111", startedAt: "2026-11-29T08:00:00.000Z", heartbeatAt: "2026-11-29T08:00:30.000Z" });
+    const s = summarize(root, { ...deps(), hostname: "elsewhere", machineId: () => "m1" });
+    expect(s.otherHost).toBe(false);
+    const out = run((a) => status(a, root, { ...deps(), hostname: "elsewhere", machineId: () => "m1", now: () => NOW }), []);
+    expect(out).not.toContain("其他机器");
   });
 
   it("没有指标快照时排队写「不知道」，不显示成空队列；各项没有的写「没有」（验收标准 1）", () => {

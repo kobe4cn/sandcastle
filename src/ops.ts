@@ -37,14 +37,14 @@ import { CRASH_POINTS, listCurrentDeliveries, listDeliveryHistory, readDeliveryS
 import type { Runner } from "./doctor.ts";
 import { classText, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON, reasonText, readEvents } from "./events.ts";
 import { duration } from "./gate-progress.ts";
-import { leaseValid, readLease, type Lease, type LeaseDeps } from "./lease.ts";
+import { leaseValid, readLease, sameMachine, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
 import { collectMetrics, readMetricsSnapshot, type Metrics } from "./metrics.ts";
 import type { S3Config } from "./profile.ts";
 import { t } from "./term.ts";
 
-/** summarize 的注入：hostname 覆盖本机名（readLease 和 leaseValid 都用它），lease 覆盖租约探测（照 LeaseDeps），now 覆盖当前时刻（指标的 24 小时窗口和当天 token）。 / summarize's injections: hostname overrides this machine's name (both readLease and leaseValid see it), lease the lease probes (as LeaseDeps), now the clock (the metrics' 24-hour window and today's tokens). */
-export type OpsDeps = { lease?: LeaseDeps; hostname?: string; now?: () => Date };
+/** summarize 的注入：hostname 覆盖本机名（readLease 和 leaseValid 都用它），machineId 覆盖本机标识（#483 的同机判断用），lease 覆盖租约探测（照 LeaseDeps），now 覆盖当前时刻（指标的 24 小时窗口和当天 token）。 / summarize's injections: hostname overrides this machine's name (both readLease and leaseValid see it), machineId the local machine identity (for #483's same-machine check), lease the lease probes (as LeaseDeps), now the clock (the metrics' 24-hour window and today's tokens). */
+export type OpsDeps = { lease?: LeaseDeps; machineId?: () => string | undefined; hostname?: string; now?: () => Date };
 
 /**
  * inspect 的注入：loadProject 覆盖项目配置的读取（测试注入抛错版，避免读到本仓库的真实配置），run 覆盖 aws 命令
@@ -76,7 +76,7 @@ export type OpsSummary = {
   metrics: Metrics;
   /** 指标快照的时刻（metrics.json 的 at；没有快照为 null——队列此时「不知道」而不是空）。 / The metrics snapshot's moment (metrics.json's at; null without one — the queue is then "unknown", not empty). */
   snapshotAt: string | null;
-  /** 控制进程是否在其他机器（租约 host ≠ 本机；没有租约为 false）。 / Whether the control process sits on another machine (lease host ≠ this one; false with no lease). */
+  /** 控制进程是否在其他机器（sameMachine 判：先比租约的本机标识、缺了比 hostname，#483；没有租约为 false）。 / Whether the control process sits on another machine (by sameMachine: the lease's machine identity first, hostname when missing, #483; false with no lease). */
   otherHost: boolean;
 };
 
@@ -91,15 +91,17 @@ export { readEvents };
  * 汇总（纯读，三个命令的数据源）：租约（readLease 解析、leaseValid 判有效）、当前交付状态、尝试历史（每行带上
  * 属于这次尝试的事件和最后失败类别）、全部事件、全局指标（#396：collectMetrics 只读本地，队列取自控制进程写的
  * 指标快照，快照时刻和「租约是否在其他机器」一并带出）。deps.hostname 同时作为 readLease 的本机名和 leaseValid
- * 的默认 hostname，注入一个就能让两边看到同一台机器；deps.lease 原样传给 leaseValid（不调 acquireRunLock /
+ * 的默认 hostname，注入一个就能让两边看到同一台机器；deps.machineId 覆盖同机判断（#483）取的本机标识（不注入时
+ * 读真实机器）；deps.lease 原样传给 leaseValid（不调 acquireRunLock /
  * refreshHeartbeat——它们会建锁、写心跳）；deps.now 覆盖 collectMetrics 的时钟。
  * The summary (pure reads, the three commands' data source): the lease (parsed by readLease, judged by leaseValid),
  * the current delivery states, the attempt history (each row carrying its attempt's events and last failure class),
  * every event, and the global metrics (#396: collectMetrics from local reads only, the queue taken from the control
  * process's metrics snapshot, whose moment and "is the lease on another machine" come along). deps.hostname serves as
  * both readLease's local host and leaseValid's default hostname, so one injection makes both sides see the same
- * machine; deps.lease goes to leaseValid as is (acquireRunLock / refreshHeartbeat are never called — they create the
- * lock and write heartbeats); deps.now overrides collectMetrics' clock.
+ * machine; deps.machineId overrides the local machine identity the same-machine check fetches (#483; the real machine
+ * is read when not injected); deps.lease goes to leaseValid as is (acquireRunLock / refreshHeartbeat are never called —
+ * they create the lock and write heartbeats); deps.now overrides collectMetrics' clock.
  */
 export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
   const localHost = deps.hostname ?? hostname();
@@ -109,7 +111,7 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
   } catch {
     // 文件不在或读不了：没有租约（按「没有」显示）。 / Missing or unreadable file: no lease (shown as "none").
   }
-  const leaseDeps: LeaseDeps = { ...deps.lease, hostname: deps.lease?.hostname ?? (() => localHost) };
+  const leaseDeps: LeaseDeps = { ...deps.lease, machineId: deps.lease?.machineId ?? deps.machineId, hostname: deps.lease?.hostname ?? (() => localHost) };
   const events = readEvents(root);
   // 队列只有控制进程知道：读它写的指标快照（#395），读不回时按「不知道」处理（queued 为空、snapshotAt 为 null）。
   // The queue is known only to the control process: read the metrics snapshot it writes (#395); unreadable counts as
@@ -127,7 +129,8 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
     events,
     metrics: collectMetrics(root, deps.now?.() ?? new Date(), { queued: snap?.queued ?? [] }),
     snapshotAt: snap?.at ?? null,
-    otherHost: lease !== null && lease.host !== localHost,
+    // 其他机器不再只比 hostname（#483）：macOS 的 hostname 会变，sameMachine 先比租约的本机标识、缺了才比 hostname。 / "Another machine" no longer compares hostname alone (#483): macOS hostnames change, and sameMachine compares the lease's machine identity first, hostname only when it's missing.
+    otherHost: lease !== null && !sameMachine(lease, leaseDeps),
   };
 }
 
@@ -179,8 +182,8 @@ function leaseLines(l: { lease: Lease | null; valid: boolean }, otherHost: boole
   if (l.lease === null)
     return [t("  没有租约（run.lock 缺失或读不了），看不到在跑的控制进程。", "  No lease (run.lock missing or unreadable); no control process to report.")];
   const verdict = l.valid ? t("有效", "valid") : t("无效（pid 已死或被复用，下一次启动可接管）", "invalid (the pid is dead or reused; the next start may take it over)");
-  // 控制进程在本机还是其他机器：租约的 host 和本机名比（#374 子票 3 的全局视图第一问）。
-  // Whether the control process is on this or another machine: the lease's host against the local name (sub-ticket 3 of #374's first question).
+  // 控制进程在本机还是其他机器：summarize 用 sameMachine 判（#483：先比租约的本机标识、缺了才比 hostname）。
+  // Whether the control process is on this or another machine: summarize decides via sameMachine (#483: the lease's machine identity first, hostname only when it's missing).
   const where = otherHost ? t(`其他机器 ${l.lease.host}`, `other machine ${l.lease.host}`) : t("本机", "this machine");
   return [
     `  ${l.valid ? "✓" : "✗"} ${t("控制进程", "control process")}: pid ${l.lease.pid} @ ${l.lease.host} (${where}, ${verdict})`,
