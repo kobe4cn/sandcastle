@@ -1111,9 +1111,17 @@ describe("capWait（#398：异步等待封顶）", () => {
   });
 
   it("p 永不完成时到 ms 返回", async () => {
-    const start = Date.now();
-    await capWait(new Promise<void>(() => {}), 50);
-    expect(Date.now() - start).toBeGreaterThanOrEqual(50);
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      void capWait(new Promise<void>(() => {}), 50).then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(49);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
