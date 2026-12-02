@@ -279,7 +279,11 @@ function otherLanguageFacts(root: string, language: Language): Pick<ProjectFacts
   if (language === "python") {
     const uv = existsSync(join(root, "uv.lock"));
     const poetry = existsSync(join(root, "poetry.lock"));
-    const prefix = uv ? "uv run " : poetry ? "poetry run " : "";
+    // 无锁（非 uv、非 poetry）：沙箱镜像的系统 Python 受 PEP 668 保护（pip 装不进去），改用镜像里的 uv 在项目根建 .venv，
+    // 命令直接走 .venv/bin/（不用 uv run：没有 uv.lock 时它会生成锁文件、弄脏 worktree）。
+    // Lockless (neither uv nor poetry): the sandbox image's system python is PEP 668 protected (pip refuses), so build .venv
+    // at the root with the image's uv and run commands straight from .venv/bin/ (not uv run: without uv.lock it would generate a lockfile and dirty the worktree).
+    const prefix = uv ? "uv run " : poetry ? "poetry run " : ".venv/bin/";
     const pyproject = read(root, "pyproject.toml") ?? "";
     return {
       install: uv
@@ -287,8 +291,8 @@ function otherLanguageFacts(root: string, language: Language): Pick<ProjectFacts
         : poetry
           ? "poetry install"
           : existsSync(join(root, "requirements.txt"))
-            ? "pip install -r requirements.txt"
-            : "pip install -e .",
+            ? "uv venv --allow-existing && uv pip install -r requirements.txt"
+            : `uv venv --allow-existing && uv pip install -e ${pyprojectHasDevExtra(pyproject) ? '".[dev]"' : "."}`,
       copyToWorktree: [] as string[],
       commands: {
         typecheck: /mypy/.test(pyproject)
@@ -505,4 +509,10 @@ export function detectProject(root = process.cwd()): ProjectFacts {
 export function pyprojectName(text: string | undefined): string | undefined {
   const table = text?.match(/^\[project\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
   return table?.match(/^name\s*=\s*["']([^"']+)["']/m)?.[1];
+}
+
+/** pyproject.toml 的 [project.optional-dependencies] 里有没有 dev 这个组（无锁 python 的 install 据此用 -e ".[dev]"）。[dependency-groups] 的 dev 是另一回事，见 #467。 / Whether pyproject.toml's [project.optional-dependencies] has a dev group (lockless python's install uses -e ".[dev]" for that). A dev under [dependency-groups] is a different thing, see #467. */
+export function pyprojectHasDevExtra(text: string): boolean {
+  const table = text.match(/^\[project\.optional-dependencies\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
+  return table !== undefined && /^dev\s*=/m.test(table);
 }

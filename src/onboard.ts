@@ -785,7 +785,16 @@ export function installFiles(root: string, f: ProjectFacts, lang: Language = f.c
   }
   const ignorePath = join(root, ".gitignore");
   const ignoreBefore = existsSync(ignorePath) ? readFileSync(ignorePath, "utf8") : "";
-  const ignoreAfter = mergeGitignore(ignoreBefore);
+  // 无锁 python 项目用 uv venv 在项目根建 .venv：不忽略的话 agent 的 git add -A 会把它带进提交，close 删 worktree 也会被它卡住
+  // A lockless python project creates .venv at the root with uv venv: unignored, the agent's git add -A would commit it and close's worktree removal would be blocked by it
+  const afterWorkspace = mergeGitignore(ignoreBefore);
+  const ignoreAfter = f.install.includes("uv venv")
+    ? mergeIgnore(
+        afterWorkspace ?? ignoreBefore,
+        [".venv/"],
+        "onboard：无锁 Python 项目用 uv venv 建的虚拟环境（在沙箱里用，不提交）\n# onboard: the virtualenv a lockless Python project creates with uv venv (used in the sandbox, not committed)",
+      )
+    : afterWorkspace;
   if (ignoreAfter !== undefined) writeFileSync(ignorePath, ignoreAfter);
   out.push({ file: ".gitignore", status: ignoreAfter === undefined ? "unchanged" : ignoreBefore ? "updated" : "written" });
   out.push({ file: ".claude/settings.json", status: changed ? (Object.keys(existing).length ? "updated" : "written") : "unchanged" });
