@@ -58,7 +58,7 @@ Resources:
   ControllerSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: sandpipe ECS sandbox control process (no ingress) / 控制进程，无入站
+      GroupDescription: sandpipe ECS sandbox control process (no ingress)
       VpcId: !Ref VpcId
       Tags:
         - Key: sandpipe
@@ -69,7 +69,7 @@ Resources:
   TaskSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: sandpipe ECS sandbox tasks (TCP 7000 from the control process) / 任务，只收控制进程的 7000
+      GroupDescription: sandpipe ECS sandbox tasks (TCP 7000 from the control process)
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -106,7 +106,7 @@ Resources:
   ControllerPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
-      Description: sandpipe ECS sandbox control process policy (ADR 0015) / 控制进程的最小权限
+      Description: sandpipe ECS sandbox control process policy (ADR 0015)
       PolicyDocument:
         Version: "2012-10-17"
         Statement:

@@ -87,6 +87,18 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(props("ControllerSecurityGroup").SecurityGroupIngress).toBeUndefined();
   });
 
+  it("安全组与策略描述只含 ASCII（EC2 安全组描述和 IAM 策略描述不收非 ASCII，真部署会回滚）", () => {
+    const cases: Record<string, unknown> = {
+      ControllerSecurityGroup: props("ControllerSecurityGroup").GroupDescription,
+      TaskSecurityGroup: props("TaskSecurityGroup").GroupDescription,
+      ControllerPolicy: props("ControllerPolicy").Description,
+    };
+    for (const [name, description] of Object.entries(cases)) {
+      expect(typeof description, name).toBe("string");
+      expect(description, name).toMatch(/^[\x20-\x7E]+$/);
+    }
+  });
+
   it("执行角色信任 ecs-tasks 并挂 AmazonECSTaskExecutionRolePolicy", () => {
     const role = props("ExecutionRole");
     const trust = role.AssumeRolePolicyDocument as { Statement: Record<string, unknown>[] };
