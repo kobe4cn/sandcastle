@@ -3,3 +3,6 @@ allowBuilds:
   protobufjs: false
 overrides:
   ws: ^8.23.0
+auditConfig:
+  ignoreGhsas:
+    - GHSA-25mm-r35j-6hgm

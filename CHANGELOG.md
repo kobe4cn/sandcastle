@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 命令行帮助 `--help` 里 `run` 的 `--scope` 说明补上 `assignee:` 写法（#370、#456）：原来只写 `label:<名字>`，现在中英两份（`src/cli.ts` 的 `help()`）都列出 `label:<标签名>`、`assignee:<登录名>`（推荐 `assignee:@me`）、多个用逗号分开表示「且」，并说明 `assignee:` 范围也接没指派人的票（先认领先做）、指派给别人的不碰；docs/config 此前已写，本次只补命令行帮助（README 中英两份都没有 `scope` 说明，不在本票范围）（closes #458）。
+- 依赖审计放行：node-tar 公告（GHSA-25mm-r35j-6hgm，受影响 `>=7.5.22 <8.0.0`，`UnpackSync` 遇到失败条目后同步解包永不结束）经 `@daytona/sdk > tar`（锁里 `tar@7.5.24`）带进锁里，挡住全部 PR 的 `pnpm audit`——不用 override 钉到 tar 8：tar 8 的 `create()` 不传 `file` 时返回 web `ReadableStream`、不再是 Node 流，daytona `ObjectStorage.uploadAsTar` 里的 `tar.create(...).pipe(...)` 会在 `Image.fromDockerfile` 建快照时运行时报错（本仓库测试用 fakeSdk，override 后测试照样绿，会掩盖问题）；改为在 `pnpm-workspace.yaml` 的 `auditConfig.ignoreGhsas` 单独放行这条公告（pnpm 10 / 12 都认，不改 `.github/workflows` 的 audit 步骤、不重新生成锁文件）——漏洞在 `UnpackSync` 同步解包，daytona 只用 `create` 打包、不走受影响的路径，可以放行；daytona 上游依赖改到 tar 8 后删掉这条 ignoreGhsas（closes #461）。
 
 ## 0.3.26
 
