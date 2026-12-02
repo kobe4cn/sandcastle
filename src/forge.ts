@@ -218,6 +218,14 @@ export interface Forge {
   prReviewComments(ref: string): ForgeReviewComment[];
   /** 某个分支上指定状态的 PR 编号，没有时 undefined。 / Number of the PR in the given state on a branch; undefined when none. */
   findPr(branch: string, state: "open" | "merged"): string | undefined;
+  /**
+   * 只列本仓库开着的、分支以 headPrefix 开头的 PR，不含 fork（#524：PR 列表和 issue 的标签列表不是同一个
+   * 索引，打回候选用它补一条路径）。可选：只有 GitHub 实现；GitLab 和自定义 forge 没有这个方法时调用方当作空列表。
+   * List only this repo's open PRs whose branches start with headPrefix, excluding forks (#524: a PR listing and the
+   * issue label listing are different indexes; send-back candidates use this as an extra path). Optional: only GitHub
+   * implements it; GitLab and custom forges without the method are treated by callers as an empty list.
+   */
+  listOpenPrs?(headPrefix: string): { id: string; branch: string }[];
   createPr(pr: { base: string; head: string; title: string; body: string; attachments: string[] }): string;
   prBody(id: string): string;
   /**
