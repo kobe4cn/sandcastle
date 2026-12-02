@@ -14,15 +14,19 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ecsSandbox,
   runIdForTest,
+  type AwsClient,
   type DescribeTasksInput,
+  type EcsSandboxOptions,
   type ListTasksInput,
   type RunTaskInput,
   type StopTaskInput,
 } from "../src/sandbox/ecs.ts";
+import { derivedContainerfile, imageTag, type Exec } from "../src/sandbox/ecs-image.ts";
 import { repoLabel } from "../src/sandbox/daytona.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const SCRIPT = fileURLToPath(new URL("../assets/ecs-exec-server.mjs", import.meta.url));
+const ASSETS = fileURLToPath(new URL("../assets/", import.meta.url));
 const ARN = "arn:aws:ecs:ap-southeast-2:123:task/sandpipe/abc";
 const CLUSTER = "arn:aws:ecs:ap-southeast-2:123:cluster/sandpipe";
 
@@ -100,6 +104,9 @@ class ListTasksCommand {
 class DescribeTaskDefinitionCommand {
   constructor(public input: { taskDefinition?: string }) {}
 }
+class RegisterTaskDefinitionCommand {
+  constructor(public input: Record<string, unknown>) {}
+}
 class DescribeStacksCommand {
   constructor(public input: { StackName?: string }) {}
 }
@@ -117,6 +124,7 @@ const ecsSdk = {
   StopTaskCommand,
   ListTasksCommand,
   DescribeTaskDefinitionCommand,
+  RegisterTaskDefinitionCommand,
 };
 const cfnSdk = {
   CloudFormationClient: class {
@@ -126,6 +134,51 @@ const cfnSdk = {
     }
   },
   DescribeStacksCommand,
+};
+
+// ECR 的假命令类（E1d 自动构建路径用），ECRClient 只是凑 EcrModule 的形状、不会被构造。 / The fake ECR command classes (for the
+// E1d automatic-build path); ECRClient merely fills EcrModule's shape and never constructs.
+class BatchGetImageCommand {
+  constructor(public input: { repositoryName?: string; imageIds?: { imageTag?: string }[] }) {}
+}
+class GetAuthorizationTokenCommand {
+  constructor(public input?: { registryIds?: string[] }) {}
+}
+const ecrSdk = {
+  ECRClient: class {
+    constructor(_config: { region?: string }) {}
+    async send(_command: unknown): Promise<unknown> {
+      throw new Error("tests inject deps.ecr");
+    }
+  },
+  BatchGetImageCommand,
+  GetAuthorizationTokenCommand,
+};
+
+// 自动构建用例的假 ECR：BatchGetImage 按 hasImage 答，GetAuthorizationToken 回 base64 的 AWS:<密码>。 / The auto-build cases'
+// fake ECR: BatchGetImage answers per hasImage, GetAuthorizationToken returns the base64 of AWS:<password>.
+const ECR_PASSWORD = "topsecret-ecr-password-123";
+const REPO_URI = "123456.dkr.ecr.ap-southeast-2.amazonaws.com/sandpipe/some-repo";
+function fakeEcrClient(calls: Call[], hasImage: boolean): AwsClient {
+  return {
+    async send(command: object): Promise<unknown> {
+      const name = command.constructor.name;
+      const input = (command as { input?: unknown }).input;
+      calls.push({ name, input });
+      if (name === "BatchGetImageCommand") return hasImage ? { images: [{}] } : { images: [] };
+      if (name === "GetAuthorizationTokenCommand")
+        return { authorizationData: [{ authorizationToken: Buffer.from(`AWS:${ECR_PASSWORD}`).toString("base64") }] };
+      throw new Error(`unexpected command ${name}`);
+    },
+  };
+}
+
+// 记录型命令执行器（podman 的 --version / login / build / push 全按成功回）。 / A recording command runner (podman's
+// --version / login / build / push all answer success).
+type ExecCall = { cmd: string; args: string[]; stdin?: string };
+const recordingExec = (log: ExecCall[]): Exec => async (cmd, args, callOpts = {}) => {
+  log.push({ cmd, args, stdin: callOpts.stdin });
+  return { code: 0, out: "" };
 };
 
 type Call = { name: string; input: unknown };
@@ -186,9 +239,24 @@ async function makeFactory(
     listTasks?: (input: ListTasksInput) => unknown;
     describeTaskDefinition?: () => unknown;
   } = {},
-  opts: { readyTimeoutS?: number; endpoint?: (ip: string) => string; workdir?: string | null } = {},
+  opts: {
+    readyTimeoutS?: number;
+    endpoint?: (ip: string) => string;
+    workdir?: string | null;
+    /** 覆盖沙箱选项（自动路径用例置 image / taskDefinition 为 undefined）。 / Overrides sandbox options (auto-path cases set image / taskDefinition to undefined). */
+    sandbox?: Partial<EcsSandboxOptions>;
+    /** 仓库根（默认 /r/repo；自动路径用例指到放了 Containerfile 的临时目录）。 / The repo root (/r/repo by default; auto-path cases point it at a temp dir holding a Containerfile). */
+    root?: string;
+    /** assets 目录（自动路径用例指到仓库的 assets/）。 / The assets dir (auto-path cases point it at the repo's assets/). */
+    assetsDir?: string;
+    /** 命令执行器（不给就用记录型的）。 / The command runner (a recording one by default). */
+    exec?: Exec;
+    /** 假 ECR 客户端（不给就没有镜像、走构建）。 / The fake ECR client (no image by default, so the build runs). */
+    ecr?: AwsClient;
+  } = {},
 ) {
   const calls: Call[] = [];
+  const execCalls: ExecCall[] = [];
   // 工作目录放在临时目录下一个还不存在的子目录：mkdir 照样要从无到有建它，又不碰 /home/agent（CI 用户没写权限）；null 表示不传、走默认。
   // The workdir is a not-yet-existing subdirectory of a temp dir: mkdir still has to create it from scratch without touching /home/agent (the CI user can't write there); null means leave it out and use the default.
   const workdir = opts.workdir === undefined ? join(mkdtempSync(join(tmpdir(), "ecs-workdir-")), "ws") : opts.workdir;
@@ -198,6 +266,8 @@ async function makeFactory(
     switch (name) {
       case "DescribeTaskDefinitionCommand":
         return overrides.describeTaskDefinition?.() ?? { taskDefinition: { containerDefinitions: [{ name: "agent", image: "ecr/agent:1" }] } };
+      case "RegisterTaskDefinitionCommand":
+        return {};
       case "RunTaskCommand": {
         const overridden = overrides.runTask?.(input as RunTaskInput);
         if (overridden) return overridden;
@@ -225,24 +295,38 @@ async function makeFactory(
           { OutputKey: "ClusterArn", OutputValue: CLUSTER },
           { OutputKey: "TaskSecurityGroupId", OutputValue: "sg-task" },
           { OutputKey: "SubnetIds", OutputValue: "subnet-a,subnet-b" },
+          // E1d 自动路径还要的三个输出。 / The three outputs the E1d automatic path also needs.
+          { OutputKey: "RepositoryUri", OutputValue: REPO_URI },
+          { OutputKey: "ExecutionRoleArn", OutputValue: "arn:aws:iam::123456:role/sandpipe-execution" },
+          { OutputKey: "LogGroupName", OutputValue: "/aws/ecs/sandpipe-test" },
         ],
       },
     ],
   }));
   const factory = await ecsSandbox(
-    { stack: "sandpipe-ecs-sandbox", image: "ecr/agent:1", taskDefinition: "sandpipe-agent", ...opts },
+    {
+      stack: "sandpipe-ecs-sandbox",
+      image: "ecr/agent:1",
+      taskDefinition: "sandpipe-agent",
+      ...(opts.readyTimeoutS !== undefined ? { readyTimeoutS: opts.readyTimeoutS } : {}),
+      ...opts.sandbox,
+    },
     {
       ecs,
       cfn,
       ecsSdk,
       cfnSdk,
-      root: "/r/repo",
+      ecr: opts.ecr ?? fakeEcrClient(calls, false),
+      ecrSdk,
+      exec: opts.exec ?? recordingExec(execCalls),
+      root: opts.root ?? "/r/repo",
       pollMs: 5,
       endpoint: opts.endpoint ?? ((ip) => `http://${ip}:${port}`),
+      ...(opts.assetsDir !== undefined ? { assetsDir: opts.assetsDir } : {}),
       ...(workdir === null ? {} : { workdir }),
     },
   );
-  return { factory: factory as unknown as Factory, calls, workdir };
+  return { factory: factory as unknown as Factory, calls, execCalls, workdir };
 }
 
 describe("ecsSandbox（E1c，#497）", () => {
@@ -514,9 +598,164 @@ describe("ecsSandbox（E1c，#497）", () => {
       await ecsSandbox({ stack: "s", image: "i", taskDefinition: "sandpipe-agent" });
       throw new Error("should have thrown");
     } catch (e) {
-      expect(String(e)).toContain("pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-cloudformation");
+      expect(String(e)).toContain("pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-ecr @aws-sdk/client-cloudformation");
     } finally {
       setTermLanguage("zh", {});
+    }
+  });
+});
+
+// ---- E1d（#498）：不给 image / taskDefinition 时的自动构建与自动注册。 ----
+// ---- E1d (#498): the automatic build and registration when image / taskDefinition are absent. ----
+
+describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
+  // 自动路径用例的仓库根：.sandcastle/Containerfile 写进临时目录。 / The auto-path cases' repo root: a .sandcastle/Containerfile in a temp dir.
+  function autoRoot(containerfile = "FROM node:22\n") {
+    const root = mkdtempSync(join(tmpdir(), "ecs-auto-root-"));
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle", "Containerfile"), containerfile);
+    return root;
+  }
+  // 触发自动路径的选项（都不给 image / taskDefinition，区域必须显式给）。 / The options that trigger the automatic path (neither
+  // image nor taskDefinition; the region must be explicit).
+  const auto = (region = "ap-southeast-2"): Partial<EcsSandboxOptions> => ({ image: undefined, taskDefinition: undefined, region });
+
+  it("全链路：查 ECR、取令牌、login（密码只在 stdin）/build/push、注册任务定义，RunTask 用族名、容器名 sandbox，exec 照常工作", async () => {
+    const root = autoRoot();
+    const { factory, calls, execCalls } = await makeFactory({}, { sandbox: auto(), root, assetsDir: ASSETS });
+    const provider = factory({});
+    const handle = await provider.create({ env: {} });
+    expect(handle.sandboxId).toBe(ARN);
+    const r = await handle.exec("echo auto-ok");
+    expect(r.stdout).toBe("auto-ok\n");
+    await handle.close();
+
+    // ECR → 引擎 → 注册的顺序。 / The ECR → engine → registration order.
+    expect(calls.map((c) => c.name).slice(0, 5)).toEqual([
+      "DescribeStacksCommand",
+      "BatchGetImageCommand",
+      "GetAuthorizationTokenCommand",
+      "DescribeTaskDefinitionCommand",
+      "RegisterTaskDefinitionCommand",
+    ]);
+    expect(execCalls.map((c) => `${c.cmd} ${c.args[0]}`)).toEqual(["podman --version", "podman login", "podman build", "podman push"]);
+    const login = execCalls[1];
+    expect(login.args).toEqual(["login", "--username", "AWS", "--password-stdin", "123456.dkr.ecr.ap-southeast-2.amazonaws.com"]);
+    // 密码只在 stdin，argv 里不能有。 / The password rides only in stdin, never in argv.
+    expect(login.stdin).toBe(ECR_PASSWORD);
+    expect(login.args.join(" ")).not.toContain(ECR_PASSWORD);
+
+    // 标签按派生内容 + 脚本 + 架构的哈希，构建上下文是 Containerfile 所在目录。 / The tag is the hash of the derived content +
+    // the script + the arch, and the build context is the Containerfile's directory.
+    const tag = imageTag(derivedContainerfile("FROM node:22\n"), readFileSync(join(ASSETS, "ecs-exec-server.mjs"), "utf8"), "arm64");
+    const build = execCalls[2];
+    expect(build.args[build.args.indexOf("-t") + 1]).toBe(`${REPO_URI}:${tag}`);
+    expect(build.args).toContain("--platform");
+    expect(build.args[build.args.indexOf("--platform") + 1]).toBe("linux/arm64");
+    expect(build.args.at(-1)).toBe(join(root, ".sandcastle"));
+    expect(execCalls[3].args).toEqual(["push", `${REPO_URI}:${tag}`]);
+
+    // 注册的任务定义形状与 RunTask 的接线。 / The registered task definition's shape and the RunTask wiring.
+    const reg = inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand");
+    const family = `sandpipe-${repoLabel(root).slice(0, 8)}`;
+    expect(reg).toMatchObject({
+      family,
+      requiresCompatibilities: ["FARGATE"],
+      networkMode: "awsvpc",
+      cpu: "2048",
+      memory: "4096",
+      executionRoleArn: "arn:aws:iam::123456:role/sandpipe-execution",
+      runtimePlatform: { cpuArchitecture: "ARM64", operatingSystemFamily: "LINUX" },
+    });
+    expect(reg.containerDefinitions).toEqual([
+      {
+        name: "sandbox",
+        image: `${REPO_URI}:${tag}`,
+        essential: true,
+        portMappings: [{ containerPort: 7000 }],
+        logConfiguration: {
+          logDriver: "awslogs",
+          options: { "awslogs-group": "/aws/ecs/sandpipe-test", "awslogs-region": "ap-southeast-2", "awslogs-stream-prefix": "sandpipe" },
+        },
+      },
+    ]);
+    const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
+    expect(run.taskDefinition).toBe(family);
+    expect(run.overrides?.containerOverrides?.[0]?.name).toBe("sandbox");
+  });
+
+  it("ECR 已有这个标签：不取令牌也不碰引擎，但任务定义照常确保", async () => {
+    const root = autoRoot();
+    const ecrCalls: Call[] = [];
+    const { calls, execCalls } = await makeFactory({}, { sandbox: auto(), root, assetsDir: ASSETS, ecr: fakeEcrClient(ecrCalls, true) });
+    expect(ecrCalls.map((c) => c.name)).toEqual(["BatchGetImageCommand"]);
+    expect(execCalls).toEqual([]);
+    expect(calls.filter((c) => c.name === "GetAuthorizationTokenCommand")).toHaveLength(0);
+    expect(calls.filter((c) => c.name === "RegisterTaskDefinitionCommand")).toHaveLength(1);
+  });
+
+  it("配了 resources 时 cpu / 内存换算成 Fargate 合法组合（1 vCPU + 512 MB → 1024 / 2048）", async () => {
+    const root = autoRoot();
+    const { calls } = await makeFactory({}, { sandbox: { ...auto(), resources: { cpus: 1, memoryMb: 512 } }, root, assetsDir: ASSETS });
+    const reg = inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand");
+    expect(reg.cpu).toBe("1024");
+    expect(reg.memory).toBe("2048");
+  });
+
+  it("opts.containerfile 指到别的文件时以它为基础，构建上下文取它所在目录", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ecs-auto-alt-"));
+    mkdirSync(join(root, "docker"), { recursive: true });
+    writeFileSync(join(root, "docker", "Containerfile"), "FROM node:22-alpine\n");
+    const { execCalls } = await makeFactory({}, { sandbox: { ...auto(), containerfile: "docker/Containerfile" }, root, assetsDir: ASSETS });
+    const build = execCalls[2];
+    expect(build.args.at(-1)).toBe(join(root, "docker"));
+    const tag = imageTag(derivedContainerfile("FROM node:22-alpine\n"), readFileSync(join(ASSETS, "ecs-exec-server.mjs"), "utf8"), "arm64");
+    expect(build.args[build.args.indexOf("-t") + 1]).toBe(`${REPO_URI}:${tag}`);
+  });
+
+  it("只给 image 不给 taskDefinition：不查 ECR 不构建，用这个镜像自动注册任务定义，RunTask 用族名、容器名 sandbox", async () => {
+    const image = `${REPO_URI}:mytag`;
+    const { factory, calls, execCalls } = await makeFactory({}, { sandbox: { image, taskDefinition: undefined, region: "ap-southeast-2" } });
+    const handle = await factory({}).create({ env: {} });
+    await handle.close();
+    expect(calls.filter((c) => c.name === "BatchGetImageCommand")).toHaveLength(0);
+    expect(execCalls.filter((c) => c.args[0] === "build" || c.args[0] === "push")).toEqual([]);
+    const reg = inputOf<{ containerDefinitions: { name: string; image: string }[] }>(calls, "RegisterTaskDefinitionCommand");
+    expect(reg.containerDefinitions[0].image).toBe(image);
+    const family = `sandpipe-${repoLabel("/r/repo").slice(0, 8)}`;
+    expect(reg).toMatchObject({ family });
+    const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
+    expect(run.taskDefinition).toBe(family);
+    expect(run.overrides?.containerOverrides?.[0]?.name).toBe("sandbox");
+  });
+
+  it("只给 taskDefinition 不给 image 报错（中文）", async () => {
+    await expect(makeFactory({}, { sandbox: { image: undefined, taskDefinition: "sandpipe-x", region: "ap-southeast-2" } })).rejects.toThrow(
+      "只给 image 自动注册任务定义",
+    );
+  });
+
+  it("只给 taskDefinition 不给 image 报错（英文）", async () => {
+    setTermLanguage("en", {});
+    try {
+      await expect(
+        makeFactory({}, { sandbox: { image: undefined, taskDefinition: "sandpipe-x", region: "ap-southeast-2" } }),
+      ).rejects.toThrow("image alone to auto-register");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("自动构建但找不到 Containerfile 时报错并指明默认位置", async () => {
+    // 空的仓库根（没有 .sandcastle/Containerfile）；SANDCASTLE_PROJECT_DIR 会改写查找位置，先摘掉再还原。 / An empty repo root
+    // (no .sandcastle/Containerfile); SANDCASTLE_PROJECT_DIR redirects the lookup, so drop and restore it around the case.
+    const root = mkdtempSync(join(tmpdir(), "ecs-auto-empty-"));
+    const saved = process.env.SANDCASTLE_PROJECT_DIR;
+    delete process.env.SANDCASTLE_PROJECT_DIR;
+    try {
+      await expect(makeFactory({}, { sandbox: auto(), root, assetsDir: ASSETS })).rejects.toThrow("Containerfile");
+    } finally {
+      if (saved !== undefined) process.env.SANDCASTLE_PROJECT_DIR = saved;
     }
   });
 });
