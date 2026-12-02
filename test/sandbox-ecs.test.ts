@@ -3,10 +3,10 @@
 // Tests for src/sandbox/ecs.ts (the ECS Fargate sandbox provider, E1c, #497): fake ECS / CloudFormation clients dispatch by command class name and
 // record what they get; the exec service is #496's real child process; the "private IP" is 127.0.0.1 with the port injected via deps.endpoint
 // (the service starts only after RunTask hands over the token sha256).
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -361,6 +361,62 @@ describe("ecsSandbox（E1c，#497）", () => {
       expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
     } finally {
       await new Promise((done) => server.close(done));
+    }
+  });
+
+  it("建工作目录的 mkdir 显式用 / 做 cwd（工作目录那时还不存在，默认 cwd 会让执行服务的 spawn ENOENT）", async () => {
+    // 真实 AWS 实测（#508 打回）：mkdir 走默认 cwd 即尚不存在的 WORKTREE，执行服务 spawn bash 直接 ENOENT（exit 127）。
+    // 单测里的服务跑在宿主机上、WORKTREE 恰好存在发现不了，所以直接断言请求体的 cwd 是 /。
+    // Real-AWS finding (#508 review): mkdir ran with the default cwd — the not-yet-existing WORKTREE — so the exec service's
+    // spawn hit ENOENT (exit 127). In unit tests the service runs on the host where WORKTREE happens to exist, so this asserts
+    // the request body's cwd is / directly.
+    const bodies: { cmd?: unknown; cwd?: unknown }[] = [];
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: unknown; cwd?: unknown });
+        res.end('{"exit":0}\n');
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory } = await makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }) }, { endpoint: (ip) => `http://${ip}:${port}` });
+      await factory({}).create({ env: {} });
+      const mkdir = bodies.find((b) => typeof b.cmd === "string" && b.cmd.includes("mkdir"));
+      expect(mkdir).toBeTruthy();
+      expect(mkdir?.cwd).toBe("/");
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
+
+  it("copyIn 目录时给 tar 子进程的 env 带 COPYFILE_DISABLE=1（macOS 的 bsdtar 会把 AppleDouble 文件打进包）", async () => {
+    const { factory } = await makeFactory();
+    const handle = await factory({}).create({ env: {} });
+    // PATH 前面插一个 tar 垫片：把自己看到的 COPYFILE_DISABLE 写进 marker，再 exec 真 tar，拷入照常完成。
+    // Prepend a tar shim to PATH: it records the COPYFILE_DISABLE it sees into a marker, then execs the real tar so the copy-in still completes.
+    const realTar = execSync("command -v tar").toString().trim();
+    const bin = mkdtempSync(join(tmpdir(), "ecs-tar-shim-"));
+    const marker = join(bin, "marker");
+    writeFileSync(join(bin, "tar"), `#!/bin/sh\nprintf '%s' "\${COPYFILE_DISABLE-}" > '${marker}'\nexec '${realTar}' "$@"\n`, { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath ?? ""}`;
+    try {
+      const src = mkdtempSync(join(tmpdir(), "ecs-tar-src-"));
+      writeFileSync(join(src, "a.txt"), "a");
+      const dest = mkdtempSync(join(tmpdir(), "ecs-tar-dest-"));
+      await handle.copyIn(src, dest);
+      expect(readFileSync(marker, "utf8")).toBe("1");
+      expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("a");
+    } finally {
+      process.env.PATH = oldPath;
+      rmSync(bin, { recursive: true, force: true });
     }
   });
 

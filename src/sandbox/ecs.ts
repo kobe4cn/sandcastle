@@ -321,7 +321,9 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             if (Date.now() >= deadline) overdue(why);
             await sleepUntil(Date.now() + pollMs);
           }
-          const made = await execOnServer(`mkdir -p ${WORKTREE}`);
+          // cwd 显式给 /：工作目录这时还不存在，默认的 WORKTREE 会让执行服务的 spawn 直接 ENOENT（真实 AWS 实测）。
+          // cwd is explicitly /: the workdir doesn't exist yet, and the default WORKTREE makes the exec service's spawn fail with ENOENT (seen on real AWS).
+          const made = await execOnServer(`mkdir -p ${WORKTREE}`, { cwd: "/" });
           if (made.exitCode !== 0) {
             throw new Error(
               t(
@@ -413,7 +415,9 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
 /** 把目录打成 tar 流（解到 sandboxPath 后就是目录内容）。 / Tars a directory (its contents land in sandboxPath). */
 function tarOf(dir: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn("tar", ["-c", "-C", dir, "."]);
+    // COPYFILE_DISABLE=1：macOS 的 bsdtar 会把 ._ 开头的 AppleDouble 文件打进包，这个变量关掉它；GNU tar 忽略该变量。
+    // COPYFILE_DISABLE=1: macOS's bsdtar stuffs ._ AppleDouble files into the archive and this variable turns that off; GNU tar ignores it.
+    const child = spawn("tar", ["-c", "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
     const chunks: Buffer[] = [];
     let stderr = "";
     child.stdout.on("data", (c: Buffer) => chunks.push(c));
