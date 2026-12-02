@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ecsInfoOf,
   ecsSandbox,
@@ -743,6 +743,11 @@ describe("ecsSandbox（E1c，#497）", () => {
   });
 
   it("缺 AWS SDK 时给出英文安装提示", async () => {
+    // SDK 声明成可选 peer 依赖后（#509）pnpm 会把它装进 node_modules，这里用 doMock 让模块加载失败来模拟没装。
+    // Once the SDK is an optional peer dependency (#509) pnpm installs it into node_modules, so doMock makes the module load fail to simulate it missing.
+    vi.doMock("@aws-sdk/client-ecs", () => {
+      throw new Error("Cannot find module '@aws-sdk/client-ecs'");
+    });
     setTermLanguage("en", {});
     try {
       await ecsSandbox({ stack: "s", image: "i", taskDefinition: "sandpipe-agent" });
@@ -751,6 +756,7 @@ describe("ecsSandbox（E1c，#497）", () => {
       expect(String(e)).toContain("pnpm add -D sandpipe @aws-sdk/client-ecs @aws-sdk/client-ecr @aws-sdk/client-cloudformation");
     } finally {
       setTermLanguage("zh", {});
+      vi.doUnmock("@aws-sdk/client-ecs");
     }
   });
 });
