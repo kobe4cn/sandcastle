@@ -4,7 +4,7 @@
 // record what they get; the exec service is #496's real child process; the "private IP" is 127.0.0.1 with the port injected via deps.endpoint
 // (the service starts only after RunTask hands over the token sha256).
 import { execFileSync, execSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -262,6 +262,8 @@ async function makeFactory(
     spot?: boolean;
     /** checkpoint 定时器间隔毫秒（E4b，#516；不传走 checkpointS 默认 300 秒的换算，测试里才等得到）。 / The checkpoint timer interval in ms (E4b, #516; the default is checkpointS's 300 s — only the injection is waitable in tests). */
     checkpointMs?: number;
+    /** close 等在跑 checkpoint tick 的上限毫秒（#532；真默认 30 秒，等不起才注入小值）。 / The cap on close's wait for the in-flight checkpoint tick, in ms (#532; the real default is 30 s — tests inject less to not wait it out). */
+    ckptCloseWaitMs?: number;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -336,6 +338,7 @@ async function makeFactory(
       spotPollMs: 5,
       spotPollBudgetMs: 100,
       ...(opts.checkpointMs !== undefined ? { checkpointMs: opts.checkpointMs } : {}),
+      ...(opts.ckptCloseWaitMs !== undefined ? { ckptCloseWaitMs: opts.ckptCloseWaitMs } : {}),
       endpoint: opts.endpoint ?? ((ip) => `http://${ip}:${port}`),
       ...(opts.assetsDir !== undefined ? { assetsDir: opts.assetsDir } : {}),
       ...(workdir === null ? {} : { workdir }),
@@ -877,6 +880,193 @@ describe("ecsSandbox（E1c，#497）", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  // 上面 race 用例的偶发 ENOTEMPTY（#531 的 CI）：close 只停定时器不等在跑的那一拍，收尾 rmSync
+  // 撞上还在写的 host/.git。下面两条用例把「一拍还在跑」钉死成「挂在 /file 上」，必现地测 close 的等待。
+  // The sporadic ENOTEMPTY in the race case above (#531's CI): close cleared the timer but never waited for the
+  // in-flight beat, so teardown's rmSync raced writes into host/.git. The two cases below pin "a beat still running"
+  // to "stuck on /file" to test close's wait deterministically.
+
+  it("close 停任务前等在跑的 checkpoint tick 结束；close 之后宿主机仓库不再被写（#532，验收标准 1）", async () => {
+    const branch = "sandcastle/issue-532";
+    const dir = mkdtempSync(join(tmpdir(), "ecs-ckpt-close-"));
+    const gitIn = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
+    const commitIn = (cwd: string, name: string) => {
+      writeFileSync(join(cwd, name), name);
+      gitIn(cwd, "add", name);
+      gitIn(cwd, "commit", "-qm", name);
+      return gitIn(cwd, "rev-parse", "HEAD").trim();
+    };
+    const bare = join(dir, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    const seed = join(dir, "seed");
+    gitIn(dir, "clone", "-q", bare, seed);
+    commitIn(seed, "a.txt");
+    gitIn(seed, "push", "-q", "origin", "main", `main:refs/heads/${branch}`);
+    const host = join(dir, "host");
+    gitIn(dir, "clone", "-q", bare, host);
+    gitIn(host, "branch", branch, `origin/${branch}`);
+    const task = join(dir, "task");
+    gitIn(dir, "clone", "-q", bare, task);
+    gitIn(task, "checkout", "-qb", branch, `origin/${branch}`);
+    const c1 = commitIn(task, "c1.txt");
+    // 假执行服务：真在任务仓库里跑命令；/file 收到请求不答、攒着等测试放开——在跑的那一拍就此挂在 /file 上。
+    // A fake exec service that really runs commands in the task repo; a /file request is held instead of answered
+    // until the test releases it — the in-flight beat now hangs on /file.
+    const held: { res: ServerResponse; path: string }[] = [];
+    const server: Server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://x");
+      if (url.pathname === "/health") {
+        res.end();
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/file") {
+        held.push({ res, path: url.searchParams.get("path") ?? "" });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string };
+        const cmd = body.cmd ?? "";
+        let out = "";
+        let exit = 0;
+        try {
+          out = execFileSync("bash", ["-c", cmd], { cwd: task, encoding: "utf8", stdio: "pipe" });
+        } catch (e) {
+          exit = (e as { status?: number }).status ?? 1;
+          out = String((e as { stdout?: string }).stdout ?? "");
+        }
+        const lines = out.split("\n").filter((l) => l !== "").map((line) => JSON.stringify({ line }));
+        res.end([...lines, JSON.stringify({ exit })].join("\n") + "\n");
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    const ckptRef = `refs/sandpipe/checkpoint/${branch}`;
+    try {
+      const { factory, calls } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}`, spot: true, workdir: task, root: host, checkpointMs: 50 },
+      );
+      const handle = await factory({}).create({ env: {} });
+      // 等那一拍卡进 /file（10 秒上限）。 / Wait until the beat is stuck inside /file (10 s cap).
+      const until = Date.now() + 10_000;
+      while (held.length === 0) {
+        if (Date.now() > until) throw new Error("checkpoint tick never reached /file");
+        await new Promise((done) => setTimeout(done, 50));
+      }
+      // close 要等在跑的 tick：/file 放开之前 close 不 resolve、StopTask 也不发出去。
+      // close must wait for the in-flight beat: until /file is released, close doesn't resolve and StopTask isn't sent.
+      let settled = false;
+      const closing = handle.close().then(() => {
+        settled = true;
+      });
+      await new Promise((done) => setTimeout(done, 300));
+      expect(settled).toBe(false);
+      expect(calls.filter((c) => c.name === "StopTaskCommand")).toHaveLength(0);
+      // 放开 /file：那一拍走完（fetch 进旁路 ref、清掉临时文件），close 才停任务。
+      // Release /file: the beat finishes (fetch into the sidecar ref, temp files cleaned), and only then close stops the task.
+      for (const h of held) h.res.end(readFileSync(h.path));
+      await closing;
+      expect(settled).toBe(true);
+      expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
+      // close 返回前那一拍已写完：旁路 ref 就是任务 HEAD。 / The beat finished before close returned: the sidecar ref is the task HEAD.
+      expect(trySh("git", ["-C", host, "rev-parse", "--verify", "--quiet", ckptRef]).out.trim()).toBe(c1);
+      // close 之后宿主机仓库不再被写：任务里再提交一个、等过两拍的时长，旁路 ref 原地不动。
+      // After close the host's repo is never written again: one more commit in the task, a couple of beats' wait,
+      // and the sidecar ref stays put.
+      commitIn(task, "c2.txt");
+      await new Promise((done) => setTimeout(done, 200));
+      expect(trySh("git", ["-C", host, "rev-parse", "--verify", "--quiet", ckptRef]).out.trim()).toBe(c1);
+    } finally {
+      for (const h of held) h.res.destroy();
+      await new Promise((done) => server.close(done));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("挂在 /file 上的一拍放不开时：close 等满上限照样停任务，不永远卡住（#532）", async () => {
+    const branch = "sandcastle/issue-532";
+    const dir = mkdtempSync(join(tmpdir(), "ecs-ckpt-cap-"));
+    const gitIn = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8", stdio: "pipe" });
+    const commitIn = (cwd: string, name: string) => {
+      writeFileSync(join(cwd, name), name);
+      gitIn(cwd, "add", name);
+      gitIn(cwd, "commit", "-qm", name);
+    };
+    const bare = join(dir, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
+    const seed = join(dir, "seed");
+    gitIn(dir, "clone", "-q", bare, seed);
+    commitIn(seed, "a.txt");
+    gitIn(seed, "push", "-q", "origin", "main", `main:refs/heads/${branch}`);
+    const host = join(dir, "host");
+    gitIn(dir, "clone", "-q", bare, host);
+    gitIn(host, "branch", branch, `origin/${branch}`);
+    const task = join(dir, "task");
+    gitIn(dir, "clone", "-q", bare, task);
+    gitIn(task, "checkout", "-qb", branch, `origin/${branch}`);
+    commitIn(task, "c1.txt");
+    // /file 挂住不答——那一拍永远放不开，close 只能靠等待上限脱身。
+    // /file is held with no answer — the beat never finishes, so close gets out only via its wait cap.
+    const held: { res: ServerResponse; path: string }[] = [];
+    const server: Server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://x");
+      if (url.pathname === "/health") {
+        res.end();
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/file") {
+        held.push({ res, path: url.searchParams.get("path") ?? "" });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string };
+        let out = "";
+        let exit = 0;
+        try {
+          out = execFileSync("bash", ["-c", body.cmd ?? ""], { cwd: task, encoding: "utf8", stdio: "pipe" });
+        } catch (e) {
+          exit = (e as { status?: number }).status ?? 1;
+          out = String((e as { stdout?: string }).stdout ?? "");
+        }
+        const lines = out.split("\n").filter((l) => l !== "").map((line) => JSON.stringify({ line }));
+        res.end([...lines, JSON.stringify({ exit })].join("\n") + "\n");
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      // 上限注入成 150 毫秒：close 最多等这么久就停任务（真上限 30 秒，等不起才注入）。 / The cap is
+      // injected as 150 ms: close waits at most that long before stopping the task (the real cap is 30 s — far too
+      // slow to wait out here).
+      const { factory, calls } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}`, spot: true, workdir: task, root: host, checkpointMs: 50, ckptCloseWaitMs: 150 },
+      );
+      const handle = await factory({}).create({ env: {} });
+      const until = Date.now() + 10_000;
+      while (held.length === 0) {
+        if (Date.now() > until) throw new Error("checkpoint tick never reached /file");
+        await new Promise((done) => setTimeout(done, 50));
+      }
+      // close 在上限内返回（5 秒用例超时里绰绰有余），StopTask 照发。 / close returns within the cap
+      // (comfortably inside the case's 5 s), and StopTask still goes out.
+      const started = Date.now();
+      await handle.close();
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(inputOf<StopTaskInput>(calls, "StopTaskCommand").task).toBe(ARN);
+    } finally {
+      for (const h of held) h.res.destroy();
+      await new Promise((done) => server.close(done));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("/health 一直不通时超时抛错，并停掉没就绪的任务", async () => {
     const { factory, calls } = await makeFactory(
