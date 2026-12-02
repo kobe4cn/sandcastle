@@ -29,6 +29,11 @@ Resources:
   Cluster:
     Type: AWS::ECS::Cluster
     Properties:
+      # 注册两个容量提供者但不设默认策略（E4，#501）：按需路径继续用 launchType: FARGATE，Spot 只在配置 spot: true 时由 RunTask 的 capacityProviderStrategy 显式选。
+      # Register both capacity providers but set no default strategy (E4, #501): the on-demand path keeps launchType: FARGATE, and Spot is picked explicitly by RunTask's capacityProviderStrategy only with spot: true.
+      CapacityProviders:
+        - FARGATE
+        - FARGATE_SPOT
       Tags:
         - Key: sandpipe
           Value: ecs-sandbox

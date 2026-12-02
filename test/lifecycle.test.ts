@@ -12,6 +12,7 @@ import {
   acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, capWait, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   sandboxGoneLine,
+  spotReclaimedLine, SPOT_RERUN_LIMIT,
   serviceDownContainer,
   implementOutcome,
   hasTicketChanges,
@@ -1406,6 +1407,23 @@ describe("sandboxGoneLine", () => {
   });
 });
 
+// E4（#501）：Spot 回收标记行从错误的任意一行里认——ecs.ts 把它拼在原错误首行之后（exec 断开时首行是 TypeError: fetch failed）。
+// E4 (#501): the Spot reclaim marker line is found on any line of the error — ecs.ts appends it after the original first line (for a severed exec, TypeError: fetch failed).
+describe("spotReclaimedLine", () => {
+  const zh = "[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）";
+  const en = "[sandpipe] Fargate Spot reclaimed the sandbox task (SpotInterruption)";
+  it("finds the marker line under the original first line, zh and en", () => {
+    expect(spotReclaimedLine(new Error(`TypeError: fetch failed\n${zh}`))).toBe(zh);
+    expect(spotReclaimedLine(new Error(`TypeError: fetch failed\n  ${en}  `))).toBe(en);
+    expect(spotReclaimedLine({ stderr: `boom\n${zh}\n` })).toBe(zh);
+  });
+  it("returns null without the [sandpipe] prefix or the phrase", () => {
+    expect(spotReclaimedLine(new Error("Spot Task was interrupted"))).toBeNull();
+    expect(spotReclaimedLine(new Error("TypeError: fetch failed"))).toBeNull();
+    expect(spotReclaimedLine(undefined)).toBeNull();
+  });
+});
+
 // 整体验收 D5：服务容器停掉后，重试时建租户报容器不在运行。 / Acceptance D5: after the service container stops, creating the tenant on retry says it isn't running.
 describe("serviceDownContainer", () => {
   const msg = "the tenant-creation step for postgres failed (finished tenants rolled back in reverse order): podman exec -i sandpipe-svc-092e02-postgres-59211 psql -v ON_ERROR_STOP=1 -U postgres exited 125: Error: can only create exec sessions on running containers: container state improper";
@@ -1426,6 +1444,9 @@ describe("serviceDownContainer", () => {
 describe("基础设施被外部停掉后自动重跑（#357）", () => {
   const gone = new Error("claude-code exited with code 137:\n[sandpipe] 沙箱容器已经不在了（被外部停掉或删掉），这次命令随之中断");
   const svc = new Error("podman exec -i sandpipe-svc-092e02-postgres-59211 psql exited 125: Error: can only create exec sessions on running containers: container state improper");
+  // E4（#501）：Fargate Spot 回收——ecs.ts 把原错误首行（exec 断开常是 TypeError: fetch failed）和回收标记行拼在一起。
+  // E4 (#501): a Fargate Spot reclaim — ecs.ts joins the original error's first line (for a severed exec, usually TypeError: fetch failed) with the reclaim marker line.
+  const spot = new Error("TypeError: fetch failed\n[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）");
   const quiet = () => vi.spyOn(console, "warn").mockImplementation(() => {});
 
   it("沙箱容器不在了：等 60 秒整步重跑，onRetry 记一次", async () => {
@@ -1448,6 +1469,54 @@ describe("基础设施被外部停掉后自动重跑（#357）", () => {
     await expect(retryTransient("#75", async () => { throw gone; }, { sleep: async (ms) => void sleeps.push(ms) })).rejects.toBe(gone);
     expect(sleeps).toEqual([60_000, 300_000, 900_000]);
     warn.mockRestore();
+  });
+
+  it("Spot 回收（#501）：等 60 秒整步重跑，不占普通临时错误的重试次数（后面 3 次普通错误仍全部能重跑）", async () => {
+    const warn = quiet();
+    let calls = 0;
+    const sleeps: number[] = [];
+    const retries: number[] = [];
+    const out = await retryTransient("#501", async () => {
+      calls++;
+      if (calls === 1) throw spot;
+      // 普通临时错误选非 podman 类（GATE_ENV_PREFIX）：podman 类走「等 podman 连上」分支，等的是 15 秒一轮的探测。
+      // The ordinary transient is a non-podman one (GATE_ENV_PREFIX): podman errors take the wait-for-podman branch with its 15s polling.
+      if (calls <= 4) throw new Error("gate env: redis:6379 unreachable");
+      return "done";
+    }, { sleep: async (ms) => void sleeps.push(ms), onRetry: (n) => retries.push(n) });
+    expect([out, calls]).toEqual(["done", 5]);
+    // 首个 60 秒是 Spot 那一次，后面是普通临时错误的完整序列：Spot 没吃掉三次机会里的任何一次。
+    // The first 60s is the Spot rerun; the rest is the ordinary transient sequence in full: Spot never took one of the three.
+    expect(sleeps).toEqual([60_000, 60_000, 300_000, 900_000]);
+    expect(retries).toEqual([1, 1, 2, 3]);
+    expect(warn.mock.calls.flat().join("\n")).toContain("Fargate Spot");
+    warn.mockRestore();
+  });
+
+  it("连续 Spot 回收超过 SPOT_RERUN_LIMIT（5 次）：不再重跑，原样抛出", async () => {
+    const warn = quiet();
+    const sleeps: number[] = [];
+    await expect(retryTransient("#501", async () => { throw spot; }, { sleep: async (ms) => void sleeps.push(ms) })).rejects.toBe(spot);
+    expect(sleeps).toEqual(Array.from({ length: SPOT_RERUN_LIMIT }, () => 60_000));
+    warn.mockRestore();
+  });
+
+  it("英文文案：Spot 回收的警告按终端语言出英文 / English copy: the Spot-reclaim warning follows the terminal language", async () => {
+    setTermLanguage("en", {});
+    const warn = quiet();
+    try {
+      let calls = 0;
+      const out = await retryTransient("#501", async () => {
+        calls++;
+        if (calls === 1) throw spot;
+        return "done";
+      }, { sleep: async () => {} });
+      expect(out).toBe("done");
+      expect(warn.mock.calls.flat().join("\n")).toContain("the sandbox task was reclaimed by Fargate Spot");
+    } finally {
+      warn.mockRestore();
+      setTermLanguage("zh", {});
+    }
   });
 
   it("测试服务容器停了：先 podman start 那个容器再重跑", async () => {
