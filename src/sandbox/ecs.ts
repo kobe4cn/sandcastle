@@ -11,7 +11,8 @@
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务。
 // - Spot 回收前的 checkpoint（E4b，#516）：会话中每 checkpointS 秒在任务里 git bundle 新提交、经 /file 拉回宿主机
 //   fetch 进旁路 ref refs/sandpipe/checkpoint/<票分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
-//   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。
+//   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。close 先停定时器、等在跑的那一拍结束
+//   （上限 30 秒）再停任务（#532）。
 // - 单条命令时长（#515）：工厂的第二个可选参数 limits.commandS（resolveProject 从 runPolicy.timeouts.commandS 注入，
 //   用户不用在 opts 里再配）给 exec 加墙钟超时——超时中断 /exec，执行服务在客户端断开时对进程组直接 SIGKILL，返回
 //   124 加 [sandpipe] 超时说明行；没有 podman 的 TERM→宽限→KILL，setsid 逃出进程组的进程收不到。
@@ -38,6 +39,7 @@
 //   bundled with git bundle, pulled back over /file and fetched into the host's sidecar ref
 //   refs/sandpipe/checkpoint/<ticket branch> (exec channel only — credentials never enter the task, ADR 0012 / 0015);
 //   at the rerun's start ticket-branch.ts's adoptCheckpoint fast-forwards the sidecar ref into the ticket branch.
+//   close stops the timer, waits the in-flight beat out (capped at 30 s), then stops the task (#532).
 // - The per-command limit (#515): the factory's second, optional argument limits.commandS (injected from
 //   runPolicy.timeouts.commandS by resolveProject — nothing to configure again in opts) gives exec a wall-clock
 //   timeout — on timeout /exec is aborted, the exec service SIGKILLs the process group outright on the client's
@@ -240,6 +242,8 @@ export type EcsSandboxDeps = {
   spotPollBudgetMs?: number;
   /** checkpoint 定时器间隔毫秒（E4b，#516），默认 checkpointS（300 秒）×1000；测试注入用。 / The checkpoint timer interval in milliseconds (E4b, #516), default checkpointS (300 s) ×1000; for test injection. */
   checkpointMs?: number;
+  /** close 等在跑 checkpoint tick 的上限毫秒（#532），默认 30000；tick 挂在死任务上时 close 也要能回来。测试注入用。 / The cap, in milliseconds, on close's wait for the in-flight checkpoint tick (#532), default 30000; a beat stuck on a dead task must not wedge close. For test injection. */
+  ckptCloseWaitMs?: number;
   /** 任务里的工作目录，只给测试用（指到临时目录，免得在宿主机上真去建它），默认 /home/agent/workspace。 / The workdir inside the task, for tests only (points at a temp dir so the host never actually creates it), default /home/agent/workspace. */
   workdir?: string;
 };
@@ -302,6 +306,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const spotPollMs = deps.spotPollMs ?? 2000;
   const spotPollBudgetMs = deps.spotPollBudgetMs ?? 30_000;
   const checkpointMs = deps.checkpointMs ?? (o.checkpointS ?? 300) * 1000;
+  const ckptCloseWaitMs = deps.ckptCloseWaitMs ?? 30_000;
   const workdir = deps.workdir ?? WORKTREE;
   const root = deps.root ?? process.cwd();
   const repo = repoLabel(root);
@@ -633,7 +638,9 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // build 时由 ticket-branch.ts 的 adoptCheckpoint 只快进地提升）。全程只用执行通道，不往任务推远端、不注入
         // forge 凭据（ADR 0012 / 0015）。bundle 是任务里的不可信数据：分支名先校验字符集，只写进固定格式的旁路
         // ref，临时文件用完就删。tick 绝不抛（定时器回调里是未处理的 rejection）、上一次还在跑就跳过、同一种
-        // 警告每个沙箱只记一次（免得每 300 秒刷一行）。
+        // 警告每个沙箱只记一次（免得每 300 秒刷一行）。在跑的那一拍由 ckptRunning 存下（#532）：close 停定时
+        // 器后等它结束再停任务——不等的话它还在往宿主机仓库写旁路 ref、往临时目录写 bundle，收尾删目录会撞上
+        //（#516 用例的 ENOTEMPTY 偶发失败）。
         // The pre-reclaim checkpoint (E4b, #516): every checkpointMs during a session the branch name and base are
         // read in the task (the base once, from refs/remotes/origin/<branch> — upstream syncIn bundles the host's
         // repo into the task and clones it, so the base is always there); with new commits a `git bundle` rides /file
@@ -644,84 +651,98 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // forge credentials injected (ADR 0012 / 0015). The bundle is untrusted data from the task: the branch name
         // is charset-checked and only ever lands in the fixed sidecar-ref pattern, and the temp files are deleted
         // after use. A tick never throws (in a timer callback that would be an unhandled rejection), a still-running
-        // previous tick is skipped, and each warning logs once per sandbox (not every 300 seconds).
+        // previous tick is skipped, and each warning logs once per sandbox (not every 300 seconds). The in-flight
+        // beat is kept in ckptRunning (#532): close stops the timer, waits that beat out, then stops the task —
+        // without the wait the beat still writes the sidecar ref into the host's repo and the temp bundle, and
+        // teardown's rmSync races it (the sporadic ENOTEMPTY in #516's case).
         const CHECKPOINT_BUNDLE = "/tmp/sandpipe-ckpt.bundle";
         let ckptBase: string | undefined;
         let ckptDisabled = false;
-        let ckptBusy = false;
+        // 当前在跑的那一拍（#532）：闭包里唯一的「在跑」账本——下一拍看它跳过、close 看它等待。 / The beat
+        // currently running (#532): the closure's only ledger of "in flight" — the next beat skips on it, close waits on it.
+        let ckptRunning: Promise<void> | undefined;
         const ckptWarned = new Set<string>();
         const warnOnce = (key: string, message: string) => {
           if (ckptWarned.has(key)) return;
           ckptWarned.add(key);
           console.warn(message);
         };
-        const checkpointTick = async (): Promise<void> => {
-          if (ckptBusy || ckptDisabled) return;
-          ckptBusy = true;
-          try {
-            const branchRun = await execOnServer("git rev-parse --abbrev-ref HEAD");
-            const branch = branchRun.exitCode === 0 ? branchRun.stdout.trim() : "";
-            // 分支名来自任务里的不可信输出：只放行安全字符集（也排除裸 HEAD 的分离检出），否则这一拍跳过。
-            // The branch name is untrusted output from the task: only the safe charset passes (a bare detached HEAD
-            // excluded too); otherwise this beat is skipped.
-            if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch === "HEAD") return;
-            if (ckptBase === undefined) {
-              const baseRun = await execOnServer(`git rev-parse --verify refs/remotes/origin/${branch}`);
-              if (baseRun.exitCode !== 0) {
-                ckptDisabled = true;
+        // 不是 async：要在同步段就把 ckptRunning 赋上（setInterval 的下一拍看它跳过、close 看它等），async 函数
+        // 会把赋值拖到 await 之后。重复调用返回同一次在跑的 promise，tick 绝不抛由调用方的 catch 兜住。
+        // Not async: ckptRunning must be assigned in the synchronous section (the timer's next beat skips on it,
+        // close waits on it); an async function would defer the assignment past an await. A repeat call returns the
+        // same in-flight promise; "never throws" is held by the caller's catch.
+        const checkpointTick = (): Promise<void> => {
+          if (ckptRunning !== undefined) return ckptRunning;
+          if (ckptDisabled) return Promise.resolve();
+          const run = (async () => {
+            try {
+              const branchRun = await execOnServer("git rev-parse --abbrev-ref HEAD");
+              const branch = branchRun.exitCode === 0 ? branchRun.stdout.trim() : "";
+              // 分支名来自任务里的不可信输出：只放行安全字符集（也排除裸 HEAD 的分离检出），否则这一拍跳过。
+              // The branch name is untrusted output from the task: only the safe charset passes (a bare detached HEAD
+              // excluded too); otherwise this beat is skipped.
+              if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch === "HEAD") return;
+              if (ckptBase === undefined) {
+                const baseRun = await execOnServer(`git rev-parse --verify refs/remotes/origin/${branch}`);
+                if (baseRun.exitCode !== 0) {
+                  ckptDisabled = true;
+                  warnOnce(
+                    "base",
+                    t(
+                      `ECS 任务里的仓库没有 refs/remotes/origin/${branch}，本沙箱不做回收前 checkpoint`,
+                      `The repo in the ECS task lacks refs/remotes/origin/${branch}; no pre-reclaim checkpoint for this sandbox`,
+                    ),
+                  );
+                  return;
+                }
+                ckptBase = baseRun.stdout.trim();
+              }
+              const countRun = await execOnServer(`git rev-list --count ${ckptBase}..HEAD`);
+              const ahead = countRun.exitCode === 0 ? Number.parseInt(countRun.stdout, 10) : Number.NaN;
+              if (!Number.isFinite(ahead) || ahead === 0) return; // 没有新提交：不打 bundle、不发 /file。 / No new commits: no bundle, no /file.
+              const bundleRun = await execOnServer(`git bundle create ${CHECKPOINT_BUNDLE} ${ckptBase}..HEAD`);
+              if (bundleRun.exitCode !== 0) {
                 warnOnce(
-                  "base",
+                  "bundle",
                   t(
-                    `ECS 任务里的仓库没有 refs/remotes/origin/${branch}，本沙箱不做回收前 checkpoint`,
-                    `The repo in the ECS task lacks refs/remotes/origin/${branch}; no pre-reclaim checkpoint for this sandbox`,
+                    `在 ECS 任务里打 checkpoint bundle 失败（退出码 ${bundleRun.exitCode}）：${bundleRun.stdout}`,
+                    `Creating the checkpoint bundle in the ECS task failed (exit ${bundleRun.exitCode}): ${bundleRun.stdout}`,
                   ),
                 );
                 return;
               }
-              ckptBase = baseRun.stdout.trim();
-            }
-            const countRun = await execOnServer(`git rev-list --count ${ckptBase}..HEAD`);
-            const ahead = countRun.exitCode === 0 ? Number.parseInt(countRun.stdout, 10) : Number.NaN;
-            if (!Number.isFinite(ahead) || ahead === 0) return; // 没有新提交：不打 bundle、不发 /file。 / No new commits: no bundle, no /file.
-            const bundleRun = await execOnServer(`git bundle create ${CHECKPOINT_BUNDLE} ${ckptBase}..HEAD`);
-            if (bundleRun.exitCode !== 0) {
-              warnOnce(
-                "bundle",
-                t(
-                  `在 ECS 任务里打 checkpoint bundle 失败（退出码 ${bundleRun.exitCode}）：${bundleRun.stdout}`,
-                  `Creating the checkpoint bundle in the ECS task failed (exit ${bundleRun.exitCode}): ${bundleRun.stdout}`,
-                ),
-              );
-              return;
-            }
-            const hostDir = mkdtempSync(join(tmpdir(), "sandpipe-ckpt-"));
-            try {
-              const hostBundle = join(hostDir, "ckpt.bundle");
-              writeFileSync(hostBundle, await fileOut(CHECKPOINT_BUNDLE));
-              const fetched = trySh("git", ["-C", root, "fetch", hostBundle, `+HEAD:refs/sandpipe/checkpoint/${branch}`]);
-              if (!fetched.ok) {
-                warnOnce(
-                  "fetch",
-                  t(`把 checkpoint fetch 进宿主机旁路 ref 失败：${fetched.out}`, `Fetching the checkpoint into the host's sidecar ref failed: ${fetched.out}`),
-                );
-                return;
+              const hostDir = mkdtempSync(join(tmpdir(), "sandpipe-ckpt-"));
+              try {
+                const hostBundle = join(hostDir, "ckpt.bundle");
+                writeFileSync(hostBundle, await fileOut(CHECKPOINT_BUNDLE));
+                const fetched = trySh("git", ["-C", root, "fetch", hostBundle, `+HEAD:refs/sandpipe/checkpoint/${branch}`]);
+                if (!fetched.ok) {
+                  warnOnce(
+                    "fetch",
+                    t(`把 checkpoint fetch 进宿主机旁路 ref 失败：${fetched.out}`, `Fetching the checkpoint into the host's sidecar ref failed: ${fetched.out}`),
+                  );
+                  return;
+                }
+                // 基点推进到宿主机旁路 ref 实际拿到的提交（这次 bundle 的顶端），而不是事后在任务里再问一次 HEAD：
+                // bundle 打完后 agent 可能又提交了，拿那个当基点，下一个 bundle 的前置提交宿主机上没有，fetch 会一直失败。
+                // 读不到就不动基点（下一拍从旧基点重打，宿主机上有）。 / The base advances to the commit the host's
+                // sidecar ref actually received (this bundle's tip), not a fresh HEAD asked of the task afterwards: the
+                // agent may have committed after the bundle, and using that as the base leaves the next bundle with a
+                // prerequisite the host lacks, so every later fetch would fail. If the read fails the base stays put
+                // (the next beat rebuilds from the old base, which the host has).
+                const tip = trySh("git", ["-C", root, "rev-parse", "--verify", `refs/sandpipe/checkpoint/${branch}`]);
+                if (tip.ok && tip.out.trim() !== "") ckptBase = tip.out.trim();
+              } finally {
+                rmSync(hostDir, { recursive: true, force: true });
+                await execOnServer(`rm -f ${CHECKPOINT_BUNDLE}`).catch(() => undefined);
               }
-              // 基点推进到宿主机旁路 ref 实际拿到的提交（这次 bundle 的顶端），而不是事后在任务里再问一次 HEAD：
-              // bundle 打完后 agent 可能又提交了，拿那个当基点，下一个 bundle 的前置提交宿主机上没有，fetch 会一直失败。
-              // 读不到就不动基点（下一拍从旧基点重打，宿主机上有）。 / The base advances to the commit the host's
-              // sidecar ref actually received (this bundle's tip), not a fresh HEAD asked of the task afterwards: the
-              // agent may have committed after the bundle, and using that as the base leaves the next bundle with a
-              // prerequisite the host lacks, so every later fetch would fail. If the read fails the base stays put
-              // (the next beat rebuilds from the old base, which the host has).
-              const tip = trySh("git", ["-C", root, "rev-parse", "--verify", `refs/sandpipe/checkpoint/${branch}`]);
-              if (tip.ok && tip.out.trim() !== "") ckptBase = tip.out.trim();
             } finally {
-              rmSync(hostDir, { recursive: true, force: true });
-              await execOnServer(`rm -f ${CHECKPOINT_BUNDLE}`).catch(() => undefined);
+              ckptRunning = undefined;
             }
-          } finally {
-            ckptBusy = false;
-          }
+          })();
+          ckptRunning = run;
+          return run;
         };
         // 0（或负数）关闭；unref：只剩这个定时器时不拖住进程退出。 / 0 (or negative) disables; unref: a lone
         // timer never keeps the process alive.
@@ -845,9 +866,34 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             writeFileSync(hostPath, buf);
           },
           close: async () => {
-            // 先停 checkpoint 定时器再停任务，别让下一拍打在已停的任务上。 / Stop the checkpoint timer
-            // before the task, so no next beat fires at a stopped task.
+            // 先停 checkpoint 定时器，再等在跑的那一拍结束，才停任务（#532）：那一拍还在往宿主机仓库写旁路
+            // ref、往临时目录写 bundle，不等它就停任务，上游收尾删目录会撞上还在写的文件（#516 用例的
+            // ENOTEMPTY 偶发失败）。等待有 ckptCloseWaitMs 的上限：tick 挂在死任务上时（/file 的 fetch 由
+            // undici 自己的超时断开）close 也要能回来，别永远卡住；上限一到不再等、照常停任务。
+            // Stop the checkpoint timer first, wait the in-flight beat out, then stop the task (#532): that beat is
+            // still writing the sidecar ref into the host's repo and the bundle into a temp dir, and stopping the
+            // task without waiting lets upstream teardown's rmSync race those writes (the sporadic ENOTEMPTY in
+            // #516's case). The wait is capped at ckptCloseWaitMs: even with the beat stuck on a dead task (/file's
+            // fetch gets severed by undici's own timeout) close must come back rather than hang forever; past the
+            // cap it stops waiting and stops the task anyway.
             if (ckptTimer !== undefined) clearInterval(ckptTimer);
+            if (ckptRunning !== undefined) {
+              // tick 绝不抛由这里的 catch 兜住（close 不因一拍失败而砸）；上限定时器 unref + 收尾清掉。 / A
+              // never-throwing beat is held here by this catch (one failed beat must not break close); the cap timer
+              // is unref'd and cleared up afterwards.
+              let cap: ReturnType<typeof setTimeout> | undefined;
+              try {
+                await Promise.race([
+                  ckptRunning.catch(() => undefined),
+                  new Promise<void>((resolve) => {
+                    cap = setTimeout(() => resolve(), ckptCloseWaitMs);
+                    cap.unref();
+                  }),
+                ]);
+              } finally {
+                if (cap !== undefined) clearTimeout(cap);
+              }
+            }
             // 不等 STOPPED：票已结束，任务自己收尾。 / No waiting for STOPPED: the ticket is done; the task winds down on its own.
             await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: ticket finished" }));
           },
