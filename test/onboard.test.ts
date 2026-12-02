@@ -11,7 +11,7 @@ import { checkCapabilities } from "../src/sandbox/capabilities.ts";
 import { phaseCredentials } from "../src/sandbox/credentials.ts";
 import { stageMounts } from "../src/sandbox/mounts.ts";
 import { networkScope } from "../src/sandbox/network.ts";
-import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, hostServiceKeys, installFiles, installGlobalSkill, internalNetworkHint, isOwnDraft, languageLine, languageSource, outputCollector, prefixLines, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
+import { agentDoneLine, agentFailureMessage, agentStartHint, agentWritable, applyLangArg, assertRepoRoot, configSource, containerfileSource, detectSummary, envStepHint, filesSummary, hasGlobalSkill, hostServiceKeys, installFiles, installGlobalSkill, internalNetworkHint, isOwnDraft, languageLine, languageSource, outputCollector, prefixLines, pushStepHint, staleGlobalSkillFiles, projectDocDraft, mergeGitignore, mergeSettings, onboard, onboardPrompt, questionsOnlyPrecheck, questionsPrompt, TYPES_ENTRY, updateClaudeFiles, validationSummary } from "../src/onboard.ts";
 import { loadProject } from "../src/profile.ts";
 import { OPEN_QUESTIONS } from "../src/open-questions.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -300,6 +300,16 @@ describe("installFiles", () => {
     expect(readFileSync(join(root, ".sandcastle/PROJECT.md"), "utf8")).toBe("人改过");
   });
 
+  it("GitHub 远端：.env.example 写明 classic token 的适用场景（个人账号下的仓库）", () => {
+    const root = nodeRepo();
+    const f = detectProject(root);
+    expect(f.forge.kind).toBe("github");
+    installFiles(root, f);
+    const env = readFileSync(join(root, ".sandcastle/.env.example"), "utf8");
+    expect(env).toContain("classic");
+    expect(env).toContain("repo");
+  });
+
   it("远端是 GitLab：配置加载后 forge 是 gitlabForge，.env.example 换成 GITLAB_TOKEN 的说明", async () => {
     const root = nodeRepo();
     execFileSync("git", ["-C", root, "remote", "set-url", "origin", "git@gitlab.com:acme/shop.git"]);
@@ -319,6 +329,9 @@ describe("installFiles", () => {
     expect(env).toContain("Developer");
     expect(env).toContain("glab auth login --hostname");
     expect(env).not.toContain("GH_TOKEN=");
+    // classic token 只对 GitHub 的 fine-grained 限制有意义，GitLab 的说明里不该出现
+    // The classic-token note only makes sense for GitHub's fine-grained limits; it must not survive into the GitLab instructions
+    expect(env).not.toContain("classic");
   });
 
   it("没有宿主机服务：默认 minimal + internal，checkCapabilities 全部已实施，doctor 的挂载 / 网络两节没有 ⚠", async () => {
@@ -1171,23 +1184,47 @@ describe("起 agent 的提示和 .env 那一步", () => {
   });
 
   it("下一步的 .env 提示写明流水线用的 token 和与本机登录无关", () => {
-    const zh = envStepHint();
+    const zh = envStepHint("GH_TOKEN");
     expect(zh).toContain("cp .sandcastle/.env.example .sandcastle/.env");
     expect(zh).toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(zh).toContain("claude setup-token");
     expect(zh).toContain("ANTHROPIC_API_KEY");
+    expect(zh).toContain("GH_TOKEN 填 agent 账号的 token");
     expect(zh).toContain("与本机 Claude Code 登录无关");
   });
 
   it(".env 提示的英文文案", () => {
     try {
       setTermLanguage("en", {});
-      const en = envStepHint();
+      const en = envStepHint("GH_TOKEN");
       expect(en).toContain("cp .sandcastle/.env.example .sandcastle/.env");
       expect(en).toContain("CLAUDE_CODE_OAUTH_TOKEN");
       expect(en).toContain("claude setup-token");
       expect(en).toContain("ANTHROPIC_API_KEY");
+      expect(en).toContain("GH_TOKEN");
       expect(en).toMatch(/independent of .*local Claude Code login/);
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("GitLab 远端：.env 提示写的是 GITLAB_TOKEN", () => {
+    const zh = envStepHint("GITLAB_TOKEN");
+    expect(zh).toContain("GITLAB_TOKEN 填 agent 账号的 token");
+    expect(zh).not.toContain("GH_TOKEN");
+  });
+
+  it("提交推送那一步写明命令和沙箱从 origin/main 建分支", () => {
+    const zh = pushStepHint();
+    expect(zh).toContain("git push");
+    expect(zh).toContain("origin/main");
+    expect(zh).toContain("接入 sandpipe");
+    try {
+      setTermLanguage("en", {});
+      const en = pushStepHint();
+      expect(en).toContain("git push");
+      expect(en).toContain("origin/main");
+      expect(en).toContain("Onboard sandpipe");
     } finally {
       setTermLanguage("zh", {});
     }
@@ -1268,6 +1305,29 @@ describe("起 agent 的提示和 .env 那一步", () => {
       expect(out).toContain("顺带建好标签和镜像");
       expect(out).toContain("第一次建镜像要几分钟");
       expect(out).not.toContain("podman build");
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("「下一步」补上 GH_TOKEN 和提交推送两步：推送在 doctor --fix 之前（#460）", async () => {
+    const root = nodeRepo();
+    installFiles(root, detectProject(root));
+    writeFileSync(join(root, ".sandcastle/PROJECT.md"), "人改过");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await onboard(["--no-agent"], root, async () => "keep");
+      const out = log.mock.calls.flat().join("\n");
+      // GitHub 远端：.env 那步点名 GH_TOKEN
+      // GitHub remote: the .env step names GH_TOKEN
+      expect(out).toContain("GH_TOKEN 填 agent 账号的 token");
+      // 提交推送那步在 doctor --fix 之前，与 README 的步骤一致
+      // The commit-and-push step comes before doctor --fix, matching the README's order
+      expect(out).toContain("git push");
+      expect(out).toContain("origin/main");
+      expect(out.indexOf("git push")).toBeLessThan(out.indexOf("doctor --fix"));
     } finally {
       log.mockRestore();
       warn.mockRestore();

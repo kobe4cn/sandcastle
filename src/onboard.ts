@@ -1149,13 +1149,27 @@ export function agentDoneLine(kind: "doc" | "questions"): string {
 }
 
 /**
- * 「下一步」里填 .env 那一步：写明流水线用 .env 里的 token，与本机 Claude Code 登录无关。
- * The fill-in-.env step under "Next": says the pipeline uses the token from .env, independent of the local Claude Code login.
+ * 「下一步」里填 .env 那一步：写明流水线用 .env 里的 token，与本机 Claude Code 登录无关；tokenKey 是平台 token 的
+ * env 键名（GH_TOKEN / GITLAB_TOKEN，按 forge 取），提示里点名要填 agent 账号的 token（#460）。
+ * The fill-in-.env step under "Next": says the pipeline uses the token from .env, independent of the local Claude Code login;
+ * tokenKey is the forge token's env key (GH_TOKEN / GITLAB_TOKEN, by forge), named in the hint so the agent account's token
+ * gets filled in (#460).
  */
-export const envStepHint = () =>
+export const envStepHint = (tokenKey: string) =>
   t(
-    "cp .sandcastle/.env.example .sandcastle/.env，填 CLAUDE_CODE_OAUTH_TOKEN（claude setup-token 生成）或 ANTHROPIC_API_KEY；流水线只用这个文件，与本机 Claude Code 登录无关",
-    "cp .sandcastle/.env.example .sandcastle/.env and fill in CLAUDE_CODE_OAUTH_TOKEN (from claude setup-token) or ANTHROPIC_API_KEY; the pipeline uses only this file, independent of your local Claude Code login",
+    `cp .sandcastle/.env.example .sandcastle/.env，填 CLAUDE_CODE_OAUTH_TOKEN（claude setup-token 生成）或 ANTHROPIC_API_KEY；${tokenKey} 填 agent 账号的 token（见 README Requirements）；流水线只用这个文件，与本机 Claude Code 登录无关`,
+    `cp .sandcastle/.env.example .sandcastle/.env and fill in CLAUDE_CODE_OAUTH_TOKEN (from claude setup-token) or ANTHROPIC_API_KEY; put the agent account's token in ${tokenKey} (see README Requirements); the pipeline uses only this file, independent of your local Claude Code login`,
+  );
+
+/**
+ * 「下一步」里提交推送那一步：沙箱从 origin/main 建分支，配置不推上去第一张票就拿不到（#460）；提交信息与 README 一致。
+ * The commit-and-push step under "Next": sandboxes branch from origin/main, so the first ticket can't see the config until it's
+ * pushed (#460); the commit message matches the README.
+ */
+export const pushStepHint = () =>
+  t(
+    `git add .sandcastle .claude .gitignore && git commit -m "接入 sandpipe" && git push（沙箱从 origin/main 建分支，不推送就拿不到配置）`,
+    `git add .sandcastle .claude .gitignore && git commit -m "Onboard sandpipe" && git push (sandboxes branch from origin/main, so the config isn't available until pushed)`,
   );
 
 /**
@@ -1495,17 +1509,23 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
   // 有宿主机服务的项目加一步改 internal 的下一步（#413 决定 B）：片段多行，续行缩进对齐编号
   // Projects with host services get one more step, the switch to internal (#413 decision B): the snippet spans lines, its continuation indented to the number
   const internalHint = internalNetworkHint(f).join("\n      ");
+  // 平台 token 的 env 键名按 forge 取（照 configSource 的 tokenKey），.env 那步点名要填 agent 账号的 token（#460）
+  // The forge token's env key by forge (as in configSource's tokenKey); the .env step names it for the agent account's token (#460)
+  const tokenKey = f.forge.kind === "gitlab" ? "GITLAB_TOKEN" : "GH_TOKEN";
   console.log(
     [
       "",
       t("接下来：", "Next:"),
       ...[
-        // 每步只写要敲的命令或要做的动作，解释压到最短；上线清单只给链接
-        // Each step is just the command or action; explanations are minimal; the launch checklist is a link only
+        // 每步只写要敲的命令或要做的动作，解释压到最短；上线清单只给链接；顺序与 README 的接入步骤一致
+        // Each step is just the command or action; explanations are minimal; the launch checklist is a link only; the order matches the README's onboarding steps
         t("看一遍 .sandcastle/PROJECT.md 和 sandcastle.config.ts，按项目实际修改", "Read .sandcastle/PROJECT.md and sandcastle.config.ts, adjust them to fit the project"),
         ...(remaining > 0 ? [fillDocsHint(remaining)] : []),
-        envStepHint(),
+        envStepHint(tokenKey),
         ...(internalHint ? [internalHint] : []),
+        // 提交推送在 doctor --fix 之前：沙箱从 origin/main 建分支，不推送第一张票就拿不到配置（#460）
+        // Commit and push before doctor --fix: sandboxes branch from origin/main, so without a push the first ticket can't see the config (#460)
+        pushStepHint(),
         // 生成的 Containerfile 只是草稿，镜像等 doctor --fix 看过配置后再建（#89 决定）
         // The generated Containerfile is only a draft; the image is built after doctor --fix has seen the config (decided in #89)
         t("sandpipe doctor --fix 检查一遍（顺带建好标签和镜像，第一次建镜像要几分钟）", "sandpipe doctor --fix to check everything (and create the labels and the image; the first image build takes a few minutes)"),
