@@ -1,12 +1,12 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
 // 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
-// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、分票范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
+// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、分票范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、机器资源（CPU / 内存 vs maxParallel，估算）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
 // Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
-// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
+// labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, gate services, free disk space (working directory, container storage), machine resources (CPU / memory vs maxParallel, estimated), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
 
 import { spawnSync } from "node:child_process";
@@ -1027,6 +1027,66 @@ export async function diagnose(opts: {
           // macOS 下宿主机量不到就进 podman machine 里量（#381）。 / On macOS, measure inside the podman machine when the host can't (#381).
           machineAwareStatfs(run, statfs),
         );
+    }
+  }
+
+  // ---- 机器资源 ---- / Machine resources
+  // 估算的常量（#472）：每个并行槽 2 CPU、4 GiB，槽数 = maxParallel + 1（门槛单独排队、同时只跑一个，见 src/main.ts 的调度），另留 1 CPU、2 GiB 给控制进程和虚拟机本身。
+  // 这组数按 S2 的现象估的保守值（12 CPU / 24 GiB 同时跑约 6 个沙箱和服务容器就打满），#475 会按宿主机实测校准；配了 runPolicy.resources 时每槽的量按它算。
+  // macOS 上 podman info 量的是 Podman 虚拟机（建议就按虚拟机配），Linux 上量的是宿主机。
+  // Estimate constants (#472): 2 CPUs and 4 GiB per parallel slot, slots = maxParallel + 1 (the gate queues on its own and runs one at a time; see the scheduling in src/main.ts), plus 1 CPU and 2 GiB reserved for the control process and the VM itself.
+  // These are conservative numbers estimated from what S2 saw (12 CPUs / 24 GiB maxed out with about 6 sandboxes and service containers); #475 will calibrate them against measurements. With runPolicy.resources set, the per-slot amounts come from it.
+  // On macOS podman info measures the Podman VM (size it accordingly); on Linux, the host.
+  const SLOT_CPUS = 2;
+  const SLOT_MEM_MB = 4096;
+  const RESERVED_CPUS = 1;
+  const RESERVED_MEM_GIB = 2;
+  // 自定义了 sandbox 的项目沙箱不在本机（daytona 等），本机 CPU / 内存说明不了什么（同「沙箱镜像」「磁盘」的判断）。
+  // With a custom sandbox the sandboxes aren't on this machine (daytona etc.), so local CPU / memory say nothing (same judgement as Sandbox image and Disk).
+  if (project && !project.customSandbox) {
+    const info = run("podman", ["info", "--format", "{{.Host.CPUs}} {{.Host.MemTotal}}"]);
+    const nums = info.ok ? info.out.trim().split(/\s+/) : [];
+    const hostCpus = Number(nums[0]);
+    const hostMemGiB = Number(nums[1]) / 1024 ** 3; // MemTotal 是字节 / MemTotal is in bytes
+    // 解析不出两个正数（podman 没装好、输出格式变了）就整节不出行：「沙箱镜像」一行已经报过 podman 的问题，这里不再重复。
+    // Without two positive numbers (podman broken or its output format changed) the whole section stays silent: the Sandbox image row already reports podman problems.
+    if (hostCpus > 0 && hostMemGiB > 0) {
+      const perSlotCpus = project.runPolicy.resources?.cpus ?? SLOT_CPUS;
+      const perSlotMemGiB = (project.runPolicy.resources?.memoryMb ?? SLOT_MEM_MB) / 1024;
+      // 机器能塞下的槽数，再少留一个空位当余量（估算本身是粗的），但至少建议 1。
+      // How many slots the machine fits, minus one slot of headroom (the estimate is rough), never suggesting below 1.
+      const byCpu = Math.floor((hostCpus - RESERVED_CPUS) / perSlotCpus);
+      const byMem = Math.floor((hostMemGiB - RESERVED_MEM_GIB) / perSlotMemGiB);
+      const suggested = Math.max(1, Math.min(byCpu, byMem) - 1);
+      const name = t("机器资源", "Machine resources");
+      const giB = hostMemGiB.toFixed(1);
+      if (project.maxParallel <= suggested)
+        add(
+          name,
+          "ok",
+          t(
+            `${hostCpus} CPU、${giB} GiB 内存，够 maxParallel ${project.maxParallel}（估算，建议 ≤ ${suggested}）`,
+            `${hostCpus} CPUs, ${giB} GiB memory: enough for maxParallel ${project.maxParallel} (estimated; suggested ≤ ${suggested})`,
+          ),
+        );
+      else {
+        let short: string;
+        if (byCpu < byMem) short = t("CPU 不够", "not enough CPU");
+        else if (byMem < byCpu) short = t("内存不够", "not enough memory");
+        else short = t("CPU 和内存都不够", "not enough CPU or memory");
+        add(
+          name,
+          "warn",
+          t(
+            `${hostCpus} CPU、${giB} GiB 内存按每槽 ${perSlotCpus} CPU / ${perSlotMemGiB} GiB（估算）不够 maxParallel ${project.maxParallel}：${short}`,
+            `${hostCpus} CPUs, ${giB} GiB memory at ${perSlotCpus} CPUs / ${perSlotMemGiB} GiB per slot (estimated) isn't enough for maxParallel ${project.maxParallel}: ${short}`,
+          ),
+          t(
+            `把 maxParallel 降到 ${suggested}；同一台机器上的其他控制进程和项目要算进总数`,
+            `Lower maxParallel to ${suggested}; other controllers and projects on the same machine count toward the total`,
+          ),
+        );
+      }
     }
   }
 

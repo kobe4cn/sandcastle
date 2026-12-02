@@ -43,6 +43,8 @@ npm i -g sandpipe
 pnpm add -g sandpipe   # 第一次用 pnpm 装全局包：先跑 `pnpm setup` 再重开终端，把它的全局 bin 目录加进 PATH
 ```
 
+Linux 上用发行版自带的 node 时，全局安装目录归 root，`npm i -g` 会报 `EACCES` 权限错误：可以 `npm config set prefix ~/.npm-global` 并把 `~/.npm-global/bin` 加进 `PATH`，或改用 nvm / fnm 装 node（它们自己管理全局目录），实在不行用 `sudo npm i -g`。
+
 也可以直接装 GitHub Release 上的包：`npm i -g https://github.com/kobe4cn/sandcastle-releases/releases/latest/download/sandpipe.tgz`。
 
 以后升级：`sandpipe upgrade`，然后在各项目里跑 `sandpipe update`。

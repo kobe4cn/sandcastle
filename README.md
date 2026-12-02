@@ -43,6 +43,8 @@ npm i -g sandpipe
 pnpm add -g sandpipe   # first time with pnpm: run `pnpm setup` and reopen the terminal, so its global bin directory is on PATH
 ```
 
+On Linux with the distro's node, the global install directory belongs to root and `npm i -g` fails with an `EACCES` error: set a user prefix with `npm config set prefix ~/.npm-global` and add `~/.npm-global/bin` to `PATH`, install node through nvm or fnm instead (they manage their own global directories), or fall back to `sudo npm i -g`.
+
 You can also install the package from the GitHub Release: `npm i -g https://github.com/kobe4cn/sandcastle-releases/releases/latest/download/sandpipe.tgz`.
 
 To upgrade later: `sandpipe upgrade`, then run `sandpipe update` in each project.
