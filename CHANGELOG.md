@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- docs/config 中英的 `maxParallel` 资源说明从「估算值，待实测校准」改成实测结论（#475）：默认仍按每槽 2 CPU、4 GiB 内存估（#475 实测：本仓库一张票的沙箱峰值约 3.8 CPU、0.5 GiB；测试并行吃满机器的项目单个沙箱可持续 6 CPU、峰值 6 GiB），并写明这类项目在 `runPolicy.resources` 配实际用量、doctor 按它估（原「配了 `runPolicy.resources` 时每个槽按它估」一句并入，不重复）；其余建议（门槛另占一槽、macOS Podman 虚拟机配法、多控制进程按总数算）不变，`src/doctor.ts` 的默认常量不动（closes #490）。
 - GitHub 限流不再被预检误报成登录问题，限流跳过改按连续次数退避：预检的 `checkAccess` 抛错命中外部额度特征（`src/events.ts` 的 `EXTERNAL_QUOTA`）时，`preflightProblems`（`src/preflight.ts`）的这一条 reason 换成「GitHub 限流」加命中的那一行、fix 写「等限流恢复，不用重新登录」（中英），不再建议 `gh auth login`，并带 `quota` 标记；`main.ts` 的预检碰到它时不打 ⛔、和调度轮走同一个限流计数（`quotaStep` 步进，超过 10 轮才结束运行），打 ⚠ 写明连续第几次、等几分钟。调度轮限流跳过的等待从固定一个调度间隔改为随连续次数翻倍、封顶 10 分钟（`src/schedule-quota.ts` 新增 `quotaBackoffMs` / `QUOTA_BACKOFF_CAP_MS`，基数取 `pollIntervalMs`：配 1 分钟时 1、2、4、8、10…分钟，10 轮合计约 75 分钟；默认 10 分钟时每轮 10 分钟），改用 `sleepUntil` 真等满、不被跑完的票提前唤醒，任一轮成功照旧清零（closes #488）。
 
 ## 0.3.28
