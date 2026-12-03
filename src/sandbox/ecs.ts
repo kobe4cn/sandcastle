@@ -12,6 +12,8 @@
 //   请求体走带令牌的通道发给执行服务。
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务；
 //   limits.issue 给了再加一条 sandpipe.issue=<票号>（#545，供 `sandpipe preview` 按票号反查任务；票号只进 tags）。
+// - 预览反查（#546，E3a-4）：工厂挂 findPreviewTask（preview.ts 经 previewFinderOf 鸭子读）——按 sandpipe.repo + sandpipe.issue
+//   选出本仓库这张票的 RUNNING 任务、返回它的 privateIPv4Address，preview 从控制机直接探测端口、打印 http://<私有IP>:<端口>。
 // - Spot 回收前的 checkpoint（E4b，#516）：会话中每 checkpointS 秒在任务里 git bundle 新提交、经 /file 拉回宿主机
 //   fetch 进旁路 ref refs/sandpipe/checkpoint/<票分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
 //   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。close 先停定时器、等在跑的那一拍结束
@@ -41,6 +43,9 @@
 // - Ownership and orphan reclaim: tasks carry sandpipe.repo (repo path hash) / sandpipe.run (this run's id) labels; reapOrphans stops this repo's tasks
 //   left by other runs; with limits.issue set one more sandpipe.issue=<number> tag rides along (#545, for `sandpipe preview` to look the task up by
 //   issue — the number only enters the tags).
+// - The preview lookup (#546, E3a-4): the factory carries findPreviewTask (duck-read by preview.ts through previewFinderOf) — it picks the
+//   RUNNING task of this repository and issue by sandpipe.repo + sandpipe.issue and returns its privateIPv4Address; preview probes the port
+//   straight from the control machine and prints http://<private-IP>:<port>.
 // - The pre-reclaim checkpoint (E4b, #516): every checkpointS seconds during a session the task's new commits are
 //   bundled with git bundle, pulled back over /file and fetched into the host's sidecar ref
 //   refs/sandpipe/checkpoint/<ticket branch> (exec channel only — credentials never enter the task, ADR 0012 / 0015);
@@ -132,7 +137,15 @@ export type EcsExecLimits = {
  * commandS unset) exec carries no per-command timeout.
  */
 export type EcsSandboxFactory = ((env: Record<string, string>, limits?: EcsExecLimits) => SandboxProvider) &
-  Pick<ReapingSandboxFactory, "reapOrphans"> & { ecs: EcsInfo };
+  Pick<ReapingSandboxFactory, "reapOrphans"> & {
+    ecs: EcsInfo;
+    /**
+     * 按票号反查本仓库正在跑的任务（#546，E3a-4）：`sandpipe preview` 在 ECS 下用它拿任务私有 IP，不命中返回 undefined。
+     * Looks this repository's running task up by issue (#546, E3a-4): `sandpipe preview` uses it under ECS for the task's
+     * private IP; undefined when nothing matches.
+     */
+    findPreviewTask: (issue: string) => Promise<{ ip: string } | undefined>;
+  };
 
 /**
  * 鸭子类型读工厂上的 `ecs` 标记：不是对象、没带标记就 undefined（Podman / 其他自定义 provider）。
@@ -147,6 +160,22 @@ export function ecsInfoOf(factory: unknown): EcsInfo | undefined {
   const ecs = (factory as { ecs?: unknown }).ecs;
   if (typeof ecs !== "object" || ecs === null) return undefined;
   return ecs as EcsInfo;
+}
+
+/**
+ * 鸭子类型读工厂上的 `findPreviewTask`（`sandpipe preview` 在 ECS 下按票号反查任务，#546）：不是带这个方法的函数 /
+ * 对象就 undefined（Podman / 其他自定义 provider）。preview.ts 不能静态值导入本模块（会和 profile.ts 成环），经动态
+ * import 取这个函数。
+ * Duck-reads the factory's `findPreviewTask` (how `sandpipe preview` looks a task up by issue under ECS, #546): undefined
+ * unless the value is a function / object carrying the method (Podman / other custom providers). preview.ts can't
+ * statically value-import this module (it would cycle with profile.ts), so it takes this function via a dynamic import.
+ */
+export function previewFinderOf(factory: unknown): ((issue: string) => Promise<{ ip: string } | undefined>) | undefined {
+  // 与 ecsInfoOf 同一种载体判断：函数或对象都可能是工厂，其余不可能是。 / The same carrier check as ecsInfoOf: a
+  // function or an object may be the factory; anything else can't be.
+  if (typeof factory !== "function" && (typeof factory !== "object" || factory === null)) return undefined;
+  const find = (factory as { findPreviewTask?: unknown }).findPreviewTask;
+  return typeof find === "function" ? (find as (issue: string) => Promise<{ ip: string } | undefined>) : undefined;
 }
 
 /** ECS API 的字符串数字（"2048"）转 number；空 / 非有限值留 undefined。 / An ECS API string number ("2048") to number; empty / non-finite stays undefined. */
@@ -1067,9 +1096,11 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   // flag the "taskDefinition plus services" config error; the key stays absent otherwise.
   provider.ecs = { stack: o.stack, region, cpuUnits, memoryMiB, ...(o.taskDefinition !== undefined ? { customTaskDefinition: true } : {}) };
 
-  provider.reapOrphans = async () => {
-    // 翻页列全集群里 RUNNING 的任务，再带 TAGS 查详情（100 个一批，DescribeTasks 的上限）。
-    // Page through the cluster's RUNNING tasks, then describe them with TAGS (batches of 100, DescribeTasks' limit).
+  // 翻页列全集群里 RUNNING 的任务，再带 TAGS 查详情（100 个一批，DescribeTasks 的上限）；reapOrphans 和
+  // findPreviewTask 共用这一套查询。
+  // Page through the cluster's RUNNING tasks, then describe them with TAGS (batches of 100, DescribeTasks' limit);
+  // reapOrphans and findPreviewTask share this one query.
+  const describeRunningTasks = async (): Promise<TaskSummary[]> => {
     const arns: string[] = [];
     let nextToken: string | undefined;
     do {
@@ -1080,23 +1111,45 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
       arns.push(...(page.taskArns ?? []));
       nextToken = page.nextToken;
     } while (nextToken);
-    let stopped = 0;
+    const tasks: TaskSummary[] = [];
     for (let i = 0; i < arns.length; i += 100) {
       const d = (await ecs.send(
         new ecsMod.DescribeTasksCommand({ cluster, tasks: arns.slice(i, i + 100), include: ["TAGS"] }),
       )) as { tasks?: TaskSummary[] };
-      const items = (d.tasks ?? []).map((task) => ({
-        arn: task.taskArn ?? "",
-        labels: Object.fromEntries((task.tags ?? []).flatMap((x) => (x.key != null ? ([[x.key, x.value ?? ""]] as const) : []))),
-      }));
-      for (const orphan of orphansOf(items, repo, RUN_ID)) {
-        await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: orphan.arn, reason: "sandpipe: orphan reclaim" })).then(
-          () => stopped++,
-          () => undefined, // 停失败的不计数，照 daytona。 / Failed stops don't count, as in daytona.
-        );
-      }
+      tasks.push(...(d.tasks ?? []));
+    }
+    return tasks;
+  };
+  const labelsOf = (task: TaskSummary): Record<string, string> =>
+    Object.fromEntries((task.tags ?? []).flatMap((x) => (x.key != null ? ([[x.key, x.value ?? ""]] as const) : [])));
+
+  provider.reapOrphans = async () => {
+    let stopped = 0;
+    const items = (await describeRunningTasks()).map((task) => ({ arn: task.taskArn ?? "", labels: labelsOf(task) }));
+    for (const orphan of orphansOf(items, repo, RUN_ID)) {
+      await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: orphan.arn, reason: "sandpipe: orphan reclaim" })).then(
+        () => stopped++,
+        () => undefined, // 停失败的不计数，照 daytona。 / Failed stops don't count, as in daytona.
+      );
     }
     return stopped;
+  };
+
+  // `sandpipe preview` 在 ECS 下按票号反查任务（#546，E3a-4，#500 决定 3A、4）：sandpipe.repo 是本仓库且 sandpipe.issue
+  // 是这张票的 RUNNING 任务，取它的 privateIPv4Address；多个命中取第一个有 IP 的，不必比 startedAt。没有返回 undefined，
+  // preview 那头报中英错误。不用 endpointOf——它拼的是执行服务的 7000 端口。
+  // How `sandpipe preview` looks the task up by issue under ECS (#546, E3a-4, #500 decisions 3A and 4): the RUNNING task
+  // whose sandpipe.repo is this repository and whose sandpipe.issue is the ticket; its privateIPv4Address is the answer,
+  // the first hit carrying an IP winning among several — no startedAt comparison needed. None found returns undefined and
+  // preview's side throws the zh/en error. Not endpointOf — that one builds the exec service's port 7000.
+  provider.findPreviewTask = async (issue: string) => {
+    for (const task of await describeRunningTasks()) {
+      const labels = labelsOf(task);
+      if (labels["sandpipe.repo"] !== repo || labels["sandpipe.issue"] !== issue) continue;
+      const ip = task.attachments?.flatMap((a) => a.details ?? []).find((x) => x.name === "privateIPv4Address")?.value;
+      if (ip) return { ip };
+    }
+    return undefined;
   };
   return provider;
 }

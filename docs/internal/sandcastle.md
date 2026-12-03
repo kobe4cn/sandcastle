@@ -224,6 +224,8 @@ onboard 探测到 Playwright（根目录的 `playwright.config.*` 或 package.js
 - 任务结束：沙箱 close（和进程退出钩子）先删它的预览网关再删沙箱。
 - 访问记录：`podman logs sandpipe-preview-<沙箱 UUID>`，每个请求一行 AUTH / ALLOW / DENY / EXPIRED。
 
+ECS 沙箱下（E3a-4，#546）改走 `openEcsPreview`，没有网关也没有 token：preview 按任务的 `sandpipe.repo` + `sandpipe.issue` 标签反查本仓库这张票正在跑的任务（`findPreviewTask`，ListTasks 翻页 + DescribeTasks 带 TAGS），取任务私有 IP，从控制机 TCP 探测端口（60 次 × 1 秒）后直接打印 `http://<私有 IP>:<端口>`——地址只在控制进程所在的 VPC 内可达，preview 要在控制机上跑；配了 `preview.command` 时不执行、只打印一句中英说明（应用要已经在任务里监听，起应用挪到 #553）；`--close` 打印「没有网关可关闭」正常返回，任务停止后地址自然失效。找不到任务时报中英错误。
+
 ## 验收说明
 
 每个 Sandcastle PR 的正文都以 `## 验收说明` 一节开头，写给验收 PR 的人：这个 PR 做了什么、在宿主机上怎么一步步验证、最终效果。来源是 implementer 写在 worktree `.pr-notes/验收说明.md`（不提交）的中文说明，格式要求在 `prompts/implement.md`：`### 做了什么`、`### 怎么验证`（编号步骤，每条验收标准至少一步）、`### 最终效果` 三个小标题，不能出现 `## ` 二级标题（替换这一节时会切错）；多行命令或多行内容用代码块写，行内代码只放不换行的短片段——行内代码跨不过空行，跨空行的内容会被当成 Markdown 渲染（图片语法会变成破图）。

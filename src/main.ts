@@ -175,13 +175,13 @@ const artifactMirror = s3Config ? s3Mirror(process.cwd(), s3Config) : undefined;
 // (the cli's crashed notification takes only formatBlocking's first line).
 const blockingRunPolicy = blockingCapabilities(
   project.runPolicy,
-  // #510：带 ecs 标记的沙箱（ECS）按任务定义判 cpus / memoryMb；声明的服务名进 isolation.services 一项（配置加载
-  // 已对 ECS 放行，#543、ADR 0011 的 ECS 例外；辅助容器到 #544 才接进任务定义，在那之前这条照旧判 unsupported、
-  // enforce 下拒绝启动）。
+  // #510：带 ecs 标记的沙箱（ECS）按任务定义判 cpus / memoryMb；声明的服务名进 isolation.services 一项（配置加载自
+  // #543 放行、辅助容器自 #544 起接进任务定义——同任务辅助容器共享 localhost，ADR 0011 经 #543 修订的 ECS 例外；
+  // src/sandbox/capabilities.ts 对这条判 implemented，enforce 不拦）。
   // #510: a sandbox carrying the ecs marker (ECS) judges cpus / memoryMb against the task definition; declared
-  // service names go into the isolation.services row (config load allows them under ECS since #543, ADR 0011's
-  // ECS exception; the sidecars reach the task definition only in #544, so until then this stays unsupported and
-  // enforce refuses to start).
+  // service names go into the isolation.services row (config load allows them under ECS since #543 and the sidecars
+  // have been in the task definition since #544 — same-task sidecars sharing localhost, ADR 0011's ECS exception as
+  // revised by #543; src/sandbox/capabilities.ts judges the row implemented, so enforce doesn't block it).
   checkCapabilities(project.runPolicy, {
     customSandbox: project.customSandbox,
     agentIdleTimeoutS: project.agentIdleTimeoutS,
@@ -418,11 +418,11 @@ async function runAgent<T extends AgentRun>(
 async function testEnv(runId: string): Promise<{ env: Record<string, string>; tenants: Tenant[] }> {
   const projectEnv = project.isolation.env(runId);
   const services = project.isolation.services;
-  // ECS 分支在早退之前：宿主机一套（runningServices）在 ECS 下不存在，但连接串要照给。辅助容器本身在 #544 接进
-  // 任务定义；接上之前这里给的 localhost 端口在任务里没人听，门槛会连不上（两票之间的预期窗口）。
+  // ECS 分支在早退之前：宿主机一套（runningServices）在 ECS 下不存在，但连接串要照给。辅助容器自 #544 起就在任务定义里
+  //（健康检查、主容器 dependsOn HEALTHY），这里的 localhost 端口有同任务的辅助容器在听。
   // The ECS branch sits before the early return: the host-side set (runningServices) never exists under ECS, yet the
-  // connection strings must still be handed out. The sidecars themselves land in the task definition in #544; until then
-  // nothing inside the task listens on these localhost ports and the gate can't connect (the expected window between the two tickets).
+  // connection strings must still be handed out. The sidecars have been in the task definition since #544 (health
+  // checks, the main container's dependsOn HEALTHY), so same-task sidecars listen on these localhost ports.
   if (ecsInfoOf(project.sandbox) && hasDeclaredServices(services)) {
     return { env: { ...ecsServiceEnv(services), ...projectEnv }, tenants: [] };
   }

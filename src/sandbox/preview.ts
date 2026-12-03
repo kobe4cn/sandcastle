@@ -9,6 +9,12 @@
 // - 任务结束：沙箱关闭时（podman.ts 的 close 和进程退出钩子）连同它的预览网关一起删——应用本来就在沙箱里，沙箱没了预览也就没了。
 // - 访问记录：网关每个请求打一行 AUTH / ALLOW / DENY / EXPIRED（podman logs 可查），用作 ADR 0008 的真实容器证据。
 //
+// ECS 沙箱下（E3a-4，#546，#500 决定 3A、4）没有网关也不带 token：preview 按任务标签（sandpipe.repo + sandpipe.issue，
+// ecs.ts 的 findPreviewTask / previewFinderOf）找到本仓库这张票正在跑的任务，取它的私有 IP，从控制机按 TCP 等端口通
+//（60 秒）后直接打印 http://<私有IP>:<端口>——地址只在控制进程所在的 VPC 内可达，任务停止后自然失效；--close 无网关
+// 可关，只打印一句说明。不执行 preview.command（令牌明文只在控制进程内存里，ADR 0015，起应用挪到 #553），应用要已经在
+// 任务里监听 0.0.0.0。
+//
 // Dynamic preview (S11d, #285, ADR 0008): the maintainer opens, on demand, the app running in a ticket's live sandbox with
 // `sandpipe preview <issue>`. The host never connects to the sandbox directly (internal networks have no host route and
 // podman.ts publishes no ports); instead a preview gateway container joins the sandbox's network (plus the ordinary
@@ -24,8 +30,17 @@
 //   the sandbox, so without the sandbox there is nothing to preview.
 // - Access log: the gateway logs one AUTH / ALLOW / DENY / EXPIRED line per request (see podman logs), the real-container
 //   evidence ADR 0008 asks for.
+//
+// Under the ECS sandbox (E3a-4, #546, #500 decisions 3A and 4) there is no gateway and no token: preview finds this
+// repository's running task for the ticket by its tags (sandpipe.repo + sandpipe.issue, ecs.ts's findPreviewTask /
+// previewFinderOf), takes the task's private IP, waits for the port over TCP from the control machine (60 seconds) and
+// prints http://<private-IP>:<port> — the address is reachable only inside the control process's VPC and dies with the
+// task; --close has no gateway to remove and only prints a note. preview.command isn't run (the token's plaintext lives
+// only in control-process memory, ADR 0015; starting the app moved to #553) — the app must already be listening on
+// 0.0.0.0 in the task.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { connect as netConnect } from "node:net";
 import { t } from "../term.ts";
 import { EGRESS_NETWORK } from "./network.ts";
 
@@ -267,6 +282,86 @@ export async function openPreview(
   return { url: `http://127.0.0.1:${port}/?sandpipe_token=${token}`, expiresAt, gateway, sandbox: name };
 }
 
+/** 从控制机直接探测任务私有 IP 上的 TCP 端口（ECS 预览用）。 / Probes a TCP port on the task's private IP straight from the control machine (for the ECS preview). */
+export type EcsProbe = (ip: string, port: number) => Promise<boolean>;
+
+/**
+ * 打开 ECS 沙箱下的预览（E3a-4，#546）：按票号找正在跑的任务、从控制机等端口通，返回 `http://<私有IP>:<端口>`。
+ * 不起网关、不带 token（入站只放行控制进程安全组）；配了 command 只打印说明、不执行（ADR 0015：令牌明文只在控制
+ * 进程内存里，另起的 CLI 进程调不了执行服务，起应用在 #553）。找不到任务抛中英错误。
+ * Opens the preview under the ECS sandbox (E3a-4, #546): finds the running task by issue, waits for the port from the
+ * control machine and returns `http://<private-IP>:<port>`. No gateway, no token (ingress admits the control process's
+ * security group only); a configured command only prints a note and never runs (ADR 0015: the token's plaintext lives in
+ * control-process memory, so a separate CLI process can't call the exec service — starting the app is #553). No task
+ * found throws the zh/en error.
+ */
+export async function openEcsPreview(o: {
+  issue: string;
+  config: PreviewConfig;
+  findTask: (issue: string) => Promise<{ ip: string } | undefined>;
+  probe?: EcsProbe;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<string> {
+  if (o.config.command) {
+    console.log(
+      t(
+        `ECS 沙箱下不执行 preview.command（#553）：应用要已经在任务里监听 0.0.0.0:${o.config.port}`,
+        `preview.command isn't run under the ECS sandbox (#553): the app must already be listening on 0.0.0.0:${o.config.port} in the task`,
+      ),
+    );
+  }
+  const task = await o.findTask(o.issue);
+  if (!task) {
+    throw new Error(
+      t(`找不到票 #${o.issue} 在本仓库正在运行的 ECS 任务`, `no running ECS task of this repository for #${o.issue}`),
+    );
+  }
+  // 默认探测：直接 TCP 连任务的私有 IP（连接即通，出错即不通），与 openPreview 里沙箱内探测同一种判定。
+  // 必须设 1 秒连接超时：私有 IP 不可达时（在 VPC 外跑、控制机没挂 ControllerSecurityGroup）SYN 被直接丢掉而不是被拒绝，
+  // 不设超时每次 connect 要等内核 TCP 超时（Linux 约 127 秒），60 次循环会卡近 2 小时。
+  // The default probe: a plain TCP connect to the task's private IP (connected means up, an error means down) — the same
+  // verdict as the in-sandbox probe in openPreview. The 1-second connect timeout is required: when the private IP is
+  // unreachable (run outside the VPC, or the control machine lacks ControllerSecurityGroup) the SYN is silently dropped
+  // rather than refused, so without it each connect waits for the kernel's TCP timeout (about 127 s on Linux) and 60
+  // rounds would hang for nearly 2 hours.
+  const probe = o.probe ?? ((ip: string, port: number) => new Promise<boolean>((resolve) => {
+    const sock = netConnect(port, ip);
+    sock.setTimeout(1000, () => {
+      sock.destroy();
+      resolve(false);
+    });
+    sock.once("connect", () => {
+      sock.destroy();
+      resolve(true);
+    });
+    sock.once("error", () => {
+      sock.destroy();
+      resolve(false);
+    });
+  }));
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // 60 秒总截止：探测本身也耗时，只数次数会超出票和文档说的 60 秒。
+  // A 60-second overall deadline: probes take time themselves, so counting rounds alone would overrun the documented 60 s.
+  const now = o.now ?? Date.now;
+  const deadline = now() + 60_000;
+  let up = false;
+  for (let i = 0; i < 60 && !up; i++) {
+    up = await probe(task.ip, o.config.port);
+    if (up || now() >= deadline) break;
+    await sleep(1000);
+  }
+  if (!up) {
+    throw new Error(
+      t(
+        `${task.ip}:${o.config.port} 60 秒内连不上：应用要监听 0.0.0.0:${o.config.port}（ECS 下不执行 preview.command，见 #553）`,
+        `${task.ip}:${o.config.port} stayed unreachable for 60 seconds: the app must listen on 0.0.0.0:${o.config.port} (preview.command isn't run under ECS, see #553)`,
+      ),
+    );
+  }
+  return `http://${task.ip}:${o.config.port}`;
+}
+
 /** 撤销：删掉这张票的预览网关（按 label 找，不需要沙箱还在）。返回删掉了几个。 / Revoke: remove this ticket's preview gateways (found by label, the sandbox needn't exist). Returns how many were removed. */
 export async function closePreview(root: string, issue: string, deps: PreviewDeps = {}): Promise<number> {
   const pm = deps.podman ?? podman;
@@ -287,11 +382,20 @@ export async function closePreview(root: string, issue: string, deps: PreviewDep
   return removed;
 }
 
+/** preview 命令要的配置加载结果：preview 本体和沙箱工厂（ECS 的鸭子判断读后者）。 / What the preview command's config load yields: the preview itself and the sandbox factory (the ECS duck check reads the latter). */
+export type PreviewLoaded = { preview?: PreviewConfig; sandbox?: unknown };
+
 /**
  * `sandpipe preview <票号> [--ttl <分钟>] [--close]`：打开预览并打印一次性链接，或带 --close 撤销。
+ * ECS 沙箱下（#546）改走 openEcsPreview：打印任务私有 IP 上的地址，--close 只说明没有网关可关。
  * `sandpipe preview <issue> [--ttl <minutes>] [--close]`: opens a preview and prints the one-time link, or revokes it with --close.
+ * Under the ECS sandbox (#546) it goes through openEcsPreview instead: the address on the task's private IP is printed,
+ * and --close only notes there is no gateway to close.
  */
-export async function preview(argv: string[], deps: PreviewDeps & { loadConfig?: () => Promise<PreviewConfig | undefined>; root?: string } = {}): Promise<void> {
+export async function preview(
+  argv: string[],
+  deps: PreviewDeps & { loadConfig?: () => Promise<PreviewLoaded | undefined>; root?: string; probe?: EcsProbe } = {},
+): Promise<void> {
   const issue = argv.find((a) => /^\d+$/.test(a));
   const close = argv.includes("--close");
   const ttlAt = argv.indexOf("--ttl");
@@ -303,18 +407,40 @@ export async function preview(argv: string[], deps: PreviewDeps & { loadConfig?:
     return;
   }
   const root = deps.root ?? process.cwd();
+  // --close 也要先知道是不是 ECS（ECS 下没有网关可关），所以配置加载挪到 close 判断之前；代价是 --close 也会执行一次
+  // 用户配置里的 ecsSandbox()（DescribeStacks、可能构建镜像），每个进程只此一次。
+  // --close also has to know whether this is ECS (under ECS there is no gateway to close), so the config load moves ahead
+  // of the close check; the cost is that --close also runs the user's ecsSandbox() once (DescribeStacks, maybe a build) —
+  // once per process.
+  const loaded = await (deps.loadConfig ?? (async () => {
+    const p = await import("../profile.ts");
+    const project = await p.loadProject(p.configDir(root));
+    return { preview: project.preview, sandbox: project.sandbox };
+  }))();
+  // 不能静态值导入 ecs.ts（profile.ts 值导入 preview.ts、ecs.ts 又值导入 profile.ts，会成环），鸭子判断动态取。
+  // ecs.ts can't be a static value import (profile.ts value-imports preview.ts and ecs.ts value-imports profile.ts — a
+  // cycle), so the duck check comes in through a dynamic import.
+  const { previewFinderOf } = await import("./ecs.ts");
+  const findTask = previewFinderOf(loaded?.sandbox);
   if (close) {
+    if (findTask) {
+      console.log(t("ECS 下预览没有网关，不需要关闭；任务停止后地址自然失效", "Under ECS a preview has no gateway to close; the address dies with the task once it stops"));
+      return;
+    }
     const n = await closePreview(root, issue, deps);
     console.log(n ? t(`✓ #${issue} 的预览已关闭，token 已失效`, `✓ #${issue}'s preview is closed; its token no longer works`) : t(`#${issue} 没有开着的预览`, `#${issue} has no open preview`));
     return;
   }
-  const config = await (deps.loadConfig ?? (async () => {
-    const p = await import("../profile.ts");
-    return (await p.loadProject(p.configDir(root))).preview;
-  }))();
+  const config = loaded?.preview;
   if (!config) {
     console.error(t("没配 preview（sandcastle.config.ts 里加 preview: { port, command?, ttlMinutes? }）", "preview isn't configured (add preview: { port, command?, ttlMinutes? } to sandcastle.config.ts)"));
     process.exitCode = 1;
+    return;
+  }
+  if (findTask) {
+    const url = await openEcsPreview({ issue, config, findTask, probe: deps.probe, sleep: deps.sleep, now: deps.now });
+    console.log(t(`✓ #${issue} 的预览地址（任务的私有 IP，只在控制进程所在的 VPC 内可达）：`, `✓ #${issue}'s preview address (the task's private IP, reachable only inside the control process's VPC):`));
+    console.log(`  ${url}`);
     return;
   }
   const r = await openPreview({ root, issue, config, ttlMinutes: ttl }, deps);
