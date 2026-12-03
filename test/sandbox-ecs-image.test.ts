@@ -5,6 +5,7 @@
 // definition registers by (image, cpu, memory, arch). Fake ECR / ECS clients dispatch by command class name and record their inputs;
 // the fake command runner records (cmd, args, stdin) and reads the -f derived file right at build time (ensureImage deletes the temp
 // directory once built, so reading it afterwards is impossible).
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,7 @@ import {
   type Arch,
   type Exec,
 } from "../src/sandbox/ecs-image.ts";
+import type { ResolvedServices } from "../src/services.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -414,7 +416,7 @@ describe("ensureTaskDefinition", () => {
     describe: () => unknown = () => {
       throw Object.assign(new Error("family not found"), { name: "ClientException" });
     },
-    over: Partial<typeof TD> = {},
+    over: Partial<typeof TD> & { services?: ResolvedServices } = {},
   ) {
     const calls: Call[] = [];
     const ecs = {
@@ -429,6 +431,63 @@ describe("ensureTaskDefinition", () => {
     };
     return { calls, promise: ensureTaskDefinition({ ecs, ecsSdk, ...TD, ...over }) };
   }
+
+  // ---- #544：按 isolation.services 加辅助容器（postgres + redis 都声明，镜像用 resolveServices 的默认值）。 ----
+  // ---- #544: sidecar containers per isolation.services (both postgres and redis declared, resolveServices's default images). ----
+  const SVCS: ResolvedServices = {
+    postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+    redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+  };
+  // 指南定死的哈希公式（这里独立重算，钉住契约）：按种类排序后的 [{kind, image}] JSON 的 sha256 前 8 位。
+  // The guide's fixed hash formula (recomputed independently here to pin the contract): the first 8 hex of the sha256 over the kind-sorted [{kind, image}] JSON.
+  const hashOf = (services: ResolvedServices): string =>
+    createHash("sha256")
+      .update(
+        JSON.stringify(
+          (["postgres", "redis"] as const)
+            .filter((kind) => services[kind] !== undefined)
+            .sort()
+            .map((kind) => ({ kind, image: services[kind]!.image })),
+        ),
+      )
+      .digest("hex")
+      .slice(0, 8);
+  // 按声明的服务展开期望的辅助容器定义（与实现对照的期望值，健康检查 / 日志配置都写全）。 / The expected sidecar
+  // definitions for the declared services (the expectation the implementation is checked against, health checks and log config in full).
+  const expectedSidecars = (services: ResolvedServices) => {
+    const log = (prefix: string) => ({
+      logDriver: "awslogs",
+      options: { "awslogs-group": TD.logGroupName, "awslogs-region": TD.region, "awslogs-stream-prefix": prefix },
+    });
+    return [
+      ...(services.postgres
+        ? [
+            {
+              name: "postgres",
+              image: services.postgres.image,
+              essential: true,
+              environment: [{ name: "POSTGRES_HOST_AUTH_METHOD", value: "trust" }],
+              healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"], interval: 10, timeout: 5, retries: 10, startPeriod: 120 },
+              logConfiguration: log("postgres"),
+            },
+          ]
+        : []),
+      ...(services.redis
+        ? [
+            {
+              name: "redis",
+              image: services.redis.image,
+              essential: true,
+              command: ["redis-server", "--save", "", "--appendonly", "no"],
+              healthCheck: { command: ["CMD-SHELL", "redis-cli ping"], interval: 10, timeout: 5, retries: 10, startPeriod: 30 },
+              logConfiguration: log("redis"),
+            },
+          ]
+        : []),
+    ];
+  };
+  const expectedDependsOn = (services: ResolvedServices) =>
+    expectedSidecars(services).map((s) => ({ containerName: s.name, condition: "HEALTHY" }));
 
   const registered = () => ({
     taskDefinition: {
@@ -497,5 +556,131 @@ describe("ensureTaskDefinition", () => {
       throw new Error("AccessDeniedException");
     });
     await expect(promise).rejects.toThrow("AccessDeniedException");
+  });
+
+  // ---- #544：声明了服务时族名带服务哈希、注册辅助容器并给主容器 dependsOn。 ----
+  // ---- #544: with services declared the family carries the services hash, sidecars register and the main container gets dependsOn. ----
+
+  it("带 postgres + redis 时族名带 8 位服务哈希，辅助容器形状齐全、主容器 dependsOn 各项 HEALTHY（#544）", async () => {
+    const { calls, promise } = run(undefined, { services: SVCS });
+    expect(await promise).toEqual({ taskDefinition: `sandpipe-abcdef12-${hashOf(SVCS)}`, containerName: "sandbox" });
+    const input = inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand");
+    expect(input.family).toBe(`sandpipe-abcdef12-${hashOf(SVCS)}`);
+    expect(input.containerDefinitions).toEqual([
+      {
+        name: "sandbox",
+        image: TD.image,
+        essential: true,
+        portMappings: [{ containerPort: 7000 }],
+        logConfiguration: {
+          logDriver: "awslogs",
+          options: { "awslogs-group": TD.logGroupName, "awslogs-region": TD.region, "awslogs-stream-prefix": "sandpipe" },
+        },
+        dependsOn: expectedDependsOn(SVCS),
+      },
+      ...expectedSidecars(SVCS),
+    ]);
+  });
+
+  it("防调参越界：辅助容器健康检查各项落在 ECS 允许范围内（retries 1–10、interval 5–300、timeout 2–120、startPeriod 0–300），否则 RegisterTaskDefinition 直接拒绝（#544）", async () => {
+    const { calls, promise } = run(undefined, { services: SVCS });
+    await promise;
+    const sidecars = (inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand").containerDefinitions as Record<
+      string,
+      unknown
+    >[]).filter((c) => c.name !== "sandbox");
+    expect(sidecars.map((c) => c.name)).toEqual(["postgres", "redis"]);
+    for (const c of sidecars) {
+      const hc = c.healthCheck as { retries: number; interval: number; timeout: number; startPeriod: number };
+      expect(hc.retries, `${c.name} retries`).toBeGreaterThanOrEqual(1);
+      expect(hc.retries, `${c.name} retries`).toBeLessThanOrEqual(10);
+      expect(hc.interval, `${c.name} interval`).toBeGreaterThanOrEqual(5);
+      expect(hc.interval, `${c.name} interval`).toBeLessThanOrEqual(300);
+      expect(hc.timeout, `${c.name} timeout`).toBeGreaterThanOrEqual(2);
+      expect(hc.timeout, `${c.name} timeout`).toBeLessThanOrEqual(120);
+      expect(hc.startPeriod, `${c.name} startPeriod`).toBeGreaterThanOrEqual(0);
+      expect(hc.startPeriod, `${c.name} startPeriod`).toBeLessThanOrEqual(300);
+    }
+  });
+
+  it("只声明 redis 时哈希只算 redis，族名和辅助容器都跟着变（#544）", async () => {
+    const onlyRedis: ResolvedServices = { redis: SVCS.redis };
+    expect(hashOf(onlyRedis)).not.toBe(hashOf(SVCS));
+    const { calls, promise } = run(undefined, { services: onlyRedis });
+    expect(await promise).toEqual({ taskDefinition: `sandpipe-abcdef12-${hashOf(onlyRedis)}`, containerName: "sandbox" });
+    const input = inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand");
+    expect(input.family).toBe(`sandpipe-abcdef12-${hashOf(onlyRedis)}`);
+    expect(input.containerDefinitions).toHaveLength(2);
+    expect((input.containerDefinitions as Record<string, unknown>[]).at(-1)).toEqual(expectedSidecars(onlyRedis)[0]);
+  });
+
+  it("服务镜像变了哈希就变：族名不同（#544）", async () => {
+    const changed: ResolvedServices = { ...SVCS, postgres: { ...SVCS.postgres!, image: "docker.io/library/postgres:16-alpine" } };
+    expect(hashOf(changed)).not.toBe(hashOf(SVCS));
+    const { calls, promise } = run(undefined, { services: changed });
+    await promise;
+    expect(inputOf<{ family?: string }>(calls, "RegisterTaskDefinitionCommand").family).toBe(`sandpipe-abcdef12-${hashOf(changed)}`);
+  });
+
+  it("services: {}（没声明服务）时族名和注册入参与不带服务逐字一致（#544）", async () => {
+    const bare = run();
+    await bare.promise;
+    const empty = run(undefined, { services: {} });
+    await empty.promise;
+    expect(inputOf<Record<string, unknown>>(empty.calls, "RegisterTaskDefinitionCommand")).toEqual(
+      inputOf<Record<string, unknown>>(bare.calls, "RegisterTaskDefinitionCommand"),
+    );
+  });
+
+  // 有服务时的复用比对（#544）：四样之外还要每个辅助容器的 name + image 和主容器的 dependsOn（HEALTHY）都对上。
+  // The reuse comparison with services (#544): beyond the four, every sidecar's name + image and the main container's dependsOn (HEALTHY) must match.
+  const registeredWithSidecars = (
+    mutate?: (td: { containerDefinitions: Record<string, unknown>[]; cpu: string; memory: string; runtimePlatform: { cpuArchitecture: string } }) => void,
+  ) => {
+    const td = {
+      containerDefinitions: [{ name: "sandbox", image: TD.image, dependsOn: expectedDependsOn(SVCS) }, ...expectedSidecars(SVCS)] as Record<string, unknown>[],
+      cpu: TD.cpu,
+      memory: TD.memory,
+      runtimePlatform: { cpuArchitecture: "ARM64" },
+    };
+    mutate?.(td);
+    return { taskDefinition: td };
+  };
+
+  it("有服务时四样 + 每个辅助容器 name/image + 主容器 dependsOn（HEALTHY）都对上就复用：不重新注册（#544）", async () => {
+    const { calls, promise } = run(() => registeredWithSidecars(), { services: SVCS });
+    expect(await promise).toEqual({ taskDefinition: `sandpipe-abcdef12-${hashOf(SVCS)}`, containerName: "sandbox" });
+    expect(calls.map((c) => c.name)).toEqual(["DescribeTaskDefinitionCommand"]);
+  });
+
+  it.each([
+    [
+      "辅助容器的镜像不同",
+      (td: { containerDefinitions: Record<string, unknown>[] }) => {
+        td.containerDefinitions[1] = { ...td.containerDefinitions[1]!, image: "docker.io/library/postgres:16-alpine" };
+      },
+    ],
+    [
+      "主容器缺 dependsOn",
+      (td: { containerDefinitions: Record<string, unknown>[] }) => {
+        td.containerDefinitions[0] = { name: "sandbox", image: TD.image };
+      },
+    ],
+    [
+      "少了 redis 辅助容器",
+      (td: { containerDefinitions: Record<string, unknown>[] }) => {
+        td.containerDefinitions = [td.containerDefinitions[0]!];
+      },
+    ],
+    [
+      "dependsOn 条件不是 HEALTHY",
+      (td: { containerDefinitions: Record<string, unknown>[] }) => {
+        td.containerDefinitions[0] = { ...td.containerDefinitions[0]!, dependsOn: [{ containerName: "postgres", condition: "START" }, ...expectedDependsOn(SVCS).slice(1)] };
+      },
+    ],
+  ])("有服务时%s时重新注册（#544）", async (_name, mutate) => {
+    const { calls, promise } = run(() => registeredWithSidecars(mutate), { services: SVCS });
+    expect(await promise).toEqual({ taskDefinition: `sandpipe-abcdef12-${hashOf(SVCS)}`, containerName: "sandbox" });
+    expect(calls.map((c) => c.name)).toEqual(["DescribeTaskDefinitionCommand", "RegisterTaskDefinitionCommand"]);
   });
 });

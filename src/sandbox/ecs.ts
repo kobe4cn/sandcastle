@@ -2,7 +2,9 @@
 // - 资源：CloudFormation 栈（deploy/aws/ecs-sandbox.yaml 部署）的 Outputs 给集群、子网、任务安全组；镜像和任务定义可以由调用方给（opts.image 要能在
 //   任务定义的 containerDefinitions 里对上号，用来定 containerOverrides 的容器名，对不上就报错）；不给 image 时走 ecs-image.ts 的自动构建（Containerfile
 //   内容哈希做标签、宿主机 podman / docker 构建推送），不给 taskDefinition 时为（给的或构建出的）镜像自动注册（族名 sandpipe-*，cpus / 内存取 Fargate
-//   合法组合）；只给 taskDefinition 不给 image 报错。
+//   合法组合）；只给 taskDefinition 不给 image 报错。limits 声明了 isolation.services 时（#544）每个服务一个同任务辅助容器（健康检查、主容器
+//   dependsOn HEALTHY），RunTask 改用按服务哈希注册的带辅助容器族（第一次 create 才注册、按哈希 memo）；给了 taskDefinition 又配服务在
+//   resolveProject 报错（工厂的 ecs.customTaskDefinition 标记）。
 // - 执行通道：任务里的执行服务（assets/ecs-exec-server.mjs，#496），控制进程和任务同 VPC、只按 privateIPv4Address 访问，不用 ECS Exec。
 // - 令牌：每个任务一个 32 字节随机令牌，任务环境变量里只放它的 sha256（SANDPIPE_EXEC_TOKEN_SHA256），明文只在控制进程内存里、只进
 //   Authorization 头；AWS 凭据走宿主机默认凭据链（EC2 实例角色），从不进任务环境。
@@ -25,7 +27,9 @@
 //   definition may be caller-supplied (opts.image must match a container in the task definition, which picks the containerOverrides name — a mismatch errors
 //   out); without image, ecs-image.ts builds one automatically (content-hash tag, built and pushed by the host's podman / docker), and without
 //   taskDefinition it registers one for the (given or built) image (the sandpipe-* family, cpus / memory in a legal Fargate combination); taskDefinition
-//   without image is an error.
+//   without image is an error. When limits declare isolation.services (#544), each service becomes a same-task sidecar (health check, the main
+//   container's dependsOn HEALTHY) and RunTask switches to the sidecar-carrying family registered by the services hash (registered at the first
+//   create, memoized by the hash); taskDefinition together with services errors out in resolveProject (the factory's ecs.customTaskDefinition marker).
 // - Exec channel: the in-task exec service (assets/ecs-exec-server.mjs, #496); the control process sits in the same VPC and only uses the
 //   privateIPv4Address, never ECS Exec.
 // - Token: a fresh 32-byte random token per task; only its sha256 (SANDPIPE_EXEC_TOKEN_SHA256) enters the task environment — the plaintext stays in
@@ -61,9 +65,13 @@ import { trySh } from "../shell.ts";
 import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
 import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
-import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, type Arch, type Exec } from "./ecs-image.ts";
+import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, servicesHash8, type Arch, type Exec } from "./ecs-image.ts";
 import { describeLimitHit, parseCounters } from "./podman.ts";
 import type { RunPolicy } from "./policy.ts";
+// hasDeclaredServices 是值导入（create 里判 limits.services）；sandbox/services.ts 不回导本模块，没有循环。
+// hasDeclaredServices is a value import (create judges limits.services); sandbox/services.ts imports nothing back here, so no cycle.
+import { hasDeclaredServices } from "./services.ts";
+import type { ResolvedServices } from "../services.ts";
 
 /**
  * ECS 沙箱的纯数据标记（#510，ADR 0015「能力档位」）：挂在工厂的 `ecs` 字段上，`checkCapabilities` 据此识别 ECS 并按
@@ -79,6 +87,13 @@ export type EcsInfo = {
   region?: string;
   cpuUnits?: number;
   memoryMiB?: number;
+  /**
+   * 用户自己给了 taskDefinition（#544）：resolveProject 据此判「给了 taskDefinition 又配 isolation.services」的配置错误（辅助容器
+   * 注入不进用户自己的任务定义）。没给时不写这个键。
+   * The caller supplied their own taskDefinition (#544): resolveProject uses it to flag the "taskDefinition plus isolation.services"
+   * config error (sidecars can't be injected into a caller-supplied task definition). Absent when none was given.
+   */
+  customTaskDefinition?: boolean;
 };
 
 /**
@@ -88,7 +103,17 @@ export type EcsInfo = {
  * configure them again in `ecsSandbox(opts)` (this ticket's decided comment's choice: the value is configured once, and
  * `EcsSandboxOptions` stays untouched).
  */
-export type EcsExecLimits = { commandS?: number };
+export type EcsExecLimits = {
+  commandS?: number;
+  /**
+   * 声明的服务（#544，resolveServices 解析后的 isolation.services）：有声明时第一次 create 才按服务哈希注册带辅助容器的族
+   * （工厂期的注册不知道 limits，仍是不带哈希的基础族，decided 评论 1 选项 A）。辅助容器的值从不进 RunTask 覆盖。
+   * The declared services (#544, isolation.services after resolveServices): with any declared, the first create registers the
+   * sidecar-carrying family by the services hash (the factory-time registration knows nothing of limits and stays the hashless
+   * base family, decided comment 1 option A). Sidecar values never enter the RunTask overrides.
+   */
+  services?: ResolvedServices;
+};
 
 /**
  * 带 ECS 标记的工厂：`ecsSandbox` 的返回类型，只加字段、向后兼容。第二个可选参数是时长限制（#515）——
@@ -194,13 +219,27 @@ export type RegisterTaskDefinitionInput = {
   memory?: string;
   executionRoleArn?: string;
   runtimePlatform?: { cpuArchitecture?: string; operatingSystemFamily?: string };
-  containerDefinitions?: {
-    name?: string;
-    image?: string;
-    essential?: boolean;
-    portMappings?: { containerPort?: number }[];
-    logConfiguration?: { logDriver?: string; options?: Record<string, string> };
-  }[];
+  containerDefinitions?: TaskContainerDefinition[];
+};
+
+/**
+ * RegisterTaskDefinition 的一个容器定义：#544 前只用到主容器的字段（name / image / essential / portMappings / logConfiguration），
+ * 辅助容器（#544）还要健康检查（healthCheck）、启动依赖（dependsOn）、环境变量（environment，postgres 的 trust 认证）和自定义
+ * command（redis 关持久化）。
+ * One of RegisterTaskDefinition's container definitions: before #544 only the main container's fields were used (name / image /
+ * essential / portMappings / logConfiguration); the sidecars (#544) also need the health check (healthCheck), the startup dependency
+ * (dependsOn), environment variables (environment, postgres's trust auth) and a custom command (redis with persistence off).
+ */
+export type TaskContainerDefinition = {
+  name?: string;
+  image?: string;
+  essential?: boolean;
+  portMappings?: { containerPort?: number }[];
+  logConfiguration?: { logDriver?: string; options?: Record<string, string> };
+  healthCheck?: { command?: string[]; interval?: number; timeout?: number; retries?: number; startPeriod?: number };
+  dependsOn?: { containerName?: string; condition?: string }[];
+  environment?: { name?: string; value?: string }[];
+  command?: string[];
 };
 
 /** AWS 命令对象的最小形状。 / The minimal shape of an AWS command object. */
@@ -409,8 +448,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     await ensureImage({ ecr, ecrSdk: ecrMod, exec: deps.exec, repositoryUri, tag, derived, contextDir: dirname(base), arch, assetsDir });
   }
 
-  // 没给 taskDefinition 时（镜像不论是用户给的还是上面构建的）按镜像与大小自动注册或复用。
-  // Without a taskDefinition (whether the image was given or built above), register or reuse one for the image and size.
+  // 没给 taskDefinition 时（镜像不论是用户给的还是上面构建的）按镜像与大小自动注册或复用；limits 声明了服务时（#544）create
+  // 再按服务哈希注册带辅助容器的族——工厂期注册不知道 limits（limits 在 provider 调用时才来）。
+  // Without a taskDefinition (whether the image was given or built above), register or reuse one for the image and size; when
+  // limits declare services (#544), create registers the sidecar-carrying family by the services hash — the factory-time
+  // registration knows nothing of limits (they only arrive when the provider is invoked).
+  let sidecarFamily: ((services: ResolvedServices) => Promise<{ taskDefinition: string; containerName: string }>) | undefined;
   if (taskDefinition === undefined) {
     if (!region) {
       throw new Error(
@@ -432,7 +475,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     // reuse requires them equal — ensureTaskDefinition in ecs-image.ts); no second DescribeTaskDefinition needed.
     cpuUnits = size.cpu;
     memoryMiB = size.memory;
-    const registered = await ensureTaskDefinition({
+    const registerInputs = {
       ecs,
       ecsSdk: ecsMod,
       repo,
@@ -443,9 +486,33 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
       executionRoleArn,
       logGroupName,
       region,
-    });
+    };
+    // #544（decided 评论 1 选项 A）：没配服务时保持工厂期注册的时序和入参不动；配了服务时工厂仍注册 / 复用一次不带哈希的基础族
+    //（不影响运行），带辅助容器的族推迟到第一次 create 按服务哈希注册。
+    // #544 (decided comment 1, option A): without services the factory-time registration's timing and inputs stay untouched;
+    // with services the factory still registers / reuses the hashless base family once (harmless at run time), and the
+    // sidecar-carrying family defers to the first create's per-hash registration.
+    const registered = await ensureTaskDefinition(registerInputs);
     taskDefinition = registered.taskDefinition;
     containerName = registered.containerName;
+    // 按服务哈希 memo（写法照 services.ts 的 ensureServices）：同一服务配置整个进程只注册一次，失败清掉缓存下次重试；键是哈希，
+    // 换了服务镜像就是另一个键，不会撞旧值。工厂级共享——同一次运行里每个 provider（每张票）都命中同一个 Promise。
+    // Memoized by the services hash (mirroring ensureServices in services.ts): one registration per services config per process,
+    // a failure clears the cache for the next retry; the key is the hash, so a changed service image is another key and never
+    // collides. Shared at the factory level — every provider (every ticket) of this run hits the same Promise.
+    const sidecarFamilies = new Map<string, Promise<{ taskDefinition: string; containerName: string }>>();
+    sidecarFamily = (services: ResolvedServices): Promise<{ taskDefinition: string; containerName: string }> => {
+      const key = servicesHash8(services);
+      let p = sidecarFamilies.get(key);
+      if (p === undefined) {
+        p = ensureTaskDefinition({ ...registerInputs, services }).catch((e: unknown) => {
+          sidecarFamilies.delete(key);
+          throw e;
+        });
+        sidecarFamilies.set(key, p);
+      }
+      return p;
+    };
   }
 
   // 任务定义由调用方给时：在里面找 opts.image 对应的容器，定 containerOverrides 的名字（RunTask 覆盖不了镜像，只能按名字传环境变量）。
@@ -486,10 +553,17 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // closure and rides each /exec request body to the exec service instead.
         const token = randomBytes(32).toString("hex");
         const environment = [{ name: "SANDPIPE_EXEC_TOKEN_SHA256", value: createHash("sha256").update(token).digest("hex") }];
+        // #544：limits 声明了服务、且任务定义不是用户给的时，RunTask 用按服务哈希注册的带辅助容器族（同一服务配置整个进程只
+        // 注册一次）；辅助容器的值从不进下面的覆盖（postgres 不设密码、服务相关值不进 RunTask 的现有约定）。
+        // #544: when limits declare services and the task definition isn't caller-supplied, RunTask uses the sidecar-carrying
+        // family registered by the services hash (registered once per services config per process); sidecar values never enter
+        // the overrides below (the standing rule of no postgres password and no service values in RunTask).
+        const withSidecars =
+          sidecarFamily !== undefined && hasDeclaredServices(limits?.services) ? await sidecarFamily(limits.services) : undefined;
         const run = (await ecs.send(
           new ecsMod.RunTaskCommand({
             cluster,
-            taskDefinition,
+            taskDefinition: withSidecars?.taskDefinition ?? taskDefinition,
             // Spot 为真时不放 launchType 键（与 capacityProviderStrategy 互斥，undefined 也会被 SDK 当成传了），改走 FARGATE_SPOT 容量提供者策略；
             // 为假时完全不变（launchType FARGATE，无策略）。/ With spot true the launchType key is absent (mutually
             // exclusive with capacityProviderStrategy, and undefined would still count as sent) and a FARGATE_SPOT
@@ -501,7 +575,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             networkConfiguration: {
               awsvpcConfiguration: { subnets, securityGroups: [securityGroup], assignPublicIp: o.assignPublicIp === false ? "DISABLED" : "ENABLED" },
             },
-            overrides: { containerOverrides: [{ name: containerName, environment }] },
+            overrides: { containerOverrides: [{ name: withSidecars?.containerName ?? containerName, environment }] },
             tags: [
               { key: "sandpipe.repo", value: repo },
               { key: "sandpipe.run", value: RUN_ID },
@@ -974,9 +1048,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     // The assertion lands on EcsSandboxFactory: createIsolatedSandboxProvider's return carries neither ecs nor reapOrphans; both are attached below.
     })) as EcsSandboxFactory;
 
-  // ECS 标记（#510）：能力档位的纯数据，checkCapabilities 经 ecsInfoOf 鸭子类型读它；region 用实际生效的值。
-  // The ECS marker (#510): plain data for the capability tiers, duck-read by checkCapabilities through ecsInfoOf; the region is the effective one.
-  provider.ecs = { stack: o.stack, region, cpuUnits, memoryMiB };
+  // ECS 标记（#510）：能力档位的纯数据，checkCapabilities 经 ecsInfoOf 鸭子类型读它；region 用实际生效的值。customTaskDefinition
+  //（#544）只在用户给了 taskDefinition 时写——resolveProject 拿它判「给了 taskDefinition 又配服务」的配置错误，没给时不写这个键。
+  // The ECS marker (#510): plain data for the capability tiers, duck-read by checkCapabilities through ecsInfoOf; the region is the
+  // effective one. customTaskDefinition (#544) is written only when the caller supplied a taskDefinition — resolveProject uses it to
+  // flag the "taskDefinition plus services" config error; the key stays absent otherwise.
+  provider.ecs = { stack: o.stack, region, cpuUnits, memoryMiB, ...(o.taskDefinition !== undefined ? { customTaskDefinition: true } : {}) };
 
   provider.reapOrphans = async () => {
     // 翻页列全集群里 RUNNING 的任务，再带 TAGS 查详情（100 个一批，DescribeTasks 的上限）。

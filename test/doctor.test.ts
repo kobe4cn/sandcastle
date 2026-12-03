@@ -926,8 +926,8 @@ describe("diagnose：运行策略", () => {
     expect(check(checks, "运行策略 resources.pids")).toMatchObject({ level: "fail", detail: "生效值 512；不支持；enforce" });
     expect(check(checks, "运行策略 timeouts.stageS")).toMatchObject({ level: "ok", detail: "生效值 3600；已实施；enforce" });
     expect(check(checks, "运行策略 timeouts.commandS")).toMatchObject({ level: "ok", detail: "生效值 600；已实施；enforce" });
-    // ECS + isolation.services 在加载配置时就报错（ADR 0011），doctor 走不到那条路；不配服务时也没有这一行。
-    // ECS + isolation.services errors out at config load (ADR 0011), which doctor never reaches; no services declared, no such row either.
+    // ECS 下声明了服务会有这一行（#544 起算已实施）；本用例没配服务，所以没有。
+    // Declaring services under ECS yields the row (implemented since #544); this case declares none, so it's absent.
     expect(checks.some((c) => c.name === "运行策略 isolation.services")).toBe(false);
     // 任务定义比配置的组合小（fargateSize(2, 2048) = 2048 / 4096，定义是 1024 / 2048）：两项都 fail。
     // The definition is smaller than the config's combination (fargateSize(2, 2048) = 2048 / 4096; the definition is 1024 / 2048): both items fail.

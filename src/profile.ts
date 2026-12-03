@@ -597,17 +597,18 @@ function defaultSandbox(policy: ResolvedRunPolicy, hasServices: boolean): (env: 
 
 export function resolveProject(p: ProjectProfile): Project {
   const runPolicy = resolveRunPolicy(p.runPolicy);
-  // 带 ecs 标记的自定义沙箱（#515）：包一层把 runPolicy.timeouts.commandS 注入工厂的第二个可选参数——时长只在
-  // runPolicy 配一处，用户不用在 ecsSandbox(opts) 里再写一遍；Object.assign 把工厂自有的 ecs / reapOrphans 属性
-  // 带过去，ecsInfoOf 的鸭子判断照常可用。标记判断内联做（ecs.ts 已从本模块导入 configDir，值导入它就循环了），
-  // ecsMarked 在 isolation 的 resolveServices（ECS 下声明服务放行，#543）和这里两处共用。
-  // 不带标记的自定义沙箱原样透传：第二个参数只有 ecsSandbox 的工厂认识。
-  // A custom sandbox carrying the ecs marker (#515): wrap it to inject runPolicy.timeouts.commandS as the factory's
-  // second, optional argument — the limit is configured once in runPolicy, not again in ecsSandbox(opts); Object.assign
-  // carries the factory's own ecs / reapOrphans properties over, so ecsInfoOf's duck check keeps working. The marker is
-  // checked inline (ecs.ts already imports configDir from this module; a value import back would be circular); ecsMarked
-  // is shared by resolveServices for isolation (services are allowed under ECS, #543) and here. A custom
-  // sandbox without the marker passes through verbatim: only ecsSandbox's factory knows the second argument.
+  // 带 ecs 标记的自定义沙箱（#515）：包一层把 runPolicy.timeouts.commandS 与解析后的 isolation.services（#544 的辅助
+  // 容器）注入工厂的第二个可选参数——时长只在 runPolicy 配一处，用户不用在 ecsSandbox(opts) 里再写一遍，服务也只在
+  // isolation.services 配一处；Object.assign 把工厂自有的 ecs / reapOrphans 属性带过去，ecsInfoOf 的鸭子判断照常可用。
+  // 标记判断内联做（ecs.ts 已从本模块导入 configDir，值导入它就循环了），ecsMarked 在 isolation 的 resolveServices
+  //（ECS 下声明服务放行，#543）和这里两处共用。不带标记的自定义沙箱原样透传：第二个参数只有 ecsSandbox 的工厂认识。
+  // A custom sandbox carrying the ecs marker (#515): wrap it to inject runPolicy.timeouts.commandS and the resolved
+  // isolation.services (#544's sidecars) as the factory's second, optional argument — the limit is configured once in
+  // runPolicy, not again in ecsSandbox(opts), and services likewise only in isolation.services; Object.assign carries the
+  // factory's own ecs / reapOrphans properties over, so ecsInfoOf's duck check keeps working. The marker is checked inline
+  // (ecs.ts already imports configDir from this module; a value import back would be circular); ecsMarked is shared by
+  // resolveServices for isolation (services are allowed under ECS, #543) and here. A custom sandbox without the marker
+  // passes through verbatim: only ecsSandbox's factory knows the second argument.
   const ecsMarked = p.sandbox !== undefined && (p.sandbox as { ecs?: unknown }).ecs !== undefined;
   // 没声明 services 时原样透传（同一个对象引用，不多出 services 键）；已经判过 undefined，断言成解析后的类型是校验过的。
   // 先算出来：沙箱要不要接服务网络按解析后的服务判断（hasDeclaredServices），和 main 起不起服务容器同一个条件。
@@ -617,12 +618,26 @@ export function resolveProject(p: ProjectProfile): Project {
     p.isolation.services === undefined
       ? (p.isolation as Project["isolation"])
       : { ...p.isolation, services: resolveServices(p.isolation.services, { custom: p.sandbox !== undefined, ecs: ecsMarked }) };
+  // 用户自己给了 taskDefinition 又声明服务（#544）：辅助容器注入不进用户自己的任务定义，配置阶段就报错（二选一）。
+  // 标记读 ecs.customTaskDefinition（ecs.ts 只在给了 taskDefinition 时写 true），照 ecsMarked 一样内联鸭子读。
+  // A caller-supplied taskDefinition together with declared services (#544): sidecars can't be injected into the user's
+  // own task definition, so it errors at config time (pick one). The marker read is ecs.customTaskDefinition (ecs.ts sets
+  // it true only when taskDefinition was given), duck-read inline exactly like ecsMarked.
+  if (p.sandbox !== undefined && (p.sandbox as { ecs?: { customTaskDefinition?: unknown } }).ecs?.customTaskDefinition === true && hasDeclaredServices(isolation.services)) {
+    throw new Error(
+      `${CONFIG_FILE}${t("：", ": ")}${t(
+        "isolation.services 声明了服务，但 ecsSandbox({ taskDefinition }) 给了自己的任务定义：辅助容器注入不进用户自己的任务定义，两者只能选一个",
+        'isolation.services declares services while ecsSandbox({ taskDefinition }) supplies its own task definition: sidecars cannot be injected into a caller-supplied task definition — pick one of the two',
+      )}`,
+    );
+  }
   const sandbox =
     ecsMarked
       ? Object.assign(
           (env: Record<string, string>) =>
             (p.sandbox as (env: Record<string, string>, limits?: EcsExecLimits) => SandboxProvider)(env, {
               commandS: runPolicy.timeouts?.commandS,
+              services: isolation.services,
             }),
           p.sandbox,
         )

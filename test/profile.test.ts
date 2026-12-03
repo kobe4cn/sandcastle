@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { configDir, DEFAULT_LABELS, loadProject, resolveProject, type ProjectProfile } from "../src/profile.ts";
 import { ecsInfoOf } from "../src/sandbox/ecs.ts";
+import { setTermLanguage } from "../src/term.ts";
 import { serviceNetwork } from "../src/sandbox/services.ts";
 
 // 只换 limitedPodman（defaultSandbox 换 provider 的选择靠它观察），其余导出留真的。
@@ -215,6 +216,61 @@ describe("resolveProject", () => {
       isolation: { env: (id: string) => ({ RUN: id }), services: { postgres: {} } },
     } as unknown as ProjectProfile);
     expect(p.isolation.services).toEqual({
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+    });
+  });
+
+  it("带 ecs 标记的 sandbox 给了自己的 taskDefinition 又声明 isolation.services（#544）：报配置错误", () => {
+    // 形状照给了 taskDefinition 的 ecsSandbox 工厂：ecs.customTaskDefinition 为 true（ecs.ts 的标记）。
+    // Shaped like an ecsSandbox factory given taskDefinition: ecs.customTaskDefinition is true (the ecs.ts marker).
+    const custom = Object.assign(() => ({ tag: "ecs" }), { ecs: { customTaskDefinition: true } });
+    const bad = {
+      ...minimal,
+      sandbox: custom,
+      isolation: { env: (id: string) => ({ RUN: id }), services: { postgres: {} } },
+    };
+    expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("sandcastle.config.ts");
+    expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("taskDefinition");
+    expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("isolation.services");
+    // 没声明服务时不报（用户自己的任务定义照常用）。
+    // Without declared services it passes (the caller's own task definition is used as is).
+    const noServices = { ...minimal, sandbox: custom, isolation: { env: (id: string) => ({ RUN: id }) } };
+    expect(() => resolveProject(noServices as unknown as ProjectProfile)).not.toThrow();
+  });
+
+  it("英文文案：taskDefinition 与 isolation.services 不能同时用（#544）", () => {
+    setTermLanguage("en", {});
+    try {
+      const custom = Object.assign(() => ({ tag: "ecs" }), { ecs: { customTaskDefinition: true } });
+      expect(() =>
+        resolveProject({
+          ...minimal,
+          sandbox: custom,
+          isolation: { env: (id: string) => ({ RUN: id }), services: { redis: {} } },
+        } as unknown as ProjectProfile),
+      ).toThrow("ecsSandbox({ taskDefinition })");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("带 ecs 标记又声明服务时 limits 带解析后的 services（#544）", () => {
+    const calls: { env: Record<string, string>; limits?: { commandS?: number; services?: unknown } }[] = [];
+    const ecsFactory = Object.assign(
+      (env: Record<string, string>, limits?: { commandS?: number; services?: unknown }) => {
+        calls.push({ env, limits });
+        return { name: "fake-ecs", env };
+      },
+      { ecs: {} },
+    );
+    const p = resolveProject({
+      ...minimal,
+      sandbox: ecsFactory,
+      runPolicy: { timeouts: { commandS: 42 } },
+      isolation: { env: (id: string) => ({ RUN: id }), services: { postgres: {} } },
+    } as unknown as ProjectProfile);
+    void p.sandbox({ A: "1" });
+    expect(calls[0]!.limits?.services).toEqual({
       postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
     });
   });

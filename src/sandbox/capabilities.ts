@@ -10,8 +10,8 @@
 //（deadline 取消 → close → StopTask）、commandS implemented（#515：exec 超时中断 /exec、执行服务 SIGKILL 进程组、
 // 返回 124）；pids（任务里没有 pids 限额）unsupported；mounts / network / credentials 照自定义 provider 的规则
 // unverified。isolation.services 只在
-// ECS 下产生一条（值是声明的服务名，逗号分隔），unsupported——现在 ECS 配了服务在加载配置时直接报错（ADR 0011），
-// #500 接上辅助容器后放开并改 implemented。
+// ECS 下产生一条（值是声明的服务名，逗号分隔），implemented——#544 起服务注册成同任务辅助容器（健康检查、主容器
+// dependsOn HEALTHY，ADR 0011 经 #543 修订的 ECS 例外）。
 // enforce 模式下出现非已实施项，run 在开任何会话之前拒绝启动
 //（main.ts 调 checkCapabilities / blockingCapabilities，抛 formatBlocking 的结果）；compat 模式（默认、不配）不拦，
 // 医生（#231）与 main 共用 formatBlocking 展示同一份文案。资源限额、挂载、网络真正施加后在这里改状态判定。
@@ -31,8 +31,8 @@
 // on timeout exec aborts /exec, the exec service SIGKILLs the process group and 124 comes back); pids (no pid limit
 // inside the task) is unsupported; mounts / network / credentials stay
 // unverified under the custom-provider rule. isolation.services appears only under ECS (the value is the declared service
-// names, comma-separated) as unsupported — services with ECS error out at config load today (ADR 0011), to be lifted and
-// reclassified implemented once #500 wires the sidecar containers.
+// names, comma-separated) as implemented — since #544 the services register as same-task sidecars (health checks, the main
+// container's dependsOn HEALTHY — ADR 0011's ECS exception as revised by #543).
 // Under enforce a non-implemented item makes run refuse to start before any session opens (main.ts calls
 // checkCapabilities / blockingCapabilities and throws formatBlocking's result); compat mode (the default, and unset)
 // doesn't block — doctor (#231) and main share formatBlocking for the same wording. Once resource limits, mounts and
@@ -61,7 +61,7 @@ export interface CapabilityReport {
  * 换算成期望组合（只配一项时另一项用默认值），任务定义的 cpuUnits / memoryMiB 与组合都相等才双双 implemented、
  * 否则双双 unsupported，stageS / ticketS / commandS implemented（commandS：exec 超时中断 /exec、执行服务 SIGKILL 进程组、返回 124，#515），
  * pids unsupported，其余照自定义 provider 的规则 unverified；ctx.services 非空时追加一条 isolation.services
- * （值是服务名，逗号分隔）算 unsupported。
+ * （值是服务名，逗号分隔）算 implemented（#544：同任务辅助容器，ADR 0011 经 #543 修订的 ECS 例外）。
  * Classify every runPolicy field per the current provider: timeouts.idle is always implemented (the value is
  * agentIdleTimeoutS); the rest are listed only when configured (value !== undefined; mounts.mode / network.mode
  * "default" counts as unset). On the default Podman the three resource fields (cpus / memoryMb / pids), the three time limits (commandS / stageS / ticketS), mounts.mode, network.mode and credentials.allow / credentials.deny (S05d5a, #308) are implemented and other configured fields unsupported; all are unverified when
@@ -72,7 +72,8 @@ export interface CapabilityReport {
  * when the definition's cpuUnits / memoryMiB equal that combination, otherwise both unsupported; stageS / ticketS /
  * commandS are implemented (commandS: on timeout exec aborts /exec, the exec service SIGKILLs the process group and
  * 124 comes back, #515); pids is unsupported; the rest stay unverified per the custom-provider rule. A non-empty
- * ctx.services appends one isolation.services entry (the service names, comma-separated) as unsupported.
+ * ctx.services appends one isolation.services entry (the service names, comma-separated) as implemented (#544: same-task
+ * sidecars, ADR 0011's ECS exception as revised by #543).
  */
 export function checkCapabilities(
   policy: ResolvedRunPolicy,
@@ -151,11 +152,13 @@ export function checkCapabilities(
       .map(([key, value]) => ({ key, value: String(value), status: statusOf(key) })),
     ...(allowPhases.length > 0 ? [{ key: "credentials.allow", value: allowPhases.join(","), status: statusOf("credentials.allow") }] : []),
     ...(denyPhases.length > 0 ? [{ key: "credentials.deny", value: denyPhases.join(","), status: statusOf("credentials.deny") }] : []),
-    // isolation.services 只在 ECS 下产生（#510，decided 评论 3）：现在 ECS 配了服务在加载配置时直接报错（ADR 0011），
-    // 这条给 doctor / enforce 的展示用；#500 接上辅助容器后改成 implemented。
-    // isolation.services appears only under ECS (#510, decided comment 3): services with ECS error out at config load
-    // today (ADR 0011), so this entry is for doctor / enforce display; it turns implemented once #500 wires the sidecars.
-    ...(ctx.ecs && ctx.services?.length ? [{ key: "isolation.services", value: ctx.services.join(","), status: "unsupported" as const }] : []),
+    // isolation.services 只在 ECS 下产生（#510，decided 评论 3）：#544 起服务注册成同任务的辅助容器（健康检查、主容器
+    // dependsOn HEALTHY，ADR 0011 经 #543 修订的 ECS 例外），算 implemented；给了自己的 taskDefinition 又配服务在
+    // resolveProject 报错（进不到这里）。
+    // isolation.services appears only under ECS (#510, decided comment 3): since #544 the services register as same-task
+    // sidecars (health checks, the main container's dependsOn HEALTHY — ADR 0011's ECS exception as revised by #543), so it
+    // counts as implemented; a caller-supplied taskDefinition plus services errors out in resolveProject (never reaching here).
+    ...(ctx.ecs && ctx.services?.length ? [{ key: "isolation.services", value: ctx.services.join(","), status: "implemented" as const }] : []),
   ];
 }
 
