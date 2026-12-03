@@ -23,7 +23,8 @@
 //   124 加 [sandpipe] 超时说明行；没有 podman 的 TERM→宽限→KILL，setsid 逃出进程组的进程收不到。
 // - internal 模式（E3b-2，#556）：limits.networkMode 为 "internal" 时 RunTask 改用栈输出的私有子网和 internal 任务
 //   安全组（#555 的模板）、不配公网 IP，环境变量加指向宿主机白名单代理的 HTTP(S)_PROXY / NO_PROXY；代理在宿主机上
-//   起（network.ts 的 startHostProxy），地址经 opts.proxyHost 或 IMDSv2 取。代理地址不是秘密（internal 安全组只放行
+//   起（network.ts 的 startHostProxy），地址经 opts.proxyHost 或 IMDSv2 取，且只绑这个地址（#560：绑不上走「没起来」
+//   报错、不回退全网卡），子进程就绪后意外退出会清缓存、下次建沙箱重起。代理地址不是秘密（internal 安全组只放行
 //   任务连它），所以可以进 RunTask 的 environment 覆盖；沙箱的 taskEnv 仍然不进 RunTask。声明了服务时（E3b-3，#557）辅助容器
 //   镜像先经 ecs-image.ts 的 internalServices 改写到栈 ECR 的 pull-through cache 前缀（Docker Hub 官方镜像自动取、ECR 地址放行、
 //   其他来源起代理前报错），改写结果进族名哈希。
@@ -65,7 +66,9 @@
 // - Internal mode (E3b-2, #556): with limits.networkMode "internal" RunTask switches to the stack's private subnets
 //   and internal task security group (the #555 template) with no public IP, and the env gains HTTP(S)_PROXY / NO_PROXY
 //   pointing at the host's allow-list proxy; the proxy runs on the host (startHostProxy in network.ts) and its address
-//   comes from opts.proxyHost or IMDSv2. The proxy address is no secret (the internal security group admits only the
+//   comes from opts.proxyHost or IMDSv2 — and it binds only that address (#560: a failed bind errors out as "didn't come
+//   up", never falling back to every interface); a child exiting after readiness drops the cache and the next sandbox
+//   creation restarts it. The proxy address is no secret (the internal security group admits only the
 //   task to it), so it may enter RunTask's environment overrides; the sandbox's taskEnv still never enters RunTask. With services
 //   declared (E3b-3, #557) the sidecar images first pass internalServices in ecs-image.ts into the stack ECR's
 //   pull-through-cache prefix (Docker Hub official images ride it automatically, ECR addresses pass through, other sources
@@ -260,10 +263,13 @@ export type EcsSandboxOptions = {
   checkpointS?: number;
   /**
    * internal 模式（#556）下任务访问代理用的控制进程地址（HTTP(S)_PROXY 里的主机）；不填时从 EC2 实例元数据
-   * （IMDSv2）取 local-ipv4。在容器里跑控制进程时 IMDS 的 hop limit 够不到，要显式给。这是公开类型上的可选新增，
-   * 老配置不填照常跑。 / The control process's address tasks use to reach the proxy under internal (#556, the host in
-   * HTTP(S)_PROXY); absent means the EC2 instance metadata (IMDSv2) supplies local-ipv4. With the control process
-   * running in a container IMDS's hop limit can't reach it — pass it explicitly. An optional addition to a public type;
+   * （IMDSv2）取 local-ipv4。在容器里跑控制进程时 IMDS 的 hop limit 够不到，要显式给。代理也绑在这个地址上
+   * （#560）：必须是本机绑得上的地址，控制进程在容器里跑时要用 host 网络，绑不上时报「宿主机白名单代理没起来」。
+   * 这是公开类型上的可选新增，老配置不填照常跑。 / The control process's address tasks use to reach the proxy under
+   * internal (#556, the host in HTTP(S)_PROXY); absent means the EC2 instance metadata (IMDSv2) supplies local-ipv4. With
+   * the control process running in a container IMDS's hop limit can't reach it — pass it explicitly. The proxy also binds
+   * to this address (#560): it must be locally bindable (host networking when the control process runs in a container —
+   * a failed bind surfaces as "the host allow-list proxy didn't come up"). An optional addition to a public type;
    * older configs run unchanged without it.
    */
   proxyHost?: string;
@@ -375,10 +381,12 @@ export type EcsSandboxDeps = {
   /** 任务里的工作目录，只给测试用（指到临时目录，免得在宿主机上真去建它），默认 /home/agent/workspace。 / The workdir inside the task, for tests only (points at a temp dir so the host never actually creates it), default /home/agent/workspace. */
   workdir?: string;
   /**
-   * internal 模式（#556）起宿主机白名单代理，默认 network.ts 的 startHostProxy；测试注入假的，不起真实子进程。
-   * Starts the host allow-list proxy for internal (#556), default network.ts's startHostProxy; tests inject a fake so no real child spawns.
+   * internal 模式（#556）起宿主机白名单代理，默认 network.ts 的 startHostProxy；o.host 是代理要绑的控制进程地址（#560，
+   * 见 proxyHost）。测试注入假的，不起真实子进程。
+   * Starts the host allow-list proxy for internal (#556), default network.ts's startHostProxy; o.host is the control-process
+   * address the proxy binds to (#560, see proxyHost). Tests inject a fake so no real child spawns.
    */
-  startProxy?: (o: { hostRepoPath: string }) => Promise<{ port: number }>;
+  startProxy?: (o: { hostRepoPath: string; host: string }) => Promise<{ port: number }>;
   /**
    * internal 模式（#556）取控制进程地址，默认走 IMDSv2 读 local-ipv4（imdsLocalIpv4）；测试注入假的，不访问 169.254.169.254。
    * The control process's address for internal (#556), default local-ipv4 read over IMDSv2 (imdsLocalIpv4); tests inject a fake so 169.254.169.254 is never touched.
@@ -730,8 +738,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             }
             servicesForSidecars = internalServices(limits.services, uri.slice(0, slash));
           }
-          await (deps.startProxy ?? startHostProxy)({ hostRepoPath: root });
           const host = o.proxyHost ?? (await (deps.controllerIp ?? imdsLocalIpv4)());
+          await (deps.startProxy ?? startHostProxy)({ hostRepoPath: root, host });
           for (const [name, value] of Object.entries(proxyEnv(host))) environment.push({ name, value });
           internalAwsvpc = { subnets: privateSubnets, securityGroups: [internalSecurityGroup], assignPublicIp: "DISABLED" };
         }

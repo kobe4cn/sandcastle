@@ -108,9 +108,12 @@ export async function egressHosts(hostRepoPath: string): Promise<string[]> {
 
 /**
  * 代理容器里跑的 node 脚本（CommonJS，经 node -e 传入）：只接受 CONNECT 到白名单域名的 443 端口，别的请求一律 403。
- * 白名单从环境变量 ALLOW 读（逗号分隔），每次放行 / 拒绝打一行日志（podman logs 能看到）。
+ * 白名单从环境变量 ALLOW 读（逗号分隔），每次放行 / 拒绝打一行日志（podman logs 能看到）。监听地址取 HOST：给了就只绑
+ * 它，空串或不给回退全部网卡（容器版 proxyRunArgs 不传 HOST，宿主机版 #560 传私有地址）。
  * The node script run in the proxy container (CommonJS, passed via node -e): it accepts only CONNECT to port 443 of an allow-listed
  * domain and answers 403 to everything else. The allow-list comes from the ALLOW env var (comma-separated); every allow / deny prints a log line (visible in podman logs).
+ * The listen address comes from HOST: given, it binds only that address; empty or absent falls back to every interface (the
+ * container's proxyRunArgs passes no HOST, the host version passes the private address, #560).
  */
 export const PROXY_SOURCE = `"use strict";
 const http = require("node:http");
@@ -143,7 +146,7 @@ server.on("connect", (req, sock, head) => {
   up.on("error", (e) => { console.log("FAIL CONNECT " + req.url + " " + e.code); sock.destroy(); });
   sock.on("error", () => up.destroy());
 });
-server.listen(Number(process.env.PORT || ${PROXY_PORT}), () => console.log("listening"));
+server.listen(Number(process.env.PORT || ${PROXY_PORT}), process.env.HOST || undefined, () => console.log("listening"));
 `;
 
 /** 一个项目的 internal 网络和代理容器名（按仓库路径哈希，同机多个项目互不共用）。 / A project's internal network and proxy container names (hashed by repo path, so projects on one machine don't share). */
@@ -230,25 +233,29 @@ let hostProxyExitHooked = false;
 
 /**
  * 在宿主机上起白名单出口代理（E3b-2，#556，internal 模式）：ECS 的控制进程不一定有 podman，代理不再用容器，而是
- * 作为宿主机子进程直接跑（`node -e PROXY_SOURCE`，白名单和端口经环境变量传入，格式与 proxyRunArgs 一致）。
- * PROXY_SOURCE 的 server.listen 不指定主机，监听所有网卡，任务经控制进程的私有 IP 访问；能连上的只有 internal
- * 任务安全组（#555 的 ControllerProxyIngress 在控制进程安全组上放行 3128 入站）。同一进程只起一次（模块级
- * Promise 缓存，失败清掉、下次重试）；等 stdout 打出 listening 才算就绪，子进程先退出或报错时抛带 stderr 末尾的
- * 中英错误（端口 3128 被占用时能看出来）。
+ * 作为宿主机子进程直接跑（`node -e PROXY_SOURCE`，白名单、端口和监听地址经环境变量传入，格式与 proxyRunArgs 一致）。
+ * PROXY_SOURCE 的 server.listen 只绑传入的地址（o.host，通常是控制进程的私有 IP；绑不上时走下面的「没起来」报错，
+ * 不回退全网卡，见 #560 的 decided 评论），能连上的只有 internal 任务安全组（#555 的 ControllerProxyIngress 在控制
+ * 进程安全组上放行 3128 入站）。同一进程只起一次（模块级 Promise 缓存，失败清掉、下次重试；缓存按进程、不区分
+ * host——同一进程内 host 固定）；等 stdout 打出 listening 才算就绪，子进程先退出或报错时抛带 stderr 末尾的中英错误
+ * （端口 3128 被占用时能看出来）。就绪后子进程退出则清掉缓存、打一行中英告警，下次建沙箱重起代理（#560）。
  * Start the allow-list egress proxy on the host (E3b-2, #556, internal mode): the ECS control process doesn't
  * necessarily have podman, so the proxy runs as a plain host child instead of a container (`node -e PROXY_SOURCE`,
- * the allow-list and port passed as env vars in proxyRunArgs's format). PROXY_SOURCE's server.listen names no host,
- * so it listens on every interface and the task reaches it via the control process's private IP; only the internal
+ * the allow-list, port and listen address passed as env vars in proxyRunArgs's format). PROXY_SOURCE's server.listen
+ * binds only the address handed in (o.host, usually the control process's private IP; a bind failure goes through the
+ * "didn't come up" error below — no fallback to every interface, see #560's decided comment), and only the internal
  * task security group can connect (#555's ControllerProxyIngress admits 3128 inbound on the controller's security
- * group). Started once per process (a module-level cached Promise, dropped on failure so the next call retries);
- * ready only once stdout prints listening — a child that exits or errors first throws a bilingual error carrying the
- * tail of stderr (a taken port 3128 shows up there).
+ * group). Started once per process (a module-level cached Promise, dropped on failure so the next call retries; the
+ * cache is per process and host-agnostic — the host is fixed within one process); ready only once stdout prints
+ * listening — a child that exits or errors first throws a bilingual error carrying the tail of stderr (a taken port
+ * 3128 shows up there). A child exiting after readiness drops the cache with a bilingual warning, and the next
+ * sandbox creation restarts the proxy (#560).
  */
-export function startHostProxy(o: { hostRepoPath: string; spawn?: typeof import("node:child_process").spawn }): Promise<{ port: number }> {
+export function startHostProxy(o: { hostRepoPath: string; host: string; spawn?: typeof import("node:child_process").spawn }): Promise<{ port: number }> {
   hostProxyReady ??= (async () => {
     const allow = await egressHosts(o.hostRepoPath);
     const child = (o.spawn ?? spawn)(process.execPath, ["-e", PROXY_SOURCE], {
-      env: { ...process.env, ALLOW: allow.join(","), PORT: String(PROXY_PORT) },
+      env: { ...process.env, ALLOW: allow.join(","), PORT: String(PROXY_PORT), HOST: o.host },
     });
     if (!hostProxyExitHooked) {
       hostProxyExitHooked = true;
@@ -267,15 +274,38 @@ export function startHostProxy(o: { hostRepoPath: string; spawn?: typeof import(
             `the host allow-list proxy didn't come up (${enWhy}${stderr.trim() ? `; stderr tail: ${stderr.trim().slice(-300)}` : ""})`,
           ),
         );
+      // 就绪标志：listening 打出前置假，之后的退出只清缓存、打告警，不再 reject。 / The readiness flag: false until
+      // listening prints; an exit afterwards only drops the cache and warns, never rejects.
+      let ready = false;
       // 已 resolve 之后再触发 reject 会被忽略，不影响正常路径。 / A reject fired after resolve is ignored — the happy path is unaffected.
       child.stdout?.on("data", (d: Buffer) => {
-        if (d.toString().includes("listening")) resolve();
+        if (d.toString().includes("listening")) {
+          ready = true;
+          resolve();
+        }
       });
       child.stderr?.on("data", (d: Buffer) => {
         stderr += d.toString();
       });
       child.on("error", (e: Error) => reject(fail(`spawn 失败：${String(e)}`, `spawn failed: ${String(e)}`)));
-      child.on("exit", (code: number | null) => reject(fail(`子进程退出码 ${code ?? "?"}`, `child exited with code ${code ?? "?"}`)));
+      child.on("exit", (code: number | null) => {
+        if (!ready) {
+          reject(fail(`子进程退出码 ${code ?? "?"}`, `child exited with code ${code ?? "?"}`));
+          return;
+        }
+        // 就绪后退出：只有当前这轮的子进程才清缓存（旧子进程迟到的退出不能清掉新一轮），并打告警说明下次建沙箱会重起。
+        // An exit after readiness: only the current round's child drops the cache (a late exit of an old child must not
+        // clear a new round), and the warning says the next sandbox creation restarts the proxy.
+        if (hostProxyChild !== child) return;
+        hostProxyReady = undefined;
+        hostProxyChild = undefined;
+        console.warn(
+          t(
+            `  ⚠ 宿主机白名单代理子进程退出了（退出码 ${code ?? "?"}${stderr.trim() ? `；stderr 末尾：${stderr.trim().slice(-300)}` : ""}）：下次建沙箱会重起代理`,
+            `  ⚠ the host allow-list proxy child exited (code ${code ?? "?"}${stderr.trim() ? `; stderr tail: ${stderr.trim().slice(-300)}` : ""}): the next sandbox creation restarts the proxy`,
+          ),
+        );
+      });
     });
     return { port: PROXY_PORT };
   })().catch((e: unknown) => {

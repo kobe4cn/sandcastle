@@ -536,20 +536,24 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   it("internal 模式：RunTask 用私有子网和 internal 安全组、不配公网 IP（忽略 assignPublicIp），环境变量加代理；令牌 sha256 照旧（#556）", async () => {
     const proxyStarts: string[] = [];
+    const proxyHosts: string[] = [];
     const { factory, calls } = await makeFactory(
       {},
       {
         sandbox: { proxyHost: "10.0.0.9", assignPublicIp: true },
         startProxy: async (o) => {
           proxyStarts.push(o.hostRepoPath);
+          proxyHosts.push(o.host);
           return { port: 3128 };
         },
       },
     );
     const provider = factory({}, { networkMode: "internal" });
     const handle = await provider.create({ env: {} });
-    // 代理在宿主机仓库根上起（root 默认 /r/repo）。 / The proxy starts on the host repo root (default /r/repo).
+    // 代理在宿主机仓库根上起（root 默认 /r/repo），只绑 proxyHost 给的地址（#560）。 / The proxy starts on the
+    // host repo root (default /r/repo), bound only to the address proxyHost gave (#560).
     expect(proxyStarts).toEqual(["/r/repo"]);
+    expect(proxyHosts).toEqual(["10.0.0.9"]);
     const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
     expect(run.networkConfiguration).toEqual({
       awsvpcConfiguration: { subnets: ["subnet-priv-a", "subnet-priv-b"], securityGroups: ["sg-internal"], assignPublicIp: "DISABLED" },
@@ -567,10 +571,14 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   it("internal 模式不配 proxyHost 时经 controllerIp 取地址（默认 IMDSv2，测试注入假的）（#556）", async () => {
     const ips: string[] = [];
+    const proxyHosts: string[] = [];
     const { factory, calls } = await makeFactory(
       {},
       {
-        startProxy: async () => ({ port: 3128 }),
+        startProxy: async (o) => {
+          proxyHosts.push(o.host);
+          return { port: 3128 };
+        },
         controllerIp: async () => {
           ips.push("called");
           return "10.0.0.9";
@@ -581,6 +589,8 @@ describe("ecsSandbox（E1c，#497）", () => {
     const handle = await provider.create({ env: {} });
     const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
     expect(environmentOf(run, "HTTPS_PROXY")).toBe("http://10.0.0.9:3128");
+    // 代理绑的地址就是 controllerIp 取到的那个（#560）。 / The proxy binds exactly the address controllerIp returned (#560).
+    expect(proxyHosts).toEqual(["10.0.0.9"]);
     expect(ips).toEqual(["called"]);
     await handle.close();
   });
@@ -1730,9 +1740,18 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
     const host = REPO_URI.slice(0, REPO_URI.indexOf("/"));
     const rewritten = internalServices(svcs, host);
     const withSidecars = `sandpipe-${repoLabel(root).slice(0, 8)}-${servicesHash8(rewritten)}`;
+    const proxyHosts: string[] = [];
     const { factory, calls } = await makeFactory(
       {},
-      { sandbox: { ...auto(), proxyHost: "10.0.0.9" }, root, assetsDir: ASSETS, startProxy: async () => ({ port: 3128 }) },
+      {
+        sandbox: { ...auto(), proxyHost: "10.0.0.9" },
+        root,
+        assetsDir: ASSETS,
+        startProxy: async (o) => {
+          proxyHosts.push(o.host);
+          return { port: 3128 };
+        },
+      },
     );
     const handle = await factory({}, { networkMode: "internal", services: svcs }).create({ env: {} });
     const sidecarReg = calls
@@ -1745,6 +1764,8 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
       `${host}/ecr-public/docker/library/redis:7-alpine`,
     ]);
     expect(inputOf<RunTaskInput>(calls, "RunTaskCommand").taskDefinition).toBe(withSidecars);
+    // 代理绑的地址就是 proxyHost 给的（#560）。 / The proxy binds exactly the address proxyHost gave (#560).
+    expect(proxyHosts).toEqual(["10.0.0.9"]);
     await handle.close();
   });
 
