@@ -283,10 +283,12 @@ export interface ProjectProfile {
     hostEnvFiles?: string[];
     /**
      * 声明测试服务（S07a、#210 之一；ADR 0011）：postgres / redis，全部可选，形状见 ServicesConfig（src/services.ts）。
-     * 声明后由 sandpipe 起服务容器、每张票一个租户（S07b 起生效，本票只做解析）；配了自定义 sandbox 时报配置错误——服务要用仓库内的 provider。
+     * 声明后由 sandpipe 起服务容器、每张票一个租户（S07b 起生效）；配了自定义 sandbox 时报配置错误——服务要用仓库内的 provider。
+     * 带 ecs 标记的自定义沙箱（ECS）例外（#543，ADR 0011 的 ECS 例外）：服务改为同任务辅助容器、共享 localhost，每票一套、不建租户。
      * Declares test services (S07a, part of #210; ADR 0011): postgres / redis, all optional, shaped like ServicesConfig (src/services.ts).
-     * Once declared, sandpipe starts the service containers with one tenant per ticket (in effect from S07b; this ticket only parses);
-     * a custom sandbox alongside is a config error — services require the in-repo provider.
+     * Once declared, sandpipe starts the service containers with one tenant per ticket (from S07b); a custom sandbox alongside is a
+     * config error — services require the in-repo provider. A custom sandbox carrying the ecs marker (ECS) is the exception
+     * (#543, ADR 0011's ECS exception): services become same-task sidecars on shared localhost, one set per ticket, no tenants.
      */
     services?: ServicesConfig;
   };
@@ -595,6 +597,18 @@ function defaultSandbox(policy: ResolvedRunPolicy, hasServices: boolean): (env: 
 
 export function resolveProject(p: ProjectProfile): Project {
   const runPolicy = resolveRunPolicy(p.runPolicy);
+  // 带 ecs 标记的自定义沙箱（#515）：包一层把 runPolicy.timeouts.commandS 注入工厂的第二个可选参数——时长只在
+  // runPolicy 配一处，用户不用在 ecsSandbox(opts) 里再写一遍；Object.assign 把工厂自有的 ecs / reapOrphans 属性
+  // 带过去，ecsInfoOf 的鸭子判断照常可用。标记判断内联做（ecs.ts 已从本模块导入 configDir，值导入它就循环了），
+  // ecsMarked 在 isolation 的 resolveServices（ECS 下声明服务放行，#543）和这里两处共用。
+  // 不带标记的自定义沙箱原样透传：第二个参数只有 ecsSandbox 的工厂认识。
+  // A custom sandbox carrying the ecs marker (#515): wrap it to inject runPolicy.timeouts.commandS as the factory's
+  // second, optional argument — the limit is configured once in runPolicy, not again in ecsSandbox(opts); Object.assign
+  // carries the factory's own ecs / reapOrphans properties over, so ecsInfoOf's duck check keeps working. The marker is
+  // checked inline (ecs.ts already imports configDir from this module; a value import back would be circular); ecsMarked
+  // is shared by resolveServices for isolation (services are allowed under ECS, #543) and here. A custom
+  // sandbox without the marker passes through verbatim: only ecsSandbox's factory knows the second argument.
+  const ecsMarked = p.sandbox !== undefined && (p.sandbox as { ecs?: unknown }).ecs !== undefined;
   // 没声明 services 时原样透传（同一个对象引用，不多出 services 键）；已经判过 undefined，断言成解析后的类型是校验过的。
   // 先算出来：沙箱要不要接服务网络按解析后的服务判断（hasDeclaredServices），和 main 起不起服务容器同一个条件。
   // Unset services passes through verbatim (the same object reference, no extra services key); undefined has been checked, so the assertion to the resolved type is guarded.
@@ -602,18 +616,9 @@ export function resolveProject(p: ProjectProfile): Project {
   const isolation: Project["isolation"] =
     p.isolation.services === undefined
       ? (p.isolation as Project["isolation"])
-      : { ...p.isolation, services: resolveServices(p.isolation.services, p.sandbox !== undefined) };
-  // 带 ecs 标记的自定义沙箱（#515）：包一层把 runPolicy.timeouts.commandS 注入工厂的第二个可选参数——时长只在
-  // runPolicy 配一处，用户不用在 ecsSandbox(opts) 里再写一遍；Object.assign 把工厂自有的 ecs / reapOrphans 属性
-  // 带过去，ecsInfoOf 的鸭子判断照常可用。标记判断内联做（ecs.ts 已从本模块导入 configDir，值导入它就循环了）。
-  // 不带标记的自定义沙箱原样透传：第二个参数只有 ecsSandbox 的工厂认识。
-  // A custom sandbox carrying the ecs marker (#515): wrap it to inject runPolicy.timeouts.commandS as the factory's
-  // second, optional argument — the limit is configured once in runPolicy, not again in ecsSandbox(opts); Object.assign
-  // carries the factory's own ecs / reapOrphans properties over, so ecsInfoOf's duck check keeps working. The marker is
-  // checked inline (ecs.ts already imports configDir from this module; a value import back would be circular). A custom
-  // sandbox without the marker passes through verbatim: only ecsSandbox's factory knows the second argument.
+      : { ...p.isolation, services: resolveServices(p.isolation.services, { custom: p.sandbox !== undefined, ecs: ecsMarked }) };
   const sandbox =
-    p.sandbox !== undefined && (p.sandbox as { ecs?: unknown }).ecs !== undefined
+    ecsMarked
       ? Object.assign(
           (env: Record<string, string>) =>
             (p.sandbox as (env: Record<string, string>, limits?: EcsExecLimits) => SandboxProvider)(env, {

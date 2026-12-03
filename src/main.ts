@@ -110,7 +110,7 @@ import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand,
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
-import { reachScript, SERVICE_PORTS } from "./services.ts";
+import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
@@ -175,11 +175,13 @@ const artifactMirror = s3Config ? s3Mirror(process.cwd(), s3Config) : undefined;
 // (the cli's crashed notification takes only formatBlocking's first line).
 const blockingRunPolicy = blockingCapabilities(
   project.runPolicy,
-  // #510：带 ecs 标记的沙箱（ECS）按任务定义判 cpus / memoryMb；声明的服务名进 isolation.services 一项（现在
-  // ECS 配了服务在加载配置时就报错，ADR 0011，这条到不了 enforce——#500 接上辅助容器后放开）。
+  // #510：带 ecs 标记的沙箱（ECS）按任务定义判 cpus / memoryMb；声明的服务名进 isolation.services 一项（配置加载
+  // 已对 ECS 放行，#543、ADR 0011 的 ECS 例外；辅助容器到 #544 才接进任务定义，在那之前这条照旧判 unsupported、
+  // enforce 下拒绝启动）。
   // #510: a sandbox carrying the ecs marker (ECS) judges cpus / memoryMb against the task definition; declared
-  // service names go into the isolation.services row (services with ECS error out at config load today, ADR 0011,
-  // so this never reaches enforce — to be lifted once #500 wires the sidecars).
+  // service names go into the isolation.services row (config load allows them under ECS since #543, ADR 0011's
+  // ECS exception; the sidecars reach the task definition only in #544, so until then this stays unsupported and
+  // enforce refuses to start).
   checkCapabilities(project.runPolicy, {
     customSandbox: project.customSandbox,
     agentIdleTimeoutS: project.agentIdleTimeoutS,
@@ -403,14 +405,27 @@ async function runAgent<T extends AgentRun>(
  * 这张票进沙箱的测试环境（S07c、ADR 0011）：声明了服务时先建每票租户（名字以 runId 作票号），连接串并进 env；项目
  * isolation.env 写的值后并进去、优先——项目可以覆盖连接串。没声明服务时 env 和租户都和以前完全一样。
  * 租户名由调用方写进交付状态（build 写；main 兜底检查不写），密码已在 createTenants 里登记脱敏。
+ * ECS 沙箱例外（#543，ADR 0011 的 ECS 例外）：不起宿主机容器、不建租户，连接串来自 ecsServiceEnv（同任务辅助容器的
+ * localhost；postgres trust 认证无密码），项目 isolation.env 同样最后合并、能覆盖。
  * This ticket's test env for the sandbox (S07c, ADR 0011): with services declared, the per-ticket tenants are created first (runId
  * doubling as the issue in the tenant name) and their connection strings merge into env; the project's isolation.env values merge last
  * and win, so a project can override. Without services, both env and tenants are exactly as before. The caller records tenant names
  * in the delivery state (build does; the main fallback check doesn't), and the passwords are already registered for redaction.
+ * The ECS sandbox is the exception (#543, ADR 0011's ECS exception): no host containers, no tenants — the connection strings come
+ * from ecsServiceEnv (same-task sidecars over localhost; postgres on trust auth with no password), with the project's
+ * isolation.env still merging last and winning.
  */
 async function testEnv(runId: string): Promise<{ env: Record<string, string>; tenants: Tenant[] }> {
   const projectEnv = project.isolation.env(runId);
   const services = project.isolation.services;
+  // ECS 分支在早退之前：宿主机一套（runningServices）在 ECS 下不存在，但连接串要照给。辅助容器本身在 #544 接进
+  // 任务定义；接上之前这里给的 localhost 端口在任务里没人听，门槛会连不上（两票之间的预期窗口）。
+  // The ECS branch sits before the early return: the host-side set (runningServices) never exists under ECS, yet the
+  // connection strings must still be handed out. The sidecars themselves land in the task definition in #544; until then
+  // nothing inside the task listens on these localhost ports and the gate can't connect (the expected window between the two tickets).
+  if (ecsInfoOf(project.sandbox) && hasDeclaredServices(services)) {
+    return { env: { ...ecsServiceEnv(services), ...projectEnv }, tenants: [] };
+  }
   if (!runningServices || !hasDeclaredServices(services)) return { env: projectEnv, tenants: [] };
   const tenants = await createTenants(execStdin, runningServices, services, {
     repo: process.cwd(), issue: runId, now: new Date(),
@@ -4586,14 +4601,18 @@ if (!project.customSandbox) {
 // 共享服务容器（S07b、#315、ADR 0011）：声明 isolation.services 时启动起一套共享容器（网络、label、就绪检查、管理员初始化都在
 // ensureServices 里），起好就 trackContainer 登记，进程退出时统一 podman rm -f。internal 模式接出口网络；default 模式建
 // sandpipe-svc-* 普通网络，沙箱也改接它——profile.ts 给 limitedPodman 的名字同用 process.cwd() 算，两边必须一致。失败直接抛，顶层退出码就是 1。
+// ECS 沙箱例外（#543，ADR 0011 的 ECS 例外）：宿主机不起共享容器，服务是同任务辅助容器；runningServices 保持 undefined，
+// 租户创建 / 删除和沙箱内可达检查（都挂在它上面）随之自动跳过。
 // Shared service containers (S07b, #315, ADR 0011): with isolation.services declared, one shared set is started at startup (network,
 // labels, readiness and admin init all live in ensureServices); each container is registered with trackContainer right after creation and
 // removed with podman rm -f on process exit. Internal mode joins the egress network; default mode creates the plain sandpipe-svc-* network,
 // which the sandbox joins too — profile.ts derives limitedPodman's name from process.cwd() as well, the two must agree. A failure throws: the top level turns it into exit code 1.
+// The ECS sandbox is the exception (#543, ADR 0011's ECS exception): no shared containers on the host — services are same-task
+// sidecars; runningServices stays undefined, so tenant create / drop and the in-sandbox reachability check (both hung off it) skip themselves.
 let runningServices: RunningServices | undefined; // 留给 S07c（每票租户）：连接串和管理员密码从这里取 / Kept for S07c (per-ticket tenants): connection strings and admin passwords are read from here
 {
   const services = project.isolation.services;
-  if (hasDeclaredServices(services)) {
+  if (hasDeclaredServices(services) && !ecsInfoOf(project.sandbox)) {
     runningServices = await ensureServices(podmanRun, {
       hostRepoPath: process.cwd(),
       services,

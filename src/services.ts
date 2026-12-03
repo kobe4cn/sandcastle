@@ -48,18 +48,21 @@ export type TenantNameInput = { repo: string; issue: string; now: Date; rand: st
 
 /**
  * 校验并解析 isolation.services：填默认值；未知字段、非法 mode、空 image / envKey / prefixKey 报带字段路径的配置错误
- * （写法照 profile.ts 的 resolveAgentApp）。配了自定义 sandbox 又声明服务也报错：服务要用仓库内的 provider（ADR 0011）。
+ * （写法照 profile.ts 的 resolveAgentApp）。配了自定义 sandbox 又声明服务也报错：服务要用仓库内的 provider（ADR 0011）；
+ * 带 ECS 标记的自定义沙箱例外（#543，ADR 0011 的 ECS 例外）——服务改为同任务辅助容器，照常解析。
  * 没声明（undefined）时返回空对象，resolveProject 不往 isolation 上加 services 键。
  * Validates and resolves isolation.services: fills defaults; unknown fields, a bad mode, empty image / envKey / prefixKey throw config
  * errors naming the field path (mirroring resolveAgentApp in profile.ts). Declaring services together with a custom sandbox also throws:
- * services require the in-repo provider (ADR 0011). When unset, returns an empty object and resolveProject adds no services key.
+ * services require the in-repo provider (ADR 0011) — except a custom sandbox carrying the ECS marker (#543, ADR 0011's ECS
+ * exception), where services become same-task sidecars and resolve as usual. When unset, returns an empty object and
+ * resolveProject adds no services key.
  */
-export function resolveServices(raw: unknown, customSandbox: boolean): ResolvedServices {
+export function resolveServices(raw: unknown, sandbox: { custom: boolean; ecs: boolean }): ResolvedServices {
   if (raw === undefined) return {};
   const bad = (message: string): never => {
     throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
   };
-  if (customSandbox) {
+  if (sandbox.custom && !sandbox.ecs) {
     bad(t("isolation.services 声明了服务，但配置了自己的 sandbox：服务要用仓库内的 provider（ADR 0011）", "isolation.services declares services while a custom sandbox is configured: services require the in-repo provider (ADR 0011)"));
   }
   // 未知键检查照 resolveRunPolicy（sandbox/policy.ts）的 onlyKeys 抄写，不 import 它：本模块不依赖 src/sandbox/。
@@ -236,6 +239,27 @@ export function tenantEnv(kind: ServiceKind, cfg: { envKey: string; prefixKey?: 
 
 /** 服务在沙箱网络里的端口：连接串（tenantEnv）和可达检查（reachScript）用同一个值，写死不进配置。 / Each service's port on the sandbox network: connection strings (tenantEnv) and the reachability check (reachScript) share one value; hardcoded, not configurable. */
 export const SERVICE_PORTS: Record<ServiceKind, number> = { postgres: 5432, redis: 6379 };
+
+/**
+ * ECS 沙箱下声明服务时进沙箱的环境变量（#543，ADR 0011 的 ECS 例外）：服务是同一任务里的辅助容器，和执行容器共享
+ * localhost（Fargate 同任务的容器共用一个网络命名空间），端口用 SERVICE_PORTS。postgres 按 #500 决定 2A 走 trust 认证、
+ * 无密码——只覆盖同任务 localhost，不产生凭据；redis 无 ACL，键前缀固定 `sp:`（同一任务一套，不按票区分）。没声明的服务
+ * 不出键，一个都没声明返回空对象。
+ * The env passed into the sandbox when services are declared under the ECS sandbox (#543, ADR 0011's ECS exception): the services
+ * are sidecar containers in the same task, sharing localhost with the exec container (containers of one Fargate task share a
+ * network namespace), ports from SERVICE_PORTS. postgres follows #500 decision 2A with trust auth and no password — it covers
+ * same-task localhost only, so no credentials exist; redis has no ACL, and the key prefix is the fixed `sp:` (one set per task,
+ * not per ticket). Undeclared services contribute no keys; with none declared this returns an empty object.
+ */
+export function ecsServiceEnv(services: ResolvedServices): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (services.postgres) env[services.postgres.envKey] = `postgres://postgres@localhost:${SERVICE_PORTS.postgres}/postgres`;
+  if (services.redis) {
+    env[services.redis.envKey] = `redis://localhost:${SERVICE_PORTS.redis}`;
+    env[services.redis.prefixKey] = "sp:";
+  }
+  return env;
+}
 
 /** 租户 / 管理员密码：18 字节 base64url，24 个 URL 安全字符（ADR 0011：只在内存里，不落盘）。 / Tenant / admin password: 18 bytes as base64url — 24 URL-safe characters (ADR 0011: memory only, never on disk). */
 export function newPassword(): string {

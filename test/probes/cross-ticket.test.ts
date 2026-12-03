@@ -26,7 +26,7 @@ describe.skipIf(!probesEnabled)("隔离探针：跨票文件与跨票数据库",
     repo = tempRepoWithTickets([TICKET_A, TICKET_B]);
     // 服务与租户按生产口径起（resolveServices 默认镜像 + ensureServices/createTenants），
     // 沙箱按票 A 的实际配置开（mounts minimal + 服务网络 + 票 A 的租户环境变量，见 helpers.openBox）。
-    const services = resolveServices({ postgres: {}, redis: {} }, false);
+    const services = resolveServices({ postgres: {}, redis: {} }, { custom: false, ecs: false });
     running = await ensureServices(podmanRun, { hostRepoPath: repo.root, services, networkMode: "default", onCreated: trackContainer });
     tenantsA = await createTenants(execStdin, running, services, { repo: repo.root, issue: TICKET_A, now: new Date(), podman: podmanRun, onCreated: trackContainer });
     tenantsB = await createTenants(execStdin, running, services, { repo: repo.root, issue: TICKET_B, now: new Date(), podman: podmanRun, onCreated: trackContainer });

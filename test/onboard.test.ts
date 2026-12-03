@@ -642,7 +642,7 @@ describe("internalNetworkHint", () => {
       ]),
     );
     expect(hint.length).toBeGreaterThan(0);
-    expect(resolveServices(snippetOf(hint), false)).toEqual({
+    expect(resolveServices(snippetOf(hint), { custom: false, ecs: false })).toEqual({
       postgres: { image: "docker.io/library/postgres:17-alpine", mode: "perTicket", envKey: "DATABASE_URL" },
       redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
     });

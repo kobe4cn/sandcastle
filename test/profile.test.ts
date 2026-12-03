@@ -205,6 +205,20 @@ describe("resolveProject", () => {
     expect(() => resolveProject(bad as unknown as ProjectProfile)).toThrow("sandbox");
   });
 
+  it("isolation.services 配了带 ecs 标记的自定义 sandbox（#543）：不抛，services 照常带默认值", () => {
+    // 形状照 ecsSandbox 返回的工厂：函数本体加自有的 ecs 属性（ecsInfoOf 的鸭子判断认的就是它）。
+    // Shaped like the factory ecsSandbox returns: the function plus its own ecs property (what ecsInfoOf's duck check looks for).
+    const ecsFactory = Object.assign(() => ({ tag: "ecs" }), { ecs: {} });
+    const p = resolveProject({
+      ...minimal,
+      sandbox: ecsFactory,
+      isolation: { env: (id: string) => ({ RUN: id }), services: { postgres: {} } },
+    } as unknown as ProjectProfile);
+    expect(p.isolation.services).toEqual({
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+    });
+  });
+
   it("isolation.services 声明后 sandbox 走 limitedPodman 并接服务网络；internal 不给 serviceNetwork；没声明照旧用上游", () => {
     limitedPodmanMock.mockClear();
     const withServices = resolveProject({ ...minimal, isolation: { env: (id) => ({ RUN: id }), services: { postgres: {} } } });
