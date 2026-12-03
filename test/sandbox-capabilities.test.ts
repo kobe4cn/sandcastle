@@ -84,7 +84,7 @@ describe("checkCapabilities", () => {
       ["mounts.mode", "minimal", "unverified"],
       ["network.mode", "internal", "unverified"],
       ["credentials.allow", "review", "unverified"],
-      ["isolation.services", "postgres", "unsupported"], // 辅助容器是 #500。 / sidecar containers are #500.
+      ["isolation.services", "postgres", "implemented"], // 同任务辅助容器（#544，ADR 0011 的 ECS 例外）。 / same-task sidecars (#544, ADR 0011's ECS exception).
     ];
     const reports = checkCapabilities(policy, ecs);
     for (const [key, value, status] of expected) {
@@ -183,16 +183,11 @@ describe("blockingCapabilities", () => {
     ]);
   });
 
-  it("ECS 下配了测试服务：enforce 的阻断文案含 isolation.services = postgres：不支持（#510）", () => {
+  it("ECS 下配了测试服务：isolation.services 算 implemented（#544），enforce 不再阻断它（#510）", () => {
     const policy = resolveRunPolicy({ mode: "enforce" });
-    const blocking = blockingCapabilities(policy, checkCapabilities(policy, ecs));
-    expect(formatBlocking(blocking)).toContain("isolation.services = postgres：不支持");
-    setTermLanguage("en", {});
-    try {
-      expect(formatBlocking(blocking)).toContain("isolation.services = postgres: unsupported");
-    } finally {
-      setTermLanguage("zh", {});
-    }
+    const reports = checkCapabilities(policy, ecs);
+    expect(reports).toContainEqual({ key: "isolation.services", value: "postgres", status: "implemented" });
+    expect(blockingCapabilities(policy, reports).some((r) => r.key === "isolation.services")).toBe(false);
   });
 
   it("enforce 什么都不配不阻断（timeouts.idle 是 implemented）", () => {

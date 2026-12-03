@@ -23,7 +23,8 @@ import {
   type RunTaskInput,
   type StopTaskInput,
 } from "../src/sandbox/ecs.ts";
-import { derivedContainerfile, imageTag, type Exec } from "../src/sandbox/ecs-image.ts";
+import { derivedContainerfile, imageTag, servicesHash8, type Exec } from "../src/sandbox/ecs-image.ts";
+import type { ResolvedServices } from "../src/services.ts";
 import { repoLabel } from "../src/sandbox/daytona.ts";
 import { resourceLimitLine, spotReclaimedLine } from "../src/lifecycle.ts";
 import { adoptCheckpoint } from "../src/ticket-branch.ts";
@@ -209,7 +210,7 @@ type Handle = {
   copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
   close(): Promise<void>;
 };
-type Factory = (env: Record<string, string>, limits?: { commandS?: number }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
+type Factory = (env: Record<string, string>, limits?: { commandS?: number; services?: ResolvedServices }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
 
 // 挑某条命令的入参，没调过就报错。 / Picks a command's input; errors when it was never called.
 function inputOf<T>(calls: Call[], name: string): T {
@@ -1507,6 +1508,37 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
     const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
     expect(run.taskDefinition).toBe(family);
     expect(run.overrides?.containerOverrides?.[0]?.name).toBe("sandbox");
+  });
+
+  it("limits 声明服务时 create 才注册带哈希的族、两次 create 只注册一次（memo 工厂级共享）、RunTask 都用带哈希族（#544）", async () => {
+    const root = autoRoot();
+    // 声明两个服务（镜像用 resolveServices 的默认值），期望的族名带服务哈希后缀。
+    // Two services declared (resolveServices's default images); the expected family carries the services-hash suffix.
+    const svcs: ResolvedServices = {
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+      redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+    };
+    const base = `sandpipe-${repoLabel(root).slice(0, 8)}`;
+    const withSidecars = `${base}-${servicesHash8(svcs)}`;
+    const { factory, calls } = await makeFactory({}, { sandbox: auto(), root, assetsDir: ASSETS });
+    // 工厂期照旧只注册 / 复用一次不带哈希的基础族（decided 评论 1 选项 A），带哈希的族此时还不存在。
+    // The factory still registers / reuses just the hashless base family (decided comment 1, option A); no hashed family exists yet.
+    expect(calls.filter((c) => c.name === "RegisterTaskDefinitionCommand")).toHaveLength(1);
+    expect(inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand").family).toBe(base);
+
+    const first = await factory({}, { services: svcs }).create({ env: {} });
+    await first.close();
+    const second = await factory({}, { services: svcs }).create({ env: {} });
+    await second.close();
+
+    // 基础族 + 带哈希的族各注册一次：第二个 provider（另一张票）命中工厂级 memo，不再注册。
+    // The base and the sidecar family register once each: the second provider (another ticket) hits the factory-level memo.
+    const registrations = calls.filter((c) => c.name === "RegisterTaskDefinitionCommand");
+    expect(registrations).toHaveLength(2);
+    expect((registrations[1]!.input as Record<string, unknown>).family).toBe(withSidecars);
+    const runs = calls.filter((c) => c.name === "RunTaskCommand");
+    expect(runs).toHaveLength(2);
+    for (const r of runs) expect((r.input as RunTaskInput).taskDefinition).toBe(withSidecars);
   });
 
   it("ECR 已有这个标签：不取令牌也不碰引擎，但任务定义照常确保", async () => {

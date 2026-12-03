@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ECS 沙箱 E3a-2：任务定义按 `isolation.services` 加辅助容器（#544，接 #543；#500 决定 5A、6）：声明了 postgres / redis 时，自动注册的任务定义里每个服务一个同任务辅助容器（`essential`、带健康检查——postgres `pg_isready`、redis `redis-cli ping`，与 `waitReady` 同命令；postgres 环境变量 `POSTGRES_HOST_AUTH_METHOD=trust`，redis 关持久化），主容器 `dependsOn` 各辅助容器 `HEALTHY`；族名带服务哈希后缀（`sandpipe-<repo8>-<服务哈希8>`，`src/sandbox/ecs-image.ts` 新导出 `servicesHash8`），第一次 `create` 才注册、按哈希 memo（同一进程同一服务配置只注册一次，失败清缓存重试），没配服务时族名与注册入参与之前一字不变。`src/profile.ts` 的 `resolveProject` 把解析后的 `isolation.services` 注入 `ecsSandbox` 工厂的 limits；用户自己给了 `taskDefinition` 又配服务时在配置阶段报中英文错误（辅助容器注入不进用户自己的任务定义，二选一）。能力档位里 ECS 下 `isolation.services` 改判已实施（`src/sandbox/capabilities.ts`），enforce 不再拦。注意辅助容器镜像（docker.io 的 postgres / redis）要从公网拉取：无 NAT 又不给任务公网 IP 的私有子网会拉不下来（`assignPublicIp` 默认 ENABLED）（closes #544）。
+
 - ECS 沙箱下允许声明 `isolation.services`（#543，ADR 0011 的 ECS 例外）：`src/services.ts` 的 `resolveServices` 第二参数改为 `{ custom, ecs }`，带 `ecs` 标记的自定义沙箱（`ecsSandbox`）声明服务不再报配置错误（不带标记的照旧报）；宿主机不再起共享服务容器、不建每票租户、不做沙箱内可达检查（`src/main.ts`），测试环境变量改用同任务辅助容器的 localhost 连接串（`src/services.ts` 新增 `ecsServiceEnv`：postgres 按 #500 决定 2A 走 trust 认证无密码，redis 连接串加固定前缀 `sp:`）。辅助容器接进任务定义在 #544；在那之前 capabilities / doctor 仍判 unsupported，enforce 下拒绝启动（closes #543）。
 
 - ECS 沙箱：checkpoint 的宿主机 fetch 关掉自动 maintenance，close 之后不再有后台 git 写宿主机仓库（#542，#532 之后 #516 用例的 ENOTEMPTY 偶发失败仍出现）：fetch 结束会自动起 `git maintenance run --auto`，新 git（2.47 起 `maintenance.autoDetach` 默认 true）把它 detach 到后台——#532 等完在跑的那一拍、close 也返回后它还活着，还在写宿主机 `.git/objects`，上游收尾 `rmSync` 撞 `ENOTEMPTY`。`src/sandbox/ecs.ts` 的 checkpoint fetch 显式加 `--no-auto-maintenance` 并 `-c maintenance.auto=false -c gc.auto=0`（后者兜住不认旗标的旧版本），不再起这个后台进程（closes #542）。
