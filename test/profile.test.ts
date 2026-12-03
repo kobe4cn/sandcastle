@@ -388,6 +388,25 @@ describe("resolveProject", () => {
     void plain.sandbox({ B: "2" }, { issue: "7" });
     expect(calls[1]).toEqual({ env: { B: "2" }, limits: { commandS: 42, issue: "7" } });
   });
+
+  it("runPolicy.timeouts.ticketS 注入 limits（作执行服务空闲兜底寿命），未配时为 undefined（#570）", () => {
+    const calls: { env: Record<string, string>; limits?: { ticketS?: number; commandS?: number } }[] = [];
+    const ecsFactory = Object.assign(
+      (env: Record<string, string>, limits?: { ticketS?: number; commandS?: number }) => {
+        calls.push({ env, limits });
+        return { name: "fake-ecs", env };
+      },
+      { ecs: { stack: "staging" } },
+    );
+    const project = resolveProject({ ...minimal, sandbox: ecsFactory, runPolicy: { timeouts: { commandS: 42, ticketS: 120 } } });
+    void project.sandbox({ A: "1" }, { issue: "570" });
+    expect(calls).toEqual([{ env: { A: "1" }, limits: { commandS: 42, ticketS: 120, issue: "570" } }]);
+    // 没配 ticketS 时是 undefined（toEqual 忽略值为 undefined 的键），工厂侧落到默认的 3600 秒。
+    // Without ticketS configured it is undefined (toEqual ignores undefined-valued keys); the factory falls back to the 3600 s default.
+    const plain = resolveProject({ ...minimal, sandbox: ecsFactory, runPolicy: { timeouts: { commandS: 42 } } });
+    void plain.sandbox({ B: "2" });
+    expect(calls[1]).toEqual({ env: { B: "2" }, limits: { commandS: 42 } });
+  });
 });
 
 describe("loadProject", () => {
