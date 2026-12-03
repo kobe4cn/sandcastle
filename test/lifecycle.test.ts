@@ -458,6 +458,20 @@ describe("门槛基础设施故障", () => {
     expect(e.message).toBe("gate infra: Cannot connect to Podman");
     expect(e).toBeInstanceOf(Error);
   });
+  it("podmanBacked=false（自定义 sandbox，门槛不经 podman）：退出码 1 / 125 / 255 / 137、stderr 连接行、podman ENOENT 都不算，且一次不探测 podman（#569）", () => {
+    let called = false;
+    const run = (): TryResult => ((called = true), { ok: false, out: "spawnSync podman ENOENT" });
+    const stderr = "Error: ssh: handshake failed: read tcp 127.0.0.1:1->127.0.0.1:2: read: connection reset by peer\n";
+    for (const exitCode of [1, 125, 255, 137]) {
+      expect(isGateInfraFailure(exitCode, stderr, run, false)).toBeNull();
+    }
+    expect(called).toBe(false);
+  });
+  it("podmanBacked 显式传 true 与不传结果一致", () => {
+    expect(isGateInfraFailure(125, "", podmanUp, true)).toContain("125");
+    expect(isGateInfraFailure(137, "", podmanDown, true)).toBe("Cannot connect to Podman. Please verify your connection");
+    expect(isGateInfraFailure(137, "", podmanUp, true)).toBeNull();
+  });
 });
 
 describe("waitForPodman", () => {
