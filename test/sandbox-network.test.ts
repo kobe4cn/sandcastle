@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { allowList, BASE_ALLOW, egressNames, EGRESS_NETWORK, ensureEgress, extraHosts, hostOf, networkScope, PROXY_PORT, PROXY_SOURCE, proxyEnv, proxyRunArgs, resetEgressForTest, startHostProxy } from "../src/sandbox/network.ts";
 import { runArgs } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -51,6 +51,9 @@ describe("代理容器参数", () => {
     expect(args.join(" ")).toContain(`--network ${EGRESS_NETWORK} --network sandpipe-int-x`);
     expect(args.join(" ")).toContain("--user 1000:1000 --cap-drop all --security-opt no-new-privileges --read-only");
     expect(args).toContain("ALLOW=a.com,.b.com");
+    // 容器版代理不传 HOST（仍监听容器里的全部网卡，#560 只收窄宿主机版）。 / The container proxy passes no HOST
+    // (it still listens on every interface inside its container; #560 narrows only the host version).
+    expect(args.some((a) => a.startsWith("HOST="))).toBe(false);
     expect(args.slice(-4)).toEqual(["node", "sandcastle:repo", "-e", PROXY_SOURCE]);
   });
 
@@ -77,7 +80,7 @@ describe("PROXY_SOURCE（本机起一份）", () => {
   let proc: ChildProcess;
   const port = 39000 + Math.floor(Math.random() * 1000);
   beforeAll(async () => {
-    proc = spawn(process.execPath, ["-e", PROXY_SOURCE], { env: { ...process.env, ALLOW: "api.example.com,.allowed.test", PORT: String(port) }, stdio: ["ignore", "pipe", "inherit"] });
+    proc = spawn(process.execPath, ["-e", PROXY_SOURCE], { env: { ...process.env, ALLOW: "api.example.com,.allowed.test", PORT: String(port), HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "inherit"] });
     await new Promise<void>((resolve) => proc.stdout!.on("data", (d: Buffer) => d.toString().includes("listening") && resolve()));
   });
   afterAll(() => proc.kill());
@@ -199,15 +202,18 @@ describe("startHostProxy（#556）", () => {
     return { calls, fn: fn as unknown as typeof import("node:child_process").spawn };
   };
 
-  it("等 stdout 打出 listening 才返回；ALLOW 是项目白名单、PORT 是 PROXY_PORT，脚本经 node -e 传入", async () => {
+  it("等 stdout 打出 listening 才返回；ALLOW 是项目白名单、PORT 是 PROXY_PORT、HOST 是传入的地址（#560 只绑它），脚本经 node -e 传入", async () => {
     setTermLanguage("zh");
     const { calls, fn } = spawner(() => fakeChild({ listen: true }));
-    const r = await startHostProxy({ hostRepoPath: repo(), spawn: fn });
+    const r = await startHostProxy({ hostRepoPath: repo(), host: "10.0.0.9", spawn: fn });
     expect(r).toEqual({ port: 3128 });
     expect(calls).toHaveLength(1);
     expect(calls[0].file).toBe(process.execPath);
     expect(calls[0].args).toEqual(["-e", PROXY_SOURCE]);
     expect(calls[0].env.PORT).toBe(String(PROXY_PORT));
+    // HOST 进子进程环境变量，PROXY_SOURCE 的 listen 只绑这个地址（#560）。 / HOST rides into the child env and
+    // PROXY_SOURCE's listen binds only that address (#560).
+    expect(calls[0].env.HOST).toBe("10.0.0.9");
     expect(calls[0].env.ALLOW).toContain(".anthropic.com"); // BASE_ALLOW 照进白名单。 / BASE_ALLOW rides along.
     expect(calls[0].env.ALLOW).toContain("open.bigmodel.cn"); // models.json 的额外主机。 / the extra host from models.json.
   });
@@ -215,32 +221,96 @@ describe("startHostProxy（#556）", () => {
   it("同一进程只起一次；失败清掉缓存，下次重试", async () => {
     const first = spawner(() => fakeChild({ listen: true }));
     const root = repo();
-    const a = await startHostProxy({ hostRepoPath: root, spawn: first.fn });
+    const a = await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: first.fn });
     // 第二次给了会在被调时抛错的 spawn 也不该走到 spawn：命中缓存。 / The second call hands in a spawn that would
     // throw when called and still must not get there: the cache answers.
     const second = spawner(() => {
       throw new Error("second spawn must not happen");
     });
-    const b = await startHostProxy({ hostRepoPath: root, spawn: second.fn });
+    const b = await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: second.fn });
     expect(a).toBe(b);
     expect(first.calls).toHaveLength(1);
     expect(second.calls).toHaveLength(0);
     // 失败清缓存要换个干净的缓存起点。 / The cache-clear-on-failure part needs a fresh cache.
     resetEgressForTest();
     const failing = spawner(() => fakeChild({ exit: 1, stderr: "EADDRINUSE: 3128 被占用\n" }));
-    await expect(startHostProxy({ hostRepoPath: root, spawn: failing.fn })).rejects.toThrow("EADDRINUSE");
-    await expect(startHostProxy({ hostRepoPath: root, spawn: failing.fn })).rejects.toThrow("EADDRINUSE");
+    await expect(startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: failing.fn })).rejects.toThrow("EADDRINUSE");
+    await expect(startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: failing.fn })).rejects.toThrow("EADDRINUSE");
     expect(failing.calls).toHaveLength(2);
   });
 
   it("提前退出时报错带 stderr 末尾（中英）；error 事件同样报错", async () => {
     setTermLanguage("zh");
     const zh = spawner(() => fakeChild({ exit: 1, stderr: "x".repeat(500) + "EADDRINUSE\n" }));
-    await expect(startHostProxy({ hostRepoPath: repo(), spawn: zh.fn })).rejects.toThrow(/EADDRINUSE/);
+    await expect(startHostProxy({ hostRepoPath: repo(), host: "10.0.0.9", spawn: zh.fn })).rejects.toThrow(/EADDRINUSE/);
     setTermLanguage("en", {});
     const en = spawner(() => fakeChild({ exit: 1, stderr: "boom\n" }));
-    await expect(startHostProxy({ hostRepoPath: repo(), spawn: en.fn })).rejects.toThrow(/boom/);
+    await expect(startHostProxy({ hostRepoPath: repo(), host: "10.0.0.9", spawn: en.fn })).rejects.toThrow(/boom/);
     setTermLanguage("zh", {});
+  });
+
+  // ---- 就绪后子进程退出（#560）：清缓存、打中英告警，下次建沙箱重起。 ----
+  // ---- The child exiting after readiness (#560): the cache drops, a bilingual warning prints, the next creation restarts it. ----
+
+  it("就绪后子进程退出：清缓存、打告警，下次 startHostProxy 重新 spawn（中英告警带退出码）（#560）", async () => {
+    // spawner 每次返回新子进程并留引用，供手动 emit exit。 / The spawner hands out a fresh child each time and
+    // keeps the reference for a manual exit.
+    const children: ReturnType<typeof fakeChild>[] = [];
+    const { calls, fn } = spawner(() => {
+      const c = fakeChild({ listen: true });
+      children.push(c);
+      return c;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const root = repo();
+      setTermLanguage("zh");
+      await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: fn });
+      children[0]!.emit("exit", 1);
+      await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: fn });
+      expect(calls).toHaveLength(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("宿主机白名单代理子进程退出");
+      expect(String(warn.mock.calls[0]?.[0])).toContain("退出码 1");
+      expect(String(warn.mock.calls[0]?.[0])).toContain("下次建沙箱会重起代理");
+      // 英文告警。 / The English warning.
+      setTermLanguage("en", {});
+      children[1]!.emit("exit", 3);
+      await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: fn });
+      expect(calls).toHaveLength(3);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(String(warn.mock.calls[1]?.[0])).toContain("the host allow-list proxy child exited");
+      expect(String(warn.mock.calls[1]?.[0])).toContain("code 3");
+      expect(String(warn.mock.calls[1]?.[0])).toContain("restarts the proxy");
+    } finally {
+      warn.mockRestore();
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("旧子进程在新子进程就绪后才退出：不清新一轮的缓存，第三次调用不再 spawn（#560）", async () => {
+    const children: ReturnType<typeof fakeChild>[] = [];
+    const { calls, fn } = spawner(() => {
+      const c = fakeChild({ listen: true });
+      children.push(c);
+      return c;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const root = repo();
+      await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: fn });
+      // 第一轮退出清缓存，第二轮重起并就绪。 / The first round's exit drops the cache; the second starts and turns ready.
+      children[0]!.emit("exit", 1);
+      await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: fn });
+      // 此时当前子进程是 children[1]，旧子进程 children[0] 的迟到退出不能清掉它。 / The current child is now
+      // children[1]; the old child's (children[0]) late exit must not clear it.
+      children[0]!.emit("exit", 1);
+      await startHostProxy({ hostRepoPath: root, host: "10.0.0.9", spawn: fn });
+      expect(calls).toHaveLength(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
