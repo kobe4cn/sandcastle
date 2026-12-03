@@ -210,7 +210,7 @@ type Handle = {
   copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
   close(): Promise<void>;
 };
-type Factory = (env: Record<string, string>, limits?: { commandS?: number; services?: ResolvedServices }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
+type Factory = (env: Record<string, string>, limits?: { commandS?: number; services?: ResolvedServices; issue?: string }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
 
 // 挑某条命令的入参，没调过就报错。 / Picks a command's input; errors when it was never called.
 function inputOf<T>(calls: Call[], name: string): T {
@@ -484,6 +484,26 @@ describe("ecsSandbox（E1c，#497）", () => {
     const stop = inputOf<StopTaskInput>(calls, "StopTaskCommand");
     expect(stop.cluster).toBe(CLUSTER);
     expect(stop.task).toBe(ARN);
+  });
+
+  it("limits.issue 进 RunTask 的 sandpipe.issue 标签、repo / run 照旧；不进任务定义和容器环境变量（#545）", async () => {
+    const { factory, calls } = await makeFactory();
+    const provider = factory({}, { issue: "545" });
+    const handle = await provider.create({ env: {} });
+    const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
+    // 传了票号 tags 三条（没传时两条，上面的总览用例已覆盖）。
+    // With the issue number the tags count three (without it two, covered by the overview case above).
+    expect(run.tags).toEqual([
+      { key: "sandpipe.repo", value: repoLabel("/r/repo") },
+      { key: "sandpipe.run", value: runIdForTest() },
+      { key: "sandpipe.issue", value: "545" },
+    ]);
+    // 票号只进 tags：容器环境变量仍只有令牌 sha256（任务定义的注册不读 limits，族名只哈希服务、与票号无关）。
+    // The issue number only enters the tags: the container env still holds only the token sha256 (the task-definition
+    // registration reads no limits — the family hashes services, not the issue).
+    const environment = run.overrides?.containerOverrides?.[0]?.environment ?? [];
+    expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256"]);
+    await handle.close();
   });
 
   // 轮询等 pid 消失（或成僵尸）：≤2 秒内每 100 毫秒查一次 ps（ps 对不存在的 pid 退出非 0）。

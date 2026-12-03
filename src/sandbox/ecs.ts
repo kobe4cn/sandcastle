@@ -10,7 +10,8 @@
 //   Authorization 头；AWS 凭据走宿主机默认凭据链（EC2 实例角色），从不进任务环境。
 // - 环境：沙箱的环境变量不进 RunTask（请求会被 CloudTrail 原样记录、ecs:DescribeTasks 也读得到），留在控制进程闭包里、随每次 /exec
 //   请求体走带令牌的通道发给执行服务。
-// - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务。
+// - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务；
+//   limits.issue 给了再加一条 sandpipe.issue=<票号>（#545，供 `sandpipe preview` 按票号反查任务；票号只进 tags）。
 // - Spot 回收前的 checkpoint（E4b，#516）：会话中每 checkpointS 秒在任务里 git bundle 新提交、经 /file 拉回宿主机
 //   fetch 进旁路 ref refs/sandpipe/checkpoint/<票分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
 //   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。close 先停定时器、等在跑的那一拍结束
@@ -38,7 +39,8 @@
 // - Environment: the sandbox's env never enters RunTask (CloudTrail records the request verbatim and ecs:DescribeTasks can read it); it stays in the
 //   control process's closure and rides each /exec request body over the tokened channel to the exec service.
 // - Ownership and orphan reclaim: tasks carry sandpipe.repo (repo path hash) / sandpipe.run (this run's id) labels; reapOrphans stops this repo's tasks
-//   left by other runs.
+//   left by other runs; with limits.issue set one more sandpipe.issue=<number> tag rides along (#545, for `sandpipe preview` to look the task up by
+//   issue — the number only enters the tags).
 // - The pre-reclaim checkpoint (E4b, #516): every checkpointS seconds during a session the task's new commits are
 //   bundled with git bundle, pulled back over /file and fetched into the host's sidecar ref
 //   refs/sandpipe/checkpoint/<ticket branch> (exec channel only — credentials never enter the task, ADR 0012 / 0015);
@@ -113,6 +115,13 @@ export type EcsExecLimits = {
    * base family, decided comment 1 option A). Sidecar values never enter the RunTask overrides.
    */
   services?: ResolvedServices;
+  /**
+   * 票号（#545，E3a-3）：只进 RunTask 的 tags（sandpipe.issue=<票号>，供 `sandpipe preview` 按票号反查任务），不进任务定义、
+   * 不进容器环境变量。没有就是不打这条标签。
+   * The issue number (#545, E3a-3): only enters RunTask's tags (sandpipe.issue=<number>, for `sandpipe preview` to look the
+   * task up by issue), never the task definition or the container env. Without it no such tag.
+   */
+  issue?: string;
 };
 
 /**
@@ -579,6 +588,9 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             tags: [
               { key: "sandpipe.repo", value: repo },
               { key: "sandpipe.run", value: RUN_ID },
+              // 票号标签（#545）：limits.issue 给了才有，没给时 tags 与原来完全相同。
+              // The issue tag (#545): present only when limits.issue is; without it the tags stay exactly as before.
+              ...(limits?.issue ? [{ key: "sandpipe.issue", value: limits.issue }] : []),
             ],
           }),
         )) as { tasks?: { taskArn?: string }[]; failures?: { arn?: string; reason?: string }[] };

@@ -869,8 +869,17 @@ function gateCredentialHead(plain: Record<string, string>): { head: string; stdi
 // With agentApp configured, GH_TOKEN is cleared too (#188): an old token left in .env never enters the container, and the session's
 // App installation token comes from agentFor, per session. With the list configured (S05d2, #254), keys excluded by any phase
 // are cleared here too (credentialsToClear); sessions and gates get the allowed keys back over stdin, per phase.
-const sandboxFor = (env: Record<string, string>) =>
-  project.sandbox({ ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "" });
+const sandboxFor = (env: Record<string, string>, issue?: string) => {
+  const merged: Record<string, string> = {
+    ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "",
+  };
+  // 票号（#545）只在沙箱带 ECS 标记时作为第二参数传下去（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）：
+  // 用户自定义的非 ECS 工厂不认识第二参数，别的沙箱塞了也没人读。
+  // The issue number (#545) goes down as the second argument only when the sandbox carries the ECS marker (it feeds
+  // RunTask's sandpipe.issue tag, for `sandpipe preview` to look the task up): a user's custom non-ECS factory doesn't
+  // know the second argument, and nothing else reads it.
+  return ecsInfoOf(project.sandbox) && issue !== undefined ? project.sandbox(merged, { issue }) : project.sandbox(merged);
+};
 
 // ---------------------------------------------------------------------------
 // Host helpers
@@ -2057,7 +2066,8 @@ async function build(issue: Issue) {
     const creating = sandcastle.createSandbox({
       branch: issue.branch,
       baseBranch: BASE_REF,
-      sandbox: sandboxFor(env),
+      // 建沙箱时带上票号（#545）：ECS 任务打 sandpipe.issue 标签。 / The issue number rides the creation (#545): the ECS task gets the sandpipe.issue tag.
+      sandbox: sandboxFor(env, issue.id),
       copyToWorktree,
     });
     return guardSandbox(
@@ -2565,8 +2575,9 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, services: [...(local.services ?? []), ...tenants.map((tn) => tn.name)] });
     await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-    // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。 / The conflict-resolving rebase session is bound by the stage limit too (S03, #206).
-    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }), { stageS: TIMEOUTS.stageS });
+    // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。建沙箱带票号（#545），同 build 路径。
+    // The conflict-resolving rebase session is bound by the stage limit too (S03, #206). The creation carries the issue number (#545), same as the build path.
+    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env, issue.id), copyToWorktree }), { stageS: TIMEOUTS.stageS });
     opened = sandbox;
     await prepareSandbox(sandbox, issue.id, "rebase", ts);
     const behind = await sandbox.exec(`git merge-base --is-ancestor ${BASE_REF} HEAD`);

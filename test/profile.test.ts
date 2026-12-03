@@ -345,6 +345,25 @@ describe("resolveProject", () => {
     void untouched.sandbox({ B: "2" });
     expect(plainArgs).toEqual([[{ B: "2" }]]);
   });
+
+  it("包装层把第二参数的 issue 传给工厂，commandS / services 照旧；不传第二参数时 issue 为 undefined（#545）", () => {
+    const calls: { env: Record<string, string>; limits?: { commandS?: number; issue?: string } }[] = [];
+    const ecsFactory = Object.assign(
+      (env: Record<string, string>, limits?: { commandS?: number; issue?: string }) => {
+        calls.push({ env, limits });
+        return { name: "fake-ecs", env };
+      },
+      { ecs: { stack: "staging" } },
+    );
+    const project = resolveProject({ ...minimal, sandbox: ecsFactory, runPolicy: { timeouts: { commandS: 42 } } });
+    // 传了票号：limits 三样齐全，票号原样到达工厂。 / With the issue number: the limits carry all three, the issue arriving verbatim.
+    void project.sandbox({ A: "1" }, { issue: "7" });
+    expect(calls).toEqual([{ env: { A: "1" }, limits: { commandS: 42, issue: "7" } }]);
+    // 不传第二参数：issue 为 undefined（toEqual 忽略值为 undefined 的键，等价于只有 commandS）。
+    // Without the second argument issue is undefined (toEqual ignores undefined-valued keys, equivalent to commandS only).
+    void project.sandbox({ B: "2" });
+    expect(calls[1]).toEqual({ env: { B: "2" }, limits: { commandS: 42 } });
+  });
 });
 
 describe("loadProject", () => {
