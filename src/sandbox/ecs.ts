@@ -7,13 +7,16 @@
 //   resolveProject 报错（工厂的 ecs.customTaskDefinition 标记）。
 // - 执行通道：任务里的执行服务（assets/ecs-exec-server.mjs，#496），控制进程和任务同 VPC、只按 privateIPv4Address 访问，不用 ECS Exec。
 // - 令牌：每个任务一个 32 字节随机令牌，任务环境变量里只放它的 sha256（SANDPIPE_EXEC_TOKEN_SHA256），明文只在控制进程内存里、只进
-//   Authorization 头；AWS 凭据走宿主机默认凭据链（EC2 实例角色），从不进任务环境。
+//   Authorization 头，另存一份到仅本用户可读的文件（#553：${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/<任务 ID>，
+//   供同机同用户的 `sandpipe preview` 起应用；close 和孤儿回收时删，控制进程崩溃后留下的靠下次 reapOrphans 回收）；
+//   AWS 凭据走宿主机默认凭据链（EC2 实例角色），从不进任务环境。
 // - 环境：沙箱的环境变量不进 RunTask（请求会被 CloudTrail 原样记录、ecs:DescribeTasks 也读得到），留在控制进程闭包里、随每次 /exec
 //   请求体走带令牌的通道发给执行服务。
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务；
 //   limits.issue 给了再加一条 sandpipe.issue=<票号>（#545，供 `sandpipe preview` 按票号反查任务；票号只进 tags）。
 // - 预览反查（#546，E3a-4）：工厂挂 findPreviewTask（preview.ts 经 previewFinderOf 鸭子读）——按 sandpipe.repo + sandpipe.issue
-//   选出本仓库这张票的 RUNNING 任务、返回它的 privateIPv4Address，preview 从控制机直接探测端口、打印 http://<私有IP>:<端口>。
+//   选出本仓库这张票的 RUNNING 任务、返回它的 privateIPv4Address 和任务 ID，preview（#553）读令牌文件经执行服务后台起
+//   preview.command、从控制机直接探测端口、打印 http://<私有IP>:<端口>。
 // - Spot 回收前的 checkpoint（E4b，#516）：会话中每 checkpointS 秒在任务里 git bundle 新提交、经 /file 拉回宿主机
 //   fetch 进旁路 ref refs/sandpipe/checkpoint/<票分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
 //   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。close 先停定时器、等在跑的那一拍结束
@@ -43,16 +46,19 @@
 // - Exec channel: the in-task exec service (assets/ecs-exec-server.mjs, #496); the control process sits in the same VPC and only uses the
 //   privateIPv4Address, never ECS Exec.
 // - Token: a fresh 32-byte random token per task; only its sha256 (SANDPIPE_EXEC_TOKEN_SHA256) enters the task environment — the plaintext stays in
-//   control-process memory and only ever goes into the Authorization header; AWS credentials use the host's default credential chain (the EC2 instance
-//   role) and never enter the task.
+//   control-process memory and only ever goes into the Authorization header, plus one copy in a file only this user can read (#553:
+//   ${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/<task ID>, for a same-machine same-user `sandpipe preview` to start the app; removed on
+//   close and orphan reclaim, and files left by a crashed control process are reclaimed by the next reapOrphans); AWS credentials use the host's
+//   default credential chain (the EC2 instance role) and never enter the task.
 // - Environment: the sandbox's env never enters RunTask (CloudTrail records the request verbatim and ecs:DescribeTasks can read it); it stays in the
 //   control process's closure and rides each /exec request body over the tokened channel to the exec service.
 // - Ownership and orphan reclaim: tasks carry sandpipe.repo (repo path hash) / sandpipe.run (this run's id) labels; reapOrphans stops this repo's tasks
 //   left by other runs; with limits.issue set one more sandpipe.issue=<number> tag rides along (#545, for `sandpipe preview` to look the task up by
 //   issue — the number only enters the tags).
 // - The preview lookup (#546, E3a-4): the factory carries findPreviewTask (duck-read by preview.ts through previewFinderOf) — it picks the
-//   RUNNING task of this repository and issue by sandpipe.repo + sandpipe.issue and returns its privateIPv4Address; preview probes the port
-//   straight from the control machine and prints http://<private-IP>:<port>.
+//   RUNNING task of this repository and issue by sandpipe.repo + sandpipe.issue and returns its privateIPv4Address and task ID; preview (#553)
+//   reads the token file, starts preview.command in the background over the exec service, probes the port straight from the control machine
+//   and prints http://<private-IP>:<port>.
 // - The pre-reclaim checkpoint (E4b, #516): every checkpointS seconds during a session the task's new commits are
 //   bundled with git bundle, pulled back over /file and fetched into the host's sidecar ref
 //   refs/sandpipe/checkpoint/<ticket branch> (exec channel only — credentials never enter the task, ADR 0012 / 0015);
@@ -98,6 +104,9 @@ import { proxyEnv, startHostProxy, type NetworkMode } from "./network.ts";
 // hasDeclaredServices 是值导入（create 里判 limits.services）；sandbox/services.ts 不回导本模块，没有循环。
 // hasDeclaredServices is a value import (create judges limits.services); sandbox/services.ts imports nothing back here, so no cycle.
 import { hasDeclaredServices } from "./services.ts";
+// ecs-token-file.ts 只导入 node 内置模块和 ../term.ts，值导入不会成环（令牌落盘，#553）。
+// ecs-token-file.ts imports only node built-ins and ../term.ts, so the value import makes no cycle (the token file, #553).
+import { removeEcsToken, taskIdOf, writeEcsToken } from "./ecs-token-file.ts";
 import type { ResolvedServices } from "../services.ts";
 
 /**
@@ -170,11 +179,12 @@ export type EcsSandboxFactory = ((env: Record<string, string>, limits?: EcsExecL
   Pick<ReapingSandboxFactory, "reapOrphans"> & {
     ecs: EcsInfo;
     /**
-     * 按票号反查本仓库正在跑的任务（#546，E3a-4）：`sandpipe preview` 在 ECS 下用它拿任务私有 IP，不命中返回 undefined。
+     * 按票号反查本仓库正在跑的任务（#546，E3a-4）：`sandpipe preview` 在 ECS 下用它拿任务私有 IP 和任务 ID（#553，拼令牌
+     * 文件的路径），不命中返回 undefined。
      * Looks this repository's running task up by issue (#546, E3a-4): `sandpipe preview` uses it under ECS for the task's
-     * private IP; undefined when nothing matches.
+     * private IP and task ID (#553, for the token file's path); undefined when nothing matches.
      */
-    findPreviewTask: (issue: string) => Promise<{ ip: string } | undefined>;
+    findPreviewTask: (issue: string) => Promise<{ ip: string; taskId: string } | undefined>;
   };
 
 /**
@@ -200,12 +210,12 @@ export function ecsInfoOf(factory: unknown): EcsInfo | undefined {
  * unless the value is a function / object carrying the method (Podman / other custom providers). preview.ts can't
  * statically value-import this module (it would cycle with profile.ts), so it takes this function via a dynamic import.
  */
-export function previewFinderOf(factory: unknown): ((issue: string) => Promise<{ ip: string } | undefined>) | undefined {
+export function previewFinderOf(factory: unknown): ((issue: string) => Promise<{ ip: string; taskId: string } | undefined>) | undefined {
   // 与 ecsInfoOf 同一种载体判断：函数或对象都可能是工厂，其余不可能是。 / The same carrier check as ecsInfoOf: a
   // function or an object may be the factory; anything else can't be.
   if (typeof factory !== "function" && (typeof factory !== "object" || factory === null)) return undefined;
   const find = (factory as { findPreviewTask?: unknown }).findPreviewTask;
-  return typeof find === "function" ? (find as (issue: string) => Promise<{ ip: string } | undefined>) : undefined;
+  return typeof find === "function" ? (find as (issue: string) => Promise<{ ip: string; taskId: string } | undefined>) : undefined;
 }
 
 /** ECS API 的字符串数字（"2048"）转 number；空 / 非有限值留 undefined。 / An ECS API string number ("2048") to number; empty / non-finite stays undefined. */
@@ -392,6 +402,13 @@ export type EcsSandboxDeps = {
    * The control process's address for internal (#556), default local-ipv4 read over IMDSv2 (imdsLocalIpv4); tests inject a fake so 169.254.169.254 is never touched.
    */
   controllerIp?: () => Promise<string>;
+  /**
+   * 令牌文件的环境（#553）：`XDG_STATE_HOME` 从这里读，缺省 process.env；测试指到临时目录，免得写进真实的
+   * `~/.local/state`。
+   * The token-file env (#553): `XDG_STATE_HOME` reads from here, defaulting to process.env; tests point it at a temp
+   * dir so the real `~/.local/state` is never written.
+   */
+  stateEnv?: NodeJS.ProcessEnv;
 };
 
 type StackSummary = { Outputs?: { OutputKey?: string; OutputValue?: string }[] };
@@ -494,6 +511,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const checkpointMs = deps.checkpointMs ?? (o.checkpointS ?? 300) * 1000;
   const ckptCloseWaitMs = deps.ckptCloseWaitMs ?? 30_000;
   const workdir = deps.workdir ?? WORKTREE;
+  const stateEnv = deps.stateEnv ?? process.env;
   const root = deps.root ?? process.cwd();
   const repo = repoLabel(root);
   // 地址在拿到任务 IP 之后才解析（见 deps.endpoint）。 / The address resolves only after the task IP (see deps.endpoint).
@@ -687,9 +705,10 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
       name: "ecs",
       env,
       create: async ({ env: taskEnv }) => {
-        // 每个任务一个随机令牌；任务环境只放它的 sha256，明文只在下面的 auth 头里（ADR 0015「令牌」）。
+        // 每个任务一个随机令牌；任务环境只放它的 sha256，明文只在下面的 auth 头里，另存一份到仅本用户可读的文件（#553，ADR 0015「令牌」）。
         // 上游的 taskEnv 不进 RunTask（CloudTrail 会原样记录请求，ecs:DescribeTasks 也读得到），留在闭包里随每次 /exec 请求体发给执行服务。
-        // A fresh random token per task; the task env only gets its sha256 — the plaintext lives only in the auth header below (ADR 0015 "token").
+        // A fresh random token per task; the task env only gets its sha256 — the plaintext lives only in the auth header below plus one copy in a
+        // file only this user can read (#553, ADR 0015 "token").
         // The upstream taskEnv never enters RunTask (CloudTrail records the request verbatim and ecs:DescribeTasks can read it); it stays in this
         // closure and rides each /exec request body to the exec service instead.
         const token = randomBytes(32).toString("hex");
@@ -920,6 +939,22 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             () => undefined,
           );
           throw e;
+        }
+
+        // 令牌落盘（#553，方案 A）：就绪之后才写，失败的任务不留文件；close / reapOrphans 删。写失败只打一行中英警告、
+        // 不让 create 失败（decided 评论：令牌文件只给 `sandpipe preview` 用，是辅助功能；preview 那头会报明确的错）。
+        // The token hits the disk (#553, option A): written only after readiness so a failed task leaves no file; close /
+        // reapOrphans remove it. A failed write only logs one zh/en warning — create still succeeds (the decided comment:
+        // the file serves `sandpipe preview` only, an auxiliary, and preview's side reports a clear error).
+        try {
+          writeEcsToken(taskIdOf(taskArn), token, stateEnv);
+        } catch (e) {
+          console.warn(
+            t(
+              `ECS 令牌文件写不进（任务 ${taskArn}，${String(e).split("\n")[0]}）：sandpipe preview 将起不了 preview.command`,
+              `the ECS token file couldn't be written (task ${taskArn}, ${String(e).split("\n")[0]}): sandpipe preview won't be able to run preview.command`,
+            ),
+          );
         }
 
         // Spot 回收前的 checkpoint（E4b，#516）：会话中每隔 checkpointMs 在任务里取分支名和基点（首次取
@@ -1237,8 +1272,14 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
                 if (cap !== undefined) clearTimeout(cap);
               }
             }
-            // 不等 STOPPED：票已结束，任务自己收尾。 / No waiting for STOPPED: the ticket is done; the task winds down on its own.
-            await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: ticket finished" }));
+            // 不等 STOPPED：票已结束，任务自己收尾。令牌文件在 finally 里删：StopTask 抛错也删（#553），删不掉只警告。
+            // No waiting for STOPPED: the ticket is done; the task winds down on its own. The token file goes in a finally:
+            // it's removed even when StopTask throws (#553); a failed removal only warns.
+            try {
+              await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: ticket finished" }));
+            } finally {
+              removeEcsToken(taskIdOf(taskArn), stateEnv);
+            }
           },
         };
       },
@@ -1288,23 +1329,33 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         () => stopped++,
         () => undefined, // 停失败的不计数，照 daytona。 / Failed stops don't count, as in daytona.
       );
+      // 停完就清这个任务的令牌文件（#553，不论停成败）：控制进程崩溃后留下的文件就靠这里回收（只回收本仓库的任务）。
+      // The token file is cleared once the task is stopped (#553, whether the stop worked or not): files left by a crashed
+      // control process are reclaimed here (this repository's tasks only).
+      try {
+        removeEcsToken(taskIdOf(orphan.arn), stateEnv);
+      } catch {
+        // 形状不对的 ARN 清不了文件，不影响回收。 / An ill-shaped ARN can't have its file cleared; the reclaim goes on.
+      }
     }
     return stopped;
   };
 
   // `sandpipe preview` 在 ECS 下按票号反查任务（#546，E3a-4，#500 决定 3A、4）：sandpipe.repo 是本仓库且 sandpipe.issue
-  // 是这张票的 RUNNING 任务，取它的 privateIPv4Address；多个命中取第一个有 IP 的，不必比 startedAt。没有返回 undefined，
-  // preview 那头报中英错误。不用 endpointOf——它拼的是执行服务的 7000 端口。
+  // 是这张票的 RUNNING 任务，取它的 privateIPv4Address；多个命中取第一个有 IP 的，不必比 startedAt。任务 ID（ARN 最后
+  // 一段）一起带出（#553）：preview 拿它拼令牌文件的路径。没有返回 undefined，preview 那头报中英错误。不用 endpointOf——
+  // 它拼的是执行服务的 7000 端口。
   // How `sandpipe preview` looks the task up by issue under ECS (#546, E3a-4, #500 decisions 3A and 4): the RUNNING task
   // whose sandpipe.repo is this repository and whose sandpipe.issue is the ticket; its privateIPv4Address is the answer,
-  // the first hit carrying an IP winning among several — no startedAt comparison needed. None found returns undefined and
-  // preview's side throws the zh/en error. Not endpointOf — that one builds the exec service's port 7000.
+  // the first hit carrying an IP winning among several — no startedAt comparison needed. The task ID (the ARN's last
+  // segment) rides along (#553): preview builds the token file's path from it. None found returns undefined and preview's
+  // side throws the zh/en error. Not endpointOf — that one builds the exec service's port 7000.
   provider.findPreviewTask = async (issue: string) => {
     for (const task of await describeRunningTasks()) {
       const labels = labelsOf(task);
       if (labels["sandpipe.repo"] !== repo || labels["sandpipe.issue"] !== issue) continue;
       const ip = task.attachments?.flatMap((a) => a.details ?? []).find((x) => x.name === "privateIPv4Address")?.value;
-      if (ip) return { ip };
+      if (ip && task.taskArn) return { ip, taskId: taskIdOf(task.taskArn) };
     }
     return undefined;
   };

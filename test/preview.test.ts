@@ -1,8 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   closePreview,
@@ -18,6 +21,8 @@ import {
   resolvePreview,
   type SandboxInfo,
 } from "../src/sandbox/preview.ts";
+import { shellQuote } from "../src/shell.ts";
+import { writeEcsToken } from "../src/sandbox/ecs-token-file.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 beforeEach(() => {
@@ -174,14 +179,14 @@ describe("openEcsPreview / ECS 下的 preview（#546）", () => {
   const sleep = async () => {};
 
   /** 带 findPreviewTask 的假沙箱工厂（previewFinderOf 的鸭子判断只认这个方法）。 / A fake sandbox factory carrying findPreviewTask (previewFinderOf's duck check reads exactly this method). */
-  const ecsLike = (ip?: string) => Object.assign(() => ({}), { findPreviewTask: async (_issue: string) => (ip === undefined ? undefined : { ip }) });
+  const ecsLike = (ip?: string) => Object.assign(() => ({}), { findPreviewTask: async (_issue: string) => (ip === undefined ? undefined : { ip, taskId: "abc" }) });
 
   it("找到任务、端口第二次探测才通：返回 http://<私有IP>:<端口>", async () => {
     let n = 0;
     const url = await openEcsPreview({
       issue: "7",
       config: { port: 3000 },
-      findTask: async () => ({ ip: "10.0.1.5" }),
+      findTask: async () => ({ ip: "10.0.1.5", taskId: "abc" }),
       probe: async () => ++n === 2,
       sleep,
     });
@@ -189,28 +194,137 @@ describe("openEcsPreview / ECS 下的 preview（#546）", () => {
     expect(n).toBe(2);
   });
 
-  it("配了 command 时只打印中英说明、不执行任何命令，照常探测端口", async () => {
-    const logs: string[] = [];
-    const orig = console.log;
-    console.log = (m: string) => void logs.push(m);
+  it("配了 command 时经执行服务后台起命令（带令牌头、setsid nohup、shellQuote、cwd），再探测端口（#553）", async () => {
+    // 假执行服务：记录 /exec 的头和体，回一行输出加 {exit:0}。 / A fake exec service: records /exec's headers and body, answers one line plus {exit:0}.
+    const seen: { auth?: string; cmd?: string; cwd?: string }[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: string; cwd?: string };
+        seen.push({ auth: req.headers.authorization, cmd: body.cmd, cwd: body.cwd });
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        res.end(`${JSON.stringify({ line: "started" })}\n${JSON.stringify({ hb: 1 })}\n${JSON.stringify({ exit: 0 })}\n`);
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    // 令牌写进临时 state 目录；fetch 注入成「任意地址都打到本地假服务」。 / The token goes into a temp state dir; the injected fetch maps any address onto the local fake service.
+    const stateEnv = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "preview-state-")) };
+    writeEcsToken("abc", "sekret-token", stateEnv);
+    const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const toLocal: typeof fetch = (url, init) => fetch(`${local}${new URL(String(url)).pathname}`, init);
     let probed = 0;
     try {
       const url = await openEcsPreview({
         issue: "7",
         config: { port: 3000, command: "pnpm dev --host 0.0.0.0" },
-        findTask: async () => ({ ip: "10.0.1.5" }),
+        findTask: async () => ({ ip: "10.0.1.5", taskId: "abc" }),
         probe: async () => {
           probed++;
           return true;
         },
         sleep,
+        stateEnv,
+        fetch: toLocal,
       });
       expect(url).toBe("http://10.0.1.5:3000");
       expect(probed).toBe(1);
-      expect(logs.join("\n")).toContain("不执行 preview.command");
-      expect(logs.join("\n")).not.toContain("token");
+      expect(seen).toHaveLength(1);
+      expect(seen[0].auth).toBe("Bearer sekret-token");
+      expect(seen[0].cwd).toBe("/home/agent/workspace");
+      expect(seen[0].cmd).toContain("setsid nohup bash -lc");
+      expect(seen[0].cmd).toContain(shellQuote("pnpm dev --host 0.0.0.0"));
+      expect(seen[0].cmd).toContain("> /tmp/sandpipe-preview.log 2>&1 < /dev/null &");
     } finally {
-      console.log = orig;
+      server.close();
+      rmSync(stateEnv.XDG_STATE_HOME, { recursive: true, force: true });
+    }
+  });
+
+  it("令牌文件缺失时报中文错误、说明原因和路径，错误不含令牌；不执行命令", async () => {
+    const stateEnv = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "preview-state-")) };
+    let execHit = false;
+    const noExec: typeof fetch = () => {
+      execHit = true;
+      throw new Error("should not be called");
+    };
+    try {
+      await expect(
+        openEcsPreview({
+          issue: "7",
+          config: { port: 3000, command: "pnpm dev" },
+          findTask: async () => ({ ip: "10.0.1.5", taskId: "abc" }),
+          probe: async () => true,
+          sleep,
+          stateEnv,
+          fetch: noExec,
+        }),
+      ).rejects.toThrow("令牌文件不存在");
+      const err = await openEcsPreview({
+        issue: "7",
+        config: { port: 3000, command: "pnpm dev" },
+        findTask: async () => ({ ip: "10.0.1.5", taskId: "abc" }),
+        probe: async () => true,
+        sleep,
+        stateEnv,
+        fetch: noExec,
+      }).catch((e: unknown) => String(e));
+      expect(err).toContain(join(stateEnv.XDG_STATE_HOME, "sandpipe", "ecs-tokens", "abc"));
+      expect(err).toContain("那台机器");
+      expect(execHit).toBe(false);
+    } finally {
+      rmSync(stateEnv.XDG_STATE_HOME, { recursive: true, force: true });
+    }
+  });
+
+  it("英文文案：令牌文件缺失时错误是英文", async () => {
+    setTermLanguage("en", {});
+    try {
+      const stateEnv = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "preview-state-")) };
+      try {
+        await expect(
+          openEcsPreview({
+            issue: "7",
+            config: { port: 3000, command: "pnpm dev" },
+            findTask: async () => ({ ip: "10.0.1.5", taskId: "abc" }),
+            probe: async () => true,
+            sleep,
+            stateEnv,
+          }),
+        ).rejects.toThrow(/token file doesn't exist/);
+      } finally {
+        rmSync(stateEnv.XDG_STATE_HOME, { recursive: true, force: true });
+      }
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("/exec 回 401 时报错带状态码、不含令牌", async () => {
+    const server = createServer((req, res) => {
+      res.writeHead(401).end();
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const stateEnv = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "preview-state-")) };
+    writeEcsToken("abc", "sekret-token", stateEnv);
+    const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const toLocal: typeof fetch = (url, init) => fetch(`${local}${new URL(String(url)).pathname}`, init);
+    try {
+      const err = await openEcsPreview({
+        issue: "7",
+        config: { port: 3000, command: "pnpm dev" },
+        findTask: async () => ({ ip: "10.0.1.5", taskId: "abc" }),
+        probe: async () => true,
+        sleep,
+        stateEnv,
+        fetch: toLocal,
+      }).catch((e: unknown) => String(e));
+      expect(err).toContain("/exec");
+      expect(err).toContain("401");
+      expect(err).not.toContain("sekret-token");
+    } finally {
+      server.close();
+      rmSync(stateEnv.XDG_STATE_HOME, { recursive: true, force: true });
     }
   });
 
@@ -221,7 +335,7 @@ describe("openEcsPreview / ECS 下的 preview（#546）", () => {
       openEcsPreview({
         issue: "7",
         config: { port: 3000 },
-        findTask: async () => ({ ip: "10.0.1.5" }),
+        findTask: async () => ({ ip: "10.0.1.5", taskId: "abc" }),
         probe: async () => {
           probed++;
           return false;

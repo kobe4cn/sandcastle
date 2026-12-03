@@ -4,9 +4,10 @@
 // record what they get; the exec service is #496's real child process; the "private IP" is 127.0.0.1 with the port injected via deps.endpoint
 // (the service starts only after RunTask hands over the token sha256).
 import { execFileSync, execSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -280,10 +281,15 @@ async function makeFactory(
     startProxy?: EcsSandboxDeps["startProxy"];
     /** internal 模式注入的假控制进程地址（不访问 169.254.169.254）。 / The fake controller address injected for internal (no 169.254.169.254 access). */
     controllerIp?: EcsSandboxDeps["controllerIp"];
+    /** 令牌文件的环境（#553）；不注入也会给一个临时 XDG_STATE_HOME，别写进真实的 ~/.local/state。 / The token-file env (#553); even unset a temp XDG_STATE_HOME goes in — never the real ~/.local/state. */
+    stateEnv?: NodeJS.ProcessEnv;
   } = {},
 ) {
   const calls: Call[] = [];
   const execCalls: ExecCall[] = [];
+  // 令牌文件默认指到临时目录（#553）：stateEnv 缺省是 process.env，不注入就会写进真实的 ~/.local/state。
+  // The token files default into a temp dir (#553): stateEnv defaults to process.env, so without injection they'd land in the real ~/.local/state.
+  const stateHome = mkdtempSync(join(tmpdir(), "ecs-token-state-"));
   // 工作目录放在临时目录下一个还不存在的子目录：mkdir 照样要从无到有建它，又不碰 /home/agent（CI 用户没写权限）；null 表示不传、走默认。
   // The workdir is a not-yet-existing subdirectory of a temp dir: mkdir still has to create it from scratch without touching /home/agent (the CI user can't write there); null means leave it out and use the default.
   const workdir = opts.workdir === undefined ? join(mkdtempSync(join(tmpdir(), "ecs-workdir-")), "ws") : opts.workdir;
@@ -365,12 +371,13 @@ async function makeFactory(
       ...(opts.ckptCloseWaitMs !== undefined ? { ckptCloseWaitMs: opts.ckptCloseWaitMs } : {}),
       ...(opts.startProxy !== undefined ? { startProxy: opts.startProxy } : {}),
       ...(opts.controllerIp !== undefined ? { controllerIp: opts.controllerIp } : {}),
+      stateEnv: opts.stateEnv ?? { XDG_STATE_HOME: stateHome },
       endpoint: opts.endpoint ?? ((ip) => `http://${ip}:${port}`),
       ...(opts.assetsDir !== undefined ? { assetsDir: opts.assetsDir } : {}),
       ...(workdir === null ? {} : { workdir }),
     },
   );
-  return { factory: factory as unknown as Factory, calls, execCalls, workdir };
+  return { factory: factory as unknown as Factory, calls, execCalls, workdir, stateEnv: { XDG_STATE_HOME: stateHome } };
 }
 
 // checkpoint 用例的四个仓库：bare（origin）→ seed（推出 main 与票分支）→ host（宿主机，建好票分支）→ task（任务里，检出票分支）。
@@ -445,7 +452,7 @@ async function startTaskExecServer(task: string, opts: { holdFile?: boolean; aft
 
 describe("ecsSandbox（E1c，#497）", () => {
   it("工厂给出 isolated 的 ecs provider；RunTask 参数齐全、环境变量只有令牌 sha256（env 随 exec 请求走）；exec 逐行、拷入拷出往返、close 调 StopTask", async () => {
-    const { factory, calls, workdir } = await makeFactory();
+    const { factory, calls, workdir, stateEnv } = await makeFactory();
     const provider = factory({ A: "1" });
     expect(provider.tag).toBe("isolated");
     expect(provider.name).toBe("ecs");
@@ -471,6 +478,13 @@ describe("ecsSandbox（E1c，#497）", () => {
     // The RunTask environment holds only the token sha256, nothing else: CloudTrail records RunTask requests verbatim, so the upstream env (B) stays out.
     expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256"]);
     expect(environment.find((e) => e.name === "SANDPIPE_EXEC_TOKEN_SHA256")?.value ?? "").toMatch(/^[0-9a-f]{64}$/);
+    // create 就绪后令牌落盘（#553）：任务 ID abc 的文件 0600、内容是明文令牌（sha256 与 RunTask 环境变量里的相等）。
+    // After create turns ready the token hits the disk (#553): the file of task ID abc is 0600 and holds the plaintext
+    // token (its sha256 equals the one in RunTask's environment).
+    const tokenFile = join(stateEnv.XDG_STATE_HOME as string, "sandpipe", "ecs-tokens", "abc");
+    expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+    const token = readFileSync(tokenFile, "utf8");
+    expect(createHash("sha256").update(token).digest("hex")).toBe(environmentOf(run, "SANDPIPE_EXEC_TOKEN_SHA256"));
     // 明文令牌不进任务环境：服务只认 sha256（拿任务 env 里的值当期望值起的服务），下面的 exec 全靠 Authorization 头里的明文才通得过。
     // The plaintext token never enters the task env: the service was started with the env's value as the expected sha256, so the exec calls below pass
     // only because the plaintext rides in the Authorization header.
@@ -509,6 +523,8 @@ describe("ecsSandbox（E1c，#497）", () => {
     const stop = inputOf<StopTaskInput>(calls, "StopTaskCommand");
     expect(stop.cluster).toBe(CLUSTER);
     expect(stop.task).toBe(ARN);
+    // close 之后令牌文件删掉了（#553）。 / After close the token file is gone (#553).
+    expect(existsSync(tokenFile)).toBe(false);
   });
 
   it("limits.issue 进 RunTask 的 sandpipe.issue 标签、repo / run 照旧；不进任务定义和容器环境变量（#545）", async () => {
@@ -1464,8 +1480,9 @@ describe("ecsSandbox（E1c，#497）", () => {
     }
   });
 
-  it("reapOrphans 翻页列 RUNNING 任务，只停本仓库其他运行的，停失败的不计数", async () => {
+  it("reapOrphans 翻页列 RUNNING 任务，只停本仓库其他运行的，停失败的不计数；孤儿任务的令牌文件也删掉（#553，停失败也删）", async () => {
     const repo = repoLabel("/r/repo");
+    const arnOf = (id: string) => `arn:aws:ecs:ap-southeast-2:123:task/sandpipe/${id}`;
     const tagged = (arn: string, run: string, repoValue = repo) => ({
       taskArn: arn,
       tags: [
@@ -1476,32 +1493,41 @@ describe("ecsSandbox（E1c，#497）", () => {
     const stopped: string[] = [];
     const listCalls: ListTasksInput[] = [];
     let listN = 0;
-    const { factory } = await makeFactory({
+    const { factory, stateEnv } = await makeFactory({
       runTask: () => ({ tasks: [{ taskArn: ARN }] }),
       listTasks: (input) => {
         listCalls.push(input);
         listN++;
-        return listN === 1 ? { taskArns: ["arn:old"], nextToken: "page-2" } : { taskArns: ["arn:boom", "arn:mine", "arn:other"] };
+        return listN === 1 ? { taskArns: [arnOf("old")], nextToken: "page-2" } : { taskArns: [arnOf("boom"), arnOf("mine"), arnOf("other")] };
       },
       describeTasks: () => ({
-        tasks: [tagged("arn:old", "previous"), tagged("arn:boom", "previous"), tagged("arn:mine", runIdForTest()), tagged("arn:other", "previous", "someone-else")],
+        tasks: [tagged(arnOf("old"), "previous"), tagged(arnOf("boom"), "previous"), tagged(arnOf("mine"), runIdForTest()), tagged(arnOf("other"), "previous", "someone-else")],
       }),
       stopTask: (input) => {
-        if (input.task === "arn:boom") throw new Error("denied");
+        if (input.task === arnOf("boom")) throw new Error("denied");
         stopped.push(input.task ?? "");
         return {};
       },
     });
+    // 假装两个孤儿任务留了令牌文件（boom 的停任务会被拒，文件也该删，#553「不论成败」）。
+    // Pretend the two orphans left token files behind (boom's stop gets denied — its file goes too, #553's "either way").
+    const tokens = join(stateEnv.XDG_STATE_HOME as string, "sandpipe", "ecs-tokens");
+    mkdirSync(tokens, { recursive: true });
+    writeFileSync(join(tokens, "old"), "tok-old");
+    writeFileSync(join(tokens, "boom"), "tok-boom");
     expect(await (factory as unknown as { reapOrphans(): Promise<number> }).reapOrphans()).toBe(1);
-    expect(stopped).toEqual(["arn:old"]);
+    expect(stopped).toEqual([arnOf("old")]);
     expect(listCalls).toEqual([
       { cluster: CLUSTER, desiredStatus: "RUNNING", nextToken: undefined },
       { cluster: CLUSTER, desiredStatus: "RUNNING", nextToken: "page-2" },
     ]);
+    expect(existsSync(join(tokens, "old"))).toBe(false);
+    expect(existsSync(join(tokens, "boom"))).toBe(false);
   });
 
-  it("findPreviewTask 按 sandpipe.repo + sandpipe.issue 选中任务取私有 IP；没有匹配返回 undefined（#546）", async () => {
+  it("findPreviewTask 按 sandpipe.repo + sandpipe.issue 选中任务取私有 IP 和任务 ID；没有匹配返回 undefined（#546，#553 带 ID）", async () => {
     const repo = repoLabel("/r/repo");
+    const arnOf = (id: string) => `arn:aws:ecs:ap-southeast-2:123:task/sandpipe/${id}`;
     const task = (arn: string, tags: { key: string; value: string }[], ip: string) => ({
       taskArn: arn,
       tags,
@@ -1509,20 +1535,20 @@ describe("ecsSandbox（E1c，#497）", () => {
     });
     const { factory, calls } = await makeFactory({
       runTask: () => ({ tasks: [{ taskArn: ARN }] }),
-      listTasks: () => ({ taskArns: ["arn:mine", "arn:other-issue", "arn:other-repo"] }),
+      listTasks: () => ({ taskArns: [arnOf("mine"), arnOf("other-issue"), arnOf("other-repo")] }),
       describeTasks: () => ({
         tasks: [
           // 同仓库同票（命中）、同仓库别的票、别的仓库同号票——只有第一个算。
           // Same repo same issue (the hit), same repo another issue, another repo the same issue — only the first counts.
-          task("arn:mine", [
+          task(arnOf("mine"), [
             { key: "sandpipe.repo", value: repo },
             { key: "sandpipe.issue", value: "546" },
           ], "10.0.1.5"),
-          task("arn:other-issue", [
+          task(arnOf("other-issue"), [
             { key: "sandpipe.repo", value: repo },
             { key: "sandpipe.issue", value: "999" },
           ], "10.0.1.6"),
-          task("arn:other-repo", [
+          task(arnOf("other-repo"), [
             { key: "sandpipe.repo", value: "someone-else" },
             { key: "sandpipe.issue", value: "546" },
           ], "10.0.1.7"),
@@ -1531,7 +1557,9 @@ describe("ecsSandbox（E1c，#497）", () => {
     });
     const find = previewFinderOf(factory);
     expect(find).toBeTypeOf("function");
-    await expect(find!("546")).resolves.toEqual({ ip: "10.0.1.5" });
+    // 任务 ID 一起带出（#553）：preview 拿它拼令牌文件的路径。
+    // The task ID rides along (#553): preview builds the token file's path from it.
+    await expect(find!("546")).resolves.toEqual({ ip: "10.0.1.5", taskId: "mine" });
     await expect(find!("547")).resolves.toBeUndefined();
     // 查询与 reapOrphans 同一套：ListTasks 只要 RUNNING，DescribeTasks 带 TAGS。
     // The query shares reapOrphans' shape: ListTasks asks for RUNNING only, DescribeTasks carries TAGS.

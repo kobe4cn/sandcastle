@@ -224,7 +224,7 @@ onboard 探测到 Playwright（根目录的 `playwright.config.*` 或 package.js
 - 任务结束：沙箱 close（和进程退出钩子）先删它的预览网关再删沙箱。
 - 访问记录：`podman logs sandpipe-preview-<沙箱 UUID>`，每个请求一行 AUTH / ALLOW / DENY / EXPIRED。
 
-ECS 沙箱下（E3a-4，#546）改走 `openEcsPreview`，没有网关也没有 token：preview 按任务的 `sandpipe.repo` + `sandpipe.issue` 标签反查本仓库这张票正在跑的任务（`findPreviewTask`，ListTasks 翻页 + DescribeTasks 带 TAGS），取任务私有 IP，从控制机 TCP 探测端口（60 次 × 1 秒）后直接打印 `http://<私有 IP>:<端口>`——地址只在控制进程所在的 VPC 内可达，preview 要在控制机上跑；配了 `preview.command` 时不执行、只打印一句中英说明（应用要已经在任务里监听，起应用挪到 #553）；`--close` 打印「没有网关可关闭」正常返回，任务停止后地址自然失效。找不到任务时报中英错误。
+ECS 沙箱下（E3a-4 #546、E3a-5 #553）改走 `openEcsPreview`，没有网关也没有 token：preview 按任务的 `sandpipe.repo` + `sandpipe.issue` 标签反查本仓库这张票正在跑的任务（`findPreviewTask`，ListTasks 翻页 + DescribeTasks 带 TAGS，拿任务私有 IP 和任务 ID），配了 `preview.command` 时读 `create` 写下的令牌文件（`${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/<任务 ID>`，仅本用户可读，ADR 0015）经执行服务在任务里后台起应用（setsid nohup，输出写任务的 `/tmp/sandpipe-preview.log`；令牌文件缺失——任务是别的机器或别的用户建的——报中英错误），再从控制机 TCP 探测端口（60 次 × 1 秒）后直接打印 `http://<私有 IP>:<端口>`——地址只在控制进程所在的 VPC 内可达，preview 要在控制机上跑；`--close` 打印「没有网关可关闭」正常返回，任务停止后地址自然失效。找不到任务时报中英错误。
 
 ## 验收说明
 

@@ -10,10 +10,11 @@
 // - 访问记录：网关每个请求打一行 AUTH / ALLOW / DENY / EXPIRED（podman logs 可查），用作 ADR 0008 的真实容器证据。
 //
 // ECS 沙箱下（E3a-4，#546，#500 决定 3A、4）没有网关也不带 token：preview 按任务标签（sandpipe.repo + sandpipe.issue，
-// ecs.ts 的 findPreviewTask / previewFinderOf）找到本仓库这张票正在跑的任务，取它的私有 IP，从控制机按 TCP 等端口通
-//（60 秒）后直接打印 http://<私有IP>:<端口>——地址只在控制进程所在的 VPC 内可达，任务停止后自然失效；--close 无网关
-// 可关，只打印一句说明。不执行 preview.command（令牌明文只在控制进程内存里，ADR 0015，起应用挪到 #553），应用要已经在
-// 任务里监听 0.0.0.0。
+// ecs.ts 的 findPreviewTask / previewFinderOf）找到本仓库这张票正在跑的任务，取它的私有 IP 和任务 ID，从控制机按 TCP 等
+// 端口通（60 秒）后直接打印 http://<私有IP>:<端口>——地址只在控制进程所在的 VPC 内可达，任务停止后自然失效；--close 无
+// 网关可关，只打印一句说明。配了 preview.command 时（E3a-5，#553，方案 A）先读令牌文件（ecs-token-file.ts——执行服务令牌
+// 的明文一份、仅本用户可读，只在建任务的那台机器、那个用户下才有），经执行服务在任务里后台起应用（setsid 脱离进程组、
+// 输出重定向到 /tmp/sandpipe-preview.log），再照旧探测、打印地址；读不到令牌报中英错误，不退回只打印说明的旧行为。
 //
 // Dynamic preview (S11d, #285, ADR 0008): the maintainer opens, on demand, the app running in a ticket's live sandbox with
 // `sandpipe preview <issue>`. The host never connects to the sandbox directly (internal networks have no host route and
@@ -33,16 +34,25 @@
 //
 // Under the ECS sandbox (E3a-4, #546, #500 decisions 3A and 4) there is no gateway and no token: preview finds this
 // repository's running task for the ticket by its tags (sandpipe.repo + sandpipe.issue, ecs.ts's findPreviewTask /
-// previewFinderOf), takes the task's private IP, waits for the port over TCP from the control machine (60 seconds) and
-// prints http://<private-IP>:<port> — the address is reachable only inside the control process's VPC and dies with the
-// task; --close has no gateway to remove and only prints a note. preview.command isn't run (the token's plaintext lives
-// only in control-process memory, ADR 0015; starting the app moved to #553) — the app must already be listening on
-// 0.0.0.0 in the task.
+// previewFinderOf), takes the task's private IP and task ID, waits for the port over TCP from the control machine (60
+// seconds) and prints http://<private-IP>:<port> — the address is reachable only inside the control process's VPC and
+// dies with the task; --close has no gateway to remove and only prints a note. With preview.command configured
+// (E3a-5, #553, option A) the token file is read first (ecs-token-file.ts — one copy of the exec service token's
+// plaintext, readable only by this user, and present only on the machine and under the user that created the task), the
+// app starts in the background over the exec service (setsid out of the process group, output redirected to
+// /tmp/sandpipe-preview.log), then the port is probed and the address printed as before; a missing token throws the
+// zh/en error — no fallback to the old note-only behavior.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { connect as netConnect } from "node:net";
+import { join } from "node:path";
 import { t } from "../term.ts";
+import { shellQuote } from "../shell.ts";
 import { EGRESS_NETWORK } from "./network.ts";
+// ecs-token-file.ts 只导入 node 内置模块和 ../term.ts，值导入不会成环（不能 import ecs.ts / profile.ts，原因见 preview() 里）。
+// ecs-token-file.ts imports only node built-ins and ../term.ts, so the value import makes no cycle (importing ecs.ts /
+// profile.ts is out — see the note in preview()).
+import { readEcsToken, tokenDir } from "./ecs-token-file.ts";
 
 /** 配置里的 preview。 / The preview config. */
 export type PreviewConfig = {
@@ -285,38 +295,107 @@ export async function openPreview(
 /** 从控制机直接探测任务私有 IP 上的 TCP 端口（ECS 预览用）。 / Probes a TCP port on the task's private IP straight from the control machine (for the ECS preview). */
 export type EcsProbe = (ip: string, port: number) => Promise<boolean>;
 
+/** 执行服务的端口（任务安全组只放行 7000）：ecs.ts 的 EXEC_PORT 是私有常量、又不能值导入（成环），这里照抄一份。 / The exec service's port (the task security group admits 7000 only): ecs.ts's EXEC_PORT is private and can't be value-imported (a cycle), so the literal lives here too. */
+const ECS_EXEC_PORT = 7000;
+
 /**
- * 打开 ECS 沙箱下的预览（E3a-4，#546）：按票号找正在跑的任务、从控制机等端口通，返回 `http://<私有IP>:<端口>`。
- * 不起网关、不带 token（入站只放行控制进程安全组）；配了 command 只打印说明、不执行（ADR 0015：令牌明文只在控制
- * 进程内存里，另起的 CLI 进程调不了执行服务，起应用在 #553）。找不到任务抛中英错误。
- * Opens the preview under the ECS sandbox (E3a-4, #546): finds the running task by issue, waits for the port from the
- * control machine and returns `http://<private-IP>:<port>`. No gateway, no token (ingress admits the control process's
- * security group only); a configured command only prints a note and never runs (ADR 0015: the token's plaintext lives in
- * control-process memory, so a separate CLI process can't call the exec service — starting the app is #553). No task
- * found throws the zh/en error.
+ * 经执行服务在任务里后台起 preview.command（#553，方案 A）：读令牌文件、POST /exec。命令是
+ * `setsid nohup bash -lc <shellQuote(command)> > /tmp/sandpipe-preview.log 2>&1 < /dev/null &`——
+ * setsid 让应用脱离进程组（客户端断开时执行服务对进程组 SIGKILL，assets/ecs-exec-server.mjs），stdin/stdout/stderr
+ * 全部重定向（执行服务要等 stdout 和 stderr 都关掉才回 {exit}，不重定向这个请求会一直挂着）。命令本身立即退出，
+ * 之后照旧做 TCP 探测等应用真起来。令牌只进 Authorization 头，不进错误信息。
+ * Starts preview.command in the background inside the task over the exec service (#553, option A): reads the token file,
+ * POSTs /exec. The command is `setsid nohup bash -lc <shellQuote(command)> > /tmp/sandpipe-preview.log 2>&1 < /dev/null &`
+ * — setsid lifts the app out of the process group (on the client's disconnect the exec service SIGKILLs the group,
+ * assets/ecs-exec-server.mjs) and stdin/stdout/stderr are all redirected (the exec service waits for stdout and stderr
+ * to both close before answering {exit}; without the redirection this request would hang). The command itself returns
+ * at once; the TCP probe afterwards waits for the app to really come up. The token goes into the Authorization header
+ * only, never into an error message.
+ */
+async function startEcsCommand(o: { ip: string; taskId: string; command: string; stateEnv?: NodeJS.ProcessEnv; fetch?: typeof fetch }): Promise<void> {
+  const env = o.stateEnv ?? process.env;
+  const token = readEcsToken(o.taskId, env);
+  if (token === undefined) {
+    const file = join(tokenDir(env), o.taskId);
+    throw new Error(
+      t(
+        `任务 ${o.taskId} 的令牌文件不存在（${file}）：令牌文件只在建任务的那台机器、那个用户下才有（任务是别的机器或别的用户建的就没有），preview.command 起不了。让应用随任务自启、不配 preview.command 也可以`,
+        `task ${o.taskId}'s token file doesn't exist (${file}): it lives only on the machine and under the user that created the task (one created by another machine or user has none here), so preview.command can't run. Letting the app start with the task — leaving preview.command unset — works too`,
+      ),
+    );
+  }
+  const cmd = `setsid nohup bash -lc ${shellQuote(o.command)} > /tmp/sandpipe-preview.log 2>&1 < /dev/null &`;
+  const res = await (o.fetch ?? fetch)(`http://${o.ip}:${ECS_EXEC_PORT}/exec`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ cmd, cwd: "/home/agent/workspace" }),
+  });
+  const text = res.ok ? "" : await res.text();
+  if (!res.ok) throw new Error(t(`执行服务 /exec 返回 ${res.status}：${text}`, `the exec service /exec answered ${res.status}: ${text}`));
+  // NDJSON 读到 {exit}（照 ecs.ts 的 execOnServer，这里只要退出码和错误行）。 / Read the NDJSON to {exit} (like ecs.ts's
+  // execOnServer; only the exit code and the lines matter here).
+  if (!res.body) throw new Error(t("执行服务没给响应体", "the exec service gave no body"));
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = "";
+  let exitCode: number | undefined;
+  const lines: string[] = [];
+  const take = (raw: string) => {
+    if (!raw) return;
+    const obj: unknown = JSON.parse(raw);
+    if (typeof obj !== "object" || obj === null) throw new Error(t(`执行服务发了不认识的行：${raw}`, `the exec service sent an unrecognized line: ${raw}`));
+    if ("hb" in obj) return;
+    if ("exit" in obj && typeof (obj as { exit?: unknown }).exit === "number") exitCode = (obj as { exit: number }).exit;
+    else if ("line" in obj && typeof (obj as { line?: unknown }).line === "string") lines.push((obj as { line: string }).line);
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffered += decoder.decode(value, { stream: true });
+    const rows = buffered.split("\n");
+    buffered = rows.pop() ?? "";
+    for (const row of rows) take(row);
+  }
+  for (const row of `${buffered}${decoder.decode()}`.split("\n")) take(row);
+  if (exitCode === undefined) throw new Error(t("执行服务没发退出码就断了", "the exec service ended without an exit code"));
+  if (exitCode !== 0) {
+    throw new Error(
+      t(
+        `在任务里起 preview.command 失败（退出码 ${exitCode}）：${lines.join("\n")}（看任务里的 /tmp/sandpipe-preview.log）`,
+        `starting preview.command in the task failed (exit code ${exitCode}): ${lines.join("\n")} (see the task's /tmp/sandpipe-preview.log)`,
+      ),
+    );
+  }
+}
+
+/**
+ * 打开 ECS 沙箱下的预览（E3a-4，#546；起应用是 E3a-5，#553）：按票号找正在跑的任务，配了 command 先读令牌文件、经执行
+ * 服务后台起应用，再从控制机等端口通，返回 `http://<私有IP>:<端口>`。不起网关、不带 token（入站只放行控制进程安全组）。
+ * 令牌文件读不到（任务是别的机器或别的用户建的）抛中英错误，不退回只打印说明的旧行为；找不到任务同样抛中英错误。
+ * Opens the preview under the ECS sandbox (E3a-4, #546; starting the app is E3a-5, #553): finds the running task by
+ * issue, with a command configured first reads the token file and starts the app in the background over the exec
+ * service, then waits for the port from the control machine and returns `http://<private-IP>:<port>`. No gateway, no
+ * token (ingress admits the control process's security group only). An unreadable token file (the task was created by
+ * another machine or user) throws the zh/en error — no fallback to the old note-only behavior; no task found throws
+ * the zh/en error too.
  */
 export async function openEcsPreview(o: {
   issue: string;
   config: PreviewConfig;
-  findTask: (issue: string) => Promise<{ ip: string } | undefined>;
+  findTask: (issue: string) => Promise<{ ip: string; taskId: string } | undefined>;
   probe?: EcsProbe;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  stateEnv?: NodeJS.ProcessEnv;
+  fetch?: typeof fetch;
 }): Promise<string> {
-  if (o.config.command) {
-    console.log(
-      t(
-        `ECS 沙箱下不执行 preview.command（#553）：应用要已经在任务里监听 0.0.0.0:${o.config.port}`,
-        `preview.command isn't run under the ECS sandbox (#553): the app must already be listening on 0.0.0.0:${o.config.port} in the task`,
-      ),
-    );
-  }
   const task = await o.findTask(o.issue);
   if (!task) {
     throw new Error(
       t(`找不到票 #${o.issue} 在本仓库正在运行的 ECS 任务`, `no running ECS task of this repository for #${o.issue}`),
     );
   }
+  if (o.config.command) await startEcsCommand({ ip: task.ip, taskId: task.taskId, command: o.config.command, stateEnv: o.stateEnv, fetch: o.fetch });
   // 默认探测：直接 TCP 连任务的私有 IP（连接即通，出错即不通），与 openPreview 里沙箱内探测同一种判定。
   // 必须设 1 秒连接超时：私有 IP 不可达时（在 VPC 外跑、控制机没挂 ControllerSecurityGroup）SYN 被直接丢掉而不是被拒绝，
   // 不设超时每次 connect 要等内核 TCP 超时（Linux 约 127 秒），60 次循环会卡近 2 小时。
@@ -354,8 +433,8 @@ export async function openEcsPreview(o: {
   if (!up) {
     throw new Error(
       t(
-        `${task.ip}:${o.config.port} 60 秒内连不上：应用要监听 0.0.0.0:${o.config.port}（ECS 下不执行 preview.command，见 #553）`,
-        `${task.ip}:${o.config.port} stayed unreachable for 60 seconds: the app must listen on 0.0.0.0:${o.config.port} (preview.command isn't run under ECS, see #553)`,
+        `${task.ip}:${o.config.port} 60 秒内连不上：应用要监听 0.0.0.0:${o.config.port}${o.config.command ? "（启动输出看任务里的 /tmp/sandpipe-preview.log）" : "（没配 preview.command，要求应用已经在跑）"}`,
+        `${task.ip}:${o.config.port} stayed unreachable for 60 seconds: the app must listen on 0.0.0.0:${o.config.port}${o.config.command ? " (startup output is in the task's /tmp/sandpipe-preview.log)" : " (no preview.command is set, so the app must already be running)"}`,
       ),
     );
   }
@@ -394,7 +473,7 @@ export type PreviewLoaded = { preview?: PreviewConfig; sandbox?: unknown };
  */
 export async function preview(
   argv: string[],
-  deps: PreviewDeps & { loadConfig?: () => Promise<PreviewLoaded | undefined>; root?: string; probe?: EcsProbe } = {},
+  deps: PreviewDeps & { loadConfig?: () => Promise<PreviewLoaded | undefined>; root?: string; probe?: EcsProbe; stateEnv?: NodeJS.ProcessEnv; fetch?: typeof fetch } = {},
 ): Promise<void> {
   const issue = argv.find((a) => /^\d+$/.test(a));
   const close = argv.includes("--close");
@@ -438,7 +517,7 @@ export async function preview(
     return;
   }
   if (findTask) {
-    const url = await openEcsPreview({ issue, config, findTask, probe: deps.probe, sleep: deps.sleep, now: deps.now });
+    const url = await openEcsPreview({ issue, config, findTask, probe: deps.probe, sleep: deps.sleep, now: deps.now, stateEnv: deps.stateEnv, fetch: deps.fetch });
     console.log(t(`✓ #${issue} 的预览地址（任务的私有 IP，只在控制进程所在的 VPC 内可达）：`, `✓ #${issue}'s preview address (the task's private IP, reachable only inside the control process's VPC):`));
     console.log(`  ${url}`);
     return;
