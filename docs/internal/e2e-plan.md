@@ -1,6 +1,6 @@
 # 端到端测试计划
 
-测试项目：`kobe4cn/sandcastle-e2e`（private），本地在 `~/dev/sandcastle-e2e`。它是 Python + uv + pytest + ruff + mypy 写的 SQLite 记账 CLI，提交信息用英文，没有网页界面，没有外部服务。
+测试项目：`kobe4cn/sandcastle-e2e`（private），本地在 `~/dev/sandcastle-e2e`。（2026-12-03 起该仓库已删除，下面的记录作为历史保留。） / (The repo was deleted on 2026-12-03; the records below are kept as history.)它是 Python + uv + pytest + ruff + mypy 写的 SQLite 记账 CLI，提交信息用英文，没有网页界面，没有外部服务。
 它和 duckdb_crm 差别很大（换了语言，没有 PG，没有页面），所以也用来验证通用性。
 
 每一项记录结果（✓ / ✗ + 问题）。发现的问题先修，补上单元测试，再从出问题的那一步接着测。

@@ -8,7 +8,7 @@ S01–S14 各自完成时单独验过，但证据分散、版本不一（0.3.16/
 | 项 | 值 |
 |---|---|
 | 候选版本 | sandpipe 0.3.17（验收期间不合入功能改动；修复发补丁版后重跑受影响场景） |
-| GitHub 仓库 | `kobe4cn/sandcastle-acceptance`（private，从 sandcastle-e2e 复制；和云上抽样用的 e2e 仓库分开，避免两个控制进程抢票） |
+| GitHub 仓库 | `kobe4cn/sandcastle-acceptance`（private，从 sandcastle-e2e 复制，该仓库已于 2026-12-03 删除；和云上抽样用的 e2e 仓库分开，避免两个控制进程抢票） |
 | GitLab 仓库 | 个人账号下的 `sandcastle-gitlab-test`（免费账号；merged results pipeline 需要付费，#181 不在范围） |
 | 本地 provider | Mac rootless Podman |
 | 远程 provider | Daytona 免费额度（密钥只在 `~/.config/sandpipe/daytona.env`） |
