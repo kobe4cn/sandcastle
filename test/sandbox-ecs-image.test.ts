@@ -467,7 +467,7 @@ describe("ensureTaskDefinition", () => {
               image: services.postgres.image,
               essential: true,
               environment: [{ name: "POSTGRES_HOST_AUTH_METHOD", value: "trust" }],
-              healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"], interval: 10, timeout: 5, retries: 12, startPeriod: 120 },
+              healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"], interval: 10, timeout: 5, retries: 10, startPeriod: 120 },
               logConfiguration: log("postgres"),
             },
           ]
@@ -479,7 +479,7 @@ describe("ensureTaskDefinition", () => {
               image: services.redis.image,
               essential: true,
               command: ["redis-server", "--save", "", "--appendonly", "no"],
-              healthCheck: { command: ["CMD-SHELL", "redis-cli ping"], interval: 10, timeout: 5, retries: 12, startPeriod: 30 },
+              healthCheck: { command: ["CMD-SHELL", "redis-cli ping"], interval: 10, timeout: 5, retries: 10, startPeriod: 30 },
               logConfiguration: log("redis"),
             },
           ]
@@ -580,6 +580,27 @@ describe("ensureTaskDefinition", () => {
       },
       ...expectedSidecars(SVCS),
     ]);
+  });
+
+  it("防调参越界：辅助容器健康检查各项落在 ECS 允许范围内（retries 1–10、interval 5–300、timeout 2–120、startPeriod 0–300），否则 RegisterTaskDefinition 直接拒绝（#544）", async () => {
+    const { calls, promise } = run(undefined, { services: SVCS });
+    await promise;
+    const sidecars = (inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand").containerDefinitions as Record<
+      string,
+      unknown
+    >[]).filter((c) => c.name !== "sandbox");
+    expect(sidecars.map((c) => c.name)).toEqual(["postgres", "redis"]);
+    for (const c of sidecars) {
+      const hc = c.healthCheck as { retries: number; interval: number; timeout: number; startPeriod: number };
+      expect(hc.retries, `${c.name} retries`).toBeGreaterThanOrEqual(1);
+      expect(hc.retries, `${c.name} retries`).toBeLessThanOrEqual(10);
+      expect(hc.interval, `${c.name} interval`).toBeGreaterThanOrEqual(5);
+      expect(hc.interval, `${c.name} interval`).toBeLessThanOrEqual(300);
+      expect(hc.timeout, `${c.name} timeout`).toBeGreaterThanOrEqual(2);
+      expect(hc.timeout, `${c.name} timeout`).toBeLessThanOrEqual(120);
+      expect(hc.startPeriod, `${c.name} startPeriod`).toBeGreaterThanOrEqual(0);
+      expect(hc.startPeriod, `${c.name} startPeriod`).toBeLessThanOrEqual(300);
+    }
   });
 
   it("只声明 redis 时哈希只算 redis，族名和辅助容器都跟着变（#544）", async () => {

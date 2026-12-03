@@ -325,7 +325,7 @@ function sidecarDefinitions(services: ResolvedServices, o: { logGroupName: strin
             image: services.postgres.image,
             essential: true,
             environment: [{ name: "POSTGRES_HOST_AUTH_METHOD", value: "trust" }],
-            healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"], interval: 10, timeout: 5, retries: 12, startPeriod: 120 },
+            healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"], interval: 10, timeout: 5, retries: 10, startPeriod: 120 },
             logConfiguration: logConfiguration("postgres"),
           },
         ]
@@ -337,7 +337,7 @@ function sidecarDefinitions(services: ResolvedServices, o: { logGroupName: strin
             image: services.redis.image,
             essential: true,
             command: ["redis-server", "--save", "", "--appendonly", "no"],
-            healthCheck: { command: ["CMD-SHELL", "redis-cli ping"], interval: 10, timeout: 5, retries: 12, startPeriod: 30 },
+            healthCheck: { command: ["CMD-SHELL", "redis-cli ping"], interval: 10, timeout: 5, retries: 10, startPeriod: 30 },
             logConfiguration: logConfiguration("redis"),
           },
         ]
