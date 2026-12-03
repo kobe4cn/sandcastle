@@ -1,12 +1,14 @@
 // 测试服务纯函数（S07a、#210 之一）：resolveServices 的默认值与校验、租户名的生成与反解、
-// PostgreSQL 的 SQL 和 Redis 的 ACL 文本、tenantEnv 的连接环境变量、newPassword。
+// PostgreSQL 的 SQL 和 Redis 的 ACL 文本、tenantEnv 的连接环境变量、ecsServiceEnv 的 ECS 连接环境变量、newPassword。
 // Test-services pure functions (S07a, part of #210): resolveServices defaults and validation, tenant-name
-// generation and parsing, the PostgreSQL SQL and Redis ACL texts, tenantEnv connection variables, newPassword.
+// generation and parsing, the PostgreSQL SQL and Redis ACL texts, tenantEnv connection variables, the ECS
+// connection variables of ecsServiceEnv, newPassword.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
+  ecsServiceEnv,
   newPassword,
   parseTenantName,
   pgDropSql,
@@ -17,6 +19,7 @@ import {
   reachScript,
   redisTenantAcl,
   resolveServices,
+  SERVICE_PORTS,
   tenantEnv,
   tenantName,
 } from "../src/services.ts";
@@ -29,21 +32,21 @@ const repoHash = (repo: string) => createHash("sha256").update(repo).digest("hex
 
 describe("resolveServices", () => {
   it("没声明时是空对象", () => {
-    expect(resolveServices(undefined, false)).toEqual({});
+    expect(resolveServices(undefined, { custom: false, ecs: false })).toEqual({});
   });
 
   it("空对象：两项都没声明", () => {
-    expect(resolveServices({}, false)).toEqual({});
+    expect(resolveServices({}, { custom: false, ecs: false })).toEqual({});
   });
 
   it("postgres 全默认：镜像是带 docker.io/library/ 前缀的完整名（#451）", () => {
-    expect(resolveServices({ postgres: {} }, false)).toEqual({
+    expect(resolveServices({ postgres: {} }, { custom: false, ecs: false })).toEqual({
       postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
     });
   });
 
   it("redis 全默认（含 prefixKey）：镜像是带 docker.io/library/ 前缀的完整名（#451）", () => {
-    expect(resolveServices({ redis: {} }, false)).toEqual({
+    expect(resolveServices({ redis: {} }, { custom: false, ecs: false })).toEqual({
       redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
     });
   });
@@ -52,7 +55,7 @@ describe("resolveServices", () => {
     expect(
       resolveServices(
         { postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "PG_URL" }, redis: { image: "redis:7", envKey: "R_URL" } },
-        false,
+        { custom: false, ecs: false },
       ),
     ).toEqual({
       postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "PG_URL" },
@@ -61,8 +64,15 @@ describe("resolveServices", () => {
   });
 
   it("自定义 sandbox 又声明服务：报配置错误，写明两个字段", () => {
-    expect(() => resolveServices({ postgres: {} }, true)).toThrow("isolation.services");
-    expect(() => resolveServices({ postgres: {} }, true)).toThrow("sandbox");
+    expect(() => resolveServices({ postgres: {} }, { custom: true, ecs: false })).toThrow("isolation.services");
+    expect(() => resolveServices({ postgres: {} }, { custom: true, ecs: false })).toThrow("sandbox");
+  });
+
+  it("自定义 sandbox 带 ECS 标记（#543）：放行并照常填默认值", () => {
+    expect(resolveServices({ postgres: {}, redis: { envKey: "R_URL" } }, { custom: true, ecs: true })).toEqual({
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+      redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "R_URL", prefixKey: "REDIS_PREFIX" },
+    });
   });
 
   const bad: [string, unknown, string][] = [
@@ -78,19 +88,38 @@ describe("resolveServices", () => {
     ["postgres 不是对象", { postgres: "x" }, "isolation.services.postgres 要是对象"],
   ];
   it.each(bad)("%s：报带前缀和字段路径的配置错误", (_name, raw, fragment) => {
-    expect(() => resolveServices(raw, false)).toThrow("sandcastle.config.ts");
-    expect(() => resolveServices(raw, false)).toThrow(fragment);
+    expect(() => resolveServices(raw, { custom: false, ecs: false })).toThrow("sandcastle.config.ts");
+    expect(() => resolveServices(raw, { custom: false, ecs: false })).toThrow(fragment);
   });
 
   it("英文文案", () => {
     setTermLanguage("en", {});
     try {
-      expect(() => resolveServices({ redis: { mode: "per" } }, false)).toThrow('isolation.services.redis.mode must be "shared" or "perTicket"');
-      expect(() => resolveServices({ postgres: {} }, true)).toThrow("isolation.services declares services while a custom sandbox is configured");
-      expect(() => resolveServices({ mysql: {} }, false)).toThrow("isolation.services.mysql is an unknown field");
+      expect(() => resolveServices({ redis: { mode: "per" } }, { custom: false, ecs: false })).toThrow('isolation.services.redis.mode must be "shared" or "perTicket"');
+      expect(() => resolveServices({ postgres: {} }, { custom: true, ecs: false })).toThrow("isolation.services declares services while a custom sandbox is configured");
+      expect(() => resolveServices({ mysql: {} }, { custom: false, ecs: false })).toThrow("isolation.services.mysql is an unknown field");
     } finally {
       setTermLanguage("zh", {});
     }
+  });
+});
+
+describe("ecsServiceEnv", () => {
+  it("postgres：localhost 连接串无密码（trust 认证，#500 决定 2A），键用 envKey", () => {
+    expect(ecsServiceEnv(resolveServices({ postgres: { envKey: "PG_URL" } }, { custom: true, ecs: true }))).toEqual({
+      PG_URL: `postgres://postgres@localhost:${SERVICE_PORTS.postgres}/postgres`,
+    });
+  });
+
+  it("redis：localhost 连接串加固定前缀 sp:（同一任务一套，不按票区分），键用 envKey 和 prefixKey", () => {
+    expect(ecsServiceEnv(resolveServices({ redis: { envKey: "R_URL", prefixKey: "R_PREFIX" } }, { custom: true, ecs: true }))).toEqual({
+      R_URL: `redis://localhost:${SERVICE_PORTS.redis}`,
+      R_PREFIX: "sp:",
+    });
+  });
+
+  it("没声明服务：空对象", () => {
+    expect(ecsServiceEnv({})).toEqual({});
   });
 });
 
