@@ -1390,6 +1390,7 @@ describe("ecs 标记与能力档位（E2a，#510）", () => {
       region: "ap-southeast-2",
       cpuUnits: 2048,
       memoryMiB: 4096,
+      customTaskDefinition: true, // #544：makeFactory 默认给了 taskDefinition。 / makeFactory passes taskDefinition by default.
     });
   });
 
@@ -1412,7 +1413,7 @@ describe("ecs 标记与能力档位（E2a，#510）", () => {
     const { factory } = await makeFactory({
       describeTaskDefinition: () => ({ taskDefinition: { containerDefinitions: [{ name: "agent", image: "ecr/agent:1" }] } }),
     });
-    expect((factory as unknown as EcsSandboxFactory).ecs).toEqual({ stack: "sandpipe-ecs-sandbox", cpuUnits: undefined, memoryMiB: undefined });
+    expect((factory as unknown as EcsSandboxFactory).ecs).toEqual({ stack: "sandpipe-ecs-sandbox", cpuUnits: undefined, memoryMiB: undefined, customTaskDefinition: true });
   });
 
   it("自动注册路径的 cpuUnits / memoryMiB 取换算出的 Fargate 组合（默认 2 vCPU / 4096 MB）", async () => {
@@ -1422,7 +1423,7 @@ describe("ecs 标记与能力档位（E2a，#510）", () => {
 
   it("ecsInfoOf：鸭子类型读 .ecs，不是带它的对象就 undefined", async () => {
     const { factory } = await makeFactory();
-    expect(ecsInfoOf(factory)).toEqual({ stack: "sandpipe-ecs-sandbox", cpuUnits: 2048, memoryMiB: 4096 });
+    expect(ecsInfoOf(factory)).toEqual({ stack: "sandpipe-ecs-sandbox", cpuUnits: 2048, memoryMiB: 4096, customTaskDefinition: true });
     expect(ecsInfoOf(() => ({}))).toBeUndefined();
     expect(ecsInfoOf(undefined)).toBeUndefined();
     expect(ecsInfoOf("ecs")).toBeUndefined();

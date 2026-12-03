@@ -5,7 +5,8 @@
 //   密码 registerSecret 登记、只经 `login --password-stdin` 的标准输入走；登录 / 构建 / 推送失败的报错先过 redactKnown 再抛。
 // - 任务定义：族名 `sandpipe-<仓库哈希前 8 位>`，cpu / 内存由 runPolicy.resources 经 fargateSize 换算成 Fargate 合法组合；
 //   DescribeTaskDefinition 比对镜像、cpu、内存和架构，一致就复用，否则 RegisterTaskDefinition；旧版本不清理（控制进程策略没有
-//   ecs:DeregisterTaskDefinition，见 #495 实测备注、decided 评论 2）。
+//   ecs:DeregisterTaskDefinition，见 #495 实测备注、decided 评论 2）。配了 isolation.services 时（#544）族名再带 8 位服务哈希、
+//   每个服务一个 essential 辅助容器（健康检查、主容器 dependsOn HEALTHY）；没配时族名和注册入参与上面一字不变。
 //
 // The ECS sandbox's image and task-definition automation (E1d, #498, ADR 0015 "image"): this is where `ecsSandbox` goes when
 // `opts.image` / `opts.taskDefinition` are absent.
@@ -18,7 +19,9 @@
 // - Task definition: the family `sandpipe-<first 8 of the repo hash>`; cpu / memory come from runPolicy.resources via fargateSize into a
 //   legal Fargate combination. DescribeTaskDefinition compares the image, cpu, memory and architecture and reuses on a match, otherwise
 //   RegisterTaskDefinition; old revisions are never cleaned up (the control-process policy lacks ecs:DeregisterTaskDefinition — see the
-//   #495 field note and decided comment 2).
+//   #495 field note and decided comment 2). With isolation.services configured (#544) the family additionally carries an 8-hex services
+//   hash and one essential sidecar per service (health checks, the main container's dependsOn HEALTHY); without any the family and the
+//   registration inputs stay verbatim as above.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,8 +29,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactKnown, registerSecret } from "../redact.ts";
+import type { ResolvedServices } from "../services.ts";
 import { t } from "../term.ts";
-import type { AwsClient, EcrModule, EcsModule } from "./ecs.ts";
+import { hasDeclaredServices } from "./services.ts";
+import type { AwsClient, EcrModule, EcsModule, TaskContainerDefinition } from "./ecs.ts";
 
 /** 镜像 / 任务的架构，默认 arm64（ADR 0015）。 / The image / task architecture, arm64 by default (ADR 0015). */
 export type Arch = "arm64" | "x86_64";
@@ -264,24 +269,124 @@ export type EnsureTaskDefinitionOptions = {
   logGroupName: string;
   /** AWS 区域（awslogs-region 用）。 / The AWS region (for awslogs-region). */
   region: string;
+  /**
+   * 声明的服务（#544，resolveServices 解析后的 isolation.services）：有声明时族名带 8 位服务哈希、每个服务注册一个辅助容器、
+   * 主容器 dependsOn 各项 HEALTHY；`{}`（没声明）时族名和注册入参都不变。
+   * The declared services (#544, isolation.services after resolveServices): with any declared the family carries an 8-hex services
+   * hash, one sidecar registers per service and the main container depends on each HEALTHY; `{}` (none declared) changes neither
+   * the family nor the registration inputs.
+   */
+  services?: ResolvedServices;
 };
+
+/**
+ * 服务哈希（#544，纯函数）：按种类排序后的 `[{kind, image}]` JSON 的 sha256 前 8 位——服务集合或任一镜像变了哈希就变，族名跟着变
+ *（同一个仓库可以并存多个服务组合的族，互不覆盖）。ecs.ts 的 create memo 也拿它当键。
+ * The services hash (#544, pure): the first 8 hex of the sha256 over the kind-sorted `[{kind, image}]` JSON — change the set or any
+ * image and the hash, and so the family, changes (one repo can hold families for several service combinations without them
+ * overwriting each other). ecs.ts's create memo also keys on it.
+ */
+export function servicesHash8(services: ResolvedServices): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        (["postgres", "redis"] as const)
+          .filter((kind) => services[kind] !== undefined)
+          .sort()
+          .map((kind) => ({ kind, image: services[kind]!.image })),
+      ),
+    )
+    .digest("hex")
+    .slice(0, 8);
+}
+
+/**
+ * 按声明的服务展开辅助容器定义（#544，纯函数）：每个服务一个 essential 容器，名字用种类、镜像用配置值；健康检查的探测命令与
+ * services.ts 的 waitReady 一致（postgres 带 -h 127.0.0.1——镜像初始化先起只听 socket 的临时 server；redis 等 PONG），startPeriod
+ * 给镜像初始化留时间（postgres 首次 init 慢给 120 秒、redis 30 秒）；postgres 走 trust 认证不设密码（#500 决定 2A：同任务 localhost
+ * 访问），redis 换成关持久化的 command（同 serviceRunArgs——测试数据随任务删掉）；日志配置照主容器，流前缀用种类名。
+ * Expands the declared services into sidecar container definitions (#544, pure): one essential container per service, named by the
+ * kind with the configured image; the health-check probes match waitReady in services.ts (postgres passes -h 127.0.0.1 — the image's
+ * init first starts a socket-only temporary server; redis waits for PONG), and startPeriod leaves room for image init (120 s for
+ * postgres's slow first init, 30 s for redis); postgres runs trust auth with no password (#500 decision 2A: same-task localhost
+ * access) and redis swaps in the no-persistence command (as serviceRunArgs — test data dies with the task); the log configuration
+ * mirrors the main container's with the kind as the stream prefix.
+ */
+function sidecarDefinitions(services: ResolvedServices, o: { logGroupName: string; region: string }): TaskContainerDefinition[] {
+  const logConfiguration = (prefix: string) => ({
+    logDriver: "awslogs",
+    options: { "awslogs-group": o.logGroupName, "awslogs-region": o.region, "awslogs-stream-prefix": prefix },
+  });
+  return [
+    ...(services.postgres
+      ? [
+          {
+            name: "postgres",
+            image: services.postgres.image,
+            essential: true,
+            environment: [{ name: "POSTGRES_HOST_AUTH_METHOD", value: "trust" }],
+            healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"], interval: 10, timeout: 5, retries: 12, startPeriod: 120 },
+            logConfiguration: logConfiguration("postgres"),
+          },
+        ]
+      : []),
+    ...(services.redis
+      ? [
+          {
+            name: "redis",
+            image: services.redis.image,
+            essential: true,
+            command: ["redis-server", "--save", "", "--appendonly", "no"],
+            healthCheck: { command: ["CMD-SHELL", "redis-cli ping"], interval: 10, timeout: 5, retries: 12, startPeriod: 30 },
+            logConfiguration: logConfiguration("redis"),
+          },
+        ]
+      : []),
+  ];
+}
+
+/**
+ * 有服务时的复用比对（#544，纯函数）：每个辅助容器都在族里、name + image 对上，主容器的 dependsOn 把它列为 HEALTHY。健康检查
+ * 参数、环境等其他字段不比——改了不换族，下次镜像变了才换（与没服务时只比四样同一个颗粒度）。
+ * The reuse comparison with services (#544, pure): every sidecar is present in the family with a matching name + image and the main
+ * container's dependsOn lists it HEALTHY. Health-check parameters, environment and the other fields stay out — changing them keeps
+ * the family until the next image change (the same granularity as the four-way comparison without services).
+ */
+function sidecarsReused(
+  td: { containerDefinitions?: { name?: string; image?: string; dependsOn?: { containerName?: string; condition?: string }[] }[] } | undefined,
+  sidecars: TaskContainerDefinition[],
+): boolean {
+  const main = td?.containerDefinitions?.find((c) => c.name === CONTAINER_NAME);
+  return sidecars.every(
+    (s) =>
+      td?.containerDefinitions?.find((c) => c.name === s.name)?.image === s.image &&
+      main?.dependsOn?.some((d) => d.containerName === s.name && d.condition === "HEALTHY") === true,
+  );
+}
 
 /**
  * 确保任务定义和 (镜像, cpu, memory, 架构) 一致：族名 `sandpipe-<repo 前 8 位>`（控制进程策略放行 sandpipe-*）。先 DescribeTaskDefinition
  * 取最新 ACTIVE 版本，四样都对上就复用；族不存在（ClientException 当作「没有」）或对不上就 RegisterTaskDefinition（FARGATE / awsvpc /
  * ARM64|X86_64 + LINUX、一个 essential 容器映射 7000、awslogs 写进栈的日志组，不写 taskRoleArn——栈没有这个输出）。返回族名和容器名。
+ * 声明了服务时（#544）族名再带 `-${servicesHash8}`、注册的 containerDefinitions 追加辅助容器、主容器 dependsOn 各项 HEALTHY，复用
+ * 比对还要每个辅助容器的 name + image 和主容器 dependsOn 都对上；没声明时路径与上面一字不变。
  * Ensures a task definition matching (image, cpu, memory, arch): the family `sandpipe-<first 8 of repo>` (the control-process policy
  * admits sandpipe-*). DescribeTaskDefinition first fetches the latest ACTIVE revision and reuses it when all four match; a missing family
  * (ClientException counts as "none") or a mismatch triggers RegisterTaskDefinition (FARGATE / awsvpc / ARM64|X86_64 + LINUX, one essential
  * container mapping 7000, awslogs into the stack's log group, no taskRoleArn — the stack exports none). Returns the family and container name.
+ * With services declared (#544) the family additionally carries `-${servicesHash8}`, the registered containerDefinitions gain the sidecars
+ * and the main container's dependsOn lists each HEALTHY, and the reuse comparison additionally requires every sidecar's name + image and
+ * the main container's dependsOn; without any the path stays verbatim as above.
  */
 export async function ensureTaskDefinition(o: EnsureTaskDefinitionOptions): Promise<{ taskDefinition: string; containerName: string }> {
-  const family = `sandpipe-${o.repo.slice(0, 8)}`;
+  const services = hasDeclaredServices(o.services) ? o.services : undefined;
+  const sidecars = services === undefined ? undefined : sidecarDefinitions(services, o);
+  const family = `sandpipe-${o.repo.slice(0, 8)}${services === undefined ? "" : `-${servicesHash8(services)}`}`;
   let reuse = false;
   try {
     const d = (await o.ecs.send(new o.ecsSdk.DescribeTaskDefinitionCommand({ taskDefinition: family }))) as {
       taskDefinition?: {
-        containerDefinitions?: { name?: string; image?: string }[];
+        containerDefinitions?: { name?: string; image?: string; dependsOn?: { containerName?: string; condition?: string }[] }[];
         cpu?: string;
         memory?: string;
         runtimePlatform?: { cpuArchitecture?: string };
@@ -292,7 +397,8 @@ export async function ensureTaskDefinition(o: EnsureTaskDefinitionOptions): Prom
       td?.containerDefinitions?.find((c) => c.name === CONTAINER_NAME)?.image === o.image &&
       td.cpu === o.cpu &&
       td.memory === o.memory &&
-      td.runtimePlatform?.cpuArchitecture === cpuArchitecture(o.arch);
+      td.runtimePlatform?.cpuArchitecture === cpuArchitecture(o.arch) &&
+      (sidecars === undefined || sidecarsReused(td, sidecars));
   } catch (e) {
     // 族不存在时 ECS 抛 ClientException，当作「没有」走注册；别的错误照抛。 / A missing family throws ECS's ClientException —
     // that counts as "none" and registers; anything else propagates.
@@ -318,7 +424,12 @@ export async function ensureTaskDefinition(o: EnsureTaskDefinitionOptions): Prom
               logDriver: "awslogs",
               options: { "awslogs-group": o.logGroupName, "awslogs-region": o.region, "awslogs-stream-prefix": "sandpipe" },
             },
+            // #544：主容器等每个辅助容器 HEALTHY 再起（ADR 0011 的 ECS 例外：同任务、共享 localhost）；没辅助容器时不写这个键。
+            // #544: the main container waits for every sidecar HEALTHY first (ADR 0011's ECS exception: same task, shared
+            // localhost); without sidecars the key stays absent.
+            ...(sidecars === undefined ? {} : { dependsOn: sidecars.map((s) => ({ containerName: s.name, condition: "HEALTHY" })) }),
           },
+          ...(sidecars ?? []),
         ],
       }),
     );
