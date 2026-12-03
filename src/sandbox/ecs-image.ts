@@ -6,7 +6,9 @@
 // - 任务定义：族名 `sandpipe-<仓库哈希前 8 位>`，cpu / 内存由 runPolicy.resources 经 fargateSize 换算成 Fargate 合法组合；
 //   DescribeTaskDefinition 比对镜像、cpu、内存和架构，一致就复用，否则 RegisterTaskDefinition；旧版本不清理（控制进程策略没有
 //   ecs:DeregisterTaskDefinition，见 #495 实测备注、decided 评论 2）。配了 isolation.services 时（#544）族名再带 8 位服务哈希、
-//   每个服务一个 essential 辅助容器（健康检查、主容器 dependsOn HEALTHY）；没配时族名和注册入参与上面一字不变。
+//   每个服务一个 essential 辅助容器（健康检查、主容器 dependsOn HEALTHY）；没配时族名和注册入参与上面一字不变。internal 模式（#557）
+//   下服务镜像先经 internalServiceImage 改写到栈 ECR 的 pull-through cache 前缀（Docker Hub 官方镜像自动取、ECR 地址放行、其他来源
+//   报错），改写结果进哈希——internal 与 default 的族名天然不同。
 //
 // The ECS sandbox's image and task-definition automation (E1d, #498, ADR 0015 "image"): this is where `ecsSandbox` goes when
 // `opts.image` / `opts.taskDefinition` are absent.
@@ -21,7 +23,9 @@
 //   RegisterTaskDefinition; old revisions are never cleaned up (the control-process policy lacks ecs:DeregisterTaskDefinition — see the
 //   #495 field note and decided comment 2). With isolation.services configured (#544) the family additionally carries an 8-hex services
 //   hash and one essential sidecar per service (health checks, the main container's dependsOn HEALTHY); without any the family and the
-//   registration inputs stay verbatim as above.
+//   registration inputs stay verbatim as above. Under internal mode (#557) the service images first pass internalServiceImage into the
+//   stack ECR's pull-through-cache prefix (Docker Hub official images ride it automatically, ECR addresses pass through, other sources
+//   error), and the rewritten images feed the hash — internal and default families naturally differ.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -298,6 +302,94 @@ export function servicesHash8(services: ResolvedServices): string {
     )
     .digest("hex")
     .slice(0, 8);
+}
+
+/**
+ * internal 模式下把一个服务镜像改写到栈 ECR 的 pull-through cache 前缀（#557，E3b-3，纯函数）：私有子网里的任务没有公网出口，
+ * Fargate 拉镜像又走任务自己的网卡（用不了宿主机代理），所以 Docker Hub 官方镜像（`postgres:16`、`docker.io/library/redis:7`
+ * 这类不带命名空间、或写成 `library/...` 的写法）改写成 `<registryHost>/ecr-public/docker/library/<名字>:<tag>`——ECR Public 的
+ * `docker/library` 是官方镜像的镜像站，模板的 PullThroughCacheRule（上游 public.ecr.aws、前缀 ecr-public）在首次拉取时自动建
+ * 缓存仓库。`docker.io` / `index.docker.io` / `registry-1.docker.io` 前缀与 `library/` 都剥掉；无 tag 补 `latest`、`@sha256:` digest
+ * 原样保留。已经是 ECR 地址（`<账号>.dkr.ecr.<区域>.amazonaws.com`）的原样放行。其他来源（带命名空间的 Docker Hub 镜像、ghcr、
+ * `public.ecr.aws` 等）抛中英报错并给推送到 ECR 的示例命令——它们没有对应的缓存规则，得先手动推。
+ * Rewrites one service image into the stack ECR's pull-through-cache prefix under internal mode (#557, E3b-3, pure): a task in the
+ * private subnets has no egress and Fargate pulls over the task's own ENI (the host proxy can't help), so Docker Hub official images
+ * (`postgres:16`, `docker.io/library/redis:7` — no namespace, or the `library/...` spelling) become
+ * `<registryHost>/ecr-public/docker/library/<name>:<tag>` — ECR Public's `docker/library` mirrors the official images, and the
+ * template's PullThroughCacheRule (upstream public.ecr.aws, prefix ecr-public) auto-creates the cache repository on first pull. The
+ * `docker.io` / `index.docker.io` / `registry-1.docker.io` prefixes and `library/` all strip; a missing tag gains `latest` and an
+ * `@sha256:` digest rides along verbatim. An image already on ECR (`<account>.dkr.ecr.<region>.amazonaws.com`) passes through
+ * unchanged. Any other source (a namespaced Docker Hub image, ghcr, `public.ecr.aws`, …) throws a zh/en error carrying example
+ * commands for pushing it to ECR — no cache rule covers them, so push by hand first.
+ */
+export function internalServiceImage(image: string, registryHost: string): string {
+  // digest 先剥出来（`名字:tag@sha256:…` 里 tag 可省），改写完再拼回去。 / The digest splits off first (the tag in
+  // `name:tag@sha256:…` may be absent) and rides back on at the end.
+  const at = image.indexOf("@");
+  const digest = at >= 0 ? image.slice(at + 1) : undefined;
+  const rest = at >= 0 ? image.slice(0, at) : image;
+  const firstSlash = rest.indexOf("/");
+  const head = firstSlash < 0 ? rest : rest.slice(0, firstSlash);
+  // 第一段是 registry 主机的判据照容器界的惯例（含 . 或 : 或就是 localhost）；Docker Hub 的三个别名等价于「没写主机」。
+  // The first segment counts as a registry host by the container-world convention (it has a . or a :, or is localhost); Docker
+  // Hub's three aliases mean the same as "no host given".
+  const hasHost = firstSlash >= 0 && (head.includes(".") || head.includes(":") || head === "localhost");
+  if (hasHost && head.includes(".dkr.ecr.") && head.endsWith(".amazonaws.com")) return image;
+  // 两种走不到改写的来源共用一条报错（给出推送示例），只差推送到 ECR 的目标名。 / The two unrewritable sources share one
+  // error (with the push example); only the ECR push target differs.
+  const unsupported = (pushTarget: string): never => {
+    throw new Error(
+      t(
+        `internal 模式下辅助容器镜像 ${image} 拉不到：私有子网没有公网出口，只有 Docker Hub 官方镜像（不带命名空间，自动经栈 ECR 的 pull-through cache）和 ECR 里的镜像可用。先把镜像推到 ECR：\n` +
+          `docker pull ${image}\n` +
+          `docker tag ${image} ${registryHost}/${pushTarget}\n` +
+          `docker push ${registryHost}/${pushTarget}\n` +
+          `然后在 isolation.services 的 image 里改填这个 ECR 地址`,
+        `the sidecar image ${image} can't be pulled under internal mode: the private subnets have no internet egress, and only Docker Hub official images (no namespace; they ride the stack ECR's pull-through cache automatically) and images already on ECR work. Push it to ECR first:\n` +
+          `docker pull ${image}\n` +
+          `docker tag ${image} ${registryHost}/${pushTarget}\n` +
+          `docker push ${registryHost}/${pushTarget}\n` +
+          `then put that ECR address in isolation.services' image`,
+      ),
+    );
+  };
+  if (hasHost && head !== "docker.io" && head !== "index.docker.io" && head !== "registry-1.docker.io") {
+    unsupported(rest.slice(firstSlash + 1));
+  }
+  // 到这里一定是 Docker Hub：剥掉主机别名（或本就没写）后剩下 `名字[:tag]`，名字可能是 `library/<官方名>` 或裸 `<官方名>`。
+  // This far it's Docker Hub for sure: after the host alias strips (or was never there) what's left is `name[:tag]`, with the
+  // name either `library/<official>` or the bare `<official>`.
+  const hub = hasHost ? rest.slice(firstSlash + 1) : rest;
+  const colon = hub.lastIndexOf(":");
+  const path = colon >= 0 ? hub.slice(0, colon) : hub;
+  const tag = colon >= 0 ? hub.slice(colon + 1) : undefined;
+  const name = path.startsWith("library/") ? path.slice("library/".length) : path;
+  if (name === "" || name.includes("/")) unsupported(`${path}:${tag ?? "latest"}`);
+  // digest 和 tag 同时给了就都保留（digest 定内容、tag 只是显示名）；只有 digest 时不补 latest——补了反而指向别的镜像。
+  // With both a digest and a tag both stay (the digest pins the content, the tag is a display name); with a digest alone no
+  // latest is invented — that would point at a different image.
+  const suffix = digest !== undefined ? `${tag !== undefined ? `:${tag}` : ""}@${digest}` : `:${tag ?? "latest"}`;
+  return `${registryHost}/ecr-public/docker/library/${name}${suffix}`;
+}
+
+/**
+ * internal 模式下把声明的服务逐个改写镜像（#557，纯函数）：postgres / redis 两项的 image 过 internalServiceImage，其余字段
+ * 原样保留；ecs.ts 的 create 在起代理、注册带辅助容器的族之前调它——改写后的镜像进族名哈希，所以 internal 与 default 的族名
+ * 天然不同，互不覆盖。
+ * Rewrites the declared services' images for internal mode (#557, pure): the postgres / redis images go through
+ * internalServiceImage with every other field kept verbatim; ecs.ts's create calls it before starting the proxy or registering
+ * the sidecar-carrying family — the rewritten images feed the family hash, so internal and default families naturally differ
+ * and never overwrite each other.
+ */
+export function internalServices(services: ResolvedServices, registryHost: string): ResolvedServices {
+  return {
+    ...(services.postgres !== undefined
+      ? { postgres: { ...services.postgres, image: internalServiceImage(services.postgres.image, registryHost) } }
+      : {}),
+    ...(services.redis !== undefined
+      ? { redis: { ...services.redis, image: internalServiceImage(services.redis.image, registryHost) } }
+      : {}),
+  };
 }
 
 /**

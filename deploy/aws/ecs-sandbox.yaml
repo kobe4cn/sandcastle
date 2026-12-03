@@ -1,10 +1,11 @@
 # ECS 沙箱的 CloudFormation 模板（ADR 0015）：部署一次就得到 ECS 沙箱需要的全部 AWS 资源——
 # 集群、ECR 镜像库（只留最近 10 个镜像）、日志组、安全组、任务执行角色、控制进程最小权限托管策略，以及
-# internal 模式（可选）用的私有子网安全组与 VPC 端点。
+# internal 模式（可选）用的私有子网安全组、VPC 端点和 ECR Public 的 pull-through cache 规则（辅助容器镜像经它自动取，#557）。
 # CloudFormation template for the ECS sandbox (ADR 0015): one deployment creates every AWS resource the sandbox
 # needs - cluster, ECR repository (keeping the latest 10 images), log group, security groups, task execution
-# role, a least-privilege managed policy for the control process, plus the private-subnet security group and VPC
-# endpoints for the (optional) internal mode.
+# role, a least-privilege managed policy for the control process, plus the private-subnet security group, VPC
+# endpoints and the ECR Public pull-through cache rule for the (optional) internal mode (sidecar images ride it
+# automatically, #557).
 #
 # 用法（模板在仓库里、不随 npm 包发布，从仓库的检出版署）/ Usage (the template lives in the repository, not in
 # the npm package; deploy from a checkout):
@@ -282,6 +283,22 @@ Resources:
       VpcEndpointType: Gateway
       RouteTableIds: !Ref PrivateRouteTableIds
 
+  # ECR Public 的 pull-through cache 规则（#557，EnableVpcEndpoints=true 才建，和端点同生同灭）：internal 任务的辅助容器镜像
+  # （postgres、redis 这些 Docker Hub 官方镜像）改写到本账号 ECR 的 ecr-public/docker/library/… 前缀，首次拉取时 ECR 自动建
+  # 缓存仓库并从 public.ecr.aws 取镜像（上游无需凭据、不进 Secrets Manager，费用只有缓存仓库的存储）。执行角色要用它的两条
+  # 动作在下面的 ExecutionPullThroughPolicy 里。这个资源不支持 Tags。
+  # The pull-through cache rule for ECR Public (#557, created only with EnableVpcEndpoints=true, living and dying with the
+  # endpoints): internal tasks' sidecar images (postgres, redis — Docker Hub official images) rewrite into this account's
+  # ecr-public/docker/library/… prefix, and at first pull ECR auto-creates the cache repository and fetches from public.ecr.aws
+  # (the upstream needs no credentials and nothing enters Secrets Manager; the only cost is the cache repositories' storage).
+  # The execution role's two actions for it live in ExecutionPullThroughPolicy below. This resource supports no Tags.
+  PullThroughCacheRule:
+    Type: AWS::ECR::PullThroughCacheRule
+    Condition: VpcEndpoints
+    Properties:
+      EcrRepositoryPrefix: ecr-public
+      UpstreamRegistryUrl: public.ecr.aws
+
   # 任务执行角色：Fargate 替任务拉 ECR 镜像、写日志 / Task execution role: lets Fargate pull the ECR image and
   # write logs on behalf of the task
   ExecutionRole:
@@ -299,6 +316,31 @@ Resources:
       Tags:
         - Key: sandpipe
           Value: ecs-sandbox
+
+  # 执行角色的 pull-through cache 权限（#557，EnableVpcEndpoints=true 才建）：Fargate 替任务首次拉 ecr-public/… 镜像时，执行
+  # 角色要在本账号 ECR 里建缓存仓库（ecr:CreateRepository）并导入上游镜像（ecr:BatchImportUpstreamImage）——AmazonECSTaskExecution
+  # RolePolicy 只盖拉已有镜像，不含这两条。资源限定在 repository/ecr-public/*，不会波及别的仓库；独立策略而不是内联进角色，
+  # 是为了让它也带 Condition（角色内联策略没法按条件省略）。
+  # The execution role's pull-through-cache permissions (#557, created only with EnableVpcEndpoints=true): when Fargate first
+  # pulls an ecr-public/… image on the task's behalf, the execution role must create the cache repository in this account's
+  # ECR (ecr:CreateRepository) and import the upstream image (ecr:BatchImportUpstreamImage) — AmazonECSTaskExecutionRolePolicy
+  # only covers pulling existing images, not these two. The resource stays within repository/ecr-public/* and never touches
+  # other repositories; a standalone policy rather than inline in the role, so it can also carry the Condition (an inline
+  # policy can't be conditionally omitted).
+  ExecutionPullThroughPolicy:
+    Type: AWS::IAM::Policy
+    Condition: VpcEndpoints
+    Properties:
+      PolicyName: sandpipe-ecs-sandbox-execution-pull-through
+      Description: sandpipe ECS sandbox execution-role pull-through cache policy (#557)
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [ecr:BatchImportUpstreamImage, ecr:CreateRepository]
+            Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/ecr-public/*"
+      Roles:
+        - !Ref ExecutionRole
 
   # 控制进程的最小权限（挂到控制进程 EC2 的实例角色上）/ Least privilege for the control process (attach to
   # the control process EC2 instance role)

@@ -25,7 +25,7 @@ import {
   type RunTaskInput,
   type StopTaskInput,
 } from "../src/sandbox/ecs.ts";
-import { derivedContainerfile, imageTag, servicesHash8, type Exec } from "../src/sandbox/ecs-image.ts";
+import { derivedContainerfile, imageTag, internalServices, servicesHash8, type Exec } from "../src/sandbox/ecs-image.ts";
 import type { ResolvedServices } from "../src/services.ts";
 import { repoLabel } from "../src/sandbox/daytona.ts";
 import { resourceLimitLine, spotReclaimedLine } from "../src/lifecycle.ts";
@@ -274,6 +274,8 @@ async function makeFactory(
     ckptCloseWaitMs?: number;
     /** 栈输出带不带 #555 的 InternalTaskSecurityGroupId / PrivateSubnetIds（默认带；internal 缺失用例置 false 模拟旧栈）。 / Whether the stack outputs carry #555's InternalTaskSecurityGroupId / PrivateSubnetIds (default yes; a missing-internal case sets false to mimic an old stack). */
     internalOutputs?: boolean;
+    /** 栈输出带不带 RepositoryUri（默认带；#557 缺输出用例置 false 模拟只给 image、栈却没导它的配置）。 / Whether the stack outputs carry RepositoryUri (default yes; a #557 case sets false to mimic an image-only config whose stack lacks it). */
+    repositoryUri?: boolean;
     /** internal 模式注入的假代理启动（不真起宿主机子进程）。 / The fake proxy starter injected for internal (no real host child). */
     startProxy?: EcsSandboxDeps["startProxy"];
     /** internal 模式注入的假控制进程地址（不访问 169.254.169.254）。 / The fake controller address injected for internal (no 169.254.169.254 access). */
@@ -321,7 +323,7 @@ async function makeFactory(
           { OutputKey: "TaskSecurityGroupId", OutputValue: "sg-task" },
           { OutputKey: "SubnetIds", OutputValue: "subnet-a,subnet-b" },
           // E1d 自动路径还要的三个输出。 / The three outputs the E1d automatic path also needs.
-          { OutputKey: "RepositoryUri", OutputValue: REPO_URI },
+          ...(opts.repositoryUri === false ? [] : [{ OutputKey: "RepositoryUri", OutputValue: REPO_URI }]),
           { OutputKey: "ExecutionRoleArn", OutputValue: "arn:aws:iam::123456:role/sandpipe-execution" },
           { OutputKey: "LogGroupName", OutputValue: "/aws/ecs/sandpipe-test" },
           // #555 的两个新输出（#556 internal 模式用）；置 false 可模拟没升级的旧栈。 / #555's two new outputs (for
@@ -1711,6 +1713,98 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
     const runs = calls.filter((c) => c.name === "RunTaskCommand");
     expect(runs).toHaveLength(2);
     for (const r of runs) expect((r.input as RunTaskInput).taskDefinition).toBe(withSidecars);
+  });
+
+  // ---- #557（E3b-3）：internal 模式下服务镜像改写到栈 ECR 的 pull-through cache 前缀。 ----
+  // ---- #557 (E3b-3): under internal the service images rewrite into the stack ECR's pull-through-cache prefix. ----
+
+  it("internal + services：辅助容器镜像改写到 ecr-public 前缀、族名用改写后的哈希，RunTask 用带哈希族（#557）", async () => {
+    const root = autoRoot();
+    const svcs: ResolvedServices = {
+      postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+      redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+    };
+    // 期望值全部按改写后的 services 独立算：镜像换成 <ECR 主机>/ecr-public/docker/library/…，族名哈希也吃改写后的镜像。
+    // The expectations recompute from the rewritten services: the images become <ECR host>/ecr-public/docker/library/… and the
+    // family hash feeds on the rewritten images too.
+    const host = REPO_URI.slice(0, REPO_URI.indexOf("/"));
+    const rewritten = internalServices(svcs, host);
+    const withSidecars = `sandpipe-${repoLabel(root).slice(0, 8)}-${servicesHash8(rewritten)}`;
+    const { factory, calls } = await makeFactory(
+      {},
+      { sandbox: { ...auto(), proxyHost: "10.0.0.9" }, root, assetsDir: ASSETS, startProxy: async () => ({ port: 3128 }) },
+    );
+    const handle = await factory({}, { networkMode: "internal", services: svcs }).create({ env: {} });
+    const sidecarReg = calls
+      .filter((c) => c.name === "RegisterTaskDefinitionCommand")
+      .find((c) => (c.input as Record<string, unknown>).family === withSidecars);
+    expect(sidecarReg, `family ${withSidecars} registered`).toBeDefined();
+    const containers = (sidecarReg!.input as { containerDefinitions: { name?: string; image?: string }[] }).containerDefinitions;
+    expect(containers.filter((c) => c.name !== "sandbox").map((c) => c.image)).toEqual([
+      `${host}/ecr-public/docker/library/postgres:17-alpine`,
+      `${host}/ecr-public/docker/library/redis:7-alpine`,
+    ]);
+    expect(inputOf<RunTaskInput>(calls, "RunTaskCommand").taskDefinition).toBe(withSidecars);
+    await handle.close();
+  });
+
+  it("internal + services 且镜像来自其他来源（带命名空间的 Docker Hub）时：不起代理、不注册带辅助容器的族、不发 RunTask（#557）", async () => {
+    setTermLanguage("zh");
+    let proxyStarts = 0;
+    const svcs: ResolvedServices = { postgres: { image: "bitnami/postgresql:16", mode: "shared", envKey: "DATABASE_URL" } };
+    const root = autoRoot();
+    const { factory, calls } = await makeFactory(
+      {},
+      {
+        sandbox: auto(),
+        root,
+        assetsDir: ASSETS,
+        startProxy: async () => {
+          proxyStarts++;
+          return { port: 3128 };
+        },
+      },
+    );
+    await expect(factory({}, { networkMode: "internal", services: svcs }).create({ env: {} })).rejects.toThrow("docker push");
+    expect(proxyStarts).toBe(0);
+    // 工厂期的基础族注册照旧（那是 #544 的既有行为），但带辅助容器的族一条都不注册。 / The factory-time base
+    // registration stands (that's #544's standing behavior), but no sidecar family registers.
+    expect(calls.filter((c) => c.name === "RegisterTaskDefinitionCommand")).toHaveLength(1);
+    expect(calls.some((c) => c.name === "RunTaskCommand")).toBe(false);
+  });
+
+  it("internal + services 但栈缺 RepositoryUri（只给 image 的配置）时报中英文错：不起代理、不发 RunTask（#557）", async () => {
+    setTermLanguage("zh");
+    let proxyStarts = 0;
+    const svcs: ResolvedServices = { redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" } };
+    const { factory, calls } = await makeFactory(
+      {},
+      {
+        sandbox: { image: "ecr/agent:1", taskDefinition: undefined, region: "ap-southeast-2" },
+        repositoryUri: false,
+        startProxy: async () => {
+          proxyStarts++;
+          return { port: 3128 };
+        },
+      },
+    );
+    await expect(factory({}, { networkMode: "internal", services: svcs }).create({ env: {} })).rejects.toThrow("RepositoryUri");
+    expect(proxyStarts).toBe(0);
+    expect(calls.some((c) => c.name === "RunTaskCommand")).toBe(false);
+    setTermLanguage("en", {});
+    try {
+      const en = await makeFactory(
+        {},
+        {
+          sandbox: { image: "ecr/agent:1", taskDefinition: undefined, region: "ap-southeast-2" },
+          repositoryUri: false,
+          startProxy: async () => ({ port: 3128 }),
+        },
+      );
+      await expect(en.factory({}, { networkMode: "internal", services: svcs }).create({ env: {} })).rejects.toThrow("rewriting the service images");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   it("ECR 已有这个标签：不取令牌也不碰引擎，但任务定义照常确保", async () => {

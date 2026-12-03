@@ -17,6 +17,8 @@ import {
   ensureTaskDefinition,
   fargateSize,
   imageTag,
+  internalServiceImage,
+  internalServices,
   spawnExec,
   type Arch,
   type Exec,
@@ -398,6 +400,30 @@ describe("ensureImage", () => {
 
 // ---- ensureTaskDefinition（AC2）。 ----
 
+// 两个 describe 共用的服务样本与哈希重算（#544 起 ensureTaskDefinition 用，#557 的改写用例也用）。
+// The services sample and the hash recomputation shared by both describes (used by ensureTaskDefinition since #544 and by
+// #557's rewrite cases too).
+// ---- #544：按 isolation.services 加辅助容器（postgres + redis 都声明，镜像用 resolveServices 的默认值）。 ----
+// ---- #544: sidecar containers per isolation.services (both postgres and redis declared, resolveServices's default images). ----
+const SVCS: ResolvedServices = {
+  postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+  redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+};
+// 指南定死的哈希公式（这里独立重算，钉住契约）：按种类排序后的 [{kind, image}] JSON 的 sha256 前 8 位。
+// The guide's fixed hash formula (recomputed independently here to pin the contract): the first 8 hex of the sha256 over the kind-sorted [{kind, image}] JSON.
+const hashOf = (services: ResolvedServices): string =>
+  createHash("sha256")
+    .update(
+      JSON.stringify(
+        (["postgres", "redis"] as const)
+          .filter((kind) => services[kind] !== undefined)
+          .sort()
+          .map((kind) => ({ kind, image: services[kind]!.image })),
+      ),
+    )
+    .digest("hex")
+    .slice(0, 8);
+
 describe("ensureTaskDefinition", () => {
   const TD = {
     repo: "abcdef1234567890",
@@ -432,26 +458,6 @@ describe("ensureTaskDefinition", () => {
     return { calls, promise: ensureTaskDefinition({ ecs, ecsSdk, ...TD, ...over }) };
   }
 
-  // ---- #544：按 isolation.services 加辅助容器（postgres + redis 都声明，镜像用 resolveServices 的默认值）。 ----
-  // ---- #544: sidecar containers per isolation.services (both postgres and redis declared, resolveServices's default images). ----
-  const SVCS: ResolvedServices = {
-    postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
-    redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
-  };
-  // 指南定死的哈希公式（这里独立重算，钉住契约）：按种类排序后的 [{kind, image}] JSON 的 sha256 前 8 位。
-  // The guide's fixed hash formula (recomputed independently here to pin the contract): the first 8 hex of the sha256 over the kind-sorted [{kind, image}] JSON.
-  const hashOf = (services: ResolvedServices): string =>
-    createHash("sha256")
-      .update(
-        JSON.stringify(
-          (["postgres", "redis"] as const)
-            .filter((kind) => services[kind] !== undefined)
-            .sort()
-            .map((kind) => ({ kind, image: services[kind]!.image })),
-        ),
-      )
-      .digest("hex")
-      .slice(0, 8);
   // 按声明的服务展开期望的辅助容器定义（与实现对照的期望值，健康检查 / 日志配置都写全）。 / The expected sidecar
   // definitions for the declared services (the expectation the implementation is checked against, health checks and log config in full).
   const expectedSidecars = (services: ResolvedServices) => {
@@ -682,5 +688,89 @@ describe("ensureTaskDefinition", () => {
     const { calls, promise } = run(() => registeredWithSidecars(mutate), { services: SVCS });
     expect(await promise).toEqual({ taskDefinition: `sandpipe-abcdef12-${hashOf(SVCS)}`, containerName: "sandbox" });
     expect(calls.map((c) => c.name)).toEqual(["DescribeTaskDefinitionCommand", "RegisterTaskDefinitionCommand"]);
+  });
+});
+
+// ---- #557（E3b-3）：internal 模式下服务镜像改写到栈 ECR 的 pull-through cache 前缀。 ----
+// ---- #557 (E3b-3): under internal mode the service images rewrite into the stack ECR's pull-through-cache prefix. ----
+describe("internalServiceImage / internalServices", () => {
+  const PTC = `${REGISTRY}/ecr-public/docker/library`;
+
+  // 官方镜像的各种写法都改写：去 docker.io 系前缀与 library/、无 tag 补 latest、digest 原样保留。
+  // Every official-image spelling rewrites: the docker.io-family prefixes and library/ drop, a missing tag gains latest, the digest rides along.
+  it.each([
+    ["postgres:16", `${PTC}/postgres:16`],
+    ["postgres", `${PTC}/postgres:latest`],
+    ["library/postgres", `${PTC}/postgres:latest`],
+    ["docker.io/library/redis:7-alpine", `${PTC}/redis:7-alpine`],
+    ["docker.io/postgres:17-alpine", `${PTC}/postgres:17-alpine`],
+    ["index.docker.io/library/postgres:16", `${PTC}/postgres:16`],
+    ["registry-1.docker.io/library/redis:7", `${PTC}/redis:7`],
+    ["postgres@sha256:abc123", `${PTC}/postgres@sha256:abc123`],
+    ["docker.io/library/postgres:16@sha256:abc123", `${PTC}/postgres:16@sha256:abc123`],
+  ])("官方镜像 %s 改写成 %s（#557）", (image, expected) => {
+    expect(internalServiceImage(image, REGISTRY)).toBe(expected);
+  });
+
+  it.each([
+    [`${REGISTRY}/sandpipe/some-repo:abc123`, "自动构建的栈镜像"],
+    [`${REGISTRY}/ecr-public/docker/library/postgres:17-alpine`, "已改写过的缓存镜像"],
+    ["123456.dkr.ecr.us-east-1.amazonaws.com/team/pg:16", "别的区域的 ECR"],
+  ])("ECR 地址 %s 原样放行（%s，#557）", (image) => {
+    expect(internalServiceImage(image, REGISTRY)).toBe(image);
+  });
+
+  it.each([
+    ["bitnami/redis:7"],
+    ["docker.io/bitnami/redis:7"],
+    ["ghcr.io/owner/image:1"],
+    ["public.ecr.aws/docker/library/postgres:17"],
+    ["quay.io/some/app:2"],
+  ])("%s 不是官方镜像也不是 ECR：报错并给推送示例（#557）", (image) => {
+    expect(() => internalServiceImage(image, REGISTRY)).toThrow("docker push");
+    expect(() => internalServiceImage(image, REGISTRY)).toThrow(image);
+  });
+
+  it("报错文案（中文）含 pull / tag / push 三条示例和改填位置（#557）", () => {
+    setTermLanguage("zh", {});
+    const message = (() => {
+      try {
+        internalServiceImage("bitnami/redis:7", REGISTRY);
+      } catch (e) {
+        return String(e);
+      }
+      return "";
+    })();
+    expect(message).toContain(`docker pull bitnami/redis:7`);
+    expect(message).toContain(`docker tag bitnami/redis:7 ${REGISTRY}/bitnami/redis:7`);
+    expect(message).toContain(`docker push ${REGISTRY}/bitnami/redis:7`);
+    expect(message).toContain("isolation.services");
+  });
+
+  it("英文文案：报错给英文提示（#557）", () => {
+    setTermLanguage("en", {});
+    try {
+      expect(() => internalServiceImage("ghcr.io/x/y:1", REGISTRY)).toThrow("Push it to ECR first");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("internalServices 只改镜像、其他字段不动，没声明的键不出现（#557）", () => {
+    const rewritten = internalServices(SVCS, REGISTRY);
+    expect(rewritten).toEqual({
+      postgres: { image: `${PTC}/postgres:17-alpine`, mode: "shared", envKey: "DATABASE_URL" },
+      redis: { image: `${PTC}/redis:7-alpine`, mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+    });
+    expect(internalServices({}, REGISTRY)).toEqual({});
+  });
+
+  it("改写后 servicesHash8 变：internal 的族名与 default 不同；改写幂等（#557）", () => {
+    expect(hashOf(internalServices(SVCS, REGISTRY))).not.toBe(hashOf(SVCS));
+    // 改写结果是 ECR 地址、再次改写原样放行，所以幂等——同一个 services 不会因为走两遍而换族名。
+    // The rewritten images are already ECR addresses that pass through unchanged, so the rewrite is idempotent — the same
+    // services never change family by going through it twice.
+    const once = internalServices(SVCS, REGISTRY);
+    expect(internalServices(once, REGISTRY)).toEqual(once);
   });
 });
