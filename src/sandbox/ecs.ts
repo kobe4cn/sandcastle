@@ -659,7 +659,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // ref，临时文件用完就删。tick 绝不抛（定时器回调里是未处理的 rejection）、上一次还在跑就跳过、同一种
         // 警告每个沙箱只记一次（免得每 300 秒刷一行）。在跑的那一拍由 ckptRunning 存下（#532）：close 停定时
         // 器后等它结束再停任务——不等的话它还在往宿主机仓库写旁路 ref、往临时目录写 bundle，收尾删目录会撞上
-        //（#516 用例的 ENOTEMPTY 偶发失败）。
+        //（#516 用例的 ENOTEMPTY 偶发失败）。宿主机那侧 fetch 还要显式关掉自动 maintenance（#542）：新 git 把它
+        // detach 到后台，close 之后仍在写宿主机 .git/objects，#532 的等待接不住。
         // The pre-reclaim checkpoint (E4b, #516): every checkpointMs during a session the branch name and base are
         // read in the task (the base once, from refs/remotes/origin/<branch> — upstream syncIn bundles the host's
         // repo into the task and clones it, so the base is always there); with new commits a `git bundle` rides /file
@@ -673,7 +674,9 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // previous tick is skipped, and each warning logs once per sandbox (not every 300 seconds). The in-flight
         // beat is kept in ckptRunning (#532): close stops the timer, waits that beat out, then stops the task —
         // without the wait the beat still writes the sidecar ref into the host's repo and the temp bundle, and
-        // teardown's rmSync races it (the sporadic ENOTEMPTY in #516's case).
+        // teardown's rmSync races it (the sporadic ENOTEMPTY in #516's case). The host-side fetch must also
+        // explicitly disable auto maintenance (#542): newer git detaches it to the background, where it keeps
+        // writing the host's .git/objects after close — beyond what #532's wait can catch.
         const CHECKPOINT_BUNDLE = "/tmp/sandpipe-ckpt.bundle";
         let ckptBase: string | undefined;
         let ckptDisabled = false;
@@ -735,7 +738,27 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
               try {
                 const hostBundle = join(hostDir, "ckpt.bundle");
                 writeFileSync(hostBundle, await fileOut(CHECKPOINT_BUNDLE));
-                const fetched = trySh("git", ["-C", root, "fetch", hostBundle, `+HEAD:refs/sandpipe/checkpoint/${branch}`]);
+                // fetch 关掉自动 maintenance（#542）：fetch 结束会自动起 `git maintenance run --auto`，新 git
+                //（2.47 起 maintenance.autoDetach 默认 true）把它 detach 到后台——那一拍结束、close 也返回后它
+                // 还在写宿主机 .git/objects，收尾 rmSync 撞 ENOTEMPTY。--no-auto-maintenance 与 -c 双保险，后者
+                // 兜住不认旗标的旧版本（-c 必须在 fetch 之前）。 / The fetch disables auto maintenance (#542): a
+                // finished fetch auto-starts `git maintenance run --auto`, detached to the background by newer git
+                // (maintenance.autoDetach defaults true since 2.47) — the beat is over, close has returned, yet it
+                // still writes the host's .git/objects and teardown's rmSync hits ENOTEMPTY. --no-auto-maintenance
+                // plus the -c flags as belt-and-braces, the latter covering older gits without the flag (-c must
+                // precede fetch).
+                const fetched = trySh("git", [
+                  "-C",
+                  root,
+                  "-c",
+                  "maintenance.auto=false",
+                  "-c",
+                  "gc.auto=0",
+                  "fetch",
+                  "--no-auto-maintenance",
+                  hostBundle,
+                  `+HEAD:refs/sandpipe/checkpoint/${branch}`,
+                ]);
                 if (!fetched.ok) {
                   warnOnce(
                     "fetch",
