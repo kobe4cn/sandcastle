@@ -666,9 +666,11 @@ async function runGate<R extends ExecResult>(
     // Strip ANSI escape codes and redact the fallback stdout too, so it is plain text and free of registered secrets like output() (#237).
     // 门槛进程是被基础设施杀掉的（podman 断连、退出码 125 / 255、podman 断时的 137）：报「没跑成」，抛给 retryTransient 整步重跑，不打「失败」、不进 fix 会话。
     // podman 的连接错误在 r.stderr 里（门槛命令的 2>&1 在容器内）。排队的票断连时 exec 立刻失败，同样走这里。
+    // 这套判断只对 podman 沙箱生效；自定义 sandbox（ECS 等，#569）下门槛不经 podman，非 0 退出按普通门槛失败处理（进 fix 流程），不探测 podman。
     // If infrastructure killed the gate (podman disconnected, exit code 125 / 255, 137 while podman is down): report "didn't run" and throw to retryTransient to rerun the whole step; no "failed", no fix session.
     // podman's connection errors are in r.stderr (the gate command's 2>&1 runs inside the container). A queued ticket whose exec fails at once during a disconnect lands here too.
-    const infra = isGateInfraFailure(r.exitCode, r.stderr ?? "");
+    // This check only applies to podman sandboxes; under a custom sandbox (ECS etc., #569) the gate doesn't go through podman, so a non-zero exit is an ordinary gate failure (fix flow) with no podman probing.
+    const infra = isGateInfraFailure(r.exitCode, r.stderr ?? "", undefined, !project.customSandbox);
     if (infra !== null) {
       console.warn(gateInfraLine(issueId, infra));
       throw new GateInfraError(infra);

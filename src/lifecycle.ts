@@ -530,12 +530,15 @@ export async function untilAuthRecovered<T>(
  * 门槛结束后判断是不是基础设施故障，是就返回一行原因，否则 null。
  * 退出码 125 / 255（podman 自己出错）、stderr 命中连接类错误、或此刻 `podman info` 不通，都算；退出码 137 只有 podman 不通时才算（podman 正常时多半是 OOM，按门槛失败处理）。
  * 退出码 0 直接返回 null，不去查 podman（podmanProblem 是同步调用）。
+ * podmanBacked 为 false（自定义 sandbox，门槛不经 podman，#569）时非 0 退出直接返回 null：不匹配 stderr（PODMAN_CONNECTION 含 connection reset by peer 之类，ECS 的门槛输出里出现会误判）、不探测 podman（没装 podman 的机器上 spawnSync 报 ENOENT 会被当成连不上）、不认 125 / 255。
  * After a gate ends, decide whether it was an infrastructure failure: a one-line reason if so, otherwise null.
  * Exit code 125 / 255 (podman's own errors), stderr matching a connection error, or `podman info` failing right now all count; 137 counts only when podman is unreachable (with podman fine it's most likely OOM, a real gate failure).
  * Exit code 0 returns null without probing podman (podmanProblem is synchronous).
+ * When podmanBacked is false (custom sandbox; the gate doesn't go through podman, #569), a non-zero exit returns null right away: no stderr matching (PODMAN_CONNECTION includes lines like connection reset by peer that may appear in ECS gate output), no podman probing (on machines without podman, spawnSync's ENOENT reads as unreachable), and 125 / 255 don't count.
  */
-export function isGateInfraFailure(exitCode: number, stderr: string, run: Run = trySh): string | null {
+export function isGateInfraFailure(exitCode: number, stderr: string, run: Run = trySh, podmanBacked = true): string | null {
   if (exitCode === 0) return null;
+  if (!podmanBacked) return null;
   const line = stderr.split("\n").map((l) => l.trim()).find((l) => PODMAN_CONNECTION.test(l));
   if (line) return line.replace(/^Error:\s*/i, "").slice(0, 300);
   const problem = podmanProblem(run);
