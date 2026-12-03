@@ -260,11 +260,11 @@ export function startHostProxy(o: { hostRepoPath: string; spawn?: typeof import(
       let stderr = "";
       // 报错文案带 stderr 末尾：端口被占用之类的原因能看出来。 / The error wording carries stderr's tail — a taken
       // port and the like become visible.
-      const fail = (why: string): Error =>
+      const fail = (zhWhy: string, enWhy: string): Error =>
         new Error(
           t(
-            `宿主机白名单代理没起来（${why}${stderr.trim() ? `；stderr 末尾：${stderr.trim().slice(-300)}` : ""}）`,
-            `the host allow-list proxy didn't come up (${why}${stderr.trim() ? `; stderr tail: ${stderr.trim().slice(-300)}` : ""})`,
+            `宿主机白名单代理没起来（${zhWhy}${stderr.trim() ? `；stderr 末尾：${stderr.trim().slice(-300)}` : ""}）`,
+            `the host allow-list proxy didn't come up (${enWhy}${stderr.trim() ? `; stderr tail: ${stderr.trim().slice(-300)}` : ""})`,
           ),
         );
       // 已 resolve 之后再触发 reject 会被忽略，不影响正常路径。 / A reject fired after resolve is ignored — the happy path is unaffected.
@@ -274,8 +274,8 @@ export function startHostProxy(o: { hostRepoPath: string; spawn?: typeof import(
       child.stderr?.on("data", (d: Buffer) => {
         stderr += d.toString();
       });
-      child.on("error", (e: Error) => reject(fail(`spawn 失败：${String(e)}`)));
-      child.on("exit", (code: number | null) => reject(fail(`子进程退出码 ${code ?? "?"}`)));
+      child.on("error", (e: Error) => reject(fail(`spawn 失败：${String(e)}`, `spawn failed: ${String(e)}`)));
+      child.on("exit", (code: number | null) => reject(fail(`子进程退出码 ${code ?? "?"}`, `child exited with code ${code ?? "?"}`)));
     });
     return { port: PROXY_PORT };
   })().catch((e: unknown) => {
