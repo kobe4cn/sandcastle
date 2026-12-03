@@ -24,6 +24,18 @@ Parameters:
     Type: Number
     Default: 7
     Description: 任务日志的保留天数 / Retention in days for task logs
+  PreviewPortFrom:
+    Type: Number
+    Default: 3000
+    MinValue: 1024
+    MaxValue: 65535
+    Description: 预览端口范围起点（sandpipe preview 用；范围不得包含 5432 / 6379 / 7000）/ The preview port range's start (used by sandpipe preview; the range must not cover 5432 / 6379 / 7000)
+  PreviewPortTo:
+    Type: Number
+    Default: 3999
+    MinValue: 1024
+    MaxValue: 65535
+    Description: 预览端口范围终点（同上，不得与 5432 / 6379 / 7000 重叠，否则服务端口暴露给控制进程）/ The preview port range's end (same rule — no overlap with 5432 / 6379 / 7000, or the service ports open up to the control process)
 
 Resources:
   Cluster:
@@ -69,17 +81,24 @@ Resources:
         - Key: sandpipe
           Value: ecs-sandbox
 
-  # 任务安全组：入站只放行控制进程安全组的 TCP 7000（执行服务端口，ADR 0015），出站全开 / Task security
-  # group: ingress only TCP 7000 (the exec service port, ADR 0015) from the control process security group; egress open
+  # 任务安全组：入站只放行控制进程安全组的 TCP 7000（执行服务端口，ADR 0015）和预览端口范围（PreviewPortFrom–To，
+  # sandpipe preview 从控制机直连，#546；范围别与 5432 / 6379 / 7000 重叠，否则服务端口暴露给控制进程），出站全开 / Task
+  # security group: ingress only TCP 7000 (the exec service port, ADR 0015) and the preview port range
+  # (PreviewPortFrom-To, reached straight from the control machine by sandpipe preview, #546; keep the range off
+  # 5432 / 6379 / 7000 or the service ports open up to the control process) from the control process security group; egress open
   TaskSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: sandpipe ECS sandbox tasks (TCP 7000 from the control process)
+      GroupDescription: sandpipe ECS sandbox tasks (TCP 7000 and the preview port range from the control process)
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 7000
           ToPort: 7000
+          SourceSecurityGroupId: !Ref ControllerSecurityGroup
+        - IpProtocol: tcp
+          FromPort: !Ref PreviewPortFrom
+          ToPort: !Ref PreviewPortTo
           SourceSecurityGroupId: !Ref ControllerSecurityGroup
       SecurityGroupEgress:
         - IpProtocol: "-1"

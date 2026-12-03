@@ -10,6 +10,7 @@ import {
   gatewayRoute,
   gatewayRunArgs,
   newToken,
+  openEcsPreview,
   openPreview,
   pickSandbox,
   preview,
@@ -163,6 +164,99 @@ describe("openPreview / closePreview", () => {
     } finally {
       console.error = orig;
       process.exitCode = 0;
+    }
+  });
+});
+
+// ---- ECS 沙箱下的预览（E3a-4，#546）：不起网关、不带 token，直接给任务私有 IP 上的地址。 ----
+// ---- The preview under the ECS sandbox (E3a-4, #546): no gateway, no token — just the address on the task's private IP. ----
+describe("openEcsPreview / ECS 下的 preview（#546）", () => {
+  const sleep = async () => {};
+
+  /** 带 findPreviewTask 的假沙箱工厂（previewFinderOf 的鸭子判断只认这个方法）。 / A fake sandbox factory carrying findPreviewTask (previewFinderOf's duck check reads exactly this method). */
+  const ecsLike = (ip?: string) => Object.assign(() => ({}), { findPreviewTask: async (_issue: string) => (ip === undefined ? undefined : { ip }) });
+
+  it("找到任务、端口第二次探测才通：返回 http://<私有IP>:<端口>", async () => {
+    let n = 0;
+    const url = await openEcsPreview({
+      issue: "7",
+      config: { port: 3000 },
+      findTask: async () => ({ ip: "10.0.1.5" }),
+      probe: async () => ++n === 2,
+      sleep,
+    });
+    expect(url).toBe("http://10.0.1.5:3000");
+    expect(n).toBe(2);
+  });
+
+  it("配了 command 时只打印中英说明、不执行任何命令，照常探测端口", async () => {
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (m: string) => void logs.push(m);
+    let probed = 0;
+    try {
+      const url = await openEcsPreview({
+        issue: "7",
+        config: { port: 3000, command: "pnpm dev --host 0.0.0.0" },
+        findTask: async () => ({ ip: "10.0.1.5" }),
+        probe: async () => {
+          probed++;
+          return true;
+        },
+        sleep,
+      });
+      expect(url).toBe("http://10.0.1.5:3000");
+      expect(probed).toBe(1);
+      expect(logs.join("\n")).toContain("不执行 preview.command");
+      expect(logs.join("\n")).not.toContain("token");
+    } finally {
+      console.log = orig;
+    }
+  });
+
+  it("找不到任务时报中文错误", async () => {
+    await expect(
+      openEcsPreview({ issue: "9", config: { port: 3000 }, findTask: async () => undefined, probe: async () => true, sleep }),
+    ).rejects.toThrow("找不到票 #9 在本仓库正在运行的 ECS 任务");
+  });
+
+  it("英文文案：找不到任务时错误是英文", async () => {
+    setTermLanguage("en", {});
+    try {
+      await expect(
+        openEcsPreview({ issue: "9", config: { port: 3000 }, findTask: async () => undefined, probe: async () => true, sleep }),
+      ).rejects.toThrow(/no running ECS task of this repository for #9/);
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("CLI：ECS 下 --close 打印说明后正常返回（没有网关可关）", async () => {
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (m: string) => void logs.push(m);
+    try {
+      await preview(["7", "--close"], { loadConfig: async () => ({ sandbox: ecsLike() }) });
+      expect(logs.join("\n")).toContain("ECS 下预览没有网关");
+      expect(process.exitCode).toBe(0);
+    } finally {
+      console.log = orig;
+      process.exitCode = 0;
+    }
+  });
+
+  it("CLI：ECS 下打开预览打印私有 IP 地址，不提 token 和 podman logs", async () => {
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (m: string) => void logs.push(m);
+    try {
+      await preview(["7"], { loadConfig: async () => ({ preview: { port: 3000 }, sandbox: ecsLike("10.0.1.5") }), probe: async () => true, sleep });
+      const text = logs.join("\n");
+      expect(text).toContain("http://10.0.1.5:3000");
+      expect(text).not.toContain("token");
+      expect(text).not.toContain("podman");
+    } finally {
+      console.log = orig;
     }
   });
 });

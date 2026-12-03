@@ -51,6 +51,12 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(template.Parameters.SubnetIds?.Type).toBe("List<AWS::EC2::Subnet::Id>");
     expect(template.Parameters.LogRetentionDays?.Type).toBe("Number");
     expect(template.Parameters.LogRetentionDays?.Default).toBe(7);
+    // 预览端口范围（#546）：默认 3000–3999，不与 5432 / 6379 / 7000 重叠。
+    // The preview port range (#546): defaults 3000-3999, clear of 5432 / 6379 / 7000.
+    expect(template.Parameters.PreviewPortFrom?.Type).toBe("Number");
+    expect(template.Parameters.PreviewPortFrom?.Default).toBe(3000);
+    expect(template.Parameters.PreviewPortTo?.Type).toBe("Number");
+    expect(template.Parameters.PreviewPortTo?.Default).toBe(3999);
     const expected: Record<string, string> = {
       Cluster: "AWS::ECS::Cluster",
       Repository: "AWS::ECR::Repository",
@@ -70,15 +76,29 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(props("Cluster").DefaultCapacityProviderStrategy).toBeUndefined();
   });
 
-  it("任务安全组入站只有一条：控制进程安全组的 TCP 7000；出站全开", () => {
+  it("任务安全组入站两条：执行端口 TCP 7000 与预览端口范围，来源都只有控制进程安全组；出站全开（#546）", () => {
     const ingress = props("TaskSecurityGroup").SecurityGroupIngress as Record<string, unknown>[];
-    expect(ingress).toHaveLength(1);
+    expect(ingress).toHaveLength(2);
     expect(ingress[0]).toMatchObject({
       IpProtocol: "tcp",
       FromPort: 7000,
       ToPort: 7000,
       SourceSecurityGroupId: { Ref: "ControllerSecurityGroup" },
     });
+    // 预览那条（#546）：端口引用两个新参数，来源与执行端口一样只有控制进程安全组、没有任何 CIDR。
+    // The preview rule (#546): the ports reference the two new parameters, and like the exec port the source is only the
+    // control process security group — no CIDR anywhere.
+    expect(ingress[1]).toMatchObject({
+      IpProtocol: "tcp",
+      FromPort: { Ref: "PreviewPortFrom" },
+      ToPort: { Ref: "PreviewPortTo" },
+      SourceSecurityGroupId: { Ref: "ControllerSecurityGroup" },
+    });
+    for (const rule of ingress) {
+      expect(rule.CidrIp).toBeUndefined();
+      expect(rule.CidrIpv6).toBeUndefined();
+      expect(rule.SourceSecurityGroupId).toEqual({ Ref: "ControllerSecurityGroup" });
+    }
     const egress = props("TaskSecurityGroup").SecurityGroupEgress as Record<string, unknown>[];
     expect(egress).toHaveLength(1);
     expect(egress[0]).toMatchObject({ IpProtocol: "-1", CidrIp: "0.0.0.0/0" });

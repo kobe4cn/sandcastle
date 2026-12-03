@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ecsInfoOf,
   ecsSandbox,
+  previewFinderOf,
   runIdForTest,
   type AwsClient,
   type DescribeTasksInput,
@@ -1373,6 +1374,45 @@ describe("ecsSandbox（E1c，#497）", () => {
       { cluster: CLUSTER, desiredStatus: "RUNNING", nextToken: undefined },
       { cluster: CLUSTER, desiredStatus: "RUNNING", nextToken: "page-2" },
     ]);
+  });
+
+  it("findPreviewTask 按 sandpipe.repo + sandpipe.issue 选中任务取私有 IP；没有匹配返回 undefined（#546）", async () => {
+    const repo = repoLabel("/r/repo");
+    const task = (arn: string, tags: { key: string; value: string }[], ip: string) => ({
+      taskArn: arn,
+      tags,
+      attachments: [{ details: [{ name: "networkInterfaceId", value: `eni-${arn}` }, { name: "privateIPv4Address", value: ip }] }],
+    });
+    const { factory, calls } = await makeFactory({
+      runTask: () => ({ tasks: [{ taskArn: ARN }] }),
+      listTasks: () => ({ taskArns: ["arn:mine", "arn:other-issue", "arn:other-repo"] }),
+      describeTasks: () => ({
+        tasks: [
+          // 同仓库同票（命中）、同仓库别的票、别的仓库同号票——只有第一个算。
+          // Same repo same issue (the hit), same repo another issue, another repo the same issue — only the first counts.
+          task("arn:mine", [
+            { key: "sandpipe.repo", value: repo },
+            { key: "sandpipe.issue", value: "546" },
+          ], "10.0.1.5"),
+          task("arn:other-issue", [
+            { key: "sandpipe.repo", value: repo },
+            { key: "sandpipe.issue", value: "999" },
+          ], "10.0.1.6"),
+          task("arn:other-repo", [
+            { key: "sandpipe.repo", value: "someone-else" },
+            { key: "sandpipe.issue", value: "546" },
+          ], "10.0.1.7"),
+        ],
+      }),
+    });
+    const find = previewFinderOf(factory);
+    expect(find).toBeTypeOf("function");
+    await expect(find!("546")).resolves.toEqual({ ip: "10.0.1.5" });
+    await expect(find!("547")).resolves.toBeUndefined();
+    // 查询与 reapOrphans 同一套：ListTasks 只要 RUNNING，DescribeTasks 带 TAGS。
+    // The query shares reapOrphans' shape: ListTasks asks for RUNNING only, DescribeTasks carries TAGS.
+    expect(inputOf<ListTasksInput>(calls, "ListTasksCommand")).toEqual({ cluster: CLUSTER, desiredStatus: "RUNNING", nextToken: undefined });
+    expect(inputOf<DescribeTasksInput>(calls, "DescribeTasksCommand").include).toEqual(["TAGS"]);
   });
 
   it("任务定义里没有 opts.image 的容器时报错并列出现有镜像", async () => {
