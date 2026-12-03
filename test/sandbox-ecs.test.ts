@@ -1161,6 +1161,43 @@ describe("ecsSandbox（E1c，#497）", () => {
     }
   });
 
+  it("执行服务的心跳行 {\"hb\":1} 不进 stdout 也不回调 onLine（#538）", async () => {
+    // 新执行服务在命令静默期间发 {"hb":1} 保住连接（#538）：客户端的 take 必须认出它，否则当成不认识的行整个 exec 报错。
+    // The newer exec service sends {"hb":1} while a command is silent to keep the connection (#538): the client's take must
+    // recognize it, or the whole exec errors out as an unrecognized line.
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: unknown };
+        // mkdir（create 的就绪步骤）回干净的 exit 0，其余 /exec 回带心跳行的流。 / mkdir (create's readiness
+        // step) gets a bare exit 0; every other /exec gets a stream with heartbeat lines in it.
+        if (typeof body.cmd === "string" && body.cmd.includes("mkdir")) {
+          res.end('{"exit":0}\n');
+          return;
+        }
+        res.end('{"hb":1}\n{"line":"x"}\n{"hb":1}\n{"exit":0}\n');
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory } = await makeFactory({ runTask: () => ({ tasks: [{ taskArn: ARN }] }) }, { endpoint: (ip) => `http://${ip}:${port}` });
+      const handle = await factory({}).create({ env: {} });
+      const seen: string[] = [];
+      const r = await handle.exec("silent-long", { onLine: (l) => seen.push(l) });
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout).toBe("x\n");
+      expect(seen).toEqual(["x"]);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
+
   it("不传 deps.workdir 时 worktreePath 仍是 /home/agent/workspace（假执行服务只回 exit 0，不真去建）", async () => {
     const bodies: { cmd?: unknown; cwd?: unknown }[] = [];
     const server: Server = createServer((req, res) => {

@@ -530,8 +530,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         };
         let base = "";
 
-        // NDJSON 流式读 /exec：自己按 \n 切行（分块会断在行中间），{"line":…} 回调 onLine 并攒进 stdout，{"exit":…} 收尾。
-        // Stream /exec's NDJSON: split on \n ourselves (chunks break mid-line); {"line":…} feeds onLine and accumulates stdout, {"exit":…} closes.
+        // NDJSON 流式读 /exec：自己按 \n 切行（分块会断在行中间），{"line":…} 回调 onLine 并攒进 stdout，{"exit":…} 收尾，{"hb":…} 心跳行忽略。
+        // Stream /exec's NDJSON: split on \n ourselves (chunks break mid-line); {"line":…} feeds onLine and accumulates stdout, {"exit":…} closes, {"hb":…} heartbeat lines are ignored.
         const execOnServer = async (
           command: string,
           execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string; signal?: AbortSignal } = {},
@@ -555,6 +555,10 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             if (!raw) return;
             const obj: unknown = JSON.parse(raw);
             if (typeof obj !== "object" || obj === null) throw new Error(t(`执行服务发了不认识的行：${raw}`, `The exec service sent an unrecognized line: ${raw}`));
+            // 心跳行 {"hb":1}（#538）：执行服务在命令静默期间发它保住连接，只喂 undici 的超时，不进输出。 / The {"hb":1}
+            // heartbeat (#538): the exec service sends it while a command is silent to keep the connection alive — it feeds
+            // undici's timeout only, never the output.
+            if ("hb" in obj) return;
             if ("exit" in obj && typeof (obj as { exit?: unknown }).exit === "number") exitCode = (obj as { exit: number }).exit;
             else if ("line" in obj && typeof (obj as { line?: unknown }).line === "string") {
               const line = (obj as { line: string }).line;
