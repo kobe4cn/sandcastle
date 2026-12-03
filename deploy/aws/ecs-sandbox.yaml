@@ -1,8 +1,10 @@
 # ECS 沙箱的 CloudFormation 模板（ADR 0015）：部署一次就得到 ECS 沙箱需要的全部 AWS 资源——
-# 集群、ECR 镜像库（只留最近 10 个镜像）、日志组、两个安全组、任务执行角色、控制进程最小权限托管策略。
+# 集群、ECR 镜像库（只留最近 10 个镜像）、日志组、安全组、任务执行角色、控制进程最小权限托管策略，以及
+# internal 模式（可选）用的私有子网安全组与 VPC 端点。
 # CloudFormation template for the ECS sandbox (ADR 0015): one deployment creates every AWS resource the sandbox
-# needs - cluster, ECR repository (keeping the latest 10 images), log group, two security groups, task execution
-# role, and a least-privilege managed policy for the control process.
+# needs - cluster, ECR repository (keeping the latest 10 images), log group, security groups, task execution
+# role, a least-privilege managed policy for the control process, plus the private-subnet security group and VPC
+# endpoints for the (optional) internal mode.
 #
 # 用法（模板在仓库里、不随 npm 包发布，从仓库的检出版署）/ Usage (the template lives in the repository, not in
 # the npm package; deploy from a checkout):
@@ -36,6 +38,35 @@ Parameters:
     MinValue: 1024
     MaxValue: 65535
     Description: 预览端口范围终点（同上，不得与 5432 / 6379 / 7000 重叠，否则服务端口暴露给控制进程）/ The preview port range's end (same rule — no overlap with 5432 / 6379 / 7000, or the service ports open up to the control process)
+  # 下面四个参数给 internal 网络模式（ADR 0015「网络位置」后半，#555）：任务放私有子网、出站只到控制进程上的
+  # 白名单代理和 VPC 端点。默认全部留空 / 关闭，公网模式（上面的 SubnetIds）不受影响。
+  # The four parameters below are for the internal network mode (the second half of ADR 0015 "network placement",
+  # #555): tasks sit in private subnets and egress only to the whitelist proxy on the control process and to VPC
+  # endpoints. They all default to empty / off, leaving the public mode (SubnetIds above) untouched.
+  PrivateSubnetIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: internal 模式任务放的私有子网（不配公网 IP）；开 VPC 端点时接口端点也挂这些子网 / Private subnets for internal-mode tasks (no public IP); interface endpoints attach to these subnets too when enabled
+  EnableVpcEndpoints:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: 是否建 VPC 端点（ecr.api、ecr.dkr、logs 接口端点 + S3 网关端点）；默认关闭，关闭时没有固定费用 / Whether to create the VPC endpoints (ecr.api, ecr.dkr, logs interface endpoints + an S3 gateway endpoint); off by default, no fixed cost when off
+  PrivateRouteTableIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: 私有子网的路由表，S3 网关端点的路由要写进去；开端点时必填 / The private subnets' route tables the S3 gateway endpoint writes routes into; required when endpoints are enabled
+  S3PrefixListId:
+    Type: String
+    Default: ""
+    Description: S3 托管前缀列表 com.amazonaws.<region>.s3 的 pl-id（网关端点没有返回它的 GetAtt，只能手填）/ The pl-id of the S3 managed prefix list com.amazonaws.<region>.s3 (the gateway endpoint exposes no GetAtt for it, so it must be filled in by hand)
+
+Conditions:
+  # 开启 VPC 端点 / VPC endpoints enabled
+  VpcEndpoints: !Equals [!Ref EnableVpcEndpoints, "true"]
+  # 填了 S3 前缀列表（没填时 internal 任务安全组省掉那条出站）/ S3 prefix list filled in (without it the
+  # internal task security group omits that egress rule)
+  S3PrefixListConfigured: !Not [!Equals [!Ref S3PrefixListId, ""]]
 
 Resources:
   Cluster:
@@ -106,6 +137,150 @@ Resources:
       Tags:
         - Key: sandpipe
           Value: ecs-sandbox
+
+  # ── internal 网络模式（ADR 0015「网络位置」后半，#555）────────────────────────────────────────────
+  # internal 任务安全组的出站只到两处：控制进程上的白名单代理（TCP 3128，src/sandbox/network.ts 的 PROXY_PORT）
+  # 和 VPC 端点（TCP 443）。写出站规则会覆盖 AWS 默认的「全开」出站，这里刻意不写全开。上面的 TaskSecurityGroup
+  # 与 SubnetIds 是公网模式专用，一字不动。VPC 端点开启后约 20–30 美元/月的接口端点费用，由部署者自担
+  # （默认关闭）。
+  # ── Internal network mode (the second half of ADR 0015 "network placement", #555) ────────────────────
+  # The internal task security group egresses to exactly two places: the whitelist proxy on the control process
+  # (TCP 3128, PROXY_PORT in src/sandbox/network.ts) and the VPC endpoints (TCP 443). Writing egress rules
+  # overrides AWS's default allow-all egress; no allow-all is written here on purpose. TaskSecurityGroup and
+  # SubnetIds above belong to the public mode and stay untouched. With endpoints enabled, the interface
+  # endpoints cost roughly $20–30/month — borne by the deployer (off by default).
+
+  # internal 任务安全组：入站与 TaskSecurityGroup 相同（执行端口和预览端口，来源只有控制进程安全组）；出站只有
+  # 白名单代理 3128 和 S3 前缀列表 443（到端点安全组的 443 见下面的独立资源 InternalEndpointsEgress——内联在两个
+  # 安全组里会形成 InternalTask ⇄ Endpoint 的循环依赖，CloudFormation 拒绝）。S3 前缀列表那条裹 !If：没填
+  # S3PrefixListId 时整条省掉。
+  # Internal task security group: ingress mirrors TaskSecurityGroup (exec and preview ports, sourced only from
+  # the control process security group); egress allows only the whitelist proxy on 3128 and the S3 prefix list
+  # on 443 (the 443 to the endpoint security group is the standalone InternalEndpointsEgress below — inlining it
+  # on both groups would form an InternalTask ⇄ Endpoint circular dependency, which CloudFormation rejects). The
+  # S3 prefix-list rule is wrapped in an !If: with S3PrefixListId unset the whole rule is omitted.
+  InternalTaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: sandpipe ECS sandbox internal tasks (egress only to the whitelist proxy and VPC endpoints)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 7000
+          ToPort: 7000
+          SourceSecurityGroupId: !Ref ControllerSecurityGroup
+        - IpProtocol: tcp
+          FromPort: !Ref PreviewPortFrom
+          ToPort: !Ref PreviewPortTo
+          SourceSecurityGroupId: !Ref ControllerSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 3128
+          ToPort: 3128
+          DestinationSecurityGroupId: !Ref ControllerSecurityGroup
+        - !If
+          - S3PrefixListConfigured
+          - IpProtocol: tcp
+            FromPort: 443
+            ToPort: 443
+            DestinationPrefixListId: !Ref S3PrefixListId
+          - !Ref AWS::NoValue
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  # internal 任务到端点安全组的 443：独立出站资源，拆出来的原因见上（循环依赖）。
+  # 443 from the internal tasks to the endpoint security group: a standalone egress resource, split out for the
+  # circular-dependency reason above.
+  InternalEndpointsEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref InternalTaskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref EndpointSecurityGroup
+
+  # 白名单代理的入站：控制进程安全组放行 internal 任务的 TCP 3128。不能内联进 ControllerSecurityGroup——它的
+  # 内联规则引用 InternalTaskSecurityGroup、而 internal 任务安全组的出站又引用它，循环依赖，只能拆成独立资源。
+  # Ingress for the whitelist proxy: the control process security group accepts TCP 3128 from internal tasks. It
+  # cannot be inlined into ControllerSecurityGroup — an inline rule would reference InternalTaskSecurityGroup
+  # while the internal task group's egress references the controller: a circular dependency, hence the standalone
+  # resource.
+  ControllerProxyIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref ControllerSecurityGroup
+      IpProtocol: tcp
+      FromPort: 3128
+      ToPort: 3128
+      SourceSecurityGroupId: !Ref InternalTaskSecurityGroup
+
+  # 端点安全组：始终建（免费），给接口端点用；入站只有 internal 任务的 TCP 443。
+  # Endpoint security group: always created (free), attached to the interface endpoints; ingress is TCP 443 from
+  # internal tasks only.
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: sandpipe ECS sandbox VPC endpoints (TCP 443 from internal tasks)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref InternalTaskSecurityGroup
+      Tags:
+        - Key: sandpipe
+          Value: ecs-sandbox
+
+  # 可选的 VPC 端点（EnableVpcEndpoints=true 才建）：ecr.api / ecr.dkr / logs 三个接口端点 + 一个 S3 网关端点，
+  # 让私有子网里的任务不经过公网拉镜像、写日志、读 S3。PrivateDnsEnabled 要求 VPC 同时打开 DNS 解析和 DNS
+  # 主机名，否则任务里解析不到端点的私有域名。
+  # Optional VPC endpoints (created only with EnableVpcEndpoints=true): three interface endpoints (ecr.api /
+  # ecr.dkr / logs) plus an S3 gateway endpoint, so tasks in private subnets pull images, ship logs and read S3
+  # without transiting the internet. PrivateDnsEnabled requires both DNS resolution and DNS hostnames enabled on
+  # the VPC, or the endpoints' private names won't resolve inside tasks.
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: VpcEndpoints
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.ecr.api
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnetIds
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroup
+  EcrDkrEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: VpcEndpoints
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.ecr.dkr
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnetIds
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroup
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: VpcEndpoints
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.logs
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !Ref PrivateSubnetIds
+      SecurityGroupIds:
+        - !Ref EndpointSecurityGroup
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: VpcEndpoints
+    Properties:
+      VpcId: !Ref VpcId
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      VpcEndpointType: Gateway
+      RouteTableIds: !Ref PrivateRouteTableIds
 
   # 任务执行角色：Fargate 替任务拉 ECR 镜像、写日志 / Task execution role: lets Fargate pull the ECR image and
   # write logs on behalf of the task
@@ -208,3 +383,11 @@ Outputs:
   ControllerPolicyArn:
     Description: 挂到控制进程实例角色的策略 / The policy to attach to the control process instance role
     Value: !Ref ControllerPolicy
+  InternalTaskSecurityGroupId:
+    Description: internal 模式的任务安全组（出站只到白名单代理和端点）/ The task security group for internal mode (egress only to the whitelist proxy and endpoints)
+    Value: !Ref InternalTaskSecurityGroup
+  PrivateSubnetIds:
+    Description: internal 模式的任务子网（逗号分隔）/ The task subnets for internal mode (comma-separated)
+    Value: !Join
+      - ","
+      - !Ref PrivateSubnetIds
