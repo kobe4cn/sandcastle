@@ -62,6 +62,7 @@ import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
 import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
 import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, type Arch, type Exec } from "./ecs-image.ts";
+import { describeLimitHit, parseCounters } from "./podman.ts";
 import type { RunPolicy } from "./policy.ts";
 
 /**
@@ -126,6 +127,20 @@ function asNumber(value: string | undefined): number | undefined {
 const WORKTREE = "/home/agent/workspace";
 /** 执行服务端口（任务安全组只放行 7000）。 / The exec service port (the task security group only admits 7000). */
 const EXEC_PORT = 7000;
+/**
+ * exec 用的 cgroup 计数命令（#535）：两个文件都 cat、stderr 丢弃——缺的那个只会让 cat 非零退出，输出照样解析（不看
+ * 退出码）。Fargate（platform 1.4）是 cgroup v1，容器里没有 /sys/fs/cgroup/memory.events，oom_kill 计数在
+ * /sys/fs/cgroup/memory/memory.oom_control（真机验证，见 PR #537 的打回评论）；该文件里的 oom_kill_disable / under_oom
+ * 行不会被 parseCounters 的 ^oom_kill (\d+)$ 误匹配。ECS 不配 pids，不读 pids.events——所以不和 podman 的 COUNTERS_CMD
+ * 共用一条命令，parseCounters / describeLimitHit 仍然复用。
+ * The cgroup counters command for exec (#535): both files are cat'ed with stderr dropped — a missing one only makes cat exit
+ * non-zero; the output is parsed regardless (the exit code isn't consulted). Fargate (platform 1.4) is cgroup v1: the container
+ * has no /sys/fs/cgroup/memory.events; the oom_kill counter lives in /sys/fs/cgroup/memory/memory.oom_control (verified on a
+ * real task — see the send-back review on PR #537). That file's oom_kill_disable / under_oom lines can't be mis-matched by
+ * parseCounters's ^oom_kill (\d+)$. ECS configures no pids, so pids.events isn't read — hence no shared command with podman's
+ * COUNTERS_CMD, while parseCounters / describeLimitHit stay shared.
+ */
+const ECS_COUNTERS_CMD = "cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null";
 
 /** 本进程的运行 ID（标签用）。 / This process's run id (for labels). */
 const RUN_ID = randomUUID();
@@ -791,7 +806,18 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
           // same timedOut test. The timeout result must turn into 124 before the Spot-polling catch below: an AbortError
           // reaching that catch reads as a reclaim under Spot and throws outright on demand. The workdir mkdir in create
           // and the checkpoint call execOnServer directly, outside this limit.
-          exec: (command: string, execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string } = {}) => {
+          exec: async (command: string, execOpts: { onLine?: (line: string) => void; cwd?: string; sudo?: boolean; stdin?: string } = {}) => {
+            // 内存超限识别（#535，对齐 podman 的 limitedPodman）：跑命令前先读一次容器 cgroup 计数，不传 signal——
+            // 这一步不占 commandS 时长。读不到（cgroup 文件不在、断连）就整个跳过：describeLimitHit 会把 undefined
+            // 的 before 当 0 计，任务里以前积累的 oom_kill 会被误报成这次超限。任务内存未知（用户给的任务定义缺
+            // memory）时没有可写的上限值，也直接不读（省一次 /exec 往返）。
+            // Memory-limit recognition (#535, aligned with podman's limitedPodman): read the container's cgroup counters once
+            // before the command, without a signal — this read doesn't eat into commandS. Unreadable (no cgroup files, a
+            // severed connection) skips the whole check: describeLimitHit would count an undefined before as 0, so an
+            // oom_kill accumulated earlier in the task would be misreported as this run's hit. With the task memory unknown
+            // (a caller-supplied task definition lacking memory) there's no limit to name, so we don't read at all (one
+            // /exec round trip saved).
+            const before = memoryMiB === undefined ? undefined : await execOnServer(ECS_COUNTERS_CMD).then((r) => parseCounters(r.stdout), () => undefined);
             const armed = limits?.commandS === undefined ? undefined : armTimeout(limits.commandS);
             const lines: string[] = [];
             return execOnServer(command, {
@@ -802,8 +828,26 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
                 execOpts.onLine?.(line);
               },
             })
-              .then((r) => {
+              .then(async (r) => {
                 armed?.cancel();
+                // 非零退出、且 before 读到了：再读一次计数比对（同样吞掉读取错误）。涨了就在 stderr 追加 [sandpipe]
+                // 资源超限行——lifecycle 的 resourceLimitLine 认它，门槛因此走 ResourceLimitError、票标 stuck 并写明
+                // memoryMb，而不是当成普通门槛失败。after 读不到时 describeLimitHit 返回 undefined（ECS 不配 pids），
+                // 不会误报。超时转 124 的 catch 和 Spot 回收轮询都不经过这里，保持原样。
+                // A non-zero exit with a readable before: read the counters again and compare (read errors swallowed the
+                // same way). A rise appends the [sandpipe] resource-limit line to stderr — lifecycle's resourceLimitLine
+                // recognizes it, so a gate fails as a ResourceLimitError and the ticket gets stuck naming memoryMb instead
+                // of reading as an ordinary gate failure. An unreadable after makes describeLimitHit return undefined (ECS
+                // configures no pids) — no false report. The timeout-to-124 catch and the Spot-reclaim poll don't pass
+                // through here and stay as they were.
+                if (r.exitCode !== 0 && before !== undefined) {
+                  const after = await execOnServer(ECS_COUNTERS_CMD).then((a) => parseCounters(a.stdout), () => undefined);
+                  const hit = describeLimitHit(before, after, { memoryMb: memoryMiB });
+                  if (hit) {
+                    console.warn(`  ⚠ ${hit}`);
+                    return { ...r, stderr: `\n[sandpipe] ${hit}\n` };
+                  }
+                }
                 // 执行服务不分流，stdout 放全部输出、stderr 空串。 / The exec service doesn't split streams: stdout carries everything, stderr stays empty.
                 return { ...r, stderr: "" };
               })
