@@ -11,10 +11,19 @@ const scalarTag = (name: string): ScalarTag => ({
   tag: `!${name}`,
   resolve: (value: string) => (name === "Ref" ? { Ref: value } : { [`Fn::${name}`]: value }),
 });
+// 序列集合里的元素拿到的是 yaml 库的节点对象，不是普通值；嵌套短标签（!Equals 里的 !Ref、!If 里的映射）要靠
+// 节点的 toJSON 展平，断言才能用普通对象比较（#555 起条件与 !If 出站规则进断言）。
+// Items of a sequence collection arrive as the yaml library's node objects, not plain values; nested short tags
+// (a !Ref inside !Equals, a mapping inside !If) need the nodes' toJSON to flatten them so assertions can compare
+// plain objects (conditions and !If egress rules entered assertions with #555).
+const plain = (item: unknown): unknown =>
+  typeof (item as { toJSON?: () => unknown })?.toJSON === "function"
+    ? (item as { toJSON: () => unknown }).toJSON()
+    : item;
 const seqTag = (name: string): CollectionTag => ({
   tag: `!${name}`,
   collection: "seq",
-  resolve: (value: { items: unknown[] }) => ({ [`Fn::${name}`]: value.items }),
+  resolve: (value: { items: unknown[] }) => ({ [`Fn::${name}`]: value.items.map(plain) }),
 });
 const customTags = [
   ...["Ref", "GetAtt", "Sub", "Base64", "ImportValue", "FindInMap", "GetAZs"].map(scalarTag),
@@ -24,9 +33,11 @@ const customTags = [
 interface Resource {
   Type: string;
   Properties: Record<string, unknown>;
+  Condition?: string;
 }
 interface Template {
-  Parameters: Record<string, { Type?: string; Default?: unknown }>;
+  Parameters: Record<string, { Type?: string; Default?: unknown; AllowedValues?: string[] }>;
+  Conditions?: Record<string, unknown>;
   Resources: Record<string, Resource>;
   Outputs: Record<string, { Value: unknown }>;
 }
@@ -57,12 +68,36 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(template.Parameters.PreviewPortFrom?.Default).toBe(3000);
     expect(template.Parameters.PreviewPortTo?.Type).toBe("Number");
     expect(template.Parameters.PreviewPortTo?.Default).toBe(3999);
+    // internal 模式的参数（#555）：私有子网与路由表默认空，VPC 端点默认关闭（关闭时没有固定费用）。
+    // Parameters for internal mode (#555): private subnets and route tables default to empty, and the VPC
+    // endpoints are off by default (no fixed cost when off).
+    expect(template.Parameters.PrivateSubnetIds?.Type).toBe("CommaDelimitedList");
+    expect(template.Parameters.PrivateSubnetIds?.Default).toBe("");
+    expect(template.Parameters.EnableVpcEndpoints?.Type).toBe("String");
+    expect(template.Parameters.EnableVpcEndpoints?.AllowedValues).toEqual(["true", "false"]);
+    expect(template.Parameters.EnableVpcEndpoints?.Default).toBe("false");
+    expect(template.Parameters.PrivateRouteTableIds?.Type).toBe("CommaDelimitedList");
+    expect(template.Parameters.PrivateRouteTableIds?.Default).toBe("");
+    expect(template.Parameters.S3PrefixListId?.Type).toBe("String");
+    expect(template.Parameters.S3PrefixListId?.Default).toBe("");
     const expected: Record<string, string> = {
       Cluster: "AWS::ECS::Cluster",
       Repository: "AWS::ECR::Repository",
       LogGroup: "AWS::Logs::LogGroup",
       ControllerSecurityGroup: "AWS::EC2::SecurityGroup",
       TaskSecurityGroup: "AWS::EC2::SecurityGroup",
+      // internal 模式（#555）：internal 任务安全组、端点安全组，以及为避开安全组互相引用的循环依赖
+      // 而拆出来的独立出入站规则资源。
+      // Internal mode (#555): the internal task security group, the endpoint security group, and the standalone
+      // ingress/egress rule resources split out to avoid circular references between security groups.
+      InternalTaskSecurityGroup: "AWS::EC2::SecurityGroup",
+      EndpointSecurityGroup: "AWS::EC2::SecurityGroup",
+      ControllerProxyIngress: "AWS::EC2::SecurityGroupIngress",
+      InternalEndpointsEgress: "AWS::EC2::SecurityGroupEgress",
+      EcrApiEndpoint: "AWS::EC2::VPCEndpoint",
+      EcrDkrEndpoint: "AWS::EC2::VPCEndpoint",
+      LogsEndpoint: "AWS::EC2::VPCEndpoint",
+      S3Endpoint: "AWS::EC2::VPCEndpoint",
       ExecutionRole: "AWS::IAM::Role",
       ControllerPolicy: "AWS::IAM::ManagedPolicy",
     };
@@ -104,19 +139,112 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(egress[0]).toMatchObject({ IpProtocol: "-1", CidrIp: "0.0.0.0/0" });
   });
 
-  it("两个安全组都建在参数 VpcId 指定的 VPC 里", () => {
-    expect(props("ControllerSecurityGroup").VpcId).toEqual({ Ref: "VpcId" });
-    expect(props("TaskSecurityGroup").VpcId).toEqual({ Ref: "VpcId" });
+  it("internal 任务安全组入站与公网任务安全组完全相同；出站只有三类——白名单代理、端点安全组、S3 前缀列表，没有 CIDR（#555）", () => {
+    // 入站照抄任务安全组的两条：执行端口 7000 和预览端口范围，来源都只有控制进程安全组。
+    // Ingress copies the task security group's two rules: exec port 7000 and the preview port range, sourced
+    // only from the control process security group.
+    expect(props("InternalTaskSecurityGroup").SecurityGroupIngress).toEqual(props("TaskSecurityGroup").SecurityGroupIngress);
+    // 出站三类。其中到端点安全组的 443 是独立资源 InternalEndpointsEgress：内联在两个安全组里会形成
+    // InternalTask ⇄ Endpoint 的循环依赖，只能拆出来（CloudFormation 不允许资源互相引用）。
+    // Three egress kinds. The 443 to the endpoint security group lives in the standalone resource
+    // InternalEndpointsEgress: inlining it on both groups would form an InternalTask ⇄ Endpoint circular
+    // dependency, which CloudFormation rejects.
+    const ruleOf = (item: Record<string, unknown>): Record<string, unknown> =>
+      "Fn::If" in item ? ((item["Fn::If"] as unknown[])[1] as Record<string, unknown>) : item;
+    const inline = (props("InternalTaskSecurityGroup").SecurityGroupEgress as Record<string, unknown>[]).map(ruleOf);
+    const standaloneEgress = Object.entries(template.Resources).filter(([, r]) => r.Type === "AWS::EC2::SecurityGroupEgress");
+    expect(standaloneEgress.map(([name]) => name)).toEqual(["InternalEndpointsEgress"]);
+    const egress = props("InternalEndpointsEgress");
+    expect(egress.GroupId).toEqual({ Ref: "InternalTaskSecurityGroup" });
+    const all = [
+      ...inline,
+      {
+        IpProtocol: egress.IpProtocol,
+        FromPort: egress.FromPort,
+        ToPort: egress.ToPort,
+        DestinationSecurityGroupId: egress.DestinationSecurityGroupId,
+      },
+    ];
+    expect(all).toHaveLength(3);
+    expect(all).toContainEqual({
+      IpProtocol: "tcp",
+      FromPort: 3128,
+      ToPort: 3128,
+      DestinationSecurityGroupId: { Ref: "ControllerSecurityGroup" },
+    });
+    expect(all).toContainEqual({
+      IpProtocol: "tcp",
+      FromPort: 443,
+      ToPort: 443,
+      DestinationSecurityGroupId: { Ref: "EndpointSecurityGroup" },
+    });
+    expect(all).toContainEqual({
+      IpProtocol: "tcp",
+      FromPort: 443,
+      ToPort: 443,
+      DestinationPrefixListId: { Ref: "S3PrefixListId" },
+    });
+    for (const rule of all) {
+      expect(rule.CidrIp).toBeUndefined();
+      expect(rule.CidrIpv6).toBeUndefined();
+    }
+    // S3 前缀列表那一条在列表项层面裹 !If：没填 S3PrefixListId 时整条省略（AWS::NoValue），不是留半条规则。
+    // The S3 prefix-list rule is wrapped in an item-level !If: with S3PrefixListId unset the whole rule is
+    // omitted (AWS::NoValue) rather than left half-specified.
+    const s3If = (props("InternalTaskSecurityGroup").SecurityGroupEgress as Record<string, unknown>[]).find((r) =>
+      "Fn::If" in r,
+    ) as Record<string, unknown>;
+    expect(s3If["Fn::If"]).toMatchObject(["S3PrefixListConfigured", expect.anything(), { Ref: "AWS::NoValue" }]);
   });
 
-  it("控制进程安全组没有入站规则", () => {
+  it("端点安全组入站只有 TCP 443，来源只有 internal 任务安全组（#555）", () => {
+    const ingress = props("EndpointSecurityGroup").SecurityGroupIngress as Record<string, unknown>[];
+    expect(ingress).toHaveLength(1);
+    expect(ingress[0]).toMatchObject({
+      IpProtocol: "tcp",
+      FromPort: 443,
+      ToPort: 443,
+      SourceSecurityGroupId: { Ref: "InternalTaskSecurityGroup" },
+    });
+    expect(ingress[0].CidrIp).toBeUndefined();
+  });
+
+  it("四个安全组都建在参数 VpcId 指定的 VPC 里", () => {
+    for (const name of [
+      "ControllerSecurityGroup",
+      "TaskSecurityGroup",
+      "InternalTaskSecurityGroup",
+      "EndpointSecurityGroup",
+    ]) {
+      expect(props(name).VpcId, name).toEqual({ Ref: "VpcId" });
+    }
+  });
+
+  it("控制进程安全组内联入站为空；白名单代理入站是独立资源：只有一条 TCP 3128，来源只有 internal 任务安全组（#555）", () => {
+    // 3128 不能内联进 ControllerSecurityGroup：internal 任务安全组的出站引用控制进程、内联入站又引用 internal
+    // 任务安全组，会形成循环依赖，只能拆成独立资源。
+    // TCP 3128 cannot be inlined into ControllerSecurityGroup: the internal task group's egress references the
+    // controller while an inline ingress would reference the internal task group — a circular dependency, so the
+    // rule has to be a standalone resource.
     expect(props("ControllerSecurityGroup").SecurityGroupIngress).toBeUndefined();
+    const standalone = Object.entries(template.Resources).filter(([, r]) => r.Type === "AWS::EC2::SecurityGroupIngress");
+    expect(standalone.map(([name]) => name)).toEqual(["ControllerProxyIngress"]);
+    expect(props("ControllerProxyIngress")).toMatchObject({
+      GroupId: { Ref: "ControllerSecurityGroup" },
+      IpProtocol: "tcp",
+      FromPort: 3128,
+      ToPort: 3128,
+      SourceSecurityGroupId: { Ref: "InternalTaskSecurityGroup" },
+    });
+    expect(props("ControllerProxyIngress").CidrIp).toBeUndefined();
   });
 
   it("安全组与策略描述只含 ASCII（EC2 安全组描述和 IAM 策略描述不收非 ASCII，真部署会回滚）", () => {
     const cases: Record<string, unknown> = {
       ControllerSecurityGroup: props("ControllerSecurityGroup").GroupDescription,
       TaskSecurityGroup: props("TaskSecurityGroup").GroupDescription,
+      InternalTaskSecurityGroup: props("InternalTaskSecurityGroup").GroupDescription,
+      EndpointSecurityGroup: props("EndpointSecurityGroup").GroupDescription,
       ControllerPolicy: props("ControllerPolicy").Description,
     };
     for (const [name, description] of Object.entries(cases)) {
@@ -206,7 +334,35 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     }
   });
 
-  it("Outputs 八项齐全", () => {
+  it("VPC 端点默认关闭：条件 VpcEndpoints 引用 EnableVpcEndpoints，四个端点资源都带该条件（#555）", () => {
+    // 静态检查代替部署验证：参数默认 "false" + 端点资源全部带 Condition，关闭时一个端点都不建。
+    // Static checks stand in for a deployment: with the parameter default "false" and every endpoint resource
+    // carrying the Condition, none of the endpoints get created when off.
+    expect(template.Conditions?.VpcEndpoints).toEqual({ "Fn::Equals": [{ Ref: "EnableVpcEndpoints" }, "true"] });
+    for (const name of ["EcrApiEndpoint", "EcrDkrEndpoint", "LogsEndpoint", "S3Endpoint"]) {
+      expect(template.Resources[name]?.Condition, name).toBe("VpcEndpoints");
+    }
+  });
+
+  it("三个接口端点（ecr.api、ecr.dkr、logs）挂私有子网和端点安全组并开私有 DNS，S3 网关端点挂私有路由表（#555）", () => {
+    const serviceName = (name: string): unknown =>
+      (props(name).ServiceName as { "Fn::Sub": string })["Fn::Sub"];
+    expect(serviceName("EcrApiEndpoint")).toBe("com.amazonaws.${AWS::Region}.ecr.api");
+    expect(serviceName("EcrDkrEndpoint")).toBe("com.amazonaws.${AWS::Region}.ecr.dkr");
+    expect(serviceName("LogsEndpoint")).toBe("com.amazonaws.${AWS::Region}.logs");
+    expect(serviceName("S3Endpoint")).toBe("com.amazonaws.${AWS::Region}.s3");
+    for (const name of ["EcrApiEndpoint", "EcrDkrEndpoint", "LogsEndpoint"]) {
+      expect(props(name).VpcEndpointType, name).toBe("Interface");
+      expect(props(name).PrivateDnsEnabled, name).toBe(true);
+      expect(props(name).VpcId, name).toEqual({ Ref: "VpcId" });
+      expect(props(name).SubnetIds, name).toEqual({ Ref: "PrivateSubnetIds" });
+      expect(props(name).SecurityGroupIds, name).toEqual([{ Ref: "EndpointSecurityGroup" }]);
+    }
+    expect(props("S3Endpoint").VpcEndpointType).toBe("Gateway");
+    expect(props("S3Endpoint").RouteTableIds).toEqual({ Ref: "PrivateRouteTableIds" });
+  });
+
+  it("Outputs 十项齐全：新增 internal 任务安全组与私有子网，原八项不变（#555）", () => {
     expect(Object.keys(template.Outputs).sort()).toEqual(
       [
         "ClusterArn",
@@ -217,7 +373,11 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
         "LogGroupName",
         "SubnetIds",
         "ControllerPolicyArn",
+        "InternalTaskSecurityGroupId",
+        "PrivateSubnetIds",
       ].sort(),
     );
+    expect(template.Outputs.InternalTaskSecurityGroupId?.Value).toEqual({ Ref: "InternalTaskSecurityGroup" });
+    expect(template.Outputs.PrivateSubnetIds?.Value).toEqual({ "Fn::Join": [",", { Ref: "PrivateSubnetIds" }] });
   });
 });
