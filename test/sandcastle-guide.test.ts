@@ -181,7 +181,7 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
   });
 
   it('childrenParentMismatch：只返回列在 Split into、作者是 agent、Parent 段不含父票号的子票（#548 告警目标）', () => {
-    const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块'].join('\n');
+    const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块', '- [ ] #302 ②：接入', '- [ ] #304 ③：收尾'].join('\n');
     const child = (number: number, body: string, login = 'app/sandcastle-agent') => ({ number, body, author: { login, bot: true } });
     expect(childrenParentMismatch(300, parentBody, [
       child(301, '## Parent\n\n#400\n'), // 列在 Split into 里但 Parent 指向别的票：要告警
