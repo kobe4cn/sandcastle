@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenToEndorse, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, parentOf, prepErrorSummary, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, parentMentions, parentOf, prepErrorSummary, splitChildren } from '../src/guide.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
 
@@ -156,6 +156,41 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
     const parentBody = ['## Split into', '', '- [ ] #301'].join('\n');
     const children = [{ number: 301, body: '## Parent\n\n#300\n', author: { login: 'someone', bot: false } }];
     expect(childrenToEndorse(300, parentBody, children, undefined)).toEqual([]);
+  });
+
+  it('childrenToEndorse：孙票的 Parent 段先写祖父票号（#494（由 #500 拆出））也选中，只写别的票号照旧不选（#548）', () => {
+    const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块', '- [ ] #302 ②：接入'].join('\n');
+    const child = (number: number, body: string) => ({ number, body, author: { login: 'app/sandcastle-agent', bot: true } });
+    expect(childrenToEndorse(300, parentBody, [
+      // prep 给孙票写的格式：第一个是祖父、第二个才是拆出它的父票
+      child(301, '## Parent\n\n#200（由 #300 拆出）\n'),
+      // Parent 段里没有任何一个票号等于父票：照旧不选
+      child(302, '## Parent\n\n#400\n'),
+    ], 'sandcastle-agent')).toEqual([301]);
+  });
+
+  it('parentMentions：取 Parent 段里所有票号（含标题行写法、全角括号），去重，没有这一节返回空（#548）', () => {
+    // 下一行的写法，段内多个票号都收、去重
+    expect(parentMentions('## What to build\n\n做。\n\n## Parent\n\n#494（由 #500 拆出）\n\n## Blocked by\n\n- #1\n')).toEqual([494, 500]);
+    // 同一行的写法也不丢标题行上的票号
+    expect(parentMentions('## Parent #494\n\n原为 #494 的拆票，由 #500 拆出。\n')).toEqual([494, 500]);
+    // 到下一个 ## 为止，后面一节里的票号不算
+    expect(parentMentions('## Parent\n\n#500\n\n## Blocked by\n\n- #494\n')).toEqual([500]);
+    expect(parentMentions('## What to build\n\n没有父票，提到 #500 也不算。\n')).toEqual([]);
+    expect(parentMentions('## Parent\n\n（没有写票号）\n')).toEqual([]);
+  });
+
+  it('childrenParentMismatch：只返回列在 Split into、作者是 agent、Parent 段不含父票号的子票（#548 告警目标）', () => {
+    const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块'].join('\n');
+    const child = (number: number, body: string, login = 'app/sandcastle-agent') => ({ number, body, author: { login, bot: true } });
+    expect(childrenParentMismatch(300, parentBody, [
+      child(301, '## Parent\n\n#400\n'), // 列在 Split into 里但 Parent 指向别的票：要告警
+      child(302, '## Parent\n\n#400\n', 'someone-else'), // 作者不是 agent 身份：不告警
+      child(303, '## Parent\n\n#400\n'), // 不在 Split into 里：不告警
+      child(304, '## Parent\n\n#494（由 #300 拆出）\n'), // Parent 段里有父票号：会被背书，不告警
+    ], 'sandcastle-agent')).toEqual([301]);
+    // agentLogin 没配时本来就不用背书，没有可告警的
+    expect(childrenParentMismatch(300, parentBody, [child(301, '## Parent\n\n#400\n')], undefined)).toEqual([]);
   });
 });
 

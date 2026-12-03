@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- prep 拆出的孙票没被宿主机背书：prep 给孙票写的 `## Parent` 段是 `#494（由 #500 拆出）`——第一个是祖父票号，背书判定（`src/guide.ts` 的 `childrenToEndorse`）原来只认第一个 `#n`，四张子票都不匹配、`sandcastle:trusted` 一张没打，下一轮全因作者没写权限被打 `needs-triage` 调度空转且日志无迹可查。判定改为「Parent 段里任一 `#n` 等于父票」（新增 `parentMentions`，`parentOf` 仍取第一个供别处用），并且 `src/main.ts` 的 `endorseSplitChildren` 对列在 `## Split into` 里、作者是 agent 身份、但 Parent 段不含父票号的子票逐个打宿主机警告（新增 `childrenParentMismatch`），漏背书在日志里直接可见（closes #548）。
 - ECS 沙箱下允许声明 `isolation.services`（#543，ADR 0011 的 ECS 例外）：`src/services.ts` 的 `resolveServices` 第二参数改为 `{ custom, ecs }`，带 `ecs` 标记的自定义沙箱（`ecsSandbox`）声明服务不再报配置错误（不带标记的照旧报）；宿主机不再起共享服务容器、不建每票租户、不做沙箱内可达检查（`src/main.ts`），测试环境变量改用同任务辅助容器的 localhost 连接串（`src/services.ts` 新增 `ecsServiceEnv`：postgres 按 #500 决定 2A 走 trust 认证无密码，redis 连接串加固定前缀 `sp:`）。辅助容器接进任务定义在 #544；在那之前 capabilities / doctor 仍判 unsupported，enforce 下拒绝启动（closes #543）。
 
 - ECS 沙箱：checkpoint 的宿主机 fetch 关掉自动 maintenance，close 之后不再有后台 git 写宿主机仓库（#542，#532 之后 #516 用例的 ENOTEMPTY 偶发失败仍出现）：fetch 结束会自动起 `git maintenance run --auto`，新 git（2.47 起 `maintenance.autoDetach` 默认 true）把它 detach 到后台——#532 等完在跑的那一拍、close 也返回后它还活着，还在写宿主机 `.git/objects`，上游收尾 `rmSync` 撞 `ENOTEMPTY`。`src/sandbox/ecs.ts` 的 checkpoint fetch 显式加 `--no-auto-maintenance` 并 `-c maintenance.auto=false -c gc.auto=0`（后者兜住不认旗标的旧版本），不再起这个后台进程（closes #542）。
