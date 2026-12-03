@@ -11,7 +11,7 @@
 // The proxy runs on node from the project's own sandbox image (onboard's template always has node), is recreated the first time a
 // process builds a sandbox, and is removed with the sandboxes on exit. "default" keeps today's behavior: upstream's default podman
 // network, with outbound access and the host's services reachable.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -219,6 +219,70 @@ export function ensureEgress(podman: Podman, o: { hostRepoPath: string; image: s
 /** 测试用：清掉进程级的就绪缓存。 / For tests: drop the per-process readiness cache. */
 export function resetEgressForTest(): void {
   ready = undefined;
+  hostProxyReady = undefined;
+}
+
+let hostProxyReady: Promise<{ port: number }> | undefined;
+// 当前的宿主机代理子进程；进程退出钩子只挂一次，换子进程只换这个引用，不叠监听器。
+// The current host-proxy child; the process-exit hook installs once and swapping the child swaps only this reference, stacking no listeners.
+let hostProxyChild: { kill(): void } | undefined;
+let hostProxyExitHooked = false;
+
+/**
+ * 在宿主机上起白名单出口代理（E3b-2，#556，internal 模式）：ECS 的控制进程不一定有 podman，代理不再用容器，而是
+ * 作为宿主机子进程直接跑（`node -e PROXY_SOURCE`，白名单和端口经环境变量传入，格式与 proxyRunArgs 一致）。
+ * PROXY_SOURCE 的 server.listen 不指定主机，监听所有网卡，任务经控制进程的私有 IP 访问；能连上的只有 internal
+ * 任务安全组（#555 的 ControllerProxyIngress 在控制进程安全组上放行 3128 入站）。同一进程只起一次（模块级
+ * Promise 缓存，失败清掉、下次重试）；等 stdout 打出 listening 才算就绪，子进程先退出或报错时抛带 stderr 末尾的
+ * 中英错误（端口 3128 被占用时能看出来）。
+ * Start the allow-list egress proxy on the host (E3b-2, #556, internal mode): the ECS control process doesn't
+ * necessarily have podman, so the proxy runs as a plain host child instead of a container (`node -e PROXY_SOURCE`,
+ * the allow-list and port passed as env vars in proxyRunArgs's format). PROXY_SOURCE's server.listen names no host,
+ * so it listens on every interface and the task reaches it via the control process's private IP; only the internal
+ * task security group can connect (#555's ControllerProxyIngress admits 3128 inbound on the controller's security
+ * group). Started once per process (a module-level cached Promise, dropped on failure so the next call retries);
+ * ready only once stdout prints listening — a child that exits or errors first throws a bilingual error carrying the
+ * tail of stderr (a taken port 3128 shows up there).
+ */
+export function startHostProxy(o: { hostRepoPath: string; spawn?: typeof import("node:child_process").spawn }): Promise<{ port: number }> {
+  hostProxyReady ??= (async () => {
+    const allow = await egressHosts(o.hostRepoPath);
+    const child = (o.spawn ?? spawn)(process.execPath, ["-e", PROXY_SOURCE], {
+      env: { ...process.env, ALLOW: allow.join(","), PORT: String(PROXY_PORT) },
+    });
+    if (!hostProxyExitHooked) {
+      hostProxyExitHooked = true;
+      // 控制进程退出时一并收掉代理，别留占着 3128 的孤儿。 / The exiting control process takes the proxy with it — no orphan left holding 3128.
+      process.on("exit", () => hostProxyChild?.kill());
+    }
+    hostProxyChild = child;
+    await new Promise<void>((resolve, reject) => {
+      let stderr = "";
+      // 报错文案带 stderr 末尾：端口被占用之类的原因能看出来。 / The error wording carries stderr's tail — a taken
+      // port and the like become visible.
+      const fail = (why: string): Error =>
+        new Error(
+          t(
+            `宿主机白名单代理没起来（${why}${stderr.trim() ? `；stderr 末尾：${stderr.trim().slice(-300)}` : ""}）`,
+            `the host allow-list proxy didn't come up (${why}${stderr.trim() ? `; stderr tail: ${stderr.trim().slice(-300)}` : ""})`,
+          ),
+        );
+      // 已 resolve 之后再触发 reject 会被忽略，不影响正常路径。 / A reject fired after resolve is ignored — the happy path is unaffected.
+      child.stdout?.on("data", (d: Buffer) => {
+        if (d.toString().includes("listening")) resolve();
+      });
+      child.stderr?.on("data", (d: Buffer) => {
+        stderr += d.toString();
+      });
+      child.on("error", (e: Error) => reject(fail(`spawn 失败：${String(e)}`)));
+      child.on("exit", (code: number | null) => reject(fail(`子进程退出码 ${code ?? "?"}`)));
+    });
+    return { port: PROXY_PORT };
+  })().catch((e: unknown) => {
+    hostProxyReady = undefined;
+    throw e;
+  });
+  return hostProxyReady;
 }
 
 /**

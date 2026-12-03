@@ -8,7 +8,8 @@
 // cpuUnits / memoryMiB 与组合都相等才双双 implemented（RunTask 不传覆盖，任务拿到的是任务定义里的值；只配一项时
 // 另一项按 fargateSize 的默认值参与比对），否则双双 unsupported（fail-closed）；stageS / ticketS implemented
 //（deadline 取消 → close → StopTask）、commandS implemented（#515：exec 超时中断 /exec、执行服务 SIGKILL 进程组、
-// 返回 124）；pids（任务里没有 pids 限额）unsupported；mounts / network / credentials 照自定义 provider 的规则
+// 返回 124）；network.mode internal implemented（#556，E3b-2：任务进私有子网和 internal 安全组、不配公网 IP，
+// 出口经宿主机白名单代理）；pids（任务里没有 pids 限额）unsupported；mounts / credentials 照自定义 provider 的规则
 // unverified。isolation.services 只在
 // ECS 下产生一条（值是声明的服务名，逗号分隔），implemented——#544 起服务注册成同任务辅助容器（健康检查、主容器
 // dependsOn HEALTHY，ADR 0011 经 #543 修订的 ECS 例外）。
@@ -28,8 +29,10 @@
 // definition's cpuUnits / memoryMiB equal the combination (RunTask passes no overrides, so the task gets the definition's
 // values; with only one configured the other compares against fargateSize's default), otherwise both are unsupported
 // (fail-closed); stageS / ticketS are implemented (the deadline cancels → close → StopTask) and so is commandS (#515:
-// on timeout exec aborts /exec, the exec service SIGKILLs the process group and 124 comes back); pids (no pid limit
-// inside the task) is unsupported; mounts / network / credentials stay
+// on timeout exec aborts /exec, the exec service SIGKILLs the process group and 124 comes back); network.mode internal
+// is implemented (#556, E3b-2: the task goes into the private subnets and the internal security group with no public
+// IP, egress via the host allow-list proxy); pids (no pid limit
+// inside the task) is unsupported; mounts / credentials stay
 // unverified under the custom-provider rule. isolation.services appears only under ECS (the value is the declared service
 // names, comma-separated) as implemented — since #544 the services register as same-task sidecars (health checks, the main
 // container's dependsOn HEALTHY — ADR 0011's ECS exception as revised by #543).
@@ -118,7 +121,12 @@ export function checkCapabilities(
   // other passes undefined and fargateSize fills its default. A missing marker or an out-of-range conversion (a config
   // beyond Fargate's limits throws) can't compare and counts as unsupported (fail-closed); the auto-registration path
   // still throws its explained error from ensureTaskDefinition.
-  const onEcs = new Set(["timeouts.stageS", "timeouts.ticketS", "timeouts.commandS"]);
+  // #556（E3b-2）：network.mode internal 也实施了——RunTask 改走私有子网和 internal 任务安全组、不配公网 IP，任务
+  // 的出口经宿主机白名单代理（HTTP(S)_PROXY 指向控制进程）；mode 为 "default" 时 151 行的过滤本来就不产生条目。
+  // #556 (E3b-2): network.mode internal is enforced too — RunTask switches to the private subnets and the internal
+  // task security group with no public IP, and the task's egress goes through the host allow-list proxy (HTTP(S)_PROXY
+  // pointing at the control process); with mode "default" the filter at line 151 yields no entry anyway.
+  const onEcs = new Set(["timeouts.stageS", "timeouts.ticketS", "timeouts.commandS", "network.mode"]);
   let ecsResourcesOk: boolean | undefined;
   if (ctx.ecs) {
     try {
