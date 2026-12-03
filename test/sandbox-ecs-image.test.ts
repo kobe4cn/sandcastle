@@ -5,6 +5,7 @@
 // definition registers by (image, cpu, memory, arch). Fake ECR / ECS clients dispatch by command class name and record their inputs;
 // the fake command runner records (cmd, args, stdin) and reads the -f derived file right at build time (ensureImage deletes the temp
 // directory once built, so reading it afterwards is impossible).
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,7 @@ import {
   type Arch,
   type Exec,
 } from "../src/sandbox/ecs-image.ts";
+import type { ResolvedServices } from "../src/services.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -414,7 +416,7 @@ describe("ensureTaskDefinition", () => {
     describe: () => unknown = () => {
       throw Object.assign(new Error("family not found"), { name: "ClientException" });
     },
-    over: Partial<typeof TD> = {},
+    over: Partial<typeof TD> & { services?: ResolvedServices } = {},
   ) {
     const calls: Call[] = [];
     const ecs = {
@@ -429,6 +431,63 @@ describe("ensureTaskDefinition", () => {
     };
     return { calls, promise: ensureTaskDefinition({ ecs, ecsSdk, ...TD, ...over }) };
   }
+
+  // ---- #544：按 isolation.services 加辅助容器（postgres + redis 都声明，镜像用 resolveServices 的默认值）。 ----
+  // ---- #544: sidecar containers per isolation.services (both postgres and redis declared, resolveServices's default images). ----
+  const SVCS: ResolvedServices = {
+    postgres: { image: "docker.io/library/postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" },
+    redis: { image: "docker.io/library/redis:7-alpine", mode: "shared", envKey: "REDIS_URL", prefixKey: "REDIS_PREFIX" },
+  };
+  // 指南定死的哈希公式（这里独立重算，钉住契约）：按种类排序后的 [{kind, image}] JSON 的 sha256 前 8 位。
+  // The guide's fixed hash formula (recomputed independently here to pin the contract): the first 8 hex of the sha256 over the kind-sorted [{kind, image}] JSON.
+  const hashOf = (services: ResolvedServices): string =>
+    createHash("sha256")
+      .update(
+        JSON.stringify(
+          (["postgres", "redis"] as const)
+            .filter((kind) => services[kind] !== undefined)
+            .sort()
+            .map((kind) => ({ kind, image: services[kind]!.image })),
+        ),
+      )
+      .digest("hex")
+      .slice(0, 8);
+  // 按声明的服务展开期望的辅助容器定义（与实现对照的期望值，健康检查 / 日志配置都写全）。 / The expected sidecar
+  // definitions for the declared services (the expectation the implementation is checked against, health checks and log config in full).
+  const expectedSidecars = (services: ResolvedServices) => {
+    const log = (prefix: string) => ({
+      logDriver: "awslogs",
+      options: { "awslogs-group": TD.logGroupName, "awslogs-region": TD.region, "awslogs-stream-prefix": prefix },
+    });
+    return [
+      ...(services.postgres
+        ? [
+            {
+              name: "postgres",
+              image: services.postgres.image,
+              essential: true,
+              environment: [{ name: "POSTGRES_HOST_AUTH_METHOD", value: "trust" }],
+              healthCheck: { command: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"], interval: 10, timeout: 5, retries: 12, startPeriod: 120 },
+              logConfiguration: log("postgres"),
+            },
+          ]
+        : []),
+      ...(services.redis
+        ? [
+            {
+              name: "redis",
+              image: services.redis.image,
+              essential: true,
+              command: ["redis-server", "--save", "", "--appendonly", "no"],
+              healthCheck: { command: ["CMD-SHELL", "redis-cli ping"], interval: 10, timeout: 5, retries: 12, startPeriod: 30 },
+              logConfiguration: log("redis"),
+            },
+          ]
+        : []),
+    ];
+  };
+  const expectedDependsOn = (services: ResolvedServices) =>
+    expectedSidecars(services).map((s) => ({ containerName: s.name, condition: "HEALTHY" }));
 
   const registered = () => ({
     taskDefinition: {
