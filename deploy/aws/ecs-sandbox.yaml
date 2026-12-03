@@ -332,7 +332,6 @@ Resources:
     Condition: VpcEndpoints
     Properties:
       PolicyName: sandpipe-ecs-sandbox-execution-pull-through
-      Description: sandpipe ECS sandbox execution-role pull-through cache policy (#557)
       PolicyDocument:
         Version: "2012-10-17"
         Statement:

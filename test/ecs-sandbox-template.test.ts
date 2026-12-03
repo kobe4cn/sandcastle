@@ -251,7 +251,8 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
       InternalTaskSecurityGroup: props("InternalTaskSecurityGroup").GroupDescription,
       EndpointSecurityGroup: props("EndpointSecurityGroup").GroupDescription,
       ControllerPolicy: props("ControllerPolicy").Description,
-      ExecutionPullThroughPolicy: props("ExecutionPullThroughPolicy").Description,
+      // AWS::IAM::Policy 没有 Description 属性，查 PolicyName / AWS::IAM::Policy has no Description property, so check PolicyName
+      ExecutionPullThroughPolicy: props("ExecutionPullThroughPolicy").PolicyName,
     };
     for (const [name, description] of Object.entries(cases)) {
       expect(typeof description, name).toBe("string");
