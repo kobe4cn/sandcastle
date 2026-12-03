@@ -26,7 +26,10 @@ const seqTag = (name: string): CollectionTag => ({
   resolve: (value: { items: unknown[] }) => ({ [`Fn::${name}`]: value.items.map(plain) }),
 });
 const customTags = [
-  ...["Ref", "GetAtt", "Sub", "Base64", "ImportValue", "FindInMap", "GetAZs"].map(scalarTag),
+  // #567 起 Conditions 里有 !Condition（条件之间组合）：照别的标量标签展平成 { "Fn::Condition": … }。
+  // Since #567 the Conditions section carries !Condition (composing conditions); flatten it like the other
+  // scalar tags into { "Fn::Condition": … }.
+  ...["Ref", "GetAtt", "Sub", "Base64", "ImportValue", "FindInMap", "GetAZs", "Condition"].map(scalarTag),
   ...["Join", "Select", "Split", "If", "Equals", "And", "Or", "Not", "Cidr"].map(seqTag),
 ];
 
@@ -80,6 +83,10 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(template.Parameters.PrivateRouteTableIds?.Default).toBe("");
     expect(template.Parameters.S3PrefixListId?.Type).toBe("String");
     expect(template.Parameters.S3PrefixListId?.Default).toBe("");
+    // #567：端点客户端 CIDR 可选、默认空串（留空不加放行规则）。
+    // #567: the endpoint client CIDR is optional and defaults to the empty string (no allow rule when empty).
+    expect(template.Parameters.EndpointClientCidr?.Type).toBe("String");
+    expect(template.Parameters.EndpointClientCidr?.Default).toBe("");
     const expected: Record<string, string> = {
       Cluster: "AWS::ECS::Cluster",
       Repository: "AWS::ECR::Repository",
@@ -202,9 +209,17 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(s3If["Fn::If"]).toMatchObject(["S3PrefixListConfigured", expect.anything(), { Ref: "AWS::NoValue" }]);
   });
 
-  it("端点安全组入站只有 TCP 443，来源只有 internal 任务安全组（#555）", () => {
+  it("端点安全组入站都是 TCP 443：internal 任务无条件，控制进程与 default 任务在开启端点时，EndpointClientCidr 非空时该 CIDR（#567）", () => {
     const ingress = props("EndpointSecurityGroup").SecurityGroupIngress as Record<string, unknown>[];
-    expect(ingress).toHaveLength(1);
+    expect(ingress).toHaveLength(4);
+    // 第一条不带条件：internal 任务（#555 原样）。开启端点后接口端点的私有 DNS 对整个 VPC 生效，控制进程与
+    // default 任务的 ECR / Logs 流量也会落到端点上，所以要一并放行（#567）；后三条都在列表项层面裹 !If，
+    // 条件不满足时整条省略（AWS::NoValue），EnableVpcEndpoints=false 时安全组与之前完全一样。
+    // The first rule is unconditional: internal tasks (unchanged since #555). With endpoints enabled the
+    // interface endpoints' private DNS applies VPC-wide, so the control process's and default tasks' ECR / Logs
+    // traffic lands on the endpoints too and must be allowed as well (#567); the last three rules are wrapped
+    // in item-level !If — when the condition is false the whole rule is omitted (AWS::NoValue), leaving the
+    // security group exactly as before with EnableVpcEndpoints=false.
     expect(ingress[0]).toMatchObject({
       IpProtocol: "tcp",
       FromPort: 443,
@@ -212,6 +227,37 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
       SourceSecurityGroupId: { Ref: "InternalTaskSecurityGroup" },
     });
     expect(ingress[0].CidrIp).toBeUndefined();
+    // 内联而不是独立 Ingress 资源：ControllerSecurityGroup / TaskSecurityGroup 不引用端点安全组，不成环，
+    // 独立 SecurityGroupIngress 仍然只有 ControllerProxyIngress 一条（下面控制进程安全组的用例单独断言）。
+    // Inlined rather than standalone ingress resources: ControllerSecurityGroup / TaskSecurityGroup never
+    // reference the endpoint security group, so no cycle; the only standalone SecurityGroupIngress stays
+    // ControllerProxyIngress (asserted separately by the control-process test below).
+    const expected: [string, Record<string, unknown>][] = [
+      ["VpcEndpoints", { SourceSecurityGroupId: { Ref: "ControllerSecurityGroup" } }],
+      ["VpcEndpoints", { SourceSecurityGroupId: { Ref: "TaskSecurityGroup" } }],
+      ["EndpointClientCidrConfigured", { CidrIp: { Ref: "EndpointClientCidr" } }],
+    ];
+    for (const [index, [condition, source]] of expected.entries()) {
+      const rule = ingress[index + 1] as Record<string, unknown>;
+      expect(rule["Fn::If"], `rule ${index + 1}`).toMatchObject([
+        condition,
+        expect.objectContaining({ IpProtocol: "tcp", FromPort: 443, ToPort: 443, ...source }),
+        { Ref: "AWS::NoValue" },
+      ]);
+    }
+  });
+
+  it("EndpointClientCidrConfigured 条件同时要求开启端点且参数非空（#567）", () => {
+    // 静态检查代替部署验证：条件在 VpcEndpoints 之上再判 EndpointClientCidr 非空串，留空或端点关闭时
+    // CIDR 放行规则整条省略。
+    // Static checks stand in for a deployment: the condition requires VpcEndpoints on top of a non-empty
+    // EndpointClientCidr, so the CIDR allow rule is omitted entirely when either is off.
+    expect(template.Conditions?.EndpointClientCidrConfigured).toEqual({
+      "Fn::And": [
+        { "Fn::Condition": "VpcEndpoints" },
+        { "Fn::Not": [{ "Fn::Equals": [{ Ref: "EndpointClientCidr" }, ""] }] },
+      ],
+    });
   });
 
   it("四个安全组都建在参数 VpcId 指定的 VPC 里", () => {

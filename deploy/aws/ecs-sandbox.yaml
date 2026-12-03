@@ -39,9 +39,9 @@ Parameters:
     MinValue: 1024
     MaxValue: 65535
     Description: 预览端口范围终点（同上，不得与 5432 / 6379 / 7000 重叠，否则服务端口暴露给控制进程）/ The preview port range's end (same rule — no overlap with 5432 / 6379 / 7000, or the service ports open up to the control process)
-  # 下面四个参数给 internal 网络模式（ADR 0015「网络位置」后半，#555）：任务放私有子网、出站只到控制进程上的
+  # 下面五个参数给 internal 网络模式（ADR 0015「网络位置」后半，#555）：任务放私有子网、出站只到控制进程上的
   # 白名单代理和 VPC 端点。默认全部留空 / 关闭，公网模式（上面的 SubnetIds）不受影响。
-  # The four parameters below are for the internal network mode (the second half of ADR 0015 "network placement",
+  # The five parameters below are for the internal network mode (the second half of ADR 0015 "network placement",
   # #555): tasks sit in private subnets and egress only to the whitelist proxy on the control process and to VPC
   # endpoints. They all default to empty / off, leaving the public mode (SubnetIds above) untouched.
   PrivateSubnetIds:
@@ -61,6 +61,11 @@ Parameters:
     Type: String
     Default: ""
     Description: S3 托管前缀列表 com.amazonaws.<region>.s3 的 pl-id（网关端点没有返回它的 GetAtt，只能手填）/ The pl-id of the S3 managed prefix list com.amazonaws.<region>.s3 (the gateway endpoint exposes no GetAtt for it, so it must be filled in by hand)
+  EndpointClientCidr:
+    Type: String
+    Default: ""
+    AllowedPattern: "(^$|^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])/([0-9]|[1-2][0-9]|3[0-2])$)"
+    Description: 可选，给同 VPC 里其他要用 ECR / Logs 的工作负载放行的 IPv4 CIDR（一般填 VPC 的 CIDR）；留空不加规则 / Optional IPv4 CIDR allowed to reach the ECR / Logs endpoints for other workloads in the same VPC (usually the VPC's CIDR); empty adds no rule
 
 Conditions:
   # 开启 VPC 端点 / VPC endpoints enabled
@@ -68,6 +73,9 @@ Conditions:
   # 填了 S3 前缀列表（没填时 internal 任务安全组省掉那条出站）/ S3 prefix list filled in (without it the
   # internal task security group omits that egress rule)
   S3PrefixListConfigured: !Not [!Equals [!Ref S3PrefixListId, ""]]
+  # 开了端点且填了 EndpointClientCidr（否则端点安全组省掉那条 CIDR 入站）/ Endpoints on and
+  # EndpointClientCidr filled in (otherwise the endpoint security group omits that CIDR ingress rule)
+  EndpointClientCidrConfigured: !And [!Condition VpcEndpoints, !Not [!Equals [!Ref EndpointClientCidr, ""]]]
 
 Resources:
   Cluster:
@@ -217,19 +225,50 @@ Resources:
       ToPort: 3128
       SourceSecurityGroupId: !Ref InternalTaskSecurityGroup
 
-  # 端点安全组：始终建（免费），给接口端点用；入站只有 internal 任务的 TCP 443。
-  # Endpoint security group: always created (free), attached to the interface endpoints; ingress is TCP 443 from
-  # internal tasks only.
+  # 端点安全组：始终建（免费），给接口端点用。入站放行 TCP 443：internal 任务（无条件）、控制进程和 default 任务
+  # （开启端点时——PrivateDnsEnabled 的私有 DNS 对整个 VPC 生效，这两者的 ECR / Logs 流量也会落到端点上，#567），
+  # 以及可选的 EndpointClientCidr（同 VPC 里其他工作负载用，非空才加）。后三条都裹 !If：条件不满足时整条省略，
+  # EnableVpcEndpoints=false 时入站和之前完全一样。这里内联加规则而成不了环：ControllerSecurityGroup 和
+  # TaskSecurityGroup 都不引用端点安全组（到端点安全组的出站只有独立的 InternalEndpointsEgress）。
+  # Endpoint security group: always created (free), attached to the interface endpoints. Ingress allows TCP 443
+  # from internal tasks (unconditional), the control process and default tasks (with endpoints on — the
+  # PrivateDnsEnabled private DNS applies VPC-wide, so their ECR / Logs traffic lands on the endpoints too,
+  # #567), plus the optional EndpointClientCidr (for other workloads in the same VPC, added only when non-empty).
+  # The last three wrap in !If: with the condition false the whole rule is omitted, and with
+  # EnableVpcEndpoints=false the ingress is exactly as before. Inlining these creates no cycle:
+  # ControllerSecurityGroup and TaskSecurityGroup never reference the endpoint security group (the only egress
+  # toward it is the standalone InternalEndpointsEgress).
   EndpointSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: sandpipe ECS sandbox VPC endpoints (TCP 443 from internal tasks)
+      GroupDescription: sandpipe ECS sandbox VPC endpoints (TCP 443 from internal tasks, the control process and default tasks; optional client CIDR)
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 443
           ToPort: 443
           SourceSecurityGroupId: !Ref InternalTaskSecurityGroup
+        - !If
+          - VpcEndpoints
+          - IpProtocol: tcp
+            FromPort: 443
+            ToPort: 443
+            SourceSecurityGroupId: !Ref ControllerSecurityGroup
+          - !Ref AWS::NoValue
+        - !If
+          - VpcEndpoints
+          - IpProtocol: tcp
+            FromPort: 443
+            ToPort: 443
+            SourceSecurityGroupId: !Ref TaskSecurityGroup
+          - !Ref AWS::NoValue
+        - !If
+          - EndpointClientCidrConfigured
+          - IpProtocol: tcp
+            FromPort: 443
+            ToPort: 443
+            CidrIp: !Ref EndpointClientCidr
+          - !Ref AWS::NoValue
       Tags:
         - Key: sandpipe
           Value: ecs-sandbox
