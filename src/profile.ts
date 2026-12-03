@@ -445,11 +445,19 @@ export type Project = Required<
   Pick<
     ProjectProfile,
     | "forge" | "remote" | "baseBranch" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
-    | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "contextBudget" | "mainCheckEvery" | "sandbox"
+    | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "contextBudget" | "mainCheckEvery"
     | "install" | "appendOnlyFiles"
   >
 > & {
   labels: Labels;
+  /**
+   * 沙箱工厂（#545 起第二参数可选传票号）：必填是因为 main.ts 直接调，但比 ProjectProfile.sandbox 多一个 extra 参数——
+   * 只有带 ECS 标记的包装层认识它（limits.issue 进 RunTask 的 sandpipe.issue 标签），别的工厂不会收到。
+   * The sandbox factory (an optional issue number as the second argument since #545): required because main.ts calls it
+   * directly, but with one extra parameter beyond ProjectProfile.sandbox — only the ECS-marked wrapper knows it
+   * (limits.issue feeds RunTask's sandpipe.issue tag); other factories never receive it.
+   */
+  sandbox: (env: Record<string, string>, extra?: { issue?: string }) => SandboxProvider;
   /**
    * isolation 解析后：没声明 services 时原样透传（对象上没有 services 键），声明了则 services 换成填好默认值的 ResolvedServices，
    * 校验和默认值在 resolveServices（src/services.ts，S07a）。其余字段（env / cleanup / hostEnvFiles）原样。
@@ -599,12 +607,14 @@ export function resolveProject(p: ProjectProfile): Project {
   const runPolicy = resolveRunPolicy(p.runPolicy);
   // 带 ecs 标记的自定义沙箱（#515）：包一层把 runPolicy.timeouts.commandS 与解析后的 isolation.services（#544 的辅助
   // 容器）注入工厂的第二个可选参数——时长只在 runPolicy 配一处，用户不用在 ecsSandbox(opts) 里再写一遍，服务也只在
-  // isolation.services 配一处；Object.assign 把工厂自有的 ecs / reapOrphans 属性带过去，ecsInfoOf 的鸭子判断照常可用。
+  // isolation.services 配一处；调用方经 extra.issue 传来的票号（#545，RunTask 的 sandpipe.issue 标签）也在这里转发；
+  // Object.assign 把工厂自有的 ecs / reapOrphans 属性带过去，ecsInfoOf 的鸭子判断照常可用。
   // 标记判断内联做（ecs.ts 已从本模块导入 configDir，值导入它就循环了），ecsMarked 在 isolation 的 resolveServices
   //（ECS 下声明服务放行，#543）和这里两处共用。不带标记的自定义沙箱原样透传：第二个参数只有 ecsSandbox 的工厂认识。
   // A custom sandbox carrying the ecs marker (#515): wrap it to inject runPolicy.timeouts.commandS and the resolved
   // isolation.services (#544's sidecars) as the factory's second, optional argument — the limit is configured once in
-  // runPolicy, not again in ecsSandbox(opts), and services likewise only in isolation.services; Object.assign carries the
+  // runPolicy, not again in ecsSandbox(opts), and services likewise only in isolation.services; the issue number the
+  // caller hands over via extra.issue (#545, RunTask's sandpipe.issue tag) is forwarded here too; Object.assign carries the
   // factory's own ecs / reapOrphans properties over, so ecsInfoOf's duck check keeps working. The marker is checked inline
   // (ecs.ts already imports configDir from this module; a value import back would be circular); ecsMarked is shared by
   // resolveServices for isolation (services are allowed under ECS, #543) and here. A custom sandbox without the marker
@@ -634,10 +644,13 @@ export function resolveProject(p: ProjectProfile): Project {
   const sandbox =
     ecsMarked
       ? Object.assign(
-          (env: Record<string, string>) =>
+          (env: Record<string, string>, extra?: { issue?: string }) =>
             (p.sandbox as (env: Record<string, string>, limits?: EcsExecLimits) => SandboxProvider)(env, {
               commandS: runPolicy.timeouts?.commandS,
               services: isolation.services,
+              // 票号（#545）：extra 没给时是 undefined，工厂侧等价于只有 commandS / services。
+              // The issue number (#545): undefined when extra is absent — equivalent to commandS / services only on the factory side.
+              issue: extra?.issue,
             }),
           p.sandbox,
         )
