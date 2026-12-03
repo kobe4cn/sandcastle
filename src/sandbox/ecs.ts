@@ -62,7 +62,7 @@ import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
 import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
 import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, type Arch, type Exec } from "./ecs-image.ts";
-import { COUNTERS_CMD, describeLimitHit, parseCounters } from "./podman.ts";
+import { describeLimitHit, parseCounters } from "./podman.ts";
 import type { RunPolicy } from "./policy.ts";
 
 /**
@@ -127,6 +127,20 @@ function asNumber(value: string | undefined): number | undefined {
 const WORKTREE = "/home/agent/workspace";
 /** 执行服务端口（任务安全组只放行 7000）。 / The exec service port (the task security group only admits 7000). */
 const EXEC_PORT = 7000;
+/**
+ * exec 用的 cgroup 计数命令（#535）：两个文件都 cat、stderr 丢弃——缺的那个只会让 cat 非零退出，输出照样解析（不看
+ * 退出码）。Fargate（platform 1.4）是 cgroup v1，容器里没有 /sys/fs/cgroup/memory.events，oom_kill 计数在
+ * /sys/fs/cgroup/memory/memory.oom_control（真机验证，见 PR #537 的打回评论）；该文件里的 oom_kill_disable / under_oom
+ * 行不会被 parseCounters 的 ^oom_kill (\d+)$ 误匹配。ECS 不配 pids，不读 pids.events——所以不和 podman 的 COUNTERS_CMD
+ * 共用一条命令，parseCounters / describeLimitHit 仍然复用。
+ * The cgroup counters command for exec (#535): both files are cat'ed with stderr dropped — a missing one only makes cat exit
+ * non-zero; the output is parsed regardless (the exit code isn't consulted). Fargate (platform 1.4) is cgroup v1: the container
+ * has no /sys/fs/cgroup/memory.events; the oom_kill counter lives in /sys/fs/cgroup/memory/memory.oom_control (verified on a
+ * real task — see the send-back review on PR #537). That file's oom_kill_disable / under_oom lines can't be mis-matched by
+ * parseCounters's ^oom_kill (\d+)$. ECS configures no pids, so pids.events isn't read — hence no shared command with podman's
+ * COUNTERS_CMD, while parseCounters / describeLimitHit stay shared.
+ */
+const ECS_COUNTERS_CMD = "cat /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null";
 
 /** 本进程的运行 ID（标签用）。 / This process's run id (for labels). */
 const RUN_ID = randomUUID();
@@ -803,7 +817,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             // oom_kill accumulated earlier in the task would be misreported as this run's hit. With the task memory unknown
             // (a caller-supplied task definition lacking memory) there's no limit to name, so we don't read at all (one
             // /exec round trip saved).
-            const before = memoryMiB === undefined ? undefined : await execOnServer(COUNTERS_CMD).then((r) => parseCounters(r.stdout), () => undefined);
+            const before = memoryMiB === undefined ? undefined : await execOnServer(ECS_COUNTERS_CMD).then((r) => parseCounters(r.stdout), () => undefined);
             const armed = limits?.commandS === undefined ? undefined : armTimeout(limits.commandS);
             const lines: string[] = [];
             return execOnServer(command, {
@@ -827,7 +841,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
                 // configures no pids) — no false report. The timeout-to-124 catch and the Spot-reclaim poll don't pass
                 // through here and stay as they were.
                 if (r.exitCode !== 0 && before !== undefined) {
-                  const after = await execOnServer(COUNTERS_CMD).then((a) => parseCounters(a.stdout), () => undefined);
+                  const after = await execOnServer(ECS_COUNTERS_CMD).then((a) => parseCounters(a.stdout), () => undefined);
                   const hit = describeLimitHit(before, after, { memoryMb: memoryMiB });
                   if (hit) {
                     console.warn(`  ⚠ ${hit}`);

@@ -728,13 +728,14 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   // ---- exec 非零退出时的内存超限识别（#535）。 / Recognizing an OOM kill on a non-zero exec exit (#535). ----
 
-  // 假执行服务跑一条门槛命令：mkdir 回 exit 0，含 memory.events 的计数命令按 counters 回（第 n 次读），其余命令回 exit 1。
-  // 任务内存走 makeFactory 默认的任务定义（memory 4096）。默认 makeFactory 起的服务在宿主机上真执行，读到的是宿主机的
-  // cgroup，造不出「计数涨了」，所以要自建服务（同上面 mkdir cwd 用例的做法）。
-  // A fake exec service running one gate command: mkdir answers exit 0, the counters command (containing memory.events)
-  // answers per counters (the n-th read), every other command gets exit 1. The task memory comes from makeFactory's default
-  // task definition (memory 4096). The default makeFactory runs commands for real on the host, reading the host's cgroup — a
-  // rise can't be staged there — so this builds its own service (as the mkdir-cwd case above does).
+  // 假执行服务跑一条门槛命令：mkdir 回 exit 0，计数命令（含 v1 的 memory.oom_control，见 ECS_COUNTERS_CMD）按 counters
+  // 回（第 n 次读），其余命令回 exit 1。任务内存走 makeFactory 默认的任务定义（memory 4096）。默认 makeFactory 起的服务
+  // 在宿主机上真执行，读到的是宿主机的 cgroup，造不出「计数涨了」，所以要自建服务（同上面 mkdir cwd 用例的做法）。
+  // A fake exec service running one gate command: mkdir answers exit 0, the counters command (containing the v1
+  // memory.oom_control — see ECS_COUNTERS_CMD) answers per counters (the n-th read), every other command gets exit 1. The
+  // task memory comes from makeFactory's default task definition (memory 4096). The default makeFactory runs commands for
+  // real on the host, reading the host's cgroup — a rise can't be staged there — so this builds its own service (as the
+  // mkdir-cwd case above does).
   async function gateExec(counters: (n: number) => string) {
     let reads = 0;
     const server: Server = createServer((req, res) => {
@@ -748,7 +749,7 @@ describe("ecsSandbox（E1c，#497）", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString()) as { cmd?: unknown };
         const cmd = typeof body.cmd === "string" ? body.cmd : "";
         if (cmd.includes("mkdir")) res.end('{"exit":0}\n');
-        else if (cmd.includes("memory.events")) res.end(counters(++reads));
+        else if (cmd.includes("memory.oom_control")) res.end(counters(++reads));
         else res.end('{"exit":1}\n');
       });
     });
@@ -767,6 +768,21 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   it("exec 非零退出且 oom_kill 计数上涨：stderr 带 [sandpipe] 资源超限行，内存写任务的 4096（验收标准 1）", async () => {
     const r = await gateExec((n) => (n === 1 ? '{"line":"oom_kill 0"}\n{"exit":0}\n' : '{"line":"oom_kill 1"}\n{"exit":0}\n'));
+    expect(r.exitCode).toBe(1);
+    const line = resourceLimitLine(r.stderr);
+    expect(line).not.toBeNull();
+    expect(line).toContain("4096");
+    expect(line).toContain("runPolicy.resources.memoryMb");
+  });
+
+  it("v1 形状的计数输出（Fargate 的 memory.oom_control）：oom_kill 上涨也认，其余两行不误匹配（验收标准 1）", async () => {
+    // Fargate（platform 1.4）是 cgroup v1：容器里没有 memory.events，只读得到 memory.oom_control 的三行（真机验证，
+    // 见 PR 上的打回评论）；parseCounters 的 ^oom_kill (\d+)$ 不吃 oom_kill_disable / under_oom。
+    // Fargate (platform 1.4) is cgroup v1: the container has no memory.events and only memory.oom_control's three lines are
+    // readable (verified on a real task — see the send-back review on the PR); parseCounters's ^oom_kill (\d+)$ leaves
+    // oom_kill_disable / under_oom alone.
+    const v1 = (oom: number) => `{"line":"oom_kill_disable 0"}\n{"line":"under_oom 0"}\n{"line":"oom_kill ${oom}"}\n{"exit":0}\n`;
+    const r = await gateExec((n) => (n === 1 ? v1(0) : v1(1)));
     expect(r.exitCode).toBe(1);
     const line = resourceLimitLine(r.stderr);
     expect(line).not.toBeNull();
