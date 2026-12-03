@@ -318,10 +318,19 @@ export async function openEcsPreview(o: {
     );
   }
   // 默认探测：直接 TCP 连任务的私有 IP（连接即通，出错即不通），与 openPreview 里沙箱内探测同一种判定。
+  // 必须设 1 秒连接超时：私有 IP 不可达时（在 VPC 外跑、控制机没挂 ControllerSecurityGroup）SYN 被直接丢掉而不是被拒绝，
+  // 不设超时每次 connect 要等内核 TCP 超时（Linux 约 127 秒），60 次循环会卡近 2 小时。
   // The default probe: a plain TCP connect to the task's private IP (connected means up, an error means down) — the same
-  // verdict as the in-sandbox probe in openPreview.
+  // verdict as the in-sandbox probe in openPreview. The 1-second connect timeout is required: when the private IP is
+  // unreachable (run outside the VPC, or the control machine lacks ControllerSecurityGroup) the SYN is silently dropped
+  // rather than refused, so without it each connect waits for the kernel's TCP timeout (about 127 s on Linux) and 60
+  // rounds would hang for nearly 2 hours.
   const probe = o.probe ?? ((ip: string, port: number) => new Promise<boolean>((resolve) => {
     const sock = netConnect(port, ip);
+    sock.setTimeout(1000, () => {
+      sock.destroy();
+      resolve(false);
+    });
     sock.once("connect", () => {
       sock.destroy();
       resolve(true);
@@ -332,10 +341,15 @@ export async function openEcsPreview(o: {
     });
   }));
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // 60 秒总截止：探测本身也耗时，只数次数会超出票和文档说的 60 秒。
+  // A 60-second overall deadline: probes take time themselves, so counting rounds alone would overrun the documented 60 s.
+  const now = o.now ?? Date.now;
+  const deadline = now() + 60_000;
   let up = false;
   for (let i = 0; i < 60 && !up; i++) {
     up = await probe(task.ip, o.config.port);
-    if (!up) await sleep(1000);
+    if (up || now() >= deadline) break;
+    await sleep(1000);
   }
   if (!up) {
     throw new Error(

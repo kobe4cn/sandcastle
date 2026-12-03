@@ -214,6 +214,26 @@ describe("openEcsPreview / ECS 下的 preview（#546）", () => {
     }
   });
 
+  it("探测循环有 60 秒总截止：每次探测耗时 2 秒、一直不通时，60 秒内抛错且探测不满 60 次", async () => {
+    let clock = 0;
+    let probed = 0;
+    await expect(
+      openEcsPreview({
+        issue: "7",
+        config: { port: 3000 },
+        findTask: async () => ({ ip: "10.0.1.5" }),
+        probe: async () => {
+          probed++;
+          return false;
+        },
+        sleep,
+        now: () => (clock += 2000),
+      }),
+    ).rejects.toThrow("60 秒内连不上");
+    expect(probed).toBeLessThan(60);
+    expect(probed).toBeGreaterThan(0);
+  });
+
   it("找不到任务时报中文错误", async () => {
     await expect(
       openEcsPreview({ issue: "9", config: { port: 3000 }, findTask: async () => undefined, probe: async () => true, sleep }),
