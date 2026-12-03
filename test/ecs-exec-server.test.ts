@@ -258,6 +258,60 @@ describe("ECS 任务里的执行服务", () => {
     }
   }, 20_000);
 
+  it("空闲超过 SANDPIPE_EXEC_IDLE_MS 后自行退出、退出码 0（#570）", async () => {
+    // 单独起服务：空闲阈值注入成 200 毫秒，就绪后一个请求都不发，服务该在空闲超时后自己退出（任务随之结束，孤儿任务不再计费）。
+    // A separate service: the idle threshold is injected as 200 ms and no request is ever sent, so the service must exit
+    // on its own once idle past it (the task ends with it — an orphaned task stops billing).
+    const child = spawn(process.execPath, [SCRIPT], {
+      env: serverEnv({ SANDPIPE_EXEC_PORT: "0", SANDPIPE_EXEC_TOKEN_SHA256: TOKEN_SHA256, SANDPIPE_EXEC_IDLE_MS: "200" }),
+    });
+    try {
+      await waitListening(child);
+    } catch (e) {
+      await killAndWait(child);
+      throw e;
+    }
+    const code = await new Promise<number | null>((done) => child.on("exit", (c) => done(c)));
+    expect(code).toBe(0);
+  }, 20_000);
+
+  it("进行中的 exec 不算空闲：长命令运行期间不退出，结束后空闲才退出（#570）", async () => {
+    const child = spawn(process.execPath, [SCRIPT], {
+      env: serverEnv({ SANDPIPE_EXEC_PORT: "0", SANDPIPE_EXEC_TOKEN_SHA256: TOKEN_SHA256, SANDPIPE_EXEC_IDLE_MS: "200" }),
+    });
+    let url: string;
+    try {
+      url = `http://127.0.0.1:${await waitListening(child)}`;
+    } catch (e) {
+      await killAndWait(child);
+      throw e;
+    }
+    try {
+      // sleep 0.6 远超 200 毫秒的空闲阈值：流式 exec 的响应到命令结束才 close、天然算进行中，服务活着把 {"exit":0} 发完。
+      // sleep 0.6 far exceeds the 200 ms threshold: a streaming exec's response closes only when the command ends —
+      // in flight by construction — and the service lives to deliver the full {"exit":0}.
+      const res = await fetch(`${url}/exec`, { method: "POST", headers: auth, body: JSON.stringify({ cmd: "sleep 0.6" }) });
+      const raw = (await res.text()).split("\n").filter((l) => l !== "");
+      expect(raw[raw.length - 1]).toBe('{"exit":0}');
+      // 命令结束后响应 close、空闲重新起算：再过阈值服务自行退出、退出码 0。 / The response closes when the command
+      // ends and idleness restarts; past the threshold the service exits on its own with code 0.
+      const code = await new Promise<number | null>((done) => child.on("exit", (c) => done(c)));
+      expect(code).toBe(0);
+    } finally {
+      // 已自行退出就不再等 killAndWait 的兜底定时器。 / Already gone on its own — skip killAndWait's backstop timer.
+      if (child.exitCode === null) await killAndWait(child);
+    }
+  }, 20_000);
+
+  it("SANDPIPE_EXEC_IDLE_MS 不是正整数时进程非零退出并说明原因（#570）", () => {
+    const r = spawnSync(process.execPath, [SCRIPT], {
+      env: serverEnv({ SANDPIPE_EXEC_TOKEN_SHA256: TOKEN_SHA256, SANDPIPE_EXEC_IDLE_MS: "abc" }),
+      timeout: 5_000,
+    });
+    expect(r.status).toBe(1);
+    expect(String(r.stderr)).toContain("SANDPIPE_EXEC_IDLE_MS");
+  });
+
   it("SANDPIPE_EXEC_HEARTBEAT_MS 不是正整数时进程非零退出并说明原因（#538）", () => {
     // 超时兜底：值非法时服务应毫秒级退出，万一没退也别挂住整个用例。 / A timeout backstop: an invalid value must
     // exit within milliseconds; should it ever not, don't hang the whole case.

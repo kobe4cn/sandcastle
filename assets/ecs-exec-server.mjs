@@ -213,7 +213,34 @@ if (!Number.isInteger(heartbeatMs) || heartbeatMs <= 0) {
   process.exit(1);
 }
 
+// 空闲兜底寿命（#570）：空 / 未设用默认 3600000（一小时，控制进程按 runPolicy.timeouts.ticketS 传入），不是正整数就拒绝启动
+//（和端口、心跳同一读法）。
+// The idle fallback lifetime (#570): empty / unset falls back to the 3600000 default (one hour; the control process sends
+// runPolicy.timeouts.ticketS here); anything but a positive integer refuses to start (read the same way as the port and heartbeat).
+const rawIdle = process.env.SANDPIPE_EXEC_IDLE_MS;
+const idleMs = rawIdle === undefined || rawIdle === "" ? 3600000 : Number(rawIdle);
+if (!Number.isInteger(idleMs) || idleMs <= 0) {
+  process.stderr.write(`invalid SANDPIPE_EXEC_IDLE_MS: ${rawIdle}\n`);
+  process.exit(1);
+}
+
+// 空闲计数：inflight 是进行中的请求数，lastAt 是最近一次请求活动（到达或 close）的时间。流式 exec 的响应到命令结束才
+// close，所以 agent 长会话、心跳流天然算进行中；健康检查也刷新 lastAt，无妨。
+// Idle bookkeeping: inflight counts in-flight requests and lastAt marks the latest request activity (arrival or close).
+// A streaming exec's response closes only when its command ends, so agent sessions and heartbeat streams count as in
+// flight by construction; health checks refresh lastAt too — harmless.
+let inflight = 0;
+let lastAt = Date.now();
+
 const server = createServer((req, res) => {
+  // 每个到达的请求都算活动（含未鉴权的）：控制进程还活着就不会让兜底寿命触发。 / Every arriving request counts as
+  // activity (unauthorized ones too): a live control process never trips the fallback lifetime.
+  inflight++;
+  lastAt = Date.now();
+  res.on("close", () => {
+    inflight--;
+    lastAt = Date.now();
+  });
   // 客户端断开后两个流还会冒错（EPIPE、write-after-end），不让它们把服务带死。 / After the client is gone both streams can still error (EPIPE, write-after-end); don't let that kill the service.
   req.on("error", () => {});
   res.on("error", () => {});
@@ -249,3 +276,12 @@ server.listen(port, () => {
 // As PID 1 the default SIGTERM handling does nothing (ECS would wait out the full 30 s stop timeout), so register it explicitly; SIGINT too.
 process.on("SIGTERM", () => process.exit(0));
 process.on("SIGINT", () => process.exit(0));
+
+// 空闲兜底寿命的定时器（#570）：没有进行中的请求且 idleMs 内没有请求活动就退出（退出即任务结束，孤儿任务不再一直计费）。
+// 周期取 idleMs 与 60 秒的较小者——阈值小（测试注入）时按阈值查，默认一小时时每分钟查一次。unref：不挡进程正常退出。
+// The idle-lifetime timer (#570): with no request in flight and no activity for idleMs, exit (the task ends with it, so an
+// orphaned task stops billing). The period is the smaller of idleMs and 60 s — a small injected threshold is checked at
+// its own scale, the one-hour default once a minute. unref'd: it never holds the process open.
+setInterval(() => {
+  if (inflight === 0 && Date.now() - lastAt >= idleMs) process.exit(0);
+}, Math.min(idleMs, 60_000)).unref();

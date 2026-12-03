@@ -213,7 +213,7 @@ type Handle = {
   copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
   close(): Promise<void>;
 };
-type Factory = (env: Record<string, string>, limits?: { commandS?: number; services?: ResolvedServices; issue?: string; networkMode?: "default" | "internal" }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
+type Factory = (env: Record<string, string>, limits?: { commandS?: number; ticketS?: number; services?: ResolvedServices; issue?: string; networkMode?: "default" | "internal" }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
 
 // 挑某条命令的入参，没调过就报错。 / Picks a command's input; errors when it was never called.
 function inputOf<T>(calls: Call[], name: string): T {
@@ -474,9 +474,9 @@ describe("ecsSandbox（E1c，#497）", () => {
     ]);
     expect(run.overrides?.containerOverrides?.[0]?.name).toBe("agent");
     const environment = run.overrides?.containerOverrides?.[0]?.environment ?? [];
-    // RunTask 的环境只有令牌 sha256，别无其他：RunTask 请求会被 CloudTrail 原样记录，上游 env（B）不能进去。
-    // The RunTask environment holds only the token sha256, nothing else: CloudTrail records RunTask requests verbatim, so the upstream env (B) stays out.
-    expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256"]);
+    // RunTask 的环境只有令牌 sha256 和空闲兜底寿命（#570），别无其他：RunTask 请求会被 CloudTrail 原样记录，上游 env（B）不能进去。
+    // The RunTask environment holds only the token sha256 and the idle fallback lifetime (#570), nothing else: CloudTrail records RunTask requests verbatim, so the upstream env (B) stays out.
+    expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256", "SANDPIPE_EXEC_IDLE_MS"]);
     expect(environment.find((e) => e.name === "SANDPIPE_EXEC_TOKEN_SHA256")?.value ?? "").toMatch(/^[0-9a-f]{64}$/);
     // create 就绪后令牌落盘（#553）：任务 ID abc 的文件 0600、内容是明文令牌（sha256 与 RunTask 环境变量里的相等）。
     // After create turns ready the token hits the disk (#553): the file of task ID abc is 0600 and holds the plaintext
@@ -539,11 +539,11 @@ describe("ecsSandbox（E1c，#497）", () => {
       { key: "sandpipe.run", value: runIdForTest() },
       { key: "sandpipe.issue", value: "545" },
     ]);
-    // 票号只进 tags：容器环境变量仍只有令牌 sha256（任务定义的注册不读 limits，族名只哈希服务、与票号无关）。
-    // The issue number only enters the tags: the container env still holds only the token sha256 (the task-definition
-    // registration reads no limits — the family hashes services, not the issue).
+    // 票号只进 tags：容器环境变量仍是令牌 sha256 加空闲兜底寿命（任务定义的注册不读 limits，族名只哈希服务、与票号无关）。
+    // The issue number only enters the tags: the container env still holds the token sha256 plus the idle fallback
+    // lifetime (the task-definition registration reads no limits — the family hashes services, not the issue).
     const environment = run.overrides?.containerOverrides?.[0]?.environment ?? [];
-    expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256"]);
+    expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256", "SANDPIPE_EXEC_IDLE_MS"]);
     await handle.close();
   });
 
@@ -1523,6 +1523,86 @@ describe("ecsSandbox（E1c，#497）", () => {
     ]);
     expect(existsSync(join(tokens, "old"))).toBe(false);
     expect(existsSync(join(tokens, "boom"))).toBe(false);
+  });
+
+  it("stopRunTasks 停掉本次运行本仓库的任务（含创建中的），别的运行 / 别的仓库不动；单个停失败只告警（#570）", async () => {
+    const repo = repoLabel("/r/repo");
+    const arnOf = (id: string) => `arn:aws:ecs:ap-southeast-2:123:task/sandpipe/${id}`;
+    const creatingArn = arnOf("creating");
+    const tagged = (arn: string, run: string, repoValue = repo) => ({
+      taskArn: arn,
+      tags: [
+        { key: "sandpipe.repo", value: repoValue },
+        { key: "sandpipe.run", value: run },
+      ],
+    });
+    const stopped: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { factory, calls, stateEnv } = await makeFactory(
+        {
+          // 创建中的任务：RunTask 已返回（live 里记下了），DescribeTasks 一直 PROVISIONING、create 悬着不 await。
+          // The in-creation task: RunTask has returned (live noted it) while DescribeTasks keeps answering
+          // PROVISIONING — create dangles, un-awaited.
+          runTask: () => ({ tasks: [{ taskArn: creatingArn }] }),
+          describeTasks: (input) =>
+            (input.tasks ?? []).includes(creatingArn)
+              ? { tasks: [{ taskArn: creatingArn, lastStatus: "PROVISIONING" }] }
+              : {
+                  // 列表三件：本 run 本仓库、同仓库别的 run、别的仓库——只有第一个该停。
+                  // The listing's three: this run this repo, same repo another run, another repo — only the first stops.
+                  tasks: [tagged(arnOf("mine"), runIdForTest()), tagged(arnOf("other-run"), "previous"), tagged(arnOf("other-repo"), "previous", "someone-else")],
+                },
+          listTasks: () => ({ taskArns: [arnOf("mine"), arnOf("other-run"), arnOf("other-repo")] }),
+          stopTask: (input) => {
+            stopped.push(input.task ?? "");
+            if (input.task === arnOf("mine")) throw new Error("denied");
+            return {};
+          },
+        },
+        { readyTimeoutS: 0.5 },
+      );
+      const creating = factory({}).create({ env: {} });
+      creating.catch(() => undefined);
+      // 等 RunTask 发出、live 记下创建中的任务再收尾。 / Let RunTask go out and live note the in-creation task before the cleanup.
+      await new Promise((r) => setTimeout(r, 50));
+      const tokens = join(stateEnv.XDG_STATE_HOME as string, "sandpipe", "ecs-tokens");
+      mkdirSync(tokens, { recursive: true });
+      writeFileSync(join(tokens, "mine"), "tok-mine");
+      writeFileSync(join(tokens, "creating"), "tok-creating");
+      await (factory as unknown as { stopRunTasks(): Promise<void> }).stopRunTasks();
+      // 退出原因的 StopTask 只发给本 run 本仓库的和创建中的（并行发、顺序不定）；mine 停失败不影响 creating。
+      // The exit-reason StopTask goes only to this run's this-repo task and the in-creation one (sent in parallel, order
+      // undecided); mine's failed stop doesn't affect creating.
+      const exitStops = calls
+        .filter((c) => c.name === "StopTaskCommand" && (c.input as StopTaskInput).reason === "sandpipe: control process exit")
+        .map((c) => (c.input as StopTaskInput).task ?? "");
+      expect(exitStops.slice().sort()).toEqual([arnOf("creating"), arnOf("mine")].sort());
+      expect(stopped).not.toContain(arnOf("other-run"));
+      expect(stopped).not.toContain(arnOf("other-repo"));
+      // 单个停失败只告警一行、不抛。 / One failed stop only warns — never throws.
+      expect(warn.mock.calls.some((c) => String(c[0]).includes(arnOf("mine")))).toBe(true);
+      // 令牌文件删了（停失败的也删，与 reapOrphans 同一规则）。 / The token files go (the failed stop's too —
+      // reapOrphans' same rule).
+      expect(existsSync(join(tokens, "mine"))).toBe(false);
+      expect(existsSync(join(tokens, "creating"))).toBe(false);
+      // 悬着的 create 稍后自己超时拒绝（那条 not-ready 的 StopTask 无害），别留未处理的拒绝。
+      // The dangling create rejects on its own timeout shortly (its not-ready StopTask is harmless); leave no unhandled rejection.
+      await expect(creating).rejects.toThrow("没就绪");
+    } finally {
+      warn.mockRestore();
+    }
+  }, 20_000);
+
+  it("RunTask 环境带 SANDPIPE_EXEC_IDLE_MS：不配 ticketS 默认 3600000，配了用它的毫秒（#570）", async () => {
+    const { factory, calls } = await makeFactory();
+    const handle = await factory({}).create({ env: {} });
+    expect(environmentOf(inputOf<RunTaskInput>(calls, "RunTaskCommand"), "SANDPIPE_EXEC_IDLE_MS")).toBe("3600000");
+    await handle.close();
+    const withTicket = await factory({}, { ticketS: 120 }).create({ env: {} });
+    const runs = calls.filter((c) => c.name === "RunTaskCommand");
+    expect(environmentOf(runs[runs.length - 1].input as RunTaskInput, "SANDPIPE_EXEC_IDLE_MS")).toBe("120000");
+    await withTicket.close();
   });
 
   it("findPreviewTask 按 sandpipe.repo + sandpipe.issue 选中任务取私有 IP 和任务 ID；没有匹配返回 undefined（#546，#553 带 ID）", async () => {
