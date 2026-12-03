@@ -15,6 +15,8 @@
 // 网关可关，只打印一句说明。配了 preview.command 时（E3a-5，#553，方案 A）先读令牌文件（ecs-token-file.ts——执行服务令牌
 // 的明文一份、仅本用户可读，只在建任务的那台机器、那个用户下才有），经执行服务在任务里后台起应用（setsid 脱离进程组、
 // 输出重定向到 /tmp/sandpipe-preview.log），再照旧探测、打印地址；读不到令牌报中英错误，不退回只打印说明的旧行为。
+// 起命令的 /exec 请求带上按 isolation.services 推出的服务连接变量（ecsServiceEnv，与 implement 阶段同值，#565）；
+// .env 与 isolation.env(runId) 的变量不带——taskEnv 可能含秘密、不落盘（ADR 0015）。
 //
 // Dynamic preview (S11d, #285, ADR 0008): the maintainer opens, on demand, the app running in a ticket's live sandbox with
 // `sandpipe preview <issue>`. The host never connects to the sandbox directly (internal networks have no host route and
@@ -41,7 +43,10 @@
 // plaintext, readable only by this user, and present only on the machine and under the user that created the task), the
 // app starts in the background over the exec service (setsid out of the process group, output redirected to
 // /tmp/sandpipe-preview.log), then the port is probed and the address printed as before; a missing token throws the
-// zh/en error — no fallback to the old note-only behavior.
+// zh/en error — no fallback to the old note-only behavior. The /exec request that starts the command carries the
+// service connection variables derived from isolation.services (ecsServiceEnv, the same values as in the implement
+// phase, #565); the .env and isolation.env(runId) vars don't ride along — taskEnv may hold secrets and never lands
+// anywhere (ADR 0015).
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { connect as netConnect } from "node:net";
@@ -53,6 +58,10 @@ import { EGRESS_NETWORK } from "./network.ts";
 // ecs-token-file.ts imports only node built-ins and ../term.ts, so the value import makes no cycle (importing ecs.ts /
 // profile.ts is out — see the note in preview()).
 import { readEcsToken, tokenDir } from "./ecs-token-file.ts";
+// services.ts 也只能 import type（它值导入 profile.ts、profile.ts 又值导入本文件，静态值导入会成环，同 ecs.ts），值在 preview() 里动态取。
+// services.ts is import-type only too (it value-imports profile.ts which value-imports this file — the same cycle as
+// ecs.ts); values come in through a dynamic import in preview().
+import type { ResolvedServices } from "../services.ts";
 
 /** 配置里的 preview。 / The preview config. */
 export type PreviewConfig = {
@@ -303,16 +312,21 @@ const ECS_EXEC_PORT = 7000;
  * `setsid nohup bash -lc <shellQuote(command)> > /tmp/sandpipe-preview.log 2>&1 < /dev/null &`——
  * setsid 让应用脱离进程组（客户端断开时执行服务对进程组 SIGKILL，assets/ecs-exec-server.mjs），stdin/stdout/stderr
  * 全部重定向（执行服务要等 stdout 和 stderr 都关掉才回 {exit}，不重定向这个请求会一直挂着）。命令本身立即退出，
- * 之后照旧做 TCP 探测等应用真起来。令牌只进 Authorization 头，不进错误信息。
+ * 之后照旧做 TCP 探测等应用真起来。令牌只进 Authorization 头，不进错误信息。env（#565）是按 isolation.services 推出的
+ * 服务连接变量（preview() 里用 ecsServiceEnv 算——implement 阶段 main.ts 用的同一个函数，值一致）；为空或不传时请求体
+ * 没有 env 键，和没配服务时一字不差。变量不含秘密，也不进日志。
  * Starts preview.command in the background inside the task over the exec service (#553, option A): reads the token file,
  * POSTs /exec. The command is `setsid nohup bash -lc <shellQuote(command)> > /tmp/sandpipe-preview.log 2>&1 < /dev/null &`
  * — setsid lifts the app out of the process group (on the client's disconnect the exec service SIGKILLs the group,
  * assets/ecs-exec-server.mjs) and stdin/stdout/stderr are all redirected (the exec service waits for stdout and stderr
  * to both close before answering {exit}; without the redirection this request would hang). The command itself returns
  * at once; the TCP probe afterwards waits for the app to really come up. The token goes into the Authorization header
- * only, never into an error message.
+ * only, never into an error message. env (#565) carries the service connection variables derived from
+ * isolation.services (computed in preview() with ecsServiceEnv — the very function main.ts uses in the implement phase,
+ * so the values match); when empty or absent the request body has no env key, byte-for-byte as with no services
+ * declared. Those variables hold no secrets and never go into logs either.
  */
-async function startEcsCommand(o: { ip: string; taskId: string; command: string; stateEnv?: NodeJS.ProcessEnv; fetch?: typeof fetch }): Promise<void> {
+async function startEcsCommand(o: { ip: string; taskId: string; command: string; env?: Record<string, string>; stateEnv?: NodeJS.ProcessEnv; fetch?: typeof fetch }): Promise<void> {
   const env = o.stateEnv ?? process.env;
   const token = readEcsToken(o.taskId, env);
   if (token === undefined) {
@@ -328,7 +342,9 @@ async function startEcsCommand(o: { ip: string; taskId: string; command: string;
   const res = await (o.fetch ?? fetch)(`http://${o.ip}:${ECS_EXEC_PORT}/exec`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ cmd, cwd: "/home/agent/workspace" }),
+    // env 非空才带键（#565）：没配服务时请求体与之前一字不差。 / The env key rides along only when non-empty
+    // (#565): with no services the body stays byte-for-byte as before.
+    body: JSON.stringify({ cmd, cwd: "/home/agent/workspace", ...(o.env && Object.keys(o.env).length ? { env: o.env } : {}) }),
   });
   const text = res.ok ? "" : await res.text();
   if (!res.ok) throw new Error(t(`执行服务 /exec 返回 ${res.status}：${text}`, `the exec service /exec answered ${res.status}: ${text}`));
@@ -372,17 +388,22 @@ async function startEcsCommand(o: { ip: string; taskId: string; command: string;
  * 打开 ECS 沙箱下的预览（E3a-4，#546；起应用是 E3a-5，#553）：按票号找正在跑的任务，配了 command 先读令牌文件、经执行
  * 服务后台起应用，再从控制机等端口通，返回 `http://<私有IP>:<端口>`。不起网关、不带 token（入站只放行控制进程安全组）。
  * 令牌文件读不到（任务是别的机器或别的用户建的）抛中英错误，不退回只打印说明的旧行为；找不到任务同样抛中英错误。
+ * env（#565）把按 isolation.services 推出的服务连接变量加进 /exec 请求（与 implement 阶段沙箱同值；.env 与
+ * isolation.env(runId) 的变量仍不带）。
  * Opens the preview under the ECS sandbox (E3a-4, #546; starting the app is E3a-5, #553): finds the running task by
  * issue, with a command configured first reads the token file and starts the app in the background over the exec
  * service, then waits for the port from the control machine and returns `http://<private-IP>:<port>`. No gateway, no
  * token (ingress admits the control process's security group only). An unreadable token file (the task was created by
  * another machine or user) throws the zh/en error — no fallback to the old note-only behavior; no task found throws
- * the zh/en error too.
+ * the zh/en error too. env (#565) adds the service connection variables derived from isolation.services to the /exec
+ * request (the same values as in the implement-phase sandbox; .env and isolation.env(runId) vars still don't ride along).
  */
 export async function openEcsPreview(o: {
   issue: string;
   config: PreviewConfig;
   findTask: (issue: string) => Promise<{ ip: string; taskId: string } | undefined>;
+  /** 按 isolation.services 推出的服务连接变量（#565，preview() 用 ecsServiceEnv 算好传入）；不传或为空时请求体不带 env。 / The service connection variables derived from isolation.services (#565, computed in preview() with ecsServiceEnv); absent or empty means the request body carries no env. */
+  env?: Record<string, string>;
   probe?: EcsProbe;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -395,7 +416,7 @@ export async function openEcsPreview(o: {
       t(`找不到票 #${o.issue} 在本仓库正在运行的 ECS 任务`, `no running ECS task of this repository for #${o.issue}`),
     );
   }
-  if (o.config.command) await startEcsCommand({ ip: task.ip, taskId: task.taskId, command: o.config.command, stateEnv: o.stateEnv, fetch: o.fetch });
+  if (o.config.command) await startEcsCommand({ ip: task.ip, taskId: task.taskId, command: o.config.command, env: o.env, stateEnv: o.stateEnv, fetch: o.fetch });
   // 默认探测：直接 TCP 连任务的私有 IP（连接即通，出错即不通），与 openPreview 里沙箱内探测同一种判定。
   // 必须设 1 秒连接超时：私有 IP 不可达时（在 VPC 外跑、控制机没挂 ControllerSecurityGroup）SYN 被直接丢掉而不是被拒绝，
   // 不设超时每次 connect 要等内核 TCP 超时（Linux 约 127 秒），60 次循环会卡近 2 小时。
@@ -461,8 +482,8 @@ export async function closePreview(root: string, issue: string, deps: PreviewDep
   return removed;
 }
 
-/** preview 命令要的配置加载结果：preview 本体和沙箱工厂（ECS 的鸭子判断读后者）。 / What the preview command's config load yields: the preview itself and the sandbox factory (the ECS duck check reads the latter). */
-export type PreviewLoaded = { preview?: PreviewConfig; sandbox?: unknown };
+/** preview 命令要的配置加载结果：preview 本体、沙箱工厂（ECS 的鸭子判断读后者）和解析后的 isolation.services（ECS 起命令时算服务连接变量用，#565）。 / What the preview command's config load yields: the preview itself, the sandbox factory (the ECS duck check reads the latter), and the resolved isolation.services (used to derive the service connection variables when ECS starts the command, #565). */
+export type PreviewLoaded = { preview?: PreviewConfig; sandbox?: unknown; services?: ResolvedServices };
 
 /**
  * `sandpipe preview <票号> [--ttl <分钟>] [--close]`：打开预览并打印一次性链接，或带 --close 撤销。
@@ -494,7 +515,7 @@ export async function preview(
   const loaded = await (deps.loadConfig ?? (async () => {
     const p = await import("../profile.ts");
     const project = await p.loadProject(p.configDir(root));
-    return { preview: project.preview, sandbox: project.sandbox };
+    return { preview: project.preview, sandbox: project.sandbox, services: project.isolation.services };
   }))();
   // 不能静态值导入 ecs.ts（profile.ts 值导入 preview.ts、ecs.ts 又值导入 profile.ts，会成环），鸭子判断动态取。
   // ecs.ts can't be a static value import (profile.ts value-imports preview.ts and ecs.ts value-imports profile.ts — a
@@ -517,7 +538,14 @@ export async function preview(
     return;
   }
   if (findTask) {
-    const url = await openEcsPreview({ issue, config, findTask, probe: deps.probe, sleep: deps.sleep, now: deps.now, stateEnv: deps.stateEnv, fetch: deps.fetch });
+    // 服务连接变量（#565）：ecsServiceEnv 是 implement 阶段 main.ts 用的同一个函数，两边值一致；services.ts 只能动态值导入
+    // （它值导入 profile.ts、profile.ts 又值导入本文件，同上面的 ecs.ts）。
+    // The service connection variables (#565): ecsServiceEnv is the very function main.ts uses in the implement phase, so
+    // both sides agree on the values; services.ts is a dynamic value import only (it value-imports profile.ts which
+    // value-imports this file — the same cycle as ecs.ts above).
+    const { ecsServiceEnv } = await import("../services.ts");
+    const env = loaded?.services ? ecsServiceEnv(loaded.services) : undefined;
+    const url = await openEcsPreview({ issue, config, findTask, env, probe: deps.probe, sleep: deps.sleep, now: deps.now, stateEnv: deps.stateEnv, fetch: deps.fetch });
     console.log(t(`✓ #${issue} 的预览地址（任务的私有 IP，只在控制进程所在的 VPC 内可达）：`, `✓ #${issue}'s preview address (the task's private IP, reachable only inside the control process's VPC):`));
     console.log(`  ${url}`);
     return;

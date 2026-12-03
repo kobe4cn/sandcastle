@@ -24,6 +24,7 @@ import {
 import { shellQuote } from "../src/shell.ts";
 import { writeEcsToken } from "../src/sandbox/ecs-token-file.ts";
 import { setTermLanguage } from "../src/term.ts";
+import { ecsServiceEnv, resolveServices } from "../src/services.ts";
 
 beforeEach(() => {
   setTermLanguage("zh", {});
@@ -236,6 +237,98 @@ describe("openEcsPreview / ECS 下的 preview（#546）", () => {
       expect(seen[0].cmd).toContain(shellQuote("pnpm dev --host 0.0.0.0"));
       expect(seen[0].cmd).toContain("> /tmp/sandpipe-preview.log 2>&1 < /dev/null &");
     } finally {
+      server.close();
+      rmSync(stateEnv.XDG_STATE_HOME, { recursive: true, force: true });
+    }
+  });
+
+  it("配了服务时 CLI 完整路径的 /exec 请求体带上服务连接变量，值与 implement 阶段一致（#565）", async () => {
+    // resolveServices 造出 loadProject 校验后的形状（postgres / redis 全默认），ecsServiceEnv 是 implement 阶段 main.ts 用的同一个函数。
+    // resolveServices builds the shape loadProject validates into (postgres / redis all defaults); ecsServiceEnv is the very
+    // function main.ts uses in the implement phase.
+    const services = resolveServices({ postgres: {}, redis: {} }, { custom: false, ecs: true });
+    const seen: Record<string, unknown>[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        seen.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        res.end(`${JSON.stringify({ exit: 0 })}\n`);
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const stateEnv = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "preview-state-")) };
+    writeEcsToken("abc", "sekret-token", stateEnv);
+    const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const toLocal: typeof fetch = (url, init) => fetch(`${local}${new URL(String(url)).pathname}`, init);
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (m: string) => void logs.push(m);
+    try {
+      await preview(["7"], {
+        loadConfig: async () => ({ preview: { port: 3000, command: "pnpm dev --host 0.0.0.0" }, sandbox: ecsLike("127.0.0.1"), services }),
+        probe: async () => true,
+        sleep,
+        stateEnv,
+        fetch: toLocal,
+      });
+      expect(seen).toHaveLength(1);
+      expect(seen[0].env).toEqual(ecsServiceEnv(services));
+      expect(seen[0].env).toEqual({
+        DATABASE_URL: "postgres://postgres@localhost:5432/postgres",
+        REDIS_URL: "redis://localhost:6379",
+        REDIS_PREFIX: "sp:",
+      });
+      expect(logs.join("\n")).toContain("http://127.0.0.1:3000");
+    } finally {
+      console.log = orig;
+      server.close();
+      rmSync(stateEnv.XDG_STATE_HOME, { recursive: true, force: true });
+    }
+  });
+
+  it("没声明服务（或服务为空）时 /exec 请求体没有 env 键（#565）", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        seen.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        res.end(`${JSON.stringify({ exit: 0 })}\n`);
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const stateEnv = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "preview-state-")) };
+    writeEcsToken("abc", "sekret-token", stateEnv);
+    const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const toLocal: typeof fetch = (url, init) => fetch(`${local}${new URL(String(url)).pathname}`, init);
+    const logs: string[] = [];
+    const orig = console.log;
+    console.log = (m: string) => void logs.push(m);
+    try {
+      // 不给 services 键（没声明）与给空对象（resolveServices(undefined) 的结果）各跑一遍：请求体都只有 cmd 和 cwd。
+      // Run it once without the services key (nothing declared) and once with an empty object (what resolveServices(undefined)
+      // yields): both times the body carries cmd and cwd only.
+      await preview(["7"], {
+        loadConfig: async () => ({ preview: { port: 3000, command: "pnpm dev" }, sandbox: ecsLike("127.0.0.1") }),
+        probe: async () => true,
+        sleep,
+        stateEnv,
+        fetch: toLocal,
+      });
+      await preview(["7"], {
+        loadConfig: async () => ({ preview: { port: 3000, command: "pnpm dev" }, sandbox: ecsLike("127.0.0.1"), services: {} }),
+        probe: async () => true,
+        sleep,
+        stateEnv,
+        fetch: toLocal,
+      });
+      expect(seen).toHaveLength(2);
+      for (const body of seen) expect(Object.keys(body).sort()).toEqual(["cmd", "cwd"]);
+    } finally {
+      console.log = orig;
       server.close();
       rmSync(stateEnv.XDG_STATE_HOME, { recursive: true, force: true });
     }
