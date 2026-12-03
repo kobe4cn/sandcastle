@@ -969,12 +969,17 @@ describe("ecsSandbox（E1c，#497）", () => {
         await new Promise((done) => setTimeout(done, 50));
       }
     };
+    // close 放 finally（#542）：waitRef 超时抛错时 close 若不执行，checkpoint 定时器还在跑，finally 的
+    // rmSync 撞上 ENOTEMPTY 会盖掉真正的错误。 / close lives in finally (#542): were it skipped when waitRef
+    // times out, the checkpoint timer would still run and finally's rmSync would hit ENOTEMPTY, masking the real
+    // error.
+    let handle: Handle | undefined;
     try {
       const { factory } = await makeFactory(
         { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
         { endpoint: (ip) => `http://${ip}:${port}`, spot: true, workdir: task, root: host, checkpointMs: 50 },
       );
-      const handle = await factory({}).create({ env: {} });
+      handle = await factory({}).create({ env: {} });
       // 竞态那一拍拉回的是 c1，之后几拍要把 c2 补上。 / The racing beat pulls c1; later beats must catch c2 up.
       await waitRef(() => c2);
       // 同一沙箱再来两轮新提交，旁路 ref 每轮都跟上任务 HEAD。 / Two more rounds in the same sandbox; the sidecar ref follows the task HEAD each time.
@@ -983,8 +988,8 @@ describe("ecsSandbox（E1c，#497）", () => {
       commitIn(task, "c4.txt");
       const c5 = commitIn(task, "c5.txt");
       await waitRef(() => c5);
-      await handle.close();
     } finally {
+      await handle?.close();
       await new Promise((done) => server.close(done));
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1080,6 +1085,65 @@ describe("ecsSandbox（E1c，#497）", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // #532 等的是「在跑的那一拍」，但 fetch 自己结束时还会自动起 `git maintenance run --auto`，新 git（2.47 起
+  // maintenance.autoDetach 默认 true）把它 detach 到后台：那一拍结束、close 也返回后它还活着，还在写宿主机
+  // .git/objects，收尾 rmSync 就撞 ENOTEMPTY（#542，#532 之后 CI 又出现）。下面用 GIT_TRACE2_EVENT 把每个 git
+  // 子进程的 argv 记进一个文件（git 2.39 也看得到 fetch 是否起了 maintenance），断言整场没有任何 maintenance
+  // 子命令——修复参数里的 maintenance.auto=false / --no-auto-maintenance 不是独立的 argv token，不会误伤。
+  // What #532 waits out is "the beat still running", but the fetch itself auto-starts `git maintenance run --auto`
+  // as it ends, detached to the background by newer git (maintenance.autoDetach defaults true since 2.47): the beat
+  // is over, close has returned, yet it is alive and still writing the host's .git/objects, and teardown's rmSync
+  // hits ENOTEMPTY (#542 — it reappeared in CI after #532). Below, GIT_TRACE2_EVENT records every git child's argv
+  // into one file (git 2.39 also shows whether fetch started maintenance), asserting no maintenance subcommand ran
+  // at all — the fix's own maintenance.auto=false / --no-auto-maintenance are not standalone argv tokens and cannot
+  // false-positive.
+  it("checkpoint 的宿主机 fetch 不起自动 maintenance：close 之后没有后台 git 再写宿主机仓库（#542，验收标准 1）", async () => {
+    const branch = "sandcastle/issue-542";
+    const { dir, host, task, commitIn } = setupCkptRepos("ecs-ckpt-maint-", branch);
+    const c1 = commitIn(task, "c1.txt");
+    const { server, port } = await startTaskExecServer(task);
+    const ckptRef = `refs/sandpipe/checkpoint/${branch}`;
+    // 事件文件放在 dir 外面：finally 会删 dir，断言要在 close 之后做。 / The event file lives outside dir:
+    // finally removes dir, and the assertions happen after close.
+    const evDir = mkdtempSync(join(tmpdir(), "ecs-ckpt-maint-ev-"));
+    const evPath = join(evDir, "trace2.jsonl");
+    let handle: Handle | undefined;
+    process.env.GIT_TRACE2_EVENT = evPath;
+    try {
+      const { factory } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { endpoint: (ip) => `http://${ip}:${port}`, spot: true, workdir: task, root: host, checkpointMs: 50 },
+      );
+      handle = await factory({}).create({ env: {} });
+      // 等一拍 fetch 落进旁路 ref（10 秒上限）。 / Wait until a beat's fetch lands in the sidecar ref (10 s cap).
+      const until = Date.now() + 10_000;
+      for (;;) {
+        const r = trySh("git", ["-C", host, "rev-parse", "--verify", "--quiet", ckptRef]);
+        if (r.ok && r.out.trim() === c1) break;
+        if (Date.now() > until) throw new Error(`checkpoint ref ${r.out.trim()} never reached ${c1}`);
+        await new Promise((done) => setTimeout(done, 50));
+      }
+    } finally {
+      // close 在删目录之前：等待轮超时时报的是真错误，不被 ENOTEMPTY 盖掉（#542）。 / close before removing
+      // the dirs: on a wait-loop timeout the real error is reported, not masked by ENOTEMPTY (#542).
+      await handle?.close();
+      delete process.env.GIT_TRACE2_EVENT;
+      await new Promise((done) => server.close(done));
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // 走到这里 close 已返回、宿主机目录也删掉了：fetch 若 spawn 过 maintenance，事件一定已落盘。
+    // Reaching here means close has returned and the host's dirs are gone: had the fetch spawned maintenance, its
+    // events are surely on disk by now.
+    const maintenanceArgv = readFileSync(evPath, "utf8")
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l) as { argv?: unknown })
+      .filter((e) => Array.isArray(e.argv) && (e.argv as string[]).includes("maintenance"))
+      .map((e) => (e.argv as string[]).join(" "));
+    expect(maintenanceArgv).toEqual([]);
+    rmSync(evDir, { recursive: true, force: true });
+  }, 20_000);
 
   it("/health 一直不通时超时抛错，并停掉没就绪的任务", async () => {
     const { factory, calls } = await makeFactory(
