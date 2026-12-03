@@ -98,6 +98,11 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
       EcrDkrEndpoint: "AWS::EC2::VPCEndpoint",
       LogsEndpoint: "AWS::EC2::VPCEndpoint",
       S3Endpoint: "AWS::EC2::VPCEndpoint",
+      // #557（E3b-3）：ECR Public 的 pull-through cache 规则 + 执行角色用它建缓存仓库、导入镜像的两条动作。
+      // #557 (E3b-3): the ECR Public pull-through-cache rule plus the two actions letting the execution role create the
+      // cache repositories and import upstream images with it.
+      PullThroughCacheRule: "AWS::ECR::PullThroughCacheRule",
+      ExecutionPullThroughPolicy: "AWS::IAM::Policy",
       ExecutionRole: "AWS::IAM::Role",
       ControllerPolicy: "AWS::IAM::ManagedPolicy",
     };
@@ -246,6 +251,8 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
       InternalTaskSecurityGroup: props("InternalTaskSecurityGroup").GroupDescription,
       EndpointSecurityGroup: props("EndpointSecurityGroup").GroupDescription,
       ControllerPolicy: props("ControllerPolicy").Description,
+      // AWS::IAM::Policy 没有 Description 属性，查 PolicyName / AWS::IAM::Policy has no Description property, so check PolicyName
+      ExecutionPullThroughPolicy: props("ExecutionPullThroughPolicy").PolicyName,
     };
     for (const [name, description] of Object.entries(cases)) {
       expect(typeof description, name).toBe("string");
@@ -342,6 +349,27 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     for (const name of ["EcrApiEndpoint", "EcrDkrEndpoint", "LogsEndpoint", "S3Endpoint"]) {
       expect(template.Resources[name]?.Condition, name).toBe("VpcEndpoints");
     }
+  });
+
+  it("pull-through cache 规则带 VpcEndpoints 条件，前缀 ecr-public、上游 public.ecr.aws（#557）", () => {
+    // internal 的辅助容器镜像改写到 <ECR>/ecr-public/docker/library/…，靠这条规则在首次拉取时自动建缓存仓库；端点关闭时
+    // internal 本来就起不来，规则跟着一起不建。资源不支持 Tags。
+    // Internal's sidecar images rewrite into <ECR>/ecr-public/docker/library/…, and this rule auto-creates the cache
+    // repository at first pull; with the endpoints off internal can't start anyway, so the rule stays away too. The
+    // resource supports no Tags.
+    expect(template.Resources.PullThroughCacheRule?.Condition).toBe("VpcEndpoints");
+    expect(props("PullThroughCacheRule")).toEqual({ EcrRepositoryPrefix: "ecr-public", UpstreamRegistryUrl: "public.ecr.aws" });
+  });
+
+  it("执行角色的 pull-through 策略：只有建仓库和导入上游镜像两个动作，资源只限 repository/ecr-public/*（#557）", () => {
+    expect(template.Resources.ExecutionPullThroughPolicy?.Condition).toBe("VpcEndpoints");
+    const policy = props("ExecutionPullThroughPolicy");
+    expect(policy.Roles).toEqual([{ Ref: "ExecutionRole" }]);
+    const statement = (policy.PolicyDocument as { Statement: Record<string, unknown>[] }).Statement[0]!;
+    expect(actionsOf(statement).sort()).toEqual(["ecr:BatchImportUpstreamImage", "ecr:CreateRepository"]);
+    expect(statement.Resource).toEqual({
+      "Fn::Sub": "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/ecr-public/*",
+    });
   });
 
   it("三个接口端点（ecr.api、ecr.dkr、logs）挂私有子网和端点安全组并开私有 DNS，S3 网关端点挂私有路由表（#555）", () => {

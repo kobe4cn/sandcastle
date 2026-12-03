@@ -24,7 +24,9 @@
 // - internal 模式（E3b-2，#556）：limits.networkMode 为 "internal" 时 RunTask 改用栈输出的私有子网和 internal 任务
 //   安全组（#555 的模板）、不配公网 IP，环境变量加指向宿主机白名单代理的 HTTP(S)_PROXY / NO_PROXY；代理在宿主机上
 //   起（network.ts 的 startHostProxy），地址经 opts.proxyHost 或 IMDSv2 取。代理地址不是秘密（internal 安全组只放行
-//   任务连它），所以可以进 RunTask 的 environment 覆盖；沙箱的 taskEnv 仍然不进 RunTask。
+//   任务连它），所以可以进 RunTask 的 environment 覆盖；沙箱的 taskEnv 仍然不进 RunTask。声明了服务时（E3b-3，#557）辅助容器
+//   镜像先经 ecs-image.ts 的 internalServices 改写到栈 ECR 的 pull-through cache 前缀（Docker Hub 官方镜像自动取、ECR 地址放行、
+//   其他来源起代理前报错），改写结果进族名哈希。
 // 配置里这样用：`sandbox: await ecsSandbox(opts)`。要把 @aws-sdk/client-ecs、@aws-sdk/client-ecr 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起
 // （可选依赖，还没声明进 package.json，见 #507）。
 //
@@ -64,7 +66,10 @@
 //   and internal task security group (the #555 template) with no public IP, and the env gains HTTP(S)_PROXY / NO_PROXY
 //   pointing at the host's allow-list proxy; the proxy runs on the host (startHostProxy in network.ts) and its address
 //   comes from opts.proxyHost or IMDSv2. The proxy address is no secret (the internal security group admits only the
-//   task to it), so it may enter RunTask's environment overrides; the sandbox's taskEnv still never enters RunTask.
+//   task to it), so it may enter RunTask's environment overrides; the sandbox's taskEnv still never enters RunTask. With services
+//   declared (E3b-3, #557) the sidecar images first pass internalServices in ecs-image.ts into the stack ECR's
+//   pull-through-cache prefix (Docker Hub official images ride it automatically, ECR addresses pass through, other sources
+//   error before the proxy starts), and the rewritten images feed the family hash.
 // Use it in the config as `sandbox: await ecsSandbox(opts)`. @aws-sdk/client-ecs, @aws-sdk/client-ecr and @aws-sdk/client-cloudformation must be installed
 // next to sandpipe (optional dependencies, not yet declared in package.json — see #507).
 import { spawn } from "node:child_process";
@@ -81,7 +86,7 @@ import { trySh } from "../shell.ts";
 import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
 import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
-import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, servicesHash8, type Arch, type Exec } from "./ecs-image.ts";
+import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, internalServices, servicesHash8, type Arch, type Exec } from "./ecs-image.ts";
 import { describeLimitHit, parseCounters } from "./podman.ts";
 import type { RunPolicy } from "./policy.ts";
 // network.ts 只导入 node 内置模块和 ../term.ts，值导入它不会形成循环（startHostProxy / proxyEnv，internal 模式 #556）。
@@ -692,6 +697,12 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // output (a stack not upgraded by #555, or an empty PrivateSubnetIds parameter) throws first: no proxy started,
         // no RunTask sent. Default mode never gets here; its RunTask stays byte-for-byte identical.
         let internalAwsvpc: NonNullable<RunTaskInput["networkConfiguration"]>["awsvpcConfiguration"];
+        // internal + 服务（#557，E3b-3）改写后的服务：Fargate 在私有子网里经任务自己的网卡拉镜像（宿主机代理帮不上），Docker Hub
+        // 官方镜像要先改写到栈 ECR 的 pull-through cache 前缀、别的来源直接报错——都发生在起代理和注册带辅助容器的族之前。
+        // The rewritten services under internal + services (#557, E3b-3): Fargate pulls over the task's own ENI in the private
+        // subnets (the host proxy can't help), so Docker Hub official images rewrite into the stack ECR's pull-through-cache
+        // prefix and other sources error straight out — all before the proxy starts or the sidecar family registers.
+        let servicesForSidecars: ResolvedServices | undefined;
         if (limits?.networkMode === "internal") {
           if (internalSecurityGroup === undefined || privateSubnets.length === 0) {
             throw new Error(
@@ -701,18 +712,39 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
               ),
             );
           }
+          if (sidecarFamily !== undefined && hasDeclaredServices(limits.services)) {
+            // RegistryUri 平时只在自动构建时必填（image 自给的配置不查它），internal + services 的改写也要它；照 ensureImage 的
+            // indexOf("/") 拆主机，格式不对同样报错——拿拆错的主机改写会指到不存在的 registry。/ RepositoryUri is otherwise
+            // required only for the automatic build (an image-giving config never checks it), and the internal + services rewrite
+            // needs it too; the host splits at the indexOf("/") like ensureImage, with a malformed value erroring the same way —
+            // rewriting against a mis-split host would point at a nonexistent registry.
+            const uri = repositoryUri ?? "";
+            const slash = uri.indexOf("/");
+            if (slash <= 0 || slash === uri.length - 1) {
+              throw new Error(
+                t(
+                  `internal 模式声明了服务时要栈 ${o.stack} 的 Outputs 给 RepositoryUri（把服务镜像改写到栈 ECR 需要）：按 docs/config 的「ECS sandbox (deployment)」一节部署或更新栈`,
+                  `internal mode with services declared needs stack ${o.stack}'s Outputs to carry RepositoryUri (rewriting the service images into the stack ECR requires it): deploy or update the stack per the "ECS sandbox (deployment)" section of docs/config`,
+                ),
+              );
+            }
+            servicesForSidecars = internalServices(limits.services, uri.slice(0, slash));
+          }
           await (deps.startProxy ?? startHostProxy)({ hostRepoPath: root });
           const host = o.proxyHost ?? (await (deps.controllerIp ?? imdsLocalIpv4)());
           for (const [name, value] of Object.entries(proxyEnv(host))) environment.push({ name, value });
           internalAwsvpc = { subnets: privateSubnets, securityGroups: [internalSecurityGroup], assignPublicIp: "DISABLED" };
         }
         // #544：limits 声明了服务、且任务定义不是用户给的时，RunTask 用按服务哈希注册的带辅助容器族（同一服务配置整个进程只
-        // 注册一次）；辅助容器的值从不进下面的覆盖（postgres 不设密码、服务相关值不进 RunTask 的现有约定）。
+        // 注册一次）；辅助容器的值从不进下面的覆盖（postgres 不设密码、服务相关值不进 RunTask 的现有约定）。internal 模式（#557）
+        // 传上面改写过的 services（改写结果进哈希，internal 与 default 的族名不同）；default 传 limits.services 原值，逐字节不变。
         // #544: when limits declare services and the task definition isn't caller-supplied, RunTask uses the sidecar-carrying
         // family registered by the services hash (registered once per services config per process); sidecar values never enter
-        // the overrides below (the standing rule of no postgres password and no service values in RunTask).
+        // the overrides below (the standing rule of no postgres password and no service values in RunTask). Internal mode (#557)
+        // passes the rewritten services from above (the rewrite feeds the hash, so internal and default families differ);
+        // default passes limits.services verbatim, byte for byte unchanged.
         const withSidecars =
-          sidecarFamily !== undefined && hasDeclaredServices(limits?.services) ? await sidecarFamily(limits.services) : undefined;
+          sidecarFamily !== undefined && hasDeclaredServices(limits?.services) ? await sidecarFamily(servicesForSidecars ?? limits.services) : undefined;
         const run = (await ecs.send(
           new ecsMod.RunTaskCommand({
             cluster,
