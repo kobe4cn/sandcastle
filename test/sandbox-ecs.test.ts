@@ -19,6 +19,7 @@ import {
   type AwsClient,
   type DescribeTasksInput,
   type EcsSandboxFactory,
+  type EcsSandboxDeps,
   type EcsSandboxOptions,
   type ListTasksInput,
   type RunTaskInput,
@@ -211,13 +212,18 @@ type Handle = {
   copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
   close(): Promise<void>;
 };
-type Factory = (env: Record<string, string>, limits?: { commandS?: number; services?: ResolvedServices; issue?: string }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
+type Factory = (env: Record<string, string>, limits?: { commandS?: number; services?: ResolvedServices; issue?: string; networkMode?: "default" | "internal" }) => { tag: string; name: string; create(options: { env: Record<string, string> }): Promise<Handle> };
 
 // 挑某条命令的入参，没调过就报错。 / Picks a command's input; errors when it was never called.
 function inputOf<T>(calls: Call[], name: string): T {
   const hit = calls.find((c) => c.name === name);
   if (!hit) throw new Error(`no ${name} call recorded`);
   return hit.input as T;
+}
+
+// 从 RunTask 覆盖的容器环境变量里取一个值。 / Picks one overridden container env value out of RunTask.
+function environmentOf(run: RunTaskInput, name: string): string | undefined {
+  return run.overrides?.containerOverrides?.[0]?.environment?.find((e) => e.name === name)?.value;
 }
 
 // DescribeTasks 的默认序列：第一次 PROVISIONING，之后 RUNNING 且带私有 IP。
@@ -266,6 +272,12 @@ async function makeFactory(
     checkpointMs?: number;
     /** close 等在跑 checkpoint tick 的上限毫秒（#532；真默认 30 秒，等不起才注入小值）。 / The cap on close's wait for the in-flight checkpoint tick, in ms (#532; the real default is 30 s — tests inject less to not wait it out). */
     ckptCloseWaitMs?: number;
+    /** 栈输出带不带 #555 的 InternalTaskSecurityGroupId / PrivateSubnetIds（默认带；internal 缺失用例置 false 模拟旧栈）。 / Whether the stack outputs carry #555's InternalTaskSecurityGroupId / PrivateSubnetIds (default yes; a missing-internal case sets false to mimic an old stack). */
+    internalOutputs?: boolean;
+    /** internal 模式注入的假代理启动（不真起宿主机子进程）。 / The fake proxy starter injected for internal (no real host child). */
+    startProxy?: EcsSandboxDeps["startProxy"];
+    /** internal 模式注入的假控制进程地址（不访问 169.254.169.254）。 / The fake controller address injected for internal (no 169.254.169.254 access). */
+    controllerIp?: EcsSandboxDeps["controllerIp"];
   } = {},
 ) {
   const calls: Call[] = [];
@@ -312,6 +324,14 @@ async function makeFactory(
           { OutputKey: "RepositoryUri", OutputValue: REPO_URI },
           { OutputKey: "ExecutionRoleArn", OutputValue: "arn:aws:iam::123456:role/sandpipe-execution" },
           { OutputKey: "LogGroupName", OutputValue: "/aws/ecs/sandpipe-test" },
+          // #555 的两个新输出（#556 internal 模式用）；置 false 可模拟没升级的旧栈。 / #555's two new outputs (for
+          // #556's internal mode); false mimics a stack not yet upgraded.
+          ...(opts.internalOutputs === false
+            ? []
+            : [
+                { OutputKey: "InternalTaskSecurityGroupId", OutputValue: "sg-internal" },
+                { OutputKey: "PrivateSubnetIds", OutputValue: "subnet-priv-a,subnet-priv-b" },
+              ]),
         ],
       },
     ],
@@ -341,6 +361,8 @@ async function makeFactory(
       spotPollBudgetMs: 100,
       ...(opts.checkpointMs !== undefined ? { checkpointMs: opts.checkpointMs } : {}),
       ...(opts.ckptCloseWaitMs !== undefined ? { ckptCloseWaitMs: opts.ckptCloseWaitMs } : {}),
+      ...(opts.startProxy !== undefined ? { startProxy: opts.startProxy } : {}),
+      ...(opts.controllerIp !== undefined ? { controllerIp: opts.controllerIp } : {}),
       endpoint: opts.endpoint ?? ((ip) => `http://${ip}:${port}`),
       ...(opts.assetsDir !== undefined ? { assetsDir: opts.assetsDir } : {}),
       ...(workdir === null ? {} : { workdir }),
@@ -505,6 +527,96 @@ describe("ecsSandbox（E1c，#497）", () => {
     const environment = run.overrides?.containerOverrides?.[0]?.environment ?? [];
     expect(environment.map((e) => e.name)).toEqual(["SANDPIPE_EXEC_TOKEN_SHA256"]);
     await handle.close();
+  });
+
+  // ---- internal 模式（E3b-2，#556）：私有子网、internal 安全组、宿主机代理。 ----
+  // ---- Internal mode (E3b-2, #556): private subnets, the internal security group, the host proxy. ----
+
+  it("internal 模式：RunTask 用私有子网和 internal 安全组、不配公网 IP（忽略 assignPublicIp），环境变量加代理；令牌 sha256 照旧（#556）", async () => {
+    const proxyStarts: string[] = [];
+    const { factory, calls } = await makeFactory(
+      {},
+      {
+        sandbox: { proxyHost: "10.0.0.9", assignPublicIp: true },
+        startProxy: async (o) => {
+          proxyStarts.push(o.hostRepoPath);
+          return { port: 3128 };
+        },
+      },
+    );
+    const provider = factory({}, { networkMode: "internal" });
+    const handle = await provider.create({ env: {} });
+    // 代理在宿主机仓库根上起（root 默认 /r/repo）。 / The proxy starts on the host repo root (default /r/repo).
+    expect(proxyStarts).toEqual(["/r/repo"]);
+    const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
+    expect(run.networkConfiguration).toEqual({
+      awsvpcConfiguration: { subnets: ["subnet-priv-a", "subnet-priv-b"], securityGroups: ["sg-internal"], assignPublicIp: "DISABLED" },
+    });
+    const environment = run.overrides?.containerOverrides?.[0]?.environment ?? [];
+    // 代理地址不是秘密（internal 安全组只放行任务连它），可以进 RunTask 的覆盖；大小写两套加 NO_PROXY 都在。
+    // The proxy address is no secret (the internal security group admits only the task to it), so it may enter RunTask's
+    // overrides; both cases plus NO_PROXY are present.
+    expect(environment).toContainEqual({ name: "HTTPS_PROXY", value: "http://10.0.0.9:3128" });
+    expect(environment).toContainEqual({ name: "https_proxy", value: "http://10.0.0.9:3128" });
+    expect(environment).toContainEqual({ name: "NO_PROXY", value: "localhost,127.0.0.1,::1" });
+    expect(environment.find((e) => e.name === "SANDPIPE_EXEC_TOKEN_SHA256")?.value ?? "").toMatch(/^[0-9a-f]{64}$/);
+    await handle.close();
+  });
+
+  it("internal 模式不配 proxyHost 时经 controllerIp 取地址（默认 IMDSv2，测试注入假的）（#556）", async () => {
+    const ips: string[] = [];
+    const { factory, calls } = await makeFactory(
+      {},
+      {
+        startProxy: async () => ({ port: 3128 }),
+        controllerIp: async () => {
+          ips.push("called");
+          return "10.0.0.9";
+        },
+      },
+    );
+    const provider = factory({}, { networkMode: "internal" });
+    const handle = await provider.create({ env: {} });
+    const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
+    expect(environmentOf(run, "HTTPS_PROXY")).toBe("http://10.0.0.9:3128");
+    expect(ips).toEqual(["called"]);
+    await handle.close();
+  });
+
+  it("internal 模式栈缺 PrivateSubnetIds（旧栈或参数留空）时报错：不起代理、不发 RunTask（#556）", async () => {
+    setTermLanguage("zh");
+    let proxyStarts = 0;
+    const { factory, calls } = await makeFactory(
+      {},
+      {
+        internalOutputs: false,
+        startProxy: async () => {
+          proxyStarts++;
+          return { port: 3128 };
+        },
+      },
+    );
+    const provider = factory({}, { networkMode: "internal" });
+    await expect(provider.create({ env: {} })).rejects.toThrow("PrivateSubnetIds");
+    expect(proxyStarts).toBe(0);
+    expect(calls.some((c) => c.name === "RunTaskCommand")).toBe(false);
+  });
+
+  it("英文文案：internal 模式栈缺输出时报英文提示（#556）", async () => {
+    setTermLanguage("en", {});
+    try {
+      const { factory } = await makeFactory(
+        {},
+        {
+          internalOutputs: false,
+          startProxy: async () => ({ port: 3128 }),
+        },
+      );
+      const provider = factory({}, { networkMode: "internal" });
+      await expect(provider.create({ env: {} })).rejects.toThrow("fill the PrivateSubnetIds parameter");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   // 轮询等 pid 消失（或成僵尸）：≤2 秒内每 100 毫秒查一次 ps（ps 对不存在的 pid 退出非 0）。

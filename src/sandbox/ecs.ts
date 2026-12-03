@@ -21,6 +21,10 @@
 // - 单条命令时长（#515）：工厂的第二个可选参数 limits.commandS（resolveProject 从 runPolicy.timeouts.commandS 注入，
 //   用户不用在 opts 里再配）给 exec 加墙钟超时——超时中断 /exec，执行服务在客户端断开时对进程组直接 SIGKILL，返回
 //   124 加 [sandpipe] 超时说明行；没有 podman 的 TERM→宽限→KILL，setsid 逃出进程组的进程收不到。
+// - internal 模式（E3b-2，#556）：limits.networkMode 为 "internal" 时 RunTask 改用栈输出的私有子网和 internal 任务
+//   安全组（#555 的模板）、不配公网 IP，环境变量加指向宿主机白名单代理的 HTTP(S)_PROXY / NO_PROXY；代理在宿主机上
+//   起（network.ts 的 startHostProxy），地址经 opts.proxyHost 或 IMDSv2 取。代理地址不是秘密（internal 安全组只放行
+//   任务连它），所以可以进 RunTask 的 environment 覆盖；沙箱的 taskEnv 仍然不进 RunTask。
 // 配置里这样用：`sandbox: await ecsSandbox(opts)`。要把 @aws-sdk/client-ecs、@aws-sdk/client-ecr 和 @aws-sdk/client-cloudformation 和 sandpipe 装在一起
 // （可选依赖，还没声明进 package.json，见 #507）。
 //
@@ -56,6 +60,11 @@
 //   timeout — on timeout /exec is aborted, the exec service SIGKILLs the process group outright on the client's
 //   disconnect, and 124 plus the [sandpipe] timeout line comes back; no podman-style TERM → grace → KILL, and a
 //   process that setsid'd out of the group escapes it.
+// - Internal mode (E3b-2, #556): with limits.networkMode "internal" RunTask switches to the stack's private subnets
+//   and internal task security group (the #555 template) with no public IP, and the env gains HTTP(S)_PROXY / NO_PROXY
+//   pointing at the host's allow-list proxy; the proxy runs on the host (startHostProxy in network.ts) and its address
+//   comes from opts.proxyHost or IMDSv2. The proxy address is no secret (the internal security group admits only the
+//   task to it), so it may enter RunTask's environment overrides; the sandbox's taskEnv still never enters RunTask.
 // Use it in the config as `sandbox: await ecsSandbox(opts)`. @aws-sdk/client-ecs, @aws-sdk/client-ecr and @aws-sdk/client-cloudformation must be installed
 // next to sandpipe (optional dependencies, not yet declared in package.json — see #507).
 import { spawn } from "node:child_process";
@@ -75,6 +84,9 @@ import { orphansOf, repoLabel, type ReapingSandboxFactory } from "./daytona.ts";
 import { defaultAssetsDir, derivedContainerfile, ensureImage, ensureTaskDefinition, fargateSize, imageTag, servicesHash8, type Arch, type Exec } from "./ecs-image.ts";
 import { describeLimitHit, parseCounters } from "./podman.ts";
 import type { RunPolicy } from "./policy.ts";
+// network.ts 只导入 node 内置模块和 ../term.ts，值导入它不会形成循环（startHostProxy / proxyEnv，internal 模式 #556）。
+// network.ts imports only node built-ins and ../term.ts, so a value import makes no cycle (startHostProxy / proxyEnv, internal #556).
+import { proxyEnv, startHostProxy, type NetworkMode } from "./network.ts";
 // hasDeclaredServices 是值导入（create 里判 limits.services）；sandbox/services.ts 不回导本模块，没有循环。
 // hasDeclaredServices is a value import (create judges limits.services); sandbox/services.ts imports nothing back here, so no cycle.
 import { hasDeclaredServices } from "./services.ts";
@@ -127,6 +139,16 @@ export type EcsExecLimits = {
    * task up by issue), never the task definition or the container env. Without it no such tag.
    */
   issue?: string;
+  /**
+   * 网络模式（#556，E3b-2）：resolveProject 从 runPolicy.network.mode 注入（#515 时长的同一先例——值只在 runPolicy
+   * 配一处）。为 "internal" 时 RunTask 用栈输出的私有子网和 internal 任务安全组、不配公网 IP，环境变量加指向宿主机
+   * 白名单代理的 HTTP(S)_PROXY；没配或 "default" 时 RunTask 与原来完全相同。
+   * The network mode (#556, E3b-2): injected from runPolicy.network.mode by resolveProject (the same #515 precedent —
+   * the value is configured once, in runPolicy). With "internal" RunTask uses the stack's private subnets and internal
+   * task security group with no public IP, and the env gains HTTP(S)_PROXY pointing at the host allow-list proxy;
+   * unset or "default" leaves RunTask exactly as before.
+   */
+  networkMode?: NetworkMode;
 };
 
 /**
@@ -231,6 +253,15 @@ export type EcsSandboxOptions = {
   spot?: boolean;
   /** 会话中每隔这么久把任务里的新提交经执行通道拉回宿主机（任务里 `git bundle`，宿主机 fetch 进旁路 ref `refs/sandpipe/checkpoint/<票分支>`，只快进、不碰票分支），Spot 回收后的整步重跑由 `adoptCheckpoint` 从票分支续跑；默认 300 秒，0 关闭。上游 syncOut 用 format-patch 重放同步回宿主机，第一个会话之后提交 SHA 会变，那时的 checkpoint 不能快进、只记警告不覆盖。 / Every this many seconds during a session the task's new commits are pulled back to the host over the exec channel (`git bundle` in the task, fetched on the host into the sidecar ref `refs/sandpipe/checkpoint/<ticket branch>` — fast-forward only, the ticket branch untouched); after a Spot reclaim the whole-step rerun resumes from the ticket branch via `adoptCheckpoint`. Default 300 seconds; 0 disables. Upstream syncOut replays sync-backs as format patches, so commit SHAs change after the first session — checkpoints from then on can't fast-forward and only warn, never overwrite. */
   checkpointS?: number;
+  /**
+   * internal 模式（#556）下任务访问代理用的控制进程地址（HTTP(S)_PROXY 里的主机）；不填时从 EC2 实例元数据
+   * （IMDSv2）取 local-ipv4。在容器里跑控制进程时 IMDS 的 hop limit 够不到，要显式给。这是公开类型上的可选新增，
+   * 老配置不填照常跑。 / The control process's address tasks use to reach the proxy under internal (#556, the host in
+   * HTTP(S)_PROXY); absent means the EC2 instance metadata (IMDSv2) supplies local-ipv4. With the control process
+   * running in a container IMDS's hop limit can't reach it — pass it explicitly. An optional addition to a public type;
+   * older configs run unchanged without it.
+   */
+  proxyHost?: string;
 };
 
 // 真 SDK 的类型没装（可选依赖），本地只声明用到的最小形状。
@@ -338,9 +369,59 @@ export type EcsSandboxDeps = {
   ckptCloseWaitMs?: number;
   /** 任务里的工作目录，只给测试用（指到临时目录，免得在宿主机上真去建它），默认 /home/agent/workspace。 / The workdir inside the task, for tests only (points at a temp dir so the host never actually creates it), default /home/agent/workspace. */
   workdir?: string;
+  /**
+   * internal 模式（#556）起宿主机白名单代理，默认 network.ts 的 startHostProxy；测试注入假的，不起真实子进程。
+   * Starts the host allow-list proxy for internal (#556), default network.ts's startHostProxy; tests inject a fake so no real child spawns.
+   */
+  startProxy?: (o: { hostRepoPath: string }) => Promise<{ port: number }>;
+  /**
+   * internal 模式（#556）取控制进程地址，默认走 IMDSv2 读 local-ipv4（imdsLocalIpv4）；测试注入假的，不访问 169.254.169.254。
+   * The control process's address for internal (#556), default local-ipv4 read over IMDSv2 (imdsLocalIpv4); tests inject a fake so 169.254.169.254 is never touched.
+   */
+  controllerIp?: () => Promise<string>;
 };
 
 type StackSummary = { Outputs?: { OutputKey?: string; OutputValue?: string }[] };
+
+/**
+ * internal 模式（#556）取控制进程的私有地址：IMDSv2 先 PUT 换令牌、再 GET local-ipv4，两步各带约 2 秒超时
+ * （IMDS 不可达时不挂住建沙箱）。取不到时抛中英错误并提示改配 proxyHost——在容器里跑控制进程时 IMDS 的
+ * hop limit 为 1，够不到实例元数据。
+ * The control process's private address for internal (#556): IMDSv2 PUTs for a token, then GETs local-ipv4, both
+ * steps with a ~2 s timeout (an unreachable IMDS never wedges sandbox creation). A failure throws a bilingual error
+ * hinting proxyHost — with the control process in a container IMDS's hop limit of 1 can't reach the instance metadata.
+ */
+async function imdsLocalIpv4(): Promise<string> {
+  const base = "http://169.254.169.254";
+  const fail = (e: unknown): Error =>
+    new Error(
+      t(
+        `从 EC2 实例元数据（IMDSv2）取 local-ipv4 失败（${String(e)}）：internal 模式的任务要经控制进程的私有 IP 连代理；在容器里跑控制进程时 IMDS 取不到，给 ecsSandbox({ proxyHost: "<控制进程地址>" })`,
+        `Reading local-ipv4 from the EC2 instance metadata (IMDSv2) failed (${String(e)}): an internal-mode task reaches the proxy via the control process's private IP; inside a container the IMDS is unreachable — pass ecsSandbox({ proxyHost: "<control-process address>" })`,
+      ),
+    );
+  let text: string;
+  try {
+    // IMDSv2：不放令牌的请求被实例元数据服务拒绝（可配置成强制）。 / IMDSv2: the instance metadata service
+    // rejects token-less requests (and can be set to require them).
+    const tokenRes = await fetch(`${base}/latest/api/token`, {
+      method: "PUT",
+      headers: { "X-aws-ec2-metadata-token-ttl-seconds": "21600" },
+      signal: AbortSignal.timeout(2000),
+    });
+    const token = await tokenRes.text();
+    const ipRes = await fetch(`${base}/latest/meta-data/local-ipv4`, {
+      headers: { "X-aws-ec2-metadata-token": token },
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!ipRes.ok) throw new Error(`HTTP ${ipRes.status}`);
+    text = (await ipRes.text()).trim();
+  } catch (e: unknown) {
+    throw fail(e);
+  }
+  if (text === "") throw fail(new Error("empty local-ipv4"));
+  return text;
+}
 type TaskSummary = {
   taskArn?: string;
   lastStatus?: string;
@@ -424,6 +505,15 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const repositoryUri = outputs.get("RepositoryUri");
   const executionRoleArn = outputs.get("ExecutionRoleArn");
   const logGroupName = outputs.get("LogGroupName");
+  // internal 模式（#556）要的另两个输出：#555 之前的旧栈没有它们，default 模式照常工作，所以不进上面的必填检查
+  //（否则没升级模板的旧栈连 default 也会报错）。参数留空时 PrivateSubnetIds 的输出是空串，split + trim + filter
+  // 之后是空数组——当作缺失。
+  // The two outputs internal mode (#556) also needs: stacks older than #555 lack them while default keeps working, so
+  // they stay out of the required check above (otherwise an un-upgraded old stack would fail even on default). With the
+  // parameter left empty PrivateSubnetIds exports the empty string; after split + trim + filter that's an empty array —
+  // treated as missing.
+  const internalSecurityGroup = outputs.get("InternalTaskSecurityGroupId");
+  const privateSubnets = (outputs.get("PrivateSubnetIds") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
   // 镜像与任务定义的解析（E1d，#498）：都不给时走自动构建 + 自动注册；只给 image 时为它自动注册；只给 taskDefinition 不给 image 是配置错误。
   // Resolving the image and task definition (E1d, #498): neither given means the automatic build + registration; image alone
@@ -591,6 +681,31 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // closure and rides each /exec request body to the exec service instead.
         const token = randomBytes(32).toString("hex");
         const environment = [{ name: "SANDPIPE_EXEC_TOKEN_SHA256", value: createHash("sha256").update(token).digest("hex") }];
+        // internal 模式（#556，E3b-2）：任务进私有子网和 internal 任务安全组、不配公网 IP（忽略 opts.assignPublicIp），
+        // 环境变量加指向宿主机代理的 HTTP(S)_PROXY / NO_PROXY。代理地址不是秘密——internal 安全组只放行任务连它——
+        // 所以可以进 RunTask 的 environment 覆盖，taskEnv 仍不进（上面的约定不变）。栈输出缺任一个（旧栈没升级 #555、
+        // 或 PrivateSubnetIds 参数留空）就先抛错，不起代理也不发 RunTask。default 模式不走这里，RunTask 逐字节不变。
+        // Internal mode (#556, E3b-2): the task goes into the private subnets and the internal task security group with
+        // no public IP (opts.assignPublicIp ignored), and the env gains HTTP(S)_PROXY / NO_PROXY pointing at the host
+        // proxy. The proxy address is no secret — the internal security group admits only the task to it — so it may
+        // enter RunTask's environment overrides while taskEnv still doesn't (the rule above unchanged). A missing stack
+        // output (a stack not upgraded by #555, or an empty PrivateSubnetIds parameter) throws first: no proxy started,
+        // no RunTask sent. Default mode never gets here; its RunTask stays byte-for-byte identical.
+        let internalAwsvpc: NonNullable<RunTaskInput["networkConfiguration"]>["awsvpcConfiguration"];
+        if (limits?.networkMode === "internal") {
+          if (internalSecurityGroup === undefined || privateSubnets.length === 0) {
+            throw new Error(
+              t(
+                `internal 模式要栈 ${o.stack} 的 Outputs 给 InternalTaskSecurityGroupId 和 PrivateSubnetIds：按 docs/config 的「ECS sandbox (deployment)」一节填 PrivateSubnetIds 参数并更新栈（模板 #555 起才有这两个输出）`,
+                `internal mode needs stack ${o.stack}'s Outputs to carry InternalTaskSecurityGroupId and PrivateSubnetIds: fill the PrivateSubnetIds parameter per the "ECS sandbox (deployment)" section of docs/config and update the stack (the template exports both only since #555)`,
+              ),
+            );
+          }
+          await (deps.startProxy ?? startHostProxy)({ hostRepoPath: root });
+          const host = o.proxyHost ?? (await (deps.controllerIp ?? imdsLocalIpv4)());
+          for (const [name, value] of Object.entries(proxyEnv(host))) environment.push({ name, value });
+          internalAwsvpc = { subnets: privateSubnets, securityGroups: [internalSecurityGroup], assignPublicIp: "DISABLED" };
+        }
         // #544：limits 声明了服务、且任务定义不是用户给的时，RunTask 用按服务哈希注册的带辅助容器族（同一服务配置整个进程只
         // 注册一次）；辅助容器的值从不进下面的覆盖（postgres 不设密码、服务相关值不进 RunTask 的现有约定）。
         // #544: when limits declare services and the task definition isn't caller-supplied, RunTask uses the sidecar-carrying
@@ -611,7 +726,9 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
               : { launchType: "FARGATE" }),
             count: 1,
             networkConfiguration: {
-              awsvpcConfiguration: { subnets, securityGroups: [securityGroup], assignPublicIp: o.assignPublicIp === false ? "DISABLED" : "ENABLED" },
+              // internal 时用上面的私有子网 / internal 安全组 / 不配公网 IP；default 分支的表达式原样不动。 / With
+              // internal the private subnets / internal group / no public IP from above; the default branch's expression is untouched.
+              awsvpcConfiguration: internalAwsvpc ?? { subnets, securityGroups: [securityGroup], assignPublicIp: o.assignPublicIp === false ? "DISABLED" : "ENABLED" },
             },
             overrides: { containerOverrides: [{ name: withSidecars?.containerName ?? containerName, environment }] },
             tags: [

@@ -64,7 +64,7 @@ describe("checkCapabilities", () => {
     expect(checkCapabilities(policy, podman).map((r) => r.key)).toEqual(["timeouts.idle"]);
   });
 
-  it("ECS 上各项的三态（#510、#515）：cpus / memoryMb 与任务定义一致算 implemented、不一致 unsupported，stageS / ticketS / commandS implemented，pids / services unsupported，mounts / network / credentials unverified", () => {
+  it("ECS 上各项的三态（#510、#515、#556）：cpus / memoryMb 与任务定义一致算 implemented、不一致 unsupported，stageS / ticketS / commandS implemented，network.mode internal implemented（私有子网 + 宿主机代理），pids unsupported，mounts / credentials unverified", () => {
     const policy = resolveRunPolicy({
       mode: "enforce",
       resources: { cpus: 2, memoryMb: 4096, pids: 512 },
@@ -82,7 +82,7 @@ describe("checkCapabilities", () => {
       ["timeouts.stageS", "3600", "implemented"], // deadline 取消 → close → StopTask。 / the deadline cancels → close → StopTask.
       ["timeouts.ticketS", "7200", "implemented"],
       ["mounts.mode", "minimal", "unverified"],
-      ["network.mode", "internal", "unverified"],
+      ["network.mode", "internal", "implemented"], // #556：私有子网、internal 安全组、不配公网 IP、宿主机白名单代理。 / private subnets, the internal group, no public IP, the host allow-list proxy.
       ["credentials.allow", "review", "unverified"],
       ["isolation.services", "postgres", "implemented"], // 同任务辅助容器（#544，ADR 0011 的 ECS 例外）。 / same-task sidecars (#544, ADR 0011's ECS exception).
     ];

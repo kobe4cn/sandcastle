@@ -1,12 +1,13 @@
 // 沙箱网络策略（S04b，#219）：白名单组成、代理容器参数、代理脚本的放行与拒绝、出口就绪流程。四类绕过与真实小票的证据见 PR。
 // Sandbox network policy (S04b, #219): allow-list composition, proxy container args, the proxy script's allow / deny, the egress setup flow. Evidence for the four bypasses and a real small ticket is in the PR.
 import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { allowList, BASE_ALLOW, egressNames, EGRESS_NETWORK, ensureEgress, extraHosts, hostOf, networkScope, PROXY_SOURCE, proxyEnv, proxyRunArgs, resetEgressForTest } from "../src/sandbox/network.ts";
+import { allowList, BASE_ALLOW, egressNames, EGRESS_NETWORK, ensureEgress, extraHosts, hostOf, networkScope, PROXY_PORT, PROXY_SOURCE, proxyEnv, proxyRunArgs, resetEgressForTest, startHostProxy } from "../src/sandbox/network.ts";
 import { runArgs } from "../src/sandbox/podman.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -162,6 +163,84 @@ describe("ensureEgress", () => {
     await expect(ensureEgress(podman, { hostRepoPath: root, image: "img" })).rejects.toThrow("podman run failed");
     await expect(ensureEgress(podman, { hostRepoPath: root, image: "img" })).rejects.toThrow("podman run failed");
     expect(runs).toBe(2);
+  });
+});
+
+// ---- startHostProxy（ECS 宿主机代理，#556）：用假 spawn 测，不起真实子进程。 ----
+// ---- startHostProxy (the ECS host proxy, #556): tested with a fake spawn, never a real child. ----
+
+// 假子进程：EventEmitter 加 stdout / stderr，可选地在下一拍打 listening 或退出。 / A fake child: an EventEmitter with
+// stdout / stderr that optionally prints listening or exits on the next microtask tick.
+function fakeChild(opts: { listen?: boolean; exit?: number; stderr?: string } = {}) {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
+  queueMicrotask(() => {
+    if (opts.stderr) child.stderr.emit("data", Buffer.from(opts.stderr));
+    if (opts.exit !== undefined) child.emit("exit", opts.exit);
+    if (opts.listen) child.stdout.emit("data", Buffer.from("listening\n"));
+  });
+  return child;
+}
+
+describe("startHostProxy（#556）", () => {
+  beforeEach(() => resetEgressForTest());
+  const repo = () => {
+    const root = mkdtempSync(join(tmpdir(), "hostproxy-"));
+    mkdirSync(join(root, ".sandcastle"));
+    writeFileSync(join(root, ".sandcastle", "models.json"), JSON.stringify({ profiles: { g: { env: { ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/x" } } } }));
+    return root;
+  };
+  // 记录型假 spawn。 / A recording fake spawn.
+  const spawner = (child: () => ReturnType<typeof fakeChild>) => {
+    const calls: { file: string; args: string[]; env: Record<string, string | undefined> }[] = [];
+    const fn = (file: string, args: string[], opts: { env?: Record<string, string | undefined> }) => {
+      calls.push({ file, args, env: opts.env ?? {} });
+      return child();
+    };
+    return { calls, fn: fn as unknown as typeof import("node:child_process").spawn };
+  };
+
+  it("等 stdout 打出 listening 才返回；ALLOW 是项目白名单、PORT 是 PROXY_PORT，脚本经 node -e 传入", async () => {
+    setTermLanguage("zh");
+    const { calls, fn } = spawner(() => fakeChild({ listen: true }));
+    const r = await startHostProxy({ hostRepoPath: repo(), spawn: fn });
+    expect(r).toEqual({ port: 3128 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].file).toBe(process.execPath);
+    expect(calls[0].args).toEqual(["-e", PROXY_SOURCE]);
+    expect(calls[0].env.PORT).toBe(String(PROXY_PORT));
+    expect(calls[0].env.ALLOW).toContain(".anthropic.com"); // BASE_ALLOW 照进白名单。 / BASE_ALLOW rides along.
+    expect(calls[0].env.ALLOW).toContain("open.bigmodel.cn"); // models.json 的额外主机。 / the extra host from models.json.
+  });
+
+  it("同一进程只起一次；失败清掉缓存，下次重试", async () => {
+    const first = spawner(() => fakeChild({ listen: true }));
+    const root = repo();
+    const a = await startHostProxy({ hostRepoPath: root, spawn: first.fn });
+    // 第二次给了会在被调时抛错的 spawn 也不该走到 spawn：命中缓存。 / The second call hands in a spawn that would
+    // throw when called and still must not get there: the cache answers.
+    const second = spawner(() => {
+      throw new Error("second spawn must not happen");
+    });
+    const b = await startHostProxy({ hostRepoPath: root, spawn: second.fn });
+    expect(a).toBe(b);
+    expect(first.calls).toHaveLength(1);
+    expect(second.calls).toHaveLength(0);
+    // 失败清缓存要换个干净的缓存起点。 / The cache-clear-on-failure part needs a fresh cache.
+    resetEgressForTest();
+    const failing = spawner(() => fakeChild({ exit: 1, stderr: "EADDRINUSE: 3128 被占用\n" }));
+    await expect(startHostProxy({ hostRepoPath: root, spawn: failing.fn })).rejects.toThrow("EADDRINUSE");
+    await expect(startHostProxy({ hostRepoPath: root, spawn: failing.fn })).rejects.toThrow("EADDRINUSE");
+    expect(failing.calls).toHaveLength(2);
+  });
+
+  it("提前退出时报错带 stderr 末尾（中英）；error 事件同样报错", async () => {
+    setTermLanguage("zh");
+    const zh = spawner(() => fakeChild({ exit: 1, stderr: "x".repeat(500) + "EADDRINUSE\n" }));
+    await expect(startHostProxy({ hostRepoPath: repo(), spawn: zh.fn })).rejects.toThrow(/EADDRINUSE/);
+    setTermLanguage("en", {});
+    const en = spawner(() => fakeChild({ exit: 1, stderr: "boom\n" }));
+    await expect(startHostProxy({ hostRepoPath: repo(), spawn: en.fn })).rejects.toThrow(/boom/);
+    setTermLanguage("zh", {});
   });
 });
 
