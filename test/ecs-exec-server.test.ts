@@ -227,6 +227,48 @@ describe("ECS 任务里的执行服务", () => {
     expect(Date.now() - start).toBeLessThan(1_000);
   });
 
+  it("静默命令运行期间每隔心跳间隔发一行 {\"hb\":1}，exit 是最后一行（#538）", async () => {
+    // 单独起服务：心跳间隔注入成 100 毫秒，0.5 秒的 sleep 不产生输出，靠心跳行保住连接（客户端 undici 默认 300 秒超时）。
+    // A separate service: the heartbeat interval is injected as 100 ms and a 0.5 s sleep prints nothing, so only the
+    // heartbeat lines keep the connection alive (undici's client defaults to a 300 s timeout).
+    const child = spawn(process.execPath, [SCRIPT], {
+      env: serverEnv({ SANDPIPE_EXEC_PORT: "0", SANDPIPE_EXEC_TOKEN_SHA256: TOKEN_SHA256, SANDPIPE_EXEC_HEARTBEAT_MS: "100" }),
+    });
+    let url: string;
+    try {
+      url = `http://127.0.0.1:${await waitListening(child)}`;
+    } catch (e) {
+      await killAndWait(child);
+      throw e;
+    }
+    try {
+      // 不走 exec() helper：它对不认识的行直接抛，心跳行由这条用例自己解析。 / Not the exec() helper: it throws
+      // on unrecognized lines, so this case parses the heartbeat lines itself.
+      const res = await fetch(`${url}/exec`, { method: "POST", headers: auth, body: JSON.stringify({ cmd: "sleep 0.5" }) });
+      const raw = (await res.text()).split("\n").filter((l) => l !== "");
+      const hbIdx = raw.findIndex((l) => l === '{"hb":1}');
+      expect(hbIdx).toBeGreaterThanOrEqual(0);
+      // exit 是最后一行，其后不再有心跳。 / exit is the last line, with no heartbeat after it.
+      const exitIdx = raw.findIndex((l) => l.startsWith('{"exit"'));
+      expect(raw[raw.length - 1]).toBe('{"exit":0}');
+      expect(exitIdx).toBe(raw.length - 1);
+      expect(hbIdx).toBeLessThan(exitIdx);
+    } finally {
+      await killAndWait(child);
+    }
+  }, 20_000);
+
+  it("SANDPIPE_EXEC_HEARTBEAT_MS 不是正整数时进程非零退出并说明原因（#538）", () => {
+    // 超时兜底：值非法时服务应毫秒级退出，万一没退也别挂住整个用例。 / A timeout backstop: an invalid value must
+    // exit within milliseconds; should it ever not, don't hang the whole case.
+    const r = spawnSync(process.execPath, [SCRIPT], {
+      env: serverEnv({ SANDPIPE_EXEC_TOKEN_SHA256: TOKEN_SHA256, SANDPIPE_EXEC_HEARTBEAT_MS: "abc" }),
+      timeout: 5_000,
+    });
+    expect(r.status).toBe(1);
+    expect(String(r.stderr)).toContain("SANDPIPE_EXEC_HEARTBEAT_MS");
+  });
+
   it("assets/ 随 npm 包发布（package.json 的 files）", () => {
     const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as {
       files?: unknown;

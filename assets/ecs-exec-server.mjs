@@ -3,8 +3,8 @@
 // The exec service inside an ECS task (ADR 0015 "exec channel"): the image ENTRYPOINT, zero-dependency, node: builtins only, shipped with the npm package.
 // 鉴权：所有路由（含 /health）都要 Bearer 令牌，对令牌取 sha256 与环境变量 SANDPIPE_EXEC_TOKEN_SHA256 恒时比较——明文令牌只在控制进程内存里，不进任务环境（ADR 0015「令牌」）。
 // Auth: every route (including /health) requires the bearer token, sha256-hashed and compared constant-time against SANDPIPE_EXEC_TOKEN_SHA256 — the plaintext token lives only in the control process's memory, never in task env (ADR 0015 "token").
-// 路由：GET /health → {"ok":true}；POST /exec {cmd,cwd?,stdin?,sudo?,env?} → NDJSON：stdout、stderr 逐行 {"line":…}（末尾不完整的行也发），最后 {"exit":n}；PUT /file?path= 写文件；GET /file?path= 读文件；PUT /tar?path= 把请求体解到目录。
-// Routes: GET /health → {"ok":true}; POST /exec {cmd,cwd?,stdin?,sudo?,env?} → NDJSON: {"line":…} per line of stdout and stderr (a trailing partial line is flushed too), then {"exit":n}; PUT /file?path= writes a file; GET /file?path= reads one; PUT /tar?path= extracts the request body into a directory.
+// 路由：GET /health → {"ok":true}；POST /exec {cmd,cwd?,stdin?,sudo?,env?} → NDJSON：stdout、stderr 逐行 {"line":…}（末尾不完整的行也发），命令运行期间每 SANDPIPE_EXEC_HEARTBEAT_MS 毫秒（默认 30000）发一行 {"hb":1} 心跳，最后 {"exit":n}；PUT /file?path= 写文件；GET /file?path= 读文件；PUT /tar?path= 把请求体解到目录。
+// Routes: GET /health → {"ok":true}; POST /exec {cmd,cwd?,stdin?,sudo?,env?} → NDJSON: {"line":…} per line of stdout and stderr (a trailing partial line is flushed too), a {"hb":1} heartbeat every SANDPIPE_EXEC_HEARTBEAT_MS ms (default 30000) while the command runs, then {"exit":n}; PUT /file?path= writes a file; GET /file?path= reads one; PUT /tar?path= extracts the request body into a directory.
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -81,6 +81,9 @@ function handleExec(req, res) {
       return res.writeHead(400).end();
     }
     res.writeHead(200, { "content-type": "application/x-ndjson" });
+    // 响应头立刻发出去：Node 会攒到第一行输出才发，静默命令跑 5 分钟没输出时客户端 undici 的 headersTimeout 就把连接断了。
+    // Flush the headers right away: Node holds them until the first output line, and a silent command would let undici's headersTimeout sever the connection at 5 minutes.
+    res.flushHeaders();
     const write = (obj) => {
       if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(obj) + "\n");
     };
@@ -91,6 +94,10 @@ function handleExec(req, res) {
       // sends per request (kept out of the task env — see the header), layered over the service's own environment.
       env: { ...process.env, ...env },
     });
+    // 心跳：命令静默期间每隔 heartbeatMs 发一行 {"hb":1}，客户端 undici 的 bodyTimeout 才不会断流（#538）；unref 让它不挡进程退出。
+    // Heartbeat: a {"hb":1} line every heartbeatMs while the command is silent keeps undici's bodyTimeout from severing the stream (#538); unref'd so it never holds the process open.
+    const hb = setInterval(() => write({ hb: 1 }), heartbeatMs);
+    hb.unref();
     // 命令不读 stdin 就退出时，写它的 stdin 会 EPIPE，吞掉（close 事件照样带退出码）。 / A command that exits without reading stdin EPIPEs the write; swallow it (close still reports the exit code).
     child.stdin.on("error", () => {});
     const out = lineSplitter((l) => write({ line: l }));
@@ -103,6 +110,7 @@ function handleExec(req, res) {
     child.on("error", (e) => {
       if (done) return;
       done = true;
+      clearInterval(hb);
       write({ line: `exec spawn failed: ${e.message}` });
       write({ exit: 127 });
       res.end();
@@ -112,12 +120,15 @@ function handleExec(req, res) {
     child.on("close", (code, signal) => {
       if (done) return;
       done = true;
+      clearInterval(hb);
       out.flush();
       err.flush();
       write({ exit: code != null ? code : 128 + (os.constants.signals[signal] ?? 0) });
       res.end();
     });
     res.on("close", () => {
+      // 客户端已断，心跳只会在已关的响应上空转：先停掉。 / The client is gone; the heartbeat would only spin on a closed response — stop it first.
+      clearInterval(hb);
       // 负 pid 杀整个进程组（detached 起的）；响应已写完的断开不用杀。 / A negative pid kills the whole group (spawned detached); a disconnect after the response finished needs no kill.
       if (!res.writableFinished) {
         try {
@@ -190,6 +201,15 @@ const rawPort = process.env.SANDPIPE_EXEC_PORT;
 const port = rawPort === undefined || rawPort === "" ? 7000 : Number(rawPort);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   process.stderr.write(`invalid SANDPIPE_EXEC_PORT: ${rawPort}\n`);
+  process.exit(1);
+}
+
+// 心跳间隔（#538）：空 / 未设用默认 30000，不是正整数就拒绝启动（和端口同一读法）。
+// The heartbeat interval (#538): empty / unset falls back to the 30000 default; anything but a positive integer refuses to start (read the same way as the port).
+const rawHeartbeat = process.env.SANDPIPE_EXEC_HEARTBEAT_MS;
+const heartbeatMs = rawHeartbeat === undefined || rawHeartbeat === "" ? 30000 : Number(rawHeartbeat);
+if (!Number.isInteger(heartbeatMs) || heartbeatMs <= 0) {
+  process.stderr.write(`invalid SANDPIPE_EXEC_HEARTBEAT_MS: ${rawHeartbeat}\n`);
   process.exit(1);
 }
 
