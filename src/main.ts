@@ -95,7 +95,7 @@ import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, newlySplit, prepErrorSummary, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, newlySplit, prepErrorSummary, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -1139,8 +1139,8 @@ function closeFinishedParents() {
 /**
  * prep 拆出的子票由宿主机背书（#198）：子票是 agent 在沙箱里开的，配了 agentLogin 后作者是 agent 身份，
  * 下一次调度的可信判定会把它们挡住（needs-triage）。prep 会话结束后重新读 open 票，找到父票的
- * `## Split into`，对每张 open、作者是 agent 身份、`## Parent` 指回父票、还没带 trusted 标签的子票，
- * 用宿主机自己的身份打 trusted——父票在这次 prep 前已通过可信判定（holdUntrusted 没挡），labelActorOk
+ * `## Split into`，对每张 open、作者是 agent 身份、`## Parent` 段里任一 `#n` 等于父票（孙票先写祖父票号也算，#548）、
+ * 还没带 trusted 标签的子票，用宿主机自己的身份打 trusted——父票在这次 prep 前已通过可信判定（holdUntrusted 没挡），labelActorOk
  * 认宿主机打的标签，子票照常调度。判定在 childrenToEndorse（guide.ts，有测试）。
  * 不用 listSplitParents 找父票：它走搜索索引，prep 刚改的正文可能还搜不到；「上下文不够」那种父票
  * 保留了 Sandcastle，会被 withoutLabel 排除。每步失败只警告：背书漏了的话子票下一轮会被打
@@ -1148,8 +1148,8 @@ function closeFinishedParents() {
  * The host endorses prep's split children (#198): they are opened by the agent in the sandbox, so with agentLogin
  * configured their author is the agent identity and the next pass's trust check would hold them (needs-triage).
  * After the prep session, re-read the open tickets, find the parent's `## Split into`, and for every child that is
- * open, authored by the agent identity, whose `## Parent` points back to the parent and that doesn't carry the
- * trusted label yet, apply trusted as the host identity — the parent already passed the trust check before this prep
+ * open, authored by the agent identity, whose `## Parent` section mentions the parent (a grandchild naming the
+ * grandparent first still counts, #548) and that doesn't carry the trusted label yet, apply trusted as the host identity — the parent already passed the trust check before this prep
  * (holdUntrusted didn't hold it), and labelActorOk honours host-applied labels, so the children stay schedulable.
  * The decision lives in childrenToEndorse (guide.ts, tested).
  * The parent isn't looked up via listSplitParents: it goes through the search index, which may not see a body prep
@@ -1177,6 +1177,15 @@ function endorseSplitChildren(parent: number) {
     const labelled = attempt(() => forge.addLabel(String(n), LABEL.trusted));
     if (labelled.ok) console.log(t(`  ✓ 给拆出的子票 #${n} 打上 ${LABEL.trusted}（宿主机背书）`, `  ✓ Labelled split child #${n} ${LABEL.trusted} (host endorsement)`));
     else console.warn(t(`  ⚠ 给拆出的子票 #${n} 打 ${LABEL.trusted} 失败：`, `  ⚠ Labelling split child #${n} ${LABEL.trusted} failed: `) + labelled.out.slice(0, 200));
+  }
+  // 列在 Split into 里却因 Parent 段不含父票号被跳过的子票逐个告警（#548）：孙票的 Parent 段先写祖父票号时
+  // 背书曾静默漏掉，只能从下一轮的 needs-triage 空转倒查；只看 candidates（open、还没 trusted），已背书或
+  // 已关闭的子票不会每轮误报。/ Warn per child listed in Split into but skipped because its Parent section doesn't
+  // mention the parent (#548): with a grandparent number first the endorsement used to be missed silently and only
+  // surfaced as next pass's needs-triage spin. Only candidates (open, not yet trusted) — endorsed or closed children
+  // won't be reported over and over.
+  for (const n of childrenParentMismatch(parent, parentBody, candidates, project.agentLogin)) {
+    console.warn(t(`  ⚠ 拆出的子票 #${n} 列在 #${parent} 的 Split into 里，但 ## Parent 没指回 #${parent}，未背书`, `  ⚠ Split child #${n} is listed in #${parent}'s Split into but its ## Parent doesn't point back to #${parent}; not endorsed`));
   }
 }
 

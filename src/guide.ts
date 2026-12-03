@@ -153,29 +153,51 @@ export const splitChildren = (body: string): number[] => {
 };
 
 /**
- * 子票正文 `## Parent` 指回的父票号（一节里第一个 `#n`）：同一行的 `## Parent #12` 和下一行的 `#12`
- * 两种写法都认，所以用独立的正则而不是 section()——它的捕获组从标题行的换行开始，会把 `## Parent #12`
- * 里的票号丢掉。没有这一节、或一节里没有票号时返回 undefined。
- * The parent ticket a child's `## Parent` points back to (the first `#n` in the section): both `## Parent #12` on the
- * heading line and `#12` on the next line count, hence a dedicated regex rather than section() — its capture group
- * starts after the heading line's newline and would drop the number in `## Parent #12`.
+ * `## Parent` 一节的原文（含标题行，到下一个 `## ` 为止）：同一行的 `## Parent #12` 和下一行的 `#12`
+ * 两种写法都要认，所以用独立的正则而不是 section()——它的捕获组从标题行的换行开始，会把 `## Parent #12`
+ * 里的票号丢掉。没有这一节时为空串。
+ * The raw `## Parent` section (heading line included, up to the next `## `): both `## Parent #12` on the heading line
+ * and `#12` on the next line count, hence a dedicated regex rather than section() — its capture group starts after the
+ * heading line's newline and would drop the number in `## Parent #12`. Empty string when the section is absent.
+ */
+const parentSection = (body: string): string =>
+  body.match(/^##\s*Parent[^\n]*(?:\n[\s\S]*?(?=^##\s|(?![\s\S])))?/mi)?.[0] ?? "";
+
+/**
+ * 子票正文 `## Parent` 指回的父票号（一节里第一个 `#n`）。没有这一节、或一节里没有票号时返回 undefined。
+ * The parent ticket a child's `## Parent` points back to (the first `#n` in the section).
  * Returns undefined when the section is absent or holds no ticket number.
  */
 export const parentOf = (body: string): number | undefined => {
-  const heading = body.match(/^##\s*Parent[^\n]*(?:\n[\s\S]*?(?=^##\s|(?![\s\S])))?/mi)?.[0];
-  const n = heading?.match(/#(\d+)/);
+  const n = parentSection(body).match(/#(\d+)/);
   return n ? Number(n[1]) : undefined;
+};
+
+/**
+ * 子票正文 `## Parent` 段里出现的所有票号（去重）：prep 给孙票写的 Parent 段是 `#494（由 #500 拆出）`——
+ * 第一个是祖父、第二个才是拆出它的父票，背书判定看「段里任何一个 `#n`」（#548），与 parentOf 的「只取第一个」
+ * 分工。没有这一节、或一节里没有票号时返回空数组。
+ * All ticket numbers (deduped) appearing in a child's `## Parent` section: prep writes a grandchild's Parent as
+ * `#494 (split from #500)` — the first is the grandparent, the second the parent that split it, so the endorsement
+ * check looks for "any `#n` in the section" (#548), while parentOf keeps taking the first.
+ * Returns an empty array when the section is absent or holds no ticket number.
+ */
+export const parentMentions = (body: string): number[] => {
+  const mentions = [...parentSection(body).matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
+  return [...new Set(mentions)];
 };
 
 /**
  * prep 拆票后宿主机要背书（打 sandcastle:trusted）的子票（#198）：子票是 agent 在沙箱里用 gh issue create 开的，
  * 配了 agentLogin 后作者是 agent 身份，会被可信判定挡住。返回同时满足三条的子票号：列在 parentBody 的
- * `## Split into` 里、作者是 agent 身份（isAgentLogin）、正文 `## Parent` 指回 parent。
+ * `## Split into` 里、作者是 agent 身份（isAgentLogin）、正文 `## Parent` 段里任一 `#n` 等于 parent（孙票的
+ * Parent 段先写祖父票号也算，#548）。
  * agentLogin 没配时子票作者就是宿主机身份、本来就可信，返回空列表。
  * Children the host should endorse (label sandcastle:trusted) after prep split a ticket (#198): they are opened in the
  * sandbox by the agent with `gh issue create`, so with agentLogin configured their author is the agent identity and the
  * trust check would hold them. Returns the numbers of children that are listed in parentBody's `## Split into`, authored
- * by the agent identity (isAgentLogin) and whose `## Parent` points back to parent.
+ * by the agent identity (isAgentLogin) and whose `## Parent` section mentions parent (a grandchild whose Parent names
+ * the grandparent first still counts, #548).
  * Without an agentLogin the children are authored by the host identity and trusted already; returns an empty list.
  */
 export const childrenToEndorse = (
@@ -187,7 +209,31 @@ export const childrenToEndorse = (
   if (agentLogin === undefined) return [];
   const listed = splitChildren(parentBody);
   return children
-    .filter((c) => listed.includes(c.number) && isAgentLogin(c.author.login, agentLogin) && parentOf(c.body) === parent)
+    .filter((c) => listed.includes(c.number) && isAgentLogin(c.author.login, agentLogin) && parentMentions(c.body).includes(parent))
+    .map((c) => c.number);
+};
+
+/**
+ * 列在父票 `## Split into` 里、作者是 agent 身份、但 `## Parent` 段里没有父票号的子票（#548）：这些票
+ * childrenToEndorse 不会选中、背书静默漏掉，下一轮被打 needs-triage 空转。endorseSplitChildren 对返回的
+ * 票号逐个打警告，漏背书能在宿主机日志里直接看到。条件与 childrenToEndorse 的前两条相同，第三条取反；
+ * agentLogin 没配时本来就不用背书，返回空。
+ * Children listed in the parent's `## Split into`, authored by the agent identity, whose `## Parent` section doesn't
+ * mention the parent (#548): childrenToEndorse skips them silently, the endorsement is missed and the next pass holds
+ * them with needs-triage. endorseSplitChildren warns for each returned number so a missed endorsement is visible in
+ * the host log. Same first two conditions as childrenToEndorse with the third negated; without an agentLogin there is
+ * nothing to endorse and this returns an empty list.
+ */
+export const childrenParentMismatch = (
+  parent: number,
+  parentBody: string,
+  children: { number: number; body: string; author: Author }[],
+  agentLogin?: string,
+): number[] => {
+  if (agentLogin === undefined) return [];
+  const listed = splitChildren(parentBody);
+  return children
+    .filter((c) => listed.includes(c.number) && isAgentLogin(c.author.login, agentLogin) && !parentMentions(c.body).includes(parent))
     .map((c) => c.number);
 };
 
