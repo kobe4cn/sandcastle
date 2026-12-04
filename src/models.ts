@@ -120,6 +120,28 @@ export function containerCredentialsCleared(agentApp: boolean, extra?: readonly 
 }
 
 /**
+ * 沙箱会话里 gh 定位本仓库用的 env（#573）：ECS 沙箱的仓库由 syncIn 从 bundle clone 进来，origin 不是 GitHub 地址，
+ * `gh issue view` / `gh api` 报「none of the git remotes … point to a known GitHub host」。非 ECS（Podman bind-mount 的是
+ * 真仓库）、forge 不是 github、或宿主机没解析出仓库（repo 缺失）时返回空对象——Podman 的行为不变；否则注入
+ * `GH_REPO=<owner>/<repo>`，主机不是 github.com（企业版）时再加 `GH_HOST=<host>`，让 gh 在沙箱里也认得出企业版主机。
+ * 两个键不是凭据（ADR 0015），照 claudeEnv 的方式进容器级 env、不走 stdin；用户在 .sandcastle/.env 里自己写了
+ * GH_REPO 时被它覆盖，可以接受。
+ * The env for gh to locate this repository inside the sandbox session (#573): the ECS sandbox's repository is cloned by
+ * syncIn from a bundle, so origin isn't a GitHub address and `gh issue view` / `gh api` report "none of the git remotes …
+ * point to a known GitHub host". Returns an empty object when it's not ECS (Podman bind-mounts the real repository), the
+ * forge isn't github, or the host resolved no repository (repo missing) — Podman behaves as before; otherwise injects
+ * `GH_REPO=<owner>/<repo>`, plus `GH_HOST=<host>` when the host isn't github.com (an enterprise install), so gh recognizes
+ * the enterprise host inside the sandbox too. Neither key is a credential (ADR 0015): it goes into the container-level env
+ * the claudeEnv way, not over stdin; a GH_REPO the user wrote in .sandcastle/.env is overridden by it, which is accepted.
+ */
+export function ghRepoEnv(isEcs: boolean, forgeName: string, repo: { nameWithOwner: string; host?: string } | undefined): Record<string, string> {
+  if (!isEcs || forgeName !== "github" || repo === undefined) return {};
+  // github.com 是 gh 的默认主机，不用 GH_REPO 之外再指；企业版主机才需要（gh 的 GH_HOST）。
+  // github.com is gh's default host, nothing beyond GH_REPO is needed; an enterprise host is (gh's GH_HOST).
+  return repo.host !== undefined && repo.host !== "github.com" ? { GH_REPO: repo.nameWithOwner, GH_HOST: repo.host } : { GH_REPO: repo.nameWithOwner };
+}
+
+/**
  * 凭据全集（S05d2，#254）：.sandcastle/.env 里有值的键 ∪ Claude 的两个凭据键（容器级 env 总要清空它们，无论 .env 列没列）
  * ∪ forge 的 token 键（agentApp 现签的安装 token 用它，#188）。排序去重。main.ts 用它喂 phaseCredentials 算各阶段允许的键。
  * The full credential set (S05d2, #254): the valued keys of .sandcastle/.env ∪ Claude's two credential keys (always blanked in

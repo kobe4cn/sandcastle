@@ -707,6 +707,17 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(m.containerCredentialsCleared(false, ["A", "GH_TOKEN"])).toEqual({ ...m.CLAUDE_CREDENTIALS_CLEARED, A: "", GH_TOKEN: "" });
   });
 
+  it("ghRepoEnv：只有 ECS + github 且宿主机解析出仓库时注入 GH_REPO，企业版主机再加 GH_HOST", () => {
+    // ECS + github：有 GH_REPO、无 GH_HOST（github.com 不用指主机）
+    expect(m.ghRepoEnv(true, "github", { nameWithOwner: "o/r" })).toEqual({ GH_REPO: "o/r" });
+    // 企业版（url 主机不是 github.com）多一个 GH_HOST
+    expect(m.ghRepoEnv(true, "github", { nameWithOwner: "o/r", host: "ghe.example.com" })).toEqual({ GH_REPO: "o/r", GH_HOST: "ghe.example.com" });
+    // 非 ECS（Podman bind-mount 真仓库，行为不变）、forge 不是 github、没解析出仓库：都不注入
+    expect(m.ghRepoEnv(false, "github", { nameWithOwner: "o/r" })).toEqual({});
+    expect(m.ghRepoEnv(true, "gitlab", { nameWithOwner: "o/r" })).toEqual({});
+    expect(m.ghRepoEnv(true, "github", undefined)).toEqual({});
+  });
+
   it("配了清单：会话 stdin 只有本阶段允许的凭据，命令行里没有值，env -u 掉其余受管键", () => {
     project({ profiles: { glm: glm(), opus: claude() }, phases: phasesAll(["opus", "glm"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok-secret\nANTHROPIC_API_KEY=key-secret\n${VAR}=k-secret\n`);
     const used = m.inspectModels().used;

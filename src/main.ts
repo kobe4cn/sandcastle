@@ -88,7 +88,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
+  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
@@ -305,23 +305,54 @@ const byUrgency = (a: { number: number; labels: string[] }, b: { number: number;
 const claudeEnv = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CONTEXT_BUDGET) };
 
 /**
+ * 解析 `gh repo view --json nameWithOwner,url` 的输出（#573）成 ghRepoEnv 的入参：nameWithOwner 不是非空串、或 url
+ * 不是字符串时抛错（gh 输出异常，启动即失败，同 sh 失败）；url 的主机是 github.com 时不带 host（gh 的默认主机）。
+ * Parses `gh repo view --json nameWithOwner,url` output (#573) into ghRepoEnv's input: a nameWithOwner that isn't a
+ * non-empty string, or a url that isn't a string, throws (gh output gone wrong; a startup failure, same as an sh
+ * failure); a github.com url host carries no host (gh's default host).
+ */
+function ghRepoOf(out: string): { nameWithOwner: string; host?: string } {
+  const parsed = JSON.parse(out) as { nameWithOwner?: unknown; url?: unknown };
+  if (typeof parsed.nameWithOwner !== "string" || parsed.nameWithOwner === "" || typeof parsed.url !== "string") {
+    throw new Error(t(`gh repo view 的输出不是预期的形状：`, `gh repo view output isn't in the expected shape: `) + out.slice(0, 200));
+  }
+  const host = new URL(parsed.url).host;
+  return host === "github.com" ? { nameWithOwner: parsed.nameWithOwner } : { nameWithOwner: parsed.nameWithOwner, host };
+}
+
+// 宿主机 gh 解析一次本仓库（#573）：ECS 沙箱里 origin 是 syncIn 的 bundle、gh 定位不到仓库，会话 env 要注入 GH_REPO
+// （url 的主机不是 github.com 时再加 GH_HOST，见 ghRepoEnv）；agentApp 签安装 token 也要仓库名。两个需求都没有时
+// （本地 Podman、未配 agentApp）不调 gh，启动不多一次调用；必须在宿主机仓库里取（沙箱里的 origin 是 bundle）。
+// sh 失败直接抛错退出，同原 agentApp 路径。
+// The host's gh resolves this repository once (#573): inside the ECS sandbox origin is the syncIn bundle and gh can't
+// locate the repository, so the session env needs GH_REPO injected (plus GH_HOST when the url's host isn't github.com,
+// see ghRepoEnv); minting agentApp's installation token needs the repository name too. With neither need (local Podman,
+// no agentApp) gh is not called and startup gains no extra call; it must be resolved in the host repository (the
+// sandbox's origin is the bundle). An sh failure throws and exits, same as the former agentApp path.
+const ghRepo = project.agentApp !== undefined || (ecsInfoOf(project.sandbox) !== undefined && project.forge.name === "github")
+  ? ghRepoOf(sh("gh", ["repo", "view", "--json", "nameWithOwner,url"]))
+  : undefined;
+
+/**
  * agent 的 GitHub 凭据（#188）：配了 agentApp 时宿主机用 App 私钥签只限本仓库的安装 token，runAgent 每个会话开始前
  * 取一次、由 agentFor 从 stdin 交给 agent（Claude 和别家档案都算）。私钥只在宿主机内存里（私钥文件不进沙箱，ADR 0004）；
- * 签出的 token 不进容器 env（见 containerCredentialsCleared）、不进任何命令行。仓库名从这里唯一取一次：App 装在账号下的所有仓库，
- * 签 token 必须用 repositories 限定到当前仓库（agent-token.ts）。env 注入先留在 main.ts，挪进 src/sandbox/ 是以后的事（ADR 0008）。
+ * 签出的 token 不进容器 env（见 containerCredentialsCleared）、不进任何命令行。仓库名取自上面的 ghRepo（宿主机只解析
+ * 一次，ECS 的 GH_REPO 注入也用它）：App 装在账号下的所有仓库，签 token 必须用 repositories 限定到当前仓库（agent-token.ts）。
+ * env 注入先留在 main.ts，挪进 src/sandbox/ 是以后的事（ADR 0008）。
  * The agent's GitHub credential (#188): with agentApp configured, the host signs an installation token scoped to this
  * repository with the App's private key; runAgent fetches it before each session and agentFor hands it to the agent over
  * stdin (Claude and third-party profiles alike). The key lives only in host memory (the key file never enters the sandbox, ADR 0004);
- * the minted token reaches neither the container env (see containerCredentialsCleared) nor any command line. The repository name is
- * taken exactly once here: the App is installed on every repository of the account, so minting must scope repositories to
- * this one (agent-token.ts). Env injection stays in main.ts for now; moving it into src/sandbox/ is future work (ADR 0008).
+ * the minted token reaches neither the container env (see containerCredentialsCleared) nor any command line. The repository
+ * name comes from ghRepo above (resolved on the host exactly once; the ECS GH_REPO injection uses it too): the App is
+ * installed on every repository of the account, so minting must scope repositories to this one (agent-token.ts).
+ * Env injection stays in main.ts for now; moving it into src/sandbox/ is future work (ADR 0008).
  */
-const agentTokens = project.agentApp
+const agentTokens = project.agentApp && ghRepo
   ? createAgentTokenSource({
     appId: project.agentApp.appId,
     installationId: project.agentApp.installationId,
     privateKey: readFileSync(project.agentApp.privateKeyPath, "utf8"),
-    repo: sh("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]),
+    repo: ghRepo.nameWithOwner,
   })
   : undefined;
 
@@ -865,15 +896,20 @@ function gateCredentialHead(plain: Record<string, string>): { head: string; stdi
 // 通知 webhook 的 URL 同样清空：它是宿主机用的凭据（ADR 0004），agent 不需要也拿不到。
 // 配了 agentApp 时 GH_TOKEN 也清空（#188）：.env 里残留的旧 token 进不了容器，会话用的 App 安装 token 由 agentFor 按会话给。
 // 配了清单时（S05d2，#254）被任一阶段排除的键也在这里清空（credentialsToClear），会话和门槛按阶段从 stdin 拿回允许的键。
+// ECS 沙箱多注入 GH_REPO（#573，企业版再加 GH_HOST）：任务里的 origin 是 syncIn 的 bundle，没有它 gh 定位不到本仓库
+// （ghRepoEnv 只在 ECS + github 时非空，Podman 不变；它不碰凭据键，放在清空之后）。
 // Claude credentials are cleared here (overriding what sandcastle reads from .sandcastle/.env): the container-level env is visible to every session
 // in that container and other vendors' sessions must not have them; agentFor hands them to Claude profiles' sessions over stdin, per session (models.ts).
 // The notification webhook URL is cleared the same way: it's a host-side credential (ADR 0004) the agent neither needs nor can have.
 // With agentApp configured, GH_TOKEN is cleared too (#188): an old token left in .env never enters the container, and the session's
 // App installation token comes from agentFor, per session. With the list configured (S05d2, #254), keys excluded by any phase
 // are cleared here too (credentialsToClear); sessions and gates get the allowed keys back over stdin, per phase.
+// An ECS sandbox additionally gets GH_REPO (#573, plus GH_HOST on an enterprise host): origin inside the task is the
+// syncIn bundle, and without it gh can't locate this repository (ghRepoEnv is non-empty only for ECS + github, so Podman
+// is unchanged; it touches no credential keys, hence placed after the clearing).
 const sandboxFor = (env: Record<string, string>, issue?: string) => {
   const merged: Record<string, string> = {
-    ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "",
+    ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), ...ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), [project.notify.env]: "",
   };
   // 票号（#545）只在沙箱带 ECS 标记时作为第二参数传下去（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）：
   // 用户自定义的非 ECS 工厂不认识第二参数，别的沙箱塞了也没人读。
@@ -4264,8 +4300,8 @@ async function schedule(): Promise<ScheduleResult> {
       // never preps the ticket again. The host lock is held while waiting (this ticket's decided comment, point 2).
       await retryTransient(`prep #${issue.number}`, () => runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
         signal,
-        // 凭据清空的原因同 sandboxFor（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）。 / Credentials cleared for the same reason as in sandboxFor (the notification webhook URL, GH_TOKEN with agentApp configured, and keys excluded by any phase when the list is set, S05d2).
-        sandbox: project.sandbox({ ...claudeEnv, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), [project.notify.env]: "" }),
+        // 沙箱 env 同 sandboxFor({})（#573）：凭据清空（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）、ECS 下的 GH_REPO 都一样——prep 的 agent 同样要 gh 定位仓库（不传 issue，行为与原来一字不差）。 / The sandbox env is sandboxFor({}) (#573): credential clearing (the notification webhook URL, GH_TOKEN with agentApp configured, keys excluded by any phase when the list is set, S05d2) and the ECS GH_REPO all match — prep's agent needs gh to locate the repository too (no issue passed, behavior verbatim as before).
+        sandbox: sandboxFor({}),
         name: `prep-${issue.number}`,
         maxIterations: 1,
         idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
