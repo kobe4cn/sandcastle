@@ -65,12 +65,15 @@ const unpublished = (links: string[], list: string[]): string[] =>
 
 const files: string[] = JSON.parse(read("package.json")).files;
 const syncList = releaseSyncList(read(".github/workflows/release.yml"));
-const published = [...files, ...syncList];
 
 describe("发布清单覆盖手册的相对链接 / the publish list covers manual links", () => {
   for (const name of SCANNED) {
     it(`${name} 的相对链接都随 npm 包和 releases 仓库发布 / relative links all ship`, () => {
-      expect(unpublished(relativeLinks(read(name), name), published)).toEqual([]);
+      const links = relativeLinks(read(name), name);
+      // 两份清单分别断言：只在其中一边（如只进 files 没进 releases 仓库）也算漏发
+      // Asserted against each list separately: shipping on only one side (e.g. files but not the releases repo) still counts as missing
+      expect(unpublished(links, files)).toEqual([]);
+      expect(unpublished(links, syncList)).toEqual([]);
     });
   }
 
@@ -90,10 +93,20 @@ describe("发布清单覆盖手册的相对链接 / the publish list covers manu
   });
 
   it("反例：指向未发布文件的链接会被报出 / counterexample: a link to an unpublished file is reported", () => {
-    expect(unpublished(relativeLinks("[x](internal/plan.md)", "docs/config.md"), published)).toEqual(["docs/internal/plan.md"]);
+    const links = relativeLinks("[x](internal/plan.md)", "docs/config.md");
+    expect(unpublished(links, files)).toEqual(["docs/internal/plan.md"]);
+    expect(unpublished(links, syncList)).toEqual(["docs/internal/plan.md"]);
+  });
+
+  it("反例：只在 files 里、没进同步列表的链接目标也会被报出 / counterexample: a link target in files but not in the sync list is reported", () => {
+    const links = relativeLinks("[x](prompts/foo.md)", "README.md");
+    expect(unpublished(links, files)).toEqual([]);
+    expect(unpublished(links, syncList)).toEqual(["prompts/foo.md"]);
   });
 
   it("反例：行内反引号里的链接语法不算链接 / counterexample: link syntax inside inline backticks is not a link", () => {
-    expect(unpublished(relativeLinks("用 `sandpipe` 跑；`[a](b.md)` 只是示例 / run `sandpipe`; `[a](b.md)` is an example", "docs/config.md"), published)).toEqual([]);
+    const links = relativeLinks("用 `sandpipe` 跑；`[a](b.md)` 只是示例 / run `sandpipe`; `[a](b.md)` is an example", "docs/config.md");
+    expect(unpublished(links, files)).toEqual([]);
+    expect(unpublished(links, syncList)).toEqual([]);
   });
 });
