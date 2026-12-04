@@ -8,7 +8,7 @@
 
 1. 拆票，写实现指引；
 2. 按依赖和改动的文件排期；
-3. 在 podman 沙箱里让 Claude Code 实现，由另一个会话审查，必要时打回重改；
+3. 在沙箱（本机 podman，或 AWS ECS Fargate）里让 Claude Code 实现，由另一个会话审查，必要时打回重改；
 4. 跑你定义的测试门槛；
 5. 全部通过就合并，否则留 PR 给人看。
 
@@ -16,7 +16,9 @@
 
 - Node ≥ 22.18
 - GitHub 用已登录的 `gh`（`gh auth login`）；GitLab 用已登录的 `glab`（`glab auth login`，自建实例加 `--hostname`）。`GITLAB_TOKEN` 环境变量会盖过钥匙串里的 glab 凭据
-- podman（macOS 上还要 `podman machine start`）。不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
+- 沙箱二选一：
+  - 本机 podman（默认，macOS 上还要 `podman machine start`）。Podman 沙箱不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
+  - AWS ECS Fargate，在自己的 AWS 账号里每张票一个任务：宿主机仍要 podman 或 docker 来构建镜像（先找 podman，没有用 docker），控制进程跑在与任务同一 VPC 的 EC2 上、挂实例角色，还要装好 `@aws-sdk/*` 可选依赖——见 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md#前置条件)
 - 本机装好 Claude Code（`claude` 命令）：`sandpipe onboard` 在本机用它写 PROJECT.md，`claude setup-token` 也来自它
 - 沙箱用的 Claude Code 凭据：订阅用户可用 `claude setup-token` 生成
 - 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`）；GitLab 上用另一个 GitLab 账号的 token 填 `GITLAB_TOKEN`，并把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。`GH_TOKEN` 的类型有讲究：仓库在你的个人账号下、机器人只是协作者时，fine-grained token 选不到这个仓库，这时要用 classic token（`repo` 范围）；仓库在组织下才可以用 fine-grained。GitHub 上用第二个账号当机器人时，还要在 `sandcastle.config.ts` 里把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）；不设 doctor 会警告。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
@@ -87,11 +89,13 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 
 `mode: "compat"`（不配时的默认）从不拦截；`mode: "enforce"` 下配了当前沙箱 provider 不支持或未验证的项就拒绝启动。新 onboard 的项目默认 `enforce`，挂载 `minimal`、网络 `internal`（要从宿主机 `.env` 读服务地址的项目网络留 `default`，配置里带注释说明怎么改），且门槛拿不到 forge token 和 `.env` 里的其他键（`credentials.allow.gate: []`），测试要用的键自己加进清单。`sandpipe doctor` 逐项列出生效值和状态。
 
+ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate 规格限制（配置要与任务定义对得上才算生效），`network.mode: "internal"` 让任务走私有子网、经控制进程宿主机上的白名单代理出站——见 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md#项目配置)。
+
 流水线中途退出（崩溃、Ctrl-C、重启机器）后再跑会接着做：以 issue 上的交付标记为准，已开的 PR 复用不重开，评审过、提交没变的直接进门槛，提交变了就重新评审。
 
 ## 安全
 
-上面的沙箱运行策略只是安全模型的一层。模型里写清了保护什么（凭据、宿主机仓库的写权限、其他票的代码和数据库）、假设哪些攻击者（恶意票内容、被注入的依赖、被诱导的 agent）、每条边界靠什么机制和配置项保证、现在怎么验证——同样重要的是明确**不**承诺什么：所有票共用同一个 Podman 宿主内核和运行用户，强多租户、容器逃逸、内核漏洞、侧信道都不在范围内。见 [docs/security.zh-CN.md](docs/security.zh-CN.md)。
+上面的沙箱运行策略只是安全模型的一层。模型里写清了保护什么（凭据、宿主机仓库的写权限、其他票的代码和数据库）、假设哪些攻击者（恶意票内容、被注入的依赖、被诱导的 agent）、每条边界靠什么机制和配置项保证、现在怎么验证——同样重要的是明确**不**承诺什么：Podman 沙箱下所有票共用同一个宿主内核和运行用户，强多租户、容器逃逸、内核漏洞、侧信道都不在范围内；ECS Fargate 沙箱则每张票一个任务、独立内核，边界见安全模型的 [「ECS 沙箱」一节](docs/security.zh-CN.md#ecs-沙箱)，手册在 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md)。见 [docs/security.zh-CN.md](docs/security.zh-CN.md)。
 
 ## 生成的文件
 
