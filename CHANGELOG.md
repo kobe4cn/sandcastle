@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 1.1.0
+
+- 1.1：ECS 沙箱（epic #494）完成并经真实 AWS 验收（Fargate、internal 模式、VPC 端点、服务辅助容器、预览、checkpoint、退出停任务与空闲兜底）。已知问题：ECS 任务里 origin 是 bundle，prep 阶段的 `gh` 找不到仓库（#573，下个补丁版修）。
 - ECS 沙箱：控制进程退出时停掉本次运行的任务，执行服务加空闲兜底寿命（#570，防孤儿任务一直计费）：真实 AWS 验收里给控制进程发 SIGINT 后，集群里还会留着 RUNNING 的 Fargate 任务（只能靠下次启动的 reapOrphans 回收，之后不再启动就一直计费）。`src/sandbox/ecs.ts` 的工厂加 `stopRunTasks`——控制进程收到 Ctrl-C / SIGTERM 时（`src/main.ts` 的 onInterrupt beforeExit，与 exited 通知并行、共用 10 秒封顶）停掉本次运行在本仓库的任务（含创建中的，单个失败只告警）；任务里的执行服务（`assets/ecs-exec-server.mjs`）解析新任务环境变量 `SANDPIPE_EXEC_IDLE_MS`（取 `runPolicy.timeouts.ticketS` 毫秒值，未配默认 1 小时，`src/profile.ts` 注入），没有进行中的请求且超过该时长没收到请求时自行退出、任务随之结束（进行中的 exec 请求含 agent 长会话不算空闲）。自带 `image` / `taskDefinition` 跑旧脚本、没有兜底寿命（docs/config 中英已写明）（closes #570）。
 - 门槛：自定义 sandbox（ECS 等）下门槛非 0 退出不再被误判为 podman 基础设施故障（#569）：没装 podman 的机器上（internal 模式 EC2 控制进程 + ECS 沙箱）探测 `podman info` 报 `spawnSync podman ENOENT`，真正的门槛失败被打成「没跑成」、白跑三次重试（每次新建一个 Fargate 任务）后卡住。`src/lifecycle.ts` 的 `isGateInfraFailure` 加第四个参数 `podmanBacked`（默认 true，现有调用不变），为 false 时不匹配 stderr 的 podman 连接行、不探测 podman、不认退出码 125 / 255；`src/main.ts` 的 `runGate` 传 `!project.customSandbox`。顺带效果：自定义 sandbox 下门槛退出 137 / 124 带 `[sandpipe]` 资源行时，现在会按资源超限（`resourceLimitLine`）处理，以前先被误判成 infra（closes #569）。
 - ECS 沙箱：开启 VPC 端点后控制进程与 default 任务不再被端点安全组挡住（#567）：接口端点开 `PrivateDnsEnabled` 后私有 DNS 对整个 VPC 生效，`deploy/aws/ecs-sandbox.yaml` 的 `EndpointSecurityGroup` 入站在 internal 任务之外放行控制进程安全组与任务安全组的 TCP 443（各裹 `!If`，`EnableVpcEndpoints=false` 时整条省略、行为与之前完全一致），并新增可选参数 `EndpointClientCidr`（默认空串，`AllowedPattern` 允许空串或 IPv4 CIDR；非空时多放行该 CIDR 的 443，给同 VPC 里其他要用 ECR / Logs 的工作负载，一般填 VPC 的 CIDR）。docs/config 中英写明私有 DNS 全 VPC 生效、`EndpointClientCidr` 的用法，以及 VPC 里已有同服务私有 DNS 端点时建栈会失败（closes #567）。
