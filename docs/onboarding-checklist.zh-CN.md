@@ -65,6 +65,15 @@
 - [ ] 前几轮去掉 `SANDCASTLE_ONLY` 跑全部带标签的票时，留意：兜底完整测试是否通过，有没有自动开出 `main-broken` / `flaky` 票
 - [ ] 要长时间无人值守运行，配 `maxIdlePolls: Infinity` 并把 `sandpipe run` 交给进程守护——见 [config 的「进程守护」](config.zh-CN.md#进程守护)
 
+## 改用 ECS 沙箱（可选）
+
+要在自己的 AWS 账号里用 Fargate 任务跑票、替代本机 Podman 沙箱时，在第 1 步的 `sandpipe doctor` 之前做完这些（见 [ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)）：
+
+- [ ] 在 AWS 账号里部署 CloudFormation 栈（[部署 CloudFormation 栈](ecs-sandbox.zh-CN.md#部署-cloudformation-栈)）
+- [ ] 把栈的 `ControllerPolicyArn` 输出挂到 EC2 实例角色上，`ControllerSecurityGroupId` 挂到实例上
+- [ ] `.sandcastle/sandcastle.config.ts` 里配置 `sandbox: await ecsSandbox({ stack: "<栈名>" })`（[项目配置](ecs-sandbox.zh-CN.md#项目配置)）
+- [ ] `sandpipe doctor` 的「ECS 沙箱」检查组全绿（[运行与验证](ecs-sandbox.zh-CN.md#运行与验证)）
+
 ## 回退
 
 出问题时把 `autoMerge` 改回 `false`、`maxParallel` 改回 `1`，回到第 4、5 步。

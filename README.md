@@ -8,7 +8,7 @@ The pipeline runs these steps in order:
 
 1. Split tickets and write an implementation guide;
 2. Schedule by dependencies and the files each ticket changes;
-3. Have Claude Code implement in a podman sandbox, review it in a separate session, and send it back for changes when needed;
+3. Have Claude Code implement in a sandbox (local podman, or AWS ECS Fargate), review it in a separate session, and send it back for changes when needed;
 4. Run the test gate you define;
 5. Merge when everything passes; otherwise leave the PR for a human.
 
@@ -16,7 +16,9 @@ The pipeline runs these steps in order:
 
 - Node ≥ 22.18
 - GitHub: a logged-in `gh` (`gh auth login`); GitLab: a logged-in `glab` (`glab auth login`, add `--hostname` on a self-hosted instance). The `GITLAB_TOKEN` environment variable overrides glab's keychain credentials
-- podman (on macOS also `podman machine start`). Docker is not supported: image builds, resource limits, the network policy and cleanup all call podman directly. Podman can be installed alongside Docker, and the two don't interfere
+- A sandbox — pick one:
+  - local podman (the default; on macOS also `podman machine start`). On the Podman sandbox Docker is not supported: image builds, resource limits, the network policy and cleanup all call podman directly. Podman can be installed alongside Docker, and the two don't interfere
+  - AWS ECS Fargate, one task per ticket in your own AWS account: the host still needs podman or docker to build the image (podman first, docker as the fallback), the control process runs on an EC2 instance in the tasks' VPC with an instance role, and the optional `@aws-sdk/*` peer dependencies must be installed — see [docs/ecs-sandbox.md](docs/ecs-sandbox.md#prerequisites)
 - Claude Code installed on this machine (`claude`): `sandpipe onboard` runs it locally to write PROJECT.md, and `claude setup-token` comes from it
 - Claude Code credentials for the sandbox: subscribers can generate one with `claude setup-token`
 - A separate forge identity for the agent: a second GitHub account (bot) whose token goes into `GH_TOKEN`, or a GitHub App (`agentApp`); on GitLab, another GitLab account's token goes into `GITLAB_TOKEN` with `agentLogin` set to its login (see [docs/config.md](docs/config.md)). The `GH_TOKEN` type matters: when the repository lives under your personal account and the bot is only a collaborator, a fine-grained token can't select the repository — use a classic token (`repo` scope) in that case; a fine-grained token works once the repository is in an organization. With a second account as the bot on GitHub, also set `agentLogin` to its login in `sandcastle.config.ts` (see [docs/config.md](docs/config.md)); doctor warns while it's unset. Your own token works but `sandpipe doctor` fails the identity check, because comment markers and the `sandcastle:trusted` label can then no longer tell you and the agent apart
@@ -87,11 +89,13 @@ Auto-merge requires both the gate and the checks on the PR to pass. If your CI c
 
 `mode: "compat"` (the default when unset) never blocks; under `mode: "enforce"` a configured item the current sandbox provider doesn't support or hasn't verified refuses to start. Newly onboarded projects default to `enforce` with `minimal` mounts and an `internal` network (a project that reads service addresses from the host's `.env` keeps `default` for the network, with a note in the config explaining how to change it), and the gate gets neither the forge token nor the other `.env` keys (`credentials.allow.gate: []`); add the keys your tests need to the list. `sandpipe doctor` lists each item's effective value and status.
 
+On the ECS Fargate sandbox the `pids` limit is not supported, memory / CPU are bounded by the task's Fargate size (the config must line up with the task definition to take effect), and `network.mode: "internal"` routes tasks through private subnets and an allow-list proxy on the control-process host — see [docs/ecs-sandbox.md](docs/ecs-sandbox.md#project-configuration).
+
 If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up where it left off: the delivery marker on the issue is the source of truth, an open PR is reused rather than reopened, a reviewed commit that hasn't changed goes straight to the gate, and a changed one is reviewed again.
 
 ## Security
 
-The sandbox policy above is one layer of the security model. It spells out what's protected (credentials, write access to the host repository, other tickets' code and databases), which attackers are assumed (malicious ticket text, injected dependencies, a steered agent), which boundary is enforced by which mechanism and config option, and how each is verified today — and, just as important, what is **not** promised: all tickets share one Podman host kernel and runtime user, so strong multi-tenancy, container escape, kernel vulnerabilities and side channels are out of scope. See [docs/security.md](docs/security.md).
+The sandbox policy above is one layer of the security model. It spells out what's protected (credentials, write access to the host repository, other tickets' code and databases), which attackers are assumed (malicious ticket text, injected dependencies, a steered agent), which boundary is enforced by which mechanism and config option, and how each is verified today — and, just as important, what is **not** promised: on the Podman sandbox all tickets share one host kernel and runtime user, so strong multi-tenancy, container escape, kernel vulnerabilities and side channels are out of scope. The ECS Fargate sandbox instead gives each ticket its own task and kernel; its boundary is in the [ECS sandbox section](docs/security.md#ecs-sandbox) of the security model, with the manual at [docs/ecs-sandbox.md](docs/ecs-sandbox.md). See [docs/security.md](docs/security.md).
 
 ## Generated files
 

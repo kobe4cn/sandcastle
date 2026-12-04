@@ -36,9 +36,20 @@ sandpipe 在沙箱里跑 agent、自动合并 PR。这份文档是它的威胁�
 runPolicy: { mode: "enforce", mounts: { mode: "minimal" }, network: { mode: "internal" } }
 ```
 
+## ECS 沙箱
+
+ECS Fargate 沙箱把每张票放到自己 AWS 账号里的一个任务上跑，替代本机 Podman 宿主（决定见 [ADR 0015](adr/0015-ecs-fargate-sandbox.md)；手册见 [ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)）。它的边界由这些机制构成：
+
+- **每张票一个 Fargate 任务，不共用内核**：每张票一个自己的任务（Fargate 微虚拟机），票结束即停止——不像 Podman 沙箱那样所有票共用宿主内核和运行用户（ADR 0015）。
+- **执行服务令牌**：每个任务一个 32 字节随机令牌，进任务环境变量的只有它的 sha256（`SANDPIPE_EXEC_TOKEN_SHA256`）。明文只在控制进程内存里、只进 Authorization 头，另存一份到仓库外仅本用户可读的文件（`${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/<任务 ID>`，0700 目录、0600 文件），供同一台机器、同一个用户下跑 `sandpipe preview` 用，close 和孤儿回收时删除（依据：`src/sandbox/ecs.ts` 文件头）。
+- **沙箱 env 不进 RunTask**：RunTask 请求会被 CloudTrail 原样记录、经 `ecs:DescribeTasks` 读得到，所以沙箱的环境变量留在控制进程里、随每次 `/exec` 请求体走带令牌的通道；进任务环境的只有令牌 sha256、`SANDPIPE_EXEC_IDLE_MS` 和 internal 模式下的代理变量（依据：`src/sandbox/ecs.ts` 文件头）。
+- **AWS 凭据不进任务**：控制进程经 EC2 实例角色（宿主机默认凭据链）认证；自动注册的任务定义不设任务角色，栈给任务的只有一个执行角色（拉镜像、写日志）——ADR 0015、`deploy/aws/ecs-sandbox.yaml`。自己写进 `.sandcastle/.env` 的 `AWS_*` 键会像其他键一样随沙箱 env 走：要用 `runPolicy.credentials.allow` 把关。
+- **internal 模式**：任务走私有子网、不配公网 IP；出站只到控制进程宿主机上的白名单代理（3128 端口）和可选的 VPC 端点（ADR 0015）。
+- **不留孤儿计费**：控制进程收到 SIGINT / SIGTERM 时停掉本次运行的任务；执行服务在没有进行中的请求、且 `runPolicy.timeouts.ticketS`（默认 3600 秒）内没收到请求时自行退出、任务随之结束（依据：`src/sandbox/ecs.ts` 文件头）。
+
 ## 不承诺的
 
-- **强多租户**：所有票共用同一个 Podman 宿主（虚拟机）内核和运行用户，不要用 sandpipe 同时跑互不信任的租户。
+- **强多租户**：Podman 沙箱下所有票共用同一个宿主（虚拟机）内核和运行用户，不要用 sandpipe 同时跑互不信任的租户。ECS 沙箱用 Fargate 微虚拟机隔开各票，但凭据和仓库写权限仍集中在同一个控制进程，一台实例跑互不信任的租户同样不安全（ADR 0015）。
 - **容器逃逸和内核漏洞**：容器隔离靠内核，内核被攻破或容器逃逸不在防护范围内。
 - **侧信道**：同机并行的票可能从资源占用、时序推断彼此的信息。
 - **宿主机被攻破**：宿主机本身失守（凭据、SSH、别的进程）时，沙箱里的边界没有意义。
@@ -46,5 +57,6 @@ runPolicy: { mode: "enforce", mounts: { mode: "minimal" }, network: { mode: "int
 
 ## 延伸阅读
 
-- [ADR 0003 受保护路径挡自动合并](adr/0003-protected-paths.md)、[ADR 0004 自举：运行版本与被改代码隔离](adr/0004-self-hosting-version-isolation.md)、[ADR 0006 票的来源只认可信作者](adr/0006-trusted-ticket-sources.md)、[ADR 0008 决定沙箱边界的代码受保护](adr/0008-sandbox-boundary-protected.md)、[ADR 0011 测试服务：网络、归属与回收](adr/0011-test-services-network-and-ownership.md)、[ADR 0012 隔离威胁模型](adr/0012-isolation-threat-model.md)。
+- [ADR 0003 受保护路径挡自动合并](adr/0003-protected-paths.md)、[ADR 0004 自举：运行版本与被改代码隔离](adr/0004-self-hosting-version-isolation.md)、[ADR 0006 票的来源只认可信作者](adr/0006-trusted-ticket-sources.md)、[ADR 0008 决定沙箱边界的代码受保护](adr/0008-sandbox-boundary-protected.md)、[ADR 0011 测试服务：网络、归属与回收](adr/0011-test-services-network-and-ownership.md)、[ADR 0012 隔离威胁模型](adr/0012-isolation-threat-model.md)、[ADR 0015 ECS Fargate 沙箱：每票一个任务，控制进程在同一 VPC](adr/0015-ecs-fargate-sandbox.md)。
 - [docs/config.zh-CN.md](config.zh-CN.md) 的 `runPolicy` 一节：字段、三态（已实施 / 不支持 / 未验证）和默认值。
+- [ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)：ECS Fargate 沙箱使用手册——前置条件、部署、配置、费用控制。
