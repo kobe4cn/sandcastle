@@ -2,7 +2,7 @@
 
 [中文](security.zh-CN.md) | English
 
-sandpipe runs agents in sandboxes and merges PRs on its own. This document is its threat model: which assets are protected, which attackers are assumed, which isolation boundary is enforced by which mechanism and config option, how each is verified today, and — just as important — what is explicitly not promised. The decision itself is recorded in [ADR 0012](adr/0012-isolation-threat-model.md); the field-by-field sandbox run-policy reference is the `runPolicy` section of [docs/config.md](config.md).
+sandpipe runs agents in sandboxes and merges PRs on its own. This document is its threat model: which assets are protected, which attackers are assumed, which isolation boundary is enforced by which mechanism and config option, how each is verified today, and — just as important — what is explicitly not promised. The decision itself is recorded in ADR 0012; the field-by-field sandbox run-policy reference is the `runPolicy` section of [docs/config.md](config.md).
 
 ## Assets
 
@@ -38,7 +38,7 @@ runPolicy: { mode: "enforce", mounts: { mode: "minimal" }, network: { mode: "int
 
 ## ECS sandbox
 
-The ECS Fargate sandbox runs each ticket as a task in your own AWS account instead of on the local Podman host (decision: [ADR 0015](adr/0015-ecs-fargate-sandbox.md); manual: [ecs-sandbox.md](ecs-sandbox.md)). What its boundary is made of:
+The ECS Fargate sandbox runs each ticket as a task in your own AWS account instead of on the local Podman host (decision: ADR 0015; manual: [ecs-sandbox.md](ecs-sandbox.md)). What its boundary is made of:
 
 - **One Fargate task per ticket, no shared kernel**: each ticket gets its own task (a Fargate microVM), stopped when the ticket ends — tickets don't share a kernel or a runtime user the way Podman tickets share the host (ADR 0015).
 - **Exec-service token**: each task gets a fresh 32-byte random token; only its sha256 (`SANDPIPE_EXEC_TOKEN_SHA256`) enters the task environment. The plaintext stays in the control process's memory and only ever goes into the Authorization header, plus one copy in a file only this user can read outside the repository (`${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/<task ID>`, 0700 directory / 0600 file) for `sandpipe preview` on the same machine and user, removed on close and orphan reclaim (`src/sandbox/ecs.ts` file header).
@@ -57,6 +57,6 @@ The ECS Fargate sandbox runs each ticket as a task in your own AWS account inste
 
 ## Further reading
 
-- [ADR 0003 protected paths hold auto-merge](adr/0003-protected-paths.md), [ADR 0004 self-hosting version isolation](adr/0004-self-hosting-version-isolation.md), [ADR 0006 trusted ticket sources](adr/0006-trusted-ticket-sources.md), [ADR 0008 sandbox-boundary code is protected](adr/0008-sandbox-boundary-protected.md), [ADR 0011 test services: network, ownership and reclamation](adr/0011-test-services-network-and-ownership.md), [ADR 0012 the isolation threat model](adr/0012-isolation-threat-model.md), [ADR 0015 ECS Fargate sandbox: one task per ticket, the control process in the same VPC](adr/0015-ecs-fargate-sandbox.md).
+- ADR 0003 protected paths hold auto-merge, ADR 0004 self-hosting version isolation, ADR 0006 trusted ticket sources, ADR 0008 sandbox-boundary code is protected, ADR 0011 test services: network, ownership and reclamation, ADR 0012 the isolation threat model, ADR 0015 ECS Fargate sandbox: one task per ticket, the control process in the same VPC.
 - The `runPolicy` section of [docs/config.md](config.md): fields, the three capability states (implemented / unsupported / unverified) and defaults.
 - [ecs-sandbox.md](ecs-sandbox.md): the ECS Fargate sandbox manual — prerequisites, stack deployment, configuration, cost control.

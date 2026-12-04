@@ -77,7 +77,7 @@
 | `assets/ecs-exec-server.mjs` | ECS 任务里的执行服务（E1b，ADR 0015「执行通道」）：零依赖 Node 脚本当镜像 ENTRYPOINT，Bearer 令牌鉴权的 exec / 文件 / tar HTTP 服务，随 npm 包发布 |
 | `claude/` | 上下文预算 hook、screenshot-checker 子代理、prep-ticket 和 fill-project-docs skill（后者附 NOTICE，改编自 mattpocock/skills，MIT） |
 | `examples/duckdb_crm/` | 第一个接入方的完整配置 |
-| `deploy/aws/` | ECS 沙箱的 CloudFormation 模板（ADR 0015：集群、ECR 镜像库、安全组、IAM、日志组，部署一次；不随 npm 包发布） |
+| `deploy/aws/` | ECS 沙箱的 CloudFormation 模板（ADR 0015：集群、ECR 镜像库、安全组、IAM、日志组，部署一次；随 npm 包发布、也作为 release 资产上传） |
 | `docs/` | 用户手册（中英两份）；`docs/internal/` 是内部文档；`docs/agents/` 是给 agent skills 用的配置（issue tracker、triage 标签、领域文档） |
 
 ## 在项目里用
@@ -136,7 +136,7 @@ npm run build      # esbuild 打包、压缩到 dist/（npm pack 前自动跑）
 - 「O. 强制中断点的恢复验证」：`SANDCASTLE_CRASH_AT` 的四个点各崩一次，重启后都续用同一交付。
 - 回滚一个版本后旧状态能被读：把服务里的版本改回上一个再启动（`docs/config.md`「迁移与回滚」第 5 条），`npx vitest run test/state-compat.test.ts` 全绿。
 
-公开的只有安装包（压缩过的 JS、提示词、模板、`docs/config`、`docs/onboarding-checklist` 的中英两份），见 `package.json` 的 `files`。
+公开的只有安装包（压缩过的 JS、提示词、模板、`docs/config`、`docs/onboarding-checklist`、`docs/security`、`docs/ecs-sandbox` 的中英两份、`deploy/aws/ecs-sandbox.yaml`），见 `package.json` 的 `files`。
 `examples/`、其余 `docs/`、测试和源码都不发布。往这些发布的文件里写东西时，不要写进具体项目（比如 duckdb_crm）的内部信息。
 
 一次性准备：

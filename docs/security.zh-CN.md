@@ -2,7 +2,7 @@
 
 中文 | [English](security.md)
 
-sandpipe 在沙箱里跑 agent、自动合并 PR。这份文档是它的威胁模型：保护哪些资产、假设哪些攻击者、每条隔离边界靠什么机制和配置项保证、现在怎么验证，以及同样重要的——明确不承诺什么。决定本身记在 [ADR 0012](adr/0012-isolation-threat-model.md)；沙箱运行策略的字段说明见 [docs/config.zh-CN.md](config.zh-CN.md) 的 `runPolicy` 一节。
+sandpipe 在沙箱里跑 agent、自动合并 PR。这份文档是它的威胁模型：保护哪些资产、假设哪些攻击者、每条隔离边界靠什么机制和配置项保证、现在怎么验证，以及同样重要的——明确不承诺什么。决定本身记在 ADR 0012；沙箱运行策略的字段说明见 [docs/config.zh-CN.md](config.zh-CN.md) 的 `runPolicy` 一节。
 
 ## 资产
 
@@ -38,7 +38,7 @@ runPolicy: { mode: "enforce", mounts: { mode: "minimal" }, network: { mode: "int
 
 ## ECS 沙箱
 
-ECS Fargate 沙箱把每张票放到自己 AWS 账号里的一个任务上跑，替代本机 Podman 宿主（决定见 [ADR 0015](adr/0015-ecs-fargate-sandbox.md)；手册见 [ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)）。它的边界由这些机制构成：
+ECS Fargate 沙箱把每张票放到自己 AWS 账号里的一个任务上跑，替代本机 Podman 宿主（决定见 ADR 0015；手册见 [ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)）。它的边界由这些机制构成：
 
 - **每张票一个 Fargate 任务，不共用内核**：每张票一个自己的任务（Fargate 微虚拟机），票结束即停止——不像 Podman 沙箱那样所有票共用宿主内核和运行用户（ADR 0015）。
 - **执行服务令牌**：每个任务一个 32 字节随机令牌，进任务环境变量的只有它的 sha256（`SANDPIPE_EXEC_TOKEN_SHA256`）。明文只在控制进程内存里、只进 Authorization 头，另存一份到仓库外仅本用户可读的文件（`${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/<任务 ID>`，0700 目录、0600 文件），供同一台机器、同一个用户下跑 `sandpipe preview` 用，close 和孤儿回收时删除（依据：`src/sandbox/ecs.ts` 文件头）。
@@ -57,6 +57,6 @@ ECS Fargate 沙箱把每张票放到自己 AWS 账号里的一个任务上跑，
 
 ## 延伸阅读
 
-- [ADR 0003 受保护路径挡自动合并](adr/0003-protected-paths.md)、[ADR 0004 自举：运行版本与被改代码隔离](adr/0004-self-hosting-version-isolation.md)、[ADR 0006 票的来源只认可信作者](adr/0006-trusted-ticket-sources.md)、[ADR 0008 决定沙箱边界的代码受保护](adr/0008-sandbox-boundary-protected.md)、[ADR 0011 测试服务：网络、归属与回收](adr/0011-test-services-network-and-ownership.md)、[ADR 0012 隔离威胁模型](adr/0012-isolation-threat-model.md)、[ADR 0015 ECS Fargate 沙箱：每票一个任务，控制进程在同一 VPC](adr/0015-ecs-fargate-sandbox.md)。
+- ADR 0003 受保护路径挡自动合并、ADR 0004 自举：运行版本与被改代码隔离、ADR 0006 票的来源只认可信作者、ADR 0008 决定沙箱边界的代码受保护、ADR 0011 测试服务：网络、归属与回收、ADR 0012 隔离威胁模型、ADR 0015 ECS Fargate 沙箱：每票一个任务，控制进程在同一 VPC。
 - [docs/config.zh-CN.md](config.zh-CN.md) 的 `runPolicy` 一节：字段、三态（已实施 / 不支持 / 未验证）和默认值。
 - [ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)：ECS Fargate 沙箱使用手册——前置条件、部署、配置、费用控制。

@@ -66,7 +66,7 @@ pnpm dlx --package sandpipe --package @aws-sdk/client-ecs --package @aws-sdk/cli
 
 ## 部署 CloudFormation 栈
 
-模板在仓库的 `deploy/aws/ecs-sandbox.yaml`（不随 npm 包发布），从仓库的检出发部署。栈名随意，后面配置里的 `stack` 要与它一致（本文都用 `sandpipe-ecs-sandbox`）：
+模板随 npm 包发布（`deploy/aws/ecs-sandbox.yaml`），releases 仓库的同一路径、每个 release 的资产 `ecs-sandbox.yaml` 里也都有。栈名随意，后面配置里的 `stack` 要与它一致（本文都用 `sandpipe-ecs-sandbox`）：
 
 ```sh
 # 默认模式：任务放公有子网、带公网 IP、出站不限
