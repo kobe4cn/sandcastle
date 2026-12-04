@@ -649,6 +649,9 @@ export function resolveProject(p: ProjectProfile): Project {
           (env: Record<string, string>, extra?: { issue?: string }) =>
             (p.sandbox as (env: Record<string, string>, limits?: EcsExecLimits) => SandboxProvider)(env, {
               commandS: runPolicy.timeouts?.commandS,
+              // 单票时长（#570）：顺带作执行服务的空闲兜底寿命；未配时 undefined，工厂侧默认 3600 秒。
+              // The per-ticket duration (#570): doubles as the exec service's idle fallback lifetime; unset it is undefined and the factory defaults to 3600 s.
+              ticketS: runPolicy.timeouts?.ticketS,
               services: isolation.services,
               // 票号（#545）：extra 没给时是 undefined，工厂侧等价于只有 commandS / services。
               // The issue number (#545): undefined when extra is absent — equivalent to commandS / services only on the factory side.

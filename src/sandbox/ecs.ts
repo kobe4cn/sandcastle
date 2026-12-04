@@ -14,6 +14,8 @@
 //   请求体走带令牌的通道发给执行服务。
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务；
 //   limits.issue 给了再加一条 sandpipe.issue=<票号>（#545，供 `sandpipe preview` 按票号反查任务；票号只进 tags）。
+//   控制进程退出（SIGINT / SIGTERM 的限时收尾，#570）时经工厂的 stopRunTasks 停掉本次运行在本仓库的任务（含创建中的），
+//   之后不再启动控制进程也不留一直计费的孤儿。
 // - 预览反查（#546，E3a-4）：工厂挂 findPreviewTask（preview.ts 经 previewFinderOf 鸭子读）——按 sandpipe.repo + sandpipe.issue
 //   选出本仓库这张票的 RUNNING 任务、返回它的 privateIPv4Address 和任务 ID，preview（#553）读令牌文件经执行服务后台起
 //   preview.command、从控制机直接探测端口、打印 http://<私有IP>:<端口>。
@@ -54,7 +56,8 @@
 //   control process's closure and rides each /exec request body over the tokened channel to the exec service.
 // - Ownership and orphan reclaim: tasks carry sandpipe.repo (repo path hash) / sandpipe.run (this run's id) labels; reapOrphans stops this repo's tasks
 //   left by other runs; with limits.issue set one more sandpipe.issue=<number> tag rides along (#545, for `sandpipe preview` to look the task up by
-//   issue — the number only enters the tags).
+//   issue — the number only enters the tags). On the control process's exit (the SIGINT / SIGTERM capped cleanup, #570) the factory's stopRunTasks
+//   stops this run's tasks in this repository (in-creation ones included), so no ever-billing orphan survives a control process that never comes back.
 // - The preview lookup (#546, E3a-4): the factory carries findPreviewTask (duck-read by preview.ts through previewFinderOf) — it picks the
 //   RUNNING task of this repository and issue by sandpipe.repo + sandpipe.issue and returns its privateIPv4Address and task ID; preview (#553)
 //   reads the token file, starts preview.command in the background over the exec service, probes the port straight from the control machine
@@ -142,6 +145,16 @@ export type EcsInfo = {
 export type EcsExecLimits = {
   commandS?: number;
   /**
+   * 单票时长（#570，秒）：resolveProject 从 runPolicy.timeouts.ticketS 注入，经任务环境变量 SANDPIPE_EXEC_IDLE_MS 传给
+   * 执行服务当空闲兜底寿命——没有进行中的请求且这段时间没收到请求就自行退出（退出即任务结束，防孤儿任务一直计费）；
+   * 没配时 3600 秒。
+   * The per-ticket duration (#570, seconds): injected from runPolicy.timeouts.ticketS by resolveProject and handed to
+   * the exec service as its idle fallback lifetime through the task env SANDPIPE_EXEC_IDLE_MS — with no request in
+   * flight and nothing received for this span it exits on its own (the task ends with it, so an orphaned task stops
+   * billing); 3600 seconds when unset.
+   */
+  ticketS?: number;
+  /**
    * 声明的服务（#544，resolveServices 解析后的 isolation.services）：有声明时第一次 create 才按服务哈希注册带辅助容器的族
    * （工厂期的注册不知道 limits，仍是不带哈希的基础族，decided 评论 1 选项 A）。辅助容器的值从不进 RunTask 覆盖。
    * The declared services (#544, isolation.services after resolveServices): with any declared, the first create registers the
@@ -185,6 +198,14 @@ export type EcsSandboxFactory = ((env: Record<string, string>, limits?: EcsExecL
      * private IP and task ID (#553, for the token file's path); undefined when nothing matches.
      */
     findPreviewTask: (issue: string) => Promise<{ ip: string; taskId: string } | undefined>;
+    /**
+     * 退出收尾（#570）：控制进程收到 SIGINT / SIGTERM 时由 main 的 beforeExit 调用，停掉本次运行在本仓库建的任务
+     * （含创建中、尚未交还给调用方的）。本模块不自己注册信号——那会绕过 onInterrupt 的退出桩，await 跑不完。
+     * The exit cleanup (#570): called from main's beforeExit when the control process gets SIGINT / SIGTERM, stopping
+     * this run's tasks created in this repository (in-creation, not-yet-handed-over ones included). This module
+     * registers no signal of its own — that would bypass onInterrupt's exit stub and the await would never finish.
+     */
+    stopRunTasks: () => Promise<void>;
   };
 
 /**
@@ -514,6 +535,13 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const stateEnv = deps.stateEnv ?? process.env;
   const root = deps.root ?? process.cwd();
   const repo = repoLabel(root);
+  // 本次运行建了还没收尾的任务 ARN（#570 退出收尾用）：RunTask 一返回就加、就绪失败与 close 删。ListTasks 可能还看不到
+  // 刚建的任务，所以退出收尾取它与标签筛选结果的并集。shuttingDown 置位后新 RunTask 拿到 taskArn 就地停、抛错。
+  // This run's created-but-not-yet-wound-down task ARNs (for #570's exit cleanup): added as soon as RunTask returns,
+  // removed on ready-failure and close. ListTasks may not see a just-created task yet, so the exit cleanup unions these
+  // with the label-filtered listing. Once shuttingDown is set, a fresh RunTask stops its task in place and throws.
+  const live = new Set<string>();
+  let shuttingDown = false;
   // 地址在拿到任务 IP 之后才解析（见 deps.endpoint）。 / The address resolves only after the task IP (see deps.endpoint).
   const endpointOf = deps.endpoint ?? ((ip: string) => `http://${ip}:${EXEC_PORT}`);
 
@@ -712,7 +740,15 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         // The upstream taskEnv never enters RunTask (CloudTrail records the request verbatim and ecs:DescribeTasks can read it); it stays in this
         // closure and rides each /exec request body to the exec service instead.
         const token = randomBytes(32).toString("hex");
-        const environment = [{ name: "SANDPIPE_EXEC_TOKEN_SHA256", value: createHash("sha256").update(token).digest("hex") }];
+        const environment = [
+          { name: "SANDPIPE_EXEC_TOKEN_SHA256", value: createHash("sha256").update(token).digest("hex") },
+          // 空闲兜底寿命（#570）：执行服务在没有进行中的请求且这段时间没收到请求时自行退出，之后不再启动控制进程也不留
+          // 一直计费的孤儿。值是 limits.ticketS 的毫秒、没配默认一小时，只在任务创建时定一次（不是秘密，可以进 RunTask）。
+          // The idle fallback lifetime (#570): the exec service exits on its own with no request in flight and nothing
+          // received for this span, so a control process that never comes back leaves no ever-billing orphan. The value
+          // is limits.ticketS in milliseconds (one hour by default), fixed once at task creation (no secret — may enter RunTask).
+          { name: "SANDPIPE_EXEC_IDLE_MS", value: String((limits?.ticketS ?? 3600) * 1000) },
+        ];
         // internal 模式（#556，E3b-2）：任务进私有子网和 internal 任务安全组、不配公网 IP（忽略 opts.assignPublicIp），
         // 环境变量加指向宿主机代理的 HTTP(S)_PROXY / NO_PROXY。代理地址不是秘密——internal 安全组只放行任务连它——
         // 所以可以进 RunTask 的 environment 覆盖，taskEnv 仍不进（上面的约定不变）。栈输出缺任一个（旧栈没升级 #555、
@@ -809,6 +845,14 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
         }
         const taskArn = run.tasks?.[0]?.taskArn;
         if (!taskArn) throw new Error(t("RunTask 没返回任务", "RunTask returned no task"));
+        live.add(taskArn);
+        // 信号在 RunTask 飞行中到达（#570）：退出收尾已经跑过、看不到这个任务，就地停掉再抛错，别把它留给计费。
+        // A signal arrived while RunTask was in flight (#570): the exit cleanup has already run and can't see this task —
+        // stop it right here, then throw rather than leave it billing.
+        if (shuttingDown) {
+          await stopTaskAndDropToken(taskArn, "sandpipe: control process exit");
+          throw new Error(t("控制进程正在退出，新建的 ECS 任务已就地停止", "the control process is exiting; the freshly created ECS task was stopped in place"));
+        }
         const auth = { authorization: `Bearer ${token}` };
         const deadline = Date.now() + (o.readyTimeoutS ?? 300) * 1000;
         const overdue = (why: string): never => {
@@ -934,6 +978,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             );
           }
         } catch (e) {
+          live.delete(taskArn);
           await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: not ready" })).then(
             () => undefined,
             () => undefined,
@@ -1279,6 +1324,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
               await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: taskArn, reason: "sandpipe: ticket finished" }));
             } finally {
               removeEcsToken(taskIdOf(taskArn), stateEnv);
+              live.delete(taskArn);
             }
           },
         };
@@ -1321,24 +1367,70 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
   const labelsOf = (task: TaskSummary): Record<string, string> =>
     Object.fromEntries((task.tags ?? []).flatMap((x) => (x.key != null ? ([[x.key, x.value ?? ""]] as const) : [])));
 
+  // 停一个任务并删它的令牌文件（reapOrphans 与退出收尾共用，#570 抽出）：停的成败由返回值报告（reapOrphans 据此计数、
+  // 退出收尾据此告警），令牌文件不论停成败都删（#553，控制进程崩溃后留下的文件靠这里回收）；ARN 形状不对清不了文件，只吞掉。
+  // Stop one task and drop its token file (shared by reapOrphans and the exit cleanup, factored out for #570): the stop's
+  // outcome rides the return value (reapOrphans counts on it, the exit cleanup warns on it); the token file goes whether
+  // the stop worked or not (#553 — files left by a crashed control process are reclaimed here); an ill-shaped ARN can't
+  // have its file cleared — swallowed.
+  const stopTaskAndDropToken = async (task: string, reason: string): Promise<boolean> => {
+    const ok = await ecs.send(new ecsMod.StopTaskCommand({ cluster, task, reason })).then(
+      () => true,
+      () => false, // 停失败的不计数，照 daytona。 / Failed stops don't count, as in daytona.
+    );
+    try {
+      removeEcsToken(taskIdOf(task), stateEnv);
+    } catch {
+      // 形状不对的 ARN 清不了文件，不影响回收。 / An ill-shaped ARN can't have its file cleared; the reclaim goes on.
+    }
+    return ok;
+  };
+
   provider.reapOrphans = async () => {
     let stopped = 0;
     const items = (await describeRunningTasks()).map((task) => ({ arn: task.taskArn ?? "", labels: labelsOf(task) }));
     for (const orphan of orphansOf(items, repo, RUN_ID)) {
-      await ecs.send(new ecsMod.StopTaskCommand({ cluster, task: orphan.arn, reason: "sandpipe: orphan reclaim" })).then(
-        () => stopped++,
-        () => undefined, // 停失败的不计数，照 daytona。 / Failed stops don't count, as in daytona.
-      );
-      // 停完就清这个任务的令牌文件（#553，不论停成败）：控制进程崩溃后留下的文件就靠这里回收（只回收本仓库的任务）。
-      // The token file is cleared once the task is stopped (#553, whether the stop worked or not): files left by a crashed
-      // control process are reclaimed here (this repository's tasks only).
-      try {
-        removeEcsToken(taskIdOf(orphan.arn), stateEnv);
-      } catch {
-        // 形状不对的 ARN 清不了文件，不影响回收。 / An ill-shaped ARN can't have its file cleared; the reclaim goes on.
-      }
+      if (await stopTaskAndDropToken(orphan.arn, "sandpipe: orphan reclaim")) stopped++;
     }
     return stopped;
+  };
+
+  // 退出收尾（#570）：控制进程收到 SIGINT / SIGTERM 时由 main 的 beforeExit 调用（本模块不自己注册信号——会绕过 onInterrupt
+  // 的退出桩，await 跑不完）。停掉本次运行在本仓库的任务：live（创建中、还没交还给调用方的也在内）并上按标签筛出的 RUNNING
+  // 任务（ListTasks 可能还看不到刚建的任务，所以取并集；列任务失败时仍停 live 里的），并行逐个 StopTask——与 exited 通知共用
+  // onInterrupt 的 10 秒封顶，串行发会把收尾挤掉。过滤不能用 orphansOf：那个取的是「其他运行」的任务。
+  // The exit cleanup (#570): called from main's beforeExit when the control process gets SIGINT / SIGTERM (this module
+  // registers no signal of its own — that would bypass onInterrupt's exit stub and the await would never finish). It
+  // stops this run's tasks in this repository: live (in-creation, not-yet-handed-over ones included) unioned with the
+  // label-filtered RUNNING tasks (ListTasks may not see a just-created task yet, hence the union; a failed listing still
+  // stops the live ones), one StopTask each, in parallel — the cleanup shares onInterrupt's 10 s cap with the exited
+  // notification, and serializing would crowd it out. Not orphansOf as the filter: that one picks *other* runs' tasks.
+  provider.stopRunTasks = async () => {
+    shuttingDown = true;
+    const targets = new Set(live);
+    try {
+      for (const task of await describeRunningTasks()) {
+        const labels = labelsOf(task);
+        if (task.taskArn && labels["sandpipe.repo"] === repo && labels["sandpipe.run"] === RUN_ID) targets.add(task.taskArn);
+      }
+    } catch (e) {
+      // 列任务失败只告警：live 里的照停，退出不能被一次列表失败卡住。 / A failed listing only warns: the live ones
+      // still stop — the exit must not hang on one failed list.
+      console.warn(
+        t(
+          `  ⚠ 退出收尾列任务失败，只停本次运行新建的（${String(e).split("\n")[0]}）`,
+          `  ⚠ listing tasks for the exit cleanup failed; stopping only this run's newly created ones (${String(e).split("\n")[0]})`,
+        ),
+      );
+    }
+    await Promise.all(
+      [...targets].map(async (task) => {
+        // 单个失败只告警，不影响其余任务的收尾。 / One failure only warns; the rest of the cleanup goes on.
+        if (!(await stopTaskAndDropToken(task, "sandpipe: control process exit"))) {
+          console.warn(t(`  ⚠ 退出收尾停任务 ${task} 失败`, `  ⚠ stopping task ${task} for the exit cleanup failed`));
+        }
+      }),
+    );
   };
 
   // `sandpipe preview` 在 ECS 下按票号反查任务（#546，E3a-4，#500 决定 3A、4）：sandpipe.repo 是本仓库且 sandpipe.issue

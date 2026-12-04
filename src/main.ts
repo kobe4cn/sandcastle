@@ -4531,10 +4531,25 @@ onInterrupt(
   },
   // Ctrl-C / SIGTERM 退出前发一条 exited（#398）：onInterrupt 里先 await 它再退出（capWait 封顶 10 秒、第二次
   // 信号不等），原因写明信号和退出时还在进行中的票。notifier 从不 reject，重试一次最坏约 25 秒，靠封顶兜住。
+  // #570 起 ECS 工厂带 stopRunTasks（鸭子读，别的 sandbox 没有）：退出前停掉本次运行在本仓库的任务，防孤儿
+  // 任务一直计费；与通知并行（共用同一封顶，不串行在通知之后），失败只告警不挡退出。
   // Before exiting on Ctrl-C / SIGTERM one exited goes out (#398): onInterrupt awaits it first (capped at 10 s by
   // capWait, a second signal doesn't wait), the reason naming the signal and the tickets still in progress. The
-  // notifier never rejects, but one retry can take ~25 s at worst — the cap covers that.
-  (signal, inProgress) => notifier({ event: "exited", reason: M.notifyExitedSignal(signal, inProgress) }),
+  // notifier never rejects, but one retry can take ~25 s at worst — the cap covers that. Since #570 the ECS factory
+  // carries stopRunTasks (duck-read; other sandboxes have none): before exit it stops this run's tasks in this repo,
+  // so an orphaned task stops billing; it runs in parallel with the notification (sharing the same cap, never
+  // serialized after it), and a failure only warns — it never blocks the exit.
+  (signal, inProgress) => {
+    const stopRunTasks = (project.sandbox as { stopRunTasks?: () => Promise<void> }).stopRunTasks;
+    return Promise.all([
+      notifier({ event: "exited", reason: M.notifyExitedSignal(signal, inProgress) }),
+      typeof stopRunTasks === "function"
+        ? stopRunTasks().catch((e: unknown) =>
+            console.warn(t("  ⚠ 停止本次运行的 ECS 任务失败：", "  ⚠ Failed to stop this run's ECS tasks: ") + errorLine(e)),
+          )
+        : undefined,
+    ]).then(() => undefined);
+  },
 );
 // 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的票」），
 // 再删掉本仓库上次运行留下的容器（主进程被 SIGKILL、运行中途 podman 挂掉时库来不及删）。持有运行锁，这时本仓库的容器全是孤儿；别的仓库的不碰。
