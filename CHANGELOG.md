@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ECS 沙箱：任务里给 agent 会话注入 `GH_REPO`，prep 的 `gh` 能定位到本仓库（#573）：沙箱里的仓库由 syncIn 从 bundle clone 进来，origin 不是 GitHub 地址，`gh issue view` / `gh api` 报「none of the git remotes … point to a known GitHub host」，prep agent 拒绝猜仓库、票拿不到 prep 结果。`src/main.ts` 启动时用宿主机 gh 解析一次 `nameWithOwner` / `url`（只在配了 agentApp 或 ECS + GitHub forge 时调用，本地 Podman 不多一次 gh），`sandboxFor` 的容器级 env 多注入 `GH_REPO`（url 主机不是 github.com 的企业版再加 `GH_HOST`，`src/models.ts` 新增纯函数 `ghRepoEnv`），prep 的沙箱改走 `sandboxFor({})` 一并拿到；不改 origin、不影响 syncOut / checkpoint 的 bundle 流程，Podman 沙箱行为不变（closes #573）。
+
 ## 1.1.0
 
 - 1.1：ECS 沙箱（epic #494）完成并经真实 AWS 验收（Fargate、internal 模式、VPC 端点、服务辅助容器、预览、checkpoint、退出停任务与空闲兜底）。已知问题：ECS 任务里 origin 是 bundle，prep 阶段的 `gh` 找不到仓库（#573，下个补丁版修）。
