@@ -104,6 +104,7 @@ When the project has Playwright e2e (onboard detects a `playwright.config.{ts,js
 | `language` | `"zh"` | Language for issues, PRs and comments, `"zh"` or `"en"`: the script's fixed texts (PR bodies, comments, auto-opened tickets) and what the agent writes follow it, and the three acceptance-notes headings are checked in that language. The terminal output follows it too (set `SANDPIPE_LANG=zh\|en` to override; without a project config it follows `LANG`). Commit message language comes from the Commits section of PROJECT.md. onboard picks it from `--lang`, or else from the recent commit messages; with fewer than 5 commits, from the main language of the project docs (the PROJECT.md draft notes that it was inferred) |
 | `maxParallel` | 2 | How many tickets are implemented at once; the limit depends on the services the tests use and the machine load. Resource rule of thumb: by default each slot is estimated at 2 CPUs and 4 GiB of memory (#475 measured: one ticket of this repo peaks at about 3.8 CPUs and 0.5 GiB in its sandbox; a project whose tests saturate the machine when run in parallel can sustain 6 CPUs per sandbox, peaking at 6 GiB) — for such a project write the actual usage in `runPolicy.resources` and doctor estimates each slot from it; the gate queues on its own and runs one at a time, taking a slot of its own (`maxParallel + 1` in total); keep another 1 CPU and 2 GiB for the control process. On macOS this is the Podman VM's size — give it about `(maxParallel + 1) × 2 + 1` CPUs and `(maxParallel + 1) × 4 + 2` GiB of memory (`podman machine set --cpus N --memory M`, where M is in MiB, i.e. GiB × 1024). With several controllers (ADR 0014) or other projects on the same machine, count `maxParallel` over all the slots together. `sandpipe doctor`'s "Machine resources" check suggests a value from the machine's configuration |
 | `remote` / `baseBranch` | `origin` / `main` | |
+| `branches` | `[]` | Target-branch rules mapping tickets to integration branches, see the Target branch section |
 | `forge` | `githubForge()` | The forge that talks to the hosting platform. When the remote is GitLab, onboard generates `gitlabForge()`: the token in `.env` is `GITLAB_TOKEN` — a personal or project access token with the `api` scope and at least Developer access to the project. It must be another user's token or a project access token, not the same account as the host `glab` (doctor checks this); also set `agentLogin` to that token's username |
 | `agentApp` | none | The GitHub App the sandboxed agent acts as, replacing `.env`'s `GH_TOKEN`: `{ appId, installationId, privateKeyPath, botLogin }` — a missing or wrongly typed field is a config error; `privateKeyPath` is a host path (a leading `~` expands to the home directory). When set, the host signs an installation token scoped to this repository with the App's private key and hands a fresh one to every agent session (Claude and third-party profiles alike) over stdin, ahead of the prompt: neither the private key nor the minted token ever enters the container, and `GH_TOKEN` is blanked in the container env, so a stale value left in `.env` can't reach a session. Unset, nothing changes: `.env`'s `GH_TOKEN` keeps being used as before |
 | `agentLogin` | `agentApp.botLogin` | The agent's login on the forge, always lowercased: taken from `agentApp.botLogin` when unset; on GitLab, where there is no App, configure it on its own. doctor warns and hands over the value to fill in when it's unset or doesn't match the token's login |
@@ -135,6 +136,27 @@ When the project has Playwright e2e (onboard detects a `playwright.config.{ts,js
 | `trustedAuthors` | `[]` | Extra logins whose tickets count as trusted, e.g. bot accounts not installed as a GitHub App. A ticket's author is trusted when it's a bot, is in this list, or has admin / write permission on the repo (maintain counts as write) — the agent identity (`agentLogin`) is the exception: never trusted, even as a bot. Tickets from untrusted authors without `sandcastle:trusted` aren't prepped or started: they get `needs-triage` and one comment. Comment markers (review passed, reprep, limit wait) honour only the host identity (the login running the pipeline); agent decisions additionally the `agentLogin`; a PR's `/sandcastle` or Request changes counts only from trusted authors (the agent identity doesn't). Agents in the sandbox only read comments whose `author_association` is OWNER / MEMBER / COLLABORATOR or from bots; this list doesn't apply there |
 | `beforeSchedule()` | none | Maintenance run on the host at the start of every scheduling pass |
 | `texts` | generic | Bodies of auto-opened tickets and inline prompts |
+
+## Target branch
+
+Not every ticket should merge straight into `baseBranch`: a batch of changes can gather on an integration branch first and reach `baseBranch` later through a human-reviewed PR. A ticket's target branch resolves in this order (ADR 0016):
+
+1. a `branch:<name>` label on the ticket — everything after the first colon is the value; it must be a legal branch name (`git check-ref-format --branch` rules), and several `branch:` labels on one ticket are a hard error (the pipeline refuses to guess; a value equal to `baseBranch` is fine and used as-is);
+2. the `branches` rules of this config, in array order — the first matching rule wins:
+
+```ts
+branches: [
+  { assignee: "alice", branch: "feat/alice" },              // by assignee, case-insensitive
+  { label: "ui", branch: "feat/ui" },                       // by label
+  { assignee: "bob", label: "api", branch: "feat/bob-api" }, // both written: both must match (AND)
+],
+```
+
+3. otherwise `baseBranch` — exactly the behavior with nothing configured.
+
+A rule with neither `assignee` nor `label` matches no ticket at all, so config validation rejects it, along with a rule whose `branch` is not a legal branch name and a rule whose `branch` equals `baseBranch` (tickets meant for `baseBranch` need no rule). Wanting "either one" is expressed as two rules.
+
+The resolution is defined and validated as of this change; merging into the resolved target branch (and the `sandpipe promote` step that opens the human-reviewed PR from an integration branch) arrives with the remaining tickets of #581 — until then, tickets keep merging into `baseBranch` exactly as before.
 
 ## Running as a service
 

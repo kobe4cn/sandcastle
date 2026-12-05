@@ -1,0 +1,84 @@
+// 票的目标分支解析（#582、ADR 0016，epic #581）：一张票做完后合进哪个分支。优先级从高到低——票上的
+// `branch:<分支名>` 标签、配置 branches 规则（按 assignee 或 label 匹配，按数组顺序第一条命中生效）、
+// 最后回落 baseBranch。本模块只回答「目标分支是什么」，不改执行行为；接线（建分支、按目标分支合并）在后续子票。
+// 只做纯函数：不调 git（resolveProject 是同步函数、测试里也没有 git），分支名合法性用 isValidBranchName 纯 JS 实现。
+// The target branch of a ticket (#582, ADR 0016, epic #581): which branch a finished ticket merges into. Priority from
+// high to low — the ticket's `branch:<name>` label, the configured branches rules (matching on assignee or label, first
+// hit in array order wins), then the baseBranch fallback. This module only answers "what is the target branch"; the
+// wiring (creating branches, merging onto the target) lives in later tickets. Pure functions only: no git calls
+// (resolveProject is synchronous and tests have no git either) — branch-name legality is a pure-JS isValidBranchName.
+import type { ForgeIssue } from "./forge.ts";
+import { t } from "./term.ts";
+
+/**
+ * 一条目标分支规则（#582、ADR 0016）：assignee 与 label 都写时两者都要满足（「且」，照 scope 的语义，
+ * ADR 0014；要「或」就拆成两条规则），branch 是命中的票要合进的分支。配置校验（resolveBranches）拦下
+ * 既没写 assignee 也没写 label、branch 不合法或等于 baseBranch 的规则。
+ * One target-branch rule (#582, ADR 0016): when both assignee and label are written, both must match (AND, following
+ * the scope semantics, ADR 0014; write two rules for OR); branch is where a matching ticket merges. Config validation
+ * (resolveBranches) rejects a rule with neither assignee nor label, an illegal branch, or a branch equal to baseBranch.
+ */
+export type BranchRule = { assignee?: string; label?: string; branch: string };
+
+/**
+ * 分支名是否合法（`git check-ref-format --branch` 的规则，纯 JS 实现，不调 git）：空串、以 `-` 开头、等于 `@`、
+ * 含 `..` / `@{` / `//` / 空白 / 控制字符 / `~^:?*[\` 任一字符、以 `/` 或 `.` 结尾、任一段（按 `/` 切）以 `.` 开头
+ * 或以 `.lock` 结尾都不合法。
+ * Whether a branch name is legal (the rules of `git check-ref-format --branch`, implemented in pure JS without git):
+ * the empty string, a leading `-`, exactly `@`, any of `..` / `@{` / `//` / whitespace / control characters / one of the
+ * characters `~^:?*[\`, a trailing `/` or `.`, and any segment (split on `/`) starting with `.` or ending with `.lock`
+ * are all illegal.
+ */
+export function isValidBranchName(name: string): boolean {
+  if (name === "" || name.startsWith("-") || name === "@") return false;
+  if (/(?:\.\.|@\{|\/\/)/.test(name)) return false;
+  if (/[\s\u0000-\u001f\u007f~^:?*[\\]/.test(name)) return false;
+  if (name.endsWith("/") || name.endsWith(".")) return false;
+  return name.split("/").every((segment) => !segment.startsWith(".") && !segment.endsWith(".lock"));
+}
+
+/**
+ * 解析一张票的目标分支（#582、ADR 0016）：先看 `branch:<分支名>` 标签——只按第一个冒号切（`branch:` 后面的
+ * 整个都是值，照 parseScope 的语义），票上有多个 `branch:` 标签就抛错、不猜，标签里的分支名不合法也抛错；
+ * 值等于 baseBranch 时直接返回（显式写「合到 main」不是错误）。再按规则顺序匹配，第一条命中的生效：规则
+ * 同时写了 assignee 和 label 时两者都要满足，assignee 比对不分大小写（照 inScope）。都没有时回落 baseBranch。
+ * Resolve a ticket's target branch (#582, ADR 0016): the `branch:<name>` label first — split on the first colon only
+ * (everything after `branch:` is the value, parseScope's semantics); several `branch:` labels on one ticket throw
+ * instead of guessing, and an illegal branch name in the label throws too; a value equal to baseBranch returns as-is
+ * (an explicit "merge to main" isn't an error). Then the rules in order, first hit wins: a rule with both assignee and
+ * label requires both, assignees comparing case-insensitively (like inScope). Otherwise the baseBranch fallback.
+ */
+export function resolveTargetBranch(
+  issue: Pick<ForgeIssue, "labels" | "assignees">,
+  rules: readonly BranchRule[],
+  baseBranch: string,
+): string {
+  const tagged = issue.labels.filter((label) => label.startsWith("branch:")).map((label) => label.slice("branch:".length).trim());
+  if (tagged.length > 1) {
+    throw new Error(
+      t(
+        `票上有多个 branch: 标签（${tagged.join("、")}），目标分支没法确定；只留一个`,
+        `the ticket carries several branch: labels (${tagged.join(", ")}); the target branch is undecided — keep exactly one`,
+      ),
+    );
+  }
+  if (tagged.length === 1) {
+    const name = tagged[0];
+    if (!isValidBranchName(name)) {
+      throw new Error(
+        t(
+          `branch: 标签里的「${name}」不是合法的分支名（git check-ref-format 的规则）`,
+          `"${name}" in a branch: label is not a legal branch name (git check-ref-format rules)`,
+        ),
+      );
+    }
+    return name;
+  }
+  const assignees = issue.assignees ?? [];
+  for (const rule of rules) {
+    const assigneeOk = rule.assignee === undefined || assignees.some((login) => login.toLowerCase() === rule.assignee!.toLowerCase());
+    const labelOk = rule.label === undefined || issue.labels.includes(rule.label);
+    if (assigneeOk && labelOk) return rule.branch;
+  }
+  return baseBranch;
+}

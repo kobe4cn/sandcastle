@@ -29,7 +29,12 @@ import { resolvePreview, type PreviewConfig } from "./sandbox/preview.ts";
 import { hasDeclaredServices, serviceNetwork } from "./sandbox/services.ts";
 import { resolveRunPolicy, type ResolvedRunPolicy, type RunPolicy } from "./sandbox/policy.ts";
 import { resolveServices, type ResolvedServices, type ServicesConfig } from "./services.ts";
+import { isValidBranchName, type BranchRule } from "./target-branch.ts";
 import { t } from "./term.ts";
+
+// BranchRule 定义在 target-branch.ts（那边还要用它做匹配），这里复导出给 sandcastle.config.ts 的公开接口。
+// BranchRule is defined in target-branch.ts (which also matches on it); re-exported here for the public sandcastle.config.ts API.
+export type { BranchRule };
 
 export const CONFIG_FILE = "sandcastle.config.ts";
 
@@ -139,6 +144,16 @@ export interface ProjectProfile {
   forge?: Forge;
   remote?: string;
   baseBranch?: string;
+  /**
+   * 目标分支规则（#582、ADR 0016）：按 assignee 或 label 把票映射到集成分支，按数组顺序第一条命中的生效，
+   * 都不命中回落 baseBranch（行为与不配时完全一样）。一条规则里 assignee 与 label 都写时两者都要满足。
+   * 票上的 `branch:<分支名>` 标签优先于这里（src/target-branch.ts 的 resolveTargetBranch）。
+   * Target-branch rules (#582, ADR 0016): map tickets to integration branches by assignee or label; the first hit in
+   * array order wins, and with no hit the baseBranch fallback applies (exactly the behavior when unset). A rule with
+   * both assignee and label requires both. A ticket's `branch:<name>` label takes precedence over these
+   * (resolveTargetBranch in src/target-branch.ts).
+   */
+  branches?: BranchRule[];
   mergeMethod?: MergeMethod;
   /**
    * reviewer 给 merge、门槛也过了时是否自动合并。默认 true；关掉时照样跑完全程，只是留 PR 等人合并
@@ -444,7 +459,7 @@ export const defineProject = (profile: ProjectProfile): ProjectProfile => profil
 export type Project = Required<
   Pick<
     ProjectProfile,
-    | "forge" | "remote" | "baseBranch" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
+    | "forge" | "remote" | "baseBranch" | "branches" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
     | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "contextBudget" | "mainCheckEvery"
     | "install" | "appendOnlyFiles"
   >
@@ -541,6 +556,44 @@ function resolveArtifacts(raw: ProjectProfile["artifacts"]): Project["artifacts"
   if (s3.prefix !== undefined && typeof s3.prefix !== "string") bad(t(`${at}.prefix 要是字符串（桶内前缀，可选）`, `${at}.prefix must be a string (an in-bucket prefix; optional)`));
   if (s3.region !== undefined && typeof s3.region !== "string") bad(t(`${at}.region 要是字符串（桶所在区域，可选）`, `${at}.region must be a string (the bucket's region; optional)`));
   return { s3 };
+}
+
+/**
+ * 校验并带出 branches（#582、ADR 0016）：不配等于空数组（所有票照旧合到 baseBranch）；配了时每条规则
+ * 校验三件事——branch 是合法分支名（isValidBranchName，git check-ref-format 的规则）、至少写了 assignee 或
+ * label 之一（两个都不写的规则匹配不了任何票，多半是漏写了）、branch 不等于填过默认值的 baseBranch
+ * （要合回 baseBranch 的票不用写规则）。错误信息带字段路径（branches[i].branch 等）。
+ * Validates and carries branches (#582, ADR 0016): unset means an empty array (every ticket still merges into
+ * baseBranch); when set, each rule is checked for three things — branch is a legal branch name (isValidBranchName,
+ * git check-ref-format rules), at least one of assignee / label is written (a rule with neither can never match a
+ * ticket — most likely a omission), and branch doesn't equal the default-filled baseBranch (tickets meant for
+ * baseBranch need no rule). Field paths go into the error messages (branches[i].branch etc.).
+ */
+function resolveBranches(raw: ProjectProfile["branches"], baseBranch: string): BranchRule[] {
+  if (raw === undefined) return [];
+  const bad = (message: string): never => {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
+  };
+  if (!Array.isArray(raw)) bad(t("branches 要是数组（目标分支规则，按顺序匹配）", "branches must be an array (target-branch rules, matched in order)"));
+  raw.forEach((rule, i) => {
+    const at = `branches[${i}]`;
+    if (typeof rule !== "object" || rule === null || Array.isArray(rule)) bad(t(`${at} 要是对象`, `${at} must be an object`));
+    if (typeof rule.branch !== "string" || rule.branch === "") bad(t(`${at}.branch 要是非空字符串（命中的票合进的分支）`, `${at}.branch must be a non-empty string (the branch matching tickets merge into)`));
+    if (!isValidBranchName(rule.branch)) bad(t(`${at}.branch（${rule.branch}）不是合法的分支名（git check-ref-format 的规则）`, `${at}.branch (${rule.branch}) is not a legal branch name (git check-ref-format rules)`));
+    if (rule.assignee === undefined && rule.label === undefined) {
+      bad(t(`${at} 既没写 assignee 也没写 label，匹配不了任何票`, `${at} has neither assignee nor label, so it can never match a ticket`));
+    }
+    if (rule.assignee !== undefined && (typeof rule.assignee !== "string" || rule.assignee === "")) {
+      bad(t(`${at}.assignee 要是非空字符串（登录名，比对不分大小写）`, `${at}.assignee must be a non-empty string (a login; compared case-insensitively)`));
+    }
+    if (rule.label !== undefined && (typeof rule.label !== "string" || rule.label === "")) {
+      bad(t(`${at}.label 要是非空字符串（标签名）`, `${at}.label must be a non-empty string (a label name)`));
+    }
+    if (rule.branch === baseBranch) {
+      bad(t(`${at}.branch（${rule.branch}）等于 baseBranch；要合回 baseBranch 的票不用写规则`, `${at}.branch (${rule.branch}) equals baseBranch; tickets meant for baseBranch need no rule`));
+    }
+  });
+  return raw;
 }
 
 /**
@@ -667,6 +720,7 @@ export function resolveProject(p: ProjectProfile): Project {
     forge: p.forge ?? githubForge(),
     remote: p.remote ?? "origin",
     baseBranch: p.baseBranch ?? "main",
+    branches: resolveBranches(p.branches, p.baseBranch ?? "main"),
     mergeMethod: p.mergeMethod ?? "rebase",
     autoMerge: p.autoMerge ?? true,
     mergeRequires: { checks: "all", timeoutMinutes: 30, ...p.mergeRequires },

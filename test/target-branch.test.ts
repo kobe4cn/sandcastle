@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { isValidBranchName, resolveTargetBranch, type BranchRule } from "../src/target-branch.ts";
+
+describe("isValidBranchName", () => {
+  // git check-ref-format --branch 的规则表：合法名 / 非法名各一组。
+  // The rule table of git check-ref-format --branch: legal names / illegal names.
+  const legal = [
+    "main",
+    "develop",
+    "feat/login",
+    "release-1.2",
+    "sandcastle/issue-582",
+    "a/b/c",
+    "v1.0",
+    "集成分支",
+    "user@host",
+    "trailing/dot.mid",
+  ];
+  const illegal = [
+    ["空串", ""],
+    ["以 - 开头", "-main"],
+    ["等于 @", "@"],
+    ["含 ..", "a..b"],
+    ["含 @{", "a@{b"],
+    ["含 //", "a//b"],
+    ["含空格", "a b"],
+    ["含制表符", "a\tb"],
+    ["含 ~", "a~b"],
+    ["含 ^", "a^b"],
+    ["含 :", "a:b"],
+    ["含 ?", "a?b"],
+    ["含 *", "a*b"],
+    ["含 [", "a[b"],
+    ["含反斜杠", "a\\b"],
+    ["以 / 结尾", "feat/"],
+    ["以 . 结尾", "feat."],
+    ["首段以 . 开头", ".hidden"],
+    ["中段以 . 开头", "a/.b"],
+    ["段以 .lock 结尾", "foo.lock"],
+    ["中段以 .lock 结尾", "a/b.lock/c"],
+  ] as [string, string][];
+
+  it.each(legal.map((name) => [name, name] as [string, string]))("%s 合法", (name) => {
+    expect(isValidBranchName(name)).toBe(true);
+  });
+  it.each(illegal)("%s 非法", (_name, bad) => {
+    expect(isValidBranchName(bad)).toBe(false);
+  });
+});
+
+describe("resolveTargetBranch", () => {
+  const rules: BranchRule[] = [
+    { assignee: "alice", branch: "feat/alice" },
+    { label: "ui", branch: "feat/ui" },
+    { assignee: "Bob", label: "backend", branch: "feat/bob-backend" },
+  ];
+  const issue = (labels: string[], assignees?: string[]) => ({ labels, assignees });
+
+  it("票上有 branch: 标签时优先于规则和 baseBranch", () => {
+    expect(resolveTargetBranch(issue(["branch:feat/v2", "ui"], ["alice"]), rules, "main")).toBe("feat/v2");
+  });
+
+  it("branch: 标签只按第一个冒号切（分支名里可以再有冒号以外的字符段）", () => {
+    // parseScope 的同款语义：`branch:` 后面整个都是值，这里值里再带冒号属于非法分支名（含 :），另行用例覆盖；
+    // 本用例确认切分不取第二个冒号——值 `feat/v2` 不受后面影响。
+    expect(resolveTargetBranch(issue(["branch:feat/v2"]), rules, "main")).toBe("feat/v2");
+  });
+
+  it("branch: 标签的值等于 baseBranch 时直接返回，不报错", () => {
+    expect(resolveTargetBranch(issue(["branch:main"]), rules, "main")).toBe("main");
+  });
+
+  it("branch: 标签的值是不合法分支名时报错", () => {
+    expect(() => resolveTargetBranch(issue(["branch:a..b"]), rules, "main")).toThrow();
+    expect(() => resolveTargetBranch(issue(["branch:"]), rules, "main")).toThrow();
+  });
+
+  it("票上有多个 branch: 标签时报错，不猜", () => {
+    expect(() => resolveTargetBranch(issue(["branch:feat/a", "branch:feat/b"]), rules, "main")).toThrow();
+  });
+
+  it("按 assignee 匹配规则", () => {
+    expect(resolveTargetBranch(issue([], ["alice"]), rules, "main")).toBe("feat/alice");
+  });
+
+  it("assignee 比对不分大小写", () => {
+    expect(resolveTargetBranch(issue([], ["ALICE"]), rules, "main")).toBe("feat/alice");
+  });
+
+  it("没指派人的票不匹配 assignee 规则，回落 baseBranch", () => {
+    expect(resolveTargetBranch(issue([], []), rules, "main")).toBe("main");
+    expect(resolveTargetBranch(issue([]), rules, "main")).toBe("main");
+  });
+
+  it("指派了别人时不匹配该 assignee 规则", () => {
+    expect(resolveTargetBranch(issue([], ["carol"]), rules, "main")).toBe("main");
+  });
+
+  it("按 label 匹配规则", () => {
+    expect(resolveTargetBranch(issue(["ui"], ["carol"]), rules, "main")).toBe("feat/ui");
+  });
+
+  it("规则按顺序匹配，第一条命中的生效", () => {
+    const both: BranchRule[] = [
+      { label: "ui", branch: "feat/first" },
+      { assignee: "alice", branch: "feat/second" },
+    ];
+    expect(resolveTargetBranch(issue(["ui"], ["alice"]), both, "main")).toBe("feat/first");
+    expect(resolveTargetBranch(issue(["ui"], ["carol"]), both, "main")).toBe("feat/first");
+    expect(resolveTargetBranch(issue([], ["alice"]), both, "main")).toBe("feat/second");
+  });
+
+  it("规则同时写了 assignee 和 label 时两者都要满足（且，decided 评论）", () => {
+    expect(resolveTargetBranch(issue(["backend"], ["bob"]), rules, "main")).toBe("feat/bob-backend");
+    expect(resolveTargetBranch(issue(["backend"], ["carol"]), rules, "main")).toBe("main");
+    expect(resolveTargetBranch(issue(["ui"], ["bob"]), rules, "main")).toBe("feat/ui");
+  });
+
+  it("没有规则、票上也没有 branch: 标签时回落 baseBranch", () => {
+    expect(resolveTargetBranch(issue([], ["alice"]), [], "develop")).toBe("develop");
+  });
+});
