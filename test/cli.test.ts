@@ -93,9 +93,9 @@ describe("只读运维命令", () => {
 
   it("--help 中英两份都列出 status / runs / inspect / report / cancel / retry / resume / gc（验收标准 3）", () => {
     const en = runCli(["--help"]);
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report", "sandpipe cancel <delivery id>", "sandpipe retry <delivery id>", "sandpipe resume <delivery id>", "sandpipe gc [--dry-run]"]) expect(en.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect", "sandpipe report", "sandpipe cancel <delivery id>", "sandpipe retry <delivery id>", "sandpipe resume <delivery id>", "sandpipe gc [--dry-run]", "sandpipe promote <branch>"]) expect(en.stdout).toContain(cmd);
     const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
-    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]", "sandpipe cancel <交付 ID>", "sandpipe retry <交付 ID>", "sandpipe resume <交付 ID>", "sandpipe gc [--dry-run]"]) expect(zh.stdout).toContain(cmd);
+    for (const cmd of ["sandpipe status", "sandpipe runs", "sandpipe inspect <交付 ID>", "sandpipe report [<票号>]", "sandpipe cancel <交付 ID>", "sandpipe retry <交付 ID>", "sandpipe resume <交付 ID>", "sandpipe gc [--dry-run]", "sandpipe promote <分支>"]) expect(zh.stdout).toContain(cmd);
     expect(zh.stdout).toContain("只读汇总");
   }, 30_000);
 

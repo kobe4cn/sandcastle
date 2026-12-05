@@ -74,6 +74,15 @@
 - [ ] `.sandcastle/sandcastle.config.ts` 里配置 `sandbox: await ecsSandbox({ stack: "<栈名>" })`（[项目配置](ecs-sandbox.zh-CN.md#项目配置)）
 - [ ] `sandpipe doctor` 的「ECS 沙箱」检查组全绿（[运行与验证](ecs-sandbox.zh-CN.md#运行与验证)）
 
+## 多人协作：集成分支
+
+一批改动要先聚在集成分支上一起验证、再由人合进 `baseBranch` 上线时：
+
+- [ ] 给票指目标分支：票上打 `branch:<分支名>` 标签，或配置里写 `branches` 规则（见 [config 的「目标分支」](config.zh-CN.md#目标分支)）
+- [ ] `sandpipe run` 照常跑：票合进集成分支后 Sandcastle 关票并留言「已合并到 `<分支>`（PR #n），上线需 `sandpipe promote <分支>`」
+- [ ] 要上线时跑 `sandpipe promote <分支>`：为集成分支对 `baseBranch` 开 PR（只开不合并），正文列出合入的票与提交数
+- [ ] 人审核 promote 开的 PR 后手动合并——集成分支永远不自动合进 `baseBranch`
+
 ## 回退
 
 出问题时把 `autoMerge` 改回 `false`、`maxParallel` 改回 `1`，回到第 4、5 步。
