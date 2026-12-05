@@ -274,6 +274,15 @@ describe("delivery-state", () => {
     expect(readDeliveryState(dir, "258")).toEqual(state);
   });
 
+  // 目标分支（ADR 0016）：目标不是 base 时才写这个键（startDelivery 的约定），带的时候必须是字符串。
+  // The target branch (ADR 0016): the key is written only when the target isn't base (startDelivery's convention),
+  // and it must be a string when present.
+  it("targetBranch 记本票的目标分支（ADR 0016）：往返一致", () => {
+    const state: DeliveryState = { ...full(dir), targetBranch: "feature/x" };
+    saveDeliveryState(dir, state);
+    expect(readDeliveryState(dir, "258")).toEqual(state);
+  });
+
   it("readDeliveryState：文件不存在、JSON 损坏、缺字段、类型不对、票号对不上都返回 null", () => {
     expect(readDeliveryState(dir, "258")).toBeNull();
     const file = join(dir, ".sandcastle/logs/deliveries/258.json");
@@ -296,6 +305,7 @@ describe("delivery-state", () => {
       ["pr 缺 state", { ...full(dir), pr: { id: "312" } }],
       ["services 不是数组", { ...full(dir), services: "sp_a" }],
       ["services 里不是字符串", { ...full(dir), services: [1] }],
+      ["targetBranch 不是字符串", { ...full(dir), targetBranch: 1 }],
       ["不是对象", "258-1"],
       ["票号对不上", { ...full(dir), issue: "259" }],
     ];

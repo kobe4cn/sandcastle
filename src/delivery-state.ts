@@ -74,6 +74,14 @@ export type DeliveryState = {
    */
   services?: string[];
   /**
+   * 本票的目标分支（ADR 0016）：目标不是 base 时才写这个键（和 services 同一约定——目标是 base 就不写，状态文件
+   * 内容与以前一致），报告和「已合并」日志用它显示合并去向；只记录。
+   * / This ticket's target branch (ADR 0016): the key is written only when the target isn't base (same convention
+   * as services — a base target leaves the key out so the state file stays exactly as before); the report and the
+   * "merged" log use it to show where the ticket lands; recorded only.
+   */
+  targetBranch?: string;
+  /**
    * retry / resume 请求已被控制进程消费、还没开工（S10d，#281）：startDelivery 认领时沿用它的尝试号并去掉这个字段。
    * / A retry / resume request has been consumed by the control process but not started yet (S10d, #281): startDelivery
    * claims its attempt number and drops the field.
@@ -285,6 +293,7 @@ function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
   const pr = fields(s.pr);
   if (s.pr !== undefined && (pr === null || !isStr(pr.id) || !isStr(pr.state))) return false;
   if (s.services !== undefined && (!Array.isArray(s.services) || !s.services.every((x) => isStr(x)))) return false;
+  if (s.targetBranch !== undefined && !isStr(s.targetBranch)) return false;
   if (s.pending !== undefined && s.pending !== "retry" && s.pending !== "resume") return false;
   return true;
 }

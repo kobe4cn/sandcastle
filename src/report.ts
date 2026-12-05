@@ -168,7 +168,7 @@ function issueHtml(ctx: RenderCtx, i: IssueEntry): string {
     const s = i.state;
     const manifests = (s.artifacts ?? []).map((a) => anchor(ctx, a.manifestPath, a.manifestPath)).join("<br>");
     parts.push(
-      `<p class="state">${t("最近一次交付", "latest delivery")}: ${text(ctx, s.delivery)} · ${t("阶段", "phase")} ${text(ctx, s.phase)} · ${t("结果", "result")} ${text(ctx, s.phaseResult)} · ${t("尝试", "attempt")} ${s.attempt}/${s.attempts}${manifests === "" ? "" : `<br>${t("清单", "manifest")}: ${manifests}`}</p>`,
+      `<p class="state">${t("最近一次交付", "latest delivery")}: ${text(ctx, s.delivery)} · ${t("阶段", "phase")} ${text(ctx, s.phase)} · ${t("结果", "result")} ${text(ctx, s.phaseResult)} · ${t("尝试", "attempt")} ${s.attempt}/${s.attempts}${s.targetBranch === undefined ? "" : ` · ${t("目标分支", "target branch")} ${text(ctx, s.targetBranch)}`}${manifests === "" ? "" : `<br>${t("清单", "manifest")}: ${manifests}`}</p>`,
     );
   }
   if (i.events.length > 0) {

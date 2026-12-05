@@ -2281,6 +2281,10 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
     // This ticket's tenant names (S07c, ADR 0011): recorded only, so the delivery and attempt trace back to the tenants; without
     // tenants (no services declared) the key isn't written and the state file stays exactly as before.
     ...(services.length > 0 ? { services: [...services] } : {}),
+    // 目标分支（ADR 0016）：目标不是 base 时才写这个键（和 services 同一约定），报告与「已合并」日志用它显示合并去向。
+    // The target branch (ADR 0016): written only when the target isn't base (same convention as services), for the
+    // report and the "merged" log to show where the ticket lands.
+    ...(issue.target !== BASE_BRANCH ? { targetBranch: issue.target } : {}),
     // 资源（S10a，#278）：控制进程租约的快照——沙箱 provider、租约标识（host:pid:启动时间）和此刻（现取的租约）的心跳，
     // 重连与回收用（S08a 起只记录，不参与任何判定）。
     // Resources (S10a, #278): a snapshot of the control-process lease — the sandbox provider, the lease identity
@@ -3561,7 +3565,10 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   if (r === "left") return "left";
   await gitRemote(["push", REMOTE, "--delete", issue.branch]);
   trySh("git", ["branch", "-D", issue.branch]);
-  console.log(t(`  ✓ #${issue.id} 已合并（PR #${pr}）`, `  ✓ #${issue.id} merged (PR #${pr})`));
+  // 目标分支不是 base 时点出合并去向（ADR 0016）；目标是 base 保持原行不变。
+  // Point out where the ticket landed when the target isn't base (ADR 0016); a base target keeps the line as before.
+  const landed = issue.target !== BASE_BRANCH ? ` → ${issue.target}` : "";
+  console.log(t(`  ✓ #${issue.id} 已合并（PR #${pr}）${landed}`, `  ✓ #${issue.id} merged (PR #${pr})${landed}`));
   noteMerged(tier);
   // 合并成功就记进集合（#519）：`closes #n` 异步关票时 forge 列表有滞后，不记的话下一轮调度又把刚合并的票
   // 开工一次（白占一个空位、白跑一次 implement——票分支已删，会话只能落到「没有改动」）。记录不看 issueState
