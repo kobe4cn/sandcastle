@@ -50,9 +50,12 @@ export const attempt = <T>(fn: () => T): { ok: true; value: T } | { ok: false; o
 
 // 连远端的 git（fetch / push）偶尔撞上 SSH、DNS、网络抖动（2026-11-04 一次
 // `Permission denied (publickey)` 让 #390 落地失败、下次开头的 fetch 直接让进程崩了）。
+// 同一仓库里并发的 fetch 会抢同一个 ref 的锁，撞上的报错是暂时的（2026-12-05，调度开头的 fetch 因此让进程退出了）。
 // 这类错误等一会儿重试，最多等约半小时；被拒（non-fast-forward、lease 过期）之类的照常立即失败。
 // Remote git (fetch / push) occasionally hits SSH, DNS or network blips (on 2026-11-04 a
 // `Permission denied (publickey)` failed #390's landing, and the next pass's fetch crashed the process).
+// Concurrent fetches in the same repo race for the same ref's lock, and the errors they hit are transient
+// (on 2026-12-05 the fetch at the start of scheduling took the process down this way).
 // Such errors retry after a wait, up to about half an hour; rejections (non-fast-forward, stale lease) still fail immediately.
 export const REMOTE_TRANSIENT = new RegExp(
   [
@@ -60,6 +63,7 @@ export const REMOTE_TRANSIENT = new RegExp(
     "Connection (timed out|reset|refused|closed)", "Operation timed out", "Network is unreachable", "early EOF",
     "unexpected disconnect", "kex_exchange_identification", "ssh_exchange_identification", "unable to access",
     "RPC failed", "HTTP 5\\d\\d", "ETIMEDOUT", "ECONNRESET", "EAI_AGAIN", "TLS handshake timeout", TIMEOUT_TEXT,
+    "cannot lock ref", "unable to update local ref", "Unable to create '[^']*\\.lock': File exists",
   ].join("|"),
   "i",
 );

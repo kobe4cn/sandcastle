@@ -128,7 +128,8 @@ export type FlakyIssueContext = {
   summary: string;
 };
 
-export type MainBrokenContext = { sha: string; summary: string; commits: string };
+/** 兜底完整测试失败的目标分支（#603、ADR 0016）：只在非 baseBranch 时给，正文据此写「集成分支 `A`」。 / The target branch of the failed fallback full run (#603, ADR 0016): given only for a non-base branch, so the body can say "integration branch `A`". */
+export type MainBrokenContext = { sha: string; summary: string; commits: string; branch?: string };
 
 export type PromptContext = { issueId: string; branch: string; title: string; viewIssue: string };
 
@@ -154,6 +155,19 @@ export interface ProjectProfile {
    * (resolveTargetBranch in src/target-branch.ts).
    */
   branches?: BranchRule[];
+  /**
+   * 集成分支自动同步 baseBranch（#604、ADR 0016）：每轮调度把「有在做票」的集成分支用合并提交同步到最新
+   * `baseBranch`——无冲突就普通推送（不 force），有冲突只打警告、不推送（冲突开票在后续子票）。base 上有
+   * 开着的 main-broken 票时这一轮不同步，不把已知坏掉的 base 合并进集成分支。默认 `true`；设 `false` 时调度
+   * 不同步，集成分支与 `baseBranch` 的合并由人自己维护。
+   * Auto-sync integration branches with the baseBranch (#604, ADR 0016): every scheduling pass merges the latest
+   * `baseBranch` into the integration branches that have tickets in flight — a normal push (no force) when clean,
+   * a warning without pushing on conflict (conflict ticketing is a later child). While a main-broken ticket is open
+   * on the base, the pass skips syncing: a base known to be broken isn't merged into integration branches. Default
+   * `true`; when `false`, scheduling doesn't sync and keeping integration branches merged with `baseBranch` is up
+   * to a human.
+   */
+  syncBranches?: boolean;
   mergeMethod?: MergeMethod;
   /**
    * reviewer 给 merge、门槛也过了时是否自动合并。默认 true；关掉时照样跑完全程，只是留 PR 等人合并
@@ -427,6 +441,7 @@ export type Labels = {
   flaky: string;
   mainBroken: string;
   waitingMain: string;
+  syncConflict: string;
   readyForAgent: string;
   readyForHuman: string;
   needsTriage: string;
@@ -445,6 +460,7 @@ export const DEFAULT_LABELS: Labels = {
   flaky: "flaky", // 门槛里重跑才通过的测试文件，脚本自动开票 / Test files that only passed on a gate retry; the pipeline opens the ticket
   mainBroken: "sandcastle:main-broken", // main 上的兜底完整测试失败，脚本自动开票；调度和 prep 时排最前 / The fallback full test run on main failed; the pipeline opens the ticket, scheduled and prepped first
   waitingMain: "sandcastle:waiting-main", // 被 main-broken 挡住留 PR 的票；main 修好后自动 rebase 重跑门槛再合并（脚本自动建标签） / Tickets held as PRs by a main-broken ticket; auto-rebased and re-gated once main is fixed (created by the pipeline)
+  syncConflict: "sandcastle:sync-conflict", // 集成分支同步 baseBranch 冲突，脚本自动开票给人合并解决（脚本自动建标签） / Syncing an integration branch with the base hit a conflict; the pipeline opens a ticket for a human to resolve (created by the pipeline)
   readyForAgent: "ready-for-agent",
   readyForHuman: "ready-for-human",
   needsTriage: "needs-triage", // 票作者没有写权限，等有写权限的人确认（脚本自动建标签） / Ticket author lacks write access; waiting for a maintainer (created by the pipeline)
@@ -459,7 +475,7 @@ export const defineProject = (profile: ProjectProfile): ProjectProfile => profil
 export type Project = Required<
   Pick<
     ProjectProfile,
-    | "forge" | "remote" | "baseBranch" | "branches" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
+    | "forge" | "remote" | "baseBranch" | "branches" | "syncBranches" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
     | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "contextBudget" | "mainCheckEvery"
     | "install" | "appendOnlyFiles"
   >
@@ -721,6 +737,7 @@ export function resolveProject(p: ProjectProfile): Project {
     remote: p.remote ?? "origin",
     baseBranch: p.baseBranch ?? "main",
     branches: resolveBranches(p.branches, p.baseBranch ?? "main"),
+    syncBranches: p.syncBranches ?? true,
     mergeMethod: p.mergeMethod ?? "rebase",
     autoMerge: p.autoMerge ?? true,
     mergeRequires: { checks: "all", timeoutMinutes: 30, ...p.mergeRequires },
@@ -819,7 +836,7 @@ export function defaultTexts(lang: Language = "zh"): Project["texts"] {
     fixPrompt: (ctx) => withLanguage(ZH_PROMPTS.fixPrompt(ctx)),
     flakyIssueBody: ({ files, seen, env, prior, summary }) =>
       m.flakyIssueBody(m.list(files.map((f) => `\`${f}\``)), seen, env, prior, summary),
-    mainBrokenIssueBody: ({ sha, summary, commits }) => m.mainBrokenIssueBody(sha, summary, commits.slice(0, 4000)),
+    mainBrokenIssueBody: ({ sha, summary, commits, branch }) => m.mainBrokenIssueBody(sha, summary, commits.slice(0, 4000), branch),
   };
 }
 

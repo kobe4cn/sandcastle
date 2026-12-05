@@ -169,6 +169,11 @@ describe("resolveProject", () => {
     expect(resolveProject({ ...minimal, branches: rules }).branches).toEqual(rules);
   });
 
+  it("syncBranches 不写时是 true；显式写 false 时带出 false", () => {
+    expect(resolveProject(minimal).syncBranches).toBe(true);
+    expect(resolveProject({ ...minimal, syncBranches: false }).syncBranches).toBe(false);
+  });
+
   // 目标分支规则的三种错误配置（#582）：分支名不合法、既没 assignee 也没 label、branch 等于 baseBranch。
   // The three bad target-branch configs (#582): an illegal branch name, neither assignee nor label, branch equal to baseBranch.
   const badBranches: [string, Record<string, unknown>[], string][] = [
