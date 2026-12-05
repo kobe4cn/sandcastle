@@ -68,6 +68,38 @@ export function resetStaleBranch(branch: string, base: string, remote: string, r
 }
 
 /**
+ * 目标分支在远端不存在时从 base 建出来推上去（#592、ADR 0016）：票要合进集成分支时，工作分支从
+ * `<remote>/<target>` 切、PR 的 base 和 rebase 都对着它，开工前先在这里保证它在远端存在。
+ * `git ls-remote --heads <remote> <target>` 有输出说明已存在，不动（created:false）；没有就先 fetch base、
+ * 再 `git push <remote> <remote>/<base>:refs/heads/<target>` 建出来（created:true；fetch 让推上去的是最新
+ * base，不是宿主机记的旧跟踪 ref——push 本身也会更新本地的远端跟踪 ref）。任何 git 失败都不抛：返回
+ * created:false 和 warn（失败输出）交给调用方打日志，随后的建沙箱会按不存在的 base 失败、走原有失败路径
+ * （fail-closed）。
+ * Create the target branch from the base and push it when it's missing on the remote (#592, ADR 0016): a ticket
+ * merging into an integration branch is cut from `<remote>/<target>` and faces it as the PR base and rebase target,
+ * so this makes sure it exists remotely before work starts. Output from `git ls-remote --heads <remote> <target>`
+ * means it exists — untouched (created:false); otherwise fetch the base, then `git push <remote> <remote>/<base>:
+ * refs/heads/<target>` creates it (created:true; the fetch makes what goes up the latest base rather than the stale
+ * tracking ref the host remembers — the push also updates the local remote-tracking ref). Git failures never throw:
+ * they return created:false plus warn (the failure output) for the caller to log; the sandbox creation afterwards
+ * fails on the missing base and takes the existing failure path (fail-closed).
+ */
+export function ensureTargetBranch(
+  target: string,
+  base: string,
+  remote: string,
+  run: Run = trySh,
+): { created: boolean; warn?: string } {
+  const listed = run("git", ["ls-remote", "--heads", remote, target]);
+  if (!listed.ok) return { created: false, warn: listed.out };
+  if (listed.out.trim() !== "") return { created: false };
+  const fetched = run("git", ["fetch", remote, base]);
+  if (!fetched.ok) return { created: false, warn: fetched.out };
+  const pushed = run("git", ["push", remote, `${remote}/${base}:refs/heads/${target}`]);
+  return pushed.ok ? { created: true } : { created: false, warn: pushed.out };
+}
+
+/**
  * Spot 回收前 checkpoint 的提升结果（E4b，#516）：`adopted` 旁路 ref 只快进地进了票分支；`stale` checkpoint
  * 已在票分支历史里（比如上一次提升过、或 syncOut 重放已带上了这些提交）；`diverged` 两者分叉或快进失败，票
  * 分支不动；`none` 没有旁路 ref（或本地票分支不存在、git 判断不了），什么都没动。

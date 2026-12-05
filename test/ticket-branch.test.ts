@@ -1,18 +1,20 @@
 // 重新开工时旧票分支的重置（#414）：`resetStaleBranch` 只对相对 base 没有自己提交的分支动 `branch -f`，
 // 有提交的不动（交给 rebase 流程）、被 worktree 检出的不动（`branch -f` 会失败）。`adoptCheckpoint`（E4b，
-// #516）把 ECS 沙箱 Spot 回收前拉回的旁路 ref 只快进地提升进票分支。用真 git 和本地 bare 仓库，不连网络；
+// #516）把 ECS 沙箱 Spot 回收前拉回的旁路 ref 只快进地提升进票分支。`ensureTargetBranch`（#592、ADR 0016）
+// 在目标分支（集成分支）远端不存在时从 baseBranch 建出来推上去。用真 git 和本地 bare 仓库，不连网络；
 // `work` 扮演宿主机仓库（当前目录），`other` 用来让 main 前进。
 // Resetting a stale ticket branch on a rerun (#414): `resetStaleBranch` only force-moves a branch that has no
 // commits of its own past the base; one with commits is left alone (the rebase flow handles it), and one checked
 // out in a worktree too (`branch -f` would fail). `adoptCheckpoint` (E4b, #516) fast-forwards the sidecar ref
-// pulled back before an ECS Spot reclaim into the ticket branch. Uses real git and a local bare repo, no network;
-// `work` plays the host repository (the current directory), `other` moves main ahead.
+// pulled back before an ECS Spot reclaim into the ticket branch. `ensureTargetBranch` (#592, ADR 0016) creates
+// the target (integration) branch from the baseBranch and pushes it when it's missing remotely. Uses real git and
+// a local bare repo, no network; `work` plays the host repository (the current directory), `other` moves main ahead.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { adoptCheckpoint, resetStaleBranch } from "../src/ticket-branch.ts";
+import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch } from "../src/ticket-branch.ts";
 import { trySh } from "../src/shell.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -59,6 +61,56 @@ const oldBranch = () => {
   git(work, "branch", B, "origin/main");
   git(work, "push", "-q", "-u", "origin", B);
 };
+
+// ---- ensureTargetBranch（#592、ADR 0016）：目标分支在远端不存在时从 base 建出来推上去。 ----
+// ---- ensureTargetBranch (#592, ADR 0016): create the target branch from the base and push it when missing remotely. ----
+
+const T = "feat/team-a";
+/** 远端 bare 里 <branch> 的 sha，不存在时空串。 / The sha of <branch> inside the remote bare repo, empty when absent. */
+const remoteSha = (branch: string) => {
+  try {
+    return git(join(root, "remote.git"), "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).trim();
+  } catch {
+    return "";
+  }
+};
+
+describe("ensureTargetBranch", () => {
+  it("远端没有目标分支：从最新 base 创建并推送，不动本地（验收标准 2）", () => {
+    // main 在别的 clone 前进并推回、work 故意不 fetch：创建必须自己先 fetch base，推上去的才是最新 main，
+    // 不是宿主机记的旧 origin/main。
+    // main moves in the other clone and is pushed while work deliberately doesn't fetch: the creation must fetch
+    // the base itself, or what goes up is the stale origin/main the host remembers rather than the latest main.
+    commit(other, "m2");
+    git(other, "push", "-q", "origin", "main");
+    expect(ensureTargetBranch(T, "main", "origin")).toEqual({ created: true });
+    expect(remoteSha(T)).toBe(remoteSha("main"));
+    expect(remoteSha(T)).not.toBe(git(work, "rev-parse", "main").trim()); // 不是 work 本地的旧 main / not work's stale local main
+    expect(() => git(work, "rev-parse", "--verify", `refs/heads/${T}`)).toThrow(); // 本地不建分支 / no local branch is created
+  });
+
+  it("远端已有目标分支：不动，sha 不变（验收标准 2）", () => {
+    git(work, "checkout", "-qb", T, "origin/main");
+    commit(work, "t1");
+    git(work, "push", "-q", "origin", T);
+    git(work, "checkout", "-q", "main");
+    const before = remoteSha(T);
+    expect(ensureTargetBranch(T, "main", "origin")).toEqual({ created: false });
+    expect(remoteSha(T)).toBe(before);
+  });
+
+  it("git 命令失败时不抛错，返回 warn 交给调用方打日志", () => {
+    const fail = () => ({ ok: false as const, out: "boom" });
+    expect(ensureTargetBranch(T, "main", "origin", fail)).toEqual({ created: false, warn: "boom" });
+    expect(remoteSha(T)).toBe("");
+  });
+
+  it("推送被拒时不抛错：created:false 带 warn，远端没有建出分支", () => {
+    const failPush = (cmd: string, args: string[]) => (args[0] === "push" ? { ok: false as const, out: "push rejected" } : trySh(cmd, args));
+    expect(ensureTargetBranch(T, "main", "origin", failPush)).toEqual({ created: false, warn: "push rejected" });
+    expect(remoteSha(T)).toBe("");
+  });
+});
 
 describe("resetStaleBranch", () => {
   it("没有自己提交的旧分支：重置到最新 origin/main（验收标准 1）", () => {
