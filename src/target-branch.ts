@@ -21,20 +21,22 @@ import { t } from "./term.ts";
 export type BranchRule = { assignee?: string; label?: string; branch: string };
 
 /**
- * 分支名是否合法（`git check-ref-format --branch` 的规则，纯 JS 实现，不调 git）：空串、以 `-` 开头、等于 `@`、
- * 含 `..` / `@{` / `//` / 空白 / 控制字符 / `~^:?*[\` 任一字符、以 `/` 或 `.` 结尾、任一段（按 `/` 切）以 `.` 开头
- * 或以 `.lock` 结尾都不合法。
+ * 分支名是否合法（`git check-ref-format --branch` 的规则，纯 JS 实现，不调 git）：空串、以 `-` 开头、等于 `@`
+ * 或 `HEAD`、含 `..` / `@{` / 空白 / 控制字符 / `~^:?*[\` 任一字符、以 `.` 结尾、任一段（按 `/` 切）是空串
+ * （即以 `/` 开头或结尾、含 `//`）、以 `.` 开头或以 `.lock` 结尾都不合法。
  * Whether a branch name is legal (the rules of `git check-ref-format --branch`, implemented in pure JS without git):
- * the empty string, a leading `-`, exactly `@`, any of `..` / `@{` / `//` / whitespace / control characters / one of the
- * characters `~^:?*[\`, a trailing `/` or `.`, and any segment (split on `/`) starting with `.` or ending with `.lock`
- * are all illegal.
+ * the empty string, a leading `-`, exactly `@` or `HEAD`, any of `..` / `@{` / whitespace / control characters / one
+ * of the characters `~^:?*[\`, a trailing `.`, and any segment (split on `/`) that is empty (a leading or trailing
+ * `/`, or `//`), starts with `.` or ends with `.lock` are all illegal.
  */
 export function isValidBranchName(name: string): boolean {
-  if (name === "" || name.startsWith("-") || name === "@") return false;
-  if (/(?:\.\.|@\{|\/\/)/.test(name)) return false;
+  if (name === "" || name.startsWith("-") || name === "@" || name === "HEAD") return false;
+  if (/(?:\.\.|@\{)/.test(name)) return false;
   if (/[\s\u0000-\u001f\u007f~^:?*[\\]/.test(name)) return false;
-  if (name.endsWith("/") || name.endsWith(".")) return false;
-  return name.split("/").every((segment) => !segment.startsWith(".") && !segment.endsWith(".lock"));
+  if (name.endsWith(".")) return false;
+  return name
+    .split("/")
+    .every((segment) => segment !== "" && !segment.startsWith(".") && !segment.endsWith(".lock"));
 }
 
 /**

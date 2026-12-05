@@ -15,6 +15,10 @@ describe("isValidBranchName", () => {
     "集成分支",
     "user@host",
     "trailing/dot.mid",
+    "a@b",
+    "x/-y",
+    "HEADS",
+    "feat/HEAD",
   ];
   const illegal = [
     ["空串", ""],
@@ -38,6 +42,9 @@ describe("isValidBranchName", () => {
     ["中段以 . 开头", "a/.b"],
     ["段以 .lock 结尾", "foo.lock"],
     ["中段以 .lock 结尾", "a/b.lock/c"],
+    ["以 / 开头", "/foo"],
+    ["只有 /", "/"],
+    ["等于 HEAD", "HEAD"],
   ] as [string, string][];
 
   it.each(legal.map((name) => [name, name] as [string, string]))("%s 合法", (name) => {
