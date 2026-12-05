@@ -100,6 +100,51 @@ export function ensureTargetBranch(
 }
 
 /**
+ * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，调度里每轮对有在做票的集成分支
+ * 各调一次）：集成分支落后 baseBranch 时把 baseBranch **合并**进去——不是 rebase，父票 #585 的要求：集成分支
+ * 上已经合入的票不能被改写。不建 worktree、不动本地分支：fetch base 和 target 之后全程对着
+ * `<remote>/<分支>` 的远端跟踪 ref 操作——merge-tree 探冲突（有冲突只返回冲突文件列表、不推送，冲突开票在
+ * 后续子票做），没冲突用 commit-tree 以集成分支为第一父、base 为第二父造出合并提交，普通 push（不 force）
+ * 推回 `<remote>/<target>`；被拒（别人刚推过）按 failed 返回、下一轮调度再试。任何 git 失败都不抛：返回
+ * failed 和 warn（失败输出）交给调用方打日志（fail-closed，同 ensureTargetBranch）。
+ * Auto-sync an integration branch with the baseBranch (#604, ADR 0016; the project.syncBranches switch, called once
+ * per pass of scheduling for every integration branch with tickets in flight): when the integration branch is behind
+ * the baseBranch, **merge** the baseBranch into it — not a rebase, which the parent ticket #585 requires: tickets
+ * already merged into an integration branch must not be rewritten. No worktree, no local branch touched: after
+ * fetching the base and the target everything works off the `<remote>/<branch>` remote-tracking refs — merge-tree
+ * probes conflicts (a conflict only returns the conflicting file list, nothing pushed; ticketing conflicts is a
+ * later child); when clean, commit-tree builds the merge commit with the integration branch as the first parent and
+ * the base as the second, and a plain push (no force) sends it back to `<remote>/<target>`; a rejection (someone
+ * just pushed) returns failed for the next scheduling pass to retry. Git failures never throw: they return failed
+ * plus warn (the failure output) for the caller to log (fail-closed, as in ensureTargetBranch).
+ */
+export function syncTargetBranch(
+  target: string,
+  base: string,
+  remote: string,
+  run: Run = trySh,
+): { status: "up-to-date" | "synced" | "conflict" | "failed"; files?: string[]; warn?: string } {
+  const fetched = run("git", ["fetch", remote, base, target]);
+  if (!fetched.ok) return { status: "failed", warn: fetched.out };
+  const behind = run("git", ["rev-list", "--count", `${remote}/${target}..${remote}/${base}`]);
+  const count = behind.ok ? Number.parseInt(behind.out, 10) : Number.NaN;
+  if (!Number.isFinite(count)) return { status: "failed", warn: behind.out };
+  if (count === 0) return { status: "up-to-date" };
+  // merge-tree 有冲突时退出码 1、冲突文件列在 stdout 第一行（树 id）之后；`; true` 让 run 拿到 stdout（同 main.ts 的探测）。
+  // merge-tree exits 1 on conflicts and lists the conflicting files after the first stdout line (the tree id); `; true` lets run capture stdout (as the probe in main.ts does).
+  const probe = run("sh", ["-c", `git merge-tree --write-tree --name-only ${remote}/${target} ${remote}/${base}; true`]);
+  if (!probe.ok) return { status: "failed", warn: probe.out };
+  const lines = probe.out.split("\n\n")[0]!.split("\n").filter(Boolean);
+  if (lines.length === 0) return { status: "failed", warn: probe.out };
+  const files = lines.slice(1);
+  if (files.length > 0) return { status: "conflict", files };
+  const committed = run("git", ["commit-tree", lines[0]!, "-p", `${remote}/${target}`, "-p", `${remote}/${base}`, "-m", `Merge ${base} into ${target} (sandpipe sync)`]);
+  if (!committed.ok) return { status: "failed", warn: committed.out };
+  const pushed = run("git", ["push", remote, `${committed.out.trim()}:refs/heads/${target}`]);
+  return pushed.ok ? { status: "synced" } : { status: "failed", warn: pushed.out };
+}
+
+/**
  * Spot 回收前 checkpoint 的提升结果（E4b，#516）：`adopted` 旁路 ref 只快进地进了票分支；`stale` checkpoint
  * 已在票分支历史里（比如上一次提升过、或 syncOut 重放已带上了这些提交）；`diverged` 两者分叉或快进失败，票
  * 分支不动；`none` 没有旁路 ref（或本地票分支不存在、git 判断不了），什么都没动。

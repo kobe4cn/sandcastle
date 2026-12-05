@@ -105,6 +105,7 @@ onboard 生成的 Containerfile 不管有没有网页界面都装好 playwright-
 | `maxParallel` | 2 | 同时实现的票数，上限看测试依赖的服务和机器负载。资源参考：默认按每槽 2 CPU、4 GiB 内存估（#475 实测：本仓库一张票的沙箱峰值约 3.8 CPU、0.5 GiB；测试并行吃满机器的项目单个沙箱可持续 6 CPU、峰值 6 GiB），这类项目在 `runPolicy.resources` 写实际用量，doctor 按它估；门槛单独排队但同时只跑一个、另占一个槽（共 `maxParallel + 1` 个），再留 1 CPU、2 GiB 给控制进程；macOS 上按 Podman 虚拟机的大小算，约配 `(maxParallel + 1) × 2 + 1` 个 CPU、`(maxParallel + 1) × 4 + 2` GiB 内存（`podman machine set --cpus N --memory M`，M 的单位是 MiB，即 GiB × 1024）；同一台机器跑多个控制进程（ADR 0014）或其他项目时，`maxParallel` 按所有槽位的总数算。`sandpipe doctor` 的「机器资源」会按机器配置提示建议值 |
 | `remote` / `baseBranch` | `origin` / `main` | |
 | `branches` | `[]` | 把票映射到集成分支的目标分支规则，见「目标分支」一节 |
+| `syncBranches` | `true` | 每轮调度自动把「有在做票」的集成分支用合并提交同步到最新 `baseBranch`，见「目标分支」一节 |
 | `forge` | `githubForge()` | 流水线对接托管平台的 forge。远端是 GitLab 时 onboard 生成 `gitlabForge()`：`.env` 里的 token 是 `GITLAB_TOKEN`——个人或项目访问令牌，要 `api` scope、对项目至少 Developer；要用另一个用户的 token 或 project access token，不能和宿主机 `glab` 同一账号（doctor 会查），并把 `agentLogin` 配成该 token 的用户名 |
 | `agentApp` | 无 | 沙箱里的 agent 用的 GitHub App，替代 `.env` 的 `GH_TOKEN`：`{ appId, installationId, privateKeyPath, botLogin }`——缺字段或类型不对算配置错误；`privateKeyPath` 是宿主机路径（开头 `~` 展开成 home）。配了之后，宿主机用 App 私钥签出只限本仓库的安装 token，每个 agent 会话（Claude 档案和第三方档案都算）在 prompt 前面从 stdin 拿新签的一个：私钥和签出的 token 都不进容器，容器 env 里 `GH_TOKEN` 清空，`.env` 里残留的旧值进不了会话。不配时行为不变：照用 `.env` 的 `GH_TOKEN` |
 | `agentLogin` | `agentApp.botLogin` | agent 在平台上的登录名，统一转小写：不写时取 `agentApp.botLogin`；GitLab 没有 App，单独配它。没配或和 token 查到的登录名对不上时 doctor 会警告，并给出要填的值 |
@@ -157,6 +158,8 @@ branches: [
 既没写 `assignee` 又没写 `label` 的规则匹配不了任何票，配置校验会拦下它，同样被拦下的还有 `branch` 不是合法分支名的规则、`branch` 等于 `baseBranch` 的规则（要合回 `baseBranch` 的票不用写规则）。想要「满足其一」就拆成两条规则。
 
 解析结果已经接线生效（#592）：工作分支从 `<remote>/<目标分支>` 切出，PR 的 base、门槛前 rebase、冲突处理和「相对 base 没有改动」的判断都用目标分支；目标分支在远端不存在时先从 `baseBranch` 建出来推上去（日志写明），目标分支等于 `baseBranch` 时行为一字不差。合并前守卫核对 PR 的 base 与目标分支一致（#594）：不一致或读不到都拒绝自动合并、留 PR 给人；合到非 `baseBranch` 的集成分支时由 Sandcastle 关票并留言「已合并到 `<分支>`（PR #n），上线需 `sandpipe promote <分支>`」。从集成分支对人开的 PR 已提供（#586）：`sandpipe promote <分支>` 对 `baseBranch` 开 PR——正文列出分支上合入的票与相对 `baseBranch` 的提交数，只开不合并、不打任何放行标签，审核与合并都由人决定。
+
+集成分支还会自动跟上 `baseBranch`（#604）：每轮调度对「有在做票」的集成分支各查一次，落后于 `baseBranch` 就合进一个以集成分支为第一父、`baseBranch` 为第二父的合并提交（用合并、不用 rebase——集成分支上已合入的票不能被改写），无冲突就普通推送（不 force），有冲突只打警告列出冲突文件、不推送，由人处理（冲突自动开票在后续版本提供）。`baseBranch` 上有开着的 `sandcastle:main-broken` 票时这一轮跳过同步——不把已知坏掉的 base 合并进集成分支。`syncBranches: false`（默认 `true`）关掉自动同步，集成分支与 `baseBranch` 的合并由人自己维护。
 
 ## 进程守护
 

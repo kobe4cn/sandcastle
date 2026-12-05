@@ -155,6 +155,19 @@ export interface ProjectProfile {
    * (resolveTargetBranch in src/target-branch.ts).
    */
   branches?: BranchRule[];
+  /**
+   * 集成分支自动同步 baseBranch（#604、ADR 0016）：每轮调度把「有在做票」的集成分支用合并提交同步到最新
+   * `baseBranch`——无冲突就普通推送（不 force），有冲突只打警告、不推送（冲突开票在后续子票）。base 上有
+   * 开着的 main-broken 票时这一轮不同步，不把已知坏掉的 base 合并进集成分支。默认 `true`；设 `false` 时调度
+   * 不同步，集成分支与 `baseBranch` 的合并由人自己维护。
+   * Auto-sync integration branches with the baseBranch (#604, ADR 0016): every scheduling pass merges the latest
+   * `baseBranch` into the integration branches that have tickets in flight — a normal push (no force) when clean,
+   * a warning without pushing on conflict (conflict ticketing is a later child). While a main-broken ticket is open
+   * on the base, the pass skips syncing: a base known to be broken isn't merged into integration branches. Default
+   * `true`; when `false`, scheduling doesn't sync and keeping integration branches merged with `baseBranch` is up
+   * to a human.
+   */
+  syncBranches?: boolean;
   mergeMethod?: MergeMethod;
   /**
    * reviewer 给 merge、门槛也过了时是否自动合并。默认 true；关掉时照样跑完全程，只是留 PR 等人合并
@@ -460,7 +473,7 @@ export const defineProject = (profile: ProjectProfile): ProjectProfile => profil
 export type Project = Required<
   Pick<
     ProjectProfile,
-    | "forge" | "remote" | "baseBranch" | "branches" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
+    | "forge" | "remote" | "baseBranch" | "branches" | "syncBranches" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
     | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "contextBudget" | "mainCheckEvery"
     | "install" | "appendOnlyFiles"
   >
@@ -722,6 +735,7 @@ export function resolveProject(p: ProjectProfile): Project {
     remote: p.remote ?? "origin",
     baseBranch: p.baseBranch ?? "main",
     branches: resolveBranches(p.branches, p.baseBranch ?? "main"),
+    syncBranches: p.syncBranches ?? true,
     mergeMethod: p.mergeMethod ?? "rebase",
     autoMerge: p.autoMerge ?? true,
     mergeRequires: { checks: "all", timeoutMinutes: 30, ...p.mergeRequires },
