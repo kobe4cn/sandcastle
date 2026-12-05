@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { isValidBranchName, mergeBlock, resolveTargetBranch, type BranchRule } from "../src/target-branch.ts";
+import { isValidBranchName, mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch, type BranchRule } from "../src/target-branch.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 // mergeBlock 的文案走 t()：每条用例前固定回中文，英文用例自己切、自己恢复。
@@ -158,5 +158,60 @@ describe("mergeBlock", () => {
     expect(reason).toContain("feat/v2");
     expect(reason).toContain("auto-merge refused");
     expect(reason).not.toMatch(/[一-鿿]/);
+  });
+});
+
+describe("mainBrokenTarget", () => {
+  const issue = (labels: string[]) => ({ labels });
+
+  it("带 branch:A 标签的 main-broken 票解析出 A，只认标签、不套 branches 规则", () => {
+    expect(mainBrokenTarget(issue(["branch:A"]), "main")).toBe("A");
+    // 给同样的票配 assignee / label 规则也不会被路由走：base 的 main-broken 票不因规则错配变成不挡
+    expect(resolveTargetBranch(issue(["branch:A"]), [{ assignee: "alice", branch: "feat/alice" }], "main")).toBe("A");
+  });
+
+  it("不带 branch: 标签的票回落 base，表示 baseBranch 坏了", () => {
+    expect(mainBrokenTarget(issue([]), "main")).toBe("main");
+    expect(mainBrokenTarget(issue(["ui"]), "main")).toBe("main");
+  });
+
+  it("branch: 标签的值等于 baseBranch 时返回 base（显式写 base 坏了）", () => {
+    expect(mainBrokenTarget(issue(["branch:main"]), "main")).toBe("main");
+  });
+
+  it("branch: 标签解析出错（多个、名字不合法）时返回 undefined（fail-closed，AC2）", () => {
+    expect(mainBrokenTarget(issue(["branch:A", "branch:B"]), "main")).toBeUndefined();
+    expect(mainBrokenTarget(issue(["branch:a..b"]), "main")).toBeUndefined();
+    expect(mainBrokenTarget(issue(["branch:"]), "main")).toBeUndefined();
+  });
+});
+
+describe("mainBrokenHolding", () => {
+  const ticket = (labels: string[]) => ({ labels });
+
+  it("带 branch:A 的 main-broken 票只挡目标是 A 的票，目标是别的分支或 base 时不挡（AC1）", () => {
+    const a = ticket(["branch:A"]);
+    expect(mainBrokenHolding([a], "A", "main")).toEqual([a]);
+    expect(mainBrokenHolding([a], "B", "main")).toEqual([]);
+    expect(mainBrokenHolding([a], "main", "main")).toEqual([]);
+  });
+
+  it("不带 branch: 标签的 main-broken 票（base 坏了）照旧挡所有目标的票（AC2）", () => {
+    const base = ticket([]);
+    expect(mainBrokenHolding([base], "B", "main")).toEqual([base]);
+    expect(mainBrokenHolding([base], "main", "main")).toEqual([base]);
+  });
+
+  it("混着多张 main-broken 票时只留挡住这个目标的", () => {
+    const base = ticket([]);
+    const a = ticket(["branch:A"]);
+    const b = ticket(["branch:B"]);
+    expect(mainBrokenHolding([a, b, base], "A", "main")).toEqual([a, base]);
+    expect(mainBrokenHolding([a, b], "main", "main")).toEqual([]);
+  });
+
+  it("branch: 标签解析出错的票按挡住处理：保留（fail-closed，AC2）", () => {
+    expect(mainBrokenHolding([ticket(["branch:A", "branch:B"])], "B", "main").length).toBe(1);
+    expect(mainBrokenHolding([ticket(["branch:a..b"])], "main", "main").length).toBe(1);
   });
 });

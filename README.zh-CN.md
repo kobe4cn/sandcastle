@@ -97,6 +97,15 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 上面的沙箱运行策略只是安全模型的一层。模型里写清了保护什么（凭据、宿主机仓库的写权限、其他票的代码和数据库）、假设哪些攻击者（恶意票内容、被注入的依赖、被诱导的 agent）、每条边界靠什么机制和配置项保证、现在怎么验证——同样重要的是明确**不**承诺什么：Podman 沙箱下所有票共用同一个宿主内核和运行用户，强多租户、容器逃逸、内核漏洞、侧信道都不在范围内；ECS Fargate 沙箱则每张票一个任务、独立内核，边界见安全模型的 [「ECS 沙箱」一节](docs/security.zh-CN.md#ecs-沙箱)，手册在 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md)。见 [docs/security.zh-CN.md](docs/security.zh-CN.md)。
 
+## 多人协作：集成分支
+
+不是每张票都直接合进 `main`：一批改动可以先聚在一个集成分支上一起验证，要上线时再由人对 `baseBranch` 开 PR、审核后合并。完整流程：
+
+1. 给票指目标分支——在票上打 `branch:<分支名>` 标签，或在配置里写 `branches` 规则（按处理人或标签匹配，见 [config 的「目标分支」](docs/config.zh-CN.md#目标分支)）；
+2. `sandpipe run` 照常跑：工作分支从目标分支切出、PR 以它为 base 开出，过评审和门槛后 Sandcastle 自动合并进集成分支并关票留言（集成分支永远不自动合进 `baseBranch`）；
+3. 要上线时在项目根目录跑 `sandpipe promote <分支>`：为集成分支对 `baseBranch` 开一个 PR——正文列出这个分支上合进来的票（票号、标题、各自的 PR）和相对 `baseBranch` 的提交数，**只开不合并**，也不打任何放行标签；同一分支已有 open PR 时只更新正文不重开；分支不存在、相对 `baseBranch` 没有新提交、分支就是 `baseBranch` 时报错；
+4. 人审核这个 PR 后手动合并。
+
 ## 生成的文件
 
 | 文件 | 作用 |
@@ -129,6 +138,7 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 | `sandpipe resume <交付 ID>` | 恢复这个交付，按现有恢复路径继续、尝试号不变：先验证本地状态——是这张票的当前交付、没结束、在允许恢复的检查点（implement / review / gate / pr）、没在跑——通过才写 resume 请求文件；验证不过退出码 1 并说明原因，重复请求只提示（退出码 0） |
 | `sandpipe gc [--dry-run]` | 清理本工具拥有的过期本地资源（不连平台）：本仓库的 sandcastle 容器（无有效运行租约全收、有有效租约只收已退出的）和服务容器（已过 `sandpipe.expires` 全收，别的属主的只在本仓库无有效租约时收），加上超过 14 天的产物、第一层日志、交付历史和请求文件——当前交付的文件、别的仓库的容器和名字不匹配的一律不动；`--dry-run` 只列候选（类别 / 目标 / 原因），不删任何东西 |
 | `sandpipe baseline` | 对 `origin/main` 跑一次完整门槛，只报告 |
+| `sandpipe promote <分支>` | 为集成分支对 `baseBranch` 开 PR（只开不合并，交给人审核）：正文列出分支上合入的票和相对 `baseBranch` 的提交数；同一分支已有 open PR 时只更新正文 |
 | `sandpipe update` | 把 `.claude/` 下本工具的文件刷成当前版本，和模板不同的按 onboard 的规则询问；装过全局 skill 的话一起刷新 |
 | `sandpipe skill` | 把 `/prep-ticket` 装到 `~/.claude/skills/`，没接入 sandcastle 的仓库也能用（同名时它盖过项目里的那份，`update` 会顺带刷新） |
 | `sandpipe upgrade` | 安装最新版本 |

@@ -39,6 +39,9 @@ const help = () =>
   sandpipe preview <票号> [--ttl <分钟>] [--close]  打开这张票正在跑的沙箱里的应用（本机 127.0.0.1、token 鉴权、
                       到期自动失效，沙箱关闭时一起关；--close 提前撤销；要配 preview）
   sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不开票（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
+  sandpipe promote <分支>  为集成分支对 baseBranch 开 PR（只开不合并，交给人审核）：正文列出分支上合入的票和相对
+                      baseBranch 的提交数；同一分支已有 open PR 时只更新正文；分支不存在、相对 baseBranch 没有新
+                      提交、分支就是 baseBranch 时报错
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
   sandpipe upgrade     装 npm 上的最新版本（按安装方式用 npm 或 pnpm）
@@ -88,6 +91,10 @@ const help = () =>
   sandpipe preview <issue> [--ttl <minutes>] [--close]  open the app in the ticket's live sandbox (host 127.0.0.1 only,
                       token auth, expires on its own, closed with the sandbox; --close revokes early; needs preview)
   sandpipe baseline    run the full gate once against origin/main in a sandbox, report only (when onboarding, see docs/onboarding-checklist.md)
+  sandpipe promote <branch>  open a PR from an integration branch to baseBranch (opened only, never merged; for a human
+                      to review): the body lists the tickets merged into the branch and the commits ahead of baseBranch;
+                      an existing open PR on the same branch gets its body updated only; a missing branch, no commits
+                      past baseBranch, or the branch being baseBranch itself errors out
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
   sandpipe upgrade     install the latest version from npm (with npm or pnpm, matching how it was installed)
@@ -148,6 +155,9 @@ try {
   // preview（S11d #285）：动态 import，不加载 main.ts；读项目配置的 preview、起预览网关容器，不连 forge。
   // preview (S11d #285): dynamically imported, never loading main.ts; reads the project's preview config and starts a preview gateway container, contacting no forge.
   else if (cmd === "preview") await (await import("./sandbox/preview.ts")).preview(rest);
+  // promote（#586、ADR 0016）：为集成分支对 baseBranch 开 PR（只开不合），动态 import——promote.ts 只读配置，不加载 main.ts。
+  // promote (#586, ADR 0016): opens a PR from an integration branch to baseBranch (opened only, never merged), dynamically imported — promote.ts reads only the config and never loads main.ts.
+  else if (cmd === "promote") await (await import("./promote.ts")).promote(rest);
   else if (cmd === "update") {
     const { updateClaudeFiles, hasGlobalSkill, installGlobalSkill } = await import("./onboard.ts");
     // 全局 skill 盖过项目里的同名 skill，装过就一起刷新，免得项目里用到旧版

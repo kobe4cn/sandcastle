@@ -156,7 +156,7 @@ branches: [
 
 既没写 `assignee` 又没写 `label` 的规则匹配不了任何票，配置校验会拦下它，同样被拦下的还有 `branch` 不是合法分支名的规则、`branch` 等于 `baseBranch` 的规则（要合回 `baseBranch` 的票不用写规则）。想要「满足其一」就拆成两条规则。
 
-解析结果已经接线生效（#592）：工作分支从 `<remote>/<目标分支>` 切出，PR 的 base、门槛前 rebase、冲突处理和「相对 base 没有改动」的判断都用目标分支；目标分支在远端不存在时先从 `baseBranch` 建出来推上去（日志写明），目标分支等于 `baseBranch` 时行为一字不差。合并前守卫核对 PR 的 base 与目标分支一致（#594）：不一致或读不到都拒绝自动合并、留 PR 给人；合到非 `baseBranch` 的集成分支时由 Sandcastle 关票并留言「已合并到 `<分支>`（PR #n），上线需 `sandpipe promote <分支>`」。从集成分支对人开的 PR（`sandpipe promote`）随 #581 的后续子票落地。
+解析结果已经接线生效（#592）：工作分支从 `<remote>/<目标分支>` 切出，PR 的 base、门槛前 rebase、冲突处理和「相对 base 没有改动」的判断都用目标分支；目标分支在远端不存在时先从 `baseBranch` 建出来推上去（日志写明），目标分支等于 `baseBranch` 时行为一字不差。合并前守卫核对 PR 的 base 与目标分支一致（#594）：不一致或读不到都拒绝自动合并、留 PR 给人；合到非 `baseBranch` 的集成分支时由 Sandcastle 关票并留言「已合并到 `<分支>`（PR #n），上线需 `sandpipe promote <分支>`」。从集成分支对人开的 PR 已提供（#586）：`sandpipe promote <分支>` 对 `baseBranch` 开 PR——正文列出分支上合入的票与相对 `baseBranch` 的提交数，只开不合并、不打任何放行标签，审核与合并都由人决定。
 
 ## 进程守护
 
@@ -304,7 +304,7 @@ aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 | `sandcastle:stuck` | 需要人介入，原因写在 issue 评论里 |
 | `sandcastle:decided` | agent 替人拍板过设计决定，等人事后确认，看过后去掉 |
 | `flaky` | 门槛里重跑才通过的测试，流水线自动开票 |
-| `sandcastle:main-broken` | main 上的兜底完整测试失败，流水线自动开票，排在最前；开着时其他票不自动合并、留 PR 等修好（ADR 0007） |
+| `sandcastle:main-broken` | main 上的兜底完整测试失败，流水线自动开票，排在最前；开着时其他票不自动合并、留 PR 等修好（ADR 0007）；挡不挡按票的目标分支算——带 `branch:<分支>` 标签的只挡合到该分支的票，不带的挡所有目标（ADR 0016） |
 | `sandcastle:waiting-main` | 被 main-broken 挡住留 PR 的票；main 修好后自动 rebase、重跑门槛再合并（ADR 0007）。流水线第一次用到时自己建 |
 | `ready-for-agent` / `ready-for-human` | 拆票后的分流 |
 | `needs-triage` | 票的作者没有写权限，等有写权限的人确认（`labels.needsTriage`）。流水线第一次用到时自己建 |

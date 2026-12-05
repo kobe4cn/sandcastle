@@ -74,6 +74,15 @@ To run tickets as Fargate tasks in your own AWS account instead of on the local 
 - [ ] Configure `sandbox: await ecsSandbox({ stack: "<stack-name>" })` in `.sandcastle/sandcastle.config.ts` ([project configuration](ecs-sandbox.md#project-configuration))
 - [ ] `sandpipe doctor` shows the "ECS sandbox" check group all green ([run and verify](ecs-sandbox.md#run-and-verify))
 
+## Multi-person collaboration: integration branches
+
+When a batch of changes should first gather on an integration branch, be verified together, and go live through a human-reviewed merge into `baseBranch`:
+
+- [ ] Give tickets a target branch: a `branch:<name>` label on the ticket, or `branches` rules in the config (see [target branches in config](config.md#target-branch))
+- [ ] `sandpipe run` works as usual: after a ticket merges into the integration branch, Sandcastle closes it with a comment "merged into `<branch>` (PR #n); to go live, run `sandpipe promote <branch>`"
+- [ ] To go live, run `sandpipe promote <branch>`: it opens a PR from the integration branch to `baseBranch` (opened only, never merged), the body listing the merged tickets and the commit count
+- [ ] A human reviews the promote-opened PR and merges it by hand — an integration branch is never auto-merged into `baseBranch`
+
 ## Rolling back
 
 When something goes wrong, set `autoMerge` back to `false` and `maxParallel` back to `1`, and return to steps 4 and 5.

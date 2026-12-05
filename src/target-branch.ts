@@ -107,3 +107,36 @@ export function mergeBlock(prBase: string | undefined, target: string): string |
     `the PR's base branch "${prBase}" disagrees with the target branch "${target}"; auto-merge refused`,
   );
 }
+
+/**
+ * main-broken 票坏的是哪个分支（#602、ADR 0016）：只认票上的 `branch:` 标签（不套 branches 规则——否则
+ * base 的 main-broken 票可能被 assignee / label 规则错配到集成分支，变成不挡）；没有标签就是 baseBranch
+ * 坏了、挡所有目标；标签解析出错（多个 branch: 标签、名字不合法）返回 undefined，按挡所有处理（fail-closed）。
+ * Which branch a main-broken ticket breaks (#602, ADR 0016): the ticket's `branch:` label only (no branches rules —
+ * a base main-broken ticket could otherwise be misrouted onto an integration branch by an assignee / label rule into
+ * not holding); no label means the baseBranch is broken and every target is held; a resolution error (several
+ * branch: labels, an illegal name) returns undefined, treated as holding all (fail-closed).
+ */
+export function mainBrokenTarget(issue: Pick<ForgeIssue, "labels">, base: string): string | undefined {
+  try {
+    return resolveTargetBranch(issue, [], base);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 开着的 main-broken 票里真正挡住这个目标分支的（#602、ADR 0016）：目标是 base（base 坏了会同步进集成分支，
+ * 不放宽）或正好等于 target 的留下，解析到别的集成分支的不挡这张票；解析出错（undefined）也留下——
+ * fail-closed。合并前检查（mergeDeps 的 mainBrokenHold）与 waiting-main 恢复（resumeWaitingMain）共用。
+ * Which of the open main-broken tickets actually hold this target branch (#602, ADR 0016): those targeting the base
+ * (a broken base syncs into the integration branches, no relaxation) or exactly this target stay, those resolved onto
+ * another integration branch don't hold this ticket; a resolution failure (undefined) stays too — fail-closed. Shared
+ * by the pre-merge check (mainBrokenHold in mergeDeps) and the waiting-main resume (resumeWaitingMain).
+ */
+export function mainBrokenHolding<T extends Pick<ForgeIssue, "labels">>(open: T[], target: string, base: string): T[] {
+  return open.filter((broken) => {
+    const brokenTarget = mainBrokenTarget(broken, base);
+    return brokenTarget === undefined || brokenTarget === base || brokenTarget === target;
+  });
+}
