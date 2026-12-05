@@ -396,10 +396,11 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
   });
 
-  it("viewPr 归一化审查信号、最新提交时间与 base 分支（baseRefName）；gh 出错时返回 null", () => {
+  it("viewPr 归一化审查信号、最新提交时间与 base 分支（baseRefName）、已合并 PR 的 mergeCommit（oid）；没合并时 mergeCommit 为 null → undefined；gh 出错时返回 null", () => {
     const { forge, calls } = fakeGh(
       JSON.stringify({
         number: 5, state: "OPEN", headRefName: "feat/x", isCrossRepository: false, baseRefName: "main",
+        mergeCommit: { oid: "abc123" },
         reviews: [
           { state: "CHANGES_REQUESTED", body: "", submittedAt: "2026-01-02", author: { login: "alice" } },
           { state: "COMMENTED", body: "/sandcastle 改一下", submittedAt: "2026-01-03", author: { login: "app/sandcastle" } },
@@ -412,7 +413,7 @@ describe("githubForge 发给 gh 的参数", () => {
       }),
     );
     expect(forge.viewPr("5")).toEqual({
-      id: "5", open: true, branch: "feat/x", fromFork: false, base: "main",
+      id: "5", open: true, branch: "feat/x", fromFork: false, base: "main", mergeCommit: "abc123",
       reviews: [
         { changesRequested: true, body: "", at: "2026-01-02", author: { login: "alice", bot: false } },
         { changesRequested: false, body: "/sandcastle 改一下", at: "2026-01-03", author: { login: "app/sandcastle", bot: true } },
@@ -423,7 +424,12 @@ describe("githubForge 发给 gh 的参数", () => {
       ],
       lastCommitAt: "2026-01-02T10:00:00Z",
     });
-    expect(calls[0]).toEqual(["pr", "view", "5", "--json", "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName"]);
+    expect(calls[0]).toEqual(["pr", "view", "5", "--json", "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName,mergeCommit"]);
+
+    // 没合并的 PR：gh 的 mergeCommit 是 null，归一成 undefined
+    // An unmerged PR: gh reports mergeCommit as null, normalized to undefined
+    const unmerged = fakeGh(JSON.stringify({ number: 6, state: "OPEN", headRefName: "feat/y", isCrossRepository: false, mergeCommit: null, reviews: [], comments: [], commits: [] }));
+    expect(unmerged.forge.viewPr("6")!.mergeCommit).toBeUndefined();
 
     const failing = githubForge(() => {
       throw new Error("no pull requests found");

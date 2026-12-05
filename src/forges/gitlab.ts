@@ -53,6 +53,10 @@ type GlabMr = {
   detailed_merge_status?: string;
   /** MR 当前的头提交。 / The MR's current head commit. */
   sha?: string;
+  /** 已合并 MR 的合并提交；merge commit 合并时有值，squash / ff / rebase 合并时是 null。 / The merged MR's merge commit; set for merge-commit merges, null for squash / ff / rebase merges. */
+  merge_commit_sha?: string | null;
+  /** squash 合并落到 base 上的提交；非 squash 合并时是 null。 / The commit a squash merge lands on base as; null for non-squash merges. */
+  squash_commit_sha?: string | null;
   /** 头 pipeline；刚 push 完新提交时可能还是上一个提交的，要和 sha 核对。 / The head pipeline; right after a push it may still be the previous commit's, so check it against sha. */
   head_pipeline?: { id: number; sha: string; status: string } | null;
 };
@@ -461,6 +465,11 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
           open: mr.state === "opened",
           branch: mr.source_branch,
           base: mr.target_branch,
+          // 已合并 MR 的合并提交：merge_commit_sha → squash_commit_sha → sha——ff / rebase 合并没有合并提交
+          // （前两个都是 null），落到 base 上的就是头提交 sha，所以最后退回 sha
+          // The merged MR's commit on base: merge_commit_sha → squash_commit_sha → sha — ff / rebase merges
+          // create no merge commit (the first two are null) and the head commit itself lands on base, hence the sha fallback
+          mergeCommit: mr.state === "merged" ? mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha ?? undefined : undefined,
           fromFork: mr.source_project_id !== mr.target_project_id,
           reviews: [],
           comments: notes
