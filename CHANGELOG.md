@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ECS 模板与 doctor：给控制进程补上 `servicequotas:GetServiceQuota`，doctor 不再对配额检查误报（#587，#573 真实 AWS 验收时发现按手册部署后 doctor 总报「查不了 Fargate vCPU 配额」警告）：`deploy/aws/ecs-sandbox.yaml` 的 ControllerPolicy 在 Statement 末尾加一条 ServiceQuotaReadNoResourceLevel（doctor 查按需 Fargate vCPU 配额用；该动作不支持资源级限定，Resource `"*"`，ADR 0015），已部署的栈用最新模板更新后权限随 ControllerPolicyArn 生效；`src/doctor.ts` 的配额检查把 AccessDenied 单拆一个 warn 分支——detail 点名缺 `servicequotas:GetServiceQuota`、fix 写用最新模板更新栈，其余查不了仍走原文案；docs/ecs-sandbox 中英排错表各加一行（closes #587）
+
 ## 1.1.1
 
 补丁：修复 ECS 任务里 prep 的 `gh` 找不到仓库（#573，已在真实 AWS 上验收）；npm 包和 releases 仓库带上 security、ECS 使用手册和 ECS 部署模板（`ecs-sandbox.yaml` 也作为 release 附件），README 等文档补上 ECS 沙箱。分支管理（epic #581）只合入了第 1 步（目标分支解析与配置校验）：这一版里 `branches` 配置和 `branch:` 标签只做校验，还不改变合并去向。

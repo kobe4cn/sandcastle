@@ -341,6 +341,7 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
         "ecr:BatchGetImage",
         "ecr:GetAuthorizationToken",
         "cloudformation:DescribeStacks",
+        "servicequotas:GetServiceQuota",
       ]),
     );
   });
@@ -351,6 +352,13 @@ describe("ECS 沙箱 CloudFormation 模板", () => {
     expect(statement.Resource).toEqual(
       expect.arrayContaining([{ "Fn::Sub": `${prefix}sandpipe:*` }, { "Fn::Sub": `${prefix}sandpipe-*` }]),
     );
+  });
+
+  it("servicequotas:GetServiceQuota 不支持资源级限定，Resource 只能是 \"*\"（#587）", () => {
+    const statement = policyStatements().find((s) => s.Sid === "ServiceQuotaReadNoResourceLevel")!;
+    expect(statement.Effect).toBe("Allow");
+    expect(statement.Action).toBe("servicequotas:GetServiceQuota");
+    expect(statement.Resource).toBe("*");
   });
 
   it("iam:PassRole 只限执行角色、ECR 推镜像只限本镜像库、DescribeStacks 只限本栈", () => {

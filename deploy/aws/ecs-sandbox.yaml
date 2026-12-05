@@ -435,6 +435,13 @@ Resources:
             Effect: Allow
             Action: cloudformation:DescribeStacks
             Resource: !Ref AWS::StackId
+          # doctor 查按需 Fargate vCPU 配额（L-3032A538）用；该动作不支持资源级限定，只能 Resource "*" /
+          # doctor reads the on-demand Fargate vCPU quota (L-3032A538) with it; the action has no resource-level
+          # permissions, so Resource has to be "*"
+          - Sid: ServiceQuotaReadNoResourceLevel
+            Effect: Allow
+            Action: servicequotas:GetServiceQuota
+            Resource: "*"
 
 Outputs:
   ClusterArn:

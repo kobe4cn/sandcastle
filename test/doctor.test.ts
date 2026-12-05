@@ -1085,13 +1085,30 @@ describe("diagnose：ECS 沙箱", () => {
     expect(c?.fix).toContain("--desired-value 4");
   });
 
-  it("配额查不了：warn；任务定义没有 CPU 值也算不出需要值，warn 且不查", async () => {
+  it("配额 AccessDenied：warn，detail 点名 servicequotas:GetServiceQuota，fix 指向用最新模板更新栈", async () => {
     const root = readyRepo();
     withEcs(root);
     const { run } = ecsRunner({
       "cloudformation describe-stacks": { ok: true, out: STACK },
       "ecs describe-tasks": { ok: true, out: TASKS },
       "service-quotas get-service-quota": { ok: false, out: "An error occurred (AccessDeniedException) when calling the GetServiceQuota operation" },
+    });
+    const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
+    // 仍是 warn、不升级成 fail（配额查不了只警告）/ Still warn, not promoted to fail (an unreadable quota only warns)
+    expect(check(checks, "ECS 沙箱 配额")).toMatchObject({
+      level: "warn",
+      detail: expect.stringContaining("servicequotas:GetServiceQuota"),
+      fix: expect.stringContaining("更新栈"),
+    });
+  });
+
+  it("配额查不了（非 AccessDenied）：warn 保留通用文案；任务定义没有 CPU 值也算不出需要值，warn 且不查", async () => {
+    const root = readyRepo();
+    withEcs(root);
+    const { run } = ecsRunner({
+      "cloudformation describe-stacks": { ok: true, out: STACK },
+      "ecs describe-tasks": { ok: true, out: TASKS },
+      "service-quotas get-service-quota": { ok: false, out: "Could not connect to the endpoint URL: https://servicequotas.ap-southeast-2.amazonaws.com/\nmore" },
     });
     const checks = await diagnose({ cwd: root, env: {}, run, forge: fakeGh(allLabels, []) });
     expect(check(checks, "ECS 沙箱 配额")).toMatchObject({ level: "warn", detail: expect.stringContaining("查不了") });

@@ -234,3 +234,4 @@ aws ecs delete-task-definitions --task-definitions <task-definition-arn> [<task-
 | 「ECS 任务 … 在 N 秒内没就绪（…），已停止」（"ECS task … wasn't ready within Ns (…)"） | 执行服务就绪超时（`readyTimeoutS` 默认 300 秒）：镜像拉取慢、端点不通、容量不足都会走到这。先 `aws ecs describe-tasks` 看 `stopCode` / `stoppedReason`，冷启动慢就调大 `readyTimeoutS` |
 | 日志出现「[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）」 | `spot: true` 下的正常事件：不算 agent 失败，整步自动重跑（最多 5 次）。重跑前由 checkpoint（旁路 ref `refs/sandpipe/checkpoint/<票分支>`）把任务里的提交拉回来；第一个会话之后提交 SHA 会变，checkpoint 不能快进时只记警告、不覆盖分支 |
 | 门槛命令非 0 退出被当成普通门槛失败 | #569 起自定义 sandbox（含 ECS）下非 0 退出按普通失败处理，不再探测 podman 基础设施故障。退出码 137 / 124 且 stderr 带 `[sandpipe]` 资源行的，按资源超限走（调大 `resources` 或修测试），其余按门槛输出本身排查 |
+| `sandpipe doctor` 警告查不了 Fargate vCPU 配额，detail 是 AccessDenied 并点名 `servicequotas:GetServiceQuota` | 控制进程挂的还是旧版栈的策略：#587 起模板的 ControllerPolicy 已带上 `servicequotas:GetServiceQuota`。用最新的 `deploy/aws/ecs-sandbox.yaml` 更新栈（`aws cloudformation deploy …`），权限随 ControllerPolicyArn 生效 |
