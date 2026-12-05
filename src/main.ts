@@ -124,7 +124,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch } from "./ticket-branch.ts";
-import { resolveTargetBranch } from "./target-branch.ts";
+import { mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -3532,6 +3532,23 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // The resume after main-broken was fixed (#86) forces rebase recovery: the gate ran against the broken main and
   // must rerun, so checks aren't awaited and it goes straight to the rebase; brokenOut is the resume note for the comment if the rebase fails.
   const chainOk = forceRebase ? false : trySh("sh", ["-c", integrityOk(issue.branch)]).ok;
+  // 合并守卫（#594、ADR 0016）：PR 的 base 必须与票解析出的目标分支一致，读不到也按不一致拒绝（fail-closed）——
+  // 人把 PR 的 base 改去了别的分支、或平台读不出来时留给人工。守卫放在 mergeWhenReady 之前：land 和
+  // resumeMerging 都经过 finishMerge，自动合并的每条路径都被它挡到（目标等于 baseBranch 的票也过守卫）。
+  // The merge guard (#594, ADR 0016): the PR's base must equal the ticket's resolved target branch, and an unreadable
+  // base refuses as a mismatch (fail-closed) — a PR a human retargeted, or a base the platform can't read, is left for
+  // a human. The guard sits before mergeWhenReady: land and resumeMerging both pass through finishMerge, so every
+  // auto-merge path runs into it (tickets whose target is the baseBranch pass the guard too).
+  const guardView = attempt(() => forge.viewPr(pr));
+  const guardBlock = mergeBlock(guardView.ok ? guardView.value?.base : undefined, issue.target);
+  if (guardBlock !== undefined) {
+    // 从 resume 进来时票上带着 merging，留给人的出口不去它（leaveForHuman 只贴 pr-open 和评论），先摘掉再留。
+    // A resume enters with merging on the ticket and the leave-for-human exit won't take it off (leaveForHuman only
+    // adds pr-open and comments), so remove it first.
+    attempt(() => forge.removeLabel(issue.id, LABEL.merging));
+    leaveForHuman(issue, pr, guardBlock, { phase: "merge", class: "policy" });
+    return "left";
+  }
   // 等检查 → 合并 → 分支保护 / rebase 补救 → 留 PR（merge-flow.ts）。rebase 补救失败（MergeResult 的 ok:false）时在这里
   // 记一条 rebase 事件（S09b，#274；类别 mergeFailureClass、held → policy，ADR 0007），并置 rebaseEvent：随后 merge-flow 的
   // leaveForHuman 跳过默认的 merge 事件——同一次失败只记一条（本票 decided 评论）。merge-flow.ts 不能改（ADR 0003），
@@ -3579,11 +3596,15 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   closedThisRun.note(issue.id);
   // 不再只依赖 forge 的 `closes` 关键字：合并后主动关票，先查已关就不调（GitLab 的 closeIssue 先评论再关，
   // 已关闭时会多留一条评论）。关不上只警告、绝不抛——这里抛了会让已合并的票走失败出口被打 stuck。
+  // 目标分支不是 base 时平台根本不会按 `closes` 关票（PR 不落默认分支），换 mergedTo 文案自己关并指路
+  // promote（#594、ADR 0016）；目标仍是 base 的票保持原 mergedClosed 文案。
   // Don't rely on the forge's `closes` keyword alone: close the ticket proactively after the merge, checking first so
   // it isn't called when already closed (GitLab's closeIssue comments before closing and would leave an extra comment).
   // A failure only warns and never throws — throwing here would send the already-merged ticket down the failure exit
-  // and get it stuck.
-  const closedIssue = closeAfterMerge(forge, issue.id, M.mergedClosed(`#${pr}`));
+  // and get it stuck. With a target other than base the forge won't close via `closes` at all (the PR doesn't land on
+  // the default branch), so the mergedTo wording closes it here and points at promote (#594, ADR 0016); a base target
+  // keeps the original mergedClosed wording.
+  const closedIssue = closeAfterMerge(forge, issue.id, issue.target !== BASE_BRANCH ? M.mergedTo(issue.target, `#${pr}`) : M.mergedClosed(`#${pr}`));
   if (closedIssue.warn !== undefined) {
     console.warn(t(`  ⚠ #${issue.id} 关票失败：`, `  ⚠ #${issue.id}: closing the issue failed: `) + closedIssue.warn.slice(0, 200));
   }

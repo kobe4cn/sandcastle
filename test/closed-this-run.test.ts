@@ -72,6 +72,16 @@ describe("closeAfterMerge", () => {
     expect(messages("en").mergedClosed("#517")).toContain("closed this ticket");
   });
 
+  it("合并到集成分支的关票评论（mergedTo）中英文案都带分支名、PR 号和 promote 命令（AC1）", () => {
+    expect(messages("zh").mergedTo("develop", "#517")).toContain("已合并到");
+    expect(messages("zh").mergedTo("develop", "#517")).toContain("develop");
+    expect(messages("zh").mergedTo("develop", "#517")).toContain("#517");
+    expect(messages("zh").mergedTo("develop", "#517")).toContain("sandpipe promote develop");
+    expect(messages("en").mergedTo("develop", "#517")).toContain("develop");
+    expect(messages("en").mergedTo("develop", "#517")).toContain("#517");
+    expect(messages("en").mergedTo("develop", "#517")).toContain("sandpipe promote develop");
+  });
+
   it("issueState=open：调一次 closeIssue、带关票评论，返回 closed（AC2）", () => {
     const forge = fakeForge("open");
     const r = closeAfterMerge(forge, "514", comment);
