@@ -481,11 +481,11 @@ describe("gitlabForge 发给 glab 的参数", () => {
     ]);
   });
 
-  it("viewPr 按编号读 MR 并归一化：reviews 恒空（GitLab 没有 Request changes）、comments 去掉 system note、lastCommitAt 取最大的 committed_date", () => {
+  it("viewPr 按编号读 MR 并归一化：reviews 恒空（GitLab 没有 Request changes）、comments 去掉 system note、lastCommitAt 取最大的 committed_date、base 取 target_branch", () => {
     const { forge, calls } = fakeGlab(
       JSON.stringify({
         iid: 5, state: "opened", source_branch: "sandcastle/issue-5", source_project_id: 3, target_project_id: 3,
-        description: "d", created_at: "2026-11-01T00:00:00Z",
+        target_branch: "main", description: "d", created_at: "2026-11-01T00:00:00Z",
       }),
       [
         JSON.stringify({ body: "普通评论", system: false, created_at: "2026-11-02T00:00:00Z", author: { username: "alice" } }),
@@ -495,7 +495,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
       [JSON.stringify({ committed_date: "2026-11-01T10:00:00Z" }), JSON.stringify({ committed_date: "2026-11-03T10:00:00+08:00" })].join("\n"),
     );
     expect(forge.viewPr("5")).toEqual({
-      id: "5", open: true, branch: "sandcastle/issue-5", fromFork: false,
+      id: "5", open: true, branch: "sandcastle/issue-5", fromFork: false, base: "main",
       reviews: [],
       comments: [
         { body: "普通评论", at: "2026-11-02T00:00:00.000Z", author: { login: "alice", bot: false } },

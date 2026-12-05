@@ -45,6 +45,7 @@ type GlabMr = {
   iid: number;
   state: string;
   source_branch: string;
+  target_branch?: string;
   source_project_id?: number;
   target_project_id?: number;
   description?: string | null;
@@ -459,6 +460,7 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
           id: String(mr.iid),
           open: mr.state === "opened",
           branch: mr.source_branch,
+          base: mr.target_branch,
           fromFork: mr.source_project_id !== mr.target_project_id,
           reviews: [],
           comments: notes

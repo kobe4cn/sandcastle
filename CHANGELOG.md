@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 分支管理 2b/5（#593，epic #581）：`viewPr` 读出 PR 的目标分支——导出类型 `ForgePr` 加可选字段 `base`（合并守卫核对解析出的目标分支用，读不到时为 `undefined`），GitHub 实现从 `baseRefName` 填入（`PR_FIELDS` 末尾加该字段），GitLab 实现从 MR 的 `target_branch` 填入；只加字段，`viewPr` 其余行为与出错返回 null 的约定不变，按目标分支合并的接线在 epic 的后续子票（closes #593）
 - ECS 模板与 doctor：给控制进程补上 `servicequotas:GetServiceQuota`，doctor 不再对配额检查误报（#587，#573 真实 AWS 验收时发现按手册部署后 doctor 总报「查不了 Fargate vCPU 配额」警告）：`deploy/aws/ecs-sandbox.yaml` 的 ControllerPolicy 在 Statement 末尾加一条 ServiceQuotaReadNoResourceLevel（doctor 查按需 Fargate vCPU 配额用；该动作不支持资源级限定，Resource `"*"`，ADR 0015），已部署的栈用最新模板更新后权限随 ControllerPolicyArn 生效；`src/doctor.ts` 的配额检查把 AccessDenied 单拆一个 warn 分支——detail 点名缺 `servicequotas:GetServiceQuota`、fix 写用最新模板更新栈，其余查不了仍走原文案；docs/ecs-sandbox 中英排错表各加一行（closes #587）
 
 ## 1.1.1

@@ -79,6 +79,11 @@ export type ForgePr = {
   open: boolean;
   /** 源分支名 / Source branch name */
   branch: string;
+  /**
+   * PR 的目标分支（合并去向），合并守卫用来核对解析出来的目标分支；读不到时为 undefined。
+   * The PR's target branch (merge destination), which the merge guard checks the resolved target branch against; undefined when unreadable.
+   */
+  base?: string;
   /** 从 fork 开过来的（Sandcastle 不接手） / Opened from a fork (Sandcastle won't take it over) */
   fromFork: boolean;
   /**
