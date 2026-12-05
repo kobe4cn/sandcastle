@@ -126,6 +126,7 @@ import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFa
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
+import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -1969,15 +1970,17 @@ function resumeWaitingMain() {
 /**
  * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，默认开）：每轮调度对「有在做票」
  * 的集成分支各调一次 syncTargetBranch——落后就合进一个以集成分支为第一父、base 为第二父的合并提交（不是
- * rebase，父票 #585 的要求）并普通推送；有冲突只打警告、不推送（冲突开票在后续子票）。同步前先看开着的
+ * rebase，父票 #585 的要求）并普通推送；有冲突只打警告、不推送，随后开 ready-for-human 票交人解决（#605：
+ * 按正文标记在同一分支内去重，列票失败这一轮不开）。同步前先看开着的
  * main-broken 票：base 坏了（或票的目标解析不出来，fail-closed）这一轮不同步，不把已知坏掉的 base 合并进
  * 集成分支（mainBrokenHolding 以 base 为目标筛，同 resumeWaitingMain 的口径）；列票失败同样不同步。
  * 判断不了「有在做票」之外还有哪些集成分支在用，只同步 running 里的目标（其余分支等有票在做时自然同步）。
  * Auto-sync integration branches with the baseBranch (#604, ADR 0016; the project.syncBranches switch, on by
  * default): every scheduling pass calls syncTargetBranch once per integration branch that has tickets in flight —
  * when behind, a merge commit goes in with the integration branch as the first parent and the base as the second
- * (not a rebase; the parent ticket #585 requires it) and is pushed normally; a conflict only warns without pushing
- * (conflict ticketing is a later child). Before syncing, the open main-broken tickets are checked: with the base
+ * (not a rebase; the parent ticket #585 requires it) and is pushed normally; a conflict only warns without pushing,
+ * then opens a ready-for-human ticket for a human to resolve (#605: deduplicated per branch by the body marker; a
+ * listing failure opens nothing this pass). Before syncing, the open main-broken tickets are checked: with the base
  * broken (or a ticket's target unresolvable, fail-closed) the pass skips syncing, not merging a base known to be
  * broken into integration branches (mainBrokenHolding filtered for the base as the target, the same call as
  * resumeWaitingMain); a listing failure skips too. Which integration branches are in use beyond "tickets in flight"
@@ -1996,12 +1999,43 @@ function syncIntegrationBranches() {
     console.log(t(`  ⏸ ${BASE_BRANCH} 上有开着的 ${LABEL.mainBroken} 票，这一轮不同步集成分支`, `  ⏸ An open ${LABEL.mainBroken} ticket on ${BASE_BRANCH}; not syncing integration branches this pass`));
     return;
   }
+  const conflicts: { target: string; files: string[] }[] = [];
   for (const target of targets) {
     const r = syncTargetBranch(target, BASE_BRANCH, REMOTE);
     if (r.status === "synced") console.log(t(`  🔀 集成分支 ${target} 已同步 ${BASE_BRANCH}`, `  🔀 Integration branch ${target} synced with ${BASE_BRANCH}`));
-    else if (r.status === "conflict")
+    else if (r.status === "conflict") {
       console.warn(t(`  ⚠ 集成分支 ${target} 合并 ${BASE_BRANCH} 有冲突，未推送（冲突文件：${(r.files ?? []).join("、")}）`, `  ⚠ Merging ${BASE_BRANCH} into ${target} conflicts; not pushed (conflicting files: ${(r.files ?? []).join(", ")})`));
-    else if (r.status === "failed") console.warn(t(`  ⚠ 同步集成分支 ${target} 失败：`, `  ⚠ Syncing integration branch ${target} failed: `) + (r.warn ?? "").slice(0, 200));
+      conflicts.push({ target, files: r.files ?? [] });
+    } else if (r.status === "failed") console.warn(t(`  ⚠ 同步集成分支 ${target} 失败：`, `  ⚠ Syncing integration branch ${target} failed: `) + (r.warn ?? "").slice(0, 200));
+  }
+  if (conflicts.length === 0) return;
+  // 冲突的分支这一轮统一开票（列票只做一次，不按分支重复列）：每张开一张 ready-for-human 票，同分支已有
+  // 开着的（按正文标记，人处理时可能先去掉 ready-for-human）不重复开；列票失败这一轮不开（fail-closed，下
+  // 一轮再试）。票不带 Sandcastle / ready-for-agent，不进自动流水线。人关了票但冲突还在时下一轮会再开。
+  // Conflicting branches are ticketed together here (one listing, not one per branch): each gets a
+  // ready-for-human ticket; an open one for the same branch (by the body marker — a human may drop
+  // ready-for-human while working on it) means no duplicate; a listing failure opens nothing this pass
+  // (fail-closed, retried next pass). The ticket carries no Sandcastle / ready-for-agent, so it stays out of the
+  // pipeline. If a human closes the ticket while the conflict remains, the next pass opens one again.
+  const listed = attempt(() => forge.listOpenIssues([LABEL.syncConflict]));
+  if (!listed.ok) {
+    console.warn(t(`  ⚠ 查开着的 ${LABEL.syncConflict} 票失败，这一轮不开同步冲突票：`, `  ⚠ Listing open ${LABEL.syncConflict} tickets failed; not opening sync-conflict tickets this pass: `) + listed.out.slice(0, 200));
+    return;
+  }
+  // GitHub 建票要求标签先存在，第一次开出来时顺带建（颜色与 doctor 的 LABEL_META 一致）。 / GitHub requires
+  // a label to exist before an issue can carry it; created on first use (color matching doctor's LABEL_META).
+  attempt(() => forge.ensureLabel(LABEL.syncConflict, "e11d21", M.syncConflictLabelDesc));
+  for (const { target, files } of conflicts) {
+    if (!shouldOpenSyncConflict(listed, target)) continue;
+    const created = attempt(() =>
+      forge.createIssue({
+        title: M.syncConflictTitle(target, BASE_BRANCH),
+        body: M.syncConflictBody(target, BASE_BRANCH, files, syncConflictMarker(target)),
+        labels: [LABEL.syncConflict, LABEL.readyForHuman],
+      })
+    );
+    if (created.ok) console.log(t(`  🧾 集成分支 ${target} 同步冲突已开票：${created.value}`, `  🧾 Opened a sync-conflict ticket for integration branch ${target}: ${created.value}`));
+    else console.warn(t(`  ⚠ 为集成分支 ${target} 开同步冲突票失败：`, `  ⚠ Opening a sync-conflict ticket for integration branch ${target} failed: `) + created.out.slice(0, 200));
   }
 }
 

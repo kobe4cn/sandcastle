@@ -321,6 +321,24 @@ const zh = {
   // `branch:<分支名>` 标签的说明（集成分支自己的 main-broken 票第一次开出来时顺带建标签，#603）。
   // The description of a `branch:<name>` label (created on demand when a branch's own main-broken ticket is first opened, #603).
   branchLabelDesc: (branch: string) => `票的目标分支是集成分支 \`${branch}\`（branch:<分支名> 标签决定修复票自动以它为目标）`,
+  syncConflictLabelDesc: "集成分支同步 baseBranch 冲突，需人工合并解决（Sandcastle 自动开票）",
+  // 同步冲突票（#605）：正文第一行放去重标记（hasOpenSyncConflict 按它判断同分支是否已有票），然后写分支、
+  // base、冲突文件和人工解决步骤。
+  // The sync-conflict ticket (#605): the body opens with the dedup marker (hasOpenSyncConflict uses it to tell
+  // whether the branch already has an open ticket), then names the branch, the base, the conflicting files and
+  // the manual resolution steps.
+  syncConflictTitle: (branch: string, base: string) => `集成分支 \`${branch}\` 合并 \`${base}\` 有冲突，需人工解决`,
+  syncConflictBody: (branch: string, base: string, files: string[], marker: string) =>
+    [
+      marker,
+      `自动同步时集成分支 \`${branch}\` 合并 \`${base}\` 有冲突，未推送，需要人工解决。`,
+      "", "## 冲突文件", "",
+      ...(files.length > 0 ? files.map((f) => `- \`${f}\``) : ["- （未取到冲突文件列表）"]),
+      "", "## 怎么解决", "",
+      `1. 在集成分支 \`${branch}\` 上执行 \`git merge <remote>/${base}\`（remote 通常是 origin）`,
+      "2. 解决上面的冲突文件，提交合并",
+      "3. 推送集成分支后关闭本票；下次调度发现同一冲突还在、本票又关着时会重新开票",
+    ].join("\n"),
   mainFixedRebase: "main 兜底测试已修好，rebase 到最新 main 后重跑门槛再合并",
   // 兜底相关文案的 branch 参数只在非 baseBranch 时给（ADR 0016）：给了把「main」写成「集成分支 `A`」，不给时与原来的文案逐字相同。
   // The branch argument of the fallback messages is given only for a non-base branch (ADR 0016): with it "main" becomes "integration branch `A`"; without it the wording stays byte-identical to before.
@@ -620,6 +638,19 @@ const en: Messages = {
   flakyTitle: (file, n) => `Flaky test: ${file}${n > 1 ? ` and ${n - 1} more file(s)` : ""}`,
   mainBrokenLabelDesc: "Full test run on main failed (opened automatically by Sandcastle, scheduled first)",
   branchLabelDesc: (branch) => `This ticket targets the integration branch \`${branch}\` (a branch:<name> label makes fix tickets target it automatically)`,
+  syncConflictLabelDesc: "Integration branch sync conflicts with the base; a human resolves it (opened automatically)",
+  syncConflictTitle: (branch, base) => `Merging \`${base}\` into integration branch \`${branch}\` conflicts; needs a human`,
+  syncConflictBody: (branch, base, files, marker) =>
+    [
+      marker,
+      `The auto-sync tried to merge \`${base}\` into integration branch \`${branch}\` and hit a conflict; nothing was pushed, and a human needs to resolve it.`,
+      "", "## Conflicting files", "",
+      ...(files.length > 0 ? files.map((f) => `- \`${f}\``) : ["- (no conflicting-file list available)"]),
+      "", "## How to resolve", "",
+      `1. On integration branch \`${branch}\`, run \`git merge <remote>/${base}\` (the remote is usually origin)`,
+      "2. Resolve the conflicting files above and commit the merge",
+      "3. Push the integration branch and close this ticket; the next pass reopens one if the same conflict remains and this ticket is closed",
+    ].join("\n"),
   mainFixedRebase: "The fallback full test on main is fixed; rebasing onto the latest main and rerunning the gate before merging",
   mainBrokenAgain: (short, summary, branch) =>
     branch ? `The full test run on integration branch \`${branch}\` (${short}) failed again:\n\n${summary}` : `The full test run on main (${short}) failed again:\n\n${summary}`,

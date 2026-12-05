@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 分支管理 4d/5（#605、ADR 0016，epic #585）：集成分支同步冲突自动开票——自动同步遇到冲突（不推送）时不再只打警告：每张冲突的集成分支开一张带 `ready-for-human` 和新标签 `sandcastle:sync-conflict` 的票（不带 `Sandcastle`、不进自动流水线），标题和正文写明集成分支、`baseBranch` 和冲突文件，正文第一行放去重标记 `<!-- sandcastle:sync-conflict branch=<分支> -->`（`src/sync-conflict.ts` 纯函数 `syncConflictMarker` / `hasOpenSyncConflict` / `shouldOpenSyncConflict`，列票与开票的编排在 main.ts 的 `syncIntegrationBranches`）；同一分支已有开着的这类票不重复开（人处理时可能先去掉 ready-for-human，所以按正文标记而不是标签去重），列票失败这一轮不开（fail-closed）；人关了票但冲突还在时下一轮会再开。doctor 的 `LABEL_META` / `AUTO_LABELS` 加进新标签，docs/config 中英标签表各加一行、「目标分支」一节的冲突行为同步改写（closes #605）
+
 - 分支管理 4c/5（#604、ADR 0016 + 0013，epic #585）：集成分支自动同步 `baseBranch`——每轮调度对「有在做票」的集成分支各查一次，落后就合进一个以集成分支为第一父、`baseBranch` 为第二父的合并提交（用合并、不用 rebase）并普通推送（不 force）；有冲突只打警告列出冲突文件、不推送，推送被拒或 git 失败也不抛错、下一轮再试（`src/ticket-branch.ts` 新增 `syncTargetBranch`：不建 worktree、不动本地分支，fetch 后全程对着远端跟踪 ref 操作）；`baseBranch` 上有开着的 main-broken 票（或票的目标解析不出，fail-closed）时这一轮不同步，不把已知坏掉的 base 合并进集成分支；新配置项 `syncBranches`（默认 `true`，设 `false` 调度不同步，`src/profile.ts`），docs/config 中英可选表各加一行、「目标分支」一节各补一段（closes #604）
 
 - 调度开头的 git fetch 撞上本地 ref 锁冲突时按临时错误重试（#609）：同一仓库里另有一条 fetch 正在更新 `refs/remotes/origin/main` 时，git 报 `cannot lock ref` / `unable to update local ref` / ref 的 `.lock` 文件已存在，这类冲突是暂时的，`src/shell.ts` 的 `REMOTE_TRANSIENT` 加进这三种报错、`gitRemote` 照现有的等待序列重试（之前直接抛出、整轮运行退出，2026-12-05 调度 26 实际发生过）；被拒类错误（non-fast-forward、stale info 等）照旧立即失败。

@@ -159,7 +159,7 @@ branches: [
 
 解析结果已经接线生效（#592）：工作分支从 `<remote>/<目标分支>` 切出，PR 的 base、门槛前 rebase、冲突处理和「相对 base 没有改动」的判断都用目标分支；目标分支在远端不存在时先从 `baseBranch` 建出来推上去（日志写明），目标分支等于 `baseBranch` 时行为一字不差。合并前守卫核对 PR 的 base 与目标分支一致（#594）：不一致或读不到都拒绝自动合并、留 PR 给人；合到非 `baseBranch` 的集成分支时由 Sandcastle 关票并留言「已合并到 `<分支>`（PR #n），上线需 `sandpipe promote <分支>`」。从集成分支对人开的 PR 已提供（#586）：`sandpipe promote <分支>` 对 `baseBranch` 开 PR——正文列出分支上合入的票与相对 `baseBranch` 的提交数，只开不合并、不打任何放行标签，审核与合并都由人决定。
 
-集成分支还会自动跟上 `baseBranch`（#604）：每轮调度对「有在做票」的集成分支各查一次，落后于 `baseBranch` 就合进一个以集成分支为第一父、`baseBranch` 为第二父的合并提交（用合并、不用 rebase——集成分支上已合入的票不能被改写），无冲突就普通推送（不 force），有冲突只打警告列出冲突文件、不推送，由人处理（冲突自动开票在后续版本提供）。`baseBranch` 上有开着的 `sandcastle:main-broken` 票时这一轮跳过同步——不把已知坏掉的 base 合并进集成分支。`syncBranches: false`（默认 `true`）关掉自动同步，集成分支与 `baseBranch` 的合并由人自己维护。
+集成分支还会自动跟上 `baseBranch`（#604）：每轮调度对「有在做票」的集成分支各查一次，落后于 `baseBranch` 就合进一个以集成分支为第一父、`baseBranch` 为第二父的合并提交（用合并、不用 rebase——集成分支上已合入的票不能被改写），无冲突就普通推送（不 force），有冲突只打警告列出冲突文件、不推送，并自动开一张带 `ready-for-human` 的 `sandcastle:sync-conflict` 票（同一分支已有开着的就不重复开，正文写明分支和冲突文件，见标签表），由人合并解决后关票。`baseBranch` 上有开着的 `sandcastle:main-broken` 票时这一轮跳过同步——不把已知坏掉的 base 合并进集成分支。`syncBranches: false`（默认 `true`）关掉自动同步，集成分支与 `baseBranch` 的合并由人自己维护。
 
 ## 进程守护
 
@@ -309,6 +309,7 @@ aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 | `flaky` | 门槛里重跑才通过的测试，流水线自动开票 |
 | `sandcastle:main-broken` | main 上的兜底完整测试失败，流水线自动开票，排在最前；开着时其他票不自动合并、留 PR 等修好（ADR 0007）；挡不挡按票的目标分支算——带 `branch:<分支>` 标签的只挡合到该分支的票，不带的挡所有目标（ADR 0016） |
 | `sandcastle:waiting-main` | 被 main-broken 挡住留 PR 的票；main 修好后自动 rebase、重跑门槛再合并（ADR 0007）。流水线第一次用到时自己建 |
+| `sandcastle:sync-conflict` | 集成分支自动同步 `baseBranch` 冲突时流水线自动开票（带 `ready-for-human`、不带 `Sandcastle`，同一分支已有开着的就不重复开），正文写明分支和冲突文件，人合并解决后关票；票关了冲突还在会再开。流水线第一次用到时自己建 |
 | `ready-for-agent` / `ready-for-human` | 拆票后的分流 |
 | `needs-triage` | 票的作者没有写权限，等有写权限的人确认（`labels.needsTriage`）。流水线第一次用到时自己建 |
 | `sandcastle:trusted` | 有写权限的人确认过这张票可以交给 Sandcastle（`labels.trusted`；打标签至少要 triage 权限）。作者可信的票不看这个标签、直接放行；作者不可信时标签才要由宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打才生效：流水线查 issue timeline 里最近一次打这个标签的人，agent 打的不算、查不到打标签事件的按无效处理。流水线第一次用到时自己建 |
