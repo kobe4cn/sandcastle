@@ -128,7 +128,8 @@ export type FlakyIssueContext = {
   summary: string;
 };
 
-export type MainBrokenContext = { sha: string; summary: string; commits: string };
+/** 兜底完整测试失败的目标分支（#603、ADR 0016）：只在非 baseBranch 时给，正文据此写「集成分支 `A`」。 / The target branch of the failed fallback full run (#603, ADR 0016): given only for a non-base branch, so the body can say "integration branch `A`". */
+export type MainBrokenContext = { sha: string; summary: string; commits: string; branch?: string };
 
 export type PromptContext = { issueId: string; branch: string; title: string; viewIssue: string };
 
@@ -819,7 +820,7 @@ export function defaultTexts(lang: Language = "zh"): Project["texts"] {
     fixPrompt: (ctx) => withLanguage(ZH_PROMPTS.fixPrompt(ctx)),
     flakyIssueBody: ({ files, seen, env, prior, summary }) =>
       m.flakyIssueBody(m.list(files.map((f) => `\`${f}\``)), seen, env, prior, summary),
-    mainBrokenIssueBody: ({ sha, summary, commits }) => m.mainBrokenIssueBody(sha, summary, commits.slice(0, 4000)),
+    mainBrokenIssueBody: ({ sha, summary, commits, branch }) => m.mainBrokenIssueBody(sha, summary, commits.slice(0, 4000), branch),
   };
 }
 
