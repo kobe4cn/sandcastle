@@ -124,7 +124,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch } from "./ticket-branch.ts";
-import { mergeBlock, resolveTargetBranch } from "./target-branch.ts";
+import { mainBrokenHolding, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -1908,7 +1908,8 @@ function reopenRequestedRevisions() {
  * 不排除 merging，下一轮会把 pr-open 去掉补完；反过来先去 pr-open 的话，崩了会被 plan 重新实现。
  * 打 merging 失败时同理不去 pr-open（shouldRemovePrOpenOnResume），下一轮再试。
  * 恢复前先认领（#405、ADR 0014）：打 merging、去 pr-open 也会被两个进程同时做；没认上就留给持有方，打 merging 失败时释放。
- * 列 main-broken 票出错时这一轮不恢复（fail-closed，和挡住时的判定同口径）。
+ * 挡不挡按候选自己的目标分支算（mainBrokenHolding，#602、ADR 0016）：branch:A 的 main-broken 票不挡别的分支的恢复。
+ * 列 main-broken 票出错、或候选的目标分支算不出（多个 branch: 标签、名字不合法）时这一轮不恢复（fail-closed，和挡住时的判定同口径）。
  * The resume after main-broken was fixed (#86, ADR 0007 "Resume"): tickets with waiting-main + pr-open and no open
  * main-broken holding them go back to the merge flow — labelled merging, pr-open removed — and the merging-resume
  * loop below picks them up in the same pass, where resumeMerging forces the rebase and reruns the gate before merging.
@@ -1917,7 +1918,9 @@ function reopenRequestedRevisions() {
  * first would let plan reimplement a crashed ticket. Likewise, if adding merging fails pr-open stays on
  * (shouldRemovePrOpenOnResume) and the next pass retries. The resume claims the ticket first (#405, ADR 0014): marking
  * merging and removing pr-open are also done by both processes at once; a failed claim leaves the ticket to the holder,
- * and a failed markMerging releases. A main-broken listing error skips resuming for the pass
+ * and a failed markMerging releases. The hold is judged per the candidate's own target branch (mainBrokenHolding, #602,
+ * ADR 0016): a branch:A main-broken ticket doesn't hold resumes onto other branches. A main-broken listing error, or a
+ * candidate whose target branch won't resolve (several branch: labels, an illegal name), skips resuming for the pass
  * (fail-closed, the same call the hold itself makes).
  */
 function resumeWaitingMain() {
@@ -1927,7 +1930,18 @@ function resumeWaitingMain() {
     return;
   }
   const candidates = listIssues([LABEL.picked, LABEL.waitingMain, LABEL.prOpen], [LABEL.stuck]);
-  const resumable = resumableWaitingMain(candidates, open.value).filter((n) => allowed(n) && !running.has(String(n)));
+  // 逐张候选算目标分支（#602、ADR 0016），再按它筛开着的 main-broken 票（mainBrokenHolding）：branch:A 的票
+  // 不挡别的分支的恢复。算不出目标（多个 branch: 标签、名字不合法）就跳过这张、这一轮不恢复（fail-closed）。
+  // Resolve each candidate's target branch (#602, ADR 0016) and filter the open main-broken tickets by it
+  // (mainBrokenHolding): a branch:A ticket doesn't hold resumes onto other branches. An unresolvable target (several
+  // branch: labels, an illegal name) skips the ticket for this pass (fail-closed).
+  const resumable = candidates
+    .filter((c) => {
+      const target = attempt(() => resolveTargetBranch(c, project.branches ?? [], BASE_BRANCH));
+      return target.ok && resumableWaitingMain([c], mainBrokenHolding(open.value, target.value, BASE_BRANCH)).length > 0;
+    })
+    .map((c) => c.number)
+    .filter((n) => allowed(n) && !running.has(String(n)));
   for (const n of resumable) {
     // 认领（#405、ADR 0014）：打 merging、去 pr-open 这两步仍会被两个进程同时做，先认领；没认上（被别的
     // 进程持有或出错）就留给持有方。认领成功、恢复成功时不在这里释放：同一轮下面的 merging 恢复循环调
@@ -3025,16 +3039,19 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, { phase: "merge" }),
   markMerging: (on) => markMerging(issue.id, on),
   // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
+  // 只算挡住这张票目标分支的票（mainBrokenHolding，#602、ADR 0016）：branch:A 的票不挡别的分支的合并。
   // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
   // Look up the open main-broken tickets before merging (ADR 0007); a listing error counts as a hold (fail-closed) and merge-flow leaves the PR.
-  // A ticket held (including fail-closed) as a PR gets sandcastle:waiting-main (#86) so merging resumes automatically once main is fixed.
+  // Only the tickets holding this ticket's target branch count (mainBrokenHolding, #602, ADR 0016): a branch:A ticket
+  // doesn't hold merges onto other branches. A ticket held (including fail-closed) as a PR gets sandcastle:waiting-main
+  // (#86) so merging resumes automatically once main is fixed.
   mainBrokenHold: () => {
     const r = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
     if (!r.ok) {
       markWaitingMain(issue.id);
       return { error: r.out };
     }
-    const n = mainBrokenBlocker(r.value, issue.id);
+    const n = mainBrokenBlocker(mainBrokenHolding(r.value, issue.target, BASE_BRANCH), issue.id);
     if (n !== undefined) markWaitingMain(issue.id);
     return n === undefined ? undefined : { blocker: n };
   },
