@@ -1,20 +1,22 @@
 // 重新开工时旧票分支的重置（#414）：`resetStaleBranch` 只对相对 base 没有自己提交的分支动 `branch -f`，
 // 有提交的不动（交给 rebase 流程）、被 worktree 检出的不动（`branch -f` 会失败）。`adoptCheckpoint`（E4b，
 // #516）把 ECS 沙箱 Spot 回收前拉回的旁路 ref 只快进地提升进票分支。`ensureTargetBranch`（#592、ADR 0016）
-// 在目标分支（集成分支）远端不存在时从 baseBranch 建出来推上去。用真 git 和本地 bare 仓库，不连网络；
-// `work` 扮演宿主机仓库（当前目录），`other` 用来让 main 前进。
+// 在目标分支（集成分支）远端不存在时从 baseBranch 建出来推上去；`syncTargetBranch`（#604、ADR 0016）把
+// 落后于 baseBranch 的集成分支用合并提交同步过去。用真 git 和本地 bare 仓库，不连网络；`work` 扮演宿主机
+// 仓库（当前目录），`other` 用来让 main 前进。
 // Resetting a stale ticket branch on a rerun (#414): `resetStaleBranch` only force-moves a branch that has no
 // commits of its own past the base; one with commits is left alone (the rebase flow handles it), and one checked
 // out in a worktree too (`branch -f` would fail). `adoptCheckpoint` (E4b, #516) fast-forwards the sidecar ref
 // pulled back before an ECS Spot reclaim into the ticket branch. `ensureTargetBranch` (#592, ADR 0016) creates
-// the target (integration) branch from the baseBranch and pushes it when it's missing remotely. Uses real git and
+// the target (integration) branch from the baseBranch and pushes it when it's missing remotely; `syncTargetBranch`
+// (#604, ADR 0016) syncs an integration branch behind the baseBranch over with a merge commit. Uses real git and
 // a local bare repo, no network; `work` plays the host repository (the current directory), `other` moves main ahead.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch } from "../src/ticket-branch.ts";
+import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "../src/ticket-branch.ts";
 import { trySh } from "../src/shell.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -109,6 +111,83 @@ describe("ensureTargetBranch", () => {
     const failPush = (cmd: string, args: string[]) => (args[0] === "push" ? { ok: false as const, out: "push rejected" } : trySh(cmd, args));
     expect(ensureTargetBranch(T, "main", "origin", failPush)).toEqual({ created: false, warn: "push rejected" });
     expect(remoteSha(T)).toBe("");
+  });
+});
+
+// ---- syncTargetBranch（#604、ADR 0016）：集成分支落后 baseBranch 时用合并提交同步过去（不是 rebase）。 ----
+// ---- syncTargetBranch (#604, ADR 0016): sync an integration branch behind the baseBranch over with a merge commit (not a rebase). ----
+
+describe("syncTargetBranch", () => {
+  // commit-tree 要 git 身份，测试仓库没有全局配置：默认的 trySh 不带 -c，这里包一层（CI 上没有身份会失败）。
+  // commit-tree needs a git identity and the test repo has no global config: the default trySh passes no -c, so wrap
+  // it here (on CI the missing identity would fail).
+  const idRun = (cmd: string, args: string[]) =>
+    cmd === "git" ? trySh("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args]) : trySh(cmd, args);
+  /** 集成分支已从 main 切出、带一个自己的提交并推到远端，work 回到 main。 / The integration branch is cut from main, carries one commit of its own, is pushed, and work is back on main. */
+  const branchAhead = () => {
+    git(work, "checkout", "-qb", T, "origin/main");
+    commit(work, "t1");
+    git(work, "push", "-q", "origin", T);
+    git(work, "checkout", "-q", "main");
+  };
+  /** base 在别的 clone 前进一个提交（改另一个文件）并推回，work 故意不 fetch：同步必须自己 fetch。 / The base moves one commit ahead in the other clone (touching another file) and is pushed; work deliberately doesn't fetch: the sync must fetch itself. */
+  const baseMoves = () => {
+    commit(other, "m2");
+    git(other, "push", "-q", "origin", "main");
+  };
+
+  it("落后且无冲突：推送以集成分支和 base 为两个父提交的合并提交，base 的提交进了远端分支（验收标准 1）", () => {
+    branchAhead();
+    baseMoves();
+    const baseSha = remoteSha("main");
+    const before = remoteSha(T);
+    expect(syncTargetBranch(T, "main", "origin", idRun)).toEqual({ status: "synced" });
+    const after = remoteSha(T);
+    expect(after).not.toBe(before);
+    // 合并提交的两个父提交：第一父是同步前的分支尖，第二父是 base 尖。 / The merge commit's two parents:
+    // the first is the branch tip before the sync, the second the base tip.
+    expect(git(join(root, "remote.git"), "rev-list", "--parents", "-n", "1", `refs/heads/${T}`).trim().split(" ")).toEqual([after, before, baseSha]);
+    // base 的提交进了远端分支的历史。 / The base's commits are in the remote branch's history.
+    expect(() => git(join(root, "remote.git"), "merge-base", "--is-ancestor", "refs/heads/main", `refs/heads/${T}`)).not.toThrow();
+  });
+
+  it("已是最新：up-to-date，远端分支不动（验收标准 1）", () => {
+    branchAhead();
+    const before = remoteSha(T);
+    expect(syncTargetBranch(T, "main", "origin", idRun)).toEqual({ status: "up-to-date" });
+    expect(remoteSha(T)).toBe(before);
+  });
+
+  it("有冲突：conflict 带冲突文件列表，不推送、远端分支 sha 不变（验收标准 1）", () => {
+    git(work, "checkout", "-qb", T, "origin/main");
+    writeFileSync(join(work, "f.txt"), "target");
+    git(work, "add", "f.txt");
+    git(work, "commit", "-qm", "t1");
+    git(work, "push", "-q", "origin", T);
+    git(work, "checkout", "-q", "main");
+    // 两边各自加了同名文件、内容不同：add/add 冲突。 / Both sides add the same file with different
+    // contents: an add/add conflict.
+    writeFileSync(join(other, "f.txt"), "base");
+    git(other, "add", "f.txt");
+    git(other, "commit", "-qm", "m2");
+    git(other, "push", "-q", "origin", "main");
+    const before = remoteSha(T);
+    expect(syncTargetBranch(T, "main", "origin", idRun)).toEqual({ status: "conflict", files: ["f.txt"] });
+    expect(remoteSha(T)).toBe(before);
+  });
+
+  it("推送被拒时不抛错：failed 带 warn，远端分支不动（验收标准 1）", () => {
+    branchAhead();
+    baseMoves();
+    const before = remoteSha(T);
+    const failPush = (cmd: string, args: string[]) => (args[0] === "push" ? { ok: false as const, out: "push rejected" } : idRun(cmd, args));
+    expect(syncTargetBranch(T, "main", "origin", failPush)).toEqual({ status: "failed", warn: "push rejected" });
+    expect(remoteSha(T)).toBe(before);
+  });
+
+  it("git 命令失败时不抛错，返回 failed 和 warn 交给调用方打日志", () => {
+    const fail = () => ({ ok: false as const, out: "boom" });
+    expect(syncTargetBranch(T, "main", "origin", fail)).toEqual({ status: "failed", warn: "boom" });
   });
 });
 

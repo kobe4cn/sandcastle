@@ -124,7 +124,7 @@ import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
-import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch } from "./ticket-branch.ts";
+import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
@@ -1963,6 +1963,45 @@ function resumeWaitingMain() {
     const off = attempt(() => forge.removeLabel(String(n), LABEL.prOpen));
     if (!off.ok && !issueClosed(String(n)))
       console.warn(t(`  ⚠ 去掉 #${n} 的 ${LABEL.prOpen} 失败：`, `  ⚠ Removing ${LABEL.prOpen} from #${n} failed: `) + off.out.slice(0, 200));
+  }
+}
+
+/**
+ * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，默认开）：每轮调度对「有在做票」
+ * 的集成分支各调一次 syncTargetBranch——落后就合进一个以集成分支为第一父、base 为第二父的合并提交（不是
+ * rebase，父票 #585 的要求）并普通推送；有冲突只打警告、不推送（冲突开票在后续子票）。同步前先看开着的
+ * main-broken 票：base 坏了（或票的目标解析不出来，fail-closed）这一轮不同步，不把已知坏掉的 base 合并进
+ * 集成分支（mainBrokenHolding 以 base 为目标筛，同 resumeWaitingMain 的口径）；列票失败同样不同步。
+ * 判断不了「有在做票」之外还有哪些集成分支在用，只同步 running 里的目标（其余分支等有票在做时自然同步）。
+ * Auto-sync integration branches with the baseBranch (#604, ADR 0016; the project.syncBranches switch, on by
+ * default): every scheduling pass calls syncTargetBranch once per integration branch that has tickets in flight —
+ * when behind, a merge commit goes in with the integration branch as the first parent and the base as the second
+ * (not a rebase; the parent ticket #585 requires it) and is pushed normally; a conflict only warns without pushing
+ * (conflict ticketing is a later child). Before syncing, the open main-broken tickets are checked: with the base
+ * broken (or a ticket's target unresolvable, fail-closed) the pass skips syncing, not merging a base known to be
+ * broken into integration branches (mainBrokenHolding filtered for the base as the target, the same call as
+ * resumeWaitingMain); a listing failure skips too. Which integration branches are in use beyond "tickets in flight"
+ * can't be told, so only running's targets sync (other branches sync naturally once they carry a ticket).
+ */
+function syncIntegrationBranches() {
+  if (project.syncBranches === false) return;
+  const targets = [...new Set([...running.values()].map((i) => i.target).filter((x) => x !== BASE_BRANCH))];
+  if (targets.length === 0) return;
+  const open = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
+  if (!open.ok) {
+    console.warn(t(`  ⚠ 查开着的 ${LABEL.mainBroken} 票失败，这一轮不同步集成分支：`, `  ⚠ Listing open ${LABEL.mainBroken} tickets failed; not syncing integration branches this pass: `) + open.out.slice(0, 200));
+    return;
+  }
+  if (mainBrokenHolding(open.value, BASE_BRANCH, BASE_BRANCH).length > 0) {
+    console.log(t(`  ⏸ ${BASE_BRANCH} 上有开着的 ${LABEL.mainBroken} 票，这一轮不同步集成分支`, `  ⏸ An open ${LABEL.mainBroken} ticket on ${BASE_BRANCH}; not syncing integration branches this pass`));
+    return;
+  }
+  for (const target of targets) {
+    const r = syncTargetBranch(target, BASE_BRANCH, REMOTE);
+    if (r.status === "synced") console.log(t(`  🔀 集成分支 ${target} 已同步 ${BASE_BRANCH}`, `  🔀 Integration branch ${target} synced with ${BASE_BRANCH}`));
+    else if (r.status === "conflict")
+      console.warn(t(`  ⚠ 集成分支 ${target} 合并 ${BASE_BRANCH} 有冲突，未推送（冲突文件：${(r.files ?? []).join("、")}）`, `  ⚠ Merging ${BASE_BRANCH} into ${target} conflicts; not pushed (conflicting files: ${(r.files ?? []).join(", ")})`));
+    else if (r.status === "failed") console.warn(t(`  ⚠ 同步集成分支 ${target} 失败：`, `  ⚠ Syncing integration branch ${target} failed: `) + (r.warn ?? "").slice(0, 200));
   }
 }
 
@@ -4360,6 +4399,7 @@ async function schedule(): Promise<ScheduleResult> {
   syncHostBase();
   reopenRequestedRevisions();
   resumeWaitingMain();
+  syncIntegrationBranches();
   closeFinishedParents();
   await cleanupClosedIssues();
   try {
