@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.1.1
+
+补丁：修复 ECS 任务里 prep 的 `gh` 找不到仓库（#573，已在真实 AWS 上验收）；npm 包和 releases 仓库带上 security、ECS 使用手册和 ECS 部署模板（`ecs-sandbox.yaml` 也作为 release 附件），README 等文档补上 ECS 沙箱。分支管理（epic #581）只合入了第 1 步（目标分支解析与配置校验）：这一版里 `branches` 配置和 `branch:` 标签只做校验，还不改变合并去向。
+
 - 发布：npm 包与 releases 仓库带上 security、ECS 手册和 ECS 部署模板（#577）：`package.json` 的 `files` 加上 `docs/security`、`docs/ecs-sandbox` 中英两份与 `deploy/aws/ecs-sandbox.yaml`；release.yml 的文档同步步骤一起拷这五份（`deploy/aws` 先 `mkdir -p`），`gh release create` 的资产上传 `ecs-sandbox.yaml`；docs/security 中英把指向不随包发布的 `adr/` 的链接改成纯文本，docs/ecs-sandbox 中英的「不随 npm 包发布」改为写明三处获取方式（npm 包内、releases 仓库同路径、release 资产）；新增 `test/release-files.test.ts`——README 与手册里相对链接指向的文件必须同时在 `files` 和 release 同步列表里（含反例用例，防止以后再漏）（closes #577）
 - 分支管理 1/5（#582、ADR 0016，epic #581）：新增票的目标分支解析——票上的 `branch:<分支名>` 标签优先，其次是配置 `branches` 规则（按 `assignee` 或 `label` 匹配、按顺序第一条命中生效，两个都写是「且」），最后回落 `baseBranch`（不配时行为与现在完全一样）；多个 `branch:` 标签或标签里分支名不合法直接报错不猜。新增 `src/target-branch.ts`（`resolveTargetBranch` 纯函数、`isValidBranchName` 纯 JS 实现 `git check-ref-format --branch` 的规则），`ProjectProfile.branches` 可选字段经 `resolveBranches` 校验三种错误配置（分支名不合法、规则既没 assignee 也没 label、分支等于 baseBranch）；本票只定解析不改执行行为，按目标分支合并的接线在 #581 的后续子票（closes #582）。
 
