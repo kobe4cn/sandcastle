@@ -160,6 +160,39 @@ describe("resolveProject", () => {
     expect(() => resolveProject({ ...minimal, agentApp: "app" } as unknown as ProjectProfile)).toThrow("agentApp");
   });
 
+  it("branches 不写时是空数组；配了时按原样带出", () => {
+    expect(resolveProject(minimal).branches).toEqual([]);
+    const rules = [
+      { assignee: "alice", branch: "feat/alice" },
+      { label: "ui", branch: "feat/ui" },
+    ];
+    expect(resolveProject({ ...minimal, branches: rules }).branches).toEqual(rules);
+  });
+
+  // 目标分支规则的三种错误配置（#582）：分支名不合法、既没 assignee 也没 label、branch 等于 baseBranch。
+  // The three bad target-branch configs (#582): an illegal branch name, neither assignee nor label, branch equal to baseBranch.
+  const badBranches: [string, Record<string, unknown>[], string][] = [
+    ["分支名不合法（含 ..）", [{ assignee: "alice", branch: "feat..x" }], "branches[0].branch"],
+    ["规则既没 assignee 也没 label", [{ branch: "feat/x" }], "assignee"],
+    ["规则的 branch 等于默认 baseBranch", [{ label: "ui", branch: "main" }], "baseBranch"],
+  ];
+  it.each(badBranches)("branches %s：报配置错误", (_name, branches, field) => {
+    expect(() => resolveProject({ ...minimal, branches } as unknown as ProjectProfile)).toThrow("branches");
+    expect(() => resolveProject({ ...minimal, branches } as unknown as ProjectProfile)).toThrow(field);
+  });
+
+  it("branches 规则的 branch 等于自定义 baseBranch：报配置错误", () => {
+    expect(() =>
+      resolveProject({ ...minimal, baseBranch: "develop", branches: [{ assignee: "alice", branch: "develop" }] }),
+    ).toThrow("baseBranch");
+  });
+
+  it("branches 不是数组 / 规则不是对象：报配置错误", () => {
+    expect(() => resolveProject({ ...minimal, branches: "feat/x" } as unknown as ProjectProfile)).toThrow("branches");
+    expect(() => resolveProject({ ...minimal, branches: ["feat/x"] } as unknown as ProjectProfile)).toThrow("branches[0]");
+  });
+
+
   it("artifacts.s3 不写时不设；写了带出（prefix / region 可选）", () => {
     expect(resolveProject(minimal).artifacts).toBeUndefined();
     const p = resolveProject({ ...minimal, artifacts: { s3: { bucket: "artifacts", prefix: "/prod/", region: "us-east-1" } } });
@@ -249,6 +282,17 @@ describe("resolveProject", () => {
           isolation: { env: (id: string) => ({ RUN: id }), services: { redis: {} } },
         } as unknown as ProjectProfile),
       ).toThrow("ecsSandbox({ taskDefinition })");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("英文文案：branches 规则等于 baseBranch（#582）", () => {
+    setTermLanguage("en", {});
+    try {
+      expect(() =>
+        resolveProject({ ...minimal, branches: [{ label: "ui", branch: "main" }] } as unknown as ProjectProfile),
+      ).toThrow("equals baseBranch");
     } finally {
       setTermLanguage("zh", {});
     }

@@ -104,6 +104,7 @@ onboard 生成的 Containerfile 不管有没有网页界面都装好 playwright-
 | `language` | `"zh"` | issue、PR、评论用的语言，`"zh"` 或 `"en"`：脚本写的固定文字（PR 正文、评论、自动开的票）和 agent 写的内容都跟着变，验收说明的三个小标题也按语言检查。终端输出也跟着变（设 `SANDPIPE_LANG=zh\|en` 可以单独指定；没有项目配置时看 `LANG`）。提交信息的语言看 PROJECT.md「提交」一节。onboard 取 `--lang`，没给时按最近的提交信息判断，提交少于 5 条时按项目文档的主要语言（PROJECT.md 草稿会注明是推断的） |
 | `maxParallel` | 2 | 同时实现的票数，上限看测试依赖的服务和机器负载。资源参考：默认按每槽 2 CPU、4 GiB 内存估（#475 实测：本仓库一张票的沙箱峰值约 3.8 CPU、0.5 GiB；测试并行吃满机器的项目单个沙箱可持续 6 CPU、峰值 6 GiB），这类项目在 `runPolicy.resources` 写实际用量，doctor 按它估；门槛单独排队但同时只跑一个、另占一个槽（共 `maxParallel + 1` 个），再留 1 CPU、2 GiB 给控制进程；macOS 上按 Podman 虚拟机的大小算，约配 `(maxParallel + 1) × 2 + 1` 个 CPU、`(maxParallel + 1) × 4 + 2` GiB 内存（`podman machine set --cpus N --memory M`，M 的单位是 MiB，即 GiB × 1024）；同一台机器跑多个控制进程（ADR 0014）或其他项目时，`maxParallel` 按所有槽位的总数算。`sandpipe doctor` 的「机器资源」会按机器配置提示建议值 |
 | `remote` / `baseBranch` | `origin` / `main` | |
+| `branches` | `[]` | 把票映射到集成分支的目标分支规则，见「目标分支」一节 |
 | `forge` | `githubForge()` | 流水线对接托管平台的 forge。远端是 GitLab 时 onboard 生成 `gitlabForge()`：`.env` 里的 token 是 `GITLAB_TOKEN`——个人或项目访问令牌，要 `api` scope、对项目至少 Developer；要用另一个用户的 token 或 project access token，不能和宿主机 `glab` 同一账号（doctor 会查），并把 `agentLogin` 配成该 token 的用户名 |
 | `agentApp` | 无 | 沙箱里的 agent 用的 GitHub App，替代 `.env` 的 `GH_TOKEN`：`{ appId, installationId, privateKeyPath, botLogin }`——缺字段或类型不对算配置错误；`privateKeyPath` 是宿主机路径（开头 `~` 展开成 home）。配了之后，宿主机用 App 私钥签出只限本仓库的安装 token，每个 agent 会话（Claude 档案和第三方档案都算）在 prompt 前面从 stdin 拿新签的一个：私钥和签出的 token 都不进容器，容器 env 里 `GH_TOKEN` 清空，`.env` 里残留的旧值进不了会话。不配时行为不变：照用 `.env` 的 `GH_TOKEN` |
 | `agentLogin` | `agentApp.botLogin` | agent 在平台上的登录名，统一转小写：不写时取 `agentApp.botLogin`；GitLab 没有 App，单独配它。没配或和 token 查到的登录名对不上时 doctor 会警告，并给出要填的值 |
@@ -135,6 +136,27 @@ onboard 生成的 Containerfile 不管有没有网页界面都装好 playwright-
 | `trustedAuthors` | `[]` | 额外视为可信的票作者登录名，例如没装成 GitHub App 的机器人账号。票作者是机器人、在这个名单里、或在仓库有 admin / write 权限（maintain 算 write）才算可信——agent 身份（`agentLogin`）例外，即使是机器人也不算。不可信、又没有 `sandcastle:trusted` 的票不 prep、不开工，打 `needs-triage` 并评论一次。评论里的标记（评审已过、reprep、限额等待）只认宿主机身份（运行流水线的登录名）写的，代拍板另认 `agentLogin`；PR 上的 `/sandcastle`、Request changes 只认可信作者（agent 身份不算）。agent 在沙箱里读评论只看 `author_association` 是 OWNER / MEMBER / COLLABORATOR 或机器人的，不看这个名单 |
 | `beforeSchedule()` | 无 | 每次调度开头在宿主机上跑的维护 |
 | `texts` | 通用版 | 自动开的票和内联提示词的正文 |
+
+## 目标分支
+
+不是每张票都该直接合进 `baseBranch`：一批改动可以先聚在一个集成分支上，要上线时再由人对 `baseBranch` 开 PR、审核后合并。一张票的目标分支按下面的顺序解析（ADR 0016）：
+
+1. 票上的 `branch:<分支名>` 标签——只按第一个冒号切、后面的整个都是值；值要是合法的分支名（`git check-ref-format --branch` 的规则），票上有多个 `branch:` 标签是硬错误（不猜；值等于 `baseBranch` 不算错误，照用）；
+2. 这里的 `branches` 规则，按数组顺序，第一条命中的生效：
+
+```ts
+branches: [
+  { assignee: "alice", branch: "feat/alice" },              // 按处理人，比对不分大小写
+  { label: "ui", branch: "feat/ui" },                       // 按标签
+  { assignee: "bob", label: "api", branch: "feat/bob-api" }, // 两个都写：都要满足（且）
+],
+```
+
+3. 都没有就用 `baseBranch`——和不配时完全一样。
+
+既没写 `assignee` 又没写 `label` 的规则匹配不了任何票，配置校验会拦下它，同样被拦下的还有 `branch` 不是合法分支名的规则、`branch` 等于 `baseBranch` 的规则（要合回 `baseBranch` 的票不用写规则）。想要「满足其一」就拆成两条规则。
+
+本次改动只定解析、做校验；按解析出的目标分支合并（以及从集成分支对人开的 PR 走 `sandpipe promote`）随 #581 的后续子票落地——在那之前，票照旧合进 `baseBranch`，行为不变。
 
 ## 进程守护
 
