@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 分支管理 2b/5（#593，epic #581）：`viewPr` 读出 PR 的目标分支——导出类型 `ForgePr` 加可选字段 `base`（合并守卫核对解析出的目标分支用，读不到时为 `undefined`），GitHub 实现从 `baseRefName` 填入（`PR_FIELDS` 末尾加该字段），GitLab 实现从 MR 的 `target_branch` 填入；只加字段，`viewPr` 其余行为与出错返回 null 的约定不变，按目标分支合并的接线在 epic 的后续子票（closes #593）
 - 分支管理 2a/5（#592、ADR 0016，epic #581）：票按解析出的目标分支做——`src/main.ts` 的 Issue 加 `target`（plan 和恢复 merging 的循环用 `resolveTargetBranch` 解析，解析抛错——多个 `branch:` 标签、名字不合法——只把这张票打 stuck 交给人，不让整轮调度挂掉），工作分支从 `<remote>/<目标分支>` 切出，PR 的 base、门槛前 rebase、冲突处理、「相对 base 没有改动」的判断和票 diff 的文件清单都用目标分支；目标分支在远端不存在时开工前从 `baseBranch` 建出来推上去并写日志（`src/ticket-branch.ts` 新增 `ensureTargetBranch`，git 失败不抛、按不存在的 base 走原有失败路径 fail-closed），目标分支等于 `baseBranch` 时行为一字不差；ADR 0004 的受保护文件列表同步上 `src/target-branch.ts`、`src/forges/gitlab.ts`、`src/sandbox/`（与 `.sandcastle/sandcastle.config.ts` 一致），docs/config 中英「目标分支」一节末段改写为已接线（closes #592）
 - ECS 模板与 doctor：给控制进程补上 `servicequotas:GetServiceQuota`，doctor 不再对配额检查误报（#587，#573 真实 AWS 验收时发现按手册部署后 doctor 总报「查不了 Fargate vCPU 配额」警告）：`deploy/aws/ecs-sandbox.yaml` 的 ControllerPolicy 在 Statement 末尾加一条 ServiceQuotaReadNoResourceLevel（doctor 查按需 Fargate vCPU 配额用；该动作不支持资源级限定，Resource `"*"`，ADR 0015），已部署的栈用最新模板更新后权限随 ControllerPolicyArn 生效；`src/doctor.ts` 的配额检查把 AccessDenied 单拆一个 warn 分支——detail 点名缺 `servicequotas:GetServiceQuota`、fix 写用最新模板更新栈，其余查不了仍走原文案；docs/ecs-sandbox 中英排错表各加一行（closes #587）
 

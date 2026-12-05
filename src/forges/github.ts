@@ -22,13 +22,14 @@ type GhPr = {
   number: number;
   state: string;
   headRefName: string;
+  baseRefName?: string;
   isCrossRepository: boolean;
   reviews: { state: string; body: string; submittedAt: string; author: GhAuthor }[];
   comments: { body: string; createdAt: string; author: GhAuthor }[];
   commits: { committedDate: string }[];
 };
 type GhAuthor = { login?: string } | null;
-const PR_FIELDS = "number,state,headRefName,isCrossRepository,reviews,comments,commits";
+const PR_FIELDS = "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName";
 
 /**
  * 归一成 Author：账号删了时登录名为空，按 GitHub 的写法当成 ghost（查权限 404 → 不可信）。
@@ -49,6 +50,7 @@ const toPr = (pr: GhPr): ForgePr => ({
   id: String(pr.number),
   open: pr.state === "OPEN",
   branch: pr.headRefName,
+  base: pr.baseRefName,
   fromFork: pr.isCrossRepository,
   reviews: pr.reviews.map((r) => ({ changesRequested: r.state === "CHANGES_REQUESTED", body: r.body, at: r.submittedAt, author: prAuthor(r.author) })),
   comments: pr.comments.map((c) => ({ body: c.body, at: c.createdAt, author: prAuthor(c.author) })),

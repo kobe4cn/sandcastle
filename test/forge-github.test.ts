@@ -396,10 +396,10 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
   });
 
-  it("viewPr 归一化审查信号与最新提交时间；gh 出错时返回 null", () => {
+  it("viewPr 归一化审查信号、最新提交时间与 base 分支（baseRefName）；gh 出错时返回 null", () => {
     const { forge, calls } = fakeGh(
       JSON.stringify({
-        number: 5, state: "OPEN", headRefName: "feat/x", isCrossRepository: false,
+        number: 5, state: "OPEN", headRefName: "feat/x", isCrossRepository: false, baseRefName: "main",
         reviews: [
           { state: "CHANGES_REQUESTED", body: "", submittedAt: "2026-01-02", author: { login: "alice" } },
           { state: "COMMENTED", body: "/sandcastle 改一下", submittedAt: "2026-01-03", author: { login: "app/sandcastle" } },
@@ -412,7 +412,7 @@ describe("githubForge 发给 gh 的参数", () => {
       }),
     );
     expect(forge.viewPr("5")).toEqual({
-      id: "5", open: true, branch: "feat/x", fromFork: false,
+      id: "5", open: true, branch: "feat/x", fromFork: false, base: "main",
       reviews: [
         { changesRequested: true, body: "", at: "2026-01-02", author: { login: "alice", bot: false } },
         { changesRequested: false, body: "/sandcastle 改一下", at: "2026-01-03", author: { login: "app/sandcastle", bot: true } },
@@ -423,7 +423,7 @@ describe("githubForge 发给 gh 的参数", () => {
       ],
       lastCommitAt: "2026-01-02T10:00:00Z",
     });
-    expect(calls[0]).toEqual(["pr", "view", "5", "--json", "number,state,headRefName,isCrossRepository,reviews,comments,commits"]);
+    expect(calls[0]).toEqual(["pr", "view", "5", "--json", "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName"]);
 
     const failing = githubForge(() => {
       throw new Error("no pull requests found");
