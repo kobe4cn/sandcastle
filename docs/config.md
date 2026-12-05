@@ -156,7 +156,7 @@ branches: [
 
 A rule with neither `assignee` nor `label` matches no ticket at all, so config validation rejects it, along with a rule whose `branch` is not a legal branch name and a rule whose `branch` equals `baseBranch` (tickets meant for `baseBranch` need no rule). Wanting "either one" is expressed as two rules.
 
-The resolution is defined and validated as of this change; merging into the resolved target branch (and the `sandpipe promote` step that opens the human-reviewed PR from an integration branch) arrives with the remaining tickets of #581 — until then, tickets keep merging into `baseBranch` exactly as before.
+The resolution is wired in now (#592): the work branch is cut from `<remote>/<target>`, and the PR base, the pre-gate rebase, conflict handling and the "no changes against the base" judgement all face the target branch; a target branch missing on the remote is first created from `baseBranch` and pushed (with a log line), and a target equal to `baseBranch` keeps byte-for-byte behaviour. The merge guards, the closing messages, and the `sandpipe promote` step that opens the human-reviewed PR from an integration branch arrive with the remaining tickets of #581.
 
 ## Running as a service
 
