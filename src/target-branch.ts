@@ -84,3 +84,26 @@ export function resolveTargetBranch(
   }
   return baseBranch;
 }
+
+/**
+ * 合并守卫（#594、ADR 0016）：PR 的 base 分支与票解析出的目标分支一致才放行（返回 undefined），
+ * 不一致或读不到（undefined）都返回拒绝原因——fail-closed：人把 PR 的 base 改去了别的分支、或平台读不出
+ * base 时交给人合并，自动合并绝不把票合进没解析过的分支。
+ * The merge guard (#594, ADR 0016): only a PR base equal to the ticket's resolved target branch passes (undefined
+ * returned); a mismatch or an unreadable base (undefined) returns the refusal reason instead — fail-closed: a PR a
+ * human retargeted, or a base the platform can't read, goes to a human, and auto-merge never lands a ticket onto a
+ * branch that was never resolved.
+ */
+export function mergeBlock(prBase: string | undefined, target: string): string | undefined {
+  if (prBase === target) return undefined;
+  if (prBase === undefined) {
+    return t(
+      `读不到 PR 的 base 分支（目标分支应是「${target}」），拒绝自动合并`,
+      `the PR's base branch is unreadable (the target branch should be "${target}"); auto-merge refused`,
+    );
+  }
+  return t(
+    `PR 的 base 分支「${prBase}」和目标分支「${target}」不一致，拒绝自动合并`,
+    `the PR's base branch "${prBase}" disagrees with the target branch "${target}"; auto-merge refused`,
+  );
+}

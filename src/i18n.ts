@@ -122,6 +122,9 @@ const zh = {
   // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
   mergedClosed: (pr: string) => `PR ${pr} 已合并，Sandcastle 关闭本票。`,
+  // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关票：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
+  // Landing on an integration branch (a target other than baseBranch) means the forge won't close via `closes`: this comment closes the ticket itself and points at the promote needed to go live (#594, ADR 0016).
+  mergedTo: (branch: string, pr: string) => `已合并到 \`${branch}\`（PR ${pr}），上线需 \`sandpipe promote ${branch}\`。`,
   rebaseNoTextConflict: (integrity: string) => `（没有文本冲突，${integrity}分叉）`,
   rebasedMerged: (base: string) => `Sandcastle 把分支 rebase 到最新的 ${base}，门槛重跑通过后合并。`,
 
@@ -435,6 +438,9 @@ const en: Messages = {
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
   // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
   mergedClosed: (pr: string) => `PR ${pr} is merged; Sandcastle closed this ticket.`,
+  // Landing on an integration branch (a target other than baseBranch) means the forge won't close via `closes`: this comment closes the ticket itself and points at the promote needed to go live (#594, ADR 0016).
+  // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关票：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
+  mergedTo: (branch: string, pr: string) => `Merged into \`${branch}\` (PR ${pr}); to go live, run \`sandpipe promote ${branch}\`.`,
   rebaseNoTextConflict: (integrity) => `(no textual conflicts; ${integrity} diverged)`,
   rebasedMerged: (base) => `Sandcastle rebased this branch onto the latest ${base} and merged it after the gate passed again.`,
 

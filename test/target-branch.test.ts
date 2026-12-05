@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { isValidBranchName, resolveTargetBranch, type BranchRule } from "../src/target-branch.ts";
+import { beforeEach, describe, expect, it } from "vitest";
+import { isValidBranchName, mergeBlock, resolveTargetBranch, type BranchRule } from "../src/target-branch.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+// mergeBlock 的文案走 t()：每条用例前固定回中文，英文用例自己切、自己恢复。
+// mergeBlock's wording goes through t(): fix back to Chinese before each case; the English case switches and restores itself.
+beforeEach(() => setTermLanguage("zh", {}));
 
 describe("isValidBranchName", () => {
   // git check-ref-format --branch 的规则表：合法名 / 非法名各一组。
@@ -125,5 +130,33 @@ describe("resolveTargetBranch", () => {
 
   it("没有规则、票上也没有 branch: 标签时回落 baseBranch", () => {
     expect(resolveTargetBranch(issue([], ["alice"]), [], "develop")).toBe("develop");
+  });
+});
+
+describe("mergeBlock", () => {
+  it("PR base 与目标分支一致时放行，返回 undefined（AC2）", () => {
+    expect(mergeBlock("develop", "develop")).toBeUndefined();
+    expect(mergeBlock("main", "main")).toBeUndefined();
+  });
+
+  it("PR base 与目标分支不一致时返回拒绝原因，原因里写出两个分支名（AC2）", () => {
+    const reason = mergeBlock("main", "feat/v2");
+    expect(reason).toBeDefined();
+    expect(reason).toContain("main");
+    expect(reason).toContain("feat/v2");
+  });
+
+  it("PR base 读不到（undefined）时也拒绝，原因里带目标分支名（fail-closed，AC2）", () => {
+    const reason = mergeBlock(undefined, "develop");
+    expect(reason).toBeDefined();
+    expect(reason).toContain("develop");
+  });
+
+  it("英文文案：拒绝原因是英文（setTermLanguage(\"en\")）", () => {
+    setTermLanguage("en", {});
+    const reason = mergeBlock("main", "feat/v2");
+    expect(reason).toContain("feat/v2");
+    expect(reason).toContain("auto-merge refused");
+    expect(reason).not.toMatch(/[一-鿿]/);
   });
 });
