@@ -123,7 +123,8 @@ import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
-import { adoptCheckpoint, resetStaleBranch } from "./ticket-branch.ts";
+import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch } from "./ticket-branch.ts";
+import { resolveTargetBranch } from "./target-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -1404,13 +1405,28 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
       log(t(`  跳过 #${issue.number}：票其实已关闭（列表滞后）`, `  Skipping #${issue.number}: it is already closed (stale listing)`));
       continue;
     }
+    // 目标分支解析抛错（多个 branch: 标签、名字不合法）只影响这张票：打 stuck 交给人，不让整轮调度挂掉。
+    // quiet 时不打，同上面缺 blocker 的处理。 / A throwing target-branch resolution (several branch: labels, an
+    // illegal name) affects only this ticket: mark it stuck for a human instead of taking down the whole scheduling
+    // pass. Not marked when quiet, like the missing-blocker case above.
+    let target: string;
+    try {
+      target = resolveTargetBranch(issue, project.branches ?? [], BASE_BRANCH);
+    } catch (e) {
+      if (!quiet) {
+        console.log(t(`  ⚠ #${issue.number} 解析目标分支失败`, `  ⚠ #${issue.number}: resolving the target branch failed`));
+        const r = attempt(() => markStuck(String(issue.number), errorLine(e), { phase: "schedule", class: "policy" }));
+        if (!r.ok) console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
+      }
+      continue;
+    }
     for (const f of files) taken.set(f, issue.number);
     // 已有外部 PR（`Closes` 了这张票）时在它的分支上接着改；否则照旧用自己的分支。
     // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
     const pr = prFor(issue.number);
     const branch = pr && !pr.branch.startsWith("sandcastle/") ? pr.branch : ownBranch(issue.number);
     picked.push({
-      id: String(issue.number), title: issue.title, branch, browserCheck: ticketHasBrowserCheck(issue.body), reviewed: issue.labels.includes(LABEL.reviewed),
+      id: String(issue.number), title: issue.title, branch, target, browserCheck: ticketHasBrowserCheck(issue.body), reviewed: issue.labels.includes(LABEL.reviewed),
       ...protectedGrant(issue),
     });
   }
@@ -1469,10 +1485,19 @@ const protectedGrant = (issue: { number: number; body: string; labels: readonly 
  * protectedPending: entries the guide lists but nobody confirmed with the allow-protected label (acceptance H2), used only for the leave-for-human hint.
  * afterMainFix：票带 sandcastle:waiting-main（#86），是 main-broken 修好后的恢复：强制 rebase、重跑门槛后合并，waiting-main 留到结果出来再去（#119）。
  * afterMainFix: the ticket carries sandcastle:waiting-main (#86), a resume after main-broken was fixed: a forced rebase reruns the gate before merging, and waiting-main comes off only once the outcome is in (#119).
+ * target：票要合进的目标分支（#592、ADR 0016；plan 和恢复 merging 的循环用 resolveTargetBranch 解析，解析抛错的票
+ * 打 stuck 不开工）。等于 baseBranch 时一切照旧；工作分支从它切、PR 的 base、rebase / 冲突 / 「没有改动」判断都对它做。
+ * target: the branch this ticket merges into (#592, ADR 0016; plan and the merging-resume loop resolve it with
+ * resolveTargetBranch — a throwing resolution marks the ticket stuck instead of starting it). Equal to baseBranch keeps
+ * today's behaviour; the work branch is cut from it, and the PR base, the rebase / conflict / "no changes" judgements
+ * all face it.
  */
-type Issue = { id: string; title: string; branch: string; browserCheck?: boolean; reviewed?: boolean; allowProtected?: string[]; protectedPending?: string[]; afterMainFix?: boolean };
+type Issue = { id: string; title: string; branch: string; target: string; browserCheck?: boolean; reviewed?: boolean; allowProtected?: string[]; protectedPending?: string[]; afterMainFix?: boolean };
 
 const ownBranch = (issueId: string | number) => `sandcastle/issue-${issueId}`;
+
+/** 票目标分支的远端跟踪 ref（`<remote>/<target>`，#592）：工作分支从它切、门槛前 rebase 也对它做。 / The target branch's remote-tracking ref (`<remote>/<target>`, #592): the work branch is cut from it and the pre-gate rebase faces it. */
+const targetRef = (issue: Issue) => `${REMOTE}/${issue.target}`;
 /**
  * 外部 PR：别人（其他 agent、人）开的、`Closes` 了这张票的 PR，分支不是 `sandcastle/` 开头。
  * Sandcastle 在它的分支上接着改，但只做普通 push：不 force、不 rebase、不合并、不删分支，合并留给人。
@@ -1615,9 +1640,9 @@ async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Pro
   // 外部 PR 不在这里新开：它被关了就说明人不要了。 / External PRs aren't reopened here: if it was closed, a human didn't want it.
   if (isExternal(issue))
     throw new Error(t(`分支 ${issue.branch} 上已经没有 open 的 PR，外部 PR 不由 Sandcastle 重开。`, `Branch ${issue.branch} no longer has an open PR; Sandcastle doesn't reopen external PRs.`));
-  const commits = sh("git", ["log", `${BASE_REF}..${issue.branch}`, "--format=- %B"]);
+  const commits = sh("git", ["log", `${targetRef(issue)}..${issue.branch}`, "--format=- %B"]);
   const body = `${forge.closingRef(issue.id)}\n\n## ${M.notesTitle}\n\n${notes.acceptance}\n\n${notes.rest}\n\n## Commits\n\n${commits}`;
-  const id = forge.createPr({ base: BASE_BRANCH, head: issue.branch, title: `${issue.title} (#${issue.id})`, body, attachments: shots });
+  const id = forge.createPr({ base: issue.target, head: issue.branch, title: `${issue.title} (#${issue.id})`, body, attachments: shots });
   // S08d 强制中断点「pr」：PR 刚建好、PR 号还没写进本地状态——上面 prDecision 对账要处理的窗口。
   // The S08d forced crash point "pr": the PR just exists and its number isn't in the local state yet — the very window prDecision above reconciles.
   crashIf("pr");
@@ -2082,11 +2107,38 @@ async function build(issue: Issue) {
           `  ⚠ #${issue.id}'s checkpoint cannot fast-forward onto the ticket branch; left it alone`,
         ),
       );
-    if (resetStaleBranch(issue.branch, BASE_REF, REMOTE) === "reset")
+    // 目标分支是集成分支（#592、ADR 0016）时先保证它在远端存在：不存在就从 baseBranch 建出来推上去，日志写明。
+    // ensureTargetBranch 的 git 失败不抛（created:false + warn），随后 resetStaleBranch / 建沙箱按不存在的 base
+    // 失败、走原有失败路径（fail-closed）。之后 fetch 一次：push 会顺带更新本地跟踪 ref，但远端已存在而本地
+    // 没有时要这次 fetch，resetStaleBranch 才量得到。
+    // With an integration branch as the target (#592, ADR 0016), first make sure it exists on the remote: when missing
+    // it is created from baseBranch and pushed, with a log line. ensureTargetBranch's git failures don't throw
+    // (created:false + warn); the resetStaleBranch / sandbox creation afterwards fails on the missing base and takes
+    // the existing failure path (fail-closed). One fetch after: the push updates the local tracking ref on its way, but
+    // when it existed remotely and no local ref does, this fetch is what lets resetStaleBranch measure.
+    if (issue.target !== BASE_BRANCH) {
+      const ensured = ensureTargetBranch(issue.target, BASE_BRANCH, REMOTE);
+      if (ensured.created)
+        console.log(
+          t(
+            `  ↻ #${issue.id} 的目标分支 ${issue.target} 在远端不存在，已从 ${BASE_REF} 创建并推送`,
+            `  ↻ #${issue.id}'s target branch ${issue.target} was missing on the remote; created it from ${BASE_REF} and pushed`,
+          ),
+        );
+      else if (ensured.warn !== undefined)
+        console.warn(
+          t(
+            `  ⚠ #${issue.id} 保证目标分支 ${issue.target} 存在失败，按不存在的 base 失败处理：`,
+            `  ⚠ #${issue.id}: ensuring the target branch ${issue.target} exists failed; treating it as a missing base: `,
+          ) + ensured.warn.slice(0, 300),
+        );
+      await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
+    }
+    if (resetStaleBranch(issue.branch, targetRef(issue), REMOTE) === "reset")
       console.log(
         t(
-          `  ↻ #${issue.id} 的分支没有自己的提交，已重置到 ${BASE_REF}`,
-          `  ↻ Branch of #${issue.id} had no commits of its own; reset to ${BASE_REF}`,
+          `  ↻ #${issue.id} 的分支没有自己的提交，已重置到 ${targetRef(issue)}`,
+          `  ↻ Branch of #${issue.id} had no commits of its own; reset to ${targetRef(issue)}`,
         ),
       );
   }
@@ -2103,7 +2155,7 @@ async function build(issue: Issue) {
   const sandbox = await createdOrDropTenants(issue.id, tenants, async () => {
     const creating = sandcastle.createSandbox({
       branch: issue.branch,
-      baseBranch: BASE_REF,
+      baseBranch: targetRef(issue),
       // 建沙箱时带上票号（#545）：ECS 任务打 sandpipe.issue 标签。 / The issue number rides the creation (#545): the ECS task gets the sandpipe.issue tag.
       sandbox: sandboxFor(env, issue.id),
       copyToWorktree,
@@ -2278,10 +2330,10 @@ const sandboxHead = async (sandbox: Sandbox) =>
   (await sandbox.exec("git rev-parse HEAD").catch(() => undefined))?.stdout.trim() ?? "";
 
 /**
- * 票相对 BASE_REF 改了哪些文件（git diff --name-only，相对仓库根）；取不到时返回 undefined。
- * Files the ticket changed against BASE_REF (git diff --name-only, relative to the repo root); undefined when it can't be read.
+ * 票相对目标分支（#592，targetRef）改了哪些文件（git diff --name-only，相对仓库根）；取不到时返回 undefined。
+ * Files the ticket changed against its target branch (#592, targetRef) (git diff --name-only, relative to the repo root); undefined when it can't be read.
  */
-const ticketDiffFiles = (sandbox: Sandbox): Promise<string[] | undefined> => diffNames(sandbox, `${BASE_REF}...HEAD`);
+const ticketDiffFiles = (sandbox: Sandbox, issue: Issue): Promise<string[] | undefined> => diffNames(sandbox, `${targetRef(issue)}...HEAD`);
 
 /**
  * 沙箱里 `git diff --name-only <range>` 的文件列表；取不到时返回 undefined。
@@ -2350,7 +2402,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   // parts left, and wrapping up may not commit), and via a three-dot diff against the merge base: with only empty commits the isolated
   // provider drops them when syncing back and local would open an empty PR (#377); when a reused branch lags BASE_REF, a two-dot diff
   // would count main's new changes as this ticket's (#387).
-  const changed = await hasTicketChanges((c) => sandbox.exec(c), BASE_REF);
+  const changed = await hasTicketChanges((c) => sandbox.exec(c), targetRef(issue));
   const outcome = implementOutcome(implement.completionSignal === COMPLETE, changed);
   if (outcome !== "done") {
     return { done: false as const, implement, noChange: outcome === "no-change" };
@@ -2372,7 +2424,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
       idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
       agent,
       promptFile: PROMPTS.review,
-      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: BASE_REF, ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketContext(issue.id) },
+      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: targetRef(issue), ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketContext(issue.id) },
     }));
     await postDecided(issue.id, result.stdout);
     return result;
@@ -2503,7 +2555,7 @@ async function gateAndCollect(
   // 取不到时为 undefined：页面判断当空的，退回原有判断不挡合并；配了 protectedPaths 时 land 按命中处理（fail-closed）。
   // Which files changed (to judge page changes and protected paths): taken after review / revisions / gate fixes so every commit counts.
   // undefined if unreadable: the page judgement treats it as empty and falls back without blocking; with protectedPaths configured, land treats it as a hit (fail-closed).
-  const changed = await ticketDiffFiles(sandbox);
+  const changed = await ticketDiffFiles(sandbox, issue);
   // 有 .browser-check/ 时看验收之后（browserAt..HEAD）改没改页面；没记 browserAt（恢复路径）或取不到 diff 按过期（#58）。
   // revise / fix 在同一沙箱里只追加提交，两点 diff 就是验收之后的改动。
   // With .browser-check/, check whether pages changed since the check (browserAt..HEAD); no browserAt (resume path) or no diff counts as stale (#58).
@@ -2612,25 +2664,25 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // (the decided comment's option A), skipping when there is no state.
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, services: [...(local.services ?? []), ...tenants.map((tn) => tn.name)] });
-    await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
+    await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
     // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。建沙箱带票号（#545），同 build 路径。
     // The conflict-resolving rebase session is bound by the stage limit too (S03, #206). The creation carries the issue number (#545), same as the build path.
-    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: BASE_REF, sandbox: sandboxFor(env, issue.id), copyToWorktree }), { stageS: TIMEOUTS.stageS });
+    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree }), { stageS: TIMEOUTS.stageS });
     opened = sandbox;
     await prepareSandbox(sandbox, issue.id, "rebase", ts);
-    const behind = await sandbox.exec(`git merge-base --is-ancestor ${BASE_REF} HEAD`);
+    const behind = await sandbox.exec(`git merge-base --is-ancestor ${targetRef(issue)} HEAD`);
     if (behind.exitCode === 0) {
-      return { ok: false, reason: M.rebaseNotBehind(BASE_REF) };
+      return { ok: false, reason: M.rebaseNotBehind(targetRef(issue)) };
     }
 
     // merge-tree 有冲突时退出码 1、冲突文件列在 stdout 第一行（树 id）之后；`; true` 让 trySh 拿到 stdout
     // merge-tree exits 1 on conflicts and lists the conflicting files after the first stdout line (the tree id); `; true` lets trySh capture stdout
-    const probe = trySh("sh", ["-c", `git merge-tree --write-tree --name-only ${BASE_REF} ${issue.branch}; true`]);
+    const probe = trySh("sh", ["-c", `git merge-tree --write-tree --name-only ${targetRef(issue)} ${issue.branch}; true`]);
     const conflictFiles = probe.ok ? probe.out.split("\n\n")[0]!.split("\n").slice(1).filter(Boolean) : [];
     // rebase 前的分支提交范围（旧 base..旧 HEAD）：agent 解冲突后复审用 range-diff 对比（#71）。
     // The branch's commit range before the rebase (old base..old HEAD): the re-review after agent conflict resolution compares against it with range-diff (#71).
     const oldHead = await sandboxHead(sandbox);
-    const mergeBase = await sandbox.exec(`git merge-base ${BASE_REF} HEAD`).catch(() => undefined);
+    const mergeBase = await sandbox.exec(`git merge-base ${targetRef(issue)} HEAD`).catch(() => undefined);
     const oldBase = mergeBase?.exitCode === 0 ? mergeBase.stdout.trim() : "";
     // rebase 前改了哪些文件：解冲突后只补报新出现的票放行命中，rebase 前的已在 PR 里标过（#76）。只在票有放行项时取。
     // Which files changed before the rebase: after conflict resolution only newly appearing ticket-allowed hits are reported, the earlier ones are already flagged in the PR (#76). Only read when the ticket has allowed entries.
@@ -2638,8 +2690,8 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // Also used to judge whether conflict resolution touched pages (#58): read when pagePaths is set and the browser check is configured.
     const allowProtected = issue.allowProtected ?? [];
     const checkPages = project.browser.pagePaths.length > 0 && DOC.hasBrowser;
-    const changedBefore = (project.protectedPaths.length > 0 && allowProtected.length > 0) || checkPages ? await ticketDiffFiles(sandbox) : undefined;
-    const rebase = await sandbox.exec(`git rebase ${BASE_REF}`);
+    const changedBefore = (project.protectedPaths.length > 0 && allowProtected.length > 0) || checkPages ? await ticketDiffFiles(sandbox, issue) : undefined;
+    const rebase = await sandbox.exec(`git rebase ${targetRef(issue)}`);
     const conflicted = rebase.exitCode !== 0;
     const chainBroken = !conflicted && (await sandbox.exec(INTEGRITY_OK)).exitCode !== 0;
     if (conflicted || chainBroken) {
@@ -2653,9 +2705,9 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
         promptArgs: {
           TASK_ID: issue.id,
           BRANCH: issue.branch,
-          BASE: BASE_REF,
+          BASE: targetRef(issue),
           SITUATION: conflicted
-            ? `\`git rebase ${BASE_REF}\` 停在冲突上（rebase 进行中）。`
+            ? `\`git rebase ${targetRef(issue)}\` 停在冲突上（rebase 进行中）。`
             : `rebase 没有冲突，但${integrityBroken()}，需要重新生成。`,
         },
       }));
@@ -2663,8 +2715,8 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
         await sandbox.exec("git rebase --abort");
         return { ok: false, reason: M.rebaseAgentFailed };
       }
-      if ((await sandbox.exec(`git merge-base --is-ancestor ${BASE_REF} HEAD`)).exitCode !== 0) {
-        return { ok: false, reason: M.rebaseStillBehind(BASE_REF) };
+      if ((await sandbox.exec(`git merge-base --is-ancestor ${targetRef(issue)} HEAD`)).exitCode !== 0) {
+        return { ok: false, reason: M.rebaseStillBehind(targetRef(issue)) };
       }
       if ((await sandbox.exec(INTEGRITY_OK)).exitCode !== 0) {
         return { ok: false, reason: M.rebaseStillBroken(integrityBroken()) };
@@ -2695,7 +2747,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
       const files = conflictFiles.length ? M.list(conflictFiles.map((f) => `\`${f}\``)) : M.rebaseNoTextConflict(integrityName);
       const how = conflicted || chainBroken ? M.rebaseHowAgent : M.rebaseHowClean;
       console.log(t(`  ↻ #${issue.id} rebase 后 typecheck 通过，不重跑测试，留给人审`, `  ↻ #${issue.id} typecheck passed after the rebase; tests not rerun, left for review`));
-      forge.commentPr(pr, M.rebasedTypecheckOnly(BASE_REF, how, files));
+      forge.commentPr(pr, M.rebasedTypecheckOnly(targetRef(issue), how, files));
       return { ok: true };
     }
 
@@ -2719,7 +2771,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     let allowedAfterRebase: string | undefined;
     let changedAfter: string[] | undefined;
     if ((conflicted || chainBroken) && project.protectedPaths.length > 0) {
-      changedAfter = await ticketDiffFiles(sandbox);
+      changedAfter = await ticketDiffFiles(sandbox, issue);
       const block = protectedBlock(changedAfter, project.protectedPaths, M, allowProtected);
       if (block) {
         console.log(t(`  ◐ #${issue.id} rebase 后受保护路径检查没通过，不 push`, `  ◐ #${issue.id} protected-path check failed after the rebase; not pushing`));
@@ -2733,7 +2785,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
       // 取不到 rebase 前的范围时 range-diff 没法对比：按不通过处理（fail-closed），不白起会话。
       // Without the pre-rebase range the range-diff can't compare: treat it as not passing (fail-closed) without starting a session.
       const verdict = oldBase && oldHead
-        ? (await reReviewSession(issue, sandbox, (phase, name, fn) => runAgent(phase, issue.id, name, usage, fn), "rebase", rebaseDiffCmd(oldBase, oldHead, BASE_REF))).verdict
+        ? (await reReviewSession(issue, sandbox, (phase, name, fn) => runAgent(phase, issue.id, name, usage, fn), "rebase", rebaseDiffCmd(oldBase, oldHead, targetRef(issue)))).verdict
         : { pass: false, summary: M.reReviewNoRange };
       if (!verdict.pass) {
         console.log(t(`  ◐ #${issue.id} rebase 解冲突之后的复审没通过，不 push`, `  ◐ #${issue.id} re-review after resolving rebase conflicts failed; not pushing`));
@@ -2746,7 +2798,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // The agent's conflict resolution touched pages: the screenshots don't match the rebased code, so don't push and leave the PR (#58). Every sha changed, so only conflicting and newly appearing files count.
     // Doesn't rely on .browser-check/: the rebase opens a fresh sandbox without it. A clean rebase (no agent) isn't checked.
     if ((conflicted || chainBroken) && checkPages) {
-      changedAfter ??= await ticketDiffFiles(sandbox);
+      changedAfter ??= await ticketDiffFiles(sandbox, issue);
       const hits = rebasePageHits(conflictFiles, changedBefore, changedAfter, project.browser.pagePaths);
       if (hits === "unknown" || hits.length > 0) {
         console.log(t(`  ◐ #${issue.id} rebase 改了页面，截图已过期，不 push`, `  ◐ #${issue.id} the rebase changed pages, so the screenshots are out of date; not pushing`));
@@ -2797,7 +2849,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
 
 /** 分支上已有提交时推到远端，免得只留在宿主机上。 / Push to the remote when the branch has commits, so they aren't only on the host. */
 async function pushIfAhead(issue: Issue) {
-  const ahead = trySh("git", ["rev-list", "--count", `${BASE_REF}..${issue.branch}`]);
+  const ahead = trySh("git", ["rev-list", "--count", `${targetRef(issue)}..${issue.branch}`]);
   if (ahead.ok && Number(ahead.out) > 0) await pushBranch(issue);
 }
 
@@ -2936,19 +2988,19 @@ function limitedComment(issueId: string) {
  * rebase's event is recorded here, so the caller's following leaveForHuman passes null — one failure, one event (S09b, #274's decided comment).
  */
 async function rebaseIfConflicting(issue: Issue, pr: string, host: HostGap): Promise<{ note: string; skipEvent: boolean }> {
-  await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-  const clean = trySh("git", ["merge-tree", "--write-tree", "--name-only", BASE_REF, issue.branch]).ok;
+  await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
+  const clean = trySh("git", ["merge-tree", "--write-tree", "--name-only", targetRef(issue), issue.branch]).ok;
   const chainOk = trySh("sh", ["-c", integrityOk(issue.branch)]).ok;
   if (clean && chainOk) return { note: "", skipEvent: false };
-  console.log(t(`  ↻ #${issue.id} 和最新的 ${BASE_REF} 冲突，rebase 后再留给人审`, `  ↻ #${issue.id} conflicts with the latest ${BASE_REF}; rebasing before leaving it for review`));
+  console.log(t(`  ↻ #${issue.id} 和最新的 ${targetRef(issue)} 冲突，rebase 后再留给人审`, `  ↻ #${issue.id} conflicts with the latest ${targetRef(issue)}; rebasing before leaving it for review`));
   const r = await untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host, false), undefined, { comment: limitedComment(issue.id) });
-  if (r.ok) return { note: M.rebasedForHuman(BASE_REF), skipEvent: false };
+  if (r.ok) return { note: M.rebasedForHuman(targetRef(issue)), skipEvent: false };
   // rebase 失败（MergeResult 的 ok:false）记一条事件（S09b，#274）：类别按 mergeFailureClass 归（held → policy，
   // ADR 0007）；这个出口最终留 PR 给人、发 leftForHuman 通知，事件跟着带。
   // A failed rebase (MergeResult's ok:false) records one event (S09b, #274): the class comes from mergeFailureClass (held →
   // policy, ADR 0007); this exit ends in a PR left for a human with a leftForHuman notification, which the event carries.
   recordIssueFailure(r.reason, { issue: issue.id, phase: "rebase", class: mergeFailureClass(r), notify: "leftForHuman" });
-  return { note: M.rebaseForHumanFailed(BASE_REF, r.reason), skipEvent: true };
+  return { note: M.rebaseForHumanFailed(targetRef(issue), r.reason), skipEvent: true };
 }
 
 /**
@@ -2960,7 +3012,7 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   mergeMethod: project.mergeMethod,
   mergeRequires: project.mergeRequires,
   M,
-  baseRef: BASE_REF,
+  baseRef: targetRef(issue),
   host,
   ciWaiting,
   signalSlotFreed,
@@ -3200,7 +3252,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
           markStuck: (reason) => markStuck(issue.id, reason),
           log: (line) => console.log(line),
         },
-        { issueId: issue.id, baseBranch: BASE_BRANCH, reason: M.noChange(BASE_BRANCH, budgetNote, LABEL.stuck), readyForHumanLabel: LABEL.readyForHuman },
+        { issueId: issue.id, baseBranch: issue.target, reason: M.noChange(issue.target, budgetNote, LABEL.stuck), readyForHumanLabel: LABEL.readyForHuman },
       );
       return;
     }
@@ -3223,7 +3275,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     // 第一次没做完：分支推上去免得部分提交只留在宿主机，提交列表写进评论给 prep 看，退回 prep 重新准备。
     // First attempt unfinished: push the branch so partial commits aren't only on the host, list the commits in a comment for prep, and send it back to prep.
     const pushed = (await pushBranch(issue)).ok;
-    const log = trySh("git", ["log", "--format=- %h %s", `${BASE_REF}..${issue.branch}`]);
+    const log = trySh("git", ["log", "--format=- %h %s", `${targetRef(issue)}..${issue.branch}`]);
     const commits = log.ok && log.out ? M.reprepCommits(issue.branch, log.out) : M.reprepNoCommits;
     forge.removeLabel(issue.id, LABEL.prepped);
     forge.commentIssue(
@@ -3341,12 +3393,12 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // 外部 PR 一律留给人合并：不 rebase、不合并，只报告 review 与门槛结果。
   // External PRs are always left for a human to merge: no rebase, no merge, only the review and gate results are reported.
   if (isExternal(issue)) {
-    await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-    const clean = trySh("git", ["merge-tree", "--write-tree", "--name-only", BASE_REF, issue.branch]).ok;
+    await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
+    const clean = trySh("git", ["merge-tree", "--write-tree", "--name-only", targetRef(issue), issue.branch]).ok;
     leaveForHuman(
       issue,
       pr,
-      M.reasonExternal(result.verdict, result.gate.ok) + (clean ? "" : M.reasonExternalConflict(BASE_REF, BASE_BRANCH)),
+      M.reasonExternal(result.verdict, result.gate.ok) + (clean ? "" : M.reasonExternalConflict(targetRef(issue), issue.target)),
     );
     console.log(t(`  ◐ #${issue.id} 外部 PR #${pr}，留给人合并`, `  ◐ #${issue.id} external PR #${pr}, left for a human to merge`));
     return;
@@ -3470,7 +3522,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // 一致性检查要先在宿主机上查：没有文本冲突时平台会照样合并，坏掉的状态就进了 main。
   // An earlier merge may make this one conflict: rebase onto the latest origin/main (conflicts go to the agent), rerun the gate, and merge again.
   // The integrity check must run on the host first: without a text conflict the forge would merge anyway, putting the broken state into main.
-  await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
+  await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
   // main-broken 修好后的恢复（#86）强制走 rebase 补救：被挡时的门槛是对着坏 main 跑的，必须重跑，
   // 所以不等检查、直接 rebase；brokenOut 是给 rebase 失败时评论看的恢复说明。
   // The resume after main-broken was fixed (#86) forces rebase recovery: the gate ran against the broken main and
@@ -3628,8 +3680,8 @@ async function resumeMerging(issue: Issue, host: HostGap) {
   // When the branch already contains the latest origin/main (e.g. the fix ticket closed without merging code) a forced
   // rebase isn't possible: rebaseAndMerge would report rebaseNotBehind and count as a merge failure, so the plain
   // finishMerge path runs instead (leaving the gate rerun to the integrity check). Fetch first so the check runs against the latest origin/main.
-  await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-  const upToDate = trySh("git", ["merge-base", "--is-ancestor", BASE_REF, issue.branch]).ok;
+  await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
+  const upToDate = trySh("git", ["merge-base", "--is-ancestor", targetRef(issue), issue.branch]).ok;
   // afterMainFix：waiting-main 不在一开始就去（#119），留到结果出来按结果处理。先清掉这张票上一轮被挡的记录，
   // finishMerge 里再被挡（rebase 后新开的 main-broken 票、列票出错的 fail-closed）会经 markWaitingMain 重新记上。
   // afterMainFix: waiting-main no longer comes off up front (#119); the outcome decides. The ticket's earlier hold record
@@ -4414,11 +4466,25 @@ async function schedule(): Promise<ScheduleResult> {
   // pr-open, or the previous resume was interrupted before the label came off, #119); it takes the forced-rebase path.
   for (const issue of listIssues([LABEL.picked, LABEL.merging], [LABEL.prOpen, LABEL.stuck]).sort(byUrgency)) {
     if (!allowed(issue.number) || running.has(String(issue.number))) continue;
+    // 恢复 merging 也要解析目标分支（#592）：解析抛错（多个 branch: 标签、名字不合法）打 stuck 交给人、跳过
+    // 这张票，不让整轮挂掉；stuck 标签会让下一轮的列表不再选中它，不会反复打。
+    // The merging resume resolves the target branch too (#592): a throwing resolution (several branch: labels, an
+    // illegal name) marks the ticket stuck for a human and skips it rather than taking down the pass; the stuck label
+    // keeps it out of next pass's listing, so it isn't marked repeatedly.
+    let target: string;
+    try {
+      target = resolveTargetBranch(issue, project.branches ?? [], BASE_BRANCH);
+    } catch (e) {
+      console.log(t(`  ⚠ #${issue.number} 解析目标分支失败`, `  ⚠ #${issue.number}: resolving the target branch failed`));
+      const r = attempt(() => markStuck(String(issue.number), errorLine(e), { phase: "schedule", class: "policy" }));
+      if (!r.ok) console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
+      continue;
+    }
     // 恢复 merging 同样要认领（#370）：resume 跳过认领是 f9f96e5 旧实现的漏洞。这个循环每轮都跑，
     // 传 quiet 压掉「已被认领」日志，免得每轮刷屏。
     // Resuming a merge claims too (#370): skipping the claim on resume was the old f9f96e5 implementation's flaw.
     // This loop runs every pass, so quiet is passed to keep the taken log from spamming every round.
-    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true, true);
+    start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), target, ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true, true);
   }
 
   // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选
