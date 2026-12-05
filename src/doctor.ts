@@ -290,10 +290,12 @@ export async function diagnose(opts: {
         else add(permName, "ok", t("ecs:DescribeTasks 有权限", "ecs:DescribeTasks allowed"));
       }
       // 配额：按需 Fargate vCPU（L-3032A538）要装得下 maxParallel 个任务，需要 vCPU = maxParallel × cpuUnits / 1024
-      //（1 vCPU = 1024 单位；cpuUnits 取自任务定义，缺了算不出需要值只警告）。查不了配额也只警告——模板权限要人来定，不在本组拦。
+      //（1 vCPU = 1024 单位；cpuUnits 取自任务定义，缺了算不出需要值只警告）。查不了配额也只警告：AccessDenied 单拆一个分支
+      // 点名缺的权限、指向更新栈（模板的 ControllerPolicy 已带上该权限，#587），其余失败走通用文案。
       // Quota: on-demand Fargate vCPUs (L-3032A538) must fit maxParallel tasks; needed vCPUs = maxParallel × cpuUnits /
       // 1024 (1 vCPU = 1024 units; cpuUnits comes from the task definition, and without it the needed value can't be
-      // computed — warn only). An unreadable quota also just warns: the template's permissions are a human call, not this group's to block.
+      // computed — warn only). An unreadable quota also just warns: AccessDenied gets its own branch naming the missing
+      // permission and pointing at updating the stack (the ControllerPolicy ships it since #587); other failures keep the generic wording.
       const quotaName = `${groupName} ${t("配额", "quota")}`;
       if (ecs.cpuUnits === undefined)
         add(quotaName, "warn", t("任务定义没有 CPU 值，算不出需要的 vCPU", "the task definition has no CPU value, so the needed vCPUs can't be computed"));
@@ -302,7 +304,17 @@ export async function diagnose(opts: {
         const quota = run("aws", ["service-quotas", "get-service-quota", "--service-code", "fargate", "--quota-code", "L-3032A538", "--query", "Quota.Value", "--output", "text", ...region]);
         // Quota.Value 是浮点文本（如 6.0）；解析不出按查不了处理。 / Quota.Value is float text (e.g. 6.0); unparseable counts as unreadable.
         const value = Number(quota.out.trim());
-        if (!quota.ok || !Number.isFinite(value))
+        // AccessDenied 是旧版栈的策略缺权限（模板已补，#587）：更新栈即可，不用手动改策略 / AccessDenied means an
+        // older stack's policy lacks the permission (the template ships it since #587): updating the stack is enough,
+        // no manual policy edit
+        if (!quota.ok && /AccessDenied|not authorized/.test(quota.out))
+          add(
+            quotaName,
+            "warn",
+            t("控制进程没有 servicequotas:GetServiceQuota 权限：", "the control process lacks servicequotas:GetServiceQuota permission: ") + firstLine(quota.out),
+            t("用最新的 deploy/aws/ecs-sandbox.yaml 更新栈（aws cloudformation deploy …），权限随 ControllerPolicyArn 生效", "Update the stack with the latest deploy/aws/ecs-sandbox.yaml (aws cloudformation deploy …); the permission takes effect via ControllerPolicyArn"),
+          );
+        else if (!quota.ok || !Number.isFinite(value))
           add(
             quotaName,
             "warn",
