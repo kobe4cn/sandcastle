@@ -318,9 +318,16 @@ const zh = {
   flakyFirstFailure: "第一次的失败：",
   flakyTitle: (file: string, n: number) => `偶发失败：${file}${n > 1 ? ` 等 ${n} 个文件` : ""}`,
   mainBrokenLabelDesc: "main 上的兜底完整测试失败（Sandcastle 自动开票，调度时排最前）",
+  // `branch:<分支名>` 标签的说明（集成分支自己的 main-broken 票第一次开出来时顺带建标签，#603）。
+  // The description of a `branch:<name>` label (created on demand when a branch's own main-broken ticket is first opened, #603).
+  branchLabelDesc: (branch: string) => `票的目标分支是集成分支 \`${branch}\`（branch:<分支名> 标签决定修复票自动以它为目标）`,
   mainFixedRebase: "main 兜底测试已修好，rebase 到最新 main 后重跑门槛再合并",
-  mainBrokenAgain: (short: string, summary: string) => `main（${short}）上的兜底完整测试又失败了：\n\n${summary}`,
-  mainBrokenTitle: (short: string) => `main 上的兜底完整测试失败（${short}）`,
+  // 兜底相关文案的 branch 参数只在非 baseBranch 时给（ADR 0016）：给了把「main」写成「集成分支 `A`」，不给时与原来的文案逐字相同。
+  // The branch argument of the fallback messages is given only for a non-base branch (ADR 0016): with it "main" becomes "integration branch `A`"; without it the wording stays byte-identical to before.
+  mainBrokenAgain: (short: string, summary: string, branch?: string) =>
+    branch ? `集成分支 \`${branch}\`（${short}）上的兜底完整测试又失败了：\n\n${summary}` : `main（${short}）上的兜底完整测试又失败了：\n\n${summary}`,
+  mainBrokenTitle: (short: string, branch?: string) =>
+    branch ? `集成分支 \`${branch}\` 上的兜底完整测试失败（${short}）` : `main 上的兜底完整测试失败（${short}）`,
   mainBrokenNoHistory: "（之前没有通过记录，下面是最近 20 个提交）",
 
   // —— 默认的自动开票正文（项目配置 texts 可以整份替换） ——
@@ -338,17 +345,22 @@ const zh = {
       `- [ ] 修复后复现命令变绿、${list} 单跑通过；根因已被别的提交修掉时只核实、不改代码`,
       "- [ ] 不放宽全局超时，不删除或改弱断言",
     ].join("\n"),
-  mainBrokenIssueBody: (sha: string, summary: string, commits: string) =>
-    [
-      `Sandcastle 在 main 的 \`${sha}\` 上跑兜底完整测试（\`GATE_FULL=1\`），没通过。`,
+  mainBrokenIssueBody: (sha: string, summary: string, commits: string, branch?: string) => {
+    // base 就叫 main、集成分支带名字（ADR 0016）。 / Base is plain "main", an integration branch is named (ADR 0016).
+    const at = branch ? `在集成分支 \`${branch}\` 的` : "在 main 的";
+    const on = branch ? `在集成分支 \`${branch}\` 上` : "在 main 上";
+    const into = branch ? `进集成分支 \`${branch}\` 的` : "进 main 的";
+    return [
+      `Sandcastle ${at} \`${sha}\` 上跑兜底完整测试（\`GATE_FULL=1\`），没通过。`,
       "按依赖选测试的票只跑一部分测试；这里失败说明要么依赖图漏选了，要么两张各自通过的票合在一起才出问题。",
       "", "## 失败摘要", "", summary, "",
-      "## 上次兜底通过以来进 main 的提交", "", "```", commits, "```", "",
+      `## 上次兜底通过以来${into}提交`, "", "```", commits, "```", "",
       "## Acceptance criteria", "",
-      "- [ ] 失败的测试文件在 main 上单跑通过；原因（哪个提交引入、为什么）写进提交信息",
+      `- [ ] 失败的测试文件${on}单跑通过；原因（哪个提交引入、为什么）写进提交信息`,
       "- [ ] 不放宽全局超时，不删除或改弱断言",
       "- [ ] 是不是依赖图漏选导致的，在 issue 评论里写明结论",
-    ].join("\n"),
+    ].join("\n");
+  },
 
   // —— 主动通知（webhook，notify.ts） —— / Proactive notifications (webhook, notify.ts)
   /**
@@ -607,9 +619,12 @@ const en: Messages = {
   flakyFirstFailure: "First failure:",
   flakyTitle: (file, n) => `Flaky test: ${file}${n > 1 ? ` and ${n - 1} more file(s)` : ""}`,
   mainBrokenLabelDesc: "Full test run on main failed (opened automatically by Sandcastle, scheduled first)",
+  branchLabelDesc: (branch) => `This ticket targets the integration branch \`${branch}\` (a branch:<name> label makes fix tickets target it automatically)`,
   mainFixedRebase: "The fallback full test on main is fixed; rebasing onto the latest main and rerunning the gate before merging",
-  mainBrokenAgain: (short, summary) => `The full test run on main (${short}) failed again:\n\n${summary}`,
-  mainBrokenTitle: (short) => `Full test run failed on main (${short})`,
+  mainBrokenAgain: (short, summary, branch) =>
+    branch ? `The full test run on integration branch \`${branch}\` (${short}) failed again:\n\n${summary}` : `The full test run on main (${short}) failed again:\n\n${summary}`,
+  mainBrokenTitle: (short, branch) =>
+    branch ? `Full test run failed on integration branch \`${branch}\` (${short})` : `Full test run failed on main (${short})`,
   mainBrokenNoHistory: "(no earlier passing run; the last 20 commits follow)",
 
   flakyIssueBody: (list, seen, env, prior, summary) =>
@@ -625,17 +640,20 @@ const en: Messages = {
       `- [ ] After the fix the reproduction command passes and ${list} pass alone; if another commit already fixed the root cause, only verify, don't change code`,
       "- [ ] Don't raise global timeouts, don't delete or weaken assertions",
     ].join("\n"),
-  mainBrokenIssueBody: (sha, summary, commits) =>
-    [
-      `Sandcastle ran the full test suite (\`GATE_FULL=1\`) on main at \`${sha}\` and it failed.`,
+  mainBrokenIssueBody: (sha, summary, commits, branch) => {
+    // base 就叫 main、集成分支带名字（ADR 0016）。 / Base is plain "main", an integration branch is named (ADR 0016).
+    const where = branch ? `integration branch \`${branch}\`` : "main";
+    return [
+      `Sandcastle ran the full test suite (\`GATE_FULL=1\`) on ${where} at \`${sha}\` and it failed.`,
       "Tickets that select tests by dependency only run part of the suite; a failure here means either the dependency graph missed something, or two tickets that passed on their own break together.",
       "", "## Failure summary", "", summary, "",
-      "## Commits merged into main since the last passing full run", "", "```", commits, "```", "",
+      `## Commits merged into ${where} since the last passing full run`, "", "```", commits, "```", "",
       "## Acceptance criteria", "",
-      "- [ ] The failing test files pass alone on main; the cause (which commit, and why) is in the commit message",
+      `- [ ] The failing test files pass alone on ${where}; the cause (which commit, and why) is in the commit message`,
       "- [ ] Don't raise global timeouts, don't delete or weaken assertions",
       "- [ ] State in an issue comment whether the dependency graph missed it",
-    ].join("\n"),
+    ].join("\n");
+  },
 
   // —— 主动通知（webhook，notify.ts） —— / Proactive notifications (webhook, notify.ts)
   /**

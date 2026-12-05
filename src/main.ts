@@ -110,6 +110,7 @@ import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand,
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
 import { messages } from "./i18n.ts";
+import { branchCheck, parseMainCheck, sameBranchMainBroken, withBranchCheck, type MainCheckState } from "./main-check.ts";
 import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
@@ -3603,7 +3604,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // Point out where the ticket landed when the target isn't base (ADR 0016); a base target keeps the line as before.
   const landed = issue.target !== BASE_BRANCH ? ` → ${issue.target}` : "";
   console.log(t(`  ✓ #${issue.id} 已合并（PR #${pr}）${landed}`, `  ✓ #${issue.id} merged (PR #${pr})${landed}`));
-  noteMerged(tier);
+  noteMerged(tier, issue.target);
   // 合并成功就记进集合（#519）：`closes #n` 异步关票时 forge 列表有滞后，不记的话下一轮调度又把刚合并的票
   // 开工一次（白占一个空位、白跑一次 implement——票分支已删，会话只能落到「没有改动」）。记录不看 issueState
   // 的查询结果：合并成功本身就是要记的事实。
@@ -3765,17 +3766,28 @@ async function resumeMerging(issue: Issue, host: HostGap) {
 // 按依赖选测试的票每合并 MAIN_CHECK_EVERY 张，对当时的 origin/main 跑一次完整测试（排在票的门槛后面，有票在等就让位；已开跑的不中断）。
 // 兜住依赖图漏选，和「两张票各自通过、合在一起才坏」。失败就开一张带 LABEL.mainBroken 的修复票（调度时排最前），
 // main-broken 票开着时其他票留 PR、不自动合并，见 ADR 0007。状态存在 MAIN_CHECK_FILE：重启后接着计数，失败票里列出上次通过以来进 main 的提交。
+// #603（ADR 0016）起按票的目标分支分开计数、分开跑：合并到集成分支 A 的票计在 A 名下，攒够就对 <remote>/A 跑兜底，
+// 失败开 A 自己的 main-broken 票（带 branch:A 标签，修复票自动以 A 为目标）；baseBranch 的行为一字不变。
 // Periodic fallback full run on main (2026-11-24)
 // After every MAIN_CHECK_EVERY merged dependency-selected tickets, run the full suite on the origin/main of the moment (queued behind tickets' gates, yielding while a ticket waits; a run already started is not interrupted).
 // Catches what the dependency graph misses, and "two tickets that pass alone but break together". On failure open a fix ticket labelled LABEL.mainBroken (scheduled first);
 // while a main-broken ticket is open the other tickets are left as PRs instead of auto-merging (see ADR 0007). State lives in MAIN_CHECK_FILE: counting resumes after a restart, and the failure ticket lists commits merged into main since the last pass.
+// Since #603 (ADR 0016) the counting and the runs are per target branch: tickets merged into an integration branch A count
+// under A, and once enough accumulate the fallback runs against <remote>/A; a failure opens A's own main-broken ticket
+// (labelled branch:A, so fix tickets target A automatically). The baseBranch's behaviour is unchanged to the letter.
 const MAIN_CHECK_EVERY = project.mainCheckEvery;
 const MAIN_CHECK_FILE = ".sandcastle/logs/main-check.json";
 const MAIN_CHECK_ID = "main"; // 测试资源后缀 _imain，和票的 _i<n> 不撞 / test resource suffix _imain, distinct from tickets' _i<n>
-type MainCheckState = { lastPass: string | null; selectedSince: number };
+// 日志里兜底对象的称呼：base 就叫 main，集成分支直接写分支名（平台文案由 i18n 的 branch 参数渲染成「集成分支 `A`」）。
+// What the fallback target is called in logs: base is plain "main", an integration branch is named directly (forge-facing
+// text renders it as "integration branch `A`" from the i18n branch argument).
+const checkName = (branch: string) => (branch === BASE_BRANCH ? "main" : branch);
+// 传给 i18n / texts 的 branch 参数：只在非 base 时给，保证 base 的文案一字不变（#603）。
+// The branch argument passed to i18n / texts: only for a non-base branch, keeping the base wording byte-identical (#603).
+const checkBranchArg = (branch: string) => (branch === BASE_BRANCH ? undefined : branch);
 const readMainCheck = (): MainCheckState => {
   try {
-    return JSON.parse(readFileSync(MAIN_CHECK_FILE, "utf8")) as MainCheckState;
+    return parseMainCheck(JSON.parse(readFileSync(MAIN_CHECK_FILE, "utf8")));
   } catch {
     return { lastPass: null, selectedSince: 0 };
   }
@@ -3787,21 +3799,29 @@ const writeMainCheck = (s: MainCheckState) => {
 let mainCheckRunning = false;
 
 /**
- * 票合并后记一笔；按依赖选测试的票攒够 MAIN_CHECK_EVERY 张就在后台开跑兜底（不等它，不占宿主机锁）。
- * Record a merged ticket; once MAIN_CHECK_EVERY dependency-selected tickets accumulate, start the fallback in the background (not awaited, no host lock).
+ * 票合并后记一笔，记在它目标分支的名下（#603）；按依赖选测试的票攒够 MAIN_CHECK_EVERY 张就在后台对那张
+ * 分支开跑兜底（不等它，不占宿主机锁）。
+ * Record a merged ticket under its target branch (#603); once MAIN_CHECK_EVERY dependency-selected tickets accumulate
+ * there, start the fallback against that branch in the background (not awaited, no host lock).
  */
-function noteMerged(tier: GateTier) {
+function noteMerged(tier: GateTier, target: string) {
+  // 只动这张票目标分支的计数，别的分支照旧（branchCheck / withBranchCheck）。 / Only this ticket's target branch's
+  // counter moves; other branches are untouched (branchCheck / withBranchCheck).
   const s = readMainCheck();
-  if (tier === "selected") s.selectedSince++;
-  writeMainCheck(s);
-  if (s.selectedSince < MAIN_CHECK_EVERY || mainCheckRunning) return;
+  const mine = branchCheck(s, target, BASE_BRANCH);
+  if (tier === "selected") mine.selectedSince++;
+  writeMainCheck(withBranchCheck(s, target, BASE_BRANCH, mine));
+  // 全局同时只跑一个兜底（MAIN_CHECK_ID 是测试租户后缀，并发会撞名）；被跳过的分支计数保留，下次合并到它时再触发。
+  // Only one fallback runs at a time globally (MAIN_CHECK_ID is the test-tenant suffix; concurrent runs would clash); a
+  // skipped branch keeps its counter and triggers again on its next merge.
+  if (mine.selectedSince < MAIN_CHECK_EVERY || mainCheckRunning) return;
   mainCheckRunning = true;
-  void runMainFullCheck()
+  void runMainFullCheck(target)
     .catch((e) =>
       console.warn(
         t(
-          `  ⚠ main 兜底完整测试没跑成：${e instanceof Error ? e.message : e}（下一张票合并后再试）`,
-          `  ⚠ The fallback full run on main didn't run: ${e instanceof Error ? e.message : e} (will retry after the next merge)`,
+          `  ⚠ ${checkName(target)} 兜底完整测试没跑成：${e instanceof Error ? e.message : e}（下一张票合并后再试）`,
+          `  ⚠ The fallback full run on ${checkName(target)} didn't run: ${e instanceof Error ? e.message : e} (will retry after the next merge)`,
         ),
       ),
     )
@@ -3809,12 +3829,15 @@ function noteMerged(tier: GateTier) {
 }
 
 /**
- * 在沙箱里对 sha 跑一次完整门槛（GATE_FULL=1），跑完扔掉 worktree、分支和测试资源。
+ * 在沙箱里对 sha 跑一次完整门槛（GATE_FULL=1），跑完扔掉 worktree、分支和测试资源。baseRef 是建 worktree
+ * 的兜底基线（本地分支没有时才用，#603 起跟兜底对象走：base 用 BASE_REF、集成分支用 `<remote>/<branch>`）。
  * Run the full gate once on sha in a sandbox (GATE_FULL=1), then discard the worktree, branch and test resources.
+ * baseRef is the fallback base for building the worktree (used only without a local branch; since #603 it follows the
+ * fallback's target: BASE_REF for base, `<remote>/<branch>` for an integration branch).
  */
-async function fullGateAt(sha: string): Promise<ExecResult> {
-  // 本地分支先指到这个提交：createSandbox 从本地分支建 worktree（本地没有才从 main 新建，那时的 main 可能又变了）。
-  // Point a local branch at this commit first: createSandbox builds the worktree from the local branch (only without one does it branch from main, which may have moved on).
+async function fullGateAt(sha: string, baseRef: string = BASE_REF): Promise<ExecResult> {
+  // 本地分支先指到这个提交：createSandbox 从本地分支建 worktree（本地没有才从 baseRef 新建，那时的它可能又变了）。
+  // Point a local branch at this commit first: createSandbox builds the worktree from the local branch (only without one does it branch from baseRef, which may have moved on).
   const branch = `sandcastle/main-check-${sha.slice(0, 8)}`;
   sh("git", ["branch", "-f", branch, sha]);
   // main 兜底检查也建租户（票号记 "main"），但不写交付状态——它没有自己的交付状态对象（ADR 0011）。
@@ -3822,7 +3845,7 @@ async function fullGateAt(sha: string): Promise<ExecResult> {
   const { env, tenants } = await testEnv(MAIN_CHECK_ID);
   // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
   const sandbox = await createdOrDropTenants(MAIN_CHECK_ID, tenants, () =>
-    sandcastle.createSandbox({ branch, baseBranch: BASE_REF, sandbox: sandboxFor(env), copyToWorktree }),
+    sandcastle.createSandbox({ branch, baseBranch: baseRef, sandbox: sandboxFor(env), copyToWorktree }),
   );
   try {
     await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate", tenants);
@@ -3860,7 +3883,8 @@ async function runBaseline(): Promise<boolean> {
     );
     return false;
   }
-  writeMainCheck({ lastPass: sha, selectedSince: 0 });
+  // 只写 base 这一份计数、保留 branches（基线只对 baseBranch 跑）。 / Write only base's copy, keeping branches (the baseline runs against the baseBranch only).
+  writeMainCheck(withBranchCheck(readMainCheck(), BASE_BRANCH, BASE_BRANCH, { lastPass: sha, selectedSince: 0 }));
   console.log(
     flaky
       ? t(
@@ -3872,67 +3896,86 @@ async function runBaseline(): Promise<boolean> {
   return true;
 }
 
-async function runMainFullCheck() {
-  const sha = sh("git", ["rev-parse", BASE_REF]);
+/**
+ * 对一张目标分支跑兜底完整测试（#603 起收 branch 参数）：base 用 BASE_REF，集成分支先 fetch 再取
+ * `<remote>/<branch>` 的最新提交。失败开（或追加到）这张分支自己的 main-broken 票——带 `branch:<分支名>` 标签，
+ * 修复票自动以它为目标（ADR 0016）；已有票、去重都只在同分支内筛（sameBranchMainBroken）。
+ * Run the fallback full suite against one target branch (takes branch since #603): base uses BASE_REF, an integration
+ * branch is fetched first and its `<remote>/<branch>` tip taken. A failure opens (or appends to) that branch's own
+ * main-broken ticket — labelled `branch:<name>` so fix tickets target it automatically (ADR 0016); both the
+ * look-before-opening check and the dedup stay within the branch (sameBranchMainBroken).
+ */
+async function runMainFullCheck(branch: string) {
+  if (branch !== BASE_BRANCH) await gitRemote(["fetch", REMOTE, branch]);
+  const ref = branch === BASE_BRANCH ? BASE_REF : `${REMOTE}/${branch}`;
+  const sha = sh("git", ["rev-parse", ref]);
   const short = sha.slice(0, 8);
-  const counted = readMainCheck().selectedSince;
+  const name = checkName(branch);
+  const counted = branchCheck(readMainCheck(), branch, BASE_BRANCH).selectedSince;
   console.log(
     t(
-      `  🛡 main 兜底完整测试排队：${short}（上次通过以来合并了 ${counted} 张按依赖选测试的票）`,
-      `  🛡 Fallback full run on main queued: ${short} (${counted} dependency-selected tickets merged since the last pass)`,
+      `  🛡 ${name} 兜底完整测试排队：${short}（上次通过以来合并了 ${counted} 张按依赖选测试的票）`,
+      `  🛡 Fallback full run on ${name} queued: ${short} (${counted} dependency-selected tickets merged since the last pass)`,
     ),
   );
-  const gate = await fullGateAt(sha);
+  const gate = await fullGateAt(sha, ref);
   // 跑的期间又合并进来的票留给下一次兜底。 / Tickets merged while this runs are left for the next fallback run.
   const now = readMainCheck();
-  const rest = Math.max(0, now.selectedSince - counted);
+  const mine = branchCheck(now, branch, BASE_BRANCH);
+  const rest = Math.max(0, mine.selectedSince - counted);
   if (gate.exitCode === 0) {
-    writeMainCheck({ lastPass: sha, selectedSince: rest });
+    writeMainCheck(withBranchCheck(now, branch, BASE_BRANCH, { lastPass: sha, selectedSince: rest }));
     const flaky = gate.stdout.includes("GATE_FLAKY");
-    console.log(t(`  🛡 main 兜底完整测试通过：${short}${flaky ? "（有偶发失败，重跑通过）" : ""}`, `  🛡 Fallback full run on main passed: ${short}${flaky ? " (flaky failures passed on rerun)" : ""}`));
+    console.log(t(`  🛡 ${name} 兜底完整测试通过：${short}${flaky ? "（有偶发失败，重跑通过）" : ""}`, `  🛡 Fallback full run on ${name} passed: ${short}${flaky ? " (flaky failures passed on rerun)" : ""}`));
     return;
   }
-  writeMainCheck({ lastPass: now.lastPass, selectedSince: rest });
-  const commits = now.lastPass
-    ? trySh("git", ["log", "--oneline", `${now.lastPass}..${sha}`]).out
+  writeMainCheck(withBranchCheck(now, branch, BASE_BRANCH, { lastPass: mine.lastPass, selectedSince: rest }));
+  const commits = mine.lastPass
+    ? trySh("git", ["log", "--oneline", `${mine.lastPass}..${sha}`]).out
     : `${M.mainBrokenNoHistory}\n${trySh("git", ["log", "--oneline", "-n", "20", sha]).out}`;
   const summary = `\`\`\`\n${gate.stdout.slice(-3000)}\n\`\`\``;
   const open = forge.listOpenIssues([LABEL.mainBroken]);
-  // 取号最小的那张，不依赖 forge 返回的顺序。 / Take the lowest-numbered one, not whatever order the forge returns.
-  const existing = open.map((i) => i.number).sort((a, b) => a - b)[0];
+  // 只认这张分支自己的票（base 的和别的分支的不算），取号最小的那张，不依赖 forge 返回的顺序。 / Only this
+  // branch's own tickets count (base's and other branches' don't); take the lowest-numbered one, not whatever order
+  // the forge returns.
+  const existing = sameBranchMainBroken(open, branch, BASE_BRANCH).map((i) => i.number).sort((a, b) => a - b)[0];
   if (existing !== undefined) {
-    forge.commentIssue(String(existing), M.mainBrokenAgain(short, summary));
-    console.log(t(`  🛡 main 兜底完整测试失败：${short}，已记在 #${existing}`, `  🛡 Fallback full run on main failed: ${short}, recorded on #${existing}`));
+    forge.commentIssue(String(existing), M.mainBrokenAgain(short, summary, checkBranchArg(branch)));
+    console.log(t(`  🛡 ${name} 兜底完整测试失败：${short}，已记在 #${existing}`, `  🛡 Fallback full run on ${name} failed: ${short}, recorded on #${existing}`));
     // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
     void notifier({ event: "mainBroken", issue: String(existing), url: forge.issueUrl?.(String(existing)), reason: short });
     return;
   }
   attempt(() => forge.ensureLabel(LABEL.mainBroken, "d73a4a", M.mainBrokenLabelDesc));
+  // GitHub 建票要求标签先存在：集成分支的 branch: 标签第一次用到时顺带建。 / GitHub requires a label to exist
+  // before an issue can carry it: a branch's branch: label is created on first use.
+  if (branch !== BASE_BRANCH) attempt(() => forge.ensureLabel(`branch:${branch}`, "1d76db", M.branchLabelDesc(branch)));
   const id = forge.createIssue({
-    title: M.mainBrokenTitle(short),
-    body: project.texts.mainBrokenIssueBody({ sha, summary, commits }),
-    labels: [LABEL.mainBroken, LABEL.picked, LABEL.readyForAgent],
+    title: M.mainBrokenTitle(short, checkBranchArg(branch)),
+    body: project.texts.mainBrokenIssueBody({ sha, summary, commits, ...(branch === BASE_BRANCH ? {} : { branch }) }),
+    labels: [...(branch === BASE_BRANCH ? [] : [`branch:${branch}`]), LABEL.mainBroken, LABEL.picked, LABEL.readyForAgent],
   });
-  // 两个进程同时判定 main 坏了、各开了一张票（#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、评论注明
+  // 两个进程同时判定这张分支坏了、各开了一张票（#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、评论注明
   // 重复；号小的一定留下——两边算出的「要关的」集合一致（可能都去关同一张，失败只警告）。计数在各自本地
-  // 文件里、不试图共享，靠事后去重收敛。日志和通知报留下的那张。列票失败就跳过去重：两张 main-broken 票
-  // 同时开着互不挡合并（ADR 0007）。
-  // Both processes judged main broken and each opened a ticket (#405, ADR 0014 decision 3A): re-list, close the
+  // 文件里、不试图共享，靠事后去重收敛。日志和通知报留下的那张。去重只在同分支内做（#603）：别的分支的
+  // main-broken 票不是这张的重复。列票失败就跳过去重：两张同分支的 main-broken 票同时开着互不挡合并（ADR 0007）。
+  // Both processes judged this branch broken and each opened a ticket (#405, ADR 0014 decision 3A): re-list, close the
   // higher-numbered ones with a duplicate note; the lowest always survives — both sides compute the same to-close set
   // (they may both close the same one; failures only warn). The counter lives in each machine's local file with no
-  // sharing attempted; the post-open dedup converges instead. The log and the notification name the survivor. A
-  // listing failure skips the dedup: two open main-broken tickets hold no merges (ADR 0007).
+  // sharing attempted; the post-open dedup converges instead. The log and the notification name the survivor. The
+  // dedup stays within one branch (#603): another branch's main-broken ticket isn't a duplicate of this one. A listing
+  // failure skips the dedup: two same-branch main-broken tickets open at once hold no merges (ADR 0007).
   const relist = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
   let keep = id;
   if (relist.ok) {
-    const numbers = relist.value.map((i) => i.number);
+    const numbers = sameBranchMainBroken(relist.value, branch, BASE_BRANCH).map((i) => i.number);
     if (numbers.length) keep = String(Math.min(...numbers));
     for (const n of duplicatesToClose(numbers)) {
       const close = attempt(() => forge.closeIssue(String(n), M.duplicateOf(keep)));
       if (!close.ok) console.warn(t(`  ⚠ 关重复的 main-broken 票 #${n} 失败：`, `  ⚠ Closing duplicate main-broken ticket #${n} failed: `) + close.out.slice(0, 200));
     }
   }
-  console.log(t(`  🛡 main 兜底完整测试失败：${short}，已开票 #${keep}`, `  🛡 Fallback full run on main failed: ${short}, opened #${keep}`));
+  console.log(t(`  🛡 ${name} 兜底完整测试失败：${short}，已开票 #${keep}`, `  🛡 Fallback full run on ${name} failed: ${short}, opened #${keep}`));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
   void notifier({ event: "mainBroken", issue: keep, url: forge.issueUrl?.(keep), reason: short });
 }
