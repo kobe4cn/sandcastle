@@ -481,7 +481,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     ]);
   });
 
-  it("viewPr 按编号读 MR 并归一化：reviews 恒空（GitLab 没有 Request changes）、comments 去掉 system note、lastCommitAt 取最大的 committed_date、base 取 target_branch", () => {
+  it("viewPr 按编号读 MR 并归一化：reviews 恒空（GitLab 没有 Request changes）、comments 去掉 system note、lastCommitAt 取最大的 committed_date、base 取 target_branch、没合并时 mergeCommit 为 undefined", () => {
     const { forge, calls } = fakeGlab(
       JSON.stringify({
         iid: 5, state: "opened", source_branch: "sandcastle/issue-5", source_project_id: 3, target_project_id: 3,
@@ -495,7 +495,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
       [JSON.stringify({ committed_date: "2026-11-01T10:00:00Z" }), JSON.stringify({ committed_date: "2026-11-03T10:00:00+08:00" })].join("\n"),
     );
     expect(forge.viewPr("5")).toEqual({
-      id: "5", open: true, branch: "sandcastle/issue-5", fromFork: false, base: "main",
+      id: "5", open: true, branch: "sandcastle/issue-5", fromFork: false, base: "main", mergeCommit: undefined,
       reviews: [],
       comments: [
         { body: "普通评论", at: "2026-11-02T00:00:00.000Z", author: { login: "alice", bot: false } },
@@ -508,6 +508,23 @@ describe("gitlabForge 发给 glab 的参数", () => {
       ["api", "projects/:id/merge_requests/5/notes?sort=asc&per_page=100", "--paginate", "--output", "ndjson"],
       ["api", "projects/:id/merge_requests/5/commits", "--paginate", "--output", "ndjson"],
     ]);
+  });
+
+  it("viewPr 已合并的 MR 依次取 merge_commit_sha → squash_commit_sha → sha（ff / rebase 合并时前两个是 null，落到 base 上的就是头提交）", () => {
+    const mergedMr = (extra: Record<string, unknown>) =>
+      JSON.stringify({ iid: 8, state: "merged", source_branch: "sandcastle/issue-8", source_project_id: 3, target_project_id: 3, target_branch: "main", sha: "head1", ...extra });
+    // merge commit 合并：有 merge_commit_sha
+    // Merged with a merge commit: merge_commit_sha present
+    const withMerge = fakeGlab(mergedMr({ merge_commit_sha: "mc1", squash_commit_sha: null }), "", "");
+    expect(withMerge.forge.viewPr("8")!.mergeCommit).toBe("mc1");
+    // squash 合并：merge_commit_sha 是 null，落到 squash_commit_sha
+    // Squash merge: merge_commit_sha is null, falls to squash_commit_sha
+    const squashed = fakeGlab(mergedMr({ merge_commit_sha: null, squash_commit_sha: "sq1" }), "", "");
+    expect(squashed.forge.viewPr("8")!.mergeCommit).toBe("sq1");
+    // ff / rebase 合并：两个都是 null，落到 base 上的就是头提交 sha
+    // ff / rebase merge: both null; the head commit is what lands on base, so fall to sha
+    const fastForwarded = fakeGlab(mergedMr({ merge_commit_sha: null, squash_commit_sha: null }), "", "");
+    expect(fastForwarded.forge.viewPr("8")!.mergeCommit).toBe("head1");
   });
 
   it("prReviewComments 读 MR 的 notes，只取带 position 的行内意见：普通评论和 system note 去掉、行号取 new_line（删掉的行上没有）、时间转 UTC ISO", () => {

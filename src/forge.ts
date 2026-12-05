@@ -84,6 +84,11 @@ export type ForgePr = {
    * The PR's target branch (merge destination), which the merge guard checks the resolved target branch against; undefined when unreadable.
    */
   base?: string;
+  /**
+   * 已合并 PR 落到 base 上的提交，依赖判断（#584）用它核对是不是目标分支的祖先；没合并或读不到时为 undefined。
+   * The commit the merged PR landed on base as; dependency checks (#584) use it to verify ancestry of the target branch; undefined when unmerged or unreadable.
+   */
+  mergeCommit?: string;
   /** 从 fork 开过来的（Sandcastle 不接手） / Opened from a fork (Sandcastle won't take it over) */
   fromFork: boolean;
   /**
