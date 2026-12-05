@@ -230,7 +230,7 @@ Example (launchd agent, `~/Library/LaunchAgents/com.example.sandpipe.plist`; on 
 
 A step-by-step manual for the ECS sandbox — from zero to a clean teardown — lives in [docs/ecs-sandbox.md](ecs-sandbox.md); this section stays the parameter reference.
 
-The ECS sandbox runs each ticket in its own Fargate task in your AWS account (ADR 0015). Everything it needs — an ECS cluster, an ECR repository (keeping only the latest 10 images), a CloudWatch Logs group, two security groups, a task execution role and a least-privilege managed policy for the control process — comes out of one CloudFormation deployment. The template lives in this repository (it is not part of the npm package): deploy from a checkout of the repository.
+The ECS sandbox runs each ticket in its own Fargate task in your AWS account (ADR 0015). Everything it needs — an ECS cluster, an ECR repository (keeping only the latest 10 images), a CloudWatch Logs group, two security groups, a task execution role and a least-privilege managed policy for the control process — comes out of one CloudFormation deployment. The template ships inside the npm package at `deploy/aws/ecs-sandbox.yaml`, sits at the same path in the releases repository, and is attached to every release as the asset `ecs-sandbox.yaml`.
 
 ```sh
 aws cloudformation deploy --template-file deploy/aws/ecs-sandbox.yaml --stack-name sandpipe-ecs-sandbox \

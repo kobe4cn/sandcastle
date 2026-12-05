@@ -230,7 +230,7 @@ WantedBy=default.target
 
 ECS 沙箱的从零跑通到拆干净的按步骤手册见 [docs/ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)；本节仍是参数参考。
 
-ECS 沙箱在用户自己的 AWS 账号里、每张票一个 Fargate 任务地跑（ADR 0015）。它需要的全部资源——ECS 集群、ECR 镜像库（只保留最近 10 个镜像）、CloudWatch 日志组、两个安全组、任务执行角色、控制进程的最小权限托管策略——由一次 CloudFormation 部署创建。模板在本仓库里（不随 npm 包发布）：从仓库的检出版部署。
+ECS 沙箱在用户自己的 AWS 账号里、每张票一个 Fargate 任务地跑（ADR 0015）。它需要的全部资源——ECS 集群、ECR 镜像库（只保留最近 10 个镜像）、CloudWatch 日志组、两个安全组、任务执行角色、控制进程的最小权限托管策略——由一次 CloudFormation 部署创建。模板随 npm 包发布（`deploy/aws/ecs-sandbox.yaml`），releases 仓库的同一路径、每个 release 的资产 `ecs-sandbox.yaml` 里也都有。
 
 ```sh
 aws cloudformation deploy --template-file deploy/aws/ecs-sandbox.yaml --stack-name sandpipe-ecs-sandbox \

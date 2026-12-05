@@ -35,6 +35,11 @@
     "docs/onboarding-checklist.zh-CN.md",
     "docs/config.md",
     "docs/config.zh-CN.md",
+    "docs/security.md",
+    "docs/security.zh-CN.md",
+    "docs/ecs-sandbox.md",
+    "docs/ecs-sandbox.zh-CN.md",
+    "deploy/aws/ecs-sandbox.yaml",
     "README.md",
     "README.zh-CN.md",
     "CHANGELOG.md"

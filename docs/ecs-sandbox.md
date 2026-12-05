@@ -66,7 +66,7 @@ pnpm dlx --package sandpipe --package @aws-sdk/client-ecs --package @aws-sdk/cli
 
 ## Deploy the CloudFormation stack
 
-The template lives in the repository at `deploy/aws/ecs-sandbox.yaml` (not part of the npm package); deploy from a checkout. The stack name is yours — the config's `stack` must match it (this page uses `sandpipe-ecs-sandbox` throughout):
+The template ships inside the npm package at `deploy/aws/ecs-sandbox.yaml`, sits at the same path in the releases repository, and is attached to every release as the asset `ecs-sandbox.yaml`. The stack name is yours — the config's `stack` must match it (this page uses `sandpipe-ecs-sandbox` throughout):
 
 ```sh
 # Default mode: tasks in public subnets, public IP, unrestricted egress
