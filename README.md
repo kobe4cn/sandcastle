@@ -97,6 +97,15 @@ If the pipeline stops midway (a crash, Ctrl-C, a reboot), the next run picks up 
 
 The sandbox policy above is one layer of the security model. It spells out what's protected (credentials, write access to the host repository, other tickets' code and databases), which attackers are assumed (malicious ticket text, injected dependencies, a steered agent), which boundary is enforced by which mechanism and config option, and how each is verified today — and, just as important, what is **not** promised: on the Podman sandbox all tickets share one host kernel and runtime user, so strong multi-tenancy, container escape, kernel vulnerabilities and side channels are out of scope. The ECS Fargate sandbox instead gives each ticket its own task and kernel; its boundary is in the [ECS sandbox section](docs/security.md#ecs-sandbox) of the security model, with the manual at [docs/ecs-sandbox.md](docs/ecs-sandbox.md). See [docs/security.md](docs/security.md).
 
+## Multi-person collaboration: integration branches
+
+Not every ticket merges straight into `main`: a batch of changes can first gather on an integration branch and be verified together, then go live through a human-reviewed PR into `baseBranch`. The full flow:
+
+1. Give tickets a target branch — a `branch:<name>` label on the ticket, or `branches` rules in the config (matching by assignee or label, see [target branches in config](docs/config.md#target-branch));
+2. `sandpipe run` works as usual: the work branch is cut from the target branch, the PR is opened with it as the base, and after review and the gate Sandcastle auto-merges into the integration branch and closes the ticket with a comment (an integration branch is never auto-merged into `baseBranch`);
+3. To go live, run `sandpipe promote <branch>` in the project root: it opens a PR from the integration branch to `baseBranch` — the body lists the tickets merged into the branch (number, title, each one's PR) and the commits ahead of `baseBranch`; it is **opened only, never merged** and never given any go-ahead label; an existing open PR on the same branch gets its body updated instead of a new one; a missing branch, no commits past `baseBranch`, or the branch being `baseBranch` itself errors out;
+4. A human reviews that PR and merges it by hand.
+
 ## Generated files
 
 | File | Purpose |
@@ -129,6 +138,7 @@ The sandbox policy above is one layer of the security model. It spells out what'
 | `sandpipe resume <delivery id>` | Resume this delivery on the existing resume path with the attempt number unchanged; validates the local state first — this ticket's current delivery, not ended, at an allowed checkpoint (implement / review / gate / pr), not running — and only then writes the resume-request file; a failed check exits 1 with the reason, a repeat request only notes (exit 0) |
 | `sandpipe gc [--dry-run]` | Reclaim this tool's stale local resources (no forge): this repo's sandcastle containers (all of them without a valid run lease, only the exited ones under a valid lease) and service containers (any past their `sandpipe.expires`; another owner's only when this repo has no valid run lease) plus artifacts, first-level logs, delivery history and request files past 14 days — a current delivery's files, other repos' containers and mismatched names are never touched; `--dry-run` only lists the candidates (kind / target / reason) and removes nothing |
 | `sandpipe baseline` | Run the full gate once against `origin/main`, report only |
+| `sandpipe promote <branch>` | Open a PR from an integration branch to `baseBranch` (opened only, never merged; for a human to review): the body lists the tickets merged into the branch and the commits ahead of `baseBranch`; an existing open PR on the same branch gets its body updated only |
 | `sandpipe update` | Refresh this tool's files under `.claude/` to the current version, asking the same way as onboard when one differs from the template; refreshes the global skill too if installed |
 | `sandpipe skill` | Install `/prep-ticket` into `~/.claude/skills/` so it works in repos without sandcastle (it shadows the project copy; `update` refreshes it too) |
 | `sandpipe upgrade` | Install the latest version |

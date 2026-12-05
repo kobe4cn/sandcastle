@@ -125,6 +125,13 @@ const zh = {
   // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关票：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
   // Landing on an integration branch (a target other than baseBranch) means the forge won't close via `closes`: this comment closes the ticket itself and points at the promote needed to go live (#594, ADR 0016).
   mergedTo: (branch: string, pr: string) => `已合并到 \`${branch}\`（PR ${pr}），上线需 \`sandpipe promote ${branch}\`。`,
+  // —— sandpipe promote 开的 PR（#586、ADR 0016）：标题与正文，正文由 promote.ts 的 promoteBody 组装。 ——
+  // The PR sandpipe promote opens (#586, ADR 0016): title and body, the body assembled by promoteBody in promote.ts.
+  promoteTitle: (branch: string, base: string) => `集成分支 ${branch} 合入 ${base}`,
+  promoteTicketsHeading: "本分支合入的票",
+  promoteTicketLine: (id: string, title: string, pr: string) => `- #${id} ${title}（PR #${pr}）`,
+  promoteNoTickets: "（没识别到合进这个分支的票）",
+  promoteCommits: (n: number, base: string) => `相对 \`${base}\` 共 ${n} 个提交。`,
   rebaseNoTextConflict: (integrity: string) => `（没有文本冲突，${integrity}分叉）`,
   rebasedMerged: (base: string) => `Sandcastle 把分支 rebase 到最新的 ${base}，门槛重跑通过后合并。`,
 
@@ -441,6 +448,13 @@ const en: Messages = {
   // Landing on an integration branch (a target other than baseBranch) means the forge won't close via `closes`: this comment closes the ticket itself and points at the promote needed to go live (#594, ADR 0016).
   // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关票：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
   mergedTo: (branch: string, pr: string) => `Merged into \`${branch}\` (PR ${pr}); to go live, run \`sandpipe promote ${branch}\`.`,
+  // The PR sandpipe promote opens (#586, ADR 0016): title and body, the body assembled by promoteBody in promote.ts.
+  // —— sandpipe promote 开的 PR（#586、ADR 0016）：标题与正文，正文由 promote.ts 的 promoteBody 组装。 ——
+  promoteTitle: (branch, base) => `Merge integration branch ${branch} into ${base}`,
+  promoteTicketsHeading: "Tickets merged into this branch",
+  promoteTicketLine: (id, title, pr) => `- #${id} ${title} (PR #${pr})`,
+  promoteNoTickets: "(no tickets recognized as merged into this branch)",
+  promoteCommits: (n, base) => `${n} commits ahead of \`${base}\`.`,
   rebaseNoTextConflict: (integrity) => `(no textual conflicts; ${integrity} diverged)`,
   rebasedMerged: (base) => `Sandcastle rebased this branch onto the latest ${base} and merged it after the gate passed again.`,
 
