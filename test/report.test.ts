@@ -176,6 +176,19 @@ describe("renderReport", () => {
     expect(html).not.toContain("<img src=x");
   });
 
+  it("状态里的目标分支显示在状态行（尝试数后面），没有时不出现（验收标准 2）", () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1, { targetBranch: "feature/x" }));
+    const withTarget = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
+    expect(withTarget.html).toContain("目标分支");
+    expect(withTarget.html).toContain("feature/x");
+    saveState(root, state("12", d, 1));
+    const withoutTarget = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
+    expect(withoutTarget.html).not.toContain("目标分支");
+  });
+
   it("越出 root 的绝对路径不出现在任何 href / src 里，只出转义文本（验收标准 2）", () => {
     const root = tmp();
     const outside = mkdtempSync(join(tmpdir(), "outside-"));
