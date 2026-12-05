@@ -83,7 +83,7 @@ export default defineProject({
     /^\.claude\//,
     /^scripts\//,
     /^package\.json$/,
-    /^src\/(merge-checks|merge-flow|re-review|browser-gate|gate-queue|trust|protected-paths|waiting-main)\.ts$/,
+    /^src\/(merge-checks|merge-flow|re-review|browser-gate|gate-queue|trust|protected-paths|waiting-main|target-branch)\.ts$/,
     /^src\/forges\/(github|gitlab)\.ts$/,
     // 沙箱边界代码（运行策略、资源限额、挂载和网络）集中在 src/sandbox/，整个目录受保护（ADR 0008）。
     // Sandbox-boundary code (run policy, resource limits, mounts and network) lives in src/sandbox/, protected as a whole (ADR 0008).
