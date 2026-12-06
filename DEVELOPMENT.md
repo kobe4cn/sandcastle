@@ -4,7 +4,7 @@
 
 ## 文档的语言
 
-- 给人看的手册（README、`docs/config`、`docs/onboarding-checklist`、`docs/security`）中英各一份：`X.md` 是英文，`X.zh-CN.md` 是中文。改一份就同步另一份；`test/docs-i18n.test.ts` 检查两份的标题结构和表格行数一致。
+- 给人看的手册（README、`docs/config`、`docs/onboarding-checklist`、`docs/security`、`docs/ecs-sandbox`、`docs/team-guide`）中英各一份：`X.md` 是英文，`X.zh-CN.md` 是中文。改一份就同步另一份；`test/docs-i18n.test.ts` 检查两份的标题结构和表格行数一致。
 - 给 agent 看的（`prompts/`、`claude/`）只有一份，不翻译。
 - `docs/internal/` 是内部文档（设计说明、测试计划），只用中文，不发布。
 - 代码注释中英对照：模块头和 JSDoc 先写中文、再写对应的英文（JSDoc 会进 `dist/types/` 的声明文件）；短注释写成 `// 中文 / English`。`npm run check:comments` 列出不合格的注释，`test/comments.test.ts` 在 `npm test` 里检查（范围是 `src/`、`scripts/`、`claude/hooks/`，测试文件不查）。
@@ -141,7 +141,7 @@ npm run build      # esbuild 打包、压缩到 dist/（npm pack 前自动跑）
 - 「O. 强制中断点的恢复验证」：`SANDCASTLE_CRASH_AT` 的四个点各崩一次，重启后都续用同一交付。
 - 回滚一个版本后旧状态能被读：把服务里的版本改回上一个再启动（`docs/config.md`「迁移与回滚」第 5 条），`npx vitest run test/state-compat.test.ts` 全绿。
 
-公开的只有安装包（压缩过的 JS、提示词、模板、`docs/config`、`docs/onboarding-checklist`、`docs/security`、`docs/ecs-sandbox` 的中英两份、`deploy/aws/ecs-sandbox.yaml`），见 `package.json` 的 `files`。
+公开的只有安装包（压缩过的 JS、提示词、模板、`docs/config`、`docs/onboarding-checklist`、`docs/security`、`docs/ecs-sandbox`、`docs/team-guide` 的中英两份、`deploy/aws/ecs-sandbox.yaml`），见 `package.json` 的 `files`。
 `examples/`、其余 `docs/`、测试和源码都不发布。往这些发布的文件里写东西时，不要写进具体项目（比如 duckdb_crm）的内部信息。
 
 一次性准备：

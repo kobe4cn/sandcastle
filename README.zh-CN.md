@@ -73,6 +73,8 @@ sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
 ```
 
+一张票要满足什么条件才进流水线、怎么只做某几张、多人怎么各做各的，见 [团队使用指南](docs/team-guide.zh-CN.md)。
+
 新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票，沙箱以限制模式运行、挂载和网络默认收紧（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。
 
 自动合并要门槛和 PR 上的检查都通过。CI 覆盖了门槛没覆盖的东西时，可以考虑把它们加进 `gate.script`；CI 不可靠时设 `mergeRequires: { checks: "none" }`（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。
@@ -99,7 +101,7 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 ## 多人协作：集成分支
 
-不是每张票都直接合进 `main`：一批改动可以先聚在一个集成分支上一起验证，要上线时再由人对 `baseBranch` 开 PR、审核后合并。完整流程：
+多人怎么分工、最后谁合进 `main`，见 [团队使用指南](docs/team-guide.zh-CN.md)。不是每张票都直接合进 `main`：一批改动可以先聚在一个集成分支上一起验证，要上线时再由人对 `baseBranch` 开 PR、审核后合并。流程简述：
 
 1. 给票指目标分支——在票上打 `branch:<分支名>` 标签，或在配置里写 `branches` 规则（按处理人或标签匹配，见 [config 的「目标分支」](docs/config.zh-CN.md#目标分支)）；
 2. `sandpipe run` 照常跑：工作分支从目标分支切出、PR 以它为 base 开出，过评审和门槛后 Sandcastle 自动合并进集成分支并关票留言（集成分支永远不自动合进 `baseBranch`）；

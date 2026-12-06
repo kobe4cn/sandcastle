@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const MANUALS = ["README", "docs/config", "docs/onboarding-checklist", "docs/security", "docs/ecs-sandbox"];
+const MANUALS = ["README", "docs/config", "docs/onboarding-checklist", "docs/security", "docs/ecs-sandbox", "docs/team-guide"];
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
 /** 结构指纹：去掉代码块内容后的标题层级、每张表的行数、代码块数。 / Structure fingerprint: heading levels, rows per table, and code block count, ignoring code block contents. */
