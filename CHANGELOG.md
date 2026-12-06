@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 集成分支场景下兜底相关的宿主机日志和 PR 评论不再写死 main（#619）：被 main-broken 票挡住时，PR 评论（`src/i18n.ts` 的 `reasonMainBroken` 加可选 `branch` 参数）和终端行（`src/merge-flow.ts` 的 `mainBrokenHold` 返回值带 `branch`，main.ts 用挡住它的那张票自己的 `branch:` 标签解析，不用票的目标）写「集成分支 `A` 上的兜底完整测试失败」；waiting-main 恢复时的「`A` 修好了」和 rebase 失败评论（`mainFixedRebase`）同改；集成分支兜底的门槛耗时行显示分支名（`src/gate-progress.ts` 的 `gateDoneLine` 加可选 `who`，不再出现 `#main`——`issueId` 仍是 `MAIN_CHECK_ID`，租户后缀等不受影响）；合并前守卫拒绝自动合并时宿主机日志补一行写明原因和留下的 PR（新纯函数 `guardRefusedLine`，`src/main.ts` 的 `finishMerge` 接线，之前只有 PR 评论和 events.jsonl 有记录）。目标是 baseBranch 时所有文案逐字不变（closes #619）
 - 测试：`test/sandbox-ecs.test.ts` 的 #544 用例（服务哈希族与工厂级 memo）和同文件其他用例一起跑时偶发 5 秒超时（#615，单跑该条 15 次全过）：这条是全文件唯一在一条用例里串行起两个真实执行服务子进程的，5 秒预算挂在两次 node 冷启动上——完整门槛跑、控制器同时在跑的机器负载下冷启动偶发超 5 秒（`waitListening` 的上限是 15 秒，所以表现为测试超时而不是「never reported listening」）。实测（本机 25 轮：整文件 24 轮、其中 6 轮 12 核压满，另加完整套件 1 轮）打点显示 factory / create / close 都在几十毫秒内、冷启动 20-72ms，卡死未能复现，但冷启动确实是用例里唯一时长由机器状况决定、不受测试逻辑约束的步骤。修法：这条只验 memo 与族名，照同文件 mkdir 失败用例的写法改用进程内假 http server（`/health` 回 200、其余请求回 `{"exit":0}` 的 NDJSON），`runTask` 不再起子进程；断言（注册次数、族名、RunTask 次数与 taskDefinition）不变，`for i in $(seq 1 20); do pnpm vitest run test/sandbox-ecs.test.ts; done` 全过（closes #615）
 
 ## 1.2.0

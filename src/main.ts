@@ -125,14 +125,14 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
-import { mainBrokenHolding, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
+import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
-import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, startGateProgress } from "./gate-progress.ts";
+import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from "./project-doc.ts";
@@ -667,6 +667,7 @@ async function runGate<R extends ExecResult>(
   issueId: string,
   env: Record<string, string>,
   prio: GatePriority = "ticket",
+  label?: string,
 ): Promise<R> {
   const queued = Date.now();
   const go = async () => {
@@ -734,7 +735,7 @@ async function runGate<R extends ExecResult>(
     const took = duration(Date.now() - started);
     const before = waited > 5_000 ? t(`（之前排队 ${duration(waited)}）`, ` (queued ${duration(waited)} before)`) : "";
     const line = t(`${tier}门槛用时 ${took}${before}`, `${tier} gate took ${took}${before}`);
-    console.log(gateDoneLine(issueId, line, r.exitCode === 0, stdout.includes("GATE_FLAKY")));
+    console.log(gateDoneLine(issueId, line, r.exitCode === 0, stdout.includes("GATE_FLAKY"), label));
     return { ...r, stdout: `${stdout}\nGATE_TIME: ${line}` };
   };
   return gateQueue.run(go, prio);
@@ -3227,9 +3228,20 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
       markWaitingMain(issue.id);
       return { error: r.out };
     }
-    const n = mainBrokenBlocker(mainBrokenHolding(r.value, issue.target, BASE_BRANCH), issue.id);
+    const holding = mainBrokenHolding(r.value, issue.target, BASE_BRANCH);
+    const n = mainBrokenBlocker(holding, issue.id);
     if (n !== undefined) markWaitingMain(issue.id);
-    return n === undefined ? undefined : { blocker: n };
+    if (n === undefined) return undefined;
+    // 文案的 branch 用挡住它的那张 main-broken 票自己的分支（branch: 标签），不用 issue.target（#619）：
+    // base 坏了的票（没有 branch: 标签）也挡集成分支的票，这时文案必须仍写 main；mainBrokenTarget 解析不出
+    // （undefined，fail-closed 挡着）或等于 baseBranch 时不带 branch，文案逐字不变。
+    // The branch for the copy comes from the holding main-broken ticket's own branch (its branch: label), not
+    // issue.target (#619): a ticket for a broken base (no branch: label) holds integration-branch tickets too, and
+    // then the copy must still say main. When mainBrokenTarget can't resolve it (undefined, holding fail-closed) or
+    // it equals the baseBranch, no branch — the wording stays byte-identical.
+    const holder = holding.find((i) => i.number === n);
+    const broken = holder === undefined ? undefined : mainBrokenTarget(holder, BASE_BRANCH);
+    return { blocker: n, branch: broken !== undefined ? checkBranchArg(broken) : undefined };
   },
 });
 
@@ -3740,6 +3752,11 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
     // adds pr-open and comments), so remove it first.
     attempt(() => forge.removeLabel(issue.id, LABEL.merging));
     leaveForHuman(issue, pr, guardBlock, { phase: "merge", class: "policy" });
+    // 宿主机日志也打一行（#619）：恢复路径（waiting-main / merging）里守卫拒绝原先只有 PR 评论和 events.jsonl
+    // 有记录，日志直接跳到「已释放认领」，看不出为什么没合并。
+    // A host-log line too (#619): on the resume paths (waiting-main / merging) a guard refusal used to be recorded
+    // only in the PR comment and events.jsonl, and the log jumped straight to "released the claim" with no why.
+    console.log(guardRefusedLine(issue.id, guardBlock, pr));
     return "left";
   }
   // 等检查 → 合并 → 分支保护 / rebase 补救 → 留 PR（merge-flow.ts）。rebase 补救失败（MergeResult 的 ok:false）时在这里
@@ -3760,7 +3777,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
       issueId: issue.id,
       pr,
       chainOk,
-      brokenOut: forceRebase ? M.mainFixedRebase : `${integrityBroken()}。`,
+      brokenOut: forceRebase ? M.mainFixedRebase(checkBranchArg(issue.target)) : `${integrityBroken()}。`,
       rebase: async () => {
         const rr = await untilAfterLimit(`rebase #${issue.id}`, () => rebaseAndMerge(issue, pr, host), undefined, { comment: limitedComment(issue.id) });
         if (!rr.ok) {
@@ -3835,7 +3852,11 @@ async function resumeMerging(issue: Issue, host: HostGap) {
     await gitRemoteOrThrow(["fetch", REMOTE, `${issue.branch}:${issue.branch}`]);
   }
   if (issue.afterMainFix) {
-    console.log(t(`  ↻ main 修好了，#${issue.id} rebase 后重跑门槛`, `  ↻ main is fixed; #${issue.id} reruns the gate after a rebase`));
+    // 恢复时已查不到当初挡它的那张票，用票自己的目标分支近似（#619）：base 写 main（文案逐字不变），集成分支写分支名。
+    // The ticket that held it is no longer findable on resume, so the ticket's own target branch approximates it (#619):
+    // base says main (byte-identical wording), an integration branch is named.
+    const fixed = checkName(issue.target);
+    console.log(t(`  ↻ ${fixed} 修好了，#${issue.id} rebase 后重跑门槛`, `  ↻ ${fixed} is fixed; #${issue.id} reruns the gate after a rebase`));
   } else {
     console.log(t(`  ↻ #${issue.id} 上次运行在等 PR #${pr.id} 的检查 / 合并时中断，接着等，不重新实现`, `  ↻ #${issue.id} was interrupted while waiting for checks / merging PR #${pr.id}; resuming that without reimplementing`));
   }
@@ -4010,7 +4031,7 @@ function noteMerged(tier: GateTier, target: string) {
  * baseRef is the fallback base for building the worktree (used only without a local branch; since #603 it follows the
  * fallback's target: BASE_REF for base, `<remote>/<branch>` for an integration branch).
  */
-async function fullGateAt(sha: string, baseRef: string = BASE_REF): Promise<ExecResult> {
+async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: string): Promise<ExecResult> {
   // 本地分支先指到这个提交：createSandbox 从本地分支建 worktree（本地没有才从 baseRef 新建，那时的它可能又变了）。
   // Point a local branch at this commit first: createSandbox builds the worktree from the local branch (only without one does it branch from baseRef, which may have moved on).
   const branch = `sandcastle/main-check-${sha.slice(0, 8)}`;
@@ -4025,7 +4046,7 @@ async function fullGateAt(sha: string, baseRef: string = BASE_REF): Promise<Exec
   try {
     await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
-    return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback").catch(fallbackGateResult);
+    return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback", label).catch(fallbackGateResult);
   } finally {
     await closeQuietly(MAIN_CHECK_ID, () => sandbox.close());
     await dropTestResources(MAIN_CHECK_ID, tenants);
@@ -4093,7 +4114,11 @@ async function runMainFullCheck(branch: string) {
       `  🛡 Fallback full run on ${name} queued: ${short} (${counted} dependency-selected tickets merged since the last pass)`,
     ),
   );
-  const gate = await fullGateAt(sha, ref);
+  // 门槛耗时行的显示名（#619）：集成分支写「`A` 兜底」，base 不传、仍是 #main（issueId 不变，文案逐字不变）。
+  // The display name on the gate's ⏱ line (#619): an integration branch says "`A` fallback"; base passes nothing and
+  // keeps #main (issueId unchanged, wording byte-identical).
+  const who = branch === BASE_BRANCH ? undefined : t(`${name} 兜底`, `fallback on ${name}`);
+  const gate = await fullGateAt(sha, ref, who);
   // 跑的期间又合并进来的票留给下一次兜底。 / Tickets merged while this runs are left for the next fallback run.
   const now = readMainCheck();
   const mine = branchCheck(now, branch, BASE_BRANCH);
