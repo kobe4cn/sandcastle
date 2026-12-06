@@ -1812,25 +1812,46 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
     };
     const base = `sandpipe-${repoLabel(root).slice(0, 8)}`;
     const withSidecars = `${base}-${servicesHash8(svcs)}`;
-    const { factory, calls } = await makeFactory({}, { sandbox: auto(), root, assetsDir: ASSETS });
-    // 工厂期照旧只注册 / 复用一次不带哈希的基础族（decided 评论 1 选项 A），带哈希的族此时还不存在。
-    // The factory still registers / reuses just the hashless base family (decided comment 1, option A); no hashed family exists yet.
-    expect(calls.filter((c) => c.name === "RegisterTaskDefinitionCommand")).toHaveLength(1);
-    expect(inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand").family).toBe(base);
+    // 不起真实执行服务子进程，用进程内假 http server（#615）：这条只验 memo 与族名，而真实子进程会让用例的 5 秒预算
+    // 挂在两次 node 冷启动上——整文件 / 完整门槛跑、机器有负载时冷启动偶发超过 5 秒（waitListening 的上限是 15 秒，
+    // 所以表现为测试超时而不是「never reported listening」）。/health 回 200，其余请求（mkdir 的 /exec）回 {"exit":0} 的
+    // NDJSON。 / No real exec-service child; an in-process fake http server instead (#615): this case checks the memo and
+    // family names only, and the real child left the case's 5 s budget riding on two node cold starts — under whole-file /
+    // full-gate runs with machine load a cold start occasionally blew past 5 s (waitListening's cap is 15 s, so it surfaced
+    // as the test timeout rather than "never reported listening"). /health answers 200; every other request (mkdir's /exec)
+    // gets the {"exit":0} NDJSON.
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/health") res.end('{"ok":true}');
+      else res.end('{"exit":0}\n');
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const { factory, calls } = await makeFactory(
+        { runTask: () => ({ tasks: [{ taskArn: ARN }] }) },
+        { sandbox: auto(), root, assetsDir: ASSETS, endpoint: (ip) => `http://${ip}:${port}` },
+      );
+      // 工厂期照旧只注册 / 复用一次不带哈希的基础族（decided 评论 1 选项 A），带哈希的族此时还不存在。
+      // The factory still registers / reuses just the hashless base family (decided comment 1, option A); no hashed family exists yet.
+      expect(calls.filter((c) => c.name === "RegisterTaskDefinitionCommand")).toHaveLength(1);
+      expect(inputOf<Record<string, unknown>>(calls, "RegisterTaskDefinitionCommand").family).toBe(base);
 
-    const first = await factory({}, { services: svcs }).create({ env: {} });
-    await first.close();
-    const second = await factory({}, { services: svcs }).create({ env: {} });
-    await second.close();
+      const first = await factory({}, { services: svcs }).create({ env: {} });
+      await first.close();
+      const second = await factory({}, { services: svcs }).create({ env: {} });
+      await second.close();
 
-    // 基础族 + 带哈希的族各注册一次：第二个 provider（另一张票）命中工厂级 memo，不再注册。
-    // The base and the sidecar family register once each: the second provider (another ticket) hits the factory-level memo.
-    const registrations = calls.filter((c) => c.name === "RegisterTaskDefinitionCommand");
-    expect(registrations).toHaveLength(2);
-    expect((registrations[1]!.input as Record<string, unknown>).family).toBe(withSidecars);
-    const runs = calls.filter((c) => c.name === "RunTaskCommand");
-    expect(runs).toHaveLength(2);
-    for (const r of runs) expect((r.input as RunTaskInput).taskDefinition).toBe(withSidecars);
+      // 基础族 + 带哈希的族各注册一次：第二个 provider（另一张票）命中工厂级 memo，不再注册。
+      // The base and the sidecar family register once each: the second provider (another ticket) hits the factory-level memo.
+      const registrations = calls.filter((c) => c.name === "RegisterTaskDefinitionCommand");
+      expect(registrations).toHaveLength(2);
+      expect((registrations[1]!.input as Record<string, unknown>).family).toBe(withSidecars);
+      const runs = calls.filter((c) => c.name === "RunTaskCommand");
+      expect(runs).toHaveLength(2);
+      for (const r of runs) expect((r.input as RunTaskInput).taskDefinition).toBe(withSidecars);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
   });
 
   // ---- #557（E3b-3）：internal 模式下服务镜像改写到栈 ECR 的 pull-through cache 前缀。 ----

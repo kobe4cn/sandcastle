@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 测试：`test/sandbox-ecs.test.ts` 的 #544 用例（服务哈希族与工厂级 memo）和同文件其他用例一起跑时偶发 5 秒超时（#615，单跑该条 15 次全过）：这条是全文件唯一在一条用例里串行起两个真实执行服务子进程的，5 秒预算挂在两次 node 冷启动上——完整门槛跑、控制器同时在跑的机器负载下冷启动偶发超 5 秒（`waitListening` 的上限是 15 秒，所以表现为测试超时而不是「never reported listening」）。实测（本机 25 轮：整文件 24 轮、其中 6 轮 12 核压满，另加完整套件 1 轮）打点显示 factory / create / close 都在几十毫秒内、冷启动 20-72ms，卡死未能复现，但冷启动确实是用例里唯一时长由机器状况决定、不受测试逻辑约束的步骤。修法：这条只验 memo 与族名，照同文件 mkdir 失败用例的写法改用进程内假 http server（`/health` 回 200、其余请求回 `{"exit":0}` 的 NDJSON），`runTask` 不再起子进程；断言（注册次数、族名、RunTask 次数与 taskDefinition）不变，`for i in $(seq 1 20); do pnpm vitest run test/sandbox-ecs.test.ts; done` 全过（closes #615）
+
 ## 1.2.0
 
 - 分支管理 3b/5（#601、ADR 0016、epic #584）：依赖只认合在同一目标分支或 baseBranch 上——目标分支不是 baseBranch 的票开工前，`## Blocked by` 里已关闭的票还要经 git 核对合并去向（`src/blocker-branch.ts` 纯函数 `blockerLanded` + `gitIsAncestor`：被依赖票的合并提交是不是 `<remote>/<目标分支>` 或 `<remote>/<baseBranch>` 的祖先，合并提交来自 #600 的 `ForgePr.mergeCommit`；查不到已合并 PR 按落地、没有合并提交退回比较 PR 的 base），合在别的集成分支上就不开工，打 `sandcastle:stuck` 并留言「依赖 #n 合在 `X`，本票目标是 `Y`」、提示 `sandpipe promote` 后去掉标签继续；查依赖的合并去向失败时这一轮跳过、下轮重试（fail-closed，出错不缓存）；目标分支都是 baseBranch 的票不调 forge、不跑 git，行为一字不变；docs/config 中英「目标分支」一节各补一段（closes #601）
