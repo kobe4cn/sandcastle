@@ -8,7 +8,7 @@
 
 1. 拆票，写实现指引；
 2. 按依赖和改动的文件排期；
-3. 在沙箱（本机 podman，或 AWS ECS Fargate）里让 Claude Code 实现，由另一个会话审查，必要时打回重改；
+3. 在沙箱（本机 podman、AWS ECS Fargate 或托管 Daytona）里让 Claude Code 实现，由另一个会话审查，必要时打回重改；
 4. 跑你定义的测试门槛；
 5. 全部通过就合并，否则留 PR 给人看。
 
@@ -16,9 +16,10 @@
 
 - Node ≥ 22.18
 - GitHub 用已登录的 `gh`（`gh auth login`）；GitLab 用已登录的 `glab`（`glab auth login`，自建实例加 `--hostname`）。`GITLAB_TOKEN` 环境变量会盖过钥匙串里的 glab 凭据
-- 沙箱二选一：
+- 沙箱三选一：
   - 本机 podman（默认，macOS 上还要 `podman machine start`）。Podman 沙箱不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
   - AWS ECS Fargate，在自己的 AWS 账号里每张票一个任务：宿主机仍要 podman 或 docker 来构建镜像（先找 podman，没有用 docker），控制进程跑在与任务同一 VPC 的 EC2 上、挂实例角色，还要装好 `@aws-sdk/*` 可选依赖——见 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md#前置条件)
+  - 托管 Daytona，每张票一个沙箱：`@daytona/sdk`（0.x）要和 sandpipe 装在一起——`pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`，或 `pnpm add -D sandpipe @daytona/sdk@^0.234` 后 `pnpm exec sandpipe`。密钥只放在宿主机（`DAYTONA_API_KEY` 或 `~/.config/sandpipe/daytona.env`），不进 `.sandcastle/.env`。没有 CPU / 内存限额，`runPolicy` 设成 `mode: "enforce"` 时会拒绝启动，也不支持测试服务（`isolation.services`）——见 [docs/config.zh-CN.md](docs/config.zh-CN.md#可选) 和 [已知限制](docs/config.zh-CN.md#已知限制)
 - 本机装好 Claude Code（`claude` 命令）：`sandpipe onboard` 在本机用它写 PROJECT.md，`claude setup-token` 也来自它
 - 沙箱用的 Claude Code 凭据：订阅用户可用 `claude setup-token` 生成
 - 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`）；GitLab 上用另一个 GitLab 账号的 token 填 `GITLAB_TOKEN`，并把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。`GH_TOKEN` 的类型有讲究：仓库在你的个人账号下、机器人只是协作者时，fine-grained token 选不到这个仓库，这时要用 classic token（`repo` 范围）；仓库在组织下才可以用 fine-grained。GitHub 上用第二个账号当机器人时，还要在 `sandcastle.config.ts` 里把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）；不设 doctor 会警告。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
