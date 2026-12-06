@@ -8,7 +8,7 @@ The pipeline runs these steps in order:
 
 1. Split tickets and write an implementation guide;
 2. Schedule by dependencies and the files each ticket changes;
-3. Have Claude Code implement in a sandbox (local podman, or AWS ECS Fargate), review it in a separate session, and send it back for changes when needed;
+3. Have Claude Code implement in a sandbox (local podman, AWS ECS Fargate, or hosted Daytona), review it in a separate session, and send it back for changes when needed;
 4. Run the test gate you define;
 5. Merge when everything passes; otherwise leave the PR for a human.
 
@@ -16,9 +16,10 @@ The pipeline runs these steps in order:
 
 - Node ≥ 22.18
 - GitHub: a logged-in `gh` (`gh auth login`); GitLab: a logged-in `glab` (`glab auth login`, add `--hostname` on a self-hosted instance). The `GITLAB_TOKEN` environment variable overrides glab's keychain credentials
-- A sandbox — pick one:
+- A sandbox — pick one of three:
   - local podman (the default; on macOS also `podman machine start`). On the Podman sandbox Docker is not supported: image builds, resource limits, the network policy and cleanup all call podman directly. Podman can be installed alongside Docker, and the two don't interfere
   - AWS ECS Fargate, one task per ticket in your own AWS account: the host still needs podman or docker to build the image (podman first, docker as the fallback), the control process runs on an EC2 instance in the tasks' VPC with an instance role, and the optional `@aws-sdk/*` peer dependencies must be installed — see [docs/ecs-sandbox.md](docs/ecs-sandbox.md#prerequisites)
+  - Hosted Daytona, one sandbox per ticket: `@daytona/sdk` (0.x) must be installed next to sandpipe — `pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`, or `pnpm add -D sandpipe @daytona/sdk@^0.234` and then `pnpm exec sandpipe`. The key stays on the host only (`DAYTONA_API_KEY` or `~/.config/sandpipe/daytona.env`), never in `.sandcastle/.env`. No CPU or memory limits are applied, `runPolicy: { mode: "enforce" }` refuses to start, and test services (`isolation.services`) are unsupported — see [docs/config.md](docs/config.md#optional) and [Known limitations](docs/config.md#known-limitations)
 - Claude Code installed on this machine (`claude`): `sandpipe onboard` runs it locally to write PROJECT.md, and `claude setup-token` comes from it
 - Claude Code credentials for the sandbox: subscribers can generate one with `claude setup-token`
 - A separate forge identity for the agent: a second GitHub account (bot) whose token goes into `GH_TOKEN`, or a GitHub App (`agentApp`); on GitLab, another GitLab account's token goes into `GITLAB_TOKEN` with `agentLogin` set to its login (see [docs/config.md](docs/config.md)). The `GH_TOKEN` type matters: when the repository lives under your personal account and the bot is only a collaborator, a fine-grained token can't select the repository — use a classic token (`repo` scope) in that case; a fine-grained token works once the repository is in an organization. With a second account as the bot on GitHub, also set `agentLogin` to its login in `sandcastle.config.ts` (see [docs/config.md](docs/config.md)); doctor warns while it's unset. Your own token works but `sandpipe doctor` fails the identity check, because comment markers and the `sandcastle:trusted` label can then no longer tell you and the agent apart
@@ -73,6 +74,8 @@ Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exit
 SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are processed
 ```
 
+Which tickets enter the pipeline, how to work only some of them, and how a team splits them is laid out in the [team guide](docs/team-guide.md).
+
 New projects only open PRs by default and don't auto-merge (`autoMerge: false`), one ticket at a time, with the sandbox in enforce mode and the mounts and network tightened by default (see the next section). Follow [docs/onboarding-checklist.md](docs/onboarding-checklist.md) through a canary ticket and real small tickets, and loosen the limits once you're confident.
 
 Auto-merge requires both the gate and the checks on the PR to pass. If your CI covers things the gate doesn't, consider adding them to `gate.script`; if your CI is unreliable, set `mergeRequires: { checks: "none" }` (see [docs/config.md](docs/config.md)).
@@ -99,7 +102,7 @@ The sandbox policy above is one layer of the security model. It spells out what'
 
 ## Multi-person collaboration: integration branches
 
-Not every ticket merges straight into `main`: a batch of changes can first gather on an integration branch and be verified together, then go live through a human-reviewed PR into `baseBranch`. The full flow:
+How several people share the work and who merges into `main` is laid out in the [team guide](docs/team-guide.md). Not every ticket merges straight into `main`: a batch of changes can first gather on an integration branch and be verified together, then go live through a human-reviewed PR into `baseBranch`. The flow in brief:
 
 1. Give tickets a target branch — a `branch:<name>` label on the ticket, or `branches` rules in the config (matching by assignee or label, see [target branches in config](docs/config.md#target-branch));
 2. `sandpipe run` works as usual: the work branch is cut from the target branch, the PR is opened with it as the base, and after review and the gate Sandcastle auto-merges into the integration branch and closes the ticket with a comment (an integration branch is never auto-merged into `baseBranch`);
