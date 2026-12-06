@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { blockerLanded, gitIsAncestor } from "../src/blocker-branch.ts";
+import { blockerLanded, gitIsAncestor, pickBlockerPr } from "../src/blocker-branch.ts";
 import { messages } from "../src/i18n.ts";
 
 const BASE = "main";
@@ -55,6 +55,40 @@ describe("blockerLanded", () => {
 
   it("有 mergeCommit 但两边祖先都不是时不退回比较 base：合在别的分支就是看不见", () => {
     expect(blockerLanded({ mergeCommit: "s1", base: T }, T, BASE, fakeAnc([]), "origin")).toEqual({ ok: false, mergedOn: T });
+  });
+});
+
+describe("pickBlockerPr", () => {
+  const merged = (id: string, extra: Partial<{ open: boolean; fromFork: boolean; mergeCommit?: string }> = {}) => ({
+    id,
+    open: false,
+    fromFork: false,
+    mergeCommit: `m${id}`,
+    ...extra,
+  });
+
+  it("自己分支有已合并 PR、viewPr 读到 → 用它", () => {
+    const pr = merged("7");
+    expect(pickBlockerPr("7", pr, [])).toEqual({ ok: true, pr });
+  });
+
+  it("有号但 viewPr 为 null（forge 出错）→ { ok: false }，不退回查关联 PR", () => {
+    expect(pickBlockerPr("7", null, [merged("8")])).toEqual({ ok: false });
+  });
+
+  it("关联 PR 里有 null（forge 出错）→ { ok: false }", () => {
+    expect(pickBlockerPr(undefined, null, [merged("8", { open: true }), null])).toEqual({ ok: false });
+  });
+
+  it("关联 PR 都读成功：取第一个已合并、非 fork、带合并提交的", () => {
+    const want = merged("10");
+    const linked = [merged("8", { open: true }), merged("9", { fromFork: true }), merged("11", { mergeCommit: undefined }), want, merged("12")];
+    expect(pickBlockerPr(undefined, null, linked)).toEqual({ ok: true, pr: want });
+  });
+
+  it("都读成功且没有已合并的 → { ok: true, pr: null }", () => {
+    expect(pickBlockerPr(undefined, null, [merged("8", { open: true })])).toEqual({ ok: true, pr: null });
+    expect(pickBlockerPr(undefined, null, [])).toEqual({ ok: true, pr: null });
   });
 });
 

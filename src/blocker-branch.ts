@@ -54,3 +54,28 @@ export function blockerLanded(
  */
 export const gitIsAncestor = (run: Run = trySh) => (sha: string, ref: string): boolean =>
   run("git", ["merge-base", "--is-ancestor", sha, ref]).ok;
+
+/**
+ * 把被依赖票 PR 的 forge 查询结果收成 blockerPr 要的结论（编排在 main.ts，这里只管判断）。ownId 是
+ * findPr(自己分支, "merged") 给的号，ownPr 是对它 viewPr 的结果（没有号时传 null）；linked 是没有号时对
+ * 关联 PR 逐个 viewPr 的结果（有号时不看）。viewPr 出错按约定返回 null 不抛，所以 null 一律当 forge 出错：
+ * 有号却读成 null、关联里有任何 null → { ok: false }（fail-closed，调用方跳过本票、不缓存）；有号读成功 →
+ * 用它；关联都读成功时取第一个已合并、非 fork、带合并提交的，没有就 { ok: true, pr: null }（按老行为算落地）。
+ * Folds the forge lookups for a dependency's PR into the verdict blockerPr needs (orchestration lives in main.ts;
+ * this only decides). ownId is the number findPr(own branch, "merged") returned, ownPr is viewPr on it (null when
+ * there's no number); linked is viewPr on each linked PR when there's no number (ignored otherwise). viewPr returns
+ * null on error by contract instead of throwing, so null always means a forge error: a number that reads as null,
+ * or any null among the linked → { ok: false } (fail-closed; the caller skips the ticket and caches nothing); a
+ * number that reads fine → that PR; with every linked PR read, the first merged, non-fork one with a merge commit,
+ * or { ok: true, pr: null } when there's none (counts as landed, the old behaviour).
+ */
+export function pickBlockerPr<P extends { open: boolean; fromFork: boolean; mergeCommit?: string }>(
+  ownId: string | undefined,
+  ownPr: P | null,
+  linked: (P | null)[],
+): { ok: true; pr: P | null } | { ok: false } {
+  if (ownId !== undefined) return ownPr === null ? { ok: false } : { ok: true, pr: ownPr };
+  if (linked.some((p) => p === null)) return { ok: false };
+  const pr = (linked as P[]).find((p) => !p.open && !p.fromFork && p.mergeCommit !== undefined) ?? null;
+  return { ok: true, pr };
+}

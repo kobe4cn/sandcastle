@@ -127,7 +127,7 @@ import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
-import { blockerLanded, gitIsAncestor } from "./blocker-branch.ts";
+import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -1622,27 +1622,34 @@ function prFor(issueId: string | number): ForgePr | null {
  * 被依赖票（已关闭）的改动落到哪了：先查自己分支上已合并的 PR（#600 的 mergeCommit 就从这里来），没有再从
  * issue 关联的 PR 里找第一个已合并、带合并提交的（照 prFor 的过滤，fork 不算）；都没有时 null（手动关闭、没有
  * 代码——按老行为算落地）。结果按票号缓存进 blockerPrCache（plan 一轮跑两次）。forge 出错返回 { ok: false }，
- * 由调用方把这张票当作不满足、这一轮跳过（fail-closed，下轮重试），出错不写缓存。
+ * 由调用方把这张票当作不满足、这一轮跳过（fail-closed，下轮重试），出错不写缓存。viewPr 返回 null 也算 forge
+ * 出错（它按约定出错不抛、只返回 null）：自己分支有号却读成 null 时不再去查关联 PR，关联 PR 里有一个读成 null
+ * 也整体算出错——判断在 pickBlockerPr。
  * Where a (closed) dependency's changes landed: first the PR merged from its own branch (where #600's mergeCommit
  * comes from), then the first merged PR with a merge commit among the issue's linked PRs (filtered like prFor, no
  * forks); null when neither exists (closed by hand, no code — counts as landed, the old behaviour). Results are
  * cached per ticket in blockerPrCache (plan runs twice a pass). A forge error returns { ok: false } for the caller
  * to treat this ticket as unsatisfied and skip it this pass (fail-closed, retried next pass); errors are never cached.
+ * viewPr returning null also counts as a forge error (by contract it returns null instead of throwing): a number on
+ * its own branch that reads as null doesn't fall through to the linked PRs, and a single linked PR reading as null
+ * makes the whole lookup an error — pickBlockerPr decides.
  */
 function blockerPr(n: number): { ok: true; pr: ForgePr | null } | { ok: false } {
   if (blockerPrCache.has(n)) return { ok: true, pr: blockerPrCache.get(n) ?? null };
   const own = attempt(() => forge.findPr(ownBranch(n), "merged"));
   if (!own.ok) return { ok: false };
-  // viewPr 出错按约定返回 null，不抛（forge.ts）；findPr / linkedPrIds 会抛，都在 attempt 里。
-  // viewPr returns null on error by contract and doesn't throw (forge.ts); findPr / linkedPrIds do throw and sit in attempt.
-  let pr: ForgePr | null = own.value === undefined ? null : forge.viewPr(own.value);
-  if (pr === null) {
-    const linked = attempt(() => forge.linkedPrIds(String(n)));
-    if (!linked.ok) return { ok: false };
-    pr = linked.value.map((id) => forge.viewPr(id)).find((p) => p !== null && !p.open && !p.fromFork && p.mergeCommit !== undefined) ?? null;
+  // viewPr 出错按约定返回 null，不抛（forge.ts），null 的判定交给 pickBlockerPr；findPr / linkedPrIds 会抛，都在 attempt 里。
+  // viewPr returns null on error by contract and doesn't throw (forge.ts), so pickBlockerPr judges the nulls; findPr / linkedPrIds do throw and sit in attempt.
+  const ownPr = own.value === undefined ? null : forge.viewPr(own.value);
+  let linked: (ForgePr | null)[] = [];
+  if (own.value === undefined) {
+    const ids = attempt(() => forge.linkedPrIds(String(n)));
+    if (!ids.ok) return { ok: false };
+    linked = ids.value.map((id) => forge.viewPr(id));
   }
-  blockerPrCache.set(n, pr);
-  return { ok: true, pr };
+  const picked = pickBlockerPr(own.value, ownPr, linked);
+  if (picked.ok) blockerPrCache.set(n, picked.pr);
+  return picked;
 }
 
 /**
