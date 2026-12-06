@@ -8,7 +8,7 @@ The pipeline runs these steps in order:
 
 1. Split tickets and write an implementation guide;
 2. Schedule by dependencies and the files each ticket changes;
-3. Have Claude Code implement in a sandbox (local podman, or AWS ECS Fargate), review it in a separate session, and send it back for changes when needed;
+3. Have Claude Code implement in a sandbox (local podman, AWS ECS Fargate, or hosted Daytona), review it in a separate session, and send it back for changes when needed;
 4. Run the test gate you define;
 5. Merge when everything passes; otherwise leave the PR for a human.
 
@@ -16,9 +16,10 @@ The pipeline runs these steps in order:
 
 - Node ≥ 22.18
 - GitHub: a logged-in `gh` (`gh auth login`); GitLab: a logged-in `glab` (`glab auth login`, add `--hostname` on a self-hosted instance). The `GITLAB_TOKEN` environment variable overrides glab's keychain credentials
-- A sandbox — pick one:
+- A sandbox — pick one of three:
   - local podman (the default; on macOS also `podman machine start`). On the Podman sandbox Docker is not supported: image builds, resource limits, the network policy and cleanup all call podman directly. Podman can be installed alongside Docker, and the two don't interfere
   - AWS ECS Fargate, one task per ticket in your own AWS account: the host still needs podman or docker to build the image (podman first, docker as the fallback), the control process runs on an EC2 instance in the tasks' VPC with an instance role, and the optional `@aws-sdk/*` peer dependencies must be installed — see [docs/ecs-sandbox.md](docs/ecs-sandbox.md#prerequisites)
+  - Hosted Daytona, one sandbox per ticket: `@daytona/sdk` (0.x) must be installed next to sandpipe — `pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`, or `pnpm add -D sandpipe @daytona/sdk@^0.234` and then `pnpm exec sandpipe`. The key stays on the host only (`DAYTONA_API_KEY` or `~/.config/sandpipe/daytona.env`), never in `.sandcastle/.env`. No CPU or memory limits are applied, `runPolicy: { mode: "enforce" }` refuses to start, and test services (`isolation.services`) are unsupported — see [docs/config.md](docs/config.md#optional) and [Known limitations](docs/config.md#known-limitations)
 - Claude Code installed on this machine (`claude`): `sandpipe onboard` runs it locally to write PROJECT.md, and `claude setup-token` comes from it
 - Claude Code credentials for the sandbox: subscribers can generate one with `claude setup-token`
 - A separate forge identity for the agent: a second GitHub account (bot) whose token goes into `GH_TOKEN`, or a GitHub App (`agentApp`); on GitLab, another GitLab account's token goes into `GITLAB_TOKEN` with `agentLogin` set to its login (see [docs/config.md](docs/config.md)). The `GH_TOKEN` type matters: when the repository lives under your personal account and the bot is only a collaborator, a fine-grained token can't select the repository — use a classic token (`repo` scope) in that case; a fine-grained token works once the repository is in an organization. With a second account as the bot on GitHub, also set `agentLogin` to its login in `sandcastle.config.ts` (see [docs/config.md](docs/config.md)); doctor warns while it's unset. Your own token works but `sandpipe doctor` fails the identity check, because comment markers and the `sandcastle:trusted` label can then no longer tell you and the agent apart
