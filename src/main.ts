@@ -127,6 +127,7 @@ import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
+import { blockerLanded, gitIsAncestor } from "./blocker-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
@@ -1045,6 +1046,24 @@ const isOpen = (n: number) => issueState(n) === "open";
 const waitingOn = new Map<number, number[]>();
 
 /**
+ * 被依赖票的已合并 PR（票号 → PR；null 是查过、确定没有）：plan 一轮跑两次（prep 里 quiet 一次、正式一次），
+ * 查询结果按票号缓存，同一轮不重复调 forge；每轮调度开头清空。
+ * The dependency's merged PR (ticket → PR; null means looked up and none found): plan runs twice a pass (once
+ * quiet inside prep, once for real), so lookups are cached per ticket and the forge isn't called twice per pass;
+ * cleared at the start of every pass.
+ */
+const blockerPrCache = new Map<number, ForgePr | null>();
+
+/**
+ * 本轮已 fetch 过的目标分支（依赖只认同一目标分支或 baseBranch 上的合并，#601）：plan 一轮跑两次、每张非
+ * base 的目标判断前都要 fetch 一次，记在这里去重；每轮调度开头清空（本轮只保证 fetch 过 base）。
+ * Target branches already fetched this pass (a dependency counts only on the same target branch or the baseBranch,
+ * #601): plan runs twice a pass and each non-base target needs one fetch before judging, deduplicated here; cleared
+ * at the start of every pass (only base is guaranteed fetched this pass).
+ */
+const fetchedTargets = new Set<string>();
+
+/**
  * 最后一轮调度的队列（#395）：plan 非 quiet 调用时更新为 candidates 里没在跑、没开工的票号，主循环每轮写进指标文件；
  * 队列只有控制进程知道，本地文件里查不到（ADR 0009：metrics 是派生视图）。还没调度过时是空数组（按「没有」）。
  * The queue as of the last scheduling pass (#395): plan's non-quiet call updates it to the candidates neither running nor
@@ -1422,6 +1441,55 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
       }
       continue;
     }
+    // 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016）：目标不是 base 的票，被依赖票的合并提交
+    // 不是 <remote>/<目标> 也不是 <remote>/<base> 的祖先时，它的改动在本票的分支上看不到，不开工。到这里
+    // 依赖都已关闭（上面按缺失 / 未关过滤过），问的只是「合在了哪条分支」。目标是 base 的票完全不进这里：
+    // 不调 forge、不跑 git，老场景零变化。
+    // A dependency counts only when merged onto the same target branch or the baseBranch (#601, ADR 0016): when this
+    // ticket targets something other than base and the dependency's merge commit is an ancestor of neither
+    // <remote>/<target> nor <remote>/<base>, its changes aren't visible on this ticket's branch and it doesn't start.
+    // Every dependency is closed by now (missing / open ones were filtered above); the only question is "which branch
+    // did it merge into". Tickets targeting base never reach here: no forge calls, no git, byte-for-byte the old behaviour.
+    if (target !== BASE_BRANCH) {
+      // 判断前每个目标分支一轮只 fetch 一次（plan 一轮跑两次）：本轮只保证 fetch 过 base。plan 是同步函数，
+      // 不能 await gitRemote，用 trySh；fetch 失败（目标分支还没在远端建出来）不算错，照常判断——
+      // isAncestor 对不存在的 ref 按不是祖先处理，只剩 base 那一支能放行。
+      // Each target branch is fetched once per pass before judging (plan runs twice a pass): only base is guaranteed
+      // fetched this pass. plan is synchronous and can't await gitRemote, so trySh; a failed fetch (the target branch
+      // doesn't exist remotely yet) isn't an error and judging proceeds — isAncestor reads a missing ref as "not an
+      // ancestor", leaving only the base side able to pass.
+      if (!fetchedTargets.has(target)) {
+        trySh("git", ["fetch", REMOTE, target]);
+        fetchedTargets.add(target);
+      }
+      const isAncestor = gitIsAncestor();
+      let held = false;
+      for (const n of blockersOf(issue.body)) {
+        const found = blockerPr(n);
+        if (!found.ok) {
+          // fail-closed：查不到就当不满足、这一轮跳过本票，只打日志不打 stuck（出错不缓存，下轮重试）。
+          // Fail-closed: an unreadable dependency counts as unsatisfied and skips this ticket this pass — log only,
+          // no stuck label (errors aren't cached; retried next pass).
+          log(t(`  跳过 #${issue.number}：查依赖 #${n} 的合并去向失败，这一轮不动`, `  Skipping #${issue.number}: couldn't tell where dependency #${n} merged; leaving it this pass`));
+          held = true;
+          break;
+        }
+        const landed = blockerLanded(found.pr, target, BASE_BRANCH, isAncestor, REMOTE);
+        if (!landed.ok) {
+          log(t(
+            `  跳过 #${issue.number}：依赖 #${n} 合在 \`${landed.mergedOn}\`，本票目标是 \`${target}\``,
+            `  Skipping #${issue.number}: dependency #${n} merged into \`${landed.mergedOn}\` while this ticket targets \`${target}\``,
+          ));
+          if (!quiet) {
+            const r = attempt(() => markStuck(String(issue.number), M.blockerOnOtherBranch(`#${n}`, landed.mergedOn, target, LABEL.stuck), { phase: "schedule", class: "policy" }));
+            if (!r.ok) console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
+          }
+          held = true;
+          break;
+        }
+      }
+      if (held) continue;
+    }
     for (const f of files) taken.set(f, issue.number);
     // 已有外部 PR（`Closes` 了这张票）时在它的分支上接着改；否则照旧用自己的分支。
     // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
@@ -1548,6 +1616,33 @@ function prFor(issueId: string | number): ForgePr | null {
     return null;
   }
   return external[0] ?? view(ownBranch(issueId));
+}
+
+/**
+ * 被依赖票（已关闭）的改动落到哪了：先查自己分支上已合并的 PR（#600 的 mergeCommit 就从这里来），没有再从
+ * issue 关联的 PR 里找第一个已合并、带合并提交的（照 prFor 的过滤，fork 不算）；都没有时 null（手动关闭、没有
+ * 代码——按老行为算落地）。结果按票号缓存进 blockerPrCache（plan 一轮跑两次）。forge 出错返回 { ok: false }，
+ * 由调用方把这张票当作不满足、这一轮跳过（fail-closed，下轮重试），出错不写缓存。
+ * Where a (closed) dependency's changes landed: first the PR merged from its own branch (where #600's mergeCommit
+ * comes from), then the first merged PR with a merge commit among the issue's linked PRs (filtered like prFor, no
+ * forks); null when neither exists (closed by hand, no code — counts as landed, the old behaviour). Results are
+ * cached per ticket in blockerPrCache (plan runs twice a pass). A forge error returns { ok: false } for the caller
+ * to treat this ticket as unsatisfied and skip it this pass (fail-closed, retried next pass); errors are never cached.
+ */
+function blockerPr(n: number): { ok: true; pr: ForgePr | null } | { ok: false } {
+  if (blockerPrCache.has(n)) return { ok: true, pr: blockerPrCache.get(n) ?? null };
+  const own = attempt(() => forge.findPr(ownBranch(n), "merged"));
+  if (!own.ok) return { ok: false };
+  // viewPr 出错按约定返回 null，不抛（forge.ts）；findPr / linkedPrIds 会抛，都在 attempt 里。
+  // viewPr returns null on error by contract and doesn't throw (forge.ts); findPr / linkedPrIds do throw and sit in attempt.
+  let pr: ForgePr | null = own.value === undefined ? null : forge.viewPr(own.value);
+  if (pr === null) {
+    const linked = attempt(() => forge.linkedPrIds(String(n)));
+    if (!linked.ok) return { ok: false };
+    pr = linked.value.map((id) => forge.viewPr(id)).find((p) => p !== null && !p.open && !p.fromFork && p.mergeCommit !== undefined) ?? null;
+  }
+  blockerPrCache.set(n, pr);
+  return { ok: true, pr };
 }
 
 /**
@@ -4430,6 +4525,8 @@ async function schedule(): Promise<ScheduleResult> {
   await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]); // 刚合并进远端 main 的代码 / code just merged into the remote main
   issueStates.clear();
   waitingOn.clear();
+  blockerPrCache.clear();
+  fetchedTargets.clear();
   syncHostBase();
   reopenRequestedRevisions();
   resumeWaitingMain();
