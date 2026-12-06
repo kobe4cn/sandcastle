@@ -23,13 +23,15 @@ type GhPr = {
   state: string;
   headRefName: string;
   baseRefName?: string;
+  /** 已合并 PR 的合并提交（oid）；没合并时 gh 给 null。 / The merged PR's merge commit (oid); gh reports null when unmerged. */
+  mergeCommit?: { oid: string } | null;
   isCrossRepository: boolean;
   reviews: { state: string; body: string; submittedAt: string; author: GhAuthor }[];
   comments: { body: string; createdAt: string; author: GhAuthor }[];
   commits: { committedDate: string }[];
 };
 type GhAuthor = { login?: string } | null;
-const PR_FIELDS = "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName";
+const PR_FIELDS = "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName,mergeCommit";
 
 /**
  * 归一成 Author：账号删了时登录名为空，按 GitHub 的写法当成 ghost（查权限 404 → 不可信）。
@@ -51,6 +53,7 @@ const toPr = (pr: GhPr): ForgePr => ({
   open: pr.state === "OPEN",
   branch: pr.headRefName,
   base: pr.baseRefName,
+  mergeCommit: pr.mergeCommit?.oid ?? undefined,
   fromFork: pr.isCrossRepository,
   reviews: pr.reviews.map((r) => ({ changesRequested: r.state === "CHANGES_REQUESTED", body: r.body, at: r.submittedAt, author: prAuthor(r.author) })),
   comments: pr.comments.map((c) => ({ body: c.body, at: c.createdAt, author: prAuthor(c.author) })),

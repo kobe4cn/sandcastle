@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 分支管理 3a/5（#600，epic #581）：`viewPr` 读出已合并 PR 的合并提交——导出类型 `ForgePr` 加可选字段 `mergeCommit`（依赖判断（#584）用它核对合并提交是不是目标分支的祖先；没合并或读不到时为 `undefined`），GitHub 实现从 `gh pr view --json mergeCommit` 的 `oid` 填入（`PR_FIELDS` 末尾加该字段），GitLab 实现对已合并 MR 依次取 `merge_commit_sha` → `squash_commit_sha` → `sha`（ff / rebase 合并没有合并提交，落到 base 上的就是头提交）；只加字段，`viewPr` 其余行为与出错返回 null 的约定不变，依赖判断的接线在 epic 的后续子票（closes #600）
 - 分支管理 4d/5（#605、ADR 0016，epic #585）：集成分支同步冲突自动开票——自动同步遇到冲突（不推送）时不再只打警告：每张冲突的集成分支开一张带 `ready-for-human` 和新标签 `sandcastle:sync-conflict` 的票（不带 `Sandcastle`、不进自动流水线），标题和正文写明集成分支、`baseBranch` 和冲突文件，正文第一行放去重标记 `<!-- sandcastle:sync-conflict branch=<分支> -->`（`src/sync-conflict.ts` 纯函数 `syncConflictMarker` / `hasOpenSyncConflict` / `shouldOpenSyncConflict`，列票与开票的编排在 main.ts 的 `syncIntegrationBranches`）；同一分支已有开着的这类票不重复开（人处理时可能先去掉 ready-for-human，所以按正文标记而不是标签去重），列票失败这一轮不开（fail-closed）；人关了票但冲突还在时下一轮会再开。doctor 的 `LABEL_META` / `AUTO_LABELS` 加进新标签，docs/config 中英标签表各加一行、「目标分支」一节的冲突行为同步改写（closes #605）
 
 - 分支管理 4c/5（#604、ADR 0016 + 0013，epic #585）：集成分支自动同步 `baseBranch`——每轮调度对「有在做票」的集成分支各查一次，落后就合进一个以集成分支为第一父、`baseBranch` 为第二父的合并提交（用合并、不用 rebase）并普通推送（不 force）；有冲突只打警告列出冲突文件、不推送，推送被拒或 git 失败也不抛错、下一轮再试（`src/ticket-branch.ts` 新增 `syncTargetBranch`：不建 worktree、不动本地分支，fetch 后全程对着远端跟踪 ref 操作）；`baseBranch` 上有开着的 main-broken 票（或票的目标解析不出，fail-closed）时这一轮不同步，不把已知坏掉的 base 合并进集成分支；新配置项 `syncBranches`（默认 `true`，设 `false` 调度不同步，`src/profile.ts`），docs/config 中英可选表各加一行、「目标分支」一节各补一段（closes #604）
