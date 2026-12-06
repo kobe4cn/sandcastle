@@ -58,7 +58,7 @@ jobs:
           mkdir -p releases-repo/docs releases-repo/deploy/aws
           cp README.md README.zh-CN.md CHANGELOG.md releases-repo/
           cp docs/config.md docs/config.zh-CN.md docs/onboarding-checklist.md docs/onboarding-checklist.zh-CN.md releases-repo/docs/
-          cp docs/security.md docs/security.zh-CN.md docs/ecs-sandbox.md docs/ecs-sandbox.zh-CN.md releases-repo/docs/
+          cp docs/security.md docs/security.zh-CN.md docs/ecs-sandbox.md docs/ecs-sandbox.zh-CN.md docs/team-guide.md docs/team-guide.zh-CN.md releases-repo/docs/
           cp deploy/aws/ecs-sandbox.yaml releases-repo/deploy/aws/
           cd releases-repo
           git add -A

@@ -65,6 +65,8 @@ Run every command in the target project's root; if the config lives elsewhere, f
 - [ ] For the first few runs without `SANDCASTLE_ONLY` over all labelled tickets, watch whether the fallback full run passes and whether `main-broken` / `flaky` tickets get opened
 - [ ] To run unattended for long stretches, set `maxIdlePolls: Infinity` and put `sandpipe run` under a supervisor — see [Running as a service in config](config.md#running-as-a-service)
 
+How a team splits the tickets and where changes merge — scopes, integration branches, and who merges into `main` — is laid out in the [team guide](team-guide.md).
+
 ## Using the ECS sandbox instead (optional)
 
 To run tickets as Fargate tasks in your own AWS account instead of on the local Podman sandbox, finish this before the `sandpipe doctor` in step 1 (see [ecs-sandbox.md](ecs-sandbox.md)):

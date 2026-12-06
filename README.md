@@ -73,6 +73,8 @@ Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exit
 SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are processed
 ```
 
+Which tickets enter the pipeline, how to work only some of them, and how a team splits them is laid out in the [team guide](docs/team-guide.md).
+
 New projects only open PRs by default and don't auto-merge (`autoMerge: false`), one ticket at a time, with the sandbox in enforce mode and the mounts and network tightened by default (see the next section). Follow [docs/onboarding-checklist.md](docs/onboarding-checklist.md) through a canary ticket and real small tickets, and loosen the limits once you're confident.
 
 Auto-merge requires both the gate and the checks on the PR to pass. If your CI covers things the gate doesn't, consider adding them to `gate.script`; if your CI is unreliable, set `mergeRequires: { checks: "none" }` (see [docs/config.md](docs/config.md)).
@@ -99,7 +101,7 @@ The sandbox policy above is one layer of the security model. It spells out what'
 
 ## Multi-person collaboration: integration branches
 
-Not every ticket merges straight into `main`: a batch of changes can first gather on an integration branch and be verified together, then go live through a human-reviewed PR into `baseBranch`. The full flow:
+How several people share the work and who merges into `main` is laid out in the [team guide](docs/team-guide.md). Not every ticket merges straight into `main`: a batch of changes can first gather on an integration branch and be verified together, then go live through a human-reviewed PR into `baseBranch`. The flow in brief:
 
 1. Give tickets a target branch — a `branch:<name>` label on the ticket, or `branches` rules in the config (matching by assignee or label, see [target branches in config](docs/config.md#target-branch));
 2. `sandpipe run` works as usual: the work branch is cut from the target branch, the PR is opened with it as the base, and after review and the gate Sandcastle auto-merges into the integration branch and closes the ticket with a comment (an integration branch is never auto-merged into `baseBranch`);

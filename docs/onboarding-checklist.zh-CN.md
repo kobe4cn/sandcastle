@@ -65,6 +65,8 @@
 - [ ] 前几轮去掉 `SANDCASTLE_ONLY` 跑全部带标签的票时，留意：兜底完整测试是否通过，有没有自动开出 `main-broken` / `flaky` 票
 - [ ] 要长时间无人值守运行，配 `maxIdlePolls: Infinity` 并把 `sandpipe run` 交给进程守护——见 [config 的「进程守护」](config.zh-CN.md#进程守护)
 
+多人怎么分票、改动合到哪个分支——scope、集成分支、谁合进 `main`——见 [团队使用指南](team-guide.zh-CN.md)。
+
 ## 改用 ECS 沙箱（可选）
 
 要在自己的 AWS 账号里用 Fargate 任务跑票、替代本机 Podman 沙箱时，在第 1 步的 `sandpipe doctor` 之前做完这些（见 [ecs-sandbox.zh-CN.md](ecs-sandbox.zh-CN.md)）：

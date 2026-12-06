@@ -19,6 +19,8 @@ const SCANNED = [
   "docs/security.zh-CN.md",
   "docs/ecs-sandbox.md",
   "docs/ecs-sandbox.zh-CN.md",
+  "docs/team-guide.md",
+  "docs/team-guide.zh-CN.md",
 ];
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const workflowSteps = (workflowYaml: string): { name?: string; run?: string }[] =>
@@ -90,6 +92,13 @@ describe("发布清单覆盖手册的相对链接 / the publish list covers manu
     }
     const create = workflowSteps(read(".github/workflows/release.yml")).find((s) => s.name?.startsWith("发到 releases 仓库"))!.run!;
     expect(create).toMatch(/gh release create[^\n]*deploy\/aws\/ecs-sandbox\.yaml/);
+  });
+
+  it("team-guide 中英两份都在 files 和同步列表里 / both team-guide copies are in files and the sync list", () => {
+    for (const p of ["docs/team-guide.md", "docs/team-guide.zh-CN.md"]) {
+      expect(files).toContain(p);
+      expect(syncList).toContain(p);
+    }
   });
 
   it("反例：指向未发布文件的链接会被报出 / counterexample: a link to an unpublished file is reported", () => {
