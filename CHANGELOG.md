@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.1
+
 - 集成分支场景下兜底相关的宿主机日志和 PR 评论不再写死 main（#619）：被 main-broken 票挡住时，PR 评论（`src/i18n.ts` 的 `reasonMainBroken` 加可选 `branch` 参数）和终端行（`src/merge-flow.ts` 的 `mainBrokenHold` 返回值带 `branch`，main.ts 用挡住它的那张票自己的 `branch:` 标签解析，不用票的目标）写「集成分支 `A` 上的兜底完整测试失败」；waiting-main 恢复时的「`A` 修好了」和 rebase 失败评论（`mainFixedRebase`）同改；集成分支兜底的门槛耗时行显示分支名（`src/gate-progress.ts` 的 `gateDoneLine` 加可选 `who`，不再出现 `#main`——`issueId` 仍是 `MAIN_CHECK_ID`，租户后缀等不受影响）；合并前守卫拒绝自动合并时宿主机日志补一行写明原因和留下的 PR（新纯函数 `guardRefusedLine`，`src/main.ts` 的 `finishMerge` 接线，之前只有 PR 评论和 events.jsonl 有记录）。目标是 baseBranch 时所有文案逐字不变（closes #619）
 - 文档：README 中英补上第三种沙箱——托管 Daytona：流水线第 3 步的括号里加上（本机 podman、AWS ECS Fargate 或托管 Daytona），「需要」的「沙箱二选一」改成「三选一」，ECS 子条目后各加一条 Daytona 子条目（`@daytona/sdk` 0.x 要和 sandpipe 装在一起、安装命令照 docs/config，密钥只在宿主机——`DAYTONA_API_KEY` 或 `~/.config/sandpipe/daytona.env`，以及已知限制：没有 CPU / 内存限额、`runPolicy` 的 `mode: "enforce"` 会拒绝启动、不支持 `isolation.services`，链接指向 docs/config 的「可选」和「已知限制」），只补文档不改代码（closes #620）
 
