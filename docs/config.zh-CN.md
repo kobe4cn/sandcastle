@@ -161,6 +161,8 @@ branches: [
 
 集成分支还会自动跟上 `baseBranch`（#604）：每轮调度对「有在做票」的集成分支各查一次，落后于 `baseBranch` 就合进一个以集成分支为第一父、`baseBranch` 为第二父的合并提交（用合并、不用 rebase——集成分支上已合入的票不能被改写），无冲突就普通推送（不 force），有冲突只打警告列出冲突文件、不推送，并自动开一张带 `ready-for-human` 的 `sandcastle:sync-conflict` 票（同一分支已有开着的就不重复开，正文写明分支和冲突文件，见标签表），由人合并解决后关票。`baseBranch` 上有开着的 `sandcastle:main-broken` 票时这一轮跳过同步——不把已知坏掉的 base 合并进集成分支。`syncBranches: false`（默认 `true`）关掉自动同步，集成分支与 `baseBranch` 的合并由人自己维护。
 
+依赖只认合在同一目标分支或 `baseBranch` 上（#601）：目标分支是集成分支的票，`## Blocked by` 里的票已关闭但合在另一条分支上时不开工——它的改动在本票的分支上看不到。判断用 git、不靠标签：被依赖票的合并提交要是 `<remote>/<目标分支>` 或 `<remote>/<baseBranch>` 的祖先（合并提交从平台拿，#600；查不到已合并 PR 的依赖按落地算，与老行为一致）。这样的票会打上 `sandcastle:stuck` 并留言「依赖 #n 合在 `X`，本票目标是 `Y`」；等依赖进了目标分支或 `baseBranch`（比如用 `sandpipe promote X` 合进 main）后，去掉 stuck 标签就恢复调度。目标分支都是 `baseBranch` 的老场景，关闭的 blocker 仍算落地——行为一字不变，也不多调 forge、不多跑 git。
+
 ## 进程守护
 
 无人值守长跑（过夜、周末）时，把 `sandpipe run` 交给进程守护，在跑 worktree 的那台机器上：Linux 用 systemd，macOS 用 launchd。一个项目一个实例——运行锁会让同一项目的第二个实例马上报错退出。配 `maxIdlePolls: Infinity`（见「可选」表）让它不自己退出：默认下连续空转到数就以退出码 0 退出，`Restart=on-failure` 不会拉起，launchd 的 `KeepAlive` 则每次空闲退出都重启一轮。

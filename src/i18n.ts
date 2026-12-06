@@ -233,6 +233,8 @@ const zh = {
   stuck: (reason: string) => `Sandcastle 停下了：${reason}`,
   missingBlocker: (blockers: string, stuckLabel: string) =>
     `\`## Blocked by\` 里的 ${blockers} 在本仓库查不到（票号写错，或者是从别的仓库复制来的）。改正 Blocked by 或者删掉这一行，然后去掉 ${stuckLabel} 就能继续。`,
+  blockerOnOtherBranch: (blocker: string, mergedOn: string, target: string, stuckLabel: string) =>
+    `依赖 ${blocker} 合在 \`${mergedOn}\` 上，本票目标是 \`${target}\`，本票的分支上看不到它的改动。等它进了 \`${target}\` 或 baseBranch（比如用 \`sandpipe promote ${mergedOn}\` 合进 main）之后，去掉 ${stuckLabel} 就能继续。`,
   untrustedAuthor: (login: string, triage: string, trusted: string) =>
     `这张票的作者 @${login} 对本仓库没有写权限，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，打上 \`${trusted}\`、去掉 \`${triage}\` 就会照常调度。`,
   untrustedLabelActor: (num: number, triage: string, trusted: string) =>
@@ -562,6 +564,8 @@ const en: Messages = {
   stuck: (reason) => `Sandcastle stopped: ${reason}`,
   missingBlocker: (blockers, stuckLabel) =>
     `${blockers} in \`## Blocked by\` can't be found in this repository (a mistyped number, or copied from another repository). Fix Blocked by or delete that line, then remove ${stuckLabel} to continue.`,
+  blockerOnOtherBranch: (blocker, mergedOn, target, stuckLabel) =>
+    `Dependency ${blocker} merged into \`${mergedOn}\`, while this ticket targets \`${target}\`, so its changes aren't visible on this ticket's branch. Once it reaches \`${target}\` or baseBranch (for example via \`sandpipe promote ${mergedOn}\` into main), remove ${stuckLabel} to continue.`,
   untrustedAuthor: (login, triage, trusted) =>
     `This ticket's author @${login} doesn't have write access to this repository, so Sandcastle won't prep or implement it. Once someone with write access has reviewed it and confirmed it can go to Sandcastle, add \`${trusted}\` and remove \`${triage}\`, and it will be scheduled as usual.`,
   untrustedLabelActor: (num, triage, trusted) =>
