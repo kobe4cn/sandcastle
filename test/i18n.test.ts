@@ -250,3 +250,19 @@ describe("ticketBudget（#151 单票花费上限）", () => {
     expect(en).toContain("stops again right away");
   });
 });
+
+describe("main-broken 挡合并文案带分支（#619）", () => {
+  it("给 branch 时 reasonMainBroken / mainFixedRebase 说「集成分支」，中英都写分支名", () => {
+    expect(messages("zh").reasonMainBroken(31, "acc/br-c")).toBe("集成分支 `acc/br-c` 上的兜底完整测试失败，等 #31 修好后再合并。");
+    expect(messages("en").reasonMainBroken(31, "acc/br-c")).toBe("The fallback full test run on integration branch `acc/br-c` failed; waiting for #31 to be fixed before merging.");
+    expect(messages("zh").mainFixedRebase("acc/br-c")).toBe("集成分支 `acc/br-c` 的兜底完整测试已修好，rebase 到最新的 acc/br-c 后重跑门槛再合并");
+    expect(messages("en").mainFixedRebase("acc/br-c")).toBe("The fallback full test on integration branch `acc/br-c` is fixed; rebasing onto the latest acc/br-c and rerunning the gate before merging");
+  });
+
+  it("不给 branch 时与现状逐字相同（目标是 baseBranch）", () => {
+    expect(messages("zh").reasonMainBroken(31)).toBe("main 上的兜底完整测试失败，等 #31 修好后再合并。");
+    expect(messages("en").reasonMainBroken(31)).toBe("The fallback full test run on main failed; waiting for #31 to be fixed before merging.");
+    expect(messages("zh").mainFixedRebase()).toBe("main 兜底测试已修好，rebase 到最新 main 后重跑门槛再合并");
+    expect(messages("en").mainFixedRebase()).toBe("The fallback full test on main is fixed; rebasing onto the latest main and rerunning the gate before merging");
+  });
+});

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, startGateProgress } from "../src/gate-progress.ts";
+import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, guardRefusedLine, startGateProgress } from "../src/gate-progress.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -134,6 +134,13 @@ describe("gateDoneLine / flakyTicketsLine", () => {
     expect(gateDoneLine("7", "按依赖选门槛用时 3 秒", false, true)).toBe("  ⏱ #7 按依赖选门槛用时 3 秒，失败");
   });
 
+  it("给了 who（兜底对象）时显示它、不出现 #main；不给时仍是 #票号（#619）", () => {
+    const line = gateDoneLine("main", "完整门槛用时 4 秒", false, false, "acc/br-c 兜底");
+    expect(line).toBe("  ⏱ acc/br-c 兜底 完整门槛用时 4 秒，失败");
+    expect(line).not.toContain("#main");
+    expect(gateDoneLine("main", "完整门槛用时 4 秒", true, false)).toBe("  ⏱ #main 完整门槛用时 4 秒，通过");
+  });
+
   it("记入的票号另打一行；没有票时不打", () => {
     expect(flakyTicketsLine("7", ["#12", "#13"])).toBe("  ⚠ #7 门槛偶发失败已记入 #12、#13");
     expect(flakyTicketsLine("7", [])).toBeUndefined();
@@ -150,10 +157,26 @@ describe("gateDoneLine / flakyTicketsLine", () => {
       expect(gateDoneLine("7", "gate took 3s", true, true)).toBe("  ⏱ #7 gate took 3s, passed (flaky failures passed on rerun)");
       expect(gateDoneLine("7", "gate took 3s", true, false)).toBe("  ⏱ #7 gate took 3s, passed");
       expect(gateDoneLine("7", "gate took 3s", false, true)).toBe("  ⏱ #7 gate took 3s, failed");
+      expect(gateDoneLine("main", "full gate took 4s", false, false, "fallback on acc/br-c")).toBe("  ⏱ fallback on acc/br-c full gate took 4s, failed");
       expect(flakyTicketsLine("7", ["#12", "#13"])).toBe("  ⚠ #7 gate flaky failures recorded in #12, #13");
       expect(flakyTicketsLine("7", [])).toBeUndefined();
       expect(gateInfraLine("7", "Cannot connect to Podman")).toBe("  ⚠ #7 gate didn't run (Cannot connect to Podman); not a failure, will retry");
       expect(gateEnvLine("7", "connect ECONNREFUSED 127.0.0.1:5432")).toBe("  ⚠ #7 a service the gate depends on is unreachable (connect ECONNREFUSED 127.0.0.1:5432); not a failure, will retry");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+});
+
+describe("guardRefusedLine", () => {
+  it("合并前守卫拒绝：宿主机日志一行写明原因和留下的 PR，中英（#619）", () => {
+    expect(guardRefusedLine("458", "PR 的 base 分支「acc/br-b」和目标分支「acc/br-c」不一致，拒绝自动合并", "473")).toBe(
+      "  ◐ #458 PR 的 base 分支「acc/br-b」和目标分支「acc/br-c」不一致，拒绝自动合并，留 PR #473",
+    );
+    try {
+      setTermLanguage("en", {});
+      const reason = 'the PR\'s base branch "acc/br-b" disagrees with the target branch "acc/br-c"; auto-merge refused';
+      expect(guardRefusedLine("458", reason, "473")).toBe(`  ◐ #458 ${reason}; PR #473 left open`);
     } finally {
       setTermLanguage("zh", {});
     }

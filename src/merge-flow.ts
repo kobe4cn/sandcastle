@@ -36,11 +36,13 @@ export type MergeFlowDeps = {
   markMerging?(on: boolean): void;
   /**
    * 合并前查一次开着的 main-broken 票（ADR 0007）：有挡住本票的票时返回它的票号，没有时返回 undefined。
+   * 挡住本票的票坏的是集成分支时带上 branch（#619、ADR 0016），坏的是 baseBranch 时不带——文案逐字不变。
    * 列票出错时返回 error，由调用方按有票处理（fail-closed 留 PR）。main.ts 里是 forge.listOpenIssues。
    * Look up the open main-broken tickets once before merging (ADR 0007): returns the number of the one holding this ticket, or undefined when there's none.
+   * When the holding ticket breaks an integration branch, branch comes along (#619, ADR 0016); a broken baseBranch omits it — the wording stays byte-identical.
    * A listing error returns error and the caller treats it as a hold (fail-closed, PR left open). In main.ts this is forge.listOpenIssues.
    */
-  mainBrokenHold?(): { blocker: number } | { error: string } | undefined;
+  mainBrokenHold?(): { blocker: number; branch?: string } | { error: string } | undefined;
   waitForChecks?: typeof waitForChecks;
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string) => void;
@@ -83,9 +85,19 @@ function holdOf(issueId: string, pr: string, d: MergeFlowDeps): Hold | undefined
   const hold = d.mainBrokenHold?.();
   if (!hold) return undefined;
   if ("blocker" in hold) {
+    // branch 只在挡住本票的票坏的是集成分支时给（#619）：终端行把「main 兜底测试失败」换成「`A` 兜底测试失败」，不给时逐字不变。
+    // branch comes only when the holding ticket breaks an integration branch (#619): the terminal line swaps "the fallback full test on main failed" for "`A`"; without it the wording is byte-identical.
     return {
-      reason: d.M.reasonMainBroken(hold.blocker),
-      line: t(`  ◐ #${issueId} main 兜底测试失败，等 #${hold.blocker} 修好，留 PR #${pr}`, `  ◐ #${issueId} the fallback full test on main failed; waiting for #${hold.blocker} to be fixed; PR #${pr} left open`),
+      reason: d.M.reasonMainBroken(hold.blocker, hold.branch),
+      line: hold.branch
+        ? t(
+            `  ◐ #${issueId} ${hold.branch} 兜底测试失败，等 #${hold.blocker} 修好，留 PR #${pr}`,
+            `  ◐ #${issueId} the fallback full test on ${hold.branch} failed; waiting for #${hold.blocker} to be fixed; PR #${pr} left open`,
+          )
+        : t(
+            `  ◐ #${issueId} main 兜底测试失败，等 #${hold.blocker} 修好，留 PR #${pr}`,
+            `  ◐ #${issueId} the fallback full test on main failed; waiting for #${hold.blocker} to be fixed; PR #${pr} left open`,
+          ),
     };
   }
   return {

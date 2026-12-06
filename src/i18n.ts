@@ -173,8 +173,12 @@ const zh = {
   /** 配了 protectedPaths 但取不到 diff，按命中处理（fail-closed）。 / protectedPaths is configured but the diff is unavailable; treated as a hit (fail-closed). */
   reasonProtectedUnknown: "取不到这张票的 diff，无法判断是否改了受保护路径（protectedPaths），需要人看过再合并。",
   reasonAutoMergeOff: "项目配置 autoMerge: false（试跑期），reviewer 和门槛都通过，等人合并。",
-  /** 有开着的 main-broken 票，其他票留 PR（ADR 0007）。 / An open main-broken ticket holds other tickets' PRs open (ADR 0007). */
-  reasonMainBroken: (n: number) => `main 上的兜底完整测试失败，等 #${n} 修好后再合并。`,
+  /**
+   * 有开着的 main-broken 票，其他票留 PR（ADR 0007）。branch 给了写「集成分支 `A`」（#619、ADR 0016），不给时与原文案逐字相同。
+   * An open main-broken ticket holds other tickets' PRs open (ADR 0007). With branch it says "integration branch `A`" (#619, ADR 0016); without it the wording stays byte-identical.
+   */
+  reasonMainBroken: (n: number, branch?: string) =>
+    branch ? `集成分支 \`${branch}\` 上的兜底完整测试失败，等 #${n} 修好后再合并。` : `main 上的兜底完整测试失败，等 #${n} 修好后再合并。`,
   /** 列不出开着的 main-broken 票时按有票处理（fail-closed，ADR 0007）。 / When open main-broken tickets can't be listed, one is assumed (fail-closed, ADR 0007). */
   reasonMainBrokenUnknown: (err: string) => `查不到开着的 main-broken 票（${err}），为安全起见不自动合并。`,
   reasonBrowser: (problems: string) => `改了页面，浏览器验收不满足自动合并的条件：${problems}（见 PR 正文的 Browser check 一节）。`,
@@ -341,7 +345,11 @@ const zh = {
       "2. 解决上面的冲突文件，提交合并",
       "3. 推送集成分支后关闭本票；下次调度发现同一冲突还在、本票又关着时会重新开票",
     ].join("\n"),
-  mainFixedRebase: "main 兜底测试已修好，rebase 到最新 main 后重跑门槛再合并",
+  /** 恢复后 rebase 失败时的 PR 评论：branch 给了写「集成分支 `A`」（#619），不给时与原文案逐字相同。 / The PR comment when the resume's rebase fails: with branch it says "integration branch `A`" (#619); without it the wording stays byte-identical. */
+  mainFixedRebase: (branch?: string) =>
+    branch
+      ? `集成分支 \`${branch}\` 的兜底完整测试已修好，rebase 到最新的 ${branch} 后重跑门槛再合并`
+      : "main 兜底测试已修好，rebase 到最新 main 后重跑门槛再合并",
   // 兜底相关文案的 branch 参数只在非 baseBranch 时给（ADR 0016）：给了把「main」写成「集成分支 `A`」，不给时与原来的文案逐字相同。
   // The branch argument of the fallback messages is given only for a non-base branch (ADR 0016): with it "main" becomes "integration branch `A`"; without it the wording stays byte-identical to before.
   mainBrokenAgain: (short: string, summary: string, branch?: string) =>
@@ -514,7 +522,10 @@ const en: Messages = {
   protectedAllowedAfterRebase: (section) => `Resolving the rebase conflicts touched more protected paths the ticket allows:\n\n## Protected paths\n\n${section}`,
   reasonProtectedUnknown: "Couldn't read this ticket's diff, so whether it changes protected paths (protectedPaths) is unknown; a human needs to look before merging.",
   reasonAutoMergeOff: "The project config has autoMerge: false (trial period). Reviewer and gate both passed; waiting for a human to merge.",
-  reasonMainBroken: (n) => `The fallback full test run on main failed; waiting for #${n} to be fixed before merging.`,
+  reasonMainBroken: (n, branch) =>
+    branch
+      ? `The fallback full test run on integration branch \`${branch}\` failed; waiting for #${n} to be fixed before merging.`
+      : `The fallback full test run on main failed; waiting for #${n} to be fixed before merging.`,
   reasonMainBrokenUnknown: (err) => `Couldn't list the open main-broken tickets (${err}); not auto-merging to be safe.`,
   reasonBrowser: (problems) => `Pages changed and the browser check doesn't meet the auto-merge conditions: ${problems} (see the Browser check section of the PR description).`,
   reasonNoBrowserConfig:
@@ -655,7 +666,10 @@ const en: Messages = {
       "2. Resolve the conflicting files above and commit the merge",
       "3. Push the integration branch and close this ticket; the next pass reopens one if the same conflict remains and this ticket is closed",
     ].join("\n"),
-  mainFixedRebase: "The fallback full test on main is fixed; rebasing onto the latest main and rerunning the gate before merging",
+  mainFixedRebase: (branch) =>
+    branch
+      ? `The fallback full test on integration branch \`${branch}\` is fixed; rebasing onto the latest ${branch} and rerunning the gate before merging`
+      : "The fallback full test on main is fixed; rebasing onto the latest main and rerunning the gate before merging",
   mainBrokenAgain: (short, summary, branch) =>
     branch ? `The full test run on integration branch \`${branch}\` (${short}) failed again:\n\n${summary}` : `The full test run on main (${short}) failed again:\n\n${summary}`,
   mainBrokenTitle: (short, branch) =>

@@ -32,12 +32,30 @@ export const duration = (ms: number) =>
 
 /**
  * 门槛结束时的 ⏱ 行：通过且输出含 GATE_FLAKY 时带「有偶发失败」标记（和 main 兜底检查的写法一致），失败时不带。
+ * who 只改开头怎么称呼这次门槛（#619）：集成分支的兜底传「`A` 兜底」/ "fallback on `A`" 之类的显示名，
+ * 不给时仍是 #票号——兜底的 issueId 是 MAIN_CHECK_ID（"main"，租户后缀 _imain 靠它），不能拿来当分支名显示。
  * The ⏱ line when a gate ends: when it passed and the output has GATE_FLAKY, it carries the "flaky failures" marker (same wording as the main fallback check); not on failure.
+ * who only changes what the run is called at the head (#619): an integration branch's fallback passes a display name
+ * like "`A` fallback" / "fallback on `A`"; without it the #issue-id stays — a fallback's issueId is MAIN_CHECK_ID
+ * ("main", the _imain tenant suffix depends on it) and must not be shown as a branch name.
  */
-export function gateDoneLine(issueId: string, line: string, passed: boolean, flaky: boolean): string {
+export function gateDoneLine(issueId: string, line: string, passed: boolean, flaky: boolean, who?: string): string {
   const result = passed ? t("，通过", ", passed") : t("，失败", ", failed");
   const mark = passed && flaky ? t("（有偶发失败，重跑通过）", " (flaky failures passed on rerun)") : "";
-  return `  ⏱ #${issueId} ${line}${result}${mark}`;
+  return `  ⏱ ${who ?? `#${issueId}`} ${line}${result}${mark}`;
+}
+
+/**
+ * 合并前守卫拒绝自动合并时的 ◐ 行（#619）：写明拒绝原因和留下的 PR。守卫拒绝原先只在 PR 评论和
+ * events.jsonl 里有记录，宿主机日志在「rebase 后重跑门槛」之后直接是「已释放认领」，看不出为什么没合并。
+ * reason 是 mergeBlock 已按当前语言渲染好的文案，这里只包外壳。
+ * The ◐ line when the pre-merge guard refuses an auto-merge (#619): states the reason and the PR left open. A guard
+ * refusal used to be recorded only in the PR comment and events.jsonl; the host log went from "rerunning the gate
+ * after a rebase" straight to "released the claim", with no line saying why it didn't merge.
+ * reason is mergeBlock's already-rendered copy in the current language; this only wraps it.
+ */
+export function guardRefusedLine(issueId: string, reason: string, pr: string): string {
+  return t(`  ◐ #${issueId} ${reason}，留 PR #${pr}`, `  ◐ #${issueId} ${reason}; PR #${pr} left open`);
 }
 
 /**

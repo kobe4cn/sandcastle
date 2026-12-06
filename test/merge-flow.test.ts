@@ -247,6 +247,19 @@ describe("mergeWhenReady", () => {
     expect(f.logs).toContain("  ◐ #7 main 兜底测试失败，等 #31 修好，留 PR #42");
   });
 
+  it("main-broken 票带 branch（集成分支）时：评论和终端行写分支名，不写「main 兜底」（#619）", async () => {
+    const f = fakeDeps({ hold: () => ({ blocker: 31, branch: "acc/br-c" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.left).toEqual([M.reasonMainBroken(31, "acc/br-c")]);
+    expect(f.left[0]).toContain("集成分支 `acc/br-c`");
+    expect(f.logs).toContain("  ◐ #7 acc/br-c 兜底测试失败，等 #31 修好，留 PR #42");
+    expect(f.logs.some((l) => l.includes("main 兜底"))).toBe(false);
+  });
+
   it("查不到 main-broken 票时 fail-closed：留 PR、评论写明查不到、终端打那行", async () => {
     const f = fakeDeps({ hold: () => ({ error: "gh: 500" }) });
     const r = await mergeWhenReady(
@@ -289,7 +302,7 @@ describe("mergeWhenReady", () => {
         pr: "42",
         // resumeMerging 的 afterMainFix：分支不等检查，强制 rebase 重跑门槛（src/main.ts 的 forceRebase）
         chainOk: false,
-        brokenOut: M.mainFixedRebase,
+        brokenOut: M.mainFixedRebase(),
         // rebaseAndMerge 尾段（mergeAfterPush）查到新开的 blocker 后带 held 返回的样子（markWaitingMain 已在那边重新记上）
         rebase: async () => ({ ok: false as const, reason: M.reasonMainBroken(31), held: { line: "  ◐ #7 main 兜底测试失败，等 #31 修好，留 PR #42" } }),
       },
