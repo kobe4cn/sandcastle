@@ -441,18 +441,35 @@ const ONLY_EXPAND_DEPTH = 3;
 const ONLY_EXPAND_MAX = 100;
 
 /**
+ * expandOnly 的结果（#623）：descendants 是每张被选票展开出的全部后代（没拆分的是空列表，范围用它）；split 是
+ * 展开树里「自己已拆分」的票——正文取到了、`## Split into` 非空、而且子票全收进来了（没被总数上限截掉）。
+ * 退出判定只遍历不在 split 里的票（叶子）：拆过的票会一直 open、按它算永远是 waiting。正文取不到的票、到了
+ * 深度上限没往下展开的票、子票被上限截掉的票都不在 split 里，照旧留在遍历里（fail-closed：按自己的状态算）。
+ * The result of expandOnly (#623): descendants is every selected ticket's full descendant list (empty when it hasn't
+ * split; the scope uses it); split holds the tickets in the expansion tree that have split themselves — body
+ * fetched, a non-empty `## Split into`, and every child collected (none cut by the total cap). The exit decision
+ * walks only tickets outside split (the leaves): a split ticket stays open and would count as waiting forever. A
+ * ticket whose body is unavailable, one at the depth cap never expanded, and one whose children were cut by the cap
+ * are all outside split and stay in the walk (fail-closed: judged by their own state).
+ */
+export interface OnlyExpansion {
+  descendants: Map<number, number[]>;
+  split: Set<number>;
+}
+
+/**
  * 展开 SANDCASTLE_ONLY 的选中范围（#623）：被选票正文 `## Split into` 清单里的子票自动算进范围，子票再拆出的
  * 孙票递归也算（BFS，visited 防环，深度上限 3、总数上限 100）。只认清单本身，不认子票正文里自称的 `## Parent`——
  * 任何人都能写（宿主机的决定）。`bodyOf` 返回 undefined（查不到正文）时这张票不展开：fail-closed，宁可范围
- * 不变也不按猜的扩大。返回每张被选票展开出的全部后代（没拆分的是空列表）；一张票的正文在一次展开里只取一次。
+ * 不变也不按猜的扩大。返回每张被选票展开出的全部后代和已拆分的票（OnlyExpansion）；一张票的正文在一次展开里只取一次。
  * Expand the SANDCASTLE_ONLY selection (#623): children listed in a selected ticket's `## Split into` count as in
  * scope automatically, and grandchildren recursively (BFS, visited against cycles, depth cap 3, total cap 100).
  * Only the list itself counts, never a `## Parent` self-declared in a child's body — anyone can write that (the
  * host's decision). A bodyOf returning undefined (body unavailable) leaves that ticket unexpanded: fail-closed —
- * the scope stays put rather than widening on a guess. Returns every selected ticket's full descendant list (an
- * empty one when it hasn't split); a ticket's body is fetched once per expansion.
+ * the scope stays put rather than widening on a guess. Returns every selected ticket's full descendant list and the
+ * tickets that have split (OnlyExpansion); a ticket's body is fetched once per expansion.
  */
-export const expandOnly = (roots: number[], bodyOf: (n: number) => string | undefined): Map<number, number[]> => {
+export const expandOnly = (roots: number[], bodyOf: (n: number) => string | undefined): OnlyExpansion => {
   // 备忘 bodyOf：同一张票（多个被选票共用的后代）只取一次正文。 / Memoize bodyOf: a ticket shared by several roots has its body fetched once.
   const bodies = new Map<number, string | undefined>();
   const body = (n: number): string | undefined => {
@@ -460,6 +477,7 @@ export const expandOnly = (roots: number[], bodyOf: (n: number) => string | unde
     return bodies.get(n);
   };
   const out = new Map<number, number[]>();
+  const split = new Set<number>();
   let total = 0;
   for (const root of roots) {
     const seen = new Set<number>([root]); // 每张被选票自己的 visited：含 root，指回自己也不重复收。 / Each root's own visited set: it includes the root, so a list pointing back at it collects nothing twice.
@@ -469,34 +487,45 @@ export const expandOnly = (roots: number[], bodyOf: (n: number) => string | unde
       const { n, depth } = queue.shift()!;
       const text = body(n);
       if (text === undefined) continue;
-      for (const child of splitChildren(text)) {
-        if (seen.has(child) || total >= ONLY_EXPAND_MAX) continue;
+      const children = splitChildren(text);
+      // 子票有被总数上限截掉的就不算已拆分（fail-closed：留在退出判定里）。 / Children cut by the total cap mean it doesn't count as split (fail-closed: it stays in the exit decision).
+      let complete = true;
+      for (const child of children) {
+        if (seen.has(child)) continue;
+        if (total >= ONLY_EXPAND_MAX) {
+          complete = false;
+          continue;
+        }
         seen.add(child);
         found.push(child);
         total += 1;
         // 到了深度上限的后代收进范围但不再展开（也就不再取它的正文）。 / A descendant at the depth cap is collected but never expanded (its body is never fetched either).
         if (depth + 1 < ONLY_EXPAND_DEPTH) queue.push({ n: child, depth: depth + 1 });
       }
+      if (children.length > 0 && complete) split.add(n);
     }
     out.set(root, found);
   }
-  return out;
+  return { descendants: out, split };
 };
 
 /**
- * SANDCASTLE_ONLY 退出判定要遍历的票（#623）：已拆分的被选票（expandOnly 展开结果非空）换成它的全部后代——
- * 父票拆完会一直 open（子票没全关就不自动关），按它算会永远是 waiting、空转到 maxIdlePolls；没拆分的保持
- * 原样。同一张票被多个被选票列到时去重，按票号升序。
+ * SANDCASTLE_ONLY 退出判定要遍历的票（#623）：已拆分的被选票（展开结果非空）换成它的后代，后代里自己又拆过的
+ * （在 split 里的中间层）也去掉、只留没再拆分的叶子——拆过的票会一直 open（子票没全关就不自动关），按它算会
+ * 永远是 waiting、空转到 maxIdlePolls；没拆分的保持原样。正文取不到或到了深度上限的后代不在 split 里，照旧
+ * 留下（fail-closed）。一张被选票的后代全被去掉（只剩环）时保留它本身。同一张票被多个被选票列到时去重，按票号升序。
  * The tickets the SANDCASTLE_ONLY exit decision walks (#623): a selected ticket that has split (a non-empty
- * expandOnly result) is replaced by all its descendants — a split parent stays open (auto-closing waits for every
- * child to close) and would count as waiting forever, idling to maxIdlePolls; an unsplit one stays as is.
- * A ticket listed by several selected tickets is deduped, in ascending number order.
+ * expansion) is replaced by its descendants, minus those that split again themselves (mid-level tickets in split),
+ * leaving only leaves — a split ticket stays open (auto-closing waits for every child to close) and would count as
+ * waiting forever, idling to maxIdlePolls; an unsplit one stays as is. Descendants whose body is unavailable or that
+ * sit at the depth cap aren't in split and stay (fail-closed). A selected ticket whose descendants are all removed
+ * (only a cycle left) keeps itself. A ticket listed by several selected tickets is deduped, in ascending number order.
  */
-export const onlyTargets = (roots: number[], expanded: ReadonlyMap<number, number[]>): number[] => {
+export const onlyTargets = (roots: number[], expansion: OnlyExpansion): number[] => {
   const out = new Set<number>();
   for (const root of roots) {
-    const children = expanded.get(root);
-    if (children !== undefined && children.length > 0) for (const n of children) out.add(n);
+    const leaves = (expansion.descendants.get(root) ?? []).filter((n) => !expansion.split.has(n));
+    if (leaves.length > 0) for (const n of leaves) out.add(n);
     else out.add(root);
   }
   return [...out].sort((a, b) => a - b);

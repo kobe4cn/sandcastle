@@ -98,7 +98,7 @@ import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -4836,10 +4836,11 @@ async function schedule(): Promise<ScheduleResult> {
   return { started, split: false, prepLimitedUntil };
 }
 
-// 最近一次展开的结果（#623）：被选票 → 全部后代。refreshOnly 更新，onlyStates 拿它把已拆分的被选票换成后代。
-// The latest expansion (#623): selected ticket → all its descendants. refreshOnly updates it; onlyStates uses it to
-// swap a split selected ticket for its descendants.
-let onlyExpanded = new Map<number, number[]>();
+// 最近一次展开的结果（#623）：被选票 → 全部后代，加上展开树里自己已拆分的票。refreshOnly 更新，onlyStates 拿它
+// 把已拆分的被选票换成没再拆分的后代（叶子）。
+// The latest expansion (#623): selected ticket → all its descendants, plus the tickets in the tree that have split
+// themselves. refreshOnly updates it; onlyStates uses it to swap a split selected ticket for its unsplit descendants (leaves).
+let onlyExpanded: OnlyExpansion = { descendants: new Map(), split: new Set() };
 /**
  * 重新展开 SANDCASTLE_ONLY 的选中范围（#623）：被选票正文 `## Split into` 拆出的子票自动算进范围（孙票递归，
  * expandOnly）。正文经 forge.issue 逐张取（不用 listSplitParents：它走搜索索引、有延迟，而且只返回 open 票），
@@ -4867,7 +4868,7 @@ function refreshOnly(): void {
     return r.ok ? r.value : undefined;
   });
   const added: number[] = [];
-  for (const children of onlyExpanded.values())
+  for (const children of onlyExpanded.descendants.values())
     for (const n of children)
       if (!onlyScope.has(String(n))) {
         onlyScope.add(String(n));
@@ -4904,9 +4905,11 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
   // pass doesn't exit, instead of silently dropping a ticket.
   const numbers = onlyTicketNumbers(ONLY);
   if (numbers === undefined) return states;
-  // 已拆分的被选票换成它的全部后代（#623）：父票拆完会一直 open，按它算会永远是 waiting、空转到 maxIdlePolls。
-  // A selected ticket that has split gives way to all its descendants (#623): the split parent stays open and would
-  // count as waiting forever, idling to maxIdlePolls.
+  // 已拆分的被选票换成它没再拆分的后代（叶子，#623）：拆过的票（含中间层子票）会一直 open，按它算会永远是
+  // waiting、空转到 maxIdlePolls；正文取不到或到了深度上限的后代照旧留下（fail-closed）。
+  // A selected ticket that has split gives way to its unsplit descendants (leaves, #623): a split ticket (mid-level
+  // children included) stays open and would count as waiting forever, idling to maxIdlePolls; descendants whose body
+  // is unavailable or that sit at the depth cap stay (fail-closed).
   for (const n of onlyTargets(numbers, onlyExpanded)) {
     if (issueState(n) === "closed") states.set(n, { kind: "closed" });
     else if (running.has(String(n))) states.set(n, { kind: "waiting" });
