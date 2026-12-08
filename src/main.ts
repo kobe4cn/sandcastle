@@ -5,6 +5,7 @@
 // （人合并了 PR、blocker 关了、去掉了 stuck，都能在下一次轮询开工）；没票在做、也开不出新票算一次空转，
 // 连续 MAX_ITERATIONS 次空转就结束。设了 SANDCASTLE_ONLY 时空转不立即结束：指定的票还有没到人手里的
 // （等 CI、等 blocker、等 main 修好）就照常计空转，全部等人合并（写明 PR 号）、stuck 或已关闭才结束。
+// 指定的票拆出的子票自动算进范围（## Split into 清单，孙票递归，#623），退出判定里已拆分的被选票用它的后代代替。
 // 宿主机上的 git / 标签操作（调度与落地）串行，build 在沙箱里并行。
 //
 // 每次调度与每张票：
@@ -47,7 +48,9 @@
 // (a merged PR, a closed blocker or a removed stuck label can start work at the next poll); a pass with nothing running and nothing startable is an idle poll,
 // and MAX_ITERATIONS idle polls in a row end the run. With SANDCASTLE_ONLY set, an idle poll doesn't end the run at once:
 // while any named ticket can still progress on its own (waiting for CI, a blocker or main to be fixed) idle polls keep counting,
-// and the run ends only once every named ticket is awaiting merge (naming its PR), stuck or closed.
+// and the run ends only once every named ticket is awaiting merge (naming its PR), stuck or closed. Children split off a named
+// ticket count as named automatically (the ## Split into list, grandchildren recursively, #623), and a named ticket that has
+// split gives way to its descendants in the exit decision.
 // git / label operations on the host (scheduling and landing) are serialized; builds run in parallel in sandboxes.
 // Each pass and each ticket:
 //   Phase 0 (Prep):  a human adding the `Sandcastle` label "picks" an issue. Picked tickets without
@@ -95,7 +98,7 @@ import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, type FlakySighting, flakyTickets, flakyTriage, idleSummary, newlySplit, prepErrorSummary, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -279,13 +282,20 @@ const BASE_BRANCH = project.baseBranch;
 // 从远端 main 建分支：已合并的代码在远端，不动宿主机本地 main 的工作区。
 // Branch from the remote main: merged code is on the remote, and the host's local main worktree isn't touched.
 const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
-// 只处理这几张票（逗号分隔）；不设则处理全部带 Sandcastle 标签的票。拆出来的子票不在名单里，要另外加。
-// Only these tickets (comma separated); when unset, all tickets labelled Sandcastle. Split-off children aren't in the list and must be added separately.
+// 只处理这几张票（逗号分隔）；不设则处理全部带 Sandcastle 标签的票。被选票 ## Split into 拆出的子票自动算进
+// 范围（孙票递归，refreshOnly 每轮展开），不用手动把子票加进名单。
+// Only these tickets (comma separated); when unset, all tickets labelled Sandcastle. Children split off via a selected
+// ticket's ## Split into count automatically (grandchildren recursively; refreshOnly re-expands every pass), so they
+// don't have to be added to the list by hand.
 const ONLY = new Set((process.env.SANDCASTLE_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean));
 // 是否只做指定票（#388）：空转退出的判定和文案都随它变，别在多处重复写 ONLY.size > 0。
 // Whether only the named tickets are done (#388): the idle-exit decision and message follow it; don't repeat ONLY.size > 0.
 const onlyMode = ONLY.size > 0;
-const allowed = (id: string | number) => !onlyMode || ONLY.has(String(id).replace(/^#/, ""));
+// 展开后的选中范围（#623）：ONLY 本身加上被选票拆出的全部后代，refreshOnly 每轮更新；allowed 只看它。
+// The expanded selection (#623): ONLY itself plus every descendant split off a selected ticket, updated by refreshOnly
+// every pass; allowed looks only here.
+const onlyScope = new Set(ONLY);
+const allowed = (id: string | number) => !onlyMode || onlyScope.has(String(id).replace(/^#/, ""));
 
 const LABEL = project.labels;
 // 提示词：通用模板 + .sandcastle/PROJECT.md 的章节 + 平台命令，启动时渲染一次（改了 PROJECT.md 要重启才生效，主循环每轮检查、变了警告一次，#52）
@@ -4564,6 +4574,9 @@ async function schedule(): Promise<ScheduleResult> {
   resumeWaitingMain();
   syncIntegrationBranches();
   closeFinishedParents();
+  // 先展开一次 SANDCASTLE_ONLY（#623）：上一轮 prep 拆出的子票要先进 allowed，下面的 toPrep 才看得见它们。
+  // Expand the SANDCASTLE_ONLY selection once first (#623): last pass's split children must enter allowed before toPrep below can see them.
+  refreshOnly();
   await cleanupClosedIssues();
   try {
     project.beforeSchedule();
@@ -4750,6 +4763,13 @@ async function schedule(): Promise<ScheduleResult> {
     if (after.ok && !keepUntried) prepTried.set(issue.number, after.value);
   }
 
+  // prep 循环后再展开一次（#623）：刚拆出的子票（父票正文这轮才有 Split into）要立即进 allowed，下面
+  // issues 为空时的 newlySplit 列票才认得到它们、返回 split: true 让主循环马上再排一轮，而不是空转等轮询。
+  // Expand once more after the prep loop (#623): freshly split children (the parent's body only got its Split into
+  // this pass) must enter allowed at once, so the newlySplit listing below (in the no-issues branch) sees them and
+  // returns split: true for the main loop to reschedule immediately instead of idling to the next poll.
+  refreshOnly();
+
   // 上次运行在等检查 / 合并时中断的票：接着等，不重新实现（见 resumeMerging）。带 waiting-main 的是
   // main-broken 修好后的恢复（resumeWaitingMain 刚打过 merging、去过 pr-open，或上次恢复没做完、去标签前被中断，#119），走强制 rebase。
   // Tickets interrupted last run while waiting for checks / merging: resume that, without reimplementing (see resumeMerging).
@@ -4816,6 +4836,50 @@ async function schedule(): Promise<ScheduleResult> {
   return { started, split: false, prepLimitedUntil };
 }
 
+// 最近一次展开的结果（#623）：被选票 → 全部后代，加上展开树里自己已拆分的票。refreshOnly 更新，onlyStates 拿它
+// 把已拆分的被选票换成没再拆分的后代（叶子）。
+// The latest expansion (#623): selected ticket → all its descendants, plus the tickets in the tree that have split
+// themselves. refreshOnly updates it; onlyStates uses it to swap a split selected ticket for its unsplit descendants (leaves).
+let onlyExpanded: OnlyExpansion = { descendants: new Map(), split: new Set() };
+/**
+ * 重新展开 SANDCASTLE_ONLY 的选中范围（#623）：被选票正文 `## Split into` 拆出的子票自动算进范围（孙票递归，
+ * expandOnly）。正文经 forge.issue 逐张取（不用 listSplitParents：它走搜索索引、有延迟，而且只返回 open 票），
+ * 出错按取不到处理（fail-closed：这张票不展开，范围宁可不变也不按猜的扩大）；取不到正文的票不会再往下取
+ * 它的子票，所以 API 调用数不超过展开的后代数（深度 3、总数 100 封顶）。每次调度 prep 前后各调一次：prep 前
+ * 让上一轮拆出的子票能进本轮的 toPrep，prep 后让刚拆出的子票被 allowed 认到、触发 `split: true` 立即进入
+ * 下一轮。展开只会扩大 only 名单，不绕过 --scope 过滤和 holdUntrusted 可信检查（那两步照旧各自跑）。
+ * Re-expand the SANDCASTLE_ONLY selection (#623): children split off via a selected ticket's `## Split into` count
+ * automatically (grandchildren recursively, expandOnly). Bodies are fetched one by one via forge.issue (not
+ * listSplitParents: it goes through the search index with a delay and only returns open tickets); an error counts as
+ * unavailable (fail-closed: that ticket isn't expanded — the selection never widens on a guess), and a ticket whose
+ * body is unavailable has no children fetched either, so the API calls stay within the descendant count (capped by
+ * depth 3 and total 100). Called once before and once after each pass's prep: before, so last pass's children enter
+ * this pass's toPrep; after, so freshly split children pass allowed and trigger `split: true` into the next pass at
+ * once. The expansion only widens the only list; it never bypasses the --scope filter or holdUntrusted (both still run).
+ */
+function refreshOnly(): void {
+  if (!onlyMode) return;
+  const numbers = onlyTicketNumbers(ONLY);
+  // 名字认不出（onlyTicketNumbers 返回 undefined）就不动范围：上一轮的展开结果留给退出判定用。
+  // Unparsable names (onlyTicketNumbers returning undefined) leave the scope alone: last pass's expansion stays for the exit decision.
+  if (numbers === undefined) return;
+  onlyExpanded = expandOnly(numbers, (n) => {
+    const r = attempt(() => forge.issue(String(n)).body);
+    return r.ok ? r.value : undefined;
+  });
+  const added: number[] = [];
+  for (const children of onlyExpanded.descendants.values())
+    for (const n of children)
+      if (!onlyScope.has(String(n))) {
+        onlyScope.add(String(n));
+        added.push(n);
+      }
+  if (added.length > 0) {
+    const refs = added.map((n) => `#${n}`).join(t("、", ", "));
+    console.log(t(`SANDCASTLE_ONLY：拆出的子票 ${refs} 自动算进指定范围`, `SANDCASTLE_ONLY: split-off children ${refs} count as named automatically`));
+  }
+}
+
 /**
  * SANDCASTLE_ONLY 指定票当前的状态（#388）：已关闭看 issueState（查询出错按 open，missing / 没 prep、被可信
  * 作者过滤挡住等都不算「要人处理」，归 waiting）；stuck 按标签；等人合并 = 有 open PR 且不在等 main 修好
@@ -4841,7 +4905,12 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
   // pass doesn't exit, instead of silently dropping a ticket.
   const numbers = onlyTicketNumbers(ONLY);
   if (numbers === undefined) return states;
-  for (const n of numbers) {
+  // 已拆分的被选票换成它没再拆分的后代（叶子，#623）：拆过的票（含中间层子票）会一直 open，按它算会永远是
+  // waiting、空转到 maxIdlePolls；正文取不到或到了深度上限的后代照旧留下（fail-closed）。
+  // A selected ticket that has split gives way to its unsplit descendants (leaves, #623): a split ticket (mid-level
+  // children included) stays open and would count as waiting forever, idling to maxIdlePolls; descendants whose body
+  // is unavailable or that sit at the depth cap stay (fail-closed).
+  for (const n of onlyTargets(numbers, onlyExpanded)) {
     if (issueState(n) === "closed") states.set(n, { kind: "closed" });
     else if (running.has(String(n))) states.set(n, { kind: "waiting" });
     else if (stuck?.has(n)) states.set(n, { kind: "stuck" });

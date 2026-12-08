@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, parentMentions, parentOf, prepErrorSummary, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, splitChildren } from '../src/guide.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
 
@@ -213,6 +213,114 @@ describe('prep 拆出的新子票 newlySplit', () => {
     const issues = [issue(328, ['Sandcastle', 'needs-triage']), issue(329, ['Sandcastle']), issue(330, ['Sandcastle', 'sandcastle:stuck'])];
     expect(newlySplit(issues, new Set([329]), ['needs-triage', 'sandcastle:stuck'])).toEqual([]);
     expect(newlySplit(issues, new Set(), ['needs-triage', 'sandcastle:stuck'])).toEqual([329]);
+  });
+});
+
+describe('SANDCASTLE_ONLY 拆出子票的范围展开 expandOnly', () => {
+  // 一张票的正文只写 ## Split into 清单，其余部分无关。
+  // A ticket body holding only the ## Split into list; the rest doesn't matter here.
+  const split = (children: number[]) => `## What to build\n\n做。\n\n## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join('\n')}`;
+
+  it('一层展开：被选票 Split into 清单里的子票都算进范围', () => {
+    const bodies = new Map([[1, split([11, 12, 13])]]);
+    expect(expandOnly([1], (n) => bodies.get(n))).toEqual({ descendants: new Map([[1, [11, 12, 13]]]), split: new Set([1]) });
+  });
+
+  it('递归展开：子票再拆出的孙票也算，按 BFS 顺序', () => {
+    const bodies = new Map([
+      [1, split([11, 12])],
+      [11, split([111, 112])],
+      [112, split([1121])],
+    ]);
+    expect(expandOnly([1], (n) => bodies.get(n))).toEqual({ descendants: new Map([[1, [11, 12, 111, 112, 1121]]]), split: new Set([1, 11, 112]) });
+  });
+
+  it('环：清单指回自己或互相指时不死循环，每张票只收一次', () => {
+    const bodies = new Map([
+      [1, split([11, 12])],
+      [11, split([1])],
+      [12, split([12])],
+    ]);
+    expect(expandOnly([1], (n) => bodies.get(n)).descendants).toEqual(new Map([[1, [11, 12]]]));
+  });
+
+  it('bodyOf 返回 undefined 时这张票不展开（fail-closed：不扩大范围），也不再取它的子票', () => {
+    const bodies = new Map([[1, split([11])]]);
+    const seen: number[] = [];
+    const out = expandOnly([1], (n) => { seen.push(n); return bodies.get(n); });
+    expect(out).toEqual({ descendants: new Map([[1, [11]]]), split: new Set([1]) });
+    expect(seen).toEqual([1, 11]);
+  });
+
+  it('只有 ## Parent 指向被选票、没被列进清单的票不纳入（谁都能写 Parent，不算数）', () => {
+    const bodies = new Map([
+      [1, split([11])],
+      [99, '## What to build\n\n做。\n\n## Parent\n\n#1\n'],
+    ]);
+    expect(expandOnly([1], (n) => bodies.get(n))).toEqual({ descendants: new Map([[1, [11]]]), split: new Set([1]) });
+  });
+
+  it('深度上限 3：第 3 层的后代收进范围但不再往下展开', () => {
+    const bodies = new Map([
+      [1, split([11])],
+      [11, split([111])],
+      [111, split([1111])],
+      [1111, split([11111])],
+    ]);
+    const out = expandOnly([1], (n) => bodies.get(n));
+    expect(out.descendants.get(1)).toEqual([11, 111, 1111]);
+    // 到了深度上限、没往下展开的 1111 不算已拆分（留在退出判定里）。
+    // 1111, at the depth cap and never expanded, doesn't count as split (it stays in the exit decision).
+    expect(out.split).toEqual(new Set([1, 11, 111]));
+  });
+
+  it('总数上限 100：全展开最多收 100 张，多张被选票共用这个上限', () => {
+    // 每张票列 10 张子票：1 层 10 张、2 层 100 张，收到 100 张为止（BFS 先收前 9 张子票的全部孙票）。
+    // Every ticket lists 10 children: 10 at depth 1 and 100 at depth 2; collecting stops at 100 (BFS takes all grandchildren of the first 9 children).
+    const bodies = new Map<number, string>();
+    for (let n = 1; n <= 2000; n++) bodies.set(n, split([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => n * 10 + i)));
+    const out = expandOnly([1], (n) => bodies.get(n));
+    expect(out.descendants.get(1)).toHaveLength(100);
+    expect(out.descendants.get(1)!.slice(0, 10)).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    // 两张被选票也共用上限：第二张从第 101 张起收不到。
+    // Two roots share the cap: the second gets nothing once 100 are collected.
+    expect(expandOnly([1, 2], (n) => bodies.get(n)).descendants.get(2)).toEqual([]);
+    // 子票被上限截掉的票不算已拆分（fail-closed：它留在退出判定里）：第 10 张子票 19 的孙票没收全。
+    // A ticket whose children were cut by the cap doesn't count as split (fail-closed: it stays in the exit decision): child 19's grandchildren weren't all collected.
+    expect(out.split.has(19)).toBe(false);
+    expect(out.split.has(18)).toBe(true);
+  });
+});
+
+describe('SANDCASTLE_ONLY 退出判定要遍历的票 onlyTargets', () => {
+  it('已拆分的被选票换成它的全部后代，未拆分的保持原样，按票号升序', () => {
+    expect(onlyTargets([1, 2], { descendants: new Map([[1, [11, 12]], [2, []]]), split: new Set([1]) })).toEqual([2, 11, 12]);
+  });
+
+  it('同一张票被多个被选票列到时去重', () => {
+    expect(onlyTargets([5, 9], { descendants: new Map([[5, [30, 20]], [9, [20]]]), split: new Set([5, 9]) })).toEqual([20, 30]);
+  });
+
+  it('展开结果里缺了这张被选票（还没展开过）时保持原样', () => {
+    expect(onlyTargets([7], { descendants: new Map(), split: new Set() })).toEqual([7]);
+  });
+  it('两层拆分：自己也拆过的中间层子票换成它的后代，只遍历没再拆分的票', () => {
+    const split = (children: number[]) => `## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join('\n')}`;
+    const bodies = new Map([
+      [1, split([11, 12])],
+      [11, split([111, 112])],
+    ]);
+    expect(onlyTargets([1], expandOnly([1], (n) => bodies.get(n)))).toEqual([12, 111, 112]);
+  });
+
+  it('正文取不到的后代不算已拆分，留在遍历里（fail-closed：按 waiting 算、不退出）', () => {
+    const split = (children: number[]) => `## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join('\n')}`;
+    // 11 的正文取不到（bodies 里没有）。 / 11's body is unavailable (missing from bodies).
+    const bodies = new Map([
+      [1, split([11, 12])],
+      [12, split([121])],
+    ]);
+    expect(onlyTargets([1], expandOnly([1], (n) => bodies.get(n)))).toEqual([11, 121]);
   });
 });
 
