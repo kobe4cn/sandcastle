@@ -1,8 +1,11 @@
 allowBuilds:
   esbuild: true
   protobufjs: false
+# 依赖审计把 ws / tar 钉到已修复版本；必须放这里，不放 package.json 的 pnpm 字段——pnpm 12 不再读那个字段，且 package.json 的 pnpm.overrides 会整体取代这里的条目（ws 就会被丢掉，锁里的 overrides 对不上会让沙箱 --frozen-lockfile 失败，见 #454）。
+# Dependency audit pins ws / tar to patched versions; they must live here, not package.json's pnpm field — pnpm 12 no longer reads that field, and package.json pnpm.overrides replaces these entries wholesale (dropping ws; a lockfile overrides mismatch fails the sandbox's --frozen-lockfile, see #454).
 overrides:
   ws: ^8.23.0
+  tar: ^8.0.0
 auditConfig:
   ignoreGhsas:
     - GHSA-25mm-r35j-6hgm
