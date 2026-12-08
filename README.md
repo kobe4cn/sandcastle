@@ -74,6 +74,8 @@ Then label issues with `Sandcastle` and run (with `SANDCASTLE_ONLY` the run exit
 SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are processed
 ```
 
+Tickets split off a named one count as named automatically (the `## Split into` list prep writes, grandchildren included), so a big ticket keeps being worked after prep splits it; once it has split, the exit decision follows those children instead of the still-open parent.
+
 Which tickets enter the pipeline, how to work only some of them, and how a team splits them is laid out in the [team guide](docs/team-guide.md).
 
 New projects only open PRs by default and don't auto-merge (`autoMerge: false`), one ticket at a time, with the sandbox in enforce mode and the mounts and network tightened by default (see the next section). Follow [docs/onboarding-checklist.md](docs/onboarding-checklist.md) through a canary ticket and real small tickets, and loosen the limits once you're confident.

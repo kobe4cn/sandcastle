@@ -27,7 +27,7 @@ A `## Blocked by` blocker counts as landed once it is closed. A ticket targeting
 SANDCASTLE_ONLY=12,15 sandpipe    # only #12 and #15
 ```
 
-Comma-separated issue numbers; a leading `#` is allowed. The run ends once every named ticket is in a human's hands (awaiting merge, stuck, or closed). Split-off child tickets are not in the list — add them there to work them.
+Comma-separated issue numbers; a leading `#` is allowed. The run ends once every named ticket is in a human's hands (awaiting merge, stuck, or closed). Tickets split off a named one count as named automatically — prep writes them into the parent's `## Split into` list, and that list (grandchildren included) widens the selection, without bypassing the trust check or this scope; once a named ticket has split, the exit decision follows those children instead of the still-open parent.
 
 ### One person's share: `scope`
 

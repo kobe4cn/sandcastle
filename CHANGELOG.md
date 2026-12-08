@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `SANDCASTLE_ONLY` 指定的票被 prep 拆分后，子票自动算进指定范围，不再空转到 maxIdlePolls（#623）：被选票正文 `## Split into` 清单里的子票（孙票递归，深度上限 3、总数上限 100）由 `src/guide.ts` 的 `expandOnly` 展开，`src/main.ts` 每次调度 prep 前后各展开一次（正文经 `forge.issue` 逐张取，查不到按不展开、范围只窄不宽），刚拆出的子票能触发立即再调度；只认清单本身、不认子票自称的 `## Parent`，展开不绕过 `--scope` 过滤和可信检查；退出判定（`onlyStop` 的状态表）里已拆分的被选票用它的全部后代代替（`onlyTargets`），子票全到人手里就退出，不再被一直 open 的父票当成在等。README、docs/config、docs/team-guide 中英同步写明（closes #623）
+
 ## 1.2.1
 
 - 集成分支场景下兜底相关的宿主机日志和 PR 评论不再写死 main（#619）：被 main-broken 票挡住时，PR 评论（`src/i18n.ts` 的 `reasonMainBroken` 加可选 `branch` 参数）和终端行（`src/merge-flow.ts` 的 `mainBrokenHold` 返回值带 `branch`，main.ts 用挡住它的那张票自己的 `branch:` 标签解析，不用票的目标）写「集成分支 `A` 上的兜底完整测试失败」；waiting-main 恢复时的「`A` 修好了」和 rebase 失败评论（`mainFixedRebase`）同改；集成分支兜底的门槛耗时行显示分支名（`src/gate-progress.ts` 的 `gateDoneLine` 加可选 `who`，不再出现 `#main`——`issueId` 仍是 `MAIN_CHECK_ID`，租户后缀等不受影响）；合并前守卫拒绝自动合并时宿主机日志补一行写明原因和留下的 PR（新纯函数 `guardRefusedLine`，`src/main.ts` 的 `finishMerge` 接线，之前只有 PR 评论和 events.jsonl 有记录）。目标是 baseBranch 时所有文案逐字不变（closes #619）

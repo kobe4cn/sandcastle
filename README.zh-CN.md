@@ -74,6 +74,8 @@ sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
 ```
 
+被选票拆出的子票自动算进指定范围（prep 写进父票 `## Split into` 清单的票，孙票也算），大票被 prep 拆分后不用重启、接着往下做；被选票拆分后，退出判定看这些子票，不再看一直开着的父票。
+
 一张票要满足什么条件才进流水线、怎么只做某几张、多人怎么各做各的，见 [团队使用指南](docs/team-guide.zh-CN.md)。
 
 新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票，沙箱以限制模式运行、挂载和网络默认收紧（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。

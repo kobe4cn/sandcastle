@@ -434,3 +434,70 @@ export const prepErrorSummary = (nums: readonly number[]): string => {
     `${sorted.length} in-scope ticket${sorted.length === 1 ? "" : "s"} were skipped by prep errors this run: ${sorted.map((n) => `#${n}`).join(", ")}; details are in the error log, and the next run will retry them`,
   );
 };
+
+/** 展开的深度上限（被选票往下数几层）。 / The depth cap of the expansion (how many levels below a selected ticket). */
+const ONLY_EXPAND_DEPTH = 3;
+/** 展开收进来的后代总数上限（所有被选票共用），封住环和超长清单带来的查询量。 / The total cap on collected descendants (shared by all selected tickets), bounding the lookups a cycle or a long list could cause. */
+const ONLY_EXPAND_MAX = 100;
+
+/**
+ * 展开 SANDCASTLE_ONLY 的选中范围（#623）：被选票正文 `## Split into` 清单里的子票自动算进范围，子票再拆出的
+ * 孙票递归也算（BFS，visited 防环，深度上限 3、总数上限 100）。只认清单本身，不认子票正文里自称的 `## Parent`——
+ * 任何人都能写（宿主机的决定）。`bodyOf` 返回 undefined（查不到正文）时这张票不展开：fail-closed，宁可范围
+ * 不变也不按猜的扩大。返回每张被选票展开出的全部后代（没拆分的是空列表）；一张票的正文在一次展开里只取一次。
+ * Expand the SANDCASTLE_ONLY selection (#623): children listed in a selected ticket's `## Split into` count as in
+ * scope automatically, and grandchildren recursively (BFS, visited against cycles, depth cap 3, total cap 100).
+ * Only the list itself counts, never a `## Parent` self-declared in a child's body — anyone can write that (the
+ * host's decision). A bodyOf returning undefined (body unavailable) leaves that ticket unexpanded: fail-closed —
+ * the scope stays put rather than widening on a guess. Returns every selected ticket's full descendant list (an
+ * empty one when it hasn't split); a ticket's body is fetched once per expansion.
+ */
+export const expandOnly = (roots: number[], bodyOf: (n: number) => string | undefined): Map<number, number[]> => {
+  // 备忘 bodyOf：同一张票（多个被选票共用的后代）只取一次正文。 / Memoize bodyOf: a ticket shared by several roots has its body fetched once.
+  const bodies = new Map<number, string | undefined>();
+  const body = (n: number): string | undefined => {
+    if (!bodies.has(n)) bodies.set(n, bodyOf(n));
+    return bodies.get(n);
+  };
+  const out = new Map<number, number[]>();
+  let total = 0;
+  for (const root of roots) {
+    const seen = new Set<number>([root]); // 每张被选票自己的 visited：含 root，指回自己也不重复收。 / Each root's own visited set: it includes the root, so a list pointing back at it collects nothing twice.
+    const queue: { n: number; depth: number }[] = [{ n: root, depth: 0 }];
+    const found: number[] = [];
+    while (queue.length > 0) {
+      const { n, depth } = queue.shift()!;
+      const text = body(n);
+      if (text === undefined) continue;
+      for (const child of splitChildren(text)) {
+        if (seen.has(child) || total >= ONLY_EXPAND_MAX) continue;
+        seen.add(child);
+        found.push(child);
+        total += 1;
+        // 到了深度上限的后代收进范围但不再展开（也就不再取它的正文）。 / A descendant at the depth cap is collected but never expanded (its body is never fetched either).
+        if (depth + 1 < ONLY_EXPAND_DEPTH) queue.push({ n: child, depth: depth + 1 });
+      }
+    }
+    out.set(root, found);
+  }
+  return out;
+};
+
+/**
+ * SANDCASTLE_ONLY 退出判定要遍历的票（#623）：已拆分的被选票（expandOnly 展开结果非空）换成它的全部后代——
+ * 父票拆完会一直 open（子票没全关就不自动关），按它算会永远是 waiting、空转到 maxIdlePolls；没拆分的保持
+ * 原样。同一张票被多个被选票列到时去重，按票号升序。
+ * The tickets the SANDCASTLE_ONLY exit decision walks (#623): a selected ticket that has split (a non-empty
+ * expandOnly result) is replaced by all its descendants — a split parent stays open (auto-closing waits for every
+ * child to close) and would count as waiting forever, idling to maxIdlePolls; an unsplit one stays as is.
+ * A ticket listed by several selected tickets is deduped, in ascending number order.
+ */
+export const onlyTargets = (roots: number[], expanded: ReadonlyMap<number, number[]>): number[] => {
+  const out = new Set<number>();
+  for (const root of roots) {
+    const children = expanded.get(root);
+    if (children !== undefined && children.length > 0) for (const n of children) out.add(n);
+    else out.add(root);
+  }
+  return [...out].sort((a, b) => a - b);
+};
