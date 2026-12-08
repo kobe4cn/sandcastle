@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.2
+
 - `SANDCASTLE_ONLY` 指定的票被 prep 拆分后，子票自动算进指定范围，不再空转到 maxIdlePolls（#623）：被选票正文 `## Split into` 清单里的子票（孙票递归，深度上限 3、总数上限 100）由 `src/guide.ts` 的 `expandOnly` 展开，`src/main.ts` 每次调度 prep 前后各展开一次（正文经 `forge.issue` 逐张取，查不到按不展开、范围只窄不宽），刚拆出的子票能触发立即再调度；只认清单本身、不认子票自称的 `## Parent`，展开不绕过 `--scope` 过滤和可信检查；退出判定（`onlyStop` 的状态表）里已拆分的被选票用它没再拆分的后代（叶子，自己拆过的中间层子票不算）代替（`onlyTargets`），子票全到人手里就退出，不再被一直 open 的父票当成在等。README、docs/config、docs/team-guide 中英同步写明（closes #623）
 
 ## 1.2.1
