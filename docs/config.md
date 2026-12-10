@@ -95,6 +95,12 @@ When the project has Playwright e2e (onboard detects a `playwright.config.{ts,js
 - Failing spec paths must be recognizable by the `gate.testFile` regex for the fix and flaky reruns to work (node's default `\S+\.(test|spec)\.[cm]?[jt]sx?` already covers `e2e/xxx.spec.ts`).
 - Don't add the e2e command to `gate.typecheck` (it only runs when a rebased PR is left for review).
 
+## PROJECT.md "Security & deployment" section
+
+The "Security & deployment" section of PROJECT.md is optional (English projects write `## Security & deployment`; both titles are accepted and the name is fixed): it records the project's conventions for handling untrusted input (which inputs are untrusted, which input classes to block), the deployment shape, and which changes need testing in production mode. Projects without these conventions omit the section — a missing section is not an error and the pipeline runs as usual; during onboard, conventions you are unsure about go into the open questions list instead of being invented.
+
+The section is injected into the prompts of two phases, prep and implement: prep carries conventions like "which input classes to block" to the exploring subagent, and tickets touching untrusted input get the input classes to block written into their acceptance criteria; implement follows the conventions when handling untrusted input.
+
 ## Optional
 
 | Field | Default | Description |

@@ -95,6 +95,12 @@ onboard 生成的 Containerfile 不管有没有网页界面都装好 playwright-
 - 失败 spec 的路径要能被 `gate.testFile` 的正则认出来，fix 和偶发失败重跑才用得上（node 的默认 `\S+\.(test|spec)\.[cm]?[jt]sx?` 已盖住 `e2e/xxx.spec.ts`）。
 - 不要把 e2e 加进 `gate.typecheck`（它只在 rebase 留 PR 时跑）。
 
+## PROJECT.md 的「安全与部署」节
+
+PROJECT.md 的「安全与部署」是可选节（英文项目写 `## Security & deployment`，两套标题都认、节名固定）：写本项目处理不可信输入的约定（哪些输入不可信、要挡住的输入类别）、部署形态、哪些改动要用生产模式实测。没有这些约定就不写这一节——缺节不报错，流水线照常跑；onboard 时拿不准的约定写进缺口清单，不代编。
+
+这一节注入 prep 和 implement 两个阶段的提示词：prep 拆票时把「要挡住的输入类别」这类约定带给探索的子代理，涉及不可信输入的票会把要挡的输入类别写进验收标准；implement 写代码时按这一节的约定处理不可信输入。
+
 ## 可选
 
 | 字段 | 默认 | 说明 |
