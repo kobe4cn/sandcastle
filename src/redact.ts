@@ -86,10 +86,12 @@ export function redactingForge(forge: Forge, redact: (s: string) => string): For
 }
 
 /**
- * 包一层通知发送器：消息的 reason（可能带命令输出）先过 redact 再发出去，event / issue / url 原样保留。
- * Wraps a notifier: the message's reason (which may carry command output) passes through redact before being sent;
- * event / issue / url carry over as-is.
+ * 包一层通知发送器：消息的 reason（可能带命令输出）和「需要你做」段 action 先过 redact 再发出去，event / issue / url
+ * 原样保留；不带 action 的事件不多出 action 键（#668）。
+ * Wraps a notifier: the message's reason (which may carry command output) and its "what you need to do" action section pass
+ * through redact before being sent, while event / issue / url carry over as-is; an event without an action gains no action
+ * key (#668).
  */
 export function redactingNotifier(inner: Notifier, redact: (s: string) => string): Notifier {
-  return (e) => inner({ ...e, reason: redact(e.reason) });
+  return (e) => inner(e.action ? { ...e, reason: redact(e.reason), action: redact(e.action) } : { ...e, reason: redact(e.reason) });
 }

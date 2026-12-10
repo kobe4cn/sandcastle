@@ -177,6 +177,18 @@ describe("redactingNotifier", () => {
     expect(sent[0].issue).toBe("7");
   });
 
+  it("action 同样先过脱敏；不带 action 时结果里没有 action 键", async () => {
+    registerSecret(TOKEN);
+    const sent: Notification[] = [];
+    const notify = redactingNotifier(async (e) => {
+      sent.push(e);
+    }, redactKnown);
+    await notify({ event: "stuck", issue: "7", reason: `失败 ${TOKEN}`, action: `去改 ${TOKEN} 相关的配置` });
+    await notify({ event: "stuck", issue: "7", reason: "r" });
+    expect(sent[0].action).toBe("去改 *** 相关的配置");
+    expect("action" in sent[1]).toBe(false);
+  });
+
   it("setRedaction(false) 后 reason 原样传过去", async () => {
     registerSecret(TOKEN);
     setRedaction(false);
