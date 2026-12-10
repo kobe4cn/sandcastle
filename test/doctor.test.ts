@@ -1902,6 +1902,30 @@ describe("diagnose 的出错分支", () => {
     expect(labelCheck?.detail).toContain("sandcastle:waiting-main");
   });
 
+  it("只缺 sandcastle:human-merge：不通过（不在 AUTO_LABELS 里）；--fix 用 LABEL_META 的颜色和中文说明补建（#640）", async () => {
+    const root = readyRepo();
+    const labels = allLabels.filter((l) => l !== DEFAULT_LABELS.humanMerge);
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(labels, []) });
+    const labelCheck = check(checks, "标签");
+    expect(labelCheck?.level).toBe("fail");
+    expect(labelCheck?.detail).toContain("sandcastle:human-merge");
+    expect(labelCheck?.detail).not.toContain("用到时自动建");
+    expect(labelCheck?.fix).toContain("doctor --fix");
+
+    const created: string[][] = [];
+    const fixed = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(labels, created), fix: true });
+    expect(check(fixed, "标签")).toMatchObject({ level: "ok", detail: expect.stringContaining("sandcastle:human-merge") });
+    expect(created).toContainEqual([
+      "label",
+      "create",
+      "sandcastle:human-merge",
+      "--color",
+      "8b0000",
+      "--description",
+      "带这个标签的票全部通过后也不自动合并，留给人合并",
+    ]);
+  });
+
   it("只缺 flaky / main-broken（用到时自动建）：通过；gh 没登录：平台不通过、不再查标签", async () => {
     const root = readyRepo();
     const labels = allLabels.filter((l) => l !== DEFAULT_LABELS.flaky && l !== DEFAULT_LABELS.mainBroken);

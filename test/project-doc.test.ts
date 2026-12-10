@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
-import { parseProjectDoc, projectDocWatcher, PROMPT_NAMES, readPromptSource, renderPrompts, renderTemplate } from "../src/project-doc.ts";
+import { labelVars, parseProjectDoc, projectDocWatcher, PROMPT_NAMES, readPromptSource, renderPrompts, renderTemplate } from "../src/project-doc.ts";
 
 const crmDoc = readFileSync(new URL("../examples/duckdb_crm/PROJECT.md", import.meta.url), "utf8");
 const templateDoc = readFileSync(new URL("../templates/.sandcastle/PROJECT.md", import.meta.url), "utf8");
@@ -93,6 +93,19 @@ describe("renderTemplate", () => {
       "a {{TASK_ID}} 无",
     );
     expect(() => renderTemplate("{{P_NOPE}}", {}, { browser: true })).toThrow(/P_NOPE/);
+  });
+});
+
+describe("labelVars", () => {
+  it("按键名生成 L_* 占位符：humanMerge 加进 Labels 后自动产出 {{L_HUMAN_MERGE}}（#640）", () => {
+    const vars = labelVars(DEFAULT_LABELS);
+    expect(vars.L_HUMAN_MERGE).toBe("sandcastle:human-merge");
+    expect(vars.L_ALLOW_PROTECTED).toBe(DEFAULT_LABELS.allowProtected);
+    expect(vars.L_READY_FOR_AGENT).toBe(DEFAULT_LABELS.readyForAgent);
+  });
+
+  it("项目改名后占位符跟着改：labels.humanMerge 生效", () => {
+    expect(labelVars({ ...DEFAULT_LABELS, humanMerge: "custom:human-merge" }).L_HUMAN_MERGE).toBe("custom:human-merge");
   });
 });
 
