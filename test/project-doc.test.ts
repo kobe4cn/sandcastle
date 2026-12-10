@@ -53,6 +53,38 @@ describe("parseProjectDoc", () => {
     expect(() => parseProjectDoc(minimal("## 概况\ny"))).toThrow(/写了两次/);
     expect(() => parseProjectDoc(minimal("## 运行环境\n!`env`"))).toThrow(/!`/);
   });
+
+  it("「安全与部署」是可选节：缺了不进必填报错，中英标题各写一次算重复（#630）", () => {
+    expect(() => parseProjectDoc(minimal())).not.toThrow();
+    expect(() => parseProjectDoc(minimal("## 安全与部署\n外部输入先校验。"))).not.toThrow();
+    expect(() => parseProjectDoc(minimal("## Security & deployment\nValidate first."))).not.toThrow();
+    expect(() => parseProjectDoc(minimal("## 安全与部署\na\n## Security & deployment\nb"))).toThrow(/写了两次/);
+  });
+});
+
+describe("可选节「安全与部署」的渲染（#630）", () => {
+  it("有中文节或英文节时，prep 含 ## 安全与部署 标题和正文，位置在领域与文档之后", () => {
+    const zh = render(minimal("## 安全与部署\n外部输入一律先校验再用。"));
+    expect(zh.prep).toContain("## 安全与部署\n\n外部输入一律先校验再用。");
+    expect(zh.prep.indexOf("## 安全与部署")).toBeGreaterThan(zh.prep.indexOf("## 领域与文档"));
+    // 英文项目用英文标题，渲染出的提示词标题仍固定中文 / English projects write the English title; the rendered heading stays Chinese
+    const en = render(minimal("## Security & deployment\nValidate untrusted input first."));
+    expect(en.prep).toContain("## 安全与部署\n\nValidate untrusted input first.");
+  });
+
+  it("没有这一节时 prep 不出现该标题、不报错", () => {
+    const out = render(minimal());
+    expect(out.prep).not.toContain("## 安全与部署");
+  });
+
+  it("prep 把这一节的约定带给子代理，涉及不可信输入的票把要挡的输入类别写进验收标准；prep-ticket skill 两份副本写明读取这一节", () => {
+    const out = render(minimal());
+    expect(out.prep).toContain("「安全与部署」的约定（有这一节时）");
+    expect(out.prep).toContain("把要挡的输入类别写进验收标准");
+    const source = readFileSync(new URL("../claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    const installed = readFileSync(new URL("../.claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    for (const skill of [source, installed]) expect(skill).toContain("安全与部署 (Security & deployment, if present)");
+  });
 });
 
 describe("renderTemplate", () => {
