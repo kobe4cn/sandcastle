@@ -67,6 +67,66 @@ describe("createNotifier", () => {
     expect(warns).toEqual([]);
   });
 
+  it("带 action：text 是首行 + 换行 + 「需要你做：」+ 多行内容，body 另带 action 原文", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+    const action = "去 #132 的评论看评审意见\n按指引改完再跑测试";
+    await notify({ event: "stuck", issue: "132", url: "https://github.com/o/r/issues/132", reason: "实现没做完", action });
+    const body = JSON.parse(String(calls[0].init.body));
+    const first = messages("zh").notifyText("stuck", "132", "https://github.com/o/r/issues/132", "实现没做完");
+    expect(body.text).toBe(`${first}\n需要你做：\n${action}`);
+    expect(body.action).toBe(action);
+  });
+
+  it("不带 action（含空串）时 text 与现在逐字相同、body 无 action 键", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+    await notify({ event: "stuck", issue: "1", reason: "r" });
+    await notify({ event: "stuck", issue: "1", reason: "r", action: "" });
+    const first = messages("zh").notifyText("stuck", "1", undefined, "r");
+    for (const call of calls) {
+      const body = JSON.parse(String(call.init.body));
+      expect(body.text).toBe(first);
+      expect("action" in body).toBe(false);
+    }
+  });
+
+  it("action 段转义 mrkdwn 的 < > &（& 先转，< > 转出的 &lt; &gt; 不被再转；原文里的字面 &amp; 照常转成 &amp;amp;），payload.action 保持原文不转义", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+    await notify({ event: "stuck", issue: "1", reason: "r", action: "a<b>&c" });
+    await notify({ event: "stuck", issue: "1", reason: "r", action: "已有实体 &amp; 不加码" });
+    const first = messages("zh").notifyText("stuck", "1", undefined, "r");
+    const bodies = calls.map((c) => JSON.parse(String(c.init.body)));
+    expect(bodies[0].text).toBe(`${first}\n需要你做：\na&lt;b&gt;&amp;c`);
+    expect(bodies[1].text).toBe(`${first}\n需要你做：\n已有实体 &amp;amp; 不加码`);
+    expect(bodies[0].action).toBe("a<b>&c");
+    expect(bodies[1].action).toBe("已有实体 &amp; 不加码");
+  });
+
+  it("action 超过 1500 码点时截断并注明：按码点数（不是 UTF-16 单元）、payload.action 不截断", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+    // 😀 是代理对（2 个 UTF-16 单元、1 个码点）：1501 个码点按码点截到 1500，按 UTF-16 截会劈开代理对
+    // 😀 is a surrogate pair (2 UTF-16 units, 1 code point): 1501 code points clip to 1500 by code point; UTF-16 slicing would split a pair
+    const action = "😀".repeat(1501);
+    await notify({ event: "stuck", issue: "1", reason: "r", action });
+    const body = JSON.parse(String(calls[0].init.body));
+    const first = messages("zh").notifyText("stuck", "1", undefined, "r");
+    expect(body.text).toBe(`${first}\n需要你做：\n${"😀".repeat(1500)}${messages("zh").notifyActionTruncated}`);
+    expect(body.action).toBe(action);
+  });
+
+  it("英文版 action 段单独一版：What you need to do:", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "en", fetcher });
+    await notify({ event: "leftForHuman", issue: "7", reason: "not merged", action: "merge the PR by hand" });
+    const body = JSON.parse(String(calls[0].init.body));
+    const first = messages("en").notifyText("leftForHuman", "7", undefined, "not merged");
+    expect(body.text).toBe(`${first}\nWhat you need to do:\nmerge the PR by hand`);
+    expect(body.action).toBe("merge the PR by hand");
+  });
+
   it("没有链接时 body 不带 url 字段；英文文案单独一版", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "en", fetcher });
