@@ -72,6 +72,7 @@ Write bodies to temp files and pass them with `--body-file`.
 - Parent: append `## Split into` with a checklist of children, and remove the ready label.
 - Dependents: find open issues whose `## Blocked by` lists the parent (`gh issue list --state open --search "#<n>" --json number,body`). Repoint them to the right child, or comment if it's only a mention.
 - Guide only (no split): append the section with `gh issue edit <n> --body-file`.
+- Whatever the outcome: if the ticket touches login, sessions, permissions, cross-site protections, payments, payouts or ledgers, add the human-merge label (on the children that touch those areas when splitting). It is `{{L_HUMAN_MERGE}}`, unless `.sandcastle/sandcastle.config.ts` sets `labels.humanMerge`; then use that name. That label only tightens the rules — gates, review and browser checks still run, and once they all pass the PR is left for a human to merge instead of auto-merging. Anyone may set it, including this prep session.
 
 ## 7. Report
 

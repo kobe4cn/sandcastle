@@ -181,6 +181,14 @@ const zh = {
     branch ? `集成分支 \`${branch}\` 上的兜底完整测试失败，等 #${n} 修好后再合并。` : `main 上的兜底完整测试失败，等 #${n} 修好后再合并。`,
   /** 列不出开着的 main-broken 票时按有票处理（fail-closed，ADR 0007）。 / When open main-broken tickets can't be listed, one is assumed (fail-closed, ADR 0007). */
   reasonMainBrokenUnknown: (err: string) => `查不到开着的 main-broken 票（${err}），为安全起见不自动合并。`,
+  /**
+   * 票带 human-merge 标签（labels.humanMerge，#641）：门槛、评审都过了也不自动合并，留给人合并。label 写实际标签名。
+   * The ticket carries the human-merge label (labels.humanMerge, #641): even with the gate and review passed it isn't
+   * auto-merged; a human merges it. label is the actual label name.
+   */
+  reasonHumanMerge: (label: string) => `票带 \`${label}\` 标签，需要人合并；门槛、评审都已通过。`,
+  /** 读不到票的标签时按带标签处理（fail-closed，#641）。 / When the ticket's labels can't be read, the label is assumed (fail-closed, #641). */
+  reasonHumanMergeUnknown: (err: string) => `读不到票的标签（${err}），为安全起见不自动合并。`,
   reasonBrowser: (problems: string) => `改了页面，浏览器验收不满足自动合并的条件：${problems}（见 PR 正文的 Browser check 一节）。`,
   reasonNoBrowserConfig:
     "改了页面、本项目没配浏览器验收，不能自动合并。补法：重跑 onboard 让它写「浏览器验收」一节，或者在 `.sandcastle/PROJECT.md` 里手动加 `## 浏览器验收`（怎么准备数据、在后台起 dev server、登录、查日志），再按需配 `browser.pagePaths`；改完重启 Sandcastle。",
@@ -527,6 +535,8 @@ const en: Messages = {
       ? `The fallback full test run on integration branch \`${branch}\` failed; waiting for #${n} to be fixed before merging.`
       : `The fallback full test run on main failed; waiting for #${n} to be fixed before merging.`,
   reasonMainBrokenUnknown: (err) => `Couldn't list the open main-broken tickets (${err}); not auto-merging to be safe.`,
+  reasonHumanMerge: (label) => `The ticket carries the \`${label}\` label, so a human needs to merge it; the gate and review both passed.`,
+  reasonHumanMergeUnknown: (err) => `Couldn't read the ticket's labels (${err}); not auto-merging to be safe.`,
   reasonBrowser: (problems) => `Pages changed and the browser check doesn't meet the auto-merge conditions: ${problems} (see the Browser check section of the PR description).`,
   reasonNoBrowserConfig:
     "Pages changed but this project has no browser check configured, so it can't auto-merge. To fix: rerun onboard so it writes the “Browser check” section, or add `## Browser check` to `.sandcastle/PROJECT.md` yourself (how to prepare data, start the dev server in the background, log in, check the logs), and set `browser.pagePaths` if needed; restart Sandcastle afterwards.",

@@ -91,7 +91,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
+  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
@@ -3225,6 +3225,20 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   // The merge flow's leave-PR exit records a merge-phase event by default (S09b, #274); finishMerge overrides it where the rebase already recorded one.
   leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, { phase: "merge" }),
   markMerging: (on) => markMerging(issue.id, on),
+  // 合并前重读一次票的标签（#641）：带 labels.humanMerge 的票门槛、评审都过了也不自动合并，留 PR 给人。
+  // 用实时接口 listOpenIssues（ADR 0007 同款时机），不用排期时缓存的 issue.labels——实现或门槛进行到一半才补上的
+  // 标签也生效；谁打的不查（这个标签只会让合并更严，ADR 0006 不适用）。读标签出错按带标签处理（fail-closed）。
+  // 不调 markWaitingMain：不是在等 main 修好，等人合并。
+  // Re-read the ticket's labels once before merging (#641): a ticket with labels.humanMerge isn't auto-merged even after
+  // the gate and review pass; the PR stays for a human. Uses the live listing listOpenIssues (the same timing as ADR
+  // 0007), not the labels cached at scheduling — a label added mid-implementation or mid-gate counts too; whoever added
+  // it isn't checked (the label only makes merging stricter; ADR 0006 doesn't apply). A read error counts as carrying
+  // the label (fail-closed). No markWaitingMain: it waits for a human, not for main to be fixed.
+  humanMergeHold: () => {
+    const r = attempt(() => forge.listOpenIssues([LABEL.humanMerge]));
+    if (!r.ok) return { error: r.out };
+    return r.value.some((i) => String(i.number) === issue.id) ? { label: LABEL.humanMerge } : undefined;
+  },
   // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
   // 只算挡住这张票目标分支的票（mainBrokenHolding，#602、ADR 0016）：branch:A 的票不挡别的分支的合并。
   // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
@@ -5436,10 +5450,14 @@ for (let pass = 1; ; pass++) {
       idlePolls = 0;
       everStarted = true;
     } else if (r.prepLimitedUntil !== undefined) {
-      // 没票在做、prep 在等限额：等到重置再来，不算空转。 / Nothing running and prep is waiting on a limit: wait for the reset, not counted as idle.
+      // 没票在做、prep 在等限额：等到重置再来，不算空转。recheck 每轮（≤60 秒）重读 limits.json（#634）：
+      // CLI 清掉记录后不用重启就续跑。reloadModels 在主循环开头调过，phaseLimitedUntil 拿得到配置。
+      // Nothing running and prep is waiting on a limit: wait for the reset, not counted as idle. The recheck rereads
+      // limits.json every round (≤60 s, #634): after the CLI clears the record it resumes without a restart.
+      // reloadModels ran at the top of the main loop, so phaseLimitedUntil has its config.
       const until = new Date(r.prepLimitedUntil).toLocaleString();
       console.log(t(`没有票在做，等 prep 的用量限额到 ${until} 重置`, `Nothing running; waiting for prep's usage limit to reset at ${until}`));
-      await sleepUntil(r.prepLimitedUntil);
+      await sleepUntil(r.prepLimitedUntil, () => phaseLimitedUntil("prep"));
       continue;
     } else {
       // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的票还会自己往下走，

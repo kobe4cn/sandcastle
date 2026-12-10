@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
+import { toolFile } from "../src/onboard.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
-import { parseProjectDoc, projectDocWatcher, PROMPT_NAMES, readPromptSource, renderPrompts, renderTemplate } from "../src/project-doc.ts";
+import { labelVars, parseProjectDoc, projectDocWatcher, PROMPT_NAMES, readPromptSource, renderPrompts, renderTemplate } from "../src/project-doc.ts";
 
 const crmDoc = readFileSync(new URL("../examples/duckdb_crm/PROJECT.md", import.meta.url), "utf8");
 const templateDoc = readFileSync(new URL("../templates/.sandcastle/PROJECT.md", import.meta.url), "utf8");
@@ -88,6 +89,20 @@ describe("可选节「安全与部署」的渲染（#630、#633）", () => {
     const installed = readFileSync(new URL("../.claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
     for (const skill of [source, installed]) expect(skill).toContain("安全与部署 (Security & deployment, if present)");
   });
+
+  it("prep 给涉及登录 / 会话 / 权限 / 跨站防护 / 支付 / 打款 / 账本的票打 human-merge；skill 源文件带占位符，toolFile 填充后与安装副本逐字相同（#642）", () => {
+    const out = render(minimal());
+    expect(out.prep).toContain("sandcastle:human-merge");
+    expect(out.prep).toContain("登录");
+    expect(out.prep).toContain("账本");
+    expect(out.prep).not.toContain("{{L_HUMAN_MERGE}}");
+    const source = readFileSync(new URL("../claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    const installed = readFileSync(new URL("../.claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    expect(source).toContain("{{L_HUMAN_MERGE}}");
+    // 即 doctor「Claude 文件」检查的比较：占位符按默认标签填好后必须和安装副本完全一致，否则报 warn
+    // Exactly the doctor "Claude files" comparison: placeholders filled with default labels must equal the installed copy, or it warns
+    expect(toolFile("claude/skills/prep-ticket/SKILL.md")).toBe(installed);
+  });
 });
 
 describe("renderTemplate", () => {
@@ -96,6 +111,19 @@ describe("renderTemplate", () => {
       "a {{TASK_ID}} 无",
     );
     expect(() => renderTemplate("{{P_NOPE}}", {}, { browser: true })).toThrow(/P_NOPE/);
+  });
+});
+
+describe("labelVars", () => {
+  it("按键名生成 L_* 占位符：humanMerge 加进 Labels 后自动产出 {{L_HUMAN_MERGE}}（#640）", () => {
+    const vars = labelVars(DEFAULT_LABELS);
+    expect(vars.L_HUMAN_MERGE).toBe("sandcastle:human-merge");
+    expect(vars.L_ALLOW_PROTECTED).toBe(DEFAULT_LABELS.allowProtected);
+    expect(vars.L_READY_FOR_AGENT).toBe(DEFAULT_LABELS.readyForAgent);
+  });
+
+  it("项目改名后占位符跟着改：labels.humanMerge 生效", () => {
+    expect(labelVars({ ...DEFAULT_LABELS, humanMerge: "custom:human-merge" }).L_HUMAN_MERGE).toBe("custom:human-merge");
   });
 });
 
