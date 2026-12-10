@@ -3,6 +3,8 @@
 ## Unreleased
 
 - 新增 `sandpipe todo [--scope …]`（#673、父票 #667 的通知系列）：只读列出等人处理的待办清单——stuck、pr-open（带 PR 链接）、needs-triage、main-broken 的票，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；等待起点取 `.sandcastle/logs/events.jsonl` 里对应通知事件的时间、没有退回票的更新时间；套用范围（`--scope` / `SANDCASTLE_SCOPE`，仓库级票不受限），即使配了 `scope.required` 也不拒绝运行，空清单打印「没有等人处理的事」（新模块 `src/todo.ts`，`buildTodo` / `renderTodo` 纯函数）
+- 评审会话的票上下文读取失败不再无声无息（#675）：此前 `ticketContext` 里 forge 调用失败只把提示词渲染成「读取失败」，宿主机不留任何记录（#654 评审撞过一次偶发 connection reset）。读取逻辑挪进 `src/review-context.ts` 的 `gatherTicketContext`，每次读取单独 try/catch，失败写一行终端警告（`errorLine` 脱敏）并记进 `.sandcastle/logs/errors.log`；本票正文读取失败立刻同步重试一次，第二次成功照常出上下文、只留第一次的警告和日志；评论、PR、引用票读失败只警告加记日志，注入内容与原来相同。起因（gh 偶发 connection reset、`attempt` 吞错无日志）写进了 #675 的 PR（closes #675）
+
 - 通知支持可选的「需要你做」段（#668）：`Notification` 加可选字段 `action`（`src/notify.ts`），有值时 webhook 消息的 `text` 变成首行 + 换行 + 「需要你做：」+ 多行内容——该段转义 mrkdwn 的 `<` `>` `&`、按码点超过 1500 字截断并注明，payload 另带同名字段 `action`（脱敏后的原文，不转义、不截断，给自建接收端）；新字段与 reason 一样先过脱敏（`src/redact.ts` 的 `redactingNotifier`），不带 action 的通知 text 逐字不变。本票只加管道，调用方填 action 由后续票接入（closes #668）
 
 - Forge 新增两个可选方法（PR 验收第一步，#655）：`listAllOpenPrs`（`src/forges/github.ts`）列出全部 open PR 的元数据——作者（bot 信号认 gh 的 is_bot 和 `xxx[bot]` / `app/xxx` 登录名）、draft、fork、目标分支、head SHA、标签、正文和正文关联的**本仓库**票号（别的仓库的滤掉）；open PR 达到分页上限 200 时抛错、不静默截断（宁可不启动也不漏看）。`prLabels` 实时读单个 PR 的标签（human-merge 闸门合并前重读用），读失败直接抛错、由调用方 fail-closed，不吞成空列表。两者只有 GitHub 实现（`src/forge.ts`），GitLab / 自定义 forge 缺省时 PR 验收不启动；`ForgePr` 相应加可选的 `author` / `headSha` / `isDraft` / `labels` / `body`（只有 `listAllOpenPrs` 填，老调用不受影响），新类型 `ForgeOpenPr` 从 `src/index.ts` 导出（closes #655）
