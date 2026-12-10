@@ -182,6 +182,15 @@ describe("通知原因（#133）", () => {
     expect(messages("en").notifyPrepStuck).toBe("prep needs a human decision or more information; see the comments on the ticket.");
   });
 
+  it("prep stuck 的「需要你做」段：中英都含 prep 留下的问题原文和去掉 stuck 的办法（#671）", () => {
+    expect(messages("zh").notifyPrepStuckAction("要拍板：选 A 还是 B？", "sandcastle:stuck"))
+      .toBe("要拍板：选 A 还是 B？\n\n在票上评论回答，然后去掉 `sandcastle:stuck`。");
+    const en = messages("en").notifyPrepStuckAction("Decide: A or B?", "sandcastle:stuck");
+    expect(en).toContain("Decide: A or B?");
+    expect(en).toContain("`sandcastle:stuck`");
+    expect(en).toContain("Answer in a comment on the ticket");
+  });
+
   it("doctor --notify-test 发的测试消息：中英各一句（#134）", () => {
     expect(messages("zh").notifyTest).toBe("这是 sandpipe doctor --notify-test 发的测试消息。");
     expect(messages("en").notifyTest).toBe("this is a test message from sandpipe doctor --notify-test.");

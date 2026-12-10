@@ -7,6 +7,7 @@
  * How guides are written: the `## Implementation guide` template in prompts/ticket-sizing.md.
  */
 
+import { bodiesBy, type ForgeComment } from "./forge.ts";
 import { messages, type Messages } from "./i18n.ts";
 import { t } from "./term.ts";
 import { isAgentLogin, type Author } from "./trust.ts";
@@ -253,6 +254,31 @@ export const newlySplit = (
   held: readonly string[],
 ): number[] =>
   issues.filter((issue) => !prepped.has(issue.number) && !held.some((label) => issue.labels.includes(label))).map((issue) => issue.number);
+
+/**
+ * prep 卡住时要人拍板的问题原文（#671）：before 是 prep 开工前拍的评论快照（读失败时为 undefined——没有快照就没法区分
+ * 「新留的评论」，直接当作没找到），after 是结束后另读的一份，`after.slice(before.length)` 即本次 prep 新留的评论；
+ * 其中只认 logins（宿主机 / agent 身份，比较照 bodiesBy 不分大小写）的最后一条正文，trim 后为空也算没找到。
+ * ForgeComment 没有时间字段（给 forge 实现加字段要动受保护路径，#671 的代拍板评论选了条数快照）：两次读取之间有
+ * 评论被删会错位——最坏多认一条无关评论或退回固定文案，可接受。
+ * The question prep left for a human to decide (#671): before is the comment snapshot taken before prep started
+ * (undefined when that read failed — without a snapshot the newly left comments can't be told apart, so nothing
+ * counts as found), after is a fresh read once prep ended, and `after.slice(before.length)` is what this prep newly
+ * left behind; among those, the last body written by logins (the host / agent identity, compared case-insensitively
+ * as bodiesBy does) wins, and one that trims to empty counts as not found. ForgeComment carries no timestamp (adding
+ * one to the forge implementations would touch protected paths; #671's decision comment picked the count snapshot):
+ * a comment deleted between the two reads shifts the indexes — at worst one unrelated comment counts, or the fixed
+ * wording is used; acceptable.
+ */
+export const prepStuckQuestion = (
+  before: readonly ForgeComment[] | undefined,
+  after: readonly ForgeComment[],
+  logins: readonly (string | undefined)[],
+): string | undefined => {
+  if (before === undefined) return undefined;
+  const body = bodiesBy(after.slice(before.length), logins).at(-1)?.trim();
+  return body === undefined || body === "" ? undefined : body;
+};
 
 /** 默认的测试文件路径（项目配置 gate.testFile）。 / Default test file path pattern (project config gate.testFile). */
 export const DEFAULT_TEST_FILE = /test\/\S+\.test\.tsx?/;

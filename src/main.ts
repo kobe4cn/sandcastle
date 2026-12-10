@@ -98,7 +98,7 @@ import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -4724,6 +4724,15 @@ async function schedule(): Promise<ScheduleResult> {
     // below, or the ticket would be held without being worked on.
     if (!claimTicket(String(issue.number))) continue;
     console.log(`Prep #${issue.number}: ${issue.title}`);
+    // prep 开工前的评论快照（#671）：结束后只认快照之外新出现的评论——prep 之前人留的意见不算它要人拍板的问题。
+    // ForgeComment 没有时间字段，只能按条数分新旧（#671 的代拍板评论）。读失败记 undefined（没有快照，通知退回固定文案），
+    // 也不能加 continue：认领和 runAgent 之间不许再出现（见上面那条注释）。
+    // The comment snapshot from before prep started (#671): afterwards only comments newly appearing past the
+    // snapshot count — opinions people left before prep aren't the question it left behind. ForgeComment has no
+    // timestamp, so new and old are split by count (#671's decision comment). A failed read records undefined
+    // (no snapshot; the notification falls back to the fixed wording), and no continue may appear here either:
+    // none may sit between the claim and runAgent (see the comment above).
+    const commentsBefore = attempt(() => forge.issueComments(String(issue.number)));
     // prep 撞上临时错误重跑用完时为真：跳过下面的 prepTried.set，下次调度再试（#471）。 / True when prep exhausted its transient retries: skip prepTried.set below so the next pass retries (#471).
     let keepUntried = false;
     try {
@@ -4757,8 +4766,28 @@ async function schedule(): Promise<ScheduleResult> {
       // prep 会话在沙箱里打的 stuck 宿主机看不到，结束后查一次标签补发通知（#133）；prep 前这张票一定没带 stuck（toPrep 已排除）。
       // A stuck label the prep session added in the sandbox is invisible to the host; check the label once after it ends and notify (#133). Before prep the ticket never carries stuck (toPrep excludes it).
       const s = attempt(() => forge.listOpenIssues([LABEL.stuck]).some((i) => i.number === issue.number));
-      if (s.ok && s.value) void notifier({ event: "stuck", issue: String(issue.number), url: forge.issueUrl?.(String(issue.number)), reason: M.notifyPrepStuck });
-      else if (!s.ok) console.warn(t(`  ⚠ 查 #${issue.number} 有没有打上 ${LABEL.stuck} 失败：`, `  ⚠ Checking whether #${issue.number} got ${LABEL.stuck} failed: `) + s.out.slice(0, 200));
+      if (s.ok && s.value) {
+        // 卡住了就把 prep 新留的问题原文放进「需要你做」（#671）：结束后另读一次评论，快照之外新增的才认
+        // （宿主机身份读不到就只认 agent 身份，写法照 decidedBodies）；脱敏 / 转义 / 截断在 notify 和 redact 里做。
+        // 读评论发生在 try 里，一律用 attempt：抛进下面的 catch 会把成功结束的 prep 当失败记 prepErrored / prepTried。
+        // Stuck: put the question prep newly left into "what you need to do" (#671): the comments are read again
+        // afterwards, and only those past the snapshot count (without the host identity only the agent's does, as
+        // with decidedBodies); redaction / escaping / clipping happen in notify and redact. These reads sit inside
+        // the try, so attempt only: a throw into the catch below would record a finished prep as failed in
+        // prepErrored / prepTried.
+        const after = attempt(() => forge.issueComments(String(issue.number)));
+        const viewer = attempt(() => forge.viewerLogin());
+        const question = commentsBefore.ok && after.ok
+          ? prepStuckQuestion(commentsBefore.value, after.value, [...(viewer.ok ? [viewer.value] : []), ...agentLogins])
+          : undefined;
+        void notifier({
+          event: "stuck",
+          issue: String(issue.number),
+          url: forge.issueUrl?.(String(issue.number)),
+          reason: M.notifyPrepStuck,
+          ...(question !== undefined ? { action: M.notifyPrepStuckAction(question, LABEL.stuck) } : {}),
+        });
+      } else if (!s.ok) console.warn(t(`  ⚠ 查 #${issue.number} 有没有打上 ${LABEL.stuck} 失败：`, `  ⚠ Checking whether #${issue.number} got ${LABEL.stuck} failed: `) + s.out.slice(0, 200));
     } catch (e) {
       // 单票花费上限（#151）：prep 会话没开成（runAgent 开会话之前抛的 BudgetExceeded）。票停下——markStuck 评论写明
       // 已用和上限、发 stuck 通知——但不走下面的错误出口：照常落到 prepTried.set，本轮不再重跑这张票。
