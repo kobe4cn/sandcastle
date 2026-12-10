@@ -19,3 +19,4 @@
 - [0015 ECS Fargate 沙箱：每票一个任务，控制进程在同一 VPC](0015-ecs-fargate-sandbox.md)
 - [0016 票的目标分支：标签 > 配置规则 > baseBranch](0016-ticket-target-branch.md)
 - [0017 PR 验收：只读评估与自动合并的条件](0017-pr-acceptance.md)
+- [0018 控制台：只监听本机、不保存状态、不加依赖](0018-console.md)
