@@ -424,6 +424,18 @@ const zh = {
   notifyActionFailures: (items: string[]) => `没过的项：\n${items.map((i) => `- ${i}`).join("\n")}`,
   /** 「需要你做」段：merge-flow 内出口的通用收尾（#669）。 / The "what you need to do" section: the generic closing line for merge-flow exits (#669). */
   notifyActionRerun: "需要人合并或处理后重跑。",
+  /** 「需要你做」段的通用重来办法（#670，stuck-action.ts）：三种 stuck 出口最后都带这一行。 / The "what you need to do" section's generic rerun note (#670, stuck-action.ts): all three stuck kinds end with this line. */
+  notifyActionUnstuck: (stuckLabel: string) => `去掉 \`${stuckLabel}\`，下一轮会重新调度。`,
+  /** 「需要你做」段：要人拍板的 stuck 去票上看决定问题并评论回复（#670）；去掉标签由通用重来办法那行带出。 / The "what you need to do" section for a needs-a-decision stuck: see the question and reply in a comment (#670); removing the label is carried by the generic rerun line. */
+  notifyActionDecide: () => "去票上看 implementer 留的决定问题并评论回复。",
+  /** 「需要你做」段：会话上限的 stuck 指路分支的一行（#670），没有链接时只写分支名。 / The "what you need to do" section: the line pointing at the branch for a session-limit stuck (#670); without a link just the branch name. */
+  notifyActionBranch: (branch: string, link: string | undefined) => (link === undefined ? `分支：\`${branch}\`` : `分支：${link}`),
+  /** 「需要你做」段：会话上限的 stuck 列已有的提交（#670）；提交行是 `git log --format=\"- %h %s\"` 的行，前缀 `- ` 由调用方带。 / The "what you need to do" section: the commits already on the branch for a session-limit stuck (#670); each line is a `git log --format=\"- %h %s\"` line, the `- ` prefix included by the caller. */
+  notifyActionCommits: (commits: readonly string[]) => `已有的提交：\n${commits.join("\n")}`,
+  /** 「需要你做」段：提交超过列出的上限时注明一共几条（#670）。 / The "what you need to do" section: noting the total when commits exceed the listing cap (#670). */
+  notifyActionCommitsMore: (total: number, max: number) => `（分支上一共 ${total} 条提交，只列前 ${max} 条。）`,
+  /** 「需要你做」段：会话上限的 stuck 分支上还没有提交时的一句（#670）。 / The "what you need to do" section: the sentence for a session-limit stuck with no commits yet (#670). */
+  notifyActionNoCommits: "分支上还没有提交。",
   /** 通知 limited 事件的原因：全部档案撞限额进入等待（#133）。 / The limited event's reason: every profile hit its limit and the run waits (#133). */
   notifyLimited: (phase: string, profiles: readonly string[], until: string) =>
     `阶段 ${phase} 的档案（${profiles.join("、")}）都撞上了用量限额，预计 ${until}（本地时间）恢复后接着跑。`,
@@ -750,6 +762,12 @@ const en: Messages = {
   notifyActionAllowProtected: (label) => `Someone with write access reviews, then adds \`${label}\` to the ticket — or just merges the PR.`,
   notifyActionFailures: (items) => `What failed:\n${items.map((i) => `- ${i}`).join("\n")}`,
   notifyActionRerun: "A human needs to merge it, or fix it and rerun.",
+  notifyActionUnstuck: (stuckLabel) => `Remove \`${stuckLabel}\`; the next scheduling pass picks it up again.`,
+  notifyActionDecide: () => "See the decision question the implementer left on the ticket and reply in a comment.",
+  notifyActionBranch: (branch, link) => (link === undefined ? `Branch: \`${branch}\`` : `Branch: ${link}`),
+  notifyActionCommits: (commits) => `Commits already on the branch:\n${commits.join("\n")}`,
+  notifyActionCommitsMore: (total, max) => `(${total} commits in total; only the first ${max} are listed.)`,
+  notifyActionNoCommits: "No commits on the branch yet.",
   notifyLimited: (phase, profiles, until) =>
     `every profile for phase ${phase} (${profiles.join(", ")}) hit its usage limit; the run resumes around ${until} (local time).`,
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,
