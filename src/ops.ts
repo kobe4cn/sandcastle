@@ -378,6 +378,19 @@ export async function inspect(args: readonly string[], root = process.cwd(), dep
         )}`,
       );
     }
+    // 撞限额的事件（#636）：档案、恢复时间和清除命令单独一行，措辞照 recordSkipLine（limit-wait.ts）；
+    // 认不出重置时间的事件不带 until，显示恢复时间未知。
+    // A usage-limit event (#636): profile, recovery time and the clear command on their own line, worded after
+    // recordSkipLine (limit-wait.ts); an event whose reset time was unreadable carries no until and shows an unknown time.
+    if (ev.profile !== undefined) {
+      const when = ev.until === undefined ? t("恢复时间未知", "recovery time unknown") : t(`恢复时间 ${new Date(ev.until).toLocaleString()}`, `recovery time ${new Date(ev.until).toLocaleString()}`);
+      lines.push(
+        `      ${t(
+          `档案 ${ev.profile}，${when}；额度已重置可运行 sandpipe limits clear ${ev.profile}`,
+          `Profile ${ev.profile}, ${when}; once the quota has reset, run sandpipe limits clear ${ev.profile}`,
+        )}`,
+      );
+    }
   }
   // 证据位置与下一步（M3 出口，#225）：会话 / 门槛日志的路径，和按 cancel / retry / resume 同一套判定算出的可执行操作。
   // Evidence location and next steps (M3 exit, #225): the session / gate log paths, and the actions allowed by the same decisions cancel / retry / resume use.

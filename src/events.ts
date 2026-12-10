@@ -59,6 +59,10 @@ export type FailureEvent = {
   artifacts?: { manifestPath: string; sha: string }[];
   /** 对应的主动通知事件（notify.ts）；不发通知的出口（重试、取消、认证失效）不带。 / The matching proactive-notification event (notify.ts); absent on exits that don't notify (retries, cancels, auth failures). */
   notify?: NotifyEvent;
+  /** 真撞用量限额的档案名（#636）：只限额事件带，按 limits.json 记录跳过不记事件。 / The profile that really hit its usage limit (#636): limit events only — a skip by limits.json records no event. */
+  profile?: string;
+  /** 限额的恢复时间（ISO，#636）；认不出重置时间时是估算，不写。 / The limit's recovery time (ISO, #636); an estimate when the reset time was unreadable, absent then. */
+  until?: string;
 };
 
 // 人工取消：Ctrl-C / SIGTERM 走进程退出，但取消传播途中信号名或 abort 原因可能落进错误文本或 stderr。
@@ -276,10 +280,10 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
 
 /**
- * 事件行的校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一；可选的 evidence 是字符串、
+ * 事件行的校验：对象、at / phase / reason 是字符串、class 是 FAILURE_CLASSES 之一；可选的 evidence / profile / until 是字符串、
  * exitCode 是有限数字、artifacts 是每项 manifestPath / sha 都是字符串的数组（外部输入先校验再用，不合格整行跳过）。
- * An event line's check: an object, string at / phase / reason, and one of FAILURE_CLASSES; the optional evidence a
- * string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha (validate
+ * An event line's check: an object, string at / phase / reason, and one of FAILURE_CLASSES; the optional evidence / profile /
+ * until a string, exitCode a finite number, artifacts an array whose items all carry string manifestPath / sha (validate
  * external input before use; a failing line is skipped whole).
  */
 function isFailureEvent(v: unknown): v is FailureEvent {
@@ -287,6 +291,8 @@ function isFailureEvent(v: unknown): v is FailureEvent {
   if (s === null || !isStr(s.at) || !isStr(s.phase) || !isStr(s.reason)) return false;
   if (!(FAILURE_CLASSES as readonly unknown[]).includes(s.class)) return false;
   if (s.evidence !== undefined && !isStr(s.evidence)) return false;
+  if (s.profile !== undefined && !isStr(s.profile)) return false;
+  if (s.until !== undefined && !isStr(s.until)) return false;
   if (s.exitCode !== undefined && !(typeof s.exitCode === "number" && Number.isFinite(s.exitCode))) return false;
   if (s.artifacts !== undefined && !Array.isArray(s.artifacts)) return false;
   if (Array.isArray(s.artifacts) && !s.artifacts.every((a) => {
@@ -373,6 +379,9 @@ export function failureEventFor(
     retry?: number;
     durationMs?: number;
     artifacts?: FailureEvent["artifacts"];
+    profile?: string;
+    until?: string;
+    evidence?: string;
   },
 ): FailureEvent {
   const cls = classifyFailure(e, { phase: ctx.phase, stderr: ctx.stderr, exitCode: ctx.exitCode });
@@ -384,12 +393,16 @@ export function failureEventFor(
     phase: ctx.phase,
     class: ctx.class ?? cls.class,
     reason: ctx.reason ?? cls.reason,
-    evidence: cls.evidence,
+    // evidence 可覆盖（#636）：默认取错误首行、最多 500 字，限额事件要的是先脱敏再截的末尾约 200 字。
+    // evidence can be overridden (#636): the default takes the error's first line cut to 500 chars; a limit event wants the redacted tail of about 200.
+    evidence: ctx.evidence ?? cls.evidence,
     exitCode: ctx.exitCode,
     retry: ctx.retry,
     durationMs: ctx.durationMs,
     artifacts: ctx.artifacts,
     notify: ctx.notify,
+    profile: ctx.profile,
+    until: ctx.until,
   };
 }
 

@@ -812,6 +812,24 @@ describe("英文文案", () => {
     expect(out).toContain("sandpipe retry 258-20261129040735");
     expect(out).toContain("merge the PR by hand");
   });
+
+  it("inspect 的限额提示有英文（#636）：档案、恢复时间和 sandpipe limits clear；没有 until 时恢复时间未知", async () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    appendEvent(
+      { at: "2026-11-29T04:10:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "implement", class: "resource", reason: "usage limit", profile: "opus", until: "2026-11-26T06:22:00.000Z" },
+      root,
+    );
+    appendEvent(
+      { at: "2026-11-29T04:11:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "review", class: "resource", reason: "usage limit", profile: "glm" },
+      root,
+    );
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig, ...deps() }), ["258-20261129040735"]);
+    expect(out).toContain(`Profile opus, recovery time ${new Date("2026-11-26T06:22:00.000Z").toLocaleString()}`);
+    expect(out).toContain("sandpipe limits clear opus");
+    expect(out).toContain("Profile glm, recovery time unknown");
+    expect(out).toContain("sandpipe limits clear glm");
+  });
 });
 
 describe("inspect 从 S3 镜像补下载（S12a-2，#328）", () => {
@@ -924,5 +942,24 @@ describe("inspect 的环境与下一步（#225）", () => {
     expect(out).toContain("等限流恢复");
     expect(out).toContain("sandpipe retry 258-20261129040735");
     expect(out).toContain("人工合并 PR");
+  });
+
+  it("限额事件的失败事件下加一行：档案、恢复时间和 sandpipe limits clear（#636）；没有 until 时恢复时间未知", async () => {
+    const root = seeded();
+    appendEvent(
+      { at: "2026-11-29T04:10:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "implement", class: "resource", reason: "usage limit", profile: "opus", until: "2026-11-26T06:22:00.000Z" },
+      root,
+    );
+    // 认不出重置时间的事件不带 until（#636 的决定）：显示恢复时间未知。
+    // An event whose reset time was unreadable carries no until (#636's decision): an unknown recovery time shows.
+    appendEvent(
+      { at: "2026-11-29T04:11:00.000Z", issue: "258", delivery: "258-20261129040735", attempt: 2, phase: "review", class: "resource", reason: "usage limit", profile: "glm" },
+      root,
+    );
+    const out = await runA((a) => inspect(a, root, { loadProject: noConfig, ...deps() }), ["258-20261129040735"]);
+    expect(out).toContain(`档案 opus，恢复时间 ${new Date("2026-11-26T06:22:00.000Z").toLocaleString()}`);
+    expect(out).toContain("sandpipe limits clear opus");
+    expect(out).toContain("档案 glm，恢复时间未知");
+    expect(out).toContain("sandpipe limits clear glm");
   });
 });
