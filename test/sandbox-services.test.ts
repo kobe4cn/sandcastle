@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { egressNames } from "../src/sandbox/network.ts";
-import { createTenants, dropTenants, ensureServices, listServiceContainers, perTicketContainerName, perTicketLabels, repoHash6, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, staleServiceContainers, type ExecStdin, type RunningServices, type ServiceContainer, type Tenant } from "../src/sandbox/services.ts";
+import { createTenants, dropTenants, ensureServices, foreignServiceContainers, foreignServiceError, listServiceContainers, perTicketContainerName, perTicketLabels, repoHash6, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, staleServiceContainers, type ExecStdin, type RunningServices, type ServiceContainer, type Tenant } from "../src/sandbox/services.ts";
 import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, tenantName, type ResolvedServices } from "../src/services.ts";
 import { redactKnown } from "../src/redact.ts";
 import type { Run } from "../src/lifecycle.ts";
@@ -32,6 +32,18 @@ describe("serviceNetwork / serviceContainerName / serviceLabels", () => {
       "sandpipe.owner": `1234@${hostname()}`,
       "sandpipe.service": "redis",
     });
+  });
+
+  it("serviceLabels：传 machine 时多打 sandpipe.machine，传 undefined（或缺省）不打（#628）", () => {
+    const hash6 = createHash("sha256").update(REPO).digest("hex").slice(0, 6);
+    expect(serviceLabels(hash6, "redis", 1234, "m-abc")).toEqual({
+      "sandpipe.repo": hash6,
+      "sandpipe.owner": `1234@${hostname()}`,
+      "sandpipe.service": "redis",
+      "sandpipe.machine": "m-abc",
+    });
+    expect(serviceLabels(hash6, "redis", 1234, undefined)["sandpipe.machine"]).toBeUndefined();
+    expect(serviceLabels(hash6, "redis", 1234)["sandpipe.machine"]).toBeUndefined();
   });
 });
 
@@ -422,6 +434,60 @@ describe("repoHash6 / listServiceContainers / staleServiceContainers（S07d 遗�
       { repoHash: h, self: mine, now, leaseValid: false },
     ).map((c) => c.name)).toEqual(["bad-date-other"]);
   });
+
+  // #628 的 foreign 判定输入：手写容器，owner 的 host 和 machine 标签随意组合。 / Inputs for #628's foreign
+  // judgment: hand-written containers mixing owner hosts and machine labels freely.
+  it("foreignServiceContainers：同 machine、host 变了不算 foreign（验收标准 1）；host 相同也不算", () => {
+    const cs: ServiceContainer[] = [
+      { name: "same-machine", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@old-host", "sandpipe.machine": "m-1" } },
+      { name: "same-host", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@new-host", "sandpipe.machine": "m-1" } },
+    ];
+    expect(foreignServiceContainers(cs, { host: "new-host", machine: "m-1" })).toEqual([]);
+  });
+
+  it("foreignServiceContainers：不同 machine、或没有 machine 标签且 host 不同 → foreign（验收标准 2）", () => {
+    const cs: ServiceContainer[] = [
+      { name: "other-machine", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@old-host", "sandpipe.machine": "m-2" } },
+      { name: "no-machine-label", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@old-host" } },
+      { name: "no-machine-same-host", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@new-host" } },
+    ];
+    expect(foreignServiceContainers(cs, { host: "new-host", machine: "m-1" }).map((c) => c.name)).toEqual(["other-machine", "no-machine-label"]);
+  });
+
+  it("foreignServiceContainers：本机取不到 machine → 退回比 host，容器的 machine 标签不参与（验收标准 2）", () => {
+    const cs: ServiceContainer[] = [
+      { name: "host-match", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@new-host", "sandpipe.machine": "m-9" } },
+      { name: "host-differs", labels: { "sandpipe.repo": h, "sandpipe.owner": "999@old-host", "sandpipe.machine": "m-9" } },
+    ];
+    expect(foreignServiceContainers(cs, { host: "new-host" }).map((c) => c.name)).toEqual(["host-differs"]);
+  });
+
+  it("foreignServiceError：含每个容器的旧 owner、当前主机名和可放心删除的条件（验收标准 2）", () => {
+    const err = foreignServiceError([
+      { name: "c1", labels: { "sandpipe.owner": "999@old-host" } },
+      { name: "c2", labels: { "sandpipe.owner": "998@old-host" } },
+    ], "new-host");
+    expect(err).toContain("c1");
+    expect(err).toContain("999@old-host");
+    expect(err).toContain("998@old-host");
+    expect(err).toContain("new-host");
+    expect(err).toContain("podman rm -f");
+    expect(err).toContain("主机名");
+  });
+
+  it("英文文案：foreign 报错是英文", () => {
+    setTermLanguage("en", {});
+    try {
+      const err = foreignServiceError([{ name: "c1", labels: { "sandpipe.owner": "999@old-host" } }], "new-host");
+      expect(err).toContain("999@old-host");
+      expect(err).toContain("new-host");
+      expect(err).toContain("podman rm -f");
+      expect(err).toContain("hostname");
+      expect(err).not.toContain("主机");
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
 });
 
 describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
@@ -486,6 +552,8 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     });
     // 配了 ticketS 就用它：1 小时 + 1 小时余量。 / With ticketS set it's used: 1 hour plus the 1-hour grace.
     expect(perTicketLabels(hash6, "redis", 4321, { issue: "318", tenant: name, now: T0, ticketS: 3600 })["sandpipe.expires"]).toBe("2026-11-29T14:34:56.000Z");
+    // 选项里的 machine 透传给 serviceLabels（#628）。 / The machine option passes through to serviceLabels (#628).
+    expect(perTicketLabels(hash6, "redis", 4321, { issue: "318", tenant: name, now: T0, machine: "m-abc" })["sandpipe.machine"]).toBe("m-abc");
   });
 
   it("容器名长度：4 位票号和 main 正好 63 字节（DNS 单段上限），不超", () => {

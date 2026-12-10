@@ -25,6 +25,7 @@ import {
   type ResolvedServices, type ServiceKind,
 } from "../services.ts";
 import { redactKnown, registerSecret } from "../redact.ts";
+import { machineId } from "../lease.ts";
 import { t } from "../term.ts";
 import type { Run } from "../lifecycle.ts";
 import { egressNames, type NetworkMode } from "./network.ts";
@@ -51,10 +52,18 @@ export function serviceContainerName(repoHash6: string, kind: ServiceKind, pid: 
 
 /**
  * 归属 label（ADR 0011 的回收依据）：仓库、属主进程（`<pid>@<host>`）、服务种类。`sandpipe.expires` 本票不打——共享容器靠属主回收。
- * Ownership labels (what recovery goes by, ADR 0011): repo, owning process (`<pid>@<host>`) and service kind. No `sandpipe.expires` here — shared containers are recovered by owner.
+ * machine（#628）是 `machineId()` 的稳定机器标识，macOS 上 hostname 会随网络变，回收判定先比它；取不到（undefined）就不打这个 label，
+ * 旧容器没有它时 foreignServiceContainers 退回比 owner 里的 host。调用方显式传（ensureServices / createTenants 传 machineId()），
+ * 缺省不打——测试因此不读宿主机的 machine-id。
+ * Ownership labels (what recovery goes by, ADR 0011): repo, owning process (`<pid>@<host>`) and service kind. No `sandpipe.expires` here — shared
+ * containers are recovered by owner. machine (#628) is `machineId()`'s stable identity — on macOS the hostname drifts with the network, so recovery
+ * compares it first; when unavailable (undefined) the label is left off and foreignServiceContainers falls back to the host inside owner. Callers pass
+ * it explicitly (ensureServices / createTenants hand in machineId()); the default leaves it off — tests therefore never read the host's machine-id.
  */
-export function serviceLabels(repoHash6: string, kind: ServiceKind, pid: number): Record<string, string> {
-  return { "sandpipe.repo": repoHash6, "sandpipe.owner": `${pid}@${hostname()}`, "sandpipe.service": kind };
+export function serviceLabels(repoHash6: string, kind: ServiceKind, pid: number, machine?: string | undefined): Record<string, string> {
+  const labels: Record<string, string> = { "sandpipe.repo": repoHash6, "sandpipe.owner": `${pid}@${hostname()}`, "sandpipe.service": kind };
+  if (machine !== undefined) labels["sandpipe.machine"] = machine;
+  return labels;
 }
 
 /** 单票时长的默认值（runPolicy.timeouts.ticketS 没配时）：6 小时。 / The default per-ticket duration when runPolicy.timeouts.ticketS is unset: 6 hours. */
@@ -67,10 +76,10 @@ export function perTicketContainerName(repoHash6: string, kind: ServiceKind, ten
   return `sandpipe-svc-${repoHash6}-${kind}-${tenant}`;
 }
 
-/** perTicket 实例的 label：共享那三个（serviceLabels）之外再加 issue、tenant、expires——expires 是 now + 单票时长（ticketS，缺省 6 小时）+ 1 小时余量的 ISO 时间，到期后 staleServiceContainers 把它列进回收。 / A perTicket instance's labels: the three shared ones (serviceLabels) plus issue, tenant and expires — expires is the ISO time at now + the ticket duration (ticketS, 6 hours by default) + a 1-hour grace, and staleServiceContainers lists the container for recovery once past it. */
-export function perTicketLabels(repoHash6: string, kind: ServiceKind, pid: number, o: { issue: string; tenant: string; now: Date; ticketS?: number }): Record<string, string> {
+/** perTicket 实例的 label：共享那三个（serviceLabels）之外再加 issue、tenant、expires——expires 是 now + 单票时长（ticketS，缺省 6 小时）+ 1 小时余量的 ISO 时间，到期后 staleServiceContainers 把它列进回收；machine 透传给 serviceLabels（#628）。 / A perTicket instance's labels: the three shared ones (serviceLabels) plus issue, tenant and expires — expires is the ISO time at now + the ticket duration (ticketS, 6 hours by default) + a 1-hour grace, and staleServiceContainers lists the container for recovery once past it; machine passes through to serviceLabels (#628). */
+export function perTicketLabels(repoHash6: string, kind: ServiceKind, pid: number, o: { issue: string; tenant: string; now: Date; ticketS?: number; machine?: string | undefined }): Record<string, string> {
   return {
-    ...serviceLabels(repoHash6, kind, pid),
+    ...serviceLabels(repoHash6, kind, pid, o.machine),
     "sandpipe.issue": o.issue,
     "sandpipe.tenant": o.tenant,
     "sandpipe.expires": new Date(o.now.getTime() + ((o.ticketS ?? DEFAULT_TICKET_S) + EXPIRES_GRACE_S) * 1000).toISOString(),
@@ -142,6 +151,37 @@ export function staleServiceContainers(containers: readonly ServiceContainer[], 
     if (!Number.isNaN(expires) && expires <= o.now) return true;
     return c.labels["sandpipe.owner"] !== o.self && !o.leaseValid;
   });
+}
+
+/**
+ * 纯函数：这批遗留容器里哪些的属主在别的主机上（#628，#317 的报错判定）——容器和本机都带 machineId 时只比它
+ * （相同即同机，hostname 变了也不算 foreign，macOS 的 hostname 会随网络在 `xxx.local` 和本地名之间切换），
+ * 任一边没有才退回比 `sandpipe.owner` 里 `@` 后的 host（照 lease.ts 的 sameMachine 的顺序，但输入是容器不是租约）。
+ * 判 foreign 的不动、报 foreignServiceError；不算 foreign 的同机遗留照旧由调用方回收。空字符串当没有（label 打出来
+ * 一定非空，防御而已）。没有 owner 的容器 host 取不出来，按 foreign 处理。
+ * Pure: which of these stale containers have their owner on another host (#628; what #317's error went by) — with a
+ * machineId on both the container and this machine, only that decides (equal means the same machine, so a changed
+ * hostname isn't foreign — macOS's hostname flips between `xxx.local` and the local name with the network); when either
+ * side lacks it, the comparison falls back to the host after `@` in `sandpipe.owner` (sameMachine's order in lease.ts,
+ * but the input here is a container, not a lease). Foreign ones are never removed — the caller raises
+ * foreignServiceError; the rest are same-machine leftovers it reclaims as usual. An empty string counts as missing
+ * (labels are never written empty; defensive only). A container without an owner has no host to read and counts as foreign.
+ */
+export function foreignServiceContainers(stale: readonly ServiceContainer[], here: { host: string; machine?: string | undefined }): ServiceContainer[] {
+  return stale.filter((c) => {
+    const machine = c.labels["sandpipe.machine"] ?? "";
+    const mine = here.machine ?? "";
+    if (machine !== "" && mine !== "") return machine !== mine;
+    return (c.labels["sandpipe.owner"] ?? "").split("@")[1] !== here.host;
+  });
+}
+
+/** 属主在别的主机上的报错（#628）：列出每个容器的名字和旧 owner、当前主机名，并说明本机改了主机名、旧进程不在时可以放心手动删。 / The error for owners on another host (#628): each container's name and old owner, the current host name, and that it's safe to remove them by hand when this machine's hostname changed and the old process is gone. */
+export function foreignServiceError(foreign: readonly ServiceContainer[], host: string): string {
+  return t(
+    `本仓库的服务容器 ${foreign.map((c) => `${c.name}（owner ${c.labels["sandpipe.owner"] ?? "?"}）`).join("、")} 的属主在别的主机上，当前主机是 ${host}：这里删不掉、也不能和它共用项目网络。如果是本机改了主机名、旧进程也不在了，可以放心 podman rm -f <容器名> 后重试；否则确认那台机器没有在跑 sandpipe 再手动删除`,
+    `This repo's service containers ${foreign.map((c) => `${c.name} (owner ${c.labels["sandpipe.owner"] ?? "?"})`).join(", ")} belong to another host (this machine is ${host}): they can't be removed here and the project network can't be shared with them. If this machine's hostname changed and the old process is gone, it's safe to podman rm -f <container> and retry; otherwise make sure that machine isn't running sandpipe before removing them by hand`,
+  );
 }
 
 /**
@@ -265,7 +305,7 @@ const startServices = async (podman: Podman, o: EnsureServicesOptions): Promise<
     await podman(containerRmArgs(name)).catch(() => "");
     await podman(serviceRunArgs({
       name, kind, image: cfg.image, network,
-      labels: serviceLabels(repoHash, kind, process.pid),
+      labels: serviceLabels(repoHash, kind, process.pid, machineId()),
       env: kind === "postgres" ? { POSTGRES_PASSWORD: adminPassword } : {},
     }));
     o.onCreated?.(name);
@@ -369,7 +409,7 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
     doing = { kind, container };
     await o.podman(serviceRunArgs({
       name: container, kind, image, network: running.network,
-      labels: perTicketLabels(h6, kind, process.pid, { issue: o.issue, tenant: name, now: o.now, ticketS: o.ticketS }),
+      labels: perTicketLabels(h6, kind, process.pid, { issue: o.issue, tenant: name, now: o.now, ticketS: o.ticketS, machine: machineId() }),
       env, alias: false,
     }));
     o.onCreated?.(container);

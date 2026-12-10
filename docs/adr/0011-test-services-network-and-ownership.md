@@ -15,11 +15,12 @@
 - **健康检查**：分两步，都要通过。就绪：在服务容器里 `pg_isready` / `redis-cli ping`。可达：在沙箱里用 `node -e` 对服务名和端口做 TCP 连接（模板镜像自带 node）。
 - **归属**：
   - 每票租户（PG 的库和角色、Redis 的 ACL 用户和键前缀）的名字由仓库哈希、票号、建租户时的 UTC 时间戳（14 位）和 4 位随机十六进制生成，不能只用票号。交付 ID 和尝试号要等沙箱建好、`startDelivery` 之后才定，而租户要在建沙箱之前建好（env 要随容器传入），所以租户名再写进交付状态（`DeliveryState.services`），由交付和尝试追溯到租户。main 兜底检查的票号记 `main`，不写交付状态。
-  - 服务容器打 label：`sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`<pid>@<host>`）、`sandpipe.expires`（ISO 时间）。每票独立实例另带 `sandpipe.issue`、`sandpipe.delivery`、`sandpipe.attempt`。
+  - 服务容器打 label：`sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`<pid>@<host>`）、`sandpipe.expires`（ISO 时间）、`sandpipe.machine`（`machineId()` 的稳定机器标识，取不到不打；#628）。每票独立实例另带 `sandpipe.issue`、`sandpipe.delivery`、`sandpipe.attempt`。
   - 管理员和租户密码只在控制进程内存里，随机生成、长度 ≥ 24、登记脱敏，不落盘。
 - **回收**：
   - 交付结束时删租户；创建中途失败按已完成步骤逆序删。
   - 共享服务容器属于一个控制进程，进程正常退出时删掉。异常退出后，下次启动和 `sandpipe gc` 按 label 回收：owner 的租约无效，或者已过 `expires`。租户随容器一起消失，不用逐个删。
+  - owner 在别的主机上的容器删不得、也不共用项目网络，报错退出：容器和本机都带 `sandpipe.machine` 时只比它（hostname 变了也算同机、照常回收——macOS 的 hostname 会随网络变，#628），缺一边才退回比 owner 里的 host；报错列出旧 owner 和当前主机名，并说明本机改了主机名、旧进程不在时可以放心手动 `podman rm -f`。
   - 回收只靠 label 和确定性命名，不依赖本地状态。
 
 ## 考虑过的方案
