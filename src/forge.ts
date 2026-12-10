@@ -103,6 +103,49 @@ export type ForgePr = {
   comments: (ForgeComment & { at: string })[];
   /** 分支上最新提交的时间（ISO），没有提交时为空串 / Time of the branch's latest commit (ISO); empty when there are no commits */
   lastCommitAt: string;
+  /**
+   * 下面五个可选字段只有 `listAllOpenPrs`（PR 验收用，ADR 0017）填，`viewPr` 不查——要它们的调用方走
+   * `listAllOpenPrs`；老调用（字面量构造 ForgePr 的）不受影响。
+   * The five optional fields below are filled only by `listAllOpenPrs` (PR acceptance, ADR 0017); `viewPr` doesn't
+   * fetch them — callers needing them go through `listAllOpenPrs`; old call sites (building ForgePr literals) are unaffected.
+   */
+  /** 开 PR 的人；bot 是机器人账号（GitHub App 等）。 / Who opened the PR; bot marks a bot account (GitHub App etc.). */
+  author?: Author;
+  /** 头提交的 SHA / The head commit's SHA */
+  headSha?: string;
+  /** 是不是草稿 / Whether it's a draft */
+  isDraft?: boolean;
+  /** 标签名列表 / Label names */
+  labels?: string[];
+  /** 正文 / The body */
+  body?: string;
+};
+
+/**
+ * 全部 open PR 的一条元数据（PR 验收用，ADR 0017）：比 `ForgePr` 少 reviews / comments / lastCommitAt（一次列
+ * 200 条不该连带这些重查询），但 base / author / headSha / isDraft / labels / body / 关联票必填——验收要看的就是这些。
+ * One metadata row for an open PR (PR acceptance, ADR 0017): fewer than `ForgePr`'s reviews / comments /
+ * lastCommitAt (listing 200 at once shouldn't drag those heavy queries along), but base / author / headSha / isDraft /
+ * labels / body / linked tickets are required — they are what acceptance looks at.
+ */
+export type ForgeOpenPr = Pick<ForgePr, "id" | "branch" | "fromFork"> & {
+  /** PR 的目标分支（合并去向）。 / The PR's target branch (merge destination). */
+  base: string;
+  /** 开 PR 的人。 / Who opened the PR. */
+  author: Author;
+  /** 头提交的 SHA。 / The head commit's SHA. */
+  headSha: string;
+  /** 是不是草稿。 / Whether it's a draft. */
+  isDraft: boolean;
+  /** 标签名列表。 / Label names. */
+  labels: string[];
+  /** 正文。 / The body. */
+  body: string;
+  /**
+   * 正文里 `Closes #n` 关联的**本仓库**票号（字符串，不带 #）；别的仓库的票在实现里就滤掉。
+   * This **repo's** ticket numbers linked by the body's `Closes #n` (strings, no #); other repos' tickets are dropped by the implementation.
+   */
+  closingIssues: string[];
 };
 
 export type MergeMethod = "rebase" | "squash" | "merge";
@@ -236,6 +279,21 @@ export interface Forge {
    * implements it; GitLab and custom forges without the method are treated by callers as an empty list.
    */
   listOpenPrs?(headPrefix: string): { id: string; branch: string }[];
+  /**
+   * 全部 open PR 的元数据（PR 验收用，ADR 0017）：不按分支前缀筛、不滤 fork——外部贡献者的 PR 也要看。
+   * 可选：只有 GitHub 实现；缺省时 PR 验收不启动。
+   * Metadata for all open PRs (PR acceptance, ADR 0017): no branch-prefix filter and no fork filtering — external
+   * contributors' PRs are watched too. Optional: only GitHub implements it; without it PR acceptance doesn't start.
+   */
+  listAllOpenPrs?(): ForgeOpenPr[];
+  /**
+   * 实时读单个 PR 的标签（human-merge 闸门合并前重读，#653）。读失败直接抛错、不返回空列表：调用方按
+   * fail-closed 处理，空列表会被误读成「没有标签」放行。可选：只有 GitHub 实现；缺省时 PR 验收不启动。
+   * Reads one PR's labels live (the human-merge gate rereads them before merging, #653). A read failure throws
+   * instead of returning an empty list: callers fail closed, and an empty list would misread as "no labels" and let
+   * the PR through. Optional: only GitHub implements it; without it PR acceptance doesn't start.
+   */
+  prLabels?(id: string): string[];
   createPr(pr: { base: string; head: string; title: string; body: string; attachments: string[] }): string;
   prBody(id: string): string;
   /**

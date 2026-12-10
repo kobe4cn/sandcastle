@@ -3,7 +3,7 @@ export { defineProject, DEFAULT_LABELS, DEFAULT_TEXTS, defaultTexts, type Projec
 export type { RunPolicy } from "./sandbox/policy.ts";
 export { daytonaSandbox, type DaytonaSandboxOptions } from "./sandbox/daytona.ts";
 export { ecsSandbox, type EcsSandboxOptions } from "./sandbox/ecs.ts";
-export type { Forge, ForgeIssue, ForgeIssueBody, ForgePr, ForgeReviewComment, IssueState, MergeMethod, PrCheck } from "./forge.ts";
+export type { Forge, ForgeIssue, ForgeIssueBody, ForgePr, ForgeOpenPr, ForgeReviewComment, IssueState, MergeMethod, PrCheck } from "./forge.ts";
 export { githubForge } from "./forges/github.ts";
 export { gitlabForge } from "./forges/gitlab.ts";
 export { sh, trySh, attempt } from "./shell.ts";

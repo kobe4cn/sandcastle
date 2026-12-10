@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Forge 新增两个可选方法（PR 验收第一步，#655）：`listAllOpenPrs`（`src/forges/github.ts`）列出全部 open PR 的元数据——作者（bot 信号认 gh 的 is_bot 和 `xxx[bot]` / `app/xxx` 登录名）、draft、fork、目标分支、head SHA、标签、正文和正文关联的**本仓库**票号（别的仓库的滤掉）；open PR 达到分页上限 200 时抛错、不静默截断（宁可不启动也不漏看）。`prLabels` 实时读单个 PR 的标签（human-merge 闸门合并前重读用），读失败直接抛错、由调用方 fail-closed，不吞成空列表。两者只有 GitHub 实现（`src/forge.ts`），GitLab / 自定义 forge 缺省时 PR 验收不启动；`ForgePr` 相应加可选的 `author` / `headSha` / `isDraft` / `labels` / `body`（只有 `listAllOpenPrs` 填，老调用不受影响），新类型 `ForgeOpenPr` 从 `src/index.ts` 导出（closes #655）
 - 加 PR 验收的配置与标签，默认全关、行为不变（#654）：`sandcastle.config.ts` 支持 `prAcceptance: { enabled?, autoMerge? }`（两项默认 `false`，不写时行为与现在完全一样，ADR 0017），读取在后续票接入；标签加 `sandcastle:no-accept`（人打的，`labels.noAccept`，doctor 缺了报不通过、`--fix` 补建）和 `sandcastle:accept-failed`（打回的 PR 打、重验通过后去掉，`labels.acceptFailed`，流水线用到时自动建）。已有项目升级后 doctor 会因为缺 `sandcastle:no-accept` 报不通过，跑一次 `sandpipe doctor --fix` 即可（closes #654）
 
 ## 1.3.0

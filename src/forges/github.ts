@@ -30,8 +30,32 @@ type GhPr = {
   comments: { body: string; createdAt: string; author: GhAuthor }[];
   commits: { committedDate: string }[];
 };
-type GhAuthor = { login?: string } | null;
+/** 列表顶层的 author 带 is_bot，reviews / comments 里的作者没有（见 prAuthor）。 / A listing's top-level author carries is_bot; authors inside reviews / comments don't (see prAuthor). */
+type GhAuthor = { login?: string; is_bot?: boolean } | null;
 const PR_FIELDS = "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName,mergeCommit";
+/**
+ * open PR 列表的分页上限（listAllOpenPrs 用）：返回条数达到它就抛错、不静默截断（#655 的代拍板：PR 验收
+ * 这一路宁可不启动也不漏看）。要放宽只改这一处。
+ * The page limit for the open PR listing (listAllOpenPrs): when as many rows come back it throws instead of silently
+ * truncating (#655's decision: this PR-acceptance path would rather not start than miss a PR). Raise it here only.
+ */
+const PR_LIST_LIMIT = 200;
+/**
+ * `gh pr list --state open` 的一条（listAllOpenPrs 用）：gh 的字段名与 ForgeOpenPr 不同，在实现里归一。
+ * One row of `gh pr list --state open` (for listAllOpenPrs): gh's field names differ from ForgeOpenPr's; normalized in the implementation.
+ */
+type GhOpenPrRow = {
+  number: number;
+  headRefName: string;
+  baseRefName?: string | null;
+  isCrossRepository: boolean;
+  isDraft?: boolean;
+  headRefOid?: string;
+  author: GhAuthor;
+  labels?: { name: string }[];
+  body?: string | null;
+  closingIssuesReferences?: { number: number; repository?: { name?: string; owner?: { login?: string } } }[];
+};
 
 /**
  * 归一成 Author：账号删了时登录名为空，按 GitHub 的写法当成 ghost（查权限 404 → 不可信）。
@@ -40,12 +64,14 @@ const PR_FIELDS = "number,state,headRefName,isCrossRepository,reviews,comments,c
 const toAuthor = (login: string | null | undefined, bot: boolean | undefined): Author => ({ login: login || "ghost", bot: bot === true });
 
 /**
- * PR 字段里的作者没有 is_bot：按登录名判断（`xxx[bot]` 或 `app/xxx`）。
- * Authors in PR fields have no is_bot, so judge by login (`xxx[bot]` or `app/xxx`).
+ * PR 数据里的作者：列表顶层的 author 带 is_bot（#655 起读它），reviews / comments 里的没有，按登录名判断
+ * （`xxx[bot]` 或 `app/xxx`）；两个信号有一个说是 bot 就算 bot。
+ * An author in PR data: a listing's top-level author carries is_bot (read since #655), the ones inside
+ * reviews / comments don't and are judged by login (`xxx[bot]` or `app/xxx`); either signal saying bot makes it a bot.
  */
 const prAuthor = (a: GhAuthor): Author => {
   const login = a?.login ?? "";
-  return toAuthor(login, login.endsWith("[bot]") || login.startsWith("app/"));
+  return toAuthor(login, a?.is_bot === true || login.endsWith("[bot]") || login.startsWith("app/"));
 };
 
 const toPr = (pr: GhPr): ForgePr => ({
@@ -339,6 +365,47 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       // Fork PRs are never taken over (the same rule as prFor); non-matching prefixes drop here instead of leaking out.
       const rows = JSON.parse(out) as { number: number; headRefName: string; isCrossRepository: boolean }[];
       return rows.filter((r) => !r.isCrossRepository && r.headRefName.startsWith(headPrefix)).map((r) => ({ id: String(r.number), branch: r.headRefName }));
+    },
+    listAllOpenPrs() {
+      // PR 验收（ADR 0017）看的是「全部 open PR」——外部贡献者的 fork PR、草稿都在内，所以不滤 fork、不按
+      // 分支前缀筛；条数达到分页上限时抛错而不是静默截断（代拍板：宁可不启动也不漏看）。
+      // PR acceptance (ADR 0017) watches *all* open PRs — external contributors' fork PRs and drafts included — so no
+      // fork filtering and no branch-prefix filter; hitting the page limit throws rather than silently truncating (decision: rather not start than miss a PR).
+      const out = gh([
+        "pr", "list", "--state", "open", "--limit", String(PR_LIST_LIMIT),
+        "--json", "number,headRefName,baseRefName,isCrossRepository,isDraft,headRefOid,author,labels,body,closingIssuesReferences",
+      ]);
+      const rows = JSON.parse(out) as GhOpenPrRow[];
+      if (rows.length >= PR_LIST_LIMIT) {
+        throw new Error(
+          t(`open PR 达到上限 ${PR_LIST_LIMIT}，列表可能被截断`, `open PRs reached the limit of ${PR_LIST_LIMIT}, the list may be truncated`),
+        );
+      }
+      // closingIssuesReferences 只留本仓库的票（代拍板）：别的仓库的票号在本仓库没意义，混进来会读错票。
+      // 本仓库的名字一次查清楚，不逐条查。 / closingIssuesReferences keeps only this repo's tickets (decision):
+      // another repo's number means nothing here and would misread tickets. The repo's name is looked up once, not per row.
+      const repo = gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+      return rows.map((r) => ({
+        id: String(r.number),
+        branch: r.headRefName,
+        base: r.baseRefName ?? "",
+        fromFork: r.isCrossRepository,
+        author: prAuthor(r.author),
+        headSha: r.headRefOid ?? "",
+        isDraft: r.isDraft === true,
+        labels: (r.labels ?? []).map((l) => l.name),
+        body: r.body ?? "",
+        closingIssues: (r.closingIssuesReferences ?? [])
+          .filter((c) => `${c.repository?.owner?.login}/${c.repository?.name}` === repo)
+          .map((c) => String(c.number)),
+      }));
+    },
+    prLabels(id) {
+      // human-merge 闸门合并前实时重读 PR 标签（#653）：读失败原样往外抛、由调用方 fail-closed——
+      // 像 viewPr 那样吞错返回 null / 空列表，会被误读成「没有标签」放行。
+      // The human-merge gate rereads a PR's labels live before merging (#653): a read failure throws as-is and the
+      // caller fails closed — swallowing it into null / an empty list like viewPr would misread as "no labels" and let the PR through.
+      return lines(gh(["pr", "view", id, "--json", "labels", "--jq", ".labels[].name"]));
     },
     createPr({ base, head, title, body, attachments }) {
       const url = gh(["pr", "create", "--base", base, "--head", head, "--title", title, "--body", body, ...attachArgs(attachments)]);
