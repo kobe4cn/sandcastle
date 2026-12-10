@@ -71,13 +71,15 @@ const LABEL_META: Record<keyof Labels, [color: string, zh: string, en: string]> 
   trusted: ["0e8a16", "有写权限的人确认过这张票可以交给 Sandcastle", "A maintainer confirmed this ticket can go to Sandcastle"],
   allowProtected: ["b60205", "有写权限的人确认指引里列的受保护路径可以自动合并", "A maintainer confirmed the protected paths listed in the guide may auto-merge"],
   humanMerge: ["8b0000", "带这个标签的票全部通过后也不自动合并，留给人合并", "A ticket with this label is never auto-merged after passing everything; a human merges it"],
+  noAccept: ["e99695", "人打的：带这个标签的 PR 跳过 PR 验收", "Applied by a human: a PR with this label skips PR acceptance"],
+  acceptFailed: ["b60205", "PR 验收没通过（打回），重验通过后去掉", "PR acceptance failed (sent back); removed once it passes again"],
 };
 
 /**
  * 流水线第一次用到时自己建（main.ts 里 ensureLabel），缺了不算问题。
  * Created by the pipeline when first needed (ensureLabel in main.ts), so missing ones aren't a problem.
  */
-const AUTO_LABELS: (keyof Labels)[] = ["flaky", "mainBroken", "waitingMain", "merging", "reviewed", "needsTriage", "trusted", "allowProtected", "syncConflict"];
+const AUTO_LABELS: (keyof Labels)[] = ["flaky", "mainBroken", "waitingMain", "merging", "reviewed", "needsTriage", "trusted", "allowProtected", "syncConflict", "acceptFailed"];
 
 const firstLine = (s: string) => s.trim().split("\n")[0] ?? "";
 
