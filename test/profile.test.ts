@@ -63,6 +63,20 @@ describe("resolveProject", () => {
     expect(resolveProject({ ...minimal, scope: { required: true } }).scope).toEqual({ required: true });
   });
 
+  it("prAcceptance 不写时两项都是 false（可选字段），只写 enabled 时 autoMerge 仍为 false", () => {
+    expect(resolveProject(minimal).prAcceptance).toEqual({ enabled: false, autoMerge: false });
+    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true } }).prAcceptance).toEqual({ enabled: true, autoMerge: false });
+    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true, autoMerge: true } }).prAcceptance).toEqual({ enabled: true, autoMerge: true });
+  });
+
+  it("noAccept / acceptFailed 标签默认值，只覆盖一个时另一个取默认值", () => {
+    expect([DEFAULT_LABELS.noAccept, DEFAULT_LABELS.acceptFailed]).toEqual(["sandcastle:no-accept", "sandcastle:accept-failed"]);
+    const p = resolveProject({ ...minimal, labels: { noAccept: "skip-review" } });
+    expect([p.labels.noAccept, p.labels.acceptFailed]).toEqual(["skip-review", "sandcastle:accept-failed"]);
+    const q = resolveProject({ ...minimal, labels: { acceptFailed: "review-failed" } });
+    expect([q.labels.noAccept, q.labels.acceptFailed]).toEqual(["sandcastle:no-accept", "review-failed"]);
+  });
+
   it("notify 不写时用默认变量名、写了只覆盖给的字段", () => {
     expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK" });
     expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK" });
