@@ -3,7 +3,7 @@
 //
 // 撞限额的识别、重置时间的解析和换档案在 models.ts；这里处理「这个阶段的档案都在等」：等到最早恢复的那个再从头跑。
 // Detecting limits, parsing reset times and switching profiles live in models.ts; this handles "every profile for this phase is waiting": wait for the earliest one, then rerun from the start.
-import { AllProfilesLimited, CLAUDE_LIMIT_PATTERN, limitResetAt, reloadModels } from "./models.ts";
+import { AllProfilesLimited, CLAUDE_LIMIT_PATTERN, limitResetAt, phaseLimitedUntil, reloadModels } from "./models.ts";
 import { t } from "./term.ts";
 
 export const LIMIT_RESUME_SLACK_MS = 2 * 60_000; // 重置时间之后再多等一会儿 / wait a little longer after the reset time
@@ -11,9 +11,19 @@ export const LIMIT_FALLBACK_WAIT_MS = 30 * 60_000; // 认不出重置时间时�
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 分步睡：笔记本合盖时计时器会停，醒来按墙上时间判断。 / Sleep in steps: timers stop while a laptop lid is closed, so after waking judge by wall-clock time. */
-export async function sleepUntil(at: number) {
-  while (Date.now() < at) await sleep(Math.min(60_000, at - Date.now()));
+/**
+ * 分步睡：笔记本合盖时计时器会停，醒来按墙上时间判断。每轮（≤60 秒）醒来先问一次 recheck（#634）：
+ * 返回的时间已过——limits.json 里的记录被 CLI 清掉了——就提前结束，不用重启。
+ * Sleep in steps: timers stop while a laptop lid is closed, so after waking judge by wall-clock time. On every wake-up
+ * (≤60 s) recheck is asked first (#634): when the time it returns is past — the record in limits.json was cleared by
+ * the CLI — end early, no restart needed.
+ */
+export async function sleepUntil(at: number, recheck?: () => number) {
+  while (Date.now() < at) {
+    const rerun = recheck?.();
+    if (rerun !== undefined && rerun <= Date.now()) return;
+    await sleep(Math.min(60_000, at - Date.now()));
+  }
 }
 
 /**
@@ -21,12 +31,16 @@ export async function sleepUntil(at: number) {
  * fn 要能从头重跑：prep 本来就幂等；build 重跑时在原分支上接着做（implementer 先看已有提交）。
  * onLimit 在等之前调用，比如把分支推到远端。
  * 醒来后先重读 models.json 再重跑（#43）：等待期间补上的新档案马上能用。配置是模块级的，所有票共用。
+ * AllProfilesLimited 的等待带 recheck（#634）：每轮醒来重读 limits.json，CLI 清掉记录后不用重启就续跑；
+ * 普通限额报错等的是报错里的重置时间，没有可重读的状态，不带。
  * deps 给测试注入假的 sleepUntil / reload。deps.comment 在抛 AllProfilesLimited 进入等待时调（#48），同一次调用里只调一次；
  * 普通限额报错不调（没有档案列表）。comment 自己兜住错误（main.ts 用 attempt 只警告）。
  * Run fn; on a usage limit wait for the reset and rerun it; other errors are rethrown.
  * fn must be rerunnable from the start: prep is idempotent anyway; build continues on the same branch when rerun (the implementer looks at existing commits first).
  * onLimit is called before waiting, e.g. to push the branch to the remote.
  * After waking, models.json is reread before rerunning (#43): profiles added while waiting are usable right away. The config is module-level and shared by all tickets.
+ * An AllProfilesLimited wait carries a recheck (#634): every wake-up rereads limits.json, so a record cleared by the CLI resumes without a restart;
+ * a plain limit error waits on the reset time in its own message, with no state to reread, and carries none.
  * deps lets tests inject a fake sleepUntil / reload. deps.comment is called when an AllProfilesLimited starts a wait (#48), at most once per call;
  * plain limit errors don't call it (no profile list). comment handles its own errors (main.ts wraps it in attempt and only warns).
  */
@@ -34,7 +48,7 @@ export async function untilAfterLimit<T>(
   what: string,
   fn: () => Promise<T>,
   onLimit?: () => void | Promise<void>,
-  deps: { sleepUntil?: (at: number) => Promise<void>; reload?: () => void; comment?: (limited: AllProfilesLimited) => void } = {},
+  deps: { sleepUntil?: (at: number, recheck?: () => number) => Promise<void>; reload?: () => void; comment?: (limited: AllProfilesLimited) => void } = {},
 ): Promise<T> {
   const { sleepUntil: sleepFor = sleepUntil, reload = reloadModels, comment } = deps;
   // 醒来再撞、认不出重置时间每 30 分钟重来都算同一次等待，只评论一次。 / Hitting it again on waking, or retrying every 30 minutes, is the same wait: comment once.
@@ -52,7 +66,10 @@ export async function untilAfterLimit<T>(
       }
       const until = new Date(limit.until).toLocaleString();
       console.log(t(`  ⏸ ${what} 撞上用量限额，${limit.why}等到 ${until} 再接着跑`, `  ⏸ ${what} hit the usage limit; ${limit.why}resuming at ${until}`));
-      await sleepFor(limit.until);
+      // AllProfilesLimited 等的是档案表：recheck 每轮重读 limits.json（#634）；普通限额报错没有可重读的状态，不传。
+      // An AllProfilesLimited waits on the profile table: recheck rereads limits.json every round (#634); a plain
+      // limit error has no state to reread and passes none.
+      await sleepFor(limit.until, e instanceof AllProfilesLimited ? () => phaseLimitedUntil(e.phase) : undefined);
       reload();
     }
   }

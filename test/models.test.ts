@@ -242,7 +242,8 @@ describe("N1b 撞限额换档案", () => {
       return done();
     });
     const until = Date.UTC(2026, 10, 26, 6, 20) + SLACK;
-    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({ opus: until });
+    // 新格式（#634）：值是 { until, at }，at 是撞限额那一刻（这里假时间是 NOW）
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({ opus: { until, at: NOW } });
 
     // 模拟重启：重新加载模块
     vi.resetModules();
@@ -280,17 +281,80 @@ describe("N1b 撞限额换档案", () => {
       })
       .catch(() => {});
     const opusUntil = Date.UTC(2026, 10, 26, 6, 20) + SLACK;
-    // 读入时丢掉 old
-    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({ glm: NOW + 60_000, opus: opusUntil });
+    // 读入时丢掉 old；glm 是旧数字格式（ADR 0013），读进来不带 at、写回去也不添
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({ glm: { until: NOW + 60_000 }, opus: { until: opusUntil, at: NOW } });
 
-    // 不重启，glm 在内存里过期；review 的 sonnet 撞限额时整表重写，glm 不再出现
+    // 不重启，glm 过期；review 的 sonnet 撞限额时读-改-写，glm 不再出现（#634）
     vi.setSystemTime(NOW + 60_000);
     await m
       .runWithProfile("review", "#8", async () => {
         throw new Error(LIMIT);
       })
       .catch(() => {});
-    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({ opus: opusUntil, sonnet: opusUntil });
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({
+      opus: { until: opusUntil, at: NOW },
+      sonnet: { until: opusUntil, at: NOW + 60_000 },
+    });
+  });
+
+  it("旧数字格式能读（ADR 0013）：readLimits 返回不带 at 的条目，runWithProfile 照样跳过（#634）", async () => {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ opus: NOW + 60_000 }));
+    expect([...m.readLimits()]).toEqual([["opus", { until: NOW + 60_000 }]]);
+    const tried: string[] = [];
+    await m.runWithProfile("implement", "#7", async (p) => (tried.push(p.name), done()));
+    expect(tried).toEqual(["glm"]);
+  });
+
+  it("clearLimits 清掉的条目：同一进程里的 runWithProfile 立刻会试它，不用重启（#634）", async () => {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ opus: NOW + 60_000 }));
+    const first: string[] = [];
+    await m.runWithProfile("implement", "#7", async (p) => (first.push(p.name), done()));
+    expect(first).toEqual(["glm"]);
+    expect(m.clearLimits("opus")).toEqual(["opus"]);
+    // 不 resetModules、不重启：下一次选档案前重读文件，opus 已经能用了
+    const second: string[] = [];
+    await m.runWithProfile("implement", "#7", async (p) => (second.push(p.name), done()));
+    expect(second).toEqual(["opus"]);
+    // 全部清掉：返回剩下的一条，文件变空表
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ opus: NOW + 60_000, glm: NOW + 60_000 }));
+    expect(m.clearLimits()).toEqual(["opus", "glm"]);
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({});
+    // 清不存在的档案：什么都不动
+    expect(m.clearLimits("ghost")).toEqual([]);
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({});
+  });
+
+  it("控制进程写别的档案时不会把已清掉的条目写回（#634）", async () => {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ opus: NOW + 60_000, glm: NOW + 60_000 }));
+    expect(m.clearLimits("opus")).toEqual(["opus"]);
+    // review 的 sonnet 撞限额：saveLimits 读-改-写只写 sonnet，被清掉的 opus 不复活
+    const tried: string[] = [];
+    await m.runWithProfile("review", "#8", async (p) => {
+      tried.push(p.name);
+      if (p.name === "sonnet") throw new Error(LIMIT);
+      return done();
+    });
+    expect(tried).toEqual(["sonnet", "opus"]);
+    const sonnetUntil = Date.UTC(2026, 10, 26, 6, 20) + SLACK;
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({
+      glm: { until: NOW + 60_000 },
+      sonnet: { until: sonnetUntil, at: NOW },
+    });
+  });
+
+  it("phaseLimitedUntil：重读后该阶段最早的 until；有档案可用时返回 ≤ now（#634）", () => {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ opus: NOW + 60_000, sonnet: NOW + 120_000 }));
+    // implement 是 [opus, glm]：glm 没在等 → 可用 → now
+    expect(m.phaseLimitedUntil("implement")).toBe(NOW);
+    // review 是 [sonnet, opus]：都在等 → 最早的那个
+    expect(m.phaseLimitedUntil("review")).toBe(NOW + 60_000);
+    // 清掉 sonnet 后 review 有档案可用
+    m.clearLimits("sonnet");
+    expect(m.phaseLimitedUntil("review")).toBe(NOW);
   });
 
   it("limits.json 是坏 JSON 或不是对象：当作空，不抛", async () => {

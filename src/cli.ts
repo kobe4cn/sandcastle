@@ -34,6 +34,8 @@ const help = () =>
                       RESULT.md、日志链接（不传票号写 all.html，找不到数据只提示）
   sandpipe usage [<票号>]  只读列出 token 用量（.sandcastle/logs/usage.jsonl）：按票、按本地日期、按阶段
                       （prep / implement / review / revise / fix / rebase / re-review），配了花费上限时合计行给占比
+  sandpipe limits [clear [<档案>]]  查看 / 清除用量限额记录（.sandcastle/logs/limits.json）：列出每个档案的恢复时间
+                      （和记录时间）；clear <档案> 清一条、clear 清全部，正在等限额的控制进程一分钟内续跑、不用重启
   sandpipe gc [--dry-run]  清理本工具拥有的过期本地资源：容器、服务容器、产物、日志、交付历史、请求文件（不连平台；
                       --dry-run 只列候选，不删任何东西）
   sandpipe preview <票号> [--ttl <分钟>] [--close]  打开这张票正在跑的沙箱里的应用（本机 127.0.0.1、token 鉴权、
@@ -86,6 +88,9 @@ const help = () =>
   sandpipe usage [<issue>]  read-only token usage listing from .sandcastle/logs/usage.jsonl: by ticket, by local
                       date and by phase (prep / implement / review / revise / fix / rebase / re-review), total
                       rows carrying the cap share when spend limits are set
+  sandpipe limits [clear [<profile>]]  view / clear usage-limit records (.sandcastle/logs/limits.json): lists each
+                      profile's reset time (and when it was recorded); clear <profile> removes one, clear removes all;
+                      a control process waiting on a limit resumes within a minute, no restart needed
   sandpipe gc [--dry-run]  reclaim this tool's stale local resources: containers, service containers, artifacts, logs,
                       delivery history, request files (no forge); --dry-run only lists candidates, removing nothing
   sandpipe preview <issue> [--ttl <minutes>] [--close]  open the app in the ticket's live sandbox (host 127.0.0.1 only,
@@ -151,6 +156,11 @@ try {
   // per-day / per-phase token totals, no forge, nothing written; the config's spendLimit is read best-effort for
   // the total rows' shares, unreadable counting as unset.
   else if (cmd === "usage") await (await import("./usage-report.ts")).usage(rest);
+  // limits（#634）同路：查看 / 手动清除 limits.json 的限额记录，不连 forge、不加载 main.ts；等限额的控制进程
+  // 每轮重读这个文件，clear 之后不用重启就续跑。
+  // limits (#634) takes the same path: view / manually clear limits.json's limit records, no forge, no main.ts;
+  // a control process waiting on a limit rereads that file every round, so after a clear it resumes without a restart.
+  else if (cmd === "limits") (await import("./limits-cmd.ts")).limits(rest);
   else if (cmd === "gc") await (await import("./gc.ts")).gc(rest);
   // preview（S11d #285）：动态 import，不加载 main.ts；读项目配置的 preview、起预览网关容器，不连 forge。
   // preview (S11d #285): dynamically imported, never loading main.ts; reads the project's preview config and starts a preview gateway container, contacting no forge.
