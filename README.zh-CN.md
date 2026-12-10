@@ -145,6 +145,7 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 | `sandpipe gc [--dry-run]` | 清理本工具拥有的过期本地资源（不连平台）：本仓库的 sandcastle 容器（无有效运行租约全收、有有效租约只收已退出的）和服务容器（已过 `sandpipe.expires` 全收，别的属主的只在本仓库无有效租约时收），加上超过 14 天的产物、第一层日志、交付历史和请求文件——当前交付的文件、别的仓库的容器和名字不匹配的一律不动；`--dry-run` 只列候选（类别 / 目标 / 原因），不删任何东西 |
 | `sandpipe baseline` | 对 `origin/main` 跑一次完整门槛，只报告 |
 | `sandpipe promote <分支>` | 为集成分支对 `baseBranch` 开 PR（只开不合并，交给人审核）：正文列出分支上合入的票和相对 `baseBranch` 的提交数；同一分支已有 open PR 时只更新正文 |
+| `sandpipe todo [--scope …]` | 只读列出等人处理的待办清单——stuck、pr-open（带 PR 链接）、needs-triage、main-broken 的票：每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；套用范围（main-broken 这类仓库级票不受限），没设范围就显示全部；等待起点取 `.sandcastle/logs/events.jsonl` 里对应通知事件的时间，没有退回票的更新时间 |
 | `sandpipe update` | 把 `.claude/` 下本工具的文件刷成当前版本，和模板不同的按 onboard 的规则询问；装过全局 skill 的话一起刷新 |
 | `sandpipe skill` | 把 `/prep-ticket` 装到 `~/.claude/skills/`，没接入 sandcastle 的仓库也能用（同名时它盖过项目里的那份，`update` 会顺带刷新） |
 | `sandpipe upgrade` | 安装最新版本 |
