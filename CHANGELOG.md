@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- review / re-review 提示词默认带两条严重度规则（#631）：项目自己的校验放行、只是被框架或运行时碰巧挡下的（例如框架拒绝外站重定向、`Headers.set` 拒绝非法字符）算没挡住；恶意输入导致 5xx、并且失败前已经产生副作用的（例如验证码已被消耗）按阻断处理。`prompts/review.md`「执行」区块加这两条（命中写进 `<revise>` 交 implementer，revise 说明和 merge 条件同步排除），`prompts/re-review.md`「检查什么」区块加同样两条（命中即 `pr`），test/project-doc 断言两份渲染后的提示词都含这两条（closes #631）
+
 ## 1.2.2
 
 - `SANDCASTLE_ONLY` 指定的票被 prep 拆分后，子票自动算进指定范围，不再空转到 maxIdlePolls（#623）：被选票正文 `## Split into` 清单里的子票（孙票递归，深度上限 3、总数上限 100）由 `src/guide.ts` 的 `expandOnly` 展开，`src/main.ts` 每次调度 prep 前后各展开一次（正文经 `forge.issue` 逐张取，查不到按不展开、范围只窄不宽），刚拆出的子票能触发立即再调度；只认清单本身、不认子票自称的 `## Parent`，展开不绕过 `--scope` 过滤和可信检查；退出判定（`onlyStop` 的状态表）里已拆分的被选票用它没再拆分的后代（叶子，自己拆过的中间层子票不算）代替（`onlyTargets`），子票全到人手里就退出，不再被一直 open 的父票当成在等。README、docs/config、docs/team-guide 中英同步写明（closes #623）
