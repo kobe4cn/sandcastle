@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, splitChildren } from '../src/guide.ts';
+import type { ForgeComment } from '../src/forge.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
 
@@ -213,6 +214,35 @@ describe('prep 拆出的新子票 newlySplit', () => {
     const issues = [issue(328, ['Sandcastle', 'needs-triage']), issue(329, ['Sandcastle']), issue(330, ['Sandcastle', 'sandcastle:stuck'])];
     expect(newlySplit(issues, new Set([329]), ['needs-triage', 'sandcastle:stuck'])).toEqual([]);
     expect(newlySplit(issues, new Set(), ['needs-triage', 'sandcastle:stuck'])).toEqual([329]);
+  });
+});
+
+describe('prep 卡住时要人拍板的问题原文 prepStuckQuestion（#671）', () => {
+  const c = (login: string, body: string): ForgeComment => ({ body, author: { login, bot: false } });
+  // main.ts 传的是宿主机登录名加 agentLogins（agent 身份带 / 不带 [bot] 后缀两种写法都认）。 / main.ts passes the host login plus agentLogins (the agent identity counts with and without the [bot] suffix).
+  const logins = ['kobe4cn', 'sandcastle-agent-kobe4cn', 'sandcastle-agent-kobe4cn[bot]'];
+
+  it('快照之后 agent 身份新留的评论 → 取其中最后一条正文，trim 后返回（xxx[bot] 写法也认）', () => {
+    const before = [c('someone', '快照前的旧评论')];
+    const after = [
+      ...before,
+      c('sandcastle-agent-kobe4cn', '第一条要拍板的问题\n'),
+      c('someone-else', '别人的评论'),
+      c('sandcastle-agent-kobe4cn[bot]', '  第二条要拍板的问题  '),
+    ];
+    expect(prepStuckQuestion(before, after, logins)).toBe('第二条要拍板的问题');
+  });
+
+  it('宿主机身份新留的评论也认（登录名不分大小写）', () => {
+    expect(prepStuckQuestion([], [c('Kobe4CN', '宿主机要拍板的问题')], logins)).toBe('宿主机要拍板的问题');
+  });
+
+  it('没有新评论 / 新评论作者不匹配 / 快照为 undefined → undefined；trim 后为空也算没找到', () => {
+    const before = [c('someone', '快照前的旧评论')];
+    expect(prepStuckQuestion(before, before, logins)).toBeUndefined();
+    expect(prepStuckQuestion(before, [...before, c('someone-else', '别的评论')], logins)).toBeUndefined();
+    expect(prepStuckQuestion(undefined, [c('sandcastle-agent-kobe4cn', '要拍板的问题')], logins)).toBeUndefined();
+    expect(prepStuckQuestion([], [c('sandcastle-agent-kobe4cn', '   ')], logins)).toBeUndefined();
   });
 });
 

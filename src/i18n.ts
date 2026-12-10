@@ -443,6 +443,8 @@ const zh = {
   notifyPrepLimited: (until: string) => `prep 撞上了用量限额，预计 ${until}（本地时间）恢复后接着跑。`,
   /** 通知 stuck 事件的原因：prep 会话在沙箱里打的 stuck（#133）。 / The stuck event's reason: a stuck label the prep session added in the sandbox (#133). */
   notifyPrepStuck: "prep 要人拍板或缺信息，见票上的评论。",
+  /** 通知 stuck 事件的「需要你做」段：prep 留下的问题原文加回答办法（#671）。 / The stuck event's "what you need to do" section: the question prep left behind, plus how to answer it (#671). */
+  notifyPrepStuckAction: (question: string, stuckLabel: string) => `${question}\n\n在票上评论回答，然后去掉 \`${stuckLabel}\`。`,
   /** 通知 test 事件的原因：doctor --notify-test 发的测试消息（#134）。 / The test event's reason: the test message sent by doctor --notify-test (#134). */
   notifyTest: "这是 sandpipe doctor --notify-test 发的测试消息。",
   /** 通知 budget 事件的原因（#397）：当天 token 合计到上限，固定文本不放会变的数字（去重靠状态变化）。 / The budget event's reason (#397): today's token total is over the day cap; fixed text without varying numbers (deduplication relies on the state transition). */
@@ -772,6 +774,7 @@ const en: Messages = {
     `every profile for phase ${phase} (${profiles.join(", ")}) hit its usage limit; the run resumes around ${until} (local time).`,
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,
   notifyPrepStuck: "prep needs a human decision or more information; see the comments on the ticket.",
+  notifyPrepStuckAction: (question, stuckLabel) => `${question}\n\nAnswer in a comment on the ticket, then remove \`${stuckLabel}\`.`,
   notifyTest: "this is a test message from sandpipe doctor --notify-test.",
   notifyDayCap:
     "Today's token total is over the day cap (spendLimit.dayTokens); no new sessions open and it recovers after local midnight — raise the cap and restart if that's too slow.",
