@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- stuck 通知带「需要你做」段（#670，通知之三）：实现阶段的会话上限 stuck（再 prep 后仍没做完、外部 PR 超限）列出分支链接和分支上已有的提交（最多 10 条，超出注明一共几条），要人拍板的 stuck 写明去票上看决定问题并评论回复；落地兜底和其余 markStuck 出口（调度、build 被拒、noChange、PR 已合并、prep 超限）至少带上通用重来办法「去掉 `sandcastle:stuck`，下一轮会重新调度」——不写 `sandpipe retry`：落地后交付已经是 ended，retry 会被拒（放宽另见 #679）（新模块 `src/stuck-action.ts`，分支链接由 `branchUrlFromIssueUrl` 从票链接推导）。
+
 - 留 PR 给人时的通知带「需要你做」段（#669，通知之二）：受保护路径挡合并列命中的文件、PR 链接和放行办法（有写权限的人看过后给票打 `sandcastle:allow-protected`，或直接合并 PR）；门槛 / fix 后复审 / 浏览器验收没过逐行列失败项；检查失败、human-merge、main-broken hold、autoMerge 关这些 merge-flow 内的出口用 reason 原文加 PR 链接和「需要人合并或处理后重跑」（`src/leave-action.ts` 的 `protectedAction` / `failuresAction` / `rerunAction`，PR 链接由 `prLink` 从票链接改写）；其余留 PR 出口的通知逐字不变。
 
 - 新增 `sandpipe todo [--scope …]`（#673、父票 #667 的通知系列）：只读列出等人处理的待办清单——stuck、pr-open（带 PR 链接）、needs-triage、main-broken 的票，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；等待起点取 `.sandcastle/logs/events.jsonl` 里对应通知事件的时间、没有退回票的更新时间；套用范围（`--scope` / `SANDCASTLE_SCOPE`，仓库级票不受限），即使配了 `scope.required` 也不拒绝运行，空清单打印「没有等人处理的事」（新模块 `src/todo.ts`，`buildTodo` / `renderTodo` 纯函数）

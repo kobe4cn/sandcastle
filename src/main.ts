@@ -144,6 +144,7 @@ import {
 } from "./browser-gate.ts";
 import { allowedSection, grantedProtected, protectedBlock, protectedHits, splitAllowed } from "./protected-paths.ts";
 import { failuresAction, prLink, protectedAction, rerunAction } from "./leave-action.ts";
+import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
@@ -1609,6 +1610,33 @@ const targetRef = (issue: Issue) => `${REMOTE}/${issue.target}`;
 const isExternal = (issue: Issue) => !issue.branch.startsWith("sandcastle/");
 
 /**
+ * 工作分支相对目标基线已有的提交行（`git log --format="- %h %s"`，一行 `- <短哈希> <标题>`）：reprep 评论列给
+ * prep 看、会话上限的 stuck 通知列给人看（stuck-action.ts）。读不到（基线 ref 缺失、git 出错）时返回空数组，
+ * 调用方按「还没有提交」处理（fail-closed，不猜）。
+ * The commit lines the work branch already has over its target base (`git log --format="- %h %s"`, one
+ * `- <short hash> <subject>` per line): the reprep comment lists them for prep and the session-limit stuck
+ * notification lists them for the human (stuck-action.ts). Unreadable (missing base ref, git error) returns an
+ * empty array, which callers treat as "no commits yet" (fail-closed, no guessing).
+ */
+const branchCommits = (issue: Issue): string[] => {
+  const log = trySh("git", ["log", "--format=- %h %s", `${targetRef(issue)}..${issue.branch}`]);
+  return log.ok && log.out ? log.out.split("\n").filter((line) => line.trim() !== "") : [];
+};
+
+/**
+ * 会话上限的 stuck（再 prep 后仍没做完、外部 PR 超限）通知的「需要你做」段：分支链接 + 已有提交 + 通用重来
+ * 办法（#670）。链接从票链接推导：Forge 接口没有 branchUrl，`src/forges/*` 在受保护路径里不能加方法。
+ * The "what you need to do" section for a session-limit stuck (still unfinished after a re-prep, or over the limit
+ * on an external PR): the branch link, the commits already there, and the generic rerun note (#670). The link is
+ * derived from the ticket link: the Forge interface has no branchUrl, and src/forges/* is on the protected paths.
+ */
+const sessionStuckAction = (issue: Issue): string =>
+  stuckAction(
+    { kind: "session", stuckLabel: LABEL.stuck, branch: issue.branch, commits: branchCommits(issue), branchUrl: branchUrlFromIssueUrl(forge.issueUrl?.(issue.id), issue.branch) },
+    M,
+  );
+
+/**
  * 推分支：自己的分支照旧 force-with-lease（rebase 过；远端分支被删时见 pushWithLease）；外部分支只做普通 push，被拒就报错。
  * Push the branch: our own branches use force-with-lease as before (they were rebased; for a deleted remote branch see pushWithLease); external branches get plain pushes and error when rejected.
  */
@@ -1951,11 +1979,15 @@ function ticketContext(issueId: string): string {
   );
 }
 
-function markStuck(issueId: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }) {
+function markStuck(issueId: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }, action?: string) {
   forge.addLabel(issueId, LABEL.stuck);
   forge.commentIssue(issueId, M.stuck(reason));
-  // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
-  void notifier({ event: "stuck", issue: issueId, url: forge.issueUrl?.(issueId), reason });
+  // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。action 不传时给通用重来办法（去掉 stuck）：
+  // 调度、build 被拒、noChange、PR 已合并、prep 超限这些出口都至少带上它（#670）。
+  // Not awaited (forge calls are synchronous); failures only warn (notify.ts). Without an explicit action the
+  // generic rerun note (remove stuck) is used: scheduling, rejected builds, noChange, already-merged PR and prep
+  // limits all carry at least that (#670).
+  void notifier({ event: "stuck", issue: issueId, url: forge.issueUrl?.(issueId), reason, action: action ?? stuckAction({ kind: "retry", stuckLabel: LABEL.stuck }, M) });
   // 打 stuck 的出口记一条失败事件（S09b，#274）；已经写过同一次失败事件的调用点（landTicket rejected、prep 的
   // 预算 / 时长分支）传 null，一条失败只记一条（本票 decided 评论）。
   // The stuck exit appends one failure event (S09b, #274); call sites that already recorded this same failure
@@ -3486,7 +3518,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     if (result.implement.completionSignal === NEEDS_DECISION) {
       const pushed = (await pushBranch(issue)).ok;
       attempt(() => forge.addLabel(issue.id, LABEL.readyForHuman));
-      markStuck(issue.id, M.needsDecision(budgetNote, pushed ? M.pushedTo(issue.branch) : M.notPushed, LABEL.stuck));
+      markStuck(issue.id, M.needsDecision(budgetNote, pushed ? M.pushedTo(issue.branch) : M.notPushed, LABEL.stuck), undefined, stuckAction({ kind: "decision", stuckLabel: LABEL.stuck }, M));
       console.log(t(`  ✋ #${issue.id} 要人拍板，打 ${LABEL.stuck}`, `  ✋ #${issue.id} needs a human decision; labelled ${LABEL.stuck}`));
       return;
     }
@@ -3509,6 +3541,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       markStuck(
         issue.id,
         M.reprepFailed(IMPLEMENT_MAX_ITERATIONS, budgetNote),
+        undefined,
+        sessionStuckAction(issue),
       );
       return;
     }
@@ -3516,14 +3550,18 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     // External PRs don't go back to prep (prep would split along sandcastle/issue-n): push the existing commits and hand it to a human.
     if (isExternal(issue)) {
       const pushed = (await pushBranch(issue)).ok;
-      markStuck(issue.id, M.externalIncomplete(issue.branch, IMPLEMENT_MAX_ITERATIONS, budgetNote, pushed ? M.pushedHere : M.notPushed));
+      // 提交列表在 push 之后取（#670 指引）：push 失败时也照常列，通知里另有「没能推上去」的说明。
+      // The commit list is taken after the push (this ticket's guide): a failed push still lists them; the
+      // notification carries its own "couldn't push" note.
+      const action = sessionStuckAction(issue);
+      markStuck(issue.id, M.externalIncomplete(issue.branch, IMPLEMENT_MAX_ITERATIONS, budgetNote, pushed ? M.pushedHere : M.notPushed), undefined, action);
       return;
     }
     // 第一次没做完：分支推上去免得部分提交只留在宿主机，提交列表写进评论给 prep 看，退回 prep 重新准备。
     // First attempt unfinished: push the branch so partial commits aren't only on the host, list the commits in a comment for prep, and send it back to prep.
     const pushed = (await pushBranch(issue)).ok;
-    const log = trySh("git", ["log", "--format=- %h %s", `${targetRef(issue)}..${issue.branch}`]);
-    const commits = log.ok && log.out ? M.reprepCommits(issue.branch, log.out) : M.reprepNoCommits;
+    const commitsOnBranch = branchCommits(issue);
+    const commits = commitsOnBranch.length ? M.reprepCommits(issue.branch, commitsOnBranch.join("\n")) : M.reprepNoCommits;
     forge.removeLabel(issue.id, LABEL.prepped);
     forge.commentIssue(
       issue.id,
@@ -4531,8 +4569,10 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
         // Marking stuck keeps it from being retried; the local branch is kept, and removing stuck after a human looks lets it continue.
         if (!issueClosed(issue.id)) {
           const labelled = attempt(() => forge.addLabel(issue.id, LABEL.stuck));
-          // 这里不走 markStuck（直接打 stuck 的兜底出口）：标签打上了才发通知，通知本身不阻塞。 / This is the fallback exit that labels stuck directly, not markStuck: notify only once the label is on; notifying never blocks.
-          if (labelled.ok) void notifier({ event: "stuck", issue: issue.id, url: forge.issueUrl?.(issue.id), reason });
+          // 这里不走 markStuck（直接打 stuck 的兜底出口）：标签打上了才发通知，通知本身不阻塞；action 给通用重来办法（#670）。
+          // This is the fallback exit that labels stuck directly, not markStuck: notify only once the label is on; notifying never blocks; the action is the generic rerun note (#670).
+          if (labelled.ok)
+            void notifier({ event: "stuck", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action: stuckAction({ kind: "retry", stuckLabel: LABEL.stuck }, M) });
         }
         // rebase 后的门槛撞上依赖服务连不上（#54）：同样写明匹配到的那一行。 / The gate after a rebase hit an unreachable service (#54): name the matched line here too.
         const envDown = gateEnvReason(e);
