@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- implement 提示词加「交付前自查」一节（#633）：输出 COMPLETE 前按评审的同一口径自查——处理不可信输入的函数拿恶意输入类别测过（控制字符含 TAB/LF/CR、反斜杠、非 ASCII 近形字符、空串、超长串；被框架或运行时碰巧挡下、项目自己的校验没挡的算没挡住）、失败路径没有提前产生副作用、测试「去掉检查就变红」、项目说明要求时用生产模式实测——发现问题先修再交付；PROJECT.md 有「安全与部署」节时该节注入 implement 提示词（`{{P_SECURITY}}`，没有时整段为空），提交前与输出 COMPLETE 前两个检查点同步指向自查，test/project-doc 断言关键词与两种渲染（closes #633）
 - review / re-review 提示词默认带两条严重度规则（#631）：项目自己的校验放行、只是被框架或运行时碰巧挡下的（例如框架拒绝外站重定向、`Headers.set` 拒绝非法字符）算没挡住；恶意输入导致 5xx、并且失败前已经产生副作用的（例如验证码已被消耗）按阻断处理。`prompts/review.md`「执行」区块加这两条（命中写进 `<revise>` 交 implementer，revise 说明和 merge 条件同步排除），`prompts/re-review.md`「检查什么」区块加同样两条（命中即 `pr`），test/project-doc 断言两份渲染后的提示词都含这两条（closes #631）
 - macOS 主机名变化后遗留服务容器不再被误判为「属主在别的主机上」（#628）：服务容器多打一个 `sandpipe.machine` 标签（`src/sandbox/services.ts` 的 `serviceLabels` 加可选 `machine` 参数，`ensureServices` / `createTenants` 传 `machineId()`，取不到不打），启动回收时新纯函数 `foreignServiceContainers` 在容器和本机都带机器标识时只比它（hostname 变了也算同机、照常回收），缺一边才退回比 `sandpipe.owner` 里的 host；此时的报错（新 `foreignServiceError`）列出每个容器的旧 owner 和当前主机名，并说明本机改了主机名、旧进程不在时可以放心 `podman rm -f` 后重试（中英）（closes #628）
 - PROJECT.md 新增可选节「安全与部署」（英文 `## Security & deployment`，#630）：`src/project-doc.ts` 认这两个标题（不进必填，缺节不报错），prep 提示词在「领域与文档」之后注入这一节（有内容时带 `## 安全与部署` 标题和正文，缺省时整段为空），并把这一节的约定带给探索子代理——涉及不可信输入的票，准备时把要挡的输入类别写进验收标准；prep-ticket skill（`claude/skills/` 源文件与本仓库安装副本）写明读取这一节。implement 提示词的注入、onboard 模板与 docs 的说明在后续子票（closes #630）
