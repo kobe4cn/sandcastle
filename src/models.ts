@@ -732,8 +732,22 @@ export function phaseLimitedUntil(phase: Phase): number {
  * Every profile for this phase is waiting for a limit reset; untilAfterLimit recognizes it and reruns from the start after until.
  */
 export class AllProfilesLimited extends Error {
-  /** profiles：这个阶段在等的档案名（按配置顺序）。 / profiles: the names of this phase's waiting profiles (in config order). */
-  constructor(readonly phase: Phase, readonly until: number, readonly profiles: readonly string[]) {
+  /**
+   * profiles：这个阶段在等的档案名（按配置顺序）。
+   * fromRecord（#635）：本次调用一个请求都没发、纯粹按 limits.json 的记录跳过——措辞和真撞限额区分开；
+   * records：该阶段每个档案的记录（at 是撞限额那一刻，旧数字格式的条目没有，ADR 0013）。
+   * profiles: the names of this phase's waiting profiles (in config order).
+   * fromRecord (#635): not a single request went out in this call — the profiles were skipped purely by their
+   * limits.json records, worded apart from a fresh limit hit; records: one entry per profile of this phase (at is the
+   * moment of the hit, absent for old-numeric entries, ADR 0013).
+   */
+  constructor(
+    readonly phase: Phase,
+    readonly until: number,
+    readonly profiles: readonly string[],
+    readonly fromRecord = false,
+    readonly records: readonly { name: string; until: number; at?: number }[] = [],
+  ) {
     super(t(`阶段 ${phase} 的档案都撞上了用量限额，最早 ${new Date(until).toLocaleString()} 恢复`, `every profile for phase ${phase} hit its usage limit; the earliest resets at ${new Date(until).toLocaleString()}`));
   }
 }
@@ -830,6 +844,10 @@ export async function runWithProfile<T extends AgentRun>(
   onLimited?: (profile: Profile, run?: T) => void,
 ): Promise<{ run: T; profile: Profile }> {
   if (!config) throw new Error(t("先调用 reloadModels()", "call reloadModels() first"));
+  // tried（#635）：fn 调用过没有——同一个调用里真撞了最后一个可用档案后，下一轮也会在这里抛出，那是真撞。
+  // tried (#635): whether fn was ever called — after the last usable profile really hits a limit within the same
+  // call, the next round throws here too, and that one counts as a fresh hit.
+  let tried = false;
   for (;;) {
     // 每次选档案前从文件重读（#634）：CLI 清掉的记录不用重启就生效；再并入没写进文件的记录，写失败时不死循环（见 effectiveLimits）。
     // Reread from the file before every profile pick (#634): records cleared by the CLI take effect without a restart; then merge in records that never reached the file so a failed write can't loop forever (see effectiveLimits).
@@ -837,10 +855,26 @@ export async function runWithProfile<T extends AgentRun>(
     const now = Date.now();
     const names = config.phases[phase];
     const name = names.find((n) => (blocked.get(n)?.until ?? 0) <= now);
-    if (name === undefined) throw new AllProfilesLimited(phase, Math.min(...names.map((n) => blocked.get(n)!.until)), [...names]);
+    if (name === undefined) {
+      // fromRecord（#635）：fn 一个都没调过、且每个档案的记录都在文件里（readLimits()，CLI 清得掉）——按 limits.json
+      // 的记录跳过。只在 unsavedLimits 里的记录（写文件失败，`sandpipe limits clear` 清不掉）算真撞、沿用原措辞，
+      // 免得让人去清一条文件里没有的记录。
+      // fromRecord (#635): fn was never called and every profile's record is in the file (readLimits(), clearable by
+      // the CLI) — skipped by the limits.json records. A record only in unsavedLimits (a failed write, not clearable
+      // by `sandpipe limits clear`) counts as a fresh hit and keeps the old message, so nobody is told to clear a
+      // record that isn't in the file.
+      let fromRecord = false;
+      if (!tried) {
+        const inFile = readLimits();
+        fromRecord = names.every((n) => inFile.has(n));
+      }
+      const records = names.map((n) => ({ name: n, ...blocked.get(n)! }));
+      throw new AllProfilesLimited(phase, Math.min(...names.map((n) => blocked.get(n)!.until)), [...names], fromRecord, records);
+    }
     const profile = config.profiles.get(name)!;
     let message: string | undefined;
     let limitedRun: T | undefined;
+    tried = true;
     try {
       const run = await fn(profile);
       redactSessionLog(run.logFilePath);

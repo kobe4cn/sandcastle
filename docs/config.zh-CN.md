@@ -303,6 +303,8 @@ aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 
 每个阶段用哪些档案写在 `.sandcastle/models.json`（每个阶段一个有序的档案列表、撞限额时换下一个，档案带 model、effort、env；当前的选择看 `sandpipe doctor`）。无论哪个档案，沙箱里的每条 claude 命令都关掉了 Claude Code 自带的提交 / PR 署名：`--settings '{"includeCoAuthoredBy":false,"attribution":{"commit":"","pr":""}}'`，优先级高于项目自己的 `.claude/settings.json`，在那里改不回来。提交和 PR 因此不带模型名的 `Co-Authored-By` 署名；不这么做的话，别家档案（把 `opus` 经 `ANTHROPIC_BASE_URL` 转到别家）的提交仍会被署名成 Anthropic 的模型，因为 Claude Code 只看得到别名。各阶段实际用的档案 / 模型记在 PR 正文的 Usage 表里。
 
+撞限额的记录写在 `.sandcastle/logs/limits.json`：每个撞过的档案一条，记恢复时间和记录那一刻的时间（旧版本写的纯数字记录没有记录时间，也认），重启后仍然生效。控制进程按这些记录跳过档案时（本次一个请求都没发，不是真撞限额），终端提示会和真撞限额区分开，并给出清除命令，例如「⏸ prep #12：档案 opus 在 limits.json 里记着 2026/11/26 06:22:00 前不可用（来自 2026/11/25 23:00:00 的报错），跳过；额度已重置可运行 sandpipe limits clear opus」。额度提前重置时，用 `sandpipe limits` 查看记录、`sandpipe limits clear [<档案>]` 清除（不带档案名清全部），正在等限额的进程一分钟内会续跑，不用重启。
+
 ## 标签
 
 | 默认名 | 含义 |
