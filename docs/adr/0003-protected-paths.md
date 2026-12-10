@@ -12,7 +12,7 @@
 - 受保护路径是**合并关卡**，与评审无关：检查在 land（门槛、复审、fix HEAD 检查之后，验收说明之前）对票的最终 diff（`BASE_REF...HEAD`，review / 打回 / fix 之后取）做；有文件命中就留 PR（`sandcastle:pr-open`），评论逐条列出「文件 — 命中的规则」（规则写 `String(re)`，每个文件只报第一条命中的）。
 - fix 和 rebase 解冲突都不经评审，所以检查放在 land 和 rebase push 前，而不是评审里：rebase 补救中起过解冲突 agent（冲突或完整性链断）且门槛通过时，push 前在沙箱重取 diff 再查一次，命中就不 push、由调用方留 PR。干净 rebase 不起 agent，diff 的文件集合没变，land 已查过，不再查。
 - 配了规则但取不到 diff 时按命中处理（fail-closed），评论说明取不到 diff、无法判断。
-- 外部 PR 和 reviewer 没给 `merge` 的票本来就留 PR，不另查。
+- 外部 PR 和 reviewer 没给 `merge` 的票本来就留 PR，不另查。进入 PR 验收的外部 PR 可能自动合并，合并前照查（[ADR 0017](0017-pr-acceptance.md)）。
 - lockfile 不进 onboard 默认值（见 #75），需要的项目自己加。
 - 票可以显式允许改某些受保护文件（#76）。整体验收 H2 后收紧：指引里的项只是声明，票还要带 `sandcastle:allow-protected` 标签、且标签是有写权限的人（不是 agent 身份）打的才生效；查不到是谁打的按没确认处理，留 PR 时评论列出声明了但没生效的项和确认办法。原因是 prep 本身是 agent，让它写的指引自己放行，受保护路径就不再保证有人看过。声明格式：只认 `## Implementation guide` 一节里以 `- **Protected**` 开头的列表项，取其中每个反引号里的路径（相对仓库根）；`/` 结尾表示该目录下所有文件，否则必须与 diff 里的文件全等，不能写正则。land 和 rebase push 前的检查都先去掉被允许的命中，只有剩下的才留 PR，评论只列没被允许的；被允许的命中在 PR 正文（已有 PR 时是更新评论）的 `## Protected paths` 一节逐条标出；rebase 补救里 agent 解冲突后新出现的被允许命中，push 后补一条 PR 评论。开头的 `./`、`/` 去掉（去掉后为空的丢弃，免得空前缀放行一切）；留 PR 时附上一个命中都没覆盖的放行项，方便发现写错的路径。取不到 diff 时允许项不起作用，照旧按命中处理。外部 PR 不带允许项，命中全挡。
 

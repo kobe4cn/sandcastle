@@ -12,7 +12,7 @@ main 上定期的兜底完整测试失败时，脚本自动开一张带 `sandcas
 - **只看标签不看作者**：`sandcastle:main-broken` 本身要打标签才挂得上，打标签至少要 triage 权限（ADR 0006），所以不用再按可信作者过滤。外部用户伪造不了。
 - **不挡自己人**：main-broken 票本身、它们正文 `## Split into` 列出的子票照常合并；两张 main-broken 票互不挡（所有 main-broken 票及其子票都放行），否则修复票会互相死锁、谁也合不进去。被挡的票写明挡它的是第一张开着的 main-broken 票。
 - **列票出错 fail-closed**：查不到开着的 main-broken 票（`listOpenIssues` 报错）时按有票处理，留 PR、评论写明查不到的原因，和 `protectedHits`、`needsReReview` 同一口径。
-- 外部 PR 和 `autoMerge: false` 的项目本来就不自动合并，不受影响。
+- 外部 PR 和 `autoMerge: false` 的项目本来就不自动合并，不受影响。进入 PR 验收的外部 PR 可能自动合并，合并前照查（[ADR 0017](0017-pr-acceptance.md)）。
 
 ## 考虑过的方案
 
