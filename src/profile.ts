@@ -447,6 +447,7 @@ export type Labels = {
   needsTriage: string;
   trusted: string;
   allowProtected: string;
+  humanMerge: string;
 };
 
 export const DEFAULT_LABELS: Labels = {
@@ -466,6 +467,7 @@ export const DEFAULT_LABELS: Labels = {
   needsTriage: "needs-triage", // 票作者没有写权限，等有写权限的人确认（脚本自动建标签） / Ticket author lacks write access; waiting for a maintainer (created by the pipeline)
   trusted: "sandcastle:trusted", // 有写权限的人确认过这张票可以交给 Sandcastle（脚本自动建标签） / A maintainer confirmed the ticket can go to Sandcastle (created by the pipeline)
   allowProtected: "sandcastle:allow-protected", // 有写权限的人确认指引里 `- **Protected**` 列的受保护路径可以自动合并（脚本自动建标签） / A maintainer confirmed the protected paths listed in the guide may auto-merge (created by the pipeline)
+  humanMerge: "sandcastle:human-merge", // 带这个标签的票全部通过后也不自动合并，留给人合并（doctor 检查缺失） / A ticket with this label is never auto-merged after passing everything; a human merges it (doctor checks it exists)
 };
 
 /** 项目配置文件里用：只做类型检查，原样返回。 / For project config files: type checking only, returns its argument unchanged. */

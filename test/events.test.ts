@@ -343,6 +343,35 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     d.leaveForHuman("#9 main 兜底测试失败，等它修好");
     expect(events).toHaveLength(0);
   });
+
+  it("withMergeEvents：human-merge 标签挡下（含 fail-closed）时留 PR 记 merge/policy（#641）；没带标签时不记 held", () => {
+    const leave = (reason: string, event: { phase: string; class?: FailureClass } | null) => {
+      if (event !== null) events.push(failureEventFor(reason, { issue: "10", phase: event.phase, class: event.class, notify: "leftForHuman" }));
+    };
+    let events: FailureEvent[] = [];
+    let humanResult: { label: string } | { error: string } | undefined = { label: "sandcastle:human-merge" };
+    const base = { leaveForHuman: (_: string) => {}, mainBrokenHold: () => undefined, humanMergeHold: () => humanResult };
+    // merge-flow 的 holdOf：先查 human-merge，再留 PR / merge-flow's holdOf: the human-merge lookup first, then leave the PR
+    let d = withMergeEvents(base, leave, () => false);
+    expect(d.humanMergeHold()).toEqual({ label: "sandcastle:human-merge" });
+    d.leaveForHuman("票带 sandcastle:human-merge 标签，需要人合并");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ issue: "10", phase: "merge", class: "policy", notify: "leftForHuman" });
+    // fail-closed：读标签出错也是 hold / fail-closed: a read error is a hold too
+    events = [];
+    humanResult = { error: "gh: 502" };
+    d = withMergeEvents(base, leave, () => false);
+    d.humanMergeHold();
+    d.leaveForHuman("读不到票的标签");
+    expect(events[0]).toMatchObject({ phase: "merge", class: "policy" });
+    // 没带标签：其余留 PR 原因交给分类器 / no label: other leave reasons go to the classifier
+    events = [];
+    humanResult = undefined;
+    d = withMergeEvents(base, leave, () => false);
+    d.humanMergeHold();
+    d.leaveForHuman("PR #8 上的检查没通过：- ci (https://example)");
+    expect(events[0]).toMatchObject({ phase: "merge", class: "unknown" });
+  });
 });
 
 // 七类失败各一条，全部经各出口实际调用的 failureEventFor / mergeFailureClass 产生（验收 3）；

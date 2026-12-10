@@ -99,6 +99,16 @@ describe("只读运维命令", () => {
     expect(zh.stdout).toContain("只读汇总");
   }, 30_000);
 
+  it("--help 中英两份都列出 limits，子命令接得通：空目录列出「没有限额记录」退出码 0（#634 验收标准 1）", () => {
+    const en = runCli(["--help"]);
+    expect(en.stdout).toContain("sandpipe limits [clear [<profile>]]");
+    const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
+    expect(zh.stdout).toContain("sandpipe limits [clear [<档案>]]");
+    const r = runCli(["limits"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("No limit records");
+  }, 30_000);
+
   it("--help 的 --scope 说明中英两份都列出 label / assignee 写法、逗号「且」和没指派人也接（验收标准 1、2）", () => {
     const en = runCli(["--help"]);
     for (const part of ["label:<name>", "assignee:<login>", "assignee:@me", "unassigned"]) expect(en.stdout).toContain(part);

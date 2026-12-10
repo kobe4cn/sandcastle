@@ -405,29 +405,39 @@ export function mergeFailureClass(r: { reason: string; held?: unknown }): Failur
 }
 
 /**
- * 给 finishMerge 传给 mergeWhenReady 的 deps 包上事件（S09b，#274；merge-flow.ts 不能改，ADR 0003）：mainBrokenHold
- * 返回非空（有 main-broken 票，或列票出错的 fail-closed）时记下 held，随后的 leaveForHuman 记 merge / policy（ADR 0007，
- * 和 rebase 补救里 held 经 mergeFailureClass 归 policy 一致）；rebase 闭包已记过事件（rebaseRecorded）时传 null，
- * 一次失败一条事件；其余留 PR 记 merge 阶段、类别交给分类器。
+ * 给 finishMerge 传给 mergeWhenReady 的 deps 包上事件（S09b，#274；merge-flow.ts 不能改，ADR 0003）：mainBrokenHold /
+ * humanMergeHold 返回非空（有 main-broken 票、票带 human-merge 标签，或列票 / 读标签出错的 fail-closed）时记下 held，
+ * 随后的 leaveForHuman 记 merge / policy（ADR 0007，和 rebase 补救里 held 经 mergeFailureClass 归 policy 一致，
+ * human-merge 同口径 #641）；rebase 闭包已记过事件（rebaseRecorded）时传 null，一次失败一条事件；其余留 PR 记 merge
+ * 阶段、类别交给分类器。
  * Wrap the deps finishMerge hands mergeWhenReady with events (S09b, #274; merge-flow.ts can't change, ADR 0003): a non-empty
- * mainBrokenHold (an open main-broken ticket, or the fail-closed listing error) marks it held, and the following leaveForHuman
- * records merge / policy (ADR 0007, matching held → policy via mergeFailureClass on the rebase path); when the rebase closure
- * already recorded one (rebaseRecorded) it passes null — one failure, one event; other leave-PR exits record the merge phase
+ * mainBrokenHold / humanMergeHold (an open main-broken ticket, the ticket's human-merge label, or the fail-closed listing /
+ * label-read error) marks it held, and the following leaveForHuman records merge / policy (ADR 0007, matching held → policy
+ * via mergeFailureClass on the rebase path; human-merge takes the same route, #641); when the rebase closure already
+ * recorded one (rebaseRecorded) it passes null — one failure, one event; other leave-PR exits record the merge phase
  * with the class left to the classifier.
  */
-export function withMergeEvents<D extends { leaveForHuman(reason: string): void; mainBrokenHold?(): unknown }>(
+export function withMergeEvents<D extends { leaveForHuman(reason: string): void; mainBrokenHold?(): unknown; humanMergeHold?(): unknown }>(
   d: D,
   leave: (reason: string, event: { phase: string; class?: FailureClass } | null) => void,
   rebaseRecorded: () => boolean,
 ): D {
   let held = false;
   const hold = d.mainBrokenHold;
+  const humanHold = d.humanMergeHold;
   return {
     ...d,
     mainBrokenHold:
       hold &&
       (() => {
         const h = hold.call(d);
+        if (h) held = true;
+        return h;
+      }),
+    humanMergeHold:
+      humanHold &&
+      (() => {
+        const h = humanHold.call(d);
         if (h) held = true;
         return h;
       }),

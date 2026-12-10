@@ -82,7 +82,7 @@ interface ModelsConfig {
 const CONFIG_PATH = ".sandcastle/models.json";
 const SANDCASTLE_ENV_PATH = ".sandcastle/.env";
 const USAGE_LOG = ".sandcastle/logs/usage.jsonl";
-/** 档案名 → 恢复时间（epoch 毫秒，含余量），重启后照样跳过撞过限额的档案。 / Profile name → reset time (epoch ms, slack included), so a restart still skips profiles that hit a limit. */
+/** 档案名 → { until, at }（恢复时间含余量、撞限额那一刻）；旧版本写的是纯数字，读取也认（ADR 0013）。 / Profile name → { until, at } (reset time with slack, and the moment the limit was hit); older versions wrote plain numbers, which reads still accept (ADR 0013). */
 const LIMITS_FILE = ".sandcastle/logs/limits.json";
 const SECRET_REF = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -585,48 +585,146 @@ export function agentFor(
 // Pick a profile per phase; move to the next on a usage limit
 // ---------------------------------------------------------------------------
 
-/**
- * 档案名 → 在这个时刻之前跳过它。所有并行的票共用：一张票撞了 opus 的限额，别的票也不再去撞。
- * Profile name → skip it until this time. Shared by all parallel tickets: once one ticket hits opus's limit, the others don't hit it again.
- */
-const blockedUntil = new Map<string, number>();
-let limitsLoaded = false;
+/** 一条限额记录。 / One limit record. */
+export interface LimitEntry {
+  /** 在这个时刻之前跳过这个档案（epoch 毫秒，含余量）。 / Skip this profile until this time (epoch ms, slack included). */
+  readonly until: number;
+  /** 撞限额那一刻（epoch 毫秒）；旧数字格式读进来的条目没有。 / The moment the limit was hit (epoch ms); entries read from the old numeric format lack it. */
+  readonly at?: number;
+}
 
 /**
- * 第一次用到 blockedUntil 时从 LIMITS_FILE 读一次，之后内存为准（并行的票在同一进程里）；文件不存在或损坏当作空，丢掉已过期和不是数字的条目。
- * Read LIMITS_FILE once on first use of blockedUntil, after which memory is the truth (parallel tickets share one process); a missing or corrupt file counts as empty, and expired or non-numeric entries are dropped.
+ * 每次都从文件读限额表（#634：文件是真相源，运行中的进程靠重读感知 CLI 的清除；并行的票在同一进程里也
+ * 经文件共享——一张票撞了 opus 的限额，写进文件后别的票重读也一样跳过）：文件不存在或损坏当作空；
+ * 值同时认旧数字（ADR 0013，at 缺省）和 { until, at } 对象，已过期和认不出的条目丢掉。
+ * Read the limits table from the file every time (#634: the file is the truth and running processes notice the CLI's
+ * clears by rereading; parallel tickets share through the file too — once one ticket hits opus's limit and it lands
+ * in the file, the others' rereads skip it as well): a missing or corrupt file counts as empty; values are accepted
+ * both as old numbers (ADR 0013, at absent) and as { until, at } objects; expired or unrecognized entries are dropped.
  */
-function loadLimits() {
-  if (limitsLoaded) return;
-  limitsLoaded = true;
+export function readLimits(root = process.cwd()): Map<string, LimitEntry> {
+  const out = new Map<string, LimitEntry>();
   let data: unknown;
   try {
-    data = JSON.parse(readFileSync(LIMITS_FILE, "utf8"));
+    data = JSON.parse(readFileSync(join(root, LIMITS_FILE), "utf8"));
   } catch {
-    return;
+    return out;
   }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return;
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return out;
   const now = Date.now();
-  for (const [name, until] of Object.entries(data)) {
-    if (typeof until === "number" && until > now) blockedUntil.set(name, until);
+  for (const [name, value] of Object.entries(data)) {
+    const entry = parseLimitEntry(value);
+    if (entry !== null && entry.until > now) out.set(name, entry);
+  }
+  return out;
+}
+
+/** 一条记录的值：旧数字当 { until }（ADR 0013）；对象要 until 是数字，at 可选但得是数字；认不出返回 null。 / One record's value: an old number reads as { until } (ADR 0013); an object needs a numeric until, with an optional but numeric at; null when unrecognized. */
+function parseLimitEntry(value: unknown): LimitEntry | null {
+  if (typeof value === "number") return { until: value };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const { until, at } = value as Record<string, unknown>;
+  if (typeof until !== "number") return null;
+  return typeof at === "number" ? { until, at } : { until };
+}
+
+/**
+ * 原子写整份限额表（先写带 pid 的临时文件再 rename，#634：CLI 和控制进程同时清 / 记也不互相顶掉对方的临时文件）；写失败警告并返回 false。
+ * Atomically write the whole limits table (a pid-suffixed temp file first, then rename, #634: the CLI clearing and the control process recording at once never clobber each other's temp files); a failed write warns and returns false.
+ */
+function writeLimits(root: string, all: Map<string, LimitEntry>): boolean {
+  const file = join(root, LIMITS_FILE);
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    writeFileSync(tmp, `${JSON.stringify(Object.fromEntries(all))}\n`);
+    renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    console.warn(t(`  ⚠ 限额恢复时间没写进 ${LIMITS_FILE}：${errorText(e)}`, `  ⚠ Couldn't write limit reset times to ${LIMITS_FILE}: ${errorText(e)}`));
+    return false;
   }
 }
 
 /**
- * 丢掉过期条目后整表写进 LIMITS_FILE（先写临时文件再 rename）；写失败只警告。
- * Drop expired entries and write the whole table to LIMITS_FILE (temp file, then rename); a failed write only warns.
+ * 没写进文件的限额记录（#634 打回）：文件写不进去（目录只读、磁盘满……）时，只靠重读文件的话下一轮又会选中刚撞
+ * 限额的档案，反复开会话、反复撞限额，死循环。这里兜底记住本进程写失败的条目；写成功时删掉同名条目，文件仍是唯一真相源。
+ * Limit records that never made it into the file (#634 review): when the file can't be written (read-only dir, full
+ * disk…), rereading the file alone would pick the just-limited profile again next round — reopening sessions and
+ * hitting the limit forever. This keeps the entries this process failed to write; a successful write removes the
+ * same-named entry, so the file stays the only source of truth.
  */
-function saveLimits() {
+const unsavedLimits = new Map<string, LimitEntry>();
+
+/**
+ * 重读文件后并入 unsavedLimits（#634 打回）：同名取较晚的 until，过期的丢掉。写得进文件时这张表是空的，
+ * 结果就是文件本身，CLI 的清除照样生效；写不进去时本进程仍跳过刚撞限额的档案，不死循环。
+ * Reread the file and merge in unsavedLimits (#634 review): for the same name take the later until, drop expired ones.
+ * When the file is writable the table is empty and the result is just the file, so CLI clears still work; when it
+ * isn't, this process still skips the just-limited profile instead of looping forever.
+ */
+function effectiveLimits(): Map<string, LimitEntry> {
+  const all = readLimits();
   const now = Date.now();
-  for (const [name, until] of blockedUntil) if (until <= now) blockedUntil.delete(name);
-  try {
-    mkdirSync(dirname(LIMITS_FILE), { recursive: true });
-    const tmp = `${LIMITS_FILE}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(Object.fromEntries(blockedUntil))}\n`);
-    renameSync(tmp, LIMITS_FILE);
-  } catch (e) {
-    console.warn(t(`  ⚠ 限额恢复时间没写进 ${LIMITS_FILE}：${errorText(e)}`, `  ⚠ Couldn't write limit reset times to ${LIMITS_FILE}: ${errorText(e)}`));
+  for (const [name, entry] of unsavedLimits) {
+    if (entry.until <= now) {
+      unsavedLimits.delete(name);
+      continue;
+    }
+    const cur = all.get(name);
+    if (cur === undefined || cur.until < entry.until) all.set(name, entry);
   }
+  return all;
+}
+
+/**
+ * 记一条限额（读-改-写，#634）：先重读文件、只写/覆盖本次撞限额的那一个档案——整表写回会把 CLI 清掉的条目复活。
+ * at 记撞限额那一刻，下一张子票用它写「来自 <时间> 的报错」。
+ * Record one limit (read-modify-write, #634): reread the file first and write/overwrite only the profile that just hit
+ * the limit — writing the whole table back would resurrect entries the CLI cleared. at keeps the moment of the hit,
+ * which the next sub-ticket uses to print "the error from <time>".
+ */
+function saveLimits(name: string, entry: LimitEntry): void {
+  const all = readLimits();
+  all.set(name, entry);
+  // 写失败记进 unsavedLimits，本进程照样跳过它（#634 打回）。 / A failed write goes into unsavedLimits so this process still skips it (#634 review).
+  if (writeLimits(process.cwd(), all)) unsavedLimits.delete(name);
+  else unsavedLimits.set(name, entry);
+}
+
+/**
+ * 清掉限额记录（#634 的 `sandpipe limits clear`）：不带名字清全部，带名字清那一条，返回清掉的档案名。
+ * 只改文件；等限额的循环每轮重读（sleepUntil 的 recheck、runWithProfile 选档案前），一分钟内感知、不用重启。
+ * Clear limit records (#634's `sandpipe limits clear`): without a name clears everything, with a name clears that one;
+ * returns the cleared profile names. Only the file changes; limit-waiting loops reread it every round (sleepUntil's
+ * recheck, runWithProfile before picking a profile), noticing within a minute — no restart needed.
+ */
+export function clearLimits(name?: string, root = process.cwd()): string[] {
+  const all = readLimits(root);
+  if (name === undefined) {
+    const cleared = [...all.keys()];
+    if (cleared.length > 0) writeLimits(root, new Map());
+    return cleared;
+  }
+  if (!all.has(name)) return [];
+  all.delete(name);
+  writeLimits(root, all);
+  return [name];
+}
+
+/**
+ * 重读 limits.json 后这个阶段档案里最早的恢复时间（#634）：有档案可用时返回不晚于 now 的值，等待循环
+ * （sleepUntil 的 recheck）据此提前结束。和 runWithProfile 一样要求先 reloadModels()。
+ * The earliest reset time among this phase's profiles after rereading limits.json (#634): a value no later than now
+ * when some profile is usable, which the wait loop (sleepUntil's recheck) uses to end early. Like runWithProfile it
+ * requires reloadModels() first.
+ */
+export function phaseLimitedUntil(phase: Phase): number {
+  if (!config) throw new Error(t("先调用 reloadModels()", "call reloadModels() first"));
+  // 并入没写进文件的记录（#634 打回），见 effectiveLimits。 / Merge in records that never reached the file (#634 review); see effectiveLimits.
+  const blocked = effectiveLimits();
+  const now = Date.now();
+  return Math.min(...config.phases[phase].map((n) => blocked.get(n)?.until ?? now));
 }
 
 /**
@@ -714,11 +812,13 @@ function redactSessionLog(logFilePath: string | undefined): void {
 /**
  * 用这个阶段第一个没在等限额的档案跑一次会话。撞上限额就记下重置时间（认不出跳过 1 小时）、换下一个；
  * 都在等时抛 AllProfilesLimited。其他错误照抛。撞限额时先调 onLimited（限额文本作为输出返回的带上那次 run，抛错的不带）。
+ * 限额表每次选档案前从 limits.json 重读（#634），CLI 清掉的记录立即生效。
  * 会话撞上认证失效（AGENT_AUTH_PATTERN，不管是抛出来的还是作为最后输出、不带完成信号返回的）改抛 AgentAuthError：
  * 不换档案、不记限额、不调 onLimited，由调用方（untilAuthRecovered）等凭据更换后重跑（#62 之三）。输出那条路收窄过（#142 打回后定的）：
  * 只查整段 trim 后不超过 500 字的输出，且只认以报错开头的行——见 AGENT_AUTH_LINE 和 AUTH_OUTPUT_MAX_CHARS。
  * Run one session with this phase's first profile that isn't waiting on a limit. On a limit, record the reset time (skip 1 hour if unreadable) and try the next;
  * throw AllProfilesLimited when all are waiting. Other errors are rethrown. On a limit, onLimited is called first (with the run when the limit text came back as output, without when it was thrown).
+ * The limits table is reread from limits.json before every profile pick (#634), so records cleared by the CLI apply at once.
  * A session hitting an authentication failure (AGENT_AUTH_PATTERN, whether thrown or returned as the final output without the completion signal) throws AgentAuthError instead:
  * no profile switch, no limit record, no onLimited; the caller (untilAuthRecovered) waits for new credentials and reruns (#62 part 3). The output path is narrowed (decided after #142's review):
  * only output whose trimmed whole is at most 500 characters is checked, and only lines starting with an error count — see AGENT_AUTH_LINE and AUTH_OUTPUT_MAX_CHARS.
@@ -730,12 +830,14 @@ export async function runWithProfile<T extends AgentRun>(
   onLimited?: (profile: Profile, run?: T) => void,
 ): Promise<{ run: T; profile: Profile }> {
   if (!config) throw new Error(t("先调用 reloadModels()", "call reloadModels() first"));
-  loadLimits();
   for (;;) {
+    // 每次选档案前从文件重读（#634）：CLI 清掉的记录不用重启就生效；再并入没写进文件的记录，写失败时不死循环（见 effectiveLimits）。
+    // Reread from the file before every profile pick (#634): records cleared by the CLI take effect without a restart; then merge in records that never reached the file so a failed write can't loop forever (see effectiveLimits).
+    const blocked = effectiveLimits();
     const now = Date.now();
     const names = config.phases[phase];
-    const name = names.find((n) => (blockedUntil.get(n) ?? 0) <= now);
-    if (name === undefined) throw new AllProfilesLimited(phase, Math.min(...names.map((n) => blockedUntil.get(n)!)), [...names]);
+    const name = names.find((n) => (blocked.get(n)?.until ?? 0) <= now);
+    if (name === undefined) throw new AllProfilesLimited(phase, Math.min(...names.map((n) => blocked.get(n)!.until)), [...names]);
     const profile = config.profiles.get(name)!;
     let message: string | undefined;
     let limitedRun: T | undefined;
@@ -766,8 +868,7 @@ export async function runWithProfile<T extends AgentRun>(
     onLimited?.(profile, limitedRun);
     const resetAt = limitResetAt(message, profile.resetTimeZone);
     const until = resetAt === null ? now + UNKNOWN_RESET_SKIP_MS : resetAt + RESET_SLACK_MS;
-    blockedUntil.set(name, until);
-    saveLimits();
+    saveLimits(name, { until, at: Date.now() });
     // 片段先脱敏再截（#237）：免得截断劈开一个值；limitResetAt 拿到的仍是原文。
     // Redact the fragment before slicing (#237): so a slice can't split a value in half; limitResetAt still gets the original text.
     const tail = redactKnown(message).slice(-200).trim();

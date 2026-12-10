@@ -70,6 +70,7 @@ const LABEL_META: Record<keyof Labels, [color: string, zh: string, en: string]> 
   needsTriage: ["d876e3", "票的作者没有写权限，等有写权限的人确认", "Ticket author lacks write access; waiting for a maintainer"],
   trusted: ["0e8a16", "有写权限的人确认过这张票可以交给 Sandcastle", "A maintainer confirmed this ticket can go to Sandcastle"],
   allowProtected: ["b60205", "有写权限的人确认指引里列的受保护路径可以自动合并", "A maintainer confirmed the protected paths listed in the guide may auto-merge"],
+  humanMerge: ["8b0000", "带这个标签的票全部通过后也不自动合并，留给人合并", "A ticket with this label is never auto-merged after passing everything; a human merges it"],
 };
 
 /**

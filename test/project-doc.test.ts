@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
+import { toolFile } from "../src/onboard.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
-import { parseProjectDoc, projectDocWatcher, PROMPT_NAMES, readPromptSource, renderPrompts, renderTemplate } from "../src/project-doc.ts";
+import { labelVars, parseProjectDoc, projectDocWatcher, PROMPT_NAMES, readPromptSource, renderPrompts, renderTemplate } from "../src/project-doc.ts";
 
 const crmDoc = readFileSync(new URL("../examples/duckdb_crm/PROJECT.md", import.meta.url), "utf8");
 const templateDoc = readFileSync(new URL("../templates/.sandcastle/PROJECT.md", import.meta.url), "utf8");
@@ -62,19 +63,22 @@ describe("parseProjectDoc", () => {
   });
 });
 
-describe("可选节「安全与部署」的渲染（#630）", () => {
-  it("有中文节或英文节时，prep 含 ## 安全与部署 标题和正文，位置在领域与文档之后", () => {
+describe("可选节「安全与部署」的渲染（#630、#633）", () => {
+  it("有中文节或英文节时，prep 和 implement 含 ## 安全与部署 标题和正文，prep 的位置在领域与文档之后", () => {
     const zh = render(minimal("## 安全与部署\n外部输入一律先校验再用。"));
     expect(zh.prep).toContain("## 安全与部署\n\n外部输入一律先校验再用。");
     expect(zh.prep.indexOf("## 安全与部署")).toBeGreaterThan(zh.prep.indexOf("## 领域与文档"));
+    expect(zh.implement).toContain("## 安全与部署\n\n外部输入一律先校验再用。");
     // 英文项目用英文标题，渲染出的提示词标题仍固定中文 / English projects write the English title; the rendered heading stays Chinese
     const en = render(minimal("## Security & deployment\nValidate untrusted input first."));
     expect(en.prep).toContain("## 安全与部署\n\nValidate untrusted input first.");
+    expect(en.implement).toContain("## 安全与部署\n\nValidate untrusted input first.");
   });
 
-  it("没有这一节时 prep 不出现该标题、不报错", () => {
+  it("没有这一节时 prep 和 implement 不出现该标题、不报错", () => {
     const out = render(minimal());
     expect(out.prep).not.toContain("## 安全与部署");
+    expect(out.implement).not.toContain("## 安全与部署");
   });
 
   it("prep 把这一节的约定带给子代理，涉及不可信输入的票把要挡的输入类别写进验收标准；prep-ticket skill 两份副本写明读取这一节", () => {
@@ -84,6 +88,20 @@ describe("可选节「安全与部署」的渲染（#630）", () => {
     const source = readFileSync(new URL("../claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
     const installed = readFileSync(new URL("../.claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
     for (const skill of [source, installed]) expect(skill).toContain("安全与部署 (Security & deployment, if present)");
+  });
+
+  it("prep 给涉及登录 / 会话 / 权限 / 跨站防护 / 支付 / 打款 / 账本的票打 human-merge；skill 源文件带占位符，toolFile 填充后与安装副本逐字相同（#642）", () => {
+    const out = render(minimal());
+    expect(out.prep).toContain("sandcastle:human-merge");
+    expect(out.prep).toContain("登录");
+    expect(out.prep).toContain("账本");
+    expect(out.prep).not.toContain("{{L_HUMAN_MERGE}}");
+    const source = readFileSync(new URL("../claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    const installed = readFileSync(new URL("../.claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    expect(source).toContain("{{L_HUMAN_MERGE}}");
+    // 即 doctor「Claude 文件」检查的比较：占位符按默认标签填好后必须和安装副本完全一致，否则报 warn
+    // Exactly the doctor "Claude files" comparison: placeholders filled with default labels must equal the installed copy, or it warns
+    expect(toolFile("claude/skills/prep-ticket/SKILL.md")).toBe(installed);
   });
 });
 
@@ -96,12 +114,45 @@ describe("renderTemplate", () => {
   });
 });
 
+describe("labelVars", () => {
+  it("按键名生成 L_* 占位符：humanMerge 加进 Labels 后自动产出 {{L_HUMAN_MERGE}}（#640）", () => {
+    const vars = labelVars(DEFAULT_LABELS);
+    expect(vars.L_HUMAN_MERGE).toBe("sandcastle:human-merge");
+    expect(vars.L_ALLOW_PROTECTED).toBe(DEFAULT_LABELS.allowProtected);
+    expect(vars.L_READY_FOR_AGENT).toBe(DEFAULT_LABELS.readyForAgent);
+  });
+
+  it("项目改名后占位符跟着改：labels.humanMerge 生效", () => {
+    expect(labelVars({ ...DEFAULT_LABELS, humanMerge: "custom:human-merge" }).L_HUMAN_MERGE).toBe("custom:human-merge");
+  });
+});
+
 describe("通用提示词模板", () => {
   it("不含任何项目或平台的细节", () => {
     for (const name of [...PROMPT_NAMES, "decisions", "coding-standards", "ticket-sizing"]) {
       const src = readPromptSource(name, emptyCwd);
       expect(src, name).not.toMatch(/crm|i18n|drizzle|CATALOG|npm run|vitest|CLAUDE\.md|ADR-\d|\bgh (issue|pr|api)\b|origin\/main/i);
     }
+  });
+
+  it("implement 有「交付前自查」：恶意输入类别、失败路径副作用、去掉检查就变红、生产模式，碰巧挡下算没挡住，先修再交付（#633）", () => {
+    const out = render(minimal());
+    expect(out.implement).toContain("# 交付前自查");
+    expect(out.implement).toContain("发现问题先修再交付");
+    expect(out.implement).toContain("控制字符含 TAB/LF/CR");
+    expect(out.implement).toContain("反斜杠");
+    expect(out.implement).toContain("非 ASCII 近形字符");
+    expect(out.implement).toContain("空串");
+    expect(out.implement).toContain("超长串");
+    // 与 review 的两条严重度规则同口径：框架碰巧挡下不算挡住 / Same bar as review's severity rules: accidentally blocked is not blocked
+    expect(out.implement).toContain("碰巧挡下");
+    expect(out.implement).toContain("算没挡住");
+    expect(out.implement).toContain("失败路径没有提前产生副作用");
+    expect(out.implement).toContain("去掉检查就变红");
+    expect(out.implement).toContain("生产模式");
+    // 提交前和输出 COMPLETE 前两个检查点都指向自查 / Both checkpoints point at the self-check: before committing and before COMPLETE
+    expect(out.implement).toContain("下面「编码规范」以及上面「交付前自查」");
+    expect(out.implement).toContain("输出前先做完上面「交付前自查」");
   });
 });
 
@@ -153,6 +204,24 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.review).toContain("fail-closed");
     expect(out.review).toContain("本票不处理");
     expect(out.review).toContain("这次改动之前就存在");
+  });
+
+  it("两条严重度规则进 review 和 re-review：碰巧被框架挡下算没挡、恶意输入 5xx 且有副作用算阻断（#631）", () => {
+    for (const name of ["review", "re-review"] as const) {
+      expect(out[name], name).toContain("两条严重度规则");
+      expect(out[name], name).toContain("碰巧挡下");
+      expect(out[name], name).toContain("没挡住");
+      expect(out[name], name).toContain("外站重定向");
+      expect(out[name], name).toContain("恶意输入导致 5xx");
+      expect(out[name], name).toContain("验证码已被消耗");
+    }
+    // review 里阻断写进 <revise>，re-review 里命中即 pr。
+    // In review a hit goes to <revise>; in re-review a hit means pr.
+    expect(out.review).toContain("写进 `<revise>`，交给 implementer");
+    expect(out.review).toContain("上面两条严重度规则命中的也算");
+    expect(out.review).toContain("一条都没命中");
+    expect(out["re-review"]).toContain("verdict 写 `pr`");
+    expect(out["re-review"]).toContain("不能是 `merge`");
   });
 
   it("review 不再用平台命令，代拍板改成输出 <decided> 块、不能收窄范围（#268 决定 1-a、2-a）", () => {

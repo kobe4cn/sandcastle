@@ -124,4 +124,79 @@ describe("untilAfterLimit 醒来重试前重读配置", () => {
     expect(calls).toBe(3);
     expect(comment).not.toHaveBeenCalled();
   });
+
+  it("全部档案撞限额：等待带 recheck（重读 limits.json），清掉一个档案后 recheck 返回 ≤ now（#634）", async () => {
+    project({ profiles: { opus: { model: "claude-opus-4-5" }, glm: { model: "glm-5" } }, phases: phasesAll(["opus", "glm"]) });
+    m.reloadModels();
+    const until = Date.UTC(2026, 10, 26, 6, 20) + 2 * 60_000;
+    let calls = 0;
+    const rechecks: (() => number)[] = [];
+    const result = await lw.untilAfterLimit(
+      "#634",
+      () =>
+        m.runWithProfile("implement", "#634", async () => {
+          // 第一轮两个档案都撞限额（同一个报错 → 同一个 until），醒来后成功
+          if (calls++ < 2) throw new Error(LIMIT);
+          return done("干完了");
+        }),
+      undefined,
+      {
+        sleepUntil: async (at, recheck) => {
+          expect(at).toBe(until);
+          // AllProfilesLimited 的等待带 recheck：是 phaseLimitedUntil，重读 limits.json
+          expect(typeof recheck).toBe("function");
+          rechecks.push(recheck!);
+          // 两个档案都在等 → 最早的 until
+          expect(recheck!()).toBe(until);
+          // CLI 清掉 opus（同一进程里 clearLimits）：有档案可用 → ≤ now
+          m.clearLimits("opus");
+          expect(recheck!()).toBe(Date.now());
+          vi.setSystemTime(at);
+        },
+        reload: () => {},
+      },
+    );
+    expect(result.run.stdout).toBe("干完了");
+    expect(rechecks.length).toBe(1);
+  });
+
+  it("普通限额报错（不是 AllProfilesLimited）：等待不带 recheck（#634）", async () => {
+    let calls = 0;
+    const sleepUntil = vi.fn(async (_at: number, _recheck?: () => number) => {});
+    const out = await lw.untilAfterLimit(
+      "#634",
+      async () => {
+        if (calls++ < 1) throw new Error(LIMIT);
+        return "ok";
+      },
+      undefined,
+      { sleepUntil, reload: () => {} },
+    );
+    expect(out).toBe("ok");
+    expect(sleepUntil).toHaveBeenCalledTimes(1);
+    expect(sleepUntil.mock.calls[0]![1]).toBeUndefined();
+  });
+});
+
+describe("sleepUntil 的 recheck（#634）", () => {
+  it("recheck 返回过去的时间：立即返回，不等", async () => {
+    const now = Date.now();
+    await lw.sleepUntil(now + 60_000, () => now - 1);
+    expect(Date.now()).toBe(now);
+  });
+
+  it("recheck 返回未来时间：每轮醒来先问一次，照常睡到 at", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const NOW = Date.UTC(2026, 10, 26, 0, 0);
+    vi.setSystemTime(NOW);
+    const asked: number[] = [];
+    const waiting = lw.sleepUntil(NOW + 90_000, () => {
+      asked.push(Date.now());
+      return NOW + 120_000;
+    });
+    await vi.advanceTimersByTimeAsync(60_000); // 第一轮睡 60 秒
+    await vi.advanceTimersByTimeAsync(30_000); // 第二轮睡剩下的 30 秒
+    await waiting;
+    expect(asked).toEqual([NOW, NOW + 60_000]);
+  });
 });
