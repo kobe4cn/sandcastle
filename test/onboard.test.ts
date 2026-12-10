@@ -980,6 +980,15 @@ describe("onboardPrompt", () => {
     expect(onboardPrompt(detectProject(pythonRepo()), "en")).toContain("PROJECT.md「Browser check」");
   });
 
+  it("「安全与部署」是可选节：模板有标题和阶段表行，写法要求说明拿不准的写进缺口清单", () => {
+    const p = onboardPrompt(detectProject(nodeRepo()));
+    expect(p).toContain("## 安全与部署");
+    expect(p).toContain("安全与部署    prep、implement（可选）");
+    expect(p).toContain("处理不可信输入的约定");
+    expect(p).toContain("哪些改动要用生产模式实测");
+    expect(p).toContain("拿不准的写进缺口清单");
+  });
+
   it("事实、模板、示例都填进去，没有残留占位符", () => {
     const p = onboardPrompt(detectProject(nodeRepo()));
     expect(p).not.toMatch(/\{\{[A-Z_]+\}\}/);

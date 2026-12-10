@@ -4,6 +4,7 @@
 
 - macOS 主机名变化后遗留服务容器不再被误判为「属主在别的主机上」（#628）：服务容器多打一个 `sandpipe.machine` 标签（`src/sandbox/services.ts` 的 `serviceLabels` 加可选 `machine` 参数，`ensureServices` / `createTenants` 传 `machineId()`，取不到不打），启动回收时新纯函数 `foreignServiceContainers` 在容器和本机都带机器标识时只比它（hostname 变了也算同机、照常回收），缺一边才退回比 `sandpipe.owner` 里的 host；此时的报错（新 `foreignServiceError`）列出每个容器的旧 owner 和当前主机名，并说明本机改了主机名、旧进程不在时可以放心 `podman rm -f` 后重试（中英）（closes #628）
 - PROJECT.md 新增可选节「安全与部署」（英文 `## Security & deployment`，#630）：`src/project-doc.ts` 认这两个标题（不进必填，缺节不报错），prep 提示词在「领域与文档」之后注入这一节（有内容时带 `## 安全与部署` 标题和正文，缺省时整段为空），并把这一节的约定带给探索子代理——涉及不可信输入的票，准备时把要挡的输入类别写进验收标准；prep-ticket skill（`claude/skills/` 源文件与本仓库安装副本）写明读取这一节。implement 提示词的注入、onboard 模板与 docs 的说明在后续子票（closes #630）
+- onboard 模板与用户手册说明可选节「安全与部署」（#632）：onboard 装进目标项目的模板（`templates/.sandcastle/PROJECT.md`）阶段表加「安全与部署    prep、implement（可选）」一行、「领域与文档」之后加这一节的写法注释（处理不可信输入的约定、要挡的输入类别、部署形态、哪些改动要用生产模式实测；没有就删掉整节）；`prompts/onboard.md` 的写法要求加一条对应的可选节说明（拿不准的写进缺口清单，不要编）；docs/config 中英各加一节，写明节名固定、可选（缺节不注入、不报错）、注入 prep 和 implement 两个阶段（closes #632）
 
 ## 1.2.2
 
