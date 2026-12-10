@@ -4,8 +4,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
 import { listedInScope, parseScope } from "../src/scope.ts";
+import { setTermLanguage } from "../src/term.ts";
 
 afterEach(() => {
+  setTermLanguage("zh", {});
   vi.unstubAllEnvs();
 });
 
@@ -394,6 +396,69 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls[0]).toEqual([
       "pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,isCrossRepository",
     ]);
+  });
+
+  it("listAllOpenPrs 列出全部 open PR（含 fork、draft），labels 摊平、author 归一（null→ghost、is_bot、app/xxx、xxx[bot]），closingIssues 只留本仓库（#655）", () => {
+    const { forge, calls } = fakeGh(
+      JSON.stringify([
+        {
+          number: 601, headRefName: "sandcastle/issue-599", baseRefName: "main", isCrossRepository: false, isDraft: false,
+          headRefOid: "abc123", author: { login: "kobe4cn", is_bot: false }, labels: [{ name: "Sandcastle" }, { name: "sandcastle:human-merge" }],
+          body: "正文", closingIssuesReferences: [{ number: 599, repository: { name: "sandcastle", owner: { login: "kobe4cn" } } }],
+        },
+        {
+          number: 602, headRefName: "patch-1", baseRefName: "main", isCrossRepository: true, isDraft: true,
+          headRefOid: "def456", author: null, labels: [], body: null,
+          closingIssuesReferences: [
+            { number: 599, repository: { name: "other", owner: { login: "someone" } } },
+            { number: 42, repository: { name: "sandcastle", owner: { login: "kobe4cn" } } },
+          ],
+        },
+        { number: 603, headRefName: "x", baseRefName: "develop", isCrossRepository: false, isDraft: false, headRefOid: "789aaa", author: { login: "app/sandcastle" }, labels: [], body: "b", closingIssuesReferences: [] },
+        { number: 604, headRefName: "y", baseRefName: "main", isCrossRepository: false, isDraft: false, headRefOid: "000fff", author: { login: "codex", is_bot: true }, labels: [], body: "b2", closingIssuesReferences: [] },
+        { number: 605, headRefName: "z", baseRefName: "main", isCrossRepository: false, isDraft: false, headRefOid: "111eee", author: { login: "dependabot[bot]" }, labels: [], body: "b3", closingIssuesReferences: [] },
+      ]),
+      "kobe4cn/sandcastle",
+    );
+    expect(forge.listAllOpenPrs!()).toEqual([
+      { id: "601", branch: "sandcastle/issue-599", base: "main", fromFork: false, author: { login: "kobe4cn", bot: false }, headSha: "abc123", isDraft: false, labels: ["Sandcastle", "sandcastle:human-merge"], body: "正文", closingIssues: ["599"] },
+      { id: "602", branch: "patch-1", base: "main", fromFork: true, author: { login: "ghost", bot: false }, headSha: "def456", isDraft: true, labels: [], body: "", closingIssues: ["42"] },
+      { id: "603", branch: "x", base: "develop", fromFork: false, author: { login: "app/sandcastle", bot: true }, headSha: "789aaa", isDraft: false, labels: [], body: "b", closingIssues: [] },
+      { id: "604", branch: "y", base: "main", fromFork: false, author: { login: "codex", bot: true }, headSha: "000fff", isDraft: false, labels: [], body: "b2", closingIssues: [] },
+      { id: "605", branch: "z", base: "main", fromFork: false, author: { login: "dependabot[bot]", bot: true }, headSha: "111eee", isDraft: false, labels: [], body: "b3", closingIssues: [] },
+    ]);
+    expect(calls[0]).toEqual([
+      "pr", "list", "--state", "open", "--limit", "200",
+      "--json", "number,headRefName,baseRefName,isCrossRepository,isDraft,headRefOid,author,labels,body,closingIssuesReferences",
+    ]);
+    expect(calls[1]).toEqual(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+  });
+
+  it("listAllOpenPrs 返回条数达到上限 200 时抛错、不再读仓库名，不静默截断（#655 代拍板：宁可不启动也不漏看）", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      number: i + 1, headRefName: `b${i}`, baseRefName: "main", isCrossRepository: false, isDraft: false,
+      headRefOid: `s${i}`, author: null, labels: [], body: "", closingIssuesReferences: [],
+    }));
+    const { forge, calls } = fakeGh(JSON.stringify(rows));
+    expect(() => forge.listAllOpenPrs!()).toThrow("open PR 达到上限 200，列表可能被截断");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("英文文案：listAllOpenPrs 达到上限的报错", () => {
+    setTermLanguage("en", {});
+    const rows = Array.from({ length: 200 }, (_, i) => ({ number: i + 1, headRefName: `b${i}` }));
+    const { forge } = fakeGh(JSON.stringify(rows));
+    expect(() => forge.listAllOpenPrs!()).toThrow("open PRs reached the limit of 200");
+  });
+
+  it("prLabels 实时读单个 PR 的标签：按行拆、去空行；gh 出错时原样往外抛、不吞成空列表（#655）", () => {
+    const { forge, calls } = fakeGh("Sandcastle\n\nsandcastle:human-merge\n");
+    expect(forge.prLabels!("13")).toEqual(["Sandcastle", "sandcastle:human-merge"]);
+    expect(calls[0]).toEqual(["pr", "view", "13", "--json", "labels", "--jq", ".labels[].name"]);
+    const failing = githubForge(() => {
+      throw Object.assign(new Error("gh failed"), { stderr: "HTTP 404" });
+    });
+    expect(() => failing.prLabels!("13")).toThrow("gh failed");
   });
 
   it("viewPr 归一化审查信号、最新提交时间与 base 分支（baseRefName）、已合并 PR 的 mergeCommit（oid）；没合并时 mergeCommit 为 null → undefined；gh 出错时返回 null", () => {

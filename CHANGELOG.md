@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- Forge 新增两个可选方法（PR 验收第一步，#655）：`listAllOpenPrs`（`src/forges/github.ts`）列出全部 open PR 的元数据——作者（bot 信号认 gh 的 is_bot 和 `xxx[bot]` / `app/xxx` 登录名）、draft、fork、目标分支、head SHA、标签、正文和正文关联的**本仓库**票号（别的仓库的滤掉）；open PR 达到分页上限 200 时抛错、不静默截断（宁可不启动也不漏看）。`prLabels` 实时读单个 PR 的标签（human-merge 闸门合并前重读用），读失败直接抛错、由调用方 fail-closed，不吞成空列表。两者只有 GitHub 实现（`src/forge.ts`），GitLab / 自定义 forge 缺省时 PR 验收不启动；`ForgePr` 相应加可选的 `author` / `headSha` / `isDraft` / `labels` / `body`（只有 `listAllOpenPrs` 填，老调用不受影响），新类型 `ForgeOpenPr` 从 `src/index.ts` 导出（closes #655）
+
 ## 1.3.0
 
 - 真撞用量限额时在 `events.jsonl` 记一条限额事件（#636）：带档案名、阶段、解析出的恢复时间和先脱敏再截的报错末尾约 200 字；`runAgent` 的所有阶段都按档案记（`src/models.ts` 的 `runWithProfile` 给 onLimited 加第三参传这些信息），按 limits.json 记录跳过不记，prep 的 catch 不再重复记一条；认不出重置时间时不写恢复时间。`sandpipe inspect` 的失败事件下加一行：档案、恢复时间（没有时显示恢复时间未知）和 `sandpipe limits clear <档案>`（中英）（closes #636）

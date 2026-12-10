@@ -481,6 +481,12 @@ describe("gitlabForge 发给 glab 的参数", () => {
     ]);
   });
 
+  it("不实现 PR 验收的可选方法：listAllOpenPrs / prLabels 为 undefined（#655：只支持 GitHub，缺省时 PR 验收不启动）", () => {
+    const forge = gitlabForge(() => "");
+    expect(forge.listAllOpenPrs).toBeUndefined();
+    expect(forge.prLabels).toBeUndefined();
+  });
+
   it("viewPr 按编号读 MR 并归一化：reviews 恒空（GitLab 没有 Request changes）、comments 去掉 system note、lastCommitAt 取最大的 committed_date、base 取 target_branch、没合并时 mergeCommit 为 undefined", () => {
     const { forge, calls } = fakeGlab(
       JSON.stringify({
