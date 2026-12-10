@@ -282,6 +282,16 @@ export interface ProjectProfile {
    * unset equals `{ required: false }` with behavior unchanged.
    */
   scope?: { required?: boolean };
+  /**
+   * PR 验收（ADR 0017）：`enabled` 打开后每轮调度顺带验收本仓库分支上可信作者开的 PR（默认 `false`，
+   * 不写时行为与现在完全一样）；`autoMerge` 进一步允许依据齐全、全部检查通过的 PR 自动合并（默认 `false`，
+   * 只在 `enabled` 时有意义）。合并闸门（受保护路径、human-merge、main-broken、平台检查）照常生效。
+   * PR acceptance (ADR 0017): with `enabled` on, each scheduling pass also accepts PRs opened by trusted authors on
+   * this repo's branches (default `false`; unset means today's behavior exactly); `autoMerge` further auto-merges PRs
+   * whose evidence is complete and whose checks all pass (default `false`, meaningful only with `enabled`). The merge
+   * gates (protected paths, human-merge, main-broken, platform checks) stay in force.
+   */
+  prAcceptance?: { enabled?: boolean; autoMerge?: boolean };
   install: {
     /** 沙箱建好后跑的命令（装依赖）。 / Command run once the sandbox is ready (installs dependencies). */
     onSandboxReady: string;
@@ -448,6 +458,8 @@ export type Labels = {
   trusted: string;
   allowProtected: string;
   humanMerge: string;
+  noAccept: string;
+  acceptFailed: string;
 };
 
 export const DEFAULT_LABELS: Labels = {
@@ -468,6 +480,8 @@ export const DEFAULT_LABELS: Labels = {
   trusted: "sandcastle:trusted", // 有写权限的人确认过这张票可以交给 Sandcastle（脚本自动建标签） / A maintainer confirmed the ticket can go to Sandcastle (created by the pipeline)
   allowProtected: "sandcastle:allow-protected", // 有写权限的人确认指引里 `- **Protected**` 列的受保护路径可以自动合并（脚本自动建标签） / A maintainer confirmed the protected paths listed in the guide may auto-merge (created by the pipeline)
   humanMerge: "sandcastle:human-merge", // 带这个标签的票全部通过后也不自动合并，留给人合并（doctor 检查缺失） / A ticket with this label is never auto-merged after passing everything; a human merges it (doctor checks it exists)
+  noAccept: "sandcastle:no-accept", // 人打的：带这个标签的 PR 跳过 PR 验收（doctor 检查缺失） / Applied by a human: a PR with this label skips PR acceptance (doctor checks it exists)
+  acceptFailed: "sandcastle:accept-failed", // PR 验收没通过（打回），重验通过后去掉（脚本自动建标签） / PR acceptance failed (sent back); removed once it passes again (created by the pipeline)
 };
 
 /** 项目配置文件里用：只做类型检查，原样返回。 / For project config files: type checking only, returns its argument unchanged. */
@@ -513,6 +527,8 @@ export type Project = Required<
   redactOutput: boolean;
   /** 多人分票的团队规则（#370、ADR 0014）：required 不配为 false。 / Team rules for per-person scoping (#370, ADR 0014); required defaults to false. */
   scope: { required: boolean };
+  /** PR 验收（ADR 0017）：enabled / autoMerge 不配为 false。 / PR acceptance (ADR 0017); enabled / autoMerge default to false. */
+  prAcceptance: { enabled: boolean; autoMerge: boolean };
   beforeSchedule(): void;
   acceptancePrep?(branch: string): string;
   browser: { pagePaths: RegExp[] };
@@ -758,6 +774,7 @@ export function resolveProject(p: ProjectProfile): Project {
     runPolicy,
     redactOutput: p.redactOutput ?? true,
     scope: { required: p.scope?.required ?? false },
+    prAcceptance: { enabled: p.prAcceptance?.enabled ?? false, autoMerge: p.prAcceptance?.autoMerge ?? false },
     install: resolveInstall(p.install),
     isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language

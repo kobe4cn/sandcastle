@@ -1902,6 +1902,16 @@ describe("diagnose 的出错分支", () => {
     expect(labelCheck?.detail).toContain("sandcastle:waiting-main");
   });
 
+  it("只缺 sandcastle:accept-failed（用到时自动建）：通过", async () => {
+    const root = readyRepo();
+    const labels = allLabels.filter((l) => l !== DEFAULT_LABELS.acceptFailed);
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(labels, []) });
+    const labelCheck = check(checks, "标签");
+    expect(labelCheck?.level).toBe("ok");
+    expect(labelCheck?.detail).toMatch(/用到时自动建/);
+    expect(labelCheck?.detail).toContain("sandcastle:accept-failed");
+  });
+
   it("只缺 sandcastle:human-merge：不通过（不在 AUTO_LABELS 里）；--fix 用 LABEL_META 的颜色和中文说明补建（#640）", async () => {
     const root = readyRepo();
     const labels = allLabels.filter((l) => l !== DEFAULT_LABELS.humanMerge);
@@ -1925,6 +1935,32 @@ describe("diagnose 的出错分支", () => {
       "8b0000",
       "--description",
       "带这个标签的票全部通过后也不自动合并，留给人合并",
+    ]);
+  });
+
+  it("只缺 sandcastle:no-accept：不通过（不在 AUTO_LABELS 里）；--fix 用 LABEL_META 的颜色和中文说明补建（#654）", async () => {
+    const root = readyRepo();
+    const labels = allLabels.filter((l) => l !== DEFAULT_LABELS.noAccept);
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(labels, []) });
+    const labelCheck = check(checks, "标签");
+    expect(labelCheck?.level).toBe("fail");
+    expect(labelCheck?.detail).toContain("sandcastle:no-accept");
+    expect(labelCheck?.detail).not.toContain("用到时自动建");
+    expect(labelCheck?.fix).toContain("doctor --fix");
+
+    // fix: true 而 readyRepo 的镜像 label 对不上哈希，会走重建：注入假 build，别碰宿主机的 podman（同 #640 用例）
+    // fix: true with readyRepo's image label not matching the hash triggers a rebuild: inject a fake build so the host's podman is untouched (same as the #640 case)
+    const created: string[][] = [];
+    const fixed = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(labels, created), fix: true, build: () => ({ ok: true, out: "" }) });
+    expect(check(fixed, "标签")).toMatchObject({ level: "ok", detail: expect.stringContaining("sandcastle:no-accept") });
+    expect(created).toContainEqual([
+      "label",
+      "create",
+      "sandcastle:no-accept",
+      "--color",
+      "e99695",
+      "--description",
+      "人打的：带这个标签的 PR 跳过 PR 验收",
     ]);
   });
 
