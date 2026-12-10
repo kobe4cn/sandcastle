@@ -155,6 +155,24 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.review).toContain("这次改动之前就存在");
   });
 
+  it("两条严重度规则进 review 和 re-review：碰巧被框架挡下算没挡、恶意输入 5xx 且有副作用算阻断（#631）", () => {
+    for (const name of ["review", "re-review"] as const) {
+      expect(out[name], name).toContain("两条严重度规则");
+      expect(out[name], name).toContain("碰巧挡下");
+      expect(out[name], name).toContain("没挡住");
+      expect(out[name], name).toContain("外站重定向");
+      expect(out[name], name).toContain("恶意输入导致 5xx");
+      expect(out[name], name).toContain("验证码已被消耗");
+    }
+    // review 里阻断写进 <revise>，re-review 里命中即 pr。
+    // In review a hit goes to <revise>; in re-review a hit means pr.
+    expect(out.review).toContain("写进 `<revise>`，交给 implementer");
+    expect(out.review).toContain("上面两条严重度规则命中的也算");
+    expect(out.review).toContain("一条都没命中");
+    expect(out["re-review"]).toContain("verdict 写 `pr`");
+    expect(out["re-review"]).toContain("不能是 `merge`");
+  });
+
   it("review 不再用平台命令，代拍板改成输出 <decided> 块、不能收窄范围（#268 决定 1-a、2-a）", () => {
     // 会话不拿 forge token：平台命令一节整个删掉，代拍板由编排器代发（#311）。
     // The session gets no forge token: the platform-commands section is gone and decisions are proxy-posted (#311).
