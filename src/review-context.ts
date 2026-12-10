@@ -1,20 +1,24 @@
 // review / re-review 会话的票上下文（#268 之三）：编排器在每轮会话前以宿主机身份读好票、评论、PR 意见
 // 和验收标准里引用的票，由这里的纯函数拼成一段 Markdown，经 {{TICKET_CONTEXT}} 注入提示词——会话不再
-// 自己调 forge 读，跨票核对也用注入的内容。读取的包装（attempt、失败写成 error）在 main.ts。
+// 自己调 forge 读，跨票核对也用注入的内容。读取的包装在 gatherTicketContext（每次读取单独 try/catch，
+// 失败一行终端警告加一条 errors.log，本票正文失败立刻重试一次，#675），main.ts 只注入依赖。
 // 评论一律按 ADR 0006 过滤：isTrustedAuthor 为真的，外加 agent / 宿主机身份写的代拍板评论（#189、#268 决定 1-a）；
 // PR 的评论、审查、行内意见和引用票的评论用同一规则。注入的是给 agent 看的提示词内容（不是终端输出、也不发到
 // 平台），小节文案和 prompts/ 一样只用中文。
 // The ticket context for review / re-review sessions (#268 part 3): before each session the pipeline, as the host
 // identity, reads the ticket, comments, PR feedback and the tickets referenced by the acceptance criteria; these pure
 // functions assemble that into one Markdown block injected via {{TICKET_CONTEXT}} — the session no longer reads the
-// forge itself, and cross-issue checks use the injected content too. The reads (attempt, failures written as error)
-// are wrapped in main.ts.
+// forge itself, and cross-issue checks use the injected content too. The reads are wrapped in gatherTicketContext
+// (each read in its own try/catch; a failure costs one terminal warning line plus one errors.log entry, and a failed
+// read of this ticket's body is retried once right away, #675); main.ts only injects the dependencies.
 // Comments are filtered per ADR 0006: those with a trusted author, plus decision comments written by the agent / host
 // identity (#189, #268 decision 1-a); PR comments, reviews and inline comments, and referenced tickets' comments, all
 // use the same rule. What this injects is prompt content for the agent (neither terminal output nor anything posted to
 // the host), so the section wording is Chinese-only, like prompts/.
 
-import type { ForgeComment, ForgeReviewComment } from "./forge.ts";
+import { errorLine } from "./lifecycle.ts";
+import { t } from "./term.ts";
+import type { ForgeComment, ForgePr, ForgeReviewComment } from "./forge.ts";
 import { section } from "./guide.ts";
 import type { Author } from "./trust.ts";
 
@@ -185,4 +189,89 @@ export const referencedIssues = (body: string, self: string): string[] => {
     ids.push(id);
   }
   return ids;
+};
+
+/**
+ * gatherTicketContext 的依赖：五个读取（本票、本票评论、当前登录名、本票的 PR、PR 行内意见）加两个失败出口
+ * warn（一行终端警告）和 logError（what + 原始错误，写本地日志）。main.ts 注入 forge 调用和 logErrorDetail，
+ * 测试注入假实现；不用 attempt——它把错误吞成文本，拿不到原始错误就没法记日志（#675）。
+ * gatherTicketContext's dependencies: the five reads (this ticket, its comments, the viewer login, this ticket's PR,
+ * the PR's inline comments) plus two failure sinks, warn (a one-line terminal warning) and logError (what + the raw
+ * error, for the local log). main.ts injects the forge calls and logErrorDetail; tests inject fakes. attempt isn't
+ * used — it flattens the error into text, and without the original error there is nothing to log (#675).
+ */
+export type TicketContextDeps = {
+  /** 读一张票的标题和正文。 / Reads one ticket's title and body. */
+  issue: (id: string) => { title: string; body: string };
+  /** 读一张票的全部评论。 / Reads all comments on one ticket. */
+  issueComments: (id: string) => ForgeComment[];
+  /** 当前登录名（代拍板评论的放行身份之一）。 / The viewer login (one of the identities that pass for decision comments). */
+  viewerLogin: () => string;
+  /** 本票的 PR（viewPr 的结果），还没有时 null。 / This ticket's PR (viewPr's result); null when there is none. */
+  prFor: (id: string) => Pick<ForgePr, "id" | "comments" | "reviews"> | null;
+  /** PR 的行内审查意见。 / The PR's inline review comments. */
+  prReviewComments: (prId: string) => ForgeReviewComment[];
+  warn: (line: string) => void;
+  logError: (what: string, e: unknown) => void;
+};
+
+/** gatherTicketContext 的选项：评论过滤（reviewContext 的 trusted / decidedMark）加 agent 登录名（宿主机登录名由 viewerLogin 现读）。 / gatherTicketContext's options: the comment filtering (reviewContext's trusted / decidedMark) plus the agent logins (the host login is read live via viewerLogin). */
+export type TicketContextOpts = { trusted: (a: Author) => boolean; agentLogins: string[]; decidedMark: string };
+
+/**
+ * 读齐一份票上下文并拼成注入 Markdown（#675）：每次读取单独 try/catch，失败先写一行终端警告（errorLine 脱敏）
+ * 并记一条 errors.log（原始错误交给注入的 logError，logErrorDetail 会脱敏），再照旧把错误放进 ReviewContextInput
+ * 由 reviewContext 渲染「读取失败」——读不全最多让评审少点信息，不该让会话起不来（#268 之三）。本票正文失败后
+ * 立刻同步重试一次、不等待（#675 的起因：一次偶发 connection reset 让评审只看到「读取失败」，宿主机又没留任何
+ * 日志）；第二次成功就当正常，只留第一次的警告和日志，两次都失败才渲染「读取失败」。评论、PR、引用票读失败只
+ * 警告加记日志，不重试；viewerLogin 读不到照旧降级成只认 agent 身份的代拍板评论，只是多一行警告。
+ * Reads everything for one ticket context and assembles the injected Markdown (#675): each read gets its own try/catch;
+ * a failure first writes a one-line terminal warning (redacted by errorLine) and an errors.log entry (the raw error goes
+ * to the injected logError, redacted by logErrorDetail), then still lands in ReviewContextInput as an error for
+ * reviewContext to render as "read failed" — an incomplete context at most costs the review some info, it must not stop
+ * the session (#268 part 3). A failed read of this ticket's body is retried once synchronously with no wait (why #675
+ * exists: one transient connection reset left the review with only "read failed" and nothing logged on the host); a
+ * successful second try counts as normal, leaving just the first warning and log entry, and only a second failure renders
+ * "read failed". Comments, PR and referenced tickets aren't retried — a failure only warns and logs. A failed viewerLogin
+ * still degrades to agent-identity decision comments only, now with a warning.
+ */
+export const gatherTicketContext = (issueId: string, deps: TicketContextDeps, opts: TicketContextOpts): string => {
+  // 一次读取的包装：失败时警告加记日志（what 进日志的是中文标签，日志是本地的、不随终端语言变），错误原文返回给调用方。
+  // The wrapper for one read: on failure it warns and logs (the what in the log is the Chinese label — the log is local and doesn't follow the terminal language), returning the raw error to the caller.
+  const read = <T>(whatZh: string, whatEn: string, fn: () => T): { ok: true; value: T } | { ok: false; error: unknown } => {
+    try {
+      return { ok: true, value: fn() };
+    } catch (e) {
+      deps.warn(t(`  ⚠ #${issueId} 票上下文读取${whatZh}失败：${errorLine(e)}`, `  ⚠ #${issueId}: ticket context: failed to read ${whatEn}: ${errorLine(e)}`));
+      deps.logError(`#${issueId} ticket context ${whatZh}`, e);
+      return { ok: false, error: e };
+    }
+  };
+  // 本票正文：偶发网络抖动重试一次（#675），两次都失败才进「读取失败」。 / This ticket's body: one retry for a transient network blip (#675); only two failures land in "read failed".
+  const readIssue = () => read("票正文", "the ticket body", () => deps.issue(issueId));
+  let issueRead = readIssue();
+  if (!issueRead.ok) issueRead = readIssue();
+  const issue: ReviewContextInput["issue"] = issueRead.ok ? issueRead.value : { error: errorLine(issueRead.error) };
+  const commentsRead = read("评论", "comments", () => deps.issueComments(issueId));
+  const comments: ReviewContextInput["comments"] = commentsRead.ok ? commentsRead.value : { error: errorLine(commentsRead.error) };
+  // viewerLogin 读不到就只认 agent 身份的代拍板评论（写法照 decidedBodies）。 / Without viewerLogin only the agent's decision comments count (as with decidedBodies).
+  const viewer = read("当前登录名", "the viewer login", () => deps.viewerLogin());
+  const markLogins = [...(viewer.ok ? [viewer.value] : []), ...opts.agentLogins];
+  // 第 0 轮通常还没有 PR（PR 在落地时才建），写「无」不算错误。 / Round 0 usually has no PR yet (it's created at landing); "none" is not an error.
+  const found = read("PR", "the PR", () => deps.prFor(issueId));
+  let pr: ReviewContextInput["pr"] = null;
+  if (!found.ok) pr = { error: errorLine(found.error) };
+  else if (found.value !== null) {
+    const open = found.value;
+    const inline = read("PR 行内意见", "the PR inline comments", () => deps.prReviewComments(open.id));
+    pr = inline.ok ? { comments: open.comments, reviews: open.reviews, inline: inline.value } : { error: errorLine(inline.error) };
+  }
+  const refs = referencedIssues(issueRead.ok ? issueRead.value.body : "", issueId).map((n) => {
+    const ref = read(`引用票#${n}`, `the referenced ticket #${n}`, () => deps.issue(n));
+    const refComments = read(`引用票#${n}的评论`, `the referenced ticket #${n}'s comments`, () => deps.issueComments(n));
+    return ref.ok
+      ? { id: n, issue: ref.value, comments: refComments.ok ? refComments.value : { error: errorLine(refComments.error) } }
+      : { id: n, error: errorLine(ref.error) };
+  });
+  return reviewContext({ issue, comments, pr, refs }, { trusted: opts.trusted, markLogins, decidedMark: opts.decidedMark });
 };

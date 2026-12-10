@@ -133,7 +133,7 @@ import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
-import { referencedIssues, reviewContext, type ReviewContextInput } from "./review-context.ts";
+import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
 import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
@@ -1920,46 +1920,30 @@ async function postDecided(issueId: string, stdout: string) {
 
 /**
  * review / re-review 会话注入的票上下文（#268 之三）：以宿主机身份读本票、评论、PR 意见和验收标准里引用的票，
- * 拼成 {{TICKET_CONTEXT}} 的 Markdown，会话不再自己调 forge 读。每个 forge 调用都包 attempt，失败写成
- * 「读取失败」小节，不抛错——读不全最多让评审少点信息，不该让会话起不来。评论的过滤在 review-context.ts
- * （isTrustedAuthor + 代拍板标记，ADR 0006 / #189）。
+ * 拼成 {{TICKET_CONTEXT}} 的 Markdown，会话不再自己调 forge 读。读取和失败的出口都在 review-context.ts 的
+ * gatherTicketContext（每次读取单独 try/catch，失败一行终端警告加一条 errors.log，本票正文失败立刻重试一次，
+ * #675），这里只组装依赖。评论的过滤在 review-context.ts（isTrustedAuthor + 代拍板标记，ADR 0006 / #189）。
  * The ticket context injected into review / re-review sessions (#268 part 3): reads this ticket, its comments, PR
  * feedback and the tickets referenced by the acceptance criteria as the host identity, and assembles the
- * {{TICKET_CONTEXT}} Markdown — sessions no longer read the forge themselves. Every forge call is wrapped in attempt;
- * failures become "read failed" sections and never throw — an incomplete context at most costs the review some info,
- * it must not stop the session from starting. Comment filtering lives in review-context.ts (isTrustedAuthor plus the
- * decision marker, ADR 0006 / #189).
+ * {{TICKET_CONTEXT}} Markdown — sessions no longer read the forge themselves. The reads and the failure sinks live in
+ * review-context.ts's gatherTicketContext (each read in its own try/catch; a failure costs one terminal warning line
+ * plus one errors.log entry, and a failed read of this ticket's body is retried once right away, #675); this only wires
+ * up the dependencies. Comment filtering lives in review-context.ts (isTrustedAuthor plus the decision marker,
+ * ADR 0006 / #189).
  */
 function ticketContext(issueId: string): string {
-  const issue = attempt(() => forge.issue(issueId));
-  const comments = attempt(() => forge.issueComments(issueId));
-  // viewerLogin 读不到就只认 agent 身份的代拍板评论（写法照 decidedBodies）。 / Without viewerLogin only the agent's decision comments count (as with decidedBodies).
-  const viewer = attempt(() => forge.viewerLogin());
-  const markLogins = [...(viewer.ok ? [viewer.value] : []), ...agentLogins];
-  // 第 0 轮通常还没有 PR（PR 在落地时才建），写「无」不算错误。 / Round 0 usually has no PR yet (it's created at landing); "none" is not an error.
-  const found = attempt(() => prFor(issueId));
-  let pr: ReviewContextInput["pr"] = null;
-  if (!found.ok) pr = { error: found.out };
-  else if (found.value !== null) {
-    const open = found.value;
-    const inline = attempt(() => forge.prReviewComments(open.id));
-    pr = inline.ok ? { comments: open.comments, reviews: open.reviews, inline: inline.value } : { error: inline.out };
-  }
-  const refs = referencedIssues(issue.ok ? issue.value.body : "", issueId).map((n) => {
-    const ref = attempt(() => forge.issue(n));
-    const refComments = attempt(() => forge.issueComments(n));
-    return ref.ok
-      ? { id: n, issue: ref.value, comments: refComments.ok ? refComments.value : { error: refComments.out } }
-      : { id: n, error: ref.out };
-  });
-  return reviewContext(
+  return gatherTicketContext(
+    issueId,
     {
-      issue: issue.ok ? issue.value : { error: issue.out },
-      comments: comments.ok ? comments.value : { error: comments.out },
-      pr,
-      refs,
+      issue: (id) => forge.issue(id),
+      issueComments: (id) => forge.issueComments(id),
+      viewerLogin: () => forge.viewerLogin(),
+      prFor,
+      prReviewComments: (prId) => forge.prReviewComments(prId),
+      warn: console.warn,
+      logError: (what, e) => logErrorDetail(ERROR_LOG, what, e, appendFileSync),
     },
-    { trusted: isTrustedAuthor, markLogins, decidedMark: DECIDED_MARK },
+    { trusted: isTrustedAuthor, agentLogins, decidedMark: DECIDED_MARK },
   );
 }
 

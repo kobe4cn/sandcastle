@@ -1,7 +1,9 @@
 // review / re-review 会话注入的票上下文（#268 之三）：拼 Markdown 的纯函数和验收标准里引用票的解析。
-import { describe, expect, it } from "vitest";
-import { referencedIssues, reviewContext, type ReviewContextInput } from "../src/review-context.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { gatherTicketContext, referencedIssues, reviewContext, type ReviewContextInput, type TicketContextDeps } from "../src/review-context.ts";
 import type { ForgeComment, ForgeReviewComment } from "../src/forge.ts";
+import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
+import { setTermLanguage } from "../src/term.ts";
 import type { Author } from "../src/trust.ts";
 
 const user = (login: string, bot = false): Author => ({ login, bot });
@@ -171,5 +173,180 @@ describe("referencedIssues", () => {
   it("没有验收标准或没有引用时返回空数组", () => {
     expect(referencedIssues("## What to build\n#12", "7")).toEqual([]);
     expect(referencedIssues("## Acceptance criteria\n- [ ] 做事", "7")).toEqual([]);
+  });
+});
+
+/** gatherTicketContext 的假依赖：默认全部读成功、没有 PR，warn / logError 收集进数组好断言。 / Fake deps for gatherTicketContext: every read succeeds by default with no PR; warn / logError collect into arrays for assertions. */
+const ctxDeps = (over: Partial<TicketContextDeps> = {}): TicketContextDeps => ({
+  issue: (id) => ({ title: `票 ${id}`, body: "## What to build\n做事。" }),
+  issueComments: () => [],
+  viewerLogin: () => "host",
+  prFor: () => null,
+  prReviewComments: () => [],
+  warn: () => {},
+  logError: () => {},
+  ...over,
+});
+
+const ctxOpts = { trusted: () => true, agentLogins: [] as string[], decidedMark: DECIDED };
+
+describe("gatherTicketContext（#675）", () => {
+  it("本票正文第一次读失败、重试成功：上下文正常、不出现「读取失败」，警告和日志各记一次（回归测试）", () => {
+    const warns: string[] = [];
+    const logs: [string, unknown][] = [];
+    let n = 0;
+    const out = gatherTicketContext(
+      "7",
+      ctxDeps({
+        issue: (id) => {
+          if (id !== "7") return { title: `票 ${id}`, body: "正文" };
+          if (++n === 1) throw Object.assign(new Error("x"), { stderr: "read: connection reset by peer" });
+          return { title: "标题", body: "## What to build\n做事。" };
+        },
+        warn: (l) => warns.push(l),
+        logError: (what, e) => logs.push([what, e]),
+      }),
+      ctxOpts,
+    );
+    expect(n).toBe(2);
+    expect(out).toContain("标题");
+    expect(out).not.toContain("读取失败");
+    expect(warns).toEqual(["  ⚠ #7 票上下文读取票正文失败：read: connection reset by peer"]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]![0]).toBe("#7 ticket context 票正文");
+  });
+
+  it("本票正文两次都读失败：票的小节写「读取失败」，issue 共调 2 次、每次失败各记一次警告和日志", () => {
+    const warns: string[] = [];
+    const logs: [string, unknown][] = [];
+    let n = 0;
+    const out = gatherTicketContext(
+      "7",
+      ctxDeps({
+        issue: () => {
+          n++;
+          throw Object.assign(new Error("x"), { stderr: "gh: not found" });
+        },
+        warn: (l) => warns.push(l),
+        logError: (what, e) => logs.push([what, e]),
+      }),
+      ctxOpts,
+    );
+    expect(n).toBe(2);
+    expect(out).toMatch(/### 票\s+读取失败：gh: not found/);
+    expect(warns).toHaveLength(2);
+    expect(logs).toHaveLength(2);
+  });
+
+  it("评论读失败只警告加记日志、不重试，小节写「读取失败」不写「无」", () => {
+    const warns: string[] = [];
+    const logs: [string, unknown][] = [];
+    let n = 0;
+    const out = gatherTicketContext(
+      "7",
+      ctxDeps({
+        issueComments: () => {
+          n++;
+          throw Object.assign(new Error("x"), { stderr: "HTTP 502" });
+        },
+        warn: (l) => warns.push(l),
+        logError: (what, e) => logs.push([what, e]),
+      }),
+      ctxOpts,
+    );
+    expect(n).toBe(1);
+    expect(out).toMatch(/### 评论\s+读取失败：HTTP 502/);
+    expect(out).not.toMatch(/### 评论\s+无/);
+    expect(warns).toEqual(["  ⚠ #7 票上下文读取评论失败：HTTP 502"]);
+    expect(logs).toHaveLength(1);
+  });
+
+  it("引用票读失败只警告加记日志、不重试，该票写「读取失败」", () => {
+    const warns: string[] = [];
+    const logs: [string, unknown][] = [];
+    const read: string[] = [];
+    const out = gatherTicketContext(
+      "7",
+      ctxDeps({
+        issue: (id) => {
+          if (id === "99") {
+            read.push(id);
+            throw Object.assign(new Error("x"), { stderr: "HTTP 404" });
+          }
+          return { title: "标题", body: "## Acceptance criteria\n- [ ] 开新票 #99\n" };
+        },
+        warn: (l) => warns.push(l),
+        logError: (what, e) => logs.push([what, e]),
+      }),
+      ctxOpts,
+    );
+    expect(read).toEqual(["99"]);
+    expect(out).toMatch(/#### #99\s+读取失败：HTTP 404/);
+    expect(warns).toEqual(["  ⚠ #7 票上下文读取引用票#99失败：HTTP 404"]);
+    expect(logs).toHaveLength(1);
+  });
+
+  it("viewerLogin 读失败照样警告，降级成只认 agent 身份的代拍板评论", () => {
+    const warns: string[] = [];
+    const out = gatherTicketContext(
+      "7",
+      ctxDeps({
+        issueComments: () => [comment("app[bot]", `${DECIDED}选了 A`)],
+        viewerLogin: () => {
+          throw Object.assign(new Error("x"), { stderr: "gh auth status 1" });
+        },
+        warn: (l) => warns.push(l),
+      }),
+      { trusted: () => false, agentLogins: ["app[bot]"], decidedMark: DECIDED },
+    );
+    expect(out).toContain("选了 A");
+    expect(warns).toEqual(["  ⚠ #7 票上下文读取当前登录名失败：gh auth status 1"]);
+  });
+});
+
+describe("gatherTicketContext 的脱敏（#675）", () => {
+  beforeEach(() => {
+    resetSecretsForTest();
+    registerSecret("sk-test-FAKE-0123456789");
+  });
+  afterEach(resetSecretsForTest);
+
+  it("警告里不含已登记的敏感值，替换成 ***", () => {
+    const warns: string[] = [];
+    gatherTicketContext(
+      "7",
+      ctxDeps({
+        issueComments: () => {
+          throw Object.assign(new Error("x"), { stderr: "gh: sk-test-FAKE-0123456789 denied" });
+        },
+        warn: (l) => warns.push(l),
+      }),
+      ctxOpts,
+    );
+    expect(warns.join("\n")).not.toContain("sk-test-FAKE-0123456789");
+    expect(warns.join("\n")).toContain("***");
+  });
+});
+
+describe("gatherTicketContext 英文文案", () => {
+  afterEach(() => setTermLanguage("zh", {}));
+
+  it("读取失败的警告用英文", () => {
+    setTermLanguage("en", {});
+    const warns: string[] = [];
+    let n = 0;
+    gatherTicketContext(
+      "7",
+      ctxDeps({
+        issue: () => {
+          if (++n === 1) throw Object.assign(new Error("x"), { stderr: "read: connection reset by peer" });
+          return { title: "title", body: "## What to build\nwork." };
+        },
+        warn: (l) => warns.push(l),
+      }),
+      ctxOpts,
+    );
+    expect(n).toBe(2);
+    expect(warns).toEqual(["  ⚠ #7: ticket context: failed to read the ticket body: read: connection reset by peer"]);
   });
 });
