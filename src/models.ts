@@ -629,19 +629,52 @@ function parseLimitEntry(value: unknown): LimitEntry | null {
 }
 
 /**
- * 原子写整份限额表（先写带 pid 的临时文件再 rename，#634：CLI 和控制进程同时清 / 记也不互相顶掉对方的临时文件）；写失败只警告。
- * Atomically write the whole limits table (a pid-suffixed temp file first, then rename, #634: the CLI clearing and the control process recording at once never clobber each other's temp files); a failed write only warns.
+ * 原子写整份限额表（先写带 pid 的临时文件再 rename，#634：CLI 和控制进程同时清 / 记也不互相顶掉对方的临时文件）；写失败警告并返回 false。
+ * Atomically write the whole limits table (a pid-suffixed temp file first, then rename, #634: the CLI clearing and the control process recording at once never clobber each other's temp files); a failed write warns and returns false.
  */
-function writeLimits(root: string, all: Map<string, LimitEntry>): void {
+function writeLimits(root: string, all: Map<string, LimitEntry>): boolean {
   const file = join(root, LIMITS_FILE);
   try {
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.tmp-${process.pid}`;
     writeFileSync(tmp, `${JSON.stringify(Object.fromEntries(all))}\n`);
     renameSync(tmp, file);
+    return true;
   } catch (e) {
     console.warn(t(`  ⚠ 限额恢复时间没写进 ${LIMITS_FILE}：${errorText(e)}`, `  ⚠ Couldn't write limit reset times to ${LIMITS_FILE}: ${errorText(e)}`));
+    return false;
   }
+}
+
+/**
+ * 没写进文件的限额记录（#634 打回）：文件写不进去（目录只读、磁盘满……）时，只靠重读文件的话下一轮又会选中刚撞
+ * 限额的档案，反复开会话、反复撞限额，死循环。这里兜底记住本进程写失败的条目；写成功时删掉同名条目，文件仍是唯一真相源。
+ * Limit records that never made it into the file (#634 review): when the file can't be written (read-only dir, full
+ * disk…), rereading the file alone would pick the just-limited profile again next round — reopening sessions and
+ * hitting the limit forever. This keeps the entries this process failed to write; a successful write removes the
+ * same-named entry, so the file stays the only source of truth.
+ */
+const unsavedLimits = new Map<string, LimitEntry>();
+
+/**
+ * 重读文件后并入 unsavedLimits（#634 打回）：同名取较晚的 until，过期的丢掉。写得进文件时这张表是空的，
+ * 结果就是文件本身，CLI 的清除照样生效；写不进去时本进程仍跳过刚撞限额的档案，不死循环。
+ * Reread the file and merge in unsavedLimits (#634 review): for the same name take the later until, drop expired ones.
+ * When the file is writable the table is empty and the result is just the file, so CLI clears still work; when it
+ * isn't, this process still skips the just-limited profile instead of looping forever.
+ */
+function effectiveLimits(): Map<string, LimitEntry> {
+  const all = readLimits();
+  const now = Date.now();
+  for (const [name, entry] of unsavedLimits) {
+    if (entry.until <= now) {
+      unsavedLimits.delete(name);
+      continue;
+    }
+    const cur = all.get(name);
+    if (cur === undefined || cur.until < entry.until) all.set(name, entry);
+  }
+  return all;
 }
 
 /**
@@ -654,7 +687,9 @@ function writeLimits(root: string, all: Map<string, LimitEntry>): void {
 function saveLimits(name: string, entry: LimitEntry): void {
   const all = readLimits();
   all.set(name, entry);
-  writeLimits(process.cwd(), all);
+  // 写失败记进 unsavedLimits，本进程照样跳过它（#634 打回）。 / A failed write goes into unsavedLimits so this process still skips it (#634 review).
+  if (writeLimits(process.cwd(), all)) unsavedLimits.delete(name);
+  else unsavedLimits.set(name, entry);
 }
 
 /**
@@ -686,7 +721,8 @@ export function clearLimits(name?: string, root = process.cwd()): string[] {
  */
 export function phaseLimitedUntil(phase: Phase): number {
   if (!config) throw new Error(t("先调用 reloadModels()", "call reloadModels() first"));
-  const blocked = readLimits();
+  // 并入没写进文件的记录（#634 打回），见 effectiveLimits。 / Merge in records that never reached the file (#634 review); see effectiveLimits.
+  const blocked = effectiveLimits();
   const now = Date.now();
   return Math.min(...config.phases[phase].map((n) => blocked.get(n)?.until ?? now));
 }
@@ -795,9 +831,9 @@ export async function runWithProfile<T extends AgentRun>(
 ): Promise<{ run: T; profile: Profile }> {
   if (!config) throw new Error(t("先调用 reloadModels()", "call reloadModels() first"));
   for (;;) {
-    // 每次选档案前从文件重读（#634）：CLI 清掉的记录不用重启就生效。
-    // Reread from the file before every profile pick (#634): records cleared by the CLI take effect without a restart.
-    const blocked = readLimits();
+    // 每次选档案前从文件重读（#634）：CLI 清掉的记录不用重启就生效；再并入没写进文件的记录，写失败时不死循环（见 effectiveLimits）。
+    // Reread from the file before every profile pick (#634): records cleared by the CLI take effect without a restart; then merge in records that never reached the file so a failed write can't loop forever (see effectiveLimits).
+    const blocked = effectiveLimits();
     const now = Date.now();
     const names = config.phases[phase];
     const name = names.find((n) => (blocked.get(n)?.until ?? 0) <= now);
