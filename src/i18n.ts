@@ -422,6 +422,8 @@ const zh = {
   notifyActionAllowProtected: (label: string) => `有写权限的人看过后给票打 \`${label}\`，或直接合并 PR。`,
   /** 「需要你做」段：门槛 / 复审 / 浏览器验收没过时逐行列失败项（#669）。 / The "what you need to do" section: the failed items listed one per line when the gate / re-review / browser check failed (#669). */
   notifyActionFailures: (items: string[]) => `没过的项：\n${items.map((i) => `- ${i}`).join("\n")}`,
+  /** 「需要你做」段：门槛失败时具体没过的那一项（#692，gateFailedItems）：step 是 pnpm 打出来的门槛命令文本，line 是失败输出的首行、拿不到时不带。 / The "what you need to do" section: the concrete failed gate item (#692, gateFailedItems); step is the gate command pnpm echoed, line the first failure-output line, omitted when unavailable. */
+  notifyActionGateItem: (step: string, line?: string) => (line === undefined ? `门槛 \`${step}\`` : `门槛 \`${step}\`：${line}`),
   /** 「需要你做」段：merge-flow 内出口的通用收尾（#669）。 / The "what you need to do" section: the generic closing line for merge-flow exits (#669). */
   notifyActionRerun: "需要人合并或处理后重跑。",
   /** 「需要你做」段的通用重来办法（#670，stuck-action.ts）：三种 stuck 出口最后都带这一行。 / The "what you need to do" section's generic rerun note (#670, stuck-action.ts): all three stuck kinds end with this line. */
@@ -763,6 +765,7 @@ const en: Messages = {
   notifyActionNoDiff: "This ticket's diff is unreadable, so the touched protected files can't be listed.",
   notifyActionAllowProtected: (label) => `Someone with write access reviews, then adds \`${label}\` to the ticket — or just merges the PR.`,
   notifyActionFailures: (items) => `What failed:\n${items.map((i) => `- ${i}`).join("\n")}`,
+  notifyActionGateItem: (step, line) => (line === undefined ? `Gate step \`${step}\`` : `Gate step \`${step}\`: ${line}`),
   notifyActionRerun: "A human needs to merge it, or fix it and rerun.",
   notifyActionUnstuck: (stuckLabel) => `Remove \`${stuckLabel}\`; the next scheduling pass picks it up again.`,
   notifyActionDecide: () => "See the decision question the implementer left on the ticket and reply in a comment.",

@@ -2,7 +2,7 @@
 // PR 链接从票链接改写（GitHub / GitLab / 没有 url），受保护、失败项、通用重跑三种 action 的拼装。
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { failuresAction, prLink, protectedAction, rerunAction } from "../src/leave-action.ts";
+import { failuresAction, gateFailedItems, prLink, protectedAction, rerunAction } from "../src/leave-action.ts";
 
 describe("prLink：从票链接改写出 PR 链接", () => {
   it("GitHub：/issues/<票号> 换成 /pull/<pr>", () => {
@@ -48,6 +48,42 @@ describe("failuresAction：门槛 / 复审 / 浏览器验收没过的「需要�
   });
 });
 
+describe("gateFailedItems：从门槛 stdout 认出具体失败的门槛项", () => {
+  it("最后一行 $ 命令是失败的那一步，其后第一行含 FAIL / error / Error 的行是失败输出首行（跳过空行）", () => {
+    const zh = messages("zh");
+    const stdout = "> x\n$ tsc --noEmit\n$ vitest run\n RUN v3\n\n FAIL  test/a.test.ts > 某用例\nAssertionError: expected 1 to be 2\n";
+    const items = gateFailedItems(stdout, zh);
+    expect(items).toEqual([zh.notifyActionGateItem("vitest run", "FAIL  test/a.test.ts > 某用例")]);
+    // 拼进「需要你做」段的全文（门槛失败出口的形态）。 / Assembled into the "what you need to do" section (the gate-failure exit's shape).
+    expect(failuresAction(items, "https://github.com/o/r/pull/45", zh)).toBe(
+      ["没过的项：\n- 门槛 `vitest run`：FAIL  test/a.test.ts > 某用例", "PR：https://github.com/o/r/pull/45"].join("\n"),
+    );
+  });
+  it("没有 $ 行（空输出、不是 pnpm 的输出）返回空数组；调用方退回通用文案后与现有输出逐字相同", () => {
+    const zh = messages("zh");
+    expect(gateFailedItems("", zh)).toEqual([]);
+    expect(gateFailedItems("error TS2322: 类型不符\nfailed\n", zh)).toEqual([]);
+    expect(failuresAction([zh.reasonGate], "https://github.com/o/r/pull/45", zh)).toBe(
+      "没过的项：\n- typecheck 或完整测试没通过（见 PR 正文的 Gate）。\nPR：https://github.com/o/r/pull/45",
+    );
+  });
+  it("只有 $ 行、其后没有含 FAIL / error / Error 的行时只带 step 不带 line（行尾 CR 由 trim 去掉）", () => {
+    const zh = messages("zh");
+    expect(gateFailedItems("$ tsc --noEmit\r\nplain line\r\n", zh)).toEqual([zh.notifyActionGateItem("tsc --noEmit")]);
+  });
+  it("$ 后面没有命令文本时认不出是哪一步，按拿不到明细返回空数组", () => {
+    const zh = messages("zh");
+    expect(gateFailedItems("$ \nerror here\n", zh)).toEqual([]);
+  });
+  it("step 和 line 各按码点截到 200 字（代理对不劈开）", () => {
+    const zh = messages("zh");
+    const clip = (s: string) => [...s].slice(0, 200).join("");
+    const step = "v".repeat(199) + "🚚" + "x".repeat(50);
+    const line = "FAIL " + "🚚".repeat(120);
+    expect(gateFailedItems(`$ ${step}\n${line}\n`, zh)).toEqual([zh.notifyActionGateItem(clip(step), clip(line))]);
+  });
+});
+
 describe("rerunAction：merge-flow 内出口的通用「需要你做」段", () => {
   it("reason 原文加 PR 链接加「需要人合并或处理后重跑」", () => {
     const zh = messages("zh");
@@ -59,6 +95,13 @@ describe("rerunAction：merge-flow 内出口的通用「需要你做」段", () 
 });
 
 describe("英文文案", () => {
+  it("en 一版：gateFailedItems 带失败首行、只认出 step 时不带", () => {
+    const en = messages("en");
+    expect(gateFailedItems("$ tsc --noEmit\nsrc/a.ts:1:1 - error TS2322: x\n", en)).toEqual([
+      "Gate step `tsc --noEmit`: src/a.ts:1:1 - error TS2322: x",
+    ]);
+    expect(gateFailedItems("$ vitest run\n", en)).toEqual(["Gate step `vitest run`"]);
+  });
   it("en 一版：受保护列文件加放行办法、失败项逐行、重跑带 reason 原文", () => {
     const en = messages("en");
     expect(protectedAction(["src/trust.ts"], "PR #7", "sandcastle:allow-protected", en)).toBe(
