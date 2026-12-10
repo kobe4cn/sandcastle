@@ -91,7 +91,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
+  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
   type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
@@ -5436,10 +5436,14 @@ for (let pass = 1; ; pass++) {
       idlePolls = 0;
       everStarted = true;
     } else if (r.prepLimitedUntil !== undefined) {
-      // 没票在做、prep 在等限额：等到重置再来，不算空转。 / Nothing running and prep is waiting on a limit: wait for the reset, not counted as idle.
+      // 没票在做、prep 在等限额：等到重置再来，不算空转。recheck 每轮（≤60 秒）重读 limits.json（#634）：
+      // CLI 清掉记录后不用重启就续跑。reloadModels 在主循环开头调过，phaseLimitedUntil 拿得到配置。
+      // Nothing running and prep is waiting on a limit: wait for the reset, not counted as idle. The recheck rereads
+      // limits.json every round (≤60 s, #634): after the CLI clears the record it resumes without a restart.
+      // reloadModels ran at the top of the main loop, so phaseLimitedUntil has its config.
       const until = new Date(r.prepLimitedUntil).toLocaleString();
       console.log(t(`没有票在做，等 prep 的用量限额到 ${until} 重置`, `Nothing running; waiting for prep's usage limit to reset at ${until}`));
-      await sleepUntil(r.prepLimitedUntil);
+      await sleepUntil(r.prepLimitedUntil, () => phaseLimitedUntil("prep"));
       continue;
     } else {
       // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的票还会自己往下走，
