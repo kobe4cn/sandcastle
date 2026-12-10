@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 留 PR 给人时的通知带「需要你做」段（#669，通知之二）：受保护路径挡合并列命中的文件、PR 链接和放行办法（有写权限的人看过后给票打 `sandcastle:allow-protected`，或直接合并 PR）；门槛 / fix 后复审 / 浏览器验收没过逐行列失败项；检查失败、human-merge、main-broken hold、autoMerge 关这些 merge-flow 内的出口用 reason 原文加 PR 链接和「需要人合并或处理后重跑」（`src/leave-action.ts` 的 `protectedAction` / `failuresAction` / `rerunAction`，PR 链接由 `prLink` 从票链接改写）；其余留 PR 出口的通知逐字不变。
+
 - 评审会话的票上下文读取失败不再无声无息（#675）：此前 `ticketContext` 里 forge 调用失败只把提示词渲染成「读取失败」，宿主机不留任何记录（#654 评审撞过一次偶发 connection reset）。读取逻辑挪进 `src/review-context.ts` 的 `gatherTicketContext`，每次读取单独 try/catch，失败写一行终端警告（`errorLine` 脱敏）并记进 `.sandcastle/logs/errors.log`；本票正文读取失败立刻同步重试一次，第二次成功照常出上下文、只留第一次的警告和日志；评论、PR、引用票读失败只警告加记日志，注入内容与原来相同。起因（gh 偶发 connection reset、`attempt` 吞错无日志）写进了 #675 的 PR（closes #675）
 
 - 通知支持可选的「需要你做」段（#668）：`Notification` 加可选字段 `action`（`src/notify.ts`），有值时 webhook 消息的 `text` 变成首行 + 换行 + 「需要你做：」+ 多行内容——该段转义 mrkdwn 的 `<` `>` `&`、按码点超过 1500 字截断并注明，payload 另带同名字段 `action`（脱敏后的原文，不转义、不截断，给自建接收端）；新字段与 reason 一样先过脱敏（`src/redact.ts` 的 `redactingNotifier`），不带 action 的通知 text 逐字不变。本票只加管道，调用方填 action 由后续票接入（closes #668）
