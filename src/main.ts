@@ -108,7 +108,7 @@ import {
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
-import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage } from "./lease.ts";
+import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
 import { cacheKey, configFingerprint, hostArch, imageId, installError, installLine, lockfileHash, recordEnv, type EnvRecord } from "./env-fingerprint.ts";
@@ -150,7 +150,7 @@ import { phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
-import { createTenants, dropTenants, ensureServices, execStdin, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
+import { createTenants, dropTenants, ensureServices, execStdin, foreignServiceContainers, foreignServiceError, hasDeclaredServices, listServiceContainers, podmanRun, repoHash6, staleServiceContainers, type RunningServices, type Tenant } from "./sandbox/services.ts";
 import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem, type DiskResult } from "./preflight.ts";
 import { manual } from "./onboard.ts";
@@ -5061,7 +5061,8 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 // 服务容器并删掉。旧容器还挂在同一张项目网络上、用同样的 postgres / redis 别名，不删的话新沙箱按别名可能解析到旧
 // 容器，新租户认证失败（#330 真实容器验证时发现）。没声明服务也要做：配置里已经去掉的服务对应的旧容器还挂在网络上。
 // 拿到锁就没有别的活属主（acquireRunLock 的规则），leaseValid 按 false 传；owner 在别的主机上的没法判断死活，明确
-// 报错退出，不和它共用项目网络（维护者评论）；podman ps 失败只警告继续（上面的 podmanProblem 已挡过完全不可用）。
+// 报错退出，不和它共用项目网络（维护者评论；#628：两边都有 machineId 时先比它，本机改了主机名也照常回收）；
+// podman ps 失败只警告继续（上面的 podmanProblem 已挡过完全不可用）。
 // Stale service-container recovery (S07d, #317, ADR 0011): after the run lock and before ensureServices starts new
 // containers, identify this repo's leftover service containers by label and remove them. The old ones stay on the same
 // project network under the same postgres / redis aliases, and without this a new sandbox can resolve an alias onto an
@@ -5069,7 +5070,8 @@ recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
 // no declared services: containers of services since dropped from the config still hang on the network. Holding the
 // lock means no other live owner (acquireRunLock's rule), so leaseValid passes as false; an owner on another host can't
 // be checked for life, so the run aborts with an explicit error instead of sharing the project network with it
-// (maintainer comment); a failed podman ps only warns and continues (podmanProblem above already caught full unavailability).
+// (maintainer comment; #628: with a machineId on both sides that's compared first, so a hostname change on this
+// machine still recovers as usual); a failed podman ps only warns and continues (podmanProblem above already caught full unavailability).
 if (!project.customSandbox) {
   const listed = listServiceContainers(trySh, process.cwd());
   if (listed === null) {
@@ -5082,13 +5084,9 @@ if (!project.customSandbox) {
       // 拿到运行锁就说明本仓库没有别的活属主，别的 owner 一律算遗留。 / Holding the run lock means no other live owner in this repo; every other owner counts as stale.
       leaseValid: false,
     });
-    // owner 的 host 不是本机：删不得也不能共用网络（那张网上的 postgres / redis 别名会指到它）。 / The owner's host isn't this one: it can't be removed and the network can't be shared (the postgres / redis aliases on it would point at it).
-    const foreign = stale.filter((c) => (c.labels["sandpipe.owner"] ?? "").split("@")[1] !== hostname());
-    if (foreign.length > 0)
-      throw new Error(t(
-        `本仓库的服务容器 ${foreign.map((c) => c.name).join("、")} 的属主在别的主机上，这里删不掉、也不能和它共用项目网络；确认那台机器没有在跑 sandpipe 后手动 podman rm -f 再重试`,
-        `This repo's service containers ${foreign.map((c) => c.name).join(", ")} belong to another host: they can't be removed here and the project network can't be shared with them — after making sure no sandpipe runs on that machine, remove them with podman rm -f by hand and retry`,
-      ));
+    // 属主在别的主机上（#628）：两边都有 machineId 时先比 machine（本机改了主机名也算同机），缺了才比 owner 里的 host。删不得也不能共用网络（那张网上的 postgres / redis 别名会指到它）。 / The owner is on another host (#628): with a machineId on both sides machine decides (a hostname change on this machine still counts as this machine), and only when it's missing does the host inside owner. It can't be removed and the network can't be shared (the postgres / redis aliases on it would point at it).
+    const foreign = foreignServiceContainers(stale, { host: hostname(), machine: machineId() });
+    if (foreign.length > 0) throw new Error(foreignServiceError(foreign, hostname()));
     for (const c of stale) await podmanRun(["rm", "-f", "-v", c.name]);
     if (stale.length > 0)
       console.log(t(

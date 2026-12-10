@@ -81,7 +81,7 @@ _Avoid_: 包缓存、node_modules 缓存、制品库（artifact registry）
 _Avoid_: 运行锁记录、心跳锁
 
 **测试服务**:
-`isolation.services` 声明的共享服务容器（postgres / redis 各一），给每张票的租户提供独立数据。容器名 `sandpipe-svc-<仓库哈希>-<服务>-<pid>`，按 `sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`pid@host`）、`sandpipe.service` 三个 label 归属；属主进程正常退出时删除，异常退出后由下次启动（`ensureServices` 之前）和 `sandpipe gc` 按 label 回收——「已过 `sandpipe.expires`」或「owner 不是当前进程且本仓库无有效租约」算遗留，owner 在别的主机上的报错退出、不共用项目网络（`src/sandbox/services.ts`，S07b / S07d、ADR 0011）。`mode: "perTicket"`（S07e、#318）改为一票一个容器：名字 `sandpipe-svc-<仓库哈希>-<服务>-<租户名>`，label 在共享三个之外加 `sandpipe.issue` / `sandpipe.tenant` / `sandpipe.expires`，沙箱按容器名访问，交付结束整个 `podman rm -f`，异常退出后按 expires 由下次启动和 gc 回收。
+`isolation.services` 声明的共享服务容器（postgres / redis 各一），给每张票的租户提供独立数据。容器名 `sandpipe-svc-<仓库哈希>-<服务>-<pid>`，按 `sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`pid@host`）、`sandpipe.service`、`sandpipe.machine`（`machineId()` 的稳定机器标识，取不到不打，#628）四个 label 归属；属主进程正常退出时删除，异常退出后由下次启动（`ensureServices` 之前）和 `sandpipe gc` 按 label 回收——「已过 `sandpipe.expires`」或「owner 不是当前进程且本仓库无有效租约」算遗留，owner 在别的主机上的报错退出、不共用项目网络：容器和本机都带 `sandpipe.machine` 时只比它（hostname 变了也算同机、照常回收，#628），缺一边才退回比 owner 的 host（`src/sandbox/services.ts`，S07b / S07d、ADR 0011）。`mode: "perTicket"`（S07e、#318）改为一票一个容器：名字 `sandpipe-svc-<仓库哈希>-<服务>-<租户名>`，label 在共享四个之外加 `sandpipe.issue` / `sandpipe.tenant` / `sandpipe.expires`，沙箱按容器名访问，交付结束整个 `podman rm -f`，异常退出后按 expires 由下次启动和 gc 回收。
 _Avoid_: 测试数据库、依赖服务、docker services
 
 **租户**:

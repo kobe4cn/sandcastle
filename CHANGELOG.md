@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- macOS 主机名变化后遗留服务容器不再被误判为「属主在别的主机上」（#628）：服务容器多打一个 `sandpipe.machine` 标签（`src/sandbox/services.ts` 的 `serviceLabels` 加可选 `machine` 参数，`ensureServices` / `createTenants` 传 `machineId()`，取不到不打），启动回收时新纯函数 `foreignServiceContainers` 在容器和本机都带机器标识时只比它（hostname 变了也算同机、照常回收），缺一边才退回比 `sandpipe.owner` 里的 host；此时的报错（新 `foreignServiceError`）列出每个容器的旧 owner 和当前主机名，并说明本机改了主机名、旧进程不在时可以放心 `podman rm -f` 后重试（中英）（closes #628）
+
 ## 1.2.2
 
 - `SANDCASTLE_ONLY` 指定的票被 prep 拆分后，子票自动算进指定范围，不再空转到 maxIdlePolls（#623）：被选票正文 `## Split into` 清单里的子票（孙票递归，深度上限 3、总数上限 100）由 `src/guide.ts` 的 `expandOnly` 展开，`src/main.ts` 每次调度 prep 前后各展开一次（正文经 `forge.issue` 逐张取，查不到按不展开、范围只窄不宽），刚拆出的子票能触发立即再调度；只认清单本身、不认子票自称的 `## Parent`，展开不绕过 `--scope` 过滤和可信检查；退出判定（`onlyStop` 的状态表）里已拆分的被选票用它没再拆分的后代（叶子，自己拆过的中间层子票不算）代替（`onlyTargets`），子票全到人手里就退出，不再被一直 open 的父票当成在等。README、docs/config、docs/team-guide 中英同步写明（closes #623）
