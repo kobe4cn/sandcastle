@@ -400,11 +400,18 @@ const zh = {
 
   // —— 主动通知（webhook，notify.ts） —— / Proactive notifications (webhook, notify.ts)
   /**
-   * webhook 消息的 text：一行给人看，Slack incoming webhook 直接认（飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）。
-   * The webhook message's text: one human-readable line, accepted as-is by a Slack incoming webhook (Lark, WeCom and DingTalk bots need their own formats and are not compatible).
+   * webhook 消息 text 的首行：一行给人看，Slack incoming webhook 直接认（飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）；
+   * 有「需要你做」段时由 notify.ts 在其后另起一段。
+   * The first line of the webhook message's text: one human-readable line, accepted as-is by a Slack incoming webhook (Lark,
+   * WeCom and DingTalk bots need their own formats and are not compatible); with a "what you need to do" section present,
+   * notify.ts appends it on its own lines after this.
    */
   notifyText: (event: NotifyEvent, issue: string | undefined, url: string | undefined, reason: string) =>
     notifyLine(zhEventNames[event], issue, url, reason, "Sandcastle："),
+  /** 「需要你做」段的标签，拼在首行后（#668）。 / The label of the "what you need to do" section, appended after the first line (#668). */
+  notifyActionLabel: "需要你做：",
+  /** 「需要你做」段超过上限截断后的注明（#668）。 / The note appended when the "what you need to do" section is clipped (#668). */
+  notifyActionTruncated: "…（已截断）",
   /** 通知 limited 事件的原因：全部档案撞限额进入等待（#133）。 / The limited event's reason: every profile hit its limit and the run waits (#133). */
   notifyLimited: (phase: string, profiles: readonly string[], until: string) =>
     `阶段 ${phase} 的档案（${profiles.join("、")}）都撞上了用量限额，预计 ${until}（本地时间）恢复后接着跑。`,
@@ -716,10 +723,15 @@ const en: Messages = {
 
   // —— 主动通知（webhook，notify.ts） —— / Proactive notifications (webhook, notify.ts)
   /**
-   * webhook 消息的 text：一行给人看，Slack incoming webhook 直接认（飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）。
-   * The webhook message's text: one human-readable line, accepted as-is by a Slack incoming webhook (Lark, WeCom and DingTalk bots need their own formats and are not compatible).
+   * webhook 消息 text 的首行：一行给人看，Slack incoming webhook 直接认（飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）；
+   * 有「需要你做」段时由 notify.ts 在其后另起一段。
+   * The first line of the webhook message's text: one human-readable line, accepted as-is by a Slack incoming webhook (Lark,
+   * WeCom and DingTalk bots need their own formats and are not compatible); with a "what you need to do" section present,
+   * notify.ts appends it on its own lines after this.
    */
   notifyText: (event, issue, url, reason) => notifyLine(enEventNames[event], issue, url, reason, "Sandcastle: "),
+  notifyActionLabel: "What you need to do:",
+  notifyActionTruncated: "… (truncated)",
   notifyLimited: (phase, profiles, until) =>
     `every profile for phase ${phase} (${profiles.join(", ")}) hit its usage limit; the run resumes around ${until} (local time).`,
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,

@@ -1,10 +1,10 @@
-// 主动通知（可选）：配了 notify 时，票 stuck、留 PR 给人等事件向 webhook POST 一条 JSON（text 给人看，
-// Slack incoming webhook 直接认，飞书等群机器人要各自的格式、不兼容；event / issue / url / reason 给自建接收端）。
+// 主动通知（可选）：配了 notify 时，票 stuck、留 PR 给人等事件向 webhook POST 一条 JSON（text 给人看——首行加可选的
+// 「需要你做」段，Slack incoming webhook 直接认，飞书等群机器人要各自的格式、不兼容；event / issue / url / reason / action 给自建接收端）。
 // webhook URL 是凭据：只从 .sandcastle/.env（值为空时取宿主机同名环境变量）读，不进日志、警告、评论；
 // 发送失败（抛错、5xx、429）等 5 秒重试一次，仍失败才打一行警告（抛错时写明错误类型），从不 reject——通知不影响主流程。
 // Proactive notifications (optional): with notify configured, events like a stuck ticket or a PR left for a human POST one JSON
-// message to a webhook (text is for humans, accepted as-is by a Slack incoming webhook; Lark-style bots need their own formats;
-// event / issue / url / reason are for self-built receivers).
+// message to a webhook (text is for humans — a first line plus an optional "what you need to do" section, accepted as-is by a
+// Slack incoming webhook; Lark-style bots need their own formats; event / issue / url / reason / action are for self-built receivers).
 // The webhook URL is a credential: read only from .sandcastle/.env (falling back to the same-named host environment variable
 // when empty there); it never goes into logs, warnings or comments. A failed send (a throw, 5xx or 429) waits 5 s and
 // retries once; only when the retry also fails does it warn one line (naming the error kind when fetch throws) — and it
@@ -36,6 +36,8 @@ export interface Notification {
   url?: string;
   /** 一句原因。 / One-line reason. */
   reason: string;
+  /** 「需要你做」段：多行内容，有值时拼进 text 并另放同名字段；调用方在后续票接入。 / The "what you need to do" section: multi-line content, appended into text and mirrored as a same-named field when present; callers fill it in later tickets. */
+  action?: string;
 }
 
 /** 发送器；url 为空时是空操作。 / The sender; a no-op when no URL is configured. */
@@ -79,14 +81,41 @@ function failKind(e: unknown, url: string): string {
   return scrub(message).slice(0, 200);
 }
 
+/** 「需要你做」段的上限（按转义前的码点数计，#668 决定：先截断后转义，避免把 &amp; 切成半截）。 / The cap for the "what you need to do" section (in code points before escaping; decided in #668: clip first, escape after, so an &amp; never gets cut in half). */
+const NOTIFY_ACTION_MAX = 1500;
+
+/**
+ * 把「需要你做」段截到上限：按码点（`[...s]`，代理对不劈开），超过时截到上限并追加注明。
+ * Clips the "what you need to do" section to the cap: by code points (`[...s]`, never splitting a surrogate pair),
+ * truncating to the cap and appending the note when over.
+ */
+function clipNotifyAction(action: string, note: string): string {
+  const chars = [...action];
+  return chars.length > NOTIFY_ACTION_MAX ? chars.slice(0, NOTIFY_ACTION_MAX).join("") + note : action;
+}
+
+/**
+ * mrkdwn 转义：先 `&` 再 `<` `>`（顺序不能反，否则 &amp; 里的 & 会被再转一次）；只作用于 text 里的「需要你做」段，
+ * 首行和 payload.reason 不转义（#668 决定：不带 action 的 text 要逐字不变）。
+ * mrkdwn escaping: `&` first, then `<` and `>` (the order matters — otherwise the & in &amp; gets escaped again); it applies
+ * only to the "what you need to do" section inside text, never to the first line or payload.reason (decided in #668: a
+ * text without an action stays byte-for-byte identical).
+ */
+function escapeMrkdwn(s: string): string {
+  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 /**
  * 建发送器：POST 一条 JSON，超时 10 秒；抛错、5xx、429 时等 5 秒重试一次（`retry: false` 关掉——crashed 通知不重试，
  * 总等待仍封顶 10 秒），重试也失败（或 4xx 不重试）只 warn 一行且不带 URL、按最后一次的结果选文案，从不 reject。
+ * text 是首行加可选的「需要你做」段（有 action 时；该段截断、mrkdwn 转义，payload.action 放脱敏后的原文、不转义不截断）。
  * 写法照 version.ts 的 latestVersion（fetcher / sleep 注入，测试不连网、不真睡）。
  * Builds the sender: POSTs one JSON message with a 10-second timeout; a throw, 5xx or 429 waits 5 s and retries once
  * (`retry: false` turns that off — the crashed notification doesn't retry, so its total wait still caps at 10 s); when the
  * retry also fails (or a 4xx isn't retried) it only warns one line without the URL, worded by the last attempt's result,
- * and never rejects. Follows latestVersion in version.ts (injected fetcher / sleep; tests stay offline and don't sleep).
+ * and never rejects. The text is a first line plus an optional "what you need to do" section (when an action is present;
+ * that section is clipped and mrkdwn-escaped, while payload.action carries the redacted original, unescaped and unclipped).
+ * Follows latestVersion in version.ts (injected fetcher / sleep; tests stay offline and don't sleep).
  */
 export function createNotifier(opts: {
   url?: string;
@@ -107,6 +136,13 @@ export function createNotifier(opts: {
     const payload: Record<string, string> = { text: M.notifyText(e.event, e.issue, e.url, e.reason), event: e.event, reason: e.reason };
     if (e.issue) payload.issue = e.issue;
     if (e.url) payload.url = e.url;
+    // 有 action 才拼「需要你做」段（空串不算），payload 与现在完全相同；顺序：先截断、后转义（上限按转义前的码点数）。
+    // The "what you need to do" section is appended only for a non-empty action, so the payload stays exactly as before;
+    // order: clip first, escape after (the cap counts code points before escaping).
+    if (e.action) {
+      payload.text = `${payload.text}\n${M.notifyActionLabel}\n${escapeMrkdwn(clipNotifyAction(e.action, M.notifyActionTruncated))}`;
+      payload.action = e.action;
+    }
     // 单次发送：成功、非 2xx（带状态码）、抛错（带错误）。 / One attempt: ok, non-2xx (with the status), or a throw (with the error).
     const attempt = async (): Promise<{ ok: boolean; status?: number; error?: unknown }> => {
       try {
