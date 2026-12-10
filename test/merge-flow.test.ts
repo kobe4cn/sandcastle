@@ -33,6 +33,8 @@ type Opts = {
   merges?: (true | string)[];
   /** 合并前查 main-broken 票的假实现（main.ts 里是 forge.listOpenIssues），不给就不配 mainBrokenHold。 */
   hold?: MergeFlowDeps["mainBrokenHold"];
+  /** 合并前重读票标签的假实现（main.ts 里是 forge.listOpenIssues([LABEL.humanMerge])），不给就不配 humanMergeHold。 */
+  humanMerge?: MergeFlowDeps["humanMergeHold"];
 };
 
 /** 假依赖：所有调用按顺序记进 events。mergePr 按 merges 队列回放：true 成功，字符串当作 gh 报错抛出。 */
@@ -85,6 +87,7 @@ function fakeDeps(o: Opts = {}) {
     warn: (m) => void warns.push(m),
   };
   if (o.hold) d.mainBrokenHold = o.hold;
+  if (o.humanMerge) d.humanMergeHold = o.humanMerge;
   return { d, events, left, comments, logs, warns };
 }
 
@@ -272,6 +275,56 @@ describe("mergeWhenReady", () => {
     expect(f.logs).toContain("  ◐ #7 查不到开着的 main-broken 票，留 PR #42");
   });
 
+  it("带 human-merge 标签时不合并：留 PR、评论写实际标签名、终端打那行", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ label: "sandcastle:human-merge" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonHumanMerge("sandcastle:human-merge")]);
+    expect(f.left[0]).toContain("需要人合并");
+    expect(f.left[0]).toContain("sandcastle:human-merge");
+    expect(f.logs).toContain("  ◐ #7 票带 sandcastle:human-merge 标签，留 PR #42");
+  });
+
+  it("human-merge 优先于 main-broken：两个都查到时评论写 human-merge 的原因", async () => {
+    const f = fakeDeps({ hold: () => ({ blocker: 31 }), humanMerge: () => ({ label: "sandcastle:human-merge" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.left).toEqual([M.reasonHumanMerge("sandcastle:human-merge")]);
+  });
+
+  it("查不到票标签时 fail-closed：留 PR、评论写明读不到、终端打那行", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ error: "gh: 500" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonHumanMergeUnknown("gh: 500")]);
+    expect(f.logs).toContain("  ◐ #7 读不到票的标签，留 PR #42");
+  });
+
+  it("第一次查没有标签、rebase 补救再查有：合并前每次都重读，中途补上的标签也挡得住", async () => {
+    let calls = 0;
+    const f = fakeDeps({ merges: [CONFLICT], humanMerge: () => (calls++ === 0 ? undefined : { label: "sandcastle:human-merge" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => mergeAfterPush("7", "42", f.d) },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(calls).toBe(2);
+    expect(f.events).toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonHumanMerge("sandcastle:human-merge")]);
+    expect(f.logs).toContain("  ◐ #7 票带 sandcastle:human-merge 标签，留 PR #42");
+  });
+
   it("等检查期间才开出 main-broken 票：rebase 补救回来也被挡，打带 #n 的那行、不写「合并失败」", async () => {
     let calls = 0;
     const f = fakeDeps({ merges: [CONFLICT], hold: () => (calls++ === 0 ? undefined : { blocker: 31 }) });
@@ -428,6 +481,26 @@ describe("mergeAfterPush", () => {
     });
     expect(f.events.filter((e) => e.startsWith("mergePr") || e.startsWith("sleep"))).toEqual([]);
   });
+
+  it("带 human-merge 标签 → 不调 mergePr，返回失败并带 held（终端那行）", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ label: "sandcastle:human-merge" }) });
+    expect(await mergeAfterPush("7", "42", f.d)).toEqual({
+      ok: false,
+      reason: M.reasonHumanMerge("sandcastle:human-merge"),
+      held: { line: "  ◐ #7 票带 sandcastle:human-merge 标签，留 PR #42" },
+    });
+    expect(f.events.filter((e) => e.startsWith("mergePr") || e.startsWith("sleep"))).toEqual([]);
+  });
+
+  it("读不到票标签时 fail-closed，返回失败并带 held", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ error: "gh: 500" }) });
+    expect(await mergeAfterPush("7", "42", f.d)).toEqual({
+      ok: false,
+      reason: M.reasonHumanMergeUnknown("gh: 500"),
+      held: { line: "  ◐ #7 读不到票的标签，留 PR #42" },
+    });
+    expect(f.events.filter((e) => e.startsWith("mergePr") || e.startsWith("sleep"))).toEqual([]);
+  });
 });
 
 describe("外部额度（#392）", () => {
@@ -449,6 +522,18 @@ describe("英文文案", () => {
     expect(f.left).toEqual([en.reasonMainBroken(31)]);
     expect(f.logs).toEqual([`  ⧗ #7 waiting for checks on PR #42 (up to 30 minutes, not holding a slot)`, "  ◐ #7 the fallback full test on main failed; waiting for #31 to be fixed; PR #42 left open"]);
     expect(en.reasonMainBrokenUnknown("x")).not.toMatch(/[一-鿿]/);
+  });
+
+  it("human-merge 挡合并：PR 评论的原因和终端那行都是英文，标签名照写", async () => {
+    setTermLanguage("en", {});
+    const en = messages("en");
+    const f = fakeDeps({ humanMerge: () => ({ label: "sandcastle:human-merge" }) });
+    f.d.M = en;
+    const r = await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d);
+    expect(r).toBe("left");
+    expect(f.left).toEqual([en.reasonHumanMerge("sandcastle:human-merge")]);
+    expect(f.logs).toEqual([`  ⧗ #7 waiting for checks on PR #42 (up to 30 minutes, not holding a slot)`, "  ◐ #7 the ticket carries the sandcastle:human-merge label; PR #42 left open"]);
+    expect(en.reasonHumanMergeUnknown("x")).not.toMatch(/[一-鿿]/);
   });
 
   it("外部额度：检查没跑成和合并限流留给人的原因都是英文（#392）", async () => {

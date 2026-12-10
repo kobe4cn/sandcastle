@@ -70,6 +70,8 @@ reviewer 的结论有三种：`merge`、`revise`、`pr`（规则在 `prompts/rev
 
    以上都满足但合并被仓库的分支保护挡住（GitHub 的报错含 `base branch policy prohibits the merge`、`required status check`、`approving review` / `review is required`、`protected branch`；GitLab 被挡时只回状态码、没有原因文字，认 glab 的 `401 Unauthorized (HTTP 401)`（受保护分支没人能合）和 `405 Method Not Allowed (HTTP 405)`（Draft / pipeline 必须成功 / 需要审批）；`isBranchProtectionError`）时，不走 rebase 补救（rebase 解决不了审批和必需检查，只会白跑一遍门槛），直接留 PR（`sandcastle:pr-open`），评论写明是分支保护挡住的并附报错原文，由人合并或调整分支保护 / `mergeRequires`；rebase 补救里的合并重试碰到这类报错也立刻停（#29）。只看报错文本，不查保护规则（那要 admin 权限）；glab 的 `406 Not Acceptable`（冲突）不算分支保护，照旧走 rebase 补救。合并（直接合并或 rebase 补救里的重试）被 forge 限流挡住（gh 的报错命中 #391 的外部额度特征，#392）时同样不走 rebase——重试也过不了限流——直接留 PR（`sandcastle:pr-open`），评论用外部额度文案（`reasonMergeQuota`）写明不是代码失败、下一步是等限流恢复后 `sandpipe retry` 或人工合并；额度用完仍然不合并（ADR 0002），只换原因文字。
 
+7. 票不带 `labels.humanMerge` 标签（默认 `sandcastle:human-merge`，配置与 doctor 检查见 #640；#641）：等完 PR 检查、直接合并前用平台实时接口重读一次票的标签（`forge.listOpenIssues`，不用排期时缓存的 `issue.labels`——实现或门槛进行到一半才补上的标签也生效，时机和 ADR 0007 的 main-broken 检查同一处、先于它查），rebase 补救 force-push 后、重试合并前再查一次（`mergeAfterPush`）。带标签时门槛、评审、浏览器验收照常跑，全部通过后也不自动合并，留 PR（`sandcastle:pr-open`），评论和终端写「票带 `<实际标签名>` 标签，需要人合并；门槛、评审都已通过。」（`reasonHumanMerge`）；谁打的标签都有效（含 agent 身份），不查打标签的人——它只会让合并更严，冒用也只会多留一个 PR；读不到标签（`listOpenIssues` 报错）也留 PR（fail-closed，`reasonHumanMergeUnknown`）。被它挡下不打 `sandcastle:waiting-main`（不是在等 main 修好）、不会自动恢复，由人决定合并或去掉标签后重跑；事件归 policy（`withMergeEvents` 把 `humanMergeHold` 和 main-broken 的 held 同口径包上，#641）。外部 PR 和 `autoMerge: false` 本来就不自动合并，不查。
+
 ### 合并门槛怎么选测试（2026-11-24）
 
 代码在 `.sandcastle/main.ts` 的 `GATE_SELECT`。改动范围是分支相对它和 `origin/main` 分叉点的 diff。
