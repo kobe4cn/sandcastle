@@ -130,18 +130,32 @@ describe("buildTodo", () => {
     expect(defaults.map((i) => i.issue)).toEqual(["2", "3", "4"]);
   });
 
-  it("pr-open 项按分支 sandcastle/issue-<n> 对上 PR、带 issueUrl 生成的链接，对不上不显示 PR（验收标准 1）", () => {
+  it("pr-open 项按分支 sandcastle/issue-<n> 对上 PR、带 prUrl 生成的链接，对不上不显示 PR（验收标准 1）", () => {
     const items = buildTodo({
       issues: { ...empty(), prOpen: [issue(5, iso(HOUR)), issue(6, iso(HOUR))] },
       prs: [{ id: "901", branch: "sandcastle/issue-5" }, { id: "902", branch: "sandcastle/issue-99" }],
       events: [],
       now: NOW,
-      issueUrl: (id) => (id === "5" ? "https://x/issues/5" : id === "901" ? "https://x/issues/901" : undefined),
+      issueUrl: (id) => (id === "5" ? "https://x/issues/5" : undefined),
+      prUrl: (id) => (id === "901" ? "https://x/pull/901" : undefined),
     });
     const five = items.find((i) => i.issue === "5")!;
     expect(five.url).toBe("https://x/issues/5");
-    expect(five.pr).toEqual({ id: "901", url: "https://x/issues/901" });
+    expect(five.pr).toEqual({ id: "901", url: "https://x/pull/901" });
     expect(items.find((i) => i.issue === "6")!.pr).toBeUndefined();
+  });
+
+  it("只传 issueUrl、不传 prUrl 时 PR 不带链接（issueUrl 不用来生成 PR 链接）（验收标准 1）", () => {
+    const items = buildTodo({
+      issues: { ...empty(), prOpen: [issue(5, iso(HOUR))] },
+      prs: [{ id: "901", branch: "sandcastle/issue-5" }],
+      events: [],
+      now: NOW,
+      issueUrl: (id) => `https://x/issues/${id}`,
+    });
+    expect(items[0]!.url).toBe("https://x/issues/5");
+    expect(items[0]!.pr).toEqual({ id: "901" });
+    expect(items[0]!.pr!.url).toBeUndefined();
   });
 });
 
@@ -212,12 +226,14 @@ describe("todo 命令", () => {
     findPr?: Record<string, string | undefined>;
     viewer?: string;
     issueUrl?: (id: string) => string | undefined;
+    /** forge 名（缺省 "github"）：只有 GitHub 上 PR 带链接。 / The forge name ("github" by default): only on GitHub does a PR get a link. */
+    name?: string;
   };
 
   /** 只实现 todo 会调到的读方法的假 forge（写方法一概没有——todo 只读）。 / A fake forge implementing only the read methods todo calls (no write methods at all — todo is read-only). */
   function fakeForge(setup: ForgeSetup = {}) {
     return {
-      name: "fake",
+      name: setup.name ?? "github",
       listOpenIssues: (labels: string[]) => setup.issues?.[labels.join(",")] ?? [],
       ...(setup.openPrs === undefined ? {} : { listOpenPrs: () => setup.openPrs! }),
       findPr: (branch: string) => setup.findPr?.[branch],
@@ -274,6 +290,25 @@ describe("todo 命令", () => {
     const items = await todo([], { forge, loadProject: fakeLoad(), root: mkdtempSync(join(tmpdir(), "todo-")), now: NOW });
     expect(items.find((i) => i.issue === "13")!.pr?.id).toBe("901");
     expect(items.find((i) => i.issue === "15")!.pr).toBeUndefined();
+  });
+
+  it("GitLab 上 PR 只显示编号、不带链接（MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的票）（验收标准 1、2）", async () => {
+    printed();
+    const forge = fakeForge({
+      name: "gitlab",
+      issues: { "sandcastle:pr-open": [issue(13, iso(HOUR))] },
+      findPr: { "sandcastle/issue-13": "9" },
+      issueUrl: (id) => `https://x/issues/${id}`,
+    });
+    const root = mkdtempSync(join(tmpdir(), "todo-"));
+    try {
+      const items = await todo([], { forge, loadProject: fakeLoad(), root, now: NOW });
+      const pr = items.find((i) => i.kind === "prOpen")!;
+      expect(pr.url).toBe("https://x/issues/13");
+      expect(pr.pr).toEqual({ id: "9" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("events.jsonl 里的事件做等待起点（没有文件退回 updatedAt）（验收标准 2）", async () => {

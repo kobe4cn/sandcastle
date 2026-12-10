@@ -75,24 +75,27 @@ function lastEventAt(events: readonly FailureEvent[], issue: string, notify: "st
   return at;
 }
 
-/** 按分支 sandcastle/issue-<n> 在 open PR 列表里对上这张票的 PR；对不上时 undefined（该项不显示 PR，动作文案照给）。 / Match the ticket's PR from the open-PR list by branch sandcastle/issue-<n>; undefined when unmatched (the item shows no PR, the action text still given). */
-function prFor(prs: readonly { id: string; branch: string }[], id: string, issueUrl?: (id: string) => string | undefined): { id: string; url?: string } | undefined {
+/** 按分支 sandcastle/issue-<n> 在 open PR 列表里对上这张票的 PR；对不上时 undefined（该项不显示 PR，动作文案照给）。PR 链接只取 prUrl，没给时只带编号。 / Match the ticket's PR from the open-PR list by branch sandcastle/issue-<n>; undefined when unmatched (the item shows no PR, the action text still given). The PR link comes only from prUrl; without it the PR carries just its number. */
+function prFor(prs: readonly { id: string; branch: string }[], id: string, prUrl?: (prId: string) => string | undefined): { id: string; url?: string } | undefined {
   const found = prs.find((p) => p.branch === `${ISSUE_BRANCH_PREFIX}${id}`);
   if (found === undefined) return undefined;
-  const url = issueUrl?.(found.id);
+  const url = prUrl?.(found.id);
   return url === undefined ? { id: found.id } : { id: found.id, url };
 }
 
 /**
  * 生成待办清单（纯函数）：每类每张票一项（同一张票同时带 stuck 和 pr-open 时两项都列，要人做的动作不同）；范围经
  * listedInScope 过滤（带仓库级标签的票豁免）；等待起点取对应通知事件的 at、没有退回 updatedAt；超过 24 小时
- * overdue；排序 overdue 在前、组内等待从长到短。时间认不出（非 ISO）或时钟回拨时按 0 算——宁可显示「刚发生」，
- * 也不显示 NaN / 负数。
+ * overdue；排序 overdue 在前、组内等待从长到短。票的链接用 issueUrl，PR 的链接只用 prUrl（不拿 issueUrl 生成：
+ * GitLab 上 MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的票），没给 prUrl 时 PR 只带编号。时间认不出
+ * （非 ISO）或时钟回拨时按 0 算——宁可显示「刚发生」，也不显示 NaN / 负数。
  * Build the to-do list (pure): one item per ticket per kind (a ticket carrying both stuck and pr-open lists twice —
  * the human actions differ); the scope filters through listedInScope (repo-wide-labelled tickets exempt); the waiting
  * start is the matching notification event's at, updatedAt without one; past 24 hours is overdue; sorting puts
- * overdue first, longest-waited first within each group. An unreadable time (not ISO) or a clock set back counts as
- * 0 — better "just happened" than NaN / a negative wait.
+ * overdue first, longest-waited first within each group. The ticket's link uses issueUrl; the PR's link uses only
+ * prUrl (never issueUrl: on GitLab MRs and issues are numbered separately, so issueUrl(MR number) points at the
+ * same-numbered ticket), and without prUrl the PR carries just its number. An unreadable time (not ISO) or a clock
+ * set back counts as 0 — better "just happened" than NaN / a negative wait.
  */
 export function buildTodo(input: {
   issues: Record<TodoKind, ForgeIssue[]>;
@@ -101,6 +104,7 @@ export function buildTodo(input: {
   now: number;
   scope?: Scope;
   issueUrl?: (id: string) => string | undefined;
+  prUrl?: (prId: string) => string | undefined;
   repoWideLabels?: readonly string[];
 }): TodoItem[] {
   const repoWide = input.repoWideLabels ?? DEFAULT_REPO_WIDE_LABELS;
@@ -116,7 +120,7 @@ export function buildTodo(input: {
       const at = notify === undefined ? undefined : lastEventAt(input.events, id, notify);
       const start = Date.parse(at ?? issue.updatedAt);
       const waitedMs = Number.isNaN(start) ? 0 : Math.max(0, input.now - start);
-      const pr = kind === "prOpen" ? prFor(input.prs, id, input.issueUrl) : undefined;
+      const pr = kind === "prOpen" ? prFor(input.prs, id, input.prUrl) : undefined;
       const url = input.issueUrl?.(id);
       items.push({
         kind,
@@ -170,10 +174,10 @@ function kindText(): Record<TodoKind, { name: string; action: string }> {
 
 /**
  * 渲染待办清单（纯函数）：每项一行——标记（超过 24 小时加「⚠ 超过 24 小时」）、类别、`#n 标题`、链接（票的，
- * pr-open 项再带 PR 的）、要做的动作、等了多久；空清单返回「没有等人处理的事」。 waitedMs 已在 buildTodo 算好，
+ * pr-open 项再带 PR 的；PR 没有链接时只写 PR #N）、要做的动作、等了多久；空清单返回「没有等人处理的事」。 waitedMs 已在 buildTodo 算好，
  * 这里不读时钟。
  * Render the to-do list (pure): one line per item — the marker ("⚠ over 24h" added past 24 hours), the kind,
- * `#n title`, links (the issue's, plus the PR's on a pr-open item), the action to take and how long waited; an
+ * `#n title`, links (the issue's, plus the PR's on a pr-open item; a PR without a link is just PR #N), the action to take and how long waited; an
  * empty list returns "Nothing is waiting on you". waitedMs is already computed by buildTodo; no clock is read here.
  */
 export function renderTodo(items: readonly TodoItem[]): string {
@@ -185,9 +189,11 @@ export function renderTodo(items: readonly TodoItem[]): string {
       if (it.overdue) parts.push(t("⚠ 超过 24 小时", "⚠ over 24h"));
       parts.push(K[it.kind].name, `#${it.issue} ${oneLine(it.title)}`);
       if (it.url !== undefined) parts.push(it.url);
-      // PR 链接取 issueUrl(prId)（#673 的 decided 评论）：GitHub 上 /issues/<PR 号> 会跳到 PR；GitLab 上没链接、只写 PR #N。
-      // The PR link comes from issueUrl(prId) (#673's decided comment): on GitHub /issues/<PR number> redirects to
-      // the PR; on GitLab there is no link, just PR #N.
+      // PR 链接是 buildTodo 经 prUrl 生成的（#673 的 decided 评论：只在 GitHub 上给，/issues/<PR 号> 会跳到 PR）；
+      // 没有链接时只写 PR #N（GitLab 上 MR 和 issue 是两套编号，不拿 issueUrl 凑链接）。
+      // The PR link is what buildTodo produced via prUrl (#673's decided comment: given only on GitHub, where
+      // /issues/<PR number> redirects to the PR); without one just PR #N is written (on GitLab MRs and issues are
+      // numbered separately, so no link is cobbled together from issueUrl).
       if (it.pr !== undefined) parts.push(`PR #${it.pr.id}${it.pr.url === undefined ? "" : ` ${it.pr.url}`}`);
       parts.push(K[it.kind].action, t(`等了 ${waitedText(it.waitedMs)}`, `waited ${waitedText(it.waitedMs)}`));
       return parts.join(" · ");
@@ -199,12 +205,13 @@ export function renderTodo(items: readonly TodoItem[]): string {
  * `sandpipe todo [--scope …]`（#673）：在终端打印等人处理的待办清单。照 promote 加载项目与 forge（cli.ts 动态
  * import，不加载 main.ts），四类各调一次 listOpenIssues（多标签是「且」，这里要的是每类单查）；PR 号优先
  * listOpenPrs 一次拿全（只有 GitHub 实现），没有该方法或读失败时逐张 findPr（try/catch，取不到的票不显示 PR）；
- * 事件读 root 下的事件文件；范围照 run 解析但从不拒绝运行。返回算好的 items 供测试。
+ * PR 链接只在 GitHub 上给（GitLab 的 MR 与 issue 两套编号，只显示编号）；事件读 root 下的事件文件；范围照 run 解析但从不拒绝运行。返回算好的 items 供测试。
  * `sandpipe todo [--scope …]` (#673): prints the waiting-on-a-human to-do list to the terminal. It loads the
  * project and forge the way promote does (dynamically imported by cli.ts, never loading main.ts) and calls
  * listOpenIssues once per kind (multiple labels AND, so each kind is queried alone); PR numbers prefer one
  * listOpenPrs call (GitHub-only) and, without the method or when it fails, fall back to findPr per ticket
- * (try/catch — a ticket whose PR can't be found shows none); events come from the events file under root; the scope
+ * (try/catch — a ticket whose PR can't be found shows none); a PR link is given only on GitHub (GitLab numbers MRs
+ * and issues separately, so only the number shows); events come from the events file under root; the scope
  * parses the way run's does but never refuses to run. Returns the built items for tests.
  */
 export async function todo(
@@ -250,6 +257,10 @@ export async function todo(
     // todo is read-only, so scope.required never refuses.
     scope: resolveScope(scopeArg(args) ?? rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => forge.viewerLogin()),
     issueUrl: (id) => forge.issueUrl?.(id),
+    // PR 链接只在 GitHub 上给：/issues/<PR 号> 会跳到 PR；GitLab 的 issueUrl(MR 号) 会指到同号的票，所以不传、只显示编号。
+    // A PR link only on GitHub, where /issues/<PR number> redirects to the PR; GitLab's issueUrl(MR number) would
+    // point at the same-numbered ticket, so nothing is passed and only the number shows.
+    ...(forge.name === "github" ? { prUrl: (id: string) => forge.issueUrl?.(id) } : {}),
     repoWideLabels: [labels.mainBroken, labels.flaky],
   });
   console.log(renderTodo(items));
