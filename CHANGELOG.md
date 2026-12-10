@@ -1,6 +1,6 @@
 # 更新记录
 
-## Unreleased
+## 1.3.0
 
 - 真撞用量限额时在 `events.jsonl` 记一条限额事件（#636）：带档案名、阶段、解析出的恢复时间和先脱敏再截的报错末尾约 200 字；`runAgent` 的所有阶段都按档案记（`src/models.ts` 的 `runWithProfile` 给 onLimited 加第三参传这些信息），按 limits.json 记录跳过不记，prep 的 catch 不再重复记一条；认不出重置时间时不写恢复时间。`sandpipe inspect` 的失败事件下加一行：档案、恢复时间（没有时显示恢复时间未知）和 `sandpipe limits clear <档案>`（中英）（closes #636）
 
