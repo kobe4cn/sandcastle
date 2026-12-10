@@ -170,23 +170,64 @@ describe("N1b 撞限额换档案", () => {
     expect(after).toEqual(["opus"]);
   });
 
-  it("撞限额时调 onLimited：抛错的不带 run，作为输出返回的带 run；没撞不调", async () => {
-    const limited: [string, AgentRun | undefined][] = [];
-    const onLimited = (p: Profile, r?: AgentRun) => limited.push([p.name, r]);
+  it("撞限额时调 onLimited：抛错的不带 run，作为输出返回的带 run；没撞不调；第三参带脱敏截断后的片段、until 和 resetAt（#636）", async () => {
+    const limited: [string, AgentRun | undefined, { message: string; until: number; resetAt: number | null } | undefined][] = [];
+    const onLimited = (p: Profile, r: AgentRun | undefined, hit: { message: string; until: number; resetAt: number | null } | undefined) =>
+      limited.push([p.name, r, hit]);
     await m.runWithProfile("review", "#7", async (p) => {
       if (p.name === "sonnet") throw new Error(LIMIT);
       return done();
     }, onLimited);
-    expect(limited).toEqual([["sonnet", undefined]]);
+    // 抛错那条路的 message 是 String(e)：带「Error: 」前缀；作为输出返回的不带。
+    // The thrown path's message is String(e): prefixed "Error: "; returned-as-output isn't.
+    expect(limited).toEqual([["sonnet", undefined, { message: `Error: ${LIMIT}`, until: Date.UTC(2026, 10, 26, 6, 20) + SLACK, resetAt: Date.UTC(2026, 10, 26, 6, 20) }]]);
 
     limited.length = 0;
     const quota: AgentRun = { iterations: [{}], stdout: LIMIT };
     await m.runWithProfile("implement", "#8", async (p) => (p.name === "opus" ? quota : done()), onLimited);
-    expect(limited).toEqual([["opus", quota]]);
+    expect(limited).toEqual([["opus", quota, { message: LIMIT, until: Date.UTC(2026, 10, 26, 6, 20) + SLACK, resetAt: Date.UTC(2026, 10, 26, 6, 20) }]]);
 
     limited.length = 0;
     await m.runWithProfile("implement", "#9", async () => done(), onLimited);
     expect(limited).toEqual([]);
+  });
+
+  it("onLimited 第三参的 message 先脱敏再截（#636）：敏感值被替换、长度 ≤ 200、保留报错末尾", async () => {
+    // vi.resetModules() 之后 import 的 redact.ts 和 models.ts 持有的是同一份（同一个 Set），和 #237 那条用例同一写法。
+    // The redact.ts imported after vi.resetModules() is the same instance models.ts holds (the same Set), matching the #237 case.
+    const redact = await import("../src/redact.ts");
+    redact.registerSecret("sk-test-FAKE-0123456789");
+    const hits: { message: string }[] = [];
+    await m
+      .runWithProfile(
+        "implement",
+        "#7",
+        async () => {
+          throw new Error(`${"x".repeat(400)} token sk-test-FAKE-0123456789 ${LIMIT}`);
+        },
+        (_p, _r, hit) => {
+          if (hit !== undefined) hits.push(hit);
+        },
+      )
+      .catch(() => {});
+    // opus 撞限额换了档案，glm 不认这句报错照原样抛出：onLimited 只被 opus 调了一次。
+    // Opus hit the limit and switched; glm doesn't know this error text and rethrows it as is: onLimited ran once, for opus.
+    expect(hits).toHaveLength(1);
+    expect(hits[0].message).not.toContain("sk-test-FAKE-0123456789");
+    expect(hits[0].message).toContain("***");
+    expect(hits[0].message.length).toBeLessThanOrEqual(200);
+    expect(hits[0].message.endsWith(LIMIT)).toBe(true);
+  });
+
+  it("按 limits.json 的记录跳过时不调 onLimited（#636）：真撞才记事件", async () => {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({
+      opus: { until: NOW + 60 * 60_000, at: NOW - 60_000 },
+      glm: { until: NOW + 90 * 60_000, at: NOW - 30_000 },
+    }));
+    const onLimited = vi.fn();
+    await expect(m.runWithProfile("implement", "#7", async () => done(), onLimited)).rejects.toBeInstanceOf(m.AllProfilesLimited);
+    expect(onLimited).not.toHaveBeenCalled();
   });
 
   it("限额文本作为最后的输出、不带完成信号返回：也换档案；带完成信号的不算", async () => {

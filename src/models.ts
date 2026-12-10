@@ -825,13 +825,13 @@ function redactSessionLog(logFilePath: string | undefined): void {
 
 /**
  * 用这个阶段第一个没在等限额的档案跑一次会话。撞上限额就记下重置时间（认不出跳过 1 小时）、换下一个；
- * 都在等时抛 AllProfilesLimited。其他错误照抛。撞限额时先调 onLimited（限额文本作为输出返回的带上那次 run，抛错的不带）。
+ * 都在等时抛 AllProfilesLimited。其他错误照抛。撞限额时先调 onLimited（限额文本作为输出返回的带上那次 run，抛错的不带；第三参是脱敏截断后的报错片段、恢复时间和解析出的重置时刻，#636，按 limits.json 记录跳过时不会调）。
  * 限额表每次选档案前从 limits.json 重读（#634），CLI 清掉的记录立即生效。
  * 会话撞上认证失效（AGENT_AUTH_PATTERN，不管是抛出来的还是作为最后输出、不带完成信号返回的）改抛 AgentAuthError：
  * 不换档案、不记限额、不调 onLimited，由调用方（untilAuthRecovered）等凭据更换后重跑（#62 之三）。输出那条路收窄过（#142 打回后定的）：
  * 只查整段 trim 后不超过 500 字的输出，且只认以报错开头的行——见 AGENT_AUTH_LINE 和 AUTH_OUTPUT_MAX_CHARS。
  * Run one session with this phase's first profile that isn't waiting on a limit. On a limit, record the reset time (skip 1 hour if unreadable) and try the next;
- * throw AllProfilesLimited when all are waiting. Other errors are rethrown. On a limit, onLimited is called first (with the run when the limit text came back as output, without when it was thrown).
+ * throw AllProfilesLimited when all are waiting. Other errors are rethrown. On a limit, onLimited is called first (with the run when the limit text came back as output, without when it was thrown; a third argument carries the redacted, sliced error fragment, the recovery time and the parsed reset moment, #636 — never called for a skip by limits.json records).
  * The limits table is reread from limits.json before every profile pick (#634), so records cleared by the CLI apply at once.
  * A session hitting an authentication failure (AGENT_AUTH_PATTERN, whether thrown or returned as the final output without the completion signal) throws AgentAuthError instead:
  * no profile switch, no limit record, no onLimited; the caller (untilAuthRecovered) waits for new credentials and reruns (#62 part 3). The output path is narrowed (decided after #142's review):
@@ -841,7 +841,7 @@ export async function runWithProfile<T extends AgentRun>(
   phase: Phase,
   what: string,
   fn: (profile: Profile) => Promise<T>,
-  onLimited?: (profile: Profile, run?: T) => void,
+  onLimited?: (profile: Profile, run?: T, hit?: { message: string; until: number; resetAt: number | null }) => void,
 ): Promise<{ run: T; profile: Profile }> {
   if (!config) throw new Error(t("先调用 reloadModels()", "call reloadModels() first"));
   // tried（#635）：fn 调用过没有——同一个调用里真撞了最后一个可用档案后，下一轮也会在这里抛出，那是真撞。
@@ -899,13 +899,16 @@ export async function runWithProfile<T extends AgentRun>(
       if (auth !== undefined) throw new AgentAuthError(auth);
       if (!profile.limitPattern.test(message)) throw e;
     }
-    onLimited?.(profile, limitedRun);
     const resetAt = limitResetAt(message, profile.resetTimeZone);
     const until = resetAt === null ? now + UNKNOWN_RESET_SKIP_MS : resetAt + RESET_SLACK_MS;
-    saveLimits(name, { until, at: Date.now() });
-    // 片段先脱敏再截（#237）：免得截断劈开一个值；limitResetAt 拿到的仍是原文。
-    // Redact the fragment before slicing (#237): so a slice can't split a value in half; limitResetAt still gets the original text.
+    // 片段先脱敏再截（#237）：免得截断劈开一个值；limitResetAt 拿到的仍是原文。onLimited 的 message 也传这段
+    // 脱敏截断后的片段（#636）：调用方直接写进 events.jsonl，证据不走第二个口径。
+    // Redact the fragment before slicing (#237): so a slice can't split a value in half; limitResetAt still gets the original
+    // text. onLimited's message carries this same redacted, sliced fragment (#636): the caller writes it straight into
+    // events.jsonl, so the evidence never goes through a second policy.
     const tail = redactKnown(message).slice(-200).trim();
+    onLimited?.(profile, limitedRun, { message: tail, until, resetAt });
+    saveLimits(name, { until, at: Date.now() });
     const why = resetAt === null ? t(`认不出重置时间（${tail}），`, `couldn't read the reset time (${tail}); `) : "";
     const at = new Date(until).toLocaleString();
     console.log(t(`  ⏸ ${what} 的档案 ${name} 撞上用量限额，${why}${at} 前跳过它`, `  ⏸ ${what}: profile ${name} hit its usage limit; ${why}skipping it until ${at}`));

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 真撞用量限额时在 `events.jsonl` 记一条限额事件（#636）：带档案名、阶段、解析出的恢复时间和先脱敏再截的报错末尾约 200 字；`runAgent` 的所有阶段都按档案记（`src/models.ts` 的 `runWithProfile` 给 onLimited 加第三参传这些信息），按 limits.json 记录跳过不记，prep 的 catch 不再重复记一条；认不出重置时间时不写恢复时间。`sandpipe inspect` 的失败事件下加一行：档案、恢复时间（没有时显示恢复时间未知）和 `sandpipe limits clear <档案>`（中英）（closes #636）
+
 - 按 limits.json 的记录跳过档案时终端措辞和真撞限额区分开（#635）：本次调用一个请求都没发、纯粹按记录跳过时（`src/models.ts` 的 `AllProfilesLimited` 带 `fromRecord` 和每个档案的记录），终端不再说「撞上用量限额」，改说「档案 <名> 在 limits.json 里记着 <恢复时间> 前不可用（来自 <记录时间> 的报错），跳过；额度已重置可运行 sandpipe limits clear <名>」（`src/limit-wait.ts` 新增 `recordSkipLine`，`untilAfterLimit` 和 prep 分支接入，中英）；真撞限额的措辞不变，写不进文件、只在进程内兜底记住的记录也按真撞算（CLI 清不掉，不误导人去清）。docs/config 中英写明 limits.json 的作用和手动清除，README 中英命令表补 `sandpipe limits` 一行（closes #635）
 - implement 提示词加「交付前自查」一节（#633）：输出 COMPLETE 前按评审的同一口径自查——处理不可信输入的函数拿恶意输入类别测过（控制字符含 TAB/LF/CR、反斜杠、非 ASCII 近形字符、空串、超长串；被框架或运行时碰巧挡下、项目自己的校验没挡的算没挡住）、失败路径没有提前产生副作用、测试「去掉检查就变红」、项目说明要求时用生产模式实测——发现问题先修再交付；PROJECT.md 有「安全与部署」节时该节注入 implement 提示词（`{{P_SECURITY}}`，没有时整段为空），提交前与输出 COMPLETE 前两个检查点同步指向自查，test/project-doc 断言关键词与两种渲染（closes #633）
 - prep 给涉及登录 / 会话 / 权限 / 跨站防护 / 支付 / 打款 / 账本的票自动打 `sandcastle:human-merge`（#637 第三片）：`prompts/prep.md` 的「标签规则」写明不论四种结果中的哪一种都打（拆票时打在相关子票上）、这个标签只会让规则更严、prep 自己打也算；prep-ticket skill（`claude/skills/` 源文件与本仓库安装副本 `.claude/skills/`，两份只差标签占位符那一行）同步加同一条，doctor 的「Claude 文件」检查保持一致不报 warn；`docs/internal/sandcastle.md` 的标签状态表加「人工合并」一行（谁打都有效含 agent 身份、全部通过后留 PR 不自动合并）（closes #642）

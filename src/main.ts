@@ -435,7 +435,27 @@ async function runAgent<T extends AgentRun>(
       // claudeEnv and the project env reach the container-level env through sandboxFor only; passing them here too makes @ai-hero/sandcastle 0.14+ throw on the overlapping keys.
       return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]));
     },
-    (p, r) => usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage)),
+    (p, r, hit) => {
+      usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage));
+      // 真撞限额记一条 resource / usage limit 事件（#636，#274 定的「撞限额记一条」挪到这里）：所有阶段都在这按档案记；
+      // 按 limits.json 记录跳过走不到 onLimited、不记。通知仍由原处发（limitedComment / prep 分支的 notifier），不带 notify。
+      // A fresh limit hit records one resource / usage-limit event (#636 — #274's "one event per limit hit" moved here):
+      // every phase records per profile at this spot; a skip by limits.json records never reaches onLimited and records
+      // nothing. The notification still goes out from its original spots (limitedComment / the prep branch's notifier), so no notify here.
+      if (hit !== undefined) {
+        recordIssueFailure(new Error(hit.message), {
+          issue,
+          phase,
+          class: "resource",
+          reason: REASON.usageLimit,
+          profile: p.name,
+          // 认不出重置时间（resetAt 为 null）时 until 是估算的 now+1h、不是解析出来的：不写，inspect 显示「恢复时间未知」。
+          // With an unreadable reset time (resetAt null), until is an estimate (now+1h), not a parsed value: leave it out; inspect shows an unknown recovery time.
+          until: hit.resetAt === null ? undefined : new Date(hit.until).toISOString(),
+          evidence: hit.message,
+        });
+      }
+    },
   );
   usage.push(recordUsage(issue, phase, run, name, profile, false, modelUsage));
   return run;
@@ -1790,6 +1810,9 @@ function recordIssueFailure(
     retry?: number;
     durationMs?: number;
     state?: DeliveryState | null;
+    profile?: string;
+    until?: string;
+    evidence?: string;
   },
 ): void {
   try {
@@ -1807,6 +1830,9 @@ function recordIssueFailure(
       retry: ctx.retry,
       durationMs: ctx.durationMs ?? deliveryAgeMs(local?.delivery),
       artifacts: local?.artifacts,
+      profile: ctx.profile,
+      until: ctx.until,
+      evidence: ctx.evidence,
     }));
   } catch {
     // 读交付状态等出错只丢这一条事件 / a failure reading the delivery state only loses this one event
@@ -4716,9 +4742,10 @@ async function schedule(): Promise<ScheduleResult> {
       } else {
         const limit = limitWait(e);
         if (limit) {
-          // 撞用量限额记一条事件（S09b，#274，本票 decided 评论）：和花费超限同是配额类，归 resource、notify 带 limited。
-          // Hitting the usage limit records one event (S09b, #274, this ticket's decided comment): a quota like the spend cap, so resource, with limited as the notify.
-          recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: REASON.usageLimit, notify: "limited" });
+          // 限额事件不在这里记（#636）：prep 也走 runAgent，真撞已在 onLimited 里按档案记过一条；在这里再记会重复，
+          // 而且按 limits.json 记录跳过（fromRecord）也会被记成撞限额。
+          // No limit event here (#636): prep goes through runAgent too, and a fresh hit already recorded one per profile
+          // in onLimited; recording here too would duplicate it — and count a skip by limits.json records (fromRecord) as a hit.
           const until = new Date(limit.until).toLocaleString();
           // 按 limits.json 的记录跳过（#635）时换措辞、给清除命令；真撞限额的措辞不变。
           // Skipped by limits.json records (#635): a different message with the clear command; a fresh hit keeps its message.

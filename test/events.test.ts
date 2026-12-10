@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, REASON, reasonText, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, readEvents, REASON, reasonText, withMergeEvents } from "../src/events.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -295,6 +295,40 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     // reason 覆盖：产物清单校验失败用校验返回的稳定英文 reason / a reason override: the manifest check's stable English reason wins
     const manifest = failureEventFor(new Error("sha256 mismatch: shots/01.png"), { phase: "browser", class: "incomplete", reason: "sha256 mismatch: shots/01.png" });
     expect(manifest).toMatchObject({ class: "incomplete", reason: "sha256 mismatch: shots/01.png" });
+  });
+
+  it("限额事件的 ctx（#636）：evidence / profile / until 透传，evidence 覆盖默认的错误首行；没给时照旧 cls.evidence、profile / until 不写", () => {
+    const fragment = "You've hit your 5-hour limit · resets 6:20am (UTC)\nsecond line of the tail";
+    const hit = failureEventFor(new Error(fragment), {
+      issue: "636", phase: "implement", class: "resource", reason: REASON.usageLimit,
+      profile: "opus", until: new Date(Date.UTC(2026, 10, 26, 6, 22)).toISOString(), evidence: fragment,
+    });
+    expect(hit).toMatchObject({
+      issue: "636", phase: "implement", class: "resource", reason: "usage limit", profile: "opus",
+      until: "2026-11-26T06:22:00.000Z", evidence: fragment,
+    });
+    // 没给 evidence：classifyFailure 的错误首行（单行）——多行的片段只剩第一行，所以限额事件要显式给末尾片段。
+    // Without evidence: classifyFailure's first error line (a single line) — a multi-line fragment keeps only its first line, hence the explicit tail for limit events.
+    const plain = failureEventFor(new Error(fragment), { phase: "implement" });
+    expect(plain.evidence).toBe(`Error: You've hit your 5-hour limit · resets 6:20am (UTC)`);
+    expect(plain.profile).toBeUndefined();
+    expect(plain.until).toBeUndefined();
+  });
+
+  it("readEvents 认得带 profile / until 的事件行，类型不对的整行跳过（#636，ADR 0013）", () => {
+    const root = tempDir();
+    appendEvent({ at: "2026-11-29T00:00:00.000Z", issue: "636", phase: "implement", class: "resource", reason: REASON.usageLimit, profile: "opus", until: "2026-11-26T06:22:00.000Z" }, root);
+    const read = readEvents(root);
+    expect(read).toHaveLength(1);
+    expect(read[0]).toMatchObject({ profile: "opus", until: "2026-11-26T06:22:00.000Z" });
+    // 手写坏行：profile / until 不是字符串，整行不认（isFailureEvent 不导出，经 readEvents 测）。
+    // Hand-written bad lines: a non-string profile / until drops the whole line (isFailureEvent isn't exported; tested via readEvents).
+    const file = join(root, EVENTS_FILE);
+    writeFileSync(
+      file,
+      `${readFileSync(file, "utf8")}${JSON.stringify({ at: "2026-11-29T00:01:00.000Z", phase: "gate", class: "code", reason: "x", profile: 5 })}\n${JSON.stringify({ at: "2026-11-29T00:02:00.000Z", phase: "gate", class: "code", reason: "x", until: [] })}\n`,
+    );
+    expect(readEvents(root)).toHaveLength(1);
   });
 
   it("mergeFailureClass：held（main-broken 挡下，ADR 0007）归 policy，其余按 reason 文本分类", () => {
