@@ -3225,6 +3225,20 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   // The merge flow's leave-PR exit records a merge-phase event by default (S09b, #274); finishMerge overrides it where the rebase already recorded one.
   leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, { phase: "merge" }),
   markMerging: (on) => markMerging(issue.id, on),
+  // 合并前重读一次票的标签（#641）：带 labels.humanMerge 的票门槛、评审都过了也不自动合并，留 PR 给人。
+  // 用实时接口 listOpenIssues（ADR 0007 同款时机），不用排期时缓存的 issue.labels——实现或门槛进行到一半才补上的
+  // 标签也生效；谁打的不查（这个标签只会让合并更严，ADR 0006 不适用）。读标签出错按带标签处理（fail-closed）。
+  // 不调 markWaitingMain：不是在等 main 修好，等人合并。
+  // Re-read the ticket's labels once before merging (#641): a ticket with labels.humanMerge isn't auto-merged even after
+  // the gate and review pass; the PR stays for a human. Uses the live listing listOpenIssues (the same timing as ADR
+  // 0007), not the labels cached at scheduling — a label added mid-implementation or mid-gate counts too; whoever added
+  // it isn't checked (the label only makes merging stricter; ADR 0006 doesn't apply). A read error counts as carrying
+  // the label (fail-closed). No markWaitingMain: it waits for a human, not for main to be fixed.
+  humanMergeHold: () => {
+    const r = attempt(() => forge.listOpenIssues([LABEL.humanMerge]));
+    if (!r.ok) return { error: r.out };
+    return r.value.some((i) => String(i.number) === issue.id) ? { label: LABEL.humanMerge } : undefined;
+  },
   // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
   // 只算挡住这张票目标分支的票（mainBrokenHolding，#602、ADR 0016）：branch:A 的票不挡别的分支的合并。
   // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
