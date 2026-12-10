@@ -123,3 +123,7 @@ _Avoid_: 目标 ref、合并目标
 **集成分支**:
 一批票的目标分支：改动先聚在这里一起验证，要上线时由人对 `baseBranch` 开 PR、审核后合并（`sandpipe promote <分支>`），流水线永远不自动把集成分支合进 `baseBranch`（ADR 0016）。
 _Avoid_: 特性分支、发布分支
+
+**待办清单**:
+等人处理的事的一份汇总（`sandpipe todo`，只读）：stuck、pr-open（带 PR 链接）、needs-triage、main-broken 的票，每项带链接、要做的动作和等了多久（起点取失败事件文件里对应通知事件的时间，没有退回票的更新时间），超过 24 小时的排前并标出。套用范围，仓库级票（main-broken、flaky）不受限。
+_Avoid_: 任务列表、TODO

@@ -44,6 +44,9 @@ const help = () =>
   sandpipe promote <分支>  为集成分支对 baseBranch 开 PR（只开不合并，交给人审核）：正文列出分支上合入的票和相对
                       baseBranch 的提交数；同一分支已有 open PR 时只更新正文；分支不存在、相对 baseBranch 没有新
                       提交、分支就是 baseBranch 时报错
+  sandpipe todo [--scope label:<标签名>|assignee:<登录名>]  只读列出等人处理的事：stuck、pr-open（带 PR 链接）、
+                      needs-triage、main-broken 的票，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；
+                      套用范围（main-broken 这类仓库级票不受限），没设范围就显示全部
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
   sandpipe upgrade     装 npm 上的最新版本（按安装方式用 npm 或 pnpm）
@@ -100,6 +103,10 @@ const help = () =>
                       to review): the body lists the tickets merged into the branch and the commits ahead of baseBranch;
                       an existing open PR on the same branch gets its body updated only; a missing branch, no commits
                       past baseBranch, or the branch being baseBranch itself errors out
+  sandpipe todo [--scope label:<name>|assignee:<login>]  read-only list of what's waiting on a human: stuck, pr-open
+                      (with the PR link), needs-triage and main-broken tickets, each with a link, the action to take
+                      and how long it has waited; anything past 24 hours sorts first and gets flagged; the scope
+                      applies (repo-wide tickets like main-broken escape it), and with no scope set everything shows
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
   sandpipe upgrade     install the latest version from npm (with npm or pnpm, matching how it was installed)
@@ -168,6 +175,12 @@ try {
   // promote（#586、ADR 0016）：为集成分支对 baseBranch 开 PR（只开不合），动态 import——promote.ts 只读配置，不加载 main.ts。
   // promote (#586, ADR 0016): opens a PR from an integration branch to baseBranch (opened only, never merged), dynamically imported — promote.ts reads only the config and never loads main.ts.
   else if (cmd === "promote") await (await import("./promote.ts")).promote(rest);
+  // todo（#673、父票 #667 的通知系列）：只读列出等人处理的待办清单（stuck / pr-open / needs-triage / main-broken），
+  // 动态 import——todo.ts 只读配置和平台列表，不加载 main.ts。
+  // todo (#673, the notification series of parent #667): read-only to-do list of what's waiting on a human (stuck /
+  // pr-open / needs-triage / main-broken), dynamically imported — todo.ts reads only the config and platform listings,
+  // never loading main.ts.
+  else if (cmd === "todo") await (await import("./todo.ts")).todo(rest);
   else if (cmd === "update") {
     const { updateClaudeFiles, hasGlobalSkill, installGlobalSkill } = await import("./onboard.ts");
     // 全局 skill 盖过项目里的同名 skill，装过就一起刷新，免得项目里用到旧版
