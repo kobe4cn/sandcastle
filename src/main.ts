@@ -140,9 +140,10 @@ import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from "./project-doc.ts";
 import {
-  type BrowserCheck, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
+  type BrowserCheck, browserProblems, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
 } from "./browser-gate.ts";
-import { allowedSection, grantedProtected, protectedBlock } from "./protected-paths.ts";
+import { allowedSection, grantedProtected, protectedBlock, protectedHits, splitAllowed } from "./protected-paths.ts";
+import { failuresAction, prLink, protectedAction, rerunAction } from "./leave-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
@@ -1850,17 +1851,20 @@ function recordAuthDown(issueId: string, phase: string, reason: string) {
   recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: REASON.agentAuth });
 }
 
-function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }) {
+function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }, action?: string) {
   forge.addLabel(issue.id, LABEL.prOpen);
   forge.commentPr(pr, M.notMerged(reason));
-  // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
-  void notifier({ event: "leftForHuman", issue: issue.id, url: forge.issueUrl?.(issue.id), reason });
+  // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。action 是「需要你做」段（#669），由调用方按出口拼好传入，只进通知。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts). action is the "what you need to do" section (#669), assembled per exit by the caller and sent to the notification only.
+  void notifier({ event: "leftForHuman", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action });
   // 留给人的出口记一条失败事件（S09b，#274）：策略阻断（受保护路径、浏览器验收）由调用方传显式 policy；
   // 已经写过同一次失败事件的调用点传 null，一条失败只记一条（本票 decided 评论）。
   // The leave-for-human exit appends one failure event (S09b, #274): policy blocks (protected paths, the browser check)
   // come in as an explicit policy from the caller; call sites that already recorded this same failure pass null — one failure, one event (this ticket's decided comment).
   if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, notify: "leftForHuman" });
 }
+
+/** 「需要你做」段里的 PR 链接（#669）：从票链接改写（leave-action.ts 的 prLink）；issueUrl 有缓存，各出口现取不贵。 / The PR link for the "what you need to do" section (#669): rewritten from the ticket link (prLink in leave-action.ts); issueUrl is cached, so per-exit calls are cheap. */
+const actionPrLink = (issue: Issue, pr: string): string => prLink(forge.issueUrl?.(issue.id), issue.id, pr);
 
 /**
  * agent 代拍板过的票：打 sandcastle:decided，把那些评论贴到 PR 上，人事后确认。平台出错只警告，不影响落地。
@@ -3682,7 +3686,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   }
   if (!result.gate.ok) {
     // 门槛失败的事件 gateAndCollect 里已经记过（#273），这里传 null。 / The gate failure's event is already recorded in gateAndCollect (#273); pass null here.
-    leaveForHuman(issue, pr, `${M.reasonGate}${notesNote}${browserNote}`, null);
+    leaveForHuman(issue, pr, `${M.reasonGate}${notesNote}${browserNote}`, null, failuresAction([M.reasonGate], actionPrLink(issue, pr), M));
     console.log(t(`  ◐ #${issue.id} 门槛失败，留 PR #${pr}`, `  ◐ #${issue.id} gate failed; PR #${pr} left open`));
     logBrowserBlock();
     return;
@@ -3690,7 +3694,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // fix 改了代码、门槛重跑过了，但 fix 之后的复审没通过（#70）：不自动合并。
   // The fix changed code and the gate rerun passed, but the re-review after the fix didn't pass (#70): no auto-merge.
   if (result.reReview && !result.reReview.pass) {
-    leaveForHuman(issue, pr, `${M.reasonReReview("fix", result.reReview.summary)}${notesNote}${browserNote}`);
+    leaveForHuman(issue, pr, `${M.reasonReReview("fix", result.reReview.summary)}${notesNote}${browserNote}`, undefined,
+      failuresAction([result.reReview.summary], actionPrLink(issue, pr), M));
     console.log(t(`  ◐ #${issue.id} fix 之后的复审没通过，留 PR #${pr}`, `  ◐ #${issue.id} re-review after the fix failed; PR #${pr} left open`));
     logBrowserBlock();
     return;
@@ -3715,7 +3720,14 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     const pending = issue.protectedPending ?? [];
     if (pending.length > 0) attempt(() => forge.ensureLabel(LABEL.allowProtected, "b60205", M.allowProtectedLabelDesc));
     const grantHint = pending.length > 0 ? M.protectedNeedsLabel(pending, LABEL.allowProtected) : "";
-    leaveForHuman(issue, pr, `${protectedReason}${grantHint}${notesNote}${browserNote}`, { phase: "land", class: "policy" });
+    // 通知的「需要你做」段列的还是挡合并的文件，与 protectedBlock 同口径（去掉票放行的命中，#669）；取不到 diff 时不列文件。
+    // The notification's "what you need to do" section also lists the files holding the merge, the same view as
+    // protectedBlock (ticket-allowed hits dropped, #669); no files when the diff is unreadable.
+    const blockedFiles = result.changed === undefined
+      ? undefined
+      : splitAllowed(protectedHits(result.changed, project.protectedPaths), issue.allowProtected ?? []).blocked.map((h) => h.file);
+    leaveForHuman(issue, pr, `${protectedReason}${grantHint}${notesNote}${browserNote}`, { phase: "land", class: "policy" },
+      protectedAction(blockedFiles, actionPrLink(issue, pr), LABEL.allowProtected, M));
     console.log(t(`  ◐ #${issue.id} 受保护路径检查没通过，留 PR #${pr}`, `  ◐ #${issue.id} protected-path check failed; PR #${pr} left open`));
     logBrowserBlock();
     return;
@@ -3736,7 +3748,11 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // The reviewer said merge and the gate and acceptance notes passed, but pages changed and the browser check falls short: no auto-merge.
   if (browserBlock) {
     // 同上：浏览器验收挡合并也是策略阻断，归 policy。 / Same as above: the browser check holding the merge is a policy block too, class policy.
-    leaveForHuman(issue, pr, browserBlock, { phase: "land", class: "policy" });
+    // 通知的「需要你做」段逐条列缺什么（输入同上面 browserVerdict 那组）；没配浏览器验收时就是 browserBlock 原文（#669）。
+    // The notification's "what you need to do" section lists what's missing one per line (the same inputs as browserVerdict
+    // above); with no browser check configured it's the browserBlock text verbatim (#669).
+    const problems = DOC.hasBrowser ? browserProblems(result.browser, result.browserTag, M, result.browserStale, result.browserVerdict) : [browserBlock];
+    leaveForHuman(issue, pr, browserBlock, { phase: "land", class: "policy" }, failuresAction(problems, actionPrLink(issue, pr), M));
     console.log(
       DOC.hasBrowser
         ? t(`  ◐ #${issue.id} 改了页面，浏览器验收不满足，留 PR #${pr}`, `  ◐ #${issue.id} changed pages and the browser check falls short; PR #${pr} left open`)
@@ -3749,7 +3765,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // Trial period (autoMerge: false): even when everything passes, leave the PR for a human to check and merge.
   if (!project.autoMerge) {
     const rebased = await rebaseIfConflicting(issue, pr, host);
-    leaveForHuman(issue, pr, `${M.reasonAutoMergeOff}${rebased.note}`, rebased.skipEvent ? null : undefined);
+    const reason = `${M.reasonAutoMergeOff}${rebased.note}`;
+    leaveForHuman(issue, pr, reason, rebased.skipEvent ? null : undefined, rerunAction(reason, actionPrLink(issue, pr), M));
     console.log(t(`  ◐ #${issue.id} 全部通过，autoMerge 关着，留 PR #${pr} 等人合并`, `  ◐ #${issue.id} passed everything; autoMerge is off, PR #${pr} left for a human to merge`));
     return;
   }
@@ -3821,7 +3838,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
         return rr;
       },
     },
-    withMergeEvents(mergeDeps(issue, pr, host), (reason, event) => leaveForHuman(issue, pr, reason, event), () => rebaseEvent),
+    withMergeEvents(mergeDeps(issue, pr, host), (reason, event) => leaveForHuman(issue, pr, reason, event, rerunAction(reason, actionPrLink(issue, pr), M)), () => rebaseEvent),
   );
   if (r === "left") return "left";
   await gitRemote(["push", REMOTE, "--delete", issue.branch]);
@@ -3895,7 +3912,7 @@ async function resumeMerging(issue: Issue, host: HostGap) {
     console.log(t(`  ↻ #${issue.id} 上次运行在等 PR #${pr.id} 的检查 / 合并时中断，接着等，不重新实现`, `  ↻ #${issue.id} was interrupted while waiting for checks / merging PR #${pr.id}; resuming that without reimplementing`));
   }
   if (!project.autoMerge) {
-    leaveForHuman(issue, pr.id, M.reasonAutoMergeOff);
+    leaveForHuman(issue, pr.id, M.reasonAutoMergeOff, undefined, rerunAction(M.reasonAutoMergeOff, actionPrLink(issue, pr.id), M));
     // afterMainFix 时 waiting-main 留到这里才去（#119）：autoMerge 关着留了 PR，票已离开「只被 main-broken 挡住」的状态。
     // 先 leaveForHuman 让 pr-open 落上，再去 waiting-main，两步之间崩了下轮只多恢复一次，不会 fail-open。
     // On afterMainFix waiting-main comes off only here (#119): the PR is left with autoMerge off, so the ticket has left

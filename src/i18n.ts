@@ -412,6 +412,18 @@ const zh = {
   notifyActionLabel: "需要你做：",
   /** 「需要你做」段超过上限截断后的注明（#668）。 / The note appended when the "what you need to do" section is clipped (#668). */
   notifyActionTruncated: "…（已截断）",
+  /** 「需要你做」段里指路 PR 的一行（#669，leave-action.ts）。 / The line pointing at the PR inside the "what you need to do" section (#669, leave-action.ts). */
+  notifyActionPr: (link: string) => `PR：${link}`,
+  /** 「需要你做」段：受保护路径挡合并时列命中的文件（#669）。 / The "what you need to do" section: the hit files when protected paths hold the merge (#669). */
+  notifyActionProtectedFiles: (files: string[]) => `受保护路径挡了自动合并，这次改到的文件：\n${files.map((f) => `- \`${f}\``).join("\n")}`,
+  /** 「需要你做」段：取不到 diff、列不出受保护文件（#669）。 / The "what you need to do" section: the diff is unreadable, so no protected files can be listed (#669). */
+  notifyActionNoDiff: "取不到这张票的 diff，列不出改到的受保护文件。",
+  /** 「需要你做」段：受保护路径的放行办法（#669）。 / The "what you need to do" section: how to allow protected paths (#669). */
+  notifyActionAllowProtected: (label: string) => `有写权限的人看过后给票打 \`${label}\`，或直接合并 PR。`,
+  /** 「需要你做」段：门槛 / 复审 / 浏览器验收没过时逐行列失败项（#669）。 / The "what you need to do" section: the failed items listed one per line when the gate / re-review / browser check failed (#669). */
+  notifyActionFailures: (items: string[]) => `没过的项：\n${items.map((i) => `- ${i}`).join("\n")}`,
+  /** 「需要你做」段：merge-flow 内出口的通用收尾（#669）。 / The "what you need to do" section: the generic closing line for merge-flow exits (#669). */
+  notifyActionRerun: "需要人合并或处理后重跑。",
   /** 通知 limited 事件的原因：全部档案撞限额进入等待（#133）。 / The limited event's reason: every profile hit its limit and the run waits (#133). */
   notifyLimited: (phase: string, profiles: readonly string[], until: string) =>
     `阶段 ${phase} 的档案（${profiles.join("、")}）都撞上了用量限额，预计 ${until}（本地时间）恢复后接着跑。`,
@@ -732,6 +744,12 @@ const en: Messages = {
   notifyText: (event, issue, url, reason) => notifyLine(enEventNames[event], issue, url, reason, "Sandcastle: "),
   notifyActionLabel: "What you need to do:",
   notifyActionTruncated: "… (truncated)",
+  notifyActionPr: (link) => `PR: ${link}`,
+  notifyActionProtectedFiles: (files) => `Protected paths held the auto-merge; files touched:\n${files.map((f) => `- \`${f}\``).join("\n")}`,
+  notifyActionNoDiff: "This ticket's diff is unreadable, so the touched protected files can't be listed.",
+  notifyActionAllowProtected: (label) => `Someone with write access reviews, then adds \`${label}\` to the ticket — or just merges the PR.`,
+  notifyActionFailures: (items) => `What failed:\n${items.map((i) => `- ${i}`).join("\n")}`,
+  notifyActionRerun: "A human needs to merge it, or fix it and rerun.",
   notifyLimited: (phase, profiles, until) =>
     `every profile for phase ${phase} (${profiles.join(", ")}) hit its usage limit; the run resumes around ${until} (local time).`,
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,
