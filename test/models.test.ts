@@ -272,6 +272,24 @@ describe("N1b 撞限额换档案", () => {
     expect(later).toEqual(["opus"]);
   });
 
+  it("limits.json 写不进去（.sandcastle/logs 是个普通文件）：本进程仍跳过刚撞限额的档案，不死循环（#634）", async () => {
+    writeFileSync(".sandcastle/logs", "not a dir");
+    const tried: string[] = [];
+    const err = await m
+      .runWithProfile("implement", "#7", async (p) => {
+        tried.push(p.name);
+        // 防止回归时真的死循环把测试挂住 / Guard so a regression fails fast instead of hanging
+        if (tried.length > 4) throw new Error("looping");
+        throw new Error(p.name === "opus" ? LIMIT : "429 quota exceeded, resets at 2026-11-26 03:00:00");
+      })
+      .catch((e: unknown) => e);
+    expect(tried).toEqual(["opus", "glm"]);
+    expect(err).toBeInstanceOf(m.AllProfilesLimited);
+    expect((err as InstanceType<Models["AllProfilesLimited"]>).until).toBe(Date.UTC(2026, 10, 26, 3, 0) + SLACK);
+    expect(m.phaseLimitedUntil("implement")).toBe(Date.UTC(2026, 10, 26, 3, 0) + SLACK);
+    expect(warn).toHaveBeenCalled();
+  });
+
   it("limits.json 里过期的条目：读入时丢掉，内存里过期的写入时也丢掉（#46）", async () => {
     mkdirSync(".sandcastle/logs", { recursive: true });
     writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ old: NOW - 1, glm: NOW + 60_000 }));
