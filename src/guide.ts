@@ -256,19 +256,51 @@ export const newlySplit = (
   issues.filter((issue) => !prepped.has(issue.number) && !held.some((label) => issue.labels.includes(label))).map((issue) => issue.number);
 
 /**
+ * prep「要人拍板 / 缺意图信息」评论的机器可读标记（#672）：prep 提示词的结果 3 / 4 要求这类 stuck 评论第一行固定是它，
+ * 宿主机发通知时靠它认出该评论（见 prepStuckQuestion）。与代拍板标记 DECIDED_MARK（main.ts）是两回事：那是 agent
+ * 已经替人拍了板的标记，这是 prep 留给人回答的问题的标记。
+ * Machine-readable marker for prep's "needs a human / missing intent" comment (#672): the prep prompt pins it as the
+ * fixed first line of that kind of stuck comment for outcomes 3 / 4, and the host uses it to spot the comment when
+ * notifying (see prepStuckQuestion). Distinct from the decision marker DECIDED_MARK (main.ts): that one marks what
+ * the agent already decided on the human's behalf, this one marks the question prep left for the human.
+ */
+export const NEEDS_HUMAN_MARK = "<!-- sandcastle:needs-human -->";
+
+/**
+ * 去掉开头的 needs-human 标记再 trim：正文必须以标记开头（正文中间出现的不算），去掉后为空也算不适用。
+ * 返回 undefined 表示这段正文不是「带标记的问题」。
+ * Strip a leading needs-human marker and trim: the body must start with the marker (one appearing mid-body doesn't
+ * count), and stripping to empty counts as not applicable either. undefined means this body isn't a marked question.
+ */
+const markedQuestion = (body: string): string | undefined => {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith(NEEDS_HUMAN_MARK)) return undefined;
+  const question = trimmed.slice(NEEDS_HUMAN_MARK.length).trim();
+  return question === "" ? undefined : question;
+};
+
+/**
  * prep 卡住时要人拍板的问题原文（#671）：before 是 prep 开工前拍的评论快照（读失败时为 undefined——没有快照就没法区分
  * 「新留的评论」，直接当作没找到），after 是结束后另读的一份，`after.slice(before.length)` 即本次 prep 新留的评论；
- * 其中只认 logins（宿主机 / agent 身份，比较照 bodiesBy 不分大小写）的最后一条正文，trim 后为空也算没找到。
+ * 其中只认 logins（宿主机 / agent 身份，比较照 bodiesBy 不分大小写）的正文，trim 后为空也算没找到。
+ * 带 needs-human 标记的优先（#672）：从后往前找最后一条以标记开头、去掉标记后还有正文的评论，返回去标记的正文——
+ * notify / redact 不处理 HTML 注释，标记不能出现在返回值里；退回「最后一条 trim」时若那条只剩标记，也把标记去掉，
+ * 去完为空按没找到（否则通知里会出现一条光秃秃的 HTML 注释）。#672 之前留的评论没有标记，照旧走退回分支、行为不变。
  * ForgeComment 没有时间字段（给 forge 实现加字段要动受保护路径，#671 的代拍板评论选了条数快照）：两次读取之间有
  * 评论被删会错位——最坏多认一条无关评论或退回固定文案，可接受。
  * The question prep left for a human to decide (#671): before is the comment snapshot taken before prep started
  * (undefined when that read failed — without a snapshot the newly left comments can't be told apart, so nothing
  * counts as found), after is a fresh read once prep ended, and `after.slice(before.length)` is what this prep newly
- * left behind; among those, the last body written by logins (the host / agent identity, compared case-insensitively
- * as bodiesBy does) wins, and one that trims to empty counts as not found. ForgeComment carries no timestamp (adding
- * one to the forge implementations would touch protected paths; #671's decision comment picked the count snapshot):
- * a comment deleted between the two reads shifts the indexes — at worst one unrelated comment counts, or the fixed
- * wording is used; acceptable.
+ * left behind; among those, only bodies written by logins (the host / agent identity, compared case-insensitively
+ * as bodiesBy does) count, and one that trims to empty counts as not found.
+ * A body carrying the needs-human marker wins (#672): scanning backwards, the last body that starts with the marker
+ * and still has text once it's stripped is returned marker-free — notify / redact don't handle HTML comments, so the
+ * marker must not appear in the return value; when falling back to "the last trimmed body", a marker-only one has its
+ * marker stripped too, and empty-after-strip counts as not found (otherwise the notification would carry a bare HTML
+ * comment). Comments left before #672 carry no marker and keep taking the fallback branch unchanged.
+ * ForgeComment carries no timestamp (adding one to the forge implementations would touch protected paths; #671's
+ * decision comment picked the count snapshot): a comment deleted between the two reads shifts the indexes — at worst
+ * one unrelated comment counts, or the fixed wording is used; acceptable.
  */
 export const prepStuckQuestion = (
   before: readonly ForgeComment[] | undefined,
@@ -276,8 +308,14 @@ export const prepStuckQuestion = (
   logins: readonly (string | undefined)[],
 ): string | undefined => {
   if (before === undefined) return undefined;
-  const body = bodiesBy(after.slice(before.length), logins).at(-1)?.trim();
-  return body === undefined || body === "" ? undefined : body;
+  const bodies = bodiesBy(after.slice(before.length), logins);
+  for (let i = bodies.length - 1; i >= 0; i--) {
+    const question = markedQuestion(bodies[i]);
+    if (question !== undefined) return question;
+  }
+  const body = bodies.at(-1)?.trim();
+  if (body === undefined || body === "") return undefined;
+  return body.startsWith(NEEDS_HUMAN_MARK) ? markedQuestion(body) : body;
 };
 
 /** 默认的测试文件路径（项目配置 gate.testFile）。 / Default test file path pattern (project config gate.testFile). */

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- prep 的 stuck 评论带机器可读标记（#672，通知之五）：`prompts/prep.md` 的结果 3（要人拍板）/ 结果 4（缺意图信息）要求评论第一行固定是 `<!-- sandcastle:needs-human -->`、每个问题单独一行带推荐答案；宿主机发 prep stuck 通知时优先取以该标记开头的评论、去掉标记取正文，没有再退回最后一条（`src/guide.ts` 的 `prepStuckQuestion` 加标记优先，新导出常量 `NEEDS_HUMAN_MARK`；升级前留的无标记评论照旧走退回分支、行为不变）（closes #672）
+
 - prep 卡住的 stuck 通知带「需要你做」段（#671，通知之四）：prep 会话在沙箱里打了 stuck 时，通知带 prep 本次新留的最后一条评论原文（宿主机 / agent 身份写的）并写明「在票上评论回答，然后去掉 `sandcastle:stuck`」；开工前拍一份评论快照按条数分新旧（ForgeComment 没有时间字段），评论读不到、快照缺失或没有新留的评论时退回固定文案、行为不变（`src/guide.ts` 的 `prepStuckQuestion` 纯函数；`src/main.ts` 在认领后拍快照、查到 stuck 时另读一次评论和宿主机身份）（closes #671）
 
 - stuck 通知带「需要你做」段（#670，通知之三）：实现阶段的会话上限 stuck（再 prep 后仍没做完、外部 PR 超限）列出分支链接和分支上已有的提交（最多 10 条，超出注明一共几条），要人拍板的 stuck 写明去票上看决定问题并评论回复；落地兜底和其余 markStuck 出口（调度、build 被拒、noChange、PR 已合并、prep 超限）至少带上通用重来办法「去掉 `sandcastle:stuck`，下一轮会重新调度」——不写 `sandpipe retry`：落地后交付已经是 ended，retry 会被拒（放宽另见 #679）（新模块 `src/stuck-action.ts`，分支链接由 `branchUrlFromIssueUrl` 从票链接推导）。

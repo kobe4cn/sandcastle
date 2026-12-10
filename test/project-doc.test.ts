@@ -253,6 +253,11 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.review).toContain("decided 评论的内容碰了「必须停下」");
   });
 
+  it("prep 的结果 3 / 4 要求 stuck 评论以 needs-human 标记开头、每个问题单独一行带推荐答案（#672）", () => {
+    expect(out.prep).toContain("<!-- sandcastle:needs-human -->");
+    expect(out.prep).toContain("每个问题单独一行");
+  });
+
   it("implement 要求把 Browser check 沉淀成 Playwright 测试、等待页面稳定，review 检查这两点（#159）", () => {
     // implement：测试跟代码一起提交、按「本项目」的目录和命令跑，本地跑通后再写 RESULT.md
     expect(out.implement).toContain("Playwright 测试");
