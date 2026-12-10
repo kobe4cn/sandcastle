@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
+import { toolFile } from "../src/onboard.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { labelVars, parseProjectDoc, projectDocWatcher, PROMPT_NAMES, readPromptSource, renderPrompts, renderTemplate } from "../src/project-doc.ts";
 
@@ -84,6 +85,20 @@ describe("可选节「安全与部署」的渲染（#630）", () => {
     const source = readFileSync(new URL("../claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
     const installed = readFileSync(new URL("../.claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
     for (const skill of [source, installed]) expect(skill).toContain("安全与部署 (Security & deployment, if present)");
+  });
+
+  it("prep 给涉及登录 / 会话 / 权限 / 跨站防护 / 支付 / 打款 / 账本的票打 human-merge；skill 源文件带占位符，toolFile 填充后与安装副本逐字相同（#642）", () => {
+    const out = render(minimal());
+    expect(out.prep).toContain("sandcastle:human-merge");
+    expect(out.prep).toContain("登录");
+    expect(out.prep).toContain("账本");
+    expect(out.prep).not.toContain("{{L_HUMAN_MERGE}}");
+    const source = readFileSync(new URL("../claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    const installed = readFileSync(new URL("../.claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
+    expect(source).toContain("{{L_HUMAN_MERGE}}");
+    // 即 doctor「Claude 文件」检查的比较：占位符按默认标签填好后必须和安装副本完全一致，否则报 warn
+    // Exactly the doctor "Claude files" comparison: placeholders filled with default labels must equal the installed copy, or it warns
+    expect(toolFile("claude/skills/prep-ticket/SKILL.md")).toBe(installed);
   });
 });
 
