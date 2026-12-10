@@ -1,6 +1,6 @@
-// 合并收尾的编排：等 PR 上的检查（等的时候不占空位、放开宿主机锁）→ main-broken 检查 → 合并 → 分支保护 / rebase 补救 → 留 PR。
+// 合并收尾的编排：等 PR 上的检查（等的时候不占空位、放开宿主机锁）→ human-merge / main-broken 检查 → 合并 → 分支保护 / rebase 补救 → 留 PR。
 // 依赖全部从参数注入，由 main.ts 组装；本模块不 import main.ts（它加载时就跑主循环），测试注入假依赖。
-// Orchestration of the merge finish: wait for the PR's checks (off the slot, with the host lock released) → the main-broken check → merge → branch protection / rebase recovery → leave the PR.
+// Orchestration of the merge finish: wait for the PR's checks (off the slot, with the host lock released) → the human-merge / main-broken checks → merge → branch protection / rebase recovery → leave the PR.
 // All dependencies are injected as parameters and assembled by main.ts; this module never imports main.ts (it runs the main loop on load), and tests inject fakes.
 
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,7 +21,7 @@ export type MergeFlowDeps = {
   forge: Pick<Forge, "prChecks" | "prMergeable" | "mergePr" | "commentPr">;
   mergeMethod: MergeMethod;
   mergeRequires: Project["mergeRequires"];
-  M: Pick<Messages, "reasonChecksFailed" | "reasonChecksQuota" | "reasonChecksTimeout" | "reasonBranchProtection" | "reasonMergeFailed" | "reasonMergeQuota" | "rebaseMergeFailed" | "rebasedMerged" | "reasonMainBroken" | "reasonMainBrokenUnknown">;
+  M: Pick<Messages, "reasonChecksFailed" | "reasonChecksQuota" | "reasonChecksTimeout" | "reasonBranchProtection" | "reasonMergeFailed" | "reasonMergeQuota" | "rebaseMergeFailed" | "rebasedMerged" | "reasonMainBroken" | "reasonMainBrokenUnknown" | "reasonHumanMerge" | "reasonHumanMergeUnknown">;
   baseRef: string;
   host: { release(): void; reacquire(): Promise<void> };
   ciWaiting: Set<string>;
@@ -43,6 +43,19 @@ export type MergeFlowDeps = {
    * A listing error returns error and the caller treats it as a hold (fail-closed, PR left open). In main.ts this is forge.listOpenIssues.
    */
   mainBrokenHold?(): { blocker: number; branch?: string } | { error: string } | undefined;
+  /**
+   * 合并前重读一次票的标签（#641）：票带 labels.humanMerge 标签时返回 { label }（实际标签名，给文案用），读标签出错
+   * 返回 error、由调用方按带标签处理（fail-closed 留 PR），没有标签或不给这个依赖返回 undefined。和 mainBrokenHold 一样
+   * 用平台实时接口（不用排期时缓存的 issue.labels），实现进行到一半才补上的标签也生效；谁打的不查——这个标签只会
+   * 让合并更严，冒用也只会多留一个 PR（ADR 0006 只放宽可信截面的地方才查人）。main.ts 里是 forge.listOpenIssues。
+   * Re-read the ticket's labels once before merging (#641): { label } (the actual label name, for the copy) when the ticket
+   * carries labels.humanMerge, error when the labels can't be read (the caller treats it as carrying the label,
+   * fail-closed, PR left open), undefined when it doesn't or the dep isn't wired. Like mainBrokenHold it uses the forge's
+   * live listing (not the labels cached at scheduling), so a label added mid-implementation counts too; whoever added it
+   * isn't checked — the label only makes merging stricter, so a forged one just leaves one more PR open (ADR 0006 checks
+   * people only where trust widens). In main.ts this is forge.listOpenIssues.
+   */
+  humanMergeHold?(): { label: string } | { error: string } | undefined;
   waitForChecks?: typeof waitForChecks;
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string) => void;
@@ -75,13 +88,28 @@ export function mainBrokenBlocker(open: Pick<ForgeIssue, "number" | "body">[], i
 type Hold = { reason: string; line: string };
 
 /**
- * 查一次 main-broken hold（ADR 0007）：查到（有票挡住或列票出错）返回原因加终端行，没配 mainBrokenHold 或没票时返回 undefined。
- * 列票出错也返回 hold：fail-closed，评论写明查不到（和 protectedHits、needsReReview 一致）。
- * Look up the main-broken hold once (ADR 0007): a hit (a holding ticket or a listing error) returns the reason plus the
- * terminal line; undefined when mainBrokenHold isn't wired or no ticket is open. A listing error is also a hold:
- * fail-closed, with the comment saying why it couldn't be listed (like protectedHits and needsReReview).
+ * 合并前查一次 hold：先查 human-merge 标签（#641，查到或读标签出错都返回），再查 main-broken（ADR 0007）；
+ * 查到（有标签 / 有票挡住或列票出错）返回原因加终端行，什么都没查到时返回 undefined。读标签 / 列票出错也返回
+ * hold：fail-closed，评论写明读不到（和 protectedHits、needsReReview 一致）。
+ * Look up the holds once before merging: the human-merge label first (#641, a hit or a read error returns at once), then
+ * main-broken (ADR 0007); a hit (the label / a holding ticket / a listing error) returns the reason plus the terminal
+ * line, undefined when nothing held. A label-read / listing error is also a hold: fail-closed, with the comment saying
+ * why it couldn't be read (like protectedHits and needsReReview).
  */
 function holdOf(issueId: string, pr: string, d: MergeFlowDeps): Hold | undefined {
+  const human = d.humanMergeHold?.();
+  if (human) {
+    if ("error" in human) {
+      return {
+        reason: d.M.reasonHumanMergeUnknown(human.error.slice(0, 200)),
+        line: t(`  ◐ #${issueId} 读不到票的标签，留 PR #${pr}`, `  ◐ #${issueId} can't read the ticket's labels; PR #${pr} left open`),
+      };
+    }
+    return {
+      reason: d.M.reasonHumanMerge(human.label),
+      line: t(`  ◐ #${issueId} 票带 ${human.label} 标签，留 PR #${pr}`, `  ◐ #${issueId} the ticket carries the ${human.label} label; PR #${pr} left open`),
+    };
+  }
   const hold = d.mainBrokenHold?.();
   if (!hold) return undefined;
   if ("blocker" in hold) {
@@ -237,11 +265,11 @@ async function mergeWhenReadyMarked(
       return "left";
     }
   }
-  // 等完检查、真正合并前查一次 main-broken（ADR 0007）：等检查期间才开出的票也能挡住。冲突 / 没过一致性检查的走
-  // 下面的 rebase 补救，那里（mergeAfterPush）会在重试合并前再查一次。
-  // The main-broken lookup (ADR 0007) runs after the wait and right before the merge, so a ticket opened during the
-  // wait also holds. Conflicts / failed integrity checks go to rebase recovery below, which checks again (in
-  // mergeAfterPush) before retrying the merge.
+  // 等完检查、真正合并前先查一次 human-merge 标签（#641）、再查一次 main-broken（ADR 0007）：等检查期间才补上的
+  // 标签 / 开出的票也能挡住。冲突 / 没过一致性检查的走下面的 rebase 补救，那里（mergeAfterPush）会在重试合并前再查一次。
+  // The human-merge label (#641) and then the main-broken lookup (ADR 0007) run after the wait and right before the
+  // merge, so a label added or a ticket opened during the wait also holds. Conflicts / failed integrity checks go to
+  // rebase recovery below, which checks again (in mergeAfterPush) before retrying the merge.
   if (chainOk && !conflict) {
     const hold = holdOf(issueId, pr, d);
     if (hold) {
@@ -300,9 +328,10 @@ export async function mergeAfterPush(issueId: string, pr: string, d: MergeFlowDe
   // After the force-push the PR's checks rerun: wait for them to pass before merging (releasing the host lock and the slot meanwhile).
   const checks = await waitChecksOffSlot(issueId, pr, d);
   if (!checks.ok) return { ok: false, reason: checks.why === "conflict" ? d.M.rebaseMergeFailed(conflictNote(pr, d)) : checksReason(checks, d) };
-  // force-push 后、重试合并前再查一次 main-broken（ADR 0007）：等检查期间才开出的票也挡得住，不调 mergePr。
-  // The main-broken lookup (ADR 0007) runs again after the force-push and before the merge retries: a ticket opened
-  // during the wait holds too, and mergePr is never called.
+  // force-push 后、重试合并前再查一次 human-merge 标签（#641）和 main-broken（ADR 0007）：等检查期间才补上的
+  // 标签 / 开出的票也挡得住，不调 mergePr。
+  // The human-merge label (#641) and the main-broken lookup (ADR 0007) run again after the force-push and before the
+  // merge retries: a label added or a ticket opened during the wait holds too, and mergePr is never called.
   const hold = holdOf(issueId, pr, d);
   if (hold) return { ok: false, reason: hold.reason, held: { line: hold.line } };
   // 平台重新计算可合并状态要一点时间。 / The forge needs a moment to recompute mergeability.
