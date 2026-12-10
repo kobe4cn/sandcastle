@@ -14,6 +14,7 @@ const PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-re
 const startCwd = process.cwd();
 let m: Models;
 let lw: LimitWait;
+let log: ReturnType<typeof vi.spyOn>;
 
 const phasesAll = (list: string[]) => Object.fromEntries(PHASES.map((p) => [p, list]));
 function project(models: unknown) {
@@ -32,7 +33,7 @@ beforeEach(async () => {
   vi.resetModules();
   m = await import("../src/models.ts");
   lw = await import("../src/limit-wait.ts");
-  vi.spyOn(console, "log").mockImplementation(() => {});
+  log = vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.UTC(2026, 10, 26, 0, 0));
@@ -176,6 +177,49 @@ describe("untilAfterLimit 醒来重试前重读配置", () => {
     expect(sleepUntil).toHaveBeenCalledTimes(1);
     expect(sleepUntil.mock.calls[0]![1]).toBeUndefined();
   });
+
+  it("按 limits.json 的记录跳过（#634 的记录、#635 的措辞）：console 打新措辞，不用「撞上用量限额」", async () => {
+    project({ profiles: { opus: { model: "claude-opus-4-5" }, glm: { model: "glm-5" } }, phases: phasesAll(["opus", "glm"]) });
+    m.reloadModels();
+    const until = Date.now() + 60 * 60_000;
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({
+      opus: { until, at: Date.now() - 60_000 },
+      glm: { until, at: Date.now() - 30_000 },
+    }));
+    const result = await lw.untilAfterLimit(
+      "#635",
+      () => m.runWithProfile("implement", "#635", async () => done("干完了")),
+      undefined,
+      { sleepUntil: async (at) => void vi.setSystemTime(at), reload: () => {} },
+    );
+    expect(result.run.stdout).toBe("干完了");
+    const out = log.mock.calls.flat().join("\n");
+    expect(out).toContain("#635：档案 opus 在 limits.json 里记着");
+    expect(out).toContain("sandpipe limits clear opus");
+    expect(out).not.toContain("撞上用量限额");
+  });
+
+  it("真撞限额（fn 抛限额后同一调用里抛出）：措辞不变，仍是「撞上用量限额」（#635）", async () => {
+    project({ profiles: { opus: { model: "claude-opus-4-5" }, glm: { model: "glm-5" } }, phases: phasesAll(["opus", "glm"]) });
+    m.reloadModels();
+    let calls = 0;
+    const result = await lw.untilAfterLimit(
+      "#635",
+      () =>
+        m.runWithProfile("implement", "#635", async () => {
+          // 两个档案都真撞限额，第三轮在选档案时抛出（tried 过，fromRecord 是 false）
+          if (calls++ < 2) throw new Error(LIMIT);
+          return done("干完了");
+        }),
+      undefined,
+      { sleepUntil: async (at) => void vi.setSystemTime(at), reload: () => {} },
+    );
+    expect(result.run.stdout).toBe("干完了");
+    const out = log.mock.calls.flat().join("\n");
+    expect(out).toContain("#635 撞上用量限额");
+    expect(out).not.toContain("limits.json 里记着");
+  });
 });
 
 describe("sleepUntil 的 recheck（#634）", () => {
@@ -198,5 +242,50 @@ describe("sleepUntil 的 recheck（#634）", () => {
     await vi.advanceTimersByTimeAsync(30_000); // 第二轮睡剩下的 30 秒
     await waiting;
     expect(asked).toEqual([NOW, NOW + 60_000]);
+  });
+});
+
+describe("recordSkipLine（#635）", () => {
+  // beforeEach 的 resetModules 之后，setTermLanguage 要在用例里动态 import 才和被测模块同一份实例
+  afterEach(async () => {
+    (await import("../src/term.ts")).setTermLanguage("zh", {});
+  });
+
+  it("中文：写明 limits.json、恢复时间、「来自 <时间> 的报错」和清除命令，不用「撞上用量限额」的措辞", () => {
+    const until = Date.UTC(2026, 10, 26, 6, 20);
+    const at = Date.UTC(2026, 10, 25, 23, 0);
+    const e = new m.AllProfilesLimited("implement", until, ["opus"], true, [{ name: "opus", until, at }]);
+    const line = lw.recordSkipLine("#635", e);
+    expect(line).toContain("#635：档案 opus 在 limits.json 里记着");
+    expect(line).toContain(new Date(until).toLocaleString());
+    expect(line).toContain(`（来自 ${new Date(at).toLocaleString()} 的报错）`);
+    expect(line).toContain("sandpipe limits clear opus");
+    expect(line).not.toContain("撞上用量限额");
+  });
+
+  it("没有 at（旧数字格式，ADR 0013）时省掉「来自」那段；多个档案各一行", () => {
+    const until = Date.UTC(2026, 10, 26, 6, 20);
+    const e = new m.AllProfilesLimited("implement", until, ["opus", "glm"], true, [
+      { name: "opus", until },
+      { name: "glm", until: until + 60_000, at: until - 3_600_000 },
+    ]);
+    const lines = lw.recordSkipLine("#635", e).split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).not.toContain("来自");
+    expect(lines[0]).toContain("sandpipe limits clear opus");
+    expect(lines[1]).toContain("（来自 ");
+    expect(lines[1]).toContain("sandpipe limits clear glm");
+  });
+
+  it("英文文案（setTermLanguage en）：写明 limits.json、报错时间和清除命令", async () => {
+    (await import("../src/term.ts")).setTermLanguage("en", {});
+    const until = Date.UTC(2026, 10, 26, 6, 20);
+    const at = Date.UTC(2026, 10, 25, 23, 0);
+    const e = new m.AllProfilesLimited("implement", until, ["opus"], true, [{ name: "opus", until, at }]);
+    const line = lw.recordSkipLine("#635", e);
+    expect(line).toContain("#635: profile opus is recorded in limits.json");
+    expect(line).toContain(`(error from ${new Date(at).toLocaleString()})`);
+    expect(line).toContain("run sandpipe limits clear opus");
+    expect(line).not.toContain("撞上用量限额");
   });
 });

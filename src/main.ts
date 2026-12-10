@@ -91,11 +91,11 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
-  type AgentRun, type AllProfilesLimited, type ModelUsageEntry, type Phase, type UsageRecord,
+  agentFor, AllProfilesLimited, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
+  type AgentRun, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
-import { limitWait, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
+import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
 import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, splitChildren } from "./guide.ts";
@@ -4720,7 +4720,10 @@ async function schedule(): Promise<ScheduleResult> {
           // Hitting the usage limit records one event (S09b, #274, this ticket's decided comment): a quota like the spend cap, so resource, with limited as the notify.
           recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "resource", reason: REASON.usageLimit, notify: "limited" });
           const until = new Date(limit.until).toLocaleString();
-          console.log(t(`  ⏸ prep #${issue.number} 撞上用量限额，${limit.why}${until} 前不再 prep`, `  ⏸ prep #${issue.number} hit the usage limit; ${limit.why}no more prep until ${until}`));
+          // 按 limits.json 的记录跳过（#635）时换措辞、给清除命令；真撞限额的措辞不变。
+          // Skipped by limits.json records (#635): a different message with the clear command; a fresh hit keeps its message.
+          if (e instanceof AllProfilesLimited && e.fromRecord) console.log(recordSkipLine(`prep #${issue.number}`, e));
+          else console.log(t(`  ⏸ prep #${issue.number} 撞上用量限额，${limit.why}${until} 前不再 prep`, `  ⏸ prep #${issue.number} hit the usage limit; ${limit.why}no more prep until ${until}`));
           prepLimitedUntil = limit.until;
           if (!prepLimitNotified) {
             void notifier({ event: "limited", issue: String(issue.number), url: forge.issueUrl?.(String(issue.number)), reason: M.notifyPrepLimited(until) });

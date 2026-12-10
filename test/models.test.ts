@@ -236,6 +236,58 @@ describe("N1b 撞限额换档案", () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
+  it("真撞与按记录跳过区分开（#635）：真撞（fn 抛限额）fromRecord 是 false；下一次不进 fn 抛出是 true，records 带档案名和 at", async () => {
+    // 同一次调用里两个档案都真撞了限额：抛出的那一刻 fn 调过，是「真撞」
+    const err1 = await m
+      .runWithProfile("implement", "#7", async (p) => {
+        throw new Error(p.name === "opus" ? LIMIT : "429 quota exceeded, resets at 2026-11-26 03:00:00");
+      })
+      .catch((e: unknown) => e);
+    expect(err1).toBeInstanceOf(m.AllProfilesLimited);
+    expect((err1 as InstanceType<Models["AllProfilesLimited"]>).fromRecord).toBe(false);
+
+    // 第二次调用：一个请求都没发，纯粹按 limits.json 的记录跳过
+    const fn = vi.fn(async () => done());
+    const err2 = await m.runWithProfile("implement", "#7", fn).catch((e: unknown) => e);
+    expect(fn).not.toHaveBeenCalled();
+    expect(err2).toBeInstanceOf(m.AllProfilesLimited);
+    const skipped = err2 as InstanceType<Models["AllProfilesLimited"]>;
+    expect(skipped.fromRecord).toBe(true);
+    expect(skipped.records).toEqual([
+      { name: "opus", until: Date.UTC(2026, 10, 26, 6, 20) + SLACK, at: NOW },
+      { name: "glm", until: Date.UTC(2026, 10, 26, 3, 0) + SLACK, at: NOW },
+    ]);
+  });
+
+  it("预写 limits.json（{ until, at }）：不进 fn 直接抛出，fromRecord 是 true、records 来自文件（#635）", async () => {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({
+      opus: { until: NOW + 60 * 60_000, at: NOW - 60_000 },
+      glm: { until: NOW + 90 * 60_000, at: NOW - 30_000 },
+    }));
+    const fn = vi.fn(async () => done());
+    const err = await m.runWithProfile("implement", "#7", fn).catch((e: unknown) => e);
+    expect(fn).not.toHaveBeenCalled();
+    expect(err).toBeInstanceOf(m.AllProfilesLimited);
+    const limited = err as InstanceType<Models["AllProfilesLimited"]>;
+    expect(limited.fromRecord).toBe(true);
+    expect(limited.records).toEqual([
+      { name: "opus", until: NOW + 60 * 60_000, at: NOW - 60_000 },
+      { name: "glm", until: NOW + 90 * 60_000, at: NOW - 30_000 },
+    ]);
+  });
+
+  it("旧数字格式的记录（ADR 0013）：fromRecord 是 true，records 的 at 是 undefined（#635）", async () => {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    writeFileSync(".sandcastle/logs/limits.json", JSON.stringify({ opus: NOW + 60 * 60_000, glm: NOW + 90 * 60_000 }));
+    const fn = vi.fn(async () => done());
+    const err = await m.runWithProfile("implement", "#7", fn).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(m.AllProfilesLimited);
+    const limited = err as InstanceType<Models["AllProfilesLimited"]>;
+    expect(limited.fromRecord).toBe(true);
+    expect(limited.records.map((r) => r.at)).toEqual([undefined, undefined]);
+  });
+
   it("恢复时间写进 .sandcastle/logs/limits.json：重启后照样跳过，过了 until 又会试它、条目被清掉（#46）", async () => {
     await m.runWithProfile("implement", "#7", async (p) => {
       if (p.name === "opus") throw new Error(LIMIT);
@@ -288,6 +340,12 @@ describe("N1b 撞限额换档案", () => {
     expect((err as InstanceType<Models["AllProfilesLimited"]>).until).toBe(Date.UTC(2026, 10, 26, 3, 0) + SLACK);
     expect(m.phaseLimitedUntil("implement")).toBe(Date.UTC(2026, 10, 26, 3, 0) + SLACK);
     expect(warn).toHaveBeenCalled();
+
+    // 再跑不进 fn，但记录只在 unsavedLimits 里（文件写不进去，`sandpipe limits clear` 清不掉）：
+    // 算真撞、不算按记录跳过（#635），免得让人去清一条文件里没有的记录
+    const again = await m.runWithProfile("implement", "#7", vi.fn(async () => done())).catch((e: unknown) => e);
+    expect(again).toBeInstanceOf(m.AllProfilesLimited);
+    expect((again as InstanceType<Models["AllProfilesLimited"]>).fromRecord).toBe(false);
   });
 
   it("limits.json 里过期的条目：读入时丢掉，内存里过期的写入时也丢掉（#46）", async () => {

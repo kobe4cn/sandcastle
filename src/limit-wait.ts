@@ -65,7 +65,10 @@ export async function untilAfterLimit<T>(
         comment(e);
       }
       const until = new Date(limit.until).toLocaleString();
-      console.log(t(`  ⏸ ${what} 撞上用量限额，${limit.why}等到 ${until} 再接着跑`, `  ⏸ ${what} hit the usage limit; ${limit.why}resuming at ${until}`));
+      // 按 limits.json 的记录跳过（#635）时换措辞、给清除命令；真撞限额的措辞不变。等待、recheck 不动。
+      // Skipped by limits.json records (#635): a different message with the clear command; a fresh hit keeps its message. The wait and the recheck stay as they are.
+      if (e instanceof AllProfilesLimited && e.fromRecord) console.log(recordSkipLine(what, e));
+      else console.log(t(`  ⏸ ${what} 撞上用量限额，${limit.why}等到 ${until} 再接着跑`, `  ⏸ ${what} hit the usage limit; ${limit.why}resuming at ${until}`));
       // AllProfilesLimited 等的是档案表：recheck 每轮重读 limits.json（#634）；普通限额报错没有可重读的状态，不传。
       // An AllProfilesLimited waits on the profile table: recheck rereads limits.json every round (#634); a plain
       // limit error has no state to reread and passes none.
@@ -73,6 +76,27 @@ export async function untilAfterLimit<T>(
       reload();
     }
   }
+}
+
+/**
+ * 按 limits.json 的记录跳过档案时的提示（#635）：措辞和真撞限额区分开，并给出清除命令。
+ * 每个档案一行：记录的恢复时间、报错时间（旧数字格式的条目没有，ADR 0013）和 `sandpipe limits clear`。
+ * 时间沿用 new Date(ms).toLocaleString()，和真撞限额的措辞、limits-cmd.ts 一致。
+ * The message when profiles are skipped by their limits.json records (#635): worded apart from a fresh limit hit,
+ * with the clear command. One line per profile: the recorded reset time, when the error was recorded (absent for
+ * old-numeric entries, ADR 0013) and `sandpipe limits clear`. Times use new Date(ms).toLocaleString(), matching the
+ * fresh-hit message and limits-cmd.ts.
+ */
+export function recordSkipLine(what: string, e: AllProfilesLimited): string {
+  return e.records
+    .map(({ name, until, at }) => {
+      const from = at === undefined ? "" : t(`（来自 ${new Date(at).toLocaleString()} 的报错）`, ` (error from ${new Date(at).toLocaleString()})`);
+      return t(
+        `  ⏸ ${what}：档案 ${name} 在 limits.json 里记着 ${new Date(until).toLocaleString()} 前不可用${from}，跳过；额度已重置可运行 sandpipe limits clear ${name}`,
+        `  ⏸ ${what}: profile ${name} is recorded in limits.json as unavailable until ${new Date(until).toLocaleString()}${from}, skipped; once the quota has reset, run sandpipe limits clear ${name}`,
+      );
+    })
+    .join("\n");
 }
 
 /** 错误是用量限额时，该等到什么时候（含余量）；不是限额返回 null。 / When the error is a usage limit, when to resume (with slack); null when it isn't a limit. */
