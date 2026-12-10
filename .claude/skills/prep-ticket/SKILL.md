@@ -9,7 +9,7 @@ argument-hint: "[issue number; omit to pick the next ready ticket]"
 The rules (size limit, vertical slices, guide template) are in `ticket-sizing.md` next to this file. Read it first. Write ticket bodies in the language of the existing issues.
 
 Project facts (commands, test layout, docs, red lines):
-- If `.sandcastle/PROJECT.md` exists, read its 测试 and 领域与文档 sections. That file is the **project notes** below.
+- If `.sandcastle/PROJECT.md` exists, read its 测试, 领域与文档, and 安全与部署 (Security & deployment, if present) sections. That file is the **project notes** below.
 - Otherwise the project notes are whichever of `CLAUDE.md`, `AGENTS.md`, `README.md` and `CONTRIBUTING.md` exist; skim them for test commands, test layout and where design docs / ADRs live. If they say nothing about tests, the Explore subagent finds the layout from the existing test files.
 
 The ready label is `ready-for-agent`, unless `.sandcastle/sandcastle.config.ts` sets `labels.readyForAgent`; then use that name everywhere below. Check with `gh label list` that it exists; if it doesn't, ask the user which label marks agent-ready issues.

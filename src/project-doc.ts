@@ -33,6 +33,7 @@ export const SECTIONS = {
   testing: "测试",
   standards: "编码规范",
   domain: "领域与文档",
+  security: "安全与部署",
   redLines: "必须停下",
   conflicts: "合并冲突",
   browser: "浏览器验收",
@@ -52,6 +53,7 @@ export const SECTIONS_EN: Record<SectionKey, string> = {
   testing: "Testing",
   standards: "Coding standards",
   domain: "Domain and docs",
+  security: "Security & deployment",
   redLines: "Stop and ask",
   conflicts: "Merge conflicts",
   browser: "Browser check",
@@ -76,6 +78,7 @@ const MISSING: Record<SectionKey, string> = {
   testing: "",
   standards: "（本项目没有额外的编码规范。）",
   domain: "（本项目没有单独的领域文档。）",
+  security: "",
   redLines: "（本项目没有额外的红线。）",
   conflicts: "（本项目没有特殊的冲突处理规则。）",
   browser: "",
@@ -249,7 +252,16 @@ export function renderPrompts(args: {
 }): Record<PromptName, string> {
   const { doc, forgeGuide, labels, dir: confDir = configDir(), language } = args;
   const m = messages(language);
-  const base: StaticVars = { ...sectionVars(doc), ...labelVars(labels), ...languageVars(m), FORGE: forgeGuide };
+  // 「安全与部署」只在有内容时进提示词：标题跟正文一起注入，缺节时整段为空（提示词模板全是中文，标题固定中文）。
+  // The Security & deployment section only reaches prompts when it has content: the heading is injected together with the
+  // body, and a missing section collapses to nothing (prompt templates are all Chinese, so the heading is fixed Chinese).
+  const base: StaticVars = {
+    ...sectionVars(doc),
+    ...labelVars(labels),
+    ...languageVars(m),
+    FORGE: forgeGuide,
+    P_SECURITY: doc.security ? `## 安全与部署\n\n${doc.security}\n` : "",
+  };
   const shared = (name: string) => renderTemplate(readPromptSource(name, confDir), base, { browser: doc.hasBrowser });
   const vars: StaticVars = {
     ...base,
