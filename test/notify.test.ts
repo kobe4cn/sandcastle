@@ -91,7 +91,7 @@ describe("createNotifier", () => {
     }
   });
 
-  it("action 段转义 mrkdwn 的 < > &（& 先转，已有的 &amp; 不被二次转义），payload.action 保持原文不转义", async () => {
+  it("action 段转义 mrkdwn 的 < > &（& 先转，< > 转出的 &lt; &gt; 不被再转；原文里的字面 &amp; 照常转成 &amp;amp;），payload.action 保持原文不转义", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     await notify({ event: "stuck", issue: "1", reason: "r", action: "a<b>&c" });
