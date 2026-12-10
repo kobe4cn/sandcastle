@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PROJECT.md 新增可选节「安全与部署」（英文 `## Security & deployment`，#630）：`src/project-doc.ts` 认这两个标题（不进必填，缺节不报错），prep 提示词在「领域与文档」之后注入这一节（有内容时带 `## 安全与部署` 标题和正文，缺省时整段为空），并把这一节的约定带给探索子代理——涉及不可信输入的票，准备时把要挡的输入类别写进验收标准；prep-ticket skill（`claude/skills/` 源文件与本仓库安装副本）写明读取这一节。implement 提示词的注入、onboard 模板与 docs 的说明在后续子票（closes #630）
+
 ## 1.2.2
 
 - `SANDCASTLE_ONLY` 指定的票被 prep 拆分后，子票自动算进指定范围，不再空转到 maxIdlePolls（#623）：被选票正文 `## Split into` 清单里的子票（孙票递归，深度上限 3、总数上限 100）由 `src/guide.ts` 的 `expandOnly` 展开，`src/main.ts` 每次调度 prep 前后各展开一次（正文经 `forge.issue` 逐张取，查不到按不展开、范围只窄不宽），刚拆出的子票能触发立即再调度；只认清单本身、不认子票自称的 `## Parent`，展开不绕过 `--scope` 过滤和可信检查；退出判定（`onlyStop` 的状态表）里已拆分的被选票用它没再拆分的后代（叶子，自己拆过的中间层子票不算）代替（`onlyTargets`），子票全到人手里就退出，不再被一直 open 的父票当成在等。README、docs/config、docs/team-guide 中英同步写明（closes #623）
