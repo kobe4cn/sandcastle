@@ -143,7 +143,7 @@ import {
   type BrowserCheck, browserProblems, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
 } from "./browser-gate.ts";
 import { allowedSection, grantedProtected, protectedBlock, protectedHits, splitAllowed } from "./protected-paths.ts";
-import { failuresAction, prLink, protectedAction, rerunAction } from "./leave-action.ts";
+import { failuresAction, gateFailedItems, prLink, protectedAction, rerunAction } from "./leave-action.ts";
 import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
@@ -2849,7 +2849,14 @@ async function gateAndCollect(
     revisions: reviewed.revisions,
     verdict: reviewed.verdict,
     summary: reviewed.summary,
-    gate: { ok: gateResult.exitCode === 0, output: gateResult.stdout.slice(-3000), tier: gateTier(gateResult.stdout) },
+    // failed 认具体失败的门槛项（#692）：必须用完整 stdout 算——output 只留末尾 3000 字，开头的 `$ vitest run` 这类命令行会被截掉。
+    // failed picks the concrete failed gate item (#692): it must use the full stdout — output keeps only the last 3000 chars, which can cut off a `$ vitest run` style command line at the top.
+    gate: {
+      ok: gateResult.exitCode === 0,
+      output: gateResult.stdout.slice(-3000),
+      tier: gateTier(gateResult.stdout),
+      failed: gateResult.exitCode === 0 ? [] : gateFailedItems(gateResult.stdout, M),
+    },
     reReview,
     fixHeadUnknown,
     browser,
@@ -3724,7 +3731,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   }
   if (!result.gate.ok) {
     // 门槛失败的事件 gateAndCollect 里已经记过（#273），这里传 null。 / The gate failure's event is already recorded in gateAndCollect (#273); pass null here.
-    leaveForHuman(issue, pr, `${M.reasonGate}${notesNote}${browserNote}`, null, failuresAction([M.reasonGate], actionPrLink(issue, pr), M));
+    // 认出了具体失败的门槛项就逐行列出（#692），拿不到（空数组、恢复路径上没有这个字段）退回通用文案、输出逐字不变。
+    // With concrete failed gate items picked out, list them (#692); without them (empty, or the field is absent on the resume path) fall back to the generic text, byte-for-byte unchanged.
+    leaveForHuman(issue, pr, `${M.reasonGate}${notesNote}${browserNote}`, null, failuresAction(result.gate.failed?.length ? result.gate.failed : [M.reasonGate], actionPrLink(issue, pr), M));
     console.log(t(`  ◐ #${issue.id} 门槛失败，留 PR #${pr}`, `  ◐ #${issue.id} gate failed; PR #${pr} left open`));
     logBrowserBlock();
     return;
