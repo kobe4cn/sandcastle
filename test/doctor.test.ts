@@ -1912,8 +1912,10 @@ describe("diagnose 的出错分支", () => {
     expect(labelCheck?.detail).not.toContain("用到时自动建");
     expect(labelCheck?.fix).toContain("doctor --fix");
 
+    // fix: true 而 readyRepo 的镜像 label 对不上哈希，会走重建：注入假 build，别碰宿主机的 podman（CI 上有 podman 会真建，#644 CI 超时的根因）
+    // fix: true with readyRepo's image label not matching the hash triggers a rebuild: inject a fake build so the host's podman is untouched (CI has podman and would really build; the root cause of #644's CI timeout)
     const created: string[][] = [];
-    const fixed = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(labels, created), fix: true });
+    const fixed = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(labels, created), fix: true, build: () => ({ ok: true, out: "" }) });
     expect(check(fixed, "标签")).toMatchObject({ level: "ok", detail: expect.stringContaining("sandcastle:human-merge") });
     expect(created).toContainEqual([
       "label",
