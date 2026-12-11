@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 新模型阶段 `accept`，会话不拿平台 token（#706，PR 验收 4b）：`models.json` 的阶段集合加 `accept`（老项目没写时不报错、沿用 review 的档案列表），凭据阶段集合也加 `accept`（doctor 逐阶段列出）；accept 会话无论配没配 `runPolicy.credentials` 都给去掉 forge token 键后的清单（`agentFor` 对它 env -u），agentApp 也不为它签安装 token（`src/models.ts` 的 `PHASES`、`src/sandbox/credentials.ts` 的 `CREDENTIAL_PHASES` 与新纯函数 `acceptCredentials`、`src/main.ts` 的 `runAgent` / `allowedCredentials`）（closes #706）
 - prep 拆票提示词写明子票 `## Parent` 填谁的号（#698）：`prompts/prep.md` 和 `prompts/ticket-sizing.md` 两处都写明填**正在拆的这张票**的号 `#<n>`、不是这张票自己 `## Parent` 里的票号（被拆的票本身是子票时最容易照抄错成祖父票、导致子票不被背书）；`.claude/skills/prep-ticket/ticket-sizing.md` 安装副本同步（closes #698）
 - 每天到点经 webhook 发一条待办汇总（#700，通知之七第二片，`notify.digestAt` 到点触发）：控制进程每轮（空位全满的轮也查）到了 `notify.digestAt` 且当天没发过时，把待办清单（同 `sandpipe todo`）发一条 `digest` 事件——件数和超 24 小时的件数在首行，清单在「需要你做」段（mrkdwn，超 24 小时整行加粗、裸 URL）；清单空不发但记为已发，「今天已发」记在 `.sandcastle/logs/digest.json`（读不回当没发过，最坏多发一次），控制进程没在跑的那天不发（新模块 `src/digest.ts` 的 `digestDue` / `maybeSendDigest`；`src/todo.ts` 抽出 `gatherTodoInput`、新增 `renderTodoMrkdwn`，`sandpipe todo` 命令行为不变）（closes #700）
 
