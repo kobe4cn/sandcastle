@@ -93,42 +93,40 @@ export function acceptVerdict(stdout: string): AcceptVerdict {
   return { verdict, report: tagged(stdout, "accept-report") ?? "" };
 }
 
-/** 验收门槛重跑才过的文件（#658）：开出的偶发失败票号（带 # 前缀）与只记录不开票的文件。 / The acceptance gate's rerun-passed files (#658): flaky tickets opened (with the # prefix) and files only recorded. */
-export type GateFlaky = { tickets: string[]; deferred: string[] };
-
 /**
  * 把验收门槛的结果并进验收会话的结论（#658，ADR 0017：门槛对临时合并结果跑，失败用例由项目门槛脚本按
  * rerunMax 重跑一次后仍失败才退出非 0）。门槛失败（exitCode 非 0）强制 revise：会话给的不管是 merge 还是
  * human 都盖成 revise，绝不因门槛升级成 merge（fail-closed，与 acceptVerdict 同向）。门槛通过时结论原样——
- * 门槛通过不加分，结论仍由会话判。报告末尾追加「门槛」一节：通过 / 通过（有偶发失败，列票号和只记录的
- * 文件，空的分句省略）/ 失败（重跑后仍失败，打回，输出末尾约 3000 字进围栏块，fenced 自适应正文里的反引号）。
- * 报告是落盘文件内容（不发平台），小节文案照 accept-session 的先例只用中文。像 acceptVerdict 一样放受保护
- * 文件里：门槛覆盖结论属判合并。
+ * 门槛通过不加分，结论仍由会话判。报告末尾追加「门槛」一节：通过 / 通过（有偶发失败，未开票——验收来源
+ * 不开偶发失败票，#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
+ * token 开票，只列重跑才过的文件，空清单不带尾巴）/ 失败（重跑后仍失败，打回，输出末尾约 3000 字进围栏块，
+ * fenced 自适应正文里的反引号）。报告是落盘文件内容（不发平台），小节文案照 accept-session 的先例只用中文。
+ * 像 acceptVerdict 一样放受保护文件里：门槛覆盖结论属判合并。
  * Merges the acceptance gate's result into the session's verdict (#658, ADR 0017: the gate runs on the temp merge,
  * and the project's gate script reruns the failing cases once per rerunMax — still failing after that is what exits
  * non-zero). A failed gate (non-zero exitCode) forces revise: whatever the session said, merge or human, becomes
  * revise — the gate never upgrades anything to merge (fail-closed, same direction as acceptVerdict). A passed gate
  * leaves the verdict as-is — a pass earns no verdict bonus. The report gains a "gate" section at its end: passed /
- * passed (with flaky failures, listing ticket numbers and recorded-only files, empty clauses omitted) / failed
- * (still failing after the rerun, sent back; the last ~3000 characters of the output inside a fenced block whose
- * fence adapts to backticks in the body). The report is on-disk content (never posted), so the section wording is
- * Chinese-only, following the accept-session precedent. Living in a protected file like acceptVerdict: a gate
- * overriding the verdict is a merge decision.
+ * passed (with flaky failures, no ticket — the acceptance source opens no flaky tickets, #720 acceptance review
+ * item 2: the gate output is untrusted PR code, and a forged GATE_FLAKY must not make the host open tickets with its
+ * own token; only the rerun-passed files are listed, an empty list leaves no tail) / failed (still failing after the
+ * rerun, sent back; the last ~3000 characters of the output inside a fenced block whose fence adapts to backticks
+ * in the body). The report is on-disk content (never posted), so the section wording is Chinese-only, following the
+ * accept-session precedent. Living in a protected file like acceptVerdict: a gate overriding the verdict is a merge
+ * decision.
  */
-export function withGate(v: AcceptVerdict, gate: { exitCode: number; output: string; flaky?: GateFlaky }): AcceptVerdict {
+export function withGate(v: AcceptVerdict, gate: { exitCode: number; output: string; flaky?: string[] }): AcceptVerdict {
   const verdict = gate.exitCode === 0 ? v.verdict : "revise";
   let body: string;
   if (gate.exitCode !== 0) {
     body = `失败（重跑后仍失败，打回）：\n\n${fenced(gate.output.trim().slice(-3000))}`;
   } else if (gate.flaky) {
-    // 两个清单都空（输出带 GATE_FLAKY 但按项目正则没匹配到文件）时不带空尾巴，仍标明「有偶发失败」。
-    // Both lists empty (GATE_FLAKY in the output but the project's regex matched no files): no dangling clause,
-    // still marked "with flaky failures".
-    const parts = [
-      ...(gate.flaky.tickets.length ? [`偶发失败票：${gate.flaky.tickets.join("、")}`] : []),
-      ...(gate.flaky.deferred.length ? [`只记录的文件：${gate.flaky.deferred.map((f) => `\`${f}\``).join("、")}`] : []),
-    ];
-    body = `通过（有偶发失败）${parts.length ? `：${parts.join("；")}` : ""}`;
+    // 清单为空（输出带 GATE_FLAKY 但按项目正则没匹配到文件，多半是伪造的行）时不带空尾巴，仍标明「有偶发失败」。
+    // An empty list (GATE_FLAKY in the output but the project's regex matched no files, most likely a forged line)
+    // leaves no dangling clause, still marked "with flaky failures".
+    body = gate.flaky.length
+      ? `通过（有偶发失败，未开票）：重跑才过的文件：${gate.flaky.map((f) => `\`${f}\``).join("、")}`
+      : "通过（有偶发失败，未开票）";
   } else {
     body = "通过";
   }

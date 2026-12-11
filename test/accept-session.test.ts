@@ -185,9 +185,9 @@ describe("runAcceptOnce（#708）", () => {
         calls.push(`gate:${m.branch}:${m.sha}`);
         return { stdout: "门槛输出", exitCode: 0 };
       },
-      reportFlaky: (output) => {
+      flakyFiles: (output) => {
         calls.push(`flaky:${output}`);
-        return { tickets: [], deferred: [] };
+        return [];
       },
       runSession: async () => {
         calls.push("session");
@@ -254,7 +254,7 @@ describe("runAcceptOnce（#708）", () => {
     ]);
   });
 
-  it("runSession 抛错：仍会 dropTempMerge，错误抛给调用方，不写报告不记结论（flaky 已开票的记录保留）", async () => {
+  it("runSession 抛错：仍会 dropTempMerge，错误抛给调用方，不写报告不记结论（flaky 文件已取到不受影响）", async () => {
     const { deps, calls } = fake(clean, { runSession: async () => { calls.push("session"); throw new Error("sandbox down"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).rejects.toThrow("sandbox down");
     expect(calls).toEqual(["gate:sandcastle/accept-801-sha-a:m1", "gather", "session", "drop:sandcastle/accept-801-sha-a"]);
@@ -281,19 +281,19 @@ describe("runAcceptOnce（#708）", () => {
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
   });
 
-  it("门槛通过但输出带 GATE_FLAKY：先开偶发失败票，结论保持 merge，报告列出票号与只记录的文件", async () => {
+  it("门槛通过但输出带 GATE_FLAKY：取重跑才过的文件进报告（未开票），结论保持 merge、照发已验标记", async () => {
     const { deps, calls } = fake(clean, {
       runGate: async () => ({ stdout: "GATE_FLAKY 前的文件列表\nGATE_FLAKY", exitCode: 0 }),
-      reportFlaky: (output) => {
+      flakyFiles: (output) => {
         calls.push(`flaky:${output}`);
-        return { tickets: ["#401"], deferred: ["t/a.ts"] };
+        return ["test/a.test.ts"];
       },
     });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
     expect(calls).toContain("flaky:GATE_FLAKY 前的文件列表\nGATE_FLAKY");
     const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
     expect(verdict).toContain("verdict:801:sha-a:merge:");
-    expect(verdict).toContain("### 门槛\n\n通过（有偶发失败）：偶发失败票：#401；只记录的文件：`t/a.ts`");
+    expect(verdict).toContain("### 门槛\n\n通过（有偶发失败，未开票）：重跑才过的文件：`test/a.test.ts`");
     expect(calls).toContain("accepted:801:sha-a");
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
   });

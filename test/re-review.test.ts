@@ -176,23 +176,21 @@ describe("withGate（PR 验收门槛，#658）", () => {
     expect(out.report).not.toContain("失败");
   });
 
-  it("门槛通过且重跑才过的文件有票：报告列出偶发失败票号与只记录的文件，结论不变", () => {
+  it("门槛通过但重跑才过的文件：报告列文件并写明未开票，结论不变（#720 验收意见 2：验收来源不开 flaky 票）", () => {
     const out = withGate(
       { verdict: "merge", report: "r" },
-      { exitCode: 0, output: "GATE_FLAKY", flaky: { tickets: ["#401", "#402"], deferred: ["t/a.ts"] } },
+      { exitCode: 0, output: "GATE_FLAKY", flaky: ["test/a.test.ts", "test/b.test.ts"] },
     );
     expect(out.verdict).toBe("merge");
-    expect(out.report).toContain("通过（有偶发失败）");
-    expect(out.report).toContain("偶发失败票：#401、#402");
-    expect(out.report).toContain("只记录的文件：`t/a.ts`");
+    expect(out.report).toContain("通过（有偶发失败，未开票）");
+    expect(out.report).toContain("重跑才过的文件：`test/a.test.ts`、`test/b.test.ts`");
   });
 
-  it("门槛通过的 flaky 两个清单都空时只写「通过（有偶发失败）」不带空尾巴", () => {
-    const out = withGate({ verdict: "merge", report: "" }, { exitCode: 0, output: "GATE_FLAKY", flaky: { tickets: [], deferred: [] } });
+  it("门槛通过的 flaky 文件清单为空（伪造的 GATE_FLAKY 行）时只写「通过（有偶发失败，未开票）」不带空尾巴", () => {
+    const out = withGate({ verdict: "merge", report: "" }, { exitCode: 0, output: "GATE_FLAKY", flaky: [] });
     expect(out.verdict).toBe("merge");
-    expect(out.report).toContain("通过（有偶发失败）");
-    expect(out.report).not.toContain("偶发失败票：");
-    expect(out.report).not.toContain("只记录的文件：");
+    expect(out.report).toContain("通过（有偶发失败，未开票）");
+    expect(out.report).not.toContain("重跑才过的文件：");
   });
 
   it("验收报告为空串时门槛节直接作为报告，不带空行开头", () => {

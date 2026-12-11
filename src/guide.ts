@@ -376,6 +376,23 @@ export const flakyFailures = (summary: string, testFile: RegExp = DEFAULT_TEST_F
 };
 
 /**
+ * 门槛输出里重跑才过的测试文件（#658）：每个 GATE_FLAKY 之前列出的文件按项目 testFile 正则整行匹配、去重
+ * （单元测试和后面一段各可能重跑通过一次，两个 GATE_FLAKY 前的文件都算）。reportFlaky 用它开票；PR 验收的
+ * 门槛也用它，但只把文件名写进验收报告、不开票（#720 验收意见 2）——门槛输出来自不可信的 PR 代码，伪造的
+ * GATE_FLAKY 行拿不出整行匹配的文件就得不到清单，也不能让宿主机拿自己的 token 开票。
+ * The test files that passed only on a gate rerun (#658): the files listed before each GATE_FLAKY, matched whole-line
+ * against the project's testFile regex and deduped (the unit tests and a later stage may each pass on one rerun; the
+ * files before both GATE_FLAKY markers count). reportFlaky opens tickets with it; the PR-acceptance gate uses it too,
+ * but only writes the file names into the acceptance report, opening no ticket (#720 acceptance review item 2) — the
+ * gate output is untrusted PR code, and a forged GATE_FLAKY line that produces no whole-line file match yields no
+ * list, and must not make the host open tickets with its own token.
+ */
+export const rerunPassedFiles = (gateOutput: string, testFile: RegExp = DEFAULT_TEST_FILE): string[] => {
+  const before = gateOutput.split("GATE_FLAKY").slice(0, -1).join("\n");
+  return [...new Set(before.match(new RegExp(`^${testFile.source}$`, "gm")) ?? [])];
+};
+
+/**
  * reportFlaky 的分组与匹配（#607）：门槛里重跑才通过的文件按 flakyFailures 的签名分组，同签名共用一张票；
  * 解析不到报错（摘要被截断）的文件签名为空串，各自一组、没有标记，只按标题去重。每组生成新票标题
  * （组里第一个文件，多文件加「等 N 个文件」）和正文末尾的隐藏标记 `<!-- flaky-sig: … -->`（签名里的 `-->`

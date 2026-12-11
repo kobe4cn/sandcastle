@@ -18,7 +18,7 @@
 // inline Chinese/English pairs (t()).
 
 import { fenced, quoted } from "./review-context.ts";
-import { acceptVerdict, withGate, type GateFlaky } from "./re-review.ts";
+import { acceptVerdict, withGate } from "./re-review.ts";
 import type { PrAcceptCandidate, PrAcceptVerdict } from "./pr-accept.ts";
 import type { TempMergeInput, TempMergeResult } from "./accept-merge.ts";
 import { t } from "./term.ts";
@@ -150,24 +150,30 @@ export type RunAcceptDeps = {
   /**
    * 对临时合并结果跑完整门槛（#658），跑完丢弃：「只重跑失败用例一次」复用现有门槛约定——项目门槛脚本按
    * rerunMax 单独重跑失败文件一次，重跑通过打印 GATE_FLAKY、仍失败退出非 0，sandpipe 不另写重跑逻辑（ADR 0017）。
-   * 跑的是 PR 合进 base 的代码，和会话一样不带平台 token（接线传 blankToken）。环境类错误（连不上）会抛出，
+   * 跑的是 PR 合进 base 的代码，和会话一样不带平台 token（接线传 blankToken——容器 env 和配了
+   * runPolicy.credentials 时的 stdin 注入清单两层都去掉 token 键，#720 验收意见 1）。环境类错误（连不上）会抛出，
    * 上抛到 acceptOne 记失败事件、这次不出结论——不让一次环境故障变成打回。
    * Runs the full gate on the temp merge (#658), discarded after: the "rerun the failing cases once" reuses the
    * gate's own convention — the project's gate script reruns the failing files once per rerunMax, printing
    * GATE_FLAKY on a passing rerun and exiting non-zero when still failing; sandpipe adds no rerun logic of its
    * own (ADR 0017). What runs is the PR merged into base, tokenless like the session (the wiring passes
-   * blankToken). Environmental errors (nothing reachable) throw and propagate to acceptOne for the failure event —
-   * no verdict this time — so one environmental hiccup never becomes a send-back.
+   * blankToken — container env and, with runPolicy.credentials configured, the stdin-injected credential list
+   * both drop the platform token, #720 acceptance review item 1). Environmental errors (nothing reachable)
+   * throw and propagate to acceptOne for the failure event — no verdict this time — so one environmental hiccup
+   * never becomes a send-back.
    */
   runGate: (clean: { branch: string; sha: string }) => Promise<{ stdout: string; exitCode: number }>;
   /**
-   * 门槛输出带 GATE_FLAKY（重跑才过）时开偶发失败票：返回票号与只记录的文件（进门槛节）。在会话**前**调用：
-   * 门槛一跑完就记下这次出现，会话随后抛错也不丢。
-   * With GATE_FLAKY in the gate output (passed on rerun): opens the flaky tickets, returning ticket numbers and
-   * recorded-only files (for the gate section). Called **before** the session: the sighting is recorded the
-   * moment the gate finishes, surviving a session that throws next.
+   * 门槛输出带 GATE_FLAKY（重跑才过）时取重跑才过的文件清单（进门槛节）。验收来源**不开**偶发失败票
+   * （#720 验收意见 2）：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 行不能让宿主机拿自己的 token
+   * 开票，文件名只写进验收报告。仍在会话**前**调用：门槛一跑完就取，会话随后抛错也不丢。
+   * With GATE_FLAKY in the gate output (passed on rerun): the rerun-passed files (for the gate section). The
+   * acceptance source opens **no** flaky tickets (#720 acceptance review item 2): the gate output is untrusted PR
+   * code, and a forged GATE_FLAKY line must not make the host open tickets with its own token — the file names go
+   * into the acceptance report only. Still called **before** the session: extracted the moment the gate finishes,
+   * surviving a session that throws next.
    */
-  reportFlaky: (gateOutput: string) => GateFlaky;
+  flakyFiles: (gateOutput: string) => string[];
   /** 在临时合并结果上起只读验收会话，返回会话 stdout。 / Starts the read-only acceptance session on the temp merge; returns the session's stdout. */
   runSession: (clean: { branch: string; sha: string }, acceptContext: string) => Promise<string>;
   /** 以宿主机身份读注入内容（PR 正文、关联票、可信作者评论）。 / Reads the injected content as the host identity (PR body, related tickets, trusted-author comments). */
@@ -184,9 +190,10 @@ export type RunAcceptDeps = {
  * 跑一次 PR 验收（#708 的流程，main 只接线）：先 tempMerge——stale 只打一行日志什么都不记（PR 又推了或
  * fetch 失败，新 SHA 下一轮自然成为候选）；conflict 打一行日志（列冲突文件）、记一条 conflict 结论，不起
  * 会话也不发已验标记（ADR 0017：冲突不占 MAX_ACCEPT 额度）；clean 先对临时合并结果跑完整门槛（#658）：退出 0
- * 且输出带 GATE_FLAKY 就先开偶发失败票，重跑后仍失败（非 0）把结论盖成 revise；会话照起——门槛失败时作者一次
- * 拿到门槛摘要和验收意见，会话 stdout 用 acceptVerdict 解析后经 withGate 并进门槛结果（报告追加「门槛」节），
- * 先写报告、再记结论、最后发已验标记——recordAccepted 抛错时警告并返回 "record-failed"，让 main 把这个
+ * 且输出带 GATE_FLAKY 就先取重跑才过的文件（验收来源不开偶发失败票，#720 验收意见 2），重跑后仍失败（非 0）
+ * 把结论盖成 revise；会话照起——门槛失败时作者一次拿到门槛摘要和验收意见，会话 stdout 用 acceptVerdict
+ * 解析后经 withGate 并进门槛结果（报告追加「门槛」节），先写报告、再记结论、最后发已验标记——
+ * recordAccepted 抛错时警告并返回 "record-failed"，让 main 把这个
  * SHA 记进本次运行的失败集合（标记评论是次数的依据，发不出去就不能当验过）。stale / conflict 的结果带
  * baseSha 回去：main 经 triedComboKey 组 `id@headSha@baseSha` 挡板键，同一组合本次运行不再重跑、base 或
  * head 变了才重试（防饿死和无限重跑）；空串 baseSha 的 stale 不进挡板、下一轮再试。
@@ -195,7 +202,8 @@ export type RunAcceptDeps = {
  * nothing (the PR was pushed to or the fetch failed; the new SHA naturally becomes a candidate next pass); a
  * conflict logs one line (listing the files), records a conflict verdict, starts no session and posts no accepted
  * marker (ADR 0017: a conflict charges none of the MAX_ACCEPT cap); a clean merge runs the full gate on the temp
- * merge first (#658): exit 0 with GATE_FLAKY in the output files the flaky tickets before the session, and a rerun
+ * merge first (#658): exit 0 with GATE_FLAKY in the output extracts the rerun-passed files before the session (the
+ * acceptance source opens no flaky tickets, #720 acceptance review item 2), and a rerun
  * that still fails (non-zero) overrides the verdict to revise. The session starts regardless — on a send-back the
  * author gets the gate summary and the acceptance notes at once — and its stdout, parsed by acceptVerdict, goes
  * through withGate to merge in the gate's result (a gate section appended to the report); then the report is
@@ -221,11 +229,11 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     return { kind: "conflict", baseSha: merged.baseSha };
   }
   try {
-    // 门槛在会话前：先跑完门槛、开完偶发失败票，会话随后抛错也不丢这次出现（#658）。
-    // The gate precedes the session: once the gate has run and the flaky tickets are filed, a session that throws
-    // next doesn't lose the sighting (#658).
+    // 门槛在会话前：先跑完门槛、取完重跑才过的文件，会话随后抛错也不丢这次出现（#658）。
+    // The gate precedes the session: once the gate has run and the rerun-passed files are extracted, a session
+    // that throws next doesn't lose the sighting (#658).
     const gate = await deps.runGate(merged);
-    const flaky = gate.exitCode === 0 && gate.stdout.includes("GATE_FLAKY") ? deps.reportFlaky(gate.stdout) : undefined;
+    const flaky = gate.exitCode === 0 && gate.stdout.includes("GATE_FLAKY") ? deps.flakyFiles(gate.stdout) : undefined;
     const stdout = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
     // 门槛失败时会话也照起了（打回时作者一次拿到门槛摘要和验收意见），这里只把结论盖掉、报告加上门槛节。
     // The session started even on a failed gate (on a send-back the author gets the gate summary and the acceptance

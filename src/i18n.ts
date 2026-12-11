@@ -325,18 +325,10 @@ const zh = {
     outcome === "ok"
       ? `🏁 交付 \`${id}\` 结束：已落地（合并或留给人审）。这张票下次开工时从一条新交付开始。`
       : `⛔ 交付 \`${id}\` 结束：这次没有走完（失败或退回重新准备）。这张票下次开工时从一条新交付开始。`,
-  // pr-<n> 是 PR 验收的门槛（#658，来源不是票号）：写「PR #n 的验收门槛」，不重复 PR 后缀——票号来源里
-  // 后缀指实现 PR（票号 ≠ PR 号），验收门槛自己就是那张 PR，拼上去就是「PR #12 的验收门槛（PR #12）」。
-  // A pr-<n> is the PR-acceptance gate (#658, its source isn't a ticket number): it says "the acceptance gate of
-  // PR #n" without repeating the PR suffix — in the ticket-number branch the suffix names the implement PR
-  // (ticket number ≠ PR number), while the acceptance gate is that very PR, so appending it would read
-  // "PR #12 的验收门槛（PR #12）".
-  flakySeen: (issueId: string, pr: string) =>
-    issueId.startsWith("pr-") ? `PR #${issueId.slice(3)} 的验收门槛` : `#${issueId} 的门槛（PR #${pr}）`,
+  flakySeen: (issueId: string, pr: string) => `#${issueId} 的门槛（PR #${pr}）`,
   flakyEnv: (others: string[], load: string, cores: number) =>
     `开票时：同时在做的票 ${others.length ? others.join("、") : "无"}；宿主机 1 / 5 / 15 分钟负载 ${load}（${cores} 核）。`,
-  flakyPriorItem: (at: string, issue: string, file: string) =>
-    issue.startsWith("pr-") ? `${at}Z PR #${issue.slice(3)} 的验收门槛（\`${file}\`）` : `${at}Z #${issue} 的门槛（\`${file}\`）`,
+  flakyPriorItem: (at: string, issue: string, file: string) => `${at}Z #${issue} 的门槛（\`${file}\`）`,
   flakyPrior: (items: string[]) => `7 天内之前的出现：${items.join("；")}。`,
   flakyAgain: (seen: string, files?: string) => (files ? `又出现一次：${seen}，这次失败的文件：${files}。` : `又出现一次：${seen}。`),
   flakyFirstFailure: "第一次的失败：",
@@ -701,12 +693,10 @@ const en: Messages = {
     outcome === "ok"
       ? `🏁 Delivery \`${id}\` ended: landed (merged or left for a human). The ticket's next start opens a new delivery.`
       : `⛔ Delivery \`${id}\` ended without completing (failed or sent back to prep). The ticket's next start opens a new delivery.`,
-  flakySeen: (issueId, pr) =>
-    issueId.startsWith("pr-") ? `the acceptance gate of PR #${issueId.slice(3)}` : `the gate of #${issueId} (PR #${pr})`,
+  flakySeen: (issueId, pr) => `the gate of #${issueId} (PR #${pr})`,
   flakyEnv: (others, load, cores) =>
     `When opened: tickets in progress ${others.length ? others.join(", ") : "none"}; host load (1 / 5 / 15 min) ${load} (${cores} cores).`,
-  flakyPriorItem: (at, issue, file) =>
-    issue.startsWith("pr-") ? `${at}Z the acceptance gate of PR #${issue.slice(3)} (\`${file}\`)` : `${at}Z gate of #${issue} (\`${file}\`)`,
+  flakyPriorItem: (at, issue, file) => `${at}Z gate of #${issue} (\`${file}\`)`,
   flakyPrior: (items) => `Earlier sightings in the last 7 days: ${items.join("; ")}.`,
   flakyAgain: (seen, files) => (files ? `Seen again: ${seen}; failing files this time: ${files}.` : `Seen again: ${seen}.`),
   flakyFirstFailure: "First failure:",
