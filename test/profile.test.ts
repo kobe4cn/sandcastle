@@ -63,10 +63,15 @@ describe("resolveProject", () => {
     expect(resolveProject({ ...minimal, scope: { required: true } }).scope).toEqual({ required: true });
   });
 
-  it("prAcceptance 不写时两项都是 false（可选字段），只写 enabled 时 autoMerge 仍为 false", () => {
-    expect(resolveProject(minimal).prAcceptance).toEqual({ enabled: false, autoMerge: false });
-    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true } }).prAcceptance).toEqual({ enabled: true, autoMerge: false });
-    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true, autoMerge: true } }).prAcceptance).toEqual({ enabled: true, autoMerge: true });
+  it("prAcceptance 不写时 enabled / autoMerge 都是 false、audit 为 undefined（可选字段），只写 enabled 时 autoMerge 仍为 false", () => {
+    expect(resolveProject(minimal).prAcceptance).toEqual({ enabled: false, autoMerge: false, audit: undefined });
+    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true } }).prAcceptance).toEqual({ enabled: true, autoMerge: false, audit: undefined });
+    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true, autoMerge: true } }).prAcceptance).toEqual({ enabled: true, autoMerge: true, audit: undefined });
+    // audit（#719）原样带出（高危门槛写在命令里）；空白串当没配（trim 后为空 → undefined）。
+    // audit (#719) carries over as-is (the severity threshold lives in the command); a blank string counts as unset
+    // (empty after trim → undefined).
+    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true, audit: "pnpm audit --audit-level=high" } }).prAcceptance).toEqual({ enabled: true, autoMerge: false, audit: "pnpm audit --audit-level=high" });
+    expect(resolveProject({ ...minimal, prAcceptance: { enabled: true, audit: "   " } }).prAcceptance).toEqual({ enabled: true, autoMerge: false, audit: undefined });
   });
 
   it("noAccept / acceptFailed 标签默认值，只覆盖一个时另一个取默认值", () => {

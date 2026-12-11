@@ -3,7 +3,7 @@
 // The injected content and report path for the PR-acceptance session (#705): acceptContext assembles what the
 // control process read (PR body, related tickets, filtered comments) into one Markdown block; acceptReportPath
 // gives the on-disk path for the acceptance report. Comment filtering is the caller's job; what arrives is filtered.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTermLanguage } from "../src/term.ts";
 import { acceptContext, acceptReportPath } from "../src/accept-session.ts";
 
@@ -104,7 +104,7 @@ describe("acceptReportPath（#705）", () => {
 // report), then the report is written, the verdict recorded and the accepted marker posted last (a throwing
 // recordAccepted returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the
 // temp branch even when the session throws.
-import { acceptPublishBody, nextAcceptCandidate, runAcceptOnce, staleStreak, STALE_SKIP_AFTER, triedComboKey, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
+import { acceptPublishBody, AUDIT_FALLBACK_TIMEOUT_S, nextAcceptCandidate, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
 
@@ -248,7 +248,7 @@ describe("runAcceptOnce（#708）", () => {
       },
       runSession: async () => {
         calls.push("session");
-        return "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>";
+        return { stdout: "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>" };
       },
       gatherContext: () => {
         calls.push("gather");
@@ -274,6 +274,9 @@ describe("runAcceptOnce（#708）", () => {
   const clean = { kind: "clean" as const, branch: "sandcastle/accept-801-sha-a", sha: "m1" };
   const gateSection = "### 门槛\n\n通过";
   const noSecrets = "### 密钥扫描\n\n未发现";
+  // 未配置 audit（#719）也写一节，严格比对完整报告的断言都要带上。
+  // An unconfigured audit (#719) still writes its section; every strict full-report assertion carries it.
+  const noAudit = "### audit\n\n未配置";
 
   it("conflict：不起会话、只记 conflict，也不调 recordAccepted；没建分支就不用删，baseSha 随结果带回", async () => {
     const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts", "src/b.ts"], baseSha: "base-1" });
@@ -312,10 +315,10 @@ describe("runAcceptOnce（#708）", () => {
       "gate:sandcastle/accept-801-sha-a:m1",
       "gather",
       "session",
-      `report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}`,
-      `verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}:hm=[]`,
+      `report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}\n\n${noAudit}`,
+      `verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}\n\n${noAudit}:hm=[]`,
       "accepted:801:sha-a",
-      `publish:801:merge:报告正文\n\n${gateSection}\n\n${noSecrets}:.sandcastle/logs/pr-accept/801-sha-a.md`,
+      `publish:801:merge:报告正文\n\n${gateSection}\n\n${noSecrets}\n\n${noAudit}:.sandcastle/logs/pr-accept/801-sha-a.md`,
       expect.stringMatching(/^log:/) as unknown as string,
       "drop:sandcastle/accept-801-sha-a",
     ]);
@@ -330,8 +333,8 @@ describe("runAcceptOnce（#708）", () => {
   it("recordAccepted 抛错：警告并返回 record-failed（报告和结论已记）", async () => {
     const { deps, calls } = fake(clean, { recordAccepted: () => { throw new Error("comment failed"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "record-failed" });
-    expect(calls).toContain(`report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}`);
-    expect(calls).toContain(`verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}:hm=[]`);
+    expect(calls).toContain(`report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}\n\n${noAudit}`);
+    expect(calls).toContain(`verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}\n\n${noAudit}:hm=[]`);
     expect(calls.some((c) => c.startsWith("warn:"))).toBe(true);
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
     // record-failed 不调 publish：结论都没当成验过，没有可发布的。 / record-failed skips publish: the round
@@ -351,7 +354,7 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake(clean, { runGate: async () => ({ stdout: "测试 x 失败", exitCode: 1 }) });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
     expect(calls.filter((c) => c.startsWith("verdict:"))).toEqual([
-      `verdict:801:sha-a:revise:报告正文\n\n### 门槛\n\n失败（重跑后仍失败，打回）：\n\n\`\`\`markdown\n测试 x 失败\n\`\`\`\n\n${noSecrets}:hm=[]`,
+      `verdict:801:sha-a:revise:报告正文\n\n### 门槛\n\n失败（重跑后仍失败，打回）：\n\n\`\`\`markdown\n测试 x 失败\n\`\`\`\n\n${noSecrets}\n\n${noAudit}:hm=[]`,
     ]);
     expect(calls).toContain("session");
     expect(calls).toContain("accepted:801:sha-a");
@@ -393,7 +396,7 @@ describe("runAcceptOnce（#708）", () => {
       readDiff: () => ["+++ b/src/leak.ts", "@@ -0,0 +9 @@", `+const s = "${ghp}";`].join("\n"),
       runSession: async () => {
         calls.push("session");
-        return `<accept-verdict>merge</accept-verdict>\n\n<accept-report>agent 在代码里看到了 ${ghp}，但整体没问题</accept-report>`;
+        return { stdout: `<accept-verdict>merge</accept-verdict>\n\n<accept-report>agent 在代码里看到了 ${ghp}，但整体没问题</accept-report>` };
       },
     });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
@@ -433,6 +436,53 @@ describe("runAcceptOnce（#708）", () => {
     expect(calls.find((c) => c.startsWith("report:"))).toContain("### 依赖变化");
   });
 
+  it("audit 未通过（#719）：agent 判 merge 时结论仍是 merge，humanMerge 含 audit 和依赖路径，报告末尾带未通过的 audit 节", async () => {
+    const { deps, calls } = fake(clean, {
+      readDiff: () =>
+        [
+          "diff --git a/package.json b/package.json",
+          "--- a/package.json",
+          "+++ b/package.json",
+          "@@ -3 +3 @@",
+          '-    "left-pad": "1.0.0"',
+          '+    "left-pad": "1.3.0"',
+        ].join("\n"),
+      runSession: async () => {
+        calls.push("session");
+        return {
+          stdout: "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>",
+          audit: { exitCode: 1, output: "# npm audit report\nhigh Arbitrary code execution in left-pad" },
+        };
+      },
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    // 不打回（base 上已有的漏洞也算进去，打回不公平），只是不能自动合并。
+    // Never a send-back (vulnerabilities already on the base count too, so that wouldn't be fair); it only blocks
+    // the auto-merge.
+    expect(verdict).toContain("verdict:801:sha-a:merge:");
+    expect(verdict.endsWith(':hm=["package.json","audit"]')).toBe(true);
+    expect(verdict).toContain("### audit\n\n未通过（退出码 1）：");
+    expect(verdict).toContain("high Arbitrary code execution in left-pad");
+  });
+
+  it("audit 执行出错或超时（#719）：runSession 带回 exitCode -1 时 verdict 不变，humanMerge 含 audit", async () => {
+    const { deps, calls } = fake(clean, {
+      runSession: async () => {
+        calls.push("session");
+        return {
+          stdout: "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>",
+          audit: { exitCode: -1, output: "阶段 audit-801 超过 600 秒" },
+        };
+      },
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:merge:");
+    expect(verdict.endsWith(':hm=["audit"]')).toBe(true);
+    expect(verdict).toContain("### audit\n\n未通过（退出码 -1）：");
+  });
+
   it("diff 改了 .npmrc（#736）：报告带「依赖变化」节、认证键值遮掉，humanMerge 含该文件", async () => {
     const { deps, calls } = fake(clean, {
       readDiff: () =>
@@ -460,7 +510,7 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake(clean, {
       readDiff: () =>
         ["diff --git a/package.json b/package.json", "--- a/package.json", "+++ b/package.json", "@@ -1 +1 @@", '-"a": "1"', '+"a": "2"'].join("\n"),
-      runSession: async () => `<accept-verdict>human</accept-verdict>\n\n<accept-report>${"长".repeat(60000)}</accept-report>`,
+      runSession: async () => ({ stdout: `<accept-verdict>human</accept-verdict>\n\n<accept-report>${"长".repeat(60000)}</accept-report>` }),
     });
     await runAcceptOnce(deps, cand("801", "sha-a"));
     const raw = calls.find((c) => c.startsWith("report:")) ?? "";
@@ -540,5 +590,40 @@ describe("acceptPublishBody（#722）", () => {
     expect(truncated).toContain("truncated");
     expect(truncated).not.toContain("已截断");
     expect(acceptPublishBody("r", "p.md").endsWith("Local report: p.md")).toBe(true);
+  });
+});
+
+describe("runAudit（#719）", () => {
+  it("exec 正常返回：退出码照原样，output 是 stdout + stderr", async () => {
+    const exec = async () => ({ stdout: "out\n", stderr: "err\n", exitCode: 1 });
+    await expect(runAudit(exec, "pnpm audit", "audit-1", 5)).resolves.toEqual({ exitCode: 1, output: "out\nerr\n" });
+  });
+
+  it("exec 永不 resolve：超时后返回 exitCode -1，output 是超时说明", async () => {
+    const exec = () => new Promise<never>(() => {});
+    const r = await runAudit(exec, "pnpm audit", "audit-1", 0.02);
+    expect(r.exitCode).toBe(-1);
+    expect(r.output).toContain("audit-1");
+  });
+
+  it("exec 抛错：返回 exitCode -1，output 是错误消息", async () => {
+    const exec = async (): Promise<never> => {
+      throw new Error("容器不见了");
+    };
+    await expect(runAudit(exec, "pnpm audit", "audit-1", 5)).resolves.toEqual({ exitCode: -1, output: "容器不见了" });
+  });
+
+  it("stageS 不配（undefined）时用兜底上限 AUDIT_FALLBACK_TIMEOUT_S，不会永远挂着", async () => {
+    vi.useFakeTimers();
+    try {
+      const exec = () => new Promise<never>(() => {});
+      const p = runAudit(exec, "pnpm audit", "audit-1", undefined);
+      await vi.advanceTimersByTimeAsync(AUDIT_FALLBACK_TIMEOUT_S * 1000);
+      const r = await p;
+      expect(r.exitCode).toBe(-1);
+      expect(r.output).toContain(String(AUDIT_FALLBACK_TIMEOUT_S));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

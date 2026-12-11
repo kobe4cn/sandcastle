@@ -3,7 +3,7 @@
 // 复审会话提交了改动或取不到 HEAD 时按不通过（#72）。 / A re-review session that committed, or an unreadable HEAD, fails (#72).
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { acceptVerdict, addedLines, dependencyChanges, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, scanDiffSecrets, withDependencyChanges, withGate, withSecretScan } from "../src/re-review.ts";
+import { acceptVerdict, addedLines, dependencyChanges, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, scanDiffSecrets, withAudit, withDependencyChanges, withGate, withSecretScan } from "../src/re-review.ts";
 
 const zh = messages("zh");
 const en = messages("en");
@@ -711,5 +711,51 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     const v = withDependencyChanges({ verdict: "merge", report: "" }, [{ file: "a`b\nc/yarn.lock", kind: "lockfile", lines: [] }], []);
     expect(v.report).toContain("- `a'b\\nc/yarn.lock`（lockfile）");
     expect(v.humanMerge).toEqual(["a`b\nc/yarn.lock"]);
+  });
+});
+
+describe("audit（#719）", () => {
+  it("withAudit：未配置时报告末尾追加「未配置」一节，humanMerge 原样保留", () => {
+    const out = withAudit({ verdict: "merge", report: "报告正文", humanMerge: ["package.json"] }, undefined, []);
+    expect(out.verdict).toBe("merge");
+    expect(out.report).toBe("报告正文\n\n### audit\n\n未配置");
+    expect(out.humanMerge).toEqual(["package.json"]);
+  });
+
+  it("withAudit：退出码 0 写「通过」，不加 audit、verdict 不变", () => {
+    const out = withAudit({ verdict: "human", report: "报告正文", humanMerge: [] }, { exitCode: 0, output: "No known vulnerabilities" }, []);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toBe("报告正文\n\n### audit\n\n通过");
+    expect(out.humanMerge).toEqual([]);
+  });
+
+  it("withAudit：未通过写退出码和输出（围栏块、先遮已知密钥值再只留末尾 3000 字），humanMerge 与已有项合并且去重，verdict 不变", () => {
+    // 假 token 拼出来（不写字面量），免得别的扫描器把测试文件当真泄露。
+    // The fake token is assembled (never a literal), so no other scanner mistakes the test file for a real leak.
+    const ghp = ["ghp_", "Zz9".repeat(13)].join("");
+    const head = "x".repeat(3000);
+    const out = withAudit(
+      { verdict: "merge", report: "报告正文", humanMerge: ["package.json", "pnpm-lock.yaml", "audit"] },
+      { exitCode: 1, output: `${head}vulnerability: ${ghp}\n` },
+      [ghp],
+    );
+    expect(out.verdict).toBe("merge");
+    expect(out.report).toContain("### audit\n\n未通过（退出码 1）：");
+    // 截断留的是末尾：开头的 3000 个 x 不出现；密钥值先遮、截断在后，尾行带着 *** 进围栏块。
+    // The cut keeps the tail: the leading 3000 x's never appear; the secret is redacted before the cap, so the last
+    // line enters the fenced block carrying ***.
+    expect(out.report).not.toContain(head);
+    expect(out.report).toContain("vulnerability: ***\n```");
+    expect(out.report).not.toContain(ghp);
+    // 已有的 audit 不重复、依赖路径原样保留。 / An existing audit isn't duplicated; the dependency paths stay.
+    expect(out.humanMerge).toEqual(["package.json", "pnpm-lock.yaml", "audit"]);
+  });
+
+  it("withAudit：执行出错（退出码 -1）也写成未通过；报告为空串时这一节直接作为报告，缺 humanMerge 字段时补上", () => {
+    const out = withAudit({ verdict: "revise", report: "" }, { exitCode: -1, output: "sandbox exec failed" }, []);
+    expect(out.verdict).toBe("revise");
+    expect(out.report.startsWith("### audit\n\n未通过（退出码 -1）：")).toBe(true);
+    expect(out.report).toContain("```markdown\nsandbox exec failed\n```");
+    expect(out.humanMerge).toEqual(["audit"]);
   });
 });

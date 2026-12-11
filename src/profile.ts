@@ -285,13 +285,20 @@ export interface ProjectProfile {
   /**
    * PR 验收（ADR 0017）：`enabled` 打开后每轮调度顺带验收本仓库分支上可信作者开的 PR（默认 `false`，
    * 不写时行为与现在完全一样）；`autoMerge` 进一步允许依据齐全、全部检查通过的 PR 自动合并（默认 `false`，
-   * 只在 `enabled` 时有意义）。合并闸门（受保护路径、human-merge、main-broken、平台检查）照常生效。
+   * 只在 `enabled` 时有意义）。`audit`（#719）是验收沙箱里、agent 会话前跑一次的漏洞审计命令（如
+   * `"pnpm audit --audit-level=high"`，高危及以上门槛写在命令里）：退出码非 0 或执行出错只标需人合并、
+   * 不改结论（base 上已有的漏洞也会被算进去，打回不公平）；不配（含空白串）行为不变。合并闸门（受保护
+   * 路径、human-merge、main-broken、平台检查）照常生效。
    * PR acceptance (ADR 0017): with `enabled` on, each scheduling pass also accepts PRs opened by trusted authors on
    * this repo's branches (default `false`; unset means today's behavior exactly); `autoMerge` further auto-merges PRs
-   * whose evidence is complete and whose checks all pass (default `false`, meaningful only with `enabled`). The merge
-   * gates (protected paths, human-merge, main-broken, platform checks) stay in force.
+   * whose evidence is complete and whose checks all pass (default `false`, meaningful only with `enabled`). `audit`
+   * (#719) is a vulnerability-audit command run once in the acceptance sandbox before the agent session (e.g.
+   * `"pnpm audit --audit-level=high"` — the high-or-worse threshold lives in the command): a non-zero exit code or
+   * an execution error only marks the PR as needing a human merge, never altering the verdict (vulnerabilities
+   * already on the base would be counted too, so a send-back wouldn't be fair); unset (or blank) keeps today's
+   * behavior. The merge gates (protected paths, human-merge, main-broken, platform checks) stay in force.
    */
-  prAcceptance?: { enabled?: boolean; autoMerge?: boolean };
+  prAcceptance?: { enabled?: boolean; autoMerge?: boolean; audit?: string };
   install: {
     /** 沙箱建好后跑的命令（装依赖）。 / Command run once the sandbox is ready (installs dependencies). */
     onSandboxReady: string;
@@ -529,8 +536,11 @@ export type Project = Required<
   redactOutput: boolean;
   /** 多人分票的团队规则（#370、ADR 0014）：required 不配为 false。 / Team rules for per-person scoping (#370, ADR 0014); required defaults to false. */
   scope: { required: boolean };
-  /** PR 验收（ADR 0017）：enabled / autoMerge 不配为 false。 / PR acceptance (ADR 0017); enabled / autoMerge default to false. */
-  prAcceptance: { enabled: boolean; autoMerge: boolean };
+  /**
+   * PR 验收（ADR 0017）：enabled / autoMerge 不配为 false；audit（#719）不配（含空白串）为 undefined。
+   * PR acceptance (ADR 0017); enabled / autoMerge default to false; audit (#719) resolves to undefined when unset (or blank).
+   */
+  prAcceptance: { enabled: boolean; autoMerge: boolean; audit: string | undefined };
   beforeSchedule(): void;
   acceptancePrep?(branch: string): string;
   browser: { pagePaths: RegExp[] };
@@ -798,7 +808,7 @@ export function resolveProject(p: ProjectProfile): Project {
     runPolicy,
     redactOutput: p.redactOutput ?? true,
     scope: { required: p.scope?.required ?? false },
-    prAcceptance: { enabled: p.prAcceptance?.enabled ?? false, autoMerge: p.prAcceptance?.autoMerge ?? false },
+    prAcceptance: { enabled: p.prAcceptance?.enabled ?? false, autoMerge: p.prAcceptance?.autoMerge ?? false, audit: p.prAcceptance?.audit?.trim() || undefined },
     install: resolveInstall(p.install),
     isolation,
     // 写进 PR 正文，按项目语言 / Goes into the PR body, so it follows the project's language

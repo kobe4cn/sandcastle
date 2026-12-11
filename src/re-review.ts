@@ -68,11 +68,13 @@ export function reReviewWithHeads(verdict: ReReview, before: string, after: stri
 }
 
 /**
- * 验收结论。`humanMerge`（#718）是「需人合并」的原因（目前是依赖清单 / lockfile 变化的文件路径）：clean 会话的
+ * 验收结论。`humanMerge`（#718）是「需人合并」的原因（目前是依赖清单 / lockfile 变化的文件路径，以及 audit
+ * 未通过时的 `"audit"`（#719））：clean 会话的
  * 结论由 withDependencyChanges 总是带上（没变化是空数组）；缺字段只表示旧记录或没检查过，自动合并判定要当需人
  * 合并处理。它不改 verdict 本身。
  * An acceptance verdict. `humanMerge` (#718) holds the "needs a human merge" reasons (currently the paths of changed
- * dependency manifests / lockfiles): a clean session's verdict always carries it via withDependencyChanges (an empty
+ * dependency manifests / lockfiles, plus `"audit"` when the audit failed (#719)): a clean session's verdict always
+ * carries it via withDependencyChanges (an empty
  * array when nothing changed); a missing field only means an old record or no check, and the auto-merge decision must
  * treat it as needing a human merge. It never alters the verdict itself.
  */
@@ -604,4 +606,44 @@ export function withDependencyChanges(v: AcceptVerdict, changes: readonly Depend
   const section = `### 依赖变化\n\n以下依赖清单 / lockfile 有改动，需人合并：\n\n${items.join("\n")}`;
   // 节放最前（#736）：acceptPublishBody 超长截的是尾部。 / The section goes first (#736): acceptPublishBody truncates the tail.
   return { verdict: v.verdict, report: v.report ? `${section}\n\n${v.report}` : section, humanMerge };
+}
+
+/**
+ * 把配置的 audit（`prAcceptance.audit`，#719）的结果并进验收结论：报告末尾追加「audit」一节——未配置 / 通过 /
+ * 未通过（退出码 N，输出先过 redactSecrets 遮掉密钥扫描命中值和已知凭据值、再只留末尾约 3000 字进围栏块；执行
+ * 本身出错由接线记成退出码 -1，同样算未通过）。未通过只在 `humanMerge` 里加 `"audit"`、绝不改 verdict：audit
+ * 跑的是 PR 合进 base 的结果，base 上已有的漏洞也会被算进去，打回不公平（fail-closed 体现在不自动合并，ADR
+ * 0017 第 14 行），已有的 humanMerge 去重合并保留。输出来自不可信的 PR 代码（PR 能改 `.npmrc` / pnpmfile），
+ * 所以必须遮盖、进围栏块，且永远不能因此把结论升级。必须套在 withDependencyChanges 外面：它要保住
+ * withDependencyChanges 写好的 humanMerge，而 withGate / withSecretScan 都新建对象、会把它丢掉。文案照 withGate
+ * 只用中文（落盘内容）。放受保护文件里：需人合并标记会被自动合并判定读（ADR 0004）。
+ * Merges the configured audit's (`prAcceptance.audit`, #719) result into the acceptance verdict: an "audit" section
+ * goes at the report's end — not configured / passed / failed (exit code N, the output first passing redactSecrets
+ * for the secret-scan hits and known credential values, then capped at its last ~3000 characters inside a fenced
+ * block; an execution error is recorded as exit code -1 by the wiring and also counts as failed). A failure only
+ * adds `"audit"` to `humanMerge`, never altering the verdict: the audit runs on the PR merged into base, so
+ * vulnerabilities already on the base would be counted too, and a send-back wouldn't be fair (the fail-closed part
+ * is not auto-merging, ADR 0017 line 14); an existing humanMerge is merged in deduplicated. The output comes from
+ * untrusted PR code (a PR can change `.npmrc` / a pnpmfile), so it must be redacted, fenced, and can never upgrade
+ * the verdict. It must wrap outside withDependencyChanges: it keeps the humanMerge withDependencyChanges wrote,
+ * while withGate / withSecretScan build fresh objects that drop it. Chinese-only wording like withGate (on-disk
+ * content). Protected file: the human-merge marker is read by the auto-merge decision (ADR 0004).
+ */
+export function withAudit(v: AcceptVerdict, audit: { exitCode: number; output: string } | undefined, secrets: readonly string[]): AcceptVerdict {
+  let body: string;
+  let humanMerge = v.humanMerge;
+  if (audit === undefined) {
+    body = "未配置";
+  } else if (audit.exitCode === 0) {
+    body = "通过";
+  } else {
+    // 先遮后截：截掉的可能是密钥的后半截，但遮盖在前，剩下的末尾里不会再有整段密钥（与 #736 先遮后截同理，
+    // slice 只做长度上限）。 / Redact before capping: the cut may drop a secret's tail half, but redaction runs
+    // first, so no whole secret remains in what survives (same redact-before-cap reasoning as #736; slice is only a
+    // length cap).
+    body = `未通过（退出码 ${audit.exitCode}）：\n\n${fenced(redactSecrets(audit.output.trim(), secrets).slice(-3000))}`;
+    humanMerge = [...new Set([...(v.humanMerge ?? []), "audit"])];
+  }
+  const section = `### audit\n\n${body}`;
+  return { verdict: v.verdict, report: v.report ? `${v.report}\n\n${section}` : section, humanMerge };
 }
