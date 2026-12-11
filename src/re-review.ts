@@ -378,8 +378,27 @@ const LOCKFILE_NAMES = new Set([
   "composer.lock",
 ]);
 
-/** 依赖清单的文件名（按 basename 认）；`requirements*.txt` 另用正则。 / Dependency manifest names (by basename); `requirements*.txt` goes through a regex. */
-const MANIFEST_NAMES = new Set(["package.json", "pyproject.toml", "Pipfile", "Cargo.toml", "go.mod", "Gemfile", "composer.json"]);
+/**
+ * 依赖清单的文件名（按 basename 认）；`requirements*.txt` 另用正则。npm / yarn / pnpm 的 registry 与安装钩子
+ * 配置（`.npmrc`、`.yarnrc.yml`、`pnpm-workspace.yaml`、`.pnpmfile.cjs`）也算清单（#736）——它们能改安装来源、
+ * 装钩子，和升级依赖一个量级。
+ * Dependency manifest names (by basename); `requirements*.txt` goes through a regex. The npm / yarn / pnpm registry
+ * and install-hook configs (`.npmrc`, `.yarnrc.yml`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`) count as manifests too
+ * (#736) — they can change where packages come from or hook installs, on par with upgrading a dependency.
+ */
+const MANIFEST_NAMES = new Set([
+  "package.json",
+  "pyproject.toml",
+  "Pipfile",
+  "Cargo.toml",
+  "go.mod",
+  "Gemfile",
+  "composer.json",
+  ".npmrc",
+  ".yarnrc.yml",
+  "pnpm-workspace.yaml",
+  ".pnpmfile.cjs",
+]);
 
 /** 一个依赖清单或 lockfile 的变化：路径、种类，清单的 hunk 内增删行（带 + / - 前缀；lockfile 为空）。 / One dependency manifest or lockfile change: path, kind, and for a manifest the hunk's added / removed lines (with their + / - prefix; empty for a lockfile). */
 export type DependencyChange = { file: string; kind: "manifest" | "lockfile"; lines: string[] };
@@ -476,30 +495,73 @@ export function dependencyChanges(patch: string): DependencyChange[] {
 const DEPENDENCY_LINES_MAX = 50;
 
 /**
- * 把依赖变化并进验收结论（#718）：有变化时报告末尾追加「依赖变化」一节——lockfile 只列文件名，清单列文件名和
- * 增删行（每文件最多 50 行，超出写「省略 N 行」，增删行先过 redactSecrets 遮掉密钥扫描命中值和已知凭据值——
- * 清单的 - 行没被密钥扫描扫过），路径照 withSecretScan 转义；没变化不加节。总是返回 `humanMerge` = 变化文件
- * 路径去重排序（没变化为 []），verdict 原样保留。withGate / withSecretScan 都新建对象、会丢 humanMerge，所以
- * 这个要套在最外层。文案照 withGate 只用中文（落盘内容）。放受保护文件里：需人合并标记会被自动合并判定读（ADR 0004）。
- * Merges dependency changes into the acceptance verdict (#718): with changes, the report gains a "dependency
- * changes" section — lockfiles listed by name only, manifests with their name and added / removed lines (at most 50
- * per file, the rest noted as "N lines omitted", the lines first passing redactSecrets for the secret-scan hits and
- * known credential values — a manifest's - lines were never secret-scanned), paths escaped as in withSecretScan; no
- * changes add no section. Always returns `humanMerge` = the changed paths, deduplicated and sorted ([] when none),
- * leaving the verdict as-is. withGate / withSecretScan both build fresh objects that drop humanMerge, so this one
- * must wrap outermost. Chinese-only wording like withGate (on-disk content). Protected file: the human-merge marker
- * is read by the auto-merge decision (ADR 0004).
+ * 值是凭据的配置文件（按 basename 认，#736）：`.npmrc`（npm）与 `.yarnrc.yml`（yarn）。这两个文件的增删行
+ * 原样列出会把令牌贴进 PR 评论，`maskAuthValues` 只对它们生效。
+ * Config files whose values carry credentials (by basename, #736): `.npmrc` (npm) and `.yarnrc.yml` (yarn). Listing
+ * their lines verbatim would paste tokens into the PR comment; `maskAuthValues` applies to these only.
+ */
+const AUTH_CONFIG_NAMES = new Set([".npmrc", ".yarnrc.yml"]);
+
+/**
+ * 把一行 `.npmrc` / `.yarnrc.yml` 里认证键的值换成 `***`（#736，纯函数）：npmrc 的 `key=value` 认 `_auth`、
+ * `_authToken`、`_password`（键名可带 `//registry/:` 作用域前缀），yarnrc.yml 的 `key: value` 认 `npmAuthToken`、
+ * `npmAuthIdent`（base64 的 `用户名:令牌`）。键名大小写不敏感、值遮到行尾（含 CR——`.` 不匹配 `\r`，CRLF 文件的
+ * 行尾 CR 会挡住 `.`；用 `[\s\S]*` 到行尾）——不猜值的形状，宁可多遮；diff 的 `+` / `-` 前缀和键名保留。密钥
+ * 扫描的固定规则不认识 npm token，这里按键名遮，令牌值不是已知凭据也遮得住。
+ * Masks the value of the auth keys on a `.npmrc` / `.yarnrc.yml` line with `***` (#736, pure): npmrc's `key=value`
+ * covers `_auth`, `_authToken`, `_password` (the key may carry a `//registry/:` scope prefix), yarnrc.yml's
+ * `key: value` covers `npmAuthToken` and `npmAuthIdent` (a base64 `username:token`). Key names match
+ * case-insensitively and the value is masked to end of line (CR included — `.` doesn't match `\r`, so a CRLF file's
+ * trailing CR would stop a `.`; `[\s\S]*` runs to the end) — no guessing at the value's shape, strict over lenient;
+ * the diff's `+` / `-` prefix and the key stay. The secret scan's fixed rules don't know npm tokens, so this masks
+ * by key name — a token that is no known credential still gets masked.
+ */
+function maskAuthValues(line: string): string {
+  return line
+    .replace(/(^|[^A-Za-z0-9_])(_authToken|_auth|_password)(\s*=\s*)[\s\S]*$/i, "$1$2$3***")
+    .replace(/(^|[^A-Za-z0-9_])(npmAuthToken|npmAuthIdent)(\s*:\s*)[\s\S]*$/i, "$1$2$3***");
+}
+
+/**
+ * 把依赖变化并进验收结论（#718）：有变化时报告最前面放「依赖变化」一节——lockfile 只列文件名，清单列文件名和
+ * 增删行。增删行先过 redactSecrets 遮掉密钥扫描命中值和已知凭据值（清单的 - 行没被密钥扫描扫过），`.npmrc` /
+ * `.yarnrc.yml` 的行再按键名遮认证键的值（#736），最后才按每文件最多 50 行截断（超出写「省略 N 行」，按遮后
+ * 行数算——整段 PEM 遮盖会塌成一行，先截会留下跨第 50 行的多行密钥的后半截）。节放最前而不是末尾（#736）：
+ * `acceptPublishBody` 超长截的是尾部，依赖一节在前才保得住（门槛 / 密钥扫描节仍在末尾，超长被截不在本票范围）。
+ * 路径照 withSecretScan 转义；没变化不加节。总是返回 `humanMerge` = 变化文件路径去重排序（没变化为 []），
+ * verdict 原样保留。withGate / withSecretScan 都新建对象、会丢 humanMerge，所以这个要套在最外层。文案照
+ * withGate 只用中文（落盘内容）。放受保护文件里：需人合并标记会被自动合并判定读（ADR 0004）。
+ * Merges dependency changes into the acceptance verdict (#718): with changes, a "dependency changes" section goes
+ * at the very front of the report — lockfiles listed by name only, manifests with their name and added / removed
+ * lines. The lines first pass redactSecrets for the secret-scan hits and known credential values (a manifest's -
+ * lines were never secret-scanned), then `.npmrc` / `.yarnrc.yml` lines get their auth-key values masked by key
+ * name (#736), and only then are they capped at 50 lines per file (the rest noted as "N lines omitted", counted on
+ * the masked lines — whole-block PEM masking collapses into one line, and capping first would leave the tail of a
+ * multi-line secret crossing line 50). The section is front rather than last (#736): `acceptPublishBody` truncates
+ * the tail on overflow, so only a front section survives (the gate / secret-scan sections stay last and may be cut;
+ * out of scope here). Paths are escaped as in withSecretScan; no changes add no section. Always returns `humanMerge`
+ * = the changed paths, deduplicated and sorted ([] when none), leaving the verdict as-is. withGate / withSecretScan
+ * both build fresh objects that drop humanMerge, so this one must wrap outermost. Chinese-only wording like withGate
+ * (on-disk content). Protected file: the human-merge marker is read by the auto-merge decision (ADR 0004).
  */
 export function withDependencyChanges(v: AcceptVerdict, changes: readonly DependencyChange[], secrets: readonly string[]): AcceptVerdict {
   const humanMerge = [...new Set(changes.map((c) => c.file))].sort();
   if (!changes.length) return { ...v, humanMerge };
   const items = changes.map((c) => {
     if (c.kind === "lockfile") return `- \`${safe(c.file)}\`（lockfile）`;
-    const shown = c.lines.slice(0, DEPENDENCY_LINES_MAX);
-    const omitted = c.lines.length - shown.length;
+    // 先遮后截（#736）：整段 PEM 遮盖会塌成一行 ***，先截会把跨第 50 行的多行密钥的后半截留在报告里；
+    // 「省略 N 行」按遮后的行数算。`.npmrc` / `.yarnrc.yml` 的行另按键名遮认证值。
+    // Mask before capping (#736): whole-block PEM masking collapses into one *** line, so capping first would leave
+    // the tail of a multi-line secret that crosses line 50 in the report; the omitted count uses the masked lines.
+    // `.npmrc` / `.yarnrc.yml` lines also get their auth values masked by key name.
+    const redacted = redactSecrets(c.lines.join("\n"), secrets).split("\n");
+    const masked = AUTH_CONFIG_NAMES.has(c.file.slice(c.file.lastIndexOf("/") + 1)) ? redacted.map(maskAuthValues) : redacted;
+    const shown = masked.slice(0, DEPENDENCY_LINES_MAX);
+    const omitted = masked.length - shown.length;
     const tail = omitted > 0 ? `\n\n（省略 ${omitted} 行）` : "";
-    return `- \`${safe(c.file)}\`：\n\n${fenced(redactSecrets(shown.join("\n"), secrets))}${tail}\n`;
+    return `- \`${safe(c.file)}\`：\n\n${fenced(shown.join("\n"))}${tail}\n`;
   });
   const section = `### 依赖变化\n\n以下依赖清单 / lockfile 有改动，需人合并：\n\n${items.join("\n")}`;
-  return { verdict: v.verdict, report: v.report ? `${v.report}\n\n${section}` : section, humanMerge };
+  // 节放最前（#736）：acceptPublishBody 超长截的是尾部。 / The section goes first (#736): acceptPublishBody truncates the tail.
+  return { verdict: v.verdict, report: v.report ? `${section}\n\n${v.report}` : section, humanMerge };
 }

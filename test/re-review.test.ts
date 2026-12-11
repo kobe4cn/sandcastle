@@ -460,7 +460,7 @@ describe("diff 密钥扫描（#717）", () => {
   });
 });
 
-describe("依赖与 lockfile 变化（#718）", () => {
+describe("依赖与 lockfile 变化（#718，#736）", () => {
   const ghp = ["ghp_", "Zz9".repeat(13)].join("");
   const section = (path: string, body: string) => `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n${body}`;
 
@@ -512,6 +512,66 @@ describe("依赖与 lockfile 变化（#718）", () => {
     ]);
   });
 
+  it("dependencyChanges：.npmrc / .yarnrc.yml / pnpm-workspace.yaml / .pnpmfile.cjs 算清单（改 registry 或装钩子也算依赖变化，#736）", () => {
+    const patch = [
+      section(".npmrc", "@@ -1 +1,2 @@\n-registry=https://old.example.com/\n+registry=https://registry.npmjs.org/\n+always-auth=true\n"),
+      section("config/pnpm-workspace.yaml", "@@ -1 +1,2 @@\n-packages:\n+packages:\n+  - apps/*\n"),
+      section(".pnpmfile.cjs", "@@ -1 +1 @@\n-old\n+new\n"),
+      section(".yarnrc.yml", "@@ -1 +1 @@\n-npmRegistryServer: https://old.example.com\n+npmRegistryServer: https://registry.yarnpkg.com\n"),
+    ].join("");
+    expect(dependencyChanges(patch)).toEqual([
+      { file: ".npmrc", kind: "manifest", lines: ["-registry=https://old.example.com/", "+registry=https://registry.npmjs.org/", "+always-auth=true"] },
+      { file: "config/pnpm-workspace.yaml", kind: "manifest", lines: ["-packages:", "+packages:", "+  - apps/*"] },
+      { file: ".pnpmfile.cjs", kind: "manifest", lines: ["-old", "+new"] },
+      { file: ".yarnrc.yml", kind: "manifest", lines: ["-npmRegistryServer: https://old.example.com", "+npmRegistryServer: https://registry.yarnpkg.com"] },
+    ]);
+  });
+
+  it("withDependencyChanges：.npmrc / .yarnrc.yml 增删行里认证键（_auth / _authToken / _password / npmAuthToken，含作用域前缀）的值遮成 ***，其他行原样（#736）", () => {
+    const v = withDependencyChanges(
+      { verdict: "merge", report: "报告" },
+      [
+        {
+          file: ".npmrc",
+          kind: "manifest",
+          lines: [
+            "+_auth=dGhpc2lzLmFuLXRva2Vu",
+            "+//registry.npmjs.org/:_authToken=npm_aBcDeFgHiJkLmNoP",
+            "+//npm.pkg.github.com/:_password=c2VjcmV0LXBhc3N3b3Jk",
+            "+registry=https://registry.npmjs.org/",
+            "+not_authToken=stays",
+            // 大小写变体、行尾 CR（CRLF 文件）也遮：`.` 不匹配 \r，遮盖要走到真行尾。
+            // A case variant and a trailing CR (a CRLF file) mask too: `.` doesn't match \r, masking must reach the
+            // true end of the line.
+            "+_AUTHTOKEN=c2FtZV9jYXNlX3Rva2Vu\r",
+          ],
+        },
+        { file: ".yarnrc.yml", kind: "manifest", lines: ["+npmAuthToken: gh_aBcDeFgHiJkLmNoPqR", "+  npmAuthIdent: dXNlcjp0b2tlbg=="] },
+      ],
+      [],
+    );
+    expect(v.humanMerge).toEqual([".npmrc", ".yarnrc.yml"]);
+    expect(v.report).toContain("+_auth=***");
+    expect(v.report).toContain("+//registry.npmjs.org/:_authToken=***");
+    expect(v.report).toContain("+//npm.pkg.github.com/:_password=***");
+    // 行尾 CR 一并吞进遮盖（遮掉的是值，CR 只是行尾残留）。 / The trailing CR is swallowed into the mask (the
+    // masked thing is the value; the CR is only a line-end leftover).
+    expect(v.report).toContain("+_AUTHTOKEN=***");
+    // 键名要成词：长标识符里的 _authToken 不算认证键（npm 不认这种键）。 / The key must be a whole word:
+    // _authToken inside a longer identifier is no auth key (npm knows no such key).
+    expect(v.report).toContain("+not_authToken=stays");
+    // 非认证键不受影响。 / Non-auth keys are untouched.
+    expect(v.report).toContain("+registry=https://registry.npmjs.org/");
+    expect(v.report).toContain("+npmAuthToken: ***");
+    expect(v.report).toContain("+  npmAuthIdent: ***");
+    expect(v.report).not.toContain("dGhpc2lzLmFuLXRva2Vu");
+    expect(v.report).not.toContain("npm_aBcDeFgHiJkLmNoP");
+    expect(v.report).not.toContain("c2VjcmV0LXBhc3N3b3Jk");
+    expect(v.report).not.toContain("c2FtZV9jYXNlX3Rva2Vu");
+    expect(v.report).not.toContain("gh_aBcDeFgHiJkLmNoPqR");
+    expect(v.report).not.toContain("dXNlcjp0b2tlbg==");
+  });
+
   it("withDependencyChanges：没有变化时 humanMerge 为 []、报告和结论不变", () => {
     expect(withDependencyChanges({ verdict: "merge", report: "好" }, [], [])).toEqual({ verdict: "merge", report: "好", humanMerge: [] });
   });
@@ -527,7 +587,10 @@ describe("依赖与 lockfile 变化（#718）", () => {
     );
     expect(v.verdict).toBe("merge");
     expect(v.humanMerge).toEqual(["package.json", "pnpm-lock.yaml"]);
-    expect(v.report.startsWith("报告\n\n### 依赖变化\n\n")).toBe(true);
+    // 依赖一节放最前（#736）：acceptPublishBody 超长截的是尾部，节在前才保得住。
+    // The dependency section goes first (#736): acceptPublishBody truncates the tail, a front section survives.
+    expect(v.report.startsWith("### 依赖变化\n\n以下依赖清单 / lockfile 有改动，需人合并：")).toBe(true);
+    expect(v.report.endsWith("报告")).toBe(true);
     expect(v.report).toContain("- `pnpm-lock.yaml`（lockfile）");
     expect(v.report).toContain("- `package.json`");
     expect(v.report).toContain('-"a": "1"\n+"a": "2"');
@@ -547,6 +610,36 @@ describe("依赖与 lockfile 变化（#718）", () => {
     expect(v.report).not.toContain(ghp);
     expect(v.report).toContain('-"token": "***"');
     expect(v.verdict).toBe("revise");
+  });
+
+  it("withDependencyChanges：先遮后截（#736）：跨第 50 行的整段 PEM 全遮（塌成一行 ***）、后面的行仍列出、省略数按遮后行数算", () => {
+    // 假 PEM 拼出来（不写字面量），免得别的扫描器把测试文件当真泄露。
+    // The fake PEM is assembled (never a literal), so no other scanner mistakes the test file for a real leak.
+    const head = ["-----BEGIN RSA ", "PRIVATE KEY-----"].join("");
+    const end = ["-----END RSA ", "PRIVATE KEY-----"].join("");
+    const body = ["MIIEvQ", "IBADANBgkqhkiG9w0BAQEFAAS"].join("");
+    const pem = [head, body, body, body, body, end].join("\n");
+    // BEGIN 在第 48 行、END 在第 53 行；先截后遮时 END 落在 50 行之外，遮盖会一路吞到末尾（+after 丢了）。
+    // BEGIN on line 48, END on line 53; cap-first would cut the END off, so masking would run to the end (+after lost).
+    const lines = [
+      ...Array.from({ length: 47 }, (_, i) => `+dep${i}`),
+      ...pem.split("\n").map((l) => `+${l}`),
+      "+after",
+      "+extra0",
+      "+extra1",
+    ];
+    const v = withDependencyChanges({ verdict: "human", report: "" }, [{ file: "package.json", kind: "manifest", lines }], [pem]);
+    // 钥体和 END 都不出现（整段塌成一行 +***）。 / Neither the key body nor the END appears (the block collapses into +***).
+    expect(v.report).not.toContain(body);
+    expect(v.report).not.toContain(end);
+    expect(v.report).not.toContain(head);
+    expect(v.report).toContain("+***");
+    // 遮盖塌行后 +after 挪进前 50 行，仍列出；第 51 行起才截。 / With the block collapsed, +after moves inside the
+    // first 50 lines and stays listed; the cut starts at masked line 51.
+    expect(v.report).toContain("+after");
+    expect(v.report).toContain("+extra0");
+    expect(v.report).not.toContain("+extra1");
+    expect(v.report).toContain("省略 1 行");
   });
 
   it("withDependencyChanges：路径里的反引号和换行被转义，一个文件只占一个列表项", () => {
