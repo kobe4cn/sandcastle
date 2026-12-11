@@ -78,9 +78,37 @@ describe("resolveProject", () => {
   });
 
   it("notify 不写时用默认变量名、写了只覆盖给的字段", () => {
-    expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK" });
-    expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK" });
-    expect(resolveProject({ ...minimal, notify: {} }).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK" });
+    expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00" });
+    expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK", digestAt: "09:00" });
+    expect(resolveProject({ ...minimal, notify: {} }).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00" });
+  });
+
+  it("notify.digestAt 不写时是 \"09:00\"、写 \"18:30\" 原样保留、写 false 得 false（#699）", () => {
+    expect(resolveProject(minimal).notify.digestAt).toBe("09:00");
+    expect(resolveProject({ ...minimal, notify: { digestAt: "18:30" } }).notify.digestAt).toBe("18:30");
+    expect(resolveProject({ ...minimal, notify: { digestAt: false } }).notify.digestAt).toBe(false);
+  });
+
+  // notify.digestAt 的坏配置：时间格式不对或不是字符串 / false，按坏配置原样喂给 resolveProject。
+  // Bad notify.digestAt values: malformed times or anything but a string / false, fed to resolveProject as the bad config it is.
+  const badDigestAt: [string, unknown][] = [
+    ["9:00", "9:00"],
+    ["24:00", "24:00"],
+    ["09:60", "09:60"],
+    ["abc", "abc"],
+    ["true", true],
+  ];
+  it.each(badDigestAt)("notify.digestAt %s：报配置错误", (_name, value) => {
+    expect(() => resolveProject({ ...minimal, notify: { digestAt: value } } as unknown as ProjectProfile)).toThrow(/notify\.digestAt/);
+  });
+
+  it("英文文案：notify.digestAt 格式不对（#699）", () => {
+    setTermLanguage("en", {});
+    try {
+      expect(() => resolveProject({ ...minimal, notify: { digestAt: "9:00" } } as unknown as ProjectProfile)).toThrow("must be HH:MM");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   it("spendLimit 不写时 ticketTokens / dayTokens 不限（undefined）、写了原样带出", () => {
