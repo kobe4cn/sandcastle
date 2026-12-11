@@ -349,6 +349,36 @@ describe("runConflictRemedy：冲突补救 / runConflictRemedy: the conflict rem
     expect(pushes.length).toBe(1);
   });
 
+  it("解冲突会话完成合并后又追加普通提交改受保护文件：照样进列表被挡、failed、origin 不变、本地退回原 head（验收标准 1、2）", async () => {
+    const s = setupProtected();
+    const seen: (string[] | undefined)[] = [];
+    const { d, pushes } = mkDeps(s.root, "feature/prot", {
+      resolveConflicts: async () => {
+        // 解冲突本身取 PR 一侧（prot-a 与 PR head 相同、不该进交集），完成合并后再追加一个改 prot-a 的普通提交：
+        // HEAD 不再是合并提交，HEAD^2 解析不出。
+        // The resolution itself takes the PR side (prot-a equals the PR head and shouldn't enter the intersection);
+        // after finishing the merge an ordinary commit changing prot-a is added: HEAD is no longer a merge commit,
+        // so HEAD^2 doesn't resolve.
+        writeFileSync(join(s.root, "prot-a.txt"), "branch\n");
+        shIn(s.root, "git add prot-a.txt && GIT_EDITOR=true git -c user.email=a@b -c user.name=a merge --continue");
+        writeFileSync(join(s.root, "prot-a.txt"), "sneaky\n");
+        shIn(s.root, "git add prot-a.txt && git -c user.email=a@b -c user.name=a commit -q -m extra");
+      },
+      protectedCheck: (files) => {
+        seen.push(files);
+        return files?.includes("prot-a.txt") ? "挡下 prot-a" : undefined;
+      },
+    });
+    const res = await runConflictRemedy(d, cand("feature/prot", s.branchHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: "挡下 prot-a" });
+    expect(seen.length).toBe(1);
+    expect(seen[0]).toContain("prot-a.txt");
+    expect(seen[0]).not.toContain("prot-b.txt");
+    expect(pushes).toEqual([]);
+    expect(gitOut(s.origin, "rev-parse", "feature/prot")).toBe(s.branchHead);
+    expect(gitOut(s.root, "rev-parse", "feature/prot")).toBe(s.branchHead);
+  });
+
   it("push 被拒（fetch 之后远端又前进了）：failed（带输出）、origin 不变、本地退回原 head（验收标准 2）", async () => {
     const s = setup();
     const run = runIn(s.root);
