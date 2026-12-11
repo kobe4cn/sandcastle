@@ -155,7 +155,7 @@ import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
-import { acceptCredentials, gateCredentialKeys, phaseCredentials, PLATFORM_TOKEN_KEYS } from "./sandbox/credentials.ts";
+import { acceptCredentials, blankedTokenEnv, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
@@ -726,12 +726,13 @@ async function runGate<R extends ExecResult>(
       // One gate run is one stage (S03, #206), queueing excluded: past stageS it rejects with a RunTimeout and the container stops when the caller closes the sandbox.
       // 配了清单时（S05d2，#254）门槛只拿 gate 阶段允许的凭据、经 exec 的 stdin 注入（gateCredentialHead），
       // 命令行里不出现凭据值；不配时命令与现在逐字相同、不给 exec 传 stdin（验收标准 3）。blankToken
-      // （#658 PR 验收的门槛）把 token 键从注入清单里也去掉：只清容器级挡不住 stdin 这层（#720 验收意见 1）。
+      // （#658 PR 验收的门槛）把全部已知平台 token 键从注入清单里也去掉（#726）：只清容器级挡不住 stdin 这层
+      // （#720 验收意见 1）。
       // With the list configured (S05d2, #254) the gate gets only the gate phase's allowed credentials, injected over
       // exec's stdin (gateCredentialHead), with no credential value on the command line; without it the command is
       // byte-for-byte today's and exec gets no stdin (acceptance criterion 3). blankToken (the PR-acceptance gate,
-      // #658) drops the token key from the injected list too: blanking the container level alone doesn't stop this
-      // stdin layer (#720 acceptance review item 1).
+      // #658) drops every known platform token key from the injected list too (#726): blanking the container level
+      // alone doesn't stop this stdin layer (#720 acceptance review item 1).
       const plain = gateEnv(env, project.gate.env);
       const bare = `sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`;
       const cred = gateCredentialHead(plain, opts.blankToken);
@@ -949,13 +950,14 @@ function credentialsToClear(): readonly string[] | undefined {
  * there); the notification webhook key counts as managed, is always env -u'd and never injected. The returned head goes
  * in front of the bare command and the stdin goes to exec; undefined without a list, in which case the caller builds the
  * command as before and passes exec no stdin (without the list the gate command is byte-for-byte today's).
- * blankToken（#658 PR 验收的门槛）：允许的键经 credentials.ts 的 gateCredentialKeys 无条件再去掉 forge 的
- * token 键（#720 验收意见 1、#653）——去掉的键在 head 的 env -u 行里、不进 stdin，PR 合进 base 的门槛代码
- * 拿不到平台 token；普通门槛不传，键逐字不变。
+ * blankToken（#658 PR 验收的门槛）：允许的键经 credentials.ts 的 gateCredentialKeys 无条件再去掉全部已知
+ * 平台 token 键（forge 的 tokenEnv 加 PLATFORM_TOKEN_KEYS，#726；#720 验收意见 1、#653）——去掉的键在 head 的
+ * env -u 行里、不进 stdin，PR 合进 base 的门槛代码拿不到平台 token；普通门槛不传，键逐字不变。
  * blankToken (the PR-acceptance gate, #658): the allowed keys go through gateCredentialKeys in credentials.ts,
- * which unconditionally drops the forge's token key (#720 acceptance review item 1, #653) — a dropped key lands in
- * the head's env -u line, never in stdin, so the PR-merged-into-base gate code gets no platform token; ordinary
- * gates pass no blankToken and keep byte-for-byte keys.
+ * which unconditionally drops every known platform token key (the forge's tokenEnv plus PLATFORM_TOKEN_KEYS, #726;
+ * #720 acceptance review item 1, #653) — a dropped key lands in the head's env -u line, never in stdin, so the
+ * PR-merged-into-base gate code gets no platform token; ordinary gates pass no blankToken and keep byte-for-byte
+ * keys.
  */
 function gateCredentialHead(plain: Record<string, string>, blankToken = false): { head: string; stdin: string } | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
@@ -4237,17 +4239,19 @@ function noteMerged(tier: GateTier, target: string) {
  *
  * opts（#658，PR 验收的门槛用）：runId 换掉各处默认的 MAIN_CHECK_ID——测试资源后缀、沙箱标记和门槛日志的
  * issueId 都跟着换（`project.isolation.env(runId)` 组租户 / 库名，和并发的 main 兜底撞不了名；只用字母数字：
- * 带 `-` 可能被项目拒），默认 MAIN_CHECK_ID 行为逐字不变；blankToken 把 forge 的 tokenEnv 在沙箱 env 里
- * 清成空串，并传给 runGate 把 token 键从 stdin 注入的凭据清单里也去掉（配了 runPolicy.credentials 时那层
- * 会把 token 发回来，#720 验收意见 1）——门槛跑的是 PR 合进 base 的代码，和验收会话一样不带平台 token（#653）。
+ * 带 `-` 可能被项目拒），默认 MAIN_CHECK_ID 行为逐字不变；blankToken 把全部已知平台 token 键（forge 的
+ * tokenEnv 加 PLATFORM_TOKEN_KEYS，#726 与验收会话同口径、共用 blankedTokenEnv）在沙箱 env 里清成空串，并传给
+ * runGate 把这些键从 stdin 注入的凭据清单里也去掉（配了 runPolicy.credentials 时那层会把 token 发回来，#720
+ * 验收意见 1）——门槛跑的是 PR 合进 base 的代码，和验收会话一样不带平台 token（#653）。
  * opts (#658, for the PR-acceptance gate): runId replaces MAIN_CHECK_ID everywhere below — the test-resource
  * suffix, the sandbox marker and the gate log's issueId all follow it (project.isolation.env(runId) builds the
  * tenant / database names, so a concurrent main fallback can't clash; digits and letters only: a dash might be
- * rejected by the project). Default MAIN_CHECK_ID behavior is byte-for-byte unchanged. blankToken blanks the
- * forge's tokenEnv in the sandbox env and is passed down to runGate, which also drops the token key from the
- * stdin-injected credential list (with runPolicy.credentials configured that layer would hand the token back,
- * #720 acceptance review item 1) — the gate runs the PR-merged-into-base code, tokenless like the acceptance
- * session (#653).
+ * rejected by the project). Default MAIN_CHECK_ID behavior is byte-for-byte unchanged. blankToken blanks every
+ * known platform token key (the forge's tokenEnv plus PLATFORM_TOKEN_KEYS, #726 — the acceptance session's
+ * convention, shared through blankedTokenEnv) in the sandbox env and is passed down to runGate, which also drops
+ * those keys from the stdin-injected credential list (with runPolicy.credentials configured that layer would hand
+ * the token back, #720 acceptance review item 1) — the gate runs the PR-merged-into-base code, tokenless like the
+ * acceptance session (#653).
  */
 async function fullGateAt(
   sha: string,
@@ -4268,7 +4272,7 @@ async function fullGateAt(
     sandcastle.createSandbox({
       branch,
       baseBranch: baseRef,
-      sandbox: sandboxFor(opts.blankToken ? { ...env, [project.forge.tokenEnv]: "" } : env),
+      sandbox: sandboxFor(opts.blankToken ? { ...env, ...blankedTokenEnv(project.forge.tokenEnv) } : env),
       copyToWorktree,
     }),
   );
@@ -4378,12 +4382,14 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     const sandbox = await sandcastle.createSandbox({
       branch: clean.branch,
       baseBranch: clean.branch,
-      // 容器级 env 把已知平台 token 键全部清空（#713）：tokenEnv 去重后和 PLATFORM_TOKEN_KEYS 一起各映射成空串——
-      // 自定义 forge 的 tokenEnv 可能不在常量里，两处并集才齐。
-      // The container-level env blanks every known platform token key (#713): tokenEnv, deduped against
-      // PLATFORM_TOKEN_KEYS, maps to "" alongside the constant — a custom forge's tokenEnv may be missing from it, so
-      // the union of both is the complete set.
-      sandbox: sandboxFor(Object.fromEntries([...new Set([project.forge.tokenEnv, ...PLATFORM_TOKEN_KEYS])].map((k) => [k, ""])), `pr-${c.id}`),
+      // 容器级 env 把已知平台 token 键全部清空（#713 起如此，#726 起门槛的 blankToken 也共用同一函数）：tokenEnv
+      // 去重后和 PLATFORM_TOKEN_KEYS 一起各映射成空串（credentials.ts 的 blankedTokenEnv）——自定义 forge 的
+      // tokenEnv 可能不在常量里，两处并集才齐。
+      // The container-level env blanks every known platform token key (so since #713; since #726 the gate's
+      // blankToken shares the same function): tokenEnv, deduped against PLATFORM_TOKEN_KEYS, maps to "" alongside the
+      // constant (blankedTokenEnv in credentials.ts) — a custom forge's tokenEnv may be missing from it, so the union
+      // of both is the complete set.
+      sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
       copyToWorktree,
     });
     try {
@@ -4436,14 +4442,16 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         knownSecrets: () => knownSecrets(sandcastleEnv(), credentialUniverse(project.forge.tokenEnv), notifyUrl),
         // 门槛对临时合并提交跑（#658，ADR 0017）：传 merge 提交的 sha（每次都新）、base 用 BASE_REF，runId 用
         // pr<id>——只用字母数字（project.isolation.env 组租户 / 库名，带 - 可能被项目拒，也不和 main 兜底撞）；
-        // blankToken 清空 tokenEnv：门槛跑的是 PR 合进 base 的代码，和会话一样不带平台 token（#653）。跑完丢弃，
-        // 不起 fix agent；环境类错误照 runGate 的约定上抛（acceptOne 的 catch 记失败事件，这次不出结论）。
+        // blankToken 清空全部已知平台 token 键（#726）：门槛跑的是 PR 合进 base 的代码，和会话一样不带平台
+        // token（#653）。跑完丢弃，不起 fix agent；环境类错误照 runGate 的约定上抛（acceptOne 的 catch 记失败
+        // 事件，这次不出结论）。
         // The gate runs on the temp merge commit (#658, ADR 0017): it gets the merge commit's sha (new every time)
         // and BASE_REF as the base, with runId pr<id> — digits and letters only (project.isolation.env builds
         // tenant / database names; a dash might be rejected by the project, and it can't clash with the main
-        // fallback either). blankToken empties tokenEnv: the gate runs the PR-merged-into-base code, tokenless like
-        // the session (#653). Discarded when done, no fix agent; environmental errors throw per runGate's
-        // convention (acceptOne's catch records the failure event, no verdict this time).
+        // fallback either). blankToken empties every known platform token key (#726): the gate runs the
+        // PR-merged-into-base code, tokenless like the session (#653). Discarded when done, no fix agent;
+        // environmental errors throw per runGate's convention (acceptOne's catch records the failure event, no
+        // verdict this time).
         runGate: (m) => fullGateAt(m.sha, BASE_REF, t(`PR #${c.id} 验收`, `PR #${c.id} acceptance`), { runId: `pr${c.id}`, blankToken: true }),
         // 重跑才过的文件只按项目正则从门槛输出里抽（guide.ts 的 rerunPassedFiles），写进验收报告——验收来源
         // 不开偶发失败票（#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
