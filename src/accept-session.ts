@@ -497,3 +497,14 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     deps.dropTempMerge(merged.branch);
   }
 }
+
+/**
+ * 开关打开且验收会话在跑时占的并行空位数（#664，ADR 0017：与交付抢资源时 PR 验收优先）：开着且在跑占 1 个，
+ * 其余（开着没跑、关着）都是 0——关掉 prAcceptance.enabled 时空位算法和原来完全一样。
+ * The number of parallel slots the acceptance session takes when the switch is on and a session is running (#664,
+ * ADR 0017: PR acceptance wins the race for resources over delivery): 1 when on and running, 0 otherwise (on but
+ * idle, or off) — with prAcceptance.enabled off, the slot math stays exactly as it was.
+ */
+export function acceptSlotsTaken(enabled: boolean, running: boolean): number {
+  return enabled && running ? 1 : 0;
+}
