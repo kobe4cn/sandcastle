@@ -1,0 +1,103 @@
+// PR 验收（#707，ADR 0017）的本地临时合并：把 PR 的 head 合进最新 base，得到一个只在本机的临时分支给
+// 验收会话跑测试——不 checkout、不碰工作区（merge-tree / commit-tree 都不需要），所以可以在宿主机仓库里
+// 直接跑。head 先核对：fetch 到的远端 head 不等于调用方给的 headSha 就返回 stale（PR 在挑选和验收之间又推
+// 了，验的会必须是看到的会）；任何一步 git 跑不下来（fetch 挂、输出解析不出）也按 stale 处理——结论是
+// 「无法证明远端 head 还是这个」，宁可不合也不猜（fail-closed，同 browserStale 的口径）。有冲突只报冲突
+// 文件、不建任何分支（ADR 0017：冲突不复用 rebase 补救，见 #653）；干净时用 commit-tree 造合并提交（父顺序
+// base 在前、head 在后）、branch -f 指过去，不推送——分支只在本机，验收完由 dropTempMerge 删。本票只做
+// 库函数，不接进 main.ts（#657 的验收会话调）。
+// The local temp merge for PR acceptance (#707, ADR 0017): merges a PR's head into the up-to-date base as a
+// local-only temp branch for the acceptance session to test on — no checkout, no working-tree touch (merge-tree
+// / commit-tree need neither), so it runs straight in the host's repository. The head is verified first: a
+// fetched remote head differing from the caller's headSha returns stale (the PR was pushed to between picking
+// and accepting; the session must test what was seen); any git step that can't run (a failed fetch, an
+// unparseable output) is treated as stale too — the conclusion being "can't prove the remote head is still
+// this one", better not to merge than to guess (fail-closed, as browserStale). A conflict only reports the
+// conflicting files and creates no branch (ADR 0017: a conflict doesn't reuse the rebase rescue, see #653); a
+// clean merge builds the merge commit with commit-tree (parents ordered base first, head second) and points
+// branch -f at it, without pushing — the branch stays local and dropTempMerge removes it after the acceptance.
+// This ticket only provides the library function; main.ts isn't wired (the #657 acceptance session calls it).
+
+/** tempMerge 的输入：remote / base / branch 来自 forge 或配置，id 是 PR 号（进临时分支名）。 / tempMerge's input: remote / base / branch come from the forge or config; id is the PR number (it goes into the temp branch name). */
+export type TempMergeInput = { remote: string; base: string; branch: string; headSha: string; id: string };
+
+/**
+ * tempMerge 的结果：clean 是建好的临时分支（名字和合并提交）；conflict 列冲突文件（没建任何分支）；stale
+ * 是远端 head 对不上给定的 headSha——或 fetch / git 判断不了，同按「验不了这个 head」处理。
+ * tempMerge's outcome: clean is the created temp branch (its name and merge commit); conflict lists the
+ * conflicting files (no branch created); stale means the remote head doesn't match the given headSha — or the
+ * fetch / git couldn't tell, handled the same as "this head can't be accepted".
+ */
+export type TempMergeResult =
+  | { kind: "clean"; branch: string; sha: string }
+  | { kind: "conflict"; files: string[] }
+  | { kind: "stale" };
+
+/** git 命令的注入（照 ticket-branch.ts 的 Run，测试注入 cwd 固定的 execFileSync）。 / The git-command injection (as ticket-branch.ts's Run; tests inject an execFileSync pinned to a cwd). */
+export type TempMergeRun = (cmd: string, args: string[]) => { ok: boolean; stdout: string };
+
+/**
+ * 把 PR 的 head（remote 上 branch 的最新）合进 remote 上 base 的最新，在本机建临时分支
+ * sandcastle/accept-<id>-<sha8> 指向合并提交，不推送。fetch 只取单个 ref，FETCH_HEAD 就是它的 head；
+ * base 与 head 都以解析出的 sha 传给 merge-tree / commit-tree（不把 ref 名拼进命令字符串）。
+ * Merges the PR's head (the latest of branch on remote) into the latest of base on remote, creating the local
+ * temp branch sandcastle/accept-<id>-<sha8> at the merge commit, without pushing. Each fetch takes a single
+ * ref, so FETCH_HEAD is its head; base and head reach merge-tree / commit-tree as resolved shas (ref names
+ * never get spliced into a command string).
+ */
+export function tempMerge(deps: { run: TempMergeRun }, input: TempMergeInput): TempMergeResult {
+  const fetched = deps.run("git", ["fetch", input.remote, input.branch]);
+  if (!fetched.ok) return { kind: "stale" };
+  const head = deps.run("git", ["rev-parse", "FETCH_HEAD"]);
+  // 核对远端 head：对不上说明 PR 又推了（或 fetch 解析不出来），不合。
+  // Verify the remote head: a mismatch means the PR was pushed to again (or the fetch didn't resolve); no merge.
+  if (!head.ok || head.stdout.trim() !== input.headSha) return { kind: "stale" };
+  const fetchedBase = deps.run("git", ["fetch", input.remote, input.base]);
+  if (!fetchedBase.ok) return { kind: "stale" };
+  const base = deps.run("git", ["rev-parse", "FETCH_HEAD"]);
+  if (!base.ok) return { kind: "stale" };
+  const baseSha = base.stdout.trim();
+  // merge-tree 有冲突时退出码 1、冲突文件列在 stdout 第一行（树 id）之后；`; true` 让 run 拿到 stdout（照
+  // syncTargetBranch 的探测）。ref 经位置参数 "$1" "$2" 传给 sh，不拼进命令字符串。
+  // merge-tree exits 1 on conflicts and lists the conflicting files after the first stdout line (the tree id);
+  // `; true` lets run capture stdout (as syncTargetBranch's probe). The refs reach sh as positional "$1" "$2"
+  // arguments, never spliced into the command string.
+  const probe = deps.run("sh", ["-c", 'git merge-tree --write-tree --name-only "$1" "$2"; true', "sh", baseSha, input.headSha]);
+  if (!probe.ok) return { kind: "stale" };
+  const lines = probe.stdout.split("\n\n")[0]!.split("\n").filter(Boolean);
+  if (lines.length === 0) return { kind: "stale" };
+  const files = lines.slice(1);
+  if (files.length > 0) return { kind: "conflict", files };
+  // commit-tree 不依赖仓库的 user 配置（宿主机仓库可能没配），-c 显式给身份；父顺序 base 在前、head 在后。
+  // commit-tree doesn't depend on the repository's user config (a host repo may have none); -c sets the identity
+  // explicitly. Parent order: base first, head second.
+  const committed = deps.run("git", [
+    "-c",
+    "user.name=sandpipe",
+    "-c",
+    "user.email=pr-accept@sandpipe.invalid",
+    "commit-tree",
+    lines[0]!,
+    "-p",
+    baseSha,
+    "-p",
+    input.headSha,
+    "-m",
+    `Merge ${input.base} into ${input.branch} for PR acceptance (sandpipe)`,
+  ]);
+  if (!committed.ok) return { kind: "stale" };
+  const sha = committed.stdout.trim();
+  const branch = `sandcastle/accept-${input.id}-${input.headSha.slice(0, 8)}`;
+  if (!deps.run("git", ["branch", "-f", branch, sha]).ok) return { kind: "stale" };
+  return { kind: "clean", branch, sha };
+}
+
+/**
+ * 验收完删掉 tempMerge 建的本地临时分支（分支只在本机，失败由调用方看着办——同名分支下次 branch -f 会
+ * 覆盖，删不干净不致命）。
+ * Removes the local temp branch tempMerge created once the acceptance is done (the branch is local-only;
+ * a failure is the caller's call — the next branch -f overwrites the same name, so a leftover isn't fatal).
+ */
+export function dropTempMerge(deps: { run: TempMergeRun }, branch: string): void {
+  deps.run("git", ["branch", "-D", branch]);
+}
