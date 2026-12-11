@@ -82,3 +82,109 @@ describe("acceptReportPath（#705）", () => {
     expect(acceptReportPath("../..", "a/b\ncde")).toBe(".sandcastle/logs/pr-accept/.._..-a_b_cde.md");
   });
 });
+
+// 挑候选与一次验收的编排（#708）：nextAcceptCandidate 用 id@headSha 的键挡住进行中和失败的 SHA；
+// runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale 什么都不记、clean 起会话后
+// 先写报告再记结论最后发已验标记（recordAccepted 抛错返回 record-failed 让 main 挡住这个 SHA），
+// dropTempMerge 在 finally 里、会话抛错也清临时分支。
+// Picking a candidate and one acceptance's flow (#708): nextAcceptCandidate blocks in-flight and failed SHAs by
+// the id@headSha key; runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with
+// no session, a stale records nothing, a clean starts the session then writes the report, records the verdict and
+// posts the accepted marker last (a throwing recordAccepted returns record-failed so main blocks that SHA);
+// dropTempMerge sits in the finally, cleaning the temp branch even when the session throws.
+import { nextAcceptCandidate, runAcceptOnce, type RunAcceptDeps } from "../src/accept-session.ts";
+import type { PrAcceptCandidate } from "../src/pr-accept.ts";
+import type { TempMergeResult } from "../src/accept-merge.ts";
+
+/** 一个候选，只覆盖要测的字段。 / One candidate, overriding only the fields under test. */
+const cand = (id: string, headSha: string): PrAcceptCandidate => ({ id, branch: `feature/${id}`, headSha, base: "main", body: "PR 正文", closingIssues: ["12"] });
+
+describe("nextAcceptCandidate（#708）", () => {
+  it("skip 挡住同一 SHA：键是 id@headSha", () => {
+    const a = cand("801", "sha-a");
+    const other = cand("802", "sha-b");
+    expect(nextAcceptCandidate([a, other], new Set(["801@sha-a"]))).toBe(other);
+  });
+
+  it("同一 PR 的新 SHA 放行", () => {
+    const a = cand("801", "sha-a");
+    const fresh = cand("801", "sha-b");
+    expect(nextAcceptCandidate([a, fresh], new Set(["801@sha-a"]))).toBe(fresh);
+  });
+
+  it("没有候选、或全被挡住时返回 undefined", () => {
+    expect(nextAcceptCandidate([], new Set())).toBeUndefined();
+    expect(nextAcceptCandidate([cand("801", "sha-a")], new Set(["801@sha-a"]))).toBeUndefined();
+  });
+});
+
+describe("runAcceptOnce（#708）", () => {
+  /** 假依赖 + 调用记录；tempMerge 的结果和单个覆盖项按用例传。 / Fake deps with a call log; the tempMerge result and single overrides come per case. */
+  const fake = (merged: TempMergeResult, over: Partial<RunAcceptDeps> = {}) => {
+    const calls: string[] = [];
+    const deps: RunAcceptDeps = {
+      tempMerge: () => merged,
+      dropTempMerge: (branch) => calls.push(`drop:${branch}`),
+      runSession: async () => {
+        calls.push("session");
+        return "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>";
+      },
+      gatherContext: () => {
+        calls.push("gather");
+        return { prBody: "PR 正文", issues: [], comments: [] };
+      },
+      writeReport: (path, text) => calls.push(`report:${path}:${text}`),
+      recordVerdict: (id, sha, verdict, report) => calls.push(`verdict:${id}:${sha}:${verdict}:${report ?? ""}`),
+      recordAccepted: (id, sha) => calls.push(`accepted:${id}:${sha}`),
+      log: (s) => calls.push(`log:${s}`),
+      warn: (s) => calls.push(`warn:${s}`),
+      ...over,
+    };
+    return { deps, calls };
+  };
+  const clean = { kind: "clean" as const, branch: "sandcastle/accept-801-sha-a", sha: "m1" };
+
+  it("conflict：不起会话、只记 conflict，也不调 recordAccepted；没建分支就不用删", async () => {
+    const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts", "src/b.ts"] });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("conflict");
+    expect(calls).toEqual([
+      expect.stringMatching(/^log:/) as unknown as string,
+      "verdict:801:sha-a:conflict:",
+    ]);
+  });
+
+  it("stale：什么都不记，只打一行日志", async () => {
+    const { deps, calls } = fake({ kind: "stale" });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("stale");
+    expect(calls.filter((c) => !c.startsWith("log:"))).toEqual([]);
+  });
+
+  it("clean：先读上下文起会话，再依次写报告（路径等于 acceptReportPath）、recordVerdict、recordAccepted，最后 dropTempMerge", async () => {
+    const { deps, calls } = fake(clean);
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("done");
+    expect(calls).toEqual([
+      "gather",
+      "session",
+      "report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文",
+      "verdict:801:sha-a:merge:报告正文",
+      "accepted:801:sha-a",
+      expect.stringMatching(/^log:/) as unknown as string,
+      "drop:sandcastle/accept-801-sha-a",
+    ]);
+  });
+
+  it("runSession 抛错：仍会 dropTempMerge，错误抛给调用方，不写报告不记结论", async () => {
+    const { deps, calls } = fake(clean, { runSession: async () => { calls.push("session"); throw new Error("sandbox down"); } });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).rejects.toThrow("sandbox down");
+    expect(calls).toEqual(["gather", "session", "drop:sandcastle/accept-801-sha-a"]);
+  });
+
+  it("recordAccepted 抛错：警告并返回 record-failed（报告和结论已记）", async () => {
+    const { deps, calls } = fake(clean, { recordAccepted: () => { throw new Error("comment failed"); } });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("record-failed");
+    expect(calls).toContain("report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文");
+    expect(calls).toContain("verdict:801:sha-a:merge:报告正文");
+    expect(calls.some((c) => c.startsWith("warn:"))).toBe(true);
+    expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
+  });
+});

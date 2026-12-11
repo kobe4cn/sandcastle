@@ -156,8 +156,14 @@ export type PrAcceptSkipReason =
   /** 作者权限 / 标签 / 已验记录查不到（fail-closed，同 holdUntrusted 的口径） / The author's permission / label / accepted record couldn't be looked up (fail-closed, as holdUntrusted) */
   | "lookup";
 
-/** 一个候选：PR 号、分支和 head SHA（验收结论要绑定的）。 / One candidate: the PR number, branch and the head SHA (what a verdict binds to). */
-export type PrAcceptCandidate = { id: string; branch: string; headSha: string };
+/**
+ * 一个候选：PR 号、分支和 head SHA（验收结论要绑定的），外加起会话要用的 base / 正文 / 关联票——都从同一条
+ * 列表行带过来（#708：候选和它的元数据来自同一次读取，main 不再查一次列表）。
+ * One candidate: the PR number, branch and the head SHA (what a verdict binds to), plus the base / body / linked
+ * tickets the session needs — all carried over from the same listing row (#708: a candidate and its metadata come
+ * from one read, so main never lists again).
+ */
+export type PrAcceptCandidate = { id: string; branch: string; headSha: string; base: string; body: string; closingIssues: string[] };
 
 /** 筛选结果：候选、跳过（带原因）、验满次数的（既不是候选也不算跳过，单独列出）。 / The selection: candidates, skips (with reasons), and over-limit ones (neither candidates nor skips; listed separately). */
 export type PrAcceptSelection = {
@@ -227,7 +233,7 @@ export function selectCandidates(
         selection.overLimit.push({ id: pr.id, count: shas.length });
         continue;
       }
-      selection.candidates.push({ id: pr.id, branch: pr.branch, headSha: pr.headSha });
+      selection.candidates.push({ id: pr.id, branch: pr.branch, headSha: pr.headSha, base: pr.base, body: pr.body, closingIssues: pr.closingIssues });
     } catch {
       selection.skipped.push({ id: pr.id, reason: "lookup" });
     }
