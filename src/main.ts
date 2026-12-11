@@ -4153,7 +4153,7 @@ let mainCheckRunning = false;
 
 // PR 验收的后台单飞（#708）：同一时间最多一个验收会话（acceptRunning），不阻塞主循环，但开着时占一个并行空位
 // （busy() 由 acceptSlotsTaken 计入，在 plan 之前占、剩下的空位才给 plan / start，#664；ADR 0017「调度」：
-// 与交付抢资源时 PR 验收优先——验收不等空位，占着时交付少开一个）；
+// 与交付抢资源时 PR 验收优先——有空位时验收先占、占满时本轮不起，占着时交付少开一个）；
 // 设了范围时起会话前先认领 PR、结束释放（#723：本进程的认领键 pr-<id>，评论发到 PR 上）。四个内存挡板挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
 // 冲突结论每轮追加、失败会话每轮重跑）：acceptInFlight / acceptFailed 按精确键 id@headSha 挡「正在验」和
 // 「已验标记发不上去、会话失败」的（后者本次运行不再验这个 SHA——标记评论是次数的依据，发不出去就不能当
@@ -4165,7 +4165,8 @@ let mainCheckRunning = false;
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
 // never blocking the loop but holding one parallel slot while on (counted in busy() via acceptSlotsTaken, taken
 // before plan so the remaining slots go to plan / start, #664; ADR 0017 "scheduling": PR acceptance wins when it
-// contends with delivery — it never waits for a slot, but while it holds one delivery starts one fewer);
+// contends with delivery — with a free slot the acceptance takes it first, with none it skips the pass, and while it
+// holds one delivery starts one fewer);
 // with a scope the PR is claimed before the session starts and released on the way out (#723: the in-process claim
 // key pr-<id>, the comment posted to the PR). Four in-memory layers block re-runs
 // (review #708: candidates always take the first unblocked one, so without these a front candidate starves the
@@ -4785,11 +4786,11 @@ const running = new Map<string, Issue>();
 const ciWaiting = new Set<string>();
 /**
  * 占着空位的票数：在 build / 落地的票，加上开关打开且正在跑的 PR 验收会话占的一个（acceptSlotsTaken，#664、
- * ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收不等空位，但占着时交付少开一个，MAX_PARALLEL=1 时验收
+ * ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收在 plan 之前先占空位，占着时交付少开一个，MAX_PARALLEL=1 时验收
  * 在跑就不调度交付；开关关着恒为 0，空位算法和只数票完全一样）。
  * Number of tickets holding a slot: those building / landing, plus the one held by a running PR-acceptance session
  * while the switch is on (acceptSlotsTaken, #664, ADR 0017 "scheduling": PR acceptance wins when it contends with
- * delivery — it never waits for a slot, but while it holds one delivery starts one fewer; with MAX_PARALLEL=1 an
+ * delivery — the acceptance takes its slot before plan, and while it holds one delivery starts one fewer; with MAX_PARALLEL=1 an
  * acceptance in flight schedules no delivery; with the switch off it is always 0, exactly the ticket count).
  */
 const busy = () => running.size - ciWaiting.size + acceptSlotsTaken(project.prAcceptance.enabled, acceptRunning);
