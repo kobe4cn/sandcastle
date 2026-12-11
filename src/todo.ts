@@ -22,7 +22,7 @@ import type { FailureEvent } from "./events.ts";
 import { readEvents } from "./events.ts";
 import type { Forge, ForgeIssue } from "./forge.ts";
 import { sandcastleEnv } from "./models.ts";
-import { loadProject } from "./profile.ts";
+import { loadProject, type Labels } from "./profile.ts";
 import { redactKnown, redactingForge } from "./redact.ts";
 import { listedInScope, rawScope, resolveScope, scopeArg } from "./scope.ts";
 import type { Scope } from "./scope.ts";
@@ -182,48 +182,63 @@ function kindText(): Record<TodoKind, { name: string; action: string }> {
  */
 export function renderTodo(items: readonly TodoItem[]): string {
   if (items.length === 0) return t("没有等人处理的事", "Nothing is waiting on you");
-  const K = kindText();
   return items
     .map((it) => {
-      const parts: string[] = [];
-      if (it.overdue) parts.push(t("⚠ 超过 24 小时", "⚠ over 24h"));
-      parts.push(K[it.kind].name, `#${it.issue} ${oneLine(it.title)}`);
-      if (it.url !== undefined) parts.push(it.url);
-      // PR 链接是 buildTodo 经 prUrl 生成的（#673 的 decided 评论：只在 GitHub 上给，/issues/<PR 号> 会跳到 PR）；
-      // 没有链接时只写 PR #N（GitLab 上 MR 和 issue 是两套编号，不拿 issueUrl 凑链接）。
-      // The PR link is what buildTodo produced via prUrl (#673's decided comment: given only on GitHub, where
-      // /issues/<PR number> redirects to the PR); without one just PR #N is written (on GitLab MRs and issues are
-      // numbered separately, so no link is cobbled together from issueUrl).
-      if (it.pr !== undefined) parts.push(`PR #${it.pr.id}${it.pr.url === undefined ? "" : ` ${it.pr.url}`}`);
-      parts.push(K[it.kind].action, t(`等了 ${waitedText(it.waitedMs)}`, `waited ${waitedText(it.waitedMs)}`));
+      const parts = todoParts(it);
+      if (it.overdue) parts.unshift(t("⚠ 超过 24 小时", "⚠ over 24h"));
       return parts.join(" · ");
     })
     .join("\n");
 }
 
+/** 组一项的各段（两类渲染共用）：类别、`#n 标题`、票链接、PR、要做的动作、等了多久。 / One item's parts (shared by both renderers): the kind, `#n title`, the issue link, the PR, the action to take, how long waited. */
+const todoParts = (it: TodoItem): string[] => {
+  const K = kindText();
+  const parts: string[] = [K[it.kind].name, `#${it.issue} ${oneLine(it.title)}`];
+  if (it.url !== undefined) parts.push(it.url);
+  // PR 链接是 buildTodo 经 prUrl 生成的（#673 的 decided 评论：只在 GitHub 上给，/issues/<PR 号> 会跳到 PR）；
+  // 没有链接时只写 PR #N（GitLab 上 MR 和 issue 是两套编号，不拿 issueUrl 凑链接）。
+  // The PR link is what buildTodo produced via prUrl (#673's decided comment: given only on GitHub, where
+  // /issues/<PR number> redirects to the PR); without one just PR #N is written (on GitLab MRs and issues are
+  // numbered separately, so no link is cobbled together from issueUrl).
+  if (it.pr !== undefined) parts.push(`PR #${it.pr.id}${it.pr.url === undefined ? "" : ` ${it.pr.url}`}`);
+  parts.push(K[it.kind].action, t(`等了 ${waitedText(it.waitedMs)}`, `waited ${waitedText(it.waitedMs)}`));
+  return parts;
+};
+
 /**
- * `sandpipe todo [--scope …]`（#673）：在终端打印等人处理的待办清单。照 promote 加载项目与 forge（cli.ts 动态
- * import，不加载 main.ts），四类各调一次 listOpenIssues（多标签是「且」，这里要的是每类单查）；PR 号优先
- * listOpenPrs 一次拿全（只有 GitHub 实现），没有该方法或读失败时逐张 findPr（try/catch，取不到的票不显示 PR）；
- * PR 链接只在 GitHub 上给（GitLab 的 MR 与 issue 两套编号，只显示编号）；事件读 root 下的事件文件；范围照 run 解析但从不拒绝运行。返回算好的 items 供测试。
- * `sandpipe todo [--scope …]` (#673): prints the waiting-on-a-human to-do list to the terminal. It loads the
- * project and forge the way promote does (dynamically imported by cli.ts, never loading main.ts) and calls
- * listOpenIssues once per kind (multiple labels AND, so each kind is queried alone); PR numbers prefer one
- * listOpenPrs call (GitHub-only) and, without the method or when it fails, fall back to findPr per ticket
- * (try/catch — a ticket whose PR can't be found shows none); a PR link is given only on GitHub (GitLab numbers MRs
- * and issues separately, so only the number shows); events come from the events file under root; the scope
- * parses the way run's does but never refuses to run. Returns the built items for tests.
+ * 渲染待办清单的 mrkdwn 版（纯函数，#700 每日汇总的 action 用）：每项一行，同 renderTodo 的段，但超过 24 小时的
+ * 项不加 ⚠ 标记、整行用 `*…*` 包起来加粗。链接只放裸 URL——notify.ts 会把 `<` `>` `&` 转义，Slack 的
+ * `<url|文字>` 链接语法在这里写不出来。空清单返回空串（调用方不发空汇总）。
+ * Render the to-do list as mrkdwn (pure, the #700 daily digest's action): one line per item with the same parts as
+ * renderTodo, except an item past 24 hours gets no ⚠ marker — the whole line is wrapped in `*…*` for bold. Links are
+ * bare URLs only — notify.ts escapes `<` `>` `&`, so Slack's `<url|text>` link syntax can't be written here. An empty
+ * list returns the empty string (the caller sends no empty digest).
  */
-export async function todo(
-  args: string[],
-  deps: { forge?: Forge; loadProject?: typeof loadProject; root?: string; now?: number } = {},
-): Promise<TodoItem[]> {
-  const project = await (deps.loadProject ?? loadProject)();
-  setTermLanguage(project.language);
-  // 没注入 forge 时（真实运行）照 main.ts 过一层脱敏；spread 会带上全部可选方法。
-  // Without an injected forge (a real run), redact as main.ts does; the spread carries every optional method through.
-  const forge = deps.forge ?? redactingForge(project.forge, redactKnown);
-  const labels = project.labels;
+export function renderTodoMrkdwn(items: readonly TodoItem[]): string {
+  return items
+    .map((it) => {
+      const line = todoParts(it).join(" · ");
+      return it.overdue ? `*${line}*` : line;
+    })
+    .join("\n");
+}
+
+/**
+ * 收集 buildTodo 的输入（#700 从 todo() 抽出，每日汇总 digest.ts 复用）：四类各一次 listOpenIssues；PR 号优先
+ * listOpenPrs 一次拿全（只有 GitHub 实现），没有该方法或读失败时逐张 findPr（listOpenPrs / findPr 都包 attempt，
+ * 取不到的票不显示 PR）；事件读 root 下的事件文件；issueUrl / prUrl 按平台给（prUrl 只在 GitHub 上）；仓库级标签
+ * 用配置的标签名。只读不写、不调 setTermLanguage / console.log（留在命令层）；forge 的同步读可能抛错（比如限流），
+ * 由调用方决定怎么处理。
+ * Gathers buildTodo's input (extracted from todo() by #700, reused by the daily digest in digest.ts): one
+ * listOpenIssues per kind; PR numbers prefer one listOpenPrs call (GitHub-only) and, without the method or when it
+ * fails, findPr per ticket (listOpenPrs / findPr both wrapped in attempt — a ticket whose PR can't be found shows
+ * none); events come from the events file under root; issueUrl / prUrl are given per platform (prUrl only on
+ * GitHub); the repo-wide labels use the configured names. Read-only, and never calls setTermLanguage /
+ * console.log (those stay at the command layer); the forge's synchronous reads may throw (a rate limit, say) — the
+ * caller decides how to handle that.
+ */
+export function gatherTodoInput(forge: Forge, labels: Labels, root: string, now: number, scope?: Scope): Parameters<typeof buildTodo>[0] {
   const issues: Record<TodoKind, ForgeIssue[]> = {
     stuck: forge.listOpenIssues([labels.stuck]),
     prOpen: forge.listOpenIssues([labels.prOpen]),
@@ -247,22 +262,43 @@ export async function todo(
       if (found.ok && found.value !== undefined) prs.push({ id: found.value, branch });
     }
   }
-  const items = buildTodo({
+  return {
     issues,
     prs,
-    events: readEvents(deps.root ?? process.cwd()),
-    now: deps.now ?? Date.now(),
-    // 范围照 run 解析（--scope / 进程环境 / .sandcastle/.env，命令行优先）；todo 只读，scope.required 也不拒绝。
-    // The scope parses the way run's does (--scope / process env / .sandcastle/.env, the command line winning);
-    // todo is read-only, so scope.required never refuses.
-    scope: resolveScope(scopeArg(args) ?? rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => forge.viewerLogin()),
+    events: readEvents(root),
+    now,
     issueUrl: (id) => forge.issueUrl?.(id),
     // PR 链接只在 GitHub 上给：/issues/<PR 号> 会跳到 PR；GitLab 的 issueUrl(MR 号) 会指到同号的票，所以不传、只显示编号。
     // A PR link only on GitHub, where /issues/<PR number> redirects to the PR; GitLab's issueUrl(MR number) would
     // point at the same-numbered ticket, so nothing is passed and only the number shows.
     ...(forge.name === "github" ? { prUrl: (id: string) => forge.issueUrl?.(id) } : {}),
     repoWideLabels: [labels.mainBroken, labels.flaky],
-  });
+    scope,
+  };
+}
+
+/**
+ * `sandpipe todo [--scope …]`（#673）：在终端打印等人处理的待办清单。照 promote 加载项目与 forge（cli.ts 动态
+ * import，不加载 main.ts），收集交给 gatherTodoInput；范围照 run 解析但从不拒绝运行。返回算好的 items 供测试。
+ * `sandpipe todo [--scope …]` (#673): prints the waiting-on-a-human to-do list to the terminal. It loads the
+ * project and forge the way promote does (dynamically imported by cli.ts, never loading main.ts) and leaves the
+ * gathering to gatherTodoInput; the scope parses the way run's does but never refuses to run. Returns the built
+ * items for tests.
+ */
+export async function todo(
+  args: string[],
+  deps: { forge?: Forge; loadProject?: typeof loadProject; root?: string; now?: number } = {},
+): Promise<TodoItem[]> {
+  const project = await (deps.loadProject ?? loadProject)();
+  setTermLanguage(project.language);
+  // 没注入 forge 时（真实运行）照 main.ts 过一层脱敏；spread 会带上全部可选方法。
+  // Without an injected forge (a real run), redact as main.ts does; the spread carries every optional method through.
+  const forge = deps.forge ?? redactingForge(project.forge, redactKnown);
+  // 范围照 run 解析（--scope / 进程环境 / .sandcastle/.env，命令行优先）；todo 只读，scope.required 也不拒绝。
+  // The scope parses the way run's does (--scope / process env / .sandcastle/.env, the command line winning);
+  // todo is read-only, so scope.required never refuses.
+  const scope = resolveScope(scopeArg(args) ?? rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => forge.viewerLogin());
+  const items = buildTodo(gatherTodoInput(forge, project.labels, deps.root ?? process.cwd(), deps.now ?? Date.now(), scope));
   console.log(renderTodo(items));
   return items;
 }

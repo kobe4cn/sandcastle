@@ -138,15 +138,16 @@ describe("createNotifier", () => {
     expect(body.text).toContain("not merged");
   });
 
-  it("新事件 diskLow / budget / scheduleFailing / exited：不带票号也能发，body 无 issue / url 字段，中文文案含事件说法和原因", async () => {
+  it("新事件 diskLow / budget / scheduleFailing / exited / digest：不带票号也能发，body 无 issue / url 字段，中文文案含事件说法和原因", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     await notify({ event: "diskLow", reason: "/var/lib/containers/storage: low" });
     await notify({ event: "budget", reason: "当天 token 合计已到上限" });
     await notify({ event: "scheduleFailing", reason: "连续第 2 轮撞上临时错误" });
     await notify({ event: "exited", reason: "运行结束" });
+    await notify({ event: "digest", reason: "今天有 2 件事等你处理。" });
     const bodies = calls.map((c) => JSON.parse(String(c.init.body)));
-    expect(bodies.map((b) => b.event)).toEqual(["diskLow", "budget", "scheduleFailing", "exited"]);
+    expect(bodies.map((b) => b.event)).toEqual(["diskLow", "budget", "scheduleFailing", "exited", "digest"]);
     for (const b of bodies) {
       expect("issue" in b).toBe(false);
       expect("url" in b).toBe(false);
@@ -156,6 +157,8 @@ describe("createNotifier", () => {
     expect(bodies[1].text).toContain("当天预算到上限");
     expect(bodies[2].text).toContain("调度连续失败");
     expect(bodies[3].text).toContain("控制进程退出了");
+    expect(bodies[4].text).toContain("每日待办汇总");
+    expect(bodies[4].text).toContain("2 件事等你处理");
   });
 
   it("新事件的英文文案单独一版：event 名是代码，text 用英文事件说法和原因", async () => {
@@ -165,11 +168,13 @@ describe("createNotifier", () => {
     await notify({ event: "budget", reason: "today's token total is over the cap" });
     await notify({ event: "scheduleFailing", reason: "2 failed passes in a row" });
     await notify({ event: "exited", reason: "the run finished" });
+    await notify({ event: "digest", reason: "2 to-dos waiting today." });
     const bodies = calls.map((c) => JSON.parse(String(c.init.body)));
     expect(bodies[0].text).toContain("disk space low");
     expect(bodies[1].text).toContain("day budget cap reached");
     expect(bodies[2].text).toContain("scheduling failing in a row");
     expect(bodies[3].text).toContain("the control process exited");
+    expect(bodies[4].text).toContain("daily to-do digest");
     expect(bodies[0].text).toContain("/var/lib/containers/storage: low");
   });
 

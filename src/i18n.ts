@@ -31,6 +31,7 @@ const zhEventNames: Record<NotifyEvent, string> = {
   scheduleFailing: "调度连续失败",
   diskLow: "磁盘剩余不足",
   exited: "控制进程退出了",
+  digest: "每日待办汇总",
 };
 const enEventNames: Record<NotifyEvent, string> = {
   stuck: "ticket stuck",
@@ -43,6 +44,7 @@ const enEventNames: Record<NotifyEvent, string> = {
   scheduleFailing: "scheduling failing in a row",
   diskLow: "disk space low",
   exited: "the control process exited",
+  digest: "daily to-do digest",
 };
 
 /**
@@ -451,6 +453,9 @@ const zh = {
   notifyTest: "这是 sandpipe doctor --notify-test 发的测试消息。",
   /** 通知 budget 事件的原因（#397）：当天 token 合计到上限，固定文本不放会变的数字（去重靠状态变化）。 / The budget event's reason (#397): today's token total is over the day cap; fixed text without varying numbers (deduplication relies on the state transition). */
   notifyDayCap: "当天 token 合计已到上限（spendLimit.dayTokens），不再开新会话，本地 0 点后自动恢复；等不及就调大上限再重启。",
+  /** 通知 digest 事件的原因（#700，每日待办汇总）：件数写在首行——action 里的清单超过 1500 码点会截断，那里数不出来。 / The digest event's reason (#700, the daily to-do digest): the counts live in this first line — the list in the action clips past 1500 code points, so it can't be counted there. */
+  notifyDigest: (n: number, overdue: number) =>
+    overdue > 0 ? `今天有 ${n} 件事等你处理，其中 ${overdue} 件已等超过 24 小时。` : `今天有 ${n} 件事等你处理。`,
   /** 通知 scheduleFailing 事件的原因（#397）：连续第 n 轮撞临时错误，上限 max，再失败一轮就结束运行。 / The scheduleFailing event's reason (#397): n failed passes in a row, the cap being max; one more failed pass ends the run. */
   notifyScheduleFailing: (n: number, max: number) =>
     `调度轮连续第 ${n} 轮撞上临时错误（连续 ${max} 轮结束运行）：再失败一轮 run 就退出了，需要人看看托管平台或网络是不是出了问题。`,
@@ -781,6 +786,10 @@ const en: Messages = {
   notifyTest: "this is a test message from sandpipe doctor --notify-test.",
   notifyDayCap:
     "Today's token total is over the day cap (spendLimit.dayTokens); no new sessions open and it recovers after local midnight — raise the cap and restart if that's too slow.",
+  notifyDigest: (n, overdue) =>
+    overdue > 0
+      ? `${n} item${n === 1 ? "" : "s"} waiting on you; ${overdue} of them past 24 hours.`
+      : `${n} item${n === 1 ? "" : "s"} waiting on you.`,
   notifyScheduleFailing: (n, max) =>
     `The scheduling pass hit a transient error ${n} passes in a row (the run ends at ${max}): one more failed pass stops it — check whether the forge or the network is having trouble.`,
   notifyExitedSignal: (signal, inProgress) =>
