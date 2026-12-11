@@ -5,9 +5,9 @@
 // 都 stale：验的必须是看到的会，fail-closed）；再按分支名把本地分支同步到远端（没有就建、落后就快进、领先
 // 保留——上次补救在 push 前失败留下的合并提交还能接着用，分叉判失败交给人）。沙箱里 merge --no-edit <baseSha>，
 // 退出码非 0 才调注入的 resolveConflicts()（agent 会话解决并完成合并）；随后本地检查（MERGE_HEAD 已清、
-// baseSha 是 HEAD 的祖先，查不到都按不过，fail-closed）；受保护路径只看两个父提交各自到合并结果的 diff 的交集
-// ——PR 本来就改的受保护文件（对 base 一侧变了、对 PR head 一侧没变）不进交集、不挡，只挡解冲突新带来的文件
-// （#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
+// baseSha 是 HEAD 的祖先，查不到都按不过，fail-closed）；受保护路径永远查，只看 c.headSha 到 HEAD 与 baseSha
+// 到 HEAD 两个 diff 的交集——PR 本来就改的受保护文件（与 c.headSha 相同）不进交集、不挡，只挡补救新带来的文件
+// （解冲突、合并后追加的提交、上次补救留下的领先提交都算，#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
 // #663 decided 第 3 条）。任一步失败返回 failed（reason 走 i18n）、不抛异常；merge 提交已建而后续失败时，
 // best-effort 把本地分支退回原 head——远端从没收到它，退回只是别让下一次补救在没过复审的 merge 提交上继续。
 // 本票只做库函数，不接进 main.ts（接线在下一张子票）。
@@ -23,10 +23,10 @@
 // divergence fails and goes to a human). In the sandbox: merge --no-edit <baseSha>, calling the injected
 // resolveConflicts() only on a non-zero exit (an agent session resolves and finishes the merge); then the local
 // checks (MERGE_HEAD gone, baseSha an ancestor of HEAD — an unreadable answer counts as not passing,
-// fail-closed); the protected-path check looks only at the intersection of each parent's diff to the merge
-// result — protected files the PR itself changed (changed against the base side but not against the PR-head
-// side) never enter the intersection and don't block; only files the resolution newly brought in do (#663
-// decision 5); the re-review always runs (conflict resolution is new model output), and only after it passes
+// fail-closed); the protected-path check always runs and looks only at the intersection of the c.headSha→HEAD
+// and baseSha→HEAD diffs — protected files the PR itself changed (identical to c.headSha) never enter the
+// intersection and don't block; only files the remedy newly brought in do (the resolution, commits added after
+// the merge and ahead commits left by an earlier remedy all count, #663 decision 5); the re-review always runs (conflict resolution is new model output), and only after it passes
 // does the host push plainly (git credentials live on the host, #663 decision 3). Any failed step returns failed
 // (reason via i18n) without throwing; when a merge commit was built but a later step fails, the local branch is
 // best-effort reset to the original head — the remote never got it, and the reset only keeps the next remedy
@@ -53,14 +53,15 @@ export type RemedyResult = { kind: "ok"; headSha: string } | { kind: "stale" } |
  * 补救流程的注入：run / push / remote 在宿主机跑 git（fetch、分支同步、读 ref、push——凭据在宿主机，#663
  * decided 第 3 条）；openSandbox 给一个分支已 checkout 的沙箱（exec 跑命令、close 关掉后本地分支才能被
  * branch -f 回退）；resolveConflicts 是解冲突的 agent 会话（在沙箱里解决并完成 merge）；reReview 无条件复审
- * 补救的合并（pass / summary）；protectedCheck 是注入的 protectedBlock（文件列表取不到传 undefined，
- * fail-closed）；log / warn 收终端输出。
+ * 补救的合并（pass / summary）；protectedCheck 是注入的 protectedBlock（永远调用，文件列表是 c.headSha→HEAD 与
+ * baseSha→HEAD 两个 diff 的交集，取不到传 undefined，fail-closed）；log / warn 收终端输出。
  * The remedy flow's injections: run / push / remote drive git on the host (fetch, branch sync, reading refs,
  * push — credentials live on the host, #663 decision 3); openSandbox provides a sandbox with the branch checked
  * out (exec runs commands; only after close can the local branch be reset with branch -f); resolveConflicts is
  * the conflict-resolving agent session (resolves and finishes the merge in the sandbox); reReview unconditionally
- * re-reviews the remedy merge (pass / summary); protectedCheck is an injected protectedBlock (an unreadable file
- * list passes undefined, fail-closed); log / warn collect terminal output.
+ * re-reviews the remedy merge (pass / summary); protectedCheck is an injected protectedBlock (always called; the
+ * file list is the intersection of the c.headSha→HEAD and baseSha→HEAD diffs, and an unreadable one passes
+ * undefined, fail-closed); log / warn collect terminal output.
  */
 export type RemedyDeps = {
   run: TempMergeRun;
@@ -147,28 +148,25 @@ export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, 
     // The base must be an ancestor of HEAD: a wrong commit shape after merge --continue (or an unreadable answer) is treated as wrong.
     const ancestor = await sandbox.exec(`git merge-base --is-ancestor ${shellQuote(baseSha)} HEAD`).catch(() => undefined);
     if (ancestor === undefined || ancestor.exitCode !== 0) return { kind: "failed", reason: deps.m.remedyNotAncestor(baseSha) };
-    // 有合并提交（HEAD^2 解析得出）才查受保护路径；快进 / Already up to date 没有合并提交，跳过。解析命令本身
-    // 跑不了（undefined）不能当成「没有」——fail-open 会漏查，按有合并提交继续（下面 diff 再失败会给 undefined，
-    // protectedCheck 照样 fail-closed）。
-    // The protected-path check runs only when a merge commit exists (HEAD^2 resolves); a fast-forward / "Already
-    // up to date" has none and skips it. The probe itself not running (undefined) can't be taken as "none" — that
-    // would be fail-open; continue as if a merge commit exists (a failing diff below yields undefined and
-    // protectedCheck still fails closed).
-    const second = await sandbox.exec("git rev-parse --verify -q HEAD^2").catch(() => undefined);
-    if (second === undefined || second.exitCode === 0) {
-      // 交集 = 两个父提交各自到合并结果都变了的文件：PR 本来就改的（对 base 变了、对 PR head 没变）和 base 自己
-      // 带来的都不进，只有解冲突实际写出来的文件进。
-      // The intersection = files changed from both parents to the merge result: the PR's own changes (changed
-      // against base, unchanged against the PR head) and the base's own never enter; only what the resolution
-      // actually wrote does.
-      const d1 = await sandbox.exec("git diff --name-only HEAD^1 HEAD").catch(() => undefined);
-      const d2 = await sandbox.exec("git diff --name-only HEAD^2 HEAD").catch(() => undefined);
-      const files = d1 !== undefined && d1.exitCode === 0 && d2 !== undefined && d2.exitCode === 0
-        ? d2.stdout.split("\n").filter(Boolean).filter((f) => d1.stdout.split("\n").includes(f))
-        : undefined; // 取不到 → undefined：注入的 protectedBlock 会按命中挡 / unreadable → undefined: the injected protectedBlock treats it as a hit
-      const block = deps.protectedCheck(files);
-      if (block) return { kind: "failed", reason: block };
-    }
+    // 受保护路径永远查，交集取两个显式端点：PR head（c.headSha）到 HEAD、baseSha 到 HEAD 都变了的文件，正是
+    // 补救新带来的——不论来自解冲突、合并后追加的普通提交、还是上次补救留下的领先提交。不再看 HEAD^2：
+    // 解冲突会话完成合并后再追加普通提交时 HEAD 不是合并提交，按 HEAD^2 判断会整段跳过（fail-open）。
+    // PR 本来就改的受保护文件与 c.headSha 相同、base 自己带来的与 baseSha 相同，都不进交集；快进 / Already
+    // up to date 交集天然为空，不需要跳过分支。
+    // The protected-path check always runs, intersecting two explicit endpoints: files changed both from the PR
+    // head (c.headSha) to HEAD and from baseSha to HEAD — exactly what the remedy introduced, whether from the
+    // resolution, an ordinary commit added after finishing the merge, or ahead commits left by an earlier remedy.
+    // HEAD^2 is no longer consulted: when the resolving session finishes the merge and then adds an ordinary
+    // commit, HEAD isn't a merge commit and a HEAD^2 probe would skip the check entirely (fail-open). Protected
+    // files the PR itself changed equal c.headSha and the base's own changes equal baseSha, so neither enters the
+    // intersection; a fast-forward / "Already up to date" naturally yields an empty one, so no skip branch is needed.
+    const d1 = await sandbox.exec(`git diff --name-only ${shellQuote(c.headSha)} HEAD`).catch(() => undefined);
+    const d2 = await sandbox.exec(`git diff --name-only ${shellQuote(baseSha)} HEAD`).catch(() => undefined);
+    const files = d1 !== undefined && d1.exitCode === 0 && d2 !== undefined && d2.exitCode === 0
+      ? d2.stdout.split("\n").filter(Boolean).filter((f) => d1.stdout.split("\n").includes(f))
+      : undefined; // 取不到 → undefined：注入的 protectedBlock 会按命中挡 / unreadable → undefined: the injected protectedBlock treats it as a hit
+    const block = deps.protectedCheck(files);
+    if (block) return { kind: "failed", reason: block };
     // 复审无条件跑：解冲突是新的模型输出（#663 decided 第 5 条）；会话本身抛错也按不过。
     // The re-review always runs: the resolution is new model output (#663 decision 5); a throwing session counts as not passing.
     let verdict: { pass: boolean; summary: string };
