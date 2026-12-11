@@ -116,6 +116,8 @@ import { messages } from "./i18n.ts";
 import { branchCheck, parseMainCheck, sameBranchMainBroken, withBranchCheck, type MainCheckState } from "./main-check.ts";
 import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
+import { maybeSendDigest } from "./digest.ts";
+import { gatherTodoInput } from "./todo.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
@@ -5372,6 +5374,23 @@ for (let pass = 1; ; pass++) {
     const file = relative(process.cwd(), projectDocPath());
     console.warn(t(`  ⚠ ${file} 已变更，需重启 sandpipe 才生效`, `  ⚠ ${file} changed; restart sandpipe for it to take effect`));
   }
+  // 每日待办汇总（#700）：每轮都判一次到点，放在 if 之前——空位全满的分支也要走到，放进 if 会被预检失败的
+  // continue 跳过一轮；到点判定、去重和落盘都在 digest.ts 的纯函数里，这里只注入依赖。gather 同步调 forge、
+  // notify 是异步重试，都用 void 不阻塞循环；发过没发，下一轮自己看 digest.json 和模块内存。
+  // The daily to-do digest (#700): the due check runs every pass, before the if — the all-slots-taken branch must
+  // reach it too, and inside the if a preflight continue would skip a pass; the due check, dedup and persistence all
+  // live in digest.ts's pure functions, this only injects the deps. gather calls the forge synchronously and notify
+  // retries asynchronously; both go through void so the loop never blocks, and the next pass reads digest.json and
+  // the in-memory copy to see whether it already went out.
+  const digestNow = Date.now();
+  void maybeSendDigest({
+    at: project.notify.digestAt,
+    now: digestNow,
+    root: process.cwd(),
+    gather: () => gatherTodoInput(forge, project.labels, process.cwd(), digestNow, SCOPE),
+    notify: notifier,
+    warn: console.warn,
+  });
   if (busy() < MAX_PARALLEL) {
     const now = new Date().toLocaleString();
     console.log(t(`\n=== 调度 ${pass}（${now}，${busy()}/${MAX_PARALLEL} 个空位已占）===\n`, `\n=== Pass ${pass} (${now}, ${busy()}/${MAX_PARALLEL} slots taken) ===\n`));
