@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- prep 拆票提示词写明子票 `## Parent` 填谁的号（#698）：`prompts/prep.md` 和 `prompts/ticket-sizing.md` 两处都写明填**正在拆的这张票**的号 `#<n>`、不是这张票自己 `## Parent` 里的票号（被拆的票本身是子票时最容易照抄错成祖父票、导致子票不被背书）；`.claude/skills/prep-ticket/ticket-sizing.md` 安装副本同步（closes #698）
 - prep 的 stuck 评论带机器可读标记（#672，通知之五）：`prompts/prep.md` 的结果 3（要人拍板）/ 结果 4（缺意图信息）要求评论第一行固定是 `<!-- sandcastle:needs-human -->`、每个问题单独一行带推荐答案；宿主机发 prep stuck 通知时优先取以该标记开头的评论、去掉标记取正文，没有再退回最后一条（`src/guide.ts` 的 `prepStuckQuestion` 加标记优先，新导出常量 `NEEDS_HUMAN_MARK`；升级前留的无标记评论照旧走退回分支、行为不变）（closes #672）
 - 新增配置 `notify.digestAt`（#699，通知之七第一片）：每日待办汇总的发送时间——本地时间 `HH:MM`（控制进程所在主机的时区）、`false` 关闭、不写默认 `"09:00"`，格式不对启动报错（`src/profile.ts` 新增导出 `resolveDigestAt`，`resolveProject` 接进 `notify`）；本票只加配置和文档，到点发送在下一张子票接入（closes #699）
 

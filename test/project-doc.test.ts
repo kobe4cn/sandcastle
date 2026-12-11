@@ -241,6 +241,18 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     }
   });
 
+  it("子票 ## Parent 填正在拆的这张票的号，不是它自己的 Parent；安装副本逐字同步（#698）", () => {
+    const sentence = "`## Parent` 填正在拆的这张票的号 `#<n>`，不是这张票自己 `## Parent` 里的票号（被拆的票本身是子票时最容易照抄错）";
+    // prep.md 那段和内嵌的 ticket-sizing 文档各写一遍，渲染后都进 prep
+    // The prep.md paragraph and the embedded ticket-sizing doc each carry it once; both end up in the rendered prep prompt
+    expect(out.prep.split(sentence)).toHaveLength(3);
+    // 即 doctor 的比较：占位符按默认标签填好后必须和安装副本完全一致
+    // Exactly the doctor comparison: placeholders filled with default labels must equal the installed copy
+    const installed = readFileSync(new URL("../.claude/skills/prep-ticket/ticket-sizing.md", import.meta.url), "utf8");
+    expect(toolFile("prompts/ticket-sizing.md")).toBe(installed);
+    expect(installed).toContain(sentence);
+  });
+
   it("票里写了待决定项但没写明选了哪个时，不从标签推断、交给人（#18）", () => {
     expect(out.prep).toContain("不代表待决定项已经选好");
     expect(out.prep).toContain("先看正文有没有没决定的选项");
