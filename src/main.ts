@@ -4403,7 +4403,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // failing large PRs; execFileSync directly with a 64 MiB cap, its cwd the main repository (process.cwd()),
         // same as gitRun. --no-ext-diff --no-textconv keep a PR from swapping the diff driver via .gitattributes to
         // hide content, and --no-color --no-renames pin the output shape the parser expects. Failures / over-cap
-        // throw by themselves, uncought: they land in acceptOne's failure event with no verdict this round
+        // throw by themselves, uncaught: they land in acceptOne's failure event with no verdict this round
         // (fail-closed). The diff's content goes into the scan only, never into any output.
         readDiff: (m) => execFileSync("git", ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0", `${m.sha}^1`, m.sha], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }),
         // 已知凭据原值（照 report.ts 的口径：.env 有值的键、Claude 键、forge token 键、通知 webhook）：
