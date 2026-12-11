@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, splitChildren } from '../src/guide.ts';
 import type { ForgeComment } from '../src/forge.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
@@ -243,6 +243,30 @@ describe('prep 卡住时要人拍板的问题原文 prepStuckQuestion（#671）'
     expect(prepStuckQuestion(before, [...before, c('someone-else', '别的评论')], logins)).toBeUndefined();
     expect(prepStuckQuestion(undefined, [c('sandcastle-agent-kobe4cn', '要拍板的问题')], logins)).toBeUndefined();
     expect(prepStuckQuestion([], [c('sandcastle-agent-kobe4cn', '   ')], logins)).toBeUndefined();
+  });
+
+  it('带 needs-human 标记的评论比最后一条早，仍取带标记的那条，返回值不含标记（#672）', () => {
+    const before = [c('someone', '快照前的旧评论')];
+    const after = [
+      ...before,
+      c('sandcastle-agent-kobe4cn', `${NEEDS_HUMAN_MARK}\n要不要放宽合并门槛？推荐：不放宽\n`),
+      c('sandcastle-agent-kobe4cn', '<!-- sandcastle:decided -->\n已代拍板，不是要人拍板的问题'),
+    ];
+    expect(prepStuckQuestion(before, after, logins)).toBe('要不要放宽合并门槛？推荐：不放宽');
+    // 标记出现在正文中间的不算（只认以标记开头）。 / A marker in the middle of a body doesn't count (only a leading one does).
+    expect(prepStuckQuestion([], [c('sandcastle-agent-kobe4cn', `中间出现 ${NEEDS_HUMAN_MARK} 不算标记`)], logins)).toBe(`中间出现 ${NEEDS_HUMAN_MARK} 不算标记`);
+  });
+
+  it('别的登录名写的带标记评论不认，退回最后一条（#672）', () => {
+    expect(
+      prepStuckQuestion([], [c('someone-else', `${NEEDS_HUMAN_MARK}\n别人冒写的标记`), c('kobe4cn', '宿主机的普通评论')], logins),
+    ).toBe('宿主机的普通评论');
+  });
+
+  it('只有标记没有正文算没命中：退回最后一条；最后一条就只剩标记时返回 undefined、标记不进返回值（#672）', () => {
+    const marked = `  ${NEEDS_HUMAN_MARK}  `;
+    expect(prepStuckQuestion([], [c('sandcastle-agent-kobe4cn', marked), c('sandcastle-agent-kobe4cn', '不带标记的最后一条')], logins)).toBe('不带标记的最后一条');
+    expect(prepStuckQuestion([], [c('sandcastle-agent-kobe4cn', marked)], logins)).toBeUndefined();
   });
 });
 
