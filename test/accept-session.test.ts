@@ -233,6 +233,10 @@ describe("runAcceptOnce（#708）", () => {
     const deps: RunAcceptDeps = {
       tempMerge: () => merged,
       dropTempMerge: (branch) => calls.push(`drop:${branch}`),
+      // readDiff 不进 calls：不打乱下面严格顺序断言，默认空 diff（无命中）。
+      // readDiff stays out of calls: it would shuffle the strict order assertions below; the default is an empty diff (no hits).
+      readDiff: () => "",
+      knownSecrets: () => [],
       runGate: async (m) => {
         calls.push(`gate:${m.branch}:${m.sha}`);
         return { stdout: "门槛输出", exitCode: 0 };
@@ -260,6 +264,7 @@ describe("runAcceptOnce（#708）", () => {
   };
   const clean = { kind: "clean" as const, branch: "sandcastle/accept-801-sha-a", sha: "m1" };
   const gateSection = "### 门槛\n\n通过";
+  const noSecrets = "### 密钥扫描\n\n未发现";
 
   it("conflict：不起会话、只记 conflict，也不调 recordAccepted；没建分支就不用删，baseSha 随结果带回", async () => {
     const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts", "src/b.ts"], baseSha: "base-1" });
@@ -298,8 +303,8 @@ describe("runAcceptOnce（#708）", () => {
       "gate:sandcastle/accept-801-sha-a:m1",
       "gather",
       "session",
-      `report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}`,
-      `verdict:801:sha-a:merge:报告正文\n\n${gateSection}`,
+      `report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}`,
+      `verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}`,
       "accepted:801:sha-a",
       expect.stringMatching(/^log:/) as unknown as string,
       "drop:sandcastle/accept-801-sha-a",
@@ -315,8 +320,8 @@ describe("runAcceptOnce（#708）", () => {
   it("recordAccepted 抛错：警告并返回 record-failed（报告和结论已记）", async () => {
     const { deps, calls } = fake(clean, { recordAccepted: () => { throw new Error("comment failed"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "record-failed" });
-    expect(calls).toContain(`report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}`);
-    expect(calls).toContain(`verdict:801:sha-a:merge:报告正文\n\n${gateSection}`);
+    expect(calls).toContain(`report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}`);
+    expect(calls).toContain(`verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}`);
     expect(calls.some((c) => c.startsWith("warn:"))).toBe(true);
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
   });
@@ -325,7 +330,7 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake(clean, { runGate: async () => ({ stdout: "测试 x 失败", exitCode: 1 }) });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
     expect(calls.filter((c) => c.startsWith("verdict:"))).toEqual([
-      `verdict:801:sha-a:revise:报告正文\n\n### 门槛\n\n失败（重跑后仍失败，打回）：\n\n\`\`\`markdown\n测试 x 失败\n\`\`\``,
+      `verdict:801:sha-a:revise:报告正文\n\n### 门槛\n\n失败（重跑后仍失败，打回）：\n\n\`\`\`markdown\n测试 x 失败\n\`\`\`\n\n${noSecrets}`,
     ]);
     expect(calls).toContain("session");
     expect(calls).toContain("accepted:801:sha-a");
@@ -354,5 +359,32 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake(clean, { runGate: async () => { calls.push("gate"); throw new Error("db down"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).rejects.toThrow("db down");
     expect(calls).toEqual(["gate", "drop:sandcastle/accept-801-sha-a"]);
+  });
+
+  it("diff 密钥扫描命中（#717）：agent 给 merge 也盖成 revise，报告只写文件和行，命中值（agent 报告原样引用过）不出现", async () => {
+    // 假 token 拼出来（不写字面量），免得别的扫描器把测试文件当真泄露。
+    // The fake token is assembled (never a literal), so no other scanner mistakes the test file for a real leak.
+    const ghp = ["ghp_", "Ab1".repeat(13)].join("");
+    const { deps, calls } = fake(clean, {
+      readDiff: () => ["+++ b/src/leak.ts", "@@ -0,0 +9 @@", `+const s = "${ghp}";`].join("\n"),
+      runSession: async () => {
+        calls.push("session");
+        return `<accept-verdict>merge</accept-verdict>\n\n<accept-report>agent 在代码里看到了 ${ghp}，但整体没问题</accept-report>`;
+      },
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:revise:");
+    expect(verdict).toContain("### 密钥扫描");
+    expect(verdict).toContain("`src/leak.ts:9` github-token");
+    expect(verdict).toContain("整体没问题");
+    // 写出的报告和记下的结论里都没有命中值。 / Neither the written report nor the recorded verdict carries the hit value.
+    expect(calls.join("\n")).not.toContain(ghp);
+  });
+
+  it("readDiff 抛错（#717）：错误照抛、仍会 dropTempMerge、不跑门槛也不起会话（fail-closed，不当空 diff 放行）", async () => {
+    const { deps, calls } = fake(clean, { readDiff: () => { throw new Error("diff unreadable"); } });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).rejects.toThrow("diff unreadable");
+    expect(calls).toEqual(["drop:sandcastle/accept-801-sha-a"]);
   });
 });
