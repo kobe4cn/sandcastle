@@ -208,7 +208,9 @@ describe("diff 密钥扫描（#717）", () => {
   const aws = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
   const ant = ["sk-ant-", "aB1_".repeat(7)].join("");
   const xox = ["xoxb-", "aB1-".repeat(4)].join("");
-  const pem = "-----BEGIN RSA PRIVATE KEY-----";
+  // PEM 头也拼出来：字面量会让改到这行的 PR 走自托管验收时被自己的扫描打回。
+  // The PEM header is assembled too: a literal would get a PR touching this line rejected by our own scan.
+  const pem = ["-----BEGIN RSA", " PRIVATE KEY-----"].join("");
 
   it("addedLines：多文件多 hunk 时行号按 @@ 头的新文件行号推、只收 + 行", () => {
     const patch = [
@@ -252,6 +254,55 @@ describe("diff 密钥扫描（#717）", () => {
       "+正常新增",
     ].join("\n");
     expect(addedLines(patch)).toEqual([{ file: "src/c.ts", line: 1, text: "正常新增" }]);
+  });
+
+  it("addedLines：带引号的路径去掉引号、解 C 风格转义（\\\" \\\\ \\t \\n 与八进制）再去 b/", () => {
+    const patch = [
+      'diff --git a/f1 "b/a\\"b.ts"',
+      '--- a/f1',
+      '+++ "b/a\\"b.ts"',
+      "@@ -0,0 +3 @@",
+      "+x",
+      'diff --git a/f2 "b/a\\\\b.ts"',
+      "--- a/f2",
+      '+++ "b/a\\\\b.ts"',
+      "@@ -0,0 +4 @@",
+      "+y",
+      'diff --git a/f3 "b/a\\tb.ts"',
+      "--- a/f3",
+      '+++ "b/a\\tb.ts"',
+      "@@ -0,0 +5 @@",
+      "+z",
+      'diff --git a/f4 "b/a\\nb.ts"',
+      "--- a/f4",
+      '+++ "b/a\\nb.ts"',
+      "@@ -0,0 +6 @@",
+      "+w",
+      'diff --git a/f5 "b/\\346\\226\\207.ts"',
+      "--- a/f5",
+      '+++ "b/\\346\\226\\207.ts"',
+      "@@ -0,0 +7 @@",
+      "+v",
+      'diff --git "b/文.ts" "b/文.ts"',
+      '--- "b/文.ts"',
+      '+++ "b/文.ts"',
+      "@@ -0,0 +8 @@",
+      "+u",
+      'diff --git a/f6 "b/😀.ts"',
+      "--- a/f6",
+      '+++ "b/😀.ts"',
+      "@@ -0,0 +9 @@",
+      "+s",
+    ].join("\n");
+    expect(addedLines(patch)).toEqual([
+      { file: 'a"b.ts', line: 3, text: "x" },
+      { file: "a\\b.ts", line: 4, text: "y" },
+      { file: "a\tb.ts", line: 5, text: "z" },
+      { file: "a\nb.ts", line: 6, text: "w" },
+      { file: "文.ts", line: 7, text: "v" },
+      { file: "文.ts", line: 8, text: "u" },
+      { file: "😀.ts", line: 9, text: "s" },
+    ]);
   });
 
   it("scanDiffSecrets：hunk 里以 ++ 开头的新增行（diff 里显示成 +++ …）照样算新增行，不当成文件头", () => {
@@ -338,6 +389,21 @@ describe("diff 密钥扫描（#717）", () => {
     expect(out.report).not.toContain(known[0].value);
     expect(out.report).toContain("agent 说看到了");
     expect(out.report).toContain("### 密钥扫描");
+  });
+
+  it("withSecretScan：agent 报告整段引用钥体（头 + 体 + END）时整段被遮成 ***", () => {
+    const head = pem;
+    const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKCAg";
+    const end = ["-----END RSA", " PRIVATE KEY-----"].join("");
+    const patch = ["+++ b/id_rsa", "@@ -0,0 +1,3 @@", `+${head}`, `+${body}`, `+${end}`].join("\n");
+    const hits = scanDiffSecrets(patch, []);
+    expect(hits).toEqual([{ file: "id_rsa", line: 1, rule: "private-key", value: head }]);
+    const out = withSecretScan({ verdict: "merge", report: `报告引用：\n${head}\n${body}\n${end}\n完了` }, hits);
+    expect(out.verdict).toBe("revise");
+    expect(out.report).not.toContain(body);
+    expect(out.report).not.toContain(end);
+    expect(out.report).toContain("报告引用：\n***\n完了");
+    expect(out.report).toContain("`id_rsa:1` private-key");
   });
 
   it("withSecretScan：无命中时结论不变、不遮报告，同一节写「未发现」", () => {
