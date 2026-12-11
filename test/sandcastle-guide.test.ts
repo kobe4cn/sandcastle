@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren } from '../src/guide.ts';
 import type { ForgeComment } from '../src/forge.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
@@ -505,6 +505,27 @@ describe('Sandcastle 偶发失败的报错签名 flakyFailures / flakySignature'
     expect(flakySignature('upsert 冲突：7c9e6679-7425-40de-944b-e07fc1f90ae7 已存在')).toBe(
       'upsert 冲突：<uuid> 已存在',
     );
+  });
+});
+
+describe('Sandcastle 门槛输出里重跑才过的文件 rerunPassedFiles（#658）', () => {
+  it('只取 GATE_FLAKY 之前列出的文件行：每个分段前都算、整行匹配项目正则、去重', () => {
+    const out = ['单元测试失败：', 'test/a.test.ts', 'test/a.test.ts', '别的行.txt', 'GATE_FLAKY', '重跑通过', '后置段失败：', 'test/b.test.ts', 'GATE_FLAKY', '重跑也通过'].join('\n');
+    expect(rerunPassedFiles(out)).toEqual(['test/a.test.ts', 'test/b.test.ts']);
+  });
+
+  it('没有 GATE_FLAKY（没重跑）或 GATE_FLAKY 前没有文件行时是空清单', () => {
+    expect(rerunPassedFiles('test/a.test.ts\n一切通过')).toEqual([]);
+    expect(rerunPassedFiles('GATE_FLAKY\n重跑通过')).toEqual([]);
+  });
+
+  it('伪造的 GATE_FLAKY 行拿不出文件就不给清单：输出是不可信的 PR 代码，只按项目正则认（#720 验收意见 2）', () => {
+    expect(rerunPassedFiles('GATE_FLAKY GATE_FLAKY GATE_FLAKY\n任意内容')).toEqual([]);
+    expect(rerunPassedFiles('随便写 GATE_FLAKY\n../../etc/passwd')).toEqual([]);
+  });
+
+  it('自定义 testFile 正则照它整行匹配', () => {
+    expect(rerunPassedFiles('suite/login_spec.rb\nGATE_FLAKY', /^suite\/\S+_spec\.rb$/)).toEqual(['suite/login_spec.rb']);
   });
 });
 

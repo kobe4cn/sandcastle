@@ -2,7 +2,8 @@
 // 列出的键、没写的阶段拿全集，deny 写了的阶段从本该拿到的键里再去掉列出的键（deny 优先于 allow）、
 // 容器级 env 只留所有阶段都允许的键。
 import { describe, expect, it } from "vitest";
-import { acceptCredentials, CREDENTIAL_PHASES, phaseCredentials } from "../src/sandbox/credentials.ts";
+import { acceptCredentials, CREDENTIAL_PHASES, gateCredentialKeys, phaseCredentials } from "../src/sandbox/credentials.ts";
+import { gateCredentialCommand } from "../src/shell.ts";
 import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 
 // 凭据全集按字母序写好，省得每个断言都重排一遍（phaseCredentials 的输出都是排序、去重过的）。
@@ -121,5 +122,42 @@ describe("acceptCredentials", () => {
 
   it("tokenEnv 是 undefined 时不去掉任何键（GitLab 没有 agentApp 时也照常收窄）", () => {
     expect(acceptCredentials(["GH_TOKEN", "GITLAB_TOKEN"], { GH_TOKEN: "tok" }, undefined)).toEqual({ GH_TOKEN: "tok", GITLAB_TOKEN: "" });
+  });
+});
+
+describe("gateCredentialKeys", () => {
+  // PR 验收门槛的凭据键（#720 验收意见 1）：配了 runPolicy.credentials 后凭据从容器级 env 收进按阶段注入，
+  // gate 没写 allow 时 byPhase.gate 是全集、含 token 键——只清容器级挡不住 stdin 注入那层。
+  // The PR-acceptance gate's credential keys (#720 acceptance review item 1): with runPolicy.credentials configured,
+  // credentials move out of the container env into per-phase injection, and gate absent from allow makes byPhase.gate
+  // the full set including the token key — blanking the container level alone doesn't stop the stdin-injection layer.
+  it("blankToken：gate 没写 allow（默认全集含 token 键）也去掉 tokenEnv，其余键保留（#658）", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { review: ["GH_TOKEN"] } } });
+    expect(gateCredentialKeys(policy, ALL, "GH_TOKEN", true)).toEqual(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]);
+  });
+
+  it("不传 blankToken：键逐字不变（实现 / rebase / main 兜底的门槛行为不变）", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { review: ["GH_TOKEN"] } } });
+    expect(gateCredentialKeys(policy, ALL, "GH_TOKEN", false)).toEqual(ALL);
+  });
+
+  it("gate 的 allow 里写了 token 键：blankToken 也去掉——收窄不因清单列了它而放宽（照 acceptCredentials 的口径）", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { gate: ["GH_TOKEN", "ANTHROPIC_AUTH_TOKEN"] } } });
+    expect(gateCredentialKeys(policy, ALL, "GH_TOKEN", true)).toEqual(["ANTHROPIC_AUTH_TOKEN"]);
+    expect(gateCredentialKeys(policy, ALL, "GH_TOKEN", false)).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN"]);
+  });
+
+  it("tokenEnv 是 undefined 时不去掉任何键", () => {
+    expect(gateCredentialKeys(resolveRunPolicy({ credentials: {} }), ALL, undefined, true)).toEqual(ALL);
+  });
+
+  it("拼进 gateCredentialCommand：验收门槛的 head 里 token 键落在 env -u、不进 stdin（值不出现）", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { review: ["GH_TOKEN"] } } });
+    const allowed = gateCredentialKeys(policy, ALL, "GH_TOKEN", true);
+    const cred = gateCredentialCommand({ GH_TOKEN: "容器级残留" }, ALL, allowed, { GH_TOKEN: "secret-token", ANTHROPIC_AUTH_TOKEN: "key" }, []);
+    expect(cred.stdin).not.toContain("secret-token");
+    expect(cred.stdin).not.toContain("容器级残留");
+    expect(cred.head).toContain("-u GH_TOKEN");
+    expect(cred.stdin).toContain("key\n");
   });
 });

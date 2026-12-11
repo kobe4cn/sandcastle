@@ -3,7 +3,7 @@
 // 复审会话提交了改动或取不到 HEAD 时按不通过（#72）。 / A re-review session that committed, or an unreadable HEAD, fails (#72).
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { acceptVerdict, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads } from "../src/re-review.ts";
+import { acceptVerdict, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, withGate } from "../src/re-review.ts";
 
 const zh = messages("zh");
 const en = messages("en");
@@ -140,5 +140,61 @@ describe("acceptVerdict（PR 验收，#705）", () => {
   it("acceptVerdict：多个标签都是 revise 仍 revise（#712）", () => {
     const out = "<accept-verdict>revise</accept-verdict>\n<accept-verdict>revise</accept-verdict><accept-report>r</accept-report>";
     expect(acceptVerdict(out)).toEqual({ verdict: "revise", report: "r" });
+  });
+});
+
+describe("withGate（PR 验收门槛，#658）", () => {
+  it.each(["merge", "human", "revise"] as const)(
+    "门槛失败（重跑后仍失败）把 %s 盖成 revise，报告追加「门槛」一节带失败摘要围栏",
+    (value) => {
+      const out = withGate({ verdict: value, report: "验收意见" }, { exitCode: 1, output: "测试输出" });
+      expect(out.verdict).toBe("revise");
+      expect(out.report).toContain("验收意见");
+      expect(out.report).toContain("### 门槛");
+      expect(out.report).toContain("失败（重跑后仍失败，打回）");
+      expect(out.report).toContain("```markdown\n测试输出\n```");
+    },
+  );
+
+  it("门槛失败摘要取输出末尾约 3000 字：开头被截、结尾保留", () => {
+    const lines = Array.from({ length: 2000 }, (_, i) => `第 ${i} 行输出`);
+    const out = withGate({ verdict: "merge", report: "" }, { exitCode: 1, output: `${lines.join("\n")}\n最后的失败行` });
+    expect(out.report).toContain("最后的失败行");
+    expect(out.report).toContain("第 1800 行输出");
+    expect(out.report).not.toContain("第 800 行输出");
+    expect(out.report).not.toContain("第 0 行输出");
+  });
+
+  it.each([
+    ["merge", "merge"],
+    ["human", "human"],
+  ] as const)("门槛通过时结论 %s 原样，报告追加「通过」的门槛节", (value, want) => {
+    const out = withGate({ verdict: value, report: "r" }, { exitCode: 0, output: "门槛输出" });
+    expect(out.verdict).toBe(want);
+    expect(out.report).toContain("r");
+    expect(out.report).toContain("### 门槛\n\n通过");
+    expect(out.report).not.toContain("失败");
+  });
+
+  it("门槛通过但重跑才过的文件：报告列文件并写明未开票，结论不变（#720 验收意见 2：验收来源不开 flaky 票）", () => {
+    const out = withGate(
+      { verdict: "merge", report: "r" },
+      { exitCode: 0, output: "GATE_FLAKY", flaky: ["test/a.test.ts", "test/b.test.ts"] },
+    );
+    expect(out.verdict).toBe("merge");
+    expect(out.report).toContain("通过（有偶发失败，未开票）");
+    expect(out.report).toContain("重跑才过的文件：`test/a.test.ts`、`test/b.test.ts`");
+  });
+
+  it("门槛通过的 flaky 文件清单为空（伪造的 GATE_FLAKY 行）时只写「通过（有偶发失败，未开票）」不带空尾巴", () => {
+    const out = withGate({ verdict: "merge", report: "" }, { exitCode: 0, output: "GATE_FLAKY", flaky: [] });
+    expect(out.verdict).toBe("merge");
+    expect(out.report).toContain("通过（有偶发失败，未开票）");
+    expect(out.report).not.toContain("重跑才过的文件：");
+  });
+
+  it("验收报告为空串时门槛节直接作为报告，不带空行开头", () => {
+    const out = withGate({ verdict: "merge", report: "" }, { exitCode: 0, output: "x" });
+    expect(out.report.startsWith("### 门槛")).toBe(true);
   });
 });

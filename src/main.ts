@@ -98,7 +98,7 @@ import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -153,7 +153,7 @@ import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
-import { acceptCredentials, phaseCredentials } from "./sandbox/credentials.ts";
+import { acceptCredentials, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
@@ -708,6 +708,7 @@ async function runGate<R extends ExecResult>(
   env: Record<string, string>,
   prio: GatePriority = "ticket",
   label?: string,
+  opts: { blankToken?: boolean } = {},
 ): Promise<R> {
   const queued = Date.now();
   const go = async () => {
@@ -722,13 +723,16 @@ async function runGate<R extends ExecResult>(
       // 一次门槛算一个阶段（S03，#206），排队的时间不算：超过 stageS 以 RunTimeout 拒绝，调用方关沙箱时容器一起停掉。
       // One gate run is one stage (S03, #206), queueing excluded: past stageS it rejects with a RunTimeout and the container stops when the caller closes the sandbox.
       // 配了清单时（S05d2，#254）门槛只拿 gate 阶段允许的凭据、经 exec 的 stdin 注入（gateCredentialHead），
-      // 命令行里不出现凭据值；不配时命令与现在逐字相同、不给 exec 传 stdin（验收标准 3）。
+      // 命令行里不出现凭据值；不配时命令与现在逐字相同、不给 exec 传 stdin（验收标准 3）。blankToken
+      // （#658 PR 验收的门槛）把 token 键从注入清单里也去掉：只清容器级挡不住 stdin 这层（#720 验收意见 1）。
       // With the list configured (S05d2, #254) the gate gets only the gate phase's allowed credentials, injected over
       // exec's stdin (gateCredentialHead), with no credential value on the command line; without it the command is
-      // byte-for-byte today's and exec gets no stdin (acceptance criterion 3).
+      // byte-for-byte today's and exec gets no stdin (acceptance criterion 3). blankToken (the PR-acceptance gate,
+      // #658) drops the token key from the injected list too: blanking the container level alone doesn't stop this
+      // stdin layer (#720 acceptance review item 1).
       const plain = gateEnv(env, project.gate.env);
       const bare = `sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`;
-      const cred = gateCredentialHead(plain);
+      const cred = gateCredentialHead(plain, opts.blankToken);
       r = await asStage(`gate-${issueId}`, TIMEOUTS.stageS, undefined, () =>
         exec(cred ? `${cred.head} ${bare}` : `${envPrefix(plain)} ${bare}`, cred ? { onLine: progress.onLine, stdin: cred.stdin } : { onLine: progress.onLine }));
     } finally {
@@ -941,12 +945,19 @@ function credentialsToClear(): readonly string[] | undefined {
  * there); the notification webhook key counts as managed, is always env -u'd and never injected. The returned head goes
  * in front of the bare command and the stdin goes to exec; undefined without a list, in which case the caller builds the
  * command as before and passes exec no stdin (without the list the gate command is byte-for-byte today's).
+ * blankToken（#658 PR 验收的门槛）：允许的键经 credentials.ts 的 gateCredentialKeys 无条件再去掉 forge 的
+ * token 键（#720 验收意见 1、#653）——去掉的键在 head 的 env -u 行里、不进 stdin，PR 合进 base 的门槛代码
+ * 拿不到平台 token；普通门槛不传，键逐字不变。
+ * blankToken (the PR-acceptance gate, #658): the allowed keys go through gateCredentialKeys in credentials.ts,
+ * which unconditionally drops the forge's token key (#720 acceptance review item 1, #653) — a dropped key lands in
+ * the head's env -u line, never in stdin, so the PR-merged-into-base gate code gets no platform token; ordinary
+ * gates pass no blankToken and keep byte-for-byte keys.
  */
-function gateCredentialHead(plain: Record<string, string>): { head: string; stdin: string } | undefined {
+function gateCredentialHead(plain: Record<string, string>, blankToken = false): { head: string; stdin: string } | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
   const exclude = [project.notify.env];
   const universe = credentialUniverse(project.forge.tokenEnv, exclude);
-  return gateCredentialCommand(plain, universe, phaseCredentials(project.runPolicy, universe).byPhase.gate, sandcastleEnv(), exclude);
+  return gateCredentialCommand(plain, universe, gateCredentialKeys(project.runPolicy, universe, project.forge.tokenEnv, blankToken), sandcastleEnv(), exclude);
 }
 
 // createSandbox 里的 sandbox.run 不使用 agent provider 的 env，只有容器启动时 podman({env}) 的 env
@@ -2226,27 +2237,35 @@ function syncIntegrationBranches() {
  * 同签名（同根因落在不同文件）只开一张；已有同签名、或标题 `偶发失败：<文件>` 相同的老票，
  * 就在那张票上追加一次出现记录，不重复开票。只是超时 / 连不上、且同一文件 7 天内第一次出现的，
  * 只记进 FLAKY_FILE、不开票（规则见 guide.ts 的 flakyTriage）。返回票号与只记录的文件，写进 PR 评论。
+ * 只被实现门槛的落地调用（source 是票号）；PR 验收的门槛不开票——重跑才过的文件只写进验收报告
+ * （guide.ts 的 rerunPassedFiles，#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能
+ * 让宿主机拿自己的 token 开票）。
  * Test files that passed only on a gate rerun: open tickets deduped by error signature (with Sandcastle, so the next pass preps and fixes them).
  * One ticket per signature (one root cause across files); when an old ticket has the same signature or the title `偶发失败：<file>`,
  * append an occurrence to it instead of opening another. Plain timeouts / connection failures seen for the first time in 7 days for that file
  * are only recorded in FLAKY_FILE, without a ticket (rules in flakyTriage in guide.ts). Returns ticket numbers and recorded-only files for the PR comment.
+ * Called only by the implement gate's landing (source is the ticket number); the PR-acceptance gate opens no
+ * tickets — its rerun-passed files only go into the acceptance report (rerunPassedFiles in guide.ts, #720
+ * acceptance review item 2: the gate output is untrusted PR code, and a forged GATE_FLAKY must not make the host
+ * open tickets with its own token).
  */
 const FLAKY_FILE = ".sandcastle/logs/flaky.json";
-function reportFlaky(issue: Issue, pr: string, gateOutput: string): { tickets: string[]; deferred: string[] } {
-  // 单元测试和后面一段各可能重跑通过一次（两个 GATE_FLAKY）：每段重跑前列出的文件都要算上
-  // The unit tests and the later stage may each pass on a rerun (two GATE_FLAKY): count the files listed before each rerun
+function reportFlaky(source: string, pr: string, gateOutput: string): { tickets: string[]; deferred: string[] } {
+  // 单元测试和后面一段各可能重跑通过一次（两个 GATE_FLAKY）：每段重跑前列出的文件都要算上（guide.ts 的
+  // rerunPassedFiles，PR 验收的门槛与这里共用同一抽取）
+  // The unit tests and the later stage may each pass on a rerun (two GATE_FLAKY): count the files listed before each
+  // rerun (rerunPassedFiles in guide.ts; the PR-acceptance gate shares the same extraction)
   const parts = gateOutput.split("GATE_FLAKY");
-  const before = parts.slice(0, -1).join("\n");
   const after = parts.slice(1).join("\n");
-  const files = [...new Set(before.match(new RegExp(`^${project.gate.testFile.source}$`, "gm")) ?? [])];
+  const files = rerunPassedFiles(gateOutput, project.gate.testFile);
   if (files.length === 0) return { tickets: [], deferred: [] };
   attempt(() => forge.ensureLabel(LABEL.flaky, "fbca04", M.flakyLabelDesc));
   const open = forge.listOpenIssues([LABEL.flaky]);
-  const seen = M.flakySeen(issue.id, pr);
+  const seen = M.flakySeen(source, pr);
   const summary = `\`\`\`\n${after.trim().slice(0, 3000)}\n\`\`\``;
   // 当时的环境：判断是不是负载 / 并发问题时先看这个
   // The environment at the time: check this first when judging whether it's a load / concurrency problem
-  const others = [...running.values()].filter((i) => i.id !== issue.id).map((i) => `#${i.id}`);
+  const others = [...running.values()].filter((i) => i.id !== source).map((i) => `#${i.id}`);
   const load = loadavg().map((n) => n.toFixed(1)).join(" / ");
   const env = M.flakyEnv(others, load, cpus().length);
   // 分组、签名标记、标题与已有票的匹配见 guide.ts 的 flakyTickets；开不开票见 flakyTriage；正文见项目配置 texts.flakyIssueBody。
@@ -2255,14 +2274,14 @@ function reportFlaky(issue: Issue, pr: string, gateOutput: string): { tickets: s
   try {
     history = JSON.parse(readFileSync(FLAKY_FILE, "utf8")) as FlakySighting[];
   } catch {}
-  const triage = flakyTriage(flakyTickets(files, after, open, project.gate.testFile, M), history, issue.id, new Date());
+  const triage = flakyTriage(flakyTickets(files, after, open, project.gate.testFile, M), history, source, new Date());
   writeFileSync(FLAKY_FILE, `${JSON.stringify(triage.history, null, 1)}\n`);
   const deferred = triage.deferred.flatMap((g) => g.files);
   if (deferred.length)
     console.log(
       t(
-        `  ⚠ #${issue.id} 门槛偶发超时 / 连接失败，7 天内第一次，只记录不开票：${deferred.join("、")}`,
-        `  ⚠ #${issue.id} gate had a flaky timeout / connection failure, the first in 7 days; recorded without a ticket: ${deferred.join(", ")}`,
+        `  ⚠ #${source} 门槛偶发超时 / 连接失败，7 天内第一次，只记录不开票：${deferred.join("、")}`,
+        `  ⚠ #${source} gate had a flaky timeout / connection failure, the first in 7 days; recorded without a ticket: ${deferred.join(", ")}`,
       ),
     );
   // 同一文件 7 天内之前的出现（超时类第二次出现才开票，票里列出前几次，方便判断是不是同一个环境时段）
@@ -3689,7 +3708,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   if (flaky && result.gate.ok) {
     // 开 flaky 票 / 评论老票时 gh 出错不让整个落地失败（票会被打成 stuck）：打一行提示，跳过 PR 评论，继续合并。
     // A gh error while filing / commenting on flaky tickets must not fail the whole landing (the ticket would go stuck): print a line, skip the PR comment, keep merging.
-    const reported = attempt(() => reportFlaky(issue, pr, result.gate.output));
+    const reported = attempt(() => reportFlaky(issue.id, pr, result.gate.output));
     if (!reported.ok) {
       const first = reported.out.trim().split("\n")[0] ?? "";
       console.log(t(`  ⚠ #${issue.id} 门槛有偶发失败，开 flaky 票失败：${first}`, `  ⚠ #${issue.id} gate had flaky failures; filing the flaky ticket failed: ${first}`));
@@ -4180,26 +4199,51 @@ function noteMerged(tier: GateTier, target: string) {
  * Run the full gate once on sha in a sandbox (GATE_FULL=1), then discard the worktree, branch and test resources.
  * baseRef is the fallback base for building the worktree (used only without a local branch; since #603 it follows the
  * fallback's target: BASE_REF for base, `<remote>/<branch>` for an integration branch).
+ *
+ * opts（#658，PR 验收的门槛用）：runId 换掉各处默认的 MAIN_CHECK_ID——测试资源后缀、沙箱标记和门槛日志的
+ * issueId 都跟着换（`project.isolation.env(runId)` 组租户 / 库名，和并发的 main 兜底撞不了名；只用字母数字：
+ * 带 `-` 可能被项目拒），默认 MAIN_CHECK_ID 行为逐字不变；blankToken 把 forge 的 tokenEnv 在沙箱 env 里
+ * 清成空串，并传给 runGate 把 token 键从 stdin 注入的凭据清单里也去掉（配了 runPolicy.credentials 时那层
+ * 会把 token 发回来，#720 验收意见 1）——门槛跑的是 PR 合进 base 的代码，和验收会话一样不带平台 token（#653）。
+ * opts (#658, for the PR-acceptance gate): runId replaces MAIN_CHECK_ID everywhere below — the test-resource
+ * suffix, the sandbox marker and the gate log's issueId all follow it (project.isolation.env(runId) builds the
+ * tenant / database names, so a concurrent main fallback can't clash; digits and letters only: a dash might be
+ * rejected by the project). Default MAIN_CHECK_ID behavior is byte-for-byte unchanged. blankToken blanks the
+ * forge's tokenEnv in the sandbox env and is passed down to runGate, which also drops the token key from the
+ * stdin-injected credential list (with runPolicy.credentials configured that layer would hand the token back,
+ * #720 acceptance review item 1) — the gate runs the PR-merged-into-base code, tokenless like the acceptance
+ * session (#653).
  */
-async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: string): Promise<ExecResult> {
+async function fullGateAt(
+  sha: string,
+  baseRef: string = BASE_REF,
+  label?: string,
+  opts: { runId?: string; blankToken?: boolean } = {},
+): Promise<ExecResult> {
+  const runId = opts.runId ?? MAIN_CHECK_ID;
   // 本地分支先指到这个提交：createSandbox 从本地分支建 worktree（本地没有才从 baseRef 新建，那时的它可能又变了）。
   // Point a local branch at this commit first: createSandbox builds the worktree from the local branch (only without one does it branch from baseRef, which may have moved on).
   const branch = `sandcastle/main-check-${sha.slice(0, 8)}`;
   sh("git", ["branch", "-f", branch, sha]);
   // main 兜底检查也建租户（票号记 "main"），但不写交付状态——它没有自己的交付状态对象（ADR 0011）。
   // The main fallback check creates tenants too (issue "main") but records no delivery state — it has none of its own (ADR 0011).
-  const { env, tenants } = await testEnv(MAIN_CHECK_ID);
+  const { env, tenants } = await testEnv(runId);
   // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
-  const sandbox = await createdOrDropTenants(MAIN_CHECK_ID, tenants, () =>
-    sandcastle.createSandbox({ branch, baseBranch: baseRef, sandbox: sandboxFor(env), copyToWorktree }),
+  const sandbox = await createdOrDropTenants(runId, tenants, () =>
+    sandcastle.createSandbox({
+      branch,
+      baseBranch: baseRef,
+      sandbox: sandboxFor(opts.blankToken ? { ...env, [project.forge.tokenEnv]: "" } : env),
+      copyToWorktree,
+    }),
   );
   try {
-    await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate", tenants);
+    await prepareSandbox(sandbox, runId, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
-    return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback", label).catch(fallbackGateResult);
+    return await runGate((c, o) => sandbox.exec(c, o), runId, { ...env, GATE_FULL: "1" }, "fallback", label, { blankToken: opts.blankToken }).catch(fallbackGateResult);
   } finally {
-    await closeQuietly(MAIN_CHECK_ID, () => sandbox.close());
-    await dropTestResources(MAIN_CHECK_ID, tenants);
+    await closeQuietly(runId, () => sandbox.close());
+    await dropTestResources(runId, tenants);
     // 跑完就扔：worktree 里测试留下的文件不要（close 没删掉时强删），再删本地分支
     // Discard when done: files the tests left in the worktree aren't needed (force-remove if close didn't), then delete the local branch
     trySh("git", ["worktree", "remove", "--force", sandbox.worktreePath]);
@@ -4215,7 +4259,10 @@ async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: strin
  * 可信作者的评论）。沙箱 env 把 forge 的 tokenEnv 清空：容器级 env 只在配了 agentApp / runPolicy.credentials
  * 时才清，sandboxFor 里这个空串挡住 .env 和宿主机带进 podman run -e 的 token（#706 只管 agent 进程）。
  * 花费按 pr-<id> 统计，不占票号。runAgent 只在撞限额时自己记事件，其余异常在这里记失败事件（phase accept）
- * 再往上抛：失败时不写结论、不发已验标记。开头先 worktree prune——崩溃后残留的 worktree 占着
+ * 再往上抛：失败时不写结论、不发已验标记。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
+ * PR 合进 base 的代码、不带 token——容器级 env 和凭据 stdin 注入两层都清，重跑才过的文件只写进验收报告
+ * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。
+ * 开头先 worktree prune——崩溃后残留的 worktree 占着
  * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
  * Runs one read-only acceptance for a candidate PR (#708, ADR 0017): the flow lives in runAcceptOnce
  * (src/accept-session.ts, dependency-injected and unit-tested); this is only the wiring — tempMerge's git runs
@@ -4227,7 +4274,10 @@ async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: strin
  * and this empty string in sandboxFor blocks the tokens .env and the host would bring into podman run -e (#706
  * covers the agent process only). Spend is tracked per pr-<id>, never per a ticket. runAgent records its own event
  * only on a limit hit; every other throw is recorded here as a failure event (phase accept) and rethrown — no
- * verdict and no accepted marker on failure. The head prunes worktrees first — a worktree left over from a crash
+ * verdict and no accepted marker on failure. Since #658 a full gate runs on the temp merge before the session
+ * (runGate in the deps below: PR-merged code, tokenless at both layers — the container env and the stdin credential
+ * injection; its rerun-passed files only go into the acceptance report, no tickets, per the #720 acceptance review;
+ * rerun rules and verdict override per ADR 0017 / #658, see runAcceptOnce). The head prunes worktrees first — a worktree left over from a crash
  * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
  * cleanup only handles sandcastle/issue-*).
  */
@@ -4311,6 +4361,25 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       {
         tempMerge: (input) => tempMerge({ run: gitRun }, { remote: REMOTE, ...input }),
         dropTempMerge: (branch) => dropTempMerge({ run: gitRun }, branch),
+        // 门槛对临时合并提交跑（#658，ADR 0017）：传 merge 提交的 sha（每次都新）、base 用 BASE_REF，runId 用
+        // pr<id>——只用字母数字（project.isolation.env 组租户 / 库名，带 - 可能被项目拒，也不和 main 兜底撞）；
+        // blankToken 清空 tokenEnv：门槛跑的是 PR 合进 base 的代码，和会话一样不带平台 token（#653）。跑完丢弃，
+        // 不起 fix agent；环境类错误照 runGate 的约定上抛（acceptOne 的 catch 记失败事件，这次不出结论）。
+        // The gate runs on the temp merge commit (#658, ADR 0017): it gets the merge commit's sha (new every time)
+        // and BASE_REF as the base, with runId pr<id> — digits and letters only (project.isolation.env builds
+        // tenant / database names; a dash might be rejected by the project, and it can't clash with the main
+        // fallback either). blankToken empties tokenEnv: the gate runs the PR-merged-into-base code, tokenless like
+        // the session (#653). Discarded when done, no fix agent; environmental errors throw per runGate's
+        // convention (acceptOne's catch records the failure event, no verdict this time).
+        runGate: (m) => fullGateAt(m.sha, BASE_REF, t(`PR #${c.id} 验收`, `PR #${c.id} acceptance`), { runId: `pr${c.id}`, blankToken: true }),
+        // 重跑才过的文件只按项目正则从门槛输出里抽（guide.ts 的 rerunPassedFiles），写进验收报告——验收来源
+        // 不开偶发失败票（#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
+        // token 开票），Sandcastle 自己的门槛开票规则不动。
+        // The rerun-passed files are extracted from the gate output by the project's regex only (rerunPassedFiles in
+        // guide.ts) and go into the acceptance report — the acceptance source opens no flaky tickets (#720 acceptance
+        // review item 2: the gate output is untrusted PR code, and a forged GATE_FLAKY must not make the host open
+        // tickets with its own token); Sandcastle's own gate keeps its ticket rules unchanged.
+        flakyFiles: (output) => rerunPassedFiles(output, project.gate.testFile),
         runSession,
         gatherContext,
         // 报告路径相对 process.cwd()，先建目录再写（acceptReportPath 只拼相对路径）。
