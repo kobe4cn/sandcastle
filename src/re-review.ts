@@ -136,25 +136,94 @@ export function withGate(v: AcceptVerdict, gate: { exitCode: number; output: str
   return { verdict, report: v.report ? `${v.report}\n\n${section}` : section };
 }
 
-/** 一条 diff 新增行：文件（去掉 b/ 前缀）、新文件里的行号（从 1 起）和行内容（去掉开头的 +）。 / One added diff line: the file (b/ prefix stripped), its 1-based line in the new file and the text (leading + removed). */
+/** 一条 diff 新增行：文件（带引号的先解开、再去 b/ 前缀）、新文件里的行号（从 1 起）和行内容（去掉开头的 +）。 / One added diff line: the file (a quoted path is unwrapped first, then the b/ prefix stripped), its 1-based line in the new file and the text (leading + removed). */
 export type AddedLine = { file: string; line: number; text: string };
+
+/** C 风格转义 `\x` → 字节值：git 对控制字符的写法。 / C-style escape `\x` → byte value: git's spelling of control characters. */
+const GIT_ESCAPES = new Map<string, number>([
+  ["a", 7],
+  ["b", 8],
+  ["f", 12],
+  ["n", 10],
+  ["r", 13],
+  ["t", 9],
+  ["v", 11],
+]);
+
+/**
+ * 解开 git 对特殊路径的 C 风格引号（`"b/\346\226\207.ts"` → `文.ts`，core.quotePath=true 的默认输出，#729）：
+ * 去首尾引号后按字节收集——普通字符 UTF-8 编码进字节数组，`\"` `\\`、`\a` `\b` `\f` `\n` `\r` `\t` `\v` 和
+ * `\ooo` 八进制各解出一个字节——最后按 UTF-8 解回字符串。git 不会输出别的转义；万一出现，`\x` 按字面 x 算
+ * （fail-soft，不丢内容）。`/dev/null` 从不带引号，不经过这里。
+ * Unwraps git's C-style quoting of special paths (`"b/\346\226\207.ts"` → `文.ts`, what core.quotePath=true prints
+ * by default, #729): strips the surrounding quotes and collects byte-wise — plain characters are UTF-8 encoded into
+ * the byte array, `\"` `\\`, `\a` `\b` `\f` `\n` `\r` `\t` `\v` and `\ooo` octal each resolve to one byte — then
+ * decodes back as UTF-8. Git never emits other escapes; should one appear, `\x` counts as a literal x (fail-soft,
+ * nothing dropped). `/dev/null` never comes quoted and doesn't pass through here.
+ */
+function unquoteGitPath(s: string): string {
+  const body = s.length >= 2 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s;
+  const bytes: number[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== "\\") {
+      // 按码点收：代理对（emoji 之类的文件名）拆成两半各编码一次会变成替换字符。
+      // Collect by code point: encoding each half of a surrogate pair (an emoji file name, say) separately would
+      // produce replacement characters.
+      const ch = String.fromCodePoint(body.codePointAt(i) ?? c.charCodeAt(0));
+      bytes.push(...Buffer.from(ch, "utf8"));
+      i += ch.length - 1;
+      continue;
+    }
+    // 结尾落单的反斜杠按字面算。 / A lone trailing backslash counts as a literal one.
+    const esc = body[i + 1];
+    if (esc === undefined) {
+      bytes.push(0x5c);
+      continue;
+    }
+    i++;
+    if (esc === '"' || esc === "\\") {
+      bytes.push(esc.charCodeAt(0));
+      continue;
+    }
+    const control = GIT_ESCAPES.get(esc);
+    if (control !== undefined) {
+      bytes.push(control);
+      continue;
+    }
+    const oct = /^[0-7]{1,3}/.exec(body.slice(i));
+    // git 不会输出别的转义；万一出现，\x 按字面 x 算（fail-soft，不丢内容）。
+    // Git never emits other escapes; should one appear, \x counts as a literal x (fail-soft, nothing dropped).
+    if (oct) {
+      bytes.push(parseInt(oct[0], 8));
+      i += oct[0].length - 1;
+    } else {
+      bytes.push(esc.charCodeAt(0));
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
 
 /**
  * 解析 `git diff -U0` 输出、取出所有新增行（#717，纯函数）。按状态解析：`diff --git` 头（以及补丁开头）进
- * 「段头」状态，只有在段头状态下 `+++ ` / `--- ` 才当文件头——文件取自 `+++ b/<path>`，遇到 `+++ /dev/null`
- * （文件被删，只有删除行）整个文件跳过；`@@ -a,b +c,d @@` 头进「hunk」状态，新文件行号从 `c` 起、每收一条
- * `+` 行加一。hunk 状态里所有 `+` 开头的行都是新增行，包括内容以 `++ ` 开头、在 diff 里显示成 `+++ …` 的
- * 行——不能当成文件头，否则扫描被绕过、密钥还会被当成文件名写进报告（fail-closed）。`Binary files … differ`
- * 的段没有 `+++` 头，自然一段都跳过。`diff --git` 头重置当前文件，防止上一段的残留误挂到下一段。
+ * 「段头」状态，只有在段头状态下 `+++ ` / `--- ` 才当文件头——文件取自 `+++ b/<path>`，路径含特殊字符时
+ * git 输出成 C 风格带引号的 `"b/…"`（core.quotePath=true 时中文文件名是八进制转义），先 `unquoteGitPath`
+ * 解引号再去 `b/`；遇到 `+++ /dev/null`（文件被删，只有删除行）整个文件跳过；`@@ -a,b +c,d @@` 头进
+ * 「hunk」状态，新文件行号从 `c` 起、每收一条 `+` 行加一。hunk 状态里所有 `+` 开头的行都是新增行，包括
+ * 内容以 `++ ` 开头、在 diff 里显示成 `+++ …` 的行——不能当成文件头，否则扫描被绕过、密钥还会被当成文件名
+ * 写进报告（fail-closed）。`Binary files … differ` 的段没有 `+++` 头，自然一段都跳过。`diff --git` 头重置
+ * 当前文件，防止上一段的残留误挂到下一段。
  * Parses `git diff -U0` output into every added line (#717, pure), as a state machine: a `diff --git` header (and
  * the start of the patch) enters the "section header" state, and only there are `+++ ` / `--- ` read as file
- * headers — the file comes from `+++ b/<path>`, and a `+++ /dev/null` (a deleted file, removals only) skips the
- * whole file; an `@@ -a,b +c,d @@` header enters the "hunk" state, the new-file line number starting at `c` and
- * advancing by one per collected `+` line. Inside a hunk every line starting with `+` is an added line, including
- * one whose content starts with `++ ` and so shows as `+++ …` in the diff — taking it for a file header would
- * bypass the scan and even write the secret into the report as a file name (fail-closed). A `Binary files … differ`
- * section has no `+++` header and is skipped whole. The `diff --git` header resets the current file so leftovers
- * from one section can't attach themselves to the next.
+ * headers — the file comes from `+++ b/<path>`; a path with special characters is printed by git as a C-style-quoted
+ * `"b/…"` (Chinese file names octal-escaped under core.quotePath=true), unwrapped with `unquoteGitPath` before the
+ * `b/` strip; a `+++ /dev/null` (a deleted file, removals only) skips the whole file; an `@@ -a,b +c,d @@` header
+ * enters the "hunk" state, the new-file line number starting at `c` and advancing by one per collected `+` line.
+ * Inside a hunk every line starting with `+` is an added line, including one whose content starts with `++ ` and so
+ * shows as `+++ …` in the diff — taking it for a file header would bypass the scan and even write the secret into
+ * the report as a file name (fail-closed). A `Binary files … differ` section has no `+++` header and is skipped
+ * whole. The `diff --git` header resets the current file so leftovers from one section can't attach themselves
+ * to the next.
  */
 export function addedLines(patch: string): AddedLine[] {
   const out: AddedLine[] = [];
@@ -177,9 +246,17 @@ export function addedLines(patch: string): AddedLine[] {
       // 段头状态：只有这里才认 +++ 文件头。 / Section-header state: the only place a +++ file header is recognised.
       if (raw.startsWith("+++ ")) {
         const path = raw.slice(4);
-        // /dev/null 是删除文件：没有新增行，清空当前文件、整个文件跳过（连 --- 头都不看）。 / /dev/null is a
-        // deletion: no added lines; the current file is cleared and the whole file skipped (the --- header isn't looked at).
-        file = path === "/dev/null" ? "" : path.startsWith("b/") ? path.slice(2) : path;
+        if (path === "/dev/null") {
+          // /dev/null 是删除文件：没有新增行，清空当前文件、整个文件跳过（连 --- 头都不看）。 / /dev/null is a
+          // deletion: no added lines; the current file is cleared and the whole file skipped (the --- header isn't looked at).
+          file = "";
+        } else {
+          // 特殊字符路径带引号：先解引号再去 b/（不去引号会把 "b/… 整段当路径写进报告）。 / A special-character
+          // path comes quoted: unwrap the quotes before stripping b/ (skipping that would carry the whole "b/… into
+          // the report as the path).
+          const plain = path.startsWith('"') ? unquoteGitPath(path) : path;
+          file = plain.startsWith("b/") ? plain.slice(2) : plain;
+        }
       }
       continue;
     }

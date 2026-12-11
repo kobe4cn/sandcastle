@@ -22,6 +22,22 @@ describe("redactSecrets", () => {
   it("少于 8 个字符的值跳过", () => {
     expect(redactSecrets("a 1 true short7 12345678", ["1", "true", "short7", "12345678"])).toBe("a 1 true short7 ***");
   });
+
+  // 假 PEM 一律拼出来（不写字面量），免得别的扫描器把测试文件当真泄露。
+  // Fake PEMs are always assembled (never literals), so no other scanner mistakes the test file for a real leak.
+  const pemHead = ["-----BEGIN RSA ", "PRIVATE KEY-----"].join("");
+  const pemEnd = ["-----END RSA ", "PRIVATE KEY-----"].join("");
+  const pemBody = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKCAg";
+
+  it("值是 PEM 头时整段遮：从头到同类型 END（中间别的类型的 END 不截断），前后文本保留", () => {
+    const ecEnd = ["-----END EC ", "PRIVATE KEY-----"].join("");
+    const text = `前 ${pemHead}\n${pemBody}\n${ecEnd}\n${pemBody}\n${pemEnd} 后`;
+    expect(redactSecrets(text, [pemHead])).toBe("前 *** 后");
+  });
+
+  it("值是 PEM 头、文本里没有 END 时从头遮到末尾", () => {
+    expect(redactSecrets(`前 ${pemHead}\n${pemBody}`, [pemHead])).toBe("前 ***");
+  });
 });
 
 describe("redactKnown 与开关", () => {
