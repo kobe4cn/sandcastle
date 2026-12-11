@@ -163,6 +163,31 @@ describe("状态文件：parse / read / write / 状态快照 / The state file: p
     expect(parsePrAcceptState({ prs: [1, 2] })).toEqual({ prs: {} });
   });
 
+  it("parsePrAcceptState：humanMerge 不是字符串数组时只丢这个字段、保留那条结论（#718，ADR 0013）", () => {
+    expect(
+      parsePrAcceptState({
+        prs: {
+          "801": {
+            shas: [],
+            results: [
+              { sha: "s1", verdict: "merge", at: "t1", humanMerge: ["go.sum"] },
+              { sha: "s2", verdict: "merge", at: "t2", humanMerge: [] },
+              { sha: "s3", verdict: "merge", at: "t3", humanMerge: "go.sum" },
+              { sha: "s4", verdict: "human", at: "t4", report: "r", humanMerge: ["a", 1] },
+              { sha: "s5", verdict: "merge", at: "t5", humanMerge: null },
+            ],
+          },
+        },
+      }).prs["801"]?.results,
+    ).toEqual([
+      { sha: "s1", verdict: "merge", at: "t1", humanMerge: ["go.sum"] },
+      { sha: "s2", verdict: "merge", at: "t2", humanMerge: [] },
+      { sha: "s3", verdict: "merge", at: "t3" },
+      { sha: "s4", verdict: "human", at: "t4", report: "r" },
+      { sha: "s5", verdict: "merge", at: "t5" },
+    ]);
+  });
+
   it("parsePrAcceptState：results 宽松读——verdict 不在四个值里、sha / at 非字符串、report 非字符串的条目只丢自己，results 非数组当没有（验收标准 2）", () => {
     expect(
       parsePrAcceptState({
@@ -290,6 +315,18 @@ describe("recordVerdict：只写文件、不发评论 / recordVerdict: file only
     const r = root();
     recordVerdict({ root: r, now: () => "2026-12-11T11:00:00.000Z" }, "801", "s1", "revise");
     expect(readPrAcceptState(r)).toEqual({ prs: { "801": { shas: [], results: [{ sha: "s1", verdict: "revise", at: "2026-12-11T11:00:00.000Z" }] } } });
+  });
+
+  it("带 humanMerge 时写进记录，空数组也写；不带时没有 humanMerge 键（#718）", () => {
+    const r = root();
+    recordVerdict({ root: r, now: () => "t1" }, "801", "s1", "merge", "好", ["package.json", "pnpm-lock.yaml"]);
+    recordVerdict({ root: r, now: () => "t2" }, "801", "s2", "merge", "好", []);
+    recordVerdict({ root: r, now: () => "t3" }, "801", "s3", "conflict");
+    expect(readPrAcceptState(r).prs["801"]?.results).toEqual([
+      { sha: "s1", verdict: "merge", at: "t1", report: "好", humanMerge: ["package.json", "pnpm-lock.yaml"] },
+      { sha: "s2", verdict: "merge", at: "t2", report: "好", humanMerge: [] },
+      { sha: "s3", verdict: "conflict", at: "t3" },
+    ]);
   });
 
   it("写文件失败只警告不抛（结论没记下，但不挂调用方）", () => {

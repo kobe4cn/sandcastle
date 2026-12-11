@@ -19,7 +19,7 @@
 // inline Chinese/English pairs (t()).
 
 import { fenced, quoted } from "./review-context.ts";
-import { acceptVerdict, scanDiffSecrets, withGate, withSecretScan } from "./re-review.ts";
+import { acceptVerdict, dependencyChanges, scanDiffSecrets, withDependencyChanges, withGate, withSecretScan } from "./re-review.ts";
 import type { Secret } from "./report-scan.ts";
 import type { PrAcceptCandidate, PrAcceptVerdict } from "./pr-accept.ts";
 import type { TempMergeInput, TempMergeResult } from "./accept-merge.ts";
@@ -260,7 +260,12 @@ export type RunAcceptDeps = {
   gatherContext: (c: PrAcceptCandidate) => AcceptContextInput;
   /** 把报告写进路径（先建目录是接线的事）。 / Writes the report to a path (mkdir first is the wiring's job). */
   writeReport: (path: string, text: string) => void;
-  recordVerdict: (id: string, sha: string, verdict: PrAcceptVerdict, report?: string) => void;
+  /**
+   * 记结论；humanMerge（#718）是「需人合并」原因，clean 会话总是传（没依赖变化是空数组），conflict 不传。
+   * Records the verdict; humanMerge (#718) holds the "needs a human merge" reasons — a clean session always passes it
+   * (an empty array without dependency changes), a conflict never does.
+   */
+  recordVerdict: (id: string, sha: string, verdict: PrAcceptVerdict, report?: string, humanMerge?: string[]) => void;
   recordAccepted: (id: string, sha: string) => void;
   /**
    * 把结论发到 PR 上（#722）：revise 发 Request changes review 并打 `sandcastle:accept-failed`、merge 去掉这个
@@ -342,7 +347,9 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     // no gate, no verdict (fail-closed) — with the finally still dropping the temp branch. The gate precedes the
     // session: once the gate has run and the rerun-passed files are extracted, a session that throws next doesn't
     // lose the sighting (#658).
-    const hits = scanDiffSecrets(deps.readDiff(merged), deps.knownSecrets());
+    const patch = deps.readDiff(merged);
+    const known = deps.knownSecrets();
+    const hits = scanDiffSecrets(patch, known);
     const gate = await deps.runGate(merged);
     const flaky = gate.exitCode === 0 && gate.stdout.includes("GATE_FLAKY") ? deps.flakyFiles(gate.stdout) : undefined;
     const stdout = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
@@ -351,10 +358,18 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     // The session started even on a failed gate (on a send-back the author gets the gate summary and the acceptance
     // notes at once); this only overrides the verdict and appends the gate section to the report, with the secret
     // scan layered on top — both only ever stricter (#717).
-    const final = withSecretScan(withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }), hits);
+    // 依赖变化套在最外层（#718）：withGate / withSecretScan 都新建对象、会丢 humanMerge。清单的 - 行没被密钥扫描扫过，
+    // 所以遮盖同时用命中值和已知凭据值。
+    // Dependency changes wrap outermost (#718): withGate / withSecretScan build fresh objects that drop humanMerge. A
+    // manifest's - lines were never secret-scanned, so redaction uses both the hit values and the known credential values.
+    const final = withDependencyChanges(
+      withSecretScan(withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }), hits),
+      dependencyChanges(patch),
+      [...hits.map((h) => h.value), ...known.map((s) => s.value)],
+    );
     const path = acceptReportPath(c.id, c.headSha);
     deps.writeReport(path, final.report);
-    deps.recordVerdict(c.id, c.headSha, final.verdict, final.report);
+    deps.recordVerdict(c.id, c.headSha, final.verdict, final.report, final.humanMerge);
     try {
       deps.recordAccepted(c.id, c.headSha);
     } catch (e) {

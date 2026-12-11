@@ -45,8 +45,16 @@ export const PR_ACCEPT_MARK_PREFIX = "<!-- sandcastle:pr-accept@";
  */
 export type PrAcceptVerdict = "merge" | "revise" | "human" | "conflict";
 
-/** 一条验收结论记录：绑定的 head SHA、结论、时间（ISO）和可选的报告（#707；只是记录，不参与次数）。 / One recorded verdict: the head SHA it binds to, the verdict, the time (ISO) and an optional report (#707; a record only, never part of the count). */
-export type PrAcceptResult = { sha: string; verdict: PrAcceptVerdict; at: string; report?: string };
+/**
+ * 一条验收结论记录：绑定的 head SHA、结论、时间（ISO）、可选的报告（#707；只是记录，不参与次数）和可选的
+ * 「需人合并」原因 humanMerge（#718，变化的依赖文件路径；clean 会话总是写，缺字段 = 旧记录 / 没检查过，
+ * 自动合并判定要当需人合并处理）。
+ * One recorded verdict: the head SHA it binds to, the verdict, the time (ISO), an optional report (#707; a record
+ * only, never part of the count) and the optional "needs a human merge" reasons humanMerge (#718, the changed
+ * dependency file paths; a clean session always writes it, a missing field = an old record / no check, which the
+ * auto-merge decision must treat as needing a human merge).
+ */
+export type PrAcceptResult = { sha: string; verdict: PrAcceptVerdict; at: string; report?: string; humanMerge?: string[] };
 
 /** 已验记录：每个 PR 验过的 head SHA，以及每次验收的结论记录（可选）。 / The accepted record: each PR's accepted head SHAs, plus each acceptance's recorded verdict (optional). */
 export type PrAcceptState = { prs: { [id: string]: { shas: string[]; results?: PrAcceptResult[] } } };
@@ -56,20 +64,23 @@ const isVerdict = (v: unknown): v is PrAcceptVerdict => v === "merge" || v === "
 
 /**
  * 宽松读一条 PR 的可选 results（ADR 0013）：非数组当没有；verdict 不在四个值里、sha / at 非字符串、
- * report 存在但非字符串的条目只丢那一条；条目里的未知字段忽略（读回的对象只带已知字段）。
+ * report 存在但非字符串的条目只丢那一条；humanMerge 不是字符串数组时只丢这个字段、保留那条结论（#718）；
+ * 条目里的未知字段忽略（读回的对象只带已知字段）。
  * Leniently reads one PR's optional results (ADR 0013): a non-array counts as none; an entry whose verdict is
  * outside the four values, whose sha / at isn't a string, or whose report is present but not a string drops
- * only itself; unknown fields inside an entry are ignored (the read-back object carries known fields only).
+ * only itself; a humanMerge that isn't a string array drops only that field, keeping the verdict (#718); unknown
+ * fields inside an entry are ignored (the read-back object carries known fields only).
  */
 const parseResults = (raw: unknown): PrAcceptResult[] => {
   if (!Array.isArray(raw)) return [];
   const out: PrAcceptResult[] = [];
   for (const item of raw) {
     if (typeof item !== "object" || item === null) continue;
-    const { sha, verdict, at, report } = item as Record<string, unknown>;
+    const { sha, verdict, at, report, humanMerge } = item as Record<string, unknown>;
     if (typeof sha !== "string" || typeof at !== "string" || !isVerdict(verdict)) continue;
     if (report !== undefined && typeof report !== "string") continue;
-    out.push(report === undefined ? { sha, verdict, at } : { sha, verdict, at, report });
+    const reasons = Array.isArray(humanMerge) && humanMerge.every((r) => typeof r === "string") ? { humanMerge: humanMerge.map(String) } : {};
+    out.push({ sha, verdict, at, ...(report === undefined ? {} : { report }), ...reasons });
   }
   return out;
 };
@@ -283,11 +294,14 @@ export function recordAccepted(
  * 记一次验收结论（#657 在验收会话结束后调，本票只实现）：只写 .sandcastle/logs/pr-accept.json 的 results、
  * 不发评论——结论不是次数的依据（次数以标记评论和 shas 为准），所以冲突只进 results、不进 shas，不占
  * MAX_ACCEPT 额度，base 动了还能再验。写失败只警告不抛：结论丢了可惜，但不该挂掉调用方的收尾。
+ * humanMerge（#718）传了就写进记录，空数组也写（「检查过、没变化」和缺字段的「没检查过」要分得开）。
  * Records one acceptance verdict (#657 calls it once the acceptance session ended; this ticket only implements
  * it): writes only .sandcastle/logs/pr-accept.json's results, no comment — a verdict isn't the count's
  * authority (that's the marker comments and shas), so a conflict goes into results alone, never into shas,
  * charging none of the MAX_ACCEPT cap and allowing another pass once the base moves. A failed write only
  * warns instead of throwing: a lost verdict is a pity, but it must not take down the caller's wrap-up.
+ * humanMerge (#718) is written whenever passed, an empty array included ("checked, nothing changed" must stay
+ * distinct from a missing field's "not checked").
  */
 export function recordVerdict(
   deps: {
@@ -301,13 +315,14 @@ export function recordVerdict(
   sha: string,
   verdict: PrAcceptVerdict,
   report?: string,
+  humanMerge?: string[],
 ): void {
   const readState = deps.readState ?? readPrAcceptState;
   const writeState = deps.writeState ?? writePrAcceptState;
   const warn = deps.warn ?? console.warn;
   const state = readState(deps.root);
   const entry = state.prs[id];
-  const result: PrAcceptResult = { sha, verdict, at: deps.now?.() ?? new Date().toISOString(), ...(report !== undefined ? { report } : {}) };
+  const result: PrAcceptResult = { sha, verdict, at: deps.now?.() ?? new Date().toISOString(), ...(report !== undefined ? { report } : {}), ...(humanMerge !== undefined ? { humanMerge } : {}) };
   try {
     writeState(deps.root, { prs: { ...state.prs, [id]: { shas: entry?.shas ?? [], results: [...(entry?.results ?? []), result] } } });
   } catch {

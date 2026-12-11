@@ -67,7 +67,16 @@ export function reReviewWithHeads(verdict: ReReview, before: string, after: stri
   return verdict;
 }
 
-export type AcceptVerdict = { verdict: "merge" | "revise" | "human"; report: string };
+/**
+ * 验收结论。`humanMerge`（#718）是「需人合并」的原因（目前是依赖清单 / lockfile 变化的文件路径）：clean 会话的
+ * 结论由 withDependencyChanges 总是带上（没变化是空数组）；缺字段只表示旧记录或没检查过，自动合并判定要当需人
+ * 合并处理。它不改 verdict 本身。
+ * An acceptance verdict. `humanMerge` (#718) holds the "needs a human merge" reasons (currently the paths of changed
+ * dependency manifests / lockfiles): a clean session's verdict always carries it via withDependencyChanges (an empty
+ * array when nothing changed); a missing field only means an old record or no check, and the auto-merge decision must
+ * treat it as needing a human merge. It never alters the verdict itself.
+ */
+export type AcceptVerdict = { verdict: "merge" | "revise" | "human"; report: string; humanMerge?: string[] };
 
 /**
  * PR 验收会话（ADR 0017、#705）的结论：`<accept-verdict>merge</accept-verdict>` 是合并、`revise` 是打回；其余——
@@ -311,6 +320,13 @@ export function scanDiffSecrets(patch: string, known: readonly Secret[]): DiffSe
 }
 
 /**
+ * 报告里的路径：反引号换成单引号、换行转义成 \n / \r，免得破坏行内代码或把一条列表项拆成多行。
+ * A path in the report: backticks become single quotes and newlines are escaped as \n / \r, so the inline code
+ * isn't broken and one list item never spans several lines.
+ */
+const safe = (p: string): string => p.replace(/`/g, "'").replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+
+/**
  * 把 diff 密钥扫描的结果并进验收结论（#717，ADR 0017：在会话结论之上加确定性的密钥扫描）：有命中时结论
  * 强制 `revise`（会话给的 merge 或 human 都盖掉，只往严里改、与 withGate 同向，fail-closed），报告先过
  * `redactSecrets` 遮掉 agent 报告里可能引用的命中值、再追加「密钥扫描」一节——每条命中只写 `文件:行` 和
@@ -325,10 +341,6 @@ export function scanDiffSecrets(patch: string, known: readonly Secret[]): DiffSe
  * t() / Messages). Protected file, like withGate: overriding the verdict is a merge decision (ADR 0004).
  */
 export function withSecretScan(v: AcceptVerdict, hits: readonly DiffSecretHit[]): AcceptVerdict {
-  // 路径里的反引号换成单引号、换行转义成 \n / \r，免得破坏行内代码或把一条命中拆成多行。
-  // Backticks in the path become single quotes and newlines are escaped as \n / \r, so the inline code isn't broken
-  // and one hit never spans several lines.
-  const safe = (p: string): string => p.replace(/`/g, "'").replace(/\r/g, "\\r").replace(/\n/g, "\\n");
   const values = hits.map((h) => h.value);
   const body = hits.length
     ? `发现 ${hits.length} 处（只写文件和行，不回显命中内容）：\n${hits.map((h) => `- \`${safe(h.file)}:${h.line}\` ${h.rule}`).join("\n")}`
@@ -339,4 +351,147 @@ export function withSecretScan(v: AcceptVerdict, hits: readonly DiffSecretHit[])
   const section = redactSecrets(`### 密钥扫描\n\n${body}`, values);
   const redacted = redactSecrets(v.report, values);
   return { verdict: hits.length ? "revise" : v.verdict, report: redacted ? `${redacted}\n\n${section}` : section };
+}
+
+/** lockfile 的文件名（按 basename 认，任意子目录都算）。 / Lockfile names (matched by basename, any subdirectory). */
+const LOCKFILE_NAMES = new Set([
+  "pnpm-lock.yaml",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "uv.lock",
+  "poetry.lock",
+  "Pipfile.lock",
+  "Cargo.lock",
+  "go.sum",
+  "Gemfile.lock",
+  "composer.lock",
+]);
+
+/** 依赖清单的文件名（按 basename 认）；`requirements*.txt` 另用正则。 / Dependency manifest names (by basename); `requirements*.txt` goes through a regex. */
+const MANIFEST_NAMES = new Set(["package.json", "pyproject.toml", "Pipfile", "Cargo.toml", "go.mod", "Gemfile", "composer.json"]);
+
+/** 一个依赖清单或 lockfile 的变化：路径、种类，清单的 hunk 内增删行（带 + / - 前缀；lockfile 为空）。 / One dependency manifest or lockfile change: path, kind, and for a manifest the hunk's added / removed lines (with their + / - prefix; empty for a lockfile). */
+export type DependencyChange = { file: string; kind: "manifest" | "lockfile"; lines: string[] };
+
+/** 按 basename 判断路径是不是 lockfile / 依赖清单，都不是时 undefined。 / Classifies a path by basename as lockfile / manifest, or undefined. */
+function dependencyKind(path: string): DependencyChange["kind"] | undefined {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  if (LOCKFILE_NAMES.has(base)) return "lockfile";
+  if (MANIFEST_NAMES.has(base) || /^requirements.*\.txt$/.test(base)) return "manifest";
+  return undefined;
+}
+
+/**
+ * 从 `diff --git a/x b/x` 头取路径（去 b/ 前缀）。带引号时两边各是一个 C 风格引号串，取第二个解开；不带引号时
+ * `--no-renames` 下两边路径相同，按长度对半切（路径带空格也切得对）。
+ * Takes the path from a `diff --git a/x b/x` header (b/ prefix stripped). Quoted, each side is one C-style quoted
+ * string and the second is unwrapped; unquoted, both sides are equal under `--no-renames`, so the header is split in
+ * half by length (correct even for paths with spaces).
+ */
+function diffHeaderPath(rest: string): string {
+  let b: string;
+  if (rest.startsWith('"')) {
+    let i = 1;
+    while (i < rest.length && rest[i] !== '"') i += rest[i] === "\\" ? 2 : 1;
+    b = rest.slice(i + 2);
+  } else {
+    b = rest.slice(Math.ceil(rest.length / 2));
+  }
+  const plain = b.startsWith('"') ? unquoteGitPath(b) : b;
+  return plain.startsWith("b/") ? plain.slice(2) : plain;
+}
+
+/**
+ * 找出 diff（`git diff --no-renames -U0`）里改到的依赖清单与 lockfile（#718，纯函数，ADR 0017：新增或升级依赖、
+ * 含 lockfile 改动的留给人）。照 addedLines 的段头 / hunk 状态机解析：路径从 `diff --git` 头取（Binary 段和
+ * 删除文件也有这个头，所以都认得出），段头状态里的 `+++ ` / `--- ` 文件头（非 /dev/null）更明确、有就以它为准；
+ * 带引号的路径先解引号再取 basename——认不出等于放行。新增、修改、删除都算；清单的 lines 收 hunk 内所有 `+` /
+ * `-` 行（内容以 `++` / `--` 开头的也算），跳过 `\ No newline at end of file`；lockfile 的 lines 为空。改了
+ * 清单里非依赖部分（如 scripts）也算——宁严勿松。按 diff 里的顺序返回，同一文件只出现一次。
+ * Finds the dependency manifests and lockfiles a diff (`git diff --no-renames -U0`) touches (#718, pure, ADR 0017:
+ * added or upgraded dependencies, lockfile changes included, are left to a human). Parsed with addedLines' section
+ * header / hunk state machine: the path comes from the `diff --git` header (binary sections and deletions have it
+ * too, so they're recognised), and a `+++ ` / `--- ` file header (not /dev/null) in the section-header state is more
+ * explicit and wins when present; quoted paths are unwrapped before taking the basename — failing to recognise one
+ * would let it through. Additions, modifications and deletions all count; a manifest's lines collect every `+` / `-`
+ * line inside hunks (including content starting with `++` / `--`), skipping `\ No newline at end of file`; a
+ * lockfile's lines are empty. Touching a manifest's non-dependency parts (scripts, say) counts too — strict over
+ * lenient. Returned in diff order, each file once.
+ */
+export function dependencyChanges(patch: string): DependencyChange[] {
+  const out: DependencyChange[] = [];
+  let current: DependencyChange | undefined;
+  let inHunk = false;
+  // 段结束（下一个 diff --git 或补丁末尾）时才登记，免得文件头改写路径前就先按 diff --git 头记下。
+  // Register only when a section ends (the next diff --git or the end of the patch), so the path isn't recorded from
+  // the diff --git header before a file header refines it.
+  const flush = () => {
+    if (current && !out.some((c) => c.file === current?.file)) out.push(current);
+    current = undefined;
+  };
+  for (const raw of patch.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      flush();
+      inHunk = false;
+      const file = diffHeaderPath(raw.slice("diff --git ".length));
+      const kind = dependencyKind(file);
+      current = kind ? { file, kind, lines: [] } : undefined;
+      continue;
+    }
+    if (/^@@ -\d+(?:,\d+)? \+\d+/.test(raw)) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) {
+      // 段头状态：+++ / --- 文件头给出明确路径。 / Section-header state: a +++ / --- file header gives an explicit path.
+      const header = /^(?:\+\+\+|---) (.*)$/.exec(raw);
+      if (header && header[1] !== "/dev/null") {
+        const plain = header[1].startsWith('"') ? unquoteGitPath(header[1]) : header[1];
+        const file = /^[ab]\//.test(plain) ? plain.slice(2) : plain;
+        const kind = dependencyKind(file);
+        // 只在认得出时改写：两处路径有一处认出依赖文件就算（宁严勿松）。
+        // Only overwrite when recognised: either path naming a dependency file is enough (strict over lenient).
+        if (kind) current = { file, kind, lines: current?.lines ?? [] };
+      }
+      continue;
+    }
+    if (current?.kind === "manifest" && (raw.startsWith("+") || raw.startsWith("-"))) current.lines.push(raw);
+  }
+  flush();
+  return out;
+}
+
+/** 依赖变化节里每个清单最多列的增删行数。 / The most added / removed lines listed per manifest in the dependency section. */
+const DEPENDENCY_LINES_MAX = 50;
+
+/**
+ * 把依赖变化并进验收结论（#718）：有变化时报告末尾追加「依赖变化」一节——lockfile 只列文件名，清单列文件名和
+ * 增删行（每文件最多 50 行，超出写「省略 N 行」，增删行先过 redactSecrets 遮掉密钥扫描命中值和已知凭据值——
+ * 清单的 - 行没被密钥扫描扫过），路径照 withSecretScan 转义；没变化不加节。总是返回 `humanMerge` = 变化文件
+ * 路径去重排序（没变化为 []），verdict 原样保留。withGate / withSecretScan 都新建对象、会丢 humanMerge，所以
+ * 这个要套在最外层。文案照 withGate 只用中文（落盘内容）。放受保护文件里：需人合并标记会被自动合并判定读（ADR 0004）。
+ * Merges dependency changes into the acceptance verdict (#718): with changes, the report gains a "dependency
+ * changes" section — lockfiles listed by name only, manifests with their name and added / removed lines (at most 50
+ * per file, the rest noted as "N lines omitted", the lines first passing redactSecrets for the secret-scan hits and
+ * known credential values — a manifest's - lines were never secret-scanned), paths escaped as in withSecretScan; no
+ * changes add no section. Always returns `humanMerge` = the changed paths, deduplicated and sorted ([] when none),
+ * leaving the verdict as-is. withGate / withSecretScan both build fresh objects that drop humanMerge, so this one
+ * must wrap outermost. Chinese-only wording like withGate (on-disk content). Protected file: the human-merge marker
+ * is read by the auto-merge decision (ADR 0004).
+ */
+export function withDependencyChanges(v: AcceptVerdict, changes: readonly DependencyChange[], secrets: readonly string[]): AcceptVerdict {
+  const humanMerge = [...new Set(changes.map((c) => c.file))].sort();
+  if (!changes.length) return { ...v, humanMerge };
+  const items = changes.map((c) => {
+    if (c.kind === "lockfile") return `- \`${safe(c.file)}\`（lockfile）`;
+    const shown = c.lines.slice(0, DEPENDENCY_LINES_MAX);
+    const omitted = c.lines.length - shown.length;
+    const tail = omitted > 0 ? `\n\n（省略 ${omitted} 行）` : "";
+    return `- \`${safe(c.file)}\`：\n\n${fenced(redactSecrets(shown.join("\n"), secrets))}${tail}\n`;
+  });
+  const section = `### 依赖变化\n\n以下依赖清单 / lockfile 有改动，需人合并：\n\n${items.join("\n")}`;
+  return { verdict: v.verdict, report: v.report ? `${v.report}\n\n${section}` : section, humanMerge };
 }

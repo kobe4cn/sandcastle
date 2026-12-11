@@ -4447,7 +4447,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
           mkdirSync(dirname(full), { recursive: true });
           writeFileSync(full, text);
         },
-        recordVerdict: (id, sha, verdict, report) => recordVerdict({ root: process.cwd() }, id, sha, verdict, report),
+        recordVerdict: (id, sha, verdict, report, humanMerge) => recordVerdict({ root: process.cwd() }, id, sha, verdict, report, humanMerge),
         recordAccepted: (id, sha) => recordAccepted({ root: process.cwd(), commentPr: (pid, body) => forge.commentPr(pid, body) }, id, sha),
         // 把结论发到 PR（#722，ADR 0017「打回」条：会话结束后由控制进程发，会话不拿 token）：revise 先
         // ensureLabel + addLabel 打 `sandcastle:accept-failed`，review 照 postDecided 的取法——配了 agentApp 且

@@ -3,7 +3,7 @@
 // 复审会话提交了改动或取不到 HEAD 时按不通过（#72）。 / A re-review session that committed, or an unreadable HEAD, fails (#72).
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { acceptVerdict, addedLines, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, scanDiffSecrets, withGate, withSecretScan } from "../src/re-review.ts";
+import { acceptVerdict, addedLines, dependencyChanges, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, scanDiffSecrets, withDependencyChanges, withGate, withSecretScan } from "../src/re-review.ts";
 
 const zh = messages("zh");
 const en = messages("en");
@@ -431,5 +431,101 @@ describe("diff 密钥扫描（#717）", () => {
   it("withSecretScan：验收报告为空串时密钥扫描节直接作为报告", () => {
     const out = withSecretScan({ verdict: "merge", report: "" }, scanDiffSecrets(["+++ b/a.ts", "@@ -0,0 +1 @@", `+x = "${aws}"`].join("\n"), []));
     expect(out.report.startsWith("### 密钥扫描")).toBe(true);
+  });
+});
+
+describe("依赖与 lockfile 变化（#718）", () => {
+  const ghp = ["ghp_", "Zz9".repeat(13)].join("");
+  const section = (path: string, body: string) => `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n${body}`;
+
+  it("dependencyChanges：任意子目录的 lockfile 认出来、lines 为空；requirements-dev.txt 是清单、收 hunk 内增删行", () => {
+    const patch = [
+      section("apps/web/pnpm-lock.yaml", "@@ -1 +1 @@\n-a: 1\n+a: 2\n"),
+      section("requirements-dev.txt", "@@ -1 +1,2 @@\n-pytest==7\n+pytest==8\n+ruff==0.5\n"),
+      section("go.sum", "@@ -1 +1 @@\n-x\n+y\n"),
+    ].join("");
+    expect(dependencyChanges(patch)).toEqual([
+      { file: "apps/web/pnpm-lock.yaml", kind: "lockfile", lines: [] },
+      { file: "requirements-dev.txt", kind: "manifest", lines: ["-pytest==7", "+pytest==8", "+ruff==0.5"] },
+      { file: "go.sum", kind: "lockfile", lines: [] },
+    ]);
+  });
+
+  it("dependencyChanges：删除的 lockfile（+++ /dev/null）与 Binary 段的 bun.lockb 都算", () => {
+    const patch = [
+      "diff --git a/yarn.lock b/yarn.lock\ndeleted file mode 100644\nindex 1..0\n--- a/yarn.lock\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n",
+      "diff --git a/bun.lockb b/bun.lockb\nindex 1..2 100644\nBinary files a/bun.lockb and b/bun.lockb differ\n",
+      "diff --git a/sub/package.json b/sub/package.json\ndeleted file mode 100644\n--- a/sub/package.json\n+++ /dev/null\n@@ -1 +0,0 @@\n-{}\n",
+    ].join("");
+    expect(dependencyChanges(patch)).toEqual([
+      { file: "yarn.lock", kind: "lockfile", lines: [] },
+      { file: "bun.lockb", kind: "lockfile", lines: [] },
+      { file: "sub/package.json", kind: "manifest", lines: ["-{}"] },
+    ]);
+  });
+
+  it("dependencyChanges：非依赖文件不算（src/package.json.ts、lockfile.md、空 diff）", () => {
+    const patch = [section("src/package.json.ts", "@@ -1 +1 @@\n-a\n+b\n"), section("docs/lockfile.md", "@@ -1 +1 @@\n-a\n+b\n")].join("");
+    expect(dependencyChanges(patch)).toEqual([]);
+    expect(dependencyChanges("")).toEqual([]);
+  });
+
+  it("dependencyChanges：hunk 内以 --- / +++ 开头的内容行算增删行，段头的不算；跳过 \\ No newline 行", () => {
+    const patch = section("Cargo.toml", "@@ -1,2 +1,2 @@\n--- old\n-serde = \"1\"\n+++ new\n+serde = \"2\"\n\\ No newline at end of file\n");
+    expect(dependencyChanges(patch)).toEqual([{ file: "Cargo.toml", kind: "manifest", lines: ["--- old", '-serde = "1"', "+++ new", '+serde = "2"'] }]);
+  });
+
+  it("dependencyChanges：带引号的路径（空格、八进制中文目录）先解引号再认 basename", () => {
+    const patch = [
+      'diff --git "a/\\346\\226\\207/package.json" "b/\\346\\226\\207/package.json"\n--- "a/\\346\\226\\207/package.json"\n+++ "b/\\346\\226\\207/package.json"\n@@ -1 +1 @@\n-a\n+b\n',
+      "diff --git a/my app/Gemfile.lock b/my app/Gemfile.lock\nindex 1..2 100644\nBinary files a/my app/Gemfile.lock and b/my app/Gemfile.lock differ\n",
+    ].join("");
+    expect(dependencyChanges(patch)).toEqual([
+      { file: "文/package.json", kind: "manifest", lines: ["-a", "+b"] },
+      { file: "my app/Gemfile.lock", kind: "lockfile", lines: [] },
+    ]);
+  });
+
+  it("withDependencyChanges：没有变化时 humanMerge 为 []、报告和结论不变", () => {
+    expect(withDependencyChanges({ verdict: "merge", report: "好" }, [], [])).toEqual({ verdict: "merge", report: "好", humanMerge: [] });
+  });
+
+  it("withDependencyChanges：有变化时追加「依赖变化」一节、lockfile 只列文件名，humanMerge 是去重排序的路径，verdict 不变", () => {
+    const v = withDependencyChanges(
+      { verdict: "merge", report: "报告" },
+      [
+        { file: "pnpm-lock.yaml", kind: "lockfile", lines: [] },
+        { file: "package.json", kind: "manifest", lines: ['-"a": "1"', '+"a": "2"'] },
+      ],
+      [],
+    );
+    expect(v.verdict).toBe("merge");
+    expect(v.humanMerge).toEqual(["package.json", "pnpm-lock.yaml"]);
+    expect(v.report.startsWith("报告\n\n### 依赖变化\n\n")).toBe(true);
+    expect(v.report).toContain("- `pnpm-lock.yaml`（lockfile）");
+    expect(v.report).toContain("- `package.json`");
+    expect(v.report).toContain('-"a": "1"\n+"a": "2"');
+  });
+
+  it("withDependencyChanges：清单增删行每文件最多 50 行，超出写「省略 N 行」", () => {
+    const lines = Array.from({ length: 53 }, (_, i) => `+dep${i}`);
+    const v = withDependencyChanges({ verdict: "human", report: "" }, [{ file: "Pipfile", kind: "manifest", lines }], []);
+    expect(v.report).toContain("+dep49");
+    expect(v.report).not.toContain("+dep50");
+    expect(v.report).toContain("省略 3 行");
+    expect(v.report.startsWith("### 依赖变化")).toBe(true);
+  });
+
+  it("withDependencyChanges：增删行里的密钥值被遮成 ***（包括 - 行里的已知值）", () => {
+    const v = withDependencyChanges({ verdict: "revise", report: "r" }, [{ file: "package.json", kind: "manifest", lines: [`-"token": "${ghp}"`, '+"x": "1"'] }], [ghp]);
+    expect(v.report).not.toContain(ghp);
+    expect(v.report).toContain('-"token": "***"');
+    expect(v.verdict).toBe("revise");
+  });
+
+  it("withDependencyChanges：路径里的反引号和换行被转义，一个文件只占一个列表项", () => {
+    const v = withDependencyChanges({ verdict: "merge", report: "" }, [{ file: "a`b\nc/yarn.lock", kind: "lockfile", lines: [] }], []);
+    expect(v.report).toContain("- `a'b\\nc/yarn.lock`（lockfile）");
+    expect(v.humanMerge).toEqual(["a`b\nc/yarn.lock"]);
   });
 });
