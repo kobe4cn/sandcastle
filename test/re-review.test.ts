@@ -349,6 +349,19 @@ describe("diff 密钥扫描（#717）", () => {
     expect(out.report).not.toContain("***");
   });
 
+  it("withSecretScan：文件名带反引号或换行时密钥扫描节每条命中仍只占一行、不破坏行内代码", () => {
+    const hits = [
+      { file: "src/a`b.ts", line: 2, rule: "github-token", value: ghp },
+      { file: "src/c\nd.ts", line: 3, rule: "aws-access-key", value: aws },
+    ];
+    const out = withSecretScan({ verdict: "merge", report: "" }, hits);
+    const items = out.report.split("\n").filter((l) => l.startsWith("- "));
+    expect(items).toHaveLength(2);
+    // 每条只有包住 文件:行 的一对反引号。 / Each item has only the one backtick pair around file:line.
+    for (const l of items) expect(l.split("`")).toHaveLength(3);
+    expect(out.report.split("\n")).toHaveLength(5);
+  });
+
   it("withSecretScan：验收报告为空串时密钥扫描节直接作为报告", () => {
     const out = withSecretScan({ verdict: "merge", report: "" }, scanDiffSecrets(["+++ b/a.ts", "@@ -0,0 +1 @@", `+x = "${aws}"`].join("\n"), []));
     expect(out.report.startsWith("### 密钥扫描")).toBe(true);

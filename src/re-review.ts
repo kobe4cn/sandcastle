@@ -248,10 +248,18 @@ export function scanDiffSecrets(patch: string, known: readonly Secret[]): DiffSe
  * t() / Messages). Protected file, like withGate: overriding the verdict is a merge decision (ADR 0004).
  */
 export function withSecretScan(v: AcceptVerdict, hits: readonly DiffSecretHit[]): AcceptVerdict {
+  // 路径里的反引号换成单引号、换行转义成 \n / \r，免得破坏行内代码或把一条命中拆成多行。
+  // Backticks in the path become single quotes and newlines are escaped as \n / \r, so the inline code isn't broken
+  // and one hit never spans several lines.
+  const safe = (p: string): string => p.replace(/`/g, "'").replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+  const values = hits.map((h) => h.value);
   const body = hits.length
-    ? `发现 ${hits.length} 处（只写文件和行，不回显命中内容）：\n${hits.map((h) => `- \`${h.file}:${h.line}\` ${h.rule}`).join("\n")}`
+    ? `发现 ${hits.length} 处（只写文件和行，不回显命中内容）：\n${hits.map((h) => `- \`${safe(h.file)}:${h.line}\` ${h.rule}`).join("\n")}`
     : "未发现";
-  const section = `### 密钥扫描\n\n${body}`;
-  const redacted = redactSecrets(v.report, hits.map((h) => h.value));
+  // 整节再过一遍 redactSecrets 兜底：万一解析把命中值带进了路径，也不会写进报告。
+  // The whole section also passes redactSecrets as a backstop: should parsing ever carry a hit value into a path, it
+  // still never reaches the report.
+  const section = redactSecrets(`### 密钥扫描\n\n${body}`, values);
+  const redacted = redactSecrets(v.report, values);
   return { verdict: hits.length ? "revise" : v.verdict, report: redacted ? `${redacted}\n\n${section}` : section };
 }
