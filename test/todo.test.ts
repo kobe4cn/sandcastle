@@ -18,7 +18,7 @@ import type { Forge, ForgeIssue } from "../src/forge.ts";
 import { DEFAULT_LABELS, type Labels, type Project } from "../src/profile.ts";
 import { parseScope } from "../src/scope.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { buildTodo, renderTodo, todo } from "../src/todo.ts";
+import { buildTodo, renderTodo, renderTodoMrkdwn, todo } from "../src/todo.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -208,6 +208,50 @@ describe("renderTodo", () => {
     expect(text).toContain("waited 1d");
     expect(text).toContain("needs triage");
     expect(text).toContain("waited 30 min");
+    setTermLanguage("zh", {});
+  });
+});
+
+describe("renderTodoMrkdwn", () => {
+  it("每项一行：超过 24 小时的整行用 *…* 加粗、没有 ⚠ 标记，没超的不带 *（#700 验收标准 1）", () => {
+    const text = renderTodoMrkdwn([
+      { kind: "stuck", issue: "12", title: "修复登录", url: "https://x/issues/12", waitedMs: 2 * DAY, overdue: true },
+      { kind: "prOpen", issue: "13", title: "实现 X", pr: { id: "901", url: "https://x/issues/901" }, waitedMs: 3 * HOUR, overdue: false },
+    ]);
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0].startsWith("*")).toBe(true);
+    expect(lines[0].endsWith("*")).toBe(true);
+    expect(lines[0]).not.toContain("⚠");
+    expect(lines[0]).toContain("卡住");
+    expect(lines[0]).toContain("#12 修复登录");
+    // 链接只放裸 URL：< > & 会被 notify.ts 转义，Slack 的 <url|文字> 语法写不出来。
+    // Links are bare URLs only: < > & get escaped by notify.ts, so Slack's <url|text> syntax can't be written.
+    expect(lines[0]).toContain("https://x/issues/12");
+    expect(lines[0]).toContain("去掉 sandcastle:stuck");
+    expect(lines[0]).toContain("等了 2 天");
+    expect(lines[1]).not.toContain("*");
+    expect(lines[1]).toContain("等审 PR");
+    expect(lines[1]).toContain("#13 实现 X");
+    expect(lines[1]).toContain("PR #901");
+    expect(lines[1]).toContain("审核并合并 PR");
+    expect(lines[1]).toContain("等了 3 小时");
+  });
+
+  it("空清单返回空串（调用方不发空汇总）", () => {
+    expect(renderTodoMrkdwn([])).toBe("");
+  });
+
+  it("英文文案：加粗行和不加粗行都是英文", () => {
+    setTermLanguage("en", {});
+    const text = renderTodoMrkdwn([
+      { kind: "stuck", issue: "12", title: "Fix login", waitedMs: 25 * HOUR, overdue: true },
+      { kind: "needsTriage", issue: "3", title: "T", waitedMs: 30 * MIN, overdue: false },
+    ]);
+    const lines = text.split("\n");
+    expect(lines[0]).toBe("*stuck · #12 Fix login · read the ticket's comments, decide, then remove sandcastle:stuck and ready-for-human · waited 1d*");
+    expect(lines[1]).toContain("needs triage");
+    expect(lines[1]).toContain("waited 30 min");
     setTermLanguage("zh", {});
   });
 });
