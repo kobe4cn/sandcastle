@@ -254,6 +254,41 @@ describe("diff 密钥扫描（#717）", () => {
     expect(addedLines(patch)).toEqual([{ file: "src/c.ts", line: 1, text: "正常新增" }]);
   });
 
+  it("scanDiffSecrets：hunk 里以 ++ 开头的新增行（diff 里显示成 +++ …）照样算新增行，不当成文件头", () => {
+    // 新增行内容是 `++ <token>`，git diff -U0 输出成 `+++ <token>`。
+    // The added line's content is `++ <token>`; git diff -U0 prints it as `+++ <token>`.
+    const patch = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -0,0 +4,1 @@",
+      `+++ ${ghp}`,
+    ].join("\n");
+    expect(scanDiffSecrets(patch, [])).toEqual([{ file: "src/a.ts", line: 4, rule: "github-token", value: ghp }]);
+  });
+
+  it("scanDiffSecrets：+++ 内容行之后的命中仍归属真实文件，报告里不含任何 token 值", () => {
+    const patch = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -0,0 +4,2 @@",
+      `+++ ${ghp}`,
+      `+const k = "${aws}";`,
+    ].join("\n");
+    const hits = scanDiffSecrets(patch, []);
+    expect(hits).toEqual([
+      { file: "src/a.ts", line: 4, rule: "github-token", value: ghp },
+      { file: "src/a.ts", line: 5, rule: "aws-access-key", value: aws },
+    ]);
+    const out = withSecretScan({ verdict: "merge", report: "验收意见" }, hits);
+    expect(out.verdict).toBe("revise");
+    expect(out.report).not.toContain(ghp);
+    expect(out.report).not.toContain(aws);
+    expect(out.report).toContain("`src/a.ts:4` github-token");
+    expect(out.report).toContain("`src/a.ts:5` aws-access-key");
+  });
+
   it("scanDiffSecrets：已知值命中时规则名就是键名，位置带文件和行", () => {
     const known = [{ key: "GH_TOKEN", value: ["ghhost_", "Xy9".repeat(5)].join("") }];
     const patch = [`+++ b/src/a.ts`, "@@ -0,0 +3 @@", `+export const t = "${known[0].value}";`].join("\n");

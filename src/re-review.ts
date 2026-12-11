@@ -140,14 +140,19 @@ export function withGate(v: AcceptVerdict, gate: { exitCode: number; output: str
 export type AddedLine = { file: string; line: number; text: string };
 
 /**
- * 解析 `git diff -U0` 输出、取出所有新增行（#717，纯函数）：文件取自 `+++ b/<path>`——遇到 `+++ /dev/null`
- * （文件被删，只有删除行）整个文件跳过；新文件行号从 `@@ -a,b +c,d @@` 头的 `c` 起、每收一条 `+` 行加一；
- * 只收 `+` 开头又不是 `+++` 的行（`-U0` 没有上下文行，但解析对它也宽容）。`Binary files … differ` 的段没有
- * `+++` 头，自然一段都跳过。`diff --git` 头重置当前文件，防止上一段的残留误挂到下一段。
- * Parses `git diff -U0` output into every added line (#717, pure): the file comes from `+++ b/<path>` — a
- * `+++ /dev/null` (a deleted file, removals only) skips the whole file; the new-file line number starts at the `c`
- * of the `@@ -a,b +c,d @@` header, advancing by one per collected `+` line; only lines starting with `+` but not
- * `+++` are collected (`-U0` has no context lines, which the parse tolerates anyway). A `Binary files … differ`
+ * 解析 `git diff -U0` 输出、取出所有新增行（#717，纯函数）。按状态解析：`diff --git` 头（以及补丁开头）进
+ * 「段头」状态，只有在段头状态下 `+++ ` / `--- ` 才当文件头——文件取自 `+++ b/<path>`，遇到 `+++ /dev/null`
+ * （文件被删，只有删除行）整个文件跳过；`@@ -a,b +c,d @@` 头进「hunk」状态，新文件行号从 `c` 起、每收一条
+ * `+` 行加一。hunk 状态里所有 `+` 开头的行都是新增行，包括内容以 `++ ` 开头、在 diff 里显示成 `+++ …` 的
+ * 行——不能当成文件头，否则扫描被绕过、密钥还会被当成文件名写进报告（fail-closed）。`Binary files … differ`
+ * 的段没有 `+++` 头，自然一段都跳过。`diff --git` 头重置当前文件，防止上一段的残留误挂到下一段。
+ * Parses `git diff -U0` output into every added line (#717, pure), as a state machine: a `diff --git` header (and
+ * the start of the patch) enters the "section header" state, and only there are `+++ ` / `--- ` read as file
+ * headers — the file comes from `+++ b/<path>`, and a `+++ /dev/null` (a deleted file, removals only) skips the
+ * whole file; an `@@ -a,b +c,d @@` header enters the "hunk" state, the new-file line number starting at `c` and
+ * advancing by one per collected `+` line. Inside a hunk every line starting with `+` is an added line, including
+ * one whose content starts with `++ ` and so shows as `+++ …` in the diff — taking it for a file header would
+ * bypass the scan and even write the secret into the report as a file name (fail-closed). A `Binary files … differ`
  * section has no `+++` header and is skipped whole. The `diff --git` header resets the current file so leftovers
  * from one section can't attach themselves to the next.
  */
@@ -155,25 +160,27 @@ export function addedLines(patch: string): AddedLine[] {
   const out: AddedLine[] = [];
   let file = "";
   let line = 0;
+  let inHunk = false;
   for (const raw of patch.split("\n")) {
     if (raw.startsWith("diff --git ")) {
       file = "";
-      continue;
-    }
-    if (raw.startsWith("+++ ")) {
-      const path = raw.slice(4);
-      // /dev/null 是删除文件：没有新增行，清空当前文件、整个文件跳过（连 --- 头都不看）。 / /dev/null is a
-      // deletion: no added lines; the current file is cleared and the whole file skipped (the --- header isn't looked at).
-      if (path === "/dev/null") {
-        file = "";
-        continue;
-      }
-      file = path.startsWith("b/") ? path.slice(2) : path;
+      inHunk = false;
       continue;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
     if (hunk) {
       line = Number(hunk[1]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) {
+      // 段头状态：只有这里才认 +++ 文件头。 / Section-header state: the only place a +++ file header is recognised.
+      if (raw.startsWith("+++ ")) {
+        const path = raw.slice(4);
+        // /dev/null 是删除文件：没有新增行，清空当前文件、整个文件跳过（连 --- 头都不看）。 / /dev/null is a
+        // deletion: no added lines; the current file is cleared and the whole file skipped (the --- header isn't looked at).
+        file = path === "/dev/null" ? "" : path.startsWith("b/") ? path.slice(2) : path;
+      }
       continue;
     }
     if (file === "" || !raw.startsWith("+")) continue;
