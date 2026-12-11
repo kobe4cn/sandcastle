@@ -33,6 +33,7 @@ const RUNTIME_ARGS = {
   prep: ["TASK_ID", "REPREP_MARK", "BASE"],
   rebase: ["TASK_ID", "BRANCH", "BASE", "SITUATION"],
   "re-review": ["TASK_ID", "BRANCH", "KIND", "DIFF_CMD", "TICKET_CONTEXT"],
+  accept: ["PR_ID", "BRANCH", "BASE", "ACCEPT_CONTEXT"],
 };
 
 describe("parseProjectDoc", () => {
@@ -64,21 +65,24 @@ describe("parseProjectDoc", () => {
 });
 
 describe("可选节「安全与部署」的渲染（#630、#633）", () => {
-  it("有中文节或英文节时，prep 和 implement 含 ## 安全与部署 标题和正文，prep 的位置在领域与文档之后", () => {
+  it("有中文节或英文节时，prep、implement 和 accept 含 ## 安全与部署 标题和正文，prep 的位置在领域与文档之后", () => {
     const zh = render(minimal("## 安全与部署\n外部输入一律先校验再用。"));
     expect(zh.prep).toContain("## 安全与部署\n\n外部输入一律先校验再用。");
     expect(zh.prep.indexOf("## 安全与部署")).toBeGreaterThan(zh.prep.indexOf("## 领域与文档"));
     expect(zh.implement).toContain("## 安全与部署\n\n外部输入一律先校验再用。");
+    expect(zh.accept).toContain("## 安全与部署\n\n外部输入一律先校验再用。");
     // 英文项目用英文标题，渲染出的提示词标题仍固定中文 / English projects write the English title; the rendered heading stays Chinese
     const en = render(minimal("## Security & deployment\nValidate untrusted input first."));
     expect(en.prep).toContain("## 安全与部署\n\nValidate untrusted input first.");
     expect(en.implement).toContain("## 安全与部署\n\nValidate untrusted input first.");
+    expect(en.accept).toContain("## 安全与部署\n\nValidate untrusted input first.");
   });
 
-  it("没有这一节时 prep 和 implement 不出现该标题、不报错", () => {
+  it("没有这一节时 prep、implement 和 accept 不出现该标题、不报错", () => {
     const out = render(minimal());
     expect(out.prep).not.toContain("## 安全与部署");
     expect(out.implement).not.toContain("## 安全与部署");
+    expect(out.accept).not.toContain("## 安全与部署");
   });
 
   it("prep 把这一节的约定带给子代理，涉及不可信输入的票把要挡的输入类别写进验收标准；prep-ticket skill 两份副本写明读取这一节", () => {
@@ -166,8 +170,9 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     }
   });
 
-  it("只有 review 有 !`…` 命令块（两条 git）", () => {
+  it("只有 review 和 accept 有 !`…` 命令块（各两条 git）", () => {
     expect(out.review.match(/!`/g)).toHaveLength(2);
+    expect(out.accept.match(/!`/g)).toHaveLength(2);
     for (const name of ["implement", "prep", "rebase", "re-review"] as const) expect(out[name], name).not.toContain("!`");
   });
 
@@ -196,6 +201,23 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.implement).toContain("多行命令或多行内容");
     expect(out.implement).toContain("行内代码（单个反引号）只用于不换行的短片段");
     expect(out.review).toContain("行内代码里没有换行");
+  });
+
+  it("accept 是只读验收提示词（#705）：只读约束、依据、结论与报告标签", () => {
+    // 工作目录是临时合并结果、不许改不许提交、没有平台 token / The working tree is a temporary merge result; no edits, no commits, no platform token
+    expect(out.accept).toContain("临时");
+    expect(out.accept).toContain("不许改文件");
+    expect(out.accept).toContain("不许提交");
+    expect(out.accept).toContain("不许调平台命令");
+    // 依据：编码规范进了 accept；材料读不到时核对不了、不能是 merge / Bases: the coding standards reach accept; unreadable material can't be a merge
+    expect(out.accept).toContain("cmpName");
+    expect(out.accept).toContain("读取失败");
+    expect(out.accept).toContain("从 diff 推出");
+    // 三种结论和报告标签 / The three verdicts and the report tag
+    expect(out.accept).toContain("<accept-verdict>merge</accept-verdict>");
+    expect(out.accept).toContain("<accept-verdict>revise</accept-verdict>");
+    expect(out.accept).toContain("<accept-verdict>human</accept-verdict>");
+    expect(out.accept).toContain("<accept-report>");
   });
 
   it("改动新引入 fail-open 一律打回，指引写「本票不处理」也不放过（#129）", () => {

@@ -3,7 +3,7 @@
 // 复审会话提交了改动或取不到 HEAD 时按不通过（#72）。 / A re-review session that committed, or an unreadable HEAD, fails (#72).
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads } from "../src/re-review.ts";
+import { acceptVerdict, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads } from "../src/re-review.ts";
 
 const zh = messages("zh");
 const en = messages("en");
@@ -91,5 +91,34 @@ describe("re-review", () => {
     expect(m.reReviewCommitted("aaa111", "bbb222")).toContain("aaa111");
     expect(m.reReviewCommitted("aaa111", "bbb222")).toContain("bbb222");
     expect(m.reReviewCommitted("aaa111", "")).toContain(unknown);
+  });
+});
+
+describe("acceptVerdict（PR 验收，#705）", () => {
+  it.each([
+    ["merge", "merge"],
+    ["revise", "revise"],
+    ["human", "human"],
+  ] as const)("acceptVerdict：%s 原样返回，报告取 accept-report（去首尾空白）", (value, want) => {
+    const out = `看过了\n<accept-verdict>${value}</accept-verdict>\n<accept-report>\n依据一：通过\n</accept-report>`;
+    expect(acceptVerdict(out)).toEqual({ verdict: want, report: "依据一：通过" });
+  });
+
+  it("acceptVerdict：标签内容两侧空白去掉后仍认得", () => {
+    expect(acceptVerdict("<accept-verdict> merge </accept-verdict><accept-report>r</accept-report>")).toEqual({ verdict: "merge", report: "r" });
+  });
+
+  it("acceptVerdict：没输出结论标签当 human（fail-closed，绝不当 merge），报告照取", () => {
+    expect(acceptVerdict("会话中途断了")).toEqual({ verdict: "human", report: "" });
+    // 有报告但没结论：仍当 human。 / A report but no verdict: still human.
+    expect(acceptVerdict("<accept-report>还行</accept-report>")).toEqual({ verdict: "human", report: "还行" });
+  });
+
+  it.each(["Merge", "pr", "merge revise", ""])("acceptVerdict：值认不出（%j）当 human，不抛错", (bad) => {
+    expect(acceptVerdict(`<accept-verdict>${bad}</accept-verdict><accept-report>r</accept-report>`)).toEqual({ verdict: "human", report: "r" });
+  });
+
+  it("acceptVerdict：有结论没报告时报告为空串", () => {
+    expect(acceptVerdict("<accept-verdict>revise</accept-verdict>")).toEqual({ verdict: "revise", report: "" });
   });
 });

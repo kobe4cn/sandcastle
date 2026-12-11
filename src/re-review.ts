@@ -63,3 +63,23 @@ export function reReviewWithHeads(verdict: ReReview, before: string, after: stri
   if (before === "" || after === "" || before !== after) return { pass: false, summary: m.reReviewCommitted(before, after) };
   return verdict;
 }
+
+export type AcceptVerdict = { verdict: "merge" | "revise" | "human"; report: string };
+
+/**
+ * PR 验收会话（ADR 0017、#705）的结论：`<accept-verdict>merge</accept-verdict>` 是合并、`revise` 是打回；其余——
+ * 标签缺失、值认不出——一律当 `human` 留给人（fail-closed，绝不当 merge）。结论以后会被自动合并判定读
+ * （#661 一带），判合并的解析不能落在不受保护的文件里，所以放在这里而不是验收会话的新模块。
+ * 报告取 `<accept-report>`，没有时空串（由控制进程落盘 / 发 review，缺报告怎么补是它的事）。
+ * The PR-acceptance session's verdict (ADR 0017, #705): `<accept-verdict>merge</accept-verdict>` merges and
+ * `revise` sends it back; everything else — a missing tag or an unrecognized value — becomes `human` (fail-closed,
+ * never merge). The verdict will feed the auto-merge decision (around #661), and parsing for merge decisions may not
+ * live in an unprotected file, hence here rather than the acceptance session's new module.
+ * The report comes from `<accept-report>`, empty when absent (the control process writes it out / posts the review;
+ * making up for a missing report is its business).
+ */
+export function acceptVerdict(stdout: string): AcceptVerdict {
+  const raw = tagged(stdout, "accept-verdict");
+  const verdict = raw === "merge" || raw === "revise" ? raw : "human";
+  return { verdict, report: tagged(stdout, "accept-report") ?? "" };
+}
