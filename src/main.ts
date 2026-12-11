@@ -4477,13 +4477,15 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
             return;
           }
           if (verdict === "human") {
-            attempt(() => forge.commentPr(p.id, `${t("PR 验收结论：留给人——验收来源只出报告，合并与否由人判断，原因见下面的验收报告。", "PR acceptance verdict: left for a human — the acceptance source only reports; whether to merge is a human call, and the reason is in the acceptance report below.")}\n\n${body}`));
+            const h = attempt(() => forge.commentPr(p.id, `${t("PR 验收结论：留给人——验收来源只出报告，合并与否由人判断，原因见下面的验收报告。", "PR acceptance verdict: left for a human — the acceptance source only reports; whether to merge is a human call, and the reason is in the acceptance report below.")}\n\n${body}`));
+            if (!h.ok) console.warn(t(`  ⚠ PR #${p.id} 的验收留给人评论没发出去：${h.out}`, `  ⚠ PR #${p.id}: couldn't post the acceptance left-for-a-human comment: ${h.out}`));
             return;
           }
           // revise：先打标签（ensureLabel 已存在时抛错、attempt 忽略），再发 review。
           // revise: the label first (ensureLabel throws when it exists, ignored by attempt), then the review.
           attempt(() => forge.ensureLabel(LABEL.acceptFailed, "b60205", t("PR 验收没通过（打回），重验通过后去掉", "PR acceptance failed (sent back); removed once it passes again")));
-          attempt(() => forge.addLabel(p.id, LABEL.acceptFailed));
+          const l = attempt(() => forge.addLabel(p.id, LABEL.acceptFailed));
+          if (!l.ok) console.warn(t(`  ⚠ PR #${p.id} 打不上 ${LABEL.acceptFailed}：${l.out}`, `  ⚠ PR #${p.id}: couldn't apply ${LABEL.acceptFailed}: ${l.out}`));
           const as = forge.requestChangesAs;
           let token: string | undefined;
           if (agentTokens && as) {
@@ -4498,13 +4500,13 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
               ));
             }
           }
-          const r = token !== undefined && as
-            ? attempt(() => as(p.id, body, token))
-            : attempt(() => forge.commentPr(p.id, body));
-          if (!r.ok) {
+          if (token !== undefined && as) {
+            const r = attempt(() => as(p.id, body, token));
+            if (r.ok) return;
             console.warn(t(`  ⚠ PR #${p.id} 的 Request changes review 没发出去（${r.out}），改发宿主机普通评论`, `  ⚠ PR #${p.id}: couldn't post the Request changes review (${r.out}); posting a plain host comment instead`));
-            attempt(() => forge.commentPr(p.id, body));
           }
+          const c2 = attempt(() => forge.commentPr(p.id, body));
+          if (!c2.ok) console.warn(t(`  ⚠ PR #${p.id} 的验收打回评论没发出去：${c2.out}`, `  ⚠ PR #${p.id}: couldn't post the acceptance send-back comment: ${c2.out}`));
         },
       },
       c,
