@@ -3,6 +3,7 @@
 ## Unreleased
 
 - prep 的 stuck 评论带机器可读标记（#672，通知之五）：`prompts/prep.md` 的结果 3（要人拍板）/ 结果 4（缺意图信息）要求评论第一行固定是 `<!-- sandcastle:needs-human -->`、每个问题单独一行带推荐答案；宿主机发 prep stuck 通知时优先取以该标记开头的评论、去掉标记取正文，没有再退回最后一条（`src/guide.ts` 的 `prepStuckQuestion` 加标记优先，新导出常量 `NEEDS_HUMAN_MARK`；升级前留的无标记评论照旧走退回分支、行为不变）（closes #672）
+- 新增配置 `notify.digestAt`（#699，通知之七第一片）：每日待办汇总的发送时间——本地时间 `HH:MM`（控制进程所在主机的时区）、`false` 关闭、不写默认 `"09:00"`，格式不对启动报错（`src/profile.ts` 新增导出 `resolveDigestAt`，`resolveProject` 接进 `notify`）；本票只加配置和文档，到点发送在下一张子票接入（closes #699）
 
 - 门槛失败留 PR 给人时的「需要你做」段列出具体失败的门槛项（#692，#669 跟进）：从门槛输出认出没过的是哪一步（pnpm 打的最后一行 `$ <命令>`）和失败输出的首行（其后第一行含 FAIL / error / Error 的行），两项各按码点截 200 字；认不出（输出里没有 `$ ` 行，比如不是 pnpm 的项目）时退回原有的一项通用文案，通知逐字不变（`src/leave-action.ts` 的 `gateFailedItems` 纯函数，`src/main.ts` 的 `gateAndCollect` 用完整 stdout 算出 `gate.failed`、门槛失败出口拿它拼失败项）（closes #692）
 

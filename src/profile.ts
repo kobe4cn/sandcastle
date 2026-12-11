@@ -378,9 +378,11 @@ export interface ProjectProfile {
 
   /**
    * 主动通知（webhook，可选）：URL 从 .sandcastle/.env 里 env 指名的变量读（没配时什么都不发），不写进配置文件。
+   * digestAt 是每日待办汇总的发送时间（#699）：本地时间 HH:MM，false 关闭，不写为 "09:00"。
    * Proactive notifications (webhook, optional): the URL comes from the .sandcastle/.env variable named by env (nothing is sent when unset); it never goes into the config file.
+   * digestAt is when the daily to-do digest is sent (#699): local-time HH:MM, false to disable, "09:00" when unset.
    */
-  notify?: { env?: string };
+  notify?: { env?: string; digestAt?: string | false };
 
   /**
    * agent 的 GitHub 凭据（可选，#185 / #188）：宿主机用 GitHub App 的私钥签只限当前仓库的安装 token，
@@ -534,7 +536,8 @@ export type Project = Required<
   browser: { pagePaths: RegExp[] };
   protectedPaths: RegExp[];
   trustedAuthors: string[];
-  notify: { env: string };
+  /** 主动通知解析后带出：env 的变量名、digestAt（每日待办汇总时间，#699；false 关闭，默认 "09:00" 本地时间）。 / Proactive notifications carried over: env's variable name and digestAt (daily digest time, #699; false disables, default "09:00" local time). */
+  notify: { env: string; digestAt: string | false };
   /** agentApp 解析后保持可选（privateKeyPath 已展开 ~）；agentLogin = agentLogin ?? agentApp.botLogin，转小写。 / agentApp stays optional once resolved (~ expanded in privateKeyPath); agentLogin = agentLogin ?? agentApp.botLogin, lowercased. */
   agentApp?: ProjectProfile["agentApp"];
   agentLogin?: string;
@@ -590,6 +593,27 @@ function resolveArtifacts(raw: ProjectProfile["artifacts"]): Project["artifacts"
   if (s3.prefix !== undefined && typeof s3.prefix !== "string") bad(t(`${at}.prefix 要是字符串（桶内前缀，可选）`, `${at}.prefix must be a string (an in-bucket prefix; optional)`));
   if (s3.region !== undefined && typeof s3.region !== "string") bad(t(`${at}.region 要是字符串（桶所在区域，可选）`, `${at}.region must be a string (the bucket's region; optional)`));
   return { s3 };
+}
+
+/**
+ * 校验并解析 notify.digestAt（#699，每日待办汇总的发送时间）：不写为 "09:00"、false 关闭；字符串要匹配 24 小时制
+ * 本地时间的 HH:MM，其他值（true、数字等）都是配置错误。false 和没写要区分开，不能用 || 回落默认值。导出给
+ * 单测和发送侧（下一张子票）复用。
+ * Validates and resolves notify.digestAt (#699, when the daily to-do digest is sent): "09:00" when unset, false to
+ * disable; a string must match 24-hour local-time HH:MM — anything else (true, numbers, …) is a config error. false
+ * and unset are distinct, so no || fallback to the default. Exported for unit tests and the sending side (next sub-ticket).
+ */
+export function resolveDigestAt(raw: string | false | undefined): string | false {
+  if (raw === undefined) return "09:00";
+  if (raw === false) return false;
+  const at = "notify.digestAt";
+  const bad = (message: string): never => {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
+  };
+  if (typeof raw !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
+    bad(t(`${at} 要是 HH:MM（24 小时制的本地时间）或 false`, `${at} must be HH:MM (24-hour local time) or false`));
+  }
+  return raw;
 }
 
 /**
@@ -786,7 +810,7 @@ export function resolveProject(p: ProjectProfile): Project {
     browser: { pagePaths: p.browser?.pagePaths ?? [] },
     protectedPaths: p.protectedPaths ?? [],
     trustedAuthors: p.trustedAuthors ?? [],
-    notify: { env: p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK" },
+    notify: { env: p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK", digestAt: resolveDigestAt(p.notify?.digestAt) },
     agentApp: resolveAgentApp(p.agentApp),
     agentLogin: (p.agentLogin ?? p.agentApp?.botLogin)?.toLowerCase(),
     artifacts: resolveArtifacts(p.artifacts),
