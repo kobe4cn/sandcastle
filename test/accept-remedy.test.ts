@@ -1,0 +1,457 @@
+// PR 验收的冲突补救（#745，ADR 0017）：runConflictRemedy 用 test/fixtures.ts 的 nodeRepo() 建真仓库、origin
+// 换成本地 bare（照 test/accept-merge.test.ts 的 setup），fake 沙箱的 exec 在仓库根上跑 sh -c（开沙箱前 checkout
+// 分支、close 时让出，模拟「沙箱 worktree 占着分支、关掉后 branch -f 才能用」），push 用真 git push 并记下参数。
+// 覆盖：成功（origin 前进到 merge 提交、base 是祖先、push 不带 force）、远端 head 变了 stale、解冲突会话不作为 /
+// 抛错 failed 且本地退回原 head、复审不过 failed、受保护路径只挡解冲突新带来的文件（PR 自己改的受保护文件不挡）、
+// push 被拒 failed、分叉 / 同步失败 failed、开沙箱失败不抛异常、干净 merge 不起解冲突会话、remedyCommentBody 的
+// 标记行 / 转义 / 截断，以及英文文案（en 的 Messages + 终端语言切 en）。
+// The conflict remedy for PR acceptance (#745, ADR 0017): runConflictRemedy runs against real repositories from
+// test/fixtures.ts's nodeRepo() with origin swapped to a local bare (after test/accept-merge.test.ts's setup); the
+// fake sandbox's exec runs sh -c at the repository root (checking the branch out before open, releasing it on
+// close, modelling "a sandbox worktree holds the branch; branch -f works only once it's gone"), and push is a real
+// git push with its arguments recorded. Coverage: success (origin advances to the merge commit, base an ancestor,
+// no force in the push), stale on a moved remote head, a no-op / throwing resolution session failing with the local
+// branch back at its original head, a failed re-review, protected paths blocking only files the resolution newly
+// brought (a protected file the PR itself changed isn't blocked), a rejected push, divergence / sync failure, an
+// unthrowing failure when the sandbox can't open, a clean merge starting no resolution session, remedyCommentBody's
+// marker line / escaping / truncation, and the English wording (en Messages + the terminal language switched to en).
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { REMEDY_DIFF_CMD, remedyCommentBody, runConflictRemedy, type RemedyDeps } from "../src/accept-remedy.ts";
+import { ACCEPT_PUBLISH_MAX } from "../src/accept-session.ts";
+import { messages } from "../src/i18n.ts";
+import { parseRemedyMarkers, prAcceptRemedyMarker, type PrAcceptCandidate } from "../src/pr-accept.ts";
+import { setTermLanguage } from "../src/term.ts";
+import { nodeRepo } from "./fixtures.ts";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  dirs.length = 0;
+});
+
+/** 在 root 里跑 git（丢弃输出）。 / Run git inside root (output dropped). */
+const git = (root: string, ...a: string[]): void => {
+  execFileSync("git", ["-C", root, ...a], { stdio: "ignore" });
+};
+
+/** 在 root 里跑 git 拿 stdout（trim 后）。 / Run git inside root capturing stdout (trimmed). */
+const gitOut = (root: string, ...a: string[]): string => execFileSync("git", ["-C", root, ...a], { encoding: "utf8" }).trim();
+
+/** 带仓库内身份的提交（测试环境的 git 可能没配 user）。 / Commit with an in-repo identity (the test env's git may have no user configured). */
+const commit = (root: string, msg: string): void => git(root, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", msg);
+
+/** 宿主机 git 的注入：cwd 在仓库里的 execFileSync，非零退出转 { ok: false }。 / The host-git injection: execFileSync with cwd in the repository; a non-zero exit becomes { ok: false }. */
+const runIn = (root: string) => (cmd: string, args: string[]): { ok: boolean; stdout: string } => {
+  try {
+    return { ok: true, stdout: execFileSync(cmd, args, { cwd: root, encoding: "utf8" }) };
+  } catch {
+    return { ok: false, stdout: "" };
+  }
+};
+
+/** 沙箱 exec 的注入：仓库根上 sh -c，非零退出转 exitCode（stdout 保留）。 / The sandbox-exec injection: sh -c at the repository root; a non-zero exit becomes its exitCode (stdout kept). */
+const shIn = (root: string, cmd: string): { exitCode: number; stdout: string; stderr: string } => {
+  try {
+    return { exitCode: 0, stdout: execFileSync("sh", ["-c", cmd], { cwd: root, encoding: "utf8" }), stderr: "" };
+  } catch (e) {
+    const err = e as { status?: number; stdout?: string; stderr?: string };
+    return { exitCode: err.status ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
+  }
+};
+
+/** origin 里全部 ref 的快照，断言「没推上去」用。 / A snapshot of every ref in origin, for asserting "nothing was pushed". */
+const originRefs = (origin: string): string => execFileSync("git", ["-C", origin, "for-each-ref", "--format=%(refname) %(objectname)"], { encoding: "utf8" }).trim();
+
+/**
+ * 建带本地 bare origin 的仓库（照 accept-merge 的 setup）：main 上有 accept-conflict.txt（"base"）；
+ * feature/clean 只加 accept-clean.txt；feature/conflict 把 accept-conflict.txt 改成 "branch"、main 改成
+ * "main"，modify/modify 冲突。全部推上 origin。
+ * Sets up a repository with a local bare origin (after accept-merge's setup): main carries accept-conflict.txt
+ * ("base"); feature/clean only adds accept-clean.txt; feature/conflict changes accept-conflict.txt to "branch"
+ * while main changes it to "main", a modify/modify conflict. Everything is pushed to origin.
+ */
+const setup = (): { root: string; origin: string; cleanHead: string; conflictHead: string; mainHead: string } => {
+  const root = nodeRepo();
+  const origin = mkdtempSync(join(tmpdir(), "sandpipe-remedy-origin-"));
+  dirs.push(root, origin);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  writeFileSync(join(root, "accept-conflict.txt"), "base\n");
+  git(root, "add", "accept-conflict.txt");
+  commit(root, "main 起点");
+  git(root, "checkout", "-q", "-b", "feature/clean");
+  writeFileSync(join(root, "accept-clean.txt"), "clean\n");
+  git(root, "add", "accept-clean.txt");
+  commit(root, "PR 干净提交");
+  git(root, "checkout", "-q", "main");
+  git(root, "checkout", "-q", "-b", "feature/conflict");
+  writeFileSync(join(root, "accept-conflict.txt"), "branch\n");
+  git(root, "add", "accept-conflict.txt");
+  commit(root, "PR 冲突侧");
+  git(root, "checkout", "-q", "main");
+  writeFileSync(join(root, "accept-conflict.txt"), "main\n");
+  git(root, "add", "accept-conflict.txt");
+  commit(root, "base 前进");
+  git(root, "remote", "set-url", "origin", origin);
+  git(root, "push", "-q", "origin", "main", "feature/clean", "feature/conflict");
+  return {
+    root,
+    origin,
+    cleanHead: gitOut(root, "rev-parse", "feature/clean"),
+    conflictHead: gitOut(root, "rev-parse", "feature/conflict"),
+    mainHead: gitOut(root, "rev-parse", "main"),
+  };
+};
+
+/**
+ * 带受保护文件的仓库：prot-a.txt 两边都改（冲突，解冲突会动它）、prot-b.txt 只有分支改（PR 本来就改的
+ * 受保护文件）。全部推上 origin。
+ * A repository with protected files: prot-a.txt is changed on both sides (a conflict the resolution touches),
+ * while prot-b.txt is changed only by the branch (a protected file the PR itself changed). Everything is pushed to origin.
+ */
+const setupProtected = (): { root: string; origin: string; branchHead: string; mainHead: string } => {
+  const root = nodeRepo();
+  const origin = mkdtempSync(join(tmpdir(), "sandpipe-remedy-origin-"));
+  dirs.push(root, origin);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  writeFileSync(join(root, "prot-a.txt"), "base\n");
+  writeFileSync(join(root, "prot-b.txt"), "b\n");
+  git(root, "add", ".");
+  commit(root, "main 起点");
+  git(root, "checkout", "-q", "-b", "feature/prot");
+  writeFileSync(join(root, "prot-a.txt"), "branch\n");
+  writeFileSync(join(root, "prot-b.txt"), "branch\n");
+  git(root, "add", ".");
+  commit(root, "PR 侧：改 prot-a 和 prot-b");
+  git(root, "checkout", "-q", "main");
+  writeFileSync(join(root, "prot-a.txt"), "main\n");
+  git(root, "add", ".");
+  commit(root, "base 前进");
+  git(root, "remote", "set-url", "origin", origin);
+  git(root, "push", "-q", "origin", "main", "feature/prot");
+  return {
+    root,
+    origin,
+    branchHead: gitOut(root, "rev-parse", "feature/prot"),
+    mainHead: gitOut(root, "rev-parse", "main"),
+  };
+};
+
+/** 从 origin 克隆一份、在 branch 上推一个新提交（模拟 PR 作者在别处又推了）。 / Clones origin and pushes a new commit on branch (as the PR author pushing from elsewhere would). */
+const pushFromClone = (origin: string, branch: string, file: string, content: string): void => {
+  const clone = mkdtempSync(join(tmpdir(), "sandpipe-remedy-clone-"));
+  dirs.push(clone);
+  execFileSync("git", ["clone", "-q", origin, clone]);
+  git(clone, "checkout", "-q", branch);
+  writeFileSync(join(clone, file), content);
+  git(clone, "add", file);
+  commit(clone, "远端又前进");
+  git(clone, "push", "-q", "origin", branch);
+};
+
+/** 一个候选，只覆盖要测的字段（remedyTried 必填，照 accept-session 的 cand()）。 / One candidate, overriding only the fields under test (remedyTried required, after accept-session's cand()). */
+const cand = (branch: string, headSha: string): PrAcceptCandidate => ({ id: "910", branch, headSha, base: "main", body: "PR 正文", closingIssues: ["12"], remedyTried: false });
+
+/**
+ * 补救依赖的假实现：沙箱在仓库根上 checkout 分支再跑 sh -c、close 让出分支（branch -f 回退不再被挡）、
+ * push 是真 git push（参数记进 pushes）、resolveConflicts 写好 accept-conflict.txt 并完成 merge、复审通过、
+ * 受保护路径不挡。over 覆盖个别依赖。
+ * Fake remedy deps: the sandbox checks the branch out at the repository root before running sh -c, close releases
+ * the branch (the branch -f rollback is no longer blocked), push is a real git push (arguments recorded in
+ * pushes), resolveConflicts writes accept-conflict.txt and finishes the merge, the re-review passes, protected
+ * paths never block. over overrides individual deps.
+ */
+const mkDeps = (root: string, branch: string, over: Partial<RemedyDeps> = {}) => {
+  const pushes: string[][] = [];
+  const logs: string[] = [];
+  const warns: string[] = [];
+  const calls = { resolve: 0, reReview: 0 };
+  const protectedSeen: (string[] | undefined)[] = [];
+  const d: RemedyDeps = {
+    run: runIn(root),
+    push: async (br) => {
+      // 普通 push：不带 --force / --force-with-lease，refspec 也没有 + 前缀（验收标准 1 的「不 force」）。
+      // A plain push: no --force / --force-with-lease flag and no + refspec prefix (criterion 1's "no force").
+      const args = ["push", "origin", `${br}:${br}`];
+      pushes.push(args);
+      try {
+        execFileSync("git", ["-C", root, ...args], { stdio: "ignore" });
+        return { ok: true, out: "" };
+      } catch (err) {
+        return { ok: false, out: String(err) };
+      }
+    },
+    remote: "origin",
+    m: messages(),
+    openSandbox: async () => {
+      git(root, "checkout", "-q", branch);
+      return {
+        exec: (cmd: string) => Promise.resolve(shIn(root, cmd)),
+        // 关沙箱 = worktree 没了：让出分支，之后的 branch -f 回退不再被挡。
+        // Closing the sandbox = the worktree is gone: the branch is released and the later branch -f rollback is no longer blocked.
+        close: async () => {
+          git(root, "checkout", "-q", "main");
+        },
+      };
+    },
+    resolveConflicts: async () => {
+      calls.resolve += 1;
+      writeFileSync(join(root, "accept-conflict.txt"), "resolved\n");
+      shIn(root, "git add accept-conflict.txt && git -c user.email=a@b -c user.name=a commit -q --no-edit");
+    },
+    reReview: async () => {
+      calls.reReview += 1;
+      return { pass: true, summary: "" };
+    },
+    protectedCheck: (files) => {
+      protectedSeen.push(files);
+      return undefined;
+    },
+    log: (s) => logs.push(s),
+    warn: (s) => warns.push(s),
+    ...over,
+  };
+  return { d, pushes, logs, warns, calls, protectedSeen };
+};
+
+describe("runConflictRemedy：冲突补救 / runConflictRemedy: the conflict remedy", () => {
+  it("成功：origin 上的分支前进到 merge 提交（父提交分支在前、base 在后）、base 是祖先、push 是普通 push（验收标准 1）", async () => {
+    const s = setup();
+    const { d, pushes, calls } = mkDeps(s.root, "feature/conflict");
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    if (res.kind !== "ok") throw new Error(`expected ok, got ${res.kind}${res.kind === "failed" ? `: ${res.reason}` : ""}`);
+    expect(calls.resolve).toBe(1); // 冲突解过一次 / the conflict was resolved once
+    const mergeSha = gitOut(s.origin, "rev-parse", "feature/conflict");
+    expect(res.headSha).toBe(mergeSha);
+    expect(mergeSha).not.toBe(s.conflictHead);
+    // 父提交顺序：^1 是分支原 head、^2 是 base。 / Parent order: ^1 the branch's original head, ^2 the base.
+    expect(gitOut(s.origin, "rev-parse", `${mergeSha}^1`)).toBe(s.conflictHead);
+    expect(gitOut(s.origin, "rev-parse", `${mergeSha}^2`)).toBe(s.mainHead);
+    git(s.origin, "merge-base", "--is-ancestor", s.mainHead, mergeSha); // base 是祖先（不是会抛） / the base is an ancestor (throws when not)
+    // 普通 push 一次：没有 force 旗子，refspec 没有 + 前缀。 / One plain push: no force flag, no + refspec prefix.
+    expect(pushes).toEqual([["push", "origin", "feature/conflict:feature/conflict"]]);
+    // 成功不回退：本地分支与远端一致。 / No rollback on success: the local branch matches the remote.
+    expect(gitOut(s.root, "rev-parse", "feature/conflict")).toBe(mergeSha);
+  });
+
+  it("干净 merge（与 base 无冲突）：不起解冲突会话、受保护路径照查（交集为空）、复审照跑、push 成功（验收标准 1）", async () => {
+    const s = setup();
+    const { d, pushes, calls, protectedSeen } = mkDeps(s.root, "feature/clean");
+    const res = await runConflictRemedy(d, cand("feature/clean", s.cleanHead), s.mainHead);
+    if (res.kind !== "ok") throw new Error(`expected ok, got ${res.kind}${res.kind === "failed" ? `: ${res.reason}` : ""}`);
+    expect(calls.resolve).toBe(0);
+    expect(calls.reReview).toBe(1);
+    expect(protectedSeen).toEqual([[]]);
+    const mergeSha = gitOut(s.origin, "rev-parse", "feature/clean");
+    expect(res.headSha).toBe(mergeSha);
+    expect(gitOut(s.origin, "rev-parse", `${mergeSha}^1`)).toBe(s.cleanHead);
+    expect(gitOut(s.origin, "rev-parse", `${mergeSha}^2`)).toBe(s.mainHead);
+    expect(pushes.length).toBe(1);
+  });
+
+  it("远端 head 在给定 headSha 之后又推了：stale、origin 不变、不动本地分支（验收标准 1）", async () => {
+    const s = setup();
+    git(s.root, "checkout", "-q", "feature/conflict");
+    writeFileSync(join(s.root, "accept-conflict.txt"), "branch2\n");
+    git(s.root, "add", "accept-conflict.txt");
+    commit(s.root, "再推一版");
+    git(s.root, "push", "-q", "origin", "feature/conflict");
+    git(s.root, "checkout", "-q", "main");
+    const moved = gitOut(s.root, "rev-parse", "feature/conflict");
+    const refsBefore = originRefs(s.origin);
+    const { d, pushes } = mkDeps(s.root, "feature/conflict");
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "stale" });
+    expect(originRefs(s.origin)).toBe(refsBefore);
+    expect(pushes).toEqual([]);
+    expect(gitOut(s.root, "rev-parse", "feature/conflict")).toBe(moved);
+  });
+
+  it("解冲突会话什么都不做：failed（MERGE_HEAD 残留）、本地分支仍在原 head、origin 不变（验收标准 2）", async () => {
+    const s = setup();
+    const refsBefore = originRefs(s.origin);
+    const { d, pushes } = mkDeps(s.root, "feature/conflict", { resolveConflicts: async () => {} });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedyMergeHeadLeft });
+    expect(gitOut(s.root, "rev-parse", "feature/conflict")).toBe(s.conflictHead);
+    expect(originRefs(s.origin)).toBe(refsBefore);
+    expect(pushes).toEqual([]);
+  });
+
+  it("解冲突会话抛错：failed（解不开冲突，带原因）、origin 不变（验收标准 2）", async () => {
+    const s = setup();
+    const { d, pushes } = mkDeps(s.root, "feature/conflict", {
+      resolveConflicts: async () => {
+        throw new Error("会话挂了");
+      },
+    });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedyUnresolved("Error: 会话挂了") });
+    expect(gitOut(s.origin, "rev-parse", "feature/conflict")).toBe(s.conflictHead);
+    expect(pushes).toEqual([]);
+  });
+
+  it("复审不过：failed（带 summary）、origin 不变、merge 提交建了但本地分支退回原 head（验收标准 2）", async () => {
+    const s = setup();
+    const refsBefore = originRefs(s.origin);
+    const { d, pushes } = mkDeps(s.root, "feature/conflict", { reReview: async () => ({ pass: false, summary: "解冲突引入了回退" }) });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedyReReview("解冲突引入了回退") });
+    expect(originRefs(s.origin)).toBe(refsBefore);
+    expect(pushes).toEqual([]);
+    // merge 提交建了（复审跑过）但没过：本地退回原 head，下一次补救不在没过复审的提交上继续。
+    // The merge commit was built (the re-review ran) but didn't pass: the local branch resets to the original head,
+    // so the next remedy doesn't build on an unreviewed commit.
+    expect(gitOut(s.root, "rev-parse", "feature/conflict")).toBe(s.conflictHead);
+  });
+
+  it("受保护路径只挡解冲突新带来的文件：解冲突写的 prot-a 挡、PR 本来就改的 prot-b 不进列表（验收标准 1）", async () => {
+    const s = setupProtected();
+    const seen: (string[] | undefined)[] = [];
+    const { d, pushes } = mkDeps(s.root, "feature/prot", {
+      resolveConflicts: async () => {
+        writeFileSync(join(s.root, "prot-a.txt"), "resolved\n");
+        shIn(s.root, "git add prot-a.txt && git -c user.email=a@b -c user.name=a commit -q --no-edit");
+      },
+      protectedCheck: (files) => {
+        seen.push(files);
+        return files?.includes("prot-a.txt") ? "挡下 prot-a" : undefined;
+      },
+    });
+    const res = await runConflictRemedy(d, cand("feature/prot", s.branchHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: "挡下 prot-a" });
+    // 只传交集：prot-b（PR 自己改的受保护文件）不在里面。 / Only the intersection is passed: prot-b (the
+    // protected file the PR itself changed) isn't in it.
+    expect(seen).toEqual([["prot-a.txt"]]);
+    expect(pushes).toEqual([]);
+    expect(gitOut(s.origin, "rev-parse", "feature/prot")).toBe(s.branchHead);
+    expect(gitOut(s.root, "rev-parse", "feature/prot")).toBe(s.branchHead);
+  });
+
+  it("受保护路径没挡到解冲突的文件：照常 push，PR 自己的受保护文件改动保留（验收标准 1）", async () => {
+    const s = setupProtected();
+    const { d, pushes } = mkDeps(s.root, "feature/prot", {
+      resolveConflicts: async () => {
+        writeFileSync(join(s.root, "prot-a.txt"), "resolved\n");
+        shIn(s.root, "git add prot-a.txt && git -c user.email=a@b -c user.name=a commit -q --no-edit");
+      },
+      protectedCheck: (files) => (files?.includes("prot-b.txt") ? "挡下 prot-b" : undefined),
+    });
+    const res = await runConflictRemedy(d, cand("feature/prot", s.branchHead), s.mainHead);
+    if (res.kind !== "ok") throw new Error(`expected ok, got ${res.kind}${res.kind === "failed" ? `: ${res.reason}` : ""}`);
+    const mergeSha = gitOut(s.origin, "rev-parse", "feature/prot");
+    expect(res.headSha).toBe(mergeSha);
+    expect(gitOut(s.origin, "show", "feature/prot:prot-a.txt")).toBe("resolved");
+    expect(gitOut(s.origin, "show", "feature/prot:prot-b.txt")).toBe("branch");
+    expect(pushes.length).toBe(1);
+  });
+
+  it("push 被拒（fetch 之后远端又前进了）：failed（带输出）、origin 不变、本地退回原 head（验收标准 2）", async () => {
+    const s = setup();
+    const run = runIn(s.root);
+    // fetch 一回来就让远端前进（模拟作者在补救期间又推）：root 的远端跟踪还是旧值，核对过得去，push 撞非快进。
+    // Right after the fetch returns, the remote advances (the author pushing during the remedy): root's
+    // remote-tracking ref still holds the old value, verification passes, and the push hits a non-fast-forward.
+    const racy = (cmd: string, args: string[]): { ok: boolean; stdout: string } => {
+      const r = run(cmd, args);
+      if (cmd === "git" && args.join(" ") === "fetch origin feature/conflict") pushFromClone(s.origin, "feature/conflict", "accept-conflict.txt", "remote2\n");
+      return r;
+    };
+    const { d, pushes } = mkDeps(s.root, "feature/conflict", { run: racy });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res.kind).toBe("failed");
+    if (res.kind === "failed") expect(res.reason.startsWith(messages().remedyPushRejected("").slice(0, 10))).toBe(true);
+    expect(gitOut(s.root, "rev-parse", "feature/conflict")).toBe(s.conflictHead); // 退回原 head / reset to the original head
+    // origin 是克隆推的那个提交，不是补救的 merge 提交。 / origin holds the clone's commit, not the remedy merge.
+    expect(gitOut(s.origin, "show", "-s", "--format=%s", "feature/conflict")).toBe("远端又前进");
+    expect(pushes.length).toBe(1); // 推过一次（被拒），不重试。 / One push attempt (rejected), no retry.
+  });
+
+  it("本地与远端分叉：failed（分叉）、不动本地分支（现场留给人）、不 push（验收标准 2）", async () => {
+    const s = setup();
+    git(s.root, "checkout", "-q", "feature/conflict");
+    writeFileSync(join(s.root, "accept-conflict.txt"), "local-div\n");
+    git(s.root, "add", "accept-conflict.txt");
+    commit(s.root, "本地分叉侧");
+    const localHead = gitOut(s.root, "rev-parse", "feature/conflict");
+    git(s.root, "checkout", "-q", "main");
+    pushFromClone(s.origin, "feature/conflict", "accept-conflict.txt", "remote-div\n");
+    const remoteHead = gitOut(s.origin, "rev-parse", "feature/conflict");
+    const { d, pushes } = mkDeps(s.root, "feature/conflict");
+    const res = await runConflictRemedy(d, cand("feature/conflict", remoteHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedyDiverged("feature/conflict", "origin") });
+    expect(gitOut(s.root, "rev-parse", "feature/conflict")).toBe(localHead);
+    expect(pushes).toEqual([]);
+  });
+
+  it("同步失败（worktree prune 跑不下来）：failed（同步失败）、不 push（验收标准 2）", async () => {
+    const s = setup();
+    const run = runIn(s.root);
+    const { d, pushes } = mkDeps(s.root, "feature/conflict", {
+      run: (cmd, args) => (cmd === "git" && args[0] === "worktree" ? { ok: false, stdout: "" } : run(cmd, args)),
+    });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedySyncFailed("git worktree prune") });
+    expect(pushes).toEqual([]);
+  });
+
+  it("开沙箱就失败：failed（意外失败），不抛异常（验收标准 2）", async () => {
+    const s = setup();
+    const { d, pushes } = mkDeps(s.root, "feature/conflict", {
+      openSandbox: async () => {
+        throw new Error("podman 挂了");
+      },
+    });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedyUnexpected("Error: podman 挂了") });
+    expect(pushes).toEqual([]);
+  });
+
+  it("英文文案：failed 的 reason 随 en 的 Messages（验收标准 2）", async () => {
+    setTermLanguage("en", {});
+    const s = setup();
+    const { d } = mkDeps(s.root, "feature/conflict", { m: messages("en"), resolveConflicts: async () => {} });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages("en").remedyMergeHeadLeft });
+  });
+});
+
+describe("remedyCommentBody：补救评论正文 / remedyCommentBody: the remedy comment body", () => {
+  afterEach(() => setTermLanguage("zh", {}));
+
+  it("第一行是补救标记、原因里的 `<!--` 转义、正文能被 parseRemedyMarkers 读回（验收标准 3）", () => {
+    const body = remedyCommentBody(messages(), "abc123", "失败原因，里面有 <!-- sandcastle:pr-accept@sha --> 标记");
+    expect(body.split("\n")[0]).toBe(prAcceptRemedyMarker("abc123"));
+    // 首行以外的正文不许再有裸的 `<!--`（首行的标记本身必须是裸的，否则 parseRemedyMarkers 读不回）。
+    // No raw `<!--` may remain in the body past the first line (the marker on it must stay raw, or parseRemedyMarkers can't read it back).
+    expect(body.split("\n").slice(1).join("\n")).not.toContain("<!--");
+    expect(body).toContain("&lt;!-- sandcastle:pr-accept@sha -->");
+    expect(parseRemedyMarkers([body])).toEqual(["abc123"]);
+  });
+
+  it("超长截断（先转义再截断，总长留出平台上限的余量）、标记行不被截掉；不超长不截（验收标准 3）", () => {
+    const long = remedyCommentBody(messages(), "abc", `<!-- ${"长".repeat(ACCEPT_PUBLISH_MAX)} -->`);
+    expect(long).toContain("已截断");
+    expect(long.length).toBeLessThan(65536);
+    expect(long.split("\n")[0]).toBe(prAcceptRemedyMarker("abc"));
+    expect(remedyCommentBody(messages(), "abc", "短原因")).not.toContain("已截断");
+  });
+
+  it("英文文案：说明与截断注记随 en 的 Messages / 终端语言（验收标准 3）", () => {
+    setTermLanguage("en", {});
+    const body = remedyCommentBody(messages("en"), "sha9", "boom <!-- x");
+    expect(body.split("\n")[0]).toBe(prAcceptRemedyMarker("sha9"));
+    expect(body).toContain("This PR conflicts with the latest base");
+    expect(body).toContain("&lt;!-- x");
+    const truncated = remedyCommentBody(messages("en"), "sha9", "z".repeat(ACCEPT_PUBLISH_MAX + 5));
+    expect(truncated).toContain("truncated");
+    expect(truncated).not.toContain("已截断");
+  });
+
+  it("REMEDY_DIFF_CMD 是给下一张子票复审用的 remerge-diff 命令", () => {
+    expect(REMEDY_DIFF_CMD).toBe("git show --remerge-diff HEAD");
+  });
+});

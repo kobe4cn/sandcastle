@@ -240,6 +240,19 @@ const zh = {
   rebaseTypecheckFailed: (out: string) => `rebase 后 typecheck 失败：\n\n\`\`\`\n${out}\n\`\`\``,
   rebaseGateFailed: (out: string) => `rebase 后门槛失败：\n\n\`\`\`\n${out}\n\`\`\``,
   rebaseMergeFailed: (out: string) => `rebase 并通过门槛后仍合并失败：${out}`,
+
+  // —— PR 验收冲突补救（#745，ADR 0017）的原因与评论 —— / Reasons and the comment for the PR-acceptance conflict remedy (#745, ADR 0017)
+  remedyDiverged: (branch: string, remote: string) =>
+    `本地分支 ${branch} 和 ${remote}/${branch} 分叉了（上一次补救的回退没成？），请人处理后再跑。`,
+  remedySyncFailed: (detail: string) => `补救前同步本地分支失败：${detail}`,
+  remedyUnresolved: (detail: string) => `解冲突的会话没能完成合并：${detail}`,
+  remedyMergeHeadLeft: "合并结束后 MERGE_HEAD 仍在（或查不到已清掉），合并没有干净完成。",
+  remedyNotAncestor: (base: string) => `合并后 base（${base}）不是分支头的祖先，合并结果不对。`,
+  remedyReReview: (summary: string) => `补救合并后的复审没通过：${summary}`,
+  remedyPushRejected: (out: string) => `推送补救的合并结果被拒：${out}`,
+  remedyUnexpected: (detail: string) => `补救流程意外失败：${detail}`,
+  remedyComment: (reason: string) =>
+    `这个 PR 和最新的 base 冲突，自动把 base 合进分支的补救没成：\n\n${reason}\n\n请把 base 合进分支、解决冲突后用普通 push 推上来（不要 force）；推上来后 Sandcastle 会重新验收这个 PR。`,
   integrityName: "一致性检查",
   integrityBroken: "一致性检查没通过",
 
@@ -619,6 +632,18 @@ const en: Messages = {
   rebaseTypecheckFailed: (out) => `Typecheck failed after the rebase:\n\n\`\`\`\n${out}\n\`\`\``,
   rebaseGateFailed: (out) => `The gate failed after the rebase:\n\n\`\`\`\n${out}\n\`\`\``,
   rebaseMergeFailed: (out) => `Merge still failed after rebasing and passing the gate: ${out}`,
+
+  remedyDiverged: (branch, remote) =>
+    `The local branch ${branch} has diverged from ${remote}/${branch} (did a previous remedy's rollback not land?); have someone sort it out and rerun.`,
+  remedySyncFailed: (detail) => `Syncing the local branch before the remedy failed: ${detail}`,
+  remedyUnresolved: (detail) => `The conflict-resolving session couldn't finish the merge: ${detail}`,
+  remedyMergeHeadLeft: "MERGE_HEAD is still there after the merge (or its removal can't be confirmed); the merge didn't finish cleanly.",
+  remedyNotAncestor: (base) => `After the merge, the base (${base}) isn't an ancestor of the branch head; the merge result is wrong.`,
+  remedyReReview: (summary) => `The re-review after the remedy merge didn't pass: ${summary}`,
+  remedyPushRejected: (out) => `Pushing the remedy merge was rejected: ${out}`,
+  remedyUnexpected: (detail) => `The remedy flow failed unexpectedly: ${detail}`,
+  remedyComment: (reason) =>
+    `This PR conflicts with the latest base, and the automatic remedy (merging base into the branch) failed:\n\n${reason}\n\nPlease merge base into the branch, resolve the conflicts, and push normally (no force); once pushed, Sandcastle will accept this PR again.`,
   integrityName: "the integrity check",
   integrityBroken: "the integrity check failed",
 

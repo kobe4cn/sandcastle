@@ -1,0 +1,246 @@
+// PR 验收（#663 系列，ADR 0017）的冲突补救：验收的临时合并在最新 base 上合不出干净结果（tempMerge 报
+// conflict）时，把 base 普通合并进 PR 分支、再普通 push 的流程——不 rebase、不 force（ADR 0017「验收对象」：
+// 远端分支的历史只前进、不重写）。merge、解冲突的 agent 会话、复审、受保护路径检查全部在注入的沙箱依赖里跑，
+// 本模块只编排。开头照 tempMerge 先 fetch 并核对远端 head 仍是挑选时的 headSha（不是它、或 fetch / 解析不出，
+// 都 stale：验的必须是看到的会，fail-closed）；再按分支名把本地分支同步到远端（没有就建、落后就快进、领先
+// 保留——上次补救在 push 前失败留下的合并提交还能接着用，分叉判失败交给人）。沙箱里 merge --no-edit <baseSha>，
+// 退出码非 0 才调注入的 resolveConflicts()（agent 会话解决并完成合并）；随后本地检查（MERGE_HEAD 已清、
+// baseSha 是 HEAD 的祖先，查不到都按不过，fail-closed）；受保护路径只看两个父提交各自到合并结果的 diff 的交集
+// ——PR 本来就改的受保护文件（对 base 一侧变了、对 PR head 一侧没变）不进交集、不挡，只挡解冲突新带来的文件
+// （#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
+// #663 decided 第 3 条）。任一步失败返回 failed（reason 走 i18n）、不抛异常；merge 提交已建而后续失败时，
+// best-effort 把本地分支退回原 head——远端从没收到它，退回只是别让下一次补救在没过复审的 merge 提交上继续。
+// 本票只做库函数，不接进 main.ts（接线在下一张子票）。
+// The conflict remedy for PR acceptance (the #663 series, ADR 0017): when the acceptance's temp merge can't
+// produce a clean result on the latest base (tempMerge reports a conflict), this flow merges base into the PR
+// branch with a plain merge and pushes plainly — no rebase, no force (ADR 0017 "acceptance target": the remote
+// branch's history only moves forward, never rewritten). The merge, the conflict-resolving agent session, the
+// re-review and the protected-path check all run inside injected sandbox dependencies; this module only
+// orchestrates. It starts as tempMerge does, fetching and verifying the remote head is still the picked headSha
+// (anything else, a failed fetch or an unparseable ref, is stale: the session must test what was seen,
+// fail-closed); then it syncs the local branch to the remote by name (create when missing, fast-forward when
+// behind, keep when ahead — a merge commit left by a remedy that failed before pushing is still usable, while
+// divergence fails and goes to a human). In the sandbox: merge --no-edit <baseSha>, calling the injected
+// resolveConflicts() only on a non-zero exit (an agent session resolves and finishes the merge); then the local
+// checks (MERGE_HEAD gone, baseSha an ancestor of HEAD — an unreadable answer counts as not passing,
+// fail-closed); the protected-path check looks only at the intersection of each parent's diff to the merge
+// result — protected files the PR itself changed (changed against the base side but not against the PR-head
+// side) never enter the intersection and don't block; only files the resolution newly brought in do (#663
+// decision 5); the re-review always runs (conflict resolution is new model output), and only after it passes
+// does the host push plainly (git credentials live on the host, #663 decision 3). Any failed step returns failed
+// (reason via i18n) without throwing; when a merge commit was built but a later step fails, the local branch is
+// best-effort reset to the original head — the remote never got it, and the reset only keeps the next remedy
+// from building on an unreviewed merge commit. This ticket only provides the library function; main.ts isn't
+// wired (the next sub-ticket does).
+
+import { ACCEPT_PUBLISH_MAX } from "./accept-session.ts";
+import type { TempMergeRun } from "./accept-merge.ts";
+import type { Messages } from "./i18n.ts";
+import { prAcceptRemedyMarker, type PrAcceptCandidate } from "./pr-accept.ts";
+import { shellQuote } from "./shell.ts";
+import { t } from "./term.ts";
+
+/**
+ * runConflictRemedy 的结果：ok 带补救后分支的新 head（远端已收到）；stale 是远端 head 对不上挑选时的
+ * headSha（或 fetch / 判断不了，照 tempMerge 的口径「验不了这个 head」）；failed 带给人看的原因（i18n）。
+ * runConflictRemedy's outcome: ok carries the branch's new head after the remedy (the remote has it); stale means
+ * the remote head doesn't match the picked headSha (or the fetch / git couldn't tell, "this head can't be
+ * accepted" as tempMerge puts it); failed carries the human-facing reason (i18n).
+ */
+export type RemedyResult = { kind: "ok"; headSha: string } | { kind: "stale" } | { kind: "failed"; reason: string };
+
+/**
+ * 补救流程的注入：run / push / remote 在宿主机跑 git（fetch、分支同步、读 ref、push——凭据在宿主机，#663
+ * decided 第 3 条）；openSandbox 给一个分支已 checkout 的沙箱（exec 跑命令、close 关掉后本地分支才能被
+ * branch -f 回退）；resolveConflicts 是解冲突的 agent 会话（在沙箱里解决并完成 merge）；reReview 无条件复审
+ * 补救的合并（pass / summary）；protectedCheck 是注入的 protectedBlock（文件列表取不到传 undefined，
+ * fail-closed）；log / warn 收终端输出。
+ * The remedy flow's injections: run / push / remote drive git on the host (fetch, branch sync, reading refs,
+ * push — credentials live on the host, #663 decision 3); openSandbox provides a sandbox with the branch checked
+ * out (exec runs commands; only after close can the local branch be reset with branch -f); resolveConflicts is
+ * the conflict-resolving agent session (resolves and finishes the merge in the sandbox); reReview unconditionally
+ * re-reviews the remedy merge (pass / summary); protectedCheck is an injected protectedBlock (an unreadable file
+ * list passes undefined, fail-closed); log / warn collect terminal output.
+ */
+export type RemedyDeps = {
+  run: TempMergeRun;
+  push: (branch: string) => Promise<{ ok: boolean; out: string }>;
+  remote: string;
+  m: Messages;
+  openSandbox: () => Promise<{ exec: (cmd: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>; close: () => Promise<void> }>;
+  resolveConflicts: () => Promise<void>;
+  reReview: () => Promise<{ pass: boolean; summary: string }>;
+  protectedCheck: (files: string[] | undefined) => string | undefined;
+  log: (s: string) => void;
+  warn: (s: string) => void;
+};
+
+/**
+ * 补救后复审用的 diff 命令（给下一张接线的子票）：remerge-diff 只看合并提交里冲突是怎么解的，不重放两边的
+ * 原有改动。
+ * The diff command for the remedy's re-review (for the next wiring sub-ticket): remerge-diff shows only how the
+ * conflicts were resolved in the merge commit, not both sides' pre-existing changes.
+ */
+export const REMEDY_DIFF_CMD = "git show --remerge-diff HEAD";
+
+/**
+ * 把 base 普通合并进 PR 的分支并 push（ADR 0017：不 rebase、不 force）。流程与失败处理见模块头；merge 提交
+ * 建了而后续失败时，在沙箱关掉之后 best-effort 把本地分支退回 c.headSha（沙箱 worktree 占着分支时 branch -f
+ * 会被挡，所以必须在关掉之后；退不动只警告，远端从没收到那个提交）。
+ * Merges base into the PR's branch plainly and pushes (ADR 0017: no rebase, no force). See the module header for
+ * the flow and failure handling; when a merge commit was built but a later step fails, the local branch is
+ * best-effort reset to c.headSha after the sandbox closes (a sandbox worktree holding the branch would block
+ * branch -f, hence strictly after; a failed reset only warns — the remote never got that commit).
+ */
+export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, baseSha: string): Promise<RemedyResult> {
+  const b = c.branch;
+  const remoteRef = `${deps.remote}/${b}`;
+  // fetch 并核对远端 head：不是挑选时的 headSha（或 fetch / 解析不出）就 stale，照 tempMerge 的口径不猜。
+  // Fetch and verify the remote head: anything but the picked headSha (or a failed fetch / parse) is stale; as tempMerge decides, no guessing.
+  if (!deps.run("git", ["fetch", deps.remote, b]).ok) return { kind: "stale" };
+  const head = deps.run("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${deps.remote}/${b}^{commit}`]);
+  if (!head.ok || head.stdout.trim() !== c.headSha) return { kind: "stale" };
+
+  // 本地分支可能被过期的 worktree 占着（branch -f 会被挡）：先 prune，再照 syncExternalBranch 的口径按分支名同步。
+  // A stale worktree may hold the local branch (blocking branch -f): prune first, then sync by branch name as syncExternalBranch does.
+  if (!deps.run("git", ["worktree", "prune"]).ok) return { kind: "failed", reason: deps.m.remedySyncFailed("git worktree prune") };
+  if (!deps.run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]).ok) {
+    if (!deps.run("git", ["branch", b, remoteRef]).ok) return { kind: "failed", reason: deps.m.remedySyncFailed(`git branch ${b} ${remoteRef}`) };
+  } else if (deps.run("git", ["merge-base", "--is-ancestor", b, remoteRef]).ok) {
+    if (!deps.run("git", ["branch", "-f", b, remoteRef]).ok) return { kind: "failed", reason: deps.m.remedySyncFailed(`git branch -f ${b} ${remoteRef}`) };
+  } else if (!deps.run("git", ["merge-base", "--is-ancestor", remoteRef, b]).ok) {
+    return { kind: "failed", reason: deps.m.remedyDiverged(b, deps.remote) };
+  }
+  // 走到这说明本地要么刚对齐远端、要么领先（上次补救没推上去的合并提交）：后者 merge 直接 Already up to date，
+  // 检查和复审照常往下走。本地落后上面已经快进。
+  // Reaching here means the local branch either just aligned with the remote or is ahead (a previous remedy's
+  // unpushed merge commit): for the latter the merge is an immediate "Already up to date" and the checks and
+  // re-review carry on as usual. A behind local branch was fast-forwarded above.
+
+  let opened: Awaited<ReturnType<RemedyDeps["openSandbox"]>> | undefined;
+  // 只有 merge 开动之后的失败才考虑回退：之前的失败（stale、分叉、同步）不该动本地分支（分叉的现场要留给人）。
+  // Only a failure after the merge started warrants the rollback: earlier ones (stale, divergence, sync) must not
+  // touch the local branch (a divergence's local commits are evidence for a human).
+  let mergeStarted = false;
+  const steps = async (): Promise<RemedyResult> => {
+    const sandbox = await deps.openSandbox();
+    opened = sandbox;
+    deps.log(t(`  ↻ PR #${c.id} 冲突补救：把 ${deps.remote}/${c.base} 合进 ${b}`, `  ↻ PR #${c.id} conflict remedy: merging ${deps.remote}/${c.base} into ${b}`));
+    // -c 显式给身份（沙箱仓库可能没配 user，照 tempMerge 的 commit-tree）；baseSha 过 shellQuote，不裸拼进命令字符串。
+    // -c sets the identity explicitly (a sandbox repo may have no user, as tempMerge's commit-tree does); baseSha
+    // goes through shellQuote, never spliced raw into the command string.
+    const merge = await sandbox.exec(`git -c user.name=sandpipe -c user.email=pr-accept@sandpipe.invalid merge --no-edit ${shellQuote(baseSha)}`).catch(() => undefined);
+    mergeStarted = true;
+    if (merge === undefined) return { kind: "failed", reason: deps.m.remedyUnexpected(t("沙箱里 merge 没跑起来", "the merge didn't run in the sandbox")) };
+    if (merge.exitCode !== 0) {
+      try {
+        await deps.resolveConflicts();
+      } catch (err) {
+        return { kind: "failed", reason: deps.m.remedyUnresolved(String(err)) };
+      }
+    }
+    // MERGE_HEAD 残留：解冲突没完成合并、或干净 merge 后仍在；查不到「已清掉」也按残留（fail-closed）。
+    // A leftover MERGE_HEAD: the resolution never finished the merge, or it's still there after a clean merge; an unconfirmable removal counts as leftover too (fail-closed).
+    const mergeHead = await sandbox.exec('test -f "$(git rev-parse --git-path MERGE_HEAD)"').catch(() => undefined);
+    if (mergeHead === undefined || mergeHead.exitCode === 0) return { kind: "failed", reason: deps.m.remedyMergeHeadLeft };
+    // base 得是 HEAD 的祖先：merge --continue 之后提交形状不对（或查不了）都按不对处理。
+    // The base must be an ancestor of HEAD: a wrong commit shape after merge --continue (or an unreadable answer) is treated as wrong.
+    const ancestor = await sandbox.exec(`git merge-base --is-ancestor ${shellQuote(baseSha)} HEAD`).catch(() => undefined);
+    if (ancestor === undefined || ancestor.exitCode !== 0) return { kind: "failed", reason: deps.m.remedyNotAncestor(baseSha) };
+    // 有合并提交（HEAD^2 解析得出）才查受保护路径；快进 / Already up to date 没有合并提交，跳过。解析命令本身
+    // 跑不了（undefined）不能当成「没有」——fail-open 会漏查，按有合并提交继续（下面 diff 再失败会给 undefined，
+    // protectedCheck 照样 fail-closed）。
+    // The protected-path check runs only when a merge commit exists (HEAD^2 resolves); a fast-forward / "Already
+    // up to date" has none and skips it. The probe itself not running (undefined) can't be taken as "none" — that
+    // would be fail-open; continue as if a merge commit exists (a failing diff below yields undefined and
+    // protectedCheck still fails closed).
+    const second = await sandbox.exec("git rev-parse --verify -q HEAD^2").catch(() => undefined);
+    if (second === undefined || second.exitCode === 0) {
+      // 交集 = 两个父提交各自到合并结果都变了的文件：PR 本来就改的（对 base 变了、对 PR head 没变）和 base 自己
+      // 带来的都不进，只有解冲突实际写出来的文件进。
+      // The intersection = files changed from both parents to the merge result: the PR's own changes (changed
+      // against base, unchanged against the PR head) and the base's own never enter; only what the resolution
+      // actually wrote does.
+      const d1 = await sandbox.exec("git diff --name-only HEAD^1 HEAD").catch(() => undefined);
+      const d2 = await sandbox.exec("git diff --name-only HEAD^2 HEAD").catch(() => undefined);
+      const files = d1 !== undefined && d1.exitCode === 0 && d2 !== undefined && d2.exitCode === 0
+        ? d2.stdout.split("\n").filter(Boolean).filter((f) => d1.stdout.split("\n").includes(f))
+        : undefined; // 取不到 → undefined：注入的 protectedBlock 会按命中挡 / unreadable → undefined: the injected protectedBlock treats it as a hit
+      const block = deps.protectedCheck(files);
+      if (block) return { kind: "failed", reason: block };
+    }
+    // 复审无条件跑：解冲突是新的模型输出（#663 decided 第 5 条）；会话本身抛错也按不过。
+    // The re-review always runs: the resolution is new model output (#663 decision 5); a throwing session counts as not passing.
+    let verdict: { pass: boolean; summary: string };
+    try {
+      verdict = await deps.reReview();
+    } catch (err) {
+      verdict = { pass: false, summary: String(err) };
+    }
+    if (!verdict.pass) return { kind: "failed", reason: deps.m.remedyReReview(verdict.summary) };
+    // 新 head 从宿主机读：沙箱 worktree 和宿主机共享 ref。
+    // The new head is read on the host: the sandbox worktree shares refs with it.
+    const newHead = deps.run("git", ["rev-parse", "--verify", "--end-of-options", `refs/heads/${b}^{commit}`]);
+    if (!newHead.ok) return { kind: "failed", reason: deps.m.remedySyncFailed(`git rev-parse refs/heads/${b}`) };
+    // 普通 push（不 force、不重试：被拒就是 failed，交给调用方发补救评论）。
+    // A plain push (no force, no retry: a rejection is a failed, the caller posts the remedy comment).
+    let pushed: { ok: boolean; out: string };
+    try {
+      pushed = await deps.push(b);
+    } catch (err) {
+      pushed = { ok: false, out: String(err) };
+    }
+    if (!pushed.ok) return { kind: "failed", reason: deps.m.remedyPushRejected(pushed.out) };
+    return { kind: "ok", headSha: newHead.stdout.trim() };
+  };
+
+  let outcome: RemedyResult;
+  try {
+    outcome = await steps();
+  } catch (err) {
+    // 注入依赖的意外失败也不抛出去（票的约定：不抛异常），兜底成 failed。
+    // An unexpected failure of an injected dependency never escapes either (the ticket's contract: no throwing); it bottoms out as failed.
+    outcome = { kind: "failed", reason: deps.m.remedyUnexpected(String(err)) };
+  } finally {
+    if (opened !== undefined) {
+      try {
+        await opened.close();
+      } catch (err) {
+        deps.warn(t(`  ⚠ 冲突补救：关沙箱失败：${String(err)}`, `  ⚠ conflict remedy: closing the sandbox failed: ${String(err)}`));
+      }
+    }
+  }
+  // merge 提交已建而后续失败：把本地分支退回原 head（沙箱已关，branch -f 不再被 worktree 挡），best-effort。
+  // A merge commit was built and a later step failed: reset the local branch to the original head (the sandbox is
+  // closed, so branch -f is no longer blocked by a worktree), best-effort.
+  if (outcome.kind === "failed" && mergeStarted) {
+    const local = deps.run("git", ["rev-parse", "--verify", "--end-of-options", `refs/heads/${b}^{commit}`]);
+    if (!local.ok) {
+      deps.warn(t(`  ⚠ 冲突补救：读不回本地分支 ${b}，跳过回退`, `  ⚠ conflict remedy: local branch ${b} unreadable; skipping the rollback`));
+    } else if (local.stdout.trim() !== c.headSha && !deps.run("git", ["branch", "-f", b, c.headSha]).ok) {
+      deps.warn(t(`  ⚠ 冲突补救：本地分支 ${b} 没能退回 ${c.headSha.slice(0, 8)}`, `  ⚠ conflict remedy: local branch ${b} couldn't be reset to ${c.headSha.slice(0, 8)}`));
+    }
+  }
+  return outcome;
+}
+
+/**
+ * 补救失败后发到 PR 的评论正文（纯函数）：第一行是 #744 的补救标记（parseRemedyMarkers 只认第一行，倒回来
+ * 能把这次失败记成「这个 head 补救过一次」）；接着是请作者自己合并 base、解决冲突的说明和失败原因。原因来自
+ * 看过不可信 PR 代码的会话输出，`<!--` 全部转义成 `&lt;!--`（照 acceptPublishBody 的规则——夹一个认领 / 已验
+ * 标记就会被当成宿主机写的）；超过 ACCEPT_PUBLISH_MAX 字先转义再截断，保证总长有上界。补救没有本地报告文件，
+ * 不能直接调 acceptPublishBody（它会附「本地报告」尾行）。
+ * The comment body posted to the PR after a failed remedy (pure): the first line is #744's remedy marker
+ * (parseRemedyMarkers reads only the first line, so the failure can be counted back as "this head had one remedy
+ * attempt"); then the explanation asking the author to merge base and resolve the conflicts themselves, plus the
+ * failure reason. The reason comes from session output that has seen untrusted PR code, so every `<!--` becomes
+ * `&lt;!--` (after acceptPublishBody's rule — a smuggled claim / accepted marker would count as host-written);
+ * anything over ACCEPT_PUBLISH_MAX chars is escaped first, then truncated, keeping the total length bounded. A
+ * remedy has no local report file, so acceptPublishBody can't be called directly (it appends a "local report" line).
+ */
+export function remedyCommentBody(m: Messages, sha: string, reason: string): string {
+  const body = `${prAcceptRemedyMarker(sha)}\n\n${m.remedyComment(reason.replaceAll("<!--", "&lt;!--"))}`;
+  return body.length > ACCEPT_PUBLISH_MAX
+    ? `${body.slice(0, ACCEPT_PUBLISH_MAX)}\n\n${t("（补救评论超长，已截断）", "(remedy comment over the length limit, truncated)")}`
+    : body;
+}
