@@ -3,7 +3,8 @@
 // 分支、close 时让出，模拟「沙箱 worktree 占着分支、关掉后 branch -f 才能用」），push 用真 git push 并记下参数。
 // 覆盖：成功（origin 前进到 merge 提交、base 是祖先、push 不带 force）、远端 head 变了 stale、解冲突会话不作为 /
 // 抛错 failed 且本地退回原 head、复审不过 failed、受保护路径只挡解冲突新带来的文件（PR 自己改的受保护文件不挡）、
-// push 被拒 failed、分叉 / 同步失败 failed、开沙箱失败不抛异常、干净 merge 不起解冲突会话、remedyCommentBody 的
+// push 被拒 failed、分叉 / 领先 / 同步失败 failed（分叉 / 领先不动本地分支）、拒绝 `-` 开头的分支名（一条 git
+// 都不调、不开沙箱）、开沙箱失败不抛异常、干净 merge 不起解冲突会话、remedyCommentBody 的
 // 标记行 / 转义 / 截断，以及英文文案（en 的 Messages + 终端语言切 en）。
 // The conflict remedy for PR acceptance (#745, ADR 0017): runConflictRemedy runs against real repositories from
 // test/fixtures.ts's nodeRepo() with origin swapped to a local bare (after test/accept-merge.test.ts's setup); the
@@ -12,8 +13,10 @@
 // git push with its arguments recorded. Coverage: success (origin advances to the merge commit, base an ancestor,
 // no force in the push), stale on a moved remote head, a no-op / throwing resolution session failing with the local
 // branch back at its original head, a failed re-review, protected paths blocking only files the resolution newly
-// brought (a protected file the PR itself changed isn't blocked), a rejected push, divergence / sync failure, an
-// unthrowing failure when the sandbox can't open, a clean merge starting no resolution session, remedyCommentBody's
+// brought (a protected file the PR itself changed isn't blocked), a rejected push, divergence / ahead / sync failure
+// (divergence and ahead leave the local branch untouched), refusing a branch name starting with "-" (not one git
+// call, no sandbox opened), an unthrowing failure when the sandbox can't open, a clean merge starting no resolution
+// session, remedyCommentBody's
 // marker line / escaping / truncation, and the English wording (en Messages + the terminal language switched to en).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -417,6 +420,52 @@ describe("runConflictRemedy：冲突补救 / runConflictRemedy: the conflict rem
     expect(pushes).toEqual([]);
   });
 
+  it("本地领先远端：failed（领先）、不动本地分支（现场留给人）、不 push、不开沙箱（验收标准 1）", async () => {
+    const s = setup();
+    // 只在本地提交（远端不动），本地分支就领先 remoteRef 一个提交。
+    // Commit locally only (the remote untouched): the local branch is one commit ahead of remoteRef.
+    git(s.root, "checkout", "-q", "feature/conflict");
+    writeFileSync(join(s.root, "accept-conflict.txt"), "local-ahead\n");
+    git(s.root, "add", "accept-conflict.txt");
+    commit(s.root, "本地领先侧");
+    const localHead = gitOut(s.root, "rev-parse", "feature/conflict");
+    git(s.root, "checkout", "-q", "main");
+    let opened = 0;
+    const { d, pushes } = mkDeps(s.root, "feature/conflict", {
+      openSandbox: async () => {
+        opened += 1;
+        throw new Error("领先时不该开沙箱");
+      },
+    });
+    const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedyAhead("feature/conflict", "origin") });
+    expect(gitOut(s.root, "rev-parse", "feature/conflict")).toBe(localHead);
+    expect(pushes).toEqual([]);
+    expect(opened).toBe(0);
+  });
+
+  it("分支名以 - 开头：failed（拒绝分支名）、不调任何 git 命令、不开沙箱、不 push（验收标准 2）", async () => {
+    const s = setup();
+    const run = runIn(s.root);
+    let runCount = 0;
+    let opened = 0;
+    const { d, pushes } = mkDeps(s.root, "-x", {
+      run: (cmd, args) => {
+        runCount += 1;
+        return run(cmd, args);
+      },
+      openSandbox: async () => {
+        opened += 1;
+        throw new Error("拒绝分支名时不该开沙箱");
+      },
+    });
+    const res = await runConflictRemedy(d, cand("-x", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages().remedyBadBranch("-x") });
+    expect(runCount).toBe(0);
+    expect(opened).toBe(0);
+    expect(pushes).toEqual([]);
+  });
+
   it("同步失败（worktree prune 跑不下来）：failed（同步失败）、不 push（验收标准 2）", async () => {
     const s = setup();
     const run = runIn(s.root);
@@ -446,6 +495,22 @@ describe("runConflictRemedy：冲突补救 / runConflictRemedy: the conflict rem
     const { d } = mkDeps(s.root, "feature/conflict", { m: messages("en"), resolveConflicts: async () => {} });
     const res = await runConflictRemedy(d, cand("feature/conflict", s.conflictHead), s.mainHead);
     expect(res).toEqual({ kind: "failed", reason: messages("en").remedyMergeHeadLeft });
+  });
+
+  it("英文文案：领先与拒绝分支名的 reason 随 en 的 Messages（验收标准 1 / 2）", async () => {
+    setTermLanguage("en", {});
+    const s = setup();
+    git(s.root, "checkout", "-q", "feature/conflict");
+    writeFileSync(join(s.root, "accept-conflict.txt"), "local-ahead\n");
+    git(s.root, "add", "accept-conflict.txt");
+    commit(s.root, "本地领先侧");
+    git(s.root, "checkout", "-q", "main");
+    const ahead = mkDeps(s.root, "feature/conflict", { m: messages("en") });
+    const res = await runConflictRemedy(ahead.d, cand("feature/conflict", s.conflictHead), s.mainHead);
+    expect(res).toEqual({ kind: "failed", reason: messages("en").remedyAhead("feature/conflict", "origin") });
+    const bad = mkDeps(s.root, "-x", { m: messages("en") });
+    const res2 = await runConflictRemedy(bad.d, cand("-x", s.conflictHead), s.mainHead);
+    expect(res2).toEqual({ kind: "failed", reason: messages("en").remedyBadBranch("-x") });
   });
 });
 

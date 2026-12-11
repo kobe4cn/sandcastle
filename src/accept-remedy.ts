@@ -2,12 +2,13 @@
 // conflict）时，把 base 普通合并进 PR 分支、再普通 push 的流程——不 rebase、不 force（ADR 0017「验收对象」：
 // 远端分支的历史只前进、不重写）。merge、解冲突的 agent 会话、复审、受保护路径检查全部在注入的沙箱依赖里跑，
 // 本模块只编排。开头照 tempMerge 先 fetch 并核对远端 head 仍是挑选时的 headSha（不是它、或 fetch / 解析不出，
-// 都 stale：验的必须是看到的会，fail-closed）；再按分支名把本地分支同步到远端（没有就建、落后就快进、领先
-// 保留——上次补救在 push 前失败留下的合并提交还能接着用，分叉判失败交给人）。沙箱里 merge --no-edit <baseSha>，
+// 都 stale：验的必须是看到的会，fail-closed）；分支名以 - 开头直接拒绝（git 子进程会把它当选项，一条 git 都不
+// 调）；再按分支名把本地分支同步到远端（没有就建、落后就快进、领先判失败——有没推上去的提交，复审的
+// remerge-diff 看不到普通提交，带着走等于未经复审就推；分叉也判失败，都留给人）。沙箱里 merge --no-edit <baseSha>，
 // 退出码非 0 才调注入的 resolveConflicts()（agent 会话解决并完成合并）；随后本地检查（MERGE_HEAD 已清、
 // baseSha 是 HEAD 的祖先，查不到都按不过，fail-closed）；受保护路径永远查，只看 c.headSha 到 HEAD 与 baseSha
 // 到 HEAD 两个 diff 的交集——PR 本来就改的受保护文件（与 c.headSha 相同）不进交集、不挡，只挡补救新带来的文件
-// （解冲突、合并后追加的提交、上次补救留下的领先提交都算，#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
+// （解冲突、合并后追加的提交都算，#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
 // #663 decided 第 3 条）。任一步失败返回 failed（reason 走 i18n）、不抛异常；merge 提交已建而后续失败时，
 // best-effort 把本地分支退回原 head——远端从没收到它，退回只是别让下一次补救在没过复审的 merge 提交上继续。
 // 本票只做库函数，不接进 main.ts（接线在下一张子票）。
@@ -18,15 +19,17 @@
 // re-review and the protected-path check all run inside injected sandbox dependencies; this module only
 // orchestrates. It starts as tempMerge does, fetching and verifying the remote head is still the picked headSha
 // (anything else, a failed fetch or an unparseable ref, is stale: the session must test what was seen,
-// fail-closed); then it syncs the local branch to the remote by name (create when missing, fast-forward when
-// behind, keep when ahead — a merge commit left by a remedy that failed before pushing is still usable, while
-// divergence fails and goes to a human). In the sandbox: merge --no-edit <baseSha>, calling the injected
+// fail-closed); a branch name starting with "-" is refused outright (a git subprocess would parse it as an
+// option; not one git call happens); then it syncs the local branch to the remote by name (create when missing,
+// fast-forward when behind; ahead fails — unpushed commits exist, and the re-review's remerge-diff can't see
+// ordinary commits, so carrying them would push unreviewed; divergence fails too — both go to a human). In the
+// sandbox: merge --no-edit <baseSha>, calling the injected
 // resolveConflicts() only on a non-zero exit (an agent session resolves and finishes the merge); then the local
 // checks (MERGE_HEAD gone, baseSha an ancestor of HEAD — an unreadable answer counts as not passing,
 // fail-closed); the protected-path check always runs and looks only at the intersection of the c.headSha→HEAD
 // and baseSha→HEAD diffs — protected files the PR itself changed (identical to c.headSha) never enter the
-// intersection and don't block; only files the remedy newly brought in do (the resolution, commits added after
-// the merge and ahead commits left by an earlier remedy all count, #663 decision 5); the re-review always runs (conflict resolution is new model output), and only after it passes
+// intersection and don't block; only files the remedy newly brought in do (the resolution and commits added
+// after the merge all count, #663 decision 5); the re-review always runs (conflict resolution is new model output), and only after it passes
 // does the host push plainly (git credentials live on the host, #663 decision 3). Any failed step returns failed
 // (reason via i18n) without throwing; when a merge commit was built but a later step fails, the local branch is
 // best-effort reset to the original head — the remote never got it, and the reset only keeps the next remedy
@@ -95,6 +98,12 @@ export const REMEDY_DIFF_CMD = "git show --remerge-diff HEAD";
  */
 export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, baseSha: string): Promise<RemedyResult> {
   const b = c.branch;
+  // 分支名以 - 开头直接拒绝（#750）：后面的 git 子进程会把它当选项解析，一条 git 都不调。只拒 - 开头，不换成
+  // isValidBranchName——它比 git 严，可能误拒合法的 PR 分支。
+  // A branch name starting with "-" is refused outright (#750): the git subprocesses below would parse it as an
+  // option; not one git call happens. Only a leading "-" is refused, not isValidBranchName — it is stricter than git
+  // and could reject legal PR branch names.
+  if (b.startsWith("-")) return { kind: "failed", reason: deps.m.remedyBadBranch(b) };
   const remoteRef = `${deps.remote}/${b}`;
   // fetch 并核对远端 head：不是挑选时的 headSha（或 fetch / 解析不出）就 stale，照 tempMerge 的口径不猜。
   // Fetch and verify the remote head: anything but the picked headSha (or a failed fetch / parse) is stale; as tempMerge decides, no guessing.
@@ -111,17 +120,25 @@ export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, 
     if (!deps.run("git", ["branch", "-f", b, remoteRef]).ok) return { kind: "failed", reason: deps.m.remedySyncFailed(`git branch -f ${b} ${remoteRef}`) };
   } else if (!deps.run("git", ["merge-base", "--is-ancestor", remoteRef, b]).ok) {
     return { kind: "failed", reason: deps.m.remedyDiverged(b, deps.remote) };
+  } else {
+    // remoteRef 是 b 的祖先、而 b 不是 remoteRef 的祖先：本地领先（有没推上去的提交）。带着走的话失败路径回退
+    // 到 c.headSha 会丢掉它们，成功路径又会一起 push 出去——而复审的 remerge-diff 看不到普通提交，等于未经
+    // 复审就推（#750）。在 openSandbox 之前返回：mergeStarted 还是 false，不触发回退，本地分支保持不动。
+    // remoteRef is an ancestor of b while b isn't an ancestor of remoteRef: the local branch is ahead (unpushed
+    // commits). Carrying them means the failure path's rollback to c.headSha would drop them, and the success path
+    // would push them along — yet the re-review's remerge-diff can't see ordinary commits, i.e. pushing unreviewed
+    // (#750). Returned before openSandbox: mergeStarted is still false, no rollback fires, the local branch stays.
+    return { kind: "failed", reason: deps.m.remedyAhead(b, deps.remote) };
   }
-  // 走到这说明本地要么刚对齐远端、要么领先（上次补救没推上去的合并提交）：后者 merge 直接 Already up to date，
-  // 检查和复审照常往下走。本地落后上面已经快进。
-  // Reaching here means the local branch either just aligned with the remote or is ahead (a previous remedy's
-  // unpushed merge commit): for the latter the merge is an immediate "Already up to date" and the checks and
-  // re-review carry on as usual. A behind local branch was fast-forwarded above.
+  // 走到这说明本地刚对齐远端：领先和分叉都已在上面判失败，本地落后上面已经快进。
+  // Reaching here means the local branch has just aligned with the remote: ahead and divergence both failed above,
+  // and a behind local branch was fast-forwarded above.
 
   let opened: Awaited<ReturnType<RemedyDeps["openSandbox"]>> | undefined;
-  // 只有 merge 开动之后的失败才考虑回退：之前的失败（stale、分叉、同步）不该动本地分支（分叉的现场要留给人）。
-  // Only a failure after the merge started warrants the rollback: earlier ones (stale, divergence, sync) must not
-  // touch the local branch (a divergence's local commits are evidence for a human).
+  // 只有 merge 开动之后的失败才考虑回退：之前的失败（stale、同步、分叉、领先）不该动本地分支（分叉 / 领先的
+  // 本地提交是留给人的现场）。
+  // Only a failure after the merge started warrants the rollback: earlier ones (stale, sync, divergence, ahead)
+  // must not touch the local branch (a diverged / ahead branch's local commits are evidence for a human).
   let mergeStarted = false;
   const steps = async (): Promise<RemedyResult> => {
     const sandbox = await deps.openSandbox();
@@ -149,13 +166,13 @@ export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, 
     const ancestor = await sandbox.exec(`git merge-base --is-ancestor ${shellQuote(baseSha)} HEAD`).catch(() => undefined);
     if (ancestor === undefined || ancestor.exitCode !== 0) return { kind: "failed", reason: deps.m.remedyNotAncestor(baseSha) };
     // 受保护路径永远查，交集取两个显式端点：PR head（c.headSha）到 HEAD、baseSha 到 HEAD 都变了的文件，正是
-    // 补救新带来的——不论来自解冲突、合并后追加的普通提交、还是上次补救留下的领先提交。不再看 HEAD^2：
+    // 补救新带来的——不论来自解冲突还是合并后追加的普通提交。不再看 HEAD^2：
     // 解冲突会话完成合并后再追加普通提交时 HEAD 不是合并提交，按 HEAD^2 判断会整段跳过（fail-open）。
     // PR 本来就改的受保护文件与 c.headSha 相同、base 自己带来的与 baseSha 相同，都不进交集；快进 / Already
     // up to date 交集天然为空，不需要跳过分支。
     // The protected-path check always runs, intersecting two explicit endpoints: files changed both from the PR
     // head (c.headSha) to HEAD and from baseSha to HEAD — exactly what the remedy introduced, whether from the
-    // resolution, an ordinary commit added after finishing the merge, or ahead commits left by an earlier remedy.
+    // resolution or an ordinary commit added after finishing the merge.
     // HEAD^2 is no longer consulted: when the resolving session finishes the merge and then adds an ordinary
     // commit, HEAD isn't a merge commit and a HEAD^2 probe would skip the check entirely (fail-open). Protected
     // files the PR itself changed equal c.headSha and the base's own changes equal baseSha, so neither enters the

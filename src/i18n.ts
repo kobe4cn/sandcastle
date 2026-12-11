@@ -244,6 +244,9 @@ const zh = {
   // —— PR 验收冲突补救（#745，ADR 0017）的原因与评论 —— / Reasons and the comment for the PR-acceptance conflict remedy (#745, ADR 0017)
   remedyDiverged: (branch: string, remote: string) =>
     `本地分支 ${branch} 和 ${remote}/${branch} 分叉了（上一次补救的回退没成？），请人处理后再跑。`,
+  remedyAhead: (branch: string, remote: string) =>
+    `本地分支 ${branch} 领先 ${remote}/${branch}（有没推上去的提交），补救不会带着它们走——复审看不到普通提交，等于未经复审就推；请人处理后再试。`,
+  remedyBadBranch: (branch: string) => `分支名以 - 开头（${branch}），拒绝补救。`,
   remedySyncFailed: (detail: string) => `补救前同步本地分支失败：${detail}`,
   remedyUnresolved: (detail: string) => `解冲突的会话没能完成合并：${detail}`,
   remedyMergeHeadLeft: "合并结束后 MERGE_HEAD 仍在（或查不到已清掉），合并没有干净完成。",
@@ -635,6 +638,9 @@ const en: Messages = {
 
   remedyDiverged: (branch, remote) =>
     `The local branch ${branch} has diverged from ${remote}/${branch} (did a previous remedy's rollback not land?); have someone sort it out and rerun.`,
+  remedyAhead: (branch, remote) =>
+    `The local branch ${branch} is ahead of ${remote}/${branch} (unpushed commits); the remedy won't carry them — the re-review can't see ordinary commits, so pushing them would push unreviewed. Have someone sort it out and retry.`,
+  remedyBadBranch: (branch) => `The branch name starts with "-" (${branch}); the remedy is refused.`,
   remedySyncFailed: (detail) => `Syncing the local branch before the remedy failed: ${detail}`,
   remedyUnresolved: (detail) => `The conflict-resolving session couldn't finish the merge: ${detail}`,
   remedyMergeHeadLeft: "MERGE_HEAD is still there after the merge (or its removal can't be confirmed); the merge didn't finish cleanly.",
