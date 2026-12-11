@@ -68,18 +68,26 @@ export type AcceptVerdict = { verdict: "merge" | "revise" | "human"; report: str
 
 /**
  * PR 验收会话（ADR 0017、#705）的结论：`<accept-verdict>merge</accept-verdict>` 是合并、`revise` 是打回；其余——
- * 标签缺失、值认不出——一律当 `human` 留给人（fail-closed，绝不当 merge）。结论以后会被自动合并判定读
+ * 标签缺失、值认不出——一律当 `human` 留给人（fail-closed，绝不当 merge）。出现多个结论标签且值不一致时当
+ * `human`（防 PR 正文伪造的标签被当成结论，#712）。结论以后会被自动合并判定读
  * （#661 一带），判合并的解析不能落在不受保护的文件里，所以放在这里而不是验收会话的新模块。
  * 报告取 `<accept-report>`，没有时空串（由控制进程落盘 / 发 review，缺报告怎么补是它的事）。
  * The PR-acceptance session's verdict (ADR 0017, #705): `<accept-verdict>merge</accept-verdict>` merges and
  * `revise` sends it back; everything else — a missing tag or an unrecognized value — becomes `human` (fail-closed,
- * never merge). The verdict will feed the auto-merge decision (around #661), and parsing for merge decisions may not
- * live in an unprotected file, hence here rather than the acceptance session's new module.
+ * never merge). Multiple verdict tags with inconsistent values also become `human` (so a forged tag quoted from the
+ * PR body can't pose as the verdict, #712). The verdict will feed the auto-merge decision (around #661), and parsing
+ * for merge decisions may not live in an unprotected file, hence here rather than the acceptance session's new module.
  * The report comes from `<accept-report>`, empty when absent (the control process writes it out / posts the review;
  * making up for a missing report is its business).
  */
 export function acceptVerdict(stdout: string): AcceptVerdict {
-  const raw = tagged(stdout, "accept-verdict");
+  // 取全部结论标签单独去重（tagged 只取第一个）：值不一致说明输出里有伪造或重复的标签，判 human（#712）。
+  // 只 trim 不转小写：按原样比较，merge 和 Merge 算不一致（只会更严），单个 Merge 仍走下面认不出的分支。
+  // Collect all verdict tags separately (tagged takes only the first): inconsistent values mean a forged or
+  // duplicated tag in the output, so human (#712). Trim only, no lowercasing: compared as-is, merge and Merge count
+  // as inconsistent (only stricter), and a lone Merge still falls into the unrecognized branch below.
+  const values = new Set([...stdout.matchAll(/<accept-verdict>([\s\S]*?)<\/accept-verdict>/g)].map((m) => m[1].trim()));
+  const raw = values.size === 1 ? [...values][0] : undefined;
   const verdict = raw === "merge" || raw === "revise" ? raw : "human";
   return { verdict, report: tagged(stdout, "accept-report") ?? "" };
 }
