@@ -19,7 +19,7 @@
 // inline Chinese/English pairs (t()).
 
 import { fenced, quoted } from "./review-context.ts";
-import { acceptVerdict, dependencyChanges, scanDiffSecrets, withDependencyChanges, withGate, withSecretScan } from "./re-review.ts";
+import { acceptVerdict, dependencyChanges, scanDiffSecrets, withAudit, withDependencyChanges, withGate, withSecretScan } from "./re-review.ts";
 import type { Secret } from "./report-scan.ts";
 import type { PrAcceptCandidate, PrAcceptVerdict } from "./pr-accept.ts";
 import type { TempMergeInput, TempMergeResult } from "./accept-merge.ts";
@@ -254,8 +254,16 @@ export type RunAcceptDeps = {
    * surviving a session that throws next.
    */
   flakyFiles: (gateOutput: string) => string[];
-  /** 在临时合并结果上起只读验收会话，返回会话 stdout。 / Starts the read-only acceptance session on the temp merge; returns the session's stdout. */
-  runSession: (clean: { branch: string; sha: string }, acceptContext: string) => Promise<string>;
+  /**
+   * 在临时合并结果上起只读验收会话，返回会话 stdout 和可选的 audit 结果（#719）：配置了 `prAcceptance.audit`
+   * 时接线在会话前、同一个验收沙箱里先跑一次 audit 命令，`exitCode` 是退出码（执行本身出错记 -1）、`output` 是
+   * stdout + stderr；没配时 `audit` 为 undefined。
+   * Starts the read-only acceptance session on the temp merge; returns the session's stdout plus the optional audit
+   * result (#719): when `prAcceptance.audit` is configured the wiring runs the audit command first, in the same
+   * acceptance sandbox before the session, with `exitCode` the exit code (-1 for an execution error) and `output`
+   * the stdout + stderr; unset means `audit` is undefined.
+   */
+  runSession: (clean: { branch: string; sha: string }, acceptContext: string) => Promise<{ stdout: string; audit?: { exitCode: number; output: string } }>;
   /** 以宿主机身份读注入内容（PR 正文、关联票、可信作者评论）。 / Reads the injected content as the host identity (PR body, related tickets, trusted-author comments). */
   gatherContext: (c: PrAcceptCandidate) => AcceptContextInput;
   /** 把报告写进路径（先建目录是接线的事）。 / Writes the report to a path (mkdir first is the wiring's job). */
@@ -292,7 +300,10 @@ export type RunAcceptDeps = {
  * 且输出带 GATE_FLAKY 就先取重跑才过的文件（验收来源不开偶发失败票，#720 验收意见 2），重跑后仍失败（非 0）
  * 把结论盖成 revise；会话照起——门槛失败时作者一次拿到门槛摘要和验收意见，会话 stdout 用 acceptVerdict
  * 解析后经 withGate 并进门槛结果、再经 withSecretScan 叠加密钥扫描（命中强制 revise，报告追加「门槛」和
- * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本），先写报告、再记结论、发已验标记，最后把结论发到
+ * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本）；runSession 一并带回的 audit 结果（#719，配置了
+ * `prAcceptance.audit` 时接线在验收沙箱里、会话前跑的漏洞审计）经 withAudit 套在最外层——未通过只在
+ * humanMerge 加 "audit"、不改结论（base 上已有的漏洞也算进去，打回不公平，但不能自动合并），报告末尾追加
+ * 「audit」节（未配置也写一节）。先写报告、再记结论、发已验标记，最后把结论发到
  * PR 上（#722：revise 发 Request changes review、打 `sandcastle:accept-failed`，merge 去掉这个标签，human 评论
  * 写明留给人和原因；接线的事，这里只注入 publish）——recordAccepted 抛错时警告并返回 "record-failed"，让 main 把这个
  * SHA 记进本次运行的失败集合（标记评论是次数的依据，发不出去就不能当验过；publish 失败只警告，结果仍是
@@ -314,7 +325,11 @@ export type RunAcceptDeps = {
  * author gets the gate summary and the acceptance notes at once — and its stdout, parsed by acceptVerdict, goes
  * through withGate to merge in the gate's result, then through withSecretScan to layer the secret scan on top (a
  * hit forces revise; the report gains a "gate" and a "secret scan" section, and both the written report and the
- * recorded verdict use the version with hit values redacted); then the report is
+ * recorded verdict use the version with hit values redacted); the audit result runSession brings back too (#719,
+ * the vulnerability audit the wiring runs in the acceptance sandbox before the session when `prAcceptance.audit`
+ * is configured) goes through withAudit as the outermost layer — a failure only adds "audit" to humanMerge without
+ * altering the verdict (vulnerabilities already on the base count too, so a send-back wouldn't be fair, but it must
+ * not auto-merge), and the report's end gains an "audit" section (written even when unconfigured). Then the report is
  * written, the verdict recorded, the accepted marker posted, and lastly the verdict published to the
  * PR (#722: a revise posts a Request changes review and applies `sandcastle:accept-failed`, a merge removes that
  * label, a human comments why it's left for one; the wiring's job, only injected here as publish) — a throwing
@@ -352,23 +367,35 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     const hits = scanDiffSecrets(patch, known);
     const gate = await deps.runGate(merged);
     const flaky = gate.exitCode === 0 && gate.stdout.includes("GATE_FLAKY") ? deps.flakyFiles(gate.stdout) : undefined;
-    const stdout = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
+    const { stdout, audit } = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
     // 门槛失败时会话也照起了（打回时作者一次拿到门槛摘要和验收意见），这里只把结论盖掉、报告加上门槛节；
     // 密钥扫描叠在门槛之后，两者都只往严里改（#717）。
     // The session started even on a failed gate (on a send-back the author gets the gate summary and the acceptance
     // notes at once); this only overrides the verdict and appends the gate section to the report, with the secret
     // scan layered on top — both only ever stricter (#717).
-    // 依赖变化套在最外层（#718）：withGate / withSecretScan 都新建对象、会丢 humanMerge。清单的 - 行没被密钥扫描扫过，
+    // 密钥扫描命中值和已知凭据值是同一份遮盖清单：依赖变化的 - 行和 audit 输出都没被密钥扫描扫过。
+    // The secret-scan hit values and known credential values form one redaction list: a manifest's - lines and the
+    // audit output were never secret-scanned.
+    const secrets = [...hits.map((h) => h.value), ...known.map((s) => s.value)];
+    // 依赖变化套在其外（#718）：withGate / withSecretScan 都新建对象、会丢 humanMerge。清单的 - 行没被密钥扫描扫过，
     // 所以遮盖同时用命中值和已知凭据值。依赖一节放在报告最前面，`acceptPublishBody` 超长截的是尾部，所以它不会被
     // 截掉（#736）。
-    // Dependency changes wrap outermost (#718): withGate / withSecretScan build fresh objects that drop humanMerge. A
+    // Dependency changes wrap them (#718): withGate / withSecretScan build fresh objects that drop humanMerge. A
     // manifest's - lines were never secret-scanned, so redaction uses both the hit values and the known credential
     // values. The dependency section goes at the very front of the report; `acceptPublishBody` truncates the tail on
     // overflow, so the section always survives (#736).
-    const final = withDependencyChanges(
-      withSecretScan(withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }), hits),
-      dependencyChanges(patch),
-      [...hits.map((h) => h.value), ...known.map((s) => s.value)],
+    // audit 再套最外层（#719）：保住 withDependencyChanges 写好的 humanMerge（audit 未通过只往里加 "audit"、不改
+    // verdict），报告末尾追加 audit 节。
+    // The audit wraps outermost (#719): it keeps the humanMerge withDependencyChanges wrote (a failed audit only adds
+    // "audit" to it, never altering the verdict), appending the audit section at the report's end.
+    const final = withAudit(
+      withDependencyChanges(
+        withSecretScan(withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }), hits),
+        dependencyChanges(patch),
+        secrets,
+      ),
+      audit,
+      secrets,
     );
     const path = acceptReportPath(c.id, c.headSha);
     deps.writeReport(path, final.report);

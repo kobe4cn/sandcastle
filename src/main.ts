@@ -4376,7 +4376,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     }
     return { prBody: c.body, issues, comments };
   };
-  const runSession = async (clean: { branch: string; sha: string }, context: string): Promise<string> => {
+  const runSession = async (clean: { branch: string; sha: string }, context: string): Promise<{ stdout: string; audit?: { exitCode: number; output: string } }> => {
     // baseBranch 也指临时分支：本地分支已存在，它只是建 worktree 的兜底基线。
     // baseBranch points at the temp branch too: the local branch already exists, it's only the fallback base for building the worktree.
     const sandbox = await sandcastle.createSandbox({
@@ -4393,6 +4393,28 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       copyToWorktree,
     });
     try {
+      // audit（#719）：配置了 prAcceptance.audit 时在这个验收沙箱里、agent 会话前跑一次（高危及以上门槛写在命令
+      // 里，如 pnpm audit --audit-level=high）。只能在沙箱里跑：PR 能改 .npmrc / pnpmfile，audit 的输出来自不可信
+      // 的 PR 代码，遮盖和围栏块在 withAudit 里做。exec 本身抛错（沙箱 / 环境问题）catch 成退出码 -1——也写成
+      // 未通过（fail-closed），不像门槛的环境错误那样上抛：门槛输不出结论就没有可验的东西，audit 只是结论之外的
+      // 一个检查。必须放在 try 里：放外面的话 exec 抛错会跳过 finally、沙箱关不掉。
+      // The audit (#719): with prAcceptance.audit configured it runs once in this acceptance sandbox, before the
+      // agent session (the high-or-worse threshold lives in the command, e.g. pnpm audit --audit-level=high). Only
+      // ever in the sandbox: a PR can change .npmrc / a pnpmfile, the audit's output comes from untrusted PR code,
+      // and the redaction and fencing happen in withAudit. An exec that itself throws (a sandbox / environment
+      // problem) is caught as exit code -1 — also written up as failed (fail-closed), not thrown like the gate's
+      // environmental errors: without a gate there is no verdict to accept at all, while the audit is one check
+      // beside the verdict. It must sit inside the try: outside it, a throwing exec would skip the finally and leave
+      // the sandbox unclosed.
+      let audit: { exitCode: number; output: string } | undefined;
+      if (project.prAcceptance.audit) {
+        try {
+          const r = await sandbox.exec(project.prAcceptance.audit);
+          audit = { exitCode: r.exitCode, output: `${r.stdout}${r.stderr}` };
+        } catch (e) {
+          audit = { exitCode: -1, output: e instanceof Error ? e.message : String(e) };
+        }
+      }
       // BRANCH / BASE 都传固定提交（PR 的 headSha / 合并提交的第一父）：worktree 里没有本地 PR 分支，origin/<base>
       // 可能已被别的 fetch 推进，传名字会和实际合并用的 base 对不上——prompts/accept.md 的 git log/diff 才对得上。
       // BRANCH / BASE both carry fixed commits (the PR's headSha / the merge commit's first parent): the worktree has
@@ -4408,7 +4430,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
           promptArgs: { PR_ID: c.id, BRANCH: c.headSha, BASE: `${clean.sha}^1`, ACCEPT_CONTEXT: context },
         }),
       );
-      return run.stdout;
+      return { stdout: run.stdout, audit };
     } finally {
       // 结束后无论成败都清掉 worktree；临时分支由 runAcceptOnce 的 finally（dropTempMerge）删。
       // The worktree goes away regardless of the outcome; the temp branch is dropped by runAcceptOnce's finally (dropTempMerge).
