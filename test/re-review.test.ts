@@ -544,9 +544,17 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
             // A case variant and a trailing CR (a CRLF file) mask too: `.` doesn't match \r, masking must reach the
             // true end of the line.
             "+_AUTHTOKEN=c2FtZV9jYXNlX3Rva2Vu\r",
+            // 带引号的键名（npm 的 ini 解析去掉键两边引号，照认）也遮。 / A quoted key (npm's ini parser strips the
+            // quotes and honours it) masks too.
+            '+"//registry.npmjs.org/:_authToken"=tokC',
           ],
         },
-        { file: ".yarnrc.yml", kind: "manifest", lines: ["+npmAuthToken: gh_aBcDeFgHiJkLmNoPqR", "+  npmAuthIdent: dXNlcjp0b2tlbg=="] },
+        {
+          file: ".yarnrc.yml",
+          kind: "manifest",
+          // 引号键在 YAML 里合法，yarn 照读。 / Quoted keys are valid YAML and yarn reads them.
+          lines: ["+npmAuthToken: gh_aBcDeFgHiJkLmNoPqR", "+  npmAuthIdent: dXNlcjp0b2tlbg==", '+  "npmAuthToken": "tokA"', "+  'npmAuthIdent': tokB"],
+        },
       ],
       [],
     );
@@ -570,6 +578,12 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     expect(v.report).not.toContain("c2FtZV9jYXNlX3Rva2Vu");
     expect(v.report).not.toContain("gh_aBcDeFgHiJkLmNoPqR");
     expect(v.report).not.toContain("dXNlcjp0b2tlbg==");
+    expect(v.report).toContain('+"//registry.npmjs.org/:_authToken"=***');
+    expect(v.report).toContain('+  "npmAuthToken": ***');
+    expect(v.report).toContain("+  'npmAuthIdent': ***");
+    expect(v.report).not.toContain("tokA");
+    expect(v.report).not.toContain("tokB");
+    expect(v.report).not.toContain("tokC");
   });
 
   it("withDependencyChanges：没有变化时 humanMerge 为 []、报告和结论不变", () => {

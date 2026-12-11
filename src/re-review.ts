@@ -505,21 +505,24 @@ const AUTH_CONFIG_NAMES = new Set([".npmrc", ".yarnrc.yml"]);
 /**
  * 把一行 `.npmrc` / `.yarnrc.yml` 里认证键的值换成 `***`（#736，纯函数）：npmrc 的 `key=value` 认 `_auth`、
  * `_authToken`、`_password`（键名可带 `//registry/:` 作用域前缀），yarnrc.yml 的 `key: value` 认 `npmAuthToken`、
- * `npmAuthIdent`（base64 的 `用户名:令牌`）。键名大小写不敏感、值遮到行尾（含 CR——`.` 不匹配 `\r`，CRLF 文件的
+ * `npmAuthIdent`（base64 的 `用户名:令牌`）。键名可带引号（YAML 合法、npm 的 ini 解析会去掉引号，都照认；开引号
+ * 由前导边界吃下，闭引号在分隔符前可选）。键名大小写不敏感、值遮到行尾（含 CR——`.` 不匹配 `\r`，CRLF 文件的
  * 行尾 CR 会挡住 `.`；用 `[\s\S]*` 到行尾）——不猜值的形状，宁可多遮；diff 的 `+` / `-` 前缀和键名保留。密钥
  * 扫描的固定规则不认识 npm token，这里按键名遮，令牌值不是已知凭据也遮得住。
  * Masks the value of the auth keys on a `.npmrc` / `.yarnrc.yml` line with `***` (#736, pure): npmrc's `key=value`
  * covers `_auth`, `_authToken`, `_password` (the key may carry a `//registry/:` scope prefix), yarnrc.yml's
- * `key: value` covers `npmAuthToken` and `npmAuthIdent` (a base64 `username:token`). Key names match
- * case-insensitively and the value is masked to end of line (CR included — `.` doesn't match `\r`, so a CRLF file's
- * trailing CR would stop a `.`; `[\s\S]*` runs to the end) — no guessing at the value's shape, strict over lenient;
- * the diff's `+` / `-` prefix and the key stay. The secret scan's fixed rules don't know npm tokens, so this masks
- * by key name — a token that is no known credential still gets masked.
+ * `key: value` covers `npmAuthToken` and `npmAuthIdent` (a base64 `username:token`). The key may be quoted (valid
+ * YAML, and npm's ini parser strips the quotes — both honour it; the opening quote is taken by the leading boundary,
+ * a closing quote before the separator is optional). Key names match case-insensitively and the value is masked
+ * to end of line (CR included — `.` doesn't match `\r`, so a CRLF file's trailing CR would stop a `.`; `[\s\S]*`
+ * runs to the end) — no guessing at the value's shape, strict over lenient; the diff's `+` / `-` prefix and the key
+ * stay. The secret scan's fixed rules don't know npm tokens, so this masks by key name — a token that is no known
+ * credential still gets masked.
  */
 function maskAuthValues(line: string): string {
   return line
-    .replace(/(^|[^A-Za-z0-9_])(_authToken|_auth|_password)(\s*=\s*)[\s\S]*$/i, "$1$2$3***")
-    .replace(/(^|[^A-Za-z0-9_])(npmAuthToken|npmAuthIdent)(\s*:\s*)[\s\S]*$/i, "$1$2$3***");
+    .replace(/(^|[^A-Za-z0-9_])(_authToken|_auth|_password)(["']?\s*=\s*)[\s\S]*$/i, "$1$2$3***")
+    .replace(/(^|[^A-Za-z0-9_])(npmAuthToken|npmAuthIdent)(["']?\s*:\s*)[\s\S]*$/i, "$1$2$3***");
 }
 
 /**
