@@ -151,7 +151,7 @@ import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
-import { phaseCredentials } from "./sandbox/credentials.ts";
+import { acceptCredentials, phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
@@ -420,10 +420,13 @@ async function runAgent<T extends AgentRun>(
     log: console.log,
   });
   // 每个会话开始前取一次 agent 的 GitHub App 安装 token（#188）：没配 agentApp 时是 undefined，行为不变。
-  // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。
+  // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。accept（#706、ADR 0017）
+  // 连签都不签：验收会话不拿任何平台 token，allowedCredentials 也把 forge 的 token 键从清单里去掉。
   // Fetch the agent's GitHub App installation token before each session (#188): undefined without agentApp, so behavior is unchanged.
-  // A cached token is reused (agent-token.ts renews by expiry), so this usually makes no network request.
-  const ghToken = agentTokens === undefined ? undefined : await agentTokens.get();
+  // A cached token is reused (agent-token.ts renews by expiry), so this usually makes no network request. accept (#706,
+  // ADR 0017) doesn't even mint one: an acceptance session gets no platform token at all — allowedCredentials also
+  // drops the forge's token key from the list.
+  const ghToken = phase === "accept" || agentTokens === undefined ? undefined : await agentTokens.get();
   // 现签的 agent token 也登记成敏感值（#236）：剩余不到 10 分钟时会重签，所以每个会话都登记一次；旧值保留。
   // The freshly minted agent token registers as a secret too (#236): it's re-minted with under 10 minutes left, so every session registers once; old values stay.
   registerSecret(ghToken);
@@ -882,13 +885,28 @@ const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], proje
 /**
  * 本阶段允许的凭据键→现读值（S05d2，#254）：键来自 phaseCredentials，值每次现读 sandcastleEnv()；允许了但当前没有
  * 值的键值是 ""，agentFor 对它只 env -u、不注入。不配清单时返回 undefined，agentFor 不收第 6 个参数，
- * 命令行和 stdin 与原来逐字相同（验收标准 3）。
+ * 命令行和 stdin 与原来逐字相同（验收标准 3）。例外是 accept（#706、ADR 0017）：没配清单也给去掉平台
+ * token 键后的清单，验收会话不拿任何平台 token（见函数内注释）。
  * The phase's allowed credential keys → freshly read values (S05d2, #254): keys come from phaseCredentials, values are
  * freshly read from sandcastleEnv() each time; a key allowed but currently without a value maps to "", which agentFor only
  * env -u's rather than injects. Without a list this returns undefined, agentFor takes no 6th argument, and the command
- * line and stdin stay byte-for-byte as before (acceptance criterion 3).
+ * line and stdin stay byte-for-byte as before (acceptance criterion 3). accept is the exception (#706, ADR 0017): it
+ * gets a list even without one — the platform token key removed — since an acceptance session gets no platform token
+ * at all (see the comment inside).
  */
 function allowedCredentials(phase: Phase): Record<string, string> | undefined {
+  // accept（#706、ADR 0017）是唯一没配清单也给清单的阶段：验收会话不拿任何平台 token——键取全集（没配）
+  // 或 byPhase.accept（配了），再经 acceptCredentials 无条件去掉 forge 的 token 键，agentFor 对它 env -u；
+  // 其余阶段维持「不配清单返回 undefined、agentFor 不收第 6 个参数」的旧路径，命令行逐字不变。
+  // accept (#706, ADR 0017) is the only phase that gets a list even without one configured: an acceptance session
+  // gets no platform token — the keys are the full set (unconfigured) or byPhase.accept (configured), then
+  // acceptCredentials unconditionally drops the forge's token key, which agentFor env -u's; every other phase keeps
+  // the old path (no list → undefined, agentFor takes no 6th argument), leaving the command line byte-for-byte.
+  if (phase === "accept") {
+    const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
+    const keys = project.runPolicy.credentials === undefined ? universe : phaseCredentials(project.runPolicy, universe).byPhase.accept;
+    return acceptCredentials(keys, sandcastleEnv(), project.forge.tokenEnv);
+  }
   if (project.runPolicy.credentials === undefined) return undefined;
   const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
   const keys = phaseCredentials(project.runPolicy, universe).byPhase[phase];

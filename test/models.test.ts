@@ -7,11 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "../src/i18n.ts";
+import { acceptCredentials } from "../src/sandbox/credentials.ts";
 import type { AgentRun, Profile } from "../src/models.ts";
 
 type Models = typeof import("../src/models.ts");
 
-const PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review"] as const;
+const PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept"] as const;
 const startCwd = process.cwd();
 let m: Models;
 let log: ReturnType<typeof vi.spyOn>;
@@ -62,7 +63,7 @@ describe("N1a 按阶段挑档案", () => {
       const { profile } = await m.runWithProfile(phase, "#1", async (p) => (used.push(p.name), done()));
       expect(profile.name).toBe(phase === "review" ? "sonnet" : "opus");
     }
-    expect(used).toEqual(["opus", "opus", "sonnet", "opus", "opus", "opus", "opus"]);
+    expect(used).toEqual(["opus", "opus", "sonnet", "opus", "opus", "opus", "opus", "opus"]);
     const { phases, used: profiles } = m.inspectModels();
     expect(phases.review).toEqual(["sonnet", "opus"]);
     expect(profiles.map((p) => p.name).sort()).toEqual(["opus", "sonnet"]);
@@ -113,6 +114,25 @@ describe("N1a 按阶段挑档案", () => {
     project({ profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") }, phases: phasesAll(["opus"], { "re-review": ["sonnet"] }) });
     m.reloadModels();
     const { profile } = await m.runWithProfile("re-review", "#1", async () => done());
+    expect(profile.name).toBe("sonnet");
+  });
+
+  it("没写 accept：不报错，沿用 review 的档案列表（#706）", async () => {
+    project({
+      profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") },
+      phases: Object.fromEntries(PHASES.filter((p) => p !== "accept").map((p) => [p, p === "review" ? ["sonnet", "opus"] : ["opus"]])),
+    });
+    m.reloadModels();
+    expect(m.inspectModels().phases.accept).toEqual(["sonnet", "opus"]);
+    const { profile } = await m.runWithProfile("accept", "#1", async () => done());
+    expect(profile.name).toBe("sonnet");
+  });
+
+  it("写了 accept：按它选档案", async () => {
+    project({ profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") }, phases: phasesAll(["opus"], { accept: ["sonnet"] }) });
+    m.reloadModels();
+    expect(m.inspectModels().phases.accept).toEqual(["sonnet"]);
+    const { profile } = await m.runWithProfile("accept", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
 });
@@ -962,6 +982,23 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(r.stdin).toBe("k\nhi");
     expect(r.command).toContain(`IFS= read -r __s0; export ${VAR}="$__s0"; `);
     expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u GH_TOKEN SANDCASTLE_PROFILE='opus' `);
+  });
+
+  it("accept 会话不拿平台 token（#706、ADR 0017）：没配清单也走清单路径，GH_TOKEN env -u、.env 残留值不给，安装 token 不签", () => {
+    // main 的接线：没配 runPolicy.credentials 时 allowedCredentials 对 accept 也给清单——acceptCredentials(全集, 现读值, tokenEnv)，
+    // runAgent 对 accept 不签 agentApp 的安装 token（ghToken 恒 undefined），这里按同样的参数组合 agentFor。
+    // main's wiring: without runPolicy.credentials, allowedCredentials still returns a list for accept —
+    // acceptCredentials(universe, fresh, tokenEnv) — and runAgent mints no agentApp installation token for accept
+    // (ghToken always undefined); agentFor is composed here with the same arguments.
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok\nGH_TOKEN=stale-env-token\n`);
+    const p = m.inspectModels().used[0]!;
+    const allowed = acceptCredentials(m.credentialUniverse("GH_TOKEN"), m.sandcastleEnv(), "GH_TOKEN");
+    const r = m.agentFor(p, {}, "accept", undefined, undefined, allowed, ["SANDPIPE_NOTIFY_WEBHOOK"])
+      .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    expect(r.stdin).toBe("tok\nhi");
+    expect(r.command).not.toContain("stale-env-token");
+    expect(r.command).toContain(`IFS= read -r __s0; export CLAUDE_CODE_OAUTH_TOKEN="$__s0"; `);
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='accept' claude `);
   });
 });
 

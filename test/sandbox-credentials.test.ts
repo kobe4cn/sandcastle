@@ -2,7 +2,7 @@
 // 列出的键、没写的阶段拿全集，deny 写了的阶段从本该拿到的键里再去掉列出的键（deny 优先于 allow）、
 // 容器级 env 只留所有阶段都允许的键。
 import { describe, expect, it } from "vitest";
-import { CREDENTIAL_PHASES, phaseCredentials } from "../src/sandbox/credentials.ts";
+import { acceptCredentials, CREDENTIAL_PHASES, phaseCredentials } from "../src/sandbox/credentials.ts";
 import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 
 // 凭据全集按字母序写好，省得每个断言都重排一遍（phaseCredentials 的输出都是排序、去重过的）。
@@ -11,7 +11,7 @@ const ALL = ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"];
 
 describe("CREDENTIAL_PHASES", () => {
   it("是 models.ts 的 PHASES 加 gate（gate 不进 PHASES，免得 models.json 要配 phases.gate）", () => {
-    expect([...CREDENTIAL_PHASES]).toEqual(["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "gate"]);
+    expect([...CREDENTIAL_PHASES]).toEqual(["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept", "gate"]);
   });
 });
 
@@ -32,6 +32,16 @@ describe("phaseCredentials", () => {
       if (phase !== "review") expect(r.byPhase[phase], phase).toEqual(ALL);
     }
     expect(r.containerKeys).toEqual(["GH_TOKEN"]);
+  });
+
+  it("配了 accept：accept 出现在 byPhase 里，只拿列出的键（#706）", () => {
+    const r = phaseCredentials(resolveRunPolicy({ credentials: { allow: { accept: ["GH_TOKEN", "ANTHROPIC_AUTH_TOKEN"] } } }), ALL);
+    expect(r.byPhase.accept).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN"]);
+    for (const phase of CREDENTIAL_PHASES) {
+      if (phase !== "accept") expect(r.byPhase[phase], phase).toEqual(ALL);
+    }
+    // accept 收窄了容器级可留的键：只剩 accept 也允许的键
+    expect(r.containerKeys).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN"]);
   });
 
   it("配 gate 为空数组：gate 一个键都拿不到，容器级可留的键是空", () => {
@@ -93,5 +103,23 @@ describe("phaseCredentials", () => {
     const r = phaseCredentials(resolveRunPolicy({ credentials: { deny: { gate: [] } } }), ALL);
     expect(r.byPhase.gate).toEqual(ALL);
     expect(r.containerKeys).toEqual(ALL);
+  });
+});
+
+describe("acceptCredentials", () => {
+  // accept 阶段的清单无论配没配 runPolicy.credentials 都给（#706、ADR 0017）：键取全集或 byPhase.accept，再去掉 forge 的 token 键。
+  // The accept phase always gets a list, with or without runPolicy.credentials (#706, ADR 0017): the full set or byPhase.accept, minus the forge's token key.
+  it("去掉 tokenEnv、其余键按 fresh 现读组装；没有值的键是空串（agentFor 只 env -u 不注入）", () => {
+    expect(acceptCredentials(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"], { GH_TOKEN: "tok", ANTHROPIC_AUTH_TOKEN: "key" }, "GH_TOKEN"))
+      .toEqual({ ANTHROPIC_AUTH_TOKEN: "key", CLAUDE_CODE_OAUTH_TOKEN: "" });
+  });
+
+  it("配了清单时喂 byPhase.accept：同样去掉 tokenEnv，清单里的其他键都保留", () => {
+    const byPhase = phaseCredentials(resolveRunPolicy({ credentials: { allow: { accept: ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN"] } } }), ALL).byPhase;
+    expect(acceptCredentials(byPhase.accept, { ANTHROPIC_AUTH_TOKEN: "key", GH_TOKEN: "tok" }, "GH_TOKEN")).toEqual({ ANTHROPIC_AUTH_TOKEN: "key" });
+  });
+
+  it("tokenEnv 是 undefined 时不去掉任何键（GitLab 没有 agentApp 时也照常收窄）", () => {
+    expect(acceptCredentials(["GH_TOKEN", "GITLAB_TOKEN"], { GH_TOKEN: "tok" }, undefined)).toEqual({ GH_TOKEN: "tok", GITLAB_TOKEN: "" });
   });
 });

@@ -168,6 +168,8 @@ describe("diagnose", () => {
       "运行策略 凭据 fix": "ok",
       "运行策略 凭据 rebase": "ok",
       "运行策略 凭据 re-review": "ok",
+      // #706 起 accept 是凭据阶段，doctor 也列它一行 / Since #706 accept is a credential phase, doctor lists it too
+      "运行策略 凭据 accept": "ok",
       "运行策略 凭据 gate": "ok",
       "挂载 prep": "ok",
       "挂载 票（implement / review / revise / fix / re-review / 门槛 / rebase）": "ok",
@@ -770,7 +772,7 @@ describe("diagnose：运行策略", () => {
     expect(check(checks, "运行策略 credentials.deny")).toMatchObject({ level: "ok", detail: "生效值 review,re-review；已实施；enforce" });
     // #408 起 onboard 默认写 mounts minimal（readyRepo 有 compose 服务，网络留 default、按未配不列） / Since #408 onboard defaults to mounts minimal (readyRepo has compose services, the network stays default, counted as unset and not listed)
     expect(check(checks, "运行策略 mounts.mode")).toMatchObject({ level: "ok", detail: "生效值 minimal；已实施；enforce" });
-    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(13);
+    expect(checks.filter((c) => c.name.startsWith("运行策略"))).toHaveLength(14);
   });
 
   it("compat + credentials.allow（S05d2）：默认 Podman 上已实施", async () => {
@@ -791,7 +793,7 @@ describe("diagnose：运行策略", () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "enforce" }');
     const checks = await run(root);
-    for (const phase of ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "gate"]) {
+    for (const phase of ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept", "gate"]) {
       expect(check(checks, `运行策略 凭据 ${phase}`)).toMatchObject({ level: "ok", detail: UNIVERSE });
     }
     expect(checks.some((c) => c.name.startsWith("运行策略 凭据") && c.detail.includes("SANDPIPE_NOTIFY_WEBHOOK"))).toBe(false);
