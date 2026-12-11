@@ -109,7 +109,7 @@ import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
 
 /** 一个候选，只覆盖要测的字段。 / One candidate, overriding only the fields under test. */
-const cand = (id: string, headSha: string): PrAcceptCandidate => ({ id, branch: `feature/${id}`, headSha, base: "main", body: "PR 正文", closingIssues: ["12"] });
+const cand = (id: string, headSha: string): PrAcceptCandidate => ({ id, branch: `feature/${id}`, headSha, base: "main", body: "PR 正文", closingIssues: ["12"], remedyTried: false });
 
 describe("nextAcceptCandidate（#708）", () => {
   it("skip 挡住同一 SHA：键是 id@headSha", () => {
