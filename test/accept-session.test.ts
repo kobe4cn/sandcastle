@@ -85,7 +85,8 @@ describe("acceptReportPath（#705）", () => {
 
 // 挑候选与一次验收的编排（#708、#658）：nextAcceptCandidate 用 id@headSha 的键挡住进行中 / 失败的 SHA，另用
 // id@headSha@baseSha 的组合键挡住本次运行里冲突 / base 已解析后 stale 过的组合（按候选当前的 base 精确比对，
-// base 或 head 变了才重试——排在前面的候选一直冲突也不会饿死后面的；空串 baseSha 的 stale 不进挡板）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
+// base 或 head 变了才重试——排在前面的候选一直冲突也不会饿死后面的；空串 baseSha 的 stale 不进挡板，但连满
+// 3 轮由 staleStreak 计数跳过本次运行，#716）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
 // 什么都不记（两者都把 baseSha 带回给调用方做挡板键）、clean 先对临时合并结果跑门槛（#658：exitCode 0 且输出带
 // GATE_FLAKY 就先取重跑才过的文件进报告、不开偶发失败票（#720 验收意见 2）），再起会话，结论经 withGate 并进门槛结果（门槛失败
 // 盖成 revise、报告追加「门槛」节），先写报告再记结论最后发已验标记（recordAccepted 抛错返回 record-failed 让
@@ -93,7 +94,8 @@ describe("acceptReportPath（#705）", () => {
 // Picking a candidate and one acceptance's flow (#708, #658): nextAcceptCandidate blocks in-flight / failed SHAs by
 // the id@headSha key, and combinations that conflicted / went stale after the base resolved this run by the id@headSha@baseSha combo
 // key (compared exactly against the candidate's current base, retried only when the base or head changed — a front
-// candidate stuck in conflicts no longer starves the ones behind; an empty-baseSha stale stays out); runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with no session,
+// candidate stuck in conflicts no longer starves the ones behind; an empty-baseSha stale stays out until staleStreak
+// caps 3 in a row and skips the candidate for the run, #716); runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with no session,
 // a stale records nothing (both carry baseSha back to the caller for the blocking key), a clean runs the gate on the
 // temp merge first (#658: exitCode 0 with GATE_FLAKY in the output extracts the rerun-passed files for the report before the
 // session, opening no flaky tickets — #720 acceptance review item 2), then starts the session, and the verdict goes through
@@ -101,7 +103,7 @@ describe("acceptReportPath（#705）", () => {
 // report), then the report is written, the verdict recorded and the accepted marker posted last (a throwing
 // recordAccepted returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the
 // temp branch even when the session throws.
-import { nextAcceptCandidate, runAcceptOnce, triedComboKey, type RunAcceptDeps } from "../src/accept-session.ts";
+import { nextAcceptCandidate, runAcceptOnce, staleStreak, STALE_SKIP_AFTER, triedComboKey, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
 
@@ -171,6 +173,56 @@ describe("nextAcceptCandidate（#708）", () => {
     const a = cand("801", "sha-a");
     const other = cand("802", "sha-b");
     expect(nextAcceptCandidate([a, other], new Set(["801@sha-a"]), new Set())).toBe(other);
+  });
+});
+
+describe("staleStreak（#716）", () => {
+  it("空 base 的 stale 连续第三轮才 true（STALE_SKIP_AFTER 是 3），按键 id@headSha 计数", () => {
+    expect(STALE_SKIP_AFTER).toBe(3);
+    const counts = new Map<string, number>();
+    const a = cand("801", "sha-a");
+    expect(staleStreak(counts, a, { kind: "stale", baseSha: "" })).toBe(false);
+    expect(staleStreak(counts, a, { kind: "stale", baseSha: "" })).toBe(false);
+    expect(staleStreak(counts, a, { kind: "stale", baseSha: "" })).toBe(true);
+    expect(counts.get("801@sha-a")).toBe(3);
+  });
+
+  it("其他结果打断连击、删键：done / conflict / base 已解析的 stale / record-failed 都算，清零后从 1 重数", () => {
+    const others: RunAcceptOutcome[] = [{ kind: "done" }, { kind: "conflict", baseSha: "base-1" }, { kind: "stale", baseSha: "base-1" }, { kind: "record-failed" }];
+    for (const other of others) {
+      const counts = new Map([["801@sha-a", 2]]);
+      const a = cand("801", "sha-a");
+      expect(staleStreak(counts, a, other)).toBe(false);
+      expect(counts.has("801@sha-a")).toBe(false);
+      // 清零后下一次空 base stale 从 1 重新数，不接着旧的 2。
+      // After the reset the next empty-base stale counts from 1 again, not the old 2.
+      expect(staleStreak(counts, a, { kind: "stale", baseSha: "" })).toBe(false);
+      expect(counts.get("801@sha-a")).toBe(1);
+    }
+  });
+
+  it("head 变了键就变、从头数；旧键不删，回到旧 head 继续数（连击绑定 id@headSha）", () => {
+    const counts = new Map<string, number>();
+    const a = cand("801", "sha-a");
+    staleStreak(counts, a, { kind: "stale", baseSha: "" });
+    staleStreak(counts, a, { kind: "stale", baseSha: "" });
+    const fresh = cand("801", "sha-b");
+    expect(staleStreak(counts, fresh, { kind: "stale", baseSha: "" })).toBe(false);
+    expect(counts.get("801@sha-b")).toBe(1);
+    // 回到 sha-a：旧连击还在（不必删旧键），这一次就到 3。
+    // Back on sha-a: the old streak is still there (old keys need no cleanup), and this one reaches 3.
+    expect(staleStreak(counts, a, { kind: "stale", baseSha: "" })).toBe(true);
+  });
+
+  it("连满 3 轮的键进 skip 后，同一轮选中下一个候选（#716：不饿死）", () => {
+    const a = cand("801", "sha-a");
+    const other = cand("802", "sha-b");
+    const counts = new Map<string, number>();
+    const skip = new Set<string>();
+    for (let i = 0; i < STALE_SKIP_AFTER; i++) {
+      if (staleStreak(counts, a, { kind: "stale", baseSha: "" })) skip.add("801@sha-a");
+    }
+    expect(nextAcceptCandidate([a, other], skip)).toBe(other);
   });
 });
 
