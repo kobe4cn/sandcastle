@@ -1,7 +1,7 @@
 // PR 验收（#656，ADR 0017）的候选筛选与已验记录：开关（project.prAcceptance.enabled）打开时每轮调度从全部
 // open PR 里挑要验收的候选——可信作者（ADR 0006）在本仓库分支上开的、非草稿、不带 no-accept 的 PR；fork、
 // sandcastle/ 分支（自己的交付里已验过）跳过。结论绑定 head SHA：同一 SHA 验过的不再列，同一 PR 验满
-// MAX_ACCEPT 次标为超限。已验 SHA 记两处：PR 上宿主机身份的标记评论（依据——只认宿主机写的，别人伪造的不算，
+// MAX_ACCEPT 次标为超限（超限 stuck 评论只发一次：PR_ACCEPT_OVER_LIMIT_MARK 标记发过没有，#723）。已验 SHA 记两处：PR 上宿主机身份的标记评论（依据——只认宿主机写的，别人伪造的不算，
 // ADR 0010 / #189）和 .sandcastle/logs/pr-accept.json（宽松读，ADR 0013；发评论失败、写文件成功时只在文件里的
 // 也算，只会更严），次数按两者并集的大小。本票只挑候选、在终端列出（schedule 在 plan 之前调），不起验收会话；
 // recordAccepted 发标记评论并写文件，留给 #657 在验收会话结束后调——现在调等于把没验过的 SHA 记成已验。
@@ -11,7 +11,8 @@
 // (project.prAcceptance.enabled) each scheduling pass picks the PRs to accept out of all open ones — opened by a
 // trusted author (ADR 0006) on this repo's own branches, not a draft, not labelled no-accept; forks and sandcastle/
 // branches (already accepted inside our own delivery) are skipped. A verdict binds to the head SHA: an accepted SHA
-// isn't listed again, and a PR accepted MAX_ACCEPT times is flagged over limit. Accepted SHAs are recorded twice:
+// isn't listed again, and a PR accepted MAX_ACCEPT times is flagged over limit (the over-limit stuck comment goes out
+// once: PR_ACCEPT_OVER_LIMIT_MARK tells whether it did, #723). Accepted SHAs are recorded twice:
 // as a host-identity marker comment on the PR (the authority — host identity only, forged ones don't count, ADR
 // 0010 / #189) and in .sandcastle/logs/pr-accept.json (leniently read, ADR 0013; SHAs only in the file — the comment
 // failed to post but the write succeeded — still count, only ever stricter), the count being the union's size. This
@@ -35,6 +36,31 @@ export const MAX_ACCEPT = 5;
 
 /** 标记评论的前缀；完整正文 `<!-- sandcastle:pr-accept@<sha> -->`，标记在评论第一行（解析按这个约定，照 resume-state 的 reviewed@）。 / The marker comment's prefix; the full body is `<!-- sandcastle:pr-accept@<sha> -->` with the marker on the first line (parsed by that convention, as resume-state's reviewed@). */
 export const PR_ACCEPT_MARK_PREFIX = "<!-- sandcastle:pr-accept@";
+
+/**
+ * 超限 PR 的「已评论」标记（#723，ADR 0017「触发与重验」）：验满 MAX_ACCEPT 次的 PR 打 stuck 时随评论一起发，
+ * 之后各轮、重启后看到它就不再评论（每张超限 PR 只评论一次）。不能以 PR_ACCEPT_MARK_PREFIX 开头，否则
+ * parsePrAcceptMarkers 会把这条评论计成一次验收；只认宿主机身份写的（和别的标记同口径，ADR 0010：调用方先用
+ * hostBodies 过滤，PR 作者伪造的读不进来、不能让 PR 免打 stuck）。
+ * The "already commented" marker for over-limit PRs (#723, ADR 0017 "trigger and re-acceptance"): posted with the
+ * stuck comment when a PR reaches MAX_ACCEPT acceptances; later passes and restarts seeing it never comment again
+ * (one comment per over-limit PR). It must not start with PR_ACCEPT_MARK_PREFIX, or parsePrAcceptMarkers would
+ * count that comment as an acceptance; only host-identity copies count (as with the other markers, ADR 0010: the
+ * caller filters through hostBodies first, so a copy forged by the PR author never reads in and can't spare the PR
+ * its stuck label).
+ */
+export const PR_ACCEPT_OVER_LIMIT_MARK = "<!-- sandcastle:pr-accept-over-limit -->";
+
+/**
+ * 验收认领在本进程 claimed 集合里的键（#723）：PR 号加前缀，与票号的认领键区分开（PR 12 的票键是 "12"，
+ * 验收键是 "pr-12"）；PR 上的认领评论格式照旧（claimMarker），别的进程按评论判定、看不到这个键。
+ * The acceptance claim's key in this process's claimed set (#723): the PR number with a prefix, distinct from
+ * issue-number claim keys (PR 12's ticket key is "12", its acceptance key "pr-12"); the claim comment on the PR
+ * keeps its usual shape (claimMarker) — other processes judge by the comment and never see this key.
+ */
+export function prClaimKey(id: string): string {
+  return `pr-${id}`;
+}
 
 /**
  * 一次验收的结论（#707）：merge 验收通过、可直接合并；revise 打回重做；human 留给人；conflict 与最新
@@ -176,11 +202,17 @@ export type PrAcceptSkipReason =
  */
 export type PrAcceptCandidate = { id: string; branch: string; headSha: string; base: string; body: string; closingIssues: string[] };
 
-/** 筛选结果：候选、跳过（带原因）、验满次数的（既不是候选也不算跳过，单独列出）。 / The selection: candidates, skips (with reasons), and over-limit ones (neither candidates nor skips; listed separately). */
+/**
+ * 筛选结果：候选、跳过（带原因）、验满次数的（既不是候选也不算跳过，单独列出）。超限项带 noticed：超限 stuck
+ * 评论发过没有（宿主机评论里有没有 PR_ACCEPT_OVER_LIMIT_MARK，#723）——false 时调用方打 stuck 并评论一次。
+ * The selection: candidates, skips (with reasons), and over-limit ones (neither candidates nor skips; listed
+ * separately). An over-limit entry carries noticed: whether the over-limit stuck comment has been posted (a host
+ * comment containing PR_ACCEPT_OVER_LIMIT_MARK, #723) — false has the caller label stuck and comment once.
+ */
 export type PrAcceptSelection = {
   candidates: PrAcceptCandidate[];
   skipped: { id: string; reason: PrAcceptSkipReason }[];
-  overLimit: { id: string; count: number }[];
+  overLimit: { id: string; count: number; noticed: boolean }[];
 };
 
 /**
@@ -188,14 +220,14 @@ export type PrAcceptSelection = {
  * 自带的数据，不调 API，被挡掉的不再查权限、timeline 和评论。贵的判定（isTrusted / trustedLabelOk /
  * verified）按 needsHold 的口径：作者可信直接过、不看标签；不可信的带 trusted 才看是谁打的。这三个依赖抛错
  * 都按挡住处理（reason "lookup"），不让整轮挂掉（同 holdUntrusted 的 fail-closed）。已验 SHA 含 headSha 的
- * 跳过；达到 MAX_ACCEPT 次的归 overLimit。
+ * 跳过；达到 MAX_ACCEPT 次的归 overLimit，noticed 来自 overLimitNoticed（#723）。
  * Picks candidates out of the open PRs (pure). The cheap filters come first — fork / draft / a sandcastle/ branch /
  * no-accept read only what the listing row carries, no API call, and what they block never reaches the permission,
  * timeline or comment lookups. The expensive checks (isTrusted / trustedLabelOk / verified) follow needsHold's
  * convention: a trusted author passes outright, label unseen; an untrusted one with trusted is judged by who
  * applied it. A throw from any of the three blocks that PR (reason "lookup") instead of taking down the pass
  * (fail-closed, as holdUntrusted). A verified set containing the headSha skips the PR; one at MAX_ACCEPT sends it
- * to overLimit.
+ * to overLimit, its noticed coming from overLimitNoticed (#723).
  */
 export function selectCandidates(
   prs: readonly ForgeOpenPr[],
@@ -203,6 +235,7 @@ export function selectCandidates(
     isTrusted: (a: Author) => boolean;
     trustedLabelOk: (id: string) => boolean;
     verified: (id: string) => string[];
+    overLimitNoticed: (id: string) => boolean;
     labels: { noAccept: string; trusted: string };
   },
 ): PrAcceptSelection {
@@ -241,7 +274,7 @@ export function selectCandidates(
         continue;
       }
       if (shas.length >= MAX_ACCEPT) {
-        selection.overLimit.push({ id: pr.id, count: shas.length });
+        selection.overLimit.push({ id: pr.id, count: shas.length, noticed: deps.overLimitNoticed(pr.id) });
         continue;
       }
       selection.candidates.push({ id: pr.id, branch: pr.branch, headSha: pr.headSha, base: pr.base, body: pr.body, closingIssues: pr.closingIssues });
@@ -334,13 +367,15 @@ export function recordVerdict(
  * 收集一轮 PR 验收的候选（schedule 在 plan 之前调，project.prAcceptance.enabled 为 true 时才有调用方）：
  * listAllOpenPrs 缺省（GitLab / 自定义 forge）返回空并 log 一行；列表抛错（GitHub 实现到 200 条会抛）告警、
  * 本轮返回空——宁可这轮不启动，也不看着一份可能被截断的列表挑。已验 SHA = 该 PR 宿主机标记评论里的 ∪ 状态
- * 文件里的，按 PR 记忆化（一次筛选里 verified(id) 会被调两回）；评论只对过了便宜过滤的 PR 读。
+ * 文件里的，按 PR 记忆化（一次筛选里 verified(id) 会被调两回）；超限的 noticed（#723）从同一份评论判断——
+ * 有没有一条含 PR_ACCEPT_OVER_LIMIT_MARK，两样一起缓存、评论只读一次；评论只对过了便宜过滤的 PR 读。
  * Gathers one pass's PR-acceptance candidates (called by schedule before plan; only when
  * project.prAcceptance.enabled is true is there a caller): a missing listAllOpenPrs (GitLab / custom forges)
  * returns empty with one log line; a throwing listing (the GitHub impl throws at 200 rows) warns and returns empty
  * for the pass — rather not start than pick from a possibly truncated list. Accepted SHAs = that PR's host marker
- * comments ∪ the state file, memoized per PR (one selection calls verified(id) twice); comments are read only for
- * PRs past the cheap filters.
+ * comments ∪ the state file, memoized per PR (one selection calls verified(id) twice); an over-limit entry's
+ * noticed (#723) comes from the same comments — whether any body contains PR_ACCEPT_OVER_LIMIT_MARK — with both
+ * cached together so the comments are read once; comments are read only for PRs past the cheap filters.
  */
 export function gatherPrAcceptance(
   deps: {
@@ -369,15 +404,30 @@ export function gatherPrAcceptance(
     return empty;
   }
   const state = readPrAcceptState(deps.root);
-  const memo = new Map<string, string[]>();
-  const verified = (id: string): string[] => {
+  // 一份评论读出两样（已验 SHA、超限评论发过没有），按 PR 一起缓存：verified 和 overLimitNoticed 都走这里，
+  // hostComments 每个 PR 只调一次。
+  // One comment read yields both (accepted SHAs, whether the over-limit comment went out), cached together per
+  // PR: verified and overLimitNoticed both go through here, so hostComments is called once per PR.
+  const memo = new Map<string, { shas: string[]; noticed: boolean }>();
+  const readPr = (id: string): { shas: string[]; noticed: boolean } => {
     const hit = memo.get(id);
     if (hit !== undefined) return hit;
-    const union = [...new Set([...parsePrAcceptMarkers(deps.hostComments(id)), ...(state.prs[id]?.shas ?? [])])];
-    memo.set(id, union);
-    return union;
+    const bodies = deps.hostComments(id);
+    const entry = {
+      shas: [...new Set([...parsePrAcceptMarkers(bodies), ...(state.prs[id]?.shas ?? [])])],
+      noticed: bodies.some((b) => b.includes(PR_ACCEPT_OVER_LIMIT_MARK)),
+    };
+    memo.set(id, entry);
+    return entry;
   };
-  return selectCandidates(prs, { isTrusted: deps.isTrusted, trustedLabelOk: deps.trustedLabelOk, verified, labels: deps.labels });
+  const verified = (id: string): string[] => readPr(id).shas;
+  return selectCandidates(prs, {
+    isTrusted: deps.isTrusted,
+    trustedLabelOk: deps.trustedLabelOk,
+    verified,
+    overLimitNoticed: (id) => readPr(id).noticed,
+    labels: deps.labels,
+  });
 }
 
 /** 跳过原因的终端说法（中英成对，t() 按终端语言二选一）。 / The terminal wording per skip reason (Chinese/English pairs; t() picks by the terminal language). */

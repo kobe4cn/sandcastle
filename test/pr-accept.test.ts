@@ -23,11 +23,14 @@ import { setTermLanguage } from "../src/term.ts";
 import {
   MAX_ACCEPT,
   PR_ACCEPT_FILE,
+  PR_ACCEPT_MARK_PREFIX,
+  PR_ACCEPT_OVER_LIMIT_MARK,
   formatPrAcceptance,
   gatherPrAcceptance,
   parsePrAcceptMarkers,
   parsePrAcceptState,
   prAcceptMarker,
+  prClaimKey,
   readPrAcceptState,
   recordAccepted,
   recordVerdict,
@@ -66,11 +69,12 @@ const pr = (id: string, over: Partial<ForgeOpenPr> = {}): ForgeOpenPr => ({
 
 /** selectCandidates 的依赖：作者 alice 可信，其余按用例覆盖。 / selectCandidates' deps: alice is trusted; cases override the rest. */
 const deps = (
-  over: Partial<{ isTrusted: (a: Author) => boolean; trustedLabelOk: (id: string) => boolean; verified: (id: string) => string[] }> = {},
+  over: Partial<{ isTrusted: (a: Author) => boolean; trustedLabelOk: (id: string) => boolean; verified: (id: string) => string[]; overLimitNoticed: (id: string) => boolean }> = {},
 ) => ({
   isTrusted: (a: Author) => a.login === "alice",
   trustedLabelOk: () => true,
   verified: () => [],
+  overLimitNoticed: () => false,
   labels: { noAccept: "sandcastle:no-accept", trusted: "sandcastle:trusted" },
   ...over,
 });
@@ -133,7 +137,15 @@ describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reas
     const r = selectCandidates([pr("801")], deps({ verified: () => shas }));
     expect(r.candidates).toEqual([]);
     expect(r.skipped).toEqual([]);
-    expect(r.overLimit).toEqual([{ id: "801", count: MAX_ACCEPT }]);
+    expect(r.overLimit).toEqual([{ id: "801", count: MAX_ACCEPT, noticed: false }]);
+  });
+
+  it("超限项的 noticed 跟着 overLimitNoticed 走（#723：true 表示超限评论已发过，不再发）", () => {
+    const shas = ["s1", "s2", "s3", "s4", "s5"];
+    const noticed = selectCandidates([pr("801")], deps({ verified: () => shas, overLimitNoticed: () => true })).overLimit;
+    expect(noticed).toEqual([{ id: "801", count: MAX_ACCEPT, noticed: true }]);
+    const notNoticed = selectCandidates([pr("801")], deps({ verified: () => shas, overLimitNoticed: () => false })).overLimit;
+    expect(notNoticed).toEqual([{ id: "801", count: MAX_ACCEPT, noticed: false }]);
   });
 
   it("已验 4 次还没超限，照常进候选", () => {
@@ -386,14 +398,30 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
     const r = root();
     const shas = ["s1", "s2", "s3", "s4", "s5"];
     const out = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => shas.map(prAcceptMarker) }));
-    expect(out.overLimit).toEqual([{ id: "801", count: 5 }]);
+    expect(out.overLimit).toEqual([{ id: "801", count: 5, noticed: false }]);
   });
 
   it("文件里多出的也算（发评论失败、写文件成功），只会更严", () => {
     const r = root();
     writePrAcceptState(r, { prs: { "801": { shas: ["s1", "s2", "s3", "s4"] } } });
     const out = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => [prAcceptMarker("s5")] }));
-    expect(out.overLimit).toEqual([{ id: "801", count: 5 }]);
+    expect(out.overLimit).toEqual([{ id: "801", count: 5, noticed: false }]);
+  });
+
+  it("宿主机评论里有 over-limit 标记 → noticed: true，没有 → false（#723：超限评论只发一次）", () => {
+    const r = root();
+    const shas = ["s1", "s2", "s3", "s4", "s5"].map(prAcceptMarker);
+    const withMark = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => [...shas, `票卡住了……\n\n${PR_ACCEPT_OVER_LIMIT_MARK}`] }));
+    expect(withMark.overLimit).toEqual([{ id: "801", count: 5, noticed: true }]);
+    const withoutMark = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => shas }));
+    expect(withoutMark.overLimit).toEqual([{ id: "801", count: 5, noticed: false }]);
+  });
+
+  it("over-limit 标记不计入已验次数（不能以 pr-accept@ 前缀开头，否则会把自己算一次）", () => {
+    const r = root();
+    const out = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => [PR_ACCEPT_OVER_LIMIT_MARK] }));
+    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
+    expect(PR_ACCEPT_OVER_LIMIT_MARK.startsWith(PR_ACCEPT_MARK_PREFIX)).toBe(false);
   });
 
   it("评论与文件重叠的只数一次", () => {
@@ -413,12 +441,18 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
   });
 });
 
+describe("prClaimKey：验收认领的键 / prClaimKey: the acceptance claim key", () => {
+  it("PR 号加 pr- 前缀，与票号的认领键区分开（本进程 claimed 集合用；PR 上的评论格式照旧）", () => {
+    expect(prClaimKey("12")).toBe("pr-12");
+  });
+});
+
 describe("formatPrAcceptance：终端行 / formatPrAcceptance: terminal lines", () => {
   it("候选、跳过原因、超限各一行，全空没有行", () => {
     const r = {
       candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [] }],
       skipped: [{ id: "802", reason: "fork" as const }, { id: "803", reason: "untrusted" as const }],
-      overLimit: [{ id: "804", count: 5 }],
+      overLimit: [{ id: "804", count: 5, noticed: false }],
     };
     expect(formatPrAcceptance(r)).toEqual([
       "  PR 验收候选 #801：feature/x（head abcdef1）",
@@ -434,7 +468,7 @@ describe("formatPrAcceptance：终端行 / formatPrAcceptance: terminal lines", 
     const lines = formatPrAcceptance({
       candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [] }],
       skipped: [{ id: "802", reason: "fork" }],
-      overLimit: [{ id: "804", count: 5 }],
+      overLimit: [{ id: "804", count: 5, noticed: false }],
     });
     expect(lines[0]).toBe("  PR acceptance candidate #801: feature/x (head abcdef1)");
     expect(lines[1]).toBe("  PR acceptance skipped #802: opened from a fork");
