@@ -101,20 +101,37 @@ export function acceptCredentials(keys: readonly string[], fresh: Readonly<Recor
 }
 
 /**
+ * 容器级 env 清空平台 token 用的键值对（#726，门槛与验收会话同一口径）：forge 的 tokenEnv 与
+ * PLATFORM_TOKEN_KEYS 去重后（tokenEnv 可能已在常量里；undefined 不进结果）各映射成空串——自定义 forge 的
+ * tokenEnv 可能不在常量里，两处并集才齐。门槛（blankToken 时）和验收会话的沙箱 env 都由它拼。
+ * The key→"" pairs for blanking platform tokens in the container-level env (#726, the gate shares the acceptance
+ * session's convention): the forge's tokenEnv deduped against PLATFORM_TOKEN_KEYS (tokenEnv may already be in the
+ * constant; undefined never lands in the result), each mapped to "" — a custom forge's tokenEnv may be missing from
+ * the constant, so the union of both is the complete set. Both the gate's (with blankToken) and the acceptance
+ * session's sandbox env are built from it.
+ */
+export function blankedTokenEnv(tokenEnv: string | undefined): Record<string, string> {
+  // undefined 先去掉再映射：Object.fromEntries 会把 [undefined, ""] 当成键 "undefined" 写进结果。
+  // undefined is dropped before mapping: Object.fromEntries would turn [undefined, ""] into a literal "undefined" key.
+  return Object.fromEntries([...new Set([tokenEnv, ...PLATFORM_TOKEN_KEYS])].filter((k): k is string => k !== undefined).map((k) => [k, ""]));
+}
+
+/**
  * 门槛命令注入的凭据键（#658，PR 验收的门槛；#720 验收意见 1）：byPhase.gate 的键，blankToken（验收来源）时
- * 照 acceptCredentials 无条件再去掉 forge 的 token 键——配了 runPolicy.credentials 且 gate 没写 allow 时
- * byPhase.gate 是全集、含 token 键，只清容器级 env 挡不住 stdin 注入那层，PR 合进 base 的门槛代码会拿回
- * 平台 token（#653）。去掉后该键在 gateCredentialCommand（shell.ts）的 env -u 行里、不进 stdin。普通门槛
- * （实现 / rebase / main 兜底）不传 blankToken，键逐字不变。
+ * 照 acceptCredentials 无条件再去掉全部已知平台 token 键（forge 的 tokenEnv 加 PLATFORM_TOKEN_KEYS，#726）——
+ * 配了 runPolicy.credentials 且 gate 没写 allow 时 byPhase.gate 是全集、含这些键，只清容器级 env 挡不住
+ * stdin 注入那层，PR 合进 base 的门槛代码会拿回平台 token（#653）。去掉后这些键在 gateCredentialCommand
+ * （shell.ts）的 env -u 行里、不进 stdin。普通门槛（实现 / rebase / main 兜底）不传 blankToken，键逐字不变。
  * The credential keys a gate command injects (#658, the PR-acceptance gate; #720 acceptance review item 1):
- * byPhase.gate's keys, with the forge's token key unconditionally removed again when blankToken (the acceptance
- * source), like acceptCredentials — with runPolicy.credentials configured and gate absent from allow, byPhase.gate
- * is the full set including the token key, and blanking only the container-level env doesn't stop the
- * stdin-injection layer, which would hand the PR-merged-into-base gate code the platform token back (#653). Dropped,
- * the key lands in gateCredentialCommand's (shell.ts) env -u line, never in stdin. Ordinary gates (implement /
- * rebase / the main fallback) pass no blankToken; their keys are byte-for-byte unchanged.
+ * byPhase.gate's keys, with every known platform token key (the forge's tokenEnv plus PLATFORM_TOKEN_KEYS, #726)
+ * unconditionally removed again when blankToken (the acceptance source), like acceptCredentials — with
+ * runPolicy.credentials configured and gate absent from allow, byPhase.gate is the full set including those keys,
+ * and blanking only the container-level env doesn't stop the stdin-injection layer, which would hand the
+ * PR-merged-into-base gate code the platform token back (#653). Dropped, they land in gateCredentialCommand's
+ * (shell.ts) env -u line, never in stdin. Ordinary gates (implement / rebase / the main fallback) pass no
+ * blankToken; their keys are byte-for-byte unchanged.
  */
 export function gateCredentialKeys(policy: ResolvedRunPolicy, allKeys: readonly string[], tokenEnv: string | undefined, blankToken: boolean): string[] {
   const keys = phaseCredentials(policy, [...allKeys]).byPhase.gate;
-  return blankToken ? keys.filter((k) => k !== tokenEnv) : keys;
+  return blankToken ? keys.filter((k) => k !== tokenEnv && !(PLATFORM_TOKEN_KEYS as readonly string[]).includes(k)) : keys;
 }

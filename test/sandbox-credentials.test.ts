@@ -2,7 +2,7 @@
 // 列出的键、没写的阶段拿全集，deny 写了的阶段从本该拿到的键里再去掉列出的键（deny 优先于 allow）、
 // 容器级 env 只留所有阶段都允许的键。
 import { describe, expect, it } from "vitest";
-import { acceptCredentials, CREDENTIAL_PHASES, gateCredentialKeys, phaseCredentials, PLATFORM_TOKEN_KEYS } from "../src/sandbox/credentials.ts";
+import { acceptCredentials, blankedTokenEnv, CREDENTIAL_PHASES, gateCredentialKeys, phaseCredentials, PLATFORM_TOKEN_KEYS } from "../src/sandbox/credentials.ts";
 import { gateCredentialCommand } from "../src/shell.ts";
 import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 
@@ -168,8 +168,18 @@ describe("gateCredentialKeys", () => {
     expect(gateCredentialKeys(policy, ALL, "GH_TOKEN", false)).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN"]);
   });
 
-  it("tokenEnv 是 undefined 时不去掉任何键", () => {
-    expect(gateCredentialKeys(resolveRunPolicy({ credentials: {} }), ALL, undefined, true)).toEqual(ALL);
+  it("tokenEnv 是 undefined 时固定清单里的键仍被去掉、其他键保留（#726）", () => {
+    expect(gateCredentialKeys(resolveRunPolicy({ credentials: {} }), ALL, undefined, true)).toEqual(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]);
+  });
+
+  it("blankToken：全部已知平台 token 键都去掉——allow 列了 GITHUB_TOKEN / GITLAB_TOKEN 也一样，非 blankToken 原样保留（#726）", () => {
+    // GitHub 项目常见形状：allow 清单把别的平台 token 键也列了进来（ALL 只有三键，这里自带一份含 GITHUB_TOKEN / GITLAB_TOKEN 的全集）。
+    // The common GitHub-project shape: the allow list names other platforms' token keys too (ALL has only three keys,
+    // so this carries its own full set with GITHUB_TOKEN / GITLAB_TOKEN).
+    const keys = ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"];
+    const policy = resolveRunPolicy({ credentials: { allow: { gate: [...keys] } } });
+    expect(gateCredentialKeys(policy, keys, "GH_TOKEN", true)).toEqual(["ANTHROPIC_AUTH_TOKEN"]);
+    expect(gateCredentialKeys(policy, keys, "GH_TOKEN", false)).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"]);
   });
 
   it("拼进 gateCredentialCommand：验收门槛的 head 里 token 键落在 env -u、不进 stdin（值不出现）", () => {
@@ -180,5 +190,34 @@ describe("gateCredentialKeys", () => {
     expect(cred.stdin).not.toContain("容器级残留");
     expect(cred.head).toContain("-u GH_TOKEN");
     expect(cred.stdin).toContain("key\n");
+  });
+
+  it("拼进 gateCredentialCommand：全部平台 token 键的值都不进 stdin、head 各有自己的 -u（#726）", () => {
+    const keys = ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"];
+    const policy = resolveRunPolicy({ credentials: { allow: { gate: [...keys] } } });
+    const allowed = gateCredentialKeys(policy, keys, "GH_TOKEN", true);
+    const cred = gateCredentialCommand({ GITHUB_TOKEN: "容器级残留" }, keys, allowed, { ANTHROPIC_AUTH_TOKEN: "key", GH_TOKEN: "gh-secret", GITHUB_TOKEN: "github-secret", GITLAB_TOKEN: "gitlab-secret" }, []);
+    expect(cred.stdin).not.toContain("gh-secret");
+    expect(cred.stdin).not.toContain("github-secret");
+    expect(cred.stdin).not.toContain("gitlab-secret");
+    expect(cred.stdin).not.toContain("容器级残留");
+    expect(cred.head).toContain("-u GH_TOKEN");
+    expect(cred.head).toContain("-u GITHUB_TOKEN");
+    expect(cred.head).toContain("-u GITLAB_TOKEN");
+    expect(cred.stdin).toContain("key\n");
+  });
+});
+
+describe("blankedTokenEnv", () => {
+  it("tokenEnv 在固定清单里：只有七键、各是空串（#726，与验收会话同一口径）", () => {
+    expect(blankedTokenEnv("GH_TOKEN")).toEqual(Object.fromEntries(PLATFORM_TOKEN_KEYS.map((k) => [k, ""])));
+  });
+
+  it("自定义 tokenEnv 不在固定清单里：八键去重、各是空串", () => {
+    expect(blankedTokenEnv("MY_FORGE_TOKEN")).toEqual({ MY_FORGE_TOKEN: "", ...Object.fromEntries(PLATFORM_TOKEN_KEYS.map((k) => [k, ""])) });
+  });
+
+  it("tokenEnv 是 undefined：仍得七键（undefined 不进结果）", () => {
+    expect(blankedTokenEnv(undefined)).toEqual(Object.fromEntries(PLATFORM_TOKEN_KEYS.map((k) => [k, ""])));
   });
 });
