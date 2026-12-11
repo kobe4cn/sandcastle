@@ -23,15 +23,20 @@ export type TempMergeInput = { remote: string; base: string; branch: string; hea
 
 /**
  * tempMerge 的结果：clean 是建好的临时分支（名字和合并提交）；conflict 列冲突文件（没建任何分支）；stale
- * 是远端 head 对不上给定的 headSha——或 fetch / git 判断不了，同按「验不了这个 head」处理。
+ * 是远端 head 对不上给定的 headSha——或 fetch / git 判断不了，同按「验不了这个 head」处理。conflict / stale
+ * 带上解析到的 baseSha（没解析到就是空串）：#708 起调用方按 `id@headSha@baseSha` 做本次运行的挡板键——
+ * base 或 head 变了才重试、同一组合只记一次结论（排在前面的候选一直冲突也不会饿死后面的）。
  * tempMerge's outcome: clean is the created temp branch (its name and merge commit); conflict lists the
  * conflicting files (no branch created); stale means the remote head doesn't match the given headSha — or the
- * fetch / git couldn't tell, handled the same as "this head can't be accepted".
+ * fetch / git couldn't tell, handled the same as "this head can't be accepted". conflict / stale carry the
+ * resolved baseSha (empty when none was): since #708 the caller keys this run's blocking set by
+ * `id@headSha@baseSha` — retried only when the base or head changed, one recorded verdict per combination (a
+ * front candidate stuck in conflicts no longer starves the ones behind it).
  */
 export type TempMergeResult =
   | { kind: "clean"; branch: string; sha: string }
-  | { kind: "conflict"; files: string[] }
-  | { kind: "stale" };
+  | { kind: "conflict"; files: string[]; baseSha: string }
+  | { kind: "stale"; baseSha: string };
 
 /** git 命令的注入（照 ticket-branch.ts 的 Run，测试注入 cwd 固定的 execFileSync）。 / The git-command injection (as ticket-branch.ts's Run; tests inject an execFileSync pinned to a cwd). */
 export type TempMergeRun = (cmd: string, args: string[]) => { ok: boolean; stdout: string };
@@ -51,15 +56,15 @@ export type TempMergeRun = (cmd: string, args: string[]) => { ok: boolean; stdou
  */
 export function tempMerge(deps: { run: TempMergeRun }, input: TempMergeInput): TempMergeResult {
   const fetched = deps.run("git", ["fetch", input.remote, input.branch]);
-  if (!fetched.ok) return { kind: "stale" };
+  if (!fetched.ok) return { kind: "stale", baseSha: "" };
   const head = deps.run("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${input.remote}/${input.branch}^{commit}`]);
   // 核对远端 head：对不上说明 PR 又推了（或 fetch 解析不出来），不合。
   // Verify the remote head: a mismatch means the PR was pushed to again (or the fetch didn't resolve); no merge.
-  if (!head.ok || head.stdout.trim() !== input.headSha) return { kind: "stale" };
+  if (!head.ok || head.stdout.trim() !== input.headSha) return { kind: "stale", baseSha: "" };
   const fetchedBase = deps.run("git", ["fetch", input.remote, input.base]);
-  if (!fetchedBase.ok) return { kind: "stale" };
+  if (!fetchedBase.ok) return { kind: "stale", baseSha: "" };
   const base = deps.run("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${input.remote}/${input.base}^{commit}`]);
-  if (!base.ok) return { kind: "stale" };
+  if (!base.ok) return { kind: "stale", baseSha: "" };
   const baseSha = base.stdout.trim();
   // merge-tree 有冲突时退出码 1、冲突文件列在 stdout 第一行（树 id）之后；`; true` 让 run 拿到 stdout（照
   // syncTargetBranch 的探测）。ref 经位置参数 "$1" "$2" 传给 sh，不拼进命令字符串。
@@ -67,11 +72,11 @@ export function tempMerge(deps: { run: TempMergeRun }, input: TempMergeInput): T
   // `; true` lets run capture stdout (as syncTargetBranch's probe). The refs reach sh as positional "$1" "$2"
   // arguments, never spliced into the command string.
   const probe = deps.run("sh", ["-c", 'git merge-tree --write-tree --name-only "$1" "$2"; true', "sh", baseSha, input.headSha]);
-  if (!probe.ok) return { kind: "stale" };
+  if (!probe.ok) return { kind: "stale", baseSha };
   const lines = probe.stdout.split("\n\n")[0]!.split("\n").filter(Boolean);
-  if (lines.length === 0) return { kind: "stale" };
+  if (lines.length === 0) return { kind: "stale", baseSha };
   const files = lines.slice(1);
-  if (files.length > 0) return { kind: "conflict", files };
+  if (files.length > 0) return { kind: "conflict", files, baseSha };
   // commit-tree 不依赖仓库的 user 配置（宿主机仓库可能没配），-c 显式给身份；父顺序 base 在前、head 在后。
   // commit-tree doesn't depend on the repository's user config (a host repo may have none); -c sets the identity
   // explicitly. Parent order: base first, head second.
@@ -89,10 +94,10 @@ export function tempMerge(deps: { run: TempMergeRun }, input: TempMergeInput): T
     "-m",
     `Merge ${input.base} into ${input.branch} for PR acceptance (sandpipe)`,
   ]);
-  if (!committed.ok) return { kind: "stale" };
+  if (!committed.ok) return { kind: "stale", baseSha };
   const sha = committed.stdout.trim();
   const branch = `sandcastle/accept-${input.id}-${input.headSha.slice(0, 8)}`;
-  if (!deps.run("git", ["branch", "-f", branch, sha]).ok) return { kind: "stale" };
+  if (!deps.run("git", ["branch", "-f", branch, sha]).ok) return { kind: "stale", baseSha };
   return { kind: "clean", branch, sha };
 }
 

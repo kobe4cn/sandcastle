@@ -113,7 +113,9 @@ describe("tempMerge：本地临时合并 / tempMerge: the local temp merge", () 
     const s = setup();
     const refsBefore = originRefs(s.origin);
     const res = tempMerge({ run: runIn(s.root) }, { remote: "origin", base: "main", branch: "feature/conflict", headSha: s.conflictHead, id: "902" });
-    expect(res).toEqual({ kind: "conflict", files: ["accept-conflict.txt"] });
+    // baseSha 一起带回：main 用 id@headSha@baseSha 做本次运行的挡板键（base 或 head 变了才重试）。
+    // baseSha comes back too: main uses id@headSha@baseSha as this run's blocking key (retried only when base or head changed).
+    expect(res).toEqual({ kind: "conflict", files: ["accept-conflict.txt"], baseSha: s.mainHead });
     expect(gitOut(s.root, "branch", "--list", "sandcastle/accept-*")).toBe("");
     expect(originRefs(s.origin)).toBe(refsBefore);
   });
@@ -121,7 +123,7 @@ describe("tempMerge：本地临时合并 / tempMerge: the local temp merge", () 
   it("远端 head 不等于给定 headSha：stale、不建分支（验收标准 1）", () => {
     const s = setup();
     const res = tempMerge({ run: runIn(s.root) }, { remote: "origin", base: "main", branch: "feature/clean", headSha: "0".repeat(40), id: "903" });
-    expect(res).toEqual({ kind: "stale" });
+    expect(res).toEqual({ kind: "stale", baseSha: "" });
     expect(gitOut(s.root, "branch", "--list", "sandcastle/accept-*")).toBe("");
   });
 
@@ -133,7 +135,7 @@ describe("tempMerge：本地临时合并 / tempMerge: the local temp merge", () 
     commit(s.root, "再推一版");
     git(s.root, "push", "-q", "origin", "feature/clean");
     const res = tempMerge({ run: runIn(s.root) }, { remote: "origin", base: "main", branch: "feature/clean", headSha: s.cleanHead, id: "904" });
-    expect(res).toEqual({ kind: "stale" });
+    expect(res).toEqual({ kind: "stale", baseSha: "" });
     expect(gitOut(s.root, "branch", "--list", "sandcastle/accept-*")).toBe("");
   });
 
@@ -155,6 +157,17 @@ describe("tempMerge：本地临时合并 / tempMerge: the local temp merge", () 
     const res = tempMerge({ run: racy }, { remote: "origin", base: "main", branch: "feature/clean", headSha: s.cleanHead, id: "906" });
     if (res.kind !== "clean") throw new Error(`expected clean, got ${res.kind}`);
     expect(gitOut(s.root, "rev-parse", `${res.branch}^1`)).toBe(gitOut(s.origin, "rev-parse", "main"));
+  });
+
+  it("base 已解析后才失败的 stale（merge-tree 跑不下来）：带回解析到的 baseSha（review #708：挡板键要它）", () => {
+    const s = setup();
+    const run = runIn(s.root);
+    // head 和 base 都核对过了、probe 本身跑不下来：这时 base 是已知的，stale 要把它带回给挡板键。
+    // Both head and base verified, the probe itself fails to run: the base is known here and stale carries it back for the blocking key.
+    const probeDown = (cmd: string, args: string[]): { ok: boolean; stdout: string } =>
+      cmd === "sh" ? { ok: false, stdout: "" } : run(cmd, args);
+    const res = tempMerge({ run: probeDown }, { remote: "origin", base: "main", branch: "feature/clean", headSha: s.cleanHead, id: "907" });
+    expect(res).toEqual({ kind: "stale", baseSha: s.mainHead });
   });
 
   it("dropTempMerge 删掉临时分支（验收标准 1）", () => {

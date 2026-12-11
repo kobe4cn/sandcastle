@@ -76,9 +76,9 @@ const deps = (
 });
 
 describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reasons and candidates", () => {
-  it("可信作者的普通 PR 进候选", () => {
-    const r = selectCandidates([pr("801")], deps());
-    expect(r).toEqual({ candidates: [{ id: "801", branch: "feature/x", headSha: "sha-801" }], skipped: [], overLimit: [] });
+  it("可信作者的普通 PR 进候选，带上 base / 正文 / 关联票（#708：验收会话要用，main 不再查一次列表）", () => {
+    const r = selectCandidates([pr("801", { base: "dev", body: "修复了 X，closes #12", closingIssues: ["12"] })], deps());
+    expect(r).toEqual({ candidates: [{ id: "801", branch: "feature/x", headSha: "sha-801", base: "dev", body: "修复了 X，closes #12", closingIssues: ["12"] }], skipped: [], overLimit: [] });
   });
 
   it("fork 开的跳过，且不查作者权限和已验记录", () => {
@@ -120,7 +120,7 @@ describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reas
 
   it("作者不可信但 trusted 标签有效也进候选", () => {
     const r = selectCandidates([pr("801", { author: { login: "eve", bot: false }, labels: ["sandcastle:trusted"] })], deps());
-    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801" }]);
+    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
   });
 
   it("head SHA 已验过跳过", () => {
@@ -138,7 +138,7 @@ describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reas
 
   it("已验 4 次还没超限，照常进候选", () => {
     const r = selectCandidates([pr("801")], deps({ verified: () => ["s1", "s2", "s3", "s4"] }));
-    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801" }]);
+    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
   });
 
   it("isTrusted / trustedLabelOk / verified 抛错都按挡住处理（fail-closed）", () => {
@@ -341,7 +341,7 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
     const comments = vi.fn((_id: string) => []);
     const r = gatherPrAcceptance(gatherDeps({ listAllOpenPrs: () => [pr("801", { fromFork: true }), pr("802")], hostComments: comments }));
     expect(r.skipped).toEqual([{ id: "801", reason: "fork" }]);
-    expect(r.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802" }]);
+    expect(r.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802", base: "main", body: "", closingIssues: [] }]);
     expect(comments.mock.calls.map((c) => c[0])).toEqual(["802"]);
   });
 
@@ -363,7 +363,7 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
     const r = root();
     writePrAcceptState(r, { prs: { "801": { shas: ["s1", "s2", "s3"] } } });
     const out = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => ["s1", "s2"].map(prAcceptMarker) }));
-    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801" }]);
+    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
   });
 
   it("读评论抛错按查不到挡住这个 PR，不挂整轮", () => {
@@ -372,14 +372,14 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
       gatherDeps({ listAllOpenPrs: () => [pr("801"), pr("802")], hostComments: (id) => (id === "801" ? (() => { throw new Error("gh down"); })() : []), warn: (s) => warns.push(s) }),
     );
     expect(out.skipped).toEqual([{ id: "801", reason: "lookup" }]);
-    expect(out.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802" }]);
+    expect(out.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802", base: "main", body: "", closingIssues: [] }]);
   });
 });
 
 describe("formatPrAcceptance：终端行 / formatPrAcceptance: terminal lines", () => {
   it("候选、跳过原因、超限各一行，全空没有行", () => {
     const r = {
-      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234" }],
+      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [] }],
       skipped: [{ id: "802", reason: "fork" as const }, { id: "803", reason: "untrusted" as const }],
       overLimit: [{ id: "804", count: 5 }],
     };
@@ -395,7 +395,7 @@ describe("formatPrAcceptance：终端行 / formatPrAcceptance: terminal lines", 
   it("英文文案随终端语言", () => {
     setTermLanguage("en", {});
     const lines = formatPrAcceptance({
-      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234" }],
+      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [] }],
       skipped: [{ id: "802", reason: "fork" }],
       overLimit: [{ id: "804", count: 5 }],
     });

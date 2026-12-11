@@ -117,7 +117,7 @@ import { branchCheck, parseMainCheck, sameBranchMainBroken, withBranchCheck, typ
 import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { maybeSendDigest } from "./digest.ts";
-import { formatPrAcceptance, gatherPrAcceptance } from "./pr-accept.ts";
+import { formatPrAcceptance, gatherPrAcceptance, recordAccepted, recordVerdict, type PrAcceptCandidate } from "./pr-accept.ts";
 import { gatherTodoInput } from "./todo.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
@@ -134,6 +134,8 @@ import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
+import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
+import { nextAcceptCandidate, runAcceptOnce, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -4113,6 +4115,35 @@ const writeMainCheck = (s: MainCheckState) => {
 };
 let mainCheckRunning = false;
 
+// PR 验收的后台单飞（#708）：同一时间最多一个验收会话（acceptRunning），不阻塞主循环、不占 running 空位、
+// 不认领 PR（#659）。三个内存集合挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
+// 冲突结论每轮追加、失败会话每轮重跑）：acceptInFlight / acceptFailed 按精确键 id@headSha 挡「正在验」和
+// 「已验标记发不上去、会话失败」的（后者本次运行不再验这个 SHA——标记评论是次数的依据，发不出去就不能当
+// 验过；失败重跑只持续花钱）；acceptTriedCombos 按组合键 id@headSha@baseSha 挡本次运行里冲突 / base 已解析
+// 后 stale 过的组合，挑候选时拿候选当前的 base（只读本地跟踪 ref）精确比对——base 或 head 变了组合键不同、
+// 自然重试，同一组合只 recordVerdict 一次；空串 baseSha 的 stale（fetch / head 校验失败）不进集合、下一轮
+// 再试。已验过的 SHA 由候选筛选挡掉。
+// The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
+// never blocking the loop, taking no running slot and claiming no PR (#659). Three in-memory sets block re-runs
+// (review #708: candidates always take the first unblocked one, so without these a front candidate starves the
+// rest, conflict verdicts append every pass and failed sessions re-run forever): acceptInFlight / acceptFailed
+// block "running right now" and "not accepted again this run" (marker-unpostable, session-failed) by the exact
+// id@headSha key — the marker comment is the count's authority, unposted means not accepted, and re-running
+// failures only burns money; acceptTriedCombos blocks combinations that conflicted / went stale after the base
+// resolved this run by the id@headSha@baseSha combo key, compared exactly against the candidate's current base
+// (local tracking ref only) when picking — a changed base or head gives a different key and retries naturally,
+// one recordVerdict per combination; a stale with an empty baseSha (fetch / head check failed) stays out and
+// retries next pass. Already-accepted SHAs are blocked by candidate selection (shas).
+let acceptRunning = false;
+const acceptInFlight = new Set<string>();
+const acceptFailed = new Set<string>();
+// 冲突 / base 已解析后 stale 过的组合键（id@headSha@baseSha，由 triedComboKey 给出）：按候选当前的 base 精确
+// 比对，base 或 head 变了才重试，同一组合只 recordVerdict 一次。
+// Combo keys (id@headSha@baseSha, from triedComboKey) that conflicted / went stale after the base resolved:
+// compared exactly against the candidate's current base, retried only when the base or head changed, one
+// recordVerdict per combination.
+const acceptTriedCombos = new Set<string>();
+
 /**
  * 票合并后记一笔，记在它目标分支的名下（#603）；按依赖选测试的票攒够 MAIN_CHECK_EVERY 张就在后台对那张
  * 分支开跑兜底（不等它，不占宿主机锁）。
@@ -4173,6 +4204,132 @@ async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: strin
     // Discard when done: files the tests left in the worktree aren't needed (force-remove if close didn't), then delete the local branch
     trySh("git", ["worktree", "remove", "--force", sandbox.worktreePath]);
     trySh("git", ["branch", "-D", branch]);
+  }
+}
+
+/**
+ * 对一个候选 PR 跑一次只读验收（#708，ADR 0017）：流程在 runAcceptOnce（src/accept-session.ts，带注入依赖、
+ * 有单测），这里只接线——tempMerge 的 git 在宿主机仓库直接跑（trySh 适配成 {ok, stdout}，remote 照
+ * syncTargetBranch 的口径、base 用 PR 自己的 base）；会话从临时分支建沙箱、不调 prepareSandbox（提示词禁止
+ * 安装和跑测试）；上下文以宿主机身份读好拼装注入（ADR 0004：会话跑在受保护的运行版本里；ADR 0006：只注入
+ * 可信作者的评论）。沙箱 env 把 forge 的 tokenEnv 清空：容器级 env 只在配了 agentApp / runPolicy.credentials
+ * 时才清，sandboxFor 里这个空串挡住 .env 和宿主机带进 podman run -e 的 token（#706 只管 agent 进程）。
+ * 花费按 pr-<id> 统计，不占票号。runAgent 只在撞限额时自己记事件，其余异常在这里记失败事件（phase accept）
+ * 再往上抛：失败时不写结论、不发已验标记。开头先 worktree prune——崩溃后残留的 worktree 占着
+ * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
+ * Runs one read-only acceptance for a candidate PR (#708, ADR 0017): the flow lives in runAcceptOnce
+ * (src/accept-session.ts, dependency-injected and unit-tested); this is only the wiring — tempMerge's git runs
+ * straight in the host repository (trySh adapted to {ok, stdout}, remote as syncTargetBranch names it, the base
+ * being the PR's own); the session's sandbox rises from the temp branch without prepareSandbox (the prompt forbids
+ * installing and running tests); the context is read as the host identity and injected (ADR 0004: the session runs
+ * inside the protected running version; ADR 0006: only trusted authors' comments are injected). The sandbox env
+ * blanks the forge's tokenEnv: container-level env is cleared only with agentApp / runPolicy.credentials configured,
+ * and this empty string in sandboxFor blocks the tokens .env and the host would bring into podman run -e (#706
+ * covers the agent process only). Spend is tracked per pr-<id>, never per a ticket. runAgent records its own event
+ * only on a limit hit; every other throw is recorded here as a failure event (phase accept) and rethrown — no
+ * verdict and no accepted marker on failure. The head prunes worktrees first — a worktree left over from a crash
+ * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
+ * cleanup only handles sandcastle/issue-*).
+ */
+async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
+  trySh("git", ["worktree", "prune"]);
+  // trySh 返回 {ok, out}、tempMerge / dropTempMerge 要 {ok, stdout}：适配一次两处用（同步 execFileSync 会短暂
+  // 阻塞事件循环，可以接受；与别的 fetch 抢不到就 stale，组合键进挡板——同一组合本次运行不重跑，不重试成循环）。
+  // trySh returns {ok, out} while tempMerge / dropTempMerge want {ok, stdout}: adapted once for both (the sync
+  // execFileSync briefly blocks the event loop, which is acceptable; losing a race with another fetch means stale,
+  // whose combo key enters the blocking set — the same combination never re-runs this run, never a retry loop).
+  const gitRun: TempMergeRun = (cmd, args) => {
+    const r = trySh(cmd, args);
+    return { ok: r.ok, stdout: r.out };
+  };
+  // 以宿主机身份读注入内容（会话没有平台 token，自己不读）：关联票逐张读、单张失败只标那一张；评论只留可信
+  // 作者的，isTrustedAuthor 抛错当不可信，读评论整体失败传空数组并警告。
+  // Read the injected context as the host identity (the session has no platform token and reads nothing itself):
+  // each related ticket is read on its own with only that one marked on failure; comments keep trusted authors
+  // only, an isTrustedAuthor throw counts as untrusted, and a wholesale comment-read failure passes an empty array with a warning.
+  const gatherContext = (): AcceptContextInput => {
+    const issues = c.closingIssues.map((n) => {
+      try {
+        const issue = forge.issue(n);
+        return { id: n, title: issue.title, body: issue.body };
+      } catch {
+        return { id: n, failed: true };
+      }
+    });
+    let comments: { author: string; body: string }[] = [];
+    try {
+      comments = forge
+        .issueComments(c.id)
+        .filter((comment) => {
+          try {
+            return isTrustedAuthor(comment.author);
+          } catch {
+            return false;
+          }
+        })
+        .map((comment) => ({ author: comment.author.login, body: comment.body }));
+    } catch (e) {
+      console.warn(t(`  ⚠ 读 #${c.id} 的评论失败（${e instanceof Error ? e.message : e}），验收上下文里当没有评论`, `  ⚠ Reading #${c.id}'s comments failed (${e instanceof Error ? e.message : e}); the acceptance context treats them as none`));
+    }
+    return { prBody: c.body, issues, comments };
+  };
+  const runSession = async (clean: { branch: string; sha: string }, context: string): Promise<string> => {
+    // baseBranch 也指临时分支：本地分支已存在，它只是建 worktree 的兜底基线。
+    // baseBranch points at the temp branch too: the local branch already exists, it's only the fallback base for building the worktree.
+    const sandbox = await sandcastle.createSandbox({
+      branch: clean.branch,
+      baseBranch: clean.branch,
+      sandbox: sandboxFor({ [project.forge.tokenEnv]: "" }, `pr-${c.id}`),
+      copyToWorktree,
+    });
+    try {
+      // BRANCH / BASE 都传固定提交（PR 的 headSha / 合并提交的第一父）：worktree 里没有本地 PR 分支，origin/<base>
+      // 可能已被别的 fetch 推进，传名字会和实际合并用的 base 对不上——prompts/accept.md 的 git log/diff 才对得上。
+      // BRANCH / BASE both carry fixed commits (the PR's headSha / the merge commit's first parent): the worktree has
+      // no local PR branch and origin/<base> may have been advanced by another fetch, so names wouldn't match the base
+      // actually merged against — this is what keeps prompts/accept.md's git log/diff on target.
+      const run = await runAgent("accept", `pr-${c.id}`, `accept-pr-${c.id}-${c.headSha.slice(0, 7)}`, [], (agent) =>
+        sandbox.run({
+          name: `accept-pr-${c.id}`,
+          maxIterations: 1,
+          idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
+          agent,
+          promptFile: PROMPTS.accept,
+          promptArgs: { PR_ID: c.id, BRANCH: c.headSha, BASE: `${clean.sha}^1`, ACCEPT_CONTEXT: context },
+        }),
+      );
+      return run.stdout;
+    } finally {
+      // 结束后无论成败都清掉 worktree；临时分支由 runAcceptOnce 的 finally（dropTempMerge）删。
+      // The worktree goes away regardless of the outcome; the temp branch is dropped by runAcceptOnce's finally (dropTempMerge).
+      await closeQuietly(`pr-${c.id}`, () => sandbox.close());
+      trySh("git", ["worktree", "remove", "--force", sandbox.worktreePath]);
+    }
+  };
+  try {
+    return await runAcceptOnce(
+      {
+        tempMerge: (input) => tempMerge({ run: gitRun }, { remote: REMOTE, ...input }),
+        dropTempMerge: (branch) => dropTempMerge({ run: gitRun }, branch),
+        runSession,
+        gatherContext,
+        // 报告路径相对 process.cwd()，先建目录再写（acceptReportPath 只拼相对路径）。
+        // The report path is relative to process.cwd(); mkdir before the write (acceptReportPath only joins a relative path).
+        writeReport: (path, text) => {
+          const full = join(process.cwd(), path);
+          mkdirSync(dirname(full), { recursive: true });
+          writeFileSync(full, text);
+        },
+        recordVerdict: (id, sha, verdict, report) => recordVerdict({ root: process.cwd() }, id, sha, verdict, report),
+        recordAccepted: (id, sha) => recordAccepted({ root: process.cwd(), commentPr: (pid, body) => forge.commentPr(pid, body) }, id, sha),
+      },
+      c,
+    );
+  } catch (e) {
+    // 失败事件（#657 的口径：events.jsonl 只收失败事件，结论记在 pr-accept.json 的 results 里）。
+    // The failure event (#657's convention: events.jsonl takes failure events only; verdicts live in pr-accept.json's results).
+    recordIssueFailure(e, { issue: `pr-${c.id}`, phase: "accept" });
+    throw e;
   }
 }
 
@@ -4942,34 +5099,90 @@ async function schedule(): Promise<ScheduleResult> {
     start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), target, ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true, true);
   }
 
-  // PR 验收（#656，ADR 0017）：开关打开才在 plan 之前收集候选并逐行列出——纯展示，不起会话、不写标记（recordAccepted
-  // 留给 #657 在验收会话结束后调）；关着整块跳过、不碰 listAllOpenPrs。trustedLabelOk 照 holdUntrusted 的口径：
-  // forge 没有 labelActor 就认标签，有则只认宿主机 / 有写权限的人打的；isTrusted / labelActor / viewerLogin 抛错
-  // 由 selectCandidates 的 per-PR catch 挡成跳过，不挂整轮。
-  // PR acceptance (#656, ADR 0017): with the switch on, candidates are gathered before plan and listed line by
-  // line — display only, no sessions, no markers (recordAccepted is #657's, called after an acceptance session);
-  // off, the whole block is skipped and listAllOpenPrs untouched. trustedLabelOk mirrors holdUntrusted's
-  // convention: no labelActor on the forge honours the label, otherwise only the host / someone with write access
-  // applying it counts; throws from isTrusted / labelActor / viewerLogin are caught by selectCandidates' per-PR
-  // catch into skips, never taking down the pass.
+  // PR 验收（#656 起收集候选、#708 起起会话，ADR 0017）：开关打开才在 plan 之前收集候选并逐行列出，然后
+  // 后台对第一个没被挡住的候选跑一次验收（acceptOne，同一时间最多一个、不阻塞主循环）；关着整块跳过、
+  // 不碰 listAllOpenPrs。trustedLabelOk 照 holdUntrusted 的口径：forge 没有 labelActor 就认标签，有则只认
+  // 宿主机 / 有写权限的人打的；isTrusted / labelActor / viewerLogin 抛错由 selectCandidates 的 per-PR catch
+  // 挡成跳过，不挂整轮。
+  // PR acceptance (candidates gathered since #656, sessions started since #708, ADR 0017): with the switch on,
+  // candidates are gathered before plan and listed line by line, then one acceptance runs in the background for the
+  // first candidate not blocked (acceptOne, at most one at a time, never blocking the loop); off, the whole block is
+  // skipped and listAllOpenPrs untouched. trustedLabelOk mirrors holdUntrusted's convention: no labelActor on the
+  // forge honours the label, otherwise only the host / someone with write access applying it counts; throws from
+  // isTrusted / labelActor / viewerLogin are caught by selectCandidates' per-PR catch into skips, never taking down the pass.
   if (project.prAcceptance.enabled) {
-    for (const line of formatPrAcceptance(
-      gatherPrAcceptance({
-        listAllOpenPrs: forge.listAllOpenPrs?.bind(forge),
-        isTrusted: isTrustedAuthor,
-        trustedLabelOk: (id) =>
-          forge.labelActor === undefined ||
-          labelActorOk(forge.labelActor(id, LABEL.trusted), {
-            agentLogin: project.agentLogin,
-            viewerLogin: () => forge.viewerLogin(),
-            permission: (l) => forge.repoPermission(l),
-          }),
-        hostComments: (id) => hostBodies(forge.issueComments(id)),
-        root: process.cwd(),
-        labels: { noAccept: LABEL.noAccept, trusted: LABEL.trusted },
-      }),
-    ))
-      console.log(line);
+    const selection = gatherPrAcceptance({
+      listAllOpenPrs: forge.listAllOpenPrs?.bind(forge),
+      isTrusted: isTrustedAuthor,
+      trustedLabelOk: (id) =>
+        forge.labelActor === undefined ||
+        labelActorOk(forge.labelActor(id, LABEL.trusted), {
+          agentLogin: project.agentLogin,
+          viewerLogin: () => forge.viewerLogin(),
+          permission: (l) => forge.repoPermission(l),
+        }),
+      hostComments: (id) => hostBodies(forge.issueComments(id)),
+      root: process.cwd(),
+      labels: { noAccept: LABEL.noAccept, trusted: LABEL.trusted },
+    });
+    for (const line of formatPrAcceptance(selection)) console.log(line);
+    // 上一轮的验收会话还没结束时只打印、不挑新候选（单飞）；已验 SHA 由候选筛选挡掉，进行中 / 标记发失败 /
+    // 会话失败（精确键）和冲突 / base 已解析后 stale 过的组合（组合键，按候选当前 base 比对，base 或 head 变了
+    // 才重试）由内存集合挡住——不挡的话
+    // 候选总取第一个没被挡的，前面的会饿死后面的。失败事件由 acceptOne 记。
+    // While a previous acceptance session is still running, print only and pick no new candidate (single-flight);
+    // accepted SHAs are blocked by candidate selection, in-flight / marker-failed / session-failed ones (exact
+    // keys) and combinations that conflicted / went stale after the base resolved (combo keys, compared against the
+    // candidate's current base, retried only when the base or head changed) by the in-memory sets — without them the first unblocked candidate would starve the rest. Failure events are
+    // acceptOne's.
+    if (acceptRunning) {
+      console.log(t("  PR 验收：上一轮的验收会话还没结束，本轮不挑新候选", "  PR acceptance: the previous acceptance session is still running; no new candidate this pass"));
+    } else {
+      // 候选当前的 base：只读本地跟踪 ref、不 fetch（tempMerge 每次都会 fetch 刷新它），读不到为空串——
+      // 空串不会和任何记过的组合键对上（空串 baseSha 不进集合），等于放行。
+      // The candidate's current base: the local tracking ref only, no fetch (every tempMerge fetches and
+      // refreshes it), empty when unreadable — matching no recorded combo key (empty baseShas never enter), i.e.
+      // let through.
+      const baseShaOf = (c: PrAcceptCandidate): string => {
+        const r = trySh("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${REMOTE}/${c.base}^{commit}`]);
+        return r.ok ? r.out.trim() : "";
+      };
+      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed]), acceptTriedCombos, baseShaOf);
+      if (next !== undefined) {
+        const key = `${next.id}@${next.headSha}`;
+        acceptInFlight.add(key);
+        acceptRunning = true;
+        void acceptOne(next)
+          .then((outcome) => {
+            // record-failed 按精确键进挡板（本次运行不再验这个 SHA）；conflict 和 base 已解析后的 stale 按组合键
+            // 进（base 或 head 变了才重试，同一组合只 recordVerdict 一次——results 不每轮追加）；空串 baseSha 的
+            // stale 不进，下一轮再试（triedComboKey 给 undefined）。
+            // record-failed enters by the exact key (never accepted again this run); a conflict and a stale after
+            // the base resolved enter by the combo key (retried only when the base or head changed, one
+            // recordVerdict per combination — results don't append every pass); a stale with an empty baseSha
+            // stays out and retries next pass (triedComboKey gives undefined).
+            if (outcome.kind === "record-failed") acceptFailed.add(key);
+            const combo = triedComboKey(next, outcome);
+            if (combo !== undefined) acceptTriedCombos.add(combo);
+          })
+          .catch((e) => {
+            // 会话失败也进失败集合（review #708）：本次运行不再重跑这个 SHA——每轮重试只会持续花钱。
+            // A session failure enters the failed set too (review #708): this SHA isn't re-run in this run —
+            // retrying every pass would only burn money.
+            acceptFailed.add(key);
+            console.warn(
+              t(
+                `  ⚠ PR 验收 #${next.id} 没跑成：${e instanceof Error ? e.message : e}（本次运行不再重跑这个 SHA）`,
+                `  ⚠ PR acceptance #${next.id} didn't run: ${e instanceof Error ? e.message : e} (this SHA isn't re-run in this run)`,
+              ),
+            );
+          })
+          .finally(() => {
+            acceptRunning = false;
+            acceptInFlight.delete(key);
+          });
+      }
+    }
   }
 
   // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选
