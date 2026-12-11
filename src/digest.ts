@@ -88,16 +88,18 @@ let memoryLastSent: string | undefined;
  * 到点就发一条每日待办汇总：没到点（含 at 为 false、当天已发——文件或内存任一份记着今天都算）返回 false。到点后
  * 先收集（gather 会同步调 forge，可能抛错——只警告一行、不记已发，下一轮再试）；清单空不发但记已发；不空发一条
  * digest 事件——件数写在 reason 首行（action 会在 notify.ts 截到 1500 码点，清单里数不出来），清单在 action。
- * 发送失败也算已发（notifier 自己重试一次并警告，从不 reject）；写 digest.json 失败只警告（内存那份已挡住本次
+ * 内存那份「已发」在 notify 之前就置上（调用方用 void 调、不等它，notify 在途的几秒里下一轮就进来了）。发送
+ * 失败也算已发（notifier 自己重试一次并警告，从不 reject）；写 digest.json 失败只警告（内存那份已挡住本次
  * 运行内的重发，重启后可能多发一次）。返回是否真的发了一条。
  * Sends one daily to-do digest when due: not due (a false at, or already sent today — either the file or the
  * memory copy recording today counts) returns false. Once due it gathers first (gather calls the forge
  * synchronously and may throw — one warning line, nothing recorded as sent, retried next pass); an empty list
  * sends nothing but is recorded as sent; a non-empty one sends a digest event — the counts go in the reason's
  * first line (the action clips at 1500 code points in notify.ts, so they can't be counted there), the list in
- * the action. A failed send still counts as sent (the notifier retries once, warns and never rejects); a failed
- * digest.json write only warns (the memory copy already blocks resends within this run; a restart might send one
- * extra). Returns whether a digest was actually sent.
+ * the action. The in-memory "sent" is set before notify (the caller invokes this with void, so the next pass
+ * arrives within the seconds notify is in flight). A failed send still counts as sent (the notifier retries once,
+ * warns and never rejects); a failed digest.json write only warns (the memory copy already blocks resends within
+ * this run; a restart might send one extra). Returns whether a digest was actually sent.
  */
 export async function maybeSendDigest(deps: {
   at: string | false;
@@ -117,6 +119,12 @@ export async function maybeSendDigest(deps: {
     return false;
   }
   const items = buildTodo(input);
+  // 「已发」在 notify 之前就记进内存：main.ts 用 void 调本函数、不等它，下一轮会在 notify 在途的几秒里进来；
+  // 发送失败也算已发（notifier 从不 reject），提前置位语义不变，只挡住同一天重复发。
+  // "Sent" goes into memory before notify: main.ts calls this with void and doesn't wait, so the next pass arrives
+  // within the seconds notify is in flight; a failed send counts as sent anyway (the notifier never rejects), so
+  // recording early keeps the semantics and only blocks a same-day duplicate.
+  memoryLastSent = today;
   if (items.length > 0) {
     const overdue = items.filter((x) => x.overdue).length;
     // 语言跟终端（renderTodoMrkdwn 的行也是 term.ts 的 t() 渲染），一条消息里中英不混。
@@ -128,7 +136,6 @@ export async function maybeSendDigest(deps: {
       action: renderTodoMrkdwn(items),
     });
   }
-  memoryLastSent = today;
   try {
     writeDigestState(deps.root, { lastSent: today });
   } catch {

@@ -132,6 +132,18 @@ describe("maybeSendDigest", () => {
     expect(cap.sent).toHaveLength(1);
   });
 
+  it("第一次还没发完（notify 在途）时第二次也不发：main.ts 用 void 调、不阻塞循环，下一轮会在 notify 的几秒在途窗口里进来", async () => {
+    const cap = capture();
+    const now = at(8, 9, 0);
+    // 不 await 第一次：它同步走到 await notify 就挂起，此时内存还没记「已发」（main.ts 的循环不等它）。
+    // Don't await the first call: it runs synchronously up to the await on notify and suspends there, with "sent"
+    // not yet recorded in memory (main.ts's loop doesn't wait for it).
+    const first = maybeSendDigest({ at: "09:00", now, root: root(), gather: gatherWith(now, 1, 0), notify: cap.notify, warn: cap.warn });
+    expect(await maybeSendDigest({ at: "09:00", now, root: root(), gather: gatherWith(now, 1, 0), notify: cap.notify, warn: cap.warn })).toBe(false);
+    expect(await first).toBe(true);
+    expect(cap.sent).toHaveLength(1);
+  });
+
   it("文件里记了今天：不发（验收标准 1）", async () => {
     const r = root();
     writeDigestState(r, { lastSent: "2026-12-04" });

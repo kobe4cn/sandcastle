@@ -20,6 +20,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { localArtifactStore } from "../src/artifacts.ts";
 import { buildDeliveryIndex } from "../src/delivery-index.ts";
 import { listDeliveryHistory, readDeliveryState } from "../src/delivery-state.ts";
+import { readDigestState } from "../src/digest.ts";
 import { readLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { readEvents, summarize } from "../src/ops.ts";
@@ -31,11 +32,11 @@ afterAll(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-/** 把 v0.3 快照整棵拷成临时 root 下的 .sandcastle/（临时目录用法照 test/ops.test.ts 开头）。 / Copy the whole v0.3 snapshot in as a temp root's .sandcastle/ (temp-dir setup as at the top of test/ops.test.ts). */
-const seeded = (): string => {
+/** 把快照整棵拷成临时 root 下的 .sandcastle/（临时目录用法照 test/ops.test.ts 开头），默认 v0.3，别的版本传目录名。 / Copy a snapshot in whole as a temp root's .sandcastle/ (temp-dir setup as at the top of test/ops.test.ts); v0.3 by default, other versions by directory name. */
+const seeded = (version = "v0.3"): string => {
   const root = mkdtempSync(join(tmpdir(), "sandpipe-compat-"));
   dirs.push(root);
-  cpSync(SNAPSHOT, join(root, ".sandcastle"), { recursive: true });
+  cpSync(fileURLToPath(new URL(`./state-snapshots/${version}`, import.meta.url)), join(root, ".sandcastle"), { recursive: true });
   return root;
 };
 
@@ -125,5 +126,12 @@ describe("v0.3 状态快照：新版本能读旧版本写的状态 / v0.3 state 
     const only = buildDeliveryIndex(root, "102");
     expect(only.issues.map((i) => i.issue)).toEqual(["102"]);
     expect(only.issues[0]?.state?.pr?.state).toBe("merged");
+  });
+});
+
+describe("v1.3 状态快照：digest.json 读得回 / v1.3 state snapshot: digest.json reads back", () => {
+  it("readDigestState：lastSent 读得回，未知字段不挡（ADR 0013）", () => {
+    const root = seeded("v1.3");
+    expect(readDigestState(root)).toEqual({ lastSent: "2026-12-01" });
   });
 });
