@@ -135,7 +135,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
-import { nextAcceptCandidate, runAcceptOnce, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
+import { nextAcceptCandidate, runAcceptOnce, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -4119,22 +4119,28 @@ let mainCheckRunning = false;
 // 不认领 PR（#659）。三个内存集合挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
 // 冲突结论每轮追加、失败会话每轮重跑）：acceptInFlight / acceptFailed 按精确键 id@headSha 挡「正在验」和
 // 「已验标记发不上去、会话失败」的（后者本次运行不再验这个 SHA——标记评论是次数的依据，发不出去就不能当
-// 验过；失败重跑只持续花钱）；acceptTriedCombos 按组合键 id@headSha@baseSha 挡本次运行里冲突 / stale 过的
-// 组合——base 或 head 变了组合键不同、自然重试，同一组合只 recordVerdict 一次。已验过的 SHA 由候选筛选挡掉。
+// 验过；失败重跑只持续花钱）；acceptTriedCombos 按组合键 id@headSha@baseSha 挡本次运行里冲突 / base 已解析
+// 后 stale 过的组合，挑候选时拿候选当前的 base（只读本地跟踪 ref）精确比对——base 或 head 变了组合键不同、
+// 自然重试，同一组合只 recordVerdict 一次；空串 baseSha 的 stale（fetch / head 校验失败）不进集合、下一轮
+// 再试。已验过的 SHA 由候选筛选挡掉。
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
 // never blocking the loop, taking no running slot and claiming no PR (#659). Three in-memory sets block re-runs
 // (review #708: candidates always take the first unblocked one, so without these a front candidate starves the
 // rest, conflict verdicts append every pass and failed sessions re-run forever): acceptInFlight / acceptFailed
 // block "running right now" and "not accepted again this run" (marker-unpostable, session-failed) by the exact
 // id@headSha key — the marker comment is the count's authority, unposted means not accepted, and re-running
-// failures only burns money; acceptTriedCombos blocks combinations that conflicted / went stale this run by the
-// id@headSha@baseSha combo key — a changed base or head gives a different key and retries naturally, one
-// recordVerdict per combination. Already-accepted SHAs are blocked by candidate selection (shas).
+// failures only burns money; acceptTriedCombos blocks combinations that conflicted / went stale after the base
+// resolved this run by the id@headSha@baseSha combo key, compared exactly against the candidate's current base
+// (local tracking ref only) when picking — a changed base or head gives a different key and retries naturally,
+// one recordVerdict per combination; a stale with an empty baseSha (fetch / head check failed) stays out and
+// retries next pass. Already-accepted SHAs are blocked by candidate selection (shas).
 let acceptRunning = false;
 const acceptInFlight = new Set<string>();
 const acceptFailed = new Set<string>();
-// 冲突 / stale 过的组合键（id@headSha@baseSha）：base 或 head 变了才重试，同一组合只 recordVerdict 一次。
-// Combo keys (id@headSha@baseSha) that conflicted / went stale: retried only when the base or head changed, one
+// 冲突 / base 已解析后 stale 过的组合键（id@headSha@baseSha，由 triedComboKey 给出）：按候选当前的 base 精确
+// 比对，base 或 head 变了才重试，同一组合只 recordVerdict 一次。
+// Combo keys (id@headSha@baseSha, from triedComboKey) that conflicted / went stale after the base resolved:
+// compared exactly against the candidate's current base, retried only when the base or head changed, one
 // recordVerdict per combination.
 const acceptTriedCombos = new Set<string>();
 
@@ -5121,30 +5127,43 @@ async function schedule(): Promise<ScheduleResult> {
     });
     for (const line of formatPrAcceptance(selection)) console.log(line);
     // 上一轮的验收会话还没结束时只打印、不挑新候选（单飞）；已验 SHA 由候选筛选挡掉，进行中 / 标记发失败 /
-    // 会话失败（精确键）和冲突 / stale 过的组合（组合键，base 或 head 变了才重试）由内存集合挡住——不挡的话
+    // 会话失败（精确键）和冲突 / base 已解析后 stale 过的组合（组合键，按候选当前 base 比对，base 或 head 变了
+    // 才重试）由内存集合挡住——不挡的话
     // 候选总取第一个没被挡的，前面的会饿死后面的。失败事件由 acceptOne 记。
     // While a previous acceptance session is still running, print only and pick no new candidate (single-flight);
     // accepted SHAs are blocked by candidate selection, in-flight / marker-failed / session-failed ones (exact
-    // keys) and combinations that conflicted / went stale (combo keys, retried only when the base or head changed)
-    // by the in-memory sets — without them the first unblocked candidate would starve the rest. Failure events are
+    // keys) and combinations that conflicted / went stale after the base resolved (combo keys, compared against the
+    // candidate's current base, retried only when the base or head changed) by the in-memory sets — without them the first unblocked candidate would starve the rest. Failure events are
     // acceptOne's.
     if (acceptRunning) {
       console.log(t("  PR 验收：上一轮的验收会话还没结束，本轮不挑新候选", "  PR acceptance: the previous acceptance session is still running; no new candidate this pass"));
     } else {
-      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed]), acceptTriedCombos);
+      // 候选当前的 base：只读本地跟踪 ref、不 fetch（tempMerge 每次都会 fetch 刷新它），读不到为空串——
+      // 空串不会和任何记过的组合键对上（空串 baseSha 不进集合），等于放行。
+      // The candidate's current base: the local tracking ref only, no fetch (every tempMerge fetches and
+      // refreshes it), empty when unreadable — matching no recorded combo key (empty baseShas never enter), i.e.
+      // let through.
+      const baseShaOf = (c: PrAcceptCandidate): string => {
+        const r = trySh("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${REMOTE}/${c.base}^{commit}`]);
+        return r.ok ? r.out.trim() : "";
+      };
+      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed]), acceptTriedCombos, baseShaOf);
       if (next !== undefined) {
         const key = `${next.id}@${next.headSha}`;
         acceptInFlight.add(key);
         acceptRunning = true;
         void acceptOne(next)
           .then((outcome) => {
-            // 结论不是 clean 的都进挡板：record-failed 按精确键（本次运行不再验这个 SHA），stale / conflict
-            // 按组合键（base 或 head 变了才重试，同一组合只 recordVerdict 一次——results 不每轮追加）。
-            // Every non-clean outcome enters a blocking set: record-failed by the exact key (never accepted again
-            // this run), stale / conflict by the combo key (retried only when the base or head changed, one
-            // recordVerdict per combination — results don't append every pass).
+            // record-failed 按精确键进挡板（本次运行不再验这个 SHA）；conflict 和 base 已解析后的 stale 按组合键
+            // 进（base 或 head 变了才重试，同一组合只 recordVerdict 一次——results 不每轮追加）；空串 baseSha 的
+            // stale 不进，下一轮再试（triedComboKey 给 undefined）。
+            // record-failed enters by the exact key (never accepted again this run); a conflict and a stale after
+            // the base resolved enter by the combo key (retried only when the base or head changed, one
+            // recordVerdict per combination — results don't append every pass); a stale with an empty baseSha
+            // stays out and retries next pass (triedComboKey gives undefined).
             if (outcome.kind === "record-failed") acceptFailed.add(key);
-            else if (outcome.kind === "stale" || outcome.kind === "conflict") acceptTriedCombos.add(`${key}@${outcome.baseSha}`);
+            const combo = triedComboKey(next, outcome);
+            if (combo !== undefined) acceptTriedCombos.add(combo);
           })
           .catch((e) => {
             // 会话失败也进失败集合（review #708）：本次运行不再重跑这个 SHA——每轮重试只会持续花钱。

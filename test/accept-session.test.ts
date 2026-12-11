@@ -84,20 +84,20 @@ describe("acceptReportPath（#705）", () => {
 });
 
 // 挑候选与一次验收的编排（#708）：nextAcceptCandidate 用 id@headSha 的键挡住进行中 / 失败的 SHA，另用
-// id@headSha@baseSha 的组合键挡住本次运行里冲突 / stale 过的组合（base 或 head 变了才重试——排在前面的候选
-// 一直冲突也不会饿死后面的）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
+// id@headSha@baseSha 的组合键挡住本次运行里冲突 / base 已解析后 stale 过的组合（按候选当前的 base 精确比对，
+// base 或 head 变了才重试——排在前面的候选一直冲突也不会饿死后面的；空串 baseSha 的 stale 不进挡板）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
 // 什么都不记（两者都把 baseSha 带回给调用方做挡板键）、clean 起会话后先写报告再记结论最后发已验标记
 // （recordAccepted 抛错返回 record-failed 让 main 挡住这个 SHA），dropTempMerge 在 finally 里、会话抛错也清
 // 临时分支。
 // Picking a candidate and one acceptance's flow (#708): nextAcceptCandidate blocks in-flight / failed SHAs by
-// the id@headSha key, and combinations that conflicted / went stale this run by the id@headSha@baseSha combo key
-// (retried only when the base or head changed — a front candidate stuck in conflicts no longer starves the ones
-// behind); runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with no session,
+// the id@headSha key, and combinations that conflicted / went stale after the base resolved this run by the id@headSha@baseSha combo
+// key (compared exactly against the candidate's current base, retried only when the base or head changed — a front
+// candidate stuck in conflicts no longer starves the ones behind; an empty-baseSha stale stays out); runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with no session,
 // a stale records nothing (both carry baseSha back to the caller for the blocking key), a clean starts the session
 // then writes the report, records the verdict and posts the accepted marker last (a throwing recordAccepted
 // returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the temp branch even
 // when the session throws.
-import { nextAcceptCandidate, runAcceptOnce, type RunAcceptDeps } from "../src/accept-session.ts";
+import { nextAcceptCandidate, runAcceptOnce, triedComboKey, type RunAcceptDeps } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
 
@@ -127,18 +127,40 @@ describe("nextAcceptCandidate（#708）", () => {
     const other = cand("802", "sha-b");
     // #801 的 head@base 组合这轮冲突过了：挡 #801，不挡 #802。
     // #801's head@base combination already conflicted this run: blocks #801, not #802.
-    expect(nextAcceptCandidate([a, other], new Set(), new Set(["801@sha-a@base-1"]))).toBe(other);
+    expect(nextAcceptCandidate([a, other], new Set(), new Set(["801@sha-a@base-1"]), () => "base-1")).toBe(other);
   });
 
-  it("组合键只在 base 或 head 变了才放行：同一组合挡住、base 动了重试", () => {
+  it("组合键只在 base 或 head 变了才放行：按候选当前的 base 精确比对，同一组合挡住、base 动了重试", () => {
     const a = cand("801", "sha-a");
     const tried = new Set(["801@sha-a@base-1"]);
-    expect(nextAcceptCandidate([a], new Set(), tried)).toBeUndefined();
-    expect(nextAcceptCandidate([a], new Set(), new Set(["801@sha-a@base-1", "801@sha-a@base-2"]))).toBeUndefined();
-    // base 动了（挡板里只有旧的 base-1，远端已到 base-2）：同一 head 也重试；别的组合挡不着它。
-    // The base moved (the blocking set holds only the old base-1 while the remote is at base-2): the same head
-    // retries; other combinations don't block it.
-    expect(nextAcceptCandidate([a], new Set(), new Set(["802@sha-b@base-1", "801@sha-z@base-1"]))).toBe(a);
+    // 当前 base 仍是 base-1：同一组合，挡住。
+    // The current base is still base-1: the same combination, blocked.
+    expect(nextAcceptCandidate([a], new Set(), tried, () => "base-1")).toBeUndefined();
+    // base 动了（挡板里只有旧的 base-1，本地跟踪 ref 已到 base-2）：同一 head 重试。
+    // The base moved (the blocking set holds only the old base-1, the local tracking ref is at base-2): the same
+    // head retries.
+    expect(nextAcceptCandidate([a], new Set(), tried, () => "base-2")).toBe(a);
+    // 别的 id / head 的组合挡不着它。
+    // Combinations of another id / head don't block it.
+    expect(nextAcceptCandidate([a], new Set(), new Set(["802@sha-b@base-1", "801@sha-z@base-1"]), () => "base-1")).toBe(a);
+  });
+
+  it("stale 且 baseSha 为空串（fetch / head 校验失败）不进挡板，下一轮照样挑中该候选（票代拍板第 3 条：stale 下一轮再试）", () => {
+    const a = cand("801", "sha-a");
+    const tried = new Set<string>();
+    const key = triedComboKey(a, { kind: "stale", baseSha: "" });
+    expect(key).toBeUndefined();
+    if (key !== undefined) tried.add(key);
+    expect(nextAcceptCandidate([a], new Set(), tried, () => "")).toBe(a);
+    expect(nextAcceptCandidate([a], new Set(), tried, () => "base-1")).toBe(a);
+  });
+
+  it("triedComboKey：conflict / base 已解析后的 stale 给 id@headSha@baseSha，done / record-failed 不给", () => {
+    const a = cand("801", "sha-a");
+    expect(triedComboKey(a, { kind: "conflict", baseSha: "base-1" })).toBe("801@sha-a@base-1");
+    expect(triedComboKey(a, { kind: "stale", baseSha: "base-1" })).toBe("801@sha-a@base-1");
+    expect(triedComboKey(a, { kind: "done" })).toBeUndefined();
+    expect(triedComboKey(a, { kind: "record-failed" })).toBeUndefined();
   });
 
   it("第一个候选失败（skip 精确键）时放行第二个候选（review #708：不饿死）", () => {
@@ -198,8 +220,9 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts"], baseSha: "base-1" });
     const c = cand("801", "sha-a");
     const outcome = await runAcceptOnce(deps, c);
-    const triedCombos = new Set([`${c.id}@${c.headSha}@${outcome.kind === "conflict" || outcome.kind === "stale" ? outcome.baseSha : ""}`]);
-    expect(nextAcceptCandidate([c], new Set(), triedCombos)).toBeUndefined();
+    const key = triedComboKey(c, outcome);
+    const triedCombos = new Set(key === undefined ? [] : [key]);
+    expect(nextAcceptCandidate([c], new Set(), triedCombos, () => "base-1")).toBeUndefined();
     expect(calls.filter((x) => x.startsWith("verdict:"))).toEqual(["verdict:801:sha-a:conflict:"]);
   });
 
