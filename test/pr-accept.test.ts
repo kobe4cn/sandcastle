@@ -1,7 +1,9 @@
 // PR 验收的候选筛选与已验记录（#656，ADR 0017）：selectCandidates 逐条测跳过原因（fork / draft / sandcastle/
 // 分支 / no-accept / 不可信无标签 / 不可信带标签但打标签的人无权限 / head SHA 已验 / 依赖抛错按挡住）与超限
 // （已验 5 次不进候选），便宜过滤在前、被挡的不查权限和评论；parse / read / write 坏 JSON 当空（照
-// test/digest.test.ts 的临时 root）；parsePrAcceptMarkers 取全部 SHA 去重；recordAccepted 先发评论再写文件；
+// test/digest.test.ts 的临时 root）；parsePrAcceptMarkers 取全部 SHA 去重；补救标记 pr-accept-remedy@ 只认
+// 第一行、去重、不计次也不被计成验收（#744），候选的 remedyTried 来自宿主机补救标记（同一份评论读出，#663
+// 决定第 1 条）；recordAccepted 先发评论再写文件；
 // gatherPrAcceptance 在 listAllOpenPrs 缺省 / 抛错时返回空；已验次数 = 宿主机标记评论 ∪ 状态文件，文件丢了
 // 上限不失效；formatPrAcceptance 的中英终端行。
 // Candidate selection and the accepted record for PR acceptance (#656, ADR 0017): selectCandidates is tested per
@@ -9,7 +11,10 @@
 // author whose label was applied by someone without permission / an already-accepted head SHA / a throwing
 // dependency blocking) and the over-limit case (5 accepted times keeps a PR out of candidates), with the cheap
 // filters first so blocked PRs get no permission or comment lookups; parse / read / write treat broken JSON as
-// empty (temp roots as in test/digest.test.ts); parsePrAcceptMarkers collects all SHAs deduplicated; recordAccepted
+// empty (temp roots as in test/digest.test.ts); parsePrAcceptMarkers collects all SHAs deduplicated; the remedy
+// marker pr-accept-remedy@ counts only on the first line, deduplicates, and neither charges the count nor gets
+// counted as an acceptance (#744), a candidate's remedyTried coming from the host remedy markers (read out of the
+// same comments, #663 decision 1); recordAccepted
 // posts the comment before writing the file; gatherPrAcceptance returns empty with listAllOpenPrs missing or
 // throwing; the accepted count = host marker comments ∪ the state file, so a lost file never disables the cap;
 // formatPrAcceptance's terminal lines in both languages.
@@ -25,11 +30,14 @@ import {
   PR_ACCEPT_FILE,
   PR_ACCEPT_MARK_PREFIX,
   PR_ACCEPT_OVER_LIMIT_MARK,
+  PR_ACCEPT_REMEDY_MARK_PREFIX,
   formatPrAcceptance,
   gatherPrAcceptance,
   parsePrAcceptMarkers,
   parsePrAcceptState,
+  parseRemedyMarkers,
   prAcceptMarker,
+  prAcceptRemedyMarker,
   prClaimKey,
   readPrAcceptState,
   recordAccepted,
@@ -69,12 +77,13 @@ const pr = (id: string, over: Partial<ForgeOpenPr> = {}): ForgeOpenPr => ({
 
 /** selectCandidates 的依赖：作者 alice 可信，其余按用例覆盖。 / selectCandidates' deps: alice is trusted; cases override the rest. */
 const deps = (
-  over: Partial<{ isTrusted: (a: Author) => boolean; trustedLabelOk: (id: string) => boolean; verified: (id: string) => string[]; overLimitNoticed: (id: string) => boolean }> = {},
+  over: Partial<{ isTrusted: (a: Author) => boolean; trustedLabelOk: (id: string) => boolean; verified: (id: string) => string[]; overLimitNoticed: (id: string) => boolean; remedyTried: (id: string, sha: string) => boolean }> = {},
 ) => ({
   isTrusted: (a: Author) => a.login === "alice",
   trustedLabelOk: () => true,
   verified: () => [],
   overLimitNoticed: () => false,
+  remedyTried: () => false,
   labels: { noAccept: "sandcastle:no-accept", trusted: "sandcastle:trusted" },
   ...over,
 });
@@ -82,7 +91,7 @@ const deps = (
 describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reasons and candidates", () => {
   it("可信作者的普通 PR 进候选，带上 base / 正文 / 关联票（#708：验收会话要用，main 不再查一次列表）", () => {
     const r = selectCandidates([pr("801", { base: "dev", body: "修复了 X，closes #12", closingIssues: ["12"] })], deps());
-    expect(r).toEqual({ candidates: [{ id: "801", branch: "feature/x", headSha: "sha-801", base: "dev", body: "修复了 X，closes #12", closingIssues: ["12"] }], skipped: [], overLimit: [] });
+    expect(r).toEqual({ candidates: [{ id: "801", branch: "feature/x", headSha: "sha-801", base: "dev", body: "修复了 X，closes #12", closingIssues: ["12"], remedyTried: false }], skipped: [], overLimit: [] });
   });
 
   it("fork 开的跳过，且不查作者权限和已验记录", () => {
@@ -124,7 +133,7 @@ describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reas
 
   it("作者不可信但 trusted 标签有效也进候选", () => {
     const r = selectCandidates([pr("801", { author: { login: "eve", bot: false }, labels: ["sandcastle:trusted"] })], deps());
-    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
+    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [], remedyTried: false }]);
   });
 
   it("head SHA 已验过跳过", () => {
@@ -150,7 +159,14 @@ describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reas
 
   it("已验 4 次还没超限，照常进候选", () => {
     const r = selectCandidates([pr("801")], deps({ verified: () => ["s1", "s2", "s3", "s4"] }));
-    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
+    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [], remedyTried: false }]);
+  });
+
+  it("候选的 remedyTried 跟 deps.remedyTried(id, sha) 走（#744：true 表示这个 head SHA 已补救过一次，不再补救）", () => {
+    const remedyTried = vi.fn((_id: string, _sha: string) => true);
+    const r = selectCandidates([pr("801")], deps({ remedyTried }));
+    expect(r.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [], remedyTried: true }]);
+    expect(remedyTried).toHaveBeenCalledWith("801", "sha-801");
   });
 
   it("isTrusted / trustedLabelOk / verified 抛错都按挡住处理（fail-closed）", () => {
@@ -253,6 +269,19 @@ describe("标记评论：生成与解析 / The marker comment: building and pars
 
   it("parsePrAcceptMarkers：空列表返回空", () => {
     expect(parsePrAcceptMarkers([])).toEqual([]);
+  });
+
+  it("prAcceptRemedyMarker / parseRemedyMarkers：只认评论第一行、去重，非标记评论忽略（#744）", () => {
+    expect(prAcceptRemedyMarker("abc")).toBe("<!-- sandcastle:pr-accept-remedy@abc -->");
+    const bodies = [prAcceptRemedyMarker("s1"), "普通评论", prAcceptRemedyMarker("s2"), prAcceptRemedyMarker("s1"), `副标题\n${prAcceptRemedyMarker("s3")}`];
+    expect(parseRemedyMarkers(bodies)).toEqual(["s1", "s2"]);
+    expect(parseRemedyMarkers([])).toEqual([]);
+  });
+
+  it("补救标记不以 pr-accept@ 前缀开头、不被 parsePrAcceptMarkers 计成一次验收（#663 决定 1：补救不占次数额度）", () => {
+    expect(PR_ACCEPT_REMEDY_MARK_PREFIX.startsWith(PR_ACCEPT_MARK_PREFIX)).toBe(false);
+    expect(prAcceptRemedyMarker("s1").startsWith(PR_ACCEPT_MARK_PREFIX)).toBe(false);
+    expect(parsePrAcceptMarkers([prAcceptRemedyMarker("s1"), "正文"])).toEqual([]);
   });
 });
 
@@ -390,7 +419,7 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
     const comments = vi.fn((_id: string) => []);
     const r = gatherPrAcceptance(gatherDeps({ listAllOpenPrs: () => [pr("801", { fromFork: true }), pr("802")], hostComments: comments }));
     expect(r.skipped).toEqual([{ id: "801", reason: "fork" }]);
-    expect(r.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802", base: "main", body: "", closingIssues: [] }]);
+    expect(r.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802", base: "main", body: "", closingIssues: [], remedyTried: false }]);
     expect(comments.mock.calls.map((c) => c[0])).toEqual(["802"]);
   });
 
@@ -420,15 +449,38 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
   it("over-limit 标记不计入已验次数（不能以 pr-accept@ 前缀开头，否则会把自己算一次）", () => {
     const r = root();
     const out = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => [PR_ACCEPT_OVER_LIMIT_MARK] }));
-    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
+    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [], remedyTried: false }]);
     expect(PR_ACCEPT_OVER_LIMIT_MARK.startsWith(PR_ACCEPT_MARK_PREFIX)).toBe(false);
+  });
+
+  it("宿主机评论有当前 head SHA 的补救标记 → 该候选 remedyTried: true，评论只读一次（#744）", () => {
+    const r = root();
+    const comments = vi.fn(() => [prAcceptRemedyMarker("sha-801")]);
+    const out = gatherPrAcceptance(gatherDeps({ root: r, hostComments: comments }));
+    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [], remedyTried: true }]);
+    expect(comments).toHaveBeenCalledTimes(1);
+  });
+
+  it("旧 SHA 有补救标记、新 SHA 没有：新 SHA 照常成为候选、remedyTried: false，补救标记不计入已验次数（验收标准 3）", () => {
+    const r = root();
+    const out = gatherPrAcceptance(
+      gatherDeps({
+        root: r,
+        listAllOpenPrs: () => [pr("801", { headSha: "sha-new" })],
+        // 5 个补救标记：要是计次就该超限了（补救不占次数额度，#663 决定第 1 条）。
+        // 5 remedy markers: they'd mean over limit if they charged the count (a remedy charges none of the cap, #663 decision 1).
+        hostComments: () => ["sha-1", "sha-2", "sha-3", "sha-4", "sha-old"].map(prAcceptRemedyMarker),
+      }),
+    );
+    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-new", base: "main", body: "", closingIssues: [], remedyTried: false }]);
+    expect(out.overLimit).toEqual([]);
   });
 
   it("评论与文件重叠的只数一次", () => {
     const r = root();
     writePrAcceptState(r, { prs: { "801": { shas: ["s1", "s2", "s3"] } } });
     const out = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => ["s1", "s2"].map(prAcceptMarker) }));
-    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [] }]);
+    expect(out.candidates).toEqual([{ id: "801", branch: "feature/x", headSha: "sha-801", base: "main", body: "", closingIssues: [], remedyTried: false }]);
   });
 
   it("读评论抛错按查不到挡住这个 PR，不挂整轮", () => {
@@ -437,7 +489,7 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
       gatherDeps({ listAllOpenPrs: () => [pr("801"), pr("802")], hostComments: (id) => (id === "801" ? (() => { throw new Error("gh down"); })() : []), warn: (s) => warns.push(s) }),
     );
     expect(out.skipped).toEqual([{ id: "801", reason: "lookup" }]);
-    expect(out.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802", base: "main", body: "", closingIssues: [] }]);
+    expect(out.candidates).toEqual([{ id: "802", branch: "feature/x", headSha: "sha-802", base: "main", body: "", closingIssues: [], remedyTried: false }]);
   });
 });
 
@@ -450,7 +502,7 @@ describe("prClaimKey：验收认领的键 / prClaimKey: the acceptance claim key
 describe("formatPrAcceptance：终端行 / formatPrAcceptance: terminal lines", () => {
   it("候选、跳过原因、超限各一行，全空没有行", () => {
     const r = {
-      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [] }],
+      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [], remedyTried: false }],
       skipped: [{ id: "802", reason: "fork" as const }, { id: "803", reason: "untrusted" as const }],
       overLimit: [{ id: "804", count: 5, noticed: false }],
     };
@@ -466,7 +518,7 @@ describe("formatPrAcceptance：终端行 / formatPrAcceptance: terminal lines", 
   it("英文文案随终端语言", () => {
     setTermLanguage("en", {});
     const lines = formatPrAcceptance({
-      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [] }],
+      candidates: [{ id: "801", branch: "feature/x", headSha: "abcdef1234", base: "main", body: "", closingIssues: [], remedyTried: false }],
       skipped: [{ id: "802", reason: "fork" }],
       overLimit: [{ id: "804", count: 5, noticed: false }],
     });
