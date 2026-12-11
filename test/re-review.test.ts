@@ -586,6 +586,39 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     expect(v.report).not.toContain("tokC");
   });
 
+  it("withDependencyChanges：.yarnrc.yml 认证键的多行值（块标记 / 空值）后面缩进更深的续行也遮成 ***，遇到不深于键的行停（#736）", () => {
+    const v = withDependencyChanges(
+      { verdict: "merge", report: "报告" },
+      [
+        {
+          file: ".yarnrc.yml",
+          kind: "manifest",
+          lines: [
+            "+npmScopes:",
+            "+  acme:",
+            "+    npmAuthToken: >-",
+            "+      tokD",
+            "+      tokD2",
+            "+    npmRegistryServer: https://npm.acme.dev",
+            "+npmAuthIdent: |+2",
+            "+  tokE",
+            "+",
+            "+  tokE2",
+            "-npmAuthToken:",
+            "-  tokF\r",
+            "+enableTelemetry: false",
+          ],
+        },
+      ],
+      [],
+    );
+    for (const t of ["tokD", "tokE", "tokF"]) expect(v.report).not.toContain(t);
+    expect(v.report).toContain("+    npmAuthToken: ***\n+      ***\n+      ***\n+    npmRegistryServer: https://npm.acme.dev");
+    expect(v.report).toContain("+npmAuthIdent: ***\n+  ***\n+\n+  ***\n");
+    expect(v.report).toContain("-npmAuthToken:***\n-  ***\n+enableTelemetry: false");
+    expect(v.report).toContain("+npmScopes:\n+  acme:\n");
+  });
+
   it("withDependencyChanges：没有变化时 humanMerge 为 []、报告和结论不变", () => {
     expect(withDependencyChanges({ verdict: "merge", report: "好" }, [], [])).toEqual({ verdict: "merge", report: "好", humanMerge: [] });
   });

@@ -526,9 +526,40 @@ function maskAuthValues(line: string): string {
 }
 
 /**
+ * 遮 `.yarnrc.yml` 认证键多行值的续行（#736，纯函数）：`npmAuthToken` / `npmAuthIdent` 行（键名可带引号、大小写不
+ * 敏感）的值为空或是块标记（`|` / `>`，可带 `-` / `+` 和数字）时，令牌在后面的续行里——把紧跟其后、同一 `+` / `-`
+ * 前缀、缩进比键更深的连续行换成 `<前缀><缩进>***`；只有空白的行（块标量里合法的空行）原样跳过不打断，遇到缩进不
+ * 深于键的行或换了前缀就停。键行本身的值交给 maskAuthValues。要在截断之前做（续行可能跨第 50 行）。
+ * Masks the continuation lines of a multi-line `.yarnrc.yml` auth value (#736, pure): when an `npmAuthToken` /
+ * `npmAuthIdent` line (key optionally quoted, case-insensitive) has an empty value or a block indicator (`|` / `>`,
+ * optionally with `-` / `+` and a digit), the token sits on the following lines — the run of lines right after it with
+ * the same `+` / `-` prefix and deeper indentation than the key becomes `<prefix><indent>***`; whitespace-only lines
+ * (legal blank lines inside a block scalar) are kept and don't break the run, and it stops at a line indented no
+ * deeper than the key or with another prefix. The key line's own value is left to maskAuthValues. Must run before the
+ * cap (the continuation may cross line 50).
+ */
+function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
+  const out = [...lines];
+  for (let i = 0; i < out.length; i++) {
+    const key = /^([+-])([ \t]*)["']?(?:npmAuthToken|npmAuthIdent)["']?\s*:\s*(?:[|>][-+0-9]*\s*)?$/i.exec(out[i]);
+    if (!key) continue;
+    const [, prefix, keyIndent] = key;
+    for (let j = i + 1; j < out.length && out[j].startsWith(prefix); j++) {
+      const body = out[j].slice(1);
+      if (!body.trim()) continue;
+      const indent = /^[ \t]*/.exec(body)![0];
+      if (indent.length <= keyIndent.length) break;
+      out[j] = `${prefix}${indent}***`;
+      i = j;
+    }
+  }
+  return out;
+}
+
+/**
  * 把依赖变化并进验收结论（#718）：有变化时报告最前面放「依赖变化」一节——lockfile 只列文件名，清单列文件名和
- * 增删行。增删行先过 redactSecrets 遮掉密钥扫描命中值和已知凭据值（清单的 - 行没被密钥扫描扫过），`.npmrc` /
- * `.yarnrc.yml` 的行再按键名遮认证键的值（#736），最后才按每文件最多 50 行截断（超出写「省略 N 行」，按遮后
+ * 增删行。增删行先过 redactSecrets 遮掉密钥扫描命中值和已知凭据值（清单的 - 行没被密钥扫描扫过），`.yarnrc.yml`
+ * 认证键多行值的续行遮掉，`.npmrc` / `.yarnrc.yml` 的行再按键名遮认证键的值（#736），最后才按每文件最多 50 行截断（超出写「省略 N 行」，按遮后
  * 行数算——整段 PEM 遮盖会塌成一行，先截会留下跨第 50 行的多行密钥的后半截）。节放最前而不是末尾（#736）：
  * `acceptPublishBody` 超长截的是尾部，依赖一节在前才保得住（门槛 / 密钥扫描节仍在末尾，超长被截不在本票范围）。
  * 路径照 withSecretScan 转义；没变化不加节。总是返回 `humanMerge` = 变化文件路径去重排序（没变化为 []），
@@ -537,8 +568,8 @@ function maskAuthValues(line: string): string {
  * Merges dependency changes into the acceptance verdict (#718): with changes, a "dependency changes" section goes
  * at the very front of the report — lockfiles listed by name only, manifests with their name and added / removed
  * lines. The lines first pass redactSecrets for the secret-scan hits and known credential values (a manifest's -
- * lines were never secret-scanned), then `.npmrc` / `.yarnrc.yml` lines get their auth-key values masked by key
- * name (#736), and only then are they capped at 50 lines per file (the rest noted as "N lines omitted", counted on
+ * lines were never secret-scanned), then the continuation lines of a multi-line `.yarnrc.yml` auth value and the
+ * auth-key values on `.npmrc` / `.yarnrc.yml` lines get masked by key name (#736), and only then are they capped at 50 lines per file (the rest noted as "N lines omitted", counted on
  * the masked lines — whole-block PEM masking collapses into one line, and capping first would leave the tail of a
  * multi-line secret crossing line 50). The section is front rather than last (#736): `acceptPublishBody` truncates
  * the tail on overflow, so only a front section survives (the gate / secret-scan sections stay last and may be cut;
@@ -553,12 +584,15 @@ export function withDependencyChanges(v: AcceptVerdict, changes: readonly Depend
   const items = changes.map((c) => {
     if (c.kind === "lockfile") return `- \`${safe(c.file)}\`（lockfile）`;
     // 先遮后截（#736）：整段 PEM 遮盖会塌成一行 ***，先截会把跨第 50 行的多行密钥的后半截留在报告里；
-    // 「省略 N 行」按遮后的行数算。`.npmrc` / `.yarnrc.yml` 的行另按键名遮认证值。
+    // 「省略 N 行」按遮后的行数算。`.npmrc` / `.yarnrc.yml` 的行另按键名遮认证值（`.yarnrc.yml` 多行值的续行也遮）。
     // Mask before capping (#736): whole-block PEM masking collapses into one *** line, so capping first would leave
     // the tail of a multi-line secret that crosses line 50 in the report; the omitted count uses the masked lines.
-    // `.npmrc` / `.yarnrc.yml` lines also get their auth values masked by key name.
+    // `.npmrc` / `.yarnrc.yml` lines also get their auth values masked by key name (with the continuation lines of a
+    // multi-line `.yarnrc.yml` value).
     const redacted = redactSecrets(c.lines.join("\n"), secrets).split("\n");
-    const masked = AUTH_CONFIG_NAMES.has(c.file.slice(c.file.lastIndexOf("/") + 1)) ? redacted.map(maskAuthValues) : redacted;
+    const base = c.file.slice(c.file.lastIndexOf("/") + 1);
+    const blockMasked = base === ".yarnrc.yml" ? maskYamlBlockAuthValues(redacted) : redacted;
+    const masked = AUTH_CONFIG_NAMES.has(base) ? blockMasked.map(maskAuthValues) : blockMasked;
     const shown = masked.slice(0, DEPENDENCY_LINES_MAX);
     const omitted = masked.length - shown.length;
     const tail = omitted > 0 ? `\n\n（省略 ${omitted} 行）` : "";
