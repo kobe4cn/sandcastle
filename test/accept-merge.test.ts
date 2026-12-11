@@ -137,6 +137,26 @@ describe("tempMerge：本地临时合并 / tempMerge: the local temp merge", () 
     expect(gitOut(s.root, "branch", "--list", "sandcastle/accept-*")).toBe("");
   });
 
+  it("并发 fetch 在 fetch base 与读 base 之间覆盖 FETCH_HEAD：base 仍是 origin 上 main 的 head（review #707）", () => {
+    const s = setup();
+    const run = runIn(s.root);
+    let pending = false;
+    // 拦到 fetch origin main 之后、下一条 rev-parse 之前，插一次别的分支的 fetch（模拟 main.ts 别的工作流）。
+    // After fetch origin main and before the next rev-parse, slip in another branch's fetch (as main.ts's other workflows would).
+    const racy = (cmd: string, args: string[]): { ok: boolean; stdout: string } => {
+      if (pending && cmd === "git" && args[0] === "rev-parse") {
+        pending = false;
+        git(s.root, "fetch", "-q", "origin", "feature/conflict");
+      }
+      const r = run(cmd, args);
+      if (cmd === "git" && args.join(" ") === "fetch origin main") pending = true;
+      return r;
+    };
+    const res = tempMerge({ run: racy }, { remote: "origin", base: "main", branch: "feature/clean", headSha: s.cleanHead, id: "906" });
+    if (res.kind !== "clean") throw new Error(`expected clean, got ${res.kind}`);
+    expect(gitOut(s.root, "rev-parse", `${res.branch}^1`)).toBe(gitOut(s.origin, "rev-parse", "main"));
+  });
+
   it("dropTempMerge 删掉临时分支（验收标准 1）", () => {
     const s = setup();
     const res = tempMerge({ run: runIn(s.root) }, { remote: "origin", base: "main", branch: "feature/clean", headSha: s.cleanHead, id: "905" });
