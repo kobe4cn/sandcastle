@@ -134,7 +134,7 @@ describe("acceptReportPath（#705）", () => {
 // report), then the report is written, the verdict recorded and the accepted marker posted last (a throwing
 // recordAccepted returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the
 // temp branch even when the session throws.
-import { acceptPublishBody, AUDIT_FALLBACK_TIMEOUT_S, nextAcceptCandidate, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
+import { acceptPublishBody, AUDIT_FALLBACK_TIMEOUT_S, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, nextAcceptCandidate, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type ClaimBackoffState, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
 
@@ -254,6 +254,95 @@ describe("staleStreak（#716）", () => {
       if (staleStreak(counts, a, { kind: "stale", baseSha: "" })) skip.add("801@sha-a");
     }
     expect(nextAcceptCandidate([a, other], skip)).toBe(other);
+  });
+});
+
+describe("pickClaimedCandidate（#739）", () => {
+  it("第一个候选认领失败时同一轮接着挑第二个：tryClaim 按顺序调两次，返回第二个（不饿死）", () => {
+    const a = cand("801", "sha-a");
+    const other = cand("802", "sha-b");
+    const calls: string[] = [];
+    const picked = pickClaimedCandidate([a, other], new Set(), new Set(), () => "", (c) => {
+      calls.push(c.id);
+      return c.id === "802";
+    });
+    expect(picked).toBe(other);
+    expect(calls).toEqual(["801", "802"]);
+  });
+
+  it("全部候选认领失败返回 undefined，每个候选各试一次（循环有界，不会反复挑同一个）", () => {
+    const a = cand("801", "sha-a");
+    const b = cand("802", "sha-b");
+    const calls: string[] = [];
+    expect(pickClaimedCandidate([a, b], new Set(), new Set(), () => "", (c) => {
+      calls.push(c.id);
+      return false;
+    })).toBeUndefined();
+    expect(calls).toEqual(["801", "802"]);
+  });
+
+  it("挡板（skip / triedCombos）挡住的候选不试认领：只对没被挡的候选调 tryClaim", () => {
+    const a = cand("801", "sha-a");
+    const other = cand("802", "sha-b");
+    const calls: string[] = [];
+    expect(pickClaimedCandidate([a, other], new Set(["801@sha-a"]), new Set(), () => "", (c) => {
+      calls.push(c.id);
+      return false;
+    })).toBeUndefined();
+    expect(calls).toEqual(["802"]);
+  });
+
+  it("认领失败的局部 skip 只挡本轮：下一次调用（下一轮）照常从头挑，要不要退避由调用方按轮数决定", () => {
+    const a = cand("801", "sha-a");
+    expect(pickClaimedCandidate([a], new Set(), new Set(), () => "", () => false)).toBeUndefined();
+    expect(pickClaimedCandidate([a], new Set(), new Set(), () => "", () => true)).toBe(a);
+  });
+});
+
+describe("recordClaim / claimBackedOff（#739）", () => {
+  it("连续失败到 CLAIM_BACKOFF_AFTER 次后，接下来 CLAIM_BACKOFF_PASSES 轮内不再尝试，过期放行", () => {
+    expect(CLAIM_BACKOFF_AFTER).toBe(2);
+    expect(CLAIM_BACKOFF_PASSES).toBe(5);
+    const state: ClaimBackoffState = new Map();
+    recordClaim(state, "801", 10, false);
+    expect(claimBackedOff(state, "801", 10)).toBe(false);
+    // 第 11 轮第二次连续失败：接下来的第 12–16 轮（CLAIM_BACKOFF_PASSES 轮）不再尝试，第 17 轮放行。
+    // The second consecutive failure at pass 11: passes 12-16 (CLAIM_BACKOFF_PASSES of them) make no attempt; pass 17 is let through.
+    recordClaim(state, "801", 11, false);
+    expect(claimBackedOff(state, "801", 12)).toBe(true);
+    expect(claimBackedOff(state, "801", 16)).toBe(true);
+    expect(claimBackedOff(state, "801", 17)).toBe(false);
+    // 按键是 PR 号，别的 PR 不受影响。
+    // Keyed by PR number; another PR is unaffected.
+    expect(claimBackedOff(state, "802", 12)).toBe(false);
+  });
+
+  it("认领成功清零：退避中（已过期）或没到阈值的记录都删键，之后从 1 重数", () => {
+    const state: ClaimBackoffState = new Map();
+    recordClaim(state, "801", 10, false);
+    recordClaim(state, "801", 11, false);
+    recordClaim(state, "801", 12, true);
+    expect(state.has("801")).toBe(false);
+    expect(claimBackedOff(state, "801", 12)).toBe(false);
+    // 清零后重新数：一次失败不退避，第二次才进。
+    // Counting restarts after the reset: one failure doesn't back off, the second one does.
+    recordClaim(state, "801", 13, false);
+    expect(claimBackedOff(state, "801", 13)).toBe(false);
+    recordClaim(state, "801", 14, false);
+    expect(claimBackedOff(state, "801", 14)).toBe(true);
+  });
+
+  it("退避过期后再失败（第三次起）直接再进退避：fails 只增不减，阈值一直生效", () => {
+    const state: ClaimBackoffState = new Map();
+    recordClaim(state, "801", 10, false);
+    recordClaim(state, "801", 11, false);
+    expect(claimBackedOff(state, "801", 17)).toBe(false);
+    // 第 17 轮放行后又失败：一次就回到退避（之前的连击还在）。
+    // Pass 17 is let through and fails again: one failure is enough to re-enter backoff (the old count is still there).
+    recordClaim(state, "801", 17, false);
+    expect(claimBackedOff(state, "801", 17)).toBe(true);
+    expect(claimBackedOff(state, "801", 22)).toBe(true);
+    expect(claimBackedOff(state, "801", 23)).toBe(false);
   });
 });
 

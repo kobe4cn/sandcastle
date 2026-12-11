@@ -137,7 +137,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
-import { acceptPublishBody, nextAcceptCandidate, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
+import { acceptPublishBody, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -3182,7 +3182,9 @@ const claimed = new Set<string>();
  * （#404）：评论写明接手了谁、何时认领，并代发对方的 release。没设范围时不认领；本进程已持有的直接放行；
  * 任一步出错都按放弃处理（fail-closed：取不到评论时不能放行开工），认领评论已发出的再尽力补发释放。quiet 压掉「已被认领」日志（恢复 merging 的循环每轮都跑）。
  * target 是评论发往、日志称呼的对象（缺省同 id）：PR 验收用 pr-<id> 当本进程的认领键、评论发到 PR 上（#723），
- * claimed 集合仍按 id 当键。
+ * claimed 集合仍按 id 当键。peek（#739，只有 PR 验收传）在发认领评论之前先只读预检一次：别的进程持有未过期
+ * 认领（taken）或评论读不了时直接返回 false、一条评论都不发（fail-closed），免得别的进程长期占着认领时本进程
+ * 每轮都刷一对认领 / 释放评论；mine / free 照旧走原协议（不改 ADR 0014）。
  * Claim before starting (#370, ADR 0014): post the claim comment, re-read all comments, and give up on the ticket when the
  * earliest live claim is someone else's — posting a release of one's own per ADR 0014 (losing without releasing would squat
  * on the ticket until the TTL passes). Landing behind someone's expired claim means taking it over (#404): a comment names
@@ -3191,11 +3193,28 @@ const claimed = new Set<string>();
  * claim comment was already posted. quiet silences the taken log
  * (the merging-resume loop runs every pass). target is where the comment goes and what the logs call it
  * (defaulting to id): PR acceptance claims with the in-process key pr-<id> while commenting on the PR itself (#723); the
- * claimed set stays keyed by id.
+ * claimed set stays keyed by id. peek (#739, passed only by PR acceptance) read-only pre-checks once before posting
+ * the claim comment: another process holding a live claim (taken) or unreadable comments return false straight away
+ * with no comment at all (fail-closed), so a PR whose claim another process holds long-term doesn't get a claim /
+ * release comment pair from this process every pass; mine / free take the original protocol as usual (ADR 0014 unchanged).
  */
-function claimTicket(id: string, quiet = false, target = id): boolean {
+function claimTicket(id: string, quiet = false, target = id, peek = false): boolean {
   if (SCOPE === undefined) return true;
   if (claimed.has(id)) return true;
+  // 预检（#739）：只读、在动任何评论之前——taken（别人持有未过期认领）和读不了评论都直接放弃，一条评论
+  // 不发；mine / free 留给下面的原协议（发了重读、输了补发释放）。协议本身避不开的竞态（两进程同时判成
+  // free 同时发认领）不受影响：输的一方仍按 ADR 0014 留下认领 + 释放一对。
+  // Pre-check (#739): read-only, before touching any comment — taken (someone else's live claim) and unreadable
+  // comments both give up straight away with no comment posted; mine / free are left to the original protocol below
+  // (post, re-read, release on losing). The race the protocol itself can't avoid (two processes both reading free and
+  // claiming at the same moment) is unaffected: the loser still leaves its claim + release pair per ADR 0014.
+  if (peek) {
+    const pre = attempt((): boolean => {
+      const bodies = forge.issueComments(target).filter((c) => isTrustedAuthor(c.author)).map((c) => c.body);
+      return claimDecision(bodies, CLAIMANT, Date.now(), CLAIM_TTL_MS).kind !== "taken";
+    });
+    if (!pre.ok || !pre.value) return false;
+  }
   // 认领评论已发出、还没释放：之后任一步出错时要补发释放，否则票上留着认领又没进 claimed，别人要等 TTL 过了才能做。
   // The claim comment is out and not yet released: if a later step fails, post a release, or the claim stays on the ticket
   // without being in claimed and others have to wait out the TTL.
@@ -4153,7 +4172,9 @@ let mainCheckRunning = false;
 
 // PR 验收的后台单飞（#708）：同一时间最多一个验收会话（acceptRunning），不阻塞主循环，但占一个 running 空位
 // （busy() 把它算进去，ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收不等空位，占着时交付少开一个）；
-// 设了范围时起会话前先认领 PR、结束释放（#723：本进程的认领键 pr-<id>，评论发到 PR 上）。四个内存挡板挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
+// 设了范围时起会话前先认领 PR、结束释放（#723：本进程的认领键 pr-<id>，评论发到 PR 上）。认领走 claimTicket
+// 的只读预检（#739）：别的进程占着就不留评论、同一轮接着挑下一个候选（pickClaimedCandidate），连续失败的 PR
+// 由 acceptClaimBackoff 按轮数退避、不再排在候选最前饿死后面的。四个内存挡板挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
 // 冲突结论每轮追加、失败会话每轮重跑）：acceptInFlight / acceptFailed 按精确键 id@headSha 挡「正在验」和
 // 「已验标记发不上去、会话失败」的（后者本次运行不再验这个 SHA——标记评论是次数的依据，发不出去就不能当
 // 验过；失败重跑只持续花钱）；acceptTriedCombos 按组合键 id@headSha@baseSha 挡本次运行里冲突 / base 已解析
@@ -4165,7 +4186,10 @@ let mainCheckRunning = false;
 // never blocking the loop but holding one running slot (busy() counts it, ADR 0017 "scheduling": PR acceptance wins
 // when it contends with delivery — it never waits for a slot, but while it holds one delivery starts one fewer);
 // with a scope the PR is claimed before the session starts and released on the way out (#723: the in-process claim
-// key pr-<id>, the comment posted to the PR). Four in-memory layers block re-runs
+// key pr-<id>, the comment posted to the PR). The claim goes through claimTicket's read-only pre-check (#739): held
+// by another process means no comment at all and the next candidate of the same pass (pickClaimedCandidate), and a
+// PR failing in a row is backed off by acceptClaimBackoff per pass, no longer sitting at the front of the list
+// starving the ones behind. Four in-memory layers block re-runs
 // (review #708: candidates always take the first unblocked one, so without these a front candidate starves the
 // rest, conflict verdicts append every pass and failed sessions re-run forever): acceptInFlight / acceptFailed
 // block "running right now" and "not accepted again this run" (marker-unpostable, session-failed) by the exact
@@ -4199,6 +4223,17 @@ const acceptTriedCombos = new Set<string>();
 // unpostable"; this only means no base for now — the next run retries as usual).
 const acceptStaleStreak = new Map<string, number>();
 const acceptStaleSkipped = new Set<string>();
+// 认领失败的退避表（#739）：键是 PR 号（认领绑的是 PR，不是某个 SHA——head 变了占着认领的还是那张 PR 的），
+// recordClaim 维护连续失败次数，claimBackedOff 按轮次判退避；只在进程内存（ADR 0009），不落盘。
+// The backoff table for claim failures (#739): keyed by PR number (a claim binds to the PR, not a SHA — a changed
+// head still finds the same PR held), recordClaim maintaining the consecutive failures and claimBackedOff deciding
+// the backoff by pass; process memory only (ADR 0009), never persisted.
+const acceptClaimBackoff: ClaimBackoffState = new Map();
+// 验收调度的轮次计数（#739）：schedule() 里拿不到主循环的 pass，这里每进一次验收块加 1，退避的「第几轮」
+// 按它算。
+// The pass counter for acceptance scheduling (#739): schedule() can't reach the main loop's pass, so this
+// increments once per entry into the acceptance block, and the backoff's "which pass" is measured by it.
+let acceptPass = 0;
 
 /**
  * 票合并后记一笔，记在它目标分支的名下（#603）；按依赖选测试的票攒够 MAIN_CHECK_EVERY 张就在后台对那张
@@ -5362,6 +5397,10 @@ async function schedule(): Promise<ScheduleResult> {
   // forge honours the label, otherwise only the host / someone with write access applying it counts; throws from
   // isTrusted / labelActor / viewerLogin are caught by selectCandidates' per-PR catch into skips, never taking down the pass.
   if (project.prAcceptance.enabled) {
+    // 轮次加 1（#739：schedule() 里拿不到主循环的 pass，每进一次验收块加 1），退避的「第几轮」按它算。
+    // The pass increments (#739: schedule() can't reach the main loop's pass, so once per entry into the
+    // acceptance block), and the backoff's "which pass" is measured by it.
+    acceptPass++;
     const selection = gatherPrAcceptance({
       listAllOpenPrs: forge.listAllOpenPrs?.bind(forge),
       isTrusted: isTrustedAuthor,
@@ -5400,13 +5439,14 @@ async function schedule(): Promise<ScheduleResult> {
     }
     // 上一轮的验收会话还没结束时只打印、不挑新候选（单飞）；已验 SHA 由候选筛选挡掉，进行中 / 标记发失败 /
     // 会话失败（精确键）、冲突 / base 已解析后 stale 过的组合（组合键，按候选当前 base 比对，base 或 head 变了
-    // 才重试）和连 STALE_SKIP_AFTER 轮拿不到 base 的（精确键，#716）由内存挡板挡住——不挡的话
-    // 候选总取第一个没被挡的，前面的会饿死后面的。失败事件由 acceptOne 记。
+    // 才重试）、连 STALE_SKIP_AFTER 轮拿不到 base 的（精确键，#716）和认领退避期内的 PR 号（#739）由内存挡板
+    // 挡住——不挡的话候选总取第一个没被挡的，前面的会饿死后面的。失败事件由 acceptOne 记。
     // While a previous acceptance session is still running, print only and pick no new candidate (single-flight);
     // accepted SHAs are blocked by candidate selection, in-flight / marker-failed / session-failed ones (exact
     // keys), combinations that conflicted / went stale after the base resolved (combo keys, compared against the
-    // candidate's current base, retried only when the base or head changed) and those STALE_SKIP_AFTER passes
-    // without a base in a row (exact key, #716) by the in-memory layers — without them the first unblocked candidate would starve the rest. Failure events are
+    // candidate's current base, retried only when the base or head changed), those STALE_SKIP_AFTER passes
+    // without a base in a row (exact key, #716) and PR numbers inside their claim backoff (#739) by the in-memory
+    // layers — without them the first unblocked candidate would starve the rest. Failure events are
     // acceptOne's.
     if (acceptRunning) {
       console.log(t("  PR 验收：上一轮的验收会话还没结束，本轮不挑新候选", "  PR acceptance: the previous acceptance session is still running; no new candidate this pass"));
@@ -5420,73 +5460,103 @@ async function schedule(): Promise<ScheduleResult> {
         const r = trySh("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${REMOTE}/${c.base}^{commit}`]);
         return r.ok ? r.out.trim() : "";
       };
-      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed, ...acceptStaleSkipped]), acceptTriedCombos, baseShaOf);
+      // 先滤掉退避期内的 PR 号——认领绑的是 PR（键是 PR 号），不按 id@headSha 计：head 变了，占着认领的还是
+      // 那张 PR 的。不滤的话，被别的进程长期占着的 PR 每轮 claim 都失败、又一直排在候选最前，后面的 PR
+      // 永远轮不到（和 #716 同类问题）。
+      // PR numbers inside their backoff are filtered out first — a claim binds to the PR (keyed by PR number), not
+      // to an id@headSha: a changed head still finds the same PR held. Without the filter, a PR whose claim another
+      // process holds long-term fails its claim every pass while sitting at the front of the list, and the PRs
+      // behind never get a turn (the same class of problem as #716).
+      const claimable = selection.candidates.filter((c) => !claimBackedOff(acceptClaimBackoff, c.id, acceptPass));
+      // 起会话前认领 PR（#723、ADR 0014 / 0017「调度」）：设了范围才认领（claimTicket 里短路，单人行为不变），
+      // 认领评论发到 PR 上、本进程的键带 pr- 前缀（变量名别用 key——上面已有 id@headSha 的键）。认领带 peek
+      // 预检（#739）：别的进程占着就不留评论直接失败，失败的候选进 pickClaimedCandidate 本轮的局部 skip、同一轮
+      // 接着挑下一个；连续失败由 acceptClaimBackoff 按轮数退避，不进 acceptFailed（那是「本次运行不再验」的
+      // 语义，认领失败只是现在占不着）。
+      // Claim the PR before starting the session (#723, ADR 0014 / 0017 "scheduling"): claiming happens only with
+      // a scope (short-circuited inside claimTicket; a single user's behaviour is unchanged), the claim comment
+      // goes to the PR while this process's key carries the pr- prefix (not named key — the id@headSha one above
+      // already is). The claim carries the peek pre-check (#739): held by another process means no comment and a
+      // straight failure, and a failed candidate enters pickClaimedCandidate's this-pass local skip while the same
+      // pass moves on to the next one; failures in a row back off by pass in acceptClaimBackoff, never into
+      // acceptFailed (that one means "never again this run" — a failed claim only means not held right now).
+      const next = pickClaimedCandidate(
+        claimable,
+        new Set([...acceptInFlight, ...acceptFailed, ...acceptStaleSkipped]),
+        acceptTriedCombos,
+        baseShaOf,
+        (c) => {
+          const ok = claimTicket(prClaimKey(c.id), true, c.id, true);
+          recordClaim(acceptClaimBackoff, c.id, acceptPass, ok);
+          // 退避期内被跳过的 PR 只在开始退避时打这一行（#739：不每轮刷）。
+          // A PR skipped inside its backoff logs this line only when the backoff starts (#739: not every pass).
+          if (!ok && claimBackedOff(acceptClaimBackoff, c.id, acceptPass)) {
+            console.log(
+              t(
+                `  PR 验收 #${c.id}：连续 ${CLAIM_BACKOFF_AFTER} 次认领失败（别的进程占着或评论读不了），接下来 ${CLAIM_BACKOFF_PASSES} 轮不再尝试`,
+                `  PR acceptance #${c.id}: claim failed ${CLAIM_BACKOFF_AFTER} times in a row (held by another process or comments unreadable); no more attempts for the next ${CLAIM_BACKOFF_PASSES} passes`,
+              ),
+            );
+          }
+          return ok;
+        },
+      );
       if (next !== undefined) {
         const key = `${next.id}@${next.headSha}`;
-        // 起会话前认领 PR（#723、ADR 0014 / 0017「调度」）：设了范围才认领（claimTicket 里短路，单人行为不变），
-        // 认领评论发到 PR 上、本进程的键带 pr- 前缀（变量名别用 key——上面已有 id@headSha 的键）。认领失败或被
-        // 别的进程占着就本轮不起会话：不进任何挡板（acceptFailed 是「本次运行不再验」，语义不同），下一轮再试。
-        // Claim the PR before starting the session (#723, ADR 0014 / 0017 "scheduling"): claiming happens only with
-        // a scope (short-circuited inside claimTicket; a single user's behaviour is unchanged), the claim comment
-        // goes to the PR while this process's key carries the pr- prefix (not named key — the id@headSha one above
-        // already is). A failed claim or one held by another process starts no session this pass: it enters no
-        // blocker (acceptFailed means "never again this run", a different thing) and retries next pass.
         const claimKey = prClaimKey(next.id);
-        if (claimTicket(claimKey, true, next.id)) {
-          acceptInFlight.add(key);
-          acceptRunning = true;
-          void acceptOne(next)
-            .then((outcome) => {
-              // record-failed 按精确键进挡板（本次运行不再验这个 SHA）；conflict 和 base 已解析后的 stale 按组合键
-              // 进（base 或 head 变了才重试，同一组合只 recordVerdict 一次——results 不每轮追加）；空串 baseSha 的
-              // stale 不进组合挡板、下一轮再试（triedComboKey 给 undefined），但连击由 staleStreak 计数，连满
-              // STALE_SKIP_AFTER 轮进 acceptStaleSkipped、本次运行跳过（#716：不跳过会一直排最前、饿死后面的）。
-              // record-failed enters by the exact key (never accepted again this run); a conflict and a stale after
-              // the base resolved enter by the combo key (retried only when the base or head changed, one
-              // recordVerdict per combination — results don't append every pass); a stale with an empty baseSha
-              // stays out of the combo set and retries next pass (triedComboKey gives undefined), but its streak
-              // counts in staleStreak, and STALE_SKIP_AFTER rounds in a row move it into acceptStaleSkipped,
-              // skipped for the rest of this run (#716: without the cap it would sit at the front, starving the rest).
-              if (outcome.kind === "record-failed") acceptFailed.add(key);
-              const combo = triedComboKey(next, outcome);
-              if (combo !== undefined) acceptTriedCombos.add(combo);
-              if (staleStreak(acceptStaleStreak, next, outcome)) {
-                acceptStaleSkipped.add(key);
-                console.log(
-                  t(
-                    `  PR 验收 #${next.id}：连续 ${STALE_SKIP_AFTER} 轮拿不到 base（fetch 失败或 head 对不上），本次运行跳过 head ${next.headSha.slice(0, 7)}`,
-                    `  PR acceptance #${next.id}: no base for ${STALE_SKIP_AFTER} passes in a row (fetch failed or the head mismatched); head ${next.headSha.slice(0, 7)} is skipped for the rest of this run`,
-                  ),
-                );
-              }
-            })
-            .catch((e) => {
-              // 会话失败也进失败集合（review #708）：本次运行不再重跑这个 SHA——每轮重试只会持续花钱。
-              // 连击键删掉：会话能起说明 base 拿到了，不该按「一直拿不到 base」计数。
-              // A session failure enters the failed set too (review #708): this SHA isn't re-run in this run —
-              // retrying every pass would only burn money. The streak key is deleted: a session that started means
-              // the base was got, so it must not count toward "never got a base".
-              acceptFailed.add(key);
-              acceptStaleStreak.delete(key);
-              console.warn(
+        acceptInFlight.add(key);
+        acceptRunning = true;
+        void acceptOne(next)
+          .then((outcome) => {
+            // record-failed 按精确键进挡板（本次运行不再验这个 SHA）；conflict 和 base 已解析后的 stale 按组合键
+            // 进（base 或 head 变了才重试，同一组合只 recordVerdict 一次——results 不每轮追加）；空串 baseSha 的
+            // stale 不进组合挡板、下一轮再试（triedComboKey 给 undefined），但连击由 staleStreak 计数，连满
+            // STALE_SKIP_AFTER 轮进 acceptStaleSkipped、本次运行跳过（#716：不跳过会一直排最前、饿死后面的）。
+            // record-failed enters by the exact key (never accepted again this run); a conflict and a stale after
+            // the base resolved enter by the combo key (retried only when the base or head changed, one
+            // recordVerdict per combination — results don't append every pass); a stale with an empty baseSha
+            // stays out of the combo set and retries next pass (triedComboKey gives undefined), but its streak
+            // counts in staleStreak, and STALE_SKIP_AFTER rounds in a row move it into acceptStaleSkipped,
+            // skipped for the rest of this run (#716: without the cap it would sit at the front, starving the rest).
+            if (outcome.kind === "record-failed") acceptFailed.add(key);
+            const combo = triedComboKey(next, outcome);
+            if (combo !== undefined) acceptTriedCombos.add(combo);
+            if (staleStreak(acceptStaleStreak, next, outcome)) {
+              acceptStaleSkipped.add(key);
+              console.log(
                 t(
-                  `  ⚠ PR 验收 #${next.id} 没跑成：${e instanceof Error ? e.message : e}（本次运行不再重跑这个 SHA）`,
-                  `  ⚠ PR acceptance #${next.id} didn't run: ${e instanceof Error ? e.message : e} (this SHA isn't re-run in this run)`,
+                  `  PR 验收 #${next.id}：连续 ${STALE_SKIP_AFTER} 轮拿不到 base（fetch 失败或 head 对不上），本次运行跳过 head ${next.headSha.slice(0, 7)}`,
+                  `  PR acceptance #${next.id}: no base for ${STALE_SKIP_AFTER} passes in a row (fetch failed or the head mismatched); head ${next.headSha.slice(0, 7)} is skipped for the rest of this run`,
                 ),
               );
-            })
-            .finally(() => {
-              acceptRunning = false;
-              acceptInFlight.delete(key);
-              // 会话结束（成功、抛错、冲突、stale 都走这里）释放认领（#723、ADR 0014：所有出口都释放），并让出
-              // 验收占的空位、叫醒等空位的主循环（照交付票 start 的 finally）。
-              // The session's end (success, a throw, a conflict and a stale all land here) releases the claim
-              // (#723, ADR 0014: every exit releases) and frees the acceptance's slot, waking the loop waiting
-              // for one (as a delivery ticket's start finally does).
-              releaseTicket(claimKey, next.id);
-              signalSlotFreed();
-            });
-        }
+            }
+          })
+          .catch((e) => {
+            // 会话失败也进失败集合（review #708）：本次运行不再重跑这个 SHA——每轮重试只会持续花钱。
+            // 连击键删掉：会话能起说明 base 拿到了，不该按「一直拿不到 base」计数。
+            // A session failure enters the failed set too (review #708): this SHA isn't re-run in this run —
+            // retrying every pass would only burn money. The streak key is deleted: a session that started means
+            // the base was got, so it must not count toward "never got a base".
+            acceptFailed.add(key);
+            acceptStaleStreak.delete(key);
+            console.warn(
+              t(
+                `  ⚠ PR 验收 #${next.id} 没跑成：${e instanceof Error ? e.message : e}（本次运行不再重跑这个 SHA）`,
+                `  ⚠ PR acceptance #${next.id} didn't run: ${e instanceof Error ? e.message : e} (this SHA isn't re-run in this run)`,
+              ),
+            );
+          })
+          .finally(() => {
+            acceptRunning = false;
+            acceptInFlight.delete(key);
+            // 会话结束（成功、抛错、冲突、stale 都走这里）释放认领（#723、ADR 0014：所有出口都释放），并让出
+            // 验收占的空位、叫醒等空位的主循环（照交付票 start 的 finally）。
+            // The session's end (success, a throw, a conflict and a stale all land here) releases the claim
+            // (#723, ADR 0014: every exit releases) and frees the acceptance's slot, waking the loop waiting
+            // for one (as a delivery ticket's start finally does).
+            releaseTicket(claimKey, next.id);
+            signalSlotFreed();
+          });
       }
     }
   }

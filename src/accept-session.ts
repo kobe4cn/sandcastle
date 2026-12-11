@@ -277,6 +277,92 @@ export function staleStreak(counts: Map<string, number>, c: PrAcceptCandidate, o
   return false;
 }
 
+/**
+ * PR 认领的退避表（#739）：键是 PR 号（认领绑的是 PR，不是某个 SHA——head 变了占着认领的还是那张 PR 的），
+ * fails 是连续失败次数（认领成功即清零），until 是退避截止轮次（含）。只在进程内存、不落盘（ADR 0009）。
+ * The backoff table for PR claims (#739): keyed by PR number (a claim binds to the PR, not a SHA — a changed head
+ * still finds the same PR held), fails being the consecutive failures (a successful claim resets it to zero) and
+ * until the inclusive last pass of the backoff. Process memory only, never persisted (ADR 0009).
+ */
+export type ClaimBackoffState = Map<string, { fails: number; until: number }>;
+
+/**
+ * 连续认领失败到第几次开始退避（#739）：别的进程长期占着某个 PR 的验收认领时，本进程每轮 claim 都失败，
+ * 不退避就会每轮刷一对认领 / 释放评论；连着失败这么多次后进入退避。
+ * How many claim failures in a row before the backoff starts (#739): when another process holds a PR's acceptance
+ * claim long-term, this process's claim fails every pass and would post a claim / release comment pair each time
+ * without a backoff; this many consecutive failures starts one.
+ */
+export const CLAIM_BACKOFF_AFTER = 2;
+
+/**
+ * 退避持续多少轮（#739，从开始退避那轮的下一轮起）：这几轮内不再尝试该 PR 的认领，过后照常再试——
+ * 占着认领的进程可能已经结束、TTL 也可能已过。
+ * How many passes the backoff lasts (#739, counting from the pass after it starts): no claim attempt on the PR for
+ * this many passes, then business as usual — the holding process may have ended, and the TTL may have passed.
+ */
+export const CLAIM_BACKOFF_PASSES = 5;
+
+/**
+ * 记一次认领结果（#739，纯函数）：成功删键清零；失败 fails+1，达到 CLAIM_BACKOFF_AFTER 时把 until 设成
+ * pass + CLAIM_BACKOFF_PASSES（claimBackedOff 含端点：本轮之后恰好 CLAIM_BACKOFF_PASSES 轮不再尝试）。
+ * 退避过期后的下一次失败（fails 已在阈值上）一次就再进退避——占着认领的还在占。轮次由调用方维护
+ * （主循环的 pass 在调度里拿不到）。
+ * Records one claim outcome (#739, pure): a success deletes the key (reset to zero); a failure increments fails, and
+ * reaching CLAIM_BACKOFF_AFTER sets until to pass + CLAIM_BACKOFF_PASSES (claimBackedOff includes the endpoint:
+ * exactly CLAIM_BACKOFF_PASSES passes after this one make no attempt). A failure after an expired backoff (fails
+ * already at or past the threshold) re-enters backoff at once — the holder is still holding. The pass number is the
+ * caller's to maintain (the main loop's pass is unreachable from scheduling).
+ */
+export function recordClaim(state: ClaimBackoffState, id: string, pass: number, ok: boolean): void {
+  if (ok) {
+    state.delete(id);
+    return;
+  }
+  const prev = state.get(id) ?? { fails: 0, until: 0 };
+  const fails = prev.fails + 1;
+  state.set(id, { fails, until: fails >= CLAIM_BACKOFF_AFTER ? pass + CLAIM_BACKOFF_PASSES : prev.until });
+}
+
+/**
+ * 该 PR 在这一轮是否处于认领退避期（#739，纯函数）：pass 不晚于记录的 until 轮（含）就在退避中。
+ * Whether the PR is inside its claim backoff at this pass (#739, pure): in backoff while pass is at or before the
+ * recorded until (inclusive).
+ */
+export function claimBackedOff(state: ClaimBackoffState, id: string, pass: number): boolean {
+  const s = state.get(id);
+  return s !== undefined && pass <= s.until;
+}
+
+/**
+ * 挑下一个认领得手的候选（#739，纯函数）：循环拿 nextAcceptCandidate 的第一个没被挡住的候选去认领
+ * （tryClaim 返回 false——别的进程占着、读不了评论——都算失败），失败的按 id@headSha 加进**本轮**的局部
+ * skip 后接着挑下一个，全失败或没有候选返回 undefined。局部 skip 只活在这一次调用里：跨轮要不要跳过由
+ * 调用方按轮数的退避（recordClaim / claimBackedOff）决定，不挡住下一轮。两层挡板（skip / triedCombos）
+ * 挡住的候选不试认领——它们本来就不该被挑中。
+ * Picks the next candidate whose claim succeeds (#739, pure): loop over the first unblocked candidate from
+ * nextAcceptCandidate and claim it (tryClaim returning false — held by another process, comments unreadable — all
+ * count as failures), adding each failure's id@headSha to a **this-pass-only** local skip before moving to the next,
+ * returning undefined when all fail or none remain. The local skip lives inside this one call: whether to skip
+ * across passes is the caller's per-pass backoff (recordClaim / claimBackedOff), never blocking the next pass.
+ * Candidates blocked by the two layers (skip / triedCombos) get no claim attempt — they were never pickable.
+ */
+export function pickClaimedCandidate(
+  candidates: readonly PrAcceptCandidate[],
+  skip: ReadonlySet<string>,
+  triedCombos: ReadonlySet<string>,
+  baseShaOf: (c: PrAcceptCandidate) => string,
+  tryClaim: (c: PrAcceptCandidate) => boolean,
+): PrAcceptCandidate | undefined {
+  const blocked = new Set(skip);
+  for (;;) {
+    const next = nextAcceptCandidate(candidates, blocked, triedCombos, baseShaOf);
+    if (next === undefined) return undefined;
+    if (tryClaim(next)) return next;
+    blocked.add(`${next.id}@${next.headSha}`);
+  }
+}
+
 /** runAcceptOnce 的注入依赖：main 里的接线把沙箱、forge 读写和落盘都换成闭包，测试换假依赖。 / runAcceptOnce's injected deps: the wiring in main turns sandbox, forge reads and persistence into closures; tests swap in fakes. */
 export type RunAcceptDeps = {
   /** 本地临时合并（remote 由接线注入，这里只组 PR 自己的字段）。 / The local temp merge (remote is injected by the wiring; only the PR's own fields are assembled here). */
