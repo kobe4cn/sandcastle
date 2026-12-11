@@ -275,6 +275,138 @@ describe("N1b 撞限额换档案", () => {
     expect(tried).toEqual(["opus"]);
   });
 
+  // #734：第三方端点撞上周 / 月限额时 claude-code 报的是 unrecognized_model，limitPattern 匹配不上——当可疑限额处理。
+  // #734: when a third-party endpoint hits its weekly/monthly cap claude-code reports unrecognized_model, which limitPattern can't match — treat it as a suspected limit.
+  const UNRECOGNIZED = '[claude-code:unrecognized_model] {"model":"glm-5.3[1m]"}';
+  /** 第一个档案是第三方（ANTHROPIC_BASE_URL）、limitPattern 是票里那句真实配置。 / First profile is third-party (ANTHROPIC_BASE_URL) with the real limitPattern from the ticket. */
+  const suspectedProject = () => {
+    project({
+      profiles: {
+        glm: { model: "glm-5.3", env: { ANTHROPIC_BASE_URL: "https://open.bigmodel.cn", ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-4.5-air" }, limitPattern: '使用上限|Usage limit reached|"code":\\s*"?13(08|10)\\b' },
+        opus: claude(),
+      },
+      phases: phasesAll(["glm", "opus"]),
+    });
+    m.reloadModels();
+  };
+
+  it("第三方档案抛出 unrecognized_model：当可疑限额换下一个，until 是 now+1h，onLimited 的 message 带 ANTHROPIC_DEFAULT_ 提示；第二张票不再碰它（#734）", async () => {
+    suspectedProject();
+    const tried: string[] = [];
+    const hits: { message: string; until: number; resetAt: number | null }[] = [];
+    const { profile } = await m.runWithProfile(
+      "implement",
+      "#7",
+      async (p) => {
+        tried.push(p.name);
+        if (p.name === "glm") throw new Error(UNRECOGNIZED);
+        return done();
+      },
+      (_p, _r, hit) => {
+        if (hit !== undefined) hits.push(hit);
+      },
+    );
+    expect(tried).toEqual(["glm", "opus"]);
+    expect(profile.name).toBe("opus");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.message).toContain("unrecognized_model");
+    expect(hits[0]!.message).toContain("疑似限额");
+    expect(hits[0]!.message).toContain("ANTHROPIC_DEFAULT_");
+    expect(hits[0]!.until).toBe(NOW + 60 * 60_000);
+    expect(hits[0]!.resetAt).toBeNull();
+    expect(JSON.parse(readFileSync(".sandcastle/logs/limits.json", "utf8"))).toEqual({ glm: { until: NOW + 60 * 60_000, at: NOW } });
+    expect(log.mock.calls.flat().join("\n")).toContain("疑似限额");
+    expect(log.mock.calls.flat().join("\n")).toContain("ANTHROPIC_DEFAULT_");
+
+    // 第二张票（同一阶段再调一次）：glm 按 limits.json 的记录跳过，fn 只见到 opus——档案故障只记一次、不逐票 stuck
+    // A second ticket (another call for the same phase): glm is skipped by its limits.json record and fn only sees opus — the profile failure is recorded once, no per-ticket stuck
+    const again: string[] = [];
+    await m.runWithProfile("implement", "#8", async (p) => (again.push(p.name), done()));
+    expect(again).toEqual(["opus"]);
+  });
+
+  it("同样的文本作为不带完成信号的输出返回：也当可疑限额换档案；带完成信号的不算（#734）", async () => {
+    suspectedProject();
+    // 带完成信号：正常完成，输出里引用这句报错不算
+    // With the completion signal: a normal finish; quoting the error in the output doesn't count
+    const fine = await m.runWithProfile("implement", "#7", async (p) => (p.name === "glm" ? done(`讨论 "${UNRECOGNIZED}"`) : done()));
+    expect(fine.profile.name).toBe("glm");
+    const tried: string[] = [];
+    const { profile } = await m.runWithProfile("implement", "#8", async (p) => {
+      tried.push(p.name);
+      return p.name === "glm" ? { iterations: [], stdout: `前置输出\n${UNRECOGNIZED}` } : done();
+    });
+    expect(tried).toEqual(["glm", "opus"]);
+    expect(profile.name).toBe("opus");
+  });
+
+  it("全部档案都报 unrecognized_model：抛 AllProfilesLimited，不是原错误（#734）", async () => {
+    project({
+      profiles: {
+        glm: { model: "glm-5.3", env: { ANTHROPIC_BASE_URL: "https://open.bigmodel.cn", ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-4.5-air" } },
+        kimi: { model: "kimi-k2", env: { ANTHROPIC_BASE_URL: "https://api.moonshot.cn", ANTHROPIC_DEFAULT_HAIKU_MODEL: "kimi-flash" } },
+      },
+      phases: phasesAll(["glm", "kimi"]),
+    });
+    m.reloadModels();
+    const tried: string[] = [];
+    const err = await m
+      .runWithProfile("implement", "#7", async (p) => {
+        tried.push(p.name);
+        throw new Error(UNRECOGNIZED);
+      })
+      .catch((e: unknown) => e);
+    expect(tried).toEqual(["glm", "kimi"]);
+    expect(err).toBeInstanceOf(m.AllProfilesLimited);
+    expect((err as InstanceType<Models["AllProfilesLimited"]>).until).toBe(NOW + 60 * 60_000);
+  });
+
+  it("档案没配 ANTHROPIC_BASE_URL 时报 unrecognized_model：不是限额，照抛原错误、不换档案（#734）", async () => {
+    const tried: string[] = [];
+    await expect(
+      m.runWithProfile("implement", "#7", async (p) => {
+        tried.push(p.name);
+        throw new Error(UNRECOGNIZED);
+      }),
+    ).rejects.toThrow("unrecognized_model");
+    expect(tried).toEqual(["opus"]);
+    // 纯函数本身：只对第三方档案、只认 unrecognized_model 这一种文本
+    // The pure function itself: only third-party profiles, and only this unrecognized_model text
+    const profiles = m.inspectModels().used;
+    expect(m.suspectedLimit(UNRECOGNIZED, profiles.find((p) => p.name === "glm")!)).toBe(true);
+    expect(m.suspectedLimit(UNRECOGNIZED, profiles.find((p) => p.name === "opus")!)).toBe(false);
+    expect(m.suspectedLimit("container exited 137", profiles.find((p) => p.name === "glm")!)).toBe(false);
+  });
+
+  it("英文下可疑限额：终端提示和 onLimited 的 message 都是英文（#734）", async () => {
+    (await import("../src/term.ts")).setTermLanguage("en", {});
+    suspectedProject();
+    // 切语言之前 beforeEach / reloadModels 打的行还是中文，清掉只看这条日志
+    // Lines printed by beforeEach / reloadModels before the switch are still Chinese; clear them to look at this line only
+    log.mockClear();
+    const hits: string[] = [];
+    await m.runWithProfile(
+      "implement",
+      "#7",
+      async (p) => {
+        if (p.name === "glm") throw new Error(UNRECOGNIZED);
+        return done();
+      },
+      (_p, _r, hit) => {
+        if (hit !== undefined) hits.push(hit.message);
+      },
+    );
+    const text = log.mock.calls.flat().join("\n");
+    expect(text).toContain("suspected usage limit: the third-party endpoint reported unrecognized_model");
+    expect(text).toContain("check ANTHROPIC_DEFAULT_*_MODEL");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toContain("suspected usage limit");
+    expect(hits[0]).toContain("ANTHROPIC_DEFAULT_");
+    expect(text).not.toContain("疑似限额");
+    expect(hits[0]).not.toContain("疑似限额");
+    expect(text).not.toContain("：");
+  });
+
   it("全部撞限额：抛 AllProfilesLimited，until 是最早的恢复时间（含 2 分钟余量）", async () => {
     const tried: string[] = [];
     const err = await m
