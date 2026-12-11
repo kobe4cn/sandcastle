@@ -315,6 +315,26 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         rmSync(dir, { recursive: true, force: true });
       }
     },
+    requestChangesAs(id, body, token) {
+      // #722：验收打回的 Request changes review 用 agent App 的安装 token 发（ADR 0010 / 0017）。env 与正文
+      // 的处理逐字照 commentIssueAs——去掉宿主机的 GITHUB_TOKEN、设 GH_TOKEN=token（token 只经环境变量进 gh，
+      // 绝不进命令行或日志），正文写进临时文件走 --body-file，gh 返回后连同目录一起删掉，失败也删、错误原样抛
+      // （调用方退宿主机普通评论）。
+      // #722: the send-back's Request changes review goes out under the agent App's installation token (ADR 0010 /
+      // 0017). The env and body handling copies commentIssueAs verbatim — drop the host's GITHUB_TOKEN and set
+      // GH_TOKEN=token (the token reaches gh only through the environment, never on the command line or in logs),
+      // the body goes through a temp file via --body-file, and the file — and its directory — are deleted once gh
+      // returns, on failure too, with the error rethrown as-is (the caller falls back to a plain host comment).
+      const { GITHUB_TOKEN: _, ...rest } = process.env;
+      const dir = mkdtempSync(join(tmpdir(), "sandcastle-review-"));
+      const file = join(dir, "body.md");
+      try {
+        writeFileSync(file, body);
+        gh(["pr", "review", id, "--request-changes", "--body-file", file], { ...rest, GH_TOKEN: token });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
     closeIssue(id, comment) {
       gh(["issue", "close", id, "--comment", comment]);
     },

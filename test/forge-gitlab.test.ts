@@ -559,6 +559,10 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(fakeGlab().forge.commentIssueAs).toBeUndefined();
   });
 
+  it("requestChangesAs 不实现（undefined）——GitLab 没有 agent App 身份的 Request changes review（#722）", () => {
+    expect(fakeGlab().forge.requestChangesAs).toBeUndefined();
+  });
+
   it("viewPr 按分支名查（分支名带斜杠要编码，state=all 里挑最新的），跨项目的 MR 算 fromFork；查不到或出错返回 null", () => {
     const { forge, calls } = fakeGlab(
       JSON.stringify([{ iid: 7, state: "merged", source_branch: "sandcastle/issue-7", source_project_id: 11, target_project_id: 3, created_at: "u" }]),

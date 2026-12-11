@@ -233,6 +233,18 @@ export interface Forge {
    * their own `commentIssue`.
    */
   commentIssueAs?(id: string, body: string, token: string): void;
+  /**
+   * 用指定 token（agent App 的身份）给 PR 发 Request changes review（#722：验收打回的结论由控制进程在会话
+   * 结束后发出去，ADR 0017）。可选：只有 GitHub 实现（token 经环境变量传给 gh、正文经临时文件，都不进命令行）；
+   * GitLab 和自定义 forge 没有这个方法时调用方退回自己的 `commentPr`（比如宿主机就是 PR 作者、GitHub 不让给
+   * 自己的 PR 点 Request changes）。失败抛错，由调用方决定退路。
+   * Posts a Request changes review on the PR as the given token's identity (#722: a send-back verdict is published
+   * by the control process once the session ended, ADR 0017). Optional: only GitHub implements it (the token reaches
+   * gh through the environment and the body through a temp file, neither on the command line); GitLab and custom
+   * forges without it have callers fall back to their own `commentPr` (e.g. the host being the PR author, whom GitHub
+   * forbids from requesting changes on their own PR). Failures throw; the caller picks the fallback.
+   */
+  requestChangesAs?(id: string, body: string, token: string): void;
   closeIssue(id: string, comment: string): void;
   addLabel(id: string, label: string): void;
   removeLabel(id: string, label: string): void;

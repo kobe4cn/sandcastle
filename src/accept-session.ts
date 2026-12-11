@@ -2,7 +2,8 @@
 // 这里的纯函数把读到的拼成一段 Markdown，经 {{ACCEPT_CONTEXT}} 注入 prompts/accept.md——会话没有平台 token，
 // 自己不读。评论到这之前已由调用方按可信作者过滤（ADR 0006）；读不到的小节写「读取失败」而不是省略——省略
 // 会让验收以为「没有」并照常给结论。#708 起这里还有一次验收的编排（runAcceptOnce）：临时合并、密钥扫描（#717，
-// 读不出 diff 直接抛、不出结论）、门槛（#658）、起会话、写报告、记结论的顺序抽成可注入的流程，main.ts 只做接线（沙箱和 forge 的细节不进这，测试用假依赖盖住各分支）。
+// 读不出 diff 直接抛、不出结论）、门槛（#658）、起会话、写报告、记结论、把结论发到 PR（#722：打回发 review、
+// 通过去标签、留给人评论原因，正文经 acceptPublishBody 转义截断）的顺序抽成可注入的流程，main.ts 只做接线（沙箱和 forge 的细节不进这，测试用假依赖盖住各分支）。
 // 结论的解析、门槛并进与密钥扫描（acceptVerdict / withGate / withSecretScan）在 src/re-review.ts：判合并的逻辑要待在受保护文件里。
 // 注入的是给 agent 看的提示词内容（不发到平台），小节文案和 prompts/ 一样只用中文；终端日志就地中英成对（t()）。
 // The injected content and report path for the PR-acceptance session (ADR 0017, #705): the control process, as the
@@ -11,7 +12,7 @@
 // and reads nothing itself. Comments arrive already filtered to trusted authors by the caller (ADR 0006); unreadable
 // sections say "read failed" rather than being omitted — an omission would make the acceptance look like "there is
 // none" and hand down a verdict anyway. Since #708 the flow of one acceptance also lives here (runAcceptOnce): the
-// order of the temp merge, the secret scan (#717, an unreadable diff throws with no verdict), the gate (#658), the session, the report and the verdict is an injectable flow, with main.ts only wiring
+// order of the temp merge, the secret scan (#717, an unreadable diff throws with no verdict), the gate (#658), the session, the report, the verdict and publishing it to the PR (#722: a send-back posts a review, a pass drops the label, a human verdict comments why; the body escaped and truncated by acceptPublishBody) is an injectable flow, with main.ts only wiring
 // it (sandbox and forge details stay out; tests cover the branches with fake deps). Verdict parsing, the gate merge and the
 // secret scan (acceptVerdict / withGate / withSecretScan) live in src/re-review.ts: merge decisions must stay in protected files. What this injects is prompt
 // content for the agent (never posted), so the section wording is Chinese-only, like prompts/; terminal logs are
@@ -77,6 +78,31 @@ const fileSafe = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_");
  */
 export function acceptReportPath(id: string, sha: string): string {
   return `${ACCEPT_REPORT_DIR}/${fileSafe(id)}-${fileSafe(sha.slice(0, 8))}.md`;
+}
+
+/** 发到 PR 的正文里报告部分的上限：平台 review / 评论上限约 65536 字，截断留出余量。 / The cap on the report part of a body posted to the PR: the platform's review / comment limit is ~65536 chars; truncation keeps headroom. */
+export const ACCEPT_PUBLISH_MAX = 60000;
+
+/**
+ * 把验收报告转成发到 PR 的正文（#722，纯函数）：`<!--` 全部换成 `&lt;!--`（照 review-decided.ts 的
+ * decidedComment——报告来自看过不可信 PR 代码的 agent，正文里夹一个认领 / 已验标记就会被当成宿主机写的，
+ * CLAIM_RE 不锚定行首；agent 身份发的 review 也转义，省得以后改过滤口径时出洞），超过 ACCEPT_PUBLISH_MAX 字
+ * 截断并写明「已截断」（先转义再截断，保证总长有上界），末尾附一行本地报告路径。报告路径同样转义：函数不假设
+ * 调用方一定传 acceptReportPath 的白名单产物。
+ * Turns the acceptance report into the body posted to the PR (#722, pure): every `<!--` becomes `&lt;!--` (after
+ * review-decided.ts's decidedComment — the report comes from an agent that has seen untrusted PR code, and a
+ * smuggled claim / accepted marker would count as host-written, CLAIM_RE not being line-anchored; the agent-identity
+ * review is escaped too, so a later change to the filtering never opens a hole), anything over ACCEPT_PUBLISH_MAX
+ * chars is truncated with an explicit "truncated" note (escape first, then truncate, so the total length stays
+ * bounded), and the local report path closes the body on its own line. The path is escaped as well: the function
+ * doesn't assume its caller always passes acceptReportPath's whitelisted product.
+ */
+export function acceptPublishBody(report: string, reportPath: string): string {
+  const escaped = report.replaceAll("<!--", "&lt;!--");
+  const kept = escaped.length > ACCEPT_PUBLISH_MAX
+    ? `${escaped.slice(0, ACCEPT_PUBLISH_MAX)}\n\n${t("（验收报告超长，已截断）", "(acceptance report over the length limit, truncated)")}`
+    : escaped;
+  return `${kept}\n\n${t(`本地报告：${reportPath.replaceAll("<!--", "&lt;!--")}`, `Local report: ${reportPath.replaceAll("<!--", "&lt;!--")}`)}`;
 }
 
 /**
@@ -236,6 +262,18 @@ export type RunAcceptDeps = {
   writeReport: (path: string, text: string) => void;
   recordVerdict: (id: string, sha: string, verdict: PrAcceptVerdict, report?: string) => void;
   recordAccepted: (id: string, sha: string) => void;
+  /**
+   * 把结论发到 PR 上（#722）：revise 发 Request changes review 并打 `sandcastle:accept-failed`、merge 去掉这个
+   * 标签、human 评论写明留给人和原因，正文用 acceptPublishBody 的产物（转义、截断、附本地报告路径）。在
+   * recordAccepted 成功之后调用：发布失败只警告、不改变返回值也不影响已验标记（接线里每个平台操作还各自包
+   * attempt）。stale / conflict / record-failed 不调。
+   * Publishes the verdict to the PR (#722): a revise posts a Request changes review and applies
+   * `sandcastle:accept-failed`, a merge removes that label, a human comments why it's left for one, the body being
+   * acceptPublishBody's product (escaped, truncated, with the local report path attached). Called after recordAccepted
+   * succeeds: a publishing failure only warns — the return value and the accepted marker stand (each platform call is
+   * additionally wrapped in attempt by the wiring). Never called for stale / conflict / record-failed.
+   */
+  publish: (c: PrAcceptCandidate, verdict: "merge" | "revise" | "human", report: string, reportPath: string) => Promise<void>;
   log?: (s: string) => void;
   warn?: (s: string) => void;
 };
@@ -249,9 +287,11 @@ export type RunAcceptDeps = {
  * 且输出带 GATE_FLAKY 就先取重跑才过的文件（验收来源不开偶发失败票，#720 验收意见 2），重跑后仍失败（非 0）
  * 把结论盖成 revise；会话照起——门槛失败时作者一次拿到门槛摘要和验收意见，会话 stdout 用 acceptVerdict
  * 解析后经 withGate 并进门槛结果、再经 withSecretScan 叠加密钥扫描（命中强制 revise，报告追加「门槛」和
- * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本），先写报告、再记结论、最后发已验标记——
- * recordAccepted 抛错时警告并返回 "record-failed"，让 main 把这个
- * SHA 记进本次运行的失败集合（标记评论是次数的依据，发不出去就不能当验过）。stale / conflict 的结果带
+ * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本），先写报告、再记结论、发已验标记，最后把结论发到
+ * PR 上（#722：revise 发 Request changes review、打 `sandcastle:accept-failed`，merge 去掉这个标签，human 评论
+ * 写明留给人和原因；接线的事，这里只注入 publish）——recordAccepted 抛错时警告并返回 "record-failed"，让 main 把这个
+ * SHA 记进本次运行的失败集合（标记评论是次数的依据，发不出去就不能当验过；publish 失败只警告，结果仍是
+ * done、已验标记不受影响）。stale / conflict 的结果带
  * baseSha 回去：main 经 triedComboKey 组 `id@headSha@baseSha` 挡板键，同一组合本次运行不再重跑、base 或
  * head 变了才重试（防饿死和无限重跑）；空串 baseSha 的 stale 不进组合挡板、下一轮再试，连满 STALE_SKIP_AFTER
  * 轮后由 staleStreak 跳过本次运行（#716）。
@@ -270,9 +310,12 @@ export type RunAcceptDeps = {
  * through withGate to merge in the gate's result, then through withSecretScan to layer the secret scan on top (a
  * hit forces revise; the report gains a "gate" and a "secret scan" section, and both the written report and the
  * recorded verdict use the version with hit values redacted); then the report is
- * written, the verdict recorded and the accepted marker posted
- * last — a throwing recordAccepted warns and returns "record-failed" for main to add the SHA to this run's failed
- * set (the marker comment is the count's authority; unposted means not accepted). The stale / conflict outcomes
+ * written, the verdict recorded, the accepted marker posted, and lastly the verdict published to the
+ * PR (#722: a revise posts a Request changes review and applies `sandcastle:accept-failed`, a merge removes that
+ * label, a human comments why it's left for one; the wiring's job, only injected here as publish) — a throwing
+ * recordAccepted warns and returns "record-failed" for main to add the SHA to this run's failed
+ * set (the marker comment is the count's authority; unposted means not accepted; a publish failure only warns, the
+ * outcome stays done and the accepted marker stands). The stale / conflict outcomes
  * carry baseSha back: main composes the `id@headSha@baseSha` blocking key with it via triedComboKey, and the same
  * combination never re-runs in this run, retrying only when the base or head changed (preventing starvation and
  * endless re-runs); a stale with an empty baseSha stays out of the combo set and retries next pass, skipped for
@@ -317,6 +360,16 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     } catch (e) {
       warn(t(`  ⚠ PR 验收 #${c.id}：结论 ${final.verdict} 已记，但已验标记发不出去（${e instanceof Error ? e.message : String(e)}），本次运行不再验这个 SHA`, `  ⚠ PR acceptance #${c.id}: the verdict ${final.verdict} was recorded, but the accepted marker couldn't be posted (${e instanceof Error ? e.message : String(e)}); this SHA isn't accepted again in this run`));
       return { kind: "record-failed" };
+    }
+    // 结论发布在已验标记之后（#722）：发布失败只警告一行，结果仍是 done、已验标记不受影响——报告和结论都已
+    // 落盘，PR 上少一条 review / 标签不该让这次验收白跑或重复跑。
+    // Publishing the verdict comes after the accepted marker (#722): a failure only warns one line and the outcome
+    // stays done with the accepted marker intact — the report and the verdict are already on disk, and a missing
+    // review / label on the PR must not make this acceptance wasted or re-run.
+    try {
+      await deps.publish(c, final.verdict, final.report, path);
+    } catch (e) {
+      warn(t(`  ⚠ PR 验收 #${c.id}：结论 ${final.verdict} 发布到 PR 失败（${e instanceof Error ? e.message : String(e)}），已验标记和记录不受影响`, `  ⚠ PR acceptance #${c.id}: publishing the verdict ${final.verdict} to the PR failed (${e instanceof Error ? e.message : String(e)}); the accepted marker and the records stand`));
     }
     log(t(`  PR 验收 #${c.id}：结论 ${final.verdict}，报告在 ${path}`, `  PR acceptance #${c.id}: verdict ${final.verdict}, report at ${path}`));
     return { kind: "done" };
