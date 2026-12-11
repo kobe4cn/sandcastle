@@ -135,7 +135,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
-import { nextAcceptCandidate, runAcceptOnce, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
+import { nextAcceptCandidate, runAcceptOnce, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -4137,15 +4137,16 @@ const writeMainCheck = (s: MainCheckState) => {
 let mainCheckRunning = false;
 
 // PR 验收的后台单飞（#708）：同一时间最多一个验收会话（acceptRunning），不阻塞主循环、不占 running 空位、
-// 不认领 PR（#659）。三个内存集合挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
+// 不认领 PR（#659）。四个内存挡板挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
 // 冲突结论每轮追加、失败会话每轮重跑）：acceptInFlight / acceptFailed 按精确键 id@headSha 挡「正在验」和
 // 「已验标记发不上去、会话失败」的（后者本次运行不再验这个 SHA——标记评论是次数的依据，发不出去就不能当
 // 验过；失败重跑只持续花钱）；acceptTriedCombos 按组合键 id@headSha@baseSha 挡本次运行里冲突 / base 已解析
 // 后 stale 过的组合，挑候选时拿候选当前的 base（只读本地跟踪 ref）精确比对——base 或 head 变了组合键不同、
-// 自然重试，同一组合只 recordVerdict 一次；空串 baseSha 的 stale（fetch / head 校验失败）不进集合、下一轮
-// 再试。已验过的 SHA 由候选筛选挡掉。
+// 自然重试，同一组合只 recordVerdict 一次；空串 baseSha 的 stale（fetch / head 校验失败）不进组合集合、
+// 下一轮再试，但同一 id@headSha 连满 STALE_SKIP_AFTER 轮后由 acceptStaleStreak 计数进 acceptStaleSkipped、
+// 本次运行跳过（#716：一直拿不到 base 的候选会一直排在最前，饿死后面的 PR）。已验过的 SHA 由候选筛选挡掉。
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
-// never blocking the loop, taking no running slot and claiming no PR (#659). Three in-memory sets block re-runs
+// never blocking the loop, taking no running slot and claiming no PR (#659). Four in-memory layers block re-runs
 // (review #708: candidates always take the first unblocked one, so without these a front candidate starves the
 // rest, conflict verdicts append every pass and failed sessions re-run forever): acceptInFlight / acceptFailed
 // block "running right now" and "not accepted again this run" (marker-unpostable, session-failed) by the exact
@@ -4153,8 +4154,11 @@ let mainCheckRunning = false;
 // failures only burns money; acceptTriedCombos blocks combinations that conflicted / went stale after the base
 // resolved this run by the id@headSha@baseSha combo key, compared exactly against the candidate's current base
 // (local tracking ref only) when picking — a changed base or head gives a different key and retries naturally,
-// one recordVerdict per combination; a stale with an empty baseSha (fetch / head check failed) stays out and
-// retries next pass. Already-accepted SHAs are blocked by candidate selection (shas).
+// one recordVerdict per combination; a stale with an empty baseSha (fetch / head check failed) stays out of the
+// combo set and retries next pass, but after STALE_SKIP_AFTER consecutive rounds on one id@headSha the
+// acceptStaleStreak count moves it into acceptStaleSkipped and it is skipped for the rest of the run (#716: a
+// candidate that never gets its base would sit at the front forever, starving the PRs behind). Already-accepted
+// SHAs are blocked by candidate selection (shas).
 let acceptRunning = false;
 const acceptInFlight = new Set<string>();
 const acceptFailed = new Set<string>();
@@ -4164,6 +4168,18 @@ const acceptFailed = new Set<string>();
 // compared exactly against the candidate's current base, retried only when the base or head changed, one
 // recordVerdict per combination.
 const acceptTriedCombos = new Set<string>();
+// 一直拿不到 base 的候选（#716）：空串 baseSha 的 stale 按精确键 id@headSha 连击计数（staleStreak 纯函数维护，
+// 其他结果删键清零），连满 STALE_SKIP_AFTER 轮的键进 acceptStaleSkipped、本次运行挑候选时跳过并打一行日志。
+// head 变了键就变、计数自然从 0 开始，旧键不删。跳过键单独放一个 Set、不并进 acceptFailed（那是「会话失败 /
+// 标记发不出去」的语义，这里只是暂时拿不到 base，下次运行照常再试）。
+// Candidates that never get a base (#716): empty-baseSha stales streak-count per the exact id@headSha key (the
+// staleStreak pure function maintains it, any other outcome deleting the key), and a key reaching
+// STALE_SKIP_AFTER rounds in a row lands in acceptStaleSkipped, skipped when picking candidates for the rest of
+// the run with one log line. A changed head changes the key, so the count naturally restarts at 0; old keys stay.
+// The skip keys live in their own Set, never merged into acceptFailed (that one means "session failed / marker
+// unpostable"; this only means no base for now — the next run retries as usual).
+const acceptStaleStreak = new Map<string, number>();
+const acceptStaleSkipped = new Set<string>();
 
 /**
  * 票合并后记一笔，记在它目标分支的名下（#603）；按依赖选测试的票攒够 MAIN_CHECK_EVERY 张就在后台对那张
@@ -5205,13 +5221,14 @@ async function schedule(): Promise<ScheduleResult> {
     });
     for (const line of formatPrAcceptance(selection)) console.log(line);
     // 上一轮的验收会话还没结束时只打印、不挑新候选（单飞）；已验 SHA 由候选筛选挡掉，进行中 / 标记发失败 /
-    // 会话失败（精确键）和冲突 / base 已解析后 stale 过的组合（组合键，按候选当前 base 比对，base 或 head 变了
-    // 才重试）由内存集合挡住——不挡的话
+    // 会话失败（精确键）、冲突 / base 已解析后 stale 过的组合（组合键，按候选当前 base 比对，base 或 head 变了
+    // 才重试）和连 STALE_SKIP_AFTER 轮拿不到 base 的（精确键，#716）由内存挡板挡住——不挡的话
     // 候选总取第一个没被挡的，前面的会饿死后面的。失败事件由 acceptOne 记。
     // While a previous acceptance session is still running, print only and pick no new candidate (single-flight);
     // accepted SHAs are blocked by candidate selection, in-flight / marker-failed / session-failed ones (exact
-    // keys) and combinations that conflicted / went stale after the base resolved (combo keys, compared against the
-    // candidate's current base, retried only when the base or head changed) by the in-memory sets — without them the first unblocked candidate would starve the rest. Failure events are
+    // keys), combinations that conflicted / went stale after the base resolved (combo keys, compared against the
+    // candidate's current base, retried only when the base or head changed) and those STALE_SKIP_AFTER passes
+    // without a base in a row (exact key, #716) by the in-memory layers — without them the first unblocked candidate would starve the rest. Failure events are
     // acceptOne's.
     if (acceptRunning) {
       console.log(t("  PR 验收：上一轮的验收会话还没结束，本轮不挑新候选", "  PR acceptance: the previous acceptance session is still running; no new candidate this pass"));
@@ -5225,7 +5242,7 @@ async function schedule(): Promise<ScheduleResult> {
         const r = trySh("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${REMOTE}/${c.base}^{commit}`]);
         return r.ok ? r.out.trim() : "";
       };
-      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed]), acceptTriedCombos, baseShaOf);
+      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed, ...acceptStaleSkipped]), acceptTriedCombos, baseShaOf);
       if (next !== undefined) {
         const key = `${next.id}@${next.headSha}`;
         acceptInFlight.add(key);
@@ -5234,20 +5251,35 @@ async function schedule(): Promise<ScheduleResult> {
           .then((outcome) => {
             // record-failed 按精确键进挡板（本次运行不再验这个 SHA）；conflict 和 base 已解析后的 stale 按组合键
             // 进（base 或 head 变了才重试，同一组合只 recordVerdict 一次——results 不每轮追加）；空串 baseSha 的
-            // stale 不进，下一轮再试（triedComboKey 给 undefined）。
+            // stale 不进组合挡板、下一轮再试（triedComboKey 给 undefined），但连击由 staleStreak 计数，连满
+            // STALE_SKIP_AFTER 轮进 acceptStaleSkipped、本次运行跳过（#716：不跳过会一直排最前、饿死后面的）。
             // record-failed enters by the exact key (never accepted again this run); a conflict and a stale after
             // the base resolved enter by the combo key (retried only when the base or head changed, one
             // recordVerdict per combination — results don't append every pass); a stale with an empty baseSha
-            // stays out and retries next pass (triedComboKey gives undefined).
+            // stays out of the combo set and retries next pass (triedComboKey gives undefined), but its streak
+            // counts in staleStreak, and STALE_SKIP_AFTER rounds in a row move it into acceptStaleSkipped,
+            // skipped for the rest of this run (#716: without the cap it would sit at the front, starving the rest).
             if (outcome.kind === "record-failed") acceptFailed.add(key);
             const combo = triedComboKey(next, outcome);
             if (combo !== undefined) acceptTriedCombos.add(combo);
+            if (staleStreak(acceptStaleStreak, next, outcome)) {
+              acceptStaleSkipped.add(key);
+              console.log(
+                t(
+                  `  PR 验收 #${next.id}：连续 ${STALE_SKIP_AFTER} 轮拿不到 base（fetch 失败或 head 对不上），本次运行跳过 head ${next.headSha.slice(0, 7)}`,
+                  `  PR acceptance #${next.id}: no base for ${STALE_SKIP_AFTER} passes in a row (fetch failed or the head mismatched); head ${next.headSha.slice(0, 7)} is skipped for the rest of this run`,
+                ),
+              );
+            }
           })
           .catch((e) => {
             // 会话失败也进失败集合（review #708）：本次运行不再重跑这个 SHA——每轮重试只会持续花钱。
+            // 连击键删掉：会话能起说明 base 拿到了，不该按「一直拿不到 base」计数。
             // A session failure enters the failed set too (review #708): this SHA isn't re-run in this run —
-            // retrying every pass would only burn money.
+            // retrying every pass would only burn money. The streak key is deleted: a session that started means
+            // the base was got, so it must not count toward "never got a base".
             acceptFailed.add(key);
+            acceptStaleStreak.delete(key);
             console.warn(
               t(
                 `  ⚠ PR 验收 #${next.id} 没跑成：${e instanceof Error ? e.message : e}（本次运行不再重跑这个 SHA）`,
