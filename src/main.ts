@@ -137,7 +137,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
-import { acceptPublishBody, nextAcceptCandidate, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
+import { acceptPublishBody, acceptSlotsTaken, nextAcceptCandidate, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -684,12 +684,12 @@ const GATE_SCRIPT = project.gate.script({ baseRef: BASE_REF });
 // 门槛独占时可以给更多资源（项目配置 gate.env，比如更多 worker）。
 // Only one gate runs at a time (regardless of tier): in parallel, CPU and the test services saturate, making them slower and more timeout-prone than running in sequence.
 // With the gate to itself it can be given more resources (project config gate.env, e.g. more workers).
-// 票优先，兜底让位：有票在等门槛时 main 兜底完整测试不开跑（已开跑的不中断），同档内先来先得（src/gate-queue.ts）。
-// Tickets first, the fallback yields: the main fallback full run doesn't start while a ticket waits for the gate (one already running is not interrupted); first come first served within a tier (src/gate-queue.ts).
+// PR 验收 > 票 > 兜底让位：有 PR 验收或票在等门槛时 main 兜底完整测试不开跑（已开跑的不中断），同档内先来先得（src/gate-queue.ts）。
+// PR acceptance, then tickets, then the yielding fallback: the main fallback full run doesn't start while a PR acceptance or a ticket waits for the gate (one already running is not interrupted); first come first served within a tier (src/gate-queue.ts).
 const gateQueue = createGateQueue({
   onYield: (n) =>
     console.log(
-      t(`  ⏳ main 兜底完整测试让位：${n} 张票在等门槛，先跑票的`, `  ⏳ The fallback full run on main yields: ${n} ticket(s) waiting for the gate run first`),
+      t(`  ⏳ main 兜底完整测试让位：${n} 个票 / PR 验收在等门槛，先跑它们的`, `  ⏳ The fallback full run on main yields: ${n} ticket(s) / PR acceptance(s) waiting for the gate go first`),
     ),
 });
 type ExecResult = { stdout: string; stderr?: string; exitCode: number };
@@ -699,9 +699,9 @@ const GATE_LOG_DIR = ".sandcastle/logs";
 const ERROR_LOG = ".sandcastle/logs/errors.log";
 
 /**
- * 跑一次门槛：所有门槛排同一个队，票（prio "ticket"）优先于 main 兜底（"fallback"）；用时（和排队时间）打进日志，并追加在输出末尾一行 GATE_TIME（进 PR 的 Gate 一节）。
+ * 跑一次门槛：所有门槛排同一个队，PR 验收（prio "accept"）优先于票（"ticket"），两者都优先于 main 兜底（"fallback"）；用时（和排队时间）打进日志，并追加在输出末尾一行 GATE_TIME（进 PR 的 Gate 一节）。
  * 运行中输出实时写进 .sandcastle/logs/gate-*.log，定时打印心跳（gate-progress.ts 的 HEARTBEAT_MS）。
- * Run the gate once: all gates share one queue, tickets (prio "ticket") ahead of the main fallback ("fallback"); the time taken (and time queued) is logged and appended as a GATE_TIME line at the end of the output (goes into the PR's Gate section).
+ * Run the gate once: all gates share one queue, PR acceptance (prio "accept") ahead of tickets ("ticket"), both ahead of the main fallback ("fallback"); the time taken (and time queued) is logged and appended as a GATE_TIME line at the end of the output (goes into the PR's Gate section).
  * While running, output is written live to .sandcastle/logs/gate-*.log and a heartbeat is printed periodically (HEARTBEAT_MS in gate-progress.ts).
  */
 async function runGate<R extends ExecResult>(
@@ -4151,8 +4151,9 @@ const writeMainCheck = (s: MainCheckState) => {
 };
 let mainCheckRunning = false;
 
-// PR 验收的后台单飞（#708）：同一时间最多一个验收会话（acceptRunning），不阻塞主循环，但占一个 running 空位
-// （busy() 把它算进去，ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收不等空位，占着时交付少开一个）；
+// PR 验收的后台单飞（#708）：同一时间最多一个验收会话（acceptRunning），不阻塞主循环，但开着时占一个并行空位
+// （busy() 由 acceptSlotsTaken 计入，在 plan 之前占、剩下的空位才给 plan / start，#664；ADR 0017「调度」：
+// 与交付抢资源时 PR 验收优先——有空位时验收先占、占满时本轮不起，占着时交付少开一个）；
 // 设了范围时起会话前先认领 PR、结束释放（#723：本进程的认领键 pr-<id>，评论发到 PR 上）。四个内存挡板挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
 // 冲突结论每轮追加、失败会话每轮重跑）：acceptInFlight / acceptFailed 按精确键 id@headSha 挡「正在验」和
 // 「已验标记发不上去、会话失败」的（后者本次运行不再验这个 SHA——标记评论是次数的依据，发不出去就不能当
@@ -4162,8 +4163,10 @@ let mainCheckRunning = false;
 // 下一轮再试，但同一 id@headSha 连满 STALE_SKIP_AFTER 轮后由 acceptStaleStreak 计数进 acceptStaleSkipped、
 // 本次运行跳过（#716：一直拿不到 base 的候选会一直排在最前，饿死后面的 PR）。已验过的 SHA 由候选筛选挡掉。
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
-// never blocking the loop but holding one running slot (busy() counts it, ADR 0017 "scheduling": PR acceptance wins
-// when it contends with delivery — it never waits for a slot, but while it holds one delivery starts one fewer);
+// never blocking the loop but holding one parallel slot while on (counted in busy() via acceptSlotsTaken, taken
+// before plan so the remaining slots go to plan / start, #664; ADR 0017 "scheduling": PR acceptance wins when it
+// contends with delivery — with a free slot the acceptance takes it first, with none it skips the pass, and while it
+// holds one delivery starts one fewer);
 // with a scope the PR is claimed before the session starts and released on the way out (#723: the in-process claim
 // key pr-<id>, the comment posted to the PR). Four in-memory layers block re-runs
 // (review #708: candidates always take the first unblocked one, so without these a front candidate starves the
@@ -4251,13 +4254,15 @@ function noteMerged(tier: GateTier, target: string) {
  * convention, shared through blankedTokenEnv) in the sandbox env and is passed down to runGate, which also drops
  * those keys from the stdin-injected credential list (with runPolicy.credentials configured that layer would hand
  * the token back, #720 acceptance review item 1) — the gate runs the PR-merged-into-base code, tokenless like the
- * acceptance session (#653).
+ * acceptance session (#653). prio (#664) is the gate-queue tier, defaulting to "fallback" (this is the main-fallback
+ * entry point; the baseline and branch fallbacks below keep it); the PR-acceptance gate passes "accept" so it queues
+ * ahead of tickets.
  */
 async function fullGateAt(
   sha: string,
   baseRef: string = BASE_REF,
   label?: string,
-  opts: { runId?: string; blankToken?: boolean } = {},
+  opts: { runId?: string; blankToken?: boolean; prio?: GatePriority } = {},
 ): Promise<ExecResult> {
   const runId = opts.runId ?? MAIN_CHECK_ID;
   // 本地分支先指到这个提交：createSandbox 从本地分支建 worktree（本地没有才从 baseRef 新建，那时的它可能又变了）。
@@ -4279,7 +4284,7 @@ async function fullGateAt(
   try {
     await prepareSandbox(sandbox, runId, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
-    return await runGate((c, o) => sandbox.exec(c, o), runId, { ...env, GATE_FULL: "1" }, "fallback", label, { blankToken: opts.blankToken }).catch(fallbackGateResult);
+    return await runGate((c, o) => sandbox.exec(c, o), runId, { ...env, GATE_FULL: "1" }, opts.prio ?? "fallback", label, { blankToken: opts.blankToken }).catch(fallbackGateResult);
   } finally {
     await closeQuietly(runId, () => sandbox.close());
     await dropTestResources(runId, tenants);
@@ -4476,7 +4481,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // PR-merged-into-base code, tokenless like the session (#653). Discarded when done, no fix agent;
         // environmental errors throw per runGate's convention (acceptOne's catch records the failure event, no
         // verdict this time).
-        runGate: (m) => fullGateAt(m.sha, BASE_REF, t(`PR #${c.id} 验收`, `PR #${c.id} acceptance`), { runId: `pr${c.id}`, blankToken: true }),
+        runGate: (m) => fullGateAt(m.sha, BASE_REF, t(`PR #${c.id} 验收`, `PR #${c.id} acceptance`), { runId: `pr${c.id}`, blankToken: true, prio: "accept" }),
         // 重跑才过的文件只按项目正则从门槛输出里抽（guide.ts 的 rerunPassedFiles），写进验收报告——验收来源
         // 不开偶发失败票（#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
         // token 开票），Sandcastle 自己的门槛开票规则不动。
@@ -4780,13 +4785,15 @@ const running = new Map<string, Issue>();
  */
 const ciWaiting = new Set<string>();
 /**
- * 占着空位的票数：在 build / 落地的票，加上正在跑的 PR 验收会话（#723、ADR 0017「调度」：与交付抢资源时
- * PR 验收优先——验收不等空位，但占着时交付少开一个，MAX_PARALLEL=1 时验收在跑就不调度交付）。
- * Number of tickets holding a slot: those building / landing, plus a running PR-acceptance session (#723, ADR
- * 0017 "scheduling": PR acceptance wins when it contends with delivery — it never waits for a slot, but while it
- * holds one delivery starts one fewer; with MAX_PARALLEL=1 an acceptance in flight schedules no delivery).
+ * 占着空位的票数：在 build / 落地的票，加上开关打开且正在跑的 PR 验收会话占的一个（acceptSlotsTaken，#664、
+ * ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收在 plan 之前先占空位，占着时交付少开一个，MAX_PARALLEL=1 时验收
+ * 在跑就不调度交付；开关关着恒为 0，空位算法和只数票完全一样）。
+ * Number of tickets holding a slot: those building / landing, plus the one held by a running PR-acceptance session
+ * while the switch is on (acceptSlotsTaken, #664, ADR 0017 "scheduling": PR acceptance wins when it contends with
+ * delivery — the acceptance takes its slot before plan, and while it holds one delivery starts one fewer; with MAX_PARALLEL=1 an
+ * acceptance in flight schedules no delivery; with the switch off it is always 0, exactly the ticket count).
  */
-const busy = () => running.size - ciWaiting.size + (acceptRunning ? 1 : 0);
+const busy = () => running.size - ciWaiting.size + acceptSlotsTaken(project.prAcceptance.enabled, acceptRunning);
 
 /**
  * 每张在跑的票的取消控制器（S10c，#280，#213 定的请求文件机制、无 IPC）：CLI 的 cancel 写请求文件，扫描定时器
@@ -5348,16 +5355,16 @@ async function schedule(): Promise<ScheduleResult> {
   }
 
   // PR 验收（#656 起收集候选、#708 起起会话，ADR 0017）：开关打开才在 plan 之前收集候选并逐行列出，然后
-  // 后台对第一个没被挡住的候选跑一次验收（acceptOne，同一时间最多一个、不阻塞主循环，但占一个空位；设了范围
-  // 时先认领 PR、结束释放，验满上限的打 stuck 只评论一次，#723）；关着整块跳过、
+  // 后台对第一个没被挡住的候选跑一次验收（acceptOne，同一时间最多一个、不阻塞主循环，但占一个空位、
+  // 满了本轮不起，#664；设了范围时先认领 PR、结束释放，验满上限的打 stuck 只评论一次，#723）；关着整块跳过、
   // 不碰 listAllOpenPrs。trustedLabelOk 照 holdUntrusted 的口径：forge 没有 labelActor 就认标签，有则只认
   // 宿主机 / 有写权限的人打的；isTrusted / labelActor / viewerLogin 抛错由 selectCandidates 的 per-PR catch
   // 挡成跳过，不挂整轮。
   // PR acceptance (candidates gathered since #656, sessions started since #708, ADR 0017): with the switch on,
   // candidates are gathered before plan and listed line by line, then one acceptance runs in the background for the
-  // first candidate not blocked (acceptOne, at most one at a time, never blocking the loop but holding one slot;
-  // with a scope the PR is claimed first and released on the way out, and over-limit ones get one stuck comment,
-  // #723); off, the whole block is
+  // first candidate not blocked (acceptOne, at most one at a time, never blocking the loop but holding one slot and
+  // skipping the pass when every slot is taken, #664; with a scope the PR is claimed first and released on the way
+  // out, and over-limit ones get one stuck comment, #723); off, the whole block is
   // skipped and listAllOpenPrs untouched. trustedLabelOk mirrors holdUntrusted's convention: no labelActor on the
   // forge honours the label, otherwise only the host / someone with write access applying it counts; throws from
   // isTrusted / labelActor / viewerLogin are caught by selectCandidates' per-PR catch into skips, never taking down the pass.
@@ -5410,6 +5417,15 @@ async function schedule(): Promise<ScheduleResult> {
     // acceptOne's.
     if (acceptRunning) {
       console.log(t("  PR 验收：上一轮的验收会话还没结束，本轮不挑新候选", "  PR acceptance: the previous acceptance session is still running; no new candidate this pass"));
+    } else if (busy() >= MAX_PARALLEL) {
+      // 起验收前再看一眼空位（#664）：验收也占空位（busy 里含 acceptSlotsTaken），而恢复 merging 的票直接
+      // start、不查空位，走到这里空位可能已被占满——满了这轮不起，等有空位再验（验收结束时 signalSlotFreed
+      // 叫醒主循环；被恢复的票让出空位时也一样）。
+      // Re-check the slots before starting an acceptance (#664): an acceptance takes a slot too (busy includes
+      // acceptSlotsTaken), and a resumed merging ticket starts directly without a slot check, so slots can already
+      // be full here — full means no session this pass; it waits for a free slot (the acceptance's signalSlotFreed
+      // wakes the loop when it ends, and so does a resumed ticket freeing its slot).
+      console.log(t("  PR 验收：空位已满，本轮不起验收会话", "  PR acceptance: all parallel slots are taken; no acceptance session this pass"));
     } else {
       // 候选当前的 base：只读本地跟踪 ref、不 fetch（tempMerge 每次都会 fetch 刷新它），读不到为空串——
       // 空串不会和任何记过的组合键对上（空串 baseSha 不进集合），等于放行。

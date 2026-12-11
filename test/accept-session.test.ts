@@ -5,7 +5,7 @@
 // gives the on-disk path for the acceptance report. Comment filtering is the caller's job; what arrives is filtered.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTermLanguage } from "../src/term.ts";
-import { ACCEPT_PUBLISH_MARK, acceptContext, acceptReportPath } from "../src/accept-session.ts";
+import { ACCEPT_PUBLISH_MARK, acceptContext, acceptReportPath, acceptSlotsTaken } from "../src/accept-session.ts";
 
 describe("acceptContext（#705）", () => {
   it("PR 正文、关联票（标题 + 正文）和评论都拼进同一段 Markdown", () => {
@@ -697,5 +697,20 @@ describe("runAudit（#719）", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("acceptSlotsTaken（#664）", () => {
+  it("开着且在跑占一个空位 / enabled and running takes one slot", () => {
+    expect(acceptSlotsTaken(true, true)).toBe(1);
+  });
+
+  it("开着但没跑不占空位 / enabled but idle takes no slot", () => {
+    expect(acceptSlotsTaken(true, false)).toBe(0);
+  });
+
+  it("关着即使 running 为 true 也是 0，关掉时空位算法不变 / disabled stays 0 even when running, so the slot math is unchanged when off", () => {
+    expect(acceptSlotsTaken(false, true)).toBe(0);
+    expect(acceptSlotsTaken(false, false)).toBe(0);
   });
 });
