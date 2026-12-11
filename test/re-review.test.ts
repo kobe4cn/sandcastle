@@ -305,6 +305,32 @@ describe("diff 密钥扫描（#717）", () => {
     ]);
   });
 
+  it("addedLines：+++ 行末的 TAB 先去掉——不带引号的含空格路径末尾不带 TAB", () => {
+    // 真实形状：git 对含空格的路径在 ---/+++ 行末追加一个 TAB（不带引号，空格也不转义）。
+    // Real shape: git appends a TAB at the end of the ---/+++ lines for a path with spaces (unquoted, the space not escaped either).
+    const patch = [
+      "diff --git a/sp ace.ts b/sp ace.ts",
+      "--- a/sp ace.ts\t",
+      "+++ b/sp ace.ts\t",
+      "@@ -0,0 +1 @@",
+      "+x",
+    ].join("\n");
+    expect(addedLines(patch)).toEqual([{ file: "sp ace.ts", line: 1, text: "x" }]);
+  });
+
+  it("addedLines：+++ 行末的 TAB 先去掉——带引号的含空格路径（八进制转义）解引号再去 b/", () => {
+    // 真实形状：中文名含空格时 core.quotePath=true 输出成八进制转义带引号，行末再追加一个 TAB（在引号外）。
+    // Real shape: with a Chinese name and a space, core.quotePath=true prints octal escapes in quotes and appends a TAB at the end of the line (outside the quotes).
+    const patch = [
+      'diff --git "a/\\346\\226\\207 x.ts" "b/\\346\\226\\207 x.ts"',
+      '--- "a/\\346\\226\\207 x.ts"\t',
+      '+++ "b/\\346\\226\\207 x.ts"\t',
+      "@@ -0,0 +1 @@",
+      "+x",
+    ].join("\n");
+    expect(addedLines(patch)).toEqual([{ file: "文 x.ts", line: 1, text: "x" }]);
+  });
+
   it("scanDiffSecrets：hunk 里以 ++ 开头的新增行（diff 里显示成 +++ …）照样算新增行，不当成文件头", () => {
     // 新增行内容是 `++ <token>`，git diff -U0 输出成 `+++ <token>`。
     // The added line's content is `++ <token>`; git diff -U0 prints it as `+++ <token>`.
