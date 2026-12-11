@@ -22,6 +22,18 @@ export const CREDENTIAL_PHASES = ["prep", "implement", "review", "revise", "fix"
 /** 一个凭据阶段。 / One credential phase. */
 export type CredentialPhase = (typeof CREDENTIAL_PHASES)[number];
 
+/**
+ * 已知平台的 token 键（#713、ADR 0017「验收会话不拿任何平台 token」）：accept 阶段无条件全部去掉——`.env` 里若同时
+ * 放了别的平台 token（GitHub 项目里还有 `GITHUB_TOKEN`、`GITLAB_TOKEN`…），也不能进验收会话，allow 清单列了也加不
+ * 回来。自定义 forge 的 tokenEnv 可能不在其中，由调用方另传（acceptCredentials 的第三个参数、main 的容器级清空）。
+ * Token keys of known platforms (#713, ADR 0017 "an acceptance session gets no platform token"): the accept phase
+ * unconditionally drops them all — a `.env` that also holds another platform's token (`GITHUB_TOKEN`, `GITLAB_TOKEN`…
+ * in a GitHub project) must not reach an acceptance session either, and an allow list cannot add them back. A custom
+ * forge's tokenEnv may be absent from this list and is passed separately by the caller (acceptCredentials's third
+ * argument, the container-level blanking in main).
+ */
+export const PLATFORM_TOKEN_KEYS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "GL_TOKEN", "CI_JOB_TOKEN"] as const;
+
 /** 每个阶段的允许键，加容器级 env 可留的键。 / The allowed keys per phase, plus the keys that may stay in the container-level env. */
 export interface PhaseCredentials {
   byPhase: Record<CredentialPhase, string[]>;
@@ -70,20 +82,22 @@ export function phaseCredentials(policy: ResolvedRunPolicy, allKeys: string[]): 
 
 /**
  * accept 阶段的凭据清单（PR 验收 4b，#706；ADR 0017：验收会话不拿任何平台 token）：键来自全集（没配
- * runPolicy.credentials）或 byPhase.accept（配了清单），无论如何再去掉 forge 的 token 键，值按 fresh 现读
- * 组装——没有值的键是 ""（agentFor 只 env -u、不注入，与 allowedCredentials 的口径一致）。token 键被去掉后
- * agentFor 对它 env -u，agentApp 现签的安装 token 在 runAgent 里也不会签（accept 恒 undefined）。这是收紧
- * 不是放宽：清单里列了 token 键也换不回来，任何读不到 / 出错的情况都偏向「不给 token」。
+ * runPolicy.credentials）或 byPhase.accept（配了清单），无论如何再去掉 forge 的 token 键和所有已知平台 token 键
+ * （PLATFORM_TOKEN_KEYS，#713——.env 里同时放别的平台 token 也进不来），值按 fresh 现读组装——没有值的键是 ""
+ * （agentFor 只 env -u、不注入，与 allowedCredentials 的口径一致）。token 键被去掉后 agentFor 对它 env -u，
+ * agentApp 现签的安装 token 在 runAgent 里也不会签（accept 恒 undefined）。这是收紧不是放宽：清单里列了
+ * token 键也换不回来，任何读不到 / 出错的情况都偏向「不给 token」。
  * The accept phase's credential list (PR acceptance 4b, #706; ADR 0017: an acceptance session gets no platform token):
  * the keys come from the full set (without runPolicy.credentials) or byPhase.accept (with the list), and the forge's
- * token key is removed either way, the values assembled from a fresh read — a key without a value maps to "" (agentFor
+ * token key plus every known platform token key (PLATFORM_TOKEN_KEYS, #713 — another platform's token in .env stays
+ * out too) are removed either way, the values assembled from a fresh read — a key without a value maps to "" (agentFor
  * only env -u's it, never injects, matching allowedCredentials). With the token key gone agentFor env -u's it, and the
  * installation token agentApp would mint isn't minted in runAgent (always undefined for accept). This tightens, never
  * relaxes: listing the token key in the list doesn't bring it back, and anything unreadable or failing leans towards
  * "no token".
  */
 export function acceptCredentials(keys: readonly string[], fresh: Readonly<Record<string, string>>, tokenEnv: string | undefined): Record<string, string> {
-  return Object.fromEntries(keys.filter((k) => k !== tokenEnv).map((k) => [k, fresh[k] ?? ""]));
+  return Object.fromEntries(keys.filter((k) => k !== tokenEnv && !(PLATFORM_TOKEN_KEYS as readonly string[]).includes(k)).map((k) => [k, fresh[k] ?? ""]));
 }
 
 /**

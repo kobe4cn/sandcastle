@@ -2,7 +2,7 @@
 // 列出的键、没写的阶段拿全集，deny 写了的阶段从本该拿到的键里再去掉列出的键（deny 优先于 allow）、
 // 容器级 env 只留所有阶段都允许的键。
 import { describe, expect, it } from "vitest";
-import { acceptCredentials, CREDENTIAL_PHASES, gateCredentialKeys, phaseCredentials } from "../src/sandbox/credentials.ts";
+import { acceptCredentials, CREDENTIAL_PHASES, gateCredentialKeys, phaseCredentials, PLATFORM_TOKEN_KEYS } from "../src/sandbox/credentials.ts";
 import { gateCredentialCommand } from "../src/shell.ts";
 import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 
@@ -108,8 +108,10 @@ describe("phaseCredentials", () => {
 });
 
 describe("acceptCredentials", () => {
-  // accept 阶段的清单无论配没配 runPolicy.credentials 都给（#706、ADR 0017）：键取全集或 byPhase.accept，再去掉 forge 的 token 键。
-  // The accept phase always gets a list, with or without runPolicy.credentials (#706, ADR 0017): the full set or byPhase.accept, minus the forge's token key.
+  // accept 阶段的清单无论配没配 runPolicy.credentials 都给（#706、ADR 0017）：键取全集或 byPhase.accept，再去掉 forge 的
+  // token 键和所有已知平台 token 键（#713）。
+  // The accept phase always gets a list, with or without runPolicy.credentials (#706, ADR 0017): the full set or
+  // byPhase.accept, minus the forge's token key and every known platform token key (#713).
   it("去掉 tokenEnv、其余键按 fresh 现读组装；没有值的键是空串（agentFor 只 env -u 不注入）", () => {
     expect(acceptCredentials(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"], { GH_TOKEN: "tok", ANTHROPIC_AUTH_TOKEN: "key" }, "GH_TOKEN"))
       .toEqual({ ANTHROPIC_AUTH_TOKEN: "key", CLAUDE_CODE_OAUTH_TOKEN: "" });
@@ -120,8 +122,27 @@ describe("acceptCredentials", () => {
     expect(acceptCredentials(byPhase.accept, { ANTHROPIC_AUTH_TOKEN: "key", GH_TOKEN: "tok" }, "GH_TOKEN")).toEqual({ ANTHROPIC_AUTH_TOKEN: "key" });
   });
 
-  it("tokenEnv 是 undefined 时不去掉任何键（GitLab 没有 agentApp 时也照常收窄）", () => {
-    expect(acceptCredentials(["GH_TOKEN", "GITLAB_TOKEN"], { GH_TOKEN: "tok" }, undefined)).toEqual({ GH_TOKEN: "tok", GITLAB_TOKEN: "" });
+  it("tokenEnv 是 undefined 时固定清单里的键仍被去掉，其他键保留（GitLab 没有 agentApp 时也照常收窄，#713）", () => {
+    expect(acceptCredentials(["GH_TOKEN", "GITLAB_TOKEN", "ZZ"], { GH_TOKEN: "tok" }, undefined)).toEqual({ ZZ: "" });
+  });
+
+  it("PLATFORM_TOKEN_KEYS 是七键固定清单（#713，导出给 main 的容器级清空复用）", () => {
+    expect([...PLATFORM_TOKEN_KEYS]).toEqual(["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "GL_TOKEN", "CI_JOB_TOKEN"]);
+  });
+
+  it("去掉所有已知平台 token 键（#713）：fresh 同时有 GH_TOKEN 和 GITLAB_TOKEN 时 accept 两者都没有，非 token 键照常保留", () => {
+    expect(acceptCredentials(["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITLAB_TOKEN"], { ANTHROPIC_AUTH_TOKEN: "key", GH_TOKEN: "gh", GITLAB_TOKEN: "gl" }, "GH_TOKEN"))
+      .toEqual({ ANTHROPIC_AUTH_TOKEN: "key", CLAUDE_CODE_OAUTH_TOKEN: "" });
+  });
+
+  it("allow.accept 列了平台 token 键也加不回来（#713：固定清单的收窄不因 allow 放宽）", () => {
+    const byPhase = phaseCredentials(resolveRunPolicy({ credentials: { allow: { accept: ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITLAB_TOKEN"] } } }), ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITLAB_TOKEN"]).byPhase;
+    expect(acceptCredentials(byPhase.accept, { ANTHROPIC_AUTH_TOKEN: "key", GH_TOKEN: "gh", GITLAB_TOKEN: "gl" }, "GH_TOKEN")).toEqual({ ANTHROPIC_AUTH_TOKEN: "key" });
+  });
+
+  it("其他阶段不变（#713 只收 accept）：同一策略下 implement 照旧含这些键", () => {
+    const byPhase = phaseCredentials(resolveRunPolicy({ credentials: { allow: { accept: ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITLAB_TOKEN"] } } }), ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITLAB_TOKEN"]).byPhase;
+    expect(byPhase.implement).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITLAB_TOKEN"]);
   });
 });
 
