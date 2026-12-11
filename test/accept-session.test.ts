@@ -87,7 +87,7 @@ describe("acceptReportPath（#705）", () => {
 // id@headSha@baseSha 的组合键挡住本次运行里冲突 / base 已解析后 stale 过的组合（按候选当前的 base 精确比对，
 // base 或 head 变了才重试——排在前面的候选一直冲突也不会饿死后面的；空串 baseSha 的 stale 不进挡板）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
 // 什么都不记（两者都把 baseSha 带回给调用方做挡板键）、clean 先对临时合并结果跑门槛（#658：exitCode 0 且输出带
-// GATE_FLAKY 就先开偶发失败票——会话随后抛错也不丢这次出现），再起会话，结论经 withGate 并进门槛结果（门槛失败
+// GATE_FLAKY 就先取重跑才过的文件进报告、不开偶发失败票（#720 验收意见 2）），再起会话，结论经 withGate 并进门槛结果（门槛失败
 // 盖成 revise、报告追加「门槛」节），先写报告再记结论最后发已验标记（recordAccepted 抛错返回 record-failed 让
 // main 挡住这个 SHA），dropTempMerge 在 finally 里、会话抛错也清临时分支。
 // Picking a candidate and one acceptance's flow (#708, #658): nextAcceptCandidate blocks in-flight / failed SHAs by
@@ -95,8 +95,8 @@ describe("acceptReportPath（#705）", () => {
 // key (compared exactly against the candidate's current base, retried only when the base or head changed — a front
 // candidate stuck in conflicts no longer starves the ones behind; an empty-baseSha stale stays out); runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with no session,
 // a stale records nothing (both carry baseSha back to the caller for the blocking key), a clean runs the gate on the
-// temp merge first (#658: exitCode 0 with GATE_FLAKY in the output files the flaky tickets before the session — the
-// sighting survives even when the session throws next), then starts the session, and the verdict goes through
+// temp merge first (#658: exitCode 0 with GATE_FLAKY in the output extracts the rerun-passed files for the report before the
+// session, opening no flaky tickets — #720 acceptance review item 2), then starts the session, and the verdict goes through
 // withGate to merge in the gate's result (a failed gate overrides to revise and appends a gate section to the
 // report), then the report is written, the verdict recorded and the accepted marker posted last (a throwing
 // recordAccepted returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the
