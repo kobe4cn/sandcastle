@@ -359,9 +359,12 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     // notes at once); this only overrides the verdict and appends the gate section to the report, with the secret
     // scan layered on top — both only ever stricter (#717).
     // 依赖变化套在最外层（#718）：withGate / withSecretScan 都新建对象、会丢 humanMerge。清单的 - 行没被密钥扫描扫过，
-    // 所以遮盖同时用命中值和已知凭据值。
+    // 所以遮盖同时用命中值和已知凭据值。依赖一节放在报告最前面，`acceptPublishBody` 超长截的是尾部，所以它不会被
+    // 截掉（#736）。
     // Dependency changes wrap outermost (#718): withGate / withSecretScan build fresh objects that drop humanMerge. A
-    // manifest's - lines were never secret-scanned, so redaction uses both the hit values and the known credential values.
+    // manifest's - lines were never secret-scanned, so redaction uses both the hit values and the known credential
+    // values. The dependency section goes at the very front of the report; `acceptPublishBody` truncates the tail on
+    // overflow, so the section always survives (#736).
     const final = withDependencyChanges(
       withSecretScan(withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }), hits),
       dependencyChanges(patch),

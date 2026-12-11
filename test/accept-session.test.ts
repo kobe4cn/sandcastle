@@ -433,6 +433,48 @@ describe("runAcceptOnce（#708）", () => {
     expect(calls.find((c) => c.startsWith("report:"))).toContain("### 依赖变化");
   });
 
+  it("diff 改了 .npmrc（#736）：报告带「依赖变化」节、认证键值遮掉，humanMerge 含该文件", async () => {
+    const { deps, calls } = fake(clean, {
+      readDiff: () =>
+        [
+          "diff --git a/.npmrc b/.npmrc",
+          "--- a/.npmrc",
+          "+++ b/.npmrc",
+          "@@ -1 +1,2 @@",
+          "+registry=https://registry.npmjs.org/",
+          "+//registry.npmjs.org/:_authToken=npm_fakeSecretToken12",
+        ].join("\n"),
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:merge:");
+    expect(verdict.endsWith(':hm=[".npmrc"]')).toBe(true);
+    expect(verdict).toContain("### 依赖变化");
+    expect(verdict).toContain("+registry=https://registry.npmjs.org/");
+    expect(verdict).toContain("+//registry.npmjs.org/:_authToken=***");
+    // 令牌值不是已知凭据，也进不了任何记录。 / The token value is no known credential and reaches no record.
+    expect(calls.join("\n")).not.toContain("npm_fakeSecretToken12");
+  });
+
+  it("超长报告（#736）：依赖一节放最前，acceptPublishBody 截尾后节仍完整保留", async () => {
+    const { deps, calls } = fake(clean, {
+      readDiff: () =>
+        ["diff --git a/package.json b/package.json", "--- a/package.json", "+++ b/package.json", "@@ -1 +1 @@", '-"a": "1"', '+"a": "2"'].join("\n"),
+      runSession: async () => `<accept-verdict>human</accept-verdict>\n\n<accept-report>${"长".repeat(60000)}</accept-report>`,
+    });
+    await runAcceptOnce(deps, cand("801", "sha-a"));
+    const raw = calls.find((c) => c.startsWith("report:")) ?? "";
+    const report = raw.slice(raw.indexOf(".md:") + 4);
+    const body = acceptPublishBody(report, ".sandcastle/logs/pr-accept/801-sha-a.md");
+    expect(body).toContain("已截断");
+    // 截断切掉的是尾部（长正文 / 末尾的节），最前的依赖一节原样保留。 / The cut takes the tail (the long body /
+    // the trailing sections); the front dependency section survives verbatim.
+    expect(body.startsWith("### 依赖变化")).toBe(true);
+    expect(body).toContain("以下依赖清单 / lockfile 有改动，需人合并：");
+    expect(body).toContain('+"a": "2"');
+    expect(body).not.toContain("长".repeat(60000));
+  });
+
   it("密钥命中打回时也写 humanMerge（#718），清单 - 行里的已知凭据值被遮", async () => {
     const ghp = ["ghp_", "Ab1".repeat(13)].join("");
     const known = ["kv-", "x".repeat(20)].join("");
