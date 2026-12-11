@@ -137,7 +137,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
-import { nextAcceptCandidate, runAcceptOnce, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
+import { acceptPublishBody, nextAcceptCandidate, runAcceptOnce, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -4284,7 +4284,10 @@ async function fullGateAt(
  * readDiff / knownSecrets：已知凭据值加固定密钥格式，命中强制打回、报告只写文件和行，diff 读不出来也走失败
  * 事件不出结论）。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
  * PR 合进 base 的代码、不带 token——容器级 env 和凭据 stdin 注入两层都清，重跑才过的文件只写进验收报告
- * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。
+ * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。#722 起结论还在会话结束后发到 PR 上
+ * （deps 里的 publish：revise 发 Request changes review、打 `sandcastle:accept-failed`——配了 agentApp 且 forge
+ * 支持时以 agent 身份发（ADR 0010），否则退宿主机普通评论；merge 去掉这个标签；human 评论写明留给人和原因；
+ * 正文一律 acceptPublishBody：`<!--` 转义、截断、附本地报告路径）。
  * 开头先 worktree prune——崩溃后残留的 worktree 占着
  * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
  * Runs one read-only acceptance for a candidate PR (#708, ADR 0017): the flow lives in runAcceptOnce
@@ -4304,7 +4307,11 @@ async function fullGateAt(
  * failure-event path with no verdict). Since #658 a full gate runs on the temp merge before the session
  * (runGate in the deps below: PR-merged code, tokenless at both layers — the container env and the stdin credential
  * injection; its rerun-passed files only go into the acceptance report, no tickets, per the #720 acceptance review;
- * rerun rules and verdict override per ADR 0017 / #658, see runAcceptOnce). The head prunes worktrees first — a worktree left over from a crash
+ * rerun rules and verdict override per ADR 0017 / #658, see runAcceptOnce). Since #722 the verdict is also
+ * published to the PR once the session ended (publish in the deps: a revise posts a Request changes review and
+ * applies `sandcastle:accept-failed` — as the agent when agentApp is configured and the forge supports it (ADR
+ * 0010), otherwise a plain host comment; a merge removes that label; a human comments why it's left for one; the
+ * body is always acceptPublishBody — `<!--` escaped, truncated, the local report path attached). The head prunes worktrees first — a worktree left over from a crash
  * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
  * cleanup only handles sandcastle/issue-*).
  */
@@ -4442,6 +4449,63 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         },
         recordVerdict: (id, sha, verdict, report) => recordVerdict({ root: process.cwd() }, id, sha, verdict, report),
         recordAccepted: (id, sha) => recordAccepted({ root: process.cwd(), commentPr: (pid, body) => forge.commentPr(pid, body) }, id, sha),
+        // 把结论发到 PR（#722，ADR 0017「打回」条：会话结束后由控制进程发，会话不拿 token）：revise 先
+        // ensureLabel + addLabel 打 `sandcastle:accept-failed`，review 照 postDecided 的取法——配了 agentApp 且
+        // forge 有 requestChangesAs（GitHub）就取 agent token 以 agent 身份发（ADR 0010），取不到 token 或发不
+        // 出去（比如宿主机就是 PR 作者，GitHub 不让给自己的 PR 点 Request changes）退宿主机普通评论；merge 去掉
+        // 标签（本来就可能不在，失败不警告）；human 以宿主机身份评论写明留给人和原因。正文统一 acceptPublishBody
+        // （`<!--` 转义、截断、附本地报告路径）。每个平台操作各包 attempt、token 只在会话结束后由宿主机签（#706
+        // 的约定），失败只警告——runAcceptOnce 的返回值和已验标记都不受影响。
+        // Publishes the verdict to the PR (#722, ADR 0017's "send back" entry: the control process does it once the
+        // session ended; the session never holds a token): a revise first ensureLabel + addLabel's
+        // `sandcastle:accept-failed`, the review following postDecided's token sourcing — with agentApp configured
+        // and a forge having requestChangesAs (GitHub) the agent token is minted and the review posted as the agent
+        // (ADR 0010); an unavailable token or a failed post (e.g. the host being the PR author, whom GitHub forbids
+        // from requesting changes on their own PR) falls back to a plain host comment; a merge removes the label (it
+        // may well be absent — no warning on failure); a human comments as the host saying it's left for one and
+        // why. The body is acceptPublishBody throughout (`<!--` escaped, truncated, local report path attached).
+        // Each platform call is wrapped in its own attempt and the token is minted by the host only after the
+        // session ended (#706's agreement), failures only warn — runAcceptOnce's
+        // return value and the accepted marker are unaffected.
+        publish: async (p, verdict, report, reportPath) => {
+          const body = acceptPublishBody(report, reportPath);
+          if (verdict === "merge") {
+            // 同一 PR 的新 SHA 验收通过后去掉打回标签：标签不在是常态（从没打回过），失败不警告。
+            // A re-accepted new SHA of the same PR drops the send-back label: its absence is the norm (never sent
+            // back), so a failure needs no warning.
+            attempt(() => forge.removeLabel(p.id, LABEL.acceptFailed));
+            return;
+          }
+          if (verdict === "human") {
+            attempt(() => forge.commentPr(p.id, `${t("PR 验收结论：留给人——验收来源只出报告，合并与否由人判断，原因见下面的验收报告。", "PR acceptance verdict: left for a human — the acceptance source only reports; whether to merge is a human call, and the reason is in the acceptance report below.")}\n\n${body}`));
+            return;
+          }
+          // revise：先打标签（ensureLabel 已存在时抛错、attempt 忽略），再发 review。
+          // revise: the label first (ensureLabel throws when it exists, ignored by attempt), then the review.
+          attempt(() => forge.ensureLabel(LABEL.acceptFailed, "b60205", t("PR 验收没通过（打回），重验通过后去掉", "PR acceptance failed (sent back); removed once it passes again")));
+          attempt(() => forge.addLabel(p.id, LABEL.acceptFailed));
+          const as = forge.requestChangesAs;
+          let token: string | undefined;
+          if (agentTokens && as) {
+            try {
+              token = await agentTokens.get();
+            } catch (e) {
+              // attempt 包不住 async，取 token 单独 try/catch；失败不发阻断，退宿主机身份。
+              // attempt can't wrap async, so the token fetch gets its own try/catch; a failure falls back to the host identity.
+              console.warn(t(
+                `  ⚠ PR #${p.id} 取 agent token 失败，验收打回改用宿主机普通评论：${e instanceof Error ? e.message : e}`,
+                `  ⚠ PR #${p.id}: minting the agent token failed, posting the send-back as a plain host comment instead: ${e instanceof Error ? e.message : e}`,
+              ));
+            }
+          }
+          const r = token !== undefined && as
+            ? attempt(() => as(p.id, body, token))
+            : attempt(() => forge.commentPr(p.id, body));
+          if (!r.ok) {
+            console.warn(t(`  ⚠ PR #${p.id} 的 Request changes review 没发出去（${r.out}），改发宿主机普通评论`, `  ⚠ PR #${p.id}: couldn't post the Request changes review (${r.out}); posting a plain host comment instead`));
+            attempt(() => forge.commentPr(p.id, body));
+          }
+        },
       },
       c,
     );

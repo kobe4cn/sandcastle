@@ -310,6 +310,34 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it("requestChangesAs 用 agent token 发 Request changes review：argv 含 pr review <id> --request-changes --body-file，GH_TOKEN 覆盖、GITHUB_TOKEN 删掉、正文不出现在 argv、发完删掉", () => {
+    vi.stubEnv("GITHUB_TOKEN", "host-secret");
+    let seen: { args: string[]; env?: NodeJS.ProcessEnv; fileBody?: string; file: string } | undefined;
+    const forge = githubForge((args, env) => {
+      const file = args[args.indexOf("--body-file") + 1];
+      seen = { args, env, file, fileBody: existsSync(file) ? readFileSync(file, "utf8") : undefined };
+      return "";
+    });
+    forge.requestChangesAs!("13", "验收报告\n多行", "agent-token");
+    expect(seen!.args).toEqual(["pr", "review", "13", "--request-changes", "--body-file", seen!.file]);
+    expect(seen!.args.join(" ")).not.toContain("验收报告");
+    expect(seen!.fileBody).toBe("验收报告\n多行");
+    expect(seen!.env!.GH_TOKEN).toBe("agent-token");
+    expect("GITHUB_TOKEN" in seen!.env!).toBe(false);
+    // gh 跑完临时文件就删掉，正文不留在盘上 / the temp file is deleted once gh returns, leaving no body on disk
+    expect(existsSync(seen!.file)).toBe(false);
+  });
+
+  it("requestChangesAs 在 gh 失败时把错误抛出去（调用方退普通评论），临时文件照样删掉", () => {
+    let file = "";
+    const forge = githubForge((args) => {
+      file = args[args.indexOf("--body-file") + 1];
+      throw Object.assign(new Error("gh"), { stderr: "HTTP 422 Can not request changes on your own pull request" });
+    });
+    expect(() => forge.requestChangesAs!("13", "B", "agent-token")).toThrow(); // 原样抛出 / rethrown as-is
+    expect(existsSync(file)).toBe(false);
+  });
+
   it("labelActor 走 issue timeline 分页，标签名在 TS 里比，取跨页最后一个匹配的 labeled 事件", () => {
     const row = (label: string, login: string | null, bot: boolean) => JSON.stringify({ label, login, bot });
     // --paginate 配 --jq 时每页单独跑一次 jq，gh 把各页输出拼在一起；「取最后一条」必须在 TS 里做
