@@ -382,11 +382,12 @@ const LOCKFILE_NAMES = new Set([
 
 /**
  * 依赖清单的文件名（按 basename 认）；`requirements*.txt` 另用正则。npm / yarn / pnpm 的 registry 与安装钩子
- * 配置（`.npmrc`、`.yarnrc.yml`、`pnpm-workspace.yaml`、`.pnpmfile.cjs`）也算清单（#736）——它们能改安装来源、
- * 装钩子，和升级依赖一个量级。
+ * 配置（`.npmrc`、`.yarnrc`、`.yarnrc.yml`、`pnpm-workspace.yaml`、`.pnpmfile.cjs`）也算清单（#736，#743）——
+ * 它们能改安装来源、装钩子，和升级依赖一个量级。
  * Dependency manifest names (by basename); `requirements*.txt` goes through a regex. The npm / yarn / pnpm registry
- * and install-hook configs (`.npmrc`, `.yarnrc.yml`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`) count as manifests too
- * (#736) — they can change where packages come from or hook installs, on par with upgrading a dependency.
+ * and install-hook configs (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`) count as
+ * manifests too (#736, #743) — they can change where packages come from or hook installs, on par with upgrading a
+ * dependency.
  */
 const MANIFEST_NAMES = new Set([
   "package.json",
@@ -397,6 +398,7 @@ const MANIFEST_NAMES = new Set([
   "Gemfile",
   "composer.json",
   ".npmrc",
+  ".yarnrc",
   ".yarnrc.yml",
   "pnpm-workspace.yaml",
   ".pnpmfile.cjs",
@@ -497,12 +499,14 @@ export function dependencyChanges(patch: string): DependencyChange[] {
 const DEPENDENCY_LINES_MAX = 50;
 
 /**
- * 值是凭据的配置文件（按 basename 认，#736）：`.npmrc`（npm）与 `.yarnrc.yml`（yarn）。这两个文件的增删行
- * 原样列出会把令牌贴进 PR 评论，`maskAuthValues` 只对它们生效。
- * Config files whose values carry credentials (by basename, #736): `.npmrc` (npm) and `.yarnrc.yml` (yarn). Listing
- * their lines verbatim would paste tokens into the PR comment; `maskAuthValues` applies to these only.
+ * 值是凭据的配置文件（按 basename 认，#736，#743）：`.npmrc`（npm）、`.yarnrc.yml`（yarn berry）与 `.yarnrc`
+ * （yarn v1）。这三个文件的增删行原样列出会把令牌贴进 PR 评论，行级遮盖（`maskAuthValues` /
+ * `maskYarnrcAuthValues`）只对它们生效。
+ * Config files whose values carry credentials (by basename, #736, #743): `.npmrc` (npm), `.yarnrc.yml` (yarn
+ * berry) and `.yarnrc` (yarn v1). Listing their lines verbatim would paste tokens into the PR comment; the
+ * line-level masking (`maskAuthValues` / `maskYarnrcAuthValues`) applies to these only.
  */
-const AUTH_CONFIG_NAMES = new Set([".npmrc", ".yarnrc.yml"]);
+const AUTH_CONFIG_NAMES = new Set([".npmrc", ".yarnrc.yml", ".yarnrc"]);
 
 /**
  * 把一行 `.npmrc` / `.yarnrc.yml` 里认证键的值换成 `***`（#736，纯函数）：npmrc 的 `key=value` 认 `_auth`、
@@ -528,6 +532,24 @@ function maskAuthValues(line: string): string {
 }
 
 /**
+ * 把一行 `.yarnrc`（yarn v1）里认证键的值换成 `***`（#743，纯函数）：v1 的 ini 变体里键和值可以用空格分开
+ * （`_authToken xxx`），也可以用 `:` / `=`；键名认 `_authToken`、`_auth`、`_password`、`npmAuthToken`、
+ * `npmAuthIdent`（大小写不敏感、可带引号，可带 `//registry/:` 作用域前缀——前缀由键名的前导边界吃下，与
+ * `.npmrc` 同一口径）。从分隔符后遮到行尾（含 CR）。空格分隔的规则不能并进 `maskAuthValues` 的 `.npmrc`
+ * 分支——npm 不认空格分隔，放宽会动 #736 的既有断言。v1 没有多行值，不做块遮盖。
+ * Masks the value of the auth keys on a `.yarnrc` (yarn v1) line with `***` (#743, pure): v1's ini variant lets a
+ * key and value be separated by whitespace (`_authToken xxx`) as well as by `:` / `=`; the keys covered are
+ * `_authToken`, `_auth`, `_password`, `npmAuthToken`, `npmAuthIdent` (case-insensitive, optionally quoted, with an
+ * optional `//registry/:` scope prefix — the prefix is taken by the key's leading boundary, same as `.npmrc`).
+ * Masked from the separator to end of line (CR included). The whitespace rule must not be merged into
+ * maskAuthValues' `.npmrc` branch — npm knows no space-separated form, and loosening it would break #736's
+ * existing assertions. v1 has no multi-line values, so no block masking.
+ */
+function maskYarnrcAuthValues(line: string): string {
+  return line.replace(/(^|[^A-Za-z0-9_])(_authToken|_auth|_password|npmAuthToken|npmAuthIdent)(["']?(?:\s*[:=]\s*|\s+))[\s\S]*$/i, "$1$2$3***");
+}
+
+/**
  * 遮 `.yarnrc.yml` 认证键多行值的续行（#736，纯函数）：`npmAuthToken` / `npmAuthIdent` 行（键名可带引号、大小写不
  * 敏感）后面的续行，不管键行的值是什么形状——块标记（`|` / `>`）、空值、跨行的引号标量（`"abc\` 换行）或普通
  * 标量都可能跨行，而块映射里键的值是标量时，下一行缩进比键更深只可能是这个值的续行。把紧跟其后、同一 `+` / `-`
@@ -542,6 +564,18 @@ function maskAuthValues(line: string): string {
  * (legal blank lines inside a block scalar) are kept and don't break the run, and it stops at a line indented no
  * deeper than the key or with another prefix. The key line's own value is left to maskAuthValues. Must run before the
  * cap (the continuation may cross line 50).
+ *
+ * 补一道 fail-closed（#743）：`-U0` diff 里没改动的键行不出现（dependencyChanges 不收上下文行），只改续行时
+ * 上面那段认不出归属，新旧令牌会原样进评论。所以有缩进的非空 `+` / `-` 行，只要不属于已认出的认证键块、行
+ * 本身既不是映射键行也不是序列项，一律遮成 `<前缀><缩进>***`——没有 hunk 边界可依，只能按「行本身长什么样」
+ * 判，宁可多遮（多遮的只是跨行的普通非认证标量）。键行的值仍留给 maskAuthValues。
+ *
+ * Plus a fail-closed pass (#743): an unchanged key line is absent from a `-U0` diff (dependencyChanges keeps no
+ * context lines), so a continuation-only change has no owner above and its old / new tokens would reach the comment
+ * verbatim. An indented non-blank `+` / `-` line therefore masks to `<prefix><indent>***` unless it belongs to a
+ * recognised auth-key block or is itself a mapping key line or a sequence item — there is no hunk boundary to lean
+ * on, so the test is what the line itself looks like, strict over lenient (the over-masked are only ordinary
+ * non-auth scalars broken across lines). A key line's value is still left to maskAuthValues.
  */
 function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
   const out = [...lines];
@@ -558,13 +592,24 @@ function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
       i = j;
     }
   }
+  // 第二遍按「行本身长什么样」判（#743）；已遮成 `<前缀><缩进>***` 的行再遮一遍是幂等的。
+  // The second pass tests what the line itself looks like (#743); masking an already-masked
+  // `<prefix><indent>***` line again is idempotent.
+  for (let i = 0; i < out.length; i++) {
+    const m = /^([+-])([ \t]+)\S/.exec(out[i]);
+    if (!m) continue;
+    if (/^[+-]\s+["']?[^\s:"']+["']?\s*:(\s|$)/.test(out[i])) continue;
+    if (/^[+-]\s+- /.test(out[i])) continue;
+    out[i] = `${m[1]}${m[2]}***`;
+  }
   return out;
 }
 
 /**
  * 把依赖变化并进验收结论（#718）：有变化时报告最前面放「依赖变化」一节——lockfile 只列文件名，清单列文件名和
  * 增删行。增删行先过 redactSecrets 遮掉密钥扫描命中值和已知凭据值（清单的 - 行没被密钥扫描扫过），`.yarnrc.yml`
- * 认证键多行值的续行遮掉，`.npmrc` / `.yarnrc.yml` 的行再按键名遮认证键的值（#736），最后才按每文件最多 50 行截断（超出写「省略 N 行」，按遮后
+ * 认证键多行值的续行遮掉（键行不在 `-U0` diff 里时续行也 fail-closed 一律遮，#743），`.npmrc` / `.yarnrc.yml` 的行再按
+ * 键名遮认证键的值（#736），`.yarnrc`（yarn v1）的行走空格分隔的专用遮法（#743），最后才按每文件最多 50 行截断（超出写「省略 N 行」，按遮后
  * 行数算——整段 PEM 遮盖会塌成一行，先截会留下跨第 50 行的多行密钥的后半截）。节放最前而不是末尾（#736）：
  * `acceptPublishBody` 超长截的是尾部，依赖一节在前才保得住（门槛 / 密钥扫描节仍在末尾，超长被截不在本票范围）。
  * 路径照 withSecretScan 转义；没变化不加节。总是返回 `humanMerge` = 变化文件路径去重排序（没变化为 []），
@@ -573,8 +618,10 @@ function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
  * Merges dependency changes into the acceptance verdict (#718): with changes, a "dependency changes" section goes
  * at the very front of the report — lockfiles listed by name only, manifests with their name and added / removed
  * lines. The lines first pass redactSecrets for the secret-scan hits and known credential values (a manifest's -
- * lines were never secret-scanned), then the continuation lines of a multi-line `.yarnrc.yml` auth value and the
- * auth-key values on `.npmrc` / `.yarnrc.yml` lines get masked by key name (#736), and only then are they capped at 50 lines per file (the rest noted as "N lines omitted", counted on
+ * lines were never secret-scanned), then the continuation lines of a multi-line `.yarnrc.yml` auth value (fail-closed
+ * even when the key line is absent from the `-U0` diff, #743) and the
+ * auth-key values on `.npmrc` / `.yarnrc.yml` lines get masked by key name (#736), while `.yarnrc` (yarn v1) lines go
+ * through the whitespace-separated dedicated mask (#743), and only then are they capped at 50 lines per file (the rest noted as "N lines omitted", counted on
  * the masked lines — whole-block PEM masking collapses into one line, and capping first would leave the tail of a
  * multi-line secret crossing line 50). The section is front rather than last (#736): `acceptPublishBody` truncates
  * the tail on overflow, so only a front section survives (the gate / secret-scan sections stay last and may be cut;
@@ -589,15 +636,18 @@ export function withDependencyChanges(v: AcceptVerdict, changes: readonly Depend
   const items = changes.map((c) => {
     if (c.kind === "lockfile") return `- \`${safe(c.file)}\`（lockfile）`;
     // 先遮后截（#736）：整段 PEM 遮盖会塌成一行 ***，先截会把跨第 50 行的多行密钥的后半截留在报告里；
-    // 「省略 N 行」按遮后的行数算。`.npmrc` / `.yarnrc.yml` 的行另按键名遮认证值（`.yarnrc.yml` 多行值的续行也遮）。
+    // 「省略 N 行」按遮后的行数算。`.npmrc` / `.yarnrc.yml` 的行另按键名遮认证值（`.yarnrc.yml` 多行值的续行也遮，
+    // 键行不在 diff 里时续行 fail-closed 一律遮，#743）；`.yarnrc`（v1）键值可用空格分开，走专用遮法（#743）。
     // Mask before capping (#736): whole-block PEM masking collapses into one *** line, so capping first would leave
     // the tail of a multi-line secret that crosses line 50 in the report; the omitted count uses the masked lines.
     // `.npmrc` / `.yarnrc.yml` lines also get their auth values masked by key name (with the continuation lines of a
-    // multi-line `.yarnrc.yml` value).
+    // multi-line `.yarnrc.yml` value, fail-closed when the key line is absent from the diff, #743); `.yarnrc` (v1)
+    // allows a space between key and value and gets its own mask (#743).
     const redacted = redactSecrets(c.lines.join("\n"), secrets).split("\n");
     const base = c.file.slice(c.file.lastIndexOf("/") + 1);
     const blockMasked = base === ".yarnrc.yml" ? maskYamlBlockAuthValues(redacted) : redacted;
-    const masked = AUTH_CONFIG_NAMES.has(base) ? blockMasked.map(maskAuthValues) : blockMasked;
+    const lineMask = base === ".yarnrc" ? maskYarnrcAuthValues : maskAuthValues;
+    const masked = AUTH_CONFIG_NAMES.has(base) ? blockMasked.map(lineMask) : blockMasked;
     const shown = masked.slice(0, DEPENDENCY_LINES_MAX);
     const omitted = masked.length - shown.length;
     const tail = omitted > 0 ? `\n\n（省略 ${omitted} 行）` : "";

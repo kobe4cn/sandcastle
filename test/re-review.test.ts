@@ -637,6 +637,56 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     expect(v.report).toContain("+npmAuthToken: ***\n+  ***\n+npmAuthIdent: ***\n+  ***\n+enableTelemetry: false");
   });
 
+  it("withDependencyChanges：.yarnrc.yml 键行是上下文不在 -U0 diff 里时，只改的续行也遮成 ***；嵌套键行与序列项原样（#743）", () => {
+    // `-U0` diff 里没改动的 `npmAuthToken: >` 键行不出现（dependencyChanges 不收上下文行），只改续行时认不出
+    // 归属——fail-closed：行本身不是映射键行、不是序列项就一律遮（#743）。
+    // An unchanged `npmAuthToken: >` key line is absent from a `-U0` diff (dependencyChanges keeps no context
+    // lines), so a continuation-only change has no owner — fail-closed: unless the line itself is a mapping key or
+    // a sequence item, it is masked (#743).
+    const patch = section(".yarnrc.yml", "@@ -3,0 +4,3 @@\n+npmScopes:\n+  acme:\n+  - seqitem\n@@ -12 +14 @@\n-    tokOLD\n+    tokNEW\n");
+    const changes = dependencyChanges(patch);
+    expect(changes).toEqual([{ file: ".yarnrc.yml", kind: "manifest", lines: ["+npmScopes:", "+  acme:", "+  - seqitem", "-    tokOLD", "+    tokNEW"] }]);
+    const v = withDependencyChanges({ verdict: "merge", report: "报告" }, changes, []);
+    for (const t of ["tokOLD", "tokNEW"]) expect(v.report).not.toContain(t);
+    // 新旧续行都遮成「前缀 + 缩进 + ***」。 / Both the old and new continuations mask to prefix + indent + ***.
+    expect(v.report).toContain("-    ***\n+    ***");
+    // 另一个 hunk 加进来的嵌套键行和序列项原样（键行的值留给 maskAuthValues）。 / The nested key lines and the
+    // sequence item added by the other hunk stay verbatim (a key line's value is left to maskAuthValues).
+    expect(v.report).toContain("+npmScopes:\n+  acme:");
+    expect(v.report).toContain("+  - seqitem");
+    expect(v.humanMerge).toEqual([".yarnrc.yml"]);
+  });
+
+  it("withDependencyChanges：diff 改 .yarnrc（yarn v1）也进依赖一节并 humanMerge，认证键空格 / 冒号 / 等号分隔的值都遮、registry 行原样（#743）", () => {
+    const patch = section(
+      ".yarnrc",
+      '@@ -1,2 +1,6 @@\n-_authToken OLDTOK\n-"//registry.npmjs.org/:_authToken" "OLDTOK2"\n+npmAuthToken xyz\n+_auth: b64dXNlcjp0b2tlbg==\n+registry "https://r.example"\n+_authToken crTOK\r\n',
+    );
+    const changes = dependencyChanges(patch);
+    expect(changes).toEqual([
+      {
+        file: ".yarnrc",
+        kind: "manifest",
+        lines: ["-_authToken OLDTOK", '-"//registry.npmjs.org/:_authToken" "OLDTOK2"', "+npmAuthToken xyz", "+_auth: b64dXNlcjp0b2tlbg==", '+registry "https://r.example"', "+_authToken crTOK\r"],
+      },
+    ]);
+    const v = withDependencyChanges({ verdict: "merge", report: "报告" }, changes, []);
+    // 进依赖一节并需人合并（MANIFEST_NAMES 认 .yarnrc）。 / Listed in the dependency section and marked for a
+    // human merge (MANIFEST_NAMES knows .yarnrc).
+    expect(v.report).toContain("- `.yarnrc`：");
+    expect(v.humanMerge).toEqual([".yarnrc"]);
+    // v1 的键值可用空格、也可用 `:` / `=` 分开，作用域前缀、引号键、行尾 CR 都认；值遮到行尾。
+    // v1 separates key and value by whitespace or `:` / `=`; scope prefixes, quoted keys and a trailing CR all
+    // count, the value masks to end of line.
+    expect(v.report).toContain("-_authToken ***");
+    expect(v.report).toContain('-"//registry.npmjs.org/:_authToken" ***');
+    expect(v.report).toContain("+npmAuthToken ***");
+    expect(v.report).toContain("+_auth: ***");
+    expect(v.report).toContain("+_authToken ***");
+    expect(v.report).toContain('+registry "https://r.example"');
+    for (const t of ["OLDTOK", "OLDTOK2", "xyz", "b64dXNlcjp0b2tlbg==", "crTOK"]) expect(v.report).not.toContain(t);
+  });
+
   it("withDependencyChanges：没有变化时 humanMerge 为 []、报告和结论不变", () => {
     expect(withDependencyChanges({ verdict: "merge", report: "好" }, [], [])).toEqual({ verdict: "merge", report: "好", humanMerge: [] });
   });
