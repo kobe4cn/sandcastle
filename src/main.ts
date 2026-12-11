@@ -2226,13 +2226,20 @@ function syncIntegrationBranches() {
  * 同签名（同根因落在不同文件）只开一张；已有同签名、或标题 `偶发失败：<文件>` 相同的老票，
  * 就在那张票上追加一次出现记录，不重复开票。只是超时 / 连不上、且同一文件 7 天内第一次出现的，
  * 只记进 FLAKY_FILE、不开票（规则见 guide.ts 的 flakyTriage）。返回票号与只记录的文件，写进 PR 评论。
+ * 来源 source 自 #658 起有两样：票号（实现门槛的票）或 `pr-<n>`（PR 验收的门槛）——它只进出现记录的
+ * issue 字段（FlakySighting，字段名不改，ADR 0013 宽松读）、running 过滤和文案（i18n 的 flakySeen /
+ * flakyPriorItem 对 pr-<n> 写「PR #n 的验收门槛」），不再要求是 Issue 对象。
  * Test files that passed only on a gate rerun: open tickets deduped by error signature (with Sandcastle, so the next pass preps and fixes them).
  * One ticket per signature (one root cause across files); when an old ticket has the same signature or the title `偶发失败：<file>`,
  * append an occurrence to it instead of opening another. Plain timeouts / connection failures seen for the first time in 7 days for that file
  * are only recorded in FLAKY_FILE, without a ticket (rules in flakyTriage in guide.ts). Returns ticket numbers and recorded-only files for the PR comment.
+ * The source has meant two things since #658: a ticket number (the implement gate's ticket) or `pr-<n>` (the PR-acceptance
+ * gate) — it only feeds the sighting record's issue field (FlakySighting; the field name stays, read leniently per
+ * ADR 0013), the running filter and the wording (i18n's flakySeen / flakyPriorItem say "the acceptance gate of
+ * PR #n" for pr-<n>), no longer required to be an Issue.
  */
 const FLAKY_FILE = ".sandcastle/logs/flaky.json";
-function reportFlaky(issue: Issue, pr: string, gateOutput: string): { tickets: string[]; deferred: string[] } {
+function reportFlaky(source: string, pr: string, gateOutput: string): { tickets: string[]; deferred: string[] } {
   // 单元测试和后面一段各可能重跑通过一次（两个 GATE_FLAKY）：每段重跑前列出的文件都要算上
   // The unit tests and the later stage may each pass on a rerun (two GATE_FLAKY): count the files listed before each rerun
   const parts = gateOutput.split("GATE_FLAKY");
@@ -2242,11 +2249,11 @@ function reportFlaky(issue: Issue, pr: string, gateOutput: string): { tickets: s
   if (files.length === 0) return { tickets: [], deferred: [] };
   attempt(() => forge.ensureLabel(LABEL.flaky, "fbca04", M.flakyLabelDesc));
   const open = forge.listOpenIssues([LABEL.flaky]);
-  const seen = M.flakySeen(issue.id, pr);
+  const seen = M.flakySeen(source, pr);
   const summary = `\`\`\`\n${after.trim().slice(0, 3000)}\n\`\`\``;
   // 当时的环境：判断是不是负载 / 并发问题时先看这个
   // The environment at the time: check this first when judging whether it's a load / concurrency problem
-  const others = [...running.values()].filter((i) => i.id !== issue.id).map((i) => `#${i.id}`);
+  const others = [...running.values()].filter((i) => i.id !== source).map((i) => `#${i.id}`);
   const load = loadavg().map((n) => n.toFixed(1)).join(" / ");
   const env = M.flakyEnv(others, load, cpus().length);
   // 分组、签名标记、标题与已有票的匹配见 guide.ts 的 flakyTickets；开不开票见 flakyTriage；正文见项目配置 texts.flakyIssueBody。
@@ -2255,14 +2262,14 @@ function reportFlaky(issue: Issue, pr: string, gateOutput: string): { tickets: s
   try {
     history = JSON.parse(readFileSync(FLAKY_FILE, "utf8")) as FlakySighting[];
   } catch {}
-  const triage = flakyTriage(flakyTickets(files, after, open, project.gate.testFile, M), history, issue.id, new Date());
+  const triage = flakyTriage(flakyTickets(files, after, open, project.gate.testFile, M), history, source, new Date());
   writeFileSync(FLAKY_FILE, `${JSON.stringify(triage.history, null, 1)}\n`);
   const deferred = triage.deferred.flatMap((g) => g.files);
   if (deferred.length)
     console.log(
       t(
-        `  ⚠ #${issue.id} 门槛偶发超时 / 连接失败，7 天内第一次，只记录不开票：${deferred.join("、")}`,
-        `  ⚠ #${issue.id} gate had a flaky timeout / connection failure, the first in 7 days; recorded without a ticket: ${deferred.join(", ")}`,
+        `  ⚠ #${source} 门槛偶发超时 / 连接失败，7 天内第一次，只记录不开票：${deferred.join("、")}`,
+        `  ⚠ #${source} gate had a flaky timeout / connection failure, the first in 7 days; recorded without a ticket: ${deferred.join(", ")}`,
       ),
     );
   // 同一文件 7 天内之前的出现（超时类第二次出现才开票，票里列出前几次，方便判断是不是同一个环境时段）
@@ -3689,7 +3696,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   if (flaky && result.gate.ok) {
     // 开 flaky 票 / 评论老票时 gh 出错不让整个落地失败（票会被打成 stuck）：打一行提示，跳过 PR 评论，继续合并。
     // A gh error while filing / commenting on flaky tickets must not fail the whole landing (the ticket would go stuck): print a line, skip the PR comment, keep merging.
-    const reported = attempt(() => reportFlaky(issue, pr, result.gate.output));
+    const reported = attempt(() => reportFlaky(issue.id, pr, result.gate.output));
     if (!reported.ok) {
       const first = reported.out.trim().split("\n")[0] ?? "";
       console.log(t(`  ⚠ #${issue.id} 门槛有偶发失败，开 flaky 票失败：${first}`, `  ⚠ #${issue.id} gate had flaky failures; filing the flaky ticket failed: ${first}`));
@@ -4180,26 +4187,48 @@ function noteMerged(tier: GateTier, target: string) {
  * Run the full gate once on sha in a sandbox (GATE_FULL=1), then discard the worktree, branch and test resources.
  * baseRef is the fallback base for building the worktree (used only without a local branch; since #603 it follows the
  * fallback's target: BASE_REF for base, `<remote>/<branch>` for an integration branch).
+ *
+ * opts（#658，PR 验收的门槛用）：runId 换掉各处默认的 MAIN_CHECK_ID——测试资源后缀、沙箱标记和门槛日志的
+ * issueId 都跟着换（`project.isolation.env(runId)` 组租户 / 库名，和并发的 main 兜底撞不了名；只用字母数字：
+ * 带 `-` 可能被项目拒），默认 MAIN_CHECK_ID 行为逐字不变；blankToken 把 forge 的 tokenEnv 在沙箱 env 里
+ * 清成空串——门槛跑的是 PR 合进 base 的代码，和验收会话一样不带平台 token（#653）。
+ * opts (#658, for the PR-acceptance gate): runId replaces MAIN_CHECK_ID everywhere below — the test-resource
+ * suffix, the sandbox marker and the gate log's issueId all follow it (project.isolation.env(runId) builds the
+ * tenant / database names, so a concurrent main fallback can't clash; digits and letters only: a dash might be
+ * rejected by the project). Default MAIN_CHECK_ID behavior is byte-for-byte unchanged. blankToken blanks the
+ * forge's tokenEnv in the sandbox env — the gate runs the PR-merged-into-base code, tokenless like the acceptance
+ * session (#653).
  */
-async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: string): Promise<ExecResult> {
+async function fullGateAt(
+  sha: string,
+  baseRef: string = BASE_REF,
+  label?: string,
+  opts: { runId?: string; blankToken?: boolean } = {},
+): Promise<ExecResult> {
+  const runId = opts.runId ?? MAIN_CHECK_ID;
   // 本地分支先指到这个提交：createSandbox 从本地分支建 worktree（本地没有才从 baseRef 新建，那时的它可能又变了）。
   // Point a local branch at this commit first: createSandbox builds the worktree from the local branch (only without one does it branch from baseRef, which may have moved on).
   const branch = `sandcastle/main-check-${sha.slice(0, 8)}`;
   sh("git", ["branch", "-f", branch, sha]);
   // main 兜底检查也建租户（票号记 "main"），但不写交付状态——它没有自己的交付状态对象（ADR 0011）。
   // The main fallback check creates tenants too (issue "main") but records no delivery state — it has none of its own (ADR 0011).
-  const { env, tenants } = await testEnv(MAIN_CHECK_ID);
+  const { env, tenants } = await testEnv(runId);
   // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
-  const sandbox = await createdOrDropTenants(MAIN_CHECK_ID, tenants, () =>
-    sandcastle.createSandbox({ branch, baseBranch: baseRef, sandbox: sandboxFor(env), copyToWorktree }),
+  const sandbox = await createdOrDropTenants(runId, tenants, () =>
+    sandcastle.createSandbox({
+      branch,
+      baseBranch: baseRef,
+      sandbox: sandboxFor(opts.blankToken ? { ...env, [project.forge.tokenEnv]: "" } : env),
+      copyToWorktree,
+    }),
   );
   try {
-    await prepareSandbox(sandbox, MAIN_CHECK_ID, "gate", tenants);
+    await prepareSandbox(sandbox, runId, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
-    return await runGate((c, o) => sandbox.exec(c, o), MAIN_CHECK_ID, { ...env, GATE_FULL: "1" }, "fallback", label).catch(fallbackGateResult);
+    return await runGate((c, o) => sandbox.exec(c, o), runId, { ...env, GATE_FULL: "1" }, "fallback", label).catch(fallbackGateResult);
   } finally {
-    await closeQuietly(MAIN_CHECK_ID, () => sandbox.close());
-    await dropTestResources(MAIN_CHECK_ID, tenants);
+    await closeQuietly(runId, () => sandbox.close());
+    await dropTestResources(runId, tenants);
     // 跑完就扔：worktree 里测试留下的文件不要（close 没删掉时强删），再删本地分支
     // Discard when done: files the tests left in the worktree aren't needed (force-remove if close didn't), then delete the local branch
     trySh("git", ["worktree", "remove", "--force", sandbox.worktreePath]);
@@ -4215,7 +4244,9 @@ async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: strin
  * 可信作者的评论）。沙箱 env 把 forge 的 tokenEnv 清空：容器级 env 只在配了 agentApp / runPolicy.credentials
  * 时才清，sandboxFor 里这个空串挡住 .env 和宿主机带进 podman run -e 的 token（#706 只管 agent 进程）。
  * 花费按 pr-<id> 统计，不占票号。runAgent 只在撞限额时自己记事件，其余异常在这里记失败事件（phase accept）
- * 再往上抛：失败时不写结论、不发已验标记。开头先 worktree prune——崩溃后残留的 worktree 占着
+ * 再往上抛：失败时不写结论、不发已验标记。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
+ * PR 合进 base 的代码、不带 token，偶发失败经 deps 的 reportFlaky 开票；重跑约定与结论覆盖见 runAcceptOnce）。
+ * 开头先 worktree prune——崩溃后残留的 worktree 占着
  * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
  * Runs one read-only acceptance for a candidate PR (#708, ADR 0017): the flow lives in runAcceptOnce
  * (src/accept-session.ts, dependency-injected and unit-tested); this is only the wiring — tempMerge's git runs
@@ -4227,7 +4258,9 @@ async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: strin
  * and this empty string in sandboxFor blocks the tokens .env and the host would bring into podman run -e (#706
  * covers the agent process only). Spend is tracked per pr-<id>, never per a ticket. runAgent records its own event
  * only on a limit hit; every other throw is recorded here as a failure event (phase accept) and rethrown — no
- * verdict and no accepted marker on failure. The head prunes worktrees first — a worktree left over from a crash
+ * verdict and no accepted marker on failure. Since #658 a full gate runs on the temp merge before the session
+ * (runGate in the deps below: PR-merged code, tokenless, its flaky failures filed through the deps' reportFlaky;
+ * rerun rules and verdict override per ADR 0017 / #658, see runAcceptOnce). The head prunes worktrees first — a worktree left over from a crash
  * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
  * cleanup only handles sandcastle/issue-*).
  */
@@ -4311,6 +4344,29 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       {
         tempMerge: (input) => tempMerge({ run: gitRun }, { remote: REMOTE, ...input }),
         dropTempMerge: (branch) => dropTempMerge({ run: gitRun }, branch),
+        // 门槛对临时合并提交跑（#658，ADR 0017）：传 merge 提交的 sha（每次都新）、base 用 BASE_REF，runId 用
+        // pr<id>——只用字母数字（project.isolation.env 组租户 / 库名，带 - 可能被项目拒，也不和 main 兜底撞）；
+        // blankToken 清空 tokenEnv：门槛跑的是 PR 合进 base 的代码，和会话一样不带平台 token（#653）。跑完丢弃，
+        // 不起 fix agent；环境类错误照 runGate 的约定上抛（acceptOne 的 catch 记失败事件，这次不出结论）。
+        // The gate runs on the temp merge commit (#658, ADR 0017): it gets the merge commit's sha (new every time)
+        // and BASE_REF as the base, with runId pr<id> — digits and letters only (project.isolation.env builds
+        // tenant / database names; a dash might be rejected by the project, and it can't clash with the main
+        // fallback either). blankToken empties tokenEnv: the gate runs the PR-merged-into-base code, tokenless like
+        // the session (#653). Discarded when done, no fix agent; environmental errors throw per runGate's
+        // convention (acceptOne's catch records the failure event, no verdict this time).
+        runGate: (m) => fullGateAt(m.sha, BASE_REF, t(`PR #${c.id} 验收`, `PR #${c.id} acceptance`), { runId: `pr${c.id}`, blankToken: true }),
+        // 开偶发失败票失败不挡验收结论（照实现门槛那处的 attempt 写法）：打一行提示，按空清单继续。
+        // Filing the flaky tickets failing must not block the acceptance verdict (the same attempt shape as the
+        // implement gate's site): print one line and carry on with empty lists.
+        reportFlaky: (output) => {
+          const reported = attempt(() => reportFlaky(`pr-${c.id}`, c.id, output));
+          if (!reported.ok) {
+            const first = reported.out.trim().split("\n")[0] ?? "";
+            console.warn(t(`  ⚠ PR #${c.id} 的验收门槛有偶发失败，开 flaky 票失败：${first}`, `  ⚠ The acceptance gate of PR #${c.id} had flaky failures; filing the flaky ticket failed: ${first}`));
+            return { tickets: [], deferred: [] };
+          }
+          return reported.value;
+        },
         runSession,
         gatherContext,
         // 报告路径相对 process.cwd()，先建目录再写（acceptReportPath 只拼相对路径）。

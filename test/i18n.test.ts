@@ -275,3 +275,19 @@ describe("main-broken 挡合并文案带分支（#619）", () => {
     expect(messages("en").mainFixedRebase()).toBe("The fallback full test on main is fixed; rebasing onto the latest main and rerunning the gate before merging");
   });
 });
+
+describe("偶发失败出现来源是 PR 验收门槛时（#658）", () => {
+  it("pr-<n> 写「PR #n 的验收门槛 / the acceptance gate of PR #n」，不再拼成 #pr-12，也不重复 PR 后缀", () => {
+    expect(messages("zh").flakySeen("pr-12", "801")).toBe("PR #12 的验收门槛");
+    expect(messages("en").flakySeen("pr-12", "801")).toBe("the acceptance gate of PR #12");
+    expect(messages("zh").flakyPriorItem("2026-12-11 08:00", "pr-12", "t/a.ts")).toBe("2026-12-11 08:00Z PR #12 的验收门槛（`t/a.ts`）");
+    expect(messages("en").flakyPriorItem("2026-12-11 08:00", "pr-12", "t/a.ts")).toBe("2026-12-11 08:00Z the acceptance gate of PR #12 (`t/a.ts`)");
+  });
+
+  it("票号来源时与现状逐字相同（不会显示成 #658 的验收门槛）", () => {
+    expect(messages("zh").flakySeen("658", "801")).toBe("#658 的门槛（PR #801）");
+    expect(messages("en").flakySeen("658", "801")).toBe("the gate of #658 (PR #801)");
+    expect(messages("zh").flakyPriorItem("2026-12-11 08:00", "658", "t/a.ts")).toBe("2026-12-11 08:00Z #658 的门槛（`t/a.ts`）");
+    expect(messages("en").flakyPriorItem("2026-12-11 08:00", "658", "t/a.ts")).toBe("2026-12-11 08:00Z gate of #658 (`t/a.ts`)");
+  });
+});

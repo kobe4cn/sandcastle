@@ -83,20 +83,24 @@ describe("acceptReportPath（#705）", () => {
   });
 });
 
-// 挑候选与一次验收的编排（#708）：nextAcceptCandidate 用 id@headSha 的键挡住进行中 / 失败的 SHA，另用
+// 挑候选与一次验收的编排（#708、#658）：nextAcceptCandidate 用 id@headSha 的键挡住进行中 / 失败的 SHA，另用
 // id@headSha@baseSha 的组合键挡住本次运行里冲突 / base 已解析后 stale 过的组合（按候选当前的 base 精确比对，
 // base 或 head 变了才重试——排在前面的候选一直冲突也不会饿死后面的；空串 baseSha 的 stale 不进挡板）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
-// 什么都不记（两者都把 baseSha 带回给调用方做挡板键）、clean 起会话后先写报告再记结论最后发已验标记
-// （recordAccepted 抛错返回 record-failed 让 main 挡住这个 SHA），dropTempMerge 在 finally 里、会话抛错也清
-// 临时分支。
-// Picking a candidate and one acceptance's flow (#708): nextAcceptCandidate blocks in-flight / failed SHAs by
+// 什么都不记（两者都把 baseSha 带回给调用方做挡板键）、clean 先对临时合并结果跑门槛（#658：exitCode 0 且输出带
+// GATE_FLAKY 就先开偶发失败票——会话随后抛错也不丢这次出现），再起会话，结论经 withGate 并进门槛结果（门槛失败
+// 盖成 revise、报告追加「门槛」节），先写报告再记结论最后发已验标记（recordAccepted 抛错返回 record-failed 让
+// main 挡住这个 SHA），dropTempMerge 在 finally 里、会话抛错也清临时分支。
+// Picking a candidate and one acceptance's flow (#708, #658): nextAcceptCandidate blocks in-flight / failed SHAs by
 // the id@headSha key, and combinations that conflicted / went stale after the base resolved this run by the id@headSha@baseSha combo
 // key (compared exactly against the candidate's current base, retried only when the base or head changed — a front
 // candidate stuck in conflicts no longer starves the ones behind; an empty-baseSha stale stays out); runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with no session,
-// a stale records nothing (both carry baseSha back to the caller for the blocking key), a clean starts the session
-// then writes the report, records the verdict and posts the accepted marker last (a throwing recordAccepted
-// returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the temp branch even
-// when the session throws.
+// a stale records nothing (both carry baseSha back to the caller for the blocking key), a clean runs the gate on the
+// temp merge first (#658: exitCode 0 with GATE_FLAKY in the output files the flaky tickets before the session — the
+// sighting survives even when the session throws next), then starts the session, and the verdict goes through
+// withGate to merge in the gate's result (a failed gate overrides to revise and appends a gate section to the
+// report), then the report is written, the verdict recorded and the accepted marker posted last (a throwing
+// recordAccepted returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the
+// temp branch even when the session throws.
 import { nextAcceptCandidate, runAcceptOnce, triedComboKey, type RunAcceptDeps } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
@@ -177,6 +181,14 @@ describe("runAcceptOnce（#708）", () => {
     const deps: RunAcceptDeps = {
       tempMerge: () => merged,
       dropTempMerge: (branch) => calls.push(`drop:${branch}`),
+      runGate: async (m) => {
+        calls.push(`gate:${m.branch}:${m.sha}`);
+        return { stdout: "门槛输出", exitCode: 0 };
+      },
+      reportFlaky: (output) => {
+        calls.push(`flaky:${output}`);
+        return { tickets: [], deferred: [] };
+      },
       runSession: async () => {
         calls.push("session");
         return "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>";
@@ -195,6 +207,7 @@ describe("runAcceptOnce（#708）", () => {
     return { deps, calls };
   };
   const clean = { kind: "clean" as const, branch: "sandcastle/accept-801-sha-a", sha: "m1" };
+  const gateSection = "### 门槛\n\n通过";
 
   it("conflict：不起会话、只记 conflict，也不调 recordAccepted；没建分支就不用删，baseSha 随结果带回", async () => {
     const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts", "src/b.ts"], baseSha: "base-1" });
@@ -226,32 +239,68 @@ describe("runAcceptOnce（#708）", () => {
     expect(calls.filter((x) => x.startsWith("verdict:"))).toEqual(["verdict:801:sha-a:conflict:"]);
   });
 
-  it("clean：先读上下文起会话，再依次写报告（路径等于 acceptReportPath）、recordVerdict、recordAccepted，最后 dropTempMerge", async () => {
+  it("clean：先跑门槛（在临时合并结果上）再读上下文起会话，依次写报告（路径等于 acceptReportPath、含门槛节）、recordVerdict、recordAccepted，最后 dropTempMerge", async () => {
     const { deps, calls } = fake(clean);
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
     expect(calls).toEqual([
+      "gate:sandcastle/accept-801-sha-a:m1",
       "gather",
       "session",
-      "report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文",
-      "verdict:801:sha-a:merge:报告正文",
+      `report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}`,
+      `verdict:801:sha-a:merge:报告正文\n\n${gateSection}`,
       "accepted:801:sha-a",
       expect.stringMatching(/^log:/) as unknown as string,
       "drop:sandcastle/accept-801-sha-a",
     ]);
   });
 
-  it("runSession 抛错：仍会 dropTempMerge，错误抛给调用方，不写报告不记结论", async () => {
+  it("runSession 抛错：仍会 dropTempMerge，错误抛给调用方，不写报告不记结论（flaky 已开票的记录保留）", async () => {
     const { deps, calls } = fake(clean, { runSession: async () => { calls.push("session"); throw new Error("sandbox down"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).rejects.toThrow("sandbox down");
-    expect(calls).toEqual(["gather", "session", "drop:sandcastle/accept-801-sha-a"]);
+    expect(calls).toEqual(["gate:sandcastle/accept-801-sha-a:m1", "gather", "session", "drop:sandcastle/accept-801-sha-a"]);
   });
 
   it("recordAccepted 抛错：警告并返回 record-failed（报告和结论已记）", async () => {
     const { deps, calls } = fake(clean, { recordAccepted: () => { throw new Error("comment failed"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "record-failed" });
-    expect(calls).toContain("report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文");
-    expect(calls).toContain("verdict:801:sha-a:merge:报告正文");
+    expect(calls).toContain(`report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}`);
+    expect(calls).toContain(`verdict:801:sha-a:merge:报告正文\n\n${gateSection}`);
     expect(calls.some((c) => c.startsWith("warn:"))).toBe(true);
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
+  });
+
+  it("门槛失败（exitCode 1）盖成 revise：会话给的 merge 不算，报告含失败摘要围栏，仍起会话、仍发已验标记", async () => {
+    const { deps, calls } = fake(clean, { runGate: async () => ({ stdout: "测试 x 失败", exitCode: 1 }) });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    expect(calls.filter((c) => c.startsWith("verdict:"))).toEqual([
+      `verdict:801:sha-a:revise:报告正文\n\n### 门槛\n\n失败（重跑后仍失败，打回）：\n\n\`\`\`markdown\n测试 x 失败\n\`\`\``,
+    ]);
+    expect(calls).toContain("session");
+    expect(calls).toContain("accepted:801:sha-a");
+    expect(calls).not.toContain("flaky:门槛输出");
+    expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
+  });
+
+  it("门槛通过但输出带 GATE_FLAKY：先开偶发失败票，结论保持 merge，报告列出票号与只记录的文件", async () => {
+    const { deps, calls } = fake(clean, {
+      runGate: async () => ({ stdout: "GATE_FLAKY 前的文件列表\nGATE_FLAKY", exitCode: 0 }),
+      reportFlaky: (output) => {
+        calls.push(`flaky:${output}`);
+        return { tickets: ["#401"], deferred: ["t/a.ts"] };
+      },
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    expect(calls).toContain("flaky:GATE_FLAKY 前的文件列表\nGATE_FLAKY");
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:merge:");
+    expect(verdict).toContain("### 门槛\n\n通过（有偶发失败）：偶发失败票：#401；只记录的文件：`t/a.ts`");
+    expect(calls).toContain("accepted:801:sha-a");
+    expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
+  });
+
+  it("runGate 抛错：仍会 dropTempMerge，错误抛给调用方，不起会话也不读上下文", async () => {
+    const { deps, calls } = fake(clean, { runGate: async () => { calls.push("gate"); throw new Error("db down"); } });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).rejects.toThrow("db down");
+    expect(calls).toEqual(["gate", "drop:sandcastle/accept-801-sha-a"]);
   });
 });
