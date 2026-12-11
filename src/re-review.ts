@@ -527,12 +527,15 @@ function maskAuthValues(line: string): string {
 
 /**
  * 遮 `.yarnrc.yml` 认证键多行值的续行（#736，纯函数）：`npmAuthToken` / `npmAuthIdent` 行（键名可带引号、大小写不
- * 敏感）的值为空或是块标记（`|` / `>`，可带 `-` / `+` 和数字）时，令牌在后面的续行里——把紧跟其后、同一 `+` / `-`
+ * 敏感）后面的续行，不管键行的值是什么形状——块标记（`|` / `>`）、空值、跨行的引号标量（`"abc\` 换行）或普通
+ * 标量都可能跨行，而块映射里键的值是标量时，下一行缩进比键更深只可能是这个值的续行。把紧跟其后、同一 `+` / `-`
  * 前缀、缩进比键更深的连续行换成 `<前缀><缩进>***`；只有空白的行（块标量里合法的空行）原样跳过不打断，遇到缩进不
  * 深于键的行或换了前缀就停。键行本身的值交给 maskAuthValues。要在截断之前做（续行可能跨第 50 行）。
- * Masks the continuation lines of a multi-line `.yarnrc.yml` auth value (#736, pure): when an `npmAuthToken` /
- * `npmAuthIdent` line (key optionally quoted, case-insensitive) has an empty value or a block indicator (`|` / `>`,
- * optionally with `-` / `+` and a digit), the token sits on the following lines — the run of lines right after it with
+ * Masks the continuation lines of a multi-line `.yarnrc.yml` auth value (#736, pure): after an `npmAuthToken` /
+ * `npmAuthIdent` line (key optionally quoted, case-insensitive), whatever shape its value has — a block indicator
+ * (`|` / `>`), an empty value, a quoted scalar broken across lines (`"abc\` then a newline) or a plain scalar can all
+ * continue, and in a block mapping a line indented deeper than a key whose value is a scalar can only continue that
+ * value — the run of lines right after it with
  * the same `+` / `-` prefix and deeper indentation than the key becomes `<prefix><indent>***`; whitespace-only lines
  * (legal blank lines inside a block scalar) are kept and don't break the run, and it stops at a line indented no
  * deeper than the key or with another prefix. The key line's own value is left to maskAuthValues. Must run before the
@@ -541,7 +544,7 @@ function maskAuthValues(line: string): string {
 function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
   const out = [...lines];
   for (let i = 0; i < out.length; i++) {
-    const key = /^([+-])([ \t]*)["']?(?:npmAuthToken|npmAuthIdent)["']?\s*:\s*(?:[|>][-+0-9]*\s*)?$/i.exec(out[i]);
+    const key = /^([+-])([ \t]*)["']?(?:npmAuthToken|npmAuthIdent)["']?\s*:/i.exec(out[i]);
     if (!key) continue;
     const [, prefix, keyIndent] = key;
     for (let j = i + 1; j < out.length && out[j].startsWith(prefix); j++) {

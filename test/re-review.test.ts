@@ -552,8 +552,10 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
         {
           file: ".yarnrc.yml",
           kind: "manifest",
-          // 引号键在 YAML 里合法，yarn 照读。 / Quoted keys are valid YAML and yarn reads them.
-          lines: ["+npmAuthToken: gh_aBcDeFgHiJkLmNoPqR", "+  npmAuthIdent: dXNlcjp0b2tlbg==", '+  "npmAuthToken": "tokA"', "+  'npmAuthIdent': tokB"],
+          // 引号键在 YAML 里合法，yarn 照读。缩进的键挂在父键下（紧跟标量值键后的更深缩进行是该值的续行）。
+          // Quoted keys are valid YAML and yarn reads them. The indented keys sit under a parent key (a deeper line
+          // right after a scalar-valued key continues that value).
+          lines: ["+npmAuthToken: gh_aBcDeFgHiJkLmNoPqR", "+npmScopes:", "+  npmAuthIdent: dXNlcjp0b2tlbg==", '+  "npmAuthToken": "tokA"', "+  'npmAuthIdent': tokB"],
         },
       ],
       [],
@@ -617,6 +619,22 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     expect(v.report).toContain("+npmAuthIdent: ***\n+  ***\n+\n+  ***\n");
     expect(v.report).toContain("-npmAuthToken:***\n-  ***\n+enableTelemetry: false");
     expect(v.report).toContain("+npmScopes:\n+  acme:\n");
+  });
+
+  it("withDependencyChanges：.yarnrc.yml 认证键的引号标量 / 普通标量跨行时，后面缩进更深的续行也遮成 ***（#736）", () => {
+    const v = withDependencyChanges(
+      { verdict: "merge", report: "报告" },
+      [
+        {
+          file: ".yarnrc.yml",
+          kind: "manifest",
+          lines: ['+npmAuthToken: "abc\\', '+  tokSECRET"', "+npmAuthIdent: user", "+  tokPLAIN", "+enableTelemetry: false"],
+        },
+      ],
+      [],
+    );
+    for (const t of ["tokSECRET", "tokPLAIN"]) expect(v.report).not.toContain(t);
+    expect(v.report).toContain("+npmAuthToken: ***\n+  ***\n+npmAuthIdent: ***\n+  ***\n+enableTelemetry: false");
   });
 
   it("withDependencyChanges：没有变化时 humanMerge 为 []、报告和结论不变", () => {
