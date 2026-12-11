@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PR 验收的只读验收提示词、注入内容拼装与结论解析（#705，ADR 0017 的 PR 验收系列 #657；本票只做提示词和纯函数，起验收会话的接线在后续子票）：新模板 `prompts/accept.md`——按仓库的架构决定、编码规范（含两条严重度规则）、「安全与部署」节逐条核对，有关联票时加票的验收标准、没有时按 PR 正文加从 diff 推出的声称（推出部分要标明），写明工作目录是 PR 合进最新 base 的临时结果、不许改文件 / 提交 / 调平台命令，输出 `<accept-verdict>merge|revise|human</accept-verdict>` 与 `<accept-report>`；新模块 `src/accept-session.ts`：`acceptContext` 把控制进程读好的 PR 正文、关联票、已按可信作者过滤的评论拼成注入 `{{ACCEPT_CONTEXT}}` 的 Markdown（读不到的小节写「读取失败」不省略），`acceptReportPath` 给验收报告的落盘路径 `.sandcastle/logs/pr-accept/<PR 号>-<sha 前 8 位>.md`；`src/re-review.ts` 新增 `acceptVerdict` 解析结论与报告——标签缺失、值认不出一律当 human（fail-closed，绝不当 merge）（closes #705）
 - prep 拆票提示词写明子票 `## Parent` 填谁的号（#698）：`prompts/prep.md` 和 `prompts/ticket-sizing.md` 两处都写明填**正在拆的这张票**的号 `#<n>`、不是这张票自己 `## Parent` 里的票号（被拆的票本身是子票时最容易照抄错成祖父票、导致子票不被背书）；`.claude/skills/prep-ticket/ticket-sizing.md` 安装副本同步（closes #698）
 - 每天到点经 webhook 发一条待办汇总（#700，通知之七第二片，`notify.digestAt` 到点触发）：控制进程每轮（空位全满的轮也查）到了 `notify.digestAt` 且当天没发过时，把待办清单（同 `sandpipe todo`）发一条 `digest` 事件——件数和超 24 小时的件数在首行，清单在「需要你做」段（mrkdwn，超 24 小时整行加粗、裸 URL）；清单空不发但记为已发，「今天已发」记在 `.sandcastle/logs/digest.json`（读不回当没发过，最坏多发一次），控制进程没在跑的那天不发（新模块 `src/digest.ts` 的 `digestDue` / `maybeSendDigest`；`src/todo.ts` 抽出 `gatherTodoInput`、新增 `renderTodoMrkdwn`，`sandpipe todo` 命令行为不变）（closes #700）
 

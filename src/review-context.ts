@@ -102,7 +102,7 @@ const filteredList = <T extends ForgeComment>(items: readonly T[], opts: ReviewC
 };
 
 /** 正文放进引用块（不可信来源的文本，明确标注）。 / A body inside a quote block (untrusted text, clearly marked). */
-const quoted = (body: string) =>
+export const quoted = (body: string) =>
   body
     .split("\n")
     .map((l) => `  > ${l}`.trimEnd())
@@ -115,7 +115,7 @@ const quoted = (body: string) =>
  * ticket-context section. The fence is one backtick longer than the longest run in the body, so fenced content inside
  * the body can't cut the block short.
  */
-const fenced = (body: string) => {
+export const fenced = (body: string) => {
   const longest = Math.max(0, ...[...body.matchAll(/`+/g)].map((m) => m[0]!.length));
   const fence = "`".repeat(Math.max(3, longest + 1));
   return `${fence}markdown\n${body.replace(/\n+$/, "")}\n${fence}`;
