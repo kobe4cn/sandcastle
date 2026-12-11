@@ -4116,16 +4116,27 @@ const writeMainCheck = (s: MainCheckState) => {
 let mainCheckRunning = false;
 
 // PR 验收的后台单飞（#708）：同一时间最多一个验收会话（acceptRunning），不阻塞主循环、不占 running 空位、
-// 不认领 PR（#659）。两个内存集合挡住「正在验」和「已验标记发不出去」的键（id@headSha）——后者本次运行不再
-// 验这个 SHA（标记评论是次数的依据，发不出去就不能当验过）；已验过的 SHA 由候选筛选（shas）挡掉。
+// 不认领 PR（#659）。三个内存集合挡住重跑（review #708：候选总取第一个没被挡的，不挡就会饿死后面的候选、
+// 冲突结论每轮追加、失败会话每轮重跑）：acceptInFlight / acceptFailed 按精确键 id@headSha 挡「正在验」和
+// 「已验标记发不上去、会话失败」的（后者本次运行不再验这个 SHA——标记评论是次数的依据，发不出去就不能当
+// 验过；失败重跑只持续花钱）；acceptTriedCombos 按组合键 id@headSha@baseSha 挡本次运行里冲突 / stale 过的
+// 组合——base 或 head 变了组合键不同、自然重试，同一组合只 recordVerdict 一次。已验过的 SHA 由候选筛选挡掉。
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
-// never blocking the loop, taking no running slot and claiming no PR (#659). Two in-memory sets block the keys
-// (id@headSha) of "running right now" and "the accepted marker couldn't be posted" — the latter isn't accepted again
-// in this run (the marker comment is the count's authority; unposted means not accepted); already-accepted SHAs are
-// blocked by candidate selection (shas).
+// never blocking the loop, taking no running slot and claiming no PR (#659). Three in-memory sets block re-runs
+// (review #708: candidates always take the first unblocked one, so without these a front candidate starves the
+// rest, conflict verdicts append every pass and failed sessions re-run forever): acceptInFlight / acceptFailed
+// block "running right now" and "not accepted again this run" (marker-unpostable, session-failed) by the exact
+// id@headSha key — the marker comment is the count's authority, unposted means not accepted, and re-running
+// failures only burns money; acceptTriedCombos blocks combinations that conflicted / went stale this run by the
+// id@headSha@baseSha combo key — a changed base or head gives a different key and retries naturally, one
+// recordVerdict per combination. Already-accepted SHAs are blocked by candidate selection (shas).
 let acceptRunning = false;
 const acceptInFlight = new Set<string>();
 const acceptFailed = new Set<string>();
+// 冲突 / stale 过的组合键（id@headSha@baseSha）：base 或 head 变了才重试，同一组合只 recordVerdict 一次。
+// Combo keys (id@headSha@baseSha) that conflicted / went stale: retried only when the base or head changed, one
+// recordVerdict per combination.
+const acceptTriedCombos = new Set<string>();
 
 /**
  * 票合并后记一笔，记在它目标分支的名下（#603）；按依赖选测试的票攒够 MAIN_CHECK_EVERY 张就在后台对那张
@@ -4217,10 +4228,10 @@ async function fullGateAt(sha: string, baseRef: string = BASE_REF, label?: strin
 async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
   trySh("git", ["worktree", "prune"]);
   // trySh 返回 {ok, out}、tempMerge / dropTempMerge 要 {ok, stdout}：适配一次两处用（同步 execFileSync 会短暂
-  // 阻塞事件循环，可以接受；与别的 fetch 抢不到就 stale，下一轮再试，不重试成循环）。
+  // 阻塞事件循环，可以接受；与别的 fetch 抢不到就 stale，组合键进挡板——同一组合本次运行不重跑，不重试成循环）。
   // trySh returns {ok, out} while tempMerge / dropTempMerge want {ok, stdout}: adapted once for both (the sync
   // execFileSync briefly blocks the event loop, which is acceptable; losing a race with another fetch means stale,
-  // retried next pass, never a retry loop).
+  // whose combo key enters the blocking set — the same combination never re-runs this run, never a retry loop).
   const gitRun: TempMergeRun = (cmd, args) => {
     const r = trySh(cmd, args);
     return { ok: r.ok, stdout: r.out };
@@ -5109,31 +5120,44 @@ async function schedule(): Promise<ScheduleResult> {
       labels: { noAccept: LABEL.noAccept, trusted: LABEL.trusted },
     });
     for (const line of formatPrAcceptance(selection)) console.log(line);
-    // 上一轮的验收会话还没结束时只打印、不挑新候选（单飞）；已验 SHA 由候选筛选挡掉，进行中和标记发失败的
-    // 由内存集合挡住。失败事件由 acceptOne 记，record-failed 只进集合不再验。
+    // 上一轮的验收会话还没结束时只打印、不挑新候选（单飞）；已验 SHA 由候选筛选挡掉，进行中 / 标记发失败 /
+    // 会话失败（精确键）和冲突 / stale 过的组合（组合键，base 或 head 变了才重试）由内存集合挡住——不挡的话
+    // 候选总取第一个没被挡的，前面的会饿死后面的。失败事件由 acceptOne 记。
     // While a previous acceptance session is still running, print only and pick no new candidate (single-flight);
-    // accepted SHAs are blocked by candidate selection, in-flight and marker-failed ones by the in-memory sets.
-    // Failure events are acceptOne's; a record-failed only enters the set, never accepted again this run.
+    // accepted SHAs are blocked by candidate selection, in-flight / marker-failed / session-failed ones (exact
+    // keys) and combinations that conflicted / went stale (combo keys, retried only when the base or head changed)
+    // by the in-memory sets — without them the first unblocked candidate would starve the rest. Failure events are
+    // acceptOne's.
     if (acceptRunning) {
       console.log(t("  PR 验收：上一轮的验收会话还没结束，本轮不挑新候选", "  PR acceptance: the previous acceptance session is still running; no new candidate this pass"));
     } else {
-      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed]));
+      const next = nextAcceptCandidate(selection.candidates, new Set([...acceptInFlight, ...acceptFailed]), acceptTriedCombos);
       if (next !== undefined) {
         const key = `${next.id}@${next.headSha}`;
         acceptInFlight.add(key);
         acceptRunning = true;
         void acceptOne(next)
           .then((outcome) => {
-            if (outcome === "record-failed") acceptFailed.add(key);
+            // 结论不是 clean 的都进挡板：record-failed 按精确键（本次运行不再验这个 SHA），stale / conflict
+            // 按组合键（base 或 head 变了才重试，同一组合只 recordVerdict 一次——results 不每轮追加）。
+            // Every non-clean outcome enters a blocking set: record-failed by the exact key (never accepted again
+            // this run), stale / conflict by the combo key (retried only when the base or head changed, one
+            // recordVerdict per combination — results don't append every pass).
+            if (outcome.kind === "record-failed") acceptFailed.add(key);
+            else if (outcome.kind === "stale" || outcome.kind === "conflict") acceptTriedCombos.add(`${key}@${outcome.baseSha}`);
           })
-          .catch((e) =>
+          .catch((e) => {
+            // 会话失败也进失败集合（review #708）：本次运行不再重跑这个 SHA——每轮重试只会持续花钱。
+            // A session failure enters the failed set too (review #708): this SHA isn't re-run in this run —
+            // retrying every pass would only burn money.
+            acceptFailed.add(key);
             console.warn(
               t(
-                `  ⚠ PR 验收 #${next.id} 没跑成：${e instanceof Error ? e.message : e}（下一轮再试）`,
-                `  ⚠ PR acceptance #${next.id} didn't run: ${e instanceof Error ? e.message : e} (will retry next pass)`,
+                `  ⚠ PR 验收 #${next.id} 没跑成：${e instanceof Error ? e.message : e}（本次运行不再重跑这个 SHA）`,
+                `  ⚠ PR acceptance #${next.id} didn't run: ${e instanceof Error ? e.message : e} (this SHA isn't re-run in this run)`,
               ),
-            ),
-          )
+            );
+          })
           .finally(() => {
             acceptRunning = false;
             acceptInFlight.delete(key);

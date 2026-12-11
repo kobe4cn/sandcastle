@@ -83,15 +83,20 @@ describe("acceptReportPath（#705）", () => {
   });
 });
 
-// 挑候选与一次验收的编排（#708）：nextAcceptCandidate 用 id@headSha 的键挡住进行中和失败的 SHA；
-// runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale 什么都不记、clean 起会话后
-// 先写报告再记结论最后发已验标记（recordAccepted 抛错返回 record-failed 让 main 挡住这个 SHA），
-// dropTempMerge 在 finally 里、会话抛错也清临时分支。
-// Picking a candidate and one acceptance's flow (#708): nextAcceptCandidate blocks in-flight and failed SHAs by
-// the id@headSha key; runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with
-// no session, a stale records nothing, a clean starts the session then writes the report, records the verdict and
-// posts the accepted marker last (a throwing recordAccepted returns record-failed so main blocks that SHA);
-// dropTempMerge sits in the finally, cleaning the temp branch even when the session throws.
+// 挑候选与一次验收的编排（#708）：nextAcceptCandidate 用 id@headSha 的键挡住进行中 / 失败的 SHA，另用
+// id@headSha@baseSha 的组合键挡住本次运行里冲突 / stale 过的组合（base 或 head 变了才重试——排在前面的候选
+// 一直冲突也不会饿死后面的）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
+// 什么都不记（两者都把 baseSha 带回给调用方做挡板键）、clean 起会话后先写报告再记结论最后发已验标记
+// （recordAccepted 抛错返回 record-failed 让 main 挡住这个 SHA），dropTempMerge 在 finally 里、会话抛错也清
+// 临时分支。
+// Picking a candidate and one acceptance's flow (#708): nextAcceptCandidate blocks in-flight / failed SHAs by
+// the id@headSha key, and combinations that conflicted / went stale this run by the id@headSha@baseSha combo key
+// (retried only when the base or head changed — a front candidate stuck in conflicts no longer starves the ones
+// behind); runAcceptOnce follows tempMerge's three outcomes — a conflict only records the verdict with no session,
+// a stale records nothing (both carry baseSha back to the caller for the blocking key), a clean starts the session
+// then writes the report, records the verdict and posts the accepted marker last (a throwing recordAccepted
+// returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the temp branch even
+// when the session throws.
 import { nextAcceptCandidate, runAcceptOnce, type RunAcceptDeps } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
@@ -115,6 +120,31 @@ describe("nextAcceptCandidate（#708）", () => {
   it("没有候选、或全被挡住时返回 undefined", () => {
     expect(nextAcceptCandidate([], new Set())).toBeUndefined();
     expect(nextAcceptCandidate([cand("801", "sha-a")], new Set(["801@sha-a"]))).toBeUndefined();
+  });
+
+  it("第一个候选冲突（组合键挡住）时放行第二个候选（review #708：不饿死）", () => {
+    const a = cand("801", "sha-a");
+    const other = cand("802", "sha-b");
+    // #801 的 head@base 组合这轮冲突过了：挡 #801，不挡 #802。
+    // #801's head@base combination already conflicted this run: blocks #801, not #802.
+    expect(nextAcceptCandidate([a, other], new Set(), new Set(["801@sha-a@base-1"]))).toBe(other);
+  });
+
+  it("组合键只在 base 或 head 变了才放行：同一组合挡住、base 动了重试", () => {
+    const a = cand("801", "sha-a");
+    const tried = new Set(["801@sha-a@base-1"]);
+    expect(nextAcceptCandidate([a], new Set(), tried)).toBeUndefined();
+    expect(nextAcceptCandidate([a], new Set(), new Set(["801@sha-a@base-1", "801@sha-a@base-2"]))).toBeUndefined();
+    // base 动了（挡板里只有旧的 base-1，远端已到 base-2）：同一 head 也重试；别的组合挡不着它。
+    // The base moved (the blocking set holds only the old base-1 while the remote is at base-2): the same head
+    // retries; other combinations don't block it.
+    expect(nextAcceptCandidate([a], new Set(), new Set(["802@sha-b@base-1", "801@sha-z@base-1"]))).toBe(a);
+  });
+
+  it("第一个候选失败（skip 精确键）时放行第二个候选（review #708：不饿死）", () => {
+    const a = cand("801", "sha-a");
+    const other = cand("802", "sha-b");
+    expect(nextAcceptCandidate([a, other], new Set(["801@sha-a"]), new Set())).toBe(other);
   });
 });
 
@@ -144,24 +174,38 @@ describe("runAcceptOnce（#708）", () => {
   };
   const clean = { kind: "clean" as const, branch: "sandcastle/accept-801-sha-a", sha: "m1" };
 
-  it("conflict：不起会话、只记 conflict，也不调 recordAccepted；没建分支就不用删", async () => {
-    const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts", "src/b.ts"] });
-    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("conflict");
+  it("conflict：不起会话、只记 conflict，也不调 recordAccepted；没建分支就不用删，baseSha 随结果带回", async () => {
+    const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts", "src/b.ts"], baseSha: "base-1" });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "conflict", baseSha: "base-1" });
     expect(calls).toEqual([
       expect.stringMatching(/^log:/) as unknown as string,
       "verdict:801:sha-a:conflict:",
     ]);
   });
 
-  it("stale：什么都不记，只打一行日志", async () => {
-    const { deps, calls } = fake({ kind: "stale" });
-    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("stale");
+  it("stale：什么都不记，只打一行日志，baseSha 随结果带回", async () => {
+    const { deps, calls } = fake({ kind: "stale", baseSha: "" });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "stale", baseSha: "" });
     expect(calls.filter((c) => !c.startsWith("log:"))).toEqual([]);
+  });
+
+  it("同一冲突连跑两轮只记一条结论：结果的组合键挡住候选，第二轮不再选中它（review #708）", async () => {
+    // 照 schedule 的接线：冲突结果的 id@headSha@baseSha 进挡板集合，下一轮 nextAcceptCandidate 就不再挑它——
+    // recordVerdict 一个组合只被调一次，pr-accept.json 的 results 不会每轮追加。
+    // As schedule wires it: the conflict outcome's id@headSha@baseSha enters the blocking set, so the next pass's
+    // nextAcceptCandidate no longer picks it — recordVerdict is called once per combination and pr-accept.json's
+    // results don't grow every pass.
+    const { deps, calls } = fake({ kind: "conflict", files: ["src/a.ts"], baseSha: "base-1" });
+    const c = cand("801", "sha-a");
+    const outcome = await runAcceptOnce(deps, c);
+    const triedCombos = new Set([`${c.id}@${c.headSha}@${outcome.kind === "conflict" || outcome.kind === "stale" ? outcome.baseSha : ""}`]);
+    expect(nextAcceptCandidate([c], new Set(), triedCombos)).toBeUndefined();
+    expect(calls.filter((x) => x.startsWith("verdict:"))).toEqual(["verdict:801:sha-a:conflict:"]);
   });
 
   it("clean：先读上下文起会话，再依次写报告（路径等于 acceptReportPath）、recordVerdict、recordAccepted，最后 dropTempMerge", async () => {
     const { deps, calls } = fake(clean);
-    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("done");
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
     expect(calls).toEqual([
       "gather",
       "session",
@@ -181,7 +225,7 @@ describe("runAcceptOnce（#708）", () => {
 
   it("recordAccepted 抛错：警告并返回 record-failed（报告和结论已记）", async () => {
     const { deps, calls } = fake(clean, { recordAccepted: () => { throw new Error("comment failed"); } });
-    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toBe("record-failed");
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "record-failed" });
     expect(calls).toContain("report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文");
     expect(calls).toContain("verdict:801:sha-a:merge:报告正文");
     expect(calls.some((c) => c.startsWith("warn:"))).toBe(true);

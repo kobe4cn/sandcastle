@@ -79,20 +79,42 @@ export function acceptReportPath(id: string, sha: string): string {
 }
 
 /**
- * 挑下一个要验收的候选（#708，纯函数）：返回第一个键 `${id}@${headSha}` 不在 skip 里的候选，全被挡住或没有
- * 候选时 undefined。skip 是进行中集合和失败集合的并集，由 main 维护——已验过的 SHA 在候选筛选（shas）里就
- * 挡掉了，这里的内存集合只管本次运行里「正在验」和「标记发不出去」的。
- * Picks the next candidate to accept (#708, pure): the first whose `${id}@${headSha}` key isn't in skip, or
- * undefined when all are blocked or none remain. skip is the union of the in-flight and failed sets, maintained by
- * main — already-accepted SHAs are blocked by candidate selection (shas); these in-memory sets only cover "running
- * right now" and "the marker couldn't be posted" within this run.
+ * 挑下一个要验收的候选（#708，纯函数）：返回第一个既不被 skip（`id@headSha` 精确键：进行中、已验标记发不
+ * 去上、会话失败）也不被 triedCombos（`id@headSha@baseSha` 组合键：本次运行里冲突 / stale 过的组合，按前缀
+ * 匹配——组合键以 `${id}@${headSha}@` 开头就挡住，base 或 head 变了组合键不同、自然重试）挡住的候选，全被
+ * 挡住或没有候选时 undefined。三层挡板合起来防两件事：排在前面的候选一直冲突 / 失败会饿死后面的，以及同
+ * 一组合每轮重跑（冲突结论反复追加、失败会话反复花钱）。已验过的 SHA 在候选筛选（shas）里就挡掉了。
+ * Picks the next candidate to accept (#708, pure): the first blocked by neither skip (exact `id@headSha` keys:
+ * in-flight, marker-unpostable, session-failed) nor triedCombos (`id@headSha@baseSha` combo keys: combinations
+ * that conflicted / went stale this run, matched by prefix — a combo key starting with `${id}@${headSha}@` blocks,
+ * and a changed base or head gives a different key and retries naturally), or undefined when all are blocked or
+ * none remain. The three layers together prevent two things: a front candidate stuck in conflicts / failures
+ * starving the ones behind, and the same combination re-running every pass (conflict verdicts piling up, failed
+ * sessions burning money). Already-accepted SHAs are blocked by candidate selection (shas).
  */
-export function nextAcceptCandidate(candidates: readonly PrAcceptCandidate[], skip: ReadonlySet<string>): PrAcceptCandidate | undefined {
-  return candidates.find((c) => !skip.has(`${c.id}@${c.headSha}`));
+export function nextAcceptCandidate(
+  candidates: readonly PrAcceptCandidate[],
+  skip: ReadonlySet<string>,
+  triedCombos: ReadonlySet<string> = new Set(),
+): PrAcceptCandidate | undefined {
+  const tried = [...triedCombos];
+  return candidates.find((c) => {
+    if (skip.has(`${c.id}@${c.headSha}`)) return false;
+    const prefix = `${c.id}@${c.headSha}@`;
+    return !tried.some((k) => k.startsWith(prefix));
+  });
 }
 
-/** runAcceptOnce 的结果：stale / conflict / done 各走各的分支；record-failed 表示已验标记发不出去，main 把这个 SHA 记进失败集合。 / runAcceptOnce's outcome: stale / conflict / done each its own branch; record-failed means the accepted marker couldn't be posted, and main adds the SHA to the failed set. */
-export type RunAcceptOutcome = "done" | "stale" | "conflict" | "record-failed";
+/**
+ * runAcceptOnce 的结果：stale / conflict / done 各走各的分支；stale 和 conflict 带上 tempMerge 解析到的
+ * baseSha（没解析到为空串），main 用 `id@headSha@baseSha` 做本次运行的挡板键——同一组合只记一次结论、base
+ * 或 head 变了才重试。record-failed 表示已验标记发不出去，main 把这个 SHA 记进失败集合。
+ * runAcceptOnce's outcome: stale / conflict / done each its own branch; stale and conflict carry the baseSha
+ * tempMerge resolved (empty when none), with which main keys this run's blocking set as `id@headSha@baseSha` —
+ * one recorded verdict per combination, retried only when the base or head changed. record-failed means the
+ * accepted marker couldn't be posted, and main adds the SHA to the failed set.
+ */
+export type RunAcceptOutcome = { kind: "done" } | { kind: "stale"; baseSha: string } | { kind: "conflict"; baseSha: string } | { kind: "record-failed" };
 
 /** runAcceptOnce 的注入依赖：main 里的接线把沙箱、forge 读写和落盘都换成闭包，测试换假依赖。 / runAcceptOnce's injected deps: the wiring in main turns sandbox, forge reads and persistence into closures; tests swap in fakes. */
 export type RunAcceptDeps = {
@@ -117,15 +139,18 @@ export type RunAcceptDeps = {
  * fetch 失败，新 SHA 下一轮自然成为候选）；conflict 打一行日志（列冲突文件）、记一条 conflict 结论，不起
  * 会话也不发已验标记（ADR 0017：冲突不占 MAX_ACCEPT 额度）；clean 才起会话，用 acceptVerdict 解析 stdout，
  * 先写报告、再记结论、最后发已验标记——recordAccepted 抛错时警告并返回 "record-failed"，让 main 把这个
- * SHA 记进本次运行的失败集合（标记评论是次数的依据，发不出去就不能当验过）。dropTempMerge 在 finally 里：
- * 会话抛错也清掉临时分支，错误照抛给调用方记失败事件。
+ * SHA 记进本次运行的失败集合（标记评论是次数的依据，发不出去就不能当验过）。stale / conflict 的结果带
+ * baseSha 回去：main 拿它组 `id@headSha@baseSha` 挡板键，同一组合本次运行不再重跑（防饿死和无限重跑）。
+ * dropTempMerge 在 finally 里：会话抛错也清掉临时分支，错误照抛给调用方记失败事件。
  * Runs one PR acceptance (#708's flow; main only wires it): tempMerge first — stale only logs one line and records
  * nothing (the PR was pushed to or the fetch failed; the new SHA naturally becomes a candidate next pass); a
  * conflict logs one line (listing the files), records a conflict verdict, starts no session and posts no accepted
  * marker (ADR 0017: a conflict charges none of the MAX_ACCEPT cap); only a clean merge starts the session, whose
  * stdout is parsed by acceptVerdict, then the report is written, the verdict recorded and the accepted marker posted
  * last — a throwing recordAccepted warns and returns "record-failed" for main to add the SHA to this run's failed
- * set (the marker comment is the count's authority; unposted means not accepted). dropTempMerge sits in the finally:
+ * set (the marker comment is the count's authority; unposted means not accepted). The stale / conflict outcomes
+ * carry baseSha back: main composes the `id@headSha@baseSha` blocking key with it, and the same combination never
+ * re-runs in this run (preventing starvation and endless re-runs). dropTempMerge sits in the finally:
  * a throwing session still cleans the temp branch, with the error propagating to the caller for the failure event.
  */
 export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
@@ -134,12 +159,12 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
   const merged = deps.tempMerge({ base: c.base, branch: c.branch, headSha: c.headSha, id: c.id });
   if (merged.kind === "stale") {
     log(t(`  PR 验收 #${c.id}：远端 head 不再是 ${c.headSha.slice(0, 7)}（fetch 失败或 PR 又推了），本轮不验`, `  PR acceptance #${c.id}: the remote head is no longer ${c.headSha.slice(0, 7)} (fetch failed or the PR was pushed to); not accepted this pass`));
-    return "stale";
+    return { kind: "stale", baseSha: merged.baseSha };
   }
   if (merged.kind === "conflict") {
     log(t(`  PR 验收 #${c.id}：head ${c.headSha.slice(0, 7)} 合不进最新 ${c.base}（冲突：${merged.files.join("、")}），记为 conflict、不起会话`, `  PR acceptance #${c.id}: head ${c.headSha.slice(0, 7)} doesn't merge into the latest ${c.base} (conflicts: ${merged.files.join(", ")}); recorded as a conflict, no session`));
     deps.recordVerdict(c.id, c.headSha, "conflict");
-    return "conflict";
+    return { kind: "conflict", baseSha: merged.baseSha };
   }
   try {
     const stdout = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
@@ -151,10 +176,10 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
       deps.recordAccepted(c.id, c.headSha);
     } catch (e) {
       warn(t(`  ⚠ PR 验收 #${c.id}：结论 ${verdict} 已记，但已验标记发不出去（${e instanceof Error ? e.message : String(e)}），本次运行不再验这个 SHA`, `  ⚠ PR acceptance #${c.id}: the verdict ${verdict} was recorded, but the accepted marker couldn't be posted (${e instanceof Error ? e.message : String(e)}); this SHA isn't accepted again in this run`));
-      return "record-failed";
+      return { kind: "record-failed" };
     }
     log(t(`  PR 验收 #${c.id}：结论 ${verdict}，报告在 ${path}`, `  PR acceptance #${c.id}: verdict ${verdict}, report at ${path}`));
-    return "done";
+    return { kind: "done" };
   } finally {
     deps.dropTempMerge(merged.branch);
   }
