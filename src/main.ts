@@ -117,6 +117,7 @@ import { branchCheck, parseMainCheck, sameBranchMainBroken, withBranchCheck, typ
 import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { maybeSendDigest } from "./digest.ts";
+import { formatPrAcceptance, gatherPrAcceptance } from "./pr-accept.ts";
 import { gatherTodoInput } from "./todo.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
@@ -4921,6 +4922,36 @@ async function schedule(): Promise<ScheduleResult> {
     // Resuming a merge claims too (#370): skipping the claim on resume was the old f9f96e5 implementation's flaw.
     // This loop runs every pass, so quiet is passed to keep the taken log from spamming every round.
     start({ id: String(issue.number), title: issue.title, branch: ownBranch(issue.number), target, ...protectedGrant(issue), afterMainFix: isAfterMainFix(issue.labels, LABEL.waitingMain) }, true, true);
+  }
+
+  // PR 验收（#656，ADR 0017）：开关打开才在 plan 之前收集候选并逐行列出——纯展示，不起会话、不写标记（recordAccepted
+  // 留给 #657 在验收会话结束后调）；关着整块跳过、不碰 listAllOpenPrs。trustedLabelOk 照 holdUntrusted 的口径：
+  // forge 没有 labelActor 就认标签，有则只认宿主机 / 有写权限的人打的；isTrusted / labelActor / viewerLogin 抛错
+  // 由 selectCandidates 的 per-PR catch 挡成跳过，不挂整轮。
+  // PR acceptance (#656, ADR 0017): with the switch on, candidates are gathered before plan and listed line by
+  // line — display only, no sessions, no markers (recordAccepted is #657's, called after an acceptance session);
+  // off, the whole block is skipped and listAllOpenPrs untouched. trustedLabelOk mirrors holdUntrusted's
+  // convention: no labelActor on the forge honours the label, otherwise only the host / someone with write access
+  // applying it counts; throws from isTrusted / labelActor / viewerLogin are caught by selectCandidates' per-PR
+  // catch into skips, never taking down the pass.
+  if (project.prAcceptance.enabled) {
+    for (const line of formatPrAcceptance(
+      gatherPrAcceptance({
+        listAllOpenPrs: forge.listAllOpenPrs?.bind(forge),
+        isTrusted: isTrustedAuthor,
+        trustedLabelOk: (id) =>
+          forge.labelActor === undefined ||
+          labelActorOk(forge.labelActor(id, LABEL.trusted), {
+            agentLogin: project.agentLogin,
+            viewerLogin: () => forge.viewerLogin(),
+            permission: (l) => forge.repoPermission(l),
+          }),
+        hostComments: (id) => hostBodies(forge.issueComments(id)),
+        root: process.cwd(),
+        labels: { noAccept: LABEL.noAccept, trusted: LABEL.trusted },
+      }),
+    ))
+      console.log(line);
   }
 
   // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选

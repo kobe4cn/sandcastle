@@ -24,6 +24,7 @@ import { readDigestState } from "../src/digest.ts";
 import { readLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { readEvents, summarize } from "../src/ops.ts";
+import { readPrAcceptState } from "../src/pr-accept.ts";
 
 const SNAPSHOT = fileURLToPath(new URL("./state-snapshots/v0.3", import.meta.url));
 
@@ -133,5 +134,12 @@ describe("v1.3 状态快照：digest.json 读得回 / v1.3 state snapshot: diges
   it("readDigestState：lastSent 读得回，未知字段不挡（ADR 0013）", () => {
     const root = seeded("v1.3");
     expect(readDigestState(root)).toEqual({ lastSent: "2026-12-01" });
+  });
+});
+
+describe("v1.3 状态快照：pr-accept.json 读得回 / v1.3 state snapshot: pr-accept.json reads back", () => {
+  it("readPrAcceptState：已验 SHA 读得回，未知字段不挡、单条坏的丢掉（ADR 0013，验收标准 2）", () => {
+    const root = seeded("v1.3");
+    expect(readPrAcceptState(root)).toEqual({ prs: { "801": { shas: ["aaa111", "bbb222"] } } });
   });
 });

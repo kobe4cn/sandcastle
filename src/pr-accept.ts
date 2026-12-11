@@ -1,0 +1,322 @@
+// PR 验收（#656，ADR 0017）的候选筛选与已验记录：开关（project.prAcceptance.enabled）打开时每轮调度从全部
+// open PR 里挑要验收的候选——可信作者（ADR 0006）在本仓库分支上开的、非草稿、不带 no-accept 的 PR；fork、
+// sandcastle/ 分支（自己的交付里已验过）跳过。结论绑定 head SHA：同一 SHA 验过的不再列，同一 PR 验满
+// MAX_ACCEPT 次标为超限。已验 SHA 记两处：PR 上宿主机身份的标记评论（依据——只认宿主机写的，别人伪造的不算，
+// ADR 0010 / #189）和 .sandcastle/logs/pr-accept.json（宽松读，ADR 0013；发评论失败、写文件成功时只在文件里的
+// 也算，只会更严），次数按两者并集的大小。本票只挑候选、在终端列出（schedule 在 plan 之前调），不起验收会话；
+// recordAccepted 发标记评论并写文件，留给 #657 在验收会话结束后调——现在调等于把没验过的 SHA 记成已验。
+// Candidate selection and the accepted record for PR acceptance (#656, ADR 0017): once enabled
+// (project.prAcceptance.enabled) each scheduling pass picks the PRs to accept out of all open ones — opened by a
+// trusted author (ADR 0006) on this repo's own branches, not a draft, not labelled no-accept; forks and sandcastle/
+// branches (already accepted inside our own delivery) are skipped. A verdict binds to the head SHA: an accepted SHA
+// isn't listed again, and a PR accepted MAX_ACCEPT times is flagged over limit. Accepted SHAs are recorded twice:
+// as a host-identity marker comment on the PR (the authority — host identity only, forged ones don't count, ADR
+// 0010 / #189) and in .sandcastle/logs/pr-accept.json (leniently read, ADR 0013; SHAs only in the file — the comment
+// failed to post but the write succeeded — still count, only ever stricter), the count being the union's size. This
+// ticket only selects candidates and lists them in the terminal (schedule calls it before plan); recordAccepted
+// posts the marker and writes the file and is left for #657 to call once the acceptance session ended — calling it
+// now would record unaccepted SHAs as accepted.
+
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { ForgeOpenPr } from "./forge.ts";
+import { t } from "./term.ts";
+import type { Author } from "./trust.ts";
+
+/** 已验记录的落盘位置（root 下的相对路径；pruneLogDir 只清第一层 *.log，不会删它）。 / Where the accepted record is persisted (relative to root; pruneLogDir only removes first-level *.log and never touches it). */
+export const PR_ACCEPT_FILE = ".sandcastle/logs/pr-accept.json";
+
+/** 同一 PR 最多验几次（ADR 0017：作者推新提交算新一次）。 / How many times one PR is accepted at most (ADR 0017: each push by the author counts as one more). */
+export const MAX_ACCEPT = 5;
+
+/** 标记评论的前缀；完整正文 `<!-- sandcastle:pr-accept@<sha> -->`，标记在评论第一行（解析按这个约定，照 resume-state 的 reviewed@）。 / The marker comment's prefix; the full body is `<!-- sandcastle:pr-accept@<sha> -->` with the marker on the first line (parsed by that convention, as resume-state's reviewed@). */
+export const PR_ACCEPT_MARK_PREFIX = "<!-- sandcastle:pr-accept@";
+
+/** 已验记录：每个 PR 验过的 head SHA。 / The accepted record: each PR's accepted head SHAs. */
+export type PrAcceptState = { prs: { [id: string]: { shas: string[] } } };
+
+/**
+ * 读回落盘状态：形状不对（非对象、prs 非对象）整体当空；单条坏的（shas 不是字符串数组）只丢那一条，不挡
+ * 整份；未知字段忽略（ADR 0013：旧版本写的、新版本多写的字段互不挡）。照 parseDigestState 的回落写法。
+ * Reads the persisted state back: a wrong shape (not an object, or prs not an object) falls back to empty
+ * wholesale; one bad entry (shas not a string array) drops only itself; unknown fields are ignored (ADR 0013:
+ * fields written by old and newer versions never block each other). Follows parseDigestState's fallback style.
+ */
+export function parsePrAcceptState(raw: unknown): PrAcceptState {
+  if (typeof raw !== "object" || raw === null) return { prs: {} };
+  const prs = (raw as Record<string, unknown>).prs;
+  if (typeof prs !== "object" || prs === null) return { prs: {} };
+  const out: PrAcceptState["prs"] = {};
+  for (const [id, entry] of Object.entries(prs)) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const shas = (entry as Record<string, unknown>).shas;
+    if (!Array.isArray(shas) || !shas.every((s) => typeof s === "string")) continue;
+    out[id] = { shas };
+  }
+  return { prs: out };
+}
+
+/** 读状态：文件不在、坏 JSON 或形状不对都当没有（try/catch，照 digest.ts 的 readDigestState）。 / Reads the state: a missing file, broken JSON or a wrong shape all count as none (try/catch, as digest.ts's readDigestState). */
+export function readPrAcceptState(root: string): PrAcceptState {
+  try {
+    return parsePrAcceptState(JSON.parse(readFileSync(join(root, PR_ACCEPT_FILE), "utf8")));
+  } catch {
+    return { prs: {} };
+  }
+}
+
+/** 写状态：先建目录（第一次运行还没有 logs/）再写文件，照 digest.ts 的 writeDigestState。 / Writes the state: mkdir first (a first run has no logs/ yet), then the file — as digest.ts's writeDigestState. */
+export function writePrAcceptState(root: string, s: PrAcceptState): void {
+  const path = join(root, PR_ACCEPT_FILE);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(s)}\n`);
+}
+
+/** 标记评论的正文。 / The marker comment's body. */
+export function prAcceptMarker(sha: string): string {
+  return `${PR_ACCEPT_MARK_PREFIX}${sha} -->`;
+}
+
+/**
+ * 从一组评论正文里取出全部标记的 SHA（去重、保持出现顺序）：标记必须在评论第一行，别处出现的（引用、别的
+ * 工具贴的）不算。调用方先把评论过滤到宿主机身份（bodiesBy），伪造的进不来。
+ * Collects every marked SHA out of comment bodies (deduplicated, first-seen order): the marker must sit on a
+ * comment's first line; ones elsewhere (quoted, pasted by other tools) don't count. The caller filters comments to
+ * the host identity first (bodiesBy), so forged ones never get in.
+ */
+export function parsePrAcceptMarkers(bodies: readonly string[]): string[] {
+  const shas = new Set<string>();
+  for (const body of bodies) {
+    const sha = /^<!-- sandcastle:pr-accept@(\S+) -->/.exec(body)?.[1];
+    if (sha !== undefined) shas.add(sha);
+  }
+  return [...shas];
+}
+
+/**
+ * selectCandidates 跳过一个 PR 的原因（终端文案在 formatPrAcceptance）。 / Why selectCandidates skipped a PR (the terminal wording lives in formatPrAcceptance).
+ */
+export type PrAcceptSkipReason =
+  /** fork 开的（ADR 0017：暂不收，需要无凭据的隔离） / Opened from a fork (ADR 0017: not taken yet; needs a credential-free isolation) */
+  | "fork"
+  /** 草稿 / A draft */
+  | "draft"
+  /** sandcastle/ 分支：自己的交付里已验过 / A sandcastle/ branch: already accepted inside our own delivery */
+  | "sandcastleBranch"
+  /** 带配置的 no-accept 标签 / Labelled with the configured no-accept label */
+  | "noAccept"
+  /** 作者不可信且没有 trusted 标签 / An untrusted author without the trusted label */
+  | "untrusted"
+  /** 作者不可信，trusted 标签不是有效的人打的 / An untrusted author whose trusted label wasn't applied by someone who counts */
+  | "untrustedLabel"
+  /** head SHA 已验过 / The head SHA was accepted already */
+  | "verified"
+  /** 作者权限 / 标签 / 已验记录查不到（fail-closed，同 holdUntrusted 的口径） / The author's permission / label / accepted record couldn't be looked up (fail-closed, as holdUntrusted) */
+  | "lookup";
+
+/** 一个候选：PR 号、分支和 head SHA（验收结论要绑定的）。 / One candidate: the PR number, branch and the head SHA (what a verdict binds to). */
+export type PrAcceptCandidate = { id: string; branch: string; headSha: string };
+
+/** 筛选结果：候选、跳过（带原因）、验满次数的（既不是候选也不算跳过，单独列出）。 / The selection: candidates, skips (with reasons), and over-limit ones (neither candidates nor skips; listed separately). */
+export type PrAcceptSelection = {
+  candidates: PrAcceptCandidate[];
+  skipped: { id: string; reason: PrAcceptSkipReason }[];
+  overLimit: { id: string; count: number }[];
+};
+
+/**
+ * 从 open PR 里挑候选（纯函数）。便宜的过滤在前——fork / draft / sandcastle/ 分支 / no-accept 只看列表行
+ * 自带的数据，不调 API，被挡掉的不再查权限、timeline 和评论。贵的判定（isTrusted / trustedLabelOk /
+ * verified）按 needsHold 的口径：作者可信直接过、不看标签；不可信的带 trusted 才看是谁打的。这三个依赖抛错
+ * 都按挡住处理（reason "lookup"），不让整轮挂掉（同 holdUntrusted 的 fail-closed）。已验 SHA 含 headSha 的
+ * 跳过；达到 MAX_ACCEPT 次的归 overLimit。
+ * Picks candidates out of the open PRs (pure). The cheap filters come first — fork / draft / a sandcastle/ branch /
+ * no-accept read only what the listing row carries, no API call, and what they block never reaches the permission,
+ * timeline or comment lookups. The expensive checks (isTrusted / trustedLabelOk / verified) follow needsHold's
+ * convention: a trusted author passes outright, label unseen; an untrusted one with trusted is judged by who
+ * applied it. A throw from any of the three blocks that PR (reason "lookup") instead of taking down the pass
+ * (fail-closed, as holdUntrusted). A verified set containing the headSha skips the PR; one at MAX_ACCEPT sends it
+ * to overLimit.
+ */
+export function selectCandidates(
+  prs: readonly ForgeOpenPr[],
+  deps: {
+    isTrusted: (a: Author) => boolean;
+    trustedLabelOk: (id: string) => boolean;
+    verified: (id: string) => string[];
+    labels: { noAccept: string; trusted: string };
+  },
+): PrAcceptSelection {
+  const selection: PrAcceptSelection = { candidates: [], skipped: [], overLimit: [] };
+  for (const pr of prs) {
+    if (pr.fromFork) {
+      selection.skipped.push({ id: pr.id, reason: "fork" });
+      continue;
+    }
+    if (pr.isDraft) {
+      selection.skipped.push({ id: pr.id, reason: "draft" });
+      continue;
+    }
+    if (pr.branch.startsWith("sandcastle/")) {
+      selection.skipped.push({ id: pr.id, reason: "sandcastleBranch" });
+      continue;
+    }
+    if (pr.labels.includes(deps.labels.noAccept)) {
+      selection.skipped.push({ id: pr.id, reason: "noAccept" });
+      continue;
+    }
+    try {
+      if (!deps.isTrusted(pr.author)) {
+        if (!pr.labels.includes(deps.labels.trusted)) {
+          selection.skipped.push({ id: pr.id, reason: "untrusted" });
+          continue;
+        }
+        if (!deps.trustedLabelOk(pr.id)) {
+          selection.skipped.push({ id: pr.id, reason: "untrustedLabel" });
+          continue;
+        }
+      }
+      const shas = deps.verified(pr.id);
+      if (shas.includes(pr.headSha)) {
+        selection.skipped.push({ id: pr.id, reason: "verified" });
+        continue;
+      }
+      if (shas.length >= MAX_ACCEPT) {
+        selection.overLimit.push({ id: pr.id, count: shas.length });
+        continue;
+      }
+      selection.candidates.push({ id: pr.id, branch: pr.branch, headSha: pr.headSha });
+    } catch {
+      selection.skipped.push({ id: pr.id, reason: "lookup" });
+    }
+  }
+  return selection;
+}
+
+/**
+ * 记一次已验（#657 在验收会话结束后调，本票只实现）：先发宿主机标记评论再写文件——评论是次数的依据，发不
+ * 出去（抛错往外传，由 #657 决定重试）就不写文件，免得这条只剩文件记得、文件丢了次数就少算；写文件失败只
+ * 警告，评论已发、次数不丢。SHA 已在文件里的不重复写。
+ * Records one acceptance (#657 calls it once the acceptance session ended; this ticket only implements it): the
+ * host marker comment goes up before the file is written — the comment is the count's authority, so a failed post
+ * (the error propagates for #657 to retry) skips the write, or this acceptance would be remembered only by the file
+ * and losing the file would undercount; a failed write only warns, the comment being already up and the count safe.
+ * A SHA already in the file isn't written twice.
+ */
+export function recordAccepted(
+  deps: {
+    root: string;
+    commentPr: (id: string, body: string) => void;
+    readState?: (root: string) => PrAcceptState;
+    writeState?: (root: string, s: PrAcceptState) => void;
+    warn?: (s: string) => void;
+  },
+  id: string,
+  sha: string,
+): void {
+  const readState = deps.readState ?? readPrAcceptState;
+  const writeState = deps.writeState ?? writePrAcceptState;
+  const warn = deps.warn ?? console.warn;
+  deps.commentPr(id, prAcceptMarker(sha));
+  const state = readState(deps.root);
+  const shas = state.prs[id]?.shas ?? [];
+  if (shas.includes(sha)) return;
+  try {
+    writeState(deps.root, { prs: { ...state.prs, [id]: { shas: [...shas, sha] } } });
+  } catch {
+    warn(t("  ⚠ 写 .sandcastle/logs/pr-accept.json 失败，这条已验记录只剩 PR 上的标记评论", "  ⚠ Couldn't write .sandcastle/logs/pr-accept.json; this accepted SHA now rests only on the PR's marker comment"));
+  }
+}
+
+/**
+ * 收集一轮 PR 验收的候选（schedule 在 plan 之前调，project.prAcceptance.enabled 为 true 时才有调用方）：
+ * listAllOpenPrs 缺省（GitLab / 自定义 forge）返回空并 log 一行；列表抛错（GitHub 实现到 200 条会抛）告警、
+ * 本轮返回空——宁可这轮不启动，也不看着一份可能被截断的列表挑。已验 SHA = 该 PR 宿主机标记评论里的 ∪ 状态
+ * 文件里的，按 PR 记忆化（一次筛选里 verified(id) 会被调两回）；评论只对过了便宜过滤的 PR 读。
+ * Gathers one pass's PR-acceptance candidates (called by schedule before plan; only when
+ * project.prAcceptance.enabled is true is there a caller): a missing listAllOpenPrs (GitLab / custom forges)
+ * returns empty with one log line; a throwing listing (the GitHub impl throws at 200 rows) warns and returns empty
+ * for the pass — rather not start than pick from a possibly truncated list. Accepted SHAs = that PR's host marker
+ * comments ∪ the state file, memoized per PR (one selection calls verified(id) twice); comments are read only for
+ * PRs past the cheap filters.
+ */
+export function gatherPrAcceptance(
+  deps: {
+    listAllOpenPrs?: () => ForgeOpenPr[];
+    isTrusted: (a: Author) => boolean;
+    trustedLabelOk: (id: string) => boolean;
+    hostComments: (id: string) => string[];
+    root: string;
+    labels: { noAccept: string; trusted: string };
+    log?: (s: string) => void;
+    warn?: (s: string) => void;
+  },
+): PrAcceptSelection {
+  const log = deps.log ?? console.log;
+  const warn = deps.warn ?? console.warn;
+  const empty: PrAcceptSelection = { candidates: [], skipped: [], overLimit: [] };
+  if (deps.listAllOpenPrs === undefined) {
+    log(t("  PR 验收：平台没有 open PR 列表（listAllOpenPrs），本轮跳过", "  PR acceptance: this host has no open-PR listing (listAllOpenPrs); skipped this pass"));
+    return empty;
+  }
+  let prs: ForgeOpenPr[];
+  try {
+    prs = deps.listAllOpenPrs();
+  } catch (e) {
+    warn(t("  ⚠ 列 open PR 失败，本轮不做 PR 验收：", "  ⚠ Listing open PRs failed; no PR acceptance this pass: ") + String(e).slice(0, 200));
+    return empty;
+  }
+  const state = readPrAcceptState(deps.root);
+  const memo = new Map<string, string[]>();
+  const verified = (id: string): string[] => {
+    const hit = memo.get(id);
+    if (hit !== undefined) return hit;
+    const union = [...new Set([...parsePrAcceptMarkers(deps.hostComments(id)), ...(state.prs[id]?.shas ?? [])])];
+    memo.set(id, union);
+    return union;
+  };
+  return selectCandidates(prs, { isTrusted: deps.isTrusted, trustedLabelOk: deps.trustedLabelOk, verified, labels: deps.labels });
+}
+
+/** 跳过原因的终端说法（中英成对，t() 按终端语言二选一）。 / The terminal wording per skip reason (Chinese/English pairs; t() picks by the terminal language). */
+const skipReasonText = (reason: PrAcceptSkipReason): string => {
+  switch (reason) {
+    case "fork":
+      return t("fork 开的 PR", "opened from a fork");
+    case "draft":
+      return t("草稿", "a draft");
+    case "sandcastleBranch":
+      return t("sandcastle/ 分支（自己的交付里已验过）", "a sandcastle/ branch (already accepted in our own delivery)");
+    case "noAccept":
+      return t("带 no-accept 标签", "labelled no-accept");
+    case "untrusted":
+      return t("作者不可信且没有 trusted 标签", "untrusted author without the trusted label");
+    case "untrustedLabel":
+      return t("trusted 标签不是有写权限的人打的", "the trusted label wasn't applied by someone with write access");
+    case "verified":
+      return t("head SHA 已验过", "the head SHA was already accepted");
+    case "lookup":
+      return t("作者权限 / 标签 / 已验记录查不到", "couldn't look up the author's permission / the label / the accepted record");
+  }
+};
+
+/**
+ * 筛选结果渲染成终端行：候选（PR 号、分支、head 前 7 位）、跳过原因、超限各一行；全空返回空（schedule 静默）。
+ * 跳过原因里的 no-accept / trusted 是概念名，实际标签名可配（labels.noAccept / labels.trusted）。
+ * Renders a selection into terminal lines: one each for candidates (PR number, branch, first 7 of the head SHA),
+ * skip reasons, and over-limit ones; an all-empty selection returns no lines (schedule stays quiet). The no-accept /
+ * trusted in the wordings are concept names; the actual labels are configurable (labels.noAccept / labels.trusted).
+ */
+export function formatPrAcceptance(r: PrAcceptSelection): string[] {
+  const lines: string[] = [];
+  for (const c of r.candidates) {
+    lines.push(t(`  PR 验收候选 #${c.id}：${c.branch}（head ${c.headSha.slice(0, 7)}）`, `  PR acceptance candidate #${c.id}: ${c.branch} (head ${c.headSha.slice(0, 7)})`));
+  }
+  for (const s of r.skipped) {
+    lines.push(t(`  PR 验收跳过 #${s.id}：${skipReasonText(s.reason)}`, `  PR acceptance skipped #${s.id}: ${skipReasonText(s.reason)}`));
+  }
+  for (const o of r.overLimit) {
+    lines.push(t(`  PR 验收超限 #${o.id}：已验 ${o.count} 次（上限 ${MAX_ACCEPT}）`, `  PR acceptance over limit #${o.id}: accepted ${o.count} times (cap ${MAX_ACCEPT})`));
+  }
+  return lines;
+}

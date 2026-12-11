@@ -25,6 +25,8 @@
 | 人工合并 | + `sandcastle:human-merge` | 人或 agent（prep 给涉及登录 / 会话 / 权限 / 跨站防护 / 支付 / 打款 / 账本的票打上；谁打都有效，含 agent 身份） | 只会让规则更严：照常跑门槛 / 评审 / 浏览器验收，全部通过后留 PR（`sandcastle:pr-open`）不自动合并，人审后合并 |
 | 已认领 | 无标签，issue 上留 `<!-- sandcastle:claim by=<认领者> at=<ISO 时间> -->` 评论（认领者 = 主机名 + 仓库绝对路径 sha256 前 8 位，不带 pid，`src/claim.ts`） | 控制进程，以宿主机身份（prep 前、实现 start 前、恢复 waiting-main 前、恢复 merging 前；只在设了范围时启用，ADR 0014，单人使用不发评论） | 发完重读评论，最早一条有效认领（可信作者发的、同一认领者后面没有 release、没过期——`runPolicy.timeouts.ticketS` 没配按 3 小时再加 30 分钟，无心跳）是自己的照常开工，是别人的跳过这张票、日志写「已被 X 认领」并补发一条 release；结束时（实现结束、prep 各出口，含拆票、stuck、限额 / 认证 break）发 `<!-- sandcastle:release by=<认领者> -->` 释放；agent 身份写的认领不算（ADR 0006）；持有方被 kill -9 后认领过期，别的控制进程认领即接手（#404）：评论写明接手了谁、那条认领何时发的，并附对方的 release 标记（过期认领从判定里消失，后来的认领者不重复报接手；失败只警告、不影响开工），接手的机器本地没有票分支时建沙箱前先从远端取回，续跑沿用交付标记和已有的 open PR（findPr 对账），不重开 PR |
 
+PR 验收（ADR 0017，`prAcceptance.enabled` 打开时每轮调度在 plan 之前跑）另有一个 PR 上的标记评论：验过的 PR 由宿主机身份留 `<!-- sandcastle:pr-accept@<sha> -->` 隐藏评论（`sha` 是当时验收的 head，`src/pr-accept.ts` 的 `recordAccepted` 在验收会话结束后发，#657）。已验次数以这些标记评论为准（只认宿主机身份写的，ADR 0010，别人伪造的不算），与 `.sandcastle/logs/pr-accept.json` 里的并集补上——文件丢了上限不失效，文件里多出的只会更严；同一 PR 验满 5 次（`MAX_ACCEPT`）标为超限、head 已验过的跳过。调度里的 `gatherPrAcceptance` 只挑候选并在终端列出（可信判定同 `needsHold` 口径），不写标记、不起会话。
+
 ## 设计决定：代拍板还是停下
 
 prep、implementer、reviewer 遇到票和指引都没写到的设计决定、或票里写了待决定项但没写明选了哪个时，按 `.sandcastle/DECISIONS.md` 分两类处理。票正文列了待决定的选项、正文和人的评论（不以 `<!-- sandcastle:decided -->` 开头的）里又没有人的决定时，按必须停下处理：`ready-for-agent` 标签只说明可以排期，不算决定；碰到「必须停下」（含修订 ADR）的，不管票带什么标签都交给人。reviewer 看到 decided 评论选的正是票正文的待决定项、或内容碰了「必须停下」时，写进「需要人判断」，票留 PR（#18）。

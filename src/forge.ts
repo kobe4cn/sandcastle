@@ -103,22 +103,6 @@ export type ForgePr = {
   comments: (ForgeComment & { at: string })[];
   /** 分支上最新提交的时间（ISO），没有提交时为空串 / Time of the branch's latest commit (ISO); empty when there are no commits */
   lastCommitAt: string;
-  /**
-   * 下面五个可选字段只有 `listAllOpenPrs`（PR 验收用，ADR 0017）填，`viewPr` 不查——要它们的调用方走
-   * `listAllOpenPrs`；老调用（字面量构造 ForgePr 的）不受影响。
-   * The five optional fields below are filled only by `listAllOpenPrs` (PR acceptance, ADR 0017); `viewPr` doesn't
-   * fetch them — callers needing them go through `listAllOpenPrs`; old call sites (building ForgePr literals) are unaffected.
-   */
-  /** 开 PR 的人；bot 是机器人账号（GitHub App 等）。 / Who opened the PR; bot marks a bot account (GitHub App etc.). */
-  author?: Author;
-  /** 头提交的 SHA / The head commit's SHA */
-  headSha?: string;
-  /** 是不是草稿 / Whether it's a draft */
-  isDraft?: boolean;
-  /** 标签名列表 / Label names */
-  labels?: string[];
-  /** 正文 / The body */
-  body?: string;
 };
 
 /**
