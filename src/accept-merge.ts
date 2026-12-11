@@ -38,23 +38,27 @@ export type TempMergeRun = (cmd: string, args: string[]) => { ok: boolean; stdou
 
 /**
  * 把 PR 的 head（remote 上 branch 的最新）合进 remote 上 base 的最新，在本机建临时分支
- * sandcastle/accept-<id>-<sha8> 指向合并提交，不推送。fetch 只取单个 ref，FETCH_HEAD 就是它的 head；
+ * sandcastle/accept-<id>-<sha8> 指向合并提交，不推送。fetch 后读它更新的远端跟踪 ref
+ * refs/remotes/<remote>/<ref>（照 syncTargetBranch 的口径），不读整个仓库共用的 FETCH_HEAD——宿主机上别的
+ * 工作流的并发 fetch 会覆盖它，读到别的分支的 sha 就会在错的 base 上合；读不到照旧 stale。
  * base 与 head 都以解析出的 sha 传给 merge-tree / commit-tree（不把 ref 名拼进命令字符串）。
  * Merges the PR's head (the latest of branch on remote) into the latest of base on remote, creating the local
- * temp branch sandcastle/accept-<id>-<sha8> at the merge commit, without pushing. Each fetch takes a single
- * ref, so FETCH_HEAD is its head; base and head reach merge-tree / commit-tree as resolved shas (ref names
+ * temp branch sandcastle/accept-<id>-<sha8> at the merge commit, without pushing. After each fetch it reads the
+ * remote-tracking ref the fetch updated, refs/remotes/<remote>/<ref> (as syncTargetBranch does), never the
+ * repository-wide FETCH_HEAD — a concurrent fetch from another workflow on the host overwrites it, and reading
+ * another branch's sha would merge onto the wrong base; an unreadable ref is still stale. Base and head reach merge-tree / commit-tree as resolved shas (ref names
  * never get spliced into a command string).
  */
 export function tempMerge(deps: { run: TempMergeRun }, input: TempMergeInput): TempMergeResult {
   const fetched = deps.run("git", ["fetch", input.remote, input.branch]);
   if (!fetched.ok) return { kind: "stale" };
-  const head = deps.run("git", ["rev-parse", "FETCH_HEAD"]);
+  const head = deps.run("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${input.remote}/${input.branch}^{commit}`]);
   // 核对远端 head：对不上说明 PR 又推了（或 fetch 解析不出来），不合。
   // Verify the remote head: a mismatch means the PR was pushed to again (or the fetch didn't resolve); no merge.
   if (!head.ok || head.stdout.trim() !== input.headSha) return { kind: "stale" };
   const fetchedBase = deps.run("git", ["fetch", input.remote, input.base]);
   if (!fetchedBase.ok) return { kind: "stale" };
-  const base = deps.run("git", ["rev-parse", "FETCH_HEAD"]);
+  const base = deps.run("git", ["rev-parse", "--verify", "--end-of-options", `refs/remotes/${input.remote}/${input.base}^{commit}`]);
   if (!base.ok) return { kind: "stale" };
   const baseSha = base.stdout.trim();
   // merge-tree 有冲突时退出码 1、冲突文件列在 stdout 第一行（树 id）之后；`; true` 让 run 拿到 stdout（照
