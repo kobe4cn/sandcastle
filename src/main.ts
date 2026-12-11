@@ -137,7 +137,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
-import { acceptPublishBody, nextAcceptCandidate, runAcceptOnce, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
+import { acceptPublishBody, nextAcceptCandidate, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type RunAcceptOutcome } from "./accept-session.ts";
 import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -4406,15 +4406,14 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       // environmental errors: without a gate there is no verdict to accept at all, while the audit is one check
       // beside the verdict. It must sit inside the try: outside it, a throwing exec would skip the finally and leave
       // the sandbox unclosed.
-      let audit: { exitCode: number; output: string } | undefined;
-      if (project.prAcceptance.audit) {
-        try {
-          const r = await sandbox.exec(project.prAcceptance.audit);
-          audit = { exitCode: r.exitCode, output: `${r.stdout}${r.stderr}` };
-        } catch (e) {
-          audit = { exitCode: -1, output: e instanceof Error ? e.message : String(e) };
-        }
-      }
+      // 限时（review #719）：runAudit 经 asStage 把它当一个阶段跑，上限 stageS、没配时兜底 AUDIT_FALLBACK_TIMEOUT_S，
+      // 超时也记 -1——registry 不通时不会一直占着 running 空位；没跑完的命令由下面 finally 关沙箱时停掉。
+      // Time-limited (review #719): runAudit runs it as one stage via asStage, capped at stageS or the
+      // AUDIT_FALLBACK_TIMEOUT_S fallback, and a timeout is -1 too — an unreachable registry can't hold a running
+      // slot forever; an unfinished command stops when the finally below closes the sandbox.
+      const audit = project.prAcceptance.audit
+        ? await runAudit((cmd) => sandbox.exec(cmd), project.prAcceptance.audit, `audit-${c.id}`, TIMEOUTS.stageS)
+        : undefined;
       // BRANCH / BASE 都传固定提交（PR 的 headSha / 合并提交的第一父）：worktree 里没有本地 PR 分支，origin/<base>
       // 可能已被别的 fetch 推进，传名字会和实际合并用的 base 对不上——prompts/accept.md 的 git log/diff 才对得上。
       // BRANCH / BASE both carry fixed commits (the PR's headSha / the merge commit's first parent): the worktree has

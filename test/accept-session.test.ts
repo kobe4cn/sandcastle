@@ -3,7 +3,7 @@
 // The injected content and report path for the PR-acceptance session (#705): acceptContext assembles what the
 // control process read (PR body, related tickets, filtered comments) into one Markdown block; acceptReportPath
 // gives the on-disk path for the acceptance report. Comment filtering is the caller's job; what arrives is filtered.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTermLanguage } from "../src/term.ts";
 import { acceptContext, acceptReportPath } from "../src/accept-session.ts";
 
@@ -104,7 +104,7 @@ describe("acceptReportPath（#705）", () => {
 // report), then the report is written, the verdict recorded and the accepted marker posted last (a throwing
 // recordAccepted returns record-failed so main blocks that SHA); dropTempMerge sits in the finally, cleaning the
 // temp branch even when the session throws.
-import { acceptPublishBody, nextAcceptCandidate, runAcceptOnce, staleStreak, STALE_SKIP_AFTER, triedComboKey, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
+import { acceptPublishBody, AUDIT_FALLBACK_TIMEOUT_S, nextAcceptCandidate, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
 
@@ -466,6 +466,23 @@ describe("runAcceptOnce（#708）", () => {
     expect(verdict).toContain("high Arbitrary code execution in left-pad");
   });
 
+  it("audit 执行出错或超时（#719）：runSession 带回 exitCode -1 时 verdict 不变，humanMerge 含 audit", async () => {
+    const { deps, calls } = fake(clean, {
+      runSession: async () => {
+        calls.push("session");
+        return {
+          stdout: "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>",
+          audit: { exitCode: -1, output: "阶段 audit-801 超过 600 秒" },
+        };
+      },
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:merge:");
+    expect(verdict.endsWith(':hm=["audit"]')).toBe(true);
+    expect(verdict).toContain("### audit\n\n未通过（退出码 -1）：");
+  });
+
   it("diff 改了 .npmrc（#736）：报告带「依赖变化」节、认证键值遮掉，humanMerge 含该文件", async () => {
     const { deps, calls } = fake(clean, {
       readDiff: () =>
@@ -573,5 +590,40 @@ describe("acceptPublishBody（#722）", () => {
     expect(truncated).toContain("truncated");
     expect(truncated).not.toContain("已截断");
     expect(acceptPublishBody("r", "p.md").endsWith("Local report: p.md")).toBe(true);
+  });
+});
+
+describe("runAudit（#719）", () => {
+  it("exec 正常返回：退出码照原样，output 是 stdout + stderr", async () => {
+    const exec = async () => ({ stdout: "out\n", stderr: "err\n", exitCode: 1 });
+    await expect(runAudit(exec, "pnpm audit", "audit-1", 5)).resolves.toEqual({ exitCode: 1, output: "out\nerr\n" });
+  });
+
+  it("exec 永不 resolve：超时后返回 exitCode -1，output 是超时说明", async () => {
+    const exec = () => new Promise<never>(() => {});
+    const r = await runAudit(exec, "pnpm audit", "audit-1", 0.02);
+    expect(r.exitCode).toBe(-1);
+    expect(r.output).toContain("audit-1");
+  });
+
+  it("exec 抛错：返回 exitCode -1，output 是错误消息", async () => {
+    const exec = async (): Promise<never> => {
+      throw new Error("容器不见了");
+    };
+    await expect(runAudit(exec, "pnpm audit", "audit-1", 5)).resolves.toEqual({ exitCode: -1, output: "容器不见了" });
+  });
+
+  it("stageS 不配（undefined）时用兜底上限 AUDIT_FALLBACK_TIMEOUT_S，不会永远挂着", async () => {
+    vi.useFakeTimers();
+    try {
+      const exec = () => new Promise<never>(() => {});
+      const p = runAudit(exec, "pnpm audit", "audit-1", undefined);
+      await vi.advanceTimersByTimeAsync(AUDIT_FALLBACK_TIMEOUT_S * 1000);
+      const r = await p;
+      expect(r.exitCode).toBe(-1);
+      expect(r.output).toContain(String(AUDIT_FALLBACK_TIMEOUT_S));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

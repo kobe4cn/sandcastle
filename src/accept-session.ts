@@ -24,6 +24,44 @@ import type { Secret } from "./report-scan.ts";
 import type { PrAcceptCandidate, PrAcceptVerdict } from "./pr-accept.ts";
 import type { TempMergeInput, TempMergeResult } from "./accept-merge.ts";
 import { t } from "./term.ts";
+import { asStage } from "./sandbox/deadline.ts";
+
+/**
+ * audit 的兜底时长上限（秒，#719）：runPolicy.timeouts.stageS 没配时用它，保证 audit 永远有上限。取 600 秒：
+ * audit 通常只是一次 registry 请求、几秒到几十秒，大 lockfile 加慢网络也远在 10 分钟内；超过它基本是 registry 不通或
+ * PR 改了 .npmrc 把源指到不响应的地址，再等也等不出结果，而这段时间一直占着一个 running 空位。
+ * The audit's fallback time limit (seconds, #719): used when runPolicy.timeouts.stageS is unset, so the audit
+ * always has a limit. 600 seconds: an audit is usually one registry request taking seconds to tens of seconds, and
+ * even a big lockfile on a slow network finishes well within 10 minutes; past that the registry is almost certainly
+ * unreachable or the PR's .npmrc points at an address that never answers, waiting longer yields nothing, and the
+ * whole time it holds a running slot.
+ */
+export const AUDIT_FALLBACK_TIMEOUT_S = 600;
+
+/**
+ * 在验收沙箱里跑一次 audit 命令（#719），得到 `{ exitCode, output }`：exec 由调用方注入（接线传 sandbox.exec），
+ * 整次当成一个阶段经 asStage 限时，上限 stageS、没配时 AUDIT_FALLBACK_TIMEOUT_S。超时（RunTimeout）和 exec 本身
+ * 抛错都记成退出码 -1、output 为错误消息——未通过（fail-closed），由 withAudit 并进 humanMerge。超时后底下的命令
+ * 不会被取消，调用方关沙箱时随容器一起停掉。
+ * Run the audit command once in the acceptance sandbox (#719), yielding `{ exitCode, output }`: exec is injected by
+ * the caller (the wiring passes sandbox.exec), and the whole run is one stage time-limited via asStage, capped at
+ * stageS or AUDIT_FALLBACK_TIMEOUT_S when that's unset. A timeout (RunTimeout) and an exec that itself throws are
+ * both recorded as exit code -1 with the error message as output — a failure (fail-closed) that withAudit merges
+ * into humanMerge. A timed-out command isn't cancelled; it stops with the container when the caller closes the sandbox.
+ */
+export async function runAudit(
+  exec: (command: string) => Promise<{ stdout: string; stderr: string; exitCode: number }>,
+  command: string,
+  stage: string,
+  stageS: number | undefined,
+): Promise<{ exitCode: number; output: string }> {
+  try {
+    const r = await asStage(stage, stageS ?? AUDIT_FALLBACK_TIMEOUT_S, undefined, () => exec(command));
+    return { exitCode: r.exitCode, output: `${r.stdout}${r.stderr}` };
+  } catch (e) {
+    return { exitCode: -1, output: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 /** acceptContext 的输入：读到的原文（评论已按可信作者过滤）；读不到的地方由调用方标记。 / acceptContext's input: what was read (comments already filtered to trusted authors); the caller marks what couldn't be read. */
 export type AcceptContextInput = {
@@ -256,11 +294,11 @@ export type RunAcceptDeps = {
   flakyFiles: (gateOutput: string) => string[];
   /**
    * 在临时合并结果上起只读验收会话，返回会话 stdout 和可选的 audit 结果（#719）：配置了 `prAcceptance.audit`
-   * 时接线在会话前、同一个验收沙箱里先跑一次 audit 命令，`exitCode` 是退出码（执行本身出错记 -1）、`output` 是
+   * 时接线在会话前、同一个验收沙箱里先跑一次 audit 命令，`exitCode` 是退出码（执行本身出错或超时记 -1，见 runAudit）、`output` 是
    * stdout + stderr；没配时 `audit` 为 undefined。
    * Starts the read-only acceptance session on the temp merge; returns the session's stdout plus the optional audit
    * result (#719): when `prAcceptance.audit` is configured the wiring runs the audit command first, in the same
-   * acceptance sandbox before the session, with `exitCode` the exit code (-1 for an execution error) and `output`
+   * acceptance sandbox before the session, with `exitCode` the exit code (-1 for an execution error or a timeout, see runAudit) and `output`
    * the stdout + stderr; unset means `audit` is undefined.
    */
   runSession: (clean: { branch: string; sha: string }, acceptContext: string) => Promise<{ stdout: string; audit?: { exitCode: number; output: string } }>;
