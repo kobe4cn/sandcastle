@@ -83,6 +83,7 @@
 //        SANDCASTLE_ONLY=328,329 npx tsx <this repo>/src/main.ts   only these tickets (trial runs, reruns)
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
+import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -120,6 +121,7 @@ import { maybeSendDigest } from "./digest.ts";
 import { formatPrAcceptance, gatherPrAcceptance, recordAccepted, recordVerdict, type PrAcceptCandidate } from "./pr-accept.ts";
 import { gatherTodoInput } from "./todo.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
+import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
   applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, listCurrentDeliveries, newDeliveryId,
@@ -4278,7 +4280,9 @@ async function fullGateAt(
  * env 只在配了 agentApp / runPolicy.credentials 时才清，sandboxFor 里这些空串挡住 .env 和宿主机带进
  * podman run -e 的 token（#706 只管 agent 进程）。
  * 花费按 pr-<id> 统计，不占票号。runAgent 只在撞限额时自己记事件，其余异常在这里记失败事件（phase accept）
- * 再往上抛：失败时不写结论、不发已验标记。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
+ * 再往上抛：失败时不写结论、不发已验标记。#717 起会话前先读临时合并提交的 diff 做密钥扫描（下面 deps 里的
+ * readDiff / knownSecrets：已知凭据值加固定密钥格式，命中强制打回、报告只写文件和行，diff 读不出来也走失败
+ * 事件不出结论）。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
  * PR 合进 base 的代码、不带 token——容器级 env 和凭据 stdin 注入两层都清，重跑才过的文件只写进验收报告
  * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。
  * 开头先 worktree prune——崩溃后残留的 worktree 占着
@@ -4294,7 +4298,10 @@ async function fullGateAt(
  * tokens .env and the host would bring into podman run -e (#706 covers the agent process only). Spend is tracked
  * per pr-<id>, never per a ticket. runAgent records its own event
  * only on a limit hit; every other throw is recorded here as a failure event (phase accept) and rethrown — no
- * verdict and no accepted marker on failure. Since #658 a full gate runs on the temp merge before the session
+ * verdict and no accepted marker on failure. Since #717 the temp merge commit's diff is read before the session
+ * for a secret scan (readDiff / knownSecrets in the deps below: known credential values plus fixed secret formats;
+ * a hit forces a send-back with the report naming only files and lines, and an unreadable diff also takes the
+ * failure-event path with no verdict). Since #658 a full gate runs on the temp merge before the session
  * (runGate in the deps below: PR-merged code, tokenless at both layers — the container env and the stdin credential
  * injection; its rerun-passed files only go into the acceptance report, no tickets, per the #720 acceptance review;
  * rerun rules and verdict override per ADR 0017 / #658, see runAcceptOnce). The head prunes worktrees first — a worktree left over from a crash
@@ -4386,6 +4393,25 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       {
         tempMerge: (input) => tempMerge({ run: gitRun }, { remote: REMOTE, ...input }),
         dropTempMerge: (branch) => dropTempMerge({ run: gitRun }, branch),
+        // 密钥扫描读的 diff（#717）：临时合并提交相对第一父（base）的新增行。不用 sh / trySh——shell.ts 的
+        // execFileSync 没设 maxBuffer，默认 1 MiB，大 PR 的 diff 会一直失败；直接 execFileSync、64 MiB 上限，
+        // cwd 和 gitRun 一样都是主仓库（process.cwd()）。--no-ext-diff --no-textconv 防 PR 改 .gitattributes
+        // 换 diff 驱动藏内容，--no-color --no-renames 把输出形状固定成解析认的样子。失败 / 超上限自己会抛、
+        // 不 catch：落到 acceptOne 的失败事件，这次不出结论（fail-closed）。diff 内容只进扫描，不落任何输出。
+        // The diff the secret scan reads (#717): the temp merge commit's added lines against its first parent (the
+        // base). Not sh / trySh — shell.ts's execFileSync sets no maxBuffer, and the default 1 MiB cap would keep
+        // failing large PRs; execFileSync directly with a 64 MiB cap, its cwd the main repository (process.cwd()),
+        // same as gitRun. --no-ext-diff --no-textconv keep a PR from swapping the diff driver via .gitattributes to
+        // hide content, and --no-color --no-renames pin the output shape the parser expects. Failures / over-cap
+        // throw by themselves, uncought: they land in acceptOne's failure event with no verdict this round
+        // (fail-closed). The diff's content goes into the scan only, never into any output.
+        readDiff: (m) => execFileSync("git", ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0", `${m.sha}^1`, m.sha], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }),
+        // 已知凭据原值（照 report.ts 的口径：.env 有值的键、Claude 键、forge token 键、通知 webhook）：
+        // 密钥扫描的已知值一层。agentApp 现签的 token 离线拿不到，靠固定格式规则兜底（re-review.ts）。
+        // The known credential values (report.ts's convention: the valued .env keys, the Claude keys, the forge
+        // token key, the notify webhook): the known-value layer of the secret scan. agentApp's freshly minted
+        // tokens are unavailable offline; the fixed-format rules in re-review.ts are the backstop there.
+        knownSecrets: () => knownSecrets(sandcastleEnv(), credentialUniverse(project.forge.tokenEnv), notifyUrl),
         // 门槛对临时合并提交跑（#658，ADR 0017）：传 merge 提交的 sha（每次都新）、base 用 BASE_REF，runId 用
         // pr<id>——只用字母数字（project.isolation.env 组租户 / 库名，带 - 可能被项目拒，也不和 main 兜底撞）；
         // blankToken 清空 tokenEnv：门槛跑的是 PR 合进 base 的代码，和会话一样不带平台 token（#653）。跑完丢弃，

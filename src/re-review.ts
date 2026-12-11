@@ -4,6 +4,8 @@
 // and anything other than merge leaves the PR open. The rebase fallback does the same after an agent resolved conflicts (#71). Only pure functions here; starting the session and leaving the PR live in main.ts (it runs the main loop on load, so it can't be unit-tested).
 
 import type { Messages } from "./i18n.ts";
+import { scanText, type Secret } from "./report-scan.ts";
+import { redactSecrets } from "./redact.ts";
 import { fenced } from "./review-context.ts";
 
 /** agent 输出里 `<tag>…</tag>` 的内容（去掉首尾空白），没有时 undefined。 / The trimmed content of `<tag>…</tag>` in agent output, or undefined. */
@@ -132,4 +134,117 @@ export function withGate(v: AcceptVerdict, gate: { exitCode: number; output: str
   }
   const section = `### 门槛\n\n${body}`;
   return { verdict, report: v.report ? `${v.report}\n\n${section}` : section };
+}
+
+/** 一条 diff 新增行：文件（去掉 b/ 前缀）、新文件里的行号（从 1 起）和行内容（去掉开头的 +）。 / One added diff line: the file (b/ prefix stripped), its 1-based line in the new file and the text (leading + removed). */
+export type AddedLine = { file: string; line: number; text: string };
+
+/**
+ * 解析 `git diff -U0` 输出、取出所有新增行（#717，纯函数）：文件取自 `+++ b/<path>`——遇到 `+++ /dev/null`
+ * （文件被删，只有删除行）整个文件跳过；新文件行号从 `@@ -a,b +c,d @@` 头的 `c` 起、每收一条 `+` 行加一；
+ * 只收 `+` 开头又不是 `+++` 的行（`-U0` 没有上下文行，但解析对它也宽容）。`Binary files … differ` 的段没有
+ * `+++` 头，自然一段都跳过。`diff --git` 头重置当前文件，防止上一段的残留误挂到下一段。
+ * Parses `git diff -U0` output into every added line (#717, pure): the file comes from `+++ b/<path>` — a
+ * `+++ /dev/null` (a deleted file, removals only) skips the whole file; the new-file line number starts at the `c`
+ * of the `@@ -a,b +c,d @@` header, advancing by one per collected `+` line; only lines starting with `+` but not
+ * `+++` are collected (`-U0` has no context lines, which the parse tolerates anyway). A `Binary files … differ`
+ * section has no `+++` header and is skipped whole. The `diff --git` header resets the current file so leftovers
+ * from one section can't attach themselves to the next.
+ */
+export function addedLines(patch: string): AddedLine[] {
+  const out: AddedLine[] = [];
+  let file = "";
+  let line = 0;
+  for (const raw of patch.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      file = "";
+      continue;
+    }
+    if (raw.startsWith("+++ ")) {
+      const path = raw.slice(4);
+      // /dev/null 是删除文件：没有新增行，清空当前文件、整个文件跳过（连 --- 头都不看）。 / /dev/null is a
+      // deletion: no added lines; the current file is cleared and the whole file skipped (the --- header isn't looked at).
+      if (path === "/dev/null") {
+        file = "";
+        continue;
+      }
+      file = path.startsWith("b/") ? path.slice(2) : path;
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
+    if (hunk) {
+      line = Number(hunk[1]);
+      continue;
+    }
+    if (file === "" || !raw.startsWith("+")) continue;
+    out.push({ file, line, text: raw.slice(1) });
+    line++;
+  }
+  return out;
+}
+
+/** 一处 diff 密钥命中：位置和规则名进报告，value 只用来遮盖、绝不进任何输出。 / One diff secret hit: the position and rule name go into the report; the value only serves redaction and never reaches any output. */
+export type DiffSecretHit = { file: string; line: number; rule: string; value: string };
+
+/**
+ * 固定的常见密钥格式规则（#717）：规则名 → 正则。没有现成的发版前模式扫描规则，这组照父票 #660 的决定
+ * 列常见平台凭据格式；匹配只做格式判断、不验证有效性。`private-key` 只匹配 PEM 头一行，不读钥体。
+ * The fixed common secret-format rules (#717): rule name → regex. There is no pre-existing pre-release pattern-scan
+ * rule set, so this list follows parent #660's decision on common platform credential formats; a match judges the
+ * format only, never validity. `private-key` matches the PEM header line only, not the key body.
+ */
+const SECRET_PATTERNS: readonly (readonly [string, RegExp])[] = [
+  ["github-token", /gh[pousr]_[A-Za-z0-9]{36,}/g],
+  ["github-pat", /github_pat_[A-Za-z0-9_]{22,}/g],
+  ["gitlab-token", /glpat-[A-Za-z0-9_-]{20,}/g],
+  ["aws-access-key", /AKIA[0-9A-Z]{16}/g],
+  ["anthropic-key", /sk-ant-[A-Za-z0-9_-]{20,}/g],
+  ["slack-token", /xox[baprs]-[A-Za-z0-9-]{10,}/g],
+  ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
+];
+
+/**
+ * 对 diff 的新增行扫密钥（#717，纯函数）：每行先过 `scanText` 的已知凭据值扫描（规则名取键名），再逐条
+ * 固定格式规则匹配（同行多处命中各报一条）。命中按解析顺序返回（文件、行）。`value` 只用来事后遮盖
+ * （withSecretScan），不进报告、日志或异常消息。agentApp 现签的 token 不在已知值里，靠 `github-token`
+ * 格式规则兜底。
+ * Scans the diff's added lines for secrets (#717, pure): each line first goes through `scanText`'s known-credential
+ * values (the rule name being the key name), then through each fixed format rule (several matches on one line each
+ * report one hit). Hits return in parse order (file, line). The `value` serves only the later redaction
+ * (withSecretScan) and never reaches the report, logs or error messages. agentApp's freshly minted tokens aren't
+ * among the known values; the `github-token` format rule is the backstop there.
+ */
+export function scanDiffSecrets(patch: string, known: readonly Secret[]): DiffSecretHit[] {
+  const byKey = new Map(known.map((s) => [s.key, s.value]));
+  const hits: DiffSecretHit[] = [];
+  for (const { file, line, text } of addedLines(patch)) {
+    for (const hit of scanText(text, known)) hits.push({ file, line, rule: hit.key, value: byKey.get(hit.key) ?? "" });
+    for (const [rule, re] of SECRET_PATTERNS) {
+      for (const m of text.matchAll(re)) hits.push({ file, line, rule, value: m[0] });
+    }
+  }
+  return hits;
+}
+
+/**
+ * 把 diff 密钥扫描的结果并进验收结论（#717，ADR 0017：在会话结论之上加确定性的密钥扫描）：有命中时结论
+ * 强制 `revise`（会话给的 merge 或 human 都盖掉，只往严里改、与 withGate 同向，fail-closed），报告先过
+ * `redactSecrets` 遮掉 agent 报告里可能引用的命中值、再追加「密钥扫描」一节——每条命中只写 `文件:行` 和
+ * 规则名，绝不写命中内容。无命中时结论不变、报告不遮，同一节写「未发现」。文案照 withGate 只用中文
+ * （报告是落盘内容，不走 t() / Messages）。放受保护文件里：覆盖结论属判合并逻辑（ADR 0004）。
+ * Merges the diff secret scan's result into the acceptance verdict (#717, ADR 0017: a deterministic secret scan on
+ * top of the session's verdict): any hit forces `revise` (a session's merge or human is overridden — only ever
+ * stricter, same direction as withGate, fail-closed), and the report first passes `redactSecrets` so hit values the
+ * agent's report may quote are masked, then gains a "secret scan" section — each hit states only `file:line` and the
+ * rule name, never the matched content. No hits leave the verdict unchanged and the report unredacted, the same
+ * section saying "none found". Like withGate the wording is Chinese-only (the report is on-disk content and skips
+ * t() / Messages). Protected file, like withGate: overriding the verdict is a merge decision (ADR 0004).
+ */
+export function withSecretScan(v: AcceptVerdict, hits: readonly DiffSecretHit[]): AcceptVerdict {
+  const body = hits.length
+    ? `发现 ${hits.length} 处（只写文件和行，不回显命中内容）：\n${hits.map((h) => `- \`${h.file}:${h.line}\` ${h.rule}`).join("\n")}`
+    : "未发现";
+  const section = `### 密钥扫描\n\n${body}`;
+  const redacted = redactSecrets(v.report, hits.map((h) => h.value));
+  return { verdict: hits.length ? "revise" : v.verdict, report: redacted ? `${redacted}\n\n${section}` : section };
 }

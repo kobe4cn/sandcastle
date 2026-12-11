@@ -3,7 +3,7 @@
 // 复审会话提交了改动或取不到 HEAD 时按不通过（#72）。 / A re-review session that committed, or an unreadable HEAD, fails (#72).
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
-import { acceptVerdict, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, withGate } from "../src/re-review.ts";
+import { acceptVerdict, addedLines, fixDiffCmd, needsReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, scanDiffSecrets, withGate, withSecretScan } from "../src/re-review.ts";
 
 const zh = messages("zh");
 const en = messages("en");
@@ -196,5 +196,126 @@ describe("withGate（PR 验收门槛，#658）", () => {
   it("验收报告为空串时门槛节直接作为报告，不带空行开头", () => {
     const out = withGate({ verdict: "merge", report: "" }, { exitCode: 0, output: "x" });
     expect(out.report.startsWith("### 门槛")).toBe(true);
+  });
+});
+
+describe("diff 密钥扫描（#717）", () => {
+  // 假 token 一律拼出来（不写字面量），免得别的扫描器把测试文件当真泄露。
+  // Fake tokens are always assembled (never literals), so no other scanner mistakes the test file for a real leak.
+  const ghp = ["ghp_", "Ab1".repeat(13)].join("");
+  const pat = ["github_pat_", "a1".repeat(11)].join("");
+  const glpat = ["glpat-", "aB1-".repeat(6)].join("");
+  const aws = ["AKIA", "ABCDEFGHIJKLMNOP"].join("");
+  const ant = ["sk-ant-", "aB1_".repeat(7)].join("");
+  const xox = ["xoxb-", "aB1-".repeat(4)].join("");
+  const pem = "-----BEGIN RSA PRIVATE KEY-----";
+
+  it("addedLines：多文件多 hunk 时行号按 @@ 头的新文件行号推、只收 + 行", () => {
+    const patch = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "index 111..222 100644",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -5,1 +6,2 @@ export const x = 1;",
+      "+第一行",
+      "+第二行",
+      "-被删的行",
+      "diff --git a/src/b.ts b/src/b.ts",
+      "--- a/src/b.ts",
+      "+++ b/src/b.ts",
+      "@@ -10,0 +15 @@",
+      "+另一处",
+      "\\ No newline at end of file",
+    ].join("\n");
+    expect(addedLines(patch)).toEqual([
+      { file: "src/a.ts", line: 6, text: "第一行" },
+      { file: "src/a.ts", line: 7, text: "第二行" },
+      { file: "src/b.ts", line: 15, text: "另一处" },
+    ]);
+  });
+
+  it("addedLines：删除的文件（+++ /dev/null）和二进制文件（Binary files … differ）都跳过", () => {
+    const patch = [
+      "diff --git a/gone.ts b/gone.ts",
+      "index 111..000",
+      "--- a/gone.ts",
+      "+++ /dev/null",
+      "@@ -1,1 +0,0 @@",
+      "-整文件删除",
+      "diff --git a/logo.png b/logo.png",
+      "index 000..333",
+      "Binary files /dev/null and b/logo.png differ",
+      "diff --git a/src/c.ts b/src/c.ts",
+      "--- a/src/c.ts",
+      "+++ b/src/c.ts",
+      "@@ -0,0 +1 @@",
+      "+正常新增",
+    ].join("\n");
+    expect(addedLines(patch)).toEqual([{ file: "src/c.ts", line: 1, text: "正常新增" }]);
+  });
+
+  it("scanDiffSecrets：已知值命中时规则名就是键名，位置带文件和行", () => {
+    const known = [{ key: "GH_TOKEN", value: ["ghhost_", "Xy9".repeat(5)].join("") }];
+    const patch = [`+++ b/src/a.ts`, "@@ -0,0 +3 @@", `+export const t = "${known[0].value}";`].join("\n");
+    expect(scanDiffSecrets(patch, known)).toEqual([{ file: "src/a.ts", line: 3, rule: "GH_TOKEN", value: known[0].value }]);
+  });
+
+  it.each([
+    ["github-token", (): string => ghp],
+    ["github-pat", (): string => pat],
+    ["gitlab-token", (): string => glpat],
+    ["aws-access-key", (): string => aws],
+    ["anthropic-key", (): string => ant],
+    ["slack-token", (): string => xox],
+    ["private-key", (): string => pem],
+  ] as const)("scanDiffSecrets：固定格式 %s 命中一行里的值", (rule, make: () => string) => {
+    const value = make();
+    const patch = ["+++ b/src/leak.ts", "@@ -0,0 +9 @@", `+const s = "${value}";`].join("\n");
+    expect(scanDiffSecrets(patch, [])).toEqual([{ file: "src/leak.ts", line: 9, rule, value }]);
+  });
+
+  it("scanDiffSecrets：没有命中给空数组，普通代码行和空 diff 不误报", () => {
+    const patch = ["+++ b/src/a.ts", "@@ -0,0 +1 @@", "+const sum = (a: number, b: number) => a + b;"].join("\n");
+    expect(scanDiffSecrets(patch, [{ key: "GH_TOKEN", value: "short" }])).toEqual([]);
+    // 空串 diff（读出来就是空的）也没有命中。 / An empty diff (read as empty) has no hits either.
+    expect(addedLines("")).toEqual([]);
+    expect(scanDiffSecrets("", [])).toEqual([]);
+  });
+
+  it.each(["merge", "human"] as const)("withSecretScan：命中把 %s 改成 revise，报告列 文件:行 和规则名", (value) => {
+    const hits = scanDiffSecrets(["+++ b/src/leak.ts", "@@ -0,0 +9 @@", `+const s = "${ghp}";`].join("\n"), []);
+    const out = withSecretScan({ verdict: value, report: "验收意见" }, hits);
+    expect(out.verdict).toBe("revise");
+    expect(out.report).toContain("验收意见");
+    expect(out.report).toContain("### 密钥扫描");
+    expect(out.report).toContain("`src/leak.ts:9` github-token");
+  });
+
+  it("withSecretScan：报告里不出现命中值——agent 报告原样引用了命中值也被遮掉", () => {
+    const known = [{ key: "GH_TOKEN", value: ["ghhost_", "Xy9".repeat(5)].join("") }];
+    const patch = [`+++ b/src/a.ts`, "@@ -0,0 +3 @@", `+a = "${ghp}"; b = "${known[0].value}"`].join("\n");
+    const hits = scanDiffSecrets(patch, known);
+    // 两类命中（格式规则和已知值）都在报告里被原样引用过。
+    // Both hit kinds (a format rule and a known value) were quoted verbatim in the report.
+    const out = withSecretScan({ verdict: "merge", report: `agent 说看到了 ${ghp} 和 ${known[0].value}，建议打回` }, hits);
+    expect(out.verdict).toBe("revise");
+    expect(out.report).not.toContain(ghp);
+    expect(out.report).not.toContain(known[0].value);
+    expect(out.report).toContain("agent 说看到了");
+    expect(out.report).toContain("### 密钥扫描");
+  });
+
+  it("withSecretScan：无命中时结论不变、不遮报告，同一节写「未发现」", () => {
+    const out = withSecretScan({ verdict: "human", report: "验收意见" }, []);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toContain("验收意见");
+    expect(out.report).toContain("### 密钥扫描\n\n未发现");
+    // 无命中时报告原样保留，不凭空加 ***。 / With no hits the report stays as-is; no stray *** appears.
+    expect(out.report).not.toContain("***");
+  });
+
+  it("withSecretScan：验收报告为空串时密钥扫描节直接作为报告", () => {
+    const out = withSecretScan({ verdict: "merge", report: "" }, scanDiffSecrets(["+++ b/a.ts", "@@ -0,0 +1 @@", `+x = "${aws}"`].join("\n"), []));
+    expect(out.report.startsWith("### 密钥扫描")).toBe(true);
   });
 });

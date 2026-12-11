@@ -1,9 +1,9 @@
 // PR 验收会话（ADR 0017、#705）的注入内容拼装与报告路径：控制进程以宿主机身份读好 PR 正文、关联的票和评论，
 // 这里的纯函数把读到的拼成一段 Markdown，经 {{ACCEPT_CONTEXT}} 注入 prompts/accept.md——会话没有平台 token，
 // 自己不读。评论到这之前已由调用方按可信作者过滤（ADR 0006）；读不到的小节写「读取失败」而不是省略——省略
-// 会让验收以为「没有」并照常给结论。#708 起这里还有一次验收的编排（runAcceptOnce）：临时合并、门槛（#658）、
-// 起会话、写报告、记结论的顺序抽成可注入的流程，main.ts 只做接线（沙箱和 forge 的细节不进这，测试用假依赖盖住各分支）。
-// 结论的解析与门槛并进（acceptVerdict / withGate）在 src/re-review.ts：判合并的逻辑要待在受保护文件里。
+// 会让验收以为「没有」并照常给结论。#708 起这里还有一次验收的编排（runAcceptOnce）：临时合并、密钥扫描（#717，
+// 读不出 diff 直接抛、不出结论）、门槛（#658）、起会话、写报告、记结论的顺序抽成可注入的流程，main.ts 只做接线（沙箱和 forge 的细节不进这，测试用假依赖盖住各分支）。
+// 结论的解析、门槛并进与密钥扫描（acceptVerdict / withGate / withSecretScan）在 src/re-review.ts：判合并的逻辑要待在受保护文件里。
 // 注入的是给 agent 看的提示词内容（不发到平台），小节文案和 prompts/ 一样只用中文；终端日志就地中英成对（t()）。
 // The injected content and report path for the PR-acceptance session (ADR 0017, #705): the control process, as the
 // host identity, reads the PR body, the related tickets and the comments; these pure functions assemble what was read
@@ -11,14 +11,15 @@
 // and reads nothing itself. Comments arrive already filtered to trusted authors by the caller (ADR 0006); unreadable
 // sections say "read failed" rather than being omitted — an omission would make the acceptance look like "there is
 // none" and hand down a verdict anyway. Since #708 the flow of one acceptance also lives here (runAcceptOnce): the
-// order of the temp merge, the gate (#658), the session, the report and the verdict is an injectable flow, with main.ts only wiring
-// it (sandbox and forge details stay out; tests cover the branches with fake deps). Verdict parsing and merging in the
-// gate (acceptVerdict / withGate) live in src/re-review.ts: merge decisions must stay in protected files. What this injects is prompt
+// order of the temp merge, the secret scan (#717, an unreadable diff throws with no verdict), the gate (#658), the session, the report and the verdict is an injectable flow, with main.ts only wiring
+// it (sandbox and forge details stay out; tests cover the branches with fake deps). Verdict parsing, the gate merge and the
+// secret scan (acceptVerdict / withGate / withSecretScan) live in src/re-review.ts: merge decisions must stay in protected files. What this injects is prompt
 // content for the agent (never posted), so the section wording is Chinese-only, like prompts/; terminal logs are
 // inline Chinese/English pairs (t()).
 
 import { fenced, quoted } from "./review-context.ts";
-import { acceptVerdict, withGate } from "./re-review.ts";
+import { acceptVerdict, scanDiffSecrets, withGate, withSecretScan } from "./re-review.ts";
+import type { Secret } from "./report-scan.ts";
 import type { PrAcceptCandidate, PrAcceptVerdict } from "./pr-accept.ts";
 import type { TempMergeInput, TempMergeResult } from "./accept-merge.ts";
 import { t } from "./term.ts";
@@ -185,6 +186,22 @@ export type RunAcceptDeps = {
   /** 删临时分支。 / Drops the temp branch. */
   dropTempMerge: (branch: string) => void;
   /**
+   * 读临时合并提交相对第一父（base）的 `-U0` diff，供密钥扫描（#717）。读失败直接抛：不跑门槛、不出结论
+   * （fail-closed）——读不出来的 diff 当成空 diff 放行等于没扫，这次交给 acceptOne 记失败事件。
+   * Reads the temp merge commit's `-U0` diff against its first parent (the base) for the secret scan (#717). A read
+   * failure throws straight out: no gate, no verdict (fail-closed) — passing an unreadable diff off as an empty one
+   * would mean no scan at all; this round goes to acceptOne's failure event instead.
+   */
+  readDiff: (clean: { branch: string; sha: string }) => string;
+  /**
+   * 已知凭据原值（.env 有值的键、Claude 键、通知 webhook，照 report.ts 的口径）：密钥扫描的已知值一层，
+   * 固定格式一层在 scanDiffSecrets 里。值只进扫描，不进任何输出。
+   * The known credential values (the valued .env keys, the Claude keys, the notify webhook, report.ts's convention):
+   * the known-value layer of the secret scan; the fixed-format layer lives inside scanDiffSecrets. The values go
+   * into the scan only, never into any output.
+   */
+  knownSecrets: () => Secret[];
+  /**
    * 对临时合并结果跑完整门槛（#658），跑完丢弃：「只重跑失败用例一次」复用现有门槛约定——项目门槛脚本按
    * rerunMax 单独重跑失败文件一次，重跑通过打印 GATE_FLAKY、仍失败退出非 0，sandpipe 不另写重跑逻辑（ADR 0017）。
    * 跑的是 PR 合进 base 的代码，和会话一样不带平台 token（接线传 blankToken——容器 env 和配了
@@ -226,10 +243,13 @@ export type RunAcceptDeps = {
 /**
  * 跑一次 PR 验收（#708 的流程，main 只接线）：先 tempMerge——stale 只打一行日志什么都不记（PR 又推了或
  * fetch 失败，新 SHA 下一轮自然成为候选）；conflict 打一行日志（列冲突文件）、记一条 conflict 结论，不起
- * 会话也不发已验标记（ADR 0017：冲突不占 MAX_ACCEPT 额度）；clean 先对临时合并结果跑完整门槛（#658）：退出 0
+ * 会话也不发已验标记（ADR 0017：冲突不占 MAX_ACCEPT 额度）；clean 先读临时合并提交相对第一父的 diff 算
+ * 密钥扫描的命中（#717：已知凭据值加固定密钥格式，命中只写文件和行），读不出来直接抛、不出结论（fail-closed，
+ * 绝不当空 diff 放行），再对临时合并结果跑完整门槛（#658）：退出 0
  * 且输出带 GATE_FLAKY 就先取重跑才过的文件（验收来源不开偶发失败票，#720 验收意见 2），重跑后仍失败（非 0）
  * 把结论盖成 revise；会话照起——门槛失败时作者一次拿到门槛摘要和验收意见，会话 stdout 用 acceptVerdict
- * 解析后经 withGate 并进门槛结果（报告追加「门槛」节），先写报告、再记结论、最后发已验标记——
+ * 解析后经 withGate 并进门槛结果、再经 withSecretScan 叠加密钥扫描（命中强制 revise，报告追加「门槛」和
+ * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本），先写报告、再记结论、最后发已验标记——
  * recordAccepted 抛错时警告并返回 "record-failed"，让 main 把这个
  * SHA 记进本次运行的失败集合（标记评论是次数的依据，发不出去就不能当验过）。stale / conflict 的结果带
  * baseSha 回去：main 经 triedComboKey 组 `id@headSha@baseSha` 挡板键，同一组合本次运行不再重跑、base 或
@@ -239,12 +259,17 @@ export type RunAcceptDeps = {
  * Runs one PR acceptance (#708's flow; main only wires it): tempMerge first — stale only logs one line and records
  * nothing (the PR was pushed to or the fetch failed; the new SHA naturally becomes a candidate next pass); a
  * conflict logs one line (listing the files), records a conflict verdict, starts no session and posts no accepted
- * marker (ADR 0017: a conflict charges none of the MAX_ACCEPT cap); a clean merge runs the full gate on the temp
- * merge first (#658): exit 0 with GATE_FLAKY in the output extracts the rerun-passed files before the session (the
+ * marker (ADR 0017: a conflict charges none of the MAX_ACCEPT cap); a clean merge first reads the temp merge
+ * commit's diff against its first parent and computes the secret scan's hits (#717: known credential values plus
+ * fixed secret formats, hits reported as file and line only) — an unreadable diff throws straight out with no
+ * verdict (fail-closed, never passed off as an empty one) — then runs the full gate on the temp merge (#658):
+ * exit 0 with GATE_FLAKY in the output extracts the rerun-passed files before the session (the
  * acceptance source opens no flaky tickets, #720 acceptance review item 2), and a rerun
  * that still fails (non-zero) overrides the verdict to revise. The session starts regardless — on a send-back the
  * author gets the gate summary and the acceptance notes at once — and its stdout, parsed by acceptVerdict, goes
- * through withGate to merge in the gate's result (a gate section appended to the report); then the report is
+ * through withGate to merge in the gate's result, then through withSecretScan to layer the secret scan on top (a
+ * hit forces revise; the report gains a "gate" and a "secret scan" section, and both the written report and the
+ * recorded verdict use the version with hit values redacted); then the report is
  * written, the verdict recorded and the accepted marker posted
  * last — a throwing recordAccepted warns and returns "record-failed" for main to add the SHA to this run's failed
  * set (the marker comment is the count's authority; unposted means not accepted). The stale / conflict outcomes
@@ -268,16 +293,22 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     return { kind: "conflict", baseSha: merged.baseSha };
   }
   try {
-    // 门槛在会话前：先跑完门槛、取完重跑才过的文件，会话随后抛错也不丢这次出现（#658）。
-    // The gate precedes the session: once the gate has run and the rerun-passed files are extracted, a session
-    // that throws next doesn't lose the sighting (#658).
+    // 密钥扫描的 diff 先读、命中先算好（#717）：读不出来直接抛——不跑门槛、不出结论（fail-closed），finally
+    // 照样删临时分支。门槛在会话前：先跑完门槛、取完重跑才过的文件，会话随后抛错也不丢这次出现（#658）。
+    // The secret scan's diff is read and its hits computed first (#717): an unreadable diff throws straight out —
+    // no gate, no verdict (fail-closed) — with the finally still dropping the temp branch. The gate precedes the
+    // session: once the gate has run and the rerun-passed files are extracted, a session that throws next doesn't
+    // lose the sighting (#658).
+    const hits = scanDiffSecrets(deps.readDiff(merged), deps.knownSecrets());
     const gate = await deps.runGate(merged);
     const flaky = gate.exitCode === 0 && gate.stdout.includes("GATE_FLAKY") ? deps.flakyFiles(gate.stdout) : undefined;
     const stdout = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
-    // 门槛失败时会话也照起了（打回时作者一次拿到门槛摘要和验收意见），这里只把结论盖掉、报告加上门槛节。
+    // 门槛失败时会话也照起了（打回时作者一次拿到门槛摘要和验收意见），这里只把结论盖掉、报告加上门槛节；
+    // 密钥扫描叠在门槛之后，两者都只往严里改（#717）。
     // The session started even on a failed gate (on a send-back the author gets the gate summary and the acceptance
-    // notes at once); this only overrides the verdict and appends the gate section to the report.
-    const final = withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky });
+    // notes at once); this only overrides the verdict and appends the gate section to the report, with the secret
+    // scan layered on top — both only ever stricter (#717).
+    const final = withSecretScan(withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }), hits);
     const path = acceptReportPath(c.id, c.headSha);
     deps.writeReport(path, final.report);
     deps.recordVerdict(c.id, c.headSha, final.verdict, final.report);
