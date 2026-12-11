@@ -30,6 +30,7 @@ import {
   prAcceptMarker,
   readPrAcceptState,
   recordAccepted,
+  recordVerdict,
   selectCandidates,
   writePrAcceptState,
 } from "../src/pr-accept.ts";
@@ -162,6 +163,33 @@ describe("状态文件：parse / read / write / 状态快照 / The state file: p
     expect(parsePrAcceptState({ prs: [1, 2] })).toEqual({ prs: {} });
   });
 
+  it("parsePrAcceptState：results 宽松读——verdict 不在四个值里、sha / at 非字符串、report 非字符串的条目只丢自己，results 非数组当没有（验收标准 2）", () => {
+    expect(
+      parsePrAcceptState({
+        prs: {
+          "801": {
+            shas: ["s1"],
+            results: [
+              { sha: "s1", verdict: "merge", at: "t1", report: "好", extra: 1 },
+              { sha: "s2", verdict: "weird", at: "t2" },
+              { sha: "s3", verdict: "revise" },
+              { sha: 4, verdict: "human", at: "t4" },
+              { sha: "s5", verdict: "human", at: "t5", report: 5 },
+            ],
+          },
+          "802": { shas: ["x"], results: "bad" },
+          "803": { shas: ["y"], results: [] },
+        },
+      }),
+    ).toEqual({
+      prs: {
+        "801": { shas: ["s1"], results: [{ sha: "s1", verdict: "merge", at: "t1", report: "好" }] },
+        "802": { shas: ["x"] },
+        "803": { shas: ["y"] },
+      },
+    });
+  });
+
   it("parsePrAcceptState：单条坏的只丢那一条，其余保留", () => {
     const raw = { prs: { "801": { shas: ["a"] }, "802": { shas: "a" }, "803": { shas: ["a", 1] }, "804": "x", "805": { shas: [] } } };
     expect(parsePrAcceptState(raw)).toEqual({ prs: { "801": { shas: ["a"] }, "805": { shas: [] } } });
@@ -219,6 +247,58 @@ describe("recordAccepted：先发评论再写文件 / recordAccepted: comment fi
       { root: root(), commentPr: () => {}, writeState: () => { throw new Error("disk full"); }, warn: (s) => warns.push(s) },
       "801",
       "s1",
+    );
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain("pr-accept.json");
+  });
+
+  it("写回时保留已有 results（不把它丢掉）（验收标准 2）", () => {
+    const r = root();
+    const results = [{ sha: "s1", verdict: "merge" as const, at: "2026-12-10T09:00:00.000Z", report: "门槛全过" }];
+    writePrAcceptState(r, { prs: { "801": { shas: ["s1"], results }, "802": { shas: ["x"] } } });
+    recordAccepted({ root: r, commentPr: () => {} }, "801", "s2");
+    expect(readPrAcceptState(r)).toEqual({ prs: { "801": { shas: ["s1", "s2"], results }, "802": { shas: ["x"] } } });
+  });
+});
+
+describe("recordVerdict：只写文件、不发评论 / recordVerdict: file only, no comment", () => {
+  it("把结论追加进 results，不动 shas、别的 PR 不动（验收标准 2）", () => {
+    const r = root();
+    writePrAcceptState(r, { prs: { "801": { shas: ["s1"], results: [{ sha: "s1", verdict: "merge", at: "2026-12-10T09:00:00.000Z" }] }, "802": { shas: ["x"] } } });
+    recordVerdict({ root: r, now: () => "2026-12-11T09:00:00.000Z" }, "801", "s2", "conflict", "2 个文件冲突");
+    expect(readPrAcceptState(r)).toEqual({
+      prs: {
+        "801": {
+          shas: ["s1"],
+          results: [
+            { sha: "s1", verdict: "merge", at: "2026-12-10T09:00:00.000Z" },
+            { sha: "s2", verdict: "conflict", at: "2026-12-11T09:00:00.000Z", report: "2 个文件冲突" },
+          ],
+        },
+        "802": { shas: ["x"] },
+      },
+    });
+  });
+
+  it("冲突不进 shas（不占次数额度），没记录过的 PR 也能记（验收标准 2）", () => {
+    const r = root();
+    recordVerdict({ root: r, now: () => "2026-12-11T10:00:00.000Z" }, "803", "t1", "conflict");
+    expect(readPrAcceptState(r)).toEqual({ prs: { "803": { shas: [], results: [{ sha: "t1", verdict: "conflict", at: "2026-12-11T10:00:00.000Z" }] } } });
+  });
+
+  it("不带 report 时结果里没有 report 键", () => {
+    const r = root();
+    recordVerdict({ root: r, now: () => "2026-12-11T11:00:00.000Z" }, "801", "s1", "revise");
+    expect(readPrAcceptState(r)).toEqual({ prs: { "801": { shas: [], results: [{ sha: "s1", verdict: "revise", at: "2026-12-11T11:00:00.000Z" }] } } });
+  });
+
+  it("写文件失败只警告不抛（结论没记下，但不挂调用方）", () => {
+    const warns: string[] = [];
+    recordVerdict(
+      { root: root(), writeState: () => { throw new Error("disk full"); }, warn: (s) => warns.push(s), now: () => "2026-12-11T12:00:00.000Z" },
+      "801",
+      "s1",
+      "human",
     );
     expect(warns).toHaveLength(1);
     expect(warns[0]).toContain("pr-accept.json");

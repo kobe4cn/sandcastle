@@ -17,7 +17,7 @@
 import type { ResolvedRunPolicy } from "./policy.ts";
 
 /** 能拿到凭据的阶段：models.ts 的 PHASES 加 gate（门槛不是 agent 阶段）。 / Phases that can hold credentials: PHASES from models.ts plus gate (the gate run isn't an agent phase). */
-export const CREDENTIAL_PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "gate"] as const;
+export const CREDENTIAL_PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept", "gate"] as const;
 
 /** 一个凭据阶段。 / One credential phase. */
 export type CredentialPhase = (typeof CREDENTIAL_PHASES)[number];
@@ -66,4 +66,22 @@ export function phaseCredentials(policy: ResolvedRunPolicy, allKeys: string[]): 
     // written phases alone is enough (every byPhase list is a subset of full).
     containerKeys: full.filter((key) => CREDENTIAL_PHASES.every((phase) => byPhase[phase].includes(key))),
   };
+}
+
+/**
+ * accept 阶段的凭据清单（PR 验收 4b，#706；ADR 0017：验收会话不拿任何平台 token）：键来自全集（没配
+ * runPolicy.credentials）或 byPhase.accept（配了清单），无论如何再去掉 forge 的 token 键，值按 fresh 现读
+ * 组装——没有值的键是 ""（agentFor 只 env -u、不注入，与 allowedCredentials 的口径一致）。token 键被去掉后
+ * agentFor 对它 env -u，agentApp 现签的安装 token 在 runAgent 里也不会签（accept 恒 undefined）。这是收紧
+ * 不是放宽：清单里列了 token 键也换不回来，任何读不到 / 出错的情况都偏向「不给 token」。
+ * The accept phase's credential list (PR acceptance 4b, #706; ADR 0017: an acceptance session gets no platform token):
+ * the keys come from the full set (without runPolicy.credentials) or byPhase.accept (with the list), and the forge's
+ * token key is removed either way, the values assembled from a fresh read — a key without a value maps to "" (agentFor
+ * only env -u's it, never injects, matching allowedCredentials). With the token key gone agentFor env -u's it, and the
+ * installation token agentApp would mint isn't minted in runAgent (always undefined for accept). This tightens, never
+ * relaxes: listing the token key in the list doesn't bring it back, and anything unreadable or failing leans towards
+ * "no token".
+ */
+export function acceptCredentials(keys: readonly string[], fresh: Readonly<Record<string, string>>, tokenEnv: string | undefined): Record<string, string> {
+  return Object.fromEntries(keys.filter((k) => k !== tokenEnv).map((k) => [k, fresh[k] ?? ""]));
 }
