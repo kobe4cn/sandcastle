@@ -5,6 +5,8 @@
 // ADR 0010 / #189）和 .sandcastle/logs/pr-accept.json（宽松读，ADR 0013；发评论失败、写文件成功时只在文件里的
 // 也算，只会更严），次数按两者并集的大小。本票只挑候选、在终端列出（schedule 在 plan 之前调），不起验收会话；
 // recordAccepted 发标记评论并写文件，留给 #657 在验收会话结束后调——现在调等于把没验过的 SHA 记成已验。
+// 每次验收的结论另记在每条记录的可选 results 里（recordVerdict，#707，只写文件不发评论）：纯记录、不参与
+// 次数，冲突不进 shas（不占 MAX_ACCEPT 额度，base 动了还能再验）。
 // Candidate selection and the accepted record for PR acceptance (#656, ADR 0017): once enabled
 // (project.prAcceptance.enabled) each scheduling pass picks the PRs to accept out of all open ones — opened by a
 // trusted author (ADR 0006) on this repo's own branches, not a draft, not labelled no-accept; forks and sandcastle/
@@ -15,7 +17,9 @@
 // failed to post but the write succeeded — still count, only ever stricter), the count being the union's size. This
 // ticket only selects candidates and lists them in the terminal (schedule calls it before plan); recordAccepted
 // posts the marker and writes the file and is left for #657 to call once the acceptance session ended — calling it
-// now would record unaccepted SHAs as accepted.
+// now would record unaccepted SHAs as accepted. Each acceptance's verdict is additionally kept in the record's
+// optional results (recordVerdict, #707, file only, no comment): a pure record that never feeds the count, and a
+// conflict stays out of shas (charging none of the MAX_ACCEPT cap, so a moved base allows another pass).
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -32,15 +36,52 @@ export const MAX_ACCEPT = 5;
 /** 标记评论的前缀；完整正文 `<!-- sandcastle:pr-accept@<sha> -->`，标记在评论第一行（解析按这个约定，照 resume-state 的 reviewed@）。 / The marker comment's prefix; the full body is `<!-- sandcastle:pr-accept@<sha> -->` with the marker on the first line (parsed by that convention, as resume-state's reviewed@). */
 export const PR_ACCEPT_MARK_PREFIX = "<!-- sandcastle:pr-accept@";
 
-/** 已验记录：每个 PR 验过的 head SHA。 / The accepted record: each PR's accepted head SHAs. */
-export type PrAcceptState = { prs: { [id: string]: { shas: string[] } } };
+/**
+ * 一次验收的结论（#707）：merge 验收通过、可直接合并；revise 打回重做；human 留给人；conflict 与最新
+ * base 冲突（不占次数额度——base 动了还能再验，ADR 0017）。
+ * One acceptance's verdict (#707): merge passed and mergeable; revise sent back for rework; human left for a
+ * person; conflict against the up-to-date base (charges no acceptance from the cap — the base moving allows
+ * another pass, ADR 0017).
+ */
+export type PrAcceptVerdict = "merge" | "revise" | "human" | "conflict";
+
+/** 一条验收结论记录：绑定的 head SHA、结论、时间（ISO）和可选的报告（#707；只是记录，不参与次数）。 / One recorded verdict: the head SHA it binds to, the verdict, the time (ISO) and an optional report (#707; a record only, never part of the count). */
+export type PrAcceptResult = { sha: string; verdict: PrAcceptVerdict; at: string; report?: string };
+
+/** 已验记录：每个 PR 验过的 head SHA，以及每次验收的结论记录（可选）。 / The accepted record: each PR's accepted head SHAs, plus each acceptance's recorded verdict (optional). */
+export type PrAcceptState = { prs: { [id: string]: { shas: string[]; results?: PrAcceptResult[] } } };
+
+/** 结论值域的判断（宽松读用，替代数组 includes + 类型断言）。 / Tells the verdict's value domain (for the lenient read, instead of array includes plus a cast). */
+const isVerdict = (v: unknown): v is PrAcceptVerdict => v === "merge" || v === "revise" || v === "human" || v === "conflict";
+
+/**
+ * 宽松读一条 PR 的可选 results（ADR 0013）：非数组当没有；verdict 不在四个值里、sha / at 非字符串、
+ * report 存在但非字符串的条目只丢那一条；条目里的未知字段忽略（读回的对象只带已知字段）。
+ * Leniently reads one PR's optional results (ADR 0013): a non-array counts as none; an entry whose verdict is
+ * outside the four values, whose sha / at isn't a string, or whose report is present but not a string drops
+ * only itself; unknown fields inside an entry are ignored (the read-back object carries known fields only).
+ */
+const parseResults = (raw: unknown): PrAcceptResult[] => {
+  if (!Array.isArray(raw)) return [];
+  const out: PrAcceptResult[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const { sha, verdict, at, report } = item as Record<string, unknown>;
+    if (typeof sha !== "string" || typeof at !== "string" || !isVerdict(verdict)) continue;
+    if (report !== undefined && typeof report !== "string") continue;
+    out.push(report === undefined ? { sha, verdict, at } : { sha, verdict, at, report });
+  }
+  return out;
+};
 
 /**
  * 读回落盘状态：形状不对（非对象、prs 非对象）整体当空；单条坏的（shas 不是字符串数组）只丢那一条，不挡
- * 整份；未知字段忽略（ADR 0013：旧版本写的、新版本多写的字段互不挡）。照 parseDigestState 的回落写法。
+ * 整份；每条里可选的 results 同样宽松（见 parseResults）；未知字段忽略（ADR 0013：旧版本写的、新版本多写的
+ * 字段互不挡）。照 parseDigestState 的回落写法。
  * Reads the persisted state back: a wrong shape (not an object, or prs not an object) falls back to empty
- * wholesale; one bad entry (shas not a string array) drops only itself; unknown fields are ignored (ADR 0013:
- * fields written by old and newer versions never block each other). Follows parseDigestState's fallback style.
+ * wholesale; one bad entry (shas not a string array) drops only itself; an entry's optional results are read
+ * just as leniently (see parseResults); unknown fields are ignored (ADR 0013: fields written by old and newer
+ * versions never block each other). Follows parseDigestState's fallback style.
  */
 export function parsePrAcceptState(raw: unknown): PrAcceptState {
   if (typeof raw !== "object" || raw === null) return { prs: {} };
@@ -51,7 +92,8 @@ export function parsePrAcceptState(raw: unknown): PrAcceptState {
     if (typeof entry !== "object" || entry === null) continue;
     const shas = (entry as Record<string, unknown>).shas;
     if (!Array.isArray(shas) || !shas.every((s) => typeof s === "string")) continue;
-    out[id] = { shas };
+    const results = parseResults((entry as Record<string, unknown>).results);
+    out[id] = results.length > 0 ? { shas, results } : { shas };
   }
   return { prs: out };
 }
@@ -219,12 +261,51 @@ export function recordAccepted(
   const warn = deps.warn ?? console.warn;
   deps.commentPr(id, prAcceptMarker(sha));
   const state = readState(deps.root);
-  const shas = state.prs[id]?.shas ?? [];
+  const entry = state.prs[id];
+  const shas = entry?.shas ?? [];
   if (shas.includes(sha)) return;
   try {
-    writeState(deps.root, { prs: { ...state.prs, [id]: { shas: [...shas, sha] } } });
+    // 写回只追加 sha，已有 results 原样带上（recordVerdict 写的，不是这里的职责）。
+    // The write-back only appends the sha; existing results ride along untouched (written by recordVerdict, not this one's job).
+    writeState(deps.root, { prs: { ...state.prs, [id]: entry?.results !== undefined ? { shas: [...shas, sha], results: entry.results } : { shas: [...shas, sha] } } });
   } catch {
     warn(t("  ⚠ 写 .sandcastle/logs/pr-accept.json 失败，这条已验记录只剩 PR 上的标记评论", "  ⚠ Couldn't write .sandcastle/logs/pr-accept.json; this accepted SHA now rests only on the PR's marker comment"));
+  }
+}
+
+/**
+ * 记一次验收结论（#657 在验收会话结束后调，本票只实现）：只写 .sandcastle/logs/pr-accept.json 的 results、
+ * 不发评论——结论不是次数的依据（次数以标记评论和 shas 为准），所以冲突只进 results、不进 shas，不占
+ * MAX_ACCEPT 额度，base 动了还能再验。写失败只警告不抛：结论丢了可惜，但不该挂掉调用方的收尾。
+ * Records one acceptance verdict (#657 calls it once the acceptance session ended; this ticket only implements
+ * it): writes only .sandcastle/logs/pr-accept.json's results, no comment — a verdict isn't the count's
+ * authority (that's the marker comments and shas), so a conflict goes into results alone, never into shas,
+ * charging none of the MAX_ACCEPT cap and allowing another pass once the base moves. A failed write only
+ * warns instead of throwing: a lost verdict is a pity, but it must not take down the caller's wrap-up.
+ */
+export function recordVerdict(
+  deps: {
+    root: string;
+    readState?: (root: string) => PrAcceptState;
+    writeState?: (root: string, s: PrAcceptState) => void;
+    warn?: (s: string) => void;
+    now?: () => string;
+  },
+  id: string,
+  sha: string,
+  verdict: PrAcceptVerdict,
+  report?: string,
+): void {
+  const readState = deps.readState ?? readPrAcceptState;
+  const writeState = deps.writeState ?? writePrAcceptState;
+  const warn = deps.warn ?? console.warn;
+  const state = readState(deps.root);
+  const entry = state.prs[id];
+  const result: PrAcceptResult = { sha, verdict, at: deps.now?.() ?? new Date().toISOString(), ...(report !== undefined ? { report } : {}) };
+  try {
+    writeState(deps.root, { prs: { ...state.prs, [id]: { shas: entry?.shas ?? [], results: [...(entry?.results ?? []), result] } } });
+  } catch {
+    warn(t("  ⚠ 写 .sandcastle/logs/pr-accept.json 失败，这条验收结论没记下", "  ⚠ Couldn't write .sandcastle/logs/pr-accept.json; this verdict wasn't recorded"));
   }
 }
 

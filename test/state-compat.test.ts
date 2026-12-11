@@ -27,6 +27,7 @@ import { readEvents, summarize } from "../src/ops.ts";
 import { readPrAcceptState } from "../src/pr-accept.ts";
 
 const SNAPSHOT = fileURLToPath(new URL("./state-snapshots/v0.3", import.meta.url));
+const V13_SNAPSHOT = fileURLToPath(new URL("./state-snapshots/v1.3", import.meta.url));
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -141,5 +142,28 @@ describe("v1.3 状态快照：pr-accept.json 读得回 / v1.3 state snapshot: pr
   it("readPrAcceptState：已验 SHA 读得回，未知字段不挡、单条坏的丢掉（ADR 0013，验收标准 2）", () => {
     const root = seeded("v1.3");
     expect(readPrAcceptState(root)).toEqual({ prs: { "801": { shas: ["aaa111", "bbb222"] } } });
+  });
+
+  it("readPrAcceptState：带 results 的版本读得回，坏条目只丢自己、未知字段忽略（ADR 0013，验收标准 3）", () => {
+    // 当前版本目录已是 v1.3，带 results 的快照用新文件名另存，用例里摆到 pr-accept.json 的位置再读（照旧格式 run.lock 的做法）。
+    // The current version directory is already v1.3, so the results-carrying snapshot sits under a new file name; the case moves it into pr-accept.json's place before reading (as the old-format run.lock case does).
+    const root = seeded("v1.3");
+    writeFileSync(join(root, ".sandcastle", "logs", "pr-accept.json"), readFileSync(join(V13_SNAPSHOT, "logs", "pr-accept-results.json"), "utf8"));
+    expect(readPrAcceptState(root)).toEqual({
+      prs: {
+        "801": {
+          shas: ["aaa111"],
+          results: [
+            { sha: "aaa111", verdict: "merge", at: "2026-12-01T09:00:00.000Z" },
+            { sha: "bbb222", verdict: "conflict", at: "2026-12-02T09:30:00.000Z", report: "2 个文件冲突" },
+          ],
+        },
+        // verdict 不在四个值里、缺 at、report 非字符串：各丢各的，剩 0 条就没有 results 键。
+        // A verdict outside the four values, a missing at, a non-string report: each drops itself; none left means no results key.
+        "802": { shas: ["x"] },
+        "803": { shas: ["s3"] },
+        "804": { shas: ["s4"], results: [{ sha: "s4", verdict: "human", at: "2026-12-04T09:00:00.000Z" }] },
+      },
+    });
   });
 });
