@@ -88,7 +88,7 @@
 
 拆票：从报告里画出纵向切片，每片 ≤3 条验收标准、改 ≤4 个已有文件、新增约 ≤800 行（含测试）。原票的每条验收标准恰好落进一张子票。按依赖排序。
 
-发布前用 `grep -n` 核对指引里两三处行号。正文先写进临时文件再提交。子票按 blocker 在前的顺序建，正文有 `## Parent` #<n>、`## What to build`、`## Acceptance criteria`、`## Blocked by`、`## Implementation guide`；`## Blocked by` 的每个 blocker 单独写一行列表项 `- #n`，列表项外的票号（说明段落、续行、括号里）不算。找出 `## Blocked by` 里写了父票的 open 票，改指到对应子票（只是提到的话留评论）。
+发布前用 `grep -n` 核对指引里两三处行号。正文先写进临时文件再提交。子票按 blocker 在前的顺序建，正文有 `## Parent`、`## What to build`、`## Acceptance criteria`、`## Blocked by`、`## Implementation guide`；`## Parent` 填正在拆的这张票的号 `#<n>`，不是这张票自己 `## Parent` 里的票号（被拆的票本身是子票时最容易照抄错）；`## Blocked by` 的每个 blocker 单独写一行列表项 `- #n`，列表项外的票号（说明段落、续行、括号里）不算。找出 `## Blocked by` 里写了父票的 open 票，改指到对应子票（只是提到的话留评论）。
 
 # 票的大小与实现指引
 
