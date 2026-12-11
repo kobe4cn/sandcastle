@@ -4404,14 +4404,14 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // execFileSync 没设 maxBuffer，默认 1 MiB，大 PR 的 diff 会一直失败；直接 execFileSync、64 MiB 上限，
         // cwd 和 gitRun 一样都是主仓库（process.cwd()）。--no-ext-diff --no-textconv 防 PR 改 .gitattributes
         // 换 diff 驱动藏内容，--no-color --no-renames 把输出形状固定成解析认的样子。失败 / 超上限自己会抛、
-        // 不 catch：落到 acceptOne 的失败事件，这次不出结论（fail-closed）。diff 内容只进扫描，不落任何输出。
+        // 不 catch：落到 acceptOne 的失败事件，这次不出结论（fail-closed）。diff 内容进密钥扫描与依赖变化检查；只有依赖清单的增删行（遮盖后）进报告（#718），其余不落任何输出。
         // The diff the secret scan reads (#717): the temp merge commit's added lines against its first parent (the
         // base). Not sh / trySh — shell.ts's execFileSync sets no maxBuffer, and the default 1 MiB cap would keep
         // failing large PRs; execFileSync directly with a 64 MiB cap, its cwd the main repository (process.cwd()),
         // same as gitRun. --no-ext-diff --no-textconv keep a PR from swapping the diff driver via .gitattributes to
         // hide content, and --no-color --no-renames pin the output shape the parser expects. Failures / over-cap
         // throw by themselves, uncaught: they land in acceptOne's failure event with no verdict this round
-        // (fail-closed). The diff's content goes into the scan only, never into any output.
+        // (fail-closed). The diff's content feeds the secret scan and the dependency check; only a dependency manifest's added / removed lines (redacted) reach the report (#718), nothing else reaches any output.
         readDiff: (m) => execFileSync("git", ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0", `${m.sha}^1`, m.sha], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }),
         // 已知凭据原值（照 report.ts 的口径：.env 有值的键、Claude 键、forge token 键、通知 webhook）：
         // 密钥扫描的已知值一层。agentApp 现签的 token 离线拿不到，靠固定格式规则兜底（re-review.ts）。
@@ -4447,7 +4447,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
           mkdirSync(dirname(full), { recursive: true });
           writeFileSync(full, text);
         },
-        recordVerdict: (id, sha, verdict, report) => recordVerdict({ root: process.cwd() }, id, sha, verdict, report),
+        recordVerdict: (id, sha, verdict, report, humanMerge) => recordVerdict({ root: process.cwd() }, id, sha, verdict, report, humanMerge),
         recordAccepted: (id, sha) => recordAccepted({ root: process.cwd(), commentPr: (pid, body) => forge.commentPr(pid, body) }, id, sha),
         // 把结论发到 PR（#722，ADR 0017「打回」条：会话结束后由控制进程发，会话不拿 token）：revise 先
         // ensureLabel + addLabel 打 `sandcastle:accept-failed`，review 照 postDecided 的取法——配了 agentApp 且

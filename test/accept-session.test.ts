@@ -255,7 +255,10 @@ describe("runAcceptOnce（#708）", () => {
         return { prBody: "PR 正文", issues: [], comments: [] };
       },
       writeReport: (path, text) => calls.push(`report:${path}:${text}`),
-      recordVerdict: (id, sha, verdict, report) => calls.push(`verdict:${id}:${sha}:${verdict}:${report ?? ""}`),
+      // humanMerge（#718）只在传了时追加 `:hm=<JSON>`，conflict 不传就没有这个尾巴。
+      // humanMerge (#718) appends `:hm=<JSON>` only when passed; a conflict passes none, so has no such tail.
+      recordVerdict: (id, sha, verdict, report, humanMerge) =>
+        calls.push(`verdict:${id}:${sha}:${verdict}:${report ?? ""}${humanMerge === undefined ? "" : `:hm=${JSON.stringify(humanMerge)}`}`),
       recordAccepted: (id, sha) => calls.push(`accepted:${id}:${sha}`),
       // publish 进 calls（#722）：下面按顺序断言它在 recordAccepted 之后。
       // publish goes into calls (#722): the order assertions below place it after recordAccepted.
@@ -310,7 +313,7 @@ describe("runAcceptOnce（#708）", () => {
       "gather",
       "session",
       `report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}`,
-      `verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}`,
+      `verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}:hm=[]`,
       "accepted:801:sha-a",
       `publish:801:merge:报告正文\n\n${gateSection}\n\n${noSecrets}:.sandcastle/logs/pr-accept/801-sha-a.md`,
       expect.stringMatching(/^log:/) as unknown as string,
@@ -328,7 +331,7 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake(clean, { recordAccepted: () => { throw new Error("comment failed"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "record-failed" });
     expect(calls).toContain(`report:.sandcastle/logs/pr-accept/801-sha-a.md:报告正文\n\n${gateSection}\n\n${noSecrets}`);
-    expect(calls).toContain(`verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}`);
+    expect(calls).toContain(`verdict:801:sha-a:merge:报告正文\n\n${gateSection}\n\n${noSecrets}:hm=[]`);
     expect(calls.some((c) => c.startsWith("warn:"))).toBe(true);
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
     // record-failed 不调 publish：结论都没当成验过，没有可发布的。 / record-failed skips publish: the round
@@ -348,7 +351,7 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake(clean, { runGate: async () => ({ stdout: "测试 x 失败", exitCode: 1 }) });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
     expect(calls.filter((c) => c.startsWith("verdict:"))).toEqual([
-      `verdict:801:sha-a:revise:报告正文\n\n### 门槛\n\n失败（重跑后仍失败，打回）：\n\n\`\`\`markdown\n测试 x 失败\n\`\`\`\n\n${noSecrets}`,
+      `verdict:801:sha-a:revise:报告正文\n\n### 门槛\n\n失败（重跑后仍失败，打回）：\n\n\`\`\`markdown\n测试 x 失败\n\`\`\`\n\n${noSecrets}:hm=[]`,
     ]);
     expect(calls).toContain("session");
     expect(calls).toContain("accepted:801:sha-a");
@@ -401,6 +404,49 @@ describe("runAcceptOnce（#708）", () => {
     expect(verdict).toContain("整体没问题");
     // 写出的报告和记下的结论里都没有命中值。 / Neither the written report nor the recorded verdict carries the hit value.
     expect(calls.join("\n")).not.toContain(ghp);
+  });
+
+  it("diff 改了 package.json 和 lockfile（#718）：报告带「依赖变化」节、recordVerdict 收到排好序的 humanMerge，结论仍是 merge", async () => {
+    const { deps, calls } = fake(clean, {
+      readDiff: () =>
+        [
+          "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml",
+          "--- a/pnpm-lock.yaml",
+          "+++ b/pnpm-lock.yaml",
+          "@@ -1 +1 @@",
+          "-a",
+          "+b",
+          "diff --git a/package.json b/package.json",
+          "--- a/package.json",
+          "+++ b/package.json",
+          "@@ -3 +3 @@",
+          '-    "left-pad": "1.0.0"',
+          '+    "left-pad": "1.3.0"',
+        ].join("\n"),
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:merge:");
+    expect(verdict).toContain("### 依赖变化");
+    expect(verdict).toContain('+    "left-pad": "1.3.0"');
+    expect(verdict.endsWith(':hm=["package.json","pnpm-lock.yaml"]')).toBe(true);
+    expect(calls.find((c) => c.startsWith("report:"))).toContain("### 依赖变化");
+  });
+
+  it("密钥命中打回时也写 humanMerge（#718），清单 - 行里的已知凭据值被遮", async () => {
+    const ghp = ["ghp_", "Ab1".repeat(13)].join("");
+    const known = ["kv-", "x".repeat(20)].join("");
+    const { deps, calls } = fake(clean, {
+      knownSecrets: () => [{ key: "NPM_TOKEN", value: known }],
+      readDiff: () =>
+        ["diff --git a/package.json b/package.json", "--- a/package.json", "+++ b/package.json", "@@ -1 +1 @@", `-"t": "${known}"`, `+"t": "${ghp}"`].join("\n"),
+    });
+    await runAcceptOnce(deps, cand("801", "sha-a"));
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:revise:");
+    expect(verdict.endsWith(':hm=["package.json"]')).toBe(true);
+    expect(calls.join("\n")).not.toContain(ghp);
+    expect(calls.join("\n")).not.toContain(known);
   });
 
   it("readDiff 抛错（#717）：错误照抛、仍会 dropTempMerge、不跑门槛也不起会话（fail-closed，不当空 diff 放行）", async () => {
