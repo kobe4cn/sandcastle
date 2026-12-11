@@ -808,6 +808,23 @@ export function limitResetAt(message: string, timeZone?: string, now = Date.now(
 const limitText = (run: AgentRun, p: Profile) =>
   run.completionSignal === undefined && p.limitPattern.test(run.stdout.slice(-2000)) ? run.stdout.slice(-2000) : undefined;
 
+/** claude-code 认不出模型时的报错标记（#734）。 / The marker claude-code reports when it can't recognize the model (#734). */
+const UNRECOGNIZED_MODEL = /unrecognized_model/;
+
+/**
+ * 可疑限额（#734）：第三方端点档案的会话以 unrecognized_model 失败。上游真撞每周 / 月用量上限时，claude-code 会在
+ * 回退路径里把带 [1m] 后缀的模型名原样发出、拿到「模型不存在」（1211），再报成 unrecognized_model——真正的限额报错
+ * （1310）被吞掉，limitPattern 匹配不上。这类失败照限额路径走（认不出重置时间，跳 1 小时）。只认配了
+ * ANTHROPIC_BASE_URL 的档案；Anthropic 自己报这个就是模型名配错，照旧按普通失败抛出。
+ * A suspected limit (#734): a third-party-endpoint profile's session fails with unrecognized_model. When the upstream
+ * has really hit its weekly/monthly usage cap, claude-code sends the [1m]-suffixed model name as is on a fallback path,
+ * gets "model not found" (1211) back and reports unrecognized_model — swallowing the real limit error (1310) so
+ * limitPattern can't match. Such a failure goes down the limit path (no readable reset time, skip 1 hour). Only
+ * profiles with ANTHROPIC_BASE_URL count; from Anthropic itself this error just means a misconfigured model name and
+ * is still thrown as an ordinary failure.
+ */
+export const suspectedLimit = (text: string, p: Profile): boolean => p.thirdParty && UNRECOGNIZED_MODEL.test(text);
+
 /**
  * 把会话日志整读、过 redactKnown 后写回（#237，S05b）：日志由 sandcastle 库写、拿不到写入时机，只能在 run 返回后补一道。
  * 文件名不带时间戳、同名会话追加到同一文件，整读整写幂等。文件不存在跳过；改写失败只警告、不打断会话结果。
@@ -830,12 +847,17 @@ function redactSessionLog(logFilePath: string | undefined): void {
  * 会话撞上认证失效（AGENT_AUTH_PATTERN，不管是抛出来的还是作为最后输出、不带完成信号返回的）改抛 AgentAuthError：
  * 不换档案、不记限额、不调 onLimited，由调用方（untilAuthRecovered）等凭据更换后重跑（#62 之三）。输出那条路收窄过（#142 打回后定的）：
  * 只查整段 trim 后不超过 500 字的输出，且只认以报错开头的行——见 AGENT_AUTH_LINE 和 AUTH_OUTPUT_MAX_CHARS。
+ * 第三方端点（配了 ANTHROPIC_BASE_URL）的会话以 unrecognized_model 失败时当「可疑限额」（#734）：照限额路径记 limits.json、
+ * 换下一个档案；认不出重置时间，跳 1 小时，message 与终端日志都带检查 ANTHROPIC_DEFAULT_*_MODEL 的提示——见 suspectedLimit。
  * Run one session with this phase's first profile that isn't waiting on a limit. On a limit, record the reset time (skip 1 hour if unreadable) and try the next;
  * throw AllProfilesLimited when all are waiting. Other errors are rethrown. On a limit, onLimited is called first (with the run when the limit text came back as output, without when it was thrown; a third argument carries the redacted, sliced error fragment, the recovery time and the parsed reset moment, #636 — never called for a skip by limits.json records).
  * The limits table is reread from limits.json before every profile pick (#634), so records cleared by the CLI apply at once.
  * A session hitting an authentication failure (AGENT_AUTH_PATTERN, whether thrown or returned as the final output without the completion signal) throws AgentAuthError instead:
  * no profile switch, no limit record, no onLimited; the caller (untilAuthRecovered) waits for new credentials and reruns (#62 part 3). The output path is narrowed (decided after #142's review):
  * only output whose trimmed whole is at most 500 characters is checked, and only lines starting with an error count — see AGENT_AUTH_LINE and AUTH_OUTPUT_MAX_CHARS.
+ * A session of a third-party-endpoint profile (ANTHROPIC_BASE_URL set) failing with unrecognized_model counts as a "suspected limit" (#734):
+ * it goes down the limit path — a limits.json record and the next profile; no reset time to read, so it skips 1 hour, and both the message and the
+ * terminal log carry the hint to check ANTHROPIC_DEFAULT_*_MODEL — see suspectedLimit.
  */
 export async function runWithProfile<T extends AgentRun>(
   phase: Phase,
@@ -874,6 +896,9 @@ export async function runWithProfile<T extends AgentRun>(
     const profile = config.profiles.get(name)!;
     let message: string | undefined;
     let limitedRun: T | undefined;
+    // 可疑限额（#734）：unrecognized_model 那条路认不出重置时间，与 limitPattern 命中区分开。
+    // A suspected limit (#734): the unrecognized_model path has no readable reset time; kept apart from a limitPattern hit.
+    let suspected = false;
     tried = true;
     try {
       const run = await fn(profile);
@@ -885,6 +910,12 @@ export async function runWithProfile<T extends AgentRun>(
       const auth = run.completionSignal === undefined && run.stdout.trim().length <= AUTH_OUTPUT_MAX_CHARS ? authStartLine(run.stdout) : undefined;
       if (auth !== undefined) throw new AgentAuthError(auth);
       message = limitText(run, profile);
+      // 输出那条路的可疑限额（#734）：limitPattern 没命中、没有完成信号、末尾 2000 字里是 unrecognized_model 时照限额走。
+      // The output path of a suspected limit (#734): limitPattern didn't match, no completion signal and unrecognized_model in the last 2000 characters — goes down the limit path.
+      if (message === undefined && run.completionSignal === undefined && suspectedLimit(run.stdout.slice(-2000), profile)) {
+        message = run.stdout.slice(-2000);
+        suspected = true;
+      }
       if (message === undefined) return { run, profile };
       limitedRun = run;
     } catch (e) {
@@ -897,9 +928,15 @@ export async function runWithProfile<T extends AgentRun>(
       // 认证那一行不带「Error: 」前缀，reason 打出来干净。 / The auth line drops the "Error: " prefix so the printed reason stays clean.
       const auth = authLine(errorText(e));
       if (auth !== undefined) throw new AgentAuthError(auth);
-      if (!profile.limitPattern.test(message)) throw e;
+      // limitPattern 或可疑限额（#734）任一命中才当限额，否则照抛。
+      // Only a limitPattern hit or a suspected limit (#734) counts as a limit; anything else is rethrown.
+      const matched = profile.limitPattern.test(message);
+      if (!matched && !suspectedLimit(message, profile)) throw e;
+      suspected = !matched;
     }
-    const resetAt = limitResetAt(message, profile.resetTimeZone);
+    // 可疑限额认不出重置时间（#734）：不去解析报错文本，强制按 UNKNOWN_RESET_SKIP_MS 跳过。
+    // A suspected limit has no reset time to read (#734): the error text isn't parsed and the skip is forced to UNKNOWN_RESET_SKIP_MS.
+    const resetAt = suspected ? null : limitResetAt(message, profile.resetTimeZone);
     const until = resetAt === null ? now + UNKNOWN_RESET_SKIP_MS : resetAt + RESET_SLACK_MS;
     // 片段先脱敏再截（#237）：免得截断劈开一个值；limitResetAt 拿到的仍是原文。onLimited 的 message 也传这段
     // 脱敏截断后的片段（#636）：调用方直接写进 events.jsonl，证据不走第二个口径。
@@ -907,11 +944,24 @@ export async function runWithProfile<T extends AgentRun>(
     // text. onLimited's message carries this same redacted, sliced fragment (#636): the caller writes it straight into
     // events.jsonl, so the evidence never goes through a second policy.
     const tail = redactKnown(message).slice(-200).trim();
-    onLimited?.(profile, limitedRun, { message: tail, until, resetAt });
+    // 可疑限额的提示（#734）：进 onLimited 的 message 和终端日志——持续出现多半是模型名不被端点认可。
+    // The suspected-limit hint (#734): into onLimited's message and the terminal log — if it persists, the endpoint most likely doesn't accept the model name.
+    const hint = suspected
+      ? t(
+          "疑似限额：第三方端点报 unrecognized_model；若持续出现，可能是模型名不被端点认可，检查 ANTHROPIC_DEFAULT_*_MODEL",
+          "suspected usage limit: the third-party endpoint reported unrecognized_model; if it persists, the model name may not be accepted by the endpoint — check ANTHROPIC_DEFAULT_*_MODEL",
+        )
+      : "";
+    onLimited?.(profile, limitedRun, { message: suspected ? `${tail}${t("；", "; ")}${hint}` : tail, until, resetAt });
     saveLimits(name, { until, at: Date.now() });
     const why = resetAt === null ? t(`认不出重置时间（${tail}），`, `couldn't read the reset time (${tail}); `) : "";
     const at = new Date(until).toLocaleString();
-    console.log(t(`  ⏸ ${what} 的档案 ${name} 撞上用量限额，${why}${at} 前跳过它`, `  ⏸ ${what}: profile ${name} hit its usage limit; ${why}skipping it until ${at}`));
+    console.log(
+      t(
+        `  ⏸ ${what} 的档案 ${name} 撞上用量限额${suspected ? `——${hint}` : ""}，${why}${at} 前跳过它`,
+        `  ⏸ ${what}: profile ${name} hit its usage limit${suspected ? ` — ${hint}` : ""}; ${why}skipping it until ${at}`,
+      ),
+    );
   }
 }
 
