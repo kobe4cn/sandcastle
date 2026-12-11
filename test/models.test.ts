@@ -1000,6 +1000,22 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(r.command).toContain(`IFS= read -r __s0; export CLAUDE_CODE_OAUTH_TOKEN="$__s0"; `);
     expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='accept' claude `);
   });
+
+  it("accept 会话不拿任何已知平台 token 键（#713、ADR 0017）：.env 里有 GITLAB_TOKEN 时命令行 -u GITLAB_TOKEN、值不进 stdin", () => {
+    // #706 那条的推广：.env 同时放 forge 键以外的平台 token（GitHub 项目里常见的 GITHUB_TOKEN / GITLAB_TOKEN）时，
+    // acceptCredentials 靠固定清单（PLATFORM_TOKEN_KEYS）把它也去掉，agentFor 的受管集合让残留值只落 env -u。
+    // A generalization of the #706 case: with another platform's token in .env besides the forge key (GITHUB_TOKEN /
+    // GITLAB_TOKEN are common in GitHub projects), acceptCredentials drops it too via the fixed list
+    // (PLATFORM_TOKEN_KEYS), and agentFor's managed set leaves the leftover value only on env -u.
+    project({ profiles: { opus: claude() }, phases: phasesAll(["opus"]) }, `CLAUDE_CODE_OAUTH_TOKEN=tok\nGH_TOKEN=stale-env-token\nGITLAB_TOKEN=gl-env-token\n`);
+    const p = m.inspectModels().used[0]!;
+    const allowed = acceptCredentials(m.credentialUniverse("GH_TOKEN"), m.sandcastleEnv(), "GH_TOKEN");
+    const r = m.agentFor(p, {}, "accept", undefined, undefined, allowed, ["SANDPIPE_NOTIFY_WEBHOOK"])
+      .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
+    expect(r.stdin).toBe("tok\nhi");
+    expect(r.command).not.toContain("gl-env-token");
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN -u GITLAB_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='accept' claude `);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -153,7 +153,7 @@ import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
-import { acceptCredentials, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
+import { acceptCredentials, gateCredentialKeys, phaseCredentials, PLATFORM_TOKEN_KEYS } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
@@ -897,17 +897,19 @@ const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], proje
  * freshly read from sandcastleEnv() each time; a key allowed but currently without a value maps to "", which agentFor only
  * env -u's rather than injects. Without a list this returns undefined, agentFor takes no 6th argument, and the command
  * line and stdin stay byte-for-byte as before (acceptance criterion 3). accept is the exception (#706, ADR 0017): it
- * gets a list even without one — the platform token key removed — since an acceptance session gets no platform token
+ * gets a list even without one — the known platform token keys removed — since an acceptance session gets no platform token
  * at all (see the comment inside).
  */
 function allowedCredentials(phase: Phase): Record<string, string> | undefined {
   // accept（#706、ADR 0017）是唯一没配清单也给清单的阶段：验收会话不拿任何平台 token——键取全集（没配）
-  // 或 byPhase.accept（配了），再经 acceptCredentials 无条件去掉 forge 的 token 键，agentFor 对它 env -u；
-  // 其余阶段维持「不配清单返回 undefined、agentFor 不收第 6 个参数」的旧路径，命令行逐字不变。
+  // 或 byPhase.accept（配了），再经 acceptCredentials 无条件去掉 forge 的 token 键和所有已知平台 token 键
+  // （PLATFORM_TOKEN_KEYS，#713），agentFor 对它们 env -u；其余阶段维持「不配清单返回 undefined、agentFor
+  // 不收第 6 个参数」的旧路径，命令行逐字不变。
   // accept (#706, ADR 0017) is the only phase that gets a list even without one configured: an acceptance session
   // gets no platform token — the keys are the full set (unconfigured) or byPhase.accept (configured), then
-  // acceptCredentials unconditionally drops the forge's token key, which agentFor env -u's; every other phase keeps
-  // the old path (no list → undefined, agentFor takes no 6th argument), leaving the command line byte-for-byte.
+  // acceptCredentials unconditionally drops the forge's token key and every known platform token key
+  // (PLATFORM_TOKEN_KEYS, #713), which agentFor env -u's; every other phase keeps the old path (no list → undefined,
+  // agentFor takes no 6th argument), leaving the command line byte-for-byte.
   if (phase === "accept") {
     const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
     const keys = project.runPolicy.credentials === undefined ? universe : phaseCredentials(project.runPolicy, universe).byPhase.accept;
@@ -4256,8 +4258,9 @@ async function fullGateAt(
  * 有单测），这里只接线——tempMerge 的 git 在宿主机仓库直接跑（trySh 适配成 {ok, stdout}，remote 照
  * syncTargetBranch 的口径、base 用 PR 自己的 base）；会话从临时分支建沙箱、不调 prepareSandbox（提示词禁止
  * 安装和跑测试）；上下文以宿主机身份读好拼装注入（ADR 0004：会话跑在受保护的运行版本里；ADR 0006：只注入
- * 可信作者的评论）。沙箱 env 把 forge 的 tokenEnv 清空：容器级 env 只在配了 agentApp / runPolicy.credentials
- * 时才清，sandboxFor 里这个空串挡住 .env 和宿主机带进 podman run -e 的 token（#706 只管 agent 进程）。
+ * 可信作者的评论）。沙箱 env 把已知平台 token 键清空（forge 的 tokenEnv 加 PLATFORM_TOKEN_KEYS，#713）：容器级
+ * env 只在配了 agentApp / runPolicy.credentials 时才清，sandboxFor 里这些空串挡住 .env 和宿主机带进
+ * podman run -e 的 token（#706 只管 agent 进程）。
  * 花费按 pr-<id> 统计，不占票号。runAgent 只在撞限额时自己记事件，其余异常在这里记失败事件（phase accept）
  * 再往上抛：失败时不写结论、不发已验标记。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
  * PR 合进 base 的代码、不带 token——容器级 env 和凭据 stdin 注入两层都清，重跑才过的文件只写进验收报告
@@ -4270,9 +4273,10 @@ async function fullGateAt(
  * being the PR's own); the session's sandbox rises from the temp branch without prepareSandbox (the prompt forbids
  * installing and running tests); the context is read as the host identity and injected (ADR 0004: the session runs
  * inside the protected running version; ADR 0006: only trusted authors' comments are injected). The sandbox env
- * blanks the forge's tokenEnv: container-level env is cleared only with agentApp / runPolicy.credentials configured,
- * and this empty string in sandboxFor blocks the tokens .env and the host would bring into podman run -e (#706
- * covers the agent process only). Spend is tracked per pr-<id>, never per a ticket. runAgent records its own event
+ * blanks every known platform token key (the forge's tokenEnv plus PLATFORM_TOKEN_KEYS, #713): container-level env
+ * is cleared only with agentApp / runPolicy.credentials configured, and these empty strings in sandboxFor block the
+ * tokens .env and the host would bring into podman run -e (#706 covers the agent process only). Spend is tracked
+ * per pr-<id>, never per a ticket. runAgent records its own event
  * only on a limit hit; every other throw is recorded here as a failure event (phase accept) and rethrown — no
  * verdict and no accepted marker on failure. Since #658 a full gate runs on the temp merge before the session
  * (runGate in the deps below: PR-merged code, tokenless at both layers — the container env and the stdin credential
@@ -4329,7 +4333,12 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     const sandbox = await sandcastle.createSandbox({
       branch: clean.branch,
       baseBranch: clean.branch,
-      sandbox: sandboxFor({ [project.forge.tokenEnv]: "" }, `pr-${c.id}`),
+      // 容器级 env 把已知平台 token 键全部清空（#713）：tokenEnv 去重后和 PLATFORM_TOKEN_KEYS 一起各映射成空串——
+      // 自定义 forge 的 tokenEnv 可能不在常量里，两处并集才齐。
+      // The container-level env blanks every known platform token key (#713): tokenEnv, deduped against
+      // PLATFORM_TOKEN_KEYS, maps to "" alongside the constant — a custom forge's tokenEnv may be missing from it, so
+      // the union of both is the complete set.
+      sandbox: sandboxFor(Object.fromEntries([...new Set([project.forge.tokenEnv, ...PLATFORM_TOKEN_KEYS])].map((k) => [k, ""])), `pr-${c.id}`),
       copyToWorktree,
     });
     try {
