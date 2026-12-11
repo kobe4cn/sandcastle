@@ -215,7 +215,8 @@ function unquoteGitPath(s: string): string {
 
 /**
  * 解析 `git diff -U0` 输出、取出所有新增行（#717，纯函数）。按状态解析：`diff --git` 头（以及补丁开头）进
- * 「段头」状态，只有在段头状态下 `+++ ` / `--- ` 才当文件头——文件取自 `+++ b/<path>`，路径含特殊字符时
+ * 「段头」状态，只有在段头状态下 `+++ ` / `--- ` 才当文件头——文件取自 `+++ b/<path>`（git 对含空格的路径
+ * 会在行末追加一个 TAB、先去掉），路径含特殊字符时
  * git 输出成 C 风格带引号的 `"b/…"`（core.quotePath=true 时中文文件名是八进制转义），先 `unquoteGitPath`
  * 解引号再去 `b/`；遇到 `+++ /dev/null`（文件被删，只有删除行）整个文件跳过；`@@ -a,b +c,d @@` 头进
  * 「hunk」状态，新文件行号从 `c` 起、每收一条 `+` 行加一。hunk 状态里所有 `+` 开头的行都是新增行，包括
@@ -224,7 +225,8 @@ function unquoteGitPath(s: string): string {
  * 当前文件，防止上一段的残留误挂到下一段。
  * Parses `git diff -U0` output into every added line (#717, pure), as a state machine: a `diff --git` header (and
  * the start of the patch) enters the "section header" state, and only there are `+++ ` / `--- ` read as file
- * headers — the file comes from `+++ b/<path>`; a path with special characters is printed by git as a C-style-quoted
+ * headers — the file comes from `+++ b/<path>` (the TAB git appends at the end of the line for a path
+ * containing spaces is stripped first); a path with special characters is printed by git as a C-style-quoted
  * `"b/…"` (Chinese file names octal-escaped under core.quotePath=true), unwrapped with `unquoteGitPath` before the
  * `b/` strip; a `+++ /dev/null` (a deleted file, removals only) skips the whole file; an `@@ -a,b +c,d @@` header
  * enters the "hunk" state, the new-file line number starting at `c` and advancing by one per collected `+` line.
@@ -255,7 +257,13 @@ export function addedLines(patch: string): AddedLine[] {
       // 段头状态：只有这里才认 +++ 文件头。 / Section-header state: the only place a +++ file header is recognised.
       if (raw.startsWith("+++ ")) {
         const path = raw.slice(4);
-        if (path === "/dev/null") {
+        // git 对含空格的路径会在 +++ 行末追加一个 TAB（带引号、不带引号都会加）：先去掉这一个 TAB，带引号的
+        // 路径才以 " 结尾、解引号才对，不带引号的路径末尾也不带 TAB。路径本身可能以空格结尾，所以只去这一
+        // 个 TAB、不 trim。 / git appends a TAB at the end of the +++ line for a path containing spaces (quoted
+        // or not): strip that single TAB first — only then does a quoted path end with " for unquoting, and an
+        // unquoted path carry no trailing TAB. A path may itself end in a space, so strip this one TAB only, never trim.
+        const pathNoTab = path.endsWith("\t") ? path.slice(0, -1) : path;
+        if (pathNoTab === "/dev/null") {
           // /dev/null 是删除文件：没有新增行，清空当前文件、整个文件跳过（连 --- 头都不看）。 / /dev/null is a
           // deletion: no added lines; the current file is cleared and the whole file skipped (the --- header isn't looked at).
           file = "";
@@ -263,7 +271,7 @@ export function addedLines(patch: string): AddedLine[] {
           // 特殊字符路径带引号：先解引号再去 b/（不去引号会把 "b/… 整段当路径写进报告）。 / A special-character
           // path comes quoted: unwrap the quotes before stripping b/ (skipping that would carry the whole "b/… into
           // the report as the path).
-          const plain = path.startsWith('"') ? unquoteGitPath(path) : path;
+          const plain = pathNoTab.startsWith('"') ? unquoteGitPath(pathNoTab) : pathNoTab;
           file = plain.startsWith("b/") ? plain.slice(2) : plain;
         }
       }
