@@ -20,12 +20,13 @@ import { t } from "./term.ts";
 /**
  * 通知事件；test 给 doctor 的 --notify-test（发一条测试消息）。budget / scheduleFailing / diskLow / exited 是「需要人管」
  * 的运行级事件（#397 / #398，不带票号）：exited 由 main.ts 在 Ctrl-C / SIGTERM（onInterrupt 的 beforeExit）和正常结束时发，
- * 异常退出仍走 cli 的 crashed、不重复。
+ * 异常退出仍走 cli 的 crashed、不重复。digest 是每日待办汇总（#700，digest.ts，不带票号）。
  * Notify events; test is for doctor's --notify-test (sends a test message). budget / scheduleFailing / diskLow / exited
  * are run-level "needs a human" events (#397 / #398, sent without a ticket): exited is sent by main.ts on Ctrl-C /
  * SIGTERM (onInterrupt's beforeExit) and at the normal end, while an abnormal exit still goes through cli's crashed — never both.
+ * digest is the daily to-do digest (#700, digest.ts, sent without a ticket).
  */
-export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test" | "budget" | "scheduleFailing" | "diskLow" | "exited";
+export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test" | "budget" | "scheduleFailing" | "diskLow" | "exited" | "digest";
 
 /** 发出的一条通知。 / One notification being sent. */
 export interface Notification {
