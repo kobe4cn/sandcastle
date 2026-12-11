@@ -3,7 +3,8 @@
 // 自己不读。评论到这之前已由调用方按可信作者过滤（ADR 0006）；读不到的小节写「读取失败」而不是省略——省略
 // 会让验收以为「没有」并照常给结论。#708 起这里还有一次验收的编排（runAcceptOnce）：临时合并、密钥扫描（#717，
 // 读不出 diff 直接抛、不出结论）、门槛（#658）、起会话、写报告、记结论、把结论发到 PR（#722：打回发 review、
-// 通过去标签、留给人评论原因，正文经 acceptPublishBody 转义截断）的顺序抽成可注入的流程，main.ts 只做接线（沙箱和 forge 的细节不进这，测试用假依赖盖住各分支）。
+// 通过去标签、留给人评论原因，正文经 acceptPublishBody 转义截断；#733：发布正文首行带机器标识、@mention 中和，
+// 带标识的评论不再回流进验收上下文）的顺序抽成可注入的流程，main.ts 只做接线（沙箱和 forge 的细节不进这，测试用假依赖盖住各分支）。
 // 结论的解析、门槛并进与密钥扫描（acceptVerdict / withGate / withSecretScan）在 src/re-review.ts：判合并的逻辑要待在受保护文件里。
 // 注入的是给 agent 看的提示词内容（不发到平台），小节文案和 prompts/ 一样只用中文；终端日志就地中英成对（t()）。
 // The injected content and report path for the PR-acceptance session (ADR 0017, #705): the control process, as the
@@ -12,7 +13,7 @@
 // and reads nothing itself. Comments arrive already filtered to trusted authors by the caller (ADR 0006); unreadable
 // sections say "read failed" rather than being omitted — an omission would make the acceptance look like "there is
 // none" and hand down a verdict anyway. Since #708 the flow of one acceptance also lives here (runAcceptOnce): the
-// order of the temp merge, the secret scan (#717, an unreadable diff throws with no verdict), the gate (#658), the session, the report, the verdict and publishing it to the PR (#722: a send-back posts a review, a pass drops the label, a human verdict comments why; the body escaped and truncated by acceptPublishBody) is an injectable flow, with main.ts only wiring
+// order of the temp merge, the secret scan (#717, an unreadable diff throws with no verdict), the gate (#658), the session, the report, the verdict and publishing it to the PR (#722: a send-back posts a review, a pass drops the label, a human verdict comments why; the body escaped and truncated by acceptPublishBody; #733: the published body heads with a machine mark and neutralized mentions, and marked comments never flow back into the acceptance context) is an injectable flow, with main.ts only wiring
 // it (sandbox and forge details stay out; tests cover the branches with fake deps). Verdict parsing, the gate merge and the
 // secret scan (acceptVerdict / withGate / withSecretScan) live in src/re-review.ts: merge decisions must stay in protected files. What this injects is prompt
 // content for the agent (never posted), so the section wording is Chinese-only, like prompts/; terminal logs are
@@ -63,13 +64,13 @@ export async function runAudit(
   }
 }
 
-/** acceptContext 的输入：读到的原文（评论已按可信作者过滤）；读不到的地方由调用方标记。 / acceptContext's input: what was read (comments already filtered to trusted authors); the caller marks what couldn't be read. */
+/** acceptContext 的输入：读到的原文（评论已按可信作者过滤；带 ACCEPT_PUBLISH_MARK 的机器验收报告评论由 acceptContext 再排除）；读不到的地方由调用方标记。 / acceptContext's input: what was read (comments already filtered to trusted authors; machine acceptance-report comments carrying ACCEPT_PUBLISH_MARK are additionally excluded by acceptContext itself); the caller marks what couldn't be read. */
 export type AcceptContextInput = {
   /** PR 正文；读失败时 undefined（渲染成「读取失败」）。 / The PR body; undefined when the read failed (rendered as "read failed"). */
   prBody: string | undefined;
   /** 正文里关联的票（标题 + 正文）；failed 为 true 或缺正文表示那张票读不到。 / Tickets related by the body (title + body); failed true or a missing body means that ticket couldn't be read. */
   issues: { id: string; title?: string; body?: string; failed?: boolean }[];
-  /** 已按可信作者过滤的评论，原样逐条列出。 / Comments already filtered to trusted authors, listed verbatim. */
+  /** 已按可信作者过滤的评论，原样逐条列出；正文以 ACCEPT_PUBLISH_MARK 开头的会在 acceptContext 里丢掉（#733）。 / Comments already filtered to trusted authors, listed verbatim; a body starting with ACCEPT_PUBLISH_MARK is dropped inside acceptContext (#733). */
   comments: { author: string; body: string }[];
 };
 
@@ -77,11 +78,16 @@ export type AcceptContextInput = {
  * 把 PR 正文、关联的票和评论拼成注入用的一段 Markdown（给 prompts/accept.md 的 {{ACCEPT_CONTEXT}}）。
  * 某项读不到时写「读取失败」，不省略；没有关联票时明确写「按 PR 正文和从 diff 推出的声称核对，推出部分要
  * 标明」（ADR 0017 的验收依据回退）。正文进围栏代码块、评论进引用块：不可信的文本撞不出提示词的结构。
+ * 正文以 ACCEPT_PUBLISH_MARK 开头的评论丢掉、不看作者（#733）：那是 acceptPublishBody 发布出去的验收报告，
+ * 以宿主机 / agent 身份留在 PR 上，可信作者过滤挡不住它（作者就是可信的），再注入就是一条间接提示注入通道。
  * Assembles the PR body, related tickets and comments into one Markdown block (for {{ACCEPT_CONTEXT}} in
  * prompts/accept.md). An unreadable item says "read failed", never omitted; with no related tickets it says
  * explicitly to check the PR body plus claims derived from the diff, marking the derived ones (ADR 0017's fallback
  * acceptance basis). Bodies go into fenced blocks and comments into quote blocks: untrusted text can't break the
- * prompt's structure.
+ * prompt's structure. A comment whose body starts with ACCEPT_PUBLISH_MARK is dropped regardless of author (#733):
+ * that's an acceptance report published by acceptPublishBody, sitting on the PR under the host / agent identity —
+ * the trusted-author filter can't stop it (the author is trusted), and re-injecting it would be an indirect
+ * prompt-injection channel.
  */
 export function acceptContext(input: AcceptContextInput): string {
   const parts: string[] = [];
@@ -96,7 +102,9 @@ export function acceptContext(input: AcceptContextInput): string {
   }
 
   parts.push("### 评论\n");
-  const comments = input.comments.map((c) => `- **${c.author}**：\n${quoted(c.body)}`);
+  const comments = input.comments
+    .filter((c) => !c.body.trimStart().startsWith(ACCEPT_PUBLISH_MARK))
+    .map((c) => `- **${c.author}**：\n${quoted(c.body)}`);
   parts.push(comments.length ? comments.join("\n") : "无", "");
 
   return parts.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
@@ -122,25 +130,51 @@ export function acceptReportPath(id: string, sha: string): string {
 export const ACCEPT_PUBLISH_MAX = 60000;
 
 /**
+ * 验收发布评论首行的固定机器标识（#733）：acceptPublishBody 把它拼在正文最前面（转义之后拼，报告自己写不出这个
+ * 标识），acceptContext 收集评论时看到正文以它开头就丢掉（不看作者）——发布的报告以宿主机 / agent 身份留在 PR 上，
+ * 同一 PR 下一个 SHA 验收时若再当可信评论注入，就成了一条间接提示注入通道（正文是看过不可信 PR 代码的 agent 写的）。
+ * 不能以 `sandcastle:pr-accept@`、`claim`、`release`、`reviewed@` 等开头：PR_ACCEPT_MARK_PREFIX 的解析、CLAIM_RE
+ * 和 delivery 标记的首行匹配会误认（PR_ACCEPT_OVER_LIMIT_MARK / REMEDY 前缀同理，都不以 pr-accept 系列开头）。
+ * The fixed machine mark on the first line of an acceptance publish comment (#733): acceptPublishBody prepends it
+ * (after escaping, so the report itself can't forge it), and acceptContext drops any comment whose body starts with
+ * it (author irrelevant) — the published report sits on the PR under the host / agent identity, and re-injecting it
+ * as a trusted comment at the next SHA's acceptance would be an indirect prompt-injection channel (the body was
+ * written by an agent that had seen untrusted PR code). It must not start with `sandcastle:pr-accept@`, `claim`,
+ * `release`, `reviewed@` and the like: PR_ACCEPT_MARK_PREFIX's parsing, CLAIM_RE and the delivery marker's
+ * first-line match would misrecognize it (same reasoning as PR_ACCEPT_OVER_LIMIT_MARK / the remedy prefix, neither
+ * of which starts with the pr-accept family).
+ */
+export const ACCEPT_PUBLISH_MARK = "<!-- sandcastle:accept-report -->";
+
+/**
  * 把验收报告转成发到 PR 的正文（#722，纯函数）：`<!--` 全部换成 `&lt;!--`（照 review-decided.ts 的
  * decidedComment——报告来自看过不可信 PR 代码的 agent，正文里夹一个认领 / 已验标记就会被当成宿主机写的，
- * CLAIM_RE 不锚定行首；agent 身份发的 review 也转义，省得以后改过滤口径时出洞），超过 ACCEPT_PUBLISH_MAX 字
- * 截断并写明「已截断」（先转义再截断，保证总长有上界），末尾附一行本地报告路径。报告路径同样转义：函数不假设
- * 调用方一定传 acceptReportPath 的白名单产物。
+ * CLAIM_RE 不锚定行首；agent 身份发的 review 也转义，省得以后改过滤口径时出洞），`@` 后面跟名字字符的插一个
+ * 零宽空格（#733：报告里的 @mention 不再真的通知被提到的人），超过 ACCEPT_PUBLISH_MAX 字截断并写明「已截断」
+ * （转义、中和都在截断之前，保证总长有上界），首行拼上 ACCEPT_PUBLISH_MARK（#733：验收上下文按它排除本函数的
+ * 产物，报告自己写不出标识），末尾附一行本地报告路径。lead（留给人时的前缀句）排在标识之后、报告之前——不进
+ * 报告本体，首行就仍是标识，过滤不会漏。报告路径同样转义：函数不假设调用方一定传 acceptReportPath 的白名单产物。
  * Turns the acceptance report into the body posted to the PR (#722, pure): every `<!--` becomes `&lt;!--` (after
  * review-decided.ts's decidedComment — the report comes from an agent that has seen untrusted PR code, and a
  * smuggled claim / accepted marker would count as host-written, CLAIM_RE not being line-anchored; the agent-identity
- * review is escaped too, so a later change to the filtering never opens a hole), anything over ACCEPT_PUBLISH_MAX
- * chars is truncated with an explicit "truncated" note (escape first, then truncate, so the total length stays
- * bounded), and the local report path closes the body on its own line. The path is escaped as well: the function
- * doesn't assume its caller always passes acceptReportPath's whitelisted product.
+ * review is escaped too, so a later change to the filtering never opens a hole), an `@` followed by a name character
+ * gains a zero-width space (#733: mentions in the report no longer actually ping anyone), anything over
+ * ACCEPT_PUBLISH_MAX chars is truncated with an explicit "truncated" note (escaping and neutralization both precede
+ * the truncation, so the total length stays bounded), ACCEPT_PUBLISH_MARK heads the first line (#733: the acceptance
+ * context excludes this function's product by it; the report can't forge the mark), and the local report path closes
+ * the body on its own line. The lead (the prefix sentence when left for a human) sits between the mark and the
+ * report — outside the report body, so the first line stays the mark and the filtering never misses. The path is
+ * escaped as well: the function doesn't assume its caller always passes acceptReportPath's whitelisted product.
  */
-export function acceptPublishBody(report: string, reportPath: string): string {
-  const escaped = report.replaceAll("<!--", "&lt;!--");
+export function acceptPublishBody(report: string, reportPath: string, lead?: string): string {
+  const escaped = report
+    .replaceAll("<!--", "&lt;!--")
+    .replace(/@(?=[A-Za-z0-9_-])/g, "@\u200b");
   const kept = escaped.length > ACCEPT_PUBLISH_MAX
     ? `${escaped.slice(0, ACCEPT_PUBLISH_MAX)}\n\n${t("（验收报告超长，已截断）", "(acceptance report over the length limit, truncated)")}`
     : escaped;
-  return `${kept}\n\n${t(`本地报告：${reportPath.replaceAll("<!--", "&lt;!--")}`, `Local report: ${reportPath.replaceAll("<!--", "&lt;!--")}`)}`;
+  const opened = lead === undefined ? ACCEPT_PUBLISH_MARK : `${ACCEPT_PUBLISH_MARK}\n${lead}`;
+  return `${opened}\n\n${kept}\n\n${t(`本地报告：${reportPath.replaceAll("<!--", "&lt;!--")}`, `Local report: ${reportPath.replaceAll("<!--", "&lt;!--")}`)}`;
 }
 
 /**
@@ -315,12 +349,15 @@ export type RunAcceptDeps = {
   recordAccepted: (id: string, sha: string) => void;
   /**
    * 把结论发到 PR 上（#722）：revise 发 Request changes review 并打 `sandcastle:accept-failed`、merge 去掉这个
-   * 标签、human 评论写明留给人和原因，正文用 acceptPublishBody 的产物（转义、截断、附本地报告路径）。在
-   * recordAccepted 成功之后调用：发布失败只警告、不改变返回值也不影响已验标记（接线里每个平台操作还各自包
-   * attempt）。stale / conflict / record-failed 不调。
+   * 标签、human 评论写明留给人和原因，正文用 acceptPublishBody 的产物（转义、@mention 中和、截断、首行机器
+   * 标识、附本地报告路径；human 的前缀句走 lead 参数、不拼在正文前面——首行必须是标识，否则上下文过滤会漏，
+   * #733）。在 recordAccepted 成功之后调用：发布失败只警告、不改变返回值也不影响已验标记（接线里每个平台操作
+   * 还各自包 attempt）。stale / conflict / record-failed 不调。
    * Publishes the verdict to the PR (#722): a revise posts a Request changes review and applies
    * `sandcastle:accept-failed`, a merge removes that label, a human comments why it's left for one, the body being
-   * acceptPublishBody's product (escaped, truncated, with the local report path attached). Called after recordAccepted
+   * acceptPublishBody's product (escaped, mentions neutralized, truncated, headed by the machine mark, with the local
+   * report path attached; the human prefix sentence goes through the lead parameter instead of being prepended —
+   * the first line must be the mark or the context filtering would miss it, #733). Called after recordAccepted
    * succeeds: a publishing failure only warns — the return value and the accepted marker stand (each platform call is
    * additionally wrapped in attempt by the wiring). Never called for stale / conflict / record-failed.
    */

@@ -5,7 +5,7 @@
 // gives the on-disk path for the acceptance report. Comment filtering is the caller's job; what arrives is filtered.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTermLanguage } from "../src/term.ts";
-import { acceptContext, acceptReportPath } from "../src/accept-session.ts";
+import { ACCEPT_PUBLISH_MARK, acceptContext, acceptReportPath } from "../src/accept-session.ts";
 
 describe("acceptContext（#705）", () => {
   it("PR 正文、关联票（标题 + 正文）和评论都拼进同一段 Markdown", () => {
@@ -67,6 +67,36 @@ describe("acceptContext（#705）", () => {
     expect(out).toContain("- **a**：\n  > 第一行\n  > 第二行");
     expect(out).toContain("- **b**：\n  > 一条");
     expect(acceptContext({ prBody: "x", issues: [], comments: [] })).toContain("### 评论\n\n无");
+  });
+
+  it("带验收报告标识的评论不进上下文（不论作者），普通宿主机评论照旧进（#733）", () => {
+    const out = acceptContext({
+      prBody: "x",
+      issues: [],
+      comments: [
+        { author: "kobe4cn", body: `${ACCEPT_PUBLISH_MARK}\n上一轮的验收报告` },
+        { author: "sandpipe-agent", body: `${ACCEPT_PUBLISH_MARK}\n别的身份发的报告` },
+        { author: "kobe4cn", body: `  ${ACCEPT_PUBLISH_MARK}\n正文缩进过的报告` },
+        { author: "kobe4cn", body: "普通宿主机评论" },
+      ],
+    });
+    expect(out).not.toContain("上一轮的验收报告");
+    expect(out).not.toContain("别的身份发的报告");
+    expect(out).not.toContain("正文缩进过的报告");
+    expect(out).not.toContain(ACCEPT_PUBLISH_MARK);
+    expect(out).toContain("- **kobe4cn**：");
+    expect(out).toContain("普通宿主机评论");
+  });
+
+  it("标识判定只看正文开头：正文中间引用标识的评论照旧进，全带标识时评论节写「无」（#733）", () => {
+    const out = acceptContext({
+      prBody: "x",
+      issues: [],
+      comments: [{ author: "kobe4cn", body: `引用了报告开头：\n${ACCEPT_PUBLISH_MARK}\n后面是引用` }],
+    });
+    expect(out).toContain("引用了报告开头：");
+    expect(out).toContain("后面是引用");
+    expect(acceptContext({ prBody: "x", issues: [], comments: [{ author: "a", body: ACCEPT_PUBLISH_MARK }] })).toContain("### 评论\n\n无");
   });
 });
 
@@ -517,9 +547,10 @@ describe("runAcceptOnce（#708）", () => {
     const report = raw.slice(raw.indexOf(".md:") + 4);
     const body = acceptPublishBody(report, ".sandcastle/logs/pr-accept/801-sha-a.md");
     expect(body).toContain("已截断");
-    // 截断切掉的是尾部（长正文 / 末尾的节），最前的依赖一节原样保留。 / The cut takes the tail (the long body /
-    // the trailing sections); the front dependency section survives verbatim.
-    expect(body.startsWith("### 依赖变化")).toBe(true);
+    // 截断切掉的是尾部（长正文 / 末尾的节），最前的依赖一节原样保留（首行是机器标识、后接空行，#733）。 / The
+    // cut takes the tail (the long body / the trailing sections); the front dependency section survives verbatim
+    // (the first line being the machine mark, followed by a blank line, #733).
+    expect(body.startsWith(`${ACCEPT_PUBLISH_MARK}\n\n### 依赖变化`)).toBe(true);
     expect(body).toContain("以下依赖清单 / lockfile 有改动，需人合并：");
     expect(body).toContain('+"a": "2"');
     expect(body).not.toContain("长".repeat(60000));
@@ -550,23 +581,53 @@ describe("runAcceptOnce（#708）", () => {
 
 // 发到 PR 的正文（#722）：acceptPublishBody 把验收报告转成可安全以宿主机 / agent 身份发布的版本——报告来自
 // 看过不可信 PR 代码的 agent，正文里夹一个 `<!--` 开头的认领 / 已验标记就会被当成宿主机写的（CLAIM_RE 不锚定
-// 行首），所以全部转义；平台正文上限约 65536 字，截断留余量并写明；末尾附本地报告路径。
+// 行首），所以全部转义；平台正文上限约 65536 字，截断留余量并写明；末尾附本地报告路径。#733 起首行带固定的
+// 机器标识（收集验收上下文时按它排除发布的报告，防回流）、`@mention` 中和成 `@` + 零宽空格（不再真的通知人）。
 // The body posted to the PR (#722): acceptPublishBody turns the acceptance report into a version safe to post as
 // the host or the agent — the report comes from an agent that has seen untrusted PR code, and a claim / accepted
 // marker smuggled in as a `<!--` comment would count as host-written (CLAIM_RE isn't line-anchored), so every one is
 // escaped; the platform's body limit is ~65536 chars, truncation keeps headroom and says so; the local report path
-// closes the body.
+// closes the body. Since #733 the first line carries a fixed machine mark (context gathering excludes marked
+// comments, blocking the round-trip) and `@mentions` are neutralized to `@` + a zero-width space (no real ping).
 describe("acceptPublishBody（#722）", () => {
   afterEach(() => setTermLanguage("zh", {}));
 
   it("`<!--` 全部转义成 `&lt;!--`：报告里夹的认领 / 已验标记当不了宿主机标记", () => {
     const out = acceptPublishBody("报告开头\n\n<!-- sandcastle:claim by=x at=y -->\n<!-- sandcastle:pr-accept@sha -->\n结尾", "p.md");
-    expect(out).not.toContain("<!--");
-    expect(out).toContain("&lt;!-- sandcastle:claim by=x at=y -->");
-    expect(out).toContain("&lt;!-- sandcastle:pr-accept@sha -->");
+    // 首行标识是输出里唯一合法的 `<!--`，去掉它之后正文里不能再有。 / The first-line mark is the only
+    // legitimate `<!--` in the output; with it stripped, the body must carry none.
+    const rest = out.slice(ACCEPT_PUBLISH_MARK.length);
+    expect(rest).not.toContain("<!--");
+    expect(rest).toContain("&lt;!-- sandcastle:claim by=x at=y -->");
+    // 已验标记里的 `@sha` 同样被中和（`@` 后插零宽空格，#733），更当不成宿主机标记。 / The `@sha` inside the
+    // accepted marker is neutralized too (zero-width space after `@`, #733), even less of a host marker.
+    expect(rest).toContain("&lt;!-- sandcastle:pr-accept@​sha -->");
     // 截断的注记本身不带 `<!--`，报告路径也在转义后拼进去（防调用方换了路径来源）。 / The truncation note
     // carries no `<!--` itself, and the report path is escaped too (in case a caller changes where paths come from).
-    expect(acceptPublishBody("x", "<!-- p").replaceAll("&lt;!--", "")).not.toContain("<!--");
+    expect(acceptPublishBody("x", "<!-- p").replaceAll("&lt;!--", "").replaceAll(ACCEPT_PUBLISH_MARK, "")).not.toContain("<!--");
+  });
+
+  it("首行是固定的机器标识，报告自己写不出这个标识（#733）", () => {
+    const out = acceptPublishBody(`${ACCEPT_PUBLISH_MARK}\n报告正文`, "p.md");
+    expect(out.startsWith(`${ACCEPT_PUBLISH_MARK}\n`)).toBe(true);
+    // 报告里自带的标识写法先被 `<!--` 转义，除首行外不再出现真标识。 / The mark text smuggled into the
+    // report is escaped first, so no real mark appears beyond the first line.
+    expect(out.slice(ACCEPT_PUBLISH_MARK.length)).not.toContain(ACCEPT_PUBLISH_MARK);
+  });
+
+  it("@mention 中和：`@` 后插零宽空格，后面不是名字字符的 `@` 原样保留（#733）", () => {
+    const out = acceptPublishBody("请 @alice 和 @bob-2 复核；邮箱 a@corp.com；符号 @ 单独出现", "p.md");
+    expect(out).not.toContain("@alice");
+    expect(out).not.toContain("@bob-2");
+    expect(out).toContain("@\u200balice");
+    expect(out).toContain("@\u200bbob-2");
+    expect(out).toContain("a@\u200bcorp.com");
+    expect(out).toContain("@ 单独出现");
+  });
+
+  it("传 lead 时它在标识之后、报告之前（#733）", () => {
+    const out = acceptPublishBody("报告正文", "p.md", "PR 验收结论：留给人。");
+    expect(out.startsWith(`${ACCEPT_PUBLISH_MARK}\nPR 验收结论：留给人。\n\n报告正文\n`)).toBe(true);
   });
 
   it("超过 60000 字截断并写明「已截断」，整体仍留出平台上限的余量；恰好 60000 不截断", () => {
@@ -577,6 +638,17 @@ describe("acceptPublishBody（#722）", () => {
     const exact = acceptPublishBody("y".repeat(60000), "p.md");
     expect(exact).not.toContain("已截断");
     expect(exact).toContain("y".repeat(60000));
+  });
+
+  it("超长报告在 @ 中和之后截断：总长仍留出平台上限的余量（#733）", () => {
+    // 报告满篇 @mention：中和每处加一个零宽空格（60000 字变 90000），先中和再截断总长才有上界——
+    // 若先截断后中和，这里会超出平台上限。
+    // A report full of mentions: neutralization adds one zero-width space each (60000 chars become 90000), and
+    // only neutralize-then-truncate keeps the total bounded — truncate-then-neutralize would exceed the cap here.
+    const long = acceptPublishBody("@a".repeat(30000), "p.md");
+    expect(long).toContain("已截断");
+    expect(long).not.toContain("@a".repeat(600));
+    expect(long.length).toBeLessThan(65536);
   });
 
   it("末尾一行是本地报告路径", () => {

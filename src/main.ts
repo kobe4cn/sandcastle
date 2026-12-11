@@ -4306,7 +4306,8 @@ async function fullGateAt(
  * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。#722 起结论还在会话结束后发到 PR 上
  * （deps 里的 publish：revise 发 Request changes review、打 `sandcastle:accept-failed`——配了 agentApp 且 forge
  * 支持时以 agent 身份发（ADR 0010），否则退宿主机普通评论；merge 去掉这个标签；human 评论写明留给人和原因；
- * 正文一律 acceptPublishBody：`<!--` 转义、截断、附本地报告路径）。
+ * 正文一律 acceptPublishBody：`<!--` 转义、`@mention` 中和、截断、附本地报告路径，首行机器标识（#733：带标识
+ * 的评论不回流进验收上下文，留给人的前缀句走 lead、不动首行））。
  * 开头先 worktree prune——崩溃后残留的 worktree 占着
  * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
  * Runs one read-only acceptance for a candidate PR (#708, ADR 0017): the flow lives in runAcceptOnce
@@ -4330,7 +4331,9 @@ async function fullGateAt(
  * published to the PR once the session ended (publish in the deps: a revise posts a Request changes review and
  * applies `sandcastle:accept-failed` — as the agent when agentApp is configured and the forge supports it (ADR
  * 0010), otherwise a plain host comment; a merge removes that label; a human comments why it's left for one; the
- * body is always acceptPublishBody — `<!--` escaped, truncated, the local report path attached). The head prunes worktrees first — a worktree left over from a crash
+ * body is always acceptPublishBody — `<!--` escaped, mentions neutralized, truncated, the local report path
+ * attached, headed by the machine mark (#733: marked comments never flow back into the acceptance context; the
+ * human prefix sentence goes through lead, keeping the mark first). The head prunes worktrees first — a worktree left over from a crash
  * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
  * cleanup only handles sandcastle/issue-*).
  */
@@ -4498,7 +4501,8 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // forge 有 requestChangesAs（GitHub）就取 agent token 以 agent 身份发（ADR 0010），取不到 token 或发不
         // 出去（比如宿主机就是 PR 作者，GitHub 不让给自己的 PR 点 Request changes）退宿主机普通评论；merge 去掉
         // 标签（本来就可能不在，失败不警告）；human 以宿主机身份评论写明留给人和原因。正文统一 acceptPublishBody
-        // （`<!--` 转义、截断、附本地报告路径）。每个平台操作各包 attempt、token 只在会话结束后由宿主机签（#706
+        // （`<!--` 转义、`@mention` 中和、截断、附本地报告路径、首行机器标识——#733：带标识的评论不回流进验收
+        // 上下文；human 的前缀句走 lead 参数，首行保持是标识）。每个平台操作各包 attempt、token 只在会话结束后由宿主机签（#706
         // 的约定），失败只警告——runAcceptOnce 的返回值和已验标记都不受影响。
         // Publishes the verdict to the PR (#722, ADR 0017's "send back" entry: the control process does it once the
         // session ended; the session never holds a token): a revise first ensureLabel + addLabel's
@@ -4507,7 +4511,9 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // (ADR 0010); an unavailable token or a failed post (e.g. the host being the PR author, whom GitHub forbids
         // from requesting changes on their own PR) falls back to a plain host comment; a merge removes the label (it
         // may well be absent — no warning on failure); a human comments as the host saying it's left for one and
-        // why. The body is acceptPublishBody throughout (`<!--` escaped, truncated, local report path attached).
+        // why. The body is acceptPublishBody throughout (`<!--` escaped, mentions neutralized, truncated, local
+        // report path attached, headed by the machine mark — #733: marked comments never flow back into the
+        // acceptance context; the human prefix sentence goes through the lead parameter, keeping the mark first).
         // Each platform call is wrapped in its own attempt and the token is minted by the host only after the
         // session ended (#706's agreement), failures only warn — runAcceptOnce's
         // return value and the accepted marker are unaffected.
@@ -4521,7 +4527,13 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
             return;
           }
           if (verdict === "human") {
-            const h = attempt(() => forge.commentPr(p.id, `${t("PR 验收结论：留给人——验收来源只出报告，合并与否由人判断，原因见下面的验收报告。", "PR acceptance verdict: left for a human — the acceptance source only reports; whether to merge is a human call, and the reason is in the acceptance report below.")}\n\n${body}`));
+            // 留给人的前缀句走 lead 参数、不拼在正文前面（#733）：首行必须是机器标识，否则验收上下文排除带标识
+            // 评论时会漏掉这条；revise 的 review / 退回宿主机的评论照用没有 lead 的同一个 body。
+            // The left-for-a-human prefix sentence goes through the lead parameter instead of being prepended
+            // (#733): the first line must be the machine mark, or the context's marked-comment exclusion would
+            // miss this one; the revise review / the fallback host comment keep the same lead-less body.
+            const humanBody = acceptPublishBody(report, reportPath, t("PR 验收结论：留给人——验收来源只出报告，合并与否由人判断，原因见下面的验收报告。", "PR acceptance verdict: left for a human — the acceptance source only reports; whether to merge is a human call, and the reason is in the acceptance report below."));
+            const h = attempt(() => forge.commentPr(p.id, humanBody));
             if (!h.ok) console.warn(t(`  ⚠ PR #${p.id} 的验收留给人评论没发出去：${h.out}`, `  ⚠ PR #${p.id}: couldn't post the acceptance left-for-a-human comment: ${h.out}`));
             return;
           }
