@@ -283,7 +283,7 @@ aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 
 从 1.0 起这是承诺；0.x 期间已经按同样的规则做，只是不作承诺。
 
-- **管到哪些文件**：配置文件（经 `defineProject` 导出的 `.sandcastle/sandcastle.config.ts`、`.sandcastle/models.json`）和 `.sandcastle/` 下的状态文件——交付状态与尝试历史（`logs/deliveries/`）、运行锁（`logs/run.lock`）、失败事件（`logs/events.jsonl`）、每日待办汇总的最后发送日期（`logs/digest.json`，读不回当没发过）、产物清单（`artifacts/<票>/<交付>/<尝试>/manifest.json`）。
+- **管到哪些文件**：配置文件（经 `defineProject` 导出的 `.sandcastle/sandcastle.config.ts`、`.sandcastle/models.json`）和 `.sandcastle/` 下的状态文件——交付状态与尝试历史（`logs/deliveries/`）、运行锁（`logs/run.lock`）、失败事件（`logs/events.jsonl`）、每日待办汇总的最后发送日期（`logs/digest.json`，读不回当没发过）、PR 验收已验的 head SHA 与次数（`logs/pr-accept.json`，读不回当没验过——PR 上的标记评论仍为准，ADR 0017）、产物清单（`artifacts/<票>/<交付>/<尝试>/manifest.json`）。
 - **新读旧**：新版本能读旧版本写的。读取只校验必填字段、忽略未知字段，带新字段的状态照样能读；旧版本读新版本写的状态时忽略不认识的字段——回滚一个版本因此是安全的（见上面「迁移与回滚」）。读不回的一律当没有状态，只触发重新验证（ADR 0009），不产生任何「已通过」结论。产物索引每次现算、不落盘，没有索引文件要兼容。
 - **配置**：新版本只加可选字段、给默认值，配置不改也能跑。不兼容的改动（删字段、改名、改含义、加必填项）只在大版本做，同时给迁移命令或启动时自动迁移，步骤写进 CHANGELOG。
 - **守护**：源仓库里的 `test/state-compat.test.ts` 按类型手写了 0.3 格式的快照（每份带一个未知字段），在 CI 里跑，「旧版本写的状态文件能被新版本读」每次改动都被验证。决定记为 ADR 0013。
