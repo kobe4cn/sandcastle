@@ -568,14 +568,18 @@ function maskYarnrcAuthValues(line: string): string {
  * 补一道 fail-closed（#743）：`-U0` diff 里没改动的键行不出现（dependencyChanges 不收上下文行），只改续行时
  * 上面那段认不出归属，新旧令牌会原样进评论。所以有缩进的非空 `+` / `-` 行，只要不属于已认出的认证键块、行
  * 本身既不是映射键行也不是序列项，一律遮成 `<前缀><缩进>***`——没有 hunk 边界可依，只能按「行本身长什么样」
- * 判，宁可多遮（多遮的只是跨行的普通非认证标量）。键行的值仍留给 maskAuthValues。
+ * 判，宁可多遮（多遮的只是跨行的普通非认证标量）。键行的值仍留给 maskAuthValues。引号键行（引号里允许 `:`，
+ * `npmRegistries` 的 URL 键、`packageExtensions` 的 `foo@npm:1.0.0` 键）与 `#` 注释行例外、原样列出（#758，
+ * 认不出归属的续行仍一律遮）。
  *
  * Plus a fail-closed pass (#743): an unchanged key line is absent from a `-U0` diff (dependencyChanges keeps no
  * context lines), so a continuation-only change has no owner above and its old / new tokens would reach the comment
  * verbatim. An indented non-blank `+` / `-` line therefore masks to `<prefix><indent>***` unless it belongs to a
  * recognised auth-key block or is itself a mapping key line or a sequence item — there is no hunk boundary to lean
  * on, so the test is what the line itself looks like, strict over lenient (the over-masked are only ordinary
- * non-auth scalars broken across lines). A key line's value is still left to maskAuthValues.
+ * non-auth scalars broken across lines). A key line's value is still left to maskAuthValues. Quoted key lines (the
+ * quotes may hold a `:`, so `npmRegistries` URL keys and `packageExtensions` `foo@npm:1.0.0` keys) and `#` comment
+ * lines are the exception and stay verbatim (#758; an ownerless continuation still always masks).
  */
 function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
   const out = [...lines];
@@ -599,6 +603,16 @@ function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
     const m = /^([+-])([ \t]+)\S/.exec(out[i]);
     if (!m) continue;
     if (/^[+-]\s+["']?[^\s:"']+["']?\s*:(\s|$)/.test(out[i])) continue;
+    // 引号键行（#758）：引号里允许 `:`，`npmRegistries` 的 URL 键、`packageExtensions` 的 `foo@npm:1.0.0` 键
+    // 认得出来、原样（registry 地址变化正是审查要看的内容）；带转义引号的键认不出、仍遮，fail-closed。
+    // A quoted key line (#758): the quotes may hold a `:`, so a `npmRegistries` URL key or a `packageExtensions`
+    // `foo@npm:1.0.0` key is recognised and kept verbatim (a registry address change is exactly what review should
+    // see); a key with escaped quotes isn't recognised and still masks, fail-closed.
+    if (/^[+-]\s+(?:"[^"]*"|'[^']*')\s*:(\s|$)/.test(out[i])) continue;
+    // 注释行（#758）：缩进后 `#` 跟空白或行尾——注释里出现的认证键值仍由 maskAuthValues 遮。
+    // A comment line (#758): a `#` after the indent followed by whitespace or end of line — an auth key named
+    // inside a comment still has its value masked by maskAuthValues.
+    if (/^[+-]\s+#(\s|$)/.test(out[i])) continue;
     if (/^[+-]\s+- /.test(out[i])) continue;
     out[i] = `${m[1]}${m[2]}***`;
   }
