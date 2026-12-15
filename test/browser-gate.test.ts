@@ -92,6 +92,49 @@ describe("browserProblems：浏览器验收缺什么", () => {
     const md = `${result}\n- ✅ 编辑客户（edit.png、EDIT2.JPG）`;
     expect(browserProblems({ ...ok, result: md }, "done", zh, undefined, pass)).toEqual(["RESULT.md 引用的截图不存在：edit.png、EDIT2.JPG"]);
   });
+  it("中文文件名的截图完整提取，不从中文字符后截断（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 完工列表（03-完工1张tooFew.png）", "- ✅ Timeline（05-完工后Timeline.png）"].join("\n");
+    expect(
+      browserProblems(
+        { result: md, shots: ["/tmp/x/03-完工1张tooFew.png", "/tmp/x/05-完工后Timeline.png"] },
+        "done", zh, undefined, pass,
+      ),
+    ).toEqual([]);
+  });
+  it("真缺中文名截图时，报出完整名字而不是截断后的（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 完工列表（03-完工1张tooFew.png）"].join("\n");
+    expect(
+      browserProblems({ result: md, shots: ["/tmp/x/05-完工后Timeline.png"] }, "done", zh, undefined, pass),
+    ).toEqual(["RESULT.md 引用的截图不存在：03-完工1张tooFew.png"]);
+  });
+  it("正文紧贴文件名的文字被吞进 token 时，以已有截图名结尾也算存在（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 截图见03-完工.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/03-完工.png"] }, "done", zh, undefined, pass)).toEqual([]);
+  });
+  it("ASCII 文件名不走后缀匹配：a.png 在、引用 home-a.png 仍报缺（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 首页截图 home-a.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/a.png"] }, "done", zh, undefined, pass)).toEqual([
+      "RESULT.md 引用的截图不存在：home-a.png",
+    ]);
+  });
+  it("后缀匹配不比旧 ASCII 正则宽：完工1.png 在旧正则下取出 1.png，1.png 在时同样算存在（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 完工1.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/1.png"] }, "done", zh, undefined, pass)).toEqual([]);
+  });
+  it("后缀匹配只认非 ASCII 字符边界，代理对字符前缀也算（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 𠀀x.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/x.png"] }, "done", zh, undefined, pass)).toEqual([]);
+  });
+  it("RESULT.md 与文件名的 Unicode 正规化形式不一致时不误报（两边都 NFC，#763）", () => {
+    const nfc = "café-列表.png";
+    const nfd = "cafe\u0301-列表.png";
+    expect(nfd).not.toBe(nfc); // 两个字符串确实不同，避免用例空转 / the two strings really differ, or the case proves nothing
+    const mdNfd = `# 浏览器验收\n\n- ✅ 客户列表（${nfd}）`;
+    const mdNfc = `# 浏览器验收\n\n- ✅ 客户列表（${nfc}）`;
+    // 正文 NFD、文件名 NFC；反向同理 / text NFD with an NFC filename, and the other way round
+    expect(browserProblems({ result: mdNfd, shots: [`/tmp/x/${nfc}`] }, "done", zh, undefined, pass)).toEqual([]);
+    expect(browserProblems({ result: mdNfc, shots: [`/tmp/x/${nfd}`] }, "done", zh, undefined, pass)).toEqual([]);
+  });
   it("review 的 browser-check 不是 done", () => {
     expect(browserProblems(ok, "missing", zh)).toEqual(["review 的 browser-check 是 `missing`，不是 done"]);
     expect(browserProblems(ok, undefined, zh)).toEqual(["review 没有给出 browser-check（要求是 done）"]);
