@@ -8,6 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
+import type { TicketEstimate } from "./guide.ts";
 import { messages, type Messages } from "./i18n.ts";
 import { AgentAuthError } from "./lifecycle.ts";
 import { redactKnown } from "./redact.ts";
@@ -973,6 +974,15 @@ export async function runWithProfile<T extends AgentRun>(
 // Usage records
 // ---------------------------------------------------------------------------
 
+/**
+ * 上下文预算的软线（token）：implement 会话峰值过它、又没输出完成信号，就算「被预算收尾」（UsageRecord.budgetWrap）。
+ * 与 `claude/hooks/sandcastle-context.mjs` 的 `SOFT` 是同一个数（该测试用例钉住两边一致），统一来源由 #769 做。
+ * The context budget's soft line (tokens): an implement session peaking past it without a completion signal counts as
+ * "wrapped up by the budget" (UsageRecord.budgetWrap). Same number as `SOFT` in `claude/hooks/sandcastle-context.mjs`
+ * (a test pins the two together); one shared source is #769's job.
+ */
+export const BUDGET_SOFT = 100_000;
+
 export interface UsageRecord {
   readonly at: string;
   readonly issue: string;
@@ -995,6 +1005,21 @@ export interface UsageRecord {
    * This session hit a usage limit and switched to the next profile; records that didn't (including older ones) lack this field.
    */
   readonly limited?: boolean;
+  /**
+   * 这张票的预估大小（#781 的 ticketEstimate，plan 时从票正文算），只有 implement 阶段的记录写；拆票校准（#768）拿它对照实际用量。
+   * The ticket's size estimate (#781's ticketEstimate, computed from the body by plan), written only on implement-phase records; split calibration (#768) compares it with actual usage.
+   */
+  readonly estimate?: TicketEstimate;
+  /**
+   * implement 会话是不是被上下文预算收尾：没撞限额、没输出完成信号（run.completionSignal 为空）、峰值 ≥ soft。撞限额或正常结束都 false。
+   * Whether the implement session was wrapped up by the context budget: no limit hit, no completion signal (run.completionSignal empty), peak ≥ soft. Limit hits and clean finishes are both false.
+   */
+  readonly budgetWrap?: boolean;
+  /**
+   * budgetWrap 判定用的软线（#781 / #768）：记录当时的值，#769 换阈值后老记录仍按写下的线判。
+   * The soft line the budgetWrap judgement used (#781 / #768): the value at record time, so after #769 changes the threshold, older records stay judged by the line they carry.
+   */
+  readonly soft?: number;
   /**
    * 这次 run 各模型的 token（含子代理），从 stream-json result 行的 modelUsage 按模型累加；没拿到 result 行（idle 超时、报错、撞限额拿不到 run）时不写，老记录也没有。
    * Per-model tokens of this run (subagents included), accumulated per model from stream-json result lines' modelUsage; absent when no result line was seen (idle timeout, error, limit hit with no run), nor in older records.
@@ -1108,8 +1133,10 @@ function mergeModelUsage(modelUsage: readonly Record<string, ModelUsageEntry>[] 
 /**
  * 记一次 run 的用量：追加到 .sandcastle/logs/usage.jsonl 并返回；build 收集返回值写进 PR，prep 的落地时用 readUsage 读回。写不进只警告。
  * modelUsage 是这次 run 各会话 stream-json result 行的 modelUsage（agentFor 的 onModelUsage 收到的），按模型累加进 models；没传就不写这个字段。
+ * estimate（#782）只在 phase 是 implement 时写进记录（连带 budgetWrap / soft），其他阶段传了也不写。
  * Record one run's usage: append to .sandcastle/logs/usage.jsonl and return it; build collects the result for the PR, prep's is read back with readUsage on landing. Write failures only warn.
  * modelUsage is this run's per-session stream-json result modelUsage (what agentFor's onModelUsage collected), accumulated per model into models; without it the field is omitted.
+ * estimate (#782) reaches the record only when phase is implement (along with budgetWrap / soft); other phases drop it even when passed.
  */
 export function recordUsage(
   issue: string,
@@ -1119,6 +1146,7 @@ export function recordUsage(
   profile: Profile,
   limited = false,
   modelUsage?: readonly Record<string, ModelUsageEntry>[],
+  estimate?: TicketEstimate,
 ): UsageRecord {
   const iterations = run?.iterations ?? [];
   const totals = iterations.map(sessionTotals).reduce(
@@ -1131,7 +1159,12 @@ export function recordUsage(
   const models = mergeModelUsage(modelUsage, profile);
   const record: UsageRecord = {
     at: new Date().toISOString(), issue, phase, run: name, profile: profile.name, model: usageModel(profile),
-    sessions: iterations.length, ...totals, ...(limited ? { limited: true } : {}), ...(models ? { models } : {}),
+    sessions: iterations.length, ...totals, ...(limited ? { limited: true } : {}),
+    // 预估大小与预算收尾（#782，#768 拆票校准）：只有 implement 阶段且 plan 算出了预估才写；撞限额的那条也带 estimate、budgetWrap 为 false。
+    // Estimate and budget wrap-up (#782, #768's split calibration): written only for the implement phase when plan computed an estimate; the limit-hit record still carries estimate with budgetWrap false.
+    ...(phase === "implement" && estimate
+      ? { estimate, soft: BUDGET_SOFT, budgetWrap: !limited && run?.completionSignal === undefined && totals.peak >= BUDGET_SOFT }
+      : {}), ...(models ? { models } : {}),
   };
   try {
     mkdirSync(".sandcastle/logs", { recursive: true });
