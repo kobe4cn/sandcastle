@@ -94,6 +94,60 @@ export const changedFiles = (body: string, appendOnly: ReadonlySet<string> = NO_
 };
 
 /**
+ * 拆票校准的预估大小（#768 第一张）：change 是 changedFiles 认出的要改文件数（appendOnly 已过滤），
+ * criteria 是 `## Acceptance criteria` 里的复选框条数，lines 是 Implementation guide 一节里预估标记的
+ * 预估新增行数（含测试，prep 写指引时按 prompts/ticket-sizing.md 的模板带上），fallback 照抄
+ * changedFiles（true 表示走了兜底，正文没有 Change 行）。后面 #768 的子票把它写进 usage.jsonl、出报告。
+ * The size estimate for split calibration (first ticket of #768): change is the number of existing files
+ * changedFiles recognizes (append-only files already filtered out), criteria the checkbox items under
+ * `## Acceptance criteria`, and lines the predicted added line count from the size marker in the
+ * Implementation guide section (tests included; prep writes it with the guide, per the template in
+ * prompts/ticket-sizing.md); fallback copies changedFiles (true means the fallback branch ran, no Change
+ * lines in the guide). Later #768 tickets write it into usage.jsonl and report it.
+ */
+export interface TicketEstimate {
+  change: number;
+  criteria: number;
+  lines?: number;
+  fallback: boolean;
+}
+
+/**
+ * 预估标记 `<!-- sandcastle:size lines=<N> -->`：N 只认纯数字——负数、非数字、小数都算格式不对，
+ * 取不到时 lines 为 undefined（调用方按「没有预估」处理，不猜）。`<!--` 内侧的空白可有可无。
+ * The size marker `<!-- sandcastle:size lines=<N> -->`: N must be plain digits — negative, non-numeric
+ * and fractional values are all malformed, and an unparsable marker leaves lines undefined (the caller
+ * treats that as "no estimate" rather than guessing). Whitespace inside `<!--` is optional.
+ */
+const SIZE_MARK = /<!--\s*sandcastle:size\s+lines=(\d+)\s*-->/;
+
+/**
+ * `## Acceptance criteria` 里的复选框条目（`- [ ]` / `- [x]`，勾没勾都算；`*` / `+` 与缩进也认，
+ * 与 LIST_ITEM 同口径）。只在 match() 里用：g 标志的 lastIndex 由 match 自己归零，常量可复用。
+ * Checkbox items under `## Acceptance criteria` (`- [ ]` / `- [x]`, checked or not; `*` / `+` and
+ * indentation count too, same as LIST_ITEM). Only used with match(), which resets a g-flag lastIndex
+ * itself, so the constant is safely reusable.
+ */
+const CHECKBOX = /^\s*[-*+]\s+\[[ xX]\]/gm;
+
+/**
+ * 从票正文算拆票校准要的预估大小：change / fallback 复用 changedFiles，criteria 数验收标准节的
+ * 复选框条数，lines 只认 Implementation guide 一节里的预估标记——没写或格式不对时为 undefined。
+ * 尺寸从正文结构算（Change 行、复选框），不另写一份，避免和正文不一致。
+ * Compute the size estimate for split calibration from a ticket body: change / fallback reuse
+ * changedFiles, criteria counts the checkbox items of the acceptance-criteria section, and lines reads
+ * the size marker in the Implementation guide section only — absent or malformed it is undefined.
+ * Sizes come from the body's own structure (Change lines, checkboxes) rather than a separate list,
+ * so they can't drift out of sync with the body.
+ */
+export const ticketEstimate = (body: string, appendOnly?: ReadonlySet<string>): TicketEstimate => {
+  const { files, fallback } = changedFiles(body, appendOnly);
+  const criteria = (section(body, "Acceptance criteria").match(CHECKBOX) ?? []).length;
+  const lines = section(body, "Implementation guide").match(SIZE_MARK)?.[1];
+  return { change: files.length, criteria, ...(lines === undefined ? {} : { lines: Number(lines) }), fallback };
+};
+
+/**
  * 去掉括号（全角、半角）里的说明，比如「（原为 #472，已拆票）」「(#267 已拆分)」。
  * Remove notes in parentheses (full- or half-width), e.g. "（原为 #472，已拆票）" or "(#267 已拆分)".
  */
