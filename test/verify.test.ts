@@ -1,7 +1,7 @@
 // verify 阶段的触发判定（ADR 0019）：浏览器验收搬进 verify 会话后，哪些票算「页面票」要起 verify，
 // 以及 verify 不通过时怎么从 RESULT.md 里挑出失败项、评审 revise 改没改到页面（#775）。
 import { describe, expect, it } from "vitest";
-import { isPageTicket, revisePagesHit, verifyFailures } from "../src/verify.ts";
+import { isPageTicket, revisePagesHit, verifyBlocksMerge, verifyFailures } from "../src/verify.ts";
 
 describe("isPageTicket：implement 之后要不要起 verify 会话", () => {
   const pages = [/\.tsx$/, /\.css$/];
@@ -80,5 +80,19 @@ describe("revisePagesHit：评审打回的 revise 改没改到页面", () => {
 
   it("diff 取不到（undefined）按改到了处理（fail-closed）", () => {
     expect(revisePagesHit(undefined, pages)).toBe(true);
+  });
+});
+
+describe("verifyBlocksMerge：verify 的最终结论要不要挡自动合并（land）", () => {
+  it("VERIFIED 缺失但 RESULT.md 全 ✅：verifyFailures 判不通过，最终结论挡自动合并", () => {
+    // verifyLoop 把「失败项为空」存成最终结论；这里按同口径算，轮数用完仍是 false 时 land 留 PR 给人。
+    const failures = verifyFailures(result, false);
+    expect(failures).toEqual([NOT_COMPLETED]);
+    expect(verifyBlocksMerge(failures.length === 0)).toBe(true);
+  });
+
+  it("最后一轮通过不挡；非页面票 / 恢复路径没跑过 verify（undefined）不挡", () => {
+    expect(verifyBlocksMerge(verifyFailures(result, true).length === 0)).toBe(false);
+    expect(verifyBlocksMerge(undefined)).toBe(false);
   });
 });

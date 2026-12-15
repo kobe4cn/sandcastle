@@ -1,8 +1,10 @@
 // verify 阶段的触发判定（ADR 0019）：浏览器验收从 implement 搬进独立的 verify 会话后，
-// implement 结束时决定这张票要不要起 verify。它只决定跑不跑 verify、不参与合并判定，不在 protectedPaths 里。
+// implement 结束时决定这张票要不要起 verify；verify 不通过时怎么从 RESULT.md 里挑出失败项、评审 revise 改没改到
+// 页面、最终结论在 land 要不要挡合并（#775）。触发判定只决定跑不跑 verify，不在 protectedPaths 里。
 // The trigger for the verify phase (ADR 0019): after the browser check moved out of implement into its own verify
-// session, this decides at the end of implement whether the ticket gets one. It only decides whether verify runs and
-// takes no part in merge decisions, so it is not in protectedPaths.
+// session, this decides at the end of implement whether the ticket gets one; how failing items are picked from
+// RESULT.md when verify fails, whether the post-review revise hit pages, and whether the final verdict blocks the
+// merge at land (#775). The trigger only decides whether verify runs and is not in protectedPaths.
 
 import { pageFiles } from "./browser-gate.ts";
 
@@ -65,4 +67,21 @@ export function verifyFailures(result: string | undefined, completed: boolean): 
 export function revisePagesHit(changed: string[] | undefined, pagePaths: RegExp[]): boolean {
   if (changed === undefined) return true;
   return pageFiles(changed, pagePaths).length > 0;
+}
+
+/**
+ * verify 的最终结论要不要挡自动合并（ADR 0019，#775 PR 验收 must-fix 1）：main.ts 的 verifyLoop 把最后一轮
+ * verifyFailures 的「失败项为空」存成 Reviewed.verifyPassed（只有页面票有值）。会话没收尾（没输出 VERIFIED）时
+ * RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到，所以为 false 时 land 把它并进浏览器验收的 block、
+ * 留 PR 给人。undefined——不是页面票，或恢复路径没跑过 verify——不挡：恢复路径的页面票本来就由 browserStale
+ * 按过期挡（fail-closed，口径一致）。
+ * Whether verify's final verdict must block the auto-merge (ADR 0019, #775 PR acceptance must-fix 1): verifyLoop in
+ * main.ts stores "the last round's verifyFailures is empty" as Reviewed.verifyPassed (set for page tickets only). A
+ * session that never finished (no VERIFIED output) may still have left an all-✅ RESULT.md — a gap browser-gate can't
+ * see — so on false, land merges it into the browser-check block and leaves the PR for a human. undefined — not a page
+ * ticket, or the resume path ran no verify — doesn't block: that path's page tickets are already held stale by
+ * browserStale (fail-closed, the same bar).
+ */
+export function verifyBlocksMerge(verifyPassed: boolean | undefined): boolean {
+  return verifyPassed === false;
 }
