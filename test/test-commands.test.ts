@@ -45,6 +45,20 @@ describe("quietTestCommand", () => {
     expect(quietTestCommand("go test ./<package>/ -run <TestName>")).toBe("go test ./<package>/ -run <TestName>");
     expect(quietTestCommand("")).toBe("");
   });
+
+  it("只认命令词：配置文件名不算 runner", () => {
+    expect(quietTestCommand("vitest.config.ts")).toBe("vitest.config.ts");
+    expect(quietTestCommand("jest.config.js")).toBe("jest.config.js");
+    expect(quietTestCommand("pytest.ini")).toBe("pytest.ini");
+    expect(quietTestCommand("node_modules/.bin/vitest run <file>")).toBe("node_modules/.bin/vitest run <file> --reporter=dot");
+  });
+
+  it("装包命令不是跑测试：install / add / i 后面的 runner 词不算", () => {
+    expect(quietTestCommand("pip install pytest")).toBe("pip install pytest");
+    expect(quietTestCommand("pnpm add -D vitest")).toBe("pnpm add -D vitest");
+    expect(quietTestCommand("npm i -D jest vitest")).toBe("npm i -D jest vitest");
+    expect(quietTestCommand("pip install pytest && pytest <file>")).toBe("pip install pytest && pytest <file> -q --tb=line");
+  });
 });
 
 describe("noisyTestCommands", () => {
@@ -66,5 +80,10 @@ describe("noisyTestCommands", () => {
   it("没有反引号命令或全是安静写法：空数组", () => {
     expect(noisyTestCommands("没有命令")).toEqual([]);
     expect(noisyTestCommands("- 跑单个测试文件：`npx vitest run <file> --reporter=dot`")).toEqual([]);
+  });
+
+  it("配置文件名和装包命令不算测试命令", () => {
+    const section = "- 配置在 `vitest.config.ts`、`jest.config.js`、`pytest.ini`；装 `pip install pytest`、`pnpm add -D vitest`";
+    expect(noisyTestCommands(section)).toEqual([]);
   });
 });
