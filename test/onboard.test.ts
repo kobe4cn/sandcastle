@@ -290,6 +290,35 @@ describe("提交语言：提交太少时的推断", () => {
   });
 });
 
+describe("PROJECT.md 草稿的测试命令安静写法（#794）", () => {
+  it("node（vitest）：「跑单个测试文件」带上 --reporter=dot，中英文草稿一样", () => {
+    const f = detectProject(nodeRepo());
+    expect(f.commands.testFile).toBe("npx vitest run <file>");
+    for (const lang of ["zh", "en"] as const) {
+      const draft = projectDocDraft(f, lang);
+      expect(draft).toContain("`npx vitest run <file> --reporter=dot`");
+      expect(draft).not.toContain("`npx vitest run <file>`");
+    }
+    expect(parseProjectDoc(projectDocDraft(f, "zh")).commands).toContain("`pnpm typecheck`");
+  });
+
+  it("python（pytest）：带上 -q --tb=line", () => {
+    const draft = projectDocDraft(detectProject(pythonRepo()), "zh");
+    expect(draft).toContain("`uv run pytest <file> -q --tb=line`");
+  });
+
+  it("detect 的探测结果不改（直接进门槛），草稿才改", () => {
+    expect(detectProject(nodeRepo()).commands).toEqual({
+      typecheck: "pnpm typecheck",
+      lint: "pnpm lint",
+      test: "pnpm test",
+      testFile: "npx vitest run <file>",
+      format: undefined,
+      e2e: undefined,
+    });
+  });
+});
+
 describe("installFiles", () => {
   it("生成的配置能被流水线加载，PROJECT.md 草稿能通过校验；再跑一次什么都不覆盖", async () => {
     const root = nodeRepo();

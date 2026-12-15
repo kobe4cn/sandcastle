@@ -17,6 +17,7 @@ import { parseEnv } from "node:util";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { browserSetupWarning } from "./browser-gate.ts";
+import { noisyTestCommands } from "./test-commands.ts";
 import { daySpend } from "./budget.ts";
 import { claimDecision, claimTtlMs, claimant } from "./claim.ts";
 import { detectProject } from "./detect.ts";
@@ -404,6 +405,27 @@ export async function diagnose(opts: {
     const name = t("浏览器验收", "Browser check");
     if (doc.hasBrowser) add(name, "ok", t("PROJECT.md 写了浏览器验收", "PROJECT.md has a browser check"));
     else add(name, "warn", browserSetupWarning(manual("config", termLanguage())));
+  }
+
+  // ---- 测试命令输出 ---- / Test command output
+  // 「开发命令」一节里的测试命令不是安静写法时只告警（#771 决定 4：不进退出码）：成批测试的完整输出是 implement 上下文峰值的一大块，
+  // onboard 草稿默认就是安静写法，人手写或老项目漏掉的在这里提醒改。
+  // Warn only when test commands in the Commands section lack quiet flags (#771 decision 4: not part of the exit code):
+  // full batch-test output is a big chunk of implement's context peak; onboard drafts are quiet by default, so remind about hand-written or older ones here.
+  if (doc) {
+    const noisy = noisyTestCommands(doc.commands);
+    const name = t("测试命令输出", "Test command output");
+    if (noisy.length)
+      add(
+        name,
+        "warn",
+        t(`这些命令会把每个用例都打进上下文：${noisy.join(t("、", ", "))}`, `These commands print every case into the context: ${noisy.join(", ")}`),
+        t(
+          "改成只输出失败用例的写法：vitest 加 --reporter=dot、jest 加 --silent、pytest 加 -q --tb=line、playwright test 加 --reporter=line（npm run 的 script 先写 -- 再接）",
+          "Switch to failure-only output: append --reporter=dot for vitest, --silent for jest, -q --tb=line for pytest, --reporter=line for playwright test (write -- first for npm run scripts)",
+        ),
+      );
+    else add(name, "ok", t("测试命令都是安静写法，或认不出 runner", "test commands are quiet, or the runner isn't recognized"));
   }
 
   // ---- 浏览器 e2e ---- / Browser e2e

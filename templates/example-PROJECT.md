@@ -17,7 +17,7 @@
 ## 开发命令
 
 - 类型检查：`pnpm typecheck`；lint：`pnpm lint`
-- 跑单个测试文件：`pnpm vitest run <file>`
+- 跑单个测试文件：`pnpm vitest run <file> --reporter=dot`
 - 改了 `prisma/schema.prisma` 的，用 `pnpm prisma migrate dev --name <名字>` 生成迁移，不手写 SQL。
 
 ## 测试
