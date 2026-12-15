@@ -99,7 +99,7 @@ import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -406,6 +406,8 @@ function dayCapHit(): { used: number; limit: number } | undefined {
  * Run one agent session: which profile (model, vendor) a phase uses comes from .sandcastle/models.json, switching to the next on limits (models.ts).
  * Usage is appended to .sandcastle/logs/usage.jsonl and also pushed onto usage (a session that hit a limit and switched profiles gets a limited record too); build's collected records go into the PR's usage table, prep's are read back from usage.jsonl on landing, rebase's stay out of the table (when the re-review after a rebase fails, its usage table is attached to the comment leaving the PR, #71).
  * Per-model usage (subagents included, e.g. the small model reading screenshots under a third-party profile) is collected from stream-json result lines into the record's models field (#53).
+ * estimate（#782 拆票校准）透传给 recordUsage，只有 implement 阶段的记录会带上它和 budgetWrap / soft（那边按阶段过滤，其他阶段传了也不写）。
+ * estimate (#782 split calibration) is passed through to recordUsage; only implement-phase records carry it with budgetWrap / soft (filtered by phase there, other phases drop it even when passed).
  */
 async function runAgent<T extends AgentRun>(
   phase: Phase,
@@ -413,6 +415,7 @@ async function runAgent<T extends AgentRun>(
   name: string,
   usage: UsageRecord[],
   fn: (agent: sandcastle.AgentProvider) => Promise<T>,
+  estimate?: TicketEstimate,
 ): Promise<T> {
   // 这次尝试收到的各会话 result 行 modelUsage（agentFor 的 onModelUsage 回调收集，含子代理的模型）；
   // 每次 (p) => 调用开头重置：撞限额换档案后，撞的那次只带它自己的，正常那次不带前面失败尝试的。
@@ -455,7 +458,7 @@ async function runAgent<T extends AgentRun>(
       return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]));
     },
     (p, r, hit) => {
-      usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage));
+      usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage, estimate));
       // 真撞限额记一条 resource / usage limit 事件（#636，#274 定的「撞限额记一条」挪到这里）：所有阶段都在这按档案记；
       // 按 limits.json 记录跳过走不到 onLimited、不记。通知仍由原处发（limitedComment / prep 分支的 notifier），不带 notify。
       // A fresh limit hit records one resource / usage-limit event (#636 — #274's "one event per limit hit" moved here):
@@ -476,7 +479,7 @@ async function runAgent<T extends AgentRun>(
       }
     },
   );
-  usage.push(recordUsage(issue, phase, run, name, profile, false, modelUsage));
+  usage.push(recordUsage(issue, phase, run, name, profile, false, modelUsage, estimate));
   return run;
 }
 
@@ -1589,6 +1592,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     const branch = pr && !pr.branch.startsWith("sandcastle/") ? pr.branch : ownBranch(issue.number);
     picked.push({
       id: String(issue.number), title: issue.title, branch, target, browserCheck: ticketHasBrowserCheck(issue.body), reviewed: issue.labels.includes(LABEL.reviewed),
+      estimate: ticketEstimate(issue.body, APPEND_ONLY),
       ...protectedGrant(issue),
     });
   }
@@ -1639,8 +1643,10 @@ const protectedGrant = (issue: { number: number; body: string; labels: readonly 
 /**
  * browserCheck：票正文有没有 `- **Browser check**`（plan 时设；resume 构造的不带，那条路不走 land）。
  * reviewed：票带 sandcastle:reviewed（#49，plan 时设）；build 打 / 去这个标签时同步改它，retryTransient 重跑 build 时看得到。
+ * estimate：票的预估大小（#781 的 ticketEstimate，plan 时从正文算），implement 的用量记录带上它做拆票校准（#768）；resume 构造的不带，那路的 implement 记录不写这个字段。
  * browserCheck: whether the ticket body has `- **Browser check**` (set by plan; the ones built on resume lack it, and that path doesn't go through land).
  * reviewed: the ticket is labelled sandcastle:reviewed (#49, set by plan); build updates it when adding / removing the label so a retryTransient rerun of build sees it.
+ * estimate: the ticket's size estimate (#781's ticketEstimate, computed from the body by plan), carried on implement's usage records for split calibration (#768); resume-built ones lack it, so their implement records carry no such field.
  * allowProtected：票实现指引里 `- **Protected**` 允许改、且有人用 allow-protected 标签确认过的受保护路径（protected-paths.ts 的 grantedProtected，#76、验收 H2）；plan 和恢复路径从票正文取，缺省（如外部 PR）按 [] 处理，命中全挡。
  * allowProtected: protected paths the ticket's implementation guide allows via `- **Protected**` and a human confirmed with the allow-protected label (grantedProtected in protected-paths.ts, #76, acceptance H2); plan and the resume path read it from the ticket body, and when absent (e.g. external PRs) it's treated as [], so every hit blocks.
  * protectedPending：指引列了、但没人用 allow-protected 标签确认的放行项（验收 H2），只用来在留 PR 时提示。
@@ -1654,7 +1660,7 @@ const protectedGrant = (issue: { number: number; body: string; labels: readonly 
  * today's behaviour; the work branch is cut from it, and the PR base, the rebase / conflict / "no changes" judgements
  * all face it.
  */
-type Issue = { id: string; title: string; branch: string; target: string; browserCheck?: boolean; reviewed?: boolean; allowProtected?: string[]; protectedPending?: string[]; afterMainFix?: boolean };
+type Issue = { id: string; title: string; branch: string; target: string; browserCheck?: boolean; reviewed?: boolean; estimate?: TicketEstimate; allowProtected?: string[]; protectedPending?: string[]; afterMainFix?: boolean };
 
 const ownBranch = (issueId: string | number) => `sandcastle/issue-${issueId}`;
 
@@ -2502,7 +2508,9 @@ async function build(issue: Issue) {
     );
   });
   const usage: UsageRecord[] = [];
-  const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, usage, fn);
+  // estimate 只给 implement 透传（#782）：verify / review / revise 等也走这个闭包，必须按阶段过滤，其他阶段的记录不带预估。
+  // estimate passes through for implement only (#782): verify / review / revise etc. go through this closure too, so it must be filtered by phase — other phases' records carry no estimate.
+  const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, usage, fn, phase === "implement" ? issue.estimate : undefined);
   try {
     await prepareSandbox(sandbox, issue.id, "build", tenants);
     // 交付开始（S08a，#258）：读一次宿主机写的评论，交付标记（startDelivery）和评审恢复（resumeReviewed）共用，不多打一次接口。
