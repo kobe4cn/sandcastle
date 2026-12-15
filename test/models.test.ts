@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "../src/i18n.ts";
+// @ts-expect-error 钩子是 .mjs，没有类型声明
+import { SOFT } from "../claude/hooks/sandcastle-context.mjs";
 import { acceptCredentials } from "../src/sandbox/credentials.ts";
 import type { AgentRun, Profile } from "../src/models.ts";
 
@@ -1633,6 +1635,45 @@ describe("N1f 用量记录", () => {
     expect(lines.map((l) => l.limited)).toEqual([true, true, undefined]);
     expect("limited" in lines[2]).toBe(false);
     expect(m.readUsage("#3").map((r) => r.limited)).toEqual([true, true, undefined]);
+  });
+
+  it("recordUsage 带 estimate（implement）：没撞限额、没有完成信号且峰值 ≥ 软线时 budgetWrap true、写 soft；有完成信号、峰值不足都 false；撞限额 false 但 estimate 照写；estimate 原样进 jsonl 并能读回", () => {
+    const p = profile();
+    const est = { change: 2, criteria: 2, lines: 150, fallback: false };
+    // 峰值由 iteration 的 usage 快照控制（input + 缓存写 + 缓存读）
+    const run = (peak: number, completionSignal?: string): AgentRun => ({
+      stdout: "", completionSignal, iterations: [{ usage: { inputTokens: peak, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 3 } }],
+    });
+    // 峰值恰好 100k、没有完成信号：被上下文预算收尾
+    const rec = m.recordUsage("#9", "implement", run(100_000), "implement", p, false, undefined, est);
+    expect(rec).toMatchObject({ estimate: est, budgetWrap: true, soft: 100_000, peak: 100_000 });
+    // 输出了完成信号：正常结束，不算被预算收尾
+    expect(m.recordUsage("#9", "implement", run(100_000, "COMPLETE"), "implement", p, false, undefined, est).budgetWrap).toBe(false);
+    // 峰值差 1 没到软线
+    expect(m.recordUsage("#9", "implement", run(99_999), "implement", p, false, undefined, est).budgetWrap).toBe(false);
+    // 撞限额：换档案的那条 budgetWrap false，estimate / soft 仍写
+    expect(m.recordUsage("#9", "implement", undefined, "implement", p, true, undefined, est)).toMatchObject({ estimate: est, soft: 100_000, budgetWrap: false, limited: true });
+    // estimate 原样写进 jsonl，readAllUsage 读回
+    const lines = readFileSync(".sandcastle/logs/usage.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines[0]).toEqual(rec);
+    expect(m.readAllUsage().filter((r) => r.issue === "#9")).toEqual(lines);
+  });
+
+  it("estimate 只进 implement 的记录：review / verify 传了 estimate 也没有 estimate / budgetWrap / soft；implement 不传也没有", () => {
+    const p = profile();
+    const est = { change: 1, criteria: 1, fallback: true };
+    const empty = { stdout: "", iterations: [] };
+    for (const phase of ["review", "verify"] as const) {
+      const rec = m.recordUsage("#9", phase, empty, phase, p, false, undefined, est);
+      expect("estimate" in rec).toBe(false);
+      expect("budgetWrap" in rec).toBe(false);
+      expect("soft" in rec).toBe(false);
+    }
+    expect("estimate" in m.recordUsage("#9", "implement", empty, "implement", p)).toBe(false);
+  });
+
+  it("BUDGET_SOFT 与上下文预算 hook 的 SOFT 一致（阈值先两处各一份，统一来源由 #769 做）", () => {
+    expect(m.BUDGET_SOFT).toBe(SOFT);
   });
 
   it("usageTable：models 有 2 个及以上模型时行下面每个模型一行「↳」，次数和上下文峰值格 —，列数不变；只有 1 个或没有时不加行", () => {
