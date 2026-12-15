@@ -2510,8 +2510,8 @@ async function build(issue: Issue) {
   const usage: UsageRecord[] = [];
   // estimate 只给 implement 透传（#782）：verify / review / revise 等也走这个闭包，必须按阶段过滤，其他阶段的记录不带预估。
   // estimate passes through for implement only (#782): verify / review / revise etc. go through this closure too, so it must be filtered by phase — other phases' records carry no estimate.
-  // estimate（#782）只该进 implement 的记录（recordUsage 也按阶段过滤）；meta.handoff（#778）透传，本票没人传、由后续注入子票填 true。
-  // estimate (#782) belongs on implement records only (recordUsage filters by phase too); meta.handoff (#778) passes through — nobody passes it in this ticket, a later injection sub-ticket sets true.
+  // meta.handoff（#778）原样透传：本票没人传，由后续注入子票填 true。
+  // meta.handoff (#778) passes through as is: nobody passes it in this ticket, a later injection sub-ticket sets true.
   const run: RunAgent = (phase, name, fn, meta) => runAgent(phase, issue.id, name, usage, fn, { estimate: phase === "implement" ? issue.estimate : undefined, handoff: meta?.handoff });
   try {
     await prepareSandbox(sandbox, issue.id, "build", tenants);
