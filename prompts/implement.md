@@ -6,7 +6,7 @@
 2. 如果这个分支已经有 PR，先逐条处理里面有写权限的人的 review 意见，包括行内意见。
 3. `git log --oneline {{BRANCH}} -n 10` 看这个分支已经提交了什么。
 
-在 issue 上留进度评论时，第一行写 `{{LANG_PROFILE_LINE}}<档案名>`，档案名用 `echo "$SANDCASTLE_PROFILE"` 取（为空就不写这一行）。
+在 issue 上留交接评论时，第一行写 `{{LANG_PROFILE_LINE}}<档案名>`，档案名用 `echo "$SANDCASTLE_PROFILE"` 取（为空就不写这一行）；交接标记放在档案行之后（模板见下面 CONTEXT BUDGET 一节）。
 
 # 平台命令
 
@@ -20,7 +20,8 @@
 
 这次会话要在 ~150k token 内完成。
 
-- 上下文到约 100k 时，hook 会提醒你收尾交接：提交能通过测试的部分、在 issue 上留进度评论（已完成 / 未完成 / 下一步的 file:line），然后结束会话、**不输出 COMPLETE**，下一个全新会话会接着做。收到提醒就照做，不要硬撑着做完：压缩后的会话会丢细节，换新会话更可靠。
+- 工作区里有 `.sandcastle-handoff.md` 就是续接会话：先读它，只做它「下一步」列的事。票正文的 What to build 和验收标准照读；实现指引和已改代码默认不重读，只按「下一步」的 file:line 用 `grep -n` / `sed -n` 读要改的地方。文件不存在就是首次会话，照旧从头做。
+- 上下文到约 100k 时，hook 会提醒你收尾：先提交能通过测试的部分，再 `git rev-parse HEAD` 取完整 sha，按下面的模板在 issue 上发交接评论，然后结束会话、**不输出 COMPLETE**，下一个全新会话会接着做。收到提醒就照做，不要硬撑着做完：压缩后的会话会丢细节，换新会话更可靠。
 - 票的 `## Implementation guide` 就是你的探索结果。从它的 `file:line` 出发，`grep -n` 确认行号再改。不要做广泛探索。
 - 只整读要改的、300 行以内的文件；长文件用 `grep -n` + `sed -n` 读要改的函数。要了解一个不改的模块，读它的头注释和 `grep -n '^export'`。
 - 长输出（构建、成批测试）写进文件再 `grep`，不要整段打印。
@@ -28,6 +29,20 @@
 - 要做指引没提到的设计决定时，按下面「设计决定」判断：
   - 可以代拍板：按它做完，照常输出 COMPLETE。
   - 必须停下：提交已经能通过测试的部分，在 issue 上评论要决定什么、有哪几个选项、你的建议，然后输出 `<promise>NEEDS_DECISION</promise>` 结束。脚本会直接把票交给人，不再开新会话。
+
+交接评论模板（`<sha>` 用刚取到的 `git rev-parse HEAD` 完整输出；第一行照 TASK 一节写档案行，标记放在档案行之后；四节都写，「坑」没有内容就写「无」）：
+
+```
+<!-- sandcastle:handoff head=<git rev-parse HEAD 的完整 sha> -->
+### 已改
+- `path/file.ts`：函数 / 区块
+### 验收标准
+- ✅/🟡/⬜ <原文>：一句原因
+### 下一步
+1. `file:line` 要做什么
+### 坑
+- …（没有写「无」）
+```
 
 # EXECUTION
 
@@ -109,4 +124,4 @@ PR 正文开头的准备段落（切到分支、启动服务等）由脚本加�
 
 - 完成：验收标准对应的代码写好、typecheck 和相关单测通过，就输出 <promise>COMPLETE</promise>（浏览器验收不在本会话做：页面票之后会由 verify 会话接手）。输出前先做完上面「交付前自查」，并写好 `.pr-notes/验收说明.md`（见上面「验收说明」）。
 - 必须由人拍板：见上面 CONTEXT BUDGET 一节，输出 `<promise>NEEDS_DECISION</promise>`。
-- 没完成（上下文快满、卡住、指引过时）：提交已经能通过测试的部分，在 issue 上评论「已完成什么 / 还差什么 / 下一步从哪开始」，不输出 COMPLETE。下一次会话会从你的评论接着做。
+- 没完成（上下文快满、卡住、指引过时）：提交已经能通过测试的部分，再 `git rev-parse HEAD` 取完整 sha，按 CONTEXT BUDGET 一节的四节模板在 issue 上发交接评论，不输出 COMPLETE。下一次会话会从这条交接评论接着做。
