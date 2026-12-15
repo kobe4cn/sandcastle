@@ -278,7 +278,6 @@ export function summarizeSizing(records: readonly UsageRecord[], issue?: string)
     buckets.set(key, b);
   }
   return {
-    ...(issue === undefined ? {} : { issue }),
     tickets,
     buckets: [...buckets.values()]
       .sort((a, b) => b.over - a.over || b.over / b.tickets - a.over / a.tickets)
