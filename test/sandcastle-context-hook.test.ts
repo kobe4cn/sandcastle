@@ -60,11 +60,13 @@ describe('checkBudget：上下文到预算时要求收尾', () => {
     expect(lastContext(join(dir, 'missing.jsonl'))).toBe(0);
   });
 
-  it('不到 SOFT 不提醒；加上刚返回的大结果越过 SOFT 就提醒，implement 做完的照常输出 COMPLETE、没做完的交接', () => {
+  it('不到 SOFT 不提醒；加上刚返回的大结果越过 SOFT 就提醒，implement 做完的照常输出 COMPLETE、没做完的按四节模板发交接评论', () => {
     const p = transcript('soft', [SOFT - 10_000]);
     expect(checkBudget(post(p), env, new Map())).toBeUndefined();
     const reason = checkBudget(post(p, 'x'.repeat(40_000)), env, new Map());
-    expect(reason).toContain('进度评论');
+    expect(reason).toContain('git rev-parse HEAD');
+    expect(reason).toContain('sandcastle:handoff');
+    expect(reason).toContain('### 下一步');
     expect(reason).toContain('都已做完、相关测试通过，提交后照常输出 <promise>COMPLETE</promise>');
     expect(reason).toContain('这时不要输出 <promise>COMPLETE</promise>');
   });
@@ -91,12 +93,12 @@ describe('checkBudget：上下文到预算时要求收尾', () => {
     expect(checkBudget(post(p), {}, new Map())).toBeUndefined();
   });
 
-  it('verify 阶段（ADR 0019）：SOFT 要求截完手上这一项、已验的写进 .browser-check/RESULT.md、没验的标「未验」，不是 implement 的文案', () => {
+  it('verify 阶段（ADR 0019）：SOFT 要求截完手上这一项、已验的写进 .browser-check/RESULT.md、没验的标「未验」，不是 implement 的交接文案', () => {
     const p = transcript('verify-soft', [SOFT + 1_000]);
     const reason = checkBudget(post(p), { ...env, SANDCASTLE_PHASE: 'verify' }, new Map());
     expect(reason).toContain('.browser-check/RESULT.md');
     expect(reason).toContain('未验');
-    expect(reason).not.toContain('进度评论');
+    expect(reason).not.toContain('sandcastle:handoff');
   });
 
   it('verify 阶段到 HARD 要求立刻结束', () => {
@@ -107,7 +109,7 @@ describe('checkBudget：上下文到预算时要求收尾', () => {
 
   it('没有阶段名时 implement 与其他阶段的收尾要求都给', () => {
     const reason = checkBudget(post(transcript('nophase', [SOFT + 1_000])), { SANDCASTLE_PROFILE: 'glm' }, new Map());
-    expect(reason).toContain('进度评论');
+    expect(reason).toContain('sandcastle:handoff');
     expect(reason).toContain('输出结论');
     // 通用文案的阶段列表里有 verify（编排脚本还是旧进程、没传阶段名时，verify 会话也要能对号入座）
     expect(reason).toContain('verify');

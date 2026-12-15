@@ -440,6 +440,25 @@ describe("进度评论第一行跟随项目语言", () => {
   });
 });
 
+describe("交接（#770）：implement 的续接段落与收尾模板", () => {
+  const impl = render(minimal()).implement;
+
+  it("CONTEXT BUDGET 开头有续接段落：.sandcastle-handoff.md 存在先读它，只按「下一步」的 file:line 读代码", () => {
+    expect(impl.indexOf("`.sandcastle-handoff.md` 就是续接会话：先读它")).toBeGreaterThan(-1);
+    expect(impl.indexOf("`.sandcastle-handoff.md` 就是续接会话")).toBeLessThan(impl.indexOf("hook 会提醒你收尾"));
+    expect(impl).toContain("What to build 和验收标准照读");
+    expect(impl).toContain("只按「下一步」的 file:line 用 `grep -n` / `sed -n` 读");
+    expect(impl).toContain("文件不存在就是首次会话");
+  });
+
+  it("两处收尾都走先提交、git rev-parse HEAD、四节模板；模板整份只出现一次", () => {
+    expect(impl).toContain("先提交能通过测试的部分，再 `git rev-parse HEAD` 取完整 sha");
+    expect(impl).toContain("按 CONTEXT BUDGET 一节的四节模板在 issue 上发交接评论");
+    expect(impl.match(/<!-- sandcastle:handoff head=<git rev-parse HEAD 的完整 sha> -->/g)).toHaveLength(1);
+    expect(impl.match(/### 下一步/g)).toHaveLength(1);
+  });
+});
+
 describe("projectDocWatcher：运行中改了 PROJECT.md 只提醒一次（#52）", () => {
   it("内容不变返回 false", () => {
     const changed = projectDocWatcher(() => "原文");
