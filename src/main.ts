@@ -150,6 +150,7 @@ import {
   type BrowserCheck, browserProblems, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
 } from "./browser-gate.ts";
 import { allowedSection, grantedProtected, protectedBlock, protectedHits, splitAllowed } from "./protected-paths.ts";
+import { isPageTicket } from "./verify.ts";
 import { failuresAction, gateFailedItems, prLink, protectedAction, rerunAction } from "./leave-action.ts";
 import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
@@ -274,6 +275,11 @@ const REPREP_MARK = "<!-- sandcastle:reprep -->";
  */
 const COMPLETE = "<promise>COMPLETE</promise>";
 const NEEDS_DECISION = "<promise>NEEDS_DECISION</promise>";
+/**
+ * verify 会话的完成信号（ADR 0019）：浏览器验收做完（❌ / 「未验」照实写进 RESULT.md）就输出，通过与否不在会话里判。
+ * The verify session's completion signal (ADR 0019): output it once the browser check is done (❌ / "unverified" items go into RESULT.md as they are); pass or fail isn't judged in the session.
+ */
+const VERIFIED = "<promise>VERIFIED</promise>";
 /**
  * agent 代拍板时 issue 评论的第一行（提示词的「设计决定」）；落地时脚本据此打 sandcastle:decided 并把评论贴到 PR 上。
  * First line of the issue comment when the agent decides on a human's behalf (the prompt's "design decisions"); on landing the script labels sandcastle:decided and copies the comments to the PR.
@@ -2500,9 +2506,9 @@ async function build(issue: Issue) {
     const resumed = issue.reviewed ? await resumeReviewed(issue, sandbox, bodies) : undefined;
     if (resumed) {
       bumpDelivery({ phase: "gate" });
-      // 用量和预算从用量日志里补：这次进程里没有 implement / review 的会话结果。
-      // Usage and budget come from the usage log: this process has no implement / review session results.
-      const prior = readUsage(issue.id).filter((r) => r.phase === "implement" || r.phase === "review" || r.phase === "revise");
+      // 用量和预算从用量日志里补：这次进程里没有 implement / verify / review 的会话结果。
+      // Usage and budget come from the usage log: this process has no implement / verify / review session results.
+      const prior = readUsage(issue.id).filter((r) => r.phase === "implement" || r.phase === "verify" || r.phase === "review" || r.phase === "revise");
       usage.push(...prior);
       const implement: Sessions = { iterations: [], stdout: "", completionSignal: COMPLETE };
       const budget = {
@@ -2710,8 +2716,28 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   if (outcome !== "done") {
     return { done: false as const, implement, noChange: outcome === "no-change" };
   }
-  // 浏览器验收在 implement 里做：记下这时的 HEAD，之后 revise / fix 改了页面就判截图过期（#58）。由编排器记，不靠 agent 写。
-  // The browser check happens during implement: record HEAD now, so pages changed later by revise / fix mark the screenshots stale (#58). Recorded by the orchestrator, not the agent.
+  // 浏览器验收搬进 verify 会话（ADR 0019，#774）：页面票（票里有 Browser check，或 diff 命中 browser.pagePaths——取不到
+  // diff 也算，fail-closed）在 review 之前开一次全新的 verify 会话，做截图、RESULT.md 和 e2e 沉淀。verify 的结果不判，
+  // 跑完直接往下走；不通过的 revise 循环是后续票的事。
+  // The browser check moved into a verify session (ADR 0019, #774): page tickets (a Browser check in the ticket, or the
+  // diff hits browser.pagePaths — an unreadable diff counts too, fail-closed) get one fresh verify session before review
+  // for the screenshots, RESULT.md and e2e. Its outcome isn't judged here; execution just continues — the revise loop for
+  // failures is a later ticket.
+  const diffFiles = await ticketDiffFiles(sandbox, issue);
+  if (isPageTicket({ hasBrowser: DOC.hasBrowser, browserCheck: issue.browserCheck, changed: diffFiles, pagePaths: project.browser.pagePaths })) {
+    note?.("verify");
+    await run("verify", `verify-${issue.id}`, (agent) => sandbox.run({
+      name: `verify-${issue.id}`,
+      maxIterations: 1,
+      idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
+      completionSignal: [VERIFIED],
+      agent,
+      promptFile: PROMPTS.verify,
+      promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch, BASE: targetRef(issue) },
+    }));
+  }
+  // 浏览器验收在 verify 里做：记下 verify 结束时的 HEAD，之后 revise / fix 改了页面就判截图过期（#58）。由编排器记，不靠 agent 写。
+  // The browser check happens in verify: record HEAD when verify ends, so pages changed later by revise / fix mark the screenshots stale (#58). Recorded by the orchestrator, not the agent.
   const browserAt = existsSync(join(await outputsDir(sandbox), ".browser-check")) ? (await sandboxHead(sandbox)) || undefined : undefined;
   // 实现结束、进入评审：更新本地交付状态的阶段（S08a，只记录）。 / Implement done, review begins: update the local delivery state's phase (S08a, a record only).
   note?.("review");
