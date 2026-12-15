@@ -143,6 +143,7 @@ Sandcastle 处理期间，PR 作者不要往这个分支推提交。本地和远
 - 每个会话还有 `.claude/hooks/sandcastle-context.mjs` 守着（只在有 `SANDCASTLE_PROFILE` 时生效，宿主机会话不受影响）。自动压缩只在两轮之间发生，管不住单次很大的工具结果，也会让会话丢细节，所以这个 hook 在每次工具调用后，用会话记录里最近一条消息的上下文加上刚返回的结果估算：
   - 到 100k 时要求收尾。implement 提交能过测试的部分、在 issue 上留进度评论、不输出 COMPLETE 结束，下一个全新会话接着做；3 次会话做不完退回 prep，把剩下的拆成更小的票。verify（ADR 0019）把手上这一项截完、已验的结论写进 `.browser-check/RESULT.md`、没验的逐条标「未验」（按验收不通过打回 revise 重验）。其他阶段把手上一项做完、输出结论。阶段名经 `SANDCASTLE_PHASE` 传进容器。
   - 之后每多 10k 再提醒一次，到 130k 时要求立刻结束。
+  - Bash 单次输出（stdout + stderr）按 4 字符 1 token 估超过 8k token 时，提醒一次「输出写进文件、再 `tail` / `grep` 局部看」（#792，#771 决定 1A/2）：阈值固定、不改写命令、不加配置项，每个会话只提醒一次（state 键 `big:<session_id>`）；和预算提醒同一次调用触发时两段 reason 合并成一条输出。子代理里的调用同样跳过。
   - 档案 `env` 里标了 `SANDCASTLE_NO_IMAGES=1` 的（主模型看不到图片），主线程 Read 图片会被拦下，看截图交给 `.claude/agents/screenshot-checker.md` 子代理：`model: haiku`，glm 档案里映射到能看图的 glm-5.3-flash；一个子代理只许读一张图（hook 按 `agent_id` 记），回文字结论，主会话只多几百 token。glm-5.3 看不到图片，一张 1280×720 截图却照样计约 6–7 万 token：2026-11-08 以来 glm 超过 150k 的 49 个会话，全是 implement 读 `.browser-check/*.png` 撑上去的，最高 407k。
   - 子代理里触发的工具调用不做预算提醒（hook 输入带 `agent_id`），它的上下文单独算，结论回到主线程时计入主会话。
 

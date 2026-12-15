@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 钩子是 .mjs，没有类型声明
-import { HARD, SOFT, checkBudget, checkRead, lastContext } from '../claude/hooks/sandcastle-context.mjs';
+import { HARD, SOFT, checkBigOutput, checkBudget, checkRead, lastContext } from '../claude/hooks/sandcastle-context.mjs';
 
 const HOOK = join(__dirname, '../claude/hooks/sandcastle-context.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'ctx-hook-'));
@@ -120,6 +120,41 @@ describe('checkBudget：上下文到预算时要求收尾', () => {
   });
 });
 
+describe('checkBigOutput：单次过大的 Bash 输出提醒一次', () => {
+  const big = { stdout: 'x'.repeat(32_001), stderr: '' };
+  const bash = (tool_response: unknown, tool_name = 'Bash', session_id = 'b1') => ({ hook_event_name: 'PostToolUse', tool_name, session_id, tool_response });
+
+  it('stdout + stderr 按字符数 / 4 估，超过 8k token 才提醒，文案给出写文件 + tail / grep 的写法', () => {
+    expect(checkBigOutput(bash({ stdout: 'x'.repeat(32_000), stderr: '' }), env, new Map())).toBeUndefined();
+    const reason = checkBigOutput(bash(big), env, new Map());
+    expect(reason).toContain('tail');
+    expect(reason).toContain('grep');
+    expect(reason).toContain('写进文件');
+    expect(checkBigOutput(bash({ stdout: '', stderr: 'e'.repeat(32_001) }), env, new Map())).toBeDefined();
+    expect(checkBigOutput(bash({ stdout: 'x'.repeat(10_000), stderr: 'e'.repeat(10_000) }), env, new Map())).toBeUndefined();
+  });
+
+  it('取不到 stdout / stderr 字段时整个当字符串估', () => {
+    expect(checkBigOutput(bash('y'.repeat(32_001)), env, new Map())).toBeDefined();
+    expect(checkBigOutput(bash('y'.repeat(32_000)), env, new Map())).toBeUndefined();
+    expect(checkBigOutput(bash({ lines: 'z'.repeat(40_000) }), env, new Map())).toBeDefined();
+    expect(checkBigOutput(bash(undefined), env, new Map())).toBeUndefined();
+  });
+
+  it('同一会话只提醒一次；别的会话照常提醒', () => {
+    const state = new Map();
+    expect(checkBigOutput(bash(big, 'Bash', 's1'), env, state)).toBeDefined();
+    expect(checkBigOutput(bash(big, 'Bash', 's1'), env, state)).toBeUndefined();
+    expect(checkBigOutput(bash(big, 'Bash', 's2'), env, state)).toBeDefined();
+  });
+
+  it('非 Bash 工具、子代理（有 agent_id）、没设 SANDCASTLE_PROFILE 都不提醒', () => {
+    expect(checkBigOutput(bash(big, 'Read'), env, new Map())).toBeUndefined();
+    expect(checkBigOutput({ ...bash(big), agent_id: 'a1' }, env, new Map())).toBeUndefined();
+    expect(checkBigOutput(bash(big), {}, new Map())).toBeUndefined();
+  });
+});
+
 describe('作为 hook 运行', () => {
   const run = (input: object, extraEnv: Record<string, string>) =>
     spawnSync('node', [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { PATH: process.env.PATH, ...extraEnv } });
@@ -136,5 +171,27 @@ describe('作为 hook 运行', () => {
     expect(JSON.parse(over.stdout)).toMatchObject({ decision: 'block' });
     const under = run({ hook_event_name: 'PostToolUse', session_id: 'u', transcript_path: transcript('u', [10_000]), tool_response: 'ok' }, env);
     expect(under.stdout).toBe('');
+  });
+
+  it('预算提醒和大输出提醒同一次触发时合成一条输出，两段都在；之后同一会话不再提醒', () => {
+    const sid = `run-both-${Date.now()}`;
+    const input = { hook_event_name: 'PostToolUse', session_id: sid, transcript_path: transcript('both', [SOFT - 10_000]), tool_name: 'Bash', tool_response: { stdout: 'x'.repeat(40_000), stderr: '' } };
+    const out = JSON.parse(run(input, env).stdout);
+    expect(out.decision).toBe('block');
+    expect(out.reason).toContain('收尾');
+    expect(out.reason).toContain('大输出');
+    expect(out.reason).toContain('\n\n');
+    // 预算没到 STEP、大输出已提醒过，第二次两条都不出
+    expect(run(input, env).stdout).toBe('');
+  });
+
+  it('没到预算时只有大输出一段也输出 decision: block，同一会话第二次不再提醒', () => {
+    const sid = `run-big-${Date.now()}`;
+    const input = { hook_event_name: 'PostToolUse', session_id: sid, transcript_path: transcript('bigonly', [SOFT - 50_000]), tool_name: 'Bash', tool_response: { stdout: 'x'.repeat(36_000), stderr: '' } };
+    const out = JSON.parse(run(input, env).stdout);
+    expect(out.decision).toBe('block');
+    expect(out.reason).toContain('大输出');
+    expect(out.reason).not.toContain('收尾');
+    expect(run(input, env).stdout).toBe('');
   });
 });
