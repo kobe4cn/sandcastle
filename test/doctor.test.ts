@@ -145,6 +145,9 @@ describe("diagnose", () => {
       浏览器验收: "warn",
       // 门槛也没接 e2e（nodeRepo 没有 test:e2e script）
       "浏览器 e2e": "warn",
+      // #794 起 doctor 检查 PROJECT.md 里的测试命令写法；onboard 草稿默认安静写法，这一项是 ok
+      // Since #794 doctor checks the test commands in PROJECT.md; onboard drafts are quiet by default, so this row is ok
+      测试命令输出: "ok",
       // onboard 生成的配置 autoMerge: false
       合并条件: "ok",
       受保护路径: "ok",
@@ -552,6 +555,54 @@ describe("diagnose：浏览器验收", () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
     expect(check(await run(root), "浏览器验收")).toBeUndefined();
+  });
+});
+
+describe("diagnose：测试命令输出", () => {
+  const run = (root: string) => diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+
+  it("PROJECT.md 里的测试命令缺安静写法：警告，列出哪几条和改法，不进退出码", async () => {
+    const root = readyRepo();
+    const doc = join(root, ".sandcastle/PROJECT.md");
+    writeFileSync(
+      doc,
+      readFileSync(doc, "utf8").replace(
+        "- 跑单个测试文件：`npx vitest run <file> --reporter=dot`",
+        "- 跑单个测试文件：`npx vitest run <file>`\n- e2e：`npx playwright test`",
+      ),
+    );
+    const checks = await run(root);
+    const c = check(checks, "测试命令输出");
+    expect(c).toMatchObject({ level: "warn", detail: expect.stringContaining("npx vitest run <file>") });
+    expect(c?.detail).toContain("npx playwright test");
+    expect(c?.fix).toContain("--reporter=dot");
+    expect(c?.fix).toContain("--reporter=line");
+    // 只告警：退出码只看 fail（#771 决定 4）/ Warn only: the exit code only counts fail (#771 decision 4)
+    expect(checks.filter((x) => x.level === "fail").map((x) => x.name)).not.toContain("测试命令输出");
+  });
+
+  it("全是安静写法（onboard 草稿就是）：ok", async () => {
+    expect(check(await run(readyRepo()), "测试命令输出")?.level).toBe("ok");
+  });
+
+  it("认不出 runner（mocha、go test、光秃秃的 npm run）：ok", async () => {
+    const root = readyRepo();
+    const doc = join(root, ".sandcastle/PROJECT.md");
+    writeFileSync(
+      doc,
+      readFileSync(doc, "utf8").replace("- 跑单个测试文件：`npx vitest run <file> --reporter=dot`", "- 跑单个测试文件：`npx mocha <file>`\n- 兜底：`npm run test`"),
+    );
+    expect(check(await run(root), "测试命令输出")?.level).toBe("ok");
+  });
+
+  it("英文项目：检查项名和文案是英文", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    const doc = join(root, ".sandcastle/PROJECT.md");
+    writeFileSync(doc, readFileSync(doc, "utf8").replace("`uv run pytest <file> -q --tb=line`", "`uv run pytest <file>`"));
+    const checks = await run(root);
+    expect(check(checks, "Test command output")).toMatchObject({ level: "warn", detail: expect.stringContaining("uv run pytest <file>") });
+    expect(check(checks, "测试命令输出")).toBeUndefined();
   });
 });
 
