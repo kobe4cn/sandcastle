@@ -207,12 +207,13 @@ const zh = {
   browserStale: (files: string) => `验收之后 revise / fix 改了页面，截图已过期：${files}`,
   browserStaleUnknown: "取不到浏览器验收时的提交或之后的 diff，无法判断截图是否过期",
   /**
-   * verify 轮数用完仍没收尾（main.ts 的 land 并进浏览器验收的 block，#775）：RESULT.md 可能还是全 ✅，这个缺口
-   * browser-gate 看不到，需要人看截图和结论后合并。
-   * verify ran out of rounds without finishing (merged into the browser-check block by land in main.ts, #775):
-   * RESULT.md may still be all ✅ — a gap browser-gate can't see; a human checks the screenshots and verdict, then merges.
+   * verify 没有得出通过结论（main.ts 的 land 并进浏览器验收的 block，#775）：用完轮数仍有未过项、会话没收尾
+   * （RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到），或恢复的评审标记里缺这个结论；需要人看截图和结论后合并。
+   * verify ended without a passing verdict (merged into the browser-check block by land in main.ts, #775): rows still
+   * failing after the rounds ran out, the session never finished (RESULT.md may still be all ✅ — a gap browser-gate
+   * can't see), or the resumed review marker lacks this verdict; a human checks the screenshots and verdict, then merges.
    */
-  reasonVerifyNotFinished: "verify 会话用完轮数仍没收尾（没输出 VERIFIED），不能确认浏览器验收通过，需要人看截图确认后合并",
+  reasonVerifyNotFinished: "verify（浏览器验收）没有得出通过结论（用完轮数仍有未过项、会话没收尾，或恢复的评审标记里缺这个结论），需要人看截图确认后合并",
   /** rebase 解冲突改到了页面，不 push、留 PR（#58）。 / Resolving rebase conflicts touched pages; not pushed, PR left open (#58). */
   reasonBrowserStaleAfterRebase: (files: string | undefined) =>
     files ? `rebase 解冲突改了页面，截图已过期，需要人重新验收：${files}` : "rebase 解冲突后取不到 diff，无法判断是否改了页面，按截图已过期处理，需要人重新验收。",
@@ -615,7 +616,7 @@ const en: Messages = {
   browserStale: (files) => `pages changed by revise / fix after the browser check, so the screenshots are out of date: ${files}`,
   browserStaleUnknown: "couldn't read the commit at the browser check or the diff since, so can't tell whether the screenshots are out of date",
   reasonVerifyNotFinished:
-    "the verify session ran out of rounds without finishing (no VERIFIED output), so the browser check can't be confirmed as passed; check the screenshots yourself and merge",
+    "verify (the browser check) ended without a passing verdict (rows still failing after the rounds ran out, the session never finished, or the resumed review marker lacks this verdict); check the screenshots yourself and merge",
   reasonBrowserStaleAfterRebase: (files) =>
     files
       ? `Resolving the rebase conflicts changed pages, so the screenshots are out of date; a human needs to recheck: ${files}`

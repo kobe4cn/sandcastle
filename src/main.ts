@@ -2377,11 +2377,14 @@ type Reviewed = {
   /**
    * verify（浏览器验收）最终有没有通过（ADR 0019，#775）：最后一轮 verifyFailures 为空才是 true，只有页面票有值。
    * 会话没收尾（没输出 VERIFIED）时 RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到，land 由
-   * verifyBlocksMerge 并进浏览器验收的 block。恢复路径没跑过 verify，不设（那一路的页面票由 browserStale 按过期挡）。
+   * verifyBlocksMerge 并进浏览器验收的 block。随评审标记落盘；恢复路径从标记读回，老标记没有这个字段时为
+   * undefined，页面票按没通过挡（fail-closed，只写了 Browser check、diff 没命中 pagePaths 的票 browserStale 也不成立）。
    * Whether verify (the browser check) finally passed (ADR 0019, #775): true only when the last round's verifyFailures
    * is empty; set for page tickets only. A session that never finished (no VERIFIED output) may still have left an
    * all-✅ RESULT.md — a gap browser-gate can't see — so land merges it into the browser-check block via
-   * verifyBlocksMerge. The resume path ran no verify and leaves it unset (its page tickets are held stale by browserStale).
+   * verifyBlocksMerge. It's persisted with the review marker; the resume path reads it back, and old markers without
+   * the field give undefined, which holds page tickets as not passed (fail-closed: a ticket whose Browser check is in
+   * the body but whose diff misses pagePaths isn't held by browserStale either).
    */
   verifyPassed?: boolean;
 };
@@ -2545,7 +2548,7 @@ async function build(issue: Issue) {
       const head = hostHead(sandbox.worktreePath);
       if (head) {
         const notes = readAcceptanceNotes(await outputsDir(sandbox));
-        markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict, notes });
+        markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict, verifyPassed: r.reviewed.verifyPassed, notes });
       }
       bumpDelivery(head ? { phase: "gate", headSha: head, reviewedSha: head } : { phase: "gate" });
     } else {
@@ -2680,7 +2683,7 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
   const state = parseReviewed(comments);
   if (resumeDecision(state, head) === "resume" && state) {
     console.log(t(`  ↻ 接着上次：#${issue.id} 评审已过，直接跑门槛`, `  ↻ Resuming: #${issue.id} already passed review; going straight to the gate`));
-    return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict, notes: state.notes };
+    return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict, verifyPassed: state.verifyPassed, notes: state.notes };
   }
   // 标记和 HEAD 对不上要清掉：先记一条 incomplete 事件（S09b，#274）——标记指的提交不在当前 HEAD 上，评审结论
   // 不能沿用；上面读不到评论 / HEAD 的 return undefined 不清标记，不写。
@@ -3888,10 +3891,18 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // For tickets that change pages, the browser check is a hard condition for auto-merge (src/browser-gate.ts); when unmet it's likewise added to every leave-for-human reason.
   // verify 用完轮数仍没收尾（会话没输出 VERIFIED，#775 PR 验收 must-fix 1）时，RESULT.md 可能还是全 ✅——这个缺口
   // browser-gate 看不到，结论在 Reviewed.verifyPassed 里，并进同一个 block（fail-closed，不动 browser-gate.ts）。
+  // 页面票按 isPageTicket 的口径用最终 diff 重判（复验 must-fix 1）：恢复路径的老标记没有 verifyPassed 时也按
+  // 没通过挡——只写了 Browser check、diff 没命中 pagePaths 的票 browserStale 同样不成立，不挡会被自动合并。
   // When verify ran out of rounds without finishing (the session output no VERIFIED, #775 PR acceptance must-fix 1),
   // RESULT.md may still be all ✅ — a gap browser-gate can't see; the verdict sits in Reviewed.verifyPassed and merges
-  // into the same block (fail-closed, browser-gate.ts untouched).
-  const verifyNote = verifyBlocksMerge(result.verifyPassed) ? M.reasonVerifyNotFinished : "";
+  // into the same block (fail-closed, browser-gate.ts untouched). The page ticket is re-judged from the final diff
+  // per isPageTicket (re-review must-fix 1): a resume from an old marker without verifyPassed is held as not passed
+  // too — a ticket whose Browser check is in the body but whose diff misses pagePaths isn't held by browserStale
+  // either, and without this it would auto-merge.
+  const verifyNote = verifyBlocksMerge(
+    isPageTicket({ hasBrowser: DOC.hasBrowser, browserCheck: issue.browserCheck, changed: result.changed, pagePaths: project.browser.pagePaths }),
+    result.verifyPassed,
+  ) ? M.reasonVerifyNotFinished : "";
   const browserBlock = [
     browserVerdict(
       { pages: pageChanged, hasBrowser: DOC.hasBrowser, browser: result.browser, tag: result.browserTag, stale: result.browserStale, verdict: result.browserVerdict },

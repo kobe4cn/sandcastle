@@ -70,18 +70,21 @@ export function revisePagesHit(changed: string[] | undefined, pagePaths: RegExp[
 }
 
 /**
- * verify 的最终结论要不要挡自动合并（ADR 0019，#775 PR 验收 must-fix 1）：main.ts 的 verifyLoop 把最后一轮
- * verifyFailures 的「失败项为空」存成 Reviewed.verifyPassed（只有页面票有值）。会话没收尾（没输出 VERIFIED）时
- * RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到，所以为 false 时 land 把它并进浏览器验收的 block、
- * 留 PR 给人。undefined——不是页面票，或恢复路径没跑过 verify——不挡：恢复路径的页面票本来就由 browserStale
- * 按过期挡（fail-closed，口径一致）。
- * Whether verify's final verdict must block the auto-merge (ADR 0019, #775 PR acceptance must-fix 1): verifyLoop in
- * main.ts stores "the last round's verifyFailures is empty" as Reviewed.verifyPassed (set for page tickets only). A
- * session that never finished (no VERIFIED output) may still have left an all-✅ RESULT.md — a gap browser-gate can't
- * see — so on false, land merges it into the browser-check block and leaves the PR for a human. undefined — not a page
- * ticket, or the resume path ran no verify — doesn't block: that path's page tickets are already held stale by
- * browserStale (fail-closed, the same bar).
+ * verify 的最终结论要不要挡自动合并（ADR 0019，#775 PR 验收 must-fix 1、复验 must-fix 1）：main.ts 的 verifyLoop
+ * 把最后一轮 verifyFailures 的「失败项为空」存成 Reviewed.verifyPassed，并随评审标记落盘。页面票（land 按最终 diff
+ * 与票上的 Browser check 用 isPageTicket 的口径重判）在结论不是 true 时都挡、留 PR 给人：false 是用完轮数仍有 ❌ /
+ * ⚠ / 「未验」项或没收尾（没输出 VERIFIED 时 RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到）；undefined 是
+ * 恢复路径的老标记没存过这个字段——只写了 Browser check、diff 又没命中 pagePaths 的票 browserStale 也不成立，
+ * 不挡会被自动合并，所以按没通过算（fail-closed）。非页面票 verify 没跑过，不挡。
+ * Whether verify's final verdict must block the auto-merge (ADR 0019, #775 PR acceptance must-fix 1 and re-review
+ * must-fix 1): verifyLoop in main.ts stores "the last round's verifyFailures is empty" as Reviewed.verifyPassed and
+ * persists it with the review marker. A page ticket (re-judged at land from the final diff and the ticket's Browser
+ * check, per isPageTicket) is held whenever the verdict isn't true: false means rounds ran out with ❌ / ⚠ / "unverified"
+ * rows or the session never finished (no VERIFIED output, while RESULT.md may still be all ✅ — a gap browser-gate
+ * can't see); undefined means an old resume marker never stored the field — for a ticket whose Browser check is in the
+ * body but whose diff misses pagePaths browserStale doesn't hold either, so without this block it would auto-merge,
+ * hence it counts as not passed (fail-closed). Non-page tickets never ran verify and aren't blocked.
  */
-export function verifyBlocksMerge(verifyPassed: boolean | undefined): boolean {
-  return verifyPassed === false;
+export function verifyBlocksMerge(pageTicket: boolean, verifyPassed: boolean | undefined): boolean {
+  return pageTicket && verifyPassed !== true;
 }

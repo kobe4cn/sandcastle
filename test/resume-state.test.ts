@@ -42,6 +42,18 @@ describe("resume-state", () => {
     expect(parseReviewed([reviewedComment("abc", data, zh)])?.notes).toBeUndefined();
   });
 
+  it("verify 的最终结论随标记往返（true / false）；旧评论没有 verifyPassed 字段时为 undefined（页面票按没通过挡，fail-closed）", () => {
+    expect(parseReviewed([reviewedComment("abc", { ...data, verifyPassed: false }, zh)])?.verifyPassed).toBe(false);
+    expect(parseReviewed([reviewedComment("abc", { ...data, verifyPassed: true }, zh)])?.verifyPassed).toBe(true);
+    const old = `${REVIEWED_MARK_PREFIX}abc -->\n说明\n\n<!-- sandcastle:reviewed-data {"summary":"s","revisions":[],"browserTag":null,"browserVerdict":null} -->`;
+    expect(parseReviewed([old])?.verifyPassed).toBeUndefined();
+  });
+
+  it("verifyPassed 不是布尔：解析失败", () => {
+    const bad = `${REVIEWED_MARK_PREFIX}abc -->\n<!-- sandcastle:reviewed-data {"summary":"s","revisions":[],"browserTag":null,"browserVerdict":null,"verifyPassed":1} -->`;
+    expect(parseReviewed([bad])).toBeNull();
+  });
+
   it("notes 不是字符串：解析失败", () => {
     const bad = `${REVIEWED_MARK_PREFIX}abc -->\n<!-- sandcastle:reviewed-data {"summary":"s","revisions":[],"browserTag":null,"notes":1} -->`;
     expect(parseReviewed([bad])).toBeNull();

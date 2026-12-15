@@ -1,6 +1,8 @@
 // verify 阶段的触发判定（ADR 0019）：浏览器验收搬进 verify 会话后，哪些票算「页面票」要起 verify，
 // 以及 verify 不通过时怎么从 RESULT.md 里挑出失败项、评审 revise 改没改到页面（#775）。
 import { describe, expect, it } from "vitest";
+import { messages } from "../src/i18n.ts";
+import { parseReviewed, reviewedComment } from "../src/resume-state.ts";
 import { isPageTicket, revisePagesHit, verifyBlocksMerge, verifyFailures } from "../src/verify.ts";
 
 describe("isPageTicket：implement 之后要不要起 verify 会话", () => {
@@ -84,15 +86,38 @@ describe("revisePagesHit：评审打回的 revise 改没改到页面", () => {
 });
 
 describe("verifyBlocksMerge：verify 的最终结论要不要挡自动合并（land）", () => {
-  it("VERIFIED 缺失但 RESULT.md 全 ✅：verifyFailures 判不通过，最终结论挡自动合并", () => {
-    // verifyLoop 把「失败项为空」存成最终结论；这里按同口径算，轮数用完仍是 false 时 land 留 PR 给人。
+  // land 判页面票的口径同 isPageTicket（票里有 Browser check，或最终 diff 命中 pagePaths，取不到 diff 也算）。
+  // The page-ticket test at land follows isPageTicket (a Browser check in the ticket, or the final diff hits pagePaths; an unreadable diff counts too).
+  const pageTicket = (changed: string[] | undefined, browserCheck = true) =>
+    isPageTicket({ hasBrowser: true, browserCheck, changed, pagePaths: [/\.tsx$/] });
+
+  it("贯通（正常路径）：VERIFIED 缺失但 RESULT.md 全 ✅ → verifyPassed 存成 false → 挡自动合并", () => {
+    // 与 main.ts 同一条链：verifyLoop 把「失败项为空」存成 Reviewed.verifyPassed，land 对页面票调 verifyBlocksMerge。
+    // The same chain as main.ts: verifyLoop stores "no failing rows" as Reviewed.verifyPassed, and land calls verifyBlocksMerge for page tickets.
     const failures = verifyFailures(result, false);
     expect(failures).toEqual([NOT_COMPLETED]);
-    expect(verifyBlocksMerge(failures.length === 0)).toBe(true);
+    expect(verifyBlocksMerge(pageTicket(["src/db.ts"]), failures.length === 0)).toBe(true);
   });
 
-  it("最后一轮通过不挡；非页面票 / 恢复路径没跑过 verify（undefined）不挡", () => {
-    expect(verifyBlocksMerge(verifyFailures(result, true).length === 0)).toBe(false);
-    expect(verifyBlocksMerge(undefined)).toBe(false);
+  it("贯通（恢复路径）：老评审标记缺 verifyPassed 字段 → undefined，页面票也挡（fail-closed）", () => {
+    // 只写了 Browser check、diff 没命中 pagePaths 的票 browserStale 不成立：不挡的话恢复路径会被自动合并（#775 复验 must-fix）。
+    // browserStale doesn't hold for a ticket whose Browser check is in the body but whose diff misses pagePaths: without this block the resume path would auto-merge (#775 re-review must-fix).
+    const state = parseReviewed([
+      '<!-- sandcastle:reviewed@abc -->\n说明\n\n<!-- sandcastle:reviewed-data {"summary":"s","revisions":[],"browserTag":null,"browserVerdict":null} -->',
+    ]);
+    expect(state?.verifyPassed).toBeUndefined();
+    expect(verifyBlocksMerge(pageTicket(["src/db.ts"]), state?.verifyPassed)).toBe(true);
+  });
+
+  it("最后一轮通过（新标记往返出的 true）不挡", () => {
+    // 新标记把 verifyPassed 存进 reviewed-data（resume-state），恢复时 parseReviewed 读得回 true。
+    // New markers store verifyPassed in reviewed-data (resume-state); parseReviewed reads it back as true on resume.
+    const state = parseReviewed([reviewedComment("abc", { summary: "s", revisions: [], browserTag: undefined, browserVerdict: undefined, verifyPassed: true }, messages("zh"))]);
+    expect(state?.verifyPassed).toBe(true);
+    expect(verifyBlocksMerge(pageTicket(["src/db.ts"]), state?.verifyPassed)).toBe(false);
+  });
+
+  it("非页面票不挡：verify 没跑过、verifyPassed 为 undefined", () => {
+    expect(verifyBlocksMerge(pageTicket(["src/db.ts"], false), undefined)).toBe(false);
   });
 });
