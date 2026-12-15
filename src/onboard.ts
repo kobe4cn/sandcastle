@@ -39,6 +39,7 @@ import type { Language } from "./i18n.ts";
 import { DEFAULT_LABELS } from "./profile.ts";
 import { OPEN_QUESTIONS, readOpenQuestions, unknownSectionTargets } from "./open-questions.ts";
 import { parseProjectDoc, SECTIONS, SECTIONS_EN } from "./project-doc.ts";
+import { quietTestCommand } from "./test-commands.ts";
 import { envLanguage, setTermLanguage, t, termLanguage } from "./term.ts";
 import { RELEASES_REPO } from "./version.ts";
 
@@ -318,10 +319,12 @@ export function projectDocDraft(f: ProjectFacts, lang: Language = f.commitLangua
   const todo = (zh: string, en: string) => L(`<!-- 待补：${zh} -->`, `<!-- TODO: ${en} -->`);
   const list = (items: string[]) => items.join(L("、", ", "));
   const c = f.commands;
+  // 跑单个测试文件的命令按「安静写法」生成（#794）：成批测试的完整输出会占满上下文；detect 的 commands.test / commands.e2e 不改，它们原样进门槛。
+  // The run-one-test-file command is generated in the quiet form (#794): full batch-test output floods the context; detect's commands.test / commands.e2e stay as-is, they go into the gate verbatim.
   const cmdLines = [
     c.typecheck && L(`类型检查：\`${c.typecheck}\``, `Type check: \`${c.typecheck}\``),
     c.lint && `lint${L("：", ": ")}\`${c.lint}\``,
-    c.testFile && L(`跑单个测试文件：\`${c.testFile}\``, `Run one test file: \`${c.testFile}\``),
+    c.testFile && L(`跑单个测试文件：\`${quietTestCommand(c.testFile)}\``, `Run one test file: \`${quietTestCommand(c.testFile)}\``),
     c.format && L(`格式化：\`${c.format}\``, `Format: \`${c.format}\``),
   ].filter(Boolean) as string[];
   const docLines = f.docs.filter((d) => !/^README\.md$/.test(d)).map((d) => `\`${d}\``);
