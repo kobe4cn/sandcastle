@@ -692,6 +692,48 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     expect(v.humanMerge).toEqual([".yarnrc.yml"]);
   });
 
+  it("withDependencyChanges：.yarnrc.yml 的引号作用域认证键与 : 分隔的 _authToken / _password 值也遮、键名原样（#758，PR #795 must-fix）", () => {
+    // #758 放过引号键行后，`"//registry/:_authToken": SECRET` 这类引号作用域认证键不再被第二遍整行遮，
+    // 值得由 maskAuthValues 认 `:` 分隔遮住（下划线一族此前只认 `=`，PR #795 的 must-fix）；不缩进的行
+    // 第二遍本来就不碰，同样只剩按键名遮这一道。
+    // After #758 let quoted key lines through, a quoted scope auth key like `"//registry/:_authToken": SECRET`
+    // is no longer masked whole by the second pass, so its value must be masked by maskAuthValues recognising
+    // the `:` separator (the underscore family only knew `=` before, PR #795's must-fix); a non-indented line
+    // was never touched by the second pass either, key-name masking is the only line of defence left.
+    const patch = section(
+      ".yarnrc.yml",
+      '@@ -4,0 +5,6 @@\n+  "//registry.npmjs.org/:_authToken": ymlTOK1\n+"//npm.pkg.github.com/:_password": ymlTOK2\n+  _authToken: ymlTOK3\n+  \'_password\': ymlTOK4\n+  _AUTHTOKEN: ymlTOK5\n+npmRegistryServer: https://registry.yarnpkg.com\n',
+    );
+    const changes = dependencyChanges(patch);
+    expect(changes).toEqual([
+      {
+        file: ".yarnrc.yml",
+        kind: "manifest",
+        lines: [
+          '+  "//registry.npmjs.org/:_authToken": ymlTOK1',
+          '+"//npm.pkg.github.com/:_password": ymlTOK2',
+          "+  _authToken: ymlTOK3",
+          "+  '_password': ymlTOK4",
+          "+  _AUTHTOKEN: ymlTOK5",
+          "+npmRegistryServer: https://registry.yarnpkg.com",
+        ],
+      },
+    ]);
+    const v = withDependencyChanges({ verdict: "merge", report: "报告" }, changes, []);
+    // 作用域前缀、引号键（缩进 / 不缩进）、大小写变体的值都遮到行尾；键名与 registry 地址原样（审查要看的
+    // 就是地址变化），非认证键不受影响。 / Scope prefixes, quoted keys (indented or not) and case variants
+    // all mask to end of line; key names and registry addresses stay verbatim (an address change is what
+    // review should see), non-auth keys are untouched.
+    expect(v.report).toContain('+  "//registry.npmjs.org/:_authToken": ***');
+    expect(v.report).toContain('+"//npm.pkg.github.com/:_password": ***');
+    expect(v.report).toContain("+  _authToken: ***");
+    expect(v.report).toContain("+  '_password': ***");
+    expect(v.report).toContain("+  _AUTHTOKEN: ***");
+    expect(v.report).toContain("+npmRegistryServer: https://registry.yarnpkg.com");
+    for (const t of ["ymlTOK1", "ymlTOK2", "ymlTOK3", "ymlTOK4", "ymlTOK5"]) expect(v.report).not.toContain(t);
+    expect(v.humanMerge).toEqual([".yarnrc.yml"]);
+  });
+
   it("withDependencyChanges：diff 改 .yarnrc（yarn v1）也进依赖一节并 humanMerge，认证键空格 / 冒号 / 等号分隔的值都遮、registry 行原样（#743）", () => {
     const patch = section(
       ".yarnrc",

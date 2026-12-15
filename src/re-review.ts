@@ -511,13 +511,19 @@ const AUTH_CONFIG_NAMES = new Set([".npmrc", ".yarnrc.yml", ".yarnrc"]);
 /**
  * 把一行 `.npmrc` / `.yarnrc.yml` 里认证键的值换成 `***`（#736，纯函数）：npmrc 的 `key=value` 认 `_auth`、
  * `_authToken`、`_password`（键名可带 `//registry/:` 作用域前缀），yarnrc.yml 的 `key: value` 认 `npmAuthToken`、
- * `npmAuthIdent`（base64 的 `用户名:令牌`）。键名可带引号（YAML 合法、npm 的 ini 解析会去掉引号，都照认；开引号
- * 由前导边界吃下，闭引号在分隔符前可选）。键名大小写不敏感、值遮到行尾（含 CR——`.` 不匹配 `\r`，CRLF 文件的
- * 行尾 CR 会挡住 `.`；用 `[\s\S]*` 到行尾）——不猜值的形状，宁可多遮；diff 的 `+` / `-` 前缀和键名保留。密钥
- * 扫描的固定规则不认识 npm token，这里按键名遮，令牌值不是已知凭据也遮得住。
+ * `npmAuthIdent`（base64 的 `用户名:令牌`）。下划线一族的分隔符 `=` 和 `:` 都认（#795，PR #758 打回的 must-fix）：
+ * `:` 是 yarnrc.yml 的 YAML 键值形式，#758 放过引号键行后，`"//registry/:_authToken":` 这类引号作用域认证键
+ * 只剩按键名遮这一道；npmrc 里 `:` 分隔的下划线键不是合法 ini，多遮无妨（fail-closed）。键名可带引号（YAML 合法、
+ * npm 的 ini 解析会去掉引号，都照认；开引号由前导边界吃下，闭引号在分隔符前可选）。键名大小写不敏感、值遮到行尾
+ * （含 CR——`.` 不匹配 `\r`，CRLF 文件的行尾 CR 会挡住 `.`；用 `[\s\S]*` 到行尾）——不猜值的形状，宁可多遮；
+ * diff 的 `+` / `-` 前缀和键名保留。密钥扫描的固定规则不认识 npm token，这里按键名遮，令牌值不是已知凭据也遮得住。
  * Masks the value of the auth keys on a `.npmrc` / `.yarnrc.yml` line with `***` (#736, pure): npmrc's `key=value`
  * covers `_auth`, `_authToken`, `_password` (the key may carry a `//registry/:` scope prefix), yarnrc.yml's
- * `key: value` covers `npmAuthToken` and `npmAuthIdent` (a base64 `username:token`). The key may be quoted (valid
+ * `key: value` covers `npmAuthToken` and `npmAuthIdent` (a base64 `username:token`). The underscore family takes
+ * both `=` and `:` as its separator (#795, the must-fix from PR #758's review): `:` is yarnrc.yml's YAML key/value
+ * form — after #758 let quoted key lines through, a quoted scope auth key like `"//registry/:_authToken":` has only
+ * key-name masking left to hide its value; a `:`-separated underscore key in npmrc is no valid ini, over-masking is
+ * fine (fail-closed). The key may be quoted (valid
  * YAML, and npm's ini parser strips the quotes — both honour it; the opening quote is taken by the leading boundary,
  * a closing quote before the separator is optional). Key names match case-insensitively and the value is masked
  * to end of line (CR included — `.` doesn't match `\r`, so a CRLF file's trailing CR would stop a `.`; `[\s\S]*`
@@ -527,7 +533,7 @@ const AUTH_CONFIG_NAMES = new Set([".npmrc", ".yarnrc.yml", ".yarnrc"]);
  */
 function maskAuthValues(line: string): string {
   return line
-    .replace(/(^|[^A-Za-z0-9_])(_authToken|_auth|_password)(["']?\s*=\s*)[\s\S]*$/i, "$1$2$3***")
+    .replace(/(^|[^A-Za-z0-9_])(_authToken|_auth|_password)(["']?\s*[:=]\s*)[\s\S]*$/i, "$1$2$3***")
     .replace(/(^|[^A-Za-z0-9_])(npmAuthToken|npmAuthIdent)(["']?\s*:\s*)[\s\S]*$/i, "$1$2$3***");
 }
 
@@ -604,10 +610,14 @@ function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
     if (!m) continue;
     if (/^[+-]\s+["']?[^\s:"']+["']?\s*:(\s|$)/.test(out[i])) continue;
     // 引号键行（#758）：引号里允许 `:`，`npmRegistries` 的 URL 键、`packageExtensions` 的 `foo@npm:1.0.0` 键
-    // 认得出来、原样（registry 地址变化正是审查要看的内容）；带转义引号的键认不出、仍遮，fail-closed。
+    // 认得出来、原样（registry 地址变化正是审查要看的内容）；引号作用域认证键（`"//registry/:_authToken":`）
+    // 同样放行，值交给 maskAuthValues 遮（下划线一族也认 `:` 分隔，#795）；带转义引号的键认不出、仍遮，
+    // fail-closed。
     // A quoted key line (#758): the quotes may hold a `:`, so a `npmRegistries` URL key or a `packageExtensions`
     // `foo@npm:1.0.0` key is recognised and kept verbatim (a registry address change is exactly what review should
-    // see); a key with escaped quotes isn't recognised and still masks, fail-closed.
+    // see); a quoted scope auth key (`"//registry/:_authToken":`) passes too, its value left to maskAuthValues
+    // (which takes `:` as a separator for the underscore family too, #795); a key with escaped quotes isn't
+    // recognised and still masks, fail-closed.
     if (/^[+-]\s+(?:"[^"]*"|'[^']*')\s*:(\s|$)/.test(out[i])) continue;
     // 注释行（#758）：缩进后 `#` 跟空白或行尾——注释里出现的认证键值仍由 maskAuthValues 遮。
     // A comment line (#758): a `#` after the indent followed by whitespace or end of line — an auth key named
