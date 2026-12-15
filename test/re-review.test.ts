@@ -657,6 +657,83 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     expect(v.humanMerge).toEqual([".yarnrc.yml"]);
   });
 
+  it("withDependencyChanges：.yarnrc.yml 的引号键行（npmRegistries 的 URL、packageExtensions 的带 @npm: 键）和 # 注释行原样，认证值仍遮（#758）", () => {
+    // #743 的 fail-closed 一律遮把两类不含密钥、又值得人看的行也遮掉了：键名带冒号的引号键（registry 地址变化
+    // 正是审查要看的内容）和 `#` 注释。这两类原样列出，认证键的值仍由 maskAuthValues 遮，认不出归属的续行照旧遮。
+    // #743's fail-closed pass also masked two kinds of lines that carry no secret yet are worth a human's eyes:
+    // quoted keys containing a colon (a registry address change is exactly what review should see) and `#` comments.
+    // Those stay verbatim; auth-key values are still masked by maskAuthValues and ownerless continuations still mask.
+    const patch = section(
+      ".yarnrc.yml",
+      '@@ -5,0 +6,7 @@\n+  "https://npm.example.com":\n+    npmAuthToken: SECRET\n+  \'foo@npm:1.0.0\':\n+  # 注释\n+    ownerlessCONT\n+  "npmAuthToken": TOK\n+  # npmAuthToken: TOK2\n',
+    );
+    const changes = dependencyChanges(patch);
+    expect(changes).toEqual([
+      {
+        file: ".yarnrc.yml",
+        kind: "manifest",
+        lines: ['+  "https://npm.example.com":', "+    npmAuthToken: SECRET", "+  'foo@npm:1.0.0':", "+  # 注释", "+    ownerlessCONT", '+  "npmAuthToken": TOK', "+  # npmAuthToken: TOK2"],
+      },
+    ]);
+    const v = withDependencyChanges({ verdict: "merge", report: "报告" }, changes, []);
+    // 引号键行与注释行原样（键里的 `:` 让 #743 的无引号键行正则认不出，靠新分支放过）。 / The quoted key lines
+    // and the comment stay verbatim (the `:` inside the key hides it from #743's unquoted-key regex; the new
+    // branches let it through).
+    expect(v.report).toContain('+  "https://npm.example.com":');
+    expect(v.report).toContain("+  'foo@npm:1.0.0':");
+    expect(v.report).toContain("+  # 注释");
+    // 认不出归属的续行照旧 fail-closed 遮；认证键的值（含引号键、注释里的）仍遮到行尾。 / An ownerless
+    // continuation still masks fail-closed; auth-key values (quoted key or inside a comment) still mask to EOL.
+    expect(v.report).toContain("+    ***");
+    expect(v.report).toContain("+    npmAuthToken: ***");
+    expect(v.report).toContain('+  "npmAuthToken": ***');
+    expect(v.report).toContain("+  # npmAuthToken: ***");
+    for (const t of ["SECRET", "TOK", "ownerlessCONT"]) expect(v.report).not.toContain(t);
+    expect(v.humanMerge).toEqual([".yarnrc.yml"]);
+  });
+
+  it("withDependencyChanges：.yarnrc.yml 的引号作用域认证键与 : 分隔的 _authToken / _password 值也遮、键名原样（#758，PR #795 must-fix）", () => {
+    // #758 放过引号键行后，`"//registry/:_authToken": SECRET` 这类引号作用域认证键不再被第二遍整行遮，
+    // 值得由 maskAuthValues 认 `:` 分隔遮住（下划线一族此前只认 `=`，PR #795 的 must-fix）；不缩进的行
+    // 第二遍本来就不碰，同样只剩按键名遮这一道。
+    // After #758 let quoted key lines through, a quoted scope auth key like `"//registry/:_authToken": SECRET`
+    // is no longer masked whole by the second pass, so its value must be masked by maskAuthValues recognising
+    // the `:` separator (the underscore family only knew `=` before, PR #795's must-fix); a non-indented line
+    // was never touched by the second pass either, key-name masking is the only line of defence left.
+    const patch = section(
+      ".yarnrc.yml",
+      '@@ -4,0 +5,6 @@\n+  "//registry.npmjs.org/:_authToken": ymlTOK1\n+"//npm.pkg.github.com/:_password": ymlTOK2\n+  _authToken: ymlTOK3\n+  \'_password\': ymlTOK4\n+  _AUTHTOKEN: ymlTOK5\n+npmRegistryServer: https://registry.yarnpkg.com\n',
+    );
+    const changes = dependencyChanges(patch);
+    expect(changes).toEqual([
+      {
+        file: ".yarnrc.yml",
+        kind: "manifest",
+        lines: [
+          '+  "//registry.npmjs.org/:_authToken": ymlTOK1',
+          '+"//npm.pkg.github.com/:_password": ymlTOK2',
+          "+  _authToken: ymlTOK3",
+          "+  '_password': ymlTOK4",
+          "+  _AUTHTOKEN: ymlTOK5",
+          "+npmRegistryServer: https://registry.yarnpkg.com",
+        ],
+      },
+    ]);
+    const v = withDependencyChanges({ verdict: "merge", report: "报告" }, changes, []);
+    // 作用域前缀、引号键（缩进 / 不缩进）、大小写变体的值都遮到行尾；键名与 registry 地址原样（审查要看的
+    // 就是地址变化），非认证键不受影响。 / Scope prefixes, quoted keys (indented or not) and case variants
+    // all mask to end of line; key names and registry addresses stay verbatim (an address change is what
+    // review should see), non-auth keys are untouched.
+    expect(v.report).toContain('+  "//registry.npmjs.org/:_authToken": ***');
+    expect(v.report).toContain('+"//npm.pkg.github.com/:_password": ***');
+    expect(v.report).toContain("+  _authToken: ***");
+    expect(v.report).toContain("+  '_password': ***");
+    expect(v.report).toContain("+  _AUTHTOKEN: ***");
+    expect(v.report).toContain("+npmRegistryServer: https://registry.yarnpkg.com");
+    for (const t of ["ymlTOK1", "ymlTOK2", "ymlTOK3", "ymlTOK4", "ymlTOK5"]) expect(v.report).not.toContain(t);
+    expect(v.humanMerge).toEqual([".yarnrc.yml"]);
+  });
+
   it("withDependencyChanges：diff 改 .yarnrc（yarn v1）也进依赖一节并 humanMerge，认证键空格 / 冒号 / 等号分隔的值都遮、registry 行原样（#743）", () => {
     const patch = section(
       ".yarnrc",
@@ -685,6 +762,26 @@ describe("依赖与 lockfile 变化（#718，#736）", () => {
     expect(v.report).toContain("+_authToken ***");
     expect(v.report).toContain('+registry "https://r.example"');
     for (const t of ["OLDTOK", "OLDTOK2", "xyz", "b64dXNlcjp0b2tlbg==", "crTOK"]) expect(v.report).not.toContain(t);
+  });
+
+  it("withDependencyChanges：.yarnrc（yarn v1）的 = 分隔、大写键名、_password 的值都遮，键名原样（#758）", () => {
+    // #743 的 v1 专用遮法（maskYarnrcAuthValues）本就认 `=`、大小写不敏感和 `_password`，这里补齐测试（不改代码）。
+    // #743's dedicated v1 mask (maskYarnrcAuthValues) already knows `=`, case-insensitive keys and `_password`;
+    // this only adds the tests (no code change).
+    const patch = section(".yarnrc", '@@ -1 +1,4 @@\n+_authToken=v1TOK1\n+NPMAUTHTOKEN v1TOK2\n+_AuthToken: v1TOK3\n+_password "v1TOK4"\n');
+    const changes = dependencyChanges(patch);
+    expect(changes).toEqual([
+      { file: ".yarnrc", kind: "manifest", lines: ["+_authToken=v1TOK1", "+NPMAUTHTOKEN v1TOK2", "+_AuthToken: v1TOK3", '+_password "v1TOK4"'] },
+    ]);
+    const v = withDependencyChanges({ verdict: "merge", report: "报告" }, changes, []);
+    // `=` 分隔、大写键名（空格 / 冒号分隔）、引号值的 `_password` 都遮到行尾，键名保留。 / The `=` separator,
+    // upper-case keys (space / colon separated) and a quoted `_password` value all mask to end of line; the
+    // key names stay.
+    expect(v.report).toContain("+_authToken=***");
+    expect(v.report).toContain("+NPMAUTHTOKEN ***");
+    expect(v.report).toContain("+_AuthToken: ***");
+    expect(v.report).toContain("+_password ***");
+    for (const t of ["v1TOK1", "v1TOK2", "v1TOK3", "v1TOK4"]) expect(v.report).not.toContain(t);
   });
 
   it("withDependencyChanges：没有变化时 humanMerge 为 []、报告和结论不变", () => {
