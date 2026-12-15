@@ -28,7 +28,8 @@ const ITEM_LINE = /^\s*([-*]|\d+\.|\|)/;
 // Without U+FE0F: "⚠️" contains "⚠" too; an "unverified" row counts as failing too (#775, ADR 0019): when verify runs out
 // of rounds with "unverified" rows left, this is what blocks the auto-merge.
 const FAILED = /❌|⚠|未验/;
-const SHOT_REF = /[\w.-]+\.(png|jpe?g)/gi;
+// 文件名认 Unicode 字母 / 数字（中文等非 ASCII 不截断，#763）和组合字符（NFD 的变音符不把名字截断）。 / Filenames take Unicode letters / digits (non-ASCII like Chinese isn't truncated, #763) and combining marks (an NFD diacritic doesn't cut the name).
+const SHOT_REF = /[\p{L}\p{M}\p{N}_.-]+\.(png|jpe?g)/giu;
 const basename = (p: string) => p.split(/[\\/]/).at(-1) ?? p;
 // 评审逐条结论里没通过的行：行首（去掉 `-` / `*` / `1.` 列表符号后）是 ❌ 或 ❓。 / Failing rows in the reviewer's per-step verdict: ❌ or ❓ at the start of the line (after any `-` / `*` / `1.` list marker).
 const VERDICT_FAILED = /^([-*]|\d+\.)?\s*(❌|❓)/;
@@ -74,8 +75,14 @@ export function browserProblems(
   else {
     const failed = b.result.split("\n").filter((l) => ITEM_LINE.test(l) && FAILED.test(l)).map((l) => l.trim());
     if (failed.length) problems.push(m.browserFailedItems(failed));
-    const have = new Set(b.shots.map(basename));
-    const missing = [...new Set(b.result.match(SHOT_REF) ?? [])].filter((f) => !have.has(f));
+    // 两边都 NFC 再比：正文与文件名的正规化形式不一致时不误报（#763）。 / Compare after NFC on both sides: mismatched normalization forms between text and filenames are no false miss (#763).
+    const have = new Set(b.shots.map((s) => basename(s).normalize("NFC")));
+    // \p{L} 会把正文里紧贴文件名的文字吞进 token（「截图见03-完工.png」整串被取出），token 以某个已有截图名结尾也算存在；
+    // 报缺仍用完整 token，不截断（#763）。 / \p{L} absorbs text glued to a filename into the token ("截图见03-完工.png" comes out whole), so a token ending with an
+    // existing shot name counts as present; misses are still reported by the full, untruncated token (#763).
+    const missing = [...new Set(b.result.match(SHOT_REF) ?? [])]
+      .map((f) => f.normalize("NFC"))
+      .filter((f) => !have.has(f) && ![...have].some((n) => f.endsWith(n)));
     if (missing.length) problems.push(m.browserMissingShots(m.list(missing)));
   }
   const value = tag?.trim();
