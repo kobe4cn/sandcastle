@@ -80,9 +80,14 @@ export function browserProblems(
     // \p{L} 会把正文里紧贴文件名的文字吞进 token（「截图见03-完工.png」整串被取出），token 以某个已有截图名结尾也算存在；
     // 报缺仍用完整 token，不截断（#763）。 / \p{L} absorbs text glued to a filename into the token ("截图见03-完工.png" comes out whole), so a token ending with an
     // existing shot name counts as present; misses are still reported by the full, untruncated token (#763).
+    // 后缀只在旧 ASCII 正则本来就会截断的位置才认：紧挨在已有名前面的字符不是 [\w.-]，否则 a.png 在时 home-a.png 也会被放行（按码点取，代理对不拆开）。
+    // A suffix only counts where the old ASCII regex would have cut anyway: the character right before the existing name isn't [\w.-],
+    // otherwise home-a.png would pass whenever a.png exists (taken by code point, so surrogate pairs stay whole).
+    const cutAt = (f: string, n: string) =>
+      f.length > n.length && f.endsWith(n) && !/[\w.-]/.test([...f.slice(0, -n.length)].at(-1) ?? "");
     const missing = [...new Set(b.result.match(SHOT_REF) ?? [])]
       .map((f) => f.normalize("NFC"))
-      .filter((f) => !have.has(f) && ![...have].some((n) => f.endsWith(n)));
+      .filter((f) => !have.has(f) && ![...have].some((n) => cutAt(f, n)));
     if (missing.length) problems.push(m.browserMissingShots(m.list(missing)));
   }
   const value = tag?.trim();

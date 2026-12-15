@@ -111,6 +111,20 @@ describe("browserProblems：浏览器验收缺什么", () => {
     const md = ["# 浏览器验收", "", "- ✅ 截图见03-完工.png"].join("\n");
     expect(browserProblems({ result: md, shots: ["/tmp/x/03-完工.png"] }, "done", zh, undefined, pass)).toEqual([]);
   });
+  it("ASCII 文件名不走后缀匹配：a.png 在、引用 home-a.png 仍报缺（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 首页截图 home-a.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/a.png"] }, "done", zh, undefined, pass)).toEqual([
+      "RESULT.md 引用的截图不存在：home-a.png",
+    ]);
+  });
+  it("后缀匹配不比旧 ASCII 正则宽：完工1.png 在旧正则下取出 1.png，1.png 在时同样算存在（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 完工1.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/1.png"] }, "done", zh, undefined, pass)).toEqual([]);
+  });
+  it("后缀匹配只认非 ASCII 字符边界，代理对字符前缀也算（#763）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 𠀀x.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/x.png"] }, "done", zh, undefined, pass)).toEqual([]);
+  });
   it("RESULT.md 与文件名的 Unicode 正规化形式不一致时不误报（两边都 NFC，#763）", () => {
     const nfc = "café-列表.png";
     const nfd = "cafe\u0301-列表.png";
