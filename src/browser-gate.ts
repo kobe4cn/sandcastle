@@ -24,8 +24,10 @@ export const pageFiles = (changed: string[], pagePaths: RegExp[]): string[] =>
 
 // 只看列表行和表格行：图例（「✅ 通过 ❌ 没过」）不算。 / Only list and table rows: a legend line ("✅ pass ❌ fail") doesn't count.
 const ITEM_LINE = /^\s*([-*]|\d+\.|\|)/;
-// 不带 U+FE0F：「⚠️」里也有「⚠」。 / Without U+FE0F: "⚠️" contains "⚠" too.
-const FAILED = /❌|⚠/;
+// 不带 U+FE0F：「⚠️」里也有「⚠」；「未验」也算没过（#775，ADR 0019）：verify 用完轮数仍剩「未验」行时由这里挡住自动合并。
+// Without U+FE0F: "⚠️" contains "⚠" too; an "unverified" row counts as failing too (#775, ADR 0019): when verify runs out
+// of rounds with "unverified" rows left, this is what blocks the auto-merge.
+const FAILED = /❌|⚠|未验/;
 const SHOT_REF = /[\w.-]+\.(png|jpe?g)/gi;
 const basename = (p: string) => p.split(/[\\/]/).at(-1) ?? p;
 // 评审逐条结论里没通过的行：行首（去掉 `-` / `*` / `1.` 列表符号后）是 ❌ 或 ❓。 / Failing rows in the reviewer's per-step verdict: ❌ or ❓ at the start of the line (after any `-` / `*` / `1.` list marker).
@@ -53,10 +55,10 @@ export function rebasePageHits(
 }
 
 /**
- * 浏览器验收缺什么（空数组就是都满足）：至少一张截图；RESULT.md 存在、列表行没有 ❌ / ⚠、引用的截图都在；review 标签是 done；
+ * 浏览器验收缺什么（空数组就是都满足）：至少一张截图；RESULT.md 存在、列表行没有 ❌ / ⚠ / 「未验」、引用的截图都在；review 标签是 done；
  * 验收之后没再改页面（stale 为空或不传）；标签是 done 时，评审有逐条的 browser-verdict 且没有 ❌ / ❓ 行（#84）。
- * What the browser check is missing (empty means all satisfied): at least one screenshot; RESULT.md exists, its list rows have no ❌ / ⚠,
- * and the screenshots it references exist; the review tag is done; no page changed after the check (stale empty or omitted);
+ * What the browser check is missing (empty means all satisfied): at least one screenshot; RESULT.md exists, its list rows have no ❌ / ⚠ /
+ * "unverified", and the screenshots it references exist; the review tag is done; no page changed after the check (stale empty or omitted);
  * when the tag is done, the reviewer gave a per-step browser-verdict with no ❌ / ❓ rows (#84).
  */
 export function browserProblems(

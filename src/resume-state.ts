@@ -15,8 +15,13 @@ const DATA_PREFIX = "<!-- sandcastle:reviewed-data ";
 /**
  * notes 是 implementer 写的验收说明（`.pr-notes/验收说明.md`）：它不提交，重试关掉沙箱后 worktree 被删就没了，所以随标记一起存，恢复时补回 PR 正文。
  * notes are the implementer's acceptance notes (`.pr-notes/验收说明.md`): they're not committed and vanish with the worktree once a retry closes the sandbox, so they're stored with the marker and restored into the PR body on resume.
+ * verifyPassed 是 verify（浏览器验收）的最终结论（#775）：只有页面票有值。随标记存下来，恢复路径才判得出要不要挡自动合并；
+ * 老标记没有这个字段时解析成 undefined，页面票按没通过挡（fail-closed）。
+ * verifyPassed is verify's (the browser check's) final verdict (#775): set for page tickets only. It's stored with the
+ * marker so the resume path can still tell whether to hold the auto-merge; old markers without the field parse as
+ * undefined, and page tickets are held as not passed (fail-closed).
  */
-export type ReviewedData = { summary: string; revisions: string[]; browserTag: string | undefined; browserVerdict: string | undefined; notes?: string | undefined };
+export type ReviewedData = { summary: string; revisions: string[]; browserTag: string | undefined; browserVerdict: string | undefined; notes?: string | undefined; verifyPassed?: boolean | undefined };
 export type ReviewedState = ReviewedData & { sha: string };
 
 /**
@@ -26,7 +31,7 @@ export type ReviewedState = ReviewedData & { sha: string };
  * `<` and `>` in the JSON become `\u003c` / `\u003e` so a `-->` in the summary can't end the comment early.
  */
 export function reviewedComment(sha: string, data: ReviewedData, m: Messages): string {
-  const json = JSON.stringify({ summary: data.summary, revisions: data.revisions, browserTag: data.browserTag ?? null, browserVerdict: data.browserVerdict ?? null, notes: data.notes ?? null })
+  const json = JSON.stringify({ summary: data.summary, revisions: data.revisions, browserTag: data.browserTag ?? null, browserVerdict: data.browserVerdict ?? null, notes: data.notes ?? null, verifyPassed: data.verifyPassed ?? null })
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e");
   return `${REVIEWED_MARK_PREFIX}${sha} -->\n${m.reviewedNote(sha)}\n\n${DATA_PREFIX}${json} -->`;
@@ -54,7 +59,10 @@ export function parseReviewed(comments: readonly string[]): ReviewedState | null
     // 旧评论没有 notes 字段：当成没存，恢复后照旧按验收说明缺失留给人。
     // Old comments have no notes field: treated as not stored, and the resume leaves the PR for a human as missing notes, as before.
     if (d.notes != null && typeof d.notes !== "string") return null;
-    return { sha, summary: d.summary, revisions: d.revisions, browserTag: d.browserTag ?? undefined, browserVerdict: d.browserVerdict ?? undefined, notes: d.notes ?? undefined };
+    // 旧评论没有 verifyPassed 字段（#775）：当成没存，页面票按 verify 没通过挡自动合并（fail-closed）。
+    // Old comments have no verifyPassed field (#775): treated as not stored, and page tickets are held as verify not passed (fail-closed).
+    if (d.verifyPassed != null && typeof d.verifyPassed !== "boolean") return null;
+    return { sha, summary: d.summary, revisions: d.revisions, browserTag: d.browserTag ?? undefined, browserVerdict: d.browserVerdict ?? undefined, notes: d.notes ?? undefined, verifyPassed: d.verifyPassed ?? undefined };
   } catch {
     return null;
   }

@@ -121,6 +121,7 @@ PROJECT.md 的「安全与部署」是可选节（英文项目写 `## Security &
 | `mainCheckEvery` | 4 | 按依赖选测试的票每合并几张，对 main 跑一次完整测试 |
 | `implementMaxSessions` | 3 | 一张票最多开几次全新的 implement 会话 |
 | `reviseMax` | 2 | reviewer 最多打回几次 |
+| `verifyMax` | 2 | verify（浏览器验收）会话不通过时最多 revise 几轮——RESULT.md 里有 ❌ / ⚠ / 「未验」的项，或会话没输出 VERIFIED；与 `reviseMax` 分开计数。轮数用完仍不通过时照常开 PR，由浏览器验收门槛留给人 |
 | `contextBudget` | 150000 | 单个会话的上下文预算（token） |
 | `agentIdleTimeoutS` | 2400 | agent 多久没输出算卡死 |
 | `pollIntervalMs` / `maxIdlePolls` | 10 分钟 / 12 | 调度间隔；连续空转多少次后结束。`Infinity` 表示一直运行（不空闲退出）——守护进程下用它：systemd / launchd 停服务时发 SIGTERM，和 Ctrl-C 一样收尾，退出码 143。调度轮撞上 forge 临时错误（如 HTTP 504）重试用完后本轮跳过、等一个调度间隔再试（不计入空转），连续 3 轮（`src/lifecycle.ts` 的 `SCHEDULE_FAIL_MAX`）都这样才结束运行，`Infinity` 一直运行模式下也生效；一轮含约 21 分钟的重试等待，3 轮至少一个多小时。设了 `SANDCASTLE_ONLY` 时空转不提前结束：指定的票还有能自己往下走的（等 CI、等 blocker、等 main 修好）就照常计空转，全部等人合并（逐张写明 PR 号）、stuck 或已关闭才立即结束（`src/lifecycle.ts` 的 `onlyStop`）；被选票拆出的子票自动算进指定范围——prep 写进父票 `## Split into` 清单的票，孙票也算（`src/guide.ts` 的 `expandOnly`）——被选票拆分后，退出判定看这些子票，不再看一直开着的父票 |

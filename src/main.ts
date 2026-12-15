@@ -84,7 +84,7 @@
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -150,7 +150,7 @@ import {
   type BrowserCheck, browserProblems, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
 } from "./browser-gate.ts";
 import { allowedSection, grantedProtected, protectedBlock, protectedHits, splitAllowed } from "./protected-paths.ts";
-import { isPageTicket } from "./verify.ts";
+import { isPageTicket, revisePagesHit, verifyBlocksMerge, verifyFailures } from "./verify.ts";
 import { failuresAction, gateFailedItems, prLink, protectedAction, rerunAction } from "./leave-action.ts";
 import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
@@ -291,6 +291,7 @@ const DECIDED_MARK = "<!-- sandcastle:decided -->";
  */
 const LIMITED_MARK = "<!-- sandcastle:limited -->";
 const REVISE_MAX = project.reviseMax; // reviewer 给 revise 时最多打回几次；之后仍不行就留 PR 给人 / maximum send-backs when the reviewer says revise; after that the PR is left for a human
+const VERIFY_MAX = project.verifyMax; // verify 不通过时最多 revise 几轮，与 reviseMax 分开计数；用完仍不通过照常进 review、由 browser-gate 加 verify 的最终结论留给人 / maximum revise rounds when verify fails, counted separately from reviseMax; still failing after that, review proceeds as usual and browser-gate plus verify's final verdict leave it for a human
 const CONTEXT_BUDGET = project.contextBudget; // 单个会话的上下文预算 / context budget per session
 const REMOTE = project.remote;
 const BASE_BRANCH = project.baseBranch;
@@ -2373,6 +2374,19 @@ type Reviewed = {
    * HEAD at the browser check (end of implement); unset without .browser-check/ or when unreadable. The resume path lacks it and is treated as stale (#58).
    */
   browserAt?: string;
+  /**
+   * verify（浏览器验收）最终有没有通过（ADR 0019，#775）：最后一轮 verifyFailures 为空才是 true，只有页面票有值。
+   * 会话没收尾（没输出 VERIFIED）时 RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到，land 由
+   * verifyBlocksMerge 并进浏览器验收的 block。随评审标记落盘；恢复路径从标记读回，老标记没有这个字段时为
+   * undefined，页面票按没通过挡（fail-closed，只写了 Browser check、diff 没命中 pagePaths 的票 browserStale 也不成立）。
+   * Whether verify (the browser check) finally passed (ADR 0019, #775): true only when the last round's verifyFailures
+   * is empty; set for page tickets only. A session that never finished (no VERIFIED output) may still have left an
+   * all-✅ RESULT.md — a gap browser-gate can't see — so land merges it into the browser-check block via
+   * verifyBlocksMerge. It's persisted with the review marker; the resume path reads it back, and old markers without
+   * the field give undefined, which holds page tickets as not passed (fail-closed: a ticket whose Browser check is in
+   * the body but whose diff misses pagePaths isn't held by browserStale either).
+   */
+  verifyPassed?: boolean;
 };
 
 async function build(issue: Issue) {
@@ -2534,7 +2548,7 @@ async function build(issue: Issue) {
       const head = hostHead(sandbox.worktreePath);
       if (head) {
         const notes = readAcceptanceNotes(await outputsDir(sandbox));
-        markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict, notes });
+        markReviewed(issue, { sha: head, summary: r.reviewed.summary, revisions: r.reviewed.revisions, browserTag: r.reviewed.browserTag, browserVerdict: r.reviewed.browserVerdict, verifyPassed: r.reviewed.verifyPassed, notes });
       }
       bumpDelivery(head ? { phase: "gate", headSha: head, reviewedSha: head } : { phase: "gate" });
     } else {
@@ -2669,7 +2683,7 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
   const state = parseReviewed(comments);
   if (resumeDecision(state, head) === "resume" && state) {
     console.log(t(`  ↻ 接着上次：#${issue.id} 评审已过，直接跑门槛`, `  ↻ Resuming: #${issue.id} already passed review; going straight to the gate`));
-    return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict, notes: state.notes };
+    return { runs: [], revisions: state.revisions, verdict: "merge", summary: state.summary, browserTag: state.browserTag, browserVerdict: state.browserVerdict, verifyPassed: state.verifyPassed, notes: state.notes };
   }
   // 标记和 HEAD 对不上要清掉：先记一条 incomplete 事件（S09b，#274）——标记指的提交不在当前 HEAD 上，评审结论
   // 不能沿用；上面读不到评论 / HEAD 的 return undefined 不清标记，不写。
@@ -2717,28 +2731,84 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
     return { done: false as const, implement, noChange: outcome === "no-change" };
   }
   // 浏览器验收搬进 verify 会话（ADR 0019，#774）：页面票（票里有 Browser check，或 diff 命中 browser.pagePaths——取不到
-  // diff 也算，fail-closed）在 review 之前开一次全新的 verify 会话，做截图、RESULT.md 和 e2e 沉淀。verify 的结果不判，
-  // 跑完直接往下走；不通过的 revise 循环是后续票的事。
+  // diff 也算，fail-closed）在 review 之前起 verify 会话，做截图、RESULT.md 和 e2e 沉淀。verify 不通过（RESULT.md 有
+  // ❌ / ⚠ / 「未验」项，或会话没输出 VERIFIED，#775）时把这些项当修改意见开 revise 会话，改完重跑 verify；最多
+  // VERIFY_MAX 轮（与评审的 reviseMax 分开计数），用完仍不通过照常往下走，由 browser-gate 加 verify 的最终结论
+  // （Reviewed.verifyPassed，RESULT.md 看不出「没收尾」时也要挡）留给人。
   // The browser check moved into a verify session (ADR 0019, #774): page tickets (a Browser check in the ticket, or the
-  // diff hits browser.pagePaths — an unreadable diff counts too, fail-closed) get one fresh verify session before review
-  // for the screenshots, RESULT.md and e2e. Its outcome isn't judged here; execution just continues — the revise loop for
-  // failures is a later ticket.
+  // diff hits browser.pagePaths — an unreadable diff counts too, fail-closed) get verify sessions before review for the
+  // screenshots, RESULT.md and e2e. When verify fails (RESULT.md rows with ❌ / ⚠ / "unverified", or the session output no
+  // VERIFIED, #775), those rows become the requested changes of a revise session and verify reruns afterwards; at most
+  // VERIFY_MAX rounds (counted separately from the reviewer's reviseMax) — still failing after that, execution continues
+  // as usual and browser-gate plus verify's final verdict (Reviewed.verifyPassed, which also holds the merge when
+  // RESULT.md can't show the session never finished) leave it for a human.
   const diffFiles = await ticketDiffFiles(sandbox, issue);
-  if (isPageTicket({ hasBrowser: DOC.hasBrowser, browserCheck: issue.browserCheck, changed: diffFiles, pagePaths: project.browser.pagePaths })) {
-    note?.("verify");
-    await run("verify", `verify-${issue.id}`, (agent) => sandbox.run({
-      name: `verify-${issue.id}`,
-      maxIterations: 1,
-      idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
-      completionSignal: [VERIFIED],
-      agent,
-      promptFile: PROMPTS.verify,
-      promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch, BASE: targetRef(issue) },
-    }));
-  }
+  const pageTicket = isPageTicket({ hasBrowser: DOC.hasBrowser, browserCheck: issue.browserCheck, changed: diffFiles, pagePaths: project.browser.pagePaths });
   // 浏览器验收在 verify 里做：记下 verify 结束时的 HEAD，之后 revise / fix 改了页面就判截图过期（#58）。由编排器记，不靠 agent 写。
   // The browser check happens in verify: record HEAD when verify ends, so pages changed later by revise / fix mark the screenshots stale (#58). Recorded by the orchestrator, not the agent.
-  const browserAt = existsSync(join(await outputsDir(sandbox), ".browser-check")) ? (await sandboxHead(sandbox)) || undefined : undefined;
+  let browserAt: string | undefined;
+  // verify 的 revise 轮数（页面票整个生命周期内只增不减，评审打回后重跑 verify 不重置）和会话序号（名字要唯一）。
+  // The verify revise rounds (only ever incremented over the page ticket's lifetime; a verify rerun after a review send-back doesn't reset it) and the session counter (names must stay unique).
+  let verifyRounds = 0;
+  let verifyRuns = 0;
+  // verify 的最终结论（#775 PR 验收 must-fix 1）：每轮 verify 后刷新，循环退出时就是最后一轮的结论。会话没收尾
+  // （没输出 VERIFIED）时 RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到，land 要靠它挡自动合并。
+  // verify's final verdict (#775 PR acceptance must-fix 1): refreshed after each verify round, so on loop exit it is
+  // the last round's. A session that never finished (no VERIFIED output) may still have left an all-✅ RESULT.md — a
+  // gap browser-gate can't see — and land needs this to hold the auto-merge.
+  let verifyPassed: boolean | undefined;
+  // 每轮以一次 verify 结束：删旧 RESULT（verify 没写出新文件时不能拿上一轮的当通过；isolated 模式下 outputsDir 是
+  // 取回的副本，得在沙箱里删）→ 跑 verify → 判失败项 → 还有失败且轮数没用完就开 revise 改产品代码，再回到开头。
+  // Every round ends with a verify: drop the old RESULT (a verify that wrote no new file must not pass on the previous
+  // round's; under isolation outputsDir is a fetched copy, so the delete happens in the sandbox) → run verify → collect the
+  // failing rows → with failures left and rounds to spend, open a revise that fixes the product code, then back to the top.
+  const verifyLoop = async () => {
+    for (;;) {
+      verifyRuns++;
+      await sandbox.exec(`rm -f ${BROWSER_DIR}/RESULT.md`).catch(() => undefined);
+      const r = await run("verify", `verify-${issue.id}-${verifyRuns}`, (agent) => sandbox.run({
+        name: `verify-${issue.id}-${verifyRuns}`,
+        maxIterations: 1,
+        idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
+        completionSignal: [VERIFIED],
+        agent,
+        promptFile: PROMPTS.verify,
+        promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch, BASE: targetRef(issue) },
+      }));
+      const outputs = await outputsDir(sandbox);
+      let result: string | undefined;
+      try {
+        // 非 isolated 模式下 outputs 就在 worktree 里：RESULT.md 可能被换成了指向外部的符号链接，readFileSync 会
+        // 跟着读出去，先 lstat 拒掉（按读不到算，fail-closed）。 / Outside isolation outputs is the worktree itself:
+        // RESULT.md may have been swapped for a symlink pointing elsewhere, which readFileSync would follow; lstat
+        // first and refuse (counts as unreadable, fail-closed).
+        const resultFile = join(outputs, BROWSER_DIR, "RESULT.md");
+        result = lstatSync(resultFile).isSymbolicLink() ? undefined : readFileSync(resultFile, "utf8");
+      } catch {
+        result = undefined; // 读不到 RESULT.md 按没完成算（fail-closed）。 / An unreadable RESULT.md counts as not finished (fail-closed).
+      }
+      browserAt = existsSync(join(outputs, BROWSER_DIR)) ? (await sandboxHead(sandbox)) || undefined : undefined;
+      const failures = verifyFailures(result, r.completionSignal === VERIFIED);
+      verifyPassed = failures.length === 0;
+      if (failures.length === 0 || verifyRounds >= VERIFY_MAX) return;
+      verifyRounds++;
+      const name = `revise-${issue.id}-v${verifyRounds}`;
+      await run("revise", name, (agent) => sandbox.run({
+        name,
+        maxIterations: 1,
+        idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
+        agent,
+        prompt: project.texts.verifyRevisePrompt({
+          issueId: issue.id, branch: issue.branch, title: issue.title, viewIssue: forge.viewIssueCommand(issue.id),
+          items: failures.map((l) => `- ${l}`).join("\n"),
+        }),
+      }));
+    }
+  };
+  if (pageTicket) {
+    note?.("verify");
+    await verifyLoop();
+  }
   // 实现结束、进入评审：更新本地交付状态的阶段（S08a，只记录）。 / Implement done, review begins: update the local delivery state's phase (S08a, a record only).
   note?.("review");
   // S08d 强制中断点「implement」：实现刚结束、评审还没开。 / The S08d forced crash point "implement": implement just ended, the review hasn't started.
@@ -2765,6 +2835,9 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   while (revisions.length < REVISE_MAX && tagged(reviews.at(-1)!.stdout, "verdict") === "revise") {
     const items = tagged(reviews.at(-1)!.stdout, "revise") ?? "（reviewer 没有列出修改意见）";
     const name = `revise-${issue.id}-${revisions.length + 1}`;
+    // revise 前后各取一次沙箱 HEAD，算这次 revise 改了哪些文件：改到页面时下面要先重跑 verify（ADR 0019）。
+    // Read the sandbox HEAD before and after the revise to get what it changed: with pages hit below, verify reruns first (ADR 0019).
+    const before = await sandboxHead(sandbox);
     const revise = await run("revise", name, (agent) => sandbox.run({
       name,
       maxIterations: 1,
@@ -2774,6 +2847,14 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
         issueId: issue.id, branch: issue.branch, title: issue.title, viewIssue: forge.viewIssueCommand(issue.id), items,
       }),
     }));
+    const after = await sandboxHead(sandbox);
+    // 评审 revise 改到页面（HEAD 取不到也按改到了算，fail-closed）时先重跑 verify、更新 browserAt，再进下一轮评审：
+    // 截图和 RESULT 对的是最终代码。没改到页面就不重跑；verifyRounds 不重置，两边的计数互不干扰。
+    // When the review revise hit pages (an unreadable HEAD counts as a hit too, fail-closed), verify reruns first and
+    // browserAt updates, then the next review round: the screenshots and RESULT must match the final code. No page hit,
+    // no rerun; verifyRounds isn't reset — the two loops never reset each other's count.
+    const changedByRevise = before && after ? await diffNames(sandbox, `${before} HEAD`) : undefined;
+    if (pageTicket && revisePagesHit(changedByRevise, project.browser.pagePaths)) await verifyLoop();
     revisions.push({ items, run: revise });
     reviews.push(await runReview(revisions.length));
   }
@@ -2786,6 +2867,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
     browserTag: tagged(review.stdout, "browser-check"),
     browserVerdict: tagged(review.stdout, "browser-verdict"),
     browserAt,
+    verifyPassed,
   };
   return { done: true as const, implement, reviewed };
 }
@@ -2941,6 +3023,7 @@ async function gateAndCollect(
     browserTag: reviewed.browserTag,
     browserVerdict: reviewed.browserVerdict,
     browserStale: staleBrowser,
+    verifyPassed: reviewed.verifyPassed,
     // 重试关掉沙箱后 worktree 里的验收说明没了：用评审标记里存的那份（恢复路径才有）。
     // After a retry closed the sandbox the worktree's notes are gone: use the copy stored with the reviewed marker (only the resume path has one).
     notes: readAcceptanceNotes(outputs) ?? reviewed.notes,
@@ -3806,10 +3889,27 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     : "";
   // 改了页面的票，浏览器验收是自动合并的硬条件（src/browser-gate.ts）；不满足时同样附进每条留给人的原因。
   // For tickets that change pages, the browser check is a hard condition for auto-merge (src/browser-gate.ts); when unmet it's likewise added to every leave-for-human reason.
-  const { block: browserBlock } = browserVerdict(
-    { pages: pageChanged, hasBrowser: DOC.hasBrowser, browser: result.browser, tag: result.browserTag, stale: result.browserStale, verdict: result.browserVerdict },
-    M,
-  );
+  // verify 用完轮数仍没收尾（会话没输出 VERIFIED，#775 PR 验收 must-fix 1）时，RESULT.md 可能还是全 ✅——这个缺口
+  // browser-gate 看不到，结论在 Reviewed.verifyPassed 里，并进同一个 block（fail-closed，不动 browser-gate.ts）。
+  // 页面票按 isPageTicket 的口径用最终 diff 重判（复验 must-fix 1）：恢复路径的老标记没有 verifyPassed 时也按
+  // 没通过挡——只写了 Browser check、diff 没命中 pagePaths 的票 browserStale 同样不成立，不挡会被自动合并。
+  // When verify ran out of rounds without finishing (the session output no VERIFIED, #775 PR acceptance must-fix 1),
+  // RESULT.md may still be all ✅ — a gap browser-gate can't see; the verdict sits in Reviewed.verifyPassed and merges
+  // into the same block (fail-closed, browser-gate.ts untouched). The page ticket is re-judged from the final diff
+  // per isPageTicket (re-review must-fix 1): a resume from an old marker without verifyPassed is held as not passed
+  // too — a ticket whose Browser check is in the body but whose diff misses pagePaths isn't held by browserStale
+  // either, and without this it would auto-merge.
+  const verifyNote = verifyBlocksMerge(
+    isPageTicket({ hasBrowser: DOC.hasBrowser, browserCheck: issue.browserCheck, changed: result.changed, pagePaths: project.browser.pagePaths }),
+    result.verifyPassed,
+  ) ? M.reasonVerifyNotFinished : "";
+  const browserBlock = [
+    browserVerdict(
+      { pages: pageChanged, hasBrowser: DOC.hasBrowser, browser: result.browser, tag: result.browserTag, stale: result.browserStale, verdict: result.browserVerdict },
+      M,
+    ).block,
+    verifyNote,
+  ].filter(Boolean).join("\n\n") || undefined;
   const browserNote = browserBlock ? `\n\n${browserBlock}` : "";
   // 终端也逐条写缺什么（和 PR 评论同一段原因）。 / The terminal also lists what's missing (the same reason as the PR comment).
   const logBrowserBlock = () => browserBlock && console.log(`    ${browserBlock}`);
@@ -3902,7 +4002,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     // 通知的「需要你做」段逐条列缺什么（输入同上面 browserVerdict 那组）；没配浏览器验收时就是 browserBlock 原文（#669）。
     // The notification's "what you need to do" section lists what's missing one per line (the same inputs as browserVerdict
     // above); with no browser check configured it's the browserBlock text verbatim (#669).
-    const problems = DOC.hasBrowser ? browserProblems(result.browser, result.browserTag, M, result.browserStale, result.browserVerdict) : [browserBlock];
+    const problems = DOC.hasBrowser
+      ? [...browserProblems(result.browser, result.browserTag, M, result.browserStale, result.browserVerdict), ...(verifyNote ? [verifyNote] : [])]
+      : [browserBlock];
     leaveForHuman(issue, pr, browserBlock, { phase: "land", class: "policy" }, failuresAction(problems, actionPrLink(issue, pr), M));
     console.log(
       DOC.hasBrowser
