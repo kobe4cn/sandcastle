@@ -20,3 +20,4 @@
 - [0016 票的目标分支：标签 > 配置规则 > baseBranch](0016-ticket-target-branch.md)
 - [0017 PR 验收：只读评估与自动合并的条件](0017-pr-acceptance.md)
 - [0018 控制台：只监听本机、不保存状态、不加依赖](0018-console.md)
+- [0019 浏览器验收拆到 verify 阶段，revise 后自动重做](0019-verify-phase.md)
