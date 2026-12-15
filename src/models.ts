@@ -1016,8 +1016,8 @@ export interface UsageRecord {
    */
   readonly budgetWrap?: boolean;
   /**
-   * budgetWrap 判定用的软线（#781 / #768）：记录当时的值，#769 换阈值后老记录仍按写下的线判。
-   * The soft line the budgetWrap judgement used (#781 / #768): the value at record time, so after #769 changes the threshold, older records stay judged by the line they carry.
+   * budgetWrap 判定用的软线（#782 / #768）：记录当时的值，#769 换阈值后老记录仍按写下的线判。
+   * The soft line the budgetWrap judgement used (#782 / #768): the value at record time, so after #769 changes the threshold, older records stay judged by the line they carry.
    */
   readonly soft?: number;
   /**
