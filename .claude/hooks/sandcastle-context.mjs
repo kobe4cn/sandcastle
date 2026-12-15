@@ -7,7 +7,8 @@
 //   每个子代理只许读一张图，自己的上下文也不过 150k。子代理里触发的 hook 输入带 agent_id / agent_type，主线程没有。
 // PostToolUse(*)：从会话记录取最近一条 assistant 消息的上下文（输入 + 缓存写 + 缓存读），加上刚返回的工具结果估算，
 //   到 SOFT 时要求收尾：implement 验收标准都做完的照常输出 COMPLETE（不然会多开一次只用来确认的会话，2026-11-25 #1274），
-//   没做完的交接给下一个全新会话（3 次会话做不完退回 prep 拆票）；到 HARD 时要求立刻结束。
+//   没做完的交接给下一个全新会话（3 次会话做不完退回 prep 拆票）；verify（ADR 0019）把手上这一项截完、已验的写进
+//   .browser-check/RESULT.md、没验的标「未验」（按不通过打回 revise）；到 HARD 时要求立刻结束。
 //   同一会话每多 STEP 才再提醒一次，避免每次工具调用都刷屏。
 // .claude/hooks/sandcastle-context.mjs: context budget guard inside the Sandcastle sandbox (installed into projects by sandpipe onboard).
 // Only active when SANDCASTLE_PROFILE is set (the pipeline sets it for claude in the container); host sessions are unaffected.
@@ -17,7 +18,8 @@
 //   each subagent may read only one image, keeping its own context under 150k. Hook input from subagents carries agent_id / agent_type; the main thread's doesn't.
 // PostToolUse(*): estimate context from the latest assistant message in the transcript (input + cache write + cache read) plus the tool result just returned;
 //   at SOFT, ask to wrap up: implement sessions that finished every acceptance criterion still output COMPLETE (otherwise an extra session opens just to confirm, 2026-11-25 #1274),
-//   unfinished work is handed to a fresh session (after 3 sessions it goes back to prep to be split); at HARD, ask to stop immediately.
+//   unfinished work is handed to a fresh session (after 3 sessions it goes back to prep to be split); verify (ADR 0019) finishes the item at hand, writes what it
+//   verified into .browser-check/RESULT.md and marks the rest "unverified" (which counts as failed and sends the ticket back to revise); at HARD, ask to stop immediately.
 //   Within one session, remind again only every STEP more, so not every tool call is flooded.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 
@@ -108,10 +110,18 @@ export function checkBudget(input, env, state) {
   const impl =
     '收尾：验收标准如果都已做完、相关测试通过，提交后照常输出 <promise>COMPLETE</promise>，不要再开始新的检查或改动。' +
     '还有没做完的：把已经能通过测试的改动提交（提交信息写明完成了哪些验收标准）；在 issue 上留进度评论，写清已完成、未完成、下一步从哪个 file:line 接着做；然后结束会话，**这时不要输出 <promise>COMPLETE</promise>**。下一个全新会话会按这条评论接着做；3 次会话仍做不完，prep 会把剩下的拆成更小的票。';
+  // verify（ADR 0019）的收尾：验收项做一半也要让 RESULT.md 完整——没验的标「未验」，门槛按不通过打回 revise 重验
+  // verify's (ADR 0019) wrap-up: even a half-done verification leaves RESULT.md complete — unverified items are marked so, and the gate sends them back to revise as failures
+  const verify =
+    '收尾：不再开始新的验收项，把手上这一项截完，已验完的结论写进 .browser-check/RESULT.md；还没验到的项在 RESULT.md 里逐条标「未验」（按验收不通过处理，会打回 revise 重验），把能通过的改动（自己沉淀的 e2e 用例）提交，然后结束会话。';
   const other = '收尾：不再开始新的探索或改动，把手上这一项做完、提交，按提示词的要求输出结论；没来得及看的部分在输出里写明，交给下一轮。';
-  // 没有阶段名（编排脚本还是旧进程，没传 SANDCASTLE_PHASE）时两种都给，由 agent 按自己的任务对号入座
-  // Without a phase name (the pipeline is an old process that doesn't pass SANDCASTLE_PHASE), give both, and the agent picks the one matching its task
-  const handoff = phase === 'implement' ? impl : phase ? other : `若你在实现一张票（implement）——${impl}若是其他阶段（prep / review / revise / fix / rebase / re-review）——${other}`;
+  // 没有阶段名（编排脚本还是旧进程，没传 SANDCASTLE_PHASE）时几种都给，由 agent 按自己的任务对号入座
+  // Without a phase name (the pipeline is an old process that doesn't pass SANDCASTLE_PHASE), give each kind, and the agent picks the one matching its task
+  let handoff;
+  if (phase === 'implement') handoff = impl;
+  else if (phase === 'verify') handoff = verify;
+  else if (phase) handoff = other;
+  else handoff = `若你在实现一张票（implement）——${impl}若是验证一张票（verify）——${verify}若是其他阶段（prep / review / revise / fix / rebase / re-review）——${other}`;
   const level = ctx >= HARD ? `已到 ${k(ctx)}，接近 150k 预算上限，立刻` : `已到约 ${k(ctx)}（预算 150k），现在`;
   return `上下文预算：本会话上下文${level}${handoff}之后只读必要的几行（grep -n / sed -n 小范围），不要再整读文件或跑输出很长的命令。`;
 }

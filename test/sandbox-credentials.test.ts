@@ -12,7 +12,7 @@ const ALL = ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"];
 
 describe("CREDENTIAL_PHASES", () => {
   it("是 models.ts 的 PHASES 加 gate（gate 不进 PHASES，免得 models.json 要配 phases.gate）", () => {
-    expect([...CREDENTIAL_PHASES]).toEqual(["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept", "gate"]);
+    expect([...CREDENTIAL_PHASES]).toEqual(["prep", "implement", "verify", "review", "revise", "fix", "rebase", "re-review", "accept", "gate"]);
   });
 });
 
@@ -43,6 +43,21 @@ describe("phaseCredentials", () => {
     }
     // accept 收窄了容器级可留的键：只剩 accept 也允许的键
     expect(r.containerKeys).toEqual(["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN"]);
+  });
+
+  it("verify 没写时继承 implement 的 allow / deny（ADR 0019，与模型档案的回退同口径）", () => {
+    const allow = phaseCredentials(resolveRunPolicy({ credentials: { allow: { implement: ["GH_TOKEN"] } } }), ALL);
+    expect(allow.byPhase.verify).toEqual(["GH_TOKEN"]);
+    expect(allow.byPhase.review).toEqual(ALL);
+    const deny = phaseCredentials(resolveRunPolicy({ credentials: { allow: { implement: ["GH_TOKEN", "ANTHROPIC_AUTH_TOKEN"] }, deny: { implement: ["GH_TOKEN"] } } }), ALL);
+    expect(deny.byPhase.verify).toEqual(["ANTHROPIC_AUTH_TOKEN"]);
+    expect(deny.byPhase.prep).toEqual(ALL);
+  });
+
+  it("verify 写了自己的清单（含空数组）就不继承 implement", () => {
+    const r = phaseCredentials(resolveRunPolicy({ credentials: { allow: { implement: ["GH_TOKEN"], verify: ["CLAUDE_CODE_OAUTH_TOKEN"] } } }), ALL);
+    expect(r.byPhase.verify).toEqual(["CLAUDE_CODE_OAUTH_TOKEN"]);
+    expect(phaseCredentials(resolveRunPolicy({ credentials: { allow: { implement: ["GH_TOKEN"], verify: [] } } }), ALL).byPhase.verify).toEqual([]);
   });
 
   it("配 gate 为空数组：gate 一个键都拿不到，容器级可留的键是空", () => {

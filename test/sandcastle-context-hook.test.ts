@@ -91,10 +91,26 @@ describe('checkBudget：上下文到预算时要求收尾', () => {
     expect(checkBudget(post(p), {}, new Map())).toBeUndefined();
   });
 
+  it('verify 阶段（ADR 0019）：SOFT 要求截完手上这一项、已验的写进 .browser-check/RESULT.md、没验的标「未验」，不是 implement 的文案', () => {
+    const p = transcript('verify-soft', [SOFT + 1_000]);
+    const reason = checkBudget(post(p), { ...env, SANDCASTLE_PHASE: 'verify' }, new Map());
+    expect(reason).toContain('.browser-check/RESULT.md');
+    expect(reason).toContain('未验');
+    expect(reason).not.toContain('进度评论');
+  });
+
+  it('verify 阶段到 HARD 要求立刻结束', () => {
+    const reason = checkBudget(post(transcript('verify-hard', [HARD + 1_000])), { ...env, SANDCASTLE_PHASE: 'verify' }, new Map());
+    expect(reason).toContain('立刻');
+    expect(reason).toContain('.browser-check/RESULT.md');
+  });
+
   it('没有阶段名时 implement 与其他阶段的收尾要求都给', () => {
     const reason = checkBudget(post(transcript('nophase', [SOFT + 1_000])), { SANDCASTLE_PROFILE: 'glm' }, new Map());
     expect(reason).toContain('进度评论');
     expect(reason).toContain('输出结论');
+    // 通用文案的阶段列表里有 verify（编排脚本还是旧进程、没传阶段名时，verify 会话也要能对号入座）
+    expect(reason).toContain('verify');
   });
 
   it('子代理里的工具调用不提醒（上下文另算）', () => {
