@@ -10,6 +10,8 @@
 //   没做完的按四节格式在 issue 上发交接评论（#770），交给下一个全新会话（3 次会话做不完退回 prep 拆票）；verify（ADR 0019）
 //   把手上这一项截完、已验的写进 .browser-check/RESULT.md、没验的标「未验」（按不通过打回 revise）；到 HARD 时要求立刻结束。
 //   同一会话每多 STEP 才再提醒一次，避免每次工具调用都刷屏。
+// PostToolUse(Bash)：单次输出（stdout + stderr）按 4 字符 1 token 估超过 8k 时提醒一次「输出写进文件、再 tail / grep 局部看」（#792，#771 决定 1A/2），
+//   每个会话只提醒一次、不改写命令、不加配置项；和预算提醒同一次调用触发时两段合成一条输出。/4 与预算的 /3 是两个口径，别合并。
 // .claude/hooks/sandcastle-context.mjs: context budget guard inside the Sandcastle sandbox (installed into projects by sandpipe onboard).
 // Only active when SANDCASTLE_PROFILE is set (the pipeline sets it for claude in the container); host sessions are unaffected.
 // PreToolUse(Read): when the profile sets SANDCASTLE_NO_IMAGES=1 (the main model can't see images, e.g. glm-5.3), the main thread may not read images:
@@ -21,6 +23,8 @@
 //   unfinished work is handed to a fresh session via a four-section handoff comment on the issue (#770) (after 3 sessions it goes back to prep to be split); verify (ADR 0019) finishes the item
 //   at hand, writes what it verified into .browser-check/RESULT.md and marks the rest "unverified" (which counts as failed and sends the ticket back to revise); at HARD, ask to stop immediately.
 //   Within one session, remind again only every STEP more, so not every tool call is flooded.
+// PostToolUse(Bash): when a single output (stdout + stderr) exceeds about 8k tokens at 4 characters per token, remind once to write output into a file and view it with tail / grep (#792, #771 decisions 1A/2),
+//   only once per session, without rewriting commands or adding a config option; when it fires on the same call as the budget reminder, both are merged into one message. The /4 estimate is separate from the budget's /3; do not merge them.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 
 export const SOFT = 100_000;
@@ -126,6 +130,46 @@ export function checkBudget(input, env, state) {
   return `上下文预算：本会话上下文${level}${handoff}之后只读必要的几行（grep -n / sed -n 小范围），不要再整读文件或跑输出很长的命令。`;
 }
 
+// 单次大输出的阈值：固定 8k token（#771 决定 1A），不加配置项。
+// Threshold for one oversized output: a fixed 8k tokens (#771 decision 1A), no config option.
+const BIG_OUTPUT_TOKENS = 8_000;
+
+/**
+ * Bash 单次输出（stdout + stderr）按 4 个字符 1 个 token 估的 token 数。和 resultTokens 的 / 3 是两个口径（预算估算在用），别合并。
+ * Token estimate of a single Bash output (stdout + stderr) at 4 characters per token. Separate from resultTokens' / 3 (used by the budget), do not merge them.
+ */
+// tool_response 通常是 { stdout, stderr }；取不到这两个字段时整个当字符串估。
+// The tool_response is usually { stdout, stderr }; without those fields, estimate the whole thing as a string.
+const bigOutputTokens = (response) => {
+  const r = response ?? '';
+  let text;
+  if (r && typeof r === 'object' && (typeof r.stdout === 'string' || typeof r.stderr === 'string')) {
+    text = String(r.stdout ?? '') + String(r.stderr ?? '');
+  } else {
+    text = typeof r === 'string' ? r : JSON.stringify(r);
+  }
+  return Math.ceil(text.length / 4);
+};
+
+/**
+ * 返回大输出提醒（输出写进文件、再用 tail / grep 局部看）；非 Bash、没超限、本会话已提醒过返回 undefined。state 记每个会话提醒过没有（键 big:<session_id>）。
+ * Big-output reminder (write output into a file, then view it with tail / grep); undefined for non-Bash, under the limit, or already reminded this session. state records whether each session was reminded (key big:<session_id>).
+ */
+export function checkBigOutput(input, env, state) {
+  if (!env.SANDCASTLE_PROFILE || input.agent_id) return undefined; // 与预算提醒同条件：子代理的上下文另算 / same conditions as the budget reminder: a subagent's context is counted separately
+  if (input.tool_name !== 'Bash') return undefined;
+  const tokens = bigOutputTokens(input.tool_response);
+  if (tokens <= BIG_OUTPUT_TOKENS) return undefined;
+  const key = `big:${input.session_id}`;
+  if (state.has(key)) return undefined;
+  state.set(key, true);
+  return (
+    `大输出：这条 Bash 的单次输出约 ${k(tokens)}（阈值 ${k(BIG_OUTPUT_TOKENS)}），整段都进了上下文。` +
+    '之后的命令把输出写进文件、再局部看：`<命令> > /tmp/xxx.log 2>&1`，然后 `tail -n 50 /tmp/xxx.log` 或 `grep -n 关键词 /tmp/xxx.log` 取需要的几行（长任务放后台、输出落文件、分段查看）。' +
+    '这次拿到的结果直接用着继续，不要原样重跑；本会话只提醒这一次。'
+  );
+}
+
 const STATE_FILE = '/tmp/sandcastle-context-hook.json';
 
 function loadState() {
@@ -156,10 +200,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
   } else if (input.hook_event_name === 'PostToolUse') {
     const state = loadState();
-    const reason = checkBudget(input, process.env, state);
-    if (reason) {
+    // 预算提醒和大输出提醒都跑，两段 reason 用空行拼成一条；任一触发才落 state（大输出每会话只提醒一次靠 state）。
+    // Run both the budget and the big-output reminder and join the two reasons with a blank line; save state only when either fires (the once-per-session big-output memory lives in state).
+    const reasons = [checkBudget(input, process.env, state), checkBigOutput(input, process.env, state)].filter((r) => r);
+    if (reasons.length > 0) {
       saveState(state);
-      console.log(JSON.stringify({ decision: 'block', reason }));
+      console.log(JSON.stringify({ decision: 'block', reason: reasons.join('\n\n') }));
     }
   }
 }
