@@ -44,7 +44,7 @@ export type DeliveryState = {
   issue: string;
   delivery: string;
   attempt: number;
-  /** 进度：当前阶段（implement / review / gate / ended）、阶段结果（running / ok / failed）。 / Progress: the current phase (implement / review / gate / ended) and its result (running / ok / failed). */
+  /** 进度：当前阶段（implement / verify / review / gate / ended）、阶段结果（running / ok / failed）。 / Progress: the current phase (implement / verify / review / gate / ended) and its result (running / ok / failed). */
   phase: string;
   phaseResult: string;
   /** 进度：这条交付到目前累计的尝试次数（本地状态丢过会少计，只影响记录）。 / Progress: attempts counted for this delivery so far (undercounted if the local state was lost; a record only). */

@@ -17,7 +17,7 @@
 import type { ResolvedRunPolicy } from "./policy.ts";
 
 /** 能拿到凭据的阶段：models.ts 的 PHASES 加 gate（门槛不是 agent 阶段）。 / Phases that can hold credentials: PHASES from models.ts plus gate (the gate run isn't an agent phase). */
-export const CREDENTIAL_PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept", "gate"] as const;
+export const CREDENTIAL_PHASES = ["prep", "implement", "verify", "review", "revise", "fix", "rebase", "re-review", "accept", "gate"] as const;
 
 /** 一个凭据阶段。 / One credential phase. */
 export type CredentialPhase = (typeof CREDENTIAL_PHASES)[number];
@@ -45,6 +45,7 @@ export interface PhaseCredentials {
  * allow 里写了的阶段只拿清单里列的、也在全集内的键；没写的阶段拿全集；不配清单时每个阶段都是全集。
  * deny 里写了的阶段再从本该拿到的键（allow 算出的集合，没写 allow 就是全集）里去掉列出的键，deny 优先于 allow；
  * 列了本阶段根本拿不到的键等于没去掉——天然无效，和 allow 一样忽略、不报错。
+ * verify 没写时继承 implement 的 allow / deny（ADR 0019，与 models.json 档案列表的回退同口径；verify 自己写了——含空数组——就不继承）。
  * 容器级 env 只能留所有阶段都允许的键——install 的 onSandboxReady 由库执行、没有 stdin 注入，只能拿到它们。
  * 清单里列了全集之外的键：忽略、不报错（doctor 在 S05d3 里列实际拿到的键）。所有键列表都排序、去重。
  * Compute the allowed keys per phase and the keys that may stay in the container-level env (the strict allow-list
@@ -52,10 +53,11 @@ export interface PhaseCredentials {
  * exist in the full set; an unwritten phase gets the full set; with no list configured every phase gets the full set.
  * A phase written in deny further loses the listed keys from what it would otherwise get (the allow-computed set, or
  * the full set without allow) — deny wins over allow; a key the phase wouldn't get anyway removes nothing and is
- * ignored without an error, just like allow. The container-level env may keep only keys that every phase allows —
- * install's onSandboxReady runs inside the library with no stdin injection, so it can only get those. Keys listed but
- * outside the full set are ignored without an error (doctor lists the actually granted keys in S05d3). Every returned
- * list is sorted and deduped.
+ * ignored without an error, just like allow. verify, when unwritten, inherits implement's allow / deny (ADR 0019, the
+ * same fallback as models.json's profile lists; verify's own entry — an empty array included — overrides it). The
+ * container-level env may keep only keys that every phase allows — install's onSandboxReady runs inside the library
+ * with no stdin injection, so it can only get those. Keys listed but outside the full set are ignored without an
+ * error (doctor lists the actually granted keys in S05d3). Every returned list is sorted and deduped.
  */
 export function phaseCredentials(policy: ResolvedRunPolicy, allKeys: string[]): PhaseCredentials {
   const full = [...new Set(allKeys)].sort();
@@ -63,8 +65,10 @@ export function phaseCredentials(policy: ResolvedRunPolicy, allKeys: string[]): 
   const deny = policy.credentials?.deny;
   const byPhase = {} as Record<CredentialPhase, string[]>;
   for (const phase of CREDENTIAL_PHASES) {
-    const listed = allow?.[phase];
-    const banned = deny?.[phase];
+    // verify 没写自己的清单就沿用 implement 的（ADR 0019）：空数组是「写了」，?? 只在 undefined 时回退。
+    // verify reuses implement's entry when its own is unwritten (ADR 0019): an empty array counts as written; ?? falls back only on undefined.
+    const listed = phase === "verify" ? allow?.verify ?? allow?.implement : allow?.[phase];
+    const banned = phase === "verify" ? deny?.verify ?? deny?.implement : deny?.[phase];
     byPhase[phase] = (listed === undefined ? [...full] : full.filter((key) => listed.includes(key)))
       // deny 在 allow 之后收窄（S05d5a、#268 决定 3-a）：从本阶段已算出的键里再去掉列出的键，没写 deny 就原样保留。
       // deny narrows after allow (S05d5a, #268 decision 3-a): the listed keys are removed from what the phase already

@@ -12,7 +12,7 @@ import type { AgentRun, Profile } from "../src/models.ts";
 
 type Models = typeof import("../src/models.ts");
 
-const PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept"] as const;
+const PHASES = ["prep", "implement", "verify", "review", "revise", "fix", "rebase", "re-review", "accept"] as const;
 const startCwd = process.cwd();
 let m: Models;
 let log: ReturnType<typeof vi.spyOn>;
@@ -63,7 +63,7 @@ describe("N1a 按阶段挑档案", () => {
       const { profile } = await m.runWithProfile(phase, "#1", async (p) => (used.push(p.name), done()));
       expect(profile.name).toBe(phase === "review" ? "sonnet" : "opus");
     }
-    expect(used).toEqual(["opus", "opus", "sonnet", "opus", "opus", "opus", "opus", "opus"]);
+    expect(used).toEqual(["opus", "opus", "opus", "sonnet", "opus", "opus", "opus", "opus", "opus"]);
     const { phases, used: profiles } = m.inspectModels();
     expect(phases.review).toEqual(["sonnet", "opus"]);
     expect(profiles.map((p) => p.name).sort()).toEqual(["opus", "sonnet"]);
@@ -133,6 +133,25 @@ describe("N1a 按阶段挑档案", () => {
     m.reloadModels();
     expect(m.inspectModels().phases.accept).toEqual(["sonnet"]);
     const { profile } = await m.runWithProfile("accept", "#1", async () => done());
+    expect(profile.name).toBe("sonnet");
+  });
+
+  it("没写 verify：不报错，沿用 implement 的档案列表（ADR 0019）", async () => {
+    project({
+      profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") },
+      phases: Object.fromEntries(PHASES.filter((p) => p !== "verify").map((p) => [p, p === "implement" ? ["sonnet", "opus"] : ["opus"]])),
+    });
+    m.reloadModels();
+    expect(m.inspectModels().phases.verify).toEqual(["sonnet", "opus"]);
+    const { profile } = await m.runWithProfile("verify", "#1", async () => done());
+    expect(profile.name).toBe("sonnet");
+  });
+
+  it("写了 verify：按它选档案", async () => {
+    project({ profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") }, phases: phasesAll(["opus"], { verify: ["sonnet"] }) });
+    m.reloadModels();
+    expect(m.inspectModels().phases.verify).toEqual(["sonnet"]);
+    const { profile } = await m.runWithProfile("verify", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
 });

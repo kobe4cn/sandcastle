@@ -14,7 +14,7 @@ import { redactKnown } from "./redact.ts";
 import { stdinEnv } from "./shell.ts";
 import { t } from "./term.ts";
 
-export const PHASES = ["prep", "implement", "review", "revise", "fix", "rebase", "re-review", "accept"] as const;
+export const PHASES = ["prep", "implement", "verify", "review", "revise", "fix", "rebase", "re-review", "accept"] as const;
 export type Phase = (typeof PHASES)[number];
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -338,9 +338,12 @@ function parseConfig(text: string, envKeys: Set<string>, warn: (m: string) => vo
   }
   const phases = {} as Record<Phase, string[]>;
   for (const phase of PHASES) {
-    // re-review 和 accept 是后加的阶段：老项目没写时沿用 review 的档案，不用改配置；写了就照常校验。
-    // re-review and accept were added later: old projects that don't list them reuse review's profiles without a config change; if listed, they're validated as usual.
-    const list = (phase === "re-review" || phase === "accept") && raw.phases[phase] === undefined ? raw.phases.review : raw.phases[phase];
+    // re-review、accept、verify 是后加的阶段：老项目没写时沿用回退阶段的档案（re-review / accept → review，verify → implement，ADR 0019），不用改配置；写了就照常校验。
+    // re-review, accept and verify were added later: old projects that don't list them reuse the fallback phase's profiles (re-review / accept → review, verify → implement, ADR 0019) without a config change; if listed, they're validated as usual.
+    let fallback: Phase | undefined;
+    if (phase === "verify") fallback = "implement";
+    else if (phase === "re-review" || phase === "accept") fallback = "review";
+    const list = fallback !== undefined && raw.phases[phase] === undefined ? raw.phases[fallback] : raw.phases[phase];
     if (!Array.isArray(list) || list.length === 0 || !list.every((p) => typeof p === "string")) {
       fail(t(`phases.${phase} 要是非空的档案名列表`, `phases.${phase} must be a non-empty list of profile names`));
     }
