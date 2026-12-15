@@ -206,6 +206,8 @@ export interface ProjectProfile {
   implementMaxSessions?: number;
   /** reviewer 最多打回几次。默认 2。 / Maximum times the reviewer sends a ticket back. Default 2. */
   reviseMax?: number;
+  /** 浏览器验收不通过时最多 revise 几轮，与 reviseMax 分开计数。默认 2。 / Maximum revise rounds when the browser check fails, counted separately from reviseMax. Default 2. */
+  verifyMax?: number;
   /** 单个会话的上下文预算（token）。默认 150k。 / Context budget per session (tokens). Default 150k. */
   contextBudget?: number;
   /**
@@ -444,6 +446,11 @@ export interface ProjectProfile {
      * Prompt for the implementer after the reviewer sends it back; items are the requested changes.
      */
     revisePrompt?(ctx: PromptContext & { items: string }): string;
+    /**
+     * 浏览器验收没通过后给 implementer 的提示词，items 是没通过的项（RESULT.md 的行或「没有完成验收」）。
+     * Prompt for the implementer after the browser check fails; items are the failing items (RESULT.md rows or "didn't finish").
+     */
+    verifyRevisePrompt?(ctx: PromptContext & { items: string }): string;
     /** 门槛失败后给 implementer 的提示词，gateOutput 是摘要。 / Prompt for the implementer after the gate fails; gateOutput is the summary. */
     fixPrompt?(ctx: PromptContext & { gateOutput: string; rerunMax: number }): string;
   };
@@ -501,7 +508,7 @@ export type Project = Required<
   Pick<
     ProjectProfile,
     | "forge" | "remote" | "baseBranch" | "branches" | "syncBranches" | "mergeMethod" | "autoMerge" | "language" | "maxParallel" | "agentIdleTimeoutS" | "pollIntervalMs"
-    | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "contextBudget" | "mainCheckEvery"
+    | "maxIdlePolls" | "implementMaxSessions" | "reviseMax" | "verifyMax" | "contextBudget" | "mainCheckEvery"
     | "install" | "appendOnlyFiles"
   >
 > & {
@@ -800,6 +807,7 @@ export function resolveProject(p: ProjectProfile): Project {
     maxIdlePolls: p.maxIdlePolls ?? 12,
     implementMaxSessions: p.implementMaxSessions ?? 3,
     reviseMax: p.reviseMax ?? 2,
+    verifyMax: p.verifyMax ?? 2,
     contextBudget: p.contextBudget ?? 150_000,
     mainCheckEvery: p.mainCheckEvery ?? 4,
     labels: { ...DEFAULT_LABELS, ...p.labels },
@@ -886,6 +894,7 @@ export function defaultTexts(lang: Language = "zh"): Project["texts"] {
   const withLanguage = (text: string) => (lang === "zh" ? text : `${m.outputLanguage}\n\n${text}`);
   return {
     revisePrompt: (ctx) => withLanguage(ZH_PROMPTS.revisePrompt(ctx)),
+    verifyRevisePrompt: (ctx) => withLanguage(ZH_PROMPTS.verifyRevisePrompt(ctx)),
     fixPrompt: (ctx) => withLanguage(ZH_PROMPTS.fixPrompt(ctx)),
     flakyIssueBody: ({ files, seen, env, prior, summary }) =>
       m.flakyIssueBody(m.list(files.map((f) => `\`${f}\``)), seen, env, prior, summary),
@@ -893,7 +902,7 @@ export function defaultTexts(lang: Language = "zh"): Project["texts"] {
   };
 }
 
-const ZH_PROMPTS: Pick<Project["texts"], "revisePrompt" | "fixPrompt"> = {
+const ZH_PROMPTS: Pick<Project["texts"], "revisePrompt" | "verifyRevisePrompt" | "fixPrompt"> = {
   revisePrompt: ({ issueId, branch, title, viewIssue, items }) =>
     [
       `分支 ${branch}（issue #${issueId}：${title}）的 review 打回了，修改意见如下。`,
@@ -902,6 +911,19 @@ const ZH_PROMPTS: Pick<Project["texts"], "revisePrompt" | "fixPrompt"> = {
       "改行为的意见先写或改测试（跑红再跑绿）。只跑改到的测试文件和类型检查，不要跑完整测试。",
       `每条意见处理完提交一次，提交信息末尾 (#${issueId})。`,
       "某条意见你判断不该改（与票冲突、要人拍板），不要改，在输出里写明哪条、为什么。",
+      CROSS_ISSUE_RULE(issueId),
+      "最后输出 <promise>COMPLETE</promise>。",
+    ].join("\n"),
+  // 开头「浏览器验收没通过」与 revisePrompt 的「review 打回了」区分开（#775）：verify 循环自己的提示词，不共用。
+  // The "浏览器验收没通过" opening distinguishes it from revisePrompt's "review 打回了" (#775): the verify loop's own prompt, not a shared one.
+  verifyRevisePrompt: ({ issueId, branch, title, viewIssue, items }) =>
+    [
+      `浏览器验收没通过（分支 ${branch}，issue #${issueId}：${title}），没通过的项如下。`,
+      "", items, "",
+      `先 \`${viewIssue}\` 看验收标准，再逐条处理上面的项：只改产品代码修这些项，改完提交（提交信息末尾 (#${issueId})）。`,
+      "不要自己改 `.browser-check/` 里的 RESULT.md 或截图：改完代码后编排器会重跑 verify 会话重写它们。",
+      "改行为的先写或改测试（跑红再跑绿）。只跑改到的测试文件和类型检查，不要跑完整测试。",
+      "某项你判断不该改（与票冲突、要人拍板），不要改，在输出里写明哪项、为什么。",
       CROSS_ISSUE_RULE(issueId),
       "最后输出 <promise>COMPLETE</promise>。",
     ].join("\n"),

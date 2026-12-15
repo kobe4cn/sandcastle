@@ -25,7 +25,7 @@ describe("resolveProject", () => {
   it("只给必填项时其余取默认值", () => {
     const p = resolveProject(minimal);
     expect(p.forge.name).toBe("github");
-    expect([p.remote, p.baseBranch, p.mergeMethod, p.autoMerge, p.maxParallel, p.reviseMax, p.contextBudget]).toEqual(["origin", "main", "rebase", true, 2, 2, 150_000]);
+    expect([p.remote, p.baseBranch, p.mergeMethod, p.autoMerge, p.maxParallel, p.reviseMax, p.verifyMax, p.contextBudget]).toEqual(["origin", "main", "rebase", true, 2, 2, 2, 150_000]);
     expect(p.labels).toEqual(DEFAULT_LABELS);
     expect(p.gate.rerunMax).toBe(3);
     expect(p.install.copyToWorktree).toEqual([]);
@@ -41,6 +41,25 @@ describe("resolveProject", () => {
     const prompt = resolveProject(minimal).texts.fixPrompt({ issueId: "1", branch: "b", title: "t", viewIssue: "gh issue view 1", gateOutput: "x", rerunMax: 3 });
     expect(prompt).toContain("单独跑失败的测试文件和类型检查");
     expect(prompt).toContain("不要跑完整门槛");
+  });
+
+  it("verifyMax 默认 2（与 reviseMax 分开计数），写了可覆盖", () => {
+    expect(resolveProject({ ...minimal, reviseMax: 5 }).verifyMax).toBe(2);
+    expect(resolveProject({ ...minimal, verifyMax: 4 }).verifyMax).toBe(4);
+  });
+
+  it("verifyRevisePrompt：中文默认文案开头是「浏览器验收没通过」，带 viewIssue 和没通过的项", () => {
+    const prompt = resolveProject(minimal).texts.verifyRevisePrompt({ issueId: "7", branch: "b", title: "t", viewIssue: "gh issue view 7", items: "- ❌ 删除客户报错" });
+    expect(prompt.startsWith("浏览器验收没通过")).toBe(true);
+    expect(prompt).toContain("gh issue view 7");
+    expect(prompt).toContain("- ❌ 删除客户报错");
+    expect(prompt).toContain("分支 b");
+  });
+
+  it("verifyRevisePrompt：英文项目在开头加输出语言规则，中文正文跟在后面", () => {
+    const prompt = resolveProject({ ...minimal, language: "en" }).texts.verifyRevisePrompt({ issueId: "7", branch: "b", title: "t", viewIssue: "gh issue view 7", items: "- x" });
+    expect(prompt.startsWith("Output language:")).toBe(true);
+    expect(prompt).toContain("浏览器验收没通过");
   });
 
   it("browser.pagePaths 原样保留", () => {

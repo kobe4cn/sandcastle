@@ -75,11 +75,15 @@ describe("browserProblems：浏览器验收缺什么", () => {
   });
   it("列表行有 ❌（图例行不算）", () => {
     const md = `${result}\n- ❌ 删除客户报错`;
-    expect(browserProblems({ ...ok, result: md }, "done", zh, undefined, pass)).toEqual(["RESULT.md 有没通过的项（❌ / ⚠）：「- ❌ 删除客户报错」"]);
+    expect(browserProblems({ ...ok, result: md }, "done", zh, undefined, pass)).toEqual(["RESULT.md 有没通过的项（❌ / ⚠ / 未验）：「- ❌ 删除客户报错」"]);
+  });
+  it("列表行写了未验", () => {
+    const md = `${result}\n- 未验 导出功能`;
+    expect(browserProblems({ ...ok, result: md }, "done", zh, undefined, pass)).toEqual(["RESULT.md 有没通过的项（❌ / ⚠ / 未验）：「- 未验 导出功能」"]);
   });
   it("表格行有 ⚠（带 U+FE0F 的也算）", () => {
     const md = `${result}\n| 导出 | ⚠️ 文件名乱码 |`;
-    expect(browserProblems({ ...ok, result: md }, "done", zh, undefined, pass)).toEqual(["RESULT.md 有没通过的项（❌ / ⚠）：「| 导出 | ⚠️ 文件名乱码 |」"]);
+    expect(browserProblems({ ...ok, result: md }, "done", zh, undefined, pass)).toEqual(["RESULT.md 有没通过的项（❌ / ⚠ / 未验）：「| 导出 | ⚠️ 文件名乱码 |」"]);
   });
   it("编号列表行有 ❌", () => {
     expect(browserProblems({ ...ok, result: `${result}\n1. ❌ 保存失败` }, "done", zh, undefined, pass)).toHaveLength(1);
