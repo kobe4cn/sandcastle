@@ -1025,21 +1025,63 @@ export interface UsageRecord {
    * Per-model tokens of this run (subagents included), accumulated per model from stream-json result lines' modelUsage; absent when no result line was seen (idle timeout, error, limit hit with no run), nor in older records.
    */
   readonly models?: readonly ModelTokens[];
+  /**
+   * 这次会话拿到了有效交接（#778 交接系列：后续注入子票写 true）；本票只接通路，默认不写该字段。
+   * Whether this session received an effective handoff (#778's handoff series: a later injection sub-ticket writes true); this ticket only wires the path, so the field stays absent by default.
+   */
+  readonly handoff?: boolean;
+  /**
+   * 会话里第一次 Edit / Write / MultiEdit 调用那一刻的上下文（input + cache_creation + cache_read，与 peak 同口径不含 output），即动手前读了多少；没有这类调用或没有会话文件时不写。
+   * The context at the session's first Edit / Write / MultiEdit call (input + cache_creation + cache_read, peak's basis without output) — how much had been read before starting to change things; absent with no such call or no session file.
+   */
+  readonly warmup?: number;
+}
+
+/** 算「动手」的工具名（warmup 找的就是第一次调用它们的时刻）。 / The tool names that count as "starting to edit" (warmup is the moment of their first call). */
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
+
+/**
+ * assistant 消息的 content 里有没有 Edit / Write / MultiEdit 的 tool_use 块；content 是字符串（纯文本回复）时没有。
+ * JSONL 是外部文件，块结构先逐字段校验再用。
+ * Whether an assistant message's content holds an Edit / Write / MultiEdit tool_use block; a string content (a plain-text
+ * reply) has none. The JSONL is an external file, so the block shape is field-checked before use.
+ */
+function hasEditToolUse(content: unknown): boolean {
+  return (
+    Array.isArray(content) &&
+    content.some((c) => {
+      if (typeof c !== "object" || c === null) return false;
+      const b = c as { type?: unknown; name?: unknown };
+      return b.type === "tool_use" && typeof b.name === "string" && EDIT_TOOLS.has(b.name);
+    })
+  );
 }
 
 /**
  * 一次会话的 token 总数：把会话 JSONL 里每条 assistant 消息的 usage 加起来（同一条消息分多行写、usage 重复，按 id 去重取最后一行）。
  * IterationResult.usage 只是最后一条消息的快照，不能当总数用；没有会话文件时退回用它。
  */
-function sessionTotals(it: sandcastle.IterationResult) {
+function sessionTotals(it: sandcastle.IterationResult): { input: number; cacheCreation: number; cacheRead: number; output: number; peak: number; warmup?: number } {
   const zero = { input: 0, cacheCreation: 0, cacheRead: 0, output: 0, peak: 0 };
   if (it.sessionFilePath && existsSync(it.sessionFilePath)) {
     const byId = new Map<string, Record<string, number>>();
+    let warmup: number | undefined;
     for (const line of readFileSync(it.sessionFilePath, "utf8").split("\n")) {
       if (!line.startsWith("{")) continue;
       try {
         const obj = JSON.parse(line);
-        if (obj.type === "assistant" && obj.message?.usage) byId.set(obj.message.id ?? `#${byId.size}`, obj.message.usage);
+        if (obj.type === "assistant" && obj.message?.usage) {
+          byId.set(obj.message.id ?? `#${byId.size}`, obj.message.usage);
+          // warmup（#778）：按原始行顺序找第一条动手（Edit / Write / MultiEdit）的 assistant 行——不去 byId 里取，
+          // 同一条消息分多行写时那里只剩最后一行；content 可能是字符串，先判数组。Read / Bash 等只读工具不算动手。
+          // warmup (#778): by raw line order, the first assistant line that starts editing (Edit / Write / MultiEdit) — never
+          // from byId, which keeps only the last line of a message split across several; content may be a string, checked for array first.
+          // Read / Bash and other read-only tools don't count as starting.
+          if (warmup === undefined && hasEditToolUse(obj.message.content)) {
+            const u: Record<string, number> = obj.message.usage;
+            warmup = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+          }
+        }
       } catch {
         // 半行或损坏的行跳过 / Skip half-written or broken lines
       }
@@ -1052,7 +1094,7 @@ function sessionTotals(it: sandcastle.IterationResult) {
       sum.output += u.output_tokens ?? 0;
       sum.peak = Math.max(sum.peak, (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0));
     }
-    return sum;
+    return { ...sum, ...(warmup !== undefined ? { warmup } : {}) };
   }
   const u = it.usage;
   return u
@@ -1133,10 +1175,13 @@ function mergeModelUsage(modelUsage: readonly Record<string, ModelUsageEntry>[] 
 /**
  * 记一次 run 的用量：追加到 .sandcastle/logs/usage.jsonl 并返回；build 收集返回值写进 PR，prep 的落地时用 readUsage 读回。写不进只警告。
  * modelUsage 是这次 run 各会话 stream-json result 行的 modelUsage（agentFor 的 onModelUsage 收到的），按模型累加进 models；没传就不写这个字段。
- * estimate（#782）只在 phase 是 implement 时写进记录（连带 budgetWrap / soft），其他阶段传了也不写。
+ * meta（#782 的 estimate 并进来，#778）：estimate 只在 phase 是 implement 时写进记录（连带 budgetWrap / soft），其他阶段传了也不写；
+ * handoff 是本次会话的属性（拿到了有效交接），原样写入、撞限额的那条也带；warmup 从会话 JSONL 解析，不走 meta。
  * Record one run's usage: append to .sandcastle/logs/usage.jsonl and return it; build collects the result for the PR, prep's is read back with readUsage on landing. Write failures only warn.
  * modelUsage is this run's per-session stream-json result modelUsage (what agentFor's onModelUsage collected), accumulated per model into models; without it the field is omitted.
- * estimate (#782) reaches the record only when phase is implement (along with budgetWrap / soft); other phases drop it even when passed.
+ * meta (#782's estimate folded in, #778): estimate reaches the record only when phase is implement (along with budgetWrap / soft), other phases
+ * dropping it even when passed; handoff is a property of this session (an effective handoff received), written as is and carried by the limit-hit
+ * record too; warmup is parsed from the session JSONL, not through meta.
  */
 export function recordUsage(
   issue: string,
@@ -1146,16 +1191,21 @@ export function recordUsage(
   profile: Profile,
   limited = false,
   modelUsage?: readonly Record<string, ModelUsageEntry>[],
-  estimate?: TicketEstimate,
+  meta?: { estimate?: TicketEstimate; handoff?: boolean },
 ): UsageRecord {
+  const { estimate, handoff } = meta ?? {};
   const iterations = run?.iterations ?? [];
-  const totals = iterations.map(sessionTotals).reduce(
+  const perSession = iterations.map(sessionTotals);
+  const totals = perSession.reduce(
     (a, b) => ({
       input: a.input + b.input, cacheCreation: a.cacheCreation + b.cacheCreation, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output,
       peak: Math.max(a.peak, b.peak),
     }),
     { input: 0, cacheCreation: 0, cacheRead: 0, output: 0, peak: 0 },
   );
+  // 多 run 合并时 warmup 单独取第一个有它的会话（reduce 初值里不能带，否则没 Edit 的 run 会写出 0）。
+  // Across runs warmup is taken separately from the first session that has one (never in the reduce's seed, or a run without an Edit would write 0).
+  const warmup = perSession.find((s) => s.warmup !== undefined)?.warmup;
   const models = mergeModelUsage(modelUsage, profile);
   const record: UsageRecord = {
     at: new Date().toISOString(), issue, phase, run: name, profile: profile.name, model: usageModel(profile),
@@ -1164,7 +1214,10 @@ export function recordUsage(
     // Estimate and budget wrap-up (#782, #768's split calibration): written only for the implement phase when plan computed an estimate; the limit-hit record still carries estimate with budgetWrap false.
     ...(phase === "implement" && estimate
       ? { estimate, soft: BUDGET_SOFT, budgetWrap: !limited && run?.completionSignal === undefined && totals.peak >= BUDGET_SOFT }
-      : {}), ...(models ? { models } : {}),
+      : {}),
+    // warmup（#778）有值才写；handoff 原样（true / false 都写），不传不写。
+    // warmup (#778) written only when present; handoff as is (both true / false written), absent when not passed.
+    ...(warmup !== undefined ? { warmup } : {}), ...(handoff !== undefined ? { handoff } : {}), ...(models ? { models } : {}),
   };
   try {
     mkdirSync(".sandcastle/logs", { recursive: true });

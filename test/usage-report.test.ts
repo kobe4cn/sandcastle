@@ -46,10 +46,11 @@ const dayStr = (offsetDays: number): string => {
 };
 
 /** 造一条用量记录，只写读取和折算要用的字段。 / Make one usage record with only the fields reading and counting use. */
-const rec = (o: { at: string; issue: string; phase: Phase; input?: number; cacheRead?: number; limited?: boolean; models?: UsageRecord["models"] }): UsageRecord => ({
+const rec = (o: { at: string; issue: string; phase: Phase; input?: number; cacheRead?: number; limited?: boolean; models?: UsageRecord["models"]; handoff?: boolean; warmup?: number }): UsageRecord => ({
   run: "r", profile: "p", model: "m", sessions: 1,
   input: o.input ?? 0, cacheCreation: 0, cacheRead: o.cacheRead ?? 0, output: 0, peak: 0,
   at: o.at, issue: o.issue, phase: o.phase, ...(o.limited ? { limited: true } : {}), ...(o.models ? { models: o.models } : {}),
+  ...(o.handoff !== undefined ? { handoff: o.handoff } : {}), ...(o.warmup !== undefined ? { warmup: o.warmup } : {}),
 });
 
 /** 三票两天的样例：390 两个阶段两天、含一条只有 models 明细的和一条 limited 的；391 一个阶段。 / A sample over two tickets and two days: 390 in two phases across two days, one models-only record and one limited among them; 391 in one phase. */
@@ -71,7 +72,9 @@ describe("summarizeUsage", () => {
     expect(s.tickets[0]).toMatchObject({ issue: "390", total: 5000 });
     expect(s.tickets[0]!.phases).toEqual([
       { phase: "prep", tokens: 1000 },
-      { phase: "implement", tokens: 4000 },
+      // implement 拆首次 / 续接（#778）：样例全是无 handoff 的老记录，只出「首次」一行；没 warmup 不写中位数
+      // implement split into first / resumed (#778): the sample is all older records without handoff, so only the "first" row; no warmup means no median
+      { phase: "implement", tokens: 4000, label: "implement 首次" },
     ]);
     expect(s.tickets[1]).toMatchObject({ issue: "391", total: 700 });
     expect(s.tickets[1]!.phases).toEqual([{ phase: "review", tokens: 700 }]);
@@ -86,11 +89,45 @@ describe("summarizeUsage", () => {
     expect(s.tickets.map((t) => t.issue)).toEqual(["390"]);
     expect(s.tickets[0]!.phases).toEqual([
       { phase: "prep", tokens: 1000 },
-      { phase: "implement", tokens: 4000 },
+      { phase: "implement", tokens: 4000, label: "implement 首次" },
     ]);
     expect(s.days).toEqual([
       { day: dayStr(-1), tokens: 1500 },
       { day: dayStr(0), tokens: 3500 },
+    ]);
+  });
+
+  it("implement 按 handoff 拆首次 / 续接两行（验收标准 3）：handoff === true 算续接，老记录（无字段）和 false 都算首次；各桶带 warmup 中位数（偶数取中间两数平均、奇数取中间那个，没有 warmup 的记录不进中位数）；只有一桶有记录时只输出那一行", () => {
+    const rs = [
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, warmup: 3000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 2000, handoff: false, warmup: 5000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 4000, handoff: true, warmup: 1000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 8000, handoff: true }),
+    ];
+    const s = summarizeUsage(rs, {}, "1");
+    // 首次 1000 + 2000，warmup [3000, 5000] 偶数个 → 4000；续接 4000 + 8000，warmup [1000]（没 warmup 的 8000 不进）→ 1000
+    expect(s.tickets[0]!.phases).toEqual([
+      { phase: "implement", tokens: 3000, label: "implement 首次", warmupMedian: 4000 },
+      { phase: "implement", tokens: 12000, label: "implement 续接", warmupMedian: 1000 },
+    ]);
+    expect(s.tickets[0]!.total).toBe(15000);
+    // 奇数个取中间：续接再来一条 warmup 5000 → [1000, 5000, 7000] → 5000；只有续接桶有记录时只出续接一行
+    const resumedOnly = summarizeUsage([
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 10, handoff: true, warmup: 1000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 20, handoff: true, warmup: 5000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 30, handoff: true, warmup: 7000 }),
+    ], {}, "1");
+    expect(resumedOnly.tickets[0]!.phases).toEqual([
+      { phase: "implement", tokens: 60, label: "implement 续接", warmupMedian: 5000 },
+    ]);
+    // 两桶都没 warmup：不写 warmupMedian
+    const noWarmup = summarizeUsage([
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 10 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 20, handoff: true }),
+    ], {}, "1");
+    expect(noWarmup.tickets[0]!.phases).toEqual([
+      { phase: "implement", tokens: 10, label: "implement 首次" },
+      { phase: "implement", tokens: 20, label: "implement 续接" },
     ]);
   });
 });
@@ -100,7 +137,9 @@ describe("renderUsage", () => {
     const out = renderUsage(summarizeUsage(sample(), { ticketTokens: 10_000, dayTokens: 8400 }));
     const lines = out.split("\n");
     expect(lines.filter((l) => l.startsWith("#390")).join("\n")).toContain("#390  合计 5.0k（50%）");
-    expect(out).toMatch(/^  implement 4\.0k$/m);
+    // implement 拆成「首次」一行（#778）：label 比 10 字符长，显式空格不靠 padEnd；没 warmup 中位数写 ASCII -
+    // implement renders as a "first" row (#778): the label outgrows 10 chars, an explicit space instead of padEnd; no warmup median reads ASCII -
+    expect(out).toMatch(/^  implement 首次 4\.0k  warmup 中位 -$/m);
     expect(lines.filter((l) => l.startsWith(dayStr(0))).join("\n")).toContain(`${dayStr(0)}  4.2k（50%）`);
     // -1 天 1500 / 8400 = 17.9% → 18%。 / Day -1: 1500 / 8400 = 17.9% → 18%.
     expect(lines.filter((l) => l.startsWith(dayStr(-1))).join("\n")).toContain(`${dayStr(-1)}  1.5k（18%）`);
@@ -111,6 +150,35 @@ describe("renderUsage", () => {
     expect(out).toContain("#390  合计 5.0k（—）");
     expect(out).toContain(`${dayStr(0)}  4.2k（—）`);
     expect(out).not.toContain("%");
+  });
+
+  it("implement 首次 / 续接两行各带 warmup 中位数；其他阶段行保持原样（验收标准 3）", () => {
+    const rs = [
+      rec({ at: localIso(0), issue: "1", phase: "prep", input: 1000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, warmup: 3054 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 4000, handoff: true, warmup: 120_000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 8000, handoff: true, warmup: 180_000 }),
+    ];
+    const out = renderUsage(summarizeUsage(rs, {}));
+    expect(out).toMatch(/^  prep\s+1\.0k$/m);
+    expect(out).toMatch(/^  implement 首次 1\.0k  warmup 中位 3\.1k$/m);
+    // 续接 warmup [120000, 180000] 偶数个 → 150.0k
+    expect(out).toMatch(/^  implement 续接 12\.0k  warmup 中位 150\.0k$/m);
+  });
+
+  it("英文文案：implement first / implement resumed 与 warmup median（验收标准 3）", () => {
+    setTermLanguage("en", {});
+    try {
+      const rs = [
+        rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, warmup: 3054 }),
+        rec({ at: localIso(0), issue: "1", phase: "implement", input: 4000, handoff: true }),
+      ];
+      const out = renderUsage(summarizeUsage(rs, {}));
+      expect(out).toMatch(/^  implement first 1\.0k  warmup median 3\.1k$/m);
+      expect(out).toMatch(/^  implement resumed 4\.0k  warmup median -$/m);
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 });
 

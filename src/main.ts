@@ -406,8 +406,8 @@ function dayCapHit(): { used: number; limit: number } | undefined {
  * Run one agent session: which profile (model, vendor) a phase uses comes from .sandcastle/models.json, switching to the next on limits (models.ts).
  * Usage is appended to .sandcastle/logs/usage.jsonl and also pushed onto usage (a session that hit a limit and switched profiles gets a limited record too); build's collected records go into the PR's usage table, prep's are read back from usage.jsonl on landing, rebase's stay out of the table (when the re-review after a rebase fails, its usage table is attached to the comment leaving the PR, #71).
  * Per-model usage (subagents included, e.g. the small model reading screenshots under a third-party profile) is collected from stream-json result lines into the record's models field (#53).
- * estimate（#782 拆票校准）透传给 recordUsage，只有 implement 阶段的记录会带上它和 budgetWrap / soft（那边按阶段过滤，其他阶段传了也不写）。
- * estimate (#782 split calibration) is passed through to recordUsage; only implement-phase records carry it with budgetWrap / soft (filtered by phase there, other phases drop it even when passed).
+ * estimate（#782 拆票校准）和 handoff（#778 交接）并成一个 meta 透传给 recordUsage：estimate 只有 implement 阶段的记录会带上它和 budgetWrap / soft（那边按阶段过滤，其他阶段传了也不写），handoff 是本次会话的属性、原样写入（后续注入子票填 true，这里先接通路）。
+ * estimate (#782 split calibration) and handoff (#778 handoff) fold into one meta passed through to recordUsage: estimate reaches only implement-phase records with budgetWrap / soft (filtered by phase there, other phases drop it even when passed), while handoff is a property of this session, written as is (a later injection sub-ticket sets true; this only wires the path).
  */
 async function runAgent<T extends AgentRun>(
   phase: Phase,
@@ -415,7 +415,7 @@ async function runAgent<T extends AgentRun>(
   name: string,
   usage: UsageRecord[],
   fn: (agent: sandcastle.AgentProvider) => Promise<T>,
-  estimate?: TicketEstimate,
+  meta?: { estimate?: TicketEstimate; handoff?: boolean },
 ): Promise<T> {
   // 这次尝试收到的各会话 result 行 modelUsage（agentFor 的 onModelUsage 回调收集，含子代理的模型）；
   // 每次 (p) => 调用开头重置：撞限额换档案后，撞的那次只带它自己的，正常那次不带前面失败尝试的。
@@ -458,7 +458,7 @@ async function runAgent<T extends AgentRun>(
       return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]));
     },
     (p, r, hit) => {
-      usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage, estimate));
+      usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage, meta));
       // 真撞限额记一条 resource / usage limit 事件（#636，#274 定的「撞限额记一条」挪到这里）：所有阶段都在这按档案记；
       // 按 limits.json 记录跳过走不到 onLimited、不记。通知仍由原处发（limitedComment / prep 分支的 notifier），不带 notify。
       // A fresh limit hit records one resource / usage-limit event (#636 — #274's "one event per limit hit" moved here):
@@ -479,7 +479,7 @@ async function runAgent<T extends AgentRun>(
       }
     },
   );
-  usage.push(recordUsage(issue, phase, run, name, profile, false, modelUsage, estimate));
+  usage.push(recordUsage(issue, phase, run, name, profile, false, modelUsage, meta));
   return run;
 }
 
@@ -2366,7 +2366,7 @@ function reportFlaky(source: string, pr: string, gateOutput: string): { tickets:
 // ---------------------------------------------------------------------------
 
 type Sandbox = Awaited<ReturnType<typeof sandcastle.createSandbox>>;
-type RunAgent = (phase: Phase, name: string, fn: (agent: sandcastle.AgentProvider) => Promise<sandcastle.SandboxRunResult>) => Promise<sandcastle.SandboxRunResult>;
+type RunAgent = (phase: Phase, name: string, fn: (agent: sandcastle.AgentProvider) => Promise<sandcastle.SandboxRunResult>, meta?: { handoff?: boolean }) => Promise<sandcastle.SandboxRunResult>;
 /**
  * 评审的结果，门槛和 PR 正文要用。恢复时（#49）runs 为空，其余来自票上的标记评论。
  * The review's results, used by the gate and the PR body. On resume (#49) runs is empty and the rest comes from the marker comment on the ticket.
@@ -2510,7 +2510,9 @@ async function build(issue: Issue) {
   const usage: UsageRecord[] = [];
   // estimate 只给 implement 透传（#782）：verify / review / revise 等也走这个闭包，必须按阶段过滤，其他阶段的记录不带预估。
   // estimate passes through for implement only (#782): verify / review / revise etc. go through this closure too, so it must be filtered by phase — other phases' records carry no estimate.
-  const run: RunAgent = (phase, name, fn) => runAgent(phase, issue.id, name, usage, fn, phase === "implement" ? issue.estimate : undefined);
+  // meta.handoff（#778）原样透传：本票没人传，由后续注入子票填 true。
+  // meta.handoff (#778) passes through as is: nobody passes it in this ticket, a later injection sub-ticket sets true.
+  const run: RunAgent = (phase, name, fn, meta) => runAgent(phase, issue.id, name, usage, fn, { estimate: phase === "implement" ? issue.estimate : undefined, handoff: meta?.handoff });
   try {
     await prepareSandbox(sandbox, issue.id, "build", tenants);
     // 交付开始（S08a，#258）：读一次宿主机写的评论，交付标记（startDelivery）和评审恢复（resumeReviewed）共用，不多打一次接口。
