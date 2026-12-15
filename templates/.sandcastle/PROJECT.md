@@ -16,8 +16,8 @@
   安全与部署    prep、implement（可选）
   必须停下      所有阶段（接在通用的「必须停下」清单后面）
   合并冲突      rebase
-  浏览器验收    implement、review；没有这一节时，改了页面的票一律留 PR 给人看
-  人工验收      implement（写验收说明时用）
+  浏览器验收    verify、review（页面票在 implement 之后、review 之前起 verify 会话做验收）；没有这一节时，改了页面的票一律留 PR 给人看
+  人工验收      implement、verify（写验收说明时用；页面票的 verify 会话整份重写）
   提交          implement
 -->
 

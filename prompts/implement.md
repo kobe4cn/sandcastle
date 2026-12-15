@@ -39,7 +39,6 @@
 - 提交前跑类型检查 / lint（命令见下面「开发命令」）和你改到的、相关的测试文件。
 - 不要把 `origin/` 上的主分支合并（`git merge`）或 rebase 进分支：分支里有 merge 提交就合不进去。和主分支的冲突由编排脚本落地前的 rebase 处理。
 - **不要一声不响地等超过 5 分钟**：会话 10 分钟没有任何输出就会被编排脚本当作卡死杀掉，已经写好的改动也不会落地。连跑 N 次、加压复现这类长任务，在后台跑并把输出写文件，然后分段查看：每次用 `timeout 240 sh -c 'until grep -q END /tmp/loop.log; do sleep 15; done'; tail -3 /tmp/loop.log` 这样最多等 4 分钟就返回的命令，看一眼进度再接着等。不要用一条前台命令或一次等待挂到长任务结束。
-- 票里有 **Browser check**：HTTP / 接口测试通过、提交之后，按下面的「浏览器验收」做。
 
 ## 运行环境
 
@@ -53,29 +52,7 @@
 
 {{P_TESTING}}
 
-# 浏览器验收（只在票里有 Browser check 时）
-
-{{IF_BROWSER}}沙箱里用 `playwright-cli`（无头 Chromium，`playwright-cli --help` 看命令）。项目怎么准备数据、起服务、登录，见本节后面的「本项目」。
-
-通用做法：
-
-1. `rm -rf .browser-check && mkdir .browser-check`。
-2. 按「本项目」准备数据、起 dev server（后台，输出写文件）、登录。
-3. 照 Browser check 操作。每个要看的状态截一张：`playwright-cli screenshot --filename=.browser-check/<两位序号>-<说明>.png`，然后**用 Read 看截图**，对照 Browser check 判断。当前模型看不到图片时（Read 图片会被 hook 拦下并说明），用 Agent 工具起 `subagent_type: "screenshot-checker"` 看图：一次一张，prompt 里给截图路径和要核对的点，几张可以在同一条消息里并行起。文案、结构、class 这类文字能核对的，先用 `playwright-cli snapshot` / `eval`。
-4. 查错：`playwright-cli console error`，再看 dev server 的日志。
-5. 发现问题就修（能用接口测试锁住的补测试），提交后重新截图。
-6. 沉淀 Playwright 测试：先判断项目接没接浏览器 e2e——「本项目」一节写了 e2e 目录和单跑命令、或仓库里已有 e2e 测试，才算接了。项目没接浏览器 e2e 时跳过这一步（不装依赖、不建 e2e 配置、不写测试），照旧做其余浏览器验收步骤，只在 `.browser-check/RESULT.md` 末尾写一行「本项目没接浏览器 e2e，未沉淀测试」（见第 7 步）。接了才把 Browser check 的关键步骤写成 Playwright 测试，按「本项目」写的 e2e 目录和单跑命令放、跑（没写的按仓库里已有 e2e 测试的布局），跟代码一起提交；`.browser-check/` 里的截图照旧不提交。测试要等待页面稳定，不靠固定延时：
-   - 等元素可见或可交互、等网络空闲或等具体响应，用 web-first 断言（如 `expect(locator).toBeVisible()`），不用 `waitForTimeout` / sleep。
-   - 动画用断言等它结束，或在测试里把动画关掉。
-   本地跑通后再写 RESULT.md。
-7. 写 `.browser-check/RESULT.md`（中文，会原样进 PR 正文）：Browser check 每一步 ✅/❌/⚠️ 一行，引用对应截图文件名；页面或服务端报错；没能验证的及原因。项目没接浏览器 e2e 时，末尾单独写一行普通文字「本项目没接浏览器 e2e，未沉淀测试」。
-8. 收尾：`playwright-cli close`，停掉你自己起的 dev server（只停自己起的进程；维护者用 `sandpipe preview` 起的预览服务会写到 `/tmp/sandpipe-preview.log`，别停它）。`.browser-check/` 不提交，编排脚本会把它拷出来附到 PR 上。
-
-浏览器验收通过与否都不影响你输出 COMPLETE；改了页面的票只有 `RESULT.md` 每一步都是 ✅ 时才可能自动合并，否则留 PR 由人看截图。
-
-本项目：
-
-{{P_BROWSER}}{{ELSE_BROWSER}}本项目不做沙箱里的浏览器验收。票里有 Browser check 时，把它的每一步写进下面验收说明的「怎么验证」，由人在宿主机上看。{{END_BROWSER}}
+{{IF_BROWSER}}{{ELSE_BROWSER}}本项目不做沙箱里的浏览器验收。票里有 Browser check 时，把它的每一步写进下面验收说明的「怎么验证」，由人在宿主机上看。{{END_BROWSER}}
 
 # 验收说明
 
@@ -83,7 +60,7 @@
 
 - `{{LANG_H_WHAT}}`（下面简称「做了什么」）：1–3 句，从用户或调用方的角度说，不写实现。
 - `{{LANG_H_VERIFY}}`（下面简称「怎么验证」）：编号步骤（`1.`），每步写「操作 → 应该看到什么」。每条验收标准至少对应一步，步骤末尾标 `（验收标准 n）`。写法按优先级选：
-  1. 页面上能看到变化的，写页面操作{{IF_BROWSER}}，引用 Browser check 的截图文件名作为预期{{ELSE_BROWSER}}{{END_BROWSER}}。
+  1. 页面上能看到变化的，写页面操作{{IF_BROWSER}}；页面票之后会由 verify 会话整份重写本文件，这里不写截图结论{{ELSE_BROWSER}}{{END_BROWSER}}。
   2. 一条命令能看到变化的（`curl`、脚本、数据库查询），写命令和应该看到的输出。
   3. 用户和调用方都看不到变化的（重构、测试代码、偶发失败修复）：在「做了什么」里写明**无用户可见变化**，这里写跑哪些测试文件、哪些用例证明行为没变。
 
@@ -130,6 +107,6 @@ PR 正文开头的准备段落（切到分支、启动服务等）由脚本加�
 
 # 结束
 
-- 完成：输出 <promise>COMPLETE</promise>。输出前先做完上面「交付前自查」，并写好 `.pr-notes/验收说明.md`（见上面「验收说明」）。
+- 完成：验收标准对应的代码写好、typecheck 和相关单测通过，就输出 <promise>COMPLETE</promise>（浏览器验收不在本会话做：页面票之后会由 verify 会话接手）。输出前先做完上面「交付前自查」，并写好 `.pr-notes/验收说明.md`（见上面「验收说明」）。
 - 必须由人拍板：见上面 CONTEXT BUDGET 一节，输出 `<promise>NEEDS_DECISION</promise>`。
 - 没完成（上下文快满、卡住、指引过时）：提交已经能通过测试的部分，在 issue 上评论「已完成什么 / 还差什么 / 下一步从哪开始」，不输出 COMPLETE。下一次会话会从你的评论接着做。

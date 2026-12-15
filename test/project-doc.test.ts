@@ -34,6 +34,7 @@ const RUNTIME_ARGS = {
   rebase: ["TASK_ID", "BRANCH", "BASE", "SITUATION"],
   "re-review": ["TASK_ID", "BRANCH", "KIND", "DIFF_CMD", "TICKET_CONTEXT"],
   accept: ["PR_ID", "BRANCH", "BASE", "ACCEPT_CONTEXT"],
+  verify: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BASE"],
 };
 
 describe("parseProjectDoc", () => {
@@ -173,12 +174,12 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
   it("只有 review 和 accept 有 !`…` 命令块（各两条 git）", () => {
     expect(out.review.match(/!`/g)).toHaveLength(2);
     expect(out.accept.match(/!`/g)).toHaveLength(2);
-    for (const name of ["implement", "prep", "rebase", "re-review"] as const) expect(out[name], name).not.toContain("!`");
+    for (const name of ["implement", "prep", "rebase", "re-review", "verify"] as const) expect(out[name], name).not.toContain("!`");
   });
 
   it("原提示词里的项目规则都到了对应阶段", () => {
     expect(out.implement).toContain("npm run i18n:ratchet");
-    expect(out.implement).toContain("scripts/browser-lab.ts");
+    expect(out.verify).toContain("scripts/browser-lab.ts");
     expect(out.implement).toContain("crm_platform");
     expect(out.implement).toContain("test/CATALOG.md");
     expect(out.implement).toContain("cmpName");
@@ -292,28 +293,28 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.prep).toContain("每个问题单独一行");
   });
 
-  it("implement 要求把 Browser check 沉淀成 Playwright 测试、等待页面稳定，review 检查这两点（#159）", () => {
-    // implement：测试跟代码一起提交、按「本项目」的目录和命令跑，本地跑通后再写 RESULT.md
-    expect(out.implement).toContain("Playwright 测试");
-    expect(out.implement).toContain("跟代码一起提交");
-    expect(out.implement).toContain("「本项目」");
-    expect(out.implement).toContain("本地跑通后再写 RESULT.md");
-    // implement：等待页面稳定的写法（web-first 断言，不用固定延时，动画等结束或关掉）
-    expect(out.implement).toContain("等待页面稳定");
-    expect(out.implement).toContain("等元素可见或可交互");
-    expect(out.implement).toContain("等网络空闲或等具体响应");
-    expect(out.implement).toContain("web-first 断言");
-    expect(out.implement).toContain("不用 `waitForTimeout`");
-    expect(out.implement).toContain("动画用断言等它结束");
+  it("verify 要求把 Browser check 沉淀成 Playwright 测试、等待页面稳定，review 检查这两点（#159，#774 搬进 verify）", () => {
+    // verify：测试跟代码一起提交、按「本项目」的目录和命令跑，本地跑通后再写 RESULT.md
+    expect(out.verify).toContain("Playwright 测试");
+    expect(out.verify).toContain("跟代码一起提交");
+    expect(out.verify).toContain("「本项目」");
+    expect(out.verify).toContain("本地跑通后再写 RESULT.md");
+    // verify：等待页面稳定的写法（web-first 断言，不用固定延时，动画等结束或关掉）
+    expect(out.verify).toContain("等待页面稳定");
+    expect(out.verify).toContain("等元素可见或可交互");
+    expect(out.verify).toContain("等网络空闲或等具体响应");
+    expect(out.verify).toContain("web-first 断言");
+    expect(out.verify).toContain("不用 `waitForTimeout`");
+    expect(out.verify).toContain("动画用断言等它结束");
     // review：合并条件里查有没有提交测试，结论里查有没有固定延时
     expect(out.review).toContain("Playwright 测试");
     expect(out.review).toContain("固定延时");
     expect(out.review).toContain("`waitForTimeout`");
   });
 
-  it("项目没接浏览器 e2e 时 implement 不硬写测试、review 不因此打回（#164）", () => {
-    // implement：跳过沉淀的条件和 RESULT.md 末尾的那一行；review：摘要里写明
-    expect(out.implement).toContain("本项目没接浏览器 e2e，未沉淀测试");
+  it("项目没接浏览器 e2e 时 verify 不硬写测试、review 不因此打回（#164，#774 搬进 verify）", () => {
+    // verify：跳过沉淀的条件和 RESULT.md 末尾的那一行；review：摘要里写明
+    expect(out.verify).toContain("本项目没接浏览器 e2e，未沉淀测试");
     expect(out.review).toContain("项目没接 e2e，未沉淀");
     // review：注入了「本项目的浏览器验收」一节（crm 的一句原文），reviewer 据此判断接没接 e2e
     expect(out.review).toContain("本项目的浏览器验收");
@@ -329,6 +330,20 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.prep).toContain("可断言的结果");
     expect(templateDoc).toContain("e2e 测试放哪个目录");
     expect(templateDoc).toContain("单跑命令");
+  });
+
+  it("浏览器验收整节搬进 verify：开了浏览器验收的 implement 不含该标题，verify 含；没开的 verify 渲染为空（#774）", () => {
+    // 开了浏览器验收：implement 不再有浏览器验收的步骤（连标题都不出现），由 verify 会话做
+    expect(out.implement).not.toContain("# 浏览器验收");
+    expect(out.implement).not.toContain("playwright");
+    expect(out.verify).toContain("# 浏览器验收");
+    expect(out.verify).toContain("全新会话");
+    expect(out.verify).toContain("不改产品代码");
+    expect(out.verify).toContain("<promise>VERIFIED</promise>");
+    // 没开浏览器验收：verify 整个模板在 ELSE 段里，渲染后除输出语言一行外为空、不含 playwright
+    const plain = render(minimal());
+    expect(plain.verify.replace(/^.*\n\n/, "").trim()).toBe("");
+    expect(plain.verify).not.toMatch(/playwright/i);
   });
 });
 
