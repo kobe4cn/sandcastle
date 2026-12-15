@@ -1489,6 +1489,50 @@ describe("N1f 用量记录", () => {
     for (const l of lines) expect(Object.keys(l)).toEqual(expect.arrayContaining(["issue", "phase", "profile", "model", "peak"]));
   });
 
+  it("recordUsage 解析会话 JSONL 得出 warmup：按原始行顺序第一条 Edit / Write / MultiEdit 的 assistant 行取 input + 缓存写 + 缓存读（不含 output）；Read 不算、同 id 多行不去重；多 run 取第一个有 warmup 的会话", () => {
+    const p = profile();
+    const file = (lines: string[]) => {
+      const f = join(mkdtempSync(join(tmpdir(), "sc-warmup-")), "s.jsonl");
+      writeFileSync(f, lines.join("\n"));
+      return f;
+    };
+    // content 可传 tool_use 块数组（也保留字符串形态，JSONL 里两种都有）。 / content takes a tool_use block array (the string form stays too; the JSONL has both).
+    const a = (id: string, u: [number, number, number, number], content: unknown = "text") =>
+      JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: u[0], cache_creation_input_tokens: u[1], cache_read_input_tokens: u[2], output_tokens: u[3] }, content } });
+    const tool = (name: string) => [{ type: "tool_use", id: "t1", name, input: {} }];
+    const rec = (lines: string[]) => m.recordUsage("#7", "implement", { stdout: "", iterations: [{ sessionFilePath: file(lines) }] }, "implement", p);
+    // Edit 之前有 Read：warmup 是 Edit 那行（200 + 30 + 700 = 930），不是 Read 那行
+    expect(rec([a("r1", [100, 10, 500, 5], tool("Read")), a("e1", [200, 30, 700, 8], tool("Edit"))]).warmup).toBe(930);
+    // Write / MultiEdit 同样算
+    expect(rec([a("w1", [1, 2, 3, 4], tool("Write"))]).warmup).toBe(6);
+    expect(rec([a("mm", [10, 20, 30, 40], tool("MultiEdit"))]).warmup).toBe(60);
+    // 同一条消息分两行写：warmup 按原始行序取第一条（930），不像 token 合计那样按 id 去重取最后一行
+    expect(rec([a("e1", [200, 30, 700, 8], tool("Edit")), a("e1", [300, 40, 800, 20], tool("Edit"))]).warmup).toBe(930);
+    // 没有 Edit 类调用（只有 Read、content 是字符串）：不写 warmup；没有会话文件（退回 usage 快照）也不写
+    expect("warmup" in rec([a("r1", [100, 10, 500, 5], tool("Read"))])).toBe(false);
+    expect("warmup" in rec([a("s1", [7, 0, 0, 1], "just text")])).toBe(false);
+    expect("warmup" in m.recordUsage("#7", "implement", { stdout: "", iterations: [{ usage: { inputTokens: 9, cacheCreationInputTokens: 9, cacheReadInputTokens: 9, outputTokens: 9 } }] }, "implement", p)).toBe(false);
+    // 多 run：第一个会话没有 Edit、第二个有 → 取第一个有 warmup 的会话（reduce 初值不带 warmup，不会写出 0）
+    const multi = m.recordUsage("#7", "implement", {
+      stdout: "",
+      iterations: [{ sessionFilePath: file([a("r1", [100, 10, 500, 5], tool("Read"))]) }, { sessionFilePath: file([a("e1", [200, 30, 700, 8], tool("Edit"))]) }],
+    }, "implement", p);
+    expect(multi.warmup).toBe(930);
+    expect(multi).toMatchObject({ sessions: 2, peak: 930 });
+  });
+
+  it("recordUsage 的 meta：handoff 原样写入（true / false 都写）、不传不写；#782 的 estimate 并进同一个 meta 对象", () => {
+    const p = profile();
+    const withEdit: AgentRun = { stdout: "", iterations: [{ sessionFilePath: sessionFile() }] };
+    expect(m.recordUsage("#7", "implement", withEdit, "implement", p, false, undefined, { handoff: true }).handoff).toBe(true);
+    expect(m.recordUsage("#7", "implement", withEdit, "implement", p, false, undefined, { handoff: false }).handoff).toBe(false);
+    expect("handoff" in m.recordUsage("#7", "implement", withEdit, "implement", p)).toBe(false);
+    // estimate 走 meta（不再单独占位置参数），handoff 可以同一条记录一起写
+    const est = { change: 1, criteria: 1, fallback: true };
+    expect(m.recordUsage("#7", "implement", { stdout: "", iterations: [] }, "implement", p, false, undefined, { estimate: est, handoff: true }))
+      .toMatchObject({ estimate: est, handoff: true });
+  });
+
   it("usage 记录整行过脱敏（#237）；redactOutput 关掉时原样", async () => {
     const redact = await import("../src/redact.ts");
     redact.registerSecret("sk-test-FAKE-0123456789");
@@ -1645,14 +1689,14 @@ describe("N1f 用量记录", () => {
       stdout: "", completionSignal, iterations: [{ usage: { inputTokens: peak, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 3 } }],
     });
     // 峰值恰好 100k、没有完成信号：被上下文预算收尾
-    const rec = m.recordUsage("#9", "implement", run(100_000), "implement", p, false, undefined, est);
+    const rec = m.recordUsage("#9", "implement", run(100_000), "implement", p, false, undefined, { estimate: est });
     expect(rec).toMatchObject({ estimate: est, budgetWrap: true, soft: 100_000, peak: 100_000 });
     // 输出了完成信号：正常结束，不算被预算收尾
-    expect(m.recordUsage("#9", "implement", run(100_000, "COMPLETE"), "implement", p, false, undefined, est).budgetWrap).toBe(false);
+    expect(m.recordUsage("#9", "implement", run(100_000, "COMPLETE"), "implement", p, false, undefined, { estimate: est }).budgetWrap).toBe(false);
     // 峰值差 1 没到软线
-    expect(m.recordUsage("#9", "implement", run(99_999), "implement", p, false, undefined, est).budgetWrap).toBe(false);
-    // 撞限额：换档案的那条 budgetWrap false，estimate / soft 仍写
-    expect(m.recordUsage("#9", "implement", undefined, "implement", p, true, undefined, est)).toMatchObject({ estimate: est, soft: 100_000, budgetWrap: false, limited: true });
+    expect(m.recordUsage("#9", "implement", run(99_999), "implement", p, false, undefined, { estimate: est }).budgetWrap).toBe(false);
+    // 撞限额：峰值过软线、没有完成信号也 budgetWrap false（!limited 条件），estimate / soft 仍写
+    expect(m.recordUsage("#9", "implement", run(100_000), "implement", p, true, undefined, { estimate: est })).toMatchObject({ estimate: est, soft: 100_000, budgetWrap: false, limited: true });
     // estimate 原样写进 jsonl，readAllUsage 读回
     const lines = readFileSync(".sandcastle/logs/usage.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(lines[0]).toEqual(rec);
@@ -1664,7 +1708,7 @@ describe("N1f 用量记录", () => {
     const est = { change: 1, criteria: 1, fallback: true };
     const empty = { stdout: "", iterations: [] };
     for (const phase of ["review", "verify"] as const) {
-      const rec = m.recordUsage("#9", phase, empty, phase, p, false, undefined, est);
+      const rec = m.recordUsage("#9", phase, empty, phase, p, false, undefined, { estimate: est });
       expect("estimate" in rec).toBe(false);
       expect("budgetWrap" in rec).toBe(false);
       expect("soft" in rec).toBe(false);
