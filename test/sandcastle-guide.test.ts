@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren, ticketEstimate } from '../src/guide.ts';
 import type { ForgeComment } from '../src/forge.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
@@ -66,6 +66,76 @@ describe('Sandcastle 指引里要改的文件 changedFiles', () => {
   it('没有指引、或指引里没有文件引用时为空；正文别处的路径不算', () => {
     expect(changedFiles('## What to build\n\n改 `app/x.ts:1`。\n')).toEqual({ files: [], fallback: false });
     expect(changedFiles(guide('- 照着做就行。'))).toEqual({ files: [], fallback: false });
+  });
+});
+
+describe('预估大小 ticketEstimate', () => {
+  // 一张带验收标准节的票正文：guideLines 进 Implementation guide（最后一节，标记写在末尾，和真实票一致），
+  // ac 是 `## Acceptance criteria` 的原文，默认一未勾一已勾。
+  // A ticket body with an acceptance-criteria section: guideLines goes into the Implementation guide (the last
+  // section, marker at its end as in real tickets); ac is the raw `## Acceptance criteria` text, one unchecked and
+  // one checked item by default.
+  const ticket = (guideLines: string, ac = '- [ ] 第一条\n- [x] 第二条\n') =>
+    `## What to build\n\n做什么。\n\n## Acceptance criteria\n\n${ac}\n## Implementation guide\n\n${guideLines}`;
+  const changeLine = '- **Change**: `app/.server/a.ts:1`：改。';
+
+  it('带标记：change 按 Change 行数、criteria 未勾与已勾都算、lines 读 Implementation guide 里的标记', () => {
+    const body = ticket([
+      '- **Change**: `app/.server/a.ts:10-20`：改这里。',
+      '- **Change**: `app/.server/b.ts:3`：改那里。',
+      '- **Watch out**: 注意。',
+      '<!-- sandcastle:size lines=150 -->',
+    ].join('\n'));
+    expect(ticketEstimate(body)).toEqual({ change: 2, criteria: 2, lines: 150, fallback: false });
+  });
+
+  it('不带标记时 lines 为 undefined，其余照常', () => {
+    expect(ticketEstimate(ticket('- **Change**: `app/.server/a.ts:10-20`：改这里。'))).toEqual({ change: 1, criteria: 2, fallback: false });
+  });
+
+  it('标记在别的节里不算：只有 Implementation guide 一节里的标记算数', () => {
+    const inWhat = [
+      '## What to build', '', '做什么。', '<!-- sandcastle:size lines=150 -->', '',
+      '## Acceptance criteria', '', '- [ ] 第一条', '',
+      '## Implementation guide', '', changeLine,
+    ].join('\n');
+    expect(ticketEstimate(inWhat).lines).toBeUndefined();
+    // 票末尾另起一节放标记同样不算（Implementation guide 一节到下一个 `## ` 为止）
+    // A marker in a later section doesn't count either (the Implementation guide section ends at the next `## `)
+    const afterGuide = [ticket(changeLine), '', '## Blocked by', '', '<!-- sandcastle:size lines=150 -->'].join('\n');
+    expect(ticketEstimate(afterGuide).lines).toBeUndefined();
+  });
+
+  it('没有 Change 行时走兜底、fallback 为 true，change 是兜底认出的文件数', () => {
+    expect(ticketEstimate(ticket('- `vitest.config.ts:55-57`：两项超时乘倍数。'))).toEqual({ change: 1, criteria: 2, fallback: true });
+  });
+
+  it('appendOnly 文件不计数：CHANGELOG 这类只追加文件从 change 里去掉', () => {
+    const appendOnly = new Set(['CHANGELOG.md']);
+    const body = ticket([
+      '- **Change**: `app/.server/a.ts:10-20`：改这里。',
+      '- **Change**（各追加一行，冲突交给 rebase）：',
+      '  - `CHANGELOG.md`：加一条。',
+    ].join('\n'));
+    expect(ticketEstimate(body, appendOnly).change).toBe(1);
+    // 不传 appendOnly 时照常算 2 个
+    // Without appendOnly both count
+    expect(ticketEstimate(body).change).toBe(2);
+    // 全是只追加文件时 change 为 0、不走兜底
+    // All append-only files: change is 0 without the fallback
+    const onlyIndex = ticket('- **Change**: `CHANGELOG.md`：加一条。', '- [x] 第一条\n');
+    expect(ticketEstimate(onlyIndex, appendOnly)).toEqual({ change: 0, criteria: 1, fallback: false });
+  });
+
+  it('验收标准只数复选框条目：已勾选的 `- [x]` 也算，没有这一节时为 0', () => {
+    expect(ticketEstimate(ticket(changeLine, '- [x] 第一条\n- [X] 第二条\n')).criteria).toBe(2);
+    expect(ticketEstimate('## What to build\n\n做什么。\n\n## Implementation guide\n\n' + changeLine).criteria).toBe(0);
+  });
+
+  it('标记格式不对（非数字、负数、小数、空值）时 lines 为 undefined', () => {
+    for (const bad of ['<!-- sandcastle:size lines=abc -->', '<!-- sandcastle:size lines=-5 -->', '<!-- sandcastle:size lines=12.5 -->', '<!-- sandcastle:size lines= -->']) {
+      expect(ticketEstimate(ticket(changeLine + '\n' + bad)).lines, bad).toBeUndefined();
+    }
   });
 });
 

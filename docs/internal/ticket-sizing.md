@@ -4,7 +4,7 @@ One `/implement` session should fit inside the ~150k context budget. Writing the
 
 ## Size limit
 
-- At most **3 acceptance criteria**. A ticket should add about **800 lines or fewer**, tests included.
+- At most **3 acceptance criteria**. A ticket should add about **800 lines or fewer**, tests included; the predicted added line count must be written into the guide's trailing `<!-- sandcastle:size lines=<N> -->` marker.
 - At most **4 existing files changed** (the `Change` lines of the guide; new files, tests, migrations, ADRs and docs don't count). Three acceptance criteria can still fan out across six modules, and every existing file costs context to read before it can be edited.
 - When a ticket breaks this limit, split it into thinner end-to-end slices. For example, "write a source view and preview it" first, then "two-person publish" on top.
 - Split vertically. Each child ticket is a thin end-to-end slice that can be demoed or tested on its own. Never split by layer (one for "backend" and one for "UI").
@@ -32,7 +32,10 @@ Every `ready-for-agent` ticket ends with this section. It holds conclusions only
 - **Browser check** (only when the ticket changes a page): which page to open as which role, what to do, and what you should see. The `/implement` agent runs it with ego-browser after the HTTP tests pass (see "浏览器验收" in `test/README.md`); a Sandcastle sandbox runs it with `playwright-cli` instead (see `docs/agents/sandcastle.md`).
 - **Protected** (only when the ticket must change protected paths): `path`, `dir/` (why it must). Lists the files matched by the project's `protectedPaths` that this ticket really has to change (relative to the repo root; a trailing `/` covers every file under that directory, otherwise it must equal the file in the diff; no regexes). Listed files don't block auto-merge but are flagged in the PR body's Protected paths section; unlisted hits still leave the PR for a human.
 - **Watch out**: non-obvious constraints (privacy rules, permissions, migrations).
+<!-- sandcastle:size lines=<N> -->
 ```
+
+The guide ends with a machine-readable size marker, `<!-- sandcastle:size lines=<N> -->`: N is the ticket's predicted added line count (tests included), which the sandpipe usage report compares against the actual context usage. N must be plain digits (no sign, no decimal point); a malformed marker reads as not written.
 
 ## How to write the guide
 
