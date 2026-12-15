@@ -142,7 +142,7 @@ import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./aler
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
-import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
+import { acceptGateEnv, acceptSandboxEnv, duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, gateTokenDroppedLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from "./project-doc.ts";
@@ -732,14 +732,26 @@ async function runGate<R extends ExecResult>(
       // One gate run is one stage (S03, #206), queueing excluded: past stageS it rejects with a RunTimeout and the container stops when the caller closes the sandbox.
       // 配了清单时（S05d2，#254）门槛只拿 gate 阶段允许的凭据、经 exec 的 stdin 注入（gateCredentialHead），
       // 命令行里不出现凭据值；不配时命令与现在逐字相同、不给 exec 传 stdin（验收标准 3）。blankToken
-      // （#658 PR 验收的门槛）把全部已知平台 token 键从注入清单里也去掉（#726）：只清容器级挡不住 stdin 这层
-      // （#720 验收意见 1）。
+      // （#658 PR 验收的门槛）把全部已知平台 token 键从注入清单里也去掉（#726），并把 gate.env / isolation.env
+      // 里显式写的这些键从 plain env 里删掉（#741，acceptGateEnv）：只清容器级挡不住 stdin 注入和 envPrefix
+      // 这两路（#720 验收意见 1）。过滤在 gateCredentialHead 之前：配了清单时不在全集里的平台键（如 GitHub
+      // 项目在 gate.env 写了 GITLAB_TOKEN）会被当非受管键保留，只在没配清单时过滤会漏掉。
       // With the list configured (S05d2, #254) the gate gets only the gate phase's allowed credentials, injected over
       // exec's stdin (gateCredentialHead), with no credential value on the command line; without it the command is
       // byte-for-byte today's and exec gets no stdin (acceptance criterion 3). blankToken (the PR-acceptance gate,
-      // #658) drops every known platform token key from the injected list too (#726): blanking the container level
-      // alone doesn't stop this stdin layer (#720 acceptance review item 1).
-      const plain = gateEnv(env, project.gate.env);
+      // #658) drops every known platform token key from the injected list too (#726) and deletes the keys written
+      // explicitly in gate.env / isolation.env from the plain env (#741, acceptGateEnv): blanking the container
+      // level alone stops neither the stdin injection nor the envPrefix path (#720 acceptance review item 1). The
+      // filter sits before gateCredentialHead: with the list configured, a platform key outside the full set
+      // (GITLAB_TOKEN in a GitHub project's gate.env) survives as a non-managed key, so filtering only without a
+      // list would leak.
+      const accepted = acceptGateEnv(gateEnv(env, project.gate.env), project.forge.tokenEnv, !!opts.blankToken);
+      const plain = accepted.env;
+      // 警告只对 gate.env 里写了的键（dropped 已只含值非空的键，isolation.env 同名键删了也不警告）。
+      // The warning covers only the keys written in gate.env (dropped already holds only non-empty-valued keys; a
+      // same-named isolation.env key is dropped without a warning).
+      const dropped = accepted.dropped.filter((key) => project.gate.env?.[key] !== undefined);
+      if (dropped.length > 0) console.warn(gateTokenDroppedLine(issueId, dropped));
       const bare = `sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`;
       const cred = gateCredentialHead(plain, opts.blankToken);
       r = await asStage(`gate-${issueId}`, TIMEOUTS.stageS, undefined, () =>
@@ -4306,7 +4318,8 @@ function noteMerged(tier: GateTier, target: string) {
  * 带 `-` 可能被项目拒），默认 MAIN_CHECK_ID 行为逐字不变；blankToken 把全部已知平台 token 键（forge 的
  * tokenEnv 加 PLATFORM_TOKEN_KEYS，#726 与验收会话同口径、共用 blankedTokenEnv）在沙箱 env 里清成空串，并传给
  * runGate 把这些键从 stdin 注入的凭据清单里也去掉（配了 runPolicy.credentials 时那层会把 token 发回来，#720
- * 验收意见 1）——门槛跑的是 PR 合进 base 的代码，和验收会话一样不带平台 token（#653）。
+ * 验收意见 1），gate.env 里显式写的这些键也在 runGate 里剔掉（#741）——门槛跑的是 PR 合进 base 的代码，
+ * 和验收会话一样不带平台 token（#653）。
  * opts (#658, for the PR-acceptance gate): runId replaces MAIN_CHECK_ID everywhere below — the test-resource
  * suffix, the sandbox marker and the gate log's issueId all follow it (project.isolation.env(runId) builds the
  * tenant / database names, so a concurrent main fallback can't clash; digits and letters only: a dash might be
@@ -4314,7 +4327,8 @@ function noteMerged(tier: GateTier, target: string) {
  * known platform token key (the forge's tokenEnv plus PLATFORM_TOKEN_KEYS, #726 — the acceptance session's
  * convention, shared through blankedTokenEnv) in the sandbox env and is passed down to runGate, which also drops
  * those keys from the stdin-injected credential list (with runPolicy.credentials configured that layer would hand
- * the token back, #720 acceptance review item 1) — the gate runs the PR-merged-into-base code, tokenless like the
+ * the token back, #720 acceptance review item 1); platform token keys written explicitly in gate.env are dropped
+ * in runGate too (#741) — the gate runs the PR-merged-into-base code, tokenless like the
  * acceptance session (#653). prio (#664) is the gate-queue tier, defaulting to "fallback" (this is the main-fallback
  * entry point; the baseline and branch fallbacks below keep it); the PR-acceptance gate passes "accept" so it queues
  * ahead of tickets.
@@ -4338,7 +4352,7 @@ async function fullGateAt(
     sandcastle.createSandbox({
       branch,
       baseBranch: baseRef,
-      sandbox: sandboxFor(opts.blankToken ? { ...env, ...blankedTokenEnv(project.forge.tokenEnv) } : env),
+      sandbox: sandboxFor(acceptSandboxEnv(env, project.forge.tokenEnv, !!opts.blankToken)),
       copyToWorktree,
     }),
   );
@@ -4368,7 +4382,8 @@ async function fullGateAt(
  * 再往上抛：失败时不写结论、不发已验标记。#717 起会话前先读临时合并提交的 diff 做密钥扫描（下面 deps 里的
  * readDiff / knownSecrets：已知凭据值加固定密钥格式，命中强制打回、报告只写文件和行，diff 读不出来也走失败
  * 事件不出结论）。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
- * PR 合进 base 的代码、不带 token——容器级 env 和凭据 stdin 注入两层都清，重跑才过的文件只写进验收报告
+ * PR 合进 base 的代码、不带 token——容器级 env 和凭据 stdin 注入两层都清，gate.env 里显式写的 token 键也删
+ * （#741），重跑才过的文件只写进验收报告
  * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。#722 起结论还在会话结束后发到 PR 上
  * （deps 里的 publish：revise 发 Request changes review、打 `sandcastle:accept-failed`——配了 agentApp 且 forge
  * 支持时以 agent 身份发（ADR 0010），否则退宿主机普通评论；merge 去掉这个标签；human 评论写明留给人和原因；
@@ -4392,7 +4407,8 @@ async function fullGateAt(
  * a hit forces a send-back with the report naming only files and lines, and an unreadable diff also takes the
  * failure-event path with no verdict). Since #658 a full gate runs on the temp merge before the session
  * (runGate in the deps below: PR-merged code, tokenless at both layers — the container env and the stdin credential
- * injection; its rerun-passed files only go into the acceptance report, no tickets, per the #720 acceptance review;
+ * injection — with gate.env's explicitly written token keys deleted too (#741); its rerun-passed files only go
+ * into the acceptance report, no tickets, per the #720 acceptance review;
  * rerun rules and verdict override per ADR 0017 / #658, see runAcceptOnce). Since #722 the verdict is also
  * published to the PR once the session ended (publish in the deps: a revise posts a Request changes review and
  * applies `sandcastle:accept-failed` — as the agent when agentApp is configured and the forge supports it (ADR

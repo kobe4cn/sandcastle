@@ -53,7 +53,7 @@ export default defineProject({
 - 失败的文件单独重跑后通过时，输出 `GATE_FLAKY`。它前面列出重跑过的文件，后面是第一次失败的摘要。流水线会为这些文件开 `flaky` 票。PR 验收门槛同用这套约定：退出码非 0（重跑后仍失败）验收结论判打回；退出码 0 且带 `GATE_FLAKY` 时重跑才过的文件记进验收报告（验收来源不开 `flaky` 票）、PR 照常通过。
 - 门槛依赖的服务连不上时（退出码非 0，且输出某一行命中 `ECONNREFUSED`、`getaddrinfo ENOTFOUND` / `EAI_AGAIN`、`Cannot connect to the Docker daemon` / `Cannot connect to Podman`），终端打出那一行，不开 fix 会话、不算失败，稍后整步重跑；重试用完仍连不上就打 stuck，评论写明那一行。项目自己的连接类报错用可选的 `gate.envErrorPattern`（正则，比如 `/MongoServerSelectionError/`）追加。`No test files found` 和普通的断言失败不算。测试运行器的通过行（`✓` / `√` / `PASSED` / `--- PASS` / `ok …`）不参与匹配，`envErrorPattern` 也一样。输出里有测试运行器的失败报告（vitest 的 `⎯ Failed Tests N ⎯` / `⎯ Failed Suites N ⎯`、jest 的 `Summary of all failing tests`、pytest 的 `= FAILURES =` / `= ERRORS =`、go 的 `--- FAIL`）时只看第一个报告之后的文字——被测代码在报告之前打的连接报错日志不代表服务连不上。
 - 门槛命令因内存 / PID / 单条命令时长超限终止时（stderr 带 `[sandpipe]` 且含 `runPolicy.resources.` / `runPolicy.timeouts.` 的那一行，比如 137 + 资源行、124 + commandS 超时行），不开 fix 会话、不算门槛失败，票直接打 stuck，评论写明超限的那一行；fix 之后的第二次门槛走同一条路。调大 `runPolicy` 里对应的限额、去掉 stuck 标签后重跑即可。
-- 输出按纯文本逐行解析，ANSI 转义码会被去掉。门槛默认设了 `NO_COLOR=1` / `FORCE_COLOR=0`，想要颜色就在 `gate.env` 里设 `NO_COLOR: ""`；门槛脚本自己 grep 失败行时不要依赖颜色码。
+- 输出按纯文本逐行解析，ANSI 转义码会被去掉。门槛默认设了 `NO_COLOR=1` / `FORCE_COLOR=0`，想要颜色就在 `gate.env` 里设 `NO_COLOR: ""`；门槛脚本自己 grep 失败行时不要依赖颜色码。`gate.env` 里不要写平台 token 键（`GH_TOKEN`、`GITHUB_TOKEN`、`GITLAB_TOKEN` 等）：PR 验收的门槛不带平台 token，这些键会被剔除并对非空的键打一行警告；普通门槛不受影响。
 
 ## 隔离辅助函数
 
