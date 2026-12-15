@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, guardRefusedLine, startGateProgress } from "../src/gate-progress.ts";
+import { acceptGateEnv, acceptSandboxEnv, duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateTokenDroppedLine, guardRefusedLine, startGateProgress } from "../src/gate-progress.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
+import { blankedTokenEnv, PLATFORM_TOKEN_KEYS } from "../src/sandbox/credentials.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "gate-progress-"));
@@ -103,6 +104,61 @@ describe("gateEnv", () => {
 
   it("overrides 里的 FORCE_COLOR 同时覆盖默认值和 env", () => {
     expect(gateEnv({ FORCE_COLOR: "2" }, { FORCE_COLOR: "1" })).toEqual({ NO_COLOR: "1", FORCE_COLOR: "1" });
+  });
+});
+
+describe("acceptGateEnv（#741）", () => {
+  it("验收门槛（blankToken 真）删掉全部平台 token 键（含自定义 tokenEnv），非 token 键保留、dropped 列出这些键", () => {
+    const plain: Record<string, string> = { NO_COLOR: "1", DB_NAME: "t42" };
+    for (const k of PLATFORM_TOKEN_KEYS) plain[k] = "v";
+    plain.MY_FORGE_TOKEN = "v";
+    const { env, dropped } = acceptGateEnv(plain, "MY_FORGE_TOKEN", true);
+    for (const k of [...PLATFORM_TOKEN_KEYS, "MY_FORGE_TOKEN"]) {
+      expect(env).not.toHaveProperty(k);
+      expect(dropped).toContain(k);
+    }
+    expect(env).toEqual({ NO_COLOR: "1", DB_NAME: "t42" });
+    expect(dropped).toHaveLength(PLATFORM_TOKEN_KEYS.length + 1);
+  });
+
+  it("值是空串的 token 键被删但不进 dropped", () => {
+    const { env, dropped } = acceptGateEnv({ GH_TOKEN: "", GITHUB_TOKEN: "v", KEEP: "k" }, undefined, true);
+    expect(env).toEqual({ KEEP: "k" });
+    expect(dropped).toEqual(["GITHUB_TOKEN"]);
+  });
+
+  it("非验收门槛（blankToken 假）：env 与输入等值、逐字不变，dropped 为空", () => {
+    const plain = { GH_TOKEN: "v", NO_COLOR: "1" };
+    const { env, dropped } = acceptGateEnv(plain, undefined, false);
+    expect(env).toEqual(plain);
+    expect(dropped).toEqual([]);
+  });
+});
+
+describe("acceptSandboxEnv（#741）", () => {
+  it("验收场景（blankToken 真）：七键加自定义 tokenEnv 全为空串，已有非 token 键保留", () => {
+    const env = acceptSandboxEnv({ GH_TOKEN: "g", CI_JOB_TOKEN: "c", MY_FORGE_TOKEN: "m", DB_NAME: "t42" }, "MY_FORGE_TOKEN", true);
+    expect(env).toEqual({ ...blankedTokenEnv("MY_FORGE_TOKEN"), DB_NAME: "t42" });
+  });
+
+  it("blankToken 假：原样返回", () => {
+    const env = { GH_TOKEN: "g", DB_NAME: "t" };
+    expect(acceptSandboxEnv(env, undefined, false)).toEqual(env);
+  });
+});
+
+describe("gateTokenDroppedLine（#741）", () => {
+  it("警告只写键名、不写值，说明验收门槛已把 gate.env 里的平台 token 键剔除", () => {
+    expect(gateTokenDroppedLine("51", ["GH_TOKEN", "GITLAB_TOKEN"])).toBe("  ⚠ #51 验收门槛不带平台 token：gate.env 里的 GH_TOKEN、GITLAB_TOKEN 已剔除");
+  });
+
+  it("英文", () => {
+    try {
+      setTermLanguage("en", {});
+      expect(gateTokenDroppedLine("51", ["GH_TOKEN", "GITLAB_TOKEN"])).toBe("  ⚠ #51 the acceptance gate carries no platform token: GH_TOKEN, GITLAB_TOKEN from gate.env dropped");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 });
 
