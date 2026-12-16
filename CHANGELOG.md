@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- prep / plan 不依赖宿主机当前分支（#832）：宿主机不在 base 分支（含 detached HEAD、rev-parse 失败）或本地 `main` 快进不到 `origin/main`（本地领先、分叉、未提交改动挡住快进）时，本轮暂停 prep / plan——不开工新票、每轮恰好打一次 `⏸` 警告，人切回 `main` 后自动继续；新增 `src/host-base.ts`（`hostBaseVerdict` 纯函数判可否开工、`hostGatedPhases` 转成本轮跳过并打警告），`src/main.ts` 的 `syncHostBase` 改为返回判定、不再自己打警告（收尾处改为打印 `⚠` 加原因），调度轮把 prep 候选置空、plan 前交回主循环（`ScheduleResult` 加 `hostPaused`，暂停的轮不计空转、不动 everStarted），已在跑的票、恢复 merging、PR 验收、合并照常；未提交改动本身不算暂停条件，只有挡住快进才拦（closes #832）
+- prep / plan 不依赖宿主机当前分支（#832）：宿主机不在 base 分支（含 detached HEAD、rev-parse 失败）或本地 `main` 快进不到 `origin/main`（分叉、未提交改动挡住快进）、或快进后 HEAD 不在 `origin/main` 上（本地领先、有未推送提交也暂停）时，本轮暂停 prep / plan——不开工新票、每轮恰好打一次 `⏸` 警告，人切回 `main` 后自动继续；新增 `src/host-base.ts`（`hostBaseVerdict` 纯函数判可否开工、`hostGatedPhases` 转成本轮跳过并打警告），`src/main.ts` 的 `syncHostBase` 改为返回判定、不再自己打警告（收尾处改为打印 `⚠` 加原因），调度轮把 prep 候选置空、plan 前交回主循环（`ScheduleResult` 加 `hostPaused`，暂停的轮不计空转、不动 everStarted），已在跑的票、恢复 merging、PR 验收、合并照常；未提交改动本身不算暂停条件，只有挡住快进才拦（closes #832）
 
 ## 1.4.0
 
