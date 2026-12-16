@@ -1086,6 +1086,15 @@ const SCRIPT_HOST = /^(?:python\d*|node)$/;
 /** python / node 的写文件调用：pathlib 的 write_text / write_bytes、node 的 writeFile* / appendFileSync。 / Python / node file-writing calls: pathlib's write_text / write_bytes, node's writeFile* / appendFileSync. */
 const SCRIPT_WRITES = /\.write_text\s*\(|\.write_bytes\s*\(|\bwriteFile|\bappendFileSync/;
 
+/**
+ * 写进这些前缀的重定向 / tee 目标不算动手：设备与临时目录里的日志不改工作区（warmup 关心的是改工作区）。
+ * 一定要带斜杠，`/tmpx`、`$TMPDIRX` 这类同名开头仍算写。
+ * Redirect / tee targets under these prefixes don't count as writing: logs in devices and temp dirs change no
+ * workspace file (warmup is about touching the workspace). Always with the trailing slash, so look-alikes like
+ * `/tmpx` and `$TMPDIRX` still count.
+ */
+const TEMP_TARGETS = ["/dev/", "/tmp/", "/var/tmp/", "$TMPDIR/", "${TMPDIR}/"];
+
 /** 开头算动手的命令词（只整词匹配首词，`rmdir`、`git rm` 这类不算 `rm`）。 / Command words whose leading position counts as writing (whole-word match on the first word only; `rmdir`, `git rm` and the like are not `rm`). */
 const WRITE_COMMANDS = new Set(["mv", "cp", "rm", "touch", "mkdir", "patch"]);
 
@@ -1136,12 +1145,47 @@ function scriptWritesFile(body: string): boolean {
 }
 
 /**
+ * 按 SEGMENT_SPLIT 的分隔符分段，但配对引号（单 / 双 / 反引号）里的分隔符不切：`-c "a; b"` 是一个参数，
+ * 盲切会把引号参数拦腰截断、闭合引号就配对不上。
+ * Splits into segments on SEGMENT_SPLIT's separators, but separators inside paired quotes (single / double /
+ * backtick) don't cut: a `-c "a; b"` is one argument — blind cutting would split the quoted argument in half
+ * and its closing quote would never pair up.
+ */
+function splitSegments(command: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote: string | undefined;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined;
+      cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "\n" || (ch === "&" && command[i + 1] === "&")) {
+      out.push(cur);
+      cur = "";
+      if (ch === "&") i++; // && 两个字符一起消费，单个 &（后台）不切段。 / && consumes both characters; a single & (background) cuts nothing.
+      continue;
+    }
+    cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+/**
  * 抽出 python / node 的 -c / -e 内联脚本参数（只取带引号的，判不准偏向不算）。
  * Extracts python / node's -c / -e inline script arguments (quoted ones only; unsure shapes err toward not counting).
  */
 function inlineScriptArgs(command: string): string[] {
   const out: string[] = [];
-  for (const seg of command.split(SEGMENT_SPLIT)) {
+  for (const seg of splitSegments(command)) {
     if (!SCRIPT_HOST.test(seg.trim().split(/\s+/)[0] ?? "")) continue;
     for (const m of seg.matchAll(/(?:^|\s)-[ce]\s*(["'])([\s\S]*?)\1/g)) out.push(m[2]!);
   }
@@ -1153,7 +1197,54 @@ function stripQuoted(text: string): string {
   return text.replace(/'[^']*'|"[^"]*"|`[^`]*`/g, "");
 }
 
-/** 找输出重定向到文件的 `>` / `>>`：目标 /dev/null 与 `>&1` / `>&2` 这类 fd 复制不算，`=>` / `>=` 不是重定向。 / Finds a `>` / `>>` redirecting output into a file: /dev/null targets and fd duplications like `>&1` / `>&2` don't count, `=>` / `>=` are no redirects. */
+/**
+ * 剥掉 `$(( … ))` 算术展开：里面的 `>` / `<` 是比较不是重定向。按括号深度吃掉整个展开（开头的 `((` 算两层），
+ * 嵌套括号也剥干净；不闭合时剩余部分一并丢掉（判不准偏向不算）。
+ * Strips `$(( … ))` arithmetic expansions: their `>` / `<` are comparisons, not redirects. Eats the whole expansion
+ * by paren depth (the opening `((` counts as two), nested parens included; an unclosed one drops the rest too
+ * (unsure shapes err toward not counting).
+ */
+function stripArith(text: string): string {
+  let out = "";
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (depth > 0) {
+      if (text[i] === "(") depth++;
+      else if (text[i] === ")") depth--;
+      continue;
+    }
+    if (text[i] === "$" && text[i + 1] === "(" && text[i + 2] === "(") {
+      depth = 2;
+      i += 2;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
+/**
+ * 删掉未加引号的注释（`#` 到行尾）：`#` 在行首、空白或 `; & | (` 之一后面才算注释，`$#`、`${#x}`、`a#b`、
+ * `http://h/#x` 都不是。逐行处理，注释后面的行照常保留。
+ * Drops unquoted comments (`#` to end of line): a `#` counts only at line start or after whitespace or one of
+ * `; & | (`; `$#`, `${#x}`, `a#b` and `http://h/#x` are none of them. Handled line by line, so lines after the
+ * comment survive untouched.
+ */
+function stripComments(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] !== "#") continue;
+        const prev = line[i - 1];
+        if (prev === undefined || /\s/.test(prev) || ";&|(".includes(prev)) return line.slice(0, i);
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+/** 找输出重定向到文件的 `>` / `>>`：写到设备与临时目录（TEMP_TARGETS）与 `>&1` / `>&2` 这类 fd 复制不算，`=>` / `>=` 不是重定向。 / Finds a `>` / `>>` redirecting output into a file: writes into devices and temp dirs (TEMP_TARGETS) and fd duplications like `>&1` / `>&2` don't count, `=>` / `>=` are no redirects. */
 function hasFileRedirect(text: string): boolean {
   for (let i = text.indexOf(">"); i !== -1; i = text.indexOf(">", i + 1)) {
     const prev = text[i - 1];
@@ -1163,44 +1254,63 @@ function hasFileRedirect(text: string): boolean {
     let j = i + 1;
     if (text[j] === ">") j++; // >> 追加。 / >> appends.
     while (text[j] === " " || text[j] === "\t") j++;
-    if (text[j] === "&" || text.startsWith("/dev/null", j)) continue; // >&1 / >&2、>/dev/null。 / >&1 / >&2, >/dev/null.
+    if (text[j] === "&" || TEMP_TARGETS.some((p) => text.startsWith(p, j))) continue; // >&1 / >&2、写到设备 / 临时目录。 / >&1 / >&2, writes into devices / temp dirs.
     return true;
   }
   return false;
 }
 
-/** 一段命令的开头会不会动手：写文件的命令词、git apply、sed / perl 的就地改写、tee 写文件；--check / --dry-run 只预览不算。 / Whether a segment starts with an act of writing: the writing command words, git apply, sed / perl in-place, tee into a file; --check / --dry-run only preview and don't count. */
+/** 一段命令的开头会不会动手：写文件的命令词、git apply、sed / perl 的就地改写、tee 写文件；--check / --dry-run 只预览不算，写到设备与临时目录（TEMP_TARGETS）的目标不算。 / Whether a segment starts with an act of writing: the writing command words, git apply, sed / perl in-place, tee into a file; --check / --dry-run only preview, and targets under devices and temp dirs (TEMP_TARGETS) don't count. */
 function startsWriting(segment: string): boolean {
   const words = segment.trim().split(/\s+/);
   const w0 = words[0] ?? "";
   // 只预览不改文件的开关（patch --dry-run、git apply --check）。 / Preview-only switches that change nothing (patch --dry-run, git apply --check).
   const preview = /(^|\s)--dry-run(\s|$)/.test(segment) || /(^|\s)--check(\s|$)/.test(segment);
   if (WRITE_COMMANDS.has(w0) || (w0 === "git" && words[1] === "apply")) return !preview;
-  if (w0 === "sed" || w0 === "perl") {
-    // -i / -i.bak / -Ei / -pi 这类合并写法都算就地改写。 / -i / -i.bak / -Ei / -pi and other merged spellings all mean in-place.
+  if (w0 === "sed") {
+    // -i / -i.bak / -Ei 这类合并写法都算就地改写。 / -i / -i.bak / -Ei and other merged spellings all mean in-place.
     return words.slice(1).some((w) => /^-[A-Za-z]*i/.test(w) || w.startsWith("--in-place"));
   }
-  if (w0 === "tee") return words.slice(1).some((w) => !w.startsWith("-") && w !== "/dev/null");
+  if (w0 === "perl") {
+    // 只逐字符扫单个 - 开头的选项簇（脚本名、文件名不扫）：簇里出现 i 才算就地改写；M、I、e、E 后面跟的是参数或代码，出现即停（perl -Mstrict、-Ilib 不算 -i）。 / Char-scan only clusters starting with a single - (script and file names are skipped): only an i inside one means in-place; M, I, e, E take an argument or code after them and stop the scan (perl -Mstrict, -Ilib are no -i).
+    return words.slice(1).some((w) => {
+      if (w.startsWith("--")) return w.startsWith("--in-place");
+      if (!w.startsWith("-")) return false;
+      for (let k = 1; k < w.length; k++) {
+        const c = w[k];
+        if (c === "i") return true;
+        if (c === "M" || c === "I" || c === "e" || c === "E") break;
+      }
+      return false;
+    });
+  }
+  if (w0 === "tee") return words.slice(1).some((w) => !w.startsWith("-") && !TEMP_TARGETS.some((p) => w.startsWith(p)));
   return false;
 }
 
 /**
- * 判定一条 Bash 命令会不会改动工作区文件（warmup 的动手判定，#831）：输出重定向到文件（`>` / `>>`；目标 /dev/null
- * 与 `>&1` / `>&2` 这类 fd 复制不算）、sed / perl 就地改写、tee 写文件、命令开头 mv / cp / rm / touch / mkdir /
- * git apply / patch、python / node 内联脚本里的写文件调用都算；判不准的一律不算——宁可漏判也不误判，warmup 是
- * #770 续接开销与后续压缩校准的依据，偏大的数比缺失更难排查。
- * Whether a Bash command modifies workspace files (warmup's editing judgement, #831): an output redirect into a file
- * (`>` / `>>`; /dev/null targets and fd duplications like `>&1` / `>&2` don't count), sed / perl in-place, tee into a
- * file, a leading mv / cp / rm / touch / mkdir / git apply / patch, and file-writing calls inside python / node inline
- * scripts all count; anything unsure counts as no — a missed write beats a misjudged one, since warmup backs #770's
- * resume overhead and later compression calibration, and an inflated number is harder to debug than a missing one.
+ * 判定一条 Bash 命令会不会改动工作区文件（warmup 的动手判定，#831，#839 收紧）：输出重定向到文件（`>` / `>>`；
+ * `>&1` / `>&2` 这类 fd 复制与写到设备 / 临时目录（/dev、/tmp、/var/tmp、$TMPDIR）的日志不算）、sed / perl 就地
+ * 改写（perl 只认选项簇里的 i，-M / -I 的参数不算）、tee 写工作区文件、命令开头 mv / cp / rm / touch / mkdir /
+ * git apply / patch、python / node 内联脚本（引号里的 `;` 不切段）里的写文件调用都算；判定前先剥掉 heredoc 正文、
+ * 引号内容、`$(( … ))` 算术展开与未加引号的注释；判不准的一律不算——宁可漏判也不误判，warmup 是 #770 续接开销
+ * 与后续压缩校准的依据，偏大的数比缺失更难排查。
+ * Whether a Bash command modifies workspace files (warmup's editing judgement, #831, tightened by #839): an output
+ * redirect into a file (`>` / `>>`; fd duplications like `>&1` / `>&2` and logs into devices / temp dirs
+ * (/dev, /tmp, /var/tmp, $TMPDIR) don't count), sed / perl in-place (perl counts only an i inside an option
+ * cluster, not the arguments of -M / -I), tee into a workspace file, a leading mv / cp / rm / touch / mkdir /
+ * git apply / patch, and file-writing calls inside python / node inline scripts (a `;` inside quotes cuts no
+ * segment) all count; heredoc bodies, quoted content, `$(( … ))` arithmetic and unquoted comments are stripped
+ * before the judgement; anything unsure counts as no — a missed write beats a misjudged one, since warmup backs
+ * #770's resume overhead and later compression calibration, and an inflated number is harder to debug than a
+ * missing one.
  */
 export function bashWrites(command: string): boolean {
   const { scripts, rest } = splitHeredocs(command);
   // 内联脚本（heredoc 正文与 -c / -e 参数）先查再丢：脚本里的写文件调用算动手。 / Inline scripts (heredoc bodies and -c / -e arguments) are scanned before being dropped: write calls in them count as writing.
   if (scripts.some(scriptWritesFile) || inlineScriptArgs(rest).some(scriptWritesFile)) return true;
-  // 剥掉引号内容再查 shell 层形态，防 "a>b"、`=>` 这类被当成重定向。 / Strip quoted content before the shell-level shapes, so "a>b" and `=>` don't read as redirects.
-  const shell = stripQuoted(rest);
+  // 剥掉引号内容、$(( … )) 算术展开与注释再查 shell 层形态，防 "a>b"、echo $((1 > 0))、`sed -n 1p f # -i` 这类误判。 / Strip quoted content, $(( … )) arithmetic and comments before the shell-level shapes, so "a>b", echo $((1 > 0)) and `sed -n 1p f # -i` don't mislead.
+  const shell = stripComments(stripArith(stripQuoted(rest)));
   return hasFileRedirect(shell) || shell.split(SEGMENT_SPLIT).some(startsWriting);
 }
 
