@@ -14,8 +14,8 @@
 //   每个会话只提醒一次、不改写命令、不加配置项；和预算提醒同一次调用触发时两段合成一条输出。/4 与预算的 /3 是两个口径，别合并。
 // Stop：流水线会话要结束时（只在有 SANDCASTLE_PROFILE、主线程、SANDCASTLE_PHASE 是 implement / verify 或没传时生效），最后一条 assistant 文本没有完成信号
 //   （<promise>COMPLETE / NEEDS_DECISION / VERIFIED</promise>）而本会话还有启动了没取回结果的后台任务（run_in_background 的 Bash / Agent：扫会话记录末尾，tool_use 记启动、
-//   启动的 tool_result 里提取后台任务 id（bash_1 这类）与输出文件路径；之后出现 task-notification（没提取到 id 时任何一条都算）、带该 id 的 BashOutput / TaskOutput / KillShell、
-//   读或 grep 输出文件路径都算已取回），返回 decision: block 叫模型前台等结果再收尾，reason 末尾带 sandcastle:stop-blocked 标记（#845）；
+//   启动的 tool_result 里提取后台任务 id（bash_1 这类）与输出文件路径；之后出现 task-notification（user 文本或 attachment 通知，没提取到 id 时任何一条都算）、带该 id 的 BashOutput / TaskOutput / KillShell / TaskStop、
+//   input 带该 id 或输出文件的 Monitor、读或 grep 输出文件路径都算已取回），返回 decision: block 叫模型前台等结果再收尾，reason 末尾带 sandcastle:stop-blocked 标记（#845）；
 //   同一会话最多拦 2 次（state 键 stop:<session_id>），判不准（transcript 读不到、行解析失败、形状认不出、到硬线）一律放行。
 // 健壮性（#803）：stdin 不是合法 JSON（或解析出来不是对象）时安静退出 0、不输出任何东西；状态文件每个键带最近更新时间，写盘时裁掉超过 7 天没更新的键，旧格式键当过期处理。
 // .claude/hooks/sandcastle-context.mjs: context budget guard inside the Sandcastle sandbox (installed into projects by sandpipe onboard).
@@ -33,8 +33,8 @@
 //   only once per session, without rewriting commands or adding a config option; when it fires on the same call as the budget reminder, both are merged into one message. The /4 estimate is separate from the budget's /3; do not merge them.
 // Stop: when a pipeline session is about to end (only active with SANDCASTLE_PROFILE set, on the main thread, and with SANDCASTLE_PHASE implement / verify or unset), and the last assistant text carries no completion signal
 //   (<promise>COMPLETE / NEEDS_DECISION / VERIFIED</promise>) while the session still has a background task (Bash / Agent with run_in_background) whose result was never retrieved: scan the transcript tail, record starts from tool_use,
-//   and extract the background task id (bash_1 and the like) and the output file path from the start's tool_result; afterwards a task-notification (any one counts when no id was extracted), a BashOutput / TaskOutput / KillShell call carrying that id,
-//   or reading / grepping the output file all count as retrieved. Return decision: block so the model waits for the result in the foreground before wrapping up, with a sandcastle:stop-blocked marker at the end of the reason (#845);
+//   and extract the background task id (bash_1 and the like) and the output file path from the start's tool_result; afterwards a task-notification (user text or an attachment notice; any one counts when no id was extracted), a BashOutput / TaskOutput / KillShell / TaskStop call carrying that id,
+//   a Monitor whose input carries the id or output file, or reading / grepping the output file all count as retrieved. Return decision: block so the model waits for the result in the foreground before wrapping up, with a sandcastle:stop-blocked marker at the end of the reason (#845);
 //   at most 2 blocks per session (state key stop:<session_id>), and anything undecidable (unreadable transcript, unparseable line, unrecognized shape, hard line reached) allows the stop.
 // Robustness (#803): stdin that is not valid JSON (or does not parse to an object) exits quietly with code 0 and no output; each state key carries its last-update time and keys idle for over 7 days are pruned on write, with old-format keys counted as expired.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
