@@ -901,15 +901,28 @@ describe("编辑器类型", () => {
 });
 
 describe("mergeSettings", () => {
-  it("保留已有的 hook 与设置，只加一次", () => {
+  it("保留已有的 hook 与设置，只加一次（PreToolUse / PostToolUse / Stop 三个事件都登记）", () => {
     const existing = { model: "x", hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "node a.mjs" }] }] } };
     const once = mergeSettings(existing);
     expect(once.changed).toBe(true);
     expect(once.settings.model).toBe("x");
     expect(once.settings.hooks!.PreToolUse.map((e) => e.matcher)).toEqual(["Bash", "Read"]);
     expect(once.settings.hooks!.PostToolUse[0].matcher).toBe("*");
+    // Stop 不看 matcher：matcher 空串，同一条 hook 命令（#846）
+    expect(once.settings.hooks!.Stop).toEqual([
+      { matcher: "", hooks: [{ type: "command", command: `node "$CLAUDE_PROJECT_DIR"/.claude/hooks/sandcastle-context.mjs` }] },
+    ]);
     expect(mergeSettings(once.settings).changed).toBe(false);
     expect(existing.hooks.PreToolUse).toHaveLength(1);
+  });
+
+  it("老项目只有 PreToolUse / PostToolUse 段时补上 Stop，已有的其他 hook 不动", () => {
+    const existing = { hooks: { PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "other.mjs" }] }] } };
+    const out = mergeSettings(existing);
+    expect(out.changed).toBe(true);
+    expect(out.settings.hooks!.Stop).toHaveLength(1);
+    expect(out.settings.hooks!.PostToolUse).toHaveLength(2);
+    expect(out.settings.hooks!.PostToolUse[0].hooks[0].command).toBe("other.mjs");
   });
 });
 

@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- Stop hook：会话结束时还有没取回结果的后台任务、又没输出完成信号就拦下（#845 第一张）：`claude/hooks/sandcastle-context.mjs`（与 `.claude/hooks/` 副本逐字同步）新增导出 `checkStop(input, env, state)` 与主入口的 `Stop` 分支——流水线会话（有 `SANDCASTLE_PROFILE`、主线程、`SANDCASTLE_PHASE` 是 implement / verify 或没传）要结束时，最后一条 assistant 文本没有完成信号（`<promise>COMPLETE / NEEDS_DECISION / VERIFIED</promise>`，照 `src/main.ts` 三个常量写正则）而本会话还有启动了没取回结果的后台任务（`run_in_background` 的 Bash / Agent：扫会话记录末尾，`tool_use` 记启动、启动的 `tool_result` 里提取后台任务 id（`bash_id` 这类）与输出文件路径；之后的 `<task-notification>`（没提取到 id 时任何一条都算）、带该 id 的 `BashOutput` / `TaskOutput` / `KillShell`、读或 grep 输出文件路径都算已取回）时返回 `decision: block`，reason 叫模型前台等结果再收尾（单次等待不超过 4 分钟、分段查看）并带 `sandcastle:stop-blocked` 标记（后续子票在会话 JSONL 里数拦截次数）；`stop_hook_active`、到硬线、同一会话已拦满 2 次（state 键 `stop:<session_id>`，只在真拦下时递增）、有完成信号、都已取回、transcript 读不到或行解析失败一律放行（判不准宁可放行）；读文件末尾那段抽成 `readTail` 供 `lastContext` 与后台任务扫描共用，没有 Stop 事件时现有行为完全不变。`src/onboard.ts` 的 `mergeSettings` 登记 Stop 事件（matcher 空串，已登记的不重复加）、`.claude/settings.json` 同步；README 中英的 `.claude/` 行、docs/internal/sandcastle.md 的上下文预算节、CHANGELOG 同步（closes #846）
+
 ## 1.5.0
 
 - 拆票文档写明 e2e 计入行数、票型 `kind=verify` 与 E2E 子条目格式（#837，#833 第三张）：`prompts/ticket-sizing.md` 与安装副本 `.claude/skills/prep-ticket/ticket-sizing.md` 逐字同改、英文版 `docs/internal/ticket-sizing.md` 意思对齐——大小上限一行写明「含测试」包括 e2e 测试（走通票不能再写 `lines=0`）；指引模板的 `**Browser check**` 改成每一步一条缩进 `-` 子条目，其后新增 `**E2E**`（只在票要写或跑 e2e 场景时）每个场景一条缩进子条目，sandpipe 数这两处子条目得验证量 checks，有列表项没子条目时算 1；预估标记说明补票型：以验证为主的票（走通、只补截图、只补 e2e）写成 `<!-- sandcastle:size lines=<N> kind=verify -->`（`lines` 在前、`kind` 只写 `verify`），普通代码票省掉 `kind`，省略或认不出都按 code；`test/project-doc.test.ts` 新增用例钉住三份文件都含 `kind=verify` 与 `**E2E**`、中文两份含 e2e 行数口径（closes #837）

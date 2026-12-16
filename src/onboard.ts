@@ -622,8 +622,8 @@ type HookEntry = { matcher: string; hooks: { type: string; command: string }[] }
 type Settings = { hooks?: Record<string, HookEntry[]> } & Record<string, unknown>;
 
 /**
- * 在 .claude/settings.json 里登记上下文预算 hook；已登记的不重复加。
- * Register the context budget hook in .claude/settings.json; skips it when already registered.
+ * 在 .claude/settings.json 里登记上下文预算 hook（PreToolUse / PostToolUse / Stop 三个事件指向同一条命令，Stop 不看 matcher、按 HookEntry 的要求给空串）；已登记的不重复加。
+ * Register the context budget hook in .claude/settings.json (PreToolUse / PostToolUse / Stop all point at the same command; Stop ignores the matcher and gets an empty one as HookEntry requires); skips it when already registered.
  */
 export function mergeSettings(existing: Settings): { settings: Settings; changed: boolean } {
   const command = `node "$CLAUDE_PROJECT_DIR"/.claude/hooks/${HOOK_FILE}`;
@@ -633,6 +633,7 @@ export function mergeSettings(existing: Settings): { settings: Settings; changed
   for (const [event, matcher] of [
     ["PreToolUse", "Read"],
     ["PostToolUse", "*"],
+    ["Stop", ""],
   ] as const) {
     const list = (hooks[event] ??= []);
     if (list.some((e) => e.hooks?.some((h) => h.command.includes(HOOK_FILE)))) continue;

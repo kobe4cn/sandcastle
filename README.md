@@ -122,7 +122,7 @@ How several people share the work and who merges into `main` is laid out in the 
 | `.sandcastle/Containerfile` | Sandbox image |
 | `.sandcastle/logs/` | Written at run time, not committed: session and gate logs (a `.log` untouched for 14 days is deleted), `usage.jsonl` usage, `events.jsonl` failure events (stage, class, redacted evidence), and the `reports/` HTML reports `sandpipe report` writes |
 | `.sandcastle/artifacts/` | Written at run time, not committed: browser-check screenshots with a sha256 manifest, pruned after 14 days |
-| `.claude/` | Context budget hook, screenshot-viewing subagent, `/prep-ticket` and `/fill-project-docs` skills |
+| `.claude/` | Context budget and stop hooks (blocks a session ending with unretrieved background tasks), screenshot-viewing subagent, `/prep-ticket` and `/fill-project-docs` skills |
 
 ## Commands
 
