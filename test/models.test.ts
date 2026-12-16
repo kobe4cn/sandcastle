@@ -1521,6 +1521,21 @@ describe("N1f 用量记录", () => {
     expect(multi).toMatchObject({ sessions: 2, peak: 930 });
   });
 
+  it("recordUsage 只在 implement 阶段写 warmup（#805）：review / revise 的会话里同样有 Edit 类调用也不写（review / revise 用过 Edit 也会带的问题，#778 收尾）", () => {
+    const p = profile();
+    const f = join(mkdtempSync(join(tmpdir(), "sc-warmup-")), "s.jsonl");
+    // 与上一条用例同款：第一条是 Read（不算动手）、第二条是 Edit（200 + 30 + 700 = 930）
+    writeFileSync(f, [
+      JSON.stringify({ type: "assistant", message: { id: "r1", usage: { input_tokens: 100, cache_creation_input_tokens: 10, cache_read_input_tokens: 500, output_tokens: 5 }, content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] } }),
+      JSON.stringify({ type: "assistant", message: { id: "e1", usage: { input_tokens: 200, cache_creation_input_tokens: 30, cache_read_input_tokens: 700, output_tokens: 8 }, content: [{ type: "tool_use", id: "t2", name: "Edit", input: {} }] } }),
+    ].join("\n"));
+    const run: AgentRun = { stdout: "", iterations: [{ sessionFilePath: f }] };
+    expect("warmup" in m.recordUsage("#7", "review", run, "review", p)).toBe(false);
+    expect("warmup" in m.recordUsage("#7", "revise", run, "revise", p)).toBe(false);
+    // implement 阶段同一条会话照常写（上面用例已断言取值，这里补一条同输入的对照）
+    expect(m.recordUsage("#7", "implement", run, "implement", p).warmup).toBe(930);
+  });
+
   it("recordUsage 的 meta：handoff 原样写入（true / false 都写）、不传不写；#782 的 estimate 并进同一个 meta 对象", () => {
     const p = profile();
     const withEdit: AgentRun = { stdout: "", iterations: [{ sessionFilePath: sessionFile() }] };
@@ -1531,6 +1546,21 @@ describe("N1f 用量记录", () => {
     const est = { change: 1, criteria: 1, fallback: true };
     expect(m.recordUsage("#7", "implement", { stdout: "", iterations: [] }, "implement", p, false, undefined, { estimate: est, handoff: true }))
       .toMatchObject({ estimate: est, handoff: true });
+  });
+
+  it("usageMeta（#805）：estimate 只在 implement 阶段带、handoff 原样透传（true / false 都写、未传不写成 false）；main.ts 的 run 闭包改用它组装 meta", () => {
+    const est = { change: 2, criteria: 3, lines: 40, fallback: false };
+    // implement 带 estimate；其他阶段传了也不带（闭包对所有阶段共用，过滤收进纯函数）
+    expect(m.usageMeta("implement", est)).toEqual({ estimate: est });
+    expect("estimate" in m.usageMeta("implement", undefined)).toBe(false);
+    for (const phase of ["prep", "verify", "review", "revise", "re-review", "accept"] as const) {
+      expect("estimate" in m.usageMeta(phase, est)).toBe(false);
+    }
+    // handoff 原样透传：true / false 都写，未传不写成 false（recordUsage 靠 undefined 判断「不写」）
+    expect(m.usageMeta("implement", est, { handoff: true })).toEqual({ estimate: est, handoff: true });
+    expect(m.usageMeta("review", est, { handoff: false })).toEqual({ handoff: false });
+    expect("handoff" in m.usageMeta("review", est)).toBe(false);
+    expect("handoff" in m.usageMeta("review", est, {})).toBe(false);
   });
 
   it("usage 记录整行过脱敏（#237）；redactOutput 关掉时原样", async () => {
