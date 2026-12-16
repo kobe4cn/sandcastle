@@ -1065,8 +1065,8 @@ export interface UsageRecord {
    */
   readonly handoff?: boolean;
   /**
-   * 会话里第一次 Edit / Write / MultiEdit 调用那一刻的上下文（input + cache_creation + cache_read，与 peak 同口径不含 output），即动手前读了多少；只在 implement 阶段写（#805：review / revise 也会 Edit，别处带上就把动手前的读记错了阶段），没有这类调用或没有会话文件时也不写。
-   * The context at the session's first Edit / Write / MultiEdit call (input + cache_creation + cache_read, peak's basis without output) — how much had been read before starting to change things; written in the implement phase only (#805: review / revise edit too, carrying it elsewhere logs the pre-edit reads under the wrong phase), also absent with no such call or no session file.
+   * 会话里第一次动手调用那一刻的上下文（input + cache_creation + cache_read，与 peak 同口径不含 output），即动手前读了多少——动手是第一次 Edit / Write / MultiEdit，或判定为写文件的 Bash（#831，判不准偏向不算）；只在 implement 阶段写（#805：review / revise 也会 Edit，别处带上就把动手前的读记错了阶段），没有这类调用或没有会话文件时也不写。
+   * The context at the session's first act of editing (input + cache_creation + cache_read, peak's basis without output) — how much had been read before starting to change things; the act is a first Edit / Write / MultiEdit, or a Bash judged to write files (#831, unsure shapes err toward not counting); written in the implement phase only (#805: review / revise edit too, carrying it elsewhere logs the pre-edit reads under the wrong phase), also absent with no such call or no session file.
    */
   readonly warmup?: number;
 }
@@ -1074,19 +1074,155 @@ export interface UsageRecord {
 /** 算「动手」的工具名（warmup 找的就是第一次调用它们的时刻）。 / The tool names that count as "starting to edit" (warmup is the moment of their first call). */
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
 
+/** heredoc 操作符：`<<` 或 `<<-`，结束标记可带引号。 / A heredoc operator: `<<` or `<<-`, its delimiter may be quoted. */
+const HEREDOC_OP = /<<(-)?\s*(["']?)([A-Za-z_][\w.]*)\2/g;
+
+/** 命令分段：`&&` / `||` / `;` / `|` / 换行（String.split 按全部出现切）。 / Command segmentation: `&&` / `||` / `;` / `|` / newline (String.split cuts at every occurrence). */
+const SEGMENT_SPLIT = /&&|\|\||;|\||\n/;
+
+/** 内联脚本的宿主命令首词：python（任意主版本）与 node。 / First words of commands hosting inline scripts: python (any major) and node. */
+const SCRIPT_HOST = /^(?:python\d*|node)$/;
+
+/** python / node 的写文件调用：pathlib 的 write_text / write_bytes、node 的 writeFile* / appendFileSync。 / Python / node file-writing calls: pathlib's write_text / write_bytes, node's writeFile* / appendFileSync. */
+const SCRIPT_WRITES = /\.write_text\s*\(|\.write_bytes\s*\(|\bwriteFile|\bappendFileSync/;
+
+/** 开头算动手的命令词（只整词匹配首词，`rmdir`、`git rm` 这类不算 `rm`）。 / Command words whose leading position counts as writing (whole-word match on the first word only; `rmdir`, `git rm` and the like are not `rm`). */
+const WRITE_COMMANDS = new Set(["mv", "cp", "rm", "touch", "mkdir", "patch"]);
+
 /**
- * assistant 消息的 content 里有没有 Edit / Write / MultiEdit 的 tool_use 块；content 是字符串（纯文本回复）时没有。
- * JSONL 是外部文件，块结构先逐字段校验再用。
- * Whether an assistant message's content holds an Edit / Write / MultiEdit tool_use block; a string content (a plain-text
- * reply) has none. The JSONL is an external file, so the block shape is field-checked before use.
+ * 抽出命令里的 heredoc：返回内联脚本正文（宿主是 python / node 的那些）与剥掉全部正文后的命令。
+ * 逐行走，进入 heredoc 后正文行丢掉、结束标记行原样保留；同一行的多个操作符按顺序排进待结束队列。
+ * Extracts heredocs from a command: returns the inline-script bodies (those hosted by python / node) and the command
+ * with every body stripped. Walked line by line — body lines are dropped inside a heredoc while the delimiter line
+ * stays; several operators on one line queue up in order.
+ */
+function splitHeredocs(command: string): { scripts: string[]; rest: string } {
+  const rest: string[] = [];
+  const scripts: string[] = [];
+  let pending: { dash: boolean; delim: string; owner: string; body: string[] }[] = [];
+  for (const line of command.split("\n")) {
+    if (pending.length > 0) {
+      const head = pending[0]!;
+      const t = head.dash ? line.replace(/^\t+/, "") : line;
+      if (t === head.delim) {
+        if (SCRIPT_HOST.test(head.owner)) scripts.push(head.body.join("\n"));
+        pending.shift();
+      } else {
+        // 正文行不进 rest，正文里的 > 不是 shell 层的重定向。 / Body lines never reach rest: a > in them is no shell-level redirect.
+        head.body.push(line);
+        continue;
+      }
+    }
+    rest.push(line);
+    // 所属命令取每个操作符之前最后一段的首词。 / Each operator's owner is the first word of the last segment before it.
+    for (const op of line.matchAll(HEREDOC_OP)) {
+      const owner = line.slice(0, op.index ?? 0).split(SEGMENT_SPLIT).pop()?.trim().split(/\s+/)[0] ?? "";
+      pending.push({ dash: !!op[1], delim: op[3]!, owner, body: [] });
+    }
+  }
+  return { scripts, rest: rest.join("\n") };
+}
+
+/**
+ * python / node 的内联脚本正文里有没有写文件的调用：open 带写模式（'w' / 'a' / 'x' 及 b / + 变体、mode= 形参）也算。
+ * Whether a python / node inline script body calls into writing a file: open with a write mode ('w' / 'a' / 'x' plus b / + variants, or a mode= keyword) counts too.
+ */
+function scriptWritesFile(body: string): boolean {
+  if (SCRIPT_WRITES.test(body)) return true;
+  for (const m of body.matchAll(/open\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g)) {
+    if (/["'][wax][b+]*["']|mode\s*=\s*["'][wax][b+]*/.test(m[1]!)) return true;
+  }
+  return false;
+}
+
+/**
+ * 抽出 python / node 的 -c / -e 内联脚本参数（只取带引号的，判不准偏向不算）。
+ * Extracts python / node's -c / -e inline script arguments (quoted ones only; unsure shapes err toward not counting).
+ */
+function inlineScriptArgs(command: string): string[] {
+  const out: string[] = [];
+  for (const seg of command.split(SEGMENT_SPLIT)) {
+    if (!SCRIPT_HOST.test(seg.trim().split(/\s+/)[0] ?? "")) continue;
+    for (const m of seg.matchAll(/(?:^|\s)-[ce]\s*(["'])([\s\S]*?)\1/g)) out.push(m[2]!);
+  }
+  return out;
+}
+
+/** 剥掉引号里的内容（配对可跨行）与反引号里的命令替换，剩下的才是 shell 层形态。 / Strips quoted content (pairs may span lines) and backtick substitutions; only the shell-level shapes are left. */
+function stripQuoted(text: string): string {
+  return text.replace(/'[^']*'|"[^"]*"|`[^`]*`/g, "");
+}
+
+/** 找输出重定向到文件的 `>` / `>>`：目标 /dev/null 与 `>&1` / `>&2` 这类 fd 复制不算，`=>` / `>=` 不是重定向。 / Finds a `>` / `>>` redirecting output into a file: /dev/null targets and fd duplications like `>&1` / `>&2` don't count, `=>` / `>=` are no redirects. */
+function hasFileRedirect(text: string): boolean {
+  for (let i = text.indexOf(">"); i !== -1; i = text.indexOf(">", i + 1)) {
+    const prev = text[i - 1];
+    // => 箭头、<> 读写流、\> 转义出来的字面量都不是重定向。 / => arrow, <> rw stream and the \> literal escaping are no redirects.
+    if (prev === "=" || prev === "<" || prev === "\\") continue;
+    if (text[i + 1] === "=") continue; // >= 比较符。 / >= comparison.
+    let j = i + 1;
+    if (text[j] === ">") j++; // >> 追加。 / >> appends.
+    while (text[j] === " " || text[j] === "\t") j++;
+    if (text[j] === "&" || text.startsWith("/dev/null", j)) continue; // >&1 / >&2、>/dev/null。 / >&1 / >&2, >/dev/null.
+    return true;
+  }
+  return false;
+}
+
+/** 一段命令的开头会不会动手：写文件的命令词、git apply、sed / perl 的就地改写、tee 写文件；--check / --dry-run 只预览不算。 / Whether a segment starts with an act of writing: the writing command words, git apply, sed / perl in-place, tee into a file; --check / --dry-run only preview and don't count. */
+function startsWriting(segment: string): boolean {
+  const words = segment.trim().split(/\s+/);
+  const w0 = words[0] ?? "";
+  // 只预览不改文件的开关（patch --dry-run、git apply --check）。 / Preview-only switches that change nothing (patch --dry-run, git apply --check).
+  const preview = /(^|\s)--dry-run(\s|$)/.test(segment) || /(^|\s)--check(\s|$)/.test(segment);
+  if (WRITE_COMMANDS.has(w0) || (w0 === "git" && words[1] === "apply")) return !preview;
+  if (w0 === "sed" || w0 === "perl") {
+    // -i / -i.bak / -Ei / -pi 这类合并写法都算就地改写。 / -i / -i.bak / -Ei / -pi and other merged spellings all mean in-place.
+    return words.slice(1).some((w) => /^-[A-Za-z]*i/.test(w) || w.startsWith("--in-place"));
+  }
+  if (w0 === "tee") return words.slice(1).some((w) => !w.startsWith("-") && w !== "/dev/null");
+  return false;
+}
+
+/**
+ * 判定一条 Bash 命令会不会改动工作区文件（warmup 的动手判定，#831）：输出重定向到文件（`>` / `>>`；目标 /dev/null
+ * 与 `>&1` / `>&2` 这类 fd 复制不算）、sed / perl 就地改写、tee 写文件、命令开头 mv / cp / rm / touch / mkdir /
+ * git apply / patch、python / node 内联脚本里的写文件调用都算；判不准的一律不算——宁可漏判也不误判，warmup 是
+ * #770 续接开销与后续压缩校准的依据，偏大的数比缺失更难排查。
+ * Whether a Bash command modifies workspace files (warmup's editing judgement, #831): an output redirect into a file
+ * (`>` / `>>`; /dev/null targets and fd duplications like `>&1` / `>&2` don't count), sed / perl in-place, tee into a
+ * file, a leading mv / cp / rm / touch / mkdir / git apply / patch, and file-writing calls inside python / node inline
+ * scripts all count; anything unsure counts as no — a missed write beats a misjudged one, since warmup backs #770's
+ * resume overhead and later compression calibration, and an inflated number is harder to debug than a missing one.
+ */
+export function bashWrites(command: string): boolean {
+  const { scripts, rest } = splitHeredocs(command);
+  // 内联脚本（heredoc 正文与 -c / -e 参数）先查再丢：脚本里的写文件调用算动手。 / Inline scripts (heredoc bodies and -c / -e arguments) are scanned before being dropped: write calls in them count as writing.
+  if (scripts.some(scriptWritesFile) || inlineScriptArgs(rest).some(scriptWritesFile)) return true;
+  // 剥掉引号内容再查 shell 层形态，防 "a>b"、`=>` 这类被当成重定向。 / Strip quoted content before the shell-level shapes, so "a>b" and `=>` don't read as redirects.
+  const shell = stripQuoted(rest);
+  return hasFileRedirect(shell) || shell.split(SEGMENT_SPLIT).some(startsWriting);
+}
+
+/**
+ * assistant 消息的 content 里有没有「动手」的 tool_use 块：Edit / Write / MultiEdit，或判定为写文件的 Bash（#831，
+ * bashWrites 判不准偏向不算）；content 是字符串（纯文本回复）时没有。JSONL 是外部文件，块结构先逐字段校验再用。
+ * Whether an assistant message's content holds a "starting to edit" tool_use block: Edit / Write / MultiEdit, or a Bash
+ * judged to write files (#831, bashWrites errs toward not counting); a string content (a plain-text reply) has none.
+ * The JSONL is an external file, so the block shape is field-checked before use.
  */
 function hasEditToolUse(content: unknown): boolean {
   return (
     Array.isArray(content) &&
     content.some((c) => {
       if (typeof c !== "object" || c === null) return false;
-      const b = c as { type?: unknown; name?: unknown };
-      return b.type === "tool_use" && typeof b.name === "string" && EDIT_TOOLS.has(b.name);
+      const b = c as { type?: unknown; name?: unknown; input?: unknown };
+      if (b.type !== "tool_use" || typeof b.name !== "string") return false;
+      if (EDIT_TOOLS.has(b.name)) return true;
+      // Bash 块按命令判定，input 形状不对（不是对象、command 不是字符串）时不算动手。 / A Bash block is judged by its command; a misshapen input (no object, no string command) counts as not writing.
+      if (b.name !== "Bash" || typeof b.input !== "object" || b.input === null) return false;
+      const cmd = (b.input as { command?: unknown }).command;
+      return typeof cmd === "string" && bashWrites(cmd);
     })
   );
 }
@@ -1106,11 +1242,13 @@ function sessionTotals(it: sandcastle.IterationResult): { input: number; cacheCr
         const obj = JSON.parse(line);
         if (obj.type === "assistant" && obj.message?.usage) {
           byId.set(obj.message.id ?? `#${byId.size}`, obj.message.usage);
-          // warmup（#778）：按原始行顺序找第一条动手（Edit / Write / MultiEdit）的 assistant 行——不去 byId 里取，
-          // 同一条消息分多行写时那里只剩最后一行；content 可能是字符串，先判数组。Read / Bash 等只读工具不算动手。
-          // warmup (#778): by raw line order, the first assistant line that starts editing (Edit / Write / MultiEdit) — never
-          // from byId, which keeps only the last line of a message split across several; content may be a string, checked for array first.
-          // Read / Bash and other read-only tools don't count as starting.
+          // warmup（#778）：按原始行顺序找第一条动手（Edit / Write / MultiEdit，或判定为写文件的 Bash，#831）的 assistant
+          // 行——不去 byId 里取，同一条消息分多行写时那里只剩最后一行；content 可能是字符串，先判数组。Read 等只读工具
+          // 与只读 Bash 不算动手（bashWrites 判不准偏向不算）。
+          // warmup (#778): by raw line order, the first assistant line that starts editing (Edit / Write / MultiEdit, or a Bash
+          // judged to write files, #831) — never from byId, which keeps only the last line of a message split across several;
+          // content may be a string, checked for array first. Read and other read-only tools, and read-only Bash, don't count
+          // as starting (bashWrites errs toward not counting).
           if (warmup === undefined && hasEditToolUse(obj.message.content)) {
             const u: Record<string, number> = obj.message.usage;
             warmup = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
