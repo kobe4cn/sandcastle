@@ -1,7 +1,8 @@
-// 交接（#770、#777，GLOSSARY「交接」）：实现会话做不完时留在 issue 上的四节结构化评论。
-// parseHandoff 只认「标记（head 是 40 位小写十六进制）+ 四节标题齐全」的评论，缺节、无标记、坏 head 都
-// 返回 undefined（fail-closed，退回老办法自己读）；latestHandoff 从后往前取第一条有效的；clampHandoff
-// 按码点截断（不劈开 emoji）、不超过 max 原样返回、不追加后缀。
+// 交接（#770、#777、#804，GLOSSARY「交接」）：实现会话做不完时留在 issue 上的四节结构化评论。
+// parseHandoff 只认「标记（head 是 40 位小写十六进制，多个标记 head 必须全同）+ 四节标题齐全且各有
+// 非空内容（``` 围栏里的行不参与判节）」的评论，缺节、无标记、坏 head、head 不一致、空节、标题只在
+// 围栏里都返回 undefined（fail-closed，退回老办法自己读）；latestHandoff 从后往前取第一条有效的；
+// clampHandoff 按码点截断（不劈开 emoji）、不超过 max 原样返回、不追加后缀。
 import { describe, expect, it } from "vitest";
 import { clampHandoff, latestHandoff, parseHandoff } from "../src/handoff.ts";
 
@@ -62,6 +63,49 @@ describe("parseHandoff", () => {
     expect(parseHandoff(quoted)).toBeUndefined();
     // 行首但同一行后面还有字：不是整行的节标题
     expect(parseHandoff(handoff().replace("### 坑\n- 无", "### 坑（引用）\n- 无"))).toBeUndefined();
+  });
+
+  it("同一评论里多个标记 head 不一致无效；重复标记 head 全同仍有效", () => {
+    const other = "f".repeat(40);
+    const mixed = handoff().replace(marker(HEAD), `${marker(HEAD)}\n${marker(other)}`);
+    expect(parseHandoff(mixed)).toBeUndefined();
+    const same = handoff().replace(marker(HEAD), `${marker(HEAD)}\n${marker(HEAD)}`);
+    expect(parseHandoff(same)).toEqual({ head: HEAD, text: same });
+  });
+
+  it("某一节只有标题没有内容无效：空串、只剩空白行都算", () => {
+    expect(parseHandoff(handoff().replace("### 坑\n- 无", "### 坑"))).toBeUndefined();
+    expect(
+      parseHandoff(handoff().replace("### 下一步\n1. `src/handoff.ts:20` 写 clampHandoff", "### 下一步")),
+    ).toBeUndefined();
+    expect(parseHandoff(handoff().replace("### 坑\n- 无", "### 坑\n   "))).toBeUndefined();
+  });
+
+  it("节标题只出现在 ``` 围栏里不算一节；节里夹围栏但围栏外有内容仍有效", () => {
+    const allFenced = [
+      "模型档案：glm",
+      marker(HEAD),
+      "```",
+      "### 已改",
+      "### 验收标准",
+      "### 下一步",
+      "### 坑",
+      "```",
+    ].join("\n");
+    expect(parseHandoff(allFenced)).toBeUndefined();
+    // 围栏里的标题顶替不了围栏外缺的那节
+    const patched = handoff()
+      .split("\n")
+      .filter((line) => line !== "### 坑" && line !== "- 无")
+      .concat(["```", "### 坑", "```"])
+      .join("\n");
+    expect(parseHandoff(patched)).toBeUndefined();
+    // 围栏外还有内容：有效，text 仍是原文（不剥围栏）
+    const withFence = handoff().replace(
+      "### 下一步\n1. `src/handoff.ts:20` 写 clampHandoff",
+      "### 下一步\n1. `src/handoff.ts:20` 写 clampHandoff\n```\nnpm test\n```",
+    );
+    expect(parseHandoff(withFence)).toEqual({ head: HEAD, text: withFence });
   });
 });
 
