@@ -264,6 +264,16 @@ describe('checkStop：结束时还有没取回结果的后台任务就拦下（#
     expect(checkStop(stop(realTranscript('stop-real-block')), env, new Map())).toBeDefined();
   });
 
+  it('TaskStop 停掉该任务、Monitor 的 input 带该任务 id 或输出文件路径 → 放行；带别的 id 照拦', () => {
+    const real = 'Command running in background with ID: b8x2k3. Output is being written to: /tmp/claude/-ws/tasks/b8x2k3.output';
+    const after = (tool: string, input: object, file: string) => transcript(file, [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', real), bgUse(`toolu_${file}`, tool, input)]);
+    expect(checkStop(stop(after('TaskStop', { task_id: 'b8x2k3' }, 'stop-taskstop')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(after('Monitor', { task_id: 'b8x2k3' }, 'stop-monitor-id')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(after('Monitor', { command: 'tail -f /tmp/claude/-ws/tasks/b8x2k3.output' }, 'stop-monitor-out')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(after('TaskStop', { task_id: 'zz9' }, 'stop-taskstop-other')), env, new Map())).toBeDefined();
+    expect(checkStop(stop(after('Monitor', { command: 'tail -f /tmp/other.log' }, 'stop-monitor-other')), env, new Map())).toBeDefined();
+  });
+
   it('attachment 形态的完成通知（queued_command 的 prompt 带 <task-notification>）也算取回：提到该 id 放行，认不出结构的 attachment 不算取回', () => {
     const real = 'Command running in background with ID: b8x2k3. Output is being written to: /tmp/claude/-ws/tasks/b8x2k3.output';
     const attachment = (attachment: object) => ({ type: 'attachment', attachment });

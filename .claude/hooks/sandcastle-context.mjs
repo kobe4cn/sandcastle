@@ -221,9 +221,9 @@ const COMPLETE_RE = /<promise>(COMPLETE|NEEDS_DECISION|VERIFIED)<\/promise>/;
 // 同一会话最多拦几次：拦满就放行，别把会话锁死在收尾上（真取回了结果本来就放行，这个上限只防模型绕不出去的循环）。
 // How often one session may be blocked: after the cap, allow the stop instead of locking the session in wrap-up (a real retrieval allows it anyway; the cap only guards a loop the model can't escape).
 const STOP_BLOCK_MAX = 2;
-// 取回后台任务的工具：调用时 input 里带后台任务 id，就算把那个任务取回了。
-// Tools that retrieve a background task: a call whose input carries the task id counts as retrieving it.
-const RETRIEVE_TOOLS = new Set(['BashOutput', 'TaskOutput', 'KillShell']);
+// 取回或了结后台任务的工具：调用时 input 里带后台任务 id，就算把那个任务取回了（TaskStop / KillShell 停掉任务也算了结）。
+// Tools that retrieve or settle a background task: a call whose input carries the task id counts as retrieving it (stopping it via TaskStop / KillShell settles it too).
+const RETRIEVE_TOOLS = new Set(['BashOutput', 'TaskOutput', 'KillShell', 'TaskStop']);
 // 后台任务 id：bash_1 / b8x2k3 这类 shell id / agent id，认三种写法：JSON 键（"bash_id":"bash_1"）、带前缀的说明文字（Shell ID: bash_1）、Claude Code 现行启动结果里不带前缀的「with ID: b8x2k3」；只用 matchAll，不与 .test 共用（/g 的 lastIndex 会串）。取到的 id 末尾的句点等标点在 taskRefs 里去掉（「with ID: b8x2k3. Output…」）。
 // The background task id: a shell / agent id such as bash_1 / b8x2k3, in three forms: JSON key ("bash_id":"bash_1"), prefixed prose (Shell ID: bash_1), and the unprefixed "with ID: b8x2k3" of Claude Code's current start result; matchAll only, never shared with .test (the /g lastIndex would leak). Trailing periods and similar punctuation on a captured id are stripped in taskRefs ("with ID: b8x2k3. Output…").
 const TASK_ID_RE = /\b(?:(?:bash|shell|agent|task)[\s_-]*id\b["'>\s:=]*|with ID:\s*)([A-Za-z0-9][A-Za-z0-9_.-]*)/gi;
@@ -287,10 +287,10 @@ function inputStrings(v) {
 /**
  * 会话记录末尾有没有启动了却没取回结果的后台任务（run_in_background 的 Bash / Agent）。按出现顺序扫一遍：
  * tool_use 记启动、从对应 tool_result（tool_use_id 相同）提取追认线索；之后的 task-notification（user 文本或 attachment 通知，没提取到 id 时任何一条都算）、
- * 带该 id 的 BashOutput / TaskOutput / KillShell、读或 grep 输出文件路径都算已取回。任何一行解析失败跳过该行（认不出的形状宁可放行）。
+ * 带该 id 的 BashOutput / TaskOutput / KillShell / TaskStop、input 带该 id 或输出文件的 Monitor、读或 grep 输出文件路径都算已取回。任何一行解析失败跳过该行（认不出的形状宁可放行）。
  * Whether the transcript tail holds a background task (Bash / Agent with run_in_background) started but never retrieved. One pass in order of appearance:
  * tool_use records a start and its tool_result (same tool_use_id) yields the retrieval clues; afterwards a task-notification (user text or an attachment notice; any one counts when no id was extracted),
- * a BashOutput / TaskOutput / KillShell carrying that id, or reading / grepping the output file all count as retrieved. Any line that fails to parse is skipped (an unrecognized shape prefers allowing the stop).
+ * a BashOutput / TaskOutput / KillShell / TaskStop carrying that id, a Monitor whose input carries the id or output file, or reading / grepping the output file all count as retrieved. Any line that fails to parse is skipped (an unrecognized shape prefers allowing the stop).
  */
 function hasUnretrievedBackground(tail) {
   const tasks = [];
@@ -333,6 +333,9 @@ function hasUnretrievedBackground(tail) {
           for (const t of tasks) {
             if (t.done) continue;
             if (RETRIEVE_TOOLS.has(name) && values.some((v) => t.refs.includes(v))) t.done = true;
+            // Monitor 的 input 形状不定（task_id / 命令里的 tail 等）：任一字符串值里含该任务 id 或输出文件路径就算已取回，宁可多认。
+            // Monitor's input shape varies (a task_id, a tail inside a command…): any string value containing the task id or output file counts as retrieved, preferring to over-match.
+            else if (name === 'Monitor' && values.some((v) => t.refs.some((r) => v.includes(r)) || (t.out && v.includes(t.out)))) t.done = true;
             else if (name === 'Read' && t.out && String(input?.file_path ?? '').includes(t.out)) t.done = true;
             else if (name === 'Bash' && t.out && String(input?.command ?? '').includes(t.out)) t.done = true;
           }
