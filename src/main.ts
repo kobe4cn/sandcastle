@@ -144,6 +144,7 @@ import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
 import { acceptGateEnv, acceptSandboxEnv, duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, gateTokenDroppedLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
+import { handoffFile, pickHandoff, HANDOFF_FILE } from "./handoff.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from "./project-doc.ts";
 import {
@@ -406,8 +407,8 @@ function dayCapHit(): { used: number; limit: number } | undefined {
  * Run one agent session: which profile (model, vendor) a phase uses comes from .sandcastle/models.json, switching to the next on limits (models.ts).
  * Usage is appended to .sandcastle/logs/usage.jsonl and also pushed onto usage (a session that hit a limit and switched profiles gets a limited record too); build's collected records go into the PR's usage table, prep's are read back from usage.jsonl on landing, rebase's stay out of the table (when the re-review after a rebase fails, its usage table is attached to the comment leaving the PR, #71).
  * Per-model usage (subagents included, e.g. the small model reading screenshots under a third-party profile) is collected from stream-json result lines into the record's models field (#53).
- * estimate（#782 拆票校准）和 handoff（#778 交接）并成一个 meta 透传给 recordUsage：estimate 只有 implement 阶段的记录会带上它和 budgetWrap / soft（那边按阶段过滤，其他阶段传了也不写），handoff 是本次会话的属性、原样写入（后续注入子票填 true，这里先接通路）。
- * estimate (#782 split calibration) and handoff (#778 handoff) fold into one meta passed through to recordUsage: estimate reaches only implement-phase records with budgetWrap / soft (filtered by phase there, other phases drop it even when passed), while handoff is a property of this session, written as is (a later injection sub-ticket sets true; this only wires the path).
+ * estimate（#782 拆票校准）和 handoff（#778 交接）并成一个 meta 透传给 recordUsage：estimate 只有 implement 阶段的记录会带上它和 budgetWrap / soft（那边按阶段过滤，其他阶段传了也不写），handoff 是本次会话的属性、原样写入（由 implementAndReview 每次会话前的 writeHandoff 填，#807）。
+ * estimate (#782 split calibration) and handoff (#778 handoff) fold into one meta passed through to recordUsage: estimate reaches only implement-phase records with budgetWrap / soft (filtered by phase there, other phases drop it even when passed), while handoff is a property of this session, written as is (filled by writeHandoff before each of implementAndReview's sessions, #807).
  */
 async function runAgent<T extends AgentRun>(
   phase: Phase,
@@ -2513,8 +2514,8 @@ async function build(issue: Issue) {
   // Estimate passes through for implement only, handoff as is (#782 / #778): this closure runs for verify / review /
   // revise etc. too, and the phase filter lives in models.ts's usageMeta pure function (#805; main.ts has top-level
   // side effects and can't be imported by tests).
-  // meta.handoff（#778）本票没人传，由后续注入子票填 true。
-  // meta.handoff (#778): nobody passes it in this ticket, a later injection sub-ticket sets true.
+  // meta.handoff（#778）由 implementAndReview 每次会话开工前的 writeHandoff 填（#807）。
+  // meta.handoff (#778) is filled by writeHandoff before each of implementAndReview's sessions (#807).
   const run: RunAgent = (phase, name, fn, meta) => runAgent(phase, issue.id, name, usage, fn, usageMeta(phase, issue.estimate, meta));
   try {
     await prepareSandbox(sandbox, issue.id, "build", tenants);
@@ -2693,6 +2694,51 @@ const diffNames = async (sandbox: Sandbox, range: string): Promise<string[] | un
 };
 
 /**
+ * implement 会话开工前注入交接（#807，GLOSSARY「交接」）：取票评论（失败当没有交接）→ 只留宿主机身份 /
+ * 可信作者（pickHandoff；viewerLogin 失败只用 agentLogins）→ latestHandoff → 标记里的 head 等于沙箱当前 HEAD
+ * 才有效。有效时把截断包裹后的交接 + 相对合并基点的 diff stat 写进沙箱工作区的 `.sandcastle-handoff.md`
+ * （不入库：同一次写进 `info/exclude`，老项目没跑 onboard update 也不会被 implementer 的 `git add -A` 提交；
+ * 追加幂等——bind-mount 时它是宿主机主仓库共享的文件）；无效或没有就 `rm -f`（第 1 次会话也要删：采用
+ * checkpoint 后 worktree 里可能留着旧文件）。各步失败都不中断会话（当没有交接照旧）。返回是否用了交接，
+ * runAgent 据此在用量记录里写 handoff: true。
+ * Inject the handoff before an implement session starts (#807, GLOSSARY "交接"): read the ticket's comments
+ * (failure = no handoff) → keep only the host identity / trusted authors (pickHandoff; viewerLogin failing falls
+ * back to agentLogins alone) → latestHandoff → valid only when the marker's head equals the sandbox's current HEAD.
+ * When valid, write the clamped, wrapped handoff plus the diff stat against the merge base into the sandbox
+ * worktree's `.sandcastle-handoff.md` (kept out of the repo: info/exclude is written in the same step, so projects
+ * that never ran onboard update won't see it committed by the implementer's `git add -A` either; the append is
+ * idempotent — under bind-mount it's the host repo's shared file); otherwise `rm -f` (the first session deletes too:
+ * after a checkpoint the worktree may still hold an old file). No step blocks the session on failure (treated as no
+ * handoff, business as usual). Returns whether a handoff was used, which makes runAgent record handoff: true.
+ */
+async function writeHandoff(sandbox: Sandbox, issue: Issue): Promise<boolean> {
+  const comments = attempt(() => forge.issueComments(issue.id));
+  const viewer = attempt(() => forge.viewerLogin());
+  const hostLogins = viewer.ok ? [viewer.value, ...agentLogins] : agentLogins;
+  const head = await sandboxHead(sandbox);
+  const picked = pickHandoff(comments.ok ? comments.value : undefined, head, { hostLogins, trusted: isTrustedAuthor });
+  // 判成 used 时 head 必非空（空串是 stale），短 sha 就是沙箱 HEAD 的前 7 位。
+  // When kind is used, head can't be empty (an empty one is stale), so the short sha is just the sandbox HEAD's first 7.
+  if (picked.kind !== "used") {
+    await sandbox.exec(`rm -f ${HANDOFF_FILE}`).catch(() => {});
+    console.log(t(
+      picked.kind === "stale" ? `  ⚠ #${issue.id} 上次交接已过时（HEAD 变了），按首次会话照旧` : `  · #${issue.id} 没有可用的交接，按首次会话照旧`,
+      picked.kind === "stale" ? `  ⚠ #${issue.id} previous handoff is stale (HEAD moved on); starting fresh` : `  · #${issue.id} no usable handoff; starting fresh`,
+    ));
+    return false;
+  }
+  const stat = await sandbox.exec(`git diff --stat ${targetRef(issue)}...HEAD`).then((d) => (d.exitCode === 0 ? d.stdout : ""), () => "");
+  const file = handoffFile(picked.text ?? "", stat);
+  // 写文件不用 exec 的 stdin：自定义 provider 不保证支持（sandbox/capabilities.ts 头注释），值经 shellQuote 进命令行。
+  // Write the file without exec's stdin: custom providers don't guarantee it (sandbox/capabilities.ts header); the
+  // value reaches the command line through shellQuote.
+  await sandbox.exec(`printf '%s' ${shellQuote(file)} > ${HANDOFF_FILE}`).catch(() => {});
+  await sandbox.exec(`p=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$p")" && (grep -qxF ${HANDOFF_FILE} "$p" || echo ${HANDOFF_FILE} >> "$p")`).catch(() => {});
+  console.log(t(`  ✓ #${issue.id} 用上次交接续做，已写入 ${HANDOFF_FILE}（head ${head.slice(0, 7)}）`, `  ✓ #${issue.id} continuing from the previous handoff, written to ${HANDOFF_FILE} (head ${head.slice(0, 7)})`));
+  return true;
+}
+
+/**
  * 票带 reviewed 时读票上的标记评论，和 worktree 的 HEAD 比：一致返回评审结果；不一致或读不出来就清掉状态，返回 undefined 正常重做。
  * When the ticket is labelled reviewed, read its marker comment and compare with the worktree HEAD: return the review results when they match; otherwise clear the state and return undefined to redo normally.
  */
@@ -2730,6 +2776,9 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   // The profile name reaches the implementer via the SANDCASTLE_PROFILE env var, not promptArgs: an old running process would also read the new prompts, and an extra placeholder makes it error.
   const implement: Sessions = { iterations: [], stdout: "" };
   for (let session = 1; session <= IMPLEMENT_MAX_ITERATIONS && implement.completionSignal === undefined; session++) {
+    // 每次会话开工前注入交接（#807）：拿到有效交接写进工作区，用量据此记 handoff: true。
+    // Inject the handoff before each session starts (#807): a valid one goes into the worktree and the usage record notes handoff: true.
+    const handoff = await writeHandoff(sandbox, issue);
     const r = await run("implement", `implement-${issue.id}-${session}`, (agent) => sandbox.run({
       name: `implement-${issue.id}-${session}`,
       maxIterations: 1,
@@ -2738,7 +2787,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
       agent,
       promptFile: PROMPTS.implement,
       promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch },
-    }));
+    }), { handoff });
     implement.iterations.push(...r.iterations);
     implement.stdout += r.stdout;
     implement.completionSignal = r.completionSignal;
