@@ -1,6 +1,6 @@
 # 更新记录
 
-## Unreleased
+## 1.4.0
 
 - 上下文预算（2）：hook 从环境变量读阈值、文案按 total（#825，#769 子票）：`claude/hooks/sandcastle-context.mjs`（与 `.claude/hooks/` 副本逐字节同步，ADR 0004）新增导出 `budgetFrom(env)`——从 `SANDCASTLE_BUDGET_SOFT` / `SANDCASTLE_BUDGET_HARD` / `SANDCASTLE_BUDGET_TOTAL` 解析软线、硬线和总预算，某一项缺失或不是正整数（先 `/^\d+$/` 匹配再 `Number()`，防 `''` → 0、`'1e5'`、`parseInt('12abc')` → 12 这类坏值当好值；还要过 `Number.isSafeInteger`，超长数字串经 `Number()` 是 `Infinity`、放过去硬线就永不触发）时那一项单独回退兜底常量，合并后 `soft ≥ hard` 说明环境变量配坏了、三项整体回退；`checkBudget` 改用解析结果判提醒、定 10k 步进和出文案，提醒文案里写死的「150k 预算」改成按 total 显示（`k()` 取整），兜底常量 `SOFT` / `HARD` / `TOTAL` 只在 env 缺失或非法时用、与 `BUDGET_DEFAULTS` 相等的防漂移测试不变；docs/internal/sandcastle.md 的上下文预算与模型配置两节写明阈值按档案 `budget` 经环境变量传进容器由 hook 读取（closes #825）
 - 上下文预算（3）：implement 提示词的预算数字按会话档案渲染、ticket-sizing 不再写死数字（#826，#769 子票）：`prompts/implement.md` 的 CONTEXT BUDGET 段新增运行时占位符 `{{BUDGET_TOTAL}}` / `{{BUDGET_SOFT}}`，implement 会话的 `promptArgs` 按这次会话选中档案的 `budget` 填（`src/main.ts` 新增 `budgetK`，`Math.round(n / 1000) + "k"`，缺省渲染成 150k / 120k；`runAgent` 把档案透传给会话回调，只有 implement 传这两个键）；`prompts/ticket-sizing.md` 第 1 行与其 `.claude/skills/prep-ticket/` 安装副本、英文版 `docs/internal/ticket-sizing.md` 改成相对说法（预算见 models.json 档案的 `budget`、默认软线约为 4/5），不再写死 150k / 100k——ticket-sizing 是原样拷贝的静态文件、又嵌进 prep（prep 的 promptArgs 没有预算键），不能用占位符；`test/project-doc.test.ts` 钉住渲染后的 implement 含两个占位符、不含写死数字，ticket-sizing 源文件和副本也不含（closes #826）
