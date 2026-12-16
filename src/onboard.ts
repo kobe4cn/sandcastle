@@ -538,8 +538,8 @@ export function envExampleSource(template: string, f: ProjectFacts): string {
   );
 }
 
-/** 流水线在 worktree 里写、不提交的目录（浏览器验收产物、playwright-cli 会话、验收说明）。 / Directories the pipeline writes in the worktree and never commits (browser-check output, playwright-cli sessions, acceptance notes). */
-export const WORKSPACE_IGNORES = [".browser-check/", ".playwright-cli/", ".pr-notes/"];
+/** 流水线在 worktree 里写、不提交的目录和文件（浏览器验收产物、playwright-cli 会话、验收说明、续接会话的交接文件）。 / Directories and files the pipeline writes in the worktree and never commits (browser-check output, playwright-cli sessions, acceptance notes, the handoff file for resumed sessions). */
+export const WORKSPACE_IGNORES = [".browser-check/", ".playwright-cli/", ".pr-notes/", ".sandcastle-handoff.md"];
 
 /**
  * 往 .gitignore 内容里补上缺的条目（带一行说明注释）；已有的不重复加。返回新内容，不用改时返回 undefined。
@@ -553,13 +553,13 @@ export function mergeIgnore(existing: string, entries: string[], comment: string
   return `${existing}${sep}# ${comment}\n${missing.join("\n")}\n`;
 }
 
-/** 项目根目录 .gitignore 补上流水线的工作目录。 / Add the pipeline's working directories to the root .gitignore. */
+/** 项目根目录 .gitignore 补上流水线的工作目录和文件。 / Add the pipeline's working directories and files to the root .gitignore. */
 export const mergeGitignore = (existing: string) =>
   mergeIgnore(
     existing,
     WORKSPACE_IGNORES,
-    "Sandcastle：沙箱里浏览器验收的截图与结论、playwright-cli 会话、验收说明（编排脚本读出后附到 PR，不提交）\n" +
-      "# Sandcastle: browser-check screenshots and results, playwright-cli sessions, acceptance notes (attached to the PR by the pipeline, not committed)",
+    "Sandcastle：沙箱里浏览器验收的截图与结论、playwright-cli 会话、验收说明（编排脚本读出后附到 PR，不提交）、续接会话的交接文件\n" +
+      "# Sandcastle: browser-check screenshots and results, playwright-cli sessions, acceptance notes (attached to the PR by the pipeline, not committed), handoff file for resumed sessions",
   );
 
 /** .sandcastle/ 下不提交的文件；onboard 按它生成 .sandcastle/.gitignore，老项目由 update 补上缺的。 / Files under .sandcastle/ that aren't committed; onboard writes .sandcastle/.gitignore from this, and update adds what older projects lack. */

@@ -1270,14 +1270,14 @@ export async function diagnose(opts: {
   // ---- .gitignore ----
   const ignorePath = join(cwd, ".gitignore");
   if (mergeGitignore(existsSync(ignorePath) ? readFileSync(ignorePath, "utf8") : "") === undefined)
-    add(".gitignore", "ok", t("流水线的工作目录都已忽略", "the pipeline's working directories are ignored"));
+    add(".gitignore", "ok", t("流水线的工作目录和文件都已忽略", "the pipeline's working directories and files are ignored"));
   else
     add(
       ".gitignore",
       "warn",
       t(
-        "缺 .browser-check/ 等工作目录：implementer 的 git add -A 会把截图和验收说明提交进去",
-        "Missing .browser-check/ and other working directories: the implementer's git add -A would commit screenshots and acceptance notes",
+        "缺 .browser-check/ 等工作目录或文件：implementer 的 git add -A 会把截图和验收说明提交进去",
+        "Missing .browser-check/ and other working directories or files: the implementer's git add -A would commit screenshots and acceptance notes",
       ),
       t("跑 onboard 补上", "Run onboard to add them"),
     );
