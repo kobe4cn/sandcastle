@@ -49,13 +49,15 @@ const NO_APPEND_ONLY: ReadonlySet<string> = new Set();
  * 指引里要改的已有文件（去掉 `:行号`），两种写法都认：
  * - `- **Change**: \`path:行\` …`，一行一个文件（括号说明、全角冒号也行）；
  * - `- **Change**（说明）：` 下面缩进的子条目，每条开头一个 \`path:行\`。
- * `fallback` 是指引里一条 Change 都没有时的兜底：取除 New / Reuse / ADRs / Tests 之外各条里的 \`path:行号\` 引用。
+ * `fallback` 是指引里一条 Change 都没有时的兜底：取除 New / Reuse / ADRs / Tests / E2E 之外各条里的 \`path:行号\` 引用
+ * （E2E 子条目里的 `e2e/x.spec.ts:10` 是要跑的场景，不是要改的文件，#835）。
  * 只追加的索引文件（appendOnly）不算：有 Change 行就不走兜底（哪怕全是索引文件），返回的数组里也过滤掉。
  * 宁可多认（多排队）也不漏认（两张并行的票改同一个文件，到合并才冲突）。
  * Existing files the guide changes (`:line` removed); both forms are recognized:
  * - `- **Change**: \`path:line\` …`, one file per line (parenthetical notes and full-width colons are fine);
  * - indented sub-items under `- **Change** (note):`, each starting with a \`path:line\`.
- * `fallback` applies when the guide has no Change at all: take the \`path:line\` references from items other than New / Reuse / ADRs / Tests.
+ * `fallback` applies when the guide has no Change at all: take the \`path:line\` references from items other than New / Reuse / ADRs / Tests / E2E
+ * (paths like `e2e/x.spec.ts:10` inside E2E sub-items are scenarios to run, not files to change, #835).
  * Append-only index files (appendOnly) don't count: any Change line disables the fallback (even if all are index files), and they are filtered from the result.
  * Better to over-match (more queueing) than miss (two parallel tickets changing one file only conflict at merge time).
  */
@@ -82,7 +84,7 @@ export const changedFiles = (body: string, appendOnly: ReadonlySet<string> = NO_
   let skip = false;
   for (const line of lines) {
     const b = line.match(BULLET);
-    if (b && b[1]!.length === 0) skip = /^\*\*(New|Reuse|ADRs|Tests)\*\*/.test(b[2]!);
+    if (b && b[1]!.length === 0) skip = /^\*\*(New|Reuse|ADRs|Tests|E2E)\*\*/.test(b[2]!);
     if (skip) continue;
     for (const m of line.matchAll(/`([^`\s]+?):\d+[^`]*`/g)) {
       const p = firstPath(`\`${m[1]}\``);
@@ -97,29 +99,45 @@ export const changedFiles = (body: string, appendOnly: ReadonlySet<string> = NO_
  * 拆票校准的预估大小（#768 第一张）：change 是 changedFiles 认出的要改文件数（appendOnly 已过滤），
  * criteria 是 `## Acceptance criteria` 里的复选框条数，lines 是 Implementation guide 一节里预估标记的
  * 预估新增行数（含测试，prep 写指引时按 prompts/ticket-sizing.md 的模板带上），fallback 照抄
- * changedFiles（true 表示走了兜底，正文没有 Change 行）。后面 #768 的子票把它写进 usage.jsonl、出报告。
+ * changedFiles（true 表示走了兜底，正文没有 Change 行）。kind 是票型（#833 决定 1：code 写代码 / verify
+ * 以验证为主，从预估标记的 kind= 读，值认不出、标记缺失或格式不对都按 code）、checks 是验证工作量
+ * （#835：Browser check 与 E2E 的子条目数）。两个字段可选是因为老的 usage.jsonl 记录没有它们（类型经
+ * models.ts 的 UsageRecord.estimate 复用）；ticketEstimate 返回值总带这两个字段，读老记录时按 code / 0 处理。
+ * 后面 #768 的子票把它写进 usage.jsonl、出报告。
  * The size estimate for split calibration (first ticket of #768): change is the number of existing files
  * changedFiles recognizes (append-only files already filtered out), criteria the checkbox items under
  * `## Acceptance criteria`, and lines the predicted added line count from the size marker in the
  * Implementation guide section (tests included; prep writes it with the guide, per the template in
  * prompts/ticket-sizing.md); fallback copies changedFiles (true means the fallback branch ran, no Change
- * lines in the guide). Later #768 tickets write it into usage.jsonl and report it.
+ * lines in the guide). kind is the ticket type (#833 decision 1: code writes code / verify is
+ * verification-heavy, read from the marker's kind=; an unrecognized value, a missing marker or a malformed
+ * one all count as code) and checks the verification effort (#835: Browser check and E2E sub-items).
+ * Both fields are optional because old usage.jsonl records lack them (the type is reused via models.ts'
+ * UsageRecord.estimate); ticketEstimate always fills them, and old records read as code / 0.
+ * Later #768 tickets write it into usage.jsonl and report it.
  */
 export interface TicketEstimate {
   change: number;
   criteria: number;
   lines?: number;
+  kind?: "code" | "verify";
+  checks?: number;
   fallback: boolean;
 }
 
 /**
- * 预估标记 `<!-- sandcastle:size lines=<N> -->`：N 只认纯数字——负数、非数字、小数都算格式不对，
- * 取不到时 lines 为 undefined（调用方按「没有预估」处理，不猜）。`<!--` 内侧的空白可有可无。
- * The size marker `<!-- sandcastle:size lines=<N> -->`: N must be plain digits — negative, non-numeric
+ * 预估标记 `<!-- sandcastle:size lines=<N> kind=<K> -->`：N 只认纯数字——负数、非数字、小数都算格式不对，
+ * 取不到时 lines 为 undefined（调用方按「没有预估」处理，不猜）。`kind=<K>` 可省（#833 决定 1：老标记照读，
+ * lines 不受影响），K 非贪婪取 `-->` 前的第一个非空白串（`kind=verify-->` 也认），值是不是 verify 由调用方认。
+ * `<!--` 内侧的空白可有可无。
+ * The size marker `<!-- sandcastle:size lines=<N> kind=<K> -->`: N must be plain digits — negative, non-numeric
  * and fractional values are all malformed, and an unparsable marker leaves lines undefined (the caller
- * treats that as "no estimate" rather than guessing). Whitespace inside `<!--` is optional.
+ * treats that as "no estimate" rather than guessing). `kind=<K>` is optional (#833 decision 1: old markers
+ * still parse, lines unaffected); K is matched non-greedily as the first non-whitespace run before `-->`
+ * (`kind=verify-->` parses too), and whether the value means verify is the caller's call.
+ * Whitespace inside `<!--` is optional.
  */
-const SIZE_MARK = /<!--\s*sandcastle:size\s+lines=(\d+)\s*-->/;
+const SIZE_MARK = /<!--\s*sandcastle:size\s+lines=(\d+)(?:\s+kind=(\S+?))?\s*-->/;
 
 /**
  * `## Acceptance criteria` 里的复选框条目（`- [ ]` / `- [x]`，勾没勾都算；`*` / `+` 与缩进也认，
@@ -131,20 +149,64 @@ const SIZE_MARK = /<!--\s*sandcastle:size\s+lines=(\d+)\s*-->/;
 const CHECKBOX = /^\s*[-*+]\s+\[[ xX]\]/gm;
 
 /**
+ * 数指引里顶层 `**label**` 列表项下的缩进子条目数（验证量 checks 的数法，#835 决定 2）：该列表项存在
+ * 但下面没有子条目（步骤全写在同一行）时算 1，列表项不存在时为 0。缩进判断照 changedFiles 的
+ * changeIndent 写法：制表符按两个空格算，回到不比它深的缩进就不再算它的子条目；只认缩进为 0、以 `**label**`
+ * 开头的列表项，Browser check 与 E2E 用同一数法。
+ * Counts the indented sub-items under the guide's top-level `**label**` list item (the checks counting
+ * rule, #835 decision 2): 1 when the item exists but has no sub-items (all steps on one line), 0 when
+ * the item is absent. Indentation follows changedFiles' changeIndent: tabs count as two spaces, and an
+ * indent no deeper than the item's ends its sub-items; only zero-indent items starting with `**label**` count, and
+ * Browser check and E2E share the same rule.
+ */
+const countSubItems = (guide: string, label: string): number => {
+  let items = 0;
+  let found = false;
+  let labelIndent: number | undefined;
+  for (const line of guide.split("\n")) {
+    const b = line.match(BULLET);
+    if (!b) continue;
+    const indent = b[1]!.replace(/\t/g, "  ").length;
+    const text = b[2]!;
+    if (labelIndent === undefined) {
+      if (b[1]!.length === 0 && text.startsWith(`**${label}**`)) {
+        found = true;
+        labelIndent = indent;
+      }
+    } else if (indent > labelIndent) items++;
+    else labelIndent = undefined;
+  }
+  return found && items === 0 ? 1 : items;
+};
+
+/**
  * 从票正文算拆票校准要的预估大小：change / fallback 复用 changedFiles，criteria 数验收标准节的
  * 复选框条数，lines 只认 Implementation guide 一节里的预估标记——没写或格式不对时为 undefined。
- * 尺寸从正文结构算（Change 行、复选框），不另写一份，避免和正文不一致。
+ * kind 按标记里的 kind= 值（严格等于 verify 才是 verify，否则 code），checks 数 Implementation guide
+ * 一节里 Browser check 与 E2E 的验证步数（#835）。尺寸从正文结构算（Change 行、复选框、验证步数），
+ * 不另写一份，避免和正文不一致。
  * Compute the size estimate for split calibration from a ticket body: change / fallback reuse
  * changedFiles, criteria counts the checkbox items of the acceptance-criteria section, and lines reads
  * the size marker in the Implementation guide section only — absent or malformed it is undefined.
- * Sizes come from the body's own structure (Change lines, checkboxes) rather than a separate list,
- * so they can't drift out of sync with the body.
+ * kind follows the marker's kind= value (strictly verify means verify, anything else code), and checks
+ * counts the Browser check and E2E verification steps of the Implementation guide section (#835).
+ * Sizes come from the body's own structure (Change lines, checkboxes, verification steps) rather than a
+ * separate list, so they can't drift out of sync with the body.
  */
 export const ticketEstimate = (body: string, appendOnly?: ReadonlySet<string>): TicketEstimate => {
   const { files, fallback } = changedFiles(body, appendOnly);
+  const guide = section(body, "Implementation guide");
   const criteria = (section(body, "Acceptance criteria").match(CHECKBOX) ?? []).length;
-  const lines = section(body, "Implementation guide").match(SIZE_MARK)?.[1];
-  return { change: files.length, criteria, ...(lines === undefined ? {} : { lines: Number(lines) }), fallback };
+  const mark = guide.match(SIZE_MARK);
+  const lines = mark?.[1];
+  return {
+    change: files.length,
+    criteria,
+    kind: mark?.[2] === "verify" ? "verify" : "code",
+    checks: countSubItems(guide, "Browser check") + countSubItems(guide, "E2E"),
+    ...(lines === undefined ? {} : { lines: Number(lines) }),
+    fallback,
+  };
 };
 
 /**

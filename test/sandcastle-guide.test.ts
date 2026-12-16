@@ -86,11 +86,11 @@ describe('预估大小 ticketEstimate', () => {
       '- **Watch out**: 注意。',
       '<!-- sandcastle:size lines=150 -->',
     ].join('\n'));
-    expect(ticketEstimate(body)).toEqual({ change: 2, criteria: 2, lines: 150, fallback: false });
+    expect(ticketEstimate(body)).toEqual({ change: 2, criteria: 2, lines: 150, kind: 'code', checks: 0, fallback: false });
   });
 
   it('不带标记时 lines 为 undefined，其余照常', () => {
-    expect(ticketEstimate(ticket('- **Change**: `app/.server/a.ts:10-20`：改这里。'))).toEqual({ change: 1, criteria: 2, fallback: false });
+    expect(ticketEstimate(ticket('- **Change**: `app/.server/a.ts:10-20`：改这里。'))).toEqual({ change: 1, criteria: 2, kind: 'code', checks: 0, fallback: false });
   });
 
   it('标记在别的节里不算：只有 Implementation guide 一节里的标记算数', () => {
@@ -107,7 +107,7 @@ describe('预估大小 ticketEstimate', () => {
   });
 
   it('没有 Change 行时走兜底、fallback 为 true，change 是兜底认出的文件数', () => {
-    expect(ticketEstimate(ticket('- `vitest.config.ts:55-57`：两项超时乘倍数。'))).toEqual({ change: 1, criteria: 2, fallback: true });
+    expect(ticketEstimate(ticket('- `vitest.config.ts:55-57`：两项超时乘倍数。'))).toEqual({ change: 1, criteria: 2, kind: 'code', checks: 0, fallback: true });
   });
 
   it('appendOnly 文件不计数：CHANGELOG 这类只追加文件从 change 里去掉', () => {
@@ -124,7 +124,7 @@ describe('预估大小 ticketEstimate', () => {
     // 全是只追加文件时 change 为 0、不走兜底
     // All append-only files: change is 0 without the fallback
     const onlyIndex = ticket('- **Change**: `CHANGELOG.md`：加一条。', '- [x] 第一条\n');
-    expect(ticketEstimate(onlyIndex, appendOnly)).toEqual({ change: 0, criteria: 1, fallback: false });
+    expect(ticketEstimate(onlyIndex, appendOnly)).toEqual({ change: 0, criteria: 1, kind: 'code', checks: 0, fallback: false });
   });
 
   it('验收标准只数复选框条目：已勾选的 `- [x]` 也算，没有这一节时为 0', () => {
@@ -136,6 +136,96 @@ describe('预估大小 ticketEstimate', () => {
     for (const bad of ['<!-- sandcastle:size lines=abc -->', '<!-- sandcastle:size lines=-5 -->', '<!-- sandcastle:size lines=12.5 -->', '<!-- sandcastle:size lines= -->']) {
       expect(ticketEstimate(ticket(changeLine + '\n' + bad)).lines, bad).toBeUndefined();
     }
+  });
+
+  it('票型 kind：kind=verify 读出 verify、lines 照读，kind=xyz、kind 缺省和格式不对都按 code', () => {
+    const est = (marker: string) => ticketEstimate(ticket([changeLine, marker].join('\n')));
+    expect(est('<!-- sandcastle:size lines=30 kind=verify -->')).toEqual({ change: 1, criteria: 2, lines: 30, kind: 'verify', checks: 0, fallback: false });
+    // kind= 后面直接接 -->：非贪婪匹配，值不带进箭头
+    // `kind=` directly followed by `-->`: non-greedy match, the arrow doesn't leak into the value
+    expect(est('<!-- sandcastle:size lines=0 kind=verify-->').kind).toBe('verify');
+    expect(est('<!-- sandcastle:size lines=10 kind=xyz -->').kind).toBe('code');
+    // 只有老标记（没有 kind）时按 code
+    // Old marker without kind: code
+    expect(est('<!-- sandcastle:size lines=150 -->').kind).toBe('code');
+    expect(est('<!-- sandcastle:size lines=abc -->').kind).toBe('code');
+    expect(ticketEstimate(ticket(changeLine)).kind).toBe('code');
+  });
+
+  it('验证量 checks：Browser check 子条目数加 E2E 子条目数，只数 Implementation guide 一节', () => {
+    const body = ticket([
+      '- **Change**: `app/.server/a.ts:1`：改。',
+      '- **Browser check**（管理员打开 /items）：',
+      '  - 打开 /items，应该看到 10 行',
+      '  - 点「新建」，应该弹出表单',
+      '  - 提交空表单，应该报必填错',
+      '- **E2E**（每个场景一条）：',
+      '  - e2e/items.spec.ts:10：列表分页',
+      '  - e2e/items.spec.ts:40：新建校验',
+      '<!-- sandcastle:size lines=120 -->',
+    ].join('\n'));
+    expect(ticketEstimate(body).checks).toBe(5);
+  });
+
+  it('Browser check / E2E 列表项存在但步骤全写在同一行：各算 1', () => {
+    const body = ticket([
+      changeLine,
+      '- **Browser check**：管理员打开 /items，应该看到列表。',
+      '- **E2E**：跑通 e2e/items.spec.ts 冒烟。',
+    ].join('\n'));
+    expect(ticketEstimate(body).checks).toBe(2);
+  });
+
+  it('What to build 等其他节里的 Browser check / E2E 不算，都没有时 checks 为 0', () => {
+    const body = [
+      '## What to build',
+      '',
+      '- **Browser check**：打开 /home。',
+      '- **E2E**：',
+      '  - e2e/home.spec.ts:1：冒烟',
+      '',
+      '## Acceptance criteria',
+      '',
+      '- [ ] 第一条',
+      '',
+      '## Implementation guide',
+      '',
+      changeLine,
+    ].join('\n');
+    expect(ticketEstimate(body).checks).toBe(0);
+  });
+
+  it('只数顶层 **label** 列表项：嵌在别的列表项下面的 **E2E** 子条目不算', () => {
+    const body = ticket([
+      changeLine,
+      '- **Watch out**：',
+      '  - **E2E** 场景别改',
+      '    - e2e/items.spec.ts:10 保持原样',
+    ].join('\n'));
+    expect(ticketEstimate(body).checks).toBe(0);
+  });
+
+  it('以验证为主的票：lines=0、change=0 时 checks 也大于 0，kind 是 verify', () => {
+    const body = ticket([
+      '- **Browser check**：',
+      '  - 打开 /items，应该看到 10 行',
+      '  - 筛选后应该只剩 3 行',
+      '<!-- sandcastle:size lines=0 kind=verify -->',
+    ].join('\n'), '- [ ] 打开页面看到 10 行\n');
+    const est = ticketEstimate(body);
+    expect(est.lines).toBe(0);
+    expect(est.change).toBe(0);
+    expect(est.checks).toBeGreaterThan(0);
+    expect(est.kind).toBe('verify');
+  });
+
+  it('兜底分支不把 E2E 子条目的路径算进 change', () => {
+    const body = ticket([
+      '- 照 `vitest.config.ts:55` 调超时。',
+      '- **E2E**（新增场景）：',
+      '  - `e2e/items.spec.ts:10`：列表分页',
+    ].join('\n'));
+    expect(ticketEstimate(body)).toEqual({ change: 1, criteria: 2, kind: 'code', checks: 1, fallback: true });
   });
 });
 
