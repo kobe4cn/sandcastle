@@ -92,7 +92,7 @@
 | `src/preflight.ts` | 启动预检（#55）：用 TCP 探测 `gate.services` 声明的门槛依赖服务，`sandpipe run` 启动时和 doctor 共用；磁盘剩余空间（`diskProblems` / `containerStorePath`，#62 之一）；run 每轮的凭据、磁盘预检（`preflightProblems`，#62 之二），checkAccess 抛限流（`EXTERNAL_QUOTA`）时该条换限流文案并带 `quota` 标记（#488） |
 | `templates/.sandcastle/` | 装到新项目的 PROJECT.md 模板、配置模板、Containerfile、models.json |
 | `assets/ecs-exec-server.mjs` | ECS 任务里的执行服务（E1b，ADR 0015「执行通道」）：零依赖 Node 脚本当镜像 ENTRYPOINT，Bearer 令牌鉴权的 exec / 文件 / tar HTTP 服务，随 npm 包发布 |
-| `claude/` | 上下文预算 hook、screenshot-checker 子代理、prep-ticket 和 fill-project-docs skill（后者附 NOTICE，改编自 mattpocock/skills，MIT） |
+| `claude/` | 上下文预算 hook、screenshot-checker 和 test-runner 子代理、prep-ticket 和 fill-project-docs skill（后者附 NOTICE，改编自 mattpocock/skills，MIT） |
 | `examples/duckdb_crm/` | 第一个接入方的完整配置 |
 | `deploy/aws/` | ECS 沙箱的 CloudFormation 模板（ADR 0015：集群、ECR 镜像库、安全组、IAM、日志组，部署一次；随 npm 包发布、也作为 release 资产上传） |
 | `docs/` | 用户手册（中英两份）；`docs/internal/` 是内部文档；`docs/agents/` 是给 agent skills 用的配置（issue tracker、triage 标签、领域文档） |
@@ -102,7 +102,7 @@
 1. 在项目根目录 `npx tsx <本仓库>/src/cli.ts onboard`：
    - 探测语言、包管理、命令、托管平台、文档、测试、迁移、compose 里的服务、env 文件里指向本机服务的变量、提交信息的语言（提交少于 5 条时按文档的主要语言推断；onboard 给了 `--lang` 时它优先）（`src/detect.ts`，只读文件和 git）；
    - 生成 `.sandcastle/` 下的 `sandcastle.config.ts`（按 env 文件里指向本机的变量生成 isolation.env 初稿，没有时按 compose 服务猜）、`PROJECT.md` 草稿、`models.json`、`.env.example`、`.gitignore`、`Containerfile`，
-     装 `.claude/hooks/sandcastle-context.mjs`（上下文预算）与 `screenshot-checker` 子代理，并在 `.claude/settings.json` 里登记 hook；`.sandcastle/` 下已存在的文件一律跳过，`.claude/` 下本工具的文件（`CLAUDE_FILES`）已存在且和模板不同时，显示 `git diff --no-index --stat`，问保留 / 覆盖 / 另存 `.new` / 看完整 diff，非交互时另存 `.new`（`src/claude-conflict.ts`，`sandpipe update` 同样处理）；
+     装 `.claude/hooks/sandcastle-context.mjs`（上下文预算）与 `screenshot-checker`、`test-runner` 子代理，并在 `.claude/settings.json` 里登记 hook；`.sandcastle/` 下已存在的文件一律跳过，`.claude/` 下本工具的文件（`CLAUDE_FILES`）已存在且和模板不同时，显示 `git diff --no-index --stat`，问保留 / 覆盖 / 另存 `.new` / 看完整 diff，非交互时另存 `.new`（`src/claude-conflict.ts`，`sandpipe update` 同样处理）；
    - 让宿主机的 claude（默认 opus，`--model` 换，`--no-agent` 跳过）读代码把 `PROJECT.md` 写完整，只许改 PROJECT.md 和缺口清单 `.sandcastle/OPEN-QUESTIONS.md`（已存在的不动）；
      写完用 `parseOpenQuestions` 校验；笔记存进 `.sandcastle/logs/onboard.md`，`--verbose` 才打印全文（agent 的 stderr 同理）。
    - 早于缺口清单接入的项目跑 `onboard --questions-only`：提示词是 `prompts/onboard-questions.md`，agent 读现有 PROJECT.md 和代码，只许写缺口清单；

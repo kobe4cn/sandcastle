@@ -976,6 +976,23 @@ describe("非网页项目也默认装好浏览器验收的产物", () => {
   });
 });
 
+describe("test-runner 子代理", () => {
+  it("onboard 装上 .claude/agents/test-runner.md，内容和源模板一致；模板能跑 Bash、只回结论", () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    const p = join(root, ".claude/agents/test-runner.md");
+    const src = readFileSync(new URL("../claude/agents/test-runner.md", import.meta.url), "utf8");
+    expect(existsSync(p)).toBe(true);
+    expect(readFileSync(p, "utf8")).toBe(src);
+    // 模板能力钉住：能跑 Bash（长输出命令交给它跑的前提）、正文要求输出写文件、只回失败用例名 + 首条错误 / Pin the template's abilities: Bash (the premise of handing long-output commands to it), body demands output-to-file and conclusions only
+    expect(src).toMatch(/^name: test-runner$/m);
+    expect(src).toMatch(/^tools:.*\bBash\b/m);
+    expect(src).toContain("写进文件");
+    expect(src).toContain("首条错误");
+    expect(src).not.toContain("screenshot-checker");
+  });
+});
+
 describe("browserHints", () => {
   it("找出提到浏览器验收的文档、旧 .sandcastle 提示词和 scripts/ 里建数据的脚本", () => {
     const root = nodeRepo();

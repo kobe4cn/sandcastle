@@ -159,6 +159,18 @@ describe("通用提示词模板", () => {
     expect(out.implement).toContain("下面「编码规范」以及上面「交付前自查」");
     expect(out.implement).toContain("输出前先做完上面「交付前自查」");
   });
+
+  it("implement 要求 e2e 和整套测试交给 test-runner 子代理，单个测试文件可直接跑、输出写文件再看（#793）", () => {
+    const out = render(minimal());
+    // 长输出一节是确定的要求：e2e / 整套测试交给子代理（onboard 装在 .claude/agents/test-runner.md），只回结论 / The long-output bullet is a firm requirement: e2e / full suite goes to the subagent (installed at .claude/agents/test-runner.md), conclusions only
+    expect(out.implement).toContain("test-runner");
+    expect(out.implement).toContain("e2e 和整套测试");
+    expect(out.implement).toContain(".claude/agents/test-runner.md");
+    expect(out.implement).toContain("失败用例名");
+    // 单个测试文件保留直接跑的口子，但长输出仍写文件 / Single test files stay direct, long output still goes to a file
+    expect(out.implement).toContain("单个测试文件");
+    expect(out.implement).toContain("写进文件再 `grep`");
+  });
 });
 
 describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
