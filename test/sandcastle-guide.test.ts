@@ -195,6 +195,16 @@ describe('预估大小 ticketEstimate', () => {
     expect(ticketEstimate(body).checks).toBe(0);
   });
 
+  it('只数顶层 **label** 列表项：嵌在别的列表项下面的 **E2E** 子条目不算', () => {
+    const body = ticket([
+      changeLine,
+      '- **Watch out**：',
+      '  - **E2E** 场景别改',
+      '    - e2e/items.spec.ts:10 保持原样',
+    ].join('\n'));
+    expect(ticketEstimate(body).checks).toBe(0);
+  });
+
   it('以验证为主的票：lines=0、change=0 时 checks 也大于 0，kind 是 verify', () => {
     const body = ticket([
       '- **Browser check**：',

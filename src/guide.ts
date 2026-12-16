@@ -151,12 +151,12 @@ const CHECKBOX = /^\s*[-*+]\s+\[[ xX]\]/gm;
 /**
  * 数指引里顶层 `**label**` 列表项下的缩进子条目数（验证量 checks 的数法，#835 决定 2）：该列表项存在
  * 但下面没有子条目（步骤全写在同一行）时算 1，列表项不存在时为 0。缩进判断照 changedFiles 的
- * changeIndent 写法：制表符按两个空格算，回到不比它深的缩进就不再算它的子条目；只认以 `**label**`
+ * changeIndent 写法：制表符按两个空格算，回到不比它深的缩进就不再算它的子条目；只认缩进为 0、以 `**label**`
  * 开头的列表项，Browser check 与 E2E 用同一数法。
  * Counts the indented sub-items under the guide's top-level `**label**` list item (the checks counting
  * rule, #835 decision 2): 1 when the item exists but has no sub-items (all steps on one line), 0 when
  * the item is absent. Indentation follows changedFiles' changeIndent: tabs count as two spaces, and an
- * indent no deeper than the item's ends its sub-items; only items starting with `**label**` count, and
+ * indent no deeper than the item's ends its sub-items; only zero-indent items starting with `**label**` count, and
  * Browser check and E2E share the same rule.
  */
 const countSubItems = (guide: string, label: string): number => {
@@ -169,7 +169,7 @@ const countSubItems = (guide: string, label: string): number => {
     const indent = b[1]!.replace(/\t/g, "  ").length;
     const text = b[2]!;
     if (labelIndent === undefined) {
-      if (text.startsWith(`**${label}**`)) {
+      if (b[1]!.length === 0 && text.startsWith(`**${label}**`)) {
         found = true;
         labelIndent = indent;
       }
