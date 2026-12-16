@@ -1,6 +1,6 @@
 # 更新记录
 
-## Unreleased
+## 1.5.0
 
 - 拆票文档写明 e2e 计入行数、票型 `kind=verify` 与 E2E 子条目格式（#837，#833 第三张）：`prompts/ticket-sizing.md` 与安装副本 `.claude/skills/prep-ticket/ticket-sizing.md` 逐字同改、英文版 `docs/internal/ticket-sizing.md` 意思对齐——大小上限一行写明「含测试」包括 e2e 测试（走通票不能再写 `lines=0`）；指引模板的 `**Browser check**` 改成每一步一条缩进 `-` 子条目，其后新增 `**E2E**`（只在票要写或跑 e2e 场景时）每个场景一条缩进子条目，sandpipe 数这两处子条目得验证量 checks，有列表项没子条目时算 1；预估标记说明补票型：以验证为主的票（走通、只补截图、只补 e2e）写成 `<!-- sandcastle:size lines=<N> kind=verify -->`（`lines` 在前、`kind` 只写 `verify`），普通代码票省掉 `kind`，省略或认不出都按 code；`test/project-doc.test.ts` 新增用例钉住三份文件都含 `kind=verify` 与 `**E2E**`、中文两份含 e2e 行数口径（closes #837）
 - warmup 的 bashWrites 口径收紧（#839，#831 验收后续）：`src/models.ts` 的 `bashWrites` 修一处漏判、五处误判——重定向与 tee 的目标在设备 / 临时目录（`/dev/`、`/tmp/`、`/var/tmp/`、`$TMPDIR/`、`${TMPDIR}/`，带斜杠，`/tmpx` 这类同名开头仍算写）下不算动手，`pnpm test > /tmp/t.log 2>&1` 这类长输出日志不再把 warmup 算早；perl 与 sed 的判法拆开、逐字符扫选项簇只认簇里的 `i`（`M` / `I` / `e` / `E` 后面跟参数或代码、出现即停），`perl -Mstrict -e …`、`-Ilib` 不再误判成 `-i`（`-pi`、`-i.bak` 照旧算）；`$(( … ))` 算术展开按括号深度整体剥掉（嵌套也剥），里面的 `>` / `<` 不算重定向（`echo $((1 > 0))`）；新增 `splitSegments` 按配对引号跳过分隔符，`python3 -c "…; write_text(…)"` 引号里的 `;` 不再切段、写文件调用恢复读得出来；未加引号的注释剥掉后才判（`#` 前是行首、空白或 `;&|(`，`$#`、`${#x}`、`a#b`、`http://h/#x` 都不算），`sed -n 1p f # -i` 不再误判；`sandpipe usage` 的中英 help、README 中英的 usage 行、docs/internal/sandcastle.md 同步口径说明（closes #839）
