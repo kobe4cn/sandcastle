@@ -29,13 +29,32 @@
 // Robustness (#803): stdin that is not valid JSON (or does not parse to an object) exits quietly with code 0 and no output; each state key carries its last-update time and keys idle for over 7 days are pruned on write, with old-format keys counted as expired.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 
-// 预算兜底值：拿不到 SANDCASTLE_BUDGET_* 环境变量时用（#824）。必须与 src/models.ts 的 BUDGET_DEFAULTS 相等，测试钉住两边不漂移；hook 读环境变量留给后一张票。
-// Budget fallbacks, used when the SANDCASTLE_BUDGET_* env vars are absent (#824). Must equal BUDGET_DEFAULTS in src/models.ts — a test pins the two together; the hook reading env vars is a later ticket.
+// 预算兜底值：SANDCASTLE_BUDGET_* 环境变量缺失或非法时才用（正常路径的阈值由 budgetFrom 从环境变量解析，#824、#825）。必须与 src/models.ts 的 BUDGET_DEFAULTS 相等，测试钉住两边不漂移。
+// Budget fallbacks, used only when the SANDCASTLE_BUDGET_* env vars are missing or invalid (on the normal path budgetFrom parses the thresholds from the env vars, #824, #825). Must equal BUDGET_DEFAULTS in src/models.ts — a test pins the two together.
 export const SOFT = 120_000;
 export const HARD = 140_000;
 export const TOTAL = 150_000;
 const STEP = 10_000;
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+
+/**
+ * 从环境变量解析软线、硬线和总预算：某一项缺失或不是正整数时那一项用兜底常量；合并后 soft ≥ hard 说明环境变量配坏了，三项整体回退常量。
+ * 必须先用 /^\d+$/ 匹配再 Number()：Number('') 是 0、Number('1e5') 是整数、parseInt('12abc') 是 12，都会把坏值当好值；
+ * 超长数字串 Number() 会是 Infinity，还要 Number.isSafeInteger 挡住（Infinity 过了 > 0，硬线就永不触发，2026-12-16 PR #830）。
+ * Parse soft, hard and total from the env vars: a missing or non-positive-integer item falls back to its constant; if soft >= hard after merging, the env vars are misconfigured and all three fall back.
+ * Match with /^\d+$/ before Number(): Number('') is 0, Number('1e5') is an integer, parseInt('12abc') is 12 — each would take a broken value as good;
+ * a very long digit string turns into Infinity, so Number.isSafeInteger must also hold (Infinity passes > 0 and the hard line would never fire, 2026-12-16 PR #830).
+ */
+export function budgetFrom(env) {
+  const pick = (raw, fallback) => {
+    const n = /^\d+$/.test(raw ?? '') ? Number(raw) : 0;
+    return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+  };
+  const soft = pick(env.SANDCASTLE_BUDGET_SOFT, SOFT);
+  const hard = pick(env.SANDCASTLE_BUDGET_HARD, HARD);
+  const total = pick(env.SANDCASTLE_BUDGET_TOTAL, TOTAL);
+  return soft < hard ? { soft, hard, total } : { soft: SOFT, hard: HARD, total: TOTAL };
+}
 
 /**
  * 会话记录尾部最近一条带 usage 的 assistant 消息的上下文大小；读不到返回 0。只读文件末尾，记录可能有几 MB。
@@ -110,10 +129,11 @@ export function checkRead(input, env, state = new Map()) {
  */
 export function checkBudget(input, env, state) {
   if (!env.SANDCASTLE_PROFILE || input.agent_id) return undefined; // 子代理的上下文另算，它的结论回到主线程时由 Agent 工具的 PostToolUse 计入 / a subagent's context is counted separately; its result counts toward the main thread via the Agent tool's PostToolUse
+  const { soft, hard, total } = budgetFrom(env);
   const ctx = lastContext(input.transcript_path) + resultTokens(input.tool_response, input.tool_name);
-  if (ctx < SOFT) return undefined;
+  if (ctx < soft) return undefined;
   const last = state.get(input.session_id) ?? 0;
-  if (last && ctx < last + STEP && !(ctx >= HARD && last < HARD)) return undefined;
+  if (last && ctx < last + STEP && !(ctx >= hard && last < hard)) return undefined;
   state.set(input.session_id, ctx);
   const phase = env.SANDCASTLE_PHASE ?? '';
   const impl =
@@ -131,7 +151,7 @@ export function checkBudget(input, env, state) {
   else if (phase === 'verify') handoff = verify;
   else if (phase) handoff = other;
   else handoff = `若你在实现一张票（implement）——${impl}若是验证一张票（verify）——${verify}若是其他阶段（prep / review / revise / fix / rebase / re-review）——${other}`;
-  const level = ctx >= HARD ? `已到 ${k(ctx)}，接近 150k 预算上限，立刻` : `已到约 ${k(ctx)}（预算 150k），现在`;
+  const level = ctx >= hard ? `已到 ${k(ctx)}，接近 ${k(total)} 预算上限，立刻` : `已到约 ${k(ctx)}（预算 ${k(total)}），现在`;
   return `上下文预算：本会话上下文${level}${handoff}之后只读必要的几行（grep -n / sed -n 小范围），不要再整读文件或跑输出很长的命令。`;
 }
 
