@@ -92,7 +92,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
-  agentFor, AllProfilesLimited, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageTable,
+  agentFor, AllProfilesLimited, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageMeta, usageTable,
   type AgentRun, type ModelUsageEntry, type Phase, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
@@ -2508,11 +2508,14 @@ async function build(issue: Issue) {
     );
   });
   const usage: UsageRecord[] = [];
-  // estimate 只给 implement 透传（#782）：verify / review / revise 等也走这个闭包，必须按阶段过滤，其他阶段的记录不带预估。
-  // estimate passes through for implement only (#782): verify / review / revise etc. go through this closure too, so it must be filtered by phase — other phases' records carry no estimate.
-  // meta.handoff（#778）原样透传：本票没人传，由后续注入子票填 true。
-  // meta.handoff (#778) passes through as is: nobody passes it in this ticket, a later injection sub-ticket sets true.
-  const run: RunAgent = (phase, name, fn, meta) => runAgent(phase, issue.id, name, usage, fn, { estimate: phase === "implement" ? issue.estimate : undefined, handoff: meta?.handoff });
+  // estimate 只给 implement 透传、handoff 原样透传（#782 / #778）：这个闭包 verify / review / revise 等阶段也走，
+  // 按阶段过滤收进 models.ts 的 usageMeta 纯函数（#805，main.ts 顶层有副作用不能被测试 import）。
+  // Estimate passes through for implement only, handoff as is (#782 / #778): this closure runs for verify / review /
+  // revise etc. too, and the phase filter lives in models.ts's usageMeta pure function (#805; main.ts has top-level
+  // side effects and can't be imported by tests).
+  // meta.handoff（#778）本票没人传，由后续注入子票填 true。
+  // meta.handoff (#778): nobody passes it in this ticket, a later injection sub-ticket sets true.
+  const run: RunAgent = (phase, name, fn, meta) => runAgent(phase, issue.id, name, usage, fn, usageMeta(phase, issue.estimate, meta));
   try {
     await prepareSandbox(sandbox, issue.id, "build", tenants);
     // 交付开始（S08a，#258）：读一次宿主机写的评论，交付标记（startDelivery）和评审恢复（resumeReviewed）共用，不多打一次接口。

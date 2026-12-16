@@ -1031,8 +1031,8 @@ export interface UsageRecord {
    */
   readonly handoff?: boolean;
   /**
-   * 会话里第一次 Edit / Write / MultiEdit 调用那一刻的上下文（input + cache_creation + cache_read，与 peak 同口径不含 output），即动手前读了多少；没有这类调用或没有会话文件时不写。
-   * The context at the session's first Edit / Write / MultiEdit call (input + cache_creation + cache_read, peak's basis without output) — how much had been read before starting to change things; absent with no such call or no session file.
+   * 会话里第一次 Edit / Write / MultiEdit 调用那一刻的上下文（input + cache_creation + cache_read，与 peak 同口径不含 output），即动手前读了多少；只在 implement 阶段写（#805：review / revise 也会 Edit，别处带上就把动手前的读记错了阶段），没有这类调用或没有会话文件时也不写。
+   * The context at the session's first Edit / Write / MultiEdit call (input + cache_creation + cache_read, peak's basis without output) — how much had been read before starting to change things; written in the implement phase only (#805: review / revise edit too, carrying it elsewhere logs the pre-edit reads under the wrong phase), also absent with no such call or no session file.
    */
   readonly warmup?: number;
 }
@@ -1173,15 +1173,36 @@ function mergeModelUsage(modelUsage: readonly Record<string, ModelUsageEntry>[] 
 }
 
 /**
+ * run 闭包给 recordUsage 组装的 meta（#805，#782 的 estimate 并进来、#778 的 handoff）：estimate 只在 implement 阶段带，
+ * handoff 原样透传（true / false 都写、未传不写成 false——recordUsage 靠 undefined 判断「不写该字段」）。
+ * main.ts 顶层有副作用不能被测试 import，所以这段逻辑抽成纯函数放在本文件。
+ * The meta a run closure assembles for recordUsage (#805; #782's estimate folded in, #778's handoff): estimate rides along
+ * in the implement phase only, handoff passes through as is (both true / false written, absent never rewritten to false —
+ * recordUsage keys "omit the field" off undefined). main.ts has top-level side effects and can't be imported by tests,
+ * so this logic is a pure function here.
+ */
+export function usageMeta(
+  phase: string,
+  estimate: TicketEstimate | undefined,
+  meta?: { handoff?: boolean },
+): { estimate?: TicketEstimate; handoff?: boolean } {
+  const { handoff } = meta ?? {};
+  return {
+    ...(phase === "implement" && estimate ? { estimate } : {}),
+    ...(handoff !== undefined ? { handoff } : {}),
+  };
+}
+
+/**
  * 记一次 run 的用量：追加到 .sandcastle/logs/usage.jsonl 并返回；build 收集返回值写进 PR，prep 的落地时用 readUsage 读回。写不进只警告。
  * modelUsage 是这次 run 各会话 stream-json result 行的 modelUsage（agentFor 的 onModelUsage 收到的），按模型累加进 models；没传就不写这个字段。
  * meta（#782 的 estimate 并进来，#778）：estimate 只在 phase 是 implement 时写进记录（连带 budgetWrap / soft），其他阶段传了也不写；
- * handoff 是本次会话的属性（拿到了有效交接），原样写入、撞限额的那条也带；warmup 从会话 JSONL 解析，不走 meta。
+ * handoff 是本次会话的属性（拿到了有效交接），原样写入、撞限额的那条也带；warmup 从会话 JSONL 解析、只在 implement 阶段写（#805），不走 meta。
  * Record one run's usage: append to .sandcastle/logs/usage.jsonl and return it; build collects the result for the PR, prep's is read back with readUsage on landing. Write failures only warn.
  * modelUsage is this run's per-session stream-json result modelUsage (what agentFor's onModelUsage collected), accumulated per model into models; without it the field is omitted.
  * meta (#782's estimate folded in, #778): estimate reaches the record only when phase is implement (along with budgetWrap / soft), other phases
  * dropping it even when passed; handoff is a property of this session (an effective handoff received), written as is and carried by the limit-hit
- * record too; warmup is parsed from the session JSONL, not through meta.
+ * record too; warmup is parsed from the session JSONL and written for the implement phase only (#805), not through meta.
  */
 export function recordUsage(
   issue: string,
@@ -1215,9 +1236,9 @@ export function recordUsage(
     ...(phase === "implement" && estimate
       ? { estimate, soft: BUDGET_SOFT, budgetWrap: !limited && run?.completionSignal === undefined && totals.peak >= BUDGET_SOFT }
       : {}),
-    // warmup（#778）有值才写；handoff 原样（true / false 都写），不传不写。
-    // warmup (#778) written only when present; handoff as is (both true / false written), absent when not passed.
-    ...(warmup !== undefined ? { warmup } : {}), ...(handoff !== undefined ? { handoff } : {}), ...(models ? { models } : {}),
+    // warmup（#778，#805 收尾）只在 implement 阶段有值才写——review / revise 也会 Edit，带上会把动手前的上下文记错阶段；handoff 原样（true / false 都写），不传不写。
+    // warmup (#778, #805's wrap-up) written only in the implement phase when present — review / revise edit too, and carrying it there would log the pre-edit context under the wrong phase; handoff as is (both true / false written), absent when not passed.
+    ...(phase === "implement" && warmup !== undefined ? { warmup } : {}), ...(handoff !== undefined ? { handoff } : {}), ...(models ? { models } : {}),
   };
   try {
     mkdirSync(".sandcastle/logs", { recursive: true });
