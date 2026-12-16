@@ -1,10 +1,12 @@
 // 仓库内 Podman provider 的纯函数（S02，#205；S03，#206）：podman run 参数、cgroup 计数解析、超限说明、命令包装与超时收割。真实容器验证见 PR 里的 inspect 和压力测试记录。
 // S07b（#315）补一条 limitedPodman 的网络选择：mock node:child_process 的 execFile 记下参数，不真跑 podman。
 // #416 补 packed-refs-only 分支的 minimal 挂载用例：分支只在 packed-refs 里时 refs/heads/<分支>/ 不存在，create 要先建目录再挂，否则可写层落空、会话没法提交。
+// #812 再补 minimal 的 fail fast 用例：分支 ref 目录那层可写挂载缺失（分支读不到、计划缺层、目录建不出来）时 create 直接拒绝、容器不起。
 // Pure functions of the in-repo Podman provider (S02, #205; S03, #206): podman run args, cgroup counter parsing, limit-hit descriptions, command wrapping and timeout reaping. Real-container evidence is in the PR's inspect and stress-test records.
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
 // #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+// #812 adds the fail-fast cases for minimal: when the branch ref directory's writable layer is missing (branch unreadable, the layer absent from the plan, or the directory can't be created), create refuses outright and no container starts.
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
@@ -201,6 +203,15 @@ describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）",
   const create = (options: Parameters<typeof limitedPodman>[0], co: BindMountCreateOptions) => (limitedPodman(options) as unknown as { create: (o: BindMountCreateOptions) => Promise<{ close: () => Promise<void> }> }).create(co);
   // podman run 的 -v 值列表。 / The list of -v values of the podman run call.
   const volumes = () => (podmanCalls.find((c) => c[0] === "run")!).flatMap((a, i, args) => (args[i - 1] === "-v" ? [a] : []));
+  // minimal 用例的 create 参数：worktree + 整个 .git，同上面两条。 / create args for the minimal cases: the worktree plus the whole .git, as in the two cases above.
+  const minimalCo = (root: string, wt: string): BindMountCreateOptions => ({ hostRepoPath: root, worktreePath: wt, mounts: [{ hostPath: wt, sandboxPath: "/home/agent/workspace" }, { hostPath: join(root, ".git"), sandboxPath: join(root, ".git") }], env: {} });
+  // gitdir/HEAD 写成裸 sha（detached）：worktreeGit 读得到 gitdir、读不到分支，挂载计划就没有分支 ref 目录那层（#812）。
+  // gitdir/HEAD holds a bare sha (detached): worktreeGit finds the gitdir but not the branch, so the plan lacks the branch ref directory's layer (#812).
+  const detachHead = async (root: string) => {
+    const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const sha = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    writeFileSync(join(root, ".git", "worktrees", "sandcastle-issue-7", "HEAD"), `${sha}\n`);
+  };
 
   it("minimal：create 把 refs/heads/sandcastle 建出来并叠 rw 挂载，.git 整体只读", async () => {
     const { root, wt } = await makePackedRefsRepo();
@@ -236,6 +247,51 @@ describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）",
       await box.close();
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：分支读不到（detached HEAD）时 create 拒绝、文案写明 refs 可写层缺失，不起容器（#812）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      await detachHead(root);
+      podmanCalls.length = 0;
+      // fail fast 要发生在起容器之前：镜像 inspect 在检查之前跑，podman run 一次都不能有。
+      // Fail fast must happen before the container starts: the image inspect runs before the check, so there must not be a single podman run.
+      await expect(create({ mountsMode: "minimal" }, minimalCo(root, wt))).rejects.toThrow("refs 可写层缺失");
+      await expect(create({ mountsMode: "minimal" }, minimalCo(root, wt))).rejects.toThrow(wt);
+      expect(podmanCalls.some((c) => c[0] === "run")).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：分支 ref 目录被同名文件占位建不出来时 create 拒绝（#812）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      writeFileSync(heads, "occupied");
+      podmanCalls.length = 0;
+      // 断言新文案（含「refs 可写层缺失」和占位路径）：改前的裸 mkdir 错误虽带路径但不说明原因，这样删掉检查就变红。
+      // Assert the new message ("refs writable layer missing" plus the occupied path): the old raw mkdir error carried the path but no explanation, so removing the check turns this red.
+      await expect(create({ mountsMode: "minimal" }, minimalCo(root, wt))).rejects.toThrow("refs 可写层缺失");
+      await expect(create({ mountsMode: "minimal" }, minimalCo(root, wt))).rejects.toThrow(heads);
+      expect(podmanCalls.some((c) => c[0] === "run")).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("英文文案：refs 可写层缺失时报英文（#812）", async () => {
+    setTermLanguage("en", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      await detachHead(root);
+      await expect(create({ mountsMode: "minimal" }, minimalCo(root, wt))).rejects.toThrow("refs writable layer missing");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      setTermLanguage("zh", {});
     }
   });
 });
