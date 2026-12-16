@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 钩子是 .mjs，没有类型声明
-import { HARD, SOFT, checkBigOutput, checkBudget, checkRead, lastContext } from '../claude/hooks/sandcastle-context.mjs';
+import { HARD, SOFT, TOTAL, budgetFrom, checkBigOutput, checkBudget, checkRead, lastContext } from '../claude/hooks/sandcastle-context.mjs';
 
 const HOOK = join(__dirname, '../claude/hooks/sandcastle-context.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'ctx-hook-'));
@@ -117,6 +117,44 @@ describe('checkBudget：上下文到预算时要求收尾', () => {
 
   it('子代理里的工具调用不提醒（上下文另算）', () => {
     expect(checkBudget({ ...post(transcript('sub', [HARD + 1_000])), agent_id: 'a1' }, env, new Map())).toBeUndefined();
+  });
+
+  it('env 给了自定义阈值时按它们判：越过自定义 soft 才提醒、没越过不提醒，hard 和 total 也按环境变量', () => {
+    const custom = { ...env, SANDCASTLE_BUDGET_SOFT: '50000', SANDCASTLE_BUDGET_HARD: '60000', SANDCASTLE_BUDGET_TOTAL: '70000' };
+    expect(checkBudget(post(transcript('env-under', [49_000])), custom, new Map())).toBeUndefined();
+    expect(checkBudget(post(transcript('env-over', [50_000 + 1_000])), custom, new Map())).toContain('（预算 70k）');
+    expect(checkBudget(post(transcript('env-hard', [60_000 + 1_000])), custom, new Map())).toContain('立刻');
+    // 合并后 soft ≥ hard 说明环境变量配坏了：三项整体回退常量（121k 照 SOFT 提醒且不是「立刻」、119k 不提醒）
+    const crossed = { ...env, SANDCASTLE_BUDGET_SOFT: '200000', SANDCASTLE_BUDGET_HARD: '100000' };
+    expect(checkBudget(post(transcript('env-crossed-under', [SOFT - 1_000])), crossed, new Map())).toBeUndefined();
+    const overConst = checkBudget(post(transcript('env-crossed-over', [SOFT + 1_000])), crossed, new Map());
+    expect(overConst).toBeDefined();
+    expect(overConst).not.toContain('立刻');
+  });
+
+  it('某项环境变量不是正整数（空串、abc、0、负数、小数、1e5、12abc）时那一项单独回退常量', () => {
+    const bad = ['', 'abc', '0', '-1', '1.5', '1e5', '12abc'];
+    bad.forEach((v, i) => {
+      expect(checkBudget(post(transcript(`env-bad${i}`, [SOFT + 1_000])), { ...env, SANDCASTLE_BUDGET_SOFT: v }, new Map())).toBeDefined();
+      expect(checkBudget(post(transcript(`env-const${i}`, [SOFT - 1_000])), { ...env, SANDCASTLE_BUDGET_SOFT: v }, new Map())).toBeUndefined();
+    });
+  });
+
+  it('提醒文案按 total 显示预算（k 取整）：缺省 150k、给了 SANDCASTLE_BUDGET_TOTAL 按它', () => {
+    expect(checkBudget(post(transcript('copy-soft', [SOFT + 1_000])), env, new Map())).toContain('（预算 150k）');
+    expect(checkBudget(post(transcript('copy-hard', [HARD + 1_000])), env, new Map())).toContain('接近 150k 预算上限');
+    const custom = { ...env, SANDCASTLE_BUDGET_SOFT: '50000', SANDCASTLE_BUDGET_HARD: '60000', SANDCASTLE_BUDGET_TOTAL: '180000' };
+    expect(checkBudget(post(transcript('copy-custom', [50_000 + 1_000])), custom, new Map())).toContain('（预算 180k）');
+  });
+});
+
+describe('budgetFrom：从环境变量解析三项预算', () => {
+  it('合法值按环境变量、某项缺失或非法时那一项回退常量、合并后 soft ≥ hard 时三项整体回退', () => {
+    expect(budgetFrom({ SANDCASTLE_BUDGET_SOFT: '50000', SANDCASTLE_BUDGET_HARD: '60000', SANDCASTLE_BUDGET_TOTAL: '70000' })).toEqual({ soft: 50_000, hard: 60_000, total: 70_000 });
+    expect(budgetFrom({})).toEqual({ soft: SOFT, hard: HARD, total: TOTAL });
+    expect(budgetFrom({ SANDCASTLE_BUDGET_SOFT: 'abc' })).toEqual({ soft: SOFT, hard: HARD, total: TOTAL });
+    expect(budgetFrom({ SANDCASTLE_BUDGET_HARD: '0', SANDCASTLE_BUDGET_TOTAL: '180000' })).toEqual({ soft: SOFT, hard: HARD, total: 180_000 });
+    expect(budgetFrom({ SANDCASTLE_BUDGET_SOFT: '200000', SANDCASTLE_BUDGET_HARD: '100000' })).toEqual({ soft: SOFT, hard: HARD, total: TOTAL });
   });
 });
 

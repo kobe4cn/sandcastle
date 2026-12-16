@@ -1081,6 +1081,13 @@ describe("budget 上下文预算（#824）", () => {
     expect(cmd).toContain("SANDCASTLE_BUDGET_TOTAL='150000'");
   });
 
+  it("agentFor 的三个预算环境变量在档案同时自定义 soft / hard / total 时都按档案值", () => {
+    project({ profiles: { a: claude("x", { budget: { soft: 50_000, hard: 90_000, total: 100_000 } }) }, phases: phasesAll(["a"]) });
+    expect(print(m.inspectModels().used[0]!, "implement")).toContain(
+      "SANDCASTLE_PROFILE='a' SANDCASTLE_BUDGET_SOFT='50000' SANDCASTLE_BUDGET_HARD='90000' SANDCASTLE_BUDGET_TOTAL='100000'",
+    );
+  });
+
   it("recordUsage 的 soft / budgetWrap 用这次会话档案的 soft：档案自定义时按它判", () => {
     project({ profiles: { p1: claude("claude-opus-4-5", { budget: { soft: 50_000, hard: 60_000 } }) }, phases: phasesAll(["p1"]) });
     const p = m.inspectModels().used[0]!;
