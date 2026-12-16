@@ -1070,8 +1070,8 @@ export interface UsageRecord {
    */
   readonly warmup?: number;
   /**
-   * Stop hook 拦截次数（#847）：会话 JSONL 里原始行带 `sandcastle:stop-blocked` 标记、又非 assistant、非 tool_result 的反馈条数——reason 落盘的具体形态没有证据，判据只用这三条；0 不写，老记录按 0，不限阶段（hook 只在 implement / verify 生效）。
-   * Stop-hook block count (#847): feedback entries in the session JSONL whose raw line carries the `sandcastle:stop-blocked` marker and that are neither assistant nor tool_result lines — with no evidence of the persisted reason's shape, the rule is just these three; 0 is not written, older records count as 0, not phase-restricted (the hook only runs in implement / verify).
+   * Stop hook 拦截次数（#847）：会话 JSONL 里按 `isStopFeedback` 的白名单形态认出的 Stop hook 反馈条数（原始行带 `sandcastle:stop-blocked` 标记）；0 不写，老记录按 0，不限阶段（hook 只在 implement / verify 生效）。
+   * Stop-hook block count (#847): the number of Stop-hook feedback entries recognized by the `isStopFeedback` whitelist shape in the session JSONL (raw line carrying the `sandcastle:stop-blocked` marker); 0 is not written, older records count as 0, not phase-restricted (the hook only runs in implement / verify).
    */
   readonly stopBlocked?: number;
 }
@@ -1082,11 +1082,26 @@ const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
 /** Stop hook 拦截 reason 末尾的固定标记（hook 只在 implement / verify 生效，#846）。 / The fixed marker at a Stop-hook block reason's end (the hook only runs in implement / verify, #846). */
 const STOP_BLOCKED_MARK = "sandcastle:stop-blocked";
 
-/** user 行带 tool_result 块（工具回执）判定：content 可能是字符串，先判数组。 / Whether a user line carries tool_result blocks (tool receipts); content may be a string, checked for array first. */
-const isToolResultUser = (obj: Record<string, unknown>): boolean => {
-  const content = (obj.message as { content?: unknown } | undefined)?.content;
-  return Array.isArray(content) && content.some((b) => (b as { type?: unknown } | null)?.type === "tool_result");
-};
+/**
+ * Stop hook 反馈条目的白名单判定（#847）：Claude Code 把 Stop hook 拦下的 reason 写成一条 `type=user` 的行——
+ * `message.content` 是整段 reason 字符串、行上带 `isMeta: true` 与 `rowSource: "hook"`（真实会话里被拦一次后核对过；
+ * 首条任务 prompt 同样是字符串 content，但 `rowSource` 是 "local"、没有 isMeta，靠这两个字段区分）。其余任何形态
+ * ——attachment、api-request-blob、queue-operation、system 的 stop_hook_summary、assistant 行——即使原始行带标记
+ * 也一律不算：reason 的文本会原样出现在请求 blob、system 摘要里，同一次拦截会在那里再出现一次，按黑名单排除会
+ * 重复计；宁可少算不多算（版本演进少了一个字段就计 0，不会多计）。
+ * The whitelist test for a Stop-hook feedback entry (#847): Claude Code writes a blocked Stop-hook reason as one
+ * `type=user` line — `message.content` is the whole reason as a string, with `isMeta: true` and `rowSource: "hook"`
+ * on the line (verified against a real session blocked once; the first task prompt is also string content but has
+ * `rowSource` "local" and no isMeta — those two fields tell them apart). Every other shape — attachment,
+ * api-request-blob, queue-operation, the system stop_hook_summary, assistant lines — never counts even when the raw
+ * line carries the marker: the reason text reappears verbatim in request blobs and the system summary, so a blacklist
+ * would count one block several times; prefer undercounting (a field dropped by a version change yields 0, never extra).
+ */
+const isStopFeedback = (obj: Record<string, unknown>): boolean =>
+  obj.type === "user" &&
+  obj.isMeta === true &&
+  obj.rowSource === "hook" &&
+  typeof (obj.message as { content?: unknown } | undefined)?.content === "string";
 
 /** heredoc 操作符：`<<` 或 `<<-`，结束标记可带引号。 / A heredoc operator: `<<` or `<<-`, its delimiter may be quoted. */
 const HEREDOC_OP = /<<(-)?\s*(["']?)([A-Za-z_][\w.]*)\2/g;
@@ -1365,12 +1380,12 @@ function sessionTotals(it: sandcastle.IterationResult): { input: number; cacheCr
       if (!line.startsWith("{")) continue;
       try {
         const obj = JSON.parse(line);
-        // Stop hook 拦截计数（#847）：非 assistant、非 tool_result 的原始行含标记算一次（一行最多一次）——reason 落盘
-        // 的具体形态没有证据，判据只用这三条；assistant 文本复述标记、模型读 hook 源码带进 tool_result 的都不算。
-        // Stop-hook block counting (#847): a raw line carrying the marker that is neither assistant nor tool_result counts
-        // once (at most once per line) — with no evidence of the persisted reason's shape the rule is just these three;
-        // the model restating the marker in assistant text, or the hook's source read into a tool_result, doesn't count.
-        if (obj.type !== "assistant" && line.includes(STOP_BLOCKED_MARK) && !isToolResultUser(obj)) stopBlocked += 1;
+        // Stop hook 拦截计数（#847）：只认白名单形态（isStopFeedback）且原始行含标记的行算一次（一行最多一次）；
+        // 标记还会原样出现在 api-request-blob、system 摘要、attachment 里，那些不是反馈条目、一律不计。
+        // Stop-hook block counting (#847): a line counting once (at most once per line) only in the whitelist shape
+        // (isStopFeedback) whose raw line carries the marker; the marker also appears verbatim in api-request-blob,
+        // the system summary and attachments — none of those are feedback entries, so none of them count.
+        if (isStopFeedback(obj) && line.includes(STOP_BLOCKED_MARK)) stopBlocked += 1;
         if (obj.type === "assistant" && obj.message?.usage) {
           byId.set(obj.message.id ?? `#${byId.size}`, obj.message.usage);
           // warmup（#778）：按原始行顺序找第一条动手（Edit / Write / MultiEdit，或判定为写文件的 Bash，#831）的 assistant

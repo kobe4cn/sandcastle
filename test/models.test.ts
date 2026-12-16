@@ -1627,7 +1627,7 @@ describe("N1f 用量记录", () => {
     expect("warmup" in rec([a("b1", [100, 10, 500, 5], bash("grep -n x src/a.ts")), a("b2", [50, 5, 200, 3], bash("sed -n '1,5p' src/a.ts"))])).toBe(false);
   });
 
-  it("recordUsage 数 Stop hook 拦截（#847）：非 assistant、非 tool_result 的原始行含 sandcastle:stop-blocked 各计一次、多会话相加；assistant 文本复述与 tool_result 里的标记（模型读 hook 源码）不算；没有拦截不写字段", () => {
+  it("recordUsage 数 Stop hook 拦截（#847）：只认白名单形态（type=user、isMeta=true、rowSource=\"hook\"、字符串 content）且原始行含 sandcastle:stop-blocked 才计一次；api-request-blob、attachment、queue-operation、system 摘要、首条 prompt 带标记一律不算；多会话相加；没有拦截不写字段", () => {
     const p = profile();
     const file = (lines: string[]) => {
       const f = join(mkdtempSync(join(tmpdir(), "sc-stop-")), "s.jsonl");
@@ -1636,24 +1636,45 @@ describe("N1f 用量记录", () => {
     };
     const a = (id: string, u: [number, number, number, number], content: unknown = "text") =>
       JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: u[0], cache_creation_input_tokens: u[1], cache_read_input_tokens: u[2], output_tokens: u[3] }, content } });
-    // Stop hook 的 reason 落进会话 JSONL 的具体形态仓库里没有证据，判据只按「非 assistant、非 tool_result、原始行含标记」，
-    // 这里的 user 文本行是假定的落盘形态。 / The exact shape a Stop-hook reason takes in the session JSONL has no evidence here,
-    // so the rule is only "non-assistant, non-tool_result, raw line carries the marker"; the user text lines below are an assumed shape.
-    const userText = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: text } });
-    const toolResult = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: text }] } });
     const MARK = "sandcastle:stop-blocked";
+    const REASON = `后台任务：现在就前台等结果再收尾（${MARK}）`;
+    // 反馈条目按真实会话核对过的形态（#849 验收打回后改白名单）：Claude Code 在拦下一次后写入 type=user、
+    // isMeta=true、rowSource="hook" 的行，message.content 是整段 reason 字符串。其余是同一次拦截里也会带标记的
+    // 真实干扰形态：请求 blob、system 的 stop_hook_summary（stopReason 原文）、attachment、queue-operation、
+    // 首条任务 prompt（字符串 content 但 rowSource="local"）、模型读 hook 源码的 tool_result、assistant 复述。
+    // The feedback entry follows the shape verified in a real session (whitelist after the #849 rejection): Claude Code
+    // writes one type=user line with isMeta=true and rowSource="hook" after blocking, message.content the whole reason
+    // as a string. The rest are real noise shapes carrying the same block's marker: the request blob, the system
+    // stop_hook_summary (stopReason verbatim), attachments, queue-operations, the first task prompt (string content but
+    // rowSource="local"), the tool_result of the model reading the hook's source, and assistant restatement.
+    const feedback = () => JSON.stringify({ type: "user", isMeta: true, rowSource: "hook", uuid: "fb1", message: { role: "user", content: `Stop hook feedback:\n${REASON}` } });
+    const blob = () => JSON.stringify({ type: "api-request-blob", hash: "h1", sessionId: "s1", message: { role: "user", content: [{ type: "text", text: REASON }] } });
+    const stopSummary = () => JSON.stringify({ type: "system", subtype: "stop_hook_summary", stopReason: REASON });
+    const attachment = () => JSON.stringify({ type: "attachment", attachment: { type: "session_context", content: MARK } });
+    const queueOp = () => JSON.stringify({ type: "queue-operation", operation: { prompt: `继续（${MARK}）` } });
+    const firstPrompt = () => JSON.stringify({ type: "user", rowSource: "local", message: { role: "user", content: `票文：数一下 ${MARK}` } });
+    const toolResult = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: text }] } });
     const rec = (lines: string[]) => m.recordUsage("#7", "implement", { stdout: "", iterations: [{ sessionFilePath: file(lines) }] }, "implement", p);
-    expect(rec([userText(`后台任务：现在就前台等结果（${MARK}）`)]).stopBlocked).toBe(1);
-    expect(rec([userText(`（${MARK}）`), userText(`again ${MARK}`)]).stopBlocked).toBe(2);
-    // 多会话相加：两个会话各拦一次。 / Summed across sessions: one block each.
-    expect(m.recordUsage("#7", "implement", { stdout: "", iterations: [{ sessionFilePath: file([userText(MARK)]) }, { sessionFilePath: file([userText(MARK)]) }] }, "implement", p).stopBlocked).toBe(2);
-    // 不限阶段：review 的会话同样计数。 / Not phase-restricted: a review session counts too.
-    expect(m.recordUsage("#7", "review", { stdout: "", iterations: [{ sessionFilePath: file([userText(MARK)]) }] }, "review", p).stopBlocked).toBe(1);
-    // assistant 文本里复述标记不算；tool_result 里带标记（模型读 hook 源码）不算
+    expect(rec([feedback()]).stopBlocked).toBe(1);
+    expect(rec([feedback(), feedback()]).stopBlocked).toBe(2);
+    // 同一次拦截的 reason 原样出现在请求 blob、system 摘要里也只算那一条反馈。 / The same block's reason reappearing verbatim in the request blob and system summary still counts just that one feedback entry.
+    expect(rec([feedback(), blob(), stopSummary()]).stopBlocked).toBe(1);
+    // 其余类型即使带标记也一律不计（宁可少算不多算）。 / Every other kind never counts even with the marker (prefer undercounting).
+    expect("stopBlocked" in rec([blob()])).toBe(false);
+    expect("stopBlocked" in rec([stopSummary()])).toBe(false);
+    expect("stopBlocked" in rec([attachment()])).toBe(false);
+    expect("stopBlocked" in rec([queueOp()])).toBe(false);
+    expect("stopBlocked" in rec([firstPrompt()])).toBe(false);
     expect("stopBlocked" in rec([a("x1", [1, 2, 3, 4], `收尾原因（${MARK}）`)])).toBe(false);
     expect("stopBlocked" in rec([toolResult(`read claude/hooks/sandcastle-context.mjs: ${MARK}`)])).toBe(false);
+    // 反馈条目缺 isMeta / rowSource、content 不是字符串都不认。 / A feedback entry missing isMeta / rowSource, or with non-string content, isn't recognized either.
+    expect("stopBlocked" in rec([JSON.stringify({ type: "user", rowSource: "hook", message: { role: "user", content: REASON } })])).toBe(false);
+    // 多会话相加：两个会话各拦一次。 / Summed across sessions: one block each.
+    expect(m.recordUsage("#7", "implement", { stdout: "", iterations: [{ sessionFilePath: file([feedback()]) }, { sessionFilePath: file([feedback()]) }] }, "implement", p).stopBlocked).toBe(2);
+    // 不限阶段：review 的会话同样计数。 / Not phase-restricted: a review session counts too.
+    expect(m.recordUsage("#7", "review", { stdout: "", iterations: [{ sessionFilePath: file([feedback()]) }] }, "review", p).stopBlocked).toBe(1);
     // 没有标记不写字段；没有会话文件、退回 usage 快照的分支也不计数
-    expect("stopBlocked" in rec([userText("正常收尾"), a("x1", [1, 2, 3, 4])])).toBe(false);
+    expect("stopBlocked" in rec([JSON.stringify({ type: "user", isMeta: true, rowSource: "hook", message: { role: "user", content: "正常收尾" } }), a("x1", [1, 2, 3, 4])])).toBe(false);
     expect("stopBlocked" in m.recordUsage("#7", "implement", { stdout: "", iterations: [{ usage: { inputTokens: 1, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 0 } }] }, "implement", p)).toBe(false);
   });
 

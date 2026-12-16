@@ -145,9 +145,11 @@ describe("summarizeUsage", () => {
     ]);
   });
 
-  it("stopBlocked 按阶段累加（#847）：同阶段各条相加、implement 首次 / 续接分开；老记录（无字段）按 0，0 不写字段（验收标准 2）", () => {
+  it("stopBlocked 按阶段累加（#847）：同阶段各条相加、implement 首次 / 续接分开；同一桶里老记录（无字段）按 0 与新记录累加不混进 NaN，0 不写字段（验收标准 2）", () => {
     const rs = [
       rec({ at: localIso(0), issue: "1", phase: "prep", input: 1000 }),
+      // implement 首次桶里老记录（无 stopBlocked 字段）与新记录混着：老记录按 0，不把 NaN 带进合计。 / The implement-first bucket mixes an older record (no stopBlocked field) with new ones: the older one counts as 0 and keeps NaN out of the sum.
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000 }),
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 2000, stopBlocked: 2 }),
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 4000, stopBlocked: 1 }),
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 8000, handoff: true, stopBlocked: 5 }),
@@ -156,7 +158,7 @@ describe("summarizeUsage", () => {
     expect(s.tickets[0]!.phases).toEqual([
       // prep 那条没有 stopBlocked 字段（老记录按 0），0 不写进阶段行。 / The prep record has no stopBlocked field (older records count as 0), and 0 stays out of the row.
       { phase: "prep", tokens: 1000 },
-      { phase: "implement", tokens: 6000, label: "implement 首次", stopBlocked: 3 },
+      { phase: "implement", tokens: 7000, label: "implement 首次", stopBlocked: 3 },
       { phase: "implement", tokens: 8000, label: "implement 续接", stopBlocked: 5 },
     ]);
   });
