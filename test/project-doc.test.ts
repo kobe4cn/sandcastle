@@ -500,6 +500,41 @@ describe("上下文预算（#826）：implement 用预算占位符，ticket-sizi
   });
 });
 
+describe("拆票预估口径（#837）：ticket-sizing 写明 e2e 计入行数、kind=verify 与 E2E 子条目", () => {
+  // 三份文件与逐字一致用例同口径读：源文件经 toolFile（占位符按默认标签填），副本与英文版直接读
+  // The three files read the same way as the verbatim-equality test: the source via toolFile (placeholders
+  // filled with default labels), the installed copy and the English version directly
+  const zh = toolFile("prompts/ticket-sizing.md");
+  const installed = readFileSync(new URL("../.claude/skills/prep-ticket/ticket-sizing.md", import.meta.url), "utf8");
+  const en = readFileSync(new URL("../docs/internal/ticket-sizing.md", import.meta.url), "utf8");
+
+  it("三份文件都写明 kind=verify 标记（lines 在前）和 **E2E** 条目", () => {
+    for (const [name, text] of [["中文源文件", zh], ["安装副本", installed], ["英文版", en]] as const) {
+      expect(text, name).toContain("lines=<N> kind=verify");
+      expect(text, name).toContain("**E2E**");
+    }
+    // 中文两份：Browser check 每一步、E2E 每个场景各一条缩进子条目
+    // The two Chinese files: one indented sub-item per Browser check step and per E2E scenario
+    for (const [name, text] of [["中文源文件", zh], ["安装副本", installed]] as const) {
+      expect(text, name).toContain("每个场景一条缩进");
+      expect(text, name).toContain("每一步写成一条缩进");
+    }
+    // 英文版意思对齐：同样的两条子条目规则
+    // The English version says the same: the same two sub-item rules
+    expect(en).toContain("each step as one indented");
+    expect(en).toContain("sub-item per scenario");
+  });
+
+  it("中文两份写明「含测试」包括 e2e 测试，走通票不能再写 lines=0", () => {
+    for (const [name, text] of [["中文源文件", zh], ["安装副本", installed]] as const) {
+      expect(text, name).toContain("e2e 测试也计入行数");
+      expect(text, name).toContain("走通票不能再写 `lines=0`");
+    }
+    expect(en).toContain("e2e tests count toward");
+    expect(en).toContain("`lines=0`");
+  });
+});
+
 describe("projectDocWatcher：运行中改了 PROJECT.md 只提醒一次（#52）", () => {
   it("内容不变返回 false", () => {
     const changed = projectDocWatcher(() => "原文");
