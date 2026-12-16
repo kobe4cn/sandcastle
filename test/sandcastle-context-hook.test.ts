@@ -408,6 +408,13 @@ describe('作为 hook 运行', () => {
     expect(retrieved.stdout).toBe('');
   });
 
+  it('Stop：transcript_path 指向目录（读文件出错）时放行：退出 0、stdout 与 stderr 都为空', () => {
+    const r = run({ hook_event_name: 'Stop', session_id: `run-stop-dir-${Date.now()}`, transcript_path: mkdtempSync(join(tmpdir(), 'ctx-hook-dir-')) }, env);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toBe('');
+  });
+
   // 不经 JSON.stringify，直接把原始字符串喂给 stdin（#803）
   const runRaw = (raw: string, extraEnv: Record<string, string>) =>
     spawnSync('node', [HOOK], { input: raw, encoding: 'utf8', env: { PATH: process.env.PATH, ...extraEnv } });

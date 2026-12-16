@@ -72,16 +72,22 @@ export function budgetFrom(env) {
  */
 function readTail(transcriptPath, tailBytes = 512 * 1024) {
   if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
-  const size = statSync(transcriptPath).size;
-  const len = Math.min(size, tailBytes);
-  const buf = Buffer.alloc(len);
-  const fd = openSync(transcriptPath, 'r');
+  // 读取整体包在 try 里：路径是目录（EISDIR）、没权限等任何异常都返回 undefined，调用方按「读不到」放行，不让 hook 打 stack 退 1。
+  // The whole read sits in a try: any error (a directory path with EISDIR, no permission…) returns undefined so callers treat it as unreadable and allow, instead of the hook printing a stack and exiting 1.
   try {
-    readSync(fd, buf, 0, len, size - len);
-  } finally {
-    closeSync(fd);
+    const size = statSync(transcriptPath).size;
+    const len = Math.min(size, tailBytes);
+    const buf = Buffer.alloc(len);
+    const fd = openSync(transcriptPath, 'r');
+    try {
+      readSync(fd, buf, 0, len, size - len);
+    } finally {
+      closeSync(fd);
+    }
+    return buf.toString('utf8');
+  } catch {
+    return undefined;
   }
-  return buf.toString('utf8');
 }
 
 /**
