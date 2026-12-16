@@ -1045,12 +1045,28 @@ async function closeQuietly(issueId: string, close: () => Promise<unknown>) {
  * 所以每次调度 fetch 后把本地 main 快进到 origin/main，并把「可否 prep / plan」交给 hostBaseVerdict（src/host-base.ts）
  * 判定：不在 base 分支（含 detached HEAD、rev-parse 失败）或快进失败时不可以，调度轮据此暂停 prep / plan。
  * 警告由 hostGatedPhases 打（每轮恰好一次），这里只取事实、不打警告。快进只在当前分支是 main 时做；
- * --ff-only 遇到本地领先或分叉、或会覆盖未提交改动时 git 自己拒绝。
+ * --ff-only 遇到分叉、或会覆盖未提交改动时 git 自己拒绝；本地领先（有未推送提交）时它退出 0，所以快进成功后
+ * 再比较 HEAD 与 BASE_REF 的提交，不相等或 rev-parse 失败都判不可以。
+ * Host base check (#832): prep and plan build no branch, and podman is a mounting sandbox that mounts the host's
+ * working tree (local HEAD) by default, not origin/main. With local main behind, prep's Explore reads stale code: the
+ * guide's file:line drifts and freshly merged blockers are invisible. So each pass, after the fetch, fast-forward local
+ * main to origin/main and leave "may prep / plan" to hostBaseVerdict (src/host-base.ts): not on the base branch
+ * (detached HEAD or a failed rev-parse included), a failed fast-forward, or HEAD not at BASE_REF afterwards means no,
+ * and the scheduling pass pauses prep / plan. hostGatedPhases prints the warning (exactly once per pass); this only
+ * gathers facts. The fast-forward runs only when the current branch is main; git refuses --ff-only on divergence or
+ * when it would overwrite uncommitted changes, but exits 0 when local is ahead (unpushed commits), hence comparing
+ * HEAD's commit with BASE_REF's afterwards — a mismatch or a failed rev-parse means no.
  */
 function syncHostBase(): HostGate {
   const branch = trySh("git", ["rev-parse", "--abbrev-ref", "HEAD"]).out;
   const ff = branch === BASE_BRANCH ? trySh("git", ["merge", "--ff-only", "--quiet", BASE_REF]) : undefined;
-  return hostBaseVerdict(branch, BASE_BRANCH, BASE_REF, ff);
+  let atBase: boolean | undefined;
+  if (ff?.ok) {
+    const head = trySh("git", ["rev-parse", "HEAD"]);
+    const ref = trySh("git", ["rev-parse", BASE_REF]);
+    atBase = head.ok && ref.ok ? head.out === ref.out : undefined;
+  }
+  return hostBaseVerdict(branch, BASE_BRANCH, BASE_REF, ff, atBase);
 }
 
 /**
