@@ -35,14 +35,14 @@
 // would keep running — so the client is closed last.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { createBindMountSandboxProvider, type BindMountSandboxHandle, type ExecResult, type SandboxProvider } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { t } from "../term.ts";
 import { describeTimeout } from "./deadline.ts";
-import { type MountsMode, planMounts } from "./mounts.ts";
+import { type MountsMode, type PlannedMount, planMounts } from "./mounts.ts";
 import { ensureEgress, type NetworkMode, proxyEnv } from "./network.ts";
 import { previewName } from "./preview.ts";
 
@@ -286,8 +286,8 @@ export function trackContainer(name: string): void {
 }
 
 /**
- * worktree 的 .git 文件指向的 gitdir 和它检出的分支（读不到就是 undefined，minimal 下只少叠这两条可写目录，提交会失败而不是放宽）。
- * The gitdir a worktree's .git file points to and the branch it has checked out (undefined when unreadable; under minimal that only drops those two writable layers, so commits fail rather than widen access).
+ * worktree 的 .git 文件指向的 gitdir 和它检出的分支（读不到就是 undefined；minimal 下 actualMounts 直接拒绝起沙箱，#812）。
+ * The gitdir a worktree's .git file points to and the branch it has checked out (undefined when unreadable; under minimal actualMounts then refuses to create the sandbox, #812).
  */
 export function worktreeGit(worktreePath: string): { gitWorktreeDir?: string; branch?: string } {
   try {
@@ -301,12 +301,62 @@ export function worktreeGit(worktreePath: string): { gitWorktreeDir?: string; br
 }
 
 /**
- * 实际挂进容器的挂载（S04a）：按模式走 planMounts；minimal 下叠上去的可写目录在宿主机上先建好（分支 ref 打包后 refs/heads/<前缀> 可能不存在）。
- * The mounts actually used (S04a): planMounts per the mode; under minimal the layered writable directories are created on the host first (after refs are packed, refs/heads/<prefix> may not exist).
+ * 实际挂进容器的挂载（S04a）：按模式走 planMounts；minimal 下叠上去的可写目录在宿主机上先建好（分支 ref 打包后 refs/heads/<前缀> 可能不存在），
+ * 且本票分支 ref 所在目录那一层必须真的在计划里、宿主机上真的建了出来（#812，fail fast）——worktree 读不到分支、计划缺该层、目录建不出来
+ * 任一发生就抛错、容器不起：不然可写层落空要到交付会话最后的 git commit 才暴露，浪费一整个会话；也不放宽成整个 .git 可写（ADR 0012）。
+ * The mounts actually used (S04a): planMounts per the mode; under minimal the layered writable directories are created on the host first (after refs are packed,
+ * refs/heads/<prefix> may not exist), and the layer for this ticket's branch ref directory must really be in the plan and really created on the host (#812, fail
+ * fast) — an unreadable worktree branch, a plan without the layer, or a directory that can't be created each throw before the container starts: otherwise the
+ * missing layer only surfaces at the delivery session's final git commit, wasting a whole session; .git is never widened to writable either (ADR 0012).
  */
-function actualMounts(co: { mounts: readonly { hostPath: string; sandboxPath: string; readonly?: boolean }[]; hostRepoPath: string; worktreePath: string }, mode: MountsMode) {
-  const planned = planMounts(co.mounts, { mode, hostRepoPath: co.hostRepoPath, worktreePath: co.worktreePath, ...(mode === "minimal" ? worktreeGit(co.worktreePath) : {}), exists: existsSync });
-  for (const m of planned) if (m.kind === "git-writable") mkdirSync(m.hostPath, { recursive: true });
+export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxPath: string; readonly?: boolean }[]; hostRepoPath: string; worktreePath: string }, mode: MountsMode): PlannedMount[] {
+  const git = mode === "minimal" ? worktreeGit(co.worktreePath) : {};
+  const planned = planMounts(co.mounts, { mode, hostRepoPath: co.hostRepoPath, worktreePath: co.worktreePath, ...git, exists: existsSync });
+  // 每条可写层先建目录（#416）；建不出来的记下 mkdir 错误，下面的 fail fast 拿它说明原因。
+  // Create each writable layer first (#416); mkdir errors are recorded so the fail fast below can name them.
+  const mkdirErrors = new Map<string, string>();
+  for (const m of planned) {
+    if (m.kind !== "git-writable") continue;
+    try {
+      mkdirSync(m.hostPath, { recursive: true });
+    } catch (e) {
+      mkdirErrors.set(m.hostPath, e instanceof Error ? e.message : String(e));
+    }
+  }
+  // 检查只作用于「minimal、不是 head 模式、计划里有 git-dir 挂载」的 co：head 模式（prep）不提交，planMounts 本来不叠可写层；
+  // 没有 git-dir 挂载的 co 没有 git-writable 层（网络 / close 那几组用例），不会误伤。
+  // The check only applies to a co that is "minimal, not head mode, with a git-dir mount in the plan": head mode (prep) doesn't commit and planMounts layers
+  // nothing anyway; a co without a git-dir mount has no git-writable layers (the network / close cases), so it can't misfire.
+  if (mode !== "minimal" || co.worktreePath === co.hostRepoPath || !planned.some((m) => m.kind === "git-dir")) return planned;
+  let why: string | undefined;
+  let refDir: string | undefined;
+  if (!git.gitWorktreeDir || !git.branch) {
+    why = t(`worktree 读不到检出的分支或它的 gitdir（${co.worktreePath} 的 .git 文件、gitdir 下的 HEAD）`, `the worktree's checked-out branch or its gitdir is unreadable (the .git file of ${co.worktreePath} and the HEAD under the gitdir)`);
+  } else {
+    // 与 writableGitPaths 同一算法：分支 ref 所在目录 = refs/heads/<前缀>，无斜杠分支就是 refs/heads 本身（照样放行）。
+    // Same algorithm as writableGitPaths: the branch ref's directory is refs/heads/<prefix>, or refs/heads itself for a slash-free branch (which passes too).
+    refDir = dirname(join(co.hostRepoPath, ".git", "refs", "heads", git.branch));
+    if (!planned.some((m) => m.kind === "git-writable" && m.hostPath === refDir)) {
+      why = t(`挂载计划里没有 ${refDir} 这一层`, `the mount plan has no layer for ${refDir}`);
+    } else {
+      const mkErr = mkdirErrors.get(refDir);
+      if (mkErr !== undefined || !existsSync(refDir)) {
+        const detail = mkErr !== undefined ? t(`mkdir：${mkErr}`, `mkdir: ${mkErr}`) : t("mkdir 没报错但目录仍不存在，可能被同名文件占用", "mkdir reported no error but the directory still doesn't exist, probably occupied by a same-named file");
+        why = t(`宿主机目录 ${refDir} 建不出来（${detail}）`, `host directory ${refDir} cannot be created (${detail})`);
+      }
+    }
+  }
+  if (why !== undefined) {
+    throw new Error(t(
+      `minimal 挂载缺本票分支 ref 所在目录的可写层（refs 可写层缺失，refs/heads/<前缀>）：${why}。检查 worktree 的 .git 文件和 gitdir/HEAD、宿主机上该路径是否被同名文件占用；minimal 不会放宽成整个 .git 可写。`,
+      `minimal mounts are missing the writable layer for this ticket's branch ref directory (refs writable layer missing, refs/heads/<prefix>): ${why}. Check the worktree's .git file and its gitdir/HEAD, and whether that path on the host is occupied by a same-named file; minimal never widens into a fully writable .git.`,
+    ));
+  }
+  // 分支 ref 层没问题但其余可写层（objects / logs / gitdir）建不出来也拒绝起沙箱：fail-closed，与改前 mkdirSync 直接抛一致，只把文案写清楚。
+  // With the branch ref layer fine but another writable layer (objects / logs / gitdir) uncreatable, refuse to start too: fail-closed, matching the old direct
+  // mkdirSync throw, only with a clearer message.
+  const failed = [...mkdirErrors.entries()].find(([p]) => p !== refDir);
+  if (failed) throw new Error(t(`minimal 可写层 ${failed[0]} 建不出来：${failed[1]}`, `minimal writable layer ${failed[0]} cannot be created: ${failed[1]}`));
   return planned;
 }
 
