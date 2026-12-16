@@ -1,6 +1,6 @@
 // .claude/hooks/sandcastle-context.mjs：Sandcastle 沙箱里的上下文预算守卫（主模型看不到图时读图交给 screenshot-checker、到预算要求收尾交接）
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -193,5 +193,68 @@ describe('作为 hook 运行', () => {
     expect(out.reason).toContain('大输出');
     expect(out.reason).not.toContain('收尾');
     expect(run(input, env).stdout).toBe('');
+  });
+
+  // 不经 JSON.stringify，直接把原始字符串喂给 stdin（#803）
+  const runRaw = (raw: string, extraEnv: Record<string, string>) =>
+    spawnSync('node', [HOOK], { input: raw, encoding: 'utf8', env: { PATH: process.env.PATH, ...extraEnv } });
+
+  it('stdin 非 JSON、空串、null、数组时退出码 0、stdout 为空', () => {
+    for (const raw of ['not json', '', 'null', '[1]']) {
+      const r = runRaw(raw, env);
+      expect(r.status, `stdin=${JSON.stringify(raw)}`).toBe(0);
+      expect(r.stdout).toBe('');
+    }
+  });
+
+  it('状态文件写入时裁掉超过 7 天的键、旧格式裸值键当过期，1 天前的键和刚写的键保留', () => {
+    const p = join(dir, 'prune-state.json');
+    const day = 24 * 3600 * 1000;
+    const tRecent = Date.now() - day;
+    writeFileSync(
+      p,
+      JSON.stringify({
+        'img:stale': { v: '/w/old.png', t: Date.now() - 8 * day },
+        'img:bare': '/w/bare.png', // 旧格式裸值：没有 { v, t } 包装 / old-format bare value without the { v, t } wrapper
+        'img:recent': { v: '/w/recent.png', t: tRecent },
+      }),
+    );
+    const r = run(
+      { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/w/new.png' }, agent_id: 'checker', agent_type: 'screenshot-checker' },
+      { ...env, SANDCASTLE_NO_IMAGES: '1', SANDCASTLE_CONTEXT_STATE: p },
+    );
+    expect(r.status).toBe(0);
+    const saved = JSON.parse(readFileSync(p, 'utf8'));
+    expect(saved['img:stale']).toBeUndefined();
+    expect(saved['img:bare']).toBeUndefined();
+    expect(saved['img:recent']).toEqual({ v: '/w/recent.png', t: tRecent }); // 没动的键沿用原时间戳 / untouched keys keep their original timestamp
+    expect(saved['img:checker']).toMatchObject({ v: '/w/new.png' }); // 本次调用刚写的键 / the key written by this very call
+    expect(saved['img:checker'].t).toBeGreaterThanOrEqual(Date.now() - 60_000);
+  });
+
+  it('值与 load 时不同的键把更新时间刷成 now，6 天前最后一次写、这次又写的键不被裁掉', () => {
+    const p = join(dir, 'refresh-state.json');
+    const day = 24 * 3600 * 1000;
+    writeFileSync(p, JSON.stringify({ r1: { v: 90_000, t: Date.now() - 6 * day } }));
+    const startedAt = Date.now();
+    const r = run(
+      { hook_event_name: 'PostToolUse', session_id: 'r1', transcript_path: transcript('refresh', [HARD + 1_000]), tool_response: 'ok' },
+      { ...env, SANDCASTLE_CONTEXT_STATE: p },
+    );
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ decision: 'block' }); // 预算提醒真的触发过、键被改写 / the budget reminder did fire and rewrote the key
+    const saved = JSON.parse(readFileSync(p, 'utf8'));
+    expect(saved.r1.v).not.toBe(90_000);
+    expect(saved.r1.t).toBeGreaterThanOrEqual(startedAt);
+  });
+
+  it('状态文件是 null、坏 JSON、数组时照常运行、退出 0', () => {
+    for (const [i, content] of ['null', 'not json', '[]'].entries()) {
+      const p = join(dir, `bad-state-${i}.json`);
+      writeFileSync(p, content);
+      const r = run({ hook_event_name: 'PreToolUse', tool_input: { file_path: '/w/a.ts' } }, { ...env, SANDCASTLE_CONTEXT_STATE: p });
+      expect(r.status, `content=${content}`).toBe(0);
+      expect(r.stdout).toBe('');
+    }
   });
 });
