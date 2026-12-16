@@ -1069,10 +1069,39 @@ export interface UsageRecord {
    * The context at the session's first act of editing (input + cache_creation + cache_read, peak's basis without output) — how much had been read before starting to change things; the act is a first Edit / Write / MultiEdit, or a Bash judged to write files (#831, unsure shapes err toward not counting); written in the implement phase only (#805: review / revise edit too, carrying it elsewhere logs the pre-edit reads under the wrong phase), also absent with no such call or no session file.
    */
   readonly warmup?: number;
+  /**
+   * Stop hook 拦截次数（#847）：会话 JSONL 里按 `isStopFeedback` 的白名单形态认出的 Stop hook 反馈条数（原始行带 `sandcastle:stop-blocked` 标记）；0 不写，老记录按 0，不限阶段（hook 只在 implement / verify 生效）。
+   * Stop-hook block count (#847): the number of Stop-hook feedback entries recognized by the `isStopFeedback` whitelist shape in the session JSONL (raw line carrying the `sandcastle:stop-blocked` marker); 0 is not written, older records count as 0, not phase-restricted (the hook only runs in implement / verify).
+   */
+  readonly stopBlocked?: number;
 }
 
 /** 算「动手」的工具名（warmup 找的就是第一次调用它们的时刻）。 / The tool names that count as "starting to edit" (warmup is the moment of their first call). */
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
+
+/** Stop hook 拦截 reason 末尾的固定标记（hook 只在 implement / verify 生效，#846）。 / The fixed marker at a Stop-hook block reason's end (the hook only runs in implement / verify, #846). */
+const STOP_BLOCKED_MARK = "sandcastle:stop-blocked";
+
+/**
+ * Stop hook 反馈条目的白名单判定（#847）：Claude Code 把 Stop hook 拦下的 reason 写成一条 `type=user` 的行——
+ * `message.content` 是整段 reason 字符串、行上带 `isMeta: true` 与 `rowSource: "hook"`（真实会话里被拦一次后核对过；
+ * 首条任务 prompt 同样是字符串 content，但 `rowSource` 是 "local"、没有 isMeta，靠这两个字段区分）。其余任何形态
+ * ——attachment、api-request-blob、queue-operation、system 的 stop_hook_summary、assistant 行——即使原始行带标记
+ * 也一律不算：reason 的文本会原样出现在请求 blob、system 摘要里，同一次拦截会在那里再出现一次，按黑名单排除会
+ * 重复计；宁可少算不多算（版本演进少了一个字段就计 0，不会多计）。
+ * The whitelist test for a Stop-hook feedback entry (#847): Claude Code writes a blocked Stop-hook reason as one
+ * `type=user` line — `message.content` is the whole reason as a string, with `isMeta: true` and `rowSource: "hook"`
+ * on the line (verified against a real session blocked once; the first task prompt is also string content but has
+ * `rowSource` "local" and no isMeta — those two fields tell them apart). Every other shape — attachment,
+ * api-request-blob, queue-operation, the system stop_hook_summary, assistant lines — never counts even when the raw
+ * line carries the marker: the reason text reappears verbatim in request blobs and the system summary, so a blacklist
+ * would count one block several times; prefer undercounting (a field dropped by a version change yields 0, never extra).
+ */
+const isStopFeedback = (obj: Record<string, unknown>): boolean =>
+  obj.type === "user" &&
+  obj.isMeta === true &&
+  obj.rowSource === "hook" &&
+  typeof (obj.message as { content?: unknown } | undefined)?.content === "string";
 
 /** heredoc 操作符：`<<` 或 `<<-`，结束标记可带引号。 / A heredoc operator: `<<` or `<<-`, its delimiter may be quoted. */
 const HEREDOC_OP = /<<(-)?\s*(["']?)([A-Za-z_][\w.]*)\2/g;
@@ -1341,15 +1370,22 @@ function hasEditToolUse(content: unknown): boolean {
  * 一次会话的 token 总数：把会话 JSONL 里每条 assistant 消息的 usage 加起来（同一条消息分多行写、usage 重复，按 id 去重取最后一行）。
  * IterationResult.usage 只是最后一条消息的快照，不能当总数用；没有会话文件时退回用它。
  */
-function sessionTotals(it: sandcastle.IterationResult): { input: number; cacheCreation: number; cacheRead: number; output: number; peak: number; warmup?: number } {
+function sessionTotals(it: sandcastle.IterationResult): { input: number; cacheCreation: number; cacheRead: number; output: number; peak: number; warmup?: number; stopBlocked?: number } {
   const zero = { input: 0, cacheCreation: 0, cacheRead: 0, output: 0, peak: 0 };
   if (it.sessionFilePath && existsSync(it.sessionFilePath)) {
     const byId = new Map<string, Record<string, number>>();
     let warmup: number | undefined;
+    let stopBlocked = 0;
     for (const line of readFileSync(it.sessionFilePath, "utf8").split("\n")) {
       if (!line.startsWith("{")) continue;
       try {
         const obj = JSON.parse(line);
+        // Stop hook 拦截计数（#847）：只认白名单形态（isStopFeedback）且原始行含标记的行算一次（一行最多一次）；
+        // 标记还会原样出现在 api-request-blob、system 摘要、attachment 里，那些不是反馈条目、一律不计。
+        // Stop-hook block counting (#847): a line counting once (at most once per line) only in the whitelist shape
+        // (isStopFeedback) whose raw line carries the marker; the marker also appears verbatim in api-request-blob,
+        // the system summary and attachments — none of those are feedback entries, so none of them count.
+        if (isStopFeedback(obj) && line.includes(STOP_BLOCKED_MARK)) stopBlocked += 1;
         if (obj.type === "assistant" && obj.message?.usage) {
           byId.set(obj.message.id ?? `#${byId.size}`, obj.message.usage);
           // warmup（#778）：按原始行顺序找第一条动手（Edit / Write / MultiEdit，或判定为写文件的 Bash，#831）的 assistant
@@ -1376,7 +1412,7 @@ function sessionTotals(it: sandcastle.IterationResult): { input: number; cacheCr
       sum.output += u.output_tokens ?? 0;
       sum.peak = Math.max(sum.peak, (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0));
     }
-    return { ...sum, ...(warmup !== undefined ? { warmup } : {}) };
+    return { ...sum, ...(warmup !== undefined ? { warmup } : {}), ...(stopBlocked > 0 ? { stopBlocked } : {}) };
   }
   const u = it.usage;
   return u
@@ -1480,6 +1516,8 @@ export function usageMeta(
  * modelUsage 是这次 run 各会话 stream-json result 行的 modelUsage（agentFor 的 onModelUsage 收到的），按模型累加进 models；没传就不写这个字段。
  * meta（#782 的 estimate 并进来，#778）：estimate 只在 phase 是 implement 时写进记录（连带 budgetWrap / soft），其他阶段传了也不写；
  * handoff 是本次会话的属性（拿到了有效交接），原样写入、撞限额的那条也带；warmup 从会话 JSONL 解析、只在 implement 阶段写（#805），不走 meta。
+ * stopBlocked（#847）同样从会话 JSONL 解析、不限阶段，>0 才写。
+ * stopBlocked (#847) is likewise parsed from the session JSONL, not phase-restricted, written only when > 0.
  * Record one run's usage: append to .sandcastle/logs/usage.jsonl and return it; build collects the result for the PR, prep's is read back with readUsage on landing. Write failures only warn.
  * modelUsage is this run's per-session stream-json result modelUsage (what agentFor's onModelUsage collected), accumulated per model into models; without it the field is omitted.
  * meta (#782's estimate folded in, #778): estimate reaches the record only when phase is implement (along with budgetWrap / soft), other phases
@@ -1499,6 +1537,9 @@ export function recordUsage(
   const { estimate, handoff } = meta ?? {};
   const iterations = run?.iterations ?? [];
   const perSession = iterations.map(sessionTotals);
+  // Stop hook 拦截次数（#847）：各会话的计数相加（别放进下面 reduce 的初值，否则没有拦截的 run 会写出 0）。
+  // Stop-hook block count (#847): summed across sessions (never in the reduce's seed below, or a run without blocks would write 0).
+  const stopBlocked = perSession.reduce((a, s) => a + (s.stopBlocked ?? 0), 0);
   const totals = perSession.reduce(
     (a, b) => ({
       input: a.input + b.input, cacheCreation: a.cacheCreation + b.cacheCreation, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output,
@@ -1523,7 +1564,7 @@ export function recordUsage(
       : {}),
     // warmup（#778，#805 收尾）只在 implement 阶段有值才写——review / revise 也会 Edit，带上会把动手前的上下文记错阶段；handoff 原样（true / false 都写），不传不写。
     // warmup (#778, #805's wrap-up) written only in the implement phase when present — review / revise edit too, and carrying it there would log the pre-edit context under the wrong phase; handoff as is (both true / false written), absent when not passed.
-    ...(phase === "implement" && warmup !== undefined ? { warmup } : {}), ...(handoff !== undefined ? { handoff } : {}), ...(models ? { models } : {}),
+    ...(phase === "implement" && warmup !== undefined ? { warmup } : {}), ...(stopBlocked > 0 ? { stopBlocked } : {}), ...(handoff !== undefined ? { handoff } : {}), ...(models ? { models } : {}),
   };
   try {
     mkdirSync(".sandcastle/logs", { recursive: true });

@@ -6,7 +6,10 @@
 // token 口径与花费上限一致（budget.recordTokens：有 models 取各模型合计、没有取主行四项之和，limited 的记录也
 // 计入），按运行机器的本地日期分组（同 daySpend）。只读命令（ADR 0009）：数据只从 `.sandcastle/logs/usage.jsonl`
 // 读，不连 forge、不写任何文件；项目配置的 spendLimit 尽力读（照 ops.s3ConfigOf 的写法动态 import profile.ts，
-// 读不到当没配上限，一次 forge 都不连）。
+// 读不到当没配上限，一次 forge 都不连）。各阶段行在该阶段累计的 Stop hook 拦截（`stopBlocked`，#847）> 0 时行尾
+// 标「Stop 拦截 N 次」，0 不出现——配合「implement 续接」行看 Stop hook 拦下的续接会话有没有减少。
+// Phase rows end with "stop blocked N" when the phase's summed `stopBlocked` (#847) is > 0; 0 never shows. Read it
+// next to the "implement resumed" row to see whether Stop-hook-blocked resumed sessions are shrinking.
 // The usage command (sub-ticket 2 of #373, #390): `sandpipe usage [<issue>]` lists token usage in the terminal — one
 // total row per ticket with a row per phase that has records below it (implement split into "first / resumed" rows,
 // each with its warmup median, #778 handoff), then one total row per day; with
@@ -50,6 +53,11 @@ export interface PhaseTotal {
   label?: string;
   /** 这行里各条记录 warmup 的中位数（#778 交接）：没有一条带 warmup 时不写，渲染成 `-`。 / The median warmup of this row's records (#778 handoff): absent when none carries one, rendered as `-`. */
   warmupMedian?: number;
+  /**
+   * 这行里各条记录的 Stop hook 拦截次数合计（#847）：0 时不写，渲染也不出现。
+   * The stop-hook blocks summed across this row's records (#847): left out when 0, never rendered either.
+   */
+  stopBlocked?: number;
 }
 
 /** 一张票的汇总（各阶段只列有记录的，按 PHASES 顺序）。 / One ticket's summary (only phases with records, in PHASES order). */
@@ -167,16 +175,18 @@ export function summarizeUsage(records: readonly UsageRecord[], caps: UsageCaps,
   // 桶键：其他阶段就是阶段名，implement 另设续接桶（handoff === true 的记录进去，其余都进首桶）。
   // Bucket key: the phase name for other phases, implement keeping a separate resumed bucket (handoff === true records; all the rest fall into the first bucket).
   const bucketKey = (r: UsageRecord): string => (r.phase === "implement" && r.handoff === true ? "implement:resumed" : r.phase);
-  const tickets = new Map<string, { total: number; phases: Map<string, { phase: Phase; tokens: number; warmups: number[] }> }>();
+  const tickets = new Map<string, { total: number; phases: Map<string, { phase: Phase; tokens: number; warmups: number[]; stopBlocked: number }> }>();
   const days = new Map<string, number>();
   for (const r of picked) {
     const n = recordTokens(r);
     const ticket = tickets.get(r.issue) ?? { total: 0, phases: new Map() };
     ticket.total += n;
     const key = bucketKey(r);
-    const bucket = ticket.phases.get(key) ?? { phase: r.phase, tokens: 0, warmups: [] };
+    const bucket = ticket.phases.get(key) ?? { phase: r.phase, tokens: 0, warmups: [], stopBlocked: 0 };
     bucket.tokens += n;
     if (r.warmup !== undefined) bucket.warmups.push(r.warmup);
+    // Stop hook 拦截次数按桶累加（#847），老记录没有字段按 0。 / Stop-hook blocks accumulate per bucket (#847), older records lacking the field count as 0.
+    bucket.stopBlocked += r.stopBlocked ?? 0;
     ticket.phases.set(key, bucket);
     tickets.set(r.issue, ticket);
     const day = localDay(r.at);
@@ -195,12 +205,12 @@ export function summarizeUsage(records: readonly UsageRecord[], caps: UsageCaps,
           // implement's first bucket carries a label and the warmup median; the resumed bucket (only when it has records) follows it, other phases keep their single row.
           if (p !== "implement") {
             const b = v.phases.get(p);
-            return b ? [{ phase: p, tokens: b.tokens }] : [];
+            return b ? [{ phase: p, tokens: b.tokens, ...(b.stopBlocked > 0 ? { stopBlocked: b.stopBlocked } : {}) }] : [];
           }
-          const split = (b: { tokens: number; warmups: number[] } | undefined, label: string) => {
+          const split = (b: { tokens: number; warmups: number[]; stopBlocked: number } | undefined, label: string) => {
             if (!b) return [];
             const med = median(b.warmups);
-            return [{ phase: p, tokens: b.tokens, label, ...(med !== undefined ? { warmupMedian: med } : {}) }];
+            return [{ phase: p, tokens: b.tokens, label, ...(med !== undefined ? { warmupMedian: med } : {}), ...(b.stopBlocked > 0 ? { stopBlocked: b.stopBlocked } : {}) }];
           };
           return [...split(v.phases.get(p), t("implement 首次", "implement first")), ...split(v.phases.get("implement:resumed"), t("implement 续接", "implement resumed"))];
         }),
@@ -220,11 +230,13 @@ const share = (tokens: number, cap: number | undefined): string => {
  * 渲染成终端表格：每张票一行合计（占单票上限的比例）、下面每个有记录的阶段一行，然后一节按天（每天一行合计，
  * 占每天上限的比例）。带票号时表里只有这张票，按天一节列它各天的合计。implement 拆出的「首次 / 续接」两行带
  * warmup 中位数（无数据写 ASCII `-`，别和占比里的 `—` 混用）；label 超过 padEnd 的 10 字符，显式加空格。
+ * 阶段的 Stop hook 拦截（#847）> 0 时行尾追加「Stop 拦截 N 次」，0 不出现、既有行不变。
  * Render the terminal table: one total row per ticket (its share of the ticket cap) with a row per phase that has
  * records below, then a by-day section (one total row per day, its share of the day cap). With an issue the table
  * holds only that ticket, the by-day section listing its per-day totals. implement's split "first / resumed" rows
  * carry the warmup median (ASCII `-` for no data — don't mix it up with the shares' `—`); the label outgrows
- * padEnd's 10 chars, so an explicit space is added.
+ * padEnd's 10 chars, so an explicit space is added. A phase's stop-hook blocks (#847) > 0 append "stop blocked N"
+ * to the row's end; 0 stays out and existing rows are unchanged.
  */
 export function renderUsage(summary: UsageSummary): string {
   const lines: string[] = [];
@@ -234,8 +246,10 @@ export function renderUsage(summary: UsageSummary): string {
   for (const tk of summary.tickets) {
     lines.push(`#${tk.issue}  ${t("合计", "total")} ${formatK(tk.total)}${share(tk.total, summary.caps.ticketTokens)}`);
     for (const p of tk.phases) {
-      if (p.label === undefined) lines.push(`  ${p.phase.padEnd(10)}${formatK(p.tokens)}`);
-      else lines.push(`  ${p.label} ${formatK(p.tokens)}  ${t("warmup 中位", "warmup median")} ${p.warmupMedian === undefined ? "-" : formatK(p.warmupMedian)}`);
+      // 阶段行尾的 Stop 拦截标注（#847）：>0 才追加，0 不出现、既有行不变。 / The stop-block note at a phase row's end (#847): appended only when > 0; 0 stays out and existing rows are unchanged.
+      const stopNote = (n: number | undefined): string => (n !== undefined && n > 0 ? `  ${t(`Stop 拦截 ${n} 次`, `stop blocked ${n}`)}` : "");
+      if (p.label === undefined) lines.push(`  ${p.phase.padEnd(10)}${formatK(p.tokens)}${stopNote(p.stopBlocked)}`);
+      else lines.push(`  ${p.label} ${formatK(p.tokens)}  ${t("warmup 中位", "warmup median")} ${p.warmupMedian === undefined ? "-" : formatK(p.warmupMedian)}${stopNote(p.stopBlocked)}`);
     }
   }
   lines.push("", t("按天", "By day"));
