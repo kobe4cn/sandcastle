@@ -1575,7 +1575,7 @@ describe("N1f 用量记录", () => {
     for (const l of lines) expect(Object.keys(l)).toEqual(expect.arrayContaining(["issue", "phase", "profile", "model", "peak"]));
   });
 
-  it("recordUsage 解析会话 JSONL 得出 warmup：按原始行顺序第一条 Edit / Write / MultiEdit 的 assistant 行取 input + 缓存写 + 缓存读（不含 output）；Read 不算、同 id 多行不去重；多 run 取第一个有 warmup 的会话", () => {
+  it("recordUsage 解析会话 JSONL 得出 warmup：按原始行顺序第一条动手的 assistant 行取 input + 缓存写 + 缓存读（不含 output）；Read 与只读 Bash 不算、同 id 多行不去重；多 run 取第一个有 warmup 的会话", () => {
     const p = profile();
     const file = (lines: string[]) => {
       const f = join(mkdtempSync(join(tmpdir(), "sc-warmup-")), "s.jsonl");
@@ -1586,6 +1586,7 @@ describe("N1f 用量记录", () => {
     const a = (id: string, u: [number, number, number, number], content: unknown = "text") =>
       JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: u[0], cache_creation_input_tokens: u[1], cache_read_input_tokens: u[2], output_tokens: u[3] }, content } });
     const tool = (name: string) => [{ type: "tool_use", id: "t1", name, input: {} }];
+    const bash = (cmd: string) => [{ type: "tool_use", id: "t1", name: "Bash", input: { command: cmd } }];
     const rec = (lines: string[]) => m.recordUsage("#7", "implement", { stdout: "", iterations: [{ sessionFilePath: file(lines) }] }, "implement", p);
     // Edit 之前有 Read：warmup 是 Edit 那行（200 + 30 + 700 = 930），不是 Read 那行
     expect(rec([a("r1", [100, 10, 500, 5], tool("Read")), a("e1", [200, 30, 700, 8], tool("Edit"))]).warmup).toBe(930);
@@ -1594,9 +1595,11 @@ describe("N1f 用量记录", () => {
     expect(rec([a("mm", [10, 20, 30, 40], tool("MultiEdit"))]).warmup).toBe(60);
     // 同一条消息分两行写：warmup 按原始行序取第一条（930），不像 token 合计那样按 id 去重取最后一行
     expect(rec([a("e1", [200, 30, 700, 8], tool("Edit")), a("e1", [300, 40, 800, 20], tool("Edit"))]).warmup).toBe(930);
-    // 没有 Edit 类调用（只有 Read、content 是字符串）：不写 warmup；没有会话文件（退回 usage 快照）也不写
+    // 没有 Edit 类调用（只有 Read、只读 Bash、content 是字符串）：不写 warmup；没有会话文件（退回 usage 快照）也不写
     expect("warmup" in rec([a("r1", [100, 10, 500, 5], tool("Read"))])).toBe(false);
     expect("warmup" in rec([a("s1", [7, 0, 0, 1], "just text")])).toBe(false);
+    // 只读 Bash（grep、cat）不算动手：会话里只有它们时不写 warmup
+    expect("warmup" in rec([a("g1", [100, 10, 500, 5], bash("grep -n x src/a.ts")), a("c1", [50, 5, 200, 3], bash("cat src/a.ts"))])).toBe(false);
     expect("warmup" in m.recordUsage("#7", "implement", { stdout: "", iterations: [{ usage: { inputTokens: 9, cacheCreationInputTokens: 9, cacheReadInputTokens: 9, outputTokens: 9 } }] }, "implement", p)).toBe(false);
     // 多 run：第一个会话没有 Edit、第二个有 → 取第一个有 warmup 的会话（reduce 初值不带 warmup，不会写出 0）
     const multi = m.recordUsage("#7", "implement", {
@@ -1605,6 +1608,23 @@ describe("N1f 用量记录", () => {
     }, "implement", p);
     expect(multi.warmup).toBe(930);
     expect(multi).toMatchObject({ sessions: 2, peak: 930 });
+  });
+
+  it("recordUsage 的 warmup 口径（#831）：先用 Bash 只读再 heredoc 写文件，warmup 取写文件那一行的上下文（#805 之外的第三种动手）", () => {
+    const p = profile();
+    const file = (lines: string[]) => {
+      const f = join(mkdtempSync(join(tmpdir(), "sc-warmup-")), "s.jsonl");
+      writeFileSync(f, lines.join("\n"));
+      return f;
+    };
+    const a = (id: string, u: [number, number, number, number], content: unknown = "text") =>
+      JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: u[0], cache_creation_input_tokens: u[1], cache_read_input_tokens: u[2], output_tokens: u[3] }, content } });
+    const bash = (cmd: string) => [{ type: "tool_use", id: "t1", name: "Bash", input: { command: cmd } }];
+    const rec = (lines: string[]) => m.recordUsage("#7", "implement", { stdout: "", iterations: [{ sessionFilePath: file(lines) }] }, "implement", p);
+    // grep 只读不算动手：warmup 是 heredoc 写文件那行（200 + 30 + 700 = 930），不是 grep 那行
+    expect(rec([a("b1", [100, 10, 500, 5], bash("grep -n x src/a.ts")), a("b2", [200, 30, 700, 8], bash("cat > f.ts <<'EOF'\nconst a = 1;\nEOF"))]).warmup).toBe(930);
+    // 只有只读 Bash（grep、sed -n）：照旧不写 warmup
+    expect("warmup" in rec([a("b1", [100, 10, 500, 5], bash("grep -n x src/a.ts")), a("b2", [50, 5, 200, 3], bash("sed -n '1,5p' src/a.ts"))])).toBe(false);
   });
 
   it("recordUsage 只在 implement 阶段写 warmup（#805）：review / revise 的会话里同样有 Edit 类调用也不写（review / revise 用过 Edit 也会带的问题，#778 收尾）", () => {
@@ -1860,5 +1880,42 @@ describe("N1f 用量记录", () => {
     expect(cols(zh[2]!)).toBe(cols(zh[0]!));
     const en = m.usageTable([{ ...rec, limited: true }], messages("en")).split("\n");
     expect(en[2]).toBe("| implement | p1 (claude-opus-4-5) | hit usage limit, switched to next profile | — | — | — | — | — |");
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("bashWrites（#831）", () => {
+  it("shell 层写文件算动手：输出重定向到文件（heredoc 前的 >、>> 追加）、sed / perl 的 -i 系列、tee 写文件、命令开头 mv / cp / rm / touch / mkdir / git apply / patch", () => {
+    expect(m.bashWrites("cat > f.ts <<'EOF'\nconst a = 1;\nEOF")).toBe(true);
+    expect(m.bashWrites("echo x >> f")).toBe(true);
+    expect(m.bashWrites("echo ok > out.log 2>&1")).toBe(true);
+    expect(m.bashWrites("sed -i 's/a/b/' f")).toBe(true);
+    expect(m.bashWrites("sed -i.bak 's/a/b/' f")).toBe(true);
+    expect(m.bashWrites("perl -pi -e 's/a/b/' f")).toBe(true);
+    expect(m.bashWrites("tee f")).toBe(true);
+    expect(m.bashWrites("tee -a f")).toBe(true);
+    expect(m.bashWrites("mv a b")).toBe(true);
+    expect(m.bashWrites("cp a b")).toBe(true);
+    expect(m.bashWrites("touch f; mkdir d")).toBe(true);
+    expect(m.bashWrites("git status && rm f")).toBe(true);
+    expect(m.bashWrites("git apply p.diff")).toBe(true);
+    expect(m.bashWrites("patch -p1 < p.diff")).toBe(true);
+  });
+
+  it("python / node 内联脚本写文件算动手：heredoc 正文与 -c / -e 参数里的 open 写模式、write_text / write_bytes、writeFile* / appendFileSync", () => {
+    expect(m.bashWrites("python3 - <<'EOF'\nopen(p, \"w\").write(s)\nEOF")).toBe(true);
+    expect(m.bashWrites("python -c 'pathlib.Path(p).write_text(s)'")).toBe(true);
+    expect(m.bashWrites("node -e \"require('fs').writeFileSync(p, s)\"")).toBe(true);
+    expect(m.bashWrites("node <<'JS'\nfs.appendFileSync(p, s);\nJS")).toBe(true);
+  });
+
+  it("只读不算动手：cat / grep / sed -n / ls / git 只读三件套、测试命令、目标只有 /dev/null 与 fd 复制的重定向、tee 无文件、rmdir 与 git rm 不是 rm、--check / --dry-run 只预览、python heredoc 只读", () => {
+    for (const cmd of [
+      "", "cat f", "grep -n \"a>b\" f", "sed -n '1,5p' f", "ls", "echo \\> f", "git diff", "git log", "git status",
+      "pnpm test 2>&1 | tail -20", "cmd >/dev/null 2>&1", "tee /dev/null", "echo hi | tee", "rmdir d",
+      "git rm f", "git apply --check p.diff", "patch --dry-run -p1 < p.diff",
+      "python3 - <<'EOF'\nprint(open(p).read())\nEOF",
+      "python3 - <<'EOF'\nprint(1 > 0)\nEOF",
+    ]) expect(m.bashWrites(cmd)).toBe(false);
   });
 });

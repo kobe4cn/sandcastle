@@ -3,6 +3,7 @@
 ## Unreleased
 
 - prep / plan 不依赖宿主机当前分支（#832）：宿主机不在 base 分支（含 detached HEAD、rev-parse 失败）或本地 `main` 快进不到 `origin/main`（分叉、未提交改动挡住快进）、或快进后 HEAD 不在 `origin/main` 上（本地领先、有未推送提交也暂停）时，本轮暂停 prep / plan——不开工新票、每轮恰好打一次 `⏸` 警告，人切回 `main` 后自动继续；新增 `src/host-base.ts`（`hostBaseVerdict` 纯函数判可否开工、`hostGatedPhases` 转成本轮跳过并打警告），`src/main.ts` 的 `syncHostBase` 改为返回判定、不再自己打警告（收尾处改为打印 `⚠` 加原因），调度轮把 prep 候选置空、plan 前交回主循环（`ScheduleResult` 加 `hostPaused`，暂停的轮不计空转、不动 everStarted），已在跑的票、恢复 merging、PR 验收、合并照常；未提交改动本身不算暂停条件，只有挡住快进才拦（closes #832）
+- warmup 把判定为写文件的 Bash 也算动手（#831）：`src/models.ts` 新增导出纯函数 `bashWrites(command)`，解析 Bash 的 tool_use 命令判会不会改动工作区文件——输出重定向到文件（`>` / `>>`；目标 `/dev/null` 与 `>&1` / `>&2` 这类 fd 复制不算）、`sed` / `perl` 的 `-i` 系列就地改写、`tee` 写文件、命令开头 `mv` / `cp` / `rm` / `touch` / `mkdir` / `git apply` / `patch`、python / node 内联脚本（heredoc 正文与 `-c` / `-e` 参数）里的写文件调用都算动手；判定前先剥掉 heredoc 正文与引号内容（`"a>b"`、`=>` 这类不会误判成重定向），判不准的一律不算（宁可漏判也不误判：`rmdir` / `git rm` 不是 `rm`，`--check` / `--dry-run` 只预览）。`hasEditToolUse` 对 `name === "Bash"` 且 `input.command` 是字符串的块调用它，`sessionTotals` 的 warmup 随之记在第一次写文件那一刻——之前只认 Edit / Write / MultiEdit，全靠 Bash 改文件的会话要么没有 warmup、要么记成后来第一次 Edit 的时刻而偏大；`sandpipe usage` 的 help 与 README 的 usage 行写明 warmup 口径（closes #831）
 
 ## 1.4.0
 
