@@ -146,6 +146,7 @@ Sandcastle 处理期间，PR 作者不要往这个分支推提交。本地和远
   - Bash 单次输出（stdout + stderr）按 4 字符 1 token 估超过 8k token 时，提醒一次「输出写进文件、再 `tail` / `grep` 局部看」（#792，#771 决定 1A/2）：阈值固定、不改写命令、不加配置项，每个会话只提醒一次（state 键 `big:<session_id>`）；和预算提醒同一次调用触发时两段 reason 合并成一条输出。子代理里的调用同样跳过。
   - 健壮性（#803）：stdin 不是合法 JSON（或解析出来不是对象）时安静退出 0、不输出；状态文件 `/tmp/sandcastle-context-hook.json` 每个键带最近更新时间，写盘时裁掉超过 7 天没更新的键（旧格式键当过期），状态文件不无限增长。
   - 档案 `env` 里标了 `SANDCASTLE_NO_IMAGES=1` 的（主模型看不到图片），主线程 Read 图片会被拦下，看截图交给 `.claude/agents/screenshot-checker.md` 子代理：`model: haiku`，glm 档案里映射到能看图的 glm-5.3-flash；一个子代理只许读一张图（hook 按 `agent_id` 记），回文字结论，主会话只多几百 token。glm-5.3 看不到图片，一张 1280×720 截图却照样计约 6–7 万 token：2026-11-08 以来 glm 超过 150k 的 49 个会话，全是 implement 读 `.browser-check/*.png` 撑上去的，最高 407k。
+  - e2e 和整套测试这类长输出命令同理交给 `test-runner` 子代理（#793，#771 决定 3，onboard 装进项目）：implement 提示词要求它把输出写进文件、只回「通过 / 失败用例名 + 每个失败的首条错误」，长输出不进主会话上下文；单个测试文件仍由 implement 直接跑（输出写文件再看）。
   - 子代理里触发的工具调用不做预算提醒（hook 输入带 `agent_id`），它的上下文单独算，结论回到主线程时计入主会话。
 
 ## 模型配置
