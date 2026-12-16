@@ -686,6 +686,7 @@ const tool = toolFile;
 export const CLAUDE_FILES: Record<string, string> = {
   [`.claude/hooks/${HOOK_FILE}`]: `claude/hooks/${HOOK_FILE}`,
   ".claude/agents/screenshot-checker.md": "claude/agents/screenshot-checker.md",
+  ".claude/agents/test-runner.md": "claude/agents/test-runner.md",
   ".claude/skills/prep-ticket/SKILL.md": "claude/skills/prep-ticket/SKILL.md",
   ".claude/skills/prep-ticket/ticket-sizing.md": "prompts/ticket-sizing.md",
   ".claude/skills/fill-project-docs/SKILL.md": "claude/skills/fill-project-docs/SKILL.md",
