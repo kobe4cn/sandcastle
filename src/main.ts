@@ -93,7 +93,7 @@ import type { SandboxExecOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import {
   agentFor, AllProfilesLimited, containerCredentialsCleared, credentialKeysToClear, credentialUniverse, credentialsFingerprint, formatK, ghRepoEnv, missingCredentials, phaseLimitedUntil, readAllUsage, readUsage, recordUsage, reloadModels, runWithProfile, sandcastleEnv, sessionPeak, usageMeta, usageTable,
-  type AgentRun, type ModelUsageEntry, type Phase, type UsageRecord,
+  type AgentRun, type ModelUsageEntry, type Phase, type Profile, type UsageRecord,
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
@@ -415,7 +415,7 @@ async function runAgent<T extends AgentRun>(
   issue: string,
   name: string,
   usage: UsageRecord[],
-  fn: (agent: sandcastle.AgentProvider) => Promise<T>,
+  fn: (agent: sandcastle.AgentProvider, profile: Profile) => Promise<T>,
   meta?: { estimate?: TicketEstimate; handoff?: boolean },
 ): Promise<T> {
   // 这次尝试收到的各会话 result 行 modelUsage（agentFor 的 onModelUsage 回调收集，含子代理的模型）；
@@ -456,7 +456,7 @@ async function runAgent<T extends AgentRun>(
       // injects them over stdin and env -u's the rest; undefined without it, leaving agentFor's command line and stdin byte-for-byte as before.
       // claudeEnv 和项目 env 只由 sandboxFor 放进容器级 env，这里不再重复传：@ai-hero/sandcastle 0.14 起两边有同名键就直接报错。
       // claudeEnv and the project env reach the container-level env through sandboxFor only; passing them here too makes @ai-hero/sandcastle 0.14+ throw on the overlapping keys.
-      return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]));
+      return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]), p);
     },
     (p, r, hit) => {
       usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage, meta));
@@ -2367,7 +2367,12 @@ function reportFlaky(source: string, pr: string, gateOutput: string): { tickets:
 // ---------------------------------------------------------------------------
 
 type Sandbox = Awaited<ReturnType<typeof sandcastle.createSandbox>>;
-type RunAgent = (phase: Phase, name: string, fn: (agent: sandcastle.AgentProvider) => Promise<sandcastle.SandboxRunResult>, meta?: { handoff?: boolean }) => Promise<sandcastle.SandboxRunResult>;
+type RunAgent = (phase: Phase, name: string, fn: (agent: sandcastle.AgentProvider, profile: Profile) => Promise<sandcastle.SandboxRunResult>, meta?: { handoff?: boolean }) => Promise<sandcastle.SandboxRunResult>;
+/**
+ * 预算数字渲染成 promptArgs 的 "150k" 口径（#826）：Math.round 到千位。不用 formatK——那边是 "150.0k"，给用量表用的。
+ * A budget figure renders as promptArgs' "150k" form (#826): Math.round to thousands. Not formatK — that one gives "150.0k" for the usage table.
+ */
+const budgetK = (n: number) => Math.round(n / 1000) + "k";
 /**
  * 评审的结果，门槛和 PR 正文要用。恢复时（#49）runs 为空，其余来自票上的标记评论。
  * The review's results, used by the gate and the PR body. On resume (#49) runs is empty and the rest comes from the marker comment on the ticket.
@@ -2777,22 +2782,30 @@ async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonl
  */
 async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent, note?: (phase: string) => void) {
   // 每次会话单独挑档案：撞了限额，下一次会话就换下一个档案接着做（交接靠 issue 上的进度评论）。
-  // 档案名经环境变量 SANDCASTLE_PROFILE 给 implementer，不走 promptArgs：运行中的旧进程也会读到新提示词，多出的占位符会让它报错。
+  // 上下文预算按这次会话的档案走 promptArgs（#826）；档案名照旧走环境变量 SANDCASTLE_PROFILE，不走 promptArgs。
   // Each session picks its own profile: after a limit, the next session continues with the next profile (handover via progress comments on the issue).
-  // The profile name reaches the implementer via the SANDCASTLE_PROFILE env var, not promptArgs: an old running process would also read the new prompts, and an extra placeholder makes it error.
+  // The context budget follows this session's profile through promptArgs (#826); the profile name still goes through the SANDCASTLE_PROFILE env var, not promptArgs.
   const implement: Sessions = { iterations: [], stdout: "" };
   for (let session = 1; session <= IMPLEMENT_MAX_ITERATIONS && implement.completionSignal === undefined; session++) {
     // 每次会话开工前注入交接（#807）：拿到有效交接写进工作区，用量据此记 handoff: true。
     // Inject the handoff before each session starts (#807): a valid one goes into the worktree and the usage record notes handoff: true.
     const handoff = await writeHandoff(sandbox, issue);
-    const r = await run("implement", `implement-${issue.id}-${session}`, (agent) => sandbox.run({
+    const r = await run("implement", `implement-${issue.id}-${session}`, (agent, p) => sandbox.run({
       name: `implement-${issue.id}-${session}`,
       maxIterations: 1,
       idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
       completionSignal: [COMPLETE, NEEDS_DECISION],
       agent,
       promptFile: PROMPTS.implement,
-      promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch },
+      promptArgs: {
+        TASK_ID: issue.id,
+        ISSUE_TITLE: issue.title,
+        BRANCH: issue.branch,
+        // 预算占位符（#826）：只有 implement 传，缺省档案渲染成 150k / 120k；提示词在启动时就渲染进临时目录，旧进程用自己那份。
+        // Budget placeholders (#826): implement is the only phase passing them; a default profile renders as 150k / 120k. Prompts render into the temp dir at startup, so an old process keeps its own copy.
+        BUDGET_TOTAL: budgetK(p.budget.total),
+        BUDGET_SOFT: budgetK(p.budget.soft),
+      },
     }), { handoff });
     implement.iterations.push(...r.iterations);
     implement.stdout += r.stdout;
