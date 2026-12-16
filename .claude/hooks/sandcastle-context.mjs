@@ -224,12 +224,13 @@ const STOP_BLOCK_MAX = 2;
 // 取回后台任务的工具：调用时 input 里带后台任务 id，就算把那个任务取回了。
 // Tools that retrieve a background task: a call whose input carries the task id counts as retrieving it.
 const RETRIEVE_TOOLS = new Set(['BashOutput', 'TaskOutput', 'KillShell']);
-// 后台任务 id：bash_1 这类 shell id / agent id，认 JSON 键（"bash_id":"bash_1"）与说明文字（Shell ID: bash_1）两种写法；只用 matchAll，不与 .test 共用（/g 的 lastIndex 会串）。
-// The background task id: a shell / agent id such as bash_1, in either JSON key ("bash_id":"bash_1") or prose (Shell ID: bash_1) form; matchAll only, never shared with .test (the /g lastIndex would leak).
-const TASK_ID_RE = /\b(?:bash|shell|agent|task)[\s_-]*id\b["'>\s:=]*([A-Za-z0-9][A-Za-z0-9_.-]*)/gi;
-// 输出文件路径：只认以 .log / .out / .txt / .jsonl 结尾的绝对路径——宁可少认（还有 task-notification 兜底），也不把结果文本里别的路径当输出文件，否则几乎任何后续 Bash 都算「已取回」，检查形同虚设。
-// The output file path: only absolute paths ending in .log / .out / .txt / .jsonl — prefer under-matching (the task-notification fallback covers it) to taking some other path in the result text as the output file, which would let almost any later Bash count as retrieved and hollow the check out.
-const OUT_FILE_RE = /(?:^|["'\s（(])(\/[^\s"'`（）()]{2,}\.(?:log|out|txt|jsonl?))(?=$|[\s"'）)])/;
+// 后台任务 id：bash_1 / b8x2k3 这类 shell id / agent id，认三种写法：JSON 键（"bash_id":"bash_1"）、带前缀的说明文字（Shell ID: bash_1）、Claude Code 现行启动结果里不带前缀的「with ID: b8x2k3」；只用 matchAll，不与 .test 共用（/g 的 lastIndex 会串）。取到的 id 末尾的句点等标点在 taskRefs 里去掉（「with ID: b8x2k3. Output…」）。
+// The background task id: a shell / agent id such as bash_1 / b8x2k3, in three forms: JSON key ("bash_id":"bash_1"), prefixed prose (Shell ID: bash_1), and the unprefixed "with ID: b8x2k3" of Claude Code's current start result; matchAll only, never shared with .test (the /g lastIndex would leak). Trailing periods and similar punctuation on a captured id are stripped in taskRefs ("with ID: b8x2k3. Output…").
+const TASK_ID_RE = /\b(?:(?:bash|shell|agent|task)[\s_-]*id\b["'>\s:=]*|with ID:\s*)([A-Za-z0-9][A-Za-z0-9_.-]*)/gi;
+// 输出文件路径：先认「Output is being written to: <绝对路径>」后面的路径（Claude Code 现行启动结果，后缀是 .output）；认不出再退回只认以 .log / .out / .output / .txt / .jsonl 结尾的绝对路径——宁可少认（还有 task-notification 兜底），也不把结果文本里别的路径当输出文件，否则几乎任何后续 Bash 都算「已取回」，检查形同虚设。
+// The output file path: first the path after "Output is being written to: <absolute path>" (Claude Code's current start result, with an .output suffix); failing that, only absolute paths ending in .log / .out / .output / .txt / .jsonl — prefer under-matching (the task-notification fallback covers it) to taking some other path in the result text as the output file, which would let almost any later Bash count as retrieved and hollow the check out.
+const OUT_WRITTEN_RE = /\bwritten to:\s*(\/[^\s"'`（）()]{2,})/i;
+const OUT_FILE_RE = /(?:^|["'\s（(])(\/[^\s"'`（）()]{2,}\.(?:log|out|output|txt|jsonl?))(?=$|[\s"'）)。.,;])/;
 // Stop 拦截的 reason：叫模型前台等结果再收尾；等的方式与 implement 提示词一致（单次等待不超过 4 分钟，别一条命令挂到任务结束——会话 10 分钟没输出会被编排脚本杀掉）。末尾的标记给后续子票在会话 JSONL 里数拦截次数用。
 // The Stop block reason: wait for the result in the foreground before wrapping up; the wait style matches the implement prompt (each wait at most 4 minutes, never one command hanging until the task ends — the orchestration kills a session silent for 10 minutes). The trailing marker lets later tickets count blocks in the session JSONL.
 const STOP_REASON =
@@ -261,8 +262,8 @@ function lastAssistantText(tail) {
  */
 function taskRefs(text) {
   return {
-    refs: [...text.matchAll(TASK_ID_RE)].map((m) => m[1]),
-    out: text.match(OUT_FILE_RE)?.[1] ?? null,
+    refs: [...text.matchAll(TASK_ID_RE)].map((m) => m[1].replace(/[.-]+$/, '')).filter(Boolean),
+    out: (text.match(OUT_WRITTEN_RE)?.[1] ?? text.match(OUT_FILE_RE)?.[1])?.replace(/[.,;。]+$/, '') ?? null,
   };
 }
 

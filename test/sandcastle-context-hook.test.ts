@@ -254,6 +254,16 @@ describe('checkStop：结束时还有没取回结果的后台任务就拦下（#
     expect(checkStop(stop(retrieved('BashOutput', { bash_id: 'bash_9' }, 'stop-other')), env, new Map())).toBeDefined();
   });
 
+  it('Claude Code 现行的启动结果（with ID: <id>、Output is being written to: <…>.output）：TaskOutput / Read / tail 取回放行，不取回照拦', () => {
+    const real = 'Command running in background with ID: b8x2k3. Output is being written to: /tmp/claude/-ws/tasks/b8x2k3.output';
+    const realTranscript = (file: string, extra: object[] = []) => transcript(file, [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', real), ...extra]);
+    const realRetrieved = (tool: string, input: object, file: string) => realTranscript(file, [bgUse(`toolu_${file}`, tool, input)]);
+    expect(checkStop(stop(realRetrieved('TaskOutput', { task_id: 'b8x2k3' }, 'stop-real-taskoutput')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(realRetrieved('Read', { file_path: '/tmp/claude/-ws/tasks/b8x2k3.output' }, 'stop-real-read')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(realRetrieved('Bash', { command: 'tail -50 /tmp/claude/-ws/tasks/b8x2k3.output' }, 'stop-real-tail')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(realTranscript('stop-real-block')), env, new Map())).toBeDefined();
+  });
+
   it('启动结果认不出 id 时，任何一条 task-notification 都算取回 → 放行', () => {
     const p = transcript('stop-noid', [10_000], [
       bgUse('toolu_bg'),
