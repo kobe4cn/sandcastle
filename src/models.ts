@@ -1026,8 +1026,8 @@ export interface UsageRecord {
    */
   readonly models?: readonly ModelTokens[];
   /**
-   * 这次会话拿到了有效交接（#778 交接系列：后续注入子票写 true）；本票只接通路，默认不写该字段。
-   * Whether this session received an effective handoff (#778's handoff series: a later injection sub-ticket writes true); this ticket only wires the path, so the field stays absent by default.
+   * 这次会话拿到了有效交接（#778 交接系列）：implement 会话开工前拿到有效交接时为 true（#807，writeHandoff 注入），默认不写该字段。
+   * Whether this session received an effective handoff (#778's handoff series): true when an effective handoff was picked up before the implement session started (#807, injected by writeHandoff); the field stays absent by default.
    */
   readonly handoff?: boolean;
   /**
