@@ -1,4 +1,4 @@
-一次 implement 会话要在 ~150k 上下文内做完；光写代码就要约 100k，所以票必须小，并且要告诉 implementer 在哪里动手。
+一次 implement 会话的上下文预算见 models.json 档案的 `budget`（默认软线约为预算的 4/5）；光写代码就要占掉大半，所以票必须小，并且要告诉 implementer 在哪里动手。
 
 ## 大小上限
 
