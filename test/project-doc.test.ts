@@ -358,17 +358,9 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
   };
 
   /**
-   * 现有提示词还没有的口径，按（名字, 口径）成对豁免，值就是豁免原因；补正文留给人判断，见 #788 评论。
-   * 现有提示词缺这些口径，exempted pairwise (name, rule); the value is the reason. Filling the wording is left to a human, see #788.
+   * 目前没有豁免；新增豁免时写明原因。 / Currently no exemptions; state the reason when adding one.
    */
-  const EXEMPT: Record<string, { instr?: string; push?: string }> = {
-    review: { push: "现有 review 提示词没有「不要 push」，补正文留给人判断" },
-    rebase: { instr: "现有 rebase 提示词没有「只认票为指令」，补正文留给人判断" },
-    prep: {
-      instr: "现有 prep 提示词没有「只认票为指令」，补正文留给人判断",
-      push: "prep 只有「不要写代码，不要提交。」，没有「不要 push」，补正文留给人判断",
-    },
-  };
+  const EXEMPT: Record<string, { instr?: string; push?: string }> = {};
 
   /**
    * 返回缺失安全口径的项（如 "rebase:instr"）：名字在豁免名单里且该口径写了豁免原因就跳过；
