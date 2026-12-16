@@ -34,7 +34,7 @@
 // escalates to podman kill, stopping the container. Killing only the host-side podman exec client isn't enough — the processes in the container
 // would keep running — so the client is closed last.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -302,23 +302,26 @@ export function worktreeGit(worktreePath: string): { gitWorktreeDir?: string; br
 
 /**
  * 实际挂进容器的挂载（S04a）：按模式走 planMounts；minimal 下叠上去的可写目录在宿主机上先建好（分支 ref 打包后 refs/heads/<前缀> 可能不存在），
- * 且本票分支 ref 所在目录那一层必须真的在计划里、宿主机上真的建了出来（#812，fail fast）——worktree 读不到分支、计划缺该层、目录建不出来
+ * 且本票分支 ref 所在目录那一层必须真的在计划里、宿主机上真的是个目录（#812，fail fast）——worktree 读不到分支、计划缺该层、路径不是目录
  * 任一发生就抛错、容器不起：不然可写层落空要到交付会话最后的 git commit 才暴露，浪费一整个会话；也不放宽成整个 .git 可写（ADR 0012）。
+ * deps 只给测试注入：真实 mkdirSync 碰到同名文件会报 EEXIST，「mkdir 没报错但路径不是目录」只有注入不报错的 mkdir 才走得到，plan 同理。
  * The mounts actually used (S04a): planMounts per the mode; under minimal the layered writable directories are created on the host first (after refs are packed,
- * refs/heads/<prefix> may not exist), and the layer for this ticket's branch ref directory must really be in the plan and really created on the host (#812, fail
- * fast) — an unreadable worktree branch, a plan without the layer, or a directory that can't be created each throw before the container starts: otherwise the
- * missing layer only surfaces at the delivery session's final git commit, wasting a whole session; .git is never widened to writable either (ADR 0012).
+ * refs/heads/<prefix> may not exist), and the layer for this ticket's branch ref directory must really be in the plan and really be a directory on the host
+ * (#812, fail fast) — an unreadable worktree branch, a plan without the layer, or a path that isn't a directory each throw before the container starts:
+ * otherwise the missing layer only surfaces at the delivery session's final git commit, wasting a whole session; .git is never widened to writable either (ADR 0012).
+ * deps exists only for test injection: a real mkdirSync reports EEXIST on a same-named file, so "no mkdir error but the path isn't a directory" is only
+ * reachable with an injected silent mkdir; the same goes for plan.
  */
-export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxPath: string; readonly?: boolean }[]; hostRepoPath: string; worktreePath: string }, mode: MountsMode): PlannedMount[] {
+export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxPath: string; readonly?: boolean }[]; hostRepoPath: string; worktreePath: string }, mode: MountsMode, deps: { mkdir?: typeof mkdirSync; plan?: typeof planMounts } = {}): PlannedMount[] {
   const git = mode === "minimal" ? worktreeGit(co.worktreePath) : {};
-  const planned = planMounts(co.mounts, { mode, hostRepoPath: co.hostRepoPath, worktreePath: co.worktreePath, ...git, exists: existsSync });
+  const planned = (deps.plan ?? planMounts)(co.mounts, { mode, hostRepoPath: co.hostRepoPath, worktreePath: co.worktreePath, ...git, exists: existsSync });
   // 每条可写层先建目录（#416）；建不出来的记下 mkdir 错误，下面的 fail fast 拿它说明原因。
   // Create each writable layer first (#416); mkdir errors are recorded so the fail fast below can name them.
   const mkdirErrors = new Map<string, string>();
   for (const m of planned) {
     if (m.kind !== "git-writable") continue;
     try {
-      mkdirSync(m.hostPath, { recursive: true });
+      (deps.mkdir ?? mkdirSync)(m.hostPath, { recursive: true });
     } catch (e) {
       mkdirErrors.set(m.hostPath, e instanceof Error ? e.message : String(e));
     }
@@ -340,8 +343,10 @@ export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxP
       why = t(`挂载计划里没有 ${refDir} 这一层`, `the mount plan has no layer for ${refDir}`);
     } else {
       const mkErr = mkdirErrors.get(refDir);
-      if (mkErr !== undefined || !existsSync(refDir)) {
-        const detail = mkErr !== undefined ? t(`mkdir：${mkErr}`, `mkdir: ${mkErr}`) : t("mkdir 没报错但目录仍不存在，可能被同名文件占用", "mkdir reported no error but the directory still doesn't exist, probably occupied by a same-named file");
+      // existsSync 对文件也返回 true、判断不出同名文件占位（且死代码：真占位时 mkdirSync 先报 EEXIST），改成 statSync 看是不是目录（#823）。
+      // existsSync is true for files too and can't tell a same-named file apart (and was dead code anyway: a real occupation makes mkdirSync report EEXIST first), so stat for a directory instead (#823).
+      if (mkErr !== undefined || !statSync(refDir, { throwIfNoEntry: false })?.isDirectory()) {
+        const detail = mkErr !== undefined ? t(`mkdir：${mkErr}`, `mkdir: ${mkErr}`) : t(`mkdir 没报错，但 ${refDir} 不是目录（不存在，或被同名文件占用）`, `mkdir reported no error but ${refDir} is not a directory (missing, or occupied by a same-named file)`);
         why = t(`宿主机目录 ${refDir} 建不出来（${detail}）`, `host directory ${refDir} cannot be created (${detail})`);
       }
     }

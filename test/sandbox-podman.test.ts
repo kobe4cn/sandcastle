@@ -2,6 +2,8 @@
 // S07b（#315）补一条 limitedPodman 的网络选择：mock node:child_process 的 execFile 记下参数，不真跑 podman。
 // #416 补 packed-refs-only 分支的 minimal 挂载用例：分支只在 packed-refs 里时 refs/heads/<分支>/ 不存在，create 要先建目录再挂，否则可写层落空、会话没法提交。
 // #812 再补 minimal 的 fail fast 用例：分支 ref 目录那层可写挂载缺失（分支读不到、计划缺层、目录建不出来）时 create 直接拒绝、容器不起。
+// #823 补 actualMounts 的三条分支：ref 路径不是目录（注入不报错的 mkdir 才走得到）、计划缺分支 ref 层（注入 plan 过滤）、其余可写层建不出来。
+// #823 adds three actualMounts branches: the ref path isn't a directory (only reachable with an injected silent mkdir), the plan lacks the branch ref layer (injected plan filter), and another writable layer can't be created.
 // Pure functions of the in-repo Podman provider (S02, #205; S03, #206): podman run args, cgroup counter parsing, limit-hit descriptions, command wrapping and timeout reaping. Real-container evidence is in the PR's inspect and stress-test records.
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
 // #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
@@ -12,7 +14,8 @@ import { join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { describe, expect, it, vi } from "vitest";
-import { ALIVE_SCRIPT, describeLimitHit, describePidsAtLimit, EXIT_GRACE_MS, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
+import { actualMounts, ALIVE_SCRIPT, describeLimitHit, describePidsAtLimit, EXIT_GRACE_MS, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
+import { planMounts } from "../src/sandbox/mounts.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { sandboxGoneLine } from "../src/lifecycle.ts";
 
@@ -292,6 +295,50 @@ describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）",
     } finally {
       rmSync(root, { recursive: true, force: true });
       setTermLanguage("zh", {});
+    }
+  });
+
+  it("minimal：ref 路径不是目录（mkdir 没报错）时 actualMounts 拒绝，文案写明不是目录（#823）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      writeFileSync(heads, "occupied");
+      // 真实 mkdirSync 碰到同名文件报 EEXIST、走不到「没报错但不是目录」这支，注入不报错的 mkdir 才能到（#823 给 actualMounts 加 deps 的原因）。
+      // A real mkdirSync hits EEXIST on a same-named file and never reaches the "no error but not a directory" branch; an injected silent mkdir gets there (why #823 gives actualMounts deps).
+      expect(() => actualMounts(minimalCo(root, wt), "minimal", { mkdir: () => undefined })).toThrow("不是目录");
+      expect(() => actualMounts(minimalCo(root, wt), "minimal", { mkdir: () => undefined })).toThrow(heads);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：挂载计划里缺分支 ref 目录那层时 actualMounts 拒绝（#823）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      // planMounts 和 writableGitPaths 同一算法、正常流程计划里不会缺层，只能注入 plan 过滤掉该层触发（#823）。
+      // planMounts and writableGitPaths share one algorithm, so the plan never misses the layer in a normal flow; only an injected plan that filters it out triggers this (#823).
+      expect(() => actualMounts(minimalCo(root, wt), "minimal", { plan: (...a) => planMounts(...a).filter((m) => m.hostPath !== heads) })).toThrow("挂载计划里没有");
+      expect(() => actualMounts(minimalCo(root, wt), "minimal", { plan: (...a) => planMounts(...a).filter((m) => m.hostPath !== heads) })).toThrow(heads);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：分支 ref 层没问题但其余可写层（logs）建不出来时 create 拒绝、不起容器（#823）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const logs = join(root, ".git", "logs");
+      rmSync(logs, { recursive: true, force: true });
+      writeFileSync(logs, "occupied");
+      podmanCalls.length = 0;
+      await expect(create({ mountsMode: "minimal" }, minimalCo(root, wt))).rejects.toThrow("建不出来");
+      expect(podmanCalls.some((c) => c[0] === "run")).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
