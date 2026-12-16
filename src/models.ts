@@ -1272,9 +1272,10 @@ function startsWriting(segment: string): boolean {
     return words.slice(1).some((w) => /^-[A-Za-z]*i/.test(w) || w.startsWith("--in-place"));
   }
   if (w0 === "perl") {
-    // 逐字符扫选项簇：簇里出现 i 才算就地改写；M、I、e、E 后面跟的是参数或代码，出现即停（perl -Mstrict、-Ilib 不算 -i）。 / Char-scan each option cluster: only an i inside one means in-place; M, I, e, E take an argument or code after them and stop the scan (perl -Mstrict, -Ilib are no -i).
+    // 只逐字符扫单个 - 开头的选项簇（脚本名、文件名不扫）：簇里出现 i 才算就地改写；M、I、e、E 后面跟的是参数或代码，出现即停（perl -Mstrict、-Ilib 不算 -i）。 / Char-scan only clusters starting with a single - (script and file names are skipped): only an i inside one means in-place; M, I, e, E take an argument or code after them and stop the scan (perl -Mstrict, -Ilib are no -i).
     return words.slice(1).some((w) => {
       if (w.startsWith("--")) return w.startsWith("--in-place");
+      if (!w.startsWith("-")) return false;
       for (let k = 1; k < w.length; k++) {
         const c = w[k];
         if (c === "i") return true;

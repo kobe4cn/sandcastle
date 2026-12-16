@@ -1929,6 +1929,8 @@ describe("bashWrites（#831）", () => {
       "echo $((1 > 0))", "echo $(( (1 > 0) && (2 < 3) ))",
       // #839：未加引号的注释不参与判定。 / #839: unquoted comments take no part in the judgement.
       "sed -n 1p f # -i", "echo hi # > f",
+      // #839：perl 只扫 - 开头的选项簇，脚本名、代码、文件名里的 i 不算。 / #839: perl scans only clusters starting with -, an i in script names, code or file names doesn't count.
+      "perl script.pl", "perl -ne 'print if /x/' main.ts", "perl -lne 1 file.txt",
     ]) expect(m.bashWrites(cmd)).toBe(false);
   });
 
@@ -1939,6 +1941,7 @@ describe("bashWrites（#831）", () => {
     expect(m.bashWrites("cmd | tee out.log")).toBe(true);
     expect(m.bashWrites("perl -pi -e 's/a/b/' f")).toBe(true);
     expect(m.bashWrites("perl -i.bak 's/a/b/' f")).toBe(true);
+    expect(m.bashWrites("perl -pie 1 f")).toBe(true);
     expect(m.bashWrites("sed -i 's/a/b/' f")).toBe(true);
   });
 });
