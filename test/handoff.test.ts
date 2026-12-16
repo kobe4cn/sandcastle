@@ -5,8 +5,9 @@
 // clampHandoff 按码点截断（不劈开 emoji）、不超过 max 原样返回、不追加后缀。
 // #807 注入（3d）：pickHandoff 只留宿主机身份 / 可信作者的评论、取最新有效交接并核对 head（不符或空串 stale）；
 // handoffFile 拼写进 .sandcastle-handoff.md 的内容（包裹说明 + 截断后的交接 + 改动概况小节，stat 取不到写「取不到」）。
+// handoffWriteCommand 拼写文件的一条命令：先追加 info/exclude、再 printf 写文件，&& 相连（exclude 失败就不写，fail-closed）。
 import { describe, expect, it } from "vitest";
-import { clampHandoff, handoffFile, latestHandoff, parseHandoff, pickHandoff, HANDOFF_FILE } from "../src/handoff.ts";
+import { clampHandoff, handoffFile, handoffWriteCommand, latestHandoff, parseHandoff, pickHandoff, HANDOFF_FILE } from "../src/handoff.ts";
 import type { ForgeComment } from "../src/forge.ts";
 import type { Author } from "../src/trust.ts";
 
@@ -218,5 +219,21 @@ describe("handoffFile", () => {
 
   it("HANDOFF_FILE 是沙箱工作区根下的固定文件名", () => {
     expect(HANDOFF_FILE).toBe(".sandcastle-handoff.md");
+  });
+});
+
+describe("handoffWriteCommand", () => {
+  it("先追加 info/exclude、后写文件，两段用 && 串起来（exclude 失败就不写文件，fail-closed）", () => {
+    const cmd = handoffWriteCommand("正文 it's");
+    const exclude = cmd.indexOf("git rev-parse --git-path info/exclude");
+    const grep = cmd.indexOf(`grep -qxF ${HANDOFF_FILE}`);
+    const printf = cmd.indexOf("printf '%s'");
+    expect(exclude).toBeGreaterThanOrEqual(0);
+    expect(grep).toBeGreaterThan(exclude);
+    expect(printf).toBeGreaterThan(grep);
+    expect(cmd.slice(grep, printf)).toMatch(/\)\s*&&\s*$/);
+    expect(cmd.endsWith(`> ${HANDOFF_FILE}`)).toBe(true);
+    // 内容经 shellQuote 进命令行，单引号不会提前结束字符串。
+    expect(cmd).toContain(`'正文 it'\\''s'`);
   });
 });

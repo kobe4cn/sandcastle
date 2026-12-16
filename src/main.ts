@@ -144,7 +144,7 @@ import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
 import { acceptGateEnv, acceptSandboxEnv, duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, gateTokenDroppedLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
-import { handoffFile, pickHandoff, HANDOFF_FILE } from "./handoff.ts";
+import { handoffFile, handoffWriteCommand, pickHandoff, HANDOFF_FILE } from "./handoff.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from "./project-doc.ts";
 import {
@@ -2729,11 +2729,17 @@ async function writeHandoff(sandbox: Sandbox, issue: Issue): Promise<boolean> {
   }
   const stat = await sandbox.exec(`git diff --stat ${targetRef(issue)}...HEAD`).then((d) => (d.exitCode === 0 ? d.stdout : ""), () => "");
   const file = handoffFile(picked.text ?? "", stat);
-  // 写文件不用 exec 的 stdin：自定义 provider 不保证支持（sandbox/capabilities.ts 头注释），值经 shellQuote 进命令行。
-  // Write the file without exec's stdin: custom providers don't guarantee it (sandbox/capabilities.ts header); the
-  // value reaches the command line through shellQuote.
-  await sandbox.exec(`printf '%s' ${shellQuote(file)} > ${HANDOFF_FILE}`).catch(() => {});
-  await sandbox.exec(`p=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$p")" && (grep -qxF ${HANDOFF_FILE} "$p" || echo ${HANDOFF_FILE} >> "$p")`).catch(() => {});
+  // 先 exclude 后写文件、&& 串成一条（handoffWriteCommand）。exec 遇非零退出码不 reject，要查 exitCode；
+  // 失败（含 reject）就 rm -f 并按首次会话照旧，返回 false，用量不记 handoff: true（fail-closed）。
+  // Exclude first, then the file, chained with && into one command (handoffWriteCommand). exec doesn't reject on a
+  // non-zero exit code, so check exitCode; on failure (rejection included) rm -f and start fresh, returning false so
+  // usage doesn't record handoff: true (fail-closed).
+  const wrote = await sandbox.exec(handoffWriteCommand(file)).then((r) => r.exitCode === 0, () => false);
+  if (!wrote) {
+    await sandbox.exec(`rm -f ${HANDOFF_FILE}`).catch(() => {});
+    console.log(t(`  ⚠ #${issue.id} 交接写入失败，按首次会话照旧`, `  ⚠ #${issue.id} failed to write the handoff; starting fresh`));
+    return false;
+  }
   console.log(t(`  ✓ #${issue.id} 用上次交接续做，已写入 ${HANDOFF_FILE}（head ${head.slice(0, 7)}）`, `  ✓ #${issue.id} continuing from the previous handoff, written to ${HANDOFF_FILE} (head ${head.slice(0, 7)})`));
   return true;
 }

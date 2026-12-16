@@ -28,6 +28,7 @@
 // (kept out of the repo).
 
 import type { ForgeComment } from "./forge.ts";
+import { shellQuote } from "./shell.ts";
 import type { Author } from "./trust.ts";
 
 // 照 claim.ts 的 CLAIM_RE 写法（不加 ^ 锚、允许标记两侧留白）；g 标志配合 matchAll 收集全部标记
@@ -177,4 +178,23 @@ export function pickHandoff(
  */
 export function handoffFile(text: string, diffStat: string): string {
   return [HANDOFF_NOTE, "", clampHandoff(text), "", "### 改动概况", diffStat || HANDOFF_STAT_MISSING].join("\n") + "\n";
+}
+
+/**
+ * 拼在沙箱里写 `.sandcastle-handoff.md` 的一条命令（#807 review）：先幂等追加 `info/exclude`（`git rev-parse
+ * --git-path`，bind-mount 时是宿主机主仓库共享文件，`grep -qxF ||`），再 `printf` 写文件，用 `&&` 串起来——
+ * exclude 是防止它被 implementer 的 `git add -A` 提交的唯一手段，写不进就不写文件（fail-closed）。内容经
+ * shellQuote 进命令行，不用 exec 的 stdin（自定义 provider 不保证支持）。
+ * Build the single command that writes `.sandcastle-handoff.md` in the sandbox (#807 review): first append to
+ * `info/exclude` idempotently (`git rev-parse --git-path`; under bind-mount it's the host repo's shared file, hence
+ * `grep -qxF ||`), then write the file with `printf`, chained with `&&` — exclude is the only thing keeping it out of
+ * the implementer's `git add -A`, so if it can't be written the file isn't either (fail-closed). The content reaches
+ * the command line through shellQuote, not exec's stdin (custom providers don't guarantee it).
+ */
+export function handoffWriteCommand(content: string): string {
+  return (
+    `p=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$p")" && ` +
+    `(grep -qxF ${HANDOFF_FILE} "$p" || echo ${HANDOFF_FILE} >> "$p") && ` +
+    `printf '%s' ${shellQuote(content)} > ${HANDOFF_FILE}`
+  );
 }
