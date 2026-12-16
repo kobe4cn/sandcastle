@@ -4,7 +4,7 @@ One `/implement` session's context budget comes from the `budget` field of the m
 
 ## Size limit
 
-- At most **3 acceptance criteria**. A ticket should add about **800 lines or fewer**, tests included; the predicted added line count must be written into the guide's trailing `<!-- sandcastle:size lines=<N> -->` marker.
+- At most **3 acceptance criteria**. A ticket should add about **800 lines or fewer**, tests included — e2e tests count toward that line count too; the predicted added line count must be written into the guide's trailing `<!-- sandcastle:size lines=<N> -->` marker.
 - At most **4 existing files changed** (the `Change` lines of the guide; new files, tests, migrations, ADRs and docs don't count). Three acceptance criteria can still fan out across six modules, and every existing file costs context to read before it can be edited.
 - When a ticket breaks this limit, split it into thinner end-to-end slices. For example, "write a source view and preview it" first, then "two-person publish" on top.
 - Split vertically. Each child ticket is a thin end-to-end slice that can be demoed or tested on its own. Never split by layer (one for "backend" and one for "UI").
@@ -29,13 +29,14 @@ Every `ready-for-agent` ticket ends with this section. It holds conclusions only
 - **Reuse**: `fnName(arg: Type): Ret` in `path:line`; the table `x` with columns `a, b`.
 - **ADRs**: 0006, 0015 (only the relevant ones).
 - **Tests**: which file, which seam, which fixtures from `test/README.md`, and one similar existing test to copy (from `test/CATALOG.md`, as `file` + `it` name).
-- **Browser check** (only when the ticket changes a page): which page to open as which role, what to do, and what you should see. The `/implement` agent runs it with ego-browser after the HTTP tests pass (see "浏览器验收" in `test/README.md`); a Sandcastle sandbox runs it with `playwright-cli` instead (see `docs/agents/sandcastle.md`).
+- **Browser check** (only when the ticket changes a page): which page to open as which role, what to do, and what you should see; write each step as one indented `-` sub-item (no numbered lists — Sandcastle counts these sub-items as the ticket's `checks`). The `/implement` agent runs it with ego-browser after the HTTP tests pass (see "浏览器验收" in `test/README.md`); a Sandcastle sandbox runs it with `playwright-cli` instead (see `docs/agents/sandcastle.md`).
+- **E2E** (only when the ticket writes or runs e2e scenarios): one indented `-` sub-item per scenario, saying which flow it walks and what you should see.
 - **Protected** (only when the ticket must change protected paths): `path`, `dir/` (why it must). Lists the files matched by the project's `protectedPaths` that this ticket really has to change (relative to the repo root; a trailing `/` covers every file under that directory, otherwise it must equal the file in the diff; no regexes). Listed files don't block auto-merge but are flagged in the PR body's Protected paths section; unlisted hits still leave the PR for a human.
 - **Watch out**: non-obvious constraints (privacy rules, permissions, migrations).
 <!-- sandcastle:size lines=<N> -->
 ```
 
-The guide ends with a machine-readable size marker, `<!-- sandcastle:size lines=<N> -->`: N is the ticket's predicted added line count (tests included), which the sandpipe usage report compares against the actual context usage. N must be plain digits (no sign, no decimal point); a malformed marker reads as not written.
+The guide ends with a machine-readable size marker, `<!-- sandcastle:size lines=<N> -->`: N is the ticket's predicted added line count (tests included — e2e tests count toward it, so a walkthrough ticket can no longer write `lines=0`), which the sandpipe usage report compares against the actual context usage. Verification-first tickets (walkthrough, screenshot-only, e2e-only) write the ticket kind, `<!-- sandcastle:size lines=<N> kind=verify -->`: `lines` comes first and `kind` is `verify`; ordinary code tickets omit `kind` — a missing or unrecognized kind reads as code, and an empty `kind=` is never written. N must be plain digits (no sign, no decimal point); a malformed marker reads as not written. The `checks` count is not part of the marker: Sandcastle derives it itself — each Browser check step and each E2E scenario contributes one indented `-` sub-item, and an item with no sub-items counts as 1.
 
 ## How to write the guide
 
