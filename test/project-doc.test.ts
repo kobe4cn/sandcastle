@@ -165,6 +165,8 @@ describe("通用提示词模板", () => {
     // 长输出一节是确定的要求：e2e / 整套测试交给子代理（onboard 装在 .claude/agents/test-runner.md），只回结论 / The long-output bullet is a firm requirement: e2e / full suite goes to the subagent (installed at .claude/agents/test-runner.md), conclusions only
     expect(out.implement).toContain("test-runner");
     expect(out.implement).toContain("e2e 和整套测试");
+    // 钉住「必须」：弱化成「可以」要变红 / Pin "must": weakening to "may" must fail
+    expect(out.implement).toContain("e2e 和整套测试必须交给 `test-runner` 子代理跑");
     expect(out.implement).toContain(".claude/agents/test-runner.md");
     expect(out.implement).toContain("失败用例名");
     // 单个测试文件保留直接跑的口子，但长输出仍写文件 / Single test files stay direct, long output still goes to a file
