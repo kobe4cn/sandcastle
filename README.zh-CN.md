@@ -122,7 +122,7 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 | `.sandcastle/Containerfile` | 沙箱镜像 |
 | `.sandcastle/logs/` | 运行时生成、不提交：会话和门槛日志（`.log` 14 天未动就删）、`usage.jsonl` 用量、`events.jsonl` 失败事件（阶段、类别、脱敏证据），以及 `sandpipe report` 写的 `reports/` HTML 报告 |
 | `.sandcastle/artifacts/` | 运行时生成、不提交：浏览器验收截图和带 sha256 的清单，14 天后清理 |
-| `.claude/` | 上下文预算 hook、截图查看子代理、`/prep-ticket` 和 `/fill-project-docs` skill |
+| `.claude/` | 上下文预算与收尾 Stop hook（会话结束时后台任务没取回结果就拦下）、截图查看子代理、`/prep-ticket` 和 `/fill-project-docs` skill |
 
 ## 命令
 

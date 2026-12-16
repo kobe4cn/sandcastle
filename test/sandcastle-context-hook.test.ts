@@ -1,11 +1,11 @@
 // .claude/hooks/sandcastle-context.mjs：Sandcastle 沙箱里的上下文预算守卫（主模型看不到图时读图交给 screenshot-checker、到预算要求收尾交接）
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 钩子是 .mjs，没有类型声明
-import { HARD, SOFT, TOTAL, budgetFrom, checkBigOutput, checkBudget, checkRead, lastContext } from '../claude/hooks/sandcastle-context.mjs';
+import { HARD, SOFT, TOTAL, budgetFrom, checkBigOutput, checkBudget, checkRead, checkStop, lastContext } from '../claude/hooks/sandcastle-context.mjs';
 
 const HOOK = join(__dirname, '../claude/hooks/sandcastle-context.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'ctx-hook-'));
@@ -22,6 +22,22 @@ function transcript(name: string, contexts: number[], extra: object[] = []) {
 }
 
 const env = { SANDCASTLE_PROFILE: 'glm', SANDCASTLE_PHASE: 'implement' };
+
+// Stop 用例的会话记录形状（#846）：后台任务的启动 tool_use（run_in_background）、启动返回的 tool_result、完成通知、最后一条 assistant 文本
+const bgUse = (id: string, name = 'Bash', input: object = { command: 'pnpm test > /tmp/t.log 2>&1', run_in_background: true }) => ({
+  type: 'assistant',
+  message: { id: `${id}-m`, model: 'glm-5.3', content: [{ type: 'tool_use', id, name, input }] },
+});
+const bgResult = (useId: string, text: string) => ({
+  type: 'user',
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: useId, content: [{ type: 'text', text }] }] },
+});
+const notification = (text: string) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
+const finalText = (text: string) => ({ type: 'assistant', message: { id: 'final-m', model: 'glm-5.3', content: [{ type: 'text', text }] } });
+// 启动后台 Bash 的默认结果文本：bash_id 与输出文件都认得出来
+const BG_RESULT = 'Command running in background (and not waiting): {"bash_id":"bash_1","output_file":"/tmp/t.log"}';
+// 一份「启动了后台 Bash、拿到启动结果」的最小会话记录，extra 接在后面
+const stopTranscript = (name: string, extra: object[] = []) => transcript(name, [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', BG_RESULT), ...extra]);
 
 describe('checkRead：看不到图片的档案不读图片', () => {
   const read = (file_path: string) => ({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path } });
@@ -198,6 +214,132 @@ describe('checkBigOutput：单次过大的 Bash 输出提醒一次', () => {
   });
 });
 
+describe('checkStop：结束时还有没取回结果的后台任务就拦下（#846）', () => {
+  const stop = (transcript_path: string, session_id = 'st1', extra: object = {}) => ({ hook_event_name: 'Stop', session_id, transcript_path, ...extra });
+  const retrieved = (tool: string, input: object, file: string) => stopTranscript(file, [bgUse(`toolu_${file}`, tool, input)]);
+
+  it('后台 Bash 启动但没取回结果、最后消息无完成信号 → 拦下，reason 带标记且 state 计数加一', () => {
+    const state = new Map();
+    const reason = checkStop(stop(stopTranscript('stop-block')), env, state);
+    expect(reason).toContain('流水线会话一轮就结束');
+    expect(reason).toContain('前台等结果');
+    expect(reason).toContain('4 分钟');
+    expect(reason).toContain('（sandcastle:stop-blocked）');
+    expect(state.get('stop:st1')).toBe(1);
+  });
+
+  it('后台 Agent（run_in_background）同样算启动 → 拦下', () => {
+    const p = transcript('stop-agent', [10_000], [
+      bgUse('toolu_ag', 'Agent', { prompt: '跑整套测试', run_in_background: true }),
+      bgResult('toolu_ag', 'Agent launched in background (id: agent_3)'),
+    ]);
+    expect(checkStop(stop(p), env, new Map())).toBeDefined();
+  });
+
+  it('最后一条 assistant 文本有完成信号 → 放行：implement 的 COMPLETE 与 verify 的 VERIFIED', () => {
+    expect(checkStop(stop(stopTranscript('stop-complete', [finalText('做完了 <promise>COMPLETE</promise>')])), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(stopTranscript('stop-verified', [finalText('<promise>VERIFIED</promise>')])), { ...env, SANDCASTLE_PHASE: 'verify' }, new Map())).toBeUndefined();
+    // NEEDS_DECISION 也是完成信号
+    expect(checkStop(stop(stopTranscript('stop-nd', [finalText('<promise>NEEDS_DECISION</promise>')])), env, new Map())).toBeUndefined();
+    // 完成信号只看最后一条 assistant 消息：倒数第二条有、最后一条没有 → 照拦
+    expect(checkStop(stop(stopTranscript('stop-stale', [finalText('<promise>COMPLETE</promise>'), bgUse('toolu_bg2')])), env, new Map())).toBeDefined();
+  });
+
+  it('后台任务已取回 → 放行：task-notification 提到该 id、BashOutput 带该 id、Read 或 Bash 命令里出现输出文件路径', () => {
+    expect(checkStop(stop(stopTranscript('stop-notify', [notification('<task-notification>\nBackground command exited\nShell ID: bash_1\n</task-notification>')])), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(retrieved('BashOutput', { bash_id: 'bash_1' }, 'stop-bashoutput')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(retrieved('Read', { file_path: '/tmp/t.log' }, 'stop-read')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(retrieved('Bash', { command: 'tail -n 20 /tmp/t.log' }, 'stop-bashgrep')), env, new Map())).toBeUndefined();
+    // 只是别的任务的 id / 别的文件不算取回 → 照拦
+    expect(checkStop(stop(retrieved('BashOutput', { bash_id: 'bash_9' }, 'stop-other')), env, new Map())).toBeDefined();
+  });
+
+  it('Claude Code 现行的启动结果（with ID: <id>、Output is being written to: <…>.output）：TaskOutput / Read / tail 取回放行，不取回照拦', () => {
+    const real = 'Command running in background with ID: b8x2k3. Output is being written to: /tmp/claude/-ws/tasks/b8x2k3.output';
+    const realTranscript = (file: string, extra: object[] = []) => transcript(file, [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', real), ...extra]);
+    const realRetrieved = (tool: string, input: object, file: string) => realTranscript(file, [bgUse(`toolu_${file}`, tool, input)]);
+    expect(checkStop(stop(realRetrieved('TaskOutput', { task_id: 'b8x2k3' }, 'stop-real-taskoutput')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(realRetrieved('Read', { file_path: '/tmp/claude/-ws/tasks/b8x2k3.output' }, 'stop-real-read')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(realRetrieved('Bash', { command: 'tail -50 /tmp/claude/-ws/tasks/b8x2k3.output' }, 'stop-real-tail')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(realTranscript('stop-real-block')), env, new Map())).toBeDefined();
+  });
+
+  it('TaskStop 停掉该任务、Monitor 的 input 带该任务 id 或输出文件路径 → 放行；带别的 id 照拦', () => {
+    const real = 'Command running in background with ID: b8x2k3. Output is being written to: /tmp/claude/-ws/tasks/b8x2k3.output';
+    const after = (tool: string, input: object, file: string) => transcript(file, [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', real), bgUse(`toolu_${file}`, tool, input)]);
+    expect(checkStop(stop(after('TaskStop', { task_id: 'b8x2k3' }, 'stop-taskstop')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(after('Monitor', { task_id: 'b8x2k3' }, 'stop-monitor-id')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(after('Monitor', { command: 'tail -f /tmp/claude/-ws/tasks/b8x2k3.output' }, 'stop-monitor-out')), env, new Map())).toBeUndefined();
+    expect(checkStop(stop(after('TaskStop', { task_id: 'zz9' }, 'stop-taskstop-other')), env, new Map())).toBeDefined();
+    expect(checkStop(stop(after('Monitor', { command: 'tail -f /tmp/other.log' }, 'stop-monitor-other')), env, new Map())).toBeDefined();
+  });
+
+  it('attachment 形态的完成通知（queued_command 的 prompt 带 <task-notification>）也算取回：提到该 id 放行，认不出结构的 attachment 不算取回', () => {
+    const real = 'Command running in background with ID: b8x2k3. Output is being written to: /tmp/claude/-ws/tasks/b8x2k3.output';
+    const attachment = (attachment: object) => ({ type: 'attachment', attachment });
+    const withAttachment = (file: string, extra: object[]) => transcript(file, [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', real), ...extra]);
+    const queued = attachment({ type: 'queued_command', prompt: '<task-notification>\n<task-id>b8x2k3</task-id>\n<status>completed</status>\n</task-notification>' });
+    expect(checkStop(stop(withAttachment('stop-attach-prompt', [queued])), env, new Map())).toBeUndefined();
+    const inContent = attachment({ type: 'queued_command', content: [{ type: 'text', text: '<task-notification><task-id>b8x2k3</task-id></task-notification>' }] });
+    expect(checkStop(stop(withAttachment('stop-attach-content', [inContent])), env, new Map())).toBeUndefined();
+    const other = attachment({ type: 'queued_command', prompt: '<task-notification><task-id>zz9</task-id></task-notification>' });
+    expect(checkStop(stop(withAttachment('stop-attach-other', [other])), env, new Map())).toBeDefined();
+    const odd = attachment({ type: 'something', prompt: 42 });
+    expect(checkStop(stop(withAttachment('stop-attach-odd', [odd, { type: 'attachment' }])), env, new Map())).toBeDefined();
+    // 没取到 id 的任务：任何一条 attachment 通知都算取回
+    const noId = transcript('stop-attach-noid', [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', 'running in background'), attachment({ type: 'queued_command', prompt: '<task-notification>exited</task-notification>' })]);
+    expect(checkStop(stop(noId), env, new Map())).toBeUndefined();
+  });
+
+  it('启动结果认不出 id 时，任何一条 task-notification 都算取回 → 放行', () => {
+    const p = transcript('stop-noid', [10_000], [
+      bgUse('toolu_bg'),
+      bgResult('toolu_bg', 'running in background'),
+      notification('<task-notification>exited with code 0</task-notification>'),
+    ]);
+    expect(checkStop(stop(p), env, new Map())).toBeUndefined();
+  });
+
+  it('stop_hook_active 为 true → 放行；同一会话拦满 2 次 → 放行，没满照拦', () => {
+    const p = stopTranscript('stop-active');
+    expect(checkStop(stop(p, 'st2', { stop_hook_active: true }), env, new Map())).toBeUndefined();
+    const state = new Map();
+    expect(checkStop(stop(p, 'st3'), env, state)).toBeDefined();
+    expect(checkStop(stop(p, 'st3'), env, state)).toBeDefined();
+    expect(state.get('stop:st3')).toBe(2);
+    expect(checkStop(stop(p, 'st3'), env, state)).toBeUndefined();
+    const preset = new Map([['stop:st4', 2]]);
+    expect(checkStop(stop(p, 'st4'), env, preset)).toBeUndefined();
+    expect(preset.get('stop:st4')).toBe(2);
+  });
+
+  it('无 SANDCASTLE_PROFILE、子代理（有 agent_id）→ 放行', () => {
+    const p = stopTranscript('stop-noenv');
+    expect(checkStop(stop(p), {}, new Map())).toBeUndefined();
+    expect(checkStop(stop(p, 'st5', { agent_id: 'a1' }), env, new Map())).toBeUndefined();
+  });
+
+  it('到 HARD 线 → 放行（预算提醒接管）', () => {
+    const p = transcript('stop-hard', [HARD], [bgUse('toolu_bg'), bgResult('toolu_bg', BG_RESULT)]);
+    expect(checkStop(stop(p), env, new Map())).toBeUndefined();
+  });
+
+  it('只在 implement、verify 或没传阶段名时生效：review 放行', () => {
+    const p = stopTranscript('stop-review');
+    expect(checkStop(stop(p), { ...env, SANDCASTLE_PHASE: 'review' }, new Map())).toBeUndefined();
+    expect(checkStop(stop(p), { ...env, SANDCASTLE_PHASE: 'prep' }, new Map())).toBeUndefined();
+    expect(checkStop(stop(p), { SANDCASTLE_PROFILE: 'glm' }, new Map())).toBeDefined();
+    expect(checkStop(stop(p), { ...env, SANDCASTLE_PHASE: 'verify' }, new Map())).toBeDefined();
+  });
+
+  it('transcript 读不到 → 放行；解析失败的行跳过、其余照判', () => {
+    expect(checkStop(stop(join(dir, 'missing-stop.jsonl')), env, new Map())).toBeUndefined();
+    const p = stopTranscript('stop-broken');
+    appendFileSync(p, '{broken json line\n');
+    expect(checkStop(stop(p), env, new Map())).toBeDefined();
+  });
+});
+
 describe('作为 hook 运行', () => {
   const run = (input: object, extraEnv: Record<string, string>) =>
     spawnSync('node', [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { PATH: process.env.PATH, ...extraEnv } });
@@ -236,6 +378,41 @@ describe('作为 hook 运行', () => {
     expect(out.reason).toContain('大输出');
     expect(out.reason).not.toContain('收尾');
     expect(run(input, env).stdout).toBe('');
+  });
+
+  it('Stop：没取回的后台任务且无完成信号时输出 decision: block、reason 带 sandcastle:stop-blocked；同一会话拦满 2 次后放行', () => {
+    const sid = `run-stop-${Date.now()}`;
+    const statePath = join(dir, 'stop-state.json');
+    const input = { hook_event_name: 'Stop', session_id: sid, transcript_path: stopTranscript('run-stop') };
+    const e = { ...env, SANDCASTLE_CONTEXT_STATE: statePath };
+    const first = JSON.parse(run(input, e).stdout);
+    expect(first).toMatchObject({ decision: 'block' });
+    expect(first.reason).toContain('sandcastle:stop-blocked');
+    // 第二次照拦（还有没取回的任务），第三次拦满 2 次放行、什么都不输出
+    expect(JSON.parse(run(input, e).stdout)).toMatchObject({ decision: 'block' });
+    expect(run(input, e).stdout).toBe('');
+    expect(JSON.parse(readFileSync(statePath, 'utf8'))[`stop:${sid}`]).toMatchObject({ v: 2 });
+  });
+
+  it('Stop：有完成信号或后台任务都已取回时放行、什么都不输出', () => {
+    const done = run(
+      { hook_event_name: 'Stop', session_id: `run-stop-done-${Date.now()}`, transcript_path: stopTranscript('run-stop-done', [finalText('<promise>COMPLETE</promise>')]) },
+      env,
+    );
+    expect(done.status).toBe(0);
+    expect(done.stdout).toBe('');
+    const retrieved = run(
+      { hook_event_name: 'Stop', session_id: `run-stop-retrieved-${Date.now()}`, transcript_path: stopTranscript('run-stop-retrieved', [notification('<task-notification>\nShell ID: bash_1\n</task-notification>')]) },
+      env,
+    );
+    expect(retrieved.stdout).toBe('');
+  });
+
+  it('Stop：transcript_path 指向目录（读文件出错）时放行：退出 0、stdout 与 stderr 都为空', () => {
+    const r = run({ hook_event_name: 'Stop', session_id: `run-stop-dir-${Date.now()}`, transcript_path: mkdtempSync(join(tmpdir(), 'ctx-hook-dir-')) }, env);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toBe('');
   });
 
   // 不经 JSON.stringify，直接把原始字符串喂给 stdin（#803）
