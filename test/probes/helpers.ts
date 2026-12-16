@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { expect } from "vitest";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
-import { type Profile } from "../../src/models.ts";
+import { BUDGET_DEFAULTS, type Profile } from "../../src/models.ts";
 import { SANDBOX_WORKSPACE, type MountSpec } from "../../src/sandbox/mounts.ts";
 import { type NetworkMode, resetEgressForTest } from "../../src/sandbox/network.ts";
 import { limitedPodman, trackContainer } from "../../src/sandbox/podman.ts";
@@ -43,6 +43,8 @@ export const PROBE_VENDOR: Profile = {
   env: { ANTHROPIC_BASE_URL: "https://probe.invalid/api", ANTHROPIC_AUTH_TOKEN: "probe-vendor-key", ANTHROPIC_DEFAULT_HAIKU_MODEL: "probe-haiku" },
   thirdParty: true,
   limitPattern: /quota exceeded/i,
+  // 预算不是探针的主题：跟缺省值走，缺省变了这里自动跟着 / The budget isn't a probe's subject: follow the defaults, which update here automatically
+  budget: { ...BUDGET_DEFAULTS },
 };
 
 /** Podman 是否可用（探针起真容器的前提；不可用时 beforeAll 直接报错，不静默跳过——是人在要求实跑）。 / Whether Podman is usable (probes start real containers; when it isn't, beforeAll fails loudly instead of skipping — a human asked for the run). */

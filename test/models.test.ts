@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "../src/i18n.ts";
 // @ts-expect-error 钩子是 .mjs，没有类型声明
-import { SOFT } from "../claude/hooks/sandcastle-context.mjs";
+import { HARD, SOFT, TOTAL } from "../claude/hooks/sandcastle-context.mjs";
 import { acceptCredentials } from "../src/sandbox/credentials.ts";
 import type { AgentRun, Profile } from "../src/models.ts";
 
@@ -898,7 +898,7 @@ describe("N1d 别家档案的环境变量", () => {
     const { command: cmd, stdin } = print(used.find((x) => x.name === "opus")!);
     expect(stdin).toBe("tok-secret\nhi");
     expect(cmd).not.toContain("tok-secret");
-    expect(cmd.startsWith(`IFS= read -r __c0; export CLAUDE_CODE_OAUTH_TOKEN="$__c0"; cat | exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' claude `)).toBe(true);
+    expect(cmd.startsWith(`IFS= read -r __c0; export CLAUDE_CODE_OAUTH_TOKEN="$__c0"; cat | exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' SANDCASTLE_BUDGET_SOFT='120000' SANDCASTLE_BUDGET_HARD='140000' SANDCASTLE_BUDGET_TOTAL='150000' claude `)).toBe(true);
 
     // stdin 是普通文件（Daytona 的 `{ …; } < 文件`）时，claude 重新打开 /dev/stdin 也只读到提示词：Linux 上重新打开普通文件会从头读，
     // 不经 cat 转成管道 token 就进了提示词（CI 在 Linux 上跑，这里能复现；macOS 上 /dev/stdin 是 dup，本来就不会）。
@@ -1019,6 +1019,85 @@ describe("N1d 别家档案的环境变量", () => {
 });
 
 // ---------------------------------------------------------------------------
+describe("budget 上下文预算（#824）", () => {
+  // 钩子是兜底值，命令行三个环境变量给容器里的会话（hook 读环境变量留给后一张票）
+  // The hook holds fallback values; the three command-line env vars go to the session in the container (hook reads env in a later ticket)
+  const print = (p: Profile, phase?: (typeof PHASES)[number]) => m.agentFor(p, { GH_TOKEN: "x" }, phase).buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true }).command;
+
+  it("缺省：档案的 budget 等于缺省对象 150000 / 120000 / 140000", () => {
+    project({ profiles: { a: claude("x") }, phases: phasesAll(["a"]) });
+    expect(m.inspectModels().used[0]!.budget).toEqual({ total: 150_000, soft: 120_000, hard: 140_000 });
+  });
+
+  it("部分覆盖：省掉的项取缺省", () => {
+    project({ profiles: { a: claude("x", { budget: { soft: 60_000, hard: 70_000 } }) }, phases: phasesAll(["a"]) });
+    expect(m.inspectModels().used[0]!.budget).toEqual({ total: 150_000, soft: 60_000, hard: 70_000 });
+    project({ profiles: { a: claude("x", { budget: { total: 200_000 } }) }, phases: phasesAll(["a"]) });
+    expect(m.inspectModels().used[0]!.budget).toEqual({ total: 200_000, soft: 120_000, hard: 140_000 });
+  });
+
+  it.each([
+    ["soft ≥ hard", { soft: 140_000, hard: 140_000 }, "profiles.a.budget.soft 要小于 hard"],
+    ["hard > total", { hard: 160_000 }, "profiles.a.budget.hard 不能大于 total"],
+    ["部分覆盖后撞线", { total: 130_000 }, "profiles.a.budget.hard 不能大于 total"],
+    ["非整数", { soft: 1.5 }, "profiles.a.budget.soft 要是正整数"],
+    ["非正数", { total: 0 }, "profiles.a.budget.total 要是正整数"],
+    ["字符串", { soft: "120000" }, "profiles.a.budget.soft 要是正整数"],
+  ])("不合法（%s）：首次加载就抛", (_name, budget, message) => {
+    project({ profiles: { a: claude("x", { budget }) }, phases: phasesAll(["a"]) });
+    expect(() => m.inspectModels()).toThrow(message);
+  });
+
+  it("budget 不是对象：报错", () => {
+    project({ profiles: { a: claude("x", { budget: 120_000 }) }, phases: phasesAll(["a"]) });
+    expect(() => m.inspectModels()).toThrow("profiles.a.budget 要是对象");
+  });
+
+  it("英文文案：budget 报错带英文明细", async () => {
+    (await import("../src/term.ts")).setTermLanguage("en", {});
+    project({ profiles: { a: claude("x", { budget: { soft: 140_000, hard: 140_000 } }) }, phases: phasesAll(["a"]) });
+    expect(() => m.inspectModels()).toThrow("profiles.a.budget.soft must be less than hard");
+  });
+
+  it("首次加载合法、之后热加载改坏了：不抛，提示并沿用上一份", async () => {
+    project({ profiles: { a: claude("x") }, phases: phasesAll(["a"]) });
+    m.reloadModels();
+    writeModels({ profiles: { a: claude("x", { budget: { soft: 140_000, hard: 120_000 } }) }, phases: phasesAll(["a"]) });
+    expect(() => m.reloadModels()).not.toThrow();
+    expect(warn.mock.calls.flat().join("\n")).toContain("profiles.a.budget.soft 要小于 hard");
+    expect(warn.mock.calls.flat().join("\n")).toContain("沿用上一次读到的配置");
+    expect((await m.runWithProfile("implement", "#1", async () => done())).profile.budget).toEqual({ total: 150_000, soft: 120_000, hard: 140_000 });
+  });
+
+  it("agentFor 在 SANDCASTLE_PROFILE 旁给三个预算环境变量，值取档案合并缺省后的结果", () => {
+    project({ profiles: { a: claude("x", { budget: { soft: 60_000 } }) }, phases: phasesAll(["a"]) });
+    const [p] = m.inspectModels().used;
+    expect(print(p!, "implement")).toContain("SANDCASTLE_PROFILE='a' SANDCASTLE_BUDGET_SOFT='60000' SANDCASTLE_BUDGET_HARD='140000' SANDCASTLE_BUDGET_TOTAL='150000'");
+    // 缺省档案用缺省值
+    project({ profiles: { a: claude("x") }, phases: phasesAll(["a"]) });
+    const cmd = print(m.inspectModels().used[0]!, "implement");
+    expect(cmd).toContain("SANDCASTLE_BUDGET_SOFT='120000'");
+    expect(cmd).toContain("SANDCASTLE_BUDGET_HARD='140000'");
+    expect(cmd).toContain("SANDCASTLE_BUDGET_TOTAL='150000'");
+  });
+
+  it("recordUsage 的 soft / budgetWrap 用这次会话档案的 soft：档案自定义时按它判", () => {
+    project({ profiles: { p1: claude("claude-opus-4-5", { budget: { soft: 50_000, hard: 60_000 } }) }, phases: phasesAll(["p1"]) });
+    const p = m.inspectModels().used[0]!;
+    const est = { change: 1, criteria: 1, lines: 100, fallback: false };
+    const run = (peak: number): AgentRun => ({ stdout: "", iterations: [{ usage: { inputTokens: peak, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 3 } }] });
+    expect(m.recordUsage("#9", "implement", run(50_000), "implement", p, false, undefined, { estimate: est })).toMatchObject({ soft: 50_000, budgetWrap: true, peak: 50_000 });
+    expect(m.recordUsage("#9", "implement", run(49_999), "implement", p, false, undefined, { estimate: est }).budgetWrap).toBe(false);
+  });
+
+  it("hook 的 SOFT / HARD / TOTAL 等于 src 缺省对象的对应项（hook 是兜底值，两处各一份、测试钉住不漂移）", () => {
+    expect(SOFT).toBe(m.BUDGET_DEFAULTS.soft);
+    expect(HARD).toBe(m.BUDGET_DEFAULTS.hard);
+    expect(TOTAL).toBe(m.BUDGET_DEFAULTS.total);
+  });
+});
+
+// ---------------------------------------------------------------------------
 describe("S05d2 按阶段注入凭据（#254）", () => {
   const VAR = "SC_MODELS_TEST_PHASE_KEY";
   const glm = () => ({
@@ -1083,7 +1162,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(r.command).not.toContain("key-secret");
     expect(r.command).toContain(`IFS= read -r __s0; IFS= read -r __s1; export CLAUDE_CODE_OAUTH_TOKEN="$__s0" ${VAR}="$__s1"; `);
     // 本阶段不允许的 ANTHROPIC_API_KEY 与允许了但没有值的 GH_TOKEN 都 env -u
-    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN SANDCASTLE_PROFILE='opus' SANDCASTLE_BUDGET_SOFT='120000' SANDCASTLE_BUDGET_HARD='140000' SANDCASTLE_BUDGET_TOTAL='150000' SANDCASTLE_PHASE='review' claude `);
 
     // 第三方档案：清单里的 Claude 键照样不给，其余允许的键照给
     const g = run(used.find((x) => x.name === "glm")!, undefined, { ...allowed, ANTHROPIC_API_KEY: "key-secret" });
@@ -1100,14 +1179,14 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(out.stdin).toBe("tok\nhi");
     expect(out.command).not.toContain("ghs_install_tok");
     expect(out.command).not.toContain("stale-env-token");
-    expect(out.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
+    expect(out.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN SANDCASTLE_PROFILE='opus' SANDCASTLE_BUDGET_SOFT='120000' SANDCASTLE_BUDGET_HARD='140000' SANDCASTLE_BUDGET_TOTAL='150000' SANDCASTLE_PHASE='review' claude `);
 
     // 允许 GH_TOKEN：agentApp 现签的 token 盖掉 .env 里的残留值
     const inToken = run(p, "ghs_install_tok", { CLAUDE_CODE_OAUTH_TOKEN: "tok", GH_TOKEN: "stale-env-token" });
     expect(inToken.stdin).toBe("tok\nghs_install_tok\nhi");
     expect(inToken.command).toContain(`IFS= read -r __s0; IFS= read -r __s1; export CLAUDE_CODE_OAUTH_TOKEN="$__s0" GH_TOKEN="$__s1"; `);
     expect(inToken.command).not.toContain("ghs_install_tok");
-    expect(inToken.command).toContain(`exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='review' claude `);
+    expect(inToken.command).toContain(`exec env -u ANTHROPIC_API_KEY SANDCASTLE_PROFILE='opus' SANDCASTLE_BUDGET_SOFT='120000' SANDCASTLE_BUDGET_HARD='140000' SANDCASTLE_BUDGET_TOTAL='150000' SANDCASTLE_PHASE='review' claude `);
   });
 
   it("通知 webhook 键 fail-closed：exclude 里的键不进全集；即使 allowed 带了它，agentFor 也不注入、照样 env -u", () => {
@@ -1151,7 +1230,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
     expect(r.stdin).toBe("tok\nhi");
     expect(r.command).not.toContain("stale-env-token");
     expect(r.command).toContain(`IFS= read -r __s0; export CLAUDE_CODE_OAUTH_TOKEN="$__s0"; `);
-    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='accept' claude `);
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK SANDCASTLE_PROFILE='opus' SANDCASTLE_BUDGET_SOFT='120000' SANDCASTLE_BUDGET_HARD='140000' SANDCASTLE_BUDGET_TOTAL='150000' SANDCASTLE_PHASE='accept' claude `);
   });
 
   it("accept 会话不拿任何已知平台 token 键（#713、ADR 0017）：.env 里有 GITLAB_TOKEN 时命令行 -u GITLAB_TOKEN、值不进 stdin", () => {
@@ -1167,7 +1246,7 @@ describe("S05d2 按阶段注入凭据（#254）", () => {
       .buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true });
     expect(r.stdin).toBe("tok\nhi");
     expect(r.command).not.toContain("gl-env-token");
-    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN -u GITLAB_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK SANDCASTLE_PROFILE='opus' SANDCASTLE_PHASE='accept' claude `);
+    expect(r.command).toContain(`exec env -u ANTHROPIC_API_KEY -u GH_TOKEN -u GITLAB_TOKEN -u SANDPIPE_NOTIFY_WEBHOOK SANDCASTLE_PROFILE='opus' SANDCASTLE_BUDGET_SOFT='120000' SANDCASTLE_BUDGET_HARD='140000' SANDCASTLE_BUDGET_TOTAL='150000' SANDCASTLE_PHASE='accept' claude `);
   });
 });
 
@@ -1718,15 +1797,15 @@ describe("N1f 用量记录", () => {
     const run = (peak: number, completionSignal?: string): AgentRun => ({
       stdout: "", completionSignal, iterations: [{ usage: { inputTokens: peak, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 3 } }],
     });
-    // 峰值恰好 100k、没有完成信号：被上下文预算收尾
-    const rec = m.recordUsage("#9", "implement", run(100_000), "implement", p, false, undefined, { estimate: est });
-    expect(rec).toMatchObject({ estimate: est, budgetWrap: true, soft: 100_000, peak: 100_000 });
+    // 峰值恰好软线（缺省 120k）、没有完成信号：被上下文预算收尾
+    const rec = m.recordUsage("#9", "implement", run(120_000), "implement", p, false, undefined, { estimate: est });
+    expect(rec).toMatchObject({ estimate: est, budgetWrap: true, soft: 120_000, peak: 120_000 });
     // 输出了完成信号：正常结束，不算被预算收尾
-    expect(m.recordUsage("#9", "implement", run(100_000, "COMPLETE"), "implement", p, false, undefined, { estimate: est }).budgetWrap).toBe(false);
+    expect(m.recordUsage("#9", "implement", run(120_000, "COMPLETE"), "implement", p, false, undefined, { estimate: est }).budgetWrap).toBe(false);
     // 峰值差 1 没到软线
-    expect(m.recordUsage("#9", "implement", run(99_999), "implement", p, false, undefined, { estimate: est }).budgetWrap).toBe(false);
+    expect(m.recordUsage("#9", "implement", run(119_999), "implement", p, false, undefined, { estimate: est }).budgetWrap).toBe(false);
     // 撞限额：峰值过软线、没有完成信号也 budgetWrap false（!limited 条件），estimate / soft 仍写
-    expect(m.recordUsage("#9", "implement", run(100_000), "implement", p, true, undefined, { estimate: est })).toMatchObject({ estimate: est, soft: 100_000, budgetWrap: false, limited: true });
+    expect(m.recordUsage("#9", "implement", run(120_000), "implement", p, true, undefined, { estimate: est })).toMatchObject({ estimate: est, soft: 120_000, budgetWrap: false, limited: true });
     // estimate 原样写进 jsonl，readAllUsage 读回
     const lines = readFileSync(".sandcastle/logs/usage.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(lines[0]).toEqual(rec);
@@ -1744,10 +1823,6 @@ describe("N1f 用量记录", () => {
       expect("soft" in rec).toBe(false);
     }
     expect("estimate" in m.recordUsage("#9", "implement", empty, "implement", p)).toBe(false);
-  });
-
-  it("BUDGET_SOFT 与上下文预算 hook 的 SOFT 一致（阈值先两处各一份，统一来源由 #769 做）", () => {
-    expect(m.BUDGET_SOFT).toBe(SOFT);
   });
 
   it("usageTable：models 有 2 个及以上模型时行下面每个模型一行「↳」，次数和上下文峰值格 —，列数不变；只有 1 个或没有时不加行", () => {

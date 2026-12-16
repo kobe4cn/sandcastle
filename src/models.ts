@@ -73,6 +73,11 @@ export interface Profile {
   readonly limitPattern: RegExp;
   /** 别家报错里不带时区的重置时间按这个时区解析。 / Reset times without a time zone in another vendor's errors are parsed in this zone. */
   readonly resetTimeZone?: string;
+  /**
+   * 上下文预算（token，#824）：已合并缺省（`BUDGET_DEFAULTS`）、必有。soft 判「被预算收尾」，hook 兜底与用量记录都按它。
+   * Context budget in tokens (#824), merged with `BUDGET_DEFAULTS` and always present. `soft` decides "wrapped up by the budget"; the hook's fallback and the usage record both follow it.
+   */
+  readonly budget: { total: number; soft: number; hard: number };
 }
 
 interface ModelsConfig {
@@ -313,6 +318,22 @@ function parseProfile(name: string, raw: unknown, warn: (m: string) => void): Pr
       fail(t(`${at}.resetTimeZone 不是合法的时区：`, `${at}.resetTimeZone isn't a valid time zone: `) + String(raw.resetTimeZone));
     }
   }
+  // 上下文预算（#824）：三项都可省、省掉的取缺省（BUDGET_DEFAULTS）；都要是正整数，合并后要满足 soft < hard ≤ total。
+  // Context budget (#824): every entry optional (missing ones take BUDGET_DEFAULTS); all positive integers, and merged values must satisfy soft < hard ≤ total.
+  const maybeBudget: unknown = raw.budget;
+  if (maybeBudget !== undefined && !isRecord(maybeBudget)) fail(t(`${at}.budget 要是对象`, `${at}.budget must be an object`));
+  const rawBudget: Record<string, unknown> = isRecord(maybeBudget) ? maybeBudget : {};
+  const budgetNumber = (key: "total" | "soft" | "hard"): number => {
+    const v = rawBudget[key];
+    if (v === undefined) return BUDGET_DEFAULTS[key];
+    if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) fail(t(`${at}.budget.${key} 要是正整数`, `${at}.budget.${key} must be a positive integer`));
+    // TS 的控制流在「取反守卫 + fail」后丢掉 typeof 收窄，这里按本文件惯例在守卫后断言（校验已做）。
+    // TS's control flow drops the typeof narrowing after a negated guard plus fail; assert after the guard like this file does (validation done).
+    return v as number;
+  };
+  const budget = { total: budgetNumber("total"), soft: budgetNumber("soft"), hard: budgetNumber("hard") };
+  if (budget.soft >= budget.hard) fail(t(`${at}.budget.soft 要小于 hard`, `${at}.budget.soft must be less than hard`));
+  if (budget.hard > budget.total) fail(t(`${at}.budget.hard 不能大于 total`, `${at}.budget.hard must not exceed total`));
   return {
     name,
     model: raw.model as string,
@@ -321,6 +342,7 @@ function parseProfile(name: string, raw: unknown, warn: (m: string) => void): Pr
     thirdParty,
     limitPattern,
     resetTimeZone: raw.resetTimeZone as string | undefined,
+    budget,
     refs,
   };
 }
@@ -504,7 +526,16 @@ export function agentFor(
   const base = sandcastle.claudeCode(profile.model, { env, ...(profile.effort ? { effort: profile.effort } : {}) });
   // SANDCASTLE_PHASE 给 .claude/hooks/sandcastle-context.mjs：上下文到预算时按阶段给出不同的收尾要求。
   // SANDCASTLE_PHASE is for .claude/hooks/sandcastle-context.mjs: at the budget it gives a different wrap-up request per phase.
-  const assignments = Object.entries({ ...profile.env, SANDCASTLE_PROFILE: profile.name, ...(phase ? { SANDCASTLE_PHASE: phase } : {}) }).map(([k, v]) => {
+  // 三个预算变量（#824）同给 hook：值取档案合并缺省后的结果，hook 读环境变量之前先随命令行进容器。
+  // The three budget vars (#824) go to the hook too, with the profile's defaults-merged values, riding the command line into the container until the hook reads env.
+  const assignments = Object.entries({
+    ...profile.env,
+    SANDCASTLE_PROFILE: profile.name,
+    SANDCASTLE_BUDGET_SOFT: String(profile.budget.soft),
+    SANDCASTLE_BUDGET_HARD: String(profile.budget.hard),
+    SANDCASTLE_BUDGET_TOTAL: String(profile.budget.total),
+    ...(phase ? { SANDCASTLE_PHASE: phase } : {}),
+  }).map(([k, v]) => {
     const ref = SECRET_REF.exec(v);
     return `${k}=${ref ? `"$${ref[1]}"` : shellQuote(v)}`;
   });
@@ -975,13 +1006,16 @@ export async function runWithProfile<T extends AgentRun>(
 // ---------------------------------------------------------------------------
 
 /**
- * 上下文预算的软线（token）：implement 会话峰值过它、又没输出完成信号，就算「被预算收尾」（UsageRecord.budgetWrap）。
- * 与 `claude/hooks/sandcastle-context.mjs` 的 `SOFT` 是同一个数（该测试用例钉住两边一致），统一来源由 #769 做。
- * The context budget's soft line (tokens): an implement session peaking past it without a completion signal counts as
- * "wrapped up by the budget" (UsageRecord.budgetWrap). Same number as `SOFT` in `claude/hooks/sandcastle-context.mjs`
- * (a test pins the two together); one shared source is #769's job.
+ * 上下文预算的缺省值（token，#769 定下的 150k / 120k / 140k）：档案的 `budget` 三项都可省、省掉的取这里；
+ * `claude/hooks/sandcastle-context.mjs` 的 `SOFT` / `HARD` / `TOTAL` 是 hook 拿不到环境变量时的兜底，必须与这三个数相等（测试钉住两边不漂移）。
+ * 校准（#769 正文「决定（2026-12-16）」）：带预估的 6 张票 5 张一次做完、implement 峰值 41–61k，唯一超的 #793 是 commit 失败重试造成的；
+ * soft 到 hard 之间留 20k，用来提交和写交接评论。
+ * The context budget's defaults in tokens (#769's 150k / 120k / 140k): a profile's `budget` entries are optional and missing ones take these;
+ * `SOFT` / `HARD` / `TOTAL` in `claude/hooks/sandcastle-context.mjs` are the hook's fallback when it can't read the env vars and must equal these three
+ * (a test pins the two together). Calibration (#769 body, "决定（2026-12-16）"): of 6 tickets with estimates 5 finished in one session with implement
+ * peaks of 41–61k, and the only over-budget one (#793) came from a commit-failure retry; 20k between soft and hard covers committing and the handoff comment.
  */
-export const BUDGET_SOFT = 100_000;
+export const BUDGET_DEFAULTS = { total: 150_000, soft: 120_000, hard: 140_000 };
 
 export interface UsageRecord {
   readonly at: string;
@@ -1016,8 +1050,8 @@ export interface UsageRecord {
    */
   readonly budgetWrap?: boolean;
   /**
-   * budgetWrap 判定用的软线（#782 / #768）：记录当时的值，#769 换阈值后老记录仍按写下的线判。
-   * The soft line the budgetWrap judgement used (#782 / #768): the value at record time, so after #769 changes the threshold, older records stay judged by the line they carry.
+   * budgetWrap 判定用的软线（#782 / #768）：这次会话档案的 budget.soft（#824），记录当时的值，#769 换阈值后老记录仍按写下的线判。
+   * The soft line the budgetWrap judgement used (#782 / #768): the session profile's budget.soft (#824), the value at record time, so after #769 changes the threshold, older records stay judged by the line they carry.
    */
   readonly soft?: number;
   /**
@@ -1228,13 +1262,16 @@ export function recordUsage(
   // Across runs warmup is taken separately from the first session that has one (never in the reduce's seed, or a run without an Edit would write 0).
   const warmup = perSession.find((s) => s.warmup !== undefined)?.warmup;
   const models = mergeModelUsage(modelUsage, profile);
+  // 软线用这次会话档案的 budget.soft（#824）：缺省档案等于 BUDGET_DEFAULTS.soft，档案覆盖了就按它的判。
+  // The soft line is this session profile's budget.soft (#824): equal to BUDGET_DEFAULTS.soft for a default profile, judged by the profile's own value when it overrides.
+  const soft = profile.budget.soft;
   const record: UsageRecord = {
     at: new Date().toISOString(), issue, phase, run: name, profile: profile.name, model: usageModel(profile),
     sessions: iterations.length, ...totals, ...(limited ? { limited: true } : {}),
     // 预估大小与预算收尾（#782，#768 拆票校准）：只有 implement 阶段且 plan 算出了预估才写；撞限额的那条也带 estimate、budgetWrap 为 false。
     // Estimate and budget wrap-up (#782, #768's split calibration): written only for the implement phase when plan computed an estimate; the limit-hit record still carries estimate with budgetWrap false.
     ...(phase === "implement" && estimate
-      ? { estimate, soft: BUDGET_SOFT, budgetWrap: !limited && run?.completionSignal === undefined && totals.peak >= BUDGET_SOFT }
+      ? { estimate, soft, budgetWrap: !limited && run?.completionSignal === undefined && totals.peak >= soft }
       : {}),
     // warmup（#778，#805 收尾）只在 implement 阶段有值才写——review / revise 也会 Edit，带上会把动手前的上下文记错阶段；handoff 原样（true / false 都写），不传不写。
     // warmup (#778, #805's wrap-up) written only in the implement phase when present — review / revise edit too, and carrying it there would log the pre-edit context under the wrong phase; handoff as is (both true / false written), absent when not passed.

@@ -308,6 +308,8 @@ aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 
 撞限额的记录写在 `.sandcastle/logs/limits.json`：每个撞过的档案一条，记恢复时间和记录那一刻的时间（旧版本写的纯数字记录没有记录时间，也认），重启后仍然生效。控制进程按这些记录跳过档案时（本次一个请求都没发，不是真撞限额），终端提示会和真撞限额区分开，并给出清除命令，例如「⏸ prep #12：档案 opus 在 limits.json 里记着 2026/11/26 06:22:00 前不可用（来自 2026/11/25 23:00:00 的报错），跳过；额度已重置可运行 sandpipe limits clear opus」。额度提前重置时，用 `sandpipe limits` 查看记录、`sandpipe limits clear [<档案>]` 清除（不带档案名清全部），正在等限额的进程一分钟内会续跑，不用重启。
 
+每个档案还可以带可选的 `budget` 对象（`{ total, soft, hard }`，上下文预算，单位 token）：省掉的项取 `src/models.ts` 里只定义一次的缺省值（`BUDGET_DEFAULTS`：total 150000 / soft 120000 / hard 140000）。写了的项都要是正整数，合并后要满足 `soft < hard ≤ total`；`budget` 不合法时首次加载配置直接报错（run 起不来），之后热加载改坏了只警告、沿用上一份继续跑，不会静默回退到缺省值。合并后的值随每次会话的命令行走在 `SANDCASTLE_PROFILE` 旁边的 `SANDCASTLE_BUDGET_SOFT` / `SANDCASTLE_BUDGET_HARD` / `SANDCASTLE_BUDGET_TOTAL` 上，用量记录的 `soft` 软线（及其 `budgetWrap` 判定）用这次会话档案的 `soft`，档案自己设了软线就按它判。缺省值来自拆票校准（#769）：带预估的 6 张票有 5 张一次做完、implement 峰值 41–61k，唯一超预算的 #793 是 commit 失败重试造成的、和票的尺寸无关；soft 没提到 130k 是因为 implement 档案可能用更小的模型，soft 到 hard 之间的 20k 用来提交和写交接评论。
+
 ## 标签
 
 | 默认名 | 含义 |
