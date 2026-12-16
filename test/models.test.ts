@@ -1902,11 +1902,15 @@ describe("bashWrites（#831）", () => {
     expect(m.bashWrites("patch -p1 < p.diff")).toBe(true);
   });
 
-  it("python / node 内联脚本写文件算动手：heredoc 正文与 -c / -e 参数里的 open 写模式、write_text / write_bytes、writeFile* / appendFileSync", () => {
+  it("python / node 内联脚本写文件算动手：heredoc 正文与 -c / -e 参数里的 open 写模式、write_text / write_bytes、writeFile* / appendFileSync；引号参数里的 ; 不切段（#839）", () => {
     expect(m.bashWrites("python3 - <<'EOF'\nopen(p, \"w\").write(s)\nEOF")).toBe(true);
     expect(m.bashWrites("python -c 'pathlib.Path(p).write_text(s)'")).toBe(true);
     expect(m.bashWrites("node -e \"require('fs').writeFileSync(p, s)\"")).toBe(true);
     expect(m.bashWrites("node <<'JS'\nfs.appendFileSync(p, s);\nJS")).toBe(true);
+    // #839：-c / -e 的成对引号里有 ; 时不再被切段截断，写文件调用照样读得出来。 / #839: a ; inside the paired quotes of -c / -e no longer cuts the segment, so the write call still reads out.
+    expect(m.bashWrites("python3 -c \"import pathlib; pathlib.Path('f').write_text('x')\"")).toBe(true);
+    expect(m.bashWrites("python3 -c 'import os; open(\"f\", \"w\").write(\"x\")'")).toBe(true);
+    expect(m.bashWrites("node -e \"const fs = require('fs'); fs.writeFileSync('f', 'x')\"")).toBe(true);
   });
 
   it("只读不算动手：cat / grep / sed -n / ls / git 只读三件套、测试命令、目标只有 /dev/null 与 fd 复制的重定向、tee 无文件、rmdir 与 git rm 不是 rm、--check / --dry-run 只预览、python heredoc 只读", () => {
@@ -1916,6 +1920,25 @@ describe("bashWrites（#831）", () => {
       "git rm f", "git apply --check p.diff", "patch --dry-run -p1 < p.diff",
       "python3 - <<'EOF'\nprint(open(p).read())\nEOF",
       "python3 - <<'EOF'\nprint(1 > 0)\nEOF",
+      // #839：写到设备与临时目录的日志不算动手（重定向与 tee 两面）。 / #839: logs into devices and temp dirs don't count (redirect and tee both).
+      "pnpm test > /tmp/t.log 2>&1", "pnpm test >> /tmp/t.log", "cmd | tee /var/tmp/x.log",
+      "cmd | tee $TMPDIR/x.log", "cmd > ${TMPDIR}/x.log",
+      // #839：perl 的 -M / -I 带的是参数不是 -i。 / #839: perl's -M / -I carry arguments, they are no -i.
+      "perl -Mstrict -e 'print 1'", "perl -MList::Util -e 1", "perl -Ilib -e 1",
+      // #839：$(( … )) 里的比较不是重定向（嵌套括号也剥干净）。 / #839: comparisons inside $(( … )) are no redirects (nested parens stripped too).
+      "echo $((1 > 0))", "echo $(( (1 > 0) && (2 < 3) ))",
+      // #839：未加引号的注释不参与判定。 / #839: unquoted comments take no part in the judgement.
+      "sed -n 1p f # -i", "echo hi # > f",
     ]) expect(m.bashWrites(cmd)).toBe(false);
+  });
+
+  it("工作区内的重定向与 perl 就地改写照旧算动手（#839）：临时目录前缀要带斜杠才算放过，/tmpx 不是临时目录", () => {
+    expect(m.bashWrites("echo x > src/x.ts")).toBe(true);
+    expect(m.bashWrites("echo x > f")).toBe(true);
+    expect(m.bashWrites("echo x > /tmpx")).toBe(true);
+    expect(m.bashWrites("cmd | tee out.log")).toBe(true);
+    expect(m.bashWrites("perl -pi -e 's/a/b/' f")).toBe(true);
+    expect(m.bashWrites("perl -i.bak 's/a/b/' f")).toBe(true);
+    expect(m.bashWrites("sed -i 's/a/b/' f")).toBe(true);
   });
 });

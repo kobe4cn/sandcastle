@@ -35,7 +35,7 @@ const help = () =>
   sandpipe usage [<票号>]  只读列出 token 用量（.sandcastle/logs/usage.jsonl）：按票、按本地日期、按阶段
                       （prep / implement / review / revise / fix / rebase / re-review），配了花费上限时合计行给占比；
                       warmup 是第一次动手（Edit / Write / MultiEdit，或判定为写文件的 Bash）前那条 assistant 消息
-                      的上下文大小，Bash 判不准时偏向不算
+                      的上下文大小，Bash 判不准时偏向不算；写到临时目录（/tmp、$TMPDIR、/var/tmp、/dev）的日志不算动手
   sandpipe limits [clear [<档案>]]  查看 / 清除用量限额记录（.sandcastle/logs/limits.json）：列出每个档案的恢复时间
                       （和记录时间）；clear <档案> 清一条、clear 清全部，正在等限额的控制进程一分钟内续跑、不用重启
   sandpipe gc [--dry-run]  清理本工具拥有的过期本地资源：容器、服务容器、产物、日志、交付历史、请求文件（不连平台；
@@ -94,7 +94,8 @@ const help = () =>
                       date and by phase (prep / implement / review / revise / fix / rebase / re-review), total
                       rows carrying the cap share when spend limits are set; warmup is the context of the assistant
                       message right before the first act of editing (Edit / Write / MultiEdit, or a Bash judged to
-                      write files), with unsure Bash calls counted as not editing
+                      write files), with unsure Bash calls counted as not editing, and logs redirected into temp
+                      dirs (/tmp, $TMPDIR, /var/tmp, /dev) not counting as editing
   sandpipe limits [clear [<profile>]]  view / clear usage-limit records (.sandcastle/logs/limits.json): lists each
                       profile's reset time (and when it was recorded); clear <profile> removes one, clear removes all;
                       a control process waiting on a limit resumes within a minute, no restart needed
