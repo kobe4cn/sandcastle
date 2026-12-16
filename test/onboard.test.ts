@@ -453,7 +453,7 @@ describe("installFiles", () => {
     writeFileSync(join(root, ".gitignore"), ".venv\n__pycache__/\n");
     const out = installFiles(root, detectProject(root));
     const lines = readFileSync(join(root, ".gitignore"), "utf8").split("\n");
-    expect(lines).toEqual(expect.arrayContaining([".pr-notes/", ".browser-check/", ".playwright-cli/"]));
+    expect(lines).toEqual(expect.arrayContaining([".pr-notes/", ".browser-check/", ".playwright-cli/", ".sandcastle-handoff.md"]));
     expect(lines.filter((l) => l === ".venv" || l === ".venv/")).toEqual([".venv"]);
     expect(out.find((o) => o.file === ".gitignore")?.status).toBe("updated");
   });
@@ -914,11 +914,14 @@ describe("mergeSettings", () => {
 });
 
 describe("mergeGitignore", () => {
-  it("补上缺的工作目录，已有的（带不带 / 前缀、尾斜杠）不重复；都有时不改", () => {
+  it("补上缺的工作目录和文件（含续接交接文件），已有的（带不带 / 前缀、尾斜杠）不重复；都有时不改", () => {
     const out = mergeGitignore("node_modules\n/.browser-check\n")!;
-    expect(out).toMatch(/^node_modules\n\/\.browser-check\n\n# Sandcastle：.*\n# Sandcastle: .*\n\.playwright-cli\/\n\.pr-notes\/\n$/);
+    expect(out).toMatch(/^node_modules\n\/\.browser-check\n\n# Sandcastle：.*\n# Sandcastle: .*\n\.playwright-cli\/\n\.pr-notes\/\n\.sandcastle-handoff\.md\n$/);
     expect(mergeGitignore(out)).toBeUndefined();
     expect(mergeGitignore("")).toContain(".browser-check/");
+    // 只缺交接文件这一行时也补上
+    // Adds the line when only the handoff file entry is missing
+    expect(mergeGitignore(".browser-check/\n.playwright-cli/\n.pr-notes/\n")).toContain(".sandcastle-handoff.md");
   });
 });
 
@@ -964,14 +967,14 @@ describe("containerfileSource", () => {
 });
 
 describe("非网页项目也默认装好浏览器验收的产物", () => {
-  it("Containerfile 含 playwright，.gitignore 有工作目录，screenshot-checker 子代理装上", () => {
+  it("Containerfile 含 playwright，.gitignore 有工作目录和文件，screenshot-checker 子代理装上", () => {
     const root = pythonRepo();
     const f = detectProject(root);
     expect(f.webUi).toBe(false);
     installFiles(root, f);
     expect(readFileSync(join(root, ".sandcastle/Containerfile"), "utf8")).toContain("playwright");
     const ignore = readFileSync(join(root, ".gitignore"), "utf8");
-    for (const d of [".browser-check/", ".playwright-cli/", ".pr-notes/"]) expect(ignore).toContain(d);
+    for (const d of [".browser-check/", ".playwright-cli/", ".pr-notes/", ".sandcastle-handoff.md"]) expect(ignore).toContain(d);
     expect(existsSync(join(root, ".claude/agents/screenshot-checker.md"))).toBe(true);
   });
 });
