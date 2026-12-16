@@ -57,9 +57,9 @@ const rec = (o: { at: string; issue: string; phase: Phase; input?: number; cache
   ...(o.estimate !== undefined ? { estimate: o.estimate } : {}), ...(o.budgetWrap !== undefined ? { budgetWrap: o.budgetWrap } : {}), ...(o.soft !== undefined ? { soft: o.soft } : {}),
 });
 
-/** 造一个预估大小（#781 的 TicketEstimate）：lines 不传就是没写（老记录）。 / Make one size estimate (#781's TicketEstimate): lines absent means none recorded (older records). */
-const est = (o: { change?: number; criteria?: number; lines?: number; fallback?: boolean } = {}): UsageRecord["estimate"] =>
-  ({ change: o.change ?? 2, criteria: o.criteria ?? 3, ...(o.lines !== undefined ? { lines: o.lines } : {}), fallback: o.fallback ?? false });
+/** 造一个预估大小（#781 的 TicketEstimate）：lines / kind / checks 不传就是没写（老记录形态，#836 按 code / 0 折算）。 / Make one size estimate (#781's TicketEstimate): lines / kind / checks absent means none recorded (older-record shape, #836 folds it to code / 0). */
+const est = (o: { change?: number; criteria?: number; lines?: number; fallback?: boolean; kind?: "code" | "verify"; checks?: number } = {}): UsageRecord["estimate"] =>
+  ({ change: o.change ?? 2, criteria: o.criteria ?? 3, ...(o.lines !== undefined ? { lines: o.lines } : {}), ...(o.kind !== undefined ? { kind: o.kind } : {}), ...(o.checks !== undefined ? { checks: o.checks } : {}), fallback: o.fallback ?? false });
 
 /** 造一张票的 implement 记录：sessions 条（每条 peak 递增），前 wraps 条带 budgetWrap: true，每条都带同一个预估。 / Make one ticket's implement records: `sessions` of them (peaks stepping up), the first `wraps` carrying budgetWrap: true, all with the same estimate. */
 const ticketRecs = (issue: string, e: UsageRecord["estimate"], sessions: number, wraps = 0): UsageRecord[] =>
@@ -158,10 +158,10 @@ describe("summarizeSizing", () => {
       rec({ at: localIso(0), issue: "3", phase: "implement", input: 1000, peak: 30_000, estimate: est({ criteria: 1, change: 1, lines: 50 }) }),
     ]);
     expect(s.tickets.map((tk) => tk.issue)).toEqual(["1", "2", "3"]);
-    expect(s.tickets[0]).toEqual({ issue: "1", estimate: { change: 2, criteria: 3, lines: 150, fallback: false }, sessions: 2, peak: 120_000, budgetWraps: 1, over: true });
-    expect(s.tickets[1]).toEqual({ issue: "2", estimate: { change: 3, criteria: 5, lines: 700, fallback: false }, sessions: 2, peak: 20_000, budgetWraps: 0, over: true });
+    expect(s.tickets[0]).toEqual({ issue: "1", estimate: { change: 2, criteria: 3, lines: 150, fallback: false }, kind: "code", checks: 0, sessions: 2, peak: 120_000, budgetWraps: 1, over: true });
+    expect(s.tickets[1]).toEqual({ issue: "2", estimate: { change: 3, criteria: 5, lines: 700, fallback: false }, kind: "code", checks: 0, sessions: 2, peak: 20_000, budgetWraps: 0, over: true });
     // 一次完成（会话 1、没收尾）不算超预算
-    expect(s.tickets[2]).toEqual({ issue: "3", estimate: { change: 1, criteria: 1, lines: 50, fallback: false }, sessions: 1, peak: 30_000, budgetWraps: 0, over: false });
+    expect(s.tickets[2]).toEqual({ issue: "3", estimate: { change: 1, criteria: 1, lines: 50, fallback: false }, kind: "code", checks: 0, sessions: 1, peak: 30_000, budgetWraps: 0, over: false });
   });
 
   it("limited 记录不计会话数、峰值和预算收尾，但它的 estimate 可以当预估来源；首次与续接（handoff）合起来算会话数（验收标准 1）", () => {
@@ -171,7 +171,7 @@ describe("summarizeSizing", () => {
       // 续接记录没有 estimate（老会话重跑），照样计入会话数和峰值
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 2000, peak: 120_000, budgetWrap: true }),
     ]);
-    expect(s.tickets).toEqual([{ issue: "1", estimate: { change: 1, criteria: 2, lines: 10, fallback: false }, sessions: 1, peak: 120_000, budgetWraps: 1, over: true }]);
+    expect(s.tickets).toEqual([{ issue: "1", estimate: { change: 1, criteria: 2, lines: 10, fallback: false }, kind: "code", checks: 0, sessions: 1, peak: 120_000, budgetWraps: 1, over: true }]);
 
     const resumed = summarizeSizing([
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, peak: 60_000, estimate: est({ criteria: 1, change: 1, lines: 20 }) }),
@@ -185,6 +185,21 @@ describe("summarizeSizing", () => {
     expect(s.tickets).toEqual([]);
     expect(s.buckets).toEqual([]);
     expect(renderSizing(s)).toBe("");
+  });
+
+  it("老记录的 estimate 没有 kind / checks：按 code、checks 0 计；运行时读回的 kind 是不认识的值也按 code（#836 验收标准 2）", () => {
+    // 模拟 usage.jsonl 原样读回的 JSON：kind 是任意串（类型断言只为构造坏数据，运行时才见得到）。
+    // Simulates JSON read back verbatim from usage.jsonl: kind is an arbitrary string (the cast only builds hostile data the runtime may see).
+    const badKind = JSON.parse(JSON.stringify(est({ criteria: 2, change: 1, lines: 100, kind: "code", checks: 3 })));
+    badKind.kind = "client";
+    const s = summarizeSizing([
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, estimate: est({ criteria: 2, change: 1, lines: 100 }) }),
+      rec({ at: localIso(0), issue: "2", phase: "implement", input: 1000, estimate: badKind }),
+    ]);
+    expect(s.tickets.map((tk) => tk.kind)).toEqual(["code", "code"]);
+    // checks 是独立字段：老记录没有按 0，坏 kind 的那条写了几就还是几
+    expect(s.tickets.map((tk) => tk.checks)).toEqual([0, 3]);
+    expect(s.verify).toBeUndefined();
   });
 
   it("票型按标准数 / Change 行数 / 行数桶 / 兜底分组：给票数、超预算数与占比，按超预算票数降序、同数按占比降序，取前 5（验收标准 2）", () => {
@@ -220,6 +235,27 @@ describe("summarizeSizing", () => {
     expect(s.buckets.map((b) => b.band)).toEqual(["≤200", "≤400", "≤800", ">800", "unknown"]);
   });
 
+  it("票型前 5 只用 code 票算，verify 票单独一组：票数 / 超预算数与占比 / checks 范围（#836 验收标准 1）", () => {
+    const records = [
+      // verify 票两张（同一票型，若不过滤会并成一组挤进前 5）：3 号超预算、4 号一次完成
+      ...ticketRecs("3", est({ criteria: 9, change: 9, lines: 900, kind: "verify", checks: 4 }), 2),
+      ...ticketRecs("4", est({ criteria: 9, change: 9, lines: 900, kind: "verify", checks: 2 }), 1),
+      // code 票一组，两张都超预算
+      ...ticketRecs("1", est({ criteria: 3, change: 2, lines: 150 }), 2),
+      ...ticketRecs("2", est({ criteria: 3, change: 2, lines: 150 }), 1, 1),
+    ];
+    const s = summarizeSizing(records);
+    expect(s.buckets).toEqual([{ criteria: 3, change: 2, band: "≤200", fallback: false, tickets: 2, over: 2 }]);
+    expect(s.verify).toEqual({ tickets: 2, over: 1, share: 0.5, minChecks: 2, maxChecks: 4 });
+    // 带票号时不出 verify 组
+    expect(summarizeSizing(records, "3").verify).toBeUndefined();
+  });
+
+  it("没有 verify 票时没有这一组（undefined，#836 验收标准 1）", () => {
+    const s = summarizeSizing([...ticketRecs("1", est({ criteria: 3, change: 2, lines: 150, kind: "code", checks: 0 }), 2)]);
+    expect(s.verify).toBeUndefined();
+  });
+
   it("带票号：只汇总这张票、票型汇总为空（验收标准 3）", () => {
     const s = summarizeSizing([
       ...ticketRecs("1", est({ criteria: 3, change: 2, lines: 150 }), 2),
@@ -246,10 +282,32 @@ describe("renderSizing", () => {
     expect(out.split("\n")[0]).toContain("预估 vs 实际");
     expect(out).toMatch(/^#1  预估 标准 3 \/ Change 2 \/ 150 行  实际 会话 2 \/ 峰值 120\.0k \/ 预算收尾 1  ← 超预算$/m);
     expect(out).toMatch(/^#2  预估 标准 1 \/ Change 1 \/ 行数未知  实际 会话 1 \/ 峰值 30\.0k \/ 预算收尾 0$/m);
-    expect(out).toContain("票型（超预算最多的前 5）：");
+    expect(out).toContain("票型（超预算最多的前 5，只算 code 票）：");
     expect(out).toMatch(/^  标准 5 \/ Change 4 \/ >800 行（兜底）  2 票 · 超预算 2（100%）$/m);
     expect(out).toMatch(/^  标准 3 \/ Change 2 \/ ≤200 行  1 票 · 超预算 1（100%）$/m);
     expect(out).toMatch(/^  标准 1 \/ Change 1 \/ 行数未知  1 票 · 超预算 0（0%）$/m);
+  });
+
+  it("verify 票的行标 verify checks=N、票型标题注明只算 code 票、后面接 verify 组一行（#836 验收标准 1）", () => {
+    const s = summarizeSizing([
+      ...ticketRecs("5", est({ criteria: 2, change: 1, lines: 100, kind: "verify", checks: 3 }), 2),
+      rec({ at: localIso(0), issue: "6", phase: "implement", input: 1000, peak: 40_000, estimate: est({ criteria: 1, change: 1, kind: "verify", checks: 1 }) }),
+      rec({ at: localIso(0), issue: "7", phase: "implement", input: 1000, peak: 50_000, budgetWrap: true, estimate: est({ criteria: 3, change: 2, lines: 150 }) }),
+    ]);
+    const out = renderSizing(s);
+    expect(out).toMatch(/^#5  预估 标准 2 \/ Change 1 \/ 100 行  verify checks=3  实际 会话 2 \/ 峰值 20\.0k \/ 预算收尾 0  ← 超预算$/m);
+    expect(out).toContain("票型（超预算最多的前 5，只算 code 票）：");
+    expect(out).toContain("verify 票：2 票 · 超预算 1（50%）· checks 1–3");
+    // 没有 verify 票时这一组不渲染
+    const none = renderSizing(summarizeSizing([rec({ at: localIso(0), issue: "8", phase: "implement", input: 1000, estimate: est({}) })]));
+    expect(none).not.toContain("verify");
+  });
+
+  it("只有 verify 票（没有 code 票）时不出票型标题、只出 verify 组一行（#836 验收标准 1）", () => {
+    const out = renderSizing(summarizeSizing([rec({ at: localIso(0), issue: "9", phase: "implement", input: 1000, estimate: est({ criteria: 1, change: 1, lines: 50, kind: "verify", checks: 2 }) })]));
+    expect(out).toMatch(/^#9  预估 标准 1 \/ Change 1 \/ 50 行  verify checks=2  实际 会话 1 \/ 峰值 0\.0k \/ 预算收尾 0$/m);
+    expect(out).not.toContain("票型（超预算最多的前 5，只算 code 票）：");
+    expect(out).toContain("verify 票：1 票 · 超预算 0（0%）· checks 2–2");
   });
 
   it("英文文案（setTermLanguage(\"en\")）：标题、行标签与票型（验收标准 3）", () => {
@@ -262,8 +320,24 @@ describe("renderSizing", () => {
       const out = renderSizing(s);
       expect(out.split("\n")[0]).toContain("Estimate vs actual");
       expect(out).toMatch(/^#1  estimate criteria 3 \/ Change 2 \/ 150 lines  actual sessions 1 \/ peak 120\.0k \/ budget wraps 1  ← over budget$/m);
-      expect(out).toContain("Ticket types (top 5 by over-budget tickets):");
+      expect(out).toContain("Ticket types (top 5 by over-budget tickets, code tickets only):");
       expect(out).toMatch(/^  criteria 1 \/ Change 1 \/ lines unknown  1 tickets · over budget 0 \(0%\)$/m);
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("英文文案：verify 行标注、verify 组一行与只算 code 票的标题（#836 验收标准 2）", () => {
+    setTermLanguage("en", {});
+    try {
+      const s = summarizeSizing([
+        ...ticketRecs("5", est({ criteria: 2, change: 1, lines: 100, kind: "verify", checks: 3 }), 2),
+        rec({ at: localIso(0), issue: "7", phase: "implement", input: 1000, estimate: est({ criteria: 3, change: 2, lines: 150 }) }),
+      ]);
+      const out = renderSizing(s);
+      expect(out).toMatch(/^#5  estimate criteria 2 \/ Change 1 \/ 100 lines  verify checks=3  actual sessions 2 \/ peak 20\.0k \/ budget wraps 0  ← over budget$/m);
+      expect(out).toContain("Ticket types (top 5 by over-budget tickets, code tickets only):");
+      expect(out).toContain("verify tickets: 1 tickets · over budget 1 (100%) · checks 3–3");
     } finally {
       setTermLanguage("zh", {});
     }
@@ -417,7 +491,7 @@ describe("usage 命令", () => {
     // 逐字对照：不出现新段落、也不多打空行（console.log 只调了一次）
     expect(all).toBe(renderUsage(summarizeUsage(sample(), {})));
     expect(all).not.toContain("预估 vs 实际");
-    expect(all).not.toContain("票型（超预算最多的前 5）：");
+    expect(all).not.toContain("票型（超预算最多的前 5，只算 code 票）：");
     expect(process.exitCode ?? 0).toBe(0);
   });
 
@@ -431,7 +505,7 @@ describe("usage 命令", () => {
     expect(all).toMatch(/\n\n预估 vs 实际/);
     expect(all).toContain("#390  预估 标准 3 / Change 2 / 150 行  实际 会话 1 / 峰值 120.0k / 预算收尾 1  ← 超预算");
     expect(all).toContain("#391  预估 标准 1 / Change 1 / 30 行");
-    expect(all).toContain("票型（超预算最多的前 5）：");
+    expect(all).toContain("票型（超预算最多的前 5，只算 code 票）：");
     expect(process.exitCode ?? 0).toBe(0);
   });
 
@@ -445,7 +519,7 @@ describe("usage 命令", () => {
     expect(one).toContain("预估 vs 实际");
     expect(one).toContain("#390  预估 标准 3 / Change 2 / 150 行");
     expect(one).not.toContain("#391  预估");
-    expect(one).not.toContain("票型（超预算最多的前 5）：");
+    expect(one).not.toContain("票型（超预算最多的前 5，只算 code 票）：");
     expect(process.exitCode ?? 0).toBe(0);
   });
 });
