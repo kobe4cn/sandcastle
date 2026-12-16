@@ -100,6 +100,7 @@ import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
 import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
+import { hostBaseVerdict, hostGatedPhases, type HostGate } from "./host-base.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -1039,30 +1040,17 @@ async function closeQuietly(issueId: string, close: () => Promise<unknown>) {
 }
 
 /**
- * prep 与 plan 不建分支，podman 是挂载型沙箱，默认挂的是宿主机工作区（本地 HEAD），
- * 不是 origin/main。本地 main 落后时，prep 的 Explore 读到旧代码：指引的 file:line 对不上，
- * 刚合并的 blocker 也看不到。所以每次调度 fetch 后把本地 main 快进到 origin/main。
- * 只在当前分支是 main 时做；--ff-only 遇到本地领先或分叉、或会覆盖未提交改动时 git 自己拒绝，
- * 这时只打警告，不动工作区。
+ * 宿主机基线检查（#832）：prep 与 plan 不建分支，podman 是挂载型沙箱，默认挂的是宿主机工作区（本地 HEAD），
+ * 不是 origin/main。本地 main 落后时，prep 的 Explore 读到旧代码：指引的 file:line 对不上，刚合并的 blocker 也看不到。
+ * 所以每次调度 fetch 后把本地 main 快进到 origin/main，并把「可否 prep / plan」交给 hostBaseVerdict（src/host-base.ts）
+ * 判定：不在 base 分支（含 detached HEAD、rev-parse 失败）或快进失败时不可以，调度轮据此暂停 prep / plan。
+ * 警告由 hostGatedPhases 打（每轮恰好一次），这里只取事实、不打警告。快进只在当前分支是 main 时做；
+ * --ff-only 遇到本地领先或分叉、或会覆盖未提交改动时 git 自己拒绝。
  */
-function syncHostBase() {
+function syncHostBase(): HostGate {
   const branch = trySh("git", ["rev-parse", "--abbrev-ref", "HEAD"]).out;
-  if (branch !== BASE_BRANCH) {
-    console.warn(
-      t(
-        `  ⚠ 宿主机当前在 ${branch}，不是 ${BASE_BRANCH}：prep / plan 读到的是这个分支的代码，可能不是 ${BASE_REF}`,
-        `  ⚠ The host is on ${branch}, not ${BASE_BRANCH}: prep / plan read this branch's code, which may not be ${BASE_REF}`,
-      ),
-    );
-    return;
-  }
-  const merged = trySh("git", ["merge", "--ff-only", "--quiet", BASE_REF]);
-  if (!merged.ok) {
-    console.warn(
-      t(`  ⚠ 本地 ${BASE_BRANCH} 没能快进到 ${BASE_REF}，prep / plan 可能读到旧代码：`, `  ⚠ Local ${BASE_BRANCH} couldn't fast-forward to ${BASE_REF}; prep / plan may read old code: `) +
-        merged.out.slice(0, 300),
-    );
-  }
+  const ff = branch === BASE_BRANCH ? trySh("git", ["merge", "--ff-only", "--quiet", BASE_REF]) : undefined;
+  return hostBaseVerdict(branch, BASE_BRANCH, BASE_REF, ff);
 }
 
 /**
@@ -5340,7 +5328,11 @@ const closedThisRun = createClosedThisRun();
  */
 let prepLimitNotified = false;
 
-type ScheduleResult = { started: number; split: boolean; prepLimitedUntil?: number };
+// hostPaused：宿主机基线不满足（#832），本轮 prep / plan 全跳过——主循环据此不计空转、不动 everStarted，
+// 照常等一个轮询间隔再查，人切回来后自动继续（decided 评论选 A）。
+// hostPaused: the host baseline is unmet (#832) and prep / plan were all skipped — the main loop doesn't count it as
+// idle and leaves everStarted alone, waiting one poll interval as usual so it resumes once the host is back (decision A).
+type ScheduleResult = { started: number; split: boolean; prepLimitedUntil?: number; hostPaused?: true };
 
 /** 一次调度：整理 → prep → plan，把空位补满。在 withHost 里跑。 / One pass: tidy → prep → plan, filling the slots. Runs inside withHost. */
 async function schedule(): Promise<ScheduleResult> {
@@ -5352,7 +5344,12 @@ async function schedule(): Promise<ScheduleResult> {
   waitingOn.clear();
   blockerPrCache.clear();
   fetchedTargets.clear();
-  syncHostBase();
+  // 宿主机基线门（#832）：不在 base 分支或快进失败时本轮 prep / plan 全跳过，这里恰好打一次 ⏸ 警告；
+  // 已在跑的票、恢复 merging、PR 验收、合并照常。
+  // Host baseline gate (#832): off the base branch or a failed fast-forward skips all prep / plan this pass,
+  // with exactly one ⏸ printed here; running tickets, merging resumes, PR acceptance and merges carry on.
+  const gate = syncHostBase();
+  const phases = hostGatedPhases(gate, console.warn);
   reopenRequestedRevisions();
   resumeWaitingMain();
   syncIntegrationBranches();
@@ -5379,9 +5376,14 @@ async function schedule(): Promise<ScheduleResult> {
   // skipped tickets stay in toPrep, so the "new children were split off" check below doesn't count them as new.
   // Usage limits aren't waited out here (that would hold the host lock and block finished tickets from landing): stop this prep and let the main loop decide how long to wait.
   // Ascending number order, matching plan: older tickets (usually blockers of later ones) are prepped and started first.
-  const toPrep = listIssues([LABEL.picked], [LABEL.prepped, LABEL.prOpen, LABEL.stuck, LABEL.needsTriage])
-    .filter((issue) => allowed(issue.number))
-    .sort(byUrgency);
+  // 基线暂停（#832）时候选置空：下面的 prep 循环零次、一张票都不会开工；循环本身不动，列表查询也不浪费。
+  // Paused by the host baseline (#832) means an empty candidate list: the prep loop below runs zero times and starts
+  // nothing; the loop stays as is and the listing isn't wasted either.
+  const toPrep = phases.prep
+    ? listIssues([LABEL.picked], [LABEL.prepped, LABEL.prOpen, LABEL.stuck, LABEL.needsTriage])
+        .filter((issue) => allowed(issue.number))
+        .sort(byUrgency)
+    : [];
   let prepLimitedUntil: number | undefined;
   const slots = MAX_PARALLEL - busy();
   for (const issue of toPrep) {
@@ -5808,6 +5810,12 @@ async function schedule(): Promise<ScheduleResult> {
   // cancelled and this very pass can pick the ticket again. Never inside plan (the prep loop makes one quiet call
   // there that must not consume).
   consumeRequests(new Set(running.keys()));
+
+  // 基线暂停（#832）：plan 也跳过——不开工新票，直接交回主循环等下一个轮询间隔；上面的恢复 merging、
+  // PR 验收、consumeRequests 已照常跑完。
+  // Paused by the host baseline (#832): plan is skipped too — no new tickets start and the pass hands back to the main
+  // loop for its next poll interval; the merging resumes, PR acceptance and consumeRequests above all ran as usual.
+  if (!phases.plan) return { started: 0, split: false, hostPaused: true };
 
   // Plan
   const issues = plan(new Set(running.keys()), MAX_PARALLEL - busy());
@@ -6466,6 +6474,12 @@ for (let pass = 1; ; pass++) {
       console.log(t(`没有票在做，等 prep 的用量限额到 ${until} 重置`, `Nothing running; waiting for prep's usage limit to reset at ${until}`));
       await sleepUntil(r.prepLimitedUntil, () => phaseLimitedUntil("prep"));
       continue;
+    } else if (r.hostPaused) {
+      // 宿主机基线不满足（#832）：本轮 prep / plan 全跳过但运行不停——「切回 main 后自动继续」要求人切回来之前
+      // 一直等，所以不计空转、不动 everStarted（decided 评论选 A），落到循环底部共用的轮询等待再来一轮。
+      // Host baseline unmet (#832): prep / plan were all skipped but the run doesn't stop — "resumes automatically
+      // once back on main" means waiting while the human is away, so no idle counting and everStarted is untouched
+      // (decision A); fall through to the shared poll wait at the bottom for another pass.
     } else {
       // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的票还会自己往下走，
       // 只有指定票全部进入需要人处理的状态才立即结束（等人合并的写明 PR 号）；否则照常按 maxIdlePolls 空转计数。
@@ -6509,7 +6523,8 @@ for (let pass = 1; ; pass++) {
 // 最后合并的票在上次 fetch 之后才进远端，收尾再同步一次。
 // The last merged tickets reached the remote after the previous fetch, so sync once more at the end.
 await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-syncHostBase();
+const endGate = syncHostBase();
+if (!endGate.ok) console.warn("  ⚠ " + endGate.reason);
 // 还有没有带 pr-open 的 open 票；查不到时当作有，照旧提醒去审。 / Whether any open ticket still has pr-open; if the query fails assume yes and keep the review reminder.
 function prOpenLeft(): boolean {
   const r = attempt(() => listIssues([LABEL.prOpen]));

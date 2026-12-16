@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- prep / plan 不依赖宿主机当前分支（#832）：宿主机不在 base 分支（含 detached HEAD、rev-parse 失败）或本地 `main` 快进不到 `origin/main`（本地领先、分叉、未提交改动挡住快进）时，本轮暂停 prep / plan——不开工新票、每轮恰好打一次 `⏸` 警告，人切回 `main` 后自动继续；新增 `src/host-base.ts`（`hostBaseVerdict` 纯函数判可否开工、`hostGatedPhases` 转成本轮跳过并打警告），`src/main.ts` 的 `syncHostBase` 改为返回判定、不再自己打警告（收尾处改为打印 `⚠` 加原因），调度轮把 prep 候选置空、plan 前交回主循环（`ScheduleResult` 加 `hostPaused`，暂停的轮不计空转、不动 everStarted），已在跑的票、恢复 merging、PR 验收、合并照常；未提交改动本身不算暂停条件，只有挡住快进才拦（closes #832）
+
 ## 1.4.0
 
 - 上下文预算（2）：hook 从环境变量读阈值、文案按 total（#825，#769 子票）：`claude/hooks/sandcastle-context.mjs`（与 `.claude/hooks/` 副本逐字节同步，ADR 0004）新增导出 `budgetFrom(env)`——从 `SANDCASTLE_BUDGET_SOFT` / `SANDCASTLE_BUDGET_HARD` / `SANDCASTLE_BUDGET_TOTAL` 解析软线、硬线和总预算，某一项缺失或不是正整数（先 `/^\d+$/` 匹配再 `Number()`，防 `''` → 0、`'1e5'`、`parseInt('12abc')` → 12 这类坏值当好值；还要过 `Number.isSafeInteger`，超长数字串经 `Number()` 是 `Infinity`、放过去硬线就永不触发）时那一项单独回退兜底常量，合并后 `soft ≥ hard` 说明环境变量配坏了、三项整体回退；`checkBudget` 改用解析结果判提醒、定 10k 步进和出文案，提醒文案里写死的「150k 预算」改成按 total 显示（`k()` 取整），兜底常量 `SOFT` / `HARD` / `TOTAL` 只在 env 缺失或非法时用、与 `BUDGET_DEFAULTS` 相等的防漂移测试不变；docs/internal/sandcastle.md 的上下文预算与模型配置两节写明阈值按档案 `budget` 经环境变量传进容器由 hook 读取（closes #825）
