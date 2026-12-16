@@ -28,7 +28,7 @@ const render = (md: string, language?: "zh" | "en") => {
 
 /** 每个阶段在运行时由 main.ts 经 promptArgs 提供的参数 */
 const RUNTIME_ARGS = {
-  implement: ["TASK_ID", "ISSUE_TITLE", "BRANCH"],
+  implement: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BUDGET_TOTAL", "BUDGET_SOFT"],
   review: ["TASK_ID", "BRANCH", "BASE", "ROUND", "REVISE_MAX", "TICKET_CONTEXT"],
   prep: ["TASK_ID", "REPREP_MARK", "BASE"],
   rebase: ["TASK_ID", "BRANCH", "BASE", "SITUATION"],
@@ -465,6 +465,38 @@ describe("交接（#770）：implement 的续接段落与收尾模板", () => {
     expect(impl).toContain("按 CONTEXT BUDGET 一节的四节模板在 issue 上发交接评论");
     expect(impl.match(/<!-- sandcastle:handoff head=<git rev-parse HEAD 的完整 sha> -->/g)).toHaveLength(1);
     expect(impl.match(/### 下一步/g)).toHaveLength(1);
+  });
+});
+
+describe("上下文预算（#826）：implement 用预算占位符，ticket-sizing 不写死数字", () => {
+  // 渲染后的 implement 提示词：占位符留给运行时由 main.ts 的 promptArgs 按会话档案填
+  // The rendered implement prompt: placeholders stay for runtime, filled per session profile by main.ts's promptArgs
+  const impl = render(minimal()).implement;
+  const sizingInstalled = readFileSync(new URL("../.claude/skills/prep-ticket/ticket-sizing.md", import.meta.url), "utf8");
+
+  it("CONTEXT BUDGET 用 {{BUDGET_TOTAL}}/{{BUDGET_SOFT}}，不再写死 150k/120k/100k", () => {
+    expect(impl).toContain("{{BUDGET_TOTAL}}");
+    expect(impl).toContain("{{BUDGET_SOFT}}");
+    expect(impl).not.toMatch(/150k|120k|100k/);
+  });
+
+  it("ticket-sizing 源文件和安装副本（含英文版）都不带具体预算数字，也不引用预算占位符", () => {
+    // 源文件经 toolFile（占位符按默认标签填）和副本对照读，与 doctor 的比较一致
+    // The source goes through toolFile (placeholders filled with default labels), matching doctor's comparison with the copy
+    expect(toolFile("prompts/ticket-sizing.md")).not.toMatch(/150k|120k|100k/);
+    expect(sizingInstalled).not.toMatch(/150k|120k|100k/);
+    expect(readFileSync(new URL("../docs/internal/ticket-sizing.md", import.meta.url), "utf8")).not.toMatch(/150k|120k|100k/);
+    // ticket-sizing 嵌进 prep，prep 的 promptArgs 没有预算键：引用占位符会让 sandcastle 报错
+    // ticket-sizing is embedded into prep, whose promptArgs has no budget keys: referencing the placeholders would make sandcastle error
+    expect(toolFile("prompts/ticket-sizing.md")).not.toMatch(/\{\{/);
+    expect(sizingInstalled).not.toMatch(/\{\{/);
+  });
+
+  it("ticket-sizing 第 1 行改成相对说法：预算见档案 budget、软线约为 4/5、写代码占大半", () => {
+    const line = toolFile("prompts/ticket-sizing.md").split("\n")[0];
+    expect(line).toContain("budget");
+    expect(line).toContain("4/5");
+    expect(line).toContain("票必须小");
   });
 });
 

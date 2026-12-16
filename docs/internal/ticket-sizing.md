@@ -1,6 +1,6 @@
 # Ticket sizing and implementation guides
 
-One `/implement` session should fit inside the ~150k context budget. Writing the code costs about 100k by itself, so the ticket has to be small and has to tell the implementer where to work.
+One `/implement` session's context budget comes from the `budget` field of the models.json profile (the default soft line is about 4/5 of it). Writing the code takes up most of that by itself, so the ticket has to be small and has to tell the implementer where to work.
 
 ## Size limit
 
