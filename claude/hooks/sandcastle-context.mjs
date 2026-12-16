@@ -286,16 +286,24 @@ function inputStrings(v) {
 
 /**
  * 会话记录末尾有没有启动了却没取回结果的后台任务（run_in_background 的 Bash / Agent）。按出现顺序扫一遍：
- * tool_use 记启动、从对应 tool_result（tool_use_id 相同）提取追认线索；之后的 task-notification（没提取到 id 时任何一条都算）、
+ * tool_use 记启动、从对应 tool_result（tool_use_id 相同）提取追认线索；之后的 task-notification（user 文本或 attachment 通知，没提取到 id 时任何一条都算）、
  * 带该 id 的 BashOutput / TaskOutput / KillShell、读或 grep 输出文件路径都算已取回。任何一行解析失败跳过该行（认不出的形状宁可放行）。
  * Whether the transcript tail holds a background task (Bash / Agent with run_in_background) started but never retrieved. One pass in order of appearance:
- * tool_use records a start and its tool_result (same tool_use_id) yields the retrieval clues; afterwards a task-notification (any one counts when no id was extracted),
+ * tool_use records a start and its tool_result (same tool_use_id) yields the retrieval clues; afterwards a task-notification (user text or an attachment notice; any one counts when no id was extracted),
  * a BashOutput / TaskOutput / KillShell carrying that id, or reading / grepping the output file all count as retrieved. Any line that fails to parse is skipped (an unrecognized shape prefers allowing the stop).
  */
 function hasUnretrievedBackground(tail) {
   const tasks = [];
+  // 一条 task-notification 文本：提到某任务的 id 或输出文件就算取回；没取到 id 的任务，任何一条通知都算取回。
+  // One task-notification text: mentioning a task's id or output file retrieves it; a task with no extracted id is retrieved by any notification.
+  const notify = (text) => {
+    for (const t of tasks) {
+      if (t.done) continue;
+      if (t.refs.length === 0 || t.refs.some((r) => text.includes(r)) || (t.out && text.includes(t.out))) t.done = true;
+    }
+  };
   for (const line of tail.split('\n')) {
-    if (!line.includes('"message"')) continue;
+    if (!line.includes('"message"') && !line.includes('"attachment"')) continue;
     let o;
     try {
       o = JSON.parse(line);
@@ -303,6 +311,15 @@ function hasUnretrievedBackground(tail) {
       continue; // 解析失败就跳过该行 / Skip the line when parsing fails
     }
     const role = o?.type;
+    if (role === 'attachment') {
+      // Claude Code 现行的完成通知多记成 attachment（queued_command 的 prompt 带 <task-notification>）；取 prompt 与 content 里的字符串，认不出结构就跳过。
+      // Claude Code now mostly records completion notices as attachments (a queued_command whose prompt carries <task-notification>); take the strings in prompt and content, skipping unrecognized shapes.
+      const a = o.attachment;
+      if (!a || typeof a !== 'object') continue;
+      const text = [...inputStrings(a.prompt), ...inputStrings(a.content)].join('\n');
+      if (text.includes('<task-notification>')) notify(text);
+      continue;
+    }
     if (role !== 'assistant' && role !== 'user') continue;
     const content = o.message?.content;
     const blocks = Array.isArray(content) ? content : [{ type: 'text', text: typeof content === 'string' ? content : '' }];
@@ -324,11 +341,7 @@ function hasUnretrievedBackground(tail) {
         const t = tasks.find((x) => x.useId === block.tool_use_id);
         if (t && !t.done) Object.assign(t, taskRefs(toolResultText(block)));
       } else if (role === 'user' && block?.type === 'text' && String(block.text ?? '').includes('<task-notification>')) {
-        const text = String(block.text);
-        for (const t of tasks) {
-          if (t.done) continue;
-          if (t.refs.length === 0 || t.refs.some((r) => text.includes(r)) || (t.out && text.includes(t.out))) t.done = true;
-        }
+        notify(String(block.text));
       }
     }
   }

@@ -264,6 +264,23 @@ describe('checkStop：结束时还有没取回结果的后台任务就拦下（#
     expect(checkStop(stop(realTranscript('stop-real-block')), env, new Map())).toBeDefined();
   });
 
+  it('attachment 形态的完成通知（queued_command 的 prompt 带 <task-notification>）也算取回：提到该 id 放行，认不出结构的 attachment 不算取回', () => {
+    const real = 'Command running in background with ID: b8x2k3. Output is being written to: /tmp/claude/-ws/tasks/b8x2k3.output';
+    const attachment = (attachment: object) => ({ type: 'attachment', attachment });
+    const withAttachment = (file: string, extra: object[]) => transcript(file, [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', real), ...extra]);
+    const queued = attachment({ type: 'queued_command', prompt: '<task-notification>\n<task-id>b8x2k3</task-id>\n<status>completed</status>\n</task-notification>' });
+    expect(checkStop(stop(withAttachment('stop-attach-prompt', [queued])), env, new Map())).toBeUndefined();
+    const inContent = attachment({ type: 'queued_command', content: [{ type: 'text', text: '<task-notification><task-id>b8x2k3</task-id></task-notification>' }] });
+    expect(checkStop(stop(withAttachment('stop-attach-content', [inContent])), env, new Map())).toBeUndefined();
+    const other = attachment({ type: 'queued_command', prompt: '<task-notification><task-id>zz9</task-id></task-notification>' });
+    expect(checkStop(stop(withAttachment('stop-attach-other', [other])), env, new Map())).toBeDefined();
+    const odd = attachment({ type: 'something', prompt: 42 });
+    expect(checkStop(stop(withAttachment('stop-attach-odd', [odd, { type: 'attachment' }])), env, new Map())).toBeDefined();
+    // 没取到 id 的任务：任何一条 attachment 通知都算取回
+    const noId = transcript('stop-attach-noid', [10_000], [bgUse('toolu_bg'), bgResult('toolu_bg', 'running in background'), attachment({ type: 'queued_command', prompt: '<task-notification>exited</task-notification>' })]);
+    expect(checkStop(stop(noId), env, new Map())).toBeUndefined();
+  });
+
   it('启动结果认不出 id 时，任何一条 task-notification 都算取回 → 放行', () => {
     const p = transcript('stop-noid', [10_000], [
       bgUse('toolu_bg'),
