@@ -595,6 +595,19 @@ describe("diagnose：测试命令输出", () => {
     expect(check(await run(root), "测试命令输出")?.level).toBe("ok");
   });
 
+  it("反引号里只有工具名一个词（`vitest`）：不算命令，不告警", async () => {
+    const root = readyRepo();
+    const doc = join(root, ".sandcastle/PROJECT.md");
+    writeFileSync(
+      doc,
+      readFileSync(doc, "utf8").replace(
+        "- 跑单个测试文件：`npx vitest run <file> --reporter=dot`",
+        "- 跑单个测试文件：`npx vitest run <file> --reporter=dot`；单测框架是 `vitest`",
+      ),
+    );
+    expect(check(await run(root), "测试命令输出")?.level).toBe("ok");
+  });
+
   it("英文项目：检查项名和文案是英文", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
