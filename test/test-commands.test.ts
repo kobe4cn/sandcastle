@@ -6,6 +6,7 @@ describe("quietTestCommand", () => {
     expect(quietTestCommand("npx vitest run <file>")).toBe("npx vitest run <file> --reporter=dot");
     expect(quietTestCommand("npx vitest run <file> --reporter=dot")).toBe("npx vitest run <file> --reporter=dot");
     expect(quietTestCommand("npx vitest run --reporter verbose <file>")).toBe("npx vitest run --reporter verbose <file>");
+    expect(quietTestCommand("npx vitest run <file> --reporter=verbose")).toBe("npx vitest run <file> --reporter=verbose");
   });
 
   it("jest 加 --silent，已有的不重复加", () => {
@@ -19,6 +20,31 @@ describe("quietTestCommand", () => {
     expect(quietTestCommand("poetry run pytest <file>")).toBe("poetry run pytest <file> -q --tb=line");
     expect(quietTestCommand(".venv/bin/pytest -q <file>")).toBe(".venv/bin/pytest -q <file> --tb=line");
     expect(quietTestCommand(".venv/bin/pytest --tb=short <file>")).toBe(".venv/bin/pytest --tb=short <file> -q");
+  });
+
+  it("pytest 已有 -q / --quiet / -v / --verbose 时不再补 -q：--tb 照旧补，两个都有才原样返回", () => {
+    expect(quietTestCommand(".venv/bin/pytest --quiet --tb=short <file>")).toBe(".venv/bin/pytest --quiet --tb=short <file>");
+    expect(quietTestCommand(".venv/bin/pytest -v --tb=short <file>")).toBe(".venv/bin/pytest -v --tb=short <file>");
+    expect(quietTestCommand(".venv/bin/pytest --verbose --tb=short <file>")).toBe(".venv/bin/pytest --verbose --tb=short <file>");
+    expect(quietTestCommand(".venv/bin/pytest -vv --tb=short <file>")).toBe(".venv/bin/pytest -vv --tb=short <file>");
+    expect(quietTestCommand(".venv/bin/pytest -v <file>")).toBe(".venv/bin/pytest -v <file> --tb=line");
+    expect(quietTestCommand(".venv/bin/pytest --quiet <file>")).toBe(".venv/bin/pytest --quiet <file> --tb=line");
+  });
+
+  it("含管道、分隔符、重定向或引号的命令原样返回：参数追加到末尾会接进管道后半段，占位符 <file> 的尖括号不算重定向", () => {
+    expect(quietTestCommand("npx vitest run <file> | tee /tmp/t.log")).toBe("npx vitest run <file> | tee /tmp/t.log");
+    expect(quietTestCommand("pnpm vitest run <file>|cat")).toBe("pnpm vitest run <file>|cat");
+    expect(quietTestCommand("npx vitest run <file> || npm run test:jest")).toBe("npx vitest run <file> || npm run test:jest");
+    expect(quietTestCommand("npx vitest run <file> && npx jest <file>")).toBe("npx vitest run <file> && npx jest <file>");
+    expect(quietTestCommand(".venv/bin/pytest <file> ; ruff check .")).toBe(".venv/bin/pytest <file> ; ruff check .");
+    expect(quietTestCommand(".venv/bin/pytest <file>&")).toBe(".venv/bin/pytest <file>&");
+    expect(quietTestCommand("npx vitest run <file> > /tmp/t.log")).toBe("npx vitest run <file> > /tmp/t.log");
+    expect(quietTestCommand("npx vitest run <file>>out.log")).toBe("npx vitest run <file>>out.log");
+    expect(quietTestCommand("npx vitest run <file> 2>&1")).toBe("npx vitest run <file> 2>&1");
+    expect(quietTestCommand("npx vitest run <file> < fixtures/in.txt")).toBe("npx vitest run <file> < fixtures/in.txt");
+    expect(quietTestCommand("npx vitest run '<file>'")).toBe("npx vitest run '<file>'");
+    expect(quietTestCommand('npx vitest run "<file>"')).toBe('npx vitest run "<file>"');
+    expect(quietTestCommand("npx vitest run `<file>`")).toBe("npx vitest run `<file>`");
   });
 
   it("playwright 加 --reporter=line；只认跑测试的调用，install 这类子命令不动", () => {
@@ -57,7 +83,8 @@ describe("quietTestCommand", () => {
     expect(quietTestCommand("pip install pytest")).toBe("pip install pytest");
     expect(quietTestCommand("pnpm add -D vitest")).toBe("pnpm add -D vitest");
     expect(quietTestCommand("npm i -D jest vitest")).toBe("npm i -D jest vitest");
-    expect(quietTestCommand("pip install pytest && pytest <file>")).toBe("pip install pytest && pytest <file> -q --tb=line");
+    // 有 && 时整条原样返回（下面的用例）：只装包这一段仍靠 install 词挡住 / With && the whole command returns unchanged (case below); the install-only segment is still blocked by the install word
+    expect(quietTestCommand("pip install pytest && pytest <file>")).toBe("pip install pytest && pytest <file>");
   });
 });
 
@@ -84,6 +111,11 @@ describe("noisyTestCommands", () => {
 
   it("配置文件名和装包命令不算测试命令", () => {
     const section = "- 配置在 `vitest.config.ts`、`jest.config.js`、`pytest.ini`；装 `pip install pytest`、`pnpm add -D vitest`";
+    expect(noisyTestCommands(section)).toEqual([]);
+  });
+
+  it("反引号里只有工具名一个词的不算命令（人提工具名不提写法时不误报）", () => {
+    const section = "- 单测用 `vitest`，也有项目用 `jest`；Python 侧是 `pytest`";
     expect(noisyTestCommands(section)).toEqual([]);
   });
 });
