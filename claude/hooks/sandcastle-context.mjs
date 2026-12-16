@@ -12,6 +12,7 @@
 //   同一会话每多 STEP 才再提醒一次，避免每次工具调用都刷屏。
 // PostToolUse(Bash)：单次输出（stdout + stderr）按 4 字符 1 token 估超过 8k 时提醒一次「输出写进文件、再 tail / grep 局部看」（#792，#771 决定 1A/2），
 //   每个会话只提醒一次、不改写命令、不加配置项；和预算提醒同一次调用触发时两段合成一条输出。/4 与预算的 /3 是两个口径，别合并。
+// 健壮性（#803）：stdin 不是合法 JSON（或解析出来不是对象）时安静退出 0、不输出任何东西；状态文件每个键带最近更新时间，写盘时裁掉超过 7 天没更新的键，旧格式键当过期处理。
 // .claude/hooks/sandcastle-context.mjs: context budget guard inside the Sandcastle sandbox (installed into projects by sandpipe onboard).
 // Only active when SANDCASTLE_PROFILE is set (the pipeline sets it for claude in the container); host sessions are unaffected.
 // PreToolUse(Read): when the profile sets SANDCASTLE_NO_IMAGES=1 (the main model can't see images, e.g. glm-5.3), the main thread may not read images:
@@ -25,6 +26,7 @@
 //   Within one session, remind again only every STEP more, so not every tool call is flooded.
 // PostToolUse(Bash): when a single output (stdout + stderr) exceeds about 8k tokens at 4 characters per token, remind once to write output into a file and view it with tail / grep (#792, #771 decisions 1A/2),
 //   only once per session, without rewriting commands or adding a config option; when it fires on the same call as the budget reminder, both are merged into one message. The /4 estimate is separate from the budget's /3; do not merge them.
+// Robustness (#803): stdin that is not valid JSON (or does not parse to an object) exits quietly with code 0 and no output; each state key carries its last-update time and keys idle for over 7 days are pruned on write, with old-format keys counted as expired.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 
 export const SOFT = 100_000;
@@ -171,25 +173,73 @@ export function checkBigOutput(input, env, state) {
 }
 
 const STATE_FILE = '/tmp/sandcastle-context-hook.json';
+// 状态路径可被环境变量覆盖（仅供测试隔离），默认值不变。
+// The state path can be overridden via an environment variable (for test isolation only); the default is unchanged.
+const stateFile = process.env.SANDCASTLE_CONTEXT_STATE || STATE_FILE;
+// 键超过 7 天没更新就在写盘时裁掉（写死，与 #771 决定 1A 同理不加配置项）。
+// Keys not updated for over 7 days are pruned when writing (hard-coded; as with #771 decision 1A, no config option).
+const STATE_TTL_MS = 7 * 24 * 3600 * 1000;
+// load 时的快照（key → { v, t }）挂在 state 这个 Map 的私有 Symbol 上，saveState 靠它区分「沿用原 t」和「刷新为 now」；三个 check 纯函数只看键值，不知道这个属性。
+// The snapshot at load time (key → { v, t }) hangs off the state Map under a private Symbol; saveState uses it to tell "keep the original t" from "refresh to now". The three check functions only see key/value pairs and never touch it.
+const LOADED = Symbol('stateTimes');
 
+/**
+ * 把状态文件读进 Map（键 → 值），load 时的 { v, t } 快照挂在 LOADED 上；坏 JSON、null、数组都返回空 Map，不抛错。旧格式裸值（不是 { v, t } 形状）t 记 0，下次写盘按过期裁掉。
+ * Reads the state file into a Map (key → value), with the { v, t } snapshot at load time on LOADED; broken JSON, null and arrays all yield an empty Map without throwing. Old-format bare values (not shaped { v, t }) get t = 0 and are pruned as expired on the next write.
+ */
 function loadState() {
+  const state = new Map();
+  const meta = new Map();
   try {
-    return new Map(Object.entries(JSON.parse(readFileSync(STATE_FILE, 'utf8'))));
+    const raw = JSON.parse(readFileSync(stateFile, 'utf8'));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [key, entry] of Object.entries(raw)) {
+        if (entry && typeof entry === 'object' && 'v' in entry) {
+          state.set(key, entry.v);
+          meta.set(key, { v: entry.v, t: typeof entry.t === 'number' ? entry.t : 0 });
+        } else {
+          state.set(key, entry);
+          meta.set(key, { v: entry, t: 0 });
+        }
+      }
+    }
   } catch {
-    return new Map();
+    // 读不到或读坏状态文件只丢提醒记忆（多提醒几次、子代理可能多看一张图），不影响退出码。
+    // An unreadable or broken state file only loses reminder memory (a few extra reminders, maybe one more image for a subagent), not the exit code.
   }
+  state[LOADED] = meta;
+  return state;
 }
 
-function saveState(state) {
+/**
+ * 把 state 写回状态文件，格式 { key: { v, t } }：值与 load 时相同的键沿用原 t，新键或值变了的键 t = now；超过 7 天没更新的键删掉再写盘，本次调用刚写的键一定保留。
+ * Writes state back to the state file as { key: { v, t } }: keys whose value matches load time keep the original t, new keys or changed values get t = now; keys not updated for over 7 days are dropped before writing, and keys written by this call are always kept.
+ */
+function saveState(state, now = Date.now()) {
+  const meta = state[LOADED] ?? new Map();
+  const out = {};
+  for (const [key, v] of state) {
+    const old = meta.get(key);
+    const t = old && old.v === v ? old.t : now;
+    if (now - t <= STATE_TTL_MS) out[key] = { v, t };
+  }
   try {
-    writeFileSync(STATE_FILE, JSON.stringify(Object.fromEntries(state)));
+    writeFileSync(stateFile, JSON.stringify(out));
   } catch {
     // 记不下只会多提醒几次、子代理可能多看一张图 / Failing to save only means a few extra reminders and maybe one more image for the subagent
   }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const input = JSON.parse(readFileSync(0, 'utf8'));
+  // stdin 不是合法 JSON（含空串）、或解析出来不是对象（null / 数字 / 数组）时安静退出 0、什么都不输出：hook 的输出只该在真有提醒时出现。
+  // Quietly exit 0 with no output at all when stdin is not valid JSON (an empty string included) or does not parse to an object (null / number / array): the hook should only output when it actually has a reminder.
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, 'utf8'));
+  } catch {
+    process.exit(0);
+  }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) process.exit(0);
   if (input.hook_event_name === 'PreToolUse') {
     const state = loadState();
     const reason = checkRead(input, process.env, state);
