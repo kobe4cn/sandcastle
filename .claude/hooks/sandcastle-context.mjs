@@ -39,14 +39,16 @@ const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 /**
  * 从环境变量解析软线、硬线和总预算：某一项缺失或不是正整数时那一项用兜底常量；合并后 soft ≥ hard 说明环境变量配坏了，三项整体回退常量。
- * 必须先用 /^\d+$/ 匹配再 Number()：Number('') 是 0、Number('1e5') 是整数、parseInt('12abc') 是 12，都会把坏值当好值。
+ * 必须先用 /^\d+$/ 匹配再 Number()：Number('') 是 0、Number('1e5') 是整数、parseInt('12abc') 是 12，都会把坏值当好值；
+ * 超长数字串 Number() 会是 Infinity，还要 Number.isSafeInteger 挡住（Infinity 过了 > 0，硬线就永不触发，2026-12-16 PR #830）。
  * Parse soft, hard and total from the env vars: a missing or non-positive-integer item falls back to its constant; if soft >= hard after merging, the env vars are misconfigured and all three fall back.
- * Match with /^\d+$/ before Number(): Number('') is 0, Number('1e5') is an integer, parseInt('12abc') is 12 — each would take a broken value as good.
+ * Match with /^\d+$/ before Number(): Number('') is 0, Number('1e5') is an integer, parseInt('12abc') is 12 — each would take a broken value as good;
+ * a very long digit string turns into Infinity, so Number.isSafeInteger must also hold (Infinity passes > 0 and the hard line would never fire, 2026-12-16 PR #830).
  */
 export function budgetFrom(env) {
   const pick = (raw, fallback) => {
     const n = /^\d+$/.test(raw ?? '') ? Number(raw) : 0;
-    return n > 0 ? n : fallback;
+    return Number.isSafeInteger(n) && n > 0 ? n : fallback;
   };
   const soft = pick(env.SANDCASTLE_BUDGET_SOFT, SOFT);
   const hard = pick(env.SANDCASTLE_BUDGET_HARD, HARD);

@@ -156,6 +156,11 @@ describe('budgetFrom：从环境变量解析三项预算', () => {
     expect(budgetFrom({ SANDCASTLE_BUDGET_HARD: '0', SANDCASTLE_BUDGET_TOTAL: '180000' })).toEqual({ soft: SOFT, hard: HARD, total: 180_000 });
     expect(budgetFrom({ SANDCASTLE_BUDGET_SOFT: '200000', SANDCASTLE_BUDGET_HARD: '100000' })).toEqual({ soft: SOFT, hard: HARD, total: TOTAL });
   });
+
+  it('超长数字串经 Number() 是 Infinity，不算正整数：那一项回退常量而不是 fail-open 成硬线永不触发', () => {
+    expect(budgetFrom({ SANDCASTLE_BUDGET_HARD: '9'.repeat(400) })).toEqual({ soft: SOFT, hard: HARD, total: TOTAL });
+    expect(budgetFrom({ SANDCASTLE_BUDGET_SOFT: '9'.repeat(400), SANDCASTLE_BUDGET_TOTAL: '180000' })).toEqual({ soft: SOFT, hard: HARD, total: 180_000 });
+  });
 });
 
 describe('checkBigOutput：单次过大的 Bash 输出提醒一次', () => {
