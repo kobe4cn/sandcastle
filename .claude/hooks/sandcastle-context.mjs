@@ -29,8 +29,11 @@
 // Robustness (#803): stdin that is not valid JSON (or does not parse to an object) exits quietly with code 0 and no output; each state key carries its last-update time and keys idle for over 7 days are pruned on write, with old-format keys counted as expired.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 
-export const SOFT = 100_000;
-export const HARD = 130_000;
+// 预算兜底值：拿不到 SANDCASTLE_BUDGET_* 环境变量时用（#824）。必须与 src/models.ts 的 BUDGET_DEFAULTS 相等，测试钉住两边不漂移；hook 读环境变量留给后一张票。
+// Budget fallbacks, used when the SANDCASTLE_BUDGET_* env vars are absent (#824). Must equal BUDGET_DEFAULTS in src/models.ts — a test pins the two together; the hook reading env vars is a later ticket.
+export const SOFT = 120_000;
+export const HARD = 140_000;
+export const TOTAL = 150_000;
 const STEP = 10_000;
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
