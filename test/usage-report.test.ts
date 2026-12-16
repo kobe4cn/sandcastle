@@ -49,11 +49,12 @@ const dayStr = (offsetDays: number): string => {
 };
 
 /** 造一条用量记录，只写读取和折算要用的字段。 / Make one usage record with only the fields reading and counting use. */
-const rec = (o: { at: string; issue: string; phase: Phase; input?: number; cacheRead?: number; limited?: boolean; models?: UsageRecord["models"]; handoff?: boolean; warmup?: number; peak?: number; estimate?: UsageRecord["estimate"]; budgetWrap?: boolean; soft?: number }): UsageRecord => ({
+const rec = (o: { at: string; issue: string; phase: Phase; input?: number; cacheRead?: number; limited?: boolean; models?: UsageRecord["models"]; handoff?: boolean; warmup?: number; stopBlocked?: number; peak?: number; estimate?: UsageRecord["estimate"]; budgetWrap?: boolean; soft?: number }): UsageRecord => ({
   run: "r", profile: "p", model: "m", sessions: 1,
   input: o.input ?? 0, cacheCreation: 0, cacheRead: o.cacheRead ?? 0, output: 0, peak: o.peak ?? 0,
   at: o.at, issue: o.issue, phase: o.phase, ...(o.limited ? { limited: true } : {}), ...(o.models ? { models: o.models } : {}),
   ...(o.handoff !== undefined ? { handoff: o.handoff } : {}), ...(o.warmup !== undefined ? { warmup: o.warmup } : {}),
+  ...(o.stopBlocked !== undefined ? { stopBlocked: o.stopBlocked } : {}),
   ...(o.estimate !== undefined ? { estimate: o.estimate } : {}), ...(o.budgetWrap !== undefined ? { budgetWrap: o.budgetWrap } : {}), ...(o.soft !== undefined ? { soft: o.soft } : {}),
 });
 
@@ -141,6 +142,22 @@ describe("summarizeUsage", () => {
     expect(noWarmup.tickets[0]!.phases).toEqual([
       { phase: "implement", tokens: 10, label: "implement 首次" },
       { phase: "implement", tokens: 20, label: "implement 续接" },
+    ]);
+  });
+
+  it("stopBlocked 按阶段累加（#847）：同阶段各条相加、implement 首次 / 续接分开；老记录（无字段）按 0，0 不写字段（验收标准 2）", () => {
+    const rs = [
+      rec({ at: localIso(0), issue: "1", phase: "prep", input: 1000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 2000, stopBlocked: 2 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 4000, stopBlocked: 1 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 8000, handoff: true, stopBlocked: 5 }),
+    ];
+    const s = summarizeUsage(rs, {}, "1");
+    expect(s.tickets[0]!.phases).toEqual([
+      // prep 那条没有 stopBlocked 字段（老记录按 0），0 不写进阶段行。 / The prep record has no stopBlocked field (older records count as 0), and 0 stays out of the row.
+      { phase: "prep", tokens: 1000 },
+      { phase: "implement", tokens: 6000, label: "implement 首次", stopBlocked: 3 },
+      { phase: "implement", tokens: 8000, label: "implement 续接", stopBlocked: 5 },
     ]);
   });
 });
@@ -388,6 +405,34 @@ describe("renderUsage", () => {
       const out = renderUsage(summarizeUsage(rs, {}));
       expect(out).toMatch(/^  implement first 1\.0k  warmup median 3\.1k$/m);
       expect(out).toMatch(/^  implement resumed 4\.0k  warmup median -$/m);
+    } finally {
+      setTermLanguage("zh", {});
+    }
+  });
+
+  it("阶段行在 stopBlocked > 0 时行尾标 Stop 拦截次数（#847）：=0 不出现、prep 行保持原样（验收标准 2）", () => {
+    const rs = [
+      rec({ at: localIso(0), issue: "1", phase: "prep", input: 1000 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, stopBlocked: 2 }),
+      rec({ at: localIso(0), issue: "1", phase: "implement", input: 4000, handoff: true, stopBlocked: 3 }),
+    ];
+    const out = renderUsage(summarizeUsage(rs, {}));
+    expect(out).toMatch(/^  implement 首次 1\.0k  warmup 中位 -  Stop 拦截 2 次$/m);
+    expect(out).toMatch(/^  implement 续接 4\.0k  warmup 中位 -  Stop 拦截 3 次$/m);
+    expect(out).toMatch(/^  prep\s+1\.0k$/m);
+    expect(out).toContain("Stop 拦截");
+  });
+
+  it("英文文案：stop blocked N（验收标准 2）", () => {
+    setTermLanguage("en", {});
+    try {
+      const rs = [
+        rec({ at: localIso(0), issue: "1", phase: "prep", input: 1000 }),
+        rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, stopBlocked: 2 }),
+      ];
+      const out = renderUsage(summarizeUsage(rs, {}));
+      expect(out).toMatch(/^  implement first 1\.0k  warmup median -  stop blocked 2$/m);
+      expect(out).toMatch(/^  prep\s+1\.0k$/m);
     } finally {
       setTermLanguage("zh", {});
     }

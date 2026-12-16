@@ -15,7 +15,7 @@
 通用做法：
 
 1. `rm -rf .browser-check && mkdir .browser-check`。
-2. 按「本项目」准备数据、起 dev server（后台，输出写文件）、登录。
+2. 按「本项目」准备数据、起 dev server（后台，输出写文件）、登录。放进后台的命令要在本轮里前台分段等结果（`timeout 240 …` 这类最多等 4 分钟就返回的命令反复看输出文件）：`--print` 会话一轮就结束，收不到完成通知，不要以「等通知 / 跑完会收到通知」结束本轮。
 3. 照 Browser check 操作。每个要看的状态截一张：`playwright-cli screenshot --filename=.browser-check/<两位序号>-<说明>.png`，然后**用 Read 看截图**，对照 Browser check 判断。当前模型看不到图片时（Read 图片会被 hook 拦下并说明），用 Agent 工具起 `subagent_type: "screenshot-checker"` 看图：一次一张，prompt 里给截图路径和要核对的点，几张可以在同一条消息里并行起。文案、结构、class 这类文字能核对的，先用 `playwright-cli snapshot` / `eval`。
 4. 查错：`playwright-cli console error`，再看 dev server 的日志。
 5. 发现问题不修产品代码：把问题照实记进 `.browser-check/RESULT.md`（❌ 加原因），接着验其余步骤。
