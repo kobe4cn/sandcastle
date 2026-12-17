@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, mergeFailureClass, readEvents, REASON, reasonText, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, landLeaveEvent, mergeFailureClass, readEvents, REASON, reasonText, withMergeEvents } from "../src/events.ts";
+import { messages } from "../src/i18n.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { RunTimeout } from "../src/sandbox/deadline.ts";
@@ -186,6 +187,7 @@ describe("reasonText / classText", () => {
     expect(reasonText("cancel command")).toBe("取消命令");
     expect(reasonText("usage limit")).toBe("用量限额");
     expect(reasonText("reviewed marker mismatch with HEAD")).toBe("reviewed 标记与 HEAD 不一致");
+    expect(reasonText(REASON.reviewerHold)).toBe("reviewer 要求人审");
     // 认不出的原样返回：外部命令写进 reason 的原文、后续版本新增的码。 / Unrecognized ones return as-is: verbatim reasons written by external commands, codes added by later versions.
     expect(reasonText("network down")).toBe("network down");
     expect(reasonText("")).toBe("");
@@ -451,6 +453,21 @@ describe("接线：七类各一条（S09b，#274 其余失败出口）", () => {
     expect(blocked).toMatchObject({ phase: "start", class: "policy", notify: "crashed" });
     // 拒绝启动发生在模块顶层，还没有票。 / The start refusal happens at module top level, before any ticket exists.
     expect(blocked.issue).toBeUndefined();
+  });
+
+  it("policy：reviewer 要求人审（verdict pr）留 PR 归 policy、reason reviewer hold（#864）；revise 用满与没给 verdict 仍是 unknown / no signal", () => {
+    const M = messages("zh");
+    // 照 landTicket 的调用形状：e 是留在 PR 上的原因文案，class / reason 由 landLeaveEvent 从 verdict 算出。 / Shaped as landTicket calls it: e is the leave-PR reason copy, class / reason computed by landLeaveEvent from the verdict.
+    const pr = failureEventFor(M.reasonReviewerPr, { issue: "864", ...landLeaveEvent("pr"), notify: "leftForHuman" });
+    expect(pr).toMatchObject({ issue: "864", phase: "land", class: "policy", reason: "reviewer hold", notify: "leftForHuman" });
+    const en = failureEventFor(messages("en").reasonReviewerPr, landLeaveEvent("pr"));
+    expect(en).toMatchObject({ phase: "land", class: "policy", reason: "reviewer hold" });
+    // revise 用满走同一个 land 出口但不带 class / reason，仍交给分类器兜底。 / Revise-maxed goes through the same land exit without class / reason, still to the classifier's fallback.
+    const revise = failureEventFor(M.reasonReviseMax(3), landLeaveEvent("revise"));
+    expect(revise).toMatchObject({ phase: "land", class: "unknown", reason: "no signal" });
+    // reviewer 没给 verdict（会话输出异常）正是 unknown 要暴露的（decided 评论选 A）。 / A missing reviewer verdict (an abnormal session output) is exactly what unknown should expose (decided comment picked A).
+    const noVerdict = failureEventFor(M.reasonReviewerPr, landLeaveEvent(undefined));
+    expect(noVerdict).toMatchObject({ phase: "land", class: "unknown", reason: "no signal" });
   });
 
   it("cancelled：onInterrupt 的退出回调按信号名分类、阶段 interrupt、不发通知", () => {

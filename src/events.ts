@@ -196,6 +196,7 @@ export const REASON = {
   cancelCommand: "cancel command",
   usageLimit: "usage limit",
   reviewedMismatch: "reviewed marker mismatch with HEAD",
+  reviewerHold: "reviewer hold",
 } as const;
 
 // 原因码 → 中文显示：按界面语言二选一（t() 在调用时取语言，不能提到模块顶层）；#374 定的范围只翻 sandpipe
@@ -221,6 +222,7 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   [REASON.cancelCommand]: "取消命令",
   [REASON.usageLimit]: "用量限额",
   [REASON.reviewedMismatch]: "reviewed 标记与 HEAD 不一致",
+  [REASON.reviewerHold]: "reviewer 要求人审",
 };
 
 // 类别码 → 中文显示（口径照 FAILURE_CLASSES 的注释）；英文界面照旧显示英文码。
@@ -415,6 +417,20 @@ export function failureEventFor(
 export function mergeFailureClass(r: { reason: string; held?: unknown }): FailureClass {
   if (r.held) return "policy";
   return classifyFailure(r.reason, { phase: "merge" }).class;
+}
+
+/**
+ * 落地留 PR（landTicket 的 verdict !== "merge"）的事件参数（#864）：reviewer 明确要求人审（verdict "pr"）是流水线
+ * 按设计做出的正常决定，和受保护路径 / human-merge 同归 policy、reason 固定英文码 reviewer hold（人已决定 A）；
+ * revise 用满和 reviewer 没给 verdict（多半是会话输出异常）不带 class / reason，仍交给分类器兜底成 unknown / no signal。
+ * Event fields for a land leave-PR (landTicket's verdict !== "merge", #864): an explicit human-review request from the
+ * reviewer (verdict "pr") is a decision the pipeline makes by design — same as protected paths / human-merge it lands in
+ * policy with the fixed English reason "reviewer hold" (decision A); revise-maxed and a missing reviewer verdict (usually
+ * an abnormal session output) carry no class / reason and still fall through the classifier to unknown / no signal.
+ */
+export function landLeaveEvent(verdict: string | undefined): { phase: string; class?: FailureClass; reason?: string } {
+  if (verdict === "pr") return { phase: "land", class: "policy", reason: REASON.reviewerHold };
+  return { phase: "land" };
 }
 
 /**
