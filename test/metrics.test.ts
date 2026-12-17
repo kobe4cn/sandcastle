@@ -130,6 +130,85 @@ describe("collectMetrics", () => {
     expect(collectMetrics(root, NOW).running).toEqual([]);
   });
 
+  it("兜底（#854）：phase=gate 但 PR 已 merged 的交付不进 running，对照 open 的票仍在", () => {
+    const root = tempDir();
+    const base: DeliveryState = {
+      repo: root,
+      issue: "900",
+      delivery: "900-20261130120000",
+      attempt: 1,
+      phase: "gate",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+      pr: { id: "90", state: "merged" },
+    };
+    saveDeliveryState(root, base);
+    saveDeliveryState(root, { ...base, issue: "901", delivery: "901-20261130120000", pr: { id: "91", state: "open" } });
+    const m = collectMetrics(root, NOW);
+    expect(m.running).toEqual([{ issue: "901", phase: "gate" }]);
+    expect(promText(m)).not.toContain('sandpipe_running{issue="900"');
+    expect(promText(m)).toContain('sandpipe_running{issue="901",phase="gate"} 1');
+  });
+
+  it("兜底（#854）：phase=gate、没有 pr，merges.jsonl 有开工之后的合并记录时不进 running；别的票的记录不影响", () => {
+    const root = tempDir();
+    const base: DeliveryState = {
+      repo: root,
+      issue: "902",
+      delivery: "902-20261130120000",
+      attempt: 1,
+      phase: "gate",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+    };
+    saveDeliveryState(root, base);
+    saveDeliveryState(root, { ...base, issue: "903", delivery: "903-20261130120000" });
+    // 902 的合并记录在开工（2026-11-30T12:00Z）之后：按已落地排除；903 没有自己的记录，留在 running。
+    // #902's merge record sits after its start (2026-11-30T12:00Z): excluded as landed; #903 has no record of its own and stays in running.
+    appendMerge(root, { issue: "902", pr: "92", at: "2026-12-01T00:00:00.000Z" });
+    expect(collectMetrics(root, NOW).running).toEqual([{ issue: "903", phase: "gate" }]);
+  });
+
+  it("兜底（#854）：票重开后的新交付仍进 running——旧合并记录早于本次交付 ID 的开工时刻", () => {
+    const root = tempDir();
+    // 904 第一次交付 2026-11-29 合并过，票重开后新交付 2026-12-01T06:00Z（NOW 前 6 小时）开工。
+    // #904 merged once on 2026-11-29; after the ticket reopened the new delivery started 2026-12-01T06:00Z (6 hours before NOW).
+    saveDeliveryState(root, {
+      repo: root,
+      issue: "904",
+      delivery: "904-20261201060000",
+      attempt: 1,
+      phase: "implement",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+    });
+    appendMerge(root, { issue: "904", pr: "94", at: "2026-11-29T00:00:00.000Z" });
+    expect(collectMetrics(root, NOW).running).toEqual([{ issue: "904", phase: "implement" }]);
+  });
+
+  it("兜底（#854）：老格式交付 ID 推不出开工时刻时，有这张票的任意一条合并记录就排除", () => {
+    const root = tempDir();
+    saveDeliveryState(root, {
+      repo: root,
+      issue: "905",
+      delivery: "905-attempt1",
+      attempt: 1,
+      phase: "gate",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+    });
+    appendMerge(root, { issue: "905", pr: "95", at: "2020-01-01T00:00:00.000Z" });
+    expect(collectMetrics(root, NOW).running).toEqual([]);
+  });
+
   it("本地文件全缺：全部按「没有」，不抛错（验收标准 1）", () => {
     const root = tempDir();
     expect(collectMetrics(root, NOW)).toEqual({

@@ -101,7 +101,9 @@ const seeded = (): string => {
     avgTicketMs: 28 * 3_600_000,
     tokensToday: 5350,
   });
-  appendMerge(root, { issue: "258", pr: "88", at: "2026-11-29T06:00:00.000Z" });
+  // 合并记录挂在没有在跑交付的票号上：挂在 258 会命中 #854 的兜底（记录晚于交付开工时刻），258 就不再算在跑。
+  // The merge record attaches to a ticket with no live delivery: on 258 it would hit #854's fallback (the record postdates the delivery's start) and 258 would leave running.
+  appendMerge(root, { issue: "260", pr: "88", at: "2026-11-29T06:00:00.000Z" });
   writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `${JSON.stringify({ at: "2026-11-29T12:00:00.000Z", issue: "396", phase: "implement", run: "r1", profile: "p", model: "m", sessions: 1, input: 100, cacheCreation: 200, cacheRead: 5000, output: 50, peak: 5300 })}\n`);
   return root;
 };
