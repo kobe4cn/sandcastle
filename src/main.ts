@@ -125,7 +125,7 @@ import { redactKnown, redactingForge, redactingNotifier, registerSecret, setReda
 import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, listCurrentDeliveries, newDeliveryId,
+  applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
@@ -3695,26 +3695,34 @@ function clearReviewed(issue: Issue) {
 }
 
 /**
- * 交付结束（S08a，#258）：读票上最后一条交付标记，有开始没结束才写结束标记（没有或已结束就跳过，落地重试不会重复写），
- * 本地状态匹配同一交付时标成 ended。读不到评论、写不上标记都只跳过 / 警告：结束标记丢了最多让下次重启续用同一交付 ID，
- * 不产生任何「已通过」结论（ADR 0009）。
+ * 交付结束（S08a，#258）：读票上最后一条交付标记，有开始没结束才写结束标记（没有标记就跳过；已结束不再重复写，
+ * 落地重试不会重复发评论），本地状态匹配同一交付且还没标 ended 时经 `endedLocal` 补成 ended（#851）——标记已结束
+ * 而本地停在半路（重启前的 resume 路径没经过 land）也要补上，metrics 的 running 才不会一直留着这张票。
+ * 读不到评论、写不上标记都只跳过 / 警告：结束标记丢了最多让下次重启续用同一交付 ID，不产生任何「已通过」结论（ADR 0009）。
  * Delivery end (S08a, #258): reads the ticket's last delivery mark and posts the end mark only when it started and
- * hasn't ended (none or already ended → skip, so a landing retry never double-posts), marking the local state ended when
- * it matches the same delivery. Unreadable comments or an unpostable mark just skip / warn: a lost end mark at worst
- * makes the next restart continue the same delivery id — it never produces any "passed" conclusion (ADR 0009).
+ * hasn't ended (no marks → skip; an ended mark isn't reposted, so a landing retry never double-posts), patching the
+ * local state to ended through `endedLocal` when it matches the same delivery and isn't ended yet (#851) — a mark
+ * already ended with the local state stuck halfway (a resume path before the restart that never went through land)
+ * is patched too, so the ticket leaves the running metrics. Unreadable comments or an unpostable mark just skip /
+ * warn: a lost end mark at worst makes the next restart continue the same delivery id — it never produces any
+ * "passed" conclusion (ADR 0009).
  */
 function endDeliveryMark(issue: Issue, ok: boolean) {
   const comments = attempt(() => hostBodies(forge.issueComments(issue.id)));
   if (!comments.ok) return;
   const marks = parseDeliveries(comments.value);
-  if (marks === null || marks.ended) return;
+  if (marks === null) return;
   const outcome: DeliveryOutcome = ok ? "ok" : "failed";
-  const noted = attempt(() => forge.commentIssue(issue.id, deliveryEndComment(marks.id, outcome, M)));
-  if (!noted.ok) {
-    console.warn(t(`  ⚠ #${issue.id} 交付结束标记没写上（不影响本次落地）：`, `  ⚠ #${issue.id} couldn't post the delivery end mark (this landing is unaffected): `) + noted.out.slice(0, 200));
+  if (!marks.ended) {
+    const noted = attempt(() => forge.commentIssue(issue.id, deliveryEndComment(marks.id, outcome, M)));
+    if (!noted.ok) {
+      console.warn(t(`  ⚠ #${issue.id} 交付结束标记没写上（不影响本次落地）：`, `  ⚠ #${issue.id} couldn't post the delivery end mark (this landing is unaffected): `) + noted.out.slice(0, 200));
+    }
   }
+  // 本地状态在 finishMerge（merged 路径改写 pr）之后才读，别提前读。 / Read the local state after finishMerge (the merged path rewrites pr), never earlier.
   const local = readDeliveryState(process.cwd(), issue.id);
-  if (local && local.delivery === marks.id) saveDeliveryState(process.cwd(), { ...local, phase: "ended", phaseResult: outcome });
+  const patched = endedLocal(marks, local, outcome);
+  if (patched !== null) saveDeliveryState(process.cwd(), patched);
 }
 
 /**
@@ -4234,9 +4242,15 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
  * If there's no open PR on the ticket's own branch (a human closed the PR or deleted the branch), remove the label and hand it back to plan.
  * The gate tier is no longer known, so it's counted as dependency-selected (one extra count only brings the fallback full run forward, never skips it).
  * main-broken 修好后的恢复（afterMainFix，#86）也走这里：强制 rebase、重跑门槛再合并，waiting-main 留到结果出来按结果去（#119）。
+ * 返回值（#851，`resumeLand` 据此写交付结束标记）：合并（普通或 afterMainFix）、或 autoMerge 关着留 PR 给人审返回 "ended"；
+ * 没有开着的 PR、或本地状态缺失 / 产物校验不过交回 build 重新验证返回 "handedBack"——交回的票不结束交付，
+ * 否则下次 startDelivery 见 ended 会新开交付，破坏「续用同一交付重新验证」。
  * The resume after main-broken was fixed (afterMainFix, #86) also comes through here: a forced rebase reruns the gate before merging, and waiting-main comes off per the outcome once it is in (#119).
+ * The return value (#851, `resumeLand` posts the delivery end mark by it): "ended" when merged (plain or afterMainFix) or when autoMerge is off and the PR is left for a human;
+ * "handedBack" when there's no open PR or the local state is missing / fails the artifact check and the ticket goes back to build for re-verification —
+ * a handed-back ticket doesn't end its delivery, or startDelivery would open a new one on ended, breaking "continue the same delivery and re-verify".
  */
-async function resumeMerging(issue: Issue, host: HostGap) {
+async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "handedBack"> {
   const pr = prFor(issue.id);
   if (!pr || pr.branch !== issue.branch) {
     // 去掉 merging 的同时去掉 waiting-main：票回到 plan 就离开了「其他关卡都过了、只被 main-broken 挡住」的状态，
@@ -4245,7 +4259,7 @@ async function resumeMerging(issue: Issue, host: HostGap) {
     // and a lingering label would let resumeWaitingMain auto-merge a PR later left for another reason (#86).
     for (const label of labelsToRemoveOnLeave(LABEL, "merging")) attempt(() => forge.removeLabel(issue.id, label));
     console.log(t(`  ↺ #${issue.id} 带 ${LABEL.merging} 但没有开着的 PR，交回调度`, `  ↺ #${issue.id} is labelled ${LABEL.merging} but has no open PR; handing it back to scheduling`));
-    return;
+    return "handedBack";
   }
   // 本地分支被删了（或在别的机器上中断的）就从远端取回：rebase 补救和一致性检查都看本地分支。
   // If the local branch is gone (or the run was interrupted on another machine), fetch it from the remote: rebase recovery and the integrity check read the local branch.
@@ -4271,7 +4285,7 @@ async function resumeMerging(issue: Issue, host: HostGap) {
     if (issue.afterMainFix) attempt(() => forge.removeLabel(issue.id, LABEL.waitingMain));
     attempt(() => forge.removeLabel(issue.id, LABEL.merging));
     console.log(t(`  ◐ #${issue.id} autoMerge 关着，留 PR #${pr.id} 等人合并`, `  ◐ #${issue.id} autoMerge is off; PR #${pr.id} left for a human to merge`));
-    return;
+    return "ended";
   }
   if (!issue.afterMainFix) {
     // 恢复先对本地交付状态做整体判定（S09c-2 / S09c-3，#290 / #291，ADR 0009）：状态整份丢失（readDeliveryState
@@ -4313,10 +4327,10 @@ async function resumeMerging(issue: Issue, host: HostGap) {
               `  ↺ #${issue.id} artifact manifest verification failed (${check.reason}); removing ${LABEL.merging} to hand it back to build for re-verification, PR #${pr.id} stays`,
             );
       console.log(line);
-      return;
+      return "handedBack";
     }
     await finishMerge(issue, pr.id, host, "selected", false);
-    return;
+    return "ended";
   }
   // 分支已包含最新 origin/main 时（如修复票没合代码就关了）不能强制 rebase：rebaseAndMerge 会按 rebaseNotBehind
   // 当成合并失败，照普通 finishMerge 走（门槛重跑交给一致性检查判定）。先 fetch，判定对着最新 origin/main 做。
@@ -4355,6 +4369,32 @@ async function resumeMerging(issue: Issue, host: HostGap) {
   if (removeWaitingMainAfterResume(heldThisResume.has(issue.id) ? "held" : outcome)) {
     attempt(() => forge.removeLabel(issue.id, LABEL.waitingMain));
   }
+  return "ended";
+}
+
+/**
+ * 恢复合并的外层包装（#851，仿 `land`）：结束时在票上写交付结束标记——resumeMerging 返回 "ended"（合并，或
+ * autoMerge 关着留 PR 给人审）写 ok；中途抛错写 failed 并重新抛出。retryTransient 重试的是这层：第一次抛错写上
+ * failed 后重试成功也不再改写（endDeliveryMark 见标记已结束就不再发评论、本地已 ended 不重写），与 land 语义一致。
+ * 返回 "handedBack"（没有开着的 PR、本地状态缺失 / 产物校验不过交回 build）不写标记：交回 build 后要续用同一交付
+ * 重新验证，startDelivery 见 ended 会错误地开新交付。
+ * The resume-merging wrapper (#851, after `land`'s shape): posts the delivery end mark on the ticket at the end — ok
+ * when resumeMerging returned "ended" (merged, or a PR left for a human with autoMerge off); failed plus a rethrow
+ * when it threw midway. retryTransient retries this layer: after a first throw posts failed, a successful retry
+ * neither reposts the comment (endDeliveryMark skips an ended mark) nor rewrites the already-ended local state,
+ * matching land's semantics. A "handedBack" return (no open PR, or a missing local state / failing artifact check
+ * handing the ticket back to build) posts no mark: the hand-back reuses the same delivery for re-verification, and
+ * startDelivery would wrongly open a new delivery on ended.
+ */
+async function resumeLand(issue: Issue, host: HostGap) {
+  let result: "ended" | "handedBack";
+  try {
+    result = await resumeMerging(issue, host);
+  } catch (e) {
+    endDeliveryMark(issue, false);
+    throw e;
+  }
+  if (result === "ended") endDeliveryMark(issue, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -5260,7 +5300,7 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
     // Each ticket is guarded separately: one ticket's landing error (network, a human merging or deleting the branch mid-run, etc.) doesn't crash the whole run.
     await withHost(async (host) => {
       try {
-        await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeMerging(issue, host)), {
+        await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeLand(issue, host)), {
           // 落地的临时错误每次重跑同样记一条 transient 事件（S09b，#274）。 / Landing's transient reruns record one transient event each as well (S09b, #274).
           onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "land", class: "transient", retry: n }),
         });

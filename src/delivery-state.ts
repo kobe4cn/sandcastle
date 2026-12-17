@@ -139,6 +139,24 @@ export function parseDeliveries(comments: readonly string[]): { id: string; ende
 }
 
 /**
+ * 交付结束后的本地状态补写（#851，纯函数）：票上的标记和本地状态都在、交付 ID 对得上且本地还没标 ended 时，
+ * 返回 phase=ended、phaseResult=outcome 的新状态；结束标记已在票上（重启前写过、resume 路径没经过 land）而本地
+ * 状态停在半路时，同样用这个结果补——`endDeliveryMark` 的幂等补写。其余（无标记、无本地状态、ID 不符、已 ended）
+ * 返回 null，调用方不写盘（ADR 0009：本地状态只记录，缺了就当没有）。
+ * The local-state patch after a delivery ends (#851, pure): when both the ticket's mark and the local state exist, the
+ * delivery ids match and the local phase isn't ended yet, a new state with phase=ended and phaseResult=outcome is
+ * returned; an end mark already on the ticket (written before a restart, on a resume path that never goes through
+ * land) with a local state stuck halfway is patched with the same result — `endDeliveryMark`'s idempotent rewrite.
+ * Everything else (no marks, no local state, a mismatched id, already ended) returns null and the caller writes
+ * nothing (ADR 0009: the local state is a record only, a missing one counts as none).
+ */
+export function endedLocal(marks: { id: string; ended: boolean } | null, local: DeliveryState | null, outcome: DeliveryOutcome): DeliveryState | null {
+  if (marks === null || local === null) return null;
+  if (local.delivery !== marks.id || local.phase === "ended") return null;
+  return { ...local, phase: "ended", phaseResult: outcome };
+}
+
+/**
  * 恢复时续跑还是开新交付：最后一条交付标记有开始没结束 → 续用同一交付 ID；已结束或没有标记 → 开新交付。
  * 本地状态只在交付 ID 和 headSha 都对得上时才跟着续用（作为 local 返回）；对不上就忽略——本地状态可丢（ADR 0009），
  * 它只影响尝试号这类记录，不改变任何门槛、评审或浏览器验收的判定。
