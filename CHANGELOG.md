@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- 已关闭票残留清理和拆分父票自动关闭节流成每 30 分钟一次（#867，父票 #861）：`src/schedule-quota.ts` 新增导出 `CLOSED_SWEEP_INTERVAL_MS`（30 分钟）与纯函数 `sweepDue(lastAt, now, intervalMs)`（`lastAt` 为 undefined 即 true——进程启动后的第一轮照跑；距上次满间隔才 true），调度轮每轮查六个标签（prepped / pr-open / merging / reviewed / stuck / waiting-main）的已关闭票、外加 `closeFinishedParents` 的一次 `--search`（走搜索限流）改为到点才跑；`src/main.ts` 的 `schedule()` 用模块级 `lastClosedSweepAt` 判断（不在每轮的缓存清空里清掉，重启后首轮照跑），时间戳在执行之后才写（失败也写，一次查不到的残留等下次、不变成每轮重试），`cleanupClosedIssues` 加 `sweepLabels` 参数只把标签循环包进条件——后半段的分支 / worktree 清理只用 git、`issueState`、`findPr`，每轮照旧；不影响调度正确性的 `syncHostBase`、`resumeWaitingMain` 等查询不节流。`test/schedule-quota.test.ts` 新增 4 条（首次为 true、间隔内为 false、到点为 true、自定义间隔生效）；docs/internal/sandcastle.md 已关闭票清理 / 拆分父票自动关闭两处同步（closes #867）
+
 ## 1.5.3
 
 - metrics 的 `running` 加兜底：本地交付状态 phase 不是 ended、但 PR 已 merged 的交付不再算在跑（#854，#851 收窄出来的部分，决定 A——只用本地信息，`collectMetrics` 保持纯本地读文件、不碰 forge；「票已关闭但没合并」不做）：`src/metrics.ts` 的 `collectMetrics` 开头读一次 `readMerges`（`merged24h` 与兜底共用这份，口径不变），running 在 `phase !== "ended"` 之外再排除两种交付——状态里 `pr.state === "merged"`，或 merges.jsonl 里有这张票、`at` 不早于本次交付 ID 开工时刻（`deliveryAgeMs` 从交付 ID 尾部时间戳倒推）的合并记录；merges.jsonl 只追加不轮转，票重开后旧记录还在，只比票号会把重开的交付误藏掉，所以比时刻；老格式交付 ID 推不出开工时刻时退化为「有这张票的任意一条合并记录就排除」（宁可少报 running）。#851 已修好 resumeMerging 补写 ended 的正常路径，这条只防别的漏写路径，只影响指标（`sandpipe status` 一起生效），不影响调度。`test/metrics.test.ts` 新增 4 条——`pr.state === "merged"` 排除（对照 `open` 票仍在、`promText` 无该票 `sandpipe_running` 行）、merges.jsonl 开工后的合并记录排除（别的票的记录不影响）、票重开的新交付仍进 running、老格式 ID 任意记录排除；`test/ops.test.ts` 的合并记录夹具从 258 挪到没有在跑交付的 260（挂 258 会命中兜底、不再算在跑）；docs/internal/sandcastle.md 指标段同步（closes #854）
