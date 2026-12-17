@@ -8,7 +8,8 @@
 // 不放进 src/sandbox/（整个目录受保护，ADR 0008）。
 // #863 起同一层还认两类沙箱抖动：git 准备命令超时（上游默认 10 秒，5 并发、机器负载高时偶发超过；超时统一改成
 // GIT_SETUP_TIMEOUT_MS 的 30 秒，main.ts 五处 createSandbox / prep 传同一值——沙箱的超时在创建时定死，重试沿用同一超时）
-// 和 podman exec 会话丢失（lifecycle.ts 的 EXEC_SESSION_LOST）。判定同样锚定错误首行。
+// 和 podman exec 会话丢失（isExecSessionLost）。三类判定都锚定错误首行；会话丢失还要求 podman 那句报错紧跟着首行的
+// 下一行（验收打回收紧）——TRANSIENT 分类侧仍用 lifecycle.ts 的 EXEC_SESSION_LOST 全文匹配，见 isExecSessionLost 的注释。
 // In-place retry for the git-setup config-read race (exit 128) (#850 / #852 / #857): upstream sandbox.run runs four git setup
 // commands in the sandbox before every session (safe.directory, user.name, user.email, rev-parse --abbrev-ref HEAD);
 // while the host writes the shared .git/config (lock file, rename) the container reads the half-written file through
@@ -23,9 +24,12 @@
 // Since #863 the same layer recognises two more sandbox flakes: a git setup command timeout (upstream's 10s default
 // trips now and then under load with 5 parallel tickets; the timeout becomes GIT_SETUP_TIMEOUT_MS's uniform 30s, passed
 // by main.ts at all five createSandbox / prep sites — a sandbox's timeouts are fixed at creation, so retries keep the
-// same timeout) and a lost podman exec session (lifecycle.ts's EXEC_SESSION_LOST). Anchored on the first line likewise.
+// same timeout) and a lost podman exec session (isExecSessionLost). All three judgements anchor on the error's first
+// line; the lost session additionally requires podman's sentence on the line right after (tightened on the acceptance
+// reject) — the TRANSIENT classification side keeps matching lifecycle.ts's EXEC_SESSION_LOST over the whole text; see
+// isExecSessionLost's doc.
 
-import { EXEC_SESSION_LOST, NEVER_RETRY_TEXT } from "./lifecycle.ts";
+import { NEVER_RETRY_TEXT } from "./lifecycle.ts";
 import { t } from "./term.ts";
 
 /** 四条 git 准备命令加上 #853 探测命令的开头（上游 setUpSandboxGit 与 ensureSafeDirectory，错误首行形如 Command failed (exit 128): <命令>）。 / The four git setup commands plus #853's probe prefix (upstream setUpSandboxGit and ensureSafeDirectory; an error's first line looks like `Command failed (exit 128): <command>`). */
@@ -36,6 +40,10 @@ const CONFIG_READ_RACE = /unknown error occurred while reading the configuration
 const RACE_FIRST_LINE = new RegExp(`^Command failed \\(exit 128\\): (?:${GIT_SETUP_COMMANDS.source})`);
 /** git 准备命令超时的报错首行（上游 GitSetupTimeoutError 的 message，#863）：命令要跟在首行 Git command timed out after <毫秒>: 之后。 / The git-setup timeout's error first line (upstream GitSetupTimeoutError's message, #863): the command must follow `Git command timed out after <ms>: ` on the first line. */
 const TIMEOUT_FIRST_LINE = new RegExp(`^Git command timed out after \\d+ms: (?:${GIT_SETUP_COMMANDS.source})`);
+/** podman exec 会话丢失的报错首行（上游 AgentError 的 message 是 <provider> exited with code <N>:\n<detail>，#863）。 / The lost exec session's first line (upstream AgentError's message is `<provider> exited with code <N>:\n<detail>`, #863). */
+const SESSION_LOST_FIRST_LINE = /^\S+ exited with code 125:\s*$/i;
+/** podman exec 会话丢失的紧跟行：podman 自己的报错，要紧跟着首行那一行（验收打回收紧）。 / The lost exec session's next line: podman's own error, required right after the first line (tightened on the acceptance reject). */
+const SESSION_LOST_NEXT_LINE = /^\s*Error: no exec session with ID \S+ found: no such exec session\s*$/i;
 
 /** git 准备命令的统一超时（#863 决定 A）：上游默认 10 秒，5 并发、机器负载高时偶发超时；统一加长到 30 秒，main.ts 五处 createSandbox / prep 传同一值，不做配置项。原地重试沿用同一超时——沙箱的超时在创建时定死（上游 SandboxRunOptions 不收 timeouts），「重试时加长」对沙箱路径做不到。 / The uniform git-setup timeout (#863, decision A): upstream's 10s default trips now and then under load with 5 parallel tickets; uniformly raised to 30s, passed by main.ts at all five createSandbox / prep sites, no config item. Retries keep the same timeout — a sandbox's timeouts are fixed at creation (upstream SandboxRunOptions takes no timeouts), so "lengthen on retry" isn't reachable for the sandbox paths. */
 export const GIT_SETUP_TIMEOUT_MS = 30_000;
@@ -83,13 +91,34 @@ export function isGitSetupTimeout(e: unknown): boolean {
 }
 
 /**
- * withGitSetupRetry / retryGitSetup 的原地重试判定（#852 / #863）：读配置竞争、git 准备命令超时、podman exec 会话丢失
- * 三类之一才算。会话丢失直接用 lifecycle.ts 的 EXEC_SESSION_LOST（错误全文匹配，锚定退出码 125 的形状）。
- * withGitSetupRetry / retryGitSetup's in-place retry predicate (#852 / #863): one of three kinds — the config-read race,
- * a git setup command timeout, or a lost podman exec session. The lost session uses lifecycle.ts's EXEC_SESSION_LOST
- * directly (matched over the whole text, anchored on the exit-125 shape).
+ * 判断一个错误是不是 podman exec 会话丢失（#863，验收打回收紧）：错误首行必须是 <命令> exited with code 125: 的形状，
+ * 且 podman 那句 no exec session 报错要紧跟着首行的下一行——锚定首行加紧跟行。退出码不是 125、或这段文本只是被引用
+ * （嵌在外层报错的详情或 agent 输出里）的都不算：全文匹配连这类错误也命中，真失败被当成抖动整段重试。TRANSIENT
+ * （lifecycle.ts 的 EXEC_SESSION_LOST）仍按全文匹配做分类：retryTransient / classifyFailure 拿到的文本带 stderr 和
+ * 包装前缀（FiberFailure 的 String(e) 以 "(FiberFailure) " 开头），锚定首行会漏掉真错，两边口径只能不同。
+ * Whether an error is a lost podman exec session (#863, tightened on the acceptance reject): the first line must be the
+ * `<command> exited with code 125:` shape, with podman's "no exec session" sentence on the line right after — anchored on
+ * the first line plus the next one. A different exit code, or this text merely quoted (embedded in an outer error's detail
+ * or agent output), doesn't count: whole-text matching hits those too, and a real failure gets rerun as a flake. TRANSIENT
+ * (lifecycle.ts's EXEC_SESSION_LOST) keeps whole-text matching for classification: the text retryTransient /
+ * classifyFailure see carries stderr and wrapping prefixes (FiberFailure's String(e) starts with "(FiberFailure) "), so a
+ * first-line anchor would miss real errors — the two sides necessarily differ.
  */
-const retriableInPlace = (e: unknown): boolean => isGitSetupRace(e) || isGitSetupTimeout(e) || EXEC_SESSION_LOST.test(errorText(e));
+export function isExecSessionLost(e: unknown): boolean {
+  const [first, second = ""] = errorText(e).split("\n");
+  return SESSION_LOST_FIRST_LINE.test(first) && SESSION_LOST_NEXT_LINE.test(second);
+}
+
+/**
+ * withGitSetupRetry / retryGitSetup 的原地重试判定（#852 / #863）：读配置竞争、git 准备命令超时、podman exec 会话丢失
+ * 三类之一才算。会话丢失用本模块的 isExecSessionLost（锚定首行加紧跟行，验收打回收紧）；lifecycle.ts 的
+ * EXEC_SESSION_LOST 是全文匹配，只留给 TRANSIENT 分类。
+ * withGitSetupRetry / retryGitSetup's in-place retry predicate (#852 / #863): one of three kinds — the config-read race,
+ * a git setup command timeout, or a lost podman exec session. The lost session goes through this module's
+ * isExecSessionLost (first line plus the next one, tightened on the acceptance reject); lifecycle.ts's EXEC_SESSION_LOST
+ * matches the whole text and stays classification-only for TRANSIENT.
+ */
+const retriableInPlace = (e: unknown): boolean => isGitSetupRace(e) || isGitSetupTimeout(e) || isExecSessionLost(e);
 
 /**
  * 给沙箱包一层 git 准备命令的原地重试（照 guardSandbox 的 Proxy 写法，返回同一形状的代理，方法绑定 target）：

@@ -1,8 +1,9 @@
 // git 准备命令读配置竞争（exit 128）的原地重试：只重试四条 git 准备命令撞上的读配置错误，其余原样抛出。
 // In-place retry for the git-setup config-read race (exit 128): only the race hitting the four git setup commands retries in place; everything else rethrows as is.
 import { describe, expect, it, vi } from "vitest";
-import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, isGitSetupRace, isGitSetupTimeout, retryGitSetup, safeDirectoryCommand, withGitSetupRetry } from "../src/git-setup-retry.ts";
+import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, isExecSessionLost, isGitSetupRace, isGitSetupTimeout, retryGitSetup, safeDirectoryCommand, withGitSetupRetry } from "../src/git-setup-retry.ts";
 import { EXEC_SESSION_LOST, retryTransient, TRANSIENT } from "../src/lifecycle.ts";
+import { RunTimeout } from "../src/sandbox/deadline.ts";
 
 // 报错文本照抄上游 ExecError 的形状（test/lifecycle.test.ts「临时错误重跑（#176）」第一个用例）。
 // The error text copies upstream ExecError's shape (the first case of test/lifecycle.test.ts's "临时错误重跑（#176）").
@@ -302,6 +303,79 @@ describe("isGitSetupTimeout 与另两类原地重试（#863）", () => {
     expect(EXEC_SESSION_LOST.test(execLostError("codex").message)).toBe(true);
     expect(EXEC_SESSION_LOST.test("Error: no exec session with ID abc123 found: no such exec session")).toBe(false);
     expect(EXEC_SESSION_LOST.test(execLostError().message.replace("code 125", "code 1"))).toBe(false);
+  });
+});
+
+// 验收打回（2026-12-17，PR #878）：会话丢失的原地重试判定要锚定首行加紧跟行——全文匹配的 EXEC_SESSION_LOST
+// 连退出码 1、只在详情里引用这段文本的错误也命中，真失败被当成抖动原地重试 3 次。TRANSIENT 分类侧不动（retryTransient /
+// classifyFailure 拿到的文本带 stderr 和包装前缀，锚定首行会漏掉真错，见 lifecycle.ts 的注释）；超时一类同时补判定
+// 接线的反例——isGitSetupTimeout 换成不锚定的 /timed out/ 时，这些用例必须打红。
+// Acceptance reject (2026-12-17, PR #878): the lost session's in-place retry predicate must anchor the first line plus
+// the line right after — the whole-text EXEC_SESSION_LOST also matched an exit-1 error that merely quoted the text in its
+// detail, and a real failure got retried in place three times as a flake. The TRANSIENT classification side stays
+// untouched (the text retryTransient / classifyFailure see carries stderr and wrapping prefixes, so a first-line anchor
+// would miss real errors; see lifecycle.ts's comment); the timeout kind gains wiring negatives too — these cases must go
+// red if isGitSetupTimeout were swapped for an unanchored /timed out/.
+describe("isExecSessionLost 与判定接线的反例（#863 验收打回）", () => {
+  it("正例：首行是 <provider> exited with code 125:、紧跟行是 podman 的报错——provider 名任意", () => {
+    expect(isExecSessionLost(execLostError())).toBe(true);
+    expect(isExecSessionLost(execLostError("codex"))).toBe(true);
+  });
+
+  it("反例 1：退出码为 1、只在详情里引用这段文本的不算", () => {
+    expect(isExecSessionLost(new Error(`claude-code exited with code 1:\nagent output mentioned\n${execLostError().message}`))).toBe(false);
+  });
+
+  it("反例 2：125 文本嵌在更深的行（外层报错引用）不算", () => {
+    expect(isExecSessionLost(new Error(`session wrapper failed\n${execLostError().message}`))).toBe(false);
+  });
+
+  it("反例 3：首行像会话丢失，但 podman 那句不在紧跟行（中间隔了别的输出）不算", () => {
+    expect(isExecSessionLost(new Error("claude-code exited with code 125:\nretry log follows\nError: no exec session with ID abc123 found: no such exec session"))).toBe(false);
+  });
+
+  it("反例 1 接线：退出码为 1、详情引用文本的错误不原地重试——run 只调一次、原样抛出", async () => {
+    const e = new Error(`claude-code exited with code 1:\nagent output mentioned\n${execLostError().message}`);
+    const sb = fakeSandbox(async () => {
+      throw e;
+    });
+    const sleeps: number[] = [];
+    await expect(withGitSetupRetry(sb, { sleep: async (ms) => void sleeps.push(ms) }).run({})).rejects.toBe(e);
+    expect(sb.run).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("反例 2 接线：125 文本嵌在更深行不原地重试——run 只调一次、原样抛出", async () => {
+    const e = new Error(`session wrapper failed\n${execLostError().message}`);
+    const sb = fakeSandbox(async () => {
+      throw e;
+    });
+    const sleeps: number[] = [];
+    await expect(withGitSetupRetry(sb, { sleep: async (ms) => void sleeps.push(ms) }).run({})).rejects.toBe(e);
+    expect(sb.run).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("超时接线反例：timed out 只在第 2 行（agent 输出引用）不原地重试——run 只调一次", async () => {
+    const e = new Error('Agent output mentioned\nGit command timed out after 10000ms: git config --global user.email "a@b"');
+    const sb = fakeSandbox(async () => {
+      throw e;
+    });
+    const sleeps: number[] = [];
+    await expect(withGitSetupRetry(sb, { sleep: async (ms) => void sleeps.push(ms) }).run({})).rejects.toBe(e);
+    expect(sb.run).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("超时接线反例：阶段超时（RunTimeout）不是 git 准备超时——run 只调一次、原样抛出", async () => {
+    const e = new RunTimeout("stage", 900, "implement");
+    const sb = fakeSandbox(async () => {
+      throw e;
+    });
+    const sleeps: number[] = [];
+    await expect(withGitSetupRetry(sb, { sleep: async (ms) => void sleeps.push(ms) }).run({})).rejects.toBe(e);
+    expect(sb.run).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
   });
 });
 
