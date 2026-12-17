@@ -73,6 +73,10 @@ describe("classifyFailure", () => {
     expect(classifyFailure(undefined, { phase: "gate", stderr: "ssh: handshake failed: connection reset by peer" }).class).toBe("transient");
   });
 
+  it("transient：podman exec 会话丢失（exit 125、no such exec session，#863）归临时错误，不再归 unknown", () => {
+    expect(classifyFailure(new Error("claude-code exited with code 125:\nError: no exec session with ID abc found: no such exec session"), { phase: "review" }).class).toBe("transient");
+  });
+
   it("resource：GitHub 限流 / Actions 额度的原文归外部额度（#391），reason 固定，不归 transient、code 或 unknown", () => {
     const quota = (r: { class: FailureClass; reason: string }) => expect(r).toMatchObject({ class: "resource", reason: EXTERNAL_QUOTA_REASON });
     quota(classifyFailure(new Error("API rate limit exceeded for 140.82.115.6. (But here's the good news: Authenticated requests get a higher rate limit.)"), { phase: "schedule" }));
@@ -114,6 +118,10 @@ describe("classifyFailure", () => {
     const r = classifyFailure(new Error("something odd happened"), { phase: "implement" });
     expect(r).toMatchObject({ class: "unknown" });
     expect(r.evidence).toBe("Error: something odd happened");
+  });
+
+  it("unknown：普通退出码 125（不是 exec 会话丢失的形状，#863）仍归 unknown", () => {
+    expect(classifyFailure(new Error("claude-code exited with code 125:\nError: something else"), { phase: "review" }).class).toBe("unknown");
   });
 
   it("退出码 137、stderr 没有 [sandpipe] 资源行时不归 resource（退出码不单独决定类别）", () => {

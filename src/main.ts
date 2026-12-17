@@ -110,7 +110,7 @@ import {
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
-import { ensureSafeDirectory, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
+import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
@@ -255,6 +255,12 @@ const AGENT_IDLE_TIMEOUT_S = project.agentIdleTimeoutS;
 // 阶段与单票时长（S03，#206）：不配时为空对象，guardSandbox / asStage / timeoutScope 什么都不加，只剩空闲超时。
 // Stage and ticket time limits (S03, #206): an empty object when unset, so guardSandbox / asStage / timeoutScope add nothing and only the idle timeout remains.
 const TIMEOUTS = project.runPolicy.timeouts ?? {};
+// git 准备超时统一 30 秒（#863 决定 A）：上游默认 10 秒在 5 并发、机器负载高时偶发超时；五处 createSandbox / prep
+// 传同一值，原地重试沿用同一超时（沙箱的超时在创建时定死）。不做 runPolicy 配置项。
+// The git-setup timeout is a uniform 30s (#863, decision A): upstream's 10s default trips now and then under load with
+// 5 parallel tickets; all five createSandbox / prep sites pass the same value and retries keep it (a sandbox's timeouts
+// are fixed at creation). No runPolicy item for it.
+const GIT_SETUP_TIMEOUTS = { gitSetupMs: GIT_SETUP_TIMEOUT_MS } as const;
 /**
  * 把一次不经 guardSandbox 的会话（prep 的 sandcastle.run）当成一个阶段：signal 在 stageS 秒后以 RunTimeout 中断。
  * Treat one session that doesn't go through guardSandbox (prep's sandcastle.run) as a stage: the signal aborts with a RunTimeout after stageS seconds.
@@ -2528,6 +2534,7 @@ async function build(issue: Issue) {
       // 建沙箱时带上票号（#545）：ECS 任务打 sandpipe.issue 标签。 / The issue number rides the creation (#545): the ECS task gets the sandpipe.issue tag.
       sandbox: sandboxFor(env, issue.id),
       copyToWorktree,
+      timeouts: GIT_SETUP_TIMEOUTS,
     });
     const guarded = guardSandbox(
       await raceSignal(creating, ticket.signal).catch((e: unknown) => {
@@ -3209,8 +3216,9 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
     // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。建沙箱带票号（#545），同 build 路径。
     // The conflict-resolving rebase session is bound by the stage limit too (S03, #206). The creation carries the issue number (#545), same as the build path.
-    // git 准备命令的读配置竞争原地重试（#852）。 / The git-setup config-read race retries in place (#852).
-    const sandbox = withGitSetupRetry(guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree }), { stageS: TIMEOUTS.stageS }));
+    // git 准备命令的读配置竞争原地重试（#852）；票已取消就不再原地重试（#863 补上 stop，同 build）。超时统一 30 秒（#863）。
+    // The git-setup config-read race retries in place (#852); a cancelled ticket stops the in-place retries too (#863 adds stop, same as build). The timeout is a uniform 30s (#863).
+    const sandbox = withGitSetupRetry(guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree, timeouts: GIT_SETUP_TIMEOUTS }), { stageS: TIMEOUTS.stageS }), { stop: () => cancels.get(issue.id)?.signal.aborted === true });
     opened = sandbox;
     await prepareSandbox(sandbox, issue.id, "rebase", ts);
     const behind = await sandbox.exec(`git merge-base --is-ancestor ${targetRef(issue)} HEAD`);
@@ -4608,6 +4616,7 @@ async function fullGateAt(
       baseBranch: baseRef,
       sandbox: sandboxFor(acceptSandboxEnv(env, project.forge.tokenEnv, !!opts.blankToken)),
       copyToWorktree,
+      timeouts: GIT_SETUP_TIMEOUTS,
     }),
   );
   // git 准备命令的读配置竞争原地重试（#852）：只多重试 git 准备这一步，不放宽任何合并关卡。
@@ -4734,6 +4743,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // of both is the complete set.
         sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
         copyToWorktree,
+        timeouts: GIT_SETUP_TIMEOUTS,
       }),
     );
     try {
@@ -5561,6 +5571,7 @@ async function schedule(): Promise<ScheduleResult> {
         signal,
         // 沙箱 env 同 sandboxFor({})（#573）：凭据清空（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）、ECS 下的 GH_REPO 都一样——prep 的 agent 同样要 gh 定位仓库（不传 issue，行为与原来一字不差）。 / The sandbox env is sandboxFor({}) (#573): credential clearing (the notification webhook URL, GH_TOKEN with agentApp configured, keys excluded by any phase when the list is set, S05d2) and the ECS GH_REPO all match — prep's agent needs gh to locate the repository too (no issue passed, behavior verbatim as before).
         sandbox: sandboxFor({}),
+        timeouts: GIT_SETUP_TIMEOUTS,
         name: `prep-${issue.number}`,
         maxIterations: 1,
         idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,

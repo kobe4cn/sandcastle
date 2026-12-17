@@ -6,7 +6,9 @@
 // 首行（Command failed (exit 128): <命令>，#857）——agent 输出里同时出现命令和那句报错不算。prep 走顶层 sandcastle.run、
 // 不经沙箱代理，用 retryGitSetup 薄封装原地重试整段调用。判断逻辑全在本模块：main.ts 顶层有副作用，不能被测试 import。
 // 不放进 src/sandbox/（整个目录受保护，ADR 0008）。
-//
+// #863 起同一层还认两类沙箱抖动：git 准备命令超时（上游默认 10 秒，5 并发、机器负载高时偶发超过；超时统一改成
+// GIT_SETUP_TIMEOUT_MS 的 30 秒，main.ts 五处 createSandbox / prep 传同一值——沙箱的超时在创建时定死，重试沿用同一超时）
+// 和 podman exec 会话丢失（lifecycle.ts 的 EXEC_SESSION_LOST）。判定同样锚定错误首行。
 // In-place retry for the git-setup config-read race (exit 128) (#850 / #852 / #857): upstream sandbox.run runs four git setup
 // commands in the sandbox before every session (safe.directory, user.name, user.email, rev-parse --abbrev-ref HEAD);
 // while the host writes the shared .git/config (lock file, rename) the container reads the half-written file through
@@ -18,8 +20,12 @@
 // sandbox proxy, so retryGitSetup wraps that whole call in the same in-place retry. All the judgement lives here:
 // main.ts has top-level side effects and can't be imported by tests. Kept out of
 // src/sandbox/ (the whole directory is protected, ADR 0008).
+// Since #863 the same layer recognises two more sandbox flakes: a git setup command timeout (upstream's 10s default
+// trips now and then under load with 5 parallel tickets; the timeout becomes GIT_SETUP_TIMEOUT_MS's uniform 30s, passed
+// by main.ts at all five createSandbox / prep sites — a sandbox's timeouts are fixed at creation, so retries keep the
+// same timeout) and a lost podman exec session (lifecycle.ts's EXEC_SESSION_LOST). Anchored on the first line likewise.
 
-import { NEVER_RETRY_TEXT } from "./lifecycle.ts";
+import { EXEC_SESSION_LOST, NEVER_RETRY_TEXT } from "./lifecycle.ts";
 import { t } from "./term.ts";
 
 /** 四条 git 准备命令加上 #853 探测命令的开头（上游 setUpSandboxGit 与 ensureSafeDirectory，错误首行形如 Command failed (exit 128): <命令>）。 / The four git setup commands plus #853's probe prefix (upstream setUpSandboxGit and ensureSafeDirectory; an error's first line looks like `Command failed (exit 128): <command>`). */
@@ -28,6 +34,11 @@ const GIT_SETUP_COMMANDS = /git config --global --add safe\.directory|git config
 const CONFIG_READ_RACE = /unknown error occurred while reading the configuration files/i;
 /** 锚定错误首行的判定（#857）：命令要跟在首行 Command failed (exit 128): 之后。 / The first-line-anchored judgement (#857): the command must follow `Command failed (exit 128): ` on the first line. */
 const RACE_FIRST_LINE = new RegExp(`^Command failed \\(exit 128\\): (?:${GIT_SETUP_COMMANDS.source})`);
+/** git 准备命令超时的报错首行（上游 GitSetupTimeoutError 的 message，#863）：命令要跟在首行 Git command timed out after <毫秒>: 之后。 / The git-setup timeout's error first line (upstream GitSetupTimeoutError's message, #863): the command must follow `Git command timed out after <ms>: ` on the first line. */
+const TIMEOUT_FIRST_LINE = new RegExp(`^Git command timed out after \\d+ms: (?:${GIT_SETUP_COMMANDS.source})`);
+
+/** git 准备命令的统一超时（#863 决定 A）：上游默认 10 秒，5 并发、机器负载高时偶发超时；统一加长到 30 秒，main.ts 五处 createSandbox / prep 传同一值，不做配置项。原地重试沿用同一超时——沙箱的超时在创建时定死（上游 SandboxRunOptions 不收 timeouts），「重试时加长」对沙箱路径做不到。 / The uniform git-setup timeout (#863, decision A): upstream's 10s default trips now and then under load with 5 parallel tickets; uniformly raised to 30s, passed by main.ts at all five createSandbox / prep sites, no config item. Retries keep the same timeout — a sandbox's timeouts are fixed at creation (upstream SandboxRunOptions takes no timeouts), so "lengthen on retry" isn't reachable for the sandbox paths. */
+export const GIT_SETUP_TIMEOUT_MS = 30_000;
 
 /**
  * 照 retryTransient 取文本的办法取要判定的文本：有字符串 .stderr 用它；否则 Error 取 message——上游错误经
@@ -59,18 +70,41 @@ export function isGitSetupRace(e: unknown): boolean {
 }
 
 /**
+ * 判断一个错误是不是 git 准备命令撞上的超时（#863）：错误首行要匹配 Git command timed out after <毫秒>: 加四条准备命令
+ * 或 #853 探测命令之一——锚定首行，agent 输出里第二行起出现那句不算；超时的不是 git 准备命令也不算。上游
+ * GitSetupTimeoutError 经 Effect 包装后 message 仍是原文，errorText 取得到。
+ * Whether an error is a timeout hitting a git setup command (#863): the first line must match `Git command timed out
+ * after <ms>: ` plus one of the four setup commands or #853's probe — anchored on the first line, so the sentence past
+ * line one inside agent output doesn't count, and neither does a timeout on a command that isn't a git setup one.
+ * Upstream GitSetupTimeoutError's message stays the original text through Effect's wrapping, which errorText reaches.
+ */
+export function isGitSetupTimeout(e: unknown): boolean {
+  return TIMEOUT_FIRST_LINE.test(errorText(e).split("\n")[0]);
+}
+
+/**
+ * withGitSetupRetry / retryGitSetup 的原地重试判定（#852 / #863）：读配置竞争、git 准备命令超时、podman exec 会话丢失
+ * 三类之一才算。会话丢失直接用 lifecycle.ts 的 EXEC_SESSION_LOST（错误全文匹配，锚定退出码 125 的形状）。
+ * withGitSetupRetry / retryGitSetup's in-place retry predicate (#852 / #863): one of three kinds — the config-read race,
+ * a git setup command timeout, or a lost podman exec session. The lost session uses lifecycle.ts's EXEC_SESSION_LOST
+ * directly (matched over the whole text, anchored on the exit-125 shape).
+ */
+const retriableInPlace = (e: unknown): boolean => isGitSetupRace(e) || isGitSetupTimeout(e) || EXEC_SESSION_LOST.test(errorText(e));
+
+/**
  * 给沙箱包一层 git 准备命令的原地重试（照 guardSandbox 的 Proxy 写法，返回同一形状的代理，方法绑定 target）：
- * run 抛出的错误只有同时满足这四条才原地重试——isGitSetupRace 认得、未取消（stop）、文本不命中 NEVER_RETRY_TEXT、
- * 次数未用完。attempts 是总尝试次数（默认 3，即最多原地重试 2 次、间隔 delayMs=300ms），等待期间取消也不再发起
- * 下一次。用完次数把最后一个错误原样抛出，交给外层的 retryTransient 兜底；guardSandbox 在里层，每次重试都有
- * 自己的阶段超时。上游 0.14.1 自己的重试只管退出码 126/137，不管 128，所以只能在我们这一侧包。
+ * run 抛出的错误只有同时满足这四条才原地重试——retriableInPlace 认得（读配置竞争 / 超时 / exec 会话丢失三类，#863）、
+ * 未取消（stop）、文本不命中 NEVER_RETRY_TEXT、次数未用完。attempts 是总尝试次数（默认 3，即最多原地重试 2 次、
+ * 间隔 delayMs=300ms），等待期间取消也不再发起下一次。用完次数把最后一个错误原样抛出，交给外层的 retryTransient
+ * 兜底；guardSandbox 在里层，每次重试都有自己的阶段超时。上游 0.14.1 自己的重试只管退出码 126/137，不管 128，
+ * 所以只能在我们这一侧包。
  * Wrap a sandbox with an in-place retry for the git setup commands (the guardSandbox Proxy pattern; returns a proxy of
- * the same shape, methods bound to the target): a run error retries in place only when all four hold — isGitSetupRace
- * recognises it, not cancelled (stop), the text misses NEVER_RETRY_TEXT, and attempts remain. attempts counts total
- * tries (3 by default, so at most 2 in-place retries delayMs=300ms apart), and a cancel during the wait starts no next
- * try. With the attempts spent the last error rethrows as is for the outer retryTransient; guardSandbox sits inside, so
- * every retry gets its own stage timeout. Upstream 0.14.1's own retry only covers exit codes 126/137, not 128, so
- * wrapping on our side is the only option.
+ * the same shape, methods bound to the target): a run error retries in place only when all four hold — retriableInPlace
+ * recognises it (race / timeout / lost exec session, three kinds, #863), not cancelled (stop), the text misses
+ * NEVER_RETRY_TEXT, and attempts remain. attempts counts total tries (3 by default, so at most 2 in-place retries
+ * delayMs=300ms apart), and a cancel during the wait starts no next try. With the attempts spent the last error rethrows
+ * as is for the outer retryTransient; guardSandbox sits inside, so every retry gets its own stage timeout. Upstream
+ * 0.14.1's own retry only covers exit codes 126/137, not 128, so wrapping on our side is the only option.
  */
 export function withGitSetupRetry<S extends { run: (...a: any[]) => Promise<any> }>(
   sb: S,
@@ -85,11 +119,17 @@ export function withGitSetupRetry<S extends { run: (...a: any[]) => Promise<any>
             try {
               return await target.run(...args);
             } catch (e) {
-              if (!isGitSetupRace(e) || stop() || NEVER_RETRY_TEXT.test(errorText(e)) || attempt >= attempts) throw e;
+              if (!retriableInPlace(e) || stop() || NEVER_RETRY_TEXT.test(errorText(e)) || attempt >= attempts) throw e;
               const first = errorText(e).split("\n")[0].slice(0, 160);
+              // 警告文案按错误类别分别写（#863）：读配置竞争、超时、会话丢失各自点名，读配置竞争那条原文保留。
+              // The warning names the error's category (#863): race, timeout or lost session; the race wording stays as it was.
+              let what: string;
+              if (isGitSetupRace(e)) what = t("git 准备命令撞上读配置竞争", "a git setup command hit the config-read race");
+              else if (isGitSetupTimeout(e)) what = t("git 准备命令超时", "a git setup command timed out");
+              else what = t("podman exec 会话丢失", "the podman exec session was lost");
               console.warn(t(
-                `  ⚠ git 准备命令撞上读配置竞争（${first}），${delayMs} 毫秒后原地重试（第 ${attempt}/${attempts - 1} 次）`,
-                `  ⚠ a git setup command hit the config-read race (${first}); retrying in place in ${delayMs}ms (attempt ${attempt}/${attempts - 1})`,
+                `  ⚠ ${what}（${first}），${delayMs} 毫秒后原地重试（第 ${attempt}/${attempts - 1} 次）`,
+                `  ⚠ ${what} (${first}); retrying in place in ${delayMs}ms (attempt ${attempt}/${attempts - 1})`,
               ));
               await sleep(delayMs);
               // 等待期间取消也不再重试：取消是人的意图（同 retryTransient）。 / A cancel during the wait stops the retries too: a cancel is the human's intent (same as retryTransient).
@@ -153,13 +193,15 @@ export async function ensureSafeDirectory(
  * bind-mount 下的 head 模式），所以在外层把整段调用套进 withGitSetupRetry——git 准备在 agent 启动之前，失败时没有副作用，
  * 上游会自己关沙箱。withStage 之类放在调用方的回调里层，每次尝试有自己的阶段超时；attempts / delayMs / sleep / stop 与
  * withGitSetupRetry 相同（prep 没有取消信号，stop 用默认值），用完次数同样把错误原样抛给外层 retryTransient 兜底。
+ * 原地重试判定与 withGitSetupRetry 共用（读配置竞争 / 超时 / exec 会话丢失，#863）。
  * Retry one call that bypasses the sandbox proxy in place (#857, for prep): prep goes through the top-level sandcastle.run;
  * upstream RunOptions only takes a provider factory with no hook into the git setup stage, so the inner sandbox's run is
  * out of reach (createSandbox needs a branch and builds a worktree, which would change prep's bind-mounted head mode), so
  * the whole call goes into withGitSetupRetry from the outside — git setup runs before the agent starts, a failure has no
  * side effects, and upstream closes the sandbox itself. withStage and the like sit inside the caller's callback, so every
  * retry gets its own stage timeout; attempts / delayMs / sleep / stop match withGitSetupRetry (prep has no cancel signal,
- * stop stays defaulted), and with the attempts spent the error rethrows as is to the outer retryTransient.
+ * stop stays defaulted), and with the attempts spent the error rethrows as is to the outer retryTransient. The in-place
+ * predicate is shared with withGitSetupRetry (race / timeout / lost exec session, #863).
  */
 export function retryGitSetup<T>(
   fn: () => Promise<T>,
