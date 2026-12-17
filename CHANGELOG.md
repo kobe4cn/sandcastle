@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 已关闭票残留清理和拆分父票自动关闭节流成每 30 分钟一次（#867，父票 #861）：`src/schedule-quota.ts` 新增导出 `CLOSED_SWEEP_INTERVAL_MS`（30 分钟）与纯函数 `sweepDue(lastAt, now, intervalMs)`（`lastAt` 为 undefined 即 true——进程启动后的第一轮照跑；距上次满间隔才 true），调度轮每轮查六个标签（prepped / pr-open / merging / reviewed / stuck / waiting-main）的已关闭票、外加 `closeFinishedParents` 的一次 `--search`（走搜索限流）改为到点才跑；`src/main.ts` 的 `schedule()` 用模块级 `lastClosedSweepAt` 判断（不在每轮的缓存清空里清掉，重启后首轮照跑），时间戳在执行之后才写（失败也写，一次查不到的残留等下次、不变成每轮重试），`cleanupClosedIssues` 加 `sweepLabels` 参数只把标签循环包进条件——后半段的分支 / worktree 清理只用 git、`issueState`、`findPr`，每轮照旧；不影响调度正确性的 `syncHostBase`、`resumeWaitingMain` 等查询不节流。`test/schedule-quota.test.ts` 新增 4 条（首次为 true、间隔内为 false、到点为 true、自定义间隔生效）；docs/internal/sandcastle.md 已关闭票清理 / 拆分父票自动关闭两处同步（closes #867）
+- GitHub 上两处查询改走 REST（core 额度），避开 search 接口限流（#865，父票 #861）：`src/forges/github.ts` 的 `listClosedIssueNumbers`（已关闭票残留清理按标签列票）改调 `gh api "repos/{owner}/{repo}/issues?labels=…&state=closed&per_page=100"`，REST 的 issues 列表混着 PR（带 `pull_request` 字段），在 `--jq` 里滤掉；`findPr`（按 head 分支找 PR，落地对账、清理、blocker 查询共用）改调 `gh api "repos/{owner}/{repo}/pulls?head={owner}:<分支>&state=open"`，merged 借 `state=closed` 再按 `merged_at != null` 在 `--jq` 里挑（REST 没有 merged 状态）；分支名与标签名都过 `encodeURIComponent`，接口签名和返回值不变（`gitlab.ts` 本来就走 REST）。`listSplitParents` 和 `listOpenIssues` 仍走 search，分别在 #861 的节流子票和单独子票处理。`test/forge-github.test.ts` 重写这两个方法的 argv 断言并补空结果用例（closes #865）
 
 ## 1.5.3
 
