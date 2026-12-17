@@ -1,8 +1,8 @@
 // git 准备命令读配置竞争（exit 128）的原地重试：只重试四条 git 准备命令撞上的读配置错误，其余原样抛出。
 // In-place retry for the git-setup config-read race (exit 128): only the race hitting the four git setup commands retries in place; everything else rethrows as is.
 import { describe, expect, it, vi } from "vitest";
-import { isGitSetupRace, withGitSetupRetry } from "../src/git-setup-retry.ts";
-import { retryTransient } from "../src/lifecycle.ts";
+import { ensureSafeDirectory, isGitSetupRace, safeDirectoryCommand, withGitSetupRetry } from "../src/git-setup-retry.ts";
+import { retryTransient, TRANSIENT } from "../src/lifecycle.ts";
 
 // 报错文本照抄上游 ExecError 的形状（test/lifecycle.test.ts「临时错误重跑（#176）」第一个用例）。
 // The error text copies upstream ExecError's shape (the first case of test/lifecycle.test.ts's "临时错误重跑（#176）").
@@ -149,5 +149,86 @@ describe("withGitSetupRetry（#852）", () => {
     expect(sb.exec).toHaveBeenCalledTimes(1);
     expect(sb.exec.mock.instances[0]).toBe(sb);
     await expect(wrapped.run({})).resolves.toBe("run-ok");
+  });
+});
+
+// 假 exec：按队列依次返回结果，队列用完重复最后一个（Sandbox.exec 返回结果对象、不抛错）。
+// A fake exec: returns queue entries in order, repeating the last one (Sandbox.exec resolves with a result object; it doesn't throw).
+function queuedExec(results: Array<{ exitCode: number; stderr?: string }>) {
+  let i = 0;
+  return vi.fn(async (_cmd: string) => {
+    const r = results[Math.min(i, results.length - 1)];
+    i++;
+    return { exitCode: r.exitCode, stdout: "", stderr: r.stderr ?? "" };
+  });
+}
+
+describe("safeDirectoryCommand / ensureSafeDirectory（#853）", () => {
+  const raceStderr = "fatal: unknown error occurred while reading the configuration files";
+
+  it("拼命令：已有这一项先 --fixed-value --get 探测，没有才 || 追加一次；2>&1 只在探测那一侧", () => {
+    const cmd = safeDirectoryCommand();
+    expect(cmd).toContain(`--fixed-value --get safe.directory "$PWD"`);
+    expect(cmd).toContain(`|| git config --global --add safe.directory "$PWD"`);
+    // 2>&1 只出现在 || 左侧（探测步吞掉自己的报错）；--add 那一侧不加，失败要原样暴露给重试判断。
+    // 2>&1 only appears left of || (the probe swallows its own error); the --add side must not have it so its failure stays visible to the retry judgement.
+    expect(cmd.indexOf("2>&1")).toBeLessThan(cmd.indexOf("||"));
+    expect(cmd.slice(cmd.indexOf("||"))).not.toContain("2>&1");
+  });
+
+  it("exitCode 0（已有这一项，|| 短路）：exec 只调一次，成功返回不 sleep", async () => {
+    const exec = queuedExec([{ exitCode: 0 }]);
+    const sleeps: number[] = [];
+    await expect(ensureSafeDirectory(exec, { sleep: async (ms) => void sleeps.push(ms) })).resolves.toBeUndefined();
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec.mock.calls[0][0]).toBe(safeDirectoryCommand());
+    expect(sleeps).toEqual([]);
+  });
+
+  it("第一次 128 读配置竞争、第二次成功：原地重试不抛，sleep 300ms 一次", async () => {
+    const exec = queuedExec([{ exitCode: 128, stderr: raceStderr }, { exitCode: 0 }]);
+    const sleeps: number[] = [];
+    await expect(ensureSafeDirectory(exec, { sleep: async (ms) => void sleeps.push(ms) })).resolves.toBeUndefined();
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([300]);
+  });
+
+  it("128 但不是读配置竞争（not a git repository）：直接抛、只调一次，错误文本带命令", async () => {
+    const exec = queuedExec([{ exitCode: 128, stderr: "fatal: not a git repository (or any of the parent directories): .git" }]);
+    const sleeps: number[] = [];
+    const err = await ensureSafeDirectory(exec, { sleep: async (ms) => void sleeps.push(ms) }).catch((e) => e);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain(safeDirectoryCommand());
+    expect(err.message).toContain("not a git repository");
+    // 不设 .stderr 属性：errorText 会只看 stderr、里面没有命令，isGitSetupRace 与 retryTransient 就认不出。 / No .stderr property: errorText would look only at stderr, which lacks the command, and isGitSetupRace and retryTransient would miss it.
+    expect(err).not.toHaveProperty("stderr");
+  });
+
+  it("其他非 0 退出码（exitCode 1，哪怕报错文本像读配置竞争）：直接抛、不重试", async () => {
+    const exec = queuedExec([{ exitCode: 1, stderr: raceStderr }]);
+    const sleeps: number[] = [];
+    await expect(ensureSafeDirectory(exec, { sleep: async (ms) => void sleeps.push(ms) })).rejects.toThrow("Command failed (exit 1)");
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("连续 3 次读配置竞争：重试到次数用完抛出，文本被 TRANSIENT 认出且含命令，交给 retryTransient 兜底", async () => {
+    const exec = queuedExec([{ exitCode: 128, stderr: raceStderr }]);
+    const sleeps: number[] = [];
+    const err = await ensureSafeDirectory(exec, { sleep: async (ms) => void sleeps.push(ms) }).catch((e) => e);
+    expect(exec).toHaveBeenCalledTimes(3);
+    expect(sleeps).toEqual([300, 300]);
+    expect(TRANSIENT.test(err.message)).toBe(true);
+    expect(err.message).toContain(safeDirectoryCommand());
+  });
+
+  it("错误文本命中 NEVER_RETRY_TEXT（如 operation was aborted）不重试，直接抛", async () => {
+    const exec = queuedExec([{ exitCode: 128, stderr: `${raceStderr}\nError: the operation was aborted` }]);
+    const sleeps: number[] = [];
+    await expect(ensureSafeDirectory(exec, { sleep: async (ms) => void sleeps.push(ms) })).rejects.toThrow("operation was aborted");
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
   });
 });

@@ -110,7 +110,7 @@ import {
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
-import { withGitSetupRetry } from "./git-setup-retry.ts";
+import { ensureSafeDirectory, withGitSetupRetry } from "./git-setup-retry.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
@@ -831,7 +831,9 @@ async function pristine(sandbox: Sandbox): Promise<boolean> {
 async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate", tenants: readonly Tenant[] = []): Promise<void> {
   // 上游只在传了 hooks 时才设置 safe.directory（sandbox.run 自己也会设），rebase 的 git merge-base 和门槛都在任何 run 之前就跑 git，去掉 hooks 后得自己补。
   // Upstream sets safe.directory only when hooks are passed (sandbox.run sets it too); rebase's git merge-base and the gate run git before any run, so it must be set here once hooks are gone.
-  await sandbox.exec(`git config --global --add safe.directory "$PWD"`);
+  // 这条幂等（ensureSafeDirectory）：已有这一项就不写 ~/.gitconfig（上游每次 run 无条件 --add，重复行越积越多）；失败会抛出（以前被悄悄吞掉），读配置竞争原地重试。
+  // The command is idempotent (ensureSafeDirectory): an existing entry means no ~/.gitconfig write (upstream --adds unconditionally on every run, piling up duplicates); a failure throws now (it used to be swallowed silently), and the config-read race retries in place.
+  await ensureSafeDirectory((cmd) => sandbox.exec(cmd));
   // 服务可达检查（S07c、ADR 0011）：宿主机启动时的预检证明不了沙箱网络通，声明了服务就从沙箱内部对每个服务的 host:port
   // 做 TCP 连接（5 秒超时，reachScript 生成的脚本经 shellQuote 进命令行，脚本里没有单引号）。连不上抛 GateEnvError：
   // 文案带 ECONNREFUSED（TRANSIENT / 门槛环境错误认它），按「服务连不上」定时重跑、打 stuck，不进 fix 会话。
