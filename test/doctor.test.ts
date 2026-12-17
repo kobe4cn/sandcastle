@@ -61,7 +61,7 @@ const runner =
 /**
  * tokenOk=false 时用 .env 的 token 调 gh api 返回 403（模拟 token 没给 Pull requests 权限）；
  * tokenOk="issues404" 时 issue 探针返回 404（模拟 fine-grained token 选不到个人账号下的仓库，#460）。
- * issues 是 issue list 按接入标签（Sandcastle）返回的 open 票，mainBroken 是按 sandcastle:main-broken 返回的票号；
+ * issues 是 listOpenIssues 按接入标签（Sandcastle）返回的 open 票（REST 列表接口，#866），mainBroken 是按 sandcastle:main-broken 返回的票号；
  * missing 里的编号 issue view 报不存在，failing 里的报网络错误，其他返回 OPEN。
  * comments 是「其他控制进程」一节按号读的票评论（{body, login, bot}，与 github forge 的 issueComments 同构）。
  * logins 是 agent 身份检查的两边登录名（#191）：api user 不带 env 是 viewerLogin（宿主机，host），带 GH_TOKEN 是
@@ -94,6 +94,18 @@ function fakeGh(
       if (commentsPath)
         return (tickets.comments?.[Number(commentsPath[1])] ?? []).map((c) => JSON.stringify({ body: c.body, login: c.login, bot: c.bot === true })).join("\n");
       if (/^repos\/\{owner\}\/\{repo\}\/collaborators\/[^/]+\/permission$/.test(args[1] ?? "")) return "write";
+      // listOpenIssues 的 REST 列表（#866）也不带 token 跑，同样要排在「没用 .env 的 token」那条之前
+      if (/^repos\/\{owner\}\/\{repo\}\/issues\?labels=/.test(args[1] ?? "")) {
+        if (tickets.listError) throw new Error("issue list 超时");
+        // doctor 只按单标签查 open 票：接入标签走 issues，sandcastle:main-broken 走 mainBroken，两边互不串
+        const label = decodeURIComponent(/labels=([^&]+)/.exec(args[1] ?? "")?.[1] ?? "");
+        const list = label === "sandcastle:main-broken" ? (tickets.mainBroken ?? []).map((n) => ({ number: n, body: "无" })) : (tickets.issues ?? []);
+        return list
+          .map((i) =>
+            JSON.stringify({ number: i.number, title: `票 ${i.number}`, body: i.body, labels: [label], updatedAt: "2026-11-26T00:00:00Z", login: "alice", bot: false, assignees: [] }),
+          )
+          .join("\n");
+      }
       if (env?.GH_TOKEN !== "x" && env?.GH_TOKEN !== "y") throw new Error(`没用 .env 的 token：${env?.GH_TOKEN}`);
       if (tokenOk === "issues404" && args[1]!.includes("/issues")) throw Object.assign(new Error("gh"), { stderr: "HTTP 404: Not Found" });
       if (tokenOk === false && args[1]!.includes("/pulls")) throw Object.assign(new Error("gh"), { stderr: "HTTP 403: Resource not accessible by personal access token" });
@@ -103,15 +115,6 @@ function fakeGh(
     if (args[0] === "label" && args[1] === "create") {
       created.push(args);
       return "";
-    }
-    if (args[0] === "issue" && args[1] === "list") {
-      if (tickets.listError) throw new Error("issue list 超时");
-      // doctor 只按 --label 查 open 票：接入标签走 issues，sandcastle:main-broken 走 mainBroken，两边互不串
-      const label = args[args.indexOf("--label") + 1];
-      const list = label === "sandcastle:main-broken" ? (tickets.mainBroken ?? []).map((n) => ({ number: n, body: "无" })) : (tickets.issues ?? []);
-      return JSON.stringify(
-        list.map((i) => ({ ...i, title: `票 ${i.number}`, labels: [{ name: label }], updatedAt: "2026-11-26T00:00:00Z", author: { login: "alice", is_bot: false } })),
-      );
     }
     if (args[0] === "issue" && args[1] === "view") {
       const m = Number(args[2]);

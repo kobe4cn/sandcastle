@@ -22,33 +22,34 @@ function fakeGh(...outputs: string[]) {
 }
 
 describe("githubForge 发给 gh 的参数", () => {
-  it("listOpenIssues 用 --label（实时接口），标签名摊平成字符串，作者归一成 login / bot，指派人归一成 login 列表", () => {
+  it("listOpenIssues 走 REST issues 列表（#866，实时、core 额度）：标签 URL 编码后逗号连接、--paginate，作者归一成 login / bot，指派人归一成 login 列表", () => {
+    // --jq 每行一条 @json（fakeGh 不执行 jq，夹具直接给 jq 的输出形状）
     const { forge, calls } = fakeGh(
-      JSON.stringify([
-        { number: 7, title: "t", body: "b", labels: [{ name: "Sandcastle" }], updatedAt: "u", author: { id: "x", is_bot: false, login: "alice", name: "A" }, assignees: [{ login: "alice" }, { login: "Bob" }] },
-        { number: 8, title: "t", body: "b", labels: [], updatedAt: "u", author: { login: "app/sandcastle", is_bot: true } },
-        { number: 9, title: "t", body: "b", labels: [], updatedAt: "u", author: null },
-      ]),
+      [
+        '{"number":7,"title":"t","body":"b","labels":["Sandcastle"],"updatedAt":"u","login":"alice","bot":false,"assignees":["alice","Bob"]}',
+        '{"number":8,"title":"t","body":"b","labels":[],"updatedAt":"u","login":"sandcastle[bot]","bot":true,"assignees":[]}',
+        '{"number":9,"title":"t","body":null,"labels":[],"updatedAt":"u","login":null,"bot":false,"assignees":[]}',
+      ].join("\n"),
     );
     expect(forge.listOpenIssues(["Sandcastle", "sandcastle:prepped"])).toEqual([
       { number: 7, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", author: { login: "alice", bot: false }, assignees: ["alice", "Bob"] },
-      { number: 8, title: "t", body: "b", labels: [], updatedAt: "u", author: { login: "app/sandcastle", bot: true } },
-      { number: 9, title: "t", body: "b", labels: [], updatedAt: "u", author: { login: "ghost", bot: false } },
+      { number: 8, title: "t", body: "b", labels: [], updatedAt: "u", author: { login: "sandcastle[bot]", bot: true }, assignees: [] },
+      { number: 9, title: "t", body: "", labels: [], updatedAt: "u", author: { login: "ghost", bot: false }, assignees: [] },
     ]);
     expect(calls[0]).toEqual([
-      "issue", "list", "--state", "open", "--limit", "200",
-      "--label", "Sandcastle", "--label", "sandcastle:prepped", "--json", "number,title,body,labels,updatedAt,author,assignees",
+      "api", "repos/{owner}/{repo}/issues?labels=Sandcastle,sandcastle%3Aprepped&state=open&per_page=100",
+      "--paginate",
+      "--jq", '.[] | select(.pull_request == null) | {number, title, body: (.body // ""), labels: [.labels[].name], updatedAt: .updated_at, login: .user.login, bot: (.user.type == "Bot"), assignees: [.assignees[].login]} | @json',
     ]);
+    // 不再是 gh issue list：argv 里没有 issue / list 元素（jq 字符串里的 select(.pull_request == null) 锁住 PR 过滤）
+    expect(calls[0]).not.toContain("issue");
+    expect(calls[0]).not.toContain("list");
   });
 
   it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的票也在范围内（#456）", () => {
-    const { forge, calls } = fakeGh(
-      JSON.stringify([
-        { number: 1, title: "t", body: "b", labels: [{ name: "Sandcastle" }], updatedAt: "u", author: { login: "alice", is_bot: false }, assignees: [{ login: "alice" }] },
-        { number: 2, title: "t", body: "b", labels: [{ name: "Sandcastle" }], updatedAt: "u", author: { login: "alice", is_bot: false }, assignees: [] },
-        { number: 3, title: "t", body: "b", labels: [{ name: "Sandcastle" }], updatedAt: "u", author: { login: "alice", is_bot: false }, assignees: [{ login: "bob" }] },
-      ]),
-    );
+    const row = (n: number, assignees: string[]) =>
+      JSON.stringify({ number: n, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", login: "alice", bot: false, assignees });
+    const { forge, calls } = fakeGh([row(1, ["alice"]), row(2, []), row(3, ["bob"])].join("\n"));
     const scope = parseScope("assignee:alice");
     const listed = forge
       .listOpenIssues(["Sandcastle"])
@@ -56,6 +57,13 @@ describe("githubForge 发给 gh 的参数", () => {
     // 指派给 alice 的和没指派人（空数组）的留下，只指派给 bob 的被 inScope 挡掉
     expect(listed.map((i) => i.number)).toEqual([1, 2]);
     expect(calls[0]).not.toContain("--assignee");
+  });
+
+  it("listOpenIssues 最多取 200 张：REST --paginate 拉回全量，在 TS 侧截断（与原 --limit 200 一致，#866）", () => {
+    const rows = Array.from({ length: 201 }, (_, i) =>
+      JSON.stringify({ number: i + 1, title: "t", body: "b", labels: [], updatedAt: "u", login: "alice", bot: false, assignees: [] }),
+    );
+    expect(fakeGh(rows.join("\n")).forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toHaveLength(200);
   });
 
   it("repoPermission 查协作者权限接口", () => {

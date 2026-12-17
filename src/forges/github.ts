@@ -7,7 +7,7 @@ import { basename } from "node:path";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Forge, ForgePr, ForgeIssue, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
+import type { Forge, ForgePr, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
 import { sh } from "../shell.ts";
 import { t } from "../term.ts";
 import type { Author } from "../trust.ts";
@@ -202,17 +202,24 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
     listLabels: () => lines(gh(["label", "list", "--limit", "1000", "--json", "name", "-q", ".[].name"])),
 
     listOpenIssues(labels) {
-      // 用 `--label`（issues 列表接口，实时）而不是 `--search`（搜索索引）：索引有延迟，刚打上的标签要过一阵
-      // 才查得到。2026-11-05 #393 刚打上 prepped，plan 用 --search 没查到，脚本以为没票可做就退出了。
-      // Use `--label` (the issues list API, real time) rather than `--search` (the search index): the index lags, so a freshly added label
-      // takes a while to show up. On 2026-11-05 #393 had just been labelled prepped, plan's --search missed it, and the script exited thinking there was nothing to do.
-      const raw = JSON.parse(
-        gh([
-          "issue", "list", "--state", "open", "--limit", "200",
-          ...labels.flatMap((label) => ["--label", label]), "--json", "number,title,body,labels,updatedAt,author,assignees",
-        ]),
-      ) as (Omit<ForgeIssue, "labels" | "author" | "assignees"> & { labels: { name: string }[]; author: { login?: string; is_bot?: boolean } | null; assignees?: { login: string }[] })[];
-      return raw.map((i) => ({ ...i, labels: i.labels.map((l) => l.name), author: toAuthor(i.author?.login, i.author?.is_bot), assignees: i.assignees?.map((a) => a.login) }));
+      // 走 REST 列表接口，实时、走 core 额度（#866）：带 --label 的 issue list 实际走 search 限流，而这里是调用量最大
+      // 的一处（#861）。接口实时，#393 的「刚打上的标签查不到」不会回来；每个标签单独 URL 编码后用字面量逗号连接
+      // （多个标签是 AND，与 --label 逐个给一致）。REST 的 issues 列表混着 PR（带 pull_request 字段），在 jq 里滤掉。
+      // Uses the REST list endpoint — real time, core quota (#866): a filtered `issue list` actually hits the search rate
+      // limit (#861), and this is the most-called method. The endpoint is real time, so #393's "freshly labelled ticket
+      // not found" can't come back; each label is URL-encoded on its own and joined with a literal comma (multiple labels
+      // are AND, matching --label given per flag). REST's issues list mixes in PRs (they carry a pull_request field); filter them out in jq.
+      const out = gh([
+        "api", `repos/{owner}/{repo}/issues?labels=${labels.map(encodeURIComponent).join(",")}&state=open&per_page=100`,
+        "--paginate",
+        "--jq", '.[] | select(.pull_request == null) | {number, title, body: (.body // ""), labels: [.labels[].name], updatedAt: .updated_at, login: .user.login, bot: (.user.type == "Bot"), assignees: [.assignees[].login]} | @json',
+      ]);
+      // --paginate 配 --jq 时每页单独执行、每行一条 JSON；超过 200 张在 TS 侧截断（与原 --limit 200 一致）。
+      // With --paginate the --jq runs per page and prints one JSON per line; cap at 200 rows in TS (as --limit 200 did).
+      return lines(out).slice(0, 200).map((l) => {
+        const r = JSON.parse(l) as { number: number; title: string; body: string | null; labels: string[]; updatedAt: string; login: string | null; bot: boolean; assignees: string[] };
+        return { number: r.number, title: r.title, body: r.body ?? "", labels: r.labels, updatedAt: r.updatedAt, author: toAuthor(r.login, r.bot), assignees: r.assignees };
+      });
     },
     repoPermission(login) {
       return gh(["api", `repos/{owner}/{repo}/collaborators/${login}/permission`, "--jq", ".permission"]);
