@@ -59,3 +59,20 @@ export function schedulePassQuota(e: unknown, failures: number, max = SCHEDULE_Q
   if (!EXTERNAL_QUOTA.test(String((e as { stderr?: unknown }).stderr || e))) return undefined;
   return quotaStep(failures, max);
 }
+
+/** 已关闭票残留清理与拆分父票自动关闭的节流间隔（#867 的局部取舍）：每轮查六个标签加一次 search 太费限额，首轮照跑、之后至少隔这么久。 / The throttle interval for the closed-ticket sweep and split-parent auto-close (#867's local trade-off): querying six labels plus one search every pass spends too much quota — the first pass runs it, afterwards at most once per this long. */
+export const CLOSED_SWEEP_INTERVAL_MS = 30 * 60_000;
+
+/**
+ * 已关闭票清扫到没到点（#867）：lastAt 为 undefined（进程启动后的第一轮）就是 true；now 距上次执行满 intervalMs
+ * （默认 CLOSED_SWEEP_INTERVAL_MS）才算 true——「至少隔 30 分钟才再跑一次」，间隔内的轮直接跳过。时间戳由调用方
+ * 在执行之后才写（失败也写），这里只做纯判断。
+ * Whether the closed-ticket sweep is due (#867): an undefined lastAt (the first pass after the process started) is true;
+ * true only when now is intervalMs (CLOSED_SWEEP_INTERVAL_MS by default) or more past the last run — "at least 30 minutes
+ * between runs", passes inside the interval skip it. The caller writes the timestamp after executing (on failures too);
+ * this is a pure check.
+ */
+export function sweepDue(lastAt: number | undefined, now: number, intervalMs = CLOSED_SWEEP_INTERVAL_MS): boolean {
+  if (lastAt === undefined) return true;
+  return now - lastAt >= intervalMs;
+}

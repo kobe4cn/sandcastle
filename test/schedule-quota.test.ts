@@ -4,7 +4,7 @@
 // EXTERNAL_QUOTA matches (already exceeded included), stepping the count one per limit hit with a stop at the cap,
 // while non-quota errors return undefined and fall back to the TRANSIENT logic.
 import { describe, expect, it } from "vitest";
-import { QUOTA_BACKOFF_CAP_MS, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota } from "../src/schedule-quota.ts";
+import { CLOSED_SWEEP_INTERVAL_MS, QUOTA_BACKOFF_CAP_MS, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue } from "../src/schedule-quota.ts";
 
 /** execFileSync 风格的 gh 报错：message 以 Command failed: 开头、限流原文在 stderr。 / An execFileSync-style gh error: the message starts with "Command failed:" and the rate-limit text sits in stderr. */
 function ghLimitError(): Error & { stderr: string } {
@@ -74,5 +74,29 @@ describe("限流退避（#488）", () => {
     failures = 0; // 下一轮成功（main.ts 在 try 成功后置 0），之后再遇限流仍从 1 数起
     expect(schedulePassQuota(ghLimitError(), failures)).toEqual({ next: 1, stop: false });
     expect(quotaBackoffMs(schedulePassQuota(ghLimitError(), failures)!.next, 60_000)).toBe(60_000);
+  });
+});
+
+describe("已关闭票清扫的节流（#867）", () => {
+  it("首次（lastAt 为 undefined）为 true：进程启动后的第一轮照跑", () => {
+    expect(sweepDue(undefined, 0)).toBe(true);
+    expect(sweepDue(undefined, Date.now())).toBe(true);
+    expect(CLOSED_SWEEP_INTERVAL_MS).toBe(30 * 60_000);
+  });
+
+  it("间隔内为 false：不足 30 分钟不重查已关闭票", () => {
+    expect(sweepDue(1_000, 1_000 + CLOSED_SWEEP_INTERVAL_MS - 1)).toBe(false);
+    expect(sweepDue(1_000, 1_000 + 1)).toBe(false);
+  });
+
+  it("到点为 true：隔满 30 分钟再查一次", () => {
+    expect(sweepDue(1_000, 1_000 + CLOSED_SWEEP_INTERVAL_MS)).toBe(true);
+    expect(sweepDue(1_000, 1_000 + CLOSED_SWEEP_INTERVAL_MS + 60_000)).toBe(true);
+  });
+
+  it("自定义间隔生效", () => {
+    expect(sweepDue(1_000, 1_000 + 100, 100)).toBe(true);
+    expect(sweepDue(1_000, 1_000 + 99, 100)).toBe(false);
+    expect(sweepDue(undefined, 5_000, 100)).toBe(true);
   });
 });
