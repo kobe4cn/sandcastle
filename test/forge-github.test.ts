@@ -100,12 +100,20 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls).toEqual([["api", "user", "-q", ".login"]]);
   });
 
-  it("listClosedIssueNumbers / listSplitParents", () => {
-    const { forge, calls } = fakeGh("3\n5\n", "[]");
+  it("listClosedIssueNumbers 走 REST issues 列表（#865）：标签 URL 编码、jq 滤掉 PR，空结果返回空数组", () => {
+    const { forge, calls } = fakeGh("3\n5\n", "");
     expect(forge.listClosedIssueNumbers("sandcastle:stuck")).toEqual([3, 5]);
+    expect(forge.listClosedIssueNumbers("flaky")).toEqual([]);
+    expect(calls).toEqual([
+      ["api", "repos/{owner}/{repo}/issues?labels=sandcastle%3Astuck&state=closed&per_page=100", "--jq", '.[] | select(.pull_request == null) | .number'],
+      ["api", "repos/{owner}/{repo}/issues?labels=flaky&state=closed&per_page=100", "--jq", '.[] | select(.pull_request == null) | .number'],
+    ]);
+  });
+
+  it("listSplitParents 仍走 search（#865 不动它，#861 的节流子票再处理）", () => {
+    const { forge, calls } = fakeGh("[]");
     forge.listSplitParents("Sandcastle");
     expect(calls).toEqual([
-      ["issue", "list", "--state", "closed", "--label", "sandcastle:stuck", "--limit", "100", "--json", "number", "--jq", ".[].number"],
       ["issue", "list", "--state", "open", "--limit", "100", "--search", `"Split into" in:body -label:"Sandcastle"`, "--json", "number,body"],
     ]);
   });
@@ -386,10 +394,28 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
   });
 
-  it("PR：查找、新建（带截图附件）、正文、评论、合并", () => {
-    const { forge, calls } = fakeGh("12", "", "https://github.com/o/r/pull/13", "BODY");
+  it("findPr 走 REST pulls 列表（#865）：分支名 URL 编码、open 直取第一个号，空结果返回 undefined", () => {
+    const { forge, calls } = fakeGh("12", "");
     expect(forge.findPr("sandcastle/issue-1", "open")).toBe("12");
+    expect(forge.findPr("sandcastle/issue-1", "open")).toBeUndefined();
+    expect(calls).toEqual([
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=open", "--jq", ".[0].number // empty"],
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=open", "--jq", ".[0].number // empty"],
+    ]);
+  });
+
+  it("findPr merged 借 state=closed 再按 merged_at 挑（REST 没有 merged 状态）", () => {
+    const { forge, calls } = fakeGh("7", "");
+    expect(forge.findPr("sandcastle/issue-1", "merged")).toBe("7");
     expect(forge.findPr("sandcastle/issue-1", "merged")).toBeUndefined();
+    expect(calls).toEqual([
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=closed", "--jq", "map(select(.merged_at != null))[0].number // empty"],
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=closed", "--jq", "map(select(.merged_at != null))[0].number // empty"],
+    ]);
+  });
+
+  it("PR：新建（带截图附件）、正文、评论、合并", () => {
+    const { forge, calls } = fakeGh("https://github.com/o/r/pull/13", "BODY");
     expect(forge.createPr({ base: "main", head: "sandcastle/issue-1", title: "T (#1)", body: "B", attachments: ["/tmp/x/a.png"] })).toBe("13");
     expect(forge.prBody("13")).toBe("BODY");
     forge.editPrBody("13", "B2");
@@ -398,8 +424,6 @@ describe("githubForge 发给 gh 的参数", () => {
     forge.commentPr("13", "C2");
     forge.mergePr("13", "rebase");
     expect(calls).toEqual([
-      ["pr", "list", "--head", "sandcastle/issue-1", "--state", "open", "--json", "number", "--jq", ".[0].number"],
-      ["pr", "list", "--head", "sandcastle/issue-1", "--state", "merged", "--json", "number", "--jq", ".[0].number"],
       ["pr", "create", "--base", "main", "--head", "sandcastle/issue-1", "--title", "T (#1)", "--body", "B", "--attach", "/tmp/x/a.png#a.png"],
       ["pr", "view", "13", "--json", "body", "--jq", ".body"],
       ["pr", "edit", "13", "--body", "B2"],

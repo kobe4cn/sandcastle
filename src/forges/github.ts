@@ -218,7 +218,15 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       return gh(["api", `repos/{owner}/{repo}/collaborators/${login}/permission`, "--jq", ".permission"]);
     },
     listClosedIssueNumbers(label) {
-      return lines(gh(["issue", "list", "--state", "closed", "--label", label, "--limit", "100", "--json", "number", "--jq", ".[].number"])).map(Number);
+      // 走 REST（core 额度）避开 search 限流（#865）。REST 的 issues 列表混着 PR（带 pull_request 字段），在 jq 里滤掉。
+      // Uses REST (core quota) to dodge search rate limiting (#865). REST's issues list mixes in PRs (they carry a
+      // pull_request field); filter them out in jq.
+      return lines(
+        gh([
+          "api", `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(label)}&state=closed&per_page=100`,
+          "--jq", '.[] | select(.pull_request == null) | .number',
+        ]),
+      ).map(Number);
     },
     listSplitParents(withoutLabel) {
       return JSON.parse(
@@ -376,8 +384,19 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       });
     },
     findPr(branch, state) {
-      const out = gh(["pr", "list", "--head", branch, "--state", state, "--json", "number", "--jq", ".[0].number"]);
-      return out && out !== "null" ? out : undefined;
+      // 走 REST（core 额度）避开 search 限流（#865）。REST 的 pulls 列表没有 merged 状态：merged 借 state=closed
+      // 拉回来再按 merged_at 挑；fork 的 PR 不在考虑范围（我们的 PR 都在同仓库）。
+      // Uses REST (core quota) to dodge search rate limiting (#865). The pulls list has no merged state: merged pulls
+      // state=closed and filters by merged_at; fork PRs are out of scope (ours live in the same repo).
+      const query = state === "merged"
+        ? `head={owner}:${encodeURIComponent(branch)}&state=closed`
+        : `head={owner}:${encodeURIComponent(branch)}&state=open`;
+      const jq = state === "merged"
+        ? "map(select(.merged_at != null))[0].number // empty"
+        : ".[0].number // empty";
+      // gh api 会把 {owner} / {repo} 占位符换成本仓库；// empty 让空结果不出输出，这里就是 undefined。
+      // gh api expands the {owner} / {repo} placeholders to this repo; // empty keeps empty results silent, i.e. undefined here.
+      return gh(["api", `repos/{owner}/{repo}/pulls?${query}`, "--jq", jq]) || undefined;
     },
     listOpenPrs(headPrefix) {
       const out = gh(["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,isCrossRepository"]);
