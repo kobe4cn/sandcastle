@@ -173,7 +173,7 @@ import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
 import { freshSendBacks, reopenCandidates, splitPicked } from "./issue-lists.ts";
-import { quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue } from "./schedule-quota.ts";
+import { isForgeQuota, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue, untilForgeQuota } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -3765,18 +3765,22 @@ function endDeliveryMark(issue: Issue, ok: boolean) {
  * 落地的外层包装（S08a，#258）：结束时在票上写交付结束标记——ok = build 做完（outcome fulfilled 且 done）且落地走完任一出口
  * （自动合并、留 PR 给人都算，见票里的 decided 评论），failed = build 抛错或落地中途抛错；本地状态同时标成 ended。
  * retryTransient 重试的是这层：第一次抛错写上 failed 后重试成功也不再改写（endDeliveryMark 见已结束就跳过），记录停在
- * failed——outcome 只是 forge 上的记录，不影响任何恢复判定。
+ * failed——outcome 只是 forge 上的记录，不影响任何恢复判定。撞 forge 限流（#868）时不写 failed：交付还没结束，
+ * 外层的 untilForgeQuota 等到额度后会从落地重跑，错误原样抛出。
  * The landing wrapper (S08a, #258): writes the delivery end mark on the ticket at the end — ok when build finished
  * (outcome fulfilled and done) and landing ran through any exit (auto-merge or a PR left for a human both count, per the
  * ticket's decided comment), failed when build threw or landing threw midway; the local state is marked ended too.
  * retryTransient retries this layer: after a first throw posts failed, a successful retry doesn't rewrite it
  * (endDeliveryMark skips an ended delivery), so the record stays failed — the outcome is a forge-side record only and
- * never affects any resume decision.
+ * never affects any resume decision. A forge rate limit (#868) posts no failed mark: the delivery hasn't ended, and
+ * untilForgeQuota outside reruns the landing once the quota recovers; the error rethrows as-is.
  */
 async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnType<typeof build>>>, host: HostGap) {
   try {
     await landTicket(issue, outcome, host);
   } catch (e) {
+    // forge 限流不算交付失败（#868）：等额度恢复重跑，可能成功，不抢着写 failed。 / A forge rate limit isn't a delivery failure (#868): the rerun after the quota recovers may still succeed, so no failed mark yet.
+    if (isForgeQuota(e)) throw e;
     endDeliveryMark(issue, false);
     throw e;
   }
@@ -4424,13 +4428,16 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
  * neither reposts the comment (endDeliveryMark skips an ended mark) nor rewrites the already-ended local state,
  * matching land's semantics. A "handedBack" return (no open PR, or a missing local state / failing artifact check
  * handing the ticket back to build) posts no mark: the hand-back reuses the same delivery for re-verification, and
- * startDelivery would wrongly open a new delivery on ended.
+ * startDelivery would wrongly open a new delivery on ended. A forge rate limit (#868) posts no failed mark either:
+ * the error rethrows to untilForgeQuota around landing, which reruns the resume once the quota recovers.
  */
 async function resumeLand(issue: Issue, host: HostGap) {
   let result: "ended" | "handedBack";
   try {
     result = await resumeMerging(issue, host);
   } catch (e) {
+    // forge 限流不算交付失败（#868）：等额度恢复重跑，可能成功，不抢着写 failed。 / A forge rate limit isn't a delivery failure (#868): the rerun after the quota recovers may still succeed, so no failed mark yet.
+    if (isForgeQuota(e)) throw e;
     endDeliveryMark(issue, false);
     throw e;
   }
@@ -5343,36 +5350,60 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
     }
     // 落地在宿主机上做：用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。
     // 每张票单独兜底：一张票落地出错（网络、人在运行中途合并或删了分支等）不让整个运行崩掉。
+    // 撞 forge 限流（#868）不进兜底出口：untilForgeQuota 包在 withHost 外面，等待在宿主机锁之外进行（一张票等
+    // 额度不卡别的票落地），按 pollIntervalMs 退避等恢复后从落地重跑；等待期间不记失败事件、不发通知、不打 stuck。
     // Landing happens on the host with the host's git / forge credentials; the sandbox has no write access to the repo.
     // Each ticket is guarded separately: one ticket's landing error (network, a human merging or deleting the branch mid-run, etc.) doesn't crash the whole run.
-    await withHost(async (host) => {
-      try {
+    // A forge rate limit (#868) never reaches the fallback exit: untilForgeQuota wraps around withHost so the wait runs outside the host lock (one ticket's quota wait doesn't hold up other tickets' landings), backing off by pollIntervalMs and rerunning from landing once the quota recovers; nothing is recorded as a failure, notified or labelled stuck while waiting.
+    try {
+      await untilForgeQuota(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => withHost(async (host) => {
         await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeLand(issue, host)), {
           // 落地的临时错误每次重跑同样记一条 transient 事件（S09b，#274）。 / Landing's transient reruns record one transient event each as well (S09b, #274).
           onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "land", class: "transient", retry: n }),
         });
-      } catch (e) {
-        // 落地兜底出口记一条失败事件（S09b，#274）：重跑次数用尽或不可重跑的错误在这里打 stuck、发 stuck 通知。
-        // The landing fallback exit records one failure event (S09b, #274): attempts exhausted or not retriable, this exit labels stuck and sends the stuck notification.
-        recordIssueFailure(e, { issue: issue.id, phase: "land", notify: "stuck" });
-        logErrorDetail(ERROR_LOG, t(`#${issue.id} 落地`, `#${issue.id} landing`), e, appendFileSync);
-        const reason = errorLine(e);
-        console.error(t(`  ✗ #${issue.id} 落地出错：`, `  ✗ #${issue.id} landing failed: `) + reason);
-        // 打 stuck 不让下次再做；本地分支保留，人看过后去掉 stuck 即可接着跑。
-        // Marking stuck keeps it from being retried; the local branch is kept, and removing stuck after a human looks lets it continue.
-        if (!issueClosed(issue.id)) {
-          const labelled = attempt(() => forge.addLabel(issue.id, LABEL.stuck));
-          // 这里不走 markStuck（直接打 stuck 的兜底出口）：标签打上了才发通知，通知本身不阻塞；action 给通用重来办法（#670）。
-          // This is the fallback exit that labels stuck directly, not markStuck: notify only once the label is on; notifying never blocks; the action is the generic rerun note (#670).
-          if (labelled.ok)
-            void notifier({ event: "stuck", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action: stuckAction({ kind: "retry", stuckLabel: LABEL.stuck }, M) });
+      }), {
+        // 等待按 60 秒分步睡（笔记本合盖计时器会停，sleepUntil 按墙上时间判断）。 / The wait sleeps in 60 s steps (timers stop while a laptop lid is closed; sleepUntil judges by wall-clock time).
+        sleep: (ms) => sleepUntil(Date.now() + ms),
+        baseMs: POLL_INTERVAL_MS,
+        cancelled: () => cancels.get(issue.id)?.signal.aborted === true,
+        onWait: (_n, ms) => console.log(t(`  ◐ #${issue.id} 落地撞到 forge 限流（外部额度），等 ${Math.round(ms / 60_000)} 分钟后从落地继续`, `  ◐ #${issue.id} landing hit a forge rate limit (external quota); resuming from landing in ${Math.round(ms / 60_000)} min`)),
+      });
+    } catch (e) {
+      // 取消（#868）：cancel 命令在等待期间或重跑前 abort 了这张票，untilForgeQuota 抛出最后一次的限流错误——照
+      // build 取消分支收尾：记一条 cancelled 事件（phase 写 land）、本地状态写 phaseResult、删请求文件、打 ⏹，
+      // 然后 return：不打 stuck、不写 forge（#213）。
+      // Cancel (#868): a cancel command aborted this ticket during the wait or before a rerun, and untilForgeQuota threw the last rate-limit error — wrap up like build's cancel branch: record one cancelled event (phase "land"), write phaseResult into the local state, delete the request file, log ⏹, then return: no stuck label, nothing written to the forge (#213).
+      if (cancels.get(issue.id)?.signal.aborted === true) {
+        const local = readDeliveryState(process.cwd(), issue.id);
+        recordIssueFailure(e, { issue: issue.id, phase: "land", class: "cancelled", reason: REASON.cancelCommand, state: local });
+        if (local !== null) {
+          saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
+          // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
+          rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, `cancel-${local.delivery}`), { force: true });
         }
-        // rebase 后的门槛撞上依赖服务连不上（#54）：同样写明匹配到的那一行。 / The gate after a rebase hit an unreachable service (#54): name the matched line here too.
-        const envDown = gateEnvReason(e);
-        const body = envDown !== null ? M.gateEnvDown(envDown, LABEL.stuck) : M.landError(issue.branch, reason, LABEL.stuck);
-        if (!issueClosed(issue.id)) attempt(() => forge.commentIssue(issue.id, body));
+        console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：分支、产物、日志（worktree 有未提交改动才留，干净的由库回收、下次从分支重建）`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: branch, artifacts, logs (the worktree stays only with uncommitted changes; a clean one is reclaimed by the library and rebuilt from the branch next time)`));
+        return;
       }
-    });
+      // 落地兜底出口记一条失败事件（S09b，#274）：重跑次数用尽或不可重跑的错误在这里打 stuck、发 stuck 通知。
+      // The landing fallback exit records one failure event (S09b, #274): attempts exhausted or not retriable, this exit labels stuck and sends the stuck notification.
+      recordIssueFailure(e, { issue: issue.id, phase: "land", notify: "stuck" });
+      logErrorDetail(ERROR_LOG, t(`#${issue.id} 落地`, `#${issue.id} landing`), e, appendFileSync);
+      const reason = errorLine(e);
+      console.error(t(`  ✗ #${issue.id} 落地出错：`, `  ✗ #${issue.id} landing failed: `) + reason);
+      // 打 stuck 不让下次再做；本地分支保留，人看过后去掉 stuck 即可接着跑。
+      // Marking stuck keeps it from being retried; the local branch is kept, and removing stuck after a human looks lets it continue.
+      if (!issueClosed(issue.id)) {
+        const labelled = attempt(() => forge.addLabel(issue.id, LABEL.stuck));
+        // 这里不走 markStuck（直接打 stuck 的兜底出口）：标签打上了才发通知，通知本身不阻塞；action 给通用重来办法（#670）。
+        // This is the fallback exit that labels stuck directly, not markStuck: notify only once the label is on; notifying never blocks; the action is the generic rerun note (#670).
+        if (labelled.ok)
+          void notifier({ event: "stuck", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action: stuckAction({ kind: "retry", stuckLabel: LABEL.stuck }, M) });
+      }
+      // rebase 后的门槛撞上依赖服务连不上（#54）：同样写明匹配到的那一行。 / The gate after a rebase hit an unreachable service (#54): name the matched line here too.
+      const envDown = gateEnvReason(e);
+      const body = envDown !== null ? M.gateEnvDown(envDown, LABEL.stuck) : M.landError(issue.branch, reason, LABEL.stuck);
+      if (!issueClosed(issue.id)) attempt(() => forge.commentIssue(issue.id, body));
+    }
   })()
     .catch((e) => {
       logErrorDetail(ERROR_LOG, `#${issue.id}`, e, appendFileSync);

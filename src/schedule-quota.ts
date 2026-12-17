@@ -56,8 +56,63 @@ export function quotaStep(failures: number, max = SCHEDULE_QUOTA_FAIL_MAX): { ne
  * ticket words them (stop only past the cap, not at it).
  */
 export function schedulePassQuota(e: unknown, failures: number, max = SCHEDULE_QUOTA_FAIL_MAX): { next: number; stop: boolean } | undefined {
-  if (!EXTERNAL_QUOTA.test(String((e as { stderr?: unknown }).stderr || e))) return undefined;
+  if (!isForgeQuota(e)) return undefined;
   return quotaStep(failures, max);
+}
+
+/**
+ * 落地撞 forge 限流的判定（#868）：错误文本（stderr 优先，同 schedulePassQuota 的取法）命中 EXTERNAL_QUOTA 就是。
+ * Whether the landing hit a forge rate limit (#868): the error text (stderr first, the same read as schedulePassQuota) matches EXTERNAL_QUOTA.
+ */
+export function isForgeQuota(e: unknown): boolean {
+  return EXTERNAL_QUOTA.test(String((e as { stderr?: unknown }).stderr || e));
+}
+
+/**
+ * 落地撞 forge 限流时挂起等额度恢复（#868，结构照 limit-wait.ts 的 untilAfterLimit）：fn 抛出的错误不是限流
+ * （isForgeQuota 不命中）就原样抛出；是限流且 cancelled 已为 true 就抛出这次的错误；否则按 quotaBackoffMs(n, baseMs)
+ * （n 从 1 数起）睡一轮再重跑 fn，直到成功、抛出非限流错误或取消。不设次数上限——票面就是一直等到额度恢复。
+ * 等待要发生在宿主机锁之外（main.ts 的接线把 untilForgeQuota 包在 withHost 外面），一张票等额度不卡别的票落地；
+ * 等待期间不记失败事件（调用方在 onWait 里只打日志）。sleep / baseMs 由调用方注入（main.ts 用 limit-wait 的
+ * sleepUntil 按 60 秒分步睡，测试注入假 sleep），cancelled 在开跑前和每次睡醒后各查一次，都抛最后一次的错误。
+ * what 与 untilAfterLimit / retryTransient 的第一参对齐，目前不直接输出：等待日志由调用方在 onWait 里拼。
+ * Suspending the landing for a forge quota to recover (#868, after untilAfterLimit in limit-wait.ts): an error that
+ * isn't a rate limit (isForgeQuota misses) rethrows as-is; a rate limit with cancelled already true throws this one;
+ * otherwise it sleeps one round of quotaBackoffMs(n, baseMs) (n counted from 1) and reruns fn, until success, a
+ * non-quota error or a cancel. No attempt cap — the ticket says to wait the quota out. The wait must happen outside
+ * the host lock (main.ts wraps untilForgeQuota around withHost), so one ticket's quota wait doesn't hold up other
+ * tickets' landings; nothing is recorded as a failure while waiting (onWait is for the caller's log line only).
+ * sleep / baseMs are injected by the caller (main.ts passes limit-wait's sleepUntil to sleep in 60 s steps; tests
+ * inject a fake); cancelled is checked once before rerunning and once after each wake, both throwing the last error.
+ * what mirrors the first argument of untilAfterLimit / retryTransient and isn't printed directly: the caller composes
+ * the wait log in onWait.
+ */
+export async function untilForgeQuota<T>(
+  what: string,
+  fn: () => Promise<T>,
+  deps: {
+    sleep: (ms: number) => Promise<void>;
+    baseMs: number;
+    cancelled?: () => boolean;
+    onWait?: (n: number, ms: number, e: unknown) => void;
+  },
+): Promise<T> {
+  let n = 0;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!isForgeQuota(e)) throw e;
+      if (deps.cancelled?.()) throw e;
+      n += 1;
+      const ms = quotaBackoffMs(n, deps.baseMs);
+      deps.onWait?.(n, ms, e);
+      await deps.sleep(ms);
+      // 醒来再查一次取消（等了一整个退避间隔，命令可能已进来）：不重跑、抛最后一次的错误。
+      // Cancel is checked again on waking (a whole backoff interval has passed; the command may have arrived): no rerun, the last error throws.
+      if (deps.cancelled?.()) throw e;
+    }
+  }
 }
 
 /** 已关闭票残留清理与拆分父票自动关闭的节流间隔（#867 的局部取舍）：每轮查六个标签加一次 search 太费限额，首轮照跑、之后至少隔这么久。 / The throttle interval for the closed-ticket sweep and split-parent auto-close (#867's local trade-off): querying six labels plus one search every pass spends too much quota — the first pass runs it, afterwards at most once per this long. */

@@ -95,6 +95,18 @@ describe("classifyFailure", () => {
     expect(classifyFailure(new Error("You've hit your usage limit and your session will be terminated"), { phase: "implement" }).reason).not.toBe(EXTERNAL_QUOTA_REASON);
   });
 
+  it("resource：GraphQL 错误 type（graphql_rate_limit、单独的 RATE_LIMIT，#868）也归外部额度，Anthropic 的 rate_limit_error 不算", () => {
+    // GraphQL 报文的 type 字段原样出现在错误文本 / stderr 里 / the GraphQL payload's type field appears verbatim in the error text / stderr
+    expect(EXTERNAL_QUOTA.test('GraphQL errors: [{"type":"graphql_rate_limit","message":"quota exhausted"}]')).toBe(true);
+    expect(EXTERNAL_QUOTA.test("GraphQL: RATE_LIMIT on queries, try again later")).toBe(true);
+    // 反面：\b 遇下划线不成立，Anthropic 的 rate_limit_error 不被认成外部额度（不抢 models.ts 的换档案重试）。
+    // The flip side: \b fails across underscores, so Anthropic's rate_limit_error is not external quota (models.ts's profile switch keeps it).
+    expect(EXTERNAL_QUOTA.test("rate_limit_error")).toBe(false);
+    expect(EXTERNAL_QUOTA.test("rate_limit_errors piled up")).toBe(false);
+    // 光秃秃的 rate limit 字样仍不认（要窄，#391 的口径不变） / a bare "rate limit" phrase still doesn't match (kept narrow, #391's rule unchanged)
+    expect(EXTERNAL_QUOTA.test("slow down: you hit a rate limit")).toBe(false);
+  });
+
   it("policy：enforce 拒绝启动的文案（formatBlocking，中英）归策略阻断", () => {
     expect(classifyFailure(new Error("runPolicy 为 enforce，但有 2 项运行策略落实不了，拒绝启动"), { phase: "run" }).class).toBe("policy");
     expect(classifyFailure(new Error(`runPolicy is enforce, but 1 run policy item can't be honored — refusing to start`), { phase: "run" }).class).toBe("policy");
