@@ -81,3 +81,46 @@ export function withGitSetupRetry<S extends { run: (...a: any[]) => Promise<any>
     },
   });
 }
+
+/**
+ * 拼 prepareSandbox 的 safe.directory 幂等命令（#853）：先用 --fixed-value --get 精确探测这一项在不在（>/dev/null 2>&1
+ * 吞掉探测自己的输出与报错，--get 找不到的退出码 1 被 || 吃掉，正常路径），不在才 --add 追加一次——上游每次 run 无条件
+ * --add，~/.gitconfig 的重复行越积越多。2>&1 只放在探测那一侧：--add 自己的失败要原样暴露出来，交给重试判断。
+ * Builds prepareSandbox's idempotent safe.directory command (#853): first probe with --fixed-value --get for an exact
+ * match (>/dev/null 2>&1 swallows the probe's own output and error; --get's exit 1 for "not found" is eaten by ||,
+ * which is the normal path), and only --add once when missing — upstream --adds unconditionally on every run, piling
+ * up duplicate lines in ~/.gitconfig. 2>&1 stays on the probe side only: --add's own failure must surface untouched
+ * for the retry judgement.
+ */
+export function safeDirectoryCommand(): string {
+  return `git config --global --fixed-value --get safe.directory "$PWD" >/dev/null 2>&1 || git config --global --add safe.directory "$PWD"`;
+}
+
+/**
+ * prepareSandbox 的 safe.directory 接线（#853）：跑 safeDirectoryCommand()，exitCode 0（本来就有或刚追加成功）直接
+ * 返回；非 0 时组 `Command failed (exit N): <命令>\n<stderr>` 形状的错误，是读配置竞争（isGitSetupRace，退出码要
+ * 是 128）且次数没用完、文本也不命中 NEVER_RETRY_TEXT 才 sleep 后原地重试，否则原样抛出——错误不带 .stderr 属性
+ * （errorText 会只看 stderr、里面没有命令），文本被 TRANSIENT 认出，交给外层 retryTransient 兜底。以前这条命令的
+ * 失败被悄悄吞掉，现在会抛出；gate 路径没有 retryTransient，次数用完就是「没跑成」警告，等下一次合并再试（预期）。
+ * prepareSandbox's safe.directory wiring (#853): runs safeDirectoryCommand(), returning right away on exitCode 0
+ * (already present or just added); on non-zero it builds an error shaped `Command failed (exit N): <command>\n<stderr>`
+ * and retries in place after a sleep only when it is the config-read race (isGitSetupRace, exit code must be 128) with
+ * attempts left and the text missing NEVER_RETRY_TEXT — otherwise it rethrows as is. The error carries no .stderr
+ * property (errorText would look only at stderr, which lacks the command), and its text is recognised by TRANSIENT for
+ * the outer retryTransient. The command's failure used to be swallowed silently; it now throws. The gate path has no
+ * retryTransient, so with attempts spent it is just a "didn't run" warning until the next merge (expected).
+ */
+export async function ensureSafeDirectory(
+  exec: (cmd: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+  opts: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<void> {
+  const { attempts = 3, delayMs = 300, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = opts;
+  const cmd = safeDirectoryCommand();
+  for (let attempt = 1; ; attempt++) {
+    const { exitCode, stderr } = await exec(cmd);
+    if (exitCode === 0) return;
+    const err = new Error(`Command failed (exit ${exitCode}): ${cmd}\n${stderr}`);
+    if (exitCode !== 128 || !isGitSetupRace(err) || NEVER_RETRY_TEXT.test(errorText(err)) || attempt >= attempts) throw err;
+    await sleep(delayMs);
+  }
+}
