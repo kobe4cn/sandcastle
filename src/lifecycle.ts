@@ -602,7 +602,22 @@ export const PODMAN_TRANSIENT = new RegExp(
 // git reading its config during sandbox setup also fails occasionally (2026-11-28, twice under maxParallel: 2, #117 / #171): the container reads
 // .git/config mid-write by the host (lock file, rename) through the mount, reporting "fatal: unknown error occurred while reading the configuration files" (exit 128).
 // Also transient, and only in TRANSIENT: putting it in PODMAN_TRANSIENT would take the "wait for podman" branch and mislabel the stuck message as a podman disconnect.
-export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files`, "i");
+// podman exec 会话丢失（#863，1.5.3 后的沙箱抖动）也算临时错误：agent 进程以退出码 125 死掉、detail 是 podman 的
+// Error: no exec session with ID … found: no such exec session（容器重启后 podman 那边的会话没了）。判定锚定
+// exited with code 125: 加那句报错的形状，不能只匹配 no such exec session 子串（provider 名不固定、普通 125 不该被卷进来）；
+// 同样只进 TRANSIENT 不进 PODMAN_TRANSIENT（理由同上）。分类侧保持全文匹配（验收打回收紧）：retryTransient / classifyFailure
+// 拿到的文本带 stderr 和包装前缀（FiberFailure 的 String(e) 以 "(FiberFailure) " 开头），锚定首行会漏掉真错；原地重试那一侧
+// 用 git-setup-retry.ts 的 isExecSessionLost（首行加紧跟行），退出码 1、只在详情里引用这段文本的错误不重试。
+// A lost podman exec session (#863, a post-1.5.3 sandbox flake) is transient too: the agent process dies with exit code 125 and the detail
+// is podman's "Error: no exec session with ID … found: no such exec session" (podman dropped the session after a container restart). The
+// judgement anchors on the `exited with code 125:` shape plus that sentence — the bare "no such exec session" substring isn't enough (the
+// provider name varies, and an ordinary 125 must not get swept in); likewise TRANSIENT only, not PODMAN_TRANSIENT (same reason as above).
+// The classification side keeps whole-text matching (tightened on the acceptance reject): the text retryTransient /
+// classifyFailure see carries stderr and wrapping prefixes (FiberFailure's String(e) starts with "(FiberFailure) "), so a first-line
+// anchor would miss real errors; the in-place retry side goes through git-setup-retry.ts's isExecSessionLost (first line plus the next
+// one), so an exit-1 error that merely quotes this text in its detail doesn't retry.
+export const EXEC_SESSION_LOST = /\S+ exited with code 125:\s*\n?Error: no exec session with ID \S+ found: no such exec session/i;
+export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files|${EXEC_SESSION_LOST.source}`, "i");
 export const TRANSIENT_RETRY_WAITS_MS = [60_000, 300_000, 900_000];
 
 // 不重试的错误文本（S09c-1，#289 的防御）：人工取消传播途中的信号 / abort 痕迹（events.ts 的 INTERRUPT 同款）和
