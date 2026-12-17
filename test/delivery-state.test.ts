@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  applyRequest, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment,
+  applyRequest, crashIf, crashPointFrom, DELIVERY_MARK_PREFIX, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal,
   listCurrentDeliveries, listDeliveryHistory, newDeliveryId, parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, writeJsonAtomic,
   type CrashPoint, type DeliveryState,
 } from "../src/delivery-state.ts";
@@ -106,6 +106,25 @@ describe("delivery-state", () => {
     expect(deliveryDecision(open, rosy, rosy.headSha)).toEqual({ kind: "continue", id: "258-1", local: rosy });
     expect(deliveryDecision(endedMark, rosy, rosy.headSha)).toEqual({ kind: "new" });
     expect(deliveryDecision(null, rosy, rosy.headSha)).toEqual({ kind: "new" });
+  });
+
+  it("endedLocal（#851）：标记与本地交付 ID 对得上且还没结束 → phase 写 ended、phaseResult 写 outcome", () => {
+    const marks = { id: "258-20261129040735", ended: true };
+    const local = { ...full(dir), delivery: "258-20261129040735" };
+    expect(endedLocal(marks, local, "ok")).toEqual({ ...local, phase: "ended", phaseResult: "ok" });
+    expect(endedLocal(marks, local, "failed")).toEqual({ ...local, phase: "ended", phaseResult: "failed" });
+  });
+
+  it("endedLocal（#851）：已 ended、交付 ID 不符、marks 或 local 为 null 都返回 null，不写盘", () => {
+    const marks = { id: "258-20261129040735", ended: true };
+    // 已经 ended：幂等，不重写（endDeliveryMark 重复调不改记录）/ Already ended: idempotent (repeat calls of endDeliveryMark leave the record alone)
+    const ended = { ...full(dir), delivery: "258-20261129040735", phase: "ended", phaseResult: "ok" };
+    expect(endedLocal(marks, ended, "failed")).toBeNull();
+    // 交付 ID 不符（标记是另一条交付）/ The delivery id belongs to another delivery
+    expect(endedLocal(marks, { ...full(dir), delivery: "258-999" }, "ok")).toBeNull();
+    // 没有标记、或没有本地状态（状态丢了按没有，fail-closed）/ No marks, or no local state (a lost state counts as none, fail-closed)
+    expect(endedLocal(null, full(dir), "ok")).toBeNull();
+    expect(endedLocal(marks, null, "ok")).toBeNull();
   });
 
   describe("prDecision（S08b：建 PR 前对账，forge 优先）", () => {

@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { DELIVERIES_DIR, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+import { DELIVERIES_DIR, endedLocal, readDeliveryState, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { appendEvent, type FailureEvent } from "../src/events.ts";
 import { appendMerge, collectMetrics, MERGES_FILE, METRICS_JSON, METRICS_PROM, promText, readMetricsSnapshot, writeMetrics, type Metrics } from "../src/metrics.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -99,6 +99,35 @@ describe("collectMetrics", () => {
       avgTicketMs: 28 * 3_600_000,
       tokensToday: 5350 + 15,
     });
+  });
+
+  it("重启后接着等 → 合并（#851）：phase=gate 的本地状态经 endedLocal 补写成 ended 后不进 running", () => {
+    const root = tempDir();
+    // 模拟「重启后接着等」：上一轮已开工到 gate（票上有没结束的交付标记），控制进程重启后 resumeMerging
+    // 接着等检查并合并——这条路径不经过 build，本地 phase 停在 gate。
+    // Simulating "resume after a restart": the previous run got the ticket to gate (an open delivery mark on the
+    // ticket); after a restart resumeMerging waits for the checks again and merges — build never runs on this path,
+    // so the local phase stays at gate.
+    const gate: DeliveryState = {
+      repo: root,
+      issue: "851",
+      delivery: "851-20261201000000",
+      attempt: 1,
+      phase: "gate",
+      phaseResult: "running",
+      attempts: 1,
+      baseSha: "b".repeat(40),
+      headSha: "a".repeat(40),
+    };
+    saveDeliveryState(root, gate);
+    expect(collectMetrics(root, NOW).running).toEqual([{ issue: "851", phase: "gate" }]);
+    // 合并后 endDeliveryMark 读票上最后一条标记（这里直接给出 ended）并用 endedLocal 的结果补写本地状态。
+    // After the merge endDeliveryMark reads the ticket's last mark (given as ended here) and patches the local state with endedLocal's result.
+    const marks = { id: "851-20261201000000", ended: true };
+    const patched = endedLocal(marks, readDeliveryState(root, "851"), "ok");
+    expect(patched).toEqual({ ...gate, phase: "ended", phaseResult: "ok" });
+    saveDeliveryState(root, patched!);
+    expect(collectMetrics(root, NOW).running).toEqual([]);
   });
 
   it("本地文件全缺：全部按「没有」，不抛错（验收标准 1）", () => {
