@@ -110,6 +110,7 @@ import {
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
+import { withGitSetupRetry } from "./git-setup-retry.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
@@ -2507,7 +2508,7 @@ async function build(issue: Issue) {
       sandbox: sandboxFor(env, issue.id),
       copyToWorktree,
     });
-    return guardSandbox(
+    const guarded = guardSandbox(
       await raceSignal(creating, ticket.signal).catch((e: unknown) => {
         // 建沙箱就超时了：等它建好再关掉，不留容器。 / Timed out while creating the sandbox: close it once it exists so no container is left.
         void creating.then((s) => s.close()).catch(() => {});
@@ -2516,6 +2517,10 @@ async function build(issue: Issue) {
       }),
       { stageS: TIMEOUTS.stageS, ticket: ticket.signal },
     );
+    // git 准备命令的读配置竞争在里层 guardSandbox 外再原地重试（#852）：guardSandbox 在里层，每次重试有自己的阶段
+    // 超时；票已取消就不重试。 / The git-setup config-read race retries in place outside the inner guardSandbox (#852):
+    // guardSandbox sits inside so every retry gets its own stage timeout; a cancelled ticket retries no more.
+    return withGitSetupRetry(guarded, { stop: () => ticket.signal.aborted });
   });
   const usage: UsageRecord[] = [];
   // estimate 只给 implement 透传、handoff 原样透传（#782 / #778）：这个闭包 verify / review / revise 等阶段也走，
@@ -3183,7 +3188,8 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
     // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。建沙箱带票号（#545），同 build 路径。
     // The conflict-resolving rebase session is bound by the stage limit too (S03, #206). The creation carries the issue number (#545), same as the build path.
-    const sandbox = guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree }), { stageS: TIMEOUTS.stageS });
+    // git 准备命令的读配置竞争原地重试（#852）。 / The git-setup config-read race retries in place (#852).
+    const sandbox = withGitSetupRetry(guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree }), { stageS: TIMEOUTS.stageS }));
     opened = sandbox;
     await prepareSandbox(sandbox, issue.id, "rebase", ts);
     const behind = await sandbox.exec(`git merge-base --is-ancestor ${targetRef(issue)} HEAD`);
@@ -4575,7 +4581,7 @@ async function fullGateAt(
   // The main fallback check creates tenants too (issue "main") but records no delivery state — it has none of its own (ADR 0011).
   const { env, tenants } = await testEnv(runId);
   // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
-  const sandbox = await createdOrDropTenants(runId, tenants, () =>
+  const created = await createdOrDropTenants(runId, tenants, () =>
     sandcastle.createSandbox({
       branch,
       baseBranch: baseRef,
@@ -4583,6 +4589,9 @@ async function fullGateAt(
       copyToWorktree,
     }),
   );
+  // git 准备命令的读配置竞争原地重试（#852）：只多重试 git 准备这一步，不放宽任何合并关卡。
+  // The git-setup config-read race retries in place (#852): only the git setup step retries more; no merge gate is loosened.
+  const sandbox = withGitSetupRetry(created);
   try {
     await prepareSandbox(sandbox, runId, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
@@ -4691,19 +4700,21 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
   const runSession = async (clean: { branch: string; sha: string }, context: string): Promise<{ stdout: string; audit?: { exitCode: number; output: string } }> => {
     // baseBranch 也指临时分支：本地分支已存在，它只是建 worktree 的兜底基线。
     // baseBranch points at the temp branch too: the local branch already exists, it's only the fallback base for building the worktree.
-    const sandbox = await sandcastle.createSandbox({
-      branch: clean.branch,
-      baseBranch: clean.branch,
-      // 容器级 env 把已知平台 token 键全部清空（#713 起如此，#726 起门槛的 blankToken 也共用同一函数）：tokenEnv
-      // 去重后和 PLATFORM_TOKEN_KEYS 一起各映射成空串（credentials.ts 的 blankedTokenEnv）——自定义 forge 的
-      // tokenEnv 可能不在常量里，两处并集才齐。
-      // The container-level env blanks every known platform token key (so since #713; since #726 the gate's
-      // blankToken shares the same function): tokenEnv, deduped against PLATFORM_TOKEN_KEYS, maps to "" alongside the
-      // constant (blankedTokenEnv in credentials.ts) — a custom forge's tokenEnv may be missing from it, so the union
-      // of both is the complete set.
-      sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
-      copyToWorktree,
-    });
+    const sandbox = withGitSetupRetry(
+      await sandcastle.createSandbox({
+        branch: clean.branch,
+        baseBranch: clean.branch,
+        // 容器级 env 把已知平台 token 键全部清空（#713 起如此，#726 起门槛的 blankToken 也共用同一函数）：tokenEnv
+        // 去重后和 PLATFORM_TOKEN_KEYS 一起各映射成空串（credentials.ts 的 blankedTokenEnv）——自定义 forge 的
+        // tokenEnv 可能不在常量里，两处并集才齐。
+        // The container-level env blanks every known platform token key (so since #713; since #726 the gate's
+        // blankToken shares the same function): tokenEnv, deduped against PLATFORM_TOKEN_KEYS, maps to "" alongside the
+        // constant (blankedTokenEnv in credentials.ts) — a custom forge's tokenEnv may be missing from it, so the union
+        // of both is the complete set.
+        sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
+        copyToWorktree,
+      }),
+    );
     try {
       // audit（#719）：配置了 prAcceptance.audit 时在这个验收沙箱里、agent 会话前跑一次（高危及以上门槛写在命令
       // 里，如 pnpm audit --audit-level=high）。只能在沙箱里跑：PR 能改 .npmrc / pnpmfile，audit 的输出来自不可信
