@@ -173,7 +173,7 @@ import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
 import { freshSendBacks, reopenCandidates, splitPicked } from "./issue-lists.ts";
-import { quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota } from "./schedule-quota.ts";
+import { quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -1278,12 +1278,15 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
 /**
  * 拆过的父票：prep 拆票时去掉父票的 Sandcastle，正文加 `## Split into`，之后没人管它，
  * 被它 block 的票就一直排不上（2026-11-04 #381 的子票 #389、#390 都合并了，#382 仍在等 #381）。
- * 每次调度开头查不带 Sandcastle、有 `## Split into` 的 open 票，子票全关了就勾上清单、关掉父票。
+ * 每次调度开头查不带 Sandcastle、有 `## Split into` 的 open 票，子票全关了就勾上清单、关掉父票——这一次查询走搜索限流，
+ * 和已关闭票的标签清理共用一个时间戳、节流成每 30 分钟一次（#861，#867）。
  * 「上下文不够」那种父票保留 Sandcastle、由自己的 PR 关，不在这里处理。平台出错只打警告。
  * Split parents: when prep splits a ticket it removes Sandcastle from the parent and adds `## Split into` to its body; nobody tends it afterwards,
  * so tickets it blocks never get scheduled (2026-11-04: #381's children #389 and #390 were both merged, yet #382 still waited on #381).
  * At the start of every pass, find open tickets without Sandcastle that have `## Split into`; when all children are closed, tick the list and close the parent.
  * Parents split for "not enough context" keep Sandcastle and are closed by their own PR, so they aren't handled here. Forge errors only warn.
+ * The listSplitParents call hits the search rate limit, so it shares one timestamp with the closed-ticket label sweep and
+ * is throttled to once per 30 minutes (#861, #867).
  */
 function closeFinishedParents() {
   const parents = attempt(() => forge.listSplitParents(LABEL.picked));
@@ -1365,12 +1368,22 @@ function endorseSplitChildren(parent: number) {
  * 已关闭票的残留：人在 GitHub 上手动合并 Sandcastle 的 PR、或在运行中途合并 / 关掉正在做的票时，
  * land 不会走到删分支那一步（2026-11-08 #450：PR #456 由人合并），远端分支、本地 worktree 与分支、
  * sandcastle:* 状态标签都留着。每次调度开头清一次：
- * - 已关闭票上的 prepped / pr-open / stuck / waiting-main 去掉（decided 等人事后确认、flaky 是分类，不动）；
+ * - 已关闭票上的 prepped / pr-open / stuck / waiting-main 去掉（decided 等人事后确认、flaky 是分类，不动）——
+ *   这一段查六个标签、费限额，节流成每 30 分钟一次（#867，schedule() 按 sweepDue 传 sweepLabels）；
  * - `sandcastle/issue-<n>` 只在票已关闭、且这个分支有已合并的 PR 时删：远端分支、本地 worktree、本地分支。
  *   worktree 有未提交改动时 git 拒绝删除，留着并警告。没合并就关掉的票（不做了）分支留着，里面的提交可能还有人要看。
+ *   这一段只用 git、issueState、findPr，不节流，每轮照跑。
  * 出错只打警告。
  */
-async function cleanupClosedIssues() {
+
+/**
+ * 已关闭票上的残留状态标签：prepped / pr-open / merging / reviewed / stuck / waiting-main 去掉（decided 等人事后确认、
+ * flaky 是分类，不动）。逐个查六个标签、费限额，由 cleanupClosedIssues 按 sweepLabels 调用（#867，每 30 分钟一次）。
+ * Stale status labels on closed tickets: prepped / pr-open / merging / reviewed / stuck / waiting-main are removed
+ * (decided waits for human confirmation and flaky is a classification, both untouched). Querying six labels one by one
+ * spends quota, so cleanupClosedIssues calls this under sweepLabels (#867, once per 30 minutes).
+ */
+function clearClosedIssueLabels() {
   for (const label of [LABEL.prepped, LABEL.prOpen, LABEL.merging, LABEL.reviewed, LABEL.stuck, LABEL.waitingMain]) {
     const closed = attempt(() => forge.listClosedIssueNumbers(label));
     if (!closed.ok) {
@@ -1385,6 +1398,12 @@ async function cleanupClosedIssues() {
     }
     if (cleared.length > 0) console.log(t(`  🧹 已关闭的票去掉 ${label}：${cleared.join("、")}`, `  🧹 Removed ${label} from closed tickets: ${cleared.join(", ")}`));
   }
+}
+
+async function cleanupClosedIssues(sweepLabels: boolean) {
+  // sweepLabels 为 false 时跳过标签查询，下面的分支 / worktree 清理照跑（#867）。
+  // With sweepLabels false the label queries are skipped while the branch / worktree cleanup below still runs (#867).
+  if (sweepLabels) clearClosedIssueLabels();
 
   const branchOf = /^sandcastle\/issue-(\d+)$/;
   const remote = await gitRemote(["ls-remote", "--heads", REMOTE, "sandcastle/issue-*"]);
@@ -5397,6 +5416,13 @@ const closedThisRun = createClosedThisRun();
  */
 let prepLimitNotified = false;
 
+// 已关闭票清扫（closeFinishedParents 的 search 加 cleanupClosedIssues 的六个标签查询）上次执行的时刻（#867）：
+// 每轮都查一遍太费限额，节流成每 30 分钟一次；模块级、不在下面每轮的缓存清空里清掉（重启后首轮照跑）。
+// When the closed-ticket sweep (closeFinishedParents's search plus cleanupClosedIssues's six label queries) last ran (#867):
+// querying every pass spends too much quota, so it is throttled to once per 30 minutes; module-level and never cleared by
+// the per-pass cache resets below (the first pass after a restart runs it).
+let lastClosedSweepAt: number | undefined;
+
 // hostPaused：宿主机基线不满足（#832），本轮 prep / plan 全跳过——主循环据此不计空转、不动 everStarted，
 // 照常等一个轮询间隔再查，人切回来后自动继续（decided 评论选 A）。
 // hostPaused: the host baseline is unmet (#832) and prep / plan were all skipped — the main loop doesn't count it as
@@ -5422,11 +5448,20 @@ async function schedule(): Promise<ScheduleResult> {
   reopenRequestedRevisions();
   resumeWaitingMain();
   syncIntegrationBranches();
-  closeFinishedParents();
+  // 已关闭票清扫节流（#867）：拆分父票自动关闭（一次 --search）和六个标签的残留查询每轮都跑太费限额，
+  // 首轮照跑、之后至少隔 30 分钟；时间戳在执行之后才写（失败也写，一次查不到的残留等下次即可）。
+  // 分支 / worktree 清理（cleanupClosedIssues 后半段）不节流，每轮照跑。
+  // The closed-ticket sweep is throttled (#867): split-parent auto-close (one --search) and the six label queries spent
+  // too much quota when run every pass — the first pass runs, afterwards at least 30 minutes apart; the timestamp is
+  // written after executing (on failures too — a leftover missed once can wait for the next). Branch / worktree cleanup
+  // (cleanupClosedIssues's second half) isn't throttled and runs every pass.
+  const closedSweep = sweepDue(lastClosedSweepAt, Date.now());
+  if (closedSweep) closeFinishedParents();
   // 先展开一次 SANDCASTLE_ONLY（#623）：上一轮 prep 拆出的子票要先进 allowed，下面的 toPrep 才看得见它们。
   // Expand the SANDCASTLE_ONLY selection once first (#623): last pass's split children must enter allowed before toPrep below can see them.
   refreshOnly();
-  await cleanupClosedIssues();
+  await cleanupClosedIssues(closedSweep);
+  if (closedSweep) lastClosedSweepAt = Date.now();
   try {
     project.beforeSchedule();
   } catch (e) {
