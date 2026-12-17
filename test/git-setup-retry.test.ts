@@ -1,7 +1,7 @@
 // git 准备命令读配置竞争（exit 128）的原地重试：只重试四条 git 准备命令撞上的读配置错误，其余原样抛出。
 // In-place retry for the git-setup config-read race (exit 128): only the race hitting the four git setup commands retries in place; everything else rethrows as is.
 import { describe, expect, it, vi } from "vitest";
-import { ensureSafeDirectory, isGitSetupRace, safeDirectoryCommand, withGitSetupRetry } from "../src/git-setup-retry.ts";
+import { ensureSafeDirectory, isGitSetupRace, retryGitSetup, safeDirectoryCommand, withGitSetupRetry } from "../src/git-setup-retry.ts";
 import { retryTransient, TRANSIENT } from "../src/lifecycle.ts";
 
 // 报错文本照抄上游 ExecError 的形状（test/lifecycle.test.ts「临时错误重跑（#176）」第一个用例）。
@@ -34,6 +34,27 @@ describe("isGitSetupRace（#852）", () => {
     expect(isGitSetupRace(new Error("Command failed (exit 128): pnpm test\nfatal: unknown error occurred while reading the configuration files"))).toBe(false);
     expect(isGitSetupRace(new Error("fatal: unknown error occurred while reading the configuration files"))).toBe(false);
     expect(isGitSetupRace(undefined)).toBe(false);
+  });
+
+  it("判定锚定错误首行（#857）：报错文本在第 2 行起（agent 输出里带上了命令和那句报错）不算", () => {
+    expect(isGitSetupRace(new Error('Agent output mentioned\nCommand failed (exit 128): git config --global user.name "x"\nfatal: unknown error occurred while reading the configuration files'))).toBe(false);
+    expect(isGitSetupRace({ stderr: 'prep-1 的会话输出里有\nCommand failed (exit 128): git rev-parse --abbrev-ref HEAD\nfatal: unknown error occurred while reading the configuration files' })).toBe(false);
+  });
+
+  it("判定锚定错误首行（#857）：FiberFailure 包装照样命中——errorText 取 message 才拿得到原文首行", () => {
+    // 上游 Effect.runPromise 抛出时包成 FiberFailure：String(e) 是「(FiberFailure) ExecError: Command failed…」加堆栈，message 才是原文。 / Errors from upstream Effect.runPromise arrive as FiberFailure: String(e) is "(FiberFailure) ExecError: Command failed…" plus a stack; message is the original text.
+    const e = new Error('Command failed (exit 128): git config --global user.name "x"\nfatal: unknown error occurred while reading the configuration files');
+    e.name = "(FiberFailure) ExecError";
+    expect(isGitSetupRace(e)).toBe(true);
+    expect(isGitSetupRace({ stderr: 'Command failed (exit 128): git config --global user.name "x"\nfatal: unknown error occurred while reading the configuration files' })).toBe(true);
+  });
+
+  it("判定锚定错误首行（#857）：退出码不是 128 不算", () => {
+    expect(isGitSetupRace(new Error('Command failed (exit 137): git config --global user.name "x"\nfatal: unknown error occurred while reading the configuration files'))).toBe(false);
+  });
+
+  it("判定锚定错误首行（#857）：ensureSafeDirectory 自己拼的错误首行（探测命令开头）仍然命中", () => {
+    expect(isGitSetupRace(new Error(`Command failed (exit 128): ${safeDirectoryCommand()}\nfatal: unknown error occurred while reading the configuration files`))).toBe(true);
   });
 });
 
@@ -152,6 +173,58 @@ describe("withGitSetupRetry（#852）", () => {
   });
 });
 
+// prep 路径（#857）：prep 走顶层 sandcastle.run、不经沙箱代理，编排接线在 main.ts（顶层有副作用测不了），
+// 通过 retryGitSetup 这层薄封装测，照「验收 1」的写法套上 retryTransient。
+// The prep path (#857): prep goes through the top-level sandcastle.run and bypasses the sandbox proxy; the orchestration
+// wiring lives in main.ts (top-level side effects, untestable), so tests go through the retryGitSetup wrapper, wrapped in
+// retryTransient like acceptance 1.
+describe("retryGitSetup（#857 prep 路径）", () => {
+  it("验收 1：第一次撞读配置竞争、第二次成功——原地重试成功，外层 retryTransient 不产生 transient 事件", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sleeps: number[] = [];
+    const record = async (ms: number) => void sleeps.push(ms);
+    let calls = 0;
+    const fakeRun = vi.fn(async () => {
+      if (++calls === 1) throw raceError();
+      return "ok";
+    });
+    const onRetry = vi.fn();
+    const out = await retryTransient("prep #1", () => retryGitSetup(fakeRun, { sleep: record }), { sleep: record, onRetry });
+    expect(out).toBe("ok");
+    expect(fakeRun).toHaveBeenCalledTimes(2);
+    // 只睡了原地重试的 300ms，没有 60000 这类整段重跑的等待。 / Only the in-place 300ms was slept; no whole-step rerun waits like 60000.
+    expect(sleeps).toEqual([300]);
+    expect(onRetry).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("报错文本在非首行（agent 输出里）不算竞争：不原地重试，错误原样交给外层 retryTransient 兜底", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const e = new Error('Agent output mentioned\nCommand failed (exit 128): git config --global user.name "x"\nfatal: unknown error occurred while reading the configuration files');
+    const sleeps: number[] = [];
+    const record = async (ms: number) => void sleeps.push(ms);
+    // 内层：retryGitSetup 只调一次就把错误原样抛出，不 sleep。 / Inner: retryGitSetup calls once and rethrows as is, with no sleep.
+    const inner = vi.fn(async () => {
+      throw e;
+    });
+    await expect(retryGitSetup(inner, { sleep: record })).rejects.toBe(e);
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+    // 外层：错误仍被 TRANSIENT 认出，照老路整段重跑 3 次后抛出——每次尝试 fakeRun 只跑一次，没有 300ms 的原地重试。
+    // Outer: TRANSIENT still recognises the error and reruns the whole step 3 times as before — fakeRun runs once per attempt, with no 300ms in-place retry.
+    const fakeRun = vi.fn(async () => {
+      throw e;
+    });
+    const onRetry = vi.fn();
+    await expect(retryTransient("prep #1", () => retryGitSetup(fakeRun, { sleep: record }), { sleep: record, onRetry })).rejects.toBe(e);
+    expect(fakeRun).toHaveBeenCalledTimes(4);
+    expect(sleeps).toEqual([60_000, 300_000, 900_000]);
+    expect(onRetry).toHaveBeenCalledTimes(3);
+    warn.mockRestore();
+  });
+});
+
+
 // 假 exec：按队列依次返回结果，队列用完重复最后一个（Sandbox.exec 返回结果对象、不抛错）。
 // A fake exec: returns queue entries in order, repeating the last one (Sandbox.exec resolves with a result object; it doesn't throw).
 function queuedExec(results: Array<{ exitCode: number; stderr?: string }>) {
@@ -174,6 +247,11 @@ describe("safeDirectoryCommand / ensureSafeDirectory（#853）", () => {
     // 2>&1 only appears left of || (the probe swallows its own error); the --add side must not have it so its failure stays visible to the retry judgement.
     expect(cmd.indexOf("2>&1")).toBeLessThan(cmd.indexOf("||"));
     expect(cmd.slice(cmd.indexOf("||"))).not.toContain("2>&1");
+    // 追加那一侧不吞错（#857 验收评论）：不以 || true 结尾、|| 只出现一次、以 --add safe.directory "$PWD" 结尾。
+    // The append side swallows nothing (#857's review comment): no trailing || true, exactly one ||, ending with --add safe.directory "$PWD".
+    expect(cmd).not.toMatch(/\|\|\s*true\s*$/);
+    expect(cmd.split("||").length - 1).toBe(1);
+    expect(cmd.endsWith(`--add safe.directory "$PWD"`)).toBe(true);
   });
 
   it("exitCode 0（已有这一项，|| 短路）：exec 只调一次，成功返回不 sleep", async () => {

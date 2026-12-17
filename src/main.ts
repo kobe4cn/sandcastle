@@ -110,7 +110,7 @@ import {
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   implementOutcome, hasTicketChanges, landNoChange,
 } from "./lifecycle.ts";
-import { ensureSafeDirectory, withGitSetupRetry } from "./git-setup-retry.ts";
+import { ensureSafeDirectory, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
@@ -5517,7 +5517,12 @@ async function schedule(): Promise<ScheduleResult> {
       // Prep goes through retryTransient too (#471, the S2 load run): during a brief podman disconnect podman create reports
       // "image not found locally"; without a rerun that falls to the ordinary-error exit writing prepTried, and this run
       // never preps the ticket again. The host lock is held while waiting (this ticket's decided comment, point 2).
-      await retryTransient(`prep #${issue.number}`, () => runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
+      // git 准备命令的读配置竞争也原地重试（#857）：prep 走顶层 sandcastle.run、不经沙箱代理，用 retryGitSetup 包整段；
+      // withStage 在里层每次尝试有自己的阶段超时，prep 没有取消信号，stop 用默认值，用完交给最外层 retryTransient 兜底。
+      // The git-setup config-read race retries in place too (#857): prep goes through the top-level sandcastle.run and
+      // bypasses the sandbox proxy, so retryGitSetup wraps the whole call; withStage sits inside so every retry gets its
+      // own stage timeout, prep has no cancel signal so stop stays defaulted, and spent attempts fall to the outer retryTransient.
+      await retryTransient(`prep #${issue.number}`, () => runAgent("prep", String(issue.number), `prep-${issue.number}`, [], (agent) => retryGitSetup(() => withStage(`prep-${issue.number}`, (signal) => sandcastle.run({
         signal,
         // 沙箱 env 同 sandboxFor({})（#573）：凭据清空（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）、ECS 下的 GH_REPO 都一样——prep 的 agent 同样要 gh 定位仓库（不传 issue，行为与原来一字不差）。 / The sandbox env is sandboxFor({}) (#573): credential clearing (the notification webhook URL, GH_TOKEN with agentApp configured, keys excluded by any phase when the list is set, S05d2) and the ECS GH_REPO all match — prep's agent needs gh to locate the repository too (no issue passed, behavior verbatim as before).
         sandbox: sandboxFor({}),
@@ -5527,7 +5532,7 @@ async function schedule(): Promise<ScheduleResult> {
         agent,
         promptFile: PROMPTS.prep,
         promptArgs: { TASK_ID: issue.number, REPREP_MARK, BASE: BASE_REF },
-      }))), {
+      })))), {
         // 临时错误每次重跑记一条 transient 事件（S09b，#274），写法同 build。 / Each transient rerun records one transient event (S09b, #274), same as build.
         onRetry: (n, e) => recordIssueFailure(e, { issue: String(issue.number), phase: "prep", class: "transient", retry: n }),
       });
