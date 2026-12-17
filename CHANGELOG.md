@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- GitHub 上两处查询改走 REST（core 额度），避开 search 接口限流（#865，父票 #861）：`src/forges/github.ts` 的 `listClosedIssueNumbers`（已关闭票残留清理按标签列票）改调 `gh api "repos/{owner}/{repo}/issues?labels=…&state=closed&per_page=100"`，REST 的 issues 列表混着 PR（带 `pull_request` 字段），在 `--jq` 里滤掉；`findPr`（按 head 分支找 PR，落地对账、清理、blocker 查询共用）改调 `gh api "repos/{owner}/{repo}/pulls?head={owner}:<分支>&state=open"`，merged 借 `state=closed` 再按 `merged_at != null` 在 `--jq` 里挑（REST 没有 merged 状态）；分支名与标签名都过 `encodeURIComponent`，接口签名和返回值不变（`gitlab.ts` 本来就走 REST）。`listSplitParents` 和 `listOpenIssues` 仍走 search，分别在 #861 的节流子票和单独子票处理。`test/forge-github.test.ts` 重写这两个方法的 argv 断言并补空结果用例（closes #865）
+
 ## 1.5.3
 
 - metrics 的 `running` 加兜底：本地交付状态 phase 不是 ended、但 PR 已 merged 的交付不再算在跑（#854，#851 收窄出来的部分，决定 A——只用本地信息，`collectMetrics` 保持纯本地读文件、不碰 forge；「票已关闭但没合并」不做）：`src/metrics.ts` 的 `collectMetrics` 开头读一次 `readMerges`（`merged24h` 与兜底共用这份，口径不变），running 在 `phase !== "ended"` 之外再排除两种交付——状态里 `pr.state === "merged"`，或 merges.jsonl 里有这张票、`at` 不早于本次交付 ID 开工时刻（`deliveryAgeMs` 从交付 ID 尾部时间戳倒推）的合并记录；merges.jsonl 只追加不轮转，票重开后旧记录还在，只比票号会把重开的交付误藏掉，所以比时刻；老格式交付 ID 推不出开工时刻时退化为「有这张票的任意一条合并记录就排除」（宁可少报 running）。#851 已修好 resumeMerging 补写 ended 的正常路径，这条只防别的漏写路径，只影响指标（`sandpipe status` 一起生效），不影响调度。`test/metrics.test.ts` 新增 4 条——`pr.state === "merged"` 排除（对照 `open` 票仍在、`promText` 无该票 `sandpipe_running` 行）、merges.jsonl 开工后的合并记录排除（别的票的记录不影响）、票重开的新交付仍进 running、老格式 ID 任意记录排除；`test/ops.test.ts` 的合并记录夹具从 258 挪到没有在跑交付的 260（挂 258 会命中兜底、不再算在跑）；docs/internal/sandcastle.md 指标段同步（closes #854）
