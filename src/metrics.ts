@@ -15,7 +15,7 @@
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { daySpend } from "./budget.ts";
-import { DELIVERIES_DIR, listCurrentDeliveries, writeJsonAtomic } from "./delivery-state.ts";
+import { DELIVERIES_DIR, listCurrentDeliveries, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import { deliveryAgeMs, EVENTS_FILE, FAILURE_CLASSES, readEvents, type FailureClass } from "./events.ts";
 import type { UsageRecord } from "./models.ts";
 import { t } from "./term.ts";
@@ -38,7 +38,7 @@ export type MergeRecord = { issue: string; pr: string; at: string };
 export type Metrics = {
   /** 这份快照的时刻（ISO）。 / The snapshot's moment (ISO). */
   at: string;
-  /** 在跑的交付：票号和当前阶段（deliveries/ 里 phase 不是 ended 的）。 / Deliveries running: issue and current phase (those under deliveries/ whose phase isn't ended). */
+  /** 在跑的交付：票号和当前阶段（deliveries/ 里 phase 不是 ended、也没落在已落地兜底里的，见 collectMetrics）。 / Deliveries running: issue and current phase (those under deliveries/ whose phase isn't ended and isn't caught by the landed fallback — see collectMetrics). */
   running: { issue: string; phase: string }[];
   /** 队列：带 picked / prepped 标签、本轮没在跑也没开工的候选票，由控制进程经 extra 传入。 / The queue: picked / prepped-labelled candidates neither running nor started this pass, passed in by the control process through extra. */
   queued: string[];
@@ -171,12 +171,34 @@ function readUsage(root: string): UsageRecord[] {
  * files and broken lines all count as "none", never a throw (ADR 0009: metrics are a derived view). An ended delivery
  * leaves running; its end time is the state file's mtime (the last write is the one that recorded ended), and its
  * duration comes from deliveryAgeMs reading the delivery id's tail timestamp — deliveries that don't parse stay out
- * of the average.
+ * of the average. Fallback (#854): a delivery whose phase isn't ended but whose PR has merged (the state's pr.state,
+ * or a merges.jsonl record for this ticket no earlier than this delivery's start) leaves running too — after #851
+ * fixed the normal path, this only guards other paths that miss the write.
  */
 export function collectMetrics(root: string, now: Date, extra?: { queued?: string[] }): Metrics {
   const cutoff = now.getTime() - DAY_MS;
   const current = listCurrentDeliveries(root);
-  const running = current.filter((d) => d.phase !== "ended").map((d) => ({ issue: d.issue, phase: d.phase }));
+  const merges = readMerges(root);
+  // 兜底（#854）：phase 停在非 ended 但交付其实已落地的，不算在跑——状态里 PR 已写 merged，或 merges.jsonl 里有
+  // 这张票、不早于本次开工的合并记录。merges.jsonl 只追加不轮转，票重开后旧记录还在，只比票号会把重开的交付
+  // 误藏掉，所以比时刻；老格式交付 ID 推不出开工时刻时退化为「有任意一条就排除」（宁可少报 running）。
+  // 正常路径不靠这里：#851 起落地后本地状态会补写成 ended。
+  // Fallback (#854): a delivery stuck at a non-ended phase that has actually landed doesn't count as running — the
+  // state's PR reads merged, or merges.jsonl holds a merge record for this ticket no earlier than this delivery's
+  // start. merges.jsonl is append-only and never rotated, so old records survive a ticket's reopen and comparing
+  // issue numbers alone would hide the reopened delivery — compare times instead; when the delivery id is an old
+  // format with no derivable start, degrade to "any record excludes" (under-report running rather than over-report).
+  // The normal path never leans on this: since #851 landing patches the local state to ended.
+  const landed = (d: DeliveryState): boolean => {
+    if (d.pr?.state === "merged") return true;
+    // deliveryAgeMs = now - 开工（≥0），倒推开工时刻；解析不出（老格式）按 undefined。 / deliveryAgeMs = now - start (>= 0), so start is derived backwards; undefined when it doesn't parse (an old format).
+    const age = deliveryAgeMs(d.delivery, now.getTime());
+    const startedAt = age === undefined ? undefined : now.getTime() - age;
+    return merges.some((r) => r.issue === d.issue && (startedAt === undefined || Date.parse(r.at) >= startedAt));
+  };
+  const running = current
+    .filter((d) => d.phase !== "ended" && !landed(d))
+    .map((d) => ({ issue: d.issue, phase: d.phase }));
   const ages: number[] = [];
   for (const d of current) {
     if (d.phase !== "ended") continue;
@@ -201,7 +223,7 @@ export function collectMetrics(root: string, now: Date, extra?: { queued?: strin
     at: now.toISOString(),
     running,
     queued: extra?.queued ?? [],
-    merged24h: readMerges(root).filter((r) => inWindow(r.at, cutoff)).length,
+    merged24h: merges.filter((r) => inWindow(r.at, cutoff)).length,
     stuck,
     failuresByClass,
     avgTicketMs: ages.length > 0 ? Math.round(ages.reduce((a, b) => a + b, 0) / ages.length) : undefined,
