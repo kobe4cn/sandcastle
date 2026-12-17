@@ -132,7 +132,7 @@ import {
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, landLeaveEvent, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
@@ -1977,16 +1977,17 @@ function recordAuthDown(issueId: string, phase: string, reason: string) {
   recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: REASON.agentAuth });
 }
 
-function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass } | null = { phase: "land" }, action?: string) {
+function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass; reason?: string } | null = { phase: "land" }, action?: string) {
   forge.addLabel(issue.id, LABEL.prOpen);
   forge.commentPr(pr, M.notMerged(reason));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。action 是「需要你做」段（#669），由调用方按出口拼好传入，只进通知。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts). action is the "what you need to do" section (#669), assembled per exit by the caller and sent to the notification only.
   void notifier({ event: "leftForHuman", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action });
-  // 留给人的出口记一条失败事件（S09b，#274）：策略阻断（受保护路径、浏览器验收）由调用方传显式 policy；
-  // 已经写过同一次失败事件的调用点传 null，一条失败只记一条（本票 decided 评论）。
-  // The leave-for-human exit appends one failure event (S09b, #274): policy blocks (protected paths, the browser check)
-  // come in as an explicit policy from the caller; call sites that already recorded this same failure pass null — one failure, one event (this ticket's decided comment).
-  if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, notify: "leftForHuman" });
+  // 留给人的出口记一条失败事件（S09b，#274）：策略阻断（受保护路径、浏览器验收、reviewer 要求人审 #864）由调用方传
+  // 显式 policy（必要时带固定英文 reason，#394）；已经写过同一次失败事件的调用点传 null，一条失败只记一条（本票 decided 评论）。
+  // The leave-for-human exit appends one failure event (S09b, #274): policy blocks (protected paths, the browser check, a
+  // reviewer-requested human review #864) come in as an explicit policy from the caller (with a fixed English reason when
+  // one applies, #394); call sites that already recorded this same failure pass null — one failure, one event (this ticket's decided comment).
+  if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, reason: event.reason, notify: "leftForHuman" });
 }
 
 /** 「需要你做」段里的 PR 链接（#669）：从票链接改写（leave-action.ts 的 prLink）；issueUrl 有缓存，各出口现取不贵。 / The PR link for the "what you need to do" section (#669): rewritten from the ticket link (prLink in leave-action.ts); issueUrl is cached, so per-exit calls are cheap. */
@@ -4066,8 +4067,12 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
         rebased.note +
         notesNote +
         browserNote,
-      // rebase 失败的事件 rebaseIfConflicting 里记过了，这里不再记。 / A failed rebase's event is already recorded in rebaseIfConflicting; don't record again here.
-      rebased.skipEvent ? null : undefined,
+      // rebase 失败的事件 rebaseIfConflicting 里记过了，这里不再记（#274 一条失败只记一条）。verdict "pr"（reviewer
+      // 要求人审）经 landLeaveEvent 归 policy、reason reviewer hold（#864）；revise 用满与没给 verdict 仍是 unknown。
+      // A failed rebase's event is already recorded in rebaseIfConflicting; don't record again here (one failure, one
+      // event, #274). Verdict "pr" (a reviewer-requested human review) goes through landLeaveEvent to policy with the
+      // reason "reviewer hold" (#864); revise-maxed and a missing verdict stay unknown.
+      rebased.skipEvent ? null : landLeaveEvent(result.verdict),
     );
     console.log(t(`  ◐ #${issue.id} 留 PR #${pr} 等人审`, `  ◐ #${issue.id} PR #${pr} left for review`));
     logBrowserBlock();
