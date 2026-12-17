@@ -1,6 +1,6 @@
 # 更新记录
 
-## Unreleased
+## 1.5.2
 
 - 建沙箱时的 `safe.directory` 改成幂等：已有这一项就跳过、不再往 `~/.gitconfig` 无条件追加重复行；命令失败会抛出（以前被悄悄吞掉，读配置竞争 exit 128 的 128 被吞后拖到后面的 rebase / 门槛 git 命令才失败）、读配置竞争原地重试（#853，父票 #850）：`src/git-setup-retry.ts` 新增 `safeDirectoryCommand`（`git config --global --fixed-value --get safe.directory "$PWD"` 探测、不在才 `||` 追加一次，`2>&1` 只在探测侧）与 `ensureSafeDirectory`（exitCode 0 直接返回；非 0 组带命令和 stderr 的错误，是读配置竞争且文本不命中 NEVER_RETRY_TEXT、次数没用完才 sleep 300ms 重试，默认 3 次尝试，用完或非 128 退出码原样抛出，文本被 TRANSIENT 认出交给 `retryTransient` 兜底；错误不带 .stderr 属性），`src/main.ts` 的 `prepareSandbox` 改用 `ensureSafeDirectory` 接线（抛错路径与建沙箱失败同路：build / rebase / 验收有整段重跑兜底，gate 次数用完是「没跑成」警告、等下一次合并再试）。`test/git-setup-retry.test.ts` 新增 7 条；DEVELOPMENT.md「结构」表、docs/internal/sandcastle.md 临时错误段同步（closes #853）
 - 建沙箱时 git 读配置的竞争（exit 128）先原地重试、不再等整分钟整段重跑（#852，父票 #850）：新增 `src/git-setup-retry.ts`——`isGitSetupRace` 只认错误文本同时命中四条 git 准备命令之一（`git config --global --add safe.directory` / `user.name` / `user.email`、`git rev-parse --abbrev-ref HEAD`）和 `unknown error occurred while reading the configuration files` 的情况，`withGitSetupRetry` 照 `guardSandbox` 的 Proxy 写法包住沙箱的 `run`（main.ts 的 build / rebase / gate / PR 验收四处接线，guardSandbox 在里层、每次重试有自己的阶段超时；build 处传票的取消信号），默认 3 次尝试、间隔 300ms，取消、文本命中 NEVER_RETRY_TEXT 或次数用完都原样抛出交给 `retryTransient` 兜底（TRANSIENT 里的读配置正则保留不动）。agent 会话里普通的退出码 128（如 `not a git repository`）不重试。`test/git-setup-retry.test.ts` 新增 11 条；DEVELOPMENT.md「结构」表、docs/internal/sandcastle.md 临时错误段同步（closes #852）
