@@ -94,6 +94,13 @@ describe("已关闭票清扫的节流（#867）", () => {
     expect(sweepDue(1_000, 1_000 + CLOSED_SWEEP_INTERVAL_MS + 60_000)).toBe(true);
   });
 
+  it("时钟回拨为 true：now 在 lastAt 之前（回拨）也算到点，否则回拨后长时间不清扫（#876）", () => {
+    const now = 10_000;
+    expect(sweepDue(now + 60_000, now)).toBe(true);
+    // 恰好相等不算回拨，仍按间隔判断。 / Exactly equal isn't a rollback, still judged by the interval.
+    expect(sweepDue(now, now)).toBe(false);
+  });
+
   it("自定义间隔生效", () => {
     expect(sweepDue(1_000, 1_000 + 100, 100)).toBe(true);
     expect(sweepDue(1_000, 1_000 + 99, 100)).toBe(false);

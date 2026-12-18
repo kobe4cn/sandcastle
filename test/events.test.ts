@@ -482,6 +482,15 @@ describe("接线：七类各一条（S09b，#274 其余失败出口）", () => {
     expect(noVerdict).toMatchObject({ phase: "land", class: "unknown", reason: "no signal" });
   });
 
+  it("门槛失败时为 null：事件 gateAndCollect 已记过，不再重复记 land 事件（#274 一条失败只记一条，#879）", () => {
+    expect(landLeaveEvent("pr", false)).toBeNull();
+    expect(landLeaveEvent("revise", false)).toBeNull();
+    expect(landLeaveEvent(undefined, false)).toBeNull();
+    // gateOk 为 true（或缺省）时行为不变。 / With gateOk true (or omitted) the behavior is unchanged.
+    expect(landLeaveEvent("pr", true)).toEqual({ phase: "land", class: "policy", reason: REASON.reviewerHold });
+    expect(landLeaveEvent("pr")).toEqual({ phase: "land", class: "policy", reason: REASON.reviewerHold });
+  });
+
   it("cancelled：onInterrupt 的退出回调按信号名分类、阶段 interrupt、不发通知", () => {
     const ev = failureEventFor("SIGTERM", { issue: "274", phase: "interrupt", class: "cancelled" });
     expect(ev).toMatchObject({ phase: "interrupt", class: "cancelled", reason: "interrupt signal", evidence: "SIGTERM" });

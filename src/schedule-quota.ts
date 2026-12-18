@@ -144,14 +144,16 @@ export const CLOSED_SWEEP_INTERVAL_MS = 30 * 60_000;
 
 /**
  * 已关闭票清扫到没到点（#867）：lastAt 为 undefined（进程启动后的第一轮）就是 true；now 距上次执行满 intervalMs
- * （默认 CLOSED_SWEEP_INTERVAL_MS）才算 true——「至少隔 30 分钟才再跑一次」，间隔内的轮直接跳过。时间戳由调用方
+ * （默认 CLOSED_SWEEP_INTERVAL_MS）才算 true——「至少隔 30 分钟才再跑一次」，间隔内的轮直接跳过。时钟回拨（now <
+ * lastAt，#876）也算到点：差值是负数永远凑不满间隔，不特殊处理的话回拨后会长时间不清扫已关闭票的残留。时间戳由调用方
  * 在执行之后才写（失败也写），这里只做纯判断。
  * Whether the closed-ticket sweep is due (#867): an undefined lastAt (the first pass after the process started) is true;
  * true only when now is intervalMs (CLOSED_SWEEP_INTERVAL_MS by default) or more past the last run — "at least 30 minutes
- * between runs", passes inside the interval skip it. The caller writes the timestamp after executing (on failures too);
- * this is a pure check.
+ * between runs", passes inside the interval skip it. A clock rollback (now < lastAt, #876) counts as due too: the delta
+ * goes negative and never reaches the interval, so without this the stale-closed-ticket sweep would stall for a long time
+ * after a rollback. The caller writes the timestamp after executing (on failures too); this is a pure check.
  */
 export function sweepDue(lastAt: number | undefined, now: number, intervalMs = CLOSED_SWEEP_INTERVAL_MS): boolean {
   if (lastAt === undefined) return true;
-  return now - lastAt >= intervalMs;
+  return now < lastAt || now - lastAt >= intervalMs;
 }
