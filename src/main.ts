@@ -100,7 +100,7 @@ import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-
 import { createIssueListCache, invalidatingForge } from "./issue-list-cache.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, lostHeadings, newlySplit, onlyTargets, prepBrokeBody, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, restoredBody, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
 import { hostBaseVerdict, hostGatedPhases, type HostGate } from "./host-base.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
@@ -303,6 +303,12 @@ const VERIFIED = "<promise>VERIFIED</promise>";
  * First line of the issue comment when the agent decides on a human's behalf (the prompt's "design decisions"); on landing the script labels sandcastle:decided and copies the comments to the PR.
  */
 const DECIDED_MARK = "<!-- sandcastle:decided -->";
+/**
+ * 控制器恢复被 prep 写坏的正文时评论的第一行（#883）：机器可读标记，让脚本和筛选认得出这条评论，人不解析它。
+ * First line of the controller's comment when it restores a body prep broke (#883): a machine-readable marker for
+ * scripts and filters to spot the comment; humans never parse it.
+ */
+const PREP_BODY_RESTORED_MARK = "<!-- sandcastle:prep-body-restored -->";
 /**
  * 全部档案撞限额进入等待时票上评论的标记（#48）；最后一条评论已经是它就不再发（重启后不重复）。
  * Marker on the issue comment posted when every profile hit its limit and the ticket starts waiting (#48); not posted again while it's the last comment (no repeats after a restart).
@@ -5712,6 +5718,14 @@ async function schedule(): Promise<ScheduleResult> {
     // (no snapshot; the notification falls back to the fixed wording), and no continue may appear here either:
     // none may sit between the claim and runAgent (see the comment above).
     const commentsBefore = attempt(() => forge.issueComments(String(issue.number)));
+    // prep 前的正文快照（#883）：结束后据此判断 prep 有没有把正文写坏。必须现读——toPrep 里的 issue.body 可能
+    // 是列票时的旧值。读失败记 ok:false，结束后就不做检查（验收 3：不能 fail-closed，拍不到快照不阻塞 prep）。
+    // 与 commentsBefore 一样不能加 continue：认领和 runAgent 之间不许再出现（ADR 0014）。
+    // The body snapshot from before prep started (#883): afterwards it tells whether prep broke the body. It must be
+    // read fresh — issue.body in toPrep may be stale from listing time. A failed read records ok:false and the check
+    // is skipped afterwards (acceptance 3: not fail-closed — no snapshot must not block prep). Like commentsBefore,
+    // no continue may appear here either (ADR 0014).
+    const bodyBefore = attempt(() => forge.issue(String(issue.number)).body);
     // prep 撞上临时错误重跑用完时为真：跳过下面的 prepTried.set，下次调度再试（#471）。 / True when prep exhausted its transient retries: skip prepTried.set below so the next pass retries (#471).
     let keepUntried = false;
     try {
@@ -5748,6 +5762,43 @@ async function schedule(): Promise<ScheduleResult> {
       prepAuthHits.delete(issue.number);
       // prep 成功：这张票不再算「被跳过」（可能在更早的调度轮里出过错，#471）。 / Prep succeeded: the ticket no longer counts as skipped (it may have errored in an earlier pass, #471).
       prepErrored.delete(issue.number);
+      // 正文校验（#883）：prep 结束后把正文和开工前的快照比，变空或快照里的 `## ` 标题变少就判 prep 写坏了——
+      // 恢复成快照（restoredBody 会保留拆票新加的 Split into 一节）、留评论、去掉 prepped（prep agent 在沙箱里
+      // 自己打的，宿主机代为纠正，ADR 0010）、置 keepUntried：恢复会改 updatedAt，不置的话下面的 prepTried.set
+      // 会把恢复后的状态当成「票没变化」，下一轮不再 prep。gh 一直失败时每轮都可能触发恢复，这是预期行为，不加上限。
+      // 快照没拍到或结束后读不到正文时只警告一行、这一轮不做检查，照常往下走（验收 3：不能 fail-closed）。
+      // 超时 / 出错的 catch 分支不做检查。这些调用都在 try 里，一律 attempt：抛进 catch 会把成功的 prep 记成失败
+      // （照下面查 stuck 的注释）；写失败也只警告，票保持 prepped 与否下一轮 prep 都会再做一遍同样的检查。
+      // Body check (#883): after prep ends, compare the body with the snapshot taken before it started; an emptied
+      // body or a snapshot heading's count dropping means prep broke it — restore the snapshot (restoredBody keeps a
+      // freshly split-off Split into section), leave a comment, remove prepped (added by the prep agent in the
+      // sandbox; the host corrects it on the agent's behalf, ADR 0010), and set keepUntried: the restore bumps
+      // updatedAt, and without it prepTried.set below would read the restored state as "the ticket didn't change" and
+      // never prep again. A gh that keeps failing triggers a restore every pass — expected, no cap added.
+      // A missing snapshot or an unreadable body after the fact only warns once and skips the check this pass,
+      // carrying on as usual (acceptance 3: not fail-closed). The timeout / error catch branches don't check. These
+      // calls sit inside the try, so attempt only: a throw into the catch would record a finished prep as failed (same
+      // as the stuck check below); a failed write warns too — prepped or not, next pass's prep reruns the same check.
+      if (bodyBefore.ok) {
+        const bodyAfter = attempt(() => forge.issue(String(issue.number)).body);
+        if (!bodyAfter.ok)
+          console.warn(t(`  ⚠ 读 #${issue.number} 的正文失败，这一轮不检查 prep 有没有写坏正文：`, `  ⚠ Reading #${issue.number}'s body failed; skipping the broken-body check this pass: `) + bodyAfter.out.slice(0, 200));
+        else if (prepBrokeBody(bodyBefore.value, bodyAfter.value)) {
+          const lost = lostHeadings(bodyBefore.value, bodyAfter.value);
+          for (const w of [
+            attempt(() => forge.editIssueBody(String(issue.number), restoredBody(bodyBefore.value, bodyAfter.value))),
+            attempt(() => forge.commentIssue(String(issue.number), `${PREP_BODY_RESTORED_MARK}\n${M.prepBodyRestored(lost, LABEL.prepped)}`)),
+            attempt(() => forge.removeLabel(String(issue.number), LABEL.prepped)),
+          ])
+            if (!w.ok) console.warn(t(`  ⚠ 恢复 #${issue.number} 的正文有一步失败：`, `  ⚠ One step of restoring #${issue.number}'s body failed: `) + w.out.slice(0, 200));
+          keepUntried = true;
+          console.warn(t(
+            `  ⚠ #${issue.number} 的正文被 prep 写坏（${lost.length === 0 ? "变空" : `丢了 ${lost.map((h) => `## ${h}`).join("、")}`}），已恢复成 prep 前的快照并去掉 ${LABEL.prepped}，下一轮重新 prep`,
+            `  ⚠ #${issue.number}'s body was broken by prep (${lost.length === 0 ? "emptied" : `lost ${lost.map((h) => `## ${h}`).join(", ")}`}); restored from the pre-prep snapshot with ${LABEL.prepped} removed, prepped again next pass`,
+          ));
+        }
+      } else
+        console.warn(t(`  ⚠ 拍 #${issue.number} 的正文快照失败，这一轮不检查 prep 有没有写坏正文：`, `  ⚠ Snapshotting #${issue.number}'s body failed; skipping the broken-body check this pass: `) + bodyBefore.out.slice(0, 200));
       // prep 会话在沙箱里打的 stuck 宿主机看不到，结束后查一次标签补发通知（#133）；prep 前这张票一定没带 stuck（toPrep 已排除）。
       // A stuck label the prep session added in the sandbox is invisible to the host; check the label once after it ends and notify (#133). Before prep the ticket never carries stuck (toPrep excludes it).
       const s = attempt(() => forge.listOpenIssues([LABEL.stuck]).some((i) => i.number === issue.number));

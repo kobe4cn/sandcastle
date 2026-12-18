@@ -21,6 +21,65 @@ export const section = (body: string, title: string) => {
   return m?.[1] ?? "";
 };
 
+/**
+ * 正文里的 `## ` 二级标题文本（去掉 `\r` 后逐行匹配 `^##\s+(.+?)\s*$`）：`### ` 不算（`##` 后必须紧跟空白），
+ * 没空格的 `##What` 也不算，标题两侧空白 trim 掉。给 prepBrokeBody / lostHeadings 按标题比对正文用（#883）。
+ * Texts of the `## ` headings in a body (`\r` stripped, per-line `^##\s+(.+?)\s*$`): `### ` doesn't count
+ * (`##` must be followed by whitespace), nor does a spaceless `##What`; whitespace on both sides is trimmed.
+ * For prepBrokeBody / lostHeadings comparing bodies by heading (#883).
+ */
+export const headings = (body: string): string[] =>
+  body
+    .replaceAll("\r", "")
+    .split("\n")
+    .flatMap((line) => {
+      const m = line.match(/^##\s+(.+?)\s*$/);
+      return m ? [m[1]!.trim()] : [];
+    });
+
+/** 标题 → 出现次数，重复标题按次数比（#883）。 / Heading → occurrence count; duplicated headings compare by count (#883). */
+const headingCounts = (body: string): Map<string, number> => {
+  const counts = new Map<string, number>();
+  for (const h of headings(body)) counts.set(h, (counts.get(h) ?? 0) + 1);
+  return counts;
+};
+
+/**
+ * 快照里有、prep 后变少的 `## ` 标题（#883）：重复标题丢一个也算（按次数比）。返回值按标题在快照里
+ * 首次出现的顺序排列，去重；给恢复评论「丢了哪些」用。
+ * `## ` headings present in the snapshot but fewer after prep (#883): losing one of a duplicated pair counts
+ * (compared by count). Returns deduped titles in first-appearance order, for the restore comment's "what went missing".
+ */
+export const lostHeadings = (before: string, after: string): string[] => {
+  const now = headingCounts(after);
+  return [...headingCounts(before)].filter(([h, n]) => (now.get(h) ?? 0) < n).map(([h]) => h);
+};
+
+/**
+ * prep 是否把正文写坏了（#883）：prep 后为空或只有空白判坏；快照里任一标题的出现次数变少也判坏。
+ * 追加新标题（Implementation guide、Split into）、只改标题下面的正文都判好——prep 正常要做的就是这些。
+ * Whether prep broke the body (#883): empty or blank-only afterwards is broken, and so is any snapshot heading's
+ * occurrence count dropping. Appending new headings (Implementation guide, Split into) or editing text under a
+ * heading is intact — that's exactly what a normal prep does.
+ */
+export const prepBrokeBody = (before: string, after: string): boolean => after.trim() === "" || lostHeadings(before, after).length > 0;
+
+/**
+ * 写回的正文（#883，代拍板选 B）：恢复成快照原样；prep 正好在拆票时写坏了正文、after 已有快照里没有的
+ * `## Split into` 时，把这一节（section(after, "Split into) 取，不含标题行）以 `\n\n## Split into\n…` 接到
+ * 快照末尾——丢了它endorseSplitChildren 读不到子票、子票没人背书、父票也不会自动关。快照里本来就有这一节时
+ * 照原样恢复，不叠加 after 的版本。
+ * The body to write back (#883, decided option B): the snapshot verbatim; when prep broke the body while splitting
+ * and after already carries a `## Split into` the snapshot lacks, that section (via section(after, "Split into"),
+ * heading line excluded) is appended to the snapshot as `\n\n## Split into\n…` — losing it would leave
+ * endorseSplitChildren without children to endorse and the parent never auto-closes. A snapshot that already has
+ * the section is restored verbatim, without stacking after's version.
+ */
+export const restoredBody = (before: string, after: string): string => {
+  const split = section(after, "Split into");
+  return split === "" || section(before, "Split into") !== "" ? before : `${before}\n\n## Split into\n${split}`;
+};
+
 const BULLET = /^(\s*)[-*]\s+(.*)$/;
 const CHANGE = /^\*\*Change\*\*/;
 /**

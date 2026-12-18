@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, idleSummary, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren, ticketEstimate } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, headings, idleSummary, lostHeadings, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepBrokeBody, prepErrorSummary, prepStuckQuestion, restoredBody, rerunPassedFiles, splitChildren, ticketEstimate } from '../src/guide.ts';
 import type { ForgeComment } from '../src/forge.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
@@ -762,5 +762,58 @@ describe('Sandcastle 偶发失败开不开票 flakyTriage / flakyEnvironmental',
   it('(d) 已有老票的组照旧追加，不管是不是超时类', () => {
     const known = { ...timeout, existing: 1230 };
     expect(flakyTriage([known], [], '1200', now)).toMatchObject({ ticket: [known], deferred: [] });
+  });
+});
+
+describe('prep 写坏正文的判定与恢复 prepBrokeBody / restoredBody（#883）', () => {
+  // 一张常见形状的票正文：What to build / Acceptance criteria / Blocked by，外加重复的「## 备注」看按次数比。
+  // A typical ticket body: What to build / Acceptance criteria / Blocked by, plus a duplicated "## 备注" for count-based comparison.
+  const snapshot = '## What to build\n\n做。\n\n## Acceptance criteria\n\n- [ ] 完成\n\n## Blocked by\n\n- #1\n\n## 备注\n\n一\n\n## 备注\n\n二\n';
+  const prepGood = `${snapshot}\n## Implementation guide\n\n- **Change**: \`a.ts:1\`\n`;
+
+  it('headings 列出 `## ` 二级标题（不算 ###，trim 掉两侧空白，去掉 \\r）', () => {
+    expect(headings(snapshot)).toEqual(['What to build', 'Acceptance criteria', 'Blocked by', '备注', '备注']);
+    expect(headings('### 不算\r\n##  标题  \r\n#### 四个也不算')).toEqual(['标题']);
+    expect(headings('##What 没空格不算\n##ok')).toEqual([]);
+  });
+
+  it('判坏：正文为空或只有空白', () => {
+    expect(prepBrokeBody(snapshot, '')).toBe(true);
+    expect(prepBrokeBody(snapshot, '   \n\t  \r\n')).toBe(true);
+  });
+
+  it('判坏：快照里的标题在 prep 后丢了（## Acceptance criteria 整节没了）', () => {
+    expect(prepBrokeBody(snapshot, '## What to build\n\n做。\n\n## Blocked by\n\n- #1\n')).toBe(true);
+  });
+
+  it('判坏：两个同名标题丢了一个也算（按次数比）', () => {
+    expect(prepBrokeBody(snapshot, `${snapshot}## What to build 后追加\n`.replace('## 备注\n\n二\n', ''))).toBe(true);
+    // 两个同名标题都还在则不坏 / both duplicated headings still present means intact
+    expect(prepBrokeBody(snapshot, snapshot)).toBe(false);
+  });
+
+  it('判好：追加 Implementation guide、追加 Split into、只改标题下的正文、CRLF 与 LF 混用、标题末尾多空格、### 变化不影响', () => {
+    expect(prepBrokeBody(snapshot, prepGood)).toBe(false);
+    expect(prepBrokeBody(snapshot, `${prepGood}\n## Split into\n\n- #900 子票\n`)).toBe(false);
+    expect(prepBrokeBody(snapshot, snapshot.replace('做。', '做了，改了这一节。'))).toBe(false);
+    expect(prepBrokeBody(snapshot.replaceAll('\n', '\r\n'), snapshot.replace('\n', '\r\n'))).toBe(false);
+    expect(prepBrokeBody(snapshot, snapshot.replace('## What to build', '## What to build  '))).toBe(false);
+    expect(prepBrokeBody(snapshot, `${snapshot}### 新增的三级标题\n\n内容\n`)).toBe(false);
+    expect(prepBrokeBody(snapshot, snapshot.replace('###', '##').replace('- [ ] 完成', '- [x] 完成'))).toBe(false);
+  });
+
+  it('lostHeadings 列出丢掉的标题（含重复标题丢一个），没丢时为空', () => {
+    expect(lostHeadings(snapshot, '## What to build\n\n做。\n\n## Blocked by\n\n- #1\n\n## 备注\n\n一\n')).toEqual(['Acceptance criteria', '备注']);
+    expect(lostHeadings(snapshot, prepGood)).toEqual([]);
+    expect(lostHeadings('', prepGood)).toEqual([]);
+  });
+
+  it('restoredBody：after 带快照没有的 Split into 时把这一节接到快照末尾；after 为空时等于快照', () => {
+    const split = '\n## Split into\n\n- #900 子票\n';
+    expect(restoredBody(snapshot, `${snapshot}${split}`)).toBe(`${snapshot}\n\n## Split into\n\n- #900 子票\n`);
+    expect(restoredBody(snapshot, '')).toBe(snapshot);
+    // 快照里本来就有 Split into：恢复成快照原样，不叠加 after 的版本 / the snapshot already has one: restore verbatim, no stacking
+    const withSplit = `${snapshot}\n## Split into\n\n- #800 老子票\n`;
+    expect(restoredBody(withSplit, `${withSplit}${split}`)).toBe(withSplit);
   });
 });
