@@ -869,6 +869,17 @@ const UNRECOGNIZED_MODEL = /unrecognized_model/;
  */
 export const suspectedLimit = (text: string, p: Profile): boolean => p.thirdParty && UNRECOGNIZED_MODEL.test(text);
 
+/** 连续这么多次可疑限额（中间没有成功）就请人检查档案配置（#756）。 / After this many suspected limits in a row (no success in between), a human is asked to check the profile's config (#756). */
+const SUSPECTED_NOTIFY_AFTER = 3;
+/**
+ * 按档案名数连续可疑限额的次数（#756）。放模块级、不放局部：跳过窗口 1 小时让「连续 3 次」至少跨约 2 小时、多次
+ * runWithProfile 调用、可能跨多张票。进程内存，重启清零可接受——通知只是提醒，漏一次下次凑满还会发。
+ * Counts consecutive suspected limits per profile name (#756). Module-level, not local: the 1-hour skip window makes
+ * "3 in a row" span at least ~2 hours, several runWithProfile calls and possibly several tickets. Process memory,
+ * reset on restart, is fine — the notice is only a reminder, and a missed one re-fires on the next streak.
+ */
+const suspectedStreak = new Map<string, number>();
+
 /**
  * 把会话日志整读、过 redactKnown 后写回（#237，S05b）：日志由 sandcastle 库写、拿不到写入时机，只能在 run 返回后补一道。
  * 文件名不带时间戳、同名会话追加到同一文件，整读整写幂等。文件不存在跳过；改写失败只警告、不打断会话结果。
@@ -893,6 +904,11 @@ function redactSessionLog(logFilePath: string | undefined): void {
  * 只查整段 trim 后不超过 500 字的输出，且只认以报错开头的行——见 AGENT_AUTH_LINE 和 AUTH_OUTPUT_MAX_CHARS。
  * 第三方端点（配了 ANTHROPIC_BASE_URL）的会话以 unrecognized_model 失败时当「可疑限额」（#734）：照限额路径记 limits.json、
  * 换下一个档案；认不出重置时间，跳 1 小时，message 与终端日志都带检查 ANTHROPIC_DEFAULT_*_MODEL 的提示——见 suspectedLimit。
+ * 同一档案连续 SUSPECTED_NOTIFY_AFTER（3）次可疑限额且期间没有成功过时（#756），那次 hit 带 checkConfig——调用方借此
+ * 发一次提醒；成功一次清零，其他结局（普通报错、真撞 limitPattern）既不加也不清。
+ * When a profile has been a suspected limit SUSPECTED_NOTIFY_AFTER (3) times in a row with no success in between (#756),
+ * that hit carries checkConfig — the caller uses it to send one reminder. One success resets the count; other outcomes
+ * (ordinary errors, a real limitPattern hit) neither increment nor reset it.
  * Run one session with this phase's first profile that isn't waiting on a limit. On a limit, record the reset time (skip 1 hour if unreadable) and try the next;
  * throw AllProfilesLimited when all are waiting. Other errors are rethrown. On a limit, onLimited is called first (with the run when the limit text came back as output, without when it was thrown; a third argument carries the redacted, sliced error fragment, the recovery time and the parsed reset moment, #636 — never called for a skip by limits.json records).
  * The limits table is reread from limits.json before every profile pick (#634), so records cleared by the CLI apply at once.
@@ -907,7 +923,7 @@ export async function runWithProfile<T extends AgentRun>(
   phase: Phase,
   what: string,
   fn: (profile: Profile) => Promise<T>,
-  onLimited?: (profile: Profile, run?: T, hit?: { message: string; until: number; resetAt: number | null }) => void,
+  onLimited?: (profile: Profile, run?: T, hit?: { message: string; until: number; resetAt: number | null; checkConfig?: true }) => void,
 ): Promise<{ run: T; profile: Profile }> {
   if (!config) throw new Error(t("先调用 reloadModels()", "call reloadModels() first"));
   // tried（#635）：fn 调用过没有——同一个调用里真撞了最后一个可用档案后，下一轮也会在这里抛出，那是真撞。
@@ -960,7 +976,11 @@ export async function runWithProfile<T extends AgentRun>(
         message = run.stdout.slice(-2000);
         suspected = true;
       }
-      if (message === undefined) return { run, profile };
+      if (message === undefined) {
+        // 唯一的成功出口（#756）：这个档案成功一次，可疑限额的连续计数清零。 / The only success exit (#756): the profile succeeded once, its consecutive-suspected-limit count resets.
+        suspectedStreak.delete(profile.name);
+        return { run, profile };
+      }
       limitedRun = run;
     } catch (e) {
       // 上面输出那条路抛的 AgentAuthError 直接照抛，不再包一层前缀。 / An AgentAuthError thrown on the output path above is rethrown as is, without another prefix.
@@ -982,6 +1002,17 @@ export async function runWithProfile<T extends AgentRun>(
     // A suspected limit has no reset time to read (#734): the error text isn't parsed and the skip is forced to UNKNOWN_RESET_SKIP_MS.
     const resetAt = suspected ? null : limitResetAt(message, profile.resetTimeZone);
     const until = resetAt === null ? now + UNKNOWN_RESET_SKIP_MS : resetAt + RESET_SLACK_MS;
+    // 连续计数（#756）：只有可疑限额才 +1，真撞 limitPattern 不动它；连续第 SUSPECTED_NOTIFY_AFTER 次（===，不是
+    // >=，第 4、5 次不重复带）在 hit 上带 checkConfig，请人检查档案的模型名和端点配置。
+    // The streak count (#756): only a suspected limit increments it, a real limitPattern hit leaves it alone; on the
+    // SUSPECTED_NOTIFY_AFTER-th in a row (===, not >=, so the 4th and 5th don't repeat it) the hit carries checkConfig,
+    // asking a human to check the profile's model name and endpoint config.
+    let checkConfig: true | undefined;
+    if (suspected) {
+      const streak = (suspectedStreak.get(profile.name) ?? 0) + 1;
+      suspectedStreak.set(profile.name, streak);
+      if (streak === SUSPECTED_NOTIFY_AFTER) checkConfig = true;
+    }
     // 片段先脱敏再截（#237）：免得截断劈开一个值；limitResetAt 拿到的仍是原文。onLimited 的 message 也传这段
     // 脱敏截断后的片段（#636）：调用方直接写进 events.jsonl，证据不走第二个口径。
     // Redact the fragment before slicing (#237): so a slice can't split a value in half; limitResetAt still gets the original
@@ -996,7 +1027,7 @@ export async function runWithProfile<T extends AgentRun>(
           "suspected usage limit: the third-party endpoint reported unrecognized_model; if it persists, the model name may not be accepted by the endpoint — check ANTHROPIC_DEFAULT_*_MODEL",
         )
       : "";
-    onLimited?.(profile, limitedRun, { message: suspected ? `${tail}${t("；", "; ")}${hint}` : tail, until, resetAt });
+    onLimited?.(profile, limitedRun, { message: suspected ? `${tail}${t("；", "; ")}${hint}` : tail, until, resetAt, checkConfig });
     saveLimits(name, { until, at: Date.now() });
     const why = resetAt === null ? t(`认不出重置时间（${tail}），`, `couldn't read the reset time (${tail}); `) : "";
     const at = new Date(until).toLocaleString();

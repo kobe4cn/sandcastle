@@ -435,6 +435,70 @@ describe("N1b 撞限额换档案", () => {
     expect(text).not.toContain("：");
   });
 
+  // #756：同一档案连续 3 次可疑限额、期间一次成功都没有，就在第 3 次的 hit 上带 checkConfig，请人检查档案配置；
+  // 第 4、5 次不重复带，中间成功一次清零后重新数。
+  // #756: when the same profile is a suspected limit 3 times in a row with no success in between, the 3rd hit carries
+  // checkConfig asking a human to check the profile's config; the 4th and 5th don't repeat it, and one success resets the count.
+  type Hit = { message: string; until: number; resetAt: number | null; checkConfig?: true };
+  /** 跳过窗口是 1 小时：两次调用之间把时钟推过它，glm 才不会被 limits.json 跳过、才真的再调用 fn。 / The skip window is 1 hour: push the clock past it between calls or limits.json skips glm and fn never runs again. */
+  const tick = (k: number) => vi.setSystemTime(NOW + k * 61 * 60_000);
+  /** 每次调用：glm 报 unrecognized_model（可疑限额）、回退 opus 成功。 / One call: glm reports unrecognized_model (a suspected limit) and the run falls back to opus succeeding. */
+  const glmSuspectFn = (tried: string[]) => async (p: Profile): Promise<AgentRun> => {
+    tried.push(p.name);
+    if (p.name === "glm") throw new Error(UNRECOGNIZED);
+    return done();
+  };
+
+  it("连续 5 次 glm 可疑限额：只有第 3 次的 hit 带 checkConfig（#756）", async () => {
+    suspectedProject();
+    const hits: Hit[] = [];
+    const tried: string[] = [];
+    for (let k = 0; k < 5; k++) {
+      tick(k);
+      await m.runWithProfile("implement", "#7", glmSuspectFn(tried), (_p, _r, hit) => {
+        if (hit !== undefined) hits.push(hit);
+      });
+    }
+    expect(tried.filter((n) => n === "glm")).toHaveLength(5);
+    expect(hits).toHaveLength(5);
+    expect(hits.map((h) => h.checkConfig === true)).toEqual([false, false, true, false, false]);
+  });
+
+  it("中间 glm 成功一次清零：再连续 3 次可疑时第 6 次重新带 checkConfig（#756）", async () => {
+    suspectedProject();
+    const hits: Hit[] = [];
+    const onLimited = (_p: Profile, _r: AgentRun | undefined, hit?: Hit) => {
+      if (hit !== undefined) hits.push(hit);
+    };
+    for (let k = 0; k < 3; k++) {
+      tick(k);
+      await m.runWithProfile("implement", "#7", glmSuspectFn([]), onLimited);
+    }
+    // 成功一次：计数清零
+    // One success: the count resets
+    tick(3);
+    await m.runWithProfile("implement", "#7", async () => done(), onLimited);
+    for (let k = 4; k < 7; k++) {
+      tick(k);
+      await m.runWithProfile("implement", "#7", glmSuspectFn([]), onLimited);
+    }
+    expect(hits.map((h) => h.checkConfig === true)).toEqual([false, false, true, false, false, true]);
+  });
+
+  it("可疑后回退到 opus 成功不清 glm 的计数：第 3 次仍带 checkConfig（#756）", async () => {
+    suspectedProject();
+    const hits: Hit[] = [];
+    const tried: string[] = [];
+    for (let k = 0; k < 3; k++) {
+      tick(k);
+      await m.runWithProfile("implement", "#7", glmSuspectFn(tried), (_p, _r, hit) => {
+        if (hit !== undefined) hits.push(hit);
+      });
+    }
+    expect(tried).toEqual(["glm", "opus", "glm", "opus", "glm", "opus"]);
+    expect(hits.map((h) => h.checkConfig === true)).toEqual([false, false, true]);
+  });
+
   it("全部撞限额：抛 AllProfilesLimited，until 是最早的恢复时间（含 2 分钟余量）", async () => {
     const tried: string[] = [];
     const err = await m
