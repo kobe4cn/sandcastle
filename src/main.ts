@@ -101,7 +101,7 @@ import { createIssueListCache, invalidatingForge } from "./issue-list-cache.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
 import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, lostHeadings, newlySplit, onlyTargets, prepBrokeBody, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, restoredBody, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
-import { hostBaseVerdict, hostGatedPhases, type HostGate } from "./host-base.ts";
+import { PREP_BRANCH, resetPrepBase } from "./prep-base.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
@@ -1088,36 +1088,6 @@ async function closeQuietly(issueId: string, close: () => Promise<unknown>) {
   } catch (e) {
     console.warn(t(`  ⚠ #${issueId} 关沙箱失败（${errorLine(e)}），残留容器下次调度清理`, `  ⚠ #${issueId} closing the sandbox failed (${errorLine(e)}); leftover containers are cleaned up on the next pass`));
   }
-}
-
-/**
- * 宿主机基线检查（#832）：prep 与 plan 不建分支，podman 是挂载型沙箱，默认挂的是宿主机工作区（本地 HEAD），
- * 不是 origin/main。本地 main 落后时，prep 的 Explore 读到旧代码：指引的 file:line 对不上，刚合并的 blocker 也看不到。
- * 所以每次调度 fetch 后把本地 main 快进到 origin/main，并把「可否 prep / plan」交给 hostBaseVerdict（src/host-base.ts）
- * 判定：不在 base 分支（含 detached HEAD、rev-parse 失败）或快进失败时不可以，调度轮据此暂停 prep / plan。
- * 警告由 hostGatedPhases 打（每轮恰好一次），这里只取事实、不打警告。快进只在当前分支是 main 时做；
- * --ff-only 遇到分叉、或会覆盖未提交改动时 git 自己拒绝；本地领先（有未推送提交）时它退出 0，所以快进成功后
- * 再比较 HEAD 与 BASE_REF 的提交，不相等或 rev-parse 失败都判不可以。
- * Host base check (#832): prep and plan build no branch, and podman is a mounting sandbox that mounts the host's
- * working tree (local HEAD) by default, not origin/main. With local main behind, prep's Explore reads stale code: the
- * guide's file:line drifts and freshly merged blockers are invisible. So each pass, after the fetch, fast-forward local
- * main to origin/main and leave "may prep / plan" to hostBaseVerdict (src/host-base.ts): not on the base branch
- * (detached HEAD or a failed rev-parse included), a failed fast-forward, or HEAD not at BASE_REF afterwards means no,
- * and the scheduling pass pauses prep / plan. hostGatedPhases prints the warning (exactly once per pass); this only
- * gathers facts. The fast-forward runs only when the current branch is main; git refuses --ff-only on divergence or
- * when it would overwrite uncommitted changes, but exits 0 when local is ahead (unpushed commits), hence comparing
- * HEAD's commit with BASE_REF's afterwards — a mismatch or a failed rev-parse means no.
- */
-function syncHostBase(): HostGate {
-  const branch = trySh("git", ["rev-parse", "--abbrev-ref", "HEAD"]).out;
-  const ff = branch === BASE_BRANCH ? trySh("git", ["merge", "--ff-only", "--quiet", BASE_REF]) : undefined;
-  let atBase: boolean | undefined;
-  if (ff?.ok) {
-    const head = trySh("git", ["rev-parse", "HEAD"]);
-    const ref = trySh("git", ["rev-parse", BASE_REF]);
-    atBase = head.ok && ref.ok ? head.out === ref.out : undefined;
-  }
-  return hostBaseVerdict(branch, BASE_BRANCH, BASE_REF, ff, atBase);
 }
 
 /**
@@ -5716,11 +5686,10 @@ let prepLimitNotified = false;
 // the per-pass cache resets below (the first pass after a restart runs it).
 let lastClosedSweepAt: number | undefined;
 
-// hostPaused：宿主机基线不满足（#832），本轮 prep / plan 全跳过——主循环据此不计空转、不动 everStarted，
-// 照常等一个轮询间隔再查，人切回来后自动继续（decided 评论选 A）。
-// hostPaused: the host baseline is unmet (#832) and prep / plan were all skipped — the main loop doesn't count it as
-// idle and leaves everStarted alone, waiting one poll interval as usual so it resumes once the host is back (decision A).
-type ScheduleResult = { started: number; split: boolean; prepLimitedUntil?: number; hostPaused?: true };
+// #844 后没有基线暂停：prep 的基线重置失败只跳过本轮 prep（prepBase.ok），plan 与主循环照常。
+// No baseline pause after #844: a failed prep baseline reset skips only this pass's prep (prepBase.ok); plan and the
+// main loop carry on.
+type ScheduleResult = { started: number; split: boolean; prepLimitedUntil?: number };
 
 /** 一次调度：整理 → prep → plan，把空位补满。在 withHost 里跑。 / One pass: tidy → prep → plan, filling the slots. Runs inside withHost. */
 async function schedule(): Promise<ScheduleResult> {
@@ -5735,12 +5704,22 @@ async function schedule(): Promise<ScheduleResult> {
   // 列票缓存也只在轮内有效（#872）：别的控制进程打的标签下一轮才看到，可接受（ADR 0014）。
   // The issue-list cache is pass-scoped too (#872): labels written by other control processes become visible next pass, acceptable (ADR 0014).
   issueListCache.clear();
-  // 宿主机基线门（#832）：不在 base 分支或快进失败时本轮 prep / plan 全跳过，这里恰好打一次 ⏸ 警告；
+  // prep 读源基线门（#844，取代 #832 的宿主机基线门）：fetch 后把 sandcastle/prep-base 硬重置到 BASE_REF，
+  // prep 的沙箱经 branchStrategy=branch 挂它建的读源 worktree，不再挂宿主机工作区——宿主机在哪个分支、
+  // 有没有未推送 / 未提交改动都不再影响开新票，本地 main 也不被快进。重置失败时本轮跳过 prep 并打一次
+  // ⏸ 警告（不退回挂宿主机，宁可少 prep 也不读错代码）；plan 不读代码（见 listIssues / plan），照常跑。
+  // 重置在 withHost 锁内、prep 循环之前，天然和 prep 的读串行（prep 逐张串行跑在同一个 schedule 里）。
   // 已在跑的票、恢复 merging、PR 验收、合并照常。
-  // Host baseline gate (#832): off the base branch or a failed fast-forward skips all prep / plan this pass,
-  // with exactly one ⏸ printed here; running tickets, merging resumes, PR acceptance and merges carry on.
-  const gate = syncHostBase();
-  const phases = hostGatedPhases(gate, console.warn);
+  // Prep's read-source baseline gate (#844, replacing #832's host baseline gate): after the fetch, sandcastle/prep-base
+  // is hard-reset to BASE_REF and prep sandboxes mount the read-source worktree the library builds from it via
+  // branchStrategy=branch instead of the host's working tree — the host's branch, unpushed or uncommitted changes no
+  // longer gate new tickets, and local main is never fast-forwarded. A failed reset skips prep this pass with one
+  // ⏸ warning (never falling back to mounting the host — fewer preps beat wrong code); plan reads no code (see
+  // listIssues / plan) and carries on. The reset sits inside the withHost lock before the prep loop, so it is
+  // naturally serialized with prep's reads (prep runs one ticket at a time inside this same schedule). Running
+  // tickets, merging resumes, PR acceptance and merges are unaffected.
+  const prepBase = resetPrepBase(PREP_BRANCH, BASE_REF);
+  if (!prepBase.ok) console.warn(t(`  ⏸ ${prepBase.reason}：本轮暂停 prep，下一轮重试`, `  ⏸ ${prepBase.reason}: prep paused this pass, retrying next pass`));
   reopenRequestedRevisions();
   resumeWaitingMain();
   syncIntegrationBranches();
@@ -5776,10 +5755,10 @@ async function schedule(): Promise<ScheduleResult> {
   // skipped tickets stay in toPrep, so the "new children were split off" check below doesn't count them as new.
   // Usage limits aren't waited out here (that would hold the host lock and block finished tickets from landing): stop this prep and let the main loop decide how long to wait.
   // Ascending number order, matching plan: older tickets (usually blockers of later ones) are prepped and started first.
-  // 基线暂停（#832）时候选置空：下面的 prep 循环零次、一张票都不会开工；循环本身不动，列表查询也不浪费。
-  // Paused by the host baseline (#832) means an empty candidate list: the prep loop below runs zero times and starts
+  // prep 基线没重置好（#844）时候选置空：下面的 prep 循环零次、一张票都不会开工；循环本身不动，列表查询也不浪费。
+  // With prep's baseline unset (#844) the candidate list is empty: the prep loop below runs zero times and starts
   // nothing; the loop stays as is and the listing isn't wasted either.
-  const toPrep = phases.prep
+  const toPrep = prepBase.ok
     ? listIssues([LABEL.picked], [LABEL.prepped, LABEL.prOpen, LABEL.stuck, LABEL.needsTriage])
         .filter((issue) => allowed(issue.number))
         .sort(byUrgency)
@@ -5868,6 +5847,17 @@ async function schedule(): Promise<ScheduleResult> {
         signal,
         // 沙箱 env 同 sandboxFor({})（#573）：凭据清空（含通知 webhook 的 URL、agentApp 配好后的 GH_TOKEN、配了清单后被任一阶段排除的键，S05d2）、ECS 下的 GH_REPO 都一样——prep 的 agent 同样要 gh 定位仓库（不传 issue，行为与原来一字不差）。 / The sandbox env is sandboxFor({}) (#573): credential clearing (the notification webhook URL, GH_TOKEN with agentApp configured, keys excluded by any phase when the list is set, S05d2) and the ECS GH_REPO all match — prep's agent needs gh to locate the repository too (no issue passed, behavior verbatim as before).
         sandbox: sandboxFor({}),
+        // prep 读源走专用基线分支（#844）：库在 sandcastle/prep-base 上建读源 worktree（每次 prep 前已重置到
+        // BASE_REF，见 schedule 顶部的 prepBase），不再挂宿主机工作区；cwd 不传、保持项目根——.env、logs、
+        // 镜像名都跟着 cwd 走，动了会连锁变化。prep 不提交，库在 run 结束时自己删 worktree（中断留下的
+        // 残留由下轮 resetPrepBase 移除）；不 push，票分支的清理只认 sandcastle/issue-*，不会碰这个分支。
+        // Prep's read source is the dedicated baseline branch (#844): the library builds the read-source worktree on
+        // sandcastle/prep-base (reset to BASE_REF before every prep — prepBase at the top of schedule) instead of
+        // mounting the host's working tree; cwd stays unset at the project root — .env, logs and the image name all
+        // follow it, and moving them would cascade. Prep commits nothing and the library removes its worktree when the
+        // run ends (what an interruption leaves, the next pass's resetPrepBase removes); nothing is pushed, and ticket
+        // branch cleanup only knows sandcastle/issue-* so this branch is never touched.
+        branchStrategy: { type: "branch", branch: PREP_BRANCH, baseBranch: BASE_REF },
         timeouts: GIT_SETUP_TIMEOUTS,
         name: `prep-${issue.number}`,
         maxIterations: 1,
@@ -6286,12 +6276,6 @@ async function schedule(): Promise<ScheduleResult> {
   // cancelled and this very pass can pick the ticket again. Never inside plan (the prep loop makes one quiet call
   // there that must not consume).
   consumeRequests(new Set(running.keys()));
-
-  // 基线暂停（#832）：plan 也跳过——不开工新票，直接交回主循环等下一个轮询间隔；上面的恢复 merging、
-  // PR 验收、consumeRequests 已照常跑完。
-  // Paused by the host baseline (#832): plan is skipped too — no new tickets start and the pass hands back to the main
-  // loop for its next poll interval; the merging resumes, PR acceptance and consumeRequests above all ran as usual.
-  if (!phases.plan) return { started: 0, split: false, hostPaused: true };
 
   // Plan
   const issues = plan(new Set(running.keys()), MAX_PARALLEL - busy());
@@ -6915,12 +6899,12 @@ function writeMetricsPass(): void {
     writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
     // 队列快照（#687）：调度后的轮次和空位全满、没有调度的轮次都会走到这里。空位全满那一轮没有新判定，用
     // refreshRunning 沿用上一轮的 tickets（running 集合里的票改成 running、去掉原因）并更新 at；还没有上一轮时
-    // 只写 running 的票。hostPaused 等没调 plan 的轮次沿用上一轮快照（quiet 探测在 plan 里就不记录，更不会
+    // 只写 running 的票。没调 plan 的轮次（空位全满）沿用上一轮快照（quiet 探测在 plan 里就不记录，更不会
     // 碰这里）。另起 try/catch：快照失败不影响已写完的指标。
     // The queue snapshot (#687): both the after-scheduling pass and the slots-all-taken, nothing-scheduled pass come
     // through here. The slots-all-taken pass judged nothing, so refreshRunning carries the previous snapshot's tickets
     // over (tickets in the running set turn running, reasons dropped) and updates at; without a previous snapshot only
-    // the running tickets go in. Passes that never called plan, hostPaused alike, keep last pass's snapshot (quiet
+    // the running tickets go in. Passes that never called plan keep last pass's snapshot (quiet
     // probes already skip recording inside plan, let alone reaching here). Its own try/catch: a snapshot failure must
     // not touch the metrics already written.
     try {
@@ -7182,12 +7166,6 @@ for (let pass = 1; ; pass++) {
       // out a 60 s step; recheck keeps rereading limits.json on every step wake (#634).
       await sleepUntil(r.prepLimitedUntil, () => (stopClaiming ? Date.now() : phaseLimitedUntil("prep")), drainWake.signal);
       continue;
-    } else if (r.hostPaused) {
-      // 宿主机基线不满足（#832）：本轮 prep / plan 全跳过但运行不停——「切回 main 后自动继续」要求人切回来之前
-      // 一直等，所以不计空转、不动 everStarted（decided 评论选 A），落到循环底部共用的轮询等待再来一轮。
-      // Host baseline unmet (#832): prep / plan were all skipped but the run doesn't stop — "resumes automatically
-      // once back on main" means waiting while the human is away, so no idle counting and everStarted is untouched
-      // (decision A); fall through to the shared poll wait at the bottom for another pass.
     } else if (onlyPaused) {
       // only.txt 写坏导致暂停领取（#874）：空范围不是做完，不计空转、不做指定票退出判定，等人改好文件下一轮恢复；
       // 落到循环底部共用的轮询等待。
@@ -7240,11 +7218,10 @@ for (let pass = 1; ; pass++) {
   await waitForSlotOrPoll(pollIntervalMs());
 }
 
-// 最后合并的票在上次 fetch 之后才进远端，收尾再同步一次。
-// The last merged tickets reached the remote after the previous fetch, so sync once more at the end.
+// 最后合并的票在上次 fetch 之后才进远端，收尾再同步一次（#844 后收尾不再碰宿主机工作区：没有基线门要评）。
+// The last merged tickets reached the remote after the previous fetch, so sync once more at the end (after #844 the
+// wrap-up no longer touches the host's working tree: there is no baseline gate left to judge).
 await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-const endGate = syncHostBase();
-if (!endGate.ok) console.warn("  ⚠ " + endGate.reason);
 // 还有没有带 pr-open 的 open 票；查不到时当作有，照旧提醒去审。 / Whether any open ticket still has pr-open; if the query fails assume yes and keep the review reminder.
 function prOpenLeft(): boolean {
   const r = attempt(() => listIssues([LABEL.prOpen]));
@@ -7260,9 +7237,9 @@ if (prepSkipped.length > 0) console.log(`\n${prepErrorSummary(prepSkipped)}`);
 else if (everStarted)
   console.log(
     t(
-      `\n全部完成。本地 main 已快进到 ${BASE_REF}（不在 main 上时除外，见上面的警告）` +
+      `\n全部完成。${BASE_REF} 已是最新（宿主机工作区未被改动）` +
         (prOpenLeft() ? `；带 ${LABEL.prOpen} 的票在 ${forge.name} 上等你审。` : "。"),
-      `\nAll done. Local main is fast-forwarded to ${BASE_REF} (unless the host isn't on main, see the warnings above)` +
+      `\nAll done. ${BASE_REF} is up to date (the host's working tree was left untouched)` +
         (prOpenLeft() ? `; tickets labelled ${LABEL.prOpen} are waiting for your review on ${forge.name}.` : "."),
     ),
   );
