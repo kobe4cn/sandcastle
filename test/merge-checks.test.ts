@@ -96,6 +96,18 @@ describe("waitForChecks", () => {
     });
   });
 
+  it("超过 300 字的限流报错原样进 quota：等检查超时路径不截断，quotaError 才能带上完整原文（#893）", async () => {
+    const c = clock();
+    const long = "x".repeat(400) + "API rate limit exceeded";
+    const forge = fakeForge([pending("ci")], Object.assign(new Error("gh failed"), { stderr: long }));
+    expect(await waitForChecks(forge, "13", { checks: "all", timeoutMinutes: 2 }, c)).toEqual({
+      ok: false,
+      why: "timeout",
+      checks: [pending("ci")],
+      quota: long,
+    });
+  });
+
   it("限流报错后又有一轮轮询成功：记下的报错被清掉，超时结果不带 quota", async () => {
     const c = clock();
     const forge = fakeForge(Object.assign(new Error("gh failed"), { stderr: "API rate limit exceeded" }), [pending("ci")]);

@@ -215,6 +215,25 @@ describe("mergeWhenReady", () => {
     expect(f.logs.some((l) => l.includes("外部额度"))).toBe(false);
   });
 
+  it("限流字样排在 300 字之后也认得：stderr 装完整原文、message 截 300 字（#893）", async () => {
+    const long = "x".repeat(400) + RATE_LIMIT;
+    const f = fakeDeps({ merges: [long] });
+    let err: unknown;
+    try {
+      await mergeWhenReady(
+        { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => ({ ok: false, reason: "不该走 rebase" }) },
+        f.d,
+      );
+    } catch (e) {
+      err = e;
+    }
+    expect(isForgeQuota(err)).toBe(true);
+    expect((err as { stderr?: unknown }).stderr).toBe(long);
+    expect((err as Error).message.length).toBeLessThanOrEqual(300);
+    expect(f.left).toEqual([]);
+    expect(f.events.filter((e) => e.startsWith("mergePr"))).toHaveLength(1);
+  });
+
   it("等检查撞 forge 限流到超时 → 抛限流错误交外层等待，不留 PR、不写外部额度终端行（#393/#871）", async () => {
     const f = fakeDeps({ wait: { ok: false, why: "timeout", checks: [lint], quota: RATE_LIMIT } });
     await quotaThrow(mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d));

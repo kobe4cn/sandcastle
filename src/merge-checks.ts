@@ -100,9 +100,14 @@ export async function waitForChecks(
       }
     }
     if (expired) {
-      // 不因限流提前返回：额度可能在超时前恢复，照旧等到超时；命中外部额度才带 quota，返回值不多个 quota: undefined 键。
-      // Never return early on a rate limit: the quota may recover before the deadline, so wait it out; only an external quota adds quota, and the return never gains a quota: undefined key.
-      if (lastError !== undefined && EXTERNAL_QUOTA.test(lastError)) return { ok: false, why: "timeout", checks: pending, quota: lastError.slice(0, 300) };
+      // 不因限流提前返回：额度可能在超时前恢复，照旧等到超时；命中外部额度才带 quota（完整原文，不在这里截——
+      // 调用方的 quotaError 只对 message 截 300 字，这里先截过就修不好限流字样排在 300 字之后的票，#893），
+      // 返回值不多个 quota: undefined 键。
+      // Never return early on a rate limit: the quota may recover before the deadline, so wait it out; only an
+      // external quota adds quota, carrying the verbatim error untruncated (the caller's quotaError slices only the
+      // message to 300 chars — truncating here again would leave rate-limit wording past 300 chars unrecognized, #893),
+      // and the return never gains a quota: undefined key.
+      if (lastError !== undefined && EXTERNAL_QUOTA.test(lastError)) return { ok: false, why: "timeout", checks: pending, quota: lastError };
       return { ok: false, why: "timeout", checks: pending };
     }
     await sleep(pollMs);
