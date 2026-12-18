@@ -24,11 +24,12 @@ function fakeGh(...outputs: string[]) {
 /** gh api -i 的 200 响应形状：状态行 + 响应头 + 空行 + 正文。头行大小写不固定（HTTP/2 全小写、gh 原样打印），夹具故意用混排大小写。 */
 const rest200 = (headers: string[], body: string) => ["HTTP/2.0 200 OK", ...headers, "", body].join("\n");
 
-/** 抛出 gh 撞 304 时的形状：execFileSync 把 -i 打出的响应头放进 stdout、错误行放进 stderr。 */
+/** 抛出 gh 撞 304 时的形状（宿主机实测，#890）：gh 对 304 以 1 退出，--jq 拿到空正文解析失败、stderr 只有
+ * `unexpected end of JSON input`，304 要靠 stdout 里 -i 打出的状态行认出来。 */
 const gh304 = () =>
-  Object.assign(new Error("gh: HTTP 304"), {
+  Object.assign(new Error("unexpected end of JSON input"), {
     stdout: ['HTTP/2.0 304 Not Modified', 'Etag: "abc2"', 'X-Ratelimit-Remaining: 4999', ''].join("\n"),
-    stderr: "gh: HTTP 304",
+    stderr: "unexpected end of JSON input",
   });
 
 describe("githubForge 发给 gh 的参数", () => {
@@ -87,6 +88,25 @@ describe("githubForge 发给 gh 的参数", () => {
     });
     expect(() => forge.listOpenIssues(["Sandcastle", "flaky"])).toThrow();
     expect(calls[0]).not.toContain("If-None-Match");
+  });
+
+  it("listOpenIssues 条件请求失败但不是 304（stdout 状态行 200、stderr 不含 304）：不复用缓存、照原样抛错（#890）", () => {
+    const calls: string[][] = [];
+    const forge = githubForge((args) => {
+      calls.push(args);
+      // 有 If-None-Match 也可能失败在别处（网络、5xx）：stdout 带 -i 状态行但写着 200，stderr 不含 304。
+      // Even with If-None-Match the call can fail elsewhere (network, 5xx): stdout carries a -i status line saying 200,
+      // stderr without a 304.
+      if (args.some((a) => a.startsWith("If-None-Match:")))
+        throw Object.assign(new Error("gh: connection timed out"), {
+          stdout: ["HTTP/2.0 200 OK", 'Etag: W/"abc"', ""].join("\n"),
+          stderr: "gh: connection timed out",
+        });
+      return rest200(['Etag: W/"abc"'], '{"number":7,"title":"t","body":"b","labels":["Sandcastle"],"updatedAt":"u","login":"alice","bot":false,"assignees":[]}');
+    });
+    forge.listOpenIssues(["Sandcastle"]);
+    expect(() => forge.listOpenIssues(["Sandcastle"])).toThrow(/connection timed out/);
+    expect(calls).toHaveLength(2);
   });
 
   it("listOpenIssues 的 ETag 缓存按完整 URL 分键：不同标签组合互不串用（#872）", () => {
