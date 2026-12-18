@@ -85,3 +85,31 @@ export function removeWaitingMainAfterResume(outcome: ResumeOutcome): boolean {
 export function isAfterMainFix(labels: string[], waitingMain: string): boolean {
   return labels.includes(waitingMain);
 }
+
+/**
+ * afterMainFix 恢复撞 forge 限流（#871）、resumeMerging 把错误抛给外层 untilForgeQuota 等待前：mergeWhenReady 的
+ * finally 已摘掉 merging，pr-open 早在 resumeWaitingMain 里摘了，所以先重新打 merging，传入是否打上。打上了才保留
+ * waiting-main——等待期间进程被杀时，下一轮按已有的 merging + waiting-main 恢复路径走 afterMainFix（#119 语义）；
+ * 打不上就摘掉 waiting-main 再抛：宁可下次不按 afterMainFix 恢复，也不留下「有 waiting-main、没 merging」这个
+ * 会被重新实现后 resumeWaitingMain 自动合并的状态（fail-open，见 shouldRemovePrOpenOnResume）。
+ * Before resumeMerging rethrows a forge rate limit (#871) on an afterMainFix resume to the outer untilForgeQuota:
+ * mergeWhenReady's finally has removed merging and resumeWaitingMain removed pr-open long ago, so merging is added
+ * back first; pass whether that worked. Only then does waiting-main stay — a process killed during the wait resumes
+ * next pass through the existing merging + waiting-main afterMainFix path (#119 semantics). If it failed, waiting-main
+ * comes off before the rethrow: better to lose the afterMainFix resume than leave "waiting-main without merging",
+ * which resumeWaitingMain would auto-merge after a reimplementation (fail-open; see shouldRemovePrOpenOnResume).
+ */
+export function keepWaitingMainOnQuota(mergingRelabelled: boolean): boolean {
+  return mergingRelabelled;
+}
+
+/**
+ * 落地等 forge 额度期间被取消（#868 / #871）时要摘的标签：afterMainFix 恢复的票摘 merging 和 waiting-main——取消就是
+ * 离开了「只被 main-broken 挡住」的状态（同 labelsToRemoveOnLeave 的 merging）；不是 afterMainFix 的不动（#213）。
+ * Labels to remove when a landing is cancelled during the forge-quota wait (#868 / #871): an afterMainFix resume drops
+ * merging and waiting-main — a cancel leaves "held only by main-broken" (as labelsToRemoveOnLeave's merging does);
+ * any other ticket is left alone (#213).
+ */
+export function labelsToRemoveOnQuotaCancel(labels: Pick<Labels, "prOpen" | "merging" | "waitingMain">, afterMainFix: boolean): string[] {
+  return afterMainFix ? labelsToRemoveOnLeave(labels, "merging") : [];
+}
