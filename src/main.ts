@@ -5355,6 +5355,9 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
     // Landing happens on the host with the host's git / forge credentials; the sandbox has no write access to the repo.
     // Each ticket is guarded separately: one ticket's landing error (network, a human merging or deleting the branch mid-run, etc.) doesn't crash the whole run.
     // A forge rate limit (#868) never reaches the fallback exit: untilForgeQuota wraps around withHost so the wait runs outside the host lock (one ticket's quota wait doesn't hold up other tickets' landings), backing off by pollIntervalMs and rerunning from landing once the quota recovers; nothing is recorded as a failure, notified or labelled stuck while waiting.
+    // 取消判定等待和 untilForgeQuota 共用：sleepUntil 每 60 秒醒一次查它，取消在 60 秒内生效、不用等满退避（最长 10 分钟）。
+    // The cancel check shared by the wait and untilForgeQuota: sleepUntil wakes every 60 s to check it, so a cancel takes effect within 60 s instead of after the full backoff (up to 10 minutes).
+    const landCancelled = () => cancels.get(issue.id)?.signal.aborted === true;
     try {
       await untilForgeQuota(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => withHost(async (host) => {
         await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeLand(issue, host)), {
@@ -5363,9 +5366,9 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
         });
       }), {
         // 等待按 60 秒分步睡（笔记本合盖计时器会停，sleepUntil 按墙上时间判断）。 / The wait sleeps in 60 s steps (timers stop while a laptop lid is closed; sleepUntil judges by wall-clock time).
-        sleep: (ms) => sleepUntil(Date.now() + ms),
+        sleep: (ms) => sleepUntil(Date.now() + ms, () => (landCancelled() ? 0 : Infinity)),
         baseMs: POLL_INTERVAL_MS,
-        cancelled: () => cancels.get(issue.id)?.signal.aborted === true,
+        cancelled: landCancelled,
         onWait: (_n, ms) => console.log(t(`  ◐ #${issue.id} 落地撞到 forge 限流（外部额度），等 ${Math.round(ms / 60_000)} 分钟后从落地继续`, `  ◐ #${issue.id} landing hit a forge rate limit (external quota); resuming from landing in ${Math.round(ms / 60_000)} min`)),
       });
     } catch (e) {
