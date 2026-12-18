@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { nextScope, parseOnly, resolveOnlyRoots } from "../src/only-scope.ts";
+import { nextScope, onlyReloadAction, parseOnly, resolveOnlyRoots } from "../src/only-scope.ts";
+import { onlyTicketNumbers } from "../src/lifecycle.ts";
 import { expandOnly, type OnlyExpansion } from "../src/guide.ts";
 
 describe("parseOnly（#874：only.txt 的名单解析）", () => {
@@ -122,5 +123,31 @@ describe("nextScope（#874：重读后重建范围）", () => {
     const pass2 = nextScope([12], pass1.byRoot, second);
     expect(pass2.byRoot.get(12)).toEqual(new Set([13, 14]));
     expect([...pass2.scope].sort()).toEqual(["12", "13", "14"]);
+  });
+});
+
+describe("onlyReloadAction（#874：重读后本轮怎么处理范围，解析不出时不放开）", () => {
+  const roots = (fileText: string | undefined, env?: string) => onlyTicketNumbers(resolveOnlyRoots(fileText, env));
+
+  it("上一轮不限范围 + 文件内容解析不出（abc）：本轮不领新票，不能沿用成不限范围", () => {
+    expect(onlyReloadAction(roots("abc"), false)).toEqual({ kind: "pause" });
+  });
+
+  it("上一轮有范围 + 文件内容解析不出（abc）：沿用上一轮", () => {
+    expect(onlyReloadAction(roots("abc"), true)).toEqual({ kind: "keep" });
+  });
+
+  it("空文件（含只有注释）：不限范围，上一轮有没有范围都一样", () => {
+    expect(onlyReloadAction(roots("", "13"), true)).toEqual({ kind: "replace", roots: [] });
+    expect(onlyReloadAction(roots("# 先放开\n", "13"), false)).toEqual({ kind: "replace", roots: [] });
+  });
+
+  it("合法票号：整体替换，上一轮有没有范围都一样", () => {
+    expect(onlyReloadAction(roots("12, #13"), false)).toEqual({ kind: "replace", roots: [12, 13] });
+    expect(onlyReloadAction(roots("12"), true)).toEqual({ kind: "replace", roots: [12] });
+  });
+
+  it("读不了（undefined，同解析不出）：上一轮不限范围也不放开", () => {
+    expect(onlyReloadAction(undefined, false)).toEqual({ kind: "pause" });
   });
 });

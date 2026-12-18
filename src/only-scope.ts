@@ -89,3 +89,25 @@ export const nextScope = (
   for (const set of byRoot.values()) for (const n of set) scope.add(String(n));
   return { scope, byRoot };
 };
+
+/**
+ * reloadOnly 本轮的动作（#874）：replace 用新根票整体替换（空数组表示不限范围）；keep 沿用上一轮；pause 本轮
+ * 不领新票（allowed 一律 false，在跑的票照常）。
+ * The action reloadOnly takes this pass (#874): replace swaps in the new roots (empty means no limit); keep retains
+ * the previous scope; pause takes no new tickets (allowed is always false; running tickets carry on).
+ */
+export type OnlyReloadAction = { kind: "replace"; roots: number[] } | { kind: "keep" } | { kind: "pause" };
+
+/**
+ * 重读名单后怎么处理范围（#874）：roots 是本轮解析出的根票号（onlyTicketNumbers 的结果；名单写了却解析不出、或
+ * 文件存在却读不了时为 undefined），prevScoped 是上一轮是否只做指定票。解析得出就整体替换（空文件得到空数组，
+ * 表示不限范围）；解析不出时，上一轮有范围就沿用，上一轮不限范围就暂停领取——人写了名单说明想收窄范围，沿用
+ * 「不限范围」等于把写坏的名单当成放开（fail-open）。
+ * How to treat the scope after a re-read (#874): roots are this pass's parsed root numbers (onlyTicketNumbers's
+ * result; undefined when a written list can't be parsed or a present file can't be read), prevScoped says whether the
+ * previous pass was limited. Parsable means a wholesale replace (an empty file gives an empty list: no limit);
+ * unparsable keeps a limited previous scope and pauses pickup after an unlimited one — a human writing the list
+ * means to narrow, and keeping "no limit" would treat a broken list as opening up (fail-open).
+ */
+export const onlyReloadAction = (roots: number[] | undefined, prevScoped: boolean): OnlyReloadAction =>
+  roots !== undefined ? { kind: "replace", roots } : prevScoped ? { kind: "keep" } : { kind: "pause" };
