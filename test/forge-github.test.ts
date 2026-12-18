@@ -176,6 +176,57 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls).toHaveLength(2); // 满 200 就停：Link 还有 next 也不拉第三页
   });
 
+  it("listOpenIssues 第一页 Link 头里 rel=\"prev\" 段排在 rel=\"next\" 前面：仍取 next 那段发第二次请求（#901）", () => {
+    const row = (n: number) => JSON.stringify({ number: n, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", login: "alice", bot: false, assignees: [] });
+    // GitHub 的 Link 段顺序没有保证，prev 可能排在 next 前面：两个 URL 必须不同，否则锁不住取的是哪段。
+    // GitHub's Link segment order is not guaranteed; prev can come before next. The two URLs must differ, or the
+    // assertion can't tell which segment was picked.
+    const { forge, calls } = fakeGh(
+      rest200(
+        ['Link: <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=1>; rel="prev", <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2>; rel="next"'],
+        row(7),
+      ),
+      rest200([], row(8)),
+    );
+    expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toEqual([7, 8]);
+    expect(calls[1]?.[1]).toBe("https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2");
+  });
+
+  it("listOpenIssues 翻页遇到空页就停：第一页 Link next 指回自己、第二页空正文时只请求 2 次，不原地打转（#901）", () => {
+    const row = (n: number) => JSON.stringify({ number: n, title: "t", body: "b", labels: [], updatedAt: "u", login: "alice", bot: false, assignees: [] });
+    // 两页带同一条 Link next（Link 头异常时 next 指回自己）：空页的 break 终止循环；删掉它，第三次调用
+    // fakeGh 已空、取不到 next，循环结束但请求数变 3 → 变红，不会卡死。
+    // Both pages carry the same Link next (a broken header pointing at itself): the empty page's break ends the walk.
+    // Without it the third fakeGh call returns "" and has no next, ending the loop with 3 calls — red, not hanging.
+    const self = 'Link: <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2>; rel="next"';
+    const { forge, calls } = fakeGh(
+      rest200([self], row(7)),
+      rest200([self], ""),
+    );
+    expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toEqual([7]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("listOpenIssues 翻页中途某一页失败：整体抛出该错误、共请求 2 次，翻页结果不写 ETag 缓存（再调第一页不带 If-None-Match）（#901）", () => {
+    const row = (n: number) => JSON.stringify({ number: n, title: "t", body: "b", labels: [], updatedAt: "u", login: "alice", bot: false, assignees: [] });
+    const calls: string[][] = [];
+    const forge = githubForge((args) => {
+      calls.push(args);
+      // 第二次（翻页那一步）失败：翻页的 gh 调用没有 try，错误要原样上抛。 / The walk's gh call has no try; the error
+      // must propagate as-is.
+      if (calls.length === 2) throw Object.assign(new Error("gh: API rate limit exceeded"), { stderr: "gh: API rate limit exceeded" });
+      // 第一次带 Link next；重查那次没有 next、单页收场。
+      // The first call carries Link next; the retry has none and ends as a single page.
+      return calls.length === 1
+        ? rest200(['Etag: W/"abc"', 'Link: <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2>; rel="next"'], row(7))
+        : rest200(['Etag: W/"def"'], row(7));
+    });
+    expect(() => forge.listOpenIssues(["Sandcastle"])).toThrow(/API rate limit exceeded/);
+    expect(calls).toHaveLength(2);
+    forge.listOpenIssues(["Sandcastle"]);
+    expect(calls[2]).toEqual(calls[0]); // 没有 If-None-Match：翻页路径的结果没进 ETag 缓存
+  });
+
   it("repoPermission 查协作者权限接口", () => {
     const { forge, calls } = fakeGh("write");
     expect(forge.repoPermission("alice")).toBe("write");
