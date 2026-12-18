@@ -326,6 +326,14 @@ describe("isExecSessionLost 与判定接线的反例（#863 验收打回）", ()
     expect(isExecSessionLost(new Error(`claude-code exited with code 1:\nagent output mentioned\n${execLostError().message}`))).toBe(false);
   });
 
+  // 紧跟行正好是 podman 原句、只有退出码不同：反例 1 锁不住首行的 125（那里紧跟行本来就不匹配），这里锁住——
+  // 正则里的 125 一放宽（如改成 \d+）这条就变红。
+  // The next line is exactly podman's sentence and only the exit code differs: 反例 1 can't pin the first line's 125
+  // (its next line doesn't match anyway), this one pins it — relaxing 125 in the regex (say to \d+) turns it red.
+  it("反例 1b：退出码是 1 但紧跟行正好是 podman 原句也不算——首行必须是 125", () => {
+    expect(isExecSessionLost(new Error(execLostError().message.replace("code 125", "code 1")))).toBe(false);
+  });
+
   it("反例 2：125 文本嵌在更深的行（外层报错引用）不算", () => {
     expect(isExecSessionLost(new Error(`session wrapper failed\n${execLostError().message}`))).toBe(false);
   });

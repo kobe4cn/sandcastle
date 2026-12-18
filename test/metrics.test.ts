@@ -379,7 +379,11 @@ describe("writeMetrics / readMetricsSnapshot", () => {
     const root = tempDir();
     writeMetrics(root, collectMetrics(seeded(), NOW, { queued: ["398"] }));
     const good = JSON.parse(readFileSync(join(root, METRICS_JSON), "utf8")) as Record<string, unknown>;
-    for (const bad of ["not an array", [{ resource: "core" }], [{ resource: 1, remaining: 0, limit: 0, reset: 0 }], [{ resource: "core", remaining: Infinity, limit: 0, reset: 0 }]]) {
+    // 最后一项 reset 用字符串这种坏法（Infinity 经 JSON.stringify 会变 null，锁不住 isNum 的判定，另票处理）：
+    // 删掉校验里的 isNum(x.reset) 这项这条就变红。
+    // The trailing item breaks reset with a string (Infinity turns into null through JSON.stringify and pins no
+    // isNum judgement — another ticket's business): dropping the isNum(x.reset) term from the validation turns it red.
+    for (const bad of ["not an array", [{ resource: "core" }], [{ resource: 1, remaining: 0, limit: 0, reset: 0 }], [{ resource: "core", remaining: Infinity, limit: 0, reset: 0 }], [{ resource: "core", remaining: 1, limit: 1, reset: "x" }]]) {
       writeFileSync(join(root, METRICS_JSON), JSON.stringify({ ...good, quota: bad }));
       const s = readMetricsSnapshot(root);
       expect(s?.queued).toEqual(["398"]);
