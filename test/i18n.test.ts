@@ -118,16 +118,6 @@ describe("外部额度文案（#392）", () => {
     expect(body).toContain("- build：account payments have failed");
   });
 
-  it("reasonMergeQuota 中文写明外部额度、限流的下一步（等恢复后 retry），带上 gh 的报错", () => {
-    const m = messages("zh");
-    const body = m.reasonMergeQuota("API rate limit exceeded");
-    expect(body).toContain("外部额度");
-    expect(body).toContain("限流");
-    expect(body).toContain("等限流恢复");
-    expect(body).toContain("sandpipe retry");
-    expect(body).toContain("API rate limit exceeded");
-  });
-
   it("英文两条都写明 external quota、not a code failure 和下一步", () => {
     const checks = en.reasonChecksQuota("- build: account payments have failed");
     expect(checks).toContain("external quota");
@@ -135,10 +125,6 @@ describe("外部额度文案（#392）", () => {
     expect(checks).toContain("Settings → Billing");
     expect(checks).toContain("sandpipe retry");
     expect(checks).toContain("- build: account payments have failed");
-    const merge = en.reasonMergeQuota("API rate limit exceeded");
-    expect(merge).toContain("rate limit");
-    expect(merge).toContain("sandpipe retry");
-    expect(merge).toContain("API rate limit exceeded");
   });
 });
 

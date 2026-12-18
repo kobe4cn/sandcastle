@@ -4435,6 +4435,12 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
   try {
     outcome = await finishMerge(issue, pr.id, host, "selected", !upToDate);
   } catch (e) {
+    // forge 限流（#871）不算失败：不摘 waiting-main、不打警告，原样抛给外层的 untilForgeQuota 等额度恢复后重跑
+    // resumeLand——重跑时仍按 main 修好后的恢复处理（摘标签的下面那段逻辑只在真正留 PR / 合并时走）。
+    // A forge rate limit (#871) isn't a failure: don't remove waiting-main, don't warn — rethrow as-is to the outer
+    // untilForgeQuota, which reruns resumeLand once the quota recovers — still treated as an after-main-fix resume on
+    // the rerun (the label removal below only runs on a real leave-PR / merge outcome).
+    if (isForgeQuota(e)) throw e;
     // 抛错被 catch 时 mergeWhenReady 的 finally 已经去掉 merging，票已离开「其他关卡都过了、只被 main-broken 挡住」的状态：
     // start 的兜底会打 stuck、下一轮 listIssues([picked, merging]) 捡不到它，保留 waiting-main 起不到「仍走 afterMainFix」的作用，
     // 只会让人去掉 stuck 重新实现后因别的原因留 PR 的票被 resumeWaitingMain 误自动合并（fail-open），所以去掉再重新抛出。
