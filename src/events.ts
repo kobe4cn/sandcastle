@@ -440,12 +440,25 @@ export function mergeFailureClass(r: { reason: string; held?: unknown }): Failur
  * 落地留 PR（landTicket 的 verdict !== "merge"）的事件参数（#864）：reviewer 明确要求人审（verdict "pr"）是流水线
  * 按设计做出的正常决定，和受保护路径 / human-merge 同归 policy、reason 固定英文码 reviewer hold（人已决定 A）；
  * revise 用满和 reviewer 没给 verdict（多半是会话输出异常）不带 class / reason，仍交给分类器兜底成 unknown / no signal。
+ * gateOk 为 false（门槛失败，#879）时返回 null：门槛失败的事件 gateAndCollect 已记过（#274 一条失败只记一条），
+ * verdict pr 会在留 PR 时再记一条 policy——门槛失败是更根本的原因，保留前者、丢掉后者。gateOk 缺省 true，
+ * 其他调用点不变。
  * Event fields for a land leave-PR (landTicket's verdict !== "merge", #864): an explicit human-review request from the
  * reviewer (verdict "pr") is a decision the pipeline makes by design — same as protected paths / human-merge it lands in
  * policy with the fixed English reason "reviewer hold" (decision A); revise-maxed and a missing reviewer verdict (usually
- * an abnormal session output) carry no class / reason and still fall through the classifier to unknown / no signal.
+ * an abnormal session output) carry no class / reason and still fall through the classifier to unknown / no signal. With
+ * gateOk false (a failed gate, #879) it returns null: the gate failure's event was already recorded in gateAndCollect
+ * (#274, one failure one event), and a verdict of "pr" would append a second policy event — the gate failure is the more
+ * fundamental cause, so it's kept and this one dropped. gateOk defaults to true; other call sites are unchanged.
+ * 返回类型用重载表达：缺省 / 字面量 true 是非 null、false 是 null、运行时算出的 boolean 是 union（老调用点不用改）。
+ * The return type is expressed with overloads: omitted / literal true is non-null, false is null, a runtime-computed
+ * boolean is the union (existing call sites need no change).
  */
-export function landLeaveEvent(verdict: string | undefined): { phase: string; class?: FailureClass; reason?: string } {
+export function landLeaveEvent(verdict: string | undefined, gateOk?: true): { phase: string; class?: FailureClass; reason?: string };
+export function landLeaveEvent(verdict: string | undefined, gateOk: false): null;
+export function landLeaveEvent(verdict: string | undefined, gateOk: boolean): { phase: string; class?: FailureClass; reason?: string } | null;
+export function landLeaveEvent(verdict: string | undefined, gateOk = true): { phase: string; class?: FailureClass; reason?: string } | null {
+  if (!gateOk) return null;
   if (verdict === "pr") return { phase: "land", class: "policy", reason: REASON.reviewerHold };
   return { phase: "land" };
 }

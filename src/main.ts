@@ -1410,18 +1410,6 @@ function endorseSplitChildren(parent: number) {
 }
 
 /**
- * 已关闭票的残留：人在 GitHub 上手动合并 Sandcastle 的 PR、或在运行中途合并 / 关掉正在做的票时，
- * land 不会走到删分支那一步（2026-11-08 #450：PR #456 由人合并），远端分支、本地 worktree 与分支、
- * sandcastle:* 状态标签都留着。每次调度开头清一次：
- * - 已关闭票上的 prepped / pr-open / stuck / waiting-main 去掉（decided 等人事后确认、flaky 是分类，不动）——
- *   这一段查六个标签、费限额，节流成每 30 分钟一次（#867，schedule() 按 sweepDue 传 sweepLabels）；
- * - `sandcastle/issue-<n>` 只在票已关闭、且这个分支有已合并的 PR 时删：远端分支、本地 worktree、本地分支。
- *   worktree 有未提交改动时 git 拒绝删除，留着并警告。没合并就关掉的票（不做了）分支留着，里面的提交可能还有人要看。
- *   这一段只用 git、issueState、findPr，不节流，每轮照跑。
- * 出错只打警告。
- */
-
-/**
  * 已关闭票上的残留状态标签：prepped / pr-open / merging / reviewed / stuck / waiting-main 去掉（decided 等人事后确认、
  * flaky 是分类，不动）。逐个查六个标签、费限额，由 cleanupClosedIssues 按 sweepLabels 调用（#867，每 30 分钟一次）。
  * Stale status labels on closed tickets: prepped / pr-open / merging / reviewed / stuck / waiting-main are removed
@@ -1445,6 +1433,29 @@ function clearClosedIssueLabels() {
   }
 }
 
+/**
+ * 已关闭票的残留：人在 GitHub 上手动合并 Sandcastle 的 PR、或在运行中途合并 / 关掉正在做的票时，
+ * land 不会走到删分支那一步（2026-11-08 #450：PR #456 由人合并），远端分支、本地 worktree 与分支、
+ * sandcastle:* 状态标签都留着。每次调度开头清一次：
+ * - 已关闭票上的 prepped / pr-open / stuck / waiting-main 去掉（decided 等人事后确认、flaky 是分类，不动）——
+ *   这一段查六个标签、费限额，节流成每 30 分钟一次（#867，schedule() 按 sweepDue 传 sweepLabels）；
+ * - `sandcastle/issue-<n>` 只在票已关闭、且这个分支有已合并的 PR 时删：远端分支、本地 worktree、本地分支。
+ *   worktree 有未提交改动时 git 拒绝删除，留着并警告。没合并就关掉的票（不做了）分支留着，里面的提交可能还有人要看。
+ *   这一段只用 git、issueState、findPr，不节流，每轮照跑。
+ * 出错只打警告。
+ * Closed-ticket leftovers: when a human merges Sandcastle's PR by hand on GitHub, or merges / closes an in-flight ticket
+ * mid-run, land never reaches the branch-deletion step (2026-11-08 #450: PR #456 was merged by a human), so the remote
+ * branch, the local worktree and branch, and the sandcastle:* status labels all stay behind. Cleaned once at the start of
+ * every scheduling pass:
+ * - prepped / pr-open / stuck / waiting-main are removed from closed tickets (decided awaits after-the-fact human
+ *   confirmation and flaky is a classification, both untouched) — this part queries six labels and spends quota,
+ *   throttled to once per 30 minutes (#867; schedule() passes sweepLabels per sweepDue);
+ * - `sandcastle/issue-<n>` is deleted only when the ticket is closed and the branch has a merged PR: the remote branch,
+ *   the local worktree, the local branch. With uncommitted changes in the worktree git refuses the deletion — it stays
+ *   with a warning. Branches of tickets closed without merging (work dropped) stay; their commits may still matter to
+ *   someone. This part only uses git, issueState and findPr, isn't throttled, and runs every pass.
+ * Errors only warn.
+ */
 async function cleanupClosedIssues(sweepLabels: boolean) {
   // sweepLabels 为 false 时跳过标签查询，下面的分支 / worktree 清理照跑（#867）。
   // With sweepLabels false the label queries are skipped while the branch / worktree cleanup below still runs (#867).
@@ -4089,8 +4100,41 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
         ...(deferred.length ? [M.flakyDeferred(M.list(deferred.map((f) => `\`${f}\``)))] : []),
       ];
       // 没有要写进 PR 的说明时只记进集合（本进程内不再重跑 reportFlaky）。 / With nothing to tell the PR, only record it in the set (no rerun of reportFlaky in this process).
-      if (notes.length) postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => (forge.commentPr(pr, body), true) }, "flaky", once.delivery, notes.join("\n\n"));
-      else landPostedMarks.add(landOnceMark("flaky", once.delivery));
+      // PR 评论的发送包进 attempt（#880）：撞限流等失败只打警告、不让整个落地失败，且不管成败都记下 land-once 标记——
+      // postLandOnce 只在 post 返回 true 时记，不记的话限流恢复后 land 重跑会再跑一遍 reportFlaky，重复开票 / 评论老票，
+      // 比丢一条 PR 说明更糟（decided 评论）。只包这一处，别的评论调用不动。main.ts 有顶层副作用不能直接测
+      // （closed-this-run.ts 头注释同款），这条行为没有单测。
+      // The PR comment's send is wrapped in attempt (#880): a rate limit and other failures only warn and don't fail the
+      // landing, and the land-once mark is recorded on failure just as on success — postLandOnce only records when post
+      // returns true, so without it a land rerun after quota recovers would run reportFlaky again, re-filing /
+      // re-commenting tickets, worse than losing one PR note (decided comment). Only this spot is wrapped, other comment
+      // calls untouched. main.ts has top-level side effects and can't be tested directly (same as closed-this-run.ts's
+      // header), so this behavior has no unit test.
+      if (notes.length) {
+        let postOut: string | undefined;
+        const posted = postLandOnce(
+          {
+            bodies: once.bodies,
+            done: landPostedMarks,
+            post: (body) => {
+              const sent = attempt(() => forge.commentPr(pr, body));
+              postOut = sent.ok ? undefined : sent.out;
+              return sent.ok;
+            },
+          },
+          "flaky",
+          once.delivery,
+          notes.join("\n\n"),
+        );
+        if (!posted) {
+          // 走到这里 false 只能是发送失败：外层 if 已确认 landPosted 为 false，postLandOnce 里不会命中「发过就跳过」。
+          // A false here can only be a failed post: the outer if already established landPosted is false, so postLandOnce
+          // can't have hit its "already posted, skip" path.
+          const first = (postOut ?? "").trim().split("\n")[0] ?? "";
+          console.warn(t(`  ⚠ #${issue.id} flaky 的 PR 评论发送失败，本次运行不再重试：${first}`, `  ⚠ #${issue.id} posting the flaky PR comment failed; it won't be retried in this run: ${first}`));
+          landPostedMarks.add(landOnceMark("flaky", once.delivery));
+        }
+      } else landPostedMarks.add(landOnceMark("flaky", once.delivery));
     }
   }
 
@@ -4153,10 +4197,15 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
         browserNote,
       // rebase 失败的事件 rebaseIfConflicting 里记过了，这里不再记（#274 一条失败只记一条）。verdict "pr"（reviewer
       // 要求人审）经 landLeaveEvent 归 policy、reason reviewer hold（#864）；revise 用满与没给 verdict 仍是 unknown。
+      // 门槛失败（gate.ok 为 false，verdict 又不是 merge 才走到这）时 landLeaveEvent 返回 null：门槛失败的事件
+      // gateAndCollect 已记过，再记一条 policy 就重复了（#879），gateAndCollect 那条更根本。
       // A failed rebase's event is already recorded in rebaseIfConflicting; don't record again here (one failure, one
       // event, #274). Verdict "pr" (a reviewer-requested human review) goes through landLeaveEvent to policy with the
-      // reason "reviewer hold" (#864); revise-maxed and a missing verdict stay unknown.
-      rebased.skipEvent ? null : landLeaveEvent(result.verdict),
+      // reason "reviewer hold" (#864); revise-maxed and a missing verdict stay unknown. With a failed gate (gate.ok
+      // false; only a verdict other than merge reaches this branch) landLeaveEvent returns null: the gate failure's
+      // event was already recorded in gateAndCollect and a second policy event would duplicate it (#879) — the
+      // gateAndCollect one is the more fundamental cause.
+      rebased.skipEvent ? null : landLeaveEvent(result.verdict, result.gate.ok),
     );
     console.log(t(`  ◐ #${issue.id} 留 PR #${pr} 等人审`, `  ◐ #${issue.id} PR #${pr} left for review`));
     logBrowserBlock();
