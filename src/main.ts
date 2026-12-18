@@ -132,7 +132,8 @@ import {
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, landLeaveEvent, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
+import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
@@ -1940,11 +1941,13 @@ function recordIssueFailure(
     profile?: string;
     until?: string;
     evidence?: string;
+    /** 同一条交付的同一种失败只记一次（#868 落地重跑）。 / Record this delivery's same failure only once (#868 landing reruns). */
+    once?: boolean;
   },
 ): void {
   try {
     const local = ctx.state === undefined ? readDeliveryState(process.cwd(), ctx.issue) : ctx.state;
-    appendEvent(failureEventFor(e, {
+    const ev = failureEventFor(e, {
       issue: ctx.issue,
       delivery: local?.delivery,
       attempt: local?.attempt,
@@ -1960,7 +1963,10 @@ function recordIssueFailure(
       profile: ctx.profile,
       until: ctx.until,
       evidence: ctx.evidence,
-    }));
+    });
+    // once（#868）：落地撞 forge 限流后从头重跑，同一条失败已经在事件文件里就不再记。 / once (#868): landing reruns from the top after a forge rate limit; an identical failure already in the events file isn't recorded again.
+    if (ctx.once && failureRecorded(readEvents(process.cwd()), ev)) return;
+    appendEvent(ev);
   } catch {
     // 读交付状态等出错只丢这一条事件 / a failure reading the delivery state only loses this one event
   }
@@ -1994,18 +2000,47 @@ function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase:
 const actionPrLink = (issue: Issue, pr: string): string => prLink(forge.issueUrl?.(issue.id), issue.id, pr);
 
 /**
+ * 落地评论去重（#868 验收打回第 3 条，src/land-once.ts）：本进程已经发过的标记。撞 forge 限流后 untilForgeQuota 从头
+ * 重跑 land，读 PR 评论失败时靠它兜底不重发。
+ * Landing comment dedup (#868 review item 3, src/land-once.ts): markers this process already posted. After a forge
+ * rate limit untilForgeQuota reruns land from the top; this is the backstop against reposting when reading the PR's comments fails.
+ */
+const landPostedMarks = new Set<string>();
+
+/**
+ * 落地评论去重的上下文：交付号和 PR 上宿主机身份写的评论正文（读不到为 undefined，只靠 landPostedMarks）。只认宿主机写的
+ * （ADR 0006 / #189）：别人在 PR 上冒写标记不能把评论挡掉。
+ * Context for landing comment dedup: the delivery and the host-written comment bodies on the PR (undefined when
+ * unreadable, leaving only landPostedMarks). Only host-written ones count (ADR 0006 / #189): a marker forged on the PR
+ * by someone else can't suppress the comment.
+ */
+type LandOnce = { delivery: string | undefined; bodies: readonly string[] | undefined };
+function landOnceFor(issueId: string, pr: string): LandOnce {
+  const delivery = readDeliveryState(process.cwd(), issueId)?.delivery;
+  const read = attempt(() => {
+    const view = forge.viewPr(pr);
+    return view === null ? undefined : hostBodies(view.comments);
+  });
+  return { delivery, bodies: read.ok ? read.value : undefined };
+}
+
+/**
  * agent 代拍板过的票：打 sandcastle:decided，把那些评论贴到 PR 上，人事后确认。平台出错只警告，不影响落地。
  * 标记只认宿主机和 agent 身份写的（decidedBodies），别人冒写的贴不上 PR（#189）。
  * Tickets where the agent made decisions: label sandcastle:decided and copy those comments to the PR for a human to confirm later. Forge errors only warn and don't block landing.
  * The marker honours only the host's and the agent's identities (decidedBodies); ones forged by anyone else don't reach the PR (#189).
  */
-function reportDecisions(issueId: string, pr: string) {
+function reportDecisions(issueId: string, pr: string, once: LandOnce) {
+  // 落地重跑（#868）时已经贴过就整段跳过，不再读票评论。 / On a landing rerun (#868) skip the whole thing once posted, without rereading the ticket's comments.
+  if (landPosted(once.bodies, landPostedMarks, "decisions", once.delivery)) return;
   const r = attempt(() => decidedBodies(forge.issueComments(issueId)));
   if (!r.ok) return console.warn(t(`  ⚠ 读 #${issueId} 的代拍板评论失败：`, `  ⚠ Reading #${issueId}'s decision comments failed: `) + r.out.slice(0, 200));
   const decisions = r.value.filter((body) => body.startsWith(DECIDED_MARK)).map((body) => body.slice(DECIDED_MARK.length).trim());
   if (!decisions.length) return;
   const label = attempt(() => forge.addLabel(issueId, LABEL.decided));
-  const comment = attempt(() => forge.commentPr(pr, `${M.decisions(decisions.length, issueId, LABEL.decided)}\n\n${decisions.map((d, n) => `<details><summary>${M.decisionN(n + 1)}</summary>\n\n${d}\n\n</details>`).join("\n\n")}`));
+  let comment: ReturnType<typeof attempt<void>> = { ok: true, value: undefined };
+  postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => (comment = attempt(() => forge.commentPr(pr, body))).ok }, "decisions", once.delivery,
+    `${M.decisions(decisions.length, issueId, LABEL.decided)}\n\n${decisions.map((d, n) => `<details><summary>${M.decisionN(n + 1)}</summary>\n\n${d}\n\n</details>`).join("\n\n")}`);
   for (const x of [label, comment]) if (!x.ok) console.warn(t(`  ⚠ #${issueId} 代拍板标记失败：`, `  ⚠ Marking #${issueId}'s decisions failed: `) + x.out.slice(0, 200));
   console.log(t(`  📝 #${issueId} 有 ${decisions.length} 个代拍板，打 ${LABEL.decided}`, `  📝 #${issueId} has ${decisions.length} agent decision(s); labelled ${LABEL.decided}`));
 }
@@ -3810,7 +3845,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     // in events.ts's pure function; the delivery, attempt and artifacts are read back from the local delivery state (build's
     // delivery variable isn't reachable here) and stay absent when unreadable; the phase is where it was when rejected, or "land" when unknown.
     const failedState = readDeliveryState(process.cwd(), issue.id);
-    recordIssueFailure(outcome.reason, { issue: issue.id, phase: failedState?.phase ?? "land", state: failedState });
+    // once（#868）：markStuck 撞 forge 限流时 untilForgeQuota 会从头重跑到这里，同一条失败只记一次。 / once (#868): when markStuck hits a forge rate limit untilForgeQuota reruns back here; the same failure is recorded once.
+    recordIssueFailure(outcome.reason, { issue: issue.id, phase: failedState?.phase ?? "land", state: failedState, once: true });
     // 时长超限（S03，#206）的 message 已写明级别、阶段和限额，errorLine 原样用。 / A time-limit hit's message (S03, #206) already names the level, stage and limit; errorLine uses it as is.
     const why = isAgentIdleTimeout(outcome.reason)
       ? t(`agent ${AGENT_IDLE_TIMEOUT_S} 秒没有输出（空闲超时；测试或构建确实要这么久就调大 agentIdleTimeoutS）`, `agent produced no output for ${AGENT_IDLE_TIMEOUT_S}s (idle timeout; raise agentIdleTimeoutS if tests or builds really take this long)`)
@@ -3993,9 +4029,13 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: pr, state: "open" } });
   }
-  reportDecisions(issue.id, pr);
-  if (noTicketCheck) attempt(() => forge.commentPr(pr, M.browserNoTicketCheck));
-  if (flaky && result.gate.ok) {
+  // 下面三种评论按隐藏标记去重（#868）：撞 forge 限流后从头重跑 land，已经发过的不再发。
+  // The three comments below are deduplicated by hidden markers (#868): when land reruns from the top after a forge rate limit, ones already posted aren't posted again.
+  const once = landOnceFor(issue.id, pr);
+  reportDecisions(issue.id, pr, once);
+  if (noTicketCheck) postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => attempt(() => forge.commentPr(pr, body)).ok }, "noTicketCheck", once.delivery, M.browserNoTicketCheck);
+  // flaky 整段（开票 / 评论老票 / PR 评论）发过一次就跳过。 / The whole flaky block (filing / commenting tickets / the PR comment) is skipped once done.
+  if (flaky && result.gate.ok && !landPosted(once.bodies, landPostedMarks, "flaky", once.delivery)) {
     // 开 flaky 票 / 评论老票时 gh 出错不让整个落地失败（票会被打成 stuck）：打一行提示，跳过 PR 评论，继续合并。
     // A gh error while filing / commenting on flaky tickets must not fail the whole landing (the ticket would go stuck): print a line, skip the PR comment, keep merging.
     const reported = attempt(() => reportFlaky(issue.id, pr, result.gate.output));
@@ -4010,7 +4050,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
         ...(tickets.length ? [M.flakyTicketsOpened(M.list(tickets))] : []),
         ...(deferred.length ? [M.flakyDeferred(M.list(deferred.map((f) => `\`${f}\``)))] : []),
       ];
-      if (notes.length) forge.commentPr(pr, notes.join("\n\n"));
+      // 没有要写进 PR 的说明时只记进集合（本进程内不再重跑 reportFlaky）。 / With nothing to tell the PR, only record it in the set (no rerun of reportFlaky in this process).
+      if (notes.length) postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => (forge.commentPr(pr, body), true) }, "flaky", once.delivery, notes.join("\n\n"));
+      else landPostedMarks.add(landOnceMark("flaky", once.delivery));
     }
   }
 

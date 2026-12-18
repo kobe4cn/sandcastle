@@ -307,6 +307,21 @@ function isFailureEvent(v: unknown): v is FailureEvent {
 }
 
 /**
+ * 同一条交付的同一种失败记过没有（#868 验收打回第 3 条）：落地撞 forge 限流后从头重跑 land，rejected 分支每轮都会
+ * 再记一条同样的失败。issue、交付、尝试、阶段、类别、原因都相同就算记过（at、durationMs 等随时间变的不看）；
+ * 没有交付号认不出是不是同一条交付，返回 false 照记。
+ * Whether this delivery's same failure was already recorded (#868 review item 3): after a forge rate limit land reruns
+ * from the top, and the rejected branch would record the same failure again every round. Same issue, delivery, attempt,
+ * phase, class and reason counts as recorded (at, durationMs and the like drift with time and are ignored); without a
+ * delivery there's no telling whether it's the same delivery, so it returns false and the event is recorded.
+ */
+export function failureRecorded(events: readonly FailureEvent[], ev: FailureEvent): boolean {
+  if (ev.delivery === undefined) return false;
+  return events.some((x) =>
+    x.issue === ev.issue && x.delivery === ev.delivery && x.attempt === ev.attempt && x.phase === ev.phase && x.class === ev.class && x.reason === ev.reason);
+}
+
+/**
  * 读全部失败事件：逐行 JSON.parse，坏行跳过，文件不在（或读不了）返回空数组。行序即写入序（追加写）。
  * 原在 ops.ts（#279），#395 挪到这里：metrics.ts 也要读事件，而 ops.ts 将来会 import metrics.ts（status 用
  * collectMetrics），留在 ops 会循环 import；ops.ts 再导出，老 import 不变。
