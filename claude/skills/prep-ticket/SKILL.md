@@ -28,6 +28,8 @@ Keep this session light: never read source files in full here. All exploration g
 - **≤3 acceptance criteria, no guide**: add a guide (steps 3 and 5) without splitting. If the report shows more than 4 existing files to change, split instead.
 - **More than 3 acceptance criteria, or more than 4 existing files to change**: split it and give each child a guide (steps 3–6).
 
+Exception to the ≤4 files: a ticket that completes the parent's scenario end to end (the E2E child, or the child that provides the entry point) may change up to 6 existing files (still ≤3 acceptance criteria, ≤800 lines).
+
 ## 3. Explore
 
 Launch an `Explore` subagent with breadth "medium". Wait for its report, and don't explore the same code yourself meanwhile. Fill in this prompt:
@@ -58,7 +60,7 @@ Replace `<项目说明文件>` with the project notes' paths. Add questions spec
 
 ## 4. Draw the slices
 
-From the report, split the ticket into vertical slices. Each slice has ≤3 acceptance criteria, changes ≤4 existing files, and adds about ≤800 lines including tests. Every original acceptance criterion must land in exactly one child. Order the slices by their dependencies.
+From the report, split the ticket into vertical slices. Each slice has ≤3 acceptance criteria, changes ≤4 existing files, and adds about ≤800 lines including tests; a slice that completes the scenario end to end (the E2E child, or the child that provides the entry point) may change up to 6 existing files. Every original acceptance criterion must land in exactly one child. Every step of the parent's `## Scenario` and every unchecked `- [ ]` todo in the parent body and comments must also land in a child: the last child owns the whole scenario's e2e and the `- **E2E**: #n` line of `## Scenario` points at it, and a backend-only child must say in `## What to build` which child connects the entry point ("entry point wired up by #n"). Order the slices by their dependencies.
 
 ## 5. Write each guide
 
@@ -68,8 +70,8 @@ Use the template in `ticket-sizing.md` next to this file. Before publishing, `gr
 
 Write bodies to temp files and pass them with `--body-file`.
 
-- Create children blockers-first with `gh issue create --label <ready label>`. Each child body has `## Parent` #<n>, `## What to build`, `## Acceptance criteria`, `## Blocked by` (the parent's blockers and/or sibling numbers), and `## Implementation guide`. Under `## Blocked by`, write one list item per blocker (`- #n`); issue numbers outside list items (prose, continuation lines) don't count.
-- Parent: append `## Split into` with a checklist of children, and remove the ready label.
+- Create children blockers-first with `gh issue create --label <ready label>`. Each child body has `## Parent` #<n>, `## What to build`, `## Acceptance criteria`, `## Blocked by` (the parent's blockers and/or sibling numbers), and `## Implementation guide`. Under `## Blocked by`, write one list item per blocker (`- #n`); issue numbers outside list items (prose, continuation lines) don't count. A backend-only child says in `## What to build` which child connects the entry point; the last child owns the whole scenario's e2e.
+- Parent: make sure it has a `## Scenario` section — one line each for the role, the entry point, the steps and the visible outcomes, plus `- **E2E**: #n` pointing at the child that owns the whole scenario's e2e; a ticket with no user-visible behavior writes "no user scenario" and no E2E line. Mark every unchecked `- [ ]` todo in the parent body and in comments by people with write access (or the host / agent identity) with `（→ #n）` at the end of the line (except the `## Split into` and `## Acceptance criteria` sections); when a comment can't be edited, copy that todo below the parent's `## Scenario` and mark it there. Then append `## Split into` with a checklist of children, and remove the ready label.
 - Dependents: find open issues whose `## Blocked by` lists the parent (`gh issue list --state open --search "#<n>" --json number,body`). Repoint them to the right child, or comment if it's only a mention.
 - Guide only (no split): append the section with `gh issue edit <n> --body-file`.
 - Whatever the outcome: if the ticket touches login, sessions, permissions, cross-site protections, payments, payouts or ledgers, add the human-merge label (on the children that touch those areas when splitting). It is `{{L_HUMAN_MERGE}}`, unless `.sandcastle/sandcastle.config.ts` sets `labels.humanMerge`; then use that name. That label only tightens the rules — gates, review and browser checks still run, and once they all pass the PR is left for a human to merge instead of auto-merging. Anyone may set it, including this prep session.

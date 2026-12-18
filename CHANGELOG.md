@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- 拆票规则加父票场景核对（#764 之一）：`prompts/prep.md` 的拆票结果 2 要求父票补 `## Scenario`（角色、入口、步骤、可见结果各一行，外加 `- **E2E**: #n` 指向负责整个场景 e2e 的子票；无用户可见行为只写「无用户场景」），拆票对着它核对，不只核对验收标准；父票正文和有写权限的人 / 宿主机 / agent 评论里未勾选的 `- [ ]` 待办（`## Split into`、`## Acceptance criteria` 两节除外）行尾标接手的子票 `（→ #n）`，改不了的评论把待办抄进父票 `## Scenario` 下再标；「父票拆完只留作容器，不会自动关闭」改为「父票在子票全关、场景核对通过后由宿主机关闭，写进 `## Blocked by` 会让依赖它的票等到那时」（`closeFinishedParents` 不变）。`prompts/prep.md` 的拆票段与 `prompts/ticket-sizing.md` 的「大小上限」同步：纯后端子票的 `## What to build` 写明「入口由 #n 接上」，最后一张子票负责整个场景的 e2e，打通场景的票（E2E 子票或接入口的子票）最多 6 个已有文件（仍 ≤3 条验收标准、≤800 行）；「每张子票都能单独演示或测试」收紧为「能单独演示，纯后端切片只有写明接入口的子票才算合格」。`claude/skills/prep-ticket/SKILL.md` 英文写同一套规则（§2 的 ≤4 文件例外、§4、§6 的 Create children / Parent），`.claude/` 安装副本按 doctor 口径重新生成；docs/internal/ticket-sizing.md 同步（closes #765）
+
 ## 1.7.0
 
 - 已知问题（下个版本修）：自动合并前不看 PR 上的 human-merge 标签和 `/sandcastle` 打回评论（#913）；#687 的跳过判定还没有单测覆盖（#912）。
