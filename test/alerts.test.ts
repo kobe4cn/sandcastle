@@ -2,7 +2,7 @@
 // 连续调度失败的计数到阈值；再加一条六类事件各触发一次的整合用例（stuck / mainBroken 已有渠道直接用
 // 真 notifier 发，三类新事件由 alerts 的判断结果决定，exited 由 main.ts 接线时发，假 fetch 收到对应的 event）。
 import { describe, expect, it } from "vitest";
-import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "../src/alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "../src/alerts.ts";
 import type { ForgeQuota } from "../src/forge.ts";
 import { SCHEDULE_FAIL_MAX } from "../src/lifecycle.ts";
 import type { DiskResult } from "../src/preflight.ts";
@@ -145,6 +145,23 @@ describe("quotaLowAfterReadFail（#891：低额度后读额度失败，按 reset
 
   it("prevLow 为 false：无论 reset 与 now 都保持 false", () => {
     expect(quotaLowAfterReadFail(false, resetSec, 0)).toBe(false);
+  });
+});
+
+describe("earliestReset（#902：低额度项里最早的 reset，非有限数不参与）", () => {
+  const quota = (resource: string, reset: number): ForgeQuota => ({ resource, remaining: 1, limit: 100, reset });
+
+  it("正常取最小值", () => {
+    expect(earliestReset([quota("core", 1790003600), quota("graphql", 1790001800), quota("search", 1790009000)])).toBe(1790001800);
+  });
+
+  it("混入 NaN / Infinity 等非有限数仍取合法项的最小值", () => {
+    expect(earliestReset([quota("core", Number.NaN), quota("graphql", 1790001800), quota("search", Number.POSITIVE_INFINITY)])).toBe(1790001800);
+  });
+
+  it("全部非有限数 / 空数组：返回 undefined（reset 未知，读失败后按未知保持原状）", () => {
+    expect(earliestReset([quota("core", Number.NaN), quota("graphql", Number.POSITIVE_INFINITY)])).toBeUndefined();
+    expect(earliestReset([])).toBeUndefined();
   });
 });
 

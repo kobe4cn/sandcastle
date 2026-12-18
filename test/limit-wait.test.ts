@@ -279,6 +279,24 @@ describe("sleepUntil 的 wake（#891：停领叫醒）", () => {
     await lw.sleepUntil(NOW + 3_600_000, () => NOW + 7_200_000, wake.signal);
     expect(Date.now()).toBe(NOW);
   });
+
+  it("走定时器路径（不 abort）等满时：每步摘掉挂上的 abort 监听器，次数等于步数（#902）", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const NOW = Date.UTC(2026, 10, 26, 0, 0);
+    vi.setSystemTime(NOW);
+    const wake = new AbortController();
+    const add = vi.spyOn(wake.signal, "addEventListener");
+    const remove = vi.spyOn(wake.signal, "removeEventListener");
+    // 150 秒 = 60 + 60 + 30 三步；监听器摘不掉的话同一个 signal 上会叠一层的监听（长期等待慢慢积）。
+    // 150 s = three steps of 60 + 60 + 30; an unremoved listener would stack another layer per step on the same
+    // signal (accumulating over a long wait).
+    const waiting = lw.sleepUntil(NOW + 150_000, undefined, wake.signal);
+    await vi.advanceTimersByTimeAsync(150_000);
+    await waiting;
+    expect(Date.now()).toBe(NOW + 150_000);
+    expect(remove).toHaveBeenCalledTimes(3);
+    expect(remove).toHaveBeenCalledWith("abort", add.mock.calls[0][1]);
+  });
 });
 
 describe("recordSkipLine（#635）", () => {

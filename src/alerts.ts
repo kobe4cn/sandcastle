@@ -106,6 +106,22 @@ export function quotaLowAfterReadFail(prevLow: boolean, lowResetSec: number | un
 }
 
 /**
+ * 低额度项里最早的 reset（Unix 秒）：只取 `Number.isFinite(reset)` 的项求最小值——直接 `Math.min` 时 NaN
+ * 会让结果变 NaN（Infinity 也一样，`Number.isFinite` 认它为非有限数），`quotaLowAfterReadFail` 的
+ * `nowMs >= NaN` 恒为 false，读失败后 `lastQuotaLow` 永远清不掉（#902）。一个合法项都没有（含空数组）时
+ * 返回 undefined，调用方按「reset 未知」处理。
+ * The earliest reset (Unix seconds) among the low-quota entries: only entries with `Number.isFinite(reset)` join the
+ * minimum — a bare `Math.min` turns NaN into a NaN result (Infinity the same, which `Number.isFinite` counts as
+ * non-finite), and `quotaLowAfterReadFail`'s `nowMs >= NaN` is always false, so `lastQuotaLow` never clears after a
+ * failed read (#902). With no valid entry at all (an empty array included) this returns undefined; the caller treats
+ * it as an unknown reset.
+ */
+export function earliestReset(items: readonly ForgeQuota[]): number | undefined {
+  const valid = items.filter((x) => Number.isFinite(x.reset)).map((x) => x.reset);
+  return valid.length > 0 ? Math.min(...valid) : undefined;
+}
+
+/**
  * Unix 秒的重置时刻格式化成本地 HH:MM（两位补零）：status 的额度行和 ⚠ 告警共用。digest.ts 里有一份内联
  * 的同款格式化但没导出，这里另立一份导出的。
  * Formats a Unix-second reset time as local HH:MM (zero-padded): shared by status's quota line and the ⚠ alert.

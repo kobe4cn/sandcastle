@@ -143,7 +143,7 @@ import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
 import { acceptPublishBody, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
-import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -6840,10 +6840,12 @@ function writeMetricsPass(): void {
         console.warn(t(`  ⚠ forge 额度低于 10%：${items}`, `  ⚠ Forge quota under 10%: ${items}`));
       }
       lastQuotaLow = low.length > 0;
-      // 记下低额度项里最早的 reset（#891）：之后的轮次读失败时判恢复用。不低时清 undefined。
+      // 记下低额度项里最早的 reset（#891）：之后的轮次读失败时判恢复用。不低时清 undefined；reset 不是有限数
+      // 的项不参与（earliestReset 过滤，#902），全不合法时 undefined 同「reset 未知」。
       // Record the earliest reset among the low entries (#891): later passes' failed reads use it to judge recovery.
-      // Cleared to undefined when not low.
-      lastQuotaLowResetSec = low.length > 0 ? Math.min(...lowItems.map((x) => x.reset)) : undefined;
+      // Cleared to undefined when not low; entries with a non-finite reset don't join (earliestReset filters, #902),
+      // and undefined when none is valid reads as an unknown reset.
+      lastQuotaLowResetSec = low.length > 0 ? earliestReset(lowItems) : undefined;
     }
     writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
   } catch (e) {
