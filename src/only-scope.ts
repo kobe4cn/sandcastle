@@ -109,5 +109,8 @@ export type OnlyReloadAction = { kind: "replace"; roots: number[] } | { kind: "k
  * unparsable keeps a limited previous scope and pauses pickup after an unlimited one — a human writing the list
  * means to narrow, and keeping "no limit" would treat a broken list as opening up (fail-open).
  */
-export const onlyReloadAction = (roots: number[] | undefined, prevScoped: boolean): OnlyReloadAction =>
-  roots !== undefined ? { kind: "replace", roots } : prevScoped ? { kind: "keep" } : { kind: "pause" };
+export const onlyReloadAction = (roots: number[] | undefined, prevScoped: boolean): OnlyReloadAction => {
+  if (roots !== undefined) return { kind: "replace", roots };
+  if (prevScoped) return { kind: "keep" };
+  return { kind: "pause" };
+};
