@@ -7,7 +7,7 @@ import { basename } from "node:path";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Forge, ForgePr, ForgeQuota, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
+import type { Forge, ForgeIssue, ForgePr, ForgeQuota, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
 import { sh } from "../shell.ts";
 import { t } from "../term.ts";
 import type { Author } from "../trust.ts";
@@ -33,6 +33,12 @@ type GhPr = {
 /** 列表顶层的 author 带 is_bot，reviews / comments 里的作者没有（见 prAuthor）。 / A listing's top-level author carries is_bot; authors inside reviews / comments don't (see prAuthor). */
 type GhAuthor = { login?: string; is_bot?: boolean } | null;
 const PR_FIELDS = "number,state,headRefName,isCrossRepository,reviews,comments,commits,baseRefName,mergeCommit";
+/**
+ * REST issues 列表的 --jq（listOpenIssues，#866）：滤掉混在列表里的 PR，归一成 ForgeIssue 的字段再 @json 成一行。
+ * The --jq for the REST issues list (listOpenIssues, #866): filters out the PRs mixed into the list and normalizes the
+ * fields to ForgeIssue, one @json line per row.
+ */
+const ISSUE_LIST_JQ = '.[] | select(.pull_request == null) | {number, title, body: (.body // ""), labels: [.labels[].name], updatedAt: .updated_at, login: .user.login, bot: (.user.type == "Bot"), assignees: [.assignees[].login]} | @json';
 /**
  * open PR 列表的分页上限（listAllOpenPrs 用）：返回条数达到它就抛错、不静默截断（#655 的代拍板：PR 验收
  * 这一路宁可不启动也不漏看）。要放宽只改这一处。
@@ -125,6 +131,44 @@ const GITHUB_AGENT_GUIDE = `平台是 GitHub，用已登录的 \`gh\`。issue �
 
 const lines = (out: string) => out.split("\n").filter(Boolean);
 
+/**
+ * 把 gh api -i 的输出按第一个空行切成响应头和正文：头行以 CRLF 结尾（HTTP/2），先去掉 \r 再找空行。
+ * Splits `gh api -i` output into response headers and body at the first blank line: header lines end with CRLF
+ * (HTTP/2), so \r is stripped before looking for the blank line.
+ */
+function splitResponse(out: string): { headers: string[]; body: string } {
+  const rows = out.split("\n");
+  const i = rows.findIndex((l) => l.replace(/\r$/, "") === "");
+  if (i < 0) return { headers: rows, body: "" };
+  return { headers: rows.slice(0, i), body: rows.slice(i + 1).join("\n") };
+}
+
+/**
+ * 不区分大小写取一个响应头的值（gh 原样打印响应头，HTTP/2 的头名全小写、HTTP/1.1 不一定）。没有该头时 undefined。
+ * Reads one response header's value case-insensitively (gh prints headers verbatim; HTTP/2 lowercases names, HTTP/1.1
+ * may not). undefined when the header is absent.
+ */
+function headerValue(headers: string[], name: string): string | undefined {
+  const line = headers.find((h) => h.replace(/\r$/, "").toLowerCase().startsWith(`${name.toLowerCase()}:`));
+  return line === undefined ? undefined : line.slice(line.indexOf(":") + 1).replace(/\r$/, "").trim();
+}
+
+/**
+ * 一次失败的 gh 调用是不是 304：stderr 是 `gh: HTTP 304`，或 stdout 里 -i 打出的状态行写着 304；二者都没有就
+ * 不是，调用方照原样抛错（#872）。
+ * Whether a failed gh call is a 304: stderr says `gh: HTTP 304`, or the -i status line in stdout says 304; with
+ * neither it isn't, and the caller rethrows the error as-is (#872).
+ */
+function is304(stderr: string, stdout: string): boolean {
+  return /HTTP 304/.test(stderr) || /^HTTP\/[^\r\n]*\b304\b/m.test(stdout);
+}
+
+/** 把 --jq 输出的一行 @json 归一成 ForgeIssue。 / Normalizes one @json line of the --jq output into a ForgeIssue. */
+const parseIssueRow = (l: string): ForgeIssue => {
+  const r = JSON.parse(l) as { number: number; title: string; body: string | null; labels: string[]; updatedAt: string; login: string | null; bot: boolean; assignees: string[] };
+  return { number: r.number, title: r.title, body: r.body ?? "", labels: r.labels, updatedAt: r.updatedAt, author: toAuthor(r.login, r.bot), assignees: r.assignees };
+};
+
 export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefined, env)): Forge {
   // issueUrl 的仓库链接：第一次用到时探测一次并缓存（null = 还没探过）。gh 报错或输出为空也缓存成
   // undefined、以后不再重试——发通知是顺带的事，issueUrl 绝不能抛错打断调用它的编排流程（#135）。
@@ -134,6 +178,12 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
   // 宿主机登录名（viewerLogin）：只缓存成功的结果——和 repoUrl 不同，它出错时调用方要看得到（#189）。
   // The host's login (viewerLogin): only successful results are cached — unlike repoUrl, callers must see its failures (#189).
   let login: string | undefined;
+  // listOpenIssues 的 ETag（按完整 URL 分键，#872）：200 且单页时记录，下次带 If-None-Match 做条件请求，304 复用
+  // 结果、不扣 core 额度。只在闭包内存、不落盘、不跨进程（ADR 0009）；304 只说明数据没变，不影响实时性。
+  // The ETags of listOpenIssues (keyed by full URL, #872): recorded on a single-page 200, sent as If-None-Match on the
+  // next call, and a 304 reuses the result without spending core quota. Closure memory only, never on disk or across
+  // processes (ADR 0009); a 304 only means "unchanged", so real-time guarantees are unaffected.
+  const issueEtags = new Map<string, { etag: string; rows: ForgeIssue[] }>();
   return {
     name: "github",
     tokenEnv: "GH_TOKEN",
@@ -209,17 +259,39 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       // limit (#861), and this is the most-called method. The endpoint is real time, so #393's "freshly labelled ticket
       // not found" can't come back; each label is URL-encoded on its own and joined with a literal comma (multiple labels
       // are AND, matching --label given per flag). REST's issues list mixes in PRs (they carry a pull_request field); filter them out in jq.
-      const out = gh([
-        "api", `repos/{owner}/{repo}/issues?labels=${labels.map(encodeURIComponent).join(",")}&state=open&per_page=100`,
-        "--paginate",
-        "--jq", '.[] | select(.pull_request == null) | {number, title, body: (.body // ""), labels: [.labels[].name], updatedAt: .updated_at, login: .user.login, bot: (.user.type == "Bot"), assignees: [.assignees[].login]} | @json',
-      ]);
-      // --paginate 配 --jq 时每页单独执行、每行一条 JSON；超过 200 张在 TS 侧截断（与原 --limit 200 一致）。
-      // With --paginate the --jq runs per page and prints one JSON per line; cap at 200 rows in TS (as --limit 200 did).
-      return lines(out).slice(0, 200).map((l) => {
-        const r = JSON.parse(l) as { number: number; title: string; body: string | null; labels: string[]; updatedAt: string; login: string | null; bot: boolean; assignees: string[] };
-        return { number: r.number, title: r.title, body: r.body ?? "", labels: r.labels, updatedAt: r.updatedAt, author: toAuthor(r.login, r.bot), assignees: r.assignees };
-      });
+      const url = `repos/{owner}/{repo}/issues?labels=${labels.map(encodeURIComponent).join(",")}&state=open&per_page=100`;
+      // 第一页带 -i 发条件请求（#872）：有上次的 ETag 就带 If-None-Match；304 时 gh 以 1 退出（stderr `gh: HTTP 304`、
+      // stdout 是 -i 打出的响应头），数据没变，直接复用上次结果，不扣 core 额度。没有上次结果或不是 304 照原样抛。
+      // The first page goes out with -i as a conditional request (#872): a stored ETag adds If-None-Match; on a 304 gh
+      // exits 1 (stderr `gh: HTTP 304`, stdout carrying the -i response headers) and the data is unchanged, so the
+      // previous result is reused and no core quota is spent. Without a previous result, or on any other failure, rethrow.
+      const hit = issueEtags.get(url);
+      let out: string;
+      try {
+        out = gh(["api", url, "-i", ...(hit ? ["-H", `If-None-Match: ${hit.etag}`] : []), "--jq", ISSUE_LIST_JQ]);
+      } catch (e) {
+        const err = e as { stdout?: unknown; stderr?: unknown };
+        if (hit && is304(String(err.stderr ?? ""), String(err.stdout ?? ""))) return hit.rows;
+        throw e;
+      }
+      const { headers, body } = splitResponse(out);
+      // 单页 200 时把 ETag 和结果按完整 URL 记下，下次做条件请求；响应头带 `Link: …rel="next"` 说明超过 100 张，退回
+      // --paginate 全量路径、不缓存——每页各有 ETag，-i 混在一起没法用（decided 评论选 A，#872）；缺 ETag 头时
+      // 照常解析单页、不缓存。
+      // On a single-page 200 the ETag and result are remembered per full URL for the next conditional request; a
+      // `Link: …rel="next"` header means over 100 issues, so fall back to the --paginate full path uncached — each page
+      // carries its own ETag and they can't be used together under -i (the decided comment picks option A, #872); a
+      // missing ETag header still parses the single page, uncached.
+      if (/rel="next"/.test(headerValue(headers, "link") ?? "")) {
+        return lines(gh(["api", url, "--paginate", "--jq", ISSUE_LIST_JQ]))
+          // 超过 200 张在 TS 侧截断（与原 --limit 200 一致）。 / Cap at 200 rows in TS (as --limit 200 did).
+          .slice(0, 200)
+          .map(parseIssueRow);
+      }
+      const etag = headerValue(headers, "etag");
+      const rows = lines(body).slice(0, 200).map(parseIssueRow);
+      if (etag !== undefined) issueEtags.set(url, { etag, rows });
+      return rows;
     },
     repoPermission(login) {
       return gh(["api", `repos/{owner}/{repo}/collaborators/${login}/permission`, "--jq", ".permission"]);

@@ -94,17 +94,22 @@ function fakeGh(
       if (commentsPath)
         return (tickets.comments?.[Number(commentsPath[1])] ?? []).map((c) => JSON.stringify({ body: c.body, login: c.login, bot: c.bot === true })).join("\n");
       if (/^repos\/\{owner\}\/\{repo\}\/collaborators\/[^/]+\/permission$/.test(args[1] ?? "")) return "write";
-      // listOpenIssues 的 REST 列表（#866）也不带 token 跑，同样要排在「没用 .env 的 token」那条之前
+      // listOpenIssues 的 REST 列表（#866）也不带 token 跑，同样要排在「没用 .env 的 token」那条之前；
+      // listOpenIssues 第一页带 -i（#872），回放要按「响应头 + 空行 + 正文」的形状给。
+      // The REST issues list of listOpenIssues (#866) also runs without a token, so it must answer before the
+      // "not the .env token" throw; the first page goes out with -i (#872), so the replay must use the
+      // "headers + blank line + body" shape.
       if (/^repos\/\{owner\}\/\{repo\}\/issues\?labels=/.test(args[1] ?? "")) {
         if (tickets.listError) throw new Error("issue list 超时");
         // doctor 只按单标签查 open 票：接入标签走 issues，sandcastle:main-broken 走 mainBroken，两边互不串
         const label = decodeURIComponent(/labels=([^&]+)/.exec(args[1] ?? "")?.[1] ?? "");
         const list = label === "sandcastle:main-broken" ? (tickets.mainBroken ?? []).map((n) => ({ number: n, body: "无" })) : (tickets.issues ?? []);
-        return list
+        const body = list
           .map((i) =>
             JSON.stringify({ number: i.number, title: `票 ${i.number}`, body: i.body, labels: [label], updatedAt: "2026-11-26T00:00:00Z", login: "alice", bot: false, assignees: [] }),
           )
           .join("\n");
+        return ['HTTP/2.0 200 OK', 'Etag: W/"doctor"', '', body].join("\n");
       }
       if (env?.GH_TOKEN !== "x" && env?.GH_TOKEN !== "y") throw new Error(`没用 .env 的 token：${env?.GH_TOKEN}`);
       if (tokenOk === "issues404" && args[1]!.includes("/issues")) throw Object.assign(new Error("gh"), { stderr: "HTTP 404: Not Found" });

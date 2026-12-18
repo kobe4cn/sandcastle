@@ -21,15 +21,28 @@ function fakeGh(...outputs: string[]) {
   return { forge, calls };
 }
 
+/** gh api -i 的 200 响应形状：状态行 + 响应头 + 空行 + 正文。头行大小写不固定（HTTP/2 全小写、gh 原样打印），夹具故意用混排大小写。 */
+const rest200 = (headers: string[], body: string) => ["HTTP/2.0 200 OK", ...headers, "", body].join("\n");
+
+/** 抛出 gh 撞 304 时的形状：execFileSync 把 -i 打出的响应头放进 stdout、错误行放进 stderr。 */
+const gh304 = () =>
+  Object.assign(new Error("gh: HTTP 304"), {
+    stdout: ['HTTP/2.0 304 Not Modified', 'Etag: "abc2"', 'X-Ratelimit-Remaining: 4999', ''].join("\n"),
+    stderr: "gh: HTTP 304",
+  });
+
 describe("githubForge 发给 gh 的参数", () => {
-  it("listOpenIssues 走 REST issues 列表（#866，实时、core 额度）：标签 URL 编码后逗号连接、--paginate，作者归一成 login / bot，指派人归一成 login 列表", () => {
-    // --jq 每行一条 @json（fakeGh 不执行 jq，夹具直接给 jq 的输出形状）
+  it("listOpenIssues 走 REST issues 列表（#866，实时、core 额度）：第一页带 -i 发条件请求（#872），标签 URL 编码后逗号连接，作者归一成 login / bot，指派人归一成 login 列表", () => {
+    // --jq 每行一条 @json（fakeGh 不执行 jq，夹具直接给 jq 的输出形状；-i 时 --jq 只作用于正文）
     const { forge, calls } = fakeGh(
-      [
-        '{"number":7,"title":"t","body":"b","labels":["Sandcastle"],"updatedAt":"u","login":"alice","bot":false,"assignees":["alice","Bob"]}',
-        '{"number":8,"title":"t","body":"b","labels":[],"updatedAt":"u","login":"sandcastle[bot]","bot":true,"assignees":[]}',
-        '{"number":9,"title":"t","body":null,"labels":[],"updatedAt":"u","login":null,"bot":false,"assignees":[]}',
-      ].join("\n"),
+      rest200(
+        ['Etag: W/"abc"'],
+        [
+          '{"number":7,"title":"t","body":"b","labels":["Sandcastle"],"updatedAt":"u","login":"alice","bot":false,"assignees":["alice","Bob"]}',
+          '{"number":8,"title":"t","body":"b","labels":[],"updatedAt":"u","login":"sandcastle[bot]","bot":true,"assignees":[]}',
+          '{"number":9,"title":"t","body":null,"labels":[],"updatedAt":"u","login":null,"bot":false,"assignees":[]}',
+        ].join("\n"),
+      ),
     );
     expect(forge.listOpenIssues(["Sandcastle", "sandcastle:prepped"])).toEqual([
       { number: 7, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", author: { login: "alice", bot: false }, assignees: ["alice", "Bob"] },
@@ -38,7 +51,7 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
     expect(calls[0]).toEqual([
       "api", "repos/{owner}/{repo}/issues?labels=Sandcastle,sandcastle%3Aprepped&state=open&per_page=100",
-      "--paginate",
+      "-i",
       "--jq", '.[] | select(.pull_request == null) | {number, title, body: (.body // ""), labels: [.labels[].name], updatedAt: .updated_at, login: .user.login, bot: (.user.type == "Bot"), assignees: [.assignees[].login]} | @json',
     ]);
     // 不再是 gh issue list：argv 里没有 issue / list 元素（jq 字符串里的 select(.pull_request == null) 锁住 PR 过滤）
@@ -46,10 +59,75 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls[0]).not.toContain("list");
   });
 
+  it("listOpenIssues 第二次带 If-None-Match 条件请求，304 时复用上次结果、不再发第三次请求（#872，304 不扣 core 额度）", () => {
+    let throw304 = false;
+    const calls: string[][] = [];
+    const forge = githubForge((args) => {
+      calls.push(args);
+      if (throw304) throw gh304();
+      return rest200(['Etag: W/"abc"'], '{"number":7,"title":"t","body":"b","labels":["Sandcastle"],"updatedAt":"u","login":"alice","bot":false,"assignees":[]}');
+    });
+    const first = forge.listOpenIssues(["Sandcastle"]);
+    throw304 = true;
+    const second = forge.listOpenIssues(["Sandcastle"]);
+    expect(second).toEqual(first);
+    expect(calls[1]).toEqual([
+      "api", "repos/{owner}/{repo}/issues?labels=Sandcastle&state=open&per_page=100",
+      "-i", "-H", 'If-None-Match: W/"abc"',
+      "--jq", expect.any(String),
+    ]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("listOpenIssues 从没带过 ETag 的标签组合不发 If-None-Match；304 且无上次结果时照原样抛错（#872）", () => {
+    const calls: string[][] = [];
+    const forge = githubForge((args) => {
+      calls.push(args);
+      throw gh304();
+    });
+    expect(() => forge.listOpenIssues(["Sandcastle", "flaky"])).toThrow();
+    expect(calls[0]).not.toContain("If-None-Match");
+  });
+
+  it("listOpenIssues 的 ETag 缓存按完整 URL 分键：不同标签组合互不串用（#872）", () => {
+    const row = '{"number":7,"title":"t","body":"b","labels":["Sandcastle"],"updatedAt":"u","login":"alice","bot":false,"assignees":[]}';
+    const calls: string[][] = [];
+    // 只有真带 If-None-Match 的条件请求才可能 304；假 gh 照此回放。
+    // Only a conditional request carrying If-None-Match can hit a 304; the fake gh replays accordingly.
+    const forge = githubForge((args) => {
+      calls.push(args);
+      if (args.some((a) => a.startsWith("If-None-Match:"))) throw gh304();
+      return rest200(['Etag: W/"abc"'], row);
+    });
+    forge.listOpenIssues(["Sandcastle"]);
+    forge.listOpenIssues(["Sandcastle", "flaky"]); // 另一组标签：没有缓存，照常 200
+    expect(calls[1]).not.toContain("If-None-Match");
+    const third = forge.listOpenIssues(["Sandcastle"]); // 第一组再查：命中 ETag 缓存，304 复用
+    expect(third.map((i) => i.number)).toEqual([7]);
+    expect(calls[2]).toContain('If-None-Match: W/"abc"');
+  });
+
+  it("listOpenIssues 第一页带 Link: rel=\"next\" 时退回 --paginate 全量路径、不写 ETag 缓存（#872）", () => {
+    const row = (n: number) => JSON.stringify({ number: n, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", login: "alice", bot: false, assignees: [] });
+    const { forge, calls } = fakeGh(
+      // 第一次：-i 响应头里 Link 指向下一页
+      rest200(['Etag: W/"abc"', 'Link: <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2>; rel="next"'], row(7)),
+      // 退回的 --paginate 路径输出两页的 jq 行
+      [row(8), row(9)].join("\n"),
+      // 第三次调用：上一轮没写缓存，仍是首次形状的 -i 请求
+      rest200(['Etag: W/"def"'], row(7)),
+    );
+    expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toEqual([8, 9]);
+    expect(calls[1]).toContain("--paginate");
+    expect(calls[1]).not.toContain("-i");
+    expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toEqual([7]);
+    expect(calls[2]).toEqual(calls[0]); // 没有 If-None-Match：分页路径的结果没进 ETag 缓存
+  });
+
   it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的票也在范围内（#456）", () => {
     const row = (n: number, assignees: string[]) =>
       JSON.stringify({ number: n, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", login: "alice", bot: false, assignees });
-    const { forge, calls } = fakeGh([row(1, ["alice"]), row(2, []), row(3, ["bob"])].join("\n"));
+    const { forge, calls } = fakeGh(rest200(['Etag: W/"abc"'], [row(1, ["alice"]), row(2, []), row(3, ["bob"])].join("\n")));
     const scope = parseScope("assignee:alice");
     const listed = forge
       .listOpenIssues(["Sandcastle"])
@@ -63,7 +141,7 @@ describe("githubForge 发给 gh 的参数", () => {
     const rows = Array.from({ length: 201 }, (_, i) =>
       JSON.stringify({ number: i + 1, title: "t", body: "b", labels: [], updatedAt: "u", login: "alice", bot: false, assignees: [] }),
     );
-    expect(fakeGh(rows.join("\n")).forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toHaveLength(200);
+    expect(fakeGh(rest200(['Etag: W/"abc"'], rows.join("\n"))).forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toHaveLength(200);
   });
 
   it("repoPermission 查协作者权限接口", () => {
