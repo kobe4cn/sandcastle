@@ -19,6 +19,9 @@ import {
   landNoChange,
   onlyStop,
   onlyTicketNumbers,
+  DEFAULT_STOP_TIMEOUT_MS,
+  stopTimeoutMs,
+  MAX_STOP_TIMEOUT_MS,
 } from "../src/lifecycle.ts";
 import { nodeRepo } from "./fixtures.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
@@ -1233,6 +1236,58 @@ describe("capWait（#398：异步等待封顶）", () => {
   });
 });
 
+describe("stopTimeoutMs（#875）", () => {
+  const warn: string[] = [];
+  const take = () => {
+    const lines = [...warn];
+    warn.length = 0;
+    return lines;
+  };
+
+  it("没设或空白：默认 600 秒，不警告", () => {
+    expect(stopTimeoutMs(undefined, (l) => warn.push(l))).toBe(DEFAULT_STOP_TIMEOUT_MS);
+    expect(stopTimeoutMs("   ", (l) => warn.push(l))).toBe(DEFAULT_STOP_TIMEOUT_MS);
+    expect(take()).toEqual([]);
+    expect(DEFAULT_STOP_TIMEOUT_MS).toBe(600_000);
+  });
+
+  it("非负整数秒（含首尾空白、0）：按毫秒返回", () => {
+    expect(stopTimeoutMs("90", (l) => warn.push(l))).toBe(90_000);
+    expect(stopTimeoutMs(" 600 ", (l) => warn.push(l))).toBe(600_000);
+    expect(stopTimeoutMs("0", (l) => warn.push(l))).toBe(0);
+    expect(take()).toEqual([]);
+  });
+
+  it("不是非负整数秒：警告一次（原值 JSON 转义回显）后用默认", () => {
+    for (const raw of ["abc", "-1", "1.5", "10s", "12\t3"]) {
+      const lines: string[] = [];
+      expect(stopTimeoutMs(raw, (l) => lines.push(l))).toBe(DEFAULT_STOP_TIMEOUT_MS);
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toContain("SANDPIPE_STOP_TIMEOUT");
+      expect(lines[0]).toContain(JSON.stringify(raw));
+    }
+    // 控制字符不进日志原文：TAB 被转成 \t / control characters never reach the log verbatim: TAB comes out as \t
+    const lines: string[] = [];
+    stopTimeoutMs("12\t3", (l) => lines.push(l));
+    expect(lines[0]).not.toContain("\t");
+    expect(lines[0]).toContain("\\t");
+    expect(take()).toEqual([]);
+  });
+
+  it("超出 setTimeout 上限（2^31−1 毫秒）：警告一次后截到上限，不让 Node 改成 1ms 立即强杀", () => {
+    expect(MAX_STOP_TIMEOUT_MS).toBe(2_147_483_647);
+    for (const raw of ["2147484", "99999999", "99999999999999999999"]) {
+      const lines: string[] = [];
+      expect(stopTimeoutMs(raw, (l) => lines.push(l))).toBe(MAX_STOP_TIMEOUT_MS);
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toContain("SANDPIPE_STOP_TIMEOUT");
+      expect(lines[0]).toContain(JSON.stringify(raw));
+    }
+    expect(stopTimeoutMs("2147483", (l) => warn.push(l))).toBe(2_147_483_000);
+    expect(take()).toEqual([]);
+  });
+});
+
 // 起子进程：真的发 SIGINT、真的留一个漏掉的定时器。 / Child processes: a real SIGINT, a real leaked timer.
 const LIFECYCLE = pathToFileURL(fileURLToPath(new URL("../src/lifecycle.ts", import.meta.url))).href;
 const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
@@ -1352,6 +1407,64 @@ describe("子进程", () => {
     );
     expect(r.status).toBe(130);
     expect(r.stderr).toContain("Interrupted. in progress: #47");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  // #875 优雅退出的四条子进程测试。 / The four subprocess tests for the #875 graceful stop.
+  // 配 drain + 库的外来 SIGTERM 处理（在 onInterrupt 之前装）：第一次信号不触发库的 teardown+exit(1)，
+  // 等空后 drained() 按第一次信号的退出码（SIGTERM → 143）退出，进行中的票清空后提示「没有做到一半」。
+  // Drain configured + the library's foreign SIGTERM handler (installed before onInterrupt): the first signal
+  // doesn't fire the library's teardown+exit(1); drained() exits with the first signal's code (SIGTERM → 143)
+  // once the in-progress ticket is gone, and the notice says nothing was in progress.
+  it("drain：库的外来信号处理被摘掉，drained() 后按 SIGTERM 143 退出", () => {
+    const r = runScript(
+      "drain-lib.ts",
+      `let done = false;\nprocess.on("SIGTERM", () => { console.error("LIB teardown+exit"); process.exit(1); });\nconst { drained } = onInterrupt(() => ({ inProgress: done ? [] : ["47"], waitingChecks: [] }), undefined, undefined, 10_000, { timeoutMs: 60_000, onStop: () => console.error("STOP") });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 50);\nsetTimeout(() => { done = true; drained(); }, 300);`,
+    );
+    expect(r.status).toBe(143);
+    expect(r.stderr).toContain("STOP");
+    expect(r.stderr).toContain("no ticket was in progress");
+    expect(r.stderr).not.toContain("LIB teardown+exit");
+  }, 30_000);
+
+  // drain 等待期间库新装的外来处理（照 shutdownRegistry 的 attachListeners）也在第一次信号之前被摘掉。
+  // A foreign handler the library installs during the drain (like shutdownRegistry's attachListeners) is stripped
+  // before the first signal too.
+  it("drain：等待期间新装的外来 SIGTERM 处理被摘掉（只剩自己的一个）", () => {
+    const r = runScript(
+      "drain-late.ts",
+      `const { drained } = onInterrupt(() => ({ inProgress: [], waitingChecks: [] }), undefined, undefined, 10_000, { timeoutMs: 60_000, onStop: () => console.error("STOP") });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 50);\nsetTimeout(() => { process.on("SIGTERM", () => process.exit(1)); setTimeout(() => console.log("COUNT " + process.listeners("SIGTERM").length), 10); }, 150);\nsetTimeout(() => drained(), 500);`,
+    );
+    expect(r.status).toBe(143);
+    expect(r.stdout).toContain("COUNT 1");
+  }, 30_000);
+
+  // 超时强杀：等完 timeoutMs 还没等空，走既有 beforeExit + exit 路径（in-progress 照旧记 cancelled / interrupt）。
+  // Timeout force-kill: past timeoutMs still undrained, the existing beforeExit + exit path runs (in-progress
+  // tickets still get cancelled / interrupt as usual).
+  it("drain：超过 timeoutMs 没等空就强杀，走 beforeExit 和 exit 事件，退出码 143", () => {
+    const r = runScript(
+      "drain-timeout.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), (inProgress, signal) => console.error("EXIT-EVENT " + signal + " " + inProgress.join(",")), async (signal) => { console.error("BEFORE-EXIT " + signal); }, 10_000, { timeoutMs: 400, onStop: () => console.error("STOP") });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 50);\nsetTimeout(() => console.error("STILL-ALIVE"), 350);`,
+    );
+    expect(r.status).toBe(143);
+    expect(r.stderr).toContain("STOP");
+    expect(r.stderr).toContain("STILL-ALIVE");
+    expect(r.stderr).toContain("BEFORE-EXIT SIGTERM");
+    expect(r.stderr).toContain("EXIT-EVENT SIGTERM 47");
+    expect(r.stderr).toContain("Interrupted. in progress: #47");
+  }, 30_000);
+
+  // drain 等待期间的第二次信号：不等 beforeExit（挂着不放）也不等超时，立刻退出。
+  // A second signal during the drain: no waiting on beforeExit (left hanging) or the timeout — exit at once.
+  it("drain：第二次信号立即退出，不等超时", () => {
+    const started = Date.now();
+    const r = runScript(
+      "drain-double.ts",
+      `onInterrupt(() => ({ inProgress: ["47"], waitingChecks: [] }), undefined, () => new Promise<void>(() => {}), 10_000, { timeoutMs: 60_000, onStop: () => console.error("STOP") });\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 50);\nsetTimeout(() => process.kill(process.pid, "SIGTERM"), 250);`,
+    );
+    expect(r.status).toBe(143);
+    expect(r.stderr).toContain("STOP");
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 30_000);
 

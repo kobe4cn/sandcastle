@@ -1028,6 +1028,53 @@ export async function capWait(p: Promise<unknown>, ms: number): Promise<void> {
   ]);
 }
 
+/** #875 的默认停止上限：600 秒（systemd 的 TimeoutStopSec 要比它长，见 docs/config.md 的例子）。 / The default stop deadline for #875: 600 s (systemd's TimeoutStopSec should be longer, see the example in docs/config.md). */
+export const DEFAULT_STOP_TIMEOUT_MS = 600_000;
+
+/**
+ * 停止上限的最大值：setTimeout 能接受的最大延时 2^31−1 毫秒（约 24.8 天）。超过它 Node 会报 TimeoutOverflowWarning
+ * 并把延时改成 1 毫秒——第一次信号后立即强杀，正好和「想等很久」相反，所以 stopTimeoutMs 截到这里。
+ * The ceiling for the stop deadline: setTimeout's maximum delay, 2^31−1 ms (about 24.8 days). Past it Node emits a
+ * TimeoutOverflowWarning and fires after 1 ms instead — an immediate force-kill, the opposite of "wait a long time" —
+ * so stopTimeoutMs clamps to this.
+ */
+export const MAX_STOP_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * 解析 SANDPIPE_STOP_TIMEOUT（#875，非负整数秒，毫秒返回）：没设或空白用默认、不警告；不是非负整数秒警告后用默认；
+ * 超过 MAX_STOP_TIMEOUT_MS 警告后截到上限。
+ * 原值经 JSON.stringify 回显——环境变量是不可信输入，控制字符 / 引号会被转义，不进日志原文。
+ * Parses SANDPIPE_STOP_TIMEOUT (#875, a non-negative integer number of seconds, returned in ms): unset or blank
+ * takes the default without a warning; anything else warns and falls back to the default; past MAX_STOP_TIMEOUT_MS
+ * it warns and clamps to that ceiling. The raw value is echoed
+ * through JSON.stringify — the env var is untrusted input, so control characters and quotes come out escaped,
+ * never as raw log text.
+ */
+export function stopTimeoutMs(raw: string | undefined, warn: (line: string) => void = (line) => console.warn(line)): number {
+  const text = raw?.trim() ?? "";
+  if (!/^\d+$/.test(text)) {
+    if (text !== "")
+      warn(
+        t(
+          `  ⚠ SANDPIPE_STOP_TIMEOUT=${JSON.stringify(raw ?? "")} 不是非负整数秒，改用默认 ${DEFAULT_STOP_TIMEOUT_MS / 1000} 秒`,
+          `  ⚠ SANDPIPE_STOP_TIMEOUT=${JSON.stringify(raw ?? "")} isn't a non-negative number of seconds; falling back to the default ${DEFAULT_STOP_TIMEOUT_MS / 1000} s`,
+        ),
+      );
+    return DEFAULT_STOP_TIMEOUT_MS;
+  }
+  const ms = Number(text) * 1000;
+  if (ms > MAX_STOP_TIMEOUT_MS) {
+    warn(
+      t(
+        `  ⚠ SANDPIPE_STOP_TIMEOUT=${JSON.stringify(raw ?? "")} 超过上限 ${Math.floor(MAX_STOP_TIMEOUT_MS / 1000)} 秒（约 24.8 天），按上限等待`,
+        `  ⚠ SANDPIPE_STOP_TIMEOUT=${JSON.stringify(raw ?? "")} exceeds the maximum of ${Math.floor(MAX_STOP_TIMEOUT_MS / 1000)} s (about 24.8 days); waiting the maximum instead`,
+      ),
+    );
+    return MAX_STOP_TIMEOUT_MS;
+  }
+  return ms;
+}
+
 /**
  * Ctrl-C（退出码 130）或 SIGTERM（143，systemd / launchd 停服务时发）时打 interruptNotice，两个信号走同一路径。
  * 库在有沙箱时也装了 SIGINT 处理（跑完清理后 process.exit(1)），它装得比这里晚、排在后面；
@@ -1038,6 +1085,15 @@ export async function capWait(p: Promise<unknown>, ms: number): Promise<void> {
  * 退出码和中断提示，第二次信号不再等、立即退出。等待前把 process.exit 临时换成只记录不退出的桩：库的处理在同一信号的同一次
  * emit 里接着跑、会同步 process.exit(1)，emit 遍历的是 listener 拷贝、removeListener 拦不住，不换掉 await 根本来不及；
  * 桩只推迟退出，库的照常清理，finally 里恢复真的 process.exit 再按信号退出。库的处理会自己 detach，第二次信号只进到这里。
+ * drain（#875）配置时行为变为「优雅退出」：第一次信号不退出，调 onStop()（main 置停领标志、叫醒主循环）并启动
+ * timeoutMs 的超时定时器，等在跑的会话自然结束；main 等空后调返回值里的 drained()，按第一次信号的退出码
+ * （SIGINT 130 / SIGTERM 143）走同一条 beforeExit + 退出路径；超过 timeoutMs 仍没等空就照旧走这条路径强杀，
+ * 在跑的票照旧由 onExit 记 cancelled / interrupt。第二次信号仍立即退出。不传 drain 时行为完全不变。
+ * 关键坑：库 shutdownRegistry 的 handleSignal（首次 registerShutdown 时装）会同步跑 teardown（podman rm -f）再
+ * process.exit(1)，emit 遍历 listener 拷贝、第一次信号的同一次 emit 里摘不掉它。所以配了 drain 就在安装时拦：
+ * 已在的外来 SIGINT / SIGTERM 处理立刻摘掉，再挂 newListener——它比 listener 真正挂上先发出，同步摘还摘不着，
+ * 要在 queueMicrotask 里摘——之后库（或别的什么）新装的外来信号处理都在第一次信号之前就被摘掉了，信号只进到
+ * 我们自己的处理。exit 处理不动：退出时库仍会同步清理容器，不留孤儿容器。
  * On Ctrl-C (exit code 130) or SIGTERM (143, sent when systemd / launchd stops the service) print interruptNotice; both signals take the same path.
  * With sandboxes open the library installs its own SIGINT handler too (cleanup then process.exit(1)), registered later so it runs after this one;
  * the notice is written synchronously in the exit event so it lands after the library's "Worktree preserved" and isn't lost to the early exit, and the exit code is set back to 130 / 143 there. Without sandboxes the library installs nothing, so this exits.
@@ -1049,27 +1105,47 @@ export async function capWait(p: Promise<unknown>, ms: number): Promise<void> {
  * emit and calls process.exit(1) synchronously — the emit walks a copy of the listener array so removeListener can't stop it, and without
  * the swap the await would never get to run. The stub only defers the exit; the library still cleans up, and finally restores the real
  * process.exit and exits by the signal. The library's handler detaches itself, so a second signal only reaches this one.
+ * With drain (#875) configured the behaviour becomes a graceful stop: the first signal doesn't exit — it calls
+ * onStop() (main sets its stop-picking flag and wakes the loop) and starts a timeoutMs timer, waiting for running
+ * sessions to finish; once main sees everything drained it calls the returned drained(), exiting by the first
+ * signal's code (SIGINT 130 / SIGTERM 143) through the same beforeExit + exit path; past timeoutMs still undrained,
+ * that same path force-kills, and in-progress tickets still get their cancelled / interrupt events from onExit. A
+ * second signal still exits at once. Without drain the behaviour is unchanged.
+ * The trap: the library shutdownRegistry's handleSignal (installed on the first registerShutdown) runs the
+ * teardowns (podman rm -f) and then process.exit(1) synchronously, and emit walks a copy of the listener array —
+ * it can't be removed inside the same emit as the first signal. So with drain configured, intercept at install
+ * time: remove foreign SIGINT / SIGTERM handlers already present, then hook newListener — it fires before the
+ * listener is actually added, so a synchronous removal has nothing to remove and the removal goes into a
+ * queueMicrotask — every foreign signal handler the library (or anything else) installs afterwards is gone before
+ * the first signal, and signals reach only our own handler. The "exit" handler stays: on the way out the library
+ * still cleans the containers up synchronously, leaving no orphans.
  */
 export function onInterrupt(
   state: () => { inProgress: string[]; waitingChecks: string[] },
   onExit?: (inProgress: string[], signal: string) => void,
   beforeExit?: (signal: string, inProgress: string[]) => Promise<void>,
   capMs = 10_000,
-) {
+  drain?: { timeoutMs: number; onStop(): void },
+): { drained(): void } {
   let exitCode: number | undefined;
   // 等待期间换出去的真 process.exit：finally 和第二次信号都靠它恢复。 / The real process.exit swapped out during
   // the wait; both finally and the second signal restore through it.
   let realExit: ((code?: number) => never) | undefined;
-  const onSignal = (code: number) => () => {
-    // 第二次信号不再等通知（#398）：恢复真 exit 后立刻按第一次信号的退出码退出。
-    // A second signal stops waiting for the notification (#398): restore the real exit and exit at once with the first signal's code.
-    if (exitCode !== undefined) {
-      const exit = realExit;
-      if (exit !== undefined) process.exit = exit;
-      process.exit(exitCode);
-      return;
-    }
-    exitCode = code;
+  // drain 的超时强杀定时器；drained() 只跑一次的哨兵；强杀已在路上的哨兵（定时器和 drained() 撞车时只走一次）。
+  // The drain timeout force-kill timer; a once-only sentinel for drained(); an in-flight sentinel for forceExit
+  // (when the timer and drained() race, only the first runs).
+  let stopTimer: NodeJS.Timeout | undefined;
+  let drainedOnce = false;
+  let exiting = false;
+  // 我们自己的两个信号处理：配 drain 时靠它把外来处理和自己的区分开。
+  // Our own two signal handlers: with drain configured, how foreign handlers are told apart from ours.
+  const own = new Set<() => void>();
+  // 第一次信号的退出路径（没配 drain 的首信号、drain 超时、drained() 三处共用）：走 beforeExit（#398）+ capWait，没配 beforeExit 直接退。
+  // The first signal's exit path, shared by all three entry points (a first signal without drain, the drain timeout, drained()): through beforeExit (#398) + capWait; straight out when beforeExit isn't configured.
+  const forceExit = () => {
+    if (exitCode === undefined || exiting) return;
+    exiting = true;
+    const code = exitCode;
     if (beforeExit === undefined) {
       setImmediate(() => process.exit(code));
       return;
@@ -1093,8 +1169,57 @@ export function onInterrupt(
       exit(code);
     });
   };
-  process.on("SIGINT", onSignal(130));
-  process.on("SIGTERM", onSignal(143));
+  const onSignal = (code: number) => () => {
+    // 第二次信号不再等通知（#398）：恢复真 exit 后立刻按第一次信号的退出码退出。
+    // A second signal stops waiting for the notification (#398): restore the real exit and exit at once with the first signal's code.
+    if (exitCode !== undefined) {
+      const exit = realExit;
+      if (exit !== undefined) process.exit = exit;
+      process.exit(exitCode);
+      return;
+    }
+    exitCode = code;
+    if (drain === undefined) {
+      forceExit();
+      return;
+    }
+    // 配了 drain：第一次信号不退出，通知调用方停领新票（onStop 失败不挡兜底定时器），起超时定时器，到点还没等空就 forceExit 强杀。
+    // With drain: the first signal doesn't exit — tell the caller to stop picking up (a failed onStop never blocks the fallback timer) and start the timeout timer; forceExit kills when the deadline passes undrained.
+    try {
+      drain.onStop();
+    } catch {
+      // onStop 抛错也要兜底强杀 / a throwing onStop still gets the fallback kill
+    }
+    stopTimer = setTimeout(() => void forceExit(), drain.timeoutMs);
+  };
+  const onInt = onSignal(130);
+  const onTerm = onSignal(143);
+  // 先 add 进 own 再挂：摘外来处理时靠 own 区分，必须先记下来。
+  // Add to own before registering: the foreign strip tells handlers apart through own, so the record must come first.
+  own.add(onInt);
+  own.add(onTerm);
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  if (drain !== undefined) {
+    // 库（沙箱）的外来 SIGINT / SIGTERM 处理会同步 teardown 再 process.exit(1)，而 emit 遍历 listener 拷贝、第一次信号的同一次 emit 里摘不掉它——
+    // 配 drain 就在安装时拦：已在的外来处理立刻摘掉（own 里的跳过）。
+    // The library's (sandbox) foreign SIGINT / SIGTERM handler tears down synchronously and then process.exit(1)s, and emit walks a copy of the listener
+    // array, so it can't be removed inside the same emit as the first signal — with drain, intercept at install time: foreign handlers already present
+    // come off at once (the ones in own are skipped).
+    for (const event of ["SIGINT", "SIGTERM"] as const) {
+      for (const listener of process.listeners(event)) {
+        if (!own.has(listener as () => void)) process.removeListener(event, listener);
+      }
+    }
+    // newListener 比 listener 真正挂上先发出，同步摘还摘不着，要在 queueMicrotask 里摘：之后库（或别的什么）新装的外来信号处理
+    // 都在第一次信号之前就被摘掉，信号只进到我们自己的处理。
+    // newListener fires before the listener is actually added, so a synchronous removal has nothing to remove — the removal goes into a queueMicrotask:
+    // every foreign signal handler the library (or anything else) installs afterwards is gone before the first signal, and signals reach only our own handler.
+    process.on("newListener", (event, listener) => {
+      if ((event !== "SIGINT" && event !== "SIGTERM") || own.has(listener as () => void)) return;
+      queueMicrotask(() => process.removeListener(event, listener));
+    });
+  }
   process.on("exit", () => {
     if (exitCode === undefined) return;
     process.exitCode = exitCode;
@@ -1116,6 +1241,15 @@ export function onInterrupt(
       // stderr 关了 / stderr is closed
     }
   });
+  // drain 等空后由 main 调：摘掉兜底定时器，走同一条 forceExit（退出码是第一次信号的）。
+  // Called by main once the drain has drained: the fallback timer comes off and the same forceExit runs (with the first signal's exit code).
+  const drained = () => {
+    if (exitCode === undefined || drainedOnce) return;
+    drainedOnce = true;
+    if (stopTimer !== undefined) clearTimeout(stopTimer);
+    forceExit();
+  };
+  return { drained };
 }
 
 /**

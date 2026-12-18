@@ -110,7 +110,7 @@ import { nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
-  implementOutcome, hasTicketChanges, landNoChange,
+  implementOutcome, hasTicketChanges, landNoChange, stopTimeoutMs,
 } from "./lifecycle.ts";
 import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
@@ -5222,6 +5222,18 @@ async function waitForSlotOrPoll(ms: number) {
 }
 
 /**
+ * #875 优雅退出：收到第一个信号（onInterrupt 的 drain.onStop）置位——不再开工新票 / 恢复 merging、不再 prep、
+ * 不再挑 PR 验收候选；主循环看到它就不再 schedule，等 running 里除 ciWaiting 外的票清空后调 drained() 退出。
+ * drainRecheck 给长等待的 sleepUntil 用：停领中立刻醒来，不等满一轮。
+ * The #875 graceful stop: set by the first signal (onInterrupt's drain.onStop) — no new starts / merging resumes,
+ * no more prep, no more PR-acceptance picks; once the main loop sees it, it stops scheduling and waits for every
+ * ticket in running except ciWaiting to drain before calling drained(). drainRecheck feeds sleepUntil on long
+ * waits: while draining it wakes at once instead of sitting out the round.
+ */
+let stopClaiming = false;
+const drainRecheck = (): number => (stopClaiming ? Date.now() : Number.POSITIVE_INFINITY);
+
+/**
  * 正在 build 或落地的票。一张票从开工到落地完一直占着空位：落地里的 rebase 补救也要跑门槛（跑门槛时放开宿主机锁，调度照常开另一个空位）。
  * Tickets being built or landed. A ticket holds its slot from start to the end of landing: rebase recovery during landing also runs the gate (with the host lock released, so scheduling can fill another slot).
  */
@@ -5380,6 +5392,10 @@ function onAuthCapped() {
  * One ticket runs build → land on its own and frees its slot when done, without waiting for others in the same batch.
  */
 function start(issue: Issue, resume = false, quiet = false): boolean {
+  // #875 优雅退出：停领中不开工新票、也不恢复 merging——放在认领之前，认领是有副作用的，停领后不能留下新认领。
+  // The #875 graceful stop: nothing starts and no merging resumes while draining — placed ahead of the claim,
+  // which has side effects we must not leave behind after the stop.
+  if (stopClaiming) return false;
   // 开工前认领（#370、ADR 0014）：恢复 merging 的 resume 也一样要认领。被别人认领时返回 false，这张票本轮不开工。
   // Claim before starting (#370, ADR 0014): resuming a merge claims too. Someone else's claim returns false and the ticket doesn't start this pass.
   if (!claimTicket(issue.id, quiet)) return false;
@@ -5643,6 +5659,9 @@ async function schedule(): Promise<ScheduleResult> {
   let prepLimitedUntil: number | undefined;
   const slots = MAX_PARALLEL - busy();
   for (const issue of toPrep) {
+    // #875 优雅退出：停领中不再 prep 新票（prep 会打 prepped、建沙箱，是调度要停的第一件事），剩下的等恢复调度再说。
+    // The #875 graceful stop: no more prep while draining (prep labels prepped and creates sandboxes — the first thing a stop must halt); the rest waits for scheduling to resume.
+    if (stopClaiming) break;
     // 当天合计上限（#152）：超限时不再 prep——prep 持着宿主机锁，在 runAgent 里睡到 0 点会卡住所有落地和合并。
     // 打一行说明就跳出循环：不调 runAgent、不打 stuck、不写 prepTried，下一轮由主循环预检挡住，过了本地 0 点自然恢复（代拍板选 A）。
     // Day total cap (#152): over it no more prep — prep holds the host lock, and sleeping to midnight inside runAgent would block every landing and merge.
@@ -5953,6 +5972,10 @@ async function schedule(): Promise<ScheduleResult> {
     // acceptOne's.
     if (acceptRunning) {
       console.log(t("  PR 验收：上一轮的验收会话还没结束，本轮不挑新候选", "  PR acceptance: the previous acceptance session is still running; no new candidate this pass"));
+    } else if (stopClaiming) {
+      // #875 优雅退出：停领中不再挑新的验收候选——验收会话和 prep 一样是要停的新开工。
+      // The #875 graceful stop: no new acceptance candidate while draining — an acceptance session is new work, exactly what a stop must halt.
+      console.log(t("  PR 验收：停领中，本轮不挑新的验收候选", "  PR acceptance: draining; no new acceptance candidate this pass"));
     } else if (busy() >= MAX_PARALLEL) {
       // 起验收前再看一眼空位（#664）：验收也占空位（busy 里含 acceptSlotsTaken），而恢复 merging 的票直接
       // start、不查空位，走到这里空位可能已被占满——满了这轮不起，等有空位再验（验收结束时 signalSlotFreed
@@ -6352,7 +6375,11 @@ const currentLease = () => runLock.lease;
 // 日志轮转（#155）：拿到锁之后清一次，主循环每轮开头再清一次，一直运行时 .sandcastle/logs/ 不再无限增长。
 // Log rotation (#155): prune once after taking the lock and again at the top of each main-loop pass, so an always-on run no longer grows .sandcastle/logs/ without bound.
 pruneLogDir();
-onInterrupt(
+// 停止上限（#875）：SANDPIPE_STOP_TIMEOUT 解析成毫秒，默认 600 秒；提示行里说的秒数取自它，改环境变量即生效。
+// The stop deadline (#875): SANDPIPE_STOP_TIMEOUT parsed to ms, 600 s by default; the seconds quoted in the notice
+// come from it, so changing the env var changes both.
+const stopTimeoutMsValue = stopTimeoutMs(process.env.SANDPIPE_STOP_TIMEOUT);
+const { drained } = onInterrupt(
   () => ({
     inProgress: [...running.keys()].filter((id) => !ciWaiting.has(id)),
     waitingChecks: [...ciWaiting],
@@ -6385,6 +6412,25 @@ onInterrupt(
           )
         : undefined,
     ]).then(() => undefined);
+  },
+  // capMs 用默认 10 秒：参数按位置传，drain 前面显式给 undefined。
+  // capMs keeps its default 10 s: arguments are positional, so undefined goes before drain explicitly.
+  undefined,
+  // #875 优雅退出的 drain：第一个信号不退出——置停领标志、打一行、叫醒主循环（可能正睡在 waitForSlotOrPoll 里），
+  // 超过 stopTimeoutMsValue 还没等空由 onInterrupt 自己走既有退出路径强杀。
+  // The #875 graceful-stop drain: the first signal doesn't exit — it sets the stop-picking flag, prints a line and
+  // wakes the loop (possibly sleeping in waitForSlotOrPoll); past stopTimeoutMsValue still undrained, onInterrupt's
+  // own timeout takes the existing exit path by force.
+  {
+    timeoutMs: stopTimeoutMsValue,
+    onStop: () => {
+      stopClaiming = true;
+      console.log(t(
+        `  ⏹ 收到中断信号：停领新票，等在跑的会话结束（最多 ${Math.round(stopTimeoutMsValue / 1000)} 秒，SANDPIPE_STOP_TIMEOUT 可调）；再收到一次信号立即退出`,
+        `  ⏹ Interrupt signal received; no new tickets will be picked up. Waiting for the running sessions to finish (at most ${Math.round(stopTimeoutMsValue / 1000)} s, configurable via SANDPIPE_STOP_TIMEOUT); another signal exits immediately`,
+      ));
+      signalSlotFreed();
+    },
   },
 );
 // 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的票」），
@@ -6650,6 +6696,17 @@ function writeMetricsPass(): void {
   }
 }
 for (let pass = 1; ; pass++) {
+  // #875 优雅退出：停领中不再 schedule——等 running 里除 ciWaiting 外的票清空（ciWaiting 只是等 forge 检查，
+  // 回来照常续落地）且 PR 验收会话结束后调 drained() 按第一次信号的退出码退出；没等空就轮询，下一轮再看。
+  // The #875 graceful stop: no more scheduling while draining — wait until every ticket in running except
+  // ciWaiting (those only await forge checks and resume landing on return) is gone and the PR-acceptance session
+  // has ended, then drained() exits with the first signal's code; undrained, poll and look again next pass.
+  if (stopClaiming) {
+    const inProgress = [...running.keys()].filter((id) => !ciWaiting.has(id));
+    if (inProgress.length === 0 && !acceptRunning) drained();
+    await waitForSlotOrPoll(pollIntervalMs());
+    continue;
+  }
   // 日志轮转（#155）：每轮开头清一次（删过期 .log、按大小轮转 errors.log），失败只警告、不挡这一轮。
   // Log rotation (#155): prune at the top of each pass (expired .log removed, errors.log rotated by size); a failure only warns and never blocks the pass.
   pruneLogDir();
@@ -6756,7 +6813,7 @@ for (let pass = 1; ; pass++) {
             `  ⚠ The preflight hit a GitHub rate limit; no new sessions this pass (${step.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row); retrying in ${Math.round(waitMs / 60_000)} minutes: `,
           ) + quotaProblem.reason,
         );
-        await sleepUntil(Date.now() + waitMs);
+        await sleepUntil(Date.now() + waitMs, drainRecheck);
         continue;
       }
       const text = problems.map((p) => `${p.reason}\n${p.fix}`).join("\n");
@@ -6826,7 +6883,7 @@ for (let pass = 1; ; pass++) {
             `  ⚠ The scheduling pass hit a GitHub rate limit; skipping this pass (${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row); retrying in ${Math.round(waitMs / 60_000)} minutes: `,
           ) + errorLine(e).slice(0, 200),
         );
-        await sleepUntil(Date.now() + waitMs);
+        await sleepUntil(Date.now() + waitMs, drainRecheck);
         continue;
       }
       // 非临时错误照旧立刻抛出结束运行。 / A non-transient error still throws straight out to end the run.
@@ -6864,6 +6921,10 @@ for (let pass = 1; ; pass++) {
     scheduleQuotaFailures = 0;
     writeMetricsPass(); // 每轮调度后写指标快照（#395） / a metrics snapshot after each scheduling pass (#395)
     if (r.split) continue;
+    // 停领常在 schedule() 中途置位（prep 会话被 await 好几分钟）：本轮跳过空转 / 退出判定，回开头由停领分支等空再 drained()（#875）。
+    // stopClaiming is often set mid-schedule() (a prep session is awaited for minutes): skip this pass's idle / exit checks
+    // and go back to the top, where the stop branch waits for empty and then calls drained() (#875).
+    if (stopClaiming) continue;
     if (running.size > 0 || r.started > 0) {
       idlePolls = 0;
       everStarted = true;
@@ -6875,7 +6936,9 @@ for (let pass = 1; ; pass++) {
       // reloadModels ran at the top of the main loop, so phaseLimitedUntil has its config.
       const until = new Date(r.prepLimitedUntil).toLocaleString();
       console.log(t(`没有票在做，等 prep 的用量限额到 ${until} 重置`, `Nothing running; waiting for prep's usage limit to reset at ${until}`));
-      await sleepUntil(r.prepLimitedUntil, () => phaseLimitedUntil("prep"));
+      // 停领中提前醒来（#875）：限额定时器和 drain 等待都要等，先看 drain——它更急着退出。
+      // Wake early while draining (#875): both the limit timer and the drain wait are waits; drain is checked first — it's the more urgent exit.
+      await sleepUntil(r.prepLimitedUntil, () => (stopClaiming ? Date.now() : phaseLimitedUntil("prep")));
       continue;
     } else if (r.hostPaused) {
       // 宿主机基线不满足（#832）：本轮 prep / plan 全跳过但运行不停——「切回 main 后自动继续」要求人切回来之前
