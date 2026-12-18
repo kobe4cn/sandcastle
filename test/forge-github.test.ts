@@ -127,21 +127,28 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls[2]).toContain('If-None-Match: W/"abc"');
   });
 
-  it("listOpenIssues 第一页带 Link: rel=\"next\" 时退回 --paginate 全量路径、不写 ETag 缓存（#872）", () => {
+  it("listOpenIssues 第一页带 Link: rel=\"next\" 时按 next 的绝对 URL 逐页翻（带 -i、不带 --paginate、不带 If-None-Match），翻页结果不写 ETag 缓存（#893）", () => {
     const row = (n: number) => JSON.stringify({ number: n, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", login: "alice", bot: false, assignees: [] });
     const { forge, calls } = fakeGh(
-      // 第一次：-i 响应头里 Link 指向下一页
-      rest200(['Etag: W/"abc"', 'Link: <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2>; rel="next"'], row(7)),
-      // 退回的 --paginate 路径输出两页的 jq 行
-      [row(8), row(9)].join("\n"),
-      // 第三次调用：上一轮没写缓存，仍是首次形状的 -i 请求
-      rest200(['Etag: W/"def"'], row(7)),
+      // 第一次：-i 响应头里 Link 同时有 next 和 last，取的是 next 段
+      rest200(
+        ['Etag: W/"abc"', 'Link: <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2>; rel="next", <https://api.github.com/repositories/1/issues?state=open&per_page=100&page=5>; rel="last"'],
+        row(7),
+      ),
+      // 第二页：照常 -i 响应、没有 Link next，翻页到此为止，结果接在首页后面
+      rest200(['Etag: W/"def"'], [row(8), row(9)].join("\n")),
+      // 第三次调用：上一轮翻过页没写缓存，仍是首次形状的 -i 请求
+      rest200(['Etag: W/"ghi"'], row(7)),
     );
-    expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toEqual([8, 9]);
-    expect(calls[1]).toContain("--paginate");
-    expect(calls[1]).not.toContain("-i");
+    expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toEqual([7, 8, 9]);
+    expect(calls[1]).toEqual([
+      "api", "https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2",
+      "-i", "--jq", expect.any(String),
+    ]);
+    expect(calls[1]).not.toContain("--paginate");
+    expect(calls[1]).not.toContain("If-None-Match");
     expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toEqual([7]);
-    expect(calls[2]).toEqual(calls[0]); // 没有 If-None-Match：分页路径的结果没进 ETag 缓存
+    expect(calls[2]).toEqual(calls[0]); // 没有 If-None-Match：翻页路径的结果没进 ETag 缓存
   });
 
   it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的票也在范围内（#456）", () => {
@@ -157,11 +164,16 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls[0]).not.toContain("--assignee");
   });
 
-  it("listOpenIssues 最多取 200 张：REST --paginate 拉回全量，在 TS 侧截断（与原 --limit 200 一致，#866）", () => {
-    const rows = Array.from({ length: 201 }, (_, i) =>
-      JSON.stringify({ number: i + 1, title: "t", body: "b", labels: [], updatedAt: "u", login: "alice", bot: false, assignees: [] }),
+  it("listOpenIssues 最多取 200 张：三页各 100 条时满 200 停、第三页不请求，在 TS 侧截断（与原 --limit 200 一致，#866/#893）", () => {
+    const row = (n: number) => JSON.stringify({ number: n, title: "t", body: "b", labels: [], updatedAt: "u", login: "alice", bot: false, assignees: [] });
+    const page = (from: number, next?: string) =>
+      rest200(next ? [`Link: <${next}>; rel="next"`] : [], Array.from({ length: 100 }, (_, i) => row(from + i)).join("\n"));
+    const { forge, calls } = fakeGh(
+      page(1, "https://api.github.com/repositories/1/issues?state=open&per_page=100&page=2"),
+      page(101, "https://api.github.com/repositories/1/issues?state=open&per_page=100&page=3"),
     );
-    expect(fakeGh(rest200(['Etag: W/"abc"'], rows.join("\n"))).forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toHaveLength(200);
+    expect(forge.listOpenIssues(["Sandcastle"]).map((i) => i.number)).toHaveLength(200);
+    expect(calls).toHaveLength(2); // 满 200 就停：Link 还有 next 也不拉第三页
   });
 
   it("repoPermission 查协作者权限接口", () => {
@@ -534,8 +546,8 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(forge.findPr("sandcastle/issue-1", "open")).toBe("12");
     expect(forge.findPr("sandcastle/issue-1", "open")).toBeUndefined();
     expect(calls).toEqual([
-      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=open", "--jq", ".[0].number // empty"],
-      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=open", "--jq", ".[0].number // empty"],
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=open&per_page=100", "--jq", ".[0].number // empty"],
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=open&per_page=100", "--jq", ".[0].number // empty"],
     ]);
   });
 
@@ -544,8 +556,8 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(forge.findPr("sandcastle/issue-1", "merged")).toBe("7");
     expect(forge.findPr("sandcastle/issue-1", "merged")).toBeUndefined();
     expect(calls).toEqual([
-      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=closed", "--jq", "map(select(.merged_at != null))[0].number // empty"],
-      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=closed", "--jq", "map(select(.merged_at != null))[0].number // empty"],
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=closed&per_page=100", "--jq", "map(select(.merged_at != null))[0].number // empty"],
+      ["api", "repos/{owner}/{repo}/pulls?head={owner}:sandcastle%2Fissue-1&state=closed&per_page=100", "--jq", "map(select(.merged_at != null))[0].number // empty"],
     ]);
   });
 

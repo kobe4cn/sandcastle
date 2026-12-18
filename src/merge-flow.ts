@@ -166,20 +166,22 @@ function checksList(checks: PrCheck[], quota = false): string {
 const quotaChecks = (r: Extract<ChecksWait, { why: "fail" }>) => r.checks.some((c) => EXTERNAL_QUOTA.test(c.description ?? ""));
 
 /**
- * 合并路径撞 forge 限流时抛出的错误（#871，等外层 untilForgeQuota 恢复额度后从落地重跑）：message 和 stderr 都装
- * gh 报错原文（截 300 字）——schedule-quota.ts 的 isForgeQuota 有 stderr 只看 stderr，认得的是限流本身而不是命令行。
- * 常见的限流原文不带 timed out 之类 TRANSIENT 认得的词，retryTransient 不会先当成临时错误重跑；万一带了也只是
- * 先白等几轮临时错误退避，和 #868 落地路径取 attempt 的 stderr 同一风险，已接受。
+ * 合并路径撞 forge 限流时抛出的错误（#871，等外层 untilForgeQuota 恢复额度后从落地重跑）：message 截 300 字（进
+ * 终端 / 评论的那份），stderr 装完整原文——schedule-quota.ts 的 isForgeQuota 有 stderr 只看 stderr，认得的是限流
+ * 本身而不是命令行，限流字样排在 300 字之后也得认得（#893）。完整原文只会进 events 的 evidence（已脱敏并截断），
+ * 不进 PR 评论或快照。常见的限流原文不带 timed out 之类 TRANSIENT 认得的词，retryTransient 不会先当成临时错误
+ * 重跑；万一带了也只是先白等几轮临时错误退避，和 #868 落地路径取 attempt 的 stderr 同一风险，已接受。
  * The error a merge path throws on a forge rate limit (#871, for the outer untilForgeQuota to wait the quota out and
- * rerun the landing): message and stderr both carry gh's verbatim error (sliced to 300 chars) — schedule-quota.ts's
- * isForgeQuota reads stderr only when present, so what it recognizes is the limit itself, not a command line. The
- * usual rate-limit text carries no TRANSIENT wording like timed out, so retryTransient doesn't rerun it as transient
- * first; on the rare text that does it only wastes a few transient backoffs before the quota wait — the same accepted
- * risk as the #868 landing path reading attempt's stderr.
+ * rerun the landing): the message is sliced to 300 chars (the copy that reaches the terminal / comments) while stderr
+ * carries the verbatim error in full — schedule-quota.ts's isForgeQuota reads stderr only when present, so what it
+ * recognizes is the limit itself, not a command line, and rate-limit wording past 300 chars must still be recognized
+ * (#893). The full text only reaches events' evidence (already redacted and truncated), never PR comments or
+ * snapshots. The usual rate-limit text carries no TRANSIENT wording like timed out, so retryTransient doesn't rerun
+ * it as transient first; on the rare text that does it only wastes a few transient backoffs before the quota wait —
+ * the same accepted risk as the #868 landing path reading attempt's stderr.
  */
 function quotaError(text: string): Error {
-  const t = text.slice(0, 300);
-  return Object.assign(new Error(t), { stderr: t });
+  return Object.assign(new Error(text.slice(0, 300)), { stderr: text });
 }
 
 /**
