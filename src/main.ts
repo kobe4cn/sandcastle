@@ -97,6 +97,7 @@ import {
 } from "./models.ts";
 import { BudgetExceeded, daySpend, spendGate } from "./budget.ts";
 import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-wait.ts";
+import { createIssueListCache, invalidatingForge } from "./issue-list-cache.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
 import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, newlySplit, onlyTargets, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
@@ -231,7 +232,13 @@ setRedaction(project.redactOutput);
 // SANDCASTLE_SCOPE isn't registered as a secret: it's a label name, not a credential, and registering it would turn the startup log's scope line into `***` (#370, ADR 0014).
 for (const [envKey, value] of Object.entries(sandcastleEnv())) if (envKey !== "SANDCASTLE_SCOPE") registerSecret(value);
 registerSecret(notifyUrl);
-const forge = redactingForge(project.forge, redactKnown);
+// 按轮列票缓存（#872）：包在 redactingForge 外面，写标签 / 建票（addLabel / removeLabel / createIssue）之后失效；
+// 另两处失效在每轮调度开头和 prep 会话结束（沙箱里的 agent 用 gh 直接写，不经过这层），见 issue-list-cache.ts。
+// The per-pass issue-list cache (#872): wrapped outside redactingForge, invalidated after label / ticket writes
+// (addLabel / removeLabel / createIssue); two more invalidations live at the top of every pass and at the end of a prep
+// session (the sandbox agent writes with gh directly, bypassing this layer) — see issue-list-cache.ts.
+const issueListCache = createIssueListCache();
+const forge = invalidatingForge(redactingForge(project.forge, redactKnown), () => issueListCache.clear());
 /**
  * 主动通知（可选 webhook，notify.ts）：没配 URL 时是空操作；发送失败只警告、不阻塞。URL 是凭据，不进日志；
  * 消息里的 reason 先过脱敏（可能带命令输出）。
@@ -1090,8 +1097,12 @@ type ListedIssue = ForgeIssue;
 const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
   closedThisRun.filterOpen(
-    forge
-      .listOpenIssues(include)
+    issueListCache
+      // 同一轮同一组 include 标签只查一次 forge（#872）；exclude、范围过滤和 closedThisRun 照旧在缓存之后做，
+      // 缓存的是 forge 原始结果。
+      // One forge query per include-label set per pass (#872); exclude, scope filtering and closedThisRun stay after
+      // the cache, which stores the forge's raw result.
+      .get(include, () => forge.listOpenIssues(include))
       // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
       // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
       .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
@@ -5556,6 +5567,9 @@ async function schedule(): Promise<ScheduleResult> {
   waitingOn.clear();
   blockerPrCache.clear();
   fetchedTargets.clear();
+  // 列票缓存也只在轮内有效（#872）：别的控制进程打的标签下一轮才看到，可接受（ADR 0014）。
+  // The issue-list cache is pass-scoped too (#872): labels written by other control processes become visible next pass, acceptable (ADR 0014).
+  issueListCache.clear();
   // 宿主机基线门（#832）：不在 base 分支或快进失败时本轮 prep / plan 全跳过，这里恰好打一次 ⏸ 警告；
   // 已在跑的票、恢复 merging、PR 验收、合并照常。
   // Host baseline gate (#832): off the base branch or a failed fast-forward skips all prep / plan this pass,
@@ -5801,6 +5815,13 @@ async function schedule(): Promise<ScheduleResult> {
       // than after the catch: the usage-limit and auth branches inside catch break out, skipping the rest of the
       // loop body while the children may already exist, and the endorsement would be missed; finally runs before the break.
       endorseSplitChildren(issue.number);
+      // prep 的 agent 在沙箱里用 gh 直接打 prepped / human-merge、建子票，不经过本进程的 forge，invalidatingForge
+      // 看不到：prep 会话结束（成功或失败都要，finally 覆盖全部出口）清一次列票缓存，prep → plan 才不会漏刚
+      // 准备好的票（#393、#872）。
+      // Prep's agent labels prepped / human-merge and creates child tickets with gh directly in the sandbox, bypassing
+      // this process's forge — invalidatingForge can't see it: clear the issue-list cache when a prep session ends
+      // (success or failure alike; the finally covers every exit) so prep → plan doesn't miss freshly prepped tickets (#393, #872).
+      issueListCache.clear();
     }
     const after = attempt(() => forge.issueUpdatedAt(String(issue.number)));
     // keepUntried（临时错误重跑用完）时跳过：写了就会「票没变化不再 prep」，断连恢复后这张票也回不来（#471）。
