@@ -1,16 +1,20 @@
-// 队列快照（#687）的测试：queueRecorder 按 plan() 的跳过分支记每张票的状态和原因（后记覆盖先记、按首次出现
-// 的顺序输出）、refreshRunning 给空位占满的轮次沿用上一轮快照并刷新 running、writeQueueSnapshot 原子写 + 失败
-// 只警告、readQueueSnapshot 对缺失 / 坏 JSON / 字段不对一律 undefined（未知 kind 整条丢、不当作放行）。
-// Queue-snapshot tests (#687): queueRecorder records each ticket's state and reason per plan()'s skip branches (later
-// writes overwrite earlier ones, output keeps first-occurrence order), refreshRunning carries the previous snapshot
-// across a slots-all-taken pass while refreshing running, writeQueueSnapshot writes atomically and only warns on
-// failure, and readQueueSnapshot returns undefined for missing files / broken JSON / mistyped fields (an unknown kind
-// drops its ticket, never passing it through).
+// 队列快照（#687、#912）的测试：queueRecorder 按 plan() 的跳过分支记每张票的状态和原因（后记覆盖先记、按首次
+// 出现的顺序输出）、judgeQueue 用注入的假回调逐票判定 scheduled / skipped + reason（覆盖 9 种 kind 里所有有
+// 记录点的、noSlot 满位、判定惰性、quiet 透传）、refreshRunning 给空位占满的轮次沿用上一轮快照并刷新 running、
+// writeQueueSnapshot 原子写 + 失败只警告、readQueueSnapshot 对缺失 / 坏 JSON / 字段不对一律 undefined（未知
+// kind 整条丢、不当作放行）、writeSnapshotsSeparately 让指标和快照各自兜各自的错。
+// Queue-snapshot tests (#687, #912): queueRecorder records each ticket's state and reason per plan()'s skip branches
+// (later writes overwrite earlier ones, output keeps first-occurrence order), judgeQueue judges scheduled / skipped +
+// reason per ticket with injected fake callbacks (every kind with a recording point, noSlot when slots fill up, lazy
+// deps, quiet passthrough), refreshRunning carries the previous snapshot across a slots-all-taken pass while
+// refreshing running, writeQueueSnapshot writes atomically and only warns on failure, readQueueSnapshot returns
+// undefined for missing files / broken JSON / mistyped fields (an unknown kind drops its ticket, never passing it
+// through), and writeSnapshotsSeparately lets metrics and the snapshot fail independently.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { QUEUE_JSON, queueRecorder, readQueueSnapshot, refreshRunning, writeQueueSnapshot, type QueueReason, type QueueSnapshot } from "../src/queue-snapshot.ts";
+import { judgeQueue, QUEUE_JSON, queueRecorder, readQueueSnapshot, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueCtx, type QueueDeps, type QueueReason, type QueueSnapshot } from "../src/queue-snapshot.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -60,27 +64,6 @@ describe("queueRecorder", () => {
     });
   });
 
-  it("空位满时剩下的票记 noSlot：slots=2、候选 4 张，前两张 schedule、后两张 noSlot（验收标准 3）", () => {
-    const rec = queueRecorder();
-    const candidates = ["401", "402", "403", "404"];
-    const slots = 2;
-    let picked = 0;
-    for (const [i, n] of candidates.entries()) {
-      if (picked >= slots) {
-        for (const rest of candidates.slice(i)) rec.skip(rest, { kind: "noSlot" });
-        break;
-      }
-      rec.schedule(n);
-      picked++;
-    }
-    expect(rec.done(AT).tickets).toEqual([
-      { issue: "401", state: "scheduled" },
-      { issue: "402", state: "scheduled" },
-      { issue: "403", state: "skipped", reason: { kind: "noSlot" } },
-      { issue: "404", state: "skipped", reason: { kind: "noSlot" } },
-    ]);
-  });
-
   it("同一张票后记的覆盖先记的，输出按首次出现的顺序排列（验收标准 1）", () => {
     const rec = queueRecorder();
     rec.skip("501", { kind: "blockers", issues: ["#502"] });
@@ -91,6 +74,181 @@ describe("queueRecorder", () => {
       { issue: "501", state: "scheduled" },
       { issue: "503", state: "skipped", reason: { kind: "closed" } },
     ]);
+  });
+});
+
+/** judgeQueue 测试用的假候选票：只有票号和正文。 / A fake candidate for judgeQueue tests: only number and body. */
+type FakeIssue = { number: number; body: string };
+const issue = (n: number): FakeIssue => ({ number: n, body: `#${n} 的正文` });
+
+/** 假依赖：全放行、按编号排序；各用例在其上只覆写要测的那一支。 / Fake deps: everything passes, sorted by number; each case overrides only the branch it exercises. */
+const baseDeps = (): QueueDeps<FakeIssue> => ({
+  sort: (a, b) => a.number - b.number,
+  isCancelled: () => false,
+  untrusted: () => false,
+  missingBlockers: () => [],
+  openBlockers: () => [],
+  files: () => [],
+  issueState: () => "open",
+  resolveTarget: () => "main",
+  dependencyCheck: () => undefined,
+});
+const baseCtx = (over: Partial<QueueCtx> = {}): QueueCtx => ({
+  taken: new Map(),
+  awaitingReview: new Set(),
+  running: new Set(),
+  quiet: false,
+  ...over,
+});
+
+describe("judgeQueue", () => {
+  it("逐种判定每种 reason：cancelledLocally 在排序前过滤记在最前，其余按 sort 排序逐支命中（验收标准 1）", () => {
+    // 候选故意乱序：212 号排最后却因 cancelledLocally 的过滤先记，其余按 deps.sort 的编号顺序出结果。
+    // Candidates deliberately shuffled: #212 sorts last yet records first (the cancelledLocally filter precedes the
+    // sort), the rest come out in deps.sort's number order.
+    const candidates = [212, 201, 203, 202, 206, 207, 208, 210, 204].map(issue);
+    const verdicts = judgeQueue(
+      candidates,
+      99,
+      {
+        ...baseDeps(),
+        isCancelled: (c) => c.number === 212,
+        untrusted: (c) => c.number === 202,
+        openBlockers: (c) => (c.number === 201 ? [301, 302] : []),
+        missingBlockers: (c) => (c.number === 203 ? [303] : []),
+        files: (c) => (c.number === 204 ? ["src/a.ts"] : []),
+        issueState: (c) => (c.number === 206 ? "closed" : "open"),
+        resolveTarget: (c) => {
+          if (c.number === 207) throw new Error("多个 branch: 标签");
+          return "feat/x";
+        },
+        dependencyCheck: (c, target) =>
+          c.number === 208
+            ? { kind: "dependencyBranch", blocker: "#209", mergedOn: "other", target }
+            : c.number === 210
+              ? { kind: "dependencyBranch", blocker: "#211", target }
+              : undefined,
+      },
+      baseCtx({ taken: new Map([["src/a.ts", 205]]), awaitingReview: new Set([205]) }),
+    );
+    expect(verdicts).toEqual([
+      { issue: issue(212), state: "skipped", reason: { kind: "cancelledLocally" } },
+      { issue: issue(201), state: "skipped", reason: { kind: "blockers", issues: ["#301", "#302"] } },
+      { issue: issue(202), state: "skipped", reason: { kind: "untrusted" } },
+      { issue: issue(203), state: "skipped", reason: { kind: "missingBlockers", issues: ["#303"] } },
+      { issue: issue(204), state: "skipped", reason: { kind: "fileConflict", owner: "205", ownerKind: "review", file: "src/a.ts" } },
+      { issue: issue(206), state: "skipped", reason: { kind: "closed" } },
+      { issue: issue(207), state: "skipped", reason: { kind: "targetBranch" }, error: expect.stringContaining("多个 branch: 标签") },
+      { issue: issue(208), state: "skipped", reason: { kind: "dependencyBranch", blocker: "#209", mergedOn: "other", target: "feat/x" } },
+      { issue: issue(210), state: "skipped", reason: { kind: "dependencyBranch", blocker: "#211", target: "feat/x" } },
+    ]);
+  });
+
+  it("空位满时剩下的票记 noSlot：slots=2、候选 4 张，前两张 scheduled、后两张 noSlot（验收标准 1）", () => {
+    const verdicts = judgeQueue([401, 402, 403, 404].map(issue), 2, baseDeps(), baseCtx());
+    expect(verdicts).toEqual([
+      { issue: issue(401), state: "scheduled" },
+      { issue: issue(402), state: "scheduled" },
+      { issue: issue(403), state: "skipped", reason: { kind: "noSlot" } },
+      { issue: issue(404), state: "skipped", reason: { kind: "noSlot" } },
+    ]);
+  });
+
+  it("fileConflict 的 ownerKind 三种：等人审、正在做、本轮刚 picked——同一轮里编号小的先占文件（验收标准 1）", () => {
+    const verdicts = judgeQueue(
+      [501, 502, 503, 504].map(issue),
+      99,
+      { ...baseDeps(), files: (c) => (c.number === 503 ? ["src/review.ts"] : c.number === 504 ? ["src/run.ts"] : ["src/dup.ts"]) },
+      baseCtx({
+        taken: new Map([
+          ["src/review.ts", 601],
+          ["src/run.ts", 602],
+        ]),
+        awaitingReview: new Set([601]),
+        running: new Set(["602"]),
+      }),
+    );
+    expect(verdicts).toEqual([
+      { issue: issue(501), state: "scheduled" },
+      { issue: issue(502), state: "skipped", reason: { kind: "fileConflict", owner: "501", ownerKind: "picked", file: "src/dup.ts" } },
+      { issue: issue(503), state: "skipped", reason: { kind: "fileConflict", owner: "601", ownerKind: "review", file: "src/review.ts" } },
+      { issue: issue(504), state: "skipped", reason: { kind: "fileConflict", owner: "602", ownerKind: "running", file: "src/run.ts" } },
+    ]);
+  });
+
+  it("判定惰性：noSlot 的票不再查 issueState 和依赖，forge 调用次数和现状一致（验收标准 1）", () => {
+    const calls = { files: 0, issueState: 0, dependencyCheck: 0 };
+    const verdicts = judgeQueue(
+      [701, 702, 703].map(issue),
+      2,
+      {
+        ...baseDeps(),
+        files: () => {
+          calls.files++;
+          return [];
+        },
+        issueState: () => {
+          calls.issueState++;
+          return "open";
+        },
+        dependencyCheck: (_c, _target) => {
+          calls.dependencyCheck++;
+          return undefined;
+        },
+      },
+      baseCtx(),
+    );
+    expect(verdicts).toEqual([
+      { issue: issue(701), state: "scheduled" },
+      { issue: issue(702), state: "scheduled" },
+      { issue: issue(703), state: "skipped", reason: { kind: "noSlot" } },
+    ]);
+    // 703 被 noSlot 挡住：files 在 noSlot 判定之前（照旧被问），issueState / dependencyCheck 在之后（没被问）。
+    // #703 is stopped by noSlot: files sits before the noSlot check (still asked), issueState / dependencyCheck
+    // come after it (never asked).
+    expect(calls).toEqual({ files: 3, issueState: 2, dependencyCheck: 2 });
+  });
+
+  it("判定惰性：blockers 挡住的票不再问文件、issueState 和依赖（验收标准 1）", () => {
+    const calls = { files: 0, issueState: 0, dependencyCheck: 0 };
+    const verdicts = judgeQueue(
+      [711, 713].map(issue),
+      9,
+      {
+        ...baseDeps(),
+        openBlockers: (c) => (c.number === 711 ? [712] : []),
+        files: () => {
+          calls.files++;
+          return [];
+        },
+        issueState: () => {
+          calls.issueState++;
+          return "open";
+        },
+        dependencyCheck: (_c, _target) => {
+          calls.dependencyCheck++;
+          return undefined;
+        },
+      },
+      baseCtx(),
+    );
+    expect(verdicts).toEqual([
+      { issue: issue(711), state: "skipped", reason: { kind: "blockers", issues: ["#712"] } },
+      { issue: issue(713), state: "scheduled" },
+    ]);
+    expect(calls).toEqual({ files: 1, issueState: 1, dependencyCheck: 1 });
+  });
+
+  it("把 quiet 透传给 untrusted 回调（quiet 时打标签 / 评论的副作用在实现里跳过）（验收标准 1）", () => {
+    const seen: boolean[] = [];
+    const verdicts = judgeQueue(
+      [801].map(issue),
+      9,
+      { ...baseDeps(), untrusted: (_c, quiet) => { seen.push(quiet); return true; } },
+      baseCtx({ quiet: true }),
+    );
+    expect(seen).toEqual([true]);
+    expect(verdicts).toEqual([{ issue: issue(801), state: "skipped", reason: { kind: "untrusted" } }]);
   });
 });
 
@@ -124,6 +282,71 @@ describe("refreshRunning", () => {
       ],
     });
     expect(refreshRunning(undefined, [], AT)).toEqual({ at: "2026-12-18T08:00:00.000Z", tickets: [] });
+  });
+
+  it("上一轮 skipped 带 reason 的票进了本轮 running 集合：变 running 并去掉 reason（验收标准 2）", () => {
+    const prev: QueueSnapshot = {
+      at: "2026-12-18T07:00:00.000Z",
+      tickets: [
+        { issue: "611", state: "skipped", reason: { kind: "blockers", issues: ["#612"] } },
+        { issue: "613", state: "skipped", reason: { kind: "noSlot" } },
+      ],
+    };
+    expect(refreshRunning(prev, ["611"], AT)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "611", state: "running" },
+        { issue: "613", state: "skipped", reason: { kind: "noSlot" } },
+      ],
+    });
+  });
+});
+
+describe("writeSnapshotsSeparately", () => {
+  it("metrics 抛错时 queue 照样执行，只 warnMetrics 一次、warnQueue 不调（验收标准 3）", () => {
+    let queueRan = false;
+    const warnMetrics = vi.fn();
+    const warnQueue = vi.fn();
+    writeSnapshotsSeparately(
+      () => {
+        throw new Error("collectMetrics 炸了");
+      },
+      () => {
+        queueRan = true;
+      },
+      warnMetrics,
+      warnQueue,
+    );
+    expect(queueRan).toBe(true);
+    expect(warnMetrics).toHaveBeenCalledTimes(1);
+    expect(warnQueue).not.toHaveBeenCalled();
+  });
+
+  it("queue 抛错时 metrics 已执行完，只 warnQueue 一次、warnMetrics 不调（验收标准 3）", () => {
+    let metricsRan = false;
+    const warnMetrics = vi.fn();
+    const warnQueue = vi.fn();
+    writeSnapshotsSeparately(
+      () => {
+        metricsRan = true;
+      },
+      () => {
+        throw new Error("快照写崩");
+      },
+      warnMetrics,
+      warnQueue,
+    );
+    expect(metricsRan).toBe(true);
+    expect(warnQueue).toHaveBeenCalledTimes(1);
+    expect(warnMetrics).not.toHaveBeenCalled();
+  });
+
+  it("两边都不抛时不警告（验收标准 3）", () => {
+    const warnMetrics = vi.fn();
+    const warnQueue = vi.fn();
+    writeSnapshotsSeparately(() => {}, () => {}, warnMetrics, warnQueue);
+    expect(warnMetrics).not.toHaveBeenCalled();
+    expect(warnQueue).not.toHaveBeenCalled();
   });
 });
 

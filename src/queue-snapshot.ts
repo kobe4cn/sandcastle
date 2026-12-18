@@ -4,6 +4,8 @@
 // 分支名和文件名，不放票正文或作者名，不需要脱敏。写法照 metrics.ts 的 writeMetrics：原子写、写失败只
 // 警告、不挡调度；读回对缺失 / 坏 JSON / 字段不对一律按「没有」（fail-closed），未知 kind 的票整条丢、
 // 不当作放行。`limit` 只在类型里保留，本票没有产出点（#907：预检失败轮）。
+// #912 起逐票的跳过判定也搬到这里：judgeQueue 是纯函数（「候选票 → scheduled / skipped + reason」），依赖
+// 经参数注入、本身不打日志不写文件；writeSnapshotsSeparately 让指标和快照各自兜各自的错。
 // The queue snapshot (#687, #681's sub-ticket): after each scheduling pass the control process writes every
 // candidate ticket's state and why it didn't start into `.sandcastle/logs/queue.json`, for the console (#688,
 // ADR 0018) and a future `sandpipe todo` to read. Until now those reasons only lived in plan()'s terminal logs,
@@ -13,9 +15,13 @@
 // treats a missing file, broken JSON or mistyped fields all as "none" (fail-closed), dropping a ticket with an
 // unknown kind entirely rather than passing it through. `limit` stays type-only with no producer in this ticket
 // (#907: the preflight-failure pass).
+// Since #912 the per-ticket skip judgment lives here too: judgeQueue is a pure function ("candidates → scheduled /
+// skipped + reason") with its dependencies injected, never logging or writing files itself; writeSnapshotsSeparately
+// lets metrics and the snapshot each catch their own failure.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "./delivery-state.ts";
+import { errorLine } from "./lifecycle.ts";
 import { t } from "./term.ts";
 
 /** 没开工的原因（按 kind 区分）：每一种 kind 都对应 plan() 里的一处跳过日志（#687 验收标准 1）。 / Why a ticket didn't start, discriminated by kind: every kind maps to one skip log in plan() (#687's acceptance criterion 1). */
@@ -89,6 +95,158 @@ export const refreshRunning = (prev: QueueSnapshot | undefined, running: Iterabl
 };
 
 /**
+ * 逐票判定的一张结果（#912）：scheduled 只带票，skipped 必带 reason；targetBranch 的 error 是 errorLine 收拾过
+ * 的单行报错，供 plan 那边 markStuck 用。
+ * One verdict of the per-ticket judgment (#912): scheduled carries only the ticket, skipped always carries a reason;
+ * targetBranch's error is the single line errorLine reduced, for plan's markStuck.
+ */
+export type QueueVerdict<T> =
+  | { issue: T; state: "scheduled" }
+  | { issue: T; state: "skipped"; reason: QueueReason; error?: string };
+
+/**
+ * judgeQueue 的注入依赖（#912，签名照 plan() 现有逻辑取名）：全部同步回调、惰性、有顺序——closed 只查要开工的
+ * 票、依赖只在目标分支解析成功后查，预取会改变 forge 调用次数，还会提前触发 untrusted 的打标签 / 评论副作用。
+ * 纯函数本身不打日志、不写文件；fallback / 没认出文件的两条 ⚠ 不是跳过、不进快照，由 files 的实现在判定途中打。
+ * judgeQueue's injected dependencies (#912, named after plan()'s existing logic): all synchronous, lazy and ordered —
+ * closed is confirmed only for tickets about to start and dependencies only after the target resolves; prefetching
+ * would change the forge call count and fire untrusted's labelling / commenting side effects early. The pure function
+ * never logs or writes files itself; the fallback / no-files ⚠ warns are not skips and stay out of the snapshot — the
+ * files implementation prints them mid-judgment.
+ */
+export type QueueDeps<T> = {
+  /** 候选排序（byUrgency）：冲突时编号小的先做，noSlot 也按这个顺序记。 / Candidate order (byUrgency): on a clash the lower number goes first, and noSlot follows the same order. */
+  sort(a: T, b: T): number;
+  /** 本地取消。 / Cancelled locally. */
+  isCancelled(issue: T): boolean;
+  /** 不可信作者；打标签 / 评论的副作用在实现里，quiet 透传。 / Untrusted author; its labelling / commenting side effects live in the implementation, quiet passed through. */
+  untrusted(issue: T, quiet: boolean): boolean;
+  /** 缺 blocker 编号（实现里查 issueState）。 / Missing blocker numbers (issueState queried in the implementation). */
+  missingBlockers(issue: T): number[];
+  /** 未关 blocker 编号。 / Open blocker numbers. */
+  openBlockers(issue: T): number[];
+  /** 本票要改的文件（changedFiles）。 / The files this ticket changes (changedFiles). */
+  files(issue: T): string[];
+  /** 票是否还开着（列表滞后的再确认；查询出错按 open 处理在实现里）。 / Whether the ticket is still open (the stale-listing reconfirmation; a failed lookup counts as open in the implementation). */
+  issueState(issue: T): "open" | "closed" | "missing";
+  /** 目标分支；多个 branch: 标签、名字不合法时抛错。 / The target branch; throws on several branch: labels or an illegal name. */
+  resolveTarget(issue: T): string;
+  /** 依赖合并在哪条分支（目标不是 base 才查）：不满足时返回 dependencyBranch 的 reason，满足返回 undefined。 / Where dependencies merged (queried only when the target isn't base): a dependencyBranch reason when unmet, undefined when met. */
+  dependencyCheck(issue: T, target: string): QueueReason | undefined;
+};
+
+/** judgeQueue 的判定环境：已占文件的种子、三种 ownerKind 背后的归属集合和 quiet。 / judgeQueue's context: the seeded file claims, the owner sets behind the three ownerKinds, and quiet. */
+export type QueueCtx = {
+  /** 等人审 / 正在做 / 上一轮 picked 已占的文件（judgeQueue 在副本上继续记账，不动调用方的 Map）。 / Files claimed by review / running / last pass's picked (judgeQueue keeps its own copy, never touching the caller's Map). */
+  taken: ReadonlyMap<string, number>;
+  /** 等人审的票号（ownerKind: review）。 / Tickets waiting for review (ownerKind: review). */
+  awaitingReview: ReadonlySet<number>;
+  /** 占着空位的票号（ownerKind: running）。 / Tickets holding a slot (ownerKind: running). */
+  running: ReadonlySet<string>;
+  /** quiet 探测：透传给 untrusted，副作用在实现里跳过。 / Quiet probe: passed to untrusted, whose side effects skip it. */
+  quiet: boolean;
+};
+
+/**
+ * 「候选票 → scheduled / skipped + reason」的逐票判定（#912，plan() 的调度循环抽出来的纯函数）：依赖全部经
+ * `deps` 注入，判定顺序就是 plan() 原来的顺序——cancelledLocally 在排序前过滤（先记），之后按 `deps.sort`
+ * 排序逐票过 untrusted / missingBlockers / blockers / fileConflict / noSlot / closed / targetBranch /
+ * dependencyBranch；空位占满时把当前票和排序后剩下的候选一起记 noSlot。 Forge 查询是惰性的：跳过分支短路，
+ * 不预取（closed 只查要开工的票、依赖只在目标不是 base 时查——由 deps 自己判断），forge 调用次数和原实现
+ * 一致。自己维护 taken 的副本：本轮 scheduled 的票逐个占文件，影响后续票的 fileConflict 判定。不打日志、
+ * 不写文件、不碰记录器——副作用和日志由调用方按返回的 verdict 执行。
+ * The per-ticket "candidates → scheduled / skipped + reason" judgment (#912, extracted from plan()'s scheduling
+ * loop): every dependency is injected via `deps`, and the judgment order is plan()'s original one — cancelledLocally
+ * filters before the sort (recorded first), then the sorted queue passes untrusted / missingBlockers / blockers /
+ * fileConflict / noSlot / closed / targetBranch / dependencyBranch per ticket; with the slots full, the current
+ * ticket and the remaining sorted candidates all record noSlot. Forge lookups are lazy: skip branches short-circuit
+ * and nothing is prefetched (closed is confirmed only for tickets about to start, dependencies only when the target
+ * isn't base — judged by deps itself), so the forge call count matches the original implementation. taken's copy is
+ * maintained locally: tickets scheduled this pass claim their files one by one, shaping later tickets' fileConflict
+ * verdicts. No logging, no file writing, no recorder access — the caller runs side effects and logs per verdict.
+ */
+export function judgeQueue<T extends { number: number }>(candidates: T[], slots: number, deps: QueueDeps<T>, ctx: QueueCtx): QueueVerdict<T>[] {
+  const taken = new Map(ctx.taken);
+  const verdicts: QueueVerdict<T>[] = [];
+  const queue = candidates
+    .filter((c) => {
+      // 本地取消的票进快照（#687）；这一处原本没有日志。被 allowed（only 范围）排除的票不进这里（调用方已滤）。
+      // Locally cancelled tickets go into the snapshot (#687); this branch never logged. Tickets excluded by allowed
+      // (the only scope) never get here (the caller filtered them out).
+      if (deps.isCancelled(c)) {
+        verdicts.push({ issue: c, state: "skipped", reason: { kind: "cancelledLocally" } });
+        return false;
+      }
+      return true;
+    })
+    .sort(deps.sort);
+  let picked = 0;
+  for (let qi = 0; qi < queue.length; qi++) {
+    const issue = queue[qi];
+    if (deps.untrusted(issue, ctx.quiet)) {
+      verdicts.push({ issue, state: "skipped", reason: { kind: "untrusted" } }); // 和 deps.untrusted 的判定一一对应（#687） / one-to-one with deps.untrusted's verdict (#687)
+      continue;
+    }
+    const missing = deps.missingBlockers(issue);
+    if (missing.length > 0) {
+      verdicts.push({ issue, state: "skipped", reason: { kind: "missingBlockers", issues: missing.map((n) => `#${n}`) } });
+      continue;
+    }
+    const open = deps.openBlockers(issue);
+    if (open.length > 0) {
+      verdicts.push({ issue, state: "skipped", reason: { kind: "blockers", issues: open.map((n) => `#${n}`) } });
+      continue;
+    }
+    // fallback / 没认出文件的两条 ⚠ 由 deps.files 的实现在这里打（不是跳过、不进快照，文案不变）。
+    // The fallback / no-files ⚠ warns are printed here by deps.files's implementation (not skips, out of the
+    // snapshot, texts unchanged).
+    const files = deps.files(issue);
+    const clash = files.find((f) => taken.has(f));
+    if (clash) {
+      const owner = taken.get(clash)!;
+      // ownerKind 和 plan 那边 why 的三种文案一一对应：等人审的、正在做的、本轮刚 picked 的（#687）。
+      // ownerKind maps one-to-one onto why's three texts in plan: awaiting review, in progress, picked this pass (#687).
+      let ownerKind: "review" | "running" | "picked";
+      if (ctx.awaitingReview.has(owner)) ownerKind = "review";
+      else if (ctx.running.has(String(owner))) ownerKind = "running";
+      else ownerKind = "picked";
+      verdicts.push({ issue, state: "skipped", reason: { kind: "fileConflict", owner: String(owner), ownerKind, file: clash } });
+      continue;
+    }
+    if (picked >= slots) {
+      // 空位占满：当前票和排序后剩下的候选都记 noSlot（#687），快照里能看出「排到了但没位子」。
+      // Slots all taken: the current ticket and the remaining sorted candidates all record noSlot (#687), so the
+      // snapshot shows "queued but no slot".
+      for (const rest of queue.slice(qi)) verdicts.push({ issue: rest, state: "skipped", reason: { kind: "noSlot" } });
+      break;
+    }
+    // closed / targetBranch / dependencyBranch 只查要开工的票：noSlot 在它们之前，被挡住的票不浪费 forge 查询。
+    // closed / targetBranch / dependencyBranch are only asked for tickets about to start: noSlot precedes them, and
+    // stopped tickets waste no forge lookups.
+    if (deps.issueState(issue) !== "open") {
+      verdicts.push({ issue, state: "skipped", reason: { kind: "closed" } });
+      continue;
+    }
+    let target: string;
+    try {
+      target = deps.resolveTarget(issue);
+    } catch (e) {
+      verdicts.push({ issue, state: "skipped", reason: { kind: "targetBranch" }, error: errorLine(e) });
+      continue;
+    }
+    const depReason = deps.dependencyCheck(issue, target);
+    if (depReason) {
+      verdicts.push({ issue, state: "skipped", reason: depReason });
+      continue;
+    }
+    picked++;
+    for (const f of files) taken.set(f, issue.number);
+    verdicts.push({ issue, state: "scheduled" });
+  }
+  return verdicts;
+}
+
+/**
  * 原子写一份快照（照 writeMetrics 的写法）：写失败只警告、不抛、不挡调度。
  * Write one snapshot atomically (after writeMetrics): a failure only warns, never throws, scheduling never blocked.
  */
@@ -97,6 +255,26 @@ export function writeQueueSnapshot(root: string, snap: QueueSnapshot): void {
     writeJsonAtomic(join(root, QUEUE_JSON), snap);
   } catch (e) {
     console.warn(t(`  ⚠ 队列快照没写进 ${QUEUE_JSON}：`, `  ⚠ The queue snapshot wasn't written to ${QUEUE_JSON}: `) + String(e));
+  }
+}
+
+/**
+ * 指标和队列快照分开兜（#912）：两步各自 try/catch，一步抛错不影响另一步、各自只警告——collectMetrics 抛错时
+ * 快照照样写。警告文案（原有两条）由调用方经参数传入，这里不写死终端文案。
+ * Metrics and the queue snapshot fail separately (#912): each step gets its own try/catch, one throwing never stops
+ * the other and each only warns — the snapshot is still written when collectMetrics throws. The caller passes the
+ * warning texts (the two existing ones) in; no terminal wording is hardcoded here.
+ */
+export function writeSnapshotsSeparately(metrics: () => void, queue: () => void, warnMetrics: (e: unknown) => void, warnQueue: (e: unknown) => void): void {
+  try {
+    metrics();
+  } catch (e) {
+    warnMetrics(e);
+  }
+  try {
+    queue();
+  } catch (e) {
+    warnQueue(e);
   }
 }
 
