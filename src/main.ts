@@ -137,6 +137,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
+import { queueRecorder, refreshRunning, writeQueueSnapshot, type QueueSnapshot } from "./queue-snapshot.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
@@ -1220,6 +1221,16 @@ const fetchedTargets = new Set<string>();
  */
 let lastQueued: string[] = [];
 
+/**
+ * 最近一轮非 quiet 调度的队列快照（#687）：plan 在轮末经 rec.done 收出，writeMetricsPass 每轮经 refreshRunning
+ * 刷新 running 后写进 queue.json。quiet 探测不覆盖它（一轮会跑多次，不代表调度）；plan 抛错时快照沿用上一轮。
+ * The latest non-quiet scheduling pass's queue snapshot (#687): plan collects it through rec.done at the end of the
+ * pass and writeMetricsPass writes it to queue.json each pass, refreshing running through refreshRunning. Quiet
+ * probes never overwrite it (they run several times a pass and stand for no scheduling); when plan throws the
+ * snapshot stays at last pass's.
+ */
+let lastQueueSnapshot: QueueSnapshot | undefined;
+
 /** `## Blocked by` 里还没关的票。 / Tickets in `## Blocked by` that are still open. */
 const openBlockers = (body: string) => blockersOf(body).filter(isOpen);
 
@@ -1540,6 +1551,12 @@ function cancelledLocally(n: number): boolean {
 function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue[] {
   const log = quiet ? () => {} : console.log;
   const warn = quiet ? () => {} : console.warn;
+  // 队列快照只在非 quiet 的调度调用里记（#687）：quiet 探测（prep 探剩余空位）一轮会跑多次、不代表一次调度，
+  // 记了会覆盖正式调度留下的快照，和 lastQueued 的口径一致。
+  // The queue snapshot records only in non-quiet scheduling calls (#687): the quiet probe (prep sensing remaining
+  // slots) runs several times a pass and stands for no scheduling, and recording would overwrite the snapshot the
+  // real scheduling pass left — the same reading as lastQueued.
+  const rec = quiet ? undefined : queueRecorder();
   // 只列一次 picked 的票、在本地按标签分成 candidates / waiting（#524）：按标签的列表接口有延迟，两次列票
   // 会看到同一张票的不同标签状态，「等人审的它」把「候选的它」挡住。同一份列表分组后两边视图一致。
   // List the picked tickets once and split them locally into candidates / waiting (#524): the label-based listing
@@ -1558,13 +1575,32 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   // Tickets labelled merging (interrupted last run while waiting for checks / merging; resumeMerging picks them up) claim files like running ones and aren't started again.
   const merging = (c: ListedIssue) => c.labels.includes(LABEL.merging);
   for (const r of candidates.filter((c) => running.has(String(c.number)) || merging(c))) {
+    rec?.running(String(r.number)); // 占着空位的票进快照（#687） / tickets holding a slot go into the snapshot (#687)
     for (const f of changedFiles(r.body, APPEND_ONLY).files) if (!taken.has(f)) taken.set(f, r.number);
   }
   const picked: Issue[] = [];
-  for (const issue of candidates.filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c) && !cancelledLocally(c.number)).sort(byUrgency)) {
-    if (holdUntrusted(issue, quiet)) continue;
+  const queue = candidates
+    .filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c))
+    .filter((c) => {
+      // 本地取消的票进快照（#687）；这一处原本没有日志，仍不打。被 allowed（only 范围）排除的票不进快照。
+      // Locally cancelled tickets go into the snapshot (#687); this branch never logged and still doesn't. Tickets
+      // excluded by allowed (the only scope) stay out of the snapshot.
+      if (cancelledLocally(c.number)) {
+        rec?.skip(String(c.number), { kind: "cancelledLocally" });
+        return false;
+      }
+      return true;
+    })
+    .sort(byUrgency);
+  for (let qi = 0; qi < queue.length; qi++) {
+    const issue = queue[qi];
+    if (holdUntrusted(issue, quiet)) {
+      rec?.skip(String(issue.number), { kind: "untrusted" }); // 和 holdUntrusted 的判定一一对应（#687） / one-to-one with holdUntrusted's verdict (#687)
+      continue;
+    }
     const missing = missingBlockers(issue.body);
     if (missing.length > 0) {
+      rec?.skip(String(issue.number), { kind: "missingBlockers", issues: missing.map((n) => `#${n}`) });
       if (!quiet) stuckOnMissing(issue, missing); // quiet 时只跳过，不打 stuck / when quiet, only skip, don't label stuck
       continue;
     }
@@ -1572,6 +1608,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     if (open.length > 0) {
       waitingOn.set(issue.number, open);
       const blockers = open.map((n) => `#${n}`);
+      rec?.skip(String(issue.number), { kind: "blockers", issues: blockers });
       log(t(`  跳过 #${issue.number}：blocker ${blockers.join("、")} 还没关`, `  Skipping #${issue.number}: blocker ${blockers.join(", ")} still open`));
       continue;
     }
@@ -1588,19 +1625,33 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     const clash = files.find((f) => taken.has(f));
     if (clash) {
       const owner = taken.get(clash)!;
+      // ownerKind 和下面 why 的三种文案一一对应：等人审的、正在做的、本轮刚 picked 的（#687）。
+      // ownerKind maps one-to-one onto why's three texts below: awaiting review, in progress, picked this pass (#687).
+      let ownerKind: "review" | "running" | "picked";
+      if (awaitingReview.has(owner)) ownerKind = "review";
+      else if (running.has(String(owner))) ownerKind = "running";
+      else ownerKind = "picked";
+      rec?.skip(String(issue.number), { kind: "fileConflict", owner: String(owner), ownerKind, file: clash });
       const why = awaitingReview.has(owner)
         ? t(`等人审的 #${owner}（PR 合入或关闭后再做）`, `#${owner}, which is waiting for review (will run after that PR is merged or closed)`)
         : running.has(String(owner)) ? t(`正在做的 #${owner}`, `#${owner}, which is in progress`) : `#${owner}`;
       log(t(`  跳过 #${issue.number}：和${why} 都改 ${clash}`, `  Skipping #${issue.number}: it and ${why} both change ${clash}`));
       continue;
     }
-    if (picked.length >= slots) break;
+    if (picked.length >= slots) {
+      // 空位占满：当前票和排序后剩下的候选都记 noSlot（#687），快照里能看出「排到了但没位子」。
+      // Slots all taken: the current ticket and the remaining sorted candidates all record noSlot (#687), so the
+      // snapshot shows "queued but no slot".
+      for (const rest of queue.slice(qi)) rec?.skip(String(rest.number), { kind: "noSlot" });
+      break;
+    }
     // 列表索引有滞后（#524）：宿主机手动合并后票已关、按标签的列表还把它报成 OPEN。只对要开工的票再确认一次
     // state；查询出错时 issueState 按 open 处理，行为退回现状。
     // The listing index lags (#524): after a manual merge on the host the ticket is closed while the label-based
     // listing still reports it OPEN. Confirm the state of just the tickets about to be picked; a failed lookup counts
     // as open in issueState, falling back to today's behaviour.
     if (issueState(issue.number) !== "open") {
+      rec?.skip(String(issue.number), { kind: "closed" });
       log(t(`  跳过 #${issue.number}：票其实已关闭（列表滞后）`, `  Skipping #${issue.number}: it is already closed (stale listing)`));
       continue;
     }
@@ -1612,6 +1663,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     try {
       target = resolveTargetBranch(issue, project.branches ?? [], BASE_BRANCH);
     } catch (e) {
+      rec?.skip(String(issue.number), { kind: "targetBranch" });
       if (!quiet) {
         console.log(t(`  ⚠ #${issue.number} 解析目标分支失败`, `  ⚠ #${issue.number}: resolving the target branch failed`));
         const r = attempt(() => markStuck(String(issue.number), errorLine(e), { phase: "schedule", class: "policy" }));
@@ -1648,12 +1700,14 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
           // fail-closed：查不到就当不满足、这一轮跳过本票，只打日志不打 stuck（出错不缓存，下轮重试）。
           // Fail-closed: an unreadable dependency counts as unsatisfied and skips this ticket this pass — log only,
           // no stuck label (errors aren't cached; retried next pass).
+          rec?.skip(String(issue.number), { kind: "dependencyBranch", blocker: `#${n}`, target }); // 查询失败不带 mergedOn（#687） / the failed lookup omits mergedOn (#687)
           log(t(`  跳过 #${issue.number}：查依赖 #${n} 的合并去向失败，这一轮不动`, `  Skipping #${issue.number}: couldn't tell where dependency #${n} merged; leaving it this pass`));
           held = true;
           break;
         }
         const landed = blockerLanded(found.pr, target, BASE_BRANCH, isAncestor, REMOTE);
         if (!landed.ok) {
+          rec?.skip(String(issue.number), { kind: "dependencyBranch", blocker: `#${n}`, mergedOn: landed.mergedOn, target });
           log(t(
             `  跳过 #${issue.number}：依赖 #${n} 合在 \`${landed.mergedOn}\`，本票目标是 \`${target}\``,
             `  Skipping #${issue.number}: dependency #${n} merged into \`${landed.mergedOn}\` while this ticket targets \`${target}\``,
@@ -1673,6 +1727,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
     const pr = prFor(issue.number);
     const branch = pr && !pr.branch.startsWith("sandcastle/") ? pr.branch : ownBranch(issue.number);
+    rec?.schedule(String(issue.number)); // 开工的票进快照（#687） / the ticket about to start goes into the snapshot (#687)
     picked.push({
       id: String(issue.number), title: issue.title, branch, target, browserCheck: ticketHasBrowserCheck(issue.body), reviewed: issue.labels.includes(LABEL.reviewed),
       estimate: ticketEstimate(issue.body, APPEND_ONLY),
@@ -1686,6 +1741,10 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   if (!quiet) {
     const started = new Set(picked.map((p) => p.id));
     lastQueued = candidates.filter((c) => !running.has(String(c.number)) && !started.has(String(c.number))).map((c) => String(c.number));
+    // 快照收进模块级变量、不在 plan 里写文件（#687）：plan 抛错时主循环会整轮退避重跑，写了一半的快照不该落地。
+    // The snapshot collects into the module-level variable and plan itself writes no file (#687): a throwing plan makes
+    // the main loop back off and rerun the whole pass, and a half-written snapshot must not land.
+    lastQueueSnapshot = rec?.done(new Date());
   }
   return picked;
 }
@@ -6848,6 +6907,21 @@ function writeMetricsPass(): void {
       lastQuotaLowResetSec = low.length > 0 ? earliestReset(lowItems) : undefined;
     }
     writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
+    // 队列快照（#687）：调度后的轮次和空位全满、没有调度的轮次都会走到这里。空位全满那一轮没有新判定，用
+    // refreshRunning 沿用上一轮的 tickets（running 集合里的票改成 running、去掉原因）并更新 at；还没有上一轮时
+    // 只写 running 的票。hostPaused 等没调 plan 的轮次沿用上一轮快照（quiet 探测在 plan 里就不记录，更不会
+    // 碰这里）。另起 try/catch：快照失败不影响已写完的指标。
+    // The queue snapshot (#687): both the after-scheduling pass and the slots-all-taken, nothing-scheduled pass come
+    // through here. The slots-all-taken pass judged nothing, so refreshRunning carries the previous snapshot's tickets
+    // over (tickets in the running set turn running, reasons dropped) and updates at; without a previous snapshot only
+    // the running tickets go in. Passes that never called plan, hostPaused alike, keep last pass's snapshot (quiet
+    // probes already skip recording inside plan, let alone reaching here). Its own try/catch: a snapshot failure must
+    // not touch the metrics already written.
+    try {
+      writeQueueSnapshot(process.cwd(), refreshRunning(lastQueueSnapshot, running.keys(), new Date()));
+    } catch (e) {
+      console.warn(t("  ⚠ 算队列快照失败：", "  ⚠ Couldn't build the queue snapshot: ") + String(e).slice(0, 300));
+    }
   } catch (e) {
     console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300));
   }
