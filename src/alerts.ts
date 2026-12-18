@@ -90,6 +90,22 @@ export function quotaAlert(prevLow: boolean, low: readonly string[]): boolean {
 }
 
 /**
+ * 低额度期间读额度失败时，是否仍算「低额度没恢复」（#891）：低额度项里最早的 reset 已过（`nowMs >= reset * 1000`，
+ * reset 是 Unix 秒）就清回 false，让轮询间隔恢复原值——额度读失败往往正是额度耗尽触发的限流，reset 一过就该
+ * 重新尝试原间隔；没到 reset、reset 未知（进入低额度前从未读到过值）或本来就不低时保持原状，不当作恢复。
+ * Whether a failed quota read during low quota still counts as "low, not recovered" (#891): once the earliest reset
+ * among the low-quota entries is past (`nowMs >= reset * 1000`, reset in Unix seconds) this clears back to false so
+ * the poll interval returns to its original value — a failing quota read is often the rate limiting triggered by the
+ * exhausted quota itself, and past the reset the original interval is worth trying again; before the reset, with an
+ * unknown reset (never read a value before entering low) or when not low at all, `prevLow` is returned unchanged, not
+ * read as recovery.
+ */
+export function quotaLowAfterReadFail(prevLow: boolean, lowResetSec: number | undefined, nowMs: number): boolean {
+  if (prevLow && lowResetSec !== undefined && nowMs >= lowResetSec * 1000) return false;
+  return prevLow;
+}
+
+/**
  * Unix 秒的重置时刻格式化成本地 HH:MM（两位补零）：status 的额度行和 ⚠ 告警共用。digest.ts 里有一份内联
  * 的同款格式化但没导出，这里另立一份导出的。
  * Formats a Unix-second reset time as local HH:MM (zero-padded): shared by status's quota line and the ⚠ alert.

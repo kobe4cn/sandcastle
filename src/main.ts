@@ -143,7 +143,7 @@ import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
 import { acceptPublishBody, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
-import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, scheduleFailAlert } from "./alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -5238,6 +5238,14 @@ async function waitForSlotOrPoll(ms: number) {
  */
 let stopClaiming = false;
 const drainRecheck = (): number => (stopClaiming ? Date.now() : Number.POSITIVE_INFINITY);
+// 停领叫醒（#891）：onStop 时 abort，正在等额度的 sleepUntil（限流退避两处、prep 限额一处）立即返回。独立的
+// signal、不复用 waitForSlotOrPoll 的 notify——notify 会被跑完的票触发，限流退避故意不让跑完的票提前唤醒
+//（计数要比退避消耗得慢），只能被停领叫醒。
+// The drain wake (#891): aborted by onStop, so sleepUntil calls waiting on quota (the two rate-limit backoffs and
+// prep's limit) return at once. An independent signal, not waitForSlotOrPoll's notify — finished tickets fire
+// notify, and the rate-limit backoff deliberately must not wake early on them (the count must burn slower than the
+// backoff); only the drain stop may wake it.
+const drainWake = new AbortController();
 
 /**
  * 正在 build 或落地的票。一张票从开工到落地完一直占着空位：落地里的 rebase 补救也要跑门槛（跑门槛时放开宿主机锁，调度照常开另一个空位）。
@@ -6213,7 +6221,7 @@ let onlyExpanded: OnlyExpansion = { descendants: new Map(), split: new Set() };
  * 环境变量里就继续被领取），文件不存在时用环境变量，文件为空（只有注释或空行也算）表示不限范围；空位全满的轮
  * 也读（同 reloadModels 的理由：改了配置下一轮生效）。名字解析不出（onlyTicketNumbers 返回 undefined）时按
  * only-scope.ts 的 onlyReloadAction：上一轮有范围就沿用，上一轮不限范围就暂停领新票（onlyPaused，不放开——人写了
- * 名单说明想收窄）；都打警告（每轮重打，照 reloadModels 的警告写法——改坏了一直放着就要一直提醒）；文件读失败
+ * 名单说明想收窄），已暂停的继续暂停（stillPaused，#891，文案不再说成沿用上一轮的范围）；都打警告（每轮重打，照 reloadModels 的警告写法——改坏了一直放着就要一直提醒）；文件读失败
  *（文件存在但读不到）也照此处理。根票名单变了才打一行日志（没变不打；后代的增减由 refreshOnly 自己报），
  * 范围重建走 nextScope：移出的根票连同累计的后代一起离开范围，留下的根票保留已展开的后代（展开在 refreshOnly
  * 里做，本函数只动名单，不调 forge）。
@@ -6223,7 +6231,8 @@ let onlyExpanded: OnlyExpansion = { descendants: new Map(), split: new Set() };
  * falls back to the variable; an empty file (comments and blank lines included) means no scope limit. Read even when
  * every slot is taken (same reason as reloadModels: a change applies from the next pass). Unparsable names
  * (onlyTicketNumbers returning undefined) follow only-scope.ts's onlyReloadAction: a limited previous scope is kept,
- * an unlimited one pauses new pickups (onlyPaused, never opening up — a written list means narrowing); either way a
+ * an unlimited one pauses new pickups (onlyPaused, never opening up — a written list means narrowing), and an
+ * existing pause stays paused (stillPaused, #891, no longer worded as keeping the previous scope); either way a
  * warning (reprinted every pass, written like
  * reloadModels's — a left-broken file keeps reminding); so does a failed file read (the file exists but can't be
  * read). One log line only when the root list changed (descendant changes are refreshOnly's own report); the scope
@@ -6242,17 +6251,24 @@ function reloadOnly(): void {
   const numbers = readError === undefined ? onlyTicketNumbers(names) : undefined;
   // 名单来自本机文件、内容不可信：打进日志前截断（控制字符、超长行不刷屏）。 / The list comes from a local file and isn't trusted: truncate before logging (control characters and overlong lines don't flood the log).
   const clamp = (s: string) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
-  const action = onlyReloadAction(numbers, onlyMode);
+  const action = onlyReloadAction(numbers, onlyMode, onlyPaused);
   if (action.kind !== "replace") {
     const src = fileText !== undefined || readError !== undefined ? "only.txt" : "SANDCASTLE_ONLY";
     const why =
       readError !== undefined
         ? t(`only.txt 读不了（${readError}）`, `Couldn't read only.txt (${readError})`)
         : t(`${src} 里的名字认不出（${clamp(names.join("、"))}）`, `Can't parse the names in ${src} (${clamp(names.join(", "))})`);
-    const what =
-      action.kind === "keep"
-        ? t("沿用上一轮的范围", "keeping the previous scope")
-        : t("上一轮不限范围，本轮起不领新票（在跑的票照常）", "the previous pass was unlimited, so no new tickets are taken (running ones carry on)");
+    // 文案按动作分三种（#891）：已暂停后仍未解析出说「继续暂停、不领新票」，不再误写成「沿用上一轮的范围」
+    // （暂停时范围本来就是空，沿用无从谈起）；首次暂停说明成因。stillPaused 不重复落暂停状态——onlyPaused /
+    // onlyScope 等上一轮已是暂停值，没有要变的。
+    // The wording splits three ways by action (#891): a pause followed by another unparsable pass says "still paused,
+    // no new tickets", no longer misreporting "keeping the previous scope" (while paused the scope is empty anyway,
+    // nothing to keep); a first pause states the cause. stillPaused doesn't re-apply the pause state — onlyPaused /
+    // onlyScope etc. already hold last pass's paused values, nothing to change.
+    let what: string;
+    if (action.kind === "keep") what = t("沿用上一轮的范围", "keeping the previous scope");
+    else if (action.kind === "stillPaused") what = t("继续暂停、不领新票（在跑的票照常）", "still paused; no new tickets are taken (running ones carry on)");
+    else what = t("上一轮不限范围，本轮起不领新票（在跑的票照常）", "the previous pass was unlimited, so no new tickets are taken (running ones carry on)");
     console.warn(
       t(
         `  ⚠ ${why}，${what}；写成票号（可带 #，逗号或换行分隔）后下一轮生效`,
@@ -6487,6 +6503,7 @@ const { drained } = onInterrupt(
     timeoutMs: stopTimeoutMsValue,
     onStop: () => {
       stopClaiming = true;
+      drainWake.abort(); // 正在等额度的 sleepUntil 立即醒来（#891） / sleepUntil waits on quota wake at once (#891)
       console.log(t(
         `  ⏹ 收到中断信号：停领新票，等在跑的会话结束（最多 ${Math.round(stopTimeoutMsValue / 1000)} 秒，SANDPIPE_STOP_TIMEOUT 可调）；再收到一次信号立即退出`,
         `  ⏹ Interrupt signal received; no new tickets will be picked up. Waiting for the running sessions to finish (at most ${Math.round(stopTimeoutMsValue / 1000)} s, configurable via SANDPIPE_STOP_TIMEOUT); another signal exits immediately`,
@@ -6704,6 +6721,15 @@ let lastDayCapHit = false;
 // Whether the forge quota was under threshold last pass (alerts.ts, #870): ⚠ goes out on the pass entering low
 // quota, and the poll interval doubles while low.
 let lastQuotaLow = false;
+// 低额度项里最早的 reset（Unix 秒，#891）：进入低额度那一轮从读到的额度里取最小 reset；之后的轮次读失败时，
+// quotaLowAfterReadFail 拿它判断「时间是否已过 reset」——读失败往往正是额度耗尽触发的限流，reset 过了就该把
+// lastQuotaLow 清回 false、让轮询回到原间隔。不低时清成 undefined（reset 只对低额度状态有意义）。
+// The earliest reset among the low-quota entries (Unix seconds, #891): the smallest reset of the quota read on the
+// pass that enters low quota; on later passes' failed reads quotaLowAfterReadFail uses it to decide whether the time
+// is past the reset — a failing read is often the rate limiting triggered by the exhausted quota itself, so past the
+// reset lastQuotaLow clears back to false and polling returns to the original interval. Cleared to undefined when not
+// low (the reset only means something while the state is low).
+let lastQuotaLowResetSec: number | undefined;
 // 本轮实际用的轮询间隔（#870）：低额度期间加倍（POLL_INTERVAL_MS * 2），恢复后回到原值。空转文案的分钟数和
 // 循环底部的 waitForSlotOrPoll 都用它，两处同源，不会一个说 2 分钟实际等 4 分钟。判断依据是 lastQuotaLow——
 // 在 writeMetricsPass 里按本轮读到的额度更新，两处调用都在那之后，拿到的是本轮的状态。
@@ -6732,25 +6758,43 @@ function writeMetricsPass(): void {
     // one line, and the snapshot is still written without quota (ADR 0009: metrics are a derived view; a forge without
     // rateLimit simply yields undefined here).
     const q = attempt(() => forge.rateLimit?.());
-    if (!q.ok) console.warn(t("  ⚠ 读 forge API 额度失败：", "  ⚠ Couldn't read the forge API quota: ") + q.out.slice(0, 300));
-    else if (q.value !== undefined) {
+    if (!q.ok) {
+      // 读失败不等于状态永远不变（#891）：低额度期间最早的 reset 已过、读还是失败时（gh 的限流常常正是额度耗尽
+      // 触发的），quotaLowAfterReadFail 判定恢复，把 lastQuotaLow 清回 false、轮询回到原间隔——一直读不到值就
+      // 永远走不到 else if 里的恢复分支。没过 reset、reset 未知时保持原状。恢复判定只动状态，警告照打。
+      // A failed read isn't a frozen state (#891): while low, with the earliest reset past and the read still failing
+      // (gh's rate limiting is often triggered by the exhausted quota itself), quotaLowAfterReadFail decides this is
+      // recovery and clears lastQuotaLow back to false, returning the poll to its original interval — never reaching
+      // the else-if branch means never recovering there. Before the reset or with an unknown reset the state is kept.
+      // The recovery decision only touches state; the warning prints as before.
+      if (!quotaLowAfterReadFail(lastQuotaLow, lastQuotaLowResetSec, Date.now())) {
+        lastQuotaLow = false;
+        lastQuotaLowResetSec = undefined;
+      }
+      console.warn(t("  ⚠ 读 forge API 额度失败：", "  ⚠ Couldn't read the forge API quota: ") + q.out.slice(0, 300));
+    } else if (q.value !== undefined) {
       // 低额度判定用本轮读到的额度（#870）：从不低变成低的那一轮打一行 ⚠（逐项写剩余 / 上限、何时重置），
       // 恢复后再进入会再打；打 ⚠ 不发通知（新增通知事件要动配置的取值集合，属另一项改动）。读失败或 forge
-      // 没实现 rateLimit 时 lastQuotaLow 保持上一轮的状态——没有数据不当作恢复，也不误加倍轮询。
+      // 没实现 rateLimit 时 lastQuotaLow 保持上一轮的状态——没有数据不当作恢复，也不误加倍轮询（读失败的恢复
+      // 由上面的 quotaLowAfterReadFail 处理，#891）。
       // The low-quota verdict uses the quota read this pass (#870): ⚠ goes out on the pass entering low quota
       // (per entry: remaining/limit and the reset time), and re-entering after recovery sends again; the ⚠ is
       // terminal-only (a new notification event would touch the config's value set — a separate change). On a failed
       // read or a forge without rateLimit lastQuotaLow keeps last pass's state — no data is neither recovery nor a
-      // reason to double the poll.
+      // reason to double the poll (a failed read's recovery is quotaLowAfterReadFail's call above, #891).
       const low = quotaLow(q.value);
+      const lowItems = q.value.filter((x) => low.includes(x.resource));
       if (quotaAlert(lastQuotaLow, low)) {
-        const items = q.value
-          .filter((x) => low.includes(x.resource))
+        const items = lowItems
           .map((x) => t(`${x.resource} ${x.remaining}/${x.limit}（${clockHHMM(x.reset)} 重置）`, `${x.resource} ${x.remaining}/${x.limit} (resets at ${clockHHMM(x.reset)})`))
           .join(t("、", ", "));
         console.warn(t(`  ⚠ forge 额度低于 10%：${items}`, `  ⚠ Forge quota under 10%: ${items}`));
       }
       lastQuotaLow = low.length > 0;
+      // 记下低额度项里最早的 reset（#891）：之后的轮次读失败时判恢复用。不低时清 undefined。
+      // Record the earliest reset among the low entries (#891): later passes' failed reads use it to judge recovery.
+      // Cleared to undefined when not low.
+      lastQuotaLowResetSec = low.length > 0 ? Math.min(...lowItems.map((x) => x.reset)) : undefined;
     }
     writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
   } catch (e) {
@@ -6875,7 +6919,7 @@ for (let pass = 1; ; pass++) {
             `  ⚠ The preflight hit a GitHub rate limit; no new sessions this pass (${step.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row); retrying in ${Math.round(waitMs / 60_000)} minutes: `,
           ) + quotaProblem.reason,
         );
-        await sleepUntil(Date.now() + waitMs, drainRecheck);
+        await sleepUntil(Date.now() + waitMs, drainRecheck, drainWake.signal);
         continue;
       }
       const text = problems.map((p) => `${p.reason}\n${p.fix}`).join("\n");
@@ -6933,9 +6977,11 @@ for (let pass = 1; ; pass++) {
         scheduleQuotaFailures = quota.next;
         // 退避随连续次数翻倍、封顶 QUOTA_BACKOFF_CAP_MS（#488）：空位全空时一轮约一个调度间隔，固定等一个间隔
         // 10 轮只扛约 10 分钟；用 sleepUntil 真等满——waitForSlotOrPoll 会被跑完的票提前唤醒，计数比退避消耗得快。
+        // 例外只有停领（drainWake，#891）：要退出了就不必把退避等完。
         // The backoff doubles per consecutive hit, capped at QUOTA_BACKOFF_CAP_MS (#488): a pass takes about one
         // scheduling interval when all slots are free, so a flat one-interval wait covers only ~10 minutes in 10 passes;
         // sleepUntil waits it out for real — waitForSlotOrPoll gets woken early by finished tickets, burning the count faster than the backoff.
+        // The only exception is the drain (drainWake, #891): once exiting, the backoff needn't be sat out.
         const waitMs = quotaBackoffMs(scheduleQuotaFailures, POLL_INTERVAL_MS);
         // 和 TRANSIENT 跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开票）。
         // Same as a TRANSIENT skip: no idlePolls counting, no touching everStarted, no notifier (a notice would be its own ticket).
@@ -6945,7 +6991,7 @@ for (let pass = 1; ; pass++) {
             `  ⚠ The scheduling pass hit a GitHub rate limit; skipping this pass (${quota.next}/${SCHEDULE_QUOTA_FAIL_MAX} in a row); retrying in ${Math.round(waitMs / 60_000)} minutes: `,
           ) + errorLine(e).slice(0, 200),
         );
-        await sleepUntil(Date.now() + waitMs, drainRecheck);
+        await sleepUntil(Date.now() + waitMs, drainRecheck, drainWake.signal);
         continue;
       }
       // 非临时错误照旧立刻抛出结束运行。 / A non-transient error still throws straight out to end the run.
@@ -6998,9 +7044,12 @@ for (let pass = 1; ; pass++) {
       // reloadModels ran at the top of the main loop, so phaseLimitedUntil has its config.
       const until = new Date(r.prepLimitedUntil).toLocaleString();
       console.log(t(`没有票在做，等 prep 的用量限额到 ${until} 重置`, `Nothing running; waiting for prep's usage limit to reset at ${until}`));
-      // 停领中提前醒来（#875）：限额定时器和 drain 等待都要等，先看 drain——它更急着退出。
-      // Wake early while draining (#875): both the limit timer and the drain wait are waits; drain is checked first — it's the more urgent exit.
-      await sleepUntil(r.prepLimitedUntil, () => (stopClaiming ? Date.now() : phaseLimitedUntil("prep")));
+      // 停领中提前醒来（#875、#891）：限额定时器和 drain 等待都要等，先看 drain——它更急着退出。drainWake.signal
+      // 让停领那一刻立即返回，不等满一个 60 秒步；recheck 照旧每步醒来重读 limits.json（#634）。
+      // Wake early while draining (#875, #891): both the limit timer and the drain wait are waits; drain is checked
+      // first — it's the more urgent exit. drainWake.signal returns the moment the drain starts instead of sitting
+      // out a 60 s step; recheck keeps rereading limits.json on every step wake (#634).
+      await sleepUntil(r.prepLimitedUntil, () => (stopClaiming ? Date.now() : phaseLimitedUntil("prep")), drainWake.signal);
       continue;
     } else if (r.hostPaused) {
       // 宿主机基线不满足（#832）：本轮 prep / plan 全跳过但运行不停——「切回 main 后自动继续」要求人切回来之前

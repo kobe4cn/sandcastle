@@ -245,6 +245,42 @@ describe("sleepUntil 的 recheck（#634）", () => {
   });
 });
 
+describe("sleepUntil 的 wake（#891：停领叫醒）", () => {
+  it("等额度时收到 wake 的 abort 信号：少于 60 秒就返回，不等满一轮", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const NOW = Date.UTC(2026, 10, 26, 0, 0);
+    vi.setSystemTime(NOW);
+    const wake = new AbortController();
+    const asked: number[] = [];
+    // recheck 一直是未来时间，单靠它醒不来：返回只能来自 abort。 / recheck always returns a future time, which
+    // alone never wakes: the return can only come from the abort.
+    const waiting = lw.sleepUntil(
+      NOW + 3_600_000,
+      () => {
+        asked.push(Date.now());
+        return NOW + 7_200_000;
+      },
+      wake.signal,
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    wake.abort();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await waiting;
+    expect(Date.now()).toBe(NOW + 20_000);
+    expect(asked).toEqual([NOW]);
+  });
+
+  it("已 abort 的 signal：直接返回，一步都不睡", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const NOW = Date.UTC(2026, 10, 26, 0, 0);
+    vi.setSystemTime(NOW);
+    const wake = new AbortController();
+    wake.abort();
+    await lw.sleepUntil(NOW + 3_600_000, () => NOW + 7_200_000, wake.signal);
+    expect(Date.now()).toBe(NOW);
+  });
+});
+
 describe("recordSkipLine（#635）", () => {
   // beforeEach 的 resetModules 之后，setTermLanguage 要在用例里动态 import 才和被测模块同一份实例
   afterEach(async () => {

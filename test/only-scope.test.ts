@@ -150,4 +150,18 @@ describe("onlyReloadAction（#874：重读后本轮怎么处理范围，解析�
   it("读不了（undefined，同解析不出）：上一轮不限范围也不放开", () => {
     expect(onlyReloadAction(undefined, false)).toEqual({ kind: "pause" });
   });
+
+  it("上一轮已暂停 + 仍解析不出（abc）：继续暂停，不是「沿用上一轮的范围」（#891）", () => {
+    expect(onlyReloadAction(roots("abc"), true, true)).toEqual({ kind: "stillPaused" });
+    expect(onlyReloadAction(undefined, false, true)).toEqual({ kind: "stillPaused" });
+  });
+
+  it("上一轮已暂停 + 解析得出：整体替换并解除暂停", () => {
+    expect(onlyReloadAction(roots("12"), true, true)).toEqual({ kind: "replace", roots: [12] });
+  });
+
+  it("prevPaused 缺省（false）：老行为不变", () => {
+    expect(onlyReloadAction(roots("abc"), true)).toEqual({ kind: "keep" });
+    expect(onlyReloadAction(undefined, false)).toEqual({ kind: "pause" });
+  });
 });
