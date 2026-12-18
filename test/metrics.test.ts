@@ -101,6 +101,13 @@ describe("collectMetrics", () => {
     });
   });
 
+  it("extra.quota 透传进快照；extra 不带时字段缺省（#869）", () => {
+    const root = seeded();
+    const quota = [{ resource: "core", remaining: 4990, limit: 5000, reset: 1760000000 }];
+    expect(collectMetrics(root, NOW, { queued: ["398"], quota }).quota).toEqual(quota);
+    expect(collectMetrics(root, NOW, { queued: ["398"] }).quota).toBeUndefined();
+  });
+
   it("重启后接着等 → 合并（#851）：phase=gate 的本地状态经 endedLocal 补写成 ended 后不进 running", () => {
     const root = tempDir();
     // 模拟「重启后接着等」：上一轮已开工到 gate（票上有没结束的交付标记），控制进程重启后 resumeMerging
@@ -303,6 +310,40 @@ sandpipe_tokens_today 5365
     expect(text).not.toContain("sandpipe_avg_ticket_ms");
     expect(text).toContain('sandpipe_running{issue="395",phase="re\\"view\\\\"} 1');
   });
+
+  it("quota 非空时在 tokens_today 之后追加三组 gauge：remaining / limit / reset_seconds，带 resource 标签（#869）", () => {
+    const m: Metrics = {
+      at: NOW.toISOString(),
+      running: [],
+      queued: [],
+      merged24h: 0,
+      stuck: 0,
+      failuresByClass: {},
+      avgTicketMs: undefined,
+      tokensToday: 0,
+      quota: [
+        { resource: "core", remaining: 4990, limit: 5000, reset: 1760000000 },
+        { resource: 'sea"rch', remaining: 29, limit: 30, reset: 1760000005 },
+      ],
+    };
+    expect(promText(m).split("# TYPE sandpipe_tokens_today gauge\nsandpipe_tokens_today 0\n")[1]).toBe(
+      `# HELP sandpipe_forge_quota_remaining forge API 剩余额度（Unix 秒的重置时刻见 reset_seconds） / Remaining forge API quota (reset time in Unix seconds under reset_seconds)
+# TYPE sandpipe_forge_quota_remaining gauge
+sandpipe_forge_quota_remaining{resource="core"} 4990
+sandpipe_forge_quota_remaining{resource="sea\\"rch"} 29
+# HELP sandpipe_forge_quota_limit forge API 额度上限 / The forge API's quota limit
+# TYPE sandpipe_forge_quota_limit gauge
+sandpipe_forge_quota_limit{resource="core"} 5000
+sandpipe_forge_quota_limit{resource="sea\\"rch"} 30
+# HELP sandpipe_forge_quota_reset_seconds forge API 额度重置时刻（Unix 秒） / When each forge API quota resets (Unix seconds)
+# TYPE sandpipe_forge_quota_reset_seconds gauge
+sandpipe_forge_quota_reset_seconds{resource="core"} 1760000000
+sandpipe_forge_quota_reset_seconds{resource="sea\\"rch"} 1760000005
+`,
+    );
+    // 空数组同缺省：一组都不出。 / An empty array counts as absent: no group at all.
+    expect(promText({ ...m, quota: [] })).not.toContain("sandpipe_forge_quota");
+  });
 });
 
 describe("writeMetrics / readMetricsSnapshot", () => {
@@ -321,6 +362,34 @@ describe("writeMetrics / readMetricsSnapshot", () => {
     writeMetrics(root, collectMetrics(root, NOW));
     writeFileSync(join(root, METRICS_JSON), "{ 坏的 JSON");
     expect(readMetricsSnapshot(root)).toBeUndefined();
+  });
+
+  it("quota 写出后读得回（#869）", () => {
+    const root = tempDir();
+    const quota = [
+      { resource: "graphql", remaining: 4900, limit: 5000, reset: 1760000300 },
+      { resource: "search", remaining: 29, limit: 30, reset: 1760000005 },
+    ];
+    const m = collectMetrics(seeded(), NOW, { queued: ["398"], quota });
+    writeMetrics(root, m);
+    expect(readMetricsSnapshot(root)).toEqual({ ...m, quota });
+  });
+
+  it("quota 格式坏时其余字段照读、quota 为 undefined，不让整份快照作废（#869）", () => {
+    const root = tempDir();
+    writeMetrics(root, collectMetrics(seeded(), NOW, { queued: ["398"] }));
+    const good = JSON.parse(readFileSync(join(root, METRICS_JSON), "utf8")) as Record<string, unknown>;
+    for (const bad of ["not an array", [{ resource: "core" }], [{ resource: 1, remaining: 0, limit: 0, reset: 0 }], [{ resource: "core", remaining: Infinity, limit: 0, reset: 0 }]]) {
+      writeFileSync(join(root, METRICS_JSON), JSON.stringify({ ...good, quota: bad }));
+      const s = readMetricsSnapshot(root);
+      expect(s?.queued).toEqual(["398"]);
+      expect(s?.quota).toBeUndefined();
+    }
+    // 老快照没有 quota 字段：照读、quota 为 undefined。 / Old snapshots have no quota field: read fine, quota undefined.
+    writeFileSync(join(root, METRICS_JSON), JSON.stringify(good));
+    const old = readMetricsSnapshot(root);
+    expect(old?.queued).toEqual(["398"]);
+    expect(old?.quota).toBeUndefined();
   });
 
   it("写失败只警告、不抛（验收标准 2）", () => {

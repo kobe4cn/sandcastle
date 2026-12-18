@@ -7,7 +7,7 @@ import { basename } from "node:path";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Forge, ForgePr, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
+import type { Forge, ForgePr, ForgeQuota, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
 import { sh } from "../shell.ts";
 import { t } from "../term.ts";
 import type { Author } from "../trust.ts";
@@ -223,6 +223,19 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
     },
     repoPermission(login) {
       return gh(["api", `repos/{owner}/{repo}/collaborators/${login}/permission`, "--jq", ".permission"]);
+    },
+    rateLimit() {
+      // rate_limit 接口本身不扣额度（#869）。fakeGh 不跑 jq，测试夹具直接给 .resources 的 JSON。
+      // The rate_limit endpoint doesn't spend quota itself (#869). fakeGh doesn't run jq; test fixtures give the .resources JSON directly.
+      const r = JSON.parse(gh(["api", "rate_limit", "--jq", ".resources"])) as Record<string, { remaining?: unknown; limit?: unknown; reset?: unknown } | undefined>;
+      // 只取 core / graphql / search、按固定顺序；缺某项或字段不是数字的跳过不抛——快照里少一项即可（ADR 0009）。
+      // Take only core / graphql / search in a fixed order; skip a missing resource or non-numeric fields instead of throwing — the snapshot just lacks the entry (ADR 0009).
+      return ["core", "graphql", "search"].flatMap((resource): ForgeQuota[] => {
+        const x = r[resource];
+        return x !== null && typeof x === "object" && typeof x.remaining === "number" && typeof x.limit === "number" && typeof x.reset === "number"
+          ? [{ resource, remaining: x.remaining, limit: x.limit, reset: x.reset }]
+          : [];
+      });
     },
     listClosedIssueNumbers(label) {
       // 走 REST（core 额度）避开 search 限流（#865）。REST 的 issues 列表混着 PR（带 pull_request 字段），在 jq 里滤掉。

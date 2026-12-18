@@ -72,6 +72,35 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls).toEqual([["api", "repos/{owner}/{repo}/collaborators/alice/permission", "--jq", ".permission"]]);
   });
 
+  it("rateLimit 读 rate_limit 接口的 core / graphql / search 三项（#869）：reset 原样 Unix 秒，多余的项不进结果", () => {
+    // fakeGh 不跑 jq，夹具直接给 .resources 的 JSON。 / fakeGh doesn't run jq, so the fixture is the .resources JSON itself.
+    const { forge, calls } = fakeGh(
+      JSON.stringify({
+        core: { limit: 5000, used: 10, remaining: 4990, reset: 1760000000 },
+        graphql: { limit: 5000, used: 100, remaining: 4900, reset: 1760000300 },
+        search: { limit: 30, used: 1, remaining: 29, reset: 1760000005 },
+        integration_manifest: { limit: 5000, used: 0, remaining: 5000, reset: 1760000000 },
+      }),
+    );
+    expect(forge.rateLimit!()).toEqual([
+      { resource: "core", remaining: 4990, limit: 5000, reset: 1760000000 },
+      { resource: "graphql", remaining: 4900, limit: 5000, reset: 1760000300 },
+      { resource: "search", remaining: 29, limit: 30, reset: 1760000005 },
+    ]);
+    expect(calls).toEqual([["api", "rate_limit", "--jq", ".resources"]]);
+  });
+
+  it("rateLimit 缺某项（或字段不是数字）时跳过不抛（#869）", () => {
+    const { forge } = fakeGh(
+      JSON.stringify({
+        core: { limit: 5000, used: 0, remaining: 5000, reset: 1760000000 },
+        graphql: { limit: 5000, remaining: "4900", reset: 1760000300 },
+        search: { limit: 30, used: 1, reset: 1760000005 },
+      }),
+    );
+    expect(forge.rateLimit!()).toEqual([{ resource: "core", remaining: 5000, limit: 5000, reset: 1760000000 }]);
+  });
+
   it("viewerLogin 调一次 gh api user、第二次走缓存；失败不缓存、下次重试（#189）", () => {
     const { forge, calls } = fakeGh("kobe4cn\n");
     expect(forge.viewerLogin()).toBe("kobe4cn");
