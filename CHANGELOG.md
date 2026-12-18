@@ -1,6 +1,6 @@
 # 更新记录
 
-## Unreleased
+## 1.6.0
 
 - 低额度项的 reset 不是有限数时，读额度失败后的轮询加倍不再永不恢复（#902，父票 #900，#891 的遗留）：`src/alerts.ts` 新增纯函数 `earliestReset(items)`——只取 `Number.isFinite(reset)` 的项求最小值，一个合法项都没有（含空数组）时返回 undefined；此前 `src/main.ts` 的 `lastQuotaLowResetSec` 直接 `Math.min(...lowItems.map((x) => x.reset))`，混入 NaN 时结果是 NaN（全不合法时是 Infinity），`quotaLowAfterReadFail` 的 `nowMs >= NaN * 1000` 恒为 false，低额度状态清不掉、轮询回不到原间隔；赋值改用它后全不合法按「reset 未知」处理（既有行为：保持原状）。`test/alerts.test.ts` 新增 `earliestReset` 3 条（正常取最小值、混入 NaN / Infinity 仍取合法项最小值、全非有限数与空数组返回 undefined），`test/limit-wait.test.ts` 新增 1 条（`sleepUntil` 走定时器路径不 abort 等满时，每步摘掉挂上的 abort 监听器、次数等于步数——#891 加监听时没锁摘除）；docs/internal/sandcastle.md 额度告警段同步（closes #902）
 - `listOpenIssues` 翻页测试补三条，锁住 #893 落下的三处缺口（只改测试，源码行为不变；#901，父票 #900）：`test/forge-github.test.ts` 新增「Link 头里 `rel="prev"` 段排在 `rel="next"` 前面时仍取 next 那段发第二次请求」（GitHub 的 Link 段顺序没有保证，两个 URL 不同才锁得住取的是哪段）、「第一页 Link next 指回自己、第二页空正文时只请求 2 次，不原地打转」（空页的 break 终止循环；删掉它请求数变 3，用 fakeGh 的空回放保证变红而不是卡死）、「翻页中途某一页失败时整体抛出该错误、翻页结果不写 ETag 缓存」（翻页的 gh 调用没有 try，错误原样上抛；重查第一页不带 If-None-Match）。三条均变异验证（`nextLink` 改取第一段 / 删空页 break / 给翻页调用包 try 吞错，各自打红后还原，`git diff src/` 为空）（closes #901）
