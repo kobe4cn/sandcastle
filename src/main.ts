@@ -137,7 +137,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
-import { queueRecorder, refreshRunning, writeQueueSnapshot, type QueueSnapshot } from "./queue-snapshot.ts";
+import { judgeQueue, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
@@ -370,8 +370,11 @@ const APPEND_ONLY: ReadonlySet<string> = new Set(project.appendOnlyFiles);
  * 调度顺序：main 坏了的修复票排最前，其余按编号从小到大（早建的票通常是后面票的 blocker）。
  * Scheduling order: main-broken fix tickets first, the rest by ascending number (older tickets usually block later ones).
  */
-const byUrgency = (a: { number: number; labels: string[] }, b: { number: number; labels: string[] }) => {
-  const urgent = (i: typeof a) => (i.labels.includes(LABEL.mainBroken) ? 0 : 1);
+// 泛型参数（#912）：judgeQueue 的 sort 回调按参数反推 T，写成具体类型会把候选收窄成 { number, labels }。
+// Generic parameter (#912): judgeQueue's sort callback infers T contravariantly from it — a concrete parameter type
+// would narrow the candidates down to { number, labels }.
+const byUrgency = <T extends { number: number; labels: string[] }>(a: T, b: T) => {
+  const urgent = (i: T) => (i.labels.includes(LABEL.mainBroken) ? 0 : 1);
   return urgent(a) - urgent(b) || a.number - b.number;
 };
 
@@ -1554,161 +1557,168 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     rec?.running(String(r.number)); // 占着空位的票进快照（#687） / tickets holding a slot go into the snapshot (#687)
     for (const f of changedFiles(r.body, APPEND_ONLY).files) if (!taken.has(f)) taken.set(f, r.number);
   }
+  // 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016）：目标不是 base 的票，被依赖票的合并提交
+  // 不是 <remote>/<目标> 也不是 <remote>/<base> 的祖先时，它的改动在本票的分支上看不到，不开工。到这里
+  // 依赖都已关闭（judgeQueue 的逐票判定先按缺失 / 未关过滤过），问的只是「合在了哪条分支」。目标是 base 的
+  // 票完全不进这里：不调 forge、不跑 git，老场景零变化。
+  // A dependency counts only when merged onto the same target branch or the baseBranch (#601, ADR 0016): when this
+  // ticket targets something other than base and the dependency's merge commit is an ancestor of neither
+  // <remote>/<target> nor <remote>/<base>, its changes aren't visible on this ticket's branch and it doesn't start.
+  // Every dependency is closed by now (missing / open ones were filtered first in judgeQueue's per-ticket judgment);
+  // the only question is "which branch did it merge into". Tickets targeting base never reach here: no forge calls,
+  // no git, byte-for-byte the old behaviour.
+  const dependencyReason = (c: ListedIssue, target: string): QueueReason | undefined => {
+    if (target === BASE_BRANCH) return undefined;
+    // 判断前每个目标分支一轮只 fetch 一次（plan 一轮跑两次）：本轮只保证 fetch 过 base。plan 是同步函数，
+    // 不能 await gitRemote，用 trySh；fetch 失败（目标分支还没在远端建出来）不算错，照常判断——
+    // isAncestor 对不存在的 ref 按不是祖先处理，只剩 base 那一支能放行。
+    // Each target branch is fetched once per pass before judging (plan runs twice a pass): only base is guaranteed
+    // fetched this pass. plan is synchronous and can't await gitRemote, so trySh; a failed fetch (the target branch
+    // doesn't exist remotely yet) isn't an error and judging proceeds — isAncestor reads a missing ref as "not an
+    // ancestor", leaving only the base side able to pass.
+    if (!fetchedTargets.has(target)) {
+      trySh("git", ["fetch", REMOTE, target]);
+      fetchedTargets.add(target);
+    }
+    const isAncestor = gitIsAncestor();
+    for (const n of blockersOf(c.body)) {
+      const found = blockerPr(n);
+      if (!found.ok) {
+        // fail-closed：查不到就当不满足、这一轮跳过本票，只打日志不打 stuck（出错不缓存，下轮重试）。
+        // Fail-closed: an unreadable dependency counts as unsatisfied and skips this ticket this pass — log only,
+        // no stuck label (errors aren't cached; retried next pass).
+        return { kind: "dependencyBranch", blocker: `#${n}`, target }; // 查询失败不带 mergedOn（#687） / the failed lookup omits mergedOn (#687)
+      }
+      const landed = blockerLanded(found.pr, target, BASE_BRANCH, isAncestor, REMOTE);
+      if (!landed.ok) return { kind: "dependencyBranch", blocker: `#${n}`, mergedOn: landed.mergedOn, target };
+    }
+    return undefined;
+  };
+  // 「候选票 → scheduled / skipped + reason」的逐票判定（#912）：搬进 queue-snapshot.ts 的 judgeQueue 纯函数，
+  // 依赖全部经参数注入（forge 查询惰性、有顺序：closed 只查要开工的票、依赖只在目标不是 base 时查——
+  // dependencyReason 里兜着，预取会改变 forge 调用次数、还会提前触发 untrusted 的打标签副作用）；plan 只按
+  // 判定结果打原有日志、执行副作用（stuckOnMissing / waitingOn / markStuck）并喂给 queueRecorder。fallback /
+  // 没认出文件的两条 ⚠ 不是跳过、不进快照，由 files 回调在判定途中打。被 allowed（only 范围）排除的票不进
+  // 快照，照旧在这里先滤掉。
+  // The per-ticket "candidate → scheduled / skipped + reason" judgment (#912) moved into judgeQueue, a pure function
+  // in queue-snapshot.ts with every dependency injected (forge lookups are lazy and ordered: closed is confirmed only
+  // for tickets about to start, dependencies only when the target isn't base — wrapped in dependencyReason;
+  // prefetching would change the forge call count and fire untrusted's labelling side effects early); plan logs the
+  // original texts per verdict, runs the side effects (stuckOnMissing / waitingOn / markStuck) and feeds a
+  // queueRecorder. The fallback / no-files ⚠ warns are not skips and stay out of the snapshot; the files callback
+  // prints them mid-judgment. Tickets excluded by allowed (the only scope) stay out of the snapshot and are still
+  // filtered here first.
+  const verdicts = judgeQueue(
+    candidates.filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c)),
+    slots,
+    {
+      sort: byUrgency,
+      isCancelled: (c) => cancelledLocally(c.number),
+      untrusted: (c, q) => holdUntrusted(c, q),
+      missingBlockers: (c) => missingBlockers(c.body),
+      openBlockers: (c) => openBlockers(c.body),
+      files: (c) => {
+        const { files, fallback } = changedFiles(c.body, APPEND_ONLY);
+        if (fallback)
+          warn(
+            t(
+              `  ⚠ #${c.number} 的指引里没认出 Change 行，按指引引用的文件处理：${files.join("、")}`,
+              `  ⚠ No Change lines recognized in #${c.number}'s guide; using the files it references: ${files.join(", ")}`,
+            ),
+          );
+        else if (files.length === 0)
+          warn(t(`  ⚠ #${c.number} 的指引里没认出要改的文件，按不改已有文件处理`, `  ⚠ No files to change recognized in #${c.number}'s guide; assuming it changes no existing files`));
+        return files;
+      },
+      issueState: (c) => issueState(c.number),
+      resolveTarget: (c) => resolveTargetBranch(c, project.branches ?? [], BASE_BRANCH),
+      dependencyCheck: dependencyReason,
+    },
+    { taken, awaitingReview, running, quiet },
+  );
+  // 按判定结果打原有日志、执行副作用、喂记录器：文案一字不改（中英两份）。
+  // Log, run the side effects and feed the recorder per verdict: the texts are byte-for-byte unchanged (both languages).
   const picked: Issue[] = [];
-  const queue = candidates
-    .filter((c) => allowed(c.number) && !running.has(String(c.number)) && !merging(c))
-    .filter((c) => {
-      // 本地取消的票进快照（#687）；这一处原本没有日志，仍不打。被 allowed（only 范围）排除的票不进快照。
-      // Locally cancelled tickets go into the snapshot (#687); this branch never logged and still doesn't. Tickets
-      // excluded by allowed (the only scope) stay out of the snapshot.
-      if (cancelledLocally(c.number)) {
-        rec?.skip(String(c.number), { kind: "cancelledLocally" });
-        return false;
+  for (const v of verdicts) {
+    const n = String(v.issue.number);
+    if (v.state === "scheduled") {
+      rec?.schedule(n); // 开工的票进快照（#687） / the ticket about to start goes into the snapshot (#687)
+      // 已有外部 PR（`Closes` 了这张票）时在它的分支上接着改；否则照旧用自己的分支。
+      // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
+      const pr = prFor(n);
+      const branch = pr && !pr.branch.startsWith("sandcastle/") ? pr.branch : ownBranch(n);
+      picked.push({
+        id: n, title: v.issue.title, branch, target: resolveTargetBranch(v.issue, project.branches ?? [], BASE_BRANCH), browserCheck: ticketHasBrowserCheck(v.issue.body), reviewed: v.issue.labels.includes(LABEL.reviewed),
+        estimate: ticketEstimate(v.issue.body, APPEND_ONLY),
+        ...protectedGrant(v.issue),
+      });
+      continue;
+    }
+    const reason = v.reason;
+    rec?.skip(n, reason);
+    switch (reason.kind) {
+      case "untrusted":
+      case "cancelledLocally":
+      case "noSlot":
+        break; // 原本就没有日志 / never logged
+      case "missingBlockers": {
+        // reason 里的 #n 是 missingBlockers 判定的结果，拆回编号给 stuckOnMissing；不重跑判定——它会再查一轮 forge。
+        // The #n strings in reason are missingBlockers' verdict; split them back into numbers for stuckOnMissing
+        // instead of re-judging — that would query the forge all over again.
+        if (!quiet) stuckOnMissing(v.issue, reason.issues.map((s) => Number(s.slice(1)))); // quiet 时只跳过，不打 stuck / when quiet, only skip, don't label stuck
+        break;
       }
-      return true;
-    })
-    .sort(byUrgency);
-  for (let qi = 0; qi < queue.length; qi++) {
-    const issue = queue[qi];
-    if (holdUntrusted(issue, quiet)) {
-      rec?.skip(String(issue.number), { kind: "untrusted" }); // 和 holdUntrusted 的判定一一对应（#687） / one-to-one with holdUntrusted's verdict (#687)
-      continue;
-    }
-    const missing = missingBlockers(issue.body);
-    if (missing.length > 0) {
-      rec?.skip(String(issue.number), { kind: "missingBlockers", issues: missing.map((n) => `#${n}`) });
-      if (!quiet) stuckOnMissing(issue, missing); // quiet 时只跳过，不打 stuck / when quiet, only skip, don't label stuck
-      continue;
-    }
-    const open = openBlockers(issue.body);
-    if (open.length > 0) {
-      waitingOn.set(issue.number, open);
-      const blockers = open.map((n) => `#${n}`);
-      rec?.skip(String(issue.number), { kind: "blockers", issues: blockers });
-      log(t(`  跳过 #${issue.number}：blocker ${blockers.join("、")} 还没关`, `  Skipping #${issue.number}: blocker ${blockers.join(", ")} still open`));
-      continue;
-    }
-    const { files, fallback } = changedFiles(issue.body, APPEND_ONLY);
-    if (fallback)
-      warn(
-        t(
-          `  ⚠ #${issue.number} 的指引里没认出 Change 行，按指引引用的文件处理：${files.join("、")}`,
-          `  ⚠ No Change lines recognized in #${issue.number}'s guide; using the files it references: ${files.join(", ")}`,
-        ),
-      );
-    else if (files.length === 0)
-      warn(t(`  ⚠ #${issue.number} 的指引里没认出要改的文件，按不改已有文件处理`, `  ⚠ No files to change recognized in #${issue.number}'s guide; assuming it changes no existing files`));
-    const clash = files.find((f) => taken.has(f));
-    if (clash) {
-      const owner = taken.get(clash)!;
-      // ownerKind 和下面 why 的三种文案一一对应：等人审的、正在做的、本轮刚 picked 的（#687）。
-      // ownerKind maps one-to-one onto why's three texts below: awaiting review, in progress, picked this pass (#687).
-      let ownerKind: "review" | "running" | "picked";
-      if (awaitingReview.has(owner)) ownerKind = "review";
-      else if (running.has(String(owner))) ownerKind = "running";
-      else ownerKind = "picked";
-      rec?.skip(String(issue.number), { kind: "fileConflict", owner: String(owner), ownerKind, file: clash });
-      const why = awaitingReview.has(owner)
-        ? t(`等人审的 #${owner}（PR 合入或关闭后再做）`, `#${owner}, which is waiting for review (will run after that PR is merged or closed)`)
-        : running.has(String(owner)) ? t(`正在做的 #${owner}`, `#${owner}, which is in progress`) : `#${owner}`;
-      log(t(`  跳过 #${issue.number}：和${why} 都改 ${clash}`, `  Skipping #${issue.number}: it and ${why} both change ${clash}`));
-      continue;
-    }
-    if (picked.length >= slots) {
-      // 空位占满：当前票和排序后剩下的候选都记 noSlot（#687），快照里能看出「排到了但没位子」。
-      // Slots all taken: the current ticket and the remaining sorted candidates all record noSlot (#687), so the
-      // snapshot shows "queued but no slot".
-      for (const rest of queue.slice(qi)) rec?.skip(String(rest.number), { kind: "noSlot" });
-      break;
-    }
-    // 列表索引有滞后（#524）：宿主机手动合并后票已关、按标签的列表还把它报成 OPEN。只对要开工的票再确认一次
-    // state；查询出错时 issueState 按 open 处理，行为退回现状。
-    // The listing index lags (#524): after a manual merge on the host the ticket is closed while the label-based
-    // listing still reports it OPEN. Confirm the state of just the tickets about to be picked; a failed lookup counts
-    // as open in issueState, falling back to today's behaviour.
-    if (issueState(issue.number) !== "open") {
-      rec?.skip(String(issue.number), { kind: "closed" });
-      log(t(`  跳过 #${issue.number}：票其实已关闭（列表滞后）`, `  Skipping #${issue.number}: it is already closed (stale listing)`));
-      continue;
-    }
-    // 目标分支解析抛错（多个 branch: 标签、名字不合法）只影响这张票：打 stuck 交给人，不让整轮调度挂掉。
-    // quiet 时不打，同上面缺 blocker 的处理。 / A throwing target-branch resolution (several branch: labels, an
-    // illegal name) affects only this ticket: mark it stuck for a human instead of taking down the whole scheduling
-    // pass. Not marked when quiet, like the missing-blocker case above.
-    let target: string;
-    try {
-      target = resolveTargetBranch(issue, project.branches ?? [], BASE_BRANCH);
-    } catch (e) {
-      rec?.skip(String(issue.number), { kind: "targetBranch" });
-      if (!quiet) {
-        console.log(t(`  ⚠ #${issue.number} 解析目标分支失败`, `  ⚠ #${issue.number}: resolving the target branch failed`));
-        const r = attempt(() => markStuck(String(issue.number), errorLine(e), { phase: "schedule", class: "policy" }));
-        if (!r.ok) console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
+      case "blockers": {
+        waitingOn.set(v.issue.number, reason.issues.map((s) => Number(s.slice(1))));
+        log(t(`  跳过 #${n}：blocker ${reason.issues.join("、")} 还没关`, `  Skipping #${n}: blocker ${reason.issues.join(", ")} still open`));
+        break;
       }
-      continue;
-    }
-    // 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016）：目标不是 base 的票，被依赖票的合并提交
-    // 不是 <remote>/<目标> 也不是 <remote>/<base> 的祖先时，它的改动在本票的分支上看不到，不开工。到这里
-    // 依赖都已关闭（上面按缺失 / 未关过滤过），问的只是「合在了哪条分支」。目标是 base 的票完全不进这里：
-    // 不调 forge、不跑 git，老场景零变化。
-    // A dependency counts only when merged onto the same target branch or the baseBranch (#601, ADR 0016): when this
-    // ticket targets something other than base and the dependency's merge commit is an ancestor of neither
-    // <remote>/<target> nor <remote>/<base>, its changes aren't visible on this ticket's branch and it doesn't start.
-    // Every dependency is closed by now (missing / open ones were filtered above); the only question is "which branch
-    // did it merge into". Tickets targeting base never reach here: no forge calls, no git, byte-for-byte the old behaviour.
-    if (target !== BASE_BRANCH) {
-      // 判断前每个目标分支一轮只 fetch 一次（plan 一轮跑两次）：本轮只保证 fetch 过 base。plan 是同步函数，
-      // 不能 await gitRemote，用 trySh；fetch 失败（目标分支还没在远端建出来）不算错，照常判断——
-      // isAncestor 对不存在的 ref 按不是祖先处理，只剩 base 那一支能放行。
-      // Each target branch is fetched once per pass before judging (plan runs twice a pass): only base is guaranteed
-      // fetched this pass. plan is synchronous and can't await gitRemote, so trySh; a failed fetch (the target branch
-      // doesn't exist remotely yet) isn't an error and judging proceeds — isAncestor reads a missing ref as "not an
-      // ancestor", leaving only the base side able to pass.
-      if (!fetchedTargets.has(target)) {
-        trySh("git", ["fetch", REMOTE, target]);
-        fetchedTargets.add(target);
+      case "fileConflict": {
+        // ownerKind 和下面 why 的三种文案一一对应：等人审的、正在做的、本轮刚 picked 的（#687）。
+        // ownerKind maps one-to-one onto why's three texts below: awaiting review, in progress, picked this pass (#687).
+        const owner = Number(reason.owner);
+        let why: string;
+        if (awaitingReview.has(owner)) why = t(`等人审的 #${owner}（PR 合入或关闭后再做）`, `#${owner}, which is waiting for review (will run after that PR is merged or closed)`);
+        else if (running.has(String(owner))) why = t(`正在做的 #${owner}`, `#${owner}, which is in progress`);
+        else why = `#${owner}`;
+        log(t(`  跳过 #${n}：和${why} 都改 ${reason.file}`, `  Skipping #${n}: it and ${why} both change ${reason.file}`));
+        break;
       }
-      const isAncestor = gitIsAncestor();
-      let held = false;
-      for (const n of blockersOf(issue.body)) {
-        const found = blockerPr(n);
-        if (!found.ok) {
-          // fail-closed：查不到就当不满足、这一轮跳过本票，只打日志不打 stuck（出错不缓存，下轮重试）。
-          // Fail-closed: an unreadable dependency counts as unsatisfied and skips this ticket this pass — log only,
-          // no stuck label (errors aren't cached; retried next pass).
-          rec?.skip(String(issue.number), { kind: "dependencyBranch", blocker: `#${n}`, target }); // 查询失败不带 mergedOn（#687） / the failed lookup omits mergedOn (#687)
-          log(t(`  跳过 #${issue.number}：查依赖 #${n} 的合并去向失败，这一轮不动`, `  Skipping #${issue.number}: couldn't tell where dependency #${n} merged; leaving it this pass`));
-          held = true;
+      case "closed":
+        log(t(`  跳过 #${n}：票其实已关闭（列表滞后）`, `  Skipping #${n}: it is already closed (stale listing)`));
+        break;
+      case "targetBranch": {
+        // 目标分支解析抛错（多个 branch: 标签、名字不合法）只影响这张票：打 stuck 交给人，不让整轮调度挂掉。
+        // quiet 时不打，同上面缺 blocker 的处理。 / A throwing target-branch resolution (several branch: labels, an
+        // illegal name) affects only this ticket: mark it stuck for a human instead of taking down the whole scheduling
+        // pass. Not marked when quiet, like the missing-blocker case above.
+        if (!quiet) {
+          log(t(`  ⚠ #${n} 解析目标分支失败`, `  ⚠ #${n}: resolving the target branch failed`));
+          const error = v.error ?? "";
+          const r = attempt(() => markStuck(n, error, { phase: "schedule", class: "policy" }));
+          if (!r.ok) console.warn(t(`  ⚠ #${n} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${n} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
+        }
+        break;
+      }
+      case "dependencyBranch": {
+        const { blocker, target } = reason;
+        if (reason.mergedOn === undefined) {
+          log(t(`  跳过 #${n}：查依赖 ${blocker} 的合并去向失败，这一轮不动`, `  Skipping #${n}: couldn't tell where dependency ${blocker} merged; leaving it this pass`));
           break;
         }
-        const landed = blockerLanded(found.pr, target, BASE_BRANCH, isAncestor, REMOTE);
-        if (!landed.ok) {
-          rec?.skip(String(issue.number), { kind: "dependencyBranch", blocker: `#${n}`, mergedOn: landed.mergedOn, target });
-          log(t(
-            `  跳过 #${issue.number}：依赖 #${n} 合在 \`${landed.mergedOn}\`，本票目标是 \`${target}\``,
-            `  Skipping #${issue.number}: dependency #${n} merged into \`${landed.mergedOn}\` while this ticket targets \`${target}\``,
-          ));
-          if (!quiet) {
-            const r = attempt(() => markStuck(String(issue.number), M.blockerOnOtherBranch(`#${n}`, landed.mergedOn, target, LABEL.stuck), { phase: "schedule", class: "policy" }));
-            if (!r.ok) console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
-          }
-          held = true;
-          break;
+        // mergedOn 收进 const：属性收窄带不进闭包。 / mergedOn goes into a const: property narrowing doesn't carry into closures.
+        const mergedOn = reason.mergedOn;
+        log(t(
+          `  跳过 #${n}：依赖 ${blocker} 合在 \`${mergedOn}\`，本票目标是 \`${target}\``,
+          `  Skipping #${n}: dependency ${blocker} merged into \`${mergedOn}\` while this ticket targets \`${target}\``,
+        ));
+        if (!quiet) {
+          const r = attempt(() => markStuck(n, M.blockerOnOtherBranch(blocker, mergedOn, target, LABEL.stuck), { phase: "schedule", class: "policy" }));
+          if (!r.ok) console.warn(t(`  ⚠ #${n} 打 ${LABEL.stuck} 失败：`, `  ⚠ Labelling #${n} ${LABEL.stuck} failed: `) + r.out.slice(0, 200));
         }
+        break;
       }
-      if (held) continue;
     }
-    for (const f of files) taken.set(f, issue.number);
-    // 已有外部 PR（`Closes` 了这张票）时在它的分支上接着改；否则照旧用自己的分支。
-    // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
-    const pr = prFor(issue.number);
-    const branch = pr && !pr.branch.startsWith("sandcastle/") ? pr.branch : ownBranch(issue.number);
-    rec?.schedule(String(issue.number)); // 开工的票进快照（#687） / the ticket about to start goes into the snapshot (#687)
-    picked.push({
-      id: String(issue.number), title: issue.title, branch, target, browserCheck: ticketHasBrowserCheck(issue.body), reviewed: issue.labels.includes(LABEL.reviewed),
-      estimate: ticketEstimate(issue.body, APPEND_ONLY),
-      ...protectedGrant(issue),
-    });
   }
   // 队列快照（#395）：非 quiet 的调度调用把没在跑、没开工的候选票号留给指标文件；prep 里那次 quiet 调用只探
   // 剩余空位、不代表一次调度，不更新它。
@@ -6842,79 +6852,84 @@ let everStarted = false; // 这次运行开工过票没有 / whether this run ev
 // SANDCASTLE_ONLY ticket is with a human, undefined for the normal loop end (everStarted then splits done / idle).
 let endedBy: "only" | undefined;
 /**
- * 写一份指标快照（#395）：collectMetrics 按设计缺文件坏行都不抛，这里再包一层 try/catch 兜住意料外的读错，
- * 只警告、不挡调度（writeMetrics 内部对写失败同样只警告）。
- * Write one metrics snapshot (#395): collectMetrics by design never throws on missing files or broken lines; this
- * extra try/catch backs up unexpected read errors, warning only and never blocking scheduling (writeMetrics itself
- * also only warns on write failures).
+ * 写一份指标快照（#395）：collectMetrics 按设计缺文件坏行都不抛，这里再兜一层 try/catch 兜住意料外的读错，
+ * 只警告、不挡调度（writeMetrics 内部对写失败同样只警告）。指标和队列快照各自兜各自的错（#912）：collectMetrics
+ * 抛错时快照照样写。
+ * Write one metrics snapshot (#395): collectMetrics by design never throws on missing files or broken lines; an extra
+ * try/catch backs up unexpected read errors, warning only and never blocking scheduling (writeMetrics itself also only
+ * warns on write failures). Metrics and the queue snapshot each catch their own failure (#912): a throwing
+ * collectMetrics doesn't stop the snapshot from being written.
  */
 function writeMetricsPass(): void {
-  try {
-    // 顺带读一次 forge 的 API 额度（#869；rate_limit 接口本身不扣额度）：读失败只警告一行，快照照常写、不带 quota
-    // （ADR 0009：指标是派生视图，forge 不实现 rateLimit 时 q.value 本来就是 undefined）。
-    // Also read the forge's API quotas once (#869; the rate_limit call itself spends none): a read failure only warns
-    // one line, and the snapshot is still written without quota (ADR 0009: metrics are a derived view; a forge without
-    // rateLimit simply yields undefined here).
-    const q = attempt(() => forge.rateLimit?.());
-    if (!q.ok) {
-      // 读失败不等于状态永远不变（#891）：低额度期间最早的 reset 已过、读还是失败时（gh 的限流常常正是额度耗尽
-      // 触发的），quotaLowAfterReadFail 判定恢复，把 lastQuotaLow 清回 false、轮询回到原间隔——一直读不到值就
-      // 永远走不到 else if 里的恢复分支。没过 reset、reset 未知时保持原状。恢复判定只动状态，警告照打。
-      // A failed read isn't a frozen state (#891): while low, with the earliest reset past and the read still failing
-      // (gh's rate limiting is often triggered by the exhausted quota itself), quotaLowAfterReadFail decides this is
-      // recovery and clears lastQuotaLow back to false, returning the poll to its original interval — never reaching
-      // the else-if branch means never recovering there. Before the reset or with an unknown reset the state is kept.
-      // The recovery decision only touches state; the warning prints as before.
-      if (!quotaLowAfterReadFail(lastQuotaLow, lastQuotaLowResetSec, Date.now())) {
-        lastQuotaLow = false;
-        lastQuotaLowResetSec = undefined;
+  writeSnapshotsSeparately(
+    () => {
+      // 顺带读一次 forge 的 API 额度（#869；rate_limit 接口本身不扣额度）：读失败只警告一行，快照照常写、不带 quota
+      // （ADR 0009：指标是派生视图，forge 不实现 rateLimit 时 q.value 本来就是 undefined）。
+      // Also read the forge's API quotas once (#869; the rate_limit call itself spends none): a read failure only warns
+      // one line, and the snapshot is still written without quota (ADR 0009: metrics are a derived view; a forge without
+      // rateLimit simply yields undefined here).
+      const q = attempt(() => forge.rateLimit?.());
+      if (!q.ok) {
+        // 读失败不等于状态永远不变（#891）：低额度期间最早的 reset 已过、读还是失败时（gh 的限流常常正是额度耗尽
+        // 触发的），quotaLowAfterReadFail 判定恢复，把 lastQuotaLow 清回 false、轮询回到原间隔——一直读不到值就
+        // 永远走不到 else if 里的恢复分支。没过 reset、reset 未知时保持原状。恢复判定只动状态，警告照打。
+        // A failed read isn't a frozen state (#891): while low, with the earliest reset past and the read still failing
+        // (gh's rate limiting is often triggered by the exhausted quota itself), quotaLowAfterReadFail decides this is
+        // recovery and clears lastQuotaLow back to false, returning the poll to its original interval — never reaching
+        // the else-if branch means never recovering there. Before the reset or with an unknown reset the state is kept.
+        // The recovery decision only touches state; the warning prints as before.
+        if (!quotaLowAfterReadFail(lastQuotaLow, lastQuotaLowResetSec, Date.now())) {
+          lastQuotaLow = false;
+          lastQuotaLowResetSec = undefined;
+        }
+        console.warn(t("  ⚠ 读 forge API 额度失败：", "  ⚠ Couldn't read the forge API quota: ") + q.out.slice(0, 300));
+      } else if (q.value !== undefined) {
+        // 低额度判定用本轮读到的额度（#870）：从不低变成低的那一轮打一行 ⚠（逐项写剩余 / 上限、何时重置），
+        // 恢复后再进入会再打；打 ⚠ 不发通知（新增通知事件要动配置的取值集合，属另一项改动）。读失败或 forge
+        // 没实现 rateLimit 时 lastQuotaLow 保持上一轮的状态——没有数据不当作恢复，也不误加倍轮询（读失败的恢复
+        // 由上面的 quotaLowAfterReadFail 处理，#891）。
+        // The low-quota verdict uses the quota read this pass (#870): ⚠ goes out on the pass entering low quota
+        // (per entry: remaining/limit and the reset time), and re-entering after recovery sends again; the ⚠ is
+        // terminal-only (a new notification event would touch the config's value set — a separate change). On a failed
+        // read or a forge without rateLimit lastQuotaLow keeps last pass's state — no data is neither recovery nor a
+        // reason to double the poll (a failed read's recovery is quotaLowAfterReadFail's call above, #891).
+        const low = quotaLow(q.value);
+        const lowItems = q.value.filter((x) => low.includes(x.resource));
+        if (quotaAlert(lastQuotaLow, low)) {
+          const items = lowItems
+            .map((x) => t(`${x.resource} ${x.remaining}/${x.limit}（${clockHHMM(x.reset)} 重置）`, `${x.resource} ${x.remaining}/${x.limit} (resets at ${clockHHMM(x.reset)})`))
+            .join(t("、", ", "));
+          console.warn(t(`  ⚠ forge 额度低于 10%：${items}`, `  ⚠ Forge quota under 10%: ${items}`));
+        }
+        lastQuotaLow = low.length > 0;
+        // 记下低额度项里最早的 reset（#891）：之后的轮次读失败时判恢复用。不低时清 undefined；reset 不是有限数
+        // 的项不参与（earliestReset 过滤，#902），全不合法时 undefined 同「reset 未知」。
+        // Record the earliest reset among the low entries (#891): later passes' failed reads use it to judge recovery.
+        // Cleared to undefined when not low; entries with a non-finite reset don't join (earliestReset filters, #902),
+        // and undefined when none is valid reads as an unknown reset.
+        lastQuotaLowResetSec = low.length > 0 ? earliestReset(lowItems) : undefined;
       }
-      console.warn(t("  ⚠ 读 forge API 额度失败：", "  ⚠ Couldn't read the forge API quota: ") + q.out.slice(0, 300));
-    } else if (q.value !== undefined) {
-      // 低额度判定用本轮读到的额度（#870）：从不低变成低的那一轮打一行 ⚠（逐项写剩余 / 上限、何时重置），
-      // 恢复后再进入会再打；打 ⚠ 不发通知（新增通知事件要动配置的取值集合，属另一项改动）。读失败或 forge
-      // 没实现 rateLimit 时 lastQuotaLow 保持上一轮的状态——没有数据不当作恢复，也不误加倍轮询（读失败的恢复
-      // 由上面的 quotaLowAfterReadFail 处理，#891）。
-      // The low-quota verdict uses the quota read this pass (#870): ⚠ goes out on the pass entering low quota
-      // (per entry: remaining/limit and the reset time), and re-entering after recovery sends again; the ⚠ is
-      // terminal-only (a new notification event would touch the config's value set — a separate change). On a failed
-      // read or a forge without rateLimit lastQuotaLow keeps last pass's state — no data is neither recovery nor a
-      // reason to double the poll (a failed read's recovery is quotaLowAfterReadFail's call above, #891).
-      const low = quotaLow(q.value);
-      const lowItems = q.value.filter((x) => low.includes(x.resource));
-      if (quotaAlert(lastQuotaLow, low)) {
-        const items = lowItems
-          .map((x) => t(`${x.resource} ${x.remaining}/${x.limit}（${clockHHMM(x.reset)} 重置）`, `${x.resource} ${x.remaining}/${x.limit} (resets at ${clockHHMM(x.reset)})`))
-          .join(t("、", ", "));
-        console.warn(t(`  ⚠ forge 额度低于 10%：${items}`, `  ⚠ Forge quota under 10%: ${items}`));
-      }
-      lastQuotaLow = low.length > 0;
-      // 记下低额度项里最早的 reset（#891）：之后的轮次读失败时判恢复用。不低时清 undefined；reset 不是有限数
-      // 的项不参与（earliestReset 过滤，#902），全不合法时 undefined 同「reset 未知」。
-      // Record the earliest reset among the low entries (#891): later passes' failed reads use it to judge recovery.
-      // Cleared to undefined when not low; entries with a non-finite reset don't join (earliestReset filters, #902),
-      // and undefined when none is valid reads as an unknown reset.
-      lastQuotaLowResetSec = low.length > 0 ? earliestReset(lowItems) : undefined;
-    }
-    writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
-    // 队列快照（#687）：调度后的轮次和空位全满、没有调度的轮次都会走到这里。空位全满那一轮没有新判定，用
-    // refreshRunning 沿用上一轮的 tickets（running 集合里的票改成 running、去掉原因）并更新 at；还没有上一轮时
-    // 只写 running 的票。没调 plan 的轮次（空位全满）沿用上一轮快照（quiet 探测在 plan 里就不记录，更不会
-    // 碰这里）。另起 try/catch：快照失败不影响已写完的指标。
-    // The queue snapshot (#687): both the after-scheduling pass and the slots-all-taken, nothing-scheduled pass come
-    // through here. The slots-all-taken pass judged nothing, so refreshRunning carries the previous snapshot's tickets
-    // over (tickets in the running set turn running, reasons dropped) and updates at; without a previous snapshot only
-    // the running tickets go in. Passes that never called plan keep last pass's snapshot (quiet
-    // probes already skip recording inside plan, let alone reaching here). Its own try/catch: a snapshot failure must
-    // not touch the metrics already written.
-    try {
+      writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
+    },
+    () => {
+      // 队列快照（#687）：调度后的轮次和空位全满、没有调度的轮次都会走到这里。空位全满那一轮没有新判定，用
+      // refreshRunning 沿用上一轮的 tickets（running 集合里的票改成 running、去掉原因）并更新 at；还没有上一轮时
+      // 只写 running 的票。没调 plan 的轮次（空位全满）沿用上一轮快照（quiet 探测在 plan 里就不记录，更不会
+      // 碰这里）。写失败 writeQueueSnapshot 内部只警告；这里的 try/catch 兜 refreshRunning 的意外读错，
+      // 指标已写完、两边互不影响（#912 起快照挪出指标的 try/catch，各自兜各自的错）。
+      // The queue snapshot (#687): both the after-scheduling pass and the slots-all-taken, nothing-scheduled pass come
+      // through here. The slots-all-taken pass judged nothing, so refreshRunning carries the previous snapshot's tickets
+      // over (tickets in the running set turn running, reasons dropped) and updates at; without a previous snapshot only
+      // the running tickets go in. Passes that never called plan keep last pass's snapshot (quiet
+      // probes already skip recording inside plan, let alone reaching here). Write failures only warn inside
+      // writeQueueSnapshot; this try/catch backs up unexpected errors from refreshRunning — the metrics are already
+      // written and the two never touch each other (since #912 the snapshot sits outside the metrics try/catch, each
+      // catching its own failure).
       writeQueueSnapshot(process.cwd(), refreshRunning(lastQueueSnapshot, running.keys(), new Date()));
-    } catch (e) {
-      console.warn(t("  ⚠ 算队列快照失败：", "  ⚠ Couldn't build the queue snapshot: ") + String(e).slice(0, 300));
-    }
-  } catch (e) {
-    console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300));
-  }
+    },
+    (e) => console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300)),
+    (e) => console.warn(t("  ⚠ 算队列快照失败：", "  ⚠ Couldn't build the queue snapshot: ") + String(e).slice(0, 300)),
+  );
 }
 for (let pass = 1; ; pass++) {
   // #875 优雅退出：停领中不再 schedule——等 running 里除 ciWaiting 外的票清空（ciWaiting 只是等 forge 检查，
