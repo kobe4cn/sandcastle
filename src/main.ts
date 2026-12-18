@@ -6375,8 +6375,8 @@ const currentLease = () => runLock.lease;
 // 日志轮转（#155）：拿到锁之后清一次，主循环每轮开头再清一次，一直运行时 .sandcastle/logs/ 不再无限增长。
 // Log rotation (#155): prune once after taking the lock and again at the top of each main-loop pass, so an always-on run no longer grows .sandcastle/logs/ without bound.
 pruneLogDir();
-// 停止上限（#875）：SANDPIPE_STOP_TIMEOUT 解析成毫秒，默认 600 秒；提上行里说的分钟数取自它，改环境变量即生效。
-// The stop deadline (#875): SANDPIPE_STOP_TIMEOUT parsed to ms, 600 s by default; the minutes quoted in the notice
+// 停止上限（#875）：SANDPIPE_STOP_TIMEOUT 解析成毫秒，默认 600 秒；提示行里说的秒数取自它，改环境变量即生效。
+// The stop deadline (#875): SANDPIPE_STOP_TIMEOUT parsed to ms, 600 s by default; the seconds quoted in the notice
 // come from it, so changing the env var changes both.
 const stopTimeoutMsValue = stopTimeoutMs(process.env.SANDPIPE_STOP_TIMEOUT);
 const { drained } = onInterrupt(
@@ -6426,8 +6426,8 @@ const { drained } = onInterrupt(
     onStop: () => {
       stopClaiming = true;
       console.log(t(
-        `  ⏹ 收到中断信号：停领新票，等在跑的会话结束（最多 ${Math.round(stopTimeoutMsValue / 60_000)} 分钟，SANDPIPE_STOP_TIMEOUT 可调）；再收到一次信号立即退出`,
-        `  ⏹ Interrupt signal received; no new tickets will be picked up. Waiting for the running sessions to finish (at most ${Math.round(stopTimeoutMsValue / 60_000)} min, configurable via SANDPIPE_STOP_TIMEOUT); another signal exits immediately`,
+        `  ⏹ 收到中断信号：停领新票，等在跑的会话结束（最多 ${Math.round(stopTimeoutMsValue / 1000)} 秒，SANDPIPE_STOP_TIMEOUT 可调）；再收到一次信号立即退出`,
+        `  ⏹ Interrupt signal received; no new tickets will be picked up. Waiting for the running sessions to finish (at most ${Math.round(stopTimeoutMsValue / 1000)} s, configurable via SANDPIPE_STOP_TIMEOUT); another signal exits immediately`,
       ));
       signalSlotFreed();
     },
