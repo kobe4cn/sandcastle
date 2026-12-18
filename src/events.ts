@@ -79,13 +79,15 @@ const RESOURCE = /\[sandpipe\][^\n]*runPolicy\.resources\.|runPolicy\.timeouts\.
 // 外部额度（#391，#373 子票 3）：GitHub Actions 额度 / 付款问题或 forge（GitHub API）限流的原文特征。要窄：Claude 自己的
 // 用量限额（models.ts 的 CLAUDE_LIMIT_PATTERN，"hit your …limit"）走换档案重试，不能被这里截走，所以只认 GitHub 的原文，
 // 不单独匹配光秃秃的 rate limit、429 或 billing（见票里的 watch out）。限流文案含 exceeded 和 already exceeded 两种
-//（#482：GraphQL 短时限流实际返回 API rate limit already exceeded for user ID …）。
+//（#482：GraphQL 短时限流实际返回 API rate limit already exceeded for user ID …）。GraphQL 错误的 type（#868）也认：
+// graphql_rate_limit 和单独出现的 RATE_LIMIT（\b 遇下划线不成立，Anthropic 的 rate_limit_error 不会被认进来）。
 // External quota (#391, #373's sub-ticket 3): the verbatim marks of GitHub Actions quota / payment problems or a forge
 // (GitHub API) rate limit. Kept narrow: Claude's own usage limit (CLAUDE_LIMIT_PATTERN in models.ts, "hit your …limit")
 // goes to profile switching and must not be captured here, so only GitHub's exact wording counts — never a bare rate limit,
 // 429 or billing alone (the ticket's watch out). The rate-limit wording covers both exceeded and already exceeded (#482:
-// a short-lived GraphQL limit actually returns "API rate limit already exceeded for user ID …").
-export const EXTERNAL_QUOTA = /API rate limit (already )?exceeded|secondary rate limit|spending limit|account payments have failed/i;
+// a short-lived GraphQL limit actually returns "API rate limit already exceeded for user ID …"). The GraphQL error types
+// count too (#868): graphql_rate_limit and a bare RATE_LIMIT (\b fails across underscores, so Anthropic's rate_limit_error stays out).
+export const EXTERNAL_QUOTA = /API rate limit (already )?exceeded|secondary rate limit|graphql_rate_limit|\bRATE_LIMIT\b|spending limit|account payments have failed/i;
 /** 外部额度的固定 reason（#391）：inspect 据此在事件行下给下一步，类别沿用 resource、不改事件格式。 / The fixed reason for external quota (#391): inspect keys its next-step line on it; the class stays resource and the event shape is unchanged. */
 export const EXTERNAL_QUOTA_REASON = "external quota (CI billing / forge rate limit)";
 // 状态或产物不完整：artifacts.ts 的 verifyManifest 用稳定的英文 reason（进日志，不面向终端排版）。
@@ -302,6 +304,21 @@ function isFailureEvent(v: unknown): v is FailureEvent {
     return x !== null && isStr(x.manifestPath) && isStr(x.sha);
   })) return false;
   return true;
+}
+
+/**
+ * 同一条交付的同一种失败记过没有（#868 验收打回第 3 条）：落地撞 forge 限流后从头重跑 land，rejected 分支每轮都会
+ * 再记一条同样的失败。issue、交付、尝试、阶段、类别、原因都相同就算记过（at、durationMs 等随时间变的不看）；
+ * 没有交付号认不出是不是同一条交付，返回 false 照记。
+ * Whether this delivery's same failure was already recorded (#868 review item 3): after a forge rate limit land reruns
+ * from the top, and the rejected branch would record the same failure again every round. Same issue, delivery, attempt,
+ * phase, class and reason counts as recorded (at, durationMs and the like drift with time and are ignored); without a
+ * delivery there's no telling whether it's the same delivery, so it returns false and the event is recorded.
+ */
+export function failureRecorded(events: readonly FailureEvent[], ev: FailureEvent): boolean {
+  if (ev.delivery === undefined) return false;
+  return events.some((x) =>
+    x.issue === ev.issue && x.delivery === ev.delivery && x.attempt === ev.attempt && x.phase === ev.phase && x.class === ev.class && x.reason === ev.reason);
 }
 
 /**

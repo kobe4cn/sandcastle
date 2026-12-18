@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, landLeaveEvent, mergeFailureClass, readEvents, REASON, reasonText, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, landLeaveEvent, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, withMergeEvents } from "../src/events.ts";
 import { messages } from "../src/i18n.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -93,6 +93,18 @@ describe("classifyFailure", () => {
     expect(EXTERNAL_QUOTA.test("GraphQL: API rate limit already exceeded for user ID 123.")).toBe(true);
     // 反面：Claude 自己的用量限额走 models.ts 的 CLAUDE_LIMIT_PATTERN 换档案重试，不能被这里截走 / the flip side: Claude's own usage limit goes to profile switching via CLAUDE_LIMIT_PATTERN in models.ts and must not be captured here
     expect(classifyFailure(new Error("You've hit your usage limit and your session will be terminated"), { phase: "implement" }).reason).not.toBe(EXTERNAL_QUOTA_REASON);
+  });
+
+  it("resource：GraphQL 错误 type（graphql_rate_limit、单独的 RATE_LIMIT，#868）也归外部额度，Anthropic 的 rate_limit_error 不算", () => {
+    // GraphQL 报文的 type 字段原样出现在错误文本 / stderr 里 / the GraphQL payload's type field appears verbatim in the error text / stderr
+    expect(EXTERNAL_QUOTA.test('GraphQL errors: [{"type":"graphql_rate_limit","message":"quota exhausted"}]')).toBe(true);
+    expect(EXTERNAL_QUOTA.test("GraphQL: RATE_LIMIT on queries, try again later")).toBe(true);
+    // 反面：\b 遇下划线不成立，Anthropic 的 rate_limit_error 不被认成外部额度（不抢 models.ts 的换档案重试）。
+    // The flip side: \b fails across underscores, so Anthropic's rate_limit_error is not external quota (models.ts's profile switch keeps it).
+    expect(EXTERNAL_QUOTA.test("rate_limit_error")).toBe(false);
+    expect(EXTERNAL_QUOTA.test("rate_limit_errors piled up")).toBe(false);
+    // 光秃秃的 rate limit 字样仍不认（要窄，#391 的口径不变） / a bare "rate limit" phrase still doesn't match (kept narrow, #391's rule unchanged)
+    expect(EXTERNAL_QUOTA.test("slow down: you hit a rate limit")).toBe(false);
   });
 
   it("policy：enforce 拒绝启动的文案（formatBlocking，中英）归策略阻断", () => {
@@ -547,5 +559,24 @@ describe("classifyFailure: service container not running", () => {
   it("classifies the D5 tenant failure as transient", () => {
     const e = new Error("the tenant-creation step for postgres failed (finished tenants rolled back in reverse order): podman exec -i sandpipe-svc-092e02-postgres-59211 psql exited 125: Error: can only create exec sessions on running containers: container state improper");
     expect(classifyFailure(e, { phase: "gate" })).toMatchObject({ class: "transient", reason: "service container not running" });
+  });
+});
+
+describe("同一条交付的同一种失败只记一次（#868 验收打回第 3 条）", () => {
+  const ev = (over: Partial<FailureEvent> = {}): FailureEvent => ({ at: "2026-12-18T00:00:00.000Z", issue: "7", delivery: "d1", attempt: 1, phase: "implement", class: "code", reason: "boom", ...over });
+
+  it("issue、交付、尝试、阶段、类别、原因都相同才算记过（at、durationMs 不看）", () => {
+    const events = [ev()];
+    expect(failureRecorded(events, ev({ at: "2026-12-18T00:10:00.000Z", durationMs: 600_000 }))).toBe(true);
+    expect(failureRecorded(events, ev({ attempt: 2 }))).toBe(false);
+    expect(failureRecorded(events, ev({ delivery: "d2" }))).toBe(false);
+    expect(failureRecorded(events, ev({ phase: "review" }))).toBe(false);
+    expect(failureRecorded(events, ev({ class: "transient" }))).toBe(false);
+    expect(failureRecorded(events, ev({ reason: "other" }))).toBe(false);
+    expect(failureRecorded(events, ev({ issue: "8" }))).toBe(false);
+  });
+
+  it("没有交付号就认不出是不是同一条交付：照记（返回 false）", () => {
+    expect(failureRecorded([ev({ delivery: undefined })], ev({ delivery: undefined }))).toBe(false);
   });
 });

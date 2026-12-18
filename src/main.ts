@@ -132,7 +132,8 @@ import {
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, type FailureClass, landLeaveEvent, mergeFailureClass, REASON, withMergeEvents } from "./events.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
+import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
@@ -173,7 +174,7 @@ import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
 import { freshSendBacks, reopenCandidates, splitPicked } from "./issue-lists.ts";
-import { quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue } from "./schedule-quota.ts";
+import { isForgeQuota, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue, untilForgeQuota } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -1940,11 +1941,13 @@ function recordIssueFailure(
     profile?: string;
     until?: string;
     evidence?: string;
+    /** 同一条交付的同一种失败只记一次（#868 落地重跑）。 / Record this delivery's same failure only once (#868 landing reruns). */
+    once?: boolean;
   },
 ): void {
   try {
     const local = ctx.state === undefined ? readDeliveryState(process.cwd(), ctx.issue) : ctx.state;
-    appendEvent(failureEventFor(e, {
+    const ev = failureEventFor(e, {
       issue: ctx.issue,
       delivery: local?.delivery,
       attempt: local?.attempt,
@@ -1960,7 +1963,10 @@ function recordIssueFailure(
       profile: ctx.profile,
       until: ctx.until,
       evidence: ctx.evidence,
-    }));
+    });
+    // once（#868）：落地撞 forge 限流后从头重跑，同一条失败已经在事件文件里就不再记。 / once (#868): landing reruns from the top after a forge rate limit; an identical failure already in the events file isn't recorded again.
+    if (ctx.once && failureRecorded(readEvents(process.cwd()), ev)) return;
+    appendEvent(ev);
   } catch {
     // 读交付状态等出错只丢这一条事件 / a failure reading the delivery state only loses this one event
   }
@@ -1994,18 +2000,47 @@ function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase:
 const actionPrLink = (issue: Issue, pr: string): string => prLink(forge.issueUrl?.(issue.id), issue.id, pr);
 
 /**
+ * 落地评论去重（#868 验收打回第 3 条，src/land-once.ts）：本进程已经发过的标记。撞 forge 限流后 untilForgeQuota 从头
+ * 重跑 land，读 PR 评论失败时靠它兜底不重发。
+ * Landing comment dedup (#868 review item 3, src/land-once.ts): markers this process already posted. After a forge
+ * rate limit untilForgeQuota reruns land from the top; this is the backstop against reposting when reading the PR's comments fails.
+ */
+const landPostedMarks = new Set<string>();
+
+/**
+ * 落地评论去重的上下文：交付号和 PR 上宿主机身份写的评论正文（读不到为 undefined，只靠 landPostedMarks）。只认宿主机写的
+ * （ADR 0006 / #189）：别人在 PR 上冒写标记不能把评论挡掉。
+ * Context for landing comment dedup: the delivery and the host-written comment bodies on the PR (undefined when
+ * unreadable, leaving only landPostedMarks). Only host-written ones count (ADR 0006 / #189): a marker forged on the PR
+ * by someone else can't suppress the comment.
+ */
+type LandOnce = { delivery: string | undefined; bodies: readonly string[] | undefined };
+function landOnceFor(issueId: string, pr: string): LandOnce {
+  const delivery = readDeliveryState(process.cwd(), issueId)?.delivery;
+  const read = attempt(() => {
+    const view = forge.viewPr(pr);
+    return view === null ? undefined : hostBodies(view.comments);
+  });
+  return { delivery, bodies: read.ok ? read.value : undefined };
+}
+
+/**
  * agent 代拍板过的票：打 sandcastle:decided，把那些评论贴到 PR 上，人事后确认。平台出错只警告，不影响落地。
  * 标记只认宿主机和 agent 身份写的（decidedBodies），别人冒写的贴不上 PR（#189）。
  * Tickets where the agent made decisions: label sandcastle:decided and copy those comments to the PR for a human to confirm later. Forge errors only warn and don't block landing.
  * The marker honours only the host's and the agent's identities (decidedBodies); ones forged by anyone else don't reach the PR (#189).
  */
-function reportDecisions(issueId: string, pr: string) {
+function reportDecisions(issueId: string, pr: string, once: LandOnce) {
+  // 落地重跑（#868）时已经贴过就整段跳过，不再读票评论。 / On a landing rerun (#868) skip the whole thing once posted, without rereading the ticket's comments.
+  if (landPosted(once.bodies, landPostedMarks, "decisions", once.delivery)) return;
   const r = attempt(() => decidedBodies(forge.issueComments(issueId)));
   if (!r.ok) return console.warn(t(`  ⚠ 读 #${issueId} 的代拍板评论失败：`, `  ⚠ Reading #${issueId}'s decision comments failed: `) + r.out.slice(0, 200));
   const decisions = r.value.filter((body) => body.startsWith(DECIDED_MARK)).map((body) => body.slice(DECIDED_MARK.length).trim());
   if (!decisions.length) return;
   const label = attempt(() => forge.addLabel(issueId, LABEL.decided));
-  const comment = attempt(() => forge.commentPr(pr, `${M.decisions(decisions.length, issueId, LABEL.decided)}\n\n${decisions.map((d, n) => `<details><summary>${M.decisionN(n + 1)}</summary>\n\n${d}\n\n</details>`).join("\n\n")}`));
+  let comment: ReturnType<typeof attempt<void>> = { ok: true, value: undefined };
+  postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => (comment = attempt(() => forge.commentPr(pr, body))).ok }, "decisions", once.delivery,
+    `${M.decisions(decisions.length, issueId, LABEL.decided)}\n\n${decisions.map((d, n) => `<details><summary>${M.decisionN(n + 1)}</summary>\n\n${d}\n\n</details>`).join("\n\n")}`);
   for (const x of [label, comment]) if (!x.ok) console.warn(t(`  ⚠ #${issueId} 代拍板标记失败：`, `  ⚠ Marking #${issueId}'s decisions failed: `) + x.out.slice(0, 200));
   console.log(t(`  📝 #${issueId} 有 ${decisions.length} 个代拍板，打 ${LABEL.decided}`, `  📝 #${issueId} has ${decisions.length} agent decision(s); labelled ${LABEL.decided}`));
 }
@@ -3765,18 +3800,22 @@ function endDeliveryMark(issue: Issue, ok: boolean) {
  * 落地的外层包装（S08a，#258）：结束时在票上写交付结束标记——ok = build 做完（outcome fulfilled 且 done）且落地走完任一出口
  * （自动合并、留 PR 给人都算，见票里的 decided 评论），failed = build 抛错或落地中途抛错；本地状态同时标成 ended。
  * retryTransient 重试的是这层：第一次抛错写上 failed 后重试成功也不再改写（endDeliveryMark 见已结束就跳过），记录停在
- * failed——outcome 只是 forge 上的记录，不影响任何恢复判定。
+ * failed——outcome 只是 forge 上的记录，不影响任何恢复判定。撞 forge 限流（#868）时不写 failed：交付还没结束，
+ * 外层的 untilForgeQuota 等到额度后会从落地重跑，错误原样抛出。
  * The landing wrapper (S08a, #258): writes the delivery end mark on the ticket at the end — ok when build finished
  * (outcome fulfilled and done) and landing ran through any exit (auto-merge or a PR left for a human both count, per the
  * ticket's decided comment), failed when build threw or landing threw midway; the local state is marked ended too.
  * retryTransient retries this layer: after a first throw posts failed, a successful retry doesn't rewrite it
  * (endDeliveryMark skips an ended delivery), so the record stays failed — the outcome is a forge-side record only and
- * never affects any resume decision.
+ * never affects any resume decision. A forge rate limit (#868) posts no failed mark: the delivery hasn't ended, and
+ * untilForgeQuota outside reruns the landing once the quota recovers; the error rethrows as-is.
  */
 async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnType<typeof build>>>, host: HostGap) {
   try {
     await landTicket(issue, outcome, host);
   } catch (e) {
+    // forge 限流不算交付失败（#868）：等额度恢复重跑，可能成功，不抢着写 failed。 / A forge rate limit isn't a delivery failure (#868): the rerun after the quota recovers may still succeed, so no failed mark yet.
+    if (isForgeQuota(e)) throw e;
     endDeliveryMark(issue, false);
     throw e;
   }
@@ -3806,7 +3845,8 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     // in events.ts's pure function; the delivery, attempt and artifacts are read back from the local delivery state (build's
     // delivery variable isn't reachable here) and stay absent when unreadable; the phase is where it was when rejected, or "land" when unknown.
     const failedState = readDeliveryState(process.cwd(), issue.id);
-    recordIssueFailure(outcome.reason, { issue: issue.id, phase: failedState?.phase ?? "land", state: failedState });
+    // once（#868）：markStuck 撞 forge 限流时 untilForgeQuota 会从头重跑到这里，同一条失败只记一次。 / once (#868): when markStuck hits a forge rate limit untilForgeQuota reruns back here; the same failure is recorded once.
+    recordIssueFailure(outcome.reason, { issue: issue.id, phase: failedState?.phase ?? "land", state: failedState, once: true });
     // 时长超限（S03，#206）的 message 已写明级别、阶段和限额，errorLine 原样用。 / A time-limit hit's message (S03, #206) already names the level, stage and limit; errorLine uses it as is.
     const why = isAgentIdleTimeout(outcome.reason)
       ? t(`agent ${AGENT_IDLE_TIMEOUT_S} 秒没有输出（空闲超时；测试或构建确实要这么久就调大 agentIdleTimeoutS）`, `agent produced no output for ${AGENT_IDLE_TIMEOUT_S}s (idle timeout; raise agentIdleTimeoutS if tests or builds really take this long)`)
@@ -3989,9 +4029,13 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: pr, state: "open" } });
   }
-  reportDecisions(issue.id, pr);
-  if (noTicketCheck) attempt(() => forge.commentPr(pr, M.browserNoTicketCheck));
-  if (flaky && result.gate.ok) {
+  // 下面三种评论按隐藏标记去重（#868）：撞 forge 限流后从头重跑 land，已经发过的不再发。
+  // The three comments below are deduplicated by hidden markers (#868): when land reruns from the top after a forge rate limit, ones already posted aren't posted again.
+  const once = landOnceFor(issue.id, pr);
+  reportDecisions(issue.id, pr, once);
+  if (noTicketCheck) postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => attempt(() => forge.commentPr(pr, body)).ok }, "noTicketCheck", once.delivery, M.browserNoTicketCheck);
+  // flaky 整段（开票 / 评论老票 / PR 评论）发过一次就跳过。 / The whole flaky block (filing / commenting tickets / the PR comment) is skipped once done.
+  if (flaky && result.gate.ok && !landPosted(once.bodies, landPostedMarks, "flaky", once.delivery)) {
     // 开 flaky 票 / 评论老票时 gh 出错不让整个落地失败（票会被打成 stuck）：打一行提示，跳过 PR 评论，继续合并。
     // A gh error while filing / commenting on flaky tickets must not fail the whole landing (the ticket would go stuck): print a line, skip the PR comment, keep merging.
     const reported = attempt(() => reportFlaky(issue.id, pr, result.gate.output));
@@ -4006,7 +4050,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
         ...(tickets.length ? [M.flakyTicketsOpened(M.list(tickets))] : []),
         ...(deferred.length ? [M.flakyDeferred(M.list(deferred.map((f) => `\`${f}\``)))] : []),
       ];
-      if (notes.length) forge.commentPr(pr, notes.join("\n\n"));
+      // 没有要写进 PR 的说明时只记进集合（本进程内不再重跑 reportFlaky）。 / With nothing to tell the PR, only record it in the set (no rerun of reportFlaky in this process).
+      if (notes.length) postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => (forge.commentPr(pr, body), true) }, "flaky", once.delivery, notes.join("\n\n"));
+      else landPostedMarks.add(landOnceMark("flaky", once.delivery));
     }
   }
 
@@ -4424,13 +4470,16 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
  * neither reposts the comment (endDeliveryMark skips an ended mark) nor rewrites the already-ended local state,
  * matching land's semantics. A "handedBack" return (no open PR, or a missing local state / failing artifact check
  * handing the ticket back to build) posts no mark: the hand-back reuses the same delivery for re-verification, and
- * startDelivery would wrongly open a new delivery on ended.
+ * startDelivery would wrongly open a new delivery on ended. A forge rate limit (#868) posts no failed mark either:
+ * the error rethrows to untilForgeQuota around landing, which reruns the resume once the quota recovers.
  */
 async function resumeLand(issue: Issue, host: HostGap) {
   let result: "ended" | "handedBack";
   try {
     result = await resumeMerging(issue, host);
   } catch (e) {
+    // forge 限流不算交付失败（#868）：等额度恢复重跑，可能成功，不抢着写 failed。 / A forge rate limit isn't a delivery failure (#868): the rerun after the quota recovers may still succeed, so no failed mark yet.
+    if (isForgeQuota(e)) throw e;
     endDeliveryMark(issue, false);
     throw e;
   }
@@ -5343,36 +5392,63 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
     }
     // 落地在宿主机上做：用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。
     // 每张票单独兜底：一张票落地出错（网络、人在运行中途合并或删了分支等）不让整个运行崩掉。
+    // 撞 forge 限流（#868）不进兜底出口：untilForgeQuota 包在 withHost 外面，等待在宿主机锁之外进行（一张票等
+    // 额度不卡别的票落地），按 pollIntervalMs 退避等恢复后从落地重跑；等待期间不记失败事件、不发通知、不打 stuck。
     // Landing happens on the host with the host's git / forge credentials; the sandbox has no write access to the repo.
     // Each ticket is guarded separately: one ticket's landing error (network, a human merging or deleting the branch mid-run, etc.) doesn't crash the whole run.
-    await withHost(async (host) => {
-      try {
+    // A forge rate limit (#868) never reaches the fallback exit: untilForgeQuota wraps around withHost so the wait runs outside the host lock (one ticket's quota wait doesn't hold up other tickets' landings), backing off by pollIntervalMs and rerunning from landing once the quota recovers; nothing is recorded as a failure, notified or labelled stuck while waiting.
+    // 取消判定等待和 untilForgeQuota 共用：sleepUntil 每 60 秒醒一次查它，取消在 60 秒内生效、不用等满退避（最长 10 分钟）。
+    // The cancel check shared by the wait and untilForgeQuota: sleepUntil wakes every 60 s to check it, so a cancel takes effect within 60 s instead of after the full backoff (up to 10 minutes).
+    const landCancelled = () => cancels.get(issue.id)?.signal.aborted === true;
+    try {
+      await untilForgeQuota(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => withHost(async (host) => {
         await retryTransient(t(`落地 #${issue.id}`, `landing #${issue.id}`), () => (outcome ? land(issue, outcome, host) : resumeLand(issue, host)), {
           // 落地的临时错误每次重跑同样记一条 transient 事件（S09b，#274）。 / Landing's transient reruns record one transient event each as well (S09b, #274).
           onRetry: (n, e) => recordIssueFailure(e, { issue: issue.id, phase: "land", class: "transient", retry: n }),
         });
-      } catch (e) {
-        // 落地兜底出口记一条失败事件（S09b，#274）：重跑次数用尽或不可重跑的错误在这里打 stuck、发 stuck 通知。
-        // The landing fallback exit records one failure event (S09b, #274): attempts exhausted or not retriable, this exit labels stuck and sends the stuck notification.
-        recordIssueFailure(e, { issue: issue.id, phase: "land", notify: "stuck" });
-        logErrorDetail(ERROR_LOG, t(`#${issue.id} 落地`, `#${issue.id} landing`), e, appendFileSync);
-        const reason = errorLine(e);
-        console.error(t(`  ✗ #${issue.id} 落地出错：`, `  ✗ #${issue.id} landing failed: `) + reason);
-        // 打 stuck 不让下次再做；本地分支保留，人看过后去掉 stuck 即可接着跑。
-        // Marking stuck keeps it from being retried; the local branch is kept, and removing stuck after a human looks lets it continue.
-        if (!issueClosed(issue.id)) {
-          const labelled = attempt(() => forge.addLabel(issue.id, LABEL.stuck));
-          // 这里不走 markStuck（直接打 stuck 的兜底出口）：标签打上了才发通知，通知本身不阻塞；action 给通用重来办法（#670）。
-          // This is the fallback exit that labels stuck directly, not markStuck: notify only once the label is on; notifying never blocks; the action is the generic rerun note (#670).
-          if (labelled.ok)
-            void notifier({ event: "stuck", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action: stuckAction({ kind: "retry", stuckLabel: LABEL.stuck }, M) });
+      }), {
+        // 等待按 60 秒分步睡（笔记本合盖计时器会停，sleepUntil 按墙上时间判断）。 / The wait sleeps in 60 s steps (timers stop while a laptop lid is closed; sleepUntil judges by wall-clock time).
+        sleep: (ms) => sleepUntil(Date.now() + ms, () => (landCancelled() ? 0 : Infinity)),
+        baseMs: POLL_INTERVAL_MS,
+        cancelled: landCancelled,
+        onWait: (_n, ms) => console.log(t(`  ◐ #${issue.id} 落地撞到 forge 限流（外部额度），等 ${Math.round(ms / 60_000)} 分钟后从落地继续`, `  ◐ #${issue.id} landing hit a forge rate limit (external quota); resuming from landing in ${Math.round(ms / 60_000)} min`)),
+      });
+    } catch (e) {
+      // 取消（#868）：cancel 命令在等待期间或重跑前 abort 了这张票，untilForgeQuota 抛出最后一次的限流错误——照
+      // build 取消分支收尾：记一条 cancelled 事件（phase 写 land）、本地状态写 phaseResult、删请求文件、打 ⏹，
+      // 然后 return：不打 stuck、不写 forge（#213）。
+      // Cancel (#868): a cancel command aborted this ticket during the wait or before a rerun, and untilForgeQuota threw the last rate-limit error — wrap up like build's cancel branch: record one cancelled event (phase "land"), write phaseResult into the local state, delete the request file, log ⏹, then return: no stuck label, nothing written to the forge (#213).
+      if (cancels.get(issue.id)?.signal.aborted === true) {
+        const local = readDeliveryState(process.cwd(), issue.id);
+        recordIssueFailure(e, { issue: issue.id, phase: "land", class: "cancelled", reason: REASON.cancelCommand, state: local });
+        if (local !== null) {
+          saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
+          // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
+          rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, `cancel-${local.delivery}`), { force: true });
         }
-        // rebase 后的门槛撞上依赖服务连不上（#54）：同样写明匹配到的那一行。 / The gate after a rebase hit an unreachable service (#54): name the matched line here too.
-        const envDown = gateEnvReason(e);
-        const body = envDown !== null ? M.gateEnvDown(envDown, LABEL.stuck) : M.landError(issue.branch, reason, LABEL.stuck);
-        if (!issueClosed(issue.id)) attempt(() => forge.commentIssue(issue.id, body));
+        console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：分支、产物、日志（worktree 有未提交改动才留，干净的由库回收、下次从分支重建）`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: branch, artifacts, logs (the worktree stays only with uncommitted changes; a clean one is reclaimed by the library and rebuilt from the branch next time)`));
+        return;
       }
-    });
+      // 落地兜底出口记一条失败事件（S09b，#274）：重跑次数用尽或不可重跑的错误在这里打 stuck、发 stuck 通知。
+      // The landing fallback exit records one failure event (S09b, #274): attempts exhausted or not retriable, this exit labels stuck and sends the stuck notification.
+      recordIssueFailure(e, { issue: issue.id, phase: "land", notify: "stuck" });
+      logErrorDetail(ERROR_LOG, t(`#${issue.id} 落地`, `#${issue.id} landing`), e, appendFileSync);
+      const reason = errorLine(e);
+      console.error(t(`  ✗ #${issue.id} 落地出错：`, `  ✗ #${issue.id} landing failed: `) + reason);
+      // 打 stuck 不让下次再做；本地分支保留，人看过后去掉 stuck 即可接着跑。
+      // Marking stuck keeps it from being retried; the local branch is kept, and removing stuck after a human looks lets it continue.
+      if (!issueClosed(issue.id)) {
+        const labelled = attempt(() => forge.addLabel(issue.id, LABEL.stuck));
+        // 这里不走 markStuck（直接打 stuck 的兜底出口）：标签打上了才发通知，通知本身不阻塞；action 给通用重来办法（#670）。
+        // This is the fallback exit that labels stuck directly, not markStuck: notify only once the label is on; notifying never blocks; the action is the generic rerun note (#670).
+        if (labelled.ok)
+          void notifier({ event: "stuck", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action: stuckAction({ kind: "retry", stuckLabel: LABEL.stuck }, M) });
+      }
+      // rebase 后的门槛撞上依赖服务连不上（#54）：同样写明匹配到的那一行。 / The gate after a rebase hit an unreachable service (#54): name the matched line here too.
+      const envDown = gateEnvReason(e);
+      const body = envDown !== null ? M.gateEnvDown(envDown, LABEL.stuck) : M.landError(issue.branch, reason, LABEL.stuck);
+      if (!issueClosed(issue.id)) attempt(() => forge.commentIssue(issue.id, body));
+    }
   })()
     .catch((e) => {
       logErrorDetail(ERROR_LOG, `#${issue.id}`, e, appendFileSync);

@@ -4,7 +4,7 @@
 // EXTERNAL_QUOTA matches (already exceeded included), stepping the count one per limit hit with a stop at the cap,
 // while non-quota errors return undefined and fall back to the TRANSIENT logic.
 import { describe, expect, it } from "vitest";
-import { CLOSED_SWEEP_INTERVAL_MS, QUOTA_BACKOFF_CAP_MS, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue } from "../src/schedule-quota.ts";
+import { CLOSED_SWEEP_INTERVAL_MS, isForgeQuota, QUOTA_BACKOFF_CAP_MS, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue, untilForgeQuota } from "../src/schedule-quota.ts";
 
 /** execFileSync 风格的 gh 报错：message 以 Command failed: 开头、限流原文在 stderr。 / An execFileSync-style gh error: the message starts with "Command failed:" and the rate-limit text sits in stderr. */
 function ghLimitError(): Error & { stderr: string } {
@@ -98,5 +98,130 @@ describe("已关闭票清扫的节流（#867）", () => {
     expect(sweepDue(1_000, 1_000 + 100, 100)).toBe(true);
     expect(sweepDue(1_000, 1_000 + 99, 100)).toBe(false);
     expect(sweepDue(undefined, 5_000, 100)).toBe(true);
+  });
+});
+
+describe("落地等 forge 额度（#868）", () => {
+  const base = 10 * 60_000;
+
+  /** 记下收到的等待时长、立即 resolve 的假 sleep。 / A fake sleep recording the waits it receives and resolving immediately. */
+  const fakeSleep = () => {
+    const waits: number[] = [];
+    return { waits, sleep: async (ms: number) => void waits.push(ms) };
+  };
+
+  it("限流一次后成功：返回结果、只等一次，等待时长是 quotaBackoffMs(1, baseMs)，onWait 带上次数、时长和错误", async () => {
+    const { waits, sleep } = fakeSleep();
+    const limit = new Error("GraphQL: API rate limit already exceeded for user ID 1.");
+    const seen: { n: number; ms: number; e: unknown }[] = [];
+    let calls = 0;
+    const result = await untilForgeQuota("落地 #1", async () => {
+      calls += 1;
+      if (calls === 1) throw limit;
+      return "done";
+    }, { sleep, baseMs: base, onWait: (n, ms, e) => void seen.push({ n, ms, e }) });
+    expect(result).toBe("done");
+    expect(calls).toBe(2);
+    expect(waits).toEqual([quotaBackoffMs(1, base)]);
+    expect(seen).toEqual([{ n: 1, ms: quotaBackoffMs(1, base), e: limit }]);
+  });
+
+  it("非限流错误不等待、原样抛出（同一对象，不重新包一层）", async () => {
+    const { waits, sleep } = fakeSleep();
+    const boom = new Error("fatal: not a git repository");
+    let calls = 0;
+    await expect(untilForgeQuota("落地 #1", async () => {
+      calls += 1;
+      throw boom;
+    }, { sleep, baseMs: base })).rejects.toBe(boom);
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
+  it("开跑前 cancelled 已为 true：不再等待、抛出最后一次的限流错误", async () => {
+    const { waits, sleep } = fakeSleep();
+    const limit = new Error("API rate limit exceeded for 140.82.115.6");
+    let calls = 0;
+    await expect(untilForgeQuota("落地 #1", async () => {
+      calls += 1;
+      throw limit;
+    }, { sleep, baseMs: base, cancelled: () => true })).rejects.toBe(limit);
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
+  it("睡醒后发现已取消：不再重跑，抛出最后一次的限流错误", async () => {
+    const limit = new Error("API rate limit exceeded for 140.82.115.6");
+    let cancelled = false;
+    const waits: number[] = [];
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+      cancelled = true; // 模拟等待期间取消命令 abort / simulating a cancel command aborting during the wait
+    };
+    let calls = 0;
+    await expect(untilForgeQuota("落地 #1", async () => {
+      calls += 1;
+      throw limit;
+    }, { sleep, baseMs: base, cancelled: () => cancelled })).rejects.toBe(limit);
+    expect(calls).toBe(1);
+    expect(waits).toEqual([quotaBackoffMs(1, base)]);
+  });
+
+  it("连续限流按 quotaBackoffMs 翻倍等下去（不设次数上限），恢复后返回结果", async () => {
+    const { waits, sleep } = fakeSleep();
+    let calls = 0;
+    const result = await untilForgeQuota("落地 #1", async () => {
+      calls += 1;
+      if (calls <= 3) throw new Error("You have exceeded a secondary rate limit and must wait before trying again.");
+      return 42;
+    }, { sleep, baseMs: base });
+    expect(result).toBe(42);
+    expect(waits).toEqual([1, 2, 3].map((n) => quotaBackoffMs(n, base)));
+    expect(calls).toBe(4);
+  });
+
+  it("isForgeQuota 认得 stderr 里的 graphql_rate_limit（exec 类报错）和 GraphQL type RATE_LIMIT，普通报错不算；schedulePassQuota 走同一个判断", () => {
+    const e = new Error("Command failed: gh api graphql") as Error & { stderr: string };
+    e.stderr = 'errors: [{"type":"graphql_rate_limit","message":"quota exhausted"}]';
+    expect(isForgeQuota(e)).toBe(true);
+    expect(isForgeQuota(new Error('errors: [{"type":"RATE_LIMIT"}]'))).toBe(true);
+    expect(isForgeQuota(new Error("fatal: not a git repository"))).toBe(false);
+    expect(isForgeQuota(new Error("rate_limit_error"))).toBe(false);
+    expect(schedulePassQuota(e, 0)).toEqual({ next: 1, stop: false });
+  });
+
+  it("命令行里的限流字样不算限流：Command failed: 首行、shell.ts 超时报错里的命令部分都不进匹配；schedulePassQuota 同一判断", () => {
+    const cmdFailed = new Error('Command failed: gh pr create --base main --head x --title t --body "修了 API rate limit exceeded 的报错"\nHTTP 422: Validation Failed');
+    expect(isForgeQuota(cmdFailed)).toBe(false);
+    expect(schedulePassQuota(cmdFailed, 0)).toBeUndefined();
+    // stderr 是空串（命令失败但没往 stderr 写东西）：message 里只剩命令行，不能回落去匹配它。
+    // An empty stderr (the command failed without writing to stderr): the message is nothing but the command line, which must not be matched as a fallback.
+    const emptyStderr = new Error('Command failed: gh pr create --body "API rate limit exceeded"') as Error & { stderr: string };
+    emptyStderr.stderr = "";
+    expect(isForgeQuota(emptyStderr)).toBe(false);
+    expect(isForgeQuota(new Error('命令超时（600 秒）：gh pr create --title t --body 处理 API rate limit exceeded 与 RATE_LIMIT\n下一行'))).toBe(false);
+    expect(isForgeQuota(new Error("command timed out (600s): gh pr create --body API rate limit exceeded"))).toBe(false);
+    expect(schedulePassQuota(new Error("command timed out (600s): gh pr create --body API rate limit exceeded"), 0)).toBeUndefined();
+    // 命令行之后真的是限流报错照样认得：stderr 优先、只看 stderr；没有 stderr 时首行之后的部分照常匹配。
+    // A real rate-limit error after the command line is still recognised: stderr first and only stderr; without stderr the part after the first line matches as usual.
+    expect(isForgeQuota(new Error("Command failed: gh api graphql\nGraphQL: API rate limit already exceeded for user ID 1."))).toBe(true);
+    const withStderr = new Error('Command failed: gh pr create --body "API rate limit exceeded"\nHTTP 422') as Error & { stderr: string };
+    withStderr.stderr = "HTTP 422: Validation Failed";
+    expect(isForgeQuota(withStderr)).toBe(false);
+  });
+
+  it("命令参数里带限流字样的错误：untilForgeQuota 不调 sleep、原样抛出", async () => {
+    const { waits, sleep } = fakeSleep();
+    const boom = new Error('Command failed: gh pr create --body "API rate limit exceeded"\nHTTP 422: Validation Failed');
+    const timeout = new Error("command timed out (600s): gh pr create --body API rate limit exceeded");
+    for (const err of [boom, timeout]) {
+      let calls = 0;
+      await expect(untilForgeQuota("落地 #1", async () => {
+        calls += 1;
+        throw err;
+      }, { sleep, baseMs: base })).rejects.toBe(err);
+      expect(calls).toBe(1);
+    }
+    expect(waits).toEqual([]);
   });
 });
