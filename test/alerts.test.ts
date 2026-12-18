@@ -2,7 +2,7 @@
 // 连续调度失败的计数到阈值；再加一条六类事件各触发一次的整合用例（stuck / mainBroken 已有渠道直接用
 // 真 notifier 发，三类新事件由 alerts 的判断结果决定，exited 由 main.ts 接线时发，假 fetch 收到对应的 event）。
 import { describe, expect, it } from "vitest";
-import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, scheduleFailAlert } from "../src/alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "../src/alerts.ts";
 import type { ForgeQuota } from "../src/forge.ts";
 import { SCHEDULE_FAIL_MAX } from "../src/lifecycle.ts";
 import type { DiskResult } from "../src/preflight.ts";
@@ -120,6 +120,31 @@ describe("quotaAlert", () => {
       prev = low.length > 0;
     }
     expect(sends).toEqual([false, true, false, false, true]);
+  });
+});
+
+describe("quotaLowAfterReadFail（#891：低额度后读额度失败，按 reset 判断是否恢复）", () => {
+  // reset 是 Unix 秒、nowMs 是毫秒：恰好到 reset 也算恢复（Date.now() 只会更大）。 / The reset is Unix seconds and
+  // nowMs is milliseconds: the exact reset moment already counts as recovered (Date.now() only grows past it).
+  const resetSec = 1790000000;
+
+  it("没过 reset：保持低额度状态（轮询维持加倍）", () => {
+    expect(quotaLowAfterReadFail(true, resetSec, (resetSec - 60) * 1000)).toBe(true);
+    expect(quotaLowAfterReadFail(true, resetSec, (resetSec - 1) * 1000)).toBe(true);
+  });
+
+  it("恰好到 / 已过 reset：清成 false（轮询恢复原间隔）", () => {
+    expect(quotaLowAfterReadFail(true, resetSec, resetSec * 1000)).toBe(false);
+    expect(quotaLowAfterReadFail(true, resetSec, (resetSec + 60) * 1000)).toBe(false);
+  });
+
+  it("reset 未知（undefined）：保持原状", () => {
+    expect(quotaLowAfterReadFail(true, undefined, Date.now())).toBe(true);
+    expect(quotaLowAfterReadFail(false, undefined, Date.now())).toBe(false);
+  });
+
+  it("prevLow 为 false：无论 reset 与 now 都保持 false", () => {
+    expect(quotaLowAfterReadFail(false, resetSec, 0)).toBe(false);
   });
 });
 

@@ -9,20 +9,45 @@ import { t } from "./term.ts";
 export const LIMIT_RESUME_SLACK_MS = 2 * 60_000; // 重置时间之后再多等一会儿 / wait a little longer after the reset time
 export const LIMIT_FALLBACK_WAIT_MS = 30 * 60_000; // 认不出重置时间时每次等这么久再试 / how long to wait between tries when the reset time can't be read
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * 一步睡：定时器或 wake 的 abort 事件先到者结束这一步（#891，停领叫醒）；结束前清掉定时器、摘掉监听。
+ * abort 事件是同步派发的，而这里执行器同 tick 内就注册完监听，不存在注册前已派发的情况；已 aborted 的 signal
+ * 由 sleepUntil 在入口挡下。
+ * One step of sleeping: the timer or wake's abort event, whichever fires first, ends the step (#891, the drain
+ * wake); the timer is cleared and the listener removed before resolving. Abort events dispatch synchronously and the
+ * executor registers the listener within the same tick, so none can fire before registration; an already-aborted
+ * signal is stopped at sleepUntil's entrance.
+ */
+const sleepStep = (ms: number, wake?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      wake?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    const onAbort = () => finish();
+    const timer = setTimeout(finish, ms);
+    wake?.addEventListener("abort", onAbort);
+  });
 
 /**
  * 分步睡：笔记本合盖时计时器会停，醒来按墙上时间判断。每轮（≤60 秒）醒来先问一次 recheck（#634）：
  * 返回的时间已过——limits.json 里的记录被 CLI 清掉了——就提前结束，不用重启。
+ * wake 是叫醒信号（#891，主循环停领用的 AbortSignal）：收到信号后本步立即结束、整体直接返回，不等满 60 秒——
+ * 只传了 recheck 的老路径行为不变；已 aborted 的 signal 直接返回。
  * Sleep in steps: timers stop while a laptop lid is closed, so after waking judge by wall-clock time. On every wake-up
  * (≤60 s) recheck is asked first (#634): when the time it returns is past — the record in limits.json was cleared by
- * the CLI — end early, no restart needed.
+ * the CLI — end early, no restart needed. wake is the wake-up signal (#891, the main loop's drain AbortSignal): once
+ * its abort fires the step ends at once and the whole sleep returns instead of sitting out 60 s — the old path
+ * without it is unchanged; an already-aborted signal returns straight away.
  */
-export async function sleepUntil(at: number, recheck?: () => number) {
+export async function sleepUntil(at: number, recheck?: () => number, wake?: AbortSignal) {
+  if (wake?.aborted) return;
   while (Date.now() < at) {
     const rerun = recheck?.();
     if (rerun !== undefined && rerun <= Date.now()) return;
-    await sleep(Math.min(60_000, at - Date.now()));
+    await sleepStep(Math.min(60_000, at - Date.now()), wake);
+    if (wake?.aborted) return;
   }
 }
 

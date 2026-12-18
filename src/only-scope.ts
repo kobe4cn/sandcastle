@@ -92,25 +92,36 @@ export const nextScope = (
 
 /**
  * reloadOnly 本轮的动作（#874）：replace 用新根票整体替换（空数组表示不限范围）；keep 沿用上一轮；pause 本轮
- * 不领新票（allowed 一律 false，在跑的票照常）。
+ * 不领新票（allowed 一律 false，在跑的票照常）；stillPaused 是 pause 之后的下一轮仍未解析出（#891）：状态同
+ * pause（已经是暂停、没有要变的），只是警告文案不同——写「继续暂停、不领新票」，不说成沿用上一轮的范围。
  * The action reloadOnly takes this pass (#874): replace swaps in the new roots (empty means no limit); keep retains
- * the previous scope; pause takes no new tickets (allowed is always false; running tickets carry on).
+ * the previous scope; pause takes no new tickets (allowed is always false; running tickets carry on); stillPaused is
+ * the next unparsable pass after a pause (#891): the state matches pause (already paused, nothing to change), only
+ * the warning's wording differs — "still paused, no new tickets" instead of calling it keeping the previous scope.
  */
-export type OnlyReloadAction = { kind: "replace"; roots: number[] } | { kind: "keep" } | { kind: "pause" };
+export type OnlyReloadAction =
+  | { kind: "replace"; roots: number[] }
+  | { kind: "keep" }
+  | { kind: "pause" }
+  | { kind: "stillPaused" };
 
 /**
  * 重读名单后怎么处理范围（#874）：roots 是本轮解析出的根票号（onlyTicketNumbers 的结果；名单写了却解析不出、或
- * 文件存在却读不了时为 undefined），prevScoped 是上一轮是否只做指定票。解析得出就整体替换（空文件得到空数组，
- * 表示不限范围）；解析不出时，上一轮有范围就沿用，上一轮不限范围就暂停领取——人写了名单说明想收窄范围，沿用
- * 「不限范围」等于把写坏的名单当成放开（fail-open）。
+ * 文件存在却读不了时为 undefined），prevScoped 是上一轮是否只做指定票，prevPaused 是上一轮是否已因名单坏而暂停
+ * （#891）。解析得出就整体替换（空文件得到空数组，表示不限范围；已暂停时替换同时解除暂停）；解析不出时，
+ * 已暂停的继续暂停（stillPaused，文案和首次 pause 分开）；没暂停的，上一轮有范围就沿用，上一轮不限范围就暂停
+ * 领取——人写了名单说明想收窄范围，沿用「不限范围」等于把写坏的名单当成放开（fail-open）。
  * How to treat the scope after a re-read (#874): roots are this pass's parsed root numbers (onlyTicketNumbers's
  * result; undefined when a written list can't be parsed or a present file can't be read), prevScoped says whether the
- * previous pass was limited. Parsable means a wholesale replace (an empty file gives an empty list: no limit);
- * unparsable keeps a limited previous scope and pauses pickup after an unlimited one — a human writing the list
- * means to narrow, and keeping "no limit" would treat a broken list as opening up (fail-open).
+ * previous pass was limited, prevPaused whether it is already paused over a broken list (#891). Parsable means a
+ * wholesale replace (an empty file gives an empty list: no limit; replacing while paused also un-pauses);
+ * unparsable keeps an existing pause (stillPaused, worded apart from a first pause), otherwise keeps a limited
+ * previous scope and pauses pickup after an unlimited one — a human writing the list means to narrow, and keeping
+ * "no limit" would treat a broken list as opening up (fail-open).
  */
-export const onlyReloadAction = (roots: number[] | undefined, prevScoped: boolean): OnlyReloadAction => {
+export const onlyReloadAction = (roots: number[] | undefined, prevScoped: boolean, prevPaused = false): OnlyReloadAction => {
   if (roots !== undefined) return { kind: "replace", roots };
+  if (prevPaused) return { kind: "stillPaused" };
   if (prevScoped) return { kind: "keep" };
   return { kind: "pause" };
 };
