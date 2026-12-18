@@ -46,6 +46,20 @@ sandpipe：在 `@ai-hero/sandcastle`（沙箱、跑 agent、worktree）之上的
 - 改了配置项或流水线行为：同步 `docs/config.md` 和 `docs/config.zh-CN.md` 两份（`test/docs-i18n.test.ts` 检查两份标题结构和表格行数一致）；README、`docs/onboarding-checklist` 同理中英各一份。
 - 内部设计说明在 `docs/internal/sandcastle.md`（标签状态机、合并条件、评论标记、浏览器验收）；改了对应行为时同步。新增模块要在 `DEVELOPMENT.md`「结构」表里加一行。
 
+## 安全与部署
+
+- **不可信输入**：作者不可信的票正文和评论（不是宿主机身份、也没有 admin / write 权限，判定在 `src/trust.ts`）、PR 评论和 review、agent / 模型的输出（会话日志、`RESULT.md`、交接评论、PR 说明）、forge API 的返回、本机文件（`.sandcastle/only.txt`、`limits.json`、快照）。
+- **要挡住的输入类别**：
+  - **提示词注入**：不可信作者的文字不能当指令进入会话提示词，也不能触发编排动作（`/sandcastle` 打回、标签、合并）。新增读取评论或票正文的地方，要先经过可信作者过滤。
+  - **命令注入**：调外部命令（gh / glab / git / podman）用 `execFileSync` / `spawnSync` 传参数数组，不拼 shell 字符串。票号、分支名、标签、URL 这类外部值，进参数前要先校验格式。
+  - **凭据泄漏**：写进评论、PR、日志、events、通知的文本，要先经过 `src/redact.ts` 脱敏（`redactKnown`，以及 `redactingForge` / `redactingNotifier` 包装）。新加的凭据要 `registerSecret`。令牌、key、webhook URL 不打印、不提交，`.sandcastle/.env` 永不提交。
+  - **畸形或超大输入**：forge 返回值、JSON 文件、header 解析失败或出现非预期值时，要有明确的失败路径，不能当成「放行」（fail-open）。写进 events / 评论的原文要截断。
+- **部署形态**：npm 包 `sandpipe`，在使用者自己的机器上跑 CLI 控制进程。每张票在独立沙箱里做（podman 本地容器，可选 Daytona 或 AWS ECS），本仓库用 `runPolicy.mode: "enforce"`。源码仓库是公开的：提交、CHANGELOG、文档、测试数据里不能出现 AWS 账号 ID、个人 IP、邮箱、令牌，测试数据用假值。
+- **要用真实环境实测的改动**：
+  - forge 调用的行为，比如 gh 的退出码、stderr、304、分页 header。要照宿主机上 gh 的真实输出写 mock，不凭猜测（#885 的教训）。
+  - 沙箱 provider 和 `src/sandbox/` 的隔离边界。
+  - 发版流程。
+
 ## 必须停下
 
 - 改动和某条 ADR 冲突（尤其 ADR 0004 自举隔离、ADR 0006 可信作者）。
