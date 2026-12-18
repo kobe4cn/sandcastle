@@ -8,3 +8,7 @@ dist/
 .playwright-cli/
 .pr-notes/
 .sandcastle-handoff.md
+
+# Sandcastle：范围热更新名单 only.txt（每轮重读、本机个人设置，不提交，#874）
+# Sandcastle: hot-reload scope list only.txt (re-read every pass, a per-machine personal setting, uncommitted, #874)
+.sandcastle/only.txt

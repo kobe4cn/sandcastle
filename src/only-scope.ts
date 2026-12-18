@@ -1,0 +1,76 @@
+// 范围热更新（#874）的纯函数：only.txt 名单的解析、文件对环境变量的替换、重读后范围的重建。
+// 这里不读文件、不调 forge：main.ts 的 reloadOnly / refreshOnly 只做编排，本模块保证合并规则可单测。
+// Pure functions for the hot-reloaded scope (#874): parsing the only.txt list, the file replacing the
+// environment variable, and rebuilding the scope after a re-read. No file or forge access here: main.ts's
+// reloadOnly / refreshOnly do the orchestration, and this module keeps the merge rules unit-testable.
+import type { OnlyExpansion } from "./guide.ts";
+
+/**
+ * 解析范围名单（#874）：逗号或换行分隔，去空白后 `#` 开头的行整行当注释、空行跳过；逗号后带 `#` 的票引用
+ * （如 `12, #13`）照 lifecycle.ts 的 onlyTicketNumbers 去掉开头的一个 `#`。重复的票只留一次，按第一次出现的
+ * 顺序。返回空数组表示不限范围。
+ * Parses the scope list (#874): comma or newline separated; a line whose trimmed form starts with `#` is a whole-line
+ * comment, blank lines are skipped; a ticket reference with a leading `#` after a comma (e.g. `12, #13`) loses that
+ * `#`, matching lifecycle.ts's onlyTicketNumbers. A repeated ticket keeps its first occurrence and order. An empty
+ * return means no scope limit.
+ */
+export const parseOnly = (text: string): string[] => {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    for (const token of line.split(",")) {
+      const name = token.trim().replace(/^#/, "");
+      if (name !== "" && !out.includes(name)) out.push(name);
+    }
+  }
+  return out;
+};
+
+/**
+ * 本轮生效的名单（#874）：文件存在（fileText 非 undefined）时以文件为准、整体替换环境变量——取并集的话，从
+ * 文件里删掉的票只要还在环境变量里就会继续被领取；文件不存在时用环境变量；文件为空（只有注释或空行）表示
+ * 不限范围，环境变量还设着也一样。
+ * The list in effect this pass (#874): a present file (fileText not undefined) wins and replaces the environment
+ * variable wholesale — with a union, a ticket removed from the file would keep being picked up while still listed in
+ * the variable; a missing file falls back to the variable; an empty file (comments and blank lines included) means no
+ * scope limit, even with the variable still set.
+ */
+export const resolveOnlyRoots = (fileText: string | undefined, env: string | undefined): string[] =>
+  parseOnly(fileText ?? env ?? "");
+
+/** nextScope 的结果：scope 是 allowed 查的字符串票号集合，byRoot 是各根票累计的后代。 / nextScope's result: scope is the string-number set allowed looks at, byRoot holds the descendants accumulated per root. */
+export interface NextScope {
+  /** 根票加上全部后代（字符串票号，供 allowed 查）。 / The roots plus every descendant (string numbers, for allowed's lookups). */
+  scope: Set<string>;
+  /** 根票 → 累计的后代；只含本次的根票，移出的根票连同后代一起消失。 / Root → accumulated descendants; current roots only, a removed root's descendants go with it. */
+  byRoot: Map<number, Set<number>>;
+}
+
+/**
+ * 重读名单后重建范围（#874）：每张在名单里的根票，后代取上一轮累计的（prevByRoot）并上本轮展开的
+ * （expansion）——根票还在名单里时，重读不清掉已展开的后代，展开失败（forge.issue 出错，descendants 为空或
+ * expansion 缺省）时保留上一轮的；根票被移出时它的后代一起丢掉，byRoot 里不再保留（重新加进来时重新展开）。
+ * scope 是全部根票加上 byRoot 里的全部后代。
+ * Rebuilds the scope after a re-read (#874): every root still in the list keeps its descendants from the previous
+ * pass (prevByRoot) unioned with this pass's expansion — a re-read never drops expanded descendants while the root
+ * stays named, and they survive a failed expansion (a forge.issue error: empty descendants or a missing expansion);
+ * a removed root's descendants go with it and leave byRoot (re-expanded if it comes back). scope is every root plus
+ * every descendant in byRoot.
+ */
+export const nextScope = (
+  roots: number[],
+  prevByRoot: Map<number, Set<number>>,
+  expansion: OnlyExpansion | undefined,
+): NextScope => {
+  const byRoot = new Map<number, Set<number>>();
+  for (const root of roots) {
+    const set = new Set<number>(prevByRoot.get(root) ?? []);
+    for (const n of expansion?.descendants.get(root) ?? []) set.add(n);
+    byRoot.set(root, set);
+  }
+  const scope = new Set<string>();
+  for (const root of roots) scope.add(String(root));
+  for (const set of byRoot.values()) for (const n of set) scope.add(String(n));
+  return { scope, byRoot };
+};

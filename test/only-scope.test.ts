@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import { nextScope, parseOnly, resolveOnlyRoots } from "../src/only-scope.ts";
+import { expandOnly, type OnlyExpansion } from "../src/guide.ts";
+
+describe("parseOnly（#874：only.txt 的名单解析）", () => {
+  it("逗号分隔", () => {
+    expect(parseOnly("12,13")).toEqual(["12", "13"]);
+  });
+
+  it("换行分隔，每行一张票", () => {
+    expect(parseOnly("12\n13")).toEqual(["12", "13"]);
+  });
+
+  it("逗号和换行混用、两端空白去掉", () => {
+    expect(parseOnly("12,\n13, 14")).toEqual(["12", "13", "14"]);
+  });
+
+  it("# 开头的行整行是注释，空行跳过", () => {
+    expect(parseOnly("# 只做这两张\n12\n\n  # 13 之后再放开\n13")).toEqual(["12", "13"]);
+  });
+
+  it("逗号后面带 # 的票引用照 onlyTicketNumbers 去掉开头的 #（12, #13）", () => {
+    expect(parseOnly("12, #13")).toEqual(["12", "13"]);
+  });
+
+  it("重复出现的票只留一次，顺序按第一次出现", () => {
+    expect(parseOnly("12,13,12")).toEqual(["12", "13"]);
+  });
+
+  it("CRLF 换行也认", () => {
+    expect(parseOnly("12\r\n13\r\n")).toEqual(["12", "13"]);
+  });
+
+  it("空串、只有注释和空行的内容返回空数组（不限范围）", () => {
+    expect(parseOnly("")).toEqual([]);
+    expect(parseOnly("# 注释\n\n# 另一条注释\n")).toEqual([]);
+  });
+
+  it("控制字符与超长内容不崩：两端的空白（含 TAB、CR）去掉，内部的原样留着（解析不出时由调用方沿用上一轮并警告）", () => {
+    expect(parseOnly("\t12\t,\r13\r")).toEqual(["12", "13"]);
+    const long = "9".repeat(5000);
+    expect(parseOnly(long)).toEqual([long]);
+  });
+});
+
+describe("resolveOnlyRoots（#874：文件优先于环境变量）", () => {
+  it("文件存在时以文件为准，整体替换环境变量，不取并集（从文件删掉的票不能靠环境变量留下）", () => {
+    expect(resolveOnlyRoots("12", "13,14")).toEqual(["12"]);
+  });
+
+  it("文件不存在（undefined）时用环境变量", () => {
+    expect(resolveOnlyRoots(undefined, "13,14")).toEqual(["13", "14"]);
+  });
+
+  it("文件为空（或只有注释）表示不限范围，环境变量还设着也一样", () => {
+    expect(resolveOnlyRoots("", "13")).toEqual([]);
+    expect(resolveOnlyRoots("# 全部先停一停\n", "13")).toEqual([]);
+  });
+
+  it("文件和环境变量都没有时是空数组（不限范围）", () => {
+    expect(resolveOnlyRoots(undefined, undefined)).toEqual([]);
+  });
+});
+
+describe("nextScope（#874：重读后重建范围）", () => {
+  // 一张票的正文只写 ## Split into 清单，其余部分无关。 / A ticket body holding only the ## Split into list; the rest doesn't matter here.
+  const split = (children: number[]) => `## What to build\n\n做。\n\n## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join("\n")}`;
+
+  it("根票和展开出的后代都在 scope 里，byRoot 按根票分账", () => {
+    const expansion = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
+    const { scope, byRoot } = nextScope([12], new Map(), expansion);
+    expect([...scope].sort()).toEqual(["12", "13"]);
+    expect(byRoot.get(12)).toEqual(new Set([13]));
+  });
+
+  it("两个调度轮之间往名单加一张票：新根进 scope，旧根已展开的后代保留", () => {
+    const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
+    const pass1 = nextScope([12], new Map(), first);
+    const second = expandOnly([12, 15], (n) => (n === 12 ? split([13]) : n === 15 ? split([16]) : undefined));
+    const pass2 = nextScope([12, 15], pass1.byRoot, second);
+    expect([...pass2.scope].sort()).toEqual(["12", "13", "15", "16"]);
+    expect(pass2.byRoot.get(12)).toEqual(new Set([13]));
+    expect(pass2.byRoot.get(15)).toEqual(new Set([16]));
+  });
+
+  it("从名单移出的根票连同它拆出的后代一起离开 scope，byRoot 里也不再保留", () => {
+    const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
+    const pass1 = nextScope([12], new Map(), first);
+    const pass2 = nextScope([15], pass1.byRoot, undefined);
+    expect([...pass2.scope]).toEqual(["15"]);
+    expect(pass2.byRoot.has(12)).toBe(false);
+    expect(pass2.byRoot.get(15)).toEqual(new Set());
+  });
+
+  it("根票还在名单里时，上一轮展开的后代不丢：这轮展开失败（descendants 空）也保留", () => {
+    const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
+    const pass1 = nextScope([12], new Map(), first);
+    const failed: OnlyExpansion = { descendants: new Map([[12, []]]), split: new Set() };
+    const pass2 = nextScope([12], pass1.byRoot, failed);
+    expect(pass2.byRoot.get(12)).toEqual(new Set([13]));
+    expect([...pass2.scope].sort()).toEqual(["12", "13"]);
+    // 还没来得及展开（expansion 缺省）也保留上一轮的后代。 / Also kept when the expansion hasn't run yet (undefined).
+    const pass3 = nextScope([12], pass1.byRoot, undefined);
+    expect(pass3.byRoot.get(12)).toEqual(new Set([13]));
+  });
+
+  it("新一轮展开出的后代并进上一轮的，重复的票只算一次", () => {
+    const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
+    const pass1 = nextScope([12], new Map(), first);
+    const second = expandOnly([12], (n) => (n === 12 ? split([13, 14]) : n === 13 ? split([14]) : undefined));
+    const pass2 = nextScope([12], pass1.byRoot, second);
+    expect(pass2.byRoot.get(12)).toEqual(new Set([13, 14]));
+    expect([...pass2.scope].sort()).toEqual(["12", "13", "14"]);
+  });
+});
