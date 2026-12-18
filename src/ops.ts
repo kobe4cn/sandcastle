@@ -39,6 +39,7 @@ import { classText, type FailureClass, type FailureEvent, EXTERNAL_QUOTA_REASON,
 import { duration } from "./gate-progress.ts";
 import { leaseValid, readLease, sameMachine, type Lease, type LeaseDeps } from "./lease.ts";
 import { runLockPath } from "./lifecycle.ts";
+import { clockHHMM } from "./alerts.ts";
 import { collectMetrics, readMetricsSnapshot, type Metrics } from "./metrics.ts";
 import type { S3Config } from "./profile.ts";
 import { t } from "./term.ts";
@@ -127,7 +128,7 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
       return { state, events: mine, lastFailureClass: mine.at(-1)?.class };
     }),
     events,
-    metrics: collectMetrics(root, deps.now?.() ?? new Date(), { queued: snap?.queued ?? [] }),
+    metrics: collectMetrics(root, deps.now?.() ?? new Date(), { queued: snap?.queued ?? [], quota: snap?.quota }),
     snapshotAt: snap?.at ?? null,
     // 其他机器不再只比 hostname（#483）：macOS 的 hostname 会变，sameMachine 先比租约的本机标识、缺了才比 hostname。 / "Another machine" no longer compares hostname alone (#483): macOS hostnames change, and sameMachine compares the lease's machine identity first, hostname only when it's missing.
     otherHost: lease !== null && !sameMachine(lease, leaseDeps),
@@ -229,12 +230,15 @@ function queueLine(queued: string[], snapshotAt: string | null): string {
 
 /**
  * 全局视图一段（#396，#374 子票 3）：在跑 / 排队 / 最近 24 小时的合并与 stuck / 按类别的失败分布（类别经
- * classText 按界面语言显示）/ 平均耗时（gate-progress 的 duration：不到一分钟秒、否则分钟）/ 当天 token。
- * 数据全来自 summarize 的 metrics（collectMetrics 只读本地），没有的项写「没有」。
+ * classText 按界面语言显示）/ 平均耗时（gate-progress 的 duration：不到一分钟秒、否则分钟）/ 当天 token /
+ * forge 额度（#870：逐项 remaining/limit，最早重置时刻取全部项里最小的 reset；快照没有 quota 或为空数组时
+ * 不出这一行）。数据全来自 summarize 的 metrics（collectMetrics 只读本地），没有的项写「没有」。
  * The global-view section (#396, #374's sub-ticket 3): running / queued / the last 24 hours' merges and stuck / the
  * per-class failure distribution (classes shown in the interface language via classText) / the average duration
- * (gate-progress's duration: seconds under a minute, minutes otherwise) / today's tokens. All of it comes from
- * summarize's metrics (collectMetrics, local reads only); missing items say "none".
+ * (gate-progress's duration: seconds under a minute, minutes otherwise) / today's tokens / the forge quotas (#870:
+ * per-entry remaining/limit, the earliest reset the smallest across all entries; no line when the snapshot carries
+ * no quota or an empty one). All of it comes from summarize's metrics (collectMetrics, local reads only); missing
+ * items say "none".
  */
 function globalLines(m: Metrics, snapshotAt: string | null): string[] {
   const none = t("没有", "none");
@@ -243,6 +247,12 @@ function globalLines(m: Metrics, snapshotAt: string | null): string[] {
     ? `  ${t("失败分布：", "Failures: ")}${none}`
     : t(`  失败分布：${byClass.join("、")}`, `  Failures: ${byClass.join(", ")}`);
   const avg = m.avgTicketMs === undefined ? none : duration(m.avgTicketMs);
+  const quota = m.quota === undefined || m.quota.length === 0
+    ? undefined
+    : t(
+      `  forge 额度：${m.quota.map((q) => `${q.resource} ${q.remaining}/${q.limit}`).join("、")}（最早 ${clockHHMM(Math.min(...m.quota.map((q) => q.reset)))} 重置）`,
+      `  Forge quota: ${m.quota.map((q) => `${q.resource} ${q.remaining}/${q.limit}`).join(", ")} (earliest resets at ${clockHHMM(Math.min(...m.quota.map((q) => q.reset)))})`,
+    );
   return [
     t("全局视图：", "Global view:"),
     runningLine(m.running),
@@ -251,26 +261,28 @@ function globalLines(m: Metrics, snapshotAt: string | null): string[] {
     failures,
     `  ${t("平均耗时：", "Average duration: ")}${avg}`,
     t(`  当天 token：${m.tokensToday}`, `  Tokens today: ${m.tokensToday}`),
+    ...(quota === undefined ? [] : [quota]),
   ];
 }
 
 /**
  * `sandpipe status`：控制进程租约（有没有有效的控制进程、pid、host、最后心跳，本机还是其他机器）+ 每张票当前的
  * 交付 / 尝试 / 阶段 / 结果 + 全局视图一段（在跑 / 排队 / 24 小时合并 / stuck / 失败分布 / 平均耗时 / 当天 token，
- * #396）。`--json` 把这些收成一个 JSON 对象（collectMetrics 的字段——avgTicketMs 没有时写 null，键一直在——加
- * lease / otherHost / snapshotAt）一口气输出，前面不打任何行；两种输出都只调一次 console.log，照旧不连 forge、
- * 不写文件、退出码 0（ADR 0009）。
+ * #396）。`--json` 把这些收成一个 JSON 对象（collectMetrics 的字段——avgTicketMs 没有时写 null、quota 没有
+ * 时写 null，键一直在——加 lease / otherHost / snapshotAt）一口气输出，前面不打任何行；两种输出都只调一次
+ * console.log，照旧不连 forge、不写文件、退出码 0（ADR 0009）。
  * `sandpipe status`: the control-process lease (whether one holds, its pid, host, last heartbeat, this or another
  * machine) + each ticket's current delivery / attempt / phase / result + one global-view section (running / queued /
  * 24-hour merges / stuck / failure distribution / average duration / today's tokens, #396). `--json` folds it all into
- * one JSON object (collectMetrics' fields — avgTicketMs null when absent, the key always there — plus lease /
- * otherHost / snapshotAt) printed in one go with no line before it; either output makes exactly one console.log call
+ * one JSON object (collectMetrics' fields — avgTicketMs null when absent and quota null when absent, the key always
+ * there — plus lease / otherHost / snapshotAt) printed in one go with no line before it; either output makes exactly
+ * one console.log call
  * and still contacts no forge, writes nothing, exits 0 (ADR 0009).
  */
 export function status(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
   const s = summarize(root, deps);
   if (args.includes("--json")) {
-    console.log(JSON.stringify({ ...s.metrics, avgTicketMs: s.metrics.avgTicketMs ?? null, lease: s.lease, otherHost: s.otherHost, snapshotAt: s.snapshotAt }, null, 2));
+    console.log(JSON.stringify({ ...s.metrics, avgTicketMs: s.metrics.avgTicketMs ?? null, quota: s.metrics.quota ?? null, lease: s.lease, otherHost: s.otherHost, snapshotAt: s.snapshotAt }, null, 2));
     return;
   }
   const lines = [

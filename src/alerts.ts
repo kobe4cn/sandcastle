@@ -1,13 +1,17 @@
 // 「需要人管」的运行级告警判定（#374 子票 4，#397）：磁盘不足（diskLow）、当天预算到上限（budget）、
 // 连续调度失败（scheduleFailing）要不要发通知，全部抽成纯函数，主循环只负责调用（去重规则是 #374
 // 代拍板第 4 条）。去重靠状态变化，不靠带数字的文本——磁盘剩余字节、已用 token 每轮都不同，放进去
-// 就没有「文本没变」可言，会每轮重发。票 stuck、main-broken 已经在发，不在这里。
+// 就没有「文本没变」可言，会每轮重发。票 stuck、main-broken 已经在发，不在这里。#870 加 forge 额度：
+// 低到阈值（quotaLow / quotaAlert）只打终端 ⚠ 并放慢轮询，不发通知。
 // Run-level "needs a human" alert decisions (#374 child 4, #397): whether to notify about low disk (diskLow), the
 // day budget cap (budget) or repeated scheduling failures (scheduleFailing), all as pure functions with the main
 // loop reduced to calling them (the dedup rules are #374's delegated decision 4). Deduplication works on state
 // transitions, not on texts carrying numbers — free bytes and spent tokens differ every pass, so a text containing
 // them is never "unchanged" and would re-send each pass. Ticket-stuck and main-broken are already sent; not here.
+// #870 adds the forge quota: below threshold (quotaLow / quotaAlert) only prints a terminal ⚠ and slows polling,
+// no notification.
 
+import type { ForgeQuota } from "./forge.ts";
 import type { DiskResult } from "./preflight.ts";
 
 /**
@@ -57,4 +61,41 @@ export function dayCapAlert(prevHit: boolean, hit: boolean): boolean {
  */
 export function scheduleFailAlert(next: number, max: number): boolean {
   return next === max - 1;
+}
+
+/**
+ * 从额度列表里找出剩余低于上限 `ratio`（默认 10%）的资源名：`limit > 0 && remaining < limit * ratio`。
+ * limit 为 0 的项不算（比例没法算）；quota 缺省（forge 没实现 rateLimit 或读失败）或空数组返回空——
+ * 没有数据不算低，调度不该被它放慢。
+ * Picks the resources whose remaining quota sits below `ratio` of the limit (default 10%):
+ * `limit > 0 && remaining < limit * ratio`. Entries with a zero limit never count (no ratio to compute);
+ * an absent quota (forge without rateLimit or a failed read) or an empty array yields an empty list —
+ * no data is not low quota, and scheduling must not slow down for it.
+ */
+export function quotaLow(quota: readonly ForgeQuota[] | undefined, ratio = 0.1): string[] {
+  return (quota ?? [])
+    .filter((q) => q.limit > 0 && q.remaining < q.limit * ratio)
+    .map((q) => q.resource);
+}
+
+/**
+ * 低额度告警的去重判定：从不低变成低（`!prevLow && low.length > 0`）时才发；恢复后再进入会再发，
+ * 照 `dayCapAlert` 的写法。判断依据是 quotaLow 的返回，不是文本（带数字的文本每轮都变）。
+ * The low-quota alert's dedup decision: sent only on the transition into low quota
+ * (`!prevLow && low.length > 0`); after recovering, re-entering sends again, in the style of `dayCapAlert`.
+ * It judges on quotaLow's return, not on text (a text carrying numbers changes every pass).
+ */
+export function quotaAlert(prevLow: boolean, low: readonly string[]): boolean {
+  return !prevLow && low.length > 0;
+}
+
+/**
+ * Unix 秒的重置时刻格式化成本地 HH:MM（两位补零）：status 的额度行和 ⚠ 告警共用。digest.ts 里有一份内联
+ * 的同款格式化但没导出，这里另立一份导出的。
+ * Formats a Unix-second reset time as local HH:MM (zero-padded): shared by status's quota line and the ⚠ alert.
+ * digest.ts carries an identical inline formatter but doesn't export it, so this one exists separately.
+ */
+export function clockHHMM(resetSec: number): string {
+  const d = new Date(resetSec * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }

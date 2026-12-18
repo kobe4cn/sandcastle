@@ -2,7 +2,8 @@
 // 连续调度失败的计数到阈值；再加一条六类事件各触发一次的整合用例（stuck / mainBroken 已有渠道直接用
 // 真 notifier 发，三类新事件由 alerts 的判断结果决定，exited 由 main.ts 接线时发，假 fetch 收到对应的 event）。
 import { describe, expect, it } from "vitest";
-import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "../src/alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, scheduleFailAlert } from "../src/alerts.ts";
+import type { ForgeQuota } from "../src/forge.ts";
 import { SCHEDULE_FAIL_MAX } from "../src/lifecycle.ts";
 import type { DiskResult } from "../src/preflight.ts";
 import { createNotifier } from "../src/notify.ts";
@@ -72,6 +73,65 @@ describe("scheduleFailAlert", () => {
     expect(scheduleFailAlert(1, SCHEDULE_FAIL_MAX)).toBe(false);
     expect(scheduleFailAlert(2, SCHEDULE_FAIL_MAX)).toBe(true);
     expect(scheduleFailAlert(3, SCHEDULE_FAIL_MAX)).toBe(false);
+  });
+});
+
+describe("quotaLow", () => {
+  /** 一项额度，reset 统一给一个固定值（本函数不关心重置时刻）。 / One quota entry, reset fixed (irrelevant here). */
+  const q = (resource: string, remaining: number, limit: number): ForgeQuota => ({ resource, remaining, limit, reset: 1790000000 });
+
+  it("返回低于阈值的 resource 名：search 2/30 命中（阈值 3），core 4950/5000、graphql 3162/5000 不命中", () => {
+    expect(quotaLow([q("core", 4950, 5000), q("graphql", 3162, 5000), q("search", 2, 30)])).toEqual(["search"]);
+  });
+
+  it("恰好等于阈值（remaining == limit * ratio）不算低", () => {
+    expect(quotaLow([q("core", 500, 5000)])).toEqual([]);
+  });
+
+  it("limit 为 0 不算低：比例没法算，remaining 再小也不算", () => {
+    expect(quotaLow([q("search", 0, 0)])).toEqual([]);
+    expect(quotaLow([q("search", -1, 0)])).toEqual([]);
+  });
+
+  it("quota 缺省（forge 没实现 rateLimit 或读失败）或空数组返回空", () => {
+    expect(quotaLow(undefined)).toEqual([]);
+    expect(quotaLow([])).toEqual([]);
+  });
+
+  it("自定义 ratio 生效（默认 0.1）", () => {
+    expect(quotaLow([q("core", 900, 5000)])).toEqual([]);
+    expect(quotaLow([q("core", 900, 5000)], 0.2)).toEqual(["core"]);
+  });
+});
+
+describe("quotaAlert", () => {
+  it("从不低变成低才发；一直低、低→恢复、一直不低都不发", () => {
+    expect(quotaAlert(false, ["search"])).toBe(true);
+    expect(quotaAlert(true, ["search"])).toBe(false);
+    expect(quotaAlert(true, [])).toBe(false);
+    expect(quotaAlert(false, [])).toBe(false);
+  });
+
+  it("序列：不低→低→仍低→恢复→再低，只在两次进入低的那轮发", () => {
+    let prev = false;
+    const sends: boolean[] = [];
+    for (const low of [[], ["search"], ["search"], [], ["search"]]) {
+      sends.push(quotaAlert(prev, low));
+      prev = low.length > 0;
+    }
+    expect(sends).toEqual([false, true, false, false, true]);
+  });
+});
+
+describe("clockHHMM", () => {
+  it("Unix 秒转本地 HH:MM，两位补零", () => {
+    // 用本地时间构造时刻再反推 Unix 秒：vitest 没固定 TZ，期望值不写死时区。 / Build the moment in local time and
+    // derive the Unix seconds back: vitest pins no TZ, so the expectation must not hard-code a zone.
+    const local = new Date(2026, 11, 18, 3, 5, 0);
+    expect(clockHHMM(Math.floor(local.getTime() / 1000))).toBe("03:05");
+    const reset = 1790000000;
+    const e = new Date(reset * 1000);
+    expect(clockHHMM(reset)).toBe(`${String(e.getHours()).padStart(2, "0")}:${String(e.getMinutes()).padStart(2, "0")}`);
   });
 });
 
