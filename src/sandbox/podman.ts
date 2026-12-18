@@ -362,6 +362,24 @@ export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxP
   // mkdirSync throw, only with a clearer message.
   const failed = [...mkdirErrors.entries()].find(([p]) => p !== refDir);
   if (failed) throw new Error(t(`minimal 可写层 ${failed[0]} 建不出来：${failed[1]}`, `minimal writable layer ${failed[0]} cannot be created: ${failed[1]}`));
+  // 分支 ref 前缀目录（refs/heads/<前缀>）里放一个空的占位目录 .keep：git 删分支或 pack-refs 会把变空的父目录一起删掉，目录一被重建（新 inode）
+  // bind mount 还绑在旧 inode 上，沙箱里 git commit 就报 Read-only file system（#697）。占位目录让前缀目录永远不为空、不会被删；用目录不用文件，
+  // 散落的 .keep 文件会被 git fsck 报成 badRefName。放失败只打一行警告、照常起沙箱（目录被删只是少数情况，不因此 fail-closed）；
+  // 分支名不带斜杠时 refDir 就是 refs/heads 本身，git 从不删它，不用放。
+  // Place an empty placeholder directory .keep inside the branch ref prefix directory (refs/heads/<prefix>): git deletes emptied parent directories when
+  // deleting a branch or packing refs, and once that directory is recreated (new inode) the bind mount still points at the old one, so git commit inside
+  // the sandbox reports Read-only file system (#697). The placeholder keeps the prefix directory non-empty so it survives; a directory, not a file, because
+  // a stray .keep file is reported by git fsck as badRefName. Failure to place it only warns and the sandbox still starts (the deleted-directory case is
+  // rare, so no fail-closed here); with a slash-free branch refDir is refs/heads itself, which git never deletes, so nothing is placed.
+  if (refDir && refDir !== join(co.hostRepoPath, ".git", "refs", "heads")) {
+    const keep = join(refDir, ".keep");
+    try {
+      (deps.mkdir ?? mkdirSync)(keep, { recursive: true });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`  ⚠ ${t(`占位目录 ${keep} 建不出来（${msg}），沙箱照常启动`, `cannot create the placeholder directory ${keep} (${msg}); the sandbox still starts`)}`);
+    }
+  }
   return planned;
 }
 
