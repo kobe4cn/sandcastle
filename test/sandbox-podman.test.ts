@@ -8,7 +8,7 @@
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
 // #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
 // #812 adds the fail-fast cases for minimal: when the branch ref directory's writable layer is missing (branch unreadable, the layer absent from the plan, or the directory can't be created), create refuses outright and no container starts.
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
@@ -232,6 +232,71 @@ describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）",
       expect(vs).toContain(`${git}/logs:${git}/logs:z`);
       expect(vs).toContain(`${git}/worktrees/sandcastle-issue-7:${git}/worktrees/sandcastle-issue-7:z`);
       await box.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：create 在分支 ref 前缀目录放 .keep 占位目录，删空最后一个散 ref 并 pack-refs 后目录还在、inode 不变（#697）", async () => {
+    const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      podmanCalls.length = 0;
+      const box = await create({ mountsMode: "minimal" }, minimalCo(root, wt));
+      expect(statSync(join(heads, ".keep")).isDirectory()).toBe(true);
+      const ino = statSync(heads).ino;
+      // 复现 #697 的宿主机操作：issue-7 被 worktree 检出删不了，先建一个散 ref 再删，git 删完顺手清空目录（有 .keep 就清不掉），再 pack-refs 修剪一遍。
+      // Reproduce the host-side operations of #697: issue-7 is checked out in a worktree and can't be deleted, so create another loose ref, delete it
+      // (git prunes the emptied directory — .keep keeps it alive), then pack refs with prune on top.
+      const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+      git("branch", "sandcastle/tmp");
+      git("branch", "-D", "sandcastle/tmp");
+      git("pack-refs", "--all", "--prune");
+      expect(existsSync(heads)).toBe(true);
+      expect(statSync(heads).ino).toBe(ino);
+      // .keep 是目录不是文件，for-each-ref 不列出它，fsck 也不报坏 ref（放文件会被报 badRefName）。
+      // .keep is a directory, not a file: for-each-ref doesn't list it and fsck stays clean (a file would be reported as badRefName).
+      expect(git("for-each-ref", "--format=%(refname)")).not.toContain(".keep");
+      expect(() => execFileSync("git", ["-C", root, "fsck"], { stdio: "ignore" })).not.toThrow();
+      await box.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：放 .keep 失败只打一行警告，不抛错、挂载计划照常返回（#697）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        // 只让 .keep 那次 mkdir 报错：其余可写层照常建，走得到放占位目录这一步。
+        // Only the .keep mkdir fails: the other writable layers are created as usual, so the placeholder step is reached.
+        const planned = actualMounts(minimalCo(root, wt), "minimal", {
+          mkdir: (p, o) => (String(p).endsWith(".keep") ? (() => { throw new Error("boom"); })() : mkdirSync(p, o)),
+        });
+        expect(planned.some((m) => m.kind === "git-writable" && m.hostPath === heads)).toBe(true);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]?.[0]).toContain(heads);
+        expect(warn.mock.calls[0]?.[0]).toContain("boom");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：分支名不带斜杠时不放 .keep（refDir 就是 refs/heads，git 不会删它）（#697）", async () => {
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      // 照 detachHead 的写法把 gitdir/HEAD 指到无斜杠分支：worktreeGit 读得到分支，refDir 算出来是 refs/heads 本身。
+      // Point the gitdir/HEAD at a slash-free branch like detachHead does: worktreeGit finds the branch and refDir comes out as refs/heads itself.
+      writeFileSync(join(root, ".git", "worktrees", "sandcastle-issue-7", "HEAD"), "ref: refs/heads/issue7\n");
+      actualMounts(minimalCo(root, wt), "minimal");
+      expect(existsSync(join(root, ".git", "refs", "heads", ".keep"))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

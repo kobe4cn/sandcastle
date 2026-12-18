@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 模板 models.json 补 verify / accept 两个阶段，doctor 标注靠回退得到档案的阶段（#905）：`templates/.sandcastle/models.json` 的 `phases` 按 `PHASES` 顺序补 `"verify": ["opus"]`（implement 后）和 `"accept": ["opus"]`（末尾）——此前模板只列到 re-review，onboard 生成的新项目里 verify / accept 会悄悄沿用回退阶段的档案（verify→implement、accept→review，ADR 0019），implement 配了便宜模型或带 `SANDCASTLE_NO_IMAGES` 的档案时浏览器验收（verify）也跟着用。`src/models.ts` 的 `parseConfig` 在借回退档案处记下 `fallbacks`（按 `PHASES` 顺序，回退规则仍只有这一处）并经 `inspectModels()` 带出；`src/doctor.ts` 的 models.json 一项在行尾逐个接说明「（verify 未配置，沿用 implement）」/ "(verify not set, using implement's)"，级别不变（不升 warn，老项目升级后不多出警告），配齐时不出现说明。`test/onboard.test.ts` 新增模板 phases 键集合等于 `PHASES` 的用例（顺序也锁住，防止后加阶段再漏模板），`test/doctor.test.ts` 新增缺 verify / accept 时仍 ok 且带两段说明（中文、英文项目各一条）与配齐时无说明的用例，`test/models.test.ts` 的回退用例顺带断言 `fallbacks`；docs/config 中英同步（closes #905）
+- minimal 挂载不再因宿主机删空分支 ref 目录而在沙箱里提交失败（#697）：`src/sandbox/podman.ts` 的 `actualMounts` 在全部 fail-fast 检查通过后，往分支 ref 的前缀目录（`refs/heads/<前缀>`）里放一个空的占位目录 `.keep`——git 删分支或 `pack-refs` 会把变空的父目录一起删掉，目录被重建（新 inode）后 bind mount 还绑在旧 inode 上，沙箱里 `git commit` 就报 `Read-only file system`；占位目录让前缀目录永远不为空。分支名不带斜杠时不放（`refDir` 就是 `refs/heads` 本身，git 从不删它）；放失败只打一行警告（带路径和错误信息）、照常起沙箱，不拦。用目录不用文件：散落的 `.keep` 文件会被 `git fsck` 报成 badRefName。`test/sandbox-podman.test.ts` 新增 3 条（删最后一个散 ref 加 `pack-refs --all --prune` 后前缀目录还在、inode 不变，`for-each-ref` 不列出 `.keep`、`fsck` 干净；注入 mkdir 让 `.keep` 建失败时只警告、挂载计划照常返回；不带斜杠的分支名不放 `.keep`）；docs/config 中英在 `runPolicy` 行的 minimal 挂载说明里补这个占位目录（closes #697）
 
 ## 1.6.0
 
