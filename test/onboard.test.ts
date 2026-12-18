@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { detectProject, parseRemoteUrl, pyprojectHasDevExtra, pyprojectHasDevGroup, pyprojectName, type ProjectFacts, type ServiceEnvKey } from "../src/detect.ts";
-import { credentialUniverse } from "../src/models.ts";
+import { credentialUniverse, PHASES } from "../src/models.ts";
 import { resolveServices } from "../src/services.ts";
 import { checkCapabilities } from "../src/sandbox/capabilities.ts";
 import { phaseCredentials } from "../src/sandbox/credentials.ts";
@@ -316,6 +316,13 @@ describe("PROJECT.md 草稿的测试命令安静写法（#794）", () => {
       format: undefined,
       e2e: undefined,
     });
+  });
+});
+
+describe("models.json 模板的 phases（#905）", () => {
+  it("模板 phases 键集合与 PHASES 完全一致（顺序也锁住）：后加阶段不漏模板", () => {
+    const template = JSON.parse(readFileSync(new URL("../templates/.sandcastle/models.json", import.meta.url), "utf8")) as { phases: Record<string, string[]> };
+    expect(Object.keys(template.phases)).toEqual([...PHASES]);
   });
 });
 

@@ -684,9 +684,10 @@ export async function diagnose(opts: {
   let models: ReturnType<typeof inspectModels> | undefined;
   try {
     models = withCwd(cwd, inspectModels);
-    const summary = Object.entries(models.phases)
-      .map(([p, list]) => `${p}=${list.join("→")}`)
-      .join(" ");
+    // 靠回退得到档案的阶段在行尾标一句（级别不变）：没写的阶段悄悄借了回退阶段的档案，配置的人得看得出来（#905）。
+    // Phases running on a borrowed fallback get a trailing note (level unchanged): a phase that wasn't listed quietly borrowed its fallback's profiles, and whoever edits the config should see it (#905).
+    const fallbackNotes = models.fallbacks.map((f) => t(`（${f.phase} 未配置，沿用 ${f.from}）`, `(${f.phase} not set, using ${f.from}'s)`));
+    const summary = [...Object.entries(models.phases).map(([p, list]) => `${p}=${list.join("→")}`), ...fallbackNotes].join(" ");
     if (models.warnings.length) add("models.json", "warn", [summary, ...models.warnings].join(t("；", "; ")));
     else add("models.json", "ok", summary);
   } catch (e) {
