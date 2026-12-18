@@ -315,6 +315,11 @@ const zh = {
   reprep: (max: number, budget: string, stuckLabel: string) =>
     `${max} 次会话内没有完成。${budget} 下次调度时 prep 会按上面 implementer 的进度评论重新准备：指引不对就重写，票太大就把没完成的验收标准拆成子票。再没做完就打 ${stuckLabel}。`,
   reprepCommits: (branch: string, log: string) => `\n\n分支 \`${branch}\` 上已有的提交：\n\n${log}`,
+  /** prep 写坏正文后控制器的恢复评论（#883）：lost 列出丢掉的 `## ` 标题（正文变空时为空），恢复快照、去掉 prepped、下一轮重新 prep。 / The controller's restore comment after prep broke the body (#883): lost lists the dropped `## ` headings (empty for an emptied body); snapshot restored, prepped removed, prepped again next pass. */
+  prepBodyRestored: (lost: readonly string[], preppedLabel: string) =>
+    lost.length === 0
+      ? `prep 把票正文写成了空（gh 失败时重定向先建了空文件），已恢复成 prep 开始前的快照，并去掉了 ${preppedLabel}，下一轮调度会重新 prep。`
+      : `prep 把票正文写坏了：丢了 ${lost.map((h) => `\`## ${h}\``).join("、")}。已恢复成 prep 开始前的快照，并去掉了 ${preppedLabel}，下一轮调度会重新 prep。`,
   // 认领 / 释放（#370、ADR 0014）：随隐藏标记一起发的人能读懂的说明；claimTaken 是控制进程的终端日志。
   // Claim / release (#370, ADR 0014): the human-readable note posted with the hidden marker; claimTaken is the controller's terminal log.
   claimed: "本机认领了这张票，马上开工；范围重叠的其他控制进程会跳过它（ADR 0014）。结束时再发一条释放评论。",
@@ -705,6 +710,10 @@ const en: Messages = {
   reprep: (max, budget, stuckLabel) =>
     `Not done within ${max} session(s). ${budget} At the next schedule prep will re-prepare from the implementer's progress comments above: rewrite the guide if it is wrong, or split the unfinished acceptance criteria into sub-tickets if the ticket is too big. If it still is not done, it gets ${stuckLabel}.`,
   reprepCommits: (branch, log) => `\n\nCommits already on \`${branch}\`:\n\n${log}`,
+  prepBodyRestored: (lost, preppedLabel) =>
+    lost.length === 0
+      ? `prep emptied the ticket body (a failed gh had already created an empty file via redirection); it has been restored from the snapshot taken before prep started, ${preppedLabel} removed, and prep runs again next pass.`
+      : `prep broke the ticket body: ${lost.map((h) => `\`## ${h}\``).join(", ")} went missing. It has been restored from the snapshot taken before prep started, ${preppedLabel} removed, and prep runs again next pass.`,
   claimed: "This machine has claimed the ticket and is starting on it; controllers with overlapping scopes will skip it (ADR 0014). A release comment follows when it's done.",
   claimTaken: (id, by) => `  ⏸ #${id} is claimed by ${by}; skipping`,
   released: "This machine has released its claim on the ticket; other controllers may take it over.",
