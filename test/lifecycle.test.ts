@@ -21,6 +21,7 @@ import {
   onlyTicketNumbers,
   DEFAULT_STOP_TIMEOUT_MS,
   stopTimeoutMs,
+  MAX_STOP_TIMEOUT_MS,
 } from "../src/lifecycle.ts";
 import { nodeRepo } from "./fixtures.ts";
 import { leaseResource, readLease, writeLease } from "../src/lease.ts";
@@ -1270,6 +1271,19 @@ describe("stopTimeoutMs（#875）", () => {
     stopTimeoutMs("12\t3", (l) => lines.push(l));
     expect(lines[0]).not.toContain("\t");
     expect(lines[0]).toContain("\\t");
+    expect(take()).toEqual([]);
+  });
+
+  it("超出 setTimeout 上限（2^31−1 毫秒）：警告一次后截到上限，不让 Node 改成 1ms 立即强杀", () => {
+    expect(MAX_STOP_TIMEOUT_MS).toBe(2_147_483_647);
+    for (const raw of ["2147484", "99999999", "99999999999999999999"]) {
+      const lines: string[] = [];
+      expect(stopTimeoutMs(raw, (l) => lines.push(l))).toBe(MAX_STOP_TIMEOUT_MS);
+      expect(lines.length).toBe(1);
+      expect(lines[0]).toContain("SANDPIPE_STOP_TIMEOUT");
+      expect(lines[0]).toContain(JSON.stringify(raw));
+    }
+    expect(stopTimeoutMs("2147483", (l) => warn.push(l))).toBe(2_147_483_000);
     expect(take()).toEqual([]);
   });
 });

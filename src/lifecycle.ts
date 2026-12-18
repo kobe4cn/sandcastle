@@ -1032,10 +1032,21 @@ export async function capWait(p: Promise<unknown>, ms: number): Promise<void> {
 export const DEFAULT_STOP_TIMEOUT_MS = 600_000;
 
 /**
- * 解析 SANDPIPE_STOP_TIMEOUT（#875，非负整数秒，毫秒返回）：没设或空白用默认、不警告；不是非负整数秒警告后用默认。
+ * 停止上限的最大值：setTimeout 能接受的最大延时 2^31−1 毫秒（约 24.8 天）。超过它 Node 会报 TimeoutOverflowWarning
+ * 并把延时改成 1 毫秒——第一次信号后立即强杀，正好和「想等很久」相反，所以 stopTimeoutMs 截到这里。
+ * The ceiling for the stop deadline: setTimeout's maximum delay, 2^31−1 ms (about 24.8 days). Past it Node emits a
+ * TimeoutOverflowWarning and fires after 1 ms instead — an immediate force-kill, the opposite of "wait a long time" —
+ * so stopTimeoutMs clamps to this.
+ */
+export const MAX_STOP_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * 解析 SANDPIPE_STOP_TIMEOUT（#875，非负整数秒，毫秒返回）：没设或空白用默认、不警告；不是非负整数秒警告后用默认；
+ * 超过 MAX_STOP_TIMEOUT_MS 警告后截到上限。
  * 原值经 JSON.stringify 回显——环境变量是不可信输入，控制字符 / 引号会被转义，不进日志原文。
  * Parses SANDPIPE_STOP_TIMEOUT (#875, a non-negative integer number of seconds, returned in ms): unset or blank
- * takes the default without a warning; anything else warns and falls back to the default. The raw value is echoed
+ * takes the default without a warning; anything else warns and falls back to the default; past MAX_STOP_TIMEOUT_MS
+ * it warns and clamps to that ceiling. The raw value is echoed
  * through JSON.stringify — the env var is untrusted input, so control characters and quotes come out escaped,
  * never as raw log text.
  */
@@ -1051,7 +1062,17 @@ export function stopTimeoutMs(raw: string | undefined, warn: (line: string) => v
       );
     return DEFAULT_STOP_TIMEOUT_MS;
   }
-  return Number(text) * 1000;
+  const ms = Number(text) * 1000;
+  if (ms > MAX_STOP_TIMEOUT_MS) {
+    warn(
+      t(
+        `  ⚠ SANDPIPE_STOP_TIMEOUT=${JSON.stringify(raw ?? "")} 超过上限 ${Math.floor(MAX_STOP_TIMEOUT_MS / 1000)} 秒（约 24.8 天），按上限等待`,
+        `  ⚠ SANDPIPE_STOP_TIMEOUT=${JSON.stringify(raw ?? "")} exceeds the maximum of ${Math.floor(MAX_STOP_TIMEOUT_MS / 1000)} s (about 24.8 days); waiting the maximum instead`,
+      ),
+    );
+    return MAX_STOP_TIMEOUT_MS;
+  }
+  return ms;
 }
 
 /**
