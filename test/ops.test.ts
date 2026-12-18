@@ -260,9 +260,78 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out).toContain("策略阻断: 2");
     expect(out).toContain("平均耗时：472.0 分钟");
     expect(out).toContain("当天 token：5350");
+    // 种子的快照不带 quota：不出额度行（验收标准 1）。 / The seeded snapshot carries no quota: no quota line (AC 1).
+    expect(out).not.toContain("forge 额度");
     // 租约 host 就是注入的本机名：标「本机」、不标「其他机器」。 / The lease's host is the injected local name: marked "this machine", not "another".
     expect(out).toContain("@ here (本机");
     expect(out).not.toContain("其他机器");
+  });
+
+  it("status 全局视图带 forge 额度：逐项 remaining/limit、最早重置时刻取全部项的最小 reset（验收标准 1，#870）", () => {
+    const root = seeded();
+    // 重写快照带上 quota（#869 写进快照的字段）：三项额度，search 的 reset 最早。 / Rewrite the snapshot with quota
+    // (the #869 field): three entries, search's reset earliest.
+    writeMetrics(root, {
+      at: "2026-11-29T11:00:00.000Z",
+      running: [{ issue: "258", phase: "gate" }],
+      queued: ["300", "301"],
+      merged24h: 1,
+      stuck: 1,
+      failuresByClass: { code: 2 },
+      avgTicketMs: 28 * 3_600_000,
+      tokensToday: 5350,
+      quota: [
+        { resource: "core", remaining: 4950, limit: 5000, reset: 1790000030 },
+        { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790000060 },
+        { resource: "search", remaining: 2, limit: 30, reset: 1790000000 },
+      ],
+    });
+    const out = run((a) => status(a, root, { ...deps(), now: () => NOW }), []);
+    expect(out).toContain("forge 额度：core 4950/5000、graphql 3162/5000、search 2/30");
+    // 最早重置取全部项（不只低额度项）里最小的 reset，HH:MM 按本地时区现算（vitest 没固定 TZ）。
+    // The earliest reset takes the smallest across all entries (not only the low ones); HH:MM computed in local time (vitest pins no TZ).
+    const earliest = new Date(1790000000 * 1000);
+    const hhmm = `${String(earliest.getHours()).padStart(2, "0")}:${String(earliest.getMinutes()).padStart(2, "0")}`;
+    expect(out).toContain(`（最早 ${hhmm} 重置）`);
+  });
+
+  it("快照的 quota 是空数组：和缺省一样不出额度行（验收标准 1，#870）", () => {
+    const root = seeded();
+    writeMetrics(root, {
+      at: "2026-11-29T11:00:00.000Z",
+      running: [{ issue: "258", phase: "gate" }],
+      queued: ["300", "301"],
+      merged24h: 1,
+      stuck: 1,
+      failuresByClass: { code: 2 },
+      tokensToday: 5350,
+      quota: [],
+    });
+    expect(run((a) => status(a, root, { ...deps(), now: () => NOW }), [])).not.toContain("forge 额度");
+  });
+
+  it("status --json 原样带出快照里的 quota（验收标准 1，#870）", () => {
+    const root = seeded();
+    writeMetrics(root, {
+      at: "2026-11-29T11:00:00.000Z",
+      running: [{ issue: "258", phase: "gate" }],
+      queued: ["300", "301"],
+      merged24h: 1,
+      stuck: 1,
+      failuresByClass: { code: 2 },
+      tokensToday: 5350,
+      quota: [
+        { resource: "core", remaining: 4950, limit: 5000, reset: 1790000030 },
+        { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790000060 },
+        { resource: "search", remaining: 2, limit: 30, reset: 1790000000 },
+      ],
+    });
+    const json = run((a) => status(a, root, { ...deps(), now: () => NOW }), ["--json"]);
+    expect((JSON.parse(json) as Record<string, unknown>).quota).toEqual([
+      { resource: "core", remaining: 4950, limit: 5000, reset: 1790000030 },
+      { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790000060 },
+      { resource: "search", remaining: 2, limit: 30, reset: 1790000000 },
+    ]);
   });
 
   it("注入的租约 host 不是本机（云上的机器看）：标明「其他机器 <host>」（验收标准 1，#374 代拍板第 2 条）", () => {
@@ -295,6 +364,8 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out).not.toContain("排队（截至");
     expect(out).toContain("平均耗时：没有");
     expect(out).toContain("失败分布：");
+    // 没有快照也没有额度行（验收标准 1）。 / No snapshot, no quota line either (AC 1).
+    expect(out).not.toContain("forge 额度");
   });
 
   it("status --json：一份合法 JSON——字段和 Metrics 一致（队列来自快照、at 是注入的 now），另有 lease / otherHost / snapshotAt，退出码 0（验收标准 2）", () => {
@@ -309,6 +380,9 @@ describe("status / runs / inspect（只读命令）", () => {
       snapshotAt: "2026-11-29T11:00:00.000Z",
       otherHost: false,
     });
+    // 快照不带 quota 时 --json 写 null：键一直在，消费方不用猜（验收标准 1）。 / With no quota in the snapshot --json
+    // writes null: the key always exists, consumers need not guess (AC 1).
+    expect(v.quota).toBeNull();
     expect(v.lease).toMatchObject({ valid: true });
     // 只调一次 console.log（整份 JSON 一口气输出，前面不打任何行）。 / Exactly one console.log (the whole JSON at once, no line before it).
     expect(out.startsWith("{")).toBe(true);
@@ -330,6 +404,7 @@ describe("status / runs / inspect（只读命令）", () => {
     // 没有的值写 null：键一直在，消费方不用猜（#396 代拍板第 1 条）。 / Missing values are null: the key always exists, consumers need not guess (#396's decided comment 1).
     expect(v.avgTicketMs).toBeNull();
     expect(v.snapshotAt).toBeNull();
+    expect(v.quota).toBeNull();
     expect(v.otherHost).toBe(false);
     expect(v.lease).toEqual({ lease: null, valid: false });
     expect(process.exitCode ?? 0).toBe(0);
@@ -785,6 +860,30 @@ describe("英文文案", () => {
     expect(out).toContain("Tokens today: 5350");
     expect(out).toContain("other machine here");
     expect(out).not.toContain("this machine");
+  });
+
+  it("status 的 forge 额度行有英文（#870）：逐项 remaining/limit、最早重置时刻（验收标准 1）", () => {
+    setTermLanguage("en", {});
+    const root = seeded();
+    writeMetrics(root, {
+      at: "2026-11-29T11:00:00.000Z",
+      running: [{ issue: "258", phase: "gate" }],
+      queued: ["300", "301"],
+      merged24h: 1,
+      stuck: 1,
+      failuresByClass: { code: 2 },
+      tokensToday: 5350,
+      quota: [
+        { resource: "core", remaining: 4950, limit: 5000, reset: 1790000030 },
+        { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790000060 },
+        { resource: "search", remaining: 2, limit: 30, reset: 1790000000 },
+      ],
+    });
+    const out = run((a) => status(a, root, { ...deps(), now: () => NOW }), []);
+    expect(out).toContain("Forge quota: core 4950/5000, graphql 3162/5000, search 2/30");
+    const earliest = new Date(1790000000 * 1000);
+    const hhmm = `${String(earliest.getHours()).padStart(2, "0")}:${String(earliest.getMinutes()).padStart(2, "0")}`;
+    expect(out).toContain(`(earliest resets at ${hhmm})`);
   });
 
   it("inspect 的清单签名有英文（#410）：signature mismatch (manifest replaced) 和 unsigned（验收标准 3）", async () => {

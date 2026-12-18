@@ -141,7 +141,7 @@ import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
 import { acceptPublishBody, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
-import { dayCapAlert, diskAlert, diskAlertText, scheduleFailAlert } from "./alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, quotaAlert, quotaLow, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -6431,6 +6431,18 @@ let lastDiskAlert: string | undefined;
 // 当天 token 合计上一轮是否已到上限（alerts.ts，#397）：从没到变成到的那一轮发 budget。
 // Whether today's token total was over the day cap last pass (alerts.ts, #397): budget goes out on the pass entering the cap.
 let lastDayCapHit = false;
+// forge 额度上一轮是否低于阈值（alerts.ts，#870）：从不低变成低的那一轮打 ⚠，低额度期间轮询间隔加倍。
+// Whether the forge quota was under threshold last pass (alerts.ts, #870): ⚠ goes out on the pass entering low
+// quota, and the poll interval doubles while low.
+let lastQuotaLow = false;
+// 本轮实际用的轮询间隔（#870）：低额度期间加倍（POLL_INTERVAL_MS * 2），恢复后回到原值。空转文案的分钟数和
+// 循环底部的 waitForSlotOrPoll 都用它，两处同源，不会一个说 2 分钟实际等 4 分钟。判断依据是 lastQuotaLow——
+// 在 writeMetricsPass 里按本轮读到的额度更新，两处调用都在那之后，拿到的是本轮的状态。
+// The poll interval this pass actually uses (#870): doubled while quota is low (POLL_INTERVAL_MS * 2), back to the
+// original once recovered. Both the idle text's minute count and the loop-bottom waitForSlotOrPoll read it, so the
+// two never diverge (saying 2 min while waiting 4). It reads lastQuotaLow — updated from the quota read this pass
+// inside writeMetricsPass, and both call sites run after that, so they see this pass's state.
+const pollIntervalMs = (): number => (lastQuotaLow ? POLL_INTERVAL_MS * 2 : POLL_INTERVAL_MS);
 let everStarted = false; // 这次运行开工过票没有 / whether this run ever started a ticket
 // 结束方式（#398 的 exited 通知）：SANDCASTLE_ONLY 的票都交给人时是 "only"，正常走完循环是 undefined
 //（再按 everStarted 分「全部完成 / 空转」）。 / How the run ended (the exited notice, #398): "only" when every
@@ -6452,6 +6464,25 @@ function writeMetricsPass(): void {
     // rateLimit simply yields undefined here).
     const q = attempt(() => forge.rateLimit?.());
     if (!q.ok) console.warn(t("  ⚠ 读 forge API 额度失败：", "  ⚠ Couldn't read the forge API quota: ") + q.out.slice(0, 300));
+    else if (q.value !== undefined) {
+      // 低额度判定用本轮读到的额度（#870）：从不低变成低的那一轮打一行 ⚠（逐项写剩余 / 上限、何时重置），
+      // 恢复后再进入会再打；打 ⚠ 不发通知（新增通知事件要动配置的取值集合，属另一项改动）。读失败或 forge
+      // 没实现 rateLimit 时 lastQuotaLow 保持上一轮的状态——没有数据不当作恢复，也不误加倍轮询。
+      // The low-quota verdict uses the quota read this pass (#870): ⚠ goes out on the pass entering low quota
+      // (per entry: remaining/limit and the reset time), and re-entering after recovery sends again; the ⚠ is
+      // terminal-only (a new notification event would touch the config's value set — a separate change). On a failed
+      // read or a forge without rateLimit lastQuotaLow keeps last pass's state — no data is neither recovery nor a
+      // reason to double the poll.
+      const low = quotaLow(q.value);
+      if (quotaAlert(lastQuotaLow, low)) {
+        const items = q.value
+          .filter((x) => low.includes(x.resource))
+          .map((x) => t(`${x.resource} ${x.remaining}/${x.limit}（${clockHHMM(x.reset)} 重置）`, `${x.resource} ${x.remaining}/${x.limit} (resets at ${clockHHMM(x.reset)})`))
+          .join(t("、", ", "));
+        console.warn(t(`  ⚠ forge 额度低于 10%：${items}`, `  ⚠ Forge quota under 10%: ${items}`));
+      }
+      lastQuotaLow = low.length > 0;
+    }
     writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
   } catch (e) {
     console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300));
@@ -6710,7 +6741,9 @@ for (let pass = 1; ; pass++) {
         );
         break;
       }
-      const mins = POLL_INTERVAL_MS / 60_000;
+      // 分钟数用本轮实际间隔（#870）：低额度加倍时文案和实际等待一致。 / The minute count uses this pass's actual
+      // interval (#870): the text matches the real wait when quota is low and the interval doubled.
+      const mins = pollIntervalMs() / 60_000;
       const progress = idleProgress(idlePolls, MAX_ITERATIONS);
       console.log(
         t(
@@ -6725,7 +6758,12 @@ for (let pass = 1; ; pass++) {
     // progress on their own) — with the previous pass's lastQueued as the queue.
     writeMetricsPass();
   }
-  await waitForSlotOrPoll(POLL_INTERVAL_MS);
+  // 低额度期间轮询间隔加倍（#870）：间隔取本轮 writeMetricsPass 判定的状态，恢复后回原值。预检失败（6575）和
+  // 临时错误（6664）两处等待不改——那些路径本轮不刷新额度，沿用上一轮的状态。
+  // The poll interval doubles while quota is low (#870): the interval reads the state writeMetricsPass judged this
+  // pass, back to the original once recovered. The waits at preflight-failure (6575) and transient-error (6664) stay
+  // untouched — those paths don't refresh the quota this pass and keep last pass's state.
+  await waitForSlotOrPoll(pollIntervalMs());
 }
 
 // 最后合并的票在上次 fetch 之后才进远端，收尾再同步一次。
