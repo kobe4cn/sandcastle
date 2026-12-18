@@ -210,6 +210,19 @@ describe("落地等 forge 额度（#868）", () => {
     expect(isForgeQuota(withStderr)).toBe(false);
   });
 
+  // 上面用例里的空串 stderr 的 message 只有一行 Command failed:，变异后回落到 message 也会被 COMMAND_FAILED_LINE
+  // 删光、结果照样 false，变异存活；这条的 message 在首行之后带限流原文——stderr !== undefined && stderr !== null
+  // 改成 if (stderr) 时空串会回落去匹配 message，这条必须变红。
+  // In the case above the empty stderr's message is a single Command failed: line, so after the mutation the fallback
+  // to the message still gets wiped by COMMAND_FAILED_LINE and returns false — the mutation survives. Here the message
+  // carries the rate-limit text past the first line: swap the null/undefined check for a truthiness one and the empty
+  // string falls through to the message, turning this red.
+  it("空串 stderr 不回落到 message：首行之后带限流原文、stderr 为 \"\" 也不算限流", () => {
+    const e = new Error("Command failed: gh issue list --state open --limit 200 --label sandcastle:pr-open\nGraphQL: API rate limit already exceeded for user ID 1.") as Error & { stderr: string };
+    e.stderr = "";
+    expect(isForgeQuota(e)).toBe(false);
+  });
+
   it("命令参数里带限流字样的错误：untilForgeQuota 不调 sleep、原样抛出", async () => {
     const { waits, sleep } = fakeSleep();
     const boom = new Error('Command failed: gh pr create --body "API rate limit exceeded"\nHTTP 422: Validation Failed');
