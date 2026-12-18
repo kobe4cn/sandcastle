@@ -57,12 +57,20 @@ export const lostHeadings = (before: string, after: string): string[] => {
 
 /**
  * prep 是否把正文写坏了（#883）：prep 后为空或只有空白判坏；快照里任一标题的出现次数变少也判坏。
- * 追加新标题（Implementation guide、Split into）、只改标题下面的正文都判好——prep 正常要做的就是这些。
+ * 快照本身就是空的（空串或只有空白）判好——没有可恢复的内容，「恢复」只会原样写回空串，判坏会让只写了
+ * 标题、正文为空的票每轮重跑 prep、每轮发一条恢复评论，永远 prep 不上。追加新标题（Implementation guide、
+ * Split into）、只改标题下面的正文都判好——prep 正常要做的就是这些。
  * Whether prep broke the body (#883): empty or blank-only afterwards is broken, and so is any snapshot heading's
- * occurrence count dropping. Appending new headings (Implementation guide, Split into) or editing text under a
- * heading is intact — that's exactly what a normal prep does.
+ * occurrence count dropping. An already-empty snapshot (empty or blank-only) is intact — there is nothing to
+ * restore ("restoring" would write the same empty string back), and calling it broken would re-prep a
+ * headings-only empty-bodied ticket every pass, stacking a restore comment each time, forever. Appending new
+ * headings (Implementation guide, Split into) or editing text under a heading is intact — that's exactly what
+ * a normal prep does.
  */
-export const prepBrokeBody = (before: string, after: string): boolean => after.trim() === "" || lostHeadings(before, after).length > 0;
+export const prepBrokeBody = (before: string, after: string): boolean => {
+  if (before.trim() === "") return false;
+  return after.trim() === "" || lostHeadings(before, after).length > 0;
+};
 
 /**
  * 写回的正文（#883，代拍板选 B）：恢复成快照原样；prep 正好在拆票时写坏了正文、after 已有快照里没有的

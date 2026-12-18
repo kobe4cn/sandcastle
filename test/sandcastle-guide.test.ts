@@ -782,6 +782,13 @@ describe('prep 写坏正文的判定与恢复 prepBrokeBody / restoredBody（#88
     expect(prepBrokeBody(snapshot, '   \n\t  \r\n')).toBe(true);
   });
 
+  it('判好：快照本来就是空的（空串或只有空白）——没有可恢复的内容，判坏会让空票每轮重跑 prep', () => {
+    expect(prepBrokeBody('', '')).toBe(false);
+    expect(prepBrokeBody('   \n\t  \r\n', '')).toBe(false);
+    // prep 在空票上补写了正文也不算坏：快照是空的，「恢复」只会把 prep 写好的内容抹掉 / prep filling in an empty ticket isn't broken either: the snapshot is empty, "restoring" would wipe prep's work
+    expect(prepBrokeBody('', '## What to build\n\n做。\n')).toBe(false);
+  });
+
   it('判坏：快照里的标题在 prep 后丢了（## Acceptance criteria 整节没了）', () => {
     expect(prepBrokeBody(snapshot, '## What to build\n\n做。\n\n## Blocked by\n\n- #1\n')).toBe(true);
   });

@@ -5785,9 +5785,20 @@ async function schedule(): Promise<ScheduleResult> {
           console.warn(t(`  ⚠ 读 #${issue.number} 的正文失败，这一轮不检查 prep 有没有写坏正文：`, `  ⚠ Reading #${issue.number}'s body failed; skipping the broken-body check this pass: `) + bodyAfter.out.slice(0, 200));
         else if (prepBrokeBody(bodyBefore.value, bodyAfter.value)) {
           const lost = lostHeadings(bodyBefore.value, bodyAfter.value);
+          // 上一轮刚发过恢复评论（开工前的评论快照里最后一条可信评论以恢复标记开头）就不再重复发（评审 #883）：
+          // gh 一直失败时每轮都触发恢复，同一条评论会一轮叠一条。正文照常恢复、prepped 照常去掉，只是省掉重复
+          // 的那条；快照读不到或查作者权限抛错按「没发过」处理照发。isTrustedAuthor 会抛，attempt 包住（理由同上）。
+          // Skip the comment when the last pass just left one (the snapshot's last trusted comment starts with the
+          // restore mark) (review of #883): a gh that keeps failing triggers a restore every pass, stacking the same
+          // comment one per pass. The body is still restored and prepped removed, only the duplicate is skipped; an
+          // unreadable snapshot or a throw from the permission lookup counts as "not posted" and posts. isTrustedAuthor
+          // can throw, hence the attempt (same reasoning as above).
+          const notified = attempt(() =>
+            commentsBefore.ok && commentsBefore.value.filter((c) => isTrustedAuthor(c.author)).at(-1)?.body.startsWith(PREP_BODY_RESTORED_MARK) === true,
+          );
           for (const w of [
             attempt(() => forge.editIssueBody(String(issue.number), restoredBody(bodyBefore.value, bodyAfter.value))),
-            attempt(() => forge.commentIssue(String(issue.number), `${PREP_BODY_RESTORED_MARK}\n${M.prepBodyRestored(lost, LABEL.prepped)}`)),
+            ...(notified.ok && notified.value ? [] : [attempt(() => forge.commentIssue(String(issue.number), `${PREP_BODY_RESTORED_MARK}\n${M.prepBodyRestored(lost, LABEL.prepped)}`))]),
             attempt(() => forge.removeLabel(String(issue.number), LABEL.prepped)),
           ])
             if (!w.ok) console.warn(t(`  ⚠ 恢复 #${issue.number} 的正文有一步失败：`, `  ⚠ One step of restoring #${issue.number}'s body failed: `) + w.out.slice(0, 200));
