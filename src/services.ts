@@ -157,7 +157,9 @@ const pgLit = (s: string) => `'${s.replace(/'/g, "''")}'`;
  * FROM PUBLIC`——别的角色（含 PUBLIC）连不上这个库，账号只能进自己票的库（#210 原验收 2）。
  * The SQL that creates one tenant (fed to the container via stdin as a whole): create the same-named LOGIN role, create the same-named
  * database with the role as owner, then `REVOKE ALL ON DATABASE … FROM PUBLIC` — no other role (PUBLIC included) connects to it, so an
- * account only reaches its own ticket's database (#210's original acceptance 2).
+ * account only reaches its own ticket's database (#210's original acceptance 2). Ends with `\q` (#917): exiting doesn't rely on stdin's
+ * EOF — macOS's `podman exec -i` occasionally fails to pass the EOF into the container, and psql without it stalls on the unterminated
+ * last line.
  */
 export function pgTenantSql(name: string, password: string): string {
   const id = pgIdent(name);
@@ -165,7 +167,7 @@ export function pgTenantSql(name: string, password: string): string {
     `CREATE ROLE ${id} LOGIN PASSWORD ${pgLit(password)};`,
     `CREATE DATABASE ${id} OWNER ${id};`,
     `REVOKE ALL ON DATABASE ${id} FROM PUBLIC;`,
-  ].join("\n");
+  ].join("\n") + "\n\\q\n";
 }
 
 /**
@@ -173,10 +175,10 @@ export function pgTenantSql(name: string, password: string): string {
  * 新库默认继承 template1 的 PUBLIC 权限，收掉后即使漏建租户的 REVOKE 也不放行。
  * The SQL run once after the service container starts: `REVOKE CONNECT … FROM PUBLIC` on both `postgres` and `template1` — unauthenticated
  * sessions can't even reach the default databases, and new databases inherit template1's PUBLIC privileges, so a missing per-tenant REVOKE
- * still grants nothing.
+ * still grants nothing. Ends with `\q` (#917): exiting doesn't rely on stdin's EOF (macOS's `podman exec -i` occasionally drops it).
  */
 export function pgInitSql(): string {
-  return ["postgres", "template1"].map((db) => `REVOKE CONNECT ON DATABASE ${pgIdent(db)} FROM PUBLIC;`).join("\n");
+  return ["postgres", "template1"].map((db) => `REVOKE CONNECT ON DATABASE ${pgIdent(db)} FROM PUBLIC;`).join("\n") + "\n\\q\n";
 }
 
 /**
@@ -184,10 +186,11 @@ export function pgInitSql(): string {
  * 交付结束和创建中途逆序回收都用它，幂等。
  * The SQL that drops one tenant: `DROP DATABASE IF EXISTS … WITH (FORCE)` first (kicks lingering connections; the role can't drop while
  * its database exists), then `DROP ROLE IF EXISTS`. Used both at delivery end and in reverse-order rollback mid-creation; idempotent.
+ * Ends with `\q` (#917): exiting doesn't rely on stdin's EOF (macOS's `podman exec -i` occasionally drops it).
  */
 export function pgDropSql(name: string): string {
   const id = pgIdent(name);
-  return [`DROP DATABASE IF EXISTS ${id} WITH (FORCE);`, `DROP ROLE IF EXISTS ${id};`].join("\n");
+  return [`DROP DATABASE IF EXISTS ${id} WITH (FORCE);`, `DROP ROLE IF EXISTS ${id};`].join("\n") + "\n\\q\n";
 }
 
 /**
@@ -195,10 +198,11 @@ export function pgDropSql(name: string): string {
  * allchannels，键和频道都只到本租户的前缀），命令权限 `+@all -@admin -@dangerous`。密码以 `>` 规则出现，只在文本里。
  * The Redis ACL rule that creates one tenant: leading `reset` so reruns converge; only `~<name>:*` and `&<name>:*` are permitted (no
  * allkeys / allchannels — keys and channels stay within the tenant's prefix), with command permissions `+@all -@admin -@dangerous`.
- * The password appears as a `>` rule, inside the text only.
+ * The password appears as a `>` rule, inside the text only. Ends with `QUIT` (#917): exiting doesn't rely on stdin's EOF (macOS's
+ * `podman exec -i` occasionally drops it), and callers already compose `AUTH …` ahead of this text.
  */
 export function redisTenantAcl(name: string, password: string): string {
-  return `ACL SETUSER ${name} reset on >${password} ~${name}:* &${name}:* +@all -@admin -@dangerous`;
+  return `ACL SETUSER ${name} reset on >${password} ~${name}:* &${name}:* +@all -@admin -@dangerous\nQUIT\n`;
 }
 
 /**
@@ -206,15 +210,15 @@ export function redisTenantAcl(name: string, password: string): string {
  * default，只能 off；关掉后没有账号能匿名连上。
  * The ACL run once after the service container starts: create the `sp_admin` management user (full permissions; later tenant create/drop
  * goes through it), then turn the `default` user off — Redis refuses to delete default, so off is the only option; once off, no anonymous
- * connections remain.
+ * connections remain. Ends with `QUIT` (#917): exiting doesn't rely on stdin's EOF (macOS's `podman exec -i` occasionally drops it).
  */
 export function redisInitAcl(adminPassword: string): string {
-  return [`ACL SETUSER sp_admin reset on >${adminPassword} ~* &* +@all`, "ACL SETUSER default off"].join("\n");
+  return [`ACL SETUSER sp_admin reset on >${adminPassword} ~* &* +@all`, "ACL SETUSER default off"].join("\n") + "\nQUIT\n";
 }
 
-/** 删一个租户的 ACL：删掉该用户（键随交付清理，不在 ACL 层回收）。 / The ACL that drops one tenant: delete the user (keys are reclaimed with the delivery, not at the ACL layer). */
+/** 删一个租户的 ACL：删掉该用户（键随交付清理，不在 ACL 层回收）；末尾补 `QUIT`，不依赖 stdin 的 EOF 退出（#917）。 / The ACL that drops one tenant: delete the user (keys are reclaimed with the delivery, not at the ACL layer); ends with `QUIT` so exiting doesn't rely on stdin's EOF (#917). */
 export function redisDropAcl(name: string): string {
-  return `ACL DELUSER ${name}`;
+  return `ACL DELUSER ${name}\nQUIT\n`;
 }
 
 /** tenantEnv 的第三参：host 是服务在沙箱网络里的 DNS 名，name / password 是租户的。 / tenantEnv's third argument: host is the service's DNS name on the sandbox network; name / password belong to the tenant. */

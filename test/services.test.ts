@@ -207,6 +207,12 @@ describe("PostgreSQL 的 SQL", () => {
     expect(sql.indexOf(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`)).toBeGreaterThanOrEqual(0);
     expect(sql.indexOf(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`)).toBeLessThan(sql.indexOf(`DROP ROLE IF EXISTS "${name}"`));
   });
+
+  it("pg 系 SQL 末尾补 \\q：不依赖 stdin 的 EOF，EOF 丢失时 psql 也执行完并退出（#917）", () => {
+    expect(pgTenantSql(name, "s3cret").endsWith("\n\\q\n")).toBe(true);
+    expect(pgInitSql().endsWith("\n\\q\n")).toBe(true);
+    expect(pgDropSql(name).endsWith("\n\\q\n")).toBe(true);
+  });
 });
 
 describe("Redis 的 ACL", () => {
@@ -231,8 +237,14 @@ describe("Redis 的 ACL", () => {
     expect(acl).toContain("ACL SETUSER default off");
   });
 
-  it("redisDropAcl：删掉该用户", () => {
-    expect(redisDropAcl(name)).toBe(`ACL DELUSER ${name}`);
+  it("redisDropAcl：删掉该用户，末尾补 QUIT（#917）", () => {
+    expect(redisDropAcl(name)).toBe(`ACL DELUSER ${name}\nQUIT\n`);
+  });
+
+  it("redis 系 ACL 末尾补 QUIT：不依赖 stdin 的 EOF，EOF 丢失时 redis-cli 也执行完并退出（#917）", () => {
+    expect(redisTenantAcl(name, "s3cret").endsWith("\nQUIT\n")).toBe(true);
+    expect(redisInitAcl("admin-pw").endsWith("\nQUIT\n")).toBe(true);
+    expect(redisDropAcl(name).endsWith("\nQUIT\n")).toBe(true);
   });
 });
 

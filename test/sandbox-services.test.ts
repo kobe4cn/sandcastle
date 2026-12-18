@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { beforeEach, describe, expect, it } from "vitest";
 import { egressNames } from "../src/sandbox/network.ts";
-import { createTenants, dropTenants, ensureServices, foreignServiceContainers, foreignServiceError, listServiceContainers, perTicketContainerName, perTicketLabels, repoHash6, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, staleServiceContainers, type ExecStdin, type RunningServices, type ServiceContainer, type Tenant } from "../src/sandbox/services.ts";
+import { createTenants, dropTenants, ensureServices, EXEC_STDIN_TIMEOUT_MS, foreignServiceContainers, foreignServiceError, listServiceContainers, perTicketContainerName, perTicketLabels, repoHash6, resetServicesForTest, serviceContainerName, serviceLabels, serviceNetwork, serviceRunArgs, staleServiceContainers, type ExecStdin, type RunningServices, type ServiceContainer, type Tenant } from "../src/sandbox/services.ts";
 import { pgDropSql, pgInitSql, pgTenantSql, redisDropAcl, redisInitAcl, redisTenantAcl, tenantName, type ResolvedServices } from "../src/services.ts";
 import { redactKnown } from "../src/redact.ts";
 import type { Run } from "../src/lifecycle.ts";
@@ -357,6 +357,118 @@ describe("createTenants / dropTenants", () => {
     await dropTenants(noPodman, async (c, argv, input) => { calls.push({ container: c, argv, input }); return ""; }, RUNNING, [{ kind: "postgres", name: "sp_a", password: "p1", env: {} }]);
     expect(calls[0]!.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
     expect(calls[0]!.input).toBe(pgDropSql("sp_a"));
+  });
+
+  it("建租户账号一步超时：先回滚（同一租户名的删租户文本）再用同一密码重试一次，重试成功照常返回（#917）", async () => {
+    const calls: { container: string; argv: string[]; input: string }[] = [];
+    const exec = async (container: string, argv: string[], input: string) => {
+      calls.push({ container, argv, input });
+      // 第一次给 pg 建账号的调用永不 resolve：模拟 macOS 的 podman exec -i 丢 stdin 的 EOF、psql 停在未结束的最后一行。
+      // The first pg account-creation call never resolves: macOS's podman exec -i dropping stdin's EOF, psql stuck on the unterminated last line.
+      if (container === "pg-c" && calls.length === 1) return new Promise<string>(() => {});
+      return "";
+    };
+    const warns: string[] = [];
+    const orig = console.warn;
+    console.warn = (m?: unknown) => warns.push(String(m));
+    let tenants: Tenant[];
+    try {
+      tenants = await createTenants(exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa", podman: noPodman, execTimeoutMs: 30 });
+    } finally {
+      console.warn = orig;
+    }
+    const name = tenantName({ repo: REPO, issue: "316", now: T0, rand: "00aa" });
+    expect(calls.map((c) => c.container)).toEqual(["pg-c", "pg-c", "pg-c", "rd-c"]);
+    expect(calls[1]!.argv).toEqual(["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"]);
+    expect(calls[1]!.input).toBe(pgDropSql(name));
+    // 同一个密码重试：两次的 stdin 完全一致。 / Same password on the retry: the two stdins are identical.
+    expect(calls[2]!.input).toBe(calls[0]!.input);
+    expect(calls[2]!.input).toContain(tenants[0]!.password);
+    expect(calls[3]!.input).toBe(`AUTH sp_admin ${RUNNING.containers.redis!.adminPassword}\n${redisTenantAcl(name, tenants[1]!.password)}`);
+    expect(warns.some((w) => w.includes("已回滚，重试一次"))).toBe(true);
+  });
+
+  it("建租户账号两次都超时：抛「建租户超时（podman exec 未退出），已回滚」，文案不带 stdin 内容（#917）", async () => {
+    const calls: { container: string; input: string }[] = [];
+    const exec = async (container: string, argv: string[], input: string) => {
+      calls.push({ container, input });
+      return new Promise<string>(() => {}); // 永不 resolve / never resolves
+    };
+    const warns: string[] = [];
+    const orig = console.warn;
+    console.warn = (m?: unknown) => warns.push(String(m));
+    const err = await createTenants(exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa", podman: noPodman, execTimeoutMs: 30 })
+      .then(() => undefined, (e: unknown) => e as Error)
+      .finally(() => { console.warn = orig; });
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("postgres");
+    expect(err!.message).toContain("建租户超时");
+    expect(err!.message).toContain("podman exec 未退出");
+    expect(err!.message).toContain("已回滚");
+    // stdin 里有密码，报错只带容器名和 argv。 / The stdin carries the password; the error carries the container and argv only.
+    expect(err!.message).not.toContain(calls[0]!.input);
+    // 抛错前的逆序回滚也跑过（同一个挂死的 exec，超时后只警告）。 / The reverse-order rollback before the throw ran too (the same hanging exec, warning only after its timeout).
+    expect(calls.map((c) => c.container)).toEqual(["pg-c", "pg-c", "pg-c", "pg-c"]);
+    expect(calls[3]!.input).toBe(pgDropSql(tenantName({ repo: REPO, issue: "316", now: T0, rand: "00aa" })));
+    expect(warns.some((w) => w.includes("删租户"))).toBe(true);
+  });
+
+  it("dropTenants：exec 永不 resolve（超时）也只警告、继续删下一个，不抛错（#917）", async () => {
+    const exec = async (container: string, argv: string[], input: string) => new Promise<string>(() => {});
+    const warns: string[] = [];
+    const orig = console.warn;
+    console.warn = (m?: unknown) => warns.push(String(m));
+    try {
+      await dropTenants(noPodman, exec, RUNNING, [
+        { kind: "postgres", name: "sp_a", password: "p1", env: {} },
+        { kind: "redis", name: "sp_b", password: "p2", env: {} },
+      ], 30);
+    } finally {
+      console.warn = orig;
+    }
+    expect(warns.length).toBe(2);
+    expect(warns[0]).toContain("sp_a");
+    expect(warns[1]).toContain("sp_b");
+    // 警告只带容器名 / argv，不带 stdin（DROP SQL、AUTH）。 / The warning carries the container / argv, never the stdin (the DROP SQL, the AUTH).
+    expect(warns.join("\n")).not.toContain("DROP DATABASE");
+    expect(warns.join("\n")).not.toContain("AUTH");
+  });
+
+  it("execStdin 的默认超时是 30 秒（#917 的决定）", () => {
+    expect(EXEC_STDIN_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it("英文文案：超时措辞避开 lifecycle 的 TRANSIENT（timed out / 命令超时），不触发整票重跑（#917）", async () => {
+    setTermLanguage("en", {});
+    const calls: { container: string; input: string }[] = [];
+    const exec = async (container: string, argv: string[], input: string) => {
+      calls.push({ container, input });
+      if (calls.length === 1) return new Promise<string>(() => {});
+      return "";
+    };
+    const warns: string[] = [];
+    const orig = console.warn;
+    console.warn = (m?: unknown) => warns.push(String(m));
+    let tenants: Tenant[] | undefined;
+    let err: Error | undefined;
+    try {
+      tenants = await createTenants(exec, RUNNING, BOTH, { repo: REPO, issue: "316", now: T0, rand: "00aa", podman: noPodman, execTimeoutMs: 30 });
+      // 第二次：全部挂死，看抛出路径的英文文案。 / A second run with everything hanging, for the thrown path's English copy.
+      const hang = async (container: string, argv: string[], input: string) => new Promise<string>(() => {});
+      err = await createTenants(hang, RUNNING, { postgres: BOTH.postgres! }, { repo: REPO, issue: "317", now: T0, rand: "00aa", podman: noPodman, execTimeoutMs: 30 })
+        .then(() => undefined, (e: unknown) => e as Error);
+    } finally {
+      console.warn = orig;
+      setTermLanguage("zh", {});
+    }
+    expect(warns.some((w) => w.includes("rolled back, retrying once"))).toBe(true);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain("hit the exec limit (podman exec didn't exit)");
+    expect(tenants).toBeDefined();
+    // TRANSIENT 不命中：文案不带 timed out / 命令超时 / early EOF。 / TRANSIENT must not hit: no "timed out" / 命令超时 / early EOF anywhere.
+    expect(warns.join("\n") + err!.message).not.toContain("timed out");
+    expect(warns.join("\n") + err!.message).not.toContain("命令超时");
+    expect(warns.join("\n") + err!.message).not.toContain("early EOF");
   });
 });
 

@@ -36,8 +36,34 @@ import { egressNames, type NetworkMode } from "./network.ts";
  */
 export type Podman = (args: string[]) => Promise<string>;
 
-/** 经 stdin 在容器里跑一条命令（默认实现见 execStdin，ensureServices 里可注入）。 / Run a command in a container with stdin (default in execStdin; injectable in ensureServices). */
-export type ExecStdin = (container: string, argv: string[], input: string) => Promise<string>;
+/** 经 stdin 在容器里跑一条命令（默认实现见 execStdin，ensureServices / createTenants / dropTenants 里可注入）：timeoutMs 缺省 EXEC_STDIN_TIMEOUT_MS，实现到点应终止进程并以 ExecStdinTimeout 拒绝。 / Run a command in a container with stdin (default in execStdin; injectable in ensureServices / createTenants / dropTenants): timeoutMs defaults to EXEC_STDIN_TIMEOUT_MS; at the deadline an implementation should kill the process and reject with ExecStdinTimeout. */
+export type ExecStdin = (container: string, argv: string[], input: string, timeoutMs?: number) => Promise<string>;
+
+/** execStdin 的默认超时：30 秒（#917 的决定）。 / The default timeout for execStdin: 30 seconds (#917's decision). */
+export const EXEC_STDIN_TIMEOUT_MS = 30_000;
+
+/**
+ * execStdin 超时（#917）：容器里的命令没在限额内退出——macOS 的 podman exec -i 偶发不把 stdin 的 EOF 传进容器，psql / redis-cli
+ * 停在未结束的最后一行上不退出。带容器名和 argv 便于定位；不带 input（里面有租户密码和 AUTH）。措辞避开 lifecycle 的 TRANSIENT
+ *（不出现 timed out / 命令超时 / early EOF），免得被当成瞬时错误整票重跑。
+ * execStdin timeout (#917): the command in the container didn't exit within the limit — macOS's podman exec -i occasionally fails to pass
+ * stdin's EOF into the container and psql / redis-cli stall on the unterminated last line forever. Carries the container and argv for
+ * locating it, never the input (it holds tenant passwords and AUTH). The wording avoids lifecycle's TRANSIENT keywords ("timed out",
+ * 命令超时 and "early EOF" never appear) so the failure isn't mistaken for a transient error and the ticket rerun.
+ */
+export class ExecStdinTimeout extends Error {
+  override name = "ExecStdinTimeout";
+  constructor(
+    readonly container: string,
+    readonly argv: string[],
+    readonly ms: number,
+  ) {
+    super(t(
+      `podman exec -i ${container} ${argv.join(" ")} ${ms / 1000} 秒内未退出，已终止`,
+      `podman exec -i ${container} ${argv.join(" ")} did not exit within ${ms / 1000}s and was killed`,
+    ));
+  }
+}
 
 /** 服务容器和沙箱同接的网络：internal 复用 egress 的 internal 网络（服务已在那张网上、没有出网路由），default 用项目自建的 `sandpipe-svc-<路径 sha256 前 10 位>` 普通网络（和 egressNames 同一哈希写法）。 / The network service containers and sandboxes share: internal reuses the egress internal network (services sit on it already, no outbound route); default uses the project's own ordinary `sandpipe-svc-<first 10 hex of the path's sha256>` network (the same hash style as egressNames). */
 export function serviceNetwork(hostRepoPath: string, mode: NetworkMode): string {
@@ -340,31 +366,69 @@ async function waitReady(podman: Podman, kind: ServiceKind, name: string, sleep?
 
 /**
  * 默认的 ExecStdin 实现：spawn `podman exec -i` 把 input 写进 stdin（写法照 podman.ts 的 execRaw），非零退出抛错带 stderr。
- * stdin 的写错（对端提前退出时的 EPIPE）吞掉：退出码那条路已经报了原因。
+ * stdin 的写错（对端提前退出时的 EPIPE）吞掉：退出码那条路已经报了原因。默认 30 秒超时（#917）：macOS 的 podman exec -i 偶发
+ * 不把 stdin 的 EOF 传进容器，psql / redis-cli 收不到 EOF 会停在未结束的最后一行上不退出；到点 SIGKILL 并以 ExecStdinTimeout
+ * 拒绝，settled 防止其后的 close 再 settle 一次，正常退出经 done 清掉定时器。
  * The default ExecStdin: spawns `podman exec -i`, writes input to stdin (mirroring execRaw in podman.ts) and throws with stderr on a
  * non-zero exit. Write errors on stdin (EPIPE when the far end exited early) are swallowed: the exit-code path already reports why.
+ * Defaults to a 30-second timeout (#917): macOS's podman exec -i occasionally fails to pass stdin's EOF into the container, leaving
+ * psql / redis-cli stuck on an unterminated last line forever; at the deadline it SIGKILLs and rejects with ExecStdinTimeout, settled
+ * keeps the later close from settling again, and a normal exit clears the timer via done.
  */
-export function execStdin(container: string, argv: string[], input: string): Promise<string> {
+export function execStdin(container: string, argv: string[], input: string, timeoutMs: number = EXEC_STDIN_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn("podman", ["exec", "-i", container, ...argv]);
+    let settled = false;
+    // 超时兜底（#917）：到点 SIGKILL 并以 ExecStdinTimeout 拒绝；正常退出走 done 清定时器。 / Timeout backstop (#917): SIGKILL and reject with ExecStdinTimeout at the deadline; a normal exit clears the timer via done.
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      proc.kill("SIGKILL");
+      reject(new ExecStdinTimeout(container, argv, timeoutMs));
+    }, timeoutMs);
+    const done = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      settle();
+    };
     proc.stdin?.on("error", () => {});
     proc.stdin?.end(input);
     let out = "";
     let err = "";
     proc.stdout?.on("data", (c: Buffer) => (out += c.toString()));
     proc.stderr?.on("data", (c: Buffer) => (err += c.toString()));
-    proc.on("error", (e) => reject(new Error(`podman exec failed: ${e.message}`)));
-    proc.on("close", (code) => (code === 0
+    proc.on("error", (e) => done(() => reject(new Error(`podman exec failed: ${e.message}`))));
+    proc.on("close", (code) => done(() => (code === 0
       ? resolve(out)
-      : reject(new Error(`podman exec -i ${container} ${argv.join(" ")} ${t("退出", "exited")} ${code}: ${err}`))));
+      : reject(new Error(`podman exec -i ${container} ${argv.join(" ")} ${t("退出", "exited")} ${code}: ${err}`)))));
   });
 }
 
 /** 一个建好的每票租户（S07c、ADR 0011）：name 是租户名（pg 的库和角色、redis 的 ACL 用户同名），password 只在内存里，env 是进沙箱的连接变量；perTicket 的实例（S07e）另有 container——dropTenants 见它直接 rm -f -v 整个容器。 / One created per-ticket tenant (S07c, ADR 0011): name is the tenant name (the postgres database and role, the redis ACL user — all the same), password memory-only, env the connection variables for the sandbox; a perTicket instance (S07e) also carries container — dropTenants sees it and removes the whole container. */
 export type Tenant = { kind: ServiceKind; name: string; password: string; env: Record<string, string>; container?: string };
 
-/** createTenants 的选项：repo / issue / now 拼进租户名（同 TenantNameInput），rand 注入以便测试，缺省随机 4 位 hex；podman 起 perTicket 的实例（main 传 podmanRun），sleep / onCreated 注入以便测试（onCreated main 传 trackContainer），ticketS 算 expires 用。 / createTenants options: repo / issue / now feed the tenant name (as TenantNameInput); rand is injected for tests and defaults to a random 4-hex string; podman starts perTicket instances (main passes podmanRun); sleep / onCreated are injected for tests (main passes trackContainer as onCreated); ticketS feeds the expires computation. */
-export type CreateTenantsOptions = { repo: string; issue: string; now: Date; rand?: string; podman: Podman; sleep?: (ms: number) => Promise<void>; onCreated?: (name: string) => void; ticketS?: number };
+/** createTenants 的选项：repo / issue / now 拼进租户名（同 TenantNameInput），rand 注入以便测试，缺省随机 4 位 hex；podman 起 perTicket 的实例（main 传 podmanRun），sleep / onCreated 注入以便测试（onCreated main 传 trackContainer），ticketS 算 expires 用；execTimeoutMs 是建租户 exec 的超时（#917），缺省 EXEC_STDIN_TIMEOUT_MS。 / createTenants options: repo / issue / now feed the tenant name (as TenantNameInput); rand is injected for tests and defaults to a random 4-hex string; podman starts perTicket instances (main passes podmanRun); sleep / onCreated are injected for tests (main passes trackContainer as onCreated); ticketS feeds the expires computation; execTimeoutMs is the tenant-creation exec timeout (#917), defaulting to EXEC_STDIN_TIMEOUT_MS. */
+export type CreateTenantsOptions = { repo: string; issue: string; now: Date; rand?: string; podman: Podman; sleep?: (ms: number) => Promise<void>; onCreated?: (name: string) => void; ticketS?: number; execTimeoutMs?: number };
+
+/**
+ * 给注入的 exec 包一层超时（race + 定时器，#917）：到点以 ExecStdinTimeout 拒绝。这条路径必须在这里，注入的 exec 不实现 timeoutMs
+ *——只靠默认 execStdin 自己的超时，「永不 resolve 的假 exec」测不到。底层调用把 ms 当 timeoutMs 传下去；晚到的 settle 是空操作
+ *（外面的 Promise 已定），底层先 settle 时清掉定时器。
+ * Wraps an injected exec with a timeout (race plus timer, #917): rejects with ExecStdinTimeout at the deadline. The race must live here —
+ * an injected exec doesn't implement timeoutMs, so the default execStdin's own timeout leaves the path unreachable for a never-resolving
+ * fake exec in tests. The underlying call gets ms forwarded as timeoutMs; a late settle underneath is a no-op (the outer promise is already
+ * settled), and the timer is cleared when the underlying call settles first.
+ */
+const withTimeout = (exec: ExecStdin, ms: number): ExecStdin =>
+  (container, argv, input) =>
+    new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new ExecStdinTimeout(container, argv, ms)), ms);
+      exec(container, argv, input, ms).then(
+        (v) => { clearTimeout(timer); resolve(v); },
+        (e: unknown) => { clearTimeout(timer); reject(e instanceof Error ? e : new Error(String(e))); },
+      );
+    });
 
 /**
  * 给这张票在每个声明的服务里建一个租户（S07c、ADR 0011、受保护目录）：shared 的服务在共享容器里经 stdin 跑 pgTenantSql / redisTenantAcl
@@ -372,15 +436,18 @@ export type CreateTenantsOptions = { repo: string; issue: string; now: Date; ran
  * 每票起一个独立容器（serviceRunArgs 不打网络别名，沙箱用容器名访问），先生成管理员密码并登记脱敏，run → onCreated → 就绪轮询 →
  * 管理员初始化 → 在这个容器里建租户，凭据形状和 shared 一样。密码 newPassword 生成、立刻 registerSecret 登记脱敏，env 用 tenantEnv
  *（shared 的 host 是容器别名、perTicket 是容器名）。一次调用里两个服务的租户共用同一个名字（不同服务不冲突）。
- * 中途失败把已起的容器和已建好的租户按逆序删掉（ADR 0011），然后原样抛错。
+ * 给租户建账号的一步带超时（execTimeoutMs，缺省 30 秒，#917）：超时先用同一租户名的删租户文本回滚再重试一次，第二次仍失败才走
+ * 下面的逆序回滚；init 步骤超时不重试。中途失败把已起的容器和已建好的租户按逆序删掉（ADR 0011），然后原样抛错。
  * Create one tenant per declared service for this ticket (S07c, ADR 0011, protected directory): a shared service runs pgTenantSql /
  * redisTenantAcl via stdin in the shared container (psql with ON_ERROR_STOP so a failed statement doesn't slip through silently; redis
  * `AUTH sp_admin` first) — no password ever lands in argv. A perTicket service (S07e) starts one container per ticket instead (serviceRunArgs
  * with no network alias; sandboxes reach it by container name): the admin password is generated and registered first, then run → onCreated →
  * readiness polling → admin init → tenant creation, all in that container, with credentials shaped exactly like shared. Passwords come from
  * newPassword and are registered with registerSecret right away; env comes from tenantEnv (the host is the container alias for shared, the
- * container name for perTicket), and the two services' tenants in one call share one name (no clash across services). A mid-way failure
- * removes the started containers and finished tenants in reverse order (ADR 0011) and rethrows the original error.
+ * container name for perTicket), and the two services' tenants in one call share one name (no clash across services). The account-creation
+ * step carries a timeout (execTimeoutMs, 30 seconds by default, #917): on timeout it rolls back with the same tenant name's drop text and
+ * retries once, and only a second failure reaches the reverse-order rollback below; init steps don't retry. A mid-way failure removes the
+ * started containers and finished tenants in reverse order (ADR 0011) and rethrows the original error.
  */
 export async function createTenants(exec: ExecStdin, running: RunningServices, cfg: ResolvedServices, o: CreateTenantsOptions): Promise<Tenant[]> {
   const rand = o.rand ?? randomBytes(2).toString("hex");
@@ -388,6 +455,9 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
   // The two services' tenants share one name (no clash across services); each password is generated on its own.
   const name = tenantName({ repo: o.repo, issue: o.issue, now: o.now, rand });
   const h6 = repoHash6(o.repo);
+  // 建删租户的 exec 都包一层超时（#917）：注入的 exec 不实现 timeoutMs，超时 race 必须在这里，否则「永不 resolve 的假 exec」测不到。
+  // Every tenant exec is wrapped with a timeout (#917): an injected exec doesn't implement timeoutMs, so the race must live here — otherwise a never-resolving fake exec can't reach the timeout path.
+  const run = withTimeout(exec, o.execTimeoutMs ?? EXEC_STDIN_TIMEOUT_MS);
   const tenants: Tenant[] = [];
   // 正在执行的那一步（S07d）：kind 进报错；pg 的租户还要进回滚列表——它的 SQL 分多条语句，角色建好、后面的语句
   // 失败时这个租户还不在 tenants 里，不带上角色就留下了（pgDropSql 带 IF EXISTS，重复删安全）。redis 的 ACL 是
@@ -414,8 +484,29 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
     }));
     o.onCreated?.(container);
     await waitReady(o.podman, kind, container, o.sleep);
-    await exec(container, initArgv, initInput);
+    await run(container, initArgv, initInput);
     return container;
+  };
+  // 给租户建账号一步带超时重试（#917 的决定）：超时先用同一租户名的删租户文本回滚（同样包超时，失败只警告），再用同一个密码
+  // 重试一次；第二次仍失败就把错抛出去，走外面 catch 的逆序回滚。init 步骤不重试。
+  // The tenant-account step retries once on timeout (#917's decision): on timeout it first rolls back with the same tenant name's drop
+  // text (also wrapped, warning only on failure), then retries once with the same password; a second failure throws into the catch below
+  // for the reverse-order rollback. Init steps don't retry.
+  const createWithRetry = async (container: string, argv: string[], input: string, rollbackInput: string): Promise<void> => {
+    try {
+      await run(container, argv, input);
+    } catch (first) {
+      if (!(first instanceof ExecStdinTimeout)) throw first;
+      await run(container, argv, rollbackInput).catch((e: unknown) => console.warn(redactKnown(t(
+        "  ⚠ 建租户超时后回滚失败（继续重试）：",
+        "  ⚠ the rollback after the tenant-creation limit failed (continuing to the retry): ",
+      ) + String(e instanceof Error ? e.message : e).slice(0, 300))));
+      console.warn(t(
+        "  ⚠ 建租户超时（podman exec 未退出），已回滚，重试一次",
+        "  ⚠ tenant creation hit the exec limit (podman exec didn't exit); rolled back, retrying once",
+      ));
+      await run(container, argv, input);
+    }
   };
   try {
     const pgCfg = cfg.postgres;
@@ -426,7 +517,7 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
       const password = newPassword();
       registerSecret(password);
       const tenant: Tenant = { kind: "postgres", name, password, container, env: tenantEnv("postgres", pgCfg, { host: container, name, password }) };
-      await exec(container, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgTenantSql(name, password));
+      await createWithRetry(container, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgTenantSql(name, password), pgDropSql(name));
       tenants.push(tenant);
       doing = undefined;
     } else if (pgCfg !== undefined && running.containers.postgres !== undefined) {
@@ -435,7 +526,7 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
       registerSecret(password);
       const tenant: Tenant = { kind: "postgres", name, password, env: tenantEnv("postgres", pgCfg, { host: pg.host, name, password }) };
       doing = { kind: "postgres", tenant };
-      await exec(pg.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgTenantSql(name, password));
+      await createWithRetry(pg.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgTenantSql(name, password), pgDropSql(name));
       tenants.push(tenant);
       doing = undefined;
     }
@@ -447,7 +538,7 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
       const password = newPassword();
       registerSecret(password);
       const tenant: Tenant = { kind: "redis", name, password, container, env: tenantEnv("redis", rdCfg, { host: container, name, password }) };
-      await exec(container, ["redis-cli"], `AUTH sp_admin ${adminPassword}\n${redisTenantAcl(name, password)}`);
+      await createWithRetry(container, ["redis-cli"], `AUTH sp_admin ${adminPassword}\n${redisTenantAcl(name, password)}`, `AUTH sp_admin ${adminPassword}\n${redisDropAcl(name)}`);
       tenants.push(tenant);
       doing = undefined;
     } else if (rdCfg !== undefined && running.containers.redis !== undefined) {
@@ -456,7 +547,7 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
       registerSecret(password);
       const tenant: Tenant = { kind: "redis", name, password, env: tenantEnv("redis", rdCfg, { host: rd.host, name, password }) };
       doing = { kind: "redis" };
-      await exec(rd.name, ["redis-cli"], `AUTH sp_admin ${rd.adminPassword}\n${redisTenantAcl(name, password)}`);
+      await createWithRetry(rd.name, ["redis-cli"], `AUTH sp_admin ${rd.adminPassword}\n${redisTenantAcl(name, password)}`, `AUTH sp_admin ${rd.adminPassword}\n${redisDropAcl(name)}`);
       tenants.push(tenant);
       doing = undefined;
     }
@@ -469,11 +560,17 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
     // newest), then the in-flight shared tenant leading the finished ones in reverse — a perTicket tenant is removed the
     // same way, a shared one goes through DROP. The error names the service and step, appending the original text through redactKnown.
     if (doing?.container !== undefined) await o.podman(containerRmArgs(doing.container)).catch(() => "");
-    await dropTenants(o.podman, exec, running, doing?.tenant === undefined ? [...tenants].reverse() : [...tenants, doing.tenant].reverse());
+    await dropTenants(o.podman, exec, running, doing?.tenant === undefined ? [...tenants].reverse() : [...tenants, doing.tenant].reverse(), o.execTimeoutMs ?? EXEC_STDIN_TIMEOUT_MS);
     const orig = redactKnown(e instanceof Error ? e.message : String(e));
+    // 超时（ExecStdinTimeout）单独措辞：写明「建租户超时（podman exec 未退出），已回滚」（#917 的决定）；英文避开 TRANSIENT 的 timed out。
+    // A timeout (ExecStdinTimeout) gets its own wording: "建租户超时（podman exec 未退出），已回滚" per #917's decision; the English avoids TRANSIENT's "timed out".
     throw new Error(t(
-      `给 ${doing?.kind} 建租户一步失败（已按逆序回滚已建好的租户）：${orig}`,
-      `the tenant-creation step for ${doing?.kind} failed (finished tenants rolled back in reverse order): ${orig}`,
+      e instanceof ExecStdinTimeout
+        ? `给 ${doing?.kind} 建租户超时（podman exec 未退出），已回滚：${orig}`
+        : `给 ${doing?.kind} 建租户一步失败（已按逆序回滚已建好的租户）：${orig}`,
+      e instanceof ExecStdinTimeout
+        ? `the tenant-creation step for ${doing?.kind} hit the exec limit (podman exec didn't exit); rolled back: ${orig}`
+        : `the tenant-creation step for ${doing?.kind} failed (finished tenants rolled back in reverse order): ${orig}`,
     ));
   }
 }
@@ -481,16 +578,20 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
 /**
  * 删掉这批租户（S07c、ADR 0011）：perTicket 的租户（S07e）先判——带 container 就直接 `podman rm -f -v` 整个容器（连匿名卷），不走 DROP
  *（库、角色、ACL 随容器一起消失）；shared 的 pg 经 stdin 跑 pgDropSql（先 DROP DATABASE WITH (FORCE) 踢掉残留连接再 DROP ROLE，
- * 幂等），redis 经 stdin 先 `AUTH sp_admin` 再跑 redisDropAcl。单个出错只警告并继续删下一个，不抛错——交付结束的清理不能因为
- * 一个服务挂了就中断；shared 删不掉的租户随共享容器在进程退出时消失，perTicket 没删掉的容器按 expires 由下次启动和 gc 回收。
+ * 幂等），redis 经 stdin 先 `AUTH sp_admin` 再跑 redisDropAcl。exec 包超时（timeoutMs，#917）：超时也落进单个租户的 catch，只警告、
+ * 不重试、不挡收尾。单个出错只警告并继续删下一个，不抛错——交付结束的清理不能因为一个服务挂了就中断；shared 删不掉的租户随共享
+ * 容器在进程退出时消失，perTicket 没删掉的容器按 expires 由下次启动和 gc 回收。
  * Drop these tenants (S07c, ADR 0011): a perTicket tenant (S07e) is checked first — with container, the whole container is
  * `podman rm -f -v`'d (anonymous volumes included) and DROP is skipped (database, role and ACL all vanish with the container); shared postgres runs pgDropSql via
  * stdin (DROP DATABASE WITH (FORCE) kicks lingering connections before DROP ROLE; idempotent), shared redis `AUTH sp_admin` first
- * and then redisDropAcl, both via stdin. One failure only warns and moves on to the next — end-of-delivery cleanup must not stop
+ * and then redisDropAcl, both via stdin. The exec is wrapped with a timeout (timeoutMs, #917): a timeout lands in the per-tenant catch
+ * too — warn only, no retry, the cleanup never blocks. One failure only warns and moves on to the next — end-of-delivery cleanup must not stop
  * because one service went down; a shared tenant that can't be dropped dies with the shared containers at process exit, and a
  * perTicket container that survives is recovered by expires at the next startup and by gc.
  */
-export async function dropTenants(podman: Podman, exec: ExecStdin, running: RunningServices, tenants: readonly Tenant[]): Promise<void> {
+export async function dropTenants(podman: Podman, exec: ExecStdin, running: RunningServices, tenants: readonly Tenant[], timeoutMs: number = EXEC_STDIN_TIMEOUT_MS): Promise<void> {
+  // 注入的 exec 也包超时（#917）：超时落进下面单个租户的 catch，只警告。 / The injected exec is wrapped with a timeout too (#917): a timeout lands in the per-tenant catch below, warning only.
+  const run = withTimeout(exec, timeoutMs);
   for (const tn of tenants) {
     try {
       // perTicket 实例（S07e）先判：整个容器随票建删，直接 rm -f -v（连匿名卷），不走 DROP；共享容器的租户才查 running.containers。
@@ -502,8 +603,8 @@ export async function dropTenants(podman: Podman, exec: ExecStdin, running: Runn
       }
       const c = running.containers[tn.kind];
       if (c === undefined) continue;
-      if (tn.kind === "postgres") await exec(c.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgDropSql(tn.name));
-      else await exec(c.name, ["redis-cli"], `AUTH sp_admin ${c.adminPassword}\n${redisDropAcl(tn.name)}`);
+      if (tn.kind === "postgres") await run(c.name, ["psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"], pgDropSql(tn.name));
+      else await run(c.name, ["redis-cli"], `AUTH sp_admin ${c.adminPassword}\n${redisDropAcl(tn.name)}`);
     } catch (e) {
       // 报错过 redactKnown：错误文本可能带上下游拼进来的内容，密码反正已登记。 / The warning goes through redactKnown: error text may carry whatever upstream strung in, and the passwords are registered anyway.
       console.warn(redactKnown(t(`  ⚠ 删租户 ${tn.name} 出错（继续删下一个）：`, `  ⚠ dropping tenant ${tn.name} failed (continuing with the next): `) + String(e instanceof Error ? e.message : e).slice(0, 300)));
