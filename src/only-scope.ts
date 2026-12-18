@@ -19,10 +19,22 @@ export const parseOnly = (text: string): string[] => {
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed === "" || trimmed.startsWith("#")) continue;
-    for (const token of line.split(",")) {
-      const name = token.trim().replace(/^#/, "");
-      if (name !== "" && !out.includes(name)) out.push(name);
-    }
+    splitNames(line, out);
+  }
+  return out;
+};
+
+/**
+ * 一段逗号分隔的名单并进 out（#874）：按逗号切、去两端空白、空串跳过、去掉开头的一个 `#`、已有的不重复加。
+ * 不认注释——环境变量 SANDCASTLE_ONLY 一直是这个写法，`#12` 是票引用；注释规则只在 parseOnly（only.txt）里。
+ * Appends a comma-separated list to out (#874): split on commas, trim, skip empties, drop one leading `#`, skip
+ * names already present. No comments — SANDCASTLE_ONLY has always parsed this way and `#12` is a ticket reference;
+ * the comment rule lives only in parseOnly (only.txt).
+ */
+const splitNames = (text: string, out: string[]): string[] => {
+  for (const token of text.split(",")) {
+    const name = token.trim().replace(/^#/, "");
+    if (name !== "" && !out.includes(name)) out.push(name);
   }
   return out;
 };
@@ -30,14 +42,17 @@ export const parseOnly = (text: string): string[] => {
 /**
  * 本轮生效的名单（#874）：文件存在（fileText 非 undefined）时以文件为准、整体替换环境变量——取并集的话，从
  * 文件里删掉的票只要还在环境变量里就会继续被领取；文件不存在时用环境变量；文件为空（只有注释或空行）表示
- * 不限范围，环境变量还设着也一样。
+ * 不限范围，环境变量还设着也一样。注释规则只用在文件上：环境变量照旧按逗号切，`#12` 是票引用而不是注释
+ *（否则 SANDCASTLE_ONLY=#12 会解析成空名单、放开成不限范围）。
  * The list in effect this pass (#874): a present file (fileText not undefined) wins and replaces the environment
  * variable wholesale — with a union, a ticket removed from the file would keep being picked up while still listed in
  * the variable; a missing file falls back to the variable; an empty file (comments and blank lines included) means no
- * scope limit, even with the variable still set.
+ * scope limit, even with the variable still set. The comment rule applies to the file only: the variable keeps its
+ * plain comma split, so `#12` is a ticket reference, not a comment (otherwise SANDCASTLE_ONLY=#12 would parse empty
+ * and open up to no limit).
  */
 export const resolveOnlyRoots = (fileText: string | undefined, env: string | undefined): string[] =>
-  parseOnly(fileText ?? env ?? "");
+  fileText !== undefined ? parseOnly(fileText) : splitNames(env ?? "", []);
 
 /** nextScope 的结果：scope 是 allowed 查的字符串票号集合，byRoot 是各根票累计的后代。 / nextScope's result: scope is the string-number set allowed looks at, byRoot holds the descendants accumulated per root. */
 export interface NextScope {

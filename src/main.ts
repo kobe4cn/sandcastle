@@ -106,7 +106,7 @@ import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByR
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
-import { nextScope, parseOnly, resolveOnlyRoots } from "./only-scope.ts";
+import { nextScope, resolveOnlyRoots } from "./only-scope.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
@@ -326,7 +326,7 @@ const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
 // without a restart. Unparsable names keep the previous scope with a warning. Children split off via a selected
 // ticket's ## Split into count automatically (grandchildren recursively; refreshOnly re-expands every pass), so they
 // don't have to be added to the list by hand.
-let onlyNames = parseOnly(process.env.SANDCASTLE_ONLY ?? "");
+let onlyNames = resolveOnlyRoots(undefined, process.env.SANDCASTLE_ONLY);
 // 当前生效的根票号（onlyNames 解析不出时为 undefined，沿用上一轮的范围）。 / The roots in effect (undefined when onlyNames can't be parsed; the previous scope stays).
 let onlyRoots: number[] | undefined = onlyTicketNumbers(onlyNames);
 // 是否只做指定票（#388）：空转退出的判定和文案都随它变，别在多处重复写名单长度；每轮随重读切换（#874）。

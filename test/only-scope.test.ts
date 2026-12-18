@@ -60,6 +60,17 @@ describe("resolveOnlyRoots（#874：文件优先于环境变量）", () => {
   it("文件和环境变量都没有时是空数组（不限范围）", () => {
     expect(resolveOnlyRoots(undefined, undefined)).toEqual([]);
   });
+
+  it("环境变量不套注释规则：开头的 # 是票引用、不是注释（#12 只做 #12，不能放开成不限范围）", () => {
+    expect(resolveOnlyRoots(undefined, "#12")).toEqual(["12"]);
+    expect(resolveOnlyRoots(undefined, " #12,#13")).toEqual(["12", "13"]);
+    expect(resolveOnlyRoots(undefined, "12, 12 ,,13")).toEqual(["12", "13"]);
+  });
+
+  it("文件里行首的 #12 仍然是注释（文件规则不变）", () => {
+    expect(resolveOnlyRoots("#12", "13")).toEqual([]);
+    expect(resolveOnlyRoots("#12\n14", "13")).toEqual(["14"]);
+  });
 });
 
 describe("nextScope（#874：重读后重建范围）", () => {
