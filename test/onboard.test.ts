@@ -890,12 +890,14 @@ describe("编辑器类型", () => {
     expect(readFileSync(ignorePath, "utf8").split("\n")).toContain("tsconfig.json");
     // 验收产物（S08c，#260）也在忽略清单里 / Artifact output (S08c, #260) is on the ignore list too
     expect(readFileSync(ignorePath, "utf8").split("\n")).toContain("artifacts/");
+    // 范围热更新名单 only.txt 不提交（#874） / The hot-reload scope list only.txt isn't committed (#874)
+    expect(readFileSync(ignorePath, "utf8").split("\n")).toContain("only.txt");
 
     // 老项目：没有 tsconfig.json，.gitignore 是旧模板
     rmSync(tsconfigPath);
     writeFileSync(ignorePath, ".env\nlogs/\nworktrees/\n");
     expect(await updateClaudeFiles(root, overwrite)).toEqual([".sandcastle/.gitignore", ".sandcastle/tsconfig.json"]);
-    expect(readFileSync(ignorePath, "utf8")).toMatch(/^\.env\nlogs\/\nworktrees\/\n\n# Sandcastle：.*\n# Sandcastle: .*\ntsconfig\.json\nartifacts\/\n$/);
+    expect(readFileSync(ignorePath, "utf8")).toMatch(/^\.env\nlogs\/\nworktrees\/\n\n# Sandcastle：.*\n# Sandcastle: .*\ntsconfig\.json\nartifacts\/\nonly\.txt\n$/);
     expect(await updateClaudeFiles(root, overwrite)).toEqual([]);
   });
 });

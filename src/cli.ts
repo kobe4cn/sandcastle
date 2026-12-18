@@ -7,7 +7,8 @@ import { scopeArg } from "./scope.ts";
 const help = () =>
   t(
     `用法（在目标项目根目录运行）：
-  sandpipe [run]       跑流水线；SANDCASTLE_ONLY=12,13 只做这几张票
+  sandpipe [run]       跑流水线；SANDCASTLE_ONLY=12,13 只做这几张票（也可在 .sandcastle/only.txt 写票号：每轮重读、
+                      改完下一轮生效不用重启，文件优先于环境变量，逗号或换行分隔，# 开头的行是注释，空文件不限范围）
                       [--scope label:<标签名>|assignee:<登录名>] 多人分票：只处理范围内（且带 Sandcastle 标签）的票；
                       可写 label:<标签名> 或 assignee:<登录名>（推荐 assignee:@me，本机 gh / glab 登录账号），多个用逗号分开表示「且」（例 assignee:@me,label:x）；
                       assignee: 范围也接没指派人的票（先认领先做），已指派给别人的不碰；也可以在 .sandcastle/.env 里写 SANDCASTLE_SCOPE（不提交、每人一份），命令行优先
@@ -57,7 +58,10 @@ const help = () =>
 
 终端语言：项目配置的 language；没有项目配置时看 LANG。设 SANDPIPE_LANG=zh|en 可以强制指定。`,
     `Usage (run in the target project's root):
-  sandpipe [run]       run the pipeline; SANDCASTLE_ONLY=12,13 only works these tickets
+  sandpipe [run]       run the pipeline; SANDCASTLE_ONLY=12,13 only works these tickets (or list them in
+                      .sandcastle/only.txt: re-read every pass, a change applies the next pass without a restart; the
+                      file wins over the variable, comma or newline separated, lines starting with # are comments, an
+                      empty file means no scope limit)
                       [--scope label:<name>|assignee:<login>] multi-person scoping: handle only in-scope tickets (that
                       also carry the Sandcastle label); write label:<name> or assignee:<login> (assignee:@me, this machine's
                       gh / glab login, recommended), comma-separating several to AND them (e.g.

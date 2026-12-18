@@ -39,7 +39,7 @@
 // .sandcastle/sandcastle.config.ts（profile.ts 的 ProjectProfile）；托管平台的操作都走 Forge（forge.ts）。
 //
 // Usage（在目标项目根目录）: npx tsx <本仓库>/src/main.ts
-//        SANDCASTLE_ONLY=328,329 npx tsx <本仓库>/src/main.ts   只处理这几张票（试跑、单独补跑）
+//        SANDCASTLE_ONLY=328,329 npx tsx <本仓库>/src/main.ts   只处理这几张票（试跑、单独补跑；每轮重读 .sandcastle/only.txt，改范围不用重启，#874）
 //        SANDCASTLE_BASELINE=1 …（即 sandpipe baseline）   对 origin/main 跑一次完整门槛就退出
 //
 // Sandcastle: prep → plan → implement + review → gate → merge (PRs that can't merge are left open)
@@ -80,7 +80,7 @@
 // Project-specific parts (forge, test isolation, gate, pre-merge checks, auto-ticket texts) live in the target project's
 // .sandcastle/sandcastle.config.ts (ProjectProfile in profile.ts); all forge operations go through Forge (forge.ts).
 // Usage (in the target project's root): npx tsx <this repo>/src/main.ts
-//        SANDCASTLE_ONLY=328,329 npx tsx <this repo>/src/main.ts   only these tickets (trial runs, reruns)
+//        SANDCASTLE_ONLY=328,329 npx tsx <this repo>/src/main.ts   only these tickets (trial runs, reruns; .sandcastle/only.txt is re-read every pass, scope changes need no restart, #874)
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
 import { execFileSync } from "node:child_process";
@@ -106,6 +106,7 @@ import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByR
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
+import { nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
@@ -315,19 +316,39 @@ const BASE_BRANCH = project.baseBranch;
 // 从远端 main 建分支：已合并的代码在远端，不动宿主机本地 main 的工作区。
 // Branch from the remote main: merged code is on the remote, and the host's local main worktree isn't touched.
 const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
-// 只处理这几张票（逗号分隔）；不设则处理全部带 Sandcastle 标签的票。被选票 ## Split into 拆出的子票自动算进
-// 范围（孙票递归，refreshOnly 每轮展开），不用手动把子票加进名单。
-// Only these tickets (comma separated); when unset, all tickets labelled Sandcastle. Children split off via a selected
+// 只处理这几张票（#874）：初始值是环境变量 SANDCASTLE_ONLY（逗号分隔），之后每轮 reloadOnly() 重读配置目录下的
+// only.txt——文件存在时整体替换环境变量（不取并集），文件为空（只有注释或空行也算）表示不限范围，改完下一轮
+// 生效、不用重启。名字解析不出时上一轮有范围就沿用、上一轮不限范围就暂停领新票（不放开），都打警告。被选票 ## Split into 拆出的子票自动算进范围
+//（孙票递归，refreshOnly 每轮展开），不用手动把子票加进名单。
+// Only these tickets (#874): initially the SANDCASTLE_ONLY environment variable (comma separated), later re-read from
+// only.txt in the config directory every pass by reloadOnly() — a present file replaces the variable wholesale (no
+// union), an empty file (comments and blank lines included) means no scope limit, and a change applies the next pass
+// without a restart. Unparsable names keep a limited previous scope, or pause new pickups after an unlimited one
+// (never opening up), with a warning. Children split off via a selected
 // ticket's ## Split into count automatically (grandchildren recursively; refreshOnly re-expands every pass), so they
 // don't have to be added to the list by hand.
-const ONLY = new Set((process.env.SANDCASTLE_ONLY ?? "").split(",").map((s) => s.trim()).filter(Boolean));
-// 是否只做指定票（#388）：空转退出的判定和文案都随它变，别在多处重复写 ONLY.size > 0。
-// Whether only the named tickets are done (#388): the idle-exit decision and message follow it; don't repeat ONLY.size > 0.
-const onlyMode = ONLY.size > 0;
-// 展开后的选中范围（#623）：ONLY 本身加上被选票拆出的全部后代，refreshOnly 每轮更新；allowed 只看它。
-// The expanded selection (#623): ONLY itself plus every descendant split off a selected ticket, updated by refreshOnly
+let onlyNames = resolveOnlyRoots(undefined, process.env.SANDCASTLE_ONLY);
+// 当前生效的根票号（onlyNames 解析不出时为 undefined，沿用上一轮的范围）。 / The roots in effect (undefined when onlyNames can't be parsed; the previous scope stays).
+let onlyRoots: number[] | undefined = onlyTicketNumbers(onlyNames);
+// 是否只做指定票（#388）：空转退出的判定和文案都随它变，别在多处重复写名单长度；每轮随重读切换（#874）。
+// Whether only the named tickets are done (#388): the idle-exit decision and message follow it; don't repeat the list
+// length here; it flips with each re-read (#874).
+let onlyMode = onlyNames.length > 0;
+// 展开后的选中范围（#623）：根票加上被选票拆出的全部后代，refreshOnly 每轮更新；allowed 只看它。
+// The expanded selection (#623): the roots plus every descendant split off a selected ticket, updated by refreshOnly
 // every pass; allowed looks only here.
-const onlyScope = new Set(ONLY);
+let onlyScope = new Set<string>(onlyNames);
+// 各根票累计展开出的后代（#874）：根票还在名单里时重读不清掉，展开失败（forge.issue 出错）时保留上一轮的。
+// Descendants accumulated per root (#874): kept across re-reads while the root stays named, and kept from the last
+// pass when its expansion fails (a forge.issue error).
+let onlyByRoot = new Map<number, Set<number>>();
+// 暂停领取（#874）：上一轮不限范围、这轮 only.txt 写了却解析不出（或读不了）时为真——onlyMode 为真、onlyScope
+// 为空，allowed 一律 false，在跑的票照常；空转不计数（等人改好文件，不因空范围结束运行），改好后下一轮恢复。
+// Pickup paused (#874): true when the previous pass was unlimited and only.txt is now written but unparsable (or
+// unreadable) — onlyMode is true with an empty onlyScope so allowed is always false, running tickets carry on; idle
+// passes aren't counted (waiting for the human to fix the file, not ending the run over an empty scope); a fixed
+// file resumes the next pass.
+let onlyPaused = false;
 const allowed = (id: string | number) => !onlyMode || onlyScope.has(String(id).replace(/^#/, ""));
 
 const LABEL = project.labels;
@@ -6102,41 +6123,134 @@ async function schedule(): Promise<ScheduleResult> {
 // themselves. refreshOnly updates it; onlyStates uses it to swap a split selected ticket for its unsplit descendants (leaves).
 let onlyExpanded: OnlyExpansion = { descendants: new Map(), split: new Set() };
 /**
- * 重新展开 SANDCASTLE_ONLY 的选中范围（#623）：被选票正文 `## Split into` 拆出的子票自动算进范围（孙票递归，
- * expandOnly）。正文经 forge.issue 逐张取（不用 listSplitParents：它走搜索索引、有延迟，而且只返回 open 票），
- * 出错按取不到处理（fail-closed：这张票不展开，范围宁可不变也不按猜的扩大）；取不到正文的票不会再往下取
- * 它的子票，所以 API 调用数不超过展开的后代数（深度 3、总数 100 封顶）。每次调度 prep 前后各调一次：prep 前
- * 让上一轮拆出的子票能进本轮的 toPrep，prep 后让刚拆出的子票被 allowed 认到、触发 `split: true` 立即进入
- * 下一轮。展开只会扩大 only 名单，不绕过 --scope 过滤和 holdUntrusted 可信检查（那两步照旧各自跑）。
- * Re-expand the SANDCASTLE_ONLY selection (#623): children split off via a selected ticket's `## Split into` count
- * automatically (grandchildren recursively, expandOnly). Bodies are fetched one by one via forge.issue (not
- * listSplitParents: it goes through the search index with a delay and only returns open tickets); an error counts as
- * unavailable (fail-closed: that ticket isn't expanded — the selection never widens on a guess), and a ticket whose
- * body is unavailable has no children fetched either, so the API calls stay within the descendant count (capped by
- * depth 3 and total 100). Called once before and once after each pass's prep: before, so last pass's children enter
- * this pass's toPrep; after, so freshly split children pass allowed and trigger `split: true` into the next pass at
- * once. The expansion only widens the only list; it never bypasses the --scope filter or holdUntrusted (both still run).
+ * 每轮重读范围文件（#874）：读配置目录下的 only.txt（join(configDir(), "only.txt")，设了 SANDCASTLE_PROJECT_DIR
+ * 时路径跟着 configDir 走）。文件存在时整体替换环境变量 SANDCASTLE_ONLY（不取并集：从文件里删掉的票，只要还在
+ * 环境变量里就继续被领取），文件不存在时用环境变量，文件为空（只有注释或空行也算）表示不限范围；空位全满的轮
+ * 也读（同 reloadModels 的理由：改了配置下一轮生效）。名字解析不出（onlyTicketNumbers 返回 undefined）时按
+ * only-scope.ts 的 onlyReloadAction：上一轮有范围就沿用，上一轮不限范围就暂停领新票（onlyPaused，不放开——人写了
+ * 名单说明想收窄）；都打警告（每轮重打，照 reloadModels 的警告写法——改坏了一直放着就要一直提醒）；文件读失败
+ *（文件存在但读不到）也照此处理。根票名单变了才打一行日志（没变不打；后代的增减由 refreshOnly 自己报），
+ * 范围重建走 nextScope：移出的根票连同累计的后代一起离开范围，留下的根票保留已展开的后代（展开在 refreshOnly
+ * 里做，本函数只动名单，不调 forge）。
+ * Re-reads the scope file every pass (#874): reads only.txt in the config directory (join(configDir(), "only.txt"),
+ * following SANDCASTLE_PROJECT_DIR). A present file replaces the SANDCASTLE_ONLY environment variable wholesale (no
+ * union: a ticket removed from the file would keep being picked up while still listed in the variable); a missing one
+ * falls back to the variable; an empty file (comments and blank lines included) means no scope limit. Read even when
+ * every slot is taken (same reason as reloadModels: a change applies from the next pass). Unparsable names
+ * (onlyTicketNumbers returning undefined) follow only-scope.ts's onlyReloadAction: a limited previous scope is kept,
+ * an unlimited one pauses new pickups (onlyPaused, never opening up — a written list means narrowing); either way a
+ * warning (reprinted every pass, written like
+ * reloadModels's — a left-broken file keeps reminding); so does a failed file read (the file exists but can't be
+ * read). One log line only when the root list changed (descendant changes are refreshOnly's own report); the scope
+ * rebuild goes through nextScope: a removed root leaves with its accumulated descendants, a kept one retains its
+ * expanded descendants (the expansion happens in refreshOnly — this function touches the list only, no forge calls).
+ */
+function reloadOnly(): void {
+  let fileText: string | undefined;
+  let readError: string | undefined;
+  try {
+    fileText = readFileSync(join(configDir(), "only.txt"), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") readError = String(e).slice(0, 120);
+  }
+  const names = readError === undefined ? resolveOnlyRoots(fileText, process.env.SANDCASTLE_ONLY) : [];
+  const numbers = readError === undefined ? onlyTicketNumbers(names) : undefined;
+  // 名单来自本机文件、内容不可信：打进日志前截断（控制字符、超长行不刷屏）。 / The list comes from a local file and isn't trusted: truncate before logging (control characters and overlong lines don't flood the log).
+  const clamp = (s: string) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
+  const action = onlyReloadAction(numbers, onlyMode);
+  if (action.kind !== "replace") {
+    const src = fileText !== undefined || readError !== undefined ? "only.txt" : "SANDCASTLE_ONLY";
+    const why =
+      readError !== undefined
+        ? t(`only.txt 读不了（${readError}）`, `Couldn't read only.txt (${readError})`)
+        : t(`${src} 里的名字认不出（${clamp(names.join("、"))}）`, `Can't parse the names in ${src} (${clamp(names.join(", "))})`);
+    const what =
+      action.kind === "keep"
+        ? t("沿用上一轮的范围", "keeping the previous scope")
+        : t("上一轮不限范围，本轮起不领新票（在跑的票照常）", "the previous pass was unlimited, so no new tickets are taken (running ones carry on)");
+    console.warn(
+      t(
+        `  ⚠ ${why}，${what}；写成票号（可带 #，逗号或换行分隔）后下一轮生效`,
+        `  ⚠ ${why}; ${what}. Write ticket numbers (a leading # is fine, comma or newline separated) and it applies next pass`,
+      ),
+    );
+    if (action.kind === "pause") {
+      onlyPaused = true;
+      onlyNames = names;
+      onlyRoots = undefined;
+      onlyMode = true;
+      onlyScope = new Set();
+      onlyByRoot = new Map();
+    }
+    return;
+  }
+  const wasPaused = onlyPaused;
+  onlyPaused = false;
+  const key = (list: string[]) => [...list].sort().join(",");
+  if (!wasPaused && key(names) === key(onlyNames)) return;
+  onlyNames = names;
+  onlyRoots = action.roots;
+  onlyMode = action.roots.length > 0;
+  const { scope, byRoot } = nextScope(action.roots, onlyByRoot, undefined);
+  onlyByRoot = byRoot;
+  onlyScope = scope;
+  if (onlyMode) {
+    const refs = clamp(action.roots.map((n) => `#${n}`).join(t("、", ", ")));
+    console.log(
+      t(
+        `范围已更新（重读 only.txt）：只做 ${refs}`,
+        `Scope updated (re-read only.txt): only ${refs}`,
+      ),
+    );
+  } else console.log(t("范围已更新（重读 only.txt）：不限范围，处理全部带 Sandcastle 标签的票", "Scope updated (re-read only.txt): no limit, every ticket labelled Sandcastle"));
+}
+
+/**
+ * 重新展开选中范围（#623）：被选票正文 `## Split into` 拆出的子票自动算进范围（孙票递归，expandOnly）。正文经
+ * forge.issue 逐张取（不用 listSplitParents：它走搜索索引、有延迟，而且只返回 open 票），出错按取不到处理
+ *（fail-closed：这张票不展开，范围宁可不变也不按猜的扩大）；取不到正文的票不会再往下取它的子票，所以 API
+ * 调用数不超过展开的后代数（深度 3、总数 100 封顶）。每次调度 prep 前后各调一次：prep 前让上一轮拆出的子票
+ * 能进本轮的 toPrep，prep 后让刚拆出的子票被 allowed 认到、触发 `split: true` 立即进入下一轮。根票名单来自
+ * reloadOnly 每轮重读的 only.txt / SANDCASTLE_ONLY（#874）；范围按 nextScope 重建——移出的根票的后代在重读时
+ * 已经丢掉，留下的根票在上一轮累计的后代上并出本轮的展开。展开只会扩大名单，不绕过 --scope 过滤和
+ * holdUntrusted 可信检查（那两步照旧各自跑）。
+ * Re-expands the selection (#623): children split off via a selected ticket's `## Split into` count automatically
+ * (grandchildren recursively, expandOnly). Bodies are fetched one by one via forge.issue (not listSplitParents: it
+ * goes through the search index with a delay and only returns open tickets); an error counts as unavailable
+ * (fail-closed: that ticket isn't expanded — the selection never widens on a guess), and a ticket whose body is
+ * unavailable has no children fetched either, so the API calls stay within the descendant count (capped by depth 3
+ * and total 100). Called once before and once after each pass's prep: before, so last pass's children enter this
+ * pass's toPrep; after, so freshly split children pass allowed and trigger `split: true` into the next pass at once.
+ * The root list comes from only.txt / SANDCASTLE_ONLY as re-read every pass by reloadOnly (#874); the scope is
+ * rebuilt via nextScope — a removed root's descendants are already gone from the re-read, and a kept root's expansion
+ * unions onto what earlier passes accumulated. The expansion only widens the list; it never bypasses the --scope
+ * filter or holdUntrusted (both still run).
  */
 function refreshOnly(): void {
   if (!onlyMode) return;
-  const numbers = onlyTicketNumbers(ONLY);
-  // 名字认不出（onlyTicketNumbers 返回 undefined）就不动范围：上一轮的展开结果留给退出判定用。
-  // Unparsable names (onlyTicketNumbers returning undefined) leave the scope alone: last pass's expansion stays for the exit decision.
-  if (numbers === undefined) return;
-  onlyExpanded = expandOnly(numbers, (n) => {
+  // reloadOnly 已把名字解析进 onlyRoots；解析不出（undefined）时不动范围：上一轮的展开结果留给退出判定用
+  //（警告已在重读时打过）。
+  // reloadOnly has already parsed the names into onlyRoots; when undefined (unparsable) the scope stays: last pass's
+  // expansion stays for the exit decision (the warning was printed at the re-read).
+  if (onlyRoots === undefined) return;
+  const expansion = expandOnly(onlyRoots, (n) => {
     const r = attempt(() => forge.issue(String(n)).body);
     return r.ok ? r.value : undefined;
   });
+  const { scope, byRoot } = nextScope(onlyRoots, onlyByRoot, expansion);
+  // 对照替换前的 onlyScope 找新算进来的后代：根票的新增由 reloadOnly 的「范围已更新」报，这里只报拆出的后代。
+  // Descendants newly in scope, against onlyScope before the swap: new roots are reported by reloadOnly's "scope
+  // updated" line, so this reports split-off descendants only.
   const added: number[] = [];
-  for (const children of onlyExpanded.descendants.values())
-    for (const n of children)
-      if (!onlyScope.has(String(n))) {
-        onlyScope.add(String(n));
-        added.push(n);
-      }
+  for (const set of byRoot.values())
+    for (const n of set)
+      if (!onlyScope.has(String(n))) added.push(n);
+  onlyByRoot = byRoot;
+  onlyScope = scope;
+  onlyExpanded = expansion;
   if (added.length > 0) {
-    const refs = added.map((n) => `#${n}`).join(t("、", ", "));
-    console.log(t(`SANDCASTLE_ONLY：拆出的子票 ${refs} 自动算进指定范围`, `SANDCASTLE_ONLY: split-off children ${refs} count as named automatically`));
+    const refs = [...new Set(added)].sort((a, b) => a - b).map((n) => `#${n}`).join(t("、", ", "));
+    console.log(t(`范围：拆出的子票 ${refs} 自动算进指定范围`, `Scope: split-off children ${refs} count as named automatically`));
   }
 }
 
@@ -6160,17 +6274,17 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
   };
   const stuck = withLabel(LABEL.stuck);
   const waitingMain = withLabel(LABEL.waitingMain);
-  // 名字与 allowed 一致去掉开头的 #；有认不出的名字就返回空 Map（onlyStop 判 undefined），这一轮不退出，不静默漏票。
-  // Names drop a leading # like allowed; an unparsable name returns an empty Map (onlyStop says undefined) so this
-  // pass doesn't exit, instead of silently dropping a ticket.
-  const numbers = onlyTicketNumbers(ONLY);
-  if (numbers === undefined) return states;
+  // reloadOnly 每轮解析好的根票号；解析不出（undefined）时返回空 Map（onlyStop 判 undefined），这一轮不退出，
+  // 不静默漏票。
+  // The root numbers reloadOnly parses every pass; when undefined (unparsable) it returns an empty Map (onlyStop
+  // says undefined) so this pass doesn't exit, instead of silently dropping a ticket.
+  if (onlyRoots === undefined) return states;
   // 已拆分的被选票换成它没再拆分的后代（叶子，#623）：拆过的票（含中间层子票）会一直 open，按它算会永远是
   // waiting、空转到 maxIdlePolls；正文取不到或到了深度上限的后代照旧留下（fail-closed）。
   // A selected ticket that has split gives way to its unsplit descendants (leaves, #623): a split ticket (mid-level
   // children included) stays open and would count as waiting forever, idling to maxIdlePolls; descendants whose body
   // is unavailable or that sit at the depth cap stay (fail-closed).
-  for (const n of onlyTargets(numbers, onlyExpanded)) {
+  for (const n of onlyTargets(onlyRoots, onlyExpanded)) {
     if (issueState(n) === "closed") states.set(n, { kind: "closed" });
     else if (running.has(String(n))) states.set(n, { kind: "waiting" });
     else if (stuck?.has(n)) states.set(n, { kind: "stuck" });
@@ -6542,6 +6656,9 @@ for (let pass = 1; ; pass++) {
   // 每轮读一次 .sandcastle/models.json，不管有没有空位：改了配置不用重启，下一轮生效（#43：空位全满时也要读）。
   // Read .sandcastle/models.json every pass whether or not a slot is free: config changes apply next pass without a restart (#43: read even when every slot is taken).
   reloadModels();
+  // 每轮重读范围文件 only.txt（#874）：改范围不用重启，下一轮生效；空位全满时也读（同 reloadModels 的理由）。
+  // Re-read the scope file only.txt every pass (#874): scope changes apply next pass without a restart; read even when every slot is taken (same reason as reloadModels).
+  reloadOnly();
   // 路径按实际读的写（设了 SANDCASTLE_PROJECT_DIR 时不是 .sandcastle/），相对当前目录。 / Show the path actually read (not .sandcastle/ when SANDCASTLE_PROJECT_DIR is set), relative to cwd.
   if (projectDocChanged()) {
     const file = relative(process.cwd(), projectDocPath());
@@ -6766,6 +6883,11 @@ for (let pass = 1; ; pass++) {
       // Host baseline unmet (#832): prep / plan were all skipped but the run doesn't stop — "resumes automatically
       // once back on main" means waiting while the human is away, so no idle counting and everStarted is untouched
       // (decision A); fall through to the shared poll wait at the bottom for another pass.
+    } else if (onlyPaused) {
+      // only.txt 写坏导致暂停领取（#874）：空范围不是做完，不计空转、不做指定票退出判定，等人改好文件下一轮恢复；
+      // 落到循环底部共用的轮询等待。
+      // Pickup paused by a broken only.txt (#874): an empty scope isn't done — no idle counting and no named-ticket
+      // exit decision; wait for the human to fix the file, resuming next pass; fall through to the shared poll wait.
     } else {
       // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的票还会自己往下走，
       // 只有指定票全部进入需要人处理的状态才立即结束（等人合并的写明 PR 号）；否则照常按 maxIdlePolls 空转计数。
