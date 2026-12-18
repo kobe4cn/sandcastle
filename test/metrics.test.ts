@@ -379,11 +379,13 @@ describe("writeMetrics / readMetricsSnapshot", () => {
     const root = tempDir();
     writeMetrics(root, collectMetrics(seeded(), NOW, { queued: ["398"] }));
     const good = JSON.parse(readFileSync(join(root, METRICS_JSON), "utf8")) as Record<string, unknown>;
-    // 最后一项 reset 用字符串这种坏法（Infinity 经 JSON.stringify 会变 null，锁不住 isNum 的判定，另票处理）：
-    // 删掉校验里的 isNum(x.reset) 这项这条就变红。
-    // The trailing item breaks reset with a string (Infinity turns into null through JSON.stringify and pins no
-    // isNum judgement — another ticket's business): dropping the isNum(x.reset) term from the validation turns it red.
-    for (const bad of ["not an array", [{ resource: "core" }], [{ resource: 1, remaining: 0, limit: 0, reset: 0 }], [{ resource: "core", remaining: Infinity, limit: 0, reset: 0 }], [{ resource: "core", remaining: 1, limit: 1, reset: "x" }]]) {
+    // 坏值都用 JSON.stringify 后保持原样的写法（Infinity 会被序列化成 null、锁不住 isNum 的判定，#893 改掉）：
+    // remaining 的字符串 "1" 和 null 都不是有限数字——删掉校验里的 isNum(x.remaining) 这两条就变红；reset 的
+    // 字符串 "x" 锁 isNum(x.reset)。
+    // Bad values all survive JSON.stringify unchanged (Infinity serializes to null and pins no isNum judgement —
+    // fixed in #893): remaining as the string "1" and as null both fail isNum — dropping the isNum(x.remaining) term
+    // turns those two red; reset as the string "x" pins isNum(x.reset).
+    for (const bad of ["not an array", [{ resource: "core" }], [{ resource: 1, remaining: 0, limit: 0, reset: 0 }], [{ resource: "core", remaining: "1", limit: 0, reset: 0 }], [{ resource: "core", remaining: null, limit: 1, reset: 0 }], [{ resource: "core", remaining: 1, limit: 1, reset: "x" }]]) {
       writeFileSync(join(root, METRICS_JSON), JSON.stringify({ ...good, quota: bad }));
       const s = readMetricsSnapshot(root);
       expect(s?.queued).toEqual(["398"]);

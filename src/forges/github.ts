@@ -154,6 +154,17 @@ function headerValue(headers: string[], name: string): string | undefined {
 }
 
 /**
+ * 从 Link 响应头里取 rel="next" 指向的 URL（形如 `<url2>; rel="next", <url5>; rel="last"`，next 不一定是第一段）。
+ * 没有 Link 头或没有 next 段时 undefined（#893：listOpenIssues 按它逐页翻）。
+ * Reads the URL a Link response header's rel="next" points at (segments like `<url2>; rel="next", <url5>; rel="last"`;
+ * next isn't necessarily the first). undefined without a Link header or a next segment (#893: listOpenIssues walks it
+ * page by page).
+ */
+function nextLink(headers: string[]): string | undefined {
+  return headerValue(headers, "link")?.match(/<([^>]*)>\s*;\s*rel="next"/)?.[1];
+}
+
+/**
  * 一次失败的 gh 调用是不是 304：线上带 --jq 时 304 的空正文解析失败、stderr 只有 `unexpected end of JSON input`，
  * 304 靠 stdout 里 -i 打出的状态行认出来；stderr 的 `HTTP 304` 匹配留着作兜底（不带 --jq 的调用形状）。二者都
  * 没有就不是，调用方照原样抛错（#872、#890）。
@@ -280,18 +291,28 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         throw e;
       }
       const { headers, body } = splitResponse(out);
-      // 单页 200 时把 ETag 和结果按完整 URL 记下，下次做条件请求；响应头带 `Link: …rel="next"` 说明超过 100 张，退回
-      // --paginate 全量路径、不缓存——每页各有 ETag，-i 混在一起没法用（decided 评论选 A，#872）；缺 ETag 头时
-      // 照常解析单页、不缓存。
-      // On a single-page 200 the ETag and result are remembered per full URL for the next conditional request; a
-      // `Link: …rel="next"` header means over 100 issues, so fall back to the --paginate full path uncached — each page
-      // carries its own ETag and they can't be used together under -i (the decided comment picks option A, #872); a
-      // missing ETag header still parses the single page, uncached.
-      if (/rel="next"/.test(headerValue(headers, "link") ?? "")) {
-        return lines(gh(["api", url, "--paginate", "--jq", ISSUE_LIST_JQ]))
-          // 超过 200 张在 TS 侧截断（与原 --limit 200 一致）。 / Cap at 200 rows in TS (as --limit 200 did).
-          .slice(0, 200)
-          .map(parseIssueRow);
+      // 首页结果复用（decided 评论选 A，#893）：响应头带 `Link: …rel="next"` 说明超过 100 张，按 next 的绝对 URL
+      // 逐页请求（每页都带 -i 才拿得到 Link 头，后续页不带 If-None-Match），满 200 张就不再翻、TS 侧截到 200（与
+      // 原 --limit 200 一致）；翻过页的结果不写 ETag 缓存——每页各有 ETag，-i 混在一起没法用（#872）。没有 next
+      // 就是单页 200：ETag 和结果按完整 URL 记下，下次做条件请求；缺 ETag 头时照常解析单页、不缓存。
+      // The first page's rows are reused (the decided comment picks option A, #893): a `Link: …rel="next"` header
+      // means over 100 issues, so the next URL is walked page by page (every page carries -i to expose the Link
+      // header; later pages send no If-None-Match), stopping at 200 rows and capping in TS (as --limit 200 did);
+      // paginated results never enter the ETag cache — each page has its own ETag and they can't be combined under -i
+      // (#872). Without a next link the 200 is a single page: the ETag and result are remembered per full URL for the
+      // next conditional request; a missing ETag header still parses the single page, uncached.
+      let next = nextLink(headers);
+      if (next !== undefined) {
+        let rows = lines(body);
+        while (next !== undefined && rows.length < 200) {
+          const page = splitResponse(gh(["api", next, "-i", "--jq", ISSUE_LIST_JQ]));
+          const added = lines(page.body);
+          // 空页就停：Link 头异常时不能原地打转。 / An empty page ends the walk: a broken Link header must not loop in place.
+          if (added.length === 0) break;
+          rows = rows.concat(added);
+          next = nextLink(page.headers);
+        }
+        return rows.slice(0, 200).map(parseIssueRow);
       }
       const etag = headerValue(headers, "etag");
       const rows = lines(body).slice(0, 200).map(parseIssueRow);
@@ -482,9 +503,12 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
     },
     findPr(branch, state) {
       // 走 REST（core 额度）避开 search 限流（#865）。REST 的 pulls 列表没有 merged 状态：merged 借 state=closed
-      // 拉回来再按 merged_at 挑；fork 的 PR 不在考虑范围（我们的 PR 都在同仓库）。
+      // 拉回来再按 merged_at 挑；fork 的 PR 不在考虑范围（我们的 PR 都在同仓库）。per_page=100：默认只回 30 条，
+      // 同分支的 PR（重开过的历史 PR 也在内）超过它时目标可能被挤出第一页（#893）。
       // Uses REST (core quota) to dodge search rate limiting (#865). The pulls list has no merged state: merged pulls
-      // state=closed and filters by merged_at; fork PRs are out of scope (ours live in the same repo).
+      // state=closed and filters by merged_at; fork PRs are out of scope (ours live in the same repo). per_page=100:
+      // the default of 30 can push the wanted PR off the first page once a branch's PRs (reopened ones included)
+      // exceed it (#893).
       const query = state === "merged"
         ? `head={owner}:${encodeURIComponent(branch)}&state=closed`
         : `head={owner}:${encodeURIComponent(branch)}&state=open`;
@@ -493,7 +517,7 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
         : ".[0].number // empty";
       // gh api 会把 {owner} / {repo} 占位符换成本仓库；// empty 让空结果不出输出，这里就是 undefined。
       // gh api expands the {owner} / {repo} placeholders to this repo; // empty keeps empty results silent, i.e. undefined here.
-      return gh(["api", `repos/{owner}/{repo}/pulls?${query}`, "--jq", jq]) || undefined;
+      return gh(["api", `repos/{owner}/{repo}/pulls?${query}&per_page=100`, "--jq", jq]) || undefined;
     },
     listOpenPrs(headPrefix) {
       const out = gh(["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,isCrossRepository"]);
