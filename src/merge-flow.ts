@@ -1,6 +1,8 @@
 // 合并收尾的编排：等 PR 上的检查（等的时候不占空位、放开宿主机锁）→ human-merge / main-broken 检查 → 合并 → 分支保护 / rebase 补救 → 留 PR。
+// 撞 forge 限流不在这张表里（#871）：抛出 isForgeQuota 认得的错误，交给 main.ts 的 untilForgeQuota 等额度恢复后从落地重跑，不让出已过门槛的成果。
 // 依赖全部从参数注入，由 main.ts 组装；本模块不 import main.ts（它加载时就跑主循环），测试注入假依赖。
 // Orchestration of the merge finish: wait for the PR's checks (off the slot, with the host lock released) → the human-merge / main-broken checks → merge → branch protection / rebase recovery → leave the PR.
+// A forge rate limit isn't in that table (#871): an error isForgeQuota recognizes is thrown for main.ts's untilForgeQuota to wait the quota out and rerun the landing, instead of giving up a gate-passed result.
 // All dependencies are injected as parameters and assembled by main.ts; this module never imports main.ts (it runs the main loop on load), and tests inject fakes.
 
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,7 +23,7 @@ export type MergeFlowDeps = {
   forge: Pick<Forge, "prChecks" | "prMergeable" | "mergePr" | "commentPr">;
   mergeMethod: MergeMethod;
   mergeRequires: Project["mergeRequires"];
-  M: Pick<Messages, "reasonChecksFailed" | "reasonChecksQuota" | "reasonChecksTimeout" | "reasonBranchProtection" | "reasonMergeFailed" | "reasonMergeQuota" | "rebaseMergeFailed" | "rebasedMerged" | "reasonMainBroken" | "reasonMainBrokenUnknown" | "reasonHumanMerge" | "reasonHumanMergeUnknown">;
+  M: Pick<Messages, "reasonChecksFailed" | "reasonChecksQuota" | "reasonChecksTimeout" | "reasonBranchProtection" | "reasonMergeFailed" | "rebaseMergeFailed" | "rebasedMerged" | "reasonMainBroken" | "reasonMainBrokenUnknown" | "reasonHumanMerge" | "reasonHumanMergeUnknown">;
   baseRef: string;
   host: { release(): void; reacquire(): Promise<void> };
   ciWaiting: Set<string>;
@@ -64,9 +66,10 @@ export type MergeFlowDeps = {
 
 /**
  * rebase 补救的结果。held 表示是被 main-broken 票挡下的（ADR 0007），带合并流程要打的那行终端输出，
- * 调用方照打、不写成合并失败。
+ * 调用方照打、不写成合并失败。撞 forge 限流不走这个返回值（#871）：直接抛出限流错误交给外层等待。
  * The result of rebase recovery. held marks being held by a main-broken ticket (ADR 0007) and carries the terminal
- * line to print; the caller logs it instead of reporting a merge failure.
+ * line to print; the caller logs it instead of reporting a merge failure. A forge rate limit never comes back as
+ * this result (#871): the quota error throws to the outer waiter instead.
  */
 export type MergeResult = { ok: true } | { ok: false; reason: string; held?: { line: string } };
 
@@ -163,14 +166,30 @@ function checksList(checks: PrCheck[], quota = false): string {
 const quotaChecks = (r: Extract<ChecksWait, { why: "fail" }>) => r.checks.some((c) => EXTERNAL_QUOTA.test(c.description ?? ""));
 
 /**
+ * 合并路径撞 forge 限流时抛出的错误（#871，等外层 untilForgeQuota 恢复额度后从落地重跑）：message 和 stderr 都装
+ * gh 报错原文（截 300 字）——schedule-quota.ts 的 isForgeQuota 有 stderr 只看 stderr，认得的是限流本身而不是命令行。
+ * 常见的限流原文不带 timed out 之类 TRANSIENT 认得的词，retryTransient 不会先当成临时错误重跑；万一带了也只是
+ * 先白等几轮临时错误退避，和 #868 落地路径取 attempt 的 stderr 同一风险，已接受。
+ * The error a merge path throws on a forge rate limit (#871, for the outer untilForgeQuota to wait the quota out and
+ * rerun the landing): message and stderr both carry gh's verbatim error (sliced to 300 chars) — schedule-quota.ts's
+ * isForgeQuota reads stderr only when present, so what it recognizes is the limit itself, not a command line. The
+ * usual rate-limit text carries no TRANSIENT wording like timed out, so retryTransient doesn't rerun it as transient
+ * first; on the rare text that does it only wastes a few transient backoffs before the quota wait — the same accepted
+ * risk as the #868 landing path reading attempt's stderr.
+ */
+function quotaError(text: string): Error {
+  const t = text.slice(0, 300);
+  return Object.assign(new Error(t), { stderr: t });
+}
+
+/**
  * 检查没通过或超时时留给人的原因；CI 额度 / 付款问题（#392）换外部额度文案，原始报错跟着 list 走（事件分类靠它）。
- * 等检查时撞 forge 限流到超时（#393）用合并限流的文案，gh 报错原文跟着走（事件同样据此归 external quota）。
+ * 等检查撞 forge 限流到超时（#393）不进来：调用方先抛出限流错误交给外层等待（#871）。
  * The reason left for a human when checks failed or timed out; a CI quota / payment problem (#392) switches to the
  * external-quota copy, with the raw failure text riding along in the list (the event classification keys on it).
- * A wait that timed out on a forge rate limit (#393) uses the merge-quota copy, with gh's verbatim error riding along (the event keys on it as external quota too).
+ * A wait that timed out on a forge rate limit (#393) never gets here: the caller throws the quota error to the outer waiter first (#871).
  */
 function checksReason(r: Extract<ChecksWait, { why: "fail" | "timeout" }>, d: MergeFlowDeps): string {
-  if (r.why === "timeout" && r.quota) return d.M.reasonMergeQuota(r.quota);
   if (r.why === "fail" && quotaChecks(r)) return d.M.reasonChecksQuota(checksList(r.checks, true));
   const list = checksList(r.checks);
   return r.why === "fail" ? d.M.reasonChecksFailed(list) : d.M.reasonChecksTimeout(list, d.mergeRequires.timeoutMinutes);
@@ -246,15 +265,17 @@ async function mergeWhenReadyMarked(
       log(t(`  ↻ #${issueId} 的 ${conflictNote(pr, d)}，先 rebase`, `  ↻ #${issueId}: ${conflictNote(pr, d)}; rebasing first`));
       conflict = true;
     } else if (!checks.ok) {
+      // 等检查撞 forge 限流到超时（#393）：门槛已经过了，不让出成果——抛出限流错误交给外层 untilForgeQuota 等额度
+      // 恢复后从落地重跑（重跑照常等检查、跑全部合并检查，ADR 0002），不走 leaveForHuman 留 PR（#871）。
+      // A wait that timed out on a forge rate limit (#393): the gate already passed, so don't give the result up —
+      // throw the quota error for the outer untilForgeQuota to wait the quota out and rerun the landing (which waits
+      // for checks and runs every merge check again, ADR 0002) instead of leaveForHuman leaving the PR open (#871).
+      if (checks.why === "timeout" && checks.quota) throw quotaError(checks.quota);
       d.leaveForHuman(checksReason(checks, d));
       // CI 额度（#392）：检查不是没通过、是没跑成，终端也写明外部额度，不写成普通的「检查没通过」。
       // A CI quota (#392): the checks didn't fail, they couldn't run — the terminal says external quota too instead of a plain "checks failed".
       if (checks.why === "fail" && quotaChecks(checks)) {
         log(t(`  ◐ #${issueId} 检查被 CI 额度挡住（外部额度，不是代码失败），留 PR #${pr}`, `  ◐ #${issueId} checks couldn't run due to a CI quota (external, not a code failure); PR #${pr} left open`));
-      } else if (checks.why === "timeout" && checks.quota) {
-        // 等检查撞 forge 限流到超时（#393）：终端也写明外部额度，不写成普通的「检查超时没跑完」。
-        // A wait that timed out on a forge rate limit (#393): the terminal says external quota too instead of a plain "checks timed out".
-        log(t(`  ◐ #${issueId} 被外部额度（forge 限流）挡住，留 PR #${pr}`, `  ◐ #${issueId} blocked by an external quota (forge rate limit); PR #${pr} left open`));
       } else {
         log(
           checks.why === "fail"
@@ -290,16 +311,14 @@ async function mergeWhenReadyMarked(
       log(t(`  ◐ #${issueId} 被分支保护挡住，留 PR #${pr}`, `  ◐ #${issueId} blocked by branch protection; PR #${pr} left open`));
       return "left";
     }
-    // forge 限流（#392）：rebase 也解决不了额度问题，不重试，直接留 PR 等恢复后 retry。chainOk && !conflict 必须
+    // forge 限流（#392）：rebase 也解决不了额度问题，不重试——抛出限流错误交给外层 untilForgeQuota 等额度恢复后
+    // 从落地重跑（重跑照常跑全部合并检查，ADR 0002），不 rebase、不留 PR（#871）。chainOk && !conflict 必须
     // 带上：这两种情况下 out 是 brokenOut / 冲突说明，不是 gh 的输出，不能拿去匹配限流特征。
-    // A forge rate limit (#392): a rebase can't fix a spent quota either, so no retry — leave the PR for a retry after
-    // recovery. chainOk && !conflict is required: in those two cases out is brokenOut / the conflict note, not gh's
-    // output, and must not be matched against the rate-limit signature.
-    if (chainOk && !conflict && EXTERNAL_QUOTA.test(merged.out)) {
-      d.leaveForHuman(d.M.reasonMergeQuota(merged.out.slice(0, 300)));
-      log(t(`  ◐ #${issueId} 被外部额度（forge 限流）挡住，留 PR #${pr}`, `  ◐ #${issueId} blocked by an external quota (forge rate limit); PR #${pr} left open`));
-      return "left";
-    }
+    // A forge rate limit (#392): a rebase can't fix a spent quota either, so no retry — throw the quota error for the
+    // outer untilForgeQuota to wait the quota out and rerun the landing (which runs every merge check again, ADR 0002),
+    // no rebase and no PR left open (#871). chainOk && !conflict is required: in those two cases out is brokenOut / the
+    // conflict note, not gh's output, and must not be matched against the rate-limit signature.
+    if (chainOk && !conflict && EXTERNAL_QUOTA.test(merged.out)) throw quotaError(merged.out);
     if (!conflict) log(t(`  ↻ #${issueId} 没能直接合并，rebase 到最新的 ${d.baseRef} 后重试`, `  ↻ #${issueId} couldn't merge directly; rebasing onto the latest ${d.baseRef} and retrying`));
     const retry = await args.rebase();
     if (!retry.ok) {
@@ -320,13 +339,20 @@ async function mergeWhenReadyMarked(
 
 /**
  * rebase 补救 force-push 之后的尾段：等检查通过，再最多重试 3 次合并（每次前等 10 秒）。
+ * 撞 forge 限流不占这 3 次：抛出限流错误交给外层等待（#871）。
  * The tail of rebase recovery after the force-push: wait for checks to pass, then try merging up to 3 times (waiting 10 seconds before each).
+ * A forge rate limit doesn't use those 3 tries: the quota error throws to the outer waiter (#871).
  */
 export async function mergeAfterPush(issueId: string, pr: string, d: MergeFlowDeps): Promise<MergeResult> {
   const sleep = d.sleep ?? ((ms: number) => delay(ms));
   // force-push 后 PR 上的检查重新跑：等它们通过再合并（等的时候放开宿主机锁、不占空位）。
   // After the force-push the PR's checks rerun: wait for them to pass before merging (releasing the host lock and the slot meanwhile).
   const checks = await waitChecksOffSlot(issueId, pr, d);
+  // 等检查撞 forge 限流到超时（#393）：先抛出限流错误交给外层等待（#871），再轮不到 checksReason（CI 账单额度的
+  // 留 PR 路径不在这里，checks.why 是 fail 时 checksReason 自己处理）。
+  // A wait that timed out on a forge rate limit (#393): throw the quota error to the outer waiter first (#871), so
+  // checksReason never sees it (the CI-billing leave-PR path isn't here; checksReason handles a fail why on its own).
+  if (!checks.ok && checks.why === "timeout" && checks.quota) throw quotaError(checks.quota);
   if (!checks.ok) return { ok: false, reason: checks.why === "conflict" ? d.M.rebaseMergeFailed(conflictNote(pr, d)) : checksReason(checks, d) };
   // force-push 后、重试合并前再查一次 human-merge 标签（#641）和 main-broken（ADR 0007）：等检查期间才补上的
   // 标签 / 开出的票也挡得住，不调 mergePr。
@@ -345,8 +371,9 @@ export async function mergeAfterPush(issueId: string, pr: string, d: MergeFlowDe
     }
     // 分支保护挡住的再重试也没用，直接交给人。 / Retrying won't get past branch protection; hand it to a human.
     if (isBranchProtectionError(merged.out)) return { ok: false, reason: d.M.reasonBranchProtection(merged.out.slice(0, 300)) };
-    // forge 限流（#392）：重试也过不了限流，直接交给人，等恢复后 retry。 / A rate limit can't be retried past either; hand it to a human for a retry after recovery.
-    if (EXTERNAL_QUOTA.test(merged.out)) return { ok: false, reason: d.M.reasonMergeQuota(merged.out.slice(0, 300)) };
+    // forge 限流（#392）：重试也过不了限流，抛出限流错误交给外层 untilForgeQuota 等额度恢复后从落地重跑（#871）。
+    // A forge rate limit (#392): retries can't get past it either — throw the quota error for the outer untilForgeQuota to wait the quota out and rerun the landing (#871).
+    if (EXTERNAL_QUOTA.test(merged.out)) throw quotaError(merged.out);
     last = merged.out;
   }
   return { ok: false, reason: d.M.rebaseMergeFailed(last.slice(0, 300)) };

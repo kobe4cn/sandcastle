@@ -169,7 +169,7 @@ import { detectProject } from "./detect.ts";
 import { containerStorePath, diskProblems, machineAwareStatfs, preflightProblems, probeTcp, servicesProblem, type DiskResult } from "./preflight.ts";
 import { manual } from "./onboard.ts";
 import { attempt, envPrefix, gateCredentialCommand, gatedShellCommand, gitFailureText, gitRemote, gitRemoteOrThrow, pushWithLease, pushWithLeaseOrThrow, sh, shellQuote, trySh } from "./shell.ts";
-import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
+import { isAfterMainFix, keepWaitingMainOnQuota, labelsToRemoveOnLeave, labelsToRemoveOnQuotaCancel, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume, type ResumeOutcome } from "./waiting-main.ts";
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
@@ -4435,6 +4435,22 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
   try {
     outcome = await finishMerge(issue, pr.id, host, "selected", !upToDate);
   } catch (e) {
+    // forge 限流（#871）不算失败、不打失败警告，原样抛给外层的 untilForgeQuota 等额度恢复后重跑 resumeLand——重跑时
+    // 仍按 main 修好后的恢复处理。但 mergeWhenReady 的 finally 已摘掉 merging、pr-open 早被摘，「有 waiting-main、没
+    // merging」不能留到等待结束之后（取消或进程被杀时是 fail-open），所以先重新打 merging（重跑时 mergeWhenReady 再打
+    // 一次，幂等）：打上了保留 waiting-main，等待期间进程被杀，下一轮按 merging + waiting-main 走 afterMainFix（#119）；
+    // 打不上就摘 waiting-main 再抛（keepWaitingMainOnQuota）。等待期间取消由外层取消分支摘 merging + waiting-main。
+    // A forge rate limit (#871) isn't a failure and gets no failure warning; rethrow it to the outer untilForgeQuota,
+    // which reruns resumeLand once the quota recovers — still as an after-main-fix resume. But mergeWhenReady's finally
+    // has removed merging and pr-open came off long ago, and "waiting-main without merging" must not outlive the wait
+    // (fail-open on a cancel or a killed process), so merging goes back on first (mergeWhenReady adds it again on the
+    // rerun; idempotent): if that works waiting-main stays, and a process killed during the wait resumes next pass via
+    // merging + waiting-main as afterMainFix (#119); if not, waiting-main comes off before the rethrow
+    // (keepWaitingMainOnQuota). A cancel during the wait is handled by the outer cancel branch, which drops merging + waiting-main.
+    if (isForgeQuota(e)) {
+      if (!keepWaitingMainOnQuota(markMerging(issue.id, true))) attempt(() => forge.removeLabel(issue.id, LABEL.waitingMain));
+      throw e;
+    }
     // 抛错被 catch 时 mergeWhenReady 的 finally 已经去掉 merging，票已离开「其他关卡都过了、只被 main-broken 挡住」的状态：
     // start 的兜底会打 stuck、下一轮 listIssues([picked, merging]) 捡不到它，保留 waiting-main 起不到「仍走 afterMainFix」的作用，
     // 只会让人去掉 stuck 重新实现后因别的原因留 PR 的票被 resumeWaitingMain 误自动合并（fail-open），所以去掉再重新抛出。
@@ -5416,11 +5432,21 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
     } catch (e) {
       // 取消（#868）：cancel 命令在等待期间或重跑前 abort 了这张票，untilForgeQuota 抛出最后一次的限流错误——照
       // build 取消分支收尾：记一条 cancelled 事件（phase 写 land）、本地状态写 phaseResult、删请求文件、打 ⏹，
-      // 然后 return：不打 stuck、不写 forge（#213）。
-      // Cancel (#868): a cancel command aborted this ticket during the wait or before a rerun, and untilForgeQuota threw the last rate-limit error — wrap up like build's cancel branch: record one cancelled event (phase "land"), write phaseResult into the local state, delete the request file, log ⏹, then return: no stuck label, nothing written to the forge (#213).
+      // 然后 return：不打 stuck、不写评论（#213）；afterMainFix 恢复的票摘 merging + waiting-main（#871，见下）。
+      // Cancel (#868): a cancel command aborted this ticket during the wait or before a rerun, and untilForgeQuota threw the last rate-limit error — wrap up like build's cancel branch: record one cancelled event (phase "land"), write phaseResult into the local state, delete the request file, log ⏹, then return: no stuck label, no comment (#213); an afterMainFix resume drops merging + waiting-main (#871, below).
       if (cancels.get(issue.id)?.signal.aborted === true) {
         const local = readDeliveryState(process.cwd(), issue.id);
         recordIssueFailure(e, { issue: issue.id, phase: "land", class: "cancelled", reason: REASON.cancelCommand, state: local });
+        // afterMainFix 恢复的票（#871）：限流等待前 resumeMerging 重新打过 merging、保留了 waiting-main；取消就是离开了
+        // 「只被 main-broken 挡住」的状态，摘掉 merging 和 waiting-main，否则重新实现后别的原因留下的 PR 会被
+        // resumeWaitingMain 自动合并（fail-closed）。摘不掉只打警告。
+        // An afterMainFix resume (#871): resumeMerging re-added merging and kept waiting-main before the quota wait; a
+        // cancel leaves "held only by main-broken", so drop merging and waiting-main, or a PR later left for another
+        // reason after a reimplementation would be auto-merged by resumeWaitingMain (fail-closed). A failed removal only warns.
+        for (const label of labelsToRemoveOnQuotaCancel(LABEL, issue.afterMainFix === true)) {
+          const r = attempt(() => forge.removeLabel(issue.id, label));
+          if (!r.ok) console.warn(t(`  ⚠ 去掉 #${issue.id} 的 ${label} 失败：`, `  ⚠ Removing ${label} from #${issue.id} failed: `) + r.out.slice(0, 200));
+        }
         if (local !== null) {
           saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
           // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAfterMainFix, labelsToRemoveOnLeave, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume } from "../src/waiting-main.ts";
+import { isAfterMainFix, keepWaitingMainOnQuota, labelsToRemoveOnLeave, labelsToRemoveOnQuotaCancel, removeWaitingMainAfterResume, resumableWaitingMain, shouldRemovePrOpenOnResume } from "../src/waiting-main.ts";
 import { mainBrokenHolding } from "../src/target-branch.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 
@@ -69,6 +69,52 @@ describe("removeWaitingMainAfterResume", () => {
 
   it("恢复中途抛错（mergeWhenReady 的 finally 已去掉 merging）→ 去掉 waiting-main，残留会被人重新实现后的 resumeWaitingMain 误自动合并", () => {
     expect(removeWaitingMainAfterResume("threw")).toBe(true);
+  });
+});
+
+/**
+ * afterMainFix 恢复撞 forge 限流（#871）：等待不是以重跑成功结束（取消、进程被杀）时，票上不能留下
+ * 「有 waiting-main、没有 merging」——那样重新实现后别的原因留下的 PR 会被 resumeWaitingMain 自动合并（fail-closed）。
+ */
+describe("afterMainFix 恢复撞限流时的标签（#871）", () => {
+  const { merging, waitingMain } = DEFAULT_LABELS;
+  // 模拟：resumeMerging 限流分支后票上的标签（finally 已摘掉 merging，pr-open 早被摘），再按是否取消收尾。
+  function labelsAfterWait(mergingRelabelled: boolean, ended: "cancelled" | "killed"): string[] {
+    let labels = [DEFAULT_LABELS.picked, waitingMain];
+    if (mergingRelabelled) labels.push(merging);
+    if (!keepWaitingMainOnQuota(mergingRelabelled)) labels = labels.filter((l) => l !== waitingMain);
+    if (ended === "cancelled") {
+      const drop = labelsToRemoveOnQuotaCancel(DEFAULT_LABELS, true);
+      labels = labels.filter((l) => !drop.includes(l));
+    }
+    return labels;
+  }
+
+  it("重新打上 merging → 保留 waiting-main（进程被杀时下一轮按 merging + waiting-main 走 afterMainFix）", () => {
+    expect(keepWaitingMainOnQuota(true)).toBe(true);
+  });
+
+  it("merging 打不上 → 摘掉 waiting-main，宁可下次不按 afterMainFix 恢复", () => {
+    expect(keepWaitingMainOnQuota(false)).toBe(false);
+  });
+
+  it("等待期间取消且是 afterMainFix → 摘掉 merging 和 waiting-main；不是 afterMainFix → 不动", () => {
+    expect(labelsToRemoveOnQuotaCancel(DEFAULT_LABELS, true)).toEqual([merging, waitingMain]);
+    expect(labelsToRemoveOnQuotaCancel(DEFAULT_LABELS, false)).toEqual([]);
+  });
+
+  it.each([
+    [true, "cancelled"],
+    [true, "killed"],
+    [false, "cancelled"],
+    [false, "killed"],
+  ] as const)("merging 重打=%s、等待以 %s 结束 → 不会出现有 waiting-main 却没有 merging", (relabelled, ended) => {
+    const labels = labelsAfterWait(relabelled, ended);
+    expect(labels.includes(waitingMain) && !labels.includes(merging)).toBe(false);
+  });
+
+  it("进程被杀且 merging 重打成功 → 下一轮仍是 afterMainFix（#119 语义）", () => {
+    expect(isAfterMainFix(labelsAfterWait(true, "killed"), waitingMain)).toBe(true);
   });
 });
 

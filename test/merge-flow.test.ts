@@ -5,6 +5,7 @@ import type { PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
 import type { ChecksWait } from "../src/merge-checks.ts";
 import { type MergeFlowDeps, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, resetMergeFlowWarnings, waitChecksOffSlot } from "../src/merge-flow.ts";
+import { isForgeQuota, untilForgeQuota } from "../src/schedule-quota.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const M = messages("zh");
@@ -102,6 +103,24 @@ const order = ["ciWaiting.add 7", "signalSlotFreed", "release", "wait", "ciWaiti
 const failList = "- ci（https://ci/1）";
 const timeoutList = "- lint";
 
+/**
+ * 合并路径撞 forge 限流时应该抛错（#871）交给 untilForgeQuota 等待：断言确实抛了（resolve 即失败）、
+ * 错误被 isForgeQuota 认得（带 stderr）、stderr 是 gh 报错原文。
+ * A merge path hitting a forge rate limit must throw (#871) for untilForgeQuota to wait: asserts it really threw
+ * (resolving fails), that isForgeQuota recognizes the error (stderr set), and that stderr carries gh's verbatim error.
+ */
+const quotaThrow = async (p: Promise<unknown>): Promise<void> => {
+  let err: unknown;
+  try {
+    await p;
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(Error);
+  expect(isForgeQuota(err)).toBe(true);
+  expect((err as { stderr?: unknown }).stderr).toBe(RATE_LIMIT);
+};
+
 describe("mainBrokenBlocker", () => {
   const issue = (number: number, body: string) => ({ number, body });
 
@@ -150,12 +169,10 @@ describe("mergeWhenReady", () => {
     { name: "检查失败 → 留 PR，原因含检查名和链接", opts: { wait: { ok: false, why: "fail", checks: [ci] } }, result: "left", merged: false, rebased: false, reason: M.reasonChecksFailed(failList) },
     { name: "检查因 CI 额度没跑成 → 留 PR，文案写明外部额度和下一步", opts: { wait: { ok: false, why: "fail", checks: [quotaCheck] } }, result: "left", merged: false, rebased: false, reason: M.reasonChecksQuota(quotaList) },
     { name: "检查超时 → 留 PR", opts: { wait: { ok: false, why: "timeout", checks: [lint] } }, result: "left", merged: false, rebased: false, reason: M.reasonChecksTimeout(timeoutList, 30) },
-    { name: "等检查时撞 forge 限流到超时 → 留 PR，文案是外部额度（#393）", opts: { wait: { ok: false, why: "timeout", checks: [lint], quota: RATE_LIMIT } }, result: "left", merged: false, rebased: false, reason: M.reasonMergeQuota(RATE_LIMIT) },
     { name: "checks: none → 直接合并", opts: { checks: "none", wait: { ok: false, why: "fail", checks: [ci] } }, result: "merged", merged: true, rebased: false },
     { name: "forge 没有 prChecks → 直接合并", opts: { noPrChecks: true, wait: { ok: false, why: "fail", checks: [ci] } }, result: "merged", merged: true, rebased: false },
     { name: "PR 上没有检查 → 直接合并", opts: { wait: ok }, result: "merged", merged: true, rebased: false },
     { name: "分支保护 → 留 PR，不 rebase", opts: { merges: [PROTECTED] }, result: "left", merged: true, rebased: false, reason: M.reasonBranchProtection(PROTECTED) },
-    { name: "合并撞 forge 限流 → 留 PR，不 rebase，文案是外部额度（#392）", opts: { merges: [RATE_LIMIT] }, result: "left", merged: true, rebased: false, reason: M.reasonMergeQuota(RATE_LIMIT) },
     { name: "其他合并失败 → rebase 成功算合并", opts: { merges: [CONFLICT] }, rebase: ok, result: "merged", merged: true, rebased: true },
     { name: "其他合并失败 → rebase 失败留 PR", opts: { merges: [CONFLICT] }, rebase: { ok: false, reason: "门槛没过" }, result: "left", merged: true, rebased: true, reason: M.reasonMergeFailed(CONFLICT, "门槛没过") },
     { name: "一致性检查没过 → 不等检查，rebase 成功算合并", opts: {}, chainOk: false, rebase: ok, result: "merged", merged: false, rebased: true },
@@ -185,10 +202,60 @@ describe("mergeWhenReady", () => {
     if (!chainOk) expect(f.events).not.toContain("wait");
   });
 
-  it("等检查撞 forge 限流到超时：终端写被外部额度挡住，不写检查超时（#393）", async () => {
+  it("合并撞 forge 限流 → 抛限流错误交外层等待，不留 PR、不 rebase（#392/#871）", async () => {
+    const f = fakeDeps({ merges: [RATE_LIMIT] });
+    let rebaseCalls = 0;
+    await quotaThrow(mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { rebaseCalls++; return { ok: false, reason: "不该走 rebase" }; } },
+      f.d,
+    ));
+    expect(rebaseCalls).toBe(0);
+    expect(f.left).toEqual([]);
+    expect(f.events.filter((e) => e.startsWith("mergePr"))).toHaveLength(1);
+    expect(f.logs.some((l) => l.includes("外部额度"))).toBe(false);
+  });
+
+  it("等检查撞 forge 限流到超时 → 抛限流错误交外层等待，不留 PR、不写外部额度终端行（#393/#871）", async () => {
     const f = fakeDeps({ wait: { ok: false, why: "timeout", checks: [lint], quota: RATE_LIMIT } });
-    await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d);
-    expect(f.logs).toEqual(["  ⧗ #7 等 PR #42 上的检查（最多 30 分钟，不占空位）", "  ◐ #7 被外部额度（forge 限流）挡住，留 PR #42"]);
+    await quotaThrow(mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d));
+    expect(f.left).toEqual([]);
+    expect(f.logs).toEqual(["  ⧗ #7 等 PR #42 上的检查（最多 30 分钟，不占空位）"]);
+  });
+
+  it("合并撞限流：untilForgeQuota 等一次额度后重跑，合并成功，全程没留 PR、没 rebase（#871）", async () => {
+    const f = fakeDeps({ merges: [RATE_LIMIT, true] });
+    const waits: number[] = [];
+    let rebaseCalls = 0;
+    const r = await untilForgeQuota(
+      "t",
+      () => mergeWhenReady(
+        { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { rebaseCalls++; return { ok: false, reason: "不该走 rebase" }; } },
+        f.d,
+      ),
+      { sleep: async (ms) => void waits.push(ms), baseMs: 1 },
+    );
+    expect(r).toBe("merged");
+    expect(waits).toEqual([1]);
+    expect(rebaseCalls).toBe(0);
+    expect(f.left).toEqual([]);
+    expect(f.events.filter((e) => e.startsWith("mergePr"))).toHaveLength(2);
+  });
+
+  it("等检查撞限流到超时：untilForgeQuota 等一次额度后重新等检查，合并成功（#871）", async () => {
+    const f = fakeDeps({});
+    let waits = 0;
+    f.d.waitForChecks = async () => (waits++ === 0 ? { ok: false, why: "timeout", checks: [lint], quota: RATE_LIMIT } : { ok: true });
+    const sleepWaits: number[] = [];
+    const r = await untilForgeQuota(
+      "t",
+      () => mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d),
+      { sleep: async (ms) => void sleepWaits.push(ms), baseMs: 1 },
+    );
+    expect(r).toBe("merged");
+    expect(sleepWaits).toEqual([1]);
+    expect(waits).toBe(2);
+    expect(f.left).toEqual([]);
+    expect(f.events.filter((e) => e.startsWith("mergePr"))).toHaveLength(1);
   });
 
   it("一致性检查没过（out 是 brokenOut，不是 gh 的输出）时，限流字样不触发外部额度分支，照走 rebase（#392）", async () => {
@@ -417,9 +484,9 @@ describe("mergeAfterPush", () => {
     expect(f.events.filter((e) => e.startsWith("mergePr") || e.startsWith("sleep"))).toEqual([]);
   });
 
-  it("等检查撞 forge 限流到超时：返回外部额度文案（带 gh 报错原文），不合并（#393）", async () => {
+  it("等检查撞 forge 限流到超时：抛限流错误交外层等待，不按普通超时返回失败、不合并（#393/#871）", async () => {
     const f = fakeDeps({ wait: { ok: false, why: "timeout", checks: [lint], quota: RATE_LIMIT } });
-    expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonMergeQuota(RATE_LIMIT) });
+    await quotaThrow(mergeAfterPush("7", "42", f.d));
     expect(f.events.filter((e) => e.startsWith("mergePr") || e.startsWith("sleep"))).toEqual([]);
   });
 
@@ -455,11 +522,20 @@ describe("mergeAfterPush", () => {
     expect(f.comments).toEqual([]);
   });
 
-  it("重试合并撞 forge 限流：立刻返回外部额度文案，不再重试（#392）", async () => {
+  it("重试合并撞 forge 限流：抛限流错误交外层等待，不再重试、不评论（#392/#871）", async () => {
     const f = fakeDeps({ merges: [RATE_LIMIT, true] });
-    expect(await mergeAfterPush("7", "42", f.d)).toEqual({ ok: false, reason: M.reasonMergeQuota(RATE_LIMIT) });
+    await quotaThrow(mergeAfterPush("7", "42", f.d));
     expect(f.events.filter((e) => e.startsWith("mergePr"))).toHaveLength(1);
     expect(f.comments).toEqual([]);
+  });
+
+  it("重试合并撞限流：untilForgeQuota 等一次额度后重跑成功，评论 rebasedMerged（#871）", async () => {
+    const f = fakeDeps({ merges: [RATE_LIMIT, true] });
+    const waits: number[] = [];
+    const r = await untilForgeQuota("t", () => mergeAfterPush("7", "42", f.d), { sleep: async (ms) => void waits.push(ms), baseMs: 1 });
+    expect(r).toEqual({ ok: true });
+    expect(waits).toEqual([1]);
+    expect(f.comments).toEqual([M.rebasedMerged(BASE)]);
   });
 
   it("检查通过后有 main-broken blocker → 不调 mergePr，返回失败并带 held（终端那行）", async () => {
@@ -504,10 +580,8 @@ describe("mergeAfterPush", () => {
 });
 
 describe("外部额度（#392）", () => {
-  it("reasonChecksQuota / reasonMergeQuota 的文案经 classifyFailure 归 resource / external quota（事件分类靠文案里带的原文）", () => {
-    for (const reason of [M.reasonChecksQuota(quotaList), M.reasonMergeQuota(RATE_LIMIT)]) {
-      expect(classifyFailure(new Error(reason), { phase: "merge" })).toMatchObject({ class: "resource", reason: EXTERNAL_QUOTA_REASON });
-    }
+  it("reasonChecksQuota 的文案经 classifyFailure 归 resource / external quota（事件分类靠文案里带的原文）", () => {
+    expect(classifyFailure(new Error(M.reasonChecksQuota(quotaList)), { phase: "merge" })).toMatchObject({ class: "resource", reason: EXTERNAL_QUOTA_REASON });
   });
 });
 
@@ -536,7 +610,7 @@ describe("英文文案", () => {
     expect(en.reasonHumanMergeUnknown("x")).not.toMatch(/[一-鿿]/);
   });
 
-  it("外部额度：检查没跑成和合并限流留给人的原因都是英文（#392）", async () => {
+  it("外部额度：检查没跑成留给人的原因是英文（#392）", async () => {
     setTermLanguage("en", {});
     const en = messages("en");
     const noRebase = async () => {
@@ -546,21 +620,6 @@ describe("英文文案", () => {
     f.d.M = en;
     await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: noRebase }, f.d);
     expect(f.left).toEqual([en.reasonChecksQuota(`- build (https://ci/9): ${QUOTA_NOTE}`)]);
-    const g = fakeDeps({ merges: [RATE_LIMIT] });
-    g.d.M = en;
-    await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: noRebase }, g.d);
-    expect(g.left).toEqual([en.reasonMergeQuota(RATE_LIMIT)]);
     expect(en.reasonChecksQuota("- x")).not.toMatch(/[一-鿿]/);
-    expect(en.reasonMergeQuota("x")).not.toMatch(/[一-鿿]/);
-  });
-
-  it("等检查撞 forge 限流到超时：留给人的原因和终端那行都是英文（#393）", async () => {
-    setTermLanguage("en", {});
-    const en = messages("en");
-    const f = fakeDeps({ wait: { ok: false, why: "timeout", checks: [lint], quota: RATE_LIMIT } });
-    f.d.M = en;
-    await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d);
-    expect(f.left).toEqual([en.reasonMergeQuota(RATE_LIMIT)]);
-    expect(f.logs).toEqual([`  ⧗ #7 waiting for checks on PR #42 (up to 30 minutes, not holding a slot)`, "  ◐ #7 blocked by an external quota (forge rate limit); PR #42 left open"]);
   });
 });
