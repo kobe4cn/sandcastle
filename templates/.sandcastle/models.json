@@ -26,10 +26,12 @@
   "phases": {
     "prep": ["opus"],
     "implement": ["opus"],
+    "verify": ["opus"],
     "review": ["opus"],
     "revise": ["opus"],
     "fix": ["opus"],
     "rebase": ["opus"],
-    "re-review": ["opus"]
+    "re-review": ["opus"],
+    "accept": ["opus"]
   }
 }

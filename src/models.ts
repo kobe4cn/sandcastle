@@ -83,6 +83,8 @@ export interface Profile {
 interface ModelsConfig {
   readonly profiles: ReadonlyMap<string, Profile>;
   readonly phases: Readonly<Record<Phase, readonly string[]>>;
+  /** 靠回退得到档案的阶段（配置没写、借了回退阶段的列表），按 PHASES 顺序；doctor 的说明只认这里，不自己读原始 JSON 对比。 / Phases that got their profiles by fallback (not listed, borrowed from the fallback phase), in PHASES order; doctor's note reads only this, it doesn't re-compare against the raw JSON. */
+  readonly fallbacks: readonly { phase: Phase; from: Phase }[];
 }
 
 const CONFIG_PATH = ".sandcastle/models.json";
@@ -360,13 +362,20 @@ function parseConfig(text: string, envKeys: Set<string>, warn: (m: string) => vo
     if (!PHASES.includes(key as Phase)) fail(t(`phases 里的 ${key} 不是阶段；阶段是 ${PHASES.join(" / ")}`, `${key} in phases isn't a phase; phases are ${PHASES.join(" / ")}`));
   }
   const phases = {} as Record<Phase, string[]>;
+  const fallbacks: { phase: Phase; from: Phase }[] = [];
   for (const phase of PHASES) {
     // re-review、accept、verify 是后加的阶段：老项目没写时沿用回退阶段的档案（re-review / accept → review，verify → implement，ADR 0019），不用改配置；写了就照常校验。
     // re-review, accept and verify were added later: old projects that don't list them reuse the fallback phase's profiles (re-review / accept → review, verify → implement, ADR 0019) without a config change; if listed, they're validated as usual.
     let fallback: Phase | undefined;
     if (phase === "verify") fallback = "implement";
     else if (phase === "re-review" || phase === "accept") fallback = "review";
-    const list = fallback !== undefined && raw.phases[phase] === undefined ? raw.phases[fallback] : raw.phases[phase];
+    let list: unknown = raw.phases[phase];
+    if (list === undefined && fallback !== undefined) {
+      // 借回退阶段的档案：记下来（循环按 PHASES 走，fallbacks 天然有序），doctor 靠它标注「这个阶段没写、是借来的」。
+      // Profiles borrowed from the fallback phase: record it (the loop walks PHASES, so fallbacks is naturally ordered); doctor uses it to flag "this phase wasn't listed, it's borrowed".
+      fallbacks.push({ phase, from: fallback });
+      list = raw.phases[fallback];
+    }
     if (!Array.isArray(list) || list.length === 0 || !list.every((p) => typeof p === "string")) {
       fail(t(`phases.${phase} 要是非空的档案名列表`, `phases.${phase} must be a non-empty list of profile names`));
     }
@@ -385,7 +394,7 @@ function parseConfig(text: string, envKeys: Set<string>, warn: (m: string) => vo
         );
     }
   }
-  return { profiles, phases };
+  return { profiles, phases, fallbacks };
 }
 
 let config: ModelsConfig | undefined;
@@ -397,14 +406,14 @@ let lastConfigJson: string | undefined;
 let lastWarningText: string | undefined;
 
 /**
- * doctor 用：读一遍 models.json，返回各阶段用到的档案和警告；读不成直接抛。
- * For doctor: read models.json once and return the profiles each phase uses plus warnings; throws if it can't be read.
+ * doctor 用：读一遍 models.json，返回各阶段用到的档案、警告，以及靠回退得到档案的阶段；读不成直接抛。
+ * For doctor: read models.json once and return the profiles each phase uses, warnings, and the phases running on a borrowed fallback; throws if it can't be read.
  */
-export function inspectModels(): { phases: Record<Phase, readonly string[]>; used: Profile[]; warnings: string[] } {
+export function inspectModels(): { phases: Record<Phase, readonly string[]>; used: Profile[]; warnings: string[]; fallbacks: readonly { phase: Phase; from: Phase }[] } {
   const warnings: string[] = [];
   const c = parseConfig(readFileSync(CONFIG_PATH, "utf8"), sandcastleEnvKeys(), (m) => warnings.push(m));
   const used = [...new Set(Object.values(c.phases).flat())].map((name) => c.profiles.get(name)!);
-  return { phases: c.phases, used, warnings };
+  return { phases: c.phases, used, warnings, fallbacks: c.fallbacks };
 }
 
 /**

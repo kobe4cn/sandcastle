@@ -1897,6 +1897,40 @@ describe("diagnose 的出错分支", () => {
     expect(check(again, ".env")?.level).toBe("ok");
   });
 
+  it("models.json 没写 verify / accept：级别仍 ok，行尾注明沿用哪个阶段、按 PHASES 排序（#905）", async () => {
+    const root = readyRepo();
+    const config = JSON.parse(readFileSync(join(root, ".sandcastle/models.json"), "utf8")) as { phases: Record<string, string[]> };
+    delete config.phases.verify;
+    delete config.phases.accept;
+    writeFileSync(join(root, ".sandcastle/models.json"), JSON.stringify(config));
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+    const detail = check(checks, "models.json")?.detail ?? "";
+    expect(detail).toContain("（verify 未配置，沿用 implement）");
+    expect(detail).toContain("（accept 未配置，沿用 review）");
+    expect(detail.indexOf("verify 未配置")).toBeLessThan(detail.indexOf("accept 未配置"));
+  });
+
+  it("models.json phases 配齐（模板）：不出现「未配置」的说明（#905）", async () => {
+    const root = readyRepo();
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+    expect(check(checks, "models.json")).toMatchObject({ level: "ok", detail: expect.not.stringContaining("未配置") });
+  });
+
+  it("models.json 缺 verify / accept（英文项目）：说明是英文（#905）", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    const modelsPath = join(root, ".sandcastle/models.json");
+    const config = JSON.parse(readFileSync(modelsPath, "utf8")) as { phases: Record<string, string[]> };
+    delete config.phases.verify;
+    delete config.phases.accept;
+    writeFileSync(modelsPath, JSON.stringify(config));
+    writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
+    expect(check(checks, "models.json")).toMatchObject({ level: "ok", detail: expect.stringContaining("(verify not set, using implement's)") });
+    expect(check(checks, "models.json")?.detail).toContain("(accept not set, using review's)");
+  });
+
   it("podman 没起来：不通过，提示 podman machine start", async () => {
     const root = readyRepo();
     const run: Runner = (cmd, args) =>

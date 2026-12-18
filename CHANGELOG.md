@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- 模板 models.json 补 verify / accept 两个阶段，doctor 标注靠回退得到档案的阶段（#905）：`templates/.sandcastle/models.json` 的 `phases` 按 `PHASES` 顺序补 `"verify": ["opus"]`（implement 后）和 `"accept": ["opus"]`（末尾）——此前模板只列到 re-review，onboard 生成的新项目里 verify / accept 会悄悄沿用回退阶段的档案（verify→implement、accept→review，ADR 0019），implement 配了便宜模型或带 `SANDCASTLE_NO_IMAGES` 的档案时浏览器验收（verify）也跟着用。`src/models.ts` 的 `parseConfig` 在借回退档案处记下 `fallbacks`（按 `PHASES` 顺序，回退规则仍只有这一处）并经 `inspectModels()` 带出；`src/doctor.ts` 的 models.json 一项在行尾逐个接说明「（verify 未配置，沿用 implement）」/ "(verify not set, using implement's)"，级别不变（不升 warn，老项目升级后不多出警告），配齐时不出现说明。`test/onboard.test.ts` 新增模板 phases 键集合等于 `PHASES` 的用例（顺序也锁住，防止后加阶段再漏模板），`test/doctor.test.ts` 新增缺 verify / accept 时仍 ok 且带两段说明（中文、英文项目各一条）与配齐时无说明的用例，`test/models.test.ts` 的回退用例顺带断言 `fallbacks`；docs/config 中英同步（closes #905）
+
 ## 1.6.0
 
 - 低额度项的 reset 不是有限数时，读额度失败后的轮询加倍不再永不恢复（#902，父票 #900，#891 的遗留）：`src/alerts.ts` 新增纯函数 `earliestReset(items)`——只取 `Number.isFinite(reset)` 的项求最小值，一个合法项都没有（含空数组）时返回 undefined；此前 `src/main.ts` 的 `lastQuotaLowResetSec` 直接 `Math.min(...lowItems.map((x) => x.reset))`，混入 NaN 时结果是 NaN（全不合法时是 Infinity），`quotaLowAfterReadFail` 的 `nowMs >= NaN * 1000` 恒为 false，低额度状态清不掉、轮询回不到原间隔；赋值改用它后全不合法按「reset 未知」处理（既有行为：保持原状）。`test/alerts.test.ts` 新增 `earliestReset` 3 条（正常取最小值、混入 NaN / Infinity 仍取合法项最小值、全非有限数与空数组返回 undefined），`test/limit-wait.test.ts` 新增 1 条（`sleepUntil` 走定时器路径不 abort 等满时，每步摘掉挂上的 abort 监听器、次数等于步数——#891 加监听时没锁摘除）；docs/internal/sandcastle.md 额度告警段同步（closes #902）

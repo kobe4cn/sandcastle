@@ -108,6 +108,8 @@ describe("N1a 按阶段挑档案", () => {
     });
     m.reloadModels();
     expect(m.inspectModels().phases["re-review"]).toEqual(["sonnet", "opus"]);
+    // 没写的阶段记进 fallbacks：doctor 的「沿用」说明只认它（#905）
+    expect(m.inspectModels().fallbacks).toEqual([{ phase: "re-review", from: "review" }]);
     const { profile } = await m.runWithProfile("re-review", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
@@ -115,6 +117,7 @@ describe("N1a 按阶段挑档案", () => {
   it("写了 re-review：按它选档案", async () => {
     project({ profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") }, phases: phasesAll(["opus"], { "re-review": ["sonnet"] }) });
     m.reloadModels();
+    expect(m.inspectModels().fallbacks).toEqual([]);
     const { profile } = await m.runWithProfile("re-review", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
@@ -126,6 +129,7 @@ describe("N1a 按阶段挑档案", () => {
     });
     m.reloadModels();
     expect(m.inspectModels().phases.accept).toEqual(["sonnet", "opus"]);
+    expect(m.inspectModels().fallbacks).toEqual([{ phase: "accept", from: "review" }]);
     const { profile } = await m.runWithProfile("accept", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
@@ -134,6 +138,7 @@ describe("N1a 按阶段挑档案", () => {
     project({ profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") }, phases: phasesAll(["opus"], { accept: ["sonnet"] }) });
     m.reloadModels();
     expect(m.inspectModels().phases.accept).toEqual(["sonnet"]);
+    expect(m.inspectModels().fallbacks).toEqual([]);
     const { profile } = await m.runWithProfile("accept", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
@@ -145,6 +150,7 @@ describe("N1a 按阶段挑档案", () => {
     });
     m.reloadModels();
     expect(m.inspectModels().phases.verify).toEqual(["sonnet", "opus"]);
+    expect(m.inspectModels().fallbacks).toEqual([{ phase: "verify", from: "implement" }]);
     const { profile } = await m.runWithProfile("verify", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
@@ -153,6 +159,7 @@ describe("N1a 按阶段挑档案", () => {
     project({ profiles: { opus: claude(), sonnet: claude("claude-sonnet-4-5") }, phases: phasesAll(["opus"], { verify: ["sonnet"] }) });
     m.reloadModels();
     expect(m.inspectModels().phases.verify).toEqual(["sonnet"]);
+    expect(m.inspectModels().fallbacks).toEqual([]);
     const { profile } = await m.runWithProfile("verify", "#1", async () => done());
     expect(profile.name).toBe("sonnet");
   });
