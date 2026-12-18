@@ -70,21 +70,30 @@ export function browserProblems(
   // 验收之后又改了页面，截图对应的不是最终代码（#58）。 / Pages changed after the check, so the screenshots don't show the final code (#58).
   if (stale === "unknown") problems.push(m.browserStaleUnknown);
   else if (stale?.length) problems.push(m.browserStale(m.list(stale)));
-  if (b.shots.length === 0) problems.push(m.browserNoShots);
+  // 空主名（整个文件名就是 .png 这类）不是真截图：扩展名过滤会把它们收进 shots（main.ts 的 collectBrowserCheck），
+  // 但它们能把任何以中文结尾的引用当成后缀命中；目录里只剩它们时按没有截图处理（#798，只收紧）。
+  // An empty main name (the whole filename being ".png" etc.) isn't a real screenshot: the extension filter collects it into shots
+  // (collectBrowserCheck in main.ts), yet it suffix-matches any Chinese-ending reference; a directory holding only those counts as no shots
+  // (#798, tightening only).
+  const shots = b.shots.filter((s) => !/^\.(png|jpe?g)$/i.test(basename(s)));
+  if (shots.length === 0) problems.push(m.browserNoShots);
   if (b.result === undefined) problems.push(m.browserNoResultFile);
   else {
     const failed = b.result.split("\n").filter((l) => ITEM_LINE.test(l) && FAILED.test(l)).map((l) => l.trim());
     if (failed.length) problems.push(m.browserFailedItems(failed));
     // 两边都 NFC 再比：正文与文件名的正规化形式不一致时不误报（#763）。 / Compare after NFC on both sides: mismatched normalization forms between text and filenames are no false miss (#763).
-    const have = new Set(b.shots.map((s) => basename(s).normalize("NFC")));
+    const have = new Set(shots.map((s) => basename(s).normalize("NFC")));
     // \p{L} 会把正文里紧贴文件名的文字吞进 token（「截图见03-完工.png」整串被取出），token 以某个已有截图名结尾也算存在；
     // 报缺仍用完整 token，不截断（#763）。 / \p{L} absorbs text glued to a filename into the token ("截图见03-完工.png" comes out whole), so a token ending with an
     // existing shot name counts as present; misses are still reported by the full, untruncated token (#763).
-    // 后缀只在旧 ASCII 正则本来就会截断的位置才认：紧挨在已有名前面的字符不是 [\w.-]，否则 a.png 在时 home-a.png 也会被放行（按码点取，代理对不拆开）。
-    // A suffix only counts where the old ASCII regex would have cut anyway: the character right before the existing name isn't [\w.-],
-    // otherwise home-a.png would pass whenever a.png exists (taken by code point, so surrogate pairs stay whole).
+    // 后缀只在旧 ASCII 正则本来就会截断的位置才认：已有名的首字符是 [\w]（ASCII 主名，中文主名必须全名相等——列表.png 在
+    // 不放行 02-客户列表.png，#798），且紧挨在已有名前面的字符不是 [\w.-]（按码点取，代理对不拆开），否则 a.png 在时
+    // home-a.png 也会被放行。 / A suffix only counts where the old ASCII regex would have cut anyway: the existing name starts with [\w]
+    // (an ASCII main name; a Chinese main name must match in full — 列表.png present doesn't pass 02-客户列表.png, #798) and the character
+    // right before it isn't [\w.-] (taken by code point, so surrogate pairs stay whole), otherwise home-a.png would pass whenever a.png exists.
     const cutAt = (f: string, n: string) =>
-      f.length > n.length && f.endsWith(n) && !/[\w.-]/.test([...f.slice(0, -n.length)].at(-1) ?? "");
+      f.length > n.length && /^[A-Za-z0-9_]/.test(n) && f.endsWith(n) &&
+      !/[\w.-]/.test([...f.slice(0, -n.length)].at(-1) ?? "");
     const missing = [...new Set(b.result.match(SHOT_REF) ?? [])]
       .map((f) => f.normalize("NFC"))
       .filter((f) => !have.has(f) && ![...have].some((n) => cutAt(f, n)));

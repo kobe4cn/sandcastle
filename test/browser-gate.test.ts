@@ -125,6 +125,23 @@ describe("browserProblems：浏览器验收缺什么", () => {
     const md = ["# 浏览器验收", "", "- ✅ 𠀀x.png"].join("\n");
     expect(browserProblems({ result: md, shots: ["/tmp/x/x.png"] }, "done", zh, undefined, pass)).toEqual([]);
   });
+  it("空主名文件（整个名字就是 .png）不算已有截图：.png 在、引用 03-完工.png 仍报缺（#798）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 03-完工.png"].join("\n");
+    expect(
+      browserProblems({ result: md, shots: ["/tmp/x/.png", "/tmp/x/01-a.png"] }, "done", zh, undefined, pass),
+    ).toEqual(["RESULT.md 引用的截图不存在：03-完工.png"]);
+  });
+  it("目录里只有空主名的 .png 时算没有截图（#798）", () => {
+    expect(browserProblems({ result: "- ✅ 页面正常", shots: ["/tmp/x/.png"] }, "done", zh, undefined, pass)).toEqual([
+      "没有截图",
+    ]);
+  });
+  it("中文主名不走后缀匹配：列表.png 在、引用 02-客户列表.png 仍报缺（#798）", () => {
+    const md = ["# 浏览器验收", "", "- ✅ 02-客户列表.png"].join("\n");
+    expect(browserProblems({ result: md, shots: ["/tmp/x/列表.png"] }, "done", zh, undefined, pass)).toEqual([
+      "RESULT.md 引用的截图不存在：02-客户列表.png",
+    ]);
+  });
   it("RESULT.md 与文件名的 Unicode 正规化形式不一致时不误报（两边都 NFC，#763）", () => {
     const nfc = "café-列表.png";
     const nfd = "cafe\u0301-列表.png";
