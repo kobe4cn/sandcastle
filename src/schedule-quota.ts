@@ -60,12 +60,36 @@ export function schedulePassQuota(e: unknown, failures: number, max = SCHEDULE_Q
   return quotaStep(failures, max);
 }
 
+/** shell.ts 超时报错的开头（中英，同 shell.ts 的 TIMEOUT_TEXT 加时长），其后整段都是命令行。 / The start of shell.ts's timeout error (either language, TIMEOUT_TEXT plus the duration); everything after it is the command line. */
+const TIMEOUT_PREFIX = /(命令超时（[^）]*）：|command timed out \([^)]*\): )[\s\S]*/;
+/** execFileSync 报错 message 的首行：Command failed: <命令>。 / The first line of an execFileSync error message: Command failed: <command>. */
+const COMMAND_FAILED_LINE = /^(?:Error: )?Command failed: [^\n]*\n?/;
+
 /**
- * 落地撞 forge 限流的判定（#868）：错误文本（stderr 优先，同 schedulePassQuota 的取法）命中 EXTERNAL_QUOTA 就是。
- * Whether the landing hit a forge rate limit (#868): the error text (stderr first, the same read as schedulePassQuota) matches EXTERNAL_QUOTA.
+ * 拿来判限流的错误文本（#868 验收打回）：命令行本身不进匹配——gh pr create --body 的标题 / 正文写着「API rate limit
+ * exceeded」不能被认成限流、让 untilForgeQuota 无限挂起。有 stderr 属性（execFileSync 报错）只看 stderr，空串也不回落
+ * 到 message（那时 message 里只剩命令行）；没有 stderr 时取 message，去掉 Command failed: 首行和 shell.ts 超时报错里的命令部分。
+ * The error text checked for a rate limit (#868 review): the command line itself never gets matched — a gh pr create
+ * --body whose title / body says "API rate limit exceeded" mustn't read as a rate limit and suspend untilForgeQuota
+ * forever. With a stderr property (an execFileSync error) only stderr counts, an empty one included, with no fallback to
+ * the message (which would then hold nothing but the command line); without stderr the message is used with the
+ * Command failed: first line and the command part of shell.ts's timeout error removed.
+ */
+function quotaText(e: unknown): string {
+  const stderr = (e as { stderr?: unknown } | null | undefined)?.stderr;
+  if (stderr !== undefined && stderr !== null) return String(stderr);
+  const message = e instanceof Error ? e.message : String(e);
+  return message.replace(TIMEOUT_PREFIX, "$1").replace(COMMAND_FAILED_LINE, "");
+}
+
+/**
+ * 落地撞 forge 限流的判定（#868）：错误文本（stderr 优先、命令行不进匹配，见 quotaText）命中 EXTERNAL_QUOTA 就是。
+ * schedulePassQuota 走同一个判断。
+ * Whether the landing hit a forge rate limit (#868): the error text (stderr first, the command line excluded — see
+ * quotaText) matches EXTERNAL_QUOTA. schedulePassQuota uses the same check.
  */
 export function isForgeQuota(e: unknown): boolean {
-  return EXTERNAL_QUOTA.test(String((e as { stderr?: unknown }).stderr || e));
+  return EXTERNAL_QUOTA.test(quotaText(e));
 }
 
 /**

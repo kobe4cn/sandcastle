@@ -189,4 +189,39 @@ describe("落地等 forge 额度（#868）", () => {
     expect(isForgeQuota(new Error("rate_limit_error"))).toBe(false);
     expect(schedulePassQuota(e, 0)).toEqual({ next: 1, stop: false });
   });
+
+  it("命令行里的限流字样不算限流：Command failed: 首行、shell.ts 超时报错里的命令部分都不进匹配；schedulePassQuota 同一判断", () => {
+    const cmdFailed = new Error('Command failed: gh pr create --base main --head x --title t --body "修了 API rate limit exceeded 的报错"\nHTTP 422: Validation Failed');
+    expect(isForgeQuota(cmdFailed)).toBe(false);
+    expect(schedulePassQuota(cmdFailed, 0)).toBeUndefined();
+    // stderr 是空串（命令失败但没往 stderr 写东西）：message 里只剩命令行，不能回落去匹配它。
+    // An empty stderr (the command failed without writing to stderr): the message is nothing but the command line, which must not be matched as a fallback.
+    const emptyStderr = new Error('Command failed: gh pr create --body "API rate limit exceeded"') as Error & { stderr: string };
+    emptyStderr.stderr = "";
+    expect(isForgeQuota(emptyStderr)).toBe(false);
+    expect(isForgeQuota(new Error('命令超时（600 秒）：gh pr create --title t --body 处理 API rate limit exceeded 与 RATE_LIMIT\n下一行'))).toBe(false);
+    expect(isForgeQuota(new Error("command timed out (600s): gh pr create --body API rate limit exceeded"))).toBe(false);
+    expect(schedulePassQuota(new Error("command timed out (600s): gh pr create --body API rate limit exceeded"), 0)).toBeUndefined();
+    // 命令行之后真的是限流报错照样认得：stderr 优先、只看 stderr；没有 stderr 时首行之后的部分照常匹配。
+    // A real rate-limit error after the command line is still recognised: stderr first and only stderr; without stderr the part after the first line matches as usual.
+    expect(isForgeQuota(new Error("Command failed: gh api graphql\nGraphQL: API rate limit already exceeded for user ID 1."))).toBe(true);
+    const withStderr = new Error('Command failed: gh pr create --body "API rate limit exceeded"\nHTTP 422') as Error & { stderr: string };
+    withStderr.stderr = "HTTP 422: Validation Failed";
+    expect(isForgeQuota(withStderr)).toBe(false);
+  });
+
+  it("命令参数里带限流字样的错误：untilForgeQuota 不调 sleep、原样抛出", async () => {
+    const { waits, sleep } = fakeSleep();
+    const boom = new Error('Command failed: gh pr create --body "API rate limit exceeded"\nHTTP 422: Validation Failed');
+    const timeout = new Error("command timed out (600s): gh pr create --body API rate limit exceeded");
+    for (const err of [boom, timeout]) {
+      let calls = 0;
+      await expect(untilForgeQuota("落地 #1", async () => {
+        calls += 1;
+        throw err;
+      }, { sleep, baseMs: base })).rejects.toBe(err);
+      expect(calls).toBe(1);
+    }
+    expect(waits).toEqual([]);
+  });
 });
