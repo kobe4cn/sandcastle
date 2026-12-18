@@ -280,9 +280,12 @@ describe("status / runs / inspect（只读命令）", () => {
       failuresByClass: { code: 2 },
       avgTicketMs: 28 * 3_600_000,
       tokensToday: 5350,
+      // reset 彼此拉开几十分钟（HH:MM 是分钟粒度，只差几秒测不出「取最小」），最早的是最后一项 search。
+      // Resets are tens of minutes apart (HH:MM is minute-granular; seconds apart can't detect "take the smallest"),
+      // the earliest being the last entry, search.
       quota: [
-        { resource: "core", remaining: 4950, limit: 5000, reset: 1790000030 },
-        { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790000060 },
+        { resource: "core", remaining: 4950, limit: 5000, reset: 1790003600 },
+        { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790001800 },
         { resource: "search", remaining: 2, limit: 30, reset: 1790000000 },
       ],
     });
@@ -873,9 +876,11 @@ describe("英文文案", () => {
       stuck: 1,
       failuresByClass: { code: 2 },
       tokensToday: 5350,
+      // 与上面中文用例同一组 reset：彼此拉开几十分钟、最早的 search 在最后。 / Same resets as the Chinese case above:
+      // tens of minutes apart, the earliest (search) last.
       quota: [
-        { resource: "core", remaining: 4950, limit: 5000, reset: 1790000030 },
-        { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790000060 },
+        { resource: "core", remaining: 4950, limit: 5000, reset: 1790003600 },
+        { resource: "graphql", remaining: 3162, limit: 5000, reset: 1790001800 },
         { resource: "search", remaining: 2, limit: 30, reset: 1790000000 },
       ],
     });

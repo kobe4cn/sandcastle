@@ -154,10 +154,13 @@ function headerValue(headers: string[], name: string): string | undefined {
 }
 
 /**
- * 一次失败的 gh 调用是不是 304：stderr 是 `gh: HTTP 304`，或 stdout 里 -i 打出的状态行写着 304；二者都没有就
- * 不是，调用方照原样抛错（#872）。
- * Whether a failed gh call is a 304: stderr says `gh: HTTP 304`, or the -i status line in stdout says 304; with
- * neither it isn't, and the caller rethrows the error as-is (#872).
+ * 一次失败的 gh 调用是不是 304：线上带 --jq 时 304 的空正文解析失败、stderr 只有 `unexpected end of JSON input`，
+ * 304 靠 stdout 里 -i 打出的状态行认出来；stderr 的 `HTTP 304` 匹配留着作兜底（不带 --jq 的调用形状）。二者都
+ * 没有就不是，调用方照原样抛错（#872、#890）。
+ * Whether a failed gh call is a 304: online with --jq, the empty 304 body fails JSON parsing and stderr only says
+ * `unexpected end of JSON input`, so the 304 is recognized from the -i status line printed in stdout; the `HTTP 304`
+ * stderr match stays as a fallback (the shape of calls without --jq). With neither it isn't, and the caller rethrows
+ * the error as-is (#872, #890).
  */
 function is304(stderr: string, stdout: string): boolean {
   return /HTTP 304/.test(stderr) || /^HTTP\/[^\r\n]*\b304\b/m.test(stdout);
@@ -260,10 +263,12 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       // not found" can't come back; each label is URL-encoded on its own and joined with a literal comma (multiple labels
       // are AND, matching --label given per flag). REST's issues list mixes in PRs (they carry a pull_request field); filter them out in jq.
       const url = `repos/{owner}/{repo}/issues?labels=${labels.map(encodeURIComponent).join(",")}&state=open&per_page=100`;
-      // 第一页带 -i 发条件请求（#872）：有上次的 ETag 就带 If-None-Match；304 时 gh 以 1 退出（stderr `gh: HTTP 304`、
-      // stdout 是 -i 打出的响应头），数据没变，直接复用上次结果，不扣 core 额度。没有上次结果或不是 304 照原样抛。
+      // 第一页带 -i 发条件请求（#872）：有上次的 ETag 就带 If-None-Match；304 时 gh 以 1 退出——--jq 拿到空正文解析
+      // 失败，stderr 只有 `unexpected end of JSON input`，304 靠 stdout 里 -i 打出的状态行认出来（#890）——数据没变，
+      // 直接复用上次结果，不扣 core 额度。没有上次结果或不是 304 照原样抛。
       // The first page goes out with -i as a conditional request (#872): a stored ETag adds If-None-Match; on a 304 gh
-      // exits 1 (stderr `gh: HTTP 304`, stdout carrying the -i response headers) and the data is unchanged, so the
+      // exits 1 — with --jq the empty body fails JSON parsing and stderr only says `unexpected end of JSON input`, the
+      // 304 being recognized from the -i status line printed in stdout (#890) — and the data is unchanged, so the
       // previous result is reused and no core quota is spent. Without a previous result, or on any other failure, rethrow.
       const hit = issueEtags.get(url);
       let out: string;
