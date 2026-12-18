@@ -80,6 +80,10 @@ _Avoid_: 错误类型、失败标签
 控制进程每轮调度后写出的一份流水线状态快照：`.sandcastle/logs/metrics.json`，加一份内容相同的 Prometheus 文本格式 `metrics.prom`（`sandpipe_` 前缀，给 node_exporter 的 textfile collector 读，不开 HTTP 端点）。字段（在跑、队列、最近 24 小时合并数 / stuck 数 / 按类别失败数 / 平均交付耗时、当天 token）全部从本地文件算出，是派生视图不是真相源，缺文件坏行按「没有」；合并记录单独追加写 `merges.jsonl`（`src/metrics.ts`，#374 子票 2）。
 _Avoid_: 监控数据、监控端点
 
+**队列快照**:
+控制进程每轮调度后写出的 `.sandcastle/logs/queue.json`：每张候选票的状态（`scheduled` / `skipped` / `running`）和 skipped 票没开工的原因（`reason.kind` 与 plan() 的一处跳过日志一一对应）。空位占满、没调度的一轮沿用上一轮快照、只刷新在跑的票；写失败只警告、不挡调度，读回对坏文件按「没有」、未知原因整条丢（`src/queue-snapshot.ts`，#687；控制台读它，#688）。
+_Avoid_: 队列文件、排队记录
+
 **脱敏**:
 诊断和日志里只说凭据存在、不回显原值；离开流水线的文字（平台上的评论和正文、通知、报错）里已知的敏感值替换成 `***`（`src/redact.ts`，S05a）。doctor 的凭据类检查（如 remote URL 带凭据）detail / fix 只描述形状，不写 URL、用户名或 token 本身；webhook 通知的警告里也不出现 URL。
 _Avoid_: 打码、遮蔽、redacted
