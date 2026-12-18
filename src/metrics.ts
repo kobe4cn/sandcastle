@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { daySpend } from "./budget.ts";
 import { DELIVERIES_DIR, listCurrentDeliveries, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
 import { deliveryAgeMs, EVENTS_FILE, FAILURE_CLASSES, readEvents, type FailureClass } from "./events.ts";
+import type { ForgeQuota } from "./forge.ts";
 import type { UsageRecord } from "./models.ts";
 import { t } from "./term.ts";
 
@@ -52,6 +53,8 @@ export type Metrics = {
   avgTicketMs?: number;
   /** 当天已用的 token（daySpend 的口径）。 / Tokens already spent today (daySpend's counting). */
   tokensToday: number;
+  /** 快照时刻 forge 的 API 额度（Forge.rateLimit 的返回；取不到时缺省，老快照也没有，#869）。 / The forge's API quotas at snapshot time (Forge.rateLimit's return; absent when unreadable, and in older snapshots, #869). */
+  quota?: ForgeQuota[];
 };
 
 const isStr = (v: unknown): v is string => typeof v === "string";
@@ -162,12 +165,14 @@ function readUsage(root: string): UsageRecord[] {
 /**
  * 汇总指标（纯函数，只读本地文件，#395）：交付状态（running、avgTicketMs）、events.jsonl（stuck、
  * failuresByClass，最近 24 小时）、merges.jsonl（merged24h）、usage.jsonl（tokensToday，daySpend 的当天口径）。
- * 队列只有控制进程知道，由 extra.queued 传入。缺文件、坏行都按「没有」处理，不抛错（ADR 0009：指标是派生视图）。
+ * 队列只有控制进程知道，由 extra.queued 传入；forge 的 API 额度同样由调用方读过传入（extra.quota，#869）。
+ * 缺文件、坏行都按「没有」处理，不抛错（ADR 0009：指标是派生视图）。
  * ended 的交付不进 running；它的结束时刻取状态文件的 mtime（最后一次写盘就是写 ended 的那次），耗时用
  * deliveryAgeMs 从交付 ID 尾部的时间戳推，解析不了的交付不进平均值。
  * Aggregate the metrics (a pure function reading local files only, #395): delivery states (running, avgTicketMs),
  * events.jsonl (stuck, failuresByClass, the last 24 hours), merges.jsonl (merged24h) and usage.jsonl (tokensToday,
- * daySpend's same-day counting). The queue is known only to the control process and arrives as extra.queued. Missing
+ * daySpend's same-day counting). The queue is known only to the control process and arrives as extra.queued; the
+ * forge's API quotas likewise arrive pre-read by the caller (extra.quota, #869). Missing
  * files and broken lines all count as "none", never a throw (ADR 0009: metrics are a derived view). An ended delivery
  * leaves running; its end time is the state file's mtime (the last write is the one that recorded ended), and its
  * duration comes from deliveryAgeMs reading the delivery id's tail timestamp — deliveries that don't parse stay out
@@ -175,7 +180,7 @@ function readUsage(root: string): UsageRecord[] {
  * or a merges.jsonl record for this ticket no earlier than this delivery's start) leaves running too — after #851
  * fixed the normal path, this only guards other paths that miss the write.
  */
-export function collectMetrics(root: string, now: Date, extra?: { queued?: string[] }): Metrics {
+export function collectMetrics(root: string, now: Date, extra?: { queued?: string[]; quota?: ForgeQuota[] }): Metrics {
   const cutoff = now.getTime() - DAY_MS;
   const current = listCurrentDeliveries(root);
   const merges = readMerges(root);
@@ -228,6 +233,8 @@ export function collectMetrics(root: string, now: Date, extra?: { queued?: strin
     failuresByClass,
     avgTicketMs: ages.length > 0 ? Math.round(ages.reduce((a, b) => a + b, 0) / ages.length) : undefined,
     tokensToday: daySpend(readUsage(root), now),
+    // undefined 时 JSON.stringify 不写这个键，快照回到老格式。 / JSON.stringify omits the key when undefined, so the snapshot falls back to the old shape.
+    quota: extra?.quota,
   };
 }
 
@@ -237,11 +244,13 @@ const label = (v: string): string => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"
 /**
  * 指标的 Prometheus 文本格式（纯函数，#374 代拍板评论第 1 条）：`sandpipe_` 前缀、计数 gauge；在跑和队列逐票一行
  * （带 issue / phase 标签），按类别的失败带 class 标签、按 FAILURE_CLASSES 的固定顺序排；avgTicketMs 没有时整行不
- * 出（textfile collector 里缺一条序列不是错误）。末行带换行。
+ * 出（textfile collector 里缺一条序列不是错误）；quota 非空时末尾追加 remaining / limit / reset_seconds 三组、
+ * 带 resource 标签（#869），空数组同缺省。末行带换行。
  * The metrics as Prometheus text format (a pure function, #374's decided comment 1): a `sandpipe_` prefix, counting
  * gauges; one line per running or queued ticket (with issue / phase labels); per-class failures carry a class label
  * ordered by FAILURE_CLASSES' fixed order; with no avgTicketMs that line is absent entirely (a missing series is no
- * error to the textfile collector). The last line ends with a newline.
+ * error to the textfile collector); with a non-empty quota three more groups — remaining / limit / reset_seconds
+ * with a resource label — are appended (#869), and an empty array counts as absent. The last line ends with a newline.
  */
 export function promText(m: Metrics): string {
   const lines: string[] = [];
@@ -258,6 +267,19 @@ export function promText(m: Metrics): string {
   }
   if (m.avgTicketMs !== undefined) lines.push("# TYPE sandpipe_avg_ticket_ms gauge", `sandpipe_avg_ticket_ms ${m.avgTicketMs}`);
   lines.push("# TYPE sandpipe_tokens_today gauge", `sandpipe_tokens_today ${m.tokensToday}`);
+  // quota 非空时追加三组（remaining / limit / reset_seconds），每组先 HELP + TYPE 再逐资源一行；reset 原样 Unix 秒（#869）。
+  // With a non-empty quota append three groups (remaining / limit / reset_seconds), each HELP + TYPE then one line per resource; reset stays Unix seconds (#869).
+  if (m.quota !== undefined && m.quota.length > 0) {
+    lines.push("# HELP sandpipe_forge_quota_remaining forge API 剩余额度（Unix 秒的重置时刻见 reset_seconds） / Remaining forge API quota (reset time in Unix seconds under reset_seconds)");
+    lines.push("# TYPE sandpipe_forge_quota_remaining gauge");
+    for (const q of m.quota) lines.push(`sandpipe_forge_quota_remaining{resource="${label(q.resource)}"} ${q.remaining}`);
+    lines.push("# HELP sandpipe_forge_quota_limit forge API 额度上限 / The forge API's quota limit");
+    lines.push("# TYPE sandpipe_forge_quota_limit gauge");
+    for (const q of m.quota) lines.push(`sandpipe_forge_quota_limit{resource="${label(q.resource)}"} ${q.limit}`);
+    lines.push("# HELP sandpipe_forge_quota_reset_seconds forge API 额度重置时刻（Unix 秒） / When each forge API quota resets (Unix seconds)");
+    lines.push("# TYPE sandpipe_forge_quota_reset_seconds gauge");
+    for (const q of m.quota) lines.push(`sandpipe_forge_quota_reset_seconds{resource="${label(q.resource)}"} ${q.reset}`);
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -315,7 +337,15 @@ export function readMetricsSnapshot(root: string): Metrics | undefined {
     const byClass = fields(s.failuresByClass);
     if (byClass === null || !Object.values(byClass).every((n) => isNum(n))) return undefined;
     if (s.avgTicketMs !== undefined && !isNum(s.avgTicketMs)) return undefined;
-    return { at: s.at, running: s.running, queued: s.queued, merged24h: s.merged24h, stuck: s.stuck, failuresByClass: byClass as Partial<Record<FailureClass, number>>, avgTicketMs: s.avgTicketMs as number | undefined, tokensToday: s.tokensToday };
+    // quota 单独校验（#869，ADR 0013：新字段可选、读不回按「没有」）：缺省或格式不对时当作没有（undefined），
+    // 不让整份快照作废。 / quota is validated on its own (#869, ADR 0013: new fields are optional and unreadable means
+    // "none"): absent or mistyped it counts as none (undefined), never invalidating the whole snapshot.
+    let quota: ForgeQuota[] | undefined;
+    if (s.quota !== undefined && Array.isArray(s.quota) && s.quota.every((q) => {
+      const x = fields(q);
+      return x !== null && isStr(x.resource) && isNum(x.remaining) && isNum(x.limit) && isNum(x.reset);
+    })) quota = s.quota as ForgeQuota[];
+    return { at: s.at, running: s.running, queued: s.queued, merged24h: s.merged24h, stuck: s.stuck, failuresByClass: byClass as Partial<Record<FailureClass, number>>, avgTicketMs: s.avgTicketMs as number | undefined, tokensToday: s.tokensToday, quota };
   } catch {
     return undefined;
   }

@@ -142,6 +142,12 @@ export type MergeMethod = "rebase" | "squash" | "merge";
  */
 export type PrCheck = { name: string; state: "pass" | "fail" | "pending"; link?: string; description?: string };
 
+/**
+ * 一项 API 额度：资源名（core / graphql / search 这类）、剩余、上限、重置时刻（Unix 秒）。
+ * One API quota: the resource (core / graphql / search and the like), what's left, the limit, and the reset time (Unix seconds).
+ */
+export type ForgeQuota = { resource: string; remaining: number; limit: number; reset: number };
+
 /** 票的状态。 / A ticket's state. */
 export type IssueState = "open" | "closed" | "missing";
 
@@ -317,6 +323,13 @@ export interface Forge {
    * Optional: a forge without this method skips the conflict check, and a PR without checks waits out the grace period as before.
    */
   prMergeable?(id: string): "conflicting" | "clean" | "unknown";
+  /**
+   * forge 的 API 额度，每项一个资源（core / graphql / search 这类）。出错就抛。
+   * 可选：不实现这个方法的 forge，指标快照里没有 quota。
+   * The forge's API quotas, one entry per resource (core / graphql / search and the like). Throws on error.
+   * Optional: a forge without this method leaves no quota in the metrics snapshot.
+   */
+  rateLimit?(): ForgeQuota[];
 
   // ---- 给 agent 的提示词用 ---- / For the agent's prompts
   /** agent 在沙箱里看 issue 的命令，比如 `gh issue view 12`。 / Command the agent uses in the sandbox to view an issue, e.g. `gh issue view 12`. */

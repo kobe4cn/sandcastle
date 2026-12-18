@@ -6445,7 +6445,14 @@ let endedBy: "only" | undefined;
  */
 function writeMetricsPass(): void {
   try {
-    writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued }));
+    // 顺带读一次 forge 的 API 额度（#869；rate_limit 接口本身不扣额度）：读失败只警告一行，快照照常写、不带 quota
+    // （ADR 0009：指标是派生视图，forge 不实现 rateLimit 时 q.value 本来就是 undefined）。
+    // Also read the forge's API quotas once (#869; the rate_limit call itself spends none): a read failure only warns
+    // one line, and the snapshot is still written without quota (ADR 0009: metrics are a derived view; a forge without
+    // rateLimit simply yields undefined here).
+    const q = attempt(() => forge.rateLimit?.());
+    if (!q.ok) console.warn(t("  ⚠ 读 forge API 额度失败：", "  ⚠ Couldn't read the forge API quota: ") + q.out.slice(0, 300));
+    writeMetrics(process.cwd(), collectMetrics(process.cwd(), new Date(), { queued: lastQueued, quota: q.ok ? q.value : undefined }));
   } catch (e) {
     console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300));
   }
