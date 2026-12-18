@@ -6921,6 +6921,10 @@ for (let pass = 1; ; pass++) {
     scheduleQuotaFailures = 0;
     writeMetricsPass(); // 每轮调度后写指标快照（#395） / a metrics snapshot after each scheduling pass (#395)
     if (r.split) continue;
+    // 停领常在 schedule() 中途置位（prep 会话被 await 好几分钟）：本轮跳过空转 / 退出判定，回开头由停领分支等空再 drained()（#875）。
+    // stopClaiming is often set mid-schedule() (a prep session is awaited for minutes): skip this pass's idle / exit checks
+    // and go back to the top, where the stop branch waits for empty and then calls drained() (#875).
+    if (stopClaiming) continue;
     if (running.size > 0 || r.started > 0) {
       idlePolls = 0;
       everStarted = true;
