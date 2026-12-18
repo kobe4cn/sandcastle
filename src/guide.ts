@@ -66,8 +66,8 @@ export const prepBrokeBody = (before: string, after: string): boolean => after.t
 
 /**
  * 写回的正文（#883，代拍板选 B）：恢复成快照原样；prep 正好在拆票时写坏了正文、after 已有快照里没有的
- * `## Split into` 时，把这一节（section(after, "Split into) 取，不含标题行）以 `\n\n## Split into\n…` 接到
- * 快照末尾——丢了它endorseSplitChildren 读不到子票、子票没人背书、父票也不会自动关。快照里本来就有这一节时
+ * `## Split into` 时，把这一节（section(after, "Split into") 取，不含标题行）以 `\n\n## Split into\n…` 接到
+ * 快照末尾——丢了它 endorseSplitChildren 读不到子票、子票没人背书、父票也不会自动关。快照里本来就有这一节时
  * 照原样恢复，不叠加 after 的版本。
  * The body to write back (#883, decided option B): the snapshot verbatim; when prep broke the body while splitting
  * and after already carries a `## Split into` the snapshot lacks, that section (via section(after, "Split into"),
