@@ -8,9 +8,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import * as sandcastle from "@ai-hero/sandcastle";
+import { isExecSessionLost } from "./git-setup-retry.ts";
 import type { TicketEstimate } from "./guide.ts";
 import { messages, type Messages } from "./i18n.ts";
-import { AgentAuthError } from "./lifecycle.ts";
+import { AgentAuthError, EXEC_SESSION_LOST } from "./lifecycle.ts";
 import { redactKnown } from "./redact.ts";
 import { stdinEnv } from "./shell.ts";
 import { t } from "./term.ts";
@@ -852,6 +853,15 @@ export function limitResetAt(message: string, timeZone?: string, now = Date.now(
 const limitText = (run: AgentRun, p: Profile) =>
   run.completionSignal === undefined && p.limitPattern.test(run.stdout.slice(-2000)) ? run.stdout.slice(-2000) : undefined;
 
+/**
+ * 看门狗强制结束的文案（#921，原文在 src/sandbox/podman.ts 的 watchdog；不 import——src/sandbox/ 是受保护路径，ADR 0008）：
+ * exec 没有返回时进程被 SIGKILL、退出码 137，库把带 [sandpipe] 前缀的这句 stderr 拼进报错；中英两份都认。
+ * The watchdog's force-ended wording (#921; the original lives in src/sandbox/podman.ts's watchdog, not imported — src/sandbox/
+ * is a protected path, ADR 0008): when exec never returns the process is SIGKILLed with exit code 137 and the library splices
+ * the stderr carrying this sentence with a [sandpipe] prefix into the error. Both the Chinese and English copies count.
+ */
+const WATCHDOG_EXEC_LOST = /agent 进程已退出但 podman exec 没有返回|the agent process exited but podman exec never returned/i;
+
 /** claude-code 认不出模型时的报错标记（#734）。 / The marker claude-code reports when it can't recognize the model (#734). */
 const UNRECOGNIZED_MODEL = /unrecognized_model/;
 
@@ -868,6 +878,38 @@ const UNRECOGNIZED_MODEL = /unrecognized_model/;
  * is still thrown as an ordinary failure.
  */
 export const suspectedLimit = (text: string, p: Profile): boolean => p.thirdParty && UNRECOGNIZED_MODEL.test(text);
+
+/** 限额判定命中了哪条规则、命中在哪（#921）。 / Which rule the limit judgement hit and where (#921). */
+export type LimitHit = { rule: "limitPattern" | "suspectedLimit"; index: number; match: string };
+
+/**
+ * 限额判定的命中详情（#921）：先 limitPattern，第三方档案再 unrecognized_model——和 suspectedLimit 的口径一致。
+ * 用去掉 g 标志的副本 exec：正则可能带 g，共享的 lastIndex 状态会让同一段文本漏命中。
+ * The limit judgement's hit detail (#921): limitPattern first, then unrecognized_model for third-party profiles — the
+ * same criteria as suspectedLimit. exec runs on a copy with the g flag stripped: the regex may carry g and its shared
+ * lastIndex state would miss matches in the same text.
+ */
+export function limitHit(text: string, p: Profile): LimitHit | undefined {
+  const first = new RegExp(p.limitPattern.source, p.limitPattern.flags.replace("g", "")).exec(text);
+  if (first !== null) return { rule: "limitPattern", index: first.index, match: first[0] };
+  if (!p.thirdParty) return undefined;
+  const second = new RegExp(UNRECOGNIZED_MODEL.source, UNRECOGNIZED_MODEL.flags.replace("g", "")).exec(text);
+  return second === null ? undefined : { rule: "suspectedLimit", index: second.index, match: second[0] };
+}
+
+/**
+ * 限额证据（#921）：`[规则名] 命中片段`。片段先在原文上按命中下标取前后各约 80 字符、再 redactKnown——脱敏会偏移
+ * 下标，先脱敏就对不准命中处；截到 ≤200 放在脱敏之后（#237：截断不能劈开一个值）。超 200 保留前 200：命中处距
+ * 片段开头不到 80 字符，保头必保命中处。
+ * The limit evidence (#921): `[rule] hit fragment`. The fragment takes ~80 characters either side of the match index on
+ * the original text, then redactKnown — redaction shifts indexes, so redacting first would miss the hit; capping at 200
+ * comes after redaction (#237: a slice must never split a value in half). Past 200 the first 200 stay: the hit sits
+ * fewer than 80 characters from the fragment's start, so keeping the head always keeps the hit.
+ */
+const limitEvidence = (text: string, hit: LimitHit): string => {
+  const snippet = redactKnown(text.slice(Math.max(0, hit.index - 80), hit.index + hit.match.length + 80));
+  return `[${hit.rule}] ${(snippet.length > 200 ? snippet.slice(0, 200) : snippet).trim()}`;
+};
 
 /** 连续这么多次可疑限额（中间没有成功）就请人检查档案配置（#756）。 / After this many suspected limits in a row (no success in between), a human is asked to check the profile's config (#756). */
 const SUSPECTED_NOTIFY_AFTER = 3;
@@ -918,6 +960,15 @@ function redactSessionLog(logFilePath: string | undefined): void {
  * A session of a third-party-endpoint profile (ANTHROPIC_BASE_URL set) failing with unrecognized_model counts as a "suspected limit" (#734):
  * it goes down the limit path — a limits.json record and the next profile; no reset time to read, so it skips 1 hour, and both the message and the
  * terminal log carry the hint to check ANTHROPIC_DEFAULT_*_MODEL — see suspectedLimit.
+ * exec 会话丢失（#921）不算限额：抛错那条路认出 EXEC_SESSION_LOST / isExecSessionLost / 看门狗文案时照原样抛出——不换
+ * 档案、不写 limits.json、不调 onLimited，上层 retryTransient 等一等就用同一个档案重跑。真判成限额时，抛错那条路的
+ * 第三参 message 以 [limitPattern] / [suspectedLimit] 开头、带命中处前后的片段（#921）；输出那条路仍是脱敏截断后的
+ * 末尾 200 字。
+ * A lost exec session (#921) doesn't count as a limit: on the thrown path, an error matching EXEC_SESSION_LOST /
+ * isExecSessionLost or the watchdog wording is rethrown as is — no profile switch, no limits.json write, no onLimited;
+ * the caller's retryTransient waits and reruns on the same profile. On a real limit, the thrown path's third argument
+ * starts with [limitPattern] / [suspectedLimit] and carries the fragment around the hit (#921); the output path keeps
+ * the redacted, sliced last 200 characters.
  */
 export async function runWithProfile<T extends AgentRun>(
   phase: Phase,
@@ -959,6 +1010,10 @@ export async function runWithProfile<T extends AgentRun>(
     // 可疑限额（#734）：unrecognized_model 那条路认不出重置时间，与 limitPattern 命中区分开。
     // A suspected limit (#734): the unrecognized_model path has no readable reset time; kept apart from a limitPattern hit.
     let suspected = false;
+    // 抛错路径的命中详情（#921）：拼证据用。输出那条路的证据维持原样（末尾 200 字），不带规则名。
+    // The thrown path's hit detail (#921), for building the evidence. The output path's evidence stays as is (the last
+    // 200 characters), without the rule name.
+    let thrownHit: LimitHit | undefined;
     tried = true;
     try {
       const run = await fn(profile);
@@ -992,11 +1047,25 @@ export async function runWithProfile<T extends AgentRun>(
       // 认证那一行不带「Error: 」前缀，reason 打出来干净。 / The auth line drops the "Error: " prefix so the printed reason stays clean.
       const auth = authLine(errorText(e));
       if (auth !== undefined) throw new AgentAuthError(auth);
-      // limitPattern 或可疑限额（#734）任一命中才当限额，否则照抛。
-      // Only a limitPattern hit or a suspected limit (#734) counts as a limit; anything else is rethrown.
-      const matched = profile.limitPattern.test(message);
-      if (!matched && !suspectedLimit(message, profile)) throw e;
-      suspected = !matched;
+      if (EXEC_SESSION_LOST.test(message) || isExecSessionLost(e) || WATCHDOG_EXEC_LOST.test(message)) throw e;
+      // exec 会话丢失（#921）不是限额，判定赶在限额之前：podman 抖动的报错里可能夹着项目 limitPattern 认得的文字（甚至
+      // 只是看门狗文案里的 timed out），先判限额就会误写 limits.json、把这一阶段推给下一个（往往更贵的）档案。三种判定
+      // 用「或」：EXEC_SESSION_LOST 全文匹配；isExecSessionLost 锚定首行加紧跟行，对 (FiberFailure) 前缀会漏判；看门狗
+      // 文案是另一条（WATCHDOG_EXEC_LOST）。命中照原样抛出——不换档案、不写 limits.json、不调 onLimited，上层
+      // retryTransient 认得它们（TRANSIENT 含 EXEC_SESSION_LOST 和 timed out），等一等就用同一个档案重跑。
+      // A lost exec session (#921) isn't a limit and is judged before the limit: podman's flake errors can carry text a
+      // project's limitPattern knows (even just timed out inside the watchdog wording), judging the limit first would
+      // write a bogus limits.json record and hand this phase to the next (often pricier) profile. The three predicates
+      // combine with "or": EXEC_SESSION_LOST matches the whole text; isExecSessionLost anchors on the first line plus the
+      // next one and misses (FiberFailure)-prefixed errors; the watchdog wording gets its own (WATCHDOG_EXEC_LOST). On a
+      // hit, rethrow as is — no profile switch, no limits.json write, no onLimited; the caller's retryTransient knows them
+      // (TRANSIENT contains EXEC_SESSION_LOST and timed out) and reruns on the same profile after a wait.
+      // limitPattern 或可疑限额（#734）任一命中才当限额，否则照抛；命中详情留给证据（#921）。
+      // Only a limitPattern hit or a suspected limit (#734) counts as a limit; anything else is rethrown. The hit detail feeds the evidence (#921).
+      const hit = limitHit(message, profile);
+      if (hit === undefined) throw e;
+      suspected = hit.rule === "suspectedLimit";
+      thrownHit = hit;
     }
     // 可疑限额认不出重置时间（#734）：不去解析报错文本，强制按 UNKNOWN_RESET_SKIP_MS 跳过。
     // A suspected limit has no reset time to read (#734): the error text isn't parsed and the skip is forced to UNKNOWN_RESET_SKIP_MS.
@@ -1013,12 +1082,15 @@ export async function runWithProfile<T extends AgentRun>(
       suspectedStreak.set(profile.name, streak);
       if (streak === SUSPECTED_NOTIFY_AFTER) checkConfig = true;
     }
-    // 片段先脱敏再截（#237）：免得截断劈开一个值；limitResetAt 拿到的仍是原文。onLimited 的 message 也传这段
-    // 脱敏截断后的片段（#636）：调用方直接写进 events.jsonl，证据不走第二个口径。
-    // Redact the fragment before slicing (#237): so a slice can't split a value in half; limitResetAt still gets the original
-    // text. onLimited's message carries this same redacted, sliced fragment (#636): the caller writes it straight into
-    // events.jsonl, so the evidence never goes through a second policy.
-    const tail = redactKnown(message).slice(-200).trim();
+    // 抛错那条路的证据带规则名和命中片段（#921）：`[limitPattern] …片段…`，先在原文上取片段再脱敏（脱敏会偏移
+    // 下标），脱敏后截到 ≤200。输出那条路维持原样：整段脱敏后取末尾 200 字。limitResetAt 拿到的都是原文。onLimited
+    // 的 message 传的就是这段（#636）：调用方直接写进 events.jsonl，证据不走第二个口径。
+    // The thrown path's evidence carries the rule name and the hit fragment (#921): `[limitPattern] …fragment…`, taken on
+    // the original text before redacting (redaction shifts indexes) and capped at 200 after redaction. The output path
+    // stays as is: redact the whole text and keep the last 200 characters. limitResetAt gets the original text either
+    // way. onLimited's message is exactly this (#636): the caller writes it straight into events.jsonl, so the evidence
+    // never goes through a second policy.
+    const tail = thrownHit === undefined ? redactKnown(message).slice(-200).trim() : limitEvidence(message, thrownHit);
     // 可疑限额的提示（#734）：进 onLimited 的 message 和终端日志——持续出现多半是模型名不被端点认可。
     // The suspected-limit hint (#734): into onLimited's message and the terminal log — if it persists, the endpoint most likely doesn't accept the model name.
     const hint = suspected
