@@ -882,32 +882,42 @@ export const suspectedLimit = (text: string, p: Profile): boolean => p.thirdPart
 /** 限额判定命中了哪条规则、命中在哪（#921）。 / Which rule the limit judgement hit and where (#921). */
 export type LimitHit = { rule: "limitPattern" | "suspectedLimit"; index: number; match: string };
 
+/** 用去掉 g 标志的正则副本 exec：正则可能带 g，共享的 lastIndex 状态会让同一段文本漏命中。 / exec runs on a copy of the regex with the g flag stripped: it may carry g and its shared lastIndex state would miss matches in the same text. */
+const execNoG = (re: RegExp, text: string): RegExpExecArray | null =>
+  new RegExp(re.source, re.flags.replace("g", "")).exec(text);
+
 /**
  * 限额判定的命中详情（#921）：先 limitPattern，第三方档案再 unrecognized_model——和 suspectedLimit 的口径一致。
- * 用去掉 g 标志的副本 exec：正则可能带 g，共享的 lastIndex 状态会让同一段文本漏命中。
  * The limit judgement's hit detail (#921): limitPattern first, then unrecognized_model for third-party profiles — the
- * same criteria as suspectedLimit. exec runs on a copy with the g flag stripped: the regex may carry g and its shared
- * lastIndex state would miss matches in the same text.
+ * same criteria as suspectedLimit.
  */
 export function limitHit(text: string, p: Profile): LimitHit | undefined {
-  const first = new RegExp(p.limitPattern.source, p.limitPattern.flags.replace("g", "")).exec(text);
+  const first = execNoG(p.limitPattern, text);
   if (first !== null) return { rule: "limitPattern", index: first.index, match: first[0] };
   if (!p.thirdParty) return undefined;
-  const second = new RegExp(UNRECOGNIZED_MODEL.source, UNRECOGNIZED_MODEL.flags.replace("g", "")).exec(text);
+  const second = execNoG(UNRECOGNIZED_MODEL, text);
   return second === null ? undefined : { rule: "suspectedLimit", index: second.index, match: second[0] };
 }
 
 /**
- * 限额证据（#921）：`[规则名] 命中片段`。片段先在原文上按命中下标取前后各约 80 字符、再 redactKnown——脱敏会偏移
- * 下标，先脱敏就对不准命中处；截到 ≤200 放在脱敏之后（#237：截断不能劈开一个值）。超 200 保留前 200：命中处距
- * 片段开头不到 80 字符，保头必保命中处。
- * The limit evidence (#921): `[rule] hit fragment`. The fragment takes ~80 characters either side of the match index on
- * the original text, then redactKnown — redaction shifts indexes, so redacting first would miss the hit; capping at 200
- * comes after redaction (#237: a slice must never split a value in half). Past 200 the first 200 stay: the hit sits
- * fewer than 80 characters from the fragment's start, so keeping the head always keeps the hit.
+ * 限额证据（#921）：`[规则名] 命中片段`。先对整段文字 redactKnown，再在脱敏后的文本上按同一条规则重新定位命中处、
+ * 取前后各约 80 字符——顺序反过来（先按原文取片段再脱敏）时，跨在窗口边界上的敏感值只剩残片、redactKnown 认不出
+ * 整值，残片就原样漏进终端和 events.jsonl（#237：截断不能劈开一个值）；脱敏后规则匹配不上（命中文字正好被脱敏换
+ * 掉）就退回脱敏后文本的末尾 200 字。超 200 保留前 200：命中处距片段开头不到 80 字符，保头必保命中处。
+ * The limit evidence (#921): `[rule] hit fragment`. redactKnown runs over the whole text first, then the same rule is
+ * re-matched on the redacted text and ~80 characters either side of the match are taken — the reverse order (snippet
+ * off the original first, redact after) leaves a value straddling the window boundary as a fragment redactKnown can't
+ * recognize the whole value in, and the fragment leaks as is into the terminal and events.jsonl (#237: a slice must
+ * never split a value in half); when the rule no longer matches after redaction (the hit text itself got redacted
+ * away), fall back to the last 200 characters of the redacted text. Past 200 the first 200 stay: the hit sits fewer
+ * than 80 characters from the fragment's start, so keeping the head always keeps the hit.
  */
-const limitEvidence = (text: string, hit: LimitHit): string => {
-  const snippet = redactKnown(text.slice(Math.max(0, hit.index - 80), hit.index + hit.match.length + 80));
+const limitEvidence = (text: string, hit: LimitHit, p: Profile): string => {
+  const redacted = redactKnown(text);
+  const again = execNoG(hit.rule === "limitPattern" ? p.limitPattern : UNRECOGNIZED_MODEL, redacted);
+  const snippet = again === null
+    ? redacted.slice(-200)
+    : redacted.slice(Math.max(0, again.index - 80), again.index + again[0].length + 80);
   return `[${hit.rule}] ${(snippet.length > 200 ? snippet.slice(0, 200) : snippet).trim()}`;
 };
 
@@ -1082,15 +1092,19 @@ export async function runWithProfile<T extends AgentRun>(
       suspectedStreak.set(profile.name, streak);
       if (streak === SUSPECTED_NOTIFY_AFTER) checkConfig = true;
     }
-    // 抛错那条路的证据带规则名和命中片段（#921）：`[limitPattern] …片段…`，先在原文上取片段再脱敏（脱敏会偏移
-    // 下标），脱敏后截到 ≤200。输出那条路维持原样：整段脱敏后取末尾 200 字。limitResetAt 拿到的都是原文。onLimited
-    // 的 message 传的就是这段（#636）：调用方直接写进 events.jsonl，证据不走第二个口径。
-    // The thrown path's evidence carries the rule name and the hit fragment (#921): `[limitPattern] …fragment…`, taken on
-    // the original text before redacting (redaction shifts indexes) and capped at 200 after redaction. The output path
-    // stays as is: redact the whole text and keep the last 200 characters. limitResetAt gets the original text either
-    // way. onLimited's message is exactly this (#636): the caller writes it straight into events.jsonl, so the evidence
-    // never goes through a second policy.
-    const tail = thrownHit === undefined ? redactKnown(message).slice(-200).trim() : limitEvidence(message, thrownHit);
+    // 抛错那条路的证据带规则名和命中片段（#921）：`[limitPattern] …片段…`，先整段脱敏、再在脱敏后的文本上重新
+    // 取片段——先取片段再脱敏会让跨在窗口边界上的敏感值漏出残片（#237：截断不能劈开一个值）。输出那条路维持
+    // 原样：整段脱敏后取末尾 200 字。limitResetAt 拿到的都是原文。onLimited 的 message 传的就是这段（#636）：
+    // 调用方直接写进 events.jsonl，证据不走第二个口径。
+    // The thrown path's evidence carries the rule name and the hit fragment (#921): `[limitPattern] …fragment…` — the
+    // whole text is redacted first, then the fragment is taken again on the redacted text; snippet-first would leak a
+    // fragment of a value straddling the window boundary (#237: a slice must never split a value in half). The output
+    // path stays as is: redact the whole text and keep the last 200 characters. limitResetAt gets the original text
+    // either way. onLimited's message is exactly this (#636): the caller writes it straight into events.jsonl, so the
+    // evidence never goes through a second policy.
+    const tail = thrownHit === undefined
+      ? redactKnown(message).slice(-200).trim()
+      : limitEvidence(message, thrownHit, profile);
     // 可疑限额的提示（#734）：进 onLimited 的 message 和终端日志——持续出现多半是模型名不被端点认可。
     // The suspected-limit hint (#734): into onLimited's message and the terminal log — if it persists, the endpoint most likely doesn't accept the model name.
     const hint = suspected
