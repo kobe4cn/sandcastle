@@ -1047,7 +1047,6 @@ export async function runWithProfile<T extends AgentRun>(
       // 认证那一行不带「Error: 」前缀，reason 打出来干净。 / The auth line drops the "Error: " prefix so the printed reason stays clean.
       const auth = authLine(errorText(e));
       if (auth !== undefined) throw new AgentAuthError(auth);
-      if (EXEC_SESSION_LOST.test(message) || isExecSessionLost(e) || WATCHDOG_EXEC_LOST.test(message)) throw e;
       // exec 会话丢失（#921）不是限额，判定赶在限额之前：podman 抖动的报错里可能夹着项目 limitPattern 认得的文字（甚至
       // 只是看门狗文案里的 timed out），先判限额就会误写 limits.json、把这一阶段推给下一个（往往更贵的）档案。三种判定
       // 用「或」：EXEC_SESSION_LOST 全文匹配；isExecSessionLost 锚定首行加紧跟行，对 (FiberFailure) 前缀会漏判；看门狗
@@ -1060,6 +1059,7 @@ export async function runWithProfile<T extends AgentRun>(
       // next one and misses (FiberFailure)-prefixed errors; the watchdog wording gets its own (WATCHDOG_EXEC_LOST). On a
       // hit, rethrow as is — no profile switch, no limits.json write, no onLimited; the caller's retryTransient knows them
       // (TRANSIENT contains EXEC_SESSION_LOST and timed out) and reruns on the same profile after a wait.
+      if (EXEC_SESSION_LOST.test(message) || isExecSessionLost(e) || WATCHDOG_EXEC_LOST.test(message)) throw e;
       // limitPattern 或可疑限额（#734）任一命中才当限额，否则照抛；命中详情留给证据（#921）。
       // Only a limitPattern hit or a suspected limit (#734) counts as a limit; anything else is rethrown. The hit detail feeds the evidence (#921).
       const hit = limitHit(message, profile);
