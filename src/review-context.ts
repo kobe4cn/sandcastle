@@ -191,6 +191,7 @@ export const referencedIssues = (body: string, self: string): string[] => {
   const seen = new Set<string>();
   const ids: string[] = [];
   for (const n of parentMentions(body)) {
+    if (ids.length >= MAX_REFS) break;
     const id = String(n);
     if (id === mine || seen.has(id)) continue;
     seen.add(id);

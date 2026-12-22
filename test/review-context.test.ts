@@ -180,6 +180,11 @@ describe("referencedIssues", () => {
     expect(referencedIssues(body, "7")).toEqual(["11", "12", "13", "14", "15"]);
   });
 
+  it("Parent 一节超过 5 张时也只留 5 张（#925）", () => {
+    const body = "## Parent\n#7 #11 #12 #13 #14 #15 #16\n\n## What to build\n#17";
+    expect(referencedIssues(body, "7")).toEqual(["11", "12", "13", "14", "15"]);
+  });
+
   it("没有引用时返回空数组（#925）", () => {
     expect(referencedIssues("## What to build\n做事。", "7")).toEqual([]);
   });
