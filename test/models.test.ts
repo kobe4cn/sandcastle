@@ -193,6 +193,66 @@ describe("N1b 撞限额换档案", () => {
     expect(tried).toEqual(["opus"]);
   });
 
+  // #921：exec 会话丢失的报错里夹着能命中 limitPattern / unrecognized_model 的文字，也不能判成限额——原样抛出、
+  // 不换档案、不写 limits.json、不调 onLimited，交给上层 retryTransient 用同一个档案重跑。
+  // #921: an exec-session-lost error carrying text that matches limitPattern / unrecognized_model must not count as a
+  // limit — rethrown as is, no profile switch, no limits.json write, no onLimited; the caller's retryTransient reruns
+  // on the same profile.
+  it("exec 会话丢失报错夹着 limitPattern 认得的文字：不当限额，原样抛出、不写 limits.json（#921）", async () => {
+    const onLimited = vi.fn();
+    // 锚定首行加紧跟行的 isExecSessionLost 和全文匹配的 EXEC_SESSION_LOST 各认一种包装：(FiberFailure) 前缀只有后者认得出。
+    // The first-line-anchored isExecSessionLost and the whole-text EXEC_SESSION_LOST each recognise one wrapping: only the latter sees through a (FiberFailure) prefix.
+    for (const prefix of ["", "(FiberFailure) "]) {
+      const lost = new Error(
+        `${prefix}claude-code exited with code 125:\nError: no exec session with ID abc123 found: no such exec session\n${LIMIT}\n    at file:///x/node_modules/@ai-hero/sandcastle/dist/index.js:359:21`,
+      );
+      const tried: string[] = [];
+      await expect(
+        m.runWithProfile("implement", "#921", async (p) => {
+          tried.push(p.name);
+          throw lost;
+        }, onLimited),
+      ).rejects.toBe(lost);
+      expect(tried).toEqual(["opus"]);
+    }
+    expect(onLimited).not.toHaveBeenCalled();
+    expect(existsSync(".sandcastle/logs/limits.json")).toBe(false);
+  });
+
+  it("第三方档案的 exec 会话丢失报错夹着 unrecognized_model：不当可疑限额，原样抛出（#921）", async () => {
+    suspectedProject();
+    const lost = new Error(`claude-code exited with code 125:\nError: no exec session with ID abc found: no such exec session\n${UNRECOGNIZED}`);
+    const tried: string[] = [];
+    await expect(
+      m.runWithProfile("implement", "#921", async (p) => {
+        tried.push(p.name);
+        if (p.name === "glm") throw lost;
+        return done();
+      }),
+    ).rejects.toBe(lost);
+    expect(tried).toEqual(["glm"]);
+  });
+
+  it("看门狗强制结束的报错（中英文案）夹着 limitPattern 认得的文字：不当限额，原样抛出（#921）", async () => {
+    const onLimited = vi.fn();
+    for (const note of [
+      "agent 进程已退出但 podman exec 没有返回，会话 timed out，已强制结束",
+      "the agent process exited but podman exec never returned; the session timed out and was force-ended",
+    ]) {
+      const lost = new Error(`claude-code exited with code 137:\n[sandpipe] ${note}\n${LIMIT}`);
+      const tried: string[] = [];
+      await expect(
+        m.runWithProfile("implement", "#921", async (p) => {
+          tried.push(p.name);
+          throw lost;
+        }, onLimited),
+      ).rejects.toBe(lost);
+      expect(tried).toEqual(["opus"]);
+    }
+    expect(onLimited).not.toHaveBeenCalled();
+    expect(existsSync(".sandcastle/logs/limits.json")).toBe(false);
+  });
+
   it("第一个档案抛出的报错命中 limitPattern：换下一个，并记下重置时间", async () => {
     const tried: string[] = [];
     const { profile, run } = await m.runWithProfile("implement", "#7", async (p) => {
@@ -226,9 +286,9 @@ describe("N1b 撞限额换档案", () => {
       if (p.name === "sonnet") throw new Error(LIMIT);
       return done();
     }, onLimited);
-    // 抛错那条路的 message 是 String(e)：带「Error: 」前缀；作为输出返回的不带。
-    // The thrown path's message is String(e): prefixed "Error: "; returned-as-output isn't.
-    expect(limited).toEqual([["sonnet", undefined, { message: `Error: ${LIMIT}`, until: Date.UTC(2026, 10, 26, 6, 20) + SLACK, resetAt: Date.UTC(2026, 10, 26, 6, 20) }]]);
+    // 抛错那条路的 message 是 String(e) 上的命中证据（#921）：带「Error: 」前缀、以 [limitPattern] 开头；作为输出返回的不带前缀。
+    // The thrown path's message is the hit evidence over String(e) (#921): prefixed "Error: " and starting with [limitPattern]; returned-as-output isn't prefixed.
+    expect(limited).toEqual([["sonnet", undefined, { message: `[limitPattern] Error: ${LIMIT}`, until: Date.UTC(2026, 10, 26, 6, 20) + SLACK, resetAt: Date.UTC(2026, 10, 26, 6, 20) }]]);
 
     limited.length = 0;
     const quota: AgentRun = { iterations: [{}], stdout: LIMIT };
@@ -240,7 +300,7 @@ describe("N1b 撞限额换档案", () => {
     expect(limited).toEqual([]);
   });
 
-  it("onLimited 第三参的 message 先脱敏再截（#636）：敏感值被替换、长度 ≤ 200、保留报错末尾", async () => {
+  it("onLimited 第三参的 message 先整段脱敏再取命中片段（#636、#921）：带 [limitPattern]、敏感值被替换、长度 ≤ 200", async () => {
     // vi.resetModules() 之后 import 的 redact.ts 和 models.ts 持有的是同一份（同一个 Set），和 #237 那条用例同一写法。
     // The redact.ts imported after vi.resetModules() is the same instance models.ts holds (the same Set), matching the #237 case.
     const redact = await import("../src/redact.ts");
@@ -261,10 +321,133 @@ describe("N1b 撞限额换档案", () => {
     // opus 撞限额换了档案，glm 不认这句报错照原样抛出：onLimited 只被 opus 调了一次。
     // Opus hit the limit and switched; glm doesn't know this error text and rethrows it as is: onLimited ran once, for opus.
     expect(hits).toHaveLength(1);
+    expect(hits[0].message.startsWith("[limitPattern]")).toBe(true);
     expect(hits[0].message).not.toContain("sk-test-FAKE-0123456789");
     expect(hits[0].message).toContain("***");
     expect(hits[0].message.length).toBeLessThanOrEqual(200);
     expect(hits[0].message.endsWith(LIMIT)).toBe(true);
+  });
+
+  it("已登记的敏感值跨在证据窗口边界上：先整段脱敏再取片段，evidence 不漏出它的任何 ≥8 字残片（#921 评审）", async () => {
+    // 评审打回的场景：旧口径先按命中处截 ±80 再 redactKnown，值跨在窗口边界上时片段里只剩残段、认不出整值，
+    // 残段原样漏进 evidence。这里值的结尾离命中处 60 字，旧口径会把窗口切进值里。
+    // The scenario the review bounced: the old order sliced ±80 around the hit first and redactKnown ran after, so a
+    // value straddling the window boundary survived in the snippet only as a fragment it can't match, and the fragment
+    // leaked into the evidence as is. Here the value's end sits 60 characters from the hit — the old window cuts into it.
+    const redact = await import("../src/redact.ts");
+    const secret = "sk-ant-api03-FAKE-token-0123456789abcdef";
+    redact.registerSecret(secret);
+    const hits: { message: string }[] = [];
+    const error = new Error(`${"x".repeat(100)}${secret}${"y".repeat(60)}${LIMIT}`);
+    await m
+      .runWithProfile(
+        "implement",
+        "#921",
+        async () => {
+          throw error;
+        },
+        (_p, _r, hit) => {
+          if (hit !== undefined) hits.push(hit);
+        },
+      )
+      .catch(() => {});
+    expect(hits).toHaveLength(1);
+    expect(hits[0].message.startsWith("[limitPattern]")).toBe(true);
+    // 脱敏发生在截窗口之前：整值换成 ***，片段里只剩 *** 和命中处周围的无关文字。
+    // Redaction happens before the window is sliced: the whole value becomes ***, the snippet keeps only *** around the hit.
+    expect(hits[0].message).toContain("***");
+    expect(hits[0].message).toContain(LIMIT);
+    for (let i = 0; i + 8 <= secret.length; i++) expect(hits[0].message).not.toContain(secret.slice(i, i + 8));
+  });
+
+  it("PEM 头落在证据窗口外时钥体也不漏：整块在整段脱敏时已遮掉（#921 评审）", async () => {
+    // 评审打回的另一个场景：登记的值带 PEM 头时 redactKnown 靠头一行遮整段块；旧口径的窗口把头行截在片段外，
+    // 块遮盖没触发，钥体残段漏出。
+    // The review's other scenario: when the registered value carries a PEM header, redactKnown masks the whole block by
+    // that header line; the old order's window cut the header out of the snippet, the block masking never fired and
+    // fragments of the key body leaked.
+    const redact = await import("../src/redact.ts");
+    redact.registerSecret("-----BEGIN RSA PRIVATE KEY-----");
+    const body = "MIIEow0123456789AbCdEfGhIjKlMnOpQrStUvWxYz".repeat(5);
+    const hits: { message: string }[] = [];
+    const error = new Error(
+      `${"x".repeat(100)}-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----\n${"y".repeat(30)}${LIMIT}`,
+    );
+    await m
+      .runWithProfile(
+        "implement",
+        "#921",
+        async () => {
+          throw error;
+        },
+        (_p, _r, hit) => {
+          if (hit !== undefined) hits.push(hit);
+        },
+      )
+      .catch(() => {});
+    expect(hits).toHaveLength(1);
+    expect(hits[0].message.startsWith("[limitPattern]")).toBe(true);
+    expect(hits[0].message).toContain("***");
+    expect(hits[0].message).toContain(LIMIT);
+    for (let i = 0; i + 8 <= body.length; i++) expect(hits[0].message).not.toContain(body.slice(i, i + 8));
+  });
+
+  it("命中文字正好被脱敏换掉：证据退回脱敏后文本的末尾 200 字（#921 评审）", async () => {
+    // 评审决定的兜底路径：整段脱敏把命中文字本身也换掉（这里把 limitPattern 认得的句子登记成敏感值）时，脱敏后
+    // 的文本上按规则匹配不上，不再取窗口、退回末尾 200 字。限额判定仍看原文，所以照样判成限额。
+    // The fallback the review decided: when whole-text redaction replaces the hit text itself (here the sentence the
+    // limitPattern knows is registered as a secret), the rule no longer matches on the redacted text and the evidence
+    // falls back to its last 200 characters instead of a window. The limit judgement still reads the original text, so
+    // it still counts as a limit.
+    const redact = await import("../src/redact.ts");
+    redact.registerSecret("hit your 5-hour limit");
+    const hits: { message: string }[] = [];
+    const error = new Error(`${"x".repeat(200)}hit your 5-hour limit${"y".repeat(100)}`);
+    await m
+      .runWithProfile(
+        "implement",
+        "#921",
+        async () => {
+          throw error;
+        },
+        (_p, _r, hit) => {
+          if (hit !== undefined) hits.push(hit);
+        },
+      )
+      .catch(() => {});
+    expect(hits).toHaveLength(1);
+    expect(hits[0].message.startsWith("[limitPattern]")).toBe(true);
+    expect(hits[0].message).not.toContain("hit your");
+    expect(hits[0].message).toContain("***");
+    expect(hits[0].message.endsWith("y".repeat(100))).toBe(true);
+    expect(hits[0].message.length).toBeLessThanOrEqual(215);
+  });
+
+  it("真判成限额时 onLimited 的 message 带 [limitPattern] 和命中处前后的片段，不是报错末尾（#921）", async () => {
+    const hits: { message: string }[] = [];
+    // 命中处在报错中间：旧口径（末尾 200 字）只剩 LIMIT 之后的 200 个 b，看不到命中处前后的文字。
+    // The hit sits mid-error: under the old wording (the last 200 characters) only the 200 b's after LIMIT survive, with nothing around the hit.
+    const error = new Error(`${"a".repeat(120)}${LIMIT}${"b".repeat(200)}`);
+    await m
+      .runWithProfile(
+        "implement",
+        "#921",
+        async () => {
+          throw error;
+        },
+        (_p, _r, hit) => {
+          if (hit !== undefined) hits.push(hit);
+        },
+      )
+      .catch(() => {});
+    // opus 撞限额换到 glm，glm 不认这句报错照原样抛出：onLimited 只被 opus 调了一次。
+    // Opus hits the limit and switches; glm doesn't know this error text and rethrows it as is: onLimited ran once, for opus.
+    expect(hits).toHaveLength(1);
+    expect(hits[0].message.startsWith("[limitPattern]")).toBe(true);
+    expect(hits[0].message).toContain(LIMIT);
+    expect(hits[0].message).toContain("a".repeat(40));
+    expect(hits[0].message).not.toContain("b".repeat(100));
+    expect(hits[0].message.length).toBeLessThanOrEqual(200);
   });
 
   it("按 limits.json 的记录跳过时不调 onLimited（#636）：真撞才记事件", async () => {
@@ -406,6 +589,26 @@ describe("N1b 撞限额换档案", () => {
     expect(m.suspectedLimit("container exited 137", profiles.find((p) => p.name === "glm")!)).toBe(false);
   });
 
+  it("真判成可疑限额时 onLimited 的 message 以 [suspectedLimit] 开头、带命中片段（#921）", async () => {
+    suspectedProject();
+    const hits: string[] = [];
+    await m.runWithProfile(
+      "implement",
+      "#7",
+      async (p) => {
+        if (p.name === "glm") throw new Error(UNRECOGNIZED);
+        return done();
+      },
+      (_p, _r, hit) => {
+        if (hit !== undefined) hits.push(hit.message);
+      },
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0].startsWith("[suspectedLimit]")).toBe(true);
+    expect(hits[0]).toContain(UNRECOGNIZED);
+    expect(hits[0]).toContain("疑似限额");
+  });
+
   it("英文下可疑限额：终端提示和 onLimited 的 message 都是英文（#734）", async () => {
     (await import("../src/term.ts")).setTermLanguage("en", {});
     suspectedProject();
@@ -428,6 +631,7 @@ describe("N1b 撞限额换档案", () => {
     expect(text).toContain("suspected usage limit: the third-party endpoint reported unrecognized_model");
     expect(text).toContain("check ANTHROPIC_DEFAULT_*_MODEL");
     expect(hits).toHaveLength(1);
+    expect(hits[0].startsWith("[suspectedLimit]")).toBe(true);
     expect(hits[0]).toContain("suspected usage limit");
     expect(hits[0]).toContain("ANTHROPIC_DEFAULT_");
     expect(text).not.toContain("疑似限额");
