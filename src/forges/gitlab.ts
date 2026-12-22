@@ -59,6 +59,8 @@ type GlabMr = {
   squash_commit_sha?: string | null;
   /** 头 pipeline；刚 push 完新提交时可能还是上一个提交的，要和 sha 核对。 / The head pipeline; right after a push it may still be the previous commit's, so check it against sha. */
   head_pipeline?: { id: number; sha: string; status: string } | null;
+  /** MR 上的标签名（human-merge 闸门合并前重读，#913）。 / The label names on the MR (the human-merge gate rereads them before merging, #913). */
+  labels?: string[];
 };
 
 /**
@@ -441,6 +443,15 @@ export function gitlabForge(glab: GlabRunner = (args, env) => sh("glab", args, u
     closingRef: (issueId) => `Closes #${issueId}`,
     linkedPrIds(issueId) {
       return list<{ iid: number }>(`projects/:id/issues/${issueId}/closed_by`).map((mr) => String(mr.iid));
+    },
+    prLabels(id) {
+      // human-merge 闸门合并前实时重读 PR 标签（#913）：getMr 出错（MR 不存在、glab 报错）原样往外抛、由调用方
+      // fail-closed——像 viewPr 那样吞错返回 null / 空列表，会被误读成「没有标签」放行；REST 里 labels 没打过的
+      // MR 是缺省字段，当没有标签。
+      // The human-merge gate rereads a PR's labels live before merging (#913): a getMr failure (no such MR, a glab
+      // error) throws as-is and the caller fails closed — swallowing it into null / an empty list like viewPr would
+      // misread as "no labels" and let the PR through; the REST field is absent on unlabelled MRs, read as none.
+      return getMr(id).labels ?? [];
     },
     viewPr(ref) {
       try {

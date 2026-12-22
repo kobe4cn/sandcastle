@@ -7,13 +7,15 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import { EXTERNAL_QUOTA } from "./events.ts";
-import type { Forge, ForgeIssue, MergeMethod, PrCheck } from "./forge.ts";
+import type { Forge, ForgeIssue, ForgePr, MergeMethod, PrCheck } from "./forge.ts";
 import type { Messages } from "./i18n.ts";
 import { splitChildren } from "./guide.ts";
+import { freshSendBacks } from "./issue-lists.ts";
 import { type ChecksWait, isBranchProtectionError, waitForChecks } from "./merge-checks.ts";
 import type { Project } from "./profile.ts";
 import { attempt } from "./shell.ts";
 import { t } from "./term.ts";
+import type { Author } from "./trust.ts";
 
 /**
  * 合并收尾要的依赖。waitForChecks / sleep / log / warn 不给就用真的，测试里注入假的。
@@ -23,7 +25,7 @@ export type MergeFlowDeps = {
   forge: Pick<Forge, "prChecks" | "prMergeable" | "mergePr" | "commentPr">;
   mergeMethod: MergeMethod;
   mergeRequires: Project["mergeRequires"];
-  M: Pick<Messages, "reasonChecksFailed" | "reasonChecksQuota" | "reasonChecksTimeout" | "reasonBranchProtection" | "reasonMergeFailed" | "rebaseMergeFailed" | "rebasedMerged" | "reasonMainBroken" | "reasonMainBrokenUnknown" | "reasonHumanMerge" | "reasonHumanMergeUnknown">;
+  M: Pick<Messages, "reasonChecksFailed" | "reasonChecksQuota" | "reasonChecksTimeout" | "reasonBranchProtection" | "reasonMergeFailed" | "rebaseMergeFailed" | "rebasedMerged" | "reasonMainBroken" | "reasonMainBrokenUnknown" | "reasonHumanMerge" | "reasonHumanMergeUnknown" | "reasonHumanMergePr" | "reasonHumanMergePrUnknown" | "reasonSendBack" | "reasonSendBackUnknown">;
   baseRef: string;
   host: { release(): void; reacquire(): Promise<void> };
   ciWaiting: Set<string>;
@@ -46,18 +48,29 @@ export type MergeFlowDeps = {
    */
   mainBrokenHold?(): { blocker: number; branch?: string } | { error: string } | undefined;
   /**
-   * 合并前重读一次票的标签（#641）：票带 labels.humanMerge 标签时返回 { label }（实际标签名，给文案用），读标签出错
-   * 返回 error、由调用方按带标签处理（fail-closed 留 PR），没有标签或不给这个依赖返回 undefined。和 mainBrokenHold 一样
-   * 用平台实时接口（不用排期时缓存的 issue.labels），实现进行到一半才补上的标签也生效；谁打的不查——这个标签只会
-   * 让合并更严，冒用也只会多留一个 PR（ADR 0006 只放宽可信截面的地方才查人）。main.ts 里是 forge.listOpenIssues。
-   * Re-read the ticket's labels once before merging (#641): { label } (the actual label name, for the copy) when the ticket
-   * carries labels.humanMerge, error when the labels can't be read (the caller treats it as carrying the label,
-   * fail-closed, PR left open), undefined when it doesn't or the dep isn't wired. Like mainBrokenHold it uses the forge's
-   * live listing (not the labels cached at scheduling), so a label added mid-implementation counts too; whoever added it
-   * isn't checked — the label only makes merging stricter, so a forged one just leaves one more PR open (ADR 0006 checks
-   * people only where trust widens). In main.ts this is forge.listOpenIssues.
+   * 合并前重读一次票和 PR 的 human-merge 标签、再查 PR 上的打回信号（#641、#913）：票带 labels.humanMerge 时返回
+   * { label }（实际标签名，给文案用），PR 带时返回 { label, on: "pr" }；读标签出错返回 error（PR 的标签出错带
+   * on: "pr"）、由调用方按带标签处理（fail-closed 留 PR）；PR 上有可信作者晚于分支最新提交的打回信号时返回
+   * { sendBack }（作者 login），读打回信号出错返回 { sendBackError }（同样 fail-closed）；没有标签、没有信号
+   * 或不给这个依赖返回 undefined。on 缺省时当「票」，旧调用和旧测试不用改。和 mainBrokenHold 一样用平台实时
+   * 接口（不用排期时缓存的 issue.labels / forge 的 PR 视图缓存），实现进行到一半才补上的标签、等 CI 期间发的
+   * 打回也生效；标签谁打的不查——它只会让合并更严，冒用也只会多留一个 PR（ADR 0006 只放宽可信截面的地方才查
+   * 人）；打回信号只认可信作者（ADR 0006），由 main.ts 的 sendBackHold 判。main.ts 里是 forge.listOpenIssues、
+   * forge.prLabels 和 forge.viewPr。
+   * Re-read the human-merge label on the ticket and the PR once before merging, then check the PR's send-back
+   * signals (#641, #913): { label } (the actual label name, for the copy) when the ticket carries labels.humanMerge,
+   * { label, on: "pr" } when the PR does; error when labels can't be read (on: "pr" for the PR's, the caller treats
+   * it as carrying the label, fail-closed, PR left open); { sendBack } (the author's login) when a trusted author
+   * left a send-back signal newer than the branch's latest commit, { sendBackError } when those can't be read
+   * (fail-closed too); undefined when there's no label, no signal or the dep isn't wired. A missing on means "the
+   * ticket", so old callers and tests need no change. Like mainBrokenHold it uses the forge's live interfaces (not
+   * the labels cached at scheduling or a cached PR view), so a label added mid-implementation or a send-back left
+   * while CI runs counts too; whoever added a label isn't checked — it only makes merging stricter, so a forged one
+   * just leaves one more PR open (ADR 0006 checks people only where trust widens); a send-back only counts from a
+   * trusted author (ADR 0006), judged by main.ts's sendBackHold. In main.ts this is forge.listOpenIssues,
+   * forge.prLabels and forge.viewPr.
    */
-  humanMergeHold?(): { label: string } | { error: string } | undefined;
+  humanMergeHold?(): { label: string; on?: "issue" | "pr" } | { error: string; on?: "issue" | "pr" } | { sendBack: string } | { sendBackError: string } | undefined;
   waitForChecks?: typeof waitForChecks;
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string) => void;
@@ -87,30 +100,79 @@ export function mainBrokenBlocker(open: Pick<ForgeIssue, "number" | "body">[], i
   return exempt.has(Number(issueId)) ? undefined : open[0]?.number;
 }
 
+/**
+ * PR 上有没有挡合并的打回信号（#913）：`freshSendBacks` 先按时间筛（只留晚于 `pr.lastCommitAt` 的——Sandcastle
+ * 推上新提交后同一条意见不再算数，和调度开头的打回流程同一口径），再从中找第一个过了 `trusted` 判定的；
+ * `trusted`（查作者权限）抛错返回 { sendBackError }（fail-closed 留 PR，#80 同款处理），找到返回 { sendBack }，
+ * 作者 login。`pr` 为 null（viewPr 没读到 PR，出错被吞）也返回 { sendBackError }：读失败一律按有信号处理，
+ * 不当放行。只筛信号和作者，不产出文案；打回信号里 Request changes 的 review 也算，`freshSendBacks` 的口径。
+ * Whether the PR carries a send-back signal that holds the merge (#913): `freshSendBacks` filters by time first
+ * (only signals newer than `pr.lastCommitAt` survive — once Sandcastle pushes new commits the same feedback no
+ * longer counts, the same rule as the send-back flow at the start of scheduling), then finds the first one whose
+ * author passes `trusted`; a throw from `trusted` (the permission lookup) returns { sendBackError } (fail-closed,
+ * PR left open, the same handling as #80), a hit returns { sendBack } with the author's login. A null `pr`
+ * (viewPr couldn't read the PR, its error swallowed) returns { sendBackError } too: every read failure counts as
+ * a signal, never as a pass. Signals and authors only, no copy; a Request changes review counts as a signal, per
+ * `freshSendBacks`.
+ */
+export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: Author) => boolean): { sendBack: string } | { sendBackError: string } | undefined {
+  if (!pr) return { sendBackError: t("viewPr 没读到 PR", "viewPr returned no PR") };
+  const fresh = freshSendBacks(pr, command);
+  const hit = attempt(() => fresh.find((s) => trusted(s.author)));
+  if (!hit.ok) return { sendBackError: hit.out };
+  return hit.value ? { sendBack: hit.value.author.login } : undefined;
+}
+
 /** main-broken 检查要留给人的原因和要打的终端行。 / The reason to leave for a human and the terminal line, from the main-broken check. */
 type Hold = { reason: string; line: string };
 
 /**
- * 合并前查一次 hold：先查 human-merge 标签（#641，查到或读标签出错都返回），再查 main-broken（ADR 0007）；
- * 查到（有标签 / 有票挡住或列票出错）返回原因加终端行，什么都没查到时返回 undefined。读标签 / 列票出错也返回
- * hold：fail-closed，评论写明读不到（和 protectedHits、needsReReview 一致）。
- * Look up the holds once before merging: the human-merge label first (#641, a hit or a read error returns at once), then
- * main-broken (ADR 0007); a hit (the label / a holding ticket / a listing error) returns the reason plus the terminal
- * line, undefined when nothing held. A label-read / listing error is also a hold: fail-closed, with the comment saying
- * why it couldn't be read (like protectedHits and needsReReview).
+ * 合并前查一次 hold：先查 human-merge 标签和 PR 上的打回信号（#641、#913，查到或读出错都返回），再查
+ * main-broken（ADR 0007）；查到（有标签 / 有打回 / 有票挡住或读、列出错）返回原因加终端行，什么都没查到时返回
+ * undefined。读标签 / 读打回信号 / 列票出错也返回 hold：fail-closed，评论写明读不到（和 protectedHits、
+ * needsReReview 一致）。
+ * Look up the holds once before merging: the human-merge label and the PR's send-back signals first (#641, #913, a
+ * hit or a read error returns at once), then main-broken (ADR 0007); a hit (the label / a send-back / a holding
+ * ticket / a read or listing error) returns the reason plus the terminal line, undefined when nothing held. A
+ * label-read / send-back-read / listing error is also a hold: fail-closed, with the comment saying why it couldn't
+ * be read (like protectedHits and needsReReview).
  */
 function holdOf(issueId: string, pr: string, d: MergeFlowDeps): Hold | undefined {
   const human = d.humanMergeHold?.();
   if (human) {
-    if ("error" in human) {
+    if ("sendBack" in human) {
       return {
-        reason: d.M.reasonHumanMergeUnknown(human.error.slice(0, 200)),
-        line: t(`  ◐ #${issueId} 读不到票的标签，留 PR #${pr}`, `  ◐ #${issueId} can't read the ticket's labels; PR #${pr} left open`),
+        reason: d.M.reasonSendBack(human.sendBack),
+        line: t(`  ◐ #${issueId} PR 上有可信作者 ${human.sendBack} 的 /sandcastle 打回，留 PR #${pr}`, `  ◐ #${issueId} a trusted author (${human.sendBack}) sent it back with /sandcastle on the PR; PR #${pr} left open`),
+      };
+    }
+    if ("sendBackError" in human) {
+      return {
+        reason: d.M.reasonSendBackUnknown(human.sendBackError.slice(0, 200)),
+        line: t(`  ◐ #${issueId} 读不到 PR 的打回信号，留 PR #${pr}`, `  ◐ #${issueId} can't read the send-back signals on the PR; PR #${pr} left open`),
+      };
+    }
+    if ("label" in human && human.on === "pr") {
+      return {
+        reason: d.M.reasonHumanMergePr(human.label),
+        line: t(`  ◐ #${issueId} PR 上有 ${human.label} 标签，留 PR #${pr}`, `  ◐ #${issueId} the PR carries the ${human.label} label; PR #${pr} left open`),
+      };
+    }
+    if ("label" in human) {
+      return {
+        reason: d.M.reasonHumanMerge(human.label),
+        line: t(`  ◐ #${issueId} 票带 ${human.label} 标签，留 PR #${pr}`, `  ◐ #${issueId} the ticket carries the ${human.label} label; PR #${pr} left open`),
+      };
+    }
+    if (human.on === "pr") {
+      return {
+        reason: d.M.reasonHumanMergePrUnknown(human.error.slice(0, 200)),
+        line: t(`  ◐ #${issueId} 读不到 PR 的标签，留 PR #${pr}`, `  ◐ #${issueId} can't read the PR's labels; PR #${pr} left open`),
       };
     }
     return {
-      reason: d.M.reasonHumanMerge(human.label),
-      line: t(`  ◐ #${issueId} 票带 ${human.label} 标签，留 PR #${pr}`, `  ◐ #${issueId} the ticket carries the ${human.label} label; PR #${pr} left open`),
+      reason: d.M.reasonHumanMergeUnknown(human.error.slice(0, 200)),
+      line: t(`  ◐ #${issueId} 读不到票的标签，留 PR #${pr}`, `  ◐ #${issueId} can't read the ticket's labels; PR #${pr} left open`),
     };
   }
   const hold = d.mainBrokenHold?.();
@@ -288,11 +350,13 @@ async function mergeWhenReadyMarked(
       return "left";
     }
   }
-  // 等完检查、真正合并前先查一次 human-merge 标签（#641）、再查一次 main-broken（ADR 0007）：等检查期间才补上的
-  // 标签 / 开出的票也能挡住。冲突 / 没过一致性检查的走下面的 rebase 补救，那里（mergeAfterPush）会在重试合并前再查一次。
-  // The human-merge label (#641) and then the main-broken lookup (ADR 0007) run after the wait and right before the
-  // merge, so a label added or a ticket opened during the wait also holds. Conflicts / failed integrity checks go to
-  // rebase recovery below, which checks again (in mergeAfterPush) before retrying the merge.
+  // 等完检查、真正合并前先查一次 human-merge 标签和 PR 上的打回信号（#641、#913）、再查一次 main-broken
+  // （ADR 0007）：等检查期间才补上的标签 / 等 CI 期间发的打回 / 开出的票也能挡住。冲突 / 没过一致性检查的走
+  // 下面的 rebase 补救，那里（mergeAfterPush）会在重试合并前再查一次。
+  // The human-merge label and the PR's send-back signals (#641, #913), then the main-broken lookup (ADR 0007), run
+  // after the wait and right before the merge, so a label added, a send-back left while CI runs or a ticket opened
+  // during the wait also holds. Conflicts / failed integrity checks go to rebase recovery below, which checks again
+  // (in mergeAfterPush) before retrying the merge.
   if (chainOk && !conflict) {
     const hold = holdOf(issueId, pr, d);
     if (hold) {
@@ -356,10 +420,11 @@ export async function mergeAfterPush(issueId: string, pr: string, d: MergeFlowDe
   // checksReason never sees it (the CI-billing leave-PR path isn't here; checksReason handles a fail why on its own).
   if (!checks.ok && checks.why === "timeout" && checks.quota) throw quotaError(checks.quota);
   if (!checks.ok) return { ok: false, reason: checks.why === "conflict" ? d.M.rebaseMergeFailed(conflictNote(pr, d)) : checksReason(checks, d) };
-  // force-push 后、重试合并前再查一次 human-merge 标签（#641）和 main-broken（ADR 0007）：等检查期间才补上的
-  // 标签 / 开出的票也挡得住，不调 mergePr。
-  // The human-merge label (#641) and the main-broken lookup (ADR 0007) run again after the force-push and before the
-  // merge retries: a label added or a ticket opened during the wait holds too, and mergePr is never called.
+  // force-push 后、重试合并前再查一次 human-merge 标签、PR 上的打回信号（#641、#913）和 main-broken（ADR 0007）：
+  // 等检查期间才补上的标签 / 新发的打回 / 开出的票也挡得住，不调 mergePr。
+  // The human-merge label, the PR's send-back signals (#641, #913) and the main-broken lookup (ADR 0007) run again
+  // after the force-push and before the merge retries: a label added, a send-back left or a ticket opened during the
+  // wait holds too, and mergePr is never called.
   const hold = holdOf(issueId, pr, d);
   if (hold) return { ok: false, reason: hold.reason, held: { line: hold.line } };
   // 平台重新计算可合并状态要一点时间。 / The forge needs a moment to recompute mergeability.
