@@ -2179,19 +2179,21 @@ async function postDecided(issueId: string, stdout: string) {
 }
 
 /**
- * review / re-review 会话注入的票上下文（#268 之三）：以宿主机身份读本票、评论、PR 意见和验收标准里引用的票，
+ * review / re-review 会话注入的票上下文（#268 之三）：以宿主机身份读本票、评论、PR 意见和引用的票，
  * 拼成 {{TICKET_CONTEXT}} 的 Markdown，会话不再自己调 forge 读。读取和失败的出口都在 review-context.ts 的
- * gatherTicketContext（每次读取单独 try/catch，失败一行终端警告加一条 errors.log，本票正文失败立刻重试一次，
- * #675），这里只组装依赖。评论的过滤在 review-context.ts（isTrustedAuthor + 代拍板标记，ADR 0006 / #189）。
+ * gatherTicketContext（每次读取单独 try/catch，失败一行终端警告加一条 errors.log；本票正文 GraphQL 和 REST
+ * 都读不到时按退避表就地重读，用完仍失败抛 TRANSIENT 认得出的错误、由外层 retryTransient 重跑 build，
+ * #675、#925），这里只组装依赖。评论的过滤在 review-context.ts（isTrustedAuthor + 代拍板标记，ADR 0006 / #189）。
  * The ticket context injected into review / re-review sessions (#268 part 3): reads this ticket, its comments, PR
- * feedback and the tickets referenced by the acceptance criteria as the host identity, and assembles the
- * {{TICKET_CONTEXT}} Markdown — sessions no longer read the forge themselves. The reads and the failure sinks live in
- * review-context.ts's gatherTicketContext (each read in its own try/catch; a failure costs one terminal warning line
- * plus one errors.log entry, and a failed read of this ticket's body is retried once right away, #675); this only wires
- * up the dependencies. Comment filtering lives in review-context.ts (isTrustedAuthor plus the decision marker,
- * ADR 0006 / #189).
+ * feedback and the referenced tickets as the host identity, and assembles the {{TICKET_CONTEXT}} Markdown — sessions
+ * no longer read the forge themselves. The reads and the failure sinks live in review-context.ts's
+ * gatherTicketContext (each read in its own try/catch; a failure costs one terminal warning line plus one errors.log
+ * entry; when this ticket's body fails via both GraphQL and REST it is re-read in place through the backoff table,
+ * and once that runs out the error thrown is one TRANSIENT recognizes, for the outer retryTransient to rerun the
+ * build, #675, #925); this only wires up the dependencies. Comment filtering lives in review-context.ts
+ * (isTrustedAuthor plus the decision marker, ADR 0006 / #189).
  */
-function ticketContext(issueId: string): string {
+async function ticketContext(issueId: string): Promise<string> {
   return gatherTicketContext(
     issueId,
     {
@@ -2200,6 +2202,7 @@ function ticketContext(issueId: string): string {
       viewerLogin: () => forge.viewerLogin(),
       prFor,
       prReviewComments: (prId) => forge.prReviewComments(prId),
+      sleep: (ms) => sleepUntil(Date.now() + ms),
       warn: console.warn,
       logError: (what, e) => logErrorDetail(ERROR_LOG, what, e, appendFileSync),
     },
@@ -3077,13 +3080,19 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   // 会话结束后把 stdout 里的代拍板块代发成 issue 评论（#268 决定 1-a）：首轮和每次 revise 后的轮次都经过这里。
   // After the session, the decision blocks in stdout are proxy-posted as issue comments (#268 decision 1-a): the first round and every post-revise round go through here.
   const runReview = async (round: number) => {
+    // 票上下文在起会话前读（gatherTicketContext 现在是异步的，#925）：本票正文读不到会在这里抛 transient，
+    // 交给外层 retryTransient 重跑整个 build，评审不带着「读取失败」开跑。
+    // The ticket context is read before the session starts (gatherTicketContext is now async, #925): an unreadable
+    // body throws a transient error here, for the outer retryTransient to rerun the whole build — the review never
+    // starts on a "read failed" context.
+    const ticketCtx = await ticketContext(issue.id);
     const result = await run("review", `review-${issue.id}-${round}`, (agent) => sandbox.run({
       name: `review-${issue.id}-${round}`,
       maxIterations: 1,
       idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
       agent,
       promptFile: PROMPTS.review,
-      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: targetRef(issue), ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketContext(issue.id) },
+      promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, BASE: targetRef(issue), ROUND: round, REVISE_MAX, TICKET_CONTEXT: ticketCtx },
     }));
     await postDecided(issue.id, result.stdout);
     return result;
@@ -3143,13 +3152,17 @@ async function reReviewSession(issue: Issue, sandbox: Sandbox, run: RunAgent, ki
   // 复审前后各取一次沙箱 HEAD：复审会话提交了改动或取不到 HEAD 就按不通过（#72）。只用 sandbox.exec，rebase 路径这时宿主机锁是放开的。
   // Read the sandbox HEAD before and after: if the re-review committed, or HEAD is unreadable, it fails (#72). sandbox.exec only, since on the rebase path the host lock is released here.
   const reBefore = await sandboxHead(sandbox);
+  // 票上下文在起会话前读（#925，理由同 runReview）：读不到抛 transient，交给外层 retryTransient。
+  // The ticket context is read before the session starts (#925, same reason as runReview): an unreadable body throws
+  // a transient error for the outer retryTransient.
+  const ticketCtx = await ticketContext(issue.id);
   const reRun = await run("re-review", name, (agent) => sandbox.run({
     name,
     maxIterations: 1,
     idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
     agent,
     promptFile: PROMPTS["re-review"],
-    promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, KIND: kind, DIFF_CMD: diffCmd, TICKET_CONTEXT: ticketContext(issue.id) },
+    promptArgs: { TASK_ID: issue.id, BRANCH: issue.branch, KIND: kind, DIFF_CMD: diffCmd, TICKET_CONTEXT: ticketCtx },
   }));
   const reAfter = await sandboxHead(sandbox);
   const parsed = reReviewVerdict(reRun.stdout, M);

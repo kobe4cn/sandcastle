@@ -1,16 +1,19 @@
 // review / re-review 会话的票上下文（#268 之三）：编排器在每轮会话前以宿主机身份读好票、评论、PR 意见
-// 和验收标准里引用的票，由这里的纯函数拼成一段 Markdown，经 {{TICKET_CONTEXT}} 注入提示词——会话不再
-// 自己调 forge 读，跨票核对也用注入的内容。读取的包装在 gatherTicketContext（每次读取单独 try/catch，
-// 失败一行终端警告加一条 errors.log，本票正文失败立刻重试一次，#675），main.ts 只注入依赖。
+// 和引用的票，由这里的纯函数拼成一段 Markdown，经 {{TICKET_CONTEXT}} 注入提示词——会话不再自己调
+// forge 读，跨票核对也用注入的内容。读取的包装在 gatherTicketContext（每次读取单独 try/catch，失败一行
+// 终端警告加一条 errors.log；本票正文 GraphQL 和 REST 都读不到时按 TICKET_BODY_BACKOFF_MS 就地退避重读，
+// 用完仍失败抛 TRANSIENT 认得出的错误、评审不开跑，#675、#925），main.ts 只注入依赖。
 // 评论一律按 ADR 0006 过滤：isTrustedAuthor 为真的，外加 agent / 宿主机身份写的代拍板评论（#189、#268 决定 1-a）；
 // PR 的评论、审查、行内意见和引用票的评论用同一规则。注入的是给 agent 看的提示词内容（不是终端输出、也不发到
 // 平台），小节文案和 prompts/ 一样只用中文。
 // The ticket context for review / re-review sessions (#268 part 3): before each session the pipeline, as the host
-// identity, reads the ticket, comments, PR feedback and the tickets referenced by the acceptance criteria; these pure
-// functions assemble that into one Markdown block injected via {{TICKET_CONTEXT}} — the session no longer reads the
-// forge itself, and cross-issue checks use the injected content too. The reads are wrapped in gatherTicketContext
-// (each read in its own try/catch; a failure costs one terminal warning line plus one errors.log entry, and a failed
-// read of this ticket's body is retried once right away, #675); main.ts only injects the dependencies.
+// identity, reads the ticket, comments, PR feedback and the referenced tickets; these pure functions assemble that
+// into one Markdown block injected via {{TICKET_CONTEXT}} — the session no longer reads the forge itself, and
+// cross-issue checks use the injected content too. The reads are wrapped in gatherTicketContext (each read in its own
+// try/catch; a failure costs one terminal warning line plus one errors.log entry; when this ticket's body fails via
+// both GraphQL and REST it is re-read in place with the TICKET_BODY_BACKOFF_MS waits, and once those run out the error
+// thrown is one TRANSIENT recognizes, so the review never starts on a broken context, #675, #925); main.ts only
+// injects the dependencies.
 // Comments are filtered per ADR 0006: those with a trusted author, plus decision comments written by the agent / host
 // identity (#189, #268 decision 1-a); PR comments, reviews and inline comments, and referenced tickets' comments, all
 // use the same rule. What this injects is prompt content for the agent (neither terminal output nor anything posted to
@@ -19,7 +22,7 @@
 import { errorLine } from "./lifecycle.ts";
 import { t } from "./term.ts";
 import type { ForgeComment, ForgePr, ForgeReviewComment } from "./forge.ts";
-import { section } from "./guide.ts";
+import { parentMentions } from "./guide.ts";
 import type { Author } from "./trust.ts";
 
 /** reviewContext 的输入：读取由 main.ts 包 attempt，失败的地方给 error，读不到内容的小节写「读取失败」。 / reviewContext's input: reads are wrapped in attempt by main.ts; failures arrive as error and render as a "read failed" section. */
@@ -45,7 +48,7 @@ export type ReviewContextInput = {
         reviews: { changesRequested: boolean; body: string; at: string; author: Author }[];
         inline: ForgeReviewComment[];
       };
-  /** 验收标准里引用的票。 / Tickets referenced by the acceptance criteria. */
+  /** 引用的票（Parent 一节优先，再扫整份正文，最多 MAX_REFS 张）。 / Referenced tickets (the Parent section first, then the whole body, at most MAX_REFS). */
   refs: { id: string; issue?: { title: string; body: string }; comments?: ForgeComment[] | { error: string }; error?: string }[];
 };
 
@@ -157,7 +160,7 @@ export const reviewContext = (input: ReviewContextInput, opts: ReviewContextOpts
     parts.push("#### 行内意见\n", inlineList(input.pr.inline, opts), "");
   }
 
-  parts.push("### 验收标准引用的票\n");
+  parts.push("### 引用的票\n");
   if (!input.refs.length) parts.push("无", "");
   for (const ref of input.refs) {
     if (ref.error !== undefined || ref.issue === undefined) parts.push(`#### #${ref.id}\n`, readFailed(ref.error ?? ""), "");
@@ -171,18 +174,31 @@ export const reviewContext = (input: ReviewContextInput, opts: ReviewContextOpts
   return parts.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
 };
 
+/** 注入的引用票上限：去重、去掉本票之后才截断。 / The cap on injected referenced tickets: truncated only after deduping and dropping this ticket. */
+export const MAX_REFS = 5;
+
 /**
- * 验收标准一节里引用的票号（#n）：去重、保序，并去掉本票。只看 `## Acceptance criteria`，其他节里提到的
- * （What to build、Implementation guide 里的 file:line）不算——跨票核对只针对验收标准。
- * Issue numbers (#n) referenced in the acceptance-criteria section: deduplicated, in order, minus this ticket.
- * Only `## Acceptance criteria` counts — mentions elsewhere (What to build, file:line inside Implementation guide)
- * don't: cross-issue checks target the acceptance criteria only.
+ * 正文里引用的票号（#n）：先取 `## Parent` 一节的（prep 拆出的父子关系是评审最常用的上下文，guides 的
+ * parentMentions 去过重），再扫整份正文（What to build、Implementation guide 里的引用也算——评审没有 token
+ * 自己读，拍板来源和相邻票都得注入）。去重、去掉本票之后才截前 MAX_REFS 张。
+ * Issue numbers (#n) referenced in the body: those in the `## Parent` section come first (the parent-child relation
+ * prep writes is the review's most-used context, deduped by guide's parentMentions), then the whole body is scanned
+ * (mentions in What to build and Implementation guide count too — the review has no token to read them itself, so
+ * decision sources and adjacent tickets must be injected). Deduped, minus this ticket, then truncated to MAX_REFS.
  */
 export const referencedIssues = (body: string, self: string): string[] => {
   const mine = self.replace(/^#/, "");
   const seen = new Set<string>();
   const ids: string[] = [];
-  for (const m of section(body, "Acceptance criteria").matchAll(/#(\d+)/g)) {
+  for (const n of parentMentions(body)) {
+    if (ids.length >= MAX_REFS) break;
+    const id = String(n);
+    if (id === mine || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  for (const m of body.matchAll(/#(\d+)/g)) {
+    if (ids.length >= MAX_REFS) break;
     const id = m[1]!;
     if (id === mine || seen.has(id)) continue;
     seen.add(id);
@@ -192,13 +208,15 @@ export const referencedIssues = (body: string, self: string): string[] => {
 };
 
 /**
- * gatherTicketContext 的依赖：五个读取（本票、本票评论、当前登录名、本票的 PR、PR 行内意见）加两个失败出口
- * warn（一行终端警告）和 logError（what + 原始错误，写本地日志）。main.ts 注入 forge 调用和 logErrorDetail，
- * 测试注入假实现；不用 attempt——它把错误吞成文本，拿不到原始错误就没法记日志（#675）。
+ * gatherTicketContext 的依赖：五个读取（本票、本票评论、当前登录名、本票的 PR、PR 行内意见）、退避用的
+ * sleep，加两个失败出口 warn（一行终端警告）和 logError（what + 原始错误，写本地日志）。main.ts 注入
+ * forge 调用、sleepUntil 和 logErrorDetail，测试注入假实现；不用 attempt——它把错误吞成文本，拿不到
+ * 原始错误就没法记日志（#675）。
  * gatherTicketContext's dependencies: the five reads (this ticket, its comments, the viewer login, this ticket's PR,
- * the PR's inline comments) plus two failure sinks, warn (a one-line terminal warning) and logError (what + the raw
- * error, for the local log). main.ts injects the forge calls and logErrorDetail; tests inject fakes. attempt isn't
- * used — it flattens the error into text, and without the original error there is nothing to log (#675).
+ * the PR's inline comments), sleep for the backoff waits, plus two failure sinks, warn (a one-line terminal warning)
+ * and logError (what + the raw error, for the local log). main.ts injects the forge calls, sleepUntil and
+ * logErrorDetail; tests inject fakes. attempt isn't used — it flattens the error into text, and without the original
+ * error there is nothing to log (#675).
  */
 export type TicketContextDeps = {
   /** 读一张票的标题和正文。 / Reads one ticket's title and body. */
@@ -211,6 +229,8 @@ export type TicketContextDeps = {
   prFor: (id: string) => Pick<ForgePr, "id" | "comments" | "reviews"> | null;
   /** PR 的行内审查意见。 / The PR's inline review comments. */
   prReviewComments: (prId: string) => ForgeReviewComment[];
+  /** 本票正文读失败后的退避等待（毫秒）。 / The backoff wait in ms after a failed read of this ticket's body. */
+  sleep: (ms: number) => Promise<void>;
   warn: (line: string) => void;
   logError: (what: string, e: unknown) => void;
 };
@@ -218,24 +238,29 @@ export type TicketContextDeps = {
 /** gatherTicketContext 的选项：评论过滤（reviewContext 的 trusted / decidedMark）加 agent 登录名（宿主机登录名由 viewerLogin 现读）。 / gatherTicketContext's options: the comment filtering (reviewContext's trusted / decidedMark) plus the agent logins (the host login is read live via viewerLogin). */
 export type TicketContextOpts = { trusted: (a: Author) => boolean; agentLogins: string[]; decidedMark: string };
 
+/** 本票正文的退避表：GraphQL 和 REST 都失败后按序等待重读，用完仍失败就抛 transient（#925，短退避、不无限等额度）。 / The backoff table for this ticket's body: once both GraphQL and REST fail, wait through these and re-read; still failing, throw a transient error (#925 — short waits, never an unbounded quota wait). */
+export const TICKET_BODY_BACKOFF_MS = [30_000, 120_000];
+
 /**
  * 读齐一份票上下文并拼成注入 Markdown（#675）：每次读取单独 try/catch，失败先写一行终端警告（errorLine 脱敏）
- * 并记一条 errors.log（原始错误交给注入的 logError，logErrorDetail 会脱敏），再照旧把错误放进 ReviewContextInput
- * 由 reviewContext 渲染「读取失败」——读不全最多让评审少点信息，不该让会话起不来（#268 之三）。本票正文失败后
- * 立刻同步重试一次、不等待（#675 的起因：一次偶发 connection reset 让评审只看到「读取失败」，宿主机又没留任何
- * 日志）；第二次成功就当正常，只留第一次的警告和日志，两次都失败才渲染「读取失败」。评论、PR、引用票读失败只
- * 警告加记日志，不重试；viewerLogin 读不到照旧降级成只认 agent 身份的代拍板评论，只是多一行警告。
+ * 并记一条 errors.log（原始错误交给注入的 logError，logErrorDetail 会脱敏）。本票正文例外：forge 的 GraphQL
+ * 和 REST 都读不到（#925 的起因：GraphQL 额度用完，REST 还有几千）时按 TICKET_BODY_BACKOFF_MS 就地退避重读，
+ * 让瞬时限流在评审开跑前恢复；退避用完仍失败就抛一个 TRANSIENT 认得出的错误（文案带 timed out），交给
+ * main.ts 的 retryTransient 重跑整个 build——评审带着「读取失败」开跑只能 hold，这不是 PR 的问题。评论、
+ * PR、引用票读失败只警告加记日志、渲染「读取失败」，不重试也不触发退避；viewerLogin 读不到照旧降级成只认
+ * agent 身份的代拍板评论，只是多一行警告。
  * Reads everything for one ticket context and assembles the injected Markdown (#675): each read gets its own try/catch;
  * a failure first writes a one-line terminal warning (redacted by errorLine) and an errors.log entry (the raw error goes
- * to the injected logError, redacted by logErrorDetail), then still lands in ReviewContextInput as an error for
- * reviewContext to render as "read failed" — an incomplete context at most costs the review some info, it must not stop
- * the session (#268 part 3). A failed read of this ticket's body is retried once synchronously with no wait (why #675
- * exists: one transient connection reset left the review with only "read failed" and nothing logged on the host); a
- * successful second try counts as normal, leaving just the first warning and log entry, and only a second failure renders
- * "read failed". Comments, PR and referenced tickets aren't retried — a failure only warns and logs. A failed viewerLogin
- * still degrades to agent-identity decision comments only, now with a warning.
+ * to the injected logError, redacted by logErrorDetail). This ticket's body is the exception: when the forge can't read
+ * it via GraphQL or REST (why #925 exists: the GraphQL quota ran out while REST had thousands left), it is re-read in
+ * place through the TICKET_BODY_BACKOFF_MS waits so a transient quota outage recovers before the review starts; once
+ * the backoff runs out, the error thrown is one TRANSIENT recognizes (its text carries "timed out") and main.ts's
+ * retryTransient reruns the whole build — a review starting on a "read failed" context can only hold, and that isn't
+ * the PR's fault. Comments, PR and referenced tickets aren't retried and don't trigger the backoff — a failure only
+ * warns, logs and renders as "read failed". A failed viewerLogin still degrades to agent-identity decision comments
+ * only, now with a warning.
  */
-export const gatherTicketContext = (issueId: string, deps: TicketContextDeps, opts: TicketContextOpts): string => {
+export const gatherTicketContext = async (issueId: string, deps: TicketContextDeps, opts: TicketContextOpts): Promise<string> => {
   // 一次读取的包装：失败时警告加记日志（what 进日志的是中文标签，日志是本地的、不随终端语言变），错误原文返回给调用方。
   // The wrapper for one read: on failure it warns and logs (the what in the log is the Chinese label — the log is local and doesn't follow the terminal language), returning the raw error to the caller.
   const read = <T>(whatZh: string, whatEn: string, fn: () => T): { ok: true; value: T } | { ok: false; error: unknown } => {
@@ -247,11 +272,25 @@ export const gatherTicketContext = (issueId: string, deps: TicketContextDeps, op
       return { ok: false, error: e };
     }
   };
-  // 本票正文：偶发网络抖动重试一次（#675），两次都失败才进「读取失败」。 / This ticket's body: one retry for a transient network blip (#675); only two failures land in "read failed".
+  // 本票正文：两种途径都读不到时按退避表就地重读（#925），用完仍失败抛 transient、评审不开跑（文案中英都带
+  // timed out，lifecycle 的 TRANSIENT 靠它匹配）。
+  // This ticket's body: when both routes fail, re-read in place through the backoff table (#925); once it runs out,
+  // throw a transient error and the review never starts (both wordings carry "timed out", which lifecycle's TRANSIENT
+  // matches on).
   const readIssue = () => read("票正文", "the ticket body", () => deps.issue(issueId));
   let issueRead = readIssue();
-  if (!issueRead.ok) issueRead = readIssue();
-  const issue: ReviewContextInput["issue"] = issueRead.ok ? issueRead.value : { error: errorLine(issueRead.error) };
+  for (const ms of TICKET_BODY_BACKOFF_MS) {
+    if (issueRead.ok) break;
+    await deps.sleep(ms);
+    issueRead = readIssue();
+  }
+  if (!issueRead.ok) {
+    throw new Error(t(
+      `#${issueId} 票正文读取退避重试后仍失败（timed out）：${errorLine(issueRead.error)}`,
+      `#${issueId}: ticket body still failing after backoff (timed out): ${errorLine(issueRead.error)}`,
+    ));
+  }
+  const issue: ReviewContextInput["issue"] = issueRead.value;
   const commentsRead = read("评论", "comments", () => deps.issueComments(issueId));
   const comments: ReviewContextInput["comments"] = commentsRead.ok ? commentsRead.value : { error: errorLine(commentsRead.error) };
   // viewerLogin 读不到就只认 agent 身份的代拍板评论（写法照 decidedBodies）。 / Without viewerLogin only the agent's decision comments count (as with decidedBodies).
@@ -266,7 +305,7 @@ export const gatherTicketContext = (issueId: string, deps: TicketContextDeps, op
     const inline = read("PR 行内意见", "the PR inline comments", () => deps.prReviewComments(open.id));
     pr = inline.ok ? { comments: open.comments, reviews: open.reviews, inline: inline.value } : { error: errorLine(inline.error) };
   }
-  const refs = referencedIssues(issueRead.ok ? issueRead.value.body : "", issueId).map((n) => {
+  const refs = referencedIssues(issueRead.value.body, issueId).map((n) => {
     const ref = read(`引用票#${n}`, `the referenced ticket #${n}`, () => deps.issue(n));
     const refComments = read(`引用票#${n}的评论`, `the referenced ticket #${n}'s comments`, () => deps.issueComments(n));
     return ref.ok
