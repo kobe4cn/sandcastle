@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { githubForge } from "../src/forges/github.ts";
+import { isForgeQuota } from "../src/schedule-quota.ts";
 import { listedInScope, parseScope } from "../src/scope.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -458,6 +459,44 @@ describe("githubForge 发给 gh 的参数", () => {
       ["issue", "view", "7", "--json", "title,body"],
       ["issue", "view", "8", "--json", "title,body"],
     ]);
+  });
+
+  it("issue 在 gh issue view（GraphQL）失败时回退 REST repos/{owner}/{repo}/issues/N（core 额度），REST 的 null body 归一成空串（#925）", () => {
+    const calls: string[][] = [];
+    const outputs: (string | Error)[] = [
+      Object.assign(new Error("Command failed: gh issue view 7 --json title,body"), { stderr: "GraphQL: API rate limit already exceeded for user ID 12345" }),
+      JSON.stringify({ title: "T", body: null }),
+    ];
+    const forge = githubForge((args) => {
+      calls.push(args);
+      const o = outputs.shift();
+      if (o instanceof Error) throw o;
+      return o ?? "";
+    });
+    expect(forge.issue("7")).toEqual({ title: "T", body: "" });
+    expect(calls).toEqual([
+      ["issue", "view", "7", "--json", "title,body"],
+      ["api", "repos/{owner}/{repo}/issues/7"],
+    ]);
+  });
+
+  it("issue 的 GraphQL 和 REST 都失败时抛错，错误文本保留 GraphQL 的原始报错（isForgeQuota 仍认得出限流）（#925）", () => {
+    const gqlErr = Object.assign(new Error("Command failed: gh issue view 7 --json title,body"), { stderr: "GraphQL: API rate limit already exceeded for user ID 12345" });
+    const restErr = Object.assign(new Error("Command failed: gh api repos/x/issues/7"), { stderr: "HTTP 404: Not Found" });
+    const forge = githubForge((args) => {
+      throw args[0] === "issue" ? gqlErr : restErr;
+    });
+    const err = (() => {
+      try {
+        forge.issue("7");
+        return undefined;
+      } catch (e) {
+        return e;
+      }
+    })();
+    expect(String(err)).toContain("GraphQL: API rate limit already exceeded");
+    expect(String(err)).toContain("(REST fallback:");
+    expect(isForgeQuota(err)).toBe(true);
   });
 
   it("prReviewComments 走 pulls/N/comments 分页，行号 line 优先 original_line，多行正文不被拆开，按时间先后带作者", () => {

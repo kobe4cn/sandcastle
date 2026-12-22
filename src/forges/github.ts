@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Forge, ForgeIssue, ForgePr, ForgeQuota, MergeMethod, PrCheck, ForgeReviewComment } from "../forge.ts";
+import { errorLine } from "../lifecycle.ts";
 import { sh } from "../shell.ts";
 import { t } from "../term.ts";
 import type { Author } from "../trust.ts";
@@ -393,8 +394,25 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
       });
     },
     issue(id) {
-      const i = JSON.parse(gh(["issue", "view", id, "--json", "title,body"])) as { title: string | null; body: string | null };
-      return { title: i.title ?? "", body: i.body ?? "" };
+      // 正文先走 GraphQL（gh issue view --json）；GraphQL 失败（比如额度用完）回退 REST issues 接口——两套额度
+      // 分开，REST 还能读到时评审就不带着「读取失败」开跑（#925）。字段名相同，null 照旧归一成空串。两者都失败
+      // 时抛 GraphQL 的原始错误为主体、附上 REST 的首行：isForgeQuota / 日志仍能认出限流。
+      // The body reads via GraphQL first (gh issue view --json); when GraphQL fails (quota exhausted, say) it falls
+      // back to the REST issues endpoint — the two quotas are separate, and while REST still answers the review doesn't
+      // start on a "read failed" context (#925). The field names match; nulls still normalize to "". When both fail the
+      // GraphQL error is rethrown as the main body with REST's first line appended: isForgeQuota and the logs can still
+      // recognize the rate limit.
+      try {
+        const i = JSON.parse(gh(["issue", "view", id, "--json", "title,body"])) as { title: string | null; body: string | null };
+        return { title: i.title ?? "", body: i.body ?? "" };
+      } catch (gql) {
+        try {
+          const r = JSON.parse(gh(["api", `repos/{owner}/{repo}/issues/${id}`])) as { title: string | null; body: string | null };
+          return { title: r.title ?? "", body: r.body ?? "" };
+        } catch (rest) {
+          throw new Error(`${errorLine(gql)}\n(REST fallback: ${errorLine(rest)})`);
+        }
+      }
     },
     labelActor(id, label) {
       // trusted 标签查是谁打的（#190）。标签名不在 jq 里过滤：gh api --jq 不支持 --arg，不要把标签名拼进 jq 字符串；
