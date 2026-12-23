@@ -146,6 +146,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
+import { REMEDY_DIFF_CMD, remedyComment, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "./accept-remedy.ts";
 import { acceptPublishBody, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
 import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
@@ -167,7 +168,7 @@ import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
-import { acceptCredentials, blankedTokenEnv, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
+import { blankedTokenEnv, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
@@ -468,6 +469,13 @@ async function runAgent<T extends AgentRun>(
   usage: UsageRecord[],
   fn: (agent: sandcastle.AgentProvider, profile: Profile) => Promise<T>,
   meta?: { estimate?: TicketEstimate; handoff?: boolean },
+  // noForgeToken（#746，验收冲突补救的会话用）：不签 ghToken、凭据清单按 accept 的口径去掉平台 token 键——
+  // 补救会话在外部 PR 分支上解冲突，宿主机随后用自己的 git 凭据 push，会话不需要也拿不到任何平台 token。
+  // noForgeToken (#746, used by the acceptance conflict remedy's sessions): no ghToken is minted and the credential
+  // list drops the platform token keys accept-style — the remedy sessions resolve conflicts on the external PR
+  // branch while the host pushes with its own git credentials afterwards, so the sessions need no platform token
+  // and must not hold one.
+  opts?: { noForgeToken?: boolean },
 ): Promise<T> {
   // 这次尝试收到的各会话 result 行 modelUsage（agentFor 的 onModelUsage 回调收集，含子代理的模型）；
   // 每次 (p) => 调用开头重置：撞限额换档案后，撞的那次只带它自己的，正常那次不带前面失败尝试的。
@@ -486,13 +494,17 @@ async function runAgent<T extends AgentRun>(
     log: console.log,
   });
   // 每个会话开始前取一次 agent 的 GitHub App 安装 token（#188）：没配 agentApp 时是 undefined，行为不变。
-  // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。accept（#706、ADR 0017）
-  // 连签都不签：验收会话不拿任何平台 token，allowedCredentials 也把 forge 的 token 键从清单里去掉。
+  // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。签不签的判定在 accept-remedy
+  // 的纯函数 sessionMintsToken（#746 评审抽出，测试锁住）：accept（#706、ADR 0017）和验收冲突补救的会话
+  // （opts.noForgeToken）连签都不签——验收会话不拿任何平台 token，allowedCredentials 也把 forge 的 token 键
+  // 从清单里去掉；main.ts 只调用判定，不在这里重写条件。
   // Fetch the agent's GitHub App installation token before each session (#188): undefined without agentApp, so behavior is unchanged.
-  // A cached token is reused (agent-token.ts renews by expiry), so this usually makes no network request. accept (#706,
-  // ADR 0017) doesn't even mint one: an acceptance session gets no platform token at all — allowedCredentials also
-  // drops the forge's token key from the list.
-  const ghToken = phase === "accept" || agentTokens === undefined ? undefined : await agentTokens.get();
+  // A cached token is reused (agent-token.ts renews by expiry), so this usually makes no network request. Whether to mint
+  // lives in accept-remedy's pure sessionMintsToken (extracted in the #746 review, test-locked): accept (#706, ADR 0017)
+  // and the acceptance conflict remedy's sessions (opts.noForgeToken) don't even mint — an acceptance session gets no
+  // platform token at all and allowedCredentials also drops the forge's token key from the list; main.ts only calls the
+  // decision, never re-derives the condition here.
+  const ghToken = sessionMintsToken(phase, opts?.noForgeToken) && agentTokens !== undefined ? await agentTokens.get() : undefined;
   // 现签的 agent token 也登记成敏感值（#236）：剩余不到 10 分钟时会重签，所以每个会话都登记一次；旧值保留。
   // The freshly minted agent token registers as a secret too (#236): it's re-minted with under 10 minutes left, so every session registers once; old values stay.
   registerSecret(ghToken);
@@ -507,7 +519,7 @@ async function runAgent<T extends AgentRun>(
       // injects them over stdin and env -u's the rest; undefined without it, leaving agentFor's command line and stdin byte-for-byte as before.
       // claudeEnv 和项目 env 只由 sandboxFor 放进容器级 env，这里不再重复传：@ai-hero/sandcastle 0.14 起两边有同名键就直接报错。
       // claudeEnv and the project env reach the container-level env through sandboxFor only; passing them here too makes @ai-hero/sandcastle 0.14+ throw on the overlapping keys.
-      return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase), [project.notify.env]), p);
+      return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase, opts?.noForgeToken), [project.notify.env]), p);
     },
     (p, r, hit) => {
       usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage, meta));
@@ -1011,29 +1023,36 @@ const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], proje
 /**
  * 本阶段允许的凭据键→现读值（S05d2，#254）：键来自 phaseCredentials，值每次现读 sandcastleEnv()；允许了但当前没有
  * 值的键值是 ""，agentFor 对它只 env -u、不注入。不配清单时返回 undefined，agentFor 不收第 6 个参数，
- * 命令行和 stdin 与原来逐字相同（验收标准 3）。例外是 accept（#706、ADR 0017）：没配清单也给去掉平台
- * token 键后的清单，验收会话不拿任何平台 token（见函数内注释）。
+ * 命令行和 stdin 与原来逐字相同（验收标准 3）。例外是 accept（#706、ADR 0017）和 noForgeToken 的会话（#746，
+ * 验收冲突补救的解冲突 / 复审）：没配清单也给去掉平台 token 键后的清单，会话不拿任何平台 token——要不要给
+ * token 的判定和清单怎么算都在 accept-remedy 的纯函数里（sessionMintsToken / tokenlessCredentials，#746 评审
+ * 抽出、测试锁住），这里只转传项目配置。
  * The phase's allowed credential keys → freshly read values (S05d2, #254): keys come from phaseCredentials, values are
  * freshly read from sandcastleEnv() each time; a key allowed but currently without a value maps to "", which agentFor only
  * env -u's rather than injects. Without a list this returns undefined, agentFor takes no 6th argument, and the command
- * line and stdin stay byte-for-byte as before (acceptance criterion 3). accept is the exception (#706, ADR 0017): it
- * gets a list even without one — the known platform token keys removed — since an acceptance session gets no platform token
- * at all (see the comment inside).
+ * line and stdin stay byte-for-byte as before (acceptance criterion 3). accept (#706, ADR 0017) and noForgeToken sessions
+ * (#746, the acceptance conflict remedy's resolution / re-review) are the exceptions: they get a list even without one —
+ * the known platform token keys removed — since those sessions get no platform token at all; whether to mint and how the
+ * list is computed live in accept-remedy's pure functions (sessionMintsToken / tokenlessCredentials, extracted in the
+ * #746 review and test-locked), and this only forwards project config.
  */
-function allowedCredentials(phase: Phase): Record<string, string> | undefined {
-  // accept（#706、ADR 0017）是唯一没配清单也给清单的阶段：验收会话不拿任何平台 token——键取全集（没配）
-  // 或 byPhase.accept（配了），再经 acceptCredentials 无条件去掉 forge 的 token 键和所有已知平台 token 键
-  // （PLATFORM_TOKEN_KEYS，#713），agentFor 对它们 env -u；其余阶段维持「不配清单返回 undefined、agentFor
-  // 不收第 6 个参数」的旧路径，命令行逐字不变。
-  // accept (#706, ADR 0017) is the only phase that gets a list even without one configured: an acceptance session
-  // gets no platform token — the keys are the full set (unconfigured) or byPhase.accept (configured), then
+function allowedCredentials(phase: Phase, noForgeToken?: boolean): Record<string, string> | undefined {
+  // tokenless 的会话（sessionMintsToken 判 false：accept、noForgeToken）的清单由纯函数算（#746 评审）：键取全集
+  // （没配清单；不走这条的话 .env 里的平台 token 会进会话）或 byPhase[phase]（配了；accept 时仍是
+  // byPhase.accept，行为不变），再经 acceptCredentials 无条件去掉 forge 的 token 键和所有已知平台 token 键
+  // （PLATFORM_TOKEN_KEYS，#713），agentFor 对它们 env -u。
+  // Tokenless sessions (sessionMintsToken says false: accept, noForgeToken) get their list from the pure function
+  // (#746 review): the keys are the full set (no list configured; without this path the platform token in .env would
+  // reach the session) or byPhase[phase] (configured; accept stays byPhase.accept, behavior unchanged), then
   // acceptCredentials unconditionally drops the forge's token key and every known platform token key
-  // (PLATFORM_TOKEN_KEYS, #713), which agentFor env -u's; every other phase keeps the old path (no list → undefined,
-  // agentFor takes no 6th argument), leaving the command line byte-for-byte.
-  if (phase === "accept") {
-    const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
-    const keys = project.runPolicy.credentials === undefined ? universe : phaseCredentials(project.runPolicy, universe).byPhase.accept;
-    return acceptCredentials(keys, sandcastleEnv(), project.forge.tokenEnv);
+  // (PLATFORM_TOKEN_KEYS, #713), which agentFor env -u's.
+  if (!sessionMintsToken(phase, noForgeToken)) {
+    return tokenlessCredentials(phase, {
+      policy: project.runPolicy,
+      universe: credentialUniverse(project.forge.tokenEnv, [project.notify.env]),
+      tokenEnv: project.forge.tokenEnv,
+      env: sandcastleEnv(),
+    });
   }
   if (project.runPolicy.credentials === undefined) return undefined;
   const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
@@ -4848,6 +4867,13 @@ let mainCheckRunning = false;
 // 自然重试，同一组合只 recordVerdict 一次；空串 baseSha 的 stale（fetch / head 校验失败）不进组合集合、
 // 下一轮再试，但同一 id@headSha 连满 STALE_SKIP_AFTER 轮后由 acceptStaleStreak 计数进 acceptStaleSkipped、
 // 本次运行跳过（#716：一直拿不到 base 的候选会一直排在最前，饿死后面的 PR）。已验过的 SHA 由候选筛选挡掉。
+// conflict 还会在 acceptOne 里接一次冲突补救（#746）：shouldRemedy 把关——这个 head 已补救过一次、分支正被
+// 交付票占用、挂载不是 minimal、自定义沙箱、provider 是 isolated 的都跳过；补救解不了评论请作者自己解决，结果不影响
+// conflict 结论、组合挡板照记。
+// A conflict also gets one conflict-remedy attempt inside acceptOne (#746): shouldRemedy gates it — heads already
+// remedied once, branches held by a delivery ticket, non-minimal mounts, custom sandboxes and isolated providers all skip; a remedy
+// that can't resolve posts the comment asking the author to do it, and the outcome never changes the conflict
+// verdict or the combo bouncer's record.
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
 // never blocking the loop but holding one parallel slot while on (counted in busy() via acceptSlotsTaken, taken
 // before plan so the remaining slots go to plan / start, #664; ADR 0017 "scheduling": PR acceptance wins when it
@@ -5030,7 +5056,10 @@ async function fullGateAt(
  * （deps 里的 publish：revise 发 Request changes review、打 `sandcastle:accept-failed`——配了 agentApp 且 forge
  * 支持时以 agent 身份发（ADR 0010），否则退宿主机普通评论；merge 去掉这个标签；human 评论写明留给人和原因；
  * 正文一律 acceptPublishBody：`<!--` 转义、`@mention` 中和、截断、附本地报告路径，首行机器标识（#733：带标识
- * 的评论不回流进验收上下文，留给人的前缀句走 lead、不动首行））。
+ * 的评论不回流进验收上下文，留给人的前缀句走 lead、不动首行））。#746 起 conflict 交给冲突补救
+ * （runConflictRemedy，shouldRemedy 把关：每个 head 一次、分支没被交付票占用、minimal 挂载——会话经
+ * noForgeToken 不签平台 token——、非自定义沙箱且 provider 非 isolated）；补救结果不改变返回的 conflict 结论，补救的异常在
+ * 外层 catch 之外单独接住、不记成验收失败，补救 failed 时以宿主机身份把脱敏后的补救评论发到 PR。
  * 开头先 worktree prune——崩溃后残留的 worktree 占着
  * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
  * Runs one read-only acceptance for a candidate PR (#708, ADR 0017): the flow lives in runAcceptOnce
@@ -5059,7 +5088,11 @@ async function fullGateAt(
  * attached, headed by the machine mark (#733: marked comments never flow back into the acceptance context; the
  * human prefix sentence goes through lead, keeping the mark first). The head prunes worktrees first — a worktree left over from a crash
  * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
- * cleanup only handles sandcastle/issue-*).
+ * cleanup only handles sandcastle/issue-*). Since #746 a conflict hands the branch to the conflict remedy
+ * (runConflictRemedy, gated by shouldRemedy: one attempt per head, a branch no delivery ticket holds, minimal
+ * mounts — the sessions run tokenless under noForgeToken — no custom sandbox, and a non-isolated provider); the remedy's outcome never
+ * changes the returned conflict outcome, its exceptions are caught beside the outer catch so they can't be recorded
+ * as an acceptance failure, and a failed remedy posts remedyCommentBody (redacted) to the PR as the host.
  */
 async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
   trySh("git", ["worktree", "prune"]);
@@ -5167,8 +5200,165 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       trySh("git", ["worktree", "remove", "--force", sandbox.worktreePath]);
     }
   };
+  // conflict 时的冲突补救（#746，ADR 0017）：临时合并合不进最新 base 时，交付流水线在外部 PR 分支上解冲突、
+  // 复审、宿主机普通 push。要不要补救由 shouldRemedy 把关（每个 head 一次、分支空闲、minimal 挂载、非自定义沙箱、
+  // 非 isolated provider）；补救在独立 try/catch 里跑——异常不能落进外层 catch，那里会记成 accept 失败事件，而补救自己的
+  // 失败已由 runConflictRemedy 兜成 RemedyResult、发了补救评论，重记会把一次验收放大成两次失败。补救不改变
+  // 返回值：conflict 照旧返回（组合挡板记下这个组合），补救 ok 时下一轮对新的远端 head 重新验收，自然衔接。
+  // 补救会话不签平台 token（noForgeToken）：解冲突和复审都在沙箱里、宿主机随后用自己的 git 凭据 push，
+  // 会话不需要也拿不到任何平台 token（#663 decided 第 3、4、5 条）。
+  // The conflict remedy on a conflict (#746, ADR 0017): when the temp merge can't merge the latest base cleanly, the
+  // delivery pipeline resolves the conflicts on the external PR branch, re-reviews and pushes plainly from the host.
+  // shouldRemedy gates whether to remedy (one attempt per head, a free branch, minimal mounts, no custom sandbox,
+  // non-isolated provider); the remedy runs in its own try/catch — its exceptions must not reach the outer catch, which records
+  // an accept failure event, while the remedy's own failures already bottom out as a RemedyResult with the remedy
+  // comment posted, and re-recording would amplify one acceptance into two failures. The remedy never changes the
+  // returned value: conflict comes back as before (the combo bouncer records it), and an ok remedy is picked up
+  // naturally next pass when the new remote head is accepted. The remedy sessions never hold a platform token
+  // (noForgeToken): both run in the sandbox and the host pushes with its own git credentials afterwards, so the
+  // sessions need no platform token and must not hold one (#663 decisions 3, 4, 5).
+  const conflictRemedy = async (baseSha: string): Promise<void> => {
+    const judge = shouldRemedy(c, {
+      branchBusy: [...running.values()].some((i) => i.branch === c.branch),
+      mountsMode: project.runPolicy.mounts?.mode ?? "default",
+      // 自定义 sandbox 不按 runPolicy.mounts 收窄挂载（只有默认沙箱按它收窄），minimal 对它不算数——不补救。
+      // A custom sandbox doesn't narrow mounts by runPolicy.mounts (only the default one does), so minimal doesn't
+      // count for it — no remedy.
+      customSandbox: project.customSandbox,
+      isolated: isIsolated(),
+    });
+    if (!judge.ok) {
+      console.log(judge.why);
+      return;
+    }
+    // openSandbox 建的沙箱闭包持有，给 resolveConflicts / reReview 用：runConflictRemedy 先开沙箱、后跑会话，
+    // 两个回调只在沙箱开着时被调；取不到当注入依赖的意外失败抛出，runConflictRemedy 兜成 failed。
+    // The sandbox openSandbox builds is held in a closure for resolveConflicts / reReview: runConflictRemedy opens
+    // the sandbox first and runs the sessions after, so both callbacks are only ever called with it open; an
+    // unreadable one throws as an unexpected dependency failure, bottomed out as failed by runConflictRemedy.
+    let sandbox: Sandbox | undefined;
+    const opened = (): Sandbox => {
+      if (sandbox === undefined) throw new Error(t("补救沙箱还没开", "the remedy sandbox isn't open yet"));
+      return sandbox;
+    };
+    const deps: RemedyDeps = {
+      run: gitRun,
+      remote: REMOTE,
+      m: M,
+      log: console.log,
+      warn: console.warn,
+      openSandbox: async () => {
+        const s = withGitSetupRetry(
+          await sandcastle.createSandbox({
+            branch: c.branch,
+            baseBranch: `${REMOTE}/${c.base}`,
+            // 容器级 env 照验收会话的口径清空平台 token 键（blankedTokenEnv）：.env 和宿主机带进去的
+            // token 都不进补救沙箱，会话层再靠 noForgeToken 的凭据清单兜一层（#706 只管 accept 阶段）。
+            // The container-level env blanks the platform token keys like the acceptance session (blankedTokenEnv):
+            // tokens from .env or the host never reach the remedy sandbox, with the noForgeToken credential list as
+            // the second layer at the session level (#706 covers the accept phase only).
+            sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
+            copyToWorktree,
+            timeouts: GIT_SETUP_TIMEOUTS,
+          }),
+        );
+        sandbox = s;
+        // 收尾照 runSession：closeQuietly 吞掉关沙箱的失败，worktree 强删——branch -f 回退不被残留 worktree 挡。
+        // The teardown follows runSession: closeQuietly swallows the close failure and the worktree is force-removed,
+        // so the branch -f rollback isn't blocked by a leftover worktree.
+        const close = async (): Promise<void> => {
+          await closeQuietly(`pr-${c.id}`, () => s.close());
+          trySh("git", ["worktree", "remove", "--force", s.worktreePath]);
+        };
+        // prepareSandbox 抛错时还没把 close 交给 runConflictRemedy：这里先关沙箱、删 worktree 再重新抛出（照旧由
+        // runConflictRemedy 兜成 failed）——否则残留的 worktree 占着外部 PR 分支，下次同步的 branch -f 和回退都被挡。
+        // When prepareSandbox throws, close hasn't reached runConflictRemedy yet: close the sandbox and remove the
+        // worktree here before rethrowing (still bottomed out as failed by runConflictRemedy) — otherwise the leftover
+        // worktree holds the external PR branch and blocks the next sync's branch -f and the rollback.
+        try {
+          await prepareSandbox(s, `pr-${c.id}`, "rebase");
+        } catch (e) {
+          sandbox = undefined;
+          await close();
+          throw e;
+        }
+        return { exec: (cmd: string) => s.exec(cmd), close };
+      },
+      // 解冲突会话用 rebase 阶段的模型（#663 decided 第 4 条），提示词只给分支名和 base：merge 语境下的
+      // BRANCH / BASE 与 prompts/accept-conflict.md 的占位符对应。会话结果丢弃（依赖类型只收 Promise<void>）。
+      // The resolution session uses the rebase phase's model (#663 decision 4), and the prompt takes just the branch
+      // and base: BRANCH / BASE map onto prompts/accept-conflict.md's placeholders in the merge context. The session
+      // result is dropped (the dep type only takes Promise<void>).
+      resolveConflicts: async () => {
+        await runAgent(
+          "rebase",
+          `pr-${c.id}`,
+          `accept-conflict-${c.id}`,
+          [],
+          (agent) =>
+            opened().run({
+              name: `accept-conflict-${c.id}`,
+              maxIterations: 1,
+              idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
+              agent,
+              promptFile: PROMPTS["accept-conflict"],
+              promptArgs: { BRANCH: c.branch, BASE: c.base },
+            }),
+          undefined,
+          { noForgeToken: true },
+        );
+      },
+      // 复审照 rebaseAndMerge 的口径（kind "rebase"、remerge-diff 只看冲突怎么解的）；phase 照传 re-review。
+      // The re-review follows rebaseAndMerge (kind "rebase", a remerge-diff showing only how the conflicts were
+      // resolved); the phase is passed through as re-review.
+      reReview: async () => {
+        const { verdict } = await reReviewSession(
+          { id: `pr-${c.id}`, title: "", branch: c.branch, target: c.base },
+          opened(),
+          (phase, name, fn) => runAgent(phase, `pr-${c.id}`, name, [], fn, undefined, { noForgeToken: true }),
+          "rebase",
+          REMEDY_DIFF_CMD,
+        );
+        return { pass: verdict.pass, summary: verdict.summary };
+      },
+      protectedCheck: (files) => protectedBlock(files, project.protectedPaths, M, []),
+      // 宿主机普通 push（不 force），参数数组来自 remedyPushArgs（#746 评审抽出的纯函数，测试锁住）：
+      // -c core.hooksPath=/dev/null 的纵深防护——agent 在 .git 只读的 minimal 挂载里改不了 hooks，
+      // 就算改了宿主机也不执行（#663 decided 第 3 条：git 凭据在宿主机）。
+      // A plain host push (no force), the argv from remedyPushArgs (a pure function extracted in the #746 review,
+      // test-locked): the -c core.hooksPath=/dev/null defense in depth — in a minimal mount with a read-only .git
+      // the agent can't touch hooks, and even if it did the host wouldn't run them (#663 decision 3: git
+      // credentials live on the host).
+      push: (b) => gitRemote(remedyPushArgs(REMOTE, b)),
+    };
+    try {
+      const r = await runConflictRemedy(deps, c, baseSha);
+      // 要不要评论、评论正文由 remedyComment（#746 评审抽出的纯函数，测试锁住）判：只有 failed（解不开、本地
+      // 检查不过、受保护路径命中、复审不过、推送失败、分叉 / 领先）返回正文——宿主机身份在 PR 上发补救评论请
+      // 作者自己解决；stale 和 ok 返回 undefined 不评论（ok 等下一轮验新 SHA）。原因文本（含 push 输出和异常
+      // 文本）进评论前先过 knownSecrets 的值脱敏（remedyCommentBody 里再遮 URL userinfo）。
+      // Whether to comment and the body are decided by remedyComment (a pure function extracted in the #746 review,
+      // test-locked): only failed (unresolved, failed local checks, a protected-path hit, a failed re-review, a
+      // rejected push, divergence / ahead) returns a body — the host identity comments on the PR asking the author
+      // to resolve it themselves; stale and ok return undefined and stay silent (ok waits for the new SHA's
+      // acceptance next pass). The reason text (push output and exception text included) goes through knownSecrets'
+      // values before the comment (remedyCommentBody masks the URL userinfo on top).
+      const body = remedyComment(M, c.headSha, r, knownSecrets(sandcastleEnv(), credentialUniverse(project.forge.tokenEnv), notifyUrl).map((s) => s.value));
+      if (body !== undefined) {
+        const posted = attempt(() => forge.commentPr(c.id, body));
+        if (!posted.ok) console.warn(t(`  ⚠ PR #${c.id} 的补救失败评论没发出去：${posted.out}`, `  ⚠ PR #${c.id}: couldn't post the remedy failure comment: ${posted.out}`));
+      }
+    } catch (e) {
+      // 只警告，不记验收失败事件：runAcceptOnce 的 conflict 结论已经记过，下一轮对同一个 head 不再补救
+      // （remedyTried 标记只在补救走完 failed 才写；异常时下一轮还能再试一次）。
+      // Warn only, no acceptance failure event: runAcceptOnce's conflict verdict is already recorded, and the same
+      // head isn't remedied again next pass (the remedyTried mark is written only after a remedy finishes as failed;
+      // after a throw the next pass may try once more).
+      console.warn(t(`  ⚠ PR #${c.id} 的冲突补救异常（验收结论不受影响）：${e instanceof Error ? e.message : e}`, `  ⚠ PR #${c.id}: the conflict remedy threw (the acceptance verdict is unaffected): ${e instanceof Error ? e.message : e}`));
+    }
+  };
   try {
-    return await runAcceptOnce(
+    const outcome = await runAcceptOnce(
       {
         tempMerge: (input) => tempMerge({ run: gitRun }, { remote: REMOTE, ...input }),
         dropTempMerge: (branch) => dropTempMerge({ run: gitRun }, branch),
@@ -5294,6 +5484,11 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       },
       c,
     );
+    // conflict 交给补救（判断和异常都在 conflictRemedy 内部）：返回值不变，补救结果不影响验收结论。
+    // The conflict goes to the remedy (the decision and exceptions live inside conflictRemedy): the return value is
+    // unchanged, and the remedy's outcome never affects the acceptance verdict.
+    if (outcome.kind === "conflict") await conflictRemedy(outcome.baseSha);
+    return outcome;
   } catch (e) {
     // 失败事件（#657 的口径：events.jsonl 只收失败事件，结论记在 pr-accept.json 的 results 里）。
     // The failure event (#657's convention: events.jsonl takes failure events only; verdicts live in pr-accept.json's results).
