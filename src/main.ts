@@ -5695,14 +5695,14 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     // The conflict goes to the remedy (the decision and exceptions live inside conflictRemedy): the return value is
     // unchanged, and the remedy's outcome never affects the acceptance verdict.
     if (outcome.kind === "conflict") await conflictRemedy(outcome.baseSha);
-    // 验收通过后按条件自动合并（#662，ADR 0017）：只对 done 且状态文件里有本 SHA 结论记录的候选做（#707 的记录
+    // 验收通过后按条件自动合并（#662，ADR 0017）：只对 done 且状态文件里有本 SHA 的 merge 结论记录的候选做（#707 的记录
     // 是判定的输入；取不到就不合并不评论——结论发布已足够）。判定全部 fail-closed：prAutoMergeBlock 的条件
     // （autoMerge 开、结论 merge、依据齐全、humanMerge 是检查过的空数组）或受保护路径任一不满足就发一条
     // ACCEPT_PUBLISH_MARK 的留人评论、不合并；都过了再进 mergeWhenReady 过闸门（human-merge / main-broken /
     // 平台检查）后合并。合并在 acceptOne 里做（decided 第 4 条）：等 CI 期间验收空位照占——挡住其他 PR 的验收
     // 只是变慢，不改空位算法。
-    // Auto-merge on conditions after a passing acceptance (#662, ADR 0017): only for done candidates whose verdict
-    // for this SHA is on file (#707's record feeds the decision; without one, no merge and no comment — the
+    // Auto-merge on conditions after a passing acceptance (#662, ADR 0017): only for done candidates whose merge
+    // verdict for this SHA is on file (#707's record feeds the decision; without one, no merge and no comment — the
     // published verdict already says enough). Every decision is fail-closed: any unmet prAutoMergeBlock condition
     // (autoMerge on, verdict merge, basis complete, humanMerge a checked empty array) or a protected-path hit posts
     // one ACCEPT_PUBLISH_MARK hold comment and doesn't merge; past both, mergeWhenReady runs the gates
@@ -5711,10 +5711,16 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     // slot math is untouched.
     if (outcome.kind === "done") {
       const result = [...(readPrAcceptState(process.cwd()).prs[c.id]?.results ?? [])].reverse().find((r) => r.sha === c.headSha);
-      if (result) {
-        // 留人评论的导语：两种出口（条件不满足 / 闸门拦下）共用一条，措辞不预设「验收已通过」——human 结论也走这里。
-        // The hold comment's lead: shared by both exits (an unmet condition / a gate hold), worded without assuming
-        // "acceptance passed" — a human verdict takes this path too.
+      // 只对 merge 结论做判定和留人评论：revise / human 的结论 #722 已经发布过（Request changes + accept-failed
+      // 标签 / 「留给人」加报告），再发一条留人评论要么和打回意思相反、要么重复。prAutoMergeBlock 里判结论那条
+      // 保留作防御；autoMerge: false 的原因评论只对 merge 结论发（decided 第 5 条）。
+      // Only a merge verdict gets the decision and the hold comment: #722 already published revise / human verdicts
+      // (Request changes + the accept-failed label / "left for a human" with the report), so another hold comment
+      // would either contradict the rejection or repeat it. prAutoMergeBlock's verdict check stays as a defence; the
+      // autoMerge: false reason comment goes out for merge verdicts only (decision 5).
+      if (result?.verdict === "merge") {
+        // 留人评论的导语：两种出口（条件不满足 / 闸门拦下）共用一条。
+        // The hold comment's lead: shared by both exits (an unmet condition / a gate hold).
         const holdLead = t("PR 验收没有达到自动合并的条件，留给人处理，原因见下面的验收报告。", "The PR acceptance didn't meet the auto-merge conditions; left for a human, the reason is in the acceptance report below.");
         // 依据（AC1）：关联票任一有验收标准（ticketEstimate 的 criteria > 0）就算有；读票抛错按没有（fail-closed）。
         // The basis (AC1): any linked ticket with acceptance criteria (ticketEstimate's criteria > 0) counts; a throw reading one counts as none (fail-closed).

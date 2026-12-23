@@ -80,10 +80,10 @@ reviewer 的结论有三种：`merge`、`revise`、`pr`（规则在 `prompts/rev
 
 ### PR 验收通过后的自动合并（#662，2026-12-23）
 
-PR 验收（ADR 0017）结论出来后，`prAcceptance.autoMerge: true` 且下面的条件与闸门都通过时，控制进程在验收收尾直接合并这个 PR（方法用 `mergeMethod`）；`prAcceptance.autoMerge` 默认 `false`，关着时行为与以前完全一样（但结论出来仍会评论一条原因，见下）。判定抽在 `src/merge-checks.ts` 的纯函数 `prAutoMergeBlock` / `prHumanMergeHold`（**Protected**，一删就有单测打红），main.ts 只接线。条件（按序判，第一条命中的原因发评论、不合并）：
+PR 验收（ADR 0017）结论出来后，`prAcceptance.autoMerge: true` 且下面的条件与闸门都通过时，控制进程在验收收尾直接合并这个 PR（方法用 `mergeMethod`）；`prAcceptance.autoMerge` 默认 `false`，关着时不合并，但 merge 结论会评论一条原因（见下）。判定抽在 `src/merge-checks.ts` 的纯函数 `prAutoMergeBlock` / `prHumanMergeHold`（**Protected**，一删就有单测打红），main.ts 只接线。条件（按序判，第一条命中的原因发评论、不合并）：
 
-- 项目没开 `prAcceptance.autoMerge`（关着也评论原因——AC1 的「否则留给人并评论原因」，#662 decided 第 5 条）；
-- 验收结论不是 `merge`（`human` / `revise` 的结论同样评论原因；没有结论记录的 PR 不合并不评论——结论发布已足够）；
+- 项目没开 `prAcceptance.autoMerge`（关着也对 merge 结论评论原因——AC1 的「否则留给人并评论原因」，#662 decided 第 5 条）；
+- 验收结论不是 `merge`：`human` / `revise` 的结论不再评论（#722 的结论发布已经说明——revise 发了 Request changes 并打 `sandcastle:accept-failed`，human 发了「留给人」加报告，再评论要么与打回意思相反、要么重复），判定只对 `merge` 结论做；`prAutoMergeBlock` 里判结论这条保留作防御。没有结论记录的 PR 同样不合并不评论——结论发布已足够；
 - 没有合并依据：关联票的验收标准一张都数不出（`ticketEstimate` 的 criteria 全为 0）、PR 正文又是空的——依据只剩 PR 自己推出的声称，留给人判断（AC1）；
 - 验收结论没带依赖 / lockfile 检查记录（`humanMerge` 字段缺失 = 检查没跑过或是旧记录，#660 的约定，fail-closed），或记录非空（#718 的依赖 / lockfile 路径、#719 的 `"audit"`，逐条列出）；
 - 改动命中受保护路径（`protectedBlock`，外部 PR 不带允许项；改动清单取 PR 头提交相对 merge-base 的 `--name-only`，读不出按命中处理）。
