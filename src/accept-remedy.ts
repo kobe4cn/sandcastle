@@ -11,7 +11,8 @@
 // （解冲突、合并后追加的提交都算，#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
 // #663 decided 第 3 条）。任一步失败返回 failed（reason 走 i18n）、不抛异常；merge 提交已建而后续失败时，
 // best-effort 把本地分支退回原 head——远端从没收到它，退回只是别让下一次补救在没过复审的 merge 提交上继续。
-// 本票只做库函数，不接进 main.ts（接线在下一张子票）。
+// #746 起 main.ts 的 acceptOne 在 conflict 时调它，要不要补救由 shouldRemedy 把关（只 minimal 挂载、非自定义
+// 沙箱、非 isolated provider、分支空闲、每个 head 一次）。
 // The conflict remedy for PR acceptance (the #663 series, ADR 0017): when the acceptance's temp merge can't
 // produce a clean result on the latest base (tempMerge reports a conflict), this flow merges base into the PR
 // branch with a plain merge and pushes plainly — no rebase, no force (ADR 0017 "acceptance target": the remote
@@ -33,13 +34,16 @@
 // does the host push plainly (git credentials live on the host, #663 decision 3). Any failed step returns failed
 // (reason via i18n) without throwing; when a merge commit was built but a later step fails, the local branch is
 // best-effort reset to the original head — the remote never got it, and the reset only keeps the next remedy
-// from building on an unreviewed merge commit. This ticket only provides the library function; main.ts isn't
-// wired (the next sub-ticket does).
+// from building on an unreviewed merge commit. Since #746 main.ts's acceptOne calls it on a conflict, gated by
+// shouldRemedy (only minimal mounts, no custom sandbox, non-isolated provider, a free branch, one attempt per head).
 
 import { ACCEPT_PUBLISH_MAX } from "./accept-session.ts";
 import type { TempMergeRun } from "./accept-merge.ts";
 import type { Messages } from "./i18n.ts";
 import { prAcceptRemedyMarker, type PrAcceptCandidate } from "./pr-accept.ts";
+import { redactSecrets } from "./redact.ts";
+import { acceptCredentials, phaseCredentials, type CredentialPhase } from "./sandbox/credentials.ts";
+import type { ResolvedRunPolicy } from "./sandbox/policy.ts";
 import { shellQuote } from "./shell.ts";
 import { t } from "./term.ts";
 
@@ -86,6 +90,45 @@ export type RemedyDeps = {
  * conflicts were resolved in the merge commit, not both sides' pre-existing changes.
  */
 export const REMEDY_DIFF_CMD = "git show --remerge-diff HEAD";
+
+/**
+ * 这个会话要不要签平台 token（纯函数，#746 评审抽出，main.ts 的 runAgent 与 allowedCredentials 共用，判定只有
+ * 这一处）：accept（#706、ADR 0017）和验收冲突补救的两个会话——解冲突、复审（opts.noForgeToken）——都不签：
+ * 它们在外部 PR 分支上干活，宿主机随后用自己的 git 凭据 push，会话不需要也拿不到任何平台 token；其余阶段
+ * 照旧签。main.ts 删掉调用或在这里删掉 noForgeToken 判定，测试都会打红（#913 / #928 的口径：安全接线要有
+ * 测试锁住）。
+ * Whether this session gets a platform token minted (pure, extracted in the #746 review, shared by main.ts's
+ * runAgent and allowedCredentials — the one place the decision lives): accept (#706, ADR 0017) and the acceptance
+ * conflict remedy's two sessions — conflict resolution and re-review (opts.noForgeToken) — never do: they work on
+ * the external PR branch while the host pushes with its own git credentials afterwards, so the sessions need no
+ * platform token and must not hold one; every other phase mints as before. Dropping the call in main.ts or the
+ * noForgeToken check here both go red in tests (the #913 / #928 rule: security wiring stays test-locked).
+ */
+export function sessionMintsToken(phase: string, noForgeToken?: boolean): boolean {
+  return !(phase === "accept" || noForgeToken === true);
+}
+
+/**
+ * tokenless 会话（accept 或 noForgeToken）的凭据清单（纯函数，#746 评审抽出，main.ts 的 allowedCredentials 只
+ * 转传项目配置）：键取全集（没配清单；不走这条的话 .env 里的平台 token 会进会话）或本阶段 allow/deny 算出的
+ * 键（配了清单；accept 时仍是 byPhase.accept，行为不变），再经 acceptCredentials 无条件去掉 forge 的 tokenEnv
+ * 键和所有已知平台 token 键（PLATFORM_TOKEN_KEYS，#713），值按 env 现读——会话不拿任何平台 token。universe
+ * 由调用方用 credentialUniverse 算好传进来（它读 .sandcastle/.env，留在外面），这个函数保持纯。
+ * The tokenless session's (accept or noForgeToken) credential list (pure, extracted in the #746 review; main.ts's
+ * allowedCredentials only forwards project config): the keys are the full set (no list configured; without this
+ * path the platform token in .env would reach the session) or the phase's allow/deny result (list configured;
+ * accept stays byPhase.accept, behavior unchanged), then acceptCredentials unconditionally drops the forge's
+ * tokenEnv key and every known platform token key (PLATFORM_TOKEN_KEYS, #713), with values read from env — the
+ * session gets no platform token at all. The universe is computed by the caller with credentialUniverse (it reads
+ * .sandcastle/.env, so it stays outside) and passed in, keeping this function pure.
+ */
+export function tokenlessCredentials(
+  phase: CredentialPhase,
+  o: { policy: ResolvedRunPolicy; universe: readonly string[]; tokenEnv: string | undefined; env: Readonly<Record<string, string>> },
+): Record<string, string> {
+  const keys = o.policy.credentials === undefined ? [...o.universe] : phaseCredentials(o.policy, [...o.universe]).byPhase[phase];
+  return acceptCredentials(keys, o.env, o.tokenEnv);
+}
 
 /**
  * 把 base 普通合并进 PR 的分支并 push（ADR 0017：不 rebase、不 force）。流程与失败处理见模块头；merge 提交
@@ -242,20 +285,122 @@ export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, 
 /**
  * 补救失败后发到 PR 的评论正文（纯函数）：第一行是 #744 的补救标记（parseRemedyMarkers 只认第一行，倒回来
  * 能把这次失败记成「这个 head 补救过一次」）；接着是请作者自己合并 base、解决冲突的说明和失败原因。原因来自
- * 看过不可信 PR 代码的会话输出，`<!--` 全部转义成 `&lt;!--`（照 acceptPublishBody 的规则——夹一个认领 / 已验
- * 标记就会被当成宿主机写的）；超过 ACCEPT_PUBLISH_MAX 字先转义再截断，保证总长有上界。补救没有本地报告文件，
- * 不能直接调 acceptPublishBody（它会附「本地报告」尾行）。
+ * 看过不可信 PR 代码的会话输出（push 输出、异常文本都可能在里面，#746），先过两层脱敏——已知凭据值换成 ***
+ * （secrets 传 knownSecrets 的值清单）、URL 的 userinfo 整段遮成 `//***@`（短于脱敏阈值或不在清单里的
+ * `user:pass@` 由它兜底）——再 `<!--` 全部转义成 `&lt;!--`（照 acceptPublishBody 的规则——夹一个认领 / 已验
+ * 标记就会被当成宿主机写的）；超过 ACCEPT_PUBLISH_MAX 字先脱敏转义再截断，保证总长有上界。补救没有本地报告
+ * 文件，不能直接调 acceptPublishBody（它会附「本地报告」尾行）。
  * The comment body posted to the PR after a failed remedy (pure): the first line is #744's remedy marker
  * (parseRemedyMarkers reads only the first line, so the failure can be counted back as "this head had one remedy
  * attempt"); then the explanation asking the author to merge base and resolve the conflicts themselves, plus the
- * failure reason. The reason comes from session output that has seen untrusted PR code, so every `<!--` becomes
- * `&lt;!--` (after acceptPublishBody's rule — a smuggled claim / accepted marker would count as host-written);
- * anything over ACCEPT_PUBLISH_MAX chars is escaped first, then truncated, keeping the total length bounded. A
+ * failure reason. The reason comes from session output that has seen untrusted PR code (push output and exception
+ * text may both be in it, #746), so it goes through two redaction layers first — known credential values become ***
+ * (secrets carries knownSecrets' values) and a URL's userinfo is masked wholesale to `//***@` (the backstop for a
+ * `user:pass@` under the redaction threshold or missing from the list) — then every `<!--` becomes `&lt;!--`
+ * (after acceptPublishBody's rule — a smuggled claim / accepted marker would count as host-written); anything over
+ * ACCEPT_PUBLISH_MAX chars is redacted and escaped first, then truncated, keeping the total length bounded. A
  * remedy has no local report file, so acceptPublishBody can't be called directly (it appends a "local report" line).
  */
-export function remedyCommentBody(m: Messages, sha: string, reason: string): string {
-  const body = `${prAcceptRemedyMarker(sha)}\n\n${m.remedyComment(reason.replaceAll("<!--", "&lt;!--"))}`;
+export function remedyCommentBody(m: Messages, sha: string, reason: string, secrets: readonly string[] = []): string {
+  const clean = redactSecrets(reason, secrets).replace(/\/\/[^/@\s]*@/g, "//***@");
+  const body = `${prAcceptRemedyMarker(sha)}\n\n${m.remedyComment(clean.replaceAll("<!--", "&lt;!--"))}`;
   return body.length > ACCEPT_PUBLISH_MAX
     ? `${body.slice(0, ACCEPT_PUBLISH_MAX)}\n\n${t("（补救评论超长，已截断）", "(remedy comment over the length limit, truncated)")}`
     : body;
+}
+
+/**
+ * 补救在宿主机 push 的参数数组（纯函数，#746 评审抽出，main.ts 只拿它调 gitRemote）：普通 push、不 force
+ * （ADR 0017「验收对象」：远端分支的历史只前进、不重写），前面带 -c core.hooksPath=/dev/null 的纵深防护——
+ * minimal 挂载里 agent 改不了 hooks，就算改了宿主机也不执行。参数数组只有这里有，测试锁住（去掉 hooksPath
+ * 或改成 force 都打红）。
+ * The argv for the remedy's host-side push (pure, extracted in the #746 review; main.ts only hands it to
+ * gitRemote): a plain push, no force (ADR 0017 "acceptance target": the remote branch's history only moves
+ * forward, never rewritten), preceded by the -c core.hooksPath=/dev/null defense in depth — in a minimal mount
+ * the agent can't touch hooks, and even if it did the host wouldn't run them. The argv lives only here, locked by
+ * tests (dropping hooksPath or switching to force both go red).
+ */
+export function remedyPushArgs(remote: string, branch: string): string[] {
+  return ["-c", "core.hooksPath=/dev/null", "push", remote, `${branch}:${branch}`];
+}
+
+/**
+ * 补救结果 → 要不要在 PR 上评论、评论正文（纯函数，#746 评审抽出，main.ts 只负责把返回的正文发出去）：
+ * 只有 failed 评论——正文走 remedyCommentBody（补救标记 + 脱敏，见它的 JSDoc），请作者自己解决；ok 不评论
+ * （下一轮按新 head 重新验收）、stale 不评论（验不了这个 head，不是这个 PR 的错），都不该在 PR 上留声。
+ * The remedy outcome → whether to comment on the PR and the body (pure, extracted in the #746 review; main.ts
+ * only posts the returned body): only failed comments — the body comes from remedyCommentBody (the remedy marker
+ * plus redaction, see its JSDoc) asking the author to resolve it themselves; ok stays silent (the next pass
+ * re-accepts the new head) and stale stays silent (this head couldn't be verified, not the PR's fault) — neither
+ * should leave a trace on the PR.
+ */
+export function remedyComment(m: Messages, sha: string, r: RemedyResult, secrets: readonly string[] = []): string | undefined {
+  return r.kind === "failed" ? remedyCommentBody(m, sha, r.reason, secrets) : undefined;
+}
+
+/**
+ * 这次 conflict 要不要补救（纯函数，#746，接线在 main.ts 的 acceptOne）：按顺序判五个条件——这个 head 已经
+ * 补救过一次（remedyTried，#744 的标记评论记的）、分支正被 running 里的交付票占用（补救要占一个验收并发位，
+ * 和交付票抢同一个 worktree 分支会打架）、挂载不是 minimal（agent 能改 hooks / git config，宿主机随后 push
+ * 时会执行它的代码，#761 才按会话强制）、项目用自定义 sandbox（挂载由它自己决定，mounts.mode: "minimal"
+ * 不生效，.git 可能可写——agent 写进 .git/config 的 core.fsmonitor / core.sshCommand / credential.helper
+ * 等会在宿主机随后的 git 命令里执行，core.hooksPath=/dev/null 挡不住，见 #761）、沙箱 provider 是 isolated
+ * （format-patch 同步会丢 merge 提交）——
+ * 任一条命中就不补救，why 是 t() 的中英成对终端日志文案（调用方原样 console.log）。
+ * Whether to remedy this conflict (pure, #746, wired in main.ts's acceptOne): five conditions in order — the head
+ * has had its one remedy attempt (remedyTried, recorded by #744's marker comment), the branch is held by a delivery
+ * ticket in running (the remedy holds an acceptance slot, and contending with a delivery ticket over the same
+ * worktree branch would clash), the mounts aren't minimal (the agent could touch hooks / git config and the host's
+ * subsequent push would run its code; #761 enforces this per session), the project uses a custom sandbox (it decides
+ * its own mounts, so mounts.mode: "minimal" has no effect and .git may be writable — core.fsmonitor / core.sshCommand
+ * / credential.helper the agent writes into .git/config would run in the host's later git commands, which
+ * core.hooksPath=/dev/null doesn't stop; see #761), the sandbox provider is isolated (format-patch
+ * sync would drop the merge commit) — any hit skips, with why carrying the paired zh/en terminal log text from t()
+ * (the caller logs it verbatim).
+ */
+export function shouldRemedy(
+  c: PrAcceptCandidate,
+  o: { branchBusy: boolean; mountsMode: string; customSandbox: boolean; isolated: boolean },
+): { ok: true } | { ok: false; why: string } {
+  if (c.remedyTried)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的 head ${c.headSha.slice(0, 8)} 已补救过一次，不再补救（失败评论在请作者自己解决）`,
+        `  ↻ PR #${c.id}'s head ${c.headSha.slice(0, 8)} has had one remedy attempt; not remedying again (the failure comment asks the author to resolve it)`,
+      ),
+    };
+  if (o.branchBusy)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的分支 ${c.branch} 正被别的交付票占用，本轮不补救`,
+        `  ↻ PR #${c.id}'s branch ${c.branch} is held by another delivery ticket; no remedy this pass`,
+      ),
+    };
+  if (o.mountsMode !== "minimal")
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的沙箱挂载不是 minimal（${o.mountsMode}），不补救，免得 agent 改到 hooks 或 git config（见 #761）`,
+        `  ↻ PR #${c.id}'s sandbox mounts aren't minimal (${o.mountsMode}); no remedy, so the agent can't touch hooks or git config (see #761)`,
+      ),
+    };
+  if (o.customSandbox)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 用的是自定义沙箱，挂载不由 runPolicy.mounts 决定（.git 可能可写），不补救（见 #761）`,
+        `  ↻ PR #${c.id} uses a custom sandbox, whose mounts runPolicy.mounts doesn't decide (.git may be writable); no remedy (see #761)`,
+      ),
+    };
+  if (o.isolated)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救`,
+        `  ↻ PR #${c.id}'s sandbox provider is isolated (format-patch sync would drop the merge commit); no remedy`,
+      ),
+    };
+  return { ok: true };
 }

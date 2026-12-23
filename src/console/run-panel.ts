@@ -1,0 +1,145 @@
+// 控制台（sandpipe ui，ADR 0018）的运行状态面板：从交付状态文件列出在跑的交付、读最新一份门槛日志的末尾。
+// 轻量口径：只读 deliveries/*.json（listCurrentDeliveries 已跳过坏文件）和一份日志的末尾，不读 events.jsonl
+// ——每个 SSE 客户端每 2 秒推一次快照，走 summarize 那一套太重。日志落盘时只过了 redactKnown，.env 的值可能
+// 仍是明文，所以这里在序列化之前每行再过一次控制台的脱敏函数——先对整行脱敏、再截断，免得秘密值跨在截断点上
+// 只剩认不出的半段。
+// The console's (sandpipe ui, ADR 0018) run panel: lists the running deliveries from the delivery state files and
+// reads the tail of the latest gate log. A lightweight pass: only deliveries/*.json (listCurrentDeliveries already
+// skips broken files) and one log's tail, never events.jsonl — every SSE client gets a push every 2 seconds, so the
+// summarize route is too heavy. Log lines only passed redactKnown when written, so .env values may still be
+// plaintext; each line goes through the console's redaction again here, before serialization — redacted whole first,
+// then truncated, so a secret straddling the cut never survives as an unrecognizable half.
+import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync, type Dirent } from "node:fs";
+import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { deliveryTimestamp, listCurrentDeliveries } from "../delivery-state.ts";
+
+/** 一条在跑的交付：票号、交付 ID、阶段、开始时间（交付 ID 推不出为 null）和最新门槛日志尾部（没有为空）。 / One running delivery: the issue, delivery id, phase, start time (null when the id gives none) and the latest gate log's tail (empty when there is none). */
+export type RunningDelivery = {
+  issue: string;
+  delivery: string;
+  phase: string;
+  startedAt: string | null;
+  gateTail: string[];
+};
+
+/** 日志尾部保留的行数。 / How many lines the log tail keeps. */
+const TAIL_LINES = 200;
+/** 单行截断上限（超出截到这么多再加省略号）。 / The per-line cap (truncated to this plus an ellipsis). */
+const LINE_LIMIT = 2000;
+/** 一次读日志末尾的最大字节数（只读尾部，不整读）。 / Max bytes read from a log's end at once (tail only, never the whole file). */
+const TAIL_BYTES = 256 * 1024;
+
+/**
+ * 在跑的交付（照 metrics.ts 的口径：phase 不是 ended 且 PR 没合并；不读 merges.jsonl，崩溃留下的非 ended
+ * 状态照旧显示为在跑）。startedAt 由交付 ID 尾部的 UTC 时间戳转 ISO，解析不出（老格式）为 null。
+ * The running deliveries (metrics.ts's rules: the phase isn't ended and the PR isn't merged; merges.jsonl is never
+ * read, and a non-ended state left by a crash still shows as running). startedAt converts the delivery id's tail
+ * UTC timestamp to ISO; null when it doesn't parse (an old format).
+ */
+export function runningDeliveries(root: string, redact?: (s: string) => string): RunningDelivery[] {
+  return listCurrentDeliveries(root)
+    .filter((d) => d.phase !== "ended" && d.pr?.state !== "merged")
+    .map((d) => {
+      const stamp = deliveryTimestamp(d.delivery);
+      return {
+        issue: d.issue,
+        delivery: d.delivery,
+        phase: d.phase,
+        startedAt: isoAt(stamp),
+        gateTail: gateTail(root, d.issue, redact),
+      };
+    });
+}
+
+/**
+ * 14 位 UTC `yyyymmddHHMMss` 转 ISO；缺、位数不对或日期不存在（如 13 月）返回 null。
+ * Turns a 14-digit UTC `yyyymmddHHMMss` into ISO; null when missing, the wrong shape, or not a real date (month 13).
+ */
+function isoAt(stamp: string | undefined): string | null {
+  const m = stamp === undefined ? undefined : /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(stamp);
+  if (!m) return null;
+  const d = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+/**
+ * 这张票最新一份 `gate-<票>-<时间戳>.log` 的末尾（最多 200 行、单行 2000 字符加省略号），逐行先去 ANSI，
+ * 再先脱敏、再截断（先截断的话跨在截断点上的秘密值只剩残片，redact 认不出）。只读文件末尾最多 256 KB；
+ * 没读到文件开头时丢掉第一行（半行）。目录 / 文件不在或读失败返回空数组。
+ * The tail of this ticket's latest `gate-<issue>-<timestamp>.log` (200 lines at most, each capped at 2000 chars plus
+ * an ellipsis), ANSI-stripped, then redacted before truncation line by line (truncating first would leave a secret
+ * straddling the cut as a fragment redact can't recognize). Reads at most 256 KB off the end; the first line (a half
+ * one) is dropped when the read didn't reach the file's start. A missing directory / file or a failed read gives [].
+ */
+export function gateTail(root: string, issue: string, redact?: (s: string) => string): string[] {
+  const dir = join(root, ".sandcastle/logs");
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  // 前缀 gate-<票>- 后必须接时间戳（startGateProgress 的命名：yyyymmdd-HHMMss，同秒重名再加 -N）：
+  // gate-12- 不会误中 gate-123-（剩 23-… 过不了 8 位日期开头）。
+  // The prefix gate-<issue>- must be followed by a timestamp (startGateProgress's naming: yyyymmdd-HHMMss, -N added
+  // on a same-second clash): gate-12- never matches gate-123- (the leftover 23-… fails the 8-digit date lead).
+  const prefix = `gate-${issue}-`;
+  const candidates = entries
+    .filter((e) => e.isFile() && e.name.startsWith(prefix))
+    .filter((e) => /^\d{8}-\d{6}(?:-\d+)?\.log$/.test(e.name.slice(prefix.length)));
+  // 按文件 mtime 取最新：文件名的字典序不可靠（同秒重名的 -2.log 排在 .log 前，时间戳是本地时间）。
+  // The newest by file mtime: the name's lexicographic order lies (-2.log from a same-second clash sorts before
+  // .log, and the stamp is local time).
+  let latest: string | undefined;
+  let latestMs = -1;
+  for (const e of candidates) {
+    try {
+      const ms = statSync(join(dir, e.name)).mtimeMs;
+      if (ms > latestMs) {
+        latestMs = ms;
+        latest = e.name;
+      }
+    } catch {
+      // stat 不出的就当没有这一份。 / An unstatable one counts as absent.
+    }
+  }
+  if (latest === undefined) return [];
+  let text: string;
+  let fromStart: boolean;
+  try {
+    const fd = openSync(join(dir, latest), "r");
+    try {
+      const size = fstatSync(fd).size;
+      const start = Math.max(0, size - TAIL_BYTES);
+      const buf = Buffer.alloc(size - start);
+      let read = 0;
+      while (read < buf.length) {
+        const n = readSync(fd, buf, read, buf.length - read, start + read);
+        if (n <= 0) break;
+        read += n;
+      }
+      text = buf.toString("utf8");
+      fromStart = start === 0;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+  if (!fromStart) {
+    const nl = text.indexOf("\n");
+    // 没读到文件开头：第一行多半被截成半行，丢掉；整段连一个换行都没有时只剩半行，全丢。
+    // The read didn't reach the file's start: the first line is likely a half one, dropped; with no newline at all
+    // the whole read is one half line, all dropped.
+    if (nl < 0) return [];
+    text = text.slice(nl + 1);
+  }
+  const lines = stripVTControlCharacters(text).split("\n");
+  // 末尾换行产生的空串不算一行。 / The trailing empty piece a final newline leaves isn't a line.
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines
+    .slice(-TAIL_LINES)
+    .map((line) => (redact ? redact(line) : line))
+    .map((line) => (line.length > LINE_LIMIT ? `${line.slice(0, LINE_LIMIT)}…` : line));
+}

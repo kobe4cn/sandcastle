@@ -7,25 +7,29 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
+import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
 
 /** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
 export type ControllerState = "online" | "offline" | "otherHost";
 
-/** 一次快照：判定时刻、控制进程状态和读到的租约（没有或读不出为 null）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state and the lease read (null when missing or unreadable); every text field still goes through redaction before reaching the page. */
+/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）和在跑的交付；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable) and the running deliveries; every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
   at: string;
   controller: ControllerState;
   lease: { pid: number; host: string; startedAt: string; heartbeatAt: string } | null;
+  running: RunningDelivery[];
 };
 
 /**
  * 读一次 run.lock 租约出快照（deps 注入探测与时刻，测试用）。判定照 ops.ts 的 summarize 口径：
  * 没有文件、解析不出或租约失效（同机 pid 死了 / 被复用）算 offline，有效且同机算 online，有效但不同机算 otherHost。
+ * 在跑的交付由 run-panel 填（redact 透传给它，gateTail 每行在序列化前脱敏）。
  * Reads the run.lock lease once into a snapshot (deps injects the probes and the clock, for tests). The judgment
  * follows summarize's rules in ops.ts: a missing file, an unparseable one or an invalid lease (a dead or reused pid
- * on this machine) is offline, valid on this machine is online, valid from another machine is otherHost.
+ * on this machine) is offline, valid on this machine is online, valid from another machine is otherHost. The running
+ * deliveries come from run-panel (redact passes through, so gateTail is redacted line by line before serialization).
  */
-export function consoleSnapshot(root: string, deps: LeaseDeps = {}): ConsoleSnapshot {
+export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string): ConsoleSnapshot {
   const localHost = deps.hostname?.() ?? hostname();
   let lease: ReturnType<typeof readLease> = null;
   try {
@@ -36,6 +40,7 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}): ConsoleSnap
   const at = (deps.now?.() ?? new Date()).toISOString();
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
-  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null };
-  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null };
+  const running = runningDeliveries(root, redact);
+  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running };
+  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running };
 }

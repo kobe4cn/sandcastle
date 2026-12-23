@@ -5,7 +5,8 @@
 // 抛错 failed 且本地退回原 head、复审不过 failed、受保护路径只挡解冲突新带来的文件（PR 自己改的受保护文件不挡）、
 // push 被拒 failed、分叉 / 领先 / 同步失败 failed（分叉 / 领先不动本地分支）、拒绝 `-` 开头的分支名（一条 git
 // 都不调、不开沙箱）、开沙箱失败不抛异常、干净 merge 不起解冲突会话、remedyCommentBody 的
-// 标记行 / 转义 / 截断，以及英文文案（en 的 Messages + 终端语言切 en）。
+// 标记行 / 转义 / 截断 / 脱敏（secrets 与 URL userinfo，#746）、shouldRemedy 的判定与文案（#746），
+// 以及英文文案（en 的 Messages + 终端语言切 en）。
 // The conflict remedy for PR acceptance (#745, ADR 0017): runConflictRemedy runs against real repositories from
 // test/fixtures.ts's nodeRepo() with origin swapped to a local bare (after test/accept-merge.test.ts's setup); the
 // fake sandbox's exec runs sh -c at the repository root (checking the branch out before open, releasing it on
@@ -17,16 +18,18 @@
 // (divergence and ahead leave the local branch untouched), refusing a branch name starting with "-" (not one git
 // call, no sandbox opened), an unthrowing failure when the sandbox can't open, a clean merge starting no resolution
 // session, remedyCommentBody's
-// marker line / escaping / truncation, and the English wording (en Messages + the terminal language switched to en).
+// marker line / escaping / truncation / redaction (secrets and the URL userinfo, #746), shouldRemedy's decision and
+// wording (#746), and the English wording (en Messages + the terminal language switched to en).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { REMEDY_DIFF_CMD, remedyCommentBody, runConflictRemedy, type RemedyDeps } from "../src/accept-remedy.ts";
+import { REMEDY_DIFF_CMD, remedyComment, remedyCommentBody, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "../src/accept-remedy.ts";
 import { ACCEPT_PUBLISH_MAX } from "../src/accept-session.ts";
 import { messages } from "../src/i18n.ts";
 import { parseRemedyMarkers, prAcceptRemedyMarker, type PrAcceptCandidate } from "../src/pr-accept.ts";
+import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { nodeRepo } from "./fixtures.ts";
 
@@ -546,7 +549,159 @@ describe("remedyCommentBody：补救评论正文 / remedyCommentBody: the remedy
     expect(truncated).not.toContain("已截断");
   });
 
+  it("传 secrets 时原因里的已知凭据值先脱敏再进正文，标记行不受影响（验收标准 3）", () => {
+    const body = remedyCommentBody(messages(), "abc123", "推送失败：输出里有 ghp_0123456789abcdef", ["ghp_0123456789abcdef"]);
+    expect(body).not.toContain("ghp_0123456789abcdef");
+    expect(body).toContain("***");
+    expect(body.split("\n")[0]).toBe(prAcceptRemedyMarker("abc123"));
+  });
+
+  it("URL 的 userinfo（user:pass@）遮成 //***@，脱敏在截断之前——超长正文里的令牌也露不出来（验收标准 3）", () => {
+    // 短于 8 字符阈值的值脱敏层不认（pass 不传也能遮），userinfo 整段兜底。
+    // A value under the 8-char threshold is invisible to the value layer, so not passing it also masks; the userinfo mask is the backstop.
+    const bare = remedyCommentBody(messages(), "abc123", "推送失败：https://x:t0k@ep1.com/repo.git 被拒", []);
+    expect(bare).not.toContain("x:t0k@");
+    expect(bare).toContain("https://***@ep1.com");
+    // 脱敏在截断之前：令牌放在正文开头、总长超过上限——先截断的话令牌会留在正文里。
+    // Redaction precedes truncation: the token sits at the front of an over-limit body — truncating first would keep it.
+    const token = "ghp_aabbccdd0011";
+    const long = remedyCommentBody(messages(), "abc", `${token} ${"长".repeat(ACCEPT_PUBLISH_MAX)}`, [token]);
+    expect(long).not.toContain(token);
+    expect(long).toContain("已截断");
+    expect(long.split("\n")[0]).toBe(prAcceptRemedyMarker("abc"));
+  });
+
   it("REMEDY_DIFF_CMD 是给下一张子票复审用的 remerge-diff 命令", () => {
     expect(REMEDY_DIFF_CMD).toBe("git show --remerge-diff HEAD");
+  });
+});
+
+describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether to remedy this conflict", () => {
+  afterEach(() => setTermLanguage("zh", {}));
+
+  const cand = (remedyTried = false): PrAcceptCandidate => ({
+    id: "910",
+    branch: "feature/conflict",
+    headSha: "abc12345def",
+    base: "main",
+    body: "",
+    closingIssues: [],
+    remedyTried,
+  });
+  const pass = { branchBusy: false, mountsMode: "minimal", customSandbox: false, isolated: false };
+
+  it("五个条件各挡一条：补救过、分支被占用、挂载不是 minimal、自定义沙箱、provider 是 isolated（验收标准 1）", () => {
+    setTermLanguage("zh", {});
+    expect(shouldRemedy(cand(true), pass)).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的 head abc12345 已补救过一次，不再补救（失败评论在请作者自己解决）",
+    });
+    expect(shouldRemedy(cand(), { ...pass, branchBusy: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的分支 feature/conflict 正被别的交付票占用，本轮不补救",
+    });
+    expect(shouldRemedy(cand(), { ...pass, mountsMode: "default" })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的沙箱挂载不是 minimal（default），不补救，免得 agent 改到 hooks 或 git config（见 #761）",
+    });
+    // 自定义 sandbox 的挂载由它自己决定，mounts.mode: "minimal" 不生效，.git 可能可写——不能 fail-open
+    expect(shouldRemedy(cand(), { ...pass, customSandbox: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 用的是自定义沙箱，挂载不由 runPolicy.mounts 决定（.git 可能可写），不补救（见 #761）",
+    });
+    expect(shouldRemedy(cand(), { ...pass, isolated: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救",
+    });
+  });
+
+  it("全满足才补救（验收标准 1）", () => {
+    expect(shouldRemedy(cand(), pass)).toEqual({ ok: true });
+  });
+
+  it("英文文案随终端语言（验收标准 1）", () => {
+    setTermLanguage("en", {});
+    expect(shouldRemedy(cand(true), pass)).toEqual({
+      ok: false,
+      why: "  ↻ PR #910's head abc12345 has had one remedy attempt; not remedying again (the failure comment asks the author to resolve it)",
+    });
+    const skip = shouldRemedy(cand(), { ...pass, mountsMode: "default" });
+    expect(skip.ok).toBe(false);
+    if (!skip.ok) expect(skip.why).toContain("aren't minimal (default)");
+    expect(shouldRemedy(cand(), { ...pass, customSandbox: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 uses a custom sandbox, whose mounts runPolicy.mounts doesn't decide (.git may be writable); no remedy (see #761)",
+    });
+    expect(shouldRemedy(cand(), pass)).toEqual({ ok: true });
+  });
+});
+
+describe("sessionMintsToken：这个会话签不签平台 token / sessionMintsToken: whether this session mints a platform token", () => {
+  // #746 评审意见 1：判定必须锁在纯函数里——runAgent 里删掉 noForgeToken 条件（或不再调它）时这里打红。
+  // Review item 1 on #746: the decision must be locked in a pure function — deleting the noForgeToken condition in
+  // runAgent (or its call to this) turns these red.
+  it("补救的两个会话（解冲突 rebase、复审 re-review）不签 token；accept 也不签，其余阶段照签", () => {
+    expect(sessionMintsToken("rebase", true)).toBe(false);
+    expect(sessionMintsToken("re-review", true)).toBe(false);
+    expect(sessionMintsToken("accept", undefined)).toBe(false);
+    expect(sessionMintsToken("rebase", false)).toBe(true);
+    expect(sessionMintsToken("implement", undefined)).toBe(true);
+  });
+});
+
+describe("tokenlessCredentials：tokenless 会话的凭据清单 / tokenlessCredentials: the tokenless session's credential list", () => {
+  // #746 评审意见 1：清单怎么算（全集 / 本阶段、去平台 token 键）锁在纯函数里——allowedCredentials 绕开它时这里打红。
+  // Review item 1 on #746: how the list is computed (full set / per phase, platform token keys dropped) stays locked in
+  // a pure function — allowedCredentials bypassing it turns these red.
+  const env = { ANTHROPIC_AUTH_TOKEN: "claude-secret", GH_TOKEN: "gh-secret", MY_KEY: "v1" };
+
+  it("没配清单时键取全集，再无条件去掉 forge 的 tokenEnv 键——.env 里的平台 token 不进会话", () => {
+    const list = tokenlessCredentials("rebase", { policy: resolveRunPolicy(undefined), universe: ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "MY_KEY"], tokenEnv: "GH_TOKEN", env });
+    expect(Object.keys(list).sort()).toEqual(["ANTHROPIC_AUTH_TOKEN", "MY_KEY"]);
+    expect(list["MY_KEY"]).toBe("v1");
+    expect(list["GH_TOKEN"]).toBeUndefined();
+  });
+
+  it("配了清单时只拿本阶段 allow 列的键，tokenEnv 与已知平台 token 键列了也被去掉", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { rebase: ["GH_TOKEN", "MY_KEY", "GITHUB_TOKEN"] } } });
+    const list = tokenlessCredentials("rebase", { policy, universe: ["ANTHROPIC_AUTH_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "MY_KEY"], tokenEnv: "GH_TOKEN", env });
+    // allow 列表交集后只剩这三个键，GH_TOKEN / GITHUB_TOKEN 都被 acceptCredentials 无条件去掉，列表外的
+    // ANTHROPIC_AUTH_TOKEN 不回来。
+    // After the allow intersection only those three keys remain; GH_TOKEN / GITHUB_TOKEN are both dropped
+    // unconditionally by acceptCredentials, and the off-list ANTHROPIC_AUTH_TOKEN never comes back.
+    expect(Object.keys(list)).toEqual(["MY_KEY"]);
+  });
+
+  it("accept 阶段同一口径：byPhase.accept 的键再去平台 token 键", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { accept: ["GH_TOKEN", "MY_KEY"] } } });
+    const list = tokenlessCredentials("accept", { policy, universe: ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "MY_KEY"], tokenEnv: "GH_TOKEN", env });
+    expect(Object.keys(list)).toEqual(["MY_KEY"]);
+  });
+});
+
+describe("remedyPushArgs：宿主机 push 的参数数组 / remedyPushArgs: the host push argv", () => {
+  // #746 评审意见 2：hooksPath 置空与不 force 锁在纯函数里——从这里删掉任一项测试就红。
+  // Review item 2 on #746: the blanked hooksPath and no-force stay locked in a pure function — removing either here
+  // turns the test red.
+  it("普通 push、refspec 带全名、前面挂 -c core.hooksPath=/dev/null，没有 force", () => {
+    expect(remedyPushArgs("origin", "pr-910")).toEqual(["-c", "core.hooksPath=/dev/null", "push", "origin", "pr-910:pr-910"]);
+    expect(remedyPushArgs("origin", "pr-910").some((a) => a.includes("force"))).toBe(false);
+  });
+});
+
+describe("remedyComment：补救结果要不要评论 / remedyComment: whether the remedy outcome comments", () => {
+  afterEach(() => setTermLanguage("zh", {}));
+
+  // #746 评审意见 3：ok / stale / failed 三种结果的判定锁在纯函数里——stale 也评论时这里打红。
+  // Review item 3 on #746: the verdict over all three outcomes stays locked in a pure function — commenting on stale
+  // too turns this red.
+  it("只有 failed 返回正文（走 remedyCommentBody 的标记与脱敏），ok 和 stale 不评论", () => {
+    expect(remedyComment(messages(), "abc123", { kind: "ok", headSha: "def456" })).toBeUndefined();
+    expect(remedyComment(messages(), "abc123", { kind: "stale" })).toBeUndefined();
+    const body = remedyComment(messages(), "abc123", { kind: "failed", reason: "推送失败 ghp_0123456789abcdef" }, ["ghp_0123456789abcdef"]);
+    expect(body).toBeDefined();
+    expect(body?.split("\n")[0]).toBe(prAcceptRemedyMarker("abc123"));
+    expect(body).not.toContain("ghp_0123456789abcdef");
+    expect(body).toContain("***");
   });
 });

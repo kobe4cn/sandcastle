@@ -59,9 +59,12 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  */
 export async function startConsole(o: { root: string; port?: number }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
-  // 快照的每个字符串都要过脱敏，所以整串 JSON 序列化之后再过一遍。 / Every string in the snapshot goes through redaction, so the whole JSON-serialized string passes through it once more.
+  // 快照的每个字符串都要过脱敏：gateTail 每行在序列化前进一遍（秘密值带引号、反斜杠、换行时整串替换匹配不上），
+  // 整串 JSON 序列化之后再过一遍兜底。 / Every string in the snapshot goes through redaction: gateTail passes line by
+  // line before serialization (a secret with quotes, backslashes or newlines never matches after the whole-string
+  // pass), then the whole JSON-serialized string goes through once more as the second layer.
   const redact = consoleRedactor(o.root);
-  const line = (): string => redact(JSON.stringify(consoleSnapshot(o.root)));
+  const line = (): string => redact(JSON.stringify(consoleSnapshot(o.root, {}, redact)));
   const clients = new Set<Client>();
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
