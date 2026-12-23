@@ -302,9 +302,13 @@ function renderQueue(snap) {
     note.textContent = "";
     note.hidden = true;
   }
-  var rows = (q && q.rows) || [];
+  // 只有 fresh 快照才可能是「空队列」；缺失 / 损坏 / 过期 / 认不出的状态（或没有 q）只显示 note（fail-closed）。
+  // Only a fresh snapshot can be an "empty queue"; a missing / corrupt / stale / unknown status (or no q) shows just
+  // the note (fail-closed).
+  var fresh = !!q && q.status === "fresh";
+  var rows = (fresh && q.rows) || [];
   document.getElementById("queue").hidden = rows.length === 0;
-  document.getElementById("queue-empty").hidden = rows.length !== 0;
+  document.getElementById("queue-empty").hidden = !(fresh && rows.length === 0);
   var body = document.getElementById("queue-body");
   body.textContent = "";
   rows.forEach(function (r) {

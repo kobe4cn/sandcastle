@@ -236,4 +236,11 @@ describe("consolePage", () => {
     expect(html).toContain('id="queue-empty"');
     expect(html).toContain('id="queue-note"');
   });
+
+  it("只有 fresh 且没有行才显示「没有候选票」：缺失 / 损坏 / 过期快照不显示成空队列", () => {
+    const html = consolePage();
+    // 空状态的显示条件带上 status === "fresh"（fail-closed）。 / The empty state's condition includes status === "fresh" (fail-closed).
+    expect(html).toMatch(/var fresh = !!q && q\.status === "fresh";/);
+    expect(html).toContain('document.getElementById("queue-empty").hidden = !(fresh && rows.length === 0);');
+  });
 });
