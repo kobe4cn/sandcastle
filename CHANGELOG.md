@@ -1,6 +1,6 @@
 # 更新记录
 
-## Unreleased
+## 1.7.1
 
 - 子票的 blocker 关闭后不再被静默跳过 prep（#934）：prep 循环此前只按 updatedAt 判断「本次运行已 prep 过」，子票在 prep 后没被改过、而它的 blocker 后来关闭时（如 #928 关闭后的 #929），会被这条记录无声跳过——blocker 未关时前置检查还打日志，一关就什么都没有，队列快照为空、控制器空转。`src/prep-tried.ts` 新增 `PrepTriedEntry`（updatedAt + prep 后正文里的 open blockers）、纯函数 `prepAlreadyTried(entry, updatedAt, openNow)`（没记录 / updatedAt 变了 / 记录里的 blocker 本轮全关，都重新 prep；其余跳过）和文案函数 `prepTriedSkipLine(n)`；`src/main.ts` 的 prep 循环接线：命中跳过时打一行说明（更新票可重新触发，每张这类票每轮一行），判定仍在认领之前，写入记录时现读一次正文取 open blockers、读不到记 `[]`（退回只看 updatedAt 的老行为，不会变差）。`test/prep-tried.test.ts` 新增 7 条（判定五条 + 中英文文案各一条）；DEVELOPMENT.md 结构表、docs/internal/sandcastle.md 同步（closes #934）
 - agent 会话 `podman exec` 返回 125（no such exec session）或被看门狗强制结束（137）时，若本次会话 stream-json 的 result 行里已经出现过完成信号，就按正常结束处理（#922 之二，#929）：`src/session-complete.ts` 新增 `completionTracker` / `trackAgent`（每行流输出经 `parseStreamLine` 喂 tracker，只认 `type === "result"` 且 `result` 里含完成信号的行——提示词、工具结果里的这串文字不算）和 `completedDespiteLoss`（判定与 `src/models.ts` 撞限额前的守卫逐字一致：`EXEC_SESSION_LOST` / `isExecSessionLost` / `WATCHDOG_EXEC_LOST`）；`src/main.ts` 的 implement 会话在 `sandbox.run` 上接 catch，命中时合成一个带 `completionSignal` 的结果接着走后续步骤、终端打一行说明（`sessionCompleteLine`），这次会话的用量按 0 计；`withGitSetupRetry` 加 `settled` 参数（`settledByAgent` 按 run 参数里的 agent 从 WeakMap 查 tracker），已完成的会话不再原地重试。没有完成信号的照旧：#863 的原地重试和整段重跑行为不变；只在 podman 后端生效，自定义 sandbox（Daytona / ECS）不变。
