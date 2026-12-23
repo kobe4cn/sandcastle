@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, headings, idleSummary, lostHeadings, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentMentions, parentOf, prepBrokeBody, prepErrorSummary, prepStuckQuestion, restoredBody, rerunPassedFiles, splitChildren, ticketEstimate } from '../src/guide.ts';
+import { blockersOf, changedFiles as changedFilesWith, childrenParentMismatch, childrenToEndorse, expandOnly, flakyFailures, flakySignature, flakyEnvironmental, flakyTickets, flakyTriage, headings, idleSummary, lostHeadings, NEEDS_HUMAN_MARK, newlySplit, onlyTargets, parentCloseVerdict, parentMentions, parentOf, prepBrokeBody, prepErrorSummary, prepStuckQuestion, restoredBody, rerunPassedFiles, splitChildren, ticketEstimate } from '../src/guide.ts';
 import type { ForgeComment } from '../src/forge.ts';
+import { messages } from '../src/i18n.ts';
 import crm from '../examples/duckdb_crm/sandcastle.config.ts';
 import { setTermLanguage, termLanguage } from '../src/term.ts';
 
@@ -822,5 +823,159 @@ describe('prep 写坏正文的判定与恢复 prepBrokeBody / restoredBody（#88
     // 快照里本来就有 Split into：恢复成快照原样，不叠加 after 的版本 / the snapshot already has one: restore verbatim, no stacking
     const withSplit = `${snapshot}\n## Split into\n\n- #800 老子票\n`;
     expect(restoredBody(withSplit, `${withSplit}${split}`)).toBe(withSplit);
+  });
+});
+
+describe('Sandcastle 的父票关闭判定 parentCloseVerdict', () => {
+  const stateOf = (states: Record<number, 'open' | 'closed' | 'missing'>) => (n: number) => states[n] ?? 'missing';
+
+  it('没有 ## Scenario 的旧父票照旧可关（legacy），正文与评论里的待办不拖住', () => {
+    const body = ['## What to build', '', '- [ ] 还没做的页面', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    expect(parentCloseVerdict(body, ['- [ ] 评论里的待办'], stateOf({ 5: 'closed' }))).toEqual({ close: true, legacy: true });
+  });
+
+  it('## Scenario 写了「无用户场景」时没有待办就可关（legacy 为假）', () => {
+    const body = ['## Scenario', '', '无用户场景。', '', '## Split into', '', '- [x] #5 重构'].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({}))).toEqual({ close: true, legacy: false });
+  });
+
+  it('「无用户场景」时只核对遗留待办：正文有一条未勾选待办就拖住，原因带原文行', () => {
+    const body = ['## Scenario', '', '无用户场景。', '', '## What to build', '', '- [ ] 页面还没拆票'].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({}))).toEqual({ close: false, reasons: [{ kind: 'todo', line: '- [ ] 页面还没拆票' }] });
+  });
+
+  it('E2E 行指向的子票还没关闭时拖住（open 不算关闭）', () => {
+    const body = ['## Scenario', '', '- **E2E**: #5', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({ 5: 'open' }))).toEqual({ close: false, reasons: [{ kind: 'e2eNotClosed', n: 5 }] });
+  });
+
+  it('E2E 子票 missing（平台确认不存在）不算关闭，一样拖住', () => {
+    const body = ['## Scenario', '', '- **E2E**: #5', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({}))).toEqual({ close: false, reasons: [{ kind: 'e2eNotClosed', n: 5 }] });
+  });
+
+  it('E2E 子票不在 ## Split into 清单里时拖住，即使它已关闭', () => {
+    const body = ['## Scenario', '', '- **E2E**: #7', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({ 7: 'closed' }))).toEqual({ close: false, reasons: [{ kind: 'e2eNotInSplit', n: 7 }] });
+  });
+
+  it('E2E 子票已关闭且在 Split into、正文与评论都没有待办时可关', () => {
+    const body = [
+      '## Scenario', '', '角色：店员，入口：设置页。', '- **E2E**: #5', '',
+      '## Acceptance criteria', '', '- [ ] 场景能走通', '',
+      '## Split into', '', '- [x] #5 命令层', '- [x] #6 页面',
+    ].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({ 5: 'closed', 6: 'closed' }))).toEqual({ close: true, legacy: false });
+  });
+
+  it('E2E 已关闭但正文里还有未接手的待办时拖住', () => {
+    const body = [
+      '## Scenario', '', '- **E2E**: #5', '',
+      '## What to build', '', '- [ ] 邀请成员的页面还没拆票', '',
+      '## Split into', '', '- [x] #5 命令层',
+    ].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({ 5: 'closed' }))).toEqual({
+      close: false,
+      reasons: [{ kind: 'todo', line: '- [ ] 邀请成员的页面还没拆票' }],
+    });
+  });
+
+  it('可信作者评论里的待办也拖住', () => {
+    const body = ['## Scenario', '', '- **E2E**: #5', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    expect(parentCloseVerdict(body, ['页面和路由目前还没有子票：', '- [ ] 注册页面'], stateOf({ 5: 'closed' }))).toEqual({
+      close: false,
+      reasons: [{ kind: 'todo', line: '- [ ] 注册页面' }],
+    });
+  });
+
+  it('不可信作者评论里的待办拖不住：isTrustedAuthor 过滤发生在调用方，没传进来的 - [ ] 评论不影响结果', () => {
+    const body = ['## Scenario', '', '- **E2E**: #5', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    // 调用方（main.ts）只把可信作者的评论正文传进来；这条用例模拟「唯一一条 - [ ] 评论来自不可信作者、被过滤掉」
+    // / the caller (main.ts) passes only trusted authors' bodies; this simulates the only "- [ ]" comment coming from
+    // an untrusted author and being filtered out
+    expect(parentCloseVerdict(body, [], stateOf({ 5: 'closed' }))).toEqual({ close: true, legacy: false });
+  });
+
+  it('待办行带（→ #n）且 #n 已不是 open 的算已接手，全角半角括号都认，missing 也算接手', () => {
+    const mk = (todo: string) =>
+      ['## Scenario', '', '- **E2E**: #5', '', '## What to build', '', todo, '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    expect(parentCloseVerdict(mk('- [ ] 页面子票（→ #6）'), [], stateOf({ 5: 'closed', 6: 'closed' }))).toEqual({ close: true, legacy: false });
+    // #7 没写进状态表 → missing：票已删除说明接手方已不存在，不再拖住 / #7 absent → missing: a deleted ticket no longer holds
+    expect(parentCloseVerdict(mk('- [ ] 页面子票 (→ #7)'), [], stateOf({ 5: 'closed' }))).toEqual({ close: true, legacy: false });
+  });
+
+  it('→ #n 指的票还 open 时不算已接手，照样拖住', () => {
+    const body = [
+      '## Scenario', '', '- **E2E**: #5', '', '## What to build', '', '- [ ] 页面子票（→ #6）', '',
+      '## Split into', '', '- [x] #5 命令层',
+    ].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({ 5: 'closed', 6: 'open' }))).toEqual({
+      close: false,
+      reasons: [{ kind: 'todo', line: '- [ ] 页面子票（→ #6）' }],
+    });
+  });
+
+  it('待办行里多个 → #n 全部不是 open 才算已接手（一张还在做就仍拖住）', () => {
+    const mk = (todo: string) =>
+      ['## Scenario', '', '- **E2E**: #5', '', '## What to build', '', todo, '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    expect(parentCloseVerdict(mk('- [ ] 命令与页面（→ #6）（→ #7）'), [], stateOf({ 5: 'closed', 6: 'closed', 7: 'open' }))).toEqual({
+      close: false,
+      reasons: [{ kind: 'todo', line: '- [ ] 命令与页面（→ #6）（→ #7）' }],
+    });
+    expect(parentCloseVerdict(mk('- [ ] 命令与页面（→ #6）（→ #7）'), [], stateOf({ 5: 'closed', 6: 'closed', 7: 'closed' }))).toEqual({ close: true, legacy: false });
+  });
+
+  it('## Split into 和 ## Acceptance criteria 两节里的 - [ ] 不算待办', () => {
+    const body = [
+      '## Scenario', '', '- **E2E**: #5', '',
+      '## Acceptance criteria', '', '- [ ] 场景能走通', '',
+      '## Split into', '', '- [ ] #5 命令层', '- [x] #6 页面',
+    ].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({ 5: 'closed', 6: 'closed' }))).toEqual({ close: true, legacy: false });
+  });
+
+  it('超长待办行的原文截到 200 字，控制字符（CR / TAB）不误伤判定', () => {
+    const long = '- [ ] ' + '超长'.repeat(300);
+    const body = ['## Scenario', '', '- **E2E**: #5', '', '## What to build', '', long, '', '## Split into', '', '- [x] #5 命令层'].join('\n');
+    const v = parentCloseVerdict(body, ['- [ ] 评论\t待办（→ #6）\r'], stateOf({ 5: 'closed', 6: 'closed' }));
+    expect(v).toEqual({ close: false, reasons: [{ kind: 'todo', line: long.slice(0, 200) }] });
+  });
+
+  it('多个原因逐条返回：E2E 未关闭和遗留待办同时给出', () => {
+    const body = [
+      '## Scenario', '', '- **E2E**: #5', '', '## What to build', '', '- [ ] 页面还没拆票', '',
+      '## Split into', '', '- [x] #5 命令层',
+    ].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({ 5: 'open' }))).toEqual({
+      close: false,
+      reasons: [{ kind: 'e2eNotClosed', n: 5 }, { kind: 'todo', line: '- [ ] 页面还没拆票' }],
+    });
+  });
+});
+
+describe('Sandcastle 的父票拦下评论 parentHeld', () => {
+  it('中文：列出各条原因，说明补齐后下一轮自动关闭或由人手动关闭', () => {
+    const s = messages('zh').parentHeld([
+      { kind: 'e2eNotClosed', n: 5 },
+      { kind: 'todo', line: '- [ ] 注册页面还没拆票' },
+    ]);
+    expect(s).toContain('#5');
+    expect(s).toContain('还没关闭');
+    expect(s).toContain('- [ ] 注册页面还没拆票');
+    expect(s).toContain('自动关闭');
+    expect(s).toContain('手动关闭');
+  });
+
+  it('英文：parentHeld 列出原因并说明会自动关闭（英文文案单列一条）', () => {
+    const s = messages('en').parentHeld([
+      { kind: 'noE2E' },
+      { kind: 'e2eNotInSplit', n: 7 },
+      { kind: 'todo', line: '- [ ] invite-members page' },
+    ]);
+    expect(s).toContain('**E2E**');
+    expect(s).toContain('#7');
+    expect(s).toContain('- [ ] invite-members page');
+    expect(s).toMatch(/automatically/i);
+    expect(s).toMatch(/manually/i);
   });
 });

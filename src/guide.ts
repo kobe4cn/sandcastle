@@ -7,7 +7,7 @@
  * How guides are written: the `## Implementation guide` template in prompts/ticket-sizing.md.
  */
 
-import { bodiesBy, type ForgeComment } from "./forge.ts";
+import { bodiesBy, type ForgeComment, type IssueState } from "./forge.ts";
 import { messages, type Messages } from "./i18n.ts";
 import { t } from "./term.ts";
 import { isAgentLogin, type Author } from "./trust.ts";
@@ -334,6 +334,93 @@ export const splitChildren = (body: string): number[] => {
     .filter((n): n is string => n !== undefined)
     .map(Number);
   return [...new Set(refs)];
+};
+
+/**
+ * 父票暂时不能关的一条原因（parentCloseVerdict 的返回）：`## Scenario` 里没有 E2E 行 / E2E 子票不在
+ * `## Split into` 里 / E2E 子票没关闭（`missing` 也算）/ 一条未接手的待办（line 是原文行，截到 200 字）。纯函数只出结构，文案在 i18n。
+ * One reason a parent ticket can't close yet (returned by parentCloseVerdict): no E2E line in `## Scenario` / the E2E
+ * child isn't in `## Split into` / the E2E child isn't closed (`missing` included) / a not-yet-handed-off todo (line is
+ * the raw line, truncated to 200 chars). The pure function returns structure only; wording lives in i18n.
+ */
+export type ParentHoldReason =
+  | { kind: "noE2E" }
+  | { kind: "e2eNotInSplit"; n: number }
+  | { kind: "e2eNotClosed"; n: number }
+  | { kind: "todo"; line: string };
+
+/** 找正文里的待办行：`- [ ]` 开头的列表项（含全行原文）。 / Todo lines in a text: list items starting with `- [ ]` (raw line kept). */
+const todoLines = (text: string): string[] =>
+  text
+    .split("\n")
+    .filter((line) => /^\s*[-*+]\s+\[ \]/.test(line))
+    .map((line) => line.trim());
+
+/** 去掉正文里某个 `## ` 一节（含标题行，到下一个 `## ` 为止）：parentCloseVerdict 找待办前去掉排除的两节用。 / Remove a `## ` section (heading included, up to the next `## `) from a body: parentCloseVerdict strips the two excluded sections before looking for todos. */
+const stripSection = (body: string, title: string) =>
+  body.replace(new RegExp(`^##\\s*${title}[^\\n]*\\n[\\s\\S]*?(?=^##\\s|(?![\\s\\S]))`, "gmi"), "");
+
+/**
+ * 关父票前核对场景与遗留待办（#766，#764 之二）：`## Scenario` 为空 → 拆票规则改版前的旧父票不做任何核对、
+ * 照旧关（legacy，ADR 0013），被它 block 的票不能因为新规则永远排不上；写了「无用户场景」→ 只核对遗留待办；
+ * 否则 E2E 行指向的场景子票必须在 `## Split into` 里且已关闭（`missing` 不算关闭）。
+ * 待办 = 未勾选的 `- [ ]` 行（正文去掉 `## Split into`、`## Acceptance criteria` 两节后，加上 commentBodies）；
+ * 行里带 `→ #n`（prep 写全角括号 `（→ #n）`，半角也认）且每个 #n 都已不是 open 的算已接手（`missing` 算接手——
+ * 票已删除、没有东西可等；和 E2E 那条语义相反）。commentBodies 由调用方先过滤成可信作者的正文（ADR 0006），
+ * 不可信作者的待办拖不住父票。不满足时逐条给原因，全部满足才可关。
+ * Check the scenario and leftover todos before closing a parent (#766, #764 part 2): an empty `## Scenario` means a
+ * legacy parent split before the rule change — it skips every check and closes as before (legacy, ADR 0013), so tickets
+ * it block aren't stuck behind the new rules; "no user scenario" in the section means only the todos are checked;
+ * otherwise the child the E2E line points at must be in `## Split into` and closed (`missing` doesn't count as closed).
+ * Todos are unchecked `- [ ]` lines (the body minus the `## Split into` and `## Acceptance criteria` sections, plus
+ * commentBodies); a line carrying `→ #n` (prep writes full-width parens, half-width recognized too) where every #n is
+ * no longer open counts as handed off (`missing` counts as handed off — the ticket is gone, nothing to wait for; the
+ * opposite of the E2E rule). The caller filters commentBodies down to trusted authors' bodies first (ADR 0006); an
+ * untrusted author's todos don't hold the parent. Returns each reason when the checks don't pass; closeable only when
+ * all pass.
+ */
+export const parentCloseVerdict = (
+  body: string,
+  commentBodies: readonly string[],
+  stateOf: (n: number) => IssueState,
+): { close: true; legacy: boolean } | { close: false; reasons: ParentHoldReason[] } => {
+  const scenario = section(body, "Scenario");
+  // 没有 ## Scenario 的旧父票不做任何核对，照旧关（ADR 0013）：被它 block 的票不能因为新规则永远排不上。
+  // Legacy parents without ## Scenario skip every check and close as before (ADR 0013): tickets they block must not
+  // be stuck forever behind the new rules.
+  if (scenario === "") return { close: true, legacy: true };
+  const reasons: ParentHoldReason[] = [];
+  if (!scenario.includes("无用户场景")) {
+    // E2E 行：列表项以 `**E2E**` 开头，行内第一个票号指向场景子票；有几行核对几行。
+    // E2E lines: list items starting with `**E2E**`, the first number on the line points at the scenario child;
+    // every line is checked.
+    const e2e = scenario
+      .split("\n")
+      .filter((line) => /^\s*[-*+]\s+\*\*E2E\*\*/.test(line))
+      .map((line) => line.match(/#(\d+)/)?.[1])
+      .filter((n): n is string => n !== undefined)
+      .map(Number);
+    if (e2e.length === 0) reasons.push({ kind: "noE2E" });
+    const children = splitChildren(body);
+    for (const n of e2e) {
+      if (!children.includes(n)) reasons.push({ kind: "e2eNotInSplit", n });
+      else if (stateOf(n) !== "closed") reasons.push({ kind: "e2eNotClosed", n });
+    }
+  }
+  // 待办：正文去掉两节排除清单后，加上评论一起找；行里的每个 → #n 都不再是 open 才算接手（fail-closed）。
+  // Todos: search the body minus the two excluded sections plus the comments; a line counts as handed off only when
+  // every → #n on it is no longer open (fail-closed).
+  const todos = [...todoLines(stripSection(stripSection(body, "Split into"), "Acceptance criteria")), ...commentBodies.flatMap(todoLines)];
+  for (const line of todos) {
+    const refs = [...line.matchAll(/→\s*#(\d+)/g)].map((m) => Number(m[1]));
+    if (refs.length > 0 && refs.every((n) => stateOf(n) !== "open")) continue;
+    // line 是不可信原文（正文 / 评论），要进 issue 评论，截断到 200 字（与 forge 错误输出的截断一致）。
+    // line is untrusted raw text (body / comment) that lands in an issue comment; truncate to 200 chars
+    // (same as forge error output truncation).
+    reasons.push({ kind: "todo", line: line.slice(0, 200) });
+  }
+  if (reasons.length > 0) return { close: false, reasons };
+  return { close: true, legacy: false };
 };
 
 /**
