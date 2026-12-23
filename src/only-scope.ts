@@ -3,7 +3,7 @@
 // Pure functions for the hot-reloaded scope (#874): parsing the only.txt list, the file replacing the
 // environment variable, and rebuilding the scope after a re-read. No file or forge access here: main.ts's
 // reloadOnly / refreshOnly do the orchestration, and this module keeps the merge rules unit-testable.
-import type { OnlyExpansion } from "./guide.ts";
+import { parentMentions, type OnlyExpansion } from "./guide.ts";
 
 /**
  * 解析范围名单（#874）：逗号或换行分隔，去空白后 `#` 开头的行整行当注释、空行跳过；逗号后带 `#` 的票引用
@@ -124,4 +124,29 @@ export const onlyReloadAction = (roots: number[] | undefined, prevScoped: boolea
   if (prevPaused) return { kind: "stillPaused" };
   if (prevScoped) return { kind: "keep" };
   return { kind: "pause" };
+};
+
+/**
+ * 一张票算不算在指定范围里（#961，#958 的决定 2、3）：票号本身在名单里，或正文 `## Parent` 指向的父票在名单里。
+ * Parent 只认一层、不递归——roots 要传 only.txt 的原始名单（onlyRoots），不是展开后的 scope；孙票的 Parent 指向
+ * 名单里票的子票不算，得靠 prep 把它写进那张子票的 Split into 才进范围。Parent 解析严格、fail-closed：
+ * `parentMentions` 去重后不是恰好一个号（孙票写的 `#祖父（由 #父票 拆出）` 是两个号）、或号不是安全正整数
+ *（`#0`、超长数字），都不认 Parent，只看票号本身。`## Parent` 任何人都能写，范围扩大由调用方的可信作者过滤
+ *（holdUntrusted / sandcastle:trusted）兜底（ADR 0006），本函数不放宽它。
+ * Whether a ticket counts as in scope (#961, decisions 2 and 3 of #958): its own number is in the list, or the parent
+ * its body's `## Parent` points to is. Parent counts one level only, no recursion — pass roots as the raw only.txt
+ * list (onlyRoots), never the expanded scope; a grandchild whose Parent names a listed ticket's child doesn't count,
+ * it enters the scope through that child's Split into instead. The Parent parse is strict and fail-closed: when
+ * parentMentions dedupes to anything other than exactly one number (a grandchild's `#grandparent (split from
+ * #parent)` holds two), or the number isn't a safe positive integer (`#0`, an overlong digit run), Parent doesn't
+ * count and only the ticket's own number decides. Anyone can write `## Parent`, so the widened scope still goes
+ * through the caller's trusted-author filter (holdUntrusted / sandcastle:trusted, ADR 0006); this function never
+ * bypasses it.
+ */
+export const inOnlyScope = (number: number, body: string, roots: readonly number[]): boolean => {
+  if (roots.includes(number)) return true;
+  const parents = parentMentions(body);
+  if (parents.length !== 1) return false;
+  const parent = parents[0];
+  return Number.isSafeInteger(parent) && parent > 0 && roots.includes(parent);
 };

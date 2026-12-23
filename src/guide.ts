@@ -810,15 +810,17 @@ export interface OnlyExpansion {
 
 /**
  * 展开 SANDCASTLE_ONLY 的选中范围（#623）：被选票正文 `## Split into` 清单里的子票自动算进范围，子票再拆出的
- * 孙票递归也算（BFS，visited 防环，深度上限 3、总数上限 100）。只认清单本身，不认子票正文里自称的 `## Parent`——
- * 任何人都能写（宿主机的决定）。`bodyOf` 返回 undefined（查不到正文）时这张票不展开：fail-closed，宁可范围
+ * 孙票递归也算（BFS，visited 防环，深度上限 3、总数上限 100）。展开本身仍只认 Split into 清单；`## Parent`
+ * 指回名单内父票的票由 only-scope.ts 的 `inOnlyScope` 另行算进范围（#958 的决定，#961），可信作者过滤照旧兜底。
+ * `bodyOf` 返回 undefined（查不到正文）时这张票不展开：fail-closed，宁可范围
  * 不变也不按猜的扩大。返回每张被选票展开出的全部后代和已拆分的票（OnlyExpansion）；一张票的正文在一次展开里只取一次。
  * Expand the SANDCASTLE_ONLY selection (#623): children listed in a selected ticket's `## Split into` count as in
  * scope automatically, and grandchildren recursively (BFS, visited against cycles, depth cap 3, total cap 100).
- * Only the list itself counts, never a `## Parent` self-declared in a child's body — anyone can write that (the
- * host's decision). A bodyOf returning undefined (body unavailable) leaves that ticket unexpanded: fail-closed —
- * the scope stays put rather than widening on a guess. Returns every selected ticket's full descendant list and the
- * tickets that have split (OnlyExpansion); a ticket's body is fetched once per expansion.
+ * The expansion itself still counts only the Split into list; a ticket whose `## Parent` names a listed parent
+ * enters the scope through only-scope.ts's `inOnlyScope` instead (the #958 decision, #961), with the trusted-author
+ * filter still as the backstop. A bodyOf returning undefined (body unavailable) leaves that ticket unexpanded:
+ * fail-closed — the scope stays put rather than widening on a guess. Returns every selected ticket's full descendant
+ * list and the tickets that have split (OnlyExpansion); a ticket's body is fetched once per expansion.
  */
 export const expandOnly = (roots: number[], bodyOf: (n: number) => string | undefined): OnlyExpansion => {
   // 备忘 bodyOf：同一张票（多个被选票共用的后代）只取一次正文。 / Memoize bodyOf: a ticket shared by several roots has its body fetched once.

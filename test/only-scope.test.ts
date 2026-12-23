@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextScope, onlyReloadAction, parseOnly, resolveOnlyRoots } from "../src/only-scope.ts";
+import { inOnlyScope, nextScope, onlyReloadAction, parseOnly, resolveOnlyRoots } from "../src/only-scope.ts";
 import { onlyTicketNumbers } from "../src/lifecycle.ts";
 import { expandOnly, type OnlyExpansion } from "../src/guide.ts";
 
@@ -123,6 +123,44 @@ describe("nextScope（#874：重读后重建范围）", () => {
     const pass2 = nextScope([12], pass1.byRoot, second);
     expect(pass2.byRoot.get(12)).toEqual(new Set([13, 14]));
     expect([...pass2.scope].sort()).toEqual(["12", "13", "14"]);
+  });
+});
+
+describe("inOnlyScope（#961：## Parent 指向的父票在名单里也认）", () => {
+  it("票号本身在名单里就算，不看正文", () => {
+    expect(inOnlyScope(12, "", [12])).toBe(true);
+    expect(inOnlyScope(12, "## What to build\n\n做。", [12, 15])).toBe(true);
+  });
+
+  it("父票在名单里：## Parent 标题同一行写票号", () => {
+    expect(inOnlyScope(500, "## Parent #494\n\n做。", [494])).toBe(true);
+  });
+
+  it("父票在名单里：## Parent 下一行写票号；同一票号重复出现去重后仍恰好一个，照认", () => {
+    expect(inOnlyScope(500, "## Parent\n\n#494\n\n做。", [494])).toBe(true);
+    expect(inOnlyScope(500, "## Parent\n\n#494\n\n（再提一次 #494）", [494])).toBe(true);
+  });
+
+  it("父票不在名单里的子票不算", () => {
+    expect(inOnlyScope(500, "## Parent\n\n#494", [15])).toBe(false);
+  });
+
+  it("正文没有 ## Parent 段不算：别处的 #494 不当父票", () => {
+    expect(inOnlyScope(500, "## What to build\n\n照 #494 做。", [494])).toBe(false);
+  });
+
+  it("畸形 Parent fail-closed：两个不同票号（孙票的 `#494（由 #500 拆出）`）不认 Parent", () => {
+    expect(inOnlyScope(600, "## Parent\n\n#494（由 #500 拆出）", [494, 500])).toBe(false);
+  });
+
+  it("畸形 Parent fail-closed：#0 和超出安全整数的超长数字不认 Parent", () => {
+    expect(inOnlyScope(600, "## Parent #0", [0])).toBe(false);
+    expect(inOnlyScope(600, "## Parent #99999999999999999999", [99999999999999999999])).toBe(false);
+  });
+
+  it("只认一层不递归：孙票的 Parent 指向名单里票的子票不算", () => {
+    // 名单里只有 12；13 是 12 拆出的子票；孙票 14 的 Parent 指向 13——不往上爬，不算。
+    expect(inOnlyScope(14, "## Parent #13", [12])).toBe(false);
   });
 });
 
