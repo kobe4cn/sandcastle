@@ -536,10 +536,16 @@ async function runAgent<T extends AgentRun>(
     (p, r, hit) => {
       usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage, meta));
       // 真撞限额记一条 resource / usage limit 事件（#636，#274 定的「撞限额记一条」挪到这里）：所有阶段都在这按档案记；
-      // 按 limits.json 记录跳过走不到 onLimited、不记。常规限额通知仍由原处发（limitedComment / prep 分支的 notifier）。
+      // 按 limits.json 记录跳过走不到 onLimited、不记。常规限额通知仍由原处发（limitedComment / prep 分支的 notifier），
+      // 这里只在 hit.checkConfig（#756，同一档案连续 3 次可疑限额）时补一条 limited 通知，请人检查档案配置。
       // A fresh limit hit records one resource / usage-limit event (#636 — #274's "one event per limit hit" moved here):
       // every phase records per profile at this spot; a skip by limits.json records never reaches onLimited and records
-      // nothing. Ordinary limit notifications still go out from their original spots (limitedComment / the prep branch's notifier).
+      // nothing. Ordinary limit notifications still go out from their original spots (limitedComment / the prep branch's
+      // notifier); here a limited notification goes out only on hit.checkConfig (#756, the same profile suspected 3 times
+      // in a row), asking a human to check the profile's config.
+      if (hit?.checkConfig) {
+        void notifier({ event: "limited", issue, url: forge.issueUrl?.(issue), reason: M.notifySuspectedLimit(p.name) });
+      }
       if (hit !== undefined) {
         recordIssueFailure(new Error(hit.message), {
           issue,

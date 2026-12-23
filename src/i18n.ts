@@ -558,6 +558,9 @@ const zh = {
   /** 通知 limited 事件的原因：全部档案撞限额进入等待（#133）。 / The limited event's reason: every profile hit its limit and the run waits (#133). */
   notifyLimited: (phase: string, profiles: readonly string[], until: string) =>
     `阶段 ${phase} 的档案（${profiles.join("、")}）都撞上了用量限额，预计 ${until}（本地时间）恢复后接着跑。`,
+  /** 通知 limited 事件的原因：同一第三方档案连续 3 次可疑限额、期间没有成功过，请人检查档案配置（#756）。 / The limited event's reason: the same third-party profile was a suspected limit 3 times in a row with no success in between; a human is asked to check its config (#756). */
+  notifySuspectedLimit: (profile: string) =>
+    `档案 ${profile} 连续 3 次被第三方端点报 unrecognized_model（疑似限额），期间没有成功过；多半是模型名或端点配错了，请检查该档案的 ANTHROPIC_DEFAULT_*_MODEL 和 ANTHROPIC_BASE_URL。`,
   /** 通知 limited 事件的原因：prep 撞限额，只写恢复时间（#133）。 / The limited event's reason: prep hit its limit, the reset time only (#133). */
   notifyPrepLimited: (until: string) => `prep 撞上了用量限额，预计 ${until}（本地时间）恢复后接着跑。`,
   /** 通知 stuck 事件的原因：prep 会话在沙箱里打的 stuck（#133）。 / The stuck event's reason: a stuck label the prep session added in the sandbox (#133). */
@@ -973,6 +976,9 @@ const en: Messages = {
   notifyActionNoCommits: "No commits on the branch yet.",
   notifyLimited: (phase, profiles, until) =>
     `every profile for phase ${phase} (${profiles.join(", ")}) hit its usage limit; the run resumes around ${until} (local time).`,
+  /** 通知 limited 事件的原因：同一第三方档案连续 3 次可疑限额、期间没有成功过，请人检查档案配置（#756）。 / The limited event's reason: the same third-party profile was a suspected limit 3 times in a row with no success in between; a human is asked to check its config (#756). */
+  notifySuspectedLimit: (profile) =>
+    `profile ${profile} was reported unrecognized_model (a suspected usage limit) by the third-party endpoint 3 times in a row with no success in between; the model name or the endpoint is probably misconfigured — check the profile's ANTHROPIC_DEFAULT_*_MODEL and ANTHROPIC_BASE_URL.`,
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,
   notifyPrepStuck: "prep needs a human decision or more information; see the comments on the ticket.",
   notifyPrepStuckAction: (question, stuckLabel) => `${question}\n\nAnswer in a comment on the ticket, then remove \`${stuckLabel}\`.`,

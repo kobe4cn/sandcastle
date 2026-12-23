@@ -161,6 +161,18 @@ describe("通知原因（#133）", () => {
       .toBe("every profile for phase implement (opus, glm) hit its usage limit; the run resumes around 2026/11/26 11:02:00 (local time).");
   });
 
+  it("可疑限额连续 3 次的提醒：中英都带档案名和要检查的环境变量名（#756）", () => {
+    expect(messages("zh").notifySuspectedLimit("glm"))
+      .toBe("档案 glm 连续 3 次被第三方端点报 unrecognized_model（疑似限额），期间没有成功过；多半是模型名或端点配错了，请检查该档案的 ANTHROPIC_DEFAULT_*_MODEL 和 ANTHROPIC_BASE_URL。");
+    expect(messages("en").notifySuspectedLimit("glm"))
+      .toBe("profile glm was reported unrecognized_model (a suspected usage limit) by the third-party endpoint 3 times in a row with no success in between; the model name or the endpoint is probably misconfigured — check the profile's ANTHROPIC_DEFAULT_*_MODEL and ANTHROPIC_BASE_URL.");
+    for (const lang of ["zh", "en"] as const) {
+      const reason = messages(lang).notifySuspectedLimit("glm");
+      expect(reason).toContain("glm");
+      expect(reason).toContain("ANTHROPIC_DEFAULT_");
+    }
+  });
+
   it("prep 撞限额只写恢复时间；prep stuck 让人看票上的评论", () => {
     expect(messages("zh").notifyPrepLimited("2026/11/26 11:02:00")).toBe("prep 撞上了用量限额，预计 2026/11/26 11:02:00（本地时间）恢复后接着跑。");
     expect(messages("en").notifyPrepLimited("2026/11/26 11:02:00")).toBe("prep hit its usage limit; it resumes around 2026/11/26 11:02:00 (local time).");
