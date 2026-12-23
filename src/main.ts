@@ -5721,7 +5721,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       if (result?.verdict === "merge") {
         // 留人评论的导语：两种出口（条件不满足 / 闸门拦下）共用一条。
         // The hold comment's lead: shared by both exits (an unmet condition / a gate hold).
-        const holdLead = t("PR 验收没有达到自动合并的条件，留给人处理，原因见下面的验收报告。", "The PR acceptance didn't meet the auto-merge conditions; left for a human, the reason is in the acceptance report below.");
+        const holdLead = t("PR 验收没有达到自动合并的条件，留给人处理，原因见下。", "The PR acceptance didn't meet the auto-merge conditions; left for a human, the reason follows.");
         // 依据（AC1）：关联票任一有验收标准（ticketEstimate 的 criteria > 0）就算有；读票抛错按没有（fail-closed）。
         // The basis (AC1): any linked ticket with acceptance criteria (ticketEstimate's criteria > 0) counts; a throw reading one counts as none (fail-closed).
         const hasTicketCriteria = c.closingIssues.some((n) => {
