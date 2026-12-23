@@ -1,21 +1,27 @@
 // 控制台服务（sandpipe ui，ADR 0018）：独立进程、只绑 127.0.0.1、node:http 不加依赖。
 // 鉴权照预览网关（src/sandbox/preview.ts 的 GATEWAY_SOURCE）：启动时生成 token，带 ?token= 的请求换成
 // HttpOnly / SameSite=Strict 的 cookie 后 302 回去掉 token 的地址，之后一律凭 cookie；不设 Max-Age——
-// token 在进程存活期间一直有效。所有路由（/、/events、未知路径）都先过鉴权，没过一律 401；Host 头必须指向
-// 本机这个端口（127.0.0.1 或 localhost），防 DNS rebinding，不符合 403。--port 指定的端口被占用时打一句提示、
-// 退出码 1。GET /events 是 SSE：连上推一次，之后每 2 秒推一次快照（先 JSON 序列化再整串过脱敏），连接断开
-// 清掉自己的定时器，close() 结束全部连接。
+// token 在进程存活期间一直有效。所有路由（/、/events、/api/*、未知路径）都先过鉴权：读路由（页面、/events、
+// GET /api/nonce）没过一律 401，写路由（POST /api/*，#685）没过一律 403 且带 ?token= 也不换 cookie——写操作
+// 不该被一个能猜到 token 的跨站请求顺手发出。Host 头必须指向本机这个端口（127.0.0.1 或 localhost），防
+// DNS rebinding，不符合 403。写操作还要过 actions.ts 的 Origin 与一次性 nonce 两道门，GET 永远不写文件。
+// --port 指定的端口被占用时打一句提示、退出码 1。GET /events 是 SSE：连上推一次，之后每 2 秒推一次快照
+// （先 JSON 序列化再整串过脱敏），连接断开清掉自己的定时器，close() 结束全部连接。
 // The console server (sandpipe ui, ADR 0018): its own process, bound to 127.0.0.1 only, node:http with no extra
 // dependencies. Auth follows the preview gateway (GATEWAY_SOURCE in src/sandbox/preview.ts): a token is minted at
 // startup, a request carrying ?token= gets a HttpOnly / SameSite=Strict cookie and a 302 back to the address with
 // the token stripped, and everything after rides on the cookie; no Max-Age — the token lasts while the process
-// lives. Every route (/, /events, unknown paths) passes auth first and gets 401 otherwise; the Host header must
-// name this local port (127.0.0.1 or localhost) to guard against DNS rebinding, 403 otherwise. A --port already
-// taken answers with one line and exit code 1. GET /events is SSE: one push on connect, then one every 2 seconds
+// lives. Every route (/, /events, /api/*, unknown paths) passes auth first: reads (the page, /events, GET
+// /api/nonce) get 401 otherwise, writes (POST /api/*, #685) get 403 — and a ?token= on a write never mints a
+// cookie either, so a cross-site request that merely guessed the token cannot fire a write on the way. The Host
+// header must name this local port (127.0.0.1 or localhost) to guard against DNS rebinding, 403 otherwise. A write
+// still has to pass actions.ts's Origin and one-time-nonce gates; GET never writes files. A --port already taken
+// answers with one line and exit code 1. GET /events is SSE: one push on connect, then one every 2 seconds
 // (JSON-serialized, then the whole string through redaction), each connection clearing its own timer on disconnect,
 // and close() ends them all.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { createNonces, handleAction, matchApiRoute } from "./actions.ts";
 import { consolePage } from "./page.ts";
 import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
@@ -52,25 +58,37 @@ const cookieOf = (header: string | undefined): string | undefined => {
 const hostOk = (header: string | undefined, port: number): boolean =>
   header === `127.0.0.1:${port}` || header === `localhost:${port}`;
 
+/** 是不是写路由（POST 打到四个写操作之一）：鉴权层据此区分 401（读路由）和 403（写路由）。 / Whether this is a write route (a POST hitting one of the four write actions): the auth layer tells 401 (read routes) from 403 (write routes) by it. */
+const writeRoute = (pathname: string, method: string | undefined): boolean => method === "POST" && matchApiRoute(pathname)?.kind === "action";
+
+/** 单值化一个请求头：多值（node 拼成的数组）算没带，fail-closed。 / Narrows a request header to one value: multi-valued (node's array) counts as absent, fail-closed. */
+const headerOne = (v: string | string[] | undefined): string | undefined => (typeof v === "string" ? v : undefined);
+
 /** 一个 SSE 客户端：响应和它自己的推送定时器。 / One SSE client: the response plus its own push timer. */
 type Client = { res: ServerResponse; timer: NodeJS.Timeout };
 
 /**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
- * 它的缓存 state——只读缓存，绝不在这里碰平台；不传时不带 todo 键，行为和原来一样。返回打印给用户的链接
- * （token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数（测试观察断开清理用）和 close()；listen
- * 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、清掉定时器、停掉监听并关掉面板的定时器，
- * ui() 在 SIGINT 里调它。
+ * 它的缓存 state——只读缓存，绝不在这里碰平台；不传时不带 todo 键，行为和原来一样。now 只注入 nonce 表的时钟
+ * （测试验过期用）。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
+ * nonce 表放在这里的闭包里）；GET /api/nonce 只发 nonce、不写文件。返回打印给用户的链接（token 只在这里出现
+ * 一次）、实际绑到的地址和端口、在连的 SSE 数（测试观察断开清理用）和 close()；listen 失败（端口被占用等）
+ * reject 给 ui() 接住；close() 结束全部 SSE、清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
  * Starts the console (tests call it in-process, with port: 0 for a random port). With todo — the to-do panel (built
  * by ui, a fake in tests) — the snapshot carries its cached state, cache reads only, the platform is never touched
- * here; without it the snapshot has no todo key and behaves exactly as before. Returns the link printed for the
- * user (the token shows up only there), the address and port actually bound, the live SSE count (tests watch it to
- * check disconnect cleanup) and close(); listen failures (a taken port and the like) reject for ui() to catch;
- * close() ends every SSE connection, clears the timers, stops the listener and closes the panel's timer too — ui()
- * calls it from SIGINT.
+ * here; without it the snapshot has no todo key and behaves exactly as before. now only injects the nonce table's
+ * clock (tests checking expiry). POST /api/* writes go to actions.ts's handleAction (the Origin and one-time-nonce
+ * gates live there, the nonce table in this closure); GET /api/nonce issues a nonce and writes nothing. Returns the
+ * link printed for the user (the token shows up only there), the address and port actually bound, the live SSE count
+ * (tests watch it to check disconnect cleanup) and close(); listen failures (a taken port and the like) reject for
+ * ui() to catch; close() ends every SSE connection, clears the timers, stops the listener and closes the panel's
+ * timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void } }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; now?: () => number }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
+  // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
+  // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
+  const nonces = createNonces(o.now);
   // 快照的每个字符串都要过脱敏：gateTail 每行在序列化前进一遍（秘密值带引号、反斜杠、换行时整串替换匹配不上），
   // 整串 JSON 序列化之后再过一遍兜底。 / Every string in the snapshot goes through redaction: gateTail passes line by
   // line before serialization (a secret with quotes, backslashes or newlines never matches after the whole-string
@@ -115,7 +133,15 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       return;
     }
     const q = u.searchParams.get("token");
+    // 写路由不换 cookie（本票 decided 评论 1）：带 ?token= 的 POST 一律 403，不走 302——写操作不该被一个只猜到
+    // token 的请求顺手发出，也不能靠 URL 里的 token 完成。 / Write routes never mint a cookie (this ticket's
+    // decided comment 1): a POST carrying ?token= always gets 403 instead of the 302 — a write must not be fired by
+    // a request that only guessed the token, nor completed by a token sitting in a URL.
     if (q !== null) {
+      if (writeRoute(u.pathname, req.method)) {
+        deny(res, 403, t("sandpipe ui：写操作不接受 URL 里的 token，请从页面操作", "sandpipe ui: writes don't take a token from the URL; act from the page"));
+        return;
+      }
       if (!tokenOk(q, hash)) {
         deny(res, 401, t("sandpipe ui：用启动时打印的链接打开", "sandpipe ui: open the link printed at startup"));
         return;
@@ -129,7 +155,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       return;
     }
     if (!tokenOk(cookieOf(req.headers.cookie), hash)) {
-      deny(res, 401, t("sandpipe ui：用启动时打印的链接打开", "sandpipe ui: open the link printed at startup"));
+      // 写路由 cookie 不过回 403（本票 decided 评论 1：验收标准的「任一不满足返回 403」），读路由照旧 401。
+      // A write route answers 403 on a failed cookie (this ticket's decided comment 1, the acceptance criterion's
+      // "any of the three unmet gets 403"); reads keep the old 401.
+      deny(res, writeRoute(u.pathname, req.method) ? 403 : 401, t("sandpipe ui：用启动时打印的链接打开", "sandpipe ui: open the link printed at startup"));
       return;
     }
     if (u.pathname === "/events") {
@@ -139,6 +168,43 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     if (u.pathname === "/") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(consolePage());
+      return;
+    }
+    const route = matchApiRoute(u.pathname);
+    if (route !== null) {
+      if (route.kind === "nonce") {
+        // GET /api/nonce 只发一次性 nonce：内存里发，不写任何文件；其他方法 405。 / GET /api/nonce only issues a
+        // one-time nonce: handed out in memory, no file written; other methods get 405.
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(`${JSON.stringify({ nonce: nonces.issue() })}\n`);
+        return;
+      }
+      // 写操作只认 POST（GET 永远不写文件），请求体不用、直接丢掉。 / Writes only take POST (GET never writes
+      // files); the request body is unused and just drained.
+      if (req.method !== "POST") {
+        deny(res, 405, t("sandpipe ui：这个接口只认 POST", "sandpipe ui: this endpoint only accepts POST"));
+        return;
+      }
+      req.resume();
+      void handleAction(o.root, { action: route.action, rawTarget: route.rawTarget, origin: headerOne(req.headers.origin), nonce: headerOne(req.headers["x-sandpipe-nonce"]) }, { nonces, port })
+        .then((out) => {
+          res.writeHead(out.status, { "content-type": "application/json; charset=utf-8" });
+          res.end(`${JSON.stringify(out.body)}\n`);
+        })
+        .catch(() => {
+          // 结果函数抛错（日志或请求文件写不进等）：fail-closed 回 500，不把堆栈泄进响应、不让服务崩。
+          // A throwing result function (log or request file unwritable and the like): fail-closed with a 500, no
+          // stack leaked into the response and no crash.
+          try {
+            deny(res, 500, t("sandpipe ui：操作没做成", "sandpipe ui: the action failed"));
+          } catch {
+            // 响应已经断了的连接写不进去，忽略。 / An already-gone connection can't be written to; ignore.
+          }
+        });
       return;
     }
     deny(res, 404, t("sandpipe ui：没有这个路径", "sandpipe ui: no such path"));

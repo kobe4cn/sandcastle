@@ -9,11 +9,34 @@ import { clearLimits, readLimits } from "./models.ts";
 import { t } from "./term.ts";
 
 /**
+ * limits clear 的结果函数（#685）：控制台的 POST /api/limits/clear[/:profile] 和 CLI 的 `sandpipe limits clear`
+ * 共用，清法和文案一致。清全部没记录也算 ok:true（提示「没有限额记录」）；清单个没记录 ok:false（CLI 退出码 1）。
+ * 成功时的 message 是两行（清了什么 + 控制进程会续跑）用 \n 连接，CLI 原样打印、输出逐字不变。
+ * The limits-clear result function (#685): shared by the console's POST /api/limits/clear[/:profile] and the CLI's
+ * `sandpipe limits clear`, with the same clearing and copy. Clear-all counts as ok even without records (noting "no
+ * limit records"); clearing one profile without a record is ok:false (exit 1 in the CLI). On success the message
+ * joins its two lines (what was cleared + the control process resumes) with \n; the CLI prints it verbatim, output
+ * unchanged.
+ */
+export function clearLimitsResult(root: string, name?: string): { ok: boolean; message: string } {
+  const resumeHint = t("正在等限额的控制进程一分钟内会续跑，不用重启。", "A control process waiting on the limit resumes within a minute; no restart needed.");
+  const cleared = clearLimits(name, root);
+  if (name === undefined) {
+    if (cleared.length === 0) return { ok: true, message: t("没有限额记录。", "No limit records.") };
+    return { ok: true, message: `${t(`已清掉 ${cleared.length} 条限额记录（${cleared.join("、")}）。`, `Cleared ${cleared.length} limit record(s): ${cleared.join(", ")}.`)}\n${resumeHint}` };
+  }
+  if (cleared.length === 0) return { ok: false, message: t(`档案 ${name} 没有限额记录。`, `Profile ${name} has no limit record.`) };
+  return { ok: true, message: `${t(`已清掉档案 ${name} 的限额记录。`, `Cleared the limit record of profile ${name}.`)}\n${resumeHint}` };
+}
+
+/**
  * `sandpipe limits [clear [<档案>]]`：无参列出每个档案的恢复时间（和记录时间）并给出清除命令；
- * `clear <档案>` 清一条、`clear` 清全部（clearLimits）；要清的档案没有记录时提示并退出码 1，别的参数报用法、退出码 1。
+ * `clear <档案>` 清一条、`clear` 清全部（判定和文案都在 `clearLimitsResult`，#685 起与控制台共用）；要清的档案
+ * 没有记录时提示并退出码 1，别的参数报用法、退出码 1。
  * `sandpipe limits [clear [<profile>]]`: with no arguments lists each profile's reset time (and when it was recorded)
- * plus the clear command; `clear <profile>` removes one record and `clear` removes all (clearLimits); a profile with no
- * record notes that with exit code 1, and any other arguments print the usage with exit code 1.
+ * plus the clear command; `clear <profile>` removes one record and `clear` removes all (the decision and copy live in
+ * `clearLimitsResult`, shared with the console since #685); a profile with no record notes that with exit code 1, and
+ * any other arguments print the usage with exit code 1.
  */
 export function limits(args: readonly string[], root = process.cwd()): void {
   const [first, second, ...extra] = args;
@@ -26,22 +49,12 @@ export function limits(args: readonly string[], root = process.cwd()): void {
     process.exitCode = 1;
     return;
   }
-  const cleared = clearLimits(second, root);
-  if (second === undefined) {
-    if (cleared.length === 0) {
-      console.log(t("没有限额记录。", "No limit records."));
-      return;
-    }
-    console.log(t(`已清掉 ${cleared.length} 条限额记录（${cleared.join("、")}）。`, `Cleared ${cleared.length} limit record(s): ${cleared.join(", ")}.`));
-  } else {
-    if (cleared.length === 0) {
-      console.error(t(`档案 ${second} 没有限额记录。`, `Profile ${second} has no limit record.`));
-      process.exitCode = 1;
-      return;
-    }
-    console.log(t(`已清掉档案 ${second} 的限额记录。`, `Cleared the limit record of profile ${second}.`));
+  const r = clearLimitsResult(root, second);
+  if (r.ok) console.log(r.message);
+  else {
+    console.error(r.message);
+    process.exitCode = 1;
   }
-  console.log(t("正在等限额的控制进程一分钟内会续跑，不用重启。", "A control process waiting on the limit resumes within a minute; no restart needed."));
 }
 
 /** 列出限额表：档案、恢复时间（记录时间有就带上），每行带清除命令，最后给清全部的命令。 / List the limits table: profile, reset time (and when recorded, when known), a clear command per line, and the clear-all command at the end. */

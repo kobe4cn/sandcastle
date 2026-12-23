@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { limits } from "../src/limits-cmd.ts";
+import { clearLimitsResult, limits } from "../src/limits-cmd.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 /** 新临时目录，带 .sandcastle/logs。 / A fresh temp directory with .sandcastle/logs. */
@@ -117,6 +117,38 @@ describe("limits 命令", () => {
     limits(["clear", "opus", "glm"], dir);
     expect(printedError()).toContain("不认识的参数");
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("clearLimitsResult（#685：控制台与 CLI 共用的结果函数）", () => {
+  it("清全部：有记录 ok:true、message 两行；没记录 ok:true、只提示没有限额记录", () => {
+    const dir = root();
+    writeLimits(dir, { opus: { until: Date.now() + 3_600_000 }, glm: { until: Date.now() + 3_600_000 } });
+    const r = clearLimitsResult(dir);
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain("已清掉 2 条限额记录");
+    expect(r.message).toContain("\n");
+    expect(r.message).toContain("一分钟内");
+    const empty = clearLimitsResult(root());
+    expect(empty.ok).toBe(true);
+    expect(empty.message).toContain("没有限额记录");
+    expect(empty.message).not.toContain("\n");
+  });
+
+  it("清单个：有记录 ok:true（两行）；没记录（含条目已过期被 readLimits 丢掉）ok:false、文案与 CLI 一致", () => {
+    const dir = root();
+    writeLimits(dir, { opus: { until: Date.now() + 3_600_000, at: Date.now() } });
+    const r = clearLimitsResult(dir, "opus");
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain("已清掉档案 opus 的限额记录");
+    expect(r.message).toContain("一分钟内");
+    // until 已过：readLimits 丢掉过期条目，clearLimits 清不到，和「本来就没有」同判（CLI 退出码 1 的那种）。 /
+    // An expired until: readLimits drops the entry and clearLimits clears nothing — judged the same as "was never
+    // there" (the CLI's exit-1 case).
+    writeLimits(dir, { glm: { until: Date.now() - 1_000 } });
+    const miss = clearLimitsResult(dir, "glm");
+    expect(miss.ok).toBe(false);
+    expect(miss.message).toContain("档案 glm 没有限额记录");
   });
 });
 
