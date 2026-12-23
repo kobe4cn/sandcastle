@@ -21,7 +21,10 @@
 // guards against stale files. A forged failure is fail-closed and harmless.
 
 import { lstatSync, readFileSync, rmSync, type Stats } from "node:fs";
+import { type Messages } from "./i18n.ts";
+import { GateInfraError } from "./lifecycle.ts";
 import { shellQuote } from "./shell.ts";
+import { t } from "./term.ts";
 
 /** 结果文件大小上限：合法内容只有一行 `sandpipe-gate <nonce> exit=<0-255>`，几十字节足够，超了当坏内容拒掉。 / Cap for the result file: valid content is one line `sandpipe-gate <nonce> exit=<0-255>`, tens of bytes; anything bigger is rejected as bad content. */
 export const GATE_RESULT_MAX_BYTES = 256;
@@ -154,4 +157,66 @@ export async function resolveGateExit(
   if (!podmanBacked || read === undefined || (exitCode !== 125 && exitCode !== 255)) return "infra";
   const code = await read();
   return code === undefined ? "infra" : { exitCode: code, unverifiedPass: code === 0 };
+}
+
+/**
+ * 门槛「通过」只来自结果文件（#928 评审）：podman 返回 125 / 255、结果文件显示 0。文件可被门槛派生的后台进程伪造，
+ * 带这个标记的通过不自动合并——标记挂在结果对象上随 r 流动：gateAndCollect 留 PR 并评论原因（unverifiedHold），
+ * rebaseAndMerge 返回 ok:false 留 PR（同 unverifiedHold），fullGateAt 当基础设施故障（strictGatePass）。
+ * The gate's "pass" comes only from the result file (#928 review): podman returned 125 / 255 and the file shows 0. A
+ * background process the gate started can forge the file, so a pass carrying this flag is never auto-merged — the
+ * flag rides on the result object: gateAndCollect leaves the PR with a comment (unverifiedHold), rebaseAndMerge
+ * returns ok:false and leaves the PR (same unverifiedHold), fullGateAt treats it as an infrastructure failure (strictGatePass).
+ */
+export type GateUnverifiedPass = { podmanCode: number };
+
+/**
+ * runGate 的改判入口（isGateInfraFailure 命中后调它，main.ts 只按返回值打日志 / 抛 GateInfraError）：内部走
+ * resolveGateExit，读到结果文件时返回改判后的整个结果——exitCode 换成文件里的真实退出码，「通过但来自结果文件」
+ * 带 unverifiedPass 标记（podmanCode 记 podman 原来的退出码）。标记长在结果对象上而不是调用方的局部变量里，
+ * 判定抽在纯函数里锁进单测（#928 打回：这几处接线一删就是 fail-open）。读不到返回 "infra"。
+ * runGate's revision entry (call it after isGateInfraFailure hits; main.ts only logs / throws GateInfraError by the
+ * return value): resolveGateExit underneath, and once the result file is read the whole result comes back revised —
+ * exitCode replaced with the file's real exit code, and a pass only from the result file flagged unverifiedPass
+ * (podmanCode keeps podman's original exit code). The flag lives on the result object instead of a caller-local
+ * variable, and the decision sits in a pure function locked by unit tests (#928 review round: deleting one of these
+ * wiring spots is fail-open). Unreadable returns "infra".
+ */
+export async function reviseGateExit<R extends { exitCode: number }>(
+  r: R,
+  podmanBacked: boolean,
+  read: (() => Promise<number | undefined>) | undefined,
+): Promise<(R & { unverifiedPass?: GateUnverifiedPass }) | "infra"> {
+  const verdict = await resolveGateExit(r.exitCode, podmanBacked, read);
+  if (verdict === "infra") return "infra";
+  return {
+    ...r,
+    exitCode: verdict.exitCode,
+    ...(verdict.unverifiedPass ? { unverifiedPass: { podmanCode: r.exitCode } } : {}),
+  };
+}
+
+/**
+ * 门槛「通过」只来自结果文件时的留 PR 原因（landTicket 和 rebaseAndMerge 共用）：没有标记返回 null，正常往下走。
+ * 「标记 → 不自动合并、留 PR」的判定在纯函数里锁进单测，M 由调用方注入（项目语言，跟其他 reason 文案一致）。
+ * The reason to leave the PR when the gate's "pass" came only from the result file (shared by landTicket and
+ * rebaseAndMerge): null without the flag, so the normal flow continues. The "flag → no auto-merge, leave the PR"
+ * decision sits in a pure function locked by unit tests; M is injected by the caller (project language, like the
+ * other reason texts).
+ */
+export function unverifiedHold(gate: { unverifiedPass?: GateUnverifiedPass } | undefined, M: Messages): string | null {
+  return gate?.unverifiedPass ? M.reasonGateUnverifiedPass(gate.unverifiedPass.podmanCode) : null;
+}
+
+/**
+ * 兜底 / 基线 / PR 验收的完整门槛（fullGateAt）用：「只来自结果文件的通过」不算数，照改动前的口径抛
+ * GateInfraError 当基础设施故障——这三处没有 PR 可留，只能当没跑成（fail-closed）。
+ * For the full gate of the fallback, baseline and PR acceptance (fullGateAt): a pass only from the result file does
+ * not count; thrown as a GateInfraError and treated as an infrastructure failure, as before this change — these
+ * three paths have no PR to leave behind, so it counts as "didn't run" (fail-closed).
+ */
+export function strictGatePass(gate: { unverifiedPass?: GateUnverifiedPass }): void {
+  if (gate.unverifiedPass) {
+    throw new GateInfraError(t(`podman 退出码 ${gate.unverifiedPass.podmanCode}，门槛通过只来自结果文件，没法确认`, `podman exited with ${gate.unverifiedPass.podmanCode} and the gate pass came only from the result file, which can't be confirmed`));
+  }
 }

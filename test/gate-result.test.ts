@@ -1,7 +1,9 @@
 // 门槛结果落盘：podman exec 返回 125 / 255 时读 worktree 下的结果文件，按真实退出码判通过 / 失败（#922 之一）。
-// wrapGate（真的用 sh 跑）、parseGateResult、readGateResult（临时目录）、resolveGateExit（纯函数）和 gateResultLine（中英文案）。
+// wrapGate（真的用 sh 跑）、parseGateResult、readGateResult（临时目录）、resolveGateExit（纯函数）、
+// reviseGateExit / unverifiedHold / strictGatePass（#928 打回：main.ts 三处接线对应的判定，锁进纯函数）和 gateResultLine（中英文案）。
 // Gate result file: when podman exec returns 125 / 255, read the result file under the worktree and judge passed / failed by the real exit code (part of #922).
-// wrapGate (actually run through sh), parseGateResult, readGateResult (temp directory), resolveGateExit (pure) and gateResultLine (copy in both languages).
+// wrapGate (actually run through sh), parseGateResult, readGateResult (temp directory), resolveGateExit (pure),
+// reviseGateExit / unverifiedHold / strictGatePass (the decisions behind main.ts's three wiring spots per the #928 review round, locked as pure functions) and gateResultLine (copy in both languages).
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { gateResultLine } from "../src/gate-progress.ts";
-import { GATE_RESULT_MAX_BYTES, gateResultRel, parseGateResult, readGateResult, resolveGateExit, wrapGate } from "../src/gate-result.ts";
+import { GATE_RESULT_MAX_BYTES, gateResultRel, parseGateResult, readGateResult, resolveGateExit, reviseGateExit, strictGatePass, unverifiedHold, wrapGate } from "../src/gate-result.ts";
+import { GateInfraError } from "../src/lifecycle.ts";
+import { messages } from "../src/i18n.ts";
 import { shellQuote } from "../src/shell.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -77,6 +81,11 @@ describe("wrapGate", () => {
     const wrapped = wrapGate(`sh -c ${shellQuote("exit 0")} 2>&1`, rel, "abc");
     expect(wrapped).toMatch(/^sh -c '.+'$/);
     expect(wrapped.includes("\n")).toBe(false);
+  });
+
+  it("包装后的命令里有跑前删旧结果文件这一步（变异验证：去掉 rm -f 此用例变红）", () => {
+    const wrapped = wrapGate(`sh -c ${shellQuote("exit 0")} 2>&1`, rel, "abc");
+    expect(wrapped).toContain("rm -f ");
   });
 });
 
@@ -172,6 +181,16 @@ describe("readGateResult", () => {
     expect(await readGateResult(path, nonce, noSleep)).toBeUndefined();
   });
 
+  it(`内容合法但超过 ${GATE_RESULT_MAX_BYTES} 字节：仍按大小拒掉（变异验证：去掉 st.size 判断此用例变红）`, async () => {
+    const dir = tmp();
+    const path = join(dir, "big-valid");
+    // 内容本身解析得通（长 nonce），只有大小超限：这条用例只锁大小检查，坏内容由上一条和 parseGateResult 锁。
+    // The content parses on its own (a long nonce); only the size is over the cap: this case locks the size check alone, bad content is locked by the case above and parseGateResult.
+    const longNonce = "a".repeat(300);
+    writeFileSync(path, `sandpipe-gate ${longNonce} exit=0\n`);
+    expect(await readGateResult(path, longNonce, noSleep)).toBeUndefined();
+  });
+
   it("坏内容（大小合法但解析不过）：undefined", async () => {
     const dir = tmp();
     const path = join(dir, "junk");
@@ -240,6 +259,57 @@ describe("结果文件可被门槛派生的后台进程伪造（#928 评审意�
         // 后台进程已经没了。 / The background process is already gone.
       }
     }
+  });
+});
+
+describe("reviseGateExit（#928 打回：runGate 的改判判定锁进纯函数）", () => {
+  it("读到 0：整个结果原样带回、exitCode 换成 0，并挂上 unverifiedPass（podmanCode 记 podman 原来的退出码）——变异验证：不挂标记此用例变红，伪造的 0 会变成普通通过", async () => {
+    await expect(reviseGateExit({ exitCode: 255, stdout: "ok" }, true, async () => 0))
+      .resolves.toEqual({ exitCode: 0, stdout: "ok", unverifiedPass: { podmanCode: 255 } });
+    await expect(reviseGateExit({ exitCode: 125, stderr: "x" }, true, async () => 0))
+      .resolves.toEqual({ exitCode: 0, stderr: "x", unverifiedPass: { podmanCode: 125 } });
+  });
+
+  it("读到非 0：真失败，结果原样带回、exitCode 换成文件里的值、无标记", async () => {
+    await expect(reviseGateExit({ exitCode: 255, stdout: "boom" }, true, async () => 3))
+      .resolves.toEqual({ exitCode: 3, stdout: "boom" });
+  });
+
+  it("读不到：infra，回到原有基础设施故障路径", async () => {
+    await expect(reviseGateExit({ exitCode: 125 }, true, async () => undefined)).resolves.toBe("infra");
+  });
+
+  it("不是 125 / 255、不是 podman 后端或没有宿主机路径：infra，不读文件", async () => {
+    let read = false;
+    const spy = async () => ((read = true), 0);
+    await expect(reviseGateExit({ exitCode: 1 }, true, spy)).resolves.toBe("infra");
+    await expect(reviseGateExit({ exitCode: 125 }, false, spy)).resolves.toBe("infra");
+    await expect(reviseGateExit({ exitCode: 125 }, true, undefined)).resolves.toBe("infra");
+    expect(read).toBe(false);
+  });
+});
+
+describe("unverifiedHold（#928 打回：landTicket / rebaseAndMerge 的留 PR 判定锁进纯函数）", () => {
+  it("带标记：返回留 PR 原因 reasonGateUnverifiedPass，中英两份——变异验证：恒返回 null 此用例变红，两处调用方会自动合并", () => {
+    expect(unverifiedHold({ unverifiedPass: { podmanCode: 125 } }, messages("zh"))).toBe(messages("zh").reasonGateUnverifiedPass(125));
+    expect(unverifiedHold({ unverifiedPass: { podmanCode: 255 } }, messages("en"))).toBe(messages("en").reasonGateUnverifiedPass(255));
+  });
+
+  it("没带标记（正常通过 / 失败 / 恢复路径没有这个字段）：null，正常往下走", () => {
+    expect(unverifiedHold({}, messages("zh"))).toBeNull();
+    expect(unverifiedHold({ unverifiedPass: undefined }, messages("zh"))).toBeNull();
+    expect(unverifiedHold(undefined, messages("zh"))).toBeNull();
+  });
+});
+
+describe("strictGatePass（#928 打回：fullGateAt 的兜底判定锁进纯函数）", () => {
+  it("带标记：抛 GateInfraError 当基础设施故障——变异验证：去掉 throw 此用例变红，兜底 / 基线 / PR 验收会把它当通过", () => {
+    expect(() => strictGatePass({ unverifiedPass: { podmanCode: 125 } })).toThrow(GateInfraError);
+    expect(() => strictGatePass({ unverifiedPass: { podmanCode: 255 } })).toThrow(/255/);
+  });
+
+  it("没带标记：不抛，照常当通过", () => {
+    expect(() => strictGatePass({})).not.toThrow();
   });
 });
 

@@ -150,7 +150,7 @@ import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReR
 import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
 import { acceptGateEnv, acceptSandboxEnv, duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, gateResultLine, gateTokenDroppedLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
-import { gateResultRel, readGateResult, resolveGateExit, wrapGate } from "./gate-result.ts";
+import { gateResultRel, readGateResult, reviseGateExit, strictGatePass, unverifiedHold, wrapGate, type GateUnverifiedPass } from "./gate-result.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { handoffFile, handoffWriteCommand, pickHandoff, HANDOFF_FILE } from "./handoff.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
@@ -759,17 +759,6 @@ const gateQueue = createGateQueue({
     ),
 });
 type ExecResult = { stdout: string; stderr?: string; exitCode: number };
-/**
- * 门槛「通过」只来自结果文件（#928 评审）：podman 返回 125 / 255、结果文件显示 0。文件可被门槛派生的后台进程伪造，
- * 带这个标记的通过不自动合并——gateAndCollect 留 PR 并评论原因，rebaseAndMerge 返回 ok:false，fullGateAt 当基础设施故障。
- * The gate's "pass" comes only from the result file (#928 review): podman returned 125 / 255 and the file shows 0. A
- * background process the gate started can forge the file, so a pass carrying this flag is never auto-merged —
- * gateAndCollect leaves the PR with a comment, rebaseAndMerge returns ok:false, fullGateAt treats it as an infrastructure failure.
- */
-type GateUnverifiedPass = { podmanCode: number };
-/** fullGateAt 把「只来自结果文件的通过」当基础设施故障时的原因（终端日志，不进平台）。 / The reason when fullGateAt treats a pass only from the result file as an infrastructure failure (terminal log, never the forge). */
-const GATE_UNVERIFIED_INFRA = (podmanCode: number) =>
-  t(`podman 退出码 ${podmanCode}，门槛通过只来自结果文件，没法确认`, `podman exited with ${podmanCode} and the gate pass came only from the result file, which can't be confirmed`);
 
 const GATE_LOG_DIR = ".sandcastle/logs";
 /** 报错的完整内容（含堆栈）：终端和 issue 评论只写一行，全文追加到这里。 / Full errors (with stacks): the terminal and issue comments get one line, the full text is appended here. */
@@ -803,7 +792,6 @@ async function runGate<R extends ExecResult>(
     // The nonce and the result-file path live outside the try: on exec returning 125 / 255 the result file is read on the host outside it (part of #922).
     const nonce = randomBytes(8).toString("hex");
     const rel = gateResultRel(issueId, nonce);
-    let unverifiedPass: GateUnverifiedPass | undefined;
     let r: R;
     try {
       // 一次门槛算一个阶段（S03，#206），排队的时间不算：超过 stageS 以 RunTimeout 拒绝，调用方关沙箱时容器一起停掉。
@@ -863,25 +851,24 @@ async function runGate<R extends ExecResult>(
       // podman 返回 125 / 255 时那不是门槛的退出码：先读 worktree 下的结果文件（#922 之一），读到就按真实
       // 退出码判（0 是不自动合并的通过、非 0 真失败，门槛脚本自己 exit 125 / 255 也算真失败——行为变化见 CHANGELOG）；
       // 文件缺失、nonce 不符、坏内容一律回到基础设施故障路径（fail-closed），打原来的 gateInfraLine。
-      // 判不判退出码、读不读文件全在 resolveGateExit 一处：自定义 sandbox 或没传 hostDir（read 为 undefined）时不读。
+      // 改判全在 reviseGateExit 一处（main.ts 只按返回值打日志 / 抛 GateInfraError）：unverifiedPass 标记长在
+      // 它返回的结果对象上随 r 流动，三个调用方据 gate.unverifiedPass 决定留 PR / 不 push / 当基础设施故障。
       // When podman returned 125 / 255 that wasn't the gate's exit code: read the result file under the worktree
       // first (part of #922) and, once read, judge by the real exit code (0 a pass without auto-merge / non-zero a real failure — a
       // gate script exiting 125 / 255 itself now counts as a real failure too, a behavior change noted in the
       // CHANGELOG). A missing file, nonce mismatch or bad content falls back to the infrastructure-failure path
-      // (fail-closed) with the original gateInfraLine. Whether to judge the exit code and read the file is decided in
-      // resolveGateExit alone: no read on a custom sandbox or without hostDir (read is undefined).
+      // (fail-closed) with the original gateInfraLine. The revision is decided in reviseGateExit alone (main.ts only
+      // logs / throws GateInfraError by the return value): the unverifiedPass flag lives on the result object it
+      // returns and rides on r, so all three callers decide by gate.unverifiedPass — leave the PR / no push / treat as infrastructure failure.
       const hostDir = opts.hostDir;
-      const real = await resolveGateExit(r.exitCode, !project.customSandbox,
+      const revised = await reviseGateExit(r, !project.customSandbox,
         hostDir === undefined ? undefined : () => readGateResult(join(hostDir, rel), nonce));
-      if (real === "infra") {
+      if (revised === "infra") {
         console.warn(gateInfraLine(issueId, infra));
         throw new GateInfraError(infra);
       }
-      console.warn(gateResultLine(issueId, r.exitCode, real.exitCode));
-      // 读到 0 只是「通过但来自结果文件」：文件可被门槛里的后台进程伪造（#928 评审），带上标记，三个调用方据此不自动合并。
-      // A 0 read is only "passed, but per the result file": a background process in the gate can forge the file (#928 review); carry the flag so all three callers skip auto-merge.
-      if (real.unverifiedPass) unverifiedPass = { podmanCode: r.exitCode };
-      r = { ...r, exitCode: real.exitCode };
+      console.warn(gateResultLine(issueId, r.exitCode, revised.exitCode));
+      r = revised;
     }
     const stdout = progress.output() || redactKnown(stripVTControlCharacters(r.stdout));
     // 门槛依赖的服务连不上（数据库 ECONNREFUSED、DNS 失败等，#54）：同样报「没跑成」，抛给 retryTransient，不进 fix 会话。
@@ -908,7 +895,8 @@ async function runGate<R extends ExecResult>(
     const before = waited > 5_000 ? t(`（之前排队 ${duration(waited)}）`, ` (queued ${duration(waited)} before)`) : "";
     const line = t(`${tier}门槛用时 ${took}${before}`, `${tier} gate took ${took}${before}`);
     console.log(gateDoneLine(issueId, line, r.exitCode === 0, stdout.includes("GATE_FLAKY"), label));
-    return { ...r, stdout: `${stdout}\nGATE_TIME: ${line}`, ...(unverifiedPass ? { unverifiedPass } : {}) };
+    // unverifiedPass 标记（若有）已随 r 流动（reviseGateExit 挂上去的），这里原样带出。 / The unverifiedPass flag, if any, already rides on r (attached by reviseGateExit) and goes out as is.
+    return { ...r, stdout: `${stdout}\nGATE_TIME: ${line}` };
   };
   return gateQueue.run(go, prio);
 }
@@ -3545,9 +3533,12 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
       return { ok: false, reason: M.rebaseGateFailed(gate.stdout.slice(-2000)) };
     }
     // 门槛「通过」只来自结果文件（#928 评审）：文件可被门槛里的后台进程伪造，不 push、不合并，由调用方留 PR。
+    // 「标记 → 不自动合并」的判定在 unverifiedHold 一处（landTicket 共用），锁进单测。
     // The gate's "pass" came only from the result file (#928 review): a background process in the gate can forge the file, so no push and no merge; the caller leaves the PR.
-    if (gate.unverifiedPass) {
-      return { ok: false, reason: M.reasonGateUnverifiedPass(gate.unverifiedPass.podmanCode) };
+    // The "flag → no auto-merge" decision sits in unverifiedHold alone (shared with landTicket), locked by unit tests.
+    const hold = unverifiedHold(gate, M);
+    if (hold !== null) {
+      return { ok: false, reason: hold };
     }
 
     // agent 解过冲突（或重做了完整性链）且门槛通过：push 前复审一次，只看 rebase 带来的变化（#71）。
@@ -4401,9 +4392,12 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     return;
   }
   // 门槛「通过」只来自结果文件（podman 返回 125 / 255，#928 评审）：文件可被门槛里的后台进程伪造，不自动合并、留 PR 写明原因。
+  // 「标记 → 不自动合并」的判定在 unverifiedHold 一处（rebaseAndMerge 共用），锁进单测。
   // The gate's "pass" came only from the result file (podman returned 125 / 255, #928 review): a background process in the gate can forge the file, so no auto-merge; leave the PR with the reason.
-  if (result.gate.unverifiedPass) {
-    leaveForHuman(issue, pr, `${M.reasonGateUnverifiedPass(result.gate.unverifiedPass.podmanCode)}${notesNote}${browserNote}`);
+  // The "flag → no auto-merge" decision sits in unverifiedHold alone (shared with rebaseAndMerge), locked by unit tests.
+  const hold = unverifiedHold(result.gate, M);
+  if (hold !== null) {
+    leaveForHuman(issue, pr, `${hold}${notesNote}${browserNote}`);
     console.log(t(`  ◐ #${issue.id} 门槛通过只来自结果文件，没法确认，留 PR #${pr}`, `  ◐ #${issue.id} the gate pass came only from the result file and can't be confirmed; PR #${pr} left open`));
     logBrowserBlock();
     return;
@@ -4971,12 +4965,15 @@ async function fullGateAt(
     await prepareSandbox(sandbox, runId, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
     // 「通过」只来自结果文件（#928 评审）：兜底 / 基线 / PR 验收都不能拿它当通过，照改动前的口径当基础设施故障（没跑成）。
+    // 判定在 strictGatePass 一处（纯函数，锁进单测），抛 GateInfraError 由 fallbackGateResult 走基础设施故障路径。
     // A "pass" only from the result file (#928 review): neither the fallback, the baseline nor PR acceptance may count it
-    // as a pass; treat it as an infrastructure failure (didn't run), as before this change.
+    // as a pass; treat it as an infrastructure failure (didn't run), as before this change. The decision sits in
+    // strictGatePass alone (a pure function locked by unit tests); the GateInfraError goes through fallbackGateResult's
+    // infrastructure-failure path.
     return await runGate((c, o) => sandbox.exec(c, o), runId, { ...env, GATE_FULL: "1" }, opts.prio ?? "fallback", label, { blankToken: opts.blankToken, hostDir: sandbox.worktreePath })
-      .then(({ unverifiedPass, ...r }) => {
-        if (unverifiedPass) throw new GateInfraError(GATE_UNVERIFIED_INFRA(unverifiedPass.podmanCode));
-        return r;
+      .then((gate) => {
+        strictGatePass(gate);
+        return gate;
       })
       .catch(fallbackGateResult);
   } finally {
