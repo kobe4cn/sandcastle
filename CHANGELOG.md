@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- 沙箱启动时 `.keep` 占位目录的 EEXIST 警告不再刷屏（#924）：`src/sandbox/podman.ts` 新增导出纯函数 `keepWarning(keep, err, st)`，放占位目录失败的警告文案由它判定——EEXIST 且 `lstatSync(keep, { throwIfNoEntry: false })` 查出路径已经是目录就静默当成功（并发建沙箱时的竞态会报 EEXIST，目录其实建出来了；lstat 不跟随符号链接），被普通文件 / 符号链接等占住才警告，写明是什么类型、提示 git fsck 会报 badRefName、建议 `rm <keep>`（下次启动会自动建成目录）；其他错误（含不带 code 的）照旧打原来的「建不出来」警告。放 `.keep` 失败只警告、沙箱照常启动的行为不变。`test/sandbox-podman.test.ts` 新增 11 条（目录已存在不警告、真实 fs 的文件占用恰好一行警告、EACCES 照旧警告、lstat 也失败时只警告一行不抛错两条、英文文案、`keepWarning` 纯函数五条），变异验证：去掉目录静默分支、禁掉 EEXIST 分支各自打红后还原（closes #924）
+
 ## 1.7.1
 
 - 子票的 blocker 关闭后不再被静默跳过 prep（#934）：prep 循环此前只按 updatedAt 判断「本次运行已 prep 过」，子票在 prep 后没被改过、而它的 blocker 后来关闭时（如 #928 关闭后的 #929），会被这条记录无声跳过——blocker 未关时前置检查还打日志，一关就什么都没有，队列快照为空、控制器空转。`src/prep-tried.ts` 新增 `PrepTriedEntry`（updatedAt + prep 后正文里的 open blockers）、纯函数 `prepAlreadyTried(entry, updatedAt, openNow)`（没记录 / updatedAt 变了 / 记录里的 blocker 本轮全关，都重新 prep；其余跳过）和文案函数 `prepTriedSkipLine(n)`；`src/main.ts` 的 prep 循环接线：命中跳过时打一行说明（更新票可重新触发，每张这类票每轮一行），判定仍在认领之前，写入记录时现读一次正文取 open blockers、读不到记 `[]`（退回只看 updatedAt 的老行为，不会变差）。`test/prep-tried.test.ts` 新增 7 条（判定五条 + 中英文文案各一条）；DEVELOPMENT.md 结构表、docs/internal/sandcastle.md 同步（closes #934）

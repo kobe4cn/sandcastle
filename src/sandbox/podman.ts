@@ -34,7 +34,7 @@
 // escalates to podman kill, stopping the container. Killing only the host-side podman exec client isn't enough — the processes in the container
 // would keep running — so the client is closed last.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -300,6 +300,41 @@ export function worktreeGit(worktreePath: string): { gitWorktreeDir?: string; br
   }
 }
 
+/** 读出错误对象上的 code（不带 code 或不是对象时 undefined）。Reads the code off an error value (undefined when absent or not an object). */
+function errnoCode(e: unknown): unknown {
+  return typeof e === "object" && e !== null && "code" in e ? e.code : undefined;
+}
+
+/**
+ * 放 .keep 失败时的警告文案（#924）：EEXIST 且路径已经是目录就算成功（并发下 recursive mkdir 报 EEXIST、
+ * 但目录建出来了，静默返回 undefined）；EEXIST 但被别的东西占住时写明是什么类型——git 不会写 `.`
+ * 开头的 ref 段，文件只可能是人手建的或外部工具写的，git fsck 会把它报成 badRefName，提示删掉
+ * （下次启动会自动建成目录）；其他错误（含不带 code 的）照旧给「建不出来」文案。st 由调用方用
+ * lstatSync(keep, { throwIfNoEntry: false }) 现查传入：lstat 不跟随符号链接，指向目录的符号链接不会被误判成目录。
+ * Warning text for a failed .keep placement (#924): with EEXIST and the path already a directory, that's a success
+ * (recursive mkdir can report EEXIST under concurrency even though the directory came out; return undefined silently);
+ * with EEXIST but occupied by something else, name the type — git never writes a ref segment starting with `.`, so a
+ * file can only be hand-made or written by an external tool, and git fsck would report it as badRefName; suggest
+ * removing it (the next start creates the directory automatically). Other errors (including code-less ones) keep the
+ * old "cannot create" text. st is looked up by the caller via lstatSync(keep, { throwIfNoEntry: false }): lstat doesn't
+ * follow symlinks, so a symlink pointing at a directory isn't misread as a directory.
+ */
+export function keepWarning(keep: string, err: unknown, st: Stats | undefined): string | undefined {
+  if (errnoCode(err) === "EEXIST") {
+    if (st?.isDirectory()) return undefined;
+    let kind: string;
+    if (st?.isSymbolicLink()) kind = t("符号链接", "a symbolic link");
+    else if (st?.isFile()) kind = t("普通文件", "a regular file");
+    else kind = t("别的东西", "something else");
+    return t(
+      `占位目录 ${keep} 建不出来：这个位置被${kind}占用。git fsck 会把它报成 badRefName，建议删掉（rm ${keep}），下次启动会自动建成目录；沙箱照常启动`,
+      `cannot create the placeholder directory ${keep}: its spot is taken by ${kind}. git fsck would report it as badRefName; consider removing it (rm ${keep}) — the next start creates the directory automatically; the sandbox still starts`,
+    );
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return t(`占位目录 ${keep} 建不出来（${msg}），沙箱照常启动`, `cannot create the placeholder directory ${keep} (${msg}); the sandbox still starts`);
+}
+
 /**
  * 实际挂进容器的挂载（S04a）：按模式走 planMounts；minimal 下叠上去的可写目录在宿主机上先建好（分支 ref 打包后 refs/heads/<前缀> 可能不存在），
  * 且本票分支 ref 所在目录那一层必须真的在计划里、宿主机上真的是个目录（#812，fail fast）——worktree 读不到分支、计划缺该层、路径不是目录
@@ -365,19 +400,33 @@ export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxP
   // 分支 ref 前缀目录（refs/heads/<前缀>）里放一个空的占位目录 .keep：git 删分支或 pack-refs 会把变空的父目录一起删掉，目录一被重建（新 inode）
   // bind mount 还绑在旧 inode 上，沙箱里 git commit 就报 Read-only file system（#697）。占位目录让前缀目录永远不为空、不会被删；用目录不用文件，
   // 散落的 .keep 文件会被 git fsck 报成 badRefName。放失败只打一行警告、照常起沙箱（目录被删只是少数情况，不因此 fail-closed）；
+  // EEXIST 时按 keepWarning 区分：已经是目录就静默当成功（并发建沙箱的竞态），被文件等占住才警告并给处理建议（#924）。
   // 分支名不带斜杠时 refDir 就是 refs/heads 本身，git 从不删它，不用放。
   // Place an empty placeholder directory .keep inside the branch ref prefix directory (refs/heads/<prefix>): git deletes emptied parent directories when
   // deleting a branch or packing refs, and once that directory is recreated (new inode) the bind mount still points at the old one, so git commit inside
   // the sandbox reports Read-only file system (#697). The placeholder keeps the prefix directory non-empty so it survives; a directory, not a file, because
   // a stray .keep file is reported by git fsck as badRefName. Failure to place it only warns and the sandbox still starts (the deleted-directory case is
-  // rare, so no fail-closed here); with a slash-free branch refDir is refs/heads itself, which git never deletes, so nothing is placed.
+  // rare, so no fail-closed here); with EEXIST keepWarning tells the cases apart: an existing directory counts as a success (a race of concurrent sandbox
+  // starts, silent), only a file etc. in the way warns with handling advice (#924). With a slash-free branch refDir is refs/heads itself, which git never
+  // deletes, so nothing is placed.
   if (refDir && refDir !== join(co.hostRepoPath, ".git", "refs", "heads")) {
     const keep = join(refDir, ".keep");
     try {
       (deps.mkdir ?? mkdirSync)(keep, { recursive: true });
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.warn(`  ⚠ ${t(`占位目录 ${keep} 建不出来（${msg}），沙箱照常启动`, `cannot create the placeholder directory ${keep} (${msg}); the sandbox still starts`)}`);
+      // 只有 EEXIST 才查类型；lstat 自己也可能抛（如前缀目录缺 x 权限时的 EACCES），抛了就当查不到、落到「别的东西」警告，保证这段永不抛。
+      // Look up the type only on EEXIST; lstat can throw too (e.g. EACCES when the prefix directory lacks the x bit), which counts as unknown and falls
+      // through to the "something else" warning, so this block never throws.
+      let st: Stats | undefined;
+      if (errnoCode(e) === "EEXIST") {
+        try {
+          st = lstatSync(keep, { throwIfNoEntry: false });
+        } catch {
+          st = undefined;
+        }
+      }
+      const line = keepWarning(keep, e, st);
+      if (line !== undefined) console.warn(`  ⚠ ${line}`);
     }
   }
   return planned;
