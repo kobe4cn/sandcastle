@@ -288,10 +288,10 @@ function renderTodo(snap) {
   document.getElementById("todo-empty").hidden = items.length !== 0;
 }
 // 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（票号校验过才给 href），这里只渲染；链接仍只认
-// https:// 开头，值一律 textContent。快照过期 / 损坏 / 缺失时只有 note、没有行（服务端 rows 为空）。
+// https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。
 // The queue panel (console 6, #688): the reasons and links are computed server-side (an href only for validated
 // numbers); this only renders, links still take only https:// urls and every value goes through textContent. A
-// stale / corrupt / missing snapshot leaves just the note and no rows (the server sends an empty rows).
+// stale snapshot shows the note above the rows as usual; a corrupt / missing one leaves just the note.
 function renderQueue(snap) {
   var q = snap.queue;
   var note = document.getElementById("queue-note");
@@ -302,11 +302,13 @@ function renderQueue(snap) {
     note.textContent = "";
     note.hidden = true;
   }
-  // 只有 fresh 快照才可能是「空队列」；缺失 / 损坏 / 过期 / 认不出的状态（或没有 q）只显示 note（fail-closed）。
-  // Only a fresh snapshot can be an "empty queue"; a missing / corrupt / stale / unknown status (or no q) shows just
-  // the note (fail-closed).
+  // 只有 fresh 快照才可能是「空队列」；fresh / stale 列出行（stale 的 note 写明数据时刻）；缺失 / 损坏 / 认不出
+  // 的状态（或没有 q）只显示 note（fail-closed）。
+  // Only a fresh snapshot can be an "empty queue"; fresh / stale list the rows (stale's note dates the data); a
+  // missing / corrupt / unknown status (or no q) shows just the note (fail-closed).
   var fresh = !!q && q.status === "fresh";
-  var rows = (fresh && q.rows) || [];
+  var listed = fresh || (!!q && q.status === "stale");
+  var rows = (listed && q.rows) || [];
   document.getElementById("queue").hidden = rows.length === 0;
   document.getElementById("queue-empty").hidden = !(fresh && rows.length === 0);
   var body = document.getElementById("queue-body");

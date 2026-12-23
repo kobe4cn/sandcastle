@@ -115,12 +115,22 @@ describe("queuePanel", () => {
     expect(queuePanel(root, NOW, undefined).status).toBe("fresh");
     seed(root, [], -60_000);
     expect(queuePanel(root, NOW, undefined).status).toBe("fresh");
-    seed(root, [{ issue: "12", state: "scheduled" }], 15 * 60_000 + 1000);
-    const stale = queuePanel(root, NOW, undefined);
+    // 过期快照照样列出行，内容和同一份数据 fresh 时一致；只是 status / note 标明过期。
+    // A stale snapshot still lists the rows, identical to the same data when fresh; only status / note flag it.
+    const tickets: QueueTicket[] = [
+      { issue: "14", state: "skipped", reason: { kind: "blockers", issues: ["#7", "#9"] } },
+      { issue: "12", state: "scheduled" },
+    ];
+    const web = "https://github.com/o/r/issues/";
+    seed(root, tickets, 60_000);
+    const freshRows = queuePanel(root, NOW, web).rows;
+    seed(root, tickets, 15 * 60_000 + 1000);
+    const stale = queuePanel(root, NOW, web);
     expect(stale.status).toBe("stale");
     expect(stale.at).toBe(ago(15 * 60_000 + 1000));
     expect(stale.note).toContain(ago(15 * 60_000 + 1000));
-    expect(stale.rows).toEqual([]);
+    expect(stale.rows.length).toBe(2);
+    expect(stale.rows).toEqual(freshRows);
     raw(root, JSON.stringify({ at: "not-a-date", tickets: [{ issue: "12", state: "scheduled" }] }));
     const corrupt = queuePanel(root, NOW, undefined);
     expect(corrupt.status).toBe("corrupt");
@@ -242,5 +252,7 @@ describe("consolePage", () => {
     // 空状态的显示条件带上 status === "fresh"（fail-closed）。 / The empty state's condition includes status === "fresh" (fail-closed).
     expect(html).toMatch(/var fresh = !!q && q\.status === "fresh";/);
     expect(html).toContain('document.getElementById("queue-empty").hidden = !(fresh && rows.length === 0);');
+    // 过期快照的行照常列在说明行下面。 / A stale snapshot's rows still list under the note.
+    expect(html).toMatch(/q\.status === "stale"/);
   });
 });

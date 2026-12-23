@@ -118,11 +118,11 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined): QueueRo
 
 /**
  * 读一份队列快照成面板：文件不存在 none；超过 1 MB、读不回或 at 解析不出 corrupt（fail-closed，绝不当成空
- * 队列）；now 之后 15 分钟内没更新 stale（note 带快照时刻，at 晚于 now 按新鲜）；其余 fresh。文案按当前终端
+ * 队列）；now 之前 15 分钟内没更新 stale（note 带快照时刻、行照常列出，at 晚于 now 按新鲜）；其余 fresh。文案按当前终端
  * 语言（控制台进程启动时已按项目配置定好）。
  * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
  * corrupt (fail-closed, never an empty queue); not updated within 15 minutes before now is stale (the note carries
- * the snapshot instant, an at after now counts as fresh); anything else is fresh. Copy follows the current
+ * the snapshot instant and the rows still list, an at after now counts as fresh); anything else is fresh. Copy follows the current
  * terminal language (the console process pins it from the project config at startup).
  */
 export function queuePanel(root: string, now: Date, webBase: string | undefined): QueuePanel {
@@ -144,7 +144,8 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined)
       status: "stale",
       at: snap.at,
       note: t(`控制进程可能未运行，队列数据来自 ${snap.at}`, `the control process may not be running; queue data is from ${snap.at}`),
-      rows: [],
+      // 数据照样列出：note 说的就是这些行来自 snap.at。 / The rows still list: the note says they're from snap.at.
+      rows: panelRows(snap.tickets, webBase),
     };
   }
   return { status: "fresh", at: snap.at, note: null, rows: panelRows(snap.tickets, webBase) };
