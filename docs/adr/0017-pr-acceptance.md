@@ -12,7 +12,7 @@
 - **检查项**：门槛（失败用例重跑一次，重跑通过只在验收报告门槛节写「通过（有偶发失败，未开票）」、不开 flaky 票、PR 继续——门槛输出来自被验收的不可信 PR 代码，可伪造 `GATE_FLAKY` 行，不能让宿主机据此开票，#720 复审意见）；评审按 #631 的严重度口径；diff 密钥扫描与 `audit`；PROJECT.md「测试」节声明了前端路径且 diff 碰到时跑浏览器验收（复用 ADR 0005），截图进报告；声明了性能或基准测试时才跑。
 - **验收对象**：PR 合进最新 baseBranch 后的结果，在本地临时合并后验，不推送。有冲突时交给交付流水线的 rebase 补救（agent 身份、合并 baseBranch 进分支、普通 push、不 force，解冲突后照常复审和查受保护路径），新的 head SHA 再走一次 PR 验收；补救失败时评论请作者解决。
 - **自动合并**：配置 `prAcceptance.autoMerge`（默认 `false`）打开后，依据含票的验收标准或 PR 正文、且全部检查通过的 PR 自动合并。依据只有从 diff 推出的声称、没有票且正文为空、新增或升级了依赖（含 lockfile 改动）的，留给人。现有合并闸门照常生效：受保护路径、`humanMerge` 标签、main 坏了挡合并、平台检查。
-- **打回**：用 agent 身份（ADR 0010）发 Request changes review，正文是验收报告（逐条依据的结论、不通过处与证据、截图），PR 打 `sandcastle:accept-failed`；重验通过后去掉。
+- **打回**：用 agent 身份（ADR 0010）发 Request changes review，正文是验收报告的文字结论（逐条依据的结论、不通过处与证据），截图由宿主机身份另发评论、review 正文指向它——Request changes review 带不了附件（按 #661 的决定修订），PR 打 `sandcastle:accept-failed`；重验通过后去掉。
 - **触发与重验**：功能由配置开关打开（默认关），开着时每轮调度扫一遍；结论绑定 head SHA，作者推新提交才重验。同一 PR 最多验 5 次，超过打 `sandcastle:stuck` 留给人。
 - **调度**：跑在同一个 `sandpipe run` 里，复用认领（ADR 0014）、限额、档案和沙箱；与交付抢资源时 PR 验收优先。
 - **与 `/sandcastle` 共存**：被打回的 PR，维护者仍可评论 `/sandcastle` 交给交付流水线修改。
