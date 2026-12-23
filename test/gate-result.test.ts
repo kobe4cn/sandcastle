@@ -181,30 +181,35 @@ describe("readGateResult", () => {
 });
 
 describe("resolveGateExit", () => {
-  it("125 / 255 且 podman 后端：读到退出码就按它（0 通过 / 非 0 真失败）", () => {
-    expect(resolveGateExit(125, true, () => 0)).toBe(0);
-    expect(resolveGateExit(255, true, () => 3)).toBe(3);
+  it("125 / 255 且 podman 后端：读到退出码就按它（0 通过 / 非 0 真失败）", async () => {
+    await expect(resolveGateExit(125, true, async () => 0)).resolves.toBe(0);
+    await expect(resolveGateExit(255, true, async () => 3)).resolves.toBe(3);
   });
 
-  it("125 / 255 但读不到：infra，回到原有基础设施故障路径", () => {
-    expect(resolveGateExit(125, true, () => undefined)).toBe("infra");
-    expect(resolveGateExit(255, true, () => undefined)).toBe("infra");
+  it("125 / 255 但读不到：infra，回到原有基础设施故障路径", async () => {
+    await expect(resolveGateExit(125, true, async () => undefined)).resolves.toBe("infra");
+    await expect(resolveGateExit(255, true, async () => undefined)).resolves.toBe("infra");
   });
 
-  it("只认 125 / 255：其他退出码不读文件、直接 infra（变异验证：去掉这个判断此用例变红）", () => {
+  it("只认 125 / 255：其他退出码不读文件、直接 infra（变异验证：去掉这个判断此用例变红）", async () => {
     let read = false;
-    const spy = () => ((read = true), 0);
-    expect(resolveGateExit(1, true, spy)).toBe("infra");
-    expect(resolveGateExit(137, true, spy)).toBe("infra");
-    expect(resolveGateExit(143, true, spy)).toBe("infra");
-    expect(resolveGateExit(0, true, spy)).toBe("infra");
+    const spy = async () => ((read = true), 0);
+    await expect(resolveGateExit(1, true, spy)).resolves.toBe("infra");
+    await expect(resolveGateExit(137, true, spy)).resolves.toBe("infra");
+    await expect(resolveGateExit(143, true, spy)).resolves.toBe("infra");
+    await expect(resolveGateExit(0, true, spy)).resolves.toBe("infra");
     expect(read).toBe(false);
   });
 
-  it("自定义 sandbox（podmanBacked=false）完全不读文件", () => {
+  it("自定义 sandbox（podmanBacked=false）完全不读文件", async () => {
     let read = false;
-    expect(resolveGateExit(125, false, () => ((read = true), 0))).toBe("infra");
+    await expect(resolveGateExit(125, false, async () => ((read = true), 0))).resolves.toBe("infra");
     expect(read).toBe(false);
+  });
+
+  it("没有宿主机路径（read 为 undefined）：125 / 255 也直接 infra", async () => {
+    await expect(resolveGateExit(125, true, undefined)).resolves.toBe("infra");
+    await expect(resolveGateExit(255, true, undefined)).resolves.toBe("infra");
   });
 });
 

@@ -851,18 +851,16 @@ async function runGate<R extends ExecResult>(
       // podman 返回 125 / 255 时那不是门槛的退出码：先读 worktree 下的结果文件（#922 之一），读到就按真实
       // 退出码判（0 通过 / 非 0 真失败，门槛脚本自己 exit 125 / 255 也算真失败——行为变化见 CHANGELOG）；
       // 文件缺失、nonce 不符、坏内容一律回到基础设施故障路径（fail-closed），打原来的 gateInfraLine。
-      // 自定义 sandbox 或没传 hostDir 时不读（resolveGateExit 直接 "infra"）。
+      // 判不判退出码、读不读文件全在 resolveGateExit 一处：自定义 sandbox 或没传 hostDir（read 为 undefined）时不读。
       // When podman returned 125 / 255 that wasn't the gate's exit code: read the result file under the worktree
       // first (part of #922) and, once read, judge by the real exit code (0 passed / non-zero a real failure — a
       // gate script exiting 125 / 255 itself now counts as a real failure too, a behavior change noted in the
       // CHANGELOG). A missing file, nonce mismatch or bad content falls back to the infrastructure-failure path
-      // (fail-closed) with the original gateInfraLine. No read on a custom sandbox or without hostDir
-      // (resolveGateExit returns "infra" right away).
-      const podmanBacked = !project.customSandbox;
-      const fromFile = podmanBacked && opts.hostDir !== undefined && (r.exitCode === 125 || r.exitCode === 255)
-        ? await readGateResult(join(opts.hostDir, rel), nonce)
-        : undefined;
-      const real = resolveGateExit(r.exitCode, podmanBacked, () => fromFile);
+      // (fail-closed) with the original gateInfraLine. Whether to judge the exit code and read the file is decided in
+      // resolveGateExit alone: no read on a custom sandbox or without hostDir (read is undefined).
+      const hostDir = opts.hostDir;
+      const real = await resolveGateExit(r.exitCode, !project.customSandbox,
+        hostDir === undefined ? undefined : () => readGateResult(join(hostDir, rel), nonce));
       if (real === "infra") {
         console.warn(gateInfraLine(issueId, infra));
         throw new GateInfraError(infra);

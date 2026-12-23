@@ -121,16 +121,23 @@ function readGateResultOnce(path: string, nonce: string): number | undefined {
 }
 
 /**
- * exec 返回 125 / 255 且是 podman 后端时，才读结果文件改判：读到退出码就按它（0 通过 / 非 0 真失败），
+ * 门槛退出码改判的唯一入口（runGate 只调这一处，不自己判退出码）：exec 返回 125 / 255、是 podman 后端、并且有
+ * read（调用方拿得到 worktree 的宿主机路径）时，才读结果文件改判：读到退出码就按它（0 通过 / 非 0 真失败），
  * 读不到返回 "infra"。其他退出码（podman 被杀是 137 / 143、普通门槛失败是 1 等）不读文件、直接 "infra"，
- * 走原有的基础设施故障路径；自定义 sandbox（podmanBacked=false）完全不读。
- * Only when exec returned 125 / 255 on a podman backend does the result file get read to revise the verdict: a read
- * exit code decides (0 passed, non-zero a real failure), unreadable returns "infra". Any other exit code (podman
- * killed is 137 / 143, an ordinary gate failure is 1, etc.) skips the read and returns "infra" for the existing
- * infrastructure-failure path; a custom sandbox (podmanBacked=false) never reads.
+ * 走原有的基础设施故障路径；自定义 sandbox（podmanBacked=false）或 read 为 undefined 时完全不读。
+ * The single entry point for revising the gate's exit code (runGate calls only this and judges no exit code itself):
+ * only when exec returned 125 / 255 on a podman backend and a read is given (the caller knows the worktree's host
+ * path) does the result file get read: a read exit code decides (0 passed, non-zero a real failure), unreadable
+ * returns "infra". Any other exit code (podman killed is 137 / 143, an ordinary gate failure is 1, etc.) skips the
+ * read and returns "infra" for the existing infrastructure-failure path; a custom sandbox (podmanBacked=false) or
+ * an undefined read never reads.
  */
-export function resolveGateExit(exitCode: number, podmanBacked: boolean, read: () => number | undefined): number | "infra" {
-  if (!podmanBacked || (exitCode !== 125 && exitCode !== 255)) return "infra";
-  const code = read();
+export async function resolveGateExit(
+  exitCode: number,
+  podmanBacked: boolean,
+  read: (() => Promise<number | undefined>) | undefined,
+): Promise<number | "infra"> {
+  if (!podmanBacked || read === undefined || (exitCode !== 125 && exitCode !== 255)) return "infra";
+  const code = await read();
   return code === undefined ? "infra" : code;
 }
