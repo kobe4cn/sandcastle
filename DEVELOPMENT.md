@@ -54,6 +54,7 @@
 | `src/dep-cache.ts` | 依赖缓存（S06d、#243）：按 Linux 缓存键把容器里装出来的依赖存进用户缓存目录——`cacheRoot`（`XDG_CACHE_HOME` 或 `~/.cache` 下的 `sandpipe/<repoRoot 哈希前 12 位>/deps`）、`restoreCache`（整目录复制进各 worktree，不建符号链接、不共享目录，失败当未命中）、`saveCache`（先写 `<key>.tmp-<pid>-<随机>` 再 `renameSync` 原子改名，目标已存在或改名失败丢弃临时目录，并发只留一份完整缓存；符号链接不存）、`withoutCached`（缓存路径从 copyToWorktree 剔除，宿主机原生包不进 worktree）；存不进、恢复不了都只当没缓存走冷安装，不挡门槛，回滚 = 删缓存目录或去掉 `install.cache` |
 | `src/shell.ts` | 宿主机命令（超时、远端重试） |
 | `src/guide.ts` `src/pr-body.ts` `src/models.ts` | 票正文解析、空转退出原因、PR 正文、模型档案 |
+| `src/split-milestones.ts` | prep 拆出的子票继承父票里程碑（#962）：纯函数 `milestoneHeirs`（`## Parent` 段任一 `#n` 等于父票的子票，与 childrenToEndorse 同口径、排除父票自己）与编排 `inheritSplitMilestones`（forge 可选方法 `issueMilestone` / `setIssueMilestone` 缺一就跳过；父票没里程碑整段跳过；子票先查自己的里程碑再写，查询失败跳过、不当成「没有里程碑」；任何一步失败只 console.warn，不挡调度），main.ts 的 prep finally 里紧接 `endorseSplitChildren` 调用 |
 | `src/limit-wait.ts` | 撞用量限额后等到重置、醒来重读 models.json 再重跑 |
 | `src/budget.ts` | 花费上限（#151 单票、#152 当天）：`recordTokens` / `ticketSpend` / `daySpend` 把 `usage.jsonl` 里的记录折算成 token（有 `models` 取各模型合计、没有取主行，四项相加，`limited` 也算；`daySpend` 按本地日期只算当天的），`nextLocalMidnight` 按日历算下一个本地 0 点；`spendGate`（#373 从 runAgent 抽出，用量记录、上限、时钟、sleepUntil、日志都由调用方注入）在开会话之前先查每天上限——超了打一行日志睡到本地 0 点、醒来重读用量再查，后查单票上限——超了抛 `BudgetExceeded`，落地的失败分支和 prep 的 catch 都打 stuck |
 | `src/resume-state.ts` | 评审已过的状态（#49）：标记评论的写 / 解析、重启后是否直接跑门槛 |

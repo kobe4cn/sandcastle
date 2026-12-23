@@ -133,6 +133,16 @@ const GITHUB_AGENT_GUIDE = `平台是 GitHub，用已登录的 \`gh\`。issue �
 const lines = (out: string) => out.split("\n").filter(Boolean);
 
 /**
+ * 里程碑读写前的票号校验（#962）：必须是纯数字（一位以上），畸形抛错、不调 gh——这两个方法的参数来自
+ * forge 返回值和票正文解析，不可信。
+ * The ticket-number check before milestone reads / writes (#962): digits only, malformed values throw without
+ * calling gh — these arguments come from forge responses and body parsing, so they're untrusted.
+ */
+const assertIssueNumber = (id: string): void => {
+  if (!/^\d+$/.test(id)) throw new Error(t(`票号不是纯数字：`, `Ticket number is not digits only: `) + id.slice(0, 50));
+};
+
+/**
  * 把 gh api -i 的输出按第一个空行切成响应头和正文：头行以 CRLF 结尾（HTTP/2），先去掉 \r 再找空行。
  * Splits `gh api -i` output into response headers and body at the first blank line: header lines end with CRLF
  * (HTTP/2), so \r is stripped before looking for the blank line.
@@ -487,6 +497,31 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
     },
     removeLabel(id, label) {
       gh(["issue", "edit", id, "--remove-label", label]);
+    },
+    // 里程碑读写（#962）：票号和里程碑号进参数前自己校验（github.ts 其他方法不做这一步——这两个号来自
+    // forge 返回值和票正文解析，不可信，畸形就抛错、不调 gh）。读：milestone 为 null 时宿主机 gh 的 --jq
+    // 实测输出空行（不是 null 字样），空串 / null 都返回 undefined；其余必须解析成正安全整数，fail-closed。
+    // Milestone read / write (#962): the ticket and milestone numbers are validated here before reaching the argv
+    // (the other methods don't validate — these two numbers come from forge responses and body parsing, so a
+    // malformed value throws without calling gh). Reading: with a null milestone the host gh's --jq prints an
+    // empty line (measured, not the word null); both empty and null return undefined, anything else must parse to
+    // a safe positive integer, fail-closed.
+    issueMilestone(id) {
+      assertIssueNumber(id);
+      const out = gh(["api", `repos/{owner}/{repo}/issues/${id}`, "--jq", ".milestone.number"]).trim();
+      if (out === "" || out === "null") return undefined;
+      const n = Number(out);
+      if (!Number.isSafeInteger(n) || n <= 0) {
+        throw new Error(t(`里程碑号不是正安全整数：`, `Milestone number is not a safe positive integer: `) + out.slice(0, 50));
+      }
+      return n;
+    },
+    setIssueMilestone(id, milestone) {
+      assertIssueNumber(id);
+      if (!Number.isSafeInteger(milestone) || milestone <= 0) {
+        throw new Error(t(`里程碑号不是正安全整数：`, `Milestone number is not a safe positive integer: `) + String(milestone).slice(0, 50));
+      }
+      gh(["api", "-X", "PATCH", `repos/{owner}/{repo}/issues/${id}`, "-F", `milestone=${milestone}`]);
     },
     ensureLabel(name, color, description) {
       gh(["label", "create", name, "--color", color, "--description", description]);
