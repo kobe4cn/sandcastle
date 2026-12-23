@@ -33,7 +33,7 @@ const RUNTIME_ARGS = {
   prep: ["TASK_ID", "REPREP_MARK", "BASE"],
   rebase: ["TASK_ID", "BRANCH", "BASE", "SITUATION"],
   "re-review": ["TASK_ID", "BRANCH", "KIND", "DIFF_CMD", "TICKET_CONTEXT"],
-  accept: ["PR_ID", "BRANCH", "BASE", "ACCEPT_CONTEXT"],
+  accept: ["PR_ID", "BRANCH", "BASE", "ACCEPT_CONTEXT", "BROWSER_RUN"],
   verify: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BASE"],
   "accept-conflict": ["BRANCH", "BASE"],
 };
@@ -234,6 +234,22 @@ describe("用 duckdb_crm 的 PROJECT.md 渲染", () => {
     expect(out.accept).toContain("<accept-verdict>revise</accept-verdict>");
     expect(out.accept).toContain("<accept-verdict>human</accept-verdict>");
     expect(out.accept).toContain("<accept-report>");
+  });
+
+  it("accept 的浏览器验收节按 hasBrowser 开 / 关（#753）：开了含 screenshot-checker 与 <browser-verdict>，没开整节消失（验收标准 2）", () => {
+    // duckdb_crm 接了浏览器验收：整节渲染出来，硬约束也写明例外 / duckdb_crm has the Browser check section: the whole section renders, and the hard constraints name the exception
+    expect(out.accept).toContain("# 浏览器验收");
+    expect(out.accept).toContain("screenshot-checker");
+    expect(out.accept).toContain("<browser-verdict>");
+    expect(out.accept).toContain("<browser-check>none</browser-check>");
+    expect(out.accept).toContain("{{BROWSER_RUN}}");
+    // 没接的项目：整节消失，但硬约束的例外句还在（{{BROWSER_RUN}} 在 IF 块外也引用一次，运行时参数不落空）
+    // Projects without it: the section disappears, but the hard-constraint exception stays ({{BROWSER_RUN}} is referenced outside the IF block too, so the runtime arg is never orphaned)
+    const plain = render(minimal());
+    expect(plain.accept).not.toContain("# 浏览器验收");
+    expect(plain.accept).not.toContain("screenshot-checker");
+    expect(plain.accept).not.toContain("<browser-verdict>");
+    expect(plain.accept).toContain("{{BROWSER_RUN}}");
   });
 
   it("改动新引入 fail-open 一律打回，指引写「本票不处理」也不放过（#129）", () => {

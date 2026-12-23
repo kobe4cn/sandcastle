@@ -6,7 +6,7 @@
 
 这是只读验收，三条硬约束：
 
-- 不许改文件、不许提交，也不要跑会改动工作目录的命令（构建、安装依赖、跑测试都不要——门槛由控制进程另行把关；要判断行为时读代码和 git 历史）。
+- 不许改文件、不许提交，也不要跑会改动工作目录的命令（构建、安装依赖、跑测试都不要——门槛由控制进程另行把关；要判断行为时读代码和 git 历史）。唯一例外是下面的「浏览器验收」：{{BROWSER_RUN}} 写明执行时，才允许按「本项目」的步骤准备数据、起 dev server、截图，产物只写进 `.browser-check/`。
 - 不许调平台命令：会话没有平台 token，读 PR、发评论、打标签、合并都由控制进程在你结束后做。
 - 发现问题不修：把问题、位置和证据写进报告，由控制进程打回给作者。
 
@@ -57,7 +57,42 @@
 
 {{DOC_DECISIONS}}
 
-# OUTPUT
+{{IF_BROWSER}}# 浏览器验收
+
+本次执不执行由 {{BROWSER_RUN}} 写明（硬约束的例外也只在它写明执行时成立）：写「不执行」时跳过本节，不准备数据、不起服务、不截图，结论标签输出 `<browser-check>none</browser-check>`。
+
+写「执行」时按下面步骤做（这是只读验收唯一的例外，产物只写进 `.browser-check/`）：
+
+1. `rm -rf .browser-check && mkdir .browser-check`。
+2. 按「本项目」一节准备数据、起 dev server（后台，输出写文件）、登录。放进后台的命令要在本轮里前台分段等结果（`timeout 240 …` 这类最多等 4 分钟就返回的命令反复看输出文件）：不要以「等通知 / 跑完会收到通知」结束本轮。
+3. 照「本项目」列的核对点操作页面，每个要看的状态截一张：`playwright-cli screenshot --filename=.browser-check/<两位序号>-<说明>.png`。文案、结构、class 这类文字能核对的，先用 `playwright-cli snapshot` / `eval`。
+4. **核对每张截图**：用 Agent 工具起 `subagent_type: "screenshot-checker"` 看图，一次一张，prompt 里给截图路径和要核对的点，几张可以在同一条消息里并行起。核对依据是「本项目」的核对点，不照抄你自己对页面的预期。
+5. 查错：`playwright-cli console error`，再看 dev server 的日志。
+6. 发现问题不修：把问题照实记进 `.browser-check/RESULT.md`（❌ 加原因），接着验其余步骤。
+7. 写 `.browser-check/RESULT.md`（中文）：每个核对点 ✅/❌/⚠️ 一行，引用对应截图文件名；页面或服务端报错；没能验证的及原因，没验完的项写「未验」。
+8. 收尾：`playwright-cli close`，停掉你自己起的 dev server。
+
+本项目：
+
+{{P_BROWSER}}
+
+结论（放在验收报告里，逐条 + 标签，机器可读）：
+
+- `done` 只能基于 screenshot-checker 核对截图得到的结论，不能只照抄 RESULT.md；执行了但有核对点看不出或没截到、RESULT.md 有没过的行，给 `missing`；本次没执行给 `none`。
+- 逐条输出核对结论，每个核对点一行，格式固定为 `- ✅|❌|❓ <核对点>：<在截图里看到的>`，行首只能是三个符号之一（✅ 符合，❌ 不符合，❓ 看不出或没截到）：
+
+<browser-verdict>
+- ✅ 管理员打开 /users 看到用户列表：截图 01-users.png 里列表有三行，表头齐全
+- ❓ 删除后出现提示：没有对应的截图
+</browser-verdict>
+
+然后单独一行输出机器可读的浏览器验收标签，三选一、只写一个值：
+
+- 本次没执行：<browser-check>none</browser-check>
+- 执行且逐条核对全过：<browser-check>done</browser-check>
+- 执行了但有缺（截图缺失、核对不过、RESULT.md 有没过的行）：<browser-check>missing</browser-check>
+
+{{ELSE_BROWSER}}{{END_BROWSER}}# OUTPUT
 
 先给结论，三选一：
 

@@ -18,6 +18,8 @@
 // branch -f at it, without pushing — the branch stays local and dropTempMerge removes it after the acceptance.
 // This ticket only provides the library function; main.ts isn't wired (the #657 acceptance session calls it).
 
+import { shellQuote } from "./shell.ts";
+
 /** tempMerge 的输入：remote / base / branch 来自 forge 或配置，id 是 PR 号（进临时分支名）。 / tempMerge's input: remote / base / branch come from the forge or config; id is the PR number (it goes into the temp branch name). */
 export type TempMergeInput = { remote: string; base: string; branch: string; headSha: string; id: string };
 
@@ -109,4 +111,21 @@ export function tempMerge(deps: { run: TempMergeRun }, input: TempMergeInput): T
  */
 export function dropTempMerge(deps: { run: TempMergeRun }, branch: string): void {
   deps.run("git", ["branch", "-D", branch]);
+}
+
+/**
+ * 会话开会前把沙箱工作区的 `.claude/` 覆盖回 base（临时合并提交的第一父，调用方传 `${sha}^1`）的版本
+ * （#753）：PR 能改写 hook、子代理和 skills，覆盖只保证开会话那一刻它们是 base 的版本。base 没有
+ * `.claude/` 时（PR 新增、base 一直没装）先删再跳过 checkout，不当失败——整个命令在沙箱里以 sh 跑，
+ * baseRef 经 shellQuote 进单引号，注入的文本跑不出引号。
+ * Overwrites the sandbox worktree's `.claude/` back to the base version (the temp merge commit's first parent;
+ * the caller passes `${sha}^1`) before the session opens (#753): a PR can rewrite hooks, subagents and skills,
+ * and the overwrite only guarantees they are base's copies at the moment the session starts. Without a base
+ * `.claude/` (the PR added it, base never onboarded) the removal still happens and the checkout is skipped,
+ * never a failure — the whole command runs as sh inside the sandbox, with baseRef through shellQuote into
+ * single quotes so injected text can't break out.
+ */
+export function restoreClaudeFromBase(baseRef: string): string {
+  const ref = shellQuote(baseRef);
+  return `rm -rf .claude && if git cat-file -e ${ref}:.claude 2>/dev/null; then git checkout ${ref} -- .claude; fi`;
 }

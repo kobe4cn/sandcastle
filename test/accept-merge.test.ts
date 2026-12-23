@@ -3,7 +3,8 @@
 // 造一个干净分支（只加自己的文件）和一个与 base 冲突的分支（modify/modify），断言 clean 时临时分支的两个
 // 父提交（base 在前、head 在后）与合并树、conflict 时列出文件且没有任何 sandcastle/accept-* 分支、远端
 // head 不等于给定 headSha 时 stale（含 PR 又推了新提交的场景）、全程 origin 上没有新 ref（不推送），
-// dropTempMerge 删掉临时分支。
+// dropTempMerge 删掉临时分支。restoreClaudeFromBase（#753，验收会话开会前把 .claude/ 覆盖回 base 版本）先断言
+// 命令字符串的引号，再在真仓库里跑 base 有 / 没有 .claude/ 两种情况。
 // The local temp merge for PR acceptance (#707, ADR 0017): tempMerge runs against a real repository from
 // test/fixtures.ts's nodeRepo(), with origin swapped to a local bare (nodeRepo's own origin is a fake address;
 // after set-url "no new refs on origin" becomes assertable). One clean branch (only its own file added) and one
@@ -11,13 +12,15 @@
 // parents (base first, head second) and its tree, for conflict, the listed files with no sandcastle/accept-*
 // branch left behind, for a remote head differing from the given headSha (including the PR being pushed to
 // again), stale, that origin never gains a ref (nothing is pushed) throughout, and that dropTempMerge removes
-// the temp branch.
+// the temp branch. restoreClaudeFromBase (#753, overwriting .claude/ back to the base version before the
+// acceptance session opens) is asserted on the command string's quoting first, then run against real
+// repositories with and without a base .claude/.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { dropTempMerge, tempMerge } from "../src/accept-merge.ts";
+import { dropTempMerge, restoreClaudeFromBase, tempMerge } from "../src/accept-merge.ts";
 import { nodeRepo } from "./fixtures.ts";
 
 const dirs: string[] = [];
@@ -176,5 +179,56 @@ describe("tempMerge：本地临时合并 / tempMerge: the local temp merge", () 
     if (res.kind !== "clean") throw new Error(`expected clean, got ${res.kind}`);
     dropTempMerge({ run: runIn(s.root) }, res.branch);
     expect(gitOut(s.root, "branch", "--list", res.branch)).toBe("");
+  });
+});
+
+/**
+ * 建带 .claude/ 分歧的仓库：main 上有 .claude/agents/a.md（withClaude 时内容 base，否则没有 .claude），
+ * feature/pr 上改成 PR 的版本（withClaude 为假时是 PR 新增整个目录）。仓库停在 feature/pr，restoreClaudeFromBase
+ * 就在工作区上跑（和验收沙箱的 worktree 同款）。
+ * Builds a repository with a .claude/ divergence: main carries .claude/agents/a.md (withClaude: base content,
+ * otherwise no .claude at all), feature/pr rewrites it to the PR's version (a whole new directory when withClaude
+ * is false). The repo is left on feature/pr so restoreClaudeFromBase runs on the working tree, like the acceptance
+ * sandbox's worktree.
+ */
+const claudeRepo = (withClaude: boolean): { root: string; baseSha: string } => {
+  const root = nodeRepo();
+  dirs.push(root);
+  if (withClaude) {
+    mkdirSync(join(root, ".claude", "agents"), { recursive: true });
+    writeFileSync(join(root, ".claude", "agents", "a.md"), "base 版本\n");
+    git(root, "add", ".claude");
+    commit(root, "base 的 .claude");
+  }
+  git(root, "checkout", "-q", "-b", "feature/pr");
+  mkdirSync(join(root, ".claude", "agents"), { recursive: true });
+  writeFileSync(join(root, ".claude", "agents", "a.md"), withClaude ? "PR 改过的版本\n" : "PR 新增的版本\n");
+  git(root, "add", ".claude");
+  commit(root, withClaude ? "PR 改 .claude" : "PR 新增 .claude");
+  return { root, baseSha: gitOut(root, "rev-parse", "main") };
+};
+
+describe("restoreClaudeFromBase：会话前把 .claude/ 覆盖回 base 的版本（#753）", () => {
+  it("命令字符串：rm 在前，baseRef 经 shellQuote 带引号，cat-file 判断通过才 checkout（验收标准 1）", () => {
+    const cmd = restoreClaudeFromBase("abc123^1");
+    expect(cmd).toContain("rm -rf .claude");
+    expect(cmd).toContain("git cat-file -e 'abc123^1':.claude");
+    expect(cmd).toContain("git checkout 'abc123^1' -- .claude");
+    // baseRef 里的单引号要被转义成 '\''，注入文本留在引号对里跑不出来 / Single quotes in baseRef must be escaped to '\'': the injected text stays inside the quoting
+    const evil = restoreClaudeFromBase("x'; rm -rf ~; echo '");
+    expect(evil).toContain("'x'\\''; rm -rf ~; echo '\\'''");
+  });
+
+  it("真仓库：base 有 .claude/ 时跑完等于 base 的版本（PR 改过的内容被换掉），退出码 0（验收标准 3）", () => {
+    const { root, baseSha } = claudeRepo(true);
+    // execFileSync 非零退出会抛：不抛即退出码 0。 / execFileSync throws on a non-zero exit: not throwing means exit 0.
+    execFileSync("sh", ["-c", restoreClaudeFromBase(baseSha)], { cwd: root, stdio: "ignore" });
+    expect(readFileSync(join(root, ".claude", "agents", "a.md"), "utf8")).toBe("base 版本\n");
+  });
+
+  it("真仓库：base 没有 .claude/ 时目录被删掉、退出码 0（不当失败，验收标准 1）", () => {
+    const { root, baseSha } = claudeRepo(false);
+    execFileSync("sh", ["-c", restoreClaudeFromBase(baseSha)], { cwd: root, stdio: "ignore" });
+    expect(existsSync(join(root, ".claude"))).toBe(false);
   });
 });
