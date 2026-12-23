@@ -943,7 +943,8 @@ export function limitHit(text: string, p: Profile): LimitHit | undefined {
  */
 const limitEvidence = (text: string, hit: LimitHit, p: Profile): string => {
   const redacted = redactKnown(text);
-  const again = execNoG(hit.rule === "limitPattern" ? p.limitPattern : hit.rule === "modelLimit" ? MODEL_LIMIT_BODY : UNRECOGNIZED_MODEL, redacted);
+  const rules: Record<LimitHit["rule"], RegExp> = { limitPattern: p.limitPattern, modelLimit: MODEL_LIMIT_BODY, suspectedLimit: UNRECOGNIZED_MODEL };
+  const again = execNoG(rules[hit.rule], redacted);
   const snippet = again === null
     ? redacted.slice(-200)
     : redacted.slice(Math.max(0, again.index - 80), again.index + again[0].length + 80);
