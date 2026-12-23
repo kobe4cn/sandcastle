@@ -5402,6 +5402,21 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // review item 2: the gate output is untrusted PR code, and a forged GATE_FLAKY must not make the host open
         // tickets with its own token); Sandcastle's own gate keeps its ticket rules unchanged.
         flakyFiles: (output) => rerunPassedFiles(output, project.gate.testFile),
+        // PR 的改动文件清单（#752，浏览器判定用）：临时合并提交相对第一父的 --name-only。读法与 readDiff 同款
+        // （execFileSync、64 MiB 上限、不 catch）——读失败在 runAcceptOnce 里当成碰到了页面处理（fail-closed）。
+        // The PR's changed-file list (#752, for the browser verdict): the temp merge commit's --name-only diff
+        // against its first parent, read like readDiff (execFileSync, 64 MiB cap, uncaught) — a read failure is
+        // treated as pages touched inside runAcceptOnce (fail-closed).
+        changedFiles: (m) =>
+          execFileSync("git", ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-only", `${m.sha}^1`, m.sha], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })
+            .split("\n")
+            .filter((f) => f !== ""),
+        // 浏览器判定的项目侧输入（#752）：pagePaths 是「改了页面」的口径，hasBrowser 是 PROJECT.md 有没有「浏览器验收」节。
+        // The browser verdict's project-side inputs (#752): pagePaths defines "pages changed"; hasBrowser is whether PROJECT.md has a Browser check section.
+        pagePaths: project.browser.pagePaths,
+        hasBrowser: DOC.hasBrowser,
+        // 验收报告跟项目语言（浏览器验收节的结论句与条目）。 / The acceptance report follows the project's language (the browser-check section's conclusion and entries).
+        m: M,
         runSession,
         gatherContext,
         // 报告路径相对 process.cwd()，先建目录再写（acceptReportPath 只拼相对路径）。
