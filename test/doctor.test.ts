@@ -798,20 +798,22 @@ describe("diagnose：挂载（S04a，#218）", () => {
     writeFileSync(config, readFileSync(config, "utf8").replace(/  runPolicy: \{[\s\S]*?\n  \},/, `  runPolicy: ${policy},`));
   };
 
-  it("路径从仓库根算：prep 挂仓库根和 <根>/.git，default 下带两条 ⚠ 高风险", async () => {
+  it("路径从仓库根算：prep 挂 origin/main 专用 worktree 和 <根>/.git，default 下带 ⚠ 高风险", async () => {
     const root = readyRepo();
-    // #408 起 onboard 默认写 mounts minimal，这里换成不配（default）才测得到 default 下的两条 ⚠
-    // Since #408 onboard defaults to mounts minimal; unset it here so the two ⚠ under default stay covered
+    // #408 起 onboard 默认写 mounts minimal，这里换成不配（default）才测得到 default 下的 ⚠
+    // Since #408 onboard defaults to mounts minimal; unset it here so the ⚠ under default stays covered
     setPolicy(root, '{ mode: "enforce" }');
     const prep = check(await run(root), "挂载 prep")!;
     expect(prep.level).toBe("ok");
-    expect(prep.detail).toContain(`${root} → /home/agent/workspace（读写）`);
+    // #910 起 prep 显示挂从 origin/main 建的专用 worktree（#844 的实际挂载），不再是仓库根本身，只剩 .git 可写一条 ⚠
+    // Since #910 prep displays the dedicated worktree freshly created from origin/main (#844's actual mount), no longer the repo root itself — only the writable .git remains as a ⚠
+    expect(prep.detail).toContain(`${join(root, ".sandcastle", "worktrees", "sandcastle-prep-base")} → /home/agent/workspace（读写）`);
     expect(prep.detail).toContain(`${join(root, ".git")} → ${join(root, ".git")}（读写）`);
     expect(prep.detail).not.toContain(".sandcastle/.git");
-    expect(prep.detail.match(/⚠/g)).toHaveLength(2);
+    expect(prep.detail.match(/⚠/g)).toHaveLength(1);
   });
 
-  it("mounts.mode minimal：票阶段 .git 只读加可写层，prep 盖住 .sandcastle/.env，没有 ⚠", async () => {
+  it("mounts.mode minimal：票阶段 .git 只读加可写层，prep 挂专用 worktree 同样收窄，没有 ⚠", async () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "enforce", mounts: { mode: "minimal" } }');
     writeFileSync(join(root, ".sandcastle/.env"), "X=1\n");
@@ -820,7 +822,11 @@ describe("diagnose：挂载（S04a，#218）", () => {
     expect(ticket).toContain(`${join(root, ".git")} → ${join(root, ".git")}（只读）`);
     expect(ticket).toContain(`${join(root, ".git/refs/heads/sandcastle")} → ${join(root, ".git/refs/heads/sandcastle")}（读写）`);
     const prep = check(checks, "挂载 prep")!.detail;
-    expect(prep).toContain("/dev/null → /home/agent/workspace/.sandcastle/.env（只读）");
+    // prep 的 worktree 只含已提交内容，宿主机工作目录里的 .env 不在挂载里，不再出现 /dev/null 盖住
+    // prep's worktree holds only committed content; the host checkout's .env isn't mounted, so no /dev/null covering anymore
+    expect(prep).toContain(`${join(root, ".sandcastle", "worktrees", "sandcastle-prep-base")} → /home/agent/workspace（读写）`);
+    expect(prep).toContain(`${join(root, ".git/worktrees/sandcastle-prep-base")} → ${join(root, ".git/worktrees/sandcastle-prep-base")}（读写）`);
+    expect(prep).not.toContain("/dev/null");
     expect(checks.filter((c) => c.name.startsWith("挂载")).some((c) => c.detail.includes("⚠"))).toBe(false);
   });
 });
