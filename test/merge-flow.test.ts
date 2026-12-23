@@ -4,7 +4,7 @@ import { classifyFailure, EXTERNAL_QUOTA_REASON } from "../src/events.ts";
 import type { ForgePr, PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
 import type { ChecksWait } from "../src/merge-checks.ts";
-import { type MergeFlowDeps, humanMergeGate, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, resetMergeFlowWarnings, sendBackHold, waitChecksOffSlot } from "../src/merge-flow.ts";
+import { type MergeFlowDeps, humanMergeGate, humanMergeGateAsHost, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, pushAfterRebaseMark, resetMergeFlowWarnings, sendBackHold, sendBacksAsHost, waitChecksOffSlot } from "../src/merge-flow.ts";
 import { isForgeQuota, untilForgeQuota } from "../src/schedule-quota.ts";
 import { setTermLanguage } from "../src/term.ts";
 import type { Author } from "../src/trust.ts";
@@ -172,6 +172,21 @@ const prView = (over: Partial<ForgePr> = {}): ForgePr => ({
   lastCommitAt: "2026-12-01T00:00:00Z",
   ...over,
 });
+// 宿主机身份（main.ts 里是 forge.viewerLogin()）和 rebase-from 标记正文（#914，main.ts 的 markRebaseFrom 发）。
+// The host identity (forge.viewerLogin() in main.ts) and the rebase-from marker body (#914, posted by markRebaseFrom).
+const host: Author = { login: "host", bot: false };
+const MARK = (last: string) => `<!-- sandcastle:rebase-from last=${last} -->\nSandcastle 准备 rebase 并 force-push 这个分支。`;
+// rebase 补救后的 PR：lastCommitAt 已是 force-push 后 rebase 提交的时间，PR 上有宿主机 push 前发的标记和等
+// CI 期间发的打回——只有带上 hostLogins 才挡得住，共享给 humanMergeGateAsHost / sendBacksAsHost。
+// A PR after a rebase rescue: lastCommitAt sits on the rebased commit, the PR carries the host's pre-push marker and
+// a send-back left while CI ran — only held with hostLogins; shared by humanMergeGateAsHost / sendBacksAsHost.
+const markedPr = (): ForgePr => prView({
+  lastCommitAt: "2026-12-02T00:00:00Z",
+  comments: [
+    { body: MARK("2026-12-01T00:00:00Z"), author: host, at: "2026-12-02T00:05:00Z" },
+    { body: "/sandcastle 打回：等 CI 期间发的", author: alice, at: "2026-12-01T12:00:00Z" },
+  ],
+});
 
 describe("sendBackHold", () => {
   it("可信作者晚于分支最新提交的 /sandcastle 评论 → 挡，带作者 login（AC2）", () => {
@@ -202,12 +217,56 @@ describe("sendBackHold", () => {
     const p = prView({ comments: [{ body: "/sandcastle 打回", author: alice, at: "2026-12-02T00:00:00Z" }] });
     expect(sendBackHold(p, "/sandcastle", () => { throw ghError("gh: 403"); })).toEqual({ sendBackError: "gh: 403" });
   });
+
+  // force-push 后 lastCommitAt 变成 rebase 提交的时间，push 前发的打回要靠宿主机发的 rebase-from 标记才算新（#914）。
+  // After a force-push lastCommitAt becomes the rebased commit's time; a pre-push send-back only counts as fresh via
+  // the rebase-from marker the host posts (#914).
+  it("force-push 前可信作者的打回 + 宿主机的 rebase-from 标记 → 挡（AC1）", () => {
+    const p = prView({
+      lastCommitAt: "2026-12-02T00:00:00Z", // force-push 后 rebase 提交的时间
+      comments: [
+        { body: MARK("2026-12-01T00:00:00Z"), author: host, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 打回：等 CI 期间发的", author: alice, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(sendBackHold(p, "/sandcastle", trusted, ["host"])).toEqual({ sendBack: "alice" });
+  });
+
+  it("不可信作者的打回加了标记也不挡，可信过滤照旧（AC2）", () => {
+    const p = prView({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: MARK("2026-12-01T00:00:00Z"), author: host, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 恶意打回", author: bob, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(sendBackHold(p, "/sandcastle", trusted, ["host"])).toBeUndefined();
+  });
+
+  it("早于标记 last 的旧信号不挡（AC2）", () => {
+    const p = prView({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: MARK("2026-12-01T00:00:00Z"), author: host, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 旧意见", author: alice, at: "2026-11-30T00:00:00Z" },
+      ],
+    });
+    expect(sendBackHold(p, "/sandcastle", trusted, ["host"])).toBeUndefined();
+  });
+
+  it("没有标记时 force-push 前的打回照旧不算新（#913 的口径不变）", () => {
+    const p = prView({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [{ body: "/sandcastle 打回：等 CI 期间发的", author: alice, at: "2026-12-01T12:00:00Z" }],
+    });
+    expect(sendBackHold(p, "/sandcastle", trusted, ["host"])).toBeUndefined();
+  });
 });
 
 describe("humanMergeGate", () => {
   const HM = "sandcastle:human-merge";
   /** 组一个闸门：读取都是假的，给 Error 就抛；noPrLabels 表示 forge 没实现 prLabels；pr 缺省时 viewPr 返回 null。 */
-  const gate = (o: { issues?: { number: number }[] | Error; prLabels?: string[] | Error; noPrLabels?: boolean; pr?: ForgePr | null } = {}) =>
+  const gate = (o: { issues?: { number: number }[] | Error; prLabels?: string[] | Error; noPrLabels?: boolean; pr?: ForgePr | null; hostLogins?: string[] } = {}) =>
     humanMergeGate({
       issueId: "7",
       label: HM,
@@ -224,6 +283,7 @@ describe("humanMergeGate", () => {
       viewPr: () => o.pr ?? null,
       command: "/sandcastle",
       trusted,
+      hostLogins: o.hostLogins,
     });
 
   it("票带 human-merge → 留，返回票的 label（AC1）", () => {
@@ -265,6 +325,18 @@ describe("humanMergeGate", () => {
     expect(gate({ prLabels: [], pr: prView() })()).toBeUndefined();
   });
 
+  it("hostLogins 透传给 sendBackHold：标记让 force-push 前的打回挡住，不传时照旧（AC1）", () => {
+    const p = prView({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: MARK("2026-12-01T00:00:00Z"), author: host, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 打回：等 CI 期间发的", author: alice, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(gate({ pr: p, hostLogins: ["host"] })()).toEqual({ sendBack: "alice" });
+    expect(gate({ pr: p })()).toBeUndefined();
+  });
+
   it("闸门接进 mergeWhenReady：PR 带 human-merge（票上没有）时文案写「PR 上有」（AC1）", async () => {
     const f = fakeDeps();
     f.d.humanMergeHold = gate({ prLabels: [HM] });
@@ -277,6 +349,119 @@ describe("humanMergeGate", () => {
     expect(f.left).toEqual([M.reasonHumanMergePr(HM)]);
     expect(f.left[0]).toContain("PR 上有");
     expect(f.logs).toContain("  ◐ #7 PR 上有 sandcastle:human-merge 标签，留 PR #42");
+  });
+});
+
+// main.ts 的两处 hostLogins 接线（#914 评审抽出成 merge-flow.ts 的依赖注入函数）：闸门、打回流程的身份读取
+// 和 fail-closed 判定在这里锁住，去掉 hostLogins 或身份读不出时放行都会打红。
+// main.ts's two hostLogins wirings (#914 review, extracted into merge-flow.ts's DI functions): the gate's and the
+// send-back flow's identity reads and fail-closed decisions are locked here — dropping hostLogins or waving things
+// through on an unreadable identity both go red.
+describe("humanMergeGateAsHost", () => {
+  const gateInput = (o: { pr?: ForgePr | null; issues?: { number: number }[] } = {}) => ({
+    issueId: "7",
+    label: "sandcastle:human-merge",
+    listIssues: () => o.issues ?? [],
+    prLabels: () => [] as string[],
+    viewPr: () => o.pr ?? null,
+    command: "/sandcastle",
+    trusted,
+  });
+
+  it("身份读得出：闸门带 hostLogins，rebase-from 标记让 force-push 前的打回挡住（AC1）", () => {
+    expect(humanMergeGateAsHost(gateInput({ pr: markedPr() }), { viewerLogin: () => "host" })()).toEqual({ sendBack: "alice" });
+  });
+
+  it("身份读不出：整个闸门按读失败返回 sendBackError（fail-closed），不退回看不到标记的旧口径（AC2）", () => {
+    // 同一个 PR 在不带 hostLogins 的旧口径下会被放行（标记看不见、打回成了旧信号），所以这条锁住读失败不放行。
+    // The same PR would pass under the old rule without hostLogins (the marker is invisible, the send-back looks
+    // stale), so this locks that a read failure never passes.
+    expect(humanMergeGateAsHost(gateInput({ pr: markedPr() }), { viewerLogin: () => { throw ghError("gh: 403"); } })()).toEqual({ sendBackError: "gh: 403" });
+  });
+
+  it("身份读不出时标签检查一并跳过：票带 human-merge 也只返回 sendBackError，宁可多留一轮", () => {
+    const hold = humanMergeGateAsHost(gateInput({ issues: [{ number: 7 }] }), { viewerLogin: () => { throw ghError("gh: 403"); } });
+    expect(hold()).toEqual({ sendBackError: "gh: 403" });
+  });
+});
+
+describe("sendBacksAsHost", () => {
+  it("身份读得出：fresh 按宿主机身份认 rebase-from 标记，push 前的打回也算新（AC2）", () => {
+    const back = sendBacksAsHost({ viewerLogin: () => "host" });
+    expect(back.ok).toBe(true);
+    if (back.ok) expect(back.fresh(markedPr(), "/sandcastle")).toEqual([{ author: alice, at: "2026-12-01T12:00:00Z" }]);
+  });
+
+  it("身份读不出：返回 ok: false 让调用方整轮跳过打回检查（fail-closed），不按旧口径回流（AC2）", () => {
+    expect(sendBacksAsHost({ viewerLogin: () => { throw ghError("gh: 403"); } })).toEqual({ ok: false, error: "gh: 403" });
+  });
+});
+
+describe("pushAfterRebaseMark", () => {
+  /** 组 push 依赖：events 按顺序记 commentPr / push，bodies 收标记正文；pr 缺省给带 lastCommitAt 的 PR，viewErr / commentErr 给了就抛。 */
+  const markDeps = (o: { pr?: ForgePr | null; viewErr?: string; commentErr?: string; pushErr?: string } = {}) => {
+    const events: string[] = [];
+    const bodies: string[] = [];
+    return {
+      events,
+      bodies,
+      deps: {
+        viewPr: () => {
+          if (o.viewErr) throw ghError(o.viewErr);
+          return o.pr === undefined ? prView() : o.pr;
+        },
+        commentPr: (id: string, body: string) => {
+          if (o.commentErr) throw ghError(o.commentErr);
+          events.push(`commentPr ${id}`);
+          bodies.push(body);
+        },
+        push: async () => {
+          if (o.pushErr) throw ghError(o.pushErr);
+          events.push("push");
+        },
+        M,
+      },
+    };
+  };
+
+  it("push 前以宿主机身份发标记：正文以 rebase-from 前缀开头、last 是 push 前的 lastCommitAt 原值（AC1）", async () => {
+    const { deps, events, bodies } = markDeps({ pr: prView({ lastCommitAt: "2026-12-01T00:00:00Z" }) });
+    expect(await pushAfterRebaseMark(deps, "42")).toEqual({ ok: true });
+    expect(events).toEqual(["commentPr 42", "push"]);
+    expect(bodies[0]).toBe(M.rebaseFromMarker("2026-12-01T00:00:00Z"));
+    expect(bodies[0]?.startsWith("<!-- sandcastle:rebase-from last=2026-12-01T00:00:00Z -->")).toBe(true);
+  });
+
+  it("标记发不出去（commentPr 抛错）→ 返回失败原因、不 push（fail-closed，AC1）", async () => {
+    const { deps, events } = markDeps({ commentErr: "gh: 500" });
+    expect(await pushAfterRebaseMark(deps, "42")).toEqual({ ok: false, reason: M.reasonRebaseMarkFailed("gh: 500") });
+    expect(events).not.toContain("push");
+  });
+
+  it("viewPr 抛错 → 不发标记、不 push，返回失败原因带原文", async () => {
+    const { deps, events, bodies } = markDeps({ viewErr: "gh: 500" });
+    expect(await pushAfterRebaseMark(deps, "42")).toEqual({ ok: false, reason: M.reasonRebaseMarkFailed("gh: 500") });
+    expect(events).toEqual([]);
+    expect(bodies).toEqual([]);
+  });
+
+  it("viewPr 返回 null（没读到 PR）→ 不发标记、不 push，返回失败原因", async () => {
+    const { deps, events } = markDeps({ pr: null });
+    const r = await pushAfterRebaseMark(deps, "42");
+    expect(r.ok).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  it("lastCommitAt 为空（分支上没有提交）→ 不发标记、不 push：last 不是 ISO，标记等于没发", async () => {
+    const { deps, events } = markDeps({ pr: prView({ lastCommitAt: "" }) });
+    const r = await pushAfterRebaseMark(deps, "42");
+    expect(r.ok).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  it("push 抛错原样上抛，吞掉会漏掉 lease 过期的失败", async () => {
+    const { deps } = markDeps({ pushErr: "stale lease" });
+    await expect(pushAfterRebaseMark(deps, "42")).rejects.toMatchObject({ stderr: "stale lease" });
   });
 });
 
@@ -599,6 +784,46 @@ describe("mergeWhenReady", () => {
     );
     expect(r).toBe("left");
     expect(calls).toBe(2);
+    expect(f.events).toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonSendBack("alice")]);
+    expect(f.logs).toContain("  ◐ #7 PR 上有可信作者 alice 的 /sandcastle 打回，留 PR #42");
+    expect(f.logs.some((l) => l.includes("合并失败"))).toBe(false);
+  });
+
+  it("rebase 补救 force-push 前发的打回：force-push 后靠 rebase-from 标记挡住，留 PR、原因写明有打回（AC1/AC2）", async () => {
+    let reads = 0;
+    // 闸门接的假 viewPr：第一次查（mergeWhenReady）时打回还没来；force-push 之后重查（mergeAfterPush）才看到
+    // lastCommitAt 已是 rebase 后提交的时间，PR 上有宿主机 push 前发的标记和等 CI 期间发的打回。
+    // The gate's fake viewPr: the first read (mergeWhenReady) predates the send-back; the re-read after the
+    // force-push (mergeAfterPush) sees lastCommitAt at the rebased commit's time, the host's pre-push marker and a
+    // send-back left while CI ran.
+    const gate = humanMergeGate({
+      issueId: "7",
+      label: "sandcastle:human-merge",
+      listIssues: () => [],
+      prLabels: () => [],
+      viewPr: () =>
+        ++reads === 1
+          ? prView({ lastCommitAt: "2026-12-01T00:00:00Z" })
+          : prView({
+              lastCommitAt: "2026-12-02T00:00:00Z",
+              comments: [
+                { body: MARK("2026-12-01T00:00:00Z"), author: host, at: "2026-12-02T00:05:00Z" },
+                { body: "/sandcastle 打回：等 CI 期间发的", author: alice, at: "2026-12-01T12:00:00Z" },
+              ],
+            }),
+      command: "/sandcastle",
+      trusted,
+      hostLogins: ["host"],
+    });
+    const f = fakeDeps({ merges: [CONFLICT] });
+    f.d.humanMergeHold = gate;
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => mergeAfterPush("7", "42", f.d) },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(reads).toBe(2);
     expect(f.events).toContain("mergePr 42 squash");
     expect(f.left).toEqual([M.reasonSendBack("alice")]);
     expect(f.logs).toContain("  ◐ #7 PR 上有可信作者 alice 的 /sandcastle 打回，留 PR #42");

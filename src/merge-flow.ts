@@ -129,10 +129,15 @@ export function mainBrokenBlocker(open: Pick<ForgeIssue, "number" | "body">[], i
  * (viewPr couldn't read the PR, its error swallowed) returns { sendBackError } too: every read failure counts as
  * a signal, never as a pass. Signals and authors only, no copy; a Request changes review counts as a signal, per
  * `freshSendBacks`.
+ * 传 `hostLogins`（main.ts 里是 [forge.viewerLogin()]）时按 #914 认宿主机发的 rebase-from 标记：rebase 补救
+ * force-push 之后 lastCommitAt 在 rebase 提交上，push 前发的打回也要挡住。
+ * With `hostLogins` ([forge.viewerLogin()] in main.ts), the host's rebase-from markers count per #914: after a
+ * rebase rescue force-pushes, lastCommitAt sits on the rebased commits and send-backs posted before the push must
+ * still hold.
  */
-export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: Author) => boolean): { sendBack: string } | { sendBackError: string } | undefined {
+export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: Author) => boolean, hostLogins?: readonly string[]): { sendBack: string } | { sendBackError: string } | undefined {
   if (!pr) return { sendBackError: t("viewPr 没读到 PR", "viewPr returned no PR") };
-  const fresh = freshSendBacks(pr, command);
+  const fresh = freshSendBacks(pr, command, hostLogins);
   const hit = attempt(() => fresh.find((s) => trusted(s.author)));
   if (!hit.ok) return { sendBackError: hit.out };
   return hit.value ? { sendBack: hit.value.author.login } : undefined;
@@ -154,7 +159,7 @@ export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: A
  * the label / having a signal (fail-closed, PR left open); the result shapes are byte-identical to before the
  * extraction and the copy in holdOf is untouched.
  */
-export function humanMergeGate(input: {
+type HumanMergeGateInput = {
   issueId: string;
   /** human-merge 标签的实际名字（main.ts 里是 LABEL.humanMerge）。 / The actual label name (LABEL.humanMerge in main.ts). */
   label: string;
@@ -168,7 +173,11 @@ export function humanMergeGate(input: {
   command: string;
   /** 可信作者判定（main.ts 里是 isTrustedAuthor）。 / The trusted-author check (isTrustedAuthor in main.ts). */
   trusted(a: Author): boolean;
-}): () => HumanMergeHold {
+  /** 宿主机身份，认 rebase-from 标记用（#914，main.ts 里是 [forge.viewerLogin()]）；读不出来时不传——调用方自己按读失败兜住。 / The host identity, for recognising rebase-from markers (#914; [forge.viewerLogin()] in main.ts); omitted when it can't be read — the caller handles that as a read failure itself. */
+  hostLogins?: readonly string[];
+};
+
+export function humanMergeGate(input: HumanMergeGateInput): () => HumanMergeHold {
   return () => {
     const r = attempt(input.listIssues);
     if (!r.ok) return { error: r.out };
@@ -178,8 +187,98 @@ export function humanMergeGate(input: {
       if (!pl.ok) return { error: pl.out, on: "pr" as const };
       if (pl.value.includes(input.label)) return { label: input.label, on: "pr" as const };
     }
-    return sendBackHold(input.viewPr(), input.command, input.trusted);
+    return sendBackHold(input.viewPr(), input.command, input.trusted, input.hostLogins);
   };
+}
+
+/**
+ * 组合并闸门并读好宿主机身份（#914，评审把 main.ts 的 mergeDeps 接线抽进来，测试锁住 fail-closed）：组装时
+ * 读一次宿主机身份（viewerLogin 成功后进程内缓存，成本可忽略），读得出时闸门带 `hostLogins`——
+ * `freshSendBacks` 按 #914 认宿主机发的 rebase-from 标记，force-push 前发的打回也算新；读不出时整个闸门按
+ * 读失败返回 sendBackError 留 PR（fail-closed，和 trusted 查权限出错同款处理——标签检查一并跳过，宁可多留
+ * 一轮），不静默退回看不到标记的旧口径：那会把 force-push 前的打回当旧信号放行。main.ts 只把 forge 的读法
+ * 接进来。
+ * Assemble the merge gate with the host identity read (#914; the review extracts main.ts's mergeDeps wiring so tests
+ * lock the fail-closed): the identity is read once while assembling (viewerLogin caches successes in-process; the
+ * cost is negligible); when readable the gate carries `hostLogins` — `freshSendBacks` recognises the host's
+ * rebase-from markers per #914, so send-backs posted before the force-push count too; when unreadable the whole gate
+ * returns sendBackError as a read failure and the PR is left open (fail-closed, the same handling as a trusted
+ * permission lookup throwing — the label checks are skipped with it; leaving the PR one extra pass is the cheaper
+ * mistake), never a silent fallback to the old rule that can't see markers: that would wave pre-push send-backs
+ * through as stale. main.ts only wires the forge's reads in.
+ */
+export function humanMergeGateAsHost(input: Omit<HumanMergeGateInput, "hostLogins">, viewerLogin: { viewerLogin(): string }): () => HumanMergeHold {
+  const viewer = attempt(() => viewerLogin.viewerLogin());
+  if (!viewer.ok) return () => ({ sendBackError: viewer.out });
+  return humanMergeGate({ ...input, hostLogins: [viewer.value] });
+}
+
+/**
+ * 打回流程的打回信号判定（#914，评审把 main.ts 的 reopenRequestedRevisions 接线抽进来，测试锁住 fail-closed）：
+ * 组装时读一次宿主机身份，读不出返回 { ok: false }——调用方整轮跳过打回检查（fail-closed，宁可少回流，也不按
+ * 「看不到 rebase-from 标记」的残缺口径回流）；读得出返回 fresh(pr, command)，内部按
+ * `freshSendBacks(pr, command, [login])` 判，宿主机身份在组装时烧进去，调用方接不漏（rebase 补救 force-push
+ * 之后，push 前发的打回靠标记算新，#914）。
+ * The send-back flow's signal judgment (#914; the review extracts main.ts's reopenRequestedRevisions wiring so tests
+ * lock the fail-closed): the host identity is read once while assembling; when unreadable returns { ok: false } —
+ * the caller skips the whole send-back check this pass (fail-closed; fewer requeues beat requeuing under a partial
+ * rule that can't see rebase-from markers); when readable returns fresh(pr, command), which judges per
+ * `freshSendBacks(pr, command, [login])` with the host identity baked in at assembly so the caller can't drop it
+ * (after a rebase rescue force-pushes, send-backs posted before the push count via the marker, #914).
+ */
+export function sendBacksAsHost(viewerLogin: { viewerLogin(): string }): { ok: true; fresh(pr: ForgePr, command: string): { author: Author; at: string }[] } | { ok: false; error: string } {
+  const viewer = attempt(() => viewerLogin.viewerLogin());
+  if (!viewer.ok) return { ok: false, error: viewer.out };
+  return { ok: true, fresh: (pr, command) => freshSendBacks(pr, command, [viewer.value]) };
+}
+
+/**
+ * rebase 补救 push 要的依赖。PR 的读写与 push 全部注入，本模块不 import main.ts；main.ts 里 viewPr /
+ * commentPr 接 forge（宿主机身份）、push 接 pushWithLeaseOrThrow。
+ * Dependencies of the rebase rescue push. PR reads/writes and the push are all injected; this module never imports
+ * main.ts. In main.ts viewPr / commentPr wire to forge (the host identity) and push to pushWithLeaseOrThrow.
+ */
+export type RebasePushDeps = {
+  /** 实时读 PR（main.ts 里是 forge.viewPr），出错抛、返回 null 都算读失败。 / Live-read the PR (forge.viewPr in main.ts); a throw or a null return counts as a read failure. */
+  viewPr(ref: string): ForgePr | null;
+  /** 发 PR 评论（main.ts 里是 forge.commentPr，宿主机身份），出错抛。 / Post a PR comment (forge.commentPr in main.ts, as the host identity), throwing on error. */
+  commentPr(id: string, body: string): void;
+  /** push 分支（main.ts 里是 pushWithLeaseOrThrow(REMOTE, branch)），出错原样上抛，lease 过期照旧由上层处理。 / Push the branch (pushWithLeaseOrThrow(REMOTE, branch) in main.ts); errors propagate as-is, a stale lease stays the caller's to handle. */
+  push(): Promise<void>;
+  /** 文案（main.ts 里是 messages()）。 / Copy (messages() in main.ts). */
+  M: Pick<Messages, "rebaseFromMarker" | "reasonRebaseMarkFailed">;
+};
+
+/**
+ * rebase 补救的「发标记 → 失败就不 push → push」一步（#914，评审把原 main.ts 的 markRebaseFrom 加两处调用
+ * 点抽进来，测试锁住 fail-closed）：force-push 会把分支最新提交时间推到 rebase 后的提交上，push 前发的
+ * `/sandcastle` 打回按旧口径成了旧信号；先以宿主机身份在 PR 上发一条 rebase-from 标记评论记录 push 前的
+ * 时间，freshSendBacks（issue-lists.ts）判新旧时取较早的一边，等 CI / rebase 期间发出的打回就仍然挡得住
+ * 合并、也照旧进 revise。读不到 PR、分支上取不到提交时间、或评论发不出去时返回失败原因，**不 push**
+ * （fail-closed：没有标记就 push，这些打回会被漏掉；措辞见 M.reasonRebaseMarkFailed）。push 出错原样上抛。
+ * The rebase rescue's "post the marker → on failure don't push → push" step (#914; the review extracts the old
+ * markRebaseFrom and its two call sites from main.ts so tests lock the fail-closed): the force-push moves the
+ * branch's latest-commit time onto the rebased commits, so send-backs posted before the push look stale under the
+ * plain rule; post a rebase-from marker comment on the PR as the host identity first, recording the pre-push time,
+ * and freshSendBacks (issue-lists.ts) takes the earlier of the two as the cutoff, so send-backs left while CI / the
+ * rebase ran still hold the merge and still go back to revise as usual. Returns the failure reason when the PR can't
+ * be read, the branch has no commit time, or the comment can't be posted, and does **not** push (fail-closed:
+ * pushing without the marker misses those send-backs; wording in M.reasonRebaseMarkFailed). Push errors propagate
+ * as-is.
+ */
+export async function pushAfterRebaseMark(deps: RebasePushDeps, pr: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const read = attempt(() => deps.viewPr(pr));
+  if (!read.ok) return { ok: false, reason: deps.M.reasonRebaseMarkFailed(read.out.slice(0, 200)) };
+  if (!read.value) return { ok: false, reason: deps.M.reasonRebaseMarkFailed(t("viewPr 没读到 PR", "viewPr returned no PR")) };
+  const target = read.value;
+  // lastCommitAt 为空（分支上没有提交）时标记里的 last 不是 ISO 时间，freshSendBacks 会忽略它，等于没发——不 push。
+  // With an empty lastCommitAt (no commits on the branch) the marker's last isn't ISO, freshSendBacks ignores it and
+  // it's as if none was posted — so don't push.
+  if (!target.lastCommitAt) return { ok: false, reason: deps.M.reasonRebaseMarkFailed(t("PR 分支上取不到最新提交时间", "no latest-commit time on the PR branch")) };
+  const post = attempt(() => deps.commentPr(pr, deps.M.rebaseFromMarker(target.lastCommitAt)));
+  if (!post.ok) return { ok: false, reason: deps.M.reasonRebaseMarkFailed(post.out.slice(0, 200)) };
+  await deps.push();
+  return { ok: true };
 }
 
 /** main-broken 检查要留给人的原因和要打的终端行。 / The reason to leave for a human and the terminal line, from the main-broken check. */
