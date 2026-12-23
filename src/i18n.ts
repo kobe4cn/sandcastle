@@ -288,6 +288,7 @@ const zh = {
   // ticket and point back to the PR description)
   acceptBrowserRevise: "浏览器验收没通过，打回。",
   acceptBrowserHuman: "浏览器验收没法判定（产物不全或环境起不来），留给人。",
+  acceptBrowserShots: "截图（本地产物）：",
   acceptBrowserNoConfig:
     "本项目没配浏览器验收（PROJECT.md 没有「浏览器验收」一节），改页面的 PR 留给人。补法：重跑 onboard 让它写这一节，或在 `.sandcastle/PROJECT.md` 里手动加 `## 浏览器验收`。",
   acceptBrowserEnvError: (e: string) => `浏览器验收环境起不来：${e}`,
@@ -763,6 +764,7 @@ const en: Messages = {
   // ticket and point back to the PR description)
   acceptBrowserRevise: "The browser check failed; sent back.",
   acceptBrowserHuman: "The browser check couldn't be judged (incomplete artifacts or the environment wouldn't start); left for a human.",
+  acceptBrowserShots: "Screenshots (local artifacts):",
   acceptBrowserNoConfig:
     "No browser check configured (PROJECT.md has no “Browser check” section), so the page-touching PR is left for a human. To fix: rerun onboard so it writes the section, or add `## Browser check` to `.sandcastle/PROJECT.md` yourself.",
   acceptBrowserEnvError: (e) => `The browser check environment failed to start: ${e}`,

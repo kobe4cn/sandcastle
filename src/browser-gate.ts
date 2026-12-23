@@ -5,15 +5,16 @@
 
 import type { AcceptVerdict } from "./re-review.ts";
 import type { Messages } from "./i18n.ts";
+import { ARTIFACTS_DIR } from "./artifacts.ts";
 import { t } from "./term.ts";
 
 /** .browser-check/ 拷到宿主机后的内容（main.ts 的 collectBrowserCheck）。 / The .browser-check/ contents copied to the host (collectBrowserCheck in main.ts). */
 export type BrowserCheck = { result?: string; shots: string[] };
 
 /**
- * 验收会话交回的浏览器验收产物（runSession 返回值的 browser 字段；本片的会话还交不出产物，字段留可选，下一张票接）。
- * The browser-check artifacts an acceptance session hands back (the browser field of runSession's return; this slice's sessions
- * can't produce artifacts yet, so the field stays optional — the next ticket wires it).
+ * 验收会话交回的浏览器验收产物（runSession 返回值的 browser 字段；#753 已接上，没碰到页面或会话中断时没有产物，字段仍可选）。
+ * The browser-check artifacts an acceptance session hands back (the browser field of runSession's return; wired by #753, absent
+ * when no pages were touched or the session was interrupted, so the field stays optional).
  */
 export type AcceptBrowser = {
   check?: BrowserCheck; // .browser-check/ 的内容 / the .browser-check/ contents
@@ -199,15 +200,37 @@ const browserSessionVerdict = (
   return { kind: "clean", entries: [] };
 };
 
+// 截图路径由 agent 控制（文件名不可信）：只列能落到 .sandcastle/artifacts/ 下、文件名干净的，防绝对路径前缀（可能含用户名）和
+// 破坏报告 markdown 的字符进 PR。宿主机 cwd 本身也可能含 artifacts 段，按最后一次出现定位。与 browser-copy.ts 的 SHOT_NAME
+// （只看扩展名、不分大小写）不同，这里是全名白名单、区分大小写（#943）。 / Shot paths come from the agent (file names are untrusted):
+// list only ones landing under .sandcastle/artifacts/ with clean names, keeping the absolute host prefix (it may carry a username) and
+// report-breaking markdown characters out of the PR. The host's cwd itself may contain the artifacts segment, so anchor on its last
+// occurrence. Unlike browser-copy.ts's SHOT_NAME (extension only, case-insensitive), this is a full-name allowlist, case-sensitive (#943).
+const REPORT_SHOT_NAME = /^[\p{L}\p{N}_.-]+\.(png|jpe?g)$/u;
+const shotLines = (shots: string[], m: Messages): string => {
+  const lines: string[] = [];
+  for (const raw of shots) {
+    const p = raw.replaceAll("\\", "/");
+    const at = p.lastIndexOf(`${ARTIFACTS_DIR}/`);
+    if (at < 0) continue;
+    const rel = p.slice(at);
+    if (rel.includes("`") || /[\n\r]/.test(rel)) continue;
+    if (!REPORT_SHOT_NAME.test(basename(rel))) continue;
+    lines.push(`- \`${rel}\``);
+  }
+  return lines.length ? `\n\n${m.acceptBrowserShots}\n${lines.join("\n")}` : "";
+};
+
 /**
  * 验收结论接浏览器验收判定（#752，ADR 0017）：没碰到页面原样返回；碰到页面则按验收会话交回的产物判——
- * 打回（RESULT ❌ / 截图过期 / 评审逐条 ❌）或留给人（没配、环境起不来、产物不全），结论句与条目追加成报告的「浏览器验收」节。
- * 会话自己的 revise / human 不抬成 merge；本片会话还交不出产物，碰到页面的 PR 都落到留给人（fail-closed）。
+ * 打回（RESULT ❌ / 截图过期 / 评审逐条 ❌）或留给人（没配、环境起不来、产物不全），结论句与条目追加成报告的「浏览器验收」节，
+ * 打回 / 留给人时节内再附「截图」小段列出落盘的截图路径（#943），人看报告就能找到截图；全过不加节、也不列截图。
+ * 会话自己的 revise / human 不抬成 merge。
  * The acceptance verdict goes through the browser-check verdict (#752, ADR 0017): no page changes, returned as-is; pages changed,
  * judged from the artifacts the acceptance session handed back — revise (RESULT ❌ / stale screenshots / failing verdict rows) or
- * human (no config, broken environment, incomplete artifacts), the conclusion and entries appended as the report's browser-check section.
- * The session's own revise / human never upgrades to merge; this slice's sessions can't hand back artifacts yet, so page-touching
- * PRs all land on human (fail-closed).
+ * human (no config, broken environment, incomplete artifacts), the conclusion and entries appended as the report's browser-check section,
+ * with a screenshots subsection (#943) listing the on-disk shot paths on revise / human so people can find them from the report;
+ * everything passing gets neither the section nor the listing. The session's own revise / human never upgrades to merge.
  */
 export function withBrowser(
   v: AcceptVerdict, x: { pages: boolean; hasBrowser: boolean; browser?: AcceptBrowser }, m: Messages,
@@ -221,7 +244,7 @@ export function withBrowser(
   else if (v.verdict === "merge") verdict = "human";
   else verdict = v.verdict;
   const body = [kind === "revise" ? m.acceptBrowserRevise : m.acceptBrowserHuman, ...entries.map((e) => `- ${e}`)].join("\n");
-  const section = `### 浏览器验收\n\n${body}`;
+  const section = `### 浏览器验收\n\n${body}${shotLines(x.browser?.check?.shots ?? [], m)}`;
   return { ...v, verdict, report: v.report ? `${v.report}\n\n${section}` : section };
 }
 
