@@ -1,0 +1,167 @@
+// 控制台服务（sandpipe ui，ADR 0018）：独立进程、只绑 127.0.0.1、node:http 不加依赖。
+// 鉴权照预览网关（src/sandbox/preview.ts 的 GATEWAY_SOURCE）：启动时生成 token，带 ?token= 的请求换成
+// HttpOnly / SameSite=Strict 的 cookie 后 302 回去掉 token 的地址，之后一律凭 cookie；不设 Max-Age——
+// token 在进程存活期间一直有效。所有路由（/、/events、未知路径）都先过鉴权，没过一律 401；Host 头必须指向
+// 本机这个端口（127.0.0.1 或 localhost），防 DNS rebinding，不符合 403。GET /events 是 SSE：连上推一次，
+// 之后每 2 秒推一次快照（先 JSON 序列化再整串过脱敏），连接断开清掉自己的定时器，close() 结束全部连接。
+// The console server (sandpipe ui, ADR 0018): its own process, bound to 127.0.0.1 only, node:http with no extra
+// dependencies. Auth follows the preview gateway (GATEWAY_SOURCE in src/sandbox/preview.ts): a token is minted at
+// startup, a request carrying ?token= gets a HttpOnly / SameSite=Strict cookie and a 302 back to the address with
+// the token stripped, and everything after rides on the cookie; no Max-Age — the token lasts while the process
+// lives. Every route (/, /events, unknown paths) passes auth first and gets 401 otherwise; the Host header must
+// name this local port (127.0.0.1 or localhost) to guard against DNS rebinding, 403 otherwise. GET /events is SSE:
+// one push on connect, then one every 2 seconds (JSON-serialized, then the whole string through redaction), each
+// connection clearing its own timer on disconnect, and close() ends them all.
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { consolePage } from "./page.ts";
+import { consoleRedactor } from "./redact.ts";
+import { consoleSnapshot } from "./snapshot.ts";
+import { newToken } from "../sandbox/preview.ts";
+import { t } from "../term.ts";
+
+/** SSE 推送间隔。 / The SSE push interval. */
+const SSE_INTERVAL_MS = 2_000;
+/** 会话 cookie 名（预览网关的是 sandpipe_preview，这里分开避免互相盖）。 / The session cookie's name (the preview gateway uses sandpipe_preview; separate so they never overwrite each other). */
+const COOKIE = "sandpipe_ui";
+
+/** sha256 后先比长度再 timingSafeEqual（照 GATEWAY_SOURCE 的 ok）。 / sha256 first, then a length compare before timingSafeEqual (following GATEWAY_SOURCE's ok). */
+const tokenOk = (tok: string | undefined, hash: string): boolean => {
+  if (!tok || !hash) return false;
+  const a = Buffer.from(createHash("sha256").update(tok).digest("hex"));
+  const b = Buffer.from(hash);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+/** 从 Cookie 头取本控制台的 cookie 值。 / Reads this console's cookie value out of the Cookie header. */
+const cookieOf = (header: string | undefined): string | undefined => {
+  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(header ?? "");
+  return m ? m[1] : undefined;
+};
+
+/** Host 头必须指向本机这个端口（DNS rebinding 防线）。 / The Host header must name this local port (the DNS-rebinding guard). */
+const hostOk = (header: string | undefined, port: number): boolean =>
+  header === `127.0.0.1:${port}` || header === `localhost:${port}`;
+
+/** 一个 SSE 客户端：响应和它自己的推送定时器。 / One SSE client: the response plus its own push timer. */
+type Client = { res: ServerResponse; timer: NodeJS.Timeout };
+
+/**
+ * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。返回打印给用户的链接（token 只在这里出现一次）、
+ * 实际端口和 close()；close() 结束全部 SSE、清掉定时器、停掉监听，ui() 在 SIGINT 里调它。
+ * Starts the console (tests call it in-process, with port: 0 for a random port). Returns the link printed for the
+ * user (the token shows up only there), the actual port and close(); close() ends every SSE connection, clears the
+ * timers and stops the listener — ui() calls it from SIGINT.
+ */
+export async function startConsole(o: { root: string; port?: number }): Promise<{ url: string; port: number; close(): Promise<void> }> {
+  const { token, hash } = newToken();
+  // 快照的每个字符串都要过脱敏，所以整串 JSON 序列化之后再过一遍。 / Every string in the snapshot goes through redaction, so the whole JSON-serialized string passes through it once more.
+  const redact = consoleRedactor(o.root);
+  const line = (): string => redact(JSON.stringify(consoleSnapshot(o.root)));
+  const clients = new Set<Client>();
+  const deny = (res: ServerResponse, status: number, message: string): void => {
+    res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
+    res.end(`${message}\n`);
+  };
+  const openEvents = (req: IncomingMessage, res: ServerResponse): void => {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    const push = (): void => {
+      try {
+        res.write(`data: ${line()}\n\n`);
+      } catch {
+        // 写不进就是连接已断，close 事件马上会清定时器。 / A failed write means the connection is gone; the close event clears the timer right away.
+      }
+    };
+    push();
+    const client: Client = { res, timer: setInterval(push, SSE_INTERVAL_MS) };
+    clients.add(client);
+    req.on("close", () => {
+      clearInterval(client.timer);
+      clients.delete(client);
+    });
+  };
+  const server: Server = createServer((req, res) => {
+    // req.url 是外部进程发来的原样字节，畸形路径（坏的百分号编码等）会让 new URL 抛错：接住回 400，不能崩掉服务。
+    // req.url is the raw bytes another process sent; a malformed path (bad percent-encoding and the like) makes new URL
+    // throw: catch it and answer 400, never crash the server.
+    let u: URL;
+    try {
+      u = new URL(req.url || "/", "http://127.0.0.1");
+    } catch {
+      deny(res, 400, t("sandpipe ui：请求路径解析不了", "sandpipe ui: the request path doesn't parse"));
+      return;
+    }
+    if (!hostOk(req.headers.host, port)) {
+      deny(res, 403, t("sandpipe ui：Host 头不是本机这个端口", "sandpipe ui: the Host header is not this local port"));
+      return;
+    }
+    const q = u.searchParams.get("token");
+    if (q !== null) {
+      if (!tokenOk(q, hash)) {
+        deny(res, 401, t("sandpipe ui：用启动时打印的链接打开", "sandpipe ui: open the link printed at startup"));
+        return;
+      }
+      u.searchParams.delete("token");
+      res.writeHead(302, {
+        "set-cookie": `${COOKIE}=${q}; HttpOnly; SameSite=Strict; Path=/`,
+        location: `${u.pathname}${u.search}`,
+      });
+      res.end();
+      return;
+    }
+    if (!tokenOk(cookieOf(req.headers.cookie), hash)) {
+      deny(res, 401, t("sandpipe ui：用启动时打印的链接打开", "sandpipe ui: open the link printed at startup"));
+      return;
+    }
+    if (u.pathname === "/events") {
+      openEvents(req, res);
+      return;
+    }
+    if (u.pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(consolePage());
+      return;
+    }
+    deny(res, 404, t("sandpipe ui：没有这个路径", "sandpipe ui: no such path"));
+  });
+  await new Promise<void>((resolve) => server.listen(o.port ?? 0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : (o.port ?? 0);
+  const close = async (): Promise<void> => {
+    for (const client of clients) {
+      clearInterval(client.timer);
+      try {
+        client.res.end();
+      } catch {
+        // 已经断了的连接 end 会抛，清掉定时器就够。 / end throws on an already-gone connection; clearing the timer is enough.
+      }
+    }
+    clients.clear();
+    server.close();
+    // fetch（undici）会留 keep-alive 连接，不等它们：close() 是 Ctrl-C / 测试收尾，直接断。 / fetch (undici) leaves keep-alive sockets behind; don't wait for them — close() is Ctrl-C / test teardown, cut them.
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.once("close", resolve));
+  };
+  return { url: `http://127.0.0.1:${port}/?token=${token}`, port, close };
+}
+
+/**
+ * `sandpipe ui [--port <端口>]`：起服务并打印带 token 的链接，之后一直挂着到 Ctrl-C。
+ * `sandpipe ui [--port <port>]`: starts the server and prints the token-bearing link, then stays up until Ctrl-C.
+ */
+export async function ui(argv: string[], root: string = process.cwd()): Promise<void> {
+  const portAt = argv.indexOf("--port");
+  const port = portAt >= 0 ? Number(argv[portAt + 1]) : undefined;
+  const usage = t("用法：sandpipe ui [--port <端口>]", "Usage: sandpipe ui [--port <port>]");
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+    console.error(usage);
+    process.exitCode = 1;
+    return;
+  }
+  const console_ = await startConsole({ root, port });
+  console.log(console_.url);
+  // Ctrl-C：先关服务（结束 SSE、清定时器）再退出。 / Ctrl-C: close the server first (ends SSE, clears the timers), then exit.
+  process.on("SIGINT", () => {
+    void console_.close().then(() => process.exit(0));
+  });
+}

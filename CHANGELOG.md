@@ -3,6 +3,7 @@
 ## Unreleased
 
 - 沙箱启动时 `.keep` 占位目录的 EEXIST 警告不再刷屏（#924）：`src/sandbox/podman.ts` 新增导出纯函数 `keepWarning(keep, err, st)`，放占位目录失败的警告文案由它判定——EEXIST 且 `lstatSync(keep, { throwIfNoEntry: false })` 查出路径已经是目录就静默当成功（并发建沙箱时的竞态会报 EEXIST，目录其实建出来了；lstat 不跟随符号链接），被普通文件 / 符号链接等占住才警告，写明是什么类型、提示 git fsck 会报 badRefName、建议 `rm <keep>`（下次启动会自动建成目录）；其他错误（含不带 code 的）照旧打原来的「建不出来」警告。放 `.keep` 失败只警告、沙箱照常启动的行为不变。`test/sandbox-podman.test.ts` 新增 11 条（目录已存在不警告、真实 fs 的文件占用恰好一行警告、EACCES 照旧警告、lstat 也失败时只警告一行不抛错两条、英文文案、`keepWarning` 纯函数五条），变异验证：去掉目录静默分支、禁掉 EEXIST 分支各自打红后还原（closes #924）
+- 控制台骨架（控制台 1，#682、#681、ADR 0018）：新命令 `sandpipe ui [--port <端口>]` 起一个只监听 127.0.0.1 的本地网页（node:http，不加依赖），启动时打印带 token 的链接（`http://127.0.0.1:<端口>/?token=<token>`，token 只在这里出现一次），一直挂着到 Ctrl-C。鉴权照预览网关：带正确 `?token=` 的请求换成 HttpOnly、SameSite=Strict 的 cookie 后 302 回去掉 token 的地址，之后一律凭 cookie；不设 Max-Age，token 在进程存活期间有效。所有路由（`/`、`/events`、未知路径）都先过鉴权，没过一律 401；Host 头必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`（DNS rebinding 防线），不符合 403。页面用 `new EventSource("/events")` 收快照：连上推一次、之后每 2 秒推一次，渲染只用 textContent、文案跟终端语言（`t()`）；快照只读 run.lock 租约判控制进程在线（有效且同机）/ 离线（没有租约、读不出或失效）/ 在其他机器（有效但不同机），不走 `summarize`（太重），整串 JSON 序列化后过脱敏（`.sandcastle/.env`、凭据全集、通知 webhook 加运行期登记的值）。新文件 `src/console/`（server.ts / snapshot.ts / redact.ts / page.ts）；`test/console-server.test.ts` 7 条、`test/console-snapshot.test.ts` 7 条、`test/cli.test.ts` 加帮助用例；README 中英、DEVELOPMENT.md 结构表同步（closes #682）
 
 ## 1.7.1
 
