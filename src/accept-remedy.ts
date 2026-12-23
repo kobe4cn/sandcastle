@@ -11,8 +11,8 @@
 // （解冲突、合并后追加的提交都算，#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
 // #663 decided 第 3 条）。任一步失败返回 failed（reason 走 i18n）、不抛异常；merge 提交已建而后续失败时，
 // best-effort 把本地分支退回原 head——远端从没收到它，退回只是别让下一次补救在没过复审的 merge 提交上继续。
-// #746 起 main.ts 的 acceptOne 在 conflict 时调它，要不要补救由 shouldRemedy 把关（只 minimal 挂载、非 isolated
-// provider、分支空闲、每个 head 一次）。
+// #746 起 main.ts 的 acceptOne 在 conflict 时调它，要不要补救由 shouldRemedy 把关（只 minimal 挂载、非自定义
+// 沙箱、非 isolated provider、分支空闲、每个 head 一次）。
 // The conflict remedy for PR acceptance (the #663 series, ADR 0017): when the acceptance's temp merge can't
 // produce a clean result on the latest base (tempMerge reports a conflict), this flow merges base into the PR
 // branch with a plain merge and pushes plainly — no rebase, no force (ADR 0017 "acceptance target": the remote
@@ -35,7 +35,7 @@
 // (reason via i18n) without throwing; when a merge commit was built but a later step fails, the local branch is
 // best-effort reset to the original head — the remote never got it, and the reset only keeps the next remedy
 // from building on an unreviewed merge commit. Since #746 main.ts's acceptOne calls it on a conflict, gated by
-// shouldRemedy (only minimal mounts, non-isolated provider, a free branch, one attempt per head).
+// shouldRemedy (only minimal mounts, no custom sandbox, non-isolated provider, a free branch, one attempt per head).
 
 import { ACCEPT_PUBLISH_MAX } from "./accept-session.ts";
 import type { TempMergeRun } from "./accept-merge.ts";
@@ -269,22 +269,28 @@ export function remedyCommentBody(m: Messages, sha: string, reason: string, secr
 }
 
 /**
- * 这次 conflict 要不要补救（纯函数，#746，接线在 main.ts 的 acceptOne）：按顺序判四个条件——这个 head 已经
+ * 这次 conflict 要不要补救（纯函数，#746，接线在 main.ts 的 acceptOne）：按顺序判五个条件——这个 head 已经
  * 补救过一次（remedyTried，#744 的标记评论记的）、分支正被 running 里的交付票占用（补救要占一个验收并发位，
  * 和交付票抢同一个 worktree 分支会打架）、挂载不是 minimal（agent 能改 hooks / git config，宿主机随后 push
- * 时会执行它的代码，#761 才按会话强制）、沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交）——
+ * 时会执行它的代码，#761 才按会话强制）、项目用自定义 sandbox（挂载由它自己决定，mounts.mode: "minimal"
+ * 不生效，.git 可能可写——agent 写进 .git/config 的 core.fsmonitor / core.sshCommand / credential.helper
+ * 等会在宿主机随后的 git 命令里执行，core.hooksPath=/dev/null 挡不住，见 #761）、沙箱 provider 是 isolated
+ * （format-patch 同步会丢 merge 提交）——
  * 任一条命中就不补救，why 是 t() 的中英成对终端日志文案（调用方原样 console.log）。
- * Whether to remedy this conflict (pure, #746, wired in main.ts's acceptOne): four conditions in order — the head
+ * Whether to remedy this conflict (pure, #746, wired in main.ts's acceptOne): five conditions in order — the head
  * has had its one remedy attempt (remedyTried, recorded by #744's marker comment), the branch is held by a delivery
  * ticket in running (the remedy holds an acceptance slot, and contending with a delivery ticket over the same
  * worktree branch would clash), the mounts aren't minimal (the agent could touch hooks / git config and the host's
- * subsequent push would run its code; #761 enforces this per session), the sandbox provider is isolated (format-patch
+ * subsequent push would run its code; #761 enforces this per session), the project uses a custom sandbox (it decides
+ * its own mounts, so mounts.mode: "minimal" has no effect and .git may be writable — core.fsmonitor / core.sshCommand
+ * / credential.helper the agent writes into .git/config would run in the host's later git commands, which
+ * core.hooksPath=/dev/null doesn't stop; see #761), the sandbox provider is isolated (format-patch
  * sync would drop the merge commit) — any hit skips, with why carrying the paired zh/en terminal log text from t()
  * (the caller logs it verbatim).
  */
 export function shouldRemedy(
   c: PrAcceptCandidate,
-  o: { branchBusy: boolean; mountsMode: string; isolated: boolean },
+  o: { branchBusy: boolean; mountsMode: string; customSandbox: boolean; isolated: boolean },
 ): { ok: true } | { ok: false; why: string } {
   if (c.remedyTried)
     return {
@@ -308,6 +314,14 @@ export function shouldRemedy(
       why: t(
         `  ↻ PR #${c.id} 的沙箱挂载不是 minimal（${o.mountsMode}），不补救，免得 agent 改到 hooks 或 git config（见 #761）`,
         `  ↻ PR #${c.id}'s sandbox mounts aren't minimal (${o.mountsMode}); no remedy, so the agent can't touch hooks or git config (see #761)`,
+      ),
+    };
+  if (o.customSandbox)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 用的是自定义沙箱，挂载不由 runPolicy.mounts 决定（.git 可能可写），不补救（见 #761）`,
+        `  ↻ PR #${c.id} uses a custom sandbox, whose mounts runPolicy.mounts doesn't decide (.git may be writable); no remedy (see #761)`,
       ),
     };
   if (o.isolated)

@@ -587,9 +587,9 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
     closingIssues: [],
     remedyTried,
   });
-  const pass = { branchBusy: false, mountsMode: "minimal", isolated: false };
+  const pass = { branchBusy: false, mountsMode: "minimal", customSandbox: false, isolated: false };
 
-  it("四个条件各挡一条：补救过、分支被占用、挂载不是 minimal、provider 是 isolated（验收标准 1）", () => {
+  it("五个条件各挡一条：补救过、分支被占用、挂载不是 minimal、自定义沙箱、provider 是 isolated（验收标准 1）", () => {
     setTermLanguage("zh", {});
     expect(shouldRemedy(cand(true), pass)).toEqual({
       ok: false,
@@ -602,6 +602,11 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
     expect(shouldRemedy(cand(), { ...pass, mountsMode: "default" })).toEqual({
       ok: false,
       why: "  ↻ PR #910 的沙箱挂载不是 minimal（default），不补救，免得 agent 改到 hooks 或 git config（见 #761）",
+    });
+    // 自定义 sandbox 的挂载由它自己决定，mounts.mode: "minimal" 不生效，.git 可能可写——不能 fail-open
+    expect(shouldRemedy(cand(), { ...pass, customSandbox: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 用的是自定义沙箱，挂载不由 runPolicy.mounts 决定（.git 可能可写），不补救（见 #761）",
     });
     expect(shouldRemedy(cand(), { ...pass, isolated: true })).toEqual({
       ok: false,
@@ -622,6 +627,10 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
     const skip = shouldRemedy(cand(), { ...pass, mountsMode: "default" });
     expect(skip.ok).toBe(false);
     if (!skip.ok) expect(skip.why).toContain("aren't minimal (default)");
+    expect(shouldRemedy(cand(), { ...pass, customSandbox: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 uses a custom sandbox, whose mounts runPolicy.mounts doesn't decide (.git may be writable); no remedy (see #761)",
+    });
     expect(shouldRemedy(cand(), pass)).toEqual({ ok: true });
   });
 });

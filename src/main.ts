@@ -4861,10 +4861,10 @@ let mainCheckRunning = false;
 // 下一轮再试，但同一 id@headSha 连满 STALE_SKIP_AFTER 轮后由 acceptStaleStreak 计数进 acceptStaleSkipped、
 // 本次运行跳过（#716：一直拿不到 base 的候选会一直排在最前，饿死后面的 PR）。已验过的 SHA 由候选筛选挡掉。
 // conflict 还会在 acceptOne 里接一次冲突补救（#746）：shouldRemedy 把关——这个 head 已补救过一次、分支正被
-// 交付票占用、挂载不是 minimal、provider 是 isolated 的都跳过；补救解不了评论请作者自己解决，结果不影响
+// 交付票占用、挂载不是 minimal、自定义沙箱、provider 是 isolated 的都跳过；补救解不了评论请作者自己解决，结果不影响
 // conflict 结论、组合挡板照记。
 // A conflict also gets one conflict-remedy attempt inside acceptOne (#746): shouldRemedy gates it — heads already
-// remedied once, branches held by a delivery ticket, non-minimal mounts and isolated providers all skip; a remedy
+// remedied once, branches held by a delivery ticket, non-minimal mounts, custom sandboxes and isolated providers all skip; a remedy
 // that can't resolve posts the comment asking the author to do it, and the outcome never changes the conflict
 // verdict or the combo bouncer's record.
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
@@ -5051,7 +5051,7 @@ async function fullGateAt(
  * 正文一律 acceptPublishBody：`<!--` 转义、`@mention` 中和、截断、附本地报告路径，首行机器标识（#733：带标识
  * 的评论不回流进验收上下文，留给人的前缀句走 lead、不动首行））。#746 起 conflict 交给冲突补救
  * （runConflictRemedy，shouldRemedy 把关：每个 head 一次、分支没被交付票占用、minimal 挂载——会话经
- * noForgeToken 不签平台 token——且 provider 非 isolated）；补救结果不改变返回的 conflict 结论，补救的异常在
+ * noForgeToken 不签平台 token——、非自定义沙箱且 provider 非 isolated）；补救结果不改变返回的 conflict 结论，补救的异常在
  * 外层 catch 之外单独接住、不记成验收失败，补救 failed 时以宿主机身份把脱敏后的补救评论发到 PR。
  * 开头先 worktree prune——崩溃后残留的 worktree 占着
  * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
@@ -5083,7 +5083,7 @@ async function fullGateAt(
  * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
  * cleanup only handles sandcastle/issue-*). Since #746 a conflict hands the branch to the conflict remedy
  * (runConflictRemedy, gated by shouldRemedy: one attempt per head, a branch no delivery ticket holds, minimal
- * mounts — the sessions run tokenless under noForgeToken — and a non-isolated provider); the remedy's outcome never
+ * mounts — the sessions run tokenless under noForgeToken — no custom sandbox, and a non-isolated provider); the remedy's outcome never
  * changes the returned conflict outcome, its exceptions are caught beside the outer catch so they can't be recorded
  * as an acceptance failure, and a failed remedy posts remedyCommentBody (redacted) to the PR as the host.
  */
@@ -5194,16 +5194,16 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     }
   };
   // conflict 时的冲突补救（#746，ADR 0017）：临时合并合不进最新 base 时，交付流水线在外部 PR 分支上解冲突、
-  // 复审、宿主机普通 push。要不要补救由 shouldRemedy 把关（每个 head 一次、分支空闲、minimal 挂载、非 isolated
-  // provider）；补救在独立 try/catch 里跑——异常不能落进外层 catch，那里会记成 accept 失败事件，而补救自己的
+  // 复审、宿主机普通 push。要不要补救由 shouldRemedy 把关（每个 head 一次、分支空闲、minimal 挂载、非自定义沙箱、
+  // 非 isolated provider）；补救在独立 try/catch 里跑——异常不能落进外层 catch，那里会记成 accept 失败事件，而补救自己的
   // 失败已由 runConflictRemedy 兜成 RemedyResult、发了补救评论，重记会把一次验收放大成两次失败。补救不改变
   // 返回值：conflict 照旧返回（组合挡板记下这个组合），补救 ok 时下一轮对新的远端 head 重新验收，自然衔接。
   // 补救会话不签平台 token（noForgeToken）：解冲突和复审都在沙箱里、宿主机随后用自己的 git 凭据 push，
   // 会话不需要也拿不到任何平台 token（#663 decided 第 3、4、5 条）。
   // The conflict remedy on a conflict (#746, ADR 0017): when the temp merge can't merge the latest base cleanly, the
   // delivery pipeline resolves the conflicts on the external PR branch, re-reviews and pushes plainly from the host.
-  // shouldRemedy gates whether to remedy (one attempt per head, a free branch, minimal mounts, non-isolated
-  // provider); the remedy runs in its own try/catch — its exceptions must not reach the outer catch, which records
+  // shouldRemedy gates whether to remedy (one attempt per head, a free branch, minimal mounts, no custom sandbox,
+  // non-isolated provider); the remedy runs in its own try/catch — its exceptions must not reach the outer catch, which records
   // an accept failure event, while the remedy's own failures already bottom out as a RemedyResult with the remedy
   // comment posted, and re-recording would amplify one acceptance into two failures. The remedy never changes the
   // returned value: conflict comes back as before (the combo bouncer records it), and an ok remedy is picked up
@@ -5214,6 +5214,10 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     const judge = shouldRemedy(c, {
       branchBusy: [...running.values()].some((i) => i.branch === c.branch),
       mountsMode: project.runPolicy.mounts?.mode ?? "default",
+      // 自定义 sandbox 不按 runPolicy.mounts 收窄挂载（只有默认沙箱按它收窄），minimal 对它不算数——不补救。
+      // A custom sandbox doesn't narrow mounts by runPolicy.mounts (only the default one does), so minimal doesn't
+      // count for it — no remedy.
+      customSandbox: project.customSandbox,
       isolated: isIsolated(),
     });
     if (!judge.ok) {
