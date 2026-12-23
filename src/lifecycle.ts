@@ -431,7 +431,7 @@ export class AgentAuthError extends Error {
   }
 }
 
-/** 会话 exec 断连的报错前缀（main.ts 的 TRANSIENT 认它，#957）。 / Prefix of a session's exec disconnect (matched by TRANSIENT in main.ts, #957). */
+/** 会话 exec 断连的报错前缀（本文件的 TRANSIENT 认它，#957）。 / Prefix of a session's exec disconnect (matched by TRANSIENT in this file, #957). */
 export const EXEC_DISCONNECT_PREFIX = "exec disconnected:";
 
 /**
