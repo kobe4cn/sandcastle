@@ -85,7 +85,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -134,6 +134,7 @@ import {
   applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
+import { copyBrowserDir, readRegularFile } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
@@ -658,15 +659,16 @@ type CollectedCheck = BrowserCheck & { manifest?: { manifestPath: string; sha: s
 
 function collectBrowserCheck(worktreePath: string, issueId: string, binding: CheckBinding = {}): CollectedCheck | undefined {
   const from = join(worktreePath, BROWSER_DIR);
-  if (!existsSync(from)) return undefined;
+  // 不跟随符号链接（#753）：PR 验收时 .browser-check/ 由 PR 的代码写，链接可能指向宿主机文件；不是真目录就当没交产物。
+  // Never follow symlinks (#753): during PR acceptance the PR's code writes .browser-check/ and a link may point at host files; anything but a real directory counts as no artifacts.
+  if (!lstatSync(from, { throwIfNoEntry: false })?.isDirectory()) return undefined;
   // 交付 ID / 尝试号取不到（调用方没接交付状态）时落在 unknown / 1，产物照存：目录按交付分层只是归档，不参与判定。
   // An unavailable id / attempt (the caller didn't wire the delivery state) lands under unknown / 1; the output is still stored — the per-delivery layout is an archive only and feeds no decision.
   const delivery = binding.delivery ?? "unknown";
   const attempt = binding.attempt ?? 1;
   const store = localArtifactStore(process.cwd());
   const to = store.dir(issueId, delivery, attempt);
-  rmSync(to, { recursive: true, force: true });
-  cpSync(from, to, { recursive: true });
+  if (!copyBrowserDir(from, to)) return undefined;
   const resultFile = join(to, "RESULT.md");
   // 清单失败只警告、不能让验收失败：清单是证据（ADR 0009），丢了不改变任何结论。
   // A manifest failure only warns and never fails the check: it's evidence (ADR 0009), and losing it changes no conclusion.
@@ -725,8 +727,8 @@ function collectBrowserCheck(worktreePath: string, issueId: string, binding: Che
     console.warn(t(`  ⠂ #${issueId} 验收产物清单没写上（不影响验收与合并）：`, `  ⠂ #${issueId} couldn't write the browser-check artifact manifest (the check and merge are unaffected): `) + errorLine(e));
   }
   return {
-    result: existsSync(resultFile) ? readFileSync(resultFile, "utf8").trim() : undefined,
-    shots: readdirSync(to).filter((f) => /\.(png|jpe?g)$/i.test(f)).sort().map((f) => join(to, f)),
+    result: readRegularFile(resultFile)?.trim(),
+    shots: readdirSync(to).filter((f) => /\.(png|jpe?g)$/i.test(f) && lstatSync(join(to, f)).isFile()).sort().map((f) => join(to, f)),
     manifest,
   };
 }
