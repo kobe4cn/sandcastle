@@ -8,13 +8,13 @@
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
 // #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
 // #812 adds the fail-fast cases for minimal: when the branch ref directory's writable layer is missing (branch unreadable, the layer absent from the plan, or the directory can't be created), create refuses outright and no container starts.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { describe, expect, it, vi } from "vitest";
-import { actualMounts, ALIVE_SCRIPT, describeLimitHit, describePidsAtLimit, EXIT_GRACE_MS, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
+import { actualMounts, ALIVE_SCRIPT, describeLimitHit, describePidsAtLimit, EXIT_GRACE_MS, keepWarning, limitedPodman, parseAlive, parseCounters, parseReap, PROBE_MS, REAP_SCRIPT, RUN_TIMEOUT_MS, runArgs, wrapCommand } from "../src/sandbox/podman.ts";
 import { planMounts } from "../src/sandbox/mounts.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { sandboxGoneLine } from "../src/lifecycle.ts";
@@ -286,6 +286,108 @@ describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）",
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：放 .keep 时目录已存在（注入 EEXIST）不警告，静默当成功（#924）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      const keep = join(heads, ".keep");
+      mkdirSync(keep, { recursive: true });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        // Node 的递归 mkdir 对已存在的目录不报错，EEXIST 只有注入才造得出来；磁盘上 .keep 已是目录，lstat 认出目录后应静默。
+        // Node's recursive mkdir doesn't error on an existing directory, so EEXIST only comes from injection; with .keep already a directory on disk, lstat sees one and the placement goes silent.
+        const eexist = Object.assign(new Error(`EEXIST: file already exists, mkdir '${keep}'`), { code: "EEXIST" });
+        const planned = actualMounts(minimalCo(root, wt), "minimal", {
+          mkdir: (p, o) => (String(p).endsWith(".keep") ? (() => { throw eexist; })() : mkdirSync(p, o)),
+        });
+        expect(planned.some((m) => m.kind === "git-writable" && m.hostPath === heads)).toBe(true);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：.keep 的位置被文件占用（真实 fs 的 EEXIST）时警告恰好一行，写明类型和处理建议（#924）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      const keep = join(heads, ".keep");
+      mkdirSync(heads, { recursive: true });
+      writeFileSync(keep, "");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        actualMounts(minimalCo(root, wt), "minimal");
+        expect(warn).toHaveBeenCalledTimes(1);
+        const line = String(warn.mock.calls[0]?.[0]);
+        expect(line).toContain("⚠");
+        expect(line).toContain(keep);
+        expect(line).toContain("普通文件");
+        expect(line).toContain("badRefName");
+        expect(line).toContain(`rm ${keep}`);
+        expect(line).toContain("下次启动会自动建成目录");
+        expect(line).not.toContain("（EEXIST");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("minimal：放 .keep 失败且错误带 EACCES 时照旧打原来的警告（#924）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      const keep = join(heads, ".keep");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const eacces = Object.assign(new Error(`EACCES: permission denied, mkdir '${keep}'`), { code: "EACCES" });
+        actualMounts(minimalCo(root, wt), "minimal", {
+          mkdir: (p, o) => (String(p).endsWith(".keep") ? (() => { throw eacces; })() : mkdirSync(p, o)),
+        });
+        expect(warn).toHaveBeenCalledTimes(1);
+        const line = String(warn.mock.calls[0]?.[0]);
+        expect(line).toContain("建不出来");
+        expect(line).toContain("EACCES");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("英文文案：.keep 的位置被文件占用时警告是英文（#924）", async () => {
+    setTermLanguage("en", {});
+    const { root, wt } = await makePackedRefsRepo();
+    try {
+      const heads = join(root, ".git", "refs", "heads", "sandcastle");
+      mkdirSync(heads, { recursive: true });
+      writeFileSync(join(heads, ".keep"), "");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        actualMounts(minimalCo(root, wt), "minimal");
+        expect(warn).toHaveBeenCalledTimes(1);
+        const line = String(warn.mock.calls[0]?.[0]);
+        expect(line).toContain("a regular file");
+        expect(line).toContain("badRefName");
+        expect(line).toContain("the sandbox still starts");
+        expect(line).not.toContain("普通文件");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      setTermLanguage("zh", {});
     }
   });
 
@@ -592,6 +694,54 @@ describe("limitedPodman 的 exec 收尾（#331、#340）", () => {
       expect(r.stderr).not.toContain("进程数");
     } finally {
       execReply.fn = undefined;
+    }
+  });
+});
+
+describe("keepWarning：放 .keep 失败的警告文案（#924）", () => {
+  setTermLanguage("zh", {});
+  // 伪造的 Stats：只有 keepWarning 用到的三个判定。 / A fake Stats with just the three checks keepWarning uses.
+  const stats = (kind: "dir" | "file" | "symlink" | "other"): Stats =>
+    ({ isDirectory: () => kind === "dir", isFile: () => kind === "file", isSymbolicLink: () => kind === "symlink" }) as Stats;
+  const eexist = (keep: string) => Object.assign(new Error(`EEXIST: file already exists, mkdir '${keep}'`), { code: "EEXIST" });
+  const keep = "/repo/.git/refs/heads/sandcastle/.keep";
+
+  it("EEXIST 且路径已是目录：返回 undefined，静默当成功", () => {
+    expect(keepWarning(keep, eexist(keep), stats("dir"))).toBeUndefined();
+  });
+
+  it("EEXIST 且是普通文件：写明类型、fsck 会报 badRefName、建议 rm", () => {
+    const line = keepWarning(keep, eexist(keep), stats("file"));
+    expect(line).toContain("普通文件");
+    expect(line).toContain(keep);
+    expect(line).toContain("badRefName");
+    expect(line).toContain(`rm ${keep}`);
+    expect(line).toContain("下次启动会自动建成目录");
+  });
+
+  it("EEXIST 且是符号链接 / 查不到类型：写明符号链接或别的东西", () => {
+    expect(keepWarning(keep, eexist(keep), stats("symlink"))).toContain("符号链接");
+    expect(keepWarning(keep, eexist(keep), undefined)).toContain("别的东西");
+    expect(keepWarning(keep, eexist(keep), stats("other"))).toContain("别的东西");
+  });
+
+  it("非 EEXIST 或不带 code 的错误照旧给「建不出来（原文）」，不提 badRefName", () => {
+    expect(keepWarning(keep, new Error("boom"), stats("dir"))).toBe(`占位目录 ${keep} 建不出来（boom），沙箱照常启动`);
+    expect(keepWarning(keep, Object.assign(new Error("denied"), { code: "EACCES" }), stats("dir"))).toContain("建不出来（denied）");
+    expect(keepWarning(keep, "raw string", undefined)).toContain("建不出来（raw string）");
+    expect(keepWarning(keep, new Error("boom"), stats("dir"))).not.toContain("badRefName");
+  });
+
+  it("英文文案：文件占用报英文，其他错误也是英文", () => {
+    setTermLanguage("en", {});
+    try {
+      const file = keepWarning(keep, eexist(keep), stats("file"));
+      expect(file).toContain("a regular file");
+      expect(file).toContain("the sandbox still starts");
+      expect(file).not.toContain("普通文件");
+      expect(keepWarning(keep, new Error("boom"), undefined)).toBe(`cannot create the placeholder directory ${keep} (boom); the sandbox still starts`);
+    } finally {
+      setTermLanguage("zh", {});
     }
   });
 });
