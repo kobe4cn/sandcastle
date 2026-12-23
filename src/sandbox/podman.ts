@@ -300,6 +300,11 @@ export function worktreeGit(worktreePath: string): { gitWorktreeDir?: string; br
   }
 }
 
+/** 读出错误对象上的 code（不带 code 或不是对象时 undefined）。Reads the code off an error value (undefined when absent or not an object). */
+function errnoCode(e: unknown): unknown {
+  return typeof e === "object" && e !== null && "code" in e ? e.code : undefined;
+}
+
 /**
  * 放 .keep 失败时的警告文案（#924）：EEXIST 且路径已经是目录就算成功（并发下 recursive mkdir 报 EEXIST、
  * 但目录建出来了，静默返回 undefined）；EEXIST 但被别的东西占住时写明是什么类型——git 不会写 `.`
@@ -315,7 +320,7 @@ export function worktreeGit(worktreePath: string): { gitWorktreeDir?: string; br
  * follow symlinks, so a symlink pointing at a directory isn't misread as a directory.
  */
 export function keepWarning(keep: string, err: unknown, st: Stats | undefined): string | undefined {
-  if ((err as NodeJS.ErrnoException | null | undefined)?.code === "EEXIST") {
+  if (errnoCode(err) === "EEXIST") {
     if (st?.isDirectory()) return undefined;
     let kind: string;
     if (st?.isSymbolicLink()) kind = t("符号链接", "a symbolic link");
@@ -409,7 +414,18 @@ export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxP
     try {
       (deps.mkdir ?? mkdirSync)(keep, { recursive: true });
     } catch (e) {
-      const line = keepWarning(keep, e, lstatSync(keep, { throwIfNoEntry: false }));
+      // 只有 EEXIST 才查类型；lstat 自己也可能抛（如前缀目录缺 x 权限时的 EACCES），抛了就当查不到、落到「别的东西」警告，保证这段永不抛。
+      // Look up the type only on EEXIST; lstat can throw too (e.g. EACCES when the prefix directory lacks the x bit), which counts as unknown and falls
+      // through to the "something else" warning, so this block never throws.
+      let st: Stats | undefined;
+      if (errnoCode(e) === "EEXIST") {
+        try {
+          st = lstatSync(keep, { throwIfNoEntry: false });
+        } catch {
+          st = undefined;
+        }
+      }
+      const line = keepWarning(keep, e, st);
       if (line !== undefined) console.warn(`  ⚠ ${line}`);
     }
   }

@@ -8,7 +8,7 @@
 // S07b (#315) adds one for limitedPodman's network choice: node:child_process's execFile is mocked to record arguments; no real podman runs.
 // #416 adds the minimal-mount case for a packed-refs-only branch: when the branch lives only in packed-refs, refs/heads/<branch>/ is gone, so create must mkdir before mounting or the writable layer silently goes missing and the session can't commit.
 // #812 adds the fail-fast cases for minimal: when the branch ref directory's writable layer is missing (branch unreadable, the layer absent from the plan, or the directory can't be created), create refuses outright and no container starts.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BindMountCreateOptions } from "@ai-hero/sandcastle";
@@ -362,6 +362,55 @@ describe("limitedPodman 的 minimal 挂载：packed-refs-only 分支（#416）",
         warn.mockRestore();
       }
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // 前缀目录去掉 x 权限：statSync(refDir) 还能过，但 mkdir 和 lstat .keep 都报 EACCES；root 不受权限位限制，跳过。
+  // Prefix directory without the x bit: statSync(refDir) still passes, but mkdir and lstat on .keep both fail with EACCES; root ignores permission bits, so skip.
+  it.skipIf(process.getuid?.() === 0)("minimal：放 .keep 失败后查类型也失败时仍只警告一行、不抛错（#924）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    const heads = join(root, ".git", "refs", "heads", "sandcastle");
+    try {
+      mkdirSync(heads, { recursive: true });
+      chmodSync(heads, 0o600);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const planned = actualMounts(minimalCo(root, wt), "minimal");
+        expect(planned.some((m) => m.kind === "git-writable" && m.hostPath === heads)).toBe(true);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain("EACCES");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      chmodSync(heads, 0o700);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("minimal：注入 EEXIST 后 lstat 也失败时按「别的东西」警告一行、不抛错（#924）", async () => {
+    setTermLanguage("zh", {});
+    const { root, wt } = await makePackedRefsRepo();
+    const heads = join(root, ".git", "refs", "heads", "sandcastle");
+    try {
+      mkdirSync(heads, { recursive: true });
+      chmodSync(heads, 0o600);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const eexist = Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
+        const planned = actualMounts(minimalCo(root, wt), "minimal", {
+          mkdir: (p, o) => (String(p).endsWith(".keep") ? (() => { throw eexist; })() : mkdirSync(p, o)),
+        });
+        expect(planned.some((m) => m.kind === "git-writable" && m.hostPath === heads)).toBe(true);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain("别的东西");
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      chmodSync(heads, 0o700);
       rmSync(root, { recursive: true, force: true });
     }
   });
