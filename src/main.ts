@@ -109,7 +109,7 @@ import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueS
 import { humanMergeGateAsHost, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady, type RebasePushDeps, pushAfterRebaseMark, sendBacksAsHost } from "./merge-flow.ts";
 import { prAutoMergeBlock, prHumanMergeHold } from "./merge-checks.ts";
 import { configDir, loadProject } from "./profile.ts";
-import { nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
+import { inOnlyScope, nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
@@ -7199,6 +7199,29 @@ function refreshOnly(): void {
     return r.ok ? r.value : undefined;
   });
   const { scope, byRoot } = nextScope(onlyRoots, onlyByRoot, expansion);
+  // `## Parent` 指回名单内父票的子票也算进范围（#961，#958 的决定 2、3）：对 open 票逐张判定后并进本轮 scope。
+  // 父票集合只拿 onlyRoots（only.txt 原始名单），不拿已展开的 scope——不递归。不写进 byRoot / onlyExpanded：
+  // 退出判定（onlyStates / onlyTargets）仍只看根票和 Split into 展开的叶子，Parent 判进来的子票不参与
+  //（父票还开着就不会提前退出）。每轮重建 scope，父票移出名单后子票下一轮随之移出。正文和名单都不可信，
+  // 判定严格、出错按不算处理（inOnlyScope）；列票失败只警告、不扩大范围（fail-closed）。
+  // Children whose `## Parent` names a listed parent count as in scope too (#961, decisions 2 and 3 of #958): judge
+  // each open ticket and union the hits into this pass's scope. The parent set is onlyRoots (the raw only.txt list),
+  // never the expanded scope — no recursion. These hits don't go into byRoot / onlyExpanded: the exit decision
+  // (onlyStates / onlyTargets) still walks roots and Split into's leaves only, so Parent hits stay out of it (the
+  // still-open parent keeps the run from exiting early). The scope is rebuilt every pass, so once a parent leaves the
+  // list its children drop out the next pass. Bodies and the list are untrusted: inOnlyScope judges strictly and
+  // treats anything off as out of scope; a failed listing only warns and never widens the scope (fail-closed).
+  const listed = attempt(() => forge.listOpenIssues([]));
+  const parentAdded: number[] = [];
+  if (listed.ok) {
+    for (const i of listed.value) {
+      const ref = String(i.number);
+      if (scope.has(ref) || !inOnlyScope(i.number, i.body, onlyRoots)) continue;
+      scope.add(ref);
+      // 对照替换前的 onlyScope：上一轮已算进来的不再报，只报这轮新命中的。 / Against onlyScope before the swap: report only this pass's new hits, not ones already in scope.
+      if (!onlyScope.has(ref)) parentAdded.push(i.number);
+    }
+  } else console.warn(t("  ⚠ 列 open 票失败，## Parent 指向的子票这轮不并入指定范围：", "  ⚠ Listing open tickets failed; children whose ## Parent names a listed parent stay out of scope this pass: ") + listed.out.slice(0, 200));
   // 对照替换前的 onlyScope 找新算进来的后代：根票的新增由 reloadOnly 的「范围已更新」报，这里只报拆出的后代。
   // Descendants newly in scope, against onlyScope before the swap: new roots are reported by reloadOnly's "scope
   // updated" line, so this reports split-off descendants only.
@@ -7212,6 +7235,13 @@ function refreshOnly(): void {
   if (added.length > 0) {
     const refs = [...new Set(added)].sort((a, b) => a - b).map((n) => `#${n}`).join(t("、", ", "));
     console.log(t(`范围：拆出的子票 ${refs} 自动算进指定范围`, `Scope: split-off children ${refs} count as named automatically`));
+  }
+  // Parent 命中的和拆出的后代分开报：成因不同（Split into 清单 vs 子票自称的 Parent），排障时好区分。
+  // Parent hits get their own line apart from split-off descendants: different causes (the Split into list vs a
+  // child's self-declared Parent), easier to tell apart when debugging.
+  if (parentAdded.length > 0) {
+    const refs = [...new Set(parentAdded)].sort((a, b) => a - b).map((n) => `#${n}`).join(t("、", ", "));
+    console.log(t(`范围：## Parent 指向名单内父票的子票 ${refs} 也算进指定范围`, `Scope: children whose ## Parent names a listed parent (${refs}) count as named too`));
   }
 }
 
