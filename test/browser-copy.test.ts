@@ -17,6 +17,22 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+/**
+ * 探测临时目录所在文件系统是否区分大小写（macOS 默认不区分）：写入只差大小写的两个名字，readdir 都在才算敏感。
+ * Probe whether the filesystem under tmpdir distinguishes case (macOS default doesn't): write two names differing only
+ * in case and count it sensitive only when readdir lists both.
+ */
+const caseSensitive = (): boolean => {
+  const d = mkdtempSync(join(tmpdir(), "browser-copy-case-"));
+  try {
+    writeFileSync(join(d, "case-probe"), "1");
+    writeFileSync(join(d, "CASE-PROBE"), "2");
+    return readdirSync(d).length === 2;
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+};
+
 /** 列出目录下全部条目（相对路径）。 / List every entry under a directory (relative paths). */
 const walk = (d: string, pre = ""): string[] =>
   readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -57,12 +73,27 @@ describe("copyBrowserDir / readRegularFile：不跟随符号链接", () => {
     const from = join(root, ".browser-check");
     mkdirSync(from, { recursive: true });
     writeFileSync(join(from, "notes.txt"), "n");
-    writeFileSync(join(from, "result.md"), "lower");
     writeFileSync(join(from, "01-a.png.txt"), "x");
     writeFileSync(join(from, "RESULT.md"), "- ✅ ok");
     const to = join(root, "out");
     expect(copyBrowserDir(from, to)).toBe(true);
     expect(walk(to)).toEqual(["RESULT.md"]);
+  });
+
+  // 小写 result.md 的用例只能在区分大小写的文件系统上跑：macOS 默认文件系统不区分，result.md 和 RESULT.md 会落成
+  // 同一个文件、readdir 返回先写的名字，断言必然失败。
+  // The lowercase result.md case only runs on a case-sensitive filesystem: on macOS's default filesystem result.md and
+  // RESULT.md collapse into one file and readdir reports the name written first, so the assertion would always fail.
+  it.skipIf(!caseSensitive())("小写 result.md 不是 RESULT.md，同样不拷（大小写敏感的文件系统）", () => {
+    const root = tmp();
+    const from = join(root, ".browser-check");
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, "result.md"), "lower");
+    writeFileSync(join(from, "RESULT.md"), "- ✅ ok");
+    const to = join(root, "out");
+    expect(copyBrowserDir(from, to)).toBe(true);
+    expect(walk(to)).toEqual(["RESULT.md"]);
+    expect(readRegularFile(join(to, "RESULT.md"))).toBe("- ✅ ok");
   });
 
   it("目标目录里的旧内容先清掉", () => {
