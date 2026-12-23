@@ -4,6 +4,10 @@
 // control process read (PR body, related tickets, filtered comments) into one Markdown block; acceptReportPath
 // gives the on-disk path for the acceptance report. Comment filtering is the caller's job; what arrives is filtered.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { copyBrowserDir } from "../src/browser-copy.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { ACCEPT_PUBLISH_MARK, acceptContext, acceptReportPath, acceptSlotsTaken } from "../src/accept-session.ts";
 
@@ -867,13 +871,46 @@ describe("acceptShotsBody / acceptShotsHint（#754）", () => {
     expect(out.replaceAll(ACCEPT_PUBLISH_MARK, "")).not.toContain("<!--");
   });
 
-  it("alt 里的 @mention 中和、路径逐字保留：`@x` 文件名 alt 变 `@\\u200bx`，路径不动才改写得上（路径见 #953）", () => {
+  it("alt 里的 @mention 中和、路径逐字保留：`@x` 文件名 alt 变 `@\\u200bx`，路径不动才改写得上（#953 起路径在复制时规范化）", () => {
     const out = acceptShotsBody(["/tmp/x/@bob.png"]);
     expect(out).toContain(`![@\u200bbob.png](/tmp/x/@bob.png)`);
-    // 路径逐字保留（#952 收窄决定）：正文路径和附件一一对应，中和路径的 `@` 会让平台改写不上、截图变死链。
-    // The path stays verbatim (#952's narrowing): the body path maps one-to-one onto the attachment, and
-    // neutralizing its `@` would break the rewrite and dead-link the shot.
+    // 路径逐字保留：正文路径和附件一一对应，改写才匹配得上。源头安全由 copyBrowserDir 的文件名规范化保证
+    // （#953）——真从产物目录来的截图路径里不会有可通知的 `@`，这里只对调用方手拼的路径兜底。
+    // The path stays verbatim: the body path must match the attachment for the rewrite to hit. Source-level safety
+    // is copyBrowserDir's name normalization (#953) — real artifact paths carry no pinging `@`; this only covers
+    // caller-assembled paths.
     expect(out).toContain("](/tmp/x/@bob.png)");
+  });
+
+  it("复制规范化后的截图：正文路径没有 `@名字`、没有截断语法的括号，仍是 `](path)` 可改写，alt 显示中和过的原名（#953）", () => {
+    // 走真实复制：`.browser-check/` 放一个会话起的名（`@`、空格、括号），copyBrowserDir 落盘成安全名，再用
+    // 目标目录里的绝对路径拼正文——正是 collectBrowserCheck 交给 acceptShotsBody 的形式。
+    // Through the real copy: a session-chosen name (`@`, space, brackets) in `.browser-check/`, copyBrowserDir
+    // lands it under the safe name, then the body is built from the absolute paths in the target directory —
+    // exactly the form collectBrowserCheck hands to acceptShotsBody.
+    const root = mkdtempSync(join(tmpdir(), "accept-shots-"));
+    try {
+      const from = join(root, ".browser-check");
+      mkdirSync(from, { recursive: true });
+      writeFileSync(join(from, "@bob (1).png"), "png");
+      const to = join(root, "out");
+      expect(copyBrowserDir(from, to)).toBe(true);
+      const shot = join(to, "_bob__1_.png");
+      const out = acceptShotsBody([shot]);
+      // 图片行整体：alt 是原名（@mention 已中和），路径是规范化后的名字——没有 `@bob`、没有多余的 `)`。
+      // The whole image line: alt is the original name (mention neutralized), path is the normalized one — no
+      // `@bob`, no stray `)`.
+      expect(out.split("\n").find((l) => l.startsWith("!["))).toBe(`![@​bob (1).png](${shot})`);
+      // `](path)` 是平台附件改写的匹配条件（GitLab withUploads 严格匹配 `](${path})`，GitHub 按 basename 挂附件）
+      // ——满足它正文引用就改写得上，不出现死链图。 / `](path)` is what the platform's attachment rewriting matches
+      // (GitLab's withUploads matches `](${path})` strictly; GitHub attaches by basename) — with it the body
+      // reference rewrites and no dead-link image shows up.
+      expect(out).toContain(`](${shot})`);
+      // 整条评论里没有可通知的 @mention。 / No pinging mention anywhere in the comment.
+      expect(out).not.toContain("@bob");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("alt 里的 `]`、`[`、`\\` 依次转义成 `\\]`、`\\[`、`\\\\`，图片语法不被文件名截断", () => {

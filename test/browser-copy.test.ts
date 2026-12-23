@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { copyBrowserDir, readRegularFile } from "../src/browser-copy.ts";
+import { copyBrowserDir, normalizeShotName, originalShotName, readRegularFile } from "../src/browser-copy.ts";
 
 const dirs: string[] = [];
 /** 建一个用完即删的临时目录。 / Make a temp directory removed after each test. */
@@ -147,5 +147,61 @@ describe("copyBrowserDir / readRegularFile：不跟随符号链接", () => {
     writeFileSync(join(root, "file"), "x");
     expect(copyBrowserDir(join(root, "file"), join(root, "out"))).toBe(false);
     expect(readRegularFile(join(root, "none"))).toBeUndefined();
+  });
+});
+
+describe("copyBrowserDir：截图文件名规范化（#953）", () => {
+  it("normalizeShotName 把 `@ ( ) [ ]`、反引号、空白换成 `_`，中文和 `-` `.` 保留，范围外字符不动", () => {
+    expect(normalizeShotName("@bob (1).png")).toBe("_bob__1_.png");
+    expect(normalizeShotName("`x [y].png")).toBe("_x__y_.png");
+    expect(normalizeShotName("截图 一.png")).toBe("截图_一.png");
+    expect(normalizeShotName("a-b.v1.png")).toBe("a-b.v1.png");
+    // 范围外字符（`#` `%` `+` `\`）照原样保留：只按人给的清单换，不自行扩大。 / Characters outside the given
+    // list (`#` `%` `+` `\`) stay verbatim: only the listed set is replaced, never widened.
+    expect(normalizeShotName("a#b%c+d\\e.png")).toBe("a#b%c+d\\e.png");
+  });
+
+  it("拷贝时 `@bob (1).png` 落盘成 `_bob__1_.png`，内容不变，扩展名大小写保留", () => {
+    const root = tmp();
+    const from = join(root, ".browser-check");
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, "@bob (1).png"), "png");
+    writeFileSync(join(from, "a (2).PNG"), "PNG");
+    const to = join(root, "out");
+    expect(copyBrowserDir(from, to)).toBe(true);
+    expect(walk(to).sort()).toEqual(["_bob__1_.png", "a__2_.PNG"]);
+    expect(readRegularFile(join(to, "_bob__1_.png"))).toBe("png");
+    expect(readRegularFile(join(to, "a__2_.PNG"))).toBe("PNG");
+  });
+
+  it("同批 `a b.png` 与 `a_b.png`：原名本来合法的保留原名，要改名的从 `-2` 起递增到没人占用", () => {
+    const root = tmp();
+    const from = join(root, ".browser-check");
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, "a_b.png"), "plain");
+    writeFileSync(join(from, "a b.png"), "spaced");
+    const to = join(root, "out");
+    expect(copyBrowserDir(from, to)).toBe(true);
+    expect(walk(to).sort()).toEqual(["a_b-2.png", "a_b.png"]);
+    expect(readRegularFile(join(to, "a_b.png"))).toBe("plain");
+    expect(readRegularFile(join(to, "a_b-2.png"))).toBe("spaced");
+  });
+
+  it("originalShotName：改过名的返回原名，没改的返回 undefined，重拷后旧条目清掉", () => {
+    const root = tmp();
+    const fromA = join(root, "a", ".browser-check");
+    mkdirSync(fromA, { recursive: true });
+    writeFileSync(join(fromA, "@bob (1).png"), "png");
+    writeFileSync(join(fromA, "ok.png"), "ok");
+    const to = join(root, "out");
+    expect(copyBrowserDir(fromA, to)).toBe(true);
+    expect(originalShotName(join(to, "_bob__1_.png"))).toBe("@bob (1).png");
+    expect(originalShotName(join(to, "ok.png"))).toBeUndefined();
+    const fromB = join(root, "b", ".browser-check");
+    mkdirSync(fromB, { recursive: true });
+    writeFileSync(join(fromB, "only.png"), "only");
+    expect(copyBrowserDir(fromB, to)).toBe(true);
+    expect(originalShotName(join(to, "_bob__1_.png"))).toBeUndefined();
+    expect(originalShotName(join(to, "only.png"))).toBeUndefined();
   });
 });
