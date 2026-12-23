@@ -842,13 +842,15 @@ describe("acceptPublishBody（#722）", () => {
 // 打回的截图评论正文（#754）：Request changes review 带不了附件，截图由宿主机身份另发一条评论——正文由
 // acceptShotsBody 生成，首行同样带机器标识（acceptContext 按它排除，防回流，#733），每张截图一行
 // `![basename](path)`；basename 和路径里的 `<!--` 都转义（和 acceptPublishBody 的路径一个道理：不假设白名单
-// 产物），路径除此外原样保留——平台的附件改写按正文里的路径匹配，动一个字符就改写不上。
+// 产物），alt 另外中和 `@`、转义 `[`、`]`、`\` 免得截断图片语法（#952），路径除 `<!--` 外逐字保留——平台的
+// 附件改写按正文里的路径匹配，动一个字符就改写不上（路径的 `@` 和括号见 #953）。
 // The screenshot comment's body (#754): a Request changes review can't carry attachments, so the host identity posts
 // them as a separate comment — the body comes from acceptShotsBody, the first line carrying the machine mark like the
 // acceptance report (acceptContext excludes it by the mark, blocking the round-trip, #733), one `![basename](path)`
 // per shot; `<!--` is escaped in both the basename and the path (same reason as acceptPublishBody's path: never
-// assume a whitelisted product), the path otherwise verbatim — the platform's attachment rewriting matches on the
-// path as written, and any change breaks the rewrite.
+// assume a whitelisted product), the alt is additionally mention-neutralized and bracket-escaped so it can't cut the
+// image syntax short (#952), and the path stays verbatim apart from `<!--` — the platform's attachment rewriting
+// matches on the path as written, and any change breaks the rewrite (the path's `@` and brackets are #953's).
 describe("acceptShotsBody / acceptShotsHint（#754）", () => {
   afterEach(() => setTermLanguage("zh", {}));
 
@@ -863,6 +865,20 @@ describe("acceptShotsBody / acceptShotsHint（#754）", () => {
     const out = acceptShotsBody(["/tmp/x/<!-- a.png"]);
     expect(out).toContain("![&lt;!-- a.png](/tmp/x/&lt;!-- a.png)");
     expect(out.replaceAll(ACCEPT_PUBLISH_MARK, "")).not.toContain("<!--");
+  });
+
+  it("alt 里的 @mention 中和、路径逐字保留：`@x` 文件名 alt 变 `@\\u200bx`，路径不动才改写得上（路径见 #953）", () => {
+    const out = acceptShotsBody(["/tmp/x/@bob.png"]);
+    expect(out).toContain(`![@\u200bbob.png](/tmp/x/@bob.png)`);
+    // 路径逐字保留（#952 收窄决定）：正文路径和附件一一对应，中和路径的 `@` 会让平台改写不上、截图变死链。
+    // The path stays verbatim (#952's narrowing): the body path maps one-to-one onto the attachment, and
+    // neutralizing its `@` would break the rewrite and dead-link the shot.
+    expect(out).toContain("](/tmp/x/@bob.png)");
+  });
+
+  it("alt 里的 `]`、`[`、`\\` 依次转义成 `\\]`、`\\[`、`\\\\`，图片语法不被文件名截断", () => {
+    const out = acceptShotsBody(["/tmp/x/a]b[c\\d.png"]);
+    expect(out).toContain(`![a\\]b\\[c\\\\d.png](/tmp/x/a]b[c\\d.png)`);
   });
 
   it("控制字符剥掉：文件名里的换行 / TAB 拆不乱一行一张图，夹带的认领标记拼不出来", () => {
