@@ -6,6 +6,7 @@
 // 通过去标签、留给人评论原因，正文经 acceptPublishBody 转义截断；#733：发布正文首行带机器标识、@mention 中和，
 // 带标识的评论不再回流进验收上下文）的顺序抽成可注入的流程，main.ts 只做接线（沙箱和 forge 的细节不进这，测试用假依赖盖住各分支）。
 // 结论的解析、门槛并进与密钥扫描（acceptVerdict / withGate / withSecretScan）在 src/re-review.ts：判合并的逻辑要待在受保护文件里。
+// 会话结论还要过浏览器验收判定（#752，withBrowser）：PR 碰到页面而产物不全或环境起不来就留给人，判定逻辑在 src/browser-gate.ts。
 // 注入的是给 agent 看的提示词内容（不发到平台），小节文案和 prompts/ 一样只用中文；终端日志就地中英成对（t()）。
 // The injected content and report path for the PR-acceptance session (ADR 0017, #705): the control process, as the
 // host identity, reads the PR body, the related tickets and the comments; these pure functions assemble what was read
@@ -15,11 +16,13 @@
 // none" and hand down a verdict anyway. Since #708 the flow of one acceptance also lives here (runAcceptOnce): the
 // order of the temp merge, the secret scan (#717, an unreadable diff throws with no verdict), the gate (#658), the session, the report, the verdict and publishing it to the PR (#722: a send-back posts a review, a pass drops the label, a human verdict comments why; the body escaped and truncated by acceptPublishBody; #733: the published body heads with a machine mark and neutralized mentions, and marked comments never flow back into the acceptance context) is an injectable flow, with main.ts only wiring
 // it (sandbox and forge details stay out; tests cover the branches with fake deps). Verdict parsing, the gate merge and the
-// secret scan (acceptVerdict / withGate / withSecretScan) live in src/re-review.ts: merge decisions must stay in protected files. What this injects is prompt
+// secret scan (acceptVerdict / withGate / withSecretScan) live in src/re-review.ts: merge decisions must stay in protected files. The session's verdict also goes through the browser-check verdict (#752, withBrowser): pages touched with incomplete artifacts or a broken environment leaves the PR to a human; the verdict logic lives in src/browser-gate.ts. What this injects is prompt
 // content for the agent (never posted), so the section wording is Chinese-only, like prompts/; terminal logs are
 // inline Chinese/English pairs (t()).
 
 import { fenced, quoted } from "./review-context.ts";
+import { pageFiles, withBrowser, type AcceptBrowser } from "./browser-gate.ts";
+import type { Messages } from "./i18n.ts";
 import { acceptVerdict, dependencyChanges, scanDiffSecrets, withAudit, withDependencyChanges, withGate, withSecretScan } from "./re-review.ts";
 import type { Secret } from "./report-scan.ts";
 import type { PrAcceptCandidate, PrAcceptVerdict } from "./pr-accept.ts";
@@ -413,15 +416,32 @@ export type RunAcceptDeps = {
    */
   flakyFiles: (gateOutput: string) => string[];
   /**
+   * PR 相对第一父（base）的改动文件清单，浏览器判定拿来对 browser.pagePaths（#752）。读失败直接抛：
+   * runAcceptOnce 把这轮当成碰到了页面处理（fail-closed）——清单读不出来就当改了页面，不让浏览器判定漏挡。
+   * The PR's changed files against its first parent (the base), matched against browser.pagePaths by the browser
+   * verdict (#752). A read failure throws: runAcceptOnce then treats this round as page-touching (fail-closed) —
+   * an unreadable file list counts as pages changed, so the browser verdict can't miss a block.
+   */
+  changedFiles: (clean: { branch: string; sha: string }) => string[];
+  /** 项目的 browser.pagePaths：命中才算「改了页面」，没配就整个浏览器判定不参与。 / The project's browser.pagePaths: a hit is what makes a change "touch pages"; unset takes the browser verdict out entirely. */
+  pagePaths: RegExp[];
+  /** PROJECT.md 有没有「浏览器验收」一节：没配而 PR 碰了页面就留给人（#752）。 / Whether PROJECT.md has a Browser check section: pages touched without one leaves the PR to a human (#752). */
+  hasBrowser: boolean;
+  /** 验收报告的语言（浏览器验收节的结论句与条目用）。 / The acceptance report's language (used by the browser-check section's conclusion and entries). */
+  m: Messages;
+  /**
    * 在临时合并结果上起只读验收会话，返回会话 stdout 和可选的 audit 结果（#719）：配置了 `prAcceptance.audit`
    * 时接线在会话前、同一个验收沙箱里先跑一次 audit 命令，`exitCode` 是退出码（执行本身出错或超时记 -1，见 runAudit）、`output` 是
-   * stdout + stderr；没配时 `audit` 为 undefined。
+   * stdout + stderr；没配时 `audit` 为 undefined。`browser`（#752）是会话交回的浏览器验收产物，下一张票接；本片
+   * 的会话交不出，接线始终不传，withBrowser 按没做浏览器验收留给人。
    * Starts the read-only acceptance session on the temp merge; returns the session's stdout plus the optional audit
    * result (#719): when `prAcceptance.audit` is configured the wiring runs the audit command first, in the same
    * acceptance sandbox before the session, with `exitCode` the exit code (-1 for an execution error or a timeout, see runAudit) and `output`
-   * the stdout + stderr; unset means `audit` is undefined.
+   * the stdout + stderr; unset means `audit` is undefined. `browser` (#752) holds the browser-check artifacts the
+   * session hands back, wired by the next ticket; this slice's sessions can't produce any — the wiring never passes
+   * it, and withBrowser leaves page-touching PRs to a human as no check done.
    */
-  runSession: (clean: { branch: string; sha: string }, acceptContext: string) => Promise<{ stdout: string; audit?: { exitCode: number; output: string } }>;
+  runSession: (clean: { branch: string; sha: string }, acceptContext: string) => Promise<{ stdout: string; audit?: { exitCode: number; output: string }; browser?: AcceptBrowser }>;
   /** 以宿主机身份读注入内容（PR 正文、关联票、可信作者评论）。 / Reads the injected content as the host identity (PR body, related tickets, trusted-author comments). */
   gatherContext: (c: PrAcceptCandidate) => AcceptContextInput;
   /** 把报告写进路径（先建目录是接线的事）。 / Writes the report to a path (mkdir first is the wiring's job). */
@@ -461,7 +481,10 @@ export type RunAcceptDeps = {
  * 且输出带 GATE_FLAKY 就先取重跑才过的文件（验收来源不开偶发失败票，#720 验收意见 2），重跑后仍失败（非 0）
  * 把结论盖成 revise；会话照起——门槛失败时作者一次拿到门槛摘要和验收意见，会话 stdout 用 acceptVerdict
  * 解析后经 withGate 并进门槛结果、再经 withSecretScan 叠加密钥扫描（命中强制 revise，报告追加「门槛」和
- * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本）；runSession 一并带回的 audit 结果（#719，配置了
+ * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本）；中间还过浏览器验收判定（#752，withBrowser，夹在门槛和
+ * 密钥扫描之间）：PR 的改动命中 browser.pagePaths 才参与——项目没配「浏览器验收」、环境起不来或会话没交产物
+ * 就留给人，RESULT ❌ / 截图过期 / 评审逐条 ❌ 打回，报告追加「浏览器验收」节；改动清单读不出来当碰到了页面
+ * （fail-closed）；runSession 一并带回的 audit 结果（#719，配置了
  * `prAcceptance.audit` 时接线在验收沙箱里、会话前跑的漏洞审计）经 withAudit 套在最外层——未通过只在
  * humanMerge 加 "audit"、不改结论（base 上已有的漏洞也算进去，打回不公平，但不能自动合并），报告末尾追加
  * 「audit」节（未配置也写一节）。先写报告、再记结论、发已验标记，最后把结论发到
@@ -486,7 +509,11 @@ export type RunAcceptDeps = {
  * author gets the gate summary and the acceptance notes at once — and its stdout, parsed by acceptVerdict, goes
  * through withGate to merge in the gate's result, then through withSecretScan to layer the secret scan on top (a
  * hit forces revise; the report gains a "gate" and a "secret scan" section, and both the written report and the
- * recorded verdict use the version with hit values redacted); the audit result runSession brings back too (#719,
+ * recorded verdict use the version with hit values redacted); in between goes the browser-check verdict (#752,
+ * withBrowser, after the gate and before the secret scan): it joins in only when the PR's changes hit
+ * browser.pagePaths — no configured Browser check, a broken environment or no artifacts handed back leaves the PR
+ * to a human, a failing RESULT.md, stale screenshots or failing verdict rows send it back, and the report gains a
+ * browser-check section; an unreadable change list counts as pages touched (fail-closed); the audit result runSession brings back too (#719,
  * the vulnerability audit the wiring runs in the acceptance sandbox before the session when `prAcceptance.audit`
  * is configured) goes through withAudit as the outermost layer — a failure only adds "audit" to humanMerge without
  * altering the verdict (vulnerabilities already on the base count too, so a send-back wouldn't be fair, but it must
@@ -528,7 +555,22 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     const hits = scanDiffSecrets(patch, known);
     const gate = await deps.runGate(merged);
     const flaky = gate.exitCode === 0 && gate.stdout.includes("GATE_FLAKY") ? deps.flakyFiles(gate.stdout) : undefined;
-    const { stdout, audit } = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
+    const { stdout, audit, browser } = await deps.runSession(merged, acceptContext(deps.gatherContext(c)));
+    // 碰没碰到页面（#752）：没配 pagePaths 就当没碰，浏览器判定不参与；配了就对 PR 的改动文件试，
+    // 清单读不出来当碰到了（fail-closed）——不碰页面的 PR 绝不能被浏览器判定误挡，读不出来又绝不能漏挡。
+    // Whether pages were touched (#752): no pagePaths configured means untouched and the browser verdict stays
+    // out; with pagePaths, tried against the PR's changed files, and an unreadable list counts as touched
+    // (fail-closed) — a non-page PR must never be blocked by mistake, yet an unreadable list must never miss a block.
+    let pages: boolean;
+    if (deps.pagePaths.length === 0) {
+      pages = false;
+    } else {
+      try {
+        pages = pageFiles(deps.changedFiles(merged), deps.pagePaths).length > 0;
+      } catch {
+        pages = true;
+      }
+    }
     // 门槛失败时会话也照起了（打回时作者一次拿到门槛摘要和验收意见），这里只把结论盖掉、报告加上门槛节；
     // 密钥扫描叠在门槛之后，两者都只往严里改（#717）。
     // The session started even on a failed gate (on a send-back the author gets the gate summary and the acceptance
@@ -551,7 +593,14 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     // "audit" to it, never altering the verdict), appending the audit section at the report's end.
     const final = withAudit(
       withDependencyChanges(
-        withSecretScan(withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }), hits),
+        withSecretScan(
+          withBrowser(
+            withGate(acceptVerdict(stdout), { exitCode: gate.exitCode, output: gate.stdout, flaky }),
+            { pages, hasBrowser: deps.hasBrowser, browser },
+            deps.m,
+          ),
+          hits,
+        ),
         dependencyChanges(patch),
         secrets,
       ),

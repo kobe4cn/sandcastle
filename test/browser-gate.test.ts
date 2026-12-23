@@ -3,7 +3,9 @@
 import { describe, expect, it } from "vitest";
 import {
   browserProblems, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
+  withBrowser, type AcceptBrowser,
 } from "../src/browser-gate.ts";
+import type { AcceptVerdict } from "../src/re-review.ts";
 import { messages } from "../src/i18n.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -13,6 +15,10 @@ const en = messages("en");
 const result = ["# 浏览器验收", "", "图例：✅ 通过 ❌ 没过 ⚠ 有疑问", "", "- ✅ 登录后看到客户列表（list.png）", "- ✅ 新建客户成功（new.png）"].join("\n");
 const ok = { result, shots: ["/tmp/x/list.png", "/tmp/x/new.png"] };
 const pass = ["- ✅ 登录后看到客户列表：list.png 里有三行客户", "- ✅ 新建客户成功：new.png 顶部有成功提示"].join("\n");
+/** 验收结论夹具。 / An acceptance-verdict fixture. */
+const av = (over: Partial<AcceptVerdict> = {}): AcceptVerdict => ({ verdict: "merge", report: "报告正文", ...over });
+/** 全部通过的浏览器验收产物。 / Browser-check artifacts that all pass. */
+const browserOk: AcceptBrowser = { check: ok, tags: ["done"], verdict: pass, stale: [] };
 
 describe("pageFiles：diff 里命中 browser.pagePaths 的文件", () => {
   it("挑出命中任一正则的文件", () => {
@@ -225,6 +231,95 @@ describe("browserVerdict：合并前的结论", () => {
   });
 });
 
+describe("withBrowser：验收结论接浏览器验收判定（#752）", () => {
+  it("没碰到前端：结论原样返回，不加节", () => {
+    const v = av();
+    expect(withBrowser(v, { pages: false, hasBrowser: false }, zh)).toBe(v);
+    expect(withBrowser(v, { pages: false, hasBrowser: true, browser: { envError: "dev server 起不来" } }, zh)).toBe(v);
+  });
+  it("碰到前端、产物齐全全过：结论不变、不加节", () => {
+    const v = av();
+    expect(withBrowser(v, { pages: true, hasBrowser: true, browser: browserOk }, zh)).toBe(v);
+  });
+  it("PROJECT.md 没有「浏览器验收」节：留给人，报告带节、结论句和补法条目", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: false, browser: browserOk }, zh);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toContain("### 浏览器验收");
+    expect(out.report).toContain("浏览器验收没法判定");
+    expect(out.report).toContain("没有「浏览器验收」一节");
+    expect(out.report).toContain("报告正文");
+  });
+  it("环境起不来：留给人，条目是 envError 文本且截到 200 字", () => {
+    // 带序号让 200 字之后的尾巴不是开头某段的重复，not.toContain 才截得住。 / Numbered segments keep the tail past 200 chars from repeating an earlier stretch, so not.toContain can actually catch it.
+    const err = [...Array(40)].map((_, i) => `第${i}次连接数据库超时。`).join("");
+    const out = withBrowser(av(), { pages: true, hasBrowser: true, browser: { envError: err } }, zh);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toContain(err.slice(0, 200));
+    expect(out.report).not.toContain(err.slice(200));
+  });
+  it("会话没交浏览器验收产物：留给人，条目说没做浏览器验收", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: true }, zh);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toContain("改了页面但没做浏览器验收");
+  });
+  it("产物不全（没截图 / 没 RESULT / 没标签 / 没逐条结论）：留给人", () => {
+    const h = (browser: AcceptBrowser) => withBrowser(av(), { pages: true, hasBrowser: true, browser }, zh);
+    expect(h({ check: { result, shots: [] }, tags: ["done"], verdict: pass, stale: [] }).verdict).toBe("human");
+    expect(h({ check: { shots: ok.shots }, tags: ["done"], verdict: pass, stale: [] }).verdict).toBe("human");
+    expect(h({ check: ok, verdict: pass, stale: [] }).verdict).toBe("human");
+    expect(h({ check: ok, tags: [], verdict: pass, stale: [] }).verdict).toBe("human");
+    expect(h({ check: ok, tags: ["done"], stale: [] }).verdict).toBe("human");
+  });
+  it("多个标签值不一致：留给人；唯一值不是 done 也留给人", () => {
+    const inconsistent = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, tags: ["done", "missing"] } }, zh);
+    expect(inconsistent.verdict).toBe("human");
+    expect(inconsistent.report).toContain("review 没有给出 browser-check");
+    const notDone = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, tags: ["missing"] } }, zh);
+    expect(notDone.verdict).toBe("human");
+    expect(notDone.report).toContain("review 的 browser-check 是 `missing`，不是 done");
+  });
+  it("RESULT 引用的截图不存在：产物不全，留给人（decided 第 1 条）", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: true, browser: { check: { ...ok, result: `${result}\n- ✅ 编辑客户（edit.png）` }, tags: ["done"], verdict: pass, stale: [] } }, zh);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toContain("RESULT.md 引用的截图不存在：edit.png");
+  });
+  it("RESULT.md 有 ❌：打回", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: true, browser: { check: { ...ok, result: `${result}\n- ❌ 删除客户报错` }, tags: ["done"], verdict: pass, stale: [] } }, zh);
+    expect(out.verdict).toBe("revise");
+    expect(out.report).toContain("浏览器验收没通过");
+    expect(out.report).toContain("RESULT.md 有没通过的项");
+  });
+  it("截图过期（stale 命中或 unknown）：打回", () => {
+    const hit = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: ["src/app/page.tsx"] } }, zh);
+    expect(hit.verdict).toBe("revise");
+    expect(hit.report).toContain("截图已过期");
+    expect(hit.report).toContain("src/app/page.tsx");
+    const unknown = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: "unknown" } }, zh);
+    expect(unknown.verdict).toBe("revise");
+    expect(unknown.report).toContain("无法判断截图是否过期");
+  });
+  it("评审逐条结论有 ❌ / ❓：打回", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, verdict: `${pass}\n- ❓ 导出：没有截图` } }, zh);
+    expect(out.verdict).toBe("revise");
+    expect(out.report).toContain("评审自己看截图有没通过的步骤");
+  });
+  it("同时命中打回与留给人：取打回（decided 第 3 条）", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: true, browser: { check: { result, shots: [] }, tags: ["done"], verdict: pass, stale: ["a.tsx"] } }, zh);
+    expect(out.verdict).toBe("revise");
+  });
+  it("会话给的 revise / human 不被抬成 merge；浏览器判 human 只把 merge 改成 human", () => {
+    expect(withBrowser(av({ verdict: "revise" }), { pages: true, hasBrowser: true }, zh).verdict).toBe("revise");
+    expect(withBrowser(av({ verdict: "human" }), { pages: true, hasBrowser: true }, zh).verdict).toBe("human");
+    expect(withBrowser(av({ verdict: "revise" }), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: "unknown" } }, zh).verdict).toBe("revise");
+    expect(withBrowser(av({ verdict: "human" }), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: "unknown" } }, zh).verdict).toBe("revise");
+  });
+  it("humanMerge 保留", () => {
+    const out = withBrowser(av({ humanMerge: ["package.json"] }), { pages: true, hasBrowser: true }, zh);
+    expect(out.verdict).toBe("human");
+    expect(out.humanMerge).toEqual(["package.json"]);
+  });
+});
+
 describe("英文文案", () => {
   it("问题与原因都是英文", () => {
     expect(browserProblems(undefined, "missing", en)).toEqual(["pages changed but no browser check was done (no `.browser-check/` in the worktree)"]);
@@ -238,6 +333,18 @@ describe("英文文案", () => {
     expect(en.reasonBrowserStaleAfterRebase("`a.tsx`")).toContain("`a.tsx`");
     expect(en.reasonBrowserStaleAfterRebase(undefined)).toContain("couldn't read the diff");
     expect(zh.reasonBrowserStaleAfterRebase(undefined)).toContain("取不到");
+  });
+  it("withBrowser 的结论与条目也是英文（节标题只用中文）", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: true }, en);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toContain("### 浏览器验收");
+    expect(out.report).toContain("left for a human");
+    expect(out.report).toContain("no browser check was done");
+    const noConfig = withBrowser(av(), { pages: true, hasBrowser: false, browser: browserOk }, en);
+    expect(noConfig.report).toContain("No browser check configured");
+    const revise = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: "unknown" } }, en);
+    expect(revise.report).toContain("sent back");
+    expect(revise.report).toContain("can't tell whether the screenshots are out of date");
   });
 });
 

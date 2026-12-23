@@ -137,6 +137,7 @@ describe("acceptReportPath（#705）", () => {
 import { acceptPublishBody, AUDIT_FALLBACK_TIMEOUT_S, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, nextAcceptCandidate, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type ClaimBackoffState, type RunAcceptDeps, type RunAcceptOutcome } from "../src/accept-session.ts";
 import type { PrAcceptCandidate } from "../src/pr-accept.ts";
 import type { TempMergeResult } from "../src/accept-merge.ts";
+import { messages } from "../src/i18n.ts";
 
 /** 一个候选，只覆盖要测的字段。 / One candidate, overriding only the fields under test. */
 const cand = (id: string, headSha: string): PrAcceptCandidate => ({ id, branch: `feature/${id}`, headSha, base: "main", body: "PR 正文", closingIssues: ["12"], remedyTried: false });
@@ -356,6 +357,13 @@ describe("runAcceptOnce（#708）", () => {
       // readDiff 不进 calls：不打乱下面严格顺序断言，默认空 diff（无命中）。
       // readDiff stays out of calls: it would shuffle the strict order assertions below; the default is an empty diff (no hits).
       readDiff: () => "",
+      // 浏览器判定（#752）默认不参与：pagePaths 空即「没碰页面」，结论原样透传；changedFiles 不进 calls，理由同 readDiff。
+      // The browser verdict (#752) is out by default: empty pagePaths means "no pages touched" and the verdict passes
+      // through; changedFiles stays out of calls, same reason as readDiff.
+      changedFiles: () => [],
+      pagePaths: [],
+      hasBrowser: false,
+      m: messages("zh"),
       knownSecrets: () => [],
       runGate: async (m) => {
         calls.push(`gate:${m.branch}:${m.sha}`);
@@ -665,6 +673,75 @@ describe("runAcceptOnce（#708）", () => {
     const { deps, calls } = fake(clean, { readDiff: () => { throw new Error("diff unreadable"); } });
     await expect(runAcceptOnce(deps, cand("801", "sha-a"))).rejects.toThrow("diff unreadable");
     expect(calls).toEqual(["drop:sandcastle/accept-801-sha-a"]);
+  });
+
+  // 浏览器判定（#752）的节文本：结论句 + 条目行（- 前缀），和 withBrowser 的拼法一致。
+  // The browser verdict's (#752) section text: the conclusion plus entry lines (- prefixed), matching withBrowser's assembly.
+  const browserSection = (conclusion: string, entries: string[]) =>
+    `### 浏览器验收\n\n${[conclusion, ...entries.map((e) => `- ${e}`)].join("\n")}`;
+
+  it("碰到前端 + 会话 merge + 没交浏览器产物（#752）：盖成 human，报告带「浏览器验收」节、humanMerge 保留", async () => {
+    const { deps, calls } = fake(clean, { pagePaths: [/\.tsx$/], changedFiles: () => ["src/app/page.tsx"], hasBrowser: true });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const report = `报告正文\n\n${gateSection}\n\n${browserSection("浏览器验收没法判定（产物不全或环境起不来），留给人。", ["改了页面但没做浏览器验收（worktree 里没有 `.browser-check/`）"])}\n\n${noSecrets}\n\n${noAudit}`;
+    expect(calls).toContainEqual(`verdict:801:sha-a:human:${report}:hm=[]`);
+    expect(calls).toContainEqual(`publish:801:human:${report}:.sandcastle/logs/pr-accept/801-sha-a.md`);
+  });
+
+  it("碰到前端 + RESULT.md 有 ❌（#752）：会话的 merge 盖成 revise，条目写没通过的项", async () => {
+    const browser = { check: { result: "- ✅ 打开页面\n- ❌ 删除客户报错", shots: ["/tmp/x/list.png"] }, tags: ["done"], verdict: "- ✅ 打开页面：有内容", stale: [] };
+    const { deps, calls } = fake(clean, {
+      pagePaths: [/\.tsx$/],
+      changedFiles: () => ["src/app/page.tsx"],
+      hasBrowser: true,
+      runSession: async () => ({ stdout: "<accept-verdict>merge</accept-verdict>\n\n<accept-report>报告正文</accept-report>", browser }),
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:revise:");
+    expect(verdict).toContain("浏览器验收没通过");
+    expect(verdict).toContain("RESULT.md 有没通过的项");
+  });
+
+  it("没碰到前端（#752）：浏览器判定不参与，结论与报告原样，报告里没有「浏览器验收」节", async () => {
+    const { deps, calls } = fake(clean, { pagePaths: [/\.tsx$/], changedFiles: () => ["src/db.ts"] });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const report = `报告正文\n\n${gateSection}\n\n${noSecrets}\n\n${noAudit}`;
+    expect(calls).toContainEqual(`verdict:801:sha-a:merge:${report}:hm=[]`);
+    expect(calls.some((c) => c.includes("浏览器验收"))).toBe(false);
+  });
+
+  it("浏览器判定夹在门槛与密钥扫描之间（#752）：密钥命中仍强制 revise，节顺序「门槛」→「浏览器验收」→「密钥扫描」", async () => {
+    // 假 token 拼出来（不写字面量），免得别的扫描器把测试文件当真泄露。 / The fake token is assembled (never a literal), so no other scanner mistakes the test file for a real leak.
+    const ghp = ["ghp_", "Ab1".repeat(13)].join("");
+    let written = "";
+    const { deps, calls } = fake(clean, {
+      pagePaths: [/\.tsx$/],
+      changedFiles: () => ["src/app/page.tsx"],
+      readDiff: () => ["+++ b/src/leak.ts", "@@ -0,0 +9 @@", `+const s = "${ghp}";`].join("\n"),
+      writeReport: (path, text) => {
+        written = text;
+        calls.push(`report:${path}`);
+      },
+    });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    // 节顺序就是包装顺序：门槛最前、密钥扫描最后，浏览器验收夹在中间。 / The section order is the wrap order: the gate first, the secret scan last, the browser verdict in between.
+    expect(written.indexOf("### 门槛")).toBeGreaterThan(-1);
+    expect(written.indexOf("### 浏览器验收")).toBeGreaterThan(written.indexOf("### 门槛"));
+    expect(written.indexOf("### 密钥扫描")).toBeGreaterThan(written.indexOf("### 浏览器验收"));
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:revise:");
+    // 写出的报告和记下的结论里都没有命中值。 / Neither the written report nor the recorded verdict carries the hit value.
+    expect(calls.join("\n")).not.toContain(ghp);
+    expect(written).not.toContain(ghp);
+  });
+
+  it("改动清单读不出来（#752）：当碰到了页面，没交产物留给人（fail-closed，验收照常完成）", async () => {
+    const { deps, calls } = fake(clean, { pagePaths: [/\.tsx$/], changedFiles: () => { throw new Error("git died"); } });
+    await expect(runAcceptOnce(deps, cand("801", "sha-a"))).resolves.toEqual({ kind: "done" });
+    const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
+    expect(verdict).toContain("verdict:801:sha-a:human:");
+    expect(verdict).toContain("### 浏览器验收");
   });
 });
 

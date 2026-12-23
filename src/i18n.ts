@@ -241,6 +241,16 @@ const zh = {
   browserVerdictFailed: (lines: string[]) => `评审自己看截图有没通过的步骤：${lines.map((l) => `「${l}」`).join("、")}`,
   browserStale: (files: string) => `验收之后 revise / fix 改了页面，截图已过期：${files}`,
   browserStaleUnknown: "取不到浏览器验收时的提交或之后的 diff，无法判断截图是否过期",
+  // —— PR 验收结论的浏览器判定（browser-gate.ts 的 withBrowser，报告「浏览器验收」节的结论句与条目；写给验收报告，
+  // 不复用 reasonBrowser / reasonNoBrowserConfig——它们写给票、指回 PR 正文） —— / The browser verdict of the
+  // acceptance verdict (withBrowser in browser-gate.ts: the conclusion sentence and entries of the report's browser-check
+  // section; written for the acceptance report, not reusing reasonBrowser / reasonNoBrowserConfig — those address the
+  // ticket and point back to the PR description)
+  acceptBrowserRevise: "浏览器验收没通过，打回。",
+  acceptBrowserHuman: "浏览器验收没法判定（产物不全或环境起不来），留给人。",
+  acceptBrowserNoConfig:
+    "本项目没配浏览器验收（PROJECT.md 没有「浏览器验收」一节），改页面的 PR 留给人。补法：重跑 onboard 让它写这一节，或在 `.sandcastle/PROJECT.md` 里手动加 `## 浏览器验收`。",
+  acceptBrowserEnvError: (e: string) => `浏览器验收环境起不来：${e}`,
   /**
    * verify 没有得出通过结论（main.ts 的 land 并进浏览器验收的 block，#775）：用完轮数仍有未过项、会话没收尾
    * （RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到），或恢复的评审标记里缺这个结论；需要人看截图和结论后合并。
@@ -675,6 +685,16 @@ const en: Messages = {
   browserVerdictFailed: (lines) => `the reviewer's own look at the screenshots found failing steps: ${lines.map((l) => `“${l}”`).join(", ")}`,
   browserStale: (files) => `pages changed by revise / fix after the browser check, so the screenshots are out of date: ${files}`,
   browserStaleUnknown: "couldn't read the commit at the browser check or the diff since, so can't tell whether the screenshots are out of date",
+  // —— PR 验收结论的浏览器判定（browser-gate.ts 的 withBrowser，报告「浏览器验收」节的结论句与条目；写给验收报告，
+  // 不复用 reasonBrowser / reasonNoBrowserConfig——它们写给票、指回 PR 正文） —— / The browser verdict of the
+  // acceptance verdict (withBrowser in browser-gate.ts: the conclusion sentence and entries of the report's browser-check
+  // section; written for the acceptance report, not reusing reasonBrowser / reasonNoBrowserConfig — those address the
+  // ticket and point back to the PR description)
+  acceptBrowserRevise: "The browser check failed; sent back.",
+  acceptBrowserHuman: "The browser check couldn't be judged (incomplete artifacts or the environment wouldn't start); left for a human.",
+  acceptBrowserNoConfig:
+    "No browser check configured (PROJECT.md has no “Browser check” section), so the page-touching PR is left for a human. To fix: rerun onboard so it writes the section, or add `## Browser check` to `.sandcastle/PROJECT.md` yourself.",
+  acceptBrowserEnvError: (e) => `The browser check environment failed to start: ${e}`,
   reasonVerifyNotFinished:
     "verify (the browser check) ended without a passing verdict (rows still failing after the rounds ran out, the session never finished, or the resumed review marker lacks this verdict); check the screenshots yourself and merge",
   reasonBrowserStaleAfterRebase: (files) =>
