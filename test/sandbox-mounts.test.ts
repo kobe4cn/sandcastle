@@ -102,11 +102,14 @@ describe("mountRisks", () => {
     expect(prep[1].text).toContain(".sandcastle/.env");
   });
 
-  it("minimal 下只剩 low：票阶段是同 refs 目录的其他分支，prep 是没盖住的其他忽略文件", () => {
+  it("minimal 下只剩 low：票阶段是同 refs 目录的其他分支，prep（head 兼容路径）是没盖住的其他忽略文件，不再带整改项提示（#910）", () => {
     expect(mountRisks(planMounts(ticketMounts, { ...ticketCtx, mode: "minimal" })).map((r) => r.level)).toEqual(["low"]);
     const prep = mountRisks(planMounts(prepMounts, { mode: "minimal", hostRepoPath: repo, worktreePath: repo, exists: () => true }));
     expect(prep.map((r) => r.level)).toEqual(["low"]);
-    expect(prep[0].text).toContain("worktree");
+    // 流水线已经改成 prep 挂专用 worktree，这条 head 兼容路径的提示不再写整改项。 / The pipeline already mounts prep's dedicated worktree; the head compat path's note no longer names a remediation.
+    expect(prep[0].text).toContain("只盖住了已知的凭据文件");
+    expect(prep[0].text).not.toContain("整改项");
+    expect(prep[0].text).not.toContain("worktree freshly created");
   });
 });
 
@@ -115,10 +118,15 @@ describe("stageMounts", () => {
     setTermLanguage("zh", {});
     const stages = stageMounts(repo, "minimal", () => false);
     expect(stages.map((s) => s.stage)).toEqual(["prep", "票（implement / review / revise / fix / re-review / 门槛 / rebase）", "main 兜底检查"]);
+    // prep 挂从 origin/main 建的专用 worktree（#910），和票阶段一样收窄 .git，不再挂宿主机工作目录。
+    // Prep mounts the dedicated worktree created from origin/main (#910), narrowing .git like ticket stages — no longer the host checkout.
+    expect(stages[0].mounts[0]).toMatchObject({ hostPath: `${repo}/.sandcastle/worktrees/sandcastle-prep-base`, kind: "worktree" });
+    expect(stages[0].mounts).toContainEqual(expect.objectContaining({ hostPath: `${git}/worktrees/sandcastle-prep-base`, readonly: false }));
+    expect(stages[0].mounts.some((m) => m.kind === "host-checkout")).toBe(false);
     expect(stages[1].mounts[0]).toMatchObject({ hostPath: `${repo}/.sandcastle/worktrees/sandcastle-issue-<n>`, kind: "worktree" });
     expect(stages[1].mounts).toContainEqual(expect.objectContaining({ hostPath: `${git}/refs/heads/sandcastle`, readonly: false }));
     expect(stages[2].mounts).toContainEqual(expect.objectContaining({ hostPath: `${git}/worktrees/sandcastle-main-check-<sha>` }));
-    // exists 全假时 prep 不盖任何文件 / with exists always false prep covers nothing
+    // worktree 只含已提交内容，exists 全假时 prep 不盖任何文件 / a worktree holds only committed content; with exists always false prep covers nothing
     expect(stages[0].mounts.some((m) => m.kind === "credential-mask")).toBe(false);
   });
 });
@@ -131,6 +139,10 @@ describe("formatMount", () => {
     setTermLanguage("en", {});
     expect(formatMount({ ...m, readonly: false })).toBe(`${git} → ${git} (rw)`);
     expect(mountRisks(planMounts(ticketMounts, { ...ticketCtx, mode: "default" }))[0].text).toContain("host .git is writable");
+    // #910：prep（head 兼容路径）的 low 风险英文不再写 remediation。 / #910: prep's (head compat path) low risk no longer names a remediation in English.
+    expect(mountRisks(planMounts(prepMounts, { mode: "minimal", hostRepoPath: repo, worktreePath: repo, exists: () => true }))[0].text).toBe(
+      "only known credential files are covered and other git-ignored files stay readable",
+    );
     setTermLanguage("zh", {});
   });
 });
