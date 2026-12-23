@@ -226,6 +226,19 @@ export interface Forge {
    * both GitHub and GitLab implement it; a custom forge without it has callers treat the label as valid.
    */
   labelActor?(id: string, label: string): Author | undefined;
+  /**
+   * 读一张票的里程碑号；没设里程碑时返回 undefined。可选：只有 GitHub 实现，GitLab / 自定义 forge 没实现时
+   * 调用方整段跳过（prep 拆出的子票继承父票里程碑，#962）。
+   * Reads a ticket's milestone number; undefined when it has none. Optional: only GitHub implements it; callers
+   * skip the whole step on GitLab / custom forges without it (split children inherit the parent's milestone, #962).
+   */
+  issueMilestone?(id: string): number | undefined;
+  /**
+   * 给一张票设里程碑号。可选：只有 GitHub 实现，GitLab / 自定义 forge 没实现时调用方整段跳过（#962）。
+   * Sets a ticket's milestone number. Optional: only GitHub implements it; callers skip the whole step on GitLab /
+   * custom forges without it (#962).
+   */
+  setIssueMilestone?(id: string, milestone: number): void;
   createIssue(issue: { title: string; body: string; labels: string[] }): string;
   editIssueBody(id: string, body: string): void;
   commentIssue(id: string, body: string): void;

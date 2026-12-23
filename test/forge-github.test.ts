@@ -611,6 +611,53 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(forge.labelActor!("7", "sandcastle:trusted")).toEqual({ login: "ghost", bot: false });
   });
 
+  it("issueMilestone 走 issues REST 读 .milestone.number（#962）：有里程碑返回正安全整数", () => {
+    const { forge, calls } = fakeGh("42\n");
+    expect(forge.issueMilestone!("7")).toBe(42);
+    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/issues/7", "--jq", ".milestone.number"]);
+  });
+
+  it("issueMilestone：没设里程碑时返回 undefined——宿主机 gh 实测输出空行（#962），别的 gh 输出 null 也认", () => {
+    // milestone 为 null 时宿主机实测（gh 2.x，--jq 输出空行加换行），mock 照实测写
+    // Measured on the host (gh 2.x, --jq prints an empty line for a null milestone); the mock copies the measurement
+    const { forge } = fakeGh("\n");
+    expect(forge.issueMilestone!("7")).toBeUndefined();
+    const nullish = fakeGh("null\n");
+    expect(nullish.forge.issueMilestone!("7")).toBeUndefined();
+    expect(nullish.calls).toHaveLength(1);
+  });
+
+  it("issueMilestone：输出不是正安全整数时抛错（fail-closed，forge 返回值不可信）", () => {
+    for (const out of ["abc\n", "0\n", "-3\n", "9.5\n", "1 2\n"]) {
+      const { forge, calls } = fakeGh(out);
+      expect(() => forge.issueMilestone!("7")).toThrow();
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("issueMilestone / setIssueMilestone：畸形票号不调 gh、抛错", () => {
+    for (const id of ["abc", "7a", "", "1.5", "-7", "7\n"]) {
+      const { forge, calls } = fakeGh("42\n");
+      expect(() => forge.issueMilestone!(id)).toThrow();
+      expect(() => forge.setIssueMilestone!(id, 42)).toThrow();
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it("setIssueMilestone 走 PATCH，-F milestone=<n>", () => {
+    const { forge, calls } = fakeGh("");
+    forge.setIssueMilestone!("8", 42);
+    expect(calls).toEqual([["api", "-X", "PATCH", "repos/{owner}/{repo}/issues/8", "-F", "milestone=42"]]);
+  });
+
+  it("setIssueMilestone：里程碑号不是正安全整数时不调 gh、抛错", () => {
+    for (const n of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const { forge, calls } = fakeGh("");
+      expect(() => forge.setIssueMilestone!("8", n)).toThrow();
+      expect(calls).toHaveLength(0);
+    }
+  });
+
   it("issue 的增改与标签", () => {
     const { forge, calls } = fakeGh("https://github.com/o/r/issues/88");
     expect(forge.createIssue({ title: "T", body: "B", labels: ["flaky", "Sandcastle", "ready-for-agent"] })).toBe("88");

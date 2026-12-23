@@ -110,6 +110,7 @@ import { humanMergeGateAsHost, mainBrokenBlocker, type MergeFlowDeps, type Merge
 import { prAutoMergeBlock, prHumanMergeHold } from "./merge-checks.ts";
 import { configDir, loadProject } from "./profile.ts";
 import { inOnlyScope, nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
+import { inheritSplitMilestones } from "./split-milestones.ts";
 import {
   acquireRunLock, agentAuthReason, authHitCapped, type AuthHits, authRecovered, capWait, errorLine, exitWhenDone, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GATE_INFRA_PREFIX, GateInfraError, idleProgress, idleStop, onlyStop, onlyTicketNumbers, type OnlyState, imageExists, imageLabel, isAgentIdleTimeout, isGateInfraFailure, imageStaleWarning, logErrorDetail, missingImage, onInterrupt,
   fallbackGateResult, nextAuthHits, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, sandboxGoneLine, serviceDownContainer, runLockPath, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
@@ -6782,6 +6783,15 @@ async function schedule(): Promise<ScheduleResult> {
       // than after the catch: the usage-limit and auth branches inside catch break out, skipping the rest of the
       // loop body while the children may already exist, and the endorsement would be missed; finally runs before the break.
       endorseSplitChildren(issue.number);
+      // prep 拆出的子票继承父票里程碑（#962，#958 拆出 2/2）：紧接子票背书之后。## Parent 指回本票、自己没有
+      // 里程碑的 open 子票补上本票的里程碑，已有里程碑的不动；任何一步失败只警告，不挡调度。不塞进
+      // endorseSplitChildren：它没配 agentLogin 时直接 return，而补里程碑跟 agentLogin 无关。
+      // Split children inherit the parent's milestone (#962, split 2/2 of #958), right after the endorsement.
+      // Open children whose `## Parent` points back to this ticket and that carry no milestone of their own get
+      // this ticket's milestone, children with one stay untouched; every step only warns, never holds scheduling.
+      // Not folded into endorseSplitChildren: that returns early without an agentLogin, while milestone
+      // inheritance doesn't depend on one.
+      inheritSplitMilestones(forge, issue.number);
       // prep 的 agent 在沙箱里用 gh 直接打 prepped / human-merge、建子票，不经过本进程的 forge，invalidatingForge
       // 看不到：prep 会话结束（成功或失败都要，finally 覆盖全部出口）清一次列票缓存，prep → plan 才不会漏刚
       // 准备好的票（#393、#872）。
