@@ -5,7 +5,8 @@
 // 抛错 failed 且本地退回原 head、复审不过 failed、受保护路径只挡解冲突新带来的文件（PR 自己改的受保护文件不挡）、
 // push 被拒 failed、分叉 / 领先 / 同步失败 failed（分叉 / 领先不动本地分支）、拒绝 `-` 开头的分支名（一条 git
 // 都不调、不开沙箱）、开沙箱失败不抛异常、干净 merge 不起解冲突会话、remedyCommentBody 的
-// 标记行 / 转义 / 截断，以及英文文案（en 的 Messages + 终端语言切 en）。
+// 标记行 / 转义 / 截断 / 脱敏（secrets 与 URL userinfo，#746）、shouldRemedy 的判定与文案（#746），
+// 以及英文文案（en 的 Messages + 终端语言切 en）。
 // The conflict remedy for PR acceptance (#745, ADR 0017): runConflictRemedy runs against real repositories from
 // test/fixtures.ts's nodeRepo() with origin swapped to a local bare (after test/accept-merge.test.ts's setup); the
 // fake sandbox's exec runs sh -c at the repository root (checking the branch out before open, releasing it on
@@ -17,13 +18,14 @@
 // (divergence and ahead leave the local branch untouched), refusing a branch name starting with "-" (not one git
 // call, no sandbox opened), an unthrowing failure when the sandbox can't open, a clean merge starting no resolution
 // session, remedyCommentBody's
-// marker line / escaping / truncation, and the English wording (en Messages + the terminal language switched to en).
+// marker line / escaping / truncation / redaction (secrets and the URL userinfo, #746), shouldRemedy's decision and
+// wording (#746), and the English wording (en Messages + the terminal language switched to en).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { REMEDY_DIFF_CMD, remedyCommentBody, runConflictRemedy, type RemedyDeps } from "../src/accept-remedy.ts";
+import { REMEDY_DIFF_CMD, remedyCommentBody, runConflictRemedy, shouldRemedy, type RemedyDeps } from "../src/accept-remedy.ts";
 import { ACCEPT_PUBLISH_MAX } from "../src/accept-session.ts";
 import { messages } from "../src/i18n.ts";
 import { parseRemedyMarkers, prAcceptRemedyMarker, type PrAcceptCandidate } from "../src/pr-accept.ts";
@@ -546,7 +548,80 @@ describe("remedyCommentBody：补救评论正文 / remedyCommentBody: the remedy
     expect(truncated).not.toContain("已截断");
   });
 
+  it("传 secrets 时原因里的已知凭据值先脱敏再进正文，标记行不受影响（验收标准 3）", () => {
+    const body = remedyCommentBody(messages(), "abc123", "推送失败：输出里有 ghp_0123456789abcdef", ["ghp_0123456789abcdef"]);
+    expect(body).not.toContain("ghp_0123456789abcdef");
+    expect(body).toContain("***");
+    expect(body.split("\n")[0]).toBe(prAcceptRemedyMarker("abc123"));
+  });
+
+  it("URL 的 userinfo（user:pass@）遮成 //***@，脱敏在截断之前——超长正文里的令牌也露不出来（验收标准 3）", () => {
+    // 短于 8 字符阈值的值脱敏层不认（pass 不传也能遮），userinfo 整段兜底。
+    // A value under the 8-char threshold is invisible to the value layer, so not passing it also masks; the userinfo mask is the backstop.
+    const bare = remedyCommentBody(messages(), "abc123", "推送失败：https://x:t0k@ep1.com/repo.git 被拒", []);
+    expect(bare).not.toContain("x:t0k@");
+    expect(bare).toContain("https://***@ep1.com");
+    // 脱敏在截断之前：令牌放在正文开头、总长超过上限——先截断的话令牌会留在正文里。
+    // Redaction precedes truncation: the token sits at the front of an over-limit body — truncating first would keep it.
+    const token = "ghp_aabbccdd0011";
+    const long = remedyCommentBody(messages(), "abc", `${token} ${"长".repeat(ACCEPT_PUBLISH_MAX)}`, [token]);
+    expect(long).not.toContain(token);
+    expect(long).toContain("已截断");
+    expect(long.split("\n")[0]).toBe(prAcceptRemedyMarker("abc"));
+  });
+
   it("REMEDY_DIFF_CMD 是给下一张子票复审用的 remerge-diff 命令", () => {
     expect(REMEDY_DIFF_CMD).toBe("git show --remerge-diff HEAD");
+  });
+});
+
+describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether to remedy this conflict", () => {
+  afterEach(() => setTermLanguage("zh", {}));
+
+  const cand = (remedyTried = false): PrAcceptCandidate => ({
+    id: "910",
+    branch: "feature/conflict",
+    headSha: "abc12345def",
+    base: "main",
+    body: "",
+    closingIssues: [],
+    remedyTried,
+  });
+  const pass = { branchBusy: false, mountsMode: "minimal", isolated: false };
+
+  it("四个条件各挡一条：补救过、分支被占用、挂载不是 minimal、provider 是 isolated（验收标准 1）", () => {
+    setTermLanguage("zh", {});
+    expect(shouldRemedy(cand(true), pass)).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的 head abc12345 已补救过一次，不再补救（失败评论在请作者自己解决）",
+    });
+    expect(shouldRemedy(cand(), { ...pass, branchBusy: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的分支 feature/conflict 正被别的交付票占用，本轮不补救",
+    });
+    expect(shouldRemedy(cand(), { ...pass, mountsMode: "default" })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的沙箱挂载不是 minimal（default），不补救，免得 agent 改到 hooks 或 git config（见 #761）",
+    });
+    expect(shouldRemedy(cand(), { ...pass, isolated: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救",
+    });
+  });
+
+  it("全满足才补救（验收标准 1）", () => {
+    expect(shouldRemedy(cand(), pass)).toEqual({ ok: true });
+  });
+
+  it("英文文案随终端语言（验收标准 1）", () => {
+    setTermLanguage("en", {});
+    expect(shouldRemedy(cand(true), pass)).toEqual({
+      ok: false,
+      why: "  ↻ PR #910's head abc12345 has had one remedy attempt; not remedying again (the failure comment asks the author to resolve it)",
+    });
+    const skip = shouldRemedy(cand(), { ...pass, mountsMode: "default" });
+    expect(skip.ok).toBe(false);
+    if (!skip.ok) expect(skip.why).toContain("aren't minimal (default)");
+    expect(shouldRemedy(cand(), pass)).toEqual({ ok: true });
   });
 });

@@ -35,6 +35,7 @@ const RUNTIME_ARGS = {
   "re-review": ["TASK_ID", "BRANCH", "KIND", "DIFF_CMD", "TICKET_CONTEXT"],
   accept: ["PR_ID", "BRANCH", "BASE", "ACCEPT_CONTEXT"],
   verify: ["TASK_ID", "ISSUE_TITLE", "BRANCH", "BASE"],
+  "accept-conflict": ["BRANCH", "BASE"],
 };
 
 describe("parseProjectDoc", () => {

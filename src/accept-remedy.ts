@@ -11,7 +11,8 @@
 // （解冲突、合并后追加的提交都算，#663 decided 第 5 条）；复审无条件跑（解冲突是新的模型输出），过了才在宿主机普通 push（git 凭据在宿主机，
 // #663 decided 第 3 条）。任一步失败返回 failed（reason 走 i18n）、不抛异常；merge 提交已建而后续失败时，
 // best-effort 把本地分支退回原 head——远端从没收到它，退回只是别让下一次补救在没过复审的 merge 提交上继续。
-// 本票只做库函数，不接进 main.ts（接线在下一张子票）。
+// #746 起 main.ts 的 acceptOne 在 conflict 时调它，要不要补救由 shouldRemedy 把关（只 minimal 挂载、非 isolated
+// provider、分支空闲、每个 head 一次）。
 // The conflict remedy for PR acceptance (the #663 series, ADR 0017): when the acceptance's temp merge can't
 // produce a clean result on the latest base (tempMerge reports a conflict), this flow merges base into the PR
 // branch with a plain merge and pushes plainly — no rebase, no force (ADR 0017 "acceptance target": the remote
@@ -33,13 +34,14 @@
 // does the host push plainly (git credentials live on the host, #663 decision 3). Any failed step returns failed
 // (reason via i18n) without throwing; when a merge commit was built but a later step fails, the local branch is
 // best-effort reset to the original head — the remote never got it, and the reset only keeps the next remedy
-// from building on an unreviewed merge commit. This ticket only provides the library function; main.ts isn't
-// wired (the next sub-ticket does).
+// from building on an unreviewed merge commit. Since #746 main.ts's acceptOne calls it on a conflict, gated by
+// shouldRemedy (only minimal mounts, non-isolated provider, a free branch, one attempt per head).
 
 import { ACCEPT_PUBLISH_MAX } from "./accept-session.ts";
 import type { TempMergeRun } from "./accept-merge.ts";
 import type { Messages } from "./i18n.ts";
 import { prAcceptRemedyMarker, type PrAcceptCandidate } from "./pr-accept.ts";
+import { redactSecrets } from "./redact.ts";
 import { shellQuote } from "./shell.ts";
 import { t } from "./term.ts";
 
@@ -242,20 +244,79 @@ export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, 
 /**
  * 补救失败后发到 PR 的评论正文（纯函数）：第一行是 #744 的补救标记（parseRemedyMarkers 只认第一行，倒回来
  * 能把这次失败记成「这个 head 补救过一次」）；接着是请作者自己合并 base、解决冲突的说明和失败原因。原因来自
- * 看过不可信 PR 代码的会话输出，`<!--` 全部转义成 `&lt;!--`（照 acceptPublishBody 的规则——夹一个认领 / 已验
- * 标记就会被当成宿主机写的）；超过 ACCEPT_PUBLISH_MAX 字先转义再截断，保证总长有上界。补救没有本地报告文件，
- * 不能直接调 acceptPublishBody（它会附「本地报告」尾行）。
+ * 看过不可信 PR 代码的会话输出（push 输出、异常文本都可能在里面，#746），先过两层脱敏——已知凭据值换成 ***
+ * （secrets 传 knownSecrets 的值清单）、URL 的 userinfo 整段遮成 `//***@`（短于脱敏阈值或不在清单里的
+ * `user:pass@` 由它兜底）——再 `<!--` 全部转义成 `&lt;!--`（照 acceptPublishBody 的规则——夹一个认领 / 已验
+ * 标记就会被当成宿主机写的）；超过 ACCEPT_PUBLISH_MAX 字先脱敏转义再截断，保证总长有上界。补救没有本地报告
+ * 文件，不能直接调 acceptPublishBody（它会附「本地报告」尾行）。
  * The comment body posted to the PR after a failed remedy (pure): the first line is #744's remedy marker
  * (parseRemedyMarkers reads only the first line, so the failure can be counted back as "this head had one remedy
  * attempt"); then the explanation asking the author to merge base and resolve the conflicts themselves, plus the
- * failure reason. The reason comes from session output that has seen untrusted PR code, so every `<!--` becomes
- * `&lt;!--` (after acceptPublishBody's rule — a smuggled claim / accepted marker would count as host-written);
- * anything over ACCEPT_PUBLISH_MAX chars is escaped first, then truncated, keeping the total length bounded. A
+ * failure reason. The reason comes from session output that has seen untrusted PR code (push output and exception
+ * text may both be in it, #746), so it goes through two redaction layers first — known credential values become ***
+ * (secrets carries knownSecrets' values) and a URL's userinfo is masked wholesale to `//***@` (the backstop for a
+ * `user:pass@` under the redaction threshold or missing from the list) — then every `<!--` becomes `&lt;!--`
+ * (after acceptPublishBody's rule — a smuggled claim / accepted marker would count as host-written); anything over
+ * ACCEPT_PUBLISH_MAX chars is redacted and escaped first, then truncated, keeping the total length bounded. A
  * remedy has no local report file, so acceptPublishBody can't be called directly (it appends a "local report" line).
  */
-export function remedyCommentBody(m: Messages, sha: string, reason: string): string {
-  const body = `${prAcceptRemedyMarker(sha)}\n\n${m.remedyComment(reason.replaceAll("<!--", "&lt;!--"))}`;
+export function remedyCommentBody(m: Messages, sha: string, reason: string, secrets: readonly string[] = []): string {
+  const clean = redactSecrets(reason, secrets).replace(/\/\/[^/@\s]*@/g, "//***@");
+  const body = `${prAcceptRemedyMarker(sha)}\n\n${m.remedyComment(clean.replaceAll("<!--", "&lt;!--"))}`;
   return body.length > ACCEPT_PUBLISH_MAX
     ? `${body.slice(0, ACCEPT_PUBLISH_MAX)}\n\n${t("（补救评论超长，已截断）", "(remedy comment over the length limit, truncated)")}`
     : body;
+}
+
+/**
+ * 这次 conflict 要不要补救（纯函数，#746，接线在 main.ts 的 acceptOne）：按顺序判四个条件——这个 head 已经
+ * 补救过一次（remedyTried，#744 的标记评论记的）、分支正被 running 里的交付票占用（补救要占一个验收并发位，
+ * 和交付票抢同一个 worktree 分支会打架）、挂载不是 minimal（agent 能改 hooks / git config，宿主机随后 push
+ * 时会执行它的代码，#761 才按会话强制）、沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交）——
+ * 任一条命中就不补救，why 是 t() 的中英成对终端日志文案（调用方原样 console.log）。
+ * Whether to remedy this conflict (pure, #746, wired in main.ts's acceptOne): four conditions in order — the head
+ * has had its one remedy attempt (remedyTried, recorded by #744's marker comment), the branch is held by a delivery
+ * ticket in running (the remedy holds an acceptance slot, and contending with a delivery ticket over the same
+ * worktree branch would clash), the mounts aren't minimal (the agent could touch hooks / git config and the host's
+ * subsequent push would run its code; #761 enforces this per session), the sandbox provider is isolated (format-patch
+ * sync would drop the merge commit) — any hit skips, with why carrying the paired zh/en terminal log text from t()
+ * (the caller logs it verbatim).
+ */
+export function shouldRemedy(
+  c: PrAcceptCandidate,
+  o: { branchBusy: boolean; mountsMode: string; isolated: boolean },
+): { ok: true } | { ok: false; why: string } {
+  if (c.remedyTried)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的 head ${c.headSha.slice(0, 8)} 已补救过一次，不再补救（失败评论在请作者自己解决）`,
+        `  ↻ PR #${c.id}'s head ${c.headSha.slice(0, 8)} has had one remedy attempt; not remedying again (the failure comment asks the author to resolve it)`,
+      ),
+    };
+  if (o.branchBusy)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的分支 ${c.branch} 正被别的交付票占用，本轮不补救`,
+        `  ↻ PR #${c.id}'s branch ${c.branch} is held by another delivery ticket; no remedy this pass`,
+      ),
+    };
+  if (o.mountsMode !== "minimal")
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的沙箱挂载不是 minimal（${o.mountsMode}），不补救，免得 agent 改到 hooks 或 git config（见 #761）`,
+        `  ↻ PR #${c.id}'s sandbox mounts aren't minimal (${o.mountsMode}); no remedy, so the agent can't touch hooks or git config (see #761)`,
+      ),
+    };
+  if (o.isolated)
+    return {
+      ok: false,
+      why: t(
+        `  ↻ PR #${c.id} 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救`,
+        `  ↻ PR #${c.id}'s sandbox provider is isolated (format-patch sync would drop the merge commit); no remedy`,
+      ),
+    };
+  return { ok: true };
 }

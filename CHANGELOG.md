@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- PR 验收遇到冲突时自动补救一次（#746）：`runAcceptOnce` 返回 conflict 且补救条件满足（该 head 没补过、分支没被交付票占用、沙箱挂载是 minimal、provider 非 isolated——`src/accept-remedy.ts` 的 `shouldRemedy` 把关，不满足只打一行跳过日志）时，`acceptOne` 调 `runConflictRemedy` 开补救沙箱解冲突：解冲突会话跑新提示词 `prompts/accept-conflict.md`、`runAgent` 新增 `noForgeToken` 选项不签平台 token（凭据按验收同口径去掉平台 token 键），复审用 rebase 口径 + `REMEDY_DIFF_CMD`，过了由宿主机普通 push（`-c core.hooksPath=/dev/null`，不 force）；补救结果不改变验收结论，`failed` 时宿主机身份在 PR 上发脱敏后的补救评论（`remedyCommentBody`：先 `redactSecrets`、再遮 URL 的 user:pass@）请作者自己解决，评论发不出去只警告；补救异常单独捕获，不影响验收结论。`test/accept-remedy.test.ts` 新增 shouldRemedy 判定与文案、remedyCommentBody 脱敏共 7 条；配置文档、docs/internal/sandcastle.md、GLOSSARY.md 同步（closes #746）
+
 ## 1.7.1
 
 - 子票的 blocker 关闭后不再被静默跳过 prep（#934）：prep 循环此前只按 updatedAt 判断「本次运行已 prep 过」，子票在 prep 后没被改过、而它的 blocker 后来关闭时（如 #928 关闭后的 #929），会被这条记录无声跳过——blocker 未关时前置检查还打日志，一关就什么都没有，队列快照为空、控制器空转。`src/prep-tried.ts` 新增 `PrepTriedEntry`（updatedAt + prep 后正文里的 open blockers）、纯函数 `prepAlreadyTried(entry, updatedAt, openNow)`（没记录 / updatedAt 变了 / 记录里的 blocker 本轮全关，都重新 prep；其余跳过）和文案函数 `prepTriedSkipLine(n)`；`src/main.ts` 的 prep 循环接线：命中跳过时打一行说明（更新票可重新触发，每张这类票每轮一行），判定仍在认领之前，写入记录时现读一次正文取 open blockers、读不到记 `[]`（退回只看 updatedAt 的老行为，不会变差）。`test/prep-tried.test.ts` 新增 7 条（判定五条 + 中英文文案各一条）；DEVELOPMENT.md 结构表、docs/internal/sandcastle.md 同步（closes #934）
