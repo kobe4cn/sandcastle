@@ -227,6 +227,8 @@ ADR 0008 的前提是沙箱里的进程够不到宿主机凭据。这一节把�
 
 onboard 探测到 Playwright（根目录的 `playwright.config.*` 或 package.json 的 `test:e2e` / `e2e` script）时，把 e2e 命令接在生成的 `gate.script` 末尾由门槛跑，`-snapshots/` 基准截图目录默认进 protectedPaths——更新基准只能由人确认后合并（#157）。
 
+PR 验收（ADR 0017）碰到页面时走同一套浏览器验收（#753）：PR 的改动命中 `browser.pagePaths`（`pageFiles`）且 PROJECT.md 有「浏览器验收」节时，验收会话先建独立测试租户（runId `pr<id>b`）、装依赖、把沙箱的 `.claude/` 覆盖回 base 再开会话，截图和 RESULT.md 收到 `.sandcastle/artifacts/pr-<id>/<headSha>/1/`；结论判定在 `src/browser-gate.ts` 的 `withBrowser`——步骤 ❌、截图过期或评审逐条 ❌ 打回，没配「浏览器验收」、环境起不来或会话没交产物留给人。打回时截图由宿主机身份另发一条评论（#754，`src/accept-session.ts` 的 `acceptShotsBody`，首行带 ACCEPT_PUBLISH_MARK——和验收报告评论一样被 `acceptContext` 排除，不回流进验收上下文）：Request changes review 用 agent 身份发、带不了附件，正文末尾指向那条评论；截图评论发不成只警告、review 照发，没配 agentApp 退宿主机普通评论时截图直接挂在那条评论上。已知风险（#753）：安装钩子和 dev server 跑的是 PR 的代码，`.claude/` 覆盖回 base 只保证开会话那一刻是 base 版本，会话中途仍可能被改写 hook、伪造 RESULT 和截图（见 `src/main.ts` acceptOne 里浏览器环境准备的注释）。
+
 ### 动态预览（S11d，#285）
 
 维护者想看某张票正在做的页面时，跑 `sandpipe preview <票号>`（配置里要有 `preview: { port, command?, ttlMinutes? }`，实现在 `src/sandbox/preview.ts`）：

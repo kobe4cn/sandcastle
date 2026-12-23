@@ -20,6 +20,7 @@
 // content for the agent (never posted), so the section wording is Chinese-only, like prompts/; terminal logs are
 // inline Chinese/English pairs (t()).
 
+import { basename } from "node:path";
 import { fenced, quoted } from "./review-context.ts";
 import { pageFiles, withBrowser, type AcceptBrowser } from "./browser-gate.ts";
 import type { Messages } from "./i18n.ts";
@@ -178,6 +179,58 @@ export function acceptPublishBody(report: string, reportPath: string, lead?: str
     : escaped;
   const opened = lead === undefined ? ACCEPT_PUBLISH_MARK : `${ACCEPT_PUBLISH_MARK}\n${lead}`;
   return `${opened}\n\n${kept}\n\n${t(`本地报告：${reportPath.replaceAll("<!--", "&lt;!--")}`, `Local report: ${reportPath.replaceAll("<!--", "&lt;!--")}`)}`;
+}
+
+/**
+ * 打回的截图评论正文（#754，纯函数）：Request changes review 用 agent 身份发、带不了附件，验收打回的截图由
+ * 宿主机身份另发一条评论，正文由这里生成——首行是 ACCEPT_PUBLISH_MARK（理由同 acceptPublishBody：带标识的评论
+ * 被 acceptContext 排除，不回流进验收上下文；标记解析只认 pr-accept 系列前缀，不会误认），其后一句说明，每张
+ * 截图一行 `![basename](path)`（与 src/pr-body.ts 的 browserSection 同写法）。basename 和路径都先剥控制字符
+ * （截图文件名是看过 PR 代码的会话起的，换行会把一行图片拆成多行、给正文夹进私货排版）再照 acceptPublishBody
+ * 转义 `<!--`（转义放在剥离之后，免得剥出新的 `<!--`）——否则夹带一个 `<!-- sandcastle:claim … -->` 就能在
+ * 宿主机评论里伪造认领（CLAIM_RE 不锚定行首，PR 评论会被认领扫描）。路径除这些外原样保留：平台的附件改写按
+ * 正文里出现的路径匹配，改写不上的截图就是死链，所以 `@` 中和这类会动正常路径字符的处理都不做（含 `@` 的
+ * 文件名本来就该改写得上）。
+ * The screenshot comment's body on a send-back (#754, pure): a Request changes review posts as the agent and can't
+ * carry attachments, so the send-back's screenshots go out as a separate comment under the host identity, its body
+ * assembled here — the first line is ACCEPT_PUBLISH_MARK (same reason as acceptPublishBody: acceptContext excludes
+ * comments headed by the mark so they never flow back into the acceptance context; the marker parsers only match the
+ * pr-accept family's prefixes and can't misread it), one sentence of explanation next, then one `![basename](path)`
+ * per shot (written like the browserSection in src/pr-body.ts). Both the basename and the path first lose control
+ * characters (shot filenames are named by a session that has seen the PR's code; a newline would split one image
+ * line into several and smuggle extra lines into the body) and then escape `<!--` like acceptPublishBody (the
+ * escape follows the strip so stripping can't surface a fresh `<!--`) — otherwise a smuggled
+ * `<!-- sandcastle:claim … -->` would forge a claim inside a host comment (CLAIM_RE isn't line-anchored, and PR
+ * comments are scanned for claims). Apart from these the path stays verbatim: the platform's attachment rewriting
+ * matches on the path as it appears in the body, and an unmatched shot is a dead link, so no processing that touches
+ * ordinary path characters (like the `@` neutralization) is applied — a filename containing `@` must still rewrite.
+ */
+export function acceptShotsBody(shots: string[]): string {
+  // 先剥控制字符、再转义 `<!--`：顺序反了会把剥出来的碎片拼成新标记。 / Strip control characters first, then
+  // escape `<!--`: the other order could let stripped fragments assemble into a fresh marker.
+  const shotText = (s: string) => s.replace(/[\0-\x1f\x7f]/g, "").replaceAll("<!--", "&lt;!--");
+  const images = shots.map((p) => `![${shotText(basename(p))}](${shotText(p)})`);
+  return [
+    ACCEPT_PUBLISH_MARK,
+    t(
+      "PR 验收打回的截图（Request changes review 带不了附件，由宿主机身份另发）。",
+      "Screenshots of the PR acceptance send-back (a Request changes review can't carry attachments, so the host identity posts them separately).",
+    ),
+    "",
+    ...images,
+  ].join("\n");
+}
+
+/**
+ * review 正文末尾指向截图评论的那句提示（#754，纯函数）：只在截图评论发成功时追加，避免指向一条不存在的评论；
+ * 固定文案走 t()，不引入新的未脱敏输入（requestChangesAs 不在 redactingForge 里是已有问题，本票不扩大范围）。
+ * The hint sentence appended to the review body pointing at the screenshot comment (#754, pure): appended only when
+ * the screenshot comment posted, so it never points at a comment that doesn't exist; fixed copy through t(), which
+ * introduces no new unredacted input (requestChangesAs not being wrapped by redactingForge is a pre-existing issue
+ * this ticket doesn't widen).
+ */
+export function acceptShotsHint(): string {
+  return t("截图见宿主机身份另发的截图评论。", "The screenshots are in the separate screenshot comment posted as the host identity.");
 }
 
 /**
@@ -457,17 +510,23 @@ export type RunAcceptDeps = {
    * 把结论发到 PR 上（#722）：revise 发 Request changes review 并打 `sandcastle:accept-failed`、merge 去掉这个
    * 标签、human 评论写明留给人和原因，正文用 acceptPublishBody 的产物（转义、@mention 中和、截断、首行机器
    * 标识、附本地报告路径；human 的前缀句走 lead 参数、不拼在正文前面——首行必须是标识，否则上下文过滤会漏，
-   * #733）。在 recordAccepted 成功之后调用：发布失败只警告、不改变返回值也不影响已验标记（接线里每个平台操作
-   * 还各自包 attempt）。stale / conflict / record-failed 不调。
+   * #733）。shots（#754）是验收会话交回的浏览器截图（browser.check.shots；没碰到前端或没产出时是空数组），
+   * 打回时接线以宿主机身份另发一条截图评论、review 正文末尾指向它（Request changes review 带不了附件），
+   * merge / human 不发截图、传了也忽略。在 recordAccepted 成功之后调用：发布失败只警告、不改变返回值也不影响
+   * 已验标记（接线里每个平台操作还各自包 attempt）。stale / conflict / record-failed 不调。
    * Publishes the verdict to the PR (#722): a revise posts a Request changes review and applies
    * `sandcastle:accept-failed`, a merge removes that label, a human comments why it's left for one, the body being
    * acceptPublishBody's product (escaped, mentions neutralized, truncated, headed by the machine mark, with the local
    * report path attached; the human prefix sentence goes through the lead parameter instead of being prepended —
-   * the first line must be the mark or the context filtering would miss it, #733). Called after recordAccepted
-   * succeeds: a publishing failure only warns — the return value and the accepted marker stand (each platform call is
-   * additionally wrapped in attempt by the wiring). Never called for stale / conflict / record-failed.
+   * the first line must be the mark or the context filtering would miss it, #733). shots (#754) are the browser
+   * screenshots the session handed back (browser.check.shots; an empty array when pages weren't touched or nothing
+   * was produced) — on a send-back the wiring posts them as a separate comment under the host identity and points the
+   * review body at it (a Request changes review can't carry attachments); merge and human never post shots and ignore
+   * them when passed. Called after recordAccepted succeeds: a publishing failure only warns — the return value and
+   * the accepted marker stand (each platform call is additionally wrapped in attempt by the wiring). Never called for
+   * stale / conflict / record-failed.
    */
-  publish: (c: PrAcceptCandidate, verdict: "merge" | "revise" | "human", report: string, reportPath: string) => Promise<void>;
+  publish: (c: PrAcceptCandidate, verdict: "merge" | "revise" | "human", report: string, reportPath: string, shots: string[]) => Promise<void>;
   log?: (s: string) => void;
   warn?: (s: string) => void;
 };
@@ -622,7 +681,10 @@ export async function runAcceptOnce(deps: RunAcceptDeps, c: PrAcceptCandidate): 
     // stays done with the accepted marker intact — the report and the verdict are already on disk, and a missing
     // review / label on the PR must not make this acceptance wasted or re-run.
     try {
-      await deps.publish(c, final.verdict, final.report, path);
+      // 截图（#754）随结论一起交给接线：会话没交产物 / 没碰到前端时 browser.check 是 undefined，传空数组。
+      // Shots (#754) go to the wiring with the verdict: an undefined browser.check (no artifacts / untouched pages)
+      // passes an empty array.
+      await deps.publish(c, final.verdict, final.report, path, browser?.check?.shots ?? []);
     } catch (e) {
       warn(t(`  ⚠ PR 验收 #${c.id}：结论 ${final.verdict} 发布到 PR 失败（${e instanceof Error ? e.message : String(e)}），已验标记和记录不受影响`, `  ⚠ PR acceptance #${c.id}: publishing the verdict ${final.verdict} to the PR failed (${e instanceof Error ? e.message : String(e)}); the accepted marker and the records stand`));
     }

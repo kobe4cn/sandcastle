@@ -148,7 +148,7 @@ import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, restoreClaudeFromBase, tempMerge, type TempMergeRun } from "./accept-merge.ts";
 import { REMEDY_DIFF_CMD, remedyComment, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "./accept-remedy.ts";
-import { acceptPublishBody, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
+import { acceptPublishBody, acceptShotsBody, acceptShotsHint, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
 import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -5106,7 +5106,8 @@ async function fullGateAt(
  * （#741），重跑才过的文件只写进验收报告
  * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。#722 起结论还在会话结束后发到 PR 上
  * （deps 里的 publish：revise 发 Request changes review、打 `sandcastle:accept-failed`——配了 agentApp 且 forge
- * 支持时以 agent 身份发（ADR 0010），否则退宿主机普通评论；merge 去掉这个标签；human 评论写明留给人和原因；
+ * 支持时以 agent 身份发（ADR 0010），否则退宿主机普通评论；#754 起打回带截图时宿主机身份另发截图评论、正文末尾
+ * 指向它；merge 去掉这个标签；human 评论写明留给人和原因；
  * 正文一律 acceptPublishBody：`<!--` 转义、`@mention` 中和、截断、附本地报告路径，首行机器标识（#733：带标识
  * 的评论不回流进验收上下文，留给人的前缀句走 lead、不动首行））。#746 起 conflict 交给冲突补救
  * （runConflictRemedy，shouldRemedy 把关：每个 head 一次、分支没被交付票占用、minimal 挂载——会话经
@@ -5135,7 +5136,8 @@ async function fullGateAt(
  * rerun rules and verdict override per ADR 0017 / #658, see runAcceptOnce). Since #722 the verdict is also
  * published to the PR once the session ended (publish in the deps: a revise posts a Request changes review and
  * applies `sandcastle:accept-failed` — as the agent when agentApp is configured and the forge supports it (ADR
- * 0010), otherwise a plain host comment; a merge removes that label; a human comments why it's left for one; the
+ * 0010), otherwise a plain host comment; since #754 a send-back with shots posts them as a separate host-identity
+ * comment the body points at; a merge removes that label; a human comments why it's left for one; the
  * body is always acceptPublishBody — `<!--` escaped, mentions neutralized, truncated, the local report path
  * attached, headed by the machine mark (#733: marked comments never flow back into the acceptance context; the
  * human prefix sentence goes through lead, keeping the mark first). The head prunes worktrees first — a worktree left over from a crash
@@ -5586,7 +5588,9 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // ensureLabel + addLabel 打 `sandcastle:accept-failed`，review 照 postDecided 的取法——配了 agentApp 且
         // forge 有 requestChangesAs（GitHub）就取 agent token 以 agent 身份发（ADR 0010），取不到 token 或发不
         // 出去（比如宿主机就是 PR 作者，GitHub 不让给自己的 PR 点 Request changes）退宿主机普通评论；merge 去掉
-        // 标签（本来就可能不在，失败不警告）；human 以宿主机身份评论写明留给人和原因。正文统一 acceptPublishBody
+        // 标签（本来就可能不在，失败不警告）；human 以宿主机身份评论写明留给人和原因。打回带截图时（#754）先
+        // 以宿主机身份另发截图评论（Request changes review 带不了附件）、review 正文末尾指向它，截图评论发不成
+        // 只警告、review 照发，退宿主机普通评论时没发成的截图直接挂在那条评论上。正文统一 acceptPublishBody
         // （`<!--` 转义、`@mention` 中和、截断、附本地报告路径、首行机器标识——#733：带标识的评论不回流进验收
         // 上下文；human 的前缀句走 lead 参数，首行保持是标识）。每个平台操作各包 attempt、token 只在会话结束后由宿主机签（#706
         // 的约定），失败只警告——runAcceptOnce 的返回值和已验标记都不受影响。
@@ -5597,13 +5601,16 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // (ADR 0010); an unavailable token or a failed post (e.g. the host being the PR author, whom GitHub forbids
         // from requesting changes on their own PR) falls back to a plain host comment; a merge removes the label (it
         // may well be absent — no warning on failure); a human comments as the host saying it's left for one and
-        // why. The body is acceptPublishBody throughout (`<!--` escaped, mentions neutralized, truncated, local
+        // why. On a send-back with shots a separate host-identity comment carries them first (#754, a Request
+        // changes review can't carry attachments) and the review body points at it; a failed screenshot comment only
+        // warns with the review still going out, and on the plain-host fallback unposted shots ride straight on that
+        // comment. The body is acceptPublishBody throughout (`<!--` escaped, mentions neutralized, truncated, local
         // report path attached, headed by the machine mark — #733: marked comments never flow back into the
         // acceptance context; the human prefix sentence goes through the lead parameter, keeping the mark first).
         // Each platform call is wrapped in its own attempt and the token is minted by the host only after the
         // session ended (#706's agreement), failures only warn — runAcceptOnce's
         // return value and the accepted marker are unaffected.
-        publish: async (p, verdict, report, reportPath) => {
+        publish: async (p, verdict, report, reportPath, shots) => {
           const body = acceptPublishBody(report, reportPath);
           if (verdict === "merge") {
             // 同一 PR 的新 SHA 验收通过后去掉打回标签：标签不在是常态（从没打回过），失败不警告。
@@ -5614,10 +5621,12 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
           }
           if (verdict === "human") {
             // 留给人的前缀句走 lead 参数、不拼在正文前面（#733）：首行必须是机器标识，否则验收上下文排除带标识
-            // 评论时会漏掉这条；revise 的 review / 退回宿主机的评论照用没有 lead 的同一个 body。
+            // 评论时会漏掉这条；revise 的 review / 退回宿主机的评论照用没有 lead 的同一个 body。merge / human
+            // 不发截图（#754：截图只属于打回）。
             // The left-for-a-human prefix sentence goes through the lead parameter instead of being prepended
             // (#733): the first line must be the machine mark, or the context's marked-comment exclusion would
-            // miss this one; the revise review / the fallback host comment keep the same lead-less body.
+            // miss this one; the revise review / the fallback host comment keep the same lead-less body. Merge and
+            // human post no shots (#754: shots belong to the send-back only).
             const humanBody = acceptPublishBody(report, reportPath, t("PR 验收结论：留给人——验收来源只出报告，合并与否由人判断，原因见下面的验收报告。", "PR acceptance verdict: left for a human — the acceptance source only reports; whether to merge is a human call, and the reason is in the acceptance report below."));
             const h = attempt(() => forge.commentPr(p.id, humanBody));
             if (!h.ok) console.warn(t(`  ⚠ PR #${p.id} 的验收留给人评论没发出去：${h.out}`, `  ⚠ PR #${p.id}: couldn't post the acceptance left-for-a-human comment: ${h.out}`));
@@ -5642,12 +5651,40 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
               ));
             }
           }
+          // 截图评论先发（#754）：Request changes review 用 agent 身份发、带不了附件，有截图且以 agent 身份发
+          // 时先以宿主机身份发截图评论（正文 acceptShotsBody，首行机器标识——不回流进验收上下文），发成功才在
+          // review 正文末尾追加指向它的提示句（避免指向一条不存在的评论）；失败只警告，review 照发。截图过期
+          // 打回时照发（shots 是会话交回的全部截图）。
+          // The screenshot comment goes first (#754): a Request changes review posts as the agent and can't carry
+          // attachments, so with shots and the agent identity available the screenshot comment goes out first under
+          // the host identity (body acceptShotsBody, headed by the machine mark — never flowing back into the
+          // acceptance context); the hint pointing at it is appended to the review body only when that comment
+          // posted (never pointing at one that doesn't exist); a failure only warns and the review still goes out.
+          // Stale screenshots still go out (shots are everything the session handed back).
+          let reviewBody = body;
+          let shotsPosted = false;
+          if (token !== undefined && as && shots.length > 0) {
+            const s = attempt(() => forge.commentPr(p.id, acceptShotsBody(shots), shots));
+            if (s.ok) {
+              shotsPosted = true;
+              reviewBody = `${body}\n\n${acceptShotsHint()}`;
+            } else {
+              console.warn(t(`  ⚠ PR #${p.id} 的验收截图评论没发出去（${s.out}），截图改挂在打回评论上`, `  ⚠ PR #${p.id}: couldn't post the acceptance screenshot comment (${s.out}); the shots ride on the send-back comment instead`));
+            }
+          }
           if (token !== undefined && as) {
-            const r = attempt(() => as(p.id, body, token));
+            const r = attempt(() => as(p.id, reviewBody, token));
             if (r.ok) return;
             console.warn(t(`  ⚠ PR #${p.id} 的 Request changes review 没发出去（${r.out}），改发宿主机普通评论`, `  ⚠ PR #${p.id}: couldn't post the Request changes review (${r.out}); posting a plain host comment instead`));
           }
-          const c2 = attempt(() => forge.commentPr(p.id, body));
+          // 退宿主机普通评论：截图评论已发成功就不再挂附件（截图已经在那条评论里、正文也指向它）；没发成（没
+          // token、发失败或没有截图）就把截图直接挂在这条评论上（GitHub 实现会把正文未引用的附件追加到末尾）。
+          // The fallback plain host comment: with the screenshot comment posted, no attachments again (they already
+          // sit in that comment and the body points at it); unposted (no token, a failed post or no shots) puts the
+          // shots straight on this comment (the GitHub implementation appends attachments the body doesn't reference).
+          const fallbackBody = shotsPosted ? reviewBody : body;
+          const fallbackAttach = shotsPosted || shots.length === 0 ? undefined : shots;
+          const c2 = attempt(() => forge.commentPr(p.id, fallbackBody, fallbackAttach));
           if (!c2.ok) console.warn(t(`  ⚠ PR #${p.id} 的验收打回评论没发出去：${c2.out}`, `  ⚠ PR #${p.id}: couldn't post the acceptance send-back comment: ${c2.out}`));
         },
       },
