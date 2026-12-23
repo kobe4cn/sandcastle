@@ -23,17 +23,58 @@ const walk = (d: string, pre = ""): string[] =>
     e.isDirectory() ? [pre + e.name + "/", ...walk(join(d, e.name), pre + e.name + "/")] : [pre + e.name]);
 
 describe("copyBrowserDir / readRegularFile：不跟随符号链接", () => {
-  it("目录里的普通文件和子目录照常拷贝", () => {
+  it("顶层的 RESULT.md 和截图（png / jpg / jpeg）照常拷贝，内容不变", () => {
+    const root = tmp();
+    const from = join(root, ".browser-check");
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, "RESULT.md"), "- ✅ ok");
+    writeFileSync(join(from, "01-a.png"), "png");
+    writeFileSync(join(from, "02-b.JPG"), "jpg");
+    writeFileSync(join(from, "03-c.jpeg"), "jpeg");
+    const to = join(root, "out");
+    expect(copyBrowserDir(from, to)).toBe(true);
+    expect(walk(to).sort()).toEqual(["01-a.png", "02-b.JPG", "03-c.jpeg", "RESULT.md"]);
+    expect(readRegularFile(join(to, "RESULT.md"))).toBe("- ✅ ok");
+    expect(readRegularFile(join(to, "02-b.JPG"))).toBe("jpg");
+  });
+
+  it("子目录（空的、里面有普通文件的）都不拷", () => {
     const root = tmp();
     const from = join(root, ".browser-check");
     mkdirSync(join(from, "sub"), { recursive: true });
-    writeFileSync(join(from, "RESULT.md"), "- ✅ ok");
-    writeFileSync(join(from, "01-a.png"), "png");
+    mkdirSync(join(from, "empty"));
+    mkdirSync(join(from, "shots.png"));
     writeFileSync(join(from, "sub", "n.txt"), "n");
+    writeFileSync(join(from, "sub", "01-in.png"), "png");
+    writeFileSync(join(from, "01-a.png"), "png");
     const to = join(root, "out");
     expect(copyBrowserDir(from, to)).toBe(true);
-    expect(walk(to).sort()).toEqual(["01-a.png", "RESULT.md", "sub/", "sub/n.txt"]);
-    expect(readRegularFile(join(to, "RESULT.md"))).toBe("- ✅ ok");
+    expect(walk(to)).toEqual(["01-a.png"]);
+  });
+
+  it("不是 RESULT.md 也不是截图的普通文件（notes.txt 等）不拷", () => {
+    const root = tmp();
+    const from = join(root, ".browser-check");
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, "notes.txt"), "n");
+    writeFileSync(join(from, "result.md"), "lower");
+    writeFileSync(join(from, "01-a.png.txt"), "x");
+    writeFileSync(join(from, "RESULT.md"), "- ✅ ok");
+    const to = join(root, "out");
+    expect(copyBrowserDir(from, to)).toBe(true);
+    expect(walk(to)).toEqual(["RESULT.md"]);
+  });
+
+  it("目标目录里的旧内容先清掉", () => {
+    const root = tmp();
+    const from = join(root, ".browser-check");
+    mkdirSync(from, { recursive: true });
+    writeFileSync(join(from, "01-a.png"), "png");
+    const to = join(root, "out");
+    mkdirSync(to);
+    writeFileSync(join(to, "old.png"), "old");
+    expect(copyBrowserDir(from, to)).toBe(true);
+    expect(walk(to)).toEqual(["01-a.png"]);
   });
 
   it("RESULT.md、截图、子目录是指向外面的链接时都跳过，读不到外面的内容", () => {

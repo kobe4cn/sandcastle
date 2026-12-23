@@ -134,7 +134,7 @@ import {
   applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
-import { copyBrowserDir, readRegularFile } from "./browser-copy.ts";
+import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
@@ -728,7 +728,7 @@ function collectBrowserCheck(worktreePath: string, issueId: string, binding: Che
   }
   return {
     result: readRegularFile(resultFile)?.trim(),
-    shots: readdirSync(to).filter((f) => /\.(png|jpe?g)$/i.test(f) && lstatSync(join(to, f)).isFile()).sort().map((f) => join(to, f)),
+    shots: readdirSync(to).filter((f) => SHOT_NAME.test(f) && lstatSync(join(to, f)).isFile()).sort().map((f) => join(to, f)),
     manifest,
   };
 }
