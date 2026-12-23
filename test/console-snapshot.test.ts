@@ -77,6 +77,27 @@ describe("consoleSnapshot", () => {
     const s = consoleSnapshot(root, { ...here({ hostname: () => "elsewhere" }), machineId: () => "m1" });
     expect(s.controller).toBe("online");
   });
+
+  it("快照带 usage 和 limits（#684）：usage.jsonl / limits.json 的内容进快照", () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    // 本地 8 点的记录，注入的 now 是本地 16 点：同一天，进「今天」。 / A record from local 8 o'clock with the injected now at local 16: the same day, so it lands in "today".
+    writeFileSync(join(root, ".sandcastle", "logs", "usage.jsonl"), `${JSON.stringify({ at: new Date(2026, 11, 23, 8).toISOString(), profile: "glm", phase: "implement", input: 120, cacheCreation: 0, cacheRead: 0, output: 0 })}\n`);
+    writeFileSync(join(root, ".sandcastle", "logs", "limits.json"), JSON.stringify({ glm: { until: Date.now() + 60_000 } }));
+    const s = consoleSnapshot(root, here());
+    expect(s.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
+    expect(s.usage.week).toHaveLength(1);
+    expect(s.limits).toHaveLength(1);
+    expect(s.limits[0].profile).toBe("glm");
+    expect(s.limits[0].expired).toBe(false);
+    expect(s.limits[0].at).toBeNull();
+  });
+
+  it("usage.jsonl / limits.json 都缺：usage / limits 空表，不抛错（#684）", () => {
+    const s = consoleSnapshot(tempDir(), here());
+    expect(s.usage).toEqual({ today: [], week: [] });
+    expect(s.limits).toEqual([]);
+  });
 });
 
 describe("consoleRedactor", () => {

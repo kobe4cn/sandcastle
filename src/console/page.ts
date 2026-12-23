@@ -31,6 +31,8 @@ table { border-collapse: collapse; margin: 0.5rem 0; }
 th, td { text-align: left; padding: 0.2rem 1rem 0.2rem 0; vertical-align: top; }
 tbody tr.run-row { cursor: pointer; }
 pre { background: #f6f6f6; padding: 0.5rem; overflow: auto; max-height: 16rem; font-size: 0.85rem; }
+#usage-table th, #usage-table td, #limits-table th, #limits-table td { border: 1px solid #ccc; padding: 0.2rem 0.6rem; font-size: 0.9rem; }
+td.expired { color: #991b1b; }
 </style>
 </head>
 <body>
@@ -39,6 +41,10 @@ pre { background: #f6f6f6; padding: 0.5rem; overflow: auto; max-height: 16rem; f
 <p class="state" id="controller">…</p>
 <p class="lease" id="lease"></p>
 <p class="at" id="at"></p>
+<h2>${label("用量", "Usage")}</h2>
+<table id="usage-table"></table>
+<h2>${label("限额", "Limits")}</h2>
+<table id="limits-table"></table>
 <span id="l-online" hidden>${label("在线", "online")}</span>
 <span id="l-offline" hidden>${label("离线", "offline")}</span>
 <span id="l-otherHost" hidden>${label("在其他机器", "on another machine")}</span>
@@ -48,6 +54,17 @@ pre { background: #f6f6f6; padding: 0.5rem; overflow: auto; max-height: 16rem; f
 <tbody id="running-body"></tbody>
 </table>
 <p class="lease" id="running-empty" hidden>${label("没有在跑的交付", "No running deliveries")}</p>
+<span id="h-up" hidden>${label("档案", "Profile")}</span>
+<span id="h-uph" hidden>${label("阶段", "Phase")}</span>
+<span id="h-ut" hidden>${label("今天", "Today")}</span>
+<span id="h-uw" hidden>${label("7 天", "7 days")}</span>
+<span id="h-lp" hidden>${label("档案", "Profile")}</span>
+<span id="h-lu" hidden>${label("恢复时间", "Reset at")}</span>
+<span id="h-la" hidden>${label("记录时间", "Recorded at")}</span>
+<span id="h-ls" hidden>${label("状态", "Status")}</span>
+<span id="l-expired" hidden>${label("已到期", "expired")}</span>
+<span id="l-waiting" hidden>${label("未到期", "waiting")}</span>
+<span id="l-none" hidden>${label("无", "none")}</span>
 <script>
 "use strict";
 var LABEL = {
@@ -111,6 +128,27 @@ function renderRunning(snap) {
     if (expanded[r.issue]) body.appendChild(tailRow(r));
   });
 }
+function label(id) { return document.getElementById(id).textContent; }
+function head(table, ids) {
+  var tr = document.createElement("tr");
+  ids.forEach(function (id) {
+    var th = document.createElement("th");
+    th.textContent = label(id);
+    tr.appendChild(th);
+  });
+  table.appendChild(tr);
+}
+function row(table, cs) {
+  var tr = document.createElement("tr");
+  cs.forEach(function (c) {
+    var td = document.createElement("td");
+    td.textContent = c.text;
+    if (c.cls) td.className = c.cls;
+    if (c.span) td.colSpan = c.span;
+    tr.appendChild(td);
+  });
+  table.appendChild(tr);
+}
 function show(snap) {
   var el = document.getElementById("controller");
   el.textContent = LABEL[snap.controller] || snap.controller;
@@ -120,6 +158,43 @@ function show(snap) {
   document.getElementById("at").textContent = snap.at;
   last = snap;
   renderRunning(snap);
+  showTables(snap);
+}
+/* 档案名来自本机的不可信文件，这里只走 createElement + textContent，不用 innerHTML。 / Profile names come from untrusted local files, so this only uses createElement + textContent, never innerHTML. */
+function showTables(snap) {
+  var usage = snap.usage || { today: [], week: [] };
+  var ut = document.getElementById("usage-table");
+  ut.textContent = "";
+  head(ut, ["h-up", "h-uph", "h-ut", "h-uw"]);
+  var merged = [];
+  var index = {};
+  function pick(list, key) {
+    (list || []).forEach(function (r) {
+      var k = r.profile + "\\u0000" + r.phase;
+      var i = index[k];
+      if (i === undefined) { i = merged.length; index[k] = i; merged.push({ profile: r.profile, phase: r.phase, today: 0, week: 0 }); }
+      merged[i][key] = r.tokens;
+    });
+  }
+  pick(usage.week, "week");
+  pick(usage.today, "today");
+  if (merged.length === 0) row(ut, [{ text: label("l-none"), span: 4 }]);
+  else merged.forEach(function (r) {
+    row(ut, [{ text: r.profile }, { text: r.phase }, { text: String(r.today) }, { text: String(r.week) }]);
+  });
+  var limits = snap.limits || [];
+  var lt = document.getElementById("limits-table");
+  lt.textContent = "";
+  head(lt, ["h-lp", "h-lu", "h-la", "h-ls"]);
+  if (limits.length === 0) row(lt, [{ text: label("l-none"), span: 4 }]);
+  else limits.forEach(function (r) {
+    row(lt, [
+      { text: r.profile },
+      { text: r.until },
+      { text: r.at || "-" },
+      { text: r.expired ? label("l-expired") : label("l-waiting"), cls: r.expired ? "expired" : "" }
+    ]);
+  });
 }
 var es = new EventSource("/events");
 es.onmessage = function (m) {

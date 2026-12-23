@@ -8,16 +8,21 @@ import { hostname } from "node:os";
 import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
+import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
 
 /** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
 export type ControllerState = "online" | "offline" | "otherHost";
 
-/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）和在跑的交付；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable) and the running deliveries; every text field still goes through redaction before reaching the page. */
+/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量和限额两张面板；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage and limits panels; every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
   at: string;
   controller: ControllerState;
   lease: { pid: number; host: string; startedAt: string; heartbeatAt: string } | null;
   running: RunningDelivery[];
+  /** 用量面板：今天和最近 7 个本地日，按档案 + 阶段汇总的 token（读不到为空）。 / The usage panel: today and the last 7 local days, tokens summed per profile + phase (empty when unreadable). */
+  usage: { today: UsageRow[]; week: UsageRow[] };
+  /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
+  limits: LimitRow[];
 };
 
 /**
@@ -31,16 +36,20 @@ export type ConsoleSnapshot = {
  */
 export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string): ConsoleSnapshot {
   const localHost = deps.hostname?.() ?? hostname();
+  const now = deps.now?.() ?? new Date();
   let lease: ReturnType<typeof readLease> = null;
   try {
     lease = readLease(readFileSync(runLockPath(root), "utf8"), localHost);
   } catch {
     // 文件不在或读不了：没有租约（离线）。 / Missing or unreadable file: no lease (offline).
   }
-  const at = (deps.now?.() ?? new Date()).toISOString();
+  const at = now.toISOString();
+  // 用量和限额面板用同一个时刻，读不到按空表处理（usage-panel 内部兜错）。 / Both panels share this same moment; an unreadable one comes back as an empty table (usage-panel catches its own errors).
+  const usage = readUsagePanel(root, now);
+  const limits = readLimitsPanel(root, now);
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
   const running = runningDeliveries(root, redact);
-  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running };
-  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running };
+  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running, usage, limits };
+  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running, usage, limits };
 }
