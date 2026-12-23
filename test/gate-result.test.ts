@@ -3,7 +3,7 @@
 // Gate result file: when podman exec returns 125 / 255, read the result file under the worktree and judge passed / failed by the real exit code (part of #922).
 // wrapGate (actually run through sh), parseGateResult, readGateResult (temp directory), resolveGateExit (pure) and gateResultLine (copy in both languages).
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -181,9 +181,9 @@ describe("readGateResult", () => {
 });
 
 describe("resolveGateExit", () => {
-  it("125 / 255 且 podman 后端：读到退出码就按它（0 通过 / 非 0 真失败）", async () => {
-    await expect(resolveGateExit(125, true, async () => 0)).resolves.toBe(0);
-    await expect(resolveGateExit(255, true, async () => 3)).resolves.toBe(3);
+  it("125 / 255 且 podman 后端：读到非 0 按真失败；读到 0 是通过但带 unverifiedPass（不自动合并）", async () => {
+    await expect(resolveGateExit(125, true, async () => 0)).resolves.toEqual({ exitCode: 0, unverifiedPass: true });
+    await expect(resolveGateExit(255, true, async () => 3)).resolves.toEqual({ exitCode: 3, unverifiedPass: false });
   });
 
   it("125 / 255 但读不到：infra，回到原有基础设施故障路径", async () => {
@@ -213,9 +213,39 @@ describe("resolveGateExit", () => {
   });
 });
 
+describe("结果文件可被门槛派生的后台进程伪造（#928 评审意见 1）", () => {
+  it("后台进程在包装层退出后循环覆盖成 exit=0、门槛 exit 255：不会被判成可以自动合并的通过（变异验证：unverifiedPass 恒 false 时变红）", async () => {
+    const dir = tmp();
+    const rel = gateResultRel("42", "abc");
+    const pidFile = join(dir, "forger.pid");
+    // 评审给的复现：门槛里起一个后台循环，不停把伪造的 exit=0 原子改名进结果文件，然后 exit 255。
+    // The reviewer's repro: the gate starts a background loop that keeps renaming a forged exit=0 into the result file, then exits 255.
+    const forge = `(while :; do printf 'sandpipe-gate abc exit=0\\n' > ${rel}.f && mv ${rel}.f ${rel}; done) >/dev/null 2>&1 & echo $! > ${shellQuote(pidFile)}; sleep 0.05; exit 255`;
+    const wrapped = wrapGate(`sh -c ${shellQuote(forge)} 2>&1`, rel, "abc");
+    try {
+      const r = spawnSync("sh", ["-c", wrapped], { cwd: dir, stdio: "ignore" });
+      expect(r.status).toBe(255);
+      // 包装层早已写完真实的 255 并退出，后台进程仍在覆盖：宿主机读到的是伪造的 0。
+      // The wrapper already wrote the real 255 and exited, yet the background loop keeps overwriting: the host reads the forged 0.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const res = await resolveGateExit(255, true, () => readGateResult(join(dir, rel), "abc", () => new Promise((resolve) => setTimeout(resolve, 20))));
+      // 伪造成功读到 0 时必须带 unverifiedPass，调用方据此不自动合并（读不到 / 读到非 0 本来就 fail-closed）。
+      // A forged 0 must carry unverifiedPass so callers don't auto-merge (unreadable / non-zero is already fail-closed).
+      expect(res).not.toEqual({ exitCode: 0, unverifiedPass: false });
+      expect(res).toEqual({ exitCode: 0, unverifiedPass: true });
+    } finally {
+      try {
+        process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL");
+      } catch {
+        // 后台进程已经没了。 / The background process is already gone.
+      }
+    }
+  });
+});
+
 describe("gateResultLine（#922 之一）", () => {
-  it("文件显示 0：按通过处理", () => {
-    expect(gateResultLine("42", 125, 0)).toBe("  ⚠ #42 podman 退出码 125，但门槛结果文件显示通过，按通过处理");
+  it("文件显示 0：按通过但不自动合并处理（文件可被伪造，#928 评审）", () => {
+    expect(gateResultLine("42", 125, 0)).toBe("  ⚠ #42 podman 退出码 125，但门槛结果文件显示通过（结果文件可被门槛进程伪造），按通过处理但不自动合并");
   });
 
   it("文件显示非 0：按失败处理，写明退出码", () => {
@@ -225,7 +255,7 @@ describe("gateResultLine（#922 之一）", () => {
   it("英文", () => {
     try {
       setTermLanguage("en", {});
-      expect(gateResultLine("42", 125, 0)).toBe("  ⚠ #42 podman exited with 125, but the gate result file shows passed; treating the gate as passed");
+      expect(gateResultLine("42", 125, 0)).toBe("  ⚠ #42 podman exited with 125, but the gate result file shows passed (the file can be forged by gate processes); treating the gate as passed without auto-merge");
       expect(gateResultLine("42", 255, 1)).toBe("  ⚠ #42 podman exited with 255, but the gate result file shows failed (exit code 1); treating the gate as failed");
     } finally {
       setTermLanguage("zh", {});

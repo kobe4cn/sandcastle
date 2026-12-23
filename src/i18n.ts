@@ -168,6 +168,9 @@ const zh = {
     `复审会话提交了改动（复审前 HEAD ${before || "取不到"}，复审后 ${after || "取不到"}）。复审只评不改，这些提交没经过门槛和评审，请人工检查或回退`,
   /** fix 前或 fix 后的 HEAD 取不到，没复审，留 PR（#73）。 / The HEAD before or after the fix was unreadable; not re-reviewed, PR left open (#73). */
   reasonHeadUnknown: "取不到 fix 前后的 HEAD，没法确定 fix 改了什么，未复审",
+  /** 门槛「通过」只来自结果文件（podman 返回 125 / 255，#928）：文件可被门槛里的后台进程伪造，不自动合并。 / The gate's "pass" comes only from the result file (podman returned 125 / 255, #928): the file can be forged by a background process in the gate, so no auto-merge. */
+  reasonGateUnverifiedPass: (podmanCode: number) =>
+    `门槛命令的 podman exec 返回 ${podmanCode}（podman 自己的退出码），只有 worktree 下的门槛结果文件显示通过。结果文件可能被门槛里留下的后台进程伪造，这个「通过」没法确认，不自动合并。请人工确认门槛（比如本地重跑）后再合并`,
   /** rebase 前的分支范围取不到，复审没法对比，按不通过处理（#71）。 / The pre-rebase branch range is unreadable, so the re-review can't compare; treated as not passing (#71). */
   reReviewNoRange: "（取不到 rebase 前的分支范围，复审没法对比，按不通过处理）",
   /** 票的 diff 改到了 protectedPaths 命中的文件（protected-paths.ts），逐条列出。 / The ticket's diff touches files matched by protectedPaths (protected-paths.ts), listed one by one. */
@@ -634,6 +637,8 @@ const en: Messages = {
   reReviewCommitted: (before, after) =>
     `The re-review session committed changes (HEAD before the re-review ${before || "unknown"}, after ${after || "unknown"}). The re-review only reviews and must not edit; these commits passed neither the gate nor review, so please check or revert them`,
   reasonHeadUnknown: "couldn't read HEAD before/after the fix, so what the fix changed is unknown; not re-reviewed",
+  reasonGateUnverifiedPass: (podmanCode) =>
+    `podman exec returned ${podmanCode} for the gate command (podman's own exit code), and only the gate result file under the worktree shows a pass. A background process left behind by the gate could have forged that file, so the pass can't be confirmed and the PR is not auto-merged. Please confirm the gate (e.g. rerun it locally) before merging`,
   reReviewNoRange: "(the branch range before the rebase could not be read, so the re-review can't compare; treated as not passing)",
   reasonProtected: (hits) =>
     `Protected paths (protectedPaths) were changed; a human needs to look before merging:\n\n${hitLines(hits)}`,

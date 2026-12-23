@@ -1,19 +1,24 @@
 // 门槛结果落盘（#922 之一）：podman exec 偶发返回 125 / 255——那是 podman 自己的退出码，不是门槛的。
 // 把门槛命令包进一层 sh：跑之前删掉旧结果文件，跑完把真实退出码写进 worktree 下的结果文件，再按原码退出。
-// exec 返回 125 / 255 时宿主机读这个文件：读到 0 按通过、非 0 按真失败处理；读不到（文件缺失、nonce 不符、
-// 坏内容、符号链接、超大）一律回到原有的基础设施故障路径（fail-closed）。
-// nonce 只防旧文件：门槛跑的是 agent 写的代码，同一容器里的测试进程看得到 cmdline 里的 nonce。防伪造靠两点：
-// 包装层最后写文件（覆盖事先伪造的内容），以及只在 125 / 255 时才读（进程被杀是 137 / 143，读不到文件）。
+// exec 返回 125 / 255 时宿主机读这个文件：读到非 0 按真失败处理；读到 0 只算「通过但来自结果文件」（unverifiedPass），
+// 调用方据此不自动合并、留给人；读不到（文件缺失、nonce 不符、坏内容、符号链接、超大）一律回到原有的基础设施
+// 故障路径（fail-closed）。
+// 结果文件防不住伪造：门槛跑的是 agent 写的代码，同一容器里的进程看得到 cmdline 里的 nonce，而 podman exec 只等
+// 主进程退出，门槛里起的后台进程（setsid 也能逃出进程组）在包装层写完、退出之后还能继续覆盖结果文件（#928 评审）。
+// 所以「读到 0」从不直接当成可以自动合并的通过；nonce 只防旧文件。伪造出来的失败是 fail-closed，无害。
 //
 // Gate result file (part of #922): podman exec occasionally returns 125 / 255 — podman's own exit code, not the
 // gate's. The gate command is wrapped in one more sh: before running it deletes any stale result file, after
 // running it writes the real exit code into a result file under the worktree, then exits with the original code.
-// When exec returns 125 / 255 the host reads the file: 0 counts as passed, non-zero as a real failure; unreadable
-// (missing, nonce mismatch, bad content, symlink, oversized) falls back to the existing infrastructure-failure
-// path (fail-closed). The nonce only guards against stale files: the gate runs agent-written code, and a test
-// process in the same container sees the nonce on the cmdline. Forgery is prevented by two things: the wrapper
-// writes the file last (overwriting anything forged beforehand), and the file is read only at 125 / 255 (a killed
-// process is 137 / 143, no file at all).
+// When exec returns 125 / 255 the host reads the file: non-zero counts as a real failure; 0 only counts as "passed,
+// but per the result file" (unverifiedPass), so callers don't auto-merge and leave it for a human; unreadable
+// (missing, nonce mismatch, bad content, symlink, oversized) falls back to the existing infrastructure-failure path
+// (fail-closed).
+// The result file can't be protected from forgery: the gate runs agent-written code, a process in the same container
+// sees the nonce on the cmdline, and podman exec only waits for the main process, so a background process the gate
+// started (setsid escapes the process group too) can keep overwriting the result file after the wrapper wrote it and
+// exited (#928 review). Hence a 0 read from the file is never treated as an auto-mergeable pass; the nonce only
+// guards against stale files. A forged failure is fail-closed and harmless.
 
 import { lstatSync, readFileSync, rmSync, type Stats } from "node:fs";
 import { shellQuote } from "./shell.ts";
@@ -121,23 +126,32 @@ function readGateResultOnce(path: string, nonce: string): number | undefined {
 }
 
 /**
+ * 结果文件改判后的结论：exitCode 是文件里的真实退出码；unverifiedPass 为真表示「通过但来自结果文件」——文件可被
+ * 门槛派生的后台进程伪造（见文件头），调用方不能据此自动合并，必须留给人。
+ * The verdict revised from the result file: exitCode is the real exit code from the file; unverifiedPass means
+ * "passed, but per the result file" — the file can be forged by a background process the gate started (see the file
+ * header), so callers must not auto-merge on it and have to leave it for a human.
+ */
+export type GateFileVerdict = { exitCode: number; unverifiedPass: boolean };
+
+/**
  * 门槛退出码改判的唯一入口（runGate 只调这一处，不自己判退出码）：exec 返回 125 / 255、是 podman 后端、并且有
- * read（调用方拿得到 worktree 的宿主机路径）时，才读结果文件改判：读到退出码就按它（0 通过 / 非 0 真失败），
- * 读不到返回 "infra"。其他退出码（podman 被杀是 137 / 143、普通门槛失败是 1 等）不读文件、直接 "infra"，
- * 走原有的基础设施故障路径；自定义 sandbox（podmanBacked=false）或 read 为 undefined 时完全不读。
+ * read（调用方拿得到 worktree 的宿主机路径）时，才读结果文件改判：读到非 0 按真失败；读到 0 返回 unverifiedPass
+ * 的通过（不自动合并）；读不到返回 "infra"。其他退出码（podman 被杀是 137 / 143、普通门槛失败是 1 等）不读文件、
+ * 直接 "infra"，走原有的基础设施故障路径；自定义 sandbox（podmanBacked=false）或 read 为 undefined 时完全不读。
  * The single entry point for revising the gate's exit code (runGate calls only this and judges no exit code itself):
  * only when exec returned 125 / 255 on a podman backend and a read is given (the caller knows the worktree's host
- * path) does the result file get read: a read exit code decides (0 passed, non-zero a real failure), unreadable
- * returns "infra". Any other exit code (podman killed is 137 / 143, an ordinary gate failure is 1, etc.) skips the
- * read and returns "infra" for the existing infrastructure-failure path; a custom sandbox (podmanBacked=false) or
- * an undefined read never reads.
+ * path) does the result file get read: non-zero is a real failure; 0 is a pass flagged unverifiedPass (no
+ * auto-merge); unreadable returns "infra". Any other exit code (podman killed is 137 / 143, an ordinary gate failure
+ * is 1, etc.) skips the read and returns "infra" for the existing infrastructure-failure path; a custom sandbox
+ * (podmanBacked=false) or an undefined read never reads.
  */
 export async function resolveGateExit(
   exitCode: number,
   podmanBacked: boolean,
   read: (() => Promise<number | undefined>) | undefined,
-): Promise<number | "infra"> {
+): Promise<GateFileVerdict | "infra"> {
   if (!podmanBacked || read === undefined || (exitCode !== 125 && exitCode !== 255)) return "infra";
   const code = await read();
-  return code === undefined ? "infra" : code;
+  return code === undefined ? "infra" : { exitCode: code, unverifiedPass: code === 0 };
 }
