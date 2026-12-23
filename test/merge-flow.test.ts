@@ -4,6 +4,7 @@ import { classifyFailure, EXTERNAL_QUOTA_REASON } from "../src/events.ts";
 import type { ForgePr, PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
 import type { ChecksWait } from "../src/merge-checks.ts";
+import { prHumanMergeHold } from "../src/merge-checks.ts";
 import { type MergeFlowDeps, humanMergeGate, humanMergeGateAsHost, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, pushAfterRebaseMark, resetMergeFlowWarnings, sendBackHold, sendBacksAsHost, waitChecksOffSlot } from "../src/merge-flow.ts";
 import { isForgeQuota, untilForgeQuota } from "../src/schedule-quota.ts";
 import { setTermLanguage } from "../src/term.ts";
@@ -349,6 +350,52 @@ describe("humanMergeGate", () => {
     expect(f.left).toEqual([M.reasonHumanMergePr(HM)]);
     expect(f.left[0]).toContain("PR 上有");
     expect(f.logs).toContain("  ◐ #7 PR 上有 sandcastle:human-merge 标签，留 PR #42");
+  });
+});
+
+// PR 验收（#662）的 human-merge 闸门接进 mergeWhenReady：prHumanMergeHold 的返回值形状和 humanMergeGate 一致，
+// holdOf 的文案按 on 区分票侧 / PR 侧——PR 带标签（关联票没有）时原因写「PR 上有」，不合并、不发 mergePr。
+// Wiring PR acceptance's (#662) human-merge gate into mergeWhenReady: prHumanMergeHold's return shape matches
+// humanMergeGate's, and holdOf's copy tells the ticket side and the PR side apart by on — with the label on the PR
+// (none on the linked tickets) the reason says "the PR carries it", no merge, no mergePr.
+describe("prHumanMergeHold 接进 mergeWhenReady（#662）", () => {
+  it("PR 带 human-merge（关联票没有）时文案写「PR 上有」，不合并（AC2）", async () => {
+    const f = fakeDeps();
+    f.d.humanMergeHold = prHumanMergeHold({
+      label: "sandcastle:human-merge",
+      closingIssues: ["42"],
+      openWithLabel: () => [],
+      issueState: () => "open",
+      prLabels: () => ["sandcastle:human-merge"],
+      m: M,
+    });
+    const r = await mergeWhenReady(
+      { issueId: "pr-9", pr: "9", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 9 squash");
+    expect(f.left).toEqual([M.reasonHumanMergePr("sandcastle:human-merge")]);
+    expect(f.logs).toContain("  ◐ #pr-9 PR 上有 sandcastle:human-merge 标签，留 PR #9");
+  });
+
+  it("关联票已关闭时留给人，原因包在 reasonHumanMergeUnknown 里（fail-closed，decided 第 3 条）", async () => {
+    const f = fakeDeps();
+    f.d.humanMergeHold = prHumanMergeHold({
+      label: "sandcastle:human-merge",
+      closingIssues: ["42"],
+      openWithLabel: () => [],
+      issueState: () => "closed",
+      prLabels: () => [],
+      m: M,
+    });
+    const r = await mergeWhenReady(
+      { issueId: "pr-9", pr: "9", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.left).toEqual([M.reasonHumanMergeUnknown(M.reasonPrLinkedClosed(42))]);
+    expect(f.events).not.toContain("mergePr 9 squash");
   });
 });
 

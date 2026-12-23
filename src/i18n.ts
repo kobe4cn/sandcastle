@@ -247,6 +247,25 @@ const zh = {
   reasonSendBack: (login: string) => `PR 上有可信作者 ${login} 在最新提交之后发的 \`/sandcastle\` 打回，不自动合并，下一轮按打回流程处理。`,
   /** 读不到 PR 上的打回信号时按有信号处理（fail-closed，#913）。 / When the send-back signals on the PR can't be read, a signal is assumed (fail-closed, #913). */
   reasonSendBackUnknown: (err: string) => `读不到 PR 上的打回信号（${err}），为安全起见不自动合并。`,
+  // —— PR 验收通过后的自动合并（merge-checks.ts 的 prAutoMergeBlock / prHumanMergeHold，#662；发给 PR 的留人评论） —— / The auto-merge after a passing PR acceptance (merge-checks.ts's prAutoMergeBlock / prHumanMergeHold, #662; the hold comments posted to the PR)
+  /** 项目没开自动合并（默认关，ADR 0017）。 / Auto-merge is off (default, ADR 0017). */
+  reasonPrAutoMergeOff: "项目配置 autoMerge: false，PR 验收通过也不自动合并，等人合并。",
+  /** 结论不是「合并」（留给人 / 打回的结论也会走到这里）。 / The verdict isn't merge (a human / send-back verdict lands here too). */
+  reasonPrNotMerge: "PR 验收结论不是「合并」，不自动合并。",
+  /** 没有合并依据：关联票没有验收标准、正文也为空。 / No merge basis: no linked ticket's acceptance criteria and an empty body. */
+  reasonPrNoBasis: "PR 没有关联票的验收标准、正文也为空，合并依据只有 PR 自己的声称，留给人判断。",
+  /** 依赖 / lockfile 检查没有记录（没检查过，fail-closed，#660 的约定）。 / The dependency / lockfile check has no record (never checked, fail-closed, #660's agreement). */
+  reasonPrHumanMergeUnchecked: "这条验收结论没有依赖 / lockfile 检查的记录（检查没跑过或是旧记录），为安全起见不自动合并。",
+  /** 依赖 / lockfile 有变化或 audit 未过（#718、#719，paths 逐个列出）。 / Dependency / lockfile changes or a failed audit (#718, #719; paths listed one by one). */
+  reasonPrHumanMerge: (paths: string[]) => `PR 改了依赖 / lockfile 或 audit 没过（${paths.map((p) => `\`${p}\``).join("、")}），不自动合并，留给人。`,
+  /** 合并前核对的头提交不是验收时的那个（钉 head SHA，#662 decided 第 2 条）。 / The head checked before merging isn't the accepted one (pinned head SHA, #662 decision 2). */
+  reasonPrHeadMoved: "PR 的头提交不是验收时的那个（验收后可能又推了新提交），这次不合并，下一轮对新提交重新验收。",
+  /** 关联票已关闭、平台看不到已关闭票的标签（fail-closed，#662 decided 第 3 条；外面由 reasonHumanMergeUnknown 包成完整原因）。 / A linked ticket is closed and the platform hides closed tickets' labels (fail-closed, #662 decision 3; reasonHumanMergeUnknown wraps it into the full reason outside). */
+  reasonPrLinkedClosed: (n: number) => `关联票 #${n} 已关闭，平台上看不到已关闭票的标签，无法确认它没带 human-merge 标签`,
+  /** 验收流程的 rebase 回调永远失败：外部 PR 的分支不 force-push（ADR 0017「验收对象」）。 / The acceptance flow's rebase callback always fails: an external PR's branch is never force-pushed (ADR 0017 "acceptance target"). */
+  reasonPrNoRebase: "PR 验收流程不做 rebase 补救（外部 PR 的分支不 force-push），合并失败留给人处理。",
+  /** forge 没实现 prLabels，PR 验收按需人合并处理（fail-closed，和 humanMergeGate 的跳过不同）。 / The forge doesn't implement prLabels; PR acceptance treats it as needing a human merge (fail-closed, unlike humanMergeGate's skip). */
+  reasonPrLabelsMissing: "forge 没实现 prLabels（读不到 PR 的实时标签）",
   reasonBrowser: (problems: string) => `改了页面，浏览器验收不满足自动合并的条件：${problems}（见 PR 正文的 Browser check 一节）。`,
   reasonNoBrowserConfig:
     "改了页面、本项目没配浏览器验收，不能自动合并。补法：重跑 onboard 让它写「浏览器验收」一节，或者在 `.sandcastle/PROJECT.md` 里手动加 `## 浏览器验收`（怎么准备数据、在后台起 dev server、登录、查日志），再按需配 `browser.pagePaths`；改完重启 Sandcastle。",
@@ -712,6 +731,17 @@ const en: Messages = {
   reasonHumanMergePrUnknown: (err) => `Couldn't read the PR's labels (${err}); not auto-merging to be safe.`,
   reasonSendBack: (login) => `A trusted author (${login}) sent it back with \`/sandcastle\` after the latest commit; not auto-merging — the next pass handles it as a send-back.`,
   reasonSendBackUnknown: (err) => `Couldn't read the send-back signals on the PR (${err}); not auto-merging to be safe.`,
+  // —— PR 验收通过后的自动合并（merge-checks.ts 的 prAutoMergeBlock / prHumanMergeHold，#662；发给 PR 的留人评论） ——
+  // The auto-merge after a passing PR acceptance (merge-checks.ts's prAutoMergeBlock / prHumanMergeHold, #662; the hold comments posted to the PR)
+  reasonPrAutoMergeOff: "The project config has autoMerge: false, so a passing PR acceptance doesn't auto-merge; a human merges it.",
+  reasonPrNotMerge: "The PR acceptance verdict isn't merge; not auto-merging.",
+  reasonPrNoBasis: "The PR carries no linked ticket's acceptance criteria and its body is empty — the only merge basis is the PR's own claims; a human judges.",
+  reasonPrHumanMergeUnchecked: "This acceptance verdict has no dependency / lockfile check on record (the check never ran, or it's an old record); not auto-merging to be safe.",
+  reasonPrHumanMerge: (paths) => `The PR changes dependencies / lockfiles or the audit failed (${paths.map((p) => `\`${p}\``).join(", ")}); not auto-merging, left for a human.`,
+  reasonPrHeadMoved: "The PR's head commit isn't the one that was accepted (new commits may have been pushed after acceptance); not merging this time — the next pass re-accepts the new head.",
+  reasonPrLinkedClosed: (n) => `linked ticket #${n} is closed and the platform doesn't show closed tickets' labels, so we can't confirm it carries no human-merge label`,
+  reasonPrNoRebase: "The PR acceptance flow does no rebase rescue (an external PR's branch is never force-pushed); a failed merge is left for a human.",
+  reasonPrLabelsMissing: "the forge doesn't implement prLabels (the PR's live labels are unreadable)",
   reasonBrowser: (problems) => `Pages changed and the browser check doesn't meet the auto-merge conditions: ${problems} (see the Browser check section of the PR description).`,
   reasonNoBrowserConfig:
     "Pages changed but this project has no browser check configured, so it can't auto-merge. To fix: rerun onboard so it writes the “Browser check” section, or add `## Browser check` to `.sandcastle/PROJECT.md` yourself (how to prepare data, start the dev server in the background, log in, check the logs), and set `browser.pagePaths` if needed; restart Sandcastle afterwards.",
