@@ -9,11 +9,12 @@ import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts"
 import { runLockPath } from "../lifecycle.ts";
 import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
 import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
+import type { TodoState } from "./todo-panel.ts";
 
 /** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
 export type ControllerState = "online" | "offline" | "otherHost";
 
-/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量和限额两张面板；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage and limits panels; every text field still goes through redaction before reaching the page. */
+/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量和限额两张面板，以及待办面板的缓存（没建面板时不带 todo 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage and limits panels and the to-do panel's cache (no todo key without a panel); every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
   at: string;
   controller: ControllerState;
@@ -23,6 +24,7 @@ export type ConsoleSnapshot = {
   usage: { today: UsageRow[]; week: UsageRow[] };
   /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
   limits: LimitRow[];
+  todo?: TodoState;
 };
 
 /**

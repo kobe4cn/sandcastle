@@ -1,0 +1,118 @@
+// 待办面板（控制台 5，#686）：todoPanel 每 2 分钟（可注入）调一次 gather、经 buildTodo 出清单缓存进 state——
+// 创建时不自动首拉（ui 在打印链接后用 setImmediate 触发）；refresh 成功整体替换 items / fetchedAt 并清掉
+// error；失败保留旧 items 和 fetchedAt、把原因脱敏并截到 300 写进 error、不往外抛（gather 同步调 forge，
+// 抛错不能带崩控制台进程）；state() 只读缓存不碰 gather；close() 清掉定时器。时钟全部注入，用假定时器推进。
+// The to-do panel (console 5, #686): todoPanel calls gather once every 2 minutes (injectable) and caches
+// buildTodo's list in state — no first pull at construction (ui triggers it with setImmediate after printing the
+// link); a successful refresh replaces items / fetchedAt wholesale and clears the error; a failed one keeps the old
+// items and fetchedAt, redacts the reason, caps it at 300 into error and never rethrows (gather calls the forge
+// synchronously, so a throw must not take the console process down); state() only reads the cache and never touches
+// gather; close() clears the timer. The clock is injected and fake timers drive the interval.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { todoPanel } from "../src/console/todo-panel.ts";
+import type { ForgeIssue } from "../src/forge.ts";
+
+const NOW = Date.parse("2026-12-23T07:00:00.000Z");
+/** 假秘密：失败原因里的值，断言脱敏后带不出去。 / A fake secret inside the failure reason, asserted gone after redaction. */
+const SECRET = "todo-e2e-secret-9931";
+
+/** 造一张票，只写 buildTodo 要读的字段（照 test/todo.test.ts 的 issue）。 / Make one ticket with only the fields buildTodo reads (after test/todo.test.ts's issue). */
+const issue = (number: number): ForgeIssue => ({
+  number,
+  title: `标题 ${number}`,
+  body: "",
+  labels: ["sandcastle:stuck"],
+  updatedAt: new Date(NOW - 60_000).toISOString(),
+  author: { login: "u", bot: false },
+  assignees: [],
+});
+
+/** buildTodo 的一份最小输入（一张 stuck 票或全空）。 / A minimal buildTodo input (one stuck ticket, or all empty). */
+const gatherInput = (number?: number) => ({
+  issues: { stuck: number === undefined ? [] : [issue(number)], prOpen: [], needsTriage: [], mainBroken: [] },
+  prs: [],
+  events: [],
+  now: NOW,
+});
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("todoPanel", () => {
+  it("创建时不拉平台；refresh() 调一次 gather，items 和 fetchedAt 进缓存（#686 验收标准 1 的首拉）", () => {
+    const gather = vi.fn(() => gatherInput(12));
+    const panel = todoPanel({ gather, redact: (s) => s, now: () => NOW });
+    expect(gather).not.toHaveBeenCalled();
+    expect(panel.state().fetchedAt).toBeNull();
+    expect(panel.state().items).toEqual([]);
+    panel.refresh();
+    expect(gather).toHaveBeenCalledTimes(1);
+    expect(panel.state().items.map((i) => i.issue)).toEqual(["12"]);
+    expect(panel.state().fetchedAt).toBe(new Date(NOW).toISOString());
+    expect(panel.state().error).toBeUndefined();
+    panel.close();
+  });
+
+  it("2 分钟内反复取快照只调一次平台；到 120 秒下一次拉（#686 验收标准 3 的假时钟）", () => {
+    const gather = vi.fn(() => gatherInput());
+    const panel = todoPanel({ gather, redact: (s) => s, now: () => NOW });
+    panel.refresh();
+    expect(gather).toHaveBeenCalledTimes(1);
+    // SSE 每 2 秒推一次快照、多个客户端轮询 state()：都只读缓存，不得触发 gather。 / SSE pushes a snapshot every
+    // 2 seconds and clients poll state() in turn: cache reads only, never a gather.
+    for (let i = 0; i < 60; i++) void panel.state();
+    vi.advanceTimersByTime(119_999);
+    expect(gather).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(gather).toHaveBeenCalledTimes(2);
+    panel.close();
+  });
+
+  it("第二次拉取失败：保留旧 items 和 fetchedAt，error 脱敏且不往外抛；再成功时清掉 error、替换 items（#686 验收标准 2）", () => {
+    const gather = vi.fn(() => gatherInput(7));
+    const panel = todoPanel({ gather, redact: (s) => s.replaceAll(SECRET, "***"), now: () => NOW });
+    panel.refresh();
+    const before = panel.state();
+    expect(before.error).toBeUndefined();
+    // mockImplementationOnce 从下一次调用起按序消费：第二次抛、第三次给新清单。 / mockImplementationOnce is
+    // consumed in order from the next call: the second pull throws, the third returns a fresh list.
+    gather.mockImplementationOnce(() => {
+      throw new Error(`限流 ${SECRET}`);
+    }).mockImplementationOnce(() => gatherInput(9));
+    expect(() => panel.refresh()).not.toThrow();
+    const after = panel.state();
+    expect(after.items).toEqual(before.items);
+    expect(after.fetchedAt).toBe(before.fetchedAt);
+    expect(after.error).toBe("限流 ***");
+    expect(after.error).not.toContain(SECRET);
+    panel.refresh();
+    expect(panel.state().error).toBeUndefined();
+    expect(panel.state().items.map((i) => i.issue)).toEqual(["9"]);
+    panel.close();
+  });
+
+  it("error 截到 300 字符，超长原因不会整段进页面", () => {
+    const panel = todoPanel({
+      gather: () => {
+        throw new Error("x".repeat(500));
+      },
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    expect(() => panel.refresh()).not.toThrow();
+    expect(panel.state().error).toHaveLength(300);
+    panel.close();
+  });
+
+  it("close() 之后定时器不再触发拉取", () => {
+    const gather = vi.fn(() => gatherInput());
+    const panel = todoPanel({ gather, redact: (s) => s, now: () => NOW });
+    panel.close();
+    vi.advanceTimersByTime(10 * 120_000);
+    expect(gather).not.toHaveBeenCalled();
+  });
+});
