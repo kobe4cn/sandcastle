@@ -3,7 +3,8 @@
 // plan() 的终端日志里，跑完就没了。每种 reason.kind 和 plan() 的一处跳过日志一一对应；快照里只有票号、
 // 分支名和文件名，不放票正文或作者名，不需要脱敏。写法照 metrics.ts 的 writeMetrics：原子写、写失败只
 // 警告、不挡调度；读回对缺失 / 坏 JSON / 字段不对一律按「没有」（fail-closed），未知 kind 的票整条丢、
-// 不当作放行。`limit` 只在类型里保留，本票没有产出点（#907：预检失败轮）。
+// 不当作放行。`limit` 由 markLimit 在当天 token 上限预检失败的轮次产出：沿用上一轮 tickets，除 running 以外的
+// 候选一律 skipped + limit（#907）。
 // #912 起逐票的跳过判定也搬到这里：judgeQueue 是纯函数（「候选票 → scheduled / skipped + reason」），依赖
 // 经参数注入、本身不打日志不写文件；writeSnapshotsSeparately 让指标和快照各自兜各自的错。
 // The queue snapshot (#687, #681's sub-ticket): after each scheduling pass the control process writes every
@@ -13,8 +14,9 @@
 // only issue numbers, branch names and file names — no ticket bodies or author names, so no redaction is needed.
 // The writing follows metrics.ts's writeMetrics: atomic, failures only warn, scheduling never blocked; reading
 // treats a missing file, broken JSON or mistyped fields all as "none" (fail-closed), dropping a ticket with an
-// unknown kind entirely rather than passing it through. `limit` stays type-only with no producer in this ticket
-// (#907: the preflight-failure pass).
+// unknown kind entirely rather than passing it through. `limit` is produced by markLimit on the pass whose day
+// token-cap precheck failed: the previous snapshot's tickets carry over and every non-running candidate becomes
+// skipped + limit (#907).
 // Since #912 the per-ticket skip judgment lives here too: judgeQueue is a pure function ("candidates → scheduled /
 // skipped + reason") with its dependencies injected, never logging or writing files itself; writeSnapshotsSeparately
 // lets metrics and the snapshot each catch their own failure.
@@ -91,6 +93,29 @@ export const refreshRunning = (prev: QueueSnapshot | undefined, running: Iterabl
     }
   }
   for (const issue of pending) tickets.push({ issue, state: "running" });
+  return { at: at.toISOString(), tickets };
+};
+
+/**
+ * 当天 token 上限预检失败的那一轮（#907）：沿用上一轮的 tickets，在跑的票照 refreshRunning 记 running 并去掉
+ * reason（上一轮没有的在跑票补在末尾），其余候选一律 skipped + limit。结果不赋回上一轮快照：过了 0 点恢复后，
+ * 空位全满那一轮的 refreshRunning 不能把 limit 延续下去。
+ * The pass whose day token-cap precheck failed (#907): carry the previous snapshot's tickets across, tickets holding a
+ * slot record running with their reason dropped like refreshRunning (running tickets missing from the previous
+ * snapshot append at the end), and every other candidate becomes skipped + limit. The result is never assigned back to
+ * the previous snapshot: after the past-midnight recovery, refreshRunning on a slots-all-taken pass must not carry
+ * limit forward.
+ */
+export const markLimit = (prev: QueueSnapshot | undefined, running: Iterable<string>, at: Date): QueueSnapshot => {
+  const keep = new Set(running);
+  const tickets: QueueTicket[] = [];
+  if (prev !== undefined) {
+    for (const old of prev.tickets) {
+      if (keep.delete(old.issue)) tickets.push({ issue: old.issue, state: "running" });
+      else tickets.push({ issue: old.issue, state: "skipped", reason: { kind: "limit" } });
+    }
+  }
+  for (const issue of keep) tickets.push({ issue, state: "running" });
   return { at: at.toISOString(), tickets };
 };
 

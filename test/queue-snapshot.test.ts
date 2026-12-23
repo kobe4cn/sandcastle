@@ -1,20 +1,22 @@
 // 队列快照（#687、#912）的测试：queueRecorder 按 plan() 的跳过分支记每张票的状态和原因（后记覆盖先记、按首次
 // 出现的顺序输出）、judgeQueue 用注入的假回调逐票判定 scheduled / skipped + reason（覆盖 9 种 kind 里所有有
 // 记录点的、noSlot 满位、判定惰性、quiet 透传）、refreshRunning 给空位占满的轮次沿用上一轮快照并刷新 running、
+// markLimit 给当天上限预检失败的轮次沿用上一轮快照并把其余候选标成 limit、
 // writeQueueSnapshot 原子写 + 失败只警告、readQueueSnapshot 对缺失 / 坏 JSON / 字段不对一律 undefined（未知
 // kind 整条丢、不当作放行）、writeSnapshotsSeparately 让指标和快照各自兜各自的错。
 // Queue-snapshot tests (#687, #912): queueRecorder records each ticket's state and reason per plan()'s skip branches
 // (later writes overwrite earlier ones, output keeps first-occurrence order), judgeQueue judges scheduled / skipped +
 // reason per ticket with injected fake callbacks (every kind with a recording point, noSlot when slots fill up, lazy
 // deps, quiet passthrough), refreshRunning carries the previous snapshot across a slots-all-taken pass while
-// refreshing running, writeQueueSnapshot writes atomically and only warns on failure, readQueueSnapshot returns
+// refreshing running, markLimit carries it across the pass whose day-cap precheck failed and marks the other
+// candidates limit, writeQueueSnapshot writes atomically and only warns on failure, readQueueSnapshot returns
 // undefined for missing files / broken JSON / mistyped fields (an unknown kind drops its ticket, never passing it
 // through), and writeSnapshotsSeparately lets metrics and the snapshot fail independently.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { judgeQueue, QUEUE_JSON, queueRecorder, readQueueSnapshot, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueCtx, type QueueDeps, type QueueReason, type QueueSnapshot } from "../src/queue-snapshot.ts";
+import { judgeQueue, markLimit, QUEUE_JSON, queueRecorder, readQueueSnapshot, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueCtx, type QueueDeps, type QueueReason, type QueueSnapshot } from "../src/queue-snapshot.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -302,6 +304,72 @@ describe("refreshRunning", () => {
   });
 });
 
+describe("markLimit", () => {
+  it("预检失败轮：running 保留并去掉 reason，scheduled 和 skipped（blockers、noSlot）都变成 limit，at 更新（验收标准 2）", () => {
+    const prev: QueueSnapshot = {
+      at: "2026-12-18T07:00:00.000Z",
+      tickets: [
+        { issue: "801", state: "running" },
+        { issue: "802", state: "scheduled" },
+        { issue: "803", state: "skipped", reason: { kind: "blockers", issues: ["#804"] } },
+        { issue: "805", state: "skipped", reason: { kind: "noSlot" } },
+        { issue: "806", state: "skipped", reason: { kind: "limit" } },
+      ],
+    };
+    expect(markLimit(prev, ["801"], AT)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "801", state: "running" },
+        { issue: "802", state: "skipped", reason: { kind: "limit" } },
+        { issue: "803", state: "skipped", reason: { kind: "limit" } },
+        { issue: "805", state: "skipped", reason: { kind: "limit" } },
+        { issue: "806", state: "skipped", reason: { kind: "limit" } },
+      ],
+    });
+  });
+
+  it("还没有上一轮快照时只写 running 的票", () => {
+    expect(markLimit(undefined, ["901", "902"], AT)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "901", state: "running" },
+        { issue: "902", state: "running" },
+      ],
+    });
+    expect(markLimit(undefined, [], AT)).toEqual({ at: "2026-12-18T08:00:00.000Z", tickets: [] });
+  });
+
+  it("不在 prev 里的 running 票补在末尾（验收标准 2）", () => {
+    const prev: QueueSnapshot = {
+      at: "2026-12-18T07:00:00.000Z",
+      tickets: [
+        { issue: "911", state: "scheduled" },
+        { issue: "912", state: "running" },
+      ],
+    };
+    expect(markLimit(prev, ["912", "913"], AT)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "911", state: "skipped", reason: { kind: "limit" } },
+        { issue: "912", state: "running" },
+        { issue: "913", state: "running" },
+      ],
+    });
+  });
+
+  it("limit 快照经 writeQueueSnapshot 写出后 readQueueSnapshot 能读回（验收标准 2）", () => {
+    const dir = tempDir();
+    writeQueueSnapshot(dir, markLimit({ at: "2026-12-18T07:00:00.000Z", tickets: [{ issue: "921", state: "scheduled" }] }, ["922"], AT));
+    expect(readQueueSnapshot(dir)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "921", state: "skipped", reason: { kind: "limit" } },
+        { issue: "922", state: "running" },
+      ],
+    });
+  });
+});
+
 describe("writeSnapshotsSeparately", () => {
   it("metrics 抛错时 queue 照样执行，只 warnMetrics 一次、warnQueue 不调（验收标准 3）", () => {
     let queueRan = false;
@@ -428,6 +496,6 @@ describe("writeQueueSnapshot / readQueueSnapshot", () => {
   });
 });
 
-// 类型层面锁住 limit 只在类型里保留、本票不产出（#907 才有产出点）：构造一个值放进 skipped 的 reason 能过编译。 / Pins `limit` as type-only with no producer this ticket (#907 produces it later): building a value into a skipped reason compiles.
+// 类型层面锁住 `limit` 是 skipped 的合法 reason（#907 起 markLimit 产出它）：构造一个值放进 skipped 的 reason 能过编译。 / Pins `limit` as a legal skipped reason (markLimit produces it since #907): building a value into a skipped reason compiles.
 const limitReason: QueueReason = { kind: "limit" };
 void limitReason;

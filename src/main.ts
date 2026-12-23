@@ -141,7 +141,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
-import { judgeQueue, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
+import { judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
 import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch } from "./ticket-branch.ts";
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
@@ -7575,6 +7575,16 @@ for (let pass = 1; ; pass++) {
     if (dayCapAlert(lastDayCapHit, dayHit)) void notifier({ event: "budget", reason: M.notifyDayCap });
     lastDayCapHit = dayHit;
     if (problems.length > 0) {
+      // 当天上限撞上的那一轮（#907）也写队列快照：沿用上一轮 tickets，除 running 以外的候选记 limit，让控制台
+      // （#688）能看到这轮没开工的原因；用 dayHit 判断，纯磁盘不足、认证失败这类问题轮不写。不赋回
+      // lastQueueSnapshot——过了 0 点恢复后 limit 不能被 refreshRunning 延续下去。写失败 writeQueueSnapshot 自己
+      // 只警告、不抛，不用再套 try/catch。
+      // The pass that hit the day cap (#907) writes the queue snapshot too: the previous snapshot's tickets carry over
+      // and every non-running candidate records limit, so the console (#688) can see why this pass started nothing;
+      // decided by dayHit — passes failing on low disk or auth alone don't write. Not assigned back to
+      // lastQueueSnapshot: after past-midnight recovery, limit must not be carried forward by refreshRunning.
+      // writeQueueSnapshot only warns and never throws on its own failure, so no extra try/catch here.
+      if (dayHit) writeQueueSnapshot(process.cwd(), markLimit(lastQueueSnapshot, running.keys(), new Date()));
       // 预检里的 GitHub 限流（#488）不是配置问题：不打 ⛔、不给 gh auth 建议，改走调度轮同一个限流计数
       // （quotaStep 步进、quotaBackoffMs 退避、超过 SCHEDULE_QUOTA_FAIL_MAX 才结束运行），打一行 ⚠ 写明第几次、
       // 等几分钟。不记失败事件（只调度轮记，保持 #482 的行为）、不动 preflightFailed（限流过了不需要「预检通过」一行）。
