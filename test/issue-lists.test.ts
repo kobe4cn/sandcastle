@@ -161,7 +161,9 @@ describe("freshSendBacks", () => {
     const bad = pr({
       lastCommitAt: "2026-12-02T00:00:00Z",
       comments: [
-        { body: "<!-- sandcastle:rebase-from last=昨天 -->", author: { login: "host", bot: false }, at: "2026-12-02T00:05:00Z" },
+        // last 少了 Z、不是 freshSendBacks 认的 ISO 写法，但按字符串排序会排到 lastCommitAt 和旧打回之前：
+        // 去掉 ISO 校验它就会被选成截止时间、旧打回复活，用例打红（截止时间取 min，排序在后的值选不中）。
+        { body: "<!-- sandcastle:rebase-from last=2026-12-01T00:00:00 -->", author: { login: "host", bot: false }, at: "2026-12-02T00:05:00Z" },
         { body: "/sandcastle 旧意见", author, at: "2026-12-01T12:00:00Z" },
       ],
     });

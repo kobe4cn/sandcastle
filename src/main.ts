@@ -104,7 +104,7 @@ import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, ex
 import { PREP_BRANCH, resetPrepBase } from "./prep-base.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
-import { humanMergeGate, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
+import { humanMergeGateAsHost, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady, type RebasePushDeps, pushAfterRebaseMark, sendBacksAsHost } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import { nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
 import {
@@ -176,7 +176,7 @@ import { isAfterMainFix, keepWaitingMainOnQuota, labelsToRemoveOnLeave, labelsTo
 import { checkScope, listedInScope, rawScope, resolveScope, scopeLine } from "./scope.ts";
 import { claimDecision, claimMarker, claimant, claimTtlMs, duplicatesToClose, releaseMarker, takenOver } from "./claim.ts";
 import { closeAfterMerge, createClosedThisRun } from "./closed-this-run.ts";
-import { freshSendBacks, reopenCandidates, splitPicked } from "./issue-lists.ts";
+import { reopenCandidates, splitPicked } from "./issue-lists.ts";
 import { isForgeQuota, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, schedulePassQuota, sweepDue, untilForgeQuota } from "./schedule-quota.ts";
 
 // ---------------------------------------------------------------------------
@@ -2261,14 +2261,17 @@ function reopenRequestedRevisions() {
     console.warn(t("  ⚠ 列开着的 PR 失败，打回检查只看标签列表：", "  ⚠ Listing open PRs failed; the send-back check uses only the label listing: ") + openPrs.out.slice(0, 200));
   // 判打回信号的新旧要认宿主机发的 rebase-from 标记（#914，口径见 freshSendBacks）：宿主机身份读不出来时
   // 这一轮整个跳过打回检查（同上面 prep-base 失败的口径——宁可少回流，也不按「看不到标记」的残缺口径回流），
-  // 下一轮重试；合并侧由 humanMergeGate 独立兜住（同样读不出身份时按读失败留 PR）。
+  // 下一轮重试；合并侧由 humanMergeGate 独立兜住（同样读不出身份时按读失败留 PR）。身份的读取和 fail-closed
+  // 判定在 merge-flow.ts 的 sendBacksAsHost（评审抽出），这里只接线、发警告。
   // Judging a send-back's freshness reads the host's rebase-from markers (#914; see freshSendBacks): when the host
   // identity can't be read, skip the whole send-back check this pass (the same rule as the prep-base failure above —
   // fewer requeues beat requeuing under a partial rule that can't see markers) and retry next pass; the merge side is
-  // held independently by humanMergeGate (which also treats an unreadable identity as a read failure).
-  const viewer = attempt(() => forge.viewerLogin());
-  if (!viewer.ok) {
-    console.warn(t("  ⚠ 查宿主机登录名失败，这一轮跳过打回检查：", "  ⚠ Looking up the host login failed; skipping the send-back check this pass: ") + viewer.out.slice(0, 200));
+  // held independently by humanMergeGate (which also treats an unreadable identity as a read failure). The identity
+  // read and the fail-closed decision live in merge-flow.ts's sendBacksAsHost (extracted by the review); this only
+  // wires it and prints the warning.
+  const back = sendBacksAsHost(forge);
+  if (!back.ok) {
+    console.warn(t("  ⚠ 查宿主机登录名失败，这一轮跳过打回检查：", "  ⚠ Looking up the host login failed; skipping the send-back check this pass: ") + back.error.slice(0, 200));
     return;
   }
   for (const issueId of reopenCandidates(prOpenListed, picked, openPrs.ok ? openPrs.value : [], LABEL)) {
@@ -2277,8 +2280,9 @@ function reopenRequestedRevisions() {
     if (!pr) continue;
     // 只认可信作者的打回：外部用户的 /sandcastle 和 Request changes 不让票回流（#80）。查权限出错只警告，这一轮跳过。
     // Only trusted authors can send a ticket back: outside users' /sandcastle and Request changes don't requeue it (#80). Permission lookup errors only warn and skip this pass.
-    // 先按时间筛，只对晚于最新提交的信号查权限；截止时间认 rebase-from 标记（#914）。 / Filter by time first, so only signals newer than the latest commit need a permission lookup; the cutoff honours rebase-from markers (#914).
-    const fresh = freshSendBacks(pr, REVISE_COMMAND, [viewer.value]);
+    // 先按时间筛，只对晚于最新提交的信号查权限；截止时间认 rebase-from 标记（#914），宿主机身份在组装时烧进
+    // 去（sendBacksAsHost）。 / Filter by time first, so only signals newer than the latest commit need a permission lookup; the cutoff honours rebase-from markers (#914), with the host identity baked in at assembly (sendBacksAsHost).
+    const fresh = back.fresh(pr, REVISE_COMMAND);
     const sentBack = attempt(() => fresh.some((s) => isTrustedAuthor(s.author)));
     if (!sentBack.ok) {
       console.warn(t(`  ⚠ #${issueId} 查打回人的权限失败，这一轮跳过：`, `  ⚠ #${issueId}: checking who sent it back failed; skipping this pass: `) + sentBack.out.slice(0, 200));
@@ -3343,32 +3347,21 @@ const integrityName = project.integrity?.name ?? M.integrityName;
 type HostGap = { release: () => void; reacquire: () => Promise<void> };
 
 /**
- * rebase 补救 force-push 前，以宿主机身份在 PR 上发一条 rebase-from 标记评论（#914）：force-push 会把分支最新
- * 提交时间推到 rebase 后的提交上，push 前发的 `/sandcastle` 打回按旧口径成了旧信号；标记记录 push 前的时间，
- * freshSendBacks（issue-lists.ts）判新旧时取较早的一边，等 CI / rebase 期间发出的打回就仍然挡得住合并、也
- * 照旧进 revise。读不到 PR、分支上取不到提交时间、或评论发不出去时返回失败原因，调用方**不 push**
- * （fail-closed：没有标记就 push，这些打回会被漏掉；措辞见 M.reasonRebaseMarkFailed）。
- * Before a rebase rescue force-pushes, post a rebase-from marker comment on the PR as the host identity (#914): the
- * force-push moves the branch's latest-commit time onto the rebased commits, so send-backs posted before the push
- * look stale under the plain rule; the marker records the pre-push time and freshSendBacks (issue-lists.ts) takes
- * the earlier of the two as the cutoff, so send-backs left while CI / the rebase ran still hold the merge and still
- * go back to revise as usual. Returns the failure reason when the PR can't be read, the branch has no commit time,
- * or the comment can't be posted, and the caller does **not** push (fail-closed: pushing without the marker misses
- * those send-backs; wording in M.reasonRebaseMarkFailed).
+ * rebase 补救 push 的依赖接线（#914，评审把 markRebaseFrom 抽成 merge-flow.ts 的 pushAfterRebaseMark，这里只
+ * 接线）：PR 的读写走 forge（宿主机身份），push 走带 lease 的 pushWithLeaseOrThrow，文案走 M。
+ * Wiring for the rebase rescue push (#914; the review extracts markRebaseFrom into pushAfterRebaseMark in
+ * merge-flow.ts, this only wires it): PR reads/writes go through forge (the host identity), the push through the
+ * leased pushWithLeaseOrThrow, copy through M.
  */
-const markRebaseFrom = (pr: string): { ok: true } | { ok: false; reason: string } => {
-  const read = attempt(() => forge.viewPr(pr));
-  if (!read.ok) return { ok: false, reason: M.reasonRebaseMarkFailed(read.out.slice(0, 200)) };
-  if (!read.value) return { ok: false, reason: M.reasonRebaseMarkFailed(t("viewPr 没读到 PR", "viewPr returned no PR")) };
-  const target = read.value;
-  // lastCommitAt 为空（分支上没有提交）时标记里的 last 不是 ISO 时间，freshSendBacks 会忽略它，等于没发——不 push。
-  // With an empty lastCommitAt (no commits on the branch) the marker's last isn't ISO, freshSendBacks ignores it and
-  // it's as if none was posted — so don't push.
-  if (!target.lastCommitAt) return { ok: false, reason: M.reasonRebaseMarkFailed(t("PR 分支上取不到最新提交时间", "no latest-commit time on the PR branch")) };
-  const post = attempt(() => forge.commentPr(pr, M.rebaseFromMarker(target.lastCommitAt)));
-  if (!post.ok) return { ok: false, reason: M.reasonRebaseMarkFailed(post.out.slice(0, 200)) };
-  return { ok: true };
-};
+const rebasePushDeps = (branch: string): RebasePushDeps => ({
+  viewPr: (ref) => forge.viewPr(ref),
+  commentPr: (id, body) => forge.commentPr(id, body),
+  // pushWithLeaseOrThrow 返回 push 输出，这一步用不上，丢掉。 / pushWithLeaseOrThrow returns the push output, unused here, dropped.
+  push: async () => {
+    await pushWithLeaseOrThrow(REMOTE, branch);
+  },
+  M,
+});
 
 /**
  * 调用方持有宿主机锁（withHost）。开沙箱、rebase、跑门槛这段放开锁（和 build 一样只动本票的分支与 worktree；
@@ -3477,11 +3470,10 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
         return { ok: false, reason: M.rebaseTypecheckFailed(tc.stdout.slice(-2000)) };
       }
       await host.reacquire();
-      // push 前发 rebase-from 标记（#914）：发不出去就不 push，留 PR 给人（markRebaseFrom 的 fail-closed）。
-      // Post the rebase-from marker before the push (#914): if it can't be posted, don't push and leave the PR (markRebaseFrom's fail-closed).
-      const mark = markRebaseFrom(pr);
-      if (!mark.ok) return { ok: false, reason: mark.reason };
-      await pushWithLeaseOrThrow(REMOTE, issue.branch);
+      // push 前发 rebase-from 标记（#914）：发不出去就不 push，留 PR 给人（pushAfterRebaseMark 的 fail-closed）。
+      // Post the rebase-from marker before the push (#914): if it can't be posted, don't push and leave the PR (pushAfterRebaseMark's fail-closed).
+      const pushed = await pushAfterRebaseMark(rebasePushDeps(issue.branch), pr);
+      if (!pushed.ok) return { ok: false, reason: pushed.reason };
       const files = conflictFiles.length ? M.list(conflictFiles.map((f) => `\`${f}\``)) : M.rebaseNoTextConflict(integrityName);
       const how = conflicted || chainBroken ? M.rebaseHowAgent : M.rebaseHowClean;
       console.log(t(`  ↻ #${issue.id} rebase 后 typecheck 通过，不重跑测试，留给人审`, `  ↻ #${issue.id} typecheck passed after the rebase; tests not rerun, left for review`));
@@ -3545,13 +3537,12 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     }
 
     await host.reacquire();
-    // push 前发 rebase-from 标记（#914）：发不出去就不 push、留 PR（markRebaseFrom 的 fail-closed），
+    // push 前发 rebase-from 标记（#914）：发不出去就不 push、留 PR（pushAfterRebaseMark 的 fail-closed），
     // mergeAfterPush 的打回重查和下一轮打回流程靠这条标记判新旧。
-    // Post the rebase-from marker before the push (#914): if it can't be posted, don't push and leave the PR (markRebaseFrom's fail-closed);
+    // Post the rebase-from marker before the push (#914): if it can't be posted, don't push and leave the PR (pushAfterRebaseMark's fail-closed);
     // mergeAfterPush's send-back re-check and the next pass's send-back flow both read this marker for freshness.
-    const mark = markRebaseFrom(pr);
-    if (!mark.ok) return { ok: false, reason: mark.reason };
-    await pushWithLeaseOrThrow(REMOTE, issue.branch);
+    const pushed = await pushAfterRebaseMark(rebasePushDeps(issue.branch), pr);
+    if (!pushed.ok) return { ok: false, reason: pushed.reason };
     // 评论发不出去不影响合并：放行项本来就不挡，只是少一条记录，打一行警告。
     // A failed comment doesn't affect the merge: allowed entries never block, it only loses a record; print a warning.
     if (allowedAfterRebase) {
@@ -3778,9 +3769,6 @@ async function rebaseIfConflicting(issue: Issue, pr: string, host: HostGap): Pro
  * Assemble the dependencies for merge-flow.ts: the module-level forge, config, messages, slots and lock are passed in here.
  */
 const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => {
-  // 宿主机身份给 humanMergeGate 认 rebase-from 标记用（#914）；读不出时按读失败兜，见下面 humanMergeHold。
-  // The host identity for humanMergeGate's rebase-from markers (#914); an unreadable one is handled as a read failure, see humanMergeHold below.
-  const viewer = attempt(() => forge.viewerLogin());
   return {
   forge,
   mergeMethod: project.mergeMethod,
@@ -3802,44 +3790,20 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => {
   // sendBackHold 判）。读出错一律按有标签 / 有信号处理（fail-closed）。forge 没实现 prLabels（自定义 forge）时
   // 跳过 PR 标签检查，票标签和打回信号的检查照常做（代拍板：读失败才算 fail-closed，没实现这个方法不算）。
   // 不调 markWaitingMain：不是在等 main 修好，等人合并。判定抽在 merge-flow.ts 的 humanMergeGate（#913 评审，
-  // 闸门本身要有测试锁住），这里只接线。
-  // Re-read the labels on the ticket and the PR once before merging, then check the PR's send-back signals (#641,
-  // #913): a ticket or PR carrying labels.humanMerge isn't auto-merged even after the gate and review pass; the PR
-  // stays for a human. A /sandcastle comment or Request changes left by a trusted author after the branch's latest
-  // commit (one left while CI runs included) also leaves the PR, for the existing send-back flow at the start of the
-  // next pass. Order: the ticket's labels → the PR's → the send-backs. Everything uses the live interfaces (the same
-  // timing as ADR 0007), not the labels cached at scheduling — a label added mid-implementation or mid-gate counts
-  // too; whoever added a label isn't checked (it only makes merging stricter; ADR 0006 doesn't apply), while a
-  // send-back only counts from a trusted author (ADR 0006, judged by sendBackHold). A read error always counts as
-  // carrying the label / having a signal (fail-closed). When the forge doesn't implement prLabels (a custom forge)
-  // the PR-label check is skipped and the ticket-label and send-back checks run as usual (a decided call: only a
-  // failing read is fail-closed; a missing method isn't one). No markWaitingMain: it waits for a human, not for main
-  // to be fixed. The judgment lives in merge-flow.ts's humanMergeGate (#913 review — the gate itself must be locked
-  // by tests); this only wires it.
-  humanMergeHold: viewer.ok
-    ? humanMergeGate({
-        issueId: issue.id,
-        label: LABEL.humanMerge,
-        listIssues: () => forge.listOpenIssues([LABEL.humanMerge]),
-        prLabels: forge.prLabels?.bind(forge, pr),
-        viewPr: () => forge.viewPr(pr),
-        command: REVISE_COMMAND,
-        trusted: isTrustedAuthor,
-        // 打回信号的新旧要认宿主机发的 rebase-from 标记（#914）。身份在组依赖时读一次（viewerLogin 成功后
-        // 进程内缓存，成本可忽略）；读不出来时走下面 else 的读失败出口，不静默退回旧口径——看不到标记会把
-        // force-push 前的打回当旧信号放行。
-        // A send-back's freshness reads the host's rebase-from markers (#914). The identity is read once while
-        // assembling the deps (viewerLogin caches successes in-process; the cost is negligible); an unreadable one
-        // takes the read-failure exit below, never a silent fallback to the old rule — missing markers would wave
-        // pre-push send-backs through as stale.
-        hostLogins: [viewer.value],
-      })
-    // 身份读不出来时闸门整个按读失败返回 sendBackError 留 PR（fail-closed，和 trusted 查权限出错同款处理
-    // ——标签检查一并跳过，宁可多留一轮）。 / When the identity can't be read the whole gate returns
-    // sendBackError as a read failure and the PR is left open (fail-closed, the same handling as a trusted
-    // permission lookup throwing — the label checks are skipped with it; leaving the PR one extra pass is the
-    // cheaper mistake).
-    : () => ({ sendBackError: viewer.out }),
+  // 闸门本身要有测试锁住），这里只接线；宿主机身份的读取和 hostLogins / fail-closed 判定在
+  // humanMergeGateAsHost（#914 评审抽出）。
+  // No markWaitingMain: it waits for a human, not for main to be fixed. The judgment lives in merge-flow.ts's
+  // humanMergeGate (#913 review — the gate itself must be locked by tests); this only wires it, and the host-identity
+  // read plus the hostLogins / fail-closed decision live in humanMergeGateAsHost (extracted by the #914 review).
+  humanMergeHold: humanMergeGateAsHost({
+    issueId: issue.id,
+    label: LABEL.humanMerge,
+    listIssues: () => forge.listOpenIssues([LABEL.humanMerge]),
+    prLabels: forge.prLabels?.bind(forge, pr),
+    viewPr: () => forge.viewPr(pr),
+    command: REVISE_COMMAND,
+    trusted: isTrustedAuthor,
+  }, forge),
   // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
   // 只算挡住这张票目标分支的票（mainBrokenHolding，#602、ADR 0016）：branch:A 的票不挡别的分支的合并。
   // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
