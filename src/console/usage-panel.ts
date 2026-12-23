@@ -32,7 +32,10 @@ type UsageLine = { at: string; profile: string; phase: string; tokens: number };
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isEpoch = (v: number): boolean => Number.isFinite(v) && Math.abs(v) <= MAX_EPOCH_MS;
 const num0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const cmp = (a: string, b: string): number => {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+};
 
 /**
  * 读一个小文本文件：不在、读不了或超过 8 MB 返回 null，调用方按「没有」处理。
