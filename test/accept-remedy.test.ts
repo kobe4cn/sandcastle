@@ -588,9 +588,9 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
     closingIssues: [],
     remedyTried,
   });
-  const pass = { branchBusy: false, mountsMode: "minimal", customSandbox: false, isolated: false };
+  const pass = { branchBusy: false, customSandbox: false, isolated: false };
 
-  it("五个条件各挡一条：补救过、分支被占用、挂载不是 minimal、自定义沙箱、provider 是 isolated（验收标准 1）", () => {
+  it("四个条件各挡一条：补救过、分支被占用、provider 是 isolated、自定义沙箱（验收标准 2）", () => {
     setTermLanguage("zh", {});
     expect(shouldRemedy(cand(true), pass)).toEqual({
       ok: false,
@@ -600,34 +600,44 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
       ok: false,
       why: "  ↻ PR #910 的分支 feature/conflict 正被别的交付票占用，本轮不补救",
     });
-    expect(shouldRemedy(cand(), { ...pass, mountsMode: "default" })).toEqual({
+    expect(shouldRemedy(cand(), { ...pass, isolated: true })).toEqual({
       ok: false,
-      why: "  ↻ PR #910 的沙箱挂载不是 minimal（default），不补救，免得 agent 改到 hooks 或 git config（见 #761）",
+      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开票）",
     });
-    // 自定义 sandbox 的挂载由它自己决定，mounts.mode: "minimal" 不生效，.git 可能可写——不能 fail-open
+    // 自定义 sandbox 的挂载由它自己决定，按会话强制 minimal 也不生效，.git 可能可写——不能 fail-open
     expect(shouldRemedy(cand(), { ...pass, customSandbox: true })).toEqual({
       ok: false,
       why: "  ↻ PR #910 用的是自定义沙箱，挂载不由 runPolicy.mounts 决定（.git 可能可写），不补救（见 #761）",
     });
-    expect(shouldRemedy(cand(), { ...pass, isolated: true })).toEqual({
+  });
+
+  it("isolated 与 customSandbox 同时为 true 时给 isolated 的文案（isolated 判断在 customSandbox 之前）", () => {
+    // isolated provider 只能经 project.sandbox 配、必然同时是 customSandbox：判断不放在 customSandbox 之前，isolated 的文案永远打不出来。
+    // An isolated provider can only arrive via project.sandbox and is always a custom sandbox too: without the isolated check ahead of customSandbox's, its message would never print.
+    expect(shouldRemedy(cand(), { ...pass, isolated: true, customSandbox: true })).toEqual({
       ok: false,
-      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救",
+      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开票）",
     });
   });
 
-  it("全满足才补救（验收标准 1）", () => {
+  it("mountsMode 不再参与：非 minimal 挂载的默认项目也是 ok（验收标准 1）", () => {
+    // #761：补救会话按会话强制 minimal 挂载（remedyMountPolicy），没配 minimal 的项目不再因此跳过；
+    // options 已删 mountsMode，想重加这道闸会先编译不过。
+    // Since #761 the remedy sessions force minimal mounts per session (remedyMountPolicy), so a project without minimal
+    // mounts no longer skips for that; options carries no mountsMode left, and re-adding the gate wouldn't compile first.
     expect(shouldRemedy(cand(), pass)).toEqual({ ok: true });
   });
 
-  it("英文文案随终端语言（验收标准 1）", () => {
+  it("英文文案随终端语言（验收标准 1、2）", () => {
     setTermLanguage("en", {});
     expect(shouldRemedy(cand(true), pass)).toEqual({
       ok: false,
       why: "  ↻ PR #910's head abc12345 has had one remedy attempt; not remedying again (the failure comment asks the author to resolve it)",
     });
-    const skip = shouldRemedy(cand(), { ...pass, mountsMode: "default" });
-    expect(skip.ok).toBe(false);
-    if (!skip.ok) expect(skip.why).toContain("aren't minimal (default)");
+    expect(shouldRemedy(cand(), { ...pass, isolated: true })).toEqual({
+      ok: false,
+      why: "  ↻ PR #910's sandbox provider is isolated (format-patch sync would drop the merge commit); no remedy (supporting isolated is a separate ticket)",
+    });
     expect(shouldRemedy(cand(), { ...pass, customSandbox: true })).toEqual({
       ok: false,
       why: "  ↻ PR #910 uses a custom sandbox, whose mounts runPolicy.mounts doesn't decide (.git may be writable); no remedy (see #761)",

@@ -1133,7 +1133,14 @@ function gateCredentialHead(plain: Record<string, string>, blankToken = false): 
 // An ECS sandbox additionally gets GH_REPO (#573, plus GH_HOST on an enterprise host): origin inside the task is the
 // syncIn bundle, and without it gh can't locate this repository (ghRepoEnv is non-empty only for ECS + github, so Podman
 // is unchanged; it touches no credential keys, hence placed after the clearing).
-const sandboxFor = (env: Record<string, string>, issue?: string) => {
+// 工厂（factory）默认是项目自己的沙箱；冲突补救（#761）传 project.remedySandbox 覆盖成按会话强制 minimal 挂载的
+// 那个。ECS 分支仍按 project.sandbox 判断：补救只在非自定义沙箱项目发生（customSandbox 被 shouldRemedy 挡下），
+// 这条路径上 project.sandbox 永不带 ECS 标记，两处判断等价。
+// The factory defaults to the project's own sandbox; the conflict remedy (#761) passes project.remedySandbox to
+// override with the one forcing minimal mounts per session. The ECS branch still judges by project.sandbox: the
+// remedy only happens on non-custom-sandbox projects (customSandbox is gated by shouldRemedy), so project.sandbox
+// never carries the ECS marker on this path and the two checks are equivalent.
+const sandboxFor = (env: Record<string, string>, issue?: string, factory: typeof project.sandbox = project.sandbox) => {
   const merged: Record<string, string> = {
     ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), ...ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), [project.notify.env]: "",
   };
@@ -1142,7 +1149,7 @@ const sandboxFor = (env: Record<string, string>, issue?: string) => {
   // The issue number (#545) goes down as the second argument only when the sandbox carries the ECS marker (it feeds
   // RunTask's sandpipe.issue tag, for `sandpipe preview` to look the task up): a user's custom non-ECS factory doesn't
   // know the second argument, and nothing else reads it.
-  return ecsInfoOf(project.sandbox) && issue !== undefined ? project.sandbox(merged, { issue }) : project.sandbox(merged);
+  return ecsInfoOf(project.sandbox) && issue !== undefined ? factory(merged, { issue }) : factory(merged);
 };
 
 // ---------------------------------------------------------------------------
@@ -4921,10 +4928,11 @@ let mainCheckRunning = false;
 // 下一轮再试，但同一 id@headSha 连满 STALE_SKIP_AFTER 轮后由 acceptStaleStreak 计数进 acceptStaleSkipped、
 // 本次运行跳过（#716：一直拿不到 base 的候选会一直排在最前，饿死后面的 PR）。已验过的 SHA 由候选筛选挡掉。
 // conflict 还会在 acceptOne 里接一次冲突补救（#746）：shouldRemedy 把关——这个 head 已补救过一次、分支正被
-// 交付票占用、挂载不是 minimal、自定义沙箱、provider 是 isolated 的都跳过；补救解不了评论请作者自己解决，结果不影响
-// conflict 结论、组合挡板照记。
+// 交付票占用、自定义沙箱、provider 是 isolated 的都跳过（挂载不挡：#761 起补救会话按会话强制 minimal 挂载）；
+// 补救解不了评论请作者自己解决，结果不影响 conflict 结论、组合挡板照记。
 // A conflict also gets one conflict-remedy attempt inside acceptOne (#746): shouldRemedy gates it — heads already
-// remedied once, branches held by a delivery ticket, non-minimal mounts, custom sandboxes and isolated providers all skip; a remedy
+// remedied once, branches held by a delivery ticket, custom sandboxes and isolated providers all skip (mounts don't
+// gate: since #761 the remedy sessions force minimal mounts per session); a remedy
 // that can't resolve posts the comment asking the author to do it, and the outcome never changes the conflict
 // verdict or the combo bouncer's record.
 // The background single-flight for PR acceptance (#708): at most one acceptance session at a time (acceptRunning),
@@ -5111,8 +5119,8 @@ async function fullGateAt(
  * 指向它；merge 去掉这个标签；human 评论写明留给人和原因；
  * 正文一律 acceptPublishBody：`<!--` 转义、`@mention` 中和、截断、附本地报告路径，首行机器标识（#733：带标识
  * 的评论不回流进验收上下文，留给人的前缀句走 lead、不动首行））。#746 起 conflict 交给冲突补救
- * （runConflictRemedy，shouldRemedy 把关：每个 head 一次、分支没被交付票占用、minimal 挂载——会话经
- * noForgeToken 不签平台 token——、非自定义沙箱且 provider 非 isolated）；补救结果不改变返回的 conflict 结论，补救的异常在
+ * （runConflictRemedy，shouldRemedy 把关：每个 head 一次、分支没被交付票占用、非自定义沙箱且 provider 非
+ * isolated——会话经 noForgeToken 不签平台 token，#761 起跑在按会话强制 minimal 挂载的补救沙箱里）；补救结果不改变返回的 conflict 结论，补救的异常在
  * 外层 catch 之外单独接住、不记成验收失败，补救 failed 时以宿主机身份把脱敏后的补救评论发到 PR。
  * 开头先 worktree prune——崩溃后残留的 worktree 占着
  * sandcastle/accept-* 分支，tempMerge 的 branch -f 会一直失败、每轮都 stale（孤儿清理只管 sandcastle/issue-*）。
@@ -5144,8 +5152,8 @@ async function fullGateAt(
  * human prefix sentence goes through lead, keeping the mark first). The head prunes worktrees first — a worktree left over from a crash
  * holds the sandcastle/accept-* branch, tempMerge's branch -f keeps failing and every pass goes stale (the orphan
  * cleanup only handles sandcastle/issue-*). Since #746 a conflict hands the branch to the conflict remedy
- * (runConflictRemedy, gated by shouldRemedy: one attempt per head, a branch no delivery ticket holds, minimal
- * mounts — the sessions run tokenless under noForgeToken — no custom sandbox, and a non-isolated provider); the remedy's outcome never
+ * (runConflictRemedy, gated by shouldRemedy: one attempt per head, a branch no delivery ticket holds, no
+ * custom sandbox, and a non-isolated provider — the sessions run tokenless under noForgeToken, in the remedy sandbox forcing minimal mounts per session since #761); the remedy's outcome never
  * changes the returned conflict outcome, its exceptions are caught beside the outer catch so they can't be recorded
  * as an acceptance failure, and a failed remedy posts remedyCommentBody (redacted) to the PR as the host.
  */
@@ -5361,16 +5369,18 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     }
   };
   // conflict 时的冲突补救（#746，ADR 0017）：临时合并合不进最新 base 时，交付流水线在外部 PR 分支上解冲突、
-  // 复审、宿主机普通 push。要不要补救由 shouldRemedy 把关（每个 head 一次、分支空闲、minimal 挂载、非自定义沙箱、
-  // 非 isolated provider）；补救在独立 try/catch 里跑——异常不能落进外层 catch，那里会记成 accept 失败事件，而补救自己的
+  // 复审、宿主机普通 push。要不要补救由 shouldRemedy 把关（每个 head 一次、分支空闲、非自定义沙箱、非 isolated
+  // provider；挂载不挡——#761 起补救会话跑在按会话强制 minimal 挂载的补救沙箱 project.remedySandbox 里，
+  // 非 minimal 配置也能补救）；补救在独立 try/catch 里跑——异常不能落进外层 catch，那里会记成 accept 失败事件，而补救自己的
   // 失败已由 runConflictRemedy 兜成 RemedyResult、发了补救评论，重记会把一次验收放大成两次失败。补救不改变
   // 返回值：conflict 照旧返回（组合挡板记下这个组合），补救 ok 时下一轮对新的远端 head 重新验收，自然衔接。
   // 补救会话不签平台 token（noForgeToken）：解冲突和复审都在沙箱里、宿主机随后用自己的 git 凭据 push，
   // 会话不需要也拿不到任何平台 token（#663 decided 第 3、4、5 条）。
   // The conflict remedy on a conflict (#746, ADR 0017): when the temp merge can't merge the latest base cleanly, the
   // delivery pipeline resolves the conflicts on the external PR branch, re-reviews and pushes plainly from the host.
-  // shouldRemedy gates whether to remedy (one attempt per head, a free branch, minimal mounts, no custom sandbox,
-  // non-isolated provider); the remedy runs in its own try/catch — its exceptions must not reach the outer catch, which records
+  // shouldRemedy gates whether to remedy (one attempt per head, a free branch, no custom sandbox, non-isolated
+  // provider; mounts don't gate — since #761 the remedy sessions run in the remedy sandbox project.remedySandbox
+  // forcing minimal mounts per session, so non-minimal configs remedy too); the remedy runs in its own try/catch — its exceptions must not reach the outer catch, which records
   // an accept failure event, while the remedy's own failures already bottom out as a RemedyResult with the remedy
   // comment posted, and re-recording would amplify one acceptance into two failures. The remedy never changes the
   // returned value: conflict comes back as before (the combo bouncer records it), and an ok remedy is picked up
@@ -5380,10 +5390,9 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
   const conflictRemedy = async (baseSha: string): Promise<void> => {
     const judge = shouldRemedy(c, {
       branchBusy: [...running.values()].some((i) => i.branch === c.branch),
-      mountsMode: project.runPolicy.mounts?.mode ?? "default",
-      // 自定义 sandbox 不按 runPolicy.mounts 收窄挂载（只有默认沙箱按它收窄），minimal 对它不算数——不补救。
-      // A custom sandbox doesn't narrow mounts by runPolicy.mounts (only the default one does), so minimal doesn't
-      // count for it — no remedy.
+      // 自定义 sandbox 不按 runPolicy.mounts 收窄挂载（只有默认沙箱按它收窄），按会话强制 minimal 对它也不生效——不补救。
+      // A custom sandbox doesn't narrow mounts by runPolicy.mounts (only the default one does), so forcing minimal per
+      // session has no effect for it either — no remedy.
       customSandbox: project.customSandbox,
       isolated: isIsolated(),
     });
@@ -5408,6 +5417,14 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       log: console.log,
       warn: console.warn,
       openSandbox: async () => {
+        // 补救会话必须用按会话强制 minimal 挂载的补救沙箱（project.remedySandbox，#761）：默认沙箱项目一定有；
+        // undefined（自定义沙箱项目）时抛错，绝不退回主沙箱——主沙箱的 .git 可能可写，agent 写进 .git/config 的
+        // 代码会在宿主机随后的 push 里执行（fail-closed）。shouldRemedy 已把自定义沙箱挡下，这是第二道保险。
+        // The remedy sessions must use the remedy sandbox forcing minimal mounts per session (project.remedySandbox,
+        // #761): default-sandbox projects always have one; undefined (custom-sandbox projects) throws, never falling
+        // back to the main sandbox — its .git may be writable, and code the agent writes into .git/config would run in
+        // the host's later push (fail-closed). shouldRemedy already gates custom sandboxes; this is the second layer.
+        if (project.remedySandbox === undefined) throw new Error(t("补救沙箱缺失：自定义沙箱项目不补救（见 #761）", "the remedy sandbox is missing: custom-sandbox projects don't remedy (see #761)"));
         const s = withGitSetupRetry(
           await sandcastle.createSandbox({
             branch: c.branch,
@@ -5417,7 +5434,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
             // The container-level env blanks the platform token keys like the acceptance session (blankedTokenEnv):
             // tokens from .env or the host never reach the remedy sandbox, with the noForgeToken credential list as
             // the second layer at the session level (#706 covers the accept phase only).
-            sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
+            sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`, project.remedySandbox),
             copyToWorktree,
             timeouts: GIT_SETUP_TIMEOUTS,
           }),
