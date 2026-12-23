@@ -109,6 +109,13 @@ describe("只读运维命令", () => {
     expect(r.stdout).toContain("No limit records");
   }, 30_000);
 
+  it("--help 中英两份都列出 sandpipe ui（#682 验收标准 1）", () => {
+    const en = runCli(["--help"]);
+    expect(en.stdout).toContain("sandpipe ui [--port <port>]");
+    const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
+    expect(zh.stdout).toContain("sandpipe ui [--port <端口>]");
+  }, 30_000);
+
   it("--help 的 --scope 说明中英两份都列出 label / assignee 写法、逗号「且」和没指派人也接（验收标准 1、2）", () => {
     const en = runCli(["--help"]);
     for (const part of ["label:<name>", "assignee:<login>", "assignee:@me", "unassigned"]) expect(en.stdout).toContain(part);
