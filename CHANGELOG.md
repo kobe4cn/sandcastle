@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- 沙箱启动时 `.keep` 占位目录的 EEXIST 警告不再刷屏（#924）：`src/sandbox/podman.ts` 新增导出纯函数 `keepWarning(keep, err, st)`，放占位目录失败的警告文案由它判定——EEXIST 且 `lstatSync(keep, { throwIfNoEntry: false })` 查出路径已经是目录就静默当成功（并发建沙箱时的竞态会报 EEXIST，目录其实建出来了；lstat 不跟随符号链接），被普通文件 / 符号链接等占住才警告，写明是什么类型、提示 git fsck 会报 badRefName、建议 `rm <keep>`（下次启动会自动建成目录）；其他错误（含不带 code 的）照旧打原来的「建不出来」警告。放 `.keep` 失败只警告、沙箱照常启动的行为不变。`test/sandbox-podman.test.ts` 新增 9 条（目录已存在不警告、真实 fs 的文件占用恰好一行警告、EACCES 照旧警告、英文文案、`keepWarning` 纯函数五条），变异验证：去掉目录静默分支、禁掉 EEXIST 分支各自打红后还原（closes #924）
+- 沙箱启动时 `.keep` 占位目录的 EEXIST 警告不再刷屏（#924）：`src/sandbox/podman.ts` 新增导出纯函数 `keepWarning(keep, err, st)`，放占位目录失败的警告文案由它判定——EEXIST 且 `lstatSync(keep, { throwIfNoEntry: false })` 查出路径已经是目录就静默当成功（并发建沙箱时的竞态会报 EEXIST，目录其实建出来了；lstat 不跟随符号链接），被普通文件 / 符号链接等占住才警告，写明是什么类型、提示 git fsck 会报 badRefName、建议 `rm <keep>`（下次启动会自动建成目录）；其他错误（含不带 code 的）照旧打原来的「建不出来」警告。放 `.keep` 失败只警告、沙箱照常启动的行为不变。`test/sandbox-podman.test.ts` 新增 11 条（目录已存在不警告、真实 fs 的文件占用恰好一行警告、EACCES 照旧警告、lstat 也失败时只警告一行不抛错两条、英文文案、`keepWarning` 纯函数五条），变异验证：去掉目录静默分支、禁掉 EEXIST 分支各自打红后还原（closes #924）
 
 ## 1.7.1
 
