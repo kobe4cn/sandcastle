@@ -79,20 +79,55 @@ export function reopenCandidates(
   return [...numbers].sort((a, b) => a - b);
 }
 
+/** rebase-from 标记评论的正文格式（#914）：main.ts 在 rebase 补救 force-push 前发，freshSendBacks 按它认；捕获组是 push 前的分支最新提交时间。 / The body format of the rebase-from marker comment (#914): posted by main.ts before a rebase rescue force-pushes and matched here; the capture group is the branch's latest-commit time from before the push. */
+const REBASE_FROM = /<!--\s*sandcastle:rebase-from\s+last=(\S+?)\s*-->/;
+/** ISO 时间，只认 lastCommitAt 的两种真实写法（GitHub 的 `…Z`、GitLab 的 `….000Z`）：last 认不出就忽略标记，不 fail-open。 / ISO time, only the two real lastCommitAt spellings (GitHub's `…Z`, GitLab's `….000Z`): an unrecognisable last ignores the marker instead of failing open. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
 /**
  * PR 上晚于分支最新提交的打回信号（#524）：`changesRequested` 的 review、正文以 command 开头的 review 或评论，
  * 时间上只留 `at > pr.lastCommitAt` 的。比较时间是为了不重复回流：Sandcastle 改完推上新提交后，同一条意见
  * 不再算数。只筛信号，不筛作者——可信与否由调用方判断（#80）。
+ * 传了 `hostLogins` 时认 rebase-from 标记（#914）：宿主机在 rebase 补救 force-push 前发的评论记录 push 前的
+ * 分支最新提交时间，force-push 把 lastCommitAt 推到 rebase 后的提交上，push 前发的打回按旧口径成了旧信号；
+ * 有有效标记时截止时间取 `min(pr.lastCommitAt, 最小的 last)`。标记要同时满足：作者 login 在 hostLogins 里
+ * （不分大小写）、last 是 ISO 格式（认不出忽略这条标记）、标记评论 `at >= pr.lastCommitAt`（revise 推了
+ * 新提交后旧标记失效，旧打回不复活）。不传 `hostLogins` 或没有有效标记时行为和没有标记时逐字一致。
  * The send-back signals on a PR newer than the branch's latest commit (#524): reviews with `changesRequested` or a
  * body starting with command, and comments starting with it, keeping only `at > pr.lastCommitAt`. Comparing times
  * avoids repeated send-backs: once Sandcastle pushes new commits, the same feedback no longer counts. Signals only —
  * trust is the caller's judgement (#80).
+ * With `hostLogins`, rebase-from markers count (#914): a comment the host posts before a rebase rescue force-pushes
+ * records the branch's latest-commit time from before the push — the force-push moves lastCommitAt onto the rebased
+ * commits, so send-backs posted before the push look stale under the plain rule; with a valid marker the cutoff is
+ * `min(pr.lastCommitAt, the smallest last)`. A marker must satisfy all of: its author's login is in hostLogins
+ * (case-insensitive), last is ISO (an unrecognisable one ignores that marker), and the marker comment's
+ * `at >= pr.lastCommitAt` (once revise pushes a new commit an old marker expires, so old send-backs don't revive).
+ * Without `hostLogins`, or with no valid marker, the behaviour is byte-identical to having no marker.
  */
-export function freshSendBacks(pr: ForgePr, command: string): { author: Author; at: string }[] {
+export function freshSendBacks(pr: ForgePr, command: string, hostLogins?: readonly string[]): { author: Author; at: string }[] {
+  const logins = new Set(
+    (hostLogins ?? [])
+      .filter((l) => typeof l === "string" && l.length > 0)
+      .map((l) => l.toLowerCase()),
+  );
+  const marks =
+    logins.size === 0
+      ? []
+      : pr.comments
+          .filter((c) => logins.has(c.author.login.toLowerCase()))
+          .flatMap((c) => {
+            const last = REBASE_FROM.exec(c.body)?.[1];
+            return last !== undefined && ISO_TIME.test(last) && c.at >= pr.lastCommitAt ? [last] : [];
+          });
+  // 取较早的一边：force-push 后的 lastCommitAt 在 rebase 提交上，push 前的打回比它早、比标记的 last 晚。
+  // Take the earlier side: after a force-push lastCommitAt sits on the rebased commits, so a pre-push send-back is
+  // older than it but newer than the marker's last.
+  const cutoff = marks.length > 0 ? [pr.lastCommitAt, ...marks].sort()[0]! : pr.lastCommitAt;
   return [
     ...pr.reviews.filter((r) => r.changesRequested || r.body.trim().startsWith(command)),
     ...pr.comments.filter((c) => c.body.trim().startsWith(command)),
   ]
-    .filter((s) => s.at > pr.lastCommitAt)
+    .filter((s) => s.at > cutoff)
     .map((s) => ({ author: s.author, at: s.at }));
 }

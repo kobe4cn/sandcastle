@@ -129,10 +129,15 @@ export function mainBrokenBlocker(open: Pick<ForgeIssue, "number" | "body">[], i
  * (viewPr couldn't read the PR, its error swallowed) returns { sendBackError } too: every read failure counts as
  * a signal, never as a pass. Signals and authors only, no copy; a Request changes review counts as a signal, per
  * `freshSendBacks`.
+ * 传 `hostLogins`（main.ts 里是 [forge.viewerLogin()]）时按 #914 认宿主机发的 rebase-from 标记：rebase 补救
+ * force-push 之后 lastCommitAt 在 rebase 提交上，push 前发的打回也要挡住。
+ * With `hostLogins` ([forge.viewerLogin()] in main.ts), the host's rebase-from markers count per #914: after a
+ * rebase rescue force-pushes, lastCommitAt sits on the rebased commits and send-backs posted before the push must
+ * still hold.
  */
-export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: Author) => boolean): { sendBack: string } | { sendBackError: string } | undefined {
+export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: Author) => boolean, hostLogins?: readonly string[]): { sendBack: string } | { sendBackError: string } | undefined {
   if (!pr) return { sendBackError: t("viewPr 没读到 PR", "viewPr returned no PR") };
-  const fresh = freshSendBacks(pr, command);
+  const fresh = freshSendBacks(pr, command, hostLogins);
   const hit = attempt(() => fresh.find((s) => trusted(s.author)));
   if (!hit.ok) return { sendBackError: hit.out };
   return hit.value ? { sendBack: hit.value.author.login } : undefined;
@@ -168,6 +173,8 @@ export function humanMergeGate(input: {
   command: string;
   /** 可信作者判定（main.ts 里是 isTrustedAuthor）。 / The trusted-author check (isTrustedAuthor in main.ts). */
   trusted(a: Author): boolean;
+  /** 宿主机身份，认 rebase-from 标记用（#914，main.ts 里是 [forge.viewerLogin()]）；读不出来时不传——调用方自己按读失败兜住。 / The host identity, for recognising rebase-from markers (#914; [forge.viewerLogin()] in main.ts); omitted when it can't be read — the caller handles that as a read failure itself. */
+  hostLogins?: readonly string[];
 }): () => HumanMergeHold {
   return () => {
     const r = attempt(input.listIssues);
@@ -178,7 +185,7 @@ export function humanMergeGate(input: {
       if (!pl.ok) return { error: pl.out, on: "pr" as const };
       if (pl.value.includes(input.label)) return { label: input.label, on: "pr" as const };
     }
-    return sendBackHold(input.viewPr(), input.command, input.trusted);
+    return sendBackHold(input.viewPr(), input.command, input.trusted, input.hostLogins);
   };
 }
 

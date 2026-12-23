@@ -107,4 +107,87 @@ describe("freshSendBacks", () => {
     });
     expect(freshSendBacks(signals, "/sandcastle").map((s) => s.author.login)).toEqual(["kobe", "kobe"]);
   });
+
+  // rebase 补救 force-push 后 lastCommitAt 变成 rebase 提交的时间，push 前发的打回按旧口径成了旧信号（#914）；
+  // 宿主机 push 前发的 rebase-from 标记把截止时间拉回 push 前，等 CI / rebase 期间的打回照样算新。
+  // After a rebase rescue force-push, lastCommitAt becomes the rebased commit's time and send-backs posted before
+  // the push look stale under the plain rule (#914); a rebase-from marker posted by the host before the push pulls
+  // the cutoff back, so send-backs left while CI / the rebase ran still count as fresh.
+  it("宿主机在 force-push 前发的 rebase-from 标记让 push 前的打回也算新（AC1）", () => {
+    const marked = pr({
+      lastCommitAt: "2026-12-02T00:00:00Z", // force-push 后 rebase 提交的时间
+      comments: [
+        { body: "<!-- sandcastle:rebase-from last=2026-12-01T00:00:00Z -->\nSandcastle 准备 rebase 并 force-push。", author: { login: "host", bot: false }, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 打回：等 CI 期间发的", author, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(freshSendBacks(marked, "/sandcastle", ["host"])).toEqual([{ author, at: "2026-12-01T12:00:00Z" }]);
+  });
+
+  it("标记评论早于分支最新提交（revise 已推新提交）时失效，旧打回不复活（AC2）", () => {
+    const expired = pr({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: "<!-- sandcastle:rebase-from last=2026-12-01T00:00:00Z -->", author: { login: "host", bot: false }, at: "2026-12-01T00:00:00Z" },
+        { body: "/sandcastle 旧意见", author, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(freshSendBacks(expired, "/sandcastle", ["host"])).toEqual([]);
+  });
+
+  it("非宿主机写的标记被忽略，伪造的标记不能让旧打回复活（AC2）", () => {
+    const forged = pr({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: "<!-- sandcastle:rebase-from last=2026-12-01T00:00:00Z -->", author, at: "2026-12-02T00:05:00Z" }, // 作者不在 hostLogins 里
+        { body: "/sandcastle 旧意见", author, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(freshSendBacks(forged, "/sandcastle", ["host"])).toEqual([]);
+  });
+
+  it("宿主机 login 不区分大小写（同 bodiesBy 的口径）", () => {
+    const marked = pr({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: "<!-- sandcastle:rebase-from last=2026-12-01T00:00:00Z -->", author: { login: "host", bot: false }, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 打回", author, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(freshSendBacks(marked, "/sandcastle", ["HOST"])).toEqual([{ author, at: "2026-12-01T12:00:00Z" }]);
+  });
+
+  it("last 不是 ISO 时间格式的标记被忽略，不 fail-open 成全部算新", () => {
+    const bad = pr({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: "<!-- sandcastle:rebase-from last=昨天 -->", author: { login: "host", bot: false }, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 旧意见", author, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(freshSendBacks(bad, "/sandcastle", ["host"])).toEqual([]);
+  });
+
+  it("多条有效标记取最小的 last，两个标记窗口里的打回也算新", () => {
+    const multi = pr({
+      lastCommitAt: "2026-12-03T00:00:00Z",
+      comments: [
+        { body: "<!-- sandcastle:rebase-from last=2026-12-02T00:00:00Z -->", author: { login: "host", bot: false }, at: "2026-12-03T00:05:00Z" },
+        { body: "<!-- sandcastle:rebase-from last=2026-12-01T00:00:00Z -->", author: { login: "host", bot: false }, at: "2026-12-03T00:06:00Z" },
+        { body: "/sandcastle 打回", author, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(freshSendBacks(multi, "/sandcastle", ["host"]).map((s) => s.at)).toEqual(["2026-12-01T12:00:00Z"]);
+  });
+
+  it("不传 hostLogins 时行为不变：PR 上有标记也仍按 lastCommitAt 筛（AC3）", () => {
+    const marked = pr({
+      lastCommitAt: "2026-12-02T00:00:00Z",
+      comments: [
+        { body: "<!-- sandcastle:rebase-from last=2026-12-01T00:00:00Z -->", author: { login: "host", bot: false }, at: "2026-12-02T00:05:00Z" },
+        { body: "/sandcastle 旧意见", author, at: "2026-12-01T12:00:00Z" },
+      ],
+    });
+    expect(freshSendBacks(marked, "/sandcastle")).toEqual([]);
+  });
 });

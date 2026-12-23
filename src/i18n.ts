@@ -120,6 +120,17 @@ const zh = {
     `Sandcastle 把分支 rebase 到最新的 ${base}（原来和它冲突，${how}；冲突文件：${files}）。rebase 后只跑了 typecheck（通过），**没有重跑测试**：PR 正文 Gate 里的测试结果是 rebase 之前的，合并前请判断是否要补跑。`,
   rebaseHowAgent: "冲突由 agent 处理",
   rebaseHowClean: "rebase 没有冲突",
+  // rebase 补救 force-push 前在 PR 上发的 rebase-from 标记评论（#914，main.ts 的 markRebaseFrom 发）：标记行不翻译
+  // ——freshSendBacks（issue-lists.ts）按同一个 `<!-- sandcastle:rebase-from last=` 开头认，中英文都必须以它开头。
+  // The rebase-from marker comment posted on the PR before a rebase rescue force-pushes (#914, via markRebaseFrom in
+  // main.ts): the marker line isn't translated — freshSendBacks (issue-lists.ts) matches the same
+  // `<!-- sandcastle:rebase-from last=` prefix, so both languages must start with it.
+  rebaseFromMarker: (last: string) =>
+    `<!-- sandcastle:rebase-from last=${last} -->\nSandcastle 准备 rebase 并 force-push 这个分支；在这之前发的 \`/sandcastle\` 打回仍然有效。`,
+  // 发不出标记就不 push（fail-closed）：没有标记，force-push 前发的打回会被当成旧信号漏掉（#914）。
+  // No marker means no push (fail-closed): without one, send-backs posted before the force-push look stale and get missed (#914).
+  reasonRebaseMarkFailed: (err: string) =>
+    `rebase 补救前发不出 rebase-from 标记（${err}），为不漏掉 force-push 之前发的打回，这次没有 push，PR 留给你。`,
   parentClosed: (children: string) => `子票 ${children} 都已关闭，Sandcastle 关闭父票。`,
   // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
@@ -582,6 +593,17 @@ const en: Messages = {
     `Sandcastle rebased this branch onto the latest ${base} (it conflicted; ${how}; conflicting files: ${files}). After the rebase only typecheck was run (passed); **tests were not rerun**: the test results in the Gate section predate the rebase, so decide whether to rerun them before merging.`,
   rebaseHowAgent: "the agent resolved the conflicts",
   rebaseHowClean: "the rebase had no conflicts",
+  // The rebase-from marker comment posted on the PR before a rebase rescue force-pushes (#914, via markRebaseFrom in
+  // main.ts): the marker line isn't translated — freshSendBacks (issue-lists.ts) matches the same
+  // `<!-- sandcastle:rebase-from last=` prefix, so both languages must start with it.
+  // rebase 补救 force-push 前在 PR 上发的 rebase-from 标记评论（#914，main.ts 的 markRebaseFrom 发）：标记行不翻译
+  // ——freshSendBacks（issue-lists.ts）按同一个 `<!-- sandcastle:rebase-from last=` 开头认，中英文都必须以它开头。
+  rebaseFromMarker: (last) =>
+    `<!-- sandcastle:rebase-from last=${last} -->\nSandcastle is about to rebase and force-push this branch; a \`/sandcastle\` send-back posted before this still counts.`,
+  // 发不出标记就不 push（fail-closed）：没有标记，force-push 前发的打回会被当成旧信号漏掉（#914）。
+  // No marker means no push (fail-closed): without one, send-backs posted before the force-push look stale and get missed (#914).
+  reasonRebaseMarkFailed: (err) =>
+    `Couldn't post the rebase-from marker before the rebase rescue (${err}); to not miss send-backs posted before the force-push, nothing was pushed this time and the PR is left for you.`,
   parentClosed: (children: string) => `Child tickets ${children} are all closed; Sandcastle closed this parent ticket.`,
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
   // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
