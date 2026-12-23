@@ -21,9 +21,10 @@ import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
 import { sandcastleEnv } from "../models.ts";
-import { loadProject } from "../profile.ts";
+import type { Forge } from "../forge.ts";
+import { loadProject, type Project } from "../profile.ts";
 import { redactingForge } from "../redact.ts";
-import { rawScope, resolveScope } from "../scope.ts";
+import { rawScope, resolveScope, type Scope } from "../scope.ts";
 import { newToken } from "../sandbox/preview.ts";
 import { gatherTodoInput } from "../todo.ts";
 import { setTermLanguage, t } from "../term.ts";
@@ -175,26 +176,32 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
 
 /**
  * 建待办面板（#686）：读项目配置定语言，forge 过控制台的脱敏（不用 redactKnown——控制台进程没登记运行期秘密，
- * 见 console/redact.ts 的注释），范围照 todo() 解析、只解析一次，gather 包在面板的 try 里每 2 分钟跑一次。
- * loadProject 失败（配置读不到、范围解析不了等）不退出：面板照建，gather 直接抛出原因，第一次 refresh 就把
+ * 见 console/redact.ts 的注释），范围照 todo() 解析、在 gather 里懒解析（第一次成功后缓存，失败只算那一次），gather 包在面板的
+ * try 里每 2 分钟跑一次；建面板本身不连 forge。deps.loadProject 供测试注入。
+ * loadProject 失败（配置读不到等）不退出：面板照建，gather 直接抛出原因，第一次 refresh 就把
  * 原因写进 error，页面显示「拉取失败」。
  * Builds the to-do panel (#686): loads the project config and sets the language, the forge goes through the
  * console's redaction (never redactKnown — the console process has no runtime secrets registered, see
- * console/redact.ts's comment), the scope resolves the way todo() does, once, and gather runs inside the panel's
- * try every 2 minutes. A loadProject failure (config missing, the scope unresolvable and the like) doesn't exit:
- * the panel is still built, gather rethrows the reason, and the first refresh puts it into error for the page's
+ * console/redact.ts's comment), the scope resolves the way todo() does, lazily inside gather (cached after the
+ * first success, a failure counting for that pull only), and gather runs inside the panel's try every 2 minutes;
+ * building the panel never reaches the forge. deps.loadProject is injectable for tests. A loadProject failure
+ * (config missing and the like) doesn't exit: the panel is still built, gather rethrows the reason, and the first
+ * refresh puts it into error for the page's
  * "fetch failed" display.
  */
-async function todoPanelFor(root: string): Promise<ReturnType<typeof todoPanel>> {
+export async function todoPanelFor(
+  root: string,
+  deps: { loadProject?: typeof loadProject } = {},
+): Promise<ReturnType<typeof todoPanel>> {
   const redact = consoleRedactor(root);
+  let project: Project;
+  let forge: Forge;
   try {
-    const project = await loadProject();
+    project = await (deps.loadProject ?? loadProject)();
     setTermLanguage(project.language);
     // 脱敏层照 todo() 的真实运行路径（redactingForge），写文案的调用这里没有、只读列表。 / The redaction layer
     // follows todo()'s real-run path (redactingForge); the text-writing calls don't exist here, only list reads.
-    const forge = redactingForge(project.forge, redact);
-    const scope = resolveScope(rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => forge.viewerLogin());
-    return todoPanel({ gather: (now) => gatherTodoInput(forge, project.labels, root, now, scope), redact });
+    forge = redactingForge(project.forge, redact);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return todoPanel({
@@ -204,6 +211,24 @@ async function todoPanelFor(root: string): Promise<ReturnType<typeof todoPanel>>
       redact,
     });
   }
+  const { labels } = project;
+  // 范围在 gather 里懒解析：`assignee:@me` 要同步连 forge（gh api user），不能卡在 listen 之前；第一次成功才
+  // 缓存，解析抛错就让这次 gather 抛出、由 refresh 写进 error，下一次定时 refresh 再试。
+  // The scope resolves lazily inside gather: `assignee:@me` reaches the forge synchronously (gh api user), which
+  // must not block before listen; it's cached only after the first success, and a throw fails just this gather —
+  // refresh puts it into error and the next timed refresh tries again.
+  let scope: Scope | undefined;
+  let resolved = false;
+  return todoPanel({
+    gather: (now) => {
+      if (!resolved) {
+        scope = resolveScope(rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => forge.viewerLogin());
+        resolved = true;
+      }
+      return gatherTodoInput(forge, labels, root, now, scope);
+    },
+    redact,
+  });
 }
 
 /**

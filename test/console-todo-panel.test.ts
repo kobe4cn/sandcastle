@@ -9,8 +9,11 @@
 // synchronously, so a throw must not take the console process down); state() only reads the cache and never touches
 // gather; close() clears the timer. The clock is injected and fake timers drive the interval.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { todoPanelFor } from "../src/console/server.ts";
 import { todoPanel } from "../src/console/todo-panel.ts";
-import type { ForgeIssue } from "../src/forge.ts";
+import type { Forge, ForgeIssue } from "../src/forge.ts";
+import { DEFAULT_LABELS, type Project } from "../src/profile.ts";
+import { setTermLanguage } from "../src/term.ts";
 
 const NOW = Date.parse("2026-12-23T07:00:00.000Z");
 /** 假秘密：失败原因里的值，断言脱敏后带不出去。 / A fake secret inside the failure reason, asserted gone after redaction. */
@@ -114,5 +117,43 @@ describe("todoPanel", () => {
     panel.close();
     vi.advanceTimersByTime(10 * 120_000);
     expect(gather).not.toHaveBeenCalled();
+  });
+});
+
+describe("todoPanelFor", () => {
+  it("范围在 gather 里懒解析：建面板不连 forge，viewerLogin 第一次失败只算这一次，下一次 refresh 恢复（#686 评审）", async () => {
+    const prev = process.env.SANDCASTLE_SCOPE;
+    process.env.SANDCASTLE_SCOPE = "assignee:@me";
+    const viewerLogin = vi.fn<() => string>(() => {
+      throw new Error("gh api user 临时失败");
+    });
+    // 假 forge：只给面板会调到的读方法；票指派给 alice，范围 @me 解析成 alice 后应留下。 / A fake forge with only
+    // the read methods the panel calls; the ticket is assigned to alice, so it stays once @me resolves to alice.
+    const forge = {
+      name: "github",
+      listOpenIssues: (labels: string[]) => (labels[0] === DEFAULT_LABELS.stuck ? [{ ...issue(5), assignees: ["alice"] }] : []),
+      findPr: () => undefined,
+      viewerLogin,
+    } as unknown as Forge;
+    const loadProject = async () => ({ language: "zh", labels: DEFAULT_LABELS, forge }) as unknown as Project;
+    try {
+      const panel = await todoPanelFor(process.cwd(), { loadProject });
+      expect(viewerLogin).not.toHaveBeenCalled();
+      panel.refresh();
+      expect(panel.state().error).toContain("gh api user 临时失败");
+      expect(panel.state().fetchedAt).toBeNull();
+      viewerLogin.mockImplementation(() => "alice");
+      panel.refresh();
+      expect(panel.state().error).toBeUndefined();
+      expect(panel.state().items.map((i) => i.issue)).toEqual(["5"]);
+      // 解析成功后缓存，之后的 refresh 不再查登录名。 / Cached once resolved; later refreshes don't look up the login again.
+      panel.refresh();
+      expect(viewerLogin).toHaveBeenCalledTimes(2);
+      panel.close();
+    } finally {
+      if (prev === undefined) delete process.env.SANDCASTLE_SCOPE;
+      else process.env.SANDCASTLE_SCOPE = prev;
+      setTermLanguage("zh", {});
+    }
   });
 });
