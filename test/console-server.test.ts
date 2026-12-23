@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { consolePage } from "../src/console/page.ts";
 import { startConsole } from "../src/console/server.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
@@ -102,6 +103,33 @@ describe("startConsole", () => {
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(await page.text()).toContain('new EventSource("/events")');
+  });
+
+  it("页面带用量和限额两张表，表头文案在隐藏 span 里（#684 验收标准 1）", async () => {
+    const c = await started();
+    const page = await fetch(`http://localhost:${c.port}/`, { headers: { cookie: await cookieFor(c) }, redirect: "manual" });
+    const html = await page.text();
+    expect(html).toContain('id="usage-table"');
+    expect(html).toContain('id="limits-table"');
+    // vitest 固定中文：表头的隐藏 span 是中文文案。 / Vitest pins Chinese: the headers' hidden spans carry the Chinese copy.
+    expect(html).toContain("恢复时间");
+    expect(html).toContain("7 天");
+    expect(html).toContain("已到期");
+  });
+
+  it("英文页面：两张表的表头和状态文案用英文（#684）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain("Reset at");
+      expect(page).toContain("Recorded at");
+      expect(page).toContain("7 days");
+      expect(page).toContain(">expired<");
+      expect(page).toContain(">waiting<");
+      expect(page).toContain(">none<");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
   });
 
   it("实际绑定的地址就是 127.0.0.1（listen 改绑别处会打红，#682 验收标准 1）", async () => {
