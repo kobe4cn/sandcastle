@@ -33,6 +33,8 @@ tbody tr.run-row { cursor: pointer; }
 pre { background: #f6f6f6; padding: 0.5rem; overflow: auto; max-height: 16rem; font-size: 0.85rem; }
 #usage-table th, #usage-table td, #limits-table th, #limits-table td { border: 1px solid #ccc; padding: 0.2rem 0.6rem; font-size: 0.9rem; }
 td.expired { color: #991b1b; }
+/* 队列面板的说明行（快照过期 / 损坏 / 缺失）用琥珀色提醒。 / The queue panel's note line (stale / corrupt / missing snapshot) warns in amber. */
+#queue-note { color: #92400e; }
 </style>
 </head>
 <body>
@@ -50,6 +52,13 @@ td.expired { color: #991b1b; }
 <span id="l-online" hidden>${label("在线", "online")}</span>
 <span id="l-offline" hidden>${label("离线", "offline")}</span>
 <span id="l-otherHost" hidden>${label("在其他机器", "on another machine")}</span>
+<h2>${label("队列", "Queue")}</h2>
+<p class="lease" id="queue-note" hidden></p>
+<table id="queue">
+<thead><tr><th>${label("票号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>
+<tbody id="queue-body"></tbody>
+</table>
+<p class="lease" id="queue-empty" hidden>${label("没有候选票", "No candidate tickets")}</p>
 <h2>${t("运行状态", "Runs")}</h2>
 <table id="running">
 <thead><tr><th>${label("票号", "Issue")}</th><th>${label("交付 ID", "Delivery")}</th><th>${label("阶段", "Phase")}</th><th>${label("已用时长", "Elapsed")}</th><th>${label("操作", "Actions")}</th></tr></thead>
@@ -88,6 +97,9 @@ td.expired { color: #991b1b; }
 <span id="t-fetched" hidden>${label("拉取于", "fetched at")}</span>
 <span id="t-failed" hidden>${label("拉取失败，数据来自", "fetch failed; data from")}</span>
 <span id="t-pending" hidden>${label("尚未拉取", "not fetched yet")}</span>
+<span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
+<span id="q-running" hidden>${label("在跑", "running")}</span>
+<span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
 <script>
 "use strict";
 var LABEL = {
@@ -105,6 +117,11 @@ var TODO_META = {
   fetched: document.getElementById("t-fetched").textContent,
   failed: document.getElementById("t-failed").textContent,
   pending: document.getElementById("t-pending").textContent
+};
+var QUEUE_LABEL = {
+  scheduled: label("q-scheduled"),
+  running: label("q-running"),
+  skipped: label("q-skipped")
 };
 var ACT = {
   cancel: label("a-cancel"),
@@ -270,6 +287,66 @@ function renderTodo(snap) {
   });
   document.getElementById("todo-empty").hidden = items.length !== 0;
 }
+// 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（票号校验过才给 href），这里只渲染；链接仍只认
+// https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。
+// The queue panel (console 6, #688): the reasons and links are computed server-side (an href only for validated
+// numbers); this only renders, links still take only https:// urls and every value goes through textContent. A
+// stale snapshot shows the note above the rows as usual; a corrupt / missing one leaves just the note.
+function renderQueue(snap) {
+  var q = snap.queue;
+  var note = document.getElementById("queue-note");
+  if (q && q.note) {
+    note.textContent = q.note;
+    note.hidden = false;
+  } else {
+    note.textContent = "";
+    note.hidden = true;
+  }
+  // 只有 fresh 快照才可能是「空队列」；fresh / stale 列出行（stale 的 note 写明数据时刻）；缺失 / 损坏 / 认不出
+  // 的状态（或没有 q）只显示 note（fail-closed）。
+  // Only a fresh snapshot can be an "empty queue"; fresh / stale list the rows (stale's note dates the data); a
+  // missing / corrupt / unknown status (or no q) shows just the note (fail-closed).
+  var fresh = !!q && q.status === "fresh";
+  var listed = fresh || (!!q && q.status === "stale");
+  var rows = (listed && q.rows) || [];
+  document.getElementById("queue").hidden = rows.length === 0;
+  document.getElementById("queue-empty").hidden = !(fresh && rows.length === 0);
+  var body = document.getElementById("queue-body");
+  body.textContent = "";
+  rows.forEach(function (r) {
+    var tr = document.createElement("tr");
+    var num = document.createElement("td");
+    var url = safeUrl(r.href);
+    var issue = document.createElement(url ? "a" : "span");
+    issue.textContent = "#" + r.issue;
+    if (url) {
+      issue.href = url;
+      issue.target = "_blank";
+      issue.rel = "noopener noreferrer";
+    }
+    num.appendChild(issue);
+    tr.appendChild(num);
+    var state = document.createElement("td");
+    state.textContent = QUEUE_LABEL[r.state] || r.state;
+    tr.appendChild(state);
+    var why = document.createElement("td");
+    if (r.reason) why.appendChild(document.createTextNode(r.reason + " "));
+    (r.links || []).forEach(function (l, i) {
+      if (i > 0) why.appendChild(document.createTextNode(" "));
+      var url2 = safeUrl(l.href);
+      var link = document.createElement(url2 ? "a" : "span");
+      link.textContent = l.text;
+      if (url2) {
+        link.href = url2;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+      why.appendChild(link);
+    });
+    tr.appendChild(why);
+    body.appendChild(tr);
+  });
+}
 function show(snap) {
   var el = document.getElementById("controller");
   el.textContent = LABEL[snap.controller] || snap.controller;
@@ -281,6 +358,7 @@ function show(snap) {
   renderRunning(snap);
   showTables(snap);
   renderTodo(snap);
+  renderQueue(snap);
 }
 /* 档案名来自本机的不可信文件，这里只走 createElement + textContent，不用 innerHTML。 / Profile names come from untrusted local files, so this only uses createElement + textContent, never innerHTML. */
 function showTables(snap) {

@@ -1,0 +1,172 @@
+// 控制台「队列和阻塞原因」面板（控制台 6，#688）：读 #687 写的 .sandcastle/logs/queue.json，把每张候选票的
+// 状态和没开工的原因列出来。控制台是派生视图不是真相源（ADR 0009、ADR 0018）：只读快照文件、不连平台；
+// issue 链接的仓库地址由 repoWebBase 解析本地 git remote 拼（不调 forge.issueUrl——那会调平台接口）。
+// queue.json 是本机不可信输入：先 statSync，超过 1 MB 按「损坏」处理（不整读、不 parse——SSE 每 2 秒读一次）；
+// 票号去掉 # 后全是数字才拼 href；损坏、at 解析不出一律 fail-closed 显示「读不了」，绝不当成空队列。
+// The console's queue-and-blockers panel (console 6, #688): reads the .sandcastle/logs/queue.json that #687
+// writes, listing every candidate ticket's state and why it didn't start. The console is a derived view, not the
+// source of truth (ADR 0009, ADR 0018): it reads only the snapshot file and never reaches the platform; the issue
+// links' repo base is built by repoWebBase parsing the local git remote (never forge.issueUrl — that calls the
+// platform). queue.json is untrusted local input: statSync first, over 1 MB counts as corrupt (never read or
+// parsed whole — SSE pushes every 2 seconds); an href is built only when the issue number, minus its #, is all
+// digits; corrupt or an unparseable at fail closed to "unreadable", never shown as an empty queue.
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import { parseRemoteUrl } from "../detect.ts";
+import { QUEUE_JSON, readQueueSnapshot, type QueueReason, type QueueTicket } from "../queue-snapshot.ts";
+import { trySh, type TryResult } from "../shell.ts";
+import { t } from "../term.ts";
+
+/** 快照文件大小上限：超过按损坏处理（超大文件不能拖住每 2 秒一次的读取）。 / Size cap for the snapshot file: over it counts as corrupt (an oversized file must not slow down the read every 2 seconds). */
+const MAX_BYTES = 1024 * 1024;
+/** 快照多久没更新算过期。 / How long without an update makes the snapshot stale. */
+const STALE_MS = 15 * 60_000;
+
+/** 队列面板的一行：票号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里票号的链接（只有 blockers / missingBlockers 有）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows) and the links for the issue numbers inside that reason (blockers / missingBlockers only). */
+export type QueueRow = {
+  issue: string;
+  href: string | null;
+  state: "scheduled" | "running" | "skipped";
+  reason: string;
+  links: { text: string; href: string | null }[];
+};
+
+/** 一份队列面板：status 是快照的可用性（none 没有文件、corrupt 读不了、stale 过期、fresh 新鲜），at 是快照时刻（none / corrupt 为 null），note 是给页面的说明行（fresh 没有，为 null）。 / One queue panel: status is the snapshot's usability (none: no file, corrupt: unreadable, stale: expired, fresh: current), at is the snapshot instant (null for none / corrupt) and note is the line for the page (null when fresh). */
+export type QueuePanel = {
+  status: "none" | "corrupt" | "stale" | "fresh";
+  at: string | null;
+  note: string | null;
+  rows: QueueRow[];
+};
+
+/**
+ * 票号（可带 #）去掉 # 后必须全是数字才拼进链接；webBase 没解析出来时不给链接、只显示文本。
+ * An issue number (a leading # allowed) only joins a link when, minus the #, it is all digits; without a resolved
+ * webBase there is no link, text only.
+ */
+function issueHref(webBase: string | undefined, issue: string): string | null {
+  if (webBase === undefined) return null;
+  const digits = issue.replace(/^#/, "");
+  return /^\d+$/.test(digits) ? webBase + digits : null;
+}
+
+/** 组内排序键：票号去掉 # 后按数字，认不出数字的排最后。 / The in-group sort key: the issue number, minus its #, numerically; unparseable ones last. */
+function numOf(issue: string): number {
+  const n = Number.parseInt(issue.replace(/^#/, ""), 10);
+  return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+}
+
+/** 一句没开工的原因：每种 kind 都有一句中英说明（文案照 plan() 的跳过日志的口径）。 / One line for why a ticket didn't start: every kind has its zh / en line (worded after plan()'s skip logs). */
+function reasonText(r: QueueReason): string {
+  switch (r.kind) {
+    case "blockers":
+      return t(`在等 ${r.issues.join("、")} 关闭`, `waiting on ${r.issues.join(", ")} to close`);
+    case "missingBlockers":
+      return t(`blocker ${r.issues.join("、")} 不存在或无权访问`, `blocker ${r.issues.join(", ")} doesn't exist or isn't accessible`);
+    case "fileConflict": {
+      let ownerZh: string;
+      let ownerEn: string;
+      if (r.ownerKind === "review") {
+        ownerZh = `等人审的 #${r.owner}`;
+        ownerEn = `#${r.owner}, waiting for review`;
+      } else if (r.ownerKind === "running") {
+        ownerZh = `正在做的 #${r.owner}`;
+        ownerEn = `#${r.owner}, in progress`;
+      } else {
+        ownerZh = `本轮刚排上的 #${r.owner}`;
+        ownerEn = `#${r.owner}, picked this pass`;
+      }
+      return t(`和${ownerZh}都改 ${r.file}`, `it and ${ownerEn} both change ${r.file}`);
+    }
+    case "dependencyBranch":
+      return r.mergedOn === undefined
+        ? t(`查依赖 ${r.blocker} 的合并去向失败，这一轮不动`, `couldn't tell where dependency ${r.blocker} merged; leaving it this pass`)
+        : t(`依赖 ${r.blocker} 合在 \`${r.mergedOn}\`，本票目标是 \`${r.target}\``, `dependency ${r.blocker} merged into \`${r.mergedOn}\` while this ticket targets \`${r.target}\``);
+    case "untrusted":
+      return t("票作者不可信，等人处理", "the ticket's author isn't trusted; left to a human");
+    case "closed":
+      return t("票已关闭（列表滞后）", "the ticket is already closed (stale listing)");
+    case "targetBranch":
+      return t("解析目标分支失败", "resolving the target branch failed");
+    case "cancelledLocally":
+      return t("已本地取消", "cancelled locally");
+    case "noSlot":
+      return t("没有空位，等在跑的交付结束", "no slot; waiting for a running delivery to finish");
+    case "limit":
+      return t("撞了用量限额，等恢复", "hit a usage limit; waiting for the reset");
+  }
+}
+
+/** 原因里要链接的票号：只有 blockers / missingBlockers 把等的那几张列出来。 / The numbers to link inside a reason: only blockers / missingBlockers list the ones being waited on. */
+function reasonLinks(r: QueueReason | undefined, webBase: string | undefined): { text: string; href: string | null }[] {
+  if (!r || (r.kind !== "blockers" && r.kind !== "missingBlockers")) return [];
+  return r.issues.map((issue) => ({ text: issue, href: issueHref(webBase, issue) }));
+}
+
+/** 快照的票折成面板行：scheduled / running 在前、skipped 在后，组内按票号数字升序。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. */
+function panelRows(tickets: QueueTicket[], webBase: string | undefined): QueueRow[] {
+  return tickets
+    .map((tk) => ({
+      issue: tk.issue,
+      href: issueHref(webBase, tk.issue),
+      state: tk.state,
+      reason: tk.reason === undefined ? "" : reasonText(tk.reason),
+      links: reasonLinks(tk.reason, webBase),
+    }))
+    .sort((a, b) => (a.state === "skipped" ? 1 : 0) - (b.state === "skipped" ? 1 : 0) || numOf(a.issue) - numOf(b.issue));
+}
+
+/**
+ * 读一份队列快照成面板：文件不存在 none；超过 1 MB、读不回或 at 解析不出 corrupt（fail-closed，绝不当成空
+ * 队列）；now 之前 15 分钟内没更新 stale（note 带快照时刻、行照常列出，at 晚于 now 按新鲜）；其余 fresh。文案按当前终端
+ * 语言（控制台进程启动时已按项目配置定好）。
+ * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
+ * corrupt (fail-closed, never an empty queue); not updated within 15 minutes before now is stale (the note carries
+ * the snapshot instant and the rows still list, an at after now counts as fresh); anything else is fresh. Copy follows the current
+ * terminal language (the console process pins it from the project config at startup).
+ */
+export function queuePanel(root: string, now: Date, webBase: string | undefined): QueuePanel {
+  let size: number;
+  try {
+    size = statSync(join(root, QUEUE_JSON)).size;
+  } catch {
+    return { status: "none", at: null, note: t("还没有队列快照", "No queue snapshot yet"), rows: [] };
+  }
+  const unreadable = (): QueuePanel => ({ status: "corrupt", at: null, note: t("队列快照读不了（损坏）", "The queue snapshot can't be read (corrupt)"), rows: [] });
+  // 超大文件先按大小挡住，再读内容：两步都 fail-closed。 / The oversized file is stopped by size before reading: both steps fail closed.
+  if (size > MAX_BYTES) return unreadable();
+  const snap = readQueueSnapshot(root);
+  if (snap === undefined) return unreadable();
+  const atMs = Date.parse(snap.at);
+  if (Number.isNaN(atMs)) return unreadable();
+  if (now.getTime() - atMs > STALE_MS) {
+    return {
+      status: "stale",
+      at: snap.at,
+      note: t(`控制进程可能未运行，队列数据来自 ${snap.at}`, `the control process may not be running; queue data is from ${snap.at}`),
+      // 数据照样列出：note 说的就是这些行来自 snap.at。 / The rows still list: the note says they're from snap.at.
+      rows: panelRows(snap.tickets, webBase),
+    };
+  }
+  return { status: "fresh", at: snap.at, note: null, rows: panelRows(snap.tickets, webBase) };
+}
+
+/**
+ * 从本地 git remote 解析项目在平台上的 issue 地址前缀（github：https://host/path/issues/，gitlab：
+ * https://host/path/-/issues/）。`git remote get-url origin` 经注入的 run 调（默认 trySh，参数数组、不拼
+ * shell 字符串，控制台只在启动时跑一次）；remote 解析不出（unknown）、命令失败或 host / path 校验不过时返回
+ * undefined，页面只显示票号、不链接。
+ * Resolves the platform's issue-URL prefix from the local git remote (github: https://host/path/issues/, gitlab:
+ * https://host/path/-/issues/). `git remote get-url origin` goes through the injected run (trySh by default, an
+ * args array, never a shell string — the console runs it once at startup); an unparseable remote (unknown), a
+ * failed command or a host / path failing validation gives undefined, and the page shows bare numbers, no links.
+ */
+export function repoWebBase(root: string, run: (args: string[]) => TryResult = (args) => trySh("git", args)): string | undefined {
+  const r = run(["-C", root, "remote", "get-url", "origin"]);
+  if (!r.ok) return undefined;
+  const remote = parseRemoteUrl(r.out);
+  if (remote.kind === "unknown" || remote.host === undefined || remote.path === undefined) return undefined;
+  // host 只认字母数字点连字符（防 URL 特殊字符），path 只认 \w 点连字符的层级（防空格、分号等）。 / The host only takes alphanumerics, dots and hyphens (URL metacharacters out); the path only \w, dots and hyphens per level (spaces, semicolons and the like out).
+  if (!/^[A-Za-z0-9.-]+$/.test(remote.host) || !/^[\w.-]+(\/[\w.-]+)*$/.test(remote.path)) return undefined;
+  return remote.kind === "github" ? `https://${remote.host}/${remote.path}/issues/` : `https://${remote.host}/${remote.path}/-/issues/`;
+}

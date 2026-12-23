@@ -25,6 +25,7 @@ import { createNonces, handleAction, matchApiRoute } from "./actions.ts";
 import { consolePage } from "./page.ts";
 import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
+import { repoWebBase } from "./queue-panel.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
 import { sandcastleEnv } from "../models.ts";
 import type { Forge } from "../forge.ts";
@@ -94,7 +95,11 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // line before serialization (a secret with quotes, backslashes or newlines never matches after the whole-string
   // pass), then the whole JSON-serialized string goes through once more as the second layer.
   const redact = consoleRedactor(o.root);
-  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact), ...(o.todo ? { todo: o.todo.state() } : {}) }));
+  // 队列面板的 issue 链接前缀启动时算一次（解析本地 git remote，不连平台）；不能每 2 秒跑一次 git。
+  // The queue panel's issue-URL prefix is computed once at startup (parsing the local git remote, never the
+  // platform); git must not run every 2 seconds.
+  const webBase = repoWebBase(o.root);
+  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase), ...(o.todo ? { todo: o.todo.state() } : {}) }));
   const clients = new Set<Client>();
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
