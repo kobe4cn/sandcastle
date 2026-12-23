@@ -1,0 +1,107 @@
+// 控制台快照：offline / online / otherHost 三种判定 + 脱敏 helper 把 .sandcastle/.env 里的秘密值换掉。
+// Console snapshot: the offline / online / otherHost judgments + the redaction helper swapping out a
+// .sandcastle/.env secret.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { consoleRedactor } from "../src/console/redact.ts";
+import { consoleSnapshot } from "../src/console/snapshot.ts";
+import { writeLease } from "../src/lease.ts";
+import { runLockPath } from "../src/lifecycle.ts";
+import { redactKnown, redactSecrets, registerSecret, resetSecretsForTest } from "../src/redact.ts";
+
+const dirs: string[] = [];
+const tempDir = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "sandpipe-console-snap-"));
+  dirs.push(d);
+  return d;
+};
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  resetSecretsForTest();
+});
+
+/** 注入的探测：host 是 here、pid 活着、procStart 对得上。 / Injected probes: host "here", a live pid, a matching procStart. */
+const here = (over: { hostname?: () => string; alive?: () => boolean } = {}) => ({
+  hostname: over.hostname ?? (() => "here"),
+  alive: over.alive ?? (() => true),
+  procStart: () => "111",
+  machineId: () => undefined,
+  now: () => new Date("2026-12-23T08:00:00.000Z"),
+});
+
+describe("consoleSnapshot", () => {
+  it("没有 run.lock：offline，租约为 null", () => {
+    const s = consoleSnapshot(tempDir(), here());
+    expect(s.controller).toBe("offline");
+    expect(s.lease).toBeNull();
+    expect(s.at).toBe("2026-12-23T08:00:00.000Z");
+  });
+
+  it("租约解析不出（坏 JSON）：offline", () => {
+    const root = tempDir();
+    mkdirSync(dirname(runLockPath(root)), { recursive: true });
+    writeFileSync(runLockPath(root), "{not json");
+    expect(consoleSnapshot(root, here()).controller).toBe("offline");
+  });
+
+  it("租约有效且同机：online，带 pid / host", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    const s = consoleSnapshot(root, here());
+    expect(s.controller).toBe("online");
+    expect(s.lease).toEqual({ pid: 333, host: "here", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+  });
+
+  it("同机但 pid 死了（租约失效）：offline，租约还带回去（页面能看出旧锁是谁的）", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    const s = consoleSnapshot(root, here({ alive: () => false }));
+    expect(s.controller).toBe("offline");
+    expect(s.lease?.pid).toBe(333);
+  });
+
+  it("租约有效但 host 不是本机：otherHost（云上的机器看）", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    const s = consoleSnapshot(root, here({ hostname: () => "elsewhere" }));
+    expect(s.controller).toBe("otherHost");
+    expect(s.lease?.host).toBe("here");
+  });
+
+  it("hostname 不同但本机标识相同：online（macOS 变过名，#483 口径）", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", machineId: "m1", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    const s = consoleSnapshot(root, { ...here({ hostname: () => "elsewhere" }), machineId: () => "m1" });
+    expect(s.controller).toBe("online");
+  });
+});
+
+describe("consoleRedactor", () => {
+  it(".sandcastle/.env 里的秘密值经它替换成 ***，运行期登记的值也遮（另起的进程登记不到，两层都要）", () => {
+    resetSecretsForTest();
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle", ".env"), "MY_TOKEN=supersecret99value\n");
+    // 租约的 host 写成「.env 秘密值 - 运行期秘密值」拼起来的串，快照里真的带出两段，两层脱敏各遮掉一半。 / The lease's host is the .env secret and the runtime secret joined by a dash, so the snapshot really carries both and each layer masks its half.
+    writeLease(runLockPath(root), { pid: 333, host: "supersecret99value-runtime-only-12345", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    const start = process.cwd();
+    process.chdir(root);
+    try {
+      // sandcastleEnv() 按进程当前目录读 .sandcastle/.env，进目录再组装。 / sandcastleEnv() reads .sandcastle/.env from the process cwd, so assemble from inside it.
+      const redact = consoleRedactor(root);
+      registerSecret("runtime-only-12345");
+      const raw = JSON.stringify(consoleSnapshot(root));
+      const out = redact(raw);
+      expect(raw).toContain("supersecret99value-runtime-only-12345");
+      expect(out).toBe(redactKnown(redactSecrets(raw, ["supersecret99value"])));
+      expect(out).not.toContain("supersecret99value");
+      expect(out).not.toContain("runtime-only-12345");
+      expect(out).toContain("***-***");
+    } finally {
+      process.chdir(start);
+    }
+  });
+});

@@ -43,6 +43,9 @@ const help = () =>
                       --dry-run 只列候选，不删任何东西）
   sandpipe preview <票号> [--ttl <分钟>] [--close]  打开这张票正在跑的沙箱里的应用（本机 127.0.0.1、token 鉴权、
                       到期自动失效，沙箱关闭时一起关；--close 提前撤销；要配 preview）
+  sandpipe ui [--port <端口>]  本机控制台（ADR 0018）：起一个只监听 127.0.0.1 的网页，浏览器打开打印出来的链接
+                      （带 token，换成 cookie 后一直有效到 Ctrl-C），看控制进程在线 / 离线 / 在其他机器，
+                      SSE 每 2 秒刷新；页面上的文本都过脱敏
   sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不开票（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
   sandpipe promote <分支>  为集成分支对 baseBranch 开 PR（只开不合并，交给人审核）：正文列出分支上合入的票和相对
                       baseBranch 的提交数；同一分支已有 open PR 时只更新正文；分支不存在、相对 baseBranch 没有新
@@ -107,6 +110,10 @@ const help = () =>
                       delivery history, request files (no forge); --dry-run only lists candidates, removing nothing
   sandpipe preview <issue> [--ttl <minutes>] [--close]  open the app in the ticket's live sandbox (host 127.0.0.1 only,
                       token auth, expires on its own, closed with the sandbox; --close revokes early; needs preview)
+  sandpipe ui [--port <port>]  the local console (ADR 0018): starts a web page bound to 127.0.0.1 only; open the
+                      printed link (carries the token, swapped for a cookie that lasts until Ctrl-C) to watch the
+                      control process's online / offline / on-another-machine state, refreshed by SSE every 2
+                      seconds; everything shown on the page goes through redaction
   sandpipe baseline    run the full gate once against origin/main in a sandbox, report only (when onboarding, see docs/onboarding-checklist.md)
   sandpipe promote <branch>  open a PR from an integration branch to baseBranch (opened only, never merged; for a human
                       to review): the body lists the tickets merged into the branch and the commits ahead of baseBranch;
@@ -181,6 +188,10 @@ try {
   // preview（S11d #285）：动态 import，不加载 main.ts；读项目配置的 preview、起预览网关容器，不连 forge。
   // preview (S11d #285): dynamically imported, never loading main.ts; reads the project's preview config and starts a preview gateway container, contacting no forge.
   else if (cmd === "preview") await (await import("./sandbox/preview.ts")).preview(rest);
+  // ui（#682、ADR 0018）：本机控制台，动态 import——console/ 只读本地文件，不加载 main.ts、不连 forge。
+  // ui (#682, ADR 0018): the local console, dynamically imported — console/ only reads local files, never loads
+  // main.ts, never contacts the forge.
+  else if (cmd === "ui") await (await import("./console/server.ts")).ui(rest);
   // promote（#586、ADR 0016）：为集成分支对 baseBranch 开 PR（只开不合），动态 import——promote.ts 只读配置，不加载 main.ts。
   // promote (#586, ADR 0016): opens a PR from an integration branch to baseBranch (opened only, never merged), dynamically imported — promote.ts reads only the config and never loads main.ts.
   else if (cmd === "promote") await (await import("./promote.ts")).promote(rest);

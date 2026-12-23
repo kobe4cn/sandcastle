@@ -1,0 +1,41 @@
+// 控制台（sandpipe ui，ADR 0018）的快照：只读 run.lock 租约、判定控制进程在不在线。
+// 不走 summarize（src/ops.ts）：它每次都要读 events.jsonl、交付当前状态和尝试历史，SSE 每 2 秒推一次太重。
+// The console's (sandpipe ui, ADR 0018) snapshot: reads only the run.lock lease to tell whether the control process
+// is up. Never goes through summarize (src/ops.ts): that one reads events.jsonl, the current delivery states and the
+// attempt history on every call, too heavy for an SSE push every 2 seconds.
+import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
+import { runLockPath } from "../lifecycle.ts";
+
+/** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
+export type ControllerState = "online" | "offline" | "otherHost";
+
+/** 一次快照：判定时刻、控制进程状态和读到的租约（没有或读不出为 null）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state and the lease read (null when missing or unreadable); every text field still goes through redaction before reaching the page. */
+export type ConsoleSnapshot = {
+  at: string;
+  controller: ControllerState;
+  lease: { pid: number; host: string; startedAt: string; heartbeatAt: string } | null;
+};
+
+/**
+ * 读一次 run.lock 租约出快照（deps 注入探测与时刻，测试用）。判定照 ops.ts 的 summarize 口径：
+ * 没有文件、解析不出或租约失效（同机 pid 死了 / 被复用）算 offline，有效且同机算 online，有效但不同机算 otherHost。
+ * Reads the run.lock lease once into a snapshot (deps injects the probes and the clock, for tests). The judgment
+ * follows summarize's rules in ops.ts: a missing file, an unparseable one or an invalid lease (a dead or reused pid
+ * on this machine) is offline, valid on this machine is online, valid from another machine is otherHost.
+ */
+export function consoleSnapshot(root: string, deps: LeaseDeps = {}): ConsoleSnapshot {
+  const localHost = deps.hostname?.() ?? hostname();
+  let lease: ReturnType<typeof readLease> = null;
+  try {
+    lease = readLease(readFileSync(runLockPath(root), "utf8"), localHost);
+  } catch {
+    // 文件不在或读不了：没有租约（离线）。 / Missing or unreadable file: no lease (offline).
+  }
+  const at = (deps.now?.() ?? new Date()).toISOString();
+  // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
+  const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
+  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null };
+  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null };
+}
