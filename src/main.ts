@@ -104,7 +104,7 @@ import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, ex
 import { PREP_BRANCH, resetPrepBase } from "./prep-base.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
-import { mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady, sendBackHold } from "./merge-flow.ts";
+import { humanMergeGate, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady } from "./merge-flow.ts";
 import { configDir, loadProject } from "./profile.ts";
 import { nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
 import {
@@ -3747,7 +3747,8 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   // 标签也生效；标签谁打的不查（这个标签只会让合并更严，ADR 0006 不适用），打回信号只认可信作者（ADR 0006，
   // sendBackHold 判）。读出错一律按有标签 / 有信号处理（fail-closed）。forge 没实现 prLabels（自定义 forge）时
   // 跳过 PR 标签检查，票标签和打回信号的检查照常做（代拍板：读失败才算 fail-closed，没实现这个方法不算）。
-  // 不调 markWaitingMain：不是在等 main 修好，等人合并。
+  // 不调 markWaitingMain：不是在等 main 修好，等人合并。判定抽在 merge-flow.ts 的 humanMergeGate（#913 评审，
+  // 闸门本身要有测试锁住），这里只接线。
   // Re-read the labels on the ticket and the PR once before merging, then check the PR's send-back signals (#641,
   // #913): a ticket or PR carrying labels.humanMerge isn't auto-merged even after the gate and review pass; the PR
   // stays for a human. A /sandcastle comment or Request changes left by a trusted author after the branch's latest
@@ -3759,19 +3760,17 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   // carrying the label / having a signal (fail-closed). When the forge doesn't implement prLabels (a custom forge)
   // the PR-label check is skipped and the ticket-label and send-back checks run as usual (a decided call: only a
   // failing read is fail-closed; a missing method isn't one). No markWaitingMain: it waits for a human, not for main
-  // to be fixed.
-  humanMergeHold: () => {
-    const r = attempt(() => forge.listOpenIssues([LABEL.humanMerge]));
-    if (!r.ok) return { error: r.out };
-    if (r.value.some((i) => String(i.number) === issue.id)) return { label: LABEL.humanMerge };
-    const prLabels = forge.prLabels?.bind(forge);
-    if (prLabels) {
-      const pl = attempt(() => prLabels(pr));
-      if (!pl.ok) return { error: pl.out, on: "pr" as const };
-      if (pl.value.includes(LABEL.humanMerge)) return { label: LABEL.humanMerge, on: "pr" as const };
-    }
-    return sendBackHold(forge.viewPr(pr), REVISE_COMMAND, isTrustedAuthor);
-  },
+  // to be fixed. The judgment lives in merge-flow.ts's humanMergeGate (#913 review — the gate itself must be locked
+  // by tests); this only wires it.
+  humanMergeHold: humanMergeGate({
+    issueId: issue.id,
+    label: LABEL.humanMerge,
+    listIssues: () => forge.listOpenIssues([LABEL.humanMerge]),
+    prLabels: forge.prLabels?.bind(forge, pr),
+    viewPr: () => forge.viewPr(pr),
+    command: REVISE_COMMAND,
+    trusted: isTrustedAuthor,
+  }),
   // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
   // 只算挡住这张票目标分支的票（mainBrokenHolding，#602、ADR 0016）：branch:A 的票不挡别的分支的合并。
   // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。

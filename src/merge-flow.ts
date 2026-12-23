@@ -18,6 +18,21 @@ import { t } from "./term.ts";
 import type { Author } from "./trust.ts";
 
 /**
+ * humanMergeHold 一次判定的结果：票或 PR 带 human-merge 标签（on 标出来自哪边，缺省当「票」）、读标签出错
+ * （同样带 on，fail-closed）、PR 上有可信作者的打回、读打回信号出错（fail-closed），或什么都没有（undefined，
+ * 放行）。
+ * The result of one humanMergeHold pass: the ticket or PR carries the human-merge label (on marks which side,
+ * defaulting to the ticket), a label read error (on too, fail-closed), a trusted send-back on the PR, a send-back
+ * read error (fail-closed), or nothing (undefined, merge may proceed).
+ */
+export type HumanMergeHold =
+  | { label: string; on?: "issue" | "pr" }
+  | { error: string; on?: "issue" | "pr" }
+  | { sendBack: string }
+  | { sendBackError: string }
+  | undefined;
+
+/**
  * 合并收尾要的依赖。waitForChecks / sleep / log / warn 不给就用真的，测试里注入假的。
  * Dependencies of the merge finish. waitForChecks / sleep / log / warn default to the real ones; tests inject fakes.
  */
@@ -55,8 +70,8 @@ export type MergeFlowDeps = {
    * 或不给这个依赖返回 undefined。on 缺省时当「票」，旧调用和旧测试不用改。和 mainBrokenHold 一样用平台实时
    * 接口（不用排期时缓存的 issue.labels / forge 的 PR 视图缓存），实现进行到一半才补上的标签、等 CI 期间发的
    * 打回也生效；标签谁打的不查——它只会让合并更严，冒用也只会多留一个 PR（ADR 0006 只放宽可信截面的地方才查
-   * 人）；打回信号只认可信作者（ADR 0006），由 main.ts 的 sendBackHold 判。main.ts 里是 forge.listOpenIssues、
-   * forge.prLabels 和 forge.viewPr。
+   * 人）；打回信号只认可信作者（ADR 0006），由 humanMergeGate 经 sendBackHold 判。main.ts 接进 humanMergeGate
+   * 的是 forge.listOpenIssues、forge.prLabels 和 forge.viewPr。
    * Re-read the human-merge label on the ticket and the PR once before merging, then check the PR's send-back
    * signals (#641, #913): { label } (the actual label name, for the copy) when the ticket carries labels.humanMerge,
    * { label, on: "pr" } when the PR does; error when labels can't be read (on: "pr" for the PR's, the caller treats
@@ -67,10 +82,10 @@ export type MergeFlowDeps = {
    * the labels cached at scheduling or a cached PR view), so a label added mid-implementation or a send-back left
    * while CI runs counts too; whoever added a label isn't checked — it only makes merging stricter, so a forged one
    * just leaves one more PR open (ADR 0006 checks people only where trust widens); a send-back only counts from a
-   * trusted author (ADR 0006), judged by main.ts's sendBackHold. In main.ts this is forge.listOpenIssues,
-   * forge.prLabels and forge.viewPr.
+   * trusted author (ADR 0006), judged by humanMergeGate via sendBackHold. In main.ts this is forge.listOpenIssues,
+   * forge.prLabels and forge.viewPr, wired into humanMergeGate.
    */
-  humanMergeHold?(): { label: string; on?: "issue" | "pr" } | { error: string; on?: "issue" | "pr" } | { sendBack: string } | { sendBackError: string } | undefined;
+  humanMergeHold?(): HumanMergeHold;
   waitForChecks?: typeof waitForChecks;
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string) => void;
@@ -121,6 +136,50 @@ export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: A
   const hit = attempt(() => fresh.find((s) => trusted(s.author)));
   if (!hit.ok) return { sendBackError: hit.out };
   return hit.value ? { sendBack: hit.value.author.login } : undefined;
+}
+
+/**
+ * 组装合并闸门的 humanMergeHold（#913）：把原 main.ts 闭包里的三步判定抽成可测的纯函数，返回值就是
+ * MergeFlowDeps.humanMergeHold 那个零参函数，main.ts 只把 forge 的真的读法接进来。顺序不变：票标签
+ * （listIssues 抛错按读不到票的标签处理）→ PR 标签（prLabels 不给 = forge 没实现这个方法，跳过这步、
+ * 票标签和打回信号照查；抛错按读不到 PR 的标签处理）→ 打回信号（用本模块的 sendBackHold 判，viewPr
+ * 返回 null 也由它兜成 fail-closed）。读失败一律按有标签 / 有信号处理（fail-closed 留 PR），结果形状
+ * 和抽出前逐字一致，文案在 holdOf 里不变。
+ * Assemble the merge gate's humanMergeHold (#913): the three-step judgment from the old main.ts closure extracted
+ * into a testable pure function whose return value is exactly the zero-arg MergeFlowDeps.humanMergeHold; main.ts
+ * only wires the forge's real reads in. Order unchanged: the ticket's labels (a throw from listIssues counts as
+ * unreadable) → the PR's (no prLabels = the forge doesn't implement the method, so the step is skipped while the
+ * ticket-label and send-back checks still run; a throw counts as unreadable) → the send-backs (judged by this
+ * module's sendBackHold, which also turns a null viewPr into fail-closed). Every read failure counts as carrying
+ * the label / having a signal (fail-closed, PR left open); the result shapes are byte-identical to before the
+ * extraction and the copy in holdOf is untouched.
+ */
+export function humanMergeGate(input: {
+  issueId: string;
+  /** human-merge 标签的实际名字（main.ts 里是 LABEL.humanMerge）。 / The actual label name (LABEL.humanMerge in main.ts). */
+  label: string;
+  /** 实时读带 human-merge 标签的开着的票，出错抛（main.ts 里是 forge.listOpenIssues）。 / Live-read the open tickets carrying human-merge, throwing on error (forge.listOpenIssues in main.ts). */
+  listIssues(): { number: number }[];
+  /** 实时读 PR 的标签，出错抛；不给 = forge 没实现（main.ts 里是 forge.prLabels）。 / Live-read the PR's labels, throwing on error; omit = not implemented (forge.prLabels in main.ts). */
+  prLabels?(): string[];
+  /** 实时读 PR 给 sendBackHold，出错返回 null 也算读失败（main.ts 里是 forge.viewPr）。 / Live-read the PR for sendBackHold; a null return counts as a read failure too (forge.viewPr in main.ts). */
+  viewPr(): ForgePr | null;
+  /** 打回命令（main.ts 里是 REVISE_COMMAND）。 / The send-back command (REVISE_COMMAND in main.ts). */
+  command: string;
+  /** 可信作者判定（main.ts 里是 isTrustedAuthor）。 / The trusted-author check (isTrustedAuthor in main.ts). */
+  trusted(a: Author): boolean;
+}): () => HumanMergeHold {
+  return () => {
+    const r = attempt(input.listIssues);
+    if (!r.ok) return { error: r.out };
+    if (r.value.some((i) => String(i.number) === input.issueId)) return { label: input.label };
+    if (input.prLabels) {
+      const pl = attempt(input.prLabels);
+      if (!pl.ok) return { error: pl.out, on: "pr" as const };
+      if (pl.value.includes(input.label)) return { label: input.label, on: "pr" as const };
+    }
+    return sendBackHold(input.viewPr(), input.command, input.trusted);
+  };
 }
 
 /** main-broken 检查要留给人的原因和要打的终端行。 / The reason to leave for a human and the terminal line, from the main-broken check. */
