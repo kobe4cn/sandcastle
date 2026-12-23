@@ -21,6 +21,7 @@
 // inline Chinese/English pairs (t()).
 
 import { basename } from "node:path";
+import { originalShotName } from "./browser-copy.ts";
 import { fenced, quoted } from "./review-context.ts";
 import { pageFiles, withBrowser, type AcceptBrowser } from "./browser-gate.ts";
 import type { Messages } from "./i18n.ts";
@@ -201,8 +202,10 @@ export function acceptPublishBody(report: string, reportPath: string, lead?: str
  * 宿主机评论里伪造认领（CLAIM_RE 不锚定行首，PR 评论会被认领扫描）。alt 在这两步之后走共用的 neutralizeMentions
  * 中和 `@`（#952：文件名带 `@名字` 时宿主机评论会真的通知到人），再把 `\`、`[`、`]` 转义成 `\\`、`\[`、`\]`，
  * 免得文件名把 markdown 图片语法截断——先转 `\`，顺序反了文件名里已有的 `\]` 会重新露出裸 `]`。路径除剥控制
- * 字符和转义 `<!--` 外逐字保留：平台的附件改写按正文里出现的路径匹配，改写不上的截图就是死链，所以 `@` 中和、
- * 括号转义这类会动正常路径字符的处理都不做，路径的 `@` 和括号见 #953。
+ * 字符和转义 `<!--` 外逐字保留：平台的附件改写按正文里出现的路径匹配，改写不上的截图就是死链。逐字保留如今是
+ * 安全的（#953）：截图在 copyBrowserDir 落盘时文件名已规范化（`@ ( ) [ ]`、反引号、空白换成 `_`，同批重名加
+ * `-2` 递增），真从产物目录来的路径里没有可通知的 `@`，也没有截断语法的括号；alt 的 basename 优先取
+ * originalShotName 查出的原名（查不到再退回路径末段，兜住调用方手拼的路径），照旧走中和与转义。
  * The screenshot comment's body on a send-back (#754, pure): a Request changes review posts as the agent and can't
  * carry attachments, so the send-back's screenshots go out as a separate comment under the host identity, its body
  * assembled here — the first line is ACCEPT_PUBLISH_MARK (same reason as acceptPublishBody: acceptContext excludes
@@ -218,8 +221,11 @@ export function acceptPublishBody(report: string, reportPath: string, lead?: str
  * escapes `\`, `[`, `]` into `\\`, `\[`, `\]` so a filename can't cut the markdown image syntax short — `\` first,
  * since the other order would let an existing `\]` in the filename surface a bare `]` again. Apart from stripping
  * control characters and escaping `<!--`, the path stays verbatim: the platform's attachment rewriting matches on
- * the path as it appears in the body, and an unmatched shot is a dead link, so no processing that touches ordinary
- * path characters (the `@` neutralization, bracket escaping) is applied; the path's `@` and brackets are #953's.
+ * the path as it appears in the body, and an unmatched shot is a dead link. Verbatim is safe now (#953): shot file
+ * names are normalized when copyBrowserDir lands them (`@ ( ) [ ]`, the backtick and whitespace become `_`, with
+ * `-2`, `-3` appended on same-batch collisions), so a real artifact path carries no pinging `@` and nothing that
+ * cuts the syntax short; the alt's basename prefers the original name from originalShotName (falling back to the
+ * path's last segment for caller-assembled paths) and still goes through the neutralization and escaping.
  */
 export function acceptShotsBody(shots: string[]): string {
   // 先剥控制字符、再转义 `<!--`：顺序反了会把剥出来的碎片拼成新标记。 / Strip control characters first, then
@@ -232,7 +238,10 @@ export function acceptShotsBody(shots: string[]): string {
       .replaceAll("\\", "\\\\")
       .replaceAll("[", "\\[")
       .replaceAll("]", "\\]");
-  const images = shots.map((p) => `![${alt(basename(p))}](${shotText(p)})`);
+  // alt 优先显示复制前的原名（originalShotName 查不到再退回路径末段），路径是规范化后的落盘名。
+  // The alt prefers the pre-copy original name (falling back to the path's last segment when originalShotName
+  // misses); the path is the normalized on-disk name.
+  const images = shots.map((p) => `![${alt(originalShotName(p) ?? basename(p))}](${shotText(p)})`);
   return [
     ACCEPT_PUBLISH_MARK,
     t(
