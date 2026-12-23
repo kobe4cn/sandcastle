@@ -191,6 +191,27 @@ const zh = {
   reasonHumanMerge: (label: string) => `票带 \`${label}\` 标签，需要人合并；门槛、评审都已通过。`,
   /** 读不到票的标签时按带标签处理（fail-closed，#641）。 / When the ticket's labels can't be read, the label is assumed (fail-closed, #641). */
   reasonHumanMergeUnknown: (err: string) => `读不到票的标签（${err}），为安全起见不自动合并。`,
+  /**
+   * PR 带 human-merge 标签、票上没有（#913）：人看 PR 时最自然是在 PR 上打标签，合并前重读 PR 的标签也生效。
+   * label 写实际标签名。
+   * The PR carries the human-merge label while the ticket doesn't (#913): the natural place for a human to put it is
+   * the PR, and the labels re-read before merging honour that too. label is the actual label name.
+   */
+  reasonHumanMergePr: (label: string) => `PR 上有 \`${label}\` 标签，需要人合并；门槛、评审都已通过。`,
+  /** 读不到 PR 的标签时按带标签处理（fail-closed，#913）。 / When the PR's labels can't be read, the label is assumed (fail-closed, #913). */
+  reasonHumanMergePrUnknown: (err: string) => `读不到 PR 上的标签（${err}），为安全起见不自动合并。`,
+  /**
+   * PR 上有可信作者在分支最新提交之后发的 /sandcastle 打回（#913）：等 CI 期间发出的打回也挡住自动合并，交给
+   * 下一轮调度开头的打回流程。login 是作者登录名。文案不能以 /sandcastle 开头——留 PR 的评论是宿主机身份发的，
+   * 时间又晚于最新提交，会被下一轮当成打回、自己触发自己。
+   * A trusted author sent the PR back with /sandcastle after the branch's latest commit (#913): one left while CI runs
+   * blocks the auto-merge too, and the next pass's send-back flow takes over. login is the author's login. The copy
+   * must not start with /sandcastle — the leave-PR comment is posted by the host identity after the latest commit, and
+   * the next pass would read it back as a send-back, triggering itself.
+   */
+  reasonSendBack: (login: string) => `PR 上有可信作者 ${login} 在最新提交之后发的 \`/sandcastle\` 打回，不自动合并，下一轮按打回流程处理。`,
+  /** 读不到 PR 上的打回信号时按有信号处理（fail-closed，#913）。 / When the send-back signals on the PR can't be read, a signal is assumed (fail-closed, #913). */
+  reasonSendBackUnknown: (err: string) => `读不到 PR 上的打回信号（${err}），为安全起见不自动合并。`,
   reasonBrowser: (problems: string) => `改了页面，浏览器验收不满足自动合并的条件：${problems}（见 PR 正文的 Browser check 一节）。`,
   reasonNoBrowserConfig:
     "改了页面、本项目没配浏览器验收，不能自动合并。补法：重跑 onboard 让它写「浏览器验收」一节，或者在 `.sandcastle/PROJECT.md` 里手动加 `## 浏览器验收`（怎么准备数据、在后台起 dev server、登录、查日志），再按需配 `browser.pagePaths`；改完重启 Sandcastle。",
@@ -609,6 +630,10 @@ const en: Messages = {
   reasonMainBrokenUnknown: (err) => `Couldn't list the open main-broken tickets (${err}); not auto-merging to be safe.`,
   reasonHumanMerge: (label) => `The ticket carries the \`${label}\` label, so a human needs to merge it; the gate and review both passed.`,
   reasonHumanMergeUnknown: (err) => `Couldn't read the ticket's labels (${err}); not auto-merging to be safe.`,
+  reasonHumanMergePr: (label) => `The PR carries the \`${label}\` label, so a human needs to merge it; the gate and review both passed.`,
+  reasonHumanMergePrUnknown: (err) => `Couldn't read the PR's labels (${err}); not auto-merging to be safe.`,
+  reasonSendBack: (login) => `A trusted author (${login}) sent it back with \`/sandcastle\` after the latest commit; not auto-merging — the next pass handles it as a send-back.`,
+  reasonSendBackUnknown: (err) => `Couldn't read the send-back signals on the PR (${err}); not auto-merging to be safe.`,
   reasonBrowser: (problems) => `Pages changed and the browser check doesn't meet the auto-merge conditions: ${problems} (see the Browser check section of the PR description).`,
   reasonNoBrowserConfig:
     "Pages changed but this project has no browser check configured, so it can't auto-merge. To fix: rerun onboard so it writes the “Browser check” section, or add `## Browser check` to `.sandcastle/PROJECT.md` yourself (how to prepare data, start the dev server in the background, log in, check the logs), and set `browser.pagePaths` if needed; restart Sandcastle afterwards.",

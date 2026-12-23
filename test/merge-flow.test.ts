@@ -1,12 +1,13 @@
 // merge-flow：合并收尾的编排（等检查、分支保护、rebase 补救、空位与锁的时序），依赖全部用假的。
 import { beforeEach, describe, expect, it } from "vitest";
 import { classifyFailure, EXTERNAL_QUOTA_REASON } from "../src/events.ts";
-import type { PrCheck } from "../src/forge.ts";
+import type { ForgePr, PrCheck } from "../src/forge.ts";
 import { messages } from "../src/i18n.ts";
 import type { ChecksWait } from "../src/merge-checks.ts";
-import { type MergeFlowDeps, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, resetMergeFlowWarnings, waitChecksOffSlot } from "../src/merge-flow.ts";
+import { type MergeFlowDeps, humanMergeGate, mainBrokenBlocker, mergeAfterPush, mergeWhenReady, resetMergeFlowWarnings, sendBackHold, waitChecksOffSlot } from "../src/merge-flow.ts";
 import { isForgeQuota, untilForgeQuota } from "../src/schedule-quota.ts";
 import { setTermLanguage } from "../src/term.ts";
+import type { Author } from "../src/trust.ts";
 
 const M = messages("zh");
 const BASE = "origin/main";
@@ -151,6 +152,131 @@ describe("mainBrokenBlocker", () => {
 
   it("Split into 列表项之外的票号不算子票，照挡", () => {
     expect(mainBrokenBlocker([issue(31, "## Split into\n\n- #32\n\n说明：另见 #40")], "40")).toBe(31);
+  });
+});
+
+// sendBackHold 和 humanMergeGate 共用的打回信号夹具：alice 可信、bob 不可信，prView 默认最新提交在 12-01，
+// 12-02 的信号算新的、11-30 的算旧的。
+// Send-back fixtures shared by sendBackHold and humanMergeGate: alice is trusted, bob isn't; prView's latest commit
+// defaults to 12-01, so a 12-02 signal counts as fresh and an 11-30 one as stale.
+const alice: Author = { login: "alice", bot: false };
+const bob: Author = { login: "bob", bot: false };
+const trusted = (a: Author) => a.login === "alice";
+const prView = (over: Partial<ForgePr> = {}): ForgePr => ({
+  id: "42",
+  open: true,
+  branch: "sandcastle/issue-7",
+  fromFork: false,
+  reviews: [],
+  comments: [],
+  lastCommitAt: "2026-12-01T00:00:00Z",
+  ...over,
+});
+
+describe("sendBackHold", () => {
+  it("可信作者晚于分支最新提交的 /sandcastle 评论 → 挡，带作者 login（AC2）", () => {
+    const p = prView({ comments: [{ body: "/sandcastle 打回：文案要改", author: alice, at: "2026-12-02T00:00:00Z" }] });
+    expect(sendBackHold(p, "/sandcastle", trusted)).toEqual({ sendBack: "alice" });
+  });
+
+  it("可信作者的 Request changes review 也算打回信号 → 挡（AC2）", () => {
+    const p = prView({ reviews: [{ changesRequested: true, body: "", at: "2026-12-02T00:00:00Z", author: alice }] });
+    expect(sendBackHold(p, "/sandcastle", trusted)).toEqual({ sendBack: "alice" });
+  });
+
+  it("不可信作者的 /sandcastle → 不挡（AC2）", () => {
+    const p = prView({ comments: [{ body: "/sandcastle 恶意打回", author: bob, at: "2026-12-02T00:00:00Z" }] });
+    expect(sendBackHold(p, "/sandcastle", trusted)).toBeUndefined();
+  });
+
+  it("早于分支最新提交的旧信号 → 不挡（AC2）", () => {
+    const p = prView({ comments: [{ body: "/sandcastle 旧意见", author: alice, at: "2026-11-30T00:00:00Z" }] });
+    expect(sendBackHold(p, "/sandcastle", trusted)).toBeUndefined();
+  });
+
+  it("pr 为 null（viewPr 没读到 PR）→ sendBackError，fail-closed（AC2）", () => {
+    expect(sendBackHold(null, "/sandcastle", trusted)).toEqual({ sendBackError: expect.any(String) });
+  });
+
+  it("trusted 抛错（查作者权限失败）→ sendBackError 带原文，fail-closed（AC2）", () => {
+    const p = prView({ comments: [{ body: "/sandcastle 打回", author: alice, at: "2026-12-02T00:00:00Z" }] });
+    expect(sendBackHold(p, "/sandcastle", () => { throw ghError("gh: 403"); })).toEqual({ sendBackError: "gh: 403" });
+  });
+});
+
+describe("humanMergeGate", () => {
+  const HM = "sandcastle:human-merge";
+  /** 组一个闸门：读取都是假的，给 Error 就抛；noPrLabels 表示 forge 没实现 prLabels；pr 缺省时 viewPr 返回 null。 */
+  const gate = (o: { issues?: { number: number }[] | Error; prLabels?: string[] | Error; noPrLabels?: boolean; pr?: ForgePr | null } = {}) =>
+    humanMergeGate({
+      issueId: "7",
+      label: HM,
+      listIssues: () => {
+        if (o.issues instanceof Error) throw o.issues;
+        return o.issues ?? [];
+      },
+      prLabels: o.noPrLabels
+        ? undefined
+        : () => {
+            if (o.prLabels instanceof Error) throw o.prLabels;
+            return o.prLabels ?? [];
+          },
+      viewPr: () => o.pr ?? null,
+      command: "/sandcastle",
+      trusted,
+    });
+
+  it("票带 human-merge → 留，返回票的 label（AC1）", () => {
+    expect(gate({ issues: [{ number: 7 }] })()).toEqual({ label: HM });
+  });
+
+  it("票上没有、PR 上有 → 留，on: \"pr\"（AC1）", () => {
+    expect(gate({ prLabels: [HM] })()).toEqual({ label: HM, on: "pr" });
+  });
+
+  it("票标签读不到 → error，fail-closed（AC1）", () => {
+    expect(gate({ issues: ghError("gh: 500") })()).toEqual({ error: "gh: 500" });
+  });
+
+  it("PR 标签读不到 → error 带 on: \"pr\"，fail-closed（AC1）", () => {
+    expect(gate({ prLabels: ghError("gh: 500") })()).toEqual({ error: "gh: 500", on: "pr" });
+  });
+
+  it("票标签优先于 PR 标签：票命中时不再读 PR（PR 标签读取抛错也不影响）", () => {
+    expect(gate({ issues: [{ number: 7 }], prLabels: ghError("gh: 500") })()).toEqual({ label: HM });
+  });
+
+  it("forge 没实现 prLabels → 跳过 PR 标签检查，打回信号照查（代拍板）", () => {
+    expect(gate({ noPrLabels: true, pr: prView() })()).toBeUndefined();
+    const p = prView({ comments: [{ body: "/sandcastle 打回", author: alice, at: "2026-12-02T00:00:00Z" }] });
+    expect(gate({ noPrLabels: true, pr: p })()).toEqual({ sendBack: "alice" });
+  });
+
+  it("PR 上有可信作者的新 /sandcastle 打回 → 留，sendBack 带 login（AC2）", () => {
+    const p = prView({ comments: [{ body: "/sandcastle 打回：文案要改", author: alice, at: "2026-12-02T00:00:00Z" }] });
+    expect(gate({ pr: p })()).toEqual({ sendBack: "alice" });
+  });
+
+  it("viewPr 返回 null → sendBackError，fail-closed（AC2）", () => {
+    expect(gate({ pr: null })()).toEqual({ sendBackError: expect.any(String) });
+  });
+
+  it("票、PR 都没标签，PR 也没有打回信号 → undefined，放行", () => {
+    expect(gate({ prLabels: [], pr: prView() })()).toBeUndefined();
+  });
+
+  it("闸门接进 mergeWhenReady：PR 带 human-merge（票上没有）时文案写「PR 上有」（AC1）", async () => {
+    const f = fakeDeps();
+    f.d.humanMergeHold = gate({ prLabels: [HM] });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonHumanMergePr(HM)]);
+    expect(f.left[0]).toContain("PR 上有");
+    expect(f.logs).toContain("  ◐ #7 PR 上有 sandcastle:human-merge 标签，留 PR #42");
   });
 });
 
@@ -397,6 +523,59 @@ describe("mergeWhenReady", () => {
     expect(f.logs).toContain("  ◐ #7 读不到票的标签，留 PR #42");
   });
 
+  it("PR 带 human-merge 标签（票上没有）时不合并：留 PR、评论写「PR 上有」、终端打那行（AC1）", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ label: "sandcastle:human-merge", on: "pr" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonHumanMergePr("sandcastle:human-merge")]);
+    expect(f.left[0]).toContain("PR 上有");
+    expect(f.left[0]).toContain("sandcastle:human-merge");
+    expect(f.logs).toContain("  ◐ #7 PR 上有 sandcastle:human-merge 标签，留 PR #42");
+  });
+
+  it("PR 标签读不到时 fail-closed：留 PR、评论写明读不到 PR 的标签、终端打那行（AC1）", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ error: "gh: 500", on: "pr" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonHumanMergePrUnknown("gh: 500")]);
+    expect(f.logs).toContain("  ◐ #7 读不到 PR 的标签，留 PR #42");
+  });
+
+  it("PR 上有可信作者的新 /sandcastle 打回时不合并：留 PR、评论写作者、不以 /sandcastle 开头（AC2）", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ sendBack: "alice" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonSendBack("alice")]);
+    // 留 PR 的评论由可信的宿主机身份发出、时间又晚于最新提交：开头是 /sandcastle 会被下一轮当成打回、自己触发自己。
+    // The leave-PR comment is posted by the trusted host identity after the latest commit: one starting with /sandcastle would be read back as a send-back next pass, triggering itself.
+    expect(f.left[0].startsWith("/sandcastle")).toBe(false);
+    expect(f.logs).toContain("  ◐ #7 PR 上有可信作者 alice 的 /sandcastle 打回，留 PR #42");
+  });
+
+  it("PR 上的打回信号读不到时 fail-closed：留 PR、评论写明读不到、终端打那行（AC2）", async () => {
+    const f = fakeDeps({ humanMerge: () => ({ sendBackError: "gh: 500" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(f.events).not.toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonSendBackUnknown("gh: 500")]);
+    expect(f.logs).toContain("  ◐ #7 读不到 PR 的打回信号，留 PR #42");
+  });
+
   it("第一次查没有标签、rebase 补救再查有：合并前每次都重读，中途补上的标签也挡得住", async () => {
     let calls = 0;
     const f = fakeDeps({ merges: [CONFLICT], humanMerge: () => (calls++ === 0 ? undefined : { label: "sandcastle:human-merge" }) });
@@ -409,6 +588,21 @@ describe("mergeWhenReady", () => {
     expect(f.events).toContain("mergePr 42 squash");
     expect(f.left).toEqual([M.reasonHumanMerge("sandcastle:human-merge")]);
     expect(f.logs).toContain("  ◐ #7 票带 sandcastle:human-merge 标签，留 PR #42");
+  });
+
+  it("第一次查没有、rebase 补救再查到 PR 上新来的打回信号：留 PR、不写成「合并失败」（AC2）", async () => {
+    let calls = 0;
+    const f = fakeDeps({ merges: [CONFLICT], humanMerge: () => (calls++ === 0 ? undefined : { sendBack: "alice" }) });
+    const r = await mergeWhenReady(
+      { issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => mergeAfterPush("7", "42", f.d) },
+      f.d,
+    );
+    expect(r).toBe("left");
+    expect(calls).toBe(2);
+    expect(f.events).toContain("mergePr 42 squash");
+    expect(f.left).toEqual([M.reasonSendBack("alice")]);
+    expect(f.logs).toContain("  ◐ #7 PR 上有可信作者 alice 的 /sandcastle 打回，留 PR #42");
+    expect(f.logs.some((l) => l.includes("合并失败"))).toBe(false);
   });
 
   it("等检查期间才开出 main-broken 票：rebase 补救回来也被挡，打带 #n 的那行、不写「合并失败」", async () => {
@@ -627,6 +821,23 @@ describe("英文文案", () => {
     expect(f.left).toEqual([en.reasonHumanMerge("sandcastle:human-merge")]);
     expect(f.logs).toEqual([`  ⧗ #7 waiting for checks on PR #42 (up to 30 minutes, not holding a slot)`, "  ◐ #7 the ticket carries the sandcastle:human-merge label; PR #42 left open"]);
     expect(en.reasonHumanMergeUnknown("x")).not.toMatch(/[一-鿿]/);
+  });
+
+  it("PR 上的 human-merge 标签和打回信号挡合并（#913）：四条新文案中英齐全、英文不带中文", async () => {
+    setTermLanguage("en", {});
+    const en = messages("en");
+    const f = fakeDeps({ humanMerge: () => ({ label: "sandcastle:human-merge", on: "pr" }) });
+    f.d.M = en;
+    const r = await mergeWhenReady({ issueId: "7", pr: "42", chainOk: true, brokenOut: "", rebase: async () => { throw new Error("不该走 rebase"); } }, f.d);
+    expect(r).toBe("left");
+    expect(f.left).toEqual([en.reasonHumanMergePr("sandcastle:human-merge")]);
+    expect(f.logs).toEqual([`  ⧗ #7 waiting for checks on PR #42 (up to 30 minutes, not holding a slot)`, "  ◐ #7 the PR carries the sandcastle:human-merge label; PR #42 left open"]);
+    expect(en.reasonHumanMergePrUnknown("x")).not.toMatch(/[一-鿿]/);
+    expect(en.reasonSendBack("alice")).not.toMatch(/[一-鿿]/);
+    // 留 PR 的评论不能以 /sandcastle 开头，否则会被下一轮当成打回、自己触发自己。
+    // The leave-PR comment must not start with /sandcastle, or the next pass reads it back as a send-back, triggering itself.
+    expect(en.reasonSendBack("alice").startsWith("/sandcastle")).toBe(false);
+    expect(en.reasonSendBackUnknown("x")).not.toMatch(/[一-鿿]/);
   });
 
   it("外部额度：检查没跑成留给人的原因是英文（#392）", async () => {

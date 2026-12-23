@@ -143,7 +143,7 @@ PROJECT.md 的「安全与部署」是可选节（英文项目写 `## Security &
 | `acceptancePrep(branch)` | 无 | 改了页面的票，PR「验收说明」最前面固定的准备步骤 |
 | `browser.pagePaths` | `[]` | 页面文件路径（相对仓库根）的正则数组，如 `[/^app\/routes\//]`；票改到匹配的文件算「改了页面」。onboard 按探测到的前端框架（next、remix / react-router、nuxt / vue、svelte、astro，其它有网页界面的项目按 `src/` 下的 tsx / jsx / vue / svelte / css）写默认值，没有网页界面不写 |
 | `protectedPaths` | `[]` | 受保护路径（相对仓库根、不带前导 `/`，和 `git diff --name-only` 的输出一致）的正则数组，如 `[/^\.github\//, /^migrations\//]`。票的最终 diff（review / 打回 / fix 之后）改到命中的文件就不自动合并，留 PR，评论逐条列出「文件 — 命中的规则」；rebase 时 agent 解过冲突的，push 前重取 diff 再查一次。配了规则但取不到 diff 时也留 PR。票的实现指引里写一项 `- **Protected**: \`path\`, \`dir/\``（相对仓库根，`/` 结尾表示目录下所有文件，否则与 diff 里的文件全等）声明要改这些文件，再由有写权限的人（不是 agent 身份）给票打 `sandcastle:allow-protected`（`labels.allowProtected`）才放行：被允许的命中不挡合并，PR 正文多一节 `## Protected paths` 标出来（已有 PR 时出现在更新评论里；rebase 解冲突后新改到的放行文件另发一条评论）。开头的 `./`、`/` 会去掉；因受保护路径留 PR 时，评论会列出一个文件都没匹配上的放行项；指引列了放行项但票没有有效的标签时，评论说明怎么确认。`onboard` 按探测结果写默认值：有快照（`__snapshots__/` 或 `.snap`）写 `/(^\|\/)__snapshots__\//`、`/\.snap$/`，有 Playwright 快照目录写 `/-snapshots\//`（有网页界面或探测到 Playwright e2e 的项目即使还没有快照文件也默认写它，见「浏览器验收」一节），有 `.github/workflows/` 写 `/^\.github\/workflows\//`，探测到迁移目录写 `/^<目录>\//`，都没有就不写；`sandpipe doctor` 列出当前的规则。lockfile 不进默认值（加依赖的票都会改它），需要的项目自己加（见 `docs/adr/0003-protected-paths.md`） |
-| `trustedAuthors` | `[]` | 额外视为可信的票作者登录名，例如没装成 GitHub App 的机器人账号。票作者是机器人、在这个名单里、或在仓库有 admin / write 权限（maintain 算 write）才算可信——agent 身份（`agentLogin`）例外，即使是机器人也不算。不可信、又没有 `sandcastle:trusted` 的票不 prep、不开工，打 `needs-triage` 并评论一次。评论里的标记（评审已过、reprep、限额等待）只认宿主机身份（运行流水线的登录名）写的，代拍板另认 `agentLogin`；PR 上的 `/sandcastle`、Request changes 只认可信作者（agent 身份不算）。agent 在沙箱里读评论只看 `author_association` 是 OWNER / MEMBER / COLLABORATOR 或机器人的，不看这个名单 |
+| `trustedAuthors` | `[]` | 额外视为可信的票作者登录名，例如没装成 GitHub App 的机器人账号。票作者是机器人、在这个名单里、或在仓库有 admin / write 权限（maintain 算 write）才算可信——agent 身份（`agentLogin`）例外，即使是机器人也不算。不可信、又没有 `sandcastle:trusted` 的票不 prep、不开工，打 `needs-triage` 并评论一次。评论里的标记（评审已过、reprep、限额等待）只认宿主机身份（运行流水线的登录名）写的，代拍板另认 `agentLogin`；PR 上的 `/sandcastle`、Request changes 只认可信作者（agent 身份不算），等 CI 期间发的打回也会挡住自动合并（#913）。agent 在沙箱里读评论只看 `author_association` 是 OWNER / MEMBER / COLLABORATOR 或机器人的，不看这个名单 |
 | `beforeSchedule()` | 无 | 每次调度开头在宿主机上跑的维护 |
 | `texts` | 通用版 | 自动开的票和内联提示词的正文 |
 
@@ -331,7 +331,7 @@ aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 | `needs-triage` | 票的作者没有写权限，等有写权限的人确认（`labels.needsTriage`）。流水线第一次用到时自己建 |
 | `sandcastle:trusted` | 有写权限的人确认过这张票可以交给 Sandcastle（`labels.trusted`；打标签至少要 triage 权限）。作者可信的票不看这个标签、直接放行；作者不可信时标签才要由宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打才生效：流水线查 issue timeline 里最近一次打这个标签的人，agent 打的不算、查不到打标签事件的按无效处理。流水线第一次用到时自己建 |
 | `sandcastle:allow-protected` | 有写权限的人确认票实现指引里 `- **Protected**` 列的受保护路径可以自动合并（`labels.allowProtected`）。要由宿主机身份或有 admin / write 权限的人打，agent 身份打的不算；没有它时这些文件照旧留 PR。脚本在需要时自动建 |
-| `sandcastle:human-merge` | 带这个标签的票门槛、评审、浏览器验收照常跑，全部通过后也不自动合并、只留 PR 由人合并（`labels.humanMerge`）。谁打都有效（包括 agent 身份），合并前会重新读一次标签；prep 会给涉及登录、会话、权限、跨站防护、支付、打款、账本的票打上。`sandpipe doctor` 检查它存在（缺了报不通过），`--fix` 补建 |
+| `sandcastle:human-merge` | 带这个标签的票门槛、评审、浏览器验收照常跑，全部通过后也不自动合并、只留 PR 由人合并（`labels.humanMerge`）。谁打都有效（包括 agent 身份），合并前会把票和 PR 上的标签都重新读一次——人看 PR 时最自然就是在 PR 上打（#913）；prep 会给涉及登录、会话、权限、跨站防护、支付、打款、账本的票打上。`sandpipe doctor` 检查它存在（缺了报不通过），`--fix` 补建 |
 | `sandcastle:no-accept` | 人打的：带这个标签的 PR 跳过 PR 验收（`labels.noAccept`；ADR 0017）。`sandpipe doctor` 检查它存在（缺了报不通过），`--fix` 补建 |
 | `sandcastle:accept-failed` | PR 验收没通过（打回，验收报告作为 review 正文）；重验通过后去掉（`labels.acceptFailed`；ADR 0017）。流水线第一次用到时自己建 |
 
