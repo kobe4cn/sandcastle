@@ -126,20 +126,24 @@ const retriableInPlace = (e: unknown): boolean => isGitSetupRace(e) || isGitSetu
  * 未取消（stop）、文本不命中 NEVER_RETRY_TEXT、次数未用完。attempts 是总尝试次数（默认 3，即最多原地重试 2 次、
  * 间隔 delayMs=300ms），等待期间取消也不再发起下一次。用完次数把最后一个错误原样抛出，交给外层的 retryTransient
  * 兜底；guardSandbox 在里层，每次重试都有自己的阶段超时。上游 0.14.1 自己的重试只管退出码 126/137，不管 128，
- * 所以只能在我们这一侧包。
+ * 所以只能在我们这一侧包。settled（#922 之二，#929）按 run 的参数判这次会话算不算已经完成：为真时错误原样抛出、
+ * 不原地重试——agent 已输出完成信号，再跑一次只会丢掉它的结论；不传时行为与原来完全一致。
  * Wrap a sandbox with an in-place retry for the git setup commands (the guardSandbox Proxy pattern; returns a proxy of
  * the same shape, methods bound to the target): a run error retries in place only when all four hold — retriableInPlace
  * recognises it (race / timeout / lost exec session, three kinds, #863), not cancelled (stop), the text misses
  * NEVER_RETRY_TEXT, and attempts remain. attempts counts total tries (3 by default, so at most 2 in-place retries
  * delayMs=300ms apart), and a cancel during the wait starts no next try. With the attempts spent the last error rethrows
  * as is for the outer retryTransient; guardSandbox sits inside, so every retry gets its own stage timeout. Upstream
- * 0.14.1's own retry only covers exit codes 126/137, not 128, so wrapping on our side is the only option.
+ * 0.14.1's own retry only covers exit codes 126/137, not 128, so wrapping on our side is the only option. settled
+ * (#922 part 2, #929) judges from run's arguments whether this session already finished: when it holds, the error
+ * rethrows with no in-place retry — the agent already emitted its completion signal and another try would only throw
+ * its conclusion away; without the option the behaviour is exactly as before.
  */
 export function withGitSetupRetry<S extends { run: (...a: any[]) => Promise<any> }>(
   sb: S,
-  opts: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void>; stop?: () => boolean } = {},
+  opts: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void>; stop?: () => boolean; settled?: (e: unknown, args: Parameters<S["run"]>) => boolean } = {},
 ): S {
-  const { attempts = 3, delayMs = 300, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), stop = () => false } = opts;
+  const { attempts = 3, delayMs = 300, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), stop = () => false, settled } = opts;
   return new Proxy(sb, {
     get(target, key, receiver) {
       if (key === "run") {
@@ -148,7 +152,10 @@ export function withGitSetupRetry<S extends { run: (...a: any[]) => Promise<any>
             try {
               return await target.run(...args);
             } catch (e) {
-              if (!retriableInPlace(e) || stop() || NEVER_RETRY_TEXT.test(errorText(e)) || attempt >= attempts) throw e;
+              // settled 在重试判定最前面（#929）：会话已输出完成信号就不重试，判定顺序不影响不传时的行为。
+              // settled comes first in the retry judgement (#929): a session that emitted the signal never retries; the
+              // ordering changes nothing when the option is absent.
+              if (settled?.(e, args) || !retriableInPlace(e) || stop() || NEVER_RETRY_TEXT.test(errorText(e)) || attempt >= attempts) throw e;
               const first = errorText(e).split("\n")[0].slice(0, 160);
               // 警告文案按错误类别分别写（#863）：读配置竞争、超时、会话丢失各自点名，读配置竞争那条原文保留。
               // The warning names the error's category (#863): race, timeout or lost session; the race wording stays as it was.
