@@ -151,6 +151,18 @@ export const ACCEPT_PUBLISH_MAX = 60000;
 export const ACCEPT_PUBLISH_MARK = "<!-- sandcastle:accept-report -->";
 
 /**
+ * `@` 后面紧跟名字字符（字母、数字、下划线、连字符）时插一个零宽空格（#733，#952 抽成共用函数）：中和
+ * @mention，宿主机身份发出的文本不再真的通知到人。acceptPublishBody 的报告和 acceptShotsBody 的截图 alt
+ * 共用这一条规则。
+ * Inserts a zero-width space after an `@` immediately followed by a name character (letters, digits, underscore,
+ * hyphen; #733, extracted into this shared helper by #952): the mention is neutralized so text posted under the
+ * host identity no longer actually pings anyone. Shared by acceptPublishBody's report and acceptShotsBody's shot alt.
+ */
+function neutralizeMentions(s: string): string {
+  return s.replace(/@(?=[A-Za-z0-9_-])/g, "@\u200b");
+}
+
+/**
  * 把验收报告转成发到 PR 的正文（#722，纯函数）：`<!--` 全部换成 `&lt;!--`（照 review-decided.ts 的
  * decidedComment——报告来自看过不可信 PR 代码的 agent，正文里夹一个认领 / 已验标记就会被当成宿主机写的，
  * CLAIM_RE 不锚定行首；agent 身份发的 review 也转义，省得以后改过滤口径时出洞），`@` 后面跟名字字符的插一个
@@ -171,9 +183,7 @@ export const ACCEPT_PUBLISH_MARK = "<!-- sandcastle:accept-report -->";
  * escaped as well: the function doesn't assume its caller always passes acceptReportPath's whitelisted product.
  */
 export function acceptPublishBody(report: string, reportPath: string, lead?: string): string {
-  const escaped = report
-    .replaceAll("<!--", "&lt;!--")
-    .replace(/@(?=[A-Za-z0-9_-])/g, "@\u200b");
+  const escaped = neutralizeMentions(report.replaceAll("<!--", "&lt;!--"));
   const kept = escaped.length > ACCEPT_PUBLISH_MAX
     ? `${escaped.slice(0, ACCEPT_PUBLISH_MAX)}\n\n${t("（验收报告超长，已截断）", "(acceptance report over the length limit, truncated)")}`
     : escaped;
@@ -188,9 +198,11 @@ export function acceptPublishBody(report: string, reportPath: string, lead?: str
  * 截图一行 `![basename](path)`（与 src/pr-body.ts 的 browserSection 同写法）。basename 和路径都先剥控制字符
  * （截图文件名是看过 PR 代码的会话起的，换行会把一行图片拆成多行、给正文夹进私货排版）再照 acceptPublishBody
  * 转义 `<!--`（转义放在剥离之后，免得剥出新的 `<!--`）——否则夹带一个 `<!-- sandcastle:claim … -->` 就能在
- * 宿主机评论里伪造认领（CLAIM_RE 不锚定行首，PR 评论会被认领扫描）。路径除这些外原样保留：平台的附件改写按
- * 正文里出现的路径匹配，改写不上的截图就是死链，所以 `@` 中和这类会动正常路径字符的处理都不做（含 `@` 的
- * 文件名本来就该改写得上）。
+ * 宿主机评论里伪造认领（CLAIM_RE 不锚定行首，PR 评论会被认领扫描）。alt 在这两步之后走共用的 neutralizeMentions
+ * 中和 `@`（#952：文件名带 `@名字` 时宿主机评论会真的通知到人），再把 `\`、`[`、`]` 转义成 `\\`、`\[`、`\]`，
+ * 免得文件名把 markdown 图片语法截断——先转 `\`，顺序反了文件名里已有的 `\]` 会重新露出裸 `]`。路径除剥控制
+ * 字符和转义 `<!--` 外逐字保留：平台的附件改写按正文里出现的路径匹配，改写不上的截图就是死链，所以 `@` 中和、
+ * 括号转义这类会动正常路径字符的处理都不做，路径的 `@` 和括号见 #953。
  * The screenshot comment's body on a send-back (#754, pure): a Request changes review posts as the agent and can't
  * carry attachments, so the send-back's screenshots go out as a separate comment under the host identity, its body
  * assembled here — the first line is ACCEPT_PUBLISH_MARK (same reason as acceptPublishBody: acceptContext excludes
@@ -201,15 +213,26 @@ export function acceptPublishBody(report: string, reportPath: string, lead?: str
  * line into several and smuggle extra lines into the body) and then escape `<!--` like acceptPublishBody (the
  * escape follows the strip so stripping can't surface a fresh `<!--`) — otherwise a smuggled
  * `<!-- sandcastle:claim … -->` would forge a claim inside a host comment (CLAIM_RE isn't line-anchored, and PR
- * comments are scanned for claims). Apart from these the path stays verbatim: the platform's attachment rewriting
- * matches on the path as it appears in the body, and an unmatched shot is a dead link, so no processing that touches
- * ordinary path characters (like the `@` neutralization) is applied — a filename containing `@` must still rewrite.
+ * comments are scanned for claims). After those two steps the alt goes through the shared neutralizeMentions to
+ * neutralize `@` (#952: a filename carrying `@name` would have the host comment actually ping that person), then
+ * escapes `\`, `[`, `]` into `\\`, `\[`, `\]` so a filename can't cut the markdown image syntax short — `\` first,
+ * since the other order would let an existing `\]` in the filename surface a bare `]` again. Apart from stripping
+ * control characters and escaping `<!--`, the path stays verbatim: the platform's attachment rewriting matches on
+ * the path as it appears in the body, and an unmatched shot is a dead link, so no processing that touches ordinary
+ * path characters (the `@` neutralization, bracket escaping) is applied; the path's `@` and brackets are #953's.
  */
 export function acceptShotsBody(shots: string[]): string {
   // 先剥控制字符、再转义 `<!--`：顺序反了会把剥出来的碎片拼成新标记。 / Strip control characters first, then
   // escape `<!--`: the other order could let stripped fragments assemble into a fresh marker.
   const shotText = (s: string) => s.replace(/[\0-\x1f\x7f]/g, "").replaceAll("<!--", "&lt;!--");
-  const images = shots.map((p) => `![${shotText(basename(p))}](${shotText(p)})`);
+  // alt 再中和 `@`、转义方括号（先 `\`），路径不做这两步（附件改写按正文路径匹配）。 / The alt is then
+  // mention-neutralized and bracket-escaped (`\` first); the path gets neither (rewriting matches the body path).
+  const alt = (name: string) =>
+    neutralizeMentions(shotText(name))
+      .replaceAll("\\", "\\\\")
+      .replaceAll("[", "\\[")
+      .replaceAll("]", "\\]");
+  const images = shots.map((p) => `![${alt(basename(p))}](${shotText(p)})`);
   return [
     ACCEPT_PUBLISH_MARK,
     t(
