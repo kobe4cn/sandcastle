@@ -20,6 +20,7 @@ import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { readLimits } from "../src/models.ts";
 import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
+import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -34,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   setTermLanguage("zh", {});
+  resetSecretsForTest();
   for (const s of servers.splice(0)) await s.close();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -134,6 +136,34 @@ describe("控制台写操作", () => {
     expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
   });
 
+  it("Origin 判定严格等于自身地址（评审）：同主机不同端口、端口段拼在别人域名、https、null 都回 403，不写请求文件且各记一行被拒日志", async () => {
+    const root = tempDir();
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const path = "/api/cancel/258-20261129040735";
+    // 这些都带着 127.0.0.1 的影子，「startsWith("http://127.0.0.1") 就放行」的宽松判定会漏过它们——
+    // 只有逐字节等于 `http://127.0.0.1:<本端口>` / `http://localhost:<本端口>` 才放行。 / These all carry the
+    // 127.0.0.1 shape and slip past a loose `startsWith("http://127.0.0.1")` check — only a byte-for-byte match of
+    // `http://127.0.0.1:<port>` / `http://localhost:<port>` may pass.
+    const near = [
+      `http://127.0.0.1:${c.port + 1}`, // 同主机、不同端口。 / Same host, another port.
+      `http://127.0.0.1:${c.port}.evil.com`, // 端口段拼在攻击者的域名上。 / The port glued onto an attacker's domain.
+      `https://127.0.0.1:${c.port}`, // 协议不同。 / A different scheme.
+    ];
+    for (const org of near) {
+      expect((await rawApi(c.port, path, { method: "POST", cookie, origin: org, nonce: await nonceOf(c, cookie) })).status).toBe(403);
+    }
+    // Origin 为 null（重定向、沙箱 iframe 会发这个字面量）也不放行。 / A literal `null` Origin (sent on redirects
+    // and sandboxed iframes) is refused too.
+    expect((await rawApi(c.port, path, { method: "POST", cookie, origin: "null", nonce: await nonceOf(c, cookie) })).status).toBe(403);
+    // 一次请求文件都没写；被拒的 4 次各记一行 ok:false、target 记空串。 / No request file at all; the 4 rejections
+    // each log one ok:false line with an empty target.
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n");
+    expect(lines).toHaveLength(4);
+    for (const l of lines) expect(JSON.parse(l) as { action: string; target: string; ok: boolean }).toMatchObject({ action: "cancel", target: "", ok: false });
+  });
+
   it("在跑的交付 POST cancel：200 ok:true、写出 cancel-<id> 带 source: console；GET 写路由 405 不写文件（验收标准 1、2）", async () => {
     const root = runningRoot();
     const c = await started({ root });
@@ -226,5 +256,26 @@ describe("控制台写操作", () => {
     // 成功：取消。 / Success: cancel.
     const ok = await post(c, cookie, "/api/cancel/258-20261129040735", await nonceOf(c, cookie));
     expect((JSON.parse(ok.body) as { ok: boolean; message: string }).message).toContain(`Cancellation of delivery 258-20261129040735 requested`);
+  });
+
+  it("响应体的 message 也过脱敏（评审建议）：运行期登记的秘密值不出现在返回给页面的 message 里", async () => {
+    const root = tempDir();
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    // 秘密值要能当交付 id（过 safeDelivery 的字符集）才会被拼进 message：取消一个不存在的交付，absent 的文案带 id。 /
+    // The secret must double as a delivery id (safeDelivery's charset) to land in a message: cancelling a missing
+    // delivery makes the absent copy carry the id.
+    const secret = "hush-run-258val";
+    registerSecret(secret);
+    const r = await post(c, cookie, `/api/cancel/${secret}`, await nonceOf(c, cookie));
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).not.toContain(secret);
+    expect(out.message).toContain("***");
+    // 操作日志那一行同样不带原值。 / The action log line carries the raw value neither.
+    const line = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim();
+    expect(line).not.toContain(secret);
+    expect(line).toContain("***");
   });
 });
