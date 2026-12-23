@@ -631,4 +631,12 @@ describe("gateFailureEvidence（#923 门槛真失败的证据）", () => {
     expect(ev).not.toContain("gate-hush-value");
     expect(ev).toContain("***");
   });
+
+  it("没有失败标记、退回末尾几行时，登记过的敏感值也换成 ***", () => {
+    registerSecret("gate-tail-hush");
+    const ev = gateFailureEvidence("early\nA\nB\nconnecting with token gate-tail-hush\nD\nGATE_TIME: full gate took 2s\n");
+    expect(ev).toBeDefined();
+    expect(ev).not.toContain("gate-tail-hush");
+    expect(ev).toContain("***");
+  });
 });
