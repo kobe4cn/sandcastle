@@ -298,6 +298,63 @@ describe("withBrowser：验收结论接浏览器验收判定（#752）", () => {
     expect(unknown.verdict).toBe("revise");
     expect(unknown.report).toContain("无法判断截图是否过期");
   });
+  it("打回时列出落盘截图路径：截掉宿主机前缀、保留 .sandcastle/artifacts/ 前缀", () => {
+    const shots = ["/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/01-列表.png", "/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/02-新建.png"];
+    const out = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: ["src/app/page.tsx"], check: { ...ok, shots } } }, zh);
+    expect(out.verdict).toBe("revise");
+    expect(out.report).toContain("截图（本地产物）：");
+    expect(out.report).toContain("- `.sandcastle/artifacts/pr-7/abc123/1/01-列表.png`");
+    expect(out.report).toContain("- `.sandcastle/artifacts/pr-7/abc123/1/02-新建.png`");
+    // 宿主机绝对路径的前缀（可能含用户名）不进报告。 / The host's absolute-path prefix (it may carry a username) never reaches the report.
+    expect(out.report).not.toContain("/home/u/proj");
+  });
+  it("留给人时也列出落盘截图路径", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: false, browser: { ...browserOk, check: { ...ok, shots: ["/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/01-列表.png"] } } }, zh);
+    expect(out.verdict).toBe("human");
+    expect(out.report).toContain("截图（本地产物）：");
+    expect(out.report).toContain("- `.sandcastle/artifacts/pr-7/abc123/1/01-列表.png`");
+    expect(out.report).not.toContain("/home/u/proj");
+  });
+  it("可疑的截图路径不列（空格、反引号、换行、非法扩展名、不含 artifacts 段）", () => {
+    const shots = [
+      "/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/好.png", // 合法（Unicode 文件名）：列出 / fine (a Unicode name): listed
+      "/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/a b.png", // 文件名带空格 / a name with a space
+      "/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/x`y.png", // 文件名带反引号 / a name with a backtick
+      "/home/u/proj/.sandcastle/artifacts/pr-7/ab`c/1/x.png", // 相对路径带反引号（文件名干净） / a relative path with a backtick (clean file name)
+      `/home/u/proj/.sandcastle/artifacts/pr-7\nabc/1/x.png`, // 相对路径带换行（文件名干净） / a relative path with a newline (clean file name)
+      "/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/a.webp", // 扩展名不在白名单 / an extension outside the allowlist
+      "/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/a.PNG", // 扩展名区分大小写 / the extension is case-sensitive
+      "/tmp/x/list.png", // 不含 artifacts 段 / no artifacts segment
+    ];
+    const out = withBrowser(av(), { pages: true, hasBrowser: false, browser: { ...browserOk, check: { ...ok, shots } } }, zh);
+    expect(out.report).toContain("- `.sandcastle/artifacts/pr-7/abc123/1/好.png`");
+    expect(out.report).not.toContain("a b.png");
+    expect(out.report).not.toContain("x`y.png");
+    // 反引号会截断报告里包路径的反引号、换行会截断列表行，只查文件名不够。 / A backtick would end the report's own backtick span and a newline
+    // would end the list line, so checking the file name alone isn't enough.
+    expect(out.report).not.toContain("ab`c");
+    expect(out.report).not.toContain("pr-7\nabc");
+    expect(out.report).not.toContain("p\nath.png");
+    expect(out.report).not.toContain("a.webp");
+    expect(out.report).not.toContain("a.PNG");
+    expect(out.report).not.toContain("/tmp/x/list.png");
+  });
+  it("Windows 反斜杠路径先统一成 / 再定位 artifacts 段", () => {
+    const out = withBrowser(av(), { pages: true, hasBrowser: false, browser: { ...browserOk, check: { ...ok, shots: ["C:\\home\\u\\proj\\.sandcastle\\artifacts\\pr-7\\abc123\\1\\win.png"] } } }, zh);
+    expect(out.report).toContain("- `.sandcastle/artifacts/pr-7/abc123/1/win.png`");
+  });
+  it("没有截图（shots 为空或全被过滤）不加截图小段", () => {
+    const none = withBrowser(av(), { pages: true, hasBrowser: false, browser: { ...browserOk, check: { ...ok, shots: [] } } }, zh);
+    expect(none.report).not.toContain("截图（本地产物）");
+    const allFiltered = withBrowser(av(), { pages: true, hasBrowser: false, browser: { ...browserOk, check: { ...ok, shots: ["/tmp/x/list.png"] } } }, zh);
+    expect(allFiltered.report).not.toContain("截图（本地产物）");
+  });
+  it("全过时不加截图小段：结论不变、不加节", () => {
+    const v = av();
+    // shots 对得上 RESULT 引用的文件名，产物才算齐全。 / shots must match the file names RESULT references for the artifacts to count as complete.
+    const browser = { ...browserOk, check: { ...ok, shots: ["/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/list.png", "/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/new.png"] } };
+    expect(withBrowser(v, { pages: true, hasBrowser: true, browser }, zh)).toBe(v);
+  });
   it("评审逐条结论有 ❌ / ❓：打回", () => {
     const out = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, verdict: `${pass}\n- ❓ 导出：没有截图` } }, zh);
     expect(out.verdict).toBe("revise");
@@ -345,6 +402,9 @@ describe("英文文案", () => {
     const revise = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: "unknown" } }, en);
     expect(revise.report).toContain("sent back");
     expect(revise.report).toContain("can't tell whether the screenshots are out of date");
+    const shots = withBrowser(av(), { pages: true, hasBrowser: true, browser: { ...browserOk, stale: "unknown", check: { ...ok, shots: ["/home/u/proj/.sandcastle/artifacts/pr-7/abc123/1/list.png"] } } }, en);
+    expect(shots.report).toContain("Screenshots (local artifacts):");
+    expect(shots.report).toContain("- `.sandcastle/artifacts/pr-7/abc123/1/list.png`");
   });
 });
 
