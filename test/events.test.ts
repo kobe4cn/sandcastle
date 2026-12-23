@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, landLeaveEvent, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, withMergeEvents } from "../src/events.ts";
 import { messages } from "../src/i18n.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -587,5 +587,61 @@ describe("同一条交付的同一种失败只记一次（#868 验收打回第 3
 
   it("没有交付号就认不出是不是同一条交付：照记（返回 false）", () => {
     expect(failureRecorded([ev({ delivery: undefined })], ev({ delivery: undefined }))).toBe(false);
+  });
+});
+
+// 门槛真失败的证据（#923）：门槛脚本把测试输出打在 stdout（runGate 用 sh -c … 2>&1，stderr 基本为空），
+// 证据要取门槛输出里的第一条失败标记行，取不到再退回末尾几行；接线靠 failureEventFor 的显式覆盖。
+// Evidence for a real gate failure (#923): a gate script prints test output on stdout (runGate runs sh -c … 2>&1,
+// stderr is mostly empty), so the evidence takes the gate output's first failure-marker line, falling back to the
+// last few lines; the wiring goes through failureEventFor's explicit overrides.
+describe("gateFailureEvidence（#923 门槛真失败的证据）", () => {
+  it("stderr 为空、stdout 有 FAIL 行时 evidence 就是那一行；failureEventFor 接线 class / reason 正确", () => {
+    const stdout = "GATE_TIER: full\n$ pnpm vitest run\nFAIL  app/x.test.ts > user list renders\nAssertionError: expected 2 to be 3\nTest Files  1 failed (1)\nGATE_TIME: full gate took 12s";
+    expect(gateFailureEvidence(stdout, "")).toBe("FAIL  app/x.test.ts > user list renders");
+    const ev = failureEventFor(undefined, {
+      issue: "923", phase: "gate", class: "code", reason: REASON.testFailure,
+      evidence: gateFailureEvidence(stdout, ""), exitCode: 1,
+    });
+    expect(ev).toMatchObject({ phase: "gate", class: "code", reason: REASON.testFailure, exitCode: 1, evidence: "FAIL  app/x.test.ts > user list renders" });
+  });
+
+  it("取第一条标记行：GATE_TIER / GATE_TIME 行、$ 命令行不算，小写 error 不算", () => {
+    const stdout = "$ pnpm vitest run --reporter=verbose\nsome error lowercased here\n$ pnpm lint\n✗ app/y.test.ts > login fails\n× app/z.test.ts > signup fails";
+    expect(gateFailureEvidence(stdout)).toBe("✗ app/y.test.ts > login fails");
+    const stdout2 = "GATE_TIER: full\n$ pnpm build\nError: Cannot find module './x'\nmore output";
+    expect(gateFailureEvidence(stdout2)).toBe("Error: Cannot find module './x'");
+  });
+
+  it("$ 命令行、GATE_TIER 行本身含 Error: 也不算标记，证据是后面真的 FAIL 行", () => {
+    const stdout = '$ pnpm test --grep "Error:"\nGATE_TIER: full (Error: retry tier)\nFAIL  app/x.test.ts > parses Error: payload\nmore output';
+    expect(gateFailureEvidence(stdout)).toBe("FAIL  app/x.test.ts > parses Error: payload");
+  });
+
+  it("没有失败标记时退回末尾 5 行、不含 GATE_TIME 行，$ 命令行留在末尾", () => {
+    const stdout = "early\nA\nB\nC\nD\nE\nF\nGATE_TIME: full gate took 2s\n";
+    expect(gateFailureEvidence(stdout)).toBe("B\nC\nD\nE\nF");
+    expect(gateFailureEvidence("$ pnpm vitest run\nA\nB\nC\nD\nGATE_TIME: full gate took 2s\n")).toBe("$ pnpm vitest run\nA\nB\nC\nD");
+    expect(gateFailureEvidence("")).toBeUndefined();
+  });
+
+  it("超长行截到 500 字", () => {
+    const line = `FAIL  app/x.test.ts > ${"x".repeat(600)}`;
+    expect(gateFailureEvidence(line)!.length).toBe(500);
+  });
+
+  it("evidence 里登记过的敏感值换成 ***", () => {
+    registerSecret("gate-hush-value");
+    const ev = gateFailureEvidence("FAIL  app/x.test.ts > leaks gate-hush-value");
+    expect(ev).not.toContain("gate-hush-value");
+    expect(ev).toContain("***");
+  });
+
+  it("没有失败标记、退回末尾几行时，登记过的敏感值也换成 ***", () => {
+    registerSecret("gate-tail-hush");
+    const ev = gateFailureEvidence("early\nA\nB\nconnecting with token gate-tail-hush\nD\nGATE_TIME: full gate took 2s\n");
+    expect(ev).toBeDefined();
+    expect(ev).not.toContain("gate-tail-hush");
+    expect(ev).toContain("***");
   });
 });

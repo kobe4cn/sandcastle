@@ -128,6 +128,32 @@ function evidenceOf(e: unknown, stderr?: string): string | undefined {
   return tail === "" ? undefined : redactKnown(tail).slice(0, 500);
 }
 
+/** 门槛输出里不算失败标记的行：sandpipe 自己的 GATE_TIER / GATE_TIME 行、门槛步骤的 `$ ` 命令行。 / Lines of gate output that never count as a failure marker: sandpipe's own GATE_TIER / GATE_TIME lines and the gate step's `$ ` command line. */
+const gateMarkerNoise = (line: string): boolean => /^GATE_(TIER|TIME):/.test(line) || line.startsWith("$ ");
+
+/**
+ * 门槛真失败的证据（#923）：门槛脚本把测试输出打在 stdout（runGate 用 sh -c … 2>&1，stderr 基本为空），
+ * 分类不能只看 stderr。取第一条失败标记行（`FAIL `、`×`、`✗`、`Error:`；小写 error 和 GATE_TIER / GATE_TIME、
+ * `$ ` 命令行不算）——第一条 FAIL 常在输出前面，不要只取末尾；找不到标记再退回末尾几行（先去掉
+ * GATE_TIER / GATE_TIME 行和空行，`$ ` 命令行留着——它说明挂的是哪一步）；都为空返回 undefined。
+ * 整段先过 redactKnown 再截到 500 字，写法照 evidenceOf。
+ * Evidence for a real gate failure (#923): a gate script prints test output on stdout (runGate runs sh -c … 2>&1,
+ * stderr is mostly empty), so classification can't read stderr alone. Take the first line with a failure marker
+ * (`FAIL `, `×`, `✗`, `Error:`; lowercase error, GATE_TIER / GATE_TIME and `$ ` command lines don't count) — the
+ * first FAIL usually sits near the top, so don't just take the tail; with no marker, fall back to the last few
+ * lines (GATE_TIER / GATE_TIME lines and blanks stripped first, `$ ` command lines kept — they say which step
+ * failed); all empty returns undefined. Redacted whole before the cut to 500 chars, written like evidenceOf.
+ */
+export function gateFailureEvidence(stdout: string, stderr?: string): string | undefined {
+  const lines = `${stdout}\n${stderr ?? ""}`.split("\n");
+  const marked = lines.map((raw) => raw.trim()).find((line) => line !== "" && !gateMarkerNoise(line)
+    && (line.startsWith("FAIL ") || line.startsWith("×") || line.startsWith("✗") || line.includes("Error:")));
+  if (marked !== undefined) return redactKnown(marked).slice(0, 500);
+  const tail = lines.filter((raw) => !/^GATE_(TIER|TIME):/.test(raw.trim())).join("\n").trim()
+    .split("\n").slice(-EVIDENCE_TAIL_LINES).join("\n").trim();
+  return tail === "" ? undefined : redactKnown(tail).slice(0, 500);
+}
+
 /**
  * 失败分类（纯函数）：按错误类型、错误文本和 stderr 信号判断，退出码只作为附加字段由调用方记录，不进判定。
  * 顺序上人工取消最先、unknown 兜底；instanceof 只用于本进程内创建、不会跨沙箱的 RunTimeout / BudgetExceeded
