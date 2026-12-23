@@ -1,12 +1,14 @@
 // 控制台（sandpipe ui，ADR 0018）的运行状态面板：从交付状态文件列出在跑的交付、读最新一份门槛日志的末尾。
 // 轻量口径：只读 deliveries/*.json（listCurrentDeliveries 已跳过坏文件）和一份日志的末尾，不读 events.jsonl
 // ——每个 SSE 客户端每 2 秒推一次快照，走 summarize 那一套太重。日志落盘时只过了 redactKnown，.env 的值可能
-// 仍是明文，所以这里在序列化之前每行再过一次控制台的脱敏函数。
+// 仍是明文，所以这里在序列化之前每行再过一次控制台的脱敏函数——先对整行脱敏、再截断，免得秘密值跨在截断点上
+// 只剩认不出的半段。
 // The console's (sandpipe ui, ADR 0018) run panel: lists the running deliveries from the delivery state files and
 // reads the tail of the latest gate log. A lightweight pass: only deliveries/*.json (listCurrentDeliveries already
 // skips broken files) and one log's tail, never events.jsonl — every SSE client gets a push every 2 seconds, so the
 // summarize route is too heavy. Log lines only passed redactKnown when written, so .env values may still be
-// plaintext; each line goes through the console's redaction again here, before serialization.
+// plaintext; each line goes through the console's redaction again here, before serialization — redacted whole first,
+// then truncated, so a secret straddling the cut never survives as an unrecognizable half.
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -62,10 +64,12 @@ function isoAt(stamp: string | undefined): string | null {
 }
 
 /**
- * 这张票最新一份 `gate-<票>-<时间戳>.log` 的末尾（最多 200 行、单行 2000 字符加省略号），逐行先去 ANSI 再过
- * redact。只读文件末尾最多 256 KB；没读到文件开头时丢掉第一行（半行）。目录 / 文件不在或读失败返回空数组。
+ * 这张票最新一份 `gate-<票>-<时间戳>.log` 的末尾（最多 200 行、单行 2000 字符加省略号），逐行先去 ANSI，
+ * 再先脱敏、再截断（先截断的话跨在截断点上的秘密值只剩残片，redact 认不出）。只读文件末尾最多 256 KB；
+ * 没读到文件开头时丢掉第一行（半行）。目录 / 文件不在或读失败返回空数组。
  * The tail of this ticket's latest `gate-<issue>-<timestamp>.log` (200 lines at most, each capped at 2000 chars plus
- * an ellipsis), ANSI-stripped then redacted line by line. Reads at most 256 KB off the end; the first line (a half
+ * an ellipsis), ANSI-stripped, then redacted before truncation line by line (truncating first would leave a secret
+ * straddling the cut as a fragment redact can't recognize). Reads at most 256 KB off the end; the first line (a half
  * one) is dropped when the read didn't reach the file's start. A missing directory / file or a failed read gives [].
  */
 export function gateTail(root: string, issue: string, redact?: (s: string) => string): string[] {
@@ -136,6 +140,6 @@ export function gateTail(root: string, issue: string, redact?: (s: string) => st
   if (lines[lines.length - 1] === "") lines.pop();
   return lines
     .slice(-TAIL_LINES)
-    .map((line) => (line.length > LINE_LIMIT ? `${line.slice(0, LINE_LIMIT)}…` : line))
-    .map((line) => (redact ? redact(line) : line));
+    .map((line) => (redact ? redact(line) : line))
+    .map((line) => (line.length > LINE_LIMIT ? `${line.slice(0, LINE_LIMIT)}…` : line));
 }

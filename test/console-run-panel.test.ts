@@ -97,6 +97,17 @@ describe("gateTail", () => {
     expect(tail.every((l) => l.length <= 2001)).toBe(true);
     expect(tail.join("\n")).not.toContain("HEAD");
   });
+
+  it("先脱敏再截断：秘密值跨在第 2000 个字符上时，前半段残片也不会明文出现", () => {
+    const root = tempDir();
+    const secret = "SECRETVAL1abcdefghij";
+    writeGateLog(root, "gate-12-20261223-080000.log", `${"x".repeat(1990)}${secret} tail`);
+    const redact = consoleRedactor(root, [{ key: "MY_TOKEN", value: secret }]);
+    const [line] = gateTail(root, "12", redact);
+    // 先截断的话第 2000 字符处只剩秘密值前 10 个字符，脱敏认不出残片。 / Truncating first would leave only the secret's first 10 chars at char 2000, a fragment redaction can't recognize.
+    expect(line).not.toContain(secret.slice(0, 10));
+    expect(line.endsWith("…") || line.includes("***")).toBe(true);
+  });
 });
 
 describe("consoleSnapshot.running", () => {
