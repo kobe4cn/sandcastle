@@ -5256,17 +5256,26 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
           }),
         );
         sandbox = s;
-        await prepareSandbox(s, `pr-${c.id}`, "rebase");
-        return {
-          exec: (cmd: string) => s.exec(cmd),
-          // 收尾照 runSession：closeQuietly 吞掉关沙箱的失败，worktree 强删——branch -f 回退不被残留 worktree 挡。
-          // The teardown follows runSession: closeQuietly swallows the close failure and the worktree is force-removed,
-          // so the branch -f rollback isn't blocked by a leftover worktree.
-          close: async () => {
-            await closeQuietly(`pr-${c.id}`, () => s.close());
-            trySh("git", ["worktree", "remove", "--force", s.worktreePath]);
-          },
+        // 收尾照 runSession：closeQuietly 吞掉关沙箱的失败，worktree 强删——branch -f 回退不被残留 worktree 挡。
+        // The teardown follows runSession: closeQuietly swallows the close failure and the worktree is force-removed,
+        // so the branch -f rollback isn't blocked by a leftover worktree.
+        const close = async (): Promise<void> => {
+          await closeQuietly(`pr-${c.id}`, () => s.close());
+          trySh("git", ["worktree", "remove", "--force", s.worktreePath]);
         };
+        // prepareSandbox 抛错时还没把 close 交给 runConflictRemedy：这里先关沙箱、删 worktree 再重新抛出（照旧由
+        // runConflictRemedy 兜成 failed）——否则残留的 worktree 占着外部 PR 分支，下次同步的 branch -f 和回退都被挡。
+        // When prepareSandbox throws, close hasn't reached runConflictRemedy yet: close the sandbox and remove the
+        // worktree here before rethrowing (still bottomed out as failed by runConflictRemedy) — otherwise the leftover
+        // worktree holds the external PR branch and blocks the next sync's branch -f and the rollback.
+        try {
+          await prepareSandbox(s, `pr-${c.id}`, "rebase");
+        } catch (e) {
+          sandbox = undefined;
+          await close();
+          throw e;
+        }
+        return { exec: (cmd: string) => s.exec(cmd), close };
       },
       // 解冲突会话用 rebase 阶段的模型（#663 decided 第 4 条），提示词只给分支名和 base：merge 语境下的
       // BRANCH / BASE 与 prompts/accept-conflict.md 的占位符对应。会话结果丢弃（依赖类型只收 Promise<void>）。
