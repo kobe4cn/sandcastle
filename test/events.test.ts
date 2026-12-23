@@ -613,6 +613,11 @@ describe("gateFailureEvidence（#923 门槛真失败的证据）", () => {
     expect(gateFailureEvidence(stdout2)).toBe("Error: Cannot find module './x'");
   });
 
+  it("$ 命令行、GATE_TIER 行本身含 Error: 也不算标记，证据是后面真的 FAIL 行", () => {
+    const stdout = '$ pnpm test --grep "Error:"\nGATE_TIER: full (Error: retry tier)\nFAIL  app/x.test.ts > parses Error: payload\nmore output';
+    expect(gateFailureEvidence(stdout)).toBe("FAIL  app/x.test.ts > parses Error: payload");
+  });
+
   it("没有失败标记时退回末尾 5 行、不含 GATE_TIME 行，$ 命令行留在末尾", () => {
     const stdout = "early\nA\nB\nC\nD\nE\nF\nGATE_TIME: full gate took 2s\n";
     expect(gateFailureEvidence(stdout)).toBe("B\nC\nD\nE\nF");
