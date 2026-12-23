@@ -155,9 +155,6 @@ export function withGitSetupRetry<S extends { run: (...a: any[]) => Promise<any>
               // settled 在重试判定最前面（#929）：会话已输出完成信号就不重试，判定顺序不影响不传时的行为。
               // settled comes first in the retry judgement (#929): a session that emitted the signal never retries; the
               // ordering changes nothing when the option is absent.
-              // settled 在重试判定最前面（#929）：会话已输出完成信号就不重试，判定顺序不影响不传时的行为。
-              // settled comes first in the retry judgement (#929): a session that emitted the signal never retries; the
-              // ordering changes nothing when the option is absent.
               if (settled?.(e, args) || !retriableInPlace(e) || stop() || NEVER_RETRY_TEXT.test(errorText(e)) || attempt >= attempts) throw e;
               const first = errorText(e).split("\n")[0].slice(0, 160);
               // 警告文案按错误类别分别写（#863）：读配置竞争、超时、会话丢失各自点名，读配置竞争那条原文保留。
