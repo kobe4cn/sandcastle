@@ -537,6 +537,18 @@ export type Project = Required<
    * The config provides its own sandbox (not the default podman): doctor doesn't check the podman image.
    */
   customSandbox: boolean;
+  /**
+   * 冲突补救会话（解冲突、复审共用一个沙箱，#761）专用的工厂：默认沙箱项目按会话强制 minimal 挂载
+   * （remedyMountPolicy 只改 mounts.mode，限额 / 网络 / 服务照 runPolicy），没配 minimal 的项目也能补救；
+   * 自定义沙箱项目（含 ECS 标记的）为 undefined——shouldRemedy 对它们跳过补救，接线处读到 undefined
+   * 抛错（fail-closed），不退回主沙箱。
+   * The factory dedicated to the conflict-remedy sessions (resolution and re-review share one sandbox, #761):
+   * default-sandbox projects get one forcing minimal mounts per session (remedyMountPolicy only rewrites
+   * mounts.mode; limits / network / services follow runPolicy), so projects without minimal mounts remedy too;
+   * custom-sandbox projects (ECS-marked included) get undefined — shouldRemedy skips their remedy, and the wiring
+   * throws on undefined (fail-closed) rather than falling back to the main sandbox.
+   */
+  remedySandbox?: (env: Record<string, string>) => SandboxProvider;
   /** 运行策略解析后 mode 已填默认值 "compat"（S01a）。 / The run policy once resolved; mode defaults to "compat" (S01a). */
   runPolicy: ResolvedRunPolicy;
   /** 输出脱敏开关（S05a，不配等于 true）。 / The output-redaction switch (S05a, true unless configured off). */
@@ -703,6 +715,22 @@ function resolveInstall(raw: ProjectProfile["install"]): Project["install"] {
 }
 
 /**
+ * 冲突补救会话的挂载策略（#761，ADR 0017 / 0012）：把解析后的运行策略的挂载模式强制成 minimal（planMounts
+ * 的口径：.git 根只读，objects / logs / 分支 ref 目录 / 本 worktree gitdir 可写，agent 改不了 hooks / config），
+ * mounts 其余子字段与限额、网络、超时、服务原样。纯函数；resolveProject 用它造 remedySandbox 工厂，
+ * test/profile.test.ts 直接锁「补救会话的挂载规划一定是 minimal」。
+ * The mounts policy for remedy sessions (#761, ADR 0017 / 0012): forces the resolved run policy's mounts mode to
+ * minimal (planMounts' shape: the .git root read-only, objects / logs / branch ref dirs / this worktree's gitdir
+ * writable, hooks / config out of the agent's reach) and leaves the rest of mounts plus resources, network, timeouts
+ * and services as is. A pure function; resolveProject builds the remedySandbox factory with it, and
+ * test/profile.test.ts locks "a remedy session's mount planning is always minimal" against it directly.
+ */
+export const remedyMountPolicy = (policy: ResolvedRunPolicy): ResolvedRunPolicy => ({
+  ...policy,
+  mounts: { ...policy.mounts, mode: "minimal" },
+});
+
+/**
  * 默认沙箱（S02，#205；S03，#206；S04a，#218；S04b，#219；S07b，#315）：配了内存或 PID 限额、任一项时长限制、mounts.mode 为 minimal 或 network.mode 为 internal，或声明了 isolation.services（服务要用仓库内的
  * provider，ADR 0011）时用仓库内的 limitedPodman（上游没有这两项限额，也加不了 --init、单条命令超时和指定网络），否则照旧用上游 podman()；cpus 两边都传。两种模式都按配置施加——限额是项目自己写的，
  * compat 只决定落实不了时拦不拦。声明服务且是 default 网络时沙箱改接项目自建的服务网络（sandbox/services.ts 的 serviceNetwork），internal 时服务已在 egress 网上、不用另给。
@@ -791,6 +819,12 @@ export function resolveProject(p: ProjectProfile): Project {
           p.sandbox,
         )
       : (p.sandbox ?? defaultSandbox(runPolicy, hasDeclaredServices(isolation.services)));
+  // 补救沙箱（#761）：只有默认沙箱项目有——按会话强制 minimal 挂载（remedyMountPolicy），非 minimal 配置也能补救；
+  // 自定义沙箱（含 ECS 标记的）为 undefined，shouldRemedy 照旧跳过它们的补救，接线处 fail-closed。
+  // The remedy sandbox (#761): only default-sandbox projects get one — minimal mounts forced per session
+  // (remedyMountPolicy), so non-minimal configs remedy too; custom sandboxes (ECS-marked included) get undefined,
+  // shouldRemedy keeps skipping their remedy, and the wiring fails closed.
+  const remedySandbox = p.sandbox === undefined ? defaultSandbox(remedyMountPolicy(runPolicy), hasDeclaredServices(isolation.services)) : undefined;
   return {
     forge: p.forge ?? githubForge(),
     remote: p.remote ?? "origin",
@@ -813,6 +847,7 @@ export function resolveProject(p: ProjectProfile): Project {
     labels: { ...DEFAULT_LABELS, ...p.labels },
     sandbox,
     customSandbox: p.sandbox !== undefined,
+    remedySandbox,
     runPolicy,
     redactOutput: p.redactOutput ?? true,
     scope: { required: p.scope?.required ?? false },

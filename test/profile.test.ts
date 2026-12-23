@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { configDir, DEFAULT_LABELS, loadProject, resolveProject, type ProjectProfile } from "../src/profile.ts";
+import { configDir, DEFAULT_LABELS, loadProject, remedyMountPolicy, resolveProject, type ProjectProfile } from "../src/profile.ts";
 import { ecsInfoOf } from "../src/sandbox/ecs.ts";
+import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { serviceNetwork } from "../src/sandbox/services.ts";
 
@@ -428,6 +429,58 @@ describe("resolveProject", () => {
     limitedPodmanMock.mockClear();
     resolveProject({ ...minimal, isolation: { env: (id) => ({ RUN: id }), services: {} } }).sandbox({});
     expect(limitedPodmanMock).not.toHaveBeenCalled();
+  });
+
+  // #761：补救会话的挂载规划一定是 minimal——remedyMountPolicy 只改 mode、remedySandbox 以 minimal 调 limitedPodman，
+  // 删掉任一处这里打红；自定义沙箱项目没有补救沙箱（shouldRemedy 照旧跳过它们的补救）。
+  // #761: a remedy session's mount planning is always minimal — remedyMountPolicy only rewrites the mode and
+  // remedySandbox calls limitedPodman with minimal; removing either turns these red. Custom-sandbox projects get no
+  // remedy sandbox (shouldRemedy keeps skipping their remedy).
+  it("remedyMountPolicy 把挂载强制成 minimal，其余字段不变（#761）", () => {
+    const unset = resolveRunPolicy(undefined);
+    expect(remedyMountPolicy(unset)).toEqual({ ...unset, mounts: { mode: "minimal" } });
+    const minimalPolicy = resolveRunPolicy({ mounts: { mode: "minimal" } });
+    expect(remedyMountPolicy(minimalPolicy)).toEqual(minimalPolicy);
+    const full = resolveRunPolicy({ resources: { cpus: 2 }, timeouts: { commandS: 30 }, mounts: { mode: "default" }, network: { mode: "internal" } });
+    const remedied = remedyMountPolicy(full);
+    expect(remedied).toEqual({ ...full, mounts: { mode: "minimal" } });
+    expect(remedied.resources).toBe(full.resources);
+    expect(remedied.network).toBe(full.network);
+    expect(remedied.timeouts).toBe(full.timeouts);
+    expect(remedied.mode).toBe(full.mode);
+  });
+
+  it("默认项目的补救沙箱以 minimal 走 limitedPodman、主沙箱照旧走上游；自定义沙箱项目没有补救沙箱（#761）", () => {
+    limitedPodmanMock.mockClear();
+    const p = resolveProject(minimal);
+    p.remedySandbox!({});
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    expect(limitedPodmanMock.mock.calls[0]![0]).toMatchObject({ mountsMode: "minimal" });
+    // 主沙箱不受补救沙箱影响：没配 minimal 照旧走上游 podman。
+    // The main sandbox is untouched: without minimal configured it still goes through upstream podman.
+    limitedPodmanMock.mockClear();
+    p.sandbox({});
+    expect(limitedPodmanMock).not.toHaveBeenCalled();
+
+    // 非默认挂载 / 限额、网络、服务的配置原样带进补救沙箱，只有挂载被强制成 minimal。
+    // Non-default mounts and limits, network and services carry into the remedy sandbox as written; only the mounts mode is forced.
+    limitedPodmanMock.mockClear();
+    resolveProject({
+      ...minimal,
+      runPolicy: { resources: { cpus: 2 }, network: { mode: "internal" } },
+      isolation: { env: (id) => ({ RUN: id }), services: { redis: {} } },
+    }).remedySandbox!({});
+    expect(limitedPodmanMock).toHaveBeenCalledTimes(1);
+    expect(limitedPodmanMock.mock.calls[0]![0]).toMatchObject({ mountsMode: "minimal", cpus: 2, networkMode: "internal" });
+
+    // 自定义沙箱项目 remedySandbox 为 undefined：接线处 fail-closed 抛错，不退回主沙箱。
+    // A custom-sandbox project's remedySandbox is undefined: the wiring throws fail-closed instead of falling back to the main sandbox.
+    const custom = resolveProject({ ...minimal, sandbox: (env) => ({ tag: "bind-mount", name: "custom", env }) });
+    expect(custom.remedySandbox).toBeUndefined();
+    // ECS 标记的沙箱也算自定义，同样没有补救沙箱。
+    // An ECS-marked sandbox counts as custom too, and has no remedy sandbox either.
+    const ecs = resolveProject({ ...minimal, sandbox: Object.assign((env: Record<string, string>) => ({ tag: "bind-mount", name: "ecs", env }), { ecs: {} }) });
+    expect(ecs.remedySandbox).toBeUndefined();
   });
 
   // 坏的服务声明：对象故意不合 ProjectProfile 的类型，按坏配置原样喂给 resolveProject。
