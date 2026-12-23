@@ -7,6 +7,7 @@
 
 import type { NotifyEvent } from "./notify.ts";
 import type { ProtectedHit } from "./protected-paths.ts";
+import type { ParentHoldReason } from "./guide.ts";
 
 export type Language = "zh" | "en";
 
@@ -132,6 +133,26 @@ const zh = {
   reasonRebaseMarkFailed: (err: string) =>
     `rebase 补救前发不出 rebase-from 标记（${err}），为不漏掉 force-push 之前发的打回，这次没有 push，PR 留给你。`,
   parentClosed: (children: string) => `子票 ${children} 都已关闭，Sandcastle 关闭父票。`,
+  // 父票被拦下（子票全关但场景/待办没核对过，#766）时留在 issue 上的评论：列出原因，说明补齐后下一轮自动关闭、或由人手动关闭。
+  // The comment left on the issue when a parent is held (children all closed but the scenario/todos aren't checked yet, #766):
+  // lists the reasons and says the parent auto-closes next pass once fixed, or a human can close it manually.
+  parentHeld: (reasons: ParentHoldReason[]) =>
+    [
+      "子票都已关闭，但关父票前的核对没有全过，父票先保持打开：",
+      ...reasons.map((r) => {
+        switch (r.kind) {
+          case "noE2E":
+            return "- `## Scenario` 一节里没有 `- **E2E**: #n` 行指向场景子票；";
+          case "e2eNotInSplit":
+            return `- 场景子票 #${r.n} 不在 \`## Split into\` 清单里；`;
+          case "e2eNotClosed":
+            return `- 场景子票 #${r.n} 还没关闭；`;
+          case "todo":
+            return `- 还有未完成的待办：${r.line}；`;
+        }
+      }),
+      "补齐后下一次调度会自动关闭这张父票，也可以由人手动关闭。",
+    ].join("\n"),
   // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
   mergedClosed: (pr: string) => `PR ${pr} 已合并，Sandcastle 关闭本票。`,
@@ -618,6 +639,26 @@ const en: Messages = {
   reasonRebaseMarkFailed: (err) =>
     `Couldn't post the rebase-from marker before the rebase rescue (${err}); to not miss send-backs posted before the force-push, nothing was pushed this time and the PR is left for you.`,
   parentClosed: (children: string) => `Child tickets ${children} are all closed; Sandcastle closed this parent ticket.`,
+  // 父票被拦下（子票全关但场景/待办没核对过，#766）时留在 issue 上的评论：列出原因，说明补齐后下一轮自动关闭、或由人手动关闭。
+  // The comment left on the issue when a parent is held (children all closed but the scenario/todos aren't checked yet, #766):
+  // lists the reasons and says the parent auto-closes next pass once fixed, or a human can close it manually.
+  parentHeld: (reasons) =>
+    [
+      "The child tickets are all closed, but the checks before closing this parent didn't all pass; it stays open for now:",
+      ...reasons.map((r) => {
+        switch (r.kind) {
+          case "noE2E":
+            return "- The `## Scenario` section has no `- **E2E**: #n` line pointing at a scenario child;";
+          case "e2eNotInSplit":
+            return `- Scenario child #${r.n} is not in the \`## Split into\` list;`;
+          case "e2eNotClosed":
+            return `- Scenario child #${r.n} is not closed yet;`;
+          case "todo":
+            return `- An unfinished todo remains: ${r.line};`;
+        }
+      }),
+      "Once these are done, the next scheduling pass closes this parent automatically; a human can also close it manually.",
+    ].join("\n"),
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
   // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
   mergedClosed: (pr: string) => `PR ${pr} is merged; Sandcastle closed this ticket.`,

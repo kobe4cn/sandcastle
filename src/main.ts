@@ -101,7 +101,7 @@ import { limitWait, recordSkipLine, sleepUntil, untilAfterLimit } from "./limit-
 import { createIssueListCache, invalidatingForge } from "./issue-list-cache.ts";
 import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
-import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, lostHeadings, newlySplit, onlyTargets, prepBrokeBody, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, restoredBody, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
+import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, lostHeadings, newlySplit, onlyTargets, parentCloseVerdict, prepBrokeBody, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, restoredBody, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
 import { PREP_BRANCH, resetPrepBase } from "./prep-base.ts";
 import { prepAlreadyTried, prepTriedSkipLine, type PrepTriedEntry } from "./prep-tried.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
@@ -320,6 +320,16 @@ const PREP_BODY_RESTORED_MARK = "<!-- sandcastle:prep-body-restored -->";
  * Marker on the issue comment posted when every profile hit its limit and the ticket starts waiting (#48); not posted again while it's the last comment (no repeats after a restart).
  */
 const LIMITED_MARK = "<!-- sandcastle:limited -->";
+/**
+ * 父票被拦下（子票全关但场景/待办没核对过，#766）时脚本评论的第一行：评论去重靠它、认全部宿主机评论（.some，
+ * 不是 .at(-1)）——父票每轮都重新判定，宿主机在标记之后又发的评论不影响它仍然有效（ADR 0014：多控制进程并发时
+ * 可能各评论一次，可接受）。
+ * First line of the script's comment when a parent is held (children all closed but the scenario/todos aren't checked
+ * yet, #766): dedupe matches this marker over all host comments (.some, not .at(-1)) — the parent is re-judged every
+ * pass, and host comments posted after the marker don't invalidate it (ADR 0014: concurrent control processes may each
+ * comment once, acceptable).
+ */
+const PARENT_HELD_MARK = "<!-- sandcastle:parent-held -->";
 const REVISE_MAX = project.reviseMax; // reviewer 给 revise 时最多打回几次；之后仍不行就留 PR 给人 / maximum send-backs when the reviewer says revise; after that the PR is left for a human
 const VERIFY_MAX = project.verifyMax; // verify 不通过时最多 revise 几轮，与 reviseMax 分开计数；用完仍不通过照常进 review、由 browser-gate 加 verify 的最终结论留给人 / maximum revise rounds when verify fails, counted separately from reviseMax; still failing after that, review proceeds as usual and browser-gate plus verify's final verdict leave it for a human
 const CONTEXT_BUDGET = project.contextBudget; // 单个会话的上下文预算 / context budget per session
@@ -1371,15 +1381,19 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
 /**
  * 拆过的父票：prep 拆票时去掉父票的 Sandcastle，正文加 `## Split into`，之后没人管它，
  * 被它 block 的票就一直排不上（2026-11-04 #381 的子票 #389、#390 都合并了，#382 仍在等 #381）。
- * 每次调度开头查不带 Sandcastle、有 `## Split into` 的 open 票，子票全关了就勾上清单、关掉父票——这一次查询走搜索限流，
- * 和已关闭票的标签清理共用一个时间戳、节流成每 30 分钟一次（#861，#867）。
+ * 每次调度开头查不带 Sandcastle、有 `## Split into` 的 open 票，子票全关了还要核对场景与遗留待办（#766，
+ * 判定在 parentCloseVerdict）：没有 `## Scenario` 的旧父票照旧关（ADR 0013）；可关才勾上清单、关掉父票、
+ * 摘掉拦下时可能打的 ready-for-human，不可关就保持打开、打 ready-for-human、按 PARENT_HELD_MARK 评论一次——
+ * 这一次查询走搜索限流，和已关闭票的标签清理共用一个时间戳、节流成每 30 分钟一次（#861，#867）。
  * 「上下文不够」那种父票保留 Sandcastle、由自己的 PR 关，不在这里处理。平台出错只打警告。
  * Split parents: when prep splits a ticket it removes Sandcastle from the parent and adds `## Split into` to its body; nobody tends it afterwards,
  * so tickets it blocks never get scheduled (2026-11-04: #381's children #389 and #390 were both merged, yet #382 still waited on #381).
- * At the start of every pass, find open tickets without Sandcastle that have `## Split into`; when all children are closed, tick the list and close the parent.
+ * At the start of every pass, find open tickets without Sandcastle that have `## Split into`; when all children are closed the scenario and
+ * leftover todos are checked too (#766, verdict by parentCloseVerdict): legacy parents without `## Scenario` close as before (ADR 0013);
+ * closeable ones tick the list, close the parent and drop a ready-for-human label a hold may have added; otherwise the parent stays open,
+ * gets ready-for-human and one comment per PARENT_HELD_MARK. The listSplitParents call hits the search rate limit, so it shares one
+ * timestamp with the closed-ticket label sweep and is throttled to once per 30 minutes (#861, #867).
  * Parents split for "not enough context" keep Sandcastle and are closed by their own PR, so they aren't handled here. Forge errors only warn.
- * The listSplitParents call hits the search rate limit, so it shares one timestamp with the closed-ticket label sweep and
- * is throttled to once per 30 minutes (#861, #867).
  */
 function closeFinishedParents() {
   const parents = attempt(() => forge.listSplitParents(LABEL.picked));
@@ -1390,6 +1404,36 @@ function closeFinishedParents() {
   for (const parent of parents.value) {
     const children = splitChildren(parent.body);
     if (children.length === 0 || children.some(isOpen)) continue;
+    // 关父票前先核对场景与遗留待办（#766）：评论正文先过滤成可信作者的（isTrustedAuthor 同步、查权限出错会抛），
+    // 任一步失败就跳过这张父票——不关、不评论，下一轮重来（fail-closed）。
+    // Check the scenario and leftover todos before closing (#766): filter comment bodies down to trusted authors'
+    // first (isTrustedAuthor is sync but throws when a permission lookup fails); on either failure skip this parent —
+    // no close, no comment, retried next pass (fail-closed).
+    const comments = attempt(() => forge.issueComments(String(parent.number)));
+    if (!comments.ok) {
+      console.warn(t(`  ⚠ 跳过父票 #${parent.number}：查评论失败：`, `  ⚠ Skipping parent #${parent.number}: listing comments failed: `) + comments.out.slice(0, 200));
+      continue;
+    }
+    const trusted = attempt(() => comments.value.filter((c) => isTrustedAuthor(c.author)).map((c) => c.body));
+    if (!trusted.ok) {
+      console.warn(t(`  ⚠ 跳过父票 #${parent.number}：查评论作者权限失败：`, `  ⚠ Skipping parent #${parent.number}: checking comment authors' permission failed: `) + trusted.out.slice(0, 200));
+      continue;
+    }
+    const verdict = parentCloseVerdict(parent.body, trusted.value, issueState);
+    if (!verdict.close) {
+      // listSplitParents 拿不到标签，无条件去打；失败下一轮重试 / listSplitParents can't fetch labels, so apply unconditionally; a failure retries next pass
+      const labelled = attempt(() => forge.addLabel(String(parent.number), LABEL.readyForHuman));
+      if (!labelled.ok) console.warn(t(`  ⚠ 父票 #${parent.number} 打 ${LABEL.readyForHuman} 失败：`, `  ⚠ Labelling parent #${parent.number} ${LABEL.readyForHuman} failed: `) + labelled.out.slice(0, 200));
+      // 只评论一次：宿主机评论里已有带标记的就不再发（评论去重靠标记，见 PARENT_HELD_MARK）。
+      // Comment once: skipped when a host comment already carries the marker (dedupe via PARENT_HELD_MARK).
+      const commented = attempt(() => {
+        if (hostBodies(comments.value).some((b) => b.startsWith(PARENT_HELD_MARK))) return;
+        forge.commentIssue(String(parent.number), `${PARENT_HELD_MARK}\n${M.parentHeld(verdict.reasons)}`);
+      });
+      if (!commented.ok) console.warn(t(`  ⚠ 父票 #${parent.number} 拦下评论失败：`, `  ⚠ Commenting on held parent #${parent.number} failed: `) + commented.out.slice(0, 200));
+      continue;
+    }
+    if (verdict.legacy) console.warn(t(`  ⚠ 父票 #${parent.number} 没有 ## Scenario 一节，按旧规则只看子票关闭（兼容改动前拆的父票）`, `  ⚠ Parent #${parent.number} has no ## Scenario section; closing by the legacy children-only rule (parents split before the change)`));
     const body = parent.body.replace(/^(\s*[-*]\s*)\[ \](?=\s*#\d+)/gm, "$1[x]");
     const refs = children.map((n) => `#${n}`);
     if (body !== parent.body) attempt(() => forge.editIssueBody(String(parent.number), body));
@@ -1398,6 +1442,12 @@ function closeFinishedParents() {
     if (closed.ok) {
       issueStates.set(parent.number, "closed");
       console.log(t(`  ✓ 父票 #${parent.number} 的子票 ${list} 都已关闭，已关闭父票`, `  ✓ Children ${list} of #${parent.number} are all closed; closed the parent`));
+      // 关成功后摘掉之前拦下时可能打的 ready-for-human；listSplitParents 拿不到标签只能无条件去，失败忽略
+      // （列表索引滞后时标签查询也可能失败，父票已关、下一轮不再出现）。
+      // After closing, drop the ready-for-human label a hold may have added; listSplitParents can't fetch labels so
+      // remove unconditionally, failures ignored (the index may lag and the label query fail — the parent is closed
+      // and won't appear again next pass).
+      attempt(() => forge.removeLabel(String(parent.number), LABEL.readyForHuman));
     } else {
       console.warn(t(`  ⚠ 关闭父票 #${parent.number} 失败：`, `  ⚠ Closing parent #${parent.number} failed: `) + closed.out.slice(0, 200));
     }
