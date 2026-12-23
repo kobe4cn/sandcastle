@@ -431,6 +431,25 @@ export class AgentAuthError extends Error {
   }
 }
 
+/** 会话 exec 断连的报错前缀（main.ts 的 TRANSIENT 认它，#957）。 / Prefix of a session's exec disconnect (matched by TRANSIENT in main.ts, #957). */
+export const EXEC_DISCONNECT_PREFIX = "exec disconnected:";
+
+/**
+ * 会话因 exec 断连失败（退出码 125 / 137、`no exec session`，#957）：基础设施抖动，不是限额也不是代码的错——不换档案、
+ * 不写 limits.json、不调 onLimited、不算票失败；TRANSIENT 只认这个前缀，retryTransient 等一等就用同一个档案重跑。
+ * message 只留首行（报错原文可能夹着多行 stderr）并截到 200 个字符，原错误留在 cause 里。
+ * A session failing on an exec disconnect (exit codes 125 / 137, "no exec session", #957): an infrastructure flake, neither
+ * a limit nor a code problem — no profile switch, no limits.json write, no onLimited, not a ticket failure; TRANSIENT only
+ * knows the prefix and retryTransient waits and reruns on the same profile. The message keeps only the first line (the raw
+ * error can carry multi-line stderr) sliced to 200 characters; the original error stays in cause.
+ */
+export class ExecDisconnectError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(`${EXEC_DISCONNECT_PREFIX} ${message.split("\n")[0].slice(0, 200)}`, options);
+    this.name = "ExecDisconnectError";
+  }
+}
+
 /**
  * 报错是 AgentAuthError 时取出匹配的那一行（截到 200 个字符），否则 null。
  * 照 gateEnvReason 用 indexOf、不靠 instanceof：错误可能被 Effect 包成 (FiberFailure)。
@@ -617,7 +636,18 @@ export const PODMAN_TRANSIENT = new RegExp(
 // anchor would miss real errors; the in-place retry side goes through git-setup-retry.ts's isExecSessionLost (first line plus the next
 // one), so an exit-1 error that merely quotes this text in its detail doesn't retry.
 export const EXEC_SESSION_LOST = /\S+ exited with code 125:\s*\n?Error: no exec session with ID \S+ found: no such exec session/i;
-export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files|${EXEC_SESSION_LOST.source}`, "i");
+// 会话 exec 断连（#957，issue 上决定 1 的形状）：退出码 125 / 137 或报错里的 no exec session，都是 podman machine
+// 高负载下的基础设施抖动。只给 models.ts 的会话路径用——命中后错误包成 ExecDisconnectError（带 EXEC_DISCONNECT_PREFIX
+// 前缀），不进 TRANSIENT：TRANSIENT 只认前缀，不认这个正则本身，免得门槛等会话之外的普通 125 / 137 被卷进临时错误
+// 重跑（#863 的约束，EXEC_SESSION_LOST 只认 125 加 podman 那句报错的形状也是同一理由）。
+// A session's exec disconnect (#957, the shape from decision 1 on the issue): exit codes 125 / 137 or "no exec session"
+// in the error — all infrastructure flakes of a loaded podman machine. Only the session path in models.ts uses it — on a
+// hit the error is wrapped in an ExecDisconnectError (carrying the EXEC_DISCONNECT_PREFIX), and the regex itself stays out
+// of TRANSIENT: TRANSIENT only matches the prefix, not this regex, so an ordinary 125 / 137 outside sessions (gates etc.)
+// can't get swept into the transient rerun (#863's constraint; EXEC_SESSION_LOST only matching 125 plus podman's exact
+// sentence is the same reasoning).
+export const EXEC_DISCONNECT = /exited with code (?:125|137)\b|no exec session/i;
+export const TRANSIENT = new RegExp(`${REMOTE_TRANSIENT.source}|CopyToWorktreeTimeoutError|timed out|${PODMAN_TRANSIENT.source}|${GATE_ENV_PREFIX}|unknown error occurred while reading the configuration files|${EXEC_SESSION_LOST.source}|${EXEC_DISCONNECT_PREFIX}`, "i");
 export const TRANSIENT_RETRY_WAITS_MS = [60_000, 300_000, 900_000];
 
 // 不重试的错误文本（S09c-1，#289 的防御）：人工取消传播途中的信号 / abort 痕迹（events.ts 的 INTERRUPT 同款）和

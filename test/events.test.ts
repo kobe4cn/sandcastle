@@ -78,6 +78,11 @@ describe("classifyFailure", () => {
     expect(classifyFailure(new Error("claude-code exited with code 125:\nError: no exec session with ID abc found: no such exec session"), { phase: "review" }).class).toBe("transient");
   });
 
+  it("transient：会话 exec 断连包成的 ExecDisconnectError（带固定前缀，#957）归临时错误；包了 (FiberFailure) 的也认", () => {
+    expect(classifyFailure(new Error("exec disconnected: Error: claude-code exited with code 137:"), { phase: "implement" }).class).toBe("transient");
+    expect(classifyFailure(new Error("(FiberFailure) Error: exec disconnected: dispatch failed: no exec session with ID xyz found"), { phase: "review" }).class).toBe("transient");
+  });
+
   it("resource：GitHub 限流 / Actions 额度的原文归外部额度（#391），reason 固定，不归 transient、code 或 unknown", () => {
     const quota = (r: { class: FailureClass; reason: string }) => expect(r).toMatchObject({ class: "resource", reason: EXTERNAL_QUOTA_REASON });
     quota(classifyFailure(new Error("API rate limit exceeded for 140.82.115.6. (But here's the good news: Authenticated requests get a higher rate limit.)"), { phase: "schedule" }));

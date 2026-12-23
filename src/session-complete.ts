@@ -88,12 +88,15 @@ export function settledByAgent(e: unknown, agent: unknown): boolean {
 
 /**
  * 看门狗强制结束下会话算不算已完成（#922 之二）：seen 为真、并且错误是 #921 认的三种会话丢失之一时才算。判定和
- * models.ts 撞限额前的守卫逐字一致（EXEC_SESSION_LOST 全文匹配兜住 (FiberFailure) 前缀、isExecSessionLost 锚定
- * 首行加紧跟行、WATCHDOG_EXEC_LOST 认看门狗文案）；msg 的取法也照那里用 String(e)。
+ * models.ts 撞限额前的守卫共用这三种（EXEC_SESSION_LOST 全文匹配兜住 (FiberFailure) 前缀、isExecSessionLost 锚定
+ * 首行加紧跟行、WATCHDOG_EXEC_LOST 认看门狗文案）；models.ts 那边 #957 起还多认 exec 断连的退出码 125 / 137，
+ * 这条路径看到的是包装前的原始错误、不跟。msg 的取法也照那里用 String(e)。
  * Whether a watchdog-force-ended session counts as completed (#922 part 2): only when seen and the error is one of
- * #921's three lost-session kinds. The predicates are verbatim the ones guarding the limit misjudgement in models.ts
- * (EXEC_SESSION_LOST over the whole text covering (FiberFailure) prefixes, isExecSessionLost anchoring on the first
- * line plus the next one, WATCHDOG_EXEC_LOST for the watchdog wording); msg is String(e) the same way.
+ * #921's three lost-session kinds. The predicates are the three this path shares with the guard before the limit
+ * judgement in models.ts (EXEC_SESSION_LOST over the whole text covering (FiberFailure) prefixes, isExecSessionLost
+ * anchoring on the first line plus the next one, WATCHDOG_EXEC_LOST for the watchdog wording); models.ts additionally
+ * recognises plain exec-disconnect exit codes 125 / 137 since #957 — this path sees the unwrapped error and does not
+ * follow. msg is String(e) the same way.
  */
 export function completedDespiteLoss(e: unknown, seen: boolean): boolean {
   if (!seen) return false;

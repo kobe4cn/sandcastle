@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messages } from "../src/i18n.ts";
 import {
-  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, capWait, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
+  acquireRunLock, AGENT_AUTH_PREFIX, AgentAuthError, agentAuthReason, AUTH_MAX_HITS, authHitCapped, authRecovered, buildImageArgs, capWait, nextAuthHits, containerfileHash, EMPTY_LOCK_RETRIES, EMPTY_LOCK_STALE_MS, EMPTY_LOCK_WAIT_MS, errorLine, EXEC_DISCONNECT, EXEC_DISCONNECT_PREFIX, ExecDisconnectError, findContainerfile, GATE_ENV_PREFIX, GateEnvError, gateEnvError, gateEnvReason, GateInfraError, idleProgress, idleStop, IMAGE_LABEL, imageExists, interruptNotice, isAgentIdleTimeout, isGateInfraFailure, imageLabel, imageStaleWarning, logErrorDetail, missingImage, orphanContainers,
   fallbackGateResult, listOrphanContainers, parseContainers, podmanProblem, PODMAN_TRANSIENT, prepKeepsUntried, removeOrphanContainers, resourceLimitLine, ResourceLimitError, retryTransient, SCHEDULE_FAIL_MAX, scheduleFailStep, TRANSIENT, untilAuthRecovered, waitForPodman,
   sandboxGoneLine,
   spotReclaimedLine, SPOT_RERUN_LIMIT,
@@ -758,6 +758,22 @@ describe("重试记录回调（S09b，#274）", () => {
     expect(retries).toEqual([]);
   });
 
+  // #957：exec 断连错误走普通退避重跑（TRANSIENT 认前缀），3 次用完把原错误抛出去——不会无限重跑。
+  // #957: an exec-disconnect error goes through the ordinary backoff rerun (TRANSIENT knows the prefix), and the original
+  // error is thrown once the 3 attempts run out — no endless rerun.
+  it("retryTransient 对 exec 断连错误按退避重跑，3 次用完抛出（#957）", async () => {
+    let calls = 0;
+    const sleeps: number[] = [];
+    const e = new ExecDisconnectError("Error: claude-code exited with code 137:");
+    const err = await retryTransient("#957", async () => {
+      calls++;
+      throw e;
+    }, { sleep: async (ms) => void sleeps.push(ms) }).catch((x: unknown) => x);
+    expect(calls).toBe(4);
+    expect(sleeps).toEqual([60_000, 300_000, 900_000]);
+    expect(err).toBe(e);
+  });
+
   it("不传 onRetry 行为不变：照常等待并重跑", async () => {
     let calls = 0;
     const sleeps: number[] = [];
@@ -791,6 +807,26 @@ describe("会话认证失效（#62 之三）", () => {
 
   it("太长的原因截到 200 个字符", () => {
     expect(agentAuthReason(new AgentAuthError("x".repeat(300)))?.length).toBe(200);
+  });
+
+  // #957：exec 断连错误的 message 带固定前缀、只留首行并截到 200 个字符；EXEC_DISCONNECT 认退出码 125 / 137 和
+  // no exec session，但不认光秃秃的退出码数字或别的退出码。
+  // #957: an exec-disconnect error's message carries the fixed prefix, keeps only the first line sliced to 200
+  // characters; EXEC_DISCONNECT matches exit codes 125 / 137 and "no exec session", but neither a bare exit-code number
+  // nor a different code.
+  it("ExecDisconnectError 的消息带固定前缀、只留首行并截到 200 个字符；EXEC_DISCONNECT 认 125 / 137 / no exec session（#957）", () => {
+    const e = new ExecDisconnectError("Error: claude-code exited with code 137:\nmore stderr lines\nand more", { cause: new Error("root") });
+    expect(e.message).toBe(`${EXEC_DISCONNECT_PREFIX} Error: claude-code exited with code 137:`);
+    expect(e.name).toBe("ExecDisconnectError");
+    expect((e as { cause?: unknown }).cause).toEqual(new Error("root"));
+    expect(new ExecDisconnectError("x".repeat(300)).message).toBe(`${EXEC_DISCONNECT_PREFIX} ${"x".repeat(200)}`);
+    expect(EXEC_DISCONNECT_PREFIX).toBe("exec disconnected:");
+    expect(EXEC_DISCONNECT.test("claude-code exited with code 137:")).toBe(true);
+    expect(EXEC_DISCONNECT.test("exited with code 125: detail")).toBe(true);
+    expect(EXEC_DISCONNECT.test("Error: no exec session with ID abc found: no such exec session")).toBe(true);
+    expect(EXEC_DISCONNECT.test("container exited 137")).toBe(false);
+    expect(EXEC_DISCONNECT.test("exited with code 1370")).toBe(false);
+    expect(EXEC_DISCONNECT.test("exited with code 1")).toBe(false);
   });
 
   it("authRecovered：指纹变了就算恢复；没变要等满 maxWaitMs（默认 30 分钟）", () => {
@@ -1191,6 +1227,17 @@ describe("调度轮临时失败的跳过与退出（#293 之二）", () => {
   it("非临时错误直接抛出：TRANSIENT 认 HTTP 504、不认普通 git 报错", () => {
     expect(TRANSIENT.test("HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)")).toBe(true);
     expect(TRANSIENT.test("fatal: not a git repository")).toBe(false);
+  });
+
+  // #957：TRANSIENT 只认 exec 断连错误的前缀（会话路径包出来的），不认正则本身——门槛等会话之外的普通 125 / 137
+  // 不进临时错误重跑（#863 的约束）。
+  // #957: TRANSIENT only matches the exec-disconnect error's prefix (wrapped on the session path), not the regex itself —
+  // an ordinary 125 / 137 outside sessions (gates etc.) doesn't enter the transient rerun (#863's constraint).
+  it("TRANSIENT 认 exec 断连错误的前缀（#957）：包了 (FiberFailure) 的也认，裸的退出码文本不认", () => {
+    expect(TRANSIENT.test("exec disconnected: Error: claude-code exited with code 137:")).toBe(true);
+    expect(TRANSIENT.test("(FiberFailure) Error: exec disconnected: dispatch failed: no exec session with ID xyz found")).toBe(true);
+    expect(TRANSIENT.test("claude-code exited with code 137: just a number")).toBe(false);
+    expect(TRANSIENT.test("podman reported: no exec session with ID xyz found")).toBe(false);
   });
 });
 
