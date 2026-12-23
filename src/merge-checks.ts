@@ -149,14 +149,14 @@ export function isBranchProtectionError(out: string): boolean {
 
 /**
  * PR 验收（#662，ADR 0017）能不能自动合并的判定（纯函数）：返回不能自动合并的原因，undefined = 可以合并。
- * 顺序即判断顺序，第一个命中的原因返回：项目没开 autoMerge（默认关）→ 结论不是 merge（human 的结论也要评论
- * 原因，AC1 的「否则留给人并评论原因」）→ 没有依据（关联票都没有验收标准、正文又为空——依据只剩 PR 自己推出
+ * 顺序即判断顺序，第一个命中的原因返回：项目没开 autoMerge（默认关）→ 结论不是 merge（防御：main.ts 只对 merge
+ * 结论调用，revise / human 由 #722 的结论发布说明）→ 没有依据（关联票都没有验收标准、正文又为空——依据只剩 PR 自己推出
  * 的声称，AC1）→ humanMerge 缺失（#660 的约定：字段缺失 = 没检查过，fail-closed）→ humanMerge 非空（#718 的
  * 依赖 / lockfile 路径、#719 的 "audit"，逐条列出）。humanMerge 是空数组（检查过、没有变化）时放行。
  * The auto-merge decision for a passing PR acceptance (#662, ADR 0017, pure): returns the reason it can't
  * auto-merge, undefined = it may. The order is the judgment order, the first hit returns: autoMerge off (the
- * default) → the verdict isn't merge (a human verdict gets the reason comment too, AC1's "otherwise leave it for a
- * human and comment why") → no basis (no linked ticket has acceptance criteria and the body is empty — the only
+ * default) → the verdict isn't merge (a defence: main.ts only calls this for merge verdicts, revise / human are
+ * explained by #722's verdict publishing) → no basis (no linked ticket has acceptance criteria and the body is empty — the only
  * basis left is the claims the PR itself makes, AC1) → humanMerge missing (#660's agreement: a missing field = an
  * unchecked check, fail-closed) → humanMerge non-empty (#718's dependency / lockfile paths, #719's "audit", listed
  * one by one). An empty humanMerge array (checked, no changes) passes.
