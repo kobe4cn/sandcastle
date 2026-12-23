@@ -65,12 +65,34 @@ td.expired { color: #991b1b; }
 <span id="l-expired" hidden>${label("已到期", "expired")}</span>
 <span id="l-waiting" hidden>${label("未到期", "waiting")}</span>
 <span id="l-none" hidden>${label("无", "none")}</span>
+<h2>${t("待办", "To-dos")}</h2>
+<p class="lease" id="todo-meta"></p>
+<ul id="todo-list"></ul>
+<p class="lease" id="todo-empty" hidden>${label("没有等人处理的事", "Nothing is waiting on you")}</p>
+<span id="t-stuck" hidden>${label("卡住", "stuck")}</span>
+<span id="t-prOpen" hidden>${label("等审 PR", "PR awaiting review")}</span>
+<span id="t-needsTriage" hidden>${label("待分诊", "needs triage")}</span>
+<span id="t-mainBroken" hidden>${label("main 坏了", "main broken")}</span>
+<span id="t-fetched" hidden>${label("拉取于", "fetched at")}</span>
+<span id="t-failed" hidden>${label("拉取失败，数据来自", "fetch failed; data from")}</span>
+<span id="t-pending" hidden>${label("尚未拉取", "not fetched yet")}</span>
 <script>
 "use strict";
 var LABEL = {
   online: document.getElementById("l-online").textContent,
   offline: document.getElementById("l-offline").textContent,
   otherHost: document.getElementById("l-otherHost").textContent
+};
+var TODO_LABEL = {
+  stuck: document.getElementById("t-stuck").textContent,
+  prOpen: document.getElementById("t-prOpen").textContent,
+  needsTriage: document.getElementById("t-needsTriage").textContent,
+  mainBroken: document.getElementById("t-mainBroken").textContent
+};
+var TODO_META = {
+  fetched: document.getElementById("t-fetched").textContent,
+  failed: document.getElementById("t-failed").textContent,
+  pending: document.getElementById("t-pending").textContent
 };
 // 展开着的门槛日志尾部按票号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
 var expanded = Object.create(null);
@@ -149,6 +171,47 @@ function row(table, cs) {
   });
   table.appendChild(tr);
 }
+// 链接只认 https:// 开头的 url：标题来自不可信作者，其余一律按纯文本渲染、不当链接。 / Only a url starting
+// with https:// becomes a link: titles come from untrusted authors, everything else renders as plain text.
+function safeUrl(url) {
+  return typeof url === "string" && url.indexOf("https://") === 0 ? url : null;
+}
+function todoItem(it) {
+  var li = document.createElement("li");
+  var kind = document.createElement("span");
+  kind.textContent = (TODO_LABEL[it.kind] || it.kind) + " ";
+  li.appendChild(kind);
+  var url = safeUrl(it.url);
+  var title = document.createElement(url ? "a" : "span");
+  // textContent 只写值，不碰 innerHTML：标题里的 <script> 之类永远是文本。 / textContent only ever writes, never
+  // innerHTML: a <script> inside a title stays text forever.
+  title.textContent = "#" + it.issue + " " + it.title;
+  if (url) {
+    title.href = url;
+    title.target = "_blank";
+    title.rel = "noopener";
+  }
+  li.appendChild(title);
+  return li;
+}
+// 待办面板（控制台 5，#686）：meta 行写拉取时间（没拉过「尚未拉取」；失败「拉取失败，数据来自 <上次时间>」
+// 加脱敏后的原因），旧条目照常列出。 / The to-do panel (console 5, #686): the meta line carries the fetch time
+// ("not fetched yet" before any; on failure "fetch failed; data from <last time>" plus the redacted reason), with
+// the old items still listed.
+function renderTodo(snap) {
+  var todo = snap.todo;
+  var items = (todo && todo.items) || [];
+  var meta = document.getElementById("todo-meta");
+  if (todo && todo.error) meta.textContent = TODO_META.failed + " " + (todo.fetchedAt || "—") + " " + todo.error;
+  else if (todo && todo.fetchedAt) meta.textContent = TODO_META.fetched + " " + todo.fetchedAt;
+  else meta.textContent = TODO_META.pending;
+  var list = document.getElementById("todo-list");
+  list.textContent = "";
+  items.forEach(function (it) {
+    list.appendChild(todoItem(it));
+  });
+  document.getElementById("todo-empty").hidden = items.length !== 0;
+}
 function show(snap) {
   var el = document.getElementById("controller");
   el.textContent = LABEL[snap.controller] || snap.controller;
@@ -159,6 +222,7 @@ function show(snap) {
   last = snap;
   renderRunning(snap);
   showTables(snap);
+  renderTodo(snap);
 }
 /* 档案名来自本机的不可信文件，这里只走 createElement + textContent，不用 innerHTML。 / Profile names come from untrusted local files, so this only uses createElement + textContent, never innerHTML. */
 function showTables(snap) {

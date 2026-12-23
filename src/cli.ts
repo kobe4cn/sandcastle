@@ -188,9 +188,10 @@ try {
   // preview（S11d #285）：动态 import，不加载 main.ts；读项目配置的 preview、起预览网关容器，不连 forge。
   // preview (S11d #285): dynamically imported, never loading main.ts; reads the project's preview config and starts a preview gateway container, contacting no forge.
   else if (cmd === "preview") await (await import("./sandbox/preview.ts")).preview(rest);
-  // ui（#682、ADR 0018）：本机控制台，动态 import——console/ 只读本地文件，不加载 main.ts、不连 forge。
-  // ui (#682, ADR 0018): the local console, dynamically imported — console/ only reads local files, never loads
-  // main.ts, never contacts the forge.
+  // ui（#682、ADR 0018）：本机控制台，动态 import——console/ 只读本地文件、不加载 main.ts；待办面板（#686）
+  // 在控制台进程里每 2 分钟连一次 forge、缓存结果。
+  // ui (#682, ADR 0018): the local console, dynamically imported — console/ only reads local files, never loading
+  // main.ts; the to-do panel (#686) contacts the forge once every 2 minutes in the console process and caches the result.
   else if (cmd === "ui") await (await import("./console/server.ts")).ui(rest);
   // promote（#586、ADR 0016）：为集成分支对 baseBranch 开 PR（只开不合），动态 import——promote.ts 只读配置，不加载 main.ts。
   // promote (#586, ADR 0016): opens a PR from an integration branch to baseBranch (opened only, never merged), dynamically imported — promote.ts reads only the config and never loads main.ts.

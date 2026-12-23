@@ -19,8 +19,15 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { consolePage } from "./page.ts";
 import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
+import { todoPanel, type TodoState } from "./todo-panel.ts";
+import { sandcastleEnv } from "../models.ts";
+import type { Forge } from "../forge.ts";
+import { loadProject, type Project } from "../profile.ts";
+import { redactingForge } from "../redact.ts";
+import { rawScope, resolveScope, type Scope } from "../scope.ts";
 import { newToken } from "../sandbox/preview.ts";
-import { t } from "../term.ts";
+import { gatherTodoInput } from "../todo.ts";
+import { setTermLanguage, t } from "../term.ts";
 
 /** SSE 推送间隔。 / The SSE push interval. */
 const SSE_INTERVAL_MS = 2_000;
@@ -49,22 +56,27 @@ const hostOk = (header: string | undefined, port: number): boolean =>
 type Client = { res: ServerResponse; timer: NodeJS.Timeout };
 
 /**
- * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。返回打印给用户的链接（token 只在这里出现一次）、
- * 实际绑到的地址和端口、在连的 SSE 数（测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给
- * ui() 接住；close() 结束全部 SSE、清掉定时器、停掉监听，ui() 在 SIGINT 里调它。
- * Starts the console (tests call it in-process, with port: 0 for a random port). Returns the link printed for the
+ * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
+ * 它的缓存 state——只读缓存，绝不在这里碰平台；不传时不带 todo 键，行为和原来一样。返回打印给用户的链接
+ * （token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数（测试观察断开清理用）和 close()；listen
+ * 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、清掉定时器、停掉监听并关掉面板的定时器，
+ * ui() 在 SIGINT 里调它。
+ * Starts the console (tests call it in-process, with port: 0 for a random port). With todo — the to-do panel (built
+ * by ui, a fake in tests) — the snapshot carries its cached state, cache reads only, the platform is never touched
+ * here; without it the snapshot has no todo key and behaves exactly as before. Returns the link printed for the
  * user (the token shows up only there), the address and port actually bound, the live SSE count (tests watch it to
  * check disconnect cleanup) and close(); listen failures (a taken port and the like) reject for ui() to catch;
- * close() ends every SSE connection, clears the timers and stops the listener — ui() calls it from SIGINT.
+ * close() ends every SSE connection, clears the timers, stops the listener and closes the panel's timer too — ui()
+ * calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void } }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // 快照的每个字符串都要过脱敏：gateTail 每行在序列化前进一遍（秘密值带引号、反斜杠、换行时整串替换匹配不上），
   // 整串 JSON 序列化之后再过一遍兜底。 / Every string in the snapshot goes through redaction: gateTail passes line by
   // line before serialization (a secret with quotes, backslashes or newlines never matches after the whole-string
   // pass), then the whole JSON-serialized string goes through once more as the second layer.
   const redact = consoleRedactor(o.root);
-  const line = (): string => redact(JSON.stringify(consoleSnapshot(o.root, {}, redact)));
+  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact), ...(o.todo ? { todo: o.todo.state() } : {}) }));
   const clients = new Set<Client>();
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
@@ -143,6 +155,8 @@ export async function startConsole(o: { root: string; port?: number }): Promise<
   const host = typeof address === "object" && address ? address.address : "127.0.0.1";
   const port = typeof address === "object" && address ? address.port : (o.port ?? 0);
   const close = async (): Promise<void> => {
+    // 面板的定时器一并清掉（SIGINT / 测试收尾走这里）。 / The panel's timer is cleared here too (SIGINT / test teardown).
+    o.todo?.close();
     for (const client of clients) {
       clearInterval(client.timer);
       try {
@@ -161,8 +175,70 @@ export async function startConsole(o: { root: string; port?: number }): Promise<
 }
 
 /**
- * `sandpipe ui [--port <端口>]`：起服务并打印带 token 的链接，之后一直挂着到 Ctrl-C。
- * `sandpipe ui [--port <port>]`: starts the server and prints the token-bearing link, then stays up until Ctrl-C.
+ * 建待办面板（#686）：读项目配置定语言，forge 过控制台的脱敏（不用 redactKnown——控制台进程没登记运行期秘密，
+ * 见 console/redact.ts 的注释），范围照 todo() 解析、在 gather 里懒解析（第一次成功后缓存，失败只算那一次），gather 包在面板的
+ * try 里每 2 分钟跑一次；建面板本身不连 forge。deps.loadProject 供测试注入。
+ * loadProject 失败（配置读不到等）不退出：面板照建，gather 直接抛出原因，第一次 refresh 就把
+ * 原因写进 error，页面显示「拉取失败」。
+ * Builds the to-do panel (#686): loads the project config and sets the language, the forge goes through the
+ * console's redaction (never redactKnown — the console process has no runtime secrets registered, see
+ * console/redact.ts's comment), the scope resolves the way todo() does, lazily inside gather (cached after the
+ * first success, a failure counting for that pull only), and gather runs inside the panel's try every 2 minutes;
+ * building the panel never reaches the forge. deps.loadProject is injectable for tests. A loadProject failure
+ * (config missing and the like) doesn't exit: the panel is still built, gather rethrows the reason, and the first
+ * refresh puts it into error for the page's
+ * "fetch failed" display.
+ */
+export async function todoPanelFor(
+  root: string,
+  deps: { loadProject?: typeof loadProject } = {},
+): Promise<ReturnType<typeof todoPanel>> {
+  const redact = consoleRedactor(root);
+  let project: Project;
+  let forge: Forge;
+  try {
+    project = await (deps.loadProject ?? loadProject)();
+    setTermLanguage(project.language);
+    // 脱敏层照 todo() 的真实运行路径（redactingForge），写文案的调用这里没有、只读列表。 / The redaction layer
+    // follows todo()'s real-run path (redactingForge); the text-writing calls don't exist here, only list reads.
+    forge = redactingForge(project.forge, redact);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return todoPanel({
+      gather: () => {
+        throw new Error(message);
+      },
+      redact,
+    });
+  }
+  const { labels } = project;
+  // 范围在 gather 里懒解析：`assignee:@me` 要同步连 forge（gh api user），不能卡在 listen 之前；第一次成功才
+  // 缓存，解析抛错就让这次 gather 抛出、由 refresh 写进 error，下一次定时 refresh 再试。
+  // The scope resolves lazily inside gather: `assignee:@me` reaches the forge synchronously (gh api user), which
+  // must not block before listen; it's cached only after the first success, and a throw fails just this gather —
+  // refresh puts it into error and the next timed refresh tries again.
+  let scope: Scope | undefined;
+  let resolved = false;
+  return todoPanel({
+    gather: (now) => {
+      if (!resolved) {
+        scope = resolveScope(rawScope(process.env.SANDCASTLE_SCOPE, sandcastleEnv().SANDCASTLE_SCOPE), () => forge.viewerLogin());
+        resolved = true;
+      }
+      return gatherTodoInput(forge, labels, root, now, scope);
+    },
+    redact,
+  });
+}
+
+/**
+ * `sandpipe ui [--port <端口>]`：起服务并打印带 token 的链接（顺带建好待办面板），首拉用 setImmediate 放在链接
+ * 之后——gather 同步调 forge（几秒），不能卡在 listen 之前或请求路径里（ADR 0018 接受这个卡顿）；之后每 2 分钟
+ * 一次，一直挂着到 Ctrl-C。
+ * `sandpipe ui [--port <port>]`: starts the server and prints the token-bearing link (building the to-do panel on
+ * the way), with the first pull behind setImmediate after the link — gather calls the forge synchronously (a few
+ * seconds), so it must not block the listen or sit in the request path (ADR 0018 accepts that pause); every 2
+ * minutes after that, up until Ctrl-C.
  */
 export async function ui(argv: string[], root: string = process.cwd()): Promise<void> {
   const portAt = argv.indexOf("--port");
@@ -173,14 +249,21 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     process.exitCode = 1;
     return;
   }
+  const panel = await todoPanelFor(root);
   try {
-    const console_ = await startConsole({ root, port });
+    const console_ = await startConsole({ root, port, todo: panel });
     console.log(console_.url);
-    // Ctrl-C：先关服务（结束 SSE、清定时器）再退出。 / Ctrl-C: close the server first (ends SSE, clears the timers), then exit.
+    // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
+    // yields the event loop so startup (listen, printing the link) finishes first.
+    setImmediate(() => panel.refresh());
+    // Ctrl-C：先关服务（结束 SSE、清定时器、关面板）再退出。 / Ctrl-C: close the server first (ends SSE, clears the timers, closes the panel), then exit.
     process.on("SIGINT", () => {
       void console_.close().then(() => process.exit(0));
     });
   } catch (e) {
+    // 服务没起来：先关掉已建好的面板定时器，别留在进程里（进程内调 ui 的测试也不残留）。 / The server didn't start:
+    // close the already-built panel's timer first so it doesn't linger (nor in tests that call ui in-process).
+    panel.close();
     // 只接端口占用这一种，给一句换端口的提示；别的错误照常抛出去。 / Only the taken-port case is caught, with a pick-another-port hint; anything else rethrows.
     if ((e as NodeJS.ErrnoException | undefined)?.code !== "EADDRINUSE") throw e;
     console.error(t(`sandpipe ui：端口 ${port} 被占用，换一个 --port 再试`, `sandpipe ui: port ${port} is already in use; pick another with --port`));

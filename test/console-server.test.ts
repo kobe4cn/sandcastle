@@ -166,6 +166,27 @@ describe("startConsole", () => {
     expect(snap.at).toBeTruthy();
   });
 
+  it("传入待办面板时 /events 第一帧带 todo 的缓存 state，close() 关掉面板定时器；不传面板时不带 todo 键（#686 验收标准 1）", async () => {
+    // 假面板只回缓存：快照合并只读 state()，这里一个平台调用都没有。 / The fake panel answers from its cache
+    // only: the snapshot merge reads state() and never makes a platform call here.
+    let closed = 0;
+    const state = { items: [{ kind: "stuck" as const, issue: "12", title: "需要拍板", waitedMs: 0, overdue: false }], fetchedAt: "2026-12-23T07:00:00.000Z" };
+    const c = await startConsole({ root: tempDir(), port: 0, todo: { state: () => state, close: () => closed++ } });
+    servers.push(c);
+    const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } });
+    const chunk = await firstChunk(res);
+    const snap = JSON.parse(chunk.slice("data: ".length)) as { controller: string; todo?: { items: { title: string }[]; fetchedAt: string } };
+    expect(snap.controller).toBe("offline");
+    expect(snap.todo?.fetchedAt).toBe("2026-12-23T07:00:00.000Z");
+    expect(snap.todo?.items.map((i) => i.title)).toEqual(["需要拍板"]);
+    await c.close();
+    expect(closed).toBe(1);
+    // 不传面板：快照没有 todo 键（老调用方行为不变）。 / Without a panel: no todo key in the snapshot (callers' old behavior unchanged).
+    const plain = await started();
+    const plainChunk = await firstChunk(await fetch(`http://127.0.0.1:${plain.port}/events`, { headers: { cookie: await cookieFor(plain) } }));
+    expect("todo" in (JSON.parse(plainChunk.slice("data: ".length)) as Record<string, unknown>)).toBe(false);
+  });
+
   it("/events 推的快照整串过脱敏：.env 的秘密值经租约 host 带出也不会出现在推送里（#682 验收标准 3）", async () => {
     const root = tempDir();
     // 秘密值写在 .sandcastle/.env，租约的 host 整个就是它：不走脱敏的话，推送原文会把这个值带出去。
@@ -216,15 +237,27 @@ describe("startConsole", () => {
 
   it("--port 被占用时打一句提示、退出码 1，不带着堆栈崩（#682 评审）", async () => {
     setTermLanguage("en", {});
+    // ui 现在建待办面板会先读项目配置：指到没有配置的空目录，loadProject 走错误面板路径，语言不被项目配置盖掉（#686）。
+    // ui now loads the project config on the way to building the to-do panel: point it at an empty dir without one,
+    // so loadProject lands in the error-panel path and the project config doesn't override the language (#686).
+    const prevDir = process.env.SANDCASTLE_PROJECT_DIR;
+    process.env.SANDCASTLE_PROJECT_DIR = tempDir();
     const c = await started();
     const { ui } = await import("../src/console/server.ts");
     const r = { out: "" };
     const err = console.error.bind(console);
     console.error = (m: string) => (r.out += m);
+    // 服务没起来时已建好的待办面板要 close()，定时器不残留（#686 评审）。 / When the server fails to start, the
+    // already-built to-do panel must be closed so its timer doesn't linger (#686 review).
+    const cleared = vi.spyOn(globalThis, "clearInterval");
     try {
       await ui(["--port", String(c.port)], tempDir());
+      expect(cleared).toHaveBeenCalled();
     } finally {
+      cleared.mockRestore();
       console.error = err;
+      if (prevDir === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+      else process.env.SANDCASTLE_PROJECT_DIR = prevDir;
     }
     expect(r.out).toContain("already in use");
     expect(typeof process.exitCode === "number" ? process.exitCode : 0).toBe(1);
