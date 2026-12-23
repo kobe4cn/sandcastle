@@ -1,0 +1,136 @@
+// 门槛结果落盘（#922 之一）：podman exec 偶发返回 125 / 255——那是 podman 自己的退出码，不是门槛的。
+// 把门槛命令包进一层 sh：跑之前删掉旧结果文件，跑完把真实退出码写进 worktree 下的结果文件，再按原码退出。
+// exec 返回 125 / 255 时宿主机读这个文件：读到 0 按通过、非 0 按真失败处理；读不到（文件缺失、nonce 不符、
+// 坏内容、符号链接、超大）一律回到原有的基础设施故障路径（fail-closed）。
+// nonce 只防旧文件：门槛跑的是 agent 写的代码，同一容器里的测试进程看得到 cmdline 里的 nonce。防伪造靠两点：
+// 包装层最后写文件（覆盖事先伪造的内容），以及只在 125 / 255 时才读（进程被杀是 137 / 143，读不到文件）。
+//
+// Gate result file (part of #922): podman exec occasionally returns 125 / 255 — podman's own exit code, not the
+// gate's. The gate command is wrapped in one more sh: before running it deletes any stale result file, after
+// running it writes the real exit code into a result file under the worktree, then exits with the original code.
+// When exec returns 125 / 255 the host reads the file: 0 counts as passed, non-zero as a real failure; unreadable
+// (missing, nonce mismatch, bad content, symlink, oversized) falls back to the existing infrastructure-failure
+// path (fail-closed). The nonce only guards against stale files: the gate runs agent-written code, and a test
+// process in the same container sees the nonce on the cmdline. Forgery is prevented by two things: the wrapper
+// writes the file last (overwriting anything forged beforehand), and the file is read only at 125 / 255 (a killed
+// process is 137 / 143, no file at all).
+
+import { lstatSync, readFileSync, rmSync, type Stats } from "node:fs";
+import { shellQuote } from "./shell.ts";
+
+/** 结果文件大小上限：合法内容只有一行 `sandpipe-gate <nonce> exit=<0-255>`，几十字节足够，超了当坏内容拒掉。 / Cap for the result file: valid content is one line `sandpipe-gate <nonce> exit=<0-255>`, tens of bytes; anything bigger is rejected as bad content. */
+export const GATE_RESULT_MAX_BYTES = 256;
+
+/** 文件缺失时隔多久再读一次（macOS virtiofs 可能有写入延迟）。 / How long to wait before rereading a missing file (macOS virtiofs may lag behind writes). */
+export const GATE_RESULT_RETRY_MS = 500;
+
+// 票号是外来的（forge 的票号、MAIN_CHECK_ID、pr<id>），文件名只留安全字符，不逃出 logs 目录。
+// The issue id comes from outside (forge issue numbers, MAIN_CHECK_ID, pr<id>); the file name keeps safe characters only and can't escape the logs directory.
+const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "-");
+
+/**
+ * 结果文件的相对路径（容器内是 POSIX 的 worktree 相对路径）：`.sandcastle/logs/gate-result-<票号>-<nonce>`。
+ * `.sandcastle/logs/` 在目标项目的 `.sandcastle/.gitignore` 里（onboard 的 SANDCASTLE_IGNORES），不会进 diff。
+ * The result file's relative path (a POSIX worktree-relative path inside the container): `.sandcastle/logs/gate-result-<issue>-<nonce>`.
+ * `.sandcastle/logs/` is in the target project's `.sandcastle/.gitignore` (onboard's SANDCASTLE_IGNORES), so it never enters the diff.
+ */
+export const gateResultRel = (issueId: string, nonce: string): string =>
+  `.sandcastle/logs/gate-result-${safeName(issueId)}-${safeName(nonce)}`;
+
+/**
+ * 把裸门槛命令包成单条 `sh -c`：先删旧结果文件、建日志目录，跑 bare，把真实退出码写进 `<rel>.tmp` 再原子改名，
+ * 最后按原码退出。整条仍是单个命令，接在凭据头（以 `exec env …` 结尾）后面不会被拆开；bare 里的引号
+ * （`sh -c '<GATE_SCRIPT>' 2>&1`）经嵌套 shellQuote 转义，nonce 只出现在 printf 的格式串里。
+ * 包装层的写文件失败（`.sandcastle/logs` 被占成普通文件等）不挡退出码：`exit $rc` 在 `;` 之后照跑。
+ * Wrap the bare gate command into a single `sh -c`: delete the stale result file and create the log directory, run
+ * bare, write the real exit code into `<rel>.tmp` and rename it into place, then exit with the original code. The
+ * whole thing is still one command, so it can follow the credential head (which ends in `exec env …`) without being
+ * taken apart; quotes inside bare (`sh -c '<GATE_SCRIPT>' 2>&1`) are escaped by the nested shellQuote, and the nonce
+ * appears only in printf's format string. A failed write (say `.sandcastle/logs` occupied by a regular file) doesn't
+ * block the exit code: `exit $rc` still runs after the `;`.
+ */
+export function wrapGate(bare: string, rel: string, nonce: string): string {
+  const inner = [
+    `rm -f ${shellQuote(rel)}`,
+    "mkdir -p .sandcastle/logs",
+    bare,
+    // 格式串里的 \n 是两个字符（printf 在运行时才解释成换行），不能是模板串里的真换行。 / The \n in the format string is two characters (printf turns it into a newline at runtime), not a real newline from the template.
+    `rc=$?; printf ${shellQuote(`sandpipe-gate ${safeName(nonce)} exit=%d\\n`)} "$rc" > ${shellQuote(`${rel}.tmp`)} && mv ${shellQuote(`${rel}.tmp`)} ${shellQuote(rel)}`,
+    "exit $rc",
+  ].join("; ");
+  return `sh -c ${shellQuote(inner)}`;
+}
+
+/**
+ * 严格解析结果文件全文：必须正好一行 `sandpipe-gate <nonce> exit=<0-255>`（允许一个结尾换行）。nonce 不符、
+ * 多行、夹带其他文字、退出码越界或缺失都返回 undefined（fail-closed）。
+ * Strictly parse the whole result file: it must be exactly one line `sandpipe-gate <nonce> exit=<0-255>` (a single
+ * trailing newline allowed). A nonce mismatch, extra lines or text, an out-of-range or missing exit code all return
+ * undefined (fail-closed).
+ */
+export function parseGateResult(text: string, nonce: string): number | undefined {
+  const m = /^sandpipe-gate (.+) exit=(\d{1,3})\n?$/.exec(text);
+  if (m === null || m[1] !== nonce) return undefined;
+  const code = Number(m[2]);
+  return code <= 255 ? code : undefined;
+}
+
+/**
+ * 宿主机读结果文件：lstat 拒绝符号链接和非普通文件，超过 256 字节拒掉，读完即删（包装层下次会覆盖，不靠它防旧文件）。
+ * 文件缺失时隔 GATE_RESULT_RETRY_MS 再读一次（macOS virtiofs 的写入延迟），仍读不到返回 undefined。
+ * Read the result file on the host: lstat rejects symlinks and non-regular files, over 256 bytes is rejected, and
+ * the file is deleted right after reading (the wrapper overwrites it next run; deletion isn't what guards against
+ * stale files). A missing file is reread once after GATE_RESULT_RETRY_MS (macOS virtiofs write lag); undefined if
+ * still unreadable.
+ */
+export async function readGateResult(
+  path: string,
+  nonce: string,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<number | undefined> {
+  for (let attempt = 0; ; attempt++) {
+    const code = readGateResultOnce(path, nonce);
+    if (code !== undefined || attempt >= 1) return code;
+    await sleep(GATE_RESULT_RETRY_MS);
+  }
+}
+
+/** 读一次：任何读不到的情况都返回 undefined，不做第二次尝试（重试在外层）。 / One read: anything unreadable returns undefined with no second try (the retry lives in the outer layer). */
+function readGateResultOnce(path: string, nonce: string): number | undefined {
+  let st: Stats;
+  try {
+    // lstat 不跟随符号链接：链接、目录、fifo 都不是普通文件，一律拒。 / lstat doesn't follow symlinks: links, directories and fifos are all non-regular and rejected.
+    st = lstatSync(path);
+  } catch {
+    return undefined;
+  }
+  if (!st.isFile() || st.size > GATE_RESULT_MAX_BYTES) return undefined;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+  const code = parseGateResult(text, nonce);
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // 删不掉不挡判定：下次包装层的 rm -f 会再清一次。 / A failed delete doesn't block the verdict; the wrapper's rm -f cleans it up next run.
+  }
+  return code;
+}
+
+/**
+ * exec 返回 125 / 255 且是 podman 后端时，才读结果文件改判：读到退出码就按它（0 通过 / 非 0 真失败），
+ * 读不到返回 "infra"。其他退出码（podman 被杀是 137 / 143、普通门槛失败是 1 等）不读文件、直接 "infra"，
+ * 走原有的基础设施故障路径；自定义 sandbox（podmanBacked=false）完全不读。
+ * Only when exec returned 125 / 255 on a podman backend does the result file get read to revise the verdict: a read
+ * exit code decides (0 passed, non-zero a real failure), unreadable returns "infra". Any other exit code (podman
+ * killed is 137 / 143, an ordinary gate failure is 1, etc.) skips the read and returns "infra" for the existing
+ * infrastructure-failure path; a custom sandbox (podmanBacked=false) never reads.
+ */
+export function resolveGateExit(exitCode: number, podmanBacked: boolean, read: () => number | undefined): number | "infra" {
+  if (!podmanBacked || (exitCode !== 125 && exitCode !== 255)) return "infra";
+  const code = read();
+  return code === undefined ? "infra" : code;
+}

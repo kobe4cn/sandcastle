@@ -109,6 +109,20 @@ export function gateInfraLine(issueId: string, reason: string): string {
 }
 
 /**
+ * 门槛结果文件改判时的一行（#922 之一）：podman exec 返回 125 / 255，但 worktree 下的结果文件记着真实退出码，
+ * 按文件判（0 通过 / 非 0 真失败），不再整段重跑。只写数字退出码，不回显文件原文。
+ * The line when the result file revises the verdict (part of #922): podman exec returned 125 / 255, but the result
+ * file under the worktree carries the real exit code, which decides (0 passed / non-zero a real failure) instead of
+ * rerunning the whole step. Only the numeric exit code is printed, never the file's raw content.
+ */
+export function gateResultLine(issueId: string, podmanCode: number, fileCode: number): string {
+  const verdict = fileCode === 0
+    ? t("显示通过，按通过处理", "shows passed; treating the gate as passed")
+    : t(`显示失败（退出码 ${fileCode}），按失败处理`, `shows failed (exit code ${fileCode}); treating the gate as failed`);
+  return t(`  ⚠ #${issueId} podman 退出码 ${podmanCode}，但门槛结果文件${verdict}`, `  ⚠ #${issueId} podman exited with ${podmanCode}, but the gate result file ${verdict}`);
+}
+
+/**
  * 验收门槛把 gate.env 里显式写的平台 token 键剔掉时的一行警告（#741）：只写键名、不写值（值是平台 token，
  * 不能进终端日志），说明这些键没有进这次门槛。
  * The warning line when the acceptance gate drops platform token keys written explicitly in gate.env (#741): key
