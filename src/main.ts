@@ -3768,8 +3768,7 @@ async function rebaseIfConflicting(issue: Issue, pr: string, host: HostGap): Pro
  * 给 merge-flow.ts 组装依赖：模块级的 forge、配置、文案、空位与锁都从这里传进去。
  * Assemble the dependencies for merge-flow.ts: the module-level forge, config, messages, slots and lock are passed in here.
  */
-const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => {
-  return {
+const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   forge,
   mergeMethod: project.mergeMethod,
   mergeRequires: project.mergeRequires,
@@ -3792,9 +3791,20 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => {
   // 不调 markWaitingMain：不是在等 main 修好，等人合并。判定抽在 merge-flow.ts 的 humanMergeGate（#913 评审，
   // 闸门本身要有测试锁住），这里只接线；宿主机身份的读取和 hostLogins / fail-closed 判定在
   // humanMergeGateAsHost（#914 评审抽出）。
-  // No markWaitingMain: it waits for a human, not for main to be fixed. The judgment lives in merge-flow.ts's
-  // humanMergeGate (#913 review — the gate itself must be locked by tests); this only wires it, and the host-identity
-  // read plus the hostLogins / fail-closed decision live in humanMergeGateAsHost (extracted by the #914 review).
+  // Re-read the labels on the ticket and the PR once before merging, then check the PR's send-back signals (#641,
+  // #913): a ticket or PR carrying labels.humanMerge isn't auto-merged even after the gate and review pass; the PR
+  // stays for a human. A /sandcastle comment or Request changes left by a trusted author after the branch's latest
+  // commit (one left while CI runs included) also leaves the PR, for the existing send-back flow at the start of the
+  // next pass. Order: the ticket's labels → the PR's → the send-backs. Everything uses the live interfaces (the same
+  // timing as ADR 0007), not the labels cached at scheduling — a label added mid-implementation or mid-gate counts
+  // too; whoever added a label isn't checked (it only makes merging stricter; ADR 0006 doesn't apply), while a
+  // send-back only counts from a trusted author (ADR 0006, judged by sendBackHold). A read error always counts as
+  // carrying the label / having a signal (fail-closed). When the forge doesn't implement prLabels (a custom forge)
+  // the PR-label check is skipped and the ticket-label and send-back checks run as usual (a decided call: only a
+  // failing read is fail-closed; a missing method isn't one). No markWaitingMain: it waits for a human, not for main
+  // to be fixed. The judgment lives in merge-flow.ts's humanMergeGate (#913 review — the gate itself must be locked
+  // by tests); this only wires it; the host-identity read plus the hostLogins / fail-closed decision live in
+  // humanMergeGateAsHost (extracted by the #914 review).
   humanMergeHold: humanMergeGateAsHost({
     issueId: issue.id,
     label: LABEL.humanMerge,
@@ -3832,8 +3842,7 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => {
     const broken = holder === undefined ? undefined : mainBrokenTarget(holder, BASE_BRANCH);
     return { blocker: n, branch: broken !== undefined ? checkBranchArg(broken) : undefined };
   },
-  };
-};
+});
 
 let mergingLabelEnsured = false;
 /**
