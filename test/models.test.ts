@@ -193,12 +193,12 @@ describe("N1b 撞限额换档案", () => {
     expect(tried).toEqual(["opus"]);
   });
 
-  // #921：exec 会话丢失的报错里夹着能命中 limitPattern / unrecognized_model 的文字，也不能判成限额——原样抛出、
-  // 不换档案、不写 limits.json、不调 onLimited，交给上层 retryTransient 用同一个档案重跑。
-  // #921: an exec-session-lost error carrying text that matches limitPattern / unrecognized_model must not count as a
-  // limit — rethrown as is, no profile switch, no limits.json write, no onLimited; the caller's retryTransient reruns
-  // on the same profile.
-  it("exec 会话丢失报错夹着 limitPattern 认得的文字：不当限额，原样抛出、不写 limits.json（#921）", async () => {
+  // #921 / #957：exec 断连的报错里夹着能命中 limitPattern / 模型端限额体的文字，也不能判成限额——包成
+  // ExecDisconnectError 抛出、不换档案、不写 limits.json、不调 onLimited，交给上层 retryTransient 用同一个档案重跑。
+  // #921 / #957: an exec-disconnect error carrying text that matches limitPattern / the model-side limit body must not
+  // count as a limit — wrapped in an ExecDisconnectError and thrown, no profile switch, no limits.json write, no
+  // onLimited; the caller's retryTransient reruns on the same profile.
+  it("exec 会话丢失报错夹着 limitPattern 认得的文字：不当限额，包成 ExecDisconnectError、不写 limits.json（#921 #957）", async () => {
     const onLimited = vi.fn();
     // 锚定首行加紧跟行的 isExecSessionLost 和全文匹配的 EXEC_SESSION_LOST 各认一种包装：(FiberFailure) 前缀只有后者认得出。
     // The first-line-anchored isExecSessionLost and the whole-text EXEC_SESSION_LOST each recognise one wrapping: only the latter sees through a (FiberFailure) prefix.
@@ -207,33 +207,41 @@ describe("N1b 撞限额换档案", () => {
         `${prefix}claude-code exited with code 125:\nError: no exec session with ID abc123 found: no such exec session\n${LIMIT}\n    at file:///x/node_modules/@ai-hero/sandcastle/dist/index.js:359:21`,
       );
       const tried: string[] = [];
-      await expect(
-        m.runWithProfile("implement", "#921", async (p) => {
-          tried.push(p.name);
-          throw lost;
-        }, onLimited),
-      ).rejects.toBe(lost);
+      const err = await m.runWithProfile("implement", "#921", async (p) => {
+        tried.push(p.name);
+        throw lost;
+      }, onLimited).catch((e: unknown) => e);
+      // vi.resetModules 后 lifecycle 是另一个实例，instanceof 不可靠：认 name 和消息前缀（照 AgentAuthError 用例的口径）。
+      // After vi.resetModules lifecycle is another instance, so instanceof is unreliable: check the name and message prefix (as the AgentAuthError cases do).
+      expect((err as Error).name).toBe("ExecDisconnectError");
+      expect((err as Error).message).toMatch(/^exec disconnected: /);
+      // message 只留首行：夹在报错里的限额文字不进 message，也不会当成限额写进 limits.json。 / The message keeps only the
+      // first line: the limit text carried in the error reaches neither the message nor limits.json as a limit.
+      expect((err as Error).message).not.toContain(LIMIT);
       expect(tried).toEqual(["opus"]);
     }
     expect(onLimited).not.toHaveBeenCalled();
     expect(existsSync(".sandcastle/logs/limits.json")).toBe(false);
   });
 
-  it("第三方档案的 exec 会话丢失报错夹着 unrecognized_model：不当可疑限额，原样抛出（#921）", async () => {
+  it("第三方档案的 exec 会话丢失报错夹着 unrecognized_model：不当限额，包成 ExecDisconnectError（#921 #957）", async () => {
     suspectedProject();
     const lost = new Error(`claude-code exited with code 125:\nError: no exec session with ID abc found: no such exec session\n${UNRECOGNIZED}`);
+    const onLimited = vi.fn();
     const tried: string[] = [];
-    await expect(
-      m.runWithProfile("implement", "#921", async (p) => {
-        tried.push(p.name);
-        if (p.name === "glm") throw lost;
-        return done();
-      }),
-    ).rejects.toBe(lost);
+    const err = await m.runWithProfile("implement", "#921", async (p) => {
+      tried.push(p.name);
+      if (p.name === "glm") throw lost;
+      return done();
+    }, onLimited).catch((e: unknown) => e);
+    expect((err as Error).name).toBe("ExecDisconnectError");
+    expect(String(err)).toContain("exec disconnected:");
     expect(tried).toEqual(["glm"]);
+    expect(onLimited).not.toHaveBeenCalled();
+    expect(existsSync(".sandcastle/logs/limits.json")).toBe(false);
   });
 
-  it("看门狗强制结束的报错（中英文案）夹着 limitPattern 认得的文字：不当限额，原样抛出（#921）", async () => {
+  it("看门狗强制结束的报错（中英文案）夹着 limitPattern 认得的文字：不当限额，包成 ExecDisconnectError（#921 #957）", async () => {
     const onLimited = vi.fn();
     for (const note of [
       "agent 进程已退出但 podman exec 没有返回，会话 timed out，已强制结束",
@@ -241,16 +249,57 @@ describe("N1b 撞限额换档案", () => {
     ]) {
       const lost = new Error(`claude-code exited with code 137:\n[sandpipe] ${note}\n${LIMIT}`);
       const tried: string[] = [];
-      await expect(
-        m.runWithProfile("implement", "#921", async (p) => {
-          tried.push(p.name);
-          throw lost;
-        }, onLimited),
-      ).rejects.toBe(lost);
+      const err = await m.runWithProfile("implement", "#921", async (p) => {
+        tried.push(p.name);
+        throw lost;
+      }, onLimited).catch((e: unknown) => e);
+      expect((err as Error).name).toBe("ExecDisconnectError");
+      expect(String(err)).toContain("exec disconnected:");
+      expect(String(err)).not.toContain(LIMIT);
       expect(tried).toEqual(["opus"]);
     }
     expect(onLimited).not.toHaveBeenCalled();
     expect(existsSync(".sandcastle/logs/limits.json")).toBe(false);
+  });
+
+  // #957：podman exec 断连（退出码 125 / 137、no exec session）是基础设施抖动，不是限额——包成 ExecDisconnectError
+  // 抛出，不换档案、不写 limits.json、不调 onLimited，交给上层 retryTransient 用同一个档案重跑。
+  // #957: a podman exec disconnect (exit codes 125 / 137, "no exec session") is an infrastructure flake, not a limit —
+  // wrapped in an ExecDisconnectError and thrown, no profile switch, no limits.json write, no onLimited; the caller's
+  // retryTransient reruns on the same profile.
+  it("会话以退出码 137 加 unrecognized_model 告警失败：包成 ExecDisconnectError，不换档案、不写 limits.json（#957）", async () => {
+    const onLimited = vi.fn();
+    const tried: string[] = [];
+    const err = await m.runWithProfile("implement", "#957", async (p) => {
+      tried.push(p.name);
+      throw new Error(`claude-code exited with code 137:\n[claude-code:unrecognized_model] {"model":"GLM-5.3-Flash","id":"x"}`);
+    }, onLimited).catch((e: unknown) => e);
+    expect((err as Error).name).toBe("ExecDisconnectError");
+    expect((err as Error).message).toMatch(/^exec disconnected: /);
+    expect(tried).toEqual(["opus"]);
+    expect(onLimited).not.toHaveBeenCalled();
+    expect(existsSync(".sandcastle/logs/limits.json")).toBe(false);
+  });
+
+  it("会话以普通退出码 125 失败：也包成 ExecDisconnectError，message 只留首行（#957）", async () => {
+    const tried: string[] = [];
+    const err = await m.runWithProfile("implement", "#957", async (p) => {
+      tried.push(p.name);
+      throw new Error("claude-code exited with code 125:\nError: something else entirely");
+    }).catch((e: unknown) => e);
+    expect((err as Error).name).toBe("ExecDisconnectError");
+    expect((err as Error).message).toBe("exec disconnected: Error: claude-code exited with code 125:");
+    expect(tried).toEqual(["opus"]);
+  });
+
+  it("no exec session 带别的前缀：也包成 ExecDisconnectError，原错误留在 cause 里（#957）", async () => {
+    const boom = new Error("dispatch failed: no exec session with ID xyz found");
+    const err = await m.runWithProfile("implement", "#957", async () => {
+      throw boom;
+    }).catch((e: unknown) => e);
+    expect((err as Error).name).toBe("ExecDisconnectError");
+    expect((err as Error).message).toBe("exec disconnected: Error: dispatch failed: no exec session with ID xyz found");
+    expect((err as { cause?: unknown }).cause).toBe(boom);
   });
 
   it("第一个档案抛出的报错命中 limitPattern：换下一个，并记下重置时间", async () => {
@@ -501,6 +550,11 @@ describe("N1b 撞限额换档案", () => {
     m.reloadModels();
   };
 
+  // #957 修订过的决定（2026-12-23）：保留 #734 的「可疑限额」——只有 unrecognized_model、来自第三方档案时仍按可疑
+  // 限额换档案；exec 断连（125 / 137、no exec session）优先于它，见上面 ExecDisconnectError 的用例。
+  // #957's revised decision (2026-12-23): #734's "suspected limit" stays — a lone unrecognized_model from a third-party
+  // profile still goes down the suspected-limit path; the exec disconnect (125 / 137, "no exec session") runs before it,
+  // see the ExecDisconnectError cases above.
   it("第三方档案抛出 unrecognized_model：当可疑限额换下一个，until 是 now+1h，onLimited 的 message 带 ANTHROPIC_DEFAULT_ 提示；第二张票不再碰它（#734）", async () => {
     suspectedProject();
     const tried: string[] = [];
@@ -702,6 +756,71 @@ describe("N1b 撞限额换档案", () => {
     expect(tried).toEqual(["glm", "opus", "glm", "opus", "glm", "opus"]);
     expect(hits.map((h) => h.checkConfig === true)).toEqual([false, false, true]);
   });
+
+  // #957 的纯函数口径：限额判定三条规则——项目 limitPattern、内置的模型端 429 / rate_limit_error 体（所有档案）、
+  // 第三方档案的 unrecognized_model 可疑限额；退出码 125 / 137 和 no exec session 不算（它们在会话路径上赶在限额
+  // 判定之前就被包成 ExecDisconnectError），光秃秃的 rate limit / quota 也不认（EXTERNAL_QUOTA 和 agent 输出里
+  // 引用的文字会撞上）。
+  // #957's pure-function shape: the limit judgement has three rules — the project's limitPattern, the built-in
+  // model-side 429 / rate_limit_error body (every profile), and the third-party unrecognized_model suspected limit;
+  // exit codes 125 / 137 and "no exec session" never count (on the session path they are wrapped in an
+  // ExecDisconnectError before the limit judgement runs), and a bare "rate limit" / "quota" isn't recognized either
+  // (EXTERNAL_QUOTA and text quoted in agent output would collide).
+  it("limitHit：429 / rate_limit_error 体算限额、quota 体走 limitPattern、第三方档案的 unrecognized_model 走 suspectedLimit；断连文本不算（#957）", () => {
+    suspectedProject();
+    const profiles = m.inspectModels().used;
+    const glm = profiles.find((p) => p.name === "glm")!;
+    expect(m.limitHit('API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request exceeds your usage limit."}}', glm)?.rule).toBe("modelLimit");
+    expect(m.limitHit("API Error: 429 · the request was rejected", glm)?.rule).toBe("modelLimit");
+    expect(m.limitHit('{"error":{"code":1310,"message":"您的额度已用尽"}}', glm)?.rule).toBe("limitPattern");
+    expect(m.limitHit("the forge reported a rate limit for this repository", glm)).toBeUndefined();
+    expect(m.limitHit("claude-code exited with code 125: whatever happened", glm)).toBeUndefined();
+    expect(m.limitHit("claude-code exited with code 137: whatever happened", glm)).toBeUndefined();
+    expect(m.limitHit("dispatch failed: no exec session with ID xyz found", glm)).toBeUndefined();
+    expect(m.limitHit(UNRECOGNIZED, glm)?.rule).toBe("suspectedLimit");
+    // Claude 档案（没配 limitPattern）也认内置的模型端限额体；unrecognized_model 只对第三方档案算
+    // the Claude profile (no limitPattern) still sees the built-in model-side body; unrecognized_model counts only for third-party profiles
+    const opus = profiles.find((p) => p.name === "opus")!;
+    expect(m.limitHit('API Error: 429 {"error":{"type":"rate_limit_error"}}', opus)?.rule).toBe("modelLimit");
+    expect(m.limitHit(UNRECOGNIZED, opus)).toBeUndefined();
+  });
+
+  // #957：模型端明确的限额体走完整的限额路径——抛错换档案、输出返回也换；认不出重置时间跳 1 小时，事件证据带
+  // [modelLimit] 和命中片段。
+  // #957: an explicit model-side limit body goes down the whole limit path — profile switch on both the thrown and the
+  // output paths; an unreadable reset time skips 1 hour, and the event evidence carries [modelLimit] and the hit fragment.
+  it("模型端明确的 429 体算限额：抛错换档案、onLimited 的 message 带 [modelLimit]（#957）", async () => {
+    const tried: string[] = [];
+    const hits: { message: string; until: number; resetAt: number | null }[] = [];
+    const { profile } = await m.runWithProfile("implement", "#957", async (p) => {
+      tried.push(p.name);
+      // 内置的模型端限额体对每个档案都生效：glm 抛同样的 429 也会撞，这里让它成功，只测换档案这一步。
+      // the built-in model-side body applies to every profile: the same 429 would block glm too, so it succeeds here
+      // and the test isolates the switch itself.
+      if (p.name === "opus") throw new Error('API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"quota"}}');
+      return done();
+    }, (_p, _r, hit) => {
+      if (hit !== undefined) hits.push(hit);
+    });
+    expect(tried).toEqual(["opus", "glm"]);
+    expect(profile.name).toBe("glm");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.message.startsWith("[modelLimit]")).toBe(true);
+    expect(hits[0]!.message).toContain("rate_limit_error");
+    expect(hits[0]!.until).toBe(NOW + 60 * 60_000);
+    expect(hits[0]!.resetAt).toBeNull();
+  });
+
+  it("模型端明确的 429 体：作为不带完成信号的输出返回也算限额、输出路径也换档案（#957）", async () => {
+    const outTried: string[] = [];
+    const { profile } = await m.runWithProfile("review", "#957", async (p) => {
+      outTried.push(p.name);
+      return p.name === "sonnet" ? { iterations: [], stdout: "前置\nAPI Error: 429 usage limit" } : done();
+    });
+    expect(outTried).toEqual(["sonnet", "opus"]);
+    expect(profile.name).toBe("opus");
+  });
+
 
   it("全部撞限额：抛 AllProfilesLimited，until 是最早的恢复时间（含 2 分钟余量）", async () => {
     const tried: string[] = [];

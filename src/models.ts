@@ -11,7 +11,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import { isExecSessionLost } from "./git-setup-retry.ts";
 import type { TicketEstimate } from "./guide.ts";
 import { messages, type Messages } from "./i18n.ts";
-import { AgentAuthError, EXEC_SESSION_LOST } from "./lifecycle.ts";
+import { AgentAuthError, EXEC_DISCONNECT, EXEC_SESSION_LOST, ExecDisconnectError } from "./lifecycle.ts";
 import { redactKnown } from "./redact.ts";
 import { stdinEnv } from "./shell.ts";
 import { t } from "./term.ts";
@@ -850,8 +850,11 @@ export function limitResetAt(message: string, timeZone?: string, now = Date.now(
 }
 
 /** 有的报错不抛出来，而是作为最后的输出、不带完成信号返回。 / Some errors aren't thrown but returned as the final output without the completion signal. */
-const limitText = (run: AgentRun, p: Profile) =>
-  run.completionSignal === undefined && p.limitPattern.test(run.stdout.slice(-2000)) ? run.stdout.slice(-2000) : undefined;
+const limitText = (run: AgentRun, p: Profile) => {
+  if (run.completionSignal !== undefined) return undefined;
+  const tail = run.stdout.slice(-2000);
+  return p.limitPattern.test(tail) || MODEL_LIMIT_BODY.test(tail) ? tail : undefined;
+};
 
 /**
  * 看门狗强制结束的文案（#921，原文在 src/sandbox/podman.ts 的 watchdog；不 import——src/sandbox/ 是受保护路径，ADR 0008）：
@@ -871,34 +874,58 @@ const UNRECOGNIZED_MODEL = /unrecognized_model/;
  * 可疑限额（#734）：第三方端点档案的会话以 unrecognized_model 失败。上游真撞每周 / 月用量上限时，claude-code 会在
  * 回退路径里把带 [1m] 后缀的模型名原样发出、拿到「模型不存在」（1211），再报成 unrecognized_model——真正的限额报错
  * （1310）被吞掉，limitPattern 匹配不上。这类失败照限额路径走（认不出重置时间，跳 1 小时）。只认配了
- * ANTHROPIC_BASE_URL 的档案；Anthropic 自己报这个就是模型名配错，照旧按普通失败抛出。
+ * ANTHROPIC_BASE_URL 的档案；Anthropic 自己报这个就是模型名配错，照旧按普通失败抛出。#957 修订过的决定（2026-12-23，
+ * 「保留 #734 的 unrecognized_model 可疑限额」）：这条规则照 #734 原样保留，exec 断连的判定赶在它之前——报错里同时
+ * 有退出码 125 / 137 或 no exec session 和 unrecognized_model 时，先按 ExecDisconnectError 走临时错误重试，不进限额。
  * A suspected limit (#734): a third-party-endpoint profile's session fails with unrecognized_model. When the upstream
  * has really hit its weekly/monthly usage cap, claude-code sends the [1m]-suffixed model name as is on a fallback path,
  * gets "model not found" (1211) back and reports unrecognized_model — swallowing the real limit error (1310) so
  * limitPattern can't match. Such a failure goes down the limit path (no readable reset time, skip 1 hour). Only
  * profiles with ANTHROPIC_BASE_URL count; from Anthropic itself this error just means a misconfigured model name and
- * is still thrown as an ordinary failure.
+ * is still thrown as an ordinary failure. #957's revised decision (2026-12-23, "keep #734's unrecognized_model
+ * suspected limit") keeps this rule as is, with the exec-disconnect check running before it — an error carrying both
+ * exit code 125 / 137 or "no exec session" and unrecognized_model goes down the ExecDisconnectError transient-retry
+ * path first and never reaches the limit judgement.
  */
 export const suspectedLimit = (text: string, p: Profile): boolean => p.thirdParty && UNRECOGNIZED_MODEL.test(text);
 
+/**
+ * 模型端明确报限额的形状（#957）：claude-code 的 `API Error: 429` 一行，或 Anthropic 错误体里的
+ * `"type":"rate_limit_error"` 字段。作为限额判定的一条额外信号（#957 修订决定 3），配没配 limitPattern 的档案都认；
+ * 只锚定这两种报错形状，不认光秃秃的 rate limit / quota——那会撞上 events.ts 的 EXTERNAL_QUOTA（forge / CI 限流）
+ * 和 agent 输出里引用到的文字；quota / usage limit 一类错误体由各档案的 limitPattern 认。
+ * The shape of a model-side limit report (#957): claude-code's `API Error: 429` line, or the `"type":"rate_limit_error"`
+ * field in an Anthropic error body. It joins the limit judgement as one extra signal (#957 revised decision 3), for
+ * profiles with or without limitPattern alike; anchored on those two error shapes only — a bare "rate limit" / "quota"
+ * isn't recognized, which would collide with events.ts's EXTERNAL_QUOTA (forge / CI rate limits) and text quoted in
+ * agent output; quota / usage-limit bodies are each profile's limitPattern's job.
+ */
+const MODEL_LIMIT_BODY = /API Error:\s*429\b|"type"\s*:\s*"rate_limit_error"/i;
+
 /** 限额判定命中了哪条规则、命中在哪（#921）。 / Which rule the limit judgement hit and where (#921). */
-export type LimitHit = { rule: "limitPattern" | "suspectedLimit"; index: number; match: string };
+export type LimitHit = { rule: "limitPattern" | "modelLimit" | "suspectedLimit"; index: number; match: string };
 
 /** 用去掉 g 标志的正则副本 exec：正则可能带 g，共享的 lastIndex 状态会让同一段文本漏命中。 / exec runs on a copy of the regex with the g flag stripped: it may carry g and its shared lastIndex state would miss matches in the same text. */
 const execNoG = (re: RegExp, text: string): RegExpExecArray | null =>
   new RegExp(re.source, re.flags.replace("g", "")).exec(text);
 
 /**
- * 限额判定的命中详情（#921）：先 limitPattern，第三方档案再 unrecognized_model——和 suspectedLimit 的口径一致。
- * The limit judgement's hit detail (#921): limitPattern first, then unrecognized_model for third-party profiles — the
- * same criteria as suspectedLimit.
+ * 限额判定的命中详情（#921）：先 limitPattern，再内置的模型端 429 / rate_limit_error（#957，对所有档案生效），
+ * 第三方档案最后认 unrecognized_model——和 suspectedLimit 的口径一致；exec 断连（退出码 125 / 137、no exec session）
+ * 不在这里判，会话路径上赶在限额判定之前就包成 ExecDisconnectError 了（#957）。
+ * The limit judgement's hit detail (#921): limitPattern first, then the built-in model-side 429 / rate_limit_error
+ * (#957, for every profile), then unrecognized_model for third-party profiles — the same criteria as suspectedLimit;
+ * an exec disconnect (exit codes 125 / 137, "no exec session") isn't judged here — on the session path it is wrapped in
+ * an ExecDisconnectError before the limit judgement runs (#957).
  */
 export function limitHit(text: string, p: Profile): LimitHit | undefined {
   const first = execNoG(p.limitPattern, text);
   if (first !== null) return { rule: "limitPattern", index: first.index, match: first[0] };
+  const second = execNoG(MODEL_LIMIT_BODY, text);
+  if (second !== null) return { rule: "modelLimit", index: second.index, match: second[0] };
   if (!p.thirdParty) return undefined;
-  const second = execNoG(UNRECOGNIZED_MODEL, text);
-  return second === null ? undefined : { rule: "suspectedLimit", index: second.index, match: second[0] };
+  const third = execNoG(UNRECOGNIZED_MODEL, text);
+  return third === null ? undefined : { rule: "suspectedLimit", index: third.index, match: third[0] };
 }
 
 /**
@@ -916,7 +943,8 @@ export function limitHit(text: string, p: Profile): LimitHit | undefined {
  */
 const limitEvidence = (text: string, hit: LimitHit, p: Profile): string => {
   const redacted = redactKnown(text);
-  const again = execNoG(hit.rule === "limitPattern" ? p.limitPattern : UNRECOGNIZED_MODEL, redacted);
+  const rules: Record<LimitHit["rule"], RegExp> = { limitPattern: p.limitPattern, modelLimit: MODEL_LIMIT_BODY, suspectedLimit: UNRECOGNIZED_MODEL };
+  const again = execNoG(rules[hit.rule], redacted);
   const snippet = again === null
     ? redacted.slice(-200)
     : redacted.slice(Math.max(0, again.index - 80), again.index + again[0].length + 80);
@@ -956,31 +984,42 @@ function redactSessionLog(logFilePath: string | undefined): void {
  * 会话撞上认证失效（AGENT_AUTH_PATTERN，不管是抛出来的还是作为最后输出、不带完成信号返回的）改抛 AgentAuthError：
  * 不换档案、不记限额、不调 onLimited，由调用方（untilAuthRecovered）等凭据更换后重跑（#62 之三）。输出那条路收窄过（#142 打回后定的）：
  * 只查整段 trim 后不超过 500 字的输出，且只认以报错开头的行——见 AGENT_AUTH_LINE 和 AUTH_OUTPUT_MAX_CHARS。
- * 第三方端点（配了 ANTHROPIC_BASE_URL）的会话以 unrecognized_model 失败时当「可疑限额」（#734）：照限额路径记 limits.json、
- * 换下一个档案；认不出重置时间，跳 1 小时，message 与终端日志都带检查 ANTHROPIC_DEFAULT_*_MODEL 的提示——见 suspectedLimit。
- * 同一档案连续 SUSPECTED_NOTIFY_AFTER（3）次可疑限额且期间没有成功过时（#756），那次 hit 带 checkConfig——调用方借此
- * 发一次提醒；成功一次清零，其他结局（普通报错、真撞 limitPattern）既不加也不清。
- * When a profile has been a suspected limit SUSPECTED_NOTIFY_AFTER (3) times in a row with no success in between (#756),
- * that hit carries checkConfig — the caller uses it to send one reminder. One success resets the count; other outcomes
- * (ordinary errors, a real limitPattern hit) neither increment nor reset it.
+ * 限额判定三条规则（#957）：项目 limitPattern，或模型端明确报限额（MODEL_LIMIT_BODY 的 `API Error: 429` /
+ * rate_limit_error 形状，#957 修订决定 3 保留为新信号），第三方档案再认 unrecognized_model 当「可疑限额」
+ * （#734，#957 修订决定恢复原样——exec 断连优先于它）。
  * Run one session with this phase's first profile that isn't waiting on a limit. On a limit, record the reset time (skip 1 hour if unreadable) and try the next;
  * throw AllProfilesLimited when all are waiting. Other errors are rethrown. On a limit, onLimited is called first (with the run when the limit text came back as output, without when it was thrown; a third argument carries the redacted, sliced error fragment, the recovery time and the parsed reset moment, #636 — never called for a skip by limits.json records).
  * The limits table is reread from limits.json before every profile pick (#634), so records cleared by the CLI apply at once.
  * A session hitting an authentication failure (AGENT_AUTH_PATTERN, whether thrown or returned as the final output without the completion signal) throws AgentAuthError instead:
  * no profile switch, no limit record, no onLimited; the caller (untilAuthRecovered) waits for new credentials and reruns (#62 part 3). The output path is narrowed (decided after #142's review):
  * only output whose trimmed whole is at most 500 characters is checked, and only lines starting with an error count — see AGENT_AUTH_LINE and AUTH_OUTPUT_MAX_CHARS.
+ * The limit judgement has three rules (#957): the project's limitPattern, an explicit model-side limit (MODEL_LIMIT_BODY's
+ * `API Error: 429` / rate_limit_error shapes, kept as one extra signal by #957's revised decision 3), and — for
+ * third-party profiles — unrecognized_model as a "suspected limit" (#734, restored as is by #957's revised decision —
+ * the exec disconnect still runs before it).
+ * 第三方端点（配了 ANTHROPIC_BASE_URL）的会话以 unrecognized_model 失败时当「可疑限额」（#734）：照限额路径记 limits.json、
+ * 换下一个档案；认不出重置时间，跳 1 小时，message 与终端日志都带检查 ANTHROPIC_DEFAULT_*_MODEL 的提示——见 suspectedLimit。
+ * 同一档案连续 SUSPECTED_NOTIFY_AFTER（3）次可疑限额且期间没有成功过时（#756），那次 hit 带 checkConfig——调用方借此
+ * 发一次提醒；成功一次清零，其他结局（普通报错、真撞 limitPattern / modelLimit）既不加也不清。
+ * When a profile has been a suspected limit SUSPECTED_NOTIFY_AFTER (3) times in a row with no success in between (#756),
+ * that hit carries checkConfig — the caller uses it to send one reminder. One success resets the count; other outcomes
+ * (ordinary errors, a real limitPattern / modelLimit hit) neither increment nor reset it.
  * A session of a third-party-endpoint profile (ANTHROPIC_BASE_URL set) failing with unrecognized_model counts as a "suspected limit" (#734):
  * it goes down the limit path — a limits.json record and the next profile; no reset time to read, so it skips 1 hour, and both the message and the
  * terminal log carry the hint to check ANTHROPIC_DEFAULT_*_MODEL — see suspectedLimit.
- * exec 会话丢失（#921）不算限额：抛错那条路认出 EXEC_SESSION_LOST / isExecSessionLost / 看门狗文案时照原样抛出——不换
- * 档案、不写 limits.json、不调 onLimited，上层 retryTransient 等一等就用同一个档案重跑。真判成限额时，抛错那条路的
- * 第三参 message 以 [limitPattern] / [suspectedLimit] 开头、带命中处前后的片段（#921）；输出那条路仍是脱敏截断后的
- * 末尾 200 字。
- * A lost exec session (#921) doesn't count as a limit: on the thrown path, an error matching EXEC_SESSION_LOST /
- * isExecSessionLost or the watchdog wording is rethrown as is — no profile switch, no limits.json write, no onLimited;
- * the caller's retryTransient waits and reruns on the same profile. On a real limit, the thrown path's third argument
- * starts with [limitPattern] / [suspectedLimit] and carries the fragment around the hit (#921); the output path keeps
- * the redacted, sliced last 200 characters.
+ * exec 会话断连（#957，退出码 125 / 137、no exec session，#921 的会话丢失判定也并入）不是限额：抛错那条路在限额判定之前
+ * 认出 EXEC_SESSION_LOST / isExecSessionLost / 看门狗文案 / EXEC_DISCONNECT 时包成 ExecDisconnectError 抛出——不换档案、
+ * 不写 limits.json、不调 onLimited，message 只留首行并带固定前缀，上层 retryTransient（TRANSIENT 认前缀）等一等就用
+ * 同一个档案重跑，3 次用完照旧 stuck。原样抛出的普通 125 / 137（门槛等会话之外）不进 TRANSIENT。真判成限额时，抛错那条路
+ * 的第三参 message 以 [limitPattern] / [modelLimit] / [suspectedLimit] 开头、带命中处前后的片段（#921）；输出那条路仍是脱敏截断后的末尾 200 字。
+ * An exec disconnect (#957; exit codes 125 / 137, "no exec session", the #921 lost-session predicates folded in) isn't a
+ * limit: on the thrown path, an error matching EXEC_SESSION_LOST / isExecSessionLost / the watchdog wording /
+ * EXEC_DISCONNECT — judged before the limit — is wrapped in an ExecDisconnectError and thrown — no profile switch, no
+ * limits.json write, no onLimited; the message keeps only the first line with a fixed prefix, and the caller's
+ * retryTransient (TRANSIENT knows the prefix) waits and reruns on the same profile, still getting stuck after the 3
+ * attempts run out. An ordinary 125 / 137 outside sessions (gates etc.) rethrown as is doesn't enter TRANSIENT. On a real
+ * limit, the thrown path's third argument starts with [limitPattern] / [modelLimit] / [suspectedLimit] and carries the
+ * fragment around the hit (#921); the output path keeps the redacted, sliced last 200 characters.
  */
 export async function runWithProfile<T extends AgentRun>(
   phase: Phase,
@@ -1037,8 +1076,12 @@ export async function runWithProfile<T extends AgentRun>(
       const auth = run.completionSignal === undefined && run.stdout.trim().length <= AUTH_OUTPUT_MAX_CHARS ? authStartLine(run.stdout) : undefined;
       if (auth !== undefined) throw new AgentAuthError(auth);
       message = limitText(run, profile);
-      // 输出那条路的可疑限额（#734）：limitPattern 没命中、没有完成信号、末尾 2000 字里是 unrecognized_model 时照限额走。
-      // The output path of a suspected limit (#734): limitPattern didn't match, no completion signal and unrecognized_model in the last 2000 characters — goes down the limit path.
+      // 输出那条路的可疑限额（#734）：limitPattern / 模型端限额体没命中、没有完成信号、末尾 2000 字里是 unrecognized_model
+      // 时照限额走。exec 断连不走输出这条路：会话断连时 fn 抛错（#929 有完成信号的情况由 completedDespiteLoss 收尾）。
+      // The output path of a suspected limit (#734): limitPattern / the model-side body didn't match, no completion
+      // signal and unrecognized_model in the last 2000 characters — goes down the limit path. An exec disconnect never
+      // takes this output path: a disconnecting session throws (#929's with-completion-signal case is finished by
+      // completedDespiteLoss).
       if (message === undefined && run.completionSignal === undefined && suspectedLimit(run.stdout.slice(-2000), profile)) {
         message = run.stdout.slice(-2000);
         suspected = true;
@@ -1059,21 +1102,31 @@ export async function runWithProfile<T extends AgentRun>(
       // 认证那一行不带「Error: 」前缀，reason 打出来干净。 / The auth line drops the "Error: " prefix so the printed reason stays clean.
       const auth = authLine(errorText(e));
       if (auth !== undefined) throw new AgentAuthError(auth);
-      // exec 会话丢失（#921）不是限额，判定赶在限额之前：podman 抖动的报错里可能夹着项目 limitPattern 认得的文字（甚至
-      // 只是看门狗文案里的 timed out），先判限额就会误写 limits.json、把这一阶段推给下一个（往往更贵的）档案。三种判定
-      // 用「或」：EXEC_SESSION_LOST 全文匹配；isExecSessionLost 锚定首行加紧跟行，对 (FiberFailure) 前缀会漏判；看门狗
-      // 文案是另一条（WATCHDOG_EXEC_LOST）。命中照原样抛出——不换档案、不写 limits.json、不调 onLimited，上层
-      // retryTransient 认得它们（TRANSIENT 含 EXEC_SESSION_LOST 和 timed out），等一等就用同一个档案重跑。
-      // A lost exec session (#921) isn't a limit and is judged before the limit: podman's flake errors can carry text a
-      // project's limitPattern knows (even just timed out inside the watchdog wording), judging the limit first would
-      // write a bogus limits.json record and hand this phase to the next (often pricier) profile. The three predicates
-      // combine with "or": EXEC_SESSION_LOST matches the whole text; isExecSessionLost anchors on the first line plus the
-      // next one and misses (FiberFailure)-prefixed errors; the watchdog wording gets its own (WATCHDOG_EXEC_LOST). On a
-      // hit, rethrow as is — no profile switch, no limits.json write, no onLimited; the caller's retryTransient knows them
-      // (TRANSIENT contains EXEC_SESSION_LOST and timed out) and reruns on the same profile after a wait.
-      if (EXEC_SESSION_LOST.test(message) || isExecSessionLost(e) || WATCHDOG_EXEC_LOST.test(message)) throw e;
-      // limitPattern 或可疑限额（#734）任一命中才当限额，否则照抛；命中详情留给证据（#921）。
-      // Only a limitPattern hit or a suspected limit (#734) counts as a limit; anything else is rethrown. The hit detail feeds the evidence (#921).
+      // exec 会话断连（#957，#921 的会话丢失判定并入）不是限额，判定赶在限额之前：podman 抖动的报错里可能夹着项目
+      // limitPattern 认得的文字（甚至只是看门狗文案里的 timed out），先判限额就会误写 limits.json、把这一阶段推给
+      // 下一个（往往更贵的）档案。四种判定用「或」：EXEC_SESSION_LOST 全文匹配；isExecSessionLost 锚定首行加紧跟行，
+      // 对 (FiberFailure) 前缀会漏判；看门狗文案是另一条（WATCHDOG_EXEC_LOST）；EXEC_DISCONNECT 认退出码 125 / 137 和
+      // no exec session 本身。命中包成 ExecDisconnectError 抛出——不换档案、不写 limits.json、不调 onLimited，原错误留
+      // 在 cause 里，message 只留首行（原文可能夹着多行 stderr）并带固定前缀，上层 retryTransient（TRANSIENT 认前缀）
+      // 等一等就用同一个档案重跑，3 次用完照旧 stuck。不原样抛：TRANSIENT 只认前缀、不认这个正则本身，门槛等会话之外
+      // 的普通 125 / 137 不会被卷进临时错误重跑（#863 的约束）。
+      // An exec disconnect (#957, the #921 lost-session predicates folded in) isn't a limit and is judged before the
+      // limit: podman's flake errors can carry text a project's limitPattern knows (even just timed out inside the
+      // watchdog wording), judging the limit first would write a bogus limits.json record and hand this phase to the next
+      // (often pricier) profile. The four predicates combine with "or": EXEC_SESSION_LOST matches the whole text;
+      // isExecSessionLost anchors on the first line plus the next one and misses (FiberFailure)-prefixed errors; the
+      // watchdog wording gets its own (WATCHDOG_EXEC_LOST); EXEC_DISCONNECT recognises exit codes 125 / 137 and "no exec
+      // session" itself. On a hit the error is wrapped in an ExecDisconnectError and thrown — no profile switch, no
+      // limits.json write, no onLimited; the original stays in cause and the message keeps only the first line (the raw
+      // text can carry multi-line stderr) with the fixed prefix, so the caller's retryTransient (TRANSIENT knows the
+      // prefix) waits and reruns on the same profile, still getting stuck after the 3 attempts run out. Not rethrown as
+      // is: TRANSIENT only matches the prefix, not this regex, so an ordinary 125 / 137 outside sessions (gates etc.)
+      // can't get swept into the transient rerun (#863's constraint).
+      if (EXEC_SESSION_LOST.test(message) || isExecSessionLost(e) || WATCHDOG_EXEC_LOST.test(message) || EXEC_DISCONNECT.test(message)) {
+        throw new ExecDisconnectError(message, { cause: e });
+      }
+      // limitPattern、模型端明确的限额体（#957）或可疑限额（#734）任一命中才当限额，否则照抛；命中详情留给证据（#921）。
+      // Only a limitPattern hit, an explicit model-side limit body (#957) or a suspected limit (#734) counts as a limit; anything else is rethrown. The hit detail feeds the evidence (#921).
       const hit = limitHit(message, profile);
       if (hit === undefined) throw e;
       suspected = hit.rule === "suspectedLimit";
@@ -1083,17 +1136,6 @@ export async function runWithProfile<T extends AgentRun>(
     // A suspected limit has no reset time to read (#734): the error text isn't parsed and the skip is forced to UNKNOWN_RESET_SKIP_MS.
     const resetAt = suspected ? null : limitResetAt(message, profile.resetTimeZone);
     const until = resetAt === null ? now + UNKNOWN_RESET_SKIP_MS : resetAt + RESET_SLACK_MS;
-    // 连续计数（#756）：只有可疑限额才 +1，真撞 limitPattern 不动它；连续第 SUSPECTED_NOTIFY_AFTER 次（===，不是
-    // >=，第 4、5 次不重复带）在 hit 上带 checkConfig，请人检查档案的模型名和端点配置。
-    // The streak count (#756): only a suspected limit increments it, a real limitPattern hit leaves it alone; on the
-    // SUSPECTED_NOTIFY_AFTER-th in a row (===, not >=, so the 4th and 5th don't repeat it) the hit carries checkConfig,
-    // asking a human to check the profile's model name and endpoint config.
-    let checkConfig: true | undefined;
-    if (suspected) {
-      const streak = (suspectedStreak.get(profile.name) ?? 0) + 1;
-      suspectedStreak.set(profile.name, streak);
-      if (streak === SUSPECTED_NOTIFY_AFTER) checkConfig = true;
-    }
     // 抛错那条路的证据带规则名和命中片段（#921）：`[limitPattern] …片段…`，先整段脱敏、再在脱敏后的文本上重新
     // 取片段——先取片段再脱敏会让跨在窗口边界上的敏感值漏出残片（#237：截断不能劈开一个值）。输出那条路维持
     // 原样：整段脱敏后取末尾 200 字。limitResetAt 拿到的都是原文。onLimited 的 message 传的就是这段（#636）：
@@ -1107,6 +1149,17 @@ export async function runWithProfile<T extends AgentRun>(
     const tail = thrownHit === undefined
       ? redactKnown(message).slice(-200).trim()
       : limitEvidence(message, thrownHit, profile);
+    // 连续计数（#756）：只有可疑限额才 +1，真撞 limitPattern / modelLimit 不动它；连续第 SUSPECTED_NOTIFY_AFTER 次
+    //（===，不是 >=，第 4、5 次不重复带）在 hit 上带 checkConfig，请人检查档案的模型名和端点配置。
+    // The streak count (#756): only a suspected limit increments it, a real limitPattern / modelLimit hit leaves it
+    // alone; on the SUSPECTED_NOTIFY_AFTER-th in a row (===, not >=, so the 4th and 5th don't repeat it) the hit
+    // carries checkConfig, asking a human to check the profile's model name and endpoint config.
+    let checkConfig: true | undefined;
+    if (suspected) {
+      const streak = (suspectedStreak.get(profile.name) ?? 0) + 1;
+      suspectedStreak.set(profile.name, streak);
+      if (streak === SUSPECTED_NOTIFY_AFTER) checkConfig = true;
+    }
     // 可疑限额的提示（#734）：进 onLimited 的 message 和终端日志——持续出现多半是模型名不被端点认可。
     // The suspected-limit hint (#734): into onLimited's message and the terminal log — if it persists, the endpoint most likely doesn't accept the model name.
     const hint = suspected
