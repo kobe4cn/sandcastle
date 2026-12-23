@@ -856,11 +856,13 @@ const limitText = (run: AgentRun, p: Profile) =>
 /**
  * 看门狗强制结束的文案（#921，原文在 src/sandbox/podman.ts 的 watchdog；不 import——src/sandbox/ 是受保护路径，ADR 0008）：
  * exec 没有返回时进程被 SIGKILL、退出码 137，库把带 [sandpipe] 前缀的这句 stderr 拼进报错；中英两份都认。
+ * 导出给 session-complete.ts（#929）：completedDespiteLoss 与下面撞限额前的守卫用完全相同的判定。
  * The watchdog's force-ended wording (#921; the original lives in src/sandbox/podman.ts's watchdog, not imported — src/sandbox/
  * is a protected path, ADR 0008): when exec never returns the process is SIGKILLed with exit code 137 and the library splices
  * the stderr carrying this sentence with a [sandpipe] prefix into the error. Both the Chinese and English copies count.
+ * Exported for session-complete.ts (#929): completedDespiteLoss shares this exact predicate with the limit guard below.
  */
-const WATCHDOG_EXEC_LOST = /agent 进程已退出但 podman exec 没有返回|the agent process exited but podman exec never returned/i;
+export const WATCHDOG_EXEC_LOST = /agent 进程已退出但 podman exec 没有返回|the agent process exited but podman exec never returned/i;
 
 /** claude-code 认不出模型时的报错标记（#734）。 / The marker claude-code reports when it can't recognize the model (#734). */
 const UNRECOGNIZED_MODEL = /unrecognized_model/;

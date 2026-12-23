@@ -304,6 +304,51 @@ describe("isGitSetupTimeout 与另两类原地重试（#863）", () => {
     expect(EXEC_SESSION_LOST.test("Error: no exec session with ID abc123 found: no such exec session")).toBe(false);
     expect(EXEC_SESSION_LOST.test(execLostError().message.replace("code 125", "code 1"))).toBe(false);
   });
+
+  it("settled 为 true（#929，会话已输出完成信号）：不进原地重试，错误原样抛出、run 只调一次", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sleeps: number[] = [];
+    const e = execLostError();
+    const sb = fakeSandbox(async () => {
+      throw e;
+    });
+    await expect(withGitSetupRetry(sb, { sleep: async (ms) => void sleeps.push(ms), settled: () => true }).run({})).rejects.toBe(e);
+    expect(sb.run).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([]);
+    warn.mockRestore();
+  });
+
+  it("settled 为 false：照旧原地重试，第二次成功", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sleeps: number[] = [];
+    const record = async (ms: number) => void sleeps.push(ms);
+    let calls = 0;
+    const sb = fakeSandbox(async () => {
+      if (++calls === 1) throw execLostError();
+      return "ok";
+    });
+    const out = await withGitSetupRetry(sb, { sleep: record, settled: () => false }).run({});
+    expect(out).toBe("ok");
+    expect(sb.run).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([300]);
+    warn.mockRestore();
+  });
+
+  it("不传 settled：行为与原来完全一致（exec 会话丢失照旧原地重试）", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sleeps: number[] = [];
+    const record = async (ms: number) => void sleeps.push(ms);
+    let calls = 0;
+    const sb = fakeSandbox(async () => {
+      if (++calls === 1) throw execLostError();
+      return "ok";
+    });
+    const out = await withGitSetupRetry(sb, { sleep: record }).run({});
+    expect(out).toBe("ok");
+    expect(sb.run).toHaveBeenCalledTimes(2);
+    expect(sleeps).toEqual([300]);
+    warn.mockRestore();
+  });
 });
 
 // 验收打回（2026-12-17，PR #878）：会话丢失的原地重试判定要锚定首行加紧跟行——全文匹配的 EXEC_SESSION_LOST

@@ -114,6 +114,7 @@ import {
   implementOutcome, hasTicketChanges, landNoChange, stopTimeoutMs,
 } from "./lifecycle.ts";
 import { ensureSafeDirectory, GIT_SETUP_TIMEOUT_MS, retryGitSetup, withGitSetupRetry } from "./git-setup-retry.ts";
+import { completeReason, completedDespiteLoss, completionTracker, sessionCompleteLine, settledByAgent, trackAgent } from "./session-complete.ts";
 import { LEASE_HEARTBEAT_MS, leaseResource, lockHeldMessage, machineId } from "./lease.ts";
 import { cacheFields, cacheRoot, dropStaged, saveCache, stageCache, swapCommand, withoutCached } from "./dep-cache.ts";
 import { CANCEL_REQUESTS_DIR } from "./ops.ts";
@@ -2734,7 +2735,15 @@ async function build(issue: Issue) {
     // git 准备命令的读配置竞争在里层 guardSandbox 外再原地重试（#852）：guardSandbox 在里层，每次重试有自己的阶段
     // 超时；票已取消就不重试。 / The git-setup config-read race retries in place outside the inner guardSandbox (#852):
     // guardSandbox sits inside so every retry gets its own stage timeout; a cancelled ticket retries no more.
-    return withGitSetupRetry(guarded, { stop: () => ticket.signal.aborted });
+    // settled（#922 之二，#929）：run 的参数里带着包过的 agent，settledByAgent 据此查 tracker，已输出完成信号的
+    // 会话在原地重试判定之前就原样抛出。没包过的 agent（review / verify 等）查不到 tracker，行为不变。
+    // settled (#922 part 2, #929): run's arguments carry the wrapped agent, and settledByAgent looks its tracker up
+    // from there, so a session that emitted the completion signal rethrows ahead of the in-place retry judgement.
+    // Unwrapped agents (review / verify etc.) find no tracker and keep the old behaviour.
+    return withGitSetupRetry(guarded, {
+      stop: () => ticket.signal.aborted,
+      settled: (e, args) => settledByAgent(e, args[0]?.agent),
+    });
   });
   const usage: UsageRecord[] = [];
   // estimate 只给 implement 透传、handoff 原样透传（#782 / #778）：这个闭包 verify / review / revise 等阶段也走，
@@ -3013,12 +3022,24 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
     // 每次会话开工前注入交接（#807）：拿到有效交接写进工作区，用量据此记 handoff: true。
     // Inject the handoff before each session starts (#807): a valid one goes into the worktree and the usage record notes handoff: true.
     const handoff = await writeHandoff(sandbox, issue);
+    // 每次会话一个完成信号 tracker（#922 之二，#929）：包过的 agent 把每行流输出喂给它。会话抛 exec 会话丢失 /
+    // 看门狗强制结束、且 result 行里已经出现过完成信号时，agent 其实已经做完——合成一个带 completionSignal 的结果
+    // 按正常结束往下走，不进 #863 的原地重试（withGitSetupRetry 的 settled）、不整段重跑；没有完成信号照旧抛出。
+    // catch 在 runWithProfile 的 try 里，先于 models.ts 的限额判定；自定义 sandbox 不启用：isolated 后端抛错时提交
+    // 可能还没同步回宿主机，不能合成成功（#922 的 decided）。
+    // A completion-signal tracker per session (#922 part 2, #929): the wrapped agent feeds it every streamed line. When
+    // the session throws a lost exec session / watchdog force-end and a result line already carried the signal, the
+    // agent was actually done — synthesize a result carrying completionSignal and continue as a normal finish; no #863
+    // in-place retry (withGitSetupRetry's settled), no full rerun. Without the signal the error rethrows as before.
+    // The catch sits inside runWithProfile's try, ahead of models.ts's limit judgement; not enabled for a custom
+    // sandbox: an isolated backend's error may precede syncing the commits back to the host (#922's decided).
+    const tracker = completionTracker();
     const r = await run("implement", `implement-${issue.id}-${session}`, (agent, p) => sandbox.run({
       name: `implement-${issue.id}-${session}`,
       maxIterations: 1,
       idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
       completionSignal: [COMPLETE, NEEDS_DECISION],
-      agent,
+      agent: trackAgent(agent, tracker),
       promptFile: PROMPTS.implement,
       promptArgs: {
         TASK_ID: issue.id,
@@ -3029,7 +3050,11 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
         BUDGET_TOTAL: budgetK(p.budget.total),
         BUDGET_SOFT: budgetK(p.budget.soft),
       },
-    }), { handoff });
+    }), { handoff }).catch((e: unknown) => {
+      if (project.customSandbox || !completedDespiteLoss(e, tracker.seen())) throw e;
+      console.log(sessionCompleteLine(issue.id, completeReason(e)));
+      return { iterations: [], stdout: "", commits: [], completionSignal: COMPLETE };
+    });
     implement.iterations.push(...r.iterations);
     implement.stdout += r.stdout;
     implement.completionSignal = r.completionSignal;
