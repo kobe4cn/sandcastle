@@ -146,7 +146,7 @@ import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } 
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
-import { REMEDY_DIFF_CMD, remedyCommentBody, runConflictRemedy, shouldRemedy, type RemedyDeps } from "./accept-remedy.ts";
+import { REMEDY_DIFF_CMD, remedyComment, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "./accept-remedy.ts";
 import { acceptPublishBody, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
 import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
@@ -168,7 +168,7 @@ import { branchUrlFromIssueUrl, stuckAction } from "./stuck-action.ts";
 import { createTrust, labelActorOk, needsHold } from "./trust.ts";
 import { blockingCapabilities, checkCapabilities, formatBlocking } from "./sandbox/capabilities.ts";
 import { ecsInfoOf } from "./sandbox/ecs.ts";
-import { acceptCredentials, blankedTokenEnv, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
+import { blankedTokenEnv, gateCredentialKeys, phaseCredentials } from "./sandbox/credentials.ts";
 import { pullOutputs } from "./sandbox/outputs.ts";
 import { asStage, guardSandbox, raceSignal, RunTimeout, timeoutScope } from "./sandbox/deadline.ts";
 import { trackContainer } from "./sandbox/podman.ts";
@@ -494,15 +494,17 @@ async function runAgent<T extends AgentRun>(
     log: console.log,
   });
   // 每个会话开始前取一次 agent 的 GitHub App 安装 token（#188）：没配 agentApp 时是 undefined，行为不变。
-  // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。accept（#706、ADR 0017）
-  // 连签都不签：验收会话不拿任何平台 token，allowedCredentials 也把 forge 的 token 键从清单里去掉。
-  // 验收冲突补救的会话（#746，opts.noForgeToken）同一口径：不签 token、不拿平台凭据。
+  // 有缓存就用缓存（agent-token.ts 按过期时间续签），所以这里通常没有网络请求。签不签的判定在 accept-remedy
+  // 的纯函数 sessionMintsToken（#746 评审抽出，测试锁住）：accept（#706、ADR 0017）和验收冲突补救的会话
+  // （opts.noForgeToken）连签都不签——验收会话不拿任何平台 token，allowedCredentials 也把 forge 的 token 键
+  // 从清单里去掉；main.ts 只调用判定，不在这里重写条件。
   // Fetch the agent's GitHub App installation token before each session (#188): undefined without agentApp, so behavior is unchanged.
-  // A cached token is reused (agent-token.ts renews by expiry), so this usually makes no network request. accept (#706,
-  // ADR 0017) doesn't even mint one: an acceptance session gets no platform token at all — allowedCredentials also
-  // drops the forge's token key from the list. The acceptance conflict remedy's sessions (#746, opts.noForgeToken)
-  // follow the same rule: no minted token, no platform credentials.
-  const ghToken = phase === "accept" || agentTokens === undefined || opts?.noForgeToken === true ? undefined : await agentTokens.get();
+  // A cached token is reused (agent-token.ts renews by expiry), so this usually makes no network request. Whether to mint
+  // lives in accept-remedy's pure sessionMintsToken (extracted in the #746 review, test-locked): accept (#706, ADR 0017)
+  // and the acceptance conflict remedy's sessions (opts.noForgeToken) don't even mint — an acceptance session gets no
+  // platform token at all and allowedCredentials also drops the forge's token key from the list; main.ts only calls the
+  // decision, never re-derives the condition here.
+  const ghToken = sessionMintsToken(phase, opts?.noForgeToken) && agentTokens !== undefined ? await agentTokens.get() : undefined;
   // 现签的 agent token 也登记成敏感值（#236）：剩余不到 10 分钟时会重签，所以每个会话都登记一次；旧值保留。
   // The freshly minted agent token registers as a secret too (#236): it's re-minted with under 10 minutes left, so every session registers once; old values stay.
   registerSecret(ghToken);
@@ -1022,30 +1024,35 @@ const copyToWorktree = withoutCached(project.install.copyToWorktree ?? [], proje
  * 本阶段允许的凭据键→现读值（S05d2，#254）：键来自 phaseCredentials，值每次现读 sandcastleEnv()；允许了但当前没有
  * 值的键值是 ""，agentFor 对它只 env -u、不注入。不配清单时返回 undefined，agentFor 不收第 6 个参数，
  * 命令行和 stdin 与原来逐字相同（验收标准 3）。例外是 accept（#706、ADR 0017）和 noForgeToken 的会话（#746，
- * 验收冲突补救的解冲突 / 复审）：没配清单也给去掉平台 token 键后的清单，会话不拿任何平台 token（见函数内注释）。
+ * 验收冲突补救的解冲突 / 复审）：没配清单也给去掉平台 token 键后的清单，会话不拿任何平台 token——要不要给
+ * token 的判定和清单怎么算都在 accept-remedy 的纯函数里（sessionMintsToken / tokenlessCredentials，#746 评审
+ * 抽出、测试锁住），这里只转传项目配置。
  * The phase's allowed credential keys → freshly read values (S05d2, #254): keys come from phaseCredentials, values are
  * freshly read from sandcastleEnv() each time; a key allowed but currently without a value maps to "", which agentFor only
  * env -u's rather than injects. Without a list this returns undefined, agentFor takes no 6th argument, and the command
  * line and stdin stay byte-for-byte as before (acceptance criterion 3). accept (#706, ADR 0017) and noForgeToken sessions
  * (#746, the acceptance conflict remedy's resolution / re-review) are the exceptions: they get a list even without one —
- * the known platform token keys removed — since those sessions get no platform token at all (see the comment inside).
+ * the known platform token keys removed — since those sessions get no platform token at all; whether to mint and how the
+ * list is computed live in accept-remedy's pure functions (sessionMintsToken / tokenlessCredentials, extracted in the
+ * #746 review and test-locked), and this only forwards project config.
  */
 function allowedCredentials(phase: Phase, noForgeToken?: boolean): Record<string, string> | undefined {
-  // accept（#706、ADR 0017）和 noForgeToken 的会话（#746）是没配清单也给清单的：会话不拿任何平台 token——
-  // 键取全集（没配；不走这条的话 .env 里的平台 token 会进会话）或 byPhase[phase]（配了；accept 时仍是
+  // tokenless 的会话（sessionMintsToken 判 false：accept、noForgeToken）的清单由纯函数算（#746 评审）：键取全集
+  // （没配清单；不走这条的话 .env 里的平台 token 会进会话）或 byPhase[phase]（配了；accept 时仍是
   // byPhase.accept，行为不变），再经 acceptCredentials 无条件去掉 forge 的 token 键和所有已知平台 token 键
-  // （PLATFORM_TOKEN_KEYS，#713），agentFor 对它们 env -u；其余阶段维持「不配清单返回 undefined、agentFor
-  // 不收第 6 个参数」的旧路径，命令行逐字不变。
-  // accept (#706, ADR 0017) and noForgeToken sessions (#746) get a list even without one configured: those sessions
-  // get no platform token — the keys are the full set (unconfigured; without this path the platform token in .env
-  // would reach the session) or byPhase[phase] (configured; accept stays byPhase.accept, behavior unchanged), then
+  // （PLATFORM_TOKEN_KEYS，#713），agentFor 对它们 env -u。
+  // Tokenless sessions (sessionMintsToken says false: accept, noForgeToken) get their list from the pure function
+  // (#746 review): the keys are the full set (no list configured; without this path the platform token in .env would
+  // reach the session) or byPhase[phase] (configured; accept stays byPhase.accept, behavior unchanged), then
   // acceptCredentials unconditionally drops the forge's token key and every known platform token key
-  // (PLATFORM_TOKEN_KEYS, #713), which agentFor env -u's; every other phase keeps the old path (no list → undefined,
-  // agentFor takes no 6th argument), leaving the command line byte-for-byte.
-  if (phase === "accept" || noForgeToken === true) {
-    const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
-    const keys = project.runPolicy.credentials === undefined ? universe : phaseCredentials(project.runPolicy, universe).byPhase[phase];
-    return acceptCredentials(keys, sandcastleEnv(), project.forge.tokenEnv);
+  // (PLATFORM_TOKEN_KEYS, #713), which agentFor env -u's.
+  if (!sessionMintsToken(phase, noForgeToken)) {
+    return tokenlessCredentials(phase, {
+      policy: project.runPolicy,
+      universe: credentialUniverse(project.forge.tokenEnv, [project.notify.env]),
+      tokenEnv: project.forge.tokenEnv,
+      env: sandcastleEnv(),
+    });
   }
   if (project.runPolicy.credentials === undefined) return undefined;
   const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
@@ -5315,26 +5322,30 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         return { pass: verdict.pass, summary: verdict.summary };
       },
       protectedCheck: (files) => protectedBlock(files, project.protectedPaths, M, []),
-      // 宿主机普通 push（不 force）：-c core.hooksPath=/dev/null 的纵深防护——agent 在 .git 只读的 minimal
-      // 挂载里改不了 hooks，就算改了宿主机也不执行（#663 decided 第 3 条：git 凭据在宿主机）。
-      // A plain host push (no force): the -c core.hooksPath=/dev/null defense in depth — in a minimal mount with a
-      // read-only .git the agent can't touch hooks, and even if it did the host wouldn't run them (#663 decision 3:
-      // git credentials live on the host).
-      push: (b) => gitRemote(["-c", "core.hooksPath=/dev/null", "push", REMOTE, `${b}:${b}`]),
+      // 宿主机普通 push（不 force），参数数组来自 remedyPushArgs（#746 评审抽出的纯函数，测试锁住）：
+      // -c core.hooksPath=/dev/null 的纵深防护——agent 在 .git 只读的 minimal 挂载里改不了 hooks，
+      // 就算改了宿主机也不执行（#663 decided 第 3 条：git 凭据在宿主机）。
+      // A plain host push (no force), the argv from remedyPushArgs (a pure function extracted in the #746 review,
+      // test-locked): the -c core.hooksPath=/dev/null defense in depth — in a minimal mount with a read-only .git
+      // the agent can't touch hooks, and even if it did the host wouldn't run them (#663 decision 3: git
+      // credentials live on the host).
+      push: (b) => gitRemote(remedyPushArgs(REMOTE, b)),
     };
     try {
       const r = await runConflictRemedy(deps, c, baseSha);
-      // failed（解不开、本地检查不过、受保护路径命中、复审不过、推送失败、分叉 / 领先）：宿主机身份在 PR 上发
-      // 补救评论请作者自己解决；stale 和 ok 不评论（ok 等下一轮验新 SHA）。原因文本（含 push 输出和异常文本）
-      // 进评论前先过 knownSecrets 的值脱敏（remedyCommentBody 里再遮 URL userinfo）。
-      // failed (unresolved, failed local checks, a protected-path hit, a failed re-review, a rejected push,
-      // divergence / ahead): the host identity comments on the PR asking the author to resolve it themselves; stale
-      // and ok stay silent (ok waits for the new SHA's acceptance next pass). The reason text (push output and
-      // exception text included) goes through knownSecrets' values before the comment (remedyCommentBody masks the
-      // URL userinfo on top).
-      if (r.kind === "failed") {
-        const secrets = knownSecrets(sandcastleEnv(), credentialUniverse(project.forge.tokenEnv), notifyUrl).map((s) => s.value);
-        const posted = attempt(() => forge.commentPr(c.id, remedyCommentBody(M, c.headSha, r.reason, secrets)));
+      // 要不要评论、评论正文由 remedyComment（#746 评审抽出的纯函数，测试锁住）判：只有 failed（解不开、本地
+      // 检查不过、受保护路径命中、复审不过、推送失败、分叉 / 领先）返回正文——宿主机身份在 PR 上发补救评论请
+      // 作者自己解决；stale 和 ok 返回 undefined 不评论（ok 等下一轮验新 SHA）。原因文本（含 push 输出和异常
+      // 文本）进评论前先过 knownSecrets 的值脱敏（remedyCommentBody 里再遮 URL userinfo）。
+      // Whether to comment and the body are decided by remedyComment (a pure function extracted in the #746 review,
+      // test-locked): only failed (unresolved, failed local checks, a protected-path hit, a failed re-review, a
+      // rejected push, divergence / ahead) returns a body — the host identity comments on the PR asking the author
+      // to resolve it themselves; stale and ok return undefined and stay silent (ok waits for the new SHA's
+      // acceptance next pass). The reason text (push output and exception text included) goes through knownSecrets'
+      // values before the comment (remedyCommentBody masks the URL userinfo on top).
+      const body = remedyComment(M, c.headSha, r, knownSecrets(sandcastleEnv(), credentialUniverse(project.forge.tokenEnv), notifyUrl).map((s) => s.value));
+      if (body !== undefined) {
+        const posted = attempt(() => forge.commentPr(c.id, body));
         if (!posted.ok) console.warn(t(`  ⚠ PR #${c.id} 的补救失败评论没发出去：${posted.out}`, `  ⚠ PR #${c.id}: couldn't post the remedy failure comment: ${posted.out}`));
       }
     } catch (e) {

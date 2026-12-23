@@ -25,10 +25,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { REMEDY_DIFF_CMD, remedyCommentBody, runConflictRemedy, shouldRemedy, type RemedyDeps } from "../src/accept-remedy.ts";
+import { REMEDY_DIFF_CMD, remedyComment, remedyCommentBody, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "../src/accept-remedy.ts";
 import { ACCEPT_PUBLISH_MAX } from "../src/accept-session.ts";
 import { messages } from "../src/i18n.ts";
 import { parseRemedyMarkers, prAcceptRemedyMarker, type PrAcceptCandidate } from "../src/pr-accept.ts";
+import { resolveRunPolicy } from "../src/sandbox/policy.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { nodeRepo } from "./fixtures.ts";
 
@@ -632,5 +633,75 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
       why: "  ↻ PR #910 uses a custom sandbox, whose mounts runPolicy.mounts doesn't decide (.git may be writable); no remedy (see #761)",
     });
     expect(shouldRemedy(cand(), pass)).toEqual({ ok: true });
+  });
+});
+
+describe("sessionMintsToken：这个会话签不签平台 token / sessionMintsToken: whether this session mints a platform token", () => {
+  // #746 评审意见 1：判定必须锁在纯函数里——runAgent 里删掉 noForgeToken 条件（或不再调它）时这里打红。
+  // Review item 1 on #746: the decision must be locked in a pure function — deleting the noForgeToken condition in
+  // runAgent (or its call to this) turns these red.
+  it("补救的两个会话（解冲突 rebase、复审 re-review）不签 token；accept 也不签，其余阶段照签", () => {
+    expect(sessionMintsToken("rebase", true)).toBe(false);
+    expect(sessionMintsToken("re-review", true)).toBe(false);
+    expect(sessionMintsToken("accept", undefined)).toBe(false);
+    expect(sessionMintsToken("rebase", false)).toBe(true);
+    expect(sessionMintsToken("implement", undefined)).toBe(true);
+  });
+});
+
+describe("tokenlessCredentials：tokenless 会话的凭据清单 / tokenlessCredentials: the tokenless session's credential list", () => {
+  // #746 评审意见 1：清单怎么算（全集 / 本阶段、去平台 token 键）锁在纯函数里——allowedCredentials 绕开它时这里打红。
+  // Review item 1 on #746: how the list is computed (full set / per phase, platform token keys dropped) stays locked in
+  // a pure function — allowedCredentials bypassing it turns these red.
+  const env = { ANTHROPIC_AUTH_TOKEN: "claude-secret", GH_TOKEN: "gh-secret", MY_KEY: "v1" };
+
+  it("没配清单时键取全集，再无条件去掉 forge 的 tokenEnv 键——.env 里的平台 token 不进会话", () => {
+    const list = tokenlessCredentials("rebase", { policy: resolveRunPolicy(undefined), universe: ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "MY_KEY"], tokenEnv: "GH_TOKEN", env });
+    expect(Object.keys(list).sort()).toEqual(["ANTHROPIC_AUTH_TOKEN", "MY_KEY"]);
+    expect(list["MY_KEY"]).toBe("v1");
+    expect(list["GH_TOKEN"]).toBeUndefined();
+  });
+
+  it("配了清单时只拿本阶段 allow 列的键，tokenEnv 与已知平台 token 键列了也被去掉", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { rebase: ["GH_TOKEN", "MY_KEY", "GITHUB_TOKEN"] } } });
+    const list = tokenlessCredentials("rebase", { policy, universe: ["ANTHROPIC_AUTH_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "MY_KEY"], tokenEnv: "GH_TOKEN", env });
+    // allow 列表交集后只剩这三个键，GH_TOKEN / GITHUB_TOKEN 都被 acceptCredentials 无条件去掉，列表外的
+    // ANTHROPIC_AUTH_TOKEN 不回来。
+    // After the allow intersection only those three keys remain; GH_TOKEN / GITHUB_TOKEN are both dropped
+    // unconditionally by acceptCredentials, and the off-list ANTHROPIC_AUTH_TOKEN never comes back.
+    expect(Object.keys(list)).toEqual(["MY_KEY"]);
+  });
+
+  it("accept 阶段同一口径：byPhase.accept 的键再去平台 token 键", () => {
+    const policy = resolveRunPolicy({ credentials: { allow: { accept: ["GH_TOKEN", "MY_KEY"] } } });
+    const list = tokenlessCredentials("accept", { policy, universe: ["ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "MY_KEY"], tokenEnv: "GH_TOKEN", env });
+    expect(Object.keys(list)).toEqual(["MY_KEY"]);
+  });
+});
+
+describe("remedyPushArgs：宿主机 push 的参数数组 / remedyPushArgs: the host push argv", () => {
+  // #746 评审意见 2：hooksPath 置空与不 force 锁在纯函数里——从这里删掉任一项测试就红。
+  // Review item 2 on #746: the blanked hooksPath and no-force stay locked in a pure function — removing either here
+  // turns the test red.
+  it("普通 push、refspec 带全名、前面挂 -c core.hooksPath=/dev/null，没有 force", () => {
+    expect(remedyPushArgs("origin", "pr-910")).toEqual(["-c", "core.hooksPath=/dev/null", "push", "origin", "pr-910:pr-910"]);
+    expect(remedyPushArgs("origin", "pr-910").some((a) => a.includes("force"))).toBe(false);
+  });
+});
+
+describe("remedyComment：补救结果要不要评论 / remedyComment: whether the remedy outcome comments", () => {
+  afterEach(() => setTermLanguage("zh", {}));
+
+  // #746 评审意见 3：ok / stale / failed 三种结果的判定锁在纯函数里——stale 也评论时这里打红。
+  // Review item 3 on #746: the verdict over all three outcomes stays locked in a pure function — commenting on stale
+  // too turns this red.
+  it("只有 failed 返回正文（走 remedyCommentBody 的标记与脱敏），ok 和 stale 不评论", () => {
+    expect(remedyComment(messages(), "abc123", { kind: "ok", headSha: "def456" })).toBeUndefined();
+    expect(remedyComment(messages(), "abc123", { kind: "stale" })).toBeUndefined();
+    const body = remedyComment(messages(), "abc123", { kind: "failed", reason: "推送失败 ghp_0123456789abcdef" }, ["ghp_0123456789abcdef"]);
+    expect(body).toBeDefined();
+    expect(body?.split("\n")[0]).toBe(prAcceptRemedyMarker("abc123"));
+    expect(body).not.toContain("ghp_0123456789abcdef");
+    expect(body).toContain("***");
   });
 });

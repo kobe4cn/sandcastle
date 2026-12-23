@@ -42,6 +42,8 @@ import type { TempMergeRun } from "./accept-merge.ts";
 import type { Messages } from "./i18n.ts";
 import { prAcceptRemedyMarker, type PrAcceptCandidate } from "./pr-accept.ts";
 import { redactSecrets } from "./redact.ts";
+import { acceptCredentials, phaseCredentials, type CredentialPhase } from "./sandbox/credentials.ts";
+import type { ResolvedRunPolicy } from "./sandbox/policy.ts";
 import { shellQuote } from "./shell.ts";
 import { t } from "./term.ts";
 
@@ -88,6 +90,45 @@ export type RemedyDeps = {
  * conflicts were resolved in the merge commit, not both sides' pre-existing changes.
  */
 export const REMEDY_DIFF_CMD = "git show --remerge-diff HEAD";
+
+/**
+ * 这个会话要不要签平台 token（纯函数，#746 评审抽出，main.ts 的 runAgent 与 allowedCredentials 共用，判定只有
+ * 这一处）：accept（#706、ADR 0017）和验收冲突补救的两个会话——解冲突、复审（opts.noForgeToken）——都不签：
+ * 它们在外部 PR 分支上干活，宿主机随后用自己的 git 凭据 push，会话不需要也拿不到任何平台 token；其余阶段
+ * 照旧签。main.ts 删掉调用或在这里删掉 noForgeToken 判定，测试都会打红（#913 / #928 的口径：安全接线要有
+ * 测试锁住）。
+ * Whether this session gets a platform token minted (pure, extracted in the #746 review, shared by main.ts's
+ * runAgent and allowedCredentials — the one place the decision lives): accept (#706, ADR 0017) and the acceptance
+ * conflict remedy's two sessions — conflict resolution and re-review (opts.noForgeToken) — never do: they work on
+ * the external PR branch while the host pushes with its own git credentials afterwards, so the sessions need no
+ * platform token and must not hold one; every other phase mints as before. Dropping the call in main.ts or the
+ * noForgeToken check here both go red in tests (the #913 / #928 rule: security wiring stays test-locked).
+ */
+export function sessionMintsToken(phase: string, noForgeToken?: boolean): boolean {
+  return !(phase === "accept" || noForgeToken === true);
+}
+
+/**
+ * tokenless 会话（accept 或 noForgeToken）的凭据清单（纯函数，#746 评审抽出，main.ts 的 allowedCredentials 只
+ * 转传项目配置）：键取全集（没配清单；不走这条的话 .env 里的平台 token 会进会话）或本阶段 allow/deny 算出的
+ * 键（配了清单；accept 时仍是 byPhase.accept，行为不变），再经 acceptCredentials 无条件去掉 forge 的 tokenEnv
+ * 键和所有已知平台 token 键（PLATFORM_TOKEN_KEYS，#713），值按 env 现读——会话不拿任何平台 token。universe
+ * 由调用方用 credentialUniverse 算好传进来（它读 .sandcastle/.env，留在外面），这个函数保持纯。
+ * The tokenless session's (accept or noForgeToken) credential list (pure, extracted in the #746 review; main.ts's
+ * allowedCredentials only forwards project config): the keys are the full set (no list configured; without this
+ * path the platform token in .env would reach the session) or the phase's allow/deny result (list configured;
+ * accept stays byPhase.accept, behavior unchanged), then acceptCredentials unconditionally drops the forge's
+ * tokenEnv key and every known platform token key (PLATFORM_TOKEN_KEYS, #713), with values read from env — the
+ * session gets no platform token at all. The universe is computed by the caller with credentialUniverse (it reads
+ * .sandcastle/.env, so it stays outside) and passed in, keeping this function pure.
+ */
+export function tokenlessCredentials(
+  phase: CredentialPhase,
+  o: { policy: ResolvedRunPolicy; universe: readonly string[]; tokenEnv: string | undefined; env: Readonly<Record<string, string>> },
+): Record<string, string> {
+  const keys = o.policy.credentials === undefined ? [...o.universe] : phaseCredentials(o.policy, [...o.universe]).byPhase[phase];
+  return acceptCredentials(keys, o.env, o.tokenEnv);
+}
 
 /**
  * 把 base 普通合并进 PR 的分支并 push（ADR 0017：不 rebase、不 force）。流程与失败处理见模块头；merge 提交
@@ -266,6 +307,35 @@ export function remedyCommentBody(m: Messages, sha: string, reason: string, secr
   return body.length > ACCEPT_PUBLISH_MAX
     ? `${body.slice(0, ACCEPT_PUBLISH_MAX)}\n\n${t("（补救评论超长，已截断）", "(remedy comment over the length limit, truncated)")}`
     : body;
+}
+
+/**
+ * 补救在宿主机 push 的参数数组（纯函数，#746 评审抽出，main.ts 只拿它调 gitRemote）：普通 push、不 force
+ * （ADR 0017「验收对象」：远端分支的历史只前进、不重写），前面带 -c core.hooksPath=/dev/null 的纵深防护——
+ * minimal 挂载里 agent 改不了 hooks，就算改了宿主机也不执行。参数数组只有这里有，测试锁住（去掉 hooksPath
+ * 或改成 force 都打红）。
+ * The argv for the remedy's host-side push (pure, extracted in the #746 review; main.ts only hands it to
+ * gitRemote): a plain push, no force (ADR 0017 "acceptance target": the remote branch's history only moves
+ * forward, never rewritten), preceded by the -c core.hooksPath=/dev/null defense in depth — in a minimal mount
+ * the agent can't touch hooks, and even if it did the host wouldn't run them. The argv lives only here, locked by
+ * tests (dropping hooksPath or switching to force both go red).
+ */
+export function remedyPushArgs(remote: string, branch: string): string[] {
+  return ["-c", "core.hooksPath=/dev/null", "push", remote, `${branch}:${branch}`];
+}
+
+/**
+ * 补救结果 → 要不要在 PR 上评论、评论正文（纯函数，#746 评审抽出，main.ts 只负责把返回的正文发出去）：
+ * 只有 failed 评论——正文走 remedyCommentBody（补救标记 + 脱敏，见它的 JSDoc），请作者自己解决；ok 不评论
+ * （下一轮按新 head 重新验收）、stale 不评论（验不了这个 head，不是这个 PR 的错），都不该在 PR 上留声。
+ * The remedy outcome → whether to comment on the PR and the body (pure, extracted in the #746 review; main.ts
+ * only posts the returned body): only failed comments — the body comes from remedyCommentBody (the remedy marker
+ * plus redaction, see its JSDoc) asking the author to resolve it themselves; ok stays silent (the next pass
+ * re-accepts the new head) and stale stays silent (this head couldn't be verified, not the PR's fault) — neither
+ * should leave a trace on the PR.
+ */
+export function remedyComment(m: Messages, sha: string, r: RemedyResult, secrets: readonly string[] = []): string | undefined {
+  return r.kind === "failed" ? remedyCommentBody(m, sha, r.reason, secrets) : undefined;
 }
 
 /**
