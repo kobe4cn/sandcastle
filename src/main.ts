@@ -103,6 +103,7 @@ import { createAgentTokenSource } from "./agent-token.ts";
 import { LOG_MAX_AGE_DAYS, pruneLogs } from "./log-rotate.ts";
 import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, expandOnly, type FlakySighting, type OnlyExpansion, flakyTickets, flakyTriage, idleSummary, lostHeadings, newlySplit, onlyTargets, prepBrokeBody, prepErrorSummary, prepStuckQuestion, rerunPassedFiles, restoredBody, splitChildren, ticketEstimate, type TicketEstimate } from "./guide.ts";
 import { PREP_BRANCH, resetPrepBase } from "./prep-base.ts";
+import { prepAlreadyTried, prepTriedSkipLine, type PrepTriedEntry } from "./prep-tried.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { humanMergeGateAsHost, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady, type RebasePushDeps, pushAfterRebaseMark, sendBacksAsHost } from "./merge-flow.ts";
@@ -5825,10 +5826,15 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
 }
 
 /**
- * 本次运行里 prep 过、但没打上 prepped 也没拆的票，记下 prep 结束时 issue 的 updatedAt。
- * 轮询比原来按轮跑频繁得多，issue 没变就不再开 prep 会话；有人评论、改正文或改标签后再试。
+ * 本次运行里 prep 过、但没打上 prepped 也没拆的票，记 prep 结束时 issue 的 updatedAt 和当时正文里的
+ * open blockers（#934）：轮询比原来按轮跑频繁得多，issue 没变就不再开 prep 会话；有人评论、改正文或
+ * 改标签后再试，blocker 全关后也再试（判定见 prepAlreadyTried）。
+ * Tickets prepped this run that got neither the prepped label nor a split, recording the issue's updatedAt at
+ * prep's end plus the open blockers in the body then (#934): polling is far more frequent than the old per-pass
+ * runs, so an unchanged issue isn't prepped again; a comment, body or label edit retries it, and so do blockers
+ * that all closed (see prepAlreadyTried for the decision).
  */
-const prepTried = new Map<number, string>();
+const prepTried = new Map<number, PrepTriedEntry>();
 
 /**
  * 本次运行里因 prep 出错被跳过的票（#471，S2 压测）：prep 的 catch 落到普通错误出口时记入、正常返回时移除。
@@ -5985,7 +5991,14 @@ async function schedule(): Promise<ScheduleResult> {
       console.log(t(`  跳过 prep #${issue.number}：blocker ${blockers.join("、")} 还没关`, `  Skipping prep #${issue.number}: blocker ${blockers.join(", ")} still open`));
       continue;
     }
-    if (prepTried.get(issue.number) === issue.updatedAt) continue;
+    // 命中 prepTried 也打一行（#934）：blocker 关掉后记录里的 open blockers 和本轮对不上会重新 prep，
+    // 真命中跳过时要是无声的，就只有这一行能说明为什么没 prep。
+    // A prepTried hit logs a line too (#934): blockers closing after the entry make it re-prep, and when the
+    // entry genuinely skips, this line is the only trace of why prep didn't run.
+    if (prepAlreadyTried(prepTried.get(issue.number), issue.updatedAt, open)) {
+      console.log(prepTriedSkipLine(issue.number));
+      continue;
+    }
     // 开工前认领（#370、ADR 0014）：被别人认领的票本轮不 prep、也不写 prepTried（这张票本进程没动过）。
     // 认领到下面 runAgent 之间不能再出现别的 continue，否则认领了不跑、白占一张。
     // Claim before prepping (#370, ADR 0014): a ticket claimed by someone else is neither prepped nor recorded in
@@ -6223,7 +6236,16 @@ async function schedule(): Promise<ScheduleResult> {
     const after = attempt(() => forge.issueUpdatedAt(String(issue.number)));
     // keepUntried（临时错误重跑用完）时跳过：写了就会「票没变化不再 prep」，断连恢复后这张票也回不来（#471）。
     // Skipped when keepUntried (transient retries exhausted): an entry would mean "the ticket didn't change, don't prep again", and the ticket would stay dead even after the disconnect heals (#471).
-    if (after.ok && !keepUntried) prepTried.set(issue.number, after.value);
+    if (after.ok && !keepUntried) {
+      // 记录里还要存 prep 后正文里的 open blockers（#934）：prep 可能给本票写了 Blocked by，之后 blocker
+      // 全关时凭这条记录重新 prep，而不是被「票没变」静默跳过。正文现读一次；读不到记 []，退回只看
+      // updatedAt 的老行为，不会变差。
+      // The entry also stores the open blockers in the body after prep (#934): prep may have written a Blocked by
+      // onto this ticket, and once those blockers all close the entry re-preps it instead of silently skipping as
+      // "unchanged". The body is read fresh; on failure record [] — back to the updatedAt-only behavior, no worse.
+      const body = attempt(() => forge.issue(String(issue.number)).body);
+      prepTried.set(issue.number, { updatedAt: after.value, openBlockers: body.ok ? openBlockers(body.value) : [] });
+    }
   }
 
   // prep 循环后再展开一次（#623）：刚拆出的子票（父票正文这轮才有 Split into）要立即进 allowed，下面
