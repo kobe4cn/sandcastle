@@ -466,26 +466,39 @@ export function cancelDecision(current: DeliveryState | null, id: string, found:
   return "request";
 }
 
-/**
- * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（分支、产物、日志、交付状态都不删；worktree
- * 有未提交改动才留，干净的由库回收）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
- * summarize 的判定，交给 `cancelDecision` 出结果；只有 `request` 写请求文件（原子写、内容含请求时间），由控制
- * 进程的扫描定时器消费——abort 该票的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。
- * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (branch,
- * artifacts, logs and the delivery state are all kept; the worktree stays only with uncommitted changes, a clean one is reclaimed by the library). The issue is found as inspect does (the first history
- * row of the same delivery), the current state via readDeliveryState and the lease via summarize's verdict, all handed
- * to `cancelDecision`; only `request` writes the request file (atomic, with the request time) for the control process's
- * scan timer to consume — aborting the ticket's AbortController, with start's cancel branch wrapping up afterwards.
- * No forge, no project config.
- */
-export function cancel(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
+/** 结果命令的打印（#685 重构）：ok 走 stdout，否则 stderr 加退出码 1——CLI 的输出与退出码逐字不变。 / Printing for the result-style commands (the #685 refactor): ok goes to stdout, otherwise stderr with exit code 1 — the CLI's output and exit codes stay verbatim unchanged. */
+const printOps = (r: { ok: boolean; message: string }): void => {
+  if (r.ok) console.log(r.message);
+  else {
+    console.error(r.message);
+    process.exitCode = 1;
+  }
+};
+
+/** 取第一个参数当交付 ID，缺了打印用法并回 null（退出码 1）。 / Takes the first argument as the delivery id, printing the usage and returning null when missing (exit 1). */
+const requestId = (kind: RequestKind | "cancel", args: readonly string[]): string | null => {
   const id = args[0];
   if (id === undefined || id === "") {
-    console.error(t("要给一个交付 ID（sandpipe runs 里能看到），如 sandpipe cancel 258-20261129040735", "A delivery id is required (see sandpipe runs), e.g. sandpipe cancel 258-20261129040735"));
+    console.error(t(`要给一个交付 ID（sandpipe runs 里能看到），如 sandpipe ${kind} 258-20261129040735`, `A delivery id is required (see sandpipe runs), e.g. sandpipe ${kind} 258-20261129040735`));
     process.exitCode = 1;
-    return;
+    return null;
   }
-  const s = summarize(root, deps);
+  return id;
+};
+
+/**
+ * cancel 的结果函数（#685）：控制台的 POST /api/cancel/:id 和 CLI 的 `sandpipe cancel` 共用判定（cancelDecision）
+ * 与请求文件（.sandcastle/logs/requests/cancel-<id>，原子写、内容含请求时间）；传了 o.source 就在文件里多带一个
+ * source 键（控制台写 "console"，控制进程只看文件名消费、不受影响）。返回 {ok, message}：absent ok:false（CLI 退出
+ * 码 1），already / idle ok:true（退出码 0），request 写文件后 ok:true；文案与 CLI 原来的逐字一致。
+ * The cancel result function (#685): the console's POST /api/cancel/:id and the CLI's `sandpipe cancel` share the
+ * decision (cancelDecision) and the request file (.sandcastle/logs/requests/cancel-<id>, atomic, with the request
+ * time); when o.source is given the file carries one extra source key (the console writes "console" — the control
+ * process consumes by file name only, unaffected). Returns {ok, message}: absent ok:false (exit 1 in the CLI),
+ * already / idle ok:true (exit 0), request writes the file then ok:true; the copy is verbatim what the CLI printed.
+ */
+export function requestCancel(root: string, id: string, o: { source?: string; deps?: OpsDeps } = {}): { ok: boolean; message: string } {
+  const s = summarize(root, o.deps ?? {});
   // 先按尝试历史找；历史没有（尝试历史出现之前的交付只有当前状态）再看当前状态。
   // Look in the attempt history first; failing that (deliveries from before attempt history only have a current state), the current states.
   const rows = s.history.filter((r) => r.state.delivery === id);
@@ -494,20 +507,36 @@ export function cancel(args: readonly string[], root = process.cwd(), deps: OpsD
   const requestFile = join(root, CANCEL_REQUESTS_DIR, `cancel-${id}`);
   switch (cancelDecision(current, id, issue !== undefined, s.lease.valid, existsSync(requestFile))) {
     case "absent":
-      console.error(t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`));
-      process.exitCode = 1;
-      return;
+      return { ok: false, message: t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`) };
     case "already":
-      console.log(t(`交付 ${id} 已经取消或已经结束，无需再取消。`, `Delivery ${id} is already cancelled or ended; nothing to cancel.`));
-      return;
+      return { ok: true, message: t(`交付 ${id} 已经取消或已经结束，无需再取消。`, `Delivery ${id} is already cancelled or ended; nothing to cancel.`) };
     case "idle":
-      console.log(t("没有在跑的 sandpipe，当前没有尝试在跑。", "No sandpipe is running; no attempt is in progress."));
-      return;
-    case "request":
-      writeJsonAtomic(requestFile, { delivery: id, requestedAt: new Date().toISOString() });
-      console.log(t(`已请求取消交付 ${id}：控制进程会在几秒内中止这次尝试（证据保留）。`, `Cancellation of delivery ${id} requested: the control process aborts this attempt within seconds (evidence kept).`));
-      return;
+      return { ok: true, message: t("没有在跑的 sandpipe，当前没有尝试在跑。", "No sandpipe is running; no attempt is in progress.") };
+    case "request": {
+      const body: { delivery: string; requestedAt: string; source?: string } = { delivery: id, requestedAt: new Date().toISOString() };
+      if (o.source !== undefined) body.source = o.source;
+      writeJsonAtomic(requestFile, body);
+      return { ok: true, message: t(`已请求取消交付 ${id}：控制进程会在几秒内中止这次尝试（证据保留）。`, `Cancellation of delivery ${id} requested: the control process aborts this attempt within seconds (evidence kept).`) };
+    }
   }
+}
+
+/**
+ * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（分支、产物、日志、交付状态都不删；worktree
+ * 有未提交改动才留，干净的由库回收）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
+ * summarize 的判定，交给 `cancelDecision` 出结果；只有 `request` 写请求文件（原子写、内容含请求时间），由控制
+ * 进程的扫描定时器消费——abort 该票的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。#685 起主体是 `requestCancel`（与控制台共用），这里只取参数和打印。
+ * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (branch,
+ * artifacts, logs and the delivery state are all kept; the worktree stays only with uncommitted changes, a clean one is reclaimed by the library). The issue is found as inspect does (the first history
+ * row of the same delivery), the current state via readDeliveryState and the lease via summarize's verdict, all handed
+ * to `cancelDecision`; only `request` writes the request file (atomic, with the request time) for the control process's
+ * scan timer to consume — aborting the ticket's AbortController, with start's cancel branch wrapping up afterwards.
+ * No forge, no project config. Since #685 the body is `requestCancel` (shared with the console); this only takes the argument and prints.
+ */
+export function cancel(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
+  const id = requestId("cancel", args);
+  if (id === null) return;
+  printOps(requestCancel(root, id, { deps }));
 }
 
 /** retry / resume 的请求种类（S10d，#281）。 / The retry / resume request kinds (S10d, #281). */
@@ -550,28 +579,21 @@ export function requestDecision(
 const KIND_WORDS: Record<RequestKind, { zh: string; en: string }> = { retry: { zh: "重试", en: "retry" }, resume: { zh: "恢复", en: "resume" } };
 
 /**
- * `sandpipe retry / resume <交付 ID>` 共用主体（S10d，#281）：照 cancel 的读法找票号（先查尝试历史、再看当前状态）、
- * 当前状态用 readDeliveryState、租约用 summarize 的判定，交给 `requestDecision`；只有 `request` 写请求文件（原子写、
- * 内容含请求时间），由控制进程（正在跑的，或下一次 sandpipe run）在 plan 之前消费——retry 开一次新尝试（旧记录不覆盖，
- * applyRequest + saveDeliveryState）、resume 按现有恢复路径继续（尝试号不变）。两者都不写 forge、不改标签、不删证据；
- * 拒绝一律退出码 1 并说明原因，`already` 打「已请求」退出码 0，写完请求再提示一行 stuck 标签要手动去掉。
- * The shared body of `sandpipe retry / resume <delivery id>` (S10d, #281): the issue is found as cancel does (attempt
- * history first, then the current states), the current state via readDeliveryState and the lease via summarize's verdict,
- * all handed to `requestDecision`; only `request` writes the request file (atomic, with the request time) for the control
- * process (the running one, or the next sandpipe run) to consume before plan — a retry opens a new attempt (the old
- * records stay, via applyRequest + saveDeliveryState), a resume continues on the existing resume path (attempt number
- * unchanged). Neither writes the forge, changes labels or deletes evidence; refusals exit 1 with the reason, `already`
- * notes "already requested" with exit 0, and after writing one more line notes the stuck label must be removed by hand.
+ * retry / resume 的结果函数（#685）：控制台的 POST /api/retry|resume/:id 和 CLI 共用判定（requestDecision）与
+ * 请求文件（retry-<id> / resume-<id>，原子写、内容含请求时间；传了 o.source 多带一个 source 键，控制进程只看
+ * 文件名消费）。返回 {ok, message}：absent / notCurrent / ended / notCheckpoint / running ok:false（CLI 退出码 1），
+ * already / request ok:true（退出码 0），request 的 message 是两行（结果 + stuck 标签提示）用 \n 连接；文案与
+ * CLI 原来的逐字一致。
+ * The retry / resume result function (#685): the console's POST /api/retry|resume/:id and the CLI share the decision
+ * (requestDecision) and the request files (retry-<id> / resume-<id>, atomic, with the request time; o.source adds one
+ * more source key when given — the control process consumes by file name only). Returns {ok, message}: absent /
+ * notCurrent / ended / notCheckpoint / running ok:false (exit 1 in the CLI), already / request ok:true (exit 0), and
+ * request's message joins its two lines (the result + the stuck label note) with \n; the copy is verbatim what the
+ * CLI printed.
  */
-function requestRetryResume(kind: RequestKind, args: readonly string[], root: string, deps: OpsDeps): void {
+export function requestRetryResume(kind: RequestKind, root: string, id: string, o: { source?: string; deps?: OpsDeps } = {}): { ok: boolean; message: string } {
   const w = KIND_WORDS[kind];
-  const id = args[0];
-  if (id === undefined || id === "") {
-    console.error(t(`要给一个交付 ID（sandpipe runs 里能看到），如 sandpipe ${kind} 258-20261129040735`, `A delivery id is required (see sandpipe runs), e.g. sandpipe ${kind} 258-20261129040735`));
-    process.exitCode = 1;
-    return;
-  }
-  const s = summarize(root, deps);
+  const s = summarize(root, o.deps ?? {});
   // 先按尝试历史找；历史没有（尝试历史出现之前的交付只有当前状态）再看当前状态。
   // Look in the attempt history first; failing that (deliveries from before attempt history only have a current state), the current states.
   const rows = s.history.filter((r) => r.state.delivery === id);
@@ -580,37 +602,27 @@ function requestRetryResume(kind: RequestKind, args: readonly string[], root: st
   const requestFile = join(root, CANCEL_REQUESTS_DIR, `${kind}-${id}`);
   switch (requestDecision(kind, current, id, issue !== "", s.lease.valid, existsSync(requestFile))) {
     case "absent":
-      console.error(t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`));
-      process.exitCode = 1;
-      return;
+      return { ok: false, message: t(`找不到交付 ${id} 的本地记录（本地视角，读不回就当没有）。`, `No local record of delivery ${id} (local view: unreadable counts as none).`) };
     case "notCurrent":
-      console.error(current === null
+      return { ok: false, message: current === null
         ? t(`读不到 #${issue} 的本地交付状态，无法确认交付 ${id} 还是它的当前交付（本地视角）。`, `No readable local delivery state for #${issue}; can't confirm ${id} is still its current delivery (local view).`)
-        : t(`交付 ${id} 不是 #${issue} 的当前交付（现在是 ${current.delivery}），不能${w.zh}。`, `Delivery ${id} isn't #${issue}'s current delivery (that's now ${current.delivery}); no ${w.en} for it.`));
-      process.exitCode = 1;
-      return;
+        : t(`交付 ${id} 不是 #${issue} 的当前交付（现在是 ${current.delivery}），不能${w.zh}。`, `Delivery ${id} isn't #${issue}'s current delivery (that's now ${current.delivery}); no ${w.en} for it.`) };
     case "ended":
-      console.error(t(`交付 ${id} 已经结束，不能${w.zh}。`, `Delivery ${id} has ended; no ${w.en} for it.`));
-      process.exitCode = 1;
-      return;
+      return { ok: false, message: t(`交付 ${id} 已经结束，不能${w.zh}。`, `Delivery ${id} has ended; no ${w.en} for it.`) };
     case "notCheckpoint":
-      console.error(t(`交付 ${id} 的阶段是 ${current?.phase ?? "?"}，不在允许恢复的检查点（implement / review / gate / pr）。`, `Delivery ${id} is at phase ${current?.phase ?? "?"}, not one of the resumable checkpoints (implement / review / gate / pr).`));
-      process.exitCode = 1;
-      return;
+      return { ok: false, message: t(`交付 ${id} 的阶段是 ${current?.phase ?? "?"}，不在允许恢复的检查点（implement / review / gate / pr）。`, `Delivery ${id} is at phase ${current?.phase ?? "?"}, not one of the resumable checkpoints (implement / review / gate / pr).`) };
     case "running":
-      console.error(t(`交付 ${id} 正在跑，先停掉再${w.zh}：sandpipe cancel ${id}。`, `Delivery ${id} is running; stop it first (sandpipe cancel ${id}) before the ${w.en}.`));
-      process.exitCode = 1;
-      return;
+      return { ok: false, message: t(`交付 ${id} 正在跑，先停掉再${w.zh}：sandpipe cancel ${id}。`, `Delivery ${id} is running; stop it first (sandpipe cancel ${id}) before the ${w.en}.`) };
     case "already":
-      console.log(t(`已经请求过${w.zh}交付 ${id}，无需重复请求，等控制进程消费即可。`, `A ${w.en} of delivery ${id} is already requested; wait for the control process to consume it.`));
-      return;
-    case "request":
-      writeJsonAtomic(requestFile, { delivery: id, requestedAt: new Date().toISOString() });
-      console.log(kind === "retry"
+      return { ok: true, message: t(`已经请求过${w.zh}交付 ${id}，无需重复请求，等控制进程消费即可。`, `A ${w.en} of delivery ${id} is already requested; wait for the control process to consume it.`) };
+    case "request": {
+      const body: { delivery: string; requestedAt: string; source?: string } = { delivery: id, requestedAt: new Date().toISOString() };
+      if (o.source !== undefined) body.source = o.source;
+      writeJsonAtomic(requestFile, body);
+      return { ok: true, message: `${kind === "retry"
         ? t(`已请求重试交付 ${id}：控制进程（正在跑的，或下一次 sandpipe run）会为它开一次新尝试，旧尝试的记录保留。`, `Retry of delivery ${id} requested: the control process (the running one, or the next sandpipe run) opens a new attempt for it, keeping the previous attempt's records.`)
-        : t(`已请求恢复交付 ${id}：控制进程（正在跑的，或下一次 sandpipe run）按现有恢复路径继续，尝试号不变。`, `Resume of delivery ${id} requested: the control process (the running one, or the next sandpipe run) continues on the existing resume path, attempt number unchanged.`));
-      console.log(t(`若票带 sandcastle:stuck，需先手动去掉标签，否则这张票不会被调度、请求会一直挂着。`, `If the ticket carries sandcastle:stuck, remove the label by hand first; otherwise it's never scheduled and the request just waits.`));
-      return;
+        : t(`已请求恢复交付 ${id}：控制进程（正在跑的，或下一次 sandpipe run）按现有恢复路径继续，尝试号不变。`, `Resume of delivery ${id} requested: the control process (the running one, or the next sandpipe run) continues on the existing resume path, attempt number unchanged.`)}\n${t(`若票带 sandcastle:stuck，需先手动去掉标签，否则这张票不会被调度、请求会一直挂着。`, `If the ticket carries sandcastle:stuck, remove the label by hand first; otherwise it's never scheduled and the request just waits.`)}` };
+    }
   }
 }
 
@@ -622,7 +634,9 @@ function requestRetryResume(kind: RequestKind, args: readonly string[], root: st
  * (applyRequest), never overwriting the old attempt's history file; no forge writes, no label changes.
  */
 export function retry(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
-  requestRetryResume("retry", args, root, deps);
+  const id = requestId("retry", args);
+  if (id === null) return;
+  printOps(requestRetryResume("retry", root, id, { deps }));
 }
 
 /**
@@ -634,5 +648,7 @@ export function retry(args: readonly string[], root = process.cwd(), deps: OpsDe
  * forge writes, no label changes.
  */
 export function resume(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
-  requestRetryResume("resume", args, root, deps);
+  const id = requestId("resume", args);
+  if (id === null) return;
+  printOps(requestRetryResume("resume", root, id, { deps }));
 }

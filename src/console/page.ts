@@ -41,16 +41,18 @@ td.expired { color: #991b1b; }
 <p class="state" id="controller">…</p>
 <p class="lease" id="lease"></p>
 <p class="at" id="at"></p>
+<p class="lease" id="action-msg"></p>
 <h2>${label("用量", "Usage")}</h2>
 <table id="usage-table"></table>
 <h2>${label("限额", "Limits")}</h2>
 <table id="limits-table"></table>
+<p><button id="clear-all"></button></p>
 <span id="l-online" hidden>${label("在线", "online")}</span>
 <span id="l-offline" hidden>${label("离线", "offline")}</span>
 <span id="l-otherHost" hidden>${label("在其他机器", "on another machine")}</span>
 <h2>${t("运行状态", "Runs")}</h2>
 <table id="running">
-<thead><tr><th>${label("票号", "Issue")}</th><th>${label("交付 ID", "Delivery")}</th><th>${label("阶段", "Phase")}</th><th>${label("已用时长", "Elapsed")}</th></tr></thead>
+<thead><tr><th>${label("票号", "Issue")}</th><th>${label("交付 ID", "Delivery")}</th><th>${label("阶段", "Phase")}</th><th>${label("已用时长", "Elapsed")}</th><th>${label("操作", "Actions")}</th></tr></thead>
 <tbody id="running-body"></tbody>
 </table>
 <p class="lease" id="running-empty" hidden>${label("没有在跑的交付", "No running deliveries")}</p>
@@ -62,9 +64,19 @@ td.expired { color: #991b1b; }
 <span id="h-lu" hidden>${label("恢复时间", "Reset at")}</span>
 <span id="h-la" hidden>${label("记录时间", "Recorded at")}</span>
 <span id="h-ls" hidden>${label("状态", "Status")}</span>
+<span id="h-lx" hidden>${label("操作", "Actions")}</span>
 <span id="l-expired" hidden>${label("已到期", "expired")}</span>
 <span id="l-waiting" hidden>${label("未到期", "waiting")}</span>
 <span id="l-none" hidden>${label("无", "none")}</span>
+<span id="a-cancel" hidden>${label("取消", "Cancel")}</span>
+<span id="a-retry" hidden>${label("重试", "Retry")}</span>
+<span id="a-resume" hidden>${label("恢复", "Resume")}</span>
+<span id="a-clear" hidden>${label("清除", "Clear")}</span>
+<span id="a-clearall" hidden>${label("清除全部", "Clear all")}</span>
+<span id="a-confirm-cancel" hidden>${label("取消这张交付的当前尝试？", "Cancel this delivery's current attempt?")}</span>
+<span id="a-confirm-clear" hidden>${label("清除这条限额记录？", "Clear this limit record?")}</span>
+<span id="a-confirm-clearall" hidden>${label("清除全部限额记录？", "Clear all limit records?")}</span>
+<span id="a-failed" hidden>${label("操作失败，稍后再试。", "The action failed; try again later.")}</span>
 <h2>${t("待办", "To-dos")}</h2>
 <p class="lease" id="todo-meta"></p>
 <ul id="todo-list"></ul>
@@ -94,6 +106,17 @@ var TODO_META = {
   failed: document.getElementById("t-failed").textContent,
   pending: document.getElementById("t-pending").textContent
 };
+var ACT = {
+  cancel: label("a-cancel"),
+  retry: label("a-retry"),
+  resume: label("a-resume"),
+  clear: label("a-clear"),
+  clearAll: label("a-clearall"),
+  confirmCancel: label("a-confirm-cancel"),
+  confirmClear: label("a-confirm-clear"),
+  confirmClearAll: label("a-confirm-clearall"),
+  failed: label("a-failed")
+};
 // 展开着的门槛日志尾部按票号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
 var expanded = Object.create(null);
 var last = null;
@@ -115,13 +138,40 @@ function elapsed(startedAt, at) {
 function tailRow(r) {
   var tr = document.createElement("tr");
   var td = document.createElement("td");
-  td.colSpan = 4;
+  td.colSpan = 5;
   var pre = document.createElement("pre");
   pre.id = "tail-" + r.issue;
   pre.textContent = (r.gateTail || []).join("\\n");
   td.appendChild(pre);
   tr.appendChild(td);
   return tr;
+}
+// 建一个操作按钮：点击不当成所在行的展开（stopPropagation）。 / Builds an action button: its click must not count
+// as the containing row's expand toggle (stopPropagation).
+function opButton(text, fn) {
+  var b = document.createElement("button");
+  b.textContent = text;
+  b.onclick = function (e) {
+    e.stopPropagation();
+    fn();
+  };
+  return b;
+}
+// 一次控制台操作（#685）：取消 / 清除先弹窗确认（重试 / 恢复不弹，ask 不传就不问），确认后先 GET /api/nonce
+// 取新的一次性 nonce，再 POST（nonce 放 x-sandpipe-nonce 头），结果 message 显示在 action-msg。 / One console
+// action (#685): cancel / clear confirm first (retry / resume don't — no ask, no dialog), then a fresh one-time
+// nonce comes from GET /api/nonce before the POST (in the x-sandpipe-nonce header), and the result message shows in
+// action-msg.
+function action(path, ask) {
+  if (ask && !confirm(ask)) return;
+  var msg = document.getElementById("action-msg");
+  fetch("/api/nonce").then(function (r) { return r.json(); }).then(function (n) {
+    return fetch(path, { method: "POST", headers: { "x-sandpipe-nonce": n.nonce } });
+  }).then(function (r) { return r.json(); }).then(function (out) {
+    msg.textContent = out.message;
+  }).catch(function () {
+    msg.textContent = ACT.failed;
+  });
 }
 function runRow(r, snap) {
   var tr = document.createElement("tr");
@@ -131,6 +181,13 @@ function runRow(r, snap) {
     td.textContent = cells[i];
     tr.appendChild(td);
   }
+  var ops = document.createElement("td");
+  ops.appendChild(opButton(ACT.cancel, function () { action("/api/cancel/" + encodeURIComponent(r.delivery), ACT.confirmCancel); }));
+  ops.appendChild(document.createTextNode(" "));
+  ops.appendChild(opButton(ACT.retry, function () { action("/api/retry/" + encodeURIComponent(r.delivery)); }));
+  ops.appendChild(document.createTextNode(" "));
+  ops.appendChild(opButton(ACT.resume, function () { action("/api/resume/" + encodeURIComponent(r.delivery)); }));
+  tr.appendChild(ops);
   tr.className = "run-row";
   // 点一行展开 / 收起这张票的门槛日志尾部。 / Clicking a row toggles this ticket's gate-log tail.
   tr.onclick = function () {
@@ -164,7 +221,8 @@ function row(table, cs) {
   var tr = document.createElement("tr");
   cs.forEach(function (c) {
     var td = document.createElement("td");
-    td.textContent = c.text;
+    if (c.btn) td.appendChild(opButton(c.btn.text, c.btn.fn));
+    else td.textContent = c.text;
     if (c.cls) td.className = c.cls;
     if (c.span) td.colSpan = c.span;
     tr.appendChild(td);
@@ -249,17 +307,23 @@ function showTables(snap) {
   var limits = snap.limits || [];
   var lt = document.getElementById("limits-table");
   lt.textContent = "";
-  head(lt, ["h-lp", "h-lu", "h-la", "h-ls"]);
-  if (limits.length === 0) row(lt, [{ text: label("l-none"), span: 4 }]);
+  head(lt, ["h-lp", "h-lu", "h-la", "h-ls", "h-lx"]);
+  if (limits.length === 0) row(lt, [{ text: label("l-none"), span: 5 }]);
   else limits.forEach(function (r) {
     row(lt, [
       { text: r.profile },
       { text: r.until },
       { text: r.at || "-" },
-      { text: r.expired ? label("l-expired") : label("l-waiting"), cls: r.expired ? "expired" : "" }
+      { text: r.expired ? label("l-expired") : label("l-waiting"), cls: r.expired ? "expired" : "" },
+      // 每行一个清除按钮（弹窗确认，#685）。 / One clear button per row (with a confirm dialog, #685).
+      { text: "", btn: { text: ACT.clear, fn: function () { action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear); } } }
     ]);
   });
 }
+// 清除全部限额的按钮（弹窗确认，#685）：文案也是服务端下发的隐藏 span。 / The clear-all-limits button (with a
+// confirm dialog, #685): its copy comes from a server-supplied hidden span too.
+document.getElementById("clear-all").textContent = ACT.clearAll;
+document.getElementById("clear-all").onclick = function () { action("/api/limits/clear", ACT.confirmClearAll); };
 var es = new EventSource("/events");
 es.onmessage = function (m) {
   try { show(JSON.parse(m.data)); } catch (e) { /* 坏帧丢掉 / drop a bad frame */ }

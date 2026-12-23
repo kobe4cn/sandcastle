@@ -132,6 +132,42 @@ describe("startConsole", () => {
     }
   });
 
+  it("页面操作按钮：取消和清除限额弹窗确认，重试和恢复不弹；nonce 走 x-sandpipe-nonce 头（#685 验收标准 3）", () => {
+    const page = consolePage();
+    for (const id of ["a-cancel", "a-retry", "a-resume", "a-clear", "a-clearall"]) expect(page).toContain(`<span id="${id}" hidden>`);
+    for (const id of ["a-confirm-cancel", "a-confirm-clear", "a-confirm-clearall"]) expect(page).toContain(`<span id="${id}" hidden>`);
+    expect(page).toContain('id="action-msg"');
+    expect(page).toContain('id="clear-all"');
+    // 取消 / 清除的调用带确认文案（action 第二个参数非空才 confirm()）。 / Cancel / clear pass the confirm copy.
+    expect(page).toContain('action("/api/cancel/" + encodeURIComponent(r.delivery), ACT.confirmCancel);');
+    expect(page).toContain('action("/api/limits/clear/" + encodeURIComponent(r.profile), ACT.confirmClear);');
+    expect(page).toContain('action("/api/limits/clear", ACT.confirmClearAll);');
+    expect(page).toContain("if (ask && !confirm(ask)) return;");
+    // 重试 / 恢复只传路径，没有第二个参数，就不弹窗。 / Retry / resume pass only the path, so no dialog.
+    expect(page).toMatch(/action\("\/api\/retry\/" \+ encodeURIComponent\(r\.delivery\)\);/);
+    expect(page).toMatch(/action\("\/api\/resume\/" \+ encodeURIComponent\(r\.delivery\)\);/);
+    expect(page).toContain('headers: { "x-sandpipe-nonce": n.nonce }');
+    // vitest 固定中文。 / Vitest pins Chinese.
+    expect(page).toContain("取消这张交付的当前尝试？");
+  });
+
+  it("英文页面：操作确认文案用英文（#685）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      // 隐藏 span 过 escapeHtml，撇号是 &#39;，浏览器 textContent 还原成 '。 / The hidden span is HTML-escaped, so the
+      // apostrophe is &#39; in the markup and textContent turns it back into '.
+      expect(page).toContain("Cancel this delivery&#39;s current attempt?");
+      expect(page).toContain("Clear this limit record?");
+      expect(page).toContain("Clear all limit records?");
+      expect(page).toContain(">Cancel<");
+      expect(page).toContain(">Retry<");
+      expect(page).toContain(">Resume<");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("实际绑定的地址就是 127.0.0.1（listen 改绑别处会打红，#682 验收标准 1）", async () => {
     const c = await started();
     expect(c.host).toBe("127.0.0.1");

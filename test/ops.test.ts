@@ -19,7 +19,7 @@ import { appendMerge, writeMetrics } from "../src/metrics.ts";
 import { DELIVERIES_DIR, readDeliveryState, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
-import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, envLine, inspect, nextActions, readEvents, requestDecision, resume, retry, runs, status, summarize } from "../src/ops.ts";
+import { artifactChecks, CANCEL_REQUESTS_DIR, cancel, cancelDecision, envLine, inspect, nextActions, readEvents, requestCancel, requestDecision, requestRetryResume, resume, retry, runs, status, summarize } from "../src/ops.ts";
 import { loadOrCreateKey, signBytes } from "../src/signing.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -809,6 +809,87 @@ describe("retry / resume（S10d，#281：新尝试不覆盖旧记录、恢复前
     expect(process.exitCode).toBe(1);
     expect(String(err.mock.calls[0]?.[0])).toContain("sandpipe retry");
     expect(String(err.mock.calls.at(-1)?.[0])).toContain("sandpipe resume");
+  });
+});
+
+describe("requestCancel / requestRetryResume（#685：控制台与 CLI 共用的结果函数）", () => {
+  const id = "258-20261129040735";
+  const requestFile = (root: string, name: string): string => join(root, CANCEL_REQUESTS_DIR, name);
+  /** #258 的状态改成本地已取消（cancel 留下的样子），让 retry 可以请求。 / #258's state as cancel leaves it (locally cancelled), so retry can be requested. */
+  const cancelled = (root: string): void => {
+    saveDeliveryState(root, { ...readDeliveryState(root, "258")!, phaseResult: "cancelled" });
+  };
+
+  it("requestCancel 在跑的交付：写请求文件，传了 source 才有这个键；CLI 不传保持原样（验收标准 1）", () => {
+    const root = seeded();
+    const r = requestCancel(root, id, { source: "console", deps: deps() });
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain(`已请求取消交付 ${id}`);
+    const v = JSON.parse(readFileSync(requestFile(root, `cancel-${id}`), "utf8")) as { delivery?: string; requestedAt?: string; source?: string };
+    expect(v.delivery).toBe(id);
+    expect(v.requestedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(v.source).toBe("console");
+    // CLI 的调用（不传 source）：文件里没有 source 键，控制进程看到的内容与 #213 时代一致。 / The CLI call (no
+    // source): no source key in the file — what the control process sees matches the #213 era exactly.
+    const root2 = seeded();
+    const r2 = requestCancel(root2, id, { deps: deps() });
+    expect(r2.ok).toBe(true);
+    const v2 = JSON.parse(readFileSync(requestFile(root2, `cancel-${id}`), "utf8")) as { source?: string };
+    expect("source" in v2).toBe(false);
+  });
+
+  it("requestCancel 拒绝与幂等：absent ok:false 且不写文件；already / idle ok:true 退出码 0 语义", () => {
+    const root = seeded();
+    const missing = requestCancel(root, "777-20261129040735", { deps: deps() });
+    expect(missing.ok).toBe(false);
+    expect(missing.message).toContain("找不到交付 777-20261129040735");
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+    requestCancel(root, id, { deps: deps() });
+    const before = snapshot(root);
+    // 再取消一次：请求文件已在 → already，ok:true 且不再写。 / Cancelling again: the request file exists → already, ok:true, nothing new written.
+    const again = requestCancel(root, id, { deps: deps() });
+    expect(again.ok).toBe(true);
+    expect(again.message).toContain("已经取消或已经结束");
+    expect(snapshot(root)).toEqual(before);
+    // 租约无效 → idle：ok:true（CLI 对这两种都退出码 0，控制台同判）。 / An invalid lease → idle: ok:true (the CLI exits 0 on both; the console judges the same).
+    const idle = requestCancel(seeded(), id, { deps: deps({ alive: () => false }) });
+    expect(idle.ok).toBe(true);
+    expect(idle.message).toContain("没有在跑的 sandpipe");
+  });
+
+  it("requestRetryResume request：写请求文件带 source，message 两行（结果 + stuck 提示）（验收标准 1）", () => {
+    const root = seeded();
+    cancelled(root);
+    const r = requestRetryResume("retry", root, id, { source: "console", deps: deps() });
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain(`已请求重试交付 ${id}`);
+    expect(r.message).toContain("sandcastle:stuck");
+    expect(r.message).toContain("\n");
+    const v = JSON.parse(readFileSync(requestFile(root, `retry-${id}`), "utf8")) as { delivery?: string; source?: string };
+    expect(v.delivery).toBe(id);
+    expect(v.source).toBe("console");
+  });
+
+  it("requestRetryResume 拒绝回 ok:false 且不写文件：running（先 cancel）/ ended / already", () => {
+    // seeded 的 #258 正在跑：resume 判 running。 / seeded's #258 is running: resume judges "running".
+    const root = seeded();
+    const running = requestRetryResume("resume", root, id, { deps: deps() });
+    expect(running.ok).toBe(false);
+    expect(running.message).toContain("先停掉再恢复");
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+    // #259 已结束：retry 拒绝。 / #259 has ended: retry refuses.
+    const root2 = seeded();
+    const ended = requestRetryResume("retry", root2, "259-20261129040800", { deps: deps() });
+    expect(ended.ok).toBe(false);
+    expect(ended.message).toContain("已经结束");
+    expect(existsSync(join(root2, CANCEL_REQUESTS_DIR))).toBe(false);
+    // 本地已取消的 #258：retry 可以请求；请求文件已在 → already，ok:true。 / A locally-cancelled #258: retry is
+    // requestable; with the request file already there → already, ok:true.
+    cancelled(root);
+    requestRetryResume("retry", root, id, { source: "console", deps: deps() });
+    const already = requestRetryResume("retry", root, id, { deps: deps() });
+    expect(already.ok).toBe(true);
+    expect(already.message).toContain("已经请求过重试");
   });
 });
 
