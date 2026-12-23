@@ -466,18 +466,6 @@ export function cancelDecision(current: DeliveryState | null, id: string, found:
   return "request";
 }
 
-/**
- * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（分支、产物、日志、交付状态都不删；worktree
- * 有未提交改动才留，干净的由库回收）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
- * summarize 的判定，交给 `cancelDecision` 出结果；只有 `request` 写请求文件（原子写、内容含请求时间），由控制
- * 进程的扫描定时器消费——abort 该票的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。
- * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (branch,
- * artifacts, logs and the delivery state are all kept; the worktree stays only with uncommitted changes, a clean one is reclaimed by the library). The issue is found as inspect does (the first history
- * row of the same delivery), the current state via readDeliveryState and the lease via summarize's verdict, all handed
- * to `cancelDecision`; only `request` writes the request file (atomic, with the request time) for the control process's
- * scan timer to consume — aborting the ticket's AbortController, with start's cancel branch wrapping up afterwards.
- * No forge, no project config. Since #685 the body is `requestCancel` (shared with the console).
- */
 /** 结果命令的打印（#685 重构）：ok 走 stdout，否则 stderr 加退出码 1——CLI 的输出与退出码逐字不变。 / Printing for the result-style commands (the #685 refactor): ok goes to stdout, otherwise stderr with exit code 1 — the CLI's output and exit codes stay verbatim unchanged. */
 const printOps = (r: { ok: boolean; message: string }): void => {
   if (r.ok) console.log(r.message);
@@ -533,7 +521,18 @@ export function requestCancel(root: string, id: string, o: { source?: string; de
   }
 }
 
-/** `sandpipe cancel <交付 ID>`：判定与写文件都在 `requestCancel`（#685 起与控制台共用），这里只取参数和打印。 / `sandpipe cancel <delivery id>`: the deciding and writing live in `requestCancel` (shared with the console since #685); this only takes the argument and prints. */
+/**
+ * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（分支、产物、日志、交付状态都不删；worktree
+ * 有未提交改动才留，干净的由库回收）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
+ * summarize 的判定，交给 `cancelDecision` 出结果；只有 `request` 写请求文件（原子写、内容含请求时间），由控制
+ * 进程的扫描定时器消费——abort 该票的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。#685 起主体是 `requestCancel`（与控制台共用），这里只取参数和打印。
+ * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (branch,
+ * artifacts, logs and the delivery state are all kept; the worktree stays only with uncommitted changes, a clean one is reclaimed by the library). The issue is found as inspect does (the first history
+ * row of the same delivery), the current state via readDeliveryState and the lease via summarize's verdict, all handed
+ * to `cancelDecision`; only `request` writes the request file (atomic, with the request time) for the control process's
+ * scan timer to consume — aborting the ticket's AbortController, with start's cancel branch wrapping up afterwards.
+ * No forge, no project config. Since #685 the body is `requestCancel` (shared with the console); this only takes the argument and prints.
+ */
 export function cancel(args: readonly string[], root = process.cwd(), deps: OpsDeps = {}): void {
   const id = requestId("cancel", args);
   if (id === null) return;

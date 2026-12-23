@@ -197,7 +197,7 @@ describe("控制台写操作", () => {
     const c = await started({ root });
     const cookie = await cookieFor(c);
     const org = `http://127.0.0.1:${c.port}`;
-    // 被拒（无 nonce，target 还是路径里的原样段没 decode）。 / Rejected (no nonce; the target stays the raw path segment, undecoded).
+    // 被拒（无 nonce；被门挡下的请求 target 记空串）。 / Rejected (no nonce; a gate-rejected request logs an empty target).
     await rawApi(c.port, "/api/cancel/258-1", { method: "POST", cookie, origin: org });
     // 被拒（坏编码 → 400）。 / Rejected (bad encoding → 400).
     await post(c, cookie, "/api/cancel/%C3", await nonceOf(c, cookie));
