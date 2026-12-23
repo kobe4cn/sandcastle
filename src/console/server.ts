@@ -249,8 +249,8 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     process.exitCode = 1;
     return;
   }
+  const panel = await todoPanelFor(root);
   try {
-    const panel = await todoPanelFor(root);
     const console_ = await startConsole({ root, port, todo: panel });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
@@ -261,6 +261,9 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
       void console_.close().then(() => process.exit(0));
     });
   } catch (e) {
+    // 服务没起来：先关掉已建好的面板定时器，别留在进程里（进程内调 ui 的测试也不残留）。 / The server didn't start:
+    // close the already-built panel's timer first so it doesn't linger (nor in tests that call ui in-process).
+    panel.close();
     // 只接端口占用这一种，给一句换端口的提示；别的错误照常抛出去。 / Only the taken-port case is caught, with a pick-another-port hint; anything else rethrows.
     if ((e as NodeJS.ErrnoException | undefined)?.code !== "EADDRINUSE") throw e;
     console.error(t(`sandpipe ui：端口 ${port} 被占用，换一个 --port 再试`, `sandpipe ui: port ${port} is already in use; pick another with --port`));

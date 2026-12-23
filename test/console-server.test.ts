@@ -247,9 +247,14 @@ describe("startConsole", () => {
     const r = { out: "" };
     const err = console.error.bind(console);
     console.error = (m: string) => (r.out += m);
+    // 服务没起来时已建好的待办面板要 close()，定时器不残留（#686 评审）。 / When the server fails to start, the
+    // already-built to-do panel must be closed so its timer doesn't linger (#686 review).
+    const cleared = vi.spyOn(globalThis, "clearInterval");
     try {
       await ui(["--port", String(c.port)], tempDir());
+      expect(cleared).toHaveBeenCalled();
     } finally {
+      cleared.mockRestore();
       console.error = err;
       if (prevDir === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
       else process.env.SANDCASTLE_PROJECT_DIR = prevDir;
