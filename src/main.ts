@@ -84,6 +84,7 @@
 //        SANDCASTLE_BASELINE=1 … (i.e. sandpipe baseline)   run the full gate once against origin/main and exit
 
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -148,7 +149,8 @@ import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaA
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
-import { acceptGateEnv, acceptSandboxEnv, duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, gateTokenDroppedLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
+import { acceptGateEnv, acceptSandboxEnv, duration, flakyTicketsLine, gateDoneLine, gateEnv, gateEnvLine, gateInfraLine, gateResourceLine, gateResultLine, gateTokenDroppedLine, guardRefusedLine, startGateProgress } from "./gate-progress.ts";
+import { gateResultRel, readGateResult, reviseGateExit, strictGatePass, unverifiedHold, wrapGate, type GateUnverifiedPass } from "./gate-result.ts";
 import { createGateQueue, type GatePriority } from "./gate-queue.ts";
 import { handoffFile, handoffWriteCommand, pickHandoff, HANDOFF_FILE } from "./handoff.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
@@ -767,6 +769,8 @@ const ERROR_LOG = ".sandcastle/logs/errors.log";
  * 运行中输出实时写进 .sandcastle/logs/gate-*.log，定时打印心跳（gate-progress.ts 的 HEARTBEAT_MS）。
  * Run the gate once: all gates share one queue, PR acceptance (prio "accept") ahead of tickets ("ticket"), both ahead of the main fallback ("fallback"); the time taken (and time queued) is logged and appended as a GATE_TIME line at the end of the output (goes into the PR's Gate section).
  * While running, output is written live to .sandcastle/logs/gate-*.log and a heartbeat is printed periodically (HEARTBEAT_MS in gate-progress.ts).
+ * opts.hostDir 是 worktree 的宿主机路径：门槛命令被包进单条 sh，跑完把真实退出码写进 worktree 下的结果文件（#922 之一，src/gate-result.ts）；exec 返回 125 / 255 时先读它，按真实退出码判通过 / 失败，不再当基础设施故障整段重跑（读不到仍按基础设施故障）。不传时命令仍被包（无害），但不读文件。
+ * opts.hostDir is the worktree's host path: the gate command is wrapped in a single sh that writes the real exit code into a result file under the worktree (part of #922, src/gate-result.ts); when exec returns 125 / 255 the file is read first and the verdict follows the real exit code instead of an infrastructure-failure rerun of the whole step (unreadable still means infrastructure failure). Without it the command is still wrapped (harmless) but the file is never read.
  */
 async function runGate<R extends ExecResult>(
   exec: (command: string, opts?: SandboxExecOptions) => Promise<R>,
@@ -774,8 +778,8 @@ async function runGate<R extends ExecResult>(
   env: Record<string, string>,
   prio: GatePriority = "ticket",
   label?: string,
-  opts: { blankToken?: boolean } = {},
-): Promise<R> {
+  opts: { blankToken?: boolean; hostDir?: string } = {},
+): Promise<R & { unverifiedPass?: GateUnverifiedPass }> {
   const queued = Date.now();
   const go = async () => {
     const waited = Date.now() - queued;
@@ -784,6 +788,10 @@ async function runGate<R extends ExecResult>(
     // stderr 并进 stdout：命令找不到、typecheck 报错这类原因多半写在 stderr，不并进来 baseline 和 PR 里只看到「失败」。
     // Merge stderr into stdout: causes like a missing command or typecheck errors usually go to stderr; without this, baseline and the PR only show "failed".
     const progress = startGateProgress({ issueId, logDir: GATE_LOG_DIR });
+    // nonce 和结果文件路径提到 try 外：exec 返回 125 / 255 时在 try 外读宿主机上的结果文件（#922 之一）。
+    // The nonce and the result-file path live outside the try: on exec returning 125 / 255 the result file is read on the host outside it (part of #922).
+    const nonce = randomBytes(8).toString("hex");
+    const rel = gateResultRel(issueId, nonce);
     let r: R;
     try {
       // 一次门槛算一个阶段（S03，#206），排队的时间不算：超过 stageS 以 RunTimeout 拒绝，调用方关沙箱时容器一起停掉。
@@ -810,10 +818,19 @@ async function runGate<R extends ExecResult>(
       // same-named isolation.env key is dropped without a warning).
       const dropped = accepted.dropped.filter((key) => project.gate.env?.[key] !== undefined);
       if (dropped.length > 0) console.warn(gateTokenDroppedLine(issueId, dropped));
+      // 结果落盘（#922 之一）：podman exec 偶发把 podman 自己的 125 / 255 当门槛退出码返回。每次调用用新的
+      // nonce 把命令包进单条 sh：跑前删旧结果文件，跑完把真实退出码写进 worktree 下的结果文件再按原码退出
+      // （src/gate-result.ts，.sandcastle/logs/ 不进 diff）。exec 返回 125 / 255 时宿主机读它改判，读不到才重跑。
+      // Result file (part of #922): podman exec occasionally returns podman's own 125 / 255 as the gate's exit code.
+      // Each call wraps the command in a single sh with a fresh nonce: it deletes the stale result file first, then
+      // writes the real exit code into the result file under the worktree before exiting with the original code
+      // (src/gate-result.ts; .sandcastle/logs/ never enters the diff). On 125 / 255 the host reads it to revise the
+      // verdict, and only an unreadable file reruns the step.
       const bare = `sh -c ${shellQuote(GATE_SCRIPT)} 2>&1`;
+      const gateCommand = wrapGate(bare, rel, nonce);
       const cred = gateCredentialHead(plain, opts.blankToken);
       r = await asStage(`gate-${issueId}`, TIMEOUTS.stageS, undefined, () =>
-        exec(cred ? `${cred.head} ${bare}` : `${envPrefix(plain)} ${bare}`, cred ? { onLine: progress.onLine, stdin: cred.stdin } : { onLine: progress.onLine }));
+        exec(cred ? `${cred.head} ${gateCommand}` : `${envPrefix(plain)} ${gateCommand}`, cred ? { onLine: progress.onLine, stdin: cred.stdin } : { onLine: progress.onLine }));
     } finally {
       progress.stop();
     }
@@ -831,8 +848,27 @@ async function runGate<R extends ExecResult>(
     // This check only applies to podman sandboxes; under a custom sandbox (ECS etc., #569) the gate doesn't go through podman, so a non-zero exit is an ordinary gate failure (fix flow) with no podman probing.
     const infra = isGateInfraFailure(r.exitCode, r.stderr ?? "", undefined, !project.customSandbox);
     if (infra !== null) {
-      console.warn(gateInfraLine(issueId, infra));
-      throw new GateInfraError(infra);
+      // podman 返回 125 / 255 时那不是门槛的退出码：先读 worktree 下的结果文件（#922 之一），读到就按真实
+      // 退出码判（0 是不自动合并的通过、非 0 真失败，门槛脚本自己 exit 125 / 255 也算真失败——行为变化见 CHANGELOG）；
+      // 文件缺失、nonce 不符、坏内容一律回到基础设施故障路径（fail-closed），打原来的 gateInfraLine。
+      // 改判全在 reviseGateExit 一处（main.ts 只按返回值打日志 / 抛 GateInfraError）：unverifiedPass 标记长在
+      // 它返回的结果对象上随 r 流动，三个调用方据 gate.unverifiedPass 决定留 PR / 不 push / 当基础设施故障。
+      // When podman returned 125 / 255 that wasn't the gate's exit code: read the result file under the worktree
+      // first (part of #922) and, once read, judge by the real exit code (0 a pass without auto-merge / non-zero a real failure — a
+      // gate script exiting 125 / 255 itself now counts as a real failure too, a behavior change noted in the
+      // CHANGELOG). A missing file, nonce mismatch or bad content falls back to the infrastructure-failure path
+      // (fail-closed) with the original gateInfraLine. The revision is decided in reviseGateExit alone (main.ts only
+      // logs / throws GateInfraError by the return value): the unverifiedPass flag lives on the result object it
+      // returns and rides on r, so all three callers decide by gate.unverifiedPass — leave the PR / no push / treat as infrastructure failure.
+      const hostDir = opts.hostDir;
+      const revised = await reviseGateExit(r, !project.customSandbox,
+        hostDir === undefined ? undefined : () => readGateResult(join(hostDir, rel), nonce));
+      if (revised === "infra") {
+        console.warn(gateInfraLine(issueId, infra));
+        throw new GateInfraError(infra);
+      }
+      console.warn(gateResultLine(issueId, r.exitCode, revised.exitCode));
+      r = revised;
     }
     const stdout = progress.output() || redactKnown(stripVTControlCharacters(r.stdout));
     // 门槛依赖的服务连不上（数据库 ECONNREFUSED、DNS 失败等，#54）：同样报「没跑成」，抛给 retryTransient，不进 fix 会话。
@@ -859,6 +895,7 @@ async function runGate<R extends ExecResult>(
     const before = waited > 5_000 ? t(`（之前排队 ${duration(waited)}）`, ` (queued ${duration(waited)} before)`) : "";
     const line = t(`${tier}门槛用时 ${took}${before}`, `${tier} gate took ${took}${before}`);
     console.log(gateDoneLine(issueId, line, r.exitCode === 0, stdout.includes("GATE_FLAKY"), label));
+    // unverifiedPass 标记（若有）已随 r 流动（reviseGateExit 挂上去的），这里原样带出。 / The unverifiedPass flag, if any, already rides on r (attached by reviseGateExit) and goes out as is.
     return { ...r, stdout: `${stdout}\nGATE_TIME: ${line}` };
   };
   return gateQueue.run(go, prio);
@@ -3201,7 +3238,7 @@ async function gateAndCollect(
   issue: Issue, sandbox: Sandbox, run: RunAgent, env: Record<string, string>, implement: Sessions, reviewed: Reviewed, usage: UsageRecord[],
   delivery?: { current: () => DeliveryState; bump: (patch: Partial<DeliveryState>) => void },
 ) {
-  const gate = () => runGate((c, o) => sandbox.exec(c, o), issue.id, env);
+  const gate = () => runGate((c, o) => sandbox.exec(c, o), issue.id, env, "ticket", undefined, { hostDir: sandbox.worktreePath });
   // 门槛这次从发起到跑多久（失败事件的 durationMs，S09a #273）：排队在 runGate 内部，从外面分不开，所以含排队时间（GATE_TIME 那行才是纯跑动用时）。
   // How long from requesting this gate run to its end (the failure event's durationMs, S09a #273): queueing happens inside runGate and can't be split out here, so it's included (the GATE_TIME line is the pure run time).
   const gateStartedAt = Date.now();
@@ -3310,6 +3347,9 @@ async function gateAndCollect(
       output: gateResult.stdout.slice(-3000),
       tier: gateTier(gateResult.stdout),
       failed: gateResult.exitCode === 0 ? [] : gateFailedItems(gateResult.stdout, M),
+      // 最终那次门槛的「通过」只来自结果文件（#928 评审）：land 据此留 PR、不自动合并。
+      // The final gate's "pass" came only from the result file (#928 review): land leaves the PR and skips auto-merge.
+      unverifiedPass: gateResult.exitCode === 0 ? gateResult.unverifiedPass : undefined,
     },
     reReview,
     fixHeadUnknown,
@@ -3488,9 +3528,17 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
 
     // rebase 后的门槛和开工时同一套选测试规则（分支相对新 main 的改动），不再因冲突强制完整测试（2026-11-24）。
     // The gate after a rebase uses the same test selection as at the start (the branch's changes against the new main), no longer forcing the full suite because of conflicts (2026-11-24).
-    const gate = await runGate((c, o) => sandbox.exec(c, o), issue.id, env);
+    const gate = await runGate((c, o) => sandbox.exec(c, o), issue.id, env, "ticket", undefined, { hostDir: sandbox.worktreePath });
     if (gate.exitCode !== 0) {
       return { ok: false, reason: M.rebaseGateFailed(gate.stdout.slice(-2000)) };
+    }
+    // 门槛「通过」只来自结果文件（#928 评审）：文件可被门槛里的后台进程伪造，不 push、不合并，由调用方留 PR。
+    // 「标记 → 不自动合并」的判定在 unverifiedHold 一处（landTicket 共用），锁进单测。
+    // The gate's "pass" came only from the result file (#928 review): a background process in the gate can forge the file, so no push and no merge; the caller leaves the PR.
+    // The "flag → no auto-merge" decision sits in unverifiedHold alone (shared with landTicket), locked by unit tests.
+    const hold = unverifiedHold(gate, M);
+    if (hold !== null) {
+      return { ok: false, reason: hold };
     }
 
     // agent 解过冲突（或重做了完整性链）且门槛通过：push 前复审一次，只看 rebase 带来的变化（#71）。
@@ -4343,6 +4391,17 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     logBrowserBlock();
     return;
   }
+  // 门槛「通过」只来自结果文件（podman 返回 125 / 255，#928 评审）：文件可被门槛里的后台进程伪造，不自动合并、留 PR 写明原因。
+  // 「标记 → 不自动合并」的判定在 unverifiedHold 一处（rebaseAndMerge 共用），锁进单测。
+  // The gate's "pass" came only from the result file (podman returned 125 / 255, #928 review): a background process in the gate can forge the file, so no auto-merge; leave the PR with the reason.
+  // The "flag → no auto-merge" decision sits in unverifiedHold alone (shared with rebaseAndMerge), locked by unit tests.
+  const hold = unverifiedHold(result.gate, M);
+  if (hold !== null) {
+    leaveForHuman(issue, pr, `${hold}${notesNote}${browserNote}`);
+    console.log(t(`  ◐ #${issue.id} 门槛通过只来自结果文件，没法确认，留 PR #${pr}`, `  ◐ #${issue.id} the gate pass came only from the result file and can't be confirmed; PR #${pr} left open`));
+    logBrowserBlock();
+    return;
+  }
   // fix 改了代码、门槛重跑过了，但 fix 之后的复审没通过（#70）：不自动合并。
   // The fix changed code and the gate rerun passed, but the re-review after the fix didn't pass (#70): no auto-merge.
   if (result.reReview && !result.reReview.pass) {
@@ -4905,7 +4964,18 @@ async function fullGateAt(
   try {
     await prepareSandbox(sandbox, runId, "gate", tenants);
     // 撞上资源上限按门槛失败处理（开 main-broken），不当没跑成（#289）。 / A resource limit counts as a gate failure (opens main-broken), not "didn't run" (#289).
-    return await runGate((c, o) => sandbox.exec(c, o), runId, { ...env, GATE_FULL: "1" }, opts.prio ?? "fallback", label, { blankToken: opts.blankToken }).catch(fallbackGateResult);
+    // 「通过」只来自结果文件（#928 评审）：兜底 / 基线 / PR 验收都不能拿它当通过，照改动前的口径当基础设施故障（没跑成）。
+    // 判定在 strictGatePass 一处（纯函数，锁进单测），抛 GateInfraError 由 fallbackGateResult 走基础设施故障路径。
+    // A "pass" only from the result file (#928 review): neither the fallback, the baseline nor PR acceptance may count it
+    // as a pass; treat it as an infrastructure failure (didn't run), as before this change. The decision sits in
+    // strictGatePass alone (a pure function locked by unit tests); the GateInfraError goes through fallbackGateResult's
+    // infrastructure-failure path.
+    return await runGate((c, o) => sandbox.exec(c, o), runId, { ...env, GATE_FULL: "1" }, opts.prio ?? "fallback", label, { blankToken: opts.blankToken, hostDir: sandbox.worktreePath })
+      .then((gate) => {
+        strictGatePass(gate);
+        return gate;
+      })
+      .catch(fallbackGateResult);
   } finally {
     await closeQuietly(runId, () => sandbox.close());
     await dropTestResources(runId, tenants);
