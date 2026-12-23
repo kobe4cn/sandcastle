@@ -1,14 +1,18 @@
-// 控制台服务：只绑 127.0.0.1、无 token / 错 token 一律 401（含 /events）、?token= 换 HttpOnly cookie 后 302、
-// cookie 放行、Host 头不对 403、/events 推得出第一条快照。
-// The console server: binds 127.0.0.1 only, no token / a wrong token always 401 (incl. /events), ?token= swapped
-// for a HttpOnly cookie with a 302, the cookie letting requests through, a wrong Host header 403, and /events
-// delivering a first snapshot.
+// 控制台服务：只绑 127.0.0.1（锁实际绑定地址，不只看 url 字符串）、无 token / 错 token 一律 401（含 /events）、
+// ?token= 换 HttpOnly cookie 后 302、cookie 放行、Host 头不对 403、/events 推得出第一条整串脱敏的快照、
+// --port 被占用打一句提示退出码 1、SSE 断开把连接移除（定时器跟着清掉）。
+// The console server: binds 127.0.0.1 only (locked against the address actually bound, not the url string), no token
+// / a wrong token always 401 (incl. /events), ?token= swapped for a HttpOnly cookie with a 302, the cookie letting
+// requests through, a wrong Host header 403, /events delivering a first fully redacted snapshot, a taken --port
+// answered with one line and exit code 1, and a disconnected SSE client removed (its timer cleared with it).
 import { request } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startConsole } from "../src/console/server.ts";
+import { writeLease } from "../src/lease.ts";
+import { runLockPath } from "../src/lifecycle.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 const dirs: string[] = [];
@@ -49,6 +53,13 @@ const firstChunk = async (res: Response): Promise<string> => {
   return new TextDecoder().decode(value);
 };
 
+/** 带 token 访问一次，拿 Set-Cookie 的名值对（后续请求凭它放行）。 / One visit with the token, taking the Set-Cookie pair (later requests ride on it). */
+const cookieFor = async (c: { port: number; url: string }): Promise<string> => {
+  const token = new URL(c.url).searchParams.get("token")!;
+  const auth = await fetch(`http://127.0.0.1:${c.port}/?token=${token}`, { redirect: "manual" });
+  return (auth.headers.get("set-cookie") ?? "").split(";")[0];
+};
+
 describe("startConsole", () => {
   it("url 以 http://127.0.0.1: 开头，port 是实际监听端口，token 只出现在链接里（#682 验收标准 1）", async () => {
     const a = await started();
@@ -87,14 +98,16 @@ describe("startConsole", () => {
 
   it("凭 cookie 访问 / 回 200 HTML；localhost 的 Host 也认（#682 验收标准 2）", async () => {
     const c = await started();
-    const token = new URL(c.url).searchParams.get("token")!;
-    const ok = await fetch(`http://localhost:${c.port}/?token=${token}`, { redirect: "manual" });
-    expect(ok.status).toBe(302);
-    const cookie = (ok.headers.get("set-cookie") ?? "").split(";")[0];
-    const page = await fetch(`http://localhost:${c.port}/`, { headers: { cookie }, redirect: "manual" });
+    const page = await fetch(`http://localhost:${c.port}/`, { headers: { cookie: await cookieFor(c) }, redirect: "manual" });
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(await page.text()).toContain('new EventSource("/events")');
+  });
+
+  it("实际绑定的地址就是 127.0.0.1（listen 改绑别处会打红，#682 验收标准 1）", async () => {
+    const c = await started();
+    expect(c.host).toBe("127.0.0.1");
+    expect(c.url).toContain(`http://${c.host}:${c.port}/`);
   });
 
   it("Host 头指向别处回 403（DNS rebinding 防线），在鉴权之前", async () => {
@@ -115,10 +128,7 @@ describe("startConsole", () => {
 
   it("凭 cookie 连 /events 能读到第一条 data:，里面是脱敏后的快照 JSON（#682 验收标准 3）", async () => {
     const c = await started();
-    const token = new URL(c.url).searchParams.get("token")!;
-    const auth = await fetch(`http://127.0.0.1:${c.port}/?token=${token}`, { redirect: "manual" });
-    const cookie = (auth.headers.get("set-cookie") ?? "").split(";")[0];
-    const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie } });
+    const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } });
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/event-stream");
     const chunk = await firstChunk(res);
@@ -126,6 +136,71 @@ describe("startConsole", () => {
     const snap = JSON.parse(chunk.slice("data: ".length)) as { controller: string; at: string };
     expect(snap.controller).toBe("offline");
     expect(snap.at).toBeTruthy();
+  });
+
+  it("/events 推的快照整串过脱敏：.env 的秘密值经租约 host 带出也不会出现在推送里（#682 验收标准 3）", async () => {
+    const root = tempDir();
+    // 秘密值写在 .sandcastle/.env，租约的 host 整个就是它：不走脱敏的话，推送原文会把这个值带出去。
+    // The secret sits in .sandcastle/.env and the lease's host is exactly it: without redaction the push would carry
+    // the value out verbatim.
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle", ".env"), "E2E_TOKEN=sse-e2e-secret-9911\n");
+    writeLease(runLockPath(root), { pid: 99999, host: "sse-e2e-secret-9911", procStart: "nope", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    const prev = process.cwd();
+    process.chdir(root);
+    try {
+      // sandcastleEnv() 按进程当前目录读 .sandcastle/.env，进目录再起服务，脱敏集合里才有这个值。 / sandcastleEnv() reads .sandcastle/.env from the process cwd, so start the server from inside it for the value to join the redaction set.
+      const c = await startConsole({ root, port: 0 });
+      servers.push(c);
+      const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } });
+      const chunk = await firstChunk(res);
+      expect(chunk).not.toContain("sse-e2e-secret-9911");
+      const snap = JSON.parse(chunk.slice("data: ".length)) as { lease: { host: string } | null };
+      expect(snap.lease?.host).toBe("***");
+    } finally {
+      process.chdir(prev);
+    }
+  });
+
+  it("SSE 客户端断开后连接被移除（推送定时器跟着清掉）", async () => {
+    const c = await started();
+    const cookie = await cookieFor(c);
+    let seen = -1;
+    await new Promise<void>((resolve) => {
+      const req = request(
+        { host: "127.0.0.1", port: c.port, path: "/events", headers: { host: `127.0.0.1:${c.port}`, cookie } },
+        (res) => {
+          res.once("data", () => {
+            seen = c.sseClients();
+            // 客户端主动断开：服务端 req 的 close 事件该把这条连接清出集合。 / The client hangs up: the server-side req's close event should drop this client from the set.
+            req.destroy();
+            resolve();
+          });
+        },
+      );
+      // 客户端自己 destroy，这边必然报错，忽略。 / The client destroys itself, so an error here is guaranteed; ignore it.
+      req.on("error", () => {});
+      req.end();
+    });
+    expect(seen).toBe(1);
+    await vi.waitFor(() => expect(c.sseClients()).toBe(0), { timeout: 3000 });
+  });
+
+  it("--port 被占用时打一句提示、退出码 1，不带着堆栈崩（#682 评审）", async () => {
+    setTermLanguage("en", {});
+    const c = await started();
+    const { ui } = await import("../src/console/server.ts");
+    const r = { out: "" };
+    const err = console.error.bind(console);
+    console.error = (m: string) => (r.out += m);
+    try {
+      await ui(["--port", String(c.port)], tempDir());
+    } finally {
+      console.error = err;
+    }
+    expect(r.out).toContain("already in use");
+    expect(typeof process.exitCode === "number" ? process.exitCode : 0).toBe(1);
+    process.exitCode = 0;
   });
 
   it("--port 非法时打用法、退出码 1，不起服务", async () => {

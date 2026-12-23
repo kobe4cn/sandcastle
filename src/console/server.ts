@@ -2,16 +2,18 @@
 // 鉴权照预览网关（src/sandbox/preview.ts 的 GATEWAY_SOURCE）：启动时生成 token，带 ?token= 的请求换成
 // HttpOnly / SameSite=Strict 的 cookie 后 302 回去掉 token 的地址，之后一律凭 cookie；不设 Max-Age——
 // token 在进程存活期间一直有效。所有路由（/、/events、未知路径）都先过鉴权，没过一律 401；Host 头必须指向
-// 本机这个端口（127.0.0.1 或 localhost），防 DNS rebinding，不符合 403。GET /events 是 SSE：连上推一次，
-// 之后每 2 秒推一次快照（先 JSON 序列化再整串过脱敏），连接断开清掉自己的定时器，close() 结束全部连接。
+// 本机这个端口（127.0.0.1 或 localhost），防 DNS rebinding，不符合 403。--port 指定的端口被占用时打一句提示、
+// 退出码 1。GET /events 是 SSE：连上推一次，之后每 2 秒推一次快照（先 JSON 序列化再整串过脱敏），连接断开
+// 清掉自己的定时器，close() 结束全部连接。
 // The console server (sandpipe ui, ADR 0018): its own process, bound to 127.0.0.1 only, node:http with no extra
 // dependencies. Auth follows the preview gateway (GATEWAY_SOURCE in src/sandbox/preview.ts): a token is minted at
 // startup, a request carrying ?token= gets a HttpOnly / SameSite=Strict cookie and a 302 back to the address with
 // the token stripped, and everything after rides on the cookie; no Max-Age — the token lasts while the process
 // lives. Every route (/, /events, unknown paths) passes auth first and gets 401 otherwise; the Host header must
-// name this local port (127.0.0.1 or localhost) to guard against DNS rebinding, 403 otherwise. GET /events is SSE:
-// one push on connect, then one every 2 seconds (JSON-serialized, then the whole string through redaction), each
-// connection clearing its own timer on disconnect, and close() ends them all.
+// name this local port (127.0.0.1 or localhost) to guard against DNS rebinding, 403 otherwise. A --port already
+// taken answers with one line and exit code 1. GET /events is SSE: one push on connect, then one every 2 seconds
+// (JSON-serialized, then the whole string through redaction), each connection clearing its own timer on disconnect,
+// and close() ends them all.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { consolePage } from "./page.ts";
@@ -48,12 +50,14 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
 
 /**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。返回打印给用户的链接（token 只在这里出现一次）、
- * 实际端口和 close()；close() 结束全部 SSE、清掉定时器、停掉监听，ui() 在 SIGINT 里调它。
+ * 实际绑到的地址和端口、在连的 SSE 数（测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给
+ * ui() 接住；close() 结束全部 SSE、清掉定时器、停掉监听，ui() 在 SIGINT 里调它。
  * Starts the console (tests call it in-process, with port: 0 for a random port). Returns the link printed for the
- * user (the token shows up only there), the actual port and close(); close() ends every SSE connection, clears the
- * timers and stops the listener — ui() calls it from SIGINT.
+ * user (the token shows up only there), the address and port actually bound, the live SSE count (tests watch it to
+ * check disconnect cleanup) and close(); listen failures (a taken port and the like) reject for ui() to catch;
+ * close() ends every SSE connection, clears the timers and stops the listener — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number }): Promise<{ url: string; port: number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // 快照的每个字符串都要过脱敏，所以整串 JSON 序列化之后再过一遍。 / Every string in the snapshot goes through redaction, so the whole JSON-serialized string passes through it once more.
   const redact = consoleRedactor(o.root);
@@ -124,8 +128,16 @@ export async function startConsole(o: { root: string; port?: number }): Promise<
     }
     deny(res, 404, t("sandpipe ui：没有这个路径", "sandpipe ui: no such path"));
   });
-  await new Promise<void>((resolve) => server.listen(o.port ?? 0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    // listen 失败（端口被占用等）走 error 事件：reject 出去由 ui() 接住打一句提示，不让进程带着堆栈崩掉。
+    // A listen failure (a taken port and the like) comes through the error event: reject it for ui() to answer with
+    // one line, instead of the process crashing with a stack trace.
+    server.once("error", reject);
+    server.listen(o.port ?? 0, "127.0.0.1", resolve);
+  });
   const address = server.address();
+  // host 取实际绑到的地址：测试锁「只绑 127.0.0.1」读的就是它，url 也由它拼。 / host is the address actually bound: the test locking "binds 127.0.0.1 only" reads it, and the url is built from it.
+  const host = typeof address === "object" && address ? address.address : "127.0.0.1";
   const port = typeof address === "object" && address ? address.port : (o.port ?? 0);
   const close = async (): Promise<void> => {
     for (const client of clients) {
@@ -142,7 +154,7 @@ export async function startConsole(o: { root: string; port?: number }): Promise<
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.once("close", resolve));
   };
-  return { url: `http://127.0.0.1:${port}/?token=${token}`, port, close };
+  return { url: `http://${host}:${port}/?token=${token}`, host, port, sseClients: () => clients.size, close };
 }
 
 /**
@@ -158,10 +170,17 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     process.exitCode = 1;
     return;
   }
-  const console_ = await startConsole({ root, port });
-  console.log(console_.url);
-  // Ctrl-C：先关服务（结束 SSE、清定时器）再退出。 / Ctrl-C: close the server first (ends SSE, clears the timers), then exit.
-  process.on("SIGINT", () => {
-    void console_.close().then(() => process.exit(0));
-  });
+  try {
+    const console_ = await startConsole({ root, port });
+    console.log(console_.url);
+    // Ctrl-C：先关服务（结束 SSE、清定时器）再退出。 / Ctrl-C: close the server first (ends SSE, clears the timers), then exit.
+    process.on("SIGINT", () => {
+      void console_.close().then(() => process.exit(0));
+    });
+  } catch (e) {
+    // 只接端口占用这一种，给一句换端口的提示；别的错误照常抛出去。 / Only the taken-port case is caught, with a pick-another-port hint; anything else rethrows.
+    if ((e as NodeJS.ErrnoException | undefined)?.code !== "EADDRINUSE") throw e;
+    console.error(t(`sandpipe ui：端口 ${port} 被占用，换一个 --port 再试`, `sandpipe ui: port ${port} is already in use; pick another with --port`));
+    process.exitCode = 1;
+  }
 }
