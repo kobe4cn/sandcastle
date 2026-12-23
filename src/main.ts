@@ -107,6 +107,7 @@ import { prepAlreadyTried, prepTriedSkipLine, type PrepTriedEntry } from "./prep
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
 import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { humanMergeGateAsHost, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady, type RebasePushDeps, pushAfterRebaseMark, sendBacksAsHost } from "./merge-flow.ts";
+import { prAutoMergeBlock, prHumanMergeHold } from "./merge-checks.ts";
 import { configDir, loadProject } from "./profile.ts";
 import { nextScope, onlyReloadAction, resolveOnlyRoots } from "./only-scope.ts";
 import {
@@ -125,7 +126,7 @@ import { branchCheck, parseMainCheck, sameBranchMainBroken, withBranchCheck, typ
 import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
 import { maybeSendDigest } from "./digest.ts";
-import { MAX_ACCEPT, PR_ACCEPT_OVER_LIMIT_MARK, formatPrAcceptance, gatherPrAcceptance, prClaimKey, recordAccepted, recordVerdict, type PrAcceptCandidate } from "./pr-accept.ts";
+import { MAX_ACCEPT, PR_ACCEPT_OVER_LIMIT_MARK, formatPrAcceptance, gatherPrAcceptance, prClaimKey, readPrAcceptState, recordAccepted, recordVerdict, type PrAcceptCandidate } from "./pr-accept.ts";
 import { gatherTodoInput } from "./todo.ts";
 import { redactKnown, redactingForge, redactingNotifier, registerSecret, setRedaction } from "./redact.ts";
 import { knownSecrets } from "./report-scan.ts";
@@ -148,7 +149,7 @@ import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
 import { dropTempMerge, restoreClaudeFromBase, tempMerge, type TempMergeRun } from "./accept-merge.ts";
 import { REMEDY_DIFF_CMD, remedyComment, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "./accept-remedy.ts";
-import { acceptPublishBody, acceptShotsBody, acceptShotsHint, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
+import { acceptPublishBody, acceptReportPath, acceptShotsBody, acceptShotsHint, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
 import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
@@ -5694,6 +5695,144 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     // The conflict goes to the remedy (the decision and exceptions live inside conflictRemedy): the return value is
     // unchanged, and the remedy's outcome never affects the acceptance verdict.
     if (outcome.kind === "conflict") await conflictRemedy(outcome.baseSha);
+    // 验收通过后按条件自动合并（#662，ADR 0017）：只对 done 且状态文件里有本 SHA 的 merge 结论记录的候选做（#707 的记录
+    // 是判定的输入；取不到就不合并不评论——结论发布已足够）。判定全部 fail-closed：prAutoMergeBlock 的条件
+    // （autoMerge 开、结论 merge、依据齐全、humanMerge 是检查过的空数组）或受保护路径任一不满足就发一条
+    // ACCEPT_PUBLISH_MARK 的留人评论、不合并；都过了再进 mergeWhenReady 过闸门（human-merge / main-broken /
+    // 平台检查）后合并。合并在 acceptOne 里做（decided 第 4 条）：等 CI 期间验收空位照占——挡住其他 PR 的验收
+    // 只是变慢，不改空位算法。
+    // Auto-merge on conditions after a passing acceptance (#662, ADR 0017): only for done candidates whose merge
+    // verdict for this SHA is on file (#707's record feeds the decision; without one, no merge and no comment — the
+    // published verdict already says enough). Every decision is fail-closed: any unmet prAutoMergeBlock condition
+    // (autoMerge on, verdict merge, basis complete, humanMerge a checked empty array) or a protected-path hit posts
+    // one ACCEPT_PUBLISH_MARK hold comment and doesn't merge; past both, mergeWhenReady runs the gates
+    // (human-merge / main-broken / platform checks) before merging. The merge happens here in acceptOne (decision
+    // 4): the acceptance slot stays held while CI runs — slowing other PRs' acceptance down is all it costs, the
+    // slot math is untouched.
+    if (outcome.kind === "done") {
+      const result = [...(readPrAcceptState(process.cwd()).prs[c.id]?.results ?? [])].reverse().find((r) => r.sha === c.headSha);
+      // 只对 merge 结论做判定和留人评论：revise / human 的结论 #722 已经发布过（Request changes + accept-failed
+      // 标签 / 「留给人」加报告），再发一条留人评论要么和打回意思相反、要么重复。prAutoMergeBlock 里判结论那条
+      // 保留作防御；autoMerge: false 的原因评论只对 merge 结论发（decided 第 5 条）。
+      // Only a merge verdict gets the decision and the hold comment: #722 already published revise / human verdicts
+      // (Request changes + the accept-failed label / "left for a human" with the report), so another hold comment
+      // would either contradict the rejection or repeat it. prAutoMergeBlock's verdict check stays as a defence; the
+      // autoMerge: false reason comment goes out for merge verdicts only (decision 5).
+      if (result?.verdict === "merge") {
+        // 留人评论的导语：两种出口（条件不满足 / 闸门拦下）共用一条。
+        // The hold comment's lead: shared by both exits (an unmet condition / a gate hold).
+        const holdLead = t("PR 验收没有达到自动合并的条件，留给人处理，原因见下。", "The PR acceptance didn't meet the auto-merge conditions; left for a human, the reason follows.");
+        // 依据（AC1）：关联票任一有验收标准（ticketEstimate 的 criteria > 0）就算有；读票抛错按没有（fail-closed）。
+        // The basis (AC1): any linked ticket with acceptance criteria (ticketEstimate's criteria > 0) counts; a throw reading one counts as none (fail-closed).
+        const hasTicketCriteria = c.closingIssues.some((n) => {
+          try {
+            return ticketEstimate(forge.issue(n).body).criteria > 0;
+          } catch {
+            return false;
+          }
+        });
+        // 受保护路径（AC2，外部 PR 不带允许项）：改动清单取 PR 头提交相对 merge-base(base, head) 的 --name-only
+        // （验收的临时合并已把 base 取回来；读不出传 undefined，protectedBlock 按命中处理，fail-closed）。
+        // Protected paths (AC2, external PRs carry no allowlist): the changed list is the PR head's --name-only
+        // diff against merge-base(base, head) (the acceptance's temp merge already fetched the base; an unreadable
+        // list passes undefined and protectedBlock treats it as a hit, fail-closed).
+        const diff = trySh("git", ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-only", `${REMOTE}/${c.base}...${c.headSha}`]);
+        const changed = diff.ok ? diff.out.split("\n").filter((f) => f !== "") : undefined;
+        const block = prAutoMergeBlock({ autoMerge: project.prAcceptance.autoMerge, verdict: result.verdict, hasTicketCriteria, body: c.body, humanMerge: result.humanMerge }, M) ?? protectedBlock(changed, project.protectedPaths, M, []);
+        if (block !== undefined) {
+          // 留人评论首行必须是 ACCEPT_PUBLISH_MARK（#733，acceptPublishBody 拼上），否则回流进下次验收上下文；
+          // 原因文本先过 knownSecrets 值脱敏，每次调用单独 attempt、失败只警告。
+          // The hold comment's first line must be ACCEPT_PUBLISH_MARK (#733, acceptPublishBody prepends it), or it
+          // flows back into the next acceptance's context; the reason text goes through the knownSecrets values
+          // first, and every call wraps its own attempt, warning only on failure.
+          const posted = attempt(() => forge.commentPr(c.id, acceptPublishBody(redactKnown(block), acceptReportPath(c.id, c.headSha), holdLead)));
+          if (!posted.ok) console.warn(t(`  ⚠ PR #${c.id} 的自动合并留人评论没发出去：${posted.out}`, `  ⚠ PR #${c.id}: couldn't post the auto-merge hold comment: ${posted.out}`));
+        } else {
+          const deps: MergeFlowDeps = {
+            // 合并前钉 head SHA（decided 第 2 条）：listAllOpenPrs 里找不到本 PR（含 forge 没实现这个方法）或
+            // head 对不上都抛错，mergeWhenReady 的 attempt 接住——作者在验收后推的新提交不能被合进去，下一轮
+            // 按新 SHA 重新验收；listAllOpenPrs 抛错同样不合并。
+            // Pin the head SHA before merging (decision 2): the PR missing from listAllOpenPrs (a forge without the
+            // method included) or a mismatched head throws and mergeWhenReady's attempt catches it — commits an
+            // author pushed after acceptance must never be merged in; the next pass re-accepts the new head, and a
+            // throwing listing doesn't merge either.
+            forge: {
+              ...forge,
+              mergePr: (id, method) => {
+                const row = forge.listAllOpenPrs?.().find((p) => p.id === id);
+                if (row === undefined || row.headSha !== c.headSha) throw new Error(M.reasonPrHeadMoved);
+                return forge.mergePr(id, method);
+              },
+            },
+            mergeMethod: project.mergeMethod,
+            mergeRequires: project.mergeRequires,
+            M,
+            baseRef: `${REMOTE}/${c.base}`,
+            // 验收会话没有可放开的宿主机锁语义（等 CI 期间空位照占，decided 第 4 条），两端都空操作。
+            // The acceptance session has no host-lock semantics to release (the slot stays held while CI runs,
+            // decision 4); both ends are no-ops.
+            host: { release: () => {}, reacquire: async () => {} },
+            // 全新的空集合，绝不能传全局 ciWaiting：验收空位由 acceptSlotsTaken 算，全局集合的加减会把 busy 算错。
+            // A fresh empty set, never the global ciWaiting: the acceptance slot is counted by acceptSlotsTaken, and
+            // adding to / deleting from the global set would mis-count busy.
+            ciWaiting: new Set(),
+            signalSlotFreed,
+            // 留 PR 的出口都发同一条带 ACCEPT_PUBLISH_MARK 的评论（#733），原因先脱敏。
+            // Every leave-PR exit posts the same ACCEPT_PUBLISH_MARK comment (#733), the reason redacted first.
+            leaveForHuman: (reason) => {
+              const posted = attempt(() => forge.commentPr(c.id, acceptPublishBody(redactKnown(reason), acceptReportPath(c.id, c.headSha), holdLead)));
+              if (!posted.ok) console.warn(t(`  ⚠ PR #${c.id} 的自动合并留人评论没发出去：${posted.out}`, `  ⚠ PR #${c.id}: couldn't post the auto-merge hold comment: ${posted.out}`));
+            },
+            // 合并前查开着的 main-broken 票（ADR 0007），只算挡本 PR 目标分支的（ADR 0016 按 c.base）；外部 PR
+            // 不打 sandcastle:waiting-main（它不是票，标签打不上去），列票出错按有票处理（fail-closed）。
+            // Look up the open main-broken tickets before merging (ADR 0007), only the ones holding this PR's target
+            // branch (ADR 0016, by c.base); external PRs get no sandcastle:waiting-main (they aren't tickets, the
+            // label can't apply), and a listing error counts as a hold (fail-closed).
+            mainBrokenHold: () => {
+              const r = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
+              if (!r.ok) return { error: r.out };
+              const holding = mainBrokenHolding(r.value, c.base, BASE_BRANCH);
+              const n = mainBrokenBlocker(holding, `pr-${c.id}`);
+              if (n === undefined) return undefined;
+              // 文案的 branch 用挡住它的那张 main-broken 票自己的分支（branch: 标签），与 mergeDeps 同口径（#619）。
+              // The copy's branch comes from the holding main-broken ticket's own branch (its branch: label), the same reading as mergeDeps (#619).
+              const holder = holding.find((i) => i.number === n);
+              const broken = holder === undefined ? undefined : mainBrokenTarget(holder, BASE_BRANCH);
+              return { blocker: n, branch: broken !== undefined ? checkBranchArg(broken) : undefined };
+            },
+            // human-merge 闸门（AC2）：读 PR 和关联票的实时标签，读失败 / 关联票已关闭都 fail-closed 留人；
+            // forge 没实现 prLabels 也算读失败（判定在 prHumanMergeHold，这里只接线）。
+            // The human-merge gate (AC2): reads the PR's and the linked tickets' labels live; a failed read or a
+            // closed linked ticket fails closed to a human, and a forge without prLabels counts as a failed read too
+            // (the judgment lives in prHumanMergeHold, this only wires it).
+            humanMergeHold: prHumanMergeHold({
+              label: LABEL.humanMerge,
+              closingIssues: c.closingIssues,
+              openWithLabel: () => forge.listOpenIssues([LABEL.humanMerge]),
+              issueState: (id) => forge.issueState(id),
+              prLabels: forge.prLabels?.bind(forge, c.id),
+              m: M,
+            }),
+          };
+          const merged = await mergeWhenReady(
+            {
+              issueId: `pr-${c.id}`,
+              pr: c.id,
+              chainOk: true,
+              brokenOut: "",
+              // rebase 回调永远失败：验收流程不做 rebase 补救（不 force-push 外部分支，ADR 0017），冲突留给已有
+              // 的冲突补救；mergePr 抛错后走到这里时原因写进留人评论。
+              // The rebase callback always fails: the acceptance flow does no rebase rescue (no force-pushing an
+              // external branch, ADR 0017) — conflicts go to the existing remedy; reached after a mergePr throw, the
+              // reason lands in the hold comment.
+              rebase: async () => ({ ok: false, reason: M.reasonPrNoRebase }),
+            },
+            deps,
+          );
+          if (merged === "merged") console.log(t(`  ● PR #${c.id} 验收通过，已自动合并（pr-${c.id}）`, `  ● PR #${c.id} passed acceptance and was auto-merged (pr-${c.id})`));
+        }
+      }
+    }
     return outcome;
   } catch (e) {
     // 失败事件（#657 的口径：events.jsonl 只收失败事件，结论记在 pr-accept.json 的 results 里）。

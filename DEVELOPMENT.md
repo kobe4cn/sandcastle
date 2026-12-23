@@ -25,7 +25,7 @@
 | `src/forge.ts` | **Forge** 接口：托管平台上的 issue / 标签 / PR / 合并；`viewerLogin`（宿主机登录名）和 `bodiesBy`（按登录名过滤评论正文，评论标记用，#189）、`labelActor`（最近一次给票打某个标签的人，trusted 标签查是谁打的，#190——GitHub、GitLab 都实现了，#192）、`tokenLogin`（token 属于哪个登录名，doctor 核对 agent 身份用，#191——GitHub、GitLab 都实现了，#192）、`issue`（读一张票的标题与正文）与 `prReviewComments`（PR / MR 的行内审查意见，按时间先后）、可选 `commentIssueAs`（用 agent App 的 token 代发 issue 评论，只有 GitHub 实现，#309）、可选 `listAllOpenPrs`（全部 open PR 的元数据，PR 验收用）与 `prLabels`（实时读 PR 标签），只有 GitHub 实现（#655） |
 | `src/forges/github.ts` | GitHub 实现（gh CLI） |
 | `src/forges/gitlab.ts` | GitLab 实现（glab CLI；登录检查、标签、issue 与评论、`repoPermission`、MR 的查找 / 新建 / 读写描述 / 评论 / 合并 / 检查（pipeline job）/ 能否合并、截图附件上传、`agentGuide`） |
-| `src/merge-checks.ts` | 合并前等 forge 检查（CI）：检查结果归类、带超时的轮询 |
+| `src/merge-checks.ts` | 合并前等 forge 检查（CI）：检查结果归类、带超时的轮询、PR 验收通过后的自动合并判定（#662） |
 | `src/browser-gate.ts` | 浏览器验收作为合并的硬条件：哪些改动算改了页面、验收缺什么、验收之后（revise / fix / rebase 解冲突）改了页面算截图过期、留不留 PR；PR 验收结论接浏览器判定（`withBrowser`，#752） |
 | `src/browser-copy.ts` | 从沙箱收回 `.browser-check/` 时的拷贝与读取：不跟随任何符号链接，只拷顶层的 `RESULT.md` 和截图，每个文件 `O_NOFOLLOW` 打开一次、`fstat` 确认普通文件后从同一个 fd 读（不拷子目录，#753） |
 | `src/test-commands.ts` | 测试命令的安静写法（#794）：`quietTestCommand` 按命令里的 vitest / jest / pytest / playwright 补只输出失败用例的参数（已有同类参数不重复加；含管道 / 分隔 / 重定向 / 引号的命令原样返回——<file> 占位符的尖括号不算重定向；npm run 的 script 先补 ` --`——它会吞参数；pnpm 不补——v7 起参数原样透传），`noisyTestCommands` 抽「开发命令」一节反引号里的命令、返回缺安静写法的那些（只有工具名一个词的不算命令）；onboard 草稿用它生成「跑单个测试文件」，doctor 检查并只告警（#771 决定 4） |

@@ -1,7 +1,8 @@
 // merge-checks：检查结果的归类与 waitForChecks 的轮询（假时钟，不真等）。
 import { describe, expect, it } from "vitest";
 import type { PrCheck } from "../src/forge.ts";
-import { checksVerdict, isBranchProtectionError, waitForChecks } from "../src/merge-checks.ts";
+import { messages } from "../src/i18n.ts";
+import { checksVerdict, isBranchProtectionError, prAutoMergeBlock, prHumanMergeHold, waitForChecks } from "../src/merge-checks.ts";
 
 const pass = (name: string): PrCheck => ({ name, state: "pass" });
 const fail = (name: string): PrCheck => ({ name, state: "fail" });
@@ -226,5 +227,118 @@ describe("isBranchProtectionError", () => {
     ["Request failed with HTTP 405", false],
   ])("%j → %s", (out, expected) => {
     expect(isBranchProtectionError(out)).toBe(expected);
+  });
+});
+
+describe("prAutoMergeBlock", () => {
+  const M = messages("zh");
+  /** 全部条件满足的输入（返回 undefined），各用例只改一处。 */
+  const ok = { autoMerge: true, verdict: "merge" as const, hasTicketCriteria: true, body: "PR 说明", humanMerge: [] as string[] | undefined };
+
+  it("autoMerge 关 → 留给人，原因写 autoMerge: false（AC1）", () => {
+    expect(prAutoMergeBlock({ ...ok, autoMerge: false }, M)).toBe(M.reasonPrAutoMergeOff);
+  });
+
+  it("结论不是 merge（human）→ 留给人并写原因（AC1）", () => {
+    expect(prAutoMergeBlock({ ...ok, verdict: "human" }, M)).toBe(M.reasonPrNotMerge);
+    expect(prAutoMergeBlock({ ...ok, verdict: "revise" }, M)).toBe(M.reasonPrNotMerge);
+  });
+
+  it("没有关联票验收标准且正文为空 → 留给人（依据只剩推出的声称，AC1）", () => {
+    expect(prAutoMergeBlock({ ...ok, hasTicketCriteria: false, body: "  \n\t" }, M)).toBe(M.reasonPrNoBasis);
+  });
+
+  it("没有关联票验收标准但正文非空 → 放行（AC1 的「或非空 PR 正文」）", () => {
+    expect(prAutoMergeBlock({ ...ok, hasTicketCriteria: false }, M)).toBeUndefined();
+  });
+
+  it("humanMerge 缺失 = 没检查过 → fail-closed 留给人（#660 的约定）", () => {
+    expect(prAutoMergeBlock({ ...ok, humanMerge: undefined }, M)).toBe(M.reasonPrHumanMergeUnchecked);
+  });
+
+  it("humanMerge 非空（依赖 / lockfile 路径、audit）→ 留给人，路径逐条列出（AC1）", () => {
+    expect(prAutoMergeBlock({ ...ok, humanMerge: ["package-lock.json", "audit"] }, M)).toBe(M.reasonPrHumanMerge(["package-lock.json", "audit"]));
+  });
+
+  it("条件全满足 → undefined（可以合并）", () => {
+    expect(prAutoMergeBlock(ok, M)).toBeUndefined();
+  });
+});
+
+describe("prHumanMergeHold", () => {
+  const HM = "sandcastle:human-merge";
+  const M = messages("zh");
+  /** 组一个判定：openWithLabel / issueState / prLabels 给数据或给 Error 抛错；noPrLabels 表示 forge 没实现 prLabels。 */
+  const hold = (o: { closing?: string[]; open?: { number: number }[] | Error; states?: Record<string, "open" | "closed" | "missing" | Error>; prLabels?: string[] | Error; noPrLabels?: boolean } = {}) =>
+    prHumanMergeHold({
+      label: HM,
+      closingIssues: o.closing ?? ["42"],
+      openWithLabel: () => {
+        if (o.open instanceof Error) throw o.open;
+        return o.open ?? [];
+      },
+      issueState: (id) => {
+        const s = o.states?.[id];
+        if (s instanceof Error) throw s;
+        return s ?? "open";
+      },
+      prLabels: o.noPrLabels
+        ? undefined
+        : () => {
+            if (o.prLabels instanceof Error) throw o.prLabels;
+            return o.prLabels ?? [];
+          },
+      m: M,
+    });
+
+  it("关联票带 human-merge → 留，票侧 { label }（AC2）", () => {
+    expect(hold({ open: [{ number: 42 }] })()).toEqual({ label: HM });
+  });
+
+  it("PR 带 human-merge、票不带 → 留，{ label, on: \"pr\" }（AC2）", () => {
+    expect(hold({ prLabels: [HM] })()).toEqual({ label: HM, on: "pr" });
+  });
+
+  it("关联票已关闭（listOpenIssues 看不到它的标签）→ error 带 reasonPrLinkedClosed，fail-closed（decided 第 3 条）", () => {
+    expect(hold({ states: { "42": "closed" } })()).toEqual({ error: M.reasonPrLinkedClosed(42) });
+    expect(hold({ states: { "42": "missing" } })()).toEqual({ error: M.reasonPrLinkedClosed(42) });
+  });
+
+  it("issueState 抛错 → error（票侧），fail-closed", () => {
+    expect(hold({ states: { "42": Object.assign(new Error("gh failed"), { stderr: "gh: 500" }) } })()).toEqual({ error: "gh: 500" });
+  });
+
+  it("openWithLabel 抛错 → error（票侧），不再往下查", () => {
+    expect(hold({ open: Object.assign(new Error("gh failed"), { stderr: "gh: 500" }) })()).toEqual({ error: "gh: 500" });
+  });
+
+  it("prLabels 抛错 → error 带 on: \"pr\"，fail-closed", () => {
+    expect(hold({ prLabels: Object.assign(new Error("gh failed"), { stderr: "gh: 500" }) })()).toEqual({ error: "gh: 500", on: "pr" });
+  });
+
+  it("forge 没实现 prLabels → error 带 on: \"pr\"（与 humanMergeGate 的跳过不同，fail-closed）", () => {
+    expect(hold({ noPrLabels: true })()).toEqual({ error: M.reasonPrLabelsMissing, on: "pr" });
+  });
+
+  it("关联票都开着、PR 没标签 → undefined，放行", () => {
+    expect(hold({})()).toBeUndefined();
+    expect(hold({ closing: ["42", "43"], states: { "42": "open", "43": "open" } })()).toBeUndefined();
+  });
+
+  it("票侧命中优先于 PR 侧：票带标签时不再读 PR（PR 标签抛错也不影响）", () => {
+    expect(hold({ open: [{ number: 42 }], prLabels: Object.assign(new Error("gh failed"), { stderr: "gh: 500" }) })()).toEqual({ label: HM });
+  });
+});
+
+describe("英文文案（#662）", () => {
+  it("prAutoMergeBlock / prHumanMergeHold 的九条新文案英文不带中文", () => {
+    const en = messages("en");
+    expect(prAutoMergeBlock({ autoMerge: false, verdict: "merge", hasTicketCriteria: true, body: "x", humanMerge: [] }, en)).toBe(en.reasonPrAutoMergeOff);
+    for (const s of [en.reasonPrAutoMergeOff, en.reasonPrNotMerge, en.reasonPrNoBasis, en.reasonPrHumanMergeUnchecked, en.reasonPrHeadMoved, en.reasonPrNoRebase]) {
+      expect(s).not.toMatch(/[一-鿿]/);
+    }
+    expect(en.reasonPrHumanMerge(["package-lock.json"])).not.toMatch(/[一-鿿]/);
+    expect(en.reasonPrLinkedClosed(9)).not.toMatch(/[一-鿿]/);
+    expect(en.reasonPrLabelsMissing).not.toMatch(/[一-鿿]/);
   });
 });
