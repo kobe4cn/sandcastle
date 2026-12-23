@@ -145,7 +145,7 @@ import { adoptCheckpoint, ensureTargetBranch, resetStaleBranch, syncTargetBranch
 import { mainBrokenHolding, mainBrokenTarget, mergeBlock, resolveTargetBranch } from "./target-branch.ts";
 import { shouldOpenSyncConflict, syncConflictMarker } from "./sync-conflict.ts";
 import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts";
-import { dropTempMerge, tempMerge, type TempMergeRun } from "./accept-merge.ts";
+import { dropTempMerge, restoreClaudeFromBase, tempMerge, type TempMergeRun } from "./accept-merge.ts";
 import { REMEDY_DIFF_CMD, remedyComment, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "./accept-remedy.ts";
 import { acceptPublishBody, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
 import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
@@ -159,7 +159,7 @@ import { handoffFile, handoffWriteCommand, pickHandoff, HANDOFF_FILE } from "./h
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { loadProjectDoc, projectDocPath, projectDocWatcher, renderPrompts } from "./project-doc.ts";
 import {
-  type BrowserCheck, browserProblems, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
+  type AcceptBrowser, type BrowserCheck, browserProblems, browserSetupWarning, browserStale, browserVerdict, pageFiles, rebasePageHits, ticketHasBrowserCheck,
 } from "./browser-gate.ts";
 import { allowedSection, grantedProtected, protectedBlock, protectedHits, splitAllowed } from "./protected-paths.ts";
 import { isPageTicket, revisePagesHit, verifyBlocksMerge, verifyFailures } from "./verify.ts";
@@ -940,7 +940,7 @@ async function pristine(sandbox: Sandbox): Promise<boolean> {
   const status = await sandbox.exec("git status --porcelain").catch(() => undefined);
   return ahead?.exitCode === 0 && ahead.stdout.trim() === "0" && status?.exitCode === 0 && status.stdout.trim() === "";
 }
-async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate", tenants: readonly Tenant[] = []): Promise<void> {
+async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" | "rebase" | "gate" | "accept", tenants: readonly Tenant[] = []): Promise<void> {
   // 上游只在传了 hooks 时才设置 safe.directory（sandbox.run 自己也会设），rebase 的 git merge-base 和门槛都在任何 run 之前就跑 git，去掉 hooks 后得自己补。
   // Upstream sets safe.directory only when hooks are passed (sandbox.run sets it too); rebase's git merge-base and the gate run git before any run, so it must be set here once hooks are gone.
   // 这条幂等（ensureSafeDirectory）：已有这一项就不写 ~/.gitconfig（上游每次 run 无条件 --add，重复行越积越多）；失败会抛出（以前被悄悄吞掉），读配置竞争原地重试。
@@ -5186,24 +5186,66 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     }
     return { prBody: c.body, issues, comments };
   };
-  const runSession = async (clean: { branch: string; sha: string }, context: string): Promise<{ stdout: string; audit?: { exitCode: number; output: string } }> => {
+  // PR 相对第一父（base）的改动文件清单（#752）：deps.changedFiles 和 runSession 的浏览器判定共用同一份读法
+  // （execFileSync、64 MiB 上限、不 catch）——读失败在 runAcceptOnce 里当碰到了页面、在 runSession 里当要跑浏览器
+  // 验收，两边都 fail-closed。
+  // The PR's changed-file list against its first parent (#752): one reading shared by deps.changedFiles and runSession's
+  // browser decision (execFileSync, 64 MiB cap, uncaught) — a read failure counts as pages touched in runAcceptOnce and
+  // as "run the browser check" in runSession, fail-closed on both sides.
+  const changedSinceBase = (sha: string): string[] =>
+    execFileSync("git", ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-only", `${sha}^1`, sha], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })
+      .split("\n")
+      .filter((f) => f !== "");
+  // BROWSER_RUN 运行时参数的两个取值（进 prompts/accept.md 的 {{BROWSER_RUN}}；提示词正文固定中文，不走 i18n）。
+  // The two values of the BROWSER_RUN runtime arg (into prompts/accept.md's {{BROWSER_RUN}}; the prompt body is fixed
+  // Chinese, no i18n).
+  const BROWSER_RUN_ON = "本次执行浏览器验收：按下面「浏览器验收」一节准备数据、起服务、截图并起 screenshot-checker 逐张核对。";
+  const BROWSER_RUN_OFF = "本次不执行浏览器验收（改动没碰到页面，或测试环境没准备好）：跳过「浏览器验收」一节，不准备数据、不起服务、不截图，浏览器验收标签输出 none。";
+  const runSession = async (clean: { branch: string; sha: string }, context: string): Promise<{ stdout: string; audit?: { exitCode: number; output: string }; browser?: AcceptBrowser }> => {
+    // 浏览器验收跑不跑（#753）：项目有「浏览器验收」节、配了 pagePaths 且 PR 号能安全进租户名 / 产物路径（纯数字，
+    // 租户 runId 只认字母数字）时，改动命中 pagePaths 才跑；清单读不出也跑（fail-closed，和 runAcceptOnce 的 pages
+    // 判定同口径）。不跑时租户、env 和 prompt 全部照旧。
+    // Whether the browser check runs (#753): with a Browser check section, configured pagePaths and a digits-only PR id
+    // (safe in the tenant name and artifact paths; a tenant runId takes digits and letters only), it runs when the
+    // changes hit pagePaths; an unreadable list runs it too (fail-closed, the same reading as runAcceptOnce's pages
+    // decision). Without it, tenants, env and prompt all stay as before.
+    const browserWanted = DOC.hasBrowser && project.browser.pagePaths.length > 0 && /^\d+$/.test(c.id);
+    let browserRun = false;
+    if (browserWanted) {
+      try {
+        browserRun = pageFiles(changedSinceBase(clean.sha), project.browser.pagePaths).length > 0;
+      } catch {
+        browserRun = true; // 清单读不出按碰到页面处理 / An unreadable list counts as pages touched.
+      }
+    }
+    // 浏览器验收要测试租户（ADR 0011）：runId pr<id>b 只用字母数字，和门槛的 pr<id> 错开；租户连接串并进沙箱 env，
+    // 已知平台 token 键照旧全部清空（acceptSandboxEnv，fullGateAt 同款）。建沙箱失败时 createdOrDropTenants 删掉本次
+    // 租户再抛，走 acceptOne 的失败事件路径。
+    // The browser check needs test tenants (ADR 0011): runId pr<id>b is digits-and-letters only and stays clear of the
+    // gate's pr<id>; tenant connection strings merge into the sandbox env with every known platform token key still
+    // blanked (acceptSandboxEnv, as fullGateAt does). A failed sandbox creation drops this run's tenants through
+    // createdOrDropTenants before rethrowing, taking acceptOne's failure-event path.
+    const browserId = `pr${c.id}b`;
+    const { env: tenantEnv, tenants } = browserRun ? await testEnv(browserId) : { env: {}, tenants: [] };
     // baseBranch 也指临时分支：本地分支已存在，它只是建 worktree 的兜底基线。
     // baseBranch points at the temp branch too: the local branch already exists, it's only the fallback base for building the worktree.
     const sandbox = withGitSetupRetry(
-      await sandcastle.createSandbox({
-        branch: clean.branch,
-        baseBranch: clean.branch,
-        // 容器级 env 把已知平台 token 键全部清空（#713 起如此，#726 起门槛的 blankToken 也共用同一函数）：tokenEnv
-        // 去重后和 PLATFORM_TOKEN_KEYS 一起各映射成空串（credentials.ts 的 blankedTokenEnv）——自定义 forge 的
-        // tokenEnv 可能不在常量里，两处并集才齐。
-        // The container-level env blanks every known platform token key (so since #713; since #726 the gate's
-        // blankToken shares the same function): tokenEnv, deduped against PLATFORM_TOKEN_KEYS, maps to "" alongside the
-        // constant (blankedTokenEnv in credentials.ts) — a custom forge's tokenEnv may be missing from it, so the union
-        // of both is the complete set.
-        sandbox: sandboxFor(blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
-        copyToWorktree,
-        timeouts: GIT_SETUP_TIMEOUTS,
-      }),
+      await createdOrDropTenants(browserId, tenants, () =>
+        sandcastle.createSandbox({
+          branch: clean.branch,
+          baseBranch: clean.branch,
+          // 容器级 env：跑浏览器验收时租户连接串 + 项目 isolation.env 并进 env，已知平台 token 键全部清空（tokenEnv
+          // 去重后和 PLATFORM_TOKEN_KEYS 一起各映射成空串——自定义 forge 的 tokenEnv 可能不在常量里，两处并集才齐，
+          // #713/#726）；不跑时照旧只清 token。
+          // The container-level env: with the browser check, tenant connection strings plus the project's isolation.env
+          // merge in and every known platform token key is blanked (tokenEnv, deduped against PLATFORM_TOKEN_KEYS, maps
+          // to "" alongside the constant — a custom forge's tokenEnv may be missing from it, so the union of both is the
+          // complete set, #713/#726); without the check, token-blanking only, as before.
+          sandbox: sandboxFor(browserRun ? acceptSandboxEnv(tenantEnv, project.forge.tokenEnv, true) : blankedTokenEnv(project.forge.tokenEnv), `pr-${c.id}`),
+          copyToWorktree,
+          timeouts: GIT_SETUP_TIMEOUTS,
+        }),
+      ),
     );
     try {
       // audit（#719）：配置了 prAcceptance.audit 时在这个验收沙箱里、agent 会话前跑一次（高危及以上门槛写在命令
@@ -5227,11 +5269,38 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
       const audit = project.prAcceptance.audit
         ? await runAudit((cmd) => sandbox.exec(cmd), project.prAcceptance.audit, `audit-${c.id}`, TIMEOUTS.stageS)
         : undefined;
+      // 浏览器验收的环境准备（#753）：装依赖（prepareSandbox，accept 阶段——pristine 判定挡住缓存写入，PR 代码
+      // 进不了依赖缓存），再把 .claude/ 覆盖回 base（临时合并提交的第一父）的版本：PR 能改写 hook、子代理和
+      // skills，覆盖只保证开会话那一刻它们是 base 的版本（这是已知风险，注释即文档）。任一步抛错或覆盖退出码非 0
+      // 都不算会话失败：会话照常跑，但 BROWSER_RUN 关掉、browser.envError 带脱敏后的原因，由 #752 的 withBrowser
+      // 判成留给人（fail-closed，GateEnvError 和普通 Error 都接住）。
+      // The browser check's environment prep (#753): install dependencies (prepareSandbox in the accept phase — the
+      // pristine check keeps PR code out of the dependency cache), then overwrite .claude/ back to the base version
+      // (the temp merge commit's first parent): a PR can rewrite hooks, subagents and skills, and the overwrite only
+      // guarantees they are base's copies when the session starts (a known risk; this comment is the documentation).
+      // A throw from either step or a non-zero restore exit never fails the session: it still runs with BROWSER_RUN off
+      // and browser.envError carrying the redacted reason, judged by #752's withBrowser into "left for a human"
+      // (fail-closed; both GateEnvError and plain Error are caught).
+      let browserError: string | undefined;
+      if (browserRun) {
+        try {
+          await prepareSandbox(sandbox, `pr-${c.id}`, "accept", tenants);
+          const restored = await sandbox.exec(restoreClaudeFromBase(`${clean.sha}^1`));
+          if (restored.exitCode !== 0) browserError = `restoreClaudeFromBase: exit ${restored.exitCode} ${(restored.stderr ?? restored.stdout).trim().slice(0, 500)}`;
+        } catch (e) {
+          browserError = e instanceof Error ? e.message : String(e);
+        }
+      }
       // BRANCH / BASE 都传固定提交（PR 的 headSha / 合并提交的第一父）：worktree 里没有本地 PR 分支，origin/<base>
       // 可能已被别的 fetch 推进，传名字会和实际合并用的 base 对不上——prompts/accept.md 的 git log/diff 才对得上。
       // BRANCH / BASE both carry fixed commits (the PR's headSha / the merge commit's first parent): the worktree has
       // no local PR branch and origin/<base> may have been advanced by another fetch, so names wouldn't match the base
       // actually merged against — this is what keeps prompts/accept.md's git log/diff on target.
+      // BROWSER_RUN 每次都传（渲染后的 accept 提示词必带这个占位符，缺参数 sandcastle 会报错），值说明本次跑 /
+      // 不跑浏览器验收；环境准备失败时按不跑（提示词照旧让会话跳过整节）。
+      // BROWSER_RUN goes in every time (the rendered accept prompt always carries the placeholder; a missing arg
+      // errors in sandcastle), its value saying whether the browser check runs this time; after a failed environment
+      // prep it says not to (the prompt still has the session skip the whole section).
       const run = await runAgent("accept", `pr-${c.id}`, `accept-pr-${c.id}-${c.headSha.slice(0, 7)}`, [], (agent) =>
         sandbox.run({
           name: `accept-pr-${c.id}`,
@@ -5239,15 +5308,51 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
           idleTimeoutSeconds: AGENT_IDLE_TIMEOUT_S,
           agent,
           promptFile: PROMPTS.accept,
-          promptArgs: { PR_ID: c.id, BRANCH: c.headSha, BASE: `${clean.sha}^1`, ACCEPT_CONTEXT: context },
+          promptArgs: {
+            PR_ID: c.id,
+            BRANCH: c.headSha,
+            BASE: `${clean.sha}^1`,
+            ACCEPT_CONTEXT: context,
+            BROWSER_RUN: browserRun && browserError === undefined ? BROWSER_RUN_ON : BROWSER_RUN_OFF,
+          },
         }),
       );
-      return { stdout: run.stdout, audit };
+      // 没跑浏览器验收就到此为止：不收产物、不算 stale，browser 不进返回值（#752 的 withBrowser 按没交产物判）。
+      // Without a browser run it ends here: no artifacts collected, no staleness computed, no browser on the return
+      // (withBrowser judges it as "no artifacts handed over", #752).
+      if (!browserRun) return { stdout: run.stdout, audit };
+      // 收产物（#753，必须在 finally 关沙箱之前）：截图和 RESULT 拷进 .sandcastle/artifacts/pr-<id>/<headSha>/1/
+      // （delivery 用 headSha，attempt 落在 collectBrowserCheck 的兜底 1）；stale 以临时合并提交为基准
+      // （git diff --name-only <sha>，连未提交的改动也算，不带 ..HEAD），取不到为 unknown（fail-closed，ADR 0005）。
+      // Collect the artifacts (#753, before the finally closes the sandbox): screenshots and RESULT copied into
+      // .sandcastle/artifacts/pr-<id>/<headSha>/1/ (delivery is the headSha; attempt lands on collectBrowserCheck's
+      // fallback 1); stale is measured against the temp merge commit (git diff --name-only <sha>, uncommitted changes
+      // included, no ..HEAD), unknown when unreadable (fail-closed, ADR 0005).
+      const check = collectBrowserCheck(await outputsDir(sandbox), `pr-${c.id}`, { delivery: c.headSha, headSha: c.headSha, browserAt: clean.sha });
+      const stale = browserStale(await diffNames(sandbox, clean.sha), project.browser.pagePaths);
+      // tags 取 <browser-check> 的全部取值（tagged 只取第一个；多个值不一致时 withBrowser 当没给，#752）；verdict 取
+      // <browser-verdict> 的内容。envError 进返回值前脱敏（redactKnown，#704 起的口径）。
+      // tags take every <browser-check> value (tagged takes only the first; disagreeing values count as none given in
+      // withBrowser, #752); verdict takes the <browser-verdict> contents. envError is redacted before reaching the
+      // return (redactKnown, the reading since #704).
+      const browser: AcceptBrowser = {
+        check,
+        tags: [...run.stdout.matchAll(/<browser-check>([\s\S]*?)<\/browser-check>/g)].map((m) => (m[1] ?? "").trim()),
+        verdict: tagged(run.stdout, "browser-verdict"),
+        stale,
+        ...(browserError !== undefined ? { envError: redactKnown(browserError) } : {}),
+      };
+      return { stdout: run.stdout, audit, browser };
     } finally {
-      // 结束后无论成败都清掉 worktree；临时分支由 runAcceptOnce 的 finally（dropTempMerge）删。
-      // The worktree goes away regardless of the outcome; the temp branch is dropped by runAcceptOnce's finally (dropTempMerge).
+      // 结束后无论成败都清掉 worktree；临时分支由 runAcceptOnce 的 finally（dropTempMerge）删。跑过浏览器验收时
+      // 再回收测试资源（先关沙箱再删租户，fullGateAt 同款；没跑过不调——isolation.cleanup 不该在没建租户时白跑）。
+      // The worktree goes away regardless of the outcome; the temp branch is dropped by runAcceptOnce's finally
+      // (dropTempMerge). After a browser run the test resources are reclaimed too (sandbox closed before tenants
+      // dropped, as fullGateAt does; never called without a browser run — isolation.cleanup shouldn't fire when no
+      // tenants were built).
       await closeQuietly(`pr-${c.id}`, () => sandbox.close());
       trySh("git", ["worktree", "remove", "--force", sandbox.worktreePath]);
+      if (browserRun) await dropTestResources(browserId, tenants);
     }
   };
   // conflict 时的冲突补救（#746，ADR 0017）：临时合并合不进最新 base 时，交付流水线在外部 PR 分支上解冲突、
@@ -5452,15 +5557,12 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // review item 2: the gate output is untrusted PR code, and a forged GATE_FLAKY must not make the host open
         // tickets with its own token); Sandcastle's own gate keeps its ticket rules unchanged.
         flakyFiles: (output) => rerunPassedFiles(output, project.gate.testFile),
-        // PR 的改动文件清单（#752，浏览器判定用）：临时合并提交相对第一父的 --name-only。读法与 readDiff 同款
-        // （execFileSync、64 MiB 上限、不 catch）——读失败在 runAcceptOnce 里当成碰到了页面处理（fail-closed）。
+        // PR 的改动文件清单（#752，浏览器判定用）：临时合并提交相对第一父的 --name-only，读法提成上面的
+        // changedSinceBase，与 runSession 的浏览器判定共用同一份（读失败两边都 fail-closed）。
         // The PR's changed-file list (#752, for the browser verdict): the temp merge commit's --name-only diff
-        // against its first parent, read like readDiff (execFileSync, 64 MiB cap, uncaught) — a read failure is
-        // treated as pages touched inside runAcceptOnce (fail-closed).
-        changedFiles: (m) =>
-          execFileSync("git", ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-only", `${m.sha}^1`, m.sha], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] })
-            .split("\n")
-            .filter((f) => f !== ""),
+        // against its first parent, extracted as changedSinceBase above and shared with runSession's browser
+        // decision (a read failure is fail-closed on both sides).
+        changedFiles: (m) => changedSinceBase(m.sha),
         // 浏览器判定的项目侧输入（#752）：pagePaths 是「改了页面」的口径，hasBrowser 是 PROJECT.md 有没有「浏览器验收」节。
         // The browser verdict's project-side inputs (#752): pagePaths defines "pages changed"; hasBrowser is whether PROJECT.md has a Browser check section.
         pagePaths: project.browser.pagePaths,
