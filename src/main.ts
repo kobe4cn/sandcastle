@@ -134,7 +134,7 @@ import {
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
+import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { judgeQueue, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
@@ -3211,15 +3211,20 @@ async function gateAndCollect(
   let reReviewRun: sandcastle.SandboxRunResult | undefined;
   let fixHeadUnknown = false;
   if (gateResult.exitCode !== 0) {
-    // 门槛失败记一条失败事件（S09a，#273；S09b 起走 recordIssueFailure）：只观测、不影响后面的 fix；分类按 stderr 判、
-    // 退出码只附记，交付和产物从交付状态钩子取（恢复路径没有钩子就留空，不回读盘上的状态）。
+    // 门槛失败记一条失败事件（S09a，#273；S09b 起走 recordIssueFailure）：只观测、不影响后面的 fix；走到这里基础设施
+    // 故障已被 runGate 抛出去，门槛真失败固定归 code / 测试失败、证据取门槛输出第一条失败行（测试输出在 stdout，
+    // 分类不能只看 stderr，#923）；退出码只附记，交付和产物从交付状态钩子取（恢复路径没有钩子就留空，不回读盘上的状态）。
     // The gate failure appends one failure event (S09a, #273; through recordIssueFailure since S09b): observation only, never
-    // touching the fix below; the class comes from stderr with the exit code merely recorded, and the delivery / artifacts
-    // come from the state hook (absent on the resume path — the on-disk state isn't reread).
+    // touching the fix below; infra failures were already thrown out of runGate by the time we get here, and a real gate
+    // failure is fixed to code / test failure with the gate output's first failure line as evidence (test output lands on
+    // stdout, so classification can't read stderr alone, #923); the exit code is merely recorded, and the delivery /
+    // artifacts come from the state hook (absent on the resume path — the on-disk state isn't reread).
     recordIssueFailure(undefined, {
       issue: issue.id,
       phase: "gate",
-      stderr: gateResult.stderr,
+      class: "code",
+      reason: REASON.testFailure,
+      evidence: gateFailureEvidence(gateResult.stdout, gateResult.stderr),
       exitCode: gateResult.exitCode,
       durationMs: Date.now() - gateStartedAt,
       state: delivery?.current() ?? null,
