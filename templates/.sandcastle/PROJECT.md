@@ -16,8 +16,8 @@
   安全与部署    prep、implement（可选）
   必须停下      所有阶段（接在通用的「必须停下」清单后面）
   合并冲突      rebase
-  浏览器验收    verify、review（页面票在 implement 之后、review 之前起 verify 会话做验收）；没有这一节时，改了页面的票一律留 PR 给人看
-  人工验收      implement、verify（写验收说明时用；页面票的 verify 会话整份重写）
+  浏览器验收    verify、review（页面议题在 implement 之后、review 之前起 verify 会话做验收）；没有这一节时，改了页面的议题一律留 PR 给人看
+  人工验收      implement、verify（写验收说明时用；页面议题的 verify 会话整份重写）
   提交          implement
 -->
 
@@ -64,7 +64,7 @@
 ## 浏览器验收
 
 <!-- 沙箱里怎么准备验收数据、起 dev server（端口、日志文件）、登录、换角色；已知的控制台噪声。
-     还要写明 e2e 测试放哪个目录、单跑命令是什么：implement 会把票里的 Browser check 沉淀成 Playwright 测试，按这里写的放、跑、跟代码一起提交。 -->
+     还要写明 e2e 测试放哪个目录、单跑命令是什么：implement 会把议题里的 Browser check 沉淀成 Playwright 测试，按这里写的放、跑、跟代码一起提交。 -->
 
 ## 人工验收
 
