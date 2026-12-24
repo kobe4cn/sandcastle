@@ -6,14 +6,14 @@
 
 ## 适用场景与架构
 
-ECS 沙箱把每张票放进你自己 AWS 账号里的一个 Fargate 任务。控制进程（`sandpipe run`）跑在一台 EC2 上：经 AWS API 创建 / 停止任务，再经任务里的执行服务（监听 :7000）在私有 IP 上执行命令、跑 agent 会话和门槛。任务的仓库由控制进程以 bundle 同步进去（不是从 GitHub clone），agent 产出的提交与文件经执行通道取回宿主机。
+ECS 沙箱把每个议题放进你自己 AWS 账号里的一个 Fargate 任务。控制进程（`sandpipe run`）跑在一台 EC2 上：经 AWS API 创建 / 停止任务，再经任务里的执行服务（监听 :7000）在私有 IP 上执行命令、跑 agent 会话和门槛。任务的仓库由控制进程以 bundle 同步进去（不是从 GitHub clone），agent 产出的提交与文件经执行通道取回宿主机。
 
 ```mermaid
 flowchart LR
     subgraph ec2["控制进程所在的 EC2（与任务同 VPC）"]
         run["sandpipe run（控制进程）"] --- proxy["白名单代理（仅 internal，:3128）"]
     end
-    subgraph task["每张票一个 Fargate 任务"]
+    subgraph task["每个议题一个 Fargate 任务"]
         exec["执行服务（:7000）"]
         agent["agent 会话 / 门槛命令"]
     end
@@ -30,10 +30,10 @@ flowchart LR
 
 | 维度 | 本地 Podman 沙箱 | ECS 沙箱 |
 | --- | --- | --- |
-| 隔离 | 与控制进程同机、共享一个内核 | 每张票一个独立 Fargate 任务，跑在自己的账号与 VPC 里 |
+| 隔离 | 与控制进程同机、共享一个内核 | 每个议题一个独立 Fargate 任务，跑在自己的账号与 VPC 里 |
 | 计费 | 本机资源，不另计费 | 按任务运行时长计费（vCPU / 内存·秒），任务停了就停 |
 | 本机依赖 | 要装好并跑得起 podman | 本机不跑沙箱容器；只在自动构建镜像时需要 podman 或 docker |
-| 适合 | 单机、成本敏感、票量不大 | 要更强隔离、多票并行、控制进程常驻 EC2 |
+| 适合 | 单机、成本敏感、议题量不大 | 要更强隔离、多议题并行、控制进程常驻 EC2 |
 
 ## 前置条件
 
@@ -166,7 +166,7 @@ export default defineProject({
 
 第一次 `run` 时（不给 `image` / `taskDefinition` 的自动路径）：宿主机按内容哈希构建镜像——项目的 Containerfile 加上执行服务脚本的 `COPY` 与 node 的 `ENTRYPOINT`（基础镜像要带 node ≥ 22 与 bash），内容不变就不重建（ECR 里已有同标签时跳过构建引擎）；构建、推送各记一行耗时。然后注册任务定义：族名 `sandpipe-<仓库哈希前 8 位>`（配了 services 再加 `-<8 位>`），镜像、CPU、内存、架构都吻合时复用已有的，旧 revision 不自动清理。
 
-任务在 AWS 侧带三个标签：`sandpipe.repo`（本机仓库路径哈希，16 位十六进制——同机不同仓库互不干扰）、`sandpipe.run`（本次控制进程的运行 ID）、`sandpipe.issue`（票号，知道时才有）。看任务：
+任务在 AWS 侧带三个标签：`sandpipe.repo`（本机仓库路径哈希，16 位十六进制——同机不同仓库互不干扰）、`sandpipe.run`（本次控制进程的运行 ID）、`sandpipe.issue`（议题号，知道时才有）。看任务：
 
 ```sh
 CLUSTER=<ClusterArn 的输出值>
@@ -175,9 +175,9 @@ aws ecs describe-tasks --cluster "$CLUSTER" --tasks <task-arn> --include TAGS \
   --query 'tasks[0].tags[?starts_with(key, `sandpipe.`)]'
 ```
 
-按票号找任务就是对 RUNNING 任务逐个 describe 再筛 `sandpipe.issue` 标签（`sandpipe preview` 自己就是这么找的）。
+按议题号找任务就是对 RUNNING 任务逐个 describe 再筛 `sandpipe.issue` 标签（`sandpipe preview` 自己就是这么找的）。
 
-预览：`sandpipe preview <票号>` 在 ECS 下没有网关、没有 token——按 `sandpipe.issue` 找本仓库正在跑的任务，配了 `preview.command` 就经执行服务在任务里后台起它（输出进 `/tmp/sandpipe-preview.log`），然后 TCP 等任务私有 IP 上的端口（60 秒），打印 `http://<私有IP>:<端口>`。地址只在 VPC 内可达，所以要在控制进程那台机器上跑；起命令要读 `create` 写下的令牌文件（`${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/`），所以要用建任务的那个用户跑。命令拿得到 `isolation.services` 推出的连接变量（`DATABASE_URL`、`REDIS_URL`…），拿不到 `.env` 与 `isolation.env(runId)` 的变量。`--close` 只打印一段说明——没有网关可拆，地址随任务一起消失。
+预览：`sandpipe preview <议题号>` 在 ECS 下没有网关、没有 token——按 `sandpipe.issue` 找本仓库正在跑的任务，配了 `preview.command` 就经执行服务在任务里后台起它（输出进 `/tmp/sandpipe-preview.log`），然后 TCP 等任务私有 IP 上的端口（60 秒），打印 `http://<私有IP>:<端口>`。地址只在 VPC 内可达，所以要在控制进程那台机器上跑；起命令要读 `create` 写下的令牌文件（`${XDG_STATE_HOME:-~/.local/state}/sandpipe/ecs-tokens/`），所以要用建任务的那个用户跑。命令拿得到 `isolation.services` 推出的连接变量（`DATABASE_URL`、`REDIS_URL`…），拿不到 `.env` 与 `isolation.env(runId)` 的变量。`--close` 只打印一段说明——没有网关可拆，地址随任务一起消失。
 
 ## 退出、孤儿任务与费用
 
@@ -189,7 +189,7 @@ aws ecs describe-tasks --cluster "$CLUSTER" --tasks <task-arn> --include TAGS \
 
 费用构成与控制建议：
 
-- **Fargate 计算**：按 vCPU 与内存·秒计费，只有任务在跑才计。控制建议：`resources` 按实际需要给（缺省 2 vCPU / 4096 MB，能小就小）；可容忍中断的票开 `spot: true`（Spot 价格通常低于按需）；`maxParallel` 控制并行任务数。
+- **Fargate 计算**：按 vCPU 与内存·秒计费，只有任务在跑才计。控制建议：`resources` 按实际需要给（缺省 2 vCPU / 4096 MB，能小就小）；可容忍中断的议题开 `spot: true`（Spot 价格通常低于按需）；`maxParallel` 控制并行任务数。
 - **VPC 端点**：开启后接口端点按小时计费（config 的估算约 20–30 美元/月，随可用区数变化）——不用 internal 就别开。
 - **ECR 存储**：镜像库生命周期自动只留 10 个镜像；internal 模式的 pull-through 缓存仓库存储也计费（量很小）。
 - **CloudWatch Logs**：按写入量与存储计费，`LogRetentionDays`（默认 7）控制保留。
@@ -232,6 +232,6 @@ aws ecs delete-task-definitions --task-definitions <task-definition-arn> [<task-
 | internal 任务起不来，拉镜像 / 送日志超时 | 端点安全组挡住了（#567）：旧版栈的 `EndpointSecurityGroup` 只放行 internal 任务。重新 deploy 栈让控制进程与 default 任务的 443 入站生效；同 VPC 别的工作负载要走端点就填 `EndpointClientCidr` |
 | 「宿主机白名单代理没起来（…；stderr 末尾…）」（"the host allow-list proxy didn't come up (…)"） | 代理只绑 `proxyHost`（缺省取 IMDSv2 的 local-ipv4）且固定 3128 端口（#560）：地址本机绑不上（控制进程在容器里又没用 host 网络）、端口被别的 internal 仓库占用都会报这个。显式填 `proxyHost`、给容器 host 网络，或一台机器只跑一个 internal 仓库 |
 | 「ECS 任务 … 在 N 秒内没就绪（…），已停止」（"ECS task … wasn't ready within Ns (…)"） | 执行服务就绪超时（`readyTimeoutS` 默认 300 秒）：镜像拉取慢、端点不通、容量不足都会走到这。先 `aws ecs describe-tasks` 看 `stopCode` / `stoppedReason`，冷启动慢就调大 `readyTimeoutS` |
-| 日志出现「[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）」 | `spot: true` 下的正常事件：不算 agent 失败，整步自动重跑（最多 5 次）。重跑前由 checkpoint（旁路 ref `refs/sandpipe/checkpoint/<票分支>`）把任务里的提交拉回来；第一个会话之后提交 SHA 会变，checkpoint 不能快进时只记警告、不覆盖分支 |
+| 日志出现「[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）」 | `spot: true` 下的正常事件：不算 agent 失败，整步自动重跑（最多 5 次）。重跑前由 checkpoint（旁路 ref `refs/sandpipe/checkpoint/<议题分支>`）把任务里的提交拉回来；第一个会话之后提交 SHA 会变，checkpoint 不能快进时只记警告、不覆盖分支 |
 | 门槛命令非 0 退出被当成普通门槛失败 | #569 起自定义 sandbox（含 ECS）下非 0 退出按普通失败处理，不再探测 podman 基础设施故障。退出码 137 / 124 且 stderr 带 `[sandpipe]` 资源行的，按资源超限走（调大 `resources` 或修测试），其余按门槛输出本身排查 |
 | `sandpipe doctor` 警告查不了 Fargate vCPU 配额，detail 是 AccessDenied 并点名 `servicequotas:GetServiceQuota` | 控制进程挂的还是旧版栈的策略：#587 起模板的 ControllerPolicy 已带上 `servicequotas:GetServiceQuota`。用最新的 `deploy/aws/ecs-sandbox.yaml` 更新栈（`aws cloudformation deploy …`），权限随 ControllerPolicyArn 生效 |
