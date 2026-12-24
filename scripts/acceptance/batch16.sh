@@ -73,6 +73,6 @@ open(sys.argv[1]+".peak","w").write(f"box_cpu_pct_max={max(c,default=0)} box_mem
 EOF
 )
 ACC_ID=S2; [ "$done_n" -eq "$N" ] && python3 -c "import sys;sys.exit(0 if $growth<=1.5 else 1)" && [ "$fdmax" -lt 1000 ] && [ "$restmin" -gt 500 ] && [ "$gqlmin" -gt 500 ] \
-  && verdict ✓ " 个全部合并，用时 $((secs / 60)) 分钟；内存峰值 ${rssmax}MB、后段/前段 ${growth}；文件数峰值 $fdmax；API 剩余最低 REST $restmin / GraphQL $gqlmin" \
+  && verdict ✓ "$N 个全部合并，用时 $((secs / 60)) 分钟；内存峰值 ${rssmax}MB、后段/前段 ${growth}；文件数峰值 $fdmax；API 剩余最低 REST $restmin / GraphQL $gqlmin" \
   || verdict ✗ "done=$done_n/$N growth=$growth fdmax=$fdmax rest=$restmin gql=$gqlmin rssmax=${rssmax}MB secs=$secs"
 cat "$D/samples.peak"

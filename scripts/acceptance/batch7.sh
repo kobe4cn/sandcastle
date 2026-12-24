@@ -37,4 +37,4 @@ ACC_ID=D6; grep -q killed "$D/d6.txt" 2>/dev/null && [[ $o == CLOSED*" 1 1" ]] &
 a4=$(ticket "Acceptance A4 ticket while main is broken" "$(drill_body acc_a4 '')")
 start "$a4"; finish; mv "$D/run.log" "$D/run-a4.log"
 o=$(outcome "$a4"); mb=$(cd "$ACC_REPO" && gh issue list --state open --label sandcastle:main-broken --json number --jq length)
-ACC_ID=A4; [ "$mb" -gt 0 ] && [[ $o != *" 1" ]] && verdict ✓ "main 弄坏后开了 main-broken 议题（ 个），#$a4 没在坏 main 上合并（$o）" || verdict ✗ "main-broken=$mb #$a4 $o"
+ACC_ID=A4; [ "$mb" -gt 0 ] && [[ $o != *" 1" ]] && verdict ✓ "main 弄坏后开了 main-broken 议题（$mb 个），#$a4 没在坏 main 上合并（$o）" || verdict ✗ "main-broken=$mb #$a4 $o"
