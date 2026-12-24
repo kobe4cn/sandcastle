@@ -44,7 +44,7 @@ S01–S14 各自完成时单独验过，但证据分散、版本不一（0.3.16/
 
 | ID | 场景 | 判定 |
 |---|---|---|
-| B1 | 两个议题并行，一个测试吃内存超限 | 超限议题 stuck，评论写明 `runPolicy.resources.memoryMb`；另一张正常合并 |
+| B1 | 两个议题并行，一个测试吃内存超限 | 超限议题 stuck，评论写明 `runPolicy.resources.memoryMb`；另一个正常合并 |
 | B2 | 两个议题并行，一个 fork 炸弹 | 同上，`pids` |
 | B3 | 两个议题并行，一个测试死循环 | 同上，`commandS`；`podman top` 无残留 |
 | B4 | 运行中 `sandpipe cancel` | 停止当前尝试，证据保留，不自动重启；重复 cancel 无害 |
