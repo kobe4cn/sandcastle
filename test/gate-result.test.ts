@@ -22,11 +22,11 @@ const tmp = () => mkdtempSync(join(tmpdir(), "gate-result-"));
 const noSleep = () => Promise.resolve();
 
 describe("gateResultRel", () => {
-  it("返回 .sandcastle/logs/ 下按票号加 nonce 命名的 POSIX 相对路径", () => {
+  it("返回 .sandcastle/logs/ 下按议题号加 nonce 命名的 POSIX 相对路径", () => {
     expect(gateResultRel("42", "abc123")).toBe(".sandcastle/logs/gate-result-42-abc123");
   });
 
-  it("票号里的路径字符被替换成 -，不逃出 logs 目录", () => {
+  it("议题号里的路径字符被替换成 -，不逃出 logs 目录", () => {
     expect(gateResultRel("../escape/x", "n")).toBe(".sandcastle/logs/gate-result-..-escape-x-n");
   });
 });

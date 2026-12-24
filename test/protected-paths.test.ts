@@ -1,5 +1,5 @@
 // test/protected-paths.test.ts —— 受保护路径（`src/protected-paths.ts`，纯函数）：
-// 票的 diff 里哪些文件命中 protectedPaths，每个文件报第一条命中的规则（规则源码 String(re)）；挡不挡合并（取不到 diff 时 fail-closed）。
+// 议题的 diff 里哪些文件命中 protectedPaths，每个文件报第一条命中的规则（规则源码 String(re)）；挡不挡合并（取不到 diff 时 fail-closed）。
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
 import { allowedProtected, grantedProtected, allowedSection, protectedBlock, protectedHits, splitAllowed } from "../src/protected-paths.ts";
@@ -63,7 +63,7 @@ describe("protectedBlock：受保护路径挡不挡自动合并", () => {
   });
 });
 
-describe("allowedProtected：票的实现指引里 `- **Protected**` 项允许的路径", () => {
+describe("allowedProtected：议题的实现指引里 `- **Protected**` 项允许的路径", () => {
   it("没有实现指引一节 → 空", () => {
     expect(allowedProtected("## What to build\n\n- **Protected**: `a.yml`\n")).toEqual([]);
   });
@@ -84,7 +84,7 @@ describe("allowedProtected：票的实现指引里 `- **Protected**` 项允许�
   });
 });
 
-describe("splitAllowed：命中分成被票允许的和要挡的", () => {
+describe("splitAllowed：命中分成被议题允许的和要挡的", () => {
   const hits = protectedHits(["migrations/1.sql", "migrations2/1.sql", ".github/ci.yml", ".github/ci.yml.bak"], [/^migrations/, /^\.github\//]);
   it("目录前缀（以 / 结尾）与全等两种匹配", () => {
     expect(splitAllowed(hits, ["migrations/", ".github/ci.yml"])).toEqual({
@@ -97,7 +97,7 @@ describe("splitAllowed：命中分成被票允许的和要挡的", () => {
   });
 });
 
-describe("protectedBlock 带票允许的路径", () => {
+describe("protectedBlock 带议题允许的路径", () => {
   const zh = messages("zh");
   const rules = [/^\.github\//];
   it("命中全被允许：不挡", () => {

@@ -77,7 +77,7 @@ describe("网关参数与路由", () => {
     expect(args).toContain("EXPIRES_AT=42");
     expect(s).not.toContain(token);
   });
-  it("pickSandbox 只认本仓库这张票的工作区，多个取最新", () => {
+  it("pickSandbox 只认本仓库这个议题的工作区，多个取最新", () => {
     const infos = [
       box("sandcastle-old", "7", { created: "2026-12-01T00:00:00Z" }),
       box("sandcastle-new", "7", { created: "2026-12-01T01:00:00Z" }),
@@ -150,13 +150,13 @@ describe("openPreview / closePreview", () => {
     expect(f.calls.some((c) => c[0] === "run")).toBe(false);
   });
 
-  it("撤销只删本仓库这张票的网关", async () => {
+  it("撤销只删本仓库这个议题的网关", async () => {
     const f = fakePodman({ infos: [box("sandcastle-a1", "7"), box("sandcastle-b2", "7", { root: "/r/other" })], gateways: ["sandpipe-preview-a1", "sandpipe-preview-b2", "sandpipe-preview-gone"] });
     expect(await closePreview(ROOT, "7", { podman: f.podman })).toBe(1);
     expect(f.calls.filter((c) => c[0] === "rm")).toEqual([["rm", "-f", "sandpipe-preview-a1"]]);
   });
 
-  it("CLI：缺票号或 --ttl 不合法时打用法、退出码 1；没配 preview 时提示", async () => {
+  it("CLI：缺议题号或 --ttl 不合法时打用法、退出码 1；没配 preview 时提示", async () => {
     const errs: string[] = [];
     const orig = console.error;
     console.error = (m: string) => void errs.push(m);
@@ -444,7 +444,7 @@ describe("openEcsPreview / ECS 下的 preview（#546）", () => {
   it("找不到任务时报中文错误", async () => {
     await expect(
       openEcsPreview({ issue: "9", config: { port: 3000 }, findTask: async () => undefined, probe: async () => true, sleep }),
-    ).rejects.toThrow("找不到票 #9 在本仓库正在运行的 ECS 任务");
+    ).rejects.toThrow("找不到议题 #9 在本仓库正在运行的 ECS 任务");
   });
 
   it("英文文案：找不到任务时错误是英文", async () => {

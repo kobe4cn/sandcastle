@@ -185,7 +185,7 @@ describe("diagnose", () => {
       "运行策略 凭据 accept": "ok",
       "运行策略 凭据 gate": "ok",
       "挂载 prep": "ok",
-      "挂载 票（implement / review / revise / fix / re-review / 门槛 / rebase）": "ok",
+      "挂载 议题（implement / review / revise / fix / re-review / 门槛 / rebase）": "ok",
       "挂载 main 兜底检查": "ok",
       "网络（所有阶段）": "ok",
       "凭据读取路径 私钥": "ok",
@@ -540,7 +540,7 @@ describe("diagnose：浏览器验收", () => {
     const checks = await run(root);
     expect(check(checks, "浏览器验收")).toMatchObject({
       level: "warn",
-      detail: expect.stringMatching(/网页界面.*改页面的票会留给人看.*onboard.*docs\/config\.zh-CN\.md/),
+      detail: expect.stringMatching(/网页界面.*改页面的议题会留给人看.*onboard.*docs\/config\.zh-CN\.md/),
     });
     // PROJECT.md 那一项不再拼浏览器验收的文字
     expect(check(checks, "PROJECT.md")?.detail).not.toContain("浏览器验收");
@@ -818,7 +818,7 @@ describe("diagnose：挂载（S04a，#218）", () => {
     setPolicy(root, '{ mode: "enforce", mounts: { mode: "minimal" } }');
     writeFileSync(join(root, ".sandcastle/.env"), "X=1\n");
     const checks = await run(root);
-    const ticket = check(checks, "挂载 票（implement / review / revise / fix / re-review / 门槛 / rebase）")!.detail;
+    const ticket = check(checks, "挂载 议题（implement / review / revise / fix / re-review / 门槛 / rebase）")!.detail;
     expect(ticket).toContain(`${join(root, ".git")} → ${join(root, ".git")}（只读）`);
     expect(ticket).toContain(`${join(root, ".git/refs/heads/sandcastle")} → ${join(root, ".git/refs/heads/sandcastle")}（读写）`);
     const prep = check(checks, "挂载 prep")!.detail;

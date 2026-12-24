@@ -1,4 +1,4 @@
-// 沙箱网络策略（S04b，#219）：白名单组成、代理容器参数、代理脚本的放行与拒绝、出口就绪流程。四类绕过与真实小票的证据见 PR。
+// 沙箱网络策略（S04b，#219）：白名单组成、代理容器参数、代理脚本的放行与拒绝、出口就绪流程。四类绕过与真实小议题的证据见 PR。
 // Sandbox network policy (S04b, #219): allow-list composition, proxy container args, the proxy script's allow / deny, the egress setup flow. Evidence for the four bypasses and a real small ticket is in the PR.
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";

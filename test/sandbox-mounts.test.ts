@@ -27,7 +27,7 @@ describe("planMounts", () => {
     ]);
   });
 
-  it("minimal 下票的 .git 只读，objects / logs / 分支 ref 目录 / gitdir 叠成可写，worktree 仍可写", () => {
+  it("minimal 下议题的 .git 只读，objects / logs / 分支 ref 目录 / gitdir 叠成可写，worktree 仍可写", () => {
     expect(planMounts(ticketMounts, { ...ticketCtx, mode: "minimal" })).toEqual([
       { hostPath: wt, sandboxPath: SANDBOX_WORKSPACE, readonly: false, kind: "worktree" },
       { hostPath: git, sandboxPath: git, readonly: true, kind: "git-dir" },
@@ -48,7 +48,7 @@ describe("planMounts", () => {
     ]);
   });
 
-  it("minimal 下去掉上游挂在 .git 之下的可写锚点（别的票的 gitdir 不可写），只读保护保留，本票 gitdir 只挂一次可写（#359）", () => {
+  it("minimal 下去掉上游挂在 .git 之下的可写锚点（别的议题的 gitdir 不可写），只读保护保留，本议题 gitdir 只挂一次可写（#359）", () => {
     const upstream = [
       ...ticketMounts,
       { hostPath: `${git}/config`, sandboxPath: `${git}/config`, readonly: true },
@@ -66,7 +66,7 @@ describe("planMounts", () => {
       `${git}/worktrees/sandcastle-issue-7/config.worktree`,
       `${git}/worktrees/sandcastle-issue-52/config.worktree`,
     ]);
-    // 本票 gitdir 里的只读保护排在它的可写挂载之后，不会被盖住。 / The read-only protection inside this ticket's gitdir comes after its writable mount, so it isn't covered.
+    // 本议题 gitdir 里的只读保护排在它的可写挂载之后，不会被盖住。 / The read-only protection inside this ticket's gitdir comes after its writable mount, so it isn't covered.
     const paths = planned.map((m) => m.sandboxPath);
     expect(paths.indexOf(`${git}/worktrees/sandcastle-issue-7/config.worktree`)).toBeGreaterThan(paths.indexOf(`${git}/worktrees/sandcastle-issue-7`));
   });
@@ -93,7 +93,7 @@ describe("writableGitPaths", () => {
 });
 
 describe("mountRisks", () => {
-  it("default 下票阶段报 .git 可写、prep 再报工作目录可写，都是 high", () => {
+  it("default 下议题阶段报 .git 可写、prep 再报工作目录可写，都是 high", () => {
     const ticket = mountRisks(planMounts(ticketMounts, { ...ticketCtx, mode: "default" }));
     expect(ticket.map((r) => r.level)).toEqual(["high"]);
     expect(ticket[0].text).toContain(".git");
@@ -102,7 +102,7 @@ describe("mountRisks", () => {
     expect(prep[1].text).toContain(".sandcastle/.env");
   });
 
-  it("minimal 下只剩 low：票阶段是同 refs 目录的其他分支，prep（head 兼容路径）是没盖住的其他忽略文件，不再带整改项提示（#910）", () => {
+  it("minimal 下只剩 low：议题阶段是同 refs 目录的其他分支，prep（head 兼容路径）是没盖住的其他忽略文件，不再带整改项提示（#910）", () => {
     expect(mountRisks(planMounts(ticketMounts, { ...ticketCtx, mode: "minimal" })).map((r) => r.level)).toEqual(["low"]);
     const prep = mountRisks(planMounts(prepMounts, { mode: "minimal", hostRepoPath: repo, worktreePath: repo, exists: () => true }));
     expect(prep.map((r) => r.level)).toEqual(["low"]);
@@ -114,11 +114,11 @@ describe("mountRisks", () => {
 });
 
 describe("stageMounts", () => {
-  it("列出 prep、票、main 兜底检查三个阶段，路径按流水线命名", () => {
+  it("列出 prep、议题、main 兜底检查三个阶段，路径按流水线命名", () => {
     setTermLanguage("zh", {});
     const stages = stageMounts(repo, "minimal", () => false);
-    expect(stages.map((s) => s.stage)).toEqual(["prep", "票（implement / review / revise / fix / re-review / 门槛 / rebase）", "main 兜底检查"]);
-    // prep 挂从 origin/main 建的专用 worktree（#910），和票阶段一样收窄 .git，不再挂宿主机工作目录。
+    expect(stages.map((s) => s.stage)).toEqual(["prep", "议题（implement / review / revise / fix / re-review / 门槛 / rebase）", "main 兜底检查"]);
+    // prep 挂从 origin/main 建的专用 worktree（#910），和议题阶段一样收窄 .git，不再挂宿主机工作目录。
     // Prep mounts the dedicated worktree created from origin/main (#910), narrowing .git like ticket stages — no longer the host checkout.
     expect(stages[0].mounts[0]).toMatchObject({ hostPath: `${repo}/.sandcastle/worktrees/sandcastle-prep-base`, kind: "worktree" });
     expect(stages[0].mounts).toContainEqual(expect.objectContaining({ hostPath: `${git}/worktrees/sandcastle-prep-base`, readonly: false }));

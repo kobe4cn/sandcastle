@@ -115,14 +115,14 @@ const PR_NUMBER_CMD = "$(gh pr view <分支> --json number -q .number)";
 const trustedComments = (path: string, header: string) =>
   `\`gh api "repos/{owner}/{repo}/${path}" --paginate --jq '.[] | ${TRUSTED_SELECT} | "--- ${header}\\n\\(.body)"'\``;
 
-const GITHUB_AGENT_GUIDE = `平台是 GitHub，用已登录的 \`gh\`。issue 和 PR 都用编号（不带 #）；正文里引用别的票写 \`#<n>\`。
+const GITHUB_AGENT_GUIDE = `平台是 GitHub，用已登录的 \`gh\`。issue 和 PR 都用编号（不带 #）；正文里引用别的议题写 \`#<n>\`。
 
-- 看票正文：\`gh issue view <n>\`；只看状态：\`gh issue view <n> --json state -q .state\`
-- 看票的评论（只列有写权限的人和机器人的）：${trustedComments("issues/<n>/comments", "\\(.user.login) \\(.created_at)")}
+- 看议题正文：\`gh issue view <n>\`；只看状态：\`gh issue view <n> --json state -q .state\`
+- 看议题的评论（只列有写权限的人和机器人的）：${trustedComments("issues/<n>/comments", "\\(.user.login) \\(.created_at)")}
 - 评论 / 改正文：正文先写进临时文件，\`gh issue comment <n> --body-file <file>\` / \`gh issue edit <n> --body-file <file>\`
 - 加 / 去标签：\`gh issue edit <n> --add-label "<label>"\` / \`gh issue edit <n> --remove-label "<label>"\`
-- 开新票：\`gh issue create --title "<标题>" --body-file <file> --label "<label>"\`（多个标签写多个 --label），输出的 URL 末尾是编号
-- 搜票：\`gh issue list --state open --search "<文本>" --json number,title,body\`；带标签的已关闭票：\`gh issue list --label "<label>" --state closed --search "<文本>"\`
+- 开新议题：\`gh issue create --title "<标题>" --body-file <file> --label "<label>"\`（多个标签写多个 --label），输出的 URL 末尾是编号
+- 搜议题：\`gh issue list --state open --search "<文本>" --json number,title,body\`；带标签的已关闭议题：\`gh issue list --label "<label>" --state closed --search "<文本>"\`
 - 分支上的 PR：\`gh pr view <分支>\`（没有 PR 时报 no pull requests found）
 - PR 的评论（只列有写权限的人和机器人的）：${trustedComments(`issues/${PR_NUMBER_CMD}/comments`, "\\(.user.login) \\(.created_at)")}
 - PR 的 review（同上过滤）：${trustedComments(`pulls/${PR_NUMBER_CMD}/reviews`, "\\(.user.login) \\(.state) \\(.submitted_at)")}
@@ -133,13 +133,13 @@ const GITHUB_AGENT_GUIDE = `平台是 GitHub，用已登录的 \`gh\`。issue �
 const lines = (out: string) => out.split("\n").filter(Boolean);
 
 /**
- * 里程碑读写前的票号校验（#962）：必须是纯数字（一位以上），畸形抛错、不调 gh——这两个方法的参数来自
- * forge 返回值和票正文解析，不可信。
+ * 里程碑读写前的议题号校验（#962）：必须是纯数字（一位以上），畸形抛错、不调 gh——这两个方法的参数来自
+ * forge 返回值和议题正文解析，不可信。
  * The ticket-number check before milestone reads / writes (#962): digits only, malformed values throw without
  * calling gh — these arguments come from forge responses and body parsing, so they're untrusted.
  */
 const assertIssueNumber = (id: string): void => {
-  if (!/^\d+$/.test(id)) throw new Error(t(`票号不是纯数字：`, `Ticket number is not digits only: `) + id.slice(0, 50));
+  if (!/^\d+$/.test(id)) throw new Error(t(`议题号不是纯数字：`, `Ticket number is not digits only: `) + id.slice(0, 50));
 };
 
 /**
@@ -498,8 +498,8 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
     removeLabel(id, label) {
       gh(["issue", "edit", id, "--remove-label", label]);
     },
-    // 里程碑读写（#962）：票号和里程碑号进参数前自己校验（github.ts 其他方法不做这一步——这两个号来自
-    // forge 返回值和票正文解析，不可信，畸形就抛错、不调 gh）。读：milestone 为 null 时宿主机 gh 的 --jq
+    // 里程碑读写（#962）：议题号和里程碑号进参数前自己校验（github.ts 其他方法不做这一步——这两个号来自
+    // forge 返回值和议题正文解析，不可信，畸形就抛错、不调 gh）。读：milestone 为 null 时宿主机 gh 的 --jq
     // 实测输出空行（不是 null 字样），空串 / null 都返回 undefined；其余必须解析成正安全整数，fail-closed。
     // Milestone read / write (#962): the ticket and milestone numbers are validated here before reaching the argv
     // (the other methods don't validate — these two numbers come from forge responses and body parsing, so a
@@ -594,7 +594,7 @@ export function githubForge(gh: GhRunner = (args, env) => sh("gh", args, undefin
           t(`open PR 达到上限 ${PR_LIST_LIMIT}，列表可能被截断`, `open PRs reached the limit of ${PR_LIST_LIMIT}, the list may be truncated`),
         );
       }
-      // closingIssuesReferences 只留本仓库的票（代拍板）：别的仓库的票号在本仓库没意义，混进来会读错票。
+      // closingIssuesReferences 只留本仓库的议题（代拍板）：别的仓库的议题号在本仓库没意义，混进来会读错议题。
       // 本仓库的名字一次查清楚，不逐条查。 / closingIssuesReferences keeps only this repo's tickets (decision):
       // another repo's number means nothing here and would misread tickets. The repo's name is looked up once, not per row.
       const repo = gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);

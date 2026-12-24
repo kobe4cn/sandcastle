@@ -32,12 +32,12 @@ export const GATE_RESULT_MAX_BYTES = 256;
 /** 文件缺失时隔多久再读一次（macOS virtiofs 可能有写入延迟）。 / How long to wait before rereading a missing file (macOS virtiofs may lag behind writes). */
 export const GATE_RESULT_RETRY_MS = 500;
 
-// 票号是外来的（forge 的票号、MAIN_CHECK_ID、pr<id>），文件名只留安全字符，不逃出 logs 目录。
+// 议题号是外来的（forge 的议题号、MAIN_CHECK_ID、pr<id>），文件名只留安全字符，不逃出 logs 目录。
 // The issue id comes from outside (forge issue numbers, MAIN_CHECK_ID, pr<id>); the file name keeps safe characters only and can't escape the logs directory.
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "-");
 
 /**
- * 结果文件的相对路径（容器内是 POSIX 的 worktree 相对路径）：`.sandcastle/logs/gate-result-<票号>-<nonce>`。
+ * 结果文件的相对路径（容器内是 POSIX 的 worktree 相对路径）：`.sandcastle/logs/gate-result-<议题号>-<nonce>`。
  * `.sandcastle/logs/` 在目标项目的 `.sandcastle/.gitignore` 里（onboard 的 SANDCASTLE_IGNORES），不会进 diff。
  * The result file's relative path (a POSIX worktree-relative path inside the container): `.sandcastle/logs/gate-result-<issue>-<nonce>`.
  * `.sandcastle/logs/` is in the target project's `.sandcastle/.gitignore` (onboard's SANDCASTLE_IGNORES), so it never enters the diff.

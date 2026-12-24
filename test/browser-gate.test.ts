@@ -408,7 +408,7 @@ describe("英文文案", () => {
   });
 });
 
-describe("ticketHasBrowserCheck：票正文有没有 Browser check", () => {
+describe("ticketHasBrowserCheck：议题正文有没有 Browser check", () => {
   it("实现指引里的列表项算", () => {
     expect(ticketHasBrowserCheck("## Implementation guide\n- **Change**: `a.ts`\n- **Browser check**：以管理员打开 /customers，应看到列表")).toBe(true);
   });
@@ -422,7 +422,7 @@ describe("browserSetupWarning：项目有页面却没配浏览器验收", () => 
     setTermLanguage("zh", {});
     const w = browserSetupWarning("docs/config.zh-CN.md");
     expect(w).toContain("PROJECT.md 没有「浏览器验收」");
-    expect(w).toContain("改页面的票会留给人看");
+    expect(w).toContain("改页面的议题会留给人看");
     expect(w).toContain("onboard");
     expect(w).toContain("## 浏览器验收");
     expect(w).toContain("docs/config.zh-CN.md");

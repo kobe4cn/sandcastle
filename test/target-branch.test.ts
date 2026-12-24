@@ -68,7 +68,7 @@ describe("resolveTargetBranch", () => {
   ];
   const issue = (labels: string[], assignees?: string[]) => ({ labels, assignees });
 
-  it("票上有 branch: 标签时优先于规则和 baseBranch", () => {
+  it("议题上有 branch: 标签时优先于规则和 baseBranch", () => {
     expect(resolveTargetBranch(issue(["branch:feat/v2", "ui"], ["alice"]), rules, "main")).toBe("feat/v2");
   });
 
@@ -87,7 +87,7 @@ describe("resolveTargetBranch", () => {
     expect(() => resolveTargetBranch(issue(["branch:"]), rules, "main")).toThrow();
   });
 
-  it("票上有多个 branch: 标签时报错，不猜", () => {
+  it("议题上有多个 branch: 标签时报错，不猜", () => {
     expect(() => resolveTargetBranch(issue(["branch:feat/a", "branch:feat/b"]), rules, "main")).toThrow();
   });
 
@@ -99,7 +99,7 @@ describe("resolveTargetBranch", () => {
     expect(resolveTargetBranch(issue([], ["ALICE"]), rules, "main")).toBe("feat/alice");
   });
 
-  it("没指派人的票不匹配 assignee 规则，回落 baseBranch", () => {
+  it("没指派人的议题不匹配 assignee 规则，回落 baseBranch", () => {
     expect(resolveTargetBranch(issue([], []), rules, "main")).toBe("main");
     expect(resolveTargetBranch(issue([]), rules, "main")).toBe("main");
   });
@@ -128,7 +128,7 @@ describe("resolveTargetBranch", () => {
     expect(resolveTargetBranch(issue(["ui"], ["bob"]), rules, "main")).toBe("feat/ui");
   });
 
-  it("没有规则、票上也没有 branch: 标签时回落 baseBranch", () => {
+  it("没有规则、议题上也没有 branch: 标签时回落 baseBranch", () => {
     expect(resolveTargetBranch(issue([], ["alice"]), [], "develop")).toBe("develop");
   });
 });
@@ -164,13 +164,13 @@ describe("mergeBlock", () => {
 describe("mainBrokenTarget", () => {
   const issue = (labels: string[]) => ({ labels });
 
-  it("带 branch:A 标签的 main-broken 票解析出 A，只认标签、不套 branches 规则", () => {
+  it("带 branch:A 标签的 main-broken 议题解析出 A，只认标签、不套 branches 规则", () => {
     expect(mainBrokenTarget(issue(["branch:A"]), "main")).toBe("A");
-    // 给同样的票配 assignee / label 规则也不会被路由走：base 的 main-broken 票不因规则错配变成不挡
+    // 给同样的议题配 assignee / label 规则也不会被路由走：base 的 main-broken 议题不因规则错配变成不挡
     expect(resolveTargetBranch(issue(["branch:A"]), [{ assignee: "alice", branch: "feat/alice" }], "main")).toBe("A");
   });
 
-  it("不带 branch: 标签的票回落 base，表示 baseBranch 坏了", () => {
+  it("不带 branch: 标签的议题回落 base，表示 baseBranch 坏了", () => {
     expect(mainBrokenTarget(issue([]), "main")).toBe("main");
     expect(mainBrokenTarget(issue(["ui"]), "main")).toBe("main");
   });
@@ -189,20 +189,20 @@ describe("mainBrokenTarget", () => {
 describe("mainBrokenHolding", () => {
   const ticket = (labels: string[]) => ({ labels });
 
-  it("带 branch:A 的 main-broken 票只挡目标是 A 的票，目标是别的分支或 base 时不挡（AC1）", () => {
+  it("带 branch:A 的 main-broken 议题只挡目标是 A 的议题，目标是别的分支或 base 时不挡（AC1）", () => {
     const a = ticket(["branch:A"]);
     expect(mainBrokenHolding([a], "A", "main")).toEqual([a]);
     expect(mainBrokenHolding([a], "B", "main")).toEqual([]);
     expect(mainBrokenHolding([a], "main", "main")).toEqual([]);
   });
 
-  it("不带 branch: 标签的 main-broken 票（base 坏了）照旧挡所有目标的票（AC2）", () => {
+  it("不带 branch: 标签的 main-broken 议题（base 坏了）照旧挡所有目标的议题（AC2）", () => {
     const base = ticket([]);
     expect(mainBrokenHolding([base], "B", "main")).toEqual([base]);
     expect(mainBrokenHolding([base], "main", "main")).toEqual([base]);
   });
 
-  it("混着多张 main-broken 票时只留挡住这个目标的", () => {
+  it("混着多个 main-broken 议题时只留挡住这个目标的", () => {
     const base = ticket([]);
     const a = ticket(["branch:A"]);
     const b = ticket(["branch:B"]);
@@ -210,7 +210,7 @@ describe("mainBrokenHolding", () => {
     expect(mainBrokenHolding([a, b], "main", "main")).toEqual([]);
   });
 
-  it("branch: 标签解析出错的票按挡住处理：保留（fail-closed，AC2）", () => {
+  it("branch: 标签解析出错的议题按挡住处理：保留（fail-closed，AC2）", () => {
     expect(mainBrokenHolding([ticket(["branch:A", "branch:B"])], "B", "main").length).toBe(1);
     expect(mainBrokenHolding([ticket(["branch:a..b"])], "main", "main").length).toBe(1);
   });

@@ -1,4 +1,4 @@
-// 阶段与单票时长、取消传播（S03，#206）：RunTimeout 文案、timeoutScope、raceSignal、guardSandbox、asStage。
+// 阶段与单个议题时长、取消传播（S03，#206）：RunTimeout 文案、timeoutScope、raceSignal、guardSandbox、asStage。
 // 真实容器上的验证（持续输出触发超时、取消后 podman top、setsid 逃逸）见 PR 里的运行记录。
 // Stage and ticket time limits and cancellation (S03, #206): RunTimeout wording, timeoutScope, raceSignal, guardSandbox, asStage.
 // Real-container evidence (continuous output still timing out, podman top after cancel, setsid escapees) is in the PR's run records.
@@ -26,7 +26,7 @@ describe("RunTimeout", () => {
     expect(describeTimeout("command", 600, "3 个进程")).toBe("命令超过 600 秒（runPolicy.timeouts.commandS），已终止它的进程组（3 个进程）");
     expect(new RunTimeout("stage", 3600, "implement-206-1").message).toBe("阶段 implement-206-1 超过 3600 秒（runPolicy.timeouts.stageS），已取消并停掉容器");
     const e = new RunTimeout("ticket", 7200, "#206");
-    expect(e.message).toBe("票 #206 总时长超过 7200 秒（runPolicy.timeouts.ticketS），已取消并停掉容器");
+    expect(e.message).toBe("议题 #206 总时长超过 7200 秒（runPolicy.timeouts.ticketS），已取消并停掉容器");
     expect(e).toMatchObject({ name: "RunTimeout", scope: "ticket", limitS: 7200, stage: "#206" });
   });
 
@@ -82,7 +82,7 @@ describe("raceSignal", () => {
 });
 
 describe("guardSandbox", () => {
-  it("不配时长也没有单票 signal 时原样返回", () => {
+  it("不配时长也没有单个议题 signal 时原样返回", () => {
     const sb = { run: async () => "r", exec: async () => "e" };
     expect(guardSandbox(sb, {})).toBe(sb);
   });
@@ -104,7 +104,7 @@ describe("guardSandbox", () => {
     expect(sb.worktreePath).toBe("/w");
   });
 
-  it("单票超时：正在跑的 run 和 exec 都以单票的 RunTimeout 拒绝，之后的 run / exec 直接拒绝、不进沙箱", async () => {
+  it("单个议题超时：正在跑的 run 和 exec 都以单个议题的 RunTimeout 拒绝，之后的 run / exec 直接拒绝、不进沙箱", async () => {
     const ticket = timeoutScope("ticket", 60, "#206");
     const seen: AbortSignal[] = [];
     const exec = vi.fn((_command: string) => new Promise<string>(() => {}));

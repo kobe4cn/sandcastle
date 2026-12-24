@@ -337,7 +337,7 @@ export function keepWarning(keep: string, err: unknown, st: Stats | undefined): 
 
 /**
  * 实际挂进容器的挂载（S04a）：按模式走 planMounts；minimal 下叠上去的可写目录在宿主机上先建好（分支 ref 打包后 refs/heads/<前缀> 可能不存在），
- * 且本票分支 ref 所在目录那一层必须真的在计划里、宿主机上真的是个目录（#812，fail fast）——worktree 读不到分支、计划缺该层、路径不是目录
+ * 且本议题分支 ref 所在目录那一层必须真的在计划里、宿主机上真的是个目录（#812，fail fast）——worktree 读不到分支、计划缺该层、路径不是目录
  * 任一发生就抛错、容器不起：不然可写层落空要到交付会话最后的 git commit 才暴露，浪费一整个会话；也不放宽成整个 .git 可写（ADR 0012）。
  * deps 只给测试注入：真实 mkdirSync 碰到同名文件会报 EEXIST，「mkdir 没报错但路径不是目录」只有注入不报错的 mkdir 才走得到，plan 同理。
  * The mounts actually used (S04a): planMounts per the mode; under minimal the layered writable directories are created on the host first (after refs are packed,
@@ -388,7 +388,7 @@ export function actualMounts(co: { mounts: readonly { hostPath: string; sandboxP
   }
   if (why !== undefined) {
     throw new Error(t(
-      `minimal 挂载缺本票分支 ref 所在目录的可写层（refs 可写层缺失，refs/heads/<前缀>）：${why}。检查 worktree 的 .git 文件和 gitdir/HEAD、宿主机上该路径是否被同名文件占用；minimal 不会放宽成整个 .git 可写。`,
+      `minimal 挂载缺本议题分支 ref 所在目录的可写层（refs 可写层缺失，refs/heads/<前缀>）：${why}。检查 worktree 的 .git 文件和 gitdir/HEAD、宿主机上该路径是否被同名文件占用；minimal 不会放宽成整个 .git 可写。`,
       `minimal mounts are missing the writable layer for this ticket's branch ref directory (refs writable layer missing, refs/heads/<prefix>): ${why}. Check the worktree's .git file and its gitdir/HEAD, and whether that path on the host is occupied by a same-named file; minimal never widens into a fully writable .git.`,
     ));
   }

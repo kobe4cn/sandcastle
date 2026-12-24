@@ -152,7 +152,7 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls[2]).toEqual(calls[0]); // 没有 If-None-Match：翻页路径的结果没进 ETag 缓存
   });
 
-  it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的票也在范围内（#456）", () => {
+  it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的议题也在范围内（#456）", () => {
     const row = (n: number, assignees: string[]) =>
       JSON.stringify({ number: n, title: "t", body: "b", labels: ["Sandcastle"], updatedAt: "u", login: "alice", bot: false, assignees });
     const { forge, calls } = fakeGh(rest200(['Etag: W/"abc"'], [row(1, ["alice"]), row(2, []), row(3, ["bob"])].join("\n")));
@@ -165,7 +165,7 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(calls[0]).not.toContain("--assignee");
   });
 
-  it("listOpenIssues 最多取 200 张：三页各 100 条时满 200 停、第三页不请求，在 TS 侧截断（与原 --limit 200 一致，#866/#893）", () => {
+  it("listOpenIssues 最多取 200 个议题：三页各 100 条时满 200 停、第三页不请求，在 TS 侧截断（与原 --limit 200 一致，#866/#893）", () => {
     const row = (n: number) => JSON.stringify({ number: n, title: "t", body: "b", labels: [], updatedAt: "u", login: "alice", bot: false, assignees: [] });
     const page = (from: number, next?: string) =>
       rest200(next ? [`Link: <${next}>; rel="next"`] : [], Array.from({ length: 100 }, (_, i) => row(from + i)).join("\n"));
@@ -309,7 +309,7 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
   });
 
-  it("listSplitParents 仍走 search（#865 不动它，#861 的节流子票再处理）", () => {
+  it("listSplitParents 仍走 search（#865 不动它，#861 的节流子议题再处理）", () => {
     const { forge, calls } = fakeGh("[]");
     forge.listSplitParents("Sandcastle");
     expect(calls).toEqual([
@@ -333,7 +333,7 @@ describe("githubForge 发给 gh 的参数", () => {
     expect(() => failing("error connecting to api.github.com").issueState("99")).toThrow();
   });
 
-  it("issueUrl 用 gh repo view --json url 探一次仓库链接并缓存，拼出票的链接（#135）", () => {
+  it("issueUrl 用 gh repo view --json url 探一次仓库链接并缓存，拼出议题的链接（#135）", () => {
     const { forge, calls } = fakeGh("https://github.com/o/r\n");
     expect(forge.issueUrl!("7")).toBe("https://github.com/o/r/issues/7");
     expect(forge.issueUrl!("8")).toBe("https://github.com/o/r/issues/8");
@@ -451,7 +451,7 @@ describe("githubForge 发给 gh 的参数", () => {
     ]);
   });
 
-  it("issue 读一张票的标题与正文（gh issue view --json），正文为 null 时是空串", () => {
+  it("issue 读一个议题的标题与正文（gh issue view --json），正文为 null 时是空串", () => {
     const { forge, calls } = fakeGh(JSON.stringify({ title: "T", body: "B\n\n多行" }), JSON.stringify({ title: "T2", body: null }));
     expect(forge.issue("7")).toEqual({ title: "T", body: "B\n\n多行" });
     expect(forge.issue("8")).toEqual({ title: "T2", body: "" });
@@ -635,7 +635,7 @@ describe("githubForge 发给 gh 的参数", () => {
     }
   });
 
-  it("issueMilestone / setIssueMilestone：畸形票号不调 gh、抛错", () => {
+  it("issueMilestone / setIssueMilestone：畸形议题号不调 gh、抛错", () => {
     for (const id of ["abc", "7a", "", "1.5", "-7", "7\n"]) {
       const { forge, calls } = fakeGh("42\n");
       expect(() => forge.issueMilestone!(id)).toThrow();
@@ -848,7 +848,7 @@ describe("githubForge 发给 gh 的参数", () => {
     const guide = fakeGh().forge.agentGuide();
     expect(guide).not.toContain("--comments");
     const apiCmds = (guide.match(/`gh api [^`]+`/g) ?? []).filter((c) => /\/(comments|reviews)"/.test(c));
-    // 票的评论、PR 的评论、review、行内意见
+    // 议题的评论、PR 的评论、review、行内意见
     expect(apiCmds).toHaveLength(4);
     for (const cmd of apiCmds) {
       expect(cmd).toContain('select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or .user.type == "Bot")');

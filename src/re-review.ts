@@ -110,9 +110,9 @@ export function acceptVerdict(stdout: string): AcceptVerdict {
  * 把验收门槛的结果并进验收会话的结论（#658，ADR 0017：门槛对临时合并结果跑，失败用例由项目门槛脚本按
  * rerunMax 重跑一次后仍失败才退出非 0）。门槛失败（exitCode 非 0）强制 revise：会话给的不管是 merge 还是
  * human 都盖成 revise，绝不因门槛升级成 merge（fail-closed，与 acceptVerdict 同向）。门槛通过时结论原样——
- * 门槛通过不加分，结论仍由会话判。报告末尾追加「门槛」一节：通过 / 通过（有偶发失败，未开票——验收来源
- * 不开偶发失败票，#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
- * token 开票，只列重跑才过的文件，空清单不带尾巴）/ 失败（重跑后仍失败，打回，输出末尾约 3000 字进围栏块，
+ * 门槛通过不加分，结论仍由会话判。报告末尾追加「门槛」一节：通过 / 通过（有偶发失败，未新建议题——验收来源
+ * 不开偶发失败议题，#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
+ * token 新建议题，只列重跑才过的文件，空清单不带尾巴）/ 失败（重跑后仍失败，打回，输出末尾约 3000 字进围栏块，
  * fenced 自适应正文里的反引号）。报告是落盘文件内容（不发平台），小节文案照 accept-session 的先例只用中文。
  * 像 acceptVerdict 一样放受保护文件里：门槛覆盖结论属判合并。
  * Merges the acceptance gate's result into the session's verdict (#658, ADR 0017: the gate runs on the temp merge,
@@ -138,8 +138,8 @@ export function withGate(v: AcceptVerdict, gate: { exitCode: number; output: str
     // An empty list (GATE_FLAKY in the output but the project's regex matched no files, most likely a forged line)
     // leaves no dangling clause, still marked "with flaky failures".
     body = gate.flaky.length
-      ? `通过（有偶发失败，未开票）：重跑才过的文件：${gate.flaky.map((f) => `\`${f}\``).join("、")}`
-      : "通过（有偶发失败，未开票）";
+      ? `通过（有偶发失败，未新建议题）：重跑才过的文件：${gate.flaky.map((f) => `\`${f}\``).join("、")}`
+      : "通过（有偶发失败，未新建议题）";
   } else {
     body = "通过";
   }
@@ -290,7 +290,7 @@ export function addedLines(patch: string): AddedLine[] {
 export type DiffSecretHit = { file: string; line: number; rule: string; value: string };
 
 /**
- * 固定的常见密钥格式规则（#717）：规则名 → 正则。没有现成的发版前模式扫描规则，这组照父票 #660 的决定
+ * 固定的常见密钥格式规则（#717）：规则名 → 正则。没有现成的发版前模式扫描规则，这组照父议题 #660 的决定
  * 列常见平台凭据格式；匹配只做格式判断、不验证有效性。`private-key` 只匹配 PEM 头一行，不读钥体。
  * The fixed common secret-format rules (#717): rule name → regex. There is no pre-existing pre-release pattern-scan
  * rule set, so this list follows parent #660's decision on common platform credential formats; a match judges the
@@ -635,7 +635,7 @@ function maskYamlBlockAuthValues(lines: readonly string[]): string[] {
  * 认证键多行值的续行遮掉（键行不在 `-U0` diff 里时续行也 fail-closed 一律遮，#743），`.npmrc` / `.yarnrc.yml` 的行再按
  * 键名遮认证键的值（#736），`.yarnrc`（yarn v1）的行走空格分隔的专用遮法（#743），最后才按每文件最多 50 行截断（超出写「省略 N 行」，按遮后
  * 行数算——整段 PEM 遮盖会塌成一行，先截会留下跨第 50 行的多行密钥的后半截）。节放最前而不是末尾（#736）：
- * `acceptPublishBody` 超长截的是尾部，依赖一节在前才保得住（门槛 / 密钥扫描节仍在末尾，超长被截不在本票范围）。
+ * `acceptPublishBody` 超长截的是尾部，依赖一节在前才保得住（门槛 / 密钥扫描节仍在末尾，超长被截不在本议题范围）。
  * 路径照 withSecretScan 转义；没变化不加节。总是返回 `humanMerge` = 变化文件路径去重排序（没变化为 []），
  * verdict 原样保留。withGate / withSecretScan 都新建对象、会丢 humanMerge，所以这个要套在最外层。文案照
  * withGate 只用中文（落盘内容）。放受保护文件里：需人合并标记会被自动合并判定读（ADR 0004）。

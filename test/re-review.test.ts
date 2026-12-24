@@ -176,20 +176,20 @@ describe("withGate（PR 验收门槛，#658）", () => {
     expect(out.report).not.toContain("失败");
   });
 
-  it("门槛通过但重跑才过的文件：报告列文件并写明未开票，结论不变（#720 验收意见 2：验收来源不开 flaky 票）", () => {
+  it("门槛通过但重跑才过的文件：报告列文件并写明未新建议题，结论不变（#720 验收意见 2：验收来源不开 flaky 议题）", () => {
     const out = withGate(
       { verdict: "merge", report: "r" },
       { exitCode: 0, output: "GATE_FLAKY", flaky: ["test/a.test.ts", "test/b.test.ts"] },
     );
     expect(out.verdict).toBe("merge");
-    expect(out.report).toContain("通过（有偶发失败，未开票）");
+    expect(out.report).toContain("通过（有偶发失败，未新建议题）");
     expect(out.report).toContain("重跑才过的文件：`test/a.test.ts`、`test/b.test.ts`");
   });
 
-  it("门槛通过的 flaky 文件清单为空（伪造的 GATE_FLAKY 行）时只写「通过（有偶发失败，未开票）」不带空尾巴", () => {
+  it("门槛通过的 flaky 文件清单为空（伪造的 GATE_FLAKY 行）时只写「通过（有偶发失败，未新建议题）」不带空尾巴", () => {
     const out = withGate({ verdict: "merge", report: "" }, { exitCode: 0, output: "GATE_FLAKY", flaky: [] });
     expect(out.verdict).toBe("merge");
-    expect(out.report).toContain("通过（有偶发失败，未开票）");
+    expect(out.report).toContain("通过（有偶发失败，未新建议题）");
     expect(out.report).not.toContain("重跑才过的文件：");
   });
 
