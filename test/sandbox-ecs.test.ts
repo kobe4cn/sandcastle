@@ -380,7 +380,7 @@ async function makeFactory(
   return { factory: factory as unknown as Factory, calls, execCalls, workdir, stateEnv: { XDG_STATE_HOME: stateHome } };
 }
 
-// checkpoint 用例的四个仓库：bare（origin）→ seed（推出 main 与票分支）→ host（宿主机，建好票分支）→ task（任务里，检出票分支）。
+// checkpoint 用例的四个仓库：bare（origin）→ seed（推出 main 与议题分支）→ host（宿主机，建好议题分支）→ task（任务里，检出议题分支）。
 // The four repos of the checkpoint cases: bare (origin) → seed (pushes main and the ticket branch) → host (the host, with the
 // ticket branch created) → task (inside the task, the ticket branch checked out).
 function setupCkptRepos(prefix: string, branch: string) {
@@ -532,14 +532,14 @@ describe("ecsSandbox（E1c，#497）", () => {
     const provider = factory({}, { issue: "545" });
     const handle = await provider.create({ env: {} });
     const run = inputOf<RunTaskInput>(calls, "RunTaskCommand");
-    // 传了票号 tags 三条（没传时两条，上面的总览用例已覆盖）。
+    // 传了议题号 tags 三条（没传时两条，上面的总览用例已覆盖）。
     // With the issue number the tags count three (without it two, covered by the overview case above).
     expect(run.tags).toEqual([
       { key: "sandpipe.repo", value: repoLabel("/r/repo") },
       { key: "sandpipe.run", value: runIdForTest() },
       { key: "sandpipe.issue", value: "545" },
     ]);
-    // 票号只进 tags：容器环境变量仍是令牌 sha256 加空闲兜底寿命（任务定义的注册不读 limits，族名只哈希服务、与票号无关）。
+    // 议题号只进 tags：容器环境变量仍是令牌 sha256 加空闲兜底寿命（任务定义的注册不读 limits，族名只哈希服务、与议题号无关）。
     // The issue number only enters the tags: the container env still holds the token sha256 plus the idle fallback
     // lifetime (the task-definition registration reads no limits — the family hashes services, not the issue).
     const environment = run.overrides?.containerOverrides?.[0]?.environment ?? [];
@@ -974,9 +974,9 @@ describe("ecsSandbox（E1c，#497）", () => {
 
   // ---- Spot 回收前的 checkpoint（E4b，#516）。 / The pre-reclaim checkpoint (E4b, #516). ----
 
-  it("任务里有新提交：checkpoint 拉回宿主机旁路 ref；任务被 Spot 回收后重跑 adoptCheckpoint 快进进票分支（验收标准 1）", async () => {
-    // 现场：bare origin 推 main 和票分支；host（deps.root）是它的 clone、建了本地票分支（重跑开工前的宿主机）；
-    // task（workdir）也是 clone、检出票分支后做一个还没同步回宿主机的提交。
+  it("任务里有新提交：checkpoint 拉回宿主机旁路 ref；任务被 Spot 回收后重跑 adoptCheckpoint 快进进议题分支（验收标准 1）", async () => {
+    // 现场：bare origin 推 main 和议题分支；host（deps.root）是它的 clone、建了本地议题分支（重跑开工前的宿主机）；
+    // task（workdir）也是 clone、检出议题分支后做一个还没同步回宿主机的提交。
     // The scene: a bare origin pushed main and the ticket branch; host (deps.root) is a clone with the local ticket
     // branch (the host just before the rerun starts); task (workdir) is a clone too, checked out on the ticket
     // branch with one commit not yet synced back.
@@ -1037,7 +1037,7 @@ describe("ecsSandbox（E1c，#497）", () => {
         (e: unknown) => e,
       );
       expect(spotReclaimedLine(err)).toBe("[sandpipe] Fargate Spot 回收了沙箱任务（SpotInterruption）");
-      // 重跑开工（build 在 resetStaleBranch 之前做的事）：旁路 ref 只快进地进票分支，宿主机票分支带上任务的提交。
+      // 重跑开工（build 在 resetStaleBranch 之前做的事）：旁路 ref 只快进地进议题分支，宿主机议题分支带上任务的提交。
       // The rerun's start (what build does before resetStaleBranch): the sidecar ref fast-forwards into the ticket
       // branch, which now carries the task's commits.
       const run = (cmd: string, args: string[], timeout?: number) => trySh(cmd, ["-C", host, ...args], timeout);
@@ -1618,7 +1618,7 @@ describe("ecsSandbox（E1c，#497）", () => {
       listTasks: () => ({ taskArns: [arnOf("mine"), arnOf("other-issue"), arnOf("other-repo")] }),
       describeTasks: () => ({
         tasks: [
-          // 同仓库同票（命中）、同仓库别的票、别的仓库同号票——只有第一个算。
+          // 同仓库同议题（命中）、同仓库别的议题、别的仓库同号议题——只有第一个算。
           // Same repo same issue (the hit), same repo another issue, another repo the same issue — only the first counts.
           task(arnOf("mine"), [
             { key: "sandpipe.repo", value: repo },
@@ -1841,7 +1841,7 @@ describe("ecsSandbox 自动构建与自动注册（E1d，#498）", () => {
       const second = await factory({}, { services: svcs }).create({ env: {} });
       await second.close();
 
-      // 基础族 + 带哈希的族各注册一次：第二个 provider（另一张票）命中工厂级 memo，不再注册。
+      // 基础族 + 带哈希的族各注册一次：第二个 provider（另一个议题）命中工厂级 memo，不再注册。
       // The base and the sidecar family register once each: the second provider (another ticket) hits the factory-level memo.
       const registrations = calls.filter((c) => c.name === "RegisterTaskDefinitionCommand");
       expect(registrations).toHaveLength(2);

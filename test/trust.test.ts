@@ -1,4 +1,4 @@
-// 票作者可不可信：机器人、白名单、仓库权限 admin / write（agent 身份例外）；trusted 标签查是谁打的。
+// 议题作者可不可信：机器人、白名单、仓库权限 admin / write（agent 身份例外）；trusted 标签查是谁打的。
 import { describe, expect, it } from "vitest";
 import { createTrust, isAgentLogin, labelActorOk, needsHold } from "../src/trust.ts";
 
@@ -68,7 +68,7 @@ describe("createTrust", () => {
     expect(calls).toEqual(["bob", "carol", "bob"]);
   });
 
-  it("agent 身份开的票不可信（X / X[bot] / app/X 三种写法都算），也不查权限、不看白名单", () => {
+  it("agent 身份开的议题不可信（X / X[bot] / app/X 三种写法都算），也不查权限、不看白名单", () => {
     const { permission, calls } = fake({ x: "admin" });
     const trusted = createTrust({ permission, trustedAuthors: ["x"], agentLogin: "x" });
     expect(trusted(user("X"))).toBe(false); // 配置里转小写后 / config lowercased

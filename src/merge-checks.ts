@@ -105,7 +105,7 @@ export async function waitForChecks(
     }
     if (expired) {
       // 不因限流提前返回：额度可能在超时前恢复，照旧等到超时；命中外部额度才带 quota（完整原文，不在这里截——
-      // 调用方的 quotaError 只对 message 截 300 字，这里先截过就修不好限流字样排在 300 字之后的票，#893），
+      // 调用方的 quotaError 只对 message 截 300 字，这里先截过就修不好限流字样排在 300 字之后的议题，#893），
       // 返回值不多个 quota: undefined 键。
       // Never return early on a rate limit: the quota may recover before the deadline, so wait it out; only an
       // external quota adds quota, carrying the verbatim error untruncated (the caller's quotaError slices only the
@@ -150,7 +150,7 @@ export function isBranchProtectionError(out: string): boolean {
 /**
  * PR 验收（#662，ADR 0017）能不能自动合并的判定（纯函数）：返回不能自动合并的原因，undefined = 可以合并。
  * 顺序即判断顺序，第一个命中的原因返回：项目没开 autoMerge（默认关）→ 结论不是 merge（防御：main.ts 只对 merge
- * 结论调用，revise / human 由 #722 的结论发布说明）→ 没有依据（关联票都没有验收标准、正文又为空——依据只剩 PR 自己推出
+ * 结论调用，revise / human 由 #722 的结论发布说明）→ 没有依据（关联议题都没有验收标准、正文又为空——依据只剩 PR 自己推出
  * 的声称，AC1）→ humanMerge 缺失（#660 的约定：字段缺失 = 没检查过，fail-closed）→ humanMerge 非空（#718 的
  * 依赖 / lockfile 路径、#719 的 "audit"，逐条列出）。humanMerge 是空数组（检查过、没有变化）时放行。
  * The auto-merge decision for a passing PR acceptance (#662, ADR 0017, pure): returns the reason it can't
@@ -175,11 +175,11 @@ export function prAutoMergeBlock(
 
 /**
  * PR 验收（#662）的 human-merge 闸门（返回值就是 MergeFlowDeps.humanMergeHold 那个零参函数，main.ts 只把
- * forge 的真的读法接进来）：关联票任一带 human-merge 标签（实时 listOpenIssues，openWithLabel）或 PR 实时标签
- * 含它 → 带 { label }（票侧）或 { label, on: "pr" }；读取抛错按带标签处理（fail-closed，票侧的错误不带 on、
- * PR 侧带 on: "pr"，holdOf 的文案按此区分）。关联票已关闭时 listOpenIssues 看不到它的标签，无法确认没带 →
- * 逐张查 issueState，不是 open（closed / missing）按读不到处理，错误文案 m.reasonPrLinkedClosed（#662 decided
- * 第 3 条：fail-closed 留给人，不忽略已关闭票）；forge 没实现 prLabels（没传）也按读失败处理——和
+ * forge 的真的读法接进来）：关联议题任一带 human-merge 标签（实时 listOpenIssues，openWithLabel）或 PR 实时标签
+ * 含它 → 带 { label }（议题侧）或 { label, on: "pr" }；读取抛错按带标签处理（fail-closed，议题侧的错误不带 on、
+ * PR 侧带 on: "pr"，holdOf 的文案按此区分）。关联议题已关闭时 listOpenIssues 看不到它的标签，无法确认没带 →
+ * 逐个查 issueState，不是 open（closed / missing）按读不到处理，错误文案 m.reasonPrLinkedClosed（#662 decided
+ * 第 3 条：fail-closed 留给人，不忽略已关闭议题）；forge 没实现 prLabels（没传）也按读失败处理——和
  * humanMergeGate 的「跳过 PR 标签检查」不同，PR 验收只在实现了 listAllOpenPrs 的 forge 上启动，缺这个方法
  * 当异常情况 fail-closed（#662 decided 第 1 条口径的延续）。都过关返回 undefined（放行）。
  * The human-merge gate of PR acceptance (#662; the return value is exactly the zero-arg

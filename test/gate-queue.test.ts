@@ -1,4 +1,4 @@
-// gate-queue：门槛队列按优先级放行（PR 验收 > 票 > main 兜底让位），同档先来先得，失败也释放。
+// gate-queue：门槛队列按优先级放行（PR 验收 > 议题 > main 兜底让位），同档先来先得，失败也释放。
 // gate-queue: the gate queue releases by priority (PR acceptance > tickets > the yielding main fallback), first come first served within a tier, released on failure too.
 import { describe, expect, it } from "vitest";
 import { createGateQueue } from "../src/gate-queue.ts";
@@ -17,7 +17,7 @@ function deferred() {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("createGateQueue", () => {
-  it("兜底在等时后到的票先跑 / a ticket arriving while the fallback waits runs first", async () => {
+  it("兜底在等时后到的议题先跑 / a ticket arriving while the fallback waits runs first", async () => {
     const yields: number[] = [];
     const q = createGateQueue({ onYield: (n) => yields.push(n) });
     const events: string[] = [];
@@ -40,12 +40,12 @@ describe("createGateQueue", () => {
     expect(yields).toEqual([1]);
   });
 
-  it("PR 验收排在票前、兜底最后 / PR acceptance runs ahead of tickets, the fallback last", async () => {
+  it("PR 验收排在议题前、兜底最后 / PR acceptance runs ahead of tickets, the fallback last", async () => {
     const yields: number[] = [];
     const q = createGateQueue({ onYield: (n) => yields.push(n) });
     const events: string[] = [];
     const f1 = deferred();
-    // F1 先占住队列，再依次排进兜底、票、PR 验收（后到的反而最优先）。
+    // F1 先占住队列，再依次排进兜底、议题、PR 验收（后到的反而最优先）。
     // F1 holds the queue first, then a fallback, a ticket and a PR acceptance queue up (the last to arrive runs first).
     const rf1 = q.run(async () => (events.push("F1"), f1.promise), "fallback");
     const rf2 = q.run(async () => void events.push("F2"), "fallback");
@@ -73,7 +73,7 @@ describe("createGateQueue", () => {
     expect(events).toEqual(["A", "B"]);
   });
 
-  it("没有票时兜底照常跑 / without tickets the fallback runs as usual", async () => {
+  it("没有议题时兜底照常跑 / without tickets the fallback runs as usual", async () => {
     const yields: number[] = [];
     const q = createGateQueue({ onYield: (n) => yields.push(n) });
     const events: string[] = [];

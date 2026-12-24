@@ -18,7 +18,7 @@ import { t } from "./term.ts";
 import type { Author } from "./trust.ts";
 
 /**
- * humanMergeHold 一次判定的结果：票或 PR 带 human-merge 标签（on 标出来自哪边，缺省当「票」）、读标签出错
+ * humanMergeHold 一次判定的结果：议题或 PR 带 human-merge 标签（on 标出来自哪边，缺省当「议题」）、读标签出错
  * （同样带 on，fail-closed）、PR 上有可信作者的打回、读打回信号出错（fail-closed），或什么都没有（undefined，
  * 放行）。
  * The result of one humanMergeHold pass: the ticket or PR carries the human-merge label (on marks which side,
@@ -47,27 +47,27 @@ export type MergeFlowDeps = {
   signalSlotFreed(): void;
   leaveForHuman(reason: string): void;
   /**
-   * 给票打上 / 去掉「在等检查 / 合并」的标记（main.ts 里是 sandcastle:merging 标签）。进程在等的时候被杀掉，标签留着，
+   * 给议题打上 / 去掉「在等检查 / 合并」的标记（main.ts 里是 sandcastle:merging 标签）。进程在等的时候被杀掉，标签留着，
    * 重启后按它直接回到等检查 / 合并，不重新实现。出错只警告，由实现方兜住。
    * Put / remove the "waiting for checks / merging" mark on the ticket (the sandcastle:merging label in main.ts). If the process is killed while waiting the label stays,
    * and a restart goes straight back to waiting / merging instead of reimplementing. Errors only warn; the implementation handles them.
    */
   markMerging?(on: boolean): void;
   /**
-   * 合并前查一次开着的 main-broken 票（ADR 0007）：有挡住本票的票时返回它的票号，没有时返回 undefined。
-   * 挡住本票的票坏的是集成分支时带上 branch（#619、ADR 0016），坏的是 baseBranch 时不带——文案逐字不变。
-   * 列票出错时返回 error，由调用方按有票处理（fail-closed 留 PR）。main.ts 里是 forge.listOpenIssues。
+   * 合并前查一次开着的 main-broken 议题（ADR 0007）：有挡住本议题的议题时返回它的议题号，没有时返回 undefined。
+   * 挡住本议题的议题坏的是集成分支时带上 branch（#619、ADR 0016），坏的是 baseBranch 时不带——文案逐字不变。
+   * 列议题出错时返回 error，由调用方按有议题处理（fail-closed 留 PR）。main.ts 里是 forge.listOpenIssues。
    * Look up the open main-broken tickets once before merging (ADR 0007): returns the number of the one holding this ticket, or undefined when there's none.
    * When the holding ticket breaks an integration branch, branch comes along (#619, ADR 0016); a broken baseBranch omits it — the wording stays byte-identical.
    * A listing error returns error and the caller treats it as a hold (fail-closed, PR left open). In main.ts this is forge.listOpenIssues.
    */
   mainBrokenHold?(): { blocker: number; branch?: string } | { error: string } | undefined;
   /**
-   * 合并前重读一次票和 PR 的 human-merge 标签、再查 PR 上的打回信号（#641、#913）：票带 labels.humanMerge 时返回
+   * 合并前重读一次议题和 PR 的 human-merge 标签、再查 PR 上的打回信号（#641、#913）：议题带 labels.humanMerge 时返回
    * { label }（实际标签名，给文案用），PR 带时返回 { label, on: "pr" }；读标签出错返回 error（PR 的标签出错带
    * on: "pr"）、由调用方按带标签处理（fail-closed 留 PR）；PR 上有可信作者晚于分支最新提交的打回信号时返回
    * { sendBack }（作者 login），读打回信号出错返回 { sendBackError }（同样 fail-closed）；没有标签、没有信号
-   * 或不给这个依赖返回 undefined。on 缺省时当「票」，旧调用和旧测试不用改。和 mainBrokenHold 一样用平台实时
+   * 或不给这个依赖返回 undefined。on 缺省时当「议题」，旧调用和旧测试不用改。和 mainBrokenHold 一样用平台实时
    * 接口（不用排期时缓存的 issue.labels / forge 的 PR 视图缓存），实现进行到一半才补上的标签、等 CI 期间发的
    * 打回也生效；标签谁打的不查——它只会让合并更严，冒用也只会多留一个 PR（ADR 0006 只放宽可信截面的地方才查
    * 人）；打回信号只认可信作者（ADR 0006），由 humanMergeGate 经 sendBackHold 判。main.ts 接进 humanMergeGate
@@ -93,7 +93,7 @@ export type MergeFlowDeps = {
 };
 
 /**
- * rebase 补救的结果。held 表示是被 main-broken 票挡下的（ADR 0007），带合并流程要打的那行终端输出，
+ * rebase 补救的结果。held 表示是被 main-broken 议题挡下的（ADR 0007），带合并流程要打的那行终端输出，
  * 调用方照打、不写成合并失败。撞 forge 限流不走这个返回值（#871）：直接抛出限流错误交给外层等待。
  * The result of rebase recovery. held marks being held by a main-broken ticket (ADR 0007) and carries the terminal
  * line to print; the caller logs it instead of reporting a merge failure. A forge rate limit never comes back as
@@ -102,9 +102,9 @@ export type MergeFlowDeps = {
 export type MergeResult = { ok: true } | { ok: false; reason: string; held?: { line: string } };
 
 /**
- * 开着的 main-broken 票会不会挡住这张票：挡时返回挡它的票号，不挡时返回 undefined。
- * main-broken 票本身、它们 `## Split into` 列出的子票都不挡（两张 main-broken 票互不挡，免得修复票互相死锁）；
- * 其他的票被第一张开着的 main-broken 票挡住（ADR 0007）。子票只认列表项，和 `blockersOf` 同一口径。
+ * 开着的 main-broken 议题会不会挡住这个议题：挡时返回挡它的议题号，不挡时返回 undefined。
+ * main-broken 议题本身、它们 `## Split into` 列出的子议题都不挡（两个 main-broken 议题互不挡，免得修复议题互相死锁）；
+ * 其他的议题被第一个开着的 main-broken 议题挡住（ADR 0007）。子议题只认列表项，和 `blockersOf` 同一口径。
  * Whether an open main-broken ticket holds this ticket: the holding ticket's number when it does, undefined when not.
  * The main-broken tickets themselves and the children listed in their `## Split into` are never held (two main-broken
  * tickets never hold each other, so fix tickets can't deadlock); every other ticket is held by the first open one
@@ -145,9 +145,9 @@ export function sendBackHold(pr: ForgePr | null, command: string, trusted: (a: A
 
 /**
  * 组装合并闸门的 humanMergeHold（#913）：把原 main.ts 闭包里的三步判定抽成可测的纯函数，返回值就是
- * MergeFlowDeps.humanMergeHold 那个零参函数，main.ts 只把 forge 的真的读法接进来。顺序不变：票标签
- * （listIssues 抛错按读不到票的标签处理）→ PR 标签（prLabels 不给 = forge 没实现这个方法，跳过这步、
- * 票标签和打回信号照查；抛错按读不到 PR 的标签处理）→ 打回信号（用本模块的 sendBackHold 判，viewPr
+ * MergeFlowDeps.humanMergeHold 那个零参函数，main.ts 只把 forge 的真的读法接进来。顺序不变：议题标签
+ * （listIssues 抛错按读不到议题的标签处理）→ PR 标签（prLabels 不给 = forge 没实现这个方法，跳过这步、
+ * 议题标签和打回信号照查；抛错按读不到 PR 的标签处理）→ 打回信号（用本模块的 sendBackHold 判，viewPr
  * 返回 null 也由它兜成 fail-closed）。读失败一律按有标签 / 有信号处理（fail-closed 留 PR），结果形状
  * 和抽出前逐字一致，文案在 holdOf 里不变。
  * Assemble the merge gate's humanMergeHold (#913): the three-step judgment from the old main.ts closure extracted
@@ -163,7 +163,7 @@ type HumanMergeGateInput = {
   issueId: string;
   /** human-merge 标签的实际名字（main.ts 里是 LABEL.humanMerge）。 / The actual label name (LABEL.humanMerge in main.ts). */
   label: string;
-  /** 实时读带 human-merge 标签的开着的票，出错抛（main.ts 里是 forge.listOpenIssues）。 / Live-read the open tickets carrying human-merge, throwing on error (forge.listOpenIssues in main.ts). */
+  /** 实时读带 human-merge 标签的开着的议题，出错抛（main.ts 里是 forge.listOpenIssues）。 / Live-read the open tickets carrying human-merge, throwing on error (forge.listOpenIssues in main.ts). */
   listIssues(): { number: number }[];
   /** 实时读 PR 的标签，出错抛；不给 = forge 没实现（main.ts 里是 forge.prLabels）。 / Live-read the PR's labels, throwing on error; omit = not implemented (forge.prLabels in main.ts). */
   prLabels?(): string[];
@@ -286,8 +286,8 @@ type Hold = { reason: string; line: string };
 
 /**
  * 合并前查一次 hold：先查 human-merge 标签和 PR 上的打回信号（#641、#913，查到或读出错都返回），再查
- * main-broken（ADR 0007）；查到（有标签 / 有打回 / 有票挡住或读、列出错）返回原因加终端行，什么都没查到时返回
- * undefined。读标签 / 读打回信号 / 列票出错也返回 hold：fail-closed，评论写明读不到（和 protectedHits、
+ * main-broken（ADR 0007）；查到（有标签 / 有打回 / 有议题挡住或读、列出错）返回原因加终端行，什么都没查到时返回
+ * undefined。读标签 / 读打回信号 / 列议题出错也返回 hold：fail-closed，评论写明读不到（和 protectedHits、
  * needsReReview 一致）。
  * Look up the holds once before merging: the human-merge label and the PR's send-back signals first (#641, #913, a
  * hit or a read error returns at once), then main-broken (ADR 0007); a hit (the label / a send-back / a holding
@@ -319,7 +319,7 @@ function holdOf(issueId: string, pr: string, d: MergeFlowDeps): Hold | undefined
     if ("label" in human) {
       return {
         reason: d.M.reasonHumanMerge(human.label),
-        line: t(`  ◐ #${issueId} 票带 ${human.label} 标签，留 PR #${pr}`, `  ◐ #${issueId} the ticket carries the ${human.label} label; PR #${pr} left open`),
+        line: t(`  ◐ #${issueId} 议题带 ${human.label} 标签，留 PR #${pr}`, `  ◐ #${issueId} the ticket carries the ${human.label} label; PR #${pr} left open`),
       };
     }
     if (human.on === "pr") {
@@ -330,13 +330,13 @@ function holdOf(issueId: string, pr: string, d: MergeFlowDeps): Hold | undefined
     }
     return {
       reason: d.M.reasonHumanMergeUnknown(human.error.slice(0, 200)),
-      line: t(`  ◐ #${issueId} 读不到票的标签，留 PR #${pr}`, `  ◐ #${issueId} can't read the ticket's labels; PR #${pr} left open`),
+      line: t(`  ◐ #${issueId} 读不到议题的标签，留 PR #${pr}`, `  ◐ #${issueId} can't read the ticket's labels; PR #${pr} left open`),
     };
   }
   const hold = d.mainBrokenHold?.();
   if (!hold) return undefined;
   if ("blocker" in hold) {
-    // branch 只在挡住本票的票坏的是集成分支时给（#619）：终端行把「main 兜底测试失败」换成「`A` 兜底测试失败」，不给时逐字不变。
+    // branch 只在挡住本议题的议题坏的是集成分支时给（#619）：终端行把「main 兜底测试失败」换成「`A` 兜底测试失败」，不给时逐字不变。
     // branch comes only when the holding ticket breaks an integration branch (#619): the terminal line swaps "the fallback full test on main failed" for "`A`"; without it the wording is byte-identical.
     return {
       reason: d.M.reasonMainBroken(hold.blocker, hold.branch),
@@ -353,7 +353,7 @@ function holdOf(issueId: string, pr: string, d: MergeFlowDeps): Hold | undefined
   }
   return {
     reason: d.M.reasonMainBrokenUnknown(hold.error.slice(0, 200)),
-    line: t(`  ◐ #${issueId} 查不到开着的 main-broken 票，留 PR #${pr}`, `  ◐ #${issueId} can't list the open main-broken tickets; PR #${pr} left open`),
+    line: t(`  ◐ #${issueId} 查不到开着的 main-broken 议题，留 PR #${pr}`, `  ◐ #${issueId} can't list the open main-broken tickets; PR #${pr} left open`),
   };
 }
 
@@ -426,7 +426,7 @@ function conflictNote(pr: string, d: MergeFlowDeps): string {
 }
 
 /**
- * 等 PR 上的 forge 检查：等的时候票留在 running 里但不算空位，并放开宿主机锁；等完先移出 ciWaiting 再重新拿锁。
+ * 等 PR 上的 forge 检查：等的时候议题留在 running 里但不算空位，并放开宿主机锁；等完先移出 ciWaiting 再重新拿锁。
  * Wait for the forge checks on a PR: meanwhile the ticket stays in running but doesn't count as a slot, and the host lock is released; afterwards leave ciWaiting first, then take the lock again.
  */
 export async function waitChecksOffSlot(issueId: string, pr: string, d: MergeFlowDeps): Promise<ChecksWait> {
@@ -451,7 +451,7 @@ export async function waitChecksOffSlot(issueId: string, pr: string, d: MergeFlo
  * 返回 "merged"（直接合并或 rebase 后合并）或 "left"（已留 PR 给人）。
  * The auto-merge finish of land: when the integrity check passed, wait for checks then merge; on merge failure, branch protection leaves the PR at once, anything else goes to rebase recovery.
  * Returns "merged" (merged directly or after a rebase) or "left" (PR left for a human).
- * 整个过程票上带着 markMerging 的标记，结束（含出错）时去掉。 / The ticket carries the markMerging mark throughout; it's removed at the end (including on errors).
+ * 整个过程议题上带着 markMerging 的标记，结束（含出错）时去掉。 / The ticket carries the markMerging mark throughout; it's removed at the end (including on errors).
  */
 export async function mergeWhenReady(
   args: { issueId: string; pr: string; chainOk: boolean; brokenOut: string; rebase: () => Promise<MergeResult> },
@@ -465,7 +465,7 @@ export async function mergeWhenReady(
   }
 }
 
-/** mergeWhenReady 的主体，调用期间票上带着 markMerging 的标记。 / The body of mergeWhenReady, run while the ticket carries the markMerging mark. */
+/** mergeWhenReady 的主体，调用期间议题上带着 markMerging 的标记。 / The body of mergeWhenReady, run while the ticket carries the markMerging mark. */
 async function mergeWhenReadyMarked(
   args: { issueId: string; pr: string; chainOk: boolean; brokenOut: string; rebase: () => Promise<MergeResult> },
   d: MergeFlowDeps,
@@ -509,7 +509,7 @@ async function mergeWhenReadyMarked(
     }
   }
   // 等完检查、真正合并前先查一次 human-merge 标签和 PR 上的打回信号（#641、#913）、再查一次 main-broken
-  // （ADR 0007）：等检查期间才补上的标签 / 等 CI 期间发的打回 / 开出的票也能挡住。冲突 / 没过一致性检查的走
+  // （ADR 0007）：等检查期间才补上的标签 / 等 CI 期间发的打回 / 开出的议题也能挡住。冲突 / 没过一致性检查的走
   // 下面的 rebase 补救，那里（mergeAfterPush）会在重试合并前再查一次。
   // The human-merge label and the PR's send-back signals (#641, #913), then the main-broken lookup (ADR 0007), run
   // after the wait and right before the merge, so a label added, a send-back left while CI runs or a ticket opened
@@ -546,7 +546,7 @@ async function mergeWhenReadyMarked(
     if (!conflict) log(t(`  ↻ #${issueId} 没能直接合并，rebase 到最新的 ${d.baseRef} 后重试`, `  ↻ #${issueId} couldn't merge directly; rebasing onto the latest ${d.baseRef} and retrying`));
     const retry = await args.rebase();
     if (!retry.ok) {
-      // rebase 补救里被 main-broken 挡下（ADR 0007）：照打带票号的那行，不写成「合并失败」。
+      // rebase 补救里被 main-broken 挡下（ADR 0007）：照打带议题号的那行，不写成「合并失败」。
       // Held by a main-broken ticket inside rebase recovery (ADR 0007): log the line with the ticket number instead of reporting a merge failure.
       if (retry.held) {
         d.leaveForHuman(retry.reason);
@@ -579,7 +579,7 @@ export async function mergeAfterPush(issueId: string, pr: string, d: MergeFlowDe
   if (!checks.ok && checks.why === "timeout" && checks.quota) throw quotaError(checks.quota);
   if (!checks.ok) return { ok: false, reason: checks.why === "conflict" ? d.M.rebaseMergeFailed(conflictNote(pr, d)) : checksReason(checks, d) };
   // force-push 后、重试合并前再查一次 human-merge 标签、PR 上的打回信号（#641、#913）和 main-broken（ADR 0007）：
-  // 等检查期间才补上的标签 / 新发的打回 / 开出的票也挡得住，不调 mergePr。
+  // 等检查期间才补上的标签 / 新发的打回 / 开出的议题也挡得住，不调 mergePr。
   // The human-merge label, the PR's send-back signals (#641, #913) and the main-broken lookup (ADR 0007) run again
   // after the force-push and before the merge retries: a label added, a send-back left or a ticket opened during the
   // wait holds too, and mergePr is never called.

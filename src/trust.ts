@@ -1,8 +1,8 @@
-// 票作者可不可信：作者没有写权限的票，Sandcastle 不 prep、不开工，打 needs-triage 等有写权限的人确认（打 trusted）。
+// 议题作者可不可信：作者没有写权限的议题，Sandcastle 不 prep、不开工，打 needs-triage 等有写权限的人确认（打 trusted）。
 // 判定顺序：机器人 → 白名单（trustedAuthors）→ 仓库权限是 admin / write。查权限按登录名缓存 1 小时。
-// 机器人可信：只有仓库管理员装过的 App 才能在本仓库开票；PAT 开的票作者是 token 的主人，本来就有写权限。
+// 机器人可信：只有仓库管理员装过的 App 才能在本仓库新建议题；PAT 开的议题作者是 token 的主人，本来就有写权限。
 // 用权限接口而不是 authorAssociation：只读协作者也算 COLLABORATOR，没公开身份的组织成员会显示成 CONTRIBUTOR（#64）。
-// agent 身份例外（#190）：agent 的 token 能开票、发评论，把它当 bot 放行就成了它给自己背书，所以配了 agentLogin 就恒不可信。
+// agent 身份例外（#190）：agent 的 token 能新建议题、发评论，把它当 bot 放行就成了它给自己背书，所以配了 agentLogin 就恒不可信。
 // sandcastle:trusted 只有作者不可信时才看是谁打的：作者可信直接放行；不可信时只认宿主机身份或有 admin / write 权限的人打的（labelActorOk 查 timeline 里最近打标签的人）。
 // Whether a ticket's author is trusted: Sandcastle doesn't prep or start tickets whose author lacks write access; it labels them needs-triage and waits for a maintainer to confirm (label trusted).
 // Order: bot → allow-list (trustedAuthors) → repo permission is admin / write. Permission lookups are cached per login for an hour.
@@ -37,7 +37,7 @@ export const isAgentLogin = (login: string, agentLogin: string | undefined): boo
 /**
  * trusted 标签是不是有效的人打的：actor 为 undefined（timeline 里没这个标签的 labeled 事件）不算；agent 身份打的不算；
  * 宿主机身份（登录名两边转小写）打的算；否则要看仓库权限是不是 admin / write。bot 和 trustedAuthors 都不另算数——
- * 打标签的 App 未必有写权限，白名单是给开票的人用的，不是给确认票的人用的。
+ * 打标签的 App 未必有写权限，白名单是给新建议题的人用的，不是给确认议题的人用的。
  * Whether the trusted label was applied by someone who counts: undefined (no labelled event for it in the timeline) doesn't
  * count; the agent identity doesn't; the host identity does (logins lowercased on both sides); otherwise the repo permission
  * must be admin / write. Neither the bot flag nor trustedAuthors counts here — an App that can label needn't have write
@@ -82,7 +82,7 @@ export function createTrust(deps: {
 }
 
 /**
- * 这张票要不要挡住：先判作者——可信就直接放行，不看 trusted 标签是谁打的（作者有写权限，票不需要别人确认，也省一次 timeline 调用）；
+ * 这个议题要不要挡住：先判作者——可信就直接放行，不看 trusted 标签是谁打的（作者有写权限，议题不需要别人确认，也省一次 timeline 调用）；
  * 作者不可信时，带 trusted 标签才看 labelOk（谁打的标签），不带标签就挡。isTrusted、labelOk 出错照旧抛出，由调用方 fail-closed。
  * Whether to hold this ticket: the author comes first — a trusted one passes regardless of who applied the trusted label
  * (they have write access, so no one else needs to confirm, and a timeline call is saved); an untrusted author with the

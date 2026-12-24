@@ -1,10 +1,10 @@
 // 挂载审计与最小挂载（S04a，#218，ADR 0008）。上游 @ai-hero/sandcastle 0.12 的 bind mount 沙箱每个阶段挂两样东西（2026-11-29 podman inspect 实测）：
-// - 工作区：票的 worktree（implement / review / revise / fix / re-review / 门槛 / rebase、main 兜底检查都在这里）；prep 挂从 origin/main 新建的专用 worktree（#844）；
+// - 工作区：议题的 worktree（implement / review / revise / fix / re-review / 门槛 / rebase、main 兜底检查都在这里）；prep 挂从 origin/main 新建的专用 worktree（#844）；
 //   工作区就是宿主机工作目录本身（head 模式）是流水线已不再使用、保留兼容的路径；
 // - 宿主仓库的整个 .git，可写、路径与宿主机相同（worktree 的提交要写 objects、refs 和 worktrees/<名字>）。
 // 两个风险：.git 可写时 agent 能改 hooks / config（core.hooksPath、core.fsmonitor），宿主机下次跑 git 就在宿主机上执行它的代码，
 // 也能改 refs/remotes/origin/main 让宿主机算错改动范围；工作区是宿主机工作目录本身时（head 模式，兼容路径），里面的 .sandcastle/.env（Claude token、GH_TOKEN、通知 webhook……）容器里直接读得到。
-// mounts.mode "minimal"（限制模式）收窄：.git 整体只读，只把提交要写的 objects、logs、本票分支所在的 refs 目录和本 worktree 的 gitdir 叠成可写；
+// mounts.mode "minimal"（限制模式）收窄：.git 整体只读，只把提交要写的 objects、logs、本议题分支所在的 refs 目录和本 worktree 的 gitdir 叠成可写；
 // head 兼容路径下宿主机工作目录整体只读、凭据文件用 /dev/null 盖住。"default"（兼容模式）挂载照旧，只报告风险。
 // planMounts 是纯函数：provider（podman.ts）按它生成 -v 参数，doctor 按它列每阶段的访问清单，所以两边与 podman inspect 一致。
 //
@@ -51,7 +51,7 @@ export interface MountContext {
   mode: MountsMode;
   hostRepoPath: string;
   worktreePath: string;
-  /** 本 worktree 检出的分支（票阶段如 sandcastle/issue-218，prep 是 sandcastle/prep-base）。 / The branch this worktree has checked out (sandcastle/issue-218 for ticket stages, sandcastle/prep-base for prep). */
+  /** 本 worktree 检出的分支（议题阶段如 sandcastle/issue-218，prep 是 sandcastle/prep-base）。 / The branch this worktree has checked out (sandcastle/issue-218 for ticket stages, sandcastle/prep-base for prep). */
   branch?: string;
   /** 本 worktree 在宿主 .git 里的 gitdir（.git/worktrees/<名字>）。 / This worktree's gitdir inside the host .git (.git/worktrees/<name>). */
   gitWorktreeDir?: string;
@@ -86,8 +86,8 @@ export function planMounts(mounts: readonly MountSpec[], ctx: MountContext): Pla
       if (headMode) continue;
       for (const p of writableGitPaths(gitDir, ctx)) out.push({ hostPath: p, sandboxPath: join(m.sandboxPath, p.slice(gitDir.length)), readonly: false, kind: "git-writable" });
     } else if (!m.readonly && m.hostPath.startsWith(`${gitDir}/`)) {
-      // 上游保护 git 控制文件时为叠只读层挂进来的可写锚点（.git/worktrees、.git/worktrees/<各票>，#359）：.git 已整体只读，
-      // 本票要写的已在上面叠好，其余一律去掉，免得别的票的 gitdir 可写、或盖住本票的可写 gitdir。只读的保护挂载照样保留。
+      // 上游保护 git 控制文件时为叠只读层挂进来的可写锚点（.git/worktrees、.git/worktrees/<各议题>，#359）：.git 已整体只读，
+      // 本议题要写的已在上面叠好，其余一律去掉，免得别的议题的 gitdir 可写、或盖住本议题的可写 gitdir。只读的保护挂载照样保留。
       // Writable anchors upstream mounts to layer its read-only git control files (.git/worktrees, .git/worktrees/<each ticket>, #359):
       // .git is already read-only and this ticket's writes are layered above, so the rest are dropped — otherwise other tickets' gitdirs
       // stay writable or this ticket's writable gitdir gets covered. Read-only protections are kept.
@@ -98,7 +98,7 @@ export function planMounts(mounts: readonly MountSpec[], ctx: MountContext): Pla
 }
 
 /**
- * worktree 提交要写的 .git 子目录：objects、logs、本票分支 ref 所在目录（refs/heads/sandcastle 之类）、本 worktree 的 gitdir。
+ * worktree 提交要写的 .git 子目录：objects、logs、本议题分支 ref 所在目录（refs/heads/sandcastle 之类）、本 worktree 的 gitdir。
  * 分支没有斜杠时 ref 目录就是 refs/heads 本身（main 等本地分支随之可写，记为残留风险）。
  * The .git subdirectories a worktree commit writes: objects, logs, the directory holding this ticket's branch ref (refs/heads/sandcastle and the like), and this worktree's gitdir.
  * A branch without a slash puts its ref directly in refs/heads (making main and other local branches writable — recorded as a residual risk).
@@ -112,7 +112,7 @@ export function writableGitPaths(gitDir: string, ctx: Pick<MountContext, "branch
 
 /** 一条残留风险。 / One residual risk. */
 export interface MountRisk {
-  /** high：能逃出沙箱或拿到凭据；low：只影响同机其他票（ADR 0008 不防）。 / high: can escape the sandbox or reach credentials; low: only affects other tickets on the machine (not defended by ADR 0008). */
+  /** high：能逃出沙箱或拿到凭据；low：只影响同机其他议题（ADR 0008 不防）。 / high: can escape the sandbox or reach credentials; low: only affects other tickets on the machine (not defended by ADR 0008). */
   level: "high" | "low";
   text: string;
 }
@@ -128,7 +128,7 @@ export function mountRisks(planned: readonly PlannedMount[]): MountRisk[] {
   if (git && !git.readonly) risks.push({ level: "high", text: t("宿主 .git 可写：hooks、config 可被改写，宿主机下次跑 git 时执行；origin/main 等 refs 也能改", "host .git is writable: hooks and config can be rewritten and run the next time the host runs git; refs such as origin/main can be moved too") });
   if (checkout && !checkout.readonly) risks.push({ level: "high", text: t("宿主机工作目录可写挂载，git 忽略的凭据文件（.sandcastle/.env 等）可读", "the host checkout is mounted writable, and git-ignored credential files (.sandcastle/.env and others) are readable") });
   if (git?.readonly && planned.some((m) => m.kind === "git-writable")) {
-    risks.push({ level: "low", text: t("objects、logs 和同一 refs 目录下其他票的分支仍可写（同机跨票不防，ADR 0008）", "objects, logs and other tickets' branches in the same refs directory stay writable (cross-ticket attacks on one machine aren't defended, ADR 0008)") });
+    risks.push({ level: "low", text: t("objects、logs 和同一 refs 目录下其他议题的分支仍可写（同机跨议题不防，ADR 0008）", "objects, logs and other tickets' branches in the same refs directory stay writable (cross-ticket attacks on one machine aren't defended, ADR 0008)") });
   }
   if (checkout?.readonly) risks.push({ level: "low", text: t("只盖住了已知的凭据文件，git 忽略的其他文件仍可读", "only known credential files are covered and other git-ignored files stay readable") });
   return risks;
@@ -155,7 +155,7 @@ export interface StageMounts {
 
 /**
  * 每阶段的访问清单（doctor 用）：prep 挂从 origin/main 新建的专用 worktree（分支 sandcastle/prep-base，目录 .sandcastle/worktrees/sandcastle-prep-base）；
- * 票的各阶段（implement / review / revise / fix / re-review / 门槛 / rebase）共用票的 worktree；main 兜底检查用自己的 worktree。
+ * 议题的各阶段（implement / review / revise / fix / re-review / 门槛 / rebase）共用议题的 worktree；main 兜底检查用自己的 worktree。
  * worktree 路径和分支按流水线的命名（.sandcastle/worktrees/sandcastle-issue-<n>、sandcastle/issue-<n>）给出示例。
  * The per-stage access list (for doctor): prep mounts a dedicated worktree freshly created from origin/main (branch sandcastle/prep-base, directory .sandcastle/worktrees/sandcastle-prep-base);
  * a ticket's stages (implement / review / revise / fix / re-review / gate / rebase) share the ticket's worktree; the main fallback check has its own.
@@ -172,7 +172,7 @@ export function stageMounts(hostRepoPath: string, mode: MountsMode, exists: (pat
   };
   return [
     stage("prep", join(hostRepoPath, ".sandcastle", "worktrees", "sandcastle-prep-base"), PREP_BRANCH, "sandcastle-prep-base"),
-    stage(t("票（implement / review / revise / fix / re-review / 门槛 / rebase）", "ticket (implement / review / revise / fix / re-review / gate / rebase)"), join(hostRepoPath, ".sandcastle", "worktrees", "sandcastle-issue-<n>"), "sandcastle/issue-<n>", "sandcastle-issue-<n>"),
+    stage(t("议题（implement / review / revise / fix / re-review / 门槛 / rebase）", "ticket (implement / review / revise / fix / re-review / gate / rebase)"), join(hostRepoPath, ".sandcastle", "worktrees", "sandcastle-issue-<n>"), "sandcastle/issue-<n>", "sandcastle-issue-<n>"),
     stage(t("main 兜底检查", "main fallback check"), join(hostRepoPath, ".sandcastle", "worktrees", "sandcastle-main-check-<sha>"), "sandcastle/main-check-<sha>", "sandcastle-main-check-<sha>"),
   ];
 }

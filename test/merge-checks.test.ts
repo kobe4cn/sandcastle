@@ -244,11 +244,11 @@ describe("prAutoMergeBlock", () => {
     expect(prAutoMergeBlock({ ...ok, verdict: "revise" }, M)).toBe(M.reasonPrNotMerge);
   });
 
-  it("没有关联票验收标准且正文为空 → 留给人（依据只剩推出的声称，AC1）", () => {
+  it("没有关联议题验收标准且正文为空 → 留给人（依据只剩推出的声称，AC1）", () => {
     expect(prAutoMergeBlock({ ...ok, hasTicketCriteria: false, body: "  \n\t" }, M)).toBe(M.reasonPrNoBasis);
   });
 
-  it("没有关联票验收标准但正文非空 → 放行（AC1 的「或非空 PR 正文」）", () => {
+  it("没有关联议题验收标准但正文非空 → 放行（AC1 的「或非空 PR 正文」）", () => {
     expect(prAutoMergeBlock({ ...ok, hasTicketCriteria: false }, M)).toBeUndefined();
   });
 
@@ -291,24 +291,24 @@ describe("prHumanMergeHold", () => {
       m: M,
     });
 
-  it("关联票带 human-merge → 留，票侧 { label }（AC2）", () => {
+  it("关联议题带 human-merge → 留，议题侧 { label }（AC2）", () => {
     expect(hold({ open: [{ number: 42 }] })()).toEqual({ label: HM });
   });
 
-  it("PR 带 human-merge、票不带 → 留，{ label, on: \"pr\" }（AC2）", () => {
+  it("PR 带 human-merge、议题不带 → 留，{ label, on: \"pr\" }（AC2）", () => {
     expect(hold({ prLabels: [HM] })()).toEqual({ label: HM, on: "pr" });
   });
 
-  it("关联票已关闭（listOpenIssues 看不到它的标签）→ error 带 reasonPrLinkedClosed，fail-closed（decided 第 3 条）", () => {
+  it("关联议题已关闭（listOpenIssues 看不到它的标签）→ error 带 reasonPrLinkedClosed，fail-closed（decided 第 3 条）", () => {
     expect(hold({ states: { "42": "closed" } })()).toEqual({ error: M.reasonPrLinkedClosed(42) });
     expect(hold({ states: { "42": "missing" } })()).toEqual({ error: M.reasonPrLinkedClosed(42) });
   });
 
-  it("issueState 抛错 → error（票侧），fail-closed", () => {
+  it("issueState 抛错 → error（议题侧），fail-closed", () => {
     expect(hold({ states: { "42": Object.assign(new Error("gh failed"), { stderr: "gh: 500" }) } })()).toEqual({ error: "gh: 500" });
   });
 
-  it("openWithLabel 抛错 → error（票侧），不再往下查", () => {
+  it("openWithLabel 抛错 → error（议题侧），不再往下查", () => {
     expect(hold({ open: Object.assign(new Error("gh failed"), { stderr: "gh: 500" }) })()).toEqual({ error: "gh: 500" });
   });
 
@@ -320,12 +320,12 @@ describe("prHumanMergeHold", () => {
     expect(hold({ noPrLabels: true })()).toEqual({ error: M.reasonPrLabelsMissing, on: "pr" });
   });
 
-  it("关联票都开着、PR 没标签 → undefined，放行", () => {
+  it("关联议题都开着、PR 没标签 → undefined，放行", () => {
     expect(hold({})()).toBeUndefined();
     expect(hold({ closing: ["42", "43"], states: { "42": "open", "43": "open" } })()).toBeUndefined();
   });
 
-  it("票侧命中优先于 PR 侧：票带标签时不再读 PR（PR 标签抛错也不影响）", () => {
+  it("议题侧命中优先于 PR 侧：议题带标签时不再读 PR（PR 标签抛错也不影响）", () => {
     expect(hold({ open: [{ number: 42 }], prLabels: Object.assign(new Error("gh failed"), { stderr: "gh: 500" }) })()).toEqual({ label: HM });
   });
 });

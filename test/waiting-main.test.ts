@@ -3,24 +3,24 @@ import { isAfterMainFix, keepWaitingMainOnQuota, labelsToRemoveOnLeave, labelsTo
 import { mainBrokenHolding } from "../src/target-branch.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 
-/** main-broken 修好后的恢复（#86）：waiting-main 候选里哪些票这一轮可以回到合并流程。 */
+/** main-broken 修好后的恢复（#86）：waiting-main 候选里哪些议题这一轮可以回到合并流程。 */
 describe("resumableWaitingMain", () => {
   const issue = (number: number, body = "") => ({ number, body });
 
-  it("没有开着的 main-broken 票 → 全部可恢复", () => {
+  it("没有开着的 main-broken 议题 → 全部可恢复", () => {
     expect(resumableWaitingMain([issue(7), issue(8)], [])).toEqual([7, 8]);
   });
 
-  it("别的 main-broken 票还开着 → 不可恢复", () => {
+  it("别的 main-broken 议题还开着 → 不可恢复", () => {
     expect(resumableWaitingMain([issue(7), issue(8)], [issue(31, "")])).toEqual([]);
   });
 
-  it("本票是开着的 main-broken 票 ## Split into 的子票 → 可恢复，别的票照旧被挡", () => {
+  it("本议题是开着的 main-broken 议题 ## Split into 的子议题 → 可恢复，别的议题照旧被挡", () => {
     expect(resumableWaitingMain([issue(7), issue(33)], [issue(31, "## Split into\n\n- [ ] #32\n- #33")])).toEqual([33]);
   });
 
-  it("开着的 main-broken 票带 branch:A 时，目标 B 的候选照常恢复（mainBrokenHolding 组合，AC1）", () => {
-    // 调用方（resumeWaitingMain）先按候选的目标分支筛开着的 main-broken 票，再判挡不挡
+  it("开着的 main-broken 议题带 branch:A 时，目标 B 的候选照常恢复（mainBrokenHolding 组合，AC1）", () => {
+    // 调用方（resumeWaitingMain）先按候选的目标分支筛开着的 main-broken 议题，再判挡不挡
     const broken = { number: 31, body: "", labels: ["branch:A"] };
     const candidate = issue(7);
     expect(resumableWaitingMain([candidate], mainBrokenHolding([broken], "B", "main"))).toEqual([7]);
@@ -30,7 +30,7 @@ describe("resumableWaitingMain", () => {
   });
 });
 
-/** 票离开 pr-open / merging（打回、没 PR 交回调度）时一并去掉 waiting-main，免得别的原因留下的 PR 被自动恢复合并。 */
+/** 议题离开 pr-open / merging（打回、没 PR 交回调度）时一并去掉 waiting-main，免得别的原因留下的 PR 被自动恢复合并。 */
 describe("labelsToRemoveOnLeave", () => {
   it("打回（离开 pr-open）→ 去掉 pr-open 和 waiting-main", () => {
     expect(labelsToRemoveOnLeave(DEFAULT_LABELS, "prOpen")).toEqual(["sandcastle:pr-open", "sandcastle:waiting-main"]);
@@ -41,7 +41,7 @@ describe("labelsToRemoveOnLeave", () => {
   });
 });
 
-/** 恢复时先打 merging 再去 pr-open：打 merging 失败就不去 pr-open，免得票只剩 picked 被 plan 重新实现。 */
+/** 恢复时先打 merging 再去 pr-open：打 merging 失败就不去 pr-open，免得议题只剩 picked 被 plan 重新实现。 */
 describe("shouldRemovePrOpenOnResume", () => {
   it("打 merging 成功 → 去 pr-open", () => {
     expect(shouldRemovePrOpenOnResume(true)).toBe(true);
@@ -63,7 +63,7 @@ describe("removeWaitingMainAfterResume", () => {
     expect(removeWaitingMainAfterResume("autoMergeOff")).toBe(true);
   });
 
-  it("rebase 后又被新开的 main-broken 票挡住 → 保留 waiting-main（#86 行为不变）", () => {
+  it("rebase 后又被新开的 main-broken 议题挡住 → 保留 waiting-main（#86 行为不变）", () => {
     expect(removeWaitingMainAfterResume("held")).toBe(false);
   });
 
@@ -73,12 +73,12 @@ describe("removeWaitingMainAfterResume", () => {
 });
 
 /**
- * afterMainFix 恢复撞 forge 限流（#871）：等待不是以重跑成功结束（取消、进程被杀）时，票上不能留下
+ * afterMainFix 恢复撞 forge 限流（#871）：等待不是以重跑成功结束（取消、进程被杀）时，议题上不能留下
  * 「有 waiting-main、没有 merging」——那样重新实现后别的原因留下的 PR 会被 resumeWaitingMain 自动合并（fail-closed）。
  */
 describe("afterMainFix 恢复撞限流时的标签（#871）", () => {
   const { merging, waitingMain } = DEFAULT_LABELS;
-  // 模拟：resumeMerging 限流分支后票上的标签（finally 已摘掉 merging，pr-open 早被摘），再按是否取消收尾。
+  // 模拟：resumeMerging 限流分支后议题上的标签（finally 已摘掉 merging，pr-open 早被摘），再按是否取消收尾。
   function labelsAfterWait(mergingRelabelled: boolean, ended: "cancelled" | "killed"): string[] {
     let labels = [DEFAULT_LABELS.picked, waitingMain];
     if (mergingRelabelled) labels.push(merging);
@@ -118,7 +118,7 @@ describe("afterMainFix 恢复撞限流时的标签（#871）", () => {
   });
 });
 
-/** 去标签前中断的票下一轮仍带 waiting-main、仍是 afterMainFix（#119），不退化成普通的中断恢复。 */
+/** 去标签前中断的议题下一轮仍带 waiting-main、仍是 afterMainFix（#119），不退化成普通的中断恢复。 */
 describe("isAfterMainFix", () => {
   it("去标签前中断（还带 merging + waiting-main）→ 下一轮仍是 afterMainFix，走强制 rebase", () => {
     expect(isAfterMainFix([DEFAULT_LABELS.picked, DEFAULT_LABELS.merging, DEFAULT_LABELS.waitingMain], DEFAULT_LABELS.waitingMain)).toBe(true);

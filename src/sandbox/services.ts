@@ -2,10 +2,10 @@
 // 接到项目网络上（internal 接 egress 的 internal 网络；default 建项目自建的普通 bridge 网络，沙箱也改接这张网），打归属 label，
 // 就绪后经 stdin 做管理员初始化。密码只用 newPassword 生成、存内存、登记脱敏；postgres 经 -e POSTGRES_PASSWORD 传入
 //（只有宿主机 podman inspect 看得到，沙箱看不到），redis 的 ACL 文本经 stdin 送进容器，都不进命令行参数。
-// 每票租户（S07c）也在这里：createTenants / dropTenants 按票建删租户（pg 的库加角色、redis 的 ACL 用户），SQL / ACL 文本同样经 stdin。
+// 每议题租户（S07c）也在这里：createTenants / dropTenants 按议题建删租户（pg 的库加角色、redis 的 ACL 用户），SQL / ACL 文本同样经 stdin。
 // Per-ticket tenants (S07c) also live here: createTenants / dropTenants create and drop a ticket's tenants (postgres database plus role,
 // redis ACL user), with the SQL / ACL texts fed via stdin the same way.
-// 每票独立实例（S07e、#318）也在这里：mode 为 perTicket 的服务不起共享容器，而是 createTenants 每次建租户时单独起一个容器
+// 每个议题独立实例（S07e、#318）也在这里：mode 为 perTicket 的服务不起共享容器，而是 createTenants 每次建租户时单独起一个容器
 //（名字带租户名、label 加 issue / tenant / expires），就绪和管理员初始化都在这个容器里做，交付结束时整个容器 rm -f -v（连匿名卷，#465）。
 // Per-ticket instances (S07e, #318) live here too: a service with mode "perTicket" gets no shared container — createTenants starts
 // one container per tenant instead (name carries the tenant name, labels add issue / tenant / expires), readiness and admin init
@@ -45,7 +45,7 @@ export const EXEC_STDIN_TIMEOUT_MS = 30_000;
 /**
  * execStdin 超时（#917）：容器里的命令没在限额内退出——macOS 的 podman exec -i 偶发不把 stdin 的 EOF 传进容器，psql / redis-cli
  * 停在未结束的最后一行上不退出。带容器名和 argv 便于定位；不带 input（里面有租户密码和 AUTH）。措辞避开 lifecycle 的 TRANSIENT
- *（不出现 timed out / 命令超时 / early EOF），免得被当成瞬时错误整票重跑。
+ *（不出现 timed out / 命令超时 / early EOF），免得被当成瞬时错误整个议题重跑。
  * execStdin timeout (#917): the command in the container didn't exit within the limit — macOS's podman exec -i occasionally fails to pass
  * stdin's EOF into the container and psql / redis-cli stall on the unterminated last line forever. Carries the container and argv for
  * locating it, never the input (it holds tenant passwords and AUTH). The wording avoids lifecycle's TRANSIENT keywords ("timed out",
@@ -77,7 +77,7 @@ export function serviceContainerName(repoHash6: string, kind: ServiceKind, pid: 
 }
 
 /**
- * 归属 label（ADR 0011 的回收依据）：仓库、属主进程（`<pid>@<host>`）、服务种类。`sandpipe.expires` 本票不打——共享容器靠属主回收。
+ * 归属 label（ADR 0011 的回收依据）：仓库、属主进程（`<pid>@<host>`）、服务种类。`sandpipe.expires` 本议题不打——共享容器靠属主回收。
  * machine（#628）是 `machineId()` 的稳定机器标识，macOS 上 hostname 会随网络变，回收判定先比它；取不到（undefined）就不打这个 label，
  * 旧容器没有它时 foreignServiceContainers 退回比 owner 里的 host。调用方显式传（ensureServices / createTenants 传 machineId()），
  * 缺省不打——测试因此不读宿主机的 machine-id。
@@ -92,17 +92,17 @@ export function serviceLabels(repoHash6: string, kind: ServiceKind, pid: number,
   return labels;
 }
 
-/** 单票时长的默认值（runPolicy.timeouts.ticketS 没配时）：6 小时。 / The default per-ticket duration when runPolicy.timeouts.ticketS is unset: 6 hours. */
+/** 单个议题时长的默认值（runPolicy.timeouts.ticketS 没配时）：6 小时。 / The default per-ticket duration when runPolicy.timeouts.ticketS is unset: 6 hours. */
 const DEFAULT_TICKET_S = 6 * 3600;
-/** perTicket 容器 expires 的余量：单票时长之上再加 1 小时，免得门槛跑满整票时长的票刚交付完容器就成遗留。 / The grace on a perTicket container's expires: 1 hour on top of the ticket duration, so a ticket that runs its full length doesn't leave a stale container the moment the delivery ends. */
+/** perTicket 容器 expires 的余量：单个议题时长之上再加 1 小时，免得门槛跑满整个议题时长的议题刚交付完容器就成遗留。 / The grace on a perTicket container's expires: 1 hour on top of the ticket duration, so a ticket that runs its full length doesn't leave a stale container the moment the delivery ends. */
 const EXPIRES_GRACE_S = 3600;
 
-/** perTicket 实例的容器名：`sandpipe-svc-<仓库哈希6>-<kind>-<租户名>`，沙箱用容器名当主机名访问（不打 --network-alias，两票的别名不会撞）。4 位票号或 main 正好 63 字节（DNS 单段上限），更长的票号会超。 / A perTicket instance's container name: `sandpipe-svc-<repo hash 6>-<kind>-<tenant>`; sandboxes reach it by the container name as host (no --network-alias, so two tickets never collide on one). A 4-digit issue or "main" lands exactly on 63 bytes (the DNS label limit); longer issues overflow. */
+/** perTicket 实例的容器名：`sandpipe-svc-<仓库哈希6>-<kind>-<租户名>`，沙箱用容器名当主机名访问（不打 --network-alias，两个议题的别名不会撞）。4 位议题号或 main 正好 63 字节（DNS 单段上限），更长的议题号会超。 / A perTicket instance's container name: `sandpipe-svc-<repo hash 6>-<kind>-<tenant>`; sandboxes reach it by the container name as host (no --network-alias, so two tickets never collide on one). A 4-digit issue or "main" lands exactly on 63 bytes (the DNS label limit); longer issues overflow. */
 export function perTicketContainerName(repoHash6: string, kind: ServiceKind, tenant: string): string {
   return `sandpipe-svc-${repoHash6}-${kind}-${tenant}`;
 }
 
-/** perTicket 实例的 label：共享那三个（serviceLabels）之外再加 issue、tenant、expires——expires 是 now + 单票时长（ticketS，缺省 6 小时）+ 1 小时余量的 ISO 时间，到期后 staleServiceContainers 把它列进回收；machine 透传给 serviceLabels（#628）。 / A perTicket instance's labels: the three shared ones (serviceLabels) plus issue, tenant and expires — expires is the ISO time at now + the ticket duration (ticketS, 6 hours by default) + a 1-hour grace, and staleServiceContainers lists the container for recovery once past it; machine passes through to serviceLabels (#628). */
+/** perTicket 实例的 label：共享那三个（serviceLabels）之外再加 issue、tenant、expires——expires 是 now + 单个议题时长（ticketS，缺省 6 小时）+ 1 小时余量的 ISO 时间，到期后 staleServiceContainers 把它列进回收；machine 透传给 serviceLabels（#628）。 / A perTicket instance's labels: the three shared ones (serviceLabels) plus issue, tenant and expires — expires is the ISO time at now + the ticket duration (ticketS, 6 hours by default) + a 1-hour grace, and staleServiceContainers lists the container for recovery once past it; machine passes through to serviceLabels (#628). */
 export function perTicketLabels(repoHash6: string, kind: ServiceKind, pid: number, o: { issue: string; tenant: string; now: Date; ticketS?: number; machine?: string | undefined }): Record<string, string> {
   return {
     ...serviceLabels(repoHash6, kind, pid, o.machine),
@@ -218,7 +218,7 @@ export function foreignServiceError(foreign: readonly ServiceContainer[], host: 
  * service by the kind as host name), one --label per label, one -e per env entry (postgres's POSTGRES_PASSWORD goes through here); redis
  * replaces the default command with the no-persistence `redis-server --save "" --appendonly no` (test data dies with the container instead of landing in an image-layer volume).
  */
-export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: string; network: string; labels: Record<string, string>; env: Record<string, string>; /** 打 --network-alias <kind>（shared 的默认）：沙箱里用 kind 当 DNS 主机名访问；perTicket 用容器名访问，传 false 不打别名，免得两票的别名冲突。 / Emits --network-alias <kind> (the shared default): sandboxes reach a shared container by the kind as DNS host; a perTicket instance is reached by its container name and passes false so two tickets never collide on an alias. */ alias?: boolean }): string[] {
+export function serviceRunArgs(o: { name: string; kind: ServiceKind; image: string; network: string; labels: Record<string, string>; env: Record<string, string>; /** 打 --network-alias <kind>（shared 的默认）：沙箱里用 kind 当 DNS 主机名访问；perTicket 用容器名访问，传 false 不打别名，免得两个议题的别名冲突。 / Emits --network-alias <kind> (the shared default): sandboxes reach a shared container by the kind as DNS host; a perTicket instance is reached by its container name and passes false so two tickets never collide on an alias. */ alias?: boolean }): string[] {
   return [
     "run", "-d", "--name", o.name,
     "--network", o.network, ...(o.alias === false ? [] : ["--network-alias", o.kind]),
@@ -242,7 +242,7 @@ export function containerRmArgs(name: string): string[] {
   return ["rm", "-f", "-v", name];
 }
 
-/** 一次成功启动后的服务：network 是它们和沙箱同接的网络，containers 按服务种类给容器名、DNS 主机名（= --network-alias）和管理员密码（只列 shared 的；perTicket 的实例由 createTenants 按票起、不在这里）。 / The services after one successful start: network is the one they share with sandboxes; containers maps each kind to its name, DNS host (= --network-alias) and admin password (shared ones only — a perTicket instance is started per ticket by createTenants and isn't listed here). */
+/** 一次成功启动后的服务：network 是它们和沙箱同接的网络，containers 按服务种类给容器名、DNS 主机名（= --network-alias）和管理员密码（只列 shared 的；perTicket 的实例由 createTenants 按议题起、不在这里）。 / The services after one successful start: network is the one they share with sandboxes; containers maps each kind to its name, DNS host (= --network-alias) and admin password (shared ones only — a perTicket instance is started per ticket by createTenants and isn't listed here). */
 export type RunningServices = { network: string; containers: Partial<Record<ServiceKind, { name: string; host: ServiceKind; adminPassword: string }>> };
 
 /** ensureServices 的选项；exec / sleep / onCreated 注入以便测试。 / ensureServices options; exec / sleep / onCreated are injected for tests. */
@@ -270,7 +270,7 @@ let started: Promise<RunningServices> | undefined;
 /**
  * 确保共享服务容器就绪，每个进程只跑一次（写法照 ensureEgress）：建网络（缺了才建，internal 建 --internal 的——这时
  * ensureEgress 还没跑过），每个声明为 shared 的服务先 `rm -f -v` 同名容器再 run、onCreated、轮询就绪、经 stdin 做管理员初始化；
- * 声明为 perTicket 的服务在这里跳过（每票的容器由 createTenants 起），全是 perTicket 时只建网络、containers 为空但返回值有值。
+ * 声明为 perTicket 的服务在这里跳过（每个议题的容器由 createTenants 起），全是 perTicket 时只建网络、containers 为空但返回值有值。
  * 失败时清掉缓存的 Promise，下次调用重试。管理员密码 newPassword 生成、只存内存、registerSecret 登记脱敏。
  * Make sure the shared service containers are up, once per process (mirroring ensureEgress): create the network if missing
  * (--internal in internal mode — ensureEgress hasn't run yet at that point), and for each service declared shared `rm -f -v` the
@@ -321,7 +321,7 @@ const startServices = async (podman: Podman, o: EnsureServicesOptions): Promise<
   const containers: RunningServices["containers"] = {};
   for (const kind of ["postgres", "redis"] as const satisfies readonly ServiceKind[]) {
     const cfg = o.services[kind];
-    // perTicket 的服务不在这里起（这里每进程只跑一次、起容器却是每票的事）：createTenants 建租户时单独起，网络照建。
+    // perTicket 的服务不在这里起（这里每进程只跑一次、起容器却是每个议题的事）：createTenants 建租户时单独起，网络照建。
     // A perTicket service doesn't start here (this runs once per process while instances are per ticket): createTenants starts
     // one per tenant, but the network is still created.
     if (cfg === undefined || cfg.mode === "perTicket") continue;
@@ -405,7 +405,7 @@ export function execStdin(container: string, argv: string[], input: string, time
   });
 }
 
-/** 一个建好的每票租户（S07c、ADR 0011）：name 是租户名（pg 的库和角色、redis 的 ACL 用户同名），password 只在内存里，env 是进沙箱的连接变量；perTicket 的实例（S07e）另有 container——dropTenants 见它直接 rm -f -v 整个容器。 / One created per-ticket tenant (S07c, ADR 0011): name is the tenant name (the postgres database and role, the redis ACL user — all the same), password memory-only, env the connection variables for the sandbox; a perTicket instance (S07e) also carries container — dropTenants sees it and removes the whole container. */
+/** 一个建好的每议题租户（S07c、ADR 0011）：name 是租户名（pg 的库和角色、redis 的 ACL 用户同名），password 只在内存里，env 是进沙箱的连接变量；perTicket 的实例（S07e）另有 container——dropTenants 见它直接 rm -f -v 整个容器。 / One created per-ticket tenant (S07c, ADR 0011): name is the tenant name (the postgres database and role, the redis ACL user — all the same), password memory-only, env the connection variables for the sandbox; a perTicket instance (S07e) also carries container — dropTenants sees it and removes the whole container. */
 export type Tenant = { kind: ServiceKind; name: string; password: string; env: Record<string, string>; container?: string };
 
 /** createTenants 的选项：repo / issue / now 拼进租户名（同 TenantNameInput），rand 注入以便测试，缺省随机 4 位 hex；podman 起 perTicket 的实例（main 传 podmanRun），sleep / onCreated 注入以便测试（onCreated main 传 trackContainer），ticketS 算 expires 用；execTimeoutMs 是建租户 exec 的超时（#917），缺省 EXEC_STDIN_TIMEOUT_MS。 / createTenants options: repo / issue / now feed the tenant name (as TenantNameInput); rand is injected for tests and defaults to a random 4-hex string; podman starts perTicket instances (main passes podmanRun); sleep / onCreated are injected for tests (main passes trackContainer as onCreated); ticketS feeds the expires computation; execTimeoutMs is the tenant-creation exec timeout (#917), defaulting to EXEC_STDIN_TIMEOUT_MS. */
@@ -431,9 +431,9 @@ const withTimeout = (exec: ExecStdin, ms: number): ExecStdin =>
     });
 
 /**
- * 给这张票在每个声明的服务里建一个租户（S07c、ADR 0011、受保护目录）：shared 的服务在共享容器里经 stdin 跑 pgTenantSql / redisTenantAcl
+ * 给这个议题在每个声明的服务里建一个租户（S07c、ADR 0011、受保护目录）：shared 的服务在共享容器里经 stdin 跑 pgTenantSql / redisTenantAcl
  *（psql 带 ON_ERROR_STOP，SQL 失败不至于静默漏过；redis 先 `AUTH sp_admin`）——argv 里不含任何密码。perTicket 的服务（S07e）改为
- * 每票起一个独立容器（serviceRunArgs 不打网络别名，沙箱用容器名访问），先生成管理员密码并登记脱敏，run → onCreated → 就绪轮询 →
+ * 每个议题起一个独立容器（serviceRunArgs 不打网络别名，沙箱用容器名访问），先生成管理员密码并登记脱敏，run → onCreated → 就绪轮询 →
  * 管理员初始化 → 在这个容器里建租户，凭据形状和 shared 一样。密码 newPassword 生成、立刻 registerSecret 登记脱敏，env 用 tenantEnv
  *（shared 的 host 是容器别名、perTicket 是容器名）。一次调用里两个服务的租户共用同一个名字（不同服务不冲突）。
  * 给租户建账号的一步带超时（execTimeoutMs，缺省 30 秒，#917）：超时先用同一租户名的删租户文本回滚再重试一次，第二次仍失败才走
@@ -469,7 +469,7 @@ export async function createTenants(exec: ExecStdin, running: RunningServices, c
   // on failure and needs no such treatment. A perTicket service (S07e) records container instead — the rollback removes
   // the whole container (when the run itself failed it doesn't exist and the rm error is swallowed), the one being started first.
   let doing: { kind: ServiceKind; tenant?: Tenant; container?: string } | undefined;
-  // 起 perTicket 实例（S07e）：不打网络别名（沙箱用容器名当主机名，两票的别名不会撞），网络用共享服务的那张；
+  // 起 perTicket 实例（S07e）：不打网络别名（沙箱用容器名当主机名，两个议题的别名不会撞），网络用共享服务的那张；
   // 管理员密码由调用方生成并在 run 之前登记脱敏（run 的报错可能带整条命令行）。
   // Start a perTicket instance (S07e): no network alias (sandboxes reach it by container name, so two tickets never collide
   // on one) on the shared services' network; the caller generates the admin password and registers it before run (a run
@@ -594,7 +594,7 @@ export async function dropTenants(podman: Podman, exec: ExecStdin, running: Runn
   const run = withTimeout(exec, timeoutMs);
   for (const tn of tenants) {
     try {
-      // perTicket 实例（S07e）先判：整个容器随票建删，直接 rm -f -v（连匿名卷），不走 DROP；共享容器的租户才查 running.containers。
+      // perTicket 实例（S07e）先判：整个容器随议题建删，直接 rm -f -v（连匿名卷），不走 DROP；共享容器的租户才查 running.containers。
       // A perTicket instance (S07e) is checked first: the whole container lives and dies with the ticket, so rm -f -v it (anonymous volumes too) and skip
       // DROP; only a shared container's tenant looks up running.containers.
       if (tn.container !== undefined) {

@@ -1,16 +1,16 @@
-// 动态预览（S11d，#285，ADR 0008）：维护者按需用 `sandpipe preview <票号>` 打开某张票正在跑的沙箱里的应用。
+// 动态预览（S11d，#285，ADR 0008）：维护者按需用 `sandpipe preview <议题号>` 打开某个议题正在跑的沙箱里的应用。
 // 宿主机不直接连沙箱（internal 网络没有宿主路由，podman.ts 也不暴露端口），而是另起一个预览网关容器：它接沙箱所在的网络
 // （internal 网络时另接普通网络 sandpipe-egress，端口映射才通），只在宿主机 127.0.0.1 的随机端口上映射出来，
 // 校验一次性 token 后把请求转给沙箱里的应用。
 // - 鉴权：token 是 32 字节随机数，只打印给运行命令的人一次；网关只拿到它的 sha256（容器 env 里只有哈希）。
 //   第一次带 ?sandpipe_token= 访问时换成 HttpOnly cookie，之后每个请求（含 WebSocket 升级）都校验；转给应用前去掉这个 cookie。
 // - 有效期：ttlMinutes（默认 60，最多 1440）。到期后所有请求回 410 并记 EXPIRED，宽限 5 分钟后网关自己退出（--rm，容器随之删除）。
-// - 撤销：`sandpipe preview <票号> --close` 删掉网关，token 立即失效。
+// - 撤销：`sandpipe preview <议题号> --close` 删掉网关，token 立即失效。
 // - 任务结束：沙箱关闭时（podman.ts 的 close 和进程退出钩子）连同它的预览网关一起删——应用本来就在沙箱里，沙箱没了预览也就没了。
 // - 访问记录：网关每个请求打一行 AUTH / ALLOW / DENY / EXPIRED（podman logs 可查），用作 ADR 0008 的真实容器证据。
 //
 // ECS 沙箱下（E3a-4，#546，#500 决定 3A、4）没有网关也不带 token：preview 按任务标签（sandpipe.repo + sandpipe.issue，
-// ecs.ts 的 findPreviewTask / previewFinderOf）找到本仓库这张票正在跑的任务，取它的私有 IP 和任务 ID，从控制机按 TCP 等
+// ecs.ts 的 findPreviewTask / previewFinderOf）找到本仓库这个议题正在跑的任务，取它的私有 IP 和任务 ID，从控制机按 TCP 等
 // 端口通（60 秒）后直接打印 http://<私有IP>:<端口>——地址只在控制进程所在的 VPC 内可达，任务停止后自然失效；--close 无
 // 网关可关，只打印一句说明。配了 preview.command 时（E3a-5，#553，方案 A）先读令牌文件（ecs-token-file.ts——执行服务令牌
 // 的明文一份、仅本用户可读，只在建任务的那台机器、那个用户下才有），经执行服务在任务里后台起应用（setsid 脱离进程组、
@@ -206,8 +206,8 @@ export type SandboxInfo = {
 };
 
 /**
- * 在 podman inspect 的结果里找这个仓库、这张票正在跑的沙箱：挂载源是 `<仓库>/.sandcastle/worktrees/sandcastle-issue-<票号>`
- * 的容器（别的项目同号的票不算）；有多个取最新建的。
+ * 在 podman inspect 的结果里找这个仓库、这个议题正在跑的沙箱：挂载源是 `<仓库>/.sandcastle/worktrees/sandcastle-issue-<议题号>`
+ * 的容器（别的项目同号的议题不算）；有多个取最新建的。
  * Finds this repository's live sandbox for the ticket among podman inspect results: the container whose mount source is
  * `<repo>/.sandcastle/worktrees/sandcastle-issue-<issue>` (same-numbered tickets of other projects don't count); the
  * newest when there are several.
@@ -265,7 +265,7 @@ export async function openPreview(
   const names = (await pm(["ps", "--filter", "name=^sandcastle-", "--format", "{{.Names}}"])).split("\n").map((s) => s.trim()).filter(Boolean);
   const infos: SandboxInfo[] = names.length ? JSON.parse(await pm(["inspect", ...names])) : [];
   const sandbox = pickSandbox(infos, o.root, o.issue);
-  if (!sandbox) throw new Error(t(`#${o.issue} 现在没有在跑的沙箱（预览只能开在正在跑的票上）`, `#${o.issue} has no live sandbox right now (a preview opens only on a running ticket)`));
+  if (!sandbox) throw new Error(t(`#${o.issue} 现在没有在跑的沙箱（预览只能开在正在跑的议题上）`, `#${o.issue} has no live sandbox right now (a preview opens only on a running ticket)`));
   const name = sandbox.Name.replace(/^\//, "");
   const route = gatewayRoute(sandbox, o.config.port);
   if (!route) throw new Error(t(`读不到沙箱 ${name} 的网络地址`, `couldn't read sandbox ${name}'s network address`));
@@ -385,7 +385,7 @@ async function startEcsCommand(o: { ip: string; taskId: string; command: string;
 }
 
 /**
- * 打开 ECS 沙箱下的预览（E3a-4，#546；起应用是 E3a-5，#553）：按票号找正在跑的任务，配了 command 先读令牌文件、经执行
+ * 打开 ECS 沙箱下的预览（E3a-4，#546；起应用是 E3a-5，#553）：按议题号找正在跑的任务，配了 command 先读令牌文件、经执行
  * 服务后台起应用，再从控制机等端口通，返回 `http://<私有IP>:<端口>`。不起网关、不带 token（入站只放行控制进程安全组）。
  * 令牌文件读不到（任务是别的机器或别的用户建的）抛中英错误，不退回只打印说明的旧行为；找不到任务同样抛中英错误。
  * env（#565）把按 isolation.services 推出的服务连接变量加进 /exec 请求（与 implement 阶段沙箱同值；.env 与
@@ -413,7 +413,7 @@ export async function openEcsPreview(o: {
   const task = await o.findTask(o.issue);
   if (!task) {
     throw new Error(
-      t(`找不到票 #${o.issue} 在本仓库正在运行的 ECS 任务`, `no running ECS task of this repository for #${o.issue}`),
+      t(`找不到议题 #${o.issue} 在本仓库正在运行的 ECS 任务`, `no running ECS task of this repository for #${o.issue}`),
     );
   }
   if (o.config.command) await startEcsCommand({ ip: task.ip, taskId: task.taskId, command: o.config.command, env: o.env, stateEnv: o.stateEnv, fetch: o.fetch });
@@ -441,7 +441,7 @@ export async function openEcsPreview(o: {
     });
   }));
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  // 60 秒总截止：探测本身也耗时，只数次数会超出票和文档说的 60 秒。
+  // 60 秒总截止：探测本身也耗时，只数次数会超出议题和文档说的 60 秒。
   // A 60-second overall deadline: probes take time themselves, so counting rounds alone would overrun the documented 60 s.
   const now = o.now ?? Date.now;
   const deadline = now() + 60_000;
@@ -462,11 +462,11 @@ export async function openEcsPreview(o: {
   return `http://${task.ip}:${o.config.port}`;
 }
 
-/** 撤销：删掉这张票的预览网关（按 label 找，不需要沙箱还在）。返回删掉了几个。 / Revoke: remove this ticket's preview gateways (found by label, the sandbox needn't exist). Returns how many were removed. */
+/** 撤销：删掉这个议题的预览网关（按 label 找，不需要沙箱还在）。返回删掉了几个。 / Revoke: remove this ticket's preview gateways (found by label, the sandbox needn't exist). Returns how many were removed. */
 export async function closePreview(root: string, issue: string, deps: PreviewDeps = {}): Promise<number> {
   const pm = deps.podman ?? podman;
   const names = (await pm(["ps", "-a", "--filter", `label=sandpipe.preview=${issue}`, "--format", "{{.Names}}"])).split("\n").map((s) => s.trim()).filter(Boolean);
-  // 只删本仓库的：label 只有票号，别的项目同号的票也会匹配，所以还要求网关对应的沙箱挂的是本仓库这张票的工作区。
+  // 只删本仓库的：label 只有议题号，别的项目同号的议题也会匹配，所以还要求网关对应的沙箱挂的是本仓库这个议题的工作区。
   // 沙箱已经没了的网关查不到归属、这里不删，它会在到期后自己退出。
   // Only this repository's: the label carries only the issue number, which other projects' tickets can share, so the
   // gateway's sandbox must also mount this repository's worktree for the ticket. A gateway whose sandbox is gone can't be
@@ -486,7 +486,7 @@ export async function closePreview(root: string, issue: string, deps: PreviewDep
 export type PreviewLoaded = { preview?: PreviewConfig; sandbox?: unknown; services?: ResolvedServices };
 
 /**
- * `sandpipe preview <票号> [--ttl <分钟>] [--close]`：打开预览并打印一次性链接，或带 --close 撤销。
+ * `sandpipe preview <议题号> [--ttl <分钟>] [--close]`：打开预览并打印一次性链接，或带 --close 撤销。
  * ECS 沙箱下（#546）改走 openEcsPreview：打印任务私有 IP 上的地址，--close 只说明没有网关可关。
  * `sandpipe preview <issue> [--ttl <minutes>] [--close]`: opens a preview and prints the one-time link, or revokes it with --close.
  * Under the ECS sandbox (#546) it goes through openEcsPreview instead: the address on the task's private IP is printed,
@@ -500,7 +500,7 @@ export async function preview(
   const close = argv.includes("--close");
   const ttlAt = argv.indexOf("--ttl");
   const ttl = ttlAt >= 0 ? Number(argv[ttlAt + 1]) : undefined;
-  const usage = t("用法：sandpipe preview <票号> [--ttl <分钟>] [--close]", "Usage: sandpipe preview <issue> [--ttl <minutes>] [--close]");
+  const usage = t("用法：sandpipe preview <议题号> [--ttl <分钟>] [--close]", "Usage: sandpipe preview <issue> [--ttl <minutes>] [--close]");
   if (!issue || (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > MAX_TTL_MIN))) {
     console.error(usage);
     process.exitCode = 1;

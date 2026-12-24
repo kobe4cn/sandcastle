@@ -1,4 +1,4 @@
-// ECS Fargate 沙箱（E1c，#497；E1d 的镜像 / 任务定义自动化，#498；ADR 0015）：第三种隔离型 provider，每张票一个 Fargate 任务，票结束 StopTask。
+// ECS Fargate 沙箱（E1c，#497；E1d 的镜像 / 任务定义自动化，#498；ADR 0015）：第三种隔离型 provider，每个议题一个 Fargate 任务，议题结束 StopTask。
 // - 资源：CloudFormation 栈（deploy/aws/ecs-sandbox.yaml 部署）的 Outputs 给集群、子网、任务安全组；镜像和任务定义可以由调用方给（opts.image 要能在
 //   任务定义的 containerDefinitions 里对上号，用来定 containerOverrides 的容器名，对不上就报错）；不给 image 时走 ecs-image.ts 的自动构建（Containerfile
 //   内容哈希做标签、宿主机 podman / docker 构建推送），不给 taskDefinition 时为（给的或构建出的）镜像自动注册（族名 sandpipe-*，cpus / 内存取 Fargate
@@ -13,15 +13,15 @@
 // - 环境：沙箱的环境变量不进 RunTask（请求会被 CloudTrail 原样记录、ecs:DescribeTasks 也读得到），留在控制进程闭包里、随每次 /exec
 //   请求体走带令牌的通道发给执行服务。
 // - 归属与孤儿回收：任务打 sandpipe.repo（仓库路径哈希）/ sandpipe.run（本次运行 ID）标签，reapOrphans 停掉本仓库其他运行的任务；
-//   limits.issue 给了再加一条 sandpipe.issue=<票号>（#545，供 `sandpipe preview` 按票号反查任务；票号只进 tags）。
+//   limits.issue 给了再加一条 sandpipe.issue=<议题号>（#545，供 `sandpipe preview` 按议题号反查任务；议题号只进 tags）。
 //   控制进程退出（SIGINT / SIGTERM 的限时收尾，#570）时经工厂的 stopRunTasks 停掉本次运行在本仓库的任务（含创建中的），
 //   之后不再启动控制进程也不留一直计费的孤儿。
 // - 预览反查（#546，E3a-4）：工厂挂 findPreviewTask（preview.ts 经 previewFinderOf 鸭子读）——按 sandpipe.repo + sandpipe.issue
-//   选出本仓库这张票的 RUNNING 任务、返回它的 privateIPv4Address 和任务 ID，preview（#553）读令牌文件经执行服务后台起
+//   选出本仓库这个议题的 RUNNING 任务、返回它的 privateIPv4Address 和任务 ID，preview（#553）读令牌文件经执行服务后台起
 //   preview.command、从控制机直接探测端口、打印 http://<私有IP>:<端口>。
 // - Spot 回收前的 checkpoint（E4b，#516）：会话中每 checkpointS 秒在任务里 git bundle 新提交、经 /file 拉回宿主机
-//   fetch 进旁路 ref refs/sandpipe/checkpoint/<票分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
-//   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进票分支。close 先停定时器、等在跑的那一拍结束
+//   fetch 进旁路 ref refs/sandpipe/checkpoint/<议题分支>（只走执行通道，凭据不进任务，ADR 0012 / 0015）；重跑开工时
+//   ticket-branch.ts 的 adoptCheckpoint 把旁路 ref 只快进地提升进议题分支。close 先停定时器、等在跑的那一拍结束
 //   （上限 30 秒）再停任务（#532）。
 // - 单条命令时长（#515）：工厂的第二个可选参数 limits.commandS（resolveProject 从 runPolicy.timeouts.commandS 注入，
 //   用户不用在 opts 里再配）给 exec 加墙钟超时——超时中断 /exec，执行服务在客户端断开时对进程组直接 SIGKILL，返回
@@ -137,7 +137,7 @@ export type EcsInfo = {
 
 /**
  * exec 的时长限制（#515）：resolveProject 包工厂时从 runPolicy.timeouts 注入，用户不用在 `ecsSandbox(opts)` 里再配一遍
- *（本票 decided 评论选的方案：值只配一处，不动 `EcsSandboxOptions`）。
+ *（本议题 decided 评论选的方案：值只配一处，不动 `EcsSandboxOptions`）。
  * exec's time limits (#515): injected from runPolicy.timeouts when resolveProject wraps the factory, so the user doesn't
  * configure them again in `ecsSandbox(opts)` (this ticket's decided comment's choice: the value is configured once, and
  * `EcsSandboxOptions` stays untouched).
@@ -145,7 +145,7 @@ export type EcsInfo = {
 export type EcsExecLimits = {
   commandS?: number;
   /**
-   * 单票时长（#570，秒）：resolveProject 从 runPolicy.timeouts.ticketS 注入，经任务环境变量 SANDPIPE_EXEC_IDLE_MS 传给
+   * 单个议题时长（#570，秒）：resolveProject 从 runPolicy.timeouts.ticketS 注入，经任务环境变量 SANDPIPE_EXEC_IDLE_MS 传给
    * 执行服务当空闲兜底寿命——没有进行中的请求且这段时间没收到请求就自行退出（退出即任务结束，防孤儿任务一直计费）；
    * 没配时 3600 秒。
    * The per-ticket duration (#570, seconds): injected from runPolicy.timeouts.ticketS by resolveProject and handed to
@@ -163,7 +163,7 @@ export type EcsExecLimits = {
    */
   services?: ResolvedServices;
   /**
-   * 票号（#545，E3a-3）：只进 RunTask 的 tags（sandpipe.issue=<票号>，供 `sandpipe preview` 按票号反查任务），不进任务定义、
+   * 议题号（#545，E3a-3）：只进 RunTask 的 tags（sandpipe.issue=<议题号>，供 `sandpipe preview` 按议题号反查任务），不进任务定义、
    * 不进容器环境变量。没有就是不打这条标签。
    * The issue number (#545, E3a-3): only enters RunTask's tags (sandpipe.issue=<number>, for `sandpipe preview` to look the
    * task up by issue), never the task definition or the container env. Without it no such tag.
@@ -192,7 +192,7 @@ export type EcsSandboxFactory = ((env: Record<string, string>, limits?: EcsExecL
   Pick<ReapingSandboxFactory, "reapOrphans"> & {
     ecs: EcsInfo;
     /**
-     * 按票号反查本仓库正在跑的任务（#546，E3a-4）：`sandpipe preview` 在 ECS 下用它拿任务私有 IP 和任务 ID（#553，拼令牌
+     * 按议题号反查本仓库正在跑的任务（#546，E3a-4）：`sandpipe preview` 在 ECS 下用它拿任务私有 IP 和任务 ID（#553，拼令牌
      * 文件的路径），不命中返回 undefined。
      * Looks this repository's running task up by issue (#546, E3a-4): `sandpipe preview` uses it under ECS for the task's
      * private IP and task ID (#553, for the token file's path); undefined when nothing matches.
@@ -224,7 +224,7 @@ export function ecsInfoOf(factory: unknown): EcsInfo | undefined {
 }
 
 /**
- * 鸭子类型读工厂上的 `findPreviewTask`（`sandpipe preview` 在 ECS 下按票号反查任务，#546）：不是带这个方法的函数 /
+ * 鸭子类型读工厂上的 `findPreviewTask`（`sandpipe preview` 在 ECS 下按议题号反查任务，#546）：不是带这个方法的函数 /
  * 对象就 undefined（Podman / 其他自定义 provider）。preview.ts 不能静态值导入本模块（会和 profile.ts 成环），经动态
  * import 取这个函数。
  * Duck-reads the factory's `findPreviewTask` (how `sandpipe preview` looks a task up by issue under ECS, #546): undefined
@@ -290,7 +290,7 @@ export type EcsSandboxOptions = {
   readyTimeoutS?: number;
   /** 用 Fargate Spot 容量，默认 false（按需 FARGATE，ADR 0015「计费方式」）：为真时 RunTask 改走 FARGATE_SPOT 容量提供者策略、不发 launchType；任务被 Spot 回收时按「沙箱被外部终止」处理——不算 agent 失败、不占普通临时错误的重试次数（lifecycle.ts 单独最多重跑 SPOT_RERUN_LIMIT 次）。回收前任务里的提交由 checkpointS 的 checkpoint 拉回保住（E4b，#516）。 / Run on Fargate Spot capacity, default false (on-demand FARGATE, ADR 0015 "billing"): when true, RunTask uses a FARGATE_SPOT capacity-provider strategy and sends no launchType; a Spot reclaim is treated as the sandbox being terminated from outside — not an agent failure, and it never eats the ordinary transient retries (lifecycle.ts reruns at most SPOT_RERUN_LIMIT times on its own count). Commits still sitting in the task before a reclaim are saved by the checkpointS checkpoint (E4b, #516). */
   spot?: boolean;
-  /** 会话中每隔这么久把任务里的新提交经执行通道拉回宿主机（任务里 `git bundle`，宿主机 fetch 进旁路 ref `refs/sandpipe/checkpoint/<票分支>`，只快进、不碰票分支），Spot 回收后的整步重跑由 `adoptCheckpoint` 从票分支续跑；默认 300 秒，0 关闭。上游 syncOut 用 format-patch 重放同步回宿主机，第一个会话之后提交 SHA 会变，那时的 checkpoint 不能快进、只记警告不覆盖。 / Every this many seconds during a session the task's new commits are pulled back to the host over the exec channel (`git bundle` in the task, fetched on the host into the sidecar ref `refs/sandpipe/checkpoint/<ticket branch>` — fast-forward only, the ticket branch untouched); after a Spot reclaim the whole-step rerun resumes from the ticket branch via `adoptCheckpoint`. Default 300 seconds; 0 disables. Upstream syncOut replays sync-backs as format patches, so commit SHAs change after the first session — checkpoints from then on can't fast-forward and only warn, never overwrite. */
+  /** 会话中每隔这么久把任务里的新提交经执行通道拉回宿主机（任务里 `git bundle`，宿主机 fetch 进旁路 ref `refs/sandpipe/checkpoint/<议题分支>`，只快进、不碰议题分支），Spot 回收后的整步重跑由 `adoptCheckpoint` 从议题分支续跑；默认 300 秒，0 关闭。上游 syncOut 用 format-patch 重放同步回宿主机，第一个会话之后提交 SHA 会变，那时的 checkpoint 不能快进、只记警告不覆盖。 / Every this many seconds during a session the task's new commits are pulled back to the host over the exec channel (`git bundle` in the task, fetched on the host into the sidecar ref `refs/sandpipe/checkpoint/<ticket branch>` — fast-forward only, the ticket branch untouched); after a Spot reclaim the whole-step rerun resumes from the ticket branch via `adoptCheckpoint`. Default 300 seconds; 0 disables. Upstream syncOut replays sync-backs as format patches, so commit SHAs change after the first session — checkpoints from then on can't fast-forward and only warn, never overwrite. */
   checkpointS?: number;
   /**
    * internal 模式（#556）下任务访问代理用的控制进程地址（HTTP(S)_PROXY 里的主机）；不填时从 EC2 实例元数据
@@ -683,7 +683,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     taskDefinition = registered.taskDefinition;
     containerName = registered.containerName;
     // 按服务哈希 memo（写法照 services.ts 的 ensureServices）：同一服务配置整个进程只注册一次，失败清掉缓存下次重试；键是哈希，
-    // 换了服务镜像就是另一个键，不会撞旧值。工厂级共享——同一次运行里每个 provider（每张票）都命中同一个 Promise。
+    // 换了服务镜像就是另一个键，不会撞旧值。工厂级共享——同一次运行里每个 provider（每个议题）都命中同一个 Promise。
     // Memoized by the services hash (mirroring ensureServices in services.ts): one registration per services config per process,
     // a failure clears the cache for the next retry; the key is the hash, so a changed service image is another key and never
     // collides. Shared at the factory level — every provider (every ticket) of this run hits the same Promise.
@@ -829,7 +829,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
             tags: [
               { key: "sandpipe.repo", value: repo },
               { key: "sandpipe.run", value: RUN_ID },
-              // 票号标签（#545）：limits.issue 给了才有，没给时 tags 与原来完全相同。
+              // 议题号标签（#545）：limits.issue 给了才有，没给时 tags 与原来完全相同。
               // The issue tag (#545): present only when limits.issue is; without it the tags stay exactly as before.
               ...(limits?.issue ? [{ key: "sandpipe.issue", value: limits.issue }] : []),
             ],
@@ -1004,7 +1004,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
 
         // Spot 回收前的 checkpoint（E4b，#516）：会话中每隔 checkpointMs 在任务里取分支名和基点（首次取
         // refs/remotes/origin/<分支>——沙箱里的仓库由上游 syncIn 从宿主机 bundle 进来再 clone，这个基点一定在），
-        // 有新提交就 `git bundle` 经 /file 拉回宿主机、fetch 进旁路 ref（带 + 强制更新这条旁路 ref；票分支被上游
+        // 有新提交就 `git bundle` 经 /file 拉回宿主机、fetch 进旁路 ref（带 + 强制更新这条旁路 ref；议题分支被上游
         // worktree 检出着，在这里动会和 syncOut 的 `git am` 互相踩，所以会话中只写旁路 ref，等沙箱关掉、重跑进
         // build 时由 ticket-branch.ts 的 adoptCheckpoint 只快进地提升）。全程只用执行通道，不往任务推远端、不注入
         // forge 凭据（ADR 0012 / 0015）。bundle 是任务里的不可信数据：分支名先校验字符集，只写进固定格式的旁路
@@ -1210,7 +1210,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
               .then(async (r) => {
                 armed?.cancel();
                 // 非零退出、且 before 读到了：再读一次计数比对（同样吞掉读取错误）。涨了就在 stderr 追加 [sandpipe]
-                // 资源超限行——lifecycle 的 resourceLimitLine 认它，门槛因此走 ResourceLimitError、票标 stuck 并写明
+                // 资源超限行——lifecycle 的 resourceLimitLine 认它，门槛因此走 ResourceLimitError、议题标 stuck 并写明
                 // memoryMb，而不是当成普通门槛失败。after 读不到时 describeLimitHit 返回 undefined（ECS 不配 pids），
                 // 不会误报。超时转 124 的 catch 和 Spot 回收轮询都不经过这里，保持原样。
                 // A non-zero exit with a readable before: read the counters again and compare (read errors swallowed the
@@ -1317,7 +1317,7 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
                 if (cap !== undefined) clearTimeout(cap);
               }
             }
-            // 不等 STOPPED：票已结束，任务自己收尾。令牌文件在 finally 里删：StopTask 抛错也删（#553），删不掉只警告。
+            // 不等 STOPPED：议题已结束，任务自己收尾。令牌文件在 finally 里删：StopTask 抛错也删（#553），删不掉只警告。
             // No waiting for STOPPED: the ticket is done; the task winds down on its own. The token file goes in a finally:
             // it's removed even when StopTask throws (#553); a failed removal only warns.
             try {
@@ -1433,8 +1433,8 @@ export async function ecsSandbox(o: EcsSandboxOptions, deps: EcsSandboxDeps = {}
     );
   };
 
-  // `sandpipe preview` 在 ECS 下按票号反查任务（#546，E3a-4，#500 决定 3A、4）：sandpipe.repo 是本仓库且 sandpipe.issue
-  // 是这张票的 RUNNING 任务，取它的 privateIPv4Address；多个命中取第一个有 IP 的，不必比 startedAt。任务 ID（ARN 最后
+  // `sandpipe preview` 在 ECS 下按议题号反查任务（#546，E3a-4，#500 决定 3A、4）：sandpipe.repo 是本仓库且 sandpipe.issue
+  // 是这个议题的 RUNNING 任务，取它的 privateIPv4Address；多个命中取第一个有 IP 的，不必比 startedAt。任务 ID（ARN 最后
   // 一段）一起带出（#553）：preview 拿它拼令牌文件的路径。没有返回 undefined，preview 那头报中英错误。不用 endpointOf——
   // 它拼的是执行服务的 7000 端口。
   // How `sandpipe preview` looks the task up by issue under ECS (#546, E3a-4, #500 decisions 3A and 4): the RUNNING task

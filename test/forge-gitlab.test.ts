@@ -47,7 +47,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(calls).toEqual([["api", "projects/:id/issues?state=opened&labels=Sandcastle,sandcastle%3Aprepped&per_page=100", "--paginate", "--output", "ndjson"]]);
   });
 
-  it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的票也在范围内（#456）", () => {
+  it("listOpenIssues 不在服务端按指派人过滤：assignee: 的范围判定在 inScope 里，没指派人的议题也在范围内（#456）", () => {
     const { forge, calls } = fakeGlab(
       [
         JSON.stringify({ iid: 1, title: "t", description: "b", labels: ["Sandcastle"], updated_at: "2026-12-01T00:00:00Z", author: { username: "alice" }, assignees: [{ username: "alice" }] }),
@@ -66,7 +66,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(calls[0][1]).not.toContain("assignee_id");
   });
 
-  it("listOpenIssues 没有标签时整段省掉 labels（GitLab 的空 labels= 是「无标签的票」）", () => {
+  it("listOpenIssues 没有标签时整段省掉 labels（GitLab 的空 labels= 是「无标签的议题」）", () => {
     const { forge, calls } = fakeGlab();
     expect(forge.listOpenIssues([])).toEqual([]);
     expect(calls).toEqual([["api", "projects/:id/issues?state=opened&per_page=100", "--paginate", "--output", "ndjson"]]);
@@ -95,7 +95,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     ]);
   });
 
-  it("issueState / issueUpdatedAt 各查一次票：state 归一成 open / closed，updated_at 转 UTC ISO", () => {
+  it("issueState / issueUpdatedAt 各查一次议题：state 归一成 open / closed，updated_at 转 UTC ISO", () => {
     const { forge, calls } = fakeGlab(
       JSON.stringify({ iid: 9, state: "closed", updated_at: "2026-11-27T10:00:00+08:00" }),
       JSON.stringify({ iid: 9, state: "opened", updated_at: "2026-11-28T00:00:00Z" }),
@@ -113,7 +113,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(() => failingGlab("error connecting to gitlab.example.com").issueState("99")).toThrow();
   });
 
-  it("issueUrl 直接用票的 web_url（不自己拼链接），同一张票只查一次", () => {
+  it("issueUrl 直接用议题的 web_url（不自己拼链接），同一个议题只查一次", () => {
     const { forge, calls } = fakeGlab(
       JSON.stringify({ iid: 7, state: "opened", updated_at: "u", web_url: "https://gitlab.example.com/acme/shop/-/issues/7" }),
       JSON.stringify({ iid: 8, state: "opened", updated_at: "u", web_url: "https://gitlab.example.com/acme/shop/-/issues/8" }),
@@ -155,7 +155,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(calls).toEqual([["api", "projects/:id/issues/4/notes?sort=asc&per_page=100", "--paginate", "--output", "ndjson"]]);
   });
 
-  it("issue 读一张票的标题与 description（description 为 null 时是空串）", () => {
+  it("issue 读一个议题的标题与 description（description 为 null 时是空串）", () => {
     const { forge, calls } = fakeGlab(
       JSON.stringify({ iid: 7, title: "T", description: "B\n\n多行" }),
       JSON.stringify({ iid: 8, title: "T2", description: null }),
@@ -168,7 +168,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     ]);
   });
 
-  it("issue：票不存在时 glab 的错误原样抛出（由调用方捕获）", () => {
+  it("issue：议题不存在时 glab 的错误原样抛出（由调用方捕获）", () => {
     expect(() => failingGlab('HTTP 404: {"message":"404 Issue Not Found"}').issue("99")).toThrow();
   });
 
@@ -717,21 +717,21 @@ describe("gitlabForge 发给 glab 的参数", () => {
     expect(fresh.map((c) => c.body)).toEqual(["/sandcastle 新的打回"]);
   });
 
-  it("拆票链路（closeFinishedParents 用的顺序）：listSplitParents → createIssue → editIssueBody 一串调用走通", () => {
+  it("拆议题链路（closeFinishedParents 用的顺序）：listSplitParents → createIssue → editIssueBody 一串调用走通", () => {
     const { forge, calls } = fakeGlab(
-      [JSON.stringify({ iid: 100, description: "父票\n\n## Split into\n\n- #2" })].join("\n"),
+      [JSON.stringify({ iid: 100, description: "父议题\n\n## Split into\n\n- #2" })].join("\n"),
       JSON.stringify({ iid: 201 }),
       "",
     );
     const parents = forge.listSplitParents("Sandcastle");
-    expect(parents).toEqual([{ number: 100, body: "父票\n\n## Split into\n\n- #2" }]);
-    const created = forge.createIssue({ title: "子票", body: "B", labels: ["Sandcastle", "ready-for-agent"] });
+    expect(parents).toEqual([{ number: 100, body: "父议题\n\n## Split into\n\n- #2" }]);
+    const created = forge.createIssue({ title: "子议题", body: "B", labels: ["Sandcastle", "ready-for-agent"] });
     expect(created).toBe("201");
     forge.editIssueBody(String(parents[0].number), `${parents[0].body}\n- #${created}`);
     expect(calls).toEqual([
       ["api", "projects/:id/issues?state=opened&search=Split%20into&in=description&not[labels]=Sandcastle&per_page=100", "--paginate", "--output", "ndjson"],
-      ["api", "--method", "POST", "projects/:id/issues", "-f", "title=子票", "-f", "description=B", "-f", "labels=Sandcastle,ready-for-agent"],
-      ["api", "--method", "PUT", "projects/:id/issues/100", "-f", "description=父票\n\n## Split into\n\n- #2\n- #201"],
+      ["api", "--method", "POST", "projects/:id/issues", "-f", "title=子议题", "-f", "description=B", "-f", "labels=Sandcastle,ready-for-agent"],
+      ["api", "--method", "PUT", "projects/:id/issues/100", "-f", "description=父议题\n\n## Split into\n\n- #2\n- #201"],
     ]);
   });
 
@@ -739,7 +739,7 @@ describe("gitlabForge 发给 glab 的参数", () => {
     const guide = fakeGlab().forge.agentGuide();
     const cmds = (guide.match(/`[^`]+`/g) ?? []).map((span) => span.slice(1, -1));
     const noteCmds = cmds.filter((c) => c.startsWith("glab api") && /\/notes\?/.test(c));
-    // 票的评论、MR 的评论、MR 的行内审查意见
+    // 议题的评论、MR 的评论、MR 的行内审查意见
     expect(noteCmds).toHaveLength(3);
     for (const cmd of noteCmds) {
       expect(cmd).toContain("--paginate");

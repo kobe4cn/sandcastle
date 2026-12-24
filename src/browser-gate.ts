@@ -1,4 +1,4 @@
-// 浏览器验收作为自动合并的硬条件：改了页面的票，脚本自己核对 .browser-check/ 的产物和 review 的 <browser-check> 标签，
+// 浏览器验收作为自动合并的硬条件：改了页面的议题，脚本自己核对 .browser-check/ 的产物和 review 的 <browser-check> 标签，
 // 不满足就留 PR，原因逐条写缺什么。纯函数，main.ts 的 land() 按 browserVerdict 的结论决定。
 // Browser checks as a hard condition for auto-merge: for tickets that change pages, the script itself checks the .browser-check/ output
 // and the review's <browser-check> tag; if anything is missing the PR is left open, with each missing item spelled out. Pure functions; land() in main.ts acts on browserVerdict.
@@ -57,7 +57,7 @@ export const browserStale = (changedSince: string[] | undefined, pagePaths: RegE
   changedSince === undefined ? "unknown" : pageFiles(changedSince, pagePaths);
 
 /**
- * rebase 解冲突改到的页面：冲突文件，加上 rebase 后新出现在票 diff 里的文件（rebase 前已有的不算，sha 变了不能用两点 diff，#58）。
+ * rebase 解冲突改到的页面：冲突文件，加上 rebase 后新出现在议题 diff 里的文件（rebase 前已有的不算，sha 变了不能用两点 diff，#58）。
  * before 或 after 取不到时为 "unknown"。
  * Pages touched by resolving rebase conflicts: the conflicting files plus files newly appearing in the ticket diff after the rebase
  * (ones already there before don't count; the sha changed so a two-dot diff won't do, #58). "unknown" when before or after is unavailable.
@@ -163,7 +163,7 @@ const uniqueTag = (tags: string[] | undefined): string | undefined => {
   return values.size === 1 ? [...values][0] : undefined;
 };
 
-// 验收会话的浏览器判定分三档（ADR 0017；取打回还是留给人按票里 decided 的第 3 条）：clean 产物齐全且全过、
+// 验收会话的浏览器判定分三档（ADR 0017；取打回还是留给人按议题里 decided 的第 3 条）：clean 产物齐全且全过、
 // revise 查出来没过、human 没法判定。打回优先于留给人：能确认没过就打回，不把明确的失败混进「留给人」。
 // The acceptance session's browser verdict has three grades (ADR 0017; revise-vs-human per the ticket's decided item 3):
 // clean (complete artifacts, all pass), revise (checked and failed), human (can't be judged). Revise outranks human: a
@@ -249,7 +249,7 @@ export function withBrowser(
 }
 
 /**
- * 票正文里有没有 Browser check：实现指引里的列表项 `- **Browser check**`（prompts/ticket-sizing.md），不是 `##` 节。
+ * 议题正文里有没有 Browser check：实现指引里的列表项 `- **Browser check**`（prompts/ticket-sizing.md），不是 `##` 节。
  * Whether the ticket body has a Browser check: the `- **Browser check**` list item of the implementation guide (prompts/ticket-sizing.md), not a `##` section.
  */
 export const ticketHasBrowserCheck = (body: string): boolean => /\*\*Browser check\*\*/.test(body);
@@ -262,6 +262,6 @@ export const ticketHasBrowserCheck = (body: string): boolean => /\*\*Browser che
  */
 export const browserSetupWarning = (docPath: string): string =>
   t(
-    `探测到网页界面（或配了 browser.pagePaths），但 PROJECT.md 没有「浏览器验收」：改页面的票会留给人看、不会自动合并。补法：重跑 onboard 让它写这一节；或在 .sandcastle/PROJECT.md 里手动加 \`## 浏览器验收\`（怎么准备数据、在后台起 dev server、登录、查日志），写法见 ${docPath} 的「浏览器验收」一节。`,
+    `探测到网页界面（或配了 browser.pagePaths），但 PROJECT.md 没有「浏览器验收」：改页面的议题会留给人看、不会自动合并。补法：重跑 onboard 让它写这一节；或在 .sandcastle/PROJECT.md 里手动加 \`## 浏览器验收\`（怎么准备数据、在后台起 dev server、登录、查日志），写法见 ${docPath} 的「浏览器验收」一节。`,
     `A web UI was detected (or browser.pagePaths is set), but PROJECT.md has no Browser check section: tickets that change pages are left for a human and won't auto-merge. To fix: rerun onboard so it writes the section; or add \`## Browser check\` to .sandcastle/PROJECT.md by hand (preparing data, starting the dev server in the background, logging in, checking logs), following the Browser check section of ${docPath}.`,
   );

@@ -1,11 +1,11 @@
-// 阶段与单票时长限制、统一取消传播（S03，#206，ADR 0008）。和空闲超时（agentIdleTimeoutS，只看有没有输出）不同，
+// 阶段与单个议题时长限制、统一取消传播（S03，#206，ADR 0008）。和空闲超时（agentIdleTimeoutS，只看有没有输出）不同，
 // 这里按墙钟计时，agent 一直有输出也会停：
 // - 阶段（runPolicy.timeouts.stageS）：一次 agent 会话（implement / review / revise / fix / re-review / rebase / prep 各算一次）或一整次门槛；
-// - 单票（runPolicy.timeouts.ticketS）：一张票的 build，从建沙箱到门槛跑完（落地在宿主机上做，不算）。
+// - 单个议题（runPolicy.timeouts.ticketS）：一个议题的 build，从建沙箱到门槛跑完（落地在宿主机上做，不算）。
 // 超时时 AbortSignal 带着 RunTimeout 中断：上游 sandbox.run 收到 signal 后把 RunTimeout 原样抛出来，guardSandbox 包过的 exec 也一样，
 // 一路传到 main 的落地，打 stuck 并在评论里写明哪一级、哪个阶段、限多少秒（取消原因可追溯）。
 // 上游放弃 exec 时不杀容器里的进程，所以超时之后不再往这个容器里发命令：build 的 finally 关沙箱，podman rm -f 停掉整个容器，
-// 里面的进程（含 setsid 逃出进程组的）随容器一起结束——这就是阶段 / 单票超时「升级为停容器」。单条命令的超时在 podman.ts，杀进程组、不停容器。
+// 里面的进程（含 setsid 逃出进程组的）随容器一起结束——这就是阶段 / 单个议题超时「升级为停容器」。单条命令的超时在 podman.ts，杀进程组、不停容器。
 // 人工取消（Ctrl-C / SIGTERM）走进程退出：退出钩子同步 podman rm -f 所有开着的容器（podman.ts 和上游 podman() 都有）。
 //
 // Stage and per-ticket time limits with one cancellation path (S03, #206, ADR 0008). Unlike the idle timeout (agentIdleTimeoutS, which only
@@ -20,7 +20,7 @@
 // Manual cancellation (Ctrl-C / SIGTERM) goes through process exit: the exit hooks synchronously podman rm -f every open container (both podman.ts and upstream podman() have one).
 import { t } from "../term.ts";
 
-/** 哪一级时长限制：command 单条命令，stage 阶段，ticket 单票。 / Which time limit: command, stage or ticket. */
+/** 哪一级时长限制：command 单条命令，stage 阶段，ticket 单个议题。 / Which time limit: command, stage or ticket. */
 export type TimeoutScope = "command" | "stage" | "ticket";
 
 /**
@@ -52,7 +52,7 @@ export function describeTimeout(scope: TimeoutScope, limitS: number, stage: stri
     case "stage":
       return t(`阶段 ${stage} 超过 ${limitS} 秒（${field}），已取消并停掉容器`, `stage ${stage} ran past ${limitS}s (${field}); cancelled and the container stopped`);
     default:
-      return t(`票 ${stage} 总时长超过 ${limitS} 秒（${field}），已取消并停掉容器`, `ticket ${stage} ran past its total of ${limitS}s (${field}); cancelled and the container stopped`);
+      return t(`议题 ${stage} 总时长超过 ${limitS} 秒（${field}），已取消并停掉容器`, `ticket ${stage} ran past its total of ${limitS}s (${field}); cancelled and the container stopped`);
   }
 }
 
@@ -111,8 +111,8 @@ interface GuardableSandbox {
 }
 
 /**
- * 给一个沙箱套上时长限制：每次 run 是一个阶段（stageS，阶段名取 run 的 name），exec 跟单票 signal 赛跑。
- * 单票 signal 已中断后的 run / exec 直接拒绝，不再往容器里发命令。返回同一个对象的代理，类型不变。
+ * 给一个沙箱套上时长限制：每次 run 是一个阶段（stageS，阶段名取 run 的 name），exec 跟单个议题 signal 赛跑。
+ * 单个议题 signal 已中断后的 run / exec 直接拒绝，不再往容器里发命令。返回同一个对象的代理，类型不变。
  * Wrap a sandbox with time limits: each run is a stage (stageS, named after the run's name), and exec races the ticket signal.
  * Once the ticket signal has aborted, run / exec reject immediately and nothing more reaches the container. Returns a proxy of the same object, same type.
  */

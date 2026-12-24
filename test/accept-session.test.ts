@@ -517,8 +517,8 @@ describe("runAcceptOnce（#708）", () => {
     expect(calls).toContain("flaky:GATE_FLAKY 前的文件列表\nGATE_FLAKY");
     const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
     expect(verdict).toContain("verdict:801:sha-a:merge:");
-    // 「未开」后面的那个字出处在 src/re-review.ts 的门槛文案（术语统一的后续批次处理），这里用通配锁住同一行的其余结构。
-    expect(verdict).toMatch(/### 门槛\n\n通过（有偶发失败，未开.）：重跑才过的文件：`test\/a\.test\.ts`/);
+    // 门槛文案是 src/re-review.ts 的 withGate（#977 起术语定为「未新建议题」），按字面锁住。
+    expect(verdict).toMatch(/### 门槛\n\n通过（有偶发失败，未新建议题）：重跑才过的文件：`test\/a\.test\.ts`/);
     expect(calls).toContain("accepted:801:sha-a");
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
   });

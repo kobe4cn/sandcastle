@@ -242,7 +242,7 @@ describe("createTenants / dropTenants", () => {
     throw new Error("podman 不该被调");
   };
 
-  it("两张票并行建租户：名字 / 库 / 角色 / 前缀两两不同，env 键名一致（假 podman 下的逻辑层断言）", async () => {
+  it("两个议题并行建租户：名字 / 库 / 角色 / 前缀两两不同，env 键名一致（假 podman 下的逻辑层断言）", async () => {
     const a = execRig();
     const b = execRig();
     const [ta, tb] = await Promise.all([
@@ -438,7 +438,7 @@ describe("createTenants / dropTenants", () => {
     expect(EXEC_STDIN_TIMEOUT_MS).toBe(30_000);
   });
 
-  it("英文文案：超时措辞避开 lifecycle 的 TRANSIENT（timed out / 命令超时），不触发整票重跑（#917）", async () => {
+  it("英文文案：超时措辞避开 lifecycle 的 TRANSIENT（timed out / 命令超时），不触发整议题重跑（#917）", async () => {
     setTermLanguage("en", {});
     const calls: { container: string; input: string }[] = [];
     const exec = async (container: string, argv: string[], input: string) => {
@@ -668,7 +668,7 @@ describe("perTicket 服务实例（S07e、#318、ADR 0011）", () => {
     expect(perTicketLabels(hash6, "redis", 4321, { issue: "318", tenant: name, now: T0, machine: "m-abc" })["sandpipe.machine"]).toBe("m-abc");
   });
 
-  it("容器名长度：4 位票号和 main 正好 63 字节（DNS 单段上限），不超", () => {
+  it("容器名长度：4 位议题号和 main 正好 63 字节（DNS 单段上限），不超", () => {
     for (const issue of ["1234", "main"]) {
       const name = tenantName({ repo: REPO, issue, now: T0, rand: "00aa" });
       const cname = perTicketContainerName(hash6, "postgres", name);
