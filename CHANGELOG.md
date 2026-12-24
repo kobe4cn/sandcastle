@@ -1,5 +1,9 @@
 # 更新记录
 
+## 1.8.1
+
+- README 补「PR 验收」一节（ADR 0017：开启方式、门槛与只读报告、浏览器验收截图、结论发布、冲突补救、autoMerge 与合并闸门），子票范围说明补上 `## Parent` 指向名单内父票也算（#961）和子票继承父票里程碑（#962），中英同步（#966）。只改文档，代码与 1.8.0 相同。
+
 ## 1.8.0
 
 - prep 拆出的子票继承父票里程碑（#962，#958 拆出 2/2）：prep 会话结束的 finally 里（紧接子票背书 `endorseSplitChildren` 之后）给 `## Parent` 段任一 `#n` 等于父票、自己没有里程碑的 open 子票补上父票的里程碑，已有里程碑的不动——先查父票的里程碑一次，没有就整段跳过（不列 open 票）；子票逐张先查自己的里程碑再写，查询失败跳过这张、不当成「没有里程碑」去写，任何一步失败只 `console.warn`、不抛出、不挡调度（#958 有写权限的人的决定 1）。判定挑票在 `src/split-milestones.ts` 新增的纯函数 `milestoneHeirs`（与 `childrenToEndorse` 的 Parent 口径一致，孙票的 Parent 段写祖父票号也算，排除父票自己）、编排 `inheritSplitMilestones`（`Forge` 的两个可选方法 `issueMilestone` / `setIssueMilestone` 缺一就整段跳过，main.ts 的 prep finally 紧接 `endorseSplitChildren` 调用）；`src/forge.ts` 新增这两个可选方法，GitHub 实现读走 `gh api …/issues/<id> --jq .milestone.number`（没设里程碑时宿主机 gh 实测输出空行，空串 / `null` 都返回 undefined）、写走 `-X PATCH` 的 `-F milestone=<n>`，票号与里程碑号进参数前先校验（票号纯数字、里程碑号正安全整数，畸形抛错、不调 gh），GitLab / 自定义 forge 没实现时调用方整段跳过。`test/forge-github.test.ts` 新增 6 条（读 argv、空里程碑两形态、非正安全整数抛错、畸形票号不调 gh、PATCH argv、畸形里程碑号不调 gh），新建 `test/split-milestones.test.ts` 15 条（`milestoneHeirs` 5 条、`inheritSplitMilestones` 8 条、#958 场景 2 条——含 `inOnlyScope` 组合断言）；docs/internal/sandcastle.md 拆票一节同步（closes #962）
