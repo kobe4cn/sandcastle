@@ -34,32 +34,32 @@
 ## D. baseline
 
 - [x] D1 ✓ 41 秒 在沙箱里对 origin/main 跑完整门槛：通过，输出 GATE_TIME
-- [x] D2 ✓ 退出码 1 门槛故意失败（本地临时把 gate.script 改成会失败）：报告失败，退出码非 0，不开票
+- [x] D2 ✓ 退出码 1 门槛故意失败（本地临时把 gate.script 改成会失败）：报告失败，退出码非 0，不新建议题
 - [x] D3 ✓ 结束后沙箱和 worktree 都清理掉
 
-## E. 票（`autoMerge: false`、`maxParallel: 1`）
+## E. 议题（`autoMerge: false`、`maxParallel: 1`）
 
-- [x] E1 ✓ 约 4 分钟（prep→implement→review→门槛），PR #2；修了：进度评论第一行只有「opus」看着像笔误，改成 `模型档案：opus`；prep 看的是宿主机工作目录（会看到 `.venv`、未提交的改动），提示词里说明以 origin/main 为准。金丝雀票：加 `ledger --version`。检查：
+- [x] E1 ✓ 约 4 分钟（prep→implement→review→门槛），PR #2；修了：进度评论第一行只有「opus」看着像笔误，改成 `模型档案：opus`；prep 看的是宿主机工作目录（会看到 `.venv`、未提交的改动），提示词里说明以 origin/main 为准。金丝雀议题：加 `ledger --version`。检查：
   - prep 写了 `## Implementation guide`，打了 prepped
   - 开出 PR，PR 正文有 Review、Gate、用量
   - 没有合并，打了 pr-open，评论说明是因为 autoMerge: false
   - 提交信息是英文
 - [x] E2 ✓ 约 2.5 分钟，PR 加了 `-V` 的提交、验收说明更新、重新打 pr-open。人打回：在 E1 的 PR 上评论 `/sandcastle …` 提修改意见。下一轮去掉 pr-open，按意见改完后 PR 更新
-- [x] E3 ✓ #3 拆成 #5/#6/#7，有 Parent、Blocked by，父票去掉标签；#5 代拍板打了 decided。注意：子票标题和正文是中文（原票是英文）。大票（超过 3 条验收标准，比如「月度预算」功能）：prep 拆成子票，子票继承 Sandcastle 标签、写了 Blocked by，父票去掉标签
-- [x] E4 ✓ #4 prep 时打 stuck，评论列了 4 个决定和建议，指出改 expenses 表是红线。要人拍板的票（含糊的需求）：打 stuck 并评论原因，或者自己拍板后打 decided
+- [x] E3 ✓ #3 拆成 #5/#6/#7，有 Parent、Blocked by，父议题去掉标签；#5 代拍板打了 decided。注意：子议题标题和正文是中文（原议题是英文）。大议题（超过 3 条验收标准，比如「月度预算」功能）：prep 拆成子议题，子议题继承 Sandcastle 标签、写了 Blocked by，父议题去掉标签
+- [x] E4 ✓ #4 prep 时打 stuck，评论列了 4 个决定和建议，指出改 expenses 表是红线。要人拍板的议题（含糊的需求）：打 stuck 并评论原因，或者自己拍板后打 decided
 - [x] E5 ✓ 去掉标签，删远端和本地分支，worktree 干净。人合并 E1 的 PR 后，下一轮清理：关掉 issue，删掉分支和 worktree
 
 ## F. 自动合并与并行（`autoMerge: true`、`maxParallel: 2`）
 
-- [x] F1 ✓ #6/#9 同时开工，PR #13/#14；#10/#12 也并行。两张互不相关的票（改不同的文件）并行做完，都自动合并，issue 都关闭
-- [x] F2 ✓ #10/#11 都改 money.py，plan 时排开，#11 等 #10 合并后开工（没走到 rebase）。两张改同一个文件的票：plan 时排开不并行，或者后合并的那张走 rebase 路径，最后都能合进去
-- [x] F3 ✓ #12 Blocked by #9，#9 合并后才开工。显式依赖：B 票写 `## Blocked by #A`，A 关掉之前 B 不开工
-- [x] F4 ✓ #5→#6→#7 依次合并（PR #18），子票全关后自动关闭父票 #3。E3 拆出来的子票按依赖顺序做完
+- [x] F1 ✓ #6/#9 同时开工，PR #13/#14；#10/#12 也并行。两个互不相关的议题（改不同的文件）并行做完，都自动合并，issue 都关闭
+- [x] F2 ✓ #10/#11 都改 money.py，plan 时排开，#11 等 #10 合并后开工（没走到 rebase）。两个改同一个文件的议题：plan 时排开不并行，或者后合并的那个走 rebase 路径，最后都能合进去
+- [x] F3 ✓ #12 Blocked by #9，#9 合并后才开工。显式依赖：B 议题写 `## Blocked by #A`，A 关掉之前 B 不开工
+- [x] F4 ✓ #5→#6→#7 依次合并（PR #18），子议题全关后自动关闭父议题 #3。E3 拆出来的子议题按依赖顺序做完
 
 ## G. 收尾检查
 
 - [x] G1 ✓ 日志无报错，e2e 没有残留容器（在跑的两个属于 duckdb_crm），worktree 和 sandcastle 分支都已清理。`.sandcastle/logs/` 没有异常；`podman ps -a` 没有残留的沙箱；`git worktree list` 干净
-- [x] G2 ✓ 每个会话上下文峰值约 34–39k，实现一张小票缓存读约 36 万 token。用量统计是否合理（每张票的 token）
+- [x] G2 ✓ 每个会话上下文峰值约 34–39k，实现一个小议题缓存读约 36 万 token。用量统计是否合理（每个议题的 token）
 
 ## H. 升级
 
@@ -75,9 +75,9 @@
 - [x] J1 `doctor`：出现项目知识（没有清单时 ⚠ 提示 `--questions-only`）、Blocked by、宿主机 env 文件、合并条件几项（✓；宿主机 env 文件项只在声明或扫到 env 文件时出现，e2e 没有，所以不显示）
 - [x] J2 `onboard --questions-only`：只生成 `.sandcastle/OPEN-QUESTIONS.md`，每行 `- [convention|intent] … → <现有英文节名>`，不改别的文件；再跑提示已存在
 - [x] J3 `/fill-project-docs`（非交互用 `claude -p` 模拟回答一两条）：答案写进 PROJECT.md 对应节、清单删掉对应行；doctor 条数减少
-- [x] J4 票写 `## Blocked by #999`：doctor 报 `#n → #999`；跑一轮后打 stuck 并留言
-- [x] J5 只有被挡住的票时跑一轮：空转退出不打印「全部完成」，列出 `#n 等 #m`（✓；被 stuck 挡住时打印「没有票能开工…stuck」，被 open 票挡住时打印「#29 等 #21」）
-- [x] J6 任一票跑门槛：打印 `📄 … 门槛输出实时写进 …`；日志里没有 ESC 转义码；PR 正文 Gate 一节是纯文本
+- [x] J4 议题写 `## Blocked by #999`：doctor 报 `#n → #999`；跑一轮后打 stuck 并留言
+- [x] J5 只有被挡住的议题时跑一轮：空转退出不打印「全部完成」，列出 `#n 等 #m`（✓；被 stuck 挡住时打印「没有议题能开工…stuck」，被 open 议题挡住时打印「#29 等 #21」）
+- [x] J6 任一个议题跑门槛：打印 `📄 … 门槛输出实时写进 …`；日志里没有 ESC 转义码；PR 正文 Gate 一节是纯文本
 
 ## I. 合并条件与 forge 检查（#19，`autoMerge: true`）
 
@@ -87,9 +87,9 @@
 - [x] I2 `CI_MODE=fail`：不合并，打 `sandcastle:pr-open`，PR 评论列出失败的检查名和链接，并提示 `checks: "none"`
 - [x] I3 `CI_MODE=slow`、`mergeRequires: { timeoutMinutes: 1 }`：约 1 分钟后留 PR，评论写「等了 1 分钟还没跑完」并列出还在跑的检查；没有被当成临时错误重跑整个 land
 - [x] I4 `CI_MODE=fail`、`mergeRequires: { checks: "none" }`：不等 CI 直接合并；doctor「合并条件」给 ⚠，提示加进 gate.script 或改回 all / required
-- [x] I5 `maxParallel: 1`、`CI_MODE=slow`（默认超时）、两张不相关的票：第一张等 CI 时终端显示空位已让出，第二张开工；等 CI 的票没有被重复开工（✓；两张票不能都改同一个文件，否则会因文件重叠被跳过，e2e 是用 #26 + #35 测过的）
-- [x] I6 `CI_MODE=slow`：票进入等 CI 后，往 main 推一个和 PR 改动冲突的提交（只是落后不会让 `gh pr merge` 失败），合并失败后走 rebase、重跑门槛、force-push，沙箱随即关闭（`podman ps` 里看不到它的沙箱），重新等 CI 后合并（✓ #39 / PR #40：冲突后 rebase、重跑门槛、force-push，第二次等检查时 `podman ps` 为空，最后合并。中途 GitHub Actions 因账户计费停了，所以等 CI 那一段改在没有 workflow 的情况下跑，走的是宽限期；之前带 CI 的 I1–I5 已经覆盖了真的等 CI）
-- [x] I7（仓库公开后实测：票 #41 → PR #42，门槛与 CI（test: SUCCESS）都过后 `gh pr merge` 被挡（保护：1 个审批、enforce_admins=true、不要求 status checks），终端「#41 blocked by branch protection; PR #42 left open」，标签 sandcastle:pr-open，PR 评论「Not merged automatically: … branch protection won't let Sandcastle merge … gh's error: X Pull request kobe4cn/sandcastle-e2e#42 is not mergeable: the base branch policy prohibits the merge.」；gh 原文能被 `BRANCH_PROTECTION_RE` 的 `base branch policy prohibits the merge` 匹配；PR 只有 1 个提交，时间线无 force-push，日志无 rebase 重试。测完已关保护、关 PR 与票）在 `main` 上开分支保护，要求 1 个审批：门槛和 CI 都过后合并被挡，直接留 PR，评论写明是分支保护挡住的并附 gh 报错，没有走 rebase。测完关掉分支保护
+- [x] I5 `maxParallel: 1`、`CI_MODE=slow`（默认超时）、两个不相关的议题：第一个等 CI 时终端显示空位已让出，第二个开工；等 CI 的议题没有被重复开工（✓；两个议题不能都改同一个文件，否则会因文件重叠被跳过，e2e 是用 #26 + #35 测过的）
+- [x] I6 `CI_MODE=slow`：议题进入等 CI 后，往 main 推一个和 PR 改动冲突的提交（只是落后不会让 `gh pr merge` 失败），合并失败后走 rebase、重跑门槛、force-push，沙箱随即关闭（`podman ps` 里看不到它的沙箱），重新等 CI 后合并（✓ #39 / PR #40：冲突后 rebase、重跑门槛、force-push，第二次等检查时 `podman ps` 为空，最后合并。中途 GitHub Actions 因账户计费停了，所以等 CI 那一段改在没有 workflow 的情况下跑，走的是宽限期；之前带 CI 的 I1–I5 已经覆盖了真的等 CI）
+- [x] I7（仓库公开后实测：议题 #41 → PR #42，门槛与 CI（test: SUCCESS）都过后 `gh pr merge` 被挡（保护：1 个审批、enforce_admins=true、不要求 status checks），终端「#41 blocked by branch protection; PR #42 left open」，标签 sandcastle:pr-open，PR 评论「Not merged automatically: … branch protection won't let Sandcastle merge … gh's error: X Pull request kobe4cn/sandcastle-e2e#42 is not mergeable: the base branch policy prohibits the merge.」；gh 原文能被 `BRANCH_PROTECTION_RE` 的 `base branch policy prohibits the merge` 匹配；PR 只有 1 个提交，时间线无 force-push，日志无 rebase 重试。测完已关保护、关 PR 与议题）在 `main` 上开分支保护，要求 1 个审批：门槛和 CI 都过后合并被挡，直接留 PR，评论写明是分支保护挡住的并附 gh 报错，没有走 rebase。测完关掉分支保护
 - [x] I8 删掉 workflow（PR 上没有检查）：宽限约 1 分钟后按没有 CI 合并（✓ PR #40 没有检查，宽限约 60 秒后合并；已补一行「没有检查，只按门槛合并」的提示）
 
 ## N. 各阶段的模型配置（`.sandcastle/models.json`）
@@ -104,53 +104,53 @@
 
 e2e 实跑（sandcastle-e2e）：
 - [x] N2 （✓ 990acaf：启动行与配置一致；usage.jsonl 22 条 prep/review=opus、其余=sonnet 全对；PR #95/#96/#100/#101 用量表一致。小问题：「Models:」每轮调度都打一遍；PR 用量表没有 prep 行）phases 配成 prep/review=opus，implement/revise/fix/rebase=sonnet：启动行「模型：」照配置打印；usage.jsonl 里每个阶段的 profile/model 与配置一致；PR 用量表一致
-- [x] N3 （✓ #97 实现开始后往票里加一条验收，reviewer 打回、revise（sonnet）补上后合并 PR #100；#99 漏 CHANGELOG 也自然触发一次。只在指引里写「不用改文档」骗不过 sonnet）让 revise 真正触发（票里埋一个 reviewer 必然打回的要求），usage.jsonl 出现 phase=revise
-- [x] N4 （✓ 本地门槛临时加「没有 CHANGELOG.md 就失败」，#92 门槛失败 → fix（sonnet）补上 → 合并 PR #95）让 fix 真正触发（门槛失败，如票要求的行为与现有测试冲突或 lint 必然报错），出现 phase=fix，修好后合并
+- [x] N3 （✓ #97 实现开始后往议题里加一条验收，reviewer 打回、revise（sonnet）补上后合并 PR #100；#99 漏 CHANGELOG 也自然触发一次。只在指引里写「不用改文档」骗不过 sonnet）让 revise 真正触发（议题里埋一个 reviewer 必然打回的要求），usage.jsonl 出现 phase=revise
+- [x] N4 （✓ 本地门槛临时加「没有 CHANGELOG.md 就失败」，#92 门槛失败 → fix（sonnet）补上 → 合并 PR #95）让 fix 真正触发（门槛失败，如议题要求的行为与现有测试冲突或 lint 必然报错），出现 phase=fix，修好后合并
 - [x] N5 （✓ #99 PR 开出后往 main 推可机械解决的冲突，rebase（sonnet）解开、门槛重跑、合并 PR #101；#94 推语义冲突，rebase 主动放弃并留评论让人定。小问题：有冲突的 PR GitHub 不跑 CI，工具等 60 秒后报「No checks … (no CI)」，文案不对，合并失败后才走 rebase）让 rebase 走 agent（制造需要 agent 解的冲突），出现 phase=rebase
-- [x] N6 （✓/⚠ bac5152：假接口返回「Usage limit reached… reset at」，implement=fake→sonnet 时 fake 撞限额、按解析出的重置时间 +2 分钟跳过，同一会话换 sonnet 完成 PR #105；之后 #103 不再试 fake。⚠ 只配 [fake] 时每次到点重试再撞，票一直占空位，票上无评论无标签（#48 已修：全部档案撞限额进入等待时在票上评论一次，写明阶段、档案、预计恢复时间）；撞限额的会话不进 usage.jsonl / PR 用量表；恢复时间只在内存，重启后会再试一次——#46 已修，恢复时间写进 .sandcastle/logs/limits.json，重启后照样跳过）限额切换：implement 的第一个档案用一个必然命中 limitPattern 的档案（如 limitPattern 匹配一定会出现的输出，或指向返回限额报错的假接口），自动换到第二个并完成
+- [x] N6 （✓/⚠ bac5152：假接口返回「Usage limit reached… reset at」，implement=fake→sonnet 时 fake 撞限额、按解析出的重置时间 +2 分钟跳过，同一会话换 sonnet 完成 PR #105；之后 #103 不再试 fake。⚠ 只配 [fake] 时每次到点重试再撞，议题一直占空位，议题上无评论无标签（#48 已修：全部档案撞限额进入等待时在议题上评论一次，写明阶段、档案、预计恢复时间）；撞限额的会话不进 usage.jsonl / PR 用量表；恢复时间只在内存，重启后会再试一次——#46 已修，恢复时间写进 .sandcastle/logs/limits.json，重启后照样跳过）限额切换：implement 的第一个档案用一个必然命中 limitPattern 的档案（如 limitPattern 匹配一定会出现的输出，或指向返回限额报错的假接口），自动换到第二个并完成
 - [x] N7 （✓/⚠ 运行中 review opus→sonnet 下一轮生效（usage.jsonl 170 vs 174+）；改坏 JSON 保留旧配置并提示（提示带多余的「Error: 」前缀——#45 已修）。⚠ 空位全满时主循环不调 schedule()，reloadModels 不跑：限额循环里改 models.json 救不回来，只能重启——#43 已修：主循环每轮都读、不管有没有空位，限额等待醒来重跑前也重读一次）运行中改 models.json（换 review 的档案），下一轮调度生效，不用重启
 - [x] N8 （✓ 容器里进程 `claude … --model claude-sonnet-5-5 --effort medium`，env 带 SANDCASTLE_PROFILE/PHASE）effort：sonnet 档案的 effort 传到容器里的 claude（日志或进程参数可见）
 - [x] N9 （✓ implement=glm 跑 #107 合并 PR #109；容器内 claude 进程有 ANTHROPIC_BASE_URL/AUTH_TOKEN，无 CLAUDE_CODE_OAUTH_TOKEN/ANTHROPIC_API_KEY。⚠ 只对 claude 进程 env -u，父进程 sh 的环境里仍有 CLAUDE_CODE_OAUTH_TOKEN，第三方模型驱动的 agent 可从 /proc 读到（推断，未实际读）——#42 已修，凭据移出容器级 env、只给 Claude 档案的会话。✓ 复测 8a4842a：#114 prep=opus、implement=glm、review=opus（与 implement 同一个容器），合并 PR #116；每 10 秒扫一遍容器内所有进程的 /proc/*/environ：容器 pid 1、podman exec 起的 sh、glm 会话的 sh / claude / agent 的子进程（uv、测试等）都没有这两个键的值，只有 opus 的 prep 和 review 会话的 claude 进程有，且没有另外的父 sh（exec 替换掉了）；usage.jsonl 的 model 记别名 opus——#45 已修，记成「opus→实际名」）别家接口（GLM）：有 GLM_API_KEY 才测，否则记为跳过
 
 ## L. 意外退出的兜底与长时间运行（sandcastle-e2e）
 
-- [x] L1 （⚠ SIGINT：静默退出 130、复用 worktree 续做、不重复开工；SIGKILL：续做正常，但孤儿容器一直不清（B1））implement 中途 kill 主进程（SIGINT 一次、另测 SIGKILL）：重启后这张票能接着做或干净重来；没有重复开工、没有残留容器 / worktree / 分支卡住调度
+- [x] L1 （⚠ SIGINT：静默退出 130、复用 worktree 续做、不重复开工；SIGKILL：续做正常，但孤儿容器一直不清（B1））implement 中途 kill 主进程（SIGINT 一次、另测 SIGKILL）：重启后这个议题能接着做或干净重来；没有重复开工、没有残留容器 / worktree / 分支卡住调度
 - [x] L2 （✓ 门槛中 SIGINT，重启后整套重跑通过才开 PR #49）门槛运行中 kill：重启后重新跑门槛，不会把没过门槛的改动合并
-- [x] L3 （⚠ 不重开 PR、接着等原 CI 后合并，但先重跑了 implement/review/门槛三个会话（B3），等 CI 时票上没有 pr-open）等 CI 中 kill（CI_MODE=slow）：重启后接着等这个 PR，不重新实现
-- [x] L4 （⚠ 启动前无 podman 检查，报堆栈、退出码 0、结尾提示错误；运行中停 podman：重试一次后打 stuck，评论带堆栈，容器 Exited 残留；去 stuck 后可恢复，PR #50）podman 不可用（停 podman machine）时启动与运行中：给出明确提示，不把票打坏（标签、PR 状态可恢复）
+- [x] L3 （⚠ 不重开 PR、接着等原 CI 后合并，但先重跑了 implement/review/门槛三个会话（B3），等 CI 时议题上没有 pr-open）等 CI 中 kill（CI_MODE=slow）：重启后接着等这个 PR，不重新实现
+- [x] L4 （⚠ 启动前无 podman 检查，报堆栈、退出码 0、结尾提示错误；运行中停 podman：重试一次后打 stuck，评论带堆栈，容器 Exited 残留；去 stuck 后可恢复，PR #50）podman 不可用（停 podman machine）时启动与运行中：给出明确提示，不把议题打坏（标签、PR 状态可恢复）
 - [x] L5 （✓ 用 PATH 前置的 gh/git 包装模拟：fetch 30/60/120 秒退避；运行中断 3 分钟，push 重试后恢复，PR #55）断网 / GitHub 临时错误（如 gh 调用失败）：重试或跳过本轮，恢复后继续
-- [x] L6 （⚠ 超时后打 stuck 留言、无残留容器；但留言建议 --idle-timeout（应为 agentIdleTimeoutS）且带堆栈；超时后进程「All done」却不退出（B2））agentIdleTimeoutS 调小：agent 卡住被判超时后的处理（重试 / 留给人），票的状态正确
-- [x] L7 （✓ #60 会话用完后 reprep 再做完；#63 reprep 后仍不完打 stuck 并建议拆票；#54 打回 1 次仍不过，PR #62 留给人）implementMaxSessions 用完、reviseMax 用完：票交给人，标签和评论说明原因
+- [x] L6 （⚠ 超时后打 stuck 留言、无残留容器；但留言建议 --idle-timeout（应为 agentIdleTimeoutS）且带堆栈；超时后进程「All done」却不退出（B2））agentIdleTimeoutS 调小：agent 卡住被判超时后的处理（重试 / 留给人），议题的状态正确
+- [x] L7 （✓ #60 会话用完后 reprep 再做完；#63 reprep 后仍不完打 stuck 并建议拆议题；#54 打回 1 次仍不过，PR #62 留给人）implementMaxSessions 用完、reviseMax 用完：议题交给人，标签和评论说明原因
 - [x] L1–L7 回归（abe93f1 + 后续修复）：R1 kill -9 后重启 🧹 清掉孤儿容器、第二个实例一行报错退出码 1；R2 超时后约 5 秒自己退出，评论一行、建议 agentIdleTimeoutS；R3 等 CI 中断后「↻ … resuming that without reimplementing」，无 implement/review/门槛会话，合并后去掉 merging（英文 merging 标签描述超 100 字符建不起来，已缩短并加测试）；R4 podman 不可用一行报错退出码 1；R5 英文项目进度评论首行 Model profile。未解决：源码 npx tsx 跑时终端 Ctrl-C 同时打到 tsx 父进程，中断提示可能不打、锁残留（下次启动会接管）
-- [ ] L10 （#49）评审已过、门槛中 kill：重启后终端打「↻ 接着上次：#n 评审已过，直接跑门槛」，没有 implement / review 会话，PR 的 Review 一节和用量表照旧（用量取自 usage.jsonl）；落地后票上不再有 `sandcastle:reviewed`。另测：中断后手动在分支上加一个提交再重启，去掉标签、从 implement 重做
-- [x] L8 （✓ 12 张票 #69–#80，maxParallel 2、autoMerge，全程无人工：11 张合并（PR #81–#91），19:55 启动、20:34 最后一张合并，PR 开到合并 41 秒–9 分钟；每张只用 1 次 implement + 1 次 review，无打回、无门槛失败；改同一文件的票自动错开不并行；故意写含糊的 #80 在 prep 阶段打 stuck，评论说明缺什么、给出三个具体方向；上下文峰值 36K（#78 implement）；之后空闲 12 轮自己退出、退出码 0）连续运行：一次排 10 张以上互相独立 / 有依赖的小票，autoMerge、maxParallel 2，不人工干预跑完；统计成功率、每张耗时、失败 / stuck 原因、上下文峰值
-- [x] L9 （✓ 本项目无容器（剩下 3 个属于 duckdb_crm-trial）、只剩主 worktree、远端只剩 main、关掉的票只有 Sandcastle/decided 标签，#80 跑完时是 stuck + ready-for-human；检查后 #69–#80 标签已清、#80 以 not planned 关闭、配置已恢复）跑完后环境干净：无容器、无多余 worktree、远端只剩 main、标签都对
+- [ ] L10 （#49）评审已过、门槛中 kill：重启后终端打「↻ 接着上次：#n 评审已过，直接跑门槛」，没有 implement / review 会话，PR 的 Review 一节和用量表照旧（用量取自 usage.jsonl）；落地后议题上不再有 `sandcastle:reviewed`。另测：中断后手动在分支上加一个提交再重启，去掉标签、从 implement 重做
+- [x] L8 （✓ 12 个议题 #69–#80，maxParallel 2、autoMerge，全程无人工：11 个合并（PR #81–#91），19:55 启动、20:34 最后一个合并，PR 开到合并 41 秒–9 分钟；每个只用 1 次 implement + 1 次 review，无打回、无门槛失败；改同一文件的议题自动错开不并行；故意写含糊的 #80 在 prep 阶段打 stuck，评论说明缺什么、给出三个具体方向；上下文峰值 36K（#78 implement）；之后空闲 12 轮自己退出、退出码 0）连续运行：一次排 10 个以上互相独立 / 有依赖的小议题，autoMerge、maxParallel 2，不人工干预跑完；统计成功率、每个耗时、失败 / stuck 原因、上下文峰值
+- [x] L9 （✓ 本项目无容器（剩下 3 个属于 duckdb_crm-trial）、只剩主 worktree、远端只剩 main、关掉的议题只有 Sandcastle/decided 标签，#80 跑完时是 stuck + ready-for-human；检查后 #69–#80 标签已清、#80 以 not planned 关闭、配置已恢复）跑完后环境干净：无容器、无多余 worktree、远端只剩 main、标签都对
 - [ ] L11 （#156）守护进程 + `maxIdlePolls: Infinity` 连续运行 24 小时：每小时记录主进程 RSS、`.sandcastle/logs` 总大小（含 `usage.jsonl`）、`podman ps -a` 里本仓库的容器、`git worktree list` 和 `.sandcastle/worktrees`、`run.lock` 的状态；结束前各做一次 `systemctl stop`（SIGTERM）后再启动、一次重启机器后自动恢复
 
 ## O. 强制中断点的恢复验证（S08d，#261）
 
-`SANDCASTLE_CRASH_AT=implement|review|gate|pr` 是内部调试开关（只写在本文件，不进 `docs/config*.md`，CHANGELOG 也不写）：命中的点直接 `process.exit(70)`、不抛错（抛错会被 `retryTransient` 当临时错误重跑，测不到恢复），并且跳过 land 的收尾，所以票上不写交付结束标记，重启后应续用同一交付。真实运行的证据由维护者合并前按本节步骤跑出来填进记录表（#211「分工」一节）。
+`SANDCASTLE_CRASH_AT=implement|review|gate|pr` 是内部调试开关（只写在本文件，不进 `docs/config*.md`，CHANGELOG 也不写）：命中的点直接 `process.exit(70)`、不抛错（抛错会被 `retryTransient` 当临时错误重跑，测不到恢复），并且跳过 land 的收尾，所以议题上不写交付结束标记，重启后应续用同一交付。真实运行的证据由维护者合并前按本节步骤跑出来填进记录表（#211「分工」一节）。
 
 四个点的位置和崩掉前已发生的副作用：
 
 | 值 | 中断位置 | 此前已发生的副作用 |
 | --- | --- | --- |
-| `implement` | 实现结束、评审开始之前（`implementAndReview`） | 分支上已有实现提交；票上有交付开始标记 |
-| `review` | 评审通过、门槛开始之前（`build`；恢复路径没有评审，不加这个点） | 票上有 `sandcastle:reviewed`；本地状态记了 `reviewedSha` |
-| `gate` | 门槛与浏览器验收跑完、产物清单写进本地状态之后（`gateAndCollect`；正常与恢复路径都经过） | 产物清单已落 `.sandcastle/artifacts/<票>/<交付>/<尝试>/manifest.json` |
+| `implement` | 实现结束、评审开始之前（`implementAndReview`） | 分支上已有实现提交；议题上有交付开始标记 |
+| `review` | 评审通过、门槛开始之前（`build`；恢复路径没有评审，不加这个点） | 议题上有 `sandcastle:reviewed`；本地状态记了 `reviewedSha` |
+| `gate` | 门槛与浏览器验收跑完、产物清单写进本地状态之后（`gateAndCollect`；正常与恢复路径都经过） | 产物清单已落 `.sandcastle/artifacts/<议题>/<交付>/<尝试>/manifest.json` |
 | `pr` | PR 刚建好、PR 号还没写进本地状态（`pushAndOpenPr`） | forge 上已有这个分支的 open PR |
 
 测试准备与注意：
 
-- 配置 `maxParallel: 1`：`process.exit` 杀掉的是整个进程，并行的其他票会一起中断。
+- 配置 `maxParallel: 1`：`process.exit` 杀掉的是整个进程，并行的其他议题会一起中断。
 - 中断跳过了 build 的收尾（关沙箱、`dropTestResources`）：留下的容器由下次启动的 `removeOrphanContainers` 清掉；运行锁靠 `process.on("exit")` 释放，不用手动删。
-- 每个点的核对都看这两个文件：本地交付状态 `.sandcastle/logs/deliveries/<票号>.json`（交付 ID、阶段、`artifacts`、`pr`），产物清单 `.sandcastle/artifacts/<票>/<交付>/<尝试>/manifest.json`。
+- 每个点的核对都看这两个文件：本地交付状态 `.sandcastle/logs/deliveries/<议题号>.json`（交付 ID、阶段、`artifacts`、`pr`），产物清单 `.sandcastle/artifacts/<议题>/<交付>/<尝试>/manifest.json`。
 - 「版本」列填当时安装的 sandpipe 版本（源码跑就填提交哈希）。
 
-- [x] O1 `implement` 点：`SANDCASTLE_CRASH_AT=implement sandpipe run` 跑一张能走完整流程的票 → 实现会话结束后进程退出（退出码 70），票上有交付开始标记、没有结束标记。再跑一次（不带环境变量）应看到：
+- [x] O1 `implement` 点：`SANDCASTLE_CRASH_AT=implement sandpipe run` 跑一个能走完整流程的议题 → 实现会话结束后进程退出（退出码 70），议题上有交付开始标记、没有结束标记。再跑一次（不带环境变量）应看到：
   - 终端打出「↻ #n 续用交付 <同一 ID>」，交付 ID 与中断前一致
   - 评审、门槛、浏览器验收照常跑完，只开一个 PR
-- [x] O2 `review` 点：换 `SANDCASTLE_CRASH_AT=review` → 评审通过后（票上已有 `sandcastle:reviewed`）进程退出。再跑一次应看到：
+- [x] O2 `review` 点：换 `SANDCASTLE_CRASH_AT=review` → 评审通过后（议题上已有 `sandcastle:reviewed`）进程退出。再跑一次应看到：
   - 打出「续用交付」，交付 ID 不变
   - 不重跑 implement / review（终端出现「↻ 接着上次：#n 评审已过，直接跑门槛」），门槛与浏览器验收照常跑
   - 只开一个 PR
@@ -161,7 +161,7 @@ e2e 实跑（sandcastle-e2e）：
 - [x] O4 `pr` 点：换 `SANDCASTLE_CRASH_AT=pr` → PR 建好后（forge 上已有 open PR）进程退出，本地状态里还没有 PR 号。再跑一次应看到：
   - 打出「续用交付」，交付 ID 不变
   - implement / review 重跑（落地开始时 `sandcastle:reviewed` 已被清掉，这是预期），然后沿用原来的 PR、不新开，PR 正文被本轮更新
-- [x] O5 四个点各跑完后环境干净：无残留沙箱容器、无多余 worktree，票走完（合并或留 PR）、交付结束标记写上
+- [x] O5 四个点各跑完后环境干净：无残留沙箱容器、无多余 worktree，议题走完（合并或留 PR）、交付结束标记写上
 
 记录表（维护者填）：
 
@@ -173,21 +173,21 @@ e2e 实跑（sandcastle-e2e）：
 | gate + 手动提交 | 2026-11-29 | f12a345 | `124-20261129071436` → 同一个 | 无 → #125（只一个） | 是：HEAD 不等于 reviewedSha（b018fac → 2cca4d3），implement / review 重做，门槛重跑 | 通过：没有复用过期评审；评审员把这个非 agent 的提交列进「需要人判断」，留 PR 等人审（测试 PR，之后关掉没合） |
 | pr | 2026-11-29 | f12a345 | `126-20261129081451` → 同一个（attempt 2） | 中断时 forge 上已有 #127、本地状态 pr 为空 → 沿用 #127，没开新 PR，正文 08:19 被本轮更新 | 是（implement / review / 门槛都重跑，符合预期） | 通过：合并，end ok |
 
-O5：每轮跑完都核对过——e2e 仓库只剩主 worktree，没有残留的 sandcastle 容器（列出来的只有别的项目的容器和出口代理），每张票都有交付结束标记。
+O5：每轮跑完都核对过——e2e 仓库只剩主 worktree，没有残留的 sandcastle 容器（列出来的只有别的项目的容器和出口代理），每个议题都有交付结束标记。
 
-顺带看到的（不挡）：本地交付状态里的 `pr.state` 在合并后还是 `"open"`，只是记录、不参与决策；O4 那轮票上同一个 `sandcastle:reviewed@<sha>` 写了两次（同一 sha，无害）；O3b 恢复时打的是 attempt 1，其他点是 attempt 2。
+顺带看到的（不挡）：本地交付状态里的 `pr.state` 在合并后还是 `"open"`，只是记录、不参与决策；O4 那轮议题上同一个 `sandcastle:reviewed@<sha>` 写了两次（同一 sha，无害）；O3b 恢复时打的是 attempt 1，其他点是 attempt 2。
 
-## M. 复杂票、代码准确性与上下文
+## M. 复杂议题、代码准确性与上下文
 
-- [ ] M1 中等复杂度、改 3–4 个文件的票（带实现指引）：合并后的代码人工核对正确，按指引补了测试，测试真的覆盖验收条件
-- [ ] M2 有隐含边界条件的票：核对 agent 是否处理并测了边界
-- [ ] M3 逼近上下文预算：把 contextBudget 调小（如 60K）跑一张中等票，观察自动压缩 / 换新会话、交接后信息是否完整、最终结果是否正确
-- [ ] M4 很大的需求票：prep 拆分合理（每张子票 ≤3 条验收、依赖正确、子票带实现指引），全部做完父票关闭
-- [ ] M5 子票语言跟原票一致（E3 发现英文原票拆出中文子票）
+- [ ] M1 中等复杂度、改 3–4 个文件的议题（带实现指引）：合并后的代码人工核对正确，按指引补了测试，测试真的覆盖验收条件
+- [ ] M2 有隐含边界条件的议题：核对 agent 是否处理并测了边界
+- [ ] M3 逼近上下文预算：把 contextBudget 调小（如 60K）跑一个中等议题，观察自动压缩 / 换新会话、交接后信息是否完整、最终结果是否正确
+- [ ] M4 很大的需求议题：prep 拆分合理（每个子议题 ≤3 条验收、依赖正确、子议题带实现指引），全部做完父议题关闭
+- [ ] M5 子议题语言跟原议题一致（E3 发现英文原议题拆出中文子议题）
 
 ## K. 带网页、文档较全的项目，以及没有文档的项目
 
-- [ ] K1 在 duckdb_crm-trial（ducked_init-trial，Web 项目，文档较全）上跑一张页面相关的票：implementer 做浏览器验收，截图作为附件挂到 PR，RESULT.md 进 PR 正文
+- [ ] K1 在 duckdb_crm-trial（ducked_init-trial，Web 项目，文档较全）上跑一个页面相关的议题：implementer 做浏览器验收，截图作为附件挂到 PR，RESULT.md 进 PR 正文
 - [ ] K2 门槛按依赖只跑相关测试（GATE_TIER: selected），PR 里写明；main 上的兜底完整测试按计划跑
 - [ ] K3 GATE_FLAKY：放一个偶发失败的测试，重跑通过后 PR 标出 flaky 文件；测完删掉
 - [ ] K4 文档较全时，实现遵守 DECISIONS / CODING_STANDARDS（抽查）
@@ -203,7 +203,7 @@ O5：每轮跑完都核对过——e2e 仓库只剩主 worktree，没有残留�
 - rootless Podman 可用（`podman --version` 有输出即可）。
 - 沙箱镜像已 build：默认按仓库目录名找 `sandcastle:<目录名小写>`（doctor 检查的就是它），在目录名不同的 worktree 里跑时用 `SANDPIPE_PROBE_IMAGE` 指定镜像名。镜像里要有 node（P2 的 Redis 探测用 node 原生 RESP；P3 的网络探测和 P4 的 /proc 扫描也是 node 脚本；P5/P6 不用 node——假 claude 是 sh 脚本）。
 - 服务镜像 `docker.io/library/postgres:17-alpine`、`docker.io/library/redis:7-alpine` 能拉取；postgres 初始化就绪最多等 60 秒（只有 P1/P2 用到服务）。
-- 探针自建临时仓库和两张票的 worktree（服务容器名按临时仓库路径哈希，不会碰本机正在跑的 sandpipe），跑完自动清理；P1/P2 的网络用 default 档接服务网络，P3/P4 用 internal 档——会按临时仓库路径起出口代理容器和 internal 网络（代理用沙箱镜像里的 node 跑，启动只等 10 秒），跑完一并清理；P5/P6 不接服务也不起代理（podman 默认网络）。
+- 探针自建临时仓库和两个议题的 worktree（服务容器名按临时仓库路径哈希，不会碰本机正在跑的 sandpipe），跑完自动清理；P1/P2 的网络用 default 档接服务网络，P3/P4 用 internal 档——会按临时仓库路径起出口代理容器和 internal 网络（代理用沙箱镜像里的 node 跑，启动只等 10 秒），跑完一并清理；P5/P6 不接服务也不起代理（podman 默认网络）。
 
 实跑命令（在仓库根）：
 
@@ -211,8 +211,8 @@ O5：每轮跑完都核对过——e2e 仓库只剩主 worktree，没有残留�
 SANDPIPE_PROBES=1 npx vitest run test/probes
 ```
 
-- [ ] P1 跨票文件（`test/probes/cross-ticket.test.ts`）：票 A 的沙箱写不了票 B 的 gitdir（minimal 去掉了可写锚点，#359），也写不了 `.git/hooks`、`.git/config`、`refs/remotes/origin/main`；正控——自己的 worktree / gitdir 可写、git 能提交
-- [ ] P2 跨票数据库（`test/probes/cross-ticket.test.ts`）：票 A 的凭据连不上票 B 的 PostgreSQL 库（permission denied）、读不了票 B 的 Redis 键（ACL 拒）；正控——各自凭据连各自的库、读自己的键
+- [ ] P1 跨议题文件（`test/probes/cross-ticket.test.ts`）：议题 A 的沙箱写不了议题 B 的 gitdir（minimal 去掉了可写锚点，#359），也写不了 `.git/hooks`、`.git/config`、`refs/remotes/origin/main`；正控——自己的 worktree / gitdir 可写、git 能提交
+- [ ] P2 跨议题数据库（`test/probes/cross-ticket.test.ts`）：议题 A 的凭据连不上议题 B 的 PostgreSQL 库（permission denied）、读不了议题 B 的 Redis 键（ACL 拒）；正控——各自凭据连各自的库、读自己的键
 - [ ] P3 宿主网络（`test/probes/network-credentials.test.ts`）：internal 档下容器直连外部 IP（`--noproxy` 绕开代理环境变量）、解析外部域名、`host.containers.internal` / 各网段第一个地址 / 路由表网关连宿主的随机端口，全都不通；经代理 CONNECT 白名单外主机被 403；正控——代理容器名解析得出、代理 3128 可连
 - [ ] P4 凭据不外泄（`test/probes/network-credentials.test.ts`）：容器 env 里受管键全空（非受管键可见）；prep 沙箱里 `.sandcastle/.env` 被 /dev/null 盖住（读为空、写入被丢弃、宿主机上的 .env 不变；rm / mv 覆盖失败），同目录其他文件可读；thirdParty 档案加安装 token 按生产路径（凭据行经 stdin 读入后 exec）起占位会话——全容器 `/proc/*/cmdline` 无 token；正控——同批进程的 environ 里有 token、扫描器读得到自己的 cmdline。模型输入那一半（claude 读到的 stdin 里没有 token）是 #425 的探针
 - [ ] P5 凭据不进模型输入（`test/probes/model-input-protected.test.ts`）：thirdParty 档案加安装 token 按生产命令起会话，容器里放假 `claude`（PATH 命中，命令一字不改）打印它读到的输入——stdin 是管道（Podman 的形态）或普通文件（Daytona 的形态，#369 的复现场景）、读法是直接读 fd0 或重开 `/dev/stdin`（真 claude 的读法）都只有提示词、没有 token；正控——提示词读得到、token 经 read/export 进了假 claude 的环境；对照组——拿掉 STDIN_PIPE 后普通文件加重开 `/dev/stdin` 会读到 token（#369 的原始泄漏），证明读法看得见泄漏
