@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- 中文文档术语统一（ADR 0020，#975 拆出）：DEVELOPMENT.md、README.zh-CN.md、docs/onboarding-checklist.zh-CN.md、docs/team-guide.zh-CN.md 中文语境的「票」换叫「议题」（子议题、父议题、拆议题、议题号、议题类型等组合词一并换），英文手册与英文文案不动；132 行原地替换、不增删行，中英手册结构由 `test/docs-i18n.test.ts` 锁住（closes #983）
+
 ## 1.8.1
 
 - README 补「PR 验收」一节（ADR 0017：开启方式、门槛与只读报告、浏览器验收截图、结论发布、冲突补救、autoMerge 与合并闸门），子票范围说明补上 `## Parent` 指向名单内父票也算（#961）和子票继承父票里程碑（#962），中英同步（#966）。只改文档，代码与 1.8.0 相同。
