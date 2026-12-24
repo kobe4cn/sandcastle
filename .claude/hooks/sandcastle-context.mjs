@@ -7,7 +7,7 @@
 //   每个子代理只许读一张图，自己的上下文也不过 150k。子代理里触发的 hook 输入带 agent_id / agent_type，主线程没有。
 // PostToolUse(*)：从会话记录取最近一条 assistant 消息的上下文（输入 + 缓存写 + 缓存读），加上刚返回的工具结果估算，
 //   到 SOFT 时要求收尾：implement 验收标准都做完的照常输出 COMPLETE（不然会多开一次只用来确认的会话，2026-11-25 #1274），
-//   没做完的按四节格式在 issue 上发交接评论（#770），交给下一个全新会话（3 次会话做不完退回 prep 拆票）；verify（ADR 0019）
+//   没做完的按四节格式在 issue 上发交接评论（#770），交给下一个全新会话（3 次会话做不完退回 prep 拆议题）；verify（ADR 0019）
 //   把手上这一项截完、已验的写进 .browser-check/RESULT.md、没验的标「未验」（按不通过打回 revise）；到 HARD 时要求立刻结束。
 //   同一会话每多 STEP 才再提醒一次，避免每次工具调用都刷屏。
 // PostToolUse(Bash)：单次输出（stdout + stderr）按 4 字符 1 token 估超过 8k 时提醒一次「输出写进文件、再 tail / grep 局部看」（#792，#771 决定 1A/2），
@@ -164,7 +164,7 @@ export function checkBudget(input, env, state) {
   const phase = env.SANDCASTLE_PHASE ?? '';
   const impl =
     '收尾：验收标准如果都已做完、相关测试通过，提交后照常输出 <promise>COMPLETE</promise>，不要再开始新的检查或改动。' +
-    '还有没做完的：先把已经能通过测试的改动提交（提交信息写明完成了哪些验收标准），再 `git rev-parse HEAD` 取完整 sha，在 issue 上发交接评论——第一行照提示词写模型档案行，标记 `<!-- sandcastle:handoff head=<sha> -->` 放在档案行之后，然后按顺序写四节：`### 已改`（改了哪些文件 / 函数）、`### 验收标准`（逐条 ✅/🟡/⬜ 加一句原因）、`### 下一步`（有序的 file:line 和要做什么）、`### 坑`（没有写「无」）；发完结束会话，**这时不要输出 <promise>COMPLETE</promise>**。下一个全新会话会按这条交接评论接着做；3 次会话仍做不完，prep 会把剩下的拆成更小的票。';
+    '还有没做完的：先把已经能通过测试的改动提交（提交信息写明完成了哪些验收标准），再 `git rev-parse HEAD` 取完整 sha，在 issue 上发交接评论——第一行照提示词写模型档案行，标记 `<!-- sandcastle:handoff head=<sha> -->` 放在档案行之后，然后按顺序写四节：`### 已改`（改了哪些文件 / 函数）、`### 验收标准`（逐条 ✅/🟡/⬜ 加一句原因）、`### 下一步`（有序的 file:line 和要做什么）、`### 坑`（没有写「无」）；发完结束会话，**这时不要输出 <promise>COMPLETE</promise>**。下一个全新会话会按这条交接评论接着做；3 次会话仍做不完，prep 会把剩下的拆成更小的议题。';
   // verify（ADR 0019）的收尾：验收项做一半也要让 RESULT.md 完整——没验的标「未验」，门槛按不通过打回 revise 重验
   // verify's (ADR 0019) wrap-up: even a half-done verification leaves RESULT.md complete — unverified items are marked so, and the gate sends them back to revise as failures
   const verify =
@@ -176,7 +176,7 @@ export function checkBudget(input, env, state) {
   if (phase === 'implement') handoff = impl;
   else if (phase === 'verify') handoff = verify;
   else if (phase) handoff = other;
-  else handoff = `若你在实现一张票（implement）——${impl}若是验证一张票（verify）——${verify}若是其他阶段（prep / review / revise / fix / rebase / re-review）——${other}`;
+  else handoff = `若你在实现一个议题（implement）——${impl}若是验证一个议题（verify）——${verify}若是其他阶段（prep / review / revise / fix / rebase / re-review）——${other}`;
   const level = ctx >= hard ? `已到 ${k(ctx)}，接近 ${k(total)} 预算上限，立刻` : `已到约 ${k(ctx)}（预算 ${k(total)}），现在`;
   return `上下文预算：本会话上下文${level}${handoff}之后只读必要的几行（grep -n / sed -n 小范围），不要再整读文件或跑输出很长的命令。`;
 }
@@ -237,7 +237,7 @@ const TASK_ID_RE = /\b(?:(?:bash|shell|agent|task)[\s_-]*id\b["'>\s:=]*|with ID:
 // The output file path: first the path after "Output is being written to: <absolute path>" (Claude Code's current start result, with an .output suffix); failing that, only absolute paths ending in .log / .out / .output / .txt / .jsonl — prefer under-matching (the task-notification fallback covers it) to taking some other path in the result text as the output file, which would let almost any later Bash count as retrieved and hollow the check out.
 const OUT_WRITTEN_RE = /\bwritten to:\s*(\/[^\s"'`（）()]{2,})/i;
 const OUT_FILE_RE = /(?:^|["'\s（(])(\/[^\s"'`（）()]{2,}\.(?:log|out|output|txt|jsonl?))(?=$|[\s"'）)。.,;])/;
-// Stop 拦截的 reason：叫模型前台等结果再收尾；等的方式与 implement 提示词一致（单次等待不超过 4 分钟，别一条命令挂到任务结束——会话 10 分钟没输出会被编排脚本杀掉）。末尾的标记给后续子票在会话 JSONL 里数拦截次数用。
+// Stop 拦截的 reason：叫模型前台等结果再收尾；等的方式与 implement 提示词一致（单次等待不超过 4 分钟，别一条命令挂到任务结束——会话 10 分钟没输出会被编排脚本杀掉）。末尾的标记给后续子议题在会话 JSONL 里数拦截次数用。
 // The Stop block reason: wait for the result in the foreground before wrapping up; the wait style matches the implement prompt (each wait at most 4 minutes, never one command hanging until the task ends — the orchestration kills a session silent for 10 minutes). The trailing marker lets later tickets count blocks in the session JSONL.
 const STOP_REASON =
   '后台任务：流水线会话一轮就结束，收不到后台通知：现在就前台等结果（读输出文件 / 等任务完成；单次等待不超过 4 分钟，分段查看），再按结果收尾并输出完成信号（sandcastle:stop-blocked）';

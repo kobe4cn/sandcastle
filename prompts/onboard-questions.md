@@ -1,4 +1,4 @@
-你在给一个已经接入 Sandcastle 的仓库补缺口清单。Sandcastle 是一个无人值守地把 issue 做成 PR 并合并的流水线；流水线里的 agent（prep 拆票、implement 写代码、review 审查、rebase 解冲突）每次都是全新会话，只靠 `.sandcastle/PROJECT.md` 了解项目。这个仓库接入时还没有缺口清单，你的任务是读现有的 PROJECT.md 和代码，找出缺口，写进清单。
+你在给一个已经接入 Sandcastle 的仓库补缺口清单。Sandcastle 是一个无人值守地把 issue 做成 PR 并合并的流水线；流水线里的 agent（prep 拆议题、implement 写代码、review 审查、rebase 解冲突）每次都是全新会话，只靠 `.sandcastle/PROJECT.md` 了解项目。这个仓库接入时还没有缺口清单，你的任务是读现有的 PROJECT.md 和代码，找出缺口，写进清单。
 
 ## 已经探测到的事实
 

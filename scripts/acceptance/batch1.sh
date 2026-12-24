@@ -1,4 +1,4 @@
-# 第一批：A1 正常票、A2 受保护路径、A5 含糊需求、B1 并行时一张超内存。 / Batch 1: A1 normal, A2 protected path, A5 vague, B1 one of two parallel tickets runs out of memory.
+# 第一批：A1 正常议题、A2 受保护路径、A5 含糊需求、B1 并行时一个超内存。 / Batch 1: A1 normal, A2 protected path, A5 vague, B1 one of two parallel tickets runs out of memory.
 cd "$(dirname "$0")" && . ./lib.sh && . ./drill_body.sh
 b1=$(ticket "Acceptance B1 memory drill" "$(drill_body acc_b1 DRILL_OOM)")
 a1=$(ticket "Acceptance A1 normal ticket" "$(drill_body acc_a1 '')")

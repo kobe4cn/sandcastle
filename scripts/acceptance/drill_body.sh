@@ -1,4 +1,4 @@
-# 演练票正文：一个小函数，加一个让门槛演练故障的标记文件。 / A drill ticket body: a tiny function plus a marker that makes the gate drill a fault.
+# 演练议题正文：一个小函数，加一个让门槛演练故障的标记文件。 / A drill ticket body: a tiny function plus a marker that makes the gate drill a fault.
 drill_body() { # <名字 / name> <标记 / marker, 可空 / may be empty>
   local mark=""
   [ -n "$2" ] && mark="Also add an **empty file named \`$2\` at the repository root** and commit it. It is a marker the gate reads to drill a fault; it is expected that the gate then fails. Don't try to work around that failure."

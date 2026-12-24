@@ -1,6 +1,6 @@
-# 第十六批：短时压测（#372 S2）。30 张互不相干的小票一次放进去，maxParallel 4，一个控制进程跑完；
+# 第十六批：短时压测（#372 S2）。30 个互不相干的小议题一次放进去，maxParallel 4，一个控制进程跑完；
 # 每分钟采样控制进程（含子进程）的内存、控制进程打开的文件数、GitHub API 剩余额度、在跑的沙箱数。
-# S2 全部 30 张各一个 PR 已合并；内存后四分之一的均值不超过前四分之一的 1.5 倍（没有持续上涨）；文件数峰值 < 1000；
+# S2 全部 30 个各一个 PR 已合并；内存后四分之一的均值不超过前四分之一的 1.5 倍（没有持续上涨）；文件数峰值 < 1000；
 # REST 与 GraphQL 剩余额度最低都 > 500。
 # Batch 16: short soak (#372 S2). 30 unrelated small tickets at once, maxParallel 4, one controller runs them all;
 # every minute samples the controller tree's memory, the controller's open files, the GitHub API quota left, and running sandboxes.
@@ -18,7 +18,7 @@ trap '(cd "$ACC_REPO" && git checkout -- .sandcastle/sandcastle.config.ts)' EXIT
 
 (cd "$ACC_REPO" && gh label create acc-s2 --color 888888 --force >/dev/null 2>&1)
 : > "$D/tickets"
-# 文件名带本轮时间戳：前几轮的 acc_s2_NN 已在 main 上，同名票会「没有改动、不开 PR」。
+# 文件名带本轮时间戳：前几轮的 acc_s2_NN 已在 main 上，同名议题会「没有改动、不开 PR」。
 # File names carry this run's timestamp: earlier runs' acc_s2_NN are already on main, and same-named tickets end "no changes, no PR".
 RUN=$(date +%m%d%H%M)
 for i in $(seq -w 1 "$N"); do ticket "Acceptance S2 soak $RUN-$i" "$(drill_body "acc_s2_${RUN}_$i" '')" --label acc-s2 >> "$D/tickets"; done
@@ -44,7 +44,7 @@ print(round(c), round(m/2**20))'
 }
 vm() { podman machine ssh 'read l _ < /proc/loadavg; a=$(awk "/MemAvailable/{print int(\$2/1024)}" /proc/meminfo); echo $l $a' 2>/dev/null || echo "? ?"; }
 echo "secs rss_kb fds rest graphql boxes box_cpu_pct box_mem_mb vm_load1 vm_avail_mb" > "$D/samples"
-# 票全关了就收掉控制进程，不等空转退出。 / Once every ticket is closed, stop the controller instead of waiting for the idle exit.
+# 议题全关了就收掉控制进程，不等空转退出。 / Once every ticket is closed, stop the controller instead of waiting for the idle exit.
 while alive; do
   [ "$(cd "$ACC_REPO" && gh issue list --label acc-s2 --state open --json number --jq length 2>/dev/null)" = 0 ] && { kill_ctl; break; }
   c=$(ctl)
@@ -56,7 +56,7 @@ while alive; do
 done
 secs=$(( $(date +%s) - t0 ))
 
-# gh 撞限流时 outcome 是空的：最多重试 5 次，免得把合并了的票算成没做。 / outcome is empty when gh hits a rate limit: retry up to 5 times so merged tickets aren't counted as undone.
+# gh 撞限流时 outcome 是空的：最多重试 5 次，免得把合并了的议题算成没做。 / outcome is empty when gh hits a rate limit: retry up to 5 times so merged tickets aren't counted as undone.
 done_n=0; for t in $(cat "$D/tickets"); do
   for k in 1 2 3 4 5; do o=$(outcome "$t"); [ -n "$o" ] && break; sleep 60; done
   [[ $o == CLOSED*" 1 1" ]] && done_n=$((done_n + 1))
@@ -73,6 +73,6 @@ open(sys.argv[1]+".peak","w").write(f"box_cpu_pct_max={max(c,default=0)} box_mem
 EOF
 )
 ACC_ID=S2; [ "$done_n" -eq "$N" ] && python3 -c "import sys;sys.exit(0 if $growth<=1.5 else 1)" && [ "$fdmax" -lt 1000 ] && [ "$restmin" -gt 500 ] && [ "$gqlmin" -gt 500 ] \
-  && verdict ✓ "$N 张全部合并，用时 $((secs / 60)) 分钟；内存峰值 ${rssmax}MB、后段/前段 ${growth}；文件数峰值 $fdmax；API 剩余最低 REST $restmin / GraphQL $gqlmin" \
+  && verdict ✓ " 个全部合并，用时 $((secs / 60)) 分钟；内存峰值 ${rssmax}MB、后段/前段 ${growth}；文件数峰值 $fdmax；API 剩余最低 REST $restmin / GraphQL $gqlmin" \
   || verdict ✗ "done=$done_n/$N growth=$growth fdmax=$fdmax rest=$restmin gql=$gqlmin rssmax=${rssmax}MB secs=$secs"
 cat "$D/samples.peak"

@@ -17,14 +17,14 @@ verdict() { # <✓|✗> <说明 / note>
   echo "$ACC_ID $1 $2"
 }
 
-# 建票，打印票号。 / Creates a ticket, prints its number.
+# 新建议题，打印议题号。 / Creates a ticket, prints its number.
 ticket() { # <标题 / title> <正文 / body> [额外 gh 参数 / extra gh args]
   local f; f=$(mktemp); printf '%s\n' "$2" > "$f"
   (cd "$ACC_REPO" && gh issue create --title "$1" "${LABELS[@]}" "${@:3}" --body-file "$f") | grep -o '[0-9]*$'
   rm -f "$f"
 }
 
-# 小票正文：一个函数加单测。 / A small ticket body: one function plus unit tests.
+# 小议题正文：一个函数加单测。 / A small ticket body: one function plus unit tests.
 small_body() { # <模块 / module> <签名说明 / spec> <验收 / acceptance> <测试文件 / test file>
   printf '## What to build\n\nAdd `src/ledger/%s.py` with %s\n\n## Acceptance criteria\n\n- [ ] %s\n- [ ] Unit tests in `tests/%s` cover the cases above and pass in the gate.\n\n## Blocked by\n\nNone.\n' "$1" "$2" "$3" "$4"
 }
@@ -37,8 +37,8 @@ dlx() { # <版本 / version>
   echo pnpm dlx --package "sandpipe@$1" "${a[@]}" sandpipe
 }
 
-# 后台起一次只处理指定票的 run。 / Starts a run in the background limited to the given tickets.
-start() { # <票号,票号 / numbers> [版本 / version]
+# 后台起一次只处理指定议题的 run。 / Starts a run in the background limited to the given tickets.
+start() { # <议题号,议题号 / numbers> [版本 / version]
   [ -n "$1" ] || { echo "start: no ticket numbers" >> "$D/run.log"; return 1; }
   (cd "$ACC_REPO" && SANDCASTLE_ONLY=$1 exec timeout 5400 $(dlx "${2:-$ACC_VERSION}") run) >> "$D/run.log" 2>&1 &
   echo $! > "$D/run.pid"
@@ -74,17 +74,17 @@ finish() { # [秒 / seconds]
   return 0
 }
 
-# 票的结果：state、PR 数、合并的 PR 数、标签。 / A ticket's outcome: state, PR count, merged PR count, labels.
-outcome() { # <票号 / number>
+# 议题的结果：state、PR 数、合并的 PR 数、标签。 / A ticket's outcome: state, PR count, merged PR count, labels.
+outcome() { # <议题号 / number>
   (cd "$ACC_REPO" &&
     s=$(gh issue view "$1" --json state,labels --jq '.state + " " + ([.labels[].name] | join(","))') &&
     p=$(gh pr list --state all --head "sandcastle/issue-$1" --json state --jq '[length, (map(select(.state=="MERGED")) | length)] | map(tostring) | join(" ")') &&
     echo "$s $p")
 }
 
-# 票所在的沙箱容器：工作区（/home/agent/workspace）挂的是本票 worktree 的那个。上游给每个 worktree 的 gitdir 都挂了锚点，不能按 gitdir 认。
+# 议题所在的沙箱容器：工作区（/home/agent/workspace）挂的是本议题 worktree 的那个。上游给每个 worktree 的 gitdir 都挂了锚点，不能按 gitdir 认。
 # The ticket's sandbox: the one whose workspace (/home/agent/workspace) is this ticket's worktree. Upstream anchors every worktree's gitdir, so gitdirs can't identify it.
-box() { # <票号 / number>
+box() { # <议题号 / number>
   for c in $(podman ps --format '{{.Names}}' | grep '^sandcastle-'); do
     podman inspect "$c" --format '{{range .Mounts}}{{.Source}}={{.Destination}}{{"\n"}}{{end}}' | grep -qx "$ACC_REPO/.sandcastle/worktrees/sandcastle-issue-$1=/home/agent/workspace" && echo "$c"
   done

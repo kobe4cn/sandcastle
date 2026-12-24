@@ -1,4 +1,4 @@
-// PR 验收会话（ADR 0017、#705）的注入内容拼装与报告路径：控制进程以宿主机身份读好 PR 正文、关联的票和评论，
+// PR 验收会话（ADR 0017、#705）的注入内容拼装与报告路径：控制进程以宿主机身份读好 PR 正文、关联的议题和评论，
 // 这里的纯函数把读到的拼成一段 Markdown，经 {{ACCEPT_CONTEXT}} 注入 prompts/accept.md——会话没有平台 token，
 // 自己不读。评论到这之前已由调用方按可信作者过滤（ADR 0006）；读不到的小节写「读取失败」而不是省略——省略
 // 会让验收以为「没有」并照常给结论。#708 起这里还有一次验收的编排（runAcceptOnce）：临时合并、密钥扫描（#717，
@@ -73,15 +73,15 @@ export async function runAudit(
 export type AcceptContextInput = {
   /** PR 正文；读失败时 undefined（渲染成「读取失败」）。 / The PR body; undefined when the read failed (rendered as "read failed"). */
   prBody: string | undefined;
-  /** 正文里关联的票（标题 + 正文）；failed 为 true 或缺正文表示那张票读不到。 / Tickets related by the body (title + body); failed true or a missing body means that ticket couldn't be read. */
+  /** 正文里关联的议题（标题 + 正文）；failed 为 true 或缺正文表示那个议题读不到。 / Tickets related by the body (title + body); failed true or a missing body means that ticket couldn't be read. */
   issues: { id: string; title?: string; body?: string; failed?: boolean }[];
   /** 已按可信作者过滤的评论，原样逐条列出；正文以 ACCEPT_PUBLISH_MARK 开头的会在 acceptContext 里丢掉（#733）。 / Comments already filtered to trusted authors, listed verbatim; a body starting with ACCEPT_PUBLISH_MARK is dropped inside acceptContext (#733). */
   comments: { author: string; body: string }[];
 };
 
 /**
- * 把 PR 正文、关联的票和评论拼成注入用的一段 Markdown（给 prompts/accept.md 的 {{ACCEPT_CONTEXT}}）。
- * 某项读不到时写「读取失败」，不省略；没有关联票时明确写「按 PR 正文和从 diff 推出的声称核对，推出部分要
+ * 把 PR 正文、关联的议题和评论拼成注入用的一段 Markdown（给 prompts/accept.md 的 {{ACCEPT_CONTEXT}}）。
+ * 某项读不到时写「读取失败」，不省略；没有关联议题时明确写「按 PR 正文和从 diff 推出的声称核对，推出部分要
  * 标明」（ADR 0017 的验收依据回退）。正文进围栏代码块、评论进引用块：不可信的文本撞不出提示词的结构。
  * 正文以 ACCEPT_PUBLISH_MARK 开头的评论丢掉、不看作者（#733）：那是 acceptPublishBody 发布出去的验收报告，
  * 以宿主机 / agent 身份留在 PR 上，可信作者过滤挡不住它（作者就是可信的），再注入就是一条间接提示注入通道。
@@ -99,7 +99,7 @@ export function acceptContext(input: AcceptContextInput): string {
   parts.push("### PR 正文\n");
   parts.push(input.prBody === undefined ? "读取失败" : fenced(input.prBody), "");
 
-  parts.push("### 关联的票\n");
+  parts.push("### 关联的议题\n");
   if (!input.issues.length) parts.push("无。按 PR 正文和从 diff 推出的声称核对：PR 正文没写、从改动本身推出来的声称，每条都要标明「从 diff 推出」。", "");
   for (const issue of input.issues) {
     if (issue.failed || issue.body === undefined) parts.push(`#### #${issue.id}\n`, "读取失败", "");
@@ -255,7 +255,7 @@ export function acceptShotsBody(shots: string[]): string {
 
 /**
  * review 正文末尾指向截图评论的那句提示（#754，纯函数）：只在截图评论发成功时追加，避免指向一条不存在的评论；
- * 固定文案走 t()，不引入新的未脱敏输入（requestChangesAs 不在 redactingForge 里是已有问题，本票不扩大范围）。
+ * 固定文案走 t()，不引入新的未脱敏输入（requestChangesAs 不在 redactingForge 里是已有问题，本议题不扩大范围）。
  * The hint sentence appended to the review body pointing at the screenshot comment (#754, pure): appended only when
  * the screenshot comment posted, so it never points at a comment that doesn't exist; fixed copy through t(), which
  * introduces no new unredacted input (requestChangesAs not being wrapped by redactingForge is a pre-existing issue
@@ -300,7 +300,7 @@ export function nextAcceptCandidate(
  * 一次验收结果对应的组合挡板键（#708）：conflict、以及 base 已解析后才失败的 stale 给
  * `id@headSha@baseSha`；baseSha 为空串的 stale（fetch 失败、远端 head 对不上）和 done / record-failed 给
  * undefined、不进 triedCombos。理由：空串 base 的 stale 是「这次没看清」——fetch 失败是临时的，下一轮该再试
- * （票代拍板第 3 条：stale 什么都不记、下一轮再试）；head 对不上则下一轮候选列表带的是新 head、自然是新候选。
+ * （议题代拍板第 3 条：stale 什么都不记、下一轮再试）；head 对不上则下一轮候选列表带的是新 head、自然是新候选。
  * 记进去反而会因为空串组合和当前 base 永远对不上（或本地 ref 也读不到时恰好对上）变成不可预期的挡板。
  * 一直空串 stale 也不无限重试：同一 `id@headSha` 连续 STALE_SKIP_AFTER 轮后由 staleStreak 挡下（#716，防饿死）。
  * The combo blocking key for one acceptance outcome (#708): a conflict, and a stale that failed after the base
@@ -490,9 +490,9 @@ export type RunAcceptDeps = {
    */
   runGate: (clean: { branch: string; sha: string }) => Promise<{ stdout: string; exitCode: number }>;
   /**
-   * 门槛输出带 GATE_FLAKY（重跑才过）时取重跑才过的文件清单（进门槛节）。验收来源**不开**偶发失败票
+   * 门槛输出带 GATE_FLAKY（重跑才过）时取重跑才过的文件清单（进门槛节）。验收来源**不开**偶发失败议题
    * （#720 验收意见 2）：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 行不能让宿主机拿自己的 token
-   * 开票，文件名只写进验收报告。仍在会话**前**调用：门槛一跑完就取，会话随后抛错也不丢。
+   * 新建议题，文件名只写进验收报告。仍在会话**前**调用：门槛一跑完就取，会话随后抛错也不丢。
    * With GATE_FLAKY in the gate output (passed on rerun): the rerun-passed files (for the gate section). The
    * acceptance source opens **no** flaky tickets (#720 acceptance review item 2): the gate output is untrusted PR
    * code, and a forged GATE_FLAKY line must not make the host open tickets with its own token — the file names go
@@ -517,7 +517,7 @@ export type RunAcceptDeps = {
   /**
    * 在临时合并结果上起只读验收会话，返回会话 stdout 和可选的 audit 结果（#719）：配置了 `prAcceptance.audit`
    * 时接线在会话前、同一个验收沙箱里先跑一次 audit 命令，`exitCode` 是退出码（执行本身出错或超时记 -1，见 runAudit）、`output` 是
-   * stdout + stderr；没配时 `audit` 为 undefined。`browser`（#752）是会话交回的浏览器验收产物，下一张票接；本片
+   * stdout + stderr；没配时 `audit` 为 undefined。`browser`（#752）是会话交回的浏览器验收产物，下一个议题接；本片
    * 的会话交不出，接线始终不传，withBrowser 按没做浏览器验收留给人。
    * Starts the read-only acceptance session on the temp merge; returns the session's stdout plus the optional audit
    * result (#719): when `prAcceptance.audit` is configured the wiring runs the audit command first, in the same
@@ -527,7 +527,7 @@ export type RunAcceptDeps = {
    * it, and withBrowser leaves page-touching PRs to a human as no check done.
    */
   runSession: (clean: { branch: string; sha: string }, acceptContext: string) => Promise<{ stdout: string; audit?: { exitCode: number; output: string }; browser?: AcceptBrowser }>;
-  /** 以宿主机身份读注入内容（PR 正文、关联票、可信作者评论）。 / Reads the injected content as the host identity (PR body, related tickets, trusted-author comments). */
+  /** 以宿主机身份读注入内容（PR 正文、关联议题、可信作者评论）。 / Reads the injected content as the host identity (PR body, related tickets, trusted-author comments). */
   gatherContext: (c: PrAcceptCandidate) => AcceptContextInput;
   /** 把报告写进路径（先建目录是接线的事）。 / Writes the report to a path (mkdir first is the wiring's job). */
   writeReport: (path: string, text: string) => void;
@@ -569,7 +569,7 @@ export type RunAcceptDeps = {
  * 会话也不发已验标记（ADR 0017：冲突不占 MAX_ACCEPT 额度）；clean 先读临时合并提交相对第一父的 diff 算
  * 密钥扫描的命中（#717：已知凭据值加固定密钥格式，命中只写文件和行），读不出来直接抛、不出结论（fail-closed，
  * 绝不当空 diff 放行），再对临时合并结果跑完整门槛（#658）：退出 0
- * 且输出带 GATE_FLAKY 就先取重跑才过的文件（验收来源不开偶发失败票，#720 验收意见 2），重跑后仍失败（非 0）
+ * 且输出带 GATE_FLAKY 就先取重跑才过的文件（验收来源不开偶发失败议题，#720 验收意见 2），重跑后仍失败（非 0）
  * 把结论盖成 revise；会话照起——门槛失败时作者一次拿到门槛摘要和验收意见，会话 stdout 用 acceptVerdict
  * 解析后经 withGate 并进门槛结果、再经 withSecretScan 叠加密钥扫描（命中强制 revise，报告追加「门槛」和
  * 「密钥扫描」节，写报告和记结论都用遮过命中值的版本）；中间还过浏览器验收判定（#752，withBrowser，夹在门槛和

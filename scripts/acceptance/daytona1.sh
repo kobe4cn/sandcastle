@@ -1,4 +1,4 @@
-# Daytona 批：G2r enforce 资源项启动前拒绝、G2 正常票、G3 宿主进程被杀后旧远端沙箱被回收、不重复开 PR。
+# Daytona 批：G2r enforce 资源项启动前拒绝、G2 正常议题、G3 宿主进程被杀后旧远端沙箱被回收、不重复开 PR。
 # Daytona batch: G2r enforce resources refused at startup, G2 a normal ticket, G3 the old remote sandbox reclaimed after the host process is killed, no duplicate PR.
 ACC_REPO=${ACC_REPO:-$HOME/dev/sandcastle-acceptance-daytona}
 ACC_DLX_PKGS=${ACC_DLX_PKGS-@daytona/sdk@0.234.1}

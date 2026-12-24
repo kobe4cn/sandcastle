@@ -1,5 +1,9 @@
 # 更新记录
 
+## Unreleased
+
+- 术语统一（3/9）：中文语境的「票」改成「议题」——prompts/ 全部提示词、prep skill 与 hook 的两份副本（claude/ 与 .claude/）、.sandcastle/ 的注释与示例、scripts/acceptance/ 验收脚本、package.json 的 description，以及注入小节标题与提示词引用的同步改名（`### 票`→`### 议题`、`### 引用的票`→`### 引用的议题`、`### 关联的票`→`### 关联的议题`，src/review-context.ts / src/accept-session.ts / src/handoff.ts），相关测试断言同步，并各加一条「提示词引用的小节名与注入输出一致」的锁一致性用例。英文文案、标识符、文件名、配置键、标签名、CLI 参数不动；纯文案变化，不改任何行为（closes #976）
+
 ## 1.8.1
 
 - README 补「PR 验收」一节（ADR 0017：开启方式、门槛与只读报告、浏览器验收截图、结论发布、冲突补救、autoMerge 与合并闸门），子票范围说明补上 `## Parent` 指向名单内父票也算（#961）和子票继承父票里程碑（#962），中英同步（#966）。只改文档，代码与 1.8.0 相同。

@@ -15,4 +15,4 @@ dl=$(cmt "$d5" | grep -oE "^🚚 Delivery \`$d5-[0-9]+\`" | tail -1 | grep -oE "
 last=$(cd "$ACC_REPO" && $(dlx "$ACC_VERSION") inspect "$dl" 2>/dev/null | grep "失败事件 " | tail -1)
 [[ $last == *" transient: "* ]] || svcmsg=0
 echo "$last" > "$D/d5-last-event.txt"
-ACC_ID=D5; grep -q stopped "$D/d5.txt" 2>/dev/null && [[ $o == OPEN*stuck*" 0 0" || $o == OPEN*stuck* ]] && [ "$svcmsg" -gt 0 ] && [ "$fix" -eq 0 ] && verdict ✓ "#$d5 门槛前停掉 Postgres：归为服务连不上，票 stuck，没开 fix 会话（$o）" || verdict ✗ "#$d5 $o svc=$svcmsg fix=$fix"
+ACC_ID=D5; grep -q stopped "$D/d5.txt" 2>/dev/null && [[ $o == OPEN*stuck*" 0 0" || $o == OPEN*stuck* ]] && [ "$svcmsg" -gt 0 ] && [ "$fix" -eq 0 ] && verdict ✓ "#$d5 门槛前停掉 Postgres：归为服务连不上，议题 stuck，没开 fix 会话（$o）" || verdict ✗ "#$d5 $o svc=$svcmsg fix=$fix"
