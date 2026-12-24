@@ -8,7 +8,7 @@
 
 ### 进入流水线
 
-一个标签决定一切：由人打上 `Sandcastle`，调度只认这个标签——`ready-for-agent` 不是进入条件。此后流水线照常走：prep 读议题，议题太大、一次实现会话做不完时拆成子议题、每张带实现指引；调度挑依赖已落地的议题；然后实现、评审、门槛、合并。prep 产出两个分流标签：`ready-for-agent` 表示这个议题可以排期，`ready-for-human` 表示要人处理（要拍板、缺信息）。
+一个标签决定一切：由人打上 `Sandcastle`，调度只认这个标签——`ready-for-agent` 不是进入条件。此后流水线照常走：prep 读议题，议题太大、一次实现会话做不完时拆成子议题、每个带实现指引；调度挑依赖已落地的议题；然后实现、评审、门槛、合并。prep 产出两个分流标签：`ready-for-agent` 表示这个议题可以排期，`ready-for-human` 表示要人处理（要拍板、缺信息）。
 
 ### 可信：谁的议题能开工
 
@@ -110,7 +110,7 @@ export default defineProject({
 
 - **与 `main` 自动同步**——`syncBranches`，默认 `true`：每轮调度把 `baseBranch` 用合并提交合进每条有议题在途的集成分支（是 merge 不是 rebase——已落地的议题不能被改写）。`baseBranch` 上有开着的 `sandcastle:main-broken` 议题时跳过同步。`syncBranches: false` 把合并交还给人。
 - **`sandcastle:sync-conflict`**——同步遇到冲突时开一个议题（带 `ready-for-human`、不带 `Sandcastle`，不进自动流水线），写明分支和冲突文件。维护者把 `baseBranch` 合进来、解决冲突、推送后关议题；冲突还在的话下一轮会再开。
-- **分支的兜底测试坏了**——集成分支上的完整测试失败会开一张带 `branch:<分支>`、`Sandcastle` 和 `ready-for-agent` 的 `sandcastle:main-broken` 议题：agent 照常修。它开着时，其他要合到这条分支的议题都留成 PR。
+- **分支的兜底测试坏了**——集成分支上的完整测试失败会开一个带 `branch:<分支>`、`Sandcastle` 和 `ready-for-agent` 的 `sandcastle:main-broken` 议题：agent 照常修。它开着时，其他要合到这条分支的议题都留成 PR。
 - **依赖合在了别的分支**——见第一部分：依赖到达目标分支或 `baseBranch`（比如经 `sandpipe promote`）之前，这个议题停在 `sandcastle:stuck` 上；之后去掉标签即可。
 
 ## 谁做什么
