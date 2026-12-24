@@ -8,7 +8,7 @@ cmt() { (cd "$ACC_REPO" && gh issue view "$1" --json comments --jq '.comments[].
 sp() { (cd "$ACC_REPO" && $(dlx "$ACC_VERSION") "$@"); }
 delivery() { cmt "$1" | grep -oE "$1-[0-9]{14}" | tail -1; }
 
-# D4r：实现中 podman kill 本票沙箱。 / D4r: podman kill the ticket's sandbox mid-implement.
+# D4r：实现中 podman kill 本议题沙箱。 / D4r: podman kill the ticket's sandbox mid-implement.
 d4=$(ticket "Acceptance D4r sandbox killed, auto rerun" "$(drill_body acc_d4r '')")
 start "$d4"
 if waitfor "^\[implement-$d4" 1800; then sleep 30; b=$(box "$d4"); [ -n "$b" ] && podman kill "$b" > /dev/null && echo "killed $b $(date +%T)" >> "$D/d4.txt"; fi
@@ -41,7 +41,7 @@ rerun=$(grep -cE "#$n.*(重跑|rerunning)" "$D/run-b4.log")
 sp inspect "$id" > "$D/inspect-b4.txt" 2>&1
 ACC_ID=B4r; [ "$c1" = 0 ] && [[ $o == *" 0 0" ]] && [ "$left" = 0 ] && [ "$rerun" = 0 ] && grep -qiE "cancel|取消" "$D/inspect-b4.txt" && verdict ✓ "#$n 取消后没有重跑、无 PR、无残留沙箱，inspect 记为取消" || verdict ✗ "#$n cancel=$c1 left=$left rerun=$rerun $o"
 
-# D6r：评审中 kill -9 控制进程，续跑复用 worktree（已有 .venv）、缓存命中，重复 3 张。 / D6r: kill -9 the controller during review, resume reusing the worktree (existing .venv) with a cache hit; 3 tickets.
+# D6r：评审中 kill -9 控制进程，续跑复用 worktree（已有 .venv）、缓存命中，重复 3 次。 / D6r: kill -9 the controller during review, resume reusing the worktree (existing .venv) with a cache hit; 3 tickets.
 ok=0; bad=
 for k in 1 2 3; do
   n=$(ticket "Acceptance D6r resume with cache $k" "$(drill_body "acc_d6r$k" '')")
@@ -54,4 +54,4 @@ for k in 1 2 3; do
   if [[ $o == CLOSED*" 1 1" ]] && [ "$fail" = 0 ]; then ok=$((ok + 1)); else bad="$bad #$n[$o fail=$fail]"; fi
   echo "#$n hit=$hit fail=$fail $o" >> "$D/d6r.txt"
 done
-ACC_ID=D6r; [ "$ok" = 3 ] && verdict ✓ "3 张票评审中 kill -9 后续跑，复用 worktree 的依赖安装都没失败、都已合并（$(tr '\n' ';' < "$D/d6r.txt")）" || verdict ✗ "ok=$ok$bad"
+ACC_ID=D6r; [ "$ok" = 3 ] && verdict ✓ "3 个议题评审中 kill -9 后续跑，复用 worktree 的依赖安装都没失败、都已合并（$(tr '\n' ';' < "$D/d6r.txt")）" || verdict ✗ "ok=$ok$bad"

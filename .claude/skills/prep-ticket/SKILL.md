@@ -35,10 +35,10 @@ Exception to the ≤4 files: a ticket that completes the parent's scenario end t
 Launch an `Explore` subagent with breadth "medium". Wait for its report, and don't explore the same code yourself meanwhile. Fill in this prompt:
 
 ```
-仓库 <repo path>。我要给 GitHub issue #<n>（正文附后）<拆成几张小票，并且给每张票 / 补上>
+仓库 <repo path>。我要给 GitHub issue #<n>（正文附后）<拆成几个小议题，并且给每个议题 / 补上>
 一段「实现指引」，让之后实现它的 agent 不用自己探索代码。只读代码、不改文件，搜索广度 medium。
 
-## 票的内容
+## 议题的内容
 <ticket body, or your draft of the slices>
 
 ## 请回答（只给结论，不贴文件内容或大段代码）

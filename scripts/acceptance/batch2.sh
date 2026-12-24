@@ -1,4 +1,4 @@
-# 第二批：中断恢复（D1–D3、D 门槛点）和人工取消（B4）。一次只跑一张票，崩溃一次再正常跑一次。
+# 第二批：中断恢复（D1–D3、D 门槛点）和人工取消（B4）。一次只跑一个议题，崩溃一次再正常跑一次。
 # Batch 2: resume after interruption (D1–D3, the gate point) and manual cancel (B4). One ticket at a time: crash once, then a normal run.
 cd "$(dirname "$0")" && . ./lib.sh && . ./drill_body.sh
 crash_then_resume() { # <场景 / id> <中断点 / point>

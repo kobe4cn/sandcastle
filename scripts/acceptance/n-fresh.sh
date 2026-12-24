@@ -1,6 +1,6 @@
-# N 组（#371）：新用户、新项目从零安装到第一张票合并。Mac 与 Linux 都能跑（Linux 上用一个新系统用户执行）。
+# N 组（#371）：新用户、新项目从零安装到第一个议题合并。Mac 与 Linux 都能跑（Linux 上用一个新系统用户执行）。
 # 独立 npm 前缀和缓存（不碰全局安装），新建私有仓库，只走文档里的步骤：npm i -g → onboard → fill-project-docs →
-# doctor --fix → baseline → 写票 → prep-ticket → run（autoMerge 关，PR 由人合并）。每步计时写进 $W/times。
+# doctor --fix → baseline → 写议题 → prep-ticket → run（autoMerge 关，PR 由人合并）。每步计时写进 $W/times。
 # N group (#371): a new user and a new project, from install to the first merged ticket. Runs on Mac and Linux (on Linux as a fresh system user).
 # Its own npm prefix and cache (global install untouched), a new private repo, only documented steps: npm i -g → onboard → fill-project-docs →
 # doctor --fix → baseline → ticket → prep-ticket → run (autoMerge off; a human merges the PR). Each step's time goes to $W/times.
@@ -78,7 +78,7 @@ step doctor sandpipe doctor --fix || true
 step doctor2 sandpipe doctor
 step baseline sandpipe baseline
 
-# 3. 第一张票 / First ticket
+# 3. 第一个议题 / First ticket
 n=$(gh issue create --title "$TITLE" --body "$(printf "$BODY")" --label Sandcastle | grep -o '[0-9]*$')
 step prep claude -p --permission-mode acceptEdits --allowedTools "Read" "Grep" "Glob" "Agent" "Bash(gh:*)" "Bash(grep:*)" "Bash(git log:*)" "Write" -- "/prep-ticket $n"
 gh issue view "$n" --json body --jq .body | grep -q "Implementation guide" || { echo "prep 没写实现指引 / prep wrote no guide"; exit 1; }
@@ -86,4 +86,4 @@ gh issue edit "$n" --add-label ready-for-agent >/dev/null
 git pull -q
 SANDCASTLE_ONLY=$n step run timeout 3600 sandpipe run
 gh pr list --repo "$REPO" --state open --json number,title | tee -a "$W/times"
-echo "结束：审 PR 并合并，票应自动关闭；之后删仓库 $REPO。 / Done: review and merge the PR; the ticket should close; then delete $REPO."
+echo "结束：审 PR 并合并，议题应自动关闭；之后删仓库 $REPO。 / Done: review and merge the PR; the ticket should close; then delete $REPO."

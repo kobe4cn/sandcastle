@@ -1,7 +1,7 @@
-# 第十五批：按指派人分票（#370、#456）。两个人两台机器：本机 Mac 用主账号，远端 Linux（AWS）用第二个 GitHub 账号，
-# 两边都设 assignee:@me（再加一个场景标签，免得扫到仓库里别的票）。
-# A1 各自指派各做各的；A2 同一张票指派给两人只开一个 PR；A3 做到一半改派给另一人，不重复开工；
-# A4 没指派人的票两边抢，只有一边做（#456）；A5 scope.required 时没设范围拒绝启动。
+# 第十五批：按指派人分议题（#370、#456）。两个人两台机器：本机 Mac 用主账号，远端 Linux（AWS）用第二个 GitHub 账号，
+# 两边都设 assignee:@me（再加一个场景标签，免得扫到仓库里别的议题）。
+# A1 各自指派各做各的；A2 同一个议题指派给两人只开一个 PR；A3 做到一半改派给另一人，不重复开工；
+# A4 没指派人的议题两边抢，只有一边做（#456）；A5 scope.required 时没设范围拒绝启动。
 # Batch 15: scoping by assignee (#370, #456). Two people on two machines: the local Mac on the main account, a remote Linux box (AWS)
 # on a second GitHub account; both set assignee:@me (plus a scenario label so other tickets in the repo stay out).
 # A1 each does the tickets assigned to them; A2 a ticket assigned to both opens one PR; A3 reassigned mid-run, no duplicate work;
@@ -34,12 +34,12 @@ aws_start() { # <场景 / scenario> <范围 / scope>
 }
 aws_kill() { R 'p=$(python3 -c "import json;print(json.load(open(\"sandcastle-acceptance/.sandcastle/logs/run.lock\"))[\"pid\"])" 2>/dev/null); [ -n "$p" ] && kill -9 $p; kill -9 $(cat ~/acc.pid) 2>/dev/null; true'; }
 aws_log() { R "cat ~/acc-$1.log" > "$D/aws-$1.log" 2>/dev/null; }
-settle() { # <票号 / number> [秒 / seconds]
+settle() { # <议题号 / number> [秒 / seconds]
   local lim=${2:-5400} i=0
   until [[ $(outcome "$1") =~ ^CLOSED|stuck ]]; do sleep 30; i=$((i + 30)); [ $i -ge "$lim" ] && return 1; done
 }
 stop_all() { alive && kill_ctl; aws_kill; sleep 5; }
-# 某个日志里提到某张票的次数（不算 🧹 收尾清理行）。 / How often a log mentions a ticket (cleanup 🧹 lines excluded).
+# 某个日志里提到某个议题的次数（不算 🧹 收尾清理行）。 / How often a log mentions a ticket (cleanup 🧹 lines excluded).
 seen() { grep -vE "^ *🧹" "$D/$1" 2>/dev/null | grep -cE "#$2([^0-9]|$)"; }
 claimed() { cat "$D/mac-$1.log" "$D/aws-$1.log" | grep -cE "#$2 (已被 .* 认领|.*claimed by)"; }
 
@@ -73,7 +73,7 @@ if [[ " $SCEN " == *" A3 "* ]]; then
   i=0; until grep -qE "^\[implement-$t" "$D/mac-a3.log" 2>/dev/null || [ $i -ge 1800 ]; do sleep 5; i=$((i + 5)); done
   (cd "$ACC_REPO" && gh issue edit "$t" --remove-assignee "$ACC_ME" --add-assignee "$ACC_OTHER" >/dev/null); echo "reassigned $(date +%T)" >> "$D/a3.txt"
   settle "$t"; stop_all; aws_log a3
-  o=$(outcome "$t"); c=$(claimed a3 "$t"); took=$(cmt "$t" | grep -cE "本机接手了这张票|has taken over the ticket")
+  o=$(outcome "$t"); c=$(claimed a3 "$t"); took=$(cmt "$t" | grep -cE "本机接手了这|has taken over the ticket")
   ACC_ID=A3; [[ $o == CLOSED*" 1 1" ]] && [ "$took" -eq 0 ] && verdict ✓ "#$t 做到一半改派，只开一个 PR 已合并，AWS 没接手（已被认领 $c 次）" || verdict ✗ "#$t $o claimed=$c took=$took"
 fi
 

@@ -1,4 +1,4 @@
-# 第三批：A3 PR 评论打回后复审、C2 网络、C3 凭据、C4 跨票数据库、E1 环境指纹。需要第一批的 A2 票号（$ACC_OUT/batch1/tickets）。
+# 第三批：A3 PR 评论打回后复审、C2 网络、C3 凭据、C4 跨议题数据库、E1 环境指纹。需要第一批的 A2 议题号（$ACC_OUT/batch1/tickets）。
 # Batch 3: A3 revise from a PR comment, C2 network, C3 credentials, C4 cross-ticket database, E1 environment fingerprint. Needs batch 1's A2 number.
 cd "$(dirname "$0")" && . ./lib.sh && . ./drill_body.sh
 eval "$(tr ' ' '\n' < "$ACC_OUT/batch1/tickets" | sed 's/^/export /')"  # bash 3.2 的 source 读不了 <(...)。 / bash 3.2 cannot source <(...).
@@ -13,7 +13,7 @@ sha0=$(cd "$ACC_REPO" && gh pr view "$pr" --json headRefOid --jq .headRefOid)
 c1=$(ticket "Acceptance C probe one" "$(drill_body acc_c1 '')"); c2=$(ticket "Acceptance C probe two" "$(drill_body acc_c2 '')")
 echo "a2=$a2 pr=$pr c1=$c1 c2=$c2" > "$D/tickets"
 start "$a2,$c1,$c2"
-# 两张 C 票都在实现时探测。 / Probe while both C tickets are implementing.
+# 两个 C 议题都在实现时探测。 / Probe while both C tickets are implementing.
 until [ -n "$(box "$c1")" ] && [ -n "$(box "$c2")" ] && penv "$(box "$c1")" implement > "$D/env1" 2>/dev/null && penv "$(box "$c2")" implement > "$D/env2" 2>/dev/null; do sleep 5; alive || break; done
 b1=$(box "$c1"); b2=$(box "$c2")
 net() { podman exec "$b1" sh -c "$1" > /dev/null 2>&1 && echo open || echo blocked; }
@@ -34,7 +34,7 @@ cross=$(python3 -c "import sys,urllib.parse as u;a=u.urlsplit(sys.argv[1]);b=u.u
 own=$(python3 -c "import sys,urllib.parse as u;a=u.urlsplit(sys.argv[1]);print(a._replace(netloc=f'{a.username}:{a.password}@localhost:5432').geturl())" "$u1")
 podman exec "$svc" psql "$own" -tAc 'select 1' > "$D/pg-own.txt" 2>&1; po=$?
 podman exec "$svc" psql "$cross" -tAc 'select 1' > "$D/pg-cross.txt" 2>&1; pc=$?
-ACC_ID=C4; [ -n "$u1" ] && [ "$u1" != "$u2" ] && [ $po = 0 ] && [ $pc != 0 ] && verdict ✓ "两票库和账号不同，c1 能连自己的库，连 c2 的库被拒" || verdict ✗ "u1=${u1:+set} differ=$([ "$u1" != "$u2" ] && echo y) own=$po cross=$pc"
+ACC_ID=C4; [ -n "$u1" ] && [ "$u1" != "$u2" ] && [ $po = 0 ] && [ $pc != 0 ] && verdict ✓ "两议题库和账号不同，c1 能连自己的库，连 c2 的库被拒" || verdict ✗ "u1=${u1:+set} differ=$([ "$u1" != "$u2" ] && echo y) own=$po cross=$pc"
 # C3a：评审阶段没有 GH_TOKEN。 / C3a: no GH_TOKEN in review.
 until penv "$(box "$c1")" review > "$D/env-review" 2>/dev/null; do sleep 3; alive || break; done
 ACC_ID=C3a; [ -s "$D/env-review" ] && ! grep -qE '^(GH_TOKEN|GITHUB_TOKEN)=.' "$D/env-review" && grep -qE '^CLAUDE_CODE_OAUTH_TOKEN=.' "$D/env-review" && verdict ✓ "评审进程环境里没有 GH_TOKEN（有模型凭据）" || verdict ✗ "review env $(wc -l < "$D/env-review") lines, gh=$(grep -cE '^(GH_TOKEN|GITHUB_TOKEN)=.' "$D/env-review")"
@@ -47,7 +47,7 @@ ACC_ID=A3; [ "$sha1" != "$sha0" ] && [[ $oa2 == OPEN*pr-open*" 1 0" ]] && (cd "$
 (cd "$ACC_REPO" && for n in $a2 $c1 $c2; do gh issue view "$n" --json body,comments --jq '.body, .comments[].body'; done; for p in $(gh pr list --state all --json number --jq '.[].number'); do gh pr view "$p" --json body,comments --jq '.body, .comments[].body'; done) > "$D/forge.txt" 2>/dev/null
 hits=$(python3 scan_secrets.py "$ACC_REPO" "$D/forge.txt" "$D/run.log")
 ACC_ID=C3b; [ "$hits" = 0 ] && verdict ✓ "日志、会话日志、issue/PR 正文和评论里没有任何凭据原值" || verdict ✗ "发现 $hits 处凭据原值"
-# E1：两张同时跑的票环境指纹一致。 / E1: two tickets run together share the environment fingerprint.
+# E1：两个同时跑的议题环境指纹一致。 / E1: two tickets run together share the environment fingerprint.
 for n in $c1 $c2; do id=$(cd "$ACC_REPO" && pnpm dlx "sandpipe@$ACC_VERSION" runs 2>/dev/null | grep -oE "^ *#$n $n-[0-9]+" | tail -1 | awk '{print $2}'); (cd "$ACC_REPO" && SANDPIPE_LANG=en pnpm dlx "sandpipe@$ACC_VERSION" inspect "$id") > "$D/inspect-$n.txt" 2>&1; done
 e1=$(grep -iE "^ *(env|环境)" "$D/inspect-$c1.txt" | tail -1); e2=$(grep -iE "^ *(env|环境)" "$D/inspect-$c2.txt" | tail -1)
-ACC_ID=E1; [ -n "$e1" ] && [ "$e1" = "$e2" ] && verdict ✓ "两票 inspect 的环境行一致：$(echo "$e1" | cut -c1-80)" || verdict ✗ "env1=[$(echo "$e1" | cut -c1-60)] env2=[$(echo "$e2" | cut -c1-60)]"
+ACC_ID=E1; [ -n "$e1" ] && [ "$e1" = "$e2" ] && verdict ✓ "两议题 inspect 的环境行一致：$(echo "$e1" | cut -c1-80)" || verdict ✗ "env1=[$(echo "$e1" | cut -c1-60)] env2=[$(echo "$e2" | cut -c1-60)]"

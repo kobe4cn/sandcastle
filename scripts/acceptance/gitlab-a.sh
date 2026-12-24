@@ -1,6 +1,6 @@
-# GitLab 按指派人分票（#370、#456）。GitLab 测试项目只有一个成员，单账号验证：
-# GA1 范围 assignee:@me 时，指派给自己的票和没指派人的票都做，日志认出 @me 是 GitLab 登录名；
-# GA2 范围是别人的登录名时，指派给自己的票不碰，空转退出。
+# GitLab 按指派人分议题（#370、#456）。GitLab 测试项目只有一个成员，单账号验证：
+# GA1 范围 assignee:@me 时，指派给自己的议题和没指派人的议题都做，日志认出 @me 是 GitLab 登录名；
+# GA2 范围是别人的登录名时，指派给自己的议题不碰，空转退出。
 # GitLab scoping by assignee (#370, #456). The GitLab test project has one member, so one account checks:
 # GA1 with assignee:@me both the ticket assigned to me and the unassigned one get done, and the log resolves @me to the GitLab login;
 # GA2 with someone else's login as scope, the ticket assigned to me is left alone and the run exits idle.
@@ -15,7 +15,7 @@ gticket() { # <标题 / title> <文件名 / file> <标签 / label> [--assignee <
   (cd "$ACC_REPO" && glab label create -n "$3" -c '#888888' >/dev/null 2>&1
    glab issue create --title "$1" --description "$body" --label "ready-for-agent,Sandcastle,$3" "${@:4}" --yes 2>&1) | grep -oE '(issues|work_items)/[0-9]+' | grep -oE '[0-9]+$'
 }
-gout() { # <票号 / number> → "state MR数 合并数" / "state mrCount mergedCount"
+gout() { # <议题号 / number> → "state MR数 合并数" / "state mrCount mergedCount"
   (cd "$ACC_REPO" && s=$(glab issue view "$1" -F json | python3 -c 'import json,sys;print(json.load(sys.stdin)["state"])') &&
     m=$(glab mr list --all --source-branch "sandcastle/issue-$1" -F json | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d),sum(x["state"]=="merged" for x in d))') && echo "$s $m")
 }

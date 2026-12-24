@@ -1,10 +1,10 @@
-// PR 验收会话的注入内容拼装与报告路径（#705）：acceptContext 把控制进程读好的 PR 正文、关联票、已过滤评论
+// PR 验收会话的注入内容拼装与报告路径（#705）：acceptContext 把控制进程读好的 PR 正文、关联议题、已过滤评论
 // 拼成一段 Markdown；acceptReportPath 给出验收报告的落盘路径。评论过滤由调用方做，这里收到的已是过滤后的。
 // The injected content and report path for the PR-acceptance session (#705): acceptContext assembles what the
 // control process read (PR body, related tickets, filtered comments) into one Markdown block; acceptReportPath
 // gives the on-disk path for the acceptance report. Comment filtering is the caller's job; what arrives is filtered.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyBrowserDir } from "../src/browser-copy.ts";
@@ -12,7 +12,7 @@ import { setTermLanguage } from "../src/term.ts";
 import { ACCEPT_PUBLISH_MARK, acceptContext, acceptReportPath, acceptSlotsTaken } from "../src/accept-session.ts";
 
 describe("acceptContext（#705）", () => {
-  it("PR 正文、关联票（标题 + 正文）和评论都拼进同一段 Markdown", () => {
+  it("PR 正文、关联议题（标题 + 正文）和评论都拼进同一段 Markdown", () => {
     const out = acceptContext({
       prBody: "修复了登录后的重定向",
       issues: [{ id: "12", title: "登录重定向绕过校验", body: "## What to build\n修好重定向校验" }],
@@ -33,7 +33,7 @@ describe("acceptContext（#705）", () => {
     expect(out).toContain("读取失败");
   });
 
-  it("关联票读不到（failed 或缺正文）写「读取失败」，不是当成没有", () => {
+  it("关联议题读不到（failed 或缺正文）写「读取失败」，不是当成没有", () => {
     for (const bad of [{ id: "9", failed: true, title: "t", body: "b" }, { id: "9", title: "t" }] as const) {
       const out = acceptContext({ prBody: "x", issues: [bad], comments: [] });
       expect(out).toContain("#### #9");
@@ -42,14 +42,22 @@ describe("acceptContext（#705）", () => {
     }
   });
 
-  it("没有关联票时明确写按 PR 正文和从 diff 推出的声称核对、推出部分要标明", () => {
+  it("没有关联议题时明确写按 PR 正文和从 diff 推出的声称核对、推出部分要标明", () => {
     const out = acceptContext({ prBody: "加了导出按钮", issues: [], comments: [] });
-    expect(out).toContain("### 关联的票");
+    expect(out).toContain("### 关联的议题");
     expect(out).toContain("按 PR 正文和从 diff 推出的声称核对");
     expect(out).toContain("标明");
   });
 
-  it("PR 正文和票正文放进围栏代码块：正文里的 ## 和更长的反引号串都原样保留", () => {
+  // 提示词按小节名引用注入内容，两边改名必须同步：accept.md 里的「关联的议题」对应注入输出的 ### 关联的议题（#976）。
+  it("accept 提示词引用的小节名与注入输出一致（#976）", () => {
+    const prompt = readFileSync(new URL("../prompts/accept.md", import.meta.url), "utf8");
+    expect(prompt).toContain("关联的议题");
+    const out = acceptContext({ prBody: "x", issues: [], comments: [] });
+    expect(out).toContain("### 关联的议题");
+  });
+
+  it("PR 正文和议题正文放进围栏代码块：正文里的 ## 和更长的反引号串都原样保留", () => {
     const out = acceptContext({
       prBody: "正文里有 ``` 围栏和 ## 标题",
       issues: [{ id: "5", title: "t", body: "```\n## 不是小节标题\n```" }],
@@ -123,7 +131,7 @@ describe("acceptReportPath（#705）", () => {
 // base 或 head 变了才重试——排在前面的候选一直冲突也不会饿死后面的；空串 baseSha 的 stale 不进挡板，但连满
 // 3 轮由 staleStreak 计数跳过本次运行，#716）；runAcceptOnce 按 tempMerge 的三种结果走——conflict 只记结论不起会话、stale
 // 什么都不记（两者都把 baseSha 带回给调用方做挡板键）、clean 先对临时合并结果跑门槛（#658：exitCode 0 且输出带
-// GATE_FLAKY 就先取重跑才过的文件进报告、不开偶发失败票（#720 验收意见 2）），再起会话，结论经 withGate 并进门槛结果（门槛失败
+// GATE_FLAKY 就先取重跑才过的文件进报告、不开偶发失败议题（#720 验收意见 2）），再起会话，结论经 withGate 并进门槛结果（门槛失败
 // 盖成 revise、报告追加「门槛」节），先写报告再记结论最后发已验标记（recordAccepted 抛错返回 record-failed 让
 // main 挡住这个 SHA），dropTempMerge 在 finally 里、会话抛错也清临时分支。
 // Picking a candidate and one acceptance's flow (#708, #658): nextAcceptCandidate blocks in-flight / failed SHAs by
@@ -187,7 +195,7 @@ describe("nextAcceptCandidate（#708）", () => {
     expect(nextAcceptCandidate([a], new Set(), new Set(["802@sha-b@base-1", "801@sha-z@base-1"]), () => "base-1")).toBe(a);
   });
 
-  it("stale 且 baseSha 为空串（fetch / head 校验失败）不进挡板，下一轮照样挑中该候选（票代拍板第 3 条：stale 下一轮再试）", () => {
+  it("stale 且 baseSha 为空串（fetch / head 校验失败）不进挡板，下一轮照样挑中该候选（议题代拍板第 3 条：stale 下一轮再试）", () => {
     const a = cand("801", "sha-a");
     const tried = new Set<string>();
     const key = triedComboKey(a, { kind: "stale", baseSha: "" });
@@ -497,7 +505,7 @@ describe("runAcceptOnce（#708）", () => {
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
   });
 
-  it("门槛通过但输出带 GATE_FLAKY：取重跑才过的文件进报告（未开票），结论保持 merge、照发已验标记", async () => {
+  it("门槛通过但输出带 GATE_FLAKY：取重跑才过的文件进报告（验收来源不开偶发失败议题），结论保持 merge、照发已验标记", async () => {
     const { deps, calls } = fake(clean, {
       runGate: async () => ({ stdout: "GATE_FLAKY 前的文件列表\nGATE_FLAKY", exitCode: 0 }),
       flakyFiles: (output) => {
@@ -509,7 +517,8 @@ describe("runAcceptOnce（#708）", () => {
     expect(calls).toContain("flaky:GATE_FLAKY 前的文件列表\nGATE_FLAKY");
     const verdict = calls.find((c) => c.startsWith("verdict:")) ?? "";
     expect(verdict).toContain("verdict:801:sha-a:merge:");
-    expect(verdict).toContain("### 门槛\n\n通过（有偶发失败，未开票）：重跑才过的文件：`test/a.test.ts`");
+    // 「未开」后面的那个字出处在 src/re-review.ts 的门槛文案（术语统一的后续批次处理），这里用通配锁住同一行的其余结构。
+    expect(verdict).toMatch(/### 门槛\n\n通过（有偶发失败，未开.）：重跑才过的文件：`test\/a\.test\.ts`/);
     expect(calls).toContain("accepted:801:sha-a");
     expect(calls).toContain("drop:sandcastle/accept-801-sha-a");
   });

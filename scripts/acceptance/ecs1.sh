@@ -1,6 +1,6 @@
 # ECS 批（#494）：沙箱换成 ECS Fargate 后把业务场景再走一遍。
-# EA1 正常票、EA2 受保护路径留 PR、EA3 PR 评论打回后复审、EA5 含糊需求 stuck、EB1 并行时一张超内存、EB3 一张命令挂住（commandS）、
-# EB4 实现中 cancel、ED1k 实现中 kill -9 控制进程后重启回收旧任务、ES1 Fargate Spot 上跑一张正常票；每段结束核对本仓库没有残留的在跑任务。
+# EA1 正常议题、EA2 受保护路径留 PR、EA3 PR 评论打回后复审、EA5 含糊需求 stuck、EB1 并行时一个超内存、EB3 一个命令挂住（commandS）、
+# EB4 实现中 cancel、ED1k 实现中 kill -9 控制进程后重启回收旧任务、ES1 Fargate Spot 上跑一个正常议题；每段结束核对本仓库没有残留的在跑任务。
 # ECS batch (#494): the business scenarios again with the sandbox on ECS Fargate.
 # EA1 normal, EA2 protected path keeps its PR, EA3 revise from a PR comment, EA5 vague ticket goes stuck, EB1 one of two parallel tickets
 # runs out of memory, EB3 one hangs a command (commandS), EB4 cancel mid-implement, ED1k kill -9 the controller mid-implement and the
@@ -56,7 +56,7 @@ if has base; then
 fi
 
 if has oom; then
-  # EB1 单跑（复测 #535）：一张门槛超内存，stuck 并写明 memoryMb。 / EB1 alone (retest of #535): a gate runs out of memory, stuck naming memoryMb.
+  # EB1 单跑（复测 #535）：一个门槛超内存，stuck 并写明 memoryMb。 / EB1 alone (retest of #535): a gate runs out of memory, stuck naming memoryMb.
   b1=$(ticket "Acceptance EB1 ecs memory drill retest" "$(drill_body "acc_eb1r_$tag" DRILL_OOM)")
   echo "b1r=$b1" >> "$D/tickets"
   start "$b1"; finish; ob1=$(outcome $b1)
@@ -65,7 +65,7 @@ if has oom; then
 fi
 
 if has hang; then
-  # EB3：一张门槛挂住（commandS 600 秒到点 124），并行的另一张照常合并。 / EB3: one gate hangs (commandS 600 s → 124), the parallel one merges.
+  # EB3：一个门槛挂住（commandS 600 秒到点 124），并行的另一个照常合并。 / EB3: one gate hangs (commandS 600 s → 124), the parallel one merges.
   b3=$(ticket "Acceptance EB3 ecs hang drill" "$(drill_body "acc_eb3_$tag" DRILL_HANG)")
   a6=$(ticket "Acceptance EB3 ecs parallel normal" "$(drill_body "acc_eb3p_$tag" '')")
   echo "b3=$b3 a6=$a6" >> "$D/tickets"
@@ -105,7 +105,7 @@ if has kill; then
 fi
 
 if has spot; then
-  # ES1：Fargate Spot 上跑一张正常票。 / ES1: one normal ticket on Fargate Spot.
+  # ES1：Fargate Spot 上跑一个正常议题。 / ES1: one normal ticket on Fargate Spot.
   n=$(ticket "Acceptance ES1 ecs spot normal" "$(drill_body "acc_es1_$tag" '')")
   echo "s1=$n" >> "$D/tickets"
   export ACC_ECS_SPOT=1; start "$n"; finish; unset ACC_ECS_SPOT; o=$(outcome "$n")

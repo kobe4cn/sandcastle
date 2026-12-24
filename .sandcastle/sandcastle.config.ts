@@ -23,14 +23,14 @@ export default defineProject({
   // Auto-merge enabled in stages per ADR 0004: #57, #60, #64 are done, and 5 PRs in a row (#128 #130 #131 #136 #137) were merged unchanged in PR-only mode.
   // Protected paths, items needing a human, failed browser checks and main-broken still leave the PR for a human.
   autoMerge: true,
-  // 同时实现几张票：受测试依赖的服务（连接数）与机器负载限制
+  // 同时实现几个议题：受测试依赖的服务（连接数）与机器负载限制
   // How many tickets to implement at once: limited by the services the tests use (connections) and machine load
-  // 本仓库测试不依赖外部服务，并行度受模型额度和机器负载限制；2 张同时做。
+  // 本仓库测试不依赖外部服务，并行度受模型额度和机器负载限制；2 个同时做。
   // This repo's tests use no external services; parallelism is bounded by model quota and machine load, so 2 at a time.
   maxParallel: 2,
   // 限制模式（#223、ADR 0004，M1 出口 #222 通过后切换）：不支持 / 未验证的项拒绝启动；沙箱只经出口代理按白名单出网；
   // 宿主 .git 只读（只叠提交要写的目录）、prep 看不到 .env；内存 / PID 限额；门槛不拿任何凭据；review / re-review 不拿 forge token
-  // （票和评论由编排器注入）。回滚：mode 改回 "compat"，或整段换回 { mode: "compat", network: { mode: "internal" } }。
+  // （议题和评论由编排器注入）。回滚：mode 改回 "compat"，或整段换回 { mode: "compat", network: { mode: "internal" } }。
   // Enforce mode (#223, ADR 0004, switched after the M1 exit #222 passed): unsupported / unverified fields refuse to start; sandboxes reach
   // the network only through the allowlisting egress proxy; the host .git is read-only (only what commits write is layered back) and prep
   // can't see .env; memory / PID limits; the gate gets no credentials; review / re-review get no forge token (the orchestrator injects the
@@ -55,11 +55,11 @@ export default defineProject({
 
   isolation: {
     env: (runId) => ({
-      // 测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每张票独立的库名 / 前缀（加 runId）。
+      // 测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每个议题独立的库名 / 前缀（加 runId）。
       // If tests use external services (database, cache, object storage), give each ticket its own database name / prefix here (add runId).
       SANDCASTLE_RUN_ID: runId,
     }),
-    // cleanup: async (runId) => { /* 关沙箱后删掉这张票的测试库 */ },
+    // cleanup: async (runId) => { /* 关沙箱后删掉这个议题的测试库 */ },
     // cleanup: async (runId) => { /* drop this ticket's test database after the sandbox closes */ },
   },
 
@@ -71,7 +71,7 @@ export default defineProject({
     typecheck: "pnpm typecheck",
   },
 
-  // 受保护路径（按探测结果给的默认值：快照、CI workflow、迁移目录……）：票改到命中的文件就不自动合并，留 PR 给人看。lockfile 等需要的自己加，见 sandpipe 的 docs/config.zh-CN.md。
+  // 受保护路径（按探测结果给的默认值：快照、CI workflow、迁移目录……）：议题改到命中的文件就不自动合并，留 PR 给人看。lockfile 等需要的自己加，见 sandpipe 的 docs/config.zh-CN.md。
   // Protected paths (defaults from what was detected: snapshots, CI workflows, migration directory…): a ticket touching a matching file isn't auto-merged; the PR is left for a human. Add lockfiles etc. yourself if needed, see sandpipe's docs/config.md.
   // 本仓库自举：决定「能不能合进来」的文件不让 agent 自己批准（ADR 0004、0006）。
   // Self-hosting: files that decide what may be merged aren't approved by the agent itself (ADR 0004, 0006).
@@ -90,9 +90,9 @@ export default defineProject({
     /^src\/sandbox\//,
   ],
 
-  // 几张票会同时往末尾追加的索引文件（CHANGELOG、测试目录……），列在这里的不算「改同一个文件」，可以并行。
+  // 几个议题会同时往末尾追加的索引文件（CHANGELOG、测试目录……），列在这里的不算「改同一个文件」，可以并行。
   // Index files several tickets append to at once (CHANGELOG, test catalog…); files listed here don't count as "changing the same file", so those tickets can run in parallel.
-  // 几乎每张票都往 CHANGELOG 的 Unreleased 加一条，冲突时 rebase 两边都保留。
+  // 几乎每个议题都往 CHANGELOG 的 Unreleased 加一条，冲突时 rebase 两边都保留。
   // Nearly every ticket adds an entry under CHANGELOG's Unreleased; rebase keeps both sides on conflict.
   appendOnlyFiles: ["CHANGELOG.md"],
 });

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 术语统一（3/9）：中文语境的「票」改成「议题」——prompts/ 全部提示词、prep skill 与 hook 的两份副本（claude/ 与 .claude/）、.sandcastle/ 的注释与示例、scripts/acceptance/ 验收脚本、package.json 的 description，以及注入小节标题与提示词引用的同步改名（`### 票`→`### 议题`、`### 引用的票`→`### 引用的议题`、`### 关联的票`→`### 关联的议题`，src/review-context.ts / src/accept-session.ts / src/handoff.ts），相关测试断言同步，并各加一条「提示词引用的小节名与注入输出一致」的锁一致性用例。英文文案、标识符、文件名、配置键、标签名、CLI 参数不动；纯文案变化，不改任何行为（closes #976）
 - 中文文档术语统一（ADR 0020，#975 拆出）：DEVELOPMENT.md、README.zh-CN.md、docs/onboarding-checklist.zh-CN.md、docs/team-guide.zh-CN.md 中文语境的「票」换叫「议题」（子议题、父议题、拆议题、议题号、议题类型等组合词一并换），英文手册与英文文案不动；132 行原地替换、不增删行，中英手册结构由 `test/docs-i18n.test.ts` 锁住（closes #983）
 
 ## 1.8.1

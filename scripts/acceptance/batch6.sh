@@ -1,6 +1,6 @@
 cd "$(dirname "$0")" && . ./lib.sh && . ./drill_body.sh
 cmt() { (cd "$ACC_REPO" && gh issue view "$1" --json comments --jq '.comments[].body') 2>/dev/null; }
-envline() { # <票号 / number> -> inspect 的环境行 / the env line of inspect
+envline() { # <议题号 / number> -> inspect 的环境行 / the env line of inspect
   local id; id=$(cd "$ACC_REPO" && pnpm dlx "sandpipe@$ACC_VERSION" runs 2>/dev/null | grep -oE "^ *#$1 $1-[0-9]+" | tail -1 | awk '{print $2}')
   (cd "$ACC_REPO" && SANDPIPE_LANG=en pnpm dlx "sandpipe@$ACC_VERSION" inspect "$id") > "$D/inspect-$1.txt" 2>&1
   grep -iE "^ *(env|环境)" "$D/inspect-$1.txt" | tail -1
@@ -32,7 +32,7 @@ cross=$(python3 -c "import sys,urllib.parse as u;a=u.urlsplit(sys.argv[1]);b=u.u
 own=$(python3 -c "import sys,urllib.parse as u;a=u.urlsplit(sys.argv[1]);print(a._replace(netloc=f'{a.username}:{a.password}@localhost:5432').geturl())" "$u1" 2>/dev/null)
 podman exec "$svc" psql "$own" -tAc 'select 1' > "$D/pg-own.txt" 2>&1; po=$?
 podman exec "$svc" psql "$cross" -tAc 'select 1' > "$D/pg-cross.txt" 2>&1; pc=$?
-ACC_ID=C4; [ -n "$u1" ] && [ "$u1" != "$u2" ] && [ $po = 0 ] && [ $pc != 0 ] && verdict ✓ "两票库和账号不同，c1 能连自己的库，连 c2 的库被拒" || verdict ✗ "u1=${u1:+set} differ=$([ "$u1" != "$u2" ] && echo y) own=$po cross=$pc"
+ACC_ID=C4; [ -n "$u1" ] && [ "$u1" != "$u2" ] && [ $po = 0 ] && [ $pc != 0 ] && verdict ✓ "两议题库和账号不同，c1 能连自己的库，连 c2 的库被拒" || verdict ✗ "u1=${u1:+set} differ=$([ "$u1" != "$u2" ] && echo y) own=$po cross=$pc"
 until penv "$(box "$c1")" review > "$D/env-review" 2>/dev/null; do sleep 3; alive || break; done
 ACC_ID=C3a; [ -s "$D/env-review" ] && ! grep -qE '^(GH_TOKEN|GITHUB_TOKEN)=.' "$D/env-review" && grep -qE '^CLAUDE_CODE_OAUTH_TOKEN=.' "$D/env-review" && verdict ✓ "评审进程环境里没有 GH_TOKEN（有模型凭据）" || verdict ✗ "review env $(wc -l < "$D/env-review") lines, gh=$(grep -cE '^(GH_TOKEN|GITHUB_TOKEN)=.' "$D/env-review")"
 rm -f "$D"/env*  # 含凭据，探测完就删 / holds credentials, delete after probing

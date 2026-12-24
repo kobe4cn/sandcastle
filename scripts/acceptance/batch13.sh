@@ -1,6 +1,6 @@
-# 第十三批：长时间运行（L1）。一个控制进程连续跑几个小时：先建好 12 张不带标签的票，之后每 20 分钟给 2 张打上标签「投喂」，
+# 第十三批：长时间运行（L1）。一个控制进程连续跑几个小时：先建好 12 个不带标签的议题，之后每 20 分钟给 2 个打上标签「投喂」，
 # maxIdlePolls 临时调到 40（两次投喂之间不会空转退出）。每分钟采样本仓库沙箱数、测试服务容器数、控制进程内存和打开的文件数、worktree 数。
-# 期望：12 张都只开一个 PR 且已合并；内存和文件数不持续上涨；结束后沙箱、服务容器、worktree 都回到开始时的数量。
+# 期望：12 个都只开一个 PR 且已合并；内存和文件数不持续上涨；结束后沙箱、服务容器、worktree 都回到开始时的数量。
 # Batch 13: long-running (L1). One controller runs for hours: 12 unlabelled tickets are created up front, then 2 get labels every 20 minutes ("feeding");
 # maxIdlePolls is temporarily 40 so it doesn't idle out between feeds. Every minute it samples the repo's sandboxes, test service containers, controller memory and open files, and worktrees.
 # Expect: all 12 have exactly one merged PR; memory and open files don't keep growing; afterwards sandboxes, service containers and worktrees are back to their starting counts.
@@ -15,7 +15,7 @@ svcs() { podman ps -a --format '{{.Names}}' | grep -c '^sandpipe-svc-'; }
 wts() { (cd "$ACC_REPO" && git worktree list | wc -l | tr -d ' '); }
 svc0=$(svcs); wt0=$(wts)
 
-# 建票时不打标签，控制进程看不到；投喂时再加上。 / Tickets are created unlabelled so the controller can't see them; feeding adds the labels.
+# 新建议题时不打标签，控制进程看不到；投喂时再加上。 / Tickets are created unlabelled so the controller can't see them; feeding adds the labels.
 LABELS=()
 nums=(); for k in $(seq 1 12); do nums+=("$(ticket "Acceptance L1 long run $k" "$(drill_body "acc_l1_$k" '')")"); done
 all=$(IFS=,; echo "${nums[*]}")
@@ -45,5 +45,5 @@ q() { grep -oE "$1=[0-9]+" "$D/samples.txt" | cut -d= -f2 | awk -v part="$2" '{a
 rh=$(( $(q rss_kb head) / 1024 )); rt=$(( $(q rss_kb tail) / 1024 )); fh=$(q fds head); ft=$(q fds tail)
 mins=$(( (t1 - t0) / 60 ))
 ACC_ID=L1; [ "$ok" = 12 ] && [ "$left" = 0 ] && [ "$svc1" -le "$svc0" ] && [ "$wt1" -le "$wt0" ] && [ "$rt" -le $((rh * 2 + 50)) ] && [ "$ft" -le $((fh + 100)) ] \
-  && verdict ✓ "一个控制进程连续跑 ${mins} 分钟，分 6 次投喂的 12 张票全部合并（各 1 个 PR）；内存前段峰值 ${rh}MB、后段 ${rt}MB，打开文件数 ${fh}→${ft}；结束后无残留沙箱，服务容器 ${svc0}→${svc1}、worktree ${wt0}→${wt1}" \
+  && verdict ✓ "一个控制进程连续跑 ${mins} 分钟，分 6 次投喂的 12 个议题全部合并（各 1 个 PR）；内存前段峰值 ${rh}MB、后段 ${rt}MB，打开文件数 ${fh}→${ft}；结束后无残留沙箱，服务容器 ${svc0}→${svc1}、worktree ${wt0}→${wt1}" \
   || verdict ✗ "ok=$ok left=$left svcs=${svc0}→${svc1} wts=${wt0}→${wt1} rss=${rh}→${rt}MB fds=${fh}→${ft} mins=$mins$bad"

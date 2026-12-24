@@ -1,8 +1,8 @@
-# 第四批：A1 重跑（并行 B2 fork 炸弹）、B3 死循环（并行一张普通票）、E2 改锁文件后指纹变化。E2 需要第三批的 inspect 输出。
+# 第四批：A1 重跑（并行 B2 fork 炸弹）、B3 死循环（并行一个普通议题）、E2 改锁文件后指纹变化。E2 需要第三批的 inspect 输出。
 # Batch 4: A1 rerun (parallel with the B2 fork bomb), B3 hang (parallel with a normal ticket), E2 fingerprint changes after a lockfile edit. E2 needs batch 3's inspect output.
 cd "$(dirname "$0")" && . ./lib.sh && . ./drill_body.sh
 cmt() { (cd "$ACC_REPO" && gh issue view "$1" --json comments --jq '.comments[].body') 2>/dev/null; }
-envline() { # <票号 / number> -> inspect 的环境行 / the env line of inspect
+envline() { # <议题号 / number> -> inspect 的环境行 / the env line of inspect
   local id; id=$(cd "$ACC_REPO" && pnpm dlx "sandpipe@$ACC_VERSION" runs 2>/dev/null | grep -oE "^ *#$1 $1-[0-9]+" | tail -1 | awk '{print $2}')
   (cd "$ACC_REPO" && SANDPIPE_LANG=en pnpm dlx "sandpipe@$ACC_VERSION" inspect "$id") > "$D/inspect-$1.txt" 2>&1
   grep -iE "^ *(env|环境)" "$D/inspect-$1.txt" | tail -1

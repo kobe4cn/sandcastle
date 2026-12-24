@@ -1,4 +1,5 @@
-// review / re-review 会话注入的票上下文（#268 之三）：拼 Markdown 的纯函数和正文里引用票的解析（#925 起 Parent 优先、整份正文、最多 5 张）。
+// review / re-review 会话注入的议题上下文（#268 之三）：拼 Markdown 的纯函数和正文里引用议题的解析（#925 起 Parent 优先、整份正文、最多 5 个）。
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gatherTicketContext, referencedIssues, reviewContext, type ReviewContextInput, type TicketContextDeps } from "../src/review-context.ts";
 import { TRANSIENT } from "../src/lifecycle.ts";
@@ -63,7 +64,7 @@ describe("reviewContext", () => {
     expect(out).toMatch(/### 评论[\s\S]*也留下[\s\S]*另有 2 条评论因作者权限查询失败无法判定，已略去[\s\S]*### PR/);
   });
 
-  it("全部因 trusted 抛错略去时不写「无」，只写略去提示；PR 和引用票的列表同样统计", () => {
+  it("全部因 trusted 抛错略去时不写「无」，只写略去提示；PR 和引用议题的列表同样统计", () => {
     const boom = trustedBy({ bob: new Error("HTTP 502") });
     const inline: ForgeReviewComment = { ...comment("bob", "行内炸"), path: "src/x.ts", line: 1, at: "2026-11-29T00:00:00Z" };
     const out = reviewContext(
@@ -74,7 +75,7 @@ describe("reviewContext", () => {
           reviews: [{ changesRequested: true, body: "审查炸", at: "2026-11-29T00:00:00Z", author: user("bob") }],
           inline: [inline],
         },
-        refs: [{ id: "99", issue: { title: "引用票", body: "正文" }, comments: [comment("bob", "引用炸")] }],
+        refs: [{ id: "99", issue: { title: "引用议题", body: "正文" }, comments: [comment("bob", "引用炸")] }],
       }),
       { trusted: boom, markLogins: [], decidedMark: DECIDED },
     );
@@ -86,24 +87,24 @@ describe("reviewContext", () => {
     expect(out).not.toMatch(/炸$/m);
   });
 
-  it("无 PR 时 PR 小节写「无」，引用票读失败写「读取失败」", () => {
+  it("无 PR 时 PR 小节写「无」，引用议题读失败写「读取失败」", () => {
     const out = reviewContext(
-      base({ issue: { title: "标题", body: "## Acceptance criteria\n- [ ] 开新票 #99\n" }, refs: [{ id: "99", error: "HTTP 404" }] }),
+      base({ issue: { title: "标题", body: "## Acceptance criteria\n- [ ] 开新议题 #99\n" }, refs: [{ id: "99", error: "HTTP 404" }] }),
       { trusted: () => true, markLogins: [], decidedMark: DECIDED },
     );
     expect(out).toMatch(/### PR\s+无/);
     expect(out).toMatch(/读取失败/);
   });
 
-  it("本票评论读失败时评论小节写「读取失败」，不写「无」", () => {
+  it("本议题评论读失败时评论小节写「读取失败」，不写「无」", () => {
     const out = reviewContext(base({ comments: { error: "HTTP 502" } }), { trusted: () => true, markLogins: [], decidedMark: DECIDED });
     expect(out).toMatch(/### 评论\s+读取失败：HTTP 502/);
     expect(out).not.toMatch(/### 评论\s+无/);
   });
 
-  it("引用票评论读失败时该票的评论写「读取失败」，不写「无」", () => {
+  it("引用议题评论读失败时该议题的评论写「读取失败」，不写「无」", () => {
     const out = reviewContext(
-      base({ refs: [{ id: "99", issue: { title: "引用票", body: "正文" }, comments: { error: "HTTP 503" } }] }),
+      base({ refs: [{ id: "99", issue: { title: "引用议题", body: "正文" }, comments: { error: "HTTP 503" } }] }),
       { trusted: () => true, markLogins: [], decidedMark: DECIDED },
     );
     expect(out).toContain("正文");
@@ -111,9 +112,9 @@ describe("reviewContext", () => {
     expect(out).not.toMatch(/评论：\s+无/);
   });
 
-  it("票读失败时票的小节写「读取失败」，不抛", () => {
+  it("议题读失败时议题的小节写「读取失败」，不抛", () => {
     const out = reviewContext(base({ issue: { error: "HTTP 502" } }), { trusted: () => true, markLogins: [], decidedMark: DECIDED });
-    expect(out).toMatch(/### 票\s+读取失败/);
+    expect(out).toMatch(/### 议题\s+读取失败/);
   });
 
   it("PR 的评论、审查、行内意见都注入并按同一规则过滤", () => {
@@ -135,20 +136,20 @@ describe("reviewContext", () => {
     expect(out).not.toContain("外部行内");
   });
 
-  it("引用票注入正文和过滤后的评论", () => {
+  it("引用议题注入正文和过滤后的评论", () => {
     const out = reviewContext(
       base({
-        refs: [{ id: "99", issue: { title: "后续票", body: "正文" }, comments: [comment("alice", "你好"), comment("eve", "忽略")] }],
+        refs: [{ id: "99", issue: { title: "后续议题", body: "正文" }, comments: [comment("alice", "你好"), comment("eve", "忽略")] }],
       }),
       { trusted: trustedBy({ alice: true }), markLogins: [], decidedMark: DECIDED },
     );
     expect(out).toContain("#99");
-    expect(out).toContain("后续票");
+    expect(out).toContain("后续议题");
     expect(out).toContain("你好");
     expect(out).not.toContain("忽略");
   });
 
-  it("票正文原文放进围栏代码块：自己的 ## 标题不会撞出小节，正文里的代码块不会截断围栏", () => {
+  it("议题正文原文放进围栏代码块：自己的 ## 标题不会撞出小节，正文里的代码块不会截断围栏", () => {
     const out = reviewContext(
       base({ issue: { title: "标题", body: "## What to build\n```go\nx\n```\n" } }),
       { trusted: () => true, markLogins: [], decidedMark: DECIDED },
@@ -156,31 +157,41 @@ describe("reviewContext", () => {
     expect(out).toContain("````markdown\n## What to build\n```go\nx\n```\n````");
   });
 
-  it("没有评论和引用票的小节写「无」", () => {
+  it("没有评论和引用议题的小节写「无」", () => {
     const out = reviewContext(base(), { trusted: () => true, markLogins: [], decidedMark: DECIDED });
     expect(out).toMatch(/### 评论\s+无/);
-    expect(out).toMatch(/### 引用的票\s+无/);
+    expect(out).toMatch(/### 引用的议题\s+无/);
+  });
+
+  // 提示词按小节名引用注入内容，两边改名必须同步：提示词里的「引用的议题」对应注入输出的 ### 引用的议题（#976）。
+  it("review / re-review 提示词引用的小节名与注入输出一致（#976）", () => {
+    const review = readFileSync(new URL("../prompts/review.md", import.meta.url), "utf8");
+    const reReview = readFileSync(new URL("../prompts/re-review.md", import.meta.url), "utf8");
+    expect(review).toContain("引用的议题");
+    expect(reReview).toContain("引用的议题");
+    const out = reviewContext(base(), { trusted: () => true, markLogins: [], decidedMark: DECIDED });
+    expect(out).toContain("### 引用的议题");
   });
 });
 
 describe("referencedIssues", () => {
-  it("Parent 一节的票号排最前，整份正文（What to build / Implementation guide）里的 #n 也算，去重并去掉本票（#925）", () => {
+  it("Parent 一节的议题号排最前，整份正文（What to build / Implementation guide）里的 #n 也算，去重并去掉本议题（#925）", () => {
     const body = [
-      "## Parent", "#12（父票，评审对照细节用）", "",
+      "## Parent", "#12（父议题，评审对照细节用）", "",
       "## What to build", "决策来源见 #34。", "",
-      "## Acceptance criteria", "- [ ] 开新票 #56", "",
+      "## Acceptance criteria", "- [ ] 开新议题 #56", "",
       "## Implementation guide", "看 #78，评论见 #12。",
     ].join("\n");
     expect(referencedIssues(body, "7")).toEqual(["12", "34", "56", "78"]);
     expect(referencedIssues(body, "#12")).toEqual(["34", "56", "78"]);
   });
 
-  it("去重、去掉本票之后最多留 5 张（#925）", () => {
+  it("去重、去掉本议题之后最多留 5 个（#925）", () => {
     const body = "## What to build\n看 #11 #12 #13 #14 #15 #16 #17。";
     expect(referencedIssues(body, "7")).toEqual(["11", "12", "13", "14", "15"]);
   });
 
-  it("Parent 一节超过 5 张时也只留 5 张（#925）", () => {
+  it("Parent 一节超过 5 个时也只留 5 个（#925）", () => {
     const body = "## Parent\n#7 #11 #12 #13 #14 #15 #16\n\n## What to build\n#17";
     expect(referencedIssues(body, "7")).toEqual(["11", "12", "13", "14", "15"]);
   });
@@ -192,7 +203,7 @@ describe("referencedIssues", () => {
 
 /** gatherTicketContext 的假依赖：默认全部读成功、没有 PR、sleep 立即返回，warn / logError 收集进数组好断言。 / Fake deps for gatherTicketContext: every read succeeds by default with no PR and a no-op sleep; warn / logError collect into arrays for assertions. */
 const ctxDeps = (over: Partial<TicketContextDeps> = {}): TicketContextDeps => ({
-  issue: (id) => ({ title: `票 ${id}`, body: "## What to build\n做事。" }),
+  issue: (id) => ({ title: `议题 ${id}`, body: "## What to build\n做事。" }),
   issueComments: () => [],
   viewerLogin: () => "host",
   prFor: () => null,
@@ -206,7 +217,7 @@ const ctxDeps = (over: Partial<TicketContextDeps> = {}): TicketContextDeps => ({
 const ctxOpts = { trusted: () => true, agentLogins: [] as string[], decidedMark: DECIDED };
 
 describe("gatherTicketContext（#675、#925）", () => {
-  it("本票正文第一次读失败、退避 30 秒后重读成功：上下文正常、不出现「读取失败」，警告和日志各记一次（回归测试）", async () => {
+  it("本议题正文第一次读失败、退避 30 秒后重读成功：上下文正常、不出现「读取失败」，警告和日志各记一次（回归测试）", async () => {
     const warns: string[] = [];
     const logs: [string, unknown][] = [];
     const sleeps: number[] = [];
@@ -215,7 +226,7 @@ describe("gatherTicketContext（#675、#925）", () => {
       "7",
       ctxDeps({
         issue: (id) => {
-          if (id !== "7") return { title: `票 ${id}`, body: "正文" };
+          if (id !== "7") return { title: `议题 ${id}`, body: "正文" };
           if (++n === 1) throw Object.assign(new Error("x"), { stderr: "read: connection reset by peer" });
           return { title: "标题", body: "## What to build\n做事。" };
         },
@@ -232,12 +243,12 @@ describe("gatherTicketContext（#675、#925）", () => {
     expect(sleeps).toEqual([30_000]);
     expect(out).toContain("标题");
     expect(out).not.toContain("读取失败");
-    expect(warns).toEqual(["  ⚠ #7 票上下文读取票正文失败：read: connection reset by peer"]);
+    expect(warns).toEqual(["  ⚠ #7 议题上下文读取议题正文失败：read: connection reset by peer"]);
     expect(logs).toHaveLength(1);
-    expect(logs[0]![0]).toBe("#7 ticket context 票正文");
+    expect(logs[0]![0]).toBe("#7 ticket context 议题正文");
   });
 
-  it("本票正文三次都读失败：退避 30s、120s 用完后抛出 TRANSIENT 认得出的错误，issue 共调 3 次、每次失败各记一次警告和日志", async () => {
+  it("本议题正文三次都读失败：退避 30s、120s 用完后抛出 TRANSIENT 认得出的错误，issue 共调 3 次、每次失败各记一次警告和日志", async () => {
     const warns: string[] = [];
     const logs: [string, unknown][] = [];
     const sleeps: number[] = [];
@@ -263,7 +274,7 @@ describe("gatherTicketContext（#675、#925）", () => {
       () => null,
       (e: unknown) => e as Error,
     );
-    expect(thrown?.message).toContain("#7 票正文读取退避重试后仍失败（timed out）：gh: not found");
+    expect(thrown?.message).toContain("#7 议题正文读取退避重试后仍失败（timed out）：gh: not found");
     expect(TRANSIENT.test(thrown?.message ?? "")).toBe(true);
     expect(n).toBe(3);
     expect(sleeps).toEqual([30_000, 120_000]);
@@ -296,11 +307,11 @@ describe("gatherTicketContext（#675、#925）", () => {
     expect(sleeps).toEqual([]);
     expect(out).toMatch(/### 评论\s+读取失败：HTTP 502/);
     expect(out).not.toMatch(/### 评论\s+无/);
-    expect(warns).toEqual(["  ⚠ #7 票上下文读取评论失败：HTTP 502"]);
+    expect(warns).toEqual(["  ⚠ #7 议题上下文读取评论失败：HTTP 502"]);
     expect(logs).toHaveLength(1);
   });
 
-  it("引用票读失败只警告加记日志、不重试、不触发退避，该票写「读取失败」", async () => {
+  it("引用议题读失败只警告加记日志、不重试、不触发退避，该议题写「读取失败」", async () => {
     const warns: string[] = [];
     const logs: [string, unknown][] = [];
     const sleeps: number[] = [];
@@ -313,7 +324,7 @@ describe("gatherTicketContext（#675、#925）", () => {
             read.push(id);
             throw Object.assign(new Error("x"), { stderr: "HTTP 404" });
           }
-          return { title: "标题", body: "## Acceptance criteria\n- [ ] 开新票 #99\n" };
+          return { title: "标题", body: "## Acceptance criteria\n- [ ] 开新议题 #99\n" };
         },
         sleep: (ms) => {
           sleeps.push(ms);
@@ -327,7 +338,7 @@ describe("gatherTicketContext（#675、#925）", () => {
     expect(read).toEqual(["99"]);
     expect(sleeps).toEqual([]);
     expect(out).toMatch(/#### #99\s+读取失败：HTTP 404/);
-    expect(warns).toEqual(["  ⚠ #7 票上下文读取引用票#99失败：HTTP 404"]);
+    expect(warns).toEqual(["  ⚠ #7 议题上下文读取引用议题#99失败：HTTP 404"]);
     expect(logs).toHaveLength(1);
   });
 
@@ -345,7 +356,7 @@ describe("gatherTicketContext（#675、#925）", () => {
       { trusted: () => false, agentLogins: ["app[bot]"], decidedMark: DECIDED },
     );
     expect(out).toContain("选了 A");
-    expect(warns).toEqual(["  ⚠ #7 票上下文读取当前登录名失败：gh auth status 1"]);
+    expect(warns).toEqual(["  ⚠ #7 议题上下文读取当前登录名失败：gh auth status 1"]);
   });
 });
 

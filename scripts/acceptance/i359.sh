@@ -1,4 +1,4 @@
-# #359 验证：minimal 下票的沙箱里，别的 worktree 的 gitdir（诱饵 decoy-359）应只读、本票 gitdir 可写，票照常合并。
+# #359 验证：minimal 下议题的沙箱里，别的 worktree 的 gitdir（诱饵 decoy-359）应只读、本议题 gitdir 可写，议题照常合并。
 # 先用旧版跑当基线（应能写诱饵，证明探针有效），再用修复版跑。
 # #359 check: under minimal, in a ticket's sandbox another worktree's gitdir (the decoy-359 decoy) must be read-only and the ticket's own writable, and the ticket merges.
 # Run the old version first as a baseline (the decoy should be writable, proving the probe works), then the fixed build.

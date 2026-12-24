@@ -2,7 +2,7 @@
 
 ## 概况
 
-sandpipe：在 `@ai-hero/sandcastle`（沙箱、跑 agent、worktree）之上的 issue → PR → 合并流水线（prep 拆票、排期、implement + review、测试门槛、自动合并、rebase 补救）。以 npm 包发布，用户在自己的项目里跑 `sandpipe onboard / doctor / run`。本仓库也用发版后的 sandpipe 处理自己的票（自举，ADR 0004）。结构总表见 `DEVELOPMENT.md`「结构」，先读它。
+sandpipe：在 `@ai-hero/sandcastle`（沙箱、跑 agent、worktree）之上的 issue → PR → 合并流水线（prep 拆议题、排期、implement + review、测试门槛、自动合并、rebase 补救）。以 npm 包发布，用户在自己的项目里跑 `sandpipe onboard / doctor / run`。本仓库也用发版后的 sandpipe 处理自己的议题（自举，ADR 0004）。结构总表见 `DEVELOPMENT.md`「结构」，先读它。
 
 - 技术栈：TypeScript（ESM，直接用 `.ts` 后缀 import，`tsx` 运行）、Node ≥ 22.18、Vitest、esbuild 打包到 `dist/`。没有网页界面。
 - 入口：`src/cli.ts`（`run` 默认、`onboard`、`doctor`、`baseline`、`update`、`upgrade`）；编排在 `src/main.ts`（不含项目细节、不直接调 gh，平台操作走 `src/forge.ts` 接口，GitHub 实现在 `src/forges/github.ts`）；包入口 `src/index.ts`（`defineProject`、isolation 辅助函数）。
@@ -18,7 +18,7 @@ sandpipe：在 `@ai-hero/sandcastle`（沙箱、跑 agent、worktree）之上的
 - 跑单个测试文件：`npx vitest run test/<名字>.test.ts`；全量：`pnpm test`
 - 注释中英对照检查：`node scripts/check-comments.mjs`（改了 `src/`、`scripts/`、`claude/hooks/` 里的注释后跑；`test/comments.test.ts` 也会在全量测试里查）
 - 两份锁文件都保留（沙箱用 `pnpm-lock.yaml`，发版 CI 用 `package-lock.json`）：改依赖（`package.json` 的 dependencies / devDependencies）时先 `pnpm install`、再 `npm install --package-lock-only`，两份一起提交；只改代码时不要动锁文件。
-- 打包 `npm run build` 只在发版时需要，票里不用跑，也不要提交 `dist/`。
+- 打包 `npm run build` 只在发版时需要，议题里不用跑，也不要提交 `dist/`。
 - 不要改 `package.json` 的 `version`、不要打 tag：发版由人做（DEVELOPMENT.md「发版」）。
 
 ## 测试
@@ -48,13 +48,13 @@ sandpipe：在 `@ai-hero/sandcastle`（沙箱、跑 agent、worktree）之上的
 
 ## 安全与部署
 
-- **不可信输入**：作者不可信的票正文和评论（不是宿主机身份、也没有 admin / write 权限，判定在 `src/trust.ts`）、PR 评论和 review、agent / 模型的输出（会话日志、`RESULT.md`、交接评论、PR 说明）、forge API 的返回、本机文件（`.sandcastle/only.txt`、`limits.json`、快照）。
+- **不可信输入**：作者不可信的议题正文和评论（不是宿主机身份、也没有 admin / write 权限，判定在 `src/trust.ts`）、PR 评论和 review、agent / 模型的输出（会话日志、`RESULT.md`、交接评论、PR 说明）、forge API 的返回、本机文件（`.sandcastle/only.txt`、`limits.json`、快照）。
 - **要挡住的输入类别**：
-  - **提示词注入**：不可信作者的文字不能当指令进入会话提示词，也不能触发编排动作（`/sandcastle` 打回、标签、合并）。新增读取评论或票正文的地方，要先经过可信作者过滤。
-  - **命令注入**：调外部命令（gh / glab / git / podman）用 `execFileSync` / `spawnSync` 传参数数组，不拼 shell 字符串。票号、分支名、标签、URL 这类外部值，进参数前要先校验格式。
+  - **提示词注入**：不可信作者的文字不能当指令进入会话提示词，也不能触发编排动作（`/sandcastle` 打回、标签、合并）。新增读取评论或议题正文的地方，要先经过可信作者过滤。
+  - **命令注入**：调外部命令（gh / glab / git / podman）用 `execFileSync` / `spawnSync` 传参数数组，不拼 shell 字符串。议题号、分支名、标签、URL 这类外部值，进参数前要先校验格式。
   - **凭据泄漏**：写进评论、PR、日志、events、通知的文本，要先经过 `src/redact.ts` 脱敏（`redactKnown`，以及 `redactingForge` / `redactingNotifier` 包装）。新加的凭据要 `registerSecret`。令牌、key、webhook URL 不打印、不提交，`.sandcastle/.env` 永不提交。
   - **畸形或超大输入**：forge 返回值、JSON 文件、header 解析失败或出现非预期值时，要有明确的失败路径，不能当成「放行」（fail-open）。写进 events / 评论的原文要截断。
-- **部署形态**：npm 包 `sandpipe`，在使用者自己的机器上跑 CLI 控制进程。每张票在独立沙箱里做（podman 本地容器，可选 Daytona 或 AWS ECS），本仓库用 `runPolicy.mode: "enforce"`。源码仓库是公开的：提交、CHANGELOG、文档、测试数据里不能出现 AWS 账号 ID、个人 IP、邮箱、令牌，测试数据用假值。
+- **部署形态**：npm 包 `sandpipe`，在使用者自己的机器上跑 CLI 控制进程。每个议题在独立沙箱里做（podman 本地容器，可选 Daytona 或 AWS ECS），本仓库用 `runPolicy.mode: "enforce"`。源码仓库是公开的：提交、CHANGELOG、文档、测试数据里不能出现 AWS 账号 ID、个人 IP、邮箱、令牌，测试数据用假值。
 - **要用真实环境实测的改动**：
   - forge 调用的行为，比如 gh 的退出码、stderr、304、分页 header。要照宿主机上 gh 的真实输出写 mock，不凭猜测（#885 的教训）。
   - 沙箱 provider 和 `src/sandbox/` 的隔离边界。
@@ -63,20 +63,20 @@ sandpipe：在 `@ai-hero/sandcastle`（沙箱、跑 agent、worktree）之上的
 ## 必须停下
 
 - 改动和某条 ADR 冲突（尤其 ADR 0004 自举隔离、ADR 0006 可信作者）。
-- 票要求放宽合并关卡：评审 / 复审结论、受保护路径、浏览器验收门槛、可信作者过滤，或把 fail-closed 改成放行。
-- 票要改受保护路径里的文件（`src/trust.ts`、`src/forges/github.ts` 的评论过滤、`src/protected-paths.ts` 及 ADR 0004 列出的判合并文件），而实现指引没有用 `**Protected**` 显式放行。新增判合并的源文件时也要停下，请人把它加进 `protectedPaths`。
-- 票要求对 `src/index.ts` 导出的 API 或配置字段做不兼容的改动（删除、改名、改变含义、新增必填项）。
-- 票要求在发布的文件里写进具体项目的内部信息，或改发版流程（`.github/workflows/release.yml`、`package.json` 的 `files` / `version`）。
+- 议题要求放宽合并关卡：评审 / 复审结论、受保护路径、浏览器验收门槛、可信作者过滤，或把 fail-closed 改成放行。
+- 议题要改受保护路径里的文件（`src/trust.ts`、`src/forges/github.ts` 的评论过滤、`src/protected-paths.ts` 及 ADR 0004 列出的判合并文件），而实现指引没有用 `**Protected**` 显式放行。新增判合并的源文件时也要停下，请人把它加进 `protectedPaths`。
+- 议题要求对 `src/index.ts` 导出的 API 或配置字段做不兼容的改动（删除、改名、改变含义、新增必填项）。
+- 议题要求在发布的文件里写进具体项目的内部信息，或改发版流程（`.github/workflows/release.yml`、`package.json` 的 `files` / `version`）。
 
 ## 合并冲突
 
 - **两边都在追加的文件**：`CHANGELOG.md`（`## Unreleased` 下两边的条目都保留）、`GLOSSARY.md`、`docs/adr/README.md`、`DEVELOPMENT.md` 的「结构」表：两边的内容都保留。
 - `src/i18n.ts`：两边新增的键在 `zh` 和 `en` 里都保留；同名键冲突时按各自用途改名。
-- ADR 编号撞了：本票的 ADR 改用下一个空号，文件名、标题、索引行和正文里的引用（GLOSSARY、CHANGELOG、docs）一起改。
+- ADR 编号撞了：本议题的 ADR 改用下一个空号，文件名、标题、索引行和正文里的引用（GLOSSARY、CHANGELOG、docs）一起改。
 - `pnpm-lock.yaml` / `package-lock.json` 不手工合并：取 main 的版本后重新 `pnpm install`（并 `npm install --package-lock-only`）生成。
 
 ## 提交
 
 - 中文提交信息，一段写完：先一句话说做了什么，冒号后写改了哪些文件 / 函数（如 `src/browser-gate.ts 的 browserProblems 加第 5 个参数 verdict`）、i18n 新增的键、测试文件里加了哪些用例、同步了哪些文档（「docs/config 中英、CHANGELOG 同步」），结尾 `（closes #n）`；评审后续的提交结尾写 `(#n)`。
 - 例：`git log -n 3 --format=%B origin/main`。
-- CHANGELOG：用户能感知的变化（行为、配置项、提示词、终端 / 评论文案、发布的文档）在 `CHANGELOG.md` 顶部的 `## Unreleased` 下加一条（没有这一节就新建在第一个版本节之前），写变化和关键函数 / 文件，结尾 `（closes #n）`。纯内部重构、只改测试、只改 `docs/internal/` / `docs/agents/` / 开发配置的票不加；评审后续只在改变了用户能感知的行为时补改已有条目，不另加新条目。
+- CHANGELOG：用户能感知的变化（行为、配置项、提示词、终端 / 评论文案、发布的文档）在 `CHANGELOG.md` 顶部的 `## Unreleased` 下加一条（没有这一节就新建在第一个版本节之前），写变化和关键函数 / 文件，结尾 `（closes #n）`。纯内部重构、只改测试、只改 `docs/internal/` / `docs/agents/` / 开发配置的议题不加；评审后续只在改变了用户能感知的行为时补改已有条目，不另加新条目。

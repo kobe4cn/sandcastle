@@ -1,6 +1,6 @@
-# 第十二批：并发与规模（S1）。maxParallel 临时调到 4，一个控制进程同时处理 8 张票：6 张互不相干，2 张都要建同一个文件（必冲突，
-# 后合并的那张要 rebase、冲突交给 agent）。采样同时在跑的本仓库沙箱数和控制进程内存。
-# 期望：8 张都只开一个 PR 且已合并；main 上冲突文件两张票的内容都在；同时在跑的沙箱数到过 3–4、不超过 4；结束后没有残留沙箱。
+# 第十二批：并发与规模（S1）。maxParallel 临时调到 4，一个控制进程同时处理 8 个议题：6 个互不相干，2 个都要建同一个文件（必冲突，
+# 后合并的那个要 rebase、冲突交给 agent）。采样同时在跑的本仓库沙箱数和控制进程内存。
+# 期望：8 个都只开一个 PR 且已合并；main 上冲突文件两个议题的内容都在；同时在跑的沙箱数到过 3–4、不超过 4；结束后没有残留沙箱。
 # Batch 12: concurrency and scale (S1). maxParallel temporarily 4, one controller handles 8 tickets: 6 independent, 2 that both create the same file
 # (a guaranteed conflict; the later one must rebase with the agent resolving it). Samples the repo's running sandboxes and the controller's memory.
 # Expect: all 8 have exactly one merged PR; main has both conflicting tickets' content; running sandboxes reached 3–4 and never exceeded 4; no sandbox left afterwards.
@@ -41,5 +41,5 @@ rss=$(awk -F'rss_kb=' '$2 ~ /^[0-9]+$/ {if ($2>m) m=$2} END {printf "%d", m/1024
 rebase=$(grep -cE "#($ra|$rb).*(rebase|冲突)" "$D/run.log")
 mins=$(( (t1 - t0) / 60 ))
 ACC_ID=S1; [ "$ok" = 8 ] && [ "$both" = 1 ] && [ "$peak" -ge 3 ] && [ "$peak" -le 4 ] && [ "$left" = 0 ] \
-  && verdict ✓ "8 张票 maxParallel 4 下 ${mins} 分钟全部合并（各 1 个 PR），同时在跑沙箱峰值 $peak，控制进程内存峰值 ${rss}MB；冲突对 #$ra/#$rb 两边内容都在 main（rebase/冲突日志 $rebase 行），无残留沙箱" \
+  && verdict ✓ "8 个议题 maxParallel 4 下 ${mins} 分钟全部合并（各 1 个 PR），同时在跑沙箱峰值 $peak，控制进程内存峰值 ${rss}MB；冲突对 #$ra/#$rb 两边内容都在 main（rebase/冲突日志 $rebase 行），无残留沙箱" \
   || verdict ✗ "ok=$ok both=$both peak=$peak left=$left rss=${rss}MB mins=$mins rebase=$rebase$bad"
