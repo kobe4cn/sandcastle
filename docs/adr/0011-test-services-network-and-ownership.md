@@ -9,13 +9,13 @@
 - **网络**：服务容器和沙箱接同一张项目级网络，沙箱用 DNS 名（服务名）访问服务。
   - `network.mode: "internal"`：接已有的 `sandpipe-int-<hash>`（没有出网路由）。
   - `default`：声明了服务时，沙箱改接项目自建的普通 bridge 网络 `sandpipe-svc-<hash>`（可以出网、有 DNS），不再用 podman 默认网络。没声明服务时网络完全不变。
-  - 声明服务就要用仓库内的 Podman provider（`src/sandbox/podman.ts`）；自定义 `sandbox` 时报配置错误。带 `ecs` 标记的自定义沙箱（ECS，ADR 0015）例外（#543）：服务改为同一任务里的辅助容器，执行容器经共享 localhost 访问，每票一套、不建租户。
+  - 声明服务就要用仓库内的 Podman provider（`src/sandbox/podman.ts`）；自定义 `sandbox` 时报配置错误。带 `ecs` 标记的自定义沙箱（ECS，ADR 0015）例外（#543）：服务改为同一任务里的辅助容器，执行容器经共享 localhost 访问，每个议题一套、不建租户。
   - 不用 `host.containers.internal` 或把端口发布到宿主机：会把服务暴露给宿主机和同机其他项目。
 - **代码位置**：服务容器的 run 参数、网络和健康检查放 `src/sandbox/services.ts`，和 ADR 0008 一样受保护；SQL、ACL、命名等纯函数放 `src/services.ts`，不受保护。
 - **健康检查**：分两步，都要通过。就绪：在服务容器里 `pg_isready` / `redis-cli ping`。可达：在沙箱里用 `node -e` 对服务名和端口做 TCP 连接（模板镜像自带 node）。
 - **归属**：
-  - 每票租户（PG 的库和角色、Redis 的 ACL 用户和键前缀）的名字由仓库哈希、票号、建租户时的 UTC 时间戳（14 位）和 4 位随机十六进制生成，不能只用票号。交付 ID 和尝试号要等沙箱建好、`startDelivery` 之后才定，而租户要在建沙箱之前建好（env 要随容器传入），所以租户名再写进交付状态（`DeliveryState.services`），由交付和尝试追溯到租户。main 兜底检查的票号记 `main`，不写交付状态。
-  - 服务容器打 label：`sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`<pid>@<host>`）、`sandpipe.expires`（ISO 时间）、`sandpipe.machine`（`machineId()` 的稳定机器标识，取不到不打；#628）。每票独立实例另带 `sandpipe.issue`、`sandpipe.delivery`、`sandpipe.attempt`。
+  - 每个议题租户（PG 的库和角色、Redis 的 ACL 用户和键前缀）的名字由仓库哈希、议题号、建租户时的 UTC 时间戳（14 位）和 4 位随机十六进制生成，不能只用议题号。交付 ID 和尝试号要等沙箱建好、`startDelivery` 之后才定，而租户要在建沙箱之前建好（env 要随容器传入），所以租户名再写进交付状态（`DeliveryState.services`），由交付和尝试追溯到租户。main 兜底检查的议题号记 `main`，不写交付状态。
+  - 服务容器打 label：`sandpipe.repo`（仓库哈希）、`sandpipe.owner`（`<pid>@<host>`）、`sandpipe.expires`（ISO 时间）、`sandpipe.machine`（`machineId()` 的稳定机器标识，取不到不打；#628）。每个议题独立实例另带 `sandpipe.issue`、`sandpipe.delivery`、`sandpipe.attempt`。
   - 管理员和租户密码只在控制进程内存里，随机生成、长度 ≥ 24、登记脱敏，不落盘。
 - **回收**：
   - 交付结束时删租户；创建中途失败按已完成步骤逆序删。
@@ -33,4 +33,4 @@
 
 - 声明服务的项目，default 模式下沙箱的网络从 podman 默认网络换成项目 bridge 网络；出网行为不变。
 - 镜像里要有 node（可达检查用）；服务镜像要自带 `pg_isready` / `redis-cli`（官方镜像都有）。
-- S12 上云时，服务网络和回收 label 照用；只换执行 provider。ECS 沙箱（ADR 0015）例外（#543）：不用服务网络和回收 label——服务是同任务辅助容器、共享 localhost、每票一套、不建租户，任务停止即整体消失。
+- S12 上云时，服务网络和回收 label 照用；只换执行 provider。ECS 沙箱（ADR 0015）例外（#543）：不用服务网络和回收 label——服务是同任务辅助容器、共享 localhost、每个议题一套、不建租户，任务停止即整体消失。
