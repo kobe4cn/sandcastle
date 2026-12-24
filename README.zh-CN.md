@@ -76,7 +76,7 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 
 环境变量只是起始范围：每轮都会重读 `.sandcastle/only.txt`（逗号或换行分隔，`#` 开头的行是注释），文件存在时以它为准，改范围不用重启。文件写坏、解析不出票时暂停领新票，等改好再继续，不会退回不限范围。细节见[可选配置](docs/config.zh-CN.md#可选)里 `pollIntervalMs` / `maxIdlePolls` 一行。
 
-被选票拆出的子票自动算进指定范围（prep 写进父票 `## Split into` 清单的票，孙票也算），大票被 prep 拆分后不用重启、接着往下做；被选票拆分后，退出判定看这些子票，不再看一直开着的父票。
+被选票拆出的子票自动算进指定范围（prep 写进父票 `## Split into` 清单的票，孙票也算；正文 `## Parent` 指向名单里某张票的子票也算），大票被 prep 拆分后不用重启、接着往下做；子票自己没有里程碑时补上父票的。被选票拆分后，退出判定看这些子票，不再看一直开着的父票。
 
 一张票要满足什么条件才进流水线、怎么只做某几张、多人怎么各做各的，见 [团队使用指南](docs/team-guide.zh-CN.md)。
 
@@ -99,6 +99,18 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate 规格限制（配置要与任务定义对得上才算生效），`network.mode: "internal"` 让任务走私有子网、经控制进程宿主机上的白名单代理出站——见 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md#项目配置)。
 
 想正常停下，按一次 Ctrl-C 或发一个 SIGTERM：先停领新票、等在跑的会话结束再退出（最多等 `SANDPIPE_STOP_TIMEOUT` 秒，默认 600），再发一次信号立即退出（见[进程守护](docs/config.zh-CN.md#进程守护)）。流水线中途退出（崩溃、强制停止、重启机器）后再跑会接着做：以 issue 上的交付标记为准，已开的 PR 复用不重开，评审过、提交没变的直接进门槛，提交变了就重新评审。
+
+## PR 验收
+
+除了把票做成 PR，sandpipe 也能验收**别人开的 PR**（ADR 0017，默认关闭）。在 `sandcastle.config.ts` 里设 `prAcceptance: { enabled: true }` 后，每轮调度顺带验收本仓库分支上可信作者开的 PR：
+
+1. 把 PR 合进最新 base 后跑完整门槛，再起一个只读会话写验收报告；
+2. PR 改到前端页面、且 PROJECT.md 有「浏览器验收」节时，加跑浏览器验收，截图进报告；
+3. 结论发到 PR 上：打回时发 Request changes（截图另发一条评论），留给人时写明原因；
+4. 和 base 冲突时补救一次：在沙箱里解冲突、复审，通过后普通 push（不 force），补救会话的 `.git` 一律只读挂载；
+5. 设了 `autoMerge: true` 时，依据齐全、全部检查通过的 PR 会自动合并，受保护路径、`humanMerge`、`main-broken` 这些合并闸门照常生效。
+
+草稿和带 `sandcastle:no-accept` 标签的 PR 会跳过。各项字段见 [docs/config.zh-CN.md](docs/config.zh-CN.md) 的 `prAcceptance` 一行。
 
 ## 安全
 

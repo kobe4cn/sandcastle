@@ -76,7 +76,7 @@ SANDCASTLE_ONLY=12 sandpipe    # only #12; without it, all labelled tickets are 
 
 The variable only sets the starting scope: each pass re-reads `.sandcastle/only.txt` (comma or newline separated, `#` lines are comments), which replaces it while the file exists, so you can change the scope without restarting. If the file can't be parsed, no new tickets are claimed until it's fixed; it never falls back to no limit. Details are in the `pollIntervalMs` / `maxIdlePolls` row of the [optional config](docs/config.md#optional).
 
-Tickets split off a named one count as named automatically (the `## Split into` list prep writes, grandchildren included), so a big ticket keeps being worked after prep splits it; once it has split, the exit decision follows those children instead of the still-open parent.
+Tickets split off a named one count as named automatically (the `## Split into` list prep writes, grandchildren included; so does a ticket whose `## Parent` names a listed one), so a big ticket keeps being worked after prep splits it; a child with no milestone of its own gets the parent's. Once a named ticket has split, the exit decision follows those children instead of the still-open parent.
 
 Which tickets enter the pipeline, how to work only some of them, and how a team splits them is laid out in the [team guide](docs/team-guide.md).
 
@@ -99,6 +99,18 @@ Auto-merge requires both the gate and the checks on the PR to pass. If your CI c
 On the ECS Fargate sandbox the `pids` limit is not supported, memory / CPU are bounded by the task's Fargate size (the config must line up with the task definition to take effect), and `network.mode: "internal"` routes tasks through private subnets and an allow-list proxy on the control-process host — see [docs/ecs-sandbox.md](docs/ecs-sandbox.md#project-configuration).
 
 To stop cleanly, send one Ctrl-C or SIGTERM: the run stops claiming new work and waits for running sessions to finish (at most `SANDPIPE_STOP_TIMEOUT` seconds, default 600) before exiting; a second signal exits at once (see [running as a service](docs/config.md#running-as-a-service)). If the pipeline stops midway anyway (a crash, a forced stop, a reboot), the next run picks up where it left off: the delivery marker on the issue is the source of truth, an open PR is reused rather than reopened, a reviewed commit that hasn't changed goes straight to the gate, and a changed one is reviewed again.
+
+## PR acceptance
+
+Besides turning tickets into PRs, sandpipe can also accept **PRs other people open** (ADR 0017, off by default). Set `prAcceptance: { enabled: true }` in `sandcastle.config.ts` and each scheduling pass also checks PRs that trusted authors open from this repository's branches:
+
+1. It merges the PR into the latest base, runs the full gate, then starts a read-only session that writes an acceptance report;
+2. When the PR touches front-end pages and PROJECT.md has a browser-check section, it also runs the browser check and puts the screenshots in the report;
+3. The verdict goes onto the PR: a bounce posts Request changes (screenshots go in a separate comment), a hand-off to a human says why;
+4. On a conflict with the base it tries one remedy: resolve the conflict in the sandbox, re-review, and push normally (no force); the remedy session always mounts `.git` read-only;
+5. With `autoMerge: true`, PRs with full evidence and all checks passing merge automatically; the merge gates (protected paths, `humanMerge`, `main-broken`) still apply.
+
+Drafts and PRs labelled `sandcastle:no-accept` are skipped. The fields are in the `prAcceptance` row of [docs/config.md](docs/config.md).
 
 ## Security
 
