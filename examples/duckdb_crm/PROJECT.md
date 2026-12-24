@@ -12,13 +12,13 @@ CRM 数据分析平台：从各 B 端企业（租户）的外部数据源只读�
 
 ## 运行环境
 
-测试连的 PG、MySQL、MongoDB、对象存储都已经通过环境变量配好（宿主机上的容器，每张票独立的库），不要改连接配置。
+测试连的 PG、MySQL、MongoDB、对象存储都已经通过环境变量配好（宿主机上的容器，每个议题独立的库），不要改连接配置。
 
 ## 开发命令
 
 - 类型检查：`npm run typecheck`
 - 跑单个测试文件：`npx vitest run <file>`
-- 改了 `app/i18n/en.client.json` / `en.server.json` 的，提交前跑 `npm run i18n:sort`（词条按键排序，并行的票才不会在文件末尾冲突）。
+- 改了 `app/i18n/en.client.json` / `en.server.json` 的，提交前跑 `npm run i18n:sort`（词条按键排序，并行的议题才不会在文件末尾冲突）。
 - 改了 `app/` 下源文件的，提交前跑 `npm run i18n:ratchet`（几秒）：新增了没接入翻译的中文会失败。按报错接入翻译；按 ADR-0060 本就该留中文的（给模型看的工具返回、知识库原文等），跑 `npm run i18n:ratchet -- --update --allow-increase` 显式调高基线，并在提交信息里写明理由。
 - 平台 PG 的表结构改在 `app/.server/db/schema.ts`，迁移用 `npm run db:generate -- --name <名字>` 生成，不手写。
 
@@ -61,13 +61,13 @@ CRM 数据分析平台：从各 B 端企业（租户）的外部数据源只读�
 - **两边都在追加的文件**：`test/CATALOG.md`、`test/README.md`、`CONTEXT.md`、`docs/adr/README.md`、翻译表 `app/i18n/en.client.json` / `en.server.json`、审计动作登记、导出列表等。翻译表两边的键都保留，然后跑 `npm run i18n:sort` 重新排序、合并相同的重复键（它报同一个键两种译文时，按主分支上已有的那条留下）。
 - 中文棘轮基线 `test/i18n-ratchet-baseline.json` 冲突时先任取一边，再跑 `npm run i18n:ratchet -- --update` 按合并后的代码重算（只会下调；它拒绝写入说明合并后的代码中文变多了，按报错处理）。
 - **`app/.server/db/schema.ts`**：两边的表、列都保留。
-- **drizzle 迁移**（`drizzle/<时间戳>_<名字>/`）：不要手工合并 `migration.sql` 或 `snapshot.json`。rebase 中先只解决 `schema.ts`（迁移目录原样保留）；**rebase 全部结束后**再删掉**本票**加的迁移目录，重新 `npm run db:generate -- --name <原来的名字>`。新目录要排在主分支最新迁移之后，`snapshot.json` 的 `prevIds` 要指向它。看一眼新的 `migration.sql`：只能有本票的改动。重新生成的迁移单独提交，提交信息「重新生成迁移，接在 … 之后」。
+- **drizzle 迁移**（`drizzle/<时间戳>_<名字>/`）：不要手工合并 `migration.sql` 或 `snapshot.json`。rebase 中先只解决 `schema.ts`（迁移目录原样保留）；**rebase 全部结束后**再删掉**本议题**加的迁移目录，重新 `npm run db:generate -- --name <原来的名字>`。新目录要排在主分支最新迁移之后，`snapshot.json` 的 `prevIds` 要指向它。看一眼新的 `migration.sql`：只能有本议题的改动。重新生成的迁移单独提交，提交信息「重新生成迁移，接在 … 之后」。
 
 ## 浏览器验收
 
 `test/README.md` 的「浏览器验收」一节是给宿主机写的（ego-browser、开发库 `crm_platform`）；在沙箱里按这里做。
 
-1. 准备：`node --import tsx scripts/browser-lab.ts`（在这张票自己的验收库里建租户 `crmlab-smoke` 与 `admin@` / `eng@` / `an@crmlab-smoke.test`，环境变量已配好）。
+1. 准备：`node --import tsx scripts/browser-lab.ts`（在这个议题自己的验收库里建租户 `crmlab-smoke` 与 `admin@` / `eng@` / `an@crmlab-smoke.test`，环境变量已配好）。
 2. 起 dev server：`npx react-router dev --port 5180 --strictPort > /tmp/dev.log 2>&1 &`，等 `curl -s -o /dev/null http://localhost:5180/login` 成功。
 3. 登录：`playwright-cli open http://localhost:5180/login` → `snapshot` 找邮箱框和「发送登录链接」的 ref → `fill` / `click` → `grep -o 'http://localhost:5180/auth/verify?token=[A-Za-z0-9_-]*' /tmp/dev.log | tail -1` → `goto` 这个链接 → **点「登录」按钮** → 地址离开 `/auth` 才算登录。换角色先点「退出登录」。
 4. 验收租户是空的：需要的数据（数据源、定义等）在页面上自己建，建不出来就写进结论。截图除了对照 Browser check，还要对照 `docs/agents/ui.md`。

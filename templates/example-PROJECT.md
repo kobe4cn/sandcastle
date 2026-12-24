@@ -12,7 +12,7 @@
 
 ## 运行环境
 
-测试连的 PG 与 Redis 已经通过环境变量配好（每张票独立的库和 key 前缀），不要改连接配置。
+测试连的 PG 与 Redis 已经通过环境变量配好（每个议题独立的库和 key 前缀），不要改连接配置。
 
 ## 开发命令
 
@@ -46,7 +46,7 @@
 ## 合并冲突
 
 - **两边都在追加的文件**：`GLOSSARY.md`、`docs/adr/README.md`、`test/README.md`：两边的内容都保留。
-- **Prisma 迁移**：不要手工合并 `migration.sql`。rebase 结束后删掉本票加的迁移目录，重新 `pnpm prisma migrate dev --name <原来的名字>`，提交信息写「重新生成迁移」。
+- **Prisma 迁移**：不要手工合并 `migration.sql`。rebase 结束后删掉本议题加的迁移目录，重新 `pnpm prisma migrate dev --name <原来的名字>`，提交信息写「重新生成迁移」。
 
 ## 浏览器验收
 

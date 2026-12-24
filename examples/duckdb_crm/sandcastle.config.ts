@@ -8,7 +8,7 @@ import { defineProject, readHostEnv, runHostScript, toContainerHost, trySh, with
 // 测试依赖的服务：宿主机 apple container 里的 PG / MySQL / MongoDB / SeaweedFS，
 // 端口发布在宿主机上，podman 容器经 host.containers.internal 访问。
 // 连接信息取自宿主机的 .env（S3_*）与 .env.test（TEST_*），把 localhost 换成宿主机地址；
-// 每张票的库名 / 前缀再加 `_i<n>`，并行的沙箱互不清表（worker 后缀 `_w<i>` 加在它后面）。
+// 每个议题的库名 / 前缀再加 `_i<n>`，并行的沙箱互不清表（worker 后缀 `_w<i>` 加在它后面）。
 // ---------------------------------------------------------------------------
 
 const hostEnv = readHostEnv([".env", ".env.test"]);
@@ -24,7 +24,7 @@ function testEnv(issueId: string): Record<string, string> {
     TEST_SOURCE_DATABASE_URL: withDbSuffix(toContainerHost("postgres://crm:crm@localhost:5432/crm_source_test"), suffix),
     // 宿主机 PG 是 pgvector/pgvector:pg17-trixie（db_script/pg_setup.sh），pgvector 契约用例在沙箱里也跑（#850）
     TEST_PGVECTOR_URL: withDbSuffix(toContainerHost("postgres://crm:crm@localhost:5432/crm_vector_test"), suffix),
-    // 源端测试账号名按票区分（scripts/test-resource-names.ts 的 CRM_TEST_RUN_SUFFIX），并行的沙箱不共用账号
+    // 源端测试账号名按议题区分（scripts/test-resource-names.ts 的 CRM_TEST_RUN_SUFFIX），并行的沙箱不共用账号
     CRM_TEST_RUN_SUFFIX: suffix,
     CRM_TEST_WORKERS: "4",
     // 沙箱负载比本地约慢一倍（#439），vitest.config.ts 把 testTimeout / hookTimeout 乘成 180 s / 120 s，超时类偶发失败不再逐文件放宽（#461）
@@ -37,10 +37,10 @@ function testEnv(issueId: string): Record<string, string> {
   return { ...env, ...browserEnv(suffix) };
 }
 
-// 关沙箱后回收这张票的测试资源（scripts/drop-test-resources.ts：PG 库与租户角色、PG / MySQL 源端测试账号、MySQL / MongoDB 库、对象存储前缀与账号）。
-// 每次关沙箱都收，不等票合并：再跑这张票（revise、rebase）时 global-setup 与夹具会重新建库。
-// 在宿主机上跑，连接取自宿主机的 .env / .env.test（不做 host.containers.internal 替换）；异步执行，不卡住并行的另一张票。
-// 回收失败只打日志，不影响票的结果；留下的可以之后 `pnpm sandcastle:cleanup --all` 补收。
+// 关沙箱后回收这个议题的测试资源（scripts/drop-test-resources.ts：PG 库与租户角色、PG / MySQL 源端测试账号、MySQL / MongoDB 库、对象存储前缀与账号）。
+// 每次关沙箱都收，不等议题合并：再跑这个议题（revise、rebase）时 global-setup 与夹具会重新建库。
+// 在宿主机上跑，连接取自宿主机的 .env / .env.test（不做 host.containers.internal 替换）；异步执行，不卡住并行的另一个议题。
+// 回收失败只打日志，不影响议题的结果；留下的可以之后 `pnpm sandcastle:cleanup --all` 补收。
 async function dropTestResources(issueId: string) {
   const args = [
     "--env-file-if-exists=.env",
@@ -86,7 +86,7 @@ function browserEnv(suffix: string): Record<string, string> {
 // - test/pipeline 只跑 `vitest related <分支改到的文件>` 选中的，加上分支改到的 pipeline 测试文件本身。
 // - 退回完整测试：改到 FULL_PATHS（依赖图看不到的测试基础设施：配置、全局 setup、HTTP harness、迁移、依赖、镜像）；
 //   选中的 pipeline 文件超过总数一半（改核心模块时几乎全选，挑着跑省不了多少）；vitest related 失败或超时；GATE_FULL=1。
-// - rebase 后重跑也走同一套规则（分支相对新 main 的改动已含冲突文件）；两张票合在一起才出的问题由
+// - rebase 后重跑也走同一套规则（分支相对新 main 的改动已含冲突文件）；两个议题合在一起才出的问题由
 //   main 上定期的兜底完整测试发现（见 runMainFullCheck）。
 // 输出里有一行 GATE_TIER: full|selected，脚本据此计数、写进 PR。
 const GATE_RERUN_MAX = 3;
@@ -161,8 +161,8 @@ const GATE_WORKERS = "8";
 // 缺 linux 原生包（rolldown、typescript-go），npm install 补不上，要用 pnpm 按锁文件重装。
 const PNPM = JSON.parse(readFileSync("package.json", "utf8")).packageManager as string;
 
-// drizzle 迁移按目录排序、靠 snapshot.json 的 prevIds 串成链。两张票各生成一个迁移时 rebase 没有文本冲突，
-// 但链分叉了：本票加的第一个迁移的 prevIds 必须含 origin/main 最新迁移的 id，否则要重新生成。
+// drizzle 迁移按目录排序、靠 snapshot.json 的 prevIds 串成链。两个议题各生成一个迁移时 rebase 没有文本冲突，
+// 但链分叉了：本议题加的第一个迁移的 prevIds 必须含 origin/main 最新迁移的 id，否则要重新生成。
 const migrationChainOk = (head: string, BASE_REF: string) =>
   [
     `MIG=$(git diff --name-only --diff-filter=A ${BASE_REF}...${head} -- 'drizzle/*/snapshot.json' | sort | head -1)`,
@@ -173,7 +173,7 @@ const migrationChainOk = (head: string, BASE_REF: string) =>
   ].join("; ");
 
 export default defineProject({
-  // 同时实现的票数：受 PG max_connections 与机器负载限制；3 个门槛同时跑完整测试会大面积超时（2026-11-07）
+  // 同时实现的议题数：受 PG max_connections 与机器负载限制；3 个门槛同时跑完整测试会大面积超时（2026-11-07）
   maxParallel: 2,
   // 门槛失败后的 fix 会话要在后台重跑一批慢测试（单个文件就要 5 分钟以上），10 分钟就被判卡死（2026-11-23 #1141、#1160）。
   agentIdleTimeoutS: 40 * 60,
@@ -198,11 +198,11 @@ export default defineProject({
   integrity: {
     name: "迁移链",
     command: migrationChainOk,
-    broken: (baseRef) => `本票的 drizzle 迁移没有接在 ${baseRef} 最新的迁移后面`,
+    broken: (baseRef) => `本议题的 drizzle 迁移没有接在 ${baseRef} 最新的迁移后面`,
   },
-  // 只追加的索引文件：几张票同时往末尾追加行也不会真冲突（2026-11 #732）。
-  // 翻译表 app/i18n/en.*.json 按键增加，几乎每张双语票都改，算追加型文件，双语票才能两张并行（2026-11-22）。
-  // 中文棘轮基线：每张双语票按文件下调计数，冲突时 rebase 用 `npm run i18n:ratchet -- --update` 重算（2026-11-22）。
+  // 只追加的索引文件：几个议题同时往末尾追加行也不会真冲突（2026-11 #732）。
+  // 翻译表 app/i18n/en.*.json 按键增加，几乎每个双语议题都改，算追加型文件，双语议题才能两个并行（2026-11-22）。
+  // 中文棘轮基线：每个双语议题按文件下调计数，冲突时 rebase 用 `npm run i18n:ratchet -- --update` 重算（2026-11-22）。
   appendOnlyFiles: [
     "test/CATALOG.md",
     "test/README.md",
@@ -231,8 +231,8 @@ export default defineProject({
         `先 \`gh issue view ${issueId}\` 看验收标准，再逐条处理上面的意见。遵守 CLAUDE.md 的「Context budget」：从意见给的 file:line 出发，grep -n 定位，不要广泛探索。`,
         "改行为的意见先写或改测试（跑红再跑绿）。只跑改到的测试文件（`npx vitest run <file>`）和 `npm run typecheck`，不要跑完整测试。",
         `每条意见处理完提交一次，按仓库风格写中文提交信息、末尾 (#${issueId})。`,
-        "某条意见你判断不该改（与票冲突、要人拍板），不要改，在输出里写明哪条、为什么。",
-        `除了本票（issue #${issueId}）和本次会话里自己新开的 issue，不要改其他 issue 的标签或正文（评论除外）；本次会话之前开出的票（包括本票早先会话开的）也不能改。`,
+        "某条意见你判断不该改（与议题冲突、要人拍板），不要改，在输出里写明哪条、为什么。",
+        `除了本议题（issue #${issueId}）和本次会话里自己新开的 issue，不要改其他 issue 的标签或正文（评论除外）；本次会话之前开出的议题（包括本议题早先会话开的）也不能改。`,
         "最后输出 <promise>COMPLETE</promise>。",
       ].join("\n"),
     fixPrompt: ({ issueId, branch, gateOutput, rerunMax }) =>
@@ -242,8 +242,8 @@ export default defineProject({
         gateOutput,
         "```",
         "只修这些失败：用 `npx vitest run <file>` 跑失败的文件确认变绿，按仓库风格写中文提交信息、末尾 (#" + issueId + ")。",
-        "如果失败与本票改动无关（偶发、环境问题）或不能确定怎么修，不要改代码，在输出里说明原因。",
-        `除了本票（issue #${issueId}）和本次会话里自己新开的 issue，不要改其他 issue 的标签或正文（评论除外）；本次会话之前开出的票（包括本票早先会话开的）也不能改。`,
+        "如果失败与本议题改动无关（偶发、环境问题）或不能确定怎么修，不要改代码，在输出里说明原因。",
+        `除了本议题（issue #${issueId}）和本次会话里自己新开的 issue，不要改其他 issue 的标签或正文（评论除外）；本次会话之前开出的议题（包括本议题早先会话开的）也不能改。`,
         "最后输出 <promise>COMPLETE</promise>。",
       ].join("\n"),
     flakyIssueBody: ({ files, seen, env, prior, summary }) => {
@@ -278,7 +278,7 @@ export default defineProject({
     mainBrokenIssueBody: ({ sha, summary, commits }) =>
       [
         `Sandcastle 在 main 的 \`${sha}\` 上跑兜底完整测试（\`GATE_FULL=1\`，8 个 worker），没通过。`,
-        "按依赖选测试的票只跑 test/http、test/ 根目录单元测试和依赖图选中的 test/pipeline 文件；这里失败说明要么依赖图漏选了，要么两张各自通过的票合在一起才出问题。",
+        "按依赖选测试的议题只跑 test/http、test/ 根目录单元测试和依赖图选中的 test/pipeline 文件；这里失败说明要么依赖图漏选了，要么两个各自通过的议题合在一起才出问题。",
         "",
         "## 失败摘要",
         "",
@@ -292,7 +292,7 @@ export default defineProject({
         "",
         "## 怎么修",
         "",
-        "- 先在 main 上单跑失败的文件确认能稳定复现；复现不了就按偶发失败处理（照 `flaky` 票的做法），在评论里写明。",
+        "- 先在 main 上单跑失败的文件确认能稳定复现；复现不了就按偶发失败处理（照 `flaky` 议题的做法），在评论里写明。",
         "- 用上面的提交列表缩小范围（`git bisect run npx vitest run <失败的文件>`），找到引入问题的提交，修掉并补能锁住它的用例。",
         "- 如果是依赖图看不到的依赖导致漏选（某个文件改了、测试却没被选中），在评论里写明是哪个文件，交给人加进 `.sandcastle/sandcastle.config.ts` 的 `FULL_PATHS`。",
         "",

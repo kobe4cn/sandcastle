@@ -6,7 +6,7 @@
 
 流水线按顺序做这些事：
 
-1. 拆票，写实现指引；
+1. 拆议题，写实现指引；
 2. 按依赖和改动的文件排期；
 3. 在沙箱（本机 podman、AWS ECS Fargate 或托管 Daytona）里让 Claude Code 实现，由另一个会话审查，必要时打回重改；
 4. 跑你定义的测试门槛；
@@ -18,8 +18,8 @@
 - GitHub 用已登录的 `gh`（`gh auth login`）；GitLab 用已登录的 `glab`（`glab auth login`，自建实例加 `--hostname`）。`GITLAB_TOKEN` 环境变量会盖过钥匙串里的 glab 凭据
 - 沙箱三选一：
   - 本机 podman（默认，macOS 上还要 `podman machine start`）。Podman 沙箱不支持 Docker：建镜像、资源限额、网络策略、清理都直接调 podman。podman 可以和 Docker 装在同一台机器上，互不影响
-  - AWS ECS Fargate，在自己的 AWS 账号里每张票一个任务：宿主机仍要 podman 或 docker 来构建镜像（先找 podman，没有用 docker），控制进程跑在与任务同一 VPC 的 EC2 上、挂实例角色，还要装好 `@aws-sdk/*` 可选依赖——见 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md#前置条件)
-  - 托管 Daytona，每张票一个沙箱：`@daytona/sdk`（0.x）要和 sandpipe 装在一起——`pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`，或 `pnpm add -D sandpipe @daytona/sdk@^0.234` 后 `pnpm exec sandpipe`。密钥只放在宿主机（`DAYTONA_API_KEY` 或 `~/.config/sandpipe/daytona.env`），不进 `.sandcastle/.env`。没有 CPU / 内存限额，`runPolicy` 设成 `mode: "enforce"` 时会拒绝启动，也不支持测试服务（`isolation.services`）——见 [docs/config.zh-CN.md](docs/config.zh-CN.md#可选) 和 [已知限制](docs/config.zh-CN.md#已知限制)
+  - AWS ECS Fargate，在自己的 AWS 账号里每个议题一个任务：宿主机仍要 podman 或 docker 来构建镜像（先找 podman，没有用 docker），控制进程跑在与任务同一 VPC 的 EC2 上、挂实例角色，还要装好 `@aws-sdk/*` 可选依赖——见 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md#前置条件)
+  - 托管 Daytona，每个议题一个沙箱：`@daytona/sdk`（0.x）要和 sandpipe 装在一起——`pnpm dlx --package sandpipe --package @daytona/sdk@^0.234 sandpipe run`，或 `pnpm add -D sandpipe @daytona/sdk@^0.234` 后 `pnpm exec sandpipe`。密钥只放在宿主机（`DAYTONA_API_KEY` 或 `~/.config/sandpipe/daytona.env`），不进 `.sandcastle/.env`。没有 CPU / 内存限额，`runPolicy` 设成 `mode: "enforce"` 时会拒绝启动，也不支持测试服务（`isolation.services`）——见 [docs/config.zh-CN.md](docs/config.zh-CN.md#可选) 和 [已知限制](docs/config.zh-CN.md#已知限制)
 - 本机装好 Claude Code（`claude` 命令）：`sandpipe onboard` 在本机用它写 PROJECT.md，`claude setup-token` 也来自它
 - 沙箱用的 Claude Code 凭据：订阅用户可用 `claude setup-token` 生成
 - 给 agent 一个单独的平台身份：另一个 GitHub 账号（机器人），把它的 token 填进 `GH_TOKEN`；或者建一个 GitHub App（`agentApp`）；GitLab 上用另一个 GitLab 账号的 token 填 `GITLAB_TOKEN`，并把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。`GH_TOKEN` 的类型有讲究：仓库在你的个人账号下、机器人只是协作者时，fine-grained token 选不到这个仓库，这时要用 classic token（`repo` 范围）；仓库在组织下才可以用 fine-grained。GitHub 上用第二个账号当机器人时，还要在 `sandcastle.config.ts` 里把 `agentLogin` 设成它的登录名（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）；不设 doctor 会警告。用你自己的 token 也能跑，但 `sandpipe doctor` 的身份检查会失败：评论标记和 `sandcastle:trusted` 标签就分不清是你还是 agent
@@ -36,7 +36,7 @@ Sandcastle 的产出质量取决于你的意图有多少写了下来。不用事
 | 规范 | 部分能 | agent 起草，人确认 | 代码风格、测试写法、提交约定 |
 | 意图 | 不能 | 人在 `/fill-project-docs` 里回答 | 业务规则、领域术语、红线、设计原因 |
 
-只涉及事实的票（修 bug、照已有的样子加字段）没有这些文档也能做。需要的意图没写下来的票会停下来，等人补上。
+只涉及事实的议题（修 bug、照已有的样子加字段）没有这些文档也能做。需要的意图没写下来的议题会停下来，等人补上。
 
 ## 安装
 
@@ -68,19 +68,19 @@ sandpipe baseline         # 在沙箱里对 main 跑一次完整门槛
 
 这里涉及两套凭据，互不相干：`sandpipe onboard` 补全 `.sandcastle/PROJECT.md` 时在本机跑 `claude -p`，用的是你本机 Claude Code 的登录；流水线在沙箱里只用 `.sandcastle/.env` 里的 `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token` 生成）或 `ANTHROPIC_API_KEY`。所以本机登录过期的提醒不影响流水线。
 
-然后给 issue 打上 `Sandcastle` 标签，运行（设了 `SANDCASTLE_ONLY` 时，指定的票全部到了人手里才退出——等人合并（逐张写明 PR 号）、stuck 或已关闭；还能自己往下走的票，比如等 CI、等 blocker，会让运行继续等）：
+然后给 issue 打上 `Sandcastle` 标签，运行（设了 `SANDCASTLE_ONLY` 时，指定的议题全部到了人手里才退出——等人合并（逐张写明 PR 号）、stuck 或已关闭；还能自己往下走的议题，比如等 CI、等 blocker，会让运行继续等）：
 
 ```bash
-SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的票
+SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的议题
 ```
 
-环境变量只是起始范围：每轮都会重读 `.sandcastle/only.txt`（逗号或换行分隔，`#` 开头的行是注释），文件存在时以它为准，改范围不用重启。文件写坏、解析不出票时暂停领新票，等改好再继续，不会退回不限范围。细节见[可选配置](docs/config.zh-CN.md#可选)里 `pollIntervalMs` / `maxIdlePolls` 一行。
+环境变量只是起始范围：每轮都会重读 `.sandcastle/only.txt`（逗号或换行分隔，`#` 开头的行是注释），文件存在时以它为准，改范围不用重启。文件写坏、解析不出议题时暂停领新议题，等改好再继续，不会退回不限范围。细节见[可选配置](docs/config.zh-CN.md#可选)里 `pollIntervalMs` / `maxIdlePolls` 一行。
 
-被选票拆出的子票自动算进指定范围（prep 写进父票 `## Split into` 清单的票，孙票也算；正文 `## Parent` 指向名单里某张票的子票也算），大票被 prep 拆分后不用重启、接着往下做；子票自己没有里程碑时补上父票的。被选票拆分后，退出判定看这些子票，不再看一直开着的父票。
+被选议题拆出的子议题自动算进指定范围（prep 写进父议题 `## Split into` 清单的议题，孙议题也算；正文 `## Parent` 指向名单里某个议题的子议题也算），大议题被 prep 拆分后不用重启、接着往下做；子议题自己没有里程碑时补上父议题的。被选议题拆分后，退出判定看这些子议题，不再看一直开着的父议题。
 
-一张票要满足什么条件才进流水线、怎么只做某几张、多人怎么各做各的，见 [团队使用指南](docs/team-guide.zh-CN.md)。
+一个议题要满足什么条件才进流水线、怎么只做某几个、多人怎么各做各的，见 [团队使用指南](docs/team-guide.zh-CN.md)。
 
-新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一张票，沙箱以限制模式运行、挂载和网络默认收紧（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀票、真实小票，确认没问题后再放开。
+新项目默认只开 PR、不自动合并（`autoMerge: false`），一次只做一个议题，沙箱以限制模式运行、挂载和网络默认收紧（见下一节）。按 [docs/onboarding-checklist.zh-CN.md](docs/onboarding-checklist.zh-CN.md) 走完金丝雀议题、真实小议题，确认没问题后再放开。
 
 自动合并要门槛和 PR 上的检查都通过。CI 覆盖了门槛没覆盖的东西时，可以考虑把它们加进 `gate.script`；CI 不可靠时设 `mergeRequires: { checks: "none" }`（见 [docs/config.zh-CN.md](docs/config.zh-CN.md)）。
 
@@ -88,8 +88,8 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 
 `sandcastle.config.ts` 里的 `runPolicy` 管沙箱能做什么，各项都可选，字段说明见 [docs/config.zh-CN.md](docs/config.zh-CN.md)：
 
-- **资源**：`cpus` / `memoryMb` / `pids` 限额，超限只杀这条命令，同机其他票不受影响。
-- **时长**：`commandS` / `stageS` / `ticketS` 分别限单条命令、单个阶段、单张票，按墙钟算，超时可靠取消、残留进程连容器一起停掉。
+- **资源**：`cpus` / `memoryMb` / `pids` 限额，超限只杀这条命令，同机其他议题不受影响。
+- **时长**：`commandS` / `stageS` / `ticketS` 分别限单条命令、单个阶段、单个议题，按墙钟算，超时可靠取消、残留进程连容器一起停掉。
 - **挂载**：`mounts.mode: "minimal"` 让宿主 `.git` 只读（只放开提交要写的部分），prep 看不到 `.env`。
 - **网络**：`network.mode: "internal"` 让容器只经出口代理访问白名单域名（模型 API、forge、常见包仓库）。
 - **凭据**：`credentials.allow` 按阶段给键，凭据经 stdin 注入、不上命令行；日志、通知、forge 评论统一脱敏。
@@ -98,11 +98,11 @@ SANDCASTLE_ONLY=12 sandpipe    # 只做 #12；不设就处理全部带标签的�
 
 ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate 规格限制（配置要与任务定义对得上才算生效），`network.mode: "internal"` 让任务走私有子网、经控制进程宿主机上的白名单代理出站——见 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md#项目配置)。
 
-想正常停下，按一次 Ctrl-C 或发一个 SIGTERM：先停领新票、等在跑的会话结束再退出（最多等 `SANDPIPE_STOP_TIMEOUT` 秒，默认 600），再发一次信号立即退出（见[进程守护](docs/config.zh-CN.md#进程守护)）。流水线中途退出（崩溃、强制停止、重启机器）后再跑会接着做：以 issue 上的交付标记为准，已开的 PR 复用不重开，评审过、提交没变的直接进门槛，提交变了就重新评审。
+想正常停下，按一次 Ctrl-C 或发一个 SIGTERM：先停领新议题、等在跑的会话结束再退出（最多等 `SANDPIPE_STOP_TIMEOUT` 秒，默认 600），再发一次信号立即退出（见[进程守护](docs/config.zh-CN.md#进程守护)）。流水线中途退出（崩溃、强制停止、重启机器）后再跑会接着做：以 issue 上的交付标记为准，已开的 PR 复用不重开，评审过、提交没变的直接进门槛，提交变了就重新评审。
 
 ## PR 验收
 
-除了把票做成 PR，sandpipe 也能验收**别人开的 PR**（ADR 0017，默认关闭）。在 `sandcastle.config.ts` 里设 `prAcceptance: { enabled: true }` 后，每轮调度顺带验收本仓库分支上可信作者开的 PR：
+除了把议题做成 PR，sandpipe 也能验收**别人开的 PR**（ADR 0017，默认关闭）。在 `sandcastle.config.ts` 里设 `prAcceptance: { enabled: true }` 后，每轮调度顺带验收本仓库分支上可信作者开的 PR：
 
 1. 把 PR 合进最新 base 后跑完整门槛，再起一个只读会话写验收报告；
 2. PR 改到前端页面、且 PROJECT.md 有「浏览器验收」节时，加跑浏览器验收，截图进报告；
@@ -114,15 +114,15 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 ## 安全
 
-上面的沙箱运行策略只是安全模型的一层。模型里写清了保护什么（凭据、宿主机仓库的写权限、其他票的代码和数据库）、假设哪些攻击者（恶意票内容、被注入的依赖、被诱导的 agent）、每条边界靠什么机制和配置项保证、现在怎么验证——同样重要的是明确**不**承诺什么：Podman 沙箱下所有票共用同一个宿主内核和运行用户，强多租户、容器逃逸、内核漏洞、侧信道都不在范围内；ECS Fargate 沙箱则每张票一个任务、独立内核，边界见安全模型的 [「ECS 沙箱」一节](docs/security.zh-CN.md#ecs-沙箱)，手册在 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md)。见 [docs/security.zh-CN.md](docs/security.zh-CN.md)。
+上面的沙箱运行策略只是安全模型的一层。模型里写清了保护什么（凭据、宿主机仓库的写权限、其他议题的代码和数据库）、假设哪些攻击者（恶意议题内容、被注入的依赖、被诱导的 agent）、每条边界靠什么机制和配置项保证、现在怎么验证——同样重要的是明确**不**承诺什么：Podman 沙箱下所有议题共用同一个宿主内核和运行用户，强多租户、容器逃逸、内核漏洞、侧信道都不在范围内；ECS Fargate 沙箱则每个议题一个任务、独立内核，边界见安全模型的 [「ECS 沙箱」一节](docs/security.zh-CN.md#ecs-沙箱)，手册在 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md)。见 [docs/security.zh-CN.md](docs/security.zh-CN.md)。
 
 ## 多人协作：集成分支
 
-多人怎么分工、最后谁合进 `main`，见 [团队使用指南](docs/team-guide.zh-CN.md)。不是每张票都直接合进 `main`：一批改动可以先聚在一个集成分支上一起验证，要上线时再由人对 `baseBranch` 开 PR、审核后合并。流程简述：
+多人怎么分工、最后谁合进 `main`，见 [团队使用指南](docs/team-guide.zh-CN.md)。不是每个议题都直接合进 `main`：一批改动可以先聚在一个集成分支上一起验证，要上线时再由人对 `baseBranch` 开 PR、审核后合并。流程简述：
 
-1. 给票指目标分支——在票上打 `branch:<分支名>` 标签，或在配置里写 `branches` 规则（按处理人或标签匹配，见 [config 的「目标分支」](docs/config.zh-CN.md#目标分支)）；
-2. `sandpipe run` 照常跑：工作分支从目标分支切出、PR 以它为 base 开出，过评审和门槛后 Sandcastle 自动合并进集成分支并关票留言（集成分支永远不自动合进 `baseBranch`）；
-3. 要上线时在项目根目录跑 `sandpipe promote <分支>`：为集成分支对 `baseBranch` 开一个 PR——正文列出这个分支上合进来的票（票号、标题、各自的 PR）和相对 `baseBranch` 的提交数，**只开不合并**，也不打任何放行标签；同一分支已有 open PR 时只更新正文不重开；分支不存在、相对 `baseBranch` 没有新提交、分支就是 `baseBranch` 时报错；
+1. 给议题指目标分支——在议题上打 `branch:<分支名>` 标签，或在配置里写 `branches` 规则（按处理人或标签匹配，见 [config 的「目标分支」](docs/config.zh-CN.md#目标分支)）；
+2. `sandpipe run` 照常跑：工作分支从目标分支切出、PR 以它为 base 开出，过评审和门槛后 Sandcastle 自动合并进集成分支并关议题留言（集成分支永远不自动合进 `baseBranch`）；
+3. 要上线时在项目根目录跑 `sandpipe promote <分支>`：为集成分支对 `baseBranch` 开一个 PR——正文列出这个分支上合进来的议题（议题号、标题、各自的 PR）和相对 `baseBranch` 的提交数，**只开不合并**，也不打任何放行标签；同一分支已有 open PR 时只更新正文不重开；分支不存在、相对 `baseBranch` 没有新提交、分支就是 `baseBranch` 时报错；
 4. 人审核这个 PR 后手动合并。
 
 ## 生成的文件
@@ -146,21 +146,21 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 | `sandpipe onboard [--no-agent] [--model <名>] [--lang zh\|en] [--verbose]` | 接入新项目，`.sandcastle/` 下已有的文件不覆盖；`.claude/` 下本工具的文件和模板不同时显示差异，问保留、覆盖还是另存为 `.new`（非交互时另存 `.new`）；输出按探测 / 文件 / agent / 校验收成阶段摘要、另有语言一行，agent 的笔记存进 `.sandcastle/logs/onboard.md`，`--verbose` 打印完整明细和 agent 的 stderr 与笔记全文 |
 | `sandpipe onboard --questions-only [--model <名>] [--lang zh\|en] [--verbose]` | 只生成缺口清单 `.sandcastle/OPEN-QUESTIONS.md`，给早于清单接入的项目；不动其他文件；agent 的 stderr 与笔记全文只在 `--verbose` 打 |
 | `sandpipe doctor [--fix]` | 跑之前的检查；有 ✗ 时退出码为 1 |
-| `sandpipe status [--json]` | 只读本地汇总（不连平台、不写文件）：控制进程租约（有没有有效的控制进程、pid、host——本机还是其他机器——最后心跳）、每张票当前的交付 / 尝试 / 阶段 / 结果，另有一段全局视图（在跑的票、排队——注明「截至 <指标快照时刻>」，没有快照写「不知道」——最近 24 小时的合并数 / stuck 数 / 按类别失败分布 / 平均交付耗时、当天 token，以及 forge API 额度——取自快照的 core / graphql / search 剩余与最早重置时间；任一项低于 10% 时运行中打一行 ⚠，并放慢空转轮询直到恢复）；`--json` 改为输出一个 JSON 对象（`collectMetrics` 的字段加 `lease` / `otherHost` / `snapshotAt`，缺的值写 null、键一直在） |
+| `sandpipe status [--json]` | 只读本地汇总（不连平台、不写文件）：控制进程租约（有没有有效的控制进程、pid、host——本机还是其他机器——最后心跳）、每个议题当前的交付 / 尝试 / 阶段 / 结果，另有一段全局视图（在跑的议题、排队——注明「截至 <指标快照时刻>」，没有快照写「不知道」——最近 24 小时的合并数 / stuck 数 / 按类别失败分布 / 平均交付耗时、当天 token，以及 forge API 额度——取自快照的 core / graphql / search 剩余与最早重置时间；任一项低于 10% 时运行中打一行 ⚠，并放慢空转轮询直到恢复）；`--json` 改为输出一个 JSON 对象（`collectMetrics` 的字段加 `lease` / `otherHost` / `snapshotAt`，缺的值写 null、键一直在） |
 | `sandpipe runs` | 只读按时间列出交付和各次尝试（含已结束的），每行带最后一条失败事件的类别 |
 | `sandpipe inspect <交付 ID>` | 只读看一个交付：各次尝试（含当时的环境指纹）、失败事件、产物清单校验、日志位置和下一步可执行的 cancel / retry / resume（配了 `artifacts.s3` 时本地缺失的产物先从 S3 镜像补下载，读不到项目配置就跳过）；ID 没有本地记录时退出码为 1 |
-| `sandpipe preview <票号> [--ttl <分钟>] [--close]` | 打开这张票正在跑的沙箱里的应用：只在本机 127.0.0.1 的随机端口可访问，链接带一次性 token（只显示一次），到期自动失效，沙箱关闭时一起关；`--close` 提前撤销。要配 `preview`，访问记录用 `podman logs` 看 |
-| `sandpipe report [<票号>]` | 只读：把本地产物索引渲染成一份静态 HTML 报告写到 `.sandcastle/logs/reports/`（`<票号>.html`，不传票号写 `all.html`）——各次交付与尝试的阶段、结果和清单校验结论（配了 `artifacts.s3` 时本地缺失的交付先从 S3 镜像补下载，读不到项目配置就跳过），失败事件（类别、原因、证据、退出码），相对路径引用的截图、`RESULT.md` 等报告文件和会话 / 门槛日志链接；结束时打印报告路径（票号非数字退出码 1，没有数据只提示、退出码 0） |
-| `sandpipe usage [<票号>]` | 只读列出 token 用量（不连平台、不写文件，数据只从 `.sandcastle/logs/usage.jsonl` 读，口径与花费上限一致）：每张票一行合计、下面每个有记录的阶段（prep / implement / review / revise / fix / rebase / re-review / accept）一行——implement 拆「首次 / 续接」两行（带 `handoff: true` 的记录算续接），各带 warmup 中位数（会话里第一次 Edit / Write / MultiEdit 调用或第一次判定为写文件的 Bash 那一刻的上下文，写到临时目录（/tmp、$TMPDIR、/var/tmp、/dev）的日志不算，没有写 `-`），该阶段累计的 Stop hook 拦截（`stopBlocked`，Stop hook 反馈条数）>0 时行尾标「Stop 拦截 N 次」，0 不写、老记录按 0——再按本地日期每天一行合计；配了 `spendLimit.ticketTokens` / `dayTokens` 时合计行写占对应上限的比例，没配写 `—`；有任何记录带预估时表格后另起「预估 vs 实际」一段（拆票校准）：每张带预估的票一行（验收标准条数 / Change 行数 / 预估行数对照 implement 会话数（只数非撞限额记录）/ 最大上下文峰值 / 预算收尾次数，会话 > 1 或被预算收尾过标 `← 超预算`），再列超预算最多的前 5 个票型（只算 code 票；按验收标准条数 / Change 行数 / 行数桶 ≤200 / ≤400 / ≤800 / >800 / 未知与是否兜底分组，各给票数、超预算票数与占比），verify 票单独一组（票数、超预算票数与占比、checks 范围）；带票号只列这张票的各阶段和各天，新段落只有它的行、不出票型汇总（票号非数字退出码 1，没有记录只提示、退出码 0） |
+| `sandpipe preview <议题号> [--ttl <分钟>] [--close]` | 打开这个议题正在跑的沙箱里的应用：只在本机 127.0.0.1 的随机端口可访问，链接带一次性 token（只显示一次），到期自动失效，沙箱关闭时一起关；`--close` 提前撤销。要配 `preview`，访问记录用 `podman logs` 看 |
+| `sandpipe report [<议题号>]` | 只读：把本地产物索引渲染成一份静态 HTML 报告写到 `.sandcastle/logs/reports/`（`<议题号>.html`，不传议题号写 `all.html`）——各次交付与尝试的阶段、结果和清单校验结论（配了 `artifacts.s3` 时本地缺失的交付先从 S3 镜像补下载，读不到项目配置就跳过），失败事件（类别、原因、证据、退出码），相对路径引用的截图、`RESULT.md` 等报告文件和会话 / 门槛日志链接；结束时打印报告路径（议题号非数字退出码 1，没有数据只提示、退出码 0） |
+| `sandpipe usage [<议题号>]` | 只读列出 token 用量（不连平台、不写文件，数据只从 `.sandcastle/logs/usage.jsonl` 读，口径与花费上限一致）：每个议题一行合计、下面每个有记录的阶段（prep / implement / review / revise / fix / rebase / re-review / accept）一行——implement 拆「首次 / 续接」两行（带 `handoff: true` 的记录算续接），各带 warmup 中位数（会话里第一次 Edit / Write / MultiEdit 调用或第一次判定为写文件的 Bash 那一刻的上下文，写到临时目录（/tmp、$TMPDIR、/var/tmp、/dev）的日志不算，没有写 `-`），该阶段累计的 Stop hook 拦截（`stopBlocked`，Stop hook 反馈条数）>0 时行尾标「Stop 拦截 N 次」，0 不写、老记录按 0——再按本地日期每天一行合计；配了 `spendLimit.ticketTokens` / `dayTokens` 时合计行写占对应上限的比例，没配写 `—`；有任何记录带预估时表格后另起「预估 vs 实际」一段（拆议题校准）：每个带预估的议题一行（验收标准条数 / Change 行数 / 预估行数对照 implement 会话数（只数非撞限额记录）/ 最大上下文峰值 / 预算收尾次数，会话 > 1 或被预算收尾过标 `← 超预算`），再列超预算最多的前 5 个议题类型（只算 code 议题；按验收标准条数 / Change 行数 / 行数桶 ≤200 / ≤400 / ≤800 / >800 / 未知与是否兜底分组，各给议题数、超预算议题数与占比），verify 议题单独一组（议题数、超预算议题数与占比、checks 范围）；带议题号只列这个议题的各阶段和各天，新段落只有它的行、不出议题类型汇总（议题号非数字退出码 1，没有记录只提示、退出码 0） |
 | `sandpipe limits [clear [<档案>]]` | 查看 / 清除用量限额记录（`.sandcastle/logs/limits.json`，只读 / 改这一个文件，不连平台）：无参列出每个档案的恢复时间和记录时间（旧版本写的纯数字记录也认），每行带清除命令；`clear <档案>` 清一条、`clear` 清全部——正在等限额的控制进程每轮（≤60 秒）重读这个文件，清掉后一分钟内续跑、不用重启 |
-| `sandpipe ui [--port <端口>]` | 起本机控制台（ADR 0018），只监听 127.0.0.1 的网页：显示控制进程在线 / 离线 / 在其他机器，以及按档案、阶段汇总的 token 用量（今天和最近 7 天）和撞了的限额及恢复时间，SSE 每 2 秒刷新；「待办」面板列出等人处理的事（每 2 分钟从平台拉一次并缓存，页面标出拉取时间）；「队列」面板列出每张候选票的状态和没开工的原因（读控制进程每轮调度后写的队列快照，缺失、损坏或超过 15 分钟没更新会在页面写明，不报错）；页面上还能直接操作——取消 / 重试 / 恢复在跑的交付、清除限额记录，判定和请求文件与 CLI 共用（文件里多带 `source: "console"`），每次 POST 过三道门（cookie、控制台自己的 Origin、每次操作现取的一次性 nonce），任一不过回 403 且不写任何文件，每次操作（含被拒的）都记进 `.sandcastle/logs/console-actions.jsonl`；打开打印出来的链接（带 token，换成 cookie 后进程存活期间一直有效），Ctrl-C 退出 |
+| `sandpipe ui [--port <端口>]` | 起本机控制台（ADR 0018），只监听 127.0.0.1 的网页：显示控制进程在线 / 离线 / 在其他机器，以及按档案、阶段汇总的 token 用量（今天和最近 7 天）和撞了的限额及恢复时间，SSE 每 2 秒刷新；「待办」面板列出等人处理的事（每 2 分钟从平台拉一次并缓存，页面标出拉取时间）；「队列」面板列出每个候选议题的状态和没开工的原因（读控制进程每轮调度后写的队列快照，缺失、损坏或超过 15 分钟没更新会在页面写明，不报错）；页面上还能直接操作——取消 / 重试 / 恢复在跑的交付、清除限额记录，判定和请求文件与 CLI 共用（文件里多带 `source: "console"`），每次 POST 过三道门（cookie、控制台自己的 Origin、每次操作现取的一次性 nonce），任一不过回 403 且不写任何文件，每次操作（含被拒的）都记进 `.sandcastle/logs/console-actions.jsonl`；打开打印出来的链接（带 token，换成 cookie 后进程存活期间一直有效），Ctrl-C 退出 |
 | `sandpipe cancel <交付 ID>` | 停一个在跑交付的当前尝试，证据全保留（分支、产物、日志、交付状态；worktree 有未提交改动才留）；幂等——已取消 / 已结束的交付、重复 cancel 只提示（退出码 0），没有控制进程在跑时也只说明（退出码 0）；交付不存在退出码 1 |
 | `sandpipe retry <交付 ID>` | 同一交付再开一次新尝试，旧尝试的记录保留（历史文件不覆盖，`runs` 两次都能看到）：写一个 retry 请求文件，由控制进程（正在跑的，或下一次 run）消费后从头重跑——不写平台、不改标签；正在跑的先 cancel（退出码 1），已结束 / 不是当前交付的退出码 1，重复请求只提示（退出码 0） |
-| `sandpipe resume <交付 ID>` | 恢复这个交付，按现有恢复路径继续、尝试号不变：先验证本地状态——是这张票的当前交付、没结束、在允许恢复的检查点（implement / review / gate / pr）、没在跑——通过才写 resume 请求文件；验证不过退出码 1 并说明原因，重复请求只提示（退出码 0） |
+| `sandpipe resume <交付 ID>` | 恢复这个交付，按现有恢复路径继续、尝试号不变：先验证本地状态——是这个议题的当前交付、没结束、在允许恢复的检查点（implement / review / gate / pr）、没在跑——通过才写 resume 请求文件；验证不过退出码 1 并说明原因，重复请求只提示（退出码 0） |
 | `sandpipe gc [--dry-run]` | 清理本工具拥有的过期本地资源（不连平台）：本仓库的 sandcastle 容器（无有效运行租约全收、有有效租约只收已退出的）和服务容器（已过 `sandpipe.expires` 全收，别的属主的只在本仓库无有效租约时收），加上超过 14 天的产物、第一层日志、交付历史和请求文件——当前交付的文件、别的仓库的容器和名字不匹配的一律不动；`--dry-run` 只列候选（类别 / 目标 / 原因），不删任何东西 |
 | `sandpipe baseline` | 对 `origin/main` 跑一次完整门槛，只报告 |
-| `sandpipe promote <分支>` | 为集成分支对 `baseBranch` 开 PR（只开不合并，交给人审核）：正文列出分支上合入的票和相对 `baseBranch` 的提交数；同一分支已有 open PR 时只更新正文 |
-| `sandpipe todo [--scope …]` | 只读列出等人处理的待办清单——stuck、pr-open（带 PR 链接）、needs-triage、main-broken 的票：每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；套用范围（main-broken 这类仓库级票不受限），没设范围就显示全部；等待起点取 `.sandcastle/logs/events.jsonl` 里对应通知事件的时间，没有退回票的更新时间 |
+| `sandpipe promote <分支>` | 为集成分支对 `baseBranch` 开 PR（只开不合并，交给人审核）：正文列出分支上合入的议题和相对 `baseBranch` 的提交数；同一分支已有 open PR 时只更新正文 |
+| `sandpipe todo [--scope …]` | 只读列出等人处理的待办清单——stuck、pr-open（带 PR 链接）、needs-triage、main-broken 的议题：每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；套用范围（main-broken 这类仓库级议题不受限），没设范围就显示全部；等待起点取 `.sandcastle/logs/events.jsonl` 里对应通知事件的时间，没有退回议题的更新时间 |
 | `sandpipe update` | 把 `.claude/` 下本工具的文件刷成当前版本，和模板不同的按 onboard 的规则询问；装过全局 skill 的话一起刷新 |
 | `sandpipe skill` | 把 `/prep-ticket` 装到 `~/.claude/skills/`，没接入 sandcastle 的仓库也能用（同名时它盖过项目里的那份，`update` 会顺带刷新） |
 | `sandpipe upgrade` | 安装最新版本 |
