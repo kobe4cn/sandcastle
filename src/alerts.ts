@@ -131,3 +131,43 @@ export function clockHHMM(resetSec: number): string {
   const d = new Date(resetSec * 1000);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
+
+// 控制器空转发通知的轮数（#1015 的 decided 评论）：写成常量、暂不进配置。 / The idle-pass count that fires the
+// controllerIdle notification (#1015's decided comment): a constant for now, not yet in the config.
+export const IDLE_ALERT_N = 3;
+// 同类临时错误发通知的次数（同上）。 / The same-class transient-error count that fires transientRepeated (same place).
+export const TRANSIENT_ALERT_N = 3;
+
+/**
+ * 控制器空转的计数判定（#1015）：这轮开工（`started > 0`）或范围内没有可开工议题（`ready === 0`——空位全满、
+ * 没活可做、这轮拆了子议题）都把计数清零，这两种都不是「卡住」；认领失败（ready > 0、started = 0）正要算进来。
+ * 否则计数 +1，恰好等于 n 时 fire 一次——连续第 n+1 轮起不再发，直到下一次清零重新数。
+ * The controller-idle count decision (#1015): a pass that started work (`started > 0`) or found nothing startable in
+ * scope (`ready === 0` — slots all busy, no work, or children split this pass) clears the count, neither being stuck;
+ * failed claims (ready > 0, started = 0) are exactly what counts. Otherwise the count increments and fires once when it
+ * reaches exactly n — never again from pass n+1, until the next clearing starts a fresh count.
+ */
+export function idleAlert(prev: number, ready: number, started: number, n = IDLE_ALERT_N): { count: number; fire: boolean } {
+  if (started > 0 || ready === 0) return { count: 0, fire: false };
+  const count = prev + 1;
+  return { count, fire: count === n };
+}
+
+/**
+ * 同类临时错误的计数判定（#1015 的 decided 评论，只统计主循环的调度重试）：`kind === null`（调度轮成功）清零；
+ * 类别和上一轮不同（按 `classifyFailure().reason` 判断，不按错误原文——原文里带着会变的 id 和时刻）从 1 重新数；
+ * 否则 +1，恰好等于 n 时 fire 一次。类别不进状态比较时不算「同类」，所以换类即重数。
+ * The same-class transient-error count decision (#1015's decided comment, scheduling retries of the main loop only):
+ * `kind === null` (a successful pass) clears; a class different from the last one (judged by `classifyFailure().reason`,
+ * never the raw error — it carries varying ids and timestamps) restarts from 1; otherwise increments and fires once at
+ * exactly n. A class that differs breaks the streak by definition, so a switch restarts the count.
+ */
+export function transientAlert(
+  prev: { kind?: string; count: number },
+  kind: string | null,
+  n = TRANSIENT_ALERT_N,
+): { state: { kind?: string; count: number }; fire: boolean } {
+  if (kind === null) return { state: { count: 0 }, fire: false };
+  const count = prev.kind === kind ? prev.count + 1 : 1;
+  return { state: { kind, count }, fire: count === n };
+}

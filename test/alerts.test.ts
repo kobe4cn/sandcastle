@@ -2,7 +2,7 @@
 // 连续调度失败的计数到阈值；再加一条六类事件各触发一次的整合用例（stuck / mainBroken 已有渠道直接用
 // 真 notifier 发，三类新事件由 alerts 的判断结果决定，exited 由 main.ts 接线时发，假 fetch 收到对应的 event）。
 import { describe, expect, it } from "vitest";
-import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "../src/alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, idleAlert, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert, transientAlert, IDLE_ALERT_N, TRANSIENT_ALERT_N } from "../src/alerts.ts";
 import type { ForgeQuota } from "../src/forge.ts";
 import { SCHEDULE_FAIL_MAX } from "../src/lifecycle.ts";
 import type { DiskResult } from "../src/preflight.ts";
@@ -73,6 +73,87 @@ describe("scheduleFailAlert", () => {
     expect(scheduleFailAlert(1, SCHEDULE_FAIL_MAX)).toBe(false);
     expect(scheduleFailAlert(2, SCHEDULE_FAIL_MAX)).toBe(true);
     expect(scheduleFailAlert(3, SCHEDULE_FAIL_MAX)).toBe(false);
+  });
+});
+
+describe("idleAlert（#1015：控制器空转）", () => {
+  it("范围内有可开工议题（ready > 0）、连续没开工，第 n 轮发一次、之后不再发", () => {
+    expect(IDLE_ALERT_N).toBe(3);
+    let prev = 0;
+    const fires: boolean[] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = idleAlert(prev, 2, 0);
+      prev = r.count;
+      fires.push(r.fire);
+    }
+    expect(fires).toEqual([false, false, true, false, false]);
+  });
+
+  it("开工（started > 0）清零：中途开工后重新数", () => {
+    // 第 2 轮没开工后第 3 轮开工：计数清零，再连续两轮没开工也还不到 n。 / After two idle passes a third one
+    // starts work: the count clears, and two more idle passes still fall short of n.
+    let prev = 0;
+    prev = idleAlert(prev, 2, 0).count;
+    prev = idleAlert(prev, 2, 0).count;
+    expect(prev).toBe(2);
+    const started = idleAlert(prev, 2, 1);
+    expect(started).toEqual({ count: 0, fire: false });
+    const c1 = idleAlert(started.count, 2, 0);
+    const c2 = idleAlert(c1.count, 2, 0);
+    const c3 = idleAlert(c2.count, 2, 0);
+    expect(c1.fire).toBe(false);
+    expect(c2.fire).toBe(false);
+    expect(c3.fire).toBe(true);
+  });
+
+  it("ready = 0（没活或空位全满）不算空转，清零", () => {
+    let prev = 0;
+    prev = idleAlert(prev, 2, 0).count;
+    expect(prev).toBe(1);
+    expect(idleAlert(prev, 0, 0)).toEqual({ count: 0, fire: false });
+    expect(idleAlert(prev, 0, 1)).toEqual({ count: 0, fire: false });
+  });
+
+  it("认领失败（ready > 0、started = 0）计入空转", () => {
+    let prev = 0;
+    for (let i = 0; i < 2; i++) prev = idleAlert(prev, 1, 0).count;
+    expect(idleAlert(prev, 1, 0).fire).toBe(true);
+  });
+});
+
+describe("transientAlert（#1015：同类临时错误连续出现）", () => {
+  const fresh = { count: 0 };
+
+  it("同一类连续第 n 次发一次、之后不再发", () => {
+    expect(TRANSIENT_ALERT_N).toBe(3);
+    let prev = fresh;
+    const fires: boolean[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = transientAlert(prev, "transient");
+      prev = r.state;
+      fires.push(r.fire);
+    }
+    expect(fires).toEqual([false, false, true, false]);
+    expect(prev).toEqual({ kind: "transient", count: 4 });
+  });
+
+  it("类别变了从 1 重新数", () => {
+    let prev = fresh;
+    prev = transientAlert(prev, "serviceDown").state;
+    prev = transientAlert(prev, "serviceDown").state;
+    const switched = transientAlert(prev, "sandboxGone");
+    expect(switched).toEqual({ state: { kind: "sandboxGone", count: 1 }, fire: false });
+    expect(transientAlert(switched.state, "sandboxGone").fire).toBe(false);
+    expect(transientAlert(transientAlert(switched.state, "sandboxGone").state, "sandboxGone").fire).toBe(true);
+  });
+
+  it("成功（kind = null）清零，之后再数从 1 起", () => {
+    let prev = fresh;
+    prev = transientAlert(prev, "transient").state;
+    prev = transientAlert(prev, "transient").state;
+    const ok = transientAlert(prev, null);
+    expect(ok).toEqual({ state: { count: 0 }, fire: false });
+    expect(transientAlert(ok.state, "transient").fire).toBe(false);
   });
 });
 
@@ -231,5 +312,17 @@ describe("六类「需要人管」的事件各触发一次", () => {
       expect("issue" in body).toBe(false);
       expect("url" in body).toBe(false);
     }
+  });
+});
+
+describe("英文文案（#1015：三条新通知原因）", () => {
+  it("controllerIdle / transientRepeated / needsTriage 的英文各成一句，写明数字和类别", () => {
+    const en = messages("en");
+    expect(en.notifyControllerIdle(2, IDLE_ALERT_N))
+      .toBe("2 startable tickets in scope, but nothing has started for 3 passes in a row.");
+    expect(en.notifyTransientRepeated("serviceDown", TRANSIENT_ALERT_N))
+      .toBe("The scheduling pass hit the same transient error (serviceDown) 3 times in a row; every retry hits it again.");
+    expect(en.notifyNeedsTriage("someone"))
+      .toBe("ticket author @someone lacks write access; the ticket is labelled needs-triage and waits for someone with write access to confirm.");
   });
 });

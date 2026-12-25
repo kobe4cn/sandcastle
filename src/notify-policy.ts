@@ -7,8 +7,8 @@
 //     时按模型档案去重——档案全都推过且仍留在限额表里才不推，不在限额表里（被 `sandpipe limits clear` 清掉、或
 //     额度自然重置后 readLimits 丢掉过期条目）就允许再推；不带 profiles 的 limited 退回普通 1 小时去重；
 //   · 催办：stuck 超 remindStuckHours、prAwaitingMerge 超 remindPrHours 仍未处理再催一次，之后每 remindEveryHours
-//     催一次；「仍未处理」由 main 传入的 stillOpen 判断（stuck 看本轮拉到的议题还带不带 stuck 标签），拿不到信息
-//     当仍未处理——催办间隔本身就是 24 小时，误判的代价封顶。
+//     催一次；「仍未处理」由 main 传入的 stillOpen 判断（stuck 看 stuckSeen、prAwaitingMerge 看 prOpenSeen——都是
+//     plan 顺路记下的、还带对应标签的议题表，#1015），拿不到信息当仍未处理——催办间隔本身就是 24 小时，误判的代价封顶。
 // 状态（去重时刻、已推档案、催办跟踪、最近发出的通知）落在 .sandcastle/logs/notify-state.json：包装器每次都从
 // 文件重读再写回，控制进程重启后不丢；文件缺失或坏 JSON 按空状态处理，照常推送（不能因此吞掉需要动作级的通知）。
 // 包装器在入口先用 deps.redact（main.ts 传 redactKnown）把 reason / action / url 脱敏再判定、再落盘——写进状态
@@ -27,8 +27,9 @@
 //     back to the ordinary 1-hour dedup;
 //   · Reminders: a stuck older than remindStuckHours or a prAwaitingMerge older than remindPrHours is pushed once more
 //     while still unhandled, then once per remindEveryHours; "still unhandled" is what main's stillOpen callback says
-//     (for stuck, whether this pass's listing still shows the stuck label) — unavailable information counts as unhandled,
-//     and since reminder spacing is 24 hours a misjudgment is bounded.
+//     (stuck reads stuckSeen and prAwaitingMerge reads prOpenSeen (#1015) — both are the tables of tickets still
+//     carrying the matching label, recorded from the listing plan fetches anyway) — unavailable information counts as
+//     unhandled, and since reminder spacing is 24 hours a misjudgment is bounded.
 // The state (dedup times, pushed profiles, reminder tracking, recently sent notifications) lives in
 // .sandcastle/logs/notify-state.json: the wrapper rereads the file and writes it back on every call, so a control-process
 // restart loses nothing; a missing file or broken JSON counts as empty and pushing continues (an action-level notification

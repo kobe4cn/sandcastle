@@ -141,7 +141,7 @@ import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
 import { buildManifest, localArtifactStore, resumeMergeVerdict, sha256File, verifyManifest } from "./artifacts.ts";
 import { loadOrCreateKey, signBytes, signingKeyDir } from "./signing.ts";
 import { s3Mirror } from "./artifact-mirror.ts";
-import { appendEvent, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
+import { appendEvent, classifyFailure, deliveryAgeMs, failureEventFor, failureRecorded, type FailureClass, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, withMergeEvents } from "./events.ts";
 import { landPosted, landOnceMark, postLandOnce } from "./land-once.ts";
 import { appendMerge, collectMetrics, writeMetrics } from "./metrics.ts";
 import { judgeQueue, markLimit, queueRecorder, refreshRunning, writeQueueSnapshot, writeSnapshotsSeparately, type QueueReason, type QueueSnapshot } from "./queue-snapshot.ts";
@@ -152,7 +152,7 @@ import { blockerLanded, gitIsAncestor, pickBlockerPr } from "./blocker-branch.ts
 import { dropTempMerge, restoreClaudeFromBase, tempMerge, type TempMergeRun } from "./accept-merge.ts";
 import { REMEDY_DIFF_CMD, remedyComment, remedyPushArgs, runConflictRemedy, sessionMintsToken, shouldRemedy, tokenlessCredentials, type RemedyDeps } from "./accept-remedy.ts";
 import { acceptPublishBody, acceptReportPath, acceptShotsBody, acceptShotsHint, acceptSlotsTaken, claimBackedOff, CLAIM_BACKOFF_AFTER, CLAIM_BACKOFF_PASSES, pickClaimedCandidate, recordClaim, runAcceptOnce, runAudit, staleStreak, STALE_SKIP_AFTER, triedComboKey, type AcceptContextInput, type ClaimBackoffState, type RunAcceptOutcome } from "./accept-session.ts";
-import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert } from "./alerts.ts";
+import { clockHHMM, dayCapAlert, diskAlert, diskAlertText, earliestReset, idleAlert, quotaAlert, quotaLow, quotaLowAfterReadFail, scheduleFailAlert, transientAlert, IDLE_ALERT_N, TRANSIENT_ALERT_N } from "./alerts.ts";
 import { fixDiffCmd, needsReReview, type ReReview, rebaseDiffCmd, rebaseNeedsReReview, reReviewVerdict, reReviewWithHeads, tagged } from "./re-review.ts";
 import { gatherTicketContext } from "./review-context.ts";
 import { decidedBlocks, decidedComment } from "./review-decided.ts";
@@ -1198,6 +1198,17 @@ const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
  * only corner this can't reach, acceptable (reminder spacing is 24 hours anyway).
  */
 let stuckSeen: ReadonlySet<string> | undefined;
+/**
+ * 同一份 picked 列表里还带着 pr-open 标签的议题号（#1015，prAwaitingMerge 催办的 stillOpen 用）：口径和 stuckSeen
+ * 一致——undefined 表示本轮还没拉过议题（进程刚起），催办判定拿不到信息、按仍未处理；PR 合并、议题关闭后标签
+ * 被摘（或议题不在列表里），下一轮就不在集合中、按已处理，催办条目被 dueReminders 删掉。
+ * The numbers still carrying the pr-open label in the same picked listing (#1015, feeds prAwaitingMerge reminders'
+ * stillOpen): the same terms as stuckSeen — undefined means this pass hasn't listed tickets yet (the process just
+ * started) and the reminder judgment has no information, so it counts as unhandled; once the PR merges or the ticket
+ * closes the label comes off (or the ticket drops out of the listing), so the next pass misses it from the set, it
+ * counts as handled, and dueReminders deletes the tracking entry.
+ */
+let prOpenSeen: ReadonlySet<string> | undefined;
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
   closedThisRun.filterOpen(
     issueListCache
@@ -1396,6 +1407,9 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
     console.warn(t(`  ⚠ #${issue.number} 打 ${LABEL.needsTriage} 失败：`, `  ⚠ Labelling #${issue.number} ${LABEL.needsTriage} failed: `) + labelled.out.slice(0, 200));
     return true;
   }
+  // 标签打上才发通知（#1015）：标签失败提前 return 的不发，下一轮重打成功再发；去重交给 notify-policy（同一议题同一事件每 dedupeMinutes 一条）。
+  // The notification goes out only once the label is on (#1015): a failed label returns early and sends nothing — the next pass retries it and sends then; dedup is notify-policy's job (one per ticket per event per dedupeMinutes).
+  void notifier({ event: "needsTriage", issue: id, url: forge.issueUrl?.(id), reason: M.notifyNeedsTriage(issue.author.login) });
   const body = labelledTrusted ? M.untrustedLabelComment(LABEL.needsTriage, LABEL.trusted) : M.untrustedAuthor(issue.author.login, LABEL.needsTriage, LABEL.trusted);
   const commented = attempt(() => forge.commentIssue(id, body));
   if (!commented.ok) console.warn(t(`  ⚠ #${issue.number} 评论失败：`, `  ⚠ Commenting on #${issue.number} failed: `) + commented.out.slice(0, 200));
@@ -1670,14 +1684,15 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   const rec = quiet ? undefined : queueRecorder();
   // 只列一次 picked 的议题、在本地按标签分成 candidates / waiting（#524）：按标签的列表接口有延迟，两次列议题
   // 会看到同一个议题的不同标签状态，「等人审的它」把「候选的它」挡住。同一份列表分组后两边视图一致。
-  // 顺手把还带 stuck 标签的议题号记进 stuckSeen（#1011，催办扫描的 stillOpen 用）——同一份列表、零额外 forge 调用。
+  // 顺手把还带 stuck / pr-open 标签的议题号记进 stuckSeen / prOpenSeen（#1011、#1015，催办扫描的 stillOpen 用）——同一份列表、零额外 forge 调用。
   // List the picked tickets once and split them locally into candidates / waiting (#524): the label-based listing
   // lags, and two listings could see the same ticket with different labels, making "itself under review" block
   // "itself as a candidate". Grouping one listing keeps both sides consistent.
-  // The numbers still carrying stuck are recorded into stuckSeen along the way (#1011, the reminder scan's stillOpen)
-  // — the same listing, zero extra forge calls.
+  // The numbers still carrying stuck / pr-open are recorded into stuckSeen / prOpenSeen along the way (#1011, #1015,
+  // the reminder scan's stillOpen) — the same listing, zero extra forge calls.
   const pickedListed = listIssues([LABEL.picked]);
   stuckSeen = new Set(pickedListed.filter((i) => i.labels.includes(LABEL.stuck)).map((i) => String(i.number)));
+  prOpenSeen = new Set(pickedListed.filter((i) => i.labels.includes(LABEL.prOpen)).map((i) => String(i.number)));
   const { candidates, waiting } = splitPicked(pickedListed, LABEL);
   // 等人审的 PR 还没合进 main：它们改的文件先占上，免得新议题在旧 main 上改同一个文件，两个 PR 互相冲突。
   // PRs under review aren't in main yet: claim their files first, so a new ticket doesn't change the same file on an old main and make the two PRs conflict.
@@ -2214,17 +2229,20 @@ function recordAuthDown(issueId: string, phase: string, reason: string) {
   recordIssueFailure(reason, { issue: issueId, phase, class: "credential", reason: REASON.agentAuth });
 }
 
-function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass; reason?: string } | null = { phase: "land" }, action?: string) {
+function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase: string; class?: FailureClass; reason?: string } | null = { phase: "land" }, action?: string, notifyEvent: NotifyEvent = "leftForHuman") {
   forge.addLabel(issue.id, LABEL.prOpen);
   forge.commentPr(pr, M.notMerged(reason));
-  // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。action 是「需要你做」段（#669），由调用方按出口拼好传入，只进通知。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts). action is the "what you need to do" section (#669), assembled per exit by the caller and sent to the notification only.
-  void notifier({ event: "leftForHuman", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action });
+  // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。action 是「需要你做」段（#669），由调用方按出口拼好传入，只进通知。
+  // 事件默认 leftForHuman；autoMerge 关闭的出口传 prAwaitingMerge（#1015，催办按 event#issue 记键），链接给 PR 而不是议题。
+  // Not awaited (forge calls are synchronous); failures only warn (notify.ts). action is the "what you need to do" section (#669), assembled per exit by the caller and sent to the notification only.
+  // The event defaults to leftForHuman; the autoMerge-off exits pass prAwaitingMerge (#1015, reminders key on event#issue), and the link points at the PR instead of the ticket.
+  void notifier({ event: notifyEvent, issue: issue.id, url: notifyEvent === "prAwaitingMerge" ? actionPrLink(issue, pr) : forge.issueUrl?.(issue.id), reason, action });
   // 留给人的出口记一条失败事件（S09b，#274）：策略阻断（受保护路径、浏览器验收、reviewer 要求人审 #864）由调用方传
   // 显式 policy（必要时带固定英文 reason，#394）；已经写过同一次失败事件的调用点传 null，一条失败只记一条（本议题 decided 评论）。
   // The leave-for-human exit appends one failure event (S09b, #274): policy blocks (protected paths, the browser check, a
   // reviewer-requested human review #864) come in as an explicit policy from the caller (with a fixed English reason when
   // one applies, #394); call sites that already recorded this same failure pass null — one failure, one event (this ticket's decided comment).
-  if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, reason: event.reason, notify: "leftForHuman" });
+  if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, reason: event.reason, notify: notifyEvent });
 }
 
 /** 「需要你做」段里的 PR 链接（#669）：从议题链接改写（leave-action.ts 的 prLink）；issueUrl 有缓存，各出口现取不贵。 / The PR link for the "what you need to do" section (#669): rewritten from the ticket link (prLink in leave-action.ts); issueUrl is cached, so per-exit calls are cheap. */
@@ -4603,7 +4621,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   if (!project.autoMerge) {
     const rebased = await rebaseIfConflicting(issue, pr, host);
     const reason = `${M.reasonAutoMergeOff}${rebased.note}`;
-    leaveForHuman(issue, pr, reason, rebased.skipEvent ? null : undefined, rerunAction(reason, actionPrLink(issue, pr), M));
+    leaveForHuman(issue, pr, reason, rebased.skipEvent ? null : undefined, rerunAction(reason, actionPrLink(issue, pr), M), "prAwaitingMerge");
     console.log(t(`  ◐ #${issue.id} 全部通过，autoMerge 关着，留 PR #${pr} 等人合并`, `  ◐ #${issue.id} passed everything; autoMerge is off, PR #${pr} left for a human to merge`));
     return;
   }
@@ -4755,7 +4773,7 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
     console.log(t(`  ↻ #${issue.id} 上次运行在等 PR #${pr.id} 的检查 / 合并时中断，接着等，不重新实现`, `  ↻ #${issue.id} was interrupted while waiting for checks / merging PR #${pr.id}; resuming that without reimplementing`));
   }
   if (!project.autoMerge) {
-    leaveForHuman(issue, pr.id, M.reasonAutoMergeOff, undefined, rerunAction(M.reasonAutoMergeOff, actionPrLink(issue, pr.id), M));
+    leaveForHuman(issue, pr.id, M.reasonAutoMergeOff, undefined, rerunAction(M.reasonAutoMergeOff, actionPrLink(issue, pr.id), M), "prAwaitingMerge");
     // afterMainFix 时 waiting-main 留到这里才去（#119）：autoMerge 关着留了 PR，议题已离开「只被 main-broken 挡住」的状态。
     // 先 leaveForHuman 让 pr-open 落上，再去 waiting-main，两步之间崩了下轮只多恢复一次，不会 fail-open。
     // On afterMainFix waiting-main comes off only here (#119): the PR is left with autoMerge off, so the ticket has left
@@ -6454,7 +6472,10 @@ let lastClosedSweepAt: number | undefined;
 // #844 后没有基线暂停：prep 的基线重置失败只跳过本轮 prep（prepBase.ok），plan 与主循环照常。
 // No baseline pause after #844: a failed prep baseline reset skips only this pass's prep (prepBase.ok); plan and the
 // main loop carry on.
-type ScheduleResult = { started: number; split: boolean; prepLimitedUntil?: number };
+// ready：plan 选出的可开工议题数（被空位截断——空位全满时是 0，controllerIdle 不把空位满算成空转，#1015）。
+// ready: the tickets plan picked as startable (clipped by free slots — 0 when they're all full, so controllerIdle
+// never counts a fully busy pass as idle, #1015).
+type ScheduleResult = { started: number; ready: number; split: boolean; prepLimitedUntil?: number };
 
 /** 一次调度：整理 → prep → plan，把空位补满。在 withHost 里跑。 / One pass: tidy → prep → plan, filling the slots. Runs inside withHost. */
 async function schedule(): Promise<ScheduleResult> {
@@ -7084,7 +7105,7 @@ async function schedule(): Promise<ScheduleResult> {
     );
     const children = split.map((n) => `#${n}`);
     if (split.length > 0) console.log(t(`拆出了子议题 ${children.join("、")}，马上 prep。`, `Split off ${children.join(", ")}; prepping them now.`));
-    return { started: 0, split: split.length > 0 && prepLimitedUntil === undefined, prepLimitedUntil };
+    return { started: 0, ready: 0, split: split.length > 0 && prepLimitedUntil === undefined, prepLimitedUntil };
   }
   let started = 0;
   for (const issue of issues) {
@@ -7095,7 +7116,7 @@ async function schedule(): Promise<ScheduleResult> {
     console.log(`  ${t("开工", "Starting")} #${issue.id}: ${issue.title} → ${issue.branch}`);
     started += 1;
   }
-  return { started, split: false, prepLimitedUntil };
+  return { started, ready: issues.length, split: false, prepLimitedUntil };
 }
 
 // 最近一次展开的结果（#623）：被选议题 → 全部后代，加上展开树里自己已拆分的议题。refreshOnly 更新，onlyStates 拿它
@@ -7623,6 +7644,18 @@ let scheduleFailures = 0;
 // A preflight failing on a rate limit counts into the same counter (#488): alternating preflight and scheduling passes
 // can't reset one side while the other counts, never reaching the cap.
 let scheduleQuotaFailures = 0;
+// 同类临时错误连续出现的计数（alerts.ts 的 transientAlert，#1015 的 decided 评论：只统计主循环的调度重试）：
+// 调度轮重试时按 classifyFailure 的类别计数，fire 时发 transientRepeated；调度轮成功一次清零。
+// The same-class transient-error count (alerts.ts's transientAlert; #1015's decided comment: the main loop's
+// scheduling retries only): counted by classifyFailure's class across scheduling retries, firing transientRepeated;
+// one successful scheduling pass clears it.
+let transientState: { kind?: string; count: number } = { count: 0 };
+// 控制器空转的连续轮数（alerts.ts 的 idleAlert，#1015）：范围内有可开工议题（ready > 0）却没开工的轮数，
+// 到 IDLE_ALERT_N 发一次 controllerIdle；开工、ready 变 0（没活或空位满）都清零。
+// The consecutive controller-idle passes (alerts.ts's idleAlert, #1015): passes with startable tickets in scope
+// (ready > 0) but nothing started, firing controllerIdle once at IDLE_ALERT_N; starting work or ready dropping to 0
+// (no work or all slots busy) clears it.
+let idleCount = 0;
 // 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一个子议题会读这个状态。
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
 let preflightFailed: string | undefined;
@@ -7827,17 +7860,20 @@ for (let pass = 1; ; pass++) {
     lastDayCapHit = dayHit;
     // 催办扫描（#1011，ADR 0020）：每轮一次，和磁盘 / 预算告警放在一起——同样是预检 continue 之前，预检失败的
     // 轮也要能催。到期的 stuck / prAwaitingMerge 照常经 notifier 发出（decide 会更新催办条目，下一窗从催办时刻起算
-    // 24 小时）；「仍未处理」问 stillOpen：stuck 看上一轮调度拉到的列表里还带不带 stuck 标签（stuckSeen，plan 里现算、
-    // 不为这件事多调 forge），还没跑过调度拿不到信息时按仍未处理；prAwaitingMerge 的接线在 #1015。状态层失败
-    // （读写 notify-state.json）都只在函数里警告、不抛，不挡调度循环。
+    // 24 小时）；「仍未处理」问 stillOpen：stuck 看 stuckSeen、prAwaitingMerge 看 prOpenSeen（#1015，都是上一轮调度
+    // 拉到的列表里还带不带对应标签，plan 里现算、不为这件事多调 forge），还没跑过调度拿不到信息时按仍未处理。
+    // PR 合并、议题关闭后标签被摘，下一轮不在集合里、按已处理，催办条目随之删除。状态层失败（读写
+    // notify-state.json）都只在函数里警告、不抛，不挡调度循环。
     // The reminder scan (#1011, ADR 0020): once per pass, next to the disk / budget alerts — also before the preflight
     // continue, so a pass failing its preflight can still remind. Due stuck / prAwaitingMerge entries go out through
     // notifier as usual (decide updates the tracking entry, so the next window is 24 hours from the reminder); "still
-    // unhandled" is what stillOpen says: for stuck, whether the previous pass's listing still shows the stuck label
-    // (stuckSeen, computed in plan — no extra forge call for this); before the first listing there is no information and
-    // it counts as unhandled; prAwaitingMerge's wiring lands with #1015. State-layer failures (reading or writing
-    // notify-state.json) only warn inside the functions and never throw, so the scheduling loop is never blocked.
-    const reminders = dueReminders(readNotifyState(process.cwd()), Date.now(), project.notify, (event, issue) => (event === "stuck" ? stuckSeen === undefined || stuckSeen.has(issue) : true));
+    // unhandled" is what stillOpen says: stuck reads stuckSeen and prAwaitingMerge reads prOpenSeen (#1015) — both ask
+    // whether the previous pass's listing still shows the matching label (computed in plan, no extra forge call for
+    // this); before the first listing there is no information and it counts as unhandled. Once the PR merges or the
+    // ticket closes the label comes off, the next pass misses it from the set and it counts as handled, deleting the
+    // tracking entry. State-layer failures (reading or writing notify-state.json) only warn inside the functions and
+    // never throw, so the scheduling loop is never blocked.
+    const reminders = dueReminders(readNotifyState(process.cwd()), Date.now(), project.notify, (event, issue) => (event === "stuck" ? stuckSeen === undefined || stuckSeen.has(issue) : prOpenSeen === undefined || prOpenSeen.has(issue)));
     writeNotifyState(process.cwd(), reminders.state);
     for (const d of reminders.due) void notifier(d);
     if (problems.length > 0) {
@@ -7917,7 +7953,24 @@ for (let pass = 1; ; pass++) {
       r = await retryTransient(t("调度", "scheduling"), () => withHost(schedule), {
         // 每次整轮重跑记一条不带议题号的 transient 事件（S09b，#274 的序号先例；recordIssueFailure 要求议题号，不用）。
         // Each whole-pass rerun records one ticket-less transient event (the ordinal precedent of S09b, #274; recordIssueFailure needs a ticket, so not that).
-        onRetry: (n, e) => appendEvent(failureEventFor(e, { phase: "schedule", class: "transient", retry: n })),
+        onRetry: (n, e) => {
+          appendEvent(failureEventFor(e, { phase: "schedule", class: "transient", retry: n }));
+          // 同类临时错误计数（#1015 的 decided 评论：只统计调度重试）：类别取 classifyFailure 的 reason、不按错误
+          // 原文（原文带着会变的 id 和时刻）；连续 TRANSIENT_ALERT_N 次同类发一条 transientRepeated——错误出在
+          // 调度层、不属于某个议题，不带 issue；原文片段先截 200 再脱敏。
+          // The same-class transient count (#1015's decided comment: scheduling retries only): the class is
+          // classifyFailure's reason, never the raw error text (it carries varying ids and timestamps);
+          // TRANSIENT_ALERT_N in a row of one class sends one transientRepeated — the failure sits in the scheduling
+          // layer and belongs to no ticket, so no issue; the raw snippet is sliced to 200 first, then redacted.
+          const cls = classifyFailure(e, { phase: "schedule" });
+          const ta = transientAlert(transientState, cls.reason);
+          transientState = ta.state;
+          if (ta.fire)
+            void notifier({
+              event: "transientRepeated",
+              reason: `${M.notifyTransientRepeated(cls.reason, ta.state.count)}\n${redactKnown(errorLine(e).slice(0, 200))}`,
+            });
+        },
       });
     } catch (e) {
       // GitHub 限流（EXTERNAL_QUOTA，含 already exceeded）先于 TRANSIENT 判断（#482）：短时限流不该结束运行，
@@ -7989,10 +8042,25 @@ for (let pass = 1; ; pass++) {
       await waitForSlotOrPoll(POLL_INTERVAL_MS);
       continue;
     }
-    // 任一轮成功计数清零（#293 之二）；限流计数一并清零（#482）。 / Any successful pass resets the count (#293 part 2); the rate-limit count resets with it (#482).
+    // 任一轮成功计数清零（#293 之二）；限流计数一并清零（#482）；同类临时错误计数也清零（#1015 的 decided 评论：
+    // 「中间成功一次计数就清零」）。transientAlert 的 kind 传 null 表示成功。
+    // Any successful pass resets the count (#293 part 2); the rate-limit count resets with it (#482), and so does the
+    // same-class transient count (#1015's decided comment: one success in between clears it). transientAlert's null
+    // kind stands for success.
     scheduleFailures = 0;
     scheduleQuotaFailures = 0;
+    transientState = transientAlert(transientState, null).state;
     writeMetricsPass(); // 每轮调度后写指标快照（#395） / a metrics snapshot after each scheduling pass (#395)
+    // 控制器空转计数（#1015）：放在两个 continue 前面——r.split（拆出了子议题，下一轮马上 prep）和 stopClaiming
+    // （停领）都会跳过后面的代码，计数不能被跳过；ready / started 都在这两个分支里有意义（split 轮 ready=0，本来
+    // 就不算空转）。开工或 ready=0 清零，连续 IDLE_ALERT_N 轮没开工发一次 controllerIdle。
+    // The controller-idle count (#1015): before both continues — r.split (children split, prepped next pass right
+    // away) and stopClaiming both skip the code below, and the count must not be skipped; ready / started mean
+    // something in both branches (a split pass has ready=0, never idle anyway). Starting work or ready=0 clears;
+    // IDLE_ALERT_N passes in a row without a start sends controllerIdle once.
+    const idle = idleAlert(idleCount, r.ready, r.started);
+    idleCount = idle.count;
+    if (idle.fire) void notifier({ event: "controllerIdle", reason: M.notifyControllerIdle(r.ready, IDLE_ALERT_N) });
     if (r.split) continue;
     // 停领常在 schedule() 中途置位（prep 会话被 await 好几分钟）：本轮跳过空转 / 退出判定，回开头由停领分支等空再 drained()（#875）。
     // stopClaiming is often set mid-schedule() (a prep session is awaited for minutes): skip this pass's idle / exit checks
