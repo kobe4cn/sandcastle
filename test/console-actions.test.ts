@@ -1862,11 +1862,13 @@ describe("设置页保存（#1058）", () => {
       const cookie = await cookieFor(c);
       const empty = await rawApi(c.port, "/api/settings", { cookie });
       expect(empty.status).toBe(200);
-      expect(JSON.parse(empty.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: null, scopeSource: "none", envOnly: null });
+      // notify 是 #1060 给设置页并进的只读通知目标行；startConsole 没传 notify 时是空数组。 / notify is the
+      // read-only notify-target rows #1060 merges into the settings page; [] when startConsole gets no notify.
+      expect(JSON.parse(empty.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: null, scopeSource: "none", envOnly: null, notify: [] });
       writeFileSync(onlyPath(root), "# 手写注释\n12\n");
       const withFile = await rawApi(c.port, "/api/settings", { cookie });
       expect(withFile.status).toBe(200);
-      expect(JSON.parse(withFile.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: [12], scopeSource: "file", envOnly: null });
+      expect(JSON.parse(withFile.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: [12], scopeSource: "file", envOnly: null, notify: [] });
       // 非 GET 405（nonce 只是随手取的，读分支不核销）。 / Non-GET 405 (the nonce is fetched in passing; read
       // branches never spend one).
       expect((await rawApi(c.port, "/api/settings", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "" })).status).toBe(405);
@@ -1895,25 +1897,25 @@ describe("设置页保存（#1058）", () => {
       process.env.SANDCASTLE_ONLY = "13, 12, 13";
       const env = await rawApi(c.port, "/api/settings", { cookie });
       expect(env.status).toBe(200);
-      expect(JSON.parse(env.body)).toEqual({ issues, only: null, scopeSource: "env", envOnly: [12, 13] });
+      expect(JSON.parse(env.body)).toEqual({ issues, only: null, scopeSource: "env", envOnly: [12, 13], notify: [] });
       // 解析不出：envBroken（fail-closed——页面如实说明，不摆「不限范围」的样子）。 / Unparsable: envBroken
       // (fail-closed — the page says so instead of showing an unrestricted look).
       process.env.SANDCASTLE_ONLY = "abc";
       const broken = await rawApi(c.port, "/api/settings", { cookie });
       expect(broken.status).toBe(200);
-      expect(JSON.parse(broken.body)).toEqual({ issues, only: null, scopeSource: "envBroken", envOnly: null });
+      expect(JSON.parse(broken.body)).toEqual({ issues, only: null, scopeSource: "envBroken", envOnly: null, notify: [] });
       // 空名单等于不限范围。 / An empty list means unrestricted.
       process.env.SANDCASTLE_ONLY = "";
       const blank = await rawApi(c.port, "/api/settings", { cookie });
       expect(blank.status).toBe(200);
-      expect(JSON.parse(blank.body)).toEqual({ issues, only: null, scopeSource: "none", envOnly: null });
+      expect(JSON.parse(blank.body)).toEqual({ issues, only: null, scopeSource: "none", envOnly: null, notify: [] });
       // 文件里只剩注释：file + only []——实际行为不限范围，状态行照实写。 / A comments-only file: file with an
       // empty only — behaviorally unrestricted, the status line says exactly that.
       delete process.env.SANDCASTLE_ONLY;
       writeFileSync(onlyPath(root), "# 只写注释\n\n");
       const commentsOnly = await rawApi(c.port, "/api/settings", { cookie });
       expect(commentsOnly.status).toBe(200);
-      expect(JSON.parse(commentsOnly.body)).toEqual({ issues, only: [], scopeSource: "file", envOnly: null });
+      expect(JSON.parse(commentsOnly.body)).toEqual({ issues, only: [], scopeSource: "file", envOnly: null, notify: [] });
     } finally {
       if (prev === undefined) delete process.env.SANDCASTLE_ONLY;
       else process.env.SANDCASTLE_ONLY = prev;

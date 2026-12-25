@@ -928,6 +928,65 @@ describe("startConsole", () => {
     }
   });
 
+  it("设置页通知目标只读展示（#1060 验收标准 1）：卡片只有一张表加一行空状态，没有 input / button，接口行画进表且全部 textContent；中英文案齐", () => {
+    const page = consolePage();
+    // 卡片骨架：标题、只读说明、表格、空状态；整张卡片没有编辑入口。 / Card skeleton: the heading, the
+    // read-only note, the table and the empty state; the whole card carries no editing entry.
+    const slice = page.slice(page.indexOf('<section class="card" id="notify-card"'), page.indexOf("</section>\n</section>"));
+    expect(slice).toContain("<h2>通知</h2>");
+    expect(slice).toContain("推送目标只读展示");
+    expect(slice).toContain('<table id="notify-table"></table>');
+    expect(slice).toContain('<p class="lease" id="notify-empty" hidden>未配置推送目标。</p>');
+    expect(slice).not.toContain("<input");
+    expect(slice).not.toContain("<button");
+    // 凭据口径（设计文档 §7）：变量名与「已设置 / 未设置」，没有 URL 值的展示位。 / The credential rule
+    // (design doc §7): variable names and "set / unset" — no slot that could show a URL value.
+    expect(page).toContain('<span id="nt-format" hidden>格式</span>');
+    expect(page).toContain('<span id="nt-env" hidden>URL 变量</span>');
+    expect(page).toContain('<span id="nt-level" hidden>最低级别</span>');
+    expect(page).toContain('<span id="nt-state" hidden>是否已设置</span>');
+    expect(page).toContain('<span id="nt-set" hidden>已设置</span>');
+    expect(page).toContain('<span id="nt-unset" hidden>未设置</span>');
+    expect(page).toContain('<span id="nt-secret-set" hidden>；签名密钥 {e}：已设置</span>');
+    expect(page).toContain('<span id="nt-secret-unset" hidden>；签名密钥 {e}：未设置</span>');
+    // 画表契约：copy 对象、进设置页后随 loadSettings 重画、每格 textContent，绝无 innerHTML；名字带 Targets
+    // 不与浏览器推送授权的 renderNotify（#1049）相撞。 / The draw contract: the copy object, redrawn by
+    // loadSettings when entering the route, every cell via textContent and never innerHTML; the name carries
+    // Targets so it never collides with the browser-push renderNotify (#1049).
+    expect(page).toContain("var NT = {");
+    expect(page).toContain("format: label(\"nt-format\")");
+    expect(page).toContain("function renderNotifyTargets()");
+    const fn = page.slice(page.indexOf("function renderNotifyTargets"), page.indexOf("function loadSettings"));
+    expect(fn).toContain('head(table, ["nt-format", "nt-env", "nt-level", "nt-state"])');
+    expect(fn).not.toContain("innerHTML");
+    expect(fn.split("textContent").length).toBeGreaterThanOrEqual(2);
+    expect(page).toContain("renderNotifyTargets();");
+    // 数据坏了整卡片换空状态（fail-closed），与 scope-card 同一口径。 / Broken data swaps the whole card for
+    // the empty state (fail-closed), the same rule as scope-card.
+    expect(page).toContain('document.getElementById("notify-card").hidden = false;');
+    expect(page).toContain('document.getElementById("notify-card").hidden = true;');
+    expect(page).toContain("settingsNotify = [];");
+  });
+
+  it("设置页通知目标英文文案（#1060）：nt-* span 是英文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain("<h2>Notifications</h2>");
+      expect(page).toContain('<span id="nt-format" hidden>Format</span>');
+      expect(page).toContain('<span id="nt-env" hidden>URL variable</span>');
+      expect(page).toContain('<span id="nt-level" hidden>Minimum level</span>');
+      expect(page).toContain('<span id="nt-state" hidden>Set?</span>');
+      expect(page).toContain('<span id="nt-set" hidden>set</span>');
+      expect(page).toContain('<span id="nt-unset" hidden>unset</span>');
+      expect(page).toContain('<span id="nt-secret-set" hidden>; signing secret {e}: set</span>');
+      expect(page).toContain('<span id="nt-secret-unset" hidden>; signing secret {e}: unset</span>');
+      expect(page).toContain("No push targets are configured.");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("决定弹窗打回意见：提交定格、busy 锁控件、空白不算正文、焦点进第一张卡、过期响应丢弃（#1008）", () => {
     const page = consolePage();
     // 意见 1：请求体在点下时刻定格。choice / text 先捕获，busy 置位在取 nonce 之前；nonce 回来后拼请求体只用

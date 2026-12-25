@@ -296,6 +296,19 @@ back to "Pause issue" — the dialog's consequence copy says the state comes fro
 <p class="card-foot"><button id="scope-save" type="button" disabled>${label("保存名单", "Save the list")}</button> <span class="lease" id="scope-none">${label("至少选一个议题；要不限范围请删除 only.txt。", "Tick at least one issue; to go unrestricted, delete only.txt.")}</span></p>
 </div>
 </section>
+<!-- 通知目标卡片（#1060）：纯只读——一张表加一行空状态，没有 input / button；URL 与密钥的值按 §7 口径不出现，
+只写变量名和「已设置 / 未设置」。表格与空状态由脚本按 /api/settings 的 notify 画。 / The notify-targets card
+(#1060): purely read-only — one table plus one empty-state line, no input / button; per §7 the URL and secret
+values never appear, only variable names and "set / unset". The table and the empty state are drawn by the script
+from /api/settings's notify. -->
+<section class="card" id="notify-card" hidden>
+<div class="card-head"><h2>${label("通知", "Notifications")}</h2></div>
+<div class="card-body">
+<p class="lease">${label("推送目标只读展示：只列变量名和是否已设置，URL 与密钥的值不出现；要改就编辑 .sandcastle/sandcastle.config.ts 再重启。", "Push targets are read-only: variable names and whether each is set, that's all — URL and secret values never appear; to change them, edit .sandcastle/sandcastle.config.ts and restart.")}</p>
+<table id="notify-table"></table>
+<p class="lease" id="notify-empty" hidden>${label("未配置推送目标。", "No push targets are configured.")}</p>
+</div>
+</section>
 </section>
 </main>
 </div>
@@ -430,6 +443,17 @@ the span, the script appends the list) and the saved toast; no {n} placeholders.
 <span id="sc-state-none" hidden>${label("当前不限范围（没有 only.txt）。", "Currently unrestricted (no only.txt).")}</span>
 <span id="sc-narrow" hidden>${label("这次保存会从不限范围收窄为 {N} 个议题。", "This save narrows the scope from unrestricted to {N} issues.")}</span>
 <span id="sc-narrow-one" hidden>${label("这次保存会从不限范围收窄为 1 个议题。", "This save narrows the scope from unrestricted to 1 issue.")}</span>
+<!-- 通知目标表（#1060）的文案：四列表头、状态格的「已设置 / 未设置」、签名密钥注明（{e} 整串换）。
+/ The notify-targets table's (#1060) copy: the four column headers, the status cell's "set / unset" and the
+signing-secret note ({e} swapped whole). -->
+<span id="nt-format" hidden>${label("格式", "Format")}</span>
+<span id="nt-env" hidden>${label("URL 变量", "URL variable")}</span>
+<span id="nt-level" hidden>${label("最低级别", "Minimum level")}</span>
+<span id="nt-state" hidden>${label("是否已设置", "Set?")}</span>
+<span id="nt-set" hidden>${label("已设置", "set")}</span>
+<span id="nt-unset" hidden>${label("未设置", "unset")}</span>
+<span id="nt-secret-set" hidden>${label("；签名密钥 {e}：已设置", "; signing secret {e}: set")}</span>
+<span id="nt-secret-unset" hidden>${label("；签名密钥 {e}：未设置", "; signing secret {e}: unset")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -1005,6 +1029,18 @@ var SC = {
   stateNone: label("sc-state-none"),
   narrow: label("sc-narrow"),
   narrowOne: label("sc-narrow-one")
+};
+// 通知目标表（#1060）的文案对象，照 SC 的口诀：全部来自隐藏 span。 / The notify-targets table's (#1060) copy
+// object, SC's pattern: everything comes from hidden spans.
+var NT = {
+  format: label("nt-format"),
+  env: label("nt-env"),
+  level: label("nt-level"),
+  state: label("nt-state"),
+  set: label("nt-set"),
+  unset: label("nt-unset"),
+  secretSet: label("nt-secret-set"),
+  secretUnset: label("nt-secret-unset")
 };
 // 放行受保护 PR 弹窗（#1059）的动态文案：menu 是 prOpen 行 ⋯ 菜单项、title 带占位 {n}（PR 号）、cons 带占位
 // {n}（PR 号）与 {i}（议题号）、prLabel 输入提示、toast 确认。都整串换、只用 split().join()。 / The
@@ -2252,6 +2288,10 @@ var settingsOnly = null;
 // nor variable (or the variable parses empty) — unrestricted.
 var settingsSource = "none";
 var settingsEnv = null;
+// 通知目标（#1060）的只读行：接口只给变量名与布尔（server.ts 的 notifySettings 口径），页面照画、没有编辑入口。
+// / The notify targets' (#1060) read-only rows: the endpoint hands over variable names and booleans only (server.ts's
+// notifySettings rule); the page draws exactly that, with no editing entry.
+var settingsNotify = [];
 var scBusy = false;
 var scSeq = 0;
 // 号表拼成 "#12, #13"（逗号加空格两种语言都成立；冒号在 span 的文案里）。 / A number list becomes "#12, #13"
@@ -2327,14 +2367,42 @@ function renderSettings() {
   document.getElementById("scope-save").disabled = scopeChecked().length === 0;
   document.getElementById("scope-error").hidden = true;
 }
+// 画通知目标表（#1060）：四列（格式 / URL 变量 / 最低级别 / 是否已设置），配了签名密钥在状态格注明（{e} 整串
+// 换）；一格一 td，全部 textContent——env 变量名虽是本地配置，也不走 HTML 拼接。没配目标清空表格、亮「未配置
+// 推送目标」。这是纯只读展示：整张卡片没有 input / button，改动只能去 .sandcastle/sandcastle.config.ts。
+// 名字刻意带 Targets：浏览器推送授权的三态画函数（#1049）占用了 renderNotify，同名声明会互相顶掉。
+// Draws the notify-targets table (#1060): four columns (format / URL variable / minimum level / set?), with a
+// signing secret noted inside the status cell ({e} swapped whole); one td per cell, all textContent — the env
+// variable name may be local config, but it never goes through HTML concatenation either. With no targets the
+// table clears and "no push targets" lights up. This is a purely read-only display: the whole card holds no
+// input / button — changes belong in .sandcastle/sandcastle.config.ts. The name deliberately carries Targets:
+// the browser-push permission's three-state painter (#1049) owns renderNotify, and same-named declarations
+// shadow each other.
+function renderNotifyTargets() {
+  var table = document.getElementById("notify-table");
+  table.textContent = "";
+  var empty = document.getElementById("notify-empty");
+  if (settingsNotify.length === 0) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  head(table, ["nt-format", "nt-env", "nt-level", "nt-state"]);
+  for (var i = 0; i < settingsNotify.length; i++) {
+    var t = settingsNotify[i];
+    var status = t.hasUrl ? NT.set : NT.unset;
+    if (typeof t.secretEnv === "string") status += (t.hasSecret ? NT.secretSet : NT.secretUnset).split("{e}").join(t.secretEnv);
+    row(table, [{ text: t.format }, { text: t.env }, { text: t.minLevel }, { text: status }]);
+  }
+}
 // 拉一次设置数据：进路由时调、保存成功后再调，成功重画；失败把整块卡片换成空状态（服务端 message 如实带出，
-// 脱敏在服务端已做）。only 不是 null 也不是数组、issues 形状不对、scopeSource 认不出、envOnly 形状不对都算
-// 失败（fail-closed：没有真实状态就不给可保存的样子）。
+// 脱敏在服务端已做）。only 不是 null 也不是数组、issues 形状不对、scopeSource 认不出、envOnly 形状不对、notify
+// 不是数组都算失败（fail-closed：没有真实状态就不给可保存的样子）。
 // Fetches the settings data once: called on entering the route and again after a successful save, redrawing on
 // success; a failure swaps the whole card for the empty state (the server's message carried verbatim — redaction
 // already happened server-side). An only that is neither null nor an array, a misshapen issues, an unknown
-// scopeSource or a misshapen envOnly all count as failures too (fail-closed: without the real state nothing may
-// look savable).
+// scopeSource, a misshapen envOnly or a non-array notify all count as failures too (fail-closed: without the real
+// state nothing may look savable).
 function loadSettings() {
   fetch("/api/settings").then(function (r) {
     if (!r.ok) return r.text().then(function (b) {
@@ -2353,21 +2421,34 @@ function loadSettings() {
     var src = snap.scopeSource;
     if (src !== "file" && src !== "env" && src !== "envBroken" && src !== "none") throw { shown: ACT.failed };
     if (!(snap.envOnly === null || Array.isArray(snap.envOnly))) throw { shown: ACT.failed };
+    // notify（#1060）也要认得出形状（fail-closed）：不是数组当数据坏了；逐项过滤，形状不对的行不画——
+    // secretEnv 在的行必须带 hasSecret 布尔，接口不该给值本身、这里也不收。
+    // notify (#1060) must be shape-checked too (fail-closed): a non-array counts as broken data; rows are
+    // filtered one by one and misshapen ones never draw — a row with a secretEnv must carry the hasSecret
+    // boolean; the endpoint should hand over no values and none are accepted here.
+    if (!Array.isArray(snap.notify)) throw { shown: ACT.failed };
     settingsIssues = snap.issues.filter(function (it) {
       return it && typeof it.number === "number" && isIssueNum(String(it.number)) && typeof it.title === "string";
     });
     settingsOnly = snap.only === null ? null : snap.only.filter(function (n) { return typeof n === "number" && isIssueNum(String(n)); });
     settingsSource = src;
     settingsEnv = snap.envOnly === null ? null : snap.envOnly.filter(function (n) { return typeof n === "number" && isIssueNum(String(n)); });
+    settingsNotify = snap.notify.filter(function (n) {
+      return n && typeof n.format === "string" && typeof n.env === "string" && typeof n.minLevel === "string" && typeof n.hasUrl === "boolean" && (n.secretEnv === undefined || (typeof n.secretEnv === "string" && typeof n.hasSecret === "boolean"));
+    });
     document.getElementById("scope-empty").hidden = true;
     document.getElementById("scope-card").hidden = false;
     renderSettings();
+    document.getElementById("notify-card").hidden = false;
+    renderNotifyTargets();
   }).catch(function (err) {
     settingsIssues = [];
     settingsOnly = null;
     settingsSource = "none";
     settingsEnv = null;
+    settingsNotify = [];
     document.getElementById("scope-card").hidden = true;
+    document.getElementById("notify-card").hidden = true;
     document.getElementById("scope-empty").hidden = false;
     document.getElementById("scope-empty-sub").textContent = err && typeof err.shown === "string" ? err.shown : ACT.failed;
   });
