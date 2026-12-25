@@ -16,6 +16,9 @@ const ONLINE_RUNNER = JSON.stringify([{ id: 7, description: "sandpipe runner", s
 const LINUX_SOCKET = "/run/user/1000/podman/podman.sock";
 const MACHINE_RUNNING_ROOTLESS = JSON.stringify([{ Name: "podman-machine-default", State: "running", Rootful: false }]);
 const MACHINE_RUNNING_ROOTFUL = JSON.stringify([{ Name: "podman-machine-default", State: "running", Rootful: true }]);
+const INSPECT = "container inspect --format {{.State.Running}} sandpipe-gitlab-runner";
+const REG_CHECK_EXEC = "exec sandpipe-gitlab-runner sh -c";
+const REG_CHECK_RUN = "run --rm --pull never --network none --entrypoint sh -v sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro";
 const MACHINE_STOPPED = JSON.stringify([{ Name: "podman-machine-default", State: "stopped", Rootful: false }]);
 
 type Call = { cmd: string; args: string[]; env?: NodeJS.ProcessEnv };
@@ -132,11 +135,11 @@ describe("runner setup", () => {
       "glab api projects/:id",
       "glab api projects/:id/runners?type=project_type",
       "podman info",
+      `podman ${INSPECT}`,
       expect.stringMatching(/^confirm /),
       "systemctl --user enable --now podman.socket",
       "loginctl enable-linger",
       `test -S ${LINUX_SOCKET}`,
-      "podman container inspect sandpipe-gitlab-runner",
       expect.stringMatching(/^podman run -d --name sandpipe-gitlab-runner/),
       "glab api --method POST user/runners -f runner_type=project_type -f project_id=42 -f tag_list=sandpipe",
       expect.stringMatching(/^podman exec -e CI_SERVER_TOKEN sandpipe-gitlab-runner gitlab-runner register/),
@@ -150,6 +153,7 @@ describe("runner setup", () => {
     expect(confirmMessages[0]).toContain("sandpipe-gitlab-runner");
     expect(confirmMessages[0]).toContain("项目级 Runner");
     expect(confirmMessages[0]).toContain("config.toml");
+    expect(confirmMessages[0]).toContain("新建");
     // 容器参数：命名卷持久化配置、挂 socket、不 privileged、固定镜像。
     const run = calls.find((c) => c.cmd === "podman" && c.args[0] === "run")!;
     expect(run.args).toEqual([
@@ -202,6 +206,7 @@ describe("runner setup", () => {
       "glab api projects/:id",
       "glab api projects/:id/runners?type=project_type",
       "podman info",
+      `podman ${INSPECT}`,
     ]);
   });
 
@@ -268,15 +273,72 @@ describe("runner setup", () => {
     expect(seq.some((s) => s.includes("user/runners"))).toBe(false);
   });
 
-  it("容器已存在时复用（start 确认在跑），不再 podman run", async () => {
+  it("容器已存在但没注册过时复用容器（start 确认在跑），不再 podman run，照常建 Runner 并注册", async () => {
     const routes = happyRoutes();
-    routes.push({ cmd: "podman", args: "container inspect sandpipe-gitlab-runner", out: ["existing"] });
+    routes.push({ cmd: "podman", args: INSPECT, out: ["true"] }, { cmd: "podman", args: REG_CHECK_EXEC, out: ["0"] });
     const { deps, logs, calls } = baseDeps(routes);
     await setupRunner({ yes: true }, deps);
     const seq = calls.map(joined);
     expect(seq.some((s) => s.startsWith("podman run"))).toBe(false);
     expect(seq).toContain("podman start sandpipe-gitlab-runner");
+    expect(seq.some((s) => s.includes("POST user/runners"))).toBe(true);
+    expect(calls.some((c) => c.args.includes("register"))).toBe(true);
     expect(logs.join("\n")).toContain("复用");
+  });
+
+  it("容器已存在且已注册、Runner 暂不在线：不调 POST user/runners、不跑 register，start 后轮询到在线就成功", async () => {
+    const routes = happyRoutes([NO_RUNNERS, NO_RUNNERS, ONLINE_RUNNER]);
+    routes.push({ cmd: "podman", args: INSPECT, out: ["true"] }, { cmd: "podman", args: REG_CHECK_EXEC, out: ["1"] });
+    const { deps, logs, confirmMessages, calls } = baseDeps(routes);
+    await setupRunner({ yes: false }, deps);
+    const seq = calls.map(joined);
+    // 注册判断是只读的、在确认之前；确认之后只 start、核对权限、verify、轮询。
+    expect(seq.slice(0, 6)).toEqual([
+      "glab api projects/:id",
+      "glab api projects/:id/runners?type=project_type",
+      "podman info",
+      `podman ${INSPECT}`,
+      expect.stringMatching(/^podman exec sandpipe-gitlab-runner sh -c /),
+      expect.stringMatching(/^confirm /),
+    ]);
+    expect(seq.some((s) => s.includes("POST user/runners"))).toBe(false);
+    expect(calls.some((c) => c.args.includes("register"))).toBe(false);
+    expect(seq.some((s) => s.startsWith("podman run"))).toBe(false);
+    expect(seq).toContain("podman start sandpipe-gitlab-runner");
+    expect(seq).toContain("podman exec sandpipe-gitlab-runner gitlab-runner verify");
+    expect(confirmMessages[0]).toContain("复用已注册的 Runner");
+    expect(confirmMessages[0]).not.toContain("新建");
+    expect(logs.at(-1)).toContain("在线");
+  });
+
+  it("容器已存在但停了、已注册：用命名卷只读判断注册记录（不拉镜像），确认后 start 复用，不建新 Runner", async () => {
+    const routes = happyRoutes([NO_RUNNERS, ONLINE_RUNNER]);
+    routes.push({ cmd: "podman", args: INSPECT, out: ["false"] }, { cmd: "podman", args: REG_CHECK_RUN, out: ["1"] });
+    const { deps, calls } = baseDeps(routes);
+    await setupRunner({ yes: true }, deps);
+    const seq = calls.map(joined);
+    const check = calls.find((c) => c.cmd === "podman" && c.args.join(" ").startsWith(REG_CHECK_RUN))!;
+    expect(check.args).toContain("docker.io/gitlab/gitlab-runner:latest");
+    expect(seq.some((s) => s.startsWith("podman run -d"))).toBe(false);
+    expect(seq).toContain("podman start sandpipe-gitlab-runner");
+    expect(seq.some((s) => s.includes("POST user/runners"))).toBe(false);
+    expect(calls.some((c) => c.args.includes("register"))).toBe(false);
+  });
+
+  it("注册记录判断不了（输出不是数字、命令失败、容器状态读不懂）时报错，不当成没注册过去新建，也不进确认", async () => {
+    const cases: { name: string; extra: Route[] }[] = [
+      { name: "输出不是数字", extra: [{ cmd: "podman", args: INSPECT, out: ["true"] }, { cmd: "podman", args: REG_CHECK_EXEC, out: ["garbage"] }] },
+      { name: "检查命令失败", extra: [{ cmd: "podman", args: INSPECT, out: ["true"] }, { cmd: "podman", args: REG_CHECK_EXEC, error: "boom" }] },
+      { name: "容器状态读不懂", extra: [{ cmd: "podman", args: INSPECT, out: ["maybe"] }] },
+    ];
+    for (const c of cases) {
+      const { deps, calls } = baseDeps([...happyRoutes(), ...c.extra]);
+      await expect(setupRunner({ yes: false }, deps), c.name).rejects.toThrow();
+      const seq = calls.map(joined);
+      expect(seq.some((s) => s.startsWith("confirm")), c.name).toBe(false);
+      expect(seq.some((s) => s.includes("user/runners")), c.name).toBe(false);
+      expect(seq.some((s) => s.startsWith("podman run") || s.startsWith("podman start")), c.name).toBe(false);
+    }
   });
 
   it("建 Runner 的返回不是 glrt- 开头的令牌（缺 token / 形状不对）时报错，不注册", async () => {
