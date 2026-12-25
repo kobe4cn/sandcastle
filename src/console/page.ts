@@ -545,19 +545,16 @@ column headers, the two empty-state reasons, the four state names, and both fetc
 <span id="dp-st-queued" hidden>${label("排队", "Queued")}</span>
 <span id="dp-fetched" hidden>${label("拉取于 {t}", "Fetched at {t}")}</span>
 <span id="dp-fetched-fail" hidden>${label("上次成功 {t}", "Last succeeded at {t}")}</span>
-<!-- 趋势页（#1034）的文案：四张卡的名字（迷你走势线的 aria 用）、计数单位两态、环比「较前 {n} 天」、
-比率差值单位、五类失败名、两图的整图 aria、迷你走势 aria、结论句模板（{c} 类别 / {p} 百分比整串换）、
+<!-- 趋势页（#1034）的文案（四张卡的名字直接写在骨架里）：计数单位两态、首次过门槛率的百分号、环比「较前 {n} 天」、
+首次过门槛率环比的百分点单位、五类失败名、两图的整图 aria（迷你走势线装饰性 aria-hidden，不配文案）、结论句模板（{c} 类别 / {p} 百分比整串换）、
 空状态两种原因、不满一周注记（括号随语言）、数据表四列表头。分类颜色 --chart-1…5 的顺序固定为
-门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy: the four cards' names (the
-sparklines' aria uses them), the two count units, the "vs previous {n} days" delta tail, the ratio-diff unit,
-the five failure-cause names, both figures' whole-figure aria, the sparkline aria, the verdict template
+门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy (the four cards' names sit
+in the skeleton itself): the two count units, the first-pass percent sign, the "vs previous {n} days" delta tail,
+the first-pass delta's percentage-point unit, the five failure-cause names, both figures' whole-figure aria
+(the sparklines are decorative aria-hidden and carry no copy), the verdict template
 ({c} category / {p} percent swapped whole), both empty-state reasons, the partial-week note (parentheses
 follow the language) and the tables' four headers. The --chart-1…5 color order is fixed as gate / review /
 limit / transient / other (§5). -->
-<span id="tr-k-merged" hidden>${label("合并的 PR", "Merged PRs")}</span>
-<span id="tr-k-cycle" hidden>${label("中位周期", "Median cycle")}</span>
-<span id="tr-k-firstPass" hidden>${label("首次过门槛率", "First-pass rate")}</span>
-<span id="tr-k-interventions" hidden>${label("人工介入次数", "Human interventions")}</span>
 <span id="tr-u-count" hidden>${label("个", "")}</span>
 <span id="tr-u-times" hidden>${label("次", "")}</span>
 <span id="tr-u-pct" hidden>${label("%", "%")}</span>
@@ -4378,7 +4375,6 @@ function trLabels() {
   if (TR === null) {
     TR = {
       ctx: label("tr-ctx"), pct: label("tr-u-pct"), count: label("tr-u-count"), times: label("tr-u-times"), pt: label("tr-u-pt"),
-      cards: { merged: label("tr-k-merged"), cycle: label("tr-k-cycle"), firstPass: label("tr-k-firstPass"), interventions: label("tr-k-interventions") },
       cats: { gate: label("tr-cat-gate"), review: label("tr-cat-review"), limit: label("tr-cat-limit"), transient: label("tr-cat-transient"), other: label("tr-cat-other") },
       dailyAria: label("tr-daily-aria"), failAria: label("tr-fail-aria"),
       verdict: label("tr-verdict"), emptyNone: label("tr-empty-none"), emptyFail: label("tr-empty-fail"),
@@ -4478,6 +4474,9 @@ function trDeltaText(L, key, v, prev) {
   if (d === 0) return null;
   var sign = d > 0 ? "+" : "−";
   var f = trValue(L, key, Math.abs(d));
+  // 两个比率相减是百分点差，不套「%」（「+5 %」读着像相对涨了 5%）。 / Two ratios subtracted give a
+  // percentage-point diff, never "%" ("+5 %" reads like a relative 5% rise).
+  if (key === "firstPass") f.unit = L.pt;
   if (f.unit === "") return sign + f.text;
   return sign + f.text + " " + f.unit;
 }

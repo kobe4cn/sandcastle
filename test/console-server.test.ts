@@ -2066,6 +2066,16 @@ describe("startConsole", () => {
     expect(obody).toContain("renderTrends(trCache, trCacheDays, null)");
   });
 
+  it("趋势页首次过门槛率的环比单位是百分点不是 %，没人读的卡名隐藏 span 已删（#1034 验收标准 1）", () => {
+    const page = consolePage();
+    const s = page.indexOf("function trDeltaText(");
+    const body = page.slice(s, page.indexOf("\n}", s));
+    expect(body).toContain("L.pt");
+    expect(page).toContain('id="tr-u-pt"');
+    expect(page).not.toContain('id="tr-k-');
+    expect(page).not.toContain("cards: { merged: label(");
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
