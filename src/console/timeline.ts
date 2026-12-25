@@ -45,11 +45,11 @@
  * - Phases that leave no log (schedule / start / resume / interrupt) draw nothing.
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { clip } from "../decision-options.ts";
 import { deliveryTimestamp, listDeliveryHistory } from "../delivery-state.ts";
-import { readEvents, readTailText, tailLines, type FailureEvent } from "../events.ts";
+import { MAX_BYTES, readEvents, readLinesCapped, type FailureEvent } from "../events.ts";
 import { MERGES_FILE, type MergeRecord } from "../metrics.ts";
 
 /** 泳道顺序（从左到右 / 画图按这个数组）。 / Lane order (left to right; drawing follows this array). */
@@ -365,7 +365,6 @@ export function emptyTimeline(): Timeline {
   return { lanes: LANES.map((lane) => ({ lane, segments: [], totalMs: 0, count: 0 })) };
 }
 
-const MAX_BYTES = 8 * 1024 * 1024;
 const isStr = (v: unknown): v is string => typeof v === "string";
 
 /** usage.jsonl 本行校验：at / issue / phase / run 都是字符串才算（观测数据，坏行按没有）。 / Per-line validation for usage.jsonl: at / issue / phase / run must all be strings (observational data, a broken line counts as absent). */
@@ -386,12 +385,7 @@ const isMergeRow = (v: unknown): v is MergeRecord => {
 const readJsonl = <T>(path: string, check: (v: unknown) => v is T, maxBytes: number = MAX_BYTES): T[] => {
   let lines: string[];
   try {
-    if (statSync(path).size > maxBytes) {
-      const { text, fromStart } = readTailText(path, maxBytes);
-      lines = tailLines(text, fromStart);
-    } else {
-      lines = readFileSync(path, "utf8").split("\n");
-    }
+    lines = readLinesCapped(path, maxBytes);
   } catch {
     return [];
   }

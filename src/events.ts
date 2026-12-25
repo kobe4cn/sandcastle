@@ -358,7 +358,7 @@ export const MAX_BYTES = 8 * 1024 * 1024;
  * and returns the text along with whether it started at the file's beginning. A failed read throws, and each
  * caller applies its own fallback rule.
  */
-export function readTailText(path: string, maxBytes: number): { text: string; fromStart: boolean } {
+function readTailText(path: string, maxBytes: number): { text: string; fromStart: boolean } {
   const fd = openSync(path, "r");
   try {
     const size = fstatSync(fd).size;
@@ -378,13 +378,30 @@ export function readTailText(path: string, maxBytes: number): { text: string; fr
 
 /** 超过上限的文本先丢半行再按行拆（没读到文件开头时第一行是半行；整段连一个换行都没有时全丢）。
  * Over-cap text drops the half line before splitting into lines (the first line is a half one when the read didn't reach the file's start; with no newline at all the whole read is one half line and all is dropped). */
-export function tailLines(text: string, fromStart: boolean): string[] {
+function tailLines(text: string, fromStart: boolean): string[] {
   if (!fromStart) {
     const nl = text.indexOf("\n");
     if (nl < 0) return [];
     text = text.slice(nl + 1);
   }
   return text.split("\n");
+}
+
+/**
+ * 按行读 JSON 行观测文件：不超过 `maxBytes` 整读再按换行拆；超过时只读末尾、丢首行半行（`readTailText` +
+ * `tailLines`）。文件缺失或读不了照旧抛错，由调用方 catch 后走各自的空结果。readEvents 与控制台时间线的
+ * readJsonl 共用（#1046）。
+ * Reads a JSON-lines observation file as lines: at most `maxBytes` it reads the whole file and splits on
+ * newlines; over that it reads only the tail with the first half line dropped (`readTailText` + `tailLines`).
+ * A missing or unreadable file still throws — callers catch it and fall back to their own empty result. Shared
+ * by readEvents and the console timeline's readJsonl (#1046).
+ */
+export function readLinesCapped(path: string, maxBytes: number): string[] {
+  if (statSync(path).size > maxBytes) {
+    const { text, fromStart } = readTailText(path, maxBytes);
+    return tailLines(text, fromStart);
+  }
+  return readFileSync(path, "utf8").split("\n");
 }
 
 /**
@@ -402,15 +419,9 @@ export function tailLines(text: string, fromStart: boolean): string[] {
  * ops.ts re-exports it, leaving older imports unchanged.
  */
 export function readEvents(root: string, maxBytes: number = MAX_BYTES): FailureEvent[] {
-  const path = join(root, EVENTS_FILE);
   let lines: string[];
   try {
-    if (statSync(path).size > maxBytes) {
-      const { text, fromStart } = readTailText(path, maxBytes);
-      lines = tailLines(text, fromStart);
-    } else {
-      lines = readFileSync(path, "utf8").split("\n");
-    }
+    lines = readLinesCapped(join(root, EVENTS_FILE), maxBytes);
   } catch {
     return [];
   }
