@@ -40,7 +40,8 @@ import { depsPanelFor, type DepsState } from "./deps-panel.ts";
 import { sandcastleEnv } from "../models.ts";
 import type { Forge } from "../forge.ts";
 import { loadProject, type Project } from "../profile.ts";
-import { notifyEnvKeys } from "../notify-targets.ts";
+import { readNotifyUrl } from "../notify.ts";
+import { notifyEnvKeys, type ResolvedNotifyTarget } from "../notify-targets.ts";
 import { redactingForge } from "../redact.ts";
 import { rawScope, resolveScope, type Scope } from "../scope.ts";
 import { newToken } from "../sandbox/preview.ts";
@@ -105,6 +106,37 @@ const readBody = (req: IncomingMessage, limit: number): Promise<string | null> =
 /** 一个 SSE 客户端：响应和它自己的推送定时器。 / One SSE client: the response plus its own push timer. */
 type Client = { res: ServerResponse; timer: NodeJS.Timeout };
 
+/** 设置页通知行（#1060）的形状：变量名与布尔而已；secretEnv / hasSecret 只在目标配了签名密钥时出现。 / The settings-page notify row's (#1060) shape: variable names and booleans; secretEnv / hasSecret appear only when the target configures a signing secret. */
+type NotifySettingsRow = {
+  format: ResolvedNotifyTarget["format"];
+  env: string;
+  minLevel: ResolvedNotifyTarget["minLevel"];
+  hasUrl: boolean;
+  secretEnv?: string;
+  hasSecret?: boolean;
+};
+
+/**
+ * 设置页的只读通知目标（#1060）：每个目标给 format、env 变量名、minLevel 和「env 现在有没有值」——值本身经
+ * readNotifyUrl 读出来只为判断有无，绝不进返回值；配了 secretEnv 的目标附 secretEnv 变量名与 hasSecret 同款
+ * 布尔。凭据的口径照设计文档 §7：只写变量名和「已设置 / 未设置」。root 必须显式传（readNotifyUrl 缺省会读
+ * 进程 cwd，控制台的 root 才是 .sandcastle/.env 的落点）。
+ * The settings page's read-only notify targets (#1060): each target gives its format, env variable name, minLevel
+ * and whether the env currently holds a value — the value itself passes through readNotifyUrl only for that
+ * presence check and never enters the result; a target with a secretEnv also carries the secretEnv variable name
+ * and the same-style hasSecret boolean. The credential rule follows the design doc's §7: variable names and
+ * "set / unset" only. root must be passed explicitly (readNotifyUrl defaults to the process cwd; the console's
+ * root is where .sandcastle/.env actually lives).
+ */
+const notifySettings = (root: string, targets: ResolvedNotifyTarget[]): NotifySettingsRow[] =>
+  targets.map((t) => ({
+    format: t.format,
+    env: t.env,
+    minLevel: t.minLevel,
+    hasUrl: readNotifyUrl(t.env, root) !== undefined,
+    ...(t.secretEnv ? { secretEnv: t.secretEnv, hasSecret: readNotifyUrl(t.secretEnv, root) !== undefined } : {}),
+  }));
+
 /**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
  * 它的缓存 state——只读缓存，绝不在这里碰平台；deps 同款带依赖面板的缓存（#1066）；不传时不带对应键，行为和
@@ -113,7 +145,8 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  * handleAction 的三道门后发决定评论、摘 stuck / ready-for-human，GET /api/stuck/:issue 返回卡住原因与选项；
  * #1057 起同一份依赖（改名 manage）再接 POST /api/issue-pause/:issue（摘 picked 标签，表单 cancel=1 时按
  * runningDeliveries 查到的交付 id 取消在跑交付）与 POST /api/issue-unpause/:issue（加回 picked 标签）——
- * 没传时这些路由回 503。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
+ * 没传时这些路由回 503。GET /api/settings 的响应并进 notify 只读行（#1060，notifySettings 只给变量名与布尔；
+ * notify 没传时是空数组）。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
  * nonce 表放在这里的闭包里；decide 与暂停 / 恢复的请求体限长 4 KB、要表单类型，其余写路由照旧丢弃）；GET /api/nonce 只发
  * nonce、不写文件。返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
  * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
@@ -127,7 +160,8 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  * GET /api/stuck/:issue answers the stuck reason and options; since #1057 the same deps (renamed manage) also wire
  * POST /api/issue-pause/:issue (removes the picked label; with the form's cancel=1 it cancels running deliveries by
  * the ids runningDeliveries found) and POST /api/issue-unpause/:issue (adds the picked label back) — without it
- * those routes answer 503. POST /api/* writes
+ * those routes answer 503. GET /api/settings's response merges in the read-only notify rows (#1060,
+ * notifySettings handing over variable names and booleans only; an empty array when notify is absent). POST /api/* writes
  * go to actions.ts's handleAction (the Origin and one-time-nonce gates live there, the nonce table in this closure;
  * decide's and pause / resume's bodies are capped at 4 KB and must be a form, other write routes still drain and
  * drop it); GET /api/nonce
@@ -136,7 +170,7 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; manage?: ManageDeps }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; manage?: ManageDeps; notify?: ResolvedNotifyTarget[] }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -400,8 +434,14 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         try {
           const snap = settingsSnapshot(o.root, o.manage);
+          // 通知目标只读行（#1060）在这里并进响应：notify 没传（配置读不到）就是空数组，接口不编造目标；
+          // 行里只有变量名与布尔（notifySettings 的口径），整串照旧过脱敏兜底。 / The read-only notify rows
+          // (#1060) merge into the response here: with notify absent (the config unreadable) it's an empty
+          // array — the endpoint invents no targets; the rows carry variable names and booleans only
+          // (notifySettings's rule), and the whole string still goes through the redaction backstop.
+          const body = JSON.stringify({ ...snap, notify: notifySettings(o.root, o.notify ?? []) });
           res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-          res.end(`${redact(JSON.stringify(snap))}\n`);
+          res.end(`${redact(body)}\n`);
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           deny(res, 502, t(`sandpipe ui：读设置失败：${redact(message)}`, `sandpipe ui: failed to read the settings: ${redact(message)}`));
@@ -600,9 +640,15 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // allowProtected included: allow adds it to the issue). refresh is the to-do panel: a successful decision
   // refreshes right away instead of waiting for the next timed pull.
   let manage: ManageDeps | undefined;
+  // 设置页的只读通知目标（#1060）：同一个 loadOnce 里的 project.notify.targets，读不到就保持 undefined（
+  // startConsole 把它当空数组，接口不编造目标）。 / The settings page's read-only notify targets (#1060):
+  // project.notify.targets from the same loadOnce; stays undefined when unreadable (startConsole then treats it
+  // as an empty array, the endpoint invents no targets).
+  let notify: ResolvedNotifyTarget[] | undefined;
   try {
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
+    notify = project.notify.targets;
     manage = {
       forge: redactingForge(project.forge, consoleRedactor(root)),
       labels: project.labels,
@@ -620,7 +666,7 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     // answer 503), the server still starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, manage });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, manage, notify });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.

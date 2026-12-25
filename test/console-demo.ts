@@ -1,6 +1,7 @@
 // 控制台演示启动器（#1062，#1010 拆出）：不依赖真实 gh、不依赖真实控制器的演示控制台——临时目录里写好一份
 // 夹具 .sandcastle（新鲜租约、在跑交付、队列快照、今天的用量、限额、一个带选项 A/B 的 stuck 议题 #953、一个带
-// PR 的等审议题 #1001 且正文声明受保护路径），配上内存假 forge（commentIssue / removeLabel / addLabel /
+// PR 的等审议题 #1001 且正文声明受保护路径、两条通知目标——generic 的 URL 已写、feishu 的 URL 与密钥没写，
+// #1060），配上内存假 forge（commentIssue / removeLabel / addLabel /
 // ensureLabel / commentPr 各打一行到 stdout，页面上提交决定或放行后日志里能看到调用），
 // 常驻起在固定端口，把带 ?token= 的链接写进 --url-file 给 verify 会话用。放 test/ 是因为它在 tsconfig 的 include
 // 里（typecheck 覆盖）、scripts/ 受保护且不在 include 里；不做成 sandpipe ui --demo（不进 dist、不改 CLI 公共接口）。
@@ -8,7 +9,8 @@
 // The console demo launcher (#1062, split from #1010): a demo console that needs no real gh and no real controller —
 // it writes a fixture .sandcastle into a temp directory (a fresh lease, one running delivery, a queue snapshot,
 // today's usage, limits, one stuck issue #953 with options A/B, and one PR-carrying awaiting-review issue #1001
-// whose body declares protected paths) and pairs it with an in-memory fake forge whose commentIssue / removeLabel /
+// whose body declares protected paths, plus two notify targets — the generic one's URL written, the feishu one's
+// URL and secret unwritten, #1060) and pairs it with an in-memory fake forge whose commentIssue / removeLabel /
 // addLabel / ensureLabel / commentPr each print one line to stdout, so a decision or an allow submitted on the page
 // shows up in the log. It stays up on a fixed port and writes the ?token= link into --url-file for the verify
 // session. It lives in test/ because that is inside tsconfig's include (typecheck covers it) while scripts/ is
@@ -27,6 +29,7 @@ import { saveDeliveryState } from "../src/delivery-state.ts";
 import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
+import type { ResolvedNotifyTarget } from "../src/notify-targets.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { buildTodo } from "../src/todo.ts";
@@ -68,13 +71,16 @@ export const commentsFor = (): ForgeComment[] => [
 ];
 
 /**
- * 假 forge：标签集合是一份共享真相，removeLabel 真的改它——listOpenIssues（decide 的 409 确认和待办 gather 都用
- * 它）按它过滤，刷新后 stuck 待办才会消失。addLabel 只记录（断言从不加 decided）。echo 为真时每次写调用多打一行
- * 到 stdout（演示器用：页面上提交决定后能在日志里看到评论正文和摘掉的标签）。 / The fake forge: the label set is
- * one shared truth and removeLabel really mutates it — listOpenIssues (used by decide's 409 check and the to-do
- * gather alike) filters through it, so the stuck to-do item disappears after the refresh. addLabel only records (to
- * assert decided is never added). With echo on, every write call also prints one line to stdout (the demo uses this:
- * after a decision on the page the log shows the comment body and the labels removed).
+ * 假 forge：标签集合是一份共享真相，removeLabel 与 addLabel 都真的改它——listOpenIssues（decide 的 409 确认和
+ * 待办 gather 都用它）按它过滤，刷新后 stuck 待办才会消失、放行后的议题能按两个标签查到。calls 记下写调用的
+ * 标签与议题号（added / addIds、removed / removedIds、ensured、prComments），断言用。echo 为真时每次写调用多打
+ * 一行到 stdout（演示器用：页面上提交决定或放行后能在日志里看到评论正文和标签）。 / The fake forge: the label
+ * set is one shared truth and both removeLabel and addLabel really mutate it — listOpenIssues (used by decide's
+ * 409 check and the to-do gather alike) filters through it, so the stuck to-do item disappears after the refresh
+ * and an allowed issue is findable by its two labels. calls records the write calls' labels and issue numbers
+ * (added / addIds, removed / removedIds, ensured, prComments) for assertions. With echo on, every write call also
+ * prints one line to stdout (the demo uses this: after a decision or an allow on the page the log shows the
+ * comment body and the labels).
  */
 export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
   // 第二个开着的议题 #960 不带待办四类标签（不进待办面板），只让设置页的勾选列表有两行以上（#1058 评审意见 1）。
@@ -89,7 +95,7 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
   // 议题正文按号给（#1059 评审意见 7）：等审议题带 Protected 声明，其余正文为空。 / Issue bodies keyed by number
   // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
   const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
-  const calls = { comments: [] as string[], removed: [] as string[], added: [] as string[], prComments: [] as { id: string; body: string }[] };
+  const calls = { comments: [] as string[], removed: [] as string[], removedIds: [] as string[], added: [] as string[], addIds: [] as string[], ensured: [] as { name: string; color: string; desc: string }[], prComments: [] as { id: string; body: string }[] };
   const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? "要人拍板：接入方式选哪个", body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
@@ -108,6 +114,7 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
     // console" comment and the label being ensured.
     ensureLabel: (name: string, color: string, desc: string): void => {
       if (o.echo) console.log(`fake-forge ensureLabel ${name} ${color} ${desc}`);
+      calls.ensured.push({ name, color, desc });
     },
     commentPr: (id: string, body: string): void => {
       if (o.echo) console.log(`fake-forge commentPr ${id} ${body}`);
@@ -116,10 +123,15 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
     addLabel: (id: string, label: string): void => {
       if (o.echo) console.log(`fake-forge addLabel ${id} ${label}`);
       calls.added.push(label);
+      calls.addIds.push(id);
+      const ls = labelsByIssue.get(Number(id));
+      if (ls === undefined) labelsByIssue.set(Number(id), [label]);
+      else if (!ls.includes(label)) ls.push(label);
     },
     removeLabel: (id: string, label: string): void => {
       if (o.echo) console.log(`fake-forge removeLabel ${id} ${label}`);
       calls.removed.push(label);
+      calls.removedIds.push(id);
       const ls = labelsByIssue.get(Number(id));
       if (ls !== undefined) labelsByIssue.set(Number(id), ls.filter((l) => l !== label));
     },
@@ -172,15 +184,39 @@ export const writeScenarioFiles = (root: string): void => {
   writeFileSync(join(root, ".sandcastle/logs/limits.json"), JSON.stringify({ glm: { until: Date.now() + 60_000 } }));
 };
 
+// —— 通知目标的演示夹具（#1060）：设置页「通知」卡片的只读展示素材。generic 一行的 URL 写进临时 .env（页面上
+// 显示「已设置」），feishu 一行连 URL 带签名密钥都不写（显示「未设置」）。值全是假的 example.invalid；凭据
+// 口径（docs/design/console.md §7）下页面只显示变量名与是否已设置，URL 与密钥的值不出现。
+// —— Demo fixtures for the notify targets (#1060): material for the settings page's read-only Notifications card.
+// The generic row's URL goes into the temp .env (shown as set); the feishu row's URL and signing secret both stay
+// unwritten (shown as unset). Every value is a fake example.invalid; under the credential rule
+// (docs/design/console.md §7) the page shows variable names and set / unset only — no URL or secret values.
+
+/** 演示的两行通知目标：generic 已设置、feishu 连签名密钥一起未设置。 / The demo's two notify rows: the generic one set, the feishu one unset including its signing secret. */
+export const DEMO_NOTIFY: ResolvedNotifyTarget[] = [
+  { format: "generic", env: "SANDPIPE_NOTIFY_WEBHOOK", minLevel: "info" },
+  { format: "feishu", env: "SANDPIPE_FEISHU_URL", secretEnv: "SANDPIPE_FEISHU_SECRET", minLevel: "remind" },
+];
+/** 演示用的假 webhook URL（只写 generic 那行；example.invalid 不会真发）。 / The demo's fake webhook URL (only the generic row is written; example.invalid never sends). */
+export const DEMO_WEBHOOK_URL = "https://hooks.example.invalid/demo-webhook";
+
+/** 把演示的 .env 写进临时 root（只写有值的那一行）。 / Writes the demo's .env into the temp root (only the row carrying a value). */
+export const writeDemoEnv = (root: string): void => {
+  mkdirSync(join(root, ".sandcastle"), { recursive: true });
+  writeFileSync(join(root, ".sandcastle", ".env"), `SANDPIPE_NOTIFY_WEBHOOK=${DEMO_WEBHOOK_URL}\n`);
+};
+
 /**
- * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件。临时 root 是唯一的写入目标。
- * Seeds the demo fixtures in one call: the lease (fresh by default, expired with stale) plus the on-disk scenario
- * files. The temp root is the only write target.
+ * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件 + 通知目标的 .env。临时 root 是唯一的
+ * 写入目标。
+ * Seeds the demo fixtures in one call: the lease (fresh by default, expired with stale), the on-disk scenario
+ * files and the notify targets' .env. The temp root is the only write target.
  */
 export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
   if (o?.stale === true) writeStaleLease(root);
   else writeFreshLease(root);
   writeScenarioFiles(root);
+  writeDemoEnv(root);
 };
 
 /**
@@ -226,7 +262,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
   seedConsoleDemo(root, { stale: args.includes("--stale") });
   const { todo, manage } = demoDeps(root);
-  const console_ = await startConsole({ root, port, todo, manage, maxParallel: 2 });
+  const console_ = await startConsole({ root, port, todo, manage, maxParallel: 2, notify: DEMO_NOTIFY });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);

@@ -127,6 +127,8 @@ const ANCHORS = [
   '<dialog id="help-dlg"',
   '<dialog id="decide-dlg"',
   '<section class="card" id="inbox"',
+  '<section class="card" id="notify-card" hidden>',
+  '<table id="notify-table">',
   '<table id="running">',
   '<table id="queue">',
   '<ul id="todo-list"></ul>',
