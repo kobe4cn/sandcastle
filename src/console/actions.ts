@@ -147,12 +147,16 @@ export const decodeIssueNumber = (raw: string): string | null => {
 /**
  * decide 分支（#1004）：议题号、choice / text 的格式校验全过了才碰 forge 的写方法——评论以宿主机身份发出、
  * 会被当成可信作者的决定，所以任何一道校验不过都不能发出任何东西（issueComments 只读，允许在校验阶段调）。
+ * 格式过了之后先只读确认议题在等人决定：带 stuck 标签（listOpenIssues 查）、latestStuck 找得到可信卡住评论、
+ * 那条之后还没有决定评论，任一不满足回 409（kobe4cn PR 意见）。
  * choice 必须是最新一条卡住评论解析出的某个选项的 key（decisionCommentBody 本身不校验，kobe4cn 2026-12-25 评论）；
  * text 先去掉全部 HTML 注释定界符再去空白，空或超长回 400。三个 forge 调用按 评论 → 摘 stuck → 摘
  * ready-for-human 顺序，任一抛错回 502、消息过脱敏（finish 里做）；成功后 setImmediate 触发待办面板刷新。
  * The decide branch (#1004): only past every format check on the issue number and choice / text does a forge write
  * run — the comment goes out under the host identity and counts as a trusted author's decision, so nothing may be
- * posted when any check fails (issueComments is a read, allowed during validation). choice must be one of the keys
+ * posted when any check fails (issueComments is a read, allowed during validation). Past the format checks it first
+ * confirms read-only that the issue awaits a decision: it carries the stuck label (via listOpenIssues), latestStuck
+ * finds a trusted stuck comment, and no decision follows it — any miss answers 409 (kobe4cn's PR review). choice must be one of the keys
  * the latest stuck comment parsed into (decisionCommentBody never checks that itself, kobe4cn's 2026-12-25 comment);
  * text has every HTML comment delimiter stripped before trimming, 400 when empty or over-long. The three forge calls
  * run comment → remove stuck → remove ready-for-human, any throw answers 502 with the message redacted (finish does
@@ -165,25 +169,39 @@ const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, fini
   if (hasChoice === hasText) {
     return finish(400, target, false, t("choice 与 text 必须恰好带一个。", "Provide exactly one of choice and text."));
   }
+  // 格式校验（只看表单、不碰 forge）。 / Format checks (the form only, no forge).
+  const choice = hasChoice ? (params.get("choice") ?? "") : "";
+  const text = hasChoice ? "" : stripCommentMarkers(params.get("text") ?? "").trim();
+  if (hasChoice && (choice.length !== 1 || !KEYS.includes(choice))) {
+    return finish(400, target, false, t("choice 必须是单个选项字母。", "choice must be a single option letter."));
+  }
+  if (!hasChoice && (text === "" || text.length > TEXT_MAX)) {
+    return finish(400, target, false, t("自由文本去掉标记后为空，或超过 2000 字。", "The free text is empty once the markers are stripped, or longer than 2000 chars."));
+  }
   try {
+    // 议题必须在等人决定（kobe4cn PR 意见）：带 stuck 标签、有可信卡住评论、那条之后还没有决定评论——choice 与
+    // text 都先只读确认，任一不满足回 409、不写 forge。 / The issue must be awaiting a decision (kobe4cn's PR
+    // review): it carries the stuck label, has a trusted stuck comment, and no decision comment follows it — both
+    // choice and text confirm this read-only first; any miss answers 409 with no forge write.
+    const labelled = decide.forge.listOpenIssues([decide.labels.stuck]).some((i) => String(i.number) === target);
+    const stuck = labelled ? latestStuck(decide.forge.issueComments(target), stuckLogins(decide.viewer, decide.agentLogin), redact) : undefined;
+    if (stuck === undefined || !stuck.found || stuck.decided) {
+      const why =
+        stuck === undefined
+          ? t(`议题 #${target} 没有 ${decide.labels.stuck} 标签`, `issue #${target} has no ${decide.labels.stuck} label`)
+          : !stuck.found
+            ? t(`议题 #${target} 没有可信作者的卡住评论`, `issue #${target} has no stuck comment from a trusted author`)
+            : t(`议题 #${target} 的卡住评论之后已经有决定评论`, `issue #${target} already has a decision after its stuck comment`);
+      return finish(409, target, false, t(`${why}，不在等人决定，没有发评论。`, `${why}, so it is not awaiting a decision; no comment was posted.`));
+    }
     let body: string;
     if (hasChoice) {
-      const choice = params.get("choice") ?? "";
-      if (choice.length !== 1 || !KEYS.includes(choice)) {
-        return finish(400, target, false, t("choice 必须是单个选项字母。", "choice must be a single option letter."));
-      }
-      // 先读议题评论、解析选项再校验：只读、允许；key 不在选项里就不发任何东西。 / Read the issue's comments and
-      // parse the options before validating: a read, allowed; a key outside the options posts nothing.
-      const options = latestStuck(decide.forge.issueComments(target), stuckLogins(decide.viewer, decide.agentLogin), redact).options;
-      if (!options.some((o) => o.key === choice)) {
+      // key 必须在那条卡住评论解析出的选项里。 / The key must be among the options that stuck comment parsed into.
+      if (!stuck.options.some((o) => o.key === choice)) {
         return finish(400, target, false, t("choice 不在这条卡住评论列出的选项里，没有发评论。", "choice is not among the options this stuck comment lists; no comment was posted."));
       }
       body = decisionCommentBody({ key: choice });
     } else {
-      const text = stripCommentMarkers(params.get("text") ?? "").trim();
-      if (text === "" || text.length > TEXT_MAX) {
-        return finish(400, target, false, t("自由文本去掉标记后为空，或超过 2000 字。", "The free text is empty once the markers are stripped, or longer than 2000 chars."));
-      }
       body = decisionCommentBody({ text });
     }
     decide.forge.commentIssue(target, body);

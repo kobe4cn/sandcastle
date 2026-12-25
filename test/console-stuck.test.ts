@@ -7,7 +7,7 @@
 // middle); stripCommentMarkers loops the delimiters away, leaving no residue from spliced constructs like
 // `<!<!---->--`. Malformed input never throws.
 import { describe, expect, it } from "vitest";
-import { latestStuck, stripCommentMarkers, stuckLogins, STUCK_REASON_MAX } from "../src/console/stuck.ts";
+import { isDecisionBody, latestStuck, stripCommentMarkers, stuckLogins, STUCK_REASON_MAX } from "../src/console/stuck.ts";
 import type { ForgeComment } from "../src/forge.ts";
 
 /** 一条假评论。 / One fake comment. */
@@ -117,8 +117,27 @@ describe("latestStuck", () => {
   });
 
   it("没有卡住评论返回空 reason 和空选项，不抛错", () => {
-    expect(latestStuck([], ["host-user"], identity)).toEqual({ reason: "", options: [] });
-    expect(latestStuck([comment("host-user", "普通讨论，没有标记")], ["host-user"], identity)).toEqual({ reason: "", options: [] });
-    expect(latestStuck([comment("stranger", stuckBody)], ["host-user"], identity)).toEqual({ reason: "", options: [] });
+    expect(latestStuck([], ["host-user"], identity)).toEqual({ reason: "", options: [], found: false, decided: false });
+    expect(latestStuck([comment("host-user", "普通讨论，没有标记")], ["host-user"], identity)).toEqual({ reason: "", options: [], found: false, decided: false });
+    expect(latestStuck([comment("stranger", stuckBody)], ["host-user"], identity)).toEqual({ reason: "", options: [], found: false, decided: false });
+  });
+});
+
+describe("isDecisionBody 与 decided（#1004 评审：卡住之后已有决定）", () => {
+  it("中英两种决定文案都认，普通评论与只有前缀的不算", () => {
+    expect(isDecisionBody("决定：B（经控制台）")).toBe(true);
+    expect(isDecisionBody("决定：先补测试再改（经控制台）\n")).toBe(true);
+    expect(isDecisionBody("Decision: A (via console)")).toBe(true);
+    expect(isDecisionBody("决定：（经控制台）")).toBe(false);
+    expect(isDecisionBody("决定：B")).toBe(false);
+    expect(isDecisionBody("我觉得决定：B（经控制台）")).toBe(false);
+  });
+
+  it("只看卡住评论之后的可信作者决定：之后有就 decided，之前的、陌生作者的都不算", () => {
+    const stuck = "<!-- sandcastle:needs-human -->\n卡住了";
+    const logins = ["host-user"];
+    expect(latestStuck([comment("host-user", stuck), comment("host-user", "决定：A（经控制台）")], logins, identity)).toMatchObject({ found: true, decided: true });
+    expect(latestStuck([comment("host-user", "决定：A（经控制台）"), comment("host-user", stuck)], logins, identity)).toMatchObject({ found: true, decided: false });
+    expect(latestStuck([comment("host-user", stuck), comment("stranger", "决定：A（经控制台）")], logins, identity)).toMatchObject({ found: true, decided: false });
   });
 });

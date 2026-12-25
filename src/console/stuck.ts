@@ -16,6 +16,7 @@
 import { clip, OPTIONS_HEADING, parseDecisionOptions, type DecisionOption } from "../decision-options.ts";
 import { NEEDS_HUMAN_MARK } from "../guide.ts";
 import { agentLoginVariants, bodiesBy, type ForgeComment } from "../forge.ts";
+import { messages, type Language } from "../i18n.ts";
 
 /** 卡住原因截到的长度（脱敏之后再截）。 / The cap for the stuck reason (redaction happens before it). */
 export const STUCK_REASON_MAX = 4000;
@@ -50,6 +51,29 @@ export const stuckLogins = (viewer: string | undefined, agentLogin: string | und
   ...agentLoginVariants(agentLogin),
 ];
 
+/** 决定评论的前后缀（decideOption / decideText 中英两种文案，拿占位符劈开）。 / The decision comment's prefix and suffix (decideOption / decideText in both languages, split at a placeholder). */
+const DECISION_AFFIXES: readonly (readonly [string, string])[] = (["zh", "en"] as Language[]).flatMap((lang) => {
+  const M = messages(lang);
+  return [M.decideOption("\u0000"), M.decideText("\u0000")].map((s) => {
+    const [pre, suf] = s.split("\u0000");
+    return [pre, suf] as const;
+  });
+});
+
+/**
+ * 一条评论正文是不是控制台发的人工决定（#1004 评审）：去空白后以 decideOption / decideText 的前缀开头、后缀结尾
+ * （中英两种文案都认），中间至少有一个字符。
+ * Whether a comment body is a console manual decision (#1004 review): once trimmed, it starts with the decideOption /
+ * decideText prefix and ends with the suffix (either language), with at least one character between.
+ */
+export const isDecisionBody = (body: string): boolean => {
+  const s = body.trim();
+  return DECISION_AFFIXES.some(([pre, suf]) => s.length > pre.length + suf.length && s.startsWith(pre) && s.endsWith(suf));
+};
+
+/** latestStuck 的结果。 / latestStuck's result. */
+export type StuckState = { reason: string; options: DecisionOption[]; found: boolean; decided: boolean };
+
 /**
  * 找最新一条卡住评论（#1004）：bodiesBy 先按作者过滤（登录名不分大小写，undefined 忽略），从后往前取第一条
  * 含 needs-human 标记、或有 `## 选项` 小节标题行的正文；options 按原文解析（小节畸形就是空数组，弹窗据此退回
@@ -61,12 +85,15 @@ export const stuckLogins = (viewer: string | undefined, agentLogin: string | und
  * fall back to the textbox), while the reason drops the marker-only lines, goes through redact, and is capped at
  * 4000 by UTF-16 code units (backing off one when the cut would split a surrogate pair). Nothing found returns
  * { reason: "", options: [] }.
+ * found 表示找到了卡住评论；decided 表示那条之后已有可信作者写的决定评论（isDecisionBody）——decide 据此回 409，
+ * GET 原样带出，两边走同一条判断。 / found says a stuck comment exists; decided says a trusted author's decision
+ * comment (isDecisionBody) follows it — decide answers 409 on it and GET passes it through, both on one check.
  */
 export const latestStuck = (
   comments: readonly ForgeComment[],
   logins: readonly (string | undefined)[],
   redact: (s: string) => string,
-): { reason: string; options: DecisionOption[] } => {
+): StuckState => {
   const bodies = bodiesBy(comments, logins);
   for (let i = bodies.length - 1; i >= 0; i--) {
     const body = bodies[i];
@@ -78,7 +105,8 @@ export const latestStuck = (
     // line on its own); the body is agent output, so redact before the cut — a secret straddling it never survives
     // as a half (the todo-panel order).
     const reason = clip(redact(body.split("\n").filter((line) => line.trim() !== NEEDS_HUMAN_MARK).join("\n").trim()), STUCK_REASON_MAX);
-    return { reason, options: parseDecisionOptions(body) };
+    const decided = bodies.slice(i + 1).some(isDecisionBody);
+    return { reason, options: parseDecisionOptions(body), found: true, decided };
   }
-  return { reason: "", options: [] };
+  return { reason: "", options: [], found: false, decided: false };
 };

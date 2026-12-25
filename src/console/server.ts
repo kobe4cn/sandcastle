@@ -285,7 +285,9 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         try {
           const stuck = latestStuck(o.decide.forge.issueComments(id), stuckLogins(o.decide.viewer, o.decide.agentLogin), redact);
           res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-          res.end(`${JSON.stringify(stuck)}\n`);
+          // 带出 decided（卡住评论之后已有决定，decide 会回 409），判断与 decide 同一个 latestStuck。 / Passes
+          // decided through (a decision already follows the stuck comment, decide would 409), the same latestStuck as decide.
+          res.end(`${JSON.stringify({ reason: stuck.reason, options: stuck.options, decided: stuck.decided })}\n`);
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           deny(res, 502, t(`sandpipe ui：读卡住评论失败：${redact(message)}`, `sandpipe ui: failed to read the stuck comment: ${redact(message)}`));

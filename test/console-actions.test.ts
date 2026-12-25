@@ -310,9 +310,14 @@ const commentsFor = (): ForgeComment[] => [
 ];
 
 /** 记录调用的假 forge：commentIssue 可注入抛错（验 502），读与写都只记录。 / A call-recording fake forge: commentIssue can be made to throw (for the 502 case), reads and writes are only recorded. */
-const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error }) => {
-  const calls = { reads: 0, comments: [] as string[], removed: [] as string[], added: [] as string[] };
+const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; stuckIssues?: number[] }) => {
+  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[] };
   const forge = {
+    // 带 stuck 标签的 open 议题（默认只有 ISSUE）。 / Open issues carrying the stuck label (ISSUE only by default).
+    listOpenIssues: (labels: string[]) => {
+      calls.listed.push(labels);
+      return (o.stuckIssues ?? [Number(ISSUE)]).map((number) => ({ number, title: "", body: "", labels, updatedAt: "" }));
+    },
     issueComments: (): ForgeComment[] => {
       calls.reads++;
       return o.comments;
@@ -325,6 +330,7 @@ const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error }) =
       calls.added.push(label);
     },
     removeLabel: (id: string, label: string): void => {
+      if (o.failRemove) throw o.failRemove;
       calls.removed.push(label);
     },
     viewerLogin: (): string => HOST_LOGIN,
@@ -352,6 +358,26 @@ const decideDeps = (forge: Forge): { deps: DecideDeps; refreshes: () => number }
 /** 带三道门与表单类型的 POST。 / A POST with all three gates and the form content type. */
 const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string, contentType = "application/x-www-form-urlencoded"): Promise<{ status: number | undefined; body: string }> =>
   rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, contentType, body });
+
+/** 断言一次 decide 回 409：只读了 stuck 标签列表，没发评论、没动标签、没刷新，日志一行 ok:false。 / Asserts one decide answers 409: only the stuck-label listing was read, nothing posted, no label touched, no refresh, one ok:false log line. */
+const expectConflict = async (k: { comments: ForgeComment[]; stuckIssues?: number[]; form: string }): Promise<void> => {
+  const root = tempDir();
+  const { forge, calls } = fakeDecideForge({ comments: k.comments, stuckIssues: k.stuckIssues });
+  const { deps, refreshes } = decideDeps(forge);
+  const c = await started({ root, decide: deps });
+  const cookie = await cookieFor(c);
+  const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), k.form);
+  expect(r.status, k.form).toBe(409);
+  expect((JSON.parse(r.body) as { ok: boolean }).ok).toBe(false);
+  expect(calls.listed).toEqual([[DEFAULT_LABELS.stuck]]);
+  expect(calls.comments).toEqual([]);
+  expect(calls.removed).toEqual([]);
+  expect(calls.added).toEqual([]);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(refreshes()).toBe(0);
+  const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+  expect(lines).toEqual([expect.objectContaining({ action: "decide", target: ISSUE, ok: false })]);
+};
 
 describe("人工决定路由（#1004）", () => {
   it("choice=B 过三道门后发决定评论、摘 stuck / ready-for-human、从不加 decided；成功后立即刷新待办；日志记一行 decide（验收标准 1）", async () => {
@@ -498,6 +524,31 @@ describe("人工决定路由（#1004）", () => {
     expect(calls.removed).toEqual([]);
     const line = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim();
     expect(line).not.toContain(secret);
+  });
+
+  it("议题没有 stuck 标签回 409（kobe4cn PR 意见）：text 与 choice 都不发评论不摘标签，日志照记 ok:false", async () => {
+    await expectConflict({ comments: commentsFor(), stuckIssues: [1], form: `text=${encodeURIComponent("就按 A")}` });
+    await expectConflict({ comments: commentsFor(), stuckIssues: [], form: "choice=A" });
+  });
+
+  it("没有可信作者的卡住评论回 409（只有陌生作者伪装的不算）：text 也不发", async () => {
+    await expectConflict({ comments: commentsFor().filter((c) => c.body !== STUCK_BODY), form: `text=${encodeURIComponent("就按 A")}` });
+  });
+
+  it("卡住评论之后已有可信作者的决定评论回 409：中英两种文案都认，choice 与 text 都不再发", async () => {
+    await expectConflict({ comments: [...commentsFor(), { body: "Decision: A (via console)", author: { login: HOST_LOGIN, bot: false } }], form: "choice=B" });
+    await expectConflict({ comments: [...commentsFor(), { body: "决定：先补测试（经控制台）", author: { login: HOST_LOGIN, bot: false } }], form: `text=${encodeURIComponent("再来一次")}` });
+  });
+
+  it("卡住评论之前的旧决定评论不算数：再次卡住后照样能决定", async () => {
+    const root = tempDir();
+    const comments = [{ body: "决定：A（经控制台）", author: { login: HOST_LOGIN, bot: false } }, ...commentsFor()];
+    const { forge, calls } = fakeDecideForge({ comments });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    expect((await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B")).status).toBe(200);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
   });
 
   it("没接上 decide（项目配置或身份取不到）：decide 回 503、stuck 回 503，都不碰 forge", async () => {
