@@ -638,6 +638,13 @@ describe("startConsole", () => {
     // 列表与标题全走 createElement / textContent（标题是 forge 数据，不可信）；重画先清空。 / List and titles
     // go through createElement / textContent (titles are forge data, untrusted); a redraw clears first.
     expect(page).toContain('txt.textContent = "#" + it.number + " " + it.title;');
+    // 每个议题一行：label 外面套块级 div 再挂进列表（label 是行内元素，直接挂会挤成一段折行）。 / One issue
+    // per row: each label is wrapped in a block-level div before joining the list (a bare inline label would
+    // run together into one wrapped paragraph).
+    expect(page).toContain('var row = document.createElement("div");');
+    expect(page).toContain("row.appendChild(lab);");
+    expect(page).toContain("list.appendChild(row);");
+    expect(page).not.toContain("list.appendChild(lab);");
     expect(page).toContain("while (list.firstChild) list.removeChild(list.firstChild);");
     // 勾选状态进 data-num，勾选集合按它取（议题号不进 innerHTML）。 / Tick state rides data-num and the ticked
     // set reads from it (issue numbers never enter innerHTML).

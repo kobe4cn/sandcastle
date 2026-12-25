@@ -1941,7 +1941,11 @@ function renderSettings() {
     txt.textContent = "#" + it.number + " " + it.title;
     lab.appendChild(box);
     lab.appendChild(txt);
-    list.appendChild(lab);
+    // 每个议题单独一行：label 是行内元素，外面套块级 div 再挂进列表。 / One issue per row: the inline label is
+    // wrapped in a block-level div before joining the list.
+    var row = document.createElement("div");
+    row.appendChild(lab);
+    list.appendChild(row);
   }
   document.getElementById("scope-save").hidden = scopeChecked().length === 0;
   document.getElementById("scope-error").hidden = true;

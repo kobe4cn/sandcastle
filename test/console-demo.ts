@@ -62,9 +62,16 @@ export const commentsFor = (): ForgeComment[] => [
  * after a decision on the page the log shows the comment body and the labels removed).
  */
 export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
-  const labelsByIssue = new Map<number, string[]>([[Number(ISSUE), [DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]]]);
+  // 第二个开着的议题 #960 不带待办四类标签（不进待办面板），只让设置页的勾选列表有两行以上（#1058 评审意见 1）。
+  // / The second open issue #960 carries none of the four to-do labels (stays out of the to-do panel); it only gives
+  // the settings checklist more than one row (review note 1 on #1058).
+  const labelsByIssue = new Map<number, string[]>([
+    [Number(ISSUE), [DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]],
+    [960, [DEFAULT_LABELS.readyForAgent]],
+  ]);
+  const titles = new Map<number, string>([[960, "设置页勾选列表每个议题单独占一行"]]);
   const calls = { comments: [] as string[], removed: [] as string[], added: [] as string[] };
-  const issue = (number: number): ForgeIssue => ({ number, title: "要人拍板：接入方式选哪个", body: "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
+  const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? "要人拍板：接入方式选哪个", body: "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
     issueComments: (): ForgeComment[] => o.comments,
