@@ -3824,34 +3824,71 @@ function depsViewOk(v) {
 function dCoord(v) {
   return typeof v === "number" && isFinite(v) && v >= 0 ? v : 0;
 }
-// 一条依赖边的正交折线（纯函数，坐标是节点左上角 + 层号）。Blocked by 走节点中线、竖线在列间空隙中间；Parent
-// 走节点下沿往上 10px、竖线在列间空隙靠左四分之一处——两种边同一对节点也不共用任何一段，Parent 横线也不会和
+// 一条依赖边的正交折线（纯函数，坐标是节点左上角 + 层号）。Blocked by 出线在节点上部、入线在中线附近、竖线在列间空隙中间；Parent
+// 走节点下沿附近、竖线在列间空隙靠左四分之一处——两种边同一对节点也不共用任何一段，Parent 横线也不会和
 // 进同一行的 Blocked by 横线在同一高度汇合（浏览器验收：否则虚线被实线盖住、读成「父议题挡了它」）。跨多层的
-// 边走目标行上方的走廊（目标行顶 − 12；Parent 用 − 18）。回边（目标层 ≤ 源层，只在环上出现）也走走廊，最后
+// 边走目标行上方的走廊（目标行顶往上 10–22，按 cor 错开）。回边（目标层 ≤ 源层，只在环上出现）也走走廊，最后
 // 从上往下落在目标顶边，箭头朝内，不从左边朝外、不穿目标节点、第 0 层也不出画布。 / One dependency edge's
 // orthogonal polyline (pure; coordinates are the node's top-left plus its layer). Blocked by runs at the node's
 // midline with its vertical mid-gap; Parent runs 10px above the node's bottom with its vertical a quarter into the
 // gap — so the two kinds never share a segment even on the same pair, and a Parent horizontal never meets a
 // Blocked by entering the same row at the same height (browser check: otherwise the dash hid under the solid line
-// and read as "the parent blocks it"). Cross-multi-layer edges take the corridor above the target row (its top
-// − 12; Parent − 18). A back edge (target layer ≤ source layer, only on cycles) takes the corridor too and drops
+// and read as "the parent blocks it"). Cross-multi-layer edges take the corridor above the target row (10–22
+// above its top, staggered by cor). A back edge (target layer ≤ source layer, only on cycles) takes the corridor too and drops
 // onto the target's top edge, arrow pointing in — never outward from its left, never across it, never off-canvas.
-function depsEdgePath(a, b, isParent, lane) {
+function depsEdgePath(a, b, isParent, lane, inn, cor) {
+  // 三个序号各管一处错开（都按 4 取模）：lane 是源在层内的序号，错开出线竖线；inn 是进同一目标的序号，错开
+  // 入线高度与跨层边的末段竖线；cor 是走同一行走廊的序号，错开走廊横线。出线高度（中线上方）与入线高度（中线
+  // 附近、Parent 在下沿）在一行里从不相等，所以一个节点的出线横线和别的边进同一行的横线在列间空隙里不会重合
+  // （浏览器验收：#10 → #12 与 #20 → #21 在空隙里同高重合一段）。 / Three indices each stagger one thing (all mod
+  // 4): lane — the source's index within its layer — staggers outgoing verticals; inn — the index among edges into
+  // one target — staggers entry heights and the cross-layer final vertical; cor — the index among edges sharing a
+  // row's corridor — staggers the corridor horizontal. Exit heights (above the midline) never equal entry heights
+  // (around the midline, Parent near the bottom) within a row, so a node's outgoing horizontal never overlaps
+  // another edge entering that row inside the gap (browser check: #10 → #12 and #20 → #21 overlapped there).
   var off = ((lane % 4) - 1.5) * 4;
-  var dy = isParent ? DN_H - 10 : DN_H / 2;
-  var x1 = a.x + DN_W, y1 = a.y + dy, y2 = b.y + dy;
+  var offIn = (((inn || 0) % 4) - 1.5) * 4;
+  var y1 = a.y + (isParent ? DN_H - 16 : 12);
+  var y2 = b.y + (isParent ? DN_H - 8 : 22 + ((inn || 0) % 4) * 4);
+  var x1 = a.x + DN_W;
   var x2 = isParent ? b.x : b.x - 6;
   var mx = x1 + (isParent ? DGAP_X / 4 : DGAP_X / 2) + off;
-  var cy = b.y - (isParent ? 18 : 12);
+  var cy = b.y - 10 - ((cor || 0) % 4) * 4 - (isParent ? 2 : 0);
   if (b.layer <= a.layer) {
-    var tx = b.x + DN_W / 2 + off * 2;
+    var tx = b.x + DN_W / 2 + offIn * 2;
     return "M" + x1 + " " + y1 + "H" + mx + "V" + cy + "H" + tx + "V" + (isParent ? b.y : b.y - 6);
   }
   if (b.layer - a.layer > 1) {
-    var mx2 = b.x - (isParent ? DGAP_X * 3 / 4 : DGAP_X / 2) + off;
+    var mx2 = b.x - (isParent ? 10 : 22) + offIn / 2;
     return "M" + x1 + " " + y1 + "H" + mx + "V" + cy + "H" + mx2 + "V" + y2 + "H" + x2;
   }
   return "M" + x1 + " " + y1 + "H" + mx + "V" + y2 + "H" + x2;
+}
+// 画布宽度（纯函数）：最右一层有回边时出线会往右拐进右侧空隙，多留一个列间空隙，回边竖线不被裁掉。 / Canvas
+// width (pure): a back edge out of the last layer turns right into the gutter, so keep one more gap for it — the
+// back edge's vertical isn't clipped.
+function depsCanvasW(maxLayer, gutter) {
+  return DPAD * 2 + (maxLayer + 1) * (DN_W + DGAP_X) - (gutter ? 0 : DGAP_X);
+}
+// 空层压掉（纯函数）：depsLayout 给环封顶的层号可能跳很远，按出现过的层号排名重新编号，层的先后不变、不留
+// 空列。 / Empty layers collapse (pure): depsLayout's capped cycle layer can jump far, so renumber by the rank of
+// the layers that occur — order kept, no blank columns.
+function depsDenseLayers(nodes) {
+  var seen = [];
+  var have = Object.create(null);
+  for (var k = 0; k < nodes.length; k++) {
+    var q = nodes[k];
+    if (q === null || typeof q !== "object") continue;
+    var l = dCoord(q.layer);
+    if (have[l] !== true) {
+      have[l] = true;
+      seen.push(l);
+    }
+  }
+  seen.sort(function (x, y) { return x - y; });
+  var out = Object.create(null);
+  for (k = 0; k < seen.length; k++) out[seen[k]] = k;
+  return out;
 }
 function renderDeps(snap) {
   var wrap = document.getElementById("deps-wrap");
@@ -3931,10 +3968,11 @@ function renderDeps(snap) {
   var perLayer = Object.create(null);
   var maxLayer = 0, maxRow = 0;
   var i, n;
+  var dense = depsDenseLayers(nodes);
   for (i = 0; i < nodes.length; i++) {
     n = nodes[i];
     if (n === null || typeof n !== "object" || !isIssueNum(n.number)) continue;
-    var layer = dCoord(n.layer), rowN = dCoord(n.row);
+    var layer = dense[dCoord(n.layer)] || 0, rowN = dCoord(n.row);
     pos[n.number] = { x: DPAD + layer * (DN_W + DGAP_X), y: DPAD + rowN * (DN_H + DGAP_Y), layer: layer };
     laneIdx[n.number] = perLayer[layer] || 0;
     perLayer[layer] = (perLayer[layer] || 0) + 1;
@@ -3952,7 +3990,14 @@ function renderDeps(snap) {
       if (rr !== null && typeof rr === "object" && typeof rr.issue === "string") runningNums[rr.issue] = true;
     }
   }
-  var W = DPAD * 2 + (maxLayer + 1) * (DN_W + DGAP_X) - DGAP_X;
+  var gutter = false;
+  for (i = 0; i < edges.length; i++) {
+    var ge = edges[i];
+    if (ge === null || typeof ge !== "object") continue;
+    var ga = pos[ge.from], gb = pos[ge.to];
+    if (ga !== undefined && gb !== undefined && gb.layer <= ga.layer && ga.layer === maxLayer) gutter = true;
+  }
+  var W = depsCanvasW(maxLayer, gutter);
   var H = DPAD * 2 + (maxRow + 1) * (DN_H + DGAP_Y) - DGAP_Y;
   var svg = document.createElementNS(SVGNS, "svg");
   svg.setAttribute("role", "img");
@@ -3983,13 +4028,23 @@ function renderDeps(snap) {
   // cross-multi-layer ones (to.layer - from.layer > 1) take the corridor above the target row (its top − 12),
   // never through intermediate nodes (§5).
   var drawn = 0, edgeDrawn = 0;
+  // 进同一目标的序号（inn）与走同一行走廊的序号（cor）：见 depsEdgePath。 / The index among edges into one
+  // target (inn) and among edges sharing a row's corridor (cor): see depsEdgePath.
+  var innC = Object.create(null), corC = Object.create(null);
   for (i = 0; i < edges.length; i++) {
     var e = edges[i];
     if (e === null || typeof e !== "object") continue;
     var a = pos[e.from], b = pos[e.to];
     if (a === undefined || b === undefined) continue;
     var isParent = e.kind === "parent";
-    var dd = depsEdgePath(a, b, isParent, laneIdx[e.from] || 0);
+    var inn = innC[e.to] || 0;
+    innC[e.to] = inn + 1;
+    var cor = 0;
+    if (b.layer <= a.layer || b.layer - a.layer > 1) {
+      cor = corC[b.y] || 0;
+      corC[b.y] = cor + 1;
+    }
+    var dd = depsEdgePath(a, b, isParent, laneIdx[e.from] || 0, inn, cor);
     var p = document.createElementNS(SVGNS, "path");
     p.setAttribute("class", isParent ? "dedge parent" : "dedge");
     p.setAttribute("d", dd);
