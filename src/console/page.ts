@@ -1679,7 +1679,7 @@ function openPause(num, pause) {
   err.textContent = "";
   err.hidden = true;
   document.getElementById("pa-heading").textContent = PA.title.split("{n}").join("#" + paIssue);
-  document.getElementById("pa-cons").textContent = (pause ? PA.consPause : PA.consResume).split("{n}").join("#" + paIssue);
+  document.getElementById("pa-cons").textContent = (pause ? PA.consPause : PA.consResume).split("{n}").join(paIssue);
   document.getElementById("pa-run-text").textContent = PA.run;
   document.getElementById("pause-dlg").showModal();
 }
@@ -1748,7 +1748,7 @@ function submitPause() {
       // the button's text flips all the same.
       if (last) renderInbox(last);
       if (routedIssue !== null) renderIssue(routedIssue);
-      toast((subPause ? PA.toastPause : PA.toastResume).split("{n}").join("#" + subIssue));
+      toast((subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue));
     } else if (seq === paSeq) {
       paBusy = false;
       setPauseBusy(false);

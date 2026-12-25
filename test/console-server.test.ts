@@ -482,13 +482,18 @@ describe("startConsole", () => {
     // goes through textContent (the issue number comes from the snapshot / URL, untrusted), {n} swapped whole via
     // split().join().
     expect(page).toContain('document.getElementById("pa-heading").textContent = PA.title.split("{n}").join("#" + paIssue);');
-    expect(page).toContain('document.getElementById("pa-cons").textContent = (pause ? PA.consPause : PA.consResume).split("{n}").join("#" + paIssue);');
+    // 模板自带 #，替换值不能再补 # / the template already carries the #, the swapped value must not add another
+    expect(page).not.toContain('(pause ? PA.consPause : PA.consResume).split("{n}").join("#"');
+    expect(page).toContain('document.getElementById("pa-cons").textContent = (pause ? PA.consPause : PA.consResume).split("{n}").join(paIssue);');
     // 入口两处：⋯ 菜单项（文案随 pausedHere 切、议号不过 isIssueNum 就禁用）和议题页按钮（议题在快照里才
     // 显示）。 / Two entries: the ⋯ menu item (text swapping by pausedHere, disabled unless the number passes
     // isIssueNum) and the issue-page button (shown only while the issue is in the snapshot).
     expect(page).toContain('menu.appendChild(inboxMenuItem(pausedHere[String(it.issue)] ? PA.resume : PA.pause, function () {');
     expect(page).toContain('openPause(String(it.issue), !pausedHere[String(it.issue)]);');
     expect(page).toContain('<button type="button" id="issue-pause" hidden></button>');
+    // 议题页按钮与下面的卡片之间留 16px（对齐卡片间距），走样式表、不写内联 style。 / The issue-page button keeps
+    // 16px to the card below (matching the card gap), via the stylesheet, no inline style.
+    expect(consoleStyle()).toContain("#issue-pause { margin:0 0 16px; }");
     expect(page).toContain("paBtn.hidden = !found;");
     expect(page).toContain("paBtn.textContent = pausedHere[num] ? PA.resume : PA.pause;");
     // 打开弹窗：议号不过 isIssueNum 不开；运行与否只看快照的 last.running。 / Opening: a number failing
@@ -523,7 +528,8 @@ describe("startConsole", () => {
     expect(sub).not.toContain("innerHTML");
     // 成功后重绘收件箱与议题页（菜单 / 按钮文字当场翻转）并弹确认 toast。 / On success the inbox and the issue
     // page redraw (the menu's / button's text flips on the spot) and a confirmation toast pops.
-    expect(page).toContain('toast((subPause ? PA.toastPause : PA.toastResume).split("{n}").join("#" + subIssue));');
+    expect(page).toContain('toast((subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue));');
+    expect(page).not.toContain('PA.toastResume).split("{n}").join("#"');
   });
 
   it("暂停 / 恢复弹窗英文文案（#1057）", () => {

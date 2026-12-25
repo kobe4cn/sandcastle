@@ -142,6 +142,9 @@ main button:hover { background:var(--surface-2); }
    项目没有间距变量。 / The card keeps the same gap to the two-column grid below as any other card: 16px
    matches .grid-2 / .stack's gap and the banner's bottom margin (the project has no spacing variable). */
 #inbox { margin:0 0 16px; }
+/* 议题页暂停 / 恢复按钮（#1057）与下面的卡片之间同样留 16px。 / The issue page's pause / resume button (#1057)
+   keeps the same 16px gap to the card below. */
+#issue-pause { margin:0 0 16px; }
 #inbox-list { margin:0; padding:0; list-style:none; }
 /* 行（§3 约 60px）：未读点、徽章、一句话、等待、主按钮、⋯ 六列网格，一句话一列撑满、超长省略；新事项的
    红淡底要盖过 hover，所以 ib-new 写在 hover 规则之后。 / Rows (§3, ~60px): the unread dot, badge, sentence,
