@@ -416,7 +416,18 @@ describe("startConsole", () => {
     // item is gone from a snapshot fetched after the submit, and a failed pull (todo.error) decides nothing —
     // never confirm on unsure ground.
     expect(page).toContain("var inboxPending = Object.create(null);");
-    expect(page).toContain("inboxPending[subRowKey] = { at: Date.now() };");
+    // 提交时刻在点下那一刻记（#1063 验收 5e）：服务端决定成功后紧接着（setImmediate）刷新待办，那次拉取的
+    // fetchedAt 晚于点下、早于浏览器收到响应——响应回来后才记 Date.now() 的话即时那次永远不算确认，toast 要等
+    // 下一轮定时拉取。
+    // / The submit time is noted at the click (#1063, check 5e): right after a successful decision the server
+    // refreshes the to-do panel (setImmediate), so that pull's fetchedAt is after the click but before the browser
+    // receives the response — noting Date.now() only once the response arrives would never let that pull confirm,
+    // and the toast would wait for the next timed pull.
+    expect(page).toContain("inboxPending[subRowKey] = { at: subAt };");
+    expect(page).not.toContain("inboxPending[subRowKey] = { at: Date.now() };");
+    const submitAt = page.indexOf("function submitDecide()");
+    const clickPart = page.slice(submitAt, page.indexOf('fetch("/api/nonce")', submitAt));
+    expect(clickPart).toContain("var subAt = Date.now();");
     expect(page).toContain("if (inboxPending[key] !== undefined) {");
     expect(page).toContain("if (todo && !todo.error && todo.fetchedAt) {");
     expect(page).toContain('toast(DC.toast.split("{n}").join(goneIssue));');

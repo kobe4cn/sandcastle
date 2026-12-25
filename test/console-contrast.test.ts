@@ -77,4 +77,33 @@ describe("consoleStyle 深色 token 对比度", () => {
       expect(contrast(hex, bg), `--${name} ${hex} 对 / vs --bg ${bg}: ${contrast(hex, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  // 危险按钮的文字画在 --action 上，表头 / kbd / 输入框等文字画在 --surface-2 上（page-style.ts 的 th、kbd、
+  // #cmdk-input），这两组底色是 --surface / --bg 之外的文字底，§9 的 4.5:1 也要对它们成立。
+  // The danger button draws its text on --action, and table headers / kbd / inputs draw text on --surface-2 (th,
+  // kbd, #cmdk-input in page-style.ts); these two are text backgrounds besides --surface / --bg, so §9's 4.5:1
+  // must hold against them too.
+  it("深色按钮文字 --on-action 对 --action 的对比度 ≥ 4.5:1 / dark button text --on-action contrasts ≥ 4.5:1 against --action", () => {
+    const onAction = manual["on-action"];
+    const action = manual["action"];
+    expect(onAction, "缺 token / missing token: --on-action").toBeTruthy();
+    expect(action, "缺 token / missing token: --action").toBeTruthy();
+    expect(
+      contrast(onAction, action),
+      `--on-action ${onAction} 对 / vs --action ${action}: ${contrast(onAction, action).toFixed(2)}:1`,
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("深色文字 token 对 --surface-2 的对比度 ≥ 4.5:1 / dark text tokens contrast ≥ 4.5:1 against --surface-2", () => {
+    const surface2 = manual["surface-2"];
+    expect(surface2, "缺 token / missing token: --surface-2").toBeTruthy();
+    for (const name of TEXT) {
+      const hex = manual[name];
+      expect(hex, `缺 token / missing token: --${name}`).toBeTruthy();
+      expect(
+        contrast(hex, surface2),
+        `--${name} ${hex} 对 / vs --surface-2 ${surface2}: ${contrast(hex, surface2).toFixed(2)}:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });

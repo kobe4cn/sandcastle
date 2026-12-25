@@ -1444,7 +1444,7 @@ function updateDecideConsequence() {
 // 提交决定（#1008 验收标准 1）：先 GET /api/nonce 取一次性 nonce，再 POST /api/decide/<n>（choice= / text=
 // 表单编码，nonce 放 x-sandpipe-nonce 头，议号过 encodeURIComponent）。点下这一刻就把决定定格（打回意见
 // 1）：choice / text 先捕获，busy 置位锁死全部控件，nonce 回来后拼请求体只用捕获值、不再读界面——否则
-// nonce 往返的窗口里改选，发出去的就是改选后的值。成功：记 inboxPending[行键] = 时刻、关弹窗（close 会把
+// nonce 往返的窗口里改选，发出去的就是改选后的值。成功：记 inboxPending[行键] = 点下时刻、关弹窗（close 会把
 // 焦点还回触发行）、立即重绘收件箱——行换「已提交」禁用态，快照确认前一直在；失败：弹窗里显示服务端的
 // 原因、行不动，busy 清掉后按当前状态重算可用性。两条出路（含 catch）都清 busy、解锁控件，Esc 中途关掉
 // 再打开也会在 openDecide 里复位。两步请求都先看 r.ok——服务端在路由之前拒掉的请求（403 跨源 / Host /
@@ -1456,7 +1456,7 @@ function updateDecideConsequence() {
 // The decision freezes at the click (review note 1): choice / text captured up front, busy set locking every
 // control, and the request body built only from the captured values once the nonce returns — never re-read from
 // the UI, otherwise a re-pick inside the nonce round-trip would leak into the posted body. On success:
-// inboxPending[row key] = time noted, the dialog closed (close hands focus back to the trigger row) and the
+// inboxPending[row key] = the click time noted, the dialog closed (close hands focus back to the trigger row) and the
 // inbox redrawn at once — the row swaps to the disabled "submitted" state until a snapshot confirms it. On
 // failure the dialog shows the server's reason and the row stays put, with busy cleared and availability
 // recomputed from the current state. Both exits (catch included) clear busy and unlock, and an Esc closed
@@ -1482,6 +1482,14 @@ function submitDecide() {
   var subRowKey = decRowKey;
   var subIssue = decIssue;
   var seq = decSeq;
+  // 待确认的提交时刻也在点下这一刻记（#1063）：服务端决定成功后紧接着（setImmediate）刷新待办，那次拉取的
+  // fetchedAt 晚于点下、早于浏览器收到响应——等响应回来再记 Date.now() 的话即时那次永远不算确认，toast 要拖到
+  // 下一轮定时拉取。
+  // / The pending submit time is noted at the click too (#1063): right after a successful decision the server
+  // refreshes the to-do panel (setImmediate), so that pull's fetchedAt falls after the click but before the
+  // browser receives the response — noting Date.now() once the response arrives would never let that pull
+  // confirm, leaving the toast for the next timed pull.
+  var subAt = Date.now();
   decBusy = true;
   setDecideBusy(true);
   // 非 ok 响应转成带 shown 的拒绝，让后面的 then 全跳过、直达 catch。 / A non-ok response becomes a rejection
@@ -1515,7 +1523,7 @@ function submitDecide() {
     return r.json();
   }).then(function (out) {
     if (out.ok) {
-      if (subRowKey !== null) inboxPending[subRowKey] = { at: Date.now() };
+      if (subRowKey !== null) inboxPending[subRowKey] = { at: subAt };
       if (seq === decSeq) {
         decBusy = false;
         setDecideBusy(false);
