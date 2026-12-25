@@ -137,6 +137,23 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— #1082：gatherFor 补 issueUrl，放行弹窗里的议题链接在演示里显示得出来——带 PR 的 prOpen 项带 https 的
+  // url（弹窗只认 https，page.ts 的 openAllow）。
+  // —— #1082: gatherFor carries issueUrl, so the allow dialog's issue link shows in the demo — the PR-carrying
+  // prOpen item carries an https url (the dialog only takes https, page.ts's openAllow).
+  it("待办 prOpen 项带议题链接（#1082）：等审议题那一项的 url 以 https:// 开头，放行弹窗的议题链接在演示里能显示", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    const row = snap.todo?.items.find((i) => i.kind === "prOpen" && i.issue === PR_OPEN_ISSUE && i.pr?.id === PR_OPEN_PR);
+    expect(row).toBeDefined();
+    expect(row?.url).toMatch(/^https:\/\//);
+    todo.close();
+  });
+
   it("--stale（验收标准 1）：过期租约的首帧 controller 为 offline，页面仍带离线横幅元素（HTML 里始终 hidden，亮不亮由脚本按快照决定）", async () => {
     const root = tempDir();
     seedConsoleDemo(root, { stale: true });
