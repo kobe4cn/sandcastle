@@ -3824,6 +3824,35 @@ function depsViewOk(v) {
 function dCoord(v) {
   return typeof v === "number" && isFinite(v) && v >= 0 ? v : 0;
 }
+// 一条依赖边的正交折线（纯函数，坐标是节点左上角 + 层号）。Blocked by 走节点中线、竖线在列间空隙中间；Parent
+// 走节点下沿往上 10px、竖线在列间空隙靠左四分之一处——两种边同一对节点也不共用任何一段，Parent 横线也不会和
+// 进同一行的 Blocked by 横线在同一高度汇合（浏览器验收：否则虚线被实线盖住、读成「父议题挡了它」）。跨多层的
+// 边走目标行上方的走廊（目标行顶 − 12；Parent 用 − 18）。回边（目标层 ≤ 源层，只在环上出现）也走走廊，最后
+// 从上往下落在目标顶边，箭头朝内，不从左边朝外、不穿目标节点、第 0 层也不出画布。 / One dependency edge's
+// orthogonal polyline (pure; coordinates are the node's top-left plus its layer). Blocked by runs at the node's
+// midline with its vertical mid-gap; Parent runs 10px above the node's bottom with its vertical a quarter into the
+// gap — so the two kinds never share a segment even on the same pair, and a Parent horizontal never meets a
+// Blocked by entering the same row at the same height (browser check: otherwise the dash hid under the solid line
+// and read as "the parent blocks it"). Cross-multi-layer edges take the corridor above the target row (its top
+// − 12; Parent − 18). A back edge (target layer ≤ source layer, only on cycles) takes the corridor too and drops
+// onto the target's top edge, arrow pointing in — never outward from its left, never across it, never off-canvas.
+function depsEdgePath(a, b, isParent, lane) {
+  var off = ((lane % 4) - 1.5) * 4;
+  var dy = isParent ? DN_H - 10 : DN_H / 2;
+  var x1 = a.x + DN_W, y1 = a.y + dy, y2 = b.y + dy;
+  var x2 = isParent ? b.x : b.x - 6;
+  var mx = x1 + (isParent ? DGAP_X / 4 : DGAP_X / 2) + off;
+  var cy = b.y - (isParent ? 18 : 12);
+  if (b.layer <= a.layer) {
+    var tx = b.x + DN_W / 2 + off * 2;
+    return "M" + x1 + " " + y1 + "H" + mx + "V" + cy + "H" + tx + "V" + (isParent ? b.y : b.y - 6);
+  }
+  if (b.layer - a.layer > 1) {
+    var mx2 = b.x - (isParent ? DGAP_X * 3 / 4 : DGAP_X / 2) + off;
+    return "M" + x1 + " " + y1 + "H" + mx + "V" + cy + "H" + mx2 + "V" + y2 + "H" + x2;
+  }
+  return "M" + x1 + " " + y1 + "H" + mx + "V" + y2 + "H" + x2;
+}
 function renderDeps(snap) {
   var wrap = document.getElementById("deps-wrap");
   var sel = document.getElementById("deps-filter");
@@ -3960,16 +3989,7 @@ function renderDeps(snap) {
     var a = pos[e.from], b = pos[e.to];
     if (a === undefined || b === undefined) continue;
     var isParent = e.kind === "parent";
-    var x1 = a.x + DN_W, y1 = a.y + DN_H / 2, x2 = b.x - 6, y2 = b.y + DN_H / 2;
-    var mx = x1 + DGAP_X / 2 + (((laneIdx[e.from] || 0) % 4) - 1.5) * 4;
-    var dd;
-    if (!isParent && b.layer - a.layer > 1) {
-      var cy = b.y - 12;
-      var mx2 = b.x - DGAP_X / 2 + (((laneIdx[e.from] || 0) % 4) - 1.5) * 4;
-      dd = "M" + x1 + " " + y1 + "H" + mx + "V" + cy + "H" + mx2 + "V" + y2 + "H" + x2;
-    } else {
-      dd = "M" + x1 + " " + y1 + "H" + mx + "V" + y2 + "H" + x2;
-    }
+    var dd = depsEdgePath(a, b, isParent, laneIdx[e.from] || 0);
     var p = document.createElementNS(SVGNS, "path");
     p.setAttribute("class", isParent ? "dedge parent" : "dedge");
     p.setAttribute("d", dd);

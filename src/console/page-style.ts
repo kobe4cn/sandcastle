@@ -355,6 +355,10 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 /* ---------- 依赖图（#1067，§5 分层依赖图；§8：唯一允许横向滚动的图，颜色只用 token） / The dependency graph
    (#1067, §5's layered graph; §8: the only figure allowed horizontal scroll, colors through tokens only) ---------- */
 #deps-wrap { overflow-x:auto; }
+/* 「按父议题筛选」下拉按主题 token 着色：原生样式在深色主题下是浅色亮块（浏览器验收）。 / The "filter by
+   parent" dropdown is colored through theme tokens: the native look is a light block under the dark theme
+   (browser check). */
+#deps-filter { background:var(--surface); color:var(--fg); border:1px solid var(--border-strong); border-radius:var(--r); padding:4px 8px; font:inherit; }
 .ddeps { display:block; }
 .ddeps text { font-size:12px; }
 .dnode { cursor:pointer; }
