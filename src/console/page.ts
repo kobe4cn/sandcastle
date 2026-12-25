@@ -800,6 +800,38 @@ function inboxRowByKey(key) {
   }
   return null;
 }
+// 跨 2 秒重绘保留行内控件焦点（§8：菜单要能 Tab 到达，不能每帧把焦点甩回 body）：重绘前若焦点在某收件箱行的
+// 主按钮 / ⋯ / 菜单项上，记下行键和它在本行控件里的序号；重绘后按行键找回同一行、focus 同序号控件，找不到就不
+// 动。只管收件箱内部，全局 focusedRowKey / restoreRowFocus 的语义不变。 / Keep in-row control focus across the
+// 2-second redraw (§8: the menu must stay Tab-reachable instead of dropping focus to body every frame): before
+// the redraw, if focus sits on an inbox row's primary button / ⋯ / menu item, note the row key and that
+// control's index within the row; afterwards find the same row by key and focus the control at that index,
+// leaving things be when it's gone. Inbox-only: the global focusedRowKey / restoreRowFocus semantics stay put.
+var INBOX_CONTROLS = ".ib-primary, .ib-more, .ib-menu button";
+function inboxFocusNow() {
+  var a = document.activeElement;
+  var list = document.getElementById("inbox-list");
+  if (!a || !list || !list.contains(a)) return null;
+  for (var i = 0; i < list.children.length; i++) {
+    var row = list.children[i];
+    if (!row.contains(a) || row === a) continue;
+    var rowKey = row.getAttribute("data-row-key");
+    if (!rowKey || rowKey.indexOf("inbox:") !== 0) return null;
+    var controls = row.querySelectorAll(INBOX_CONTROLS);
+    for (var j = 0; j < controls.length; j++) {
+      if (controls[j] === a) return { key: rowKey.slice(6), at: j };
+    }
+    return null;
+  }
+  return null;
+}
+function inboxFocusBack(keep) {
+  if (keep === null) return;
+  var row = inboxRowByKey(keep.key);
+  if (!row) return;
+  var c = row.querySelectorAll(INBOX_CONTROLS)[keep.at];
+  if (c && document.activeElement !== c) c.focus();
+}
 function closeInboxMenu(backToTrigger) {
   var key = inboxMenuOpen;
   if (key === null) return;
@@ -945,6 +977,7 @@ function renderInbox(snap) {
     if (ra !== rb) return ra - rb;
     return (Number(b.waitedMs) || 0) - (Number(a.waitedMs) || 0);
   });
+  var keep = inboxFocusNow();
   var list = document.getElementById("inbox-list");
   list.textContent = "";
   // 新出现的需要动作项（§6）：高亮 3 秒 + aria-live 各播报一句；首帧只记录。播报整句拼接（不 replace），
@@ -966,6 +999,7 @@ function renderInbox(snap) {
     }
     list.appendChild(inboxRow(it, key));
   });
+  inboxFocusBack(keep);
   if (announce.length > 0) document.getElementById("inbox-live").textContent = announce.join("\\n");
   // 未读的需要动作项数进标签页标题（§1 的 (N) Sandcastle，0 个只写 Sandcastle）。
   // The unread action-level count rides the tab title (§1's (N) Sandcastle; with 0 just Sandcastle).

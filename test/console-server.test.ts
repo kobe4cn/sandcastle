@@ -276,6 +276,18 @@ describe("startConsole", () => {
     // Esc, focusing the first menu item and the 3-second fade all miss the row.
     expect(page).toContain('focusRow(li, openTarget, "inbox:" + key);');
     expect(page).toContain('getAttribute("data-row-key") === "inbox:" + key');
+    // 跨 2 秒重绘保留行内控件焦点（§8 菜单可 Tab 到达）：重绘前记下焦点所在收件箱行的键和第几个控件
+    // （主按钮 / ⋯ / 菜单项），重绘后按行键找回同一行再 focus 同序号控件；全局 focusedRowKey 语义不动。
+    // Keep in-row control focus across the 2-second redraw (§8: the menu is Tab-reachable): before the redraw
+    // note the focused inbox row's key and which control (primary / ⋯ / menu item) held focus, afterwards find
+    // the same row by key and refocus the control at that index; the global focusedRowKey semantics stay put.
+    expect(page).toContain('var INBOX_CONTROLS = ".ib-primary, .ib-more, .ib-menu button";');
+    expect(page).toContain("var keep = inboxFocusNow();");
+    expect(page).toContain("inboxFocusBack(keep);");
+    const render = page.slice(page.indexOf("function renderInbox(snap)"), page.indexOf("// 队列面板"));
+    expect(render.indexOf("var keep = inboxFocusNow();")).toBeGreaterThan(0);
+    expect(render.indexOf("var keep = inboxFocusNow();")).toBeLessThan(render.indexOf('list.textContent = "";'));
+    expect(render.indexOf("inboxFocusBack(keep);")).toBeGreaterThan(render.indexOf("list.appendChild(inboxRow(it, key));"));
     // 超时（§1）标「已超时」+ 等待时长；标签页标题 (N) Sandcastle / Sandcastle。 / Overdue (§1) gets an
     // "overdue" flag next to the wait; the tab title reads (N) Sandcastle / Sandcastle.
     expect(page).toContain('over.className = "ib-overdue"');
