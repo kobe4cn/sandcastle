@@ -829,6 +829,27 @@ describe("startConsole", () => {
     expect(page).toContain(".seg.fail { fill:url(#tl-hatch)");
     expect(page).toContain(".tl-att-old");
     expect(page).toContain(".tl-x { fill:var(--action)");
+    // #1046 验收标准 2：SVG 按容器实际宽出图（不再有固定 760 的 viewBox），ResizeObserver 跟着卡片显示与
+    // 窗口变化重画；点段（无时长的开 PR 等）画成菱形（rotate(45) 的细块），不再占 48px 实心块。
+    // / #1046 acceptance 2: the SVG draws at the container's real width (no fixed 760 viewBox), a
+    // ResizeObserver redraws as the card shows or the window changes; point events (duration-less, like
+    // open-PR) draw as diamonds (rotate(45) thin marks), no longer 48px solid blocks.
+    expect(page).not.toContain('"0 0 760 ');
+    expect(page).toContain("clientWidth");
+    expect(page).toContain("ResizeObserver");
+    expect(page).toContain('rotate(45');
+    expect(page).toContain("seg-point");
+    // #1046 验收标准 3：刻度只取整步长（TICK_STEPS），时刻手拼 24 小时、不问浏览器 locale，单位「天」
+    // 走隐藏 span；数据表把点段的起止收成一个时刻（s.point 分叉）。字号只许 12/13/14/16/20（10/11px 清掉）。
+    // / #1046 acceptance 3: ticks take whole steps only (TICK_STEPS), times are hand-built 24h and never ask
+    // the browser's locale, the "day" unit goes through a hidden span; the data table folds a point's start
+    // and end into one moment (the s.point branch). Font sizes stay 12/13/14/16/20 (no 10/11px).
+    expect(page).toContain("TICK_STEPS");
+    expect(page).not.toContain("toLocaleTimeString");
+    expect(page).toContain('<span id="u-d" hidden>天</span>');
+    expect(page).toContain("s.point ?");
+    expect(page).not.toContain("font-size:10px");
+    expect(page).not.toContain("font-size:11px");
   });
 
   it("日志尾部：日志区骨架、隐藏文案 span、可聚焦色块与 2 秒轮询的脚本模式都在页面里（#1031 验收标准 2）", () => {
@@ -979,6 +1000,9 @@ describe("startConsole", () => {
       expect(page).toContain(">PR acceptance</span>");
       expect(page).toContain(">attempt {n}</span>");
       expect(page).toContain(">{n} runs</span>");
+      // 时间线 #1046：刻度单位「天」的英文隐藏 span。 / Timeline #1046: the English hidden span for the
+      // "day" tick unit.
+      expect(page).toContain('<span id="u-d" hidden>d</span>');
       // 日志尾部（#1031 验收标准 2）：标题尾段、暂停跟随、新行浮条与已清理的英文文案。 / The log tail
       // (acceptance 2 on #1031): the title tail, following paused, the new-lines bar, and pruned copy in English.
       expect(page).toContain("log tail, 200 lines · redacted");

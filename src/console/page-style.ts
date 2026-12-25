@@ -272,13 +272,19 @@ tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { backgr
 /* 失败：红斜纹（pattern 在客户端脚本里，底 --surface、纹 --action）。 / Failures: the red hatch (the pattern
    lives in the client script, --surface ground, --action stripes). */
 .seg.fail { fill:url(#tl-hatch); stroke:var(--action); }
+/* 点段菱形：空心（surface 底）、细描边——状态色由 .seg.done / .running / .fail 的 stroke 给（#1046：无时长的
+   段不占 48 实心块）。 / A point diamond: hollow (surface ground) with a thin stroke — the status color comes
+   from .seg.done / .running / .fail's stroke (#1046: a duration-less segment never takes a 48px solid block). */
+.seg.seg-point { fill:var(--surface); stroke-width:1.5; }
 /* 还没轮到的泳道段：虚线空框（§5）。 / A lane's not-yet segment: a dashed empty box (§5). */
 .seg.todo { fill:none; stroke:var(--border); stroke-dasharray:3 3; }
 /* 重试叠放里旧的更淡（§5）。 / Older rows in a retry stack are fainter (§5). */
 .seg.retry-old { opacity:.75; }
-.tl-x { fill:var(--action); font-size:11px; font-weight:600; }
-.tl-att-num { fill:var(--fg); font-size:11px; }
-.tl-att-old { font-size:10px; }
+/* SVG 字号一律 12（§3 字号表的最小档，#1046 清掉了 10/11px）。 / SVG type is 12 across the board (the
+   smallest step in §3's font table, #1046 removed the 10/11px). */
+.tl-x { fill:var(--action); font-size:12px; font-weight:600; }
+.tl-att-num { fill:var(--fg); font-size:12px; }
+.tl-att-old { font-size:12px; }
 .tl-live { stroke:var(--running); stroke-dasharray:3 2; stroke-width:1.5; }
 #tl-details { margin-top:10px; }
 #tl-details summary { cursor:pointer; color:var(--muted); }

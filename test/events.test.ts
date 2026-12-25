@@ -4,7 +4,7 @@
 // an exit code never decides the class alone), appendEvent's line-by-line appends with redaction, deliveryAgeMs reading the age off a delivery id.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
@@ -356,6 +356,23 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
       `${readFileSync(file, "utf8")}${JSON.stringify({ at: "2026-11-29T00:01:00.000Z", phase: "gate", class: "code", reason: "x", profile: 5 })}\n${JSON.stringify({ at: "2026-11-29T00:02:00.000Z", phase: "gate", class: "code", reason: "x", until: [] })}\n`,
     );
     expect(readEvents(root)).toHaveLength(1);
+  });
+
+  it("readEvents 超过 maxBytes 只读末尾：半行丢掉、整行保留，不当作没有（#1046）", () => {
+    const root = tempDir();
+    const file = join(root, EVENTS_FILE);
+    mkdirSync(dirname(file), { recursive: true });
+    const filler = `{"filler":"${"x".repeat(200)}"}`;
+    const old = JSON.stringify({ at: "2026-11-29T00:00:00.000Z", issue: "42", phase: "implement", class: "transient", reason: "old" });
+    const fresh = JSON.stringify({ at: "2026-11-29T00:01:00.000Z", issue: "42", phase: "gate", class: "code", reason: "fresh" });
+    writeFileSync(file, `${filler}\n${old}\n${fresh}\n`);
+    // 上限卡在垫行中间：没读到文件开头，垫行只剩半行丢掉，后面两行完整保留（旧实现超限直接回空）。
+    // / The cap lands inside the filler: the read didn't reach the file's start, so the filler's half line is
+    // dropped and the two complete rows stay (the old code returned nothing once over the cap).
+    expect(readEvents(root, filler.length)).toEqual([JSON.parse(old), JSON.parse(fresh)]);
+    // 上限从 old 行中间开始读：old 只剩半行丢掉，fresh 完整保留。 / A cap starting inside old: only its half
+    // survives the cut and is dropped; fresh stays whole.
+    expect(readEvents(root, fresh.length + 31)).toEqual([JSON.parse(fresh)]);
   });
 
   it("mergeFailureClass：held（main-broken 挡下，ADR 0007）归 policy，其余按 reason 文本分类", () => {

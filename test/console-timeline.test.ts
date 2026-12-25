@@ -119,6 +119,90 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(tl.lanes.every((l) => l.lane === "implement" || l.lane === "gate" ? l.count === 1 : l.count === 0)).toBe(true);
   });
 
+  it("失败落在某次运行的时间窗内：归到那次运行、该段标 failed，不另立段、次数仍是会话数（#1046 验收标准 1）", () => {
+    const t0 = T(8), t1 = T(9);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(t0), phase: "implement", pr: false }],
+      usage: [{ at: iso(t1), phase: "implement", run: "implement-7-1" }],
+    }, NOW);
+    const before = laneOf(tl, "implement");
+    // 没有失败事件时这段是 done 的会话段（起点链退到交付开工时间）。 / Without a failure the segment is a done
+    // session (its start chains back to the delivery's start).
+    expect(before.count).toBe(1);
+    expect(before.segments[0]).toMatchObject({ start: t0, end: t1, status: "done" });
+    const claimed = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(t0), phase: "implement", pr: false }],
+      usage: [{ at: iso(t1), phase: "implement", run: "implement-7-1" }],
+      events: [fail(T(8, 50), "implement", { class: "transient" })],
+    }, NOW);
+    const impl = laneOf(claimed, "implement");
+    // 归到包含它的那次运行：还是一段（次数 = 会话数 1），起点链的起点保留，整段转 failed。 / It belongs to the
+    // run containing it: still one segment (count = the session count, 1), the chained start stays, the whole
+    // segment turns failed.
+    expect(impl.count).toBe(1);
+    expect(impl.segments).toHaveLength(1);
+    expect(impl.segments[0]).toMatchObject({ start: t0, end: t1, status: "failed", approx: true });
+    expect(impl.totalMs).toBe(t1 - t0);
+    // 交付已不在实现泳道也不会把失败段再标回 running。 / With the delivery no longer in implement the failed
+    // segment is never re-marked running either.
+    expect(impl.segments[0].status).toBe("failed");
+  });
+
+  it("失败在所有运行之外：才单独画 at 处的点段（#1046 验收标准 1）", () => {
+    const t0 = T(8), t1 = T(9), farAt = T(10, 30);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(t0), phase: "implement", pr: false }],
+      usage: [{ at: iso(t1), phase: "implement", run: "implement-7-1" }],
+      events: [fail(farAt, "implement", { class: "transient" })],
+    }, NOW);
+    const impl = laneOf(tl, "implement");
+    // 会话段（done）+ 认领不上的失败点段，两条。 / The session (done) plus the unclaimed failure point, two.
+    expect(impl.count).toBe(2);
+    expect(impl.segments.map((s) => s.status)).toEqual(["failed", "done"]);
+    expect(impl.segments[0]).toMatchObject({ end: farAt, status: "failed", approx: true });
+    expect(impl.segments[0].start).toBeUndefined();
+    // 失败点不当起点链的 anchor：失败点更晚，这里看会话段起点仍链到交付开工时间。 / Failure points never
+    // anchor the start chain: the point is later, so the session's start still chains to the delivery's start.
+    expect(impl.segments[1].start).toBe(t0);
+  });
+
+  it("同一次运行有多条失败事件（含门槛段）：只标一次、不新增段、次数不重复计（#1046 验收标准 1）", () => {
+    const t0 = T(8), t1 = T(9);
+    const local = new Date(2026, 0, 15, 16, 5, 0);
+    const gateName = `gate-7-${localStamp(local)}.log`;
+    const gateEnd = local.getTime() + 240_000;
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(t0), phase: "gate", pr: false }],
+      usage: [{ at: iso(t1), phase: "implement", run: "implement-7-1" }],
+      logs: [
+        { name: "sandcastle-issue-7-implement-7-1.log", mtimeMs: t1 + 2000 },
+        { name: gateName, mtimeMs: gateEnd },
+      ],
+      events: [
+        fail(T(8, 20), "implement", { class: "transient" }),
+        fail(T(8, 40), "implement", { class: "transient" }),
+        fail(gateEnd + 5_000, "gate"),
+        fail(gateEnd + 6_000, "gate", { class: "transient" }),
+      ],
+    }, NOW);
+    // 实现跑了一次会话、两次失败都落在窗口内：仍是一段、次数 1。 / Implement ran one session with both
+    // failures inside its window: still one segment, count 1.
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(1);
+    expect(impl.segments).toHaveLength(1);
+    expect(impl.segments[0]).toMatchObject({ start: t0, end: t1, status: "failed" });
+    // 门槛段同理：两条 gate 失败认领同一段只标一次、不 push 两段。 / The gate segment likewise: two gate
+    // failures claiming it mark it once and never push two segments.
+    const gate = laneOf(tl, "gate");
+    expect(gate.count).toBe(1);
+    expect(gate.segments).toHaveLength(1);
+    expect(gate.segments[0]).toMatchObject({ start: local.getTime(), end: gateEnd, status: "failed", log: gateName });
+  });
+
   it("gate 失败 durationMs 缺失或非法时退成点段", () => {
     const at = T(10);
     const tl = timelineFor({ ...base(), events: [fail(at, "gate", { durationMs: 0 })] }, NOW);
@@ -222,14 +306,18 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
       ...base(),
       deliveries: [{ delivery: delId(T(8)), phase: "review", pr: false }],
       usage: [{ at: iso(T(8, 30)), phase: "implement", run: "implement-7-1" }, { at: iso(T(9)), phase: "review", run: "review-7-1" }],
-      events: [fail(T(8, 45), "implement", { class: "transient" })],
+      events: [fail(T(8, 45), "implement", { class: "transient" }), fail(T(8, 50), "gate")],
     }, NOW);
     for (const s of laneOf(tl, "implement").segments) expect(s.approx).toBe(true);
     for (const s of laneOf(tl, "review").segments) expect(s.approx).toBe(true);
-    // 审查段起点链到「这段终点之前最近一段的终点」——失败点段也是段，所以取失败事件的 at 而不是
-    // 实现会话的终点。 / The review segment's start chains to "the nearest segment end before its own" — a
-    // failure point is a segment too, so the failure event's at wins over the implement session's end.
-    expect(laneOf(tl, "review").segments[0].start).toBe(T(8, 45));
+    // 审查段起点链到「这段终点之前最近一段的终点」——失败点不当 anchor（#1046）：gate 失败没 durationMs
+    // 独立成点段、起点链前已在段表里，实现失败的 at（T(8, 45)）认领不上 T(8)–T(8,30) 的窗口也独立成点段；
+    // 两个失败点都不进 anchors，审查段起点取实现会话的终点而不是任何失败时刻。 / The review segment's start
+    // chains to "the nearest segment end before its own" — failure points don't anchor (#1046): the gate
+    // failure without a durationMs stands alone as a point and is already in the segment table before the
+    // chain, and the implement failure's at (T(8, 45)) claims nothing in T(8)–T(8,30) and stands alone too;
+    // neither enters the anchors, so the review start is the implement session's end, not any failure moment.
+    expect(laneOf(tl, "review").segments[0].start).toBe(T(8, 30));
   });
 });
 
@@ -299,5 +387,35 @@ describe("readTimelineInput", () => {
     writeFixture(root);
     expect(readTimelineInput(root, "../etc")).toEqual(empty);
     expect(readTimelineInput(root, "abc")).toEqual(empty);
+  });
+
+  it("maxBytes 注入：events 与 usage 超限时读末尾的整行、早行随截断丢掉，不当作没有（#1046）", () => {
+    const root = tempDir();
+    const dir = join(root, ".sandcastle/logs");
+    mkdirSync(dir, { recursive: true });
+    // 垫行把文件顶过注入的上限；上限从「倒数第二行」中间开始读：那行只剩半行、丢掉，只留末行——
+    // 旧实现超限直接回空，整读则会把早行也带回来，两种错法这条都红。
+    // / A filler pushes each file past the injected cap; the cap starts mid-way through the second-to-last
+    // line: its half drops and only the last line stays — the old code gave nothing once over the cap, and a
+    // whole read would bring the early rows back, so this goes red on either mistake.
+    const filler = `{"filler":"${"x".repeat(200)}"}`;
+    const row1 = JSON.stringify({ at: iso(T(8, 30)), issue: "42", phase: "implement", run: "implement-42-1" });
+    const row2 = JSON.stringify({ at: iso(T(9, 10)), issue: "42", phase: "implement", run: "implement-42-2" });
+    writeFileSync(join(dir, "usage.jsonl"), [filler, row1, row2, ""].join("\n"));
+    const evOld = fail(T(8, 50), "review", { issue: "42" });
+    const evKeep = fail(T(9, 40), "implement", { issue: "42" });
+    writeFileSync(join(dir, "events.jsonl"), [filler, JSON.stringify(evOld), JSON.stringify(evKeep), ""].join("\n"));
+    // usage 的上限：从 row1 中间读起。 / The usage cap: start reading from inside row1.
+    const usageCap = Math.floor(row1.length / 2) + row2.length + 2;
+    expect(readTimelineInput(root, "42", (s) => s, usageCap).usage).toEqual([
+      { at: iso(T(9, 10)), phase: "implement", run: "implement-42-2" },
+    ]);
+    // events 的上限：从 evOld 中间读起。 / The events cap: start reading from inside evOld.
+    const evCap = Math.floor(JSON.stringify(evOld).length / 2) + JSON.stringify(evKeep).length + 2;
+    expect(readTimelineInput(root, "42", (s) => s, evCap).events).toEqual([evKeep]);
+    // 缺省上限（8MB）不注入时行为不变。 / The default cap (8MB) keeps today's behavior when not injected.
+    const full = readTimelineInput(root, "42");
+    expect(full.usage).toHaveLength(2);
+    expect(full.events).toHaveLength(2);
   });
 });
