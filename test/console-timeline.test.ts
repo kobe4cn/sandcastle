@@ -150,6 +150,28 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     expect(impl.segments[0].status).toBe("failed");
   });
 
+  it("会话结束几秒后写入的失败归到刚结束的那次会话，不归到起点相接的下一次（#1046 review）", () => {
+    // 起点链让 #2 的 start 等于 #1 的 end，两段窗口在 [#1.end, #1.end + slack] 重叠；失败一般在会话结束几秒
+    // 后写入，正好落在这截里，应归 #1。 / The start chain makes #2's start equal #1's end, so the windows overlap
+    // on [#1.end, #1.end + slack]; a failure written seconds after the session ends lands there and belongs to #1.
+    const t0 = T(8), t1 = T(8, 30), t2 = T(9);
+    const tl = timelineFor({
+      ...base(),
+      deliveries: [{ delivery: delId(t0), phase: "implement", pr: false }],
+      usage: [
+        { at: iso(t1), phase: "implement", run: "implement-7-1" },
+        { at: iso(t2), phase: "implement", run: "implement-7-2" },
+      ],
+      events: [fail(T(8, 30, 5), "implement")],
+    }, NOW);
+    const impl = laneOf(tl, "implement");
+    expect(impl.count).toBe(2);
+    const first = impl.segments.find((s) => s.attempt === 1);
+    const second = impl.segments.find((s) => s.attempt === 2);
+    expect(first).toMatchObject({ start: t0, end: t1, status: "failed" });
+    expect(second).toMatchObject({ start: t1, end: t2, status: "done" });
+  });
+
   it("失败在所有运行之外：才单独画 at 处的点段（#1046 验收标准 1）", () => {
     const t0 = T(8), t1 = T(9), farAt = T(10, 30);
     const tl = timelineFor({

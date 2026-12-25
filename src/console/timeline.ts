@@ -10,9 +10,10 @@
  *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段、多条只标一次），否则独立画
  *   `at - durationMs` 到 `at`。
  * - 非 gate 失败（#1046）：`FailureEvent.durationMs` 默认是整个交付的已跑时长（src/main.ts），只有
- *   gate 失败才是它自己的时长，所以失败不猜长度。`at` 落在某次会话时间窗内的认领那次会话、把它标
- *   failed——失败计入包含它的那次运行、不另立段、次数不重复；认领不上的才画成 `at` 处的点段，标
- *   `approx`。失败点不当起点链的 anchor。
+ *   gate 失败才是它自己的时长，所以失败不猜长度。`at` 落在某次会话时间窗 `[start, end + 90s]` 内的认领那次
+ *   会话、把它标 failed——失败计入包含它的那次运行、不另立段、次数不重复；几段窗口都包含时取终点最早的
+ *   那段（起点链让相邻两段的窗口在前一段终点后的 90s 里重叠，会话结束几秒后写入的失败归刚结束的那次）；
+ *   认领不上的才画成 `at` 处的点段，标 `approx`。失败点不当起点链的 anchor。
  * - 开 PR：最后一次门槛结束的时刻，点段标 `approx`；PR 验收从开 PR 到 merges.jsonl 的 `at`（已合并、
  *   done）或到 now（没合并且交付还在、running）；交付结束了但没合并不画（不猜）。
  * - 合并：merges.jsonl 的 `at`，点段，精确。
@@ -32,9 +33,11 @@
  *   `at`.
  * - Non-gate failures (#1046): `FailureEvent.durationMs` defaults to the whole delivery's age (src/main.ts)
  *   and only gate failures carry the gate's own duration, so no length is guessed. A failure whose `at` falls
- *   inside a session's window claims that session and marks it failed — the failure belongs to the run that
- *   contains it, no extra segment, no double counting; only unclaimed ones draw as a point at `at`, marked
- *   `approx`. Failure points never anchor the start chain.
+ *   inside a session's window `[start, end + 90s]` claims that session and marks it failed — the failure
+ *   belongs to the run that contains it, no extra segment, no double counting; when several windows contain
+ *   it the earliest end wins (the start chain makes adjacent windows overlap for 90s after the earlier end, so
+ *   a failure written seconds after a session ends goes to the one that just ended); only unclaimed ones draw
+ *   as a point at `at`, marked `approx`. Failure points never anchor the start chain.
  * - Open PR: the moment the last gate ended, a point marked `approx`; PR acceptance runs from the PR opening
  *   to merges.jsonl's `at` (merged, done) or to now (unmerged with the delivery alive, running); an ended
  *   delivery that never merged draws nothing (no guessing).
@@ -311,11 +314,16 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
   // 其余失败（#1046 验收标准 1）：落在某次会话时间窗内（终点容差同门槛）的认领那段、把它标 failed——
   // 不另立段、不重复计次，同一段被多条失败认领也只标一次；认领不上的才独立画成 at 处的点段（不猜长度；
   // 不落泳道的 phase——schedule / start / resume / interrupt——不画）。链之后认领：会话段已有起点，窗口完整。
+  // 多段候选取终点最早的：起点链让后一段的 start 等于前一段的 end，两窗在 [前段.end, 前段.end + 容差] 重叠，
+  // 失败一般在会话结束几秒后才写入，正落在这截里，应归刚结束的那次会话而不是下一次。
   // Other failures (#1046 acceptance 1): one landing inside a session's window (the same end slack as gates)
   // claims that segment and marks it failed — no extra segment, no double counting, many failures on one
   // segment still mark it once; only unclaimed ones draw standalone as a point at at (no length guessing;
   // phases without a lane — schedule / start / resume / interrupt — draw nothing). Claiming runs after the
-  // chain: session segments have their starts by then, so their windows are complete.
+  // chain: session segments have their starts by then, so their windows are complete. Among several candidates
+  // the earliest end wins: the chain makes a later segment's start equal the earlier one's end, so the windows
+  // overlap on [earlier.end, earlier.end + slack], and a failure written seconds after a session ends lands
+  // there — it belongs to the session that just ended, not the next one.
   for (const ev of input.events) {
     if (ev.phase === "gate") continue;
     const lane = LANE_OF_PHASE.get(ev.phase);
@@ -324,7 +332,7 @@ export function timelineFor(input: TimelineInput, now: number): Timeline {
     if (at === null) continue;
     const hit = segs
       .filter((s) => s.lane === lane && s.start !== undefined && s.end !== undefined && at >= s.start && at <= s.end + GATE_MATCH_SLACK_MS)
-      .sort((a, b) => (b.end ?? 0) - (a.end ?? 0))[0];
+      .sort((a, b) => (a.end ?? 0) - (b.end ?? 0))[0];
     if (hit === undefined) segs.push({ lane, end: at, status: "failed", approx: true });
     else hit.status = "failed";
   }
