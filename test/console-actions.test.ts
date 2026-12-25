@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import { startConsole } from "../src/console/server.ts";
+import { type TodoState } from "../src/console/todo-panel.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
 import type { Forge, ForgeComment, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
@@ -34,6 +35,7 @@ import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
+import { type TodoItem } from "../src/todo.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -295,6 +297,8 @@ describe("控制台写操作", () => {
 
 // —— 人工决定路由（#1004）——
 const ISSUE = "953";
+/** 放行用例的 PR 号（待办缓存里 prOpen 项对上的那个）。 / The allow cases' PR number (the one a prOpen item in the to-do cache pairs up). */
+const PR = "42";
 const AGENT_LOGIN = "sandcastle-agent";
 const HOST_LOGIN = "host-user";
 const STUCK_BODY = [
@@ -306,6 +310,15 @@ const STUCK_BODY = [
   "- B：先走队列 —— 保守",
 ].join("\n");
 
+/** 放行用例的关联议题正文：实现指引里有一行 `- **Protected**`，声明两条路径（放行解析的成功样板）。 / The allow cases' linked issue body: the implementation guide carries one `- **Protected**` line declaring two paths (the allow parse's working sample). */
+const PROTECTED_BODY = [
+  "放行用例的议题正文。",
+  "",
+  "## Implementation guide",
+  "- 改 `src/console/actions.ts` 的放行分支",
+  "- **Protected**：`src/trust.ts`、`src/protected-paths.ts/`",
+].join("\n");
+
 /** 假评论列表：最后一条（最新）是陌生作者伪装的卡住评论——作者过滤坏了就会被当成最新卡住评论。 / The fake comments: the last (newest) one is a stranger's fake stuck comment — a broken author filter would take it as the latest. */
 const commentsFor = (): ForgeComment[] => [
   { body: "普通评论，没有标记", author: { login: "someone-else", bot: false } },
@@ -315,14 +328,22 @@ const commentsFor = (): ForgeComment[] => [
 ];
 
 /** 记录调用的假 forge：commentIssue 可注入抛错（验 502），addLabel / removeLabel 也能（#1057 暂停 / 恢复的 502）；
- * issueState 可注入状态或抛错（#1057 评审意见 8：恢复先确认议题存在且打开）；读与写都只记录，removedIds /
- * addedIds 记下议题号（#1057 断言动的是对的议题）。 / A call-recording fake forge: commentIssue can be made to
- * throw (for the 502 case), and addLabel / removeLabel too (#1057's pause / resume 502); issueState takes an
- * injected state or a throw (review note 8 on #1057: resume confirms the issue exists and is open first); reads
- * and writes are only recorded, with removedIds / addedIds noting the issue numbers (#1057 asserts the right
+ * issueState 可注入状态或抛错（#1057 评审意见 8：恢复先确认议题存在且打开）；ensureLabel / commentPr 记录调用并可
+ * 抛错（#1059 放行的分步 502）；issue 返回关联议题正文（issueBody 注入、failIssue 抛错，#1059 评审意见 2：放行
+ * 先解析指引的 Protected 路径），issues 记下读过的议题号；读与写都只记录，removedIds / addedIds 记下议题号
+ * （#1057 断言动的是对的议题）。
+ * / A call-recording fake forge: commentIssue can be made to throw (for the 502 case), and addLabel / removeLabel
+ * too (#1057's pause / resume 502); issueState takes an injected state or a throw (review note 8 on #1057: resume
+ * confirms the issue exists and is open first); ensureLabel / commentPr record their calls and can throw (#1059
+ * allow's per-step 502); issue answers the linked issue's body (issueBody injects it, failIssue throws — review
+ * note 2 on #1059: the allow parses the guide's Protected paths first), with issues noting the read issue numbers;
+ * reads and writes are only recorded, with removedIds / addedIds noting the issue numbers (#1057 asserts the right
  * issue was touched). */
-const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error; openIssues?: { number: number; title: string }[]; failList?: Error }) => {
-  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[], removedIds: [] as string[], addedIds: [] as string[], states: [] as string[] };
+const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error; openIssues?: { number: number; title: string }[]; failList?: Error; failEnsure?: Error; failPrComment?: Error; issueBody?: string; failIssue?: Error }) => {
+  // order 只记 #1059 放行关心的三个写调用（ensureLabel → addLabel → commentPr），断言放行的先后与「没混进别的写」。
+  // / order records only the three write calls the #1059 allow cares about (ensureLabel → addLabel → commentPr),
+  // asserting the allow's sequence and that no other write got mixed in.
+  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[], removedIds: [] as string[], addedIds: [] as string[], states: [] as string[], ensured: [] as { name: string; color: string; desc: string }[], prComments: [] as { id: string; body: string }[], order: [] as string[], issues: [] as string[] };
   const forge = {
     // 带 stuck 标签的 open 议题（默认只有 ISSUE）；openIssues 注入设置页要的全体开着的议题（#1058，标题可查
     // 页面渲染），failList 让列表调用抛错。 / Open issues carrying the stuck label (ISSUE only by default);
@@ -342,8 +363,23 @@ const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; fai
       if (o.failComment) throw o.failComment;
       calls.comments.push(body);
     },
+    // 放行（#1059）的第一步：确保 allow-protected 标签存在（名字、颜色、描述都记下）。 / The allow's (#1059) first
+    // step: making sure the allow-protected label exists (the name, color and description all recorded).
+    ensureLabel: (name: string, color: string, description: string): void => {
+      if (o.failEnsure) throw o.failEnsure;
+      calls.order.push(`ensureLabel ${name}`);
+      calls.ensured.push({ name, color, desc: description });
+    },
+    // 放行（#1059）的最后一步：给 PR 本体发「经控制台放行」评论（记下发给哪个 PR）。 / The allow's (#1059) last
+    // step: posting the "allowed via console" comment on the PR itself (which PR is recorded).
+    commentPr: (id: string, body: string): void => {
+      if (o.failPrComment) throw o.failPrComment;
+      calls.order.push(`commentPr #${id}`);
+      calls.prComments.push({ id, body });
+    },
     addLabel: (id: string, label: string): void => {
       if (o.failAdd) throw o.failAdd;
+      calls.order.push(`addLabel ${label} #${id}`);
       calls.added.push(label);
       calls.addedIds.push(id);
     },
@@ -359,23 +395,38 @@ const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; fai
       calls.states.push(id);
       return o.issueState ?? "open";
     },
+    // 放行（#1059 评审意见 2）解析 Protected 路径前要读关联议题的正文：默认带 Protected 行（成功样板），issueBody
+    // 整体换、failIssue 抛错（502 fail-closed）。 / Parsing the Protected paths (review note 2 on #1059) reads the
+    // linked issue's body first: the default carries the Protected line (the working sample), issueBody swaps it
+    // wholesale and failIssue throws (502 fail-closed).
+    issue: (id: string): { title: string; body: string } => {
+      // 先记录再抛错：502 用例断言 calls.issues 是 [ISSUE]，说的是「读已发出、只是失败」。 / Records first, throws
+      // after: the 502 case asserts calls.issues is [ISSUE], meaning "the read went out and only failed".
+      calls.issues.push(id);
+      if (o.failIssue) throw o.failIssue;
+      return { title: "", body: o.issueBody ?? PROTECTED_BODY };
+    },
     viewerLogin: (): string => HOST_LOGIN,
   } as unknown as Forge;
   return { forge, calls };
 };
 
-/** 人工决定与暂停 / 恢复共用的 manage 依赖（带刷新计数）。 / The manage deps shared by the manual decision and pause / resume (with a refresh counter). */
-const manageDeps = (forge: Forge): { deps: ManageDeps; refreshes: () => number } => {
+/** 一份已拉取的待办缓存：默认一条 PR 对上 ISSUE 的 prOpen 项（放行的映射源），items 可整体换。 / A fetched to-do cache: by default one prOpen item pairing the PR with ISSUE (the allow's mapping source), items swappable wholesale. */
+const todoState = (items: TodoItem[] = [{ kind: "prOpen", issue: ISSUE, title: "放行用例的 PR", pr: { id: PR }, waitedMs: 0, overdue: false }]): TodoState => ({ items, fetchedAt: new Date().toISOString() });
+
+/** 人工决定、暂停 / 恢复与放行共用的 manage 依赖（带刷新计数；todo 给了才接待办缓存；viewer 可换成 agent 身份，放行的 agent 门用例要它）。 / The manage deps shared by the manual decision, pause / resume and allow (with a refresh counter; the to-do cache goes in only when given; viewer can be swapped for the agent identity — the allow's agent-gate case needs it). */
+const manageDeps = (forge: Forge, todo?: TodoState, viewer: string = HOST_LOGIN): { deps: ManageDeps; refreshes: () => number } => {
   let refreshes = 0;
   return {
     deps: {
       forge,
-      labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked },
-      viewer: HOST_LOGIN,
+      labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected },
+      viewer,
       agentLogin: AGENT_LOGIN,
       refresh: () => {
         refreshes++;
       },
+      ...(todo === undefined ? {} : { todo: () => todo }),
     },
     refreshes: () => refreshes,
   };
@@ -1192,6 +1243,393 @@ describe("暂停 / 恢复议题（#1057）", () => {
     const r3 = await postForm(c3, await cookieFor(c3), "/api/issue-pause/953", await nonceOf(c3, await cookieFor(c3)), "");
     expect(r3.status).toBe(502);
     expect((JSON.parse(r3.body) as { message: string }).message).toContain("The label change failed");
+  });
+});
+
+// —— 放行受保护 PR（#1059）——
+
+describe("放行受保护 PR（#1059）", () => {
+  const allowPath = `/api/allow-protected/${PR}`;
+
+  /** 放行用例共用的 forge 零调用断言（读写一个都没碰）。 / The forge-untouched assertion shared by the allow cases (no reads, no writes). */
+  const expectForgeUntouched = (calls: ReturnType<typeof fakeDecideForge>["calls"]): void => {
+    expect(calls.reads).toBe(0);
+    expect(calls.listed).toEqual([]);
+    expect(calls.comments).toEqual([]);
+    expect(calls.removedIds).toEqual([]);
+    expect(calls.addedIds).toEqual([]);
+    expect(calls.states).toEqual([]);
+    expect(calls.ensured).toEqual([]);
+    expect(calls.prComments).toEqual([]);
+    expect(calls.order).toEqual([]);
+    expect(calls.issues).toEqual([]);
+  };
+
+  /** 读操作日志的每行（action / target / ok）。 / Reads the action log's lines (action / target / ok). */
+  const logLines = (root: string): { action: string; target: string; ok: boolean }[] =>
+    readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+
+  it("三道门（验收标准 1）：无 nonce、Origin 缺失 / 指向别处都 403 且进日志；无 cookie、URL 带 token、表单类型不对也拒——forge 全程零调用", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge, todoState());
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const org = `http://127.0.0.1:${c.port}`;
+    const form = { contentType: "application/x-www-form-urlencoded", body: `pr=${PR}` };
+    // 无 nonce。 / No nonce.
+    expect((await rawApi(c.port, allowPath, { method: "POST", cookie, origin: org, ...form })).status).toBe(403);
+    // Origin 缺失 / 指向别处。 / The Origin missing / pointing elsewhere.
+    expect((await rawApi(c.port, allowPath, { method: "POST", cookie, nonce: await nonceOf(c, cookie), ...form })).status).toBe(403);
+    expect((await rawApi(c.port, allowPath, { method: "POST", cookie, origin: "http://evil.example:80", nonce: await nonceOf(c, cookie), ...form })).status).toBe(403);
+    // 无 cookie：写路由 403。 / No cookie: a write route is 403.
+    expect((await rawApi(c.port, allowPath, { method: "POST", origin: org, nonce: await nonceOf(c, cookie), ...form })).status).toBe(403);
+    // URL 带 token 的 POST：直接 403，不换 cookie。 / A POST with the token in the URL: straight 403, no cookie minted.
+    const token = new URL(c.url).searchParams.get("token")!;
+    expect((await rawApi(c.port, `${allowPath}?token=${token}`, { method: "POST", cookie, origin: org, nonce: await nonceOf(c, cookie), ...form })).status).toBe(403);
+    // 表单类型不对：门全过也 415。 / A wrong body type: 415 even past every gate.
+    expect((await rawApi(c.port, allowPath, { method: "POST", cookie, origin: org, nonce: await nonceOf(c, cookie), contentType: "application/json", body: `{"pr":"${PR}"}` })).status).toBe(415);
+    expectForgeUntouched(calls);
+    // 日志只记到过 handleAction 的三次尝试（无 cookie、token 进 URL、415 在鉴权层就拒了）：无 nonce 与两种坏
+    // Origin 各一行 ok:false、target 空串。 / The log only carries the three attempts that reached handleAction
+    // (no-cookie, token-in-URL and 415 are refused in the auth layer): one ok:false line each for no-nonce and the
+    // two bad Origins, with an empty target.
+    expect(logLines(root)).toEqual([1, 2, 3].map(() => expect.objectContaining({ action: "allow-protected", target: "", ok: false })));
+  });
+
+  it("PR 号格式（验收标准 1）：0、前导 0、超 9 位、非数字、坏编码都 400——forge 零调用，各记一行 target 空的被拒日志", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge, todoState());
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    for (const bad of ["0", "01", "007", "1234567890", "abc", "%C3"]) {
+      const r = await postForm(c, cookie, `/api/allow-protected/${bad}`, await nonceOf(c, cookie), `pr=${bad}`);
+      expect(r.status, bad).toBe(400);
+      expect((JSON.parse(r.body) as { message: string }).message).toContain("参数格式不对");
+    }
+    expectForgeUntouched(calls);
+    expect(logLines(root)).toEqual([1, 2, 3, 4, 5, 6].map(() => expect.objectContaining({ action: "allow-protected", target: "", ok: false })));
+  });
+
+  it("表单 pr 与路径不一致（验收标准 1）：改号、缺号、前导 0 都 400 逐字比较不归一化——forge 零调用，日志记在路径 PR 号上", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge, todoState());
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    // 表单号不同、表单没带 pr、前导 0（042 ≠ 42，不先归一化）。 / A different number, no pr at all, a leading zero
+    // (042 ≠ 42, no normalization first).
+    for (const body of [`pr=43`, "", `pr=0${PR}`]) {
+      const r = await postForm(c, cookie, allowPath, await nonceOf(c, cookie), body);
+      expect(r.status, body).toBe(400);
+      expect((JSON.parse(r.body) as { message: string }).message).toContain("表单里的 PR 号与路径里的不一致");
+    }
+    expectForgeUntouched(calls);
+    expect(logLines(root)).toEqual([1, 2, 3].map(() => expect.objectContaining({ action: "allow-protected", target: PR, ok: false })));
+  });
+
+  it("待办缓存门（验收标准 2）：没接面板、面板抛错、缓存还没拉到（fetchedAt null）都 503 fail-closed——forge 零调用", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    // 三种残缺依赖：没接 todo、todo 一调就炸、todo 还没拉到过。 / Three broken dep shapes: no todo at all, a todo
+    // that throws on touch, a todo never fetched.
+    const base = manageDeps(forge).deps;
+    const throwing: ManageDeps = { ...base, todo: () => { throw new Error("panel broke"); } };
+    const unfetched: ManageDeps = { ...base, todo: () => ({ items: [], fetchedAt: null }) };
+    const c1 = await started({ root, manage: base });
+    const c2 = await started({ root: tempDir(), manage: throwing });
+    const c3 = await started({ root: tempDir(), manage: unfetched });
+    const r1 = await postForm(c1, await cookieFor(c1), allowPath, await nonceOf(c1, await cookieFor(c1)), `pr=${PR}`);
+    const r2 = await postForm(c2, await cookieFor(c2), allowPath, await nonceOf(c2, await cookieFor(c2)), `pr=${PR}`);
+    const r3 = await postForm(c3, await cookieFor(c3), allowPath, await nonceOf(c3, await cookieFor(c3)), `pr=${PR}`);
+    expect(r1.status).toBe(503);
+    expect(r2.status).toBe(503);
+    expect(r3.status).toBe(503);
+    expect((JSON.parse(r1.body) as { message: string }).message).toContain("没有接上放行所需的待办面板");
+    expect((JSON.parse(r2.body) as { message: string }).message).toContain("待办数据取不到");
+    expect((JSON.parse(r3.body) as { message: string }).message).toContain("还没拉到");
+    expectForgeUntouched(calls);
+    for (const r of [r1, r2, r3]) expect((JSON.parse(r.body) as { ok: boolean }).ok).toBe(false);
+    expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+  });
+
+  it("映射不到议题（验收标准 2）：缓存里没有该 PR 的 prOpen 项、项没带 PR、stuck 项带同号 PR、映射出的议题号畸形都 409——forge 零调用", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    // 四种映射不上的缓存：别的 PR 的项、没带 pr 的 prOpen 项、同号 PR 挂在 stuck 项上（kind 不对）、议题号畸形。
+    // / Four caches that map nowhere: another PR's item, a prOpen item with no pr, the same PR id on a stuck item
+    // (wrong kind), and a malformed mapped issue number.
+    const otherPr = todoState([{ kind: "prOpen", issue: ISSUE, title: "别的 PR", pr: { id: "43" }, waitedMs: 0, overdue: false }]);
+    const noPr = todoState([{ kind: "prOpen", issue: ISSUE, title: "没带 PR", waitedMs: 0, overdue: false }]);
+    const wrongKind = todoState([{ kind: "stuck", issue: ISSUE, title: "卡住项带同号 PR", pr: { id: PR }, waitedMs: 0, overdue: false }]);
+    const badIssue = todoState([{ kind: "prOpen", issue: "abc", title: "议题号畸形", pr: { id: PR }, waitedMs: 0, overdue: false }]);
+    const c1 = await started({ root, manage: manageDeps(forge, otherPr).deps });
+    const c2 = await started({ root: tempDir(), manage: manageDeps(forge, noPr).deps });
+    const c3 = await started({ root: tempDir(), manage: manageDeps(forge, wrongKind).deps });
+    const c4 = await started({ root: tempDir(), manage: manageDeps(forge, badIssue).deps });
+    const rs = [c1, c2, c3, c4].map(async (ci) => postForm(ci, await cookieFor(ci), allowPath, await nonceOf(ci, await cookieFor(ci)), `pr=${PR}`));
+    for (const p of rs) {
+      const r = await p;
+      expect(r.status).toBe(409);
+      const out = JSON.parse(r.body) as { ok: boolean; message: string };
+      expect(out.ok).toBe(false);
+      expect(out.message).toContain(`PR #${PR} 对应的等审项`);
+      expect(out.message).toContain("映射不到议题");
+    }
+    expectForgeUntouched(calls);
+    // 409 也进日志：一行 ok:false、target 记路径上的 PR 号。 / A 409 still logs: one ok:false line whose target
+    // is the path's PR number.
+    expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+  });
+
+  it("成功（验收标准 2）：顺序锁定 ensureLabel（颜色 b60205、描述走项目语言）→ 给议题 #953 加标签 → 给 PR #42 留评论；日志一行 ok:true，不触发面板刷新", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps, refreshes } = manageDeps(forge, todoState());
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, allowPath, await nonceOf(c, cookie), `pr=${PR}`);
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(true);
+    expect(out.message).toContain(`已放行：议题 #${ISSUE} 打上 ${DEFAULT_LABELS.allowProtected}`);
+    expect(out.message).toContain(`PR #${PR}`);
+    // 三步顺序与参数锁定；中间没混进别的写调用。 / The three steps' order and parameters locked; no other write
+    // got mixed in.
+    expect(calls.order).toEqual([`ensureLabel ${DEFAULT_LABELS.allowProtected}`, `addLabel ${DEFAULT_LABELS.allowProtected} #${ISSUE}`, `commentPr #${PR}`]);
+    expect(calls.ensured).toEqual([{ name: DEFAULT_LABELS.allowProtected, color: "b60205", desc: "有写权限的人确认指引里列的受保护路径可以自动合并" }]);
+    expect(calls.addedIds).toEqual([ISSUE]);
+    expect(calls.prComments).toHaveLength(1);
+    expect(calls.prComments[0].id).toBe(PR);
+    expect(calls.prComments[0].body).toContain(`#${ISSUE}`);
+    expect(calls.prComments[0].body).toContain(DEFAULT_LABELS.allowProtected);
+    // 议题本体没被评论（评论只落在 PR 上）。 / The issue itself was never commented on (the comment only lands on the PR).
+    expect(calls.comments).toEqual([]);
+    expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: true })]);
+    // 放行不触发面板刷新（和 issue-pause 同口径）。 / An allow never refreshes the panel (the issue-pause rule).
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(refreshes()).toBe(0);
+  });
+
+  it("forge 三步各自抛错都 502（验收标准 2）：文案分步说清进行到哪，秘密不进 message 与日志", async () => {
+    const secret = "hush-allow-42val";
+    registerSecret(secret);
+    // 第一步炸：什么都没改。 / The first step blows: nothing changed.
+    const rootA = tempDir();
+    const a = fakeDecideForge({ comments: [], failEnsure: new Error(`gh label create failed: ${secret}`) });
+    const ca = await started({ root: rootA, manage: manageDeps(a.forge, todoState()).deps });
+    const cookieA = await cookieFor(ca);
+    const ra = await postForm(ca, cookieA, allowPath, await nonceOf(ca, cookieA), `pr=${PR}`);
+    expect(ra.status).toBe(502);
+    expect((JSON.parse(ra.body) as { message: string }).message).toContain("放行没有完成：标签没建成");
+    expect(a.calls.addedIds).toEqual([]);
+    // 第二步炸：标签已确保存在、议题没打上。 / The second step blows: the label exists, the issue unlabelled.
+    const rootB = tempDir();
+    const b = fakeDecideForge({ comments: [], failAdd: new Error(`gh add-label failed: ${secret}`) });
+    const cb = await started({ root: rootB, manage: manageDeps(b.forge, todoState()).deps });
+    const cookieB = await cookieFor(cb);
+    const rb = await postForm(cb, cookieB, allowPath, await nonceOf(cb, cookieB), `pr=${PR}`);
+    expect(rb.status).toBe(502);
+    expect((JSON.parse(rb.body) as { message: string }).message).toContain(`放行没有完成：标签已确保存在，但没能加到议题 #${ISSUE}`);
+    expect(b.calls.ensured).toHaveLength(1);
+    expect(b.calls.prComments).toEqual([]);
+    // 第三步炸：标签已经打上（放行已生效），只差 PR 评论留痕。 / The third step blows: the label is on (the allow
+    // stands), only the PR comment is missing.
+    const rootD = tempDir();
+    const d = fakeDecideForge({ comments: [], failPrComment: new Error(`gh comment failed: ${secret}`) });
+    const cd = await started({ root: rootD, manage: manageDeps(d.forge, todoState()).deps });
+    const cookieD = await cookieFor(cd);
+    const rd = await postForm(cd, cookieD, allowPath, await nonceOf(cd, cookieD), `pr=${PR}`);
+    expect(rd.status).toBe(502);
+    expect((JSON.parse(rd.body) as { message: string }).message).toContain(`${DEFAULT_LABELS.allowProtected} 已加到议题 #${ISSUE}，但 PR 评论没发出`);
+    expect(d.calls.addedIds).toEqual([ISSUE]);
+    expect(d.calls.prComments).toEqual([]);
+    // 秘密在三个 message 与三份日志里都脱敏成 ***；日志各一行 ok:false、target 记 PR 号。 / The secret is redacted
+    // to *** in all three messages and all three logs; one ok:false line each, the target being the PR number.
+    for (const [r, root] of [[ra, rootA], [rb, rootB], [rd, rootD]] as const) {
+      const out = JSON.parse(r.body) as { message: string };
+      expect(out.message).not.toContain(secret);
+      expect(out.message).toContain("***");
+      const log = readFileSync(join(root, ACTION_LOG_FILE), "utf8");
+      expect(log).not.toContain(secret);
+      expect(log).toContain("***");
+      expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+    }
+  });
+
+  it("英文文案（终端语言 en）：响应 message 英文；PR 评论与标签描述仍是中文（项目语言）", async () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge, todoState());
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const ok = await postForm(c, cookie, allowPath, await nonceOf(c, cookie), `pr=${PR}`);
+    expect(ok.status).toBe(200);
+    expect((JSON.parse(ok.body) as { message: string }).message).toContain(`Allowed: issue #${ISSUE} now carries ${DEFAULT_LABELS.allowProtected}`);
+    // 评论与标签描述不跟终端语言：与 decide 的评论同一口径，留在 PR 上的正文、ensureLabel 的描述都是项目语言。
+    // / The comment and the label description ignore the terminal language (decide's comment rule): the PR
+    // comment's body and ensureLabel's description stay in the project language.
+    expect(calls.prComments[0].body).toContain("经控制台放行");
+    expect(calls.ensured[0].desc).toContain("有写权限的人");
+    // 拒绝文案也英文：表单不一致 400、没接 manage 503。 / The rejection copy is English too: the form mismatch's
+    // 400 and the no-manage 503.
+    const bad = await postForm(c, cookie, allowPath, await nonceOf(c, cookie), `pr=43`);
+    expect(bad.status).toBe(400);
+    expect((JSON.parse(bad.body) as { message: string }).message).toContain("differs from the one in the path");
+    const c2 = await started({ root: tempDir() });
+    const cookie2 = await cookieFor(c2);
+    const r2 = await postForm(c2, cookie2, allowPath, await nonceOf(c2, cookie2), `pr=${PR}`);
+    expect(r2.status).toBe(503);
+    expect((JSON.parse(r2.body) as { message: string }).message).toContain("The console has no issue management wired up");
+  });
+
+  // —— #1059 评审意见 1：宿主机身份就是 agent 账号时，protectedGrant 的 labelActorOk 会拒掉 agent 打的标签，
+  // 放行成了假成功——放行前先挡，409、forge 零调用、文案写明用人的账号。 / Review note 1 on #1059: with the host
+  // identity being the agent account, protectedGrant's labelActorOk would refuse the agent-applied label and the
+  // allow would be a fake success — gate it before anything, 409, the forge untouched, the copy naming the human
+  // account.
+  it("agent 身份门（评审意见 1）：viewer 等于 agentLogin 时 409、forge 零调用、文案写明请用人的账号；英文终端下文案也是英文", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge, todoState(), AGENT_LOGIN);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, allowPath, await nonceOf(c, cookie), `pr=${PR}`);
+    expect(r.status).toBe(409);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain("agent 账号身份运行");
+    expect(out.message).toContain("请用人的账号运行 sandpipe ui");
+    expectForgeUntouched(calls);
+    expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+    // 英文文案。 / The English copy.
+    setTermLanguage("en", {});
+    const rootEn = tempDir();
+    const en = fakeDecideForge({ comments: [] });
+    const cEn = await started({ root: rootEn, manage: manageDeps(en.forge, todoState(), AGENT_LOGIN).deps });
+    const rEn = await postForm(cEn, await cookieFor(cEn), allowPath, await nonceOf(cEn, await cookieFor(cEn)), `pr=${PR}`);
+    expect(rEn.status).toBe(409);
+    expect((JSON.parse(rEn.body) as { message: string }).message).toContain("runs as the agent account");
+  });
+
+  // —— #1059 评审意见 2：只放行确实有 Protected 路径要放行的议题——解析不出路径 409、读正文失败 502，都在
+  // ensureLabel 之前 fail-closed。 / Review note 2 on #1059: only allow issues that actually declare Protected
+  // paths — an empty parse answers 409, an unreadable body 502, both fail-closed before ensureLabel.
+  it("指引没有 Protected 路径（评审意见 2）：解析不出路径 409、读正文失败 502——都发生在 ensureLabel 之前，一个写调用都没有", async () => {
+    const root1 = tempDir();
+    const noPaths = fakeDecideForge({ comments: [], issueBody: "## Implementation guide\n- 改 `src/console/page.ts`，没有受保护路径" });
+    const c1 = await started({ root: root1, manage: manageDeps(noPaths.forge, todoState()).deps });
+    const r1 = await postForm(c1, await cookieFor(c1), allowPath, await nonceOf(c1, await cookieFor(c1)), `pr=${PR}`);
+    expect(r1.status).toBe(409);
+    const out1 = JSON.parse(r1.body) as { ok: boolean; message: string };
+    expect(out1.ok).toBe(false);
+    expect(out1.message).toContain(`议题 #${ISSUE} 的实现指引里没有「- **Protected**」声明的路径`);
+    // 正文读了（解析要用），但三个写调用一个没发生。 / The body was read (the parse needs it), but not one of the
+    // three writes happened.
+    expect(noPaths.calls.issues).toEqual([ISSUE]);
+    expect(noPaths.calls.ensured).toEqual([]);
+    expect(noPaths.calls.addedIds).toEqual([]);
+    expect(noPaths.calls.prComments).toEqual([]);
+    expect(noPaths.calls.order).toEqual([]);
+    // 读正文失败：502、消息带原因、没有写调用。 / An unreadable body: 502, the message carries the reason, no
+    // write calls.
+    const root2 = tempDir();
+    const failRead = fakeDecideForge({ comments: [], failIssue: new Error("gh issue view failed") });
+    const c2 = await started({ root: root2, manage: manageDeps(failRead.forge, todoState()).deps });
+    const r2 = await postForm(c2, await cookieFor(c2), allowPath, await nonceOf(c2, await cookieFor(c2)), `pr=${PR}`);
+    expect(r2.status).toBe(502);
+    const out2 = JSON.parse(r2.body) as { ok: boolean; message: string };
+    expect(out2.ok).toBe(false);
+    expect(out2.message).toContain("读不到关联议题");
+    expect(out2.message).toContain("gh issue view failed");
+    expect(failRead.calls.issues).toEqual([ISSUE]);
+    expect(failRead.calls.ensured).toEqual([]);
+    expect(failRead.calls.order).toEqual([]);
+    // 两种被拒都进日志（ok:false、target 记路径 PR 号）。 / Both refusals still log (ok:false, target the path's
+    // PR number).
+    for (const root of [root1, root2]) {
+      expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+    }
+  });
+
+  // —— #1059 评审意见 5：映射不取「第一项」——同号 PR 对应多个等审项（缓存畸形）也 409 fail-closed。
+  // / Review note 5 on #1059: the mapping never takes "the first item" — one PR number matching several
+  // awaiting-review items (a corrupted cache) answers 409 fail-closed too.
+  it("映射恰好一项（评审意见 5）：同号 PR 挂在两个 prOpen 项上 409、forge 零调用", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const dup = todoState([
+      { kind: "prOpen", issue: ISSUE, title: "第一个", pr: { id: PR }, waitedMs: 0, overdue: false },
+      { kind: "prOpen", issue: "960", title: "第二个", pr: { id: PR }, waitedMs: 0, overdue: false },
+    ]);
+    const c = await started({ root, manage: manageDeps(forge, dup).deps });
+    const r = await postForm(c, await cookieFor(c), allowPath, await nonceOf(c, await cookieFor(c)), `pr=${PR}`);
+    expect(r.status).toBe(409);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain(`PR #${PR} 对应多个等审项`);
+    expectForgeUntouched(calls);
+    expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+  });
+
+  // —— #1059 评审意见 2 的弹窗半边：GET /api/allow-protected/<PR> 读路由把放行范围（关联议题 + Protected 路径）
+  // 下发给弹窗；与写路由同一个解析，fail-closed 状态码透传；POST 写路由不受影响。 / The dialog half of review
+  // note 2 on #1059: a GET /api/allow-protected/<PR> read route hands the allow scope (the linked issue plus the
+  // Protected paths) to the dialog; the same resolver as the write route, fail-closed statuses passed through;
+  // the POST write route is untouched.
+  it("放行预览读路由（评审意见 2）：GET 回关联议题与 Protected 路径；PR 号畸形 400、没接 manage 503、解析失败状态码透传；无 cookie 401", async () => {
+    const ok = fakeDecideForge({ comments: [] });
+    const c = await started({ root: tempDir(), manage: manageDeps(ok.forge, todoState()).deps });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, allowPath, { cookie });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body)).toEqual({ issue: ISSUE, paths: ["src/trust.ts", "src/protected-paths.ts/"] });
+    expect(ok.calls.issues).toEqual([ISSUE]);
+    expect(ok.calls.ensured).toEqual([]);
+    // 无 cookie 401（读路由在鉴权层拒）、PR 号畸形 400。 / No cookie 401 (a read route refused in the auth
+    // layer), a malformed PR number 400.
+    expect((await rawApi(c.port, allowPath, {})).status).toBe(401);
+    expect((await rawApi(c.port, "/api/allow-protected/abc", { cookie })).status).toBe(400);
+    // 解析失败照写路由的口径透传：没接 manage 503、映射不到 409、无 Protected 路径 409、读正文失败 502。
+    // / Resolver failures pass through with the write route's rule: no manage 503, unmapped 409, no Protected
+    // paths 409, an unreadable body 502.
+    const c2 = await started({ root: tempDir() });
+    expect((await rawApi(c2.port, allowPath, { cookie: await cookieFor(c2) })).status).toBe(503);
+    const unmapped = fakeDecideForge({ comments: [] });
+    const c3 = await started({ root: tempDir(), manage: manageDeps(unmapped.forge, todoState([{ kind: "prOpen", issue: ISSUE, title: "别的 PR", pr: { id: "43" }, waitedMs: 0, overdue: false }])).deps });
+    const r3 = await rawApi(c3.port, allowPath, { cookie: await cookieFor(c3) });
+    expect(r3.status).toBe(409);
+    // deny 是纯文本体（stuck / settings 的读路由同一口径），直接对文本断言。 / deny writes a plain-text body (the
+    // stuck / settings read routes' same rule), so assert on the text directly.
+    expect(r3.body).toContain("映射不到议题");
+    const noPaths = fakeDecideForge({ comments: [], issueBody: "没有指引" });
+    const c4 = await started({ root: tempDir(), manage: manageDeps(noPaths.forge, todoState()).deps });
+    const r4 = await rawApi(c4.port, allowPath, { cookie: await cookieFor(c4) });
+    expect(r4.status).toBe(409);
+    expect(r4.body).toContain("没有「- **Protected**」声明的路径");
+    const failRead = fakeDecideForge({ comments: [], failIssue: new Error("boom") });
+    const c5 = await started({ root: tempDir(), manage: manageDeps(failRead.forge, todoState()).deps });
+    const r5 = await rawApi(c5.port, allowPath, { cookie: await cookieFor(c5) });
+    expect(r5.status).toBe(502);
+    expect(r5.body).toContain("boom");
+    // 预览是读：不走写路由的三道门，也不写日志；agent 身份同样 409（与写路由同源）。 / The preview is a read: no
+    // write gates, no log lines; the agent identity answers 409 all the same (one resolver with the write route).
+    const agent = fakeDecideForge({ comments: [] });
+    const rootAgent = tempDir();
+    const c6 = await started({ root: rootAgent, manage: manageDeps(agent.forge, todoState(), AGENT_LOGIN).deps });
+    const r6 = await rawApi(c6.port, allowPath, { cookie: await cookieFor(c6) });
+    expect(r6.status).toBe(409);
+    expect(r6.body).toContain("agent 账号身份运行");
+    expect(agent.calls.issues).toEqual([]);
+    expect(existsSync(join(rootAgent, ACTION_LOG_FILE))).toBe(false);
+    // 成功放行照旧（预览没花掉 nonce，GET 读不核销）。 / A successful allow still works (the preview never spent
+    // a nonce — GET reads don't redeem).
+    const cw = await started({ root: tempDir(), manage: manageDeps(fakeDecideForge({ comments: [] }).forge, todoState()).deps });
+    const cookieW = await cookieFor(cw);
+    const rw = await postForm(cw, cookieW, allowPath, await nonceOf(cw, cookieW), `pr=${PR}`);
+    expect(rw.status).toBe(200);
   });
 });
 

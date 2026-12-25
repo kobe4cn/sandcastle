@@ -1,21 +1,23 @@
 // 控制台写操作（控制台 4，#685，ADR 0018）：取消 / 重试 / 恢复 / 清除限额四个接口（#1004 起加人工决定
 // /api/decide/:issue，#1057 起再加暂停 / 恢复议题 /api/issue-pause|issue-unpause/:issue，#1058 起再加设置页保存
-// /api/scope 与它的读路由数据源 settingsSnapshot），判定和请求文件与 CLI 共用（ops.ts 的 requestCancel /
-// requestRetryResume、limits-cmd.ts 的 clearLimitsResult），请求文件多带 source: "console"，控制进程只看文件名
-// 消费、不受影响。写操作三道门（验收标准 2）：cookie 在 server.ts 已过、这里查 Origin 等于自身地址、一次性
-// nonce（x-sandpipe-nonce 头，用过即作废、5 分钟过期）；任一不满足回 403 且不写任何文件、也不碰 forge——decide
-// 的评论以宿主机身份发出、会被当成可信作者的决定。每次操作（含被拒的）往 .sandcastle/logs/
-// console-actions.jsonl 追加一行，target / message 过脱敏、截 200 字。
+// /api/scope 与它的读路由数据源 settingsSnapshot，#1059 起再加放行受保护 PR /api/allow-protected/:pr），判定和
+// 请求文件与 CLI 共用（ops.ts 的 requestCancel / requestRetryResume、limits-cmd.ts 的 clearLimitsResult），请求
+// 文件多带 source: "console"，控制进程只看文件名消费、不受影响。写操作三道门（验收标准 2）：cookie 在 server.ts
+// 已过、这里查 Origin 等于自身地址、一次性 nonce（x-sandpipe-nonce 头，用过即作废、5 分钟过期）；任一不满足回
+// 403 且不写任何文件、也不碰 forge——decide 的评论、allow-protected 的标签与评论都以宿主机身份发出、会被当成
+// 可信作者的决定。每次操作（含被拒的）往 .sandcastle/logs/console-actions.jsonl 追加一行，target / message 过
+// 脱敏、截 200 字。
 // The console's write actions (console 4, #685, ADR 0018): the four endpoints for cancel / retry / resume / limits
 // clear (plus the manual decision /api/decide/:issue since #1004, pause / resume issue
-// /api/issue-pause|issue-unpause/:issue since #1057, and the settings-page save /api/scope with its read-route data
-// source settingsSnapshot since #1058) share the CLI's decisions and request files (requestCancel /
-// requestRetryResume in ops.ts, clearLimitsResult in limits-cmd.ts), with source: "console" added to the files —
-// the control process consumes by file name only, so it is unaffected. Three gates for a write (acceptance 2): the
-// cookie already checked in server.ts, then the Origin here must equal the console's own address, then a one-time
-// nonce (the x-sandpipe-nonce header, dead after one use, expiring in 5 minutes); any failure answers 403 and writes
-// nothing, nor touches the forge — decide's comment goes out under the host identity and would count as a trusted
-// author's decision. Every action (rejected ones included) appends a line to
+// /api/issue-pause|issue-unpause/:issue since #1057, the settings-page save /api/scope with its read-route data
+// source settingsSnapshot since #1058, and allowing a protected PR /api/allow-protected/:pr since #1059) share the
+// CLI's decisions and request files (requestCancel / requestRetryResume in ops.ts, clearLimitsResult in
+// limits-cmd.ts), with source: "console" added to the files — the control process consumes by file name only, so it
+// is unaffected. Three gates for a write (acceptance 2): the cookie already checked in server.ts, then the Origin
+// here must equal the console's own address, then a one-time nonce (the x-sandpipe-nonce header, dead after one use,
+// expiring in 5 minutes); any failure answers 403 and writes nothing, nor touches the forge — decide's comment and
+// allow-protected's label and comment all go out under the host identity and would count as a trusted author's
+// decision. Every action (rejected ones included) appends a line to
 // .sandcastle/logs/console-actions.jsonl, the target and message redacted and capped at 200 chars.
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
@@ -24,13 +26,17 @@ import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge, IssueState } from "../forge.ts";
 import { onlyTicketNumbers } from "../lifecycle.ts";
+import { messages } from "../i18n.ts";
 import { parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../only-scope.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
 import { requestCancel, requestRetryResume } from "../ops.ts";
 import { configDir } from "../profile.ts";
+import type { TodoState } from "./todo-panel.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
 import { consoleRedactor } from "./redact.ts";
+import { allowedProtected } from "../protected-paths.ts";
+import { isAgentLogin } from "../trust.ts";
 import { t } from "../term.ts";
 
 /** 一次性 nonce 的有效期：发出来超过这么久就作废（用过即删与它无关）。 / The one-time nonce's time to live: issued longer ago than this, it is dead (one-time deletion is separate). */
@@ -39,26 +45,32 @@ export const NONCE_TTL_MS = 5 * 60_000;
 /** 操作日志（JSONL，每行 {at, action, target, ok, message}）。 / The action log (JSONL, one {at, action, target, ok, message} per line). */
 export const ACTION_LOG_FILE = ".sandcastle/logs/console-actions.jsonl";
 
-/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用；scope 是 /api/scope，#1058）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused; scope is /api/scope, #1058). */
-export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause" | "scope";
+/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用；scope 是 /api/scope，#1058；allow-protected 是 /api/allow-protected/:pr，#1059）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused; scope is /api/scope, #1058; allow-protected is /api/allow-protected/:pr, #1059). */
+export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause" | "scope" | "allow-protected";
 
 /** 控制台管理写操作的依赖（#1004 的 DecideDeps 推广成共用形式，#972 后续管理票复用）：forge 已经过
  * redactingForge，viewer 是启动时 forge.viewerLogin() 的结果——取不到身份时整组不交给 startConsole，路由回 503。
- * labels 比 decide 多带 picked（暂停 = 摘它、恢复 = 加回，取 project.labels.picked，默认 "Sandcastle"）。
- * refresh 是待办面板的立即刷新，决定成功后才触发（暂停 / 恢复不触发：标签不改变待办的解析结果）。
+ * labels 比 decide 多带 picked（暂停 = 摘它、恢复 = 加回，取 project.labels.picked，默认 "Sandcastle"）与
+ * allowProtected（#1059 放行受保护 PR = 给议题加它）。refresh 是待办面板的立即刷新，决定成功后才触发（暂停 /
+ * 恢复、放行不触发：标签不改变待办的解析结果）。todo 是待办面板的只读缓存 getter（#1059 放行时经它把 PR 号
+ * 映射回关联议题；ADR 0018 平台数据 2 分钟缓存，state() 只读缓存、不碰平台）——缺席时放行路由回 503。
  * The console's management-write deps (DecideDeps from #1004 generalized into a shared shape, reused by #972's later
  * management tickets): forge has been through redactingForge, viewer is forge.viewerLogin()'s result from startup —
  * when the identity can't be read, the whole group is never handed to startConsole and the routes answer 503.
  * labels carries picked beyond decide's two (pause removes it, resume adds it back; project.labels.picked, default
- * "Sandcastle"). refresh is the to-do panel's immediate refresh, fired only after a successful decision (pause /
- * resume don't fire it: the label doesn't change what the to-do parses).
+ * "Sandcastle") and allowProtected (#1059's allow-protected-PR grants add it to the issue). refresh is the to-do
+ * panel's immediate refresh, fired only after a successful decision (pause / resume and allow don't fire it: the
+ * label doesn't change what the to-do parses). todo is the to-do panel's read-only cache getter (#1059's allow maps
+ * a PR number back to its linked issue through it; ADR 0018's 2-minute platform-data cache, state() reads the cache
+ * only and never touches the platform) — the allow route answers 503 without it.
  */
 export type ManageDeps = {
   forge: Forge;
-  labels: { stuck: string; readyForHuman: string; picked: string };
+  labels: { stuck: string; readyForHuman: string; picked: string; allowProtected: string };
   viewer: string;
   agentLogin?: string;
   refresh?: () => void;
+  todo?: () => TodoState;
 };
 
 /** 截到 200 字（照 limit-wait.ts 等处的截法，不加省略号）。 / Cap at 200 chars (the slice used in limit-wait.ts and elsewhere, no ellipsis). */
@@ -107,18 +119,19 @@ export type Nonces = ReturnType<typeof createNonces>;
  * manual decision); #1030 adds the /api/timeline/:issue read route (the issue detail's timeline, computed fresh per
  * request); #1031 adds the /api/log/:issue read route (the log tail a timeline segment expands, ?file= names the log);
  * #1058 adds the /api/scope write route (the settings page's save, no target segment) and the /api/settings read
- * route (the settings page's data: open issues plus the current list).
+ * route (the settings page's data: open issues plus the current list); #1059 adds the /api/allow-protected/:pr write
+ * route (allowing a protected PR, its number parsed like an issue number).
  * An unrecognized path returns null (the server answers 404).
  */
 export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" };
 
-const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause" };
+const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause", "allow-protected": "allow-protected" };
 
 export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/nonce") return { kind: "nonce" };
   if (pathname === "/api/scope") return { kind: "action", action: "scope" };
   if (pathname === "/api/settings") return { kind: "settings" };
-  const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
+  const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause|allow-protected)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
   if (m === null) return null;
   const action = KIND_BY_WORD[m[1] ?? ""];
   if (action !== undefined) return { kind: "action", action, rawTarget: m[2] ?? "" };
@@ -355,6 +368,142 @@ const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, ta
 };
 
 /**
+ * 放行的解析（#1059，写路由与 GET 预览读路由共用一份，fail-closed 口径完全一致）：agent 身份门 → 待办缓存映射
+ * （恰好一项）→ 读关联议题正文解析指引的 Protected 路径。ok 时给出议题号与路径列表；不 ok 时给出直接回给调用方
+ * 的 status / message。顺序有意为之：agent 门在任何 forge 调用之前（main.ts protectedGrant 的 labelActorOk 会拒
+ * 掉 agent 打的标签，#1059 评审意见 1——这时的放行是假成功），待办映射不碰 forge，只有读正文这一步同步调一次
+ * forge.issue（弹窗打开 / 写放行各一次，不进 SSE 循环，照 stuck 读路由的口径）。
+ * The allow's resolution (#1059, one copy shared by the write route and the GET preview read route, fail-closed
+ * rules exactly alike): the agent-identity gate → the to-do cache mapping (exactly one item) → reading the linked
+ * issue's body to parse the guide's Protected paths. When ok it yields the issue number and the path list; when
+ * not, the status / message to answer the caller with. The order is deliberate: the agent gate runs before any
+ * forge call (protectedGrant's labelActorOk in main.ts refuses agent-applied labels, review note 1 on #1059 — an
+ * allow then would be a fake success), the to-do mapping never touches the forge, and only the body read makes one
+ * synchronous forge.issue call (once per opened dialog / write, never inside the SSE loop — the stuck read route's
+ * rule).
+ */
+export type AllowResolution =
+  | { ok: true; issue: string; paths: string[] }
+  | { ok: false; status: number; message: string };
+
+export const resolveAllowTarget = (pr: string, manage: ManageDeps): AllowResolution => {
+  // agent 身份先挡（不碰 forge）：agent 打的放行标签会被流水线的可信判定拒掉，照实说，请人用人的账号跑 ui。
+  // / The agent identity is gated first (the forge untouched): an agent-applied allow label would be refused by
+  // the pipeline's trust check — say so honestly and have a human run the ui under their own account.
+  if (isAgentLogin(manage.viewer, manage.agentLogin)) {
+    return { ok: false, status: 409, message: t("控制台以 agent 账号身份运行，打的放行标签不会被控制器认，请用人的账号运行 sandpipe ui。", "The console runs as the agent account; an allow label it applies would not be recognized by the controller — run sandpipe ui under a human account.") };
+  }
+  // 映射只认待办缓存；todo 缺席或抛错（面板坏了）都 503、没拉到也 503。 / The mapping trusts only the to-do
+  // cache; an absent todo or a throwing one (a broken panel) answers 503, so does an unpulled cache.
+  if (manage.todo === undefined) {
+    return { ok: false, status: 503, message: t("控制台没有接上放行所需的待办面板（项目配置或身份取不到）。", "The console has no to-do panel wired up for allows (the project config or the identity is unreadable).") };
+  }
+  let todo: TodoState;
+  try {
+    todo = manage.todo();
+  } catch {
+    return { ok: false, status: 503, message: t("待办数据取不到，放行被拒。", "The to-do data is unreadable; the allow was refused.") };
+  }
+  if (todo.fetchedAt === null) {
+    return { ok: false, status: 503, message: t("待办数据还没拉到，放行被拒；等面板拉取后再试。", "The to-do data has not been fetched yet; the allow was refused — wait for the panel's pull and try again.") };
+  }
+  // 缓存里找 kind === "prOpen" 且 pr.id 等于该 PR 号的项，要求恰好一项（评审意见 5：不取第一项——同号 PR 对应
+  // 多项说明缓存畸形，一样拒绝）；没有、多项、或唯一一项的议题号格式不对（缓存数据畸形）都 409、不碰 forge。
+  // / The cache must hold exactly one item of kind "prOpen" whose pr.id equals the PR number (review note 5: never
+  // take the first — one PR number matching several items means a corrupted cache, refused all the same); none,
+  // several, or a sole item whose issue number fails the format check (a corrupted cache) all answer 409, the
+  // forge untouched.
+  const matches = todo.items.filter((it) => it.kind === "prOpen" && it.pr !== undefined && String(it.pr.id) === pr);
+  const issue = matches.length === 1 ? decodeIssueNumber(matches[0]!.issue) : null;
+  if (issue === null) {
+    if (matches.length > 1) {
+      return { ok: false, status: 409, message: t(`待办缓存里 PR #${pr} 对应多个等审项，放行被拒（fail-closed）。`, `PR #${pr} matches several awaiting-review items in the to-do cache; the allow was refused (fail-closed).`) };
+    }
+    return { ok: false, status: 409, message: t(`待办缓存里没有 PR #${pr} 对应的等审项，放行被拒（映射不到议题，fail-closed）。`, `No awaiting-review item for PR #${pr} in the to-do cache; the allow was refused (it maps to no issue, fail-closed).`) };
+  }
+  // 只放行确实声明了 Protected 路径的议题（评审意见 2）：解析用流水线同一份 allowedProtected（protectedGrant
+  // 同源，只认 `## Implementation guide` 里的 `- **Protected**` 项）；读正文失败 502、解析不出路径 409——都在
+  // ensureLabel 之前 fail-closed，人是在看得见放行范围的情况下确认的（路径列表经 GET 预览下发给弹窗）。
+  // / Only issues that actually declare Protected paths are allowed (review note 2): the parse is the pipeline's
+  // own allowedProtected (the same source as protectedGrant, reading only the `- **Protected**` item under
+  // `## Implementation guide`); an unreadable body answers 502, an empty parse 409 — both fail-closed before
+  // ensureLabel, and the human confirms with the scope on screen (the path list reaches the dialog through the GET
+  // preview).
+  let body: string;
+  try {
+    body = manage.forge.issue(issue).body;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { ok: false, status: 502, message: t(`放行被拒：读不到关联议题 #${issue} 的正文：${message}`, `The allow was refused: the linked issue #${issue}'s body is unreadable: ${message}`) };
+  }
+  const paths = allowedProtected(body);
+  if (paths.length === 0) {
+    return { ok: false, status: 409, message: t(`议题 #${issue} 的实现指引里没有「- **Protected**」声明的路径，放行被拒（fail-closed）。`, `Issue #${issue}'s implementation guide declares no “- **Protected**” paths; the allow was refused (fail-closed).`) };
+  }
+  return { ok: true, issue, paths };
+};
+
+/**
+ * 放行受保护 PR 分支（#1059，ADR 0018 / 0020）：路径里的 PR 号已在 handleAction 过 decodeIssueNumber。① 表单
+ * pr= 必须与路径 PR 号逐字相同（弹窗要求手动输入 PR 号确认；不一致 400、在碰 forge 之前）。② 解析交给共用
+ * resolveAllowTarget（agent 门 → 待办缓存映射恰好一项 → 读正文解析 Protected 路径，状态码 409 / 502 / 503 原样
+ * 回、失败的调用一个不发）。③ 三个 forge 调用按 ensureLabel（颜色与说明照 main.ts 留 PR 提示用的那份，"b60205"
+ * + allowProtectedLabelDesc）→ 给议题加标签 → 在 PR 发「经控制台放行」评论（M.allowProtectedPrComment）顺序，
+ * 任一抛错回 502、消息写明已做到哪一步（照 handleDecide 的 posted 写法）。成功不触发待办刷新（allow-protected
+ * 不改变待办的解析结果，照 issue-pause 的口径）；评论与标签说明走项目语言（messages()，与 decide 的评论同一口
+ * 径，不跟终端语言）。
+ * The allow-protected-PR branch (#1059, ADR 0018 / 0020): the path's PR number has already been through
+ * decodeIssueNumber in handleAction. ① The form's pr= must equal the path's PR number byte for byte (the dialog
+ * demands the number typed by hand; a mismatch answers 400 before any forge call). ② The resolution goes through
+ * the shared resolveAllowTarget (the agent gate → the to-do cache mapping of exactly one item → reading the body
+ * for the Protected paths, its 409 / 502 / 503 statuses answered as they are, not one call made on a failure). ③
+ * The three forge calls run ensureLabel (the color and description matching main.ts's leave-for-human hint,
+ * "b60205" + allowProtectedLabelDesc) → add the label to the issue → post the "allowed via console" comment on the
+ * PR (M.allowProtectedPrComment); any throw answers 502 with the message saying how far it got (handleDecide's
+ * posted pattern). Success fires no to-do refresh (allow-protected never changes what the to-do parses, matching
+ * issue-pause); the comment and the label description follow the project language (messages(), the same rule as
+ * decide's comment, not the terminal language).
+ */
+const handleAllowProtected = (call: ActionCall, manage: ManageDeps, target: string, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult): ActionResult => {
+  // ① 表单的 pr= 必须等于路径 PR 号（外部值对外部值，逐字比较、不先归一化——多空格 / 前导 0 都算不一致）。
+  // ① The form's pr= must equal the path's PR number (external value against external value, compared byte for
+  // byte with no normalization first — extra spaces and leading zeros both count as a mismatch).
+  if ((new URLSearchParams(call.form ?? "").get("pr") ?? "") !== target) {
+    return finish(400, target, false, t("表单里的 PR 号与路径里的不一致，放行被拒。", "The form's PR number differs from the one in the path; the allow was refused."));
+  }
+  // ② agent 门、待办映射、Protected 路径解析：共用一份，状态码与消息原样回。 / ② The agent gate, the to-do
+  // mapping and the Protected-path parse: one shared copy, statuses and messages answered as they are.
+  const res = resolveAllowTarget(target, manage);
+  if (!res.ok) {
+    return finish(res.status, target, false, res.message);
+  }
+  const { issue } = res;
+  const M = messages();
+  let ensured = false;
+  let labelled = false;
+  try {
+    manage.forge.ensureLabel(manage.labels.allowProtected, "b60205", M.allowProtectedLabelDesc);
+    ensured = true;
+    manage.forge.addLabel(issue, manage.labels.allowProtected);
+    labelled = true;
+    manage.forge.commentPr(target, M.allowProtectedPrComment(issue, manage.labels.allowProtected));
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    // 三步各说各的：建标签失败什么都没改；加标签失败标签还没生效；评论失败标签已经打上（放行已生效，只差留痕）。
+    // Each step speaks for itself: a failed label create changed nothing; a failed label add left the grant
+    // unapplied; a failed comment leaves the label in place (the allow stands, only the record is missing).
+    if (!ensured) {
+      return finish(502, target, false, t(`放行没有完成：标签没建成：${message}`, `The allow did not finish: creating the label failed: ${message}`));
+    }
+    if (!labelled) {
+      return finish(502, target, false, t(`放行没有完成：标签已确保存在，但没能加到议题 #${issue}：${message}`, `The allow did not finish: the label exists but was not added to issue #${issue}: ${message}`));
+    }
+    return finish(502, target, false, t(`放行没有完成：${manage.labels.allowProtected} 已加到议题 #${issue}，但 PR 评论没发出：${message}`, `The allow did not finish: ${manage.labels.allowProtected} was added to issue #${issue} but the PR comment was not posted: ${message}`));
+  }
+  return finish(200, target, true, t(`已放行：议题 #${issue} 打上 ${manage.labels.allowProtected}，PR #${target} 已留「经控制台放行」评论。`, `Allowed: issue #${issue} now carries ${manage.labels.allowProtected} and PR #${target} has the "allowed via console" comment.`));
+};
+
+/**
  * 读 only.txt（#1058）：路径是 join(configDir(root), "only.txt")——跟控制台的 root 走、不跟进程 cwd 走（sandpipe ui
  * 正式运行时 root 就是 cwd，与 main.ts 的 reloadOnly 是同一份；设了 SANDCASTLE_PROJECT_DIR 时跟着走）。ENOENT 算没有文件返回 null（保存即新建，
  * 已拍板）；其他读错误抛给调用方——fail-closed，读不了就不写（handleScope 回 500、settingsSnapshot 回 502）。
@@ -517,12 +666,14 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
   if (call.nonce === undefined || !deps.nonces.take(call.nonce)) {
     return finish(403, "", false, t("一次性 nonce 缺失、无效或已用过，请求被拒。", "The one-time nonce is missing, invalid or already used; the request was refused."));
   }
-  // 人工决定与暂停 / 恢复（#1004、#1057）：议题号不合格 400；没接上 manage 依赖（项目配置或身份取不到）503；
-  // decide 的其余在 handleDecide、暂停 / 恢复的其余在 handleIssuePause。
-  // The manual decision and pause / resume (#1004, #1057): a malformed issue number 400; manage deps missing
-  // (project config or identity unreadable) 503; decide's rest lives in handleDecide, pause / resume's in
-  // handleIssuePause.
-  if (call.action === "decide" || call.action === "issue-pause" || call.action === "issue-unpause") {
+  // 人工决定与暂停 / 恢复（#1004、#1057）、放行受保护 PR（#1059）：议题号（放行是 PR 号，同一套校验）不合格
+  // 400；没接上 manage 依赖（项目配置或身份取不到）503；decide 的其余在 handleDecide、暂停 / 恢复的其余在
+  // handleIssuePause、放行的其余在 handleAllowProtected。
+  // The manual decision and pause / resume (#1004, #1057) and allowing a protected PR (#1059): a malformed issue
+  // number (for allow, the PR number — the same check) 400; manage deps missing (project config or identity
+  // unreadable) 503; decide's rest lives in handleDecide, pause / resume's in handleIssuePause, allow's in
+  // handleAllowProtected.
+  if (call.action === "decide" || call.action === "issue-pause" || call.action === "issue-unpause" || call.action === "allow-protected") {
     const target = decodeIssueNumber(call.rawTarget ?? "");
     if (target === null) {
       return finish(400, "", false, t("参数格式不对。", "Bad parameter format."));
@@ -532,6 +683,9 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
         return finish(503, target, false, t("控制台没有接上人工决定（项目配置或身份取不到）。", "The console has no manual decision wired up (the project config or the identity is unreadable)."));
       }
       return finish(503, target, false, t("控制台没有接上议题管理操作（项目配置或身份取不到）。", "The console has no issue management wired up (the project config or the identity is unreadable)."));
+    }
+    if (call.action === "allow-protected") {
+      return handleAllowProtected(call, deps.manage, target, finish);
     }
     if (call.action !== "decide") {
       return handleIssuePause(root, call, deps.manage, target, call.action === "issue-pause", finish);

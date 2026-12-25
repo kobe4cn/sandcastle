@@ -23,7 +23,7 @@ import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoDeps, seedConsoleDemo, ISSUE } from "./console-demo.ts";
+import { demoDeps, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR } from "./console-demo.ts";
 
 const DEMO = fileURLToPath(new URL("./console-demo.ts", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -176,6 +176,32 @@ describe("控制台演示启动器（#1062）", () => {
     expect(forgeLines).toHaveLength(3);
     expect(forgeLines[0]).toBe(`fake-forge commentIssue ${ISSUE} 决定：B（经控制台）`);
     expect(forgeLines.slice(1)).toEqual([`fake-forge removeLabel ${ISSUE} ${DEFAULT_LABELS.stuck}`, `fake-forge removeLabel ${ISSUE} ${DEFAULT_LABELS.readyForHuman}`]);
+    spy.mockRestore();
+    todo.close();
+  });
+
+  it("放行弹窗可直接验收（#1059 浏览器验收 1）：演示依赖下 GET /api/allow-protected/<PR> 预览回 200 带议题与 Protected 路径，POST 放行回 200 且 ensureLabel → addLabel(议题) → commentPr(PR) 打到 stdout", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const preview = await rawApi(c.port, `/api/allow-protected/${PR_OPEN_PR}`, { cookie });
+    expect(preview.body).not.toMatch(/is not a function/);
+    expect(preview.status).toBe(200);
+    const p = JSON.parse(preview.body) as { issue: string; paths: string[] };
+    expect(p.issue).toBe(PR_OPEN_ISSUE);
+    expect(p.paths.length).toBeGreaterThan(0);
+    const nonce = await nonceOf(c, cookie);
+    const r = await postForm(c, cookie, `/api/allow-protected/${PR_OPEN_PR}`, nonce, `pr=${PR_OPEN_PR}`);
+    expect(r.body).not.toMatch(/is not a function/);
+    expect(r.status).toBe(200);
+    const forgeLines = logs.filter((l) => l.startsWith("fake-forge "));
+    expect(forgeLines.map((l) => l.split(" ").slice(0, 3).join(" "))).toEqual([`fake-forge ensureLabel ${DEFAULT_LABELS.allowProtected}`, `fake-forge addLabel ${PR_OPEN_ISSUE}`, `fake-forge commentPr ${PR_OPEN_PR}`]);
     spy.mockRestore();
     todo.close();
   });

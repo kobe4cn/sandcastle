@@ -156,6 +156,10 @@ _Avoid_: 仪表盘、dashboard、看板
 人对一个卡住的议题拍板：从 agent 列出的选项里选一个（或自己写），议题上留一条「决定：X」评论，议题随之回到队列。和 **代拍板** 不同：代拍板是 agent 在实现时替人做的设计决定，议题上记为 `sandcastle:decided`。
 _Avoid_: 人工审批、人工确认
 
+**放行**:
+人对一条开着的 PR 确认受保护路径的改动：给 PR 关联的**议题**打 `sandcastle:allow-protected` 标签（流水线只在议题上读它，`protectedGrant`；且要求标签是有写权限的人打的、agent 打的不算），并给 PR 留一条「经控制台放行」评论留痕。只放行该议题实现指引 `- **Protected**` 列出的路径，合并条件不变——不自动合并、也不重新过门槛。#1059 起控制台也能放行：经待办缓存把 PR 号映射回关联议题，映射不上拒绝（fail-closed）；在 GitHub 上手动给议题打标签效果相同。和 **人工决定** 不同：决定让议题回到队列重跑，放行只是解除 Protected 路径的写限制、不改变议题的去向。
+_Avoid_: 白名单、批准合并
+
 **通知级别**:
 主动通知按要不要人出手分三级：**需要动作**（不处理流水线就停在那里，如 stuck、main 坏了、PR 等合并、控制进程崩溃）、**提醒**（流水线在降速或空转，如限额、预算、同类临时错误反复出现）、**信息**（正常退出、每日摘要、测试消息）。默认只推前两级：信息级里 digest 只进摘要、test 只作测试消息，exited 不推送。同一议题同一类事件在 `notify.dedupeMinutes`（默认 60 分钟）内只推一次，运行级事件按事件去重，limited 按模型档案去重；stuck 超过 `notify.remindStuckHours`（默认 4 小时）、PR 等合并超过 `notify.remindPrHours`（默认 2 小时）仍没处理就再催一次，之后每 `notify.remindEveryHours`（默认 24 小时）一次，直到人处理，状态在 `.sandcastle/logs/notify-state.json`。
 _Avoid_: 告警等级、优先级

@@ -598,6 +598,184 @@ describe("startConsole", () => {
     }
   });
 
+  it("放行受保护 PR 弹窗与入口：后果写清打标签的是议题、输入 PR 号逐字相等才可确认、⋯ 菜单只在带 PR 的 prOpen 行、提交定格（#1059 验收标准 3）", () => {
+    const page = consolePage();
+    // 弹窗本体照 pause-dlg / scope-dlg：原生 <dialog>，后果说明、错误行、按钮组沿用同一批 class。 / The dialog
+    // body mirrors pause-dlg / scope-dlg: a native <dialog>, the consequence sentence, the error line and the
+    // buttons reusing the same classes.
+    expect(page).toContain('<dialog id="allow-dlg" class="dlg" aria-labelledby="ap-heading">');
+    expect(page).toContain('<p class="dc-cons" id="ap-cons-text"></p>');
+    expect(page).toContain('<p class="dc-error" id="ap-error" hidden></p>');
+    // PR 号输入框：初始焦点落在输入框上（这里没有勾选框可误触，打数字无害，Esc 总能取消）。 / The PR number
+    // input: initial focus sits on it (no checkbox to mistick here, typing digits is harmless, Esc always
+    // cancels).
+    expect(page).toContain('<input type="text" id="ap-pr" autocomplete="off" inputmode="numeric" autofocus>');
+    // 确认按钮初始禁用；输入框样式照 #dc-text（#1059）。 / The confirm button starts disabled; the input's style
+    // follows #dc-text (#1059).
+    expect(page).toContain('<button id="ap-submit" type="button" disabled>');
+    expect(consoleStyle()).toContain("#ap-pr { width:100%; box-sizing:border-box;");
+    // 弹窗不在 main 里，吃不到 main button:disabled；弹窗按钮禁用态要自己有淡化与禁止光标，否则输错号码时
+    // 「确认放行」看起来和可点时一模一样（#1059 浏览器验收发现）。 / The dialog sits outside main, so main
+    // button:disabled never reaches it; dialog buttons need their own faded, not-allowed disabled look, or
+    // "Confirm allow" looks clickable while the typed number is wrong (#1059 browser check).
+    expect(consoleStyle()).toContain(".dc-btns button:disabled { opacity:.5; cursor:not-allowed; }");
+    // 文案走隐藏 span（vitest 固定中文）：标题与后果带占位，后果写明打放行标签的是议题本体、只放行指引
+    // Protected 列的路径、不会自动合并。 / Copy rides the hidden spans (vitest pins Chinese): title and
+    // consequence carry placeholders, the consequence naming the issue as the label's target, the guide's
+    // Protected paths as the scope, and no auto-merge.
+    expect(page).toContain('<span id="ap-title" hidden>放行受保护 PR {n}</span>');
+    expect(page).toContain('<span id="ib-allow" hidden>放行受保护 PR</span>');
+    expect(page).toContain("<span id=\"ap-cons\" hidden>只对挡在受保护路径上的 PR 有用：确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected），只放行该议题实现指引「- **Protected**」列出的路径，并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，也不会立刻重新过门槛，合并条件不变。</span>");
+    expect(page).toContain('<span id="ap-pr-label" hidden>输入这条 PR 的号码以确认：</span>');
+    expect(page).toContain('<span id="ap-toast" hidden>已放行 PR #{n}</span>');
+    // 放行范围区（评审意见 2）：加载说明行、议题链接行、路径标题、路径列表、超出条数行——预览随弹窗数据下发，
+    // span 只管文案、目标元素另起 id（照 ap-cons / ap-cons-text 的办法，免得 getElementById 撞名）。
+    // / The allow-scope block (review note 2): the loading line, the issue-link line, the paths heading, the path
+    // list and the overflow line — the scope reaches the dialog as data; spans carry copy only and the target
+    // elements take their own ids (ap-cons / ap-cons-text's pattern, so getElementById never collides).
+    expect(page).toContain('<span id="ap-scope-loading" hidden>正在读取放行范围…</span>');
+    expect(page).toContain('<span id="ap-issue-link" hidden>议题 #{i}</span>');
+    expect(page).toContain('<span id="ap-paths-head" hidden>该议题指引声明可放行的路径：</span>');
+    expect(page).toContain('<span id="ap-paths-more" hidden>…还有 {n} 条</span>');
+    expect(page).toContain('<p class="dc-cons" id="ap-scope-status" hidden></p>');
+    expect(page).toContain('<p class="dc-cons" id="ap-issue-link-wrap" hidden><a id="ap-issue-a" target="_blank" rel="noopener"></a></p>');
+    expect(page).toContain('<p class="dc-cons" id="ap-paths-head-text" hidden></p>');
+    expect(page).toContain('<ul id="ap-paths" class="ap-paths" hidden></ul>');
+    expect(page).toContain('<p class="dc-cons" id="ap-paths-more-text" hidden></p>');
+    expect(consoleStyle()).toContain(".ap-paths {");
+    // 弹窗文字全走 textContent（PR / 议题号来自快照，不可信），{n} / {i} 用 split().join() 整串换。 / All dialog
+    // text goes through textContent (the PR / issue numbers come from the snapshot, untrusted), {n} / {i}
+    // swapped whole via split().join().
+    expect(page).toContain('document.getElementById("ap-heading").textContent = AP.title.split("{n}").join("#" + apPr);');
+    // 模板里已自带「#」（#{i} / #{n}），替换只填裸号码，否则显示成「##1042」（#1059 验收发现）。 / The templates
+    // already carry the "#" (#{i} / #{n}), so the swap fills bare numbers only — otherwise it reads "##1042"
+    // (found in #1059's browser check).
+    expect(page).toContain('document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join(apPr).split("{i}").join(apIssue ?? "");');
+    expect(page).not.toContain('AP.cons.split("{n}").join("#"');
+    expect(page).not.toContain('AP.toast.split("{n}").join("#"');
+    // 打开弹窗：PR 号不过 isIssueNum 不开；每次打开先复位（输入清空、错误行收起）。 / Opening: a PR number
+    // failing isIssueNum never opens; every open resets first (the input emptied, the error line hidden).
+    expect(page).toContain("function openAllow(prId, issue, rowKey, issueUrl) {");
+    expect(page).toContain('document.getElementById("allow-dlg").showModal();');
+    expect(page).toContain('input.value = "";');
+    expect(page).toContain('err.textContent = "";');
+    // 入口把议题链接（快照里的 it.url）传给弹窗。 / The entry passes the issue link (the snapshot's it.url) to the
+    // dialog.
+    expect(page).toContain('openAllow(String(it.pr.id), String(it.issue), key, typeof it.url === "string" ? it.url : undefined);');
+    // 预览（评审意见 2）：打开时 GET 读路由拉放行范围；链接只认 https（快照数据不可信）；路径逐条
+    // createElement + textContent（转义），超 AP_PATHS_MAX 进「还有 n 条」行。 / The preview (review note 2):
+    // opening GETs the read route for the allow scope; the link only takes https (snapshot data, untrusted); each
+    // path goes through createElement + textContent (escaped), the ones past AP_PATHS_MAX land in the "n more"
+    // line.
+    const scope = page.slice(page.indexOf("function openAllow"), page.indexOf("function submitAllow"));
+    expect(scope.length).toBeGreaterThan(0);
+    expect(scope).toContain('fetch("/api/allow-protected/" + encodeURIComponent(prId))');
+    expect(scope).toContain('issueUrl.slice(0, 8) === "https://"');
+    expect(scope).toContain("var AP_PATHS_MAX = 10;");
+    expect(scope).toContain("var li = document.createElement(\"li\");");
+    expect(scope).toContain("li.textContent = p;");
+    // 输入框按 Enter（评审意见 6）：号码逐字相等才提交，不等时只拦住默认行为（form 里没有包裹，但 Enter 别引发
+    //别的提交）。 / Enter in the input (review note 6): submits only on byte equality; otherwise the default is
+    // just refused.
+    expect(page).toContain('document.getElementById("ap-pr").addEventListener("keydown", function (e) {');
+    expect(page).toContain('if (!apBusy && apPr !== null && document.getElementById("ap-pr").value === apPr) submitAllow();');
+    // 确认按钮只在输入与 PR 号逐字相等时可用：busy 时锁死，解锁回到逐字相等判定，输入监听实时判定。 / The
+    // confirm button enables only when the input equals the PR number byte for byte: locked while busy, back to
+    // the byte-equality test on unlock, judged live by the input listener.
+    expect(page).toContain("document.getElementById(\"ap-submit\").disabled = busy || document.getElementById(\"ap-pr\").value !== apPr;");
+    expect(page).toContain('document.getElementById("ap-submit").disabled = document.getElementById("ap-pr").value !== apPr;');
+    // 入口只在带 PR 的 prOpen 行的 ⋯ 菜单里（议题号畸形的服务端也会拒绝，菜单只做第一道筛）。 / The entry lives
+    // only in a PR-carrying prOpen row's ⋯ menu (a malformed issue number is still refused server-side — the
+    // menu is only the first sieve).
+    expect(page).toContain('if (it.kind === "prOpen" && it.pr && isIssueNum(String(it.pr.id))) {');
+    // 提交契约：先取一次性 nonce 再 POST /api/allow-protected/<PR>（nonce 放 x-sandpipe-nonce 头），表单体
+    // pr=<逐字输入的号>；输入与 PR 号逐字相等才提交。 / The submit contract: a fresh one-time nonce before
+    // POSTing /api/allow-protected/<PR> (the nonce in the x-sandpipe-nonce header), the form body pr=<the
+    // verbatim typed number>; the input must equal the PR number byte for byte before submitting.
+    const sub = page.slice(page.indexOf("function submitAllow()"), page.indexOf("function showAllowError"));
+    expect(sub.length).toBeGreaterThan(0);
+    expect(sub).toContain('"/api/allow-protected/" + encodeURIComponent(subPr)');
+    expect(sub).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');
+    expect(sub).toContain('body: "pr=" + encodeURIComponent(subTyped)');
+    expect(sub).toContain("if (subTyped !== subPr) return;");
+    // 点下定格：subPr / subTyped 在置 busy 之前捕获，请求拼装只用捕获值。 / Everything freezes at the click:
+    // subPr / subTyped captured before busy sets, the request built only from the captured values.
+    expect(sub.indexOf("var subTyped =")).toBeLessThan(sub.indexOf("apBusy = true;"));
+    // 两步请求都先看 r.ok；非 ok 走 r.text() → JSON.parse 取 message。 / Both steps check r.ok first; a non-ok
+    // response goes through r.text() → JSON.parse for message.
+    expect(sub).toContain("if (!r.ok) return allowFail(r);");
+    expect(sub).toContain("JSON.parse(b)");
+    // 不可信输入（PR / 议题号、服务端原因）：放行整段脚本不碰 innerHTML。 / Untrusted input (the PR / issue
+    // numbers, the server's reason): the whole allow script never touches innerHTML.
+    const fn = page.slice(page.indexOf("var apPr = null;"), page.indexOf('document.getElementById("ap-submit").onclick = submitAllow;'));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn).not.toContain("innerHTML");
+    // 关闭（取消、Esc、成功）焦点回触发行 ⋯：按 apRowKey 现查（照 pause 的办法，重绘换行也能找回）。 /
+    // Closing (cancel, Esc, success) hands focus to the trigger row's ⋯: looked up fresh by apRowKey (pause's
+    // approach, surviving redraws).
+    expect(page).toContain('document.getElementById("allow-dlg").addEventListener("close", function () {');
+    expect(page).toContain("var row = inboxRowByKey(apRowKey);");
+    // 成功 toast 用短文案（服务端的如实长消息留在弹窗错误行的职责之外——放行成功后弹窗已关）。 / The success
+    // toast uses the short copy (the server's long honest message has no dialog error line left to fill — the
+    // dialog is closed on success).
+    expect(page).toContain('toast(AP.toast.split("{n}").join(subPr));');
+  });
+
+  // —— 评审意见 3/4：提交失败后焦点回到弹窗内（busy 置位禁用了持焦点的元素，焦点掉到 body）；busy 时 Esc 的
+  // cancel 事件被拦（提交中关弹窗会把失败吞进一个看不见的弹窗）；响应回来弹窗已关时错误改走 toast。
+  // —— Review notes 3/4: after a failed submit focus returns into the dialog (setting busy disabled the focused
+  // element, dropping focus to body); Esc's cancel event is refused while busy (closing mid-submit would swallow
+  // the failure into an invisible dialog); an error arriving after the dialog closed goes to the toast instead.
+  it("写弹窗失败收尾：busy 时 Esc 不关、失败焦点回弹窗内、弹窗已关错误走 toast（#1059 评审意见 3/4）", () => {
+    const page = consolePage();
+    // 四个写弹窗各一条 cancel 监听，busy 时 preventDefault。 / One cancel listener per write dialog, preventDefault
+    // while busy.
+    expect(page).toMatch(/document\.getElementById\("allow-dlg"\)\.addEventListener\("cancel", function \(e\) \{\n  if \(apBusy\) e\.preventDefault\(\);\n\}\);/);
+    expect(page).toMatch(/document\.getElementById\("pause-dlg"\)\.addEventListener\("cancel", function \(e\) \{\n  if \(paBusy\) e\.preventDefault\(\);\n\}\);/);
+    expect(page).toMatch(/document\.getElementById\("decide-dlg"\)\.addEventListener\("cancel", function \(e\) \{\n  if \(decBusy\) e\.preventDefault\(\);\n\}\);/);
+    expect(page).toMatch(/document\.getElementById\("scope-dlg"\)\.addEventListener\("cancel", function \(e\) \{\n  if \(scBusy\) e\.preventDefault\(\);\n\}\);/);
+    // 失败收尾统一形（allowBack / pauseBack / decideBack / scopeBack）：解锁 → 弹窗已关 toast 兜底 → 开着才写
+    // 错误行并把焦点放回弹窗内的元素（放行回输入框、暂停回取消按钮、决定回取消按钮、保存回取消按钮）。
+    // / One shared failure shape (allowBack / pauseBack / decideBack / scopeBack): unlock → the closed-dialog
+    // toast fallback → only when open, fill the error line and put focus back inside the dialog (allow to the
+    // input, pause to Cancel, decide to Cancel, save to Cancel).
+    const back = (name: string): string => page.slice(page.indexOf(`function ${name}(msg)`), page.indexOf(`function ${name}(msg)`) + 400);
+    for (const name of ["allowBack", "pauseBack", "decideBack", "scopeBack"]) {
+      const body = back(name);
+      expect(body.length).toBeGreaterThan(0);
+      expect(body).toContain("if (!dlg.open) { toast(msg); return; }");
+    }
+    expect(page.slice(page.indexOf("function allowBack"))).toContain('document.getElementById("ap-pr").focus();');
+    expect(page.slice(page.indexOf("function pauseBack"))).toContain('document.getElementById("pa-close").focus();');
+    expect(page.slice(page.indexOf("function decideBack"))).toContain('document.getElementById("dc-cancel").focus();');
+    expect(page.slice(page.indexOf("function scopeBack"))).toContain('document.getElementById("sc-close").focus();');
+    // 失败路径都走各自的收尾函数（不再直接 showXxxError）。 / Failure paths all go through their wrap-up (never
+    // showXxxError directly any more).
+    const sub = page.slice(page.indexOf("function submitAllow()"), page.indexOf("function showAllowError"));
+    expect(sub).toContain("allowBack(");
+    expect(sub).not.toContain("showAllowError(");
+  });
+
+  it("放行受保护 PR 弹窗英文文案（#1059）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      // 隐藏 span 过 escapeHtml，撇号是 &#39;，浏览器 textContent 还原成 '。 / The hidden span is HTML-escaped, so
+      // the apostrophe is &#39; in the markup and textContent turns it back into '.
+      expect(page).toContain('<span id="ap-title" hidden>Allow protected PR {n}</span>');
+      expect(page).toContain('<span id="ib-allow" hidden>Allow protected PR</span>');
+      expect(page).toContain("<span id=\"ap-cons\" hidden>Only useful for a PR held up by protected paths: confirming adds the allow label (sandcastle:allow-protected) to this PR&#39;s linked issue #{i}, which allows only the paths listed under “- **Protected**” in that issue&#39;s implementation guide, and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges and the gates don&#39;t re-run right away; merge conditions are unchanged.</span>");
+      expect(page).toContain("<span id=\"ap-pr-label\" hidden>Type this PR&#39;s number to confirm: </span>");
+      expect(page).toContain('<span id="ap-toast" hidden>PR #{n} allowed</span>');
+      expect(page).toContain('<span id="ap-scope-loading" hidden>Reading the allow scope…</span>');
+      expect(page).toContain('<span id="ap-issue-link" hidden>Issue #{i}</span>');
+      expect(page).toContain("<span id=\"ap-paths-head\" hidden>Paths the issue&#39;s guide allows:</span>");
+      expect(page).toContain('<span id="ap-paths-more" hidden>…and {n} more</span>');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("设置页（#1058 验收标准 3）：勾选列表与确认弹窗、保存按钮与 toast，占位说明移除；设置区块不再有 maxParallel / 启停控制入口", () => {
     const page = consolePage();
     // 占位说明被真面板替换。 / The placeholder note is replaced by the real panel.
@@ -791,10 +969,15 @@ describe("startConsole", () => {
     expect(upd.indexOf("if (decBusy) return;")).toBeGreaterThan(-1);
     const sel = page.slice(page.indexOf("function selectDecide(key)"), page.indexOf("// 后果预览"));
     expect(sel.indexOf("if (decBusy) return;")).toBeGreaterThan(-1);
-    // 三条出路（成功 / 业务失败 / 网络错误）都清 busy；openDecide 每次打开也复位——Esc 中途关掉再开不卡死。 /
-    // All three exits (success / business failure / network error) clear busy, and every openDecide resets it —
-    // an Esc closed mid-submit never wedges the next open.
-    expect(submit.split("decBusy = false;").length).toBe(4);
+    // 三条出路（成功 / 业务失败 / 网络错误）都清 busy：成功就地清，两条失败走 decideBack 收尾（评审意见 3/4：
+    // 弹窗已关错误走 toast、开着才写错误行并把焦点放回「取消」）；openDecide 每次打开也复位——Esc 中途关掉再开
+    // 不卡死。 / All three exits (success / business failure / network error) clear busy: success clears inline,
+    // the two failures go through decideBack's wrap-up (review notes 3/4: a closed dialog sends the error to the
+    // toast, and only when open the error line fills with focus back on "Cancel"); openDecide resets on every
+    // open — an Esc closed mid-submit never wedges the next open.
+    expect(submit.split("decBusy = false;").length).toBe(2);
+    expect(submit.split("decideBack(").length).toBe(3);
+    expect(page.slice(page.indexOf("function decideBack(msg)"), page.indexOf("function renderDecide(s)"))).toContain("decBusy = false;");
     const openFn = page.slice(page.indexOf("function openDecide("), page.indexOf("function setDecideBusy(on)"));
     expect(openFn).toContain("decBusy = false;");
     // 意见 4：过期响应整份丢弃——openDecide 里序号自增，三处回调（非 ok、json、网络错误）都核对序号。 / Note

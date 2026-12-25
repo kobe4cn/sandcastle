@@ -27,7 +27,7 @@
 // on disconnect, and close() ends them all.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
+import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, resolveAllowTarget, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
 import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
@@ -191,10 +191,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // body stops being received.
       res.on("finish", () => req.destroy());
     };
-    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope";
+    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope" || action === "allow-protected";
     if (formAction && !(headerOne(req.headers["content-type"]) ?? "").startsWith("application/x-www-form-urlencoded")) {
       cutAfterAnswer();
-      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复与设置页保存只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume and the settings-page save only take a form (application/x-www-form-urlencoded)"));
+      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复、放行与设置页保存只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume, allow and the settings-page save only take a form (application/x-www-form-urlencoded)"));
       return;
     }
     const form = await readBody(req, BODY_LIMIT_BYTES);
@@ -408,6 +408,42 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         return;
       }
+      // 放行预览（#1059 评审意见 2，GET 读路由）：弹窗打开时把放行范围（关联议题 + 指引里声明的 Protected 路径）
+      // 先给人看——解析用写路由同一份 resolveAllowTarget（fail-closed 口径完全一致：agent 门、待办缓存映射、读
+      // 正文），所以预览能出来的范围和真正放行的范围是同一份。凭 cookie（读路由的 401 在鉴权层已做；GET 打到
+      // 写路由名不算写操作，writeRoute 只认 POST），PR 号不合格 400、没接 manage 503、resolver 的 409 / 502 /
+      // 503 状态码与消息原样透传（消息过 redact——议题正文是外部内容）；只在请求时现算（不进每 2 秒的 SSE
+      // line()），成功 JSON 过控制台脱敏兜底。
+      // The allow preview (#1059 review note 2, a GET read route): when the dialog opens it shows the allow scope
+      // (the linked issue plus the Protected paths the guide declares) to the human first — the parse is the write
+      // route's own resolveAllowTarget (fail-closed rules exactly alike: the agent gate, the to-do cache mapping,
+      // the body read), so the scope a preview shows and the scope an allow grants are the same one. It rides on
+      // the cookie (the read 401 happened in the auth layer; a GET on a write-action name is no write, writeRoute
+      // only takes POST), a malformed PR number 400, manage missing 503, the resolver's 409 / 502 / 503 status and
+      // message passed through as they are (the message through redact — issue bodies are outside content);
+      // computed fresh per request (never inside the SSE line() every 2 seconds), the success JSON through the
+      // console's redaction backstop.
+      if (route.kind === "action" && route.action === "allow-protected" && req.method === "GET") {
+        // action 路由的 rawTarget 可缺（/api/scope 没有路径参数）——缺了当畸形 400。 / An action route's rawTarget
+        // may be absent (/api/scope has no path parameter) — absence counts as malformed 400.
+        const pr = decodeIssueNumber(route.rawTarget ?? "");
+        if (pr === null) {
+          deny(res, 400, t("sandpipe ui：PR 号格式不对", "sandpipe ui: bad PR-number format"));
+          return;
+        }
+        if (o.manage === undefined) {
+          deny(res, 503, t("sandpipe ui：放行没有接上（项目配置或身份取不到）", "sandpipe ui: the allow is not wired up (the project config or the identity is unreadable)"));
+          return;
+        }
+        const res2 = resolveAllowTarget(pr, o.manage);
+        if (!res2.ok) {
+          deny(res, res2.status, redact(res2.message));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(`${redact(JSON.stringify({ issue: res2.issue, paths: res2.paths }))}\n`);
+        return;
+      }
       // 写操作只认 POST（GET 永远不写文件）。 / Writes only take POST (GET never writes files).
       if (req.method !== "POST") {
         deny(res, 405, t("sandpipe ui：这个接口只认 POST", "sandpipe ui: this endpoint only accepts POST"));
@@ -553,15 +589,16 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // into the snapshot's deps field.
   const depsP = await depsPanelFor(root, { loadProject: loadOnce });
   let maxParallel: number | null = null;
-  // 人工决定与暂停 / 恢复的依赖（#1004、#1057 共用的 ManageDeps）：forge 过控制台脱敏，viewer 在启动时解析一次
-  // （失败就不给 manage，decide 与暂停 / 恢复的路由都回 503）——只这一步同步连 forge、在 listen 之前，比 gather
-  // 的四次列议题快得多。labels 整包传入（含 picked，暂停 = 摘它、恢复 = 加回）。refresh 接待办面板：
-  // 决定成功后立刻刷新，不用等下一轮定时拉取。
-  // The manual decision's and pause / resume's deps (the ManageDeps shared by #1004 and #1057): the forge goes
-  // through the console's redaction and viewer resolves once at startup (a failure hands over no manage, the decide
-  // and pause / resume routes all answer 503) — the only synchronous forge call before listen, far quicker than
-  // gather's four listings. labels goes in whole (picked included: pause removes it, resume adds it back). refresh
-  // is the to-do panel: a successful decision refreshes right away instead of waiting for the next timed pull.
+  // 人工决定与暂停 / 恢复、放行受保护 PR 的依赖（#1004、#1057、#1059 共用的 ManageDeps）：forge 过控制台脱敏，
+  // viewer 在启动时解析一次（失败就不给 manage，这些路由都回 503）——只这一步同步连 forge、在 listen 之前，比
+  // gather 的四次列议题快得多。labels 整包传入（含 picked，暂停 = 摘它、恢复 = 加回；含 allowProtected，放行 =
+  // 给议题加它）。refresh 接待办面板：决定成功后立刻刷新，不用等下一轮定时拉取。
+  // The manual decision's, pause / resume's and allow-protected-PR's deps (the ManageDeps shared by #1004, #1057
+  // and #1059): the forge goes through the console's redaction and viewer resolves once at startup (a failure hands
+  // over no manage, all those routes answer 503) — the only synchronous forge call before listen, far quicker than
+  // gather's four listings. labels goes in whole (picked included: pause removes it, resume adds it back;
+  // allowProtected included: allow adds it to the issue). refresh is the to-do panel: a successful decision
+  // refreshes right away instead of waiting for the next timed pull.
   let manage: ManageDeps | undefined;
   try {
     const project = await loadOnce();
@@ -572,6 +609,10 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
       viewer: project.forge.viewerLogin(),
       agentLogin: project.agentLogin,
       refresh: () => panel.refresh(),
+      // 放行受保护 PR（#1059）经待办缓存把 PR 号映射回关联议题：只读缓存 getter，绝不在这里碰平台。
+      // Allowing a protected PR (#1059) maps the PR number back to its linked issue through the to-do cache: a
+      // read-only cache getter, the platform is never touched here.
+      todo: () => panel.state(),
     };
   } catch {
     // 配置读不到或身份取不到：maxParallel 保持 null、manage 缺省（这些路由回 503），服务照常起。
