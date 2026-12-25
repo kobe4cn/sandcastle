@@ -1077,7 +1077,10 @@ function drawTimeline(num, tl) {
       var tick = document.createElementNS(SVGNS, "text");
       tick.setAttribute("x", String(TRACK_X + (TRACK_W * i) / 4));
       tick.setAttribute("y", "16");
-      tick.setAttribute("text-anchor", i === 0 ? "start" : i === 4 ? "end" : "middle");
+      var anchor = "middle";
+      if (i === 0) anchor = "start";
+      else if (i === 4) anchor = "end";
+      tick.setAttribute("text-anchor", anchor);
       tick.setAttribute("class", "tl-tick");
       tick.textContent = dur(((max - min) * i) / 4);
       svg.appendChild(tick);
@@ -1158,13 +1161,17 @@ function s0Span(rows) {
 // title 与 aria-label 写「泳道 第N次 · 状态 · 耗时/时刻（近似）」。 / Draws one segment: the block (minimum
 // width 48, its right edge pulled back into the track) + the left 3px status bar + the failure ✕ + the retry #N
 // + the running segment's dashed right edge; title and aria-label carry "lane attempt-N · status · duration/moment (approx)".
+// 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
+// tables, no nested ternaries).
+var SEG_CLS = { failed: "fail", running: "running", done: "done" };
+var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)" };
 function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW_H) {
   var t0 = s.start !== null ? s.start : s.end;
   var fx = TRACK_X + ((t0 - min) / (max - min)) * TRACK_W;
   var fw = Math.max(48, ((s.end - t0) / (max - min)) * TRACK_W);
   if (fx + fw > TRACK_X + TRACK_W) fx = TRACK_X + TRACK_W - fw;
   if (fx < TRACK_X) fx = TRACK_X;
-  var cls = "seg " + (s.status === "failed" ? "fail" : s.status === "running" ? "running" : "done");
+  var cls = "seg " + (SEG_CLS[s.status] || "done");
   if (old) cls += " retry-old";
   var r = document.createElementNS(SVGNS, "rect");
   r.setAttribute("x", String(fx));
@@ -1185,7 +1192,7 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
   bar.setAttribute("y", String(y + 1));
   bar.setAttribute("width", "3");
   bar.setAttribute("height", String(h - 2));
-  bar.setAttribute("fill", s.status === "failed" ? "var(--action)" : s.status === "running" ? "var(--running)" : "var(--ok)");
+  bar.setAttribute("fill", SEG_FILL[s.status] || "var(--ok)");
   parent.appendChild(r);
   parent.appendChild(bar);
   if (s.status === "failed") {
