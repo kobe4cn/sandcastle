@@ -94,6 +94,11 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
     issueComments: (): ForgeComment[] => o.comments,
+    // 放行预览读路由与写路由读关联议题正文（manage.forge.issue）解析「- **Protected**」路径（#1059 浏览器验收 1：
+    // 原先 issue 只是局部函数、没挂到 forge 上，演示里弹窗报 is not a function）。 / The allow preview read route and
+    // the write route read the linked issue's body (manage.forge.issue) to parse the "- **Protected**" paths (browser
+    // check 1 on #1059: issue used to be a local function only, so the demo dialog reported "is not a function").
+    issue: (id: string): ForgeIssue => issue(Number(id)),
     commentIssue: (id: string, body: string): void => {
       if (o.echo) console.log(`fake-forge commentIssue ${id} ${body}`);
       calls.comments.push(body);
