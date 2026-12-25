@@ -19,11 +19,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startConsole } from "../src/console/server.ts";
 import type { ManageDeps } from "../src/console/actions.ts";
 import type { TodoState } from "../src/console/todo-panel.ts";
+import type { DepsState } from "../src/console/deps-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoDeps, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+import { demoDeps, demoDepsPanel, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 
 const DEMO = fileURLToPath(new URL("./console-demo.ts", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -55,7 +56,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number }) => {
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; deps?: { state(): DepsState; close(): void }; maxParallel?: number }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -97,7 +98,7 @@ const nonceOf = async (c: { port: number }, cookie: string): Promise<string> => 
 const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string): Promise<{ status: number | undefined; body: string }> =>
   rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, body, contentType: "application/x-www-form-urlencoded" });
 
-type Snap = ConsoleSnapshot & { todo?: TodoState };
+type Snap = ConsoleSnapshot & { todo?: TodoState; deps?: DepsState };
 
 /** 新开一条 /events 读首帧快照（SSE 间隔是常量，不能在同一连接上等第二帧），读完 cancel。 / Opens a NEW /events connection and reads the first frame's snapshot (the SSE interval is a constant — never wait for a second frame on the same connection), then cancels. */
 const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> => {
@@ -134,6 +135,30 @@ describe("控制台演示启动器（#1062）", () => {
     expect(snap.queue.status).toBe("fresh");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
+    todo.close();
+  });
+
+  // —— #1035 浏览器验收：演示进程带上 deps 面板与 #953 时间线夹具（seedConsoleDemo 内部写，时间落在 8 天前，
+  // 不碰趋势 7 天窗的数字），浏览器里 #/issue/953 的七条泳道、#/deps 的整图与 #/trends 才都有真数据可看。
+  // 这里锁两件事：演示首帧快照带 deps.views（至少一个节点），GET /api/timeline/953 的门槛泳道两段（重试叠放）。
+  // —— Browser check on #1035: the demo process carries the deps panel and the #953 timeline fixture (written by
+  // seedConsoleDemo, timed 8 days back so the trends 7-day window's numbers stay untouched), giving the browser's
+  // #/issue/953 seven lanes, #/deps whole graph and #/trends real data to show. This locks two things: the demo's
+  // first frame carries deps.views (at least one node), and GET /api/timeline/953's gate lane has two segments
+  // (the stacked retry).
+  it("演示带 deps 与时间线夹具（#1035 浏览器验收）：首帧快照带 deps.views，GET /api/timeline/953 的门槛泳道两段重试", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2, deps: demoDepsPanel() });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.deps?.views[0]?.layout.nodes.length).toBeGreaterThan(0);
+    const r = await rawApi(c.port, `/api/timeline/${ISSUE}`, { cookie });
+    expect(r.status).toBe(200);
+    const gate = (JSON.parse(r.body) as { lanes: { lane: string; segments: unknown[]; count: number }[] }).lanes.find((l) => l.lane === "gate");
+    expect(gate?.count).toBe(2);
+    expect(gate?.segments).toHaveLength(2);
     todo.close();
   });
 

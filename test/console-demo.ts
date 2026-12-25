@@ -1,27 +1,31 @@
 // 控制台演示启动器（#1062，#1010 拆出）：不依赖真实 gh、不依赖真实控制器的演示控制台——临时目录里写好一份
 // 夹具 .sandcastle（新鲜租约、在跑交付、队列快照、今天的用量、限额、一个带选项 A/B 的 stuck 议题 #953、一个带
 // PR 的等审议题 #1001 且正文声明受保护路径、两条通知目标——generic 的 URL 已写、feishu 的 URL 与密钥没写，
-// #1060），配上内存假 forge（commentIssue / removeLabel / addLabel /
-// ensureLabel / commentPr 各打一行到 stdout，页面上提交决定或放行后日志里能看到调用），
-// 常驻起在固定端口，把带 ?token= 的链接写进 --url-file 给 verify 会话用。放 test/ 是因为它在 tsconfig 的 include
-// 里（typecheck 覆盖）、scripts/ 受保护且不在 include 里；不做成 sandpipe ui --demo（不进 dist、不改 CLI 公共接口）。
-// 夹具的写法（假 forge 的共享标签集合、租约的新鲜 / 过期判据）和 console-e2e.test.ts 共用这一份。
+// #1060、#953 的两次交付时间线与日志尾部夹具 #1035），配上内存假 forge（commentIssue / removeLabel / addLabel /
+// ensureLabel / commentPr 各打一行到 stdout，页面上提交决定或放行后日志里能看到调用）与依赖图面板的演示数据
+// （父子、跨层 badge、环，#1035），常驻起在固定端口，把带 ?token= 的链接写进 --url-file 给 verify 会话用。
+// 放 test/ 是因为它在 tsconfig 的 include 里（typecheck 覆盖）、scripts/ 受保护且不在 include 里；不做成
+// sandpipe ui --demo（不进 dist、不改 CLI 公共接口）。夹具的写法（假 forge 的共享标签集合、租约的新鲜 / 过期
+// 判据）和 console-e2e.test.ts 共用这一份。
 // The console demo launcher (#1062, split from #1010): a demo console that needs no real gh and no real controller —
 // it writes a fixture .sandcastle into a temp directory (a fresh lease, one running delivery, a queue snapshot,
 // today's usage, limits, one stuck issue #953 with options A/B, and one PR-carrying awaiting-review issue #1001
 // whose body declares protected paths, plus two notify targets — the generic one's URL written, the feishu one's
-// URL and secret unwritten, #1060) and pairs it with an in-memory fake forge whose commentIssue / removeLabel /
-// addLabel / ensureLabel / commentPr each print one line to stdout, so a decision or an allow submitted on the page
-// shows up in the log. It stays up on a fixed port and writes the ?token= link into --url-file for the verify
-// session. It lives in test/ because that is inside tsconfig's include (typecheck covers it) while scripts/ is
-// protected and outside it; it is not a sandpipe ui --demo (nothing in dist, no CLI surface change). The fixture
-// writing (the fake forge's shared label set, the fresh / stale lease criteria) is shared with
-// console-e2e.test.ts through this file.
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+// URL and secret unwritten, #1060, and #953's two-delivery timeline with log-tail fixtures, #1035) and pairs it
+// with an in-memory fake forge whose commentIssue / removeLabel / addLabel / ensureLabel / commentPr each print one
+// line to stdout (so a decision or an allow submitted on the page shows up in the log) and the deps panel's demo
+// data (parent-child, cross-layer badges, a cycle, #1035). It stays up on a fixed port and writes the ?token= link
+// into --url-file for the verify session. It lives in test/ because that is inside tsconfig's include (typecheck
+// covers it) while scripts/ is protected and outside it; it is not a sandpipe ui --demo (nothing in dist, no CLI
+// surface change). The fixture writing (the fake forge's shared label set, the fresh / stale lease criteria) is
+// shared with console-e2e.test.ts through this file.
+import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type ManageDeps } from "../src/console/actions.ts";
+import { depsLayout, type DepsIssue } from "../src/console/deps-graph.ts";
+import type { DepsState } from "../src/console/deps-panel.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
@@ -274,6 +278,104 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
   ], { at: iso(23), action: "decide", target: ISSUE, ok: "true", message: "类型不对 / wrong type" }));
 };
 
+// —— 时间线与日志尾部的演示夹具（#1035 浏览器验收）：#/issue/953 的七条泳道有真形状可看——两次交付、
+// 门槛重试叠两段（最新在前、第 1 次被失败事件认领标 ✕）、实现 / 审查也各两次；点门槛色块能看到带假秘密的
+// 日志尾部（演示进程经 .env 认得这个值，页面显示 ***；e2e 里用 registerSecret 登记同一值）。
+// —— Demo fixtures for the timeline and the log tail (browser check on #1035): #/issue/953's seven lanes get a
+// real shape to look at — two deliveries, the gate's retry stacked as two segments (newest first, the first one
+// claimed by the failure event and marked ✕), implement / review twice each; clicking a gate segment opens a log
+// tail carrying the fake secret (the demo process knows the value through the .env and the page shows ***; the e2e
+// registers the same value via registerSecret).
+
+/** 文件名里的本地时区戳 yyyymmdd-HHMMSS（GATE_LOG_RE 的捕获形状；timeline 的 localStampMs 按本机时区读回，所以写也用本地字段）。 / The file-name stamp in the machine's local zone yyyymmdd-HHMMSS (GATE_LOG_RE's captured shape; timeline's localStampMs reads it back in the local zone, so the writer uses local fields too). */
+const localStamp = (ms: number): string => {
+  const d = new Date(ms);
+  const p = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+};
+
+/**
+ * 写 #953 的时间线夹具：交付历史（writeJsonAtomic 只写子目录，不写 deliveries/953.json，在跑面板不受影响）、
+ * 五份会话日志（没有用量行 → 对数近似段，泳道取自日志名前缀）、两个门槛日志（段的起点取文件名里的本地戳、
+ * 终点取 mtime，所以两样都用 utimesSync 摆准）与一条追加进 events.jsonl 的 gate 失败事件——它落在第 1 个门槛
+ * 段 ±90 秒的认领窗里，第 1 次尝试才标 failed。日志内容各夹一行假秘密（DEMO_WEBHOOK_URL，example.invalid）。
+ * / Writes #953's timeline fixtures: the delivery history (writeJsonAtomic into the subdirectory only, no
+ * deliveries/953.json so the running panel stays untouched), five session logs (no usage rows → log-only approx
+ * segments, the lane taken from the log-name prefix), two gate logs (a segment's start comes from the local stamp
+ * in the file name and its end from the mtime — both are staged with utimesSync), and one gate failure event
+ * appended to events.jsonl — it lands inside the first gate segment's ±90s claim window, so attempt 1 is marked
+ * failed. Each gate log carries one fake-secret line (DEMO_WEBHOOK_URL, example.invalid).
+ */
+export const writeTimelineFiles = (root: string, at = Date.now()): void => {
+  const logDir = join(root, ".sandcastle", "logs");
+  mkdirSync(logDir, { recursive: true });
+  // 两段交付历史：第 1 次失败、第 2 次成功。 / Two history entries: the first attempt failed, the second ok.
+  const delivery = deliveryIdAt(ISSUE, at);
+  for (const attempt of [1, 2] as const) {
+    const s: DeliveryState = { repo: root, issue: ISSUE, delivery, attempt, attempts: 2, phase: "ended", phaseResult: attempt === 2 ? "ok" : "failed", baseSha: "b".repeat(40), headSha: "a".repeat(40) };
+    writeJsonAtomic(join(root, DELIVERIES_DIR, ISSUE, `${delivery}-${attempt}.json`), s);
+  }
+  // 会话日志：prep 一次、implement 与 review 各两次（文件名尾缀 -1/-2），泳道靠前缀。内容与脱敏无关，两三行即够。
+  // / Session logs: prep once, implement and review twice each (the -1/-2 name suffixes); the lane rides the prefix.
+  // Content stays clear of redaction — a couple of lines each is enough.
+  const touch = (name: string, offsetMs: number, body: string[]): void => {
+    const p = join(logDir, name);
+    writeFileSync(p, `${body.join("\n")}\n`);
+    utimesSync(p, at + offsetMs, at + offsetMs);
+  };
+  touch(`sandcastle-prep-base-prep-${ISSUE}.log`, 0.5 * HOUR_MS, ["准备基线 / prepping the base branch"]);
+  touch(`sandcastle-issue-${ISSUE}-implement-${ISSUE}-1.log`, 2 * HOUR_MS, ["实现第 1 次：改 src/console / implementing, take 1"]);
+  touch(`sandcastle-issue-${ISSUE}-review-${ISSUE}-1.log`, 3 * HOUR_MS, ["自审第 1 次 / reviewing, take 1"]);
+  touch(`sandcastle-issue-${ISSUE}-implement-${ISSUE}-2.log`, 5.5 * HOUR_MS, ["实现第 2 次：按评审改 / implementing, take 2"]);
+  touch(`sandcastle-issue-${ISSUE}-review-${ISSUE}-2.log`, 6 * HOUR_MS, ["自审第 2 次 / reviewing, take 2"]);
+  // 两个门槛日志：起点在文件名里（第 1 次开工后 3h、第 2 次 6h），终点用 mtime 摆到 40 / 30 分钟后；日志里各
+  // 夹一行假秘密，浏览器点色块看尾部时应只见 ***。 / Two gate logs: the starts live in the file names (3h after
+  // kickoff for take 1, 6h for take 2), the ends staged 40 / 30 minutes later via mtime; each carries one
+  // fake-secret line, so a click's log tail should show only ***.
+  const gateBody = (take: number, why: string): string[] => [
+    `门槛第 ${take} 次：${why} / gate take ${take}: ${why}`,
+    `SANDPIPE_NOTIFY_WEBHOOK=${DEMO_WEBHOOK_URL}`,
+  ];
+  touch(`gate-${ISSUE}-${localStamp(at + 3 * HOUR_MS)}.log`, 3 * HOUR_MS + 40 * 60_000, gateBody(1, "lint 不过 / lint failed"));
+  touch(`gate-${ISSUE}-${localStamp(at + 6 * HOUR_MS)}.log`, 6 * HOUR_MS + 30 * 60_000, gateBody(2, "通过 / passed"));
+  // gate 失败事件追加在 events.jsonl 末尾（appendFileSync 建缺失的文件）：时刻落在第 1 个门槛段 [3h, 3h40m] 的
+  // ±90 秒认领窗内、又不在第 2 段的窗里，于是认领给第 1 段标 failed。必须追加而不是重写——writeTrendFiles 先
+  // 整写 events.jsonl，这里的行要排在它后面才活下来（seedConsoleDemo 的顺序保证）。 / The gate failure event is
+  // appended to events.jsonl (appendFileSync creates a missing file): its time falls inside the first gate
+  // segment's [3h, 3h40m] ±90s claim window and outside the second's, so it claims take 1 and marks it failed.
+  // Appending is mandatory — writeTrendFiles writes events.jsonl wholesale first, and this row only survives when
+  // it comes after (seedConsoleDemo's ordering guarantees that).
+  const failedAt = at + 3 * HOUR_MS + 41 * 60_000;
+  const ev: FailureEvent = { at: new Date(failedAt).toISOString(), issue: ISSUE, delivery, attempt: 1, phase: "gate", class: "code", reason: "lint 不过 / lint failed" };
+  appendFileSync(join(root, EVENTS_FILE), `${JSON.stringify(ev)}\n`);
+};
+
+/**
+ * 依赖图面板的演示数据（#1035 浏览器验收）：六个议题——父议题 1100 排队中；1101 是它的子议题、被它挡；
+ * 1102 被它挡；1103 被子议题 1101 挡而自己的 parent 是 1100（隔两层 → 角标 ↖ #1100）；1104 ⇄ 1105 一对环。
+ * views[0] 是整图（6 节点），views[1] 是按父议题 1100 的子图（1100/1101/1103，3 < 6，下拉筛选有变化可看）。
+ * / The deps panel's demo data (browser check on #1035): six issues — parent 1100 queued; 1101 its child, blocked
+ * by it; 1102 blocked by it; 1103 blocked by the child 1101 while its own parent is 1100 (two layers up → the
+ * ↖ #1100 badge); and a 1104 ⇄ 1105 cycle. views[0] is the whole graph (6 nodes), views[1] the subtree under
+ * parent 1100 (1100/1101/1103, 3 < 6 — the dropdown's filter visibly changes the picture).
+ */
+export const demoDepsPanel = (): { state(): DepsState; close(): void } => {
+  const issues: DepsIssue[] = [
+    { number: 1100, title: "可视化二期：总议题", state: "queued", blockers: [] },
+    { number: 1101, title: "时间线泳道", state: "blocked", blockers: [1100], parent: 1100 },
+    { number: 1102, title: "依赖图分层", state: "blocked", blockers: [1100] },
+    { number: 1103, title: "趋势页接入", state: "blocked", blockers: [1101], parent: 1100 },
+    { number: 1104, title: "环演示 A", state: "blocked", blockers: [1105] },
+    { number: 1105, title: "环演示 B", state: "blocked", blockers: [1104] },
+  ];
+  return {
+    state: (): DepsState => ({ fetchedAt: new Date().toISOString(), issues, views: [{ parent: null, layout: depsLayout(issues) }, { parent: 1100, layout: depsLayout(issues, 1100) }] }),
+    // 面板没有定时器要清，startConsole 的收尾统一调 close，留空即可。 / The panel holds no timer; startConsole's
+    // teardown calls close regardless, so an empty body is right.
+    close: (): void => {},
+  };
+};
+
 // —— 通知目标的演示夹具（#1060）：设置页「通知」卡片的只读展示素材。generic 一行的 URL 写进临时 .env（页面上
 // 显示「已设置」），feishu 一行连 URL 带签名密钥都不写（显示「未设置」）。值全是假的 example.invalid；凭据
 // 口径（docs/design/console.md §7）下页面只显示变量名与是否已设置，URL 与密钥的值不出现。
@@ -297,16 +399,23 @@ export const writeDemoEnv = (root: string): void => {
 };
 
 /**
- * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件 + 趋势夹具（#1033）+ 通知目标的 .env。临时 root 是唯一的
- * 写入目标。
+ * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件 + 趋势夹具（#1033）+ 时间线夹具
+ * （#1035，时间落在 8 天前）+ 通知目标的 .env。临时 root 是唯一的写入目标。时间线必须排在趋势之后：
+ * events.jsonl 的追加行要落在 writeTrendFiles 整写之后才不被冲掉；落在 8 天前则趋势 7 天窗的数字原样不变
+ * （test/console-demo.test.ts 的「趋势夹具」断言依赖它），时间线没有时间窗、形状不受影响。
  * Seeds the demo fixtures in one call: the lease (fresh by default, expired with stale), the on-disk scenario
- * files, the trend fixtures (#1033) and the notify targets' .env. The temp root is the only write target.
+ * files, the trend fixtures (#1033), the timeline fixtures (#1035, timed 8 days back) and the notify targets'
+ * .env. The temp root is the only write target. The timeline must come after the trends: the events.jsonl append
+ * only survives when it lands after writeTrendFiles' wholesale write; landing 8 days back leaves the trends
+ * 7-day window's numbers untouched (the demo test's "trend fixtures" assertions rely on that), and the timeline,
+ * windowless, keeps its shape.
  */
 export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
   if (o?.stale === true) writeStaleLease(root);
   else writeFreshLease(root);
   writeScenarioFiles(root);
   writeTrendFiles(root);
+  writeTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
   writeDemoEnv(root);
 };
 
@@ -353,7 +462,9 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
   seedConsoleDemo(root, { stale: args.includes("--stale") });
   const { todo, manage } = demoDeps(root);
-  const console_ = await startConsole({ root, port, todo, manage, maxParallel: 2, notify: DEMO_NOTIFY });
+  // deps 面板（#1035）：依赖图页在演示里有父子、跨层角标与环可看。 / The deps panel (#1035): the deps page gets
+  // parent-child, cross-layer badges and a cycle to look at in the demo.
+  const console_ = await startConsole({ root, port, todo, manage, deps: demoDepsPanel(), maxParallel: 2, notify: DEMO_NOTIFY });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);
