@@ -190,7 +190,9 @@ describe("控制台演示启动器（#1062）", () => {
     child.stderr?.on("data", (c: Buffer) => out.push(c.toString()));
     // 等 url-file 出现再读：--port 0 时链接里是实际绑到的端口。 / Wait for the url file, then read it: with
     // --port 0 the link names the port actually bound.
-    await until(() => existsSync(urlFile));
+    // writeFileSync 不是原子的：文件出现到内容写完之间有窗口，等到非空再读。 / writeFileSync isn't atomic: wait
+    // until the file is non-empty, not merely present.
+    await until(() => existsSync(urlFile) && readFileSync(urlFile, "utf8").trim() !== "");
     const url = readFileSync(urlFile, "utf8").trim();
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?token=/);
     const port = Number(new URL(url).port);
