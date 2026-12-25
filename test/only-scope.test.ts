@@ -1,5 +1,8 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { inOnlyScope, nextScope, onlyReloadAction, parseOnly, resolveOnlyRoots } from "../src/only-scope.ts";
+import { inOnlyScope, nextScope, onlyReloadAction, parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../src/only-scope.ts";
 import { onlyTicketNumbers } from "../src/lifecycle.ts";
 import { expandOnly, type OnlyExpansion } from "../src/guide.ts";
 
@@ -41,6 +44,96 @@ describe("parseOnly（#874：only.txt 的名单解析）", () => {
     expect(parseOnly("\t12\t,\r13\r")).toEqual(["12", "13"]);
     const long = "9".repeat(5000);
     expect(parseOnly(long)).toEqual([long]);
+  });
+});
+
+describe("renderOnly（#1058：控制台保存时重写 only.txt 的排版）", () => {
+  it("旧文本里 # 开头的整行注释按原顺序放最前面、原样保留（含缩进与全角内容）", () => {
+    expect(renderOnly("# 只做这两张\n12\n\n  # 13 之后再放开\n13", [14])).toBe("# 只做这两张\n  # 13 之后再放开\n14\n");
+  });
+
+  it("议题号去重、升序、每行一个、行首不带 #", () => {
+    expect(renderOnly("", [13, 12, 13])).toBe("12\n13\n");
+    expect(renderOnly("# 注释\n", [15, 12, 15, 14])).toBe("# 注释\n12\n14\n15\n");
+  });
+
+  it("parseOnly(renderOnly(...)) 往返：写出的内容解析回同一批号", () => {
+    const old = "# 手写的注释\n12,13";
+    const out = renderOnly(old, [12, 13, 14]);
+    expect(onlyTicketNumbers(parseOnly(out))).toEqual([12, 13, 14]);
+  });
+
+  it("旧文本为空（首次新建）时只写议题号行", () => {
+    expect(renderOnly("", [12])).toBe("12\n");
+  });
+});
+
+describe("writeOnlyAtomic（#1058：only.txt 的原子写）", () => {
+  it("写入内容逐字节等于传入文本，写完目录里没有 .tmp- 残留", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandpipe-only-scope-"));
+    try {
+      const path = join(dir, "only.txt");
+      writeOnlyAtomic(path, "# 注释\n12\n13\n");
+      expect(readFileSync(path, "utf8")).toBe("# 注释\n12\n13\n");
+      expect(readdirSync(dir).filter((n) => n.includes(".tmp-"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("目录不存在时先建再写（首台机器没建过 .sandcastle/ 也能保存）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandpipe-only-scope-"));
+    try {
+      const path = join(dir, "sub", "only.txt");
+      writeOnlyAtomic(path, "12\n");
+      expect(readFileSync(path, "utf8")).toBe("12\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("临时路径已存在（比如别人预先放好的符号链接）时独占创建失败：报错、链接指向的文件原样、链接本身不动", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandpipe-only-scope-"));
+    try {
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "别动我\n");
+      const path = join(dir, "only.txt");
+      // 固定后缀注入让临时路径可预测，先在它上面放一个符号链接。 / The fixed suffix injection makes the temp
+      // path predictable so a symlink can be planted there first.
+      symlinkSync(victim, `${path}.tmp-${process.pid}-fixed`);
+      expect(() => writeOnlyAtomic(path, "12\n", "fixed")).toThrow();
+      expect(readFileSync(victim, "utf8")).toBe("别动我\n");
+      expect(existsSync(path)).toBe(false);
+      // 链接本身还在：独占创建没写成、也没把不是我们建的路径清掉。 / The link itself survives: the exclusive
+      // create never succeeded and never removed a path we did not create.
+      expect(existsSync(`${path}.tmp-${process.pid}-fixed`)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("写失败（rename 提交不了，目标是目录）后不留 .tmp- 临时文件，目录里原有内容不动", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandpipe-only-scope-"));
+    try {
+      const target = join(dir, "only.txt");
+      mkdirSync(target);
+      expect(() => writeOnlyAtomic(target, "12\n")).toThrow();
+      expect(readdirSync(dir)).toEqual(["only.txt"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("覆盖已有文件时旧内容被整体替换（rename 语义，不是追加）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandpipe-only-scope-"));
+    try {
+      const path = join(dir, "only.txt");
+      writeFileSync(path, "99\n");
+      writeOnlyAtomic(path, "12\n");
+      expect(readFileSync(path, "utf8")).toBe("12\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

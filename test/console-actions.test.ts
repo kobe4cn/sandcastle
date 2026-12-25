@@ -4,6 +4,8 @@
 // limits.json 的条目（已过期的条目不算错误）；console-actions.jsonl 每次操作（含被拒的）各一行；拒绝文案有英文。
 // 人工决定路由：choice 过三道门后必须能对上最新一条可信作者卡住评论解析出的选项才发评论、摘两个标签、从不加
 // decided；text 去掉 HTML 注释定界符再发；防护（格式、限长、content-type）与 GET /api/stuck 的作者过滤都有锁。
+// 设置页保存（#1058）：POST /api/scope 三道门照旧，名单只收当前开着的议题号、空勾选拒、旧文件解析不出或读不了
+// 都 fail-closed 不写，原子写保留手写注释，GET /api/settings 带出开着的议题与当前名单（没有文件为 null）。
 // The console's write actions (console 4, #685; the manual decision included since #1004): on a real server, the
 // three gates — no nonce, a nonce used twice, an expired nonce (injected now), a wrong or missing Origin, no cookie,
 // and a POST with the token in the URL all answer 403 with .sandcastle/logs/requests never created; POSTing cancel
@@ -12,7 +14,10 @@
 // line per action (rejected included); and the rejection copy exists in English. The decision routes: past the three
 // gates choice must match an option parsed from the latest trusted-author stuck comment before a comment is posted
 // and the two labels removed — never decided; text goes out with the HTML comment delimiters stripped; the guards
-// (format, size cap, content type) and GET /api/stuck's author filter are all locked.
+// (format, size cap, content type) and GET /api/stuck's author filter are all locked. The settings-page save
+// (#1058): POST /api/scope keeps the same three gates, the list only takes currently open issue numbers, an empty
+// selection is refused, an unparsable or unreadable old file writes nothing (fail-closed), the atomic write keeps
+// hand-written comments, and GET /api/settings carries the open issues and the current list (null when no file).
 import { request } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -316,13 +321,18 @@ const commentsFor = (): ForgeComment[] => [
  * injected state or a throw (review note 8 on #1057: resume confirms the issue exists and is open first); reads
  * and writes are only recorded, with removedIds / addedIds noting the issue numbers (#1057 asserts the right
  * issue was touched). */
-const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error }) => {
+const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error; openIssues?: { number: number; title: string }[]; failList?: Error }) => {
   const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[], removedIds: [] as string[], addedIds: [] as string[], states: [] as string[] };
   const forge = {
-    // 带 stuck 标签的 open 议题（默认只有 ISSUE）。 / Open issues carrying the stuck label (ISSUE only by default).
+    // 带 stuck 标签的 open 议题（默认只有 ISSUE）；openIssues 注入设置页要的全体开着的议题（#1058，标题可查
+    // 页面渲染），failList 让列表调用抛错。 / Open issues carrying the stuck label (ISSUE only by default);
+    // openIssues injects every open issue the settings page wants (#1058, titles for the page to render), and
+    // failList makes the listing call throw.
     listOpenIssues: (labels: string[]) => {
       calls.listed.push(labels);
-      return (o.stuckIssues ?? [Number(ISSUE)]).map((number) => ({ number, title: "", body: "", labels, updatedAt: "" }));
+      if (o.failList) throw o.failList;
+      const src = o.openIssues ?? (o.stuckIssues ?? [Number(ISSUE)]).map((number) => ({ number, title: "" }));
+      return src.map((i) => ({ number: i.number, title: i.title, body: "", labels, updatedAt: "" }));
     },
     issueComments: (): ForgeComment[] => {
       calls.reads++;
@@ -374,6 +384,19 @@ const manageDeps = (forge: Forge): { deps: ManageDeps; refreshes: () => number }
 /** 带三道门与表单类型的 POST。 / A POST with all three gates and the form content type. */
 const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string, contentType = "application/x-www-form-urlencoded"): Promise<{ status: number | undefined; body: string }> =>
   rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, contentType, body });
+
+/** 把 SANDCASTLE_PROJECT_DIR 指到 root（#1058 的 only.txt 读写路径跟 configDir 走），返回恢复函数（finally 里调，不污染别的用例）。 / Points SANDCASTLE_PROJECT_DIR at root (#1058's only.txt reads and writes follow configDir), returning a restore function (call it in finally, no leaking into other cases). */
+const pointProjectDir = (root: string): (() => void) => {
+  const prev = process.env.SANDCASTLE_PROJECT_DIR;
+  process.env.SANDCASTLE_PROJECT_DIR = root;
+  return () => {
+    if (prev === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+    else process.env.SANDCASTLE_PROJECT_DIR = prev;
+  };
+};
+
+/** 设置页的 only.txt 路径（与被测代码同一个 configDir 规则）。 / The settings page's only.txt path (the same configDir rule as the code under test). */
+const onlyPath = (root: string): string => join(root, "only.txt");
 
 /** 断言一次 decide 回 409：只读了 stuck 标签列表，没发评论、没动标签、没刷新，日志一行 ok:false。 / Asserts one decide answers 409: only the stuck-label listing was read, nothing posted, no label touched, no refresh, one ok:false log line. */
 const expectConflict = async (k: { comments: ForgeComment[]; stuckIssues?: number[]; form: string }): Promise<void> => {
@@ -1169,5 +1192,313 @@ describe("暂停 / 恢复议题（#1057）", () => {
     const r3 = await postForm(c3, await cookieFor(c3), "/api/issue-pause/953", await nonceOf(c3, await cookieFor(c3)), "");
     expect(r3.status).toBe(502);
     expect((JSON.parse(r3.body) as { message: string }).message).toContain("The label change failed");
+  });
+});
+
+// —— 设置页保存（#1058）——
+
+describe("设置页保存（#1058）", () => {
+  it("三道门照旧（验收标准 2）：/api/scope 无 nonce、Origin 不对、无 cookie 都 403，非表单 415，且 only.txt 不被创建、forge 不被碰", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "做这个" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      const cookie = await cookieFor(c);
+      const org = `http://127.0.0.1:${c.port}`;
+      const path = "/api/scope";
+      // 无 nonce。 / No nonce.
+      expect((await rawApi(c.port, path, { method: "POST", cookie, origin: org, contentType: "application/x-www-form-urlencoded", body: "issues=12" })).status).toBe(403);
+      // Origin 缺失。 / The Origin missing.
+      expect((await rawApi(c.port, path, { method: "POST", cookie, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "issues=12" })).status).toBe(403);
+      // 无 cookie：写路由 403。 / No cookie: a write route 403.
+      expect((await rawApi(c.port, path, { method: "POST", origin: org, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "issues=12" })).status).toBe(403);
+      // 非 application/x-www-form-urlencoded 的写请求 415（同 decide / issue-pause）。 / A write without the form
+      // content type answers 415 (same as decide / issue-pause).
+      expect((await rawApi(c.port, path, { method: "POST", cookie, origin: org, nonce: await nonceOf(c, cookie), contentType: "application/json", body: "{}" })).status).toBe(415);
+      expect(existsSync(onlyPath(root))).toBe(false);
+      expect(calls.listed).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("空勾选 400（空名单等于不限范围，不许从设置页写出）：issues 缺失、为空、全是空段都拒且不写文件", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "做这个" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      const cookie = await cookieFor(c);
+      for (const body of ["", "issues=", "issues=,, "]) {
+        const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), body);
+        expect(r.status, body).toBe(400);
+        expect((JSON.parse(r.body) as { message: string }).message).toContain("一个议题都没勾");
+      }
+      expect(existsSync(onlyPath(root))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("名单格式 400：非议题号（abc）、前导 0（012）、# 开头的引用（#13）都拒，不写文件", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "做这个" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      const cookie = await cookieFor(c);
+      for (const body of ["issues=abc", "issues=012", "issues=12,%2313", "issues=9999999999"]) {
+        const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), body);
+        expect(r.status, body).toBe(400);
+        expect((JSON.parse(r.body) as { message: string }).message).toContain("名单格式不对");
+      }
+      expect(existsSync(onlyPath(root))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("不在开着的议题里 400 并点名（只写当前开着的议题号），旧文件逐字节原样", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "做这个" }, { number: 15, title: "做那个" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      writeFileSync(onlyPath(root), "12\n");
+      const cookie = await cookieFor(c);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12,99");
+      expect(r.status).toBe(400);
+      const out = JSON.parse(r.body) as { message: string };
+      expect(out.message).toContain("不在当前开着的议题里");
+      expect(out.message).toContain("99");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n");
+    } finally {
+      restore();
+    }
+  });
+
+  it("forge 列开着的议题抛错 502，没有写入", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], failList: new Error("gh api failed") });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      const cookie = await cookieFor(c);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12");
+      expect(r.status).toBe(502);
+      expect((JSON.parse(r.body) as { message: string }).message).toContain("读当前开着的议题失败");
+      expect(existsSync(onlyPath(root))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("only.txt 读不了（是个目录）500 且什么都没写（fail-closed），目录里没有 .tmp- 残留", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "做这个" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      mkdirSync(onlyPath(root));
+      const cookie = await cookieFor(c);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12");
+      expect(r.status).toBe(500);
+      expect((JSON.parse(r.body) as { message: string }).message).toContain("读原来的 only.txt 失败");
+      expect(readdirSync(root).filter((n) => n.includes(".tmp-"))).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("旧内容解析不出 409（fail-closed）：保存被拒，文件（含注释）原样", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "做这个" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      writeFileSync(onlyPath(root), "# 手写的备忘\nabc\n");
+      const cookie = await cookieFor(c);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12");
+      expect(r.status).toBe(409);
+      expect((JSON.parse(r.body) as { message: string }).message).toContain("解析不出");
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("# 手写的备忘\nabc\n");
+    } finally {
+      restore();
+    }
+  });
+
+  it("没有 only.txt 时首次保存即新建（已拍板：ENOENT 算空文本）：issues=15,12 写出升序两行，日志一行 ok:true，待办不刷新，forge 只被读了一次全体开着的议题", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [], openIssues: [{ number: 15, title: "乙" }, { number: 12, title: "甲" }] });
+    const { deps, refreshes } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const restore = pointProjectDir(root);
+    try {
+      const cookie = await cookieFor(c);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=15,12");
+      expect(r.status).toBe(200);
+      expect((JSON.parse(r.body) as { ok: boolean; message: string }).ok).toBe(true);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("12\n15\n");
+      // 保存不触发待办刷新（only.txt 不改变待办的解析结果，照 issue-pause 的口径）。 / A save fires no to-do
+      // refresh (only.txt never changes what the to-do parses, matching issue-pause).
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(refreshes()).toBe(0);
+      const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+      expect(lines).toEqual([expect.objectContaining({ action: "scope", target: "only.txt", ok: true })]);
+      expect(calls.listed).toEqual([[]]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("路径跟控制台的 root 走、不跟进程 cwd 走（root ≠ cwd、没设 SANDCASTLE_PROJECT_DIR）：GET /api/settings 读、POST /api/scope 写的都是 <root>/.sandcastle/only.txt", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "甲" }, { number: 13, title: "乙" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const prev = process.env.SANDCASTLE_PROJECT_DIR;
+    delete process.env.SANDCASTLE_PROJECT_DIR;
+    const file = join(root, ".sandcastle", "only.txt");
+    const cwdFile = join(process.cwd(), ".sandcastle", "only.txt");
+    const cwdBefore = existsSync(cwdFile) ? readFileSync(cwdFile, "utf8") : null;
+    try {
+      expect(process.cwd()).not.toBe(root);
+      mkdirSync(join(root, ".sandcastle"), { recursive: true });
+      writeFileSync(file, "# 备忘\n13\n");
+      const cookie = await cookieFor(c);
+      const g = await rawApi(c.port, "/api/settings", { cookie });
+      expect(g.status).toBe(200);
+      expect((JSON.parse(g.body) as { only: number[] | null }).only).toEqual([13]);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12");
+      expect(r.status).toBe(200);
+      expect(readFileSync(file, "utf8")).toBe("# 备忘\n12\n");
+      expect(existsSync(cwdFile) ? readFileSync(cwdFile, "utf8") : null).toBe(cwdBefore);
+    } finally {
+      if (prev === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+      else process.env.SANDCASTLE_PROJECT_DIR = prev;
+    }
+  });
+
+  it("成功保存保留手写注释（验收标准 1）：注释行在前原样，议题号去重升序", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "甲" }, { number: 13, title: "乙" }, { number: 14, title: "丙" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      writeFileSync(onlyPath(root), "# 先做这两张\n12\n13\n");
+      const cookie = await cookieFor(c);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=13,14,12,12");
+      expect(r.status).toBe(200);
+      expect(readFileSync(onlyPath(root), "utf8")).toBe("# 先做这两张\n12\n13\n14\n");
+    } finally {
+      restore();
+    }
+  });
+
+  it("没接 manage 503：POST /api/scope 与 GET /api/settings 都回 503", async () => {
+    const root = tempDir();
+    const c = await started({ root });
+    const restore = pointProjectDir(root);
+    try {
+      const cookie = await cookieFor(c);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12");
+      expect(r.status).toBe(503);
+      expect((JSON.parse(r.body) as { message: string }).message).toContain("设置页保存");
+      const g = await rawApi(c.port, "/api/settings", { cookie });
+      expect(g.status).toBe(503);
+    } finally {
+      restore();
+    }
+  });
+
+  it("GET /api/settings：开着的议题带标题升序、无文件 only 为 null、有文件为号表；非 GET 405；解析不出 502（fail-closed）", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 15, title: "乙 & <tag>" }, { number: 12, title: "甲" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    // scopeSource 断言要求环境变量没设（来源用例单独注入）。 / The scopeSource assertions need the variable
+    // unset (the source test injects its own).
+    const prevOnly = process.env.SANDCASTLE_ONLY;
+    delete process.env.SANDCASTLE_ONLY;
+    try {
+      const cookie = await cookieFor(c);
+      const empty = await rawApi(c.port, "/api/settings", { cookie });
+      expect(empty.status).toBe(200);
+      expect(JSON.parse(empty.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: null, scopeSource: "none", envOnly: null });
+      writeFileSync(onlyPath(root), "# 手写注释\n12\n");
+      const withFile = await rawApi(c.port, "/api/settings", { cookie });
+      expect(withFile.status).toBe(200);
+      expect(JSON.parse(withFile.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: [12], scopeSource: "file", envOnly: null });
+      // 非 GET 405（nonce 只是随手取的，读分支不核销）。 / Non-GET 405 (the nonce is fetched in passing; read
+      // branches never spend one).
+      expect((await rawApi(c.port, "/api/settings", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "" })).status).toBe(405);
+      // 解析不出 502：页面拿不到真实状态就不能给出可保存的样子。 / Unparsable 502: without the real state the
+      // page must not look savable.
+      writeFileSync(onlyPath(root), "abc\n");
+      const bad = await rawApi(c.port, "/api/settings", { cookie });
+      expect(bad.status).toBe(502);
+    } finally {
+      if (prevOnly === undefined) delete process.env.SANDCASTLE_ONLY;
+      else process.env.SANDCASTLE_ONLY = prevOnly;
+      restore();
+    }
+  });
+
+  it("GET /api/settings 带生效范围的来源（评审意见 3）：环境变量生效带 envOnly 升序、解析不出 envBroken、空名单不限范围、文件里只剩注释是 file + 空名单", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "甲" }, { number: 13, title: "乙" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    const prev = process.env.SANDCASTLE_ONLY;
+    const issues = [{ number: 12, title: "甲" }, { number: 13, title: "乙" }];
+    try {
+      const cookie = await cookieFor(c);
+      // 环境变量生效：envOnly 去重升序。 / The variable rules: envOnly deduped, ascending.
+      process.env.SANDCASTLE_ONLY = "13, 12, 13";
+      const env = await rawApi(c.port, "/api/settings", { cookie });
+      expect(env.status).toBe(200);
+      expect(JSON.parse(env.body)).toEqual({ issues, only: null, scopeSource: "env", envOnly: [12, 13] });
+      // 解析不出：envBroken（fail-closed——页面如实说明，不摆「不限范围」的样子）。 / Unparsable: envBroken
+      // (fail-closed — the page says so instead of showing an unrestricted look).
+      process.env.SANDCASTLE_ONLY = "abc";
+      const broken = await rawApi(c.port, "/api/settings", { cookie });
+      expect(broken.status).toBe(200);
+      expect(JSON.parse(broken.body)).toEqual({ issues, only: null, scopeSource: "envBroken", envOnly: null });
+      // 空名单等于不限范围。 / An empty list means unrestricted.
+      process.env.SANDCASTLE_ONLY = "";
+      const blank = await rawApi(c.port, "/api/settings", { cookie });
+      expect(blank.status).toBe(200);
+      expect(JSON.parse(blank.body)).toEqual({ issues, only: null, scopeSource: "none", envOnly: null });
+      // 文件里只剩注释：file + only []——实际行为不限范围，状态行照实写。 / A comments-only file: file with an
+      // empty only — behaviorally unrestricted, the status line says exactly that.
+      delete process.env.SANDCASTLE_ONLY;
+      writeFileSync(onlyPath(root), "# 只写注释\n\n");
+      const commentsOnly = await rawApi(c.port, "/api/settings", { cookie });
+      expect(commentsOnly.status).toBe(200);
+      expect(JSON.parse(commentsOnly.body)).toEqual({ issues, only: [], scopeSource: "file", envOnly: null });
+    } finally {
+      if (prev === undefined) delete process.env.SANDCASTLE_ONLY;
+      else process.env.SANDCASTLE_ONLY = prev;
+      restore();
+    }
+  });
+
+  it("英文文案（终端语言 en）：成功与空勾选被拒的 message 都是英文", async () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "first" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    try {
+      const cookie = await cookieFor(c);
+      const denied = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=");
+      expect(denied.status).toBe(400);
+      expect((JSON.parse(denied.body) as { message: string }).message).toContain("No issue is ticked");
+      const ok = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12");
+      expect(ok.status).toBe(200);
+      expect((JSON.parse(ok.body) as { message: string }).message).toContain("Written to .sandcastle/only.txt");
+    } finally {
+      restore();
+    }
   });
 });

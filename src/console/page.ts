@@ -280,11 +280,22 @@ back to "Pause issue" — the dialog's consequence copy says the state comes fro
 </section>
 <section data-route="settings" id="route-settings" hidden>
 <h1>${label("设置", "Settings")}</h1>
-<div class="empty">
+<div class="empty" id="scope-empty" hidden>
 <svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
-<b>${label("设置项还没迁进来", "Settings haven't moved in yet")}</b>
-<p>${label("编辑范围、通知目标这些管理操作由后续版本接上。现在范围仍在 .sandcastle/only.txt 里改，下一轮调度生效。", "Management actions like editing the scope and the notification targets follow in a later version. The scope still lives in .sandcastle/only.txt and takes effect on the next scheduling round.")}</p>
+<b>${label("设置数据拿不到", "The settings data is unavailable")}</b>
+<p id="scope-empty-sub"></p>
 </div>
+<section class="card" id="scope-card" hidden>
+<div class="card-head"><h2>${label("编辑范围", "Edit the scope")}</h2></div>
+<div class="card-body">
+<p class="lease">${label("勾选要做的议题：保存后写入 .sandcastle/only.txt，下一轮调度生效；手写注释原样保留。", "Tick the issues to work on: saving writes .sandcastle/only.txt and takes effect on the next scheduling round; hand-written comments are kept verbatim.")}</p>
+<p class="lease" id="scope-state"></p>
+<p class="dc-error" id="scope-stale" hidden></p>
+<div id="scope-list"></div>
+<p class="dc-error" id="scope-error" hidden></p>
+<p class="card-foot"><button id="scope-save" type="button" disabled>${label("保存名单", "Save the list")}</button> <span class="lease" id="scope-none">${label("至少选一个议题；要不限范围请删除 only.txt。", "Tick at least one issue; to go unrestricted, delete only.txt.")}</span></p>
+</div>
+</section>
 </section>
 </main>
 </div>
@@ -379,6 +390,24 @@ swapped whole, split().join() only. -->
 <span id="pa-run" hidden>${label("同时取消当前运行", "Also cancel the current run")}</span>
 <span id="pa-toast-pause" hidden>${label("#{n} 已暂停", "#{n} paused")}</span>
 <span id="pa-toast-resume" hidden>${label("#{n} 已恢复", "#{n} resumed")}</span>
+<!-- 设置页（#1058）的文案：后果说明两句（第二次起只取第一句）、过期提示、差异两行（冒号在 span 里，
+列表由脚本拼在后面）、保存成功 toast；无 {n} 占位。 / The settings page's (#1058) copy: the two consequence
+sentences (from the second save on only the first is used), the stale note, the two diff lines (the colon lives in
+the span, the script appends the list) and the saved toast; no {n} placeholders. -->
+<span id="sc-title" hidden>${label("保存指定议题名单？", "Save the ticket list?")}</span>
+<span id="sc-cons" hidden>${label("将原子写入 .sandcastle/only.txt，下一轮调度生效。正在跑的议题不受影响。", "Writes .sandcastle/only.txt atomically; it applies on the next scheduling pass. Running issues are unaffected. ")}</span>
+<span id="sc-cons-new" hidden>${label("之前没有 only.txt，新建后会顶替 SANDCASTLE_ONLY 环境变量。", "There is no only.txt yet; once created it replaces the SANDCASTLE_ONLY environment variable.")}</span>
+<span id="sc-stale" hidden>${label("名单里这些议题已经不在开着的议题里，保存后会去掉：", "These numbers in the list are no longer open issues and will be dropped on save: ")}</span>
+<span id="sc-diff-add" hidden>${label("将写入：", "Will write: ")}</span>
+<span id="sc-diff-drop" hidden>${label("将从名单去掉：", "Will drop from the list: ")}</span>
+<span id="sc-toast" hidden>${label("已写入 .sandcastle/only.txt，下一轮生效", "Written to .sandcastle/only.txt; it applies next pass")}</span>
+<span id="sc-state-file" hidden>${label("当前名单（only.txt）：", "The current list (only.txt): ")}</span>
+<span id="sc-state-file-empty" hidden>${label("当前不限范围：only.txt 里没有议题号。", "Currently unrestricted: only.txt holds no issue numbers.")}</span>
+<span id="sc-state-env" hidden>${label("当前按环境变量 SANDCASTLE_ONLY：", "Currently following the SANDCASTLE_ONLY environment variable: ")}</span>
+<span id="sc-state-env-broken" hidden>${label("环境变量 SANDCASTLE_ONLY 里的名字认不出：先在终端修正它，或在这里保存一份名单接手。", "The SANDCASTLE_ONLY environment variable holds names that cannot be parsed: fix it in your terminal first, or save a list here to take over.")}</span>
+<span id="sc-state-none" hidden>${label("当前不限范围（没有 only.txt）。", "Currently unrestricted (no only.txt).")}</span>
+<span id="sc-narrow" hidden>${label("这次保存会从不限范围收窄为 {N} 个议题。", "This save narrows the scope from unrestricted to {N} issues.")}</span>
+<span id="sc-narrow-one" hidden>${label("这次保存会从不限范围收窄为 1 个议题。", "This save narrows the scope from unrestricted to 1 issue.")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -487,6 +516,25 @@ destructive option); the error line only ever takes script-written text. Styles 
 <div class="dc-btns">
 <button id="pa-close" type="button" autofocus>${label("取消", "Cancel")}</button>
 <button id="pa-submit" type="button">${label("确认", "Confirm")}</button>
+</div>
+</dialog>
+<!-- 保存名单确认弹窗（#1058）：照 pause-dlg 的组合——原生 <dialog> + showModal、后果说明、差异行、错误行、
+按钮组沿用 decide / pause 的 class；标题、后果与差异由脚本写 textContent（议题标题是 forge 数据，不可信）。
+初始焦点照评审意见 5 落在「取消」上（默认焦点落进卡片里的话，空格键会误触勾选）；确认按钮「确认写入」不叫
+「确认」——写文件的动作要一眼可辨。 / The save-list confirm dialog (#1058): pause-dlg's composition — a native
+<dialog> + showModal, the consequence sentence, the two diff lines, the error line and the buttons reusing decide /
+pause's classes; title, consequences and diff are script-written via textContent (issue titles are forge data,
+untrusted). Initial focus sits on "Cancel" per review note 5 (with the default inside the card, one spacebar press
+misticks a checkbox); the confirm button says "Confirm write", not a bare "Confirm" — a file-writing action must be
+legible at a glance. -->
+<dialog id="scope-dlg" class="dlg" aria-labelledby="sc-heading">
+<h2 id="sc-heading"></h2>
+<p class="dc-cons" id="sc-cons-text"></p>
+<div class="dc-cons" id="sc-diff"></div>
+<p class="dc-error" id="sc-error" hidden></p>
+<div class="dc-btns">
+<button id="sc-close" type="button" autofocus>${label("取消", "Cancel")}</button>
+<button id="sc-submit" type="button">${label("确认写入", "Confirm write")}</button>
 </div>
 </dialog>
 <div id="toast" role="status"></div>
@@ -882,6 +930,24 @@ var PA = {
   run: label("pa-run"),
   toastPause: label("pa-toast-pause"),
   toastResume: label("pa-toast-resume")
+};
+// 设置页（#1058）的文案对象，照 PA 的口诀：全部来自隐藏 span。 / The settings page's (#1058) copy object, PA's
+// pattern: everything comes from hidden spans.
+var SC = {
+  title: label("sc-title"),
+  cons: label("sc-cons"),
+  consNew: label("sc-cons-new"),
+  stale: label("sc-stale"),
+  diffAdd: label("sc-diff-add"),
+  diffDrop: label("sc-diff-drop"),
+  toast: label("sc-toast"),
+  stateFile: label("sc-state-file"),
+  stateFileEmpty: label("sc-state-file-empty"),
+  stateEnv: label("sc-state-env"),
+  stateEnvBroken: label("sc-state-env-broken"),
+  stateNone: label("sc-state-none"),
+  narrow: label("sc-narrow"),
+  narrowOne: label("sc-narrow-one")
 };
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
@@ -1829,6 +1895,282 @@ document.getElementById("pause-dlg").addEventListener("close", function () {
   if (pb && !pb.hidden && !pb.disabled && document.activeElement !== pb) pb.focus();
 });
 document.getElementById("pa-submit").onclick = submitPause;
+// —— 设置页（#1058）：数据来自 GET /api/settings（开着的议题 + only.txt 当前名单，only 为 null 表示还没有文
+// 件），保存走 POST /api/scope（同 decide / pause 的 nonce 契约）。列表、标题、差异全部 createElement /
+// textContent：标题是 forge 数据、名单来自本地不可信文件，都不走 HTML 字符串拼接。
+// —— The settings page (#1058): data from GET /api/settings (the open issues plus the list now in only.txt,
+// only null meaning there is no file yet); saving goes through POST /api/scope (the same nonce contract as
+// decide / pause). List, titles and diff are all createElement / textContent: titles are forge data and the list
+// comes from an untrusted local file — neither is ever assembled through HTML string concatenation.
+var settingsIssues = [];
+var settingsOnly = null;
+// 当前生效范围的来源（评审意见 3）：file = only.txt 生效；env = 环境变量生效（settingsEnv 是它解析出的号）；
+// envBroken = 环境变量设了但解析不出；none = 文件和环境变量都没有（或环境变量为空名单）——不限范围。
+// The current scope's effective source (review note 3): file = only.txt rules; env = the variable rules
+// (settingsEnv holds its parsed numbers); envBroken = the variable is set but unparsable; none = neither file
+// nor variable (or the variable parses empty) — unrestricted.
+var settingsSource = "none";
+var settingsEnv = null;
+var scBusy = false;
+var scSeq = 0;
+// 号表拼成 "#12, #13"（逗号加空格两种语言都成立；冒号在 span 的文案里）。 / A number list becomes "#12, #13"
+// (comma + space reads fine in both languages; the colon lives in the span copy).
+function scopeNames(arr) {
+  var out = [];
+  for (var i = 0; i < arr.length; i++) out.push("#" + arr[i]);
+  return out.join(", ");
+}
+// 当前勾选的议题号（data-num 过 isIssueNum 才认）。 / The ticked numbers (data-num counts only past isIssueNum).
+function scopeChecked() {
+  var boxes = document.querySelectorAll("#scope-list input[type=checkbox]");
+  var out = [];
+  for (var i = 0; i < boxes.length; i++) {
+    var c = boxes[i];
+    if (c.checked) {
+      var num = c.getAttribute("data-num");
+      if (isIssueNum(num)) out.push(Number(num));
+    }
+  }
+  return out;
+}
+// 画设置页：卡片常驻（列表可能为空），空状态只在数据拿不到时出现。状态行照实写当前生效的范围（评审意见 3）：
+// 一个都不勾时页面上看起来像「什么都不做」，得写明此时控制器其实是不限范围或按环境变量来。过期提示先算——
+// 名单里有不在开着的议题里的号，保存后它们会被去掉（服务端行为如实预告）。保存按钮没勾时禁用不隐藏（评审
+// 意见 4：直接消失没有说明，旁边那行 muted 说明才是解释）；错误行复位。
+// Draws the settings panel: the card stays (the list may be empty), the empty state only appears when the data is
+// unreadable. The status line states the scope currently in effect (review note 3): with nothing ticked the page
+// reads as "does nothing", so it must say the controller is in fact unrestricted or following the variable. The
+// stale note is computed first — numbers in the list that are no longer open issues will be dropped on save (the
+// server's behavior, announced honestly). The save button disables instead of hiding with nothing ticked (review
+// note 4: vanishing explains nothing; the muted line beside it is the explanation); the error line resets.
+function renderSettings() {
+  var openNums = [];
+  for (var i = 0; i < settingsIssues.length; i++) openNums.push(settingsIssues[i].number);
+  var stale = settingsOnly === null ? [] : settingsOnly.filter(function (n) { return openNums.indexOf(n) < 0; });
+  var staleEl = document.getElementById("scope-stale");
+  if (stale.length > 0) {
+    staleEl.textContent = SC.stale + scopeNames(stale);
+    staleEl.hidden = false;
+  } else {
+    staleEl.hidden = true;
+  }
+  var stateEl = document.getElementById("scope-state");
+  if (settingsSource === "file") {
+    stateEl.textContent = settingsOnly !== null && settingsOnly.length > 0 ? SC.stateFile + scopeNames(settingsOnly) : SC.stateFileEmpty;
+  } else if (settingsSource === "env") {
+    stateEl.textContent = SC.stateEnv + (settingsEnv !== null ? scopeNames(settingsEnv) : "");
+  } else if (settingsSource === "envBroken") {
+    stateEl.textContent = SC.stateEnvBroken;
+  } else {
+    stateEl.textContent = SC.stateNone;
+  }
+  var list = document.getElementById("scope-list");
+  while (list.firstChild) list.removeChild(list.firstChild);
+  for (var j = 0; j < settingsIssues.length; j++) {
+    var it = settingsIssues[j];
+    var lab = document.createElement("label");
+    var box = document.createElement("input");
+    box.type = "checkbox";
+    box.setAttribute("data-num", String(it.number));
+    box.checked = settingsOnly !== null && settingsOnly.indexOf(it.number) >= 0;
+    var txt = document.createElement("span");
+    txt.textContent = "#" + it.number + " " + it.title;
+    lab.appendChild(box);
+    lab.appendChild(txt);
+    // 每个议题单独一行：label 是行内元素，外面套块级 div 再挂进列表。 / One issue per row: the inline label is
+    // wrapped in a block-level div before joining the list.
+    var row = document.createElement("div");
+    row.appendChild(lab);
+    list.appendChild(row);
+  }
+  document.getElementById("scope-save").disabled = scopeChecked().length === 0;
+  document.getElementById("scope-error").hidden = true;
+}
+// 拉一次设置数据：进路由时调、保存成功后再调，成功重画；失败把整块卡片换成空状态（服务端 message 如实带出，
+// 脱敏在服务端已做）。only 不是 null 也不是数组、issues 形状不对、scopeSource 认不出、envOnly 形状不对都算
+// 失败（fail-closed：没有真实状态就不给可保存的样子）。
+// Fetches the settings data once: called on entering the route and again after a successful save, redrawing on
+// success; a failure swaps the whole card for the empty state (the server's message carried verbatim — redaction
+// already happened server-side). An only that is neither null nor an array, a misshapen issues, an unknown
+// scopeSource or a misshapen envOnly all count as failures too (fail-closed: without the real state nothing may
+// look savable).
+function loadSettings() {
+  fetch("/api/settings").then(function (r) {
+    if (!r.ok) return r.text().then(function (b) {
+      var msg = b;
+      try {
+        var j = JSON.parse(b);
+        if (j && typeof j.message === "string") msg = j.message;
+      } catch (e) {}
+      throw { shown: msg || ACT.failed };
+    });
+    return r.json();
+  }).then(function (snap) {
+    if (!snap || !Array.isArray(snap.issues) || !(snap.only === null || Array.isArray(snap.only))) throw { shown: ACT.failed };
+    // 来源字段也要认得出（fail-closed）：认不出就当数据坏了，不给可保存的样子。 / The source field must be
+    // recognizable too (fail-closed): an unknown one counts as broken data — nothing may look savable.
+    var src = snap.scopeSource;
+    if (src !== "file" && src !== "env" && src !== "envBroken" && src !== "none") throw { shown: ACT.failed };
+    if (!(snap.envOnly === null || Array.isArray(snap.envOnly))) throw { shown: ACT.failed };
+    settingsIssues = snap.issues.filter(function (it) {
+      return it && typeof it.number === "number" && isIssueNum(String(it.number)) && typeof it.title === "string";
+    });
+    settingsOnly = snap.only === null ? null : snap.only.filter(function (n) { return typeof n === "number" && isIssueNum(String(n)); });
+    settingsSource = src;
+    settingsEnv = snap.envOnly === null ? null : snap.envOnly.filter(function (n) { return typeof n === "number" && isIssueNum(String(n)); });
+    document.getElementById("scope-empty").hidden = true;
+    document.getElementById("scope-card").hidden = false;
+    renderSettings();
+  }).catch(function (err) {
+    settingsIssues = [];
+    settingsOnly = null;
+    settingsSource = "none";
+    settingsEnv = null;
+    document.getElementById("scope-card").hidden = true;
+    document.getElementById("scope-empty").hidden = false;
+    document.getElementById("scope-empty-sub").textContent = err && typeof err.shown === "string" ? err.shown : ACT.failed;
+  });
+}
+function setScopeBusy(busy) {
+  document.getElementById("sc-submit").disabled = busy;
+  document.getElementById("sc-close").disabled = busy;
+  var boxes = document.querySelectorAll("#scope-list input[type=checkbox]");
+  for (var i = 0; i < boxes.length; i++) boxes[i].disabled = busy;
+}
+function showScopeError(msg) {
+  var el = document.getElementById("sc-error");
+  el.textContent = msg;
+  el.hidden = false;
+}
+// 被拒后收尾（评审意见 2）：解锁并把焦点放回弹窗里的「取消」——提交时 setScopeBusy 禁用了当时持焦点的按钮，
+// 焦点落到 body，键盘用户得从页面顶重新 Tab；错误文案就在弹窗里，焦点也该在弹窗里。
+// The rejection wrap-up (review note 2): unlock and put focus back on the dialog's "Cancel" — submitting
+// disabled the focused button via setScopeBusy, dropping focus to body, and a keyboard user would re-Tab from
+// the top of the page; the error text lives in the dialog, and so should the focus.
+function scopeBack(msg) {
+  scBusy = false;
+  setScopeBusy(false);
+  showScopeError(msg);
+  document.getElementById("sc-close").focus();
+}
+// 打开确认弹窗：一个都没勾就不开（也不发任何请求）。后果说明按有没有旧文件取：第一次保存多带「顶替
+// SANDCASTLE_ONLY 环境变量」一句（已拍板的文案）。当前不限范围（没有文件、或文件里只有注释，环境变量也没设）
+// 时先写明这次保存是收窄（评审意见 3）。差异两行如实列出这次保存会写入和去掉的号（各占一行）；没有变化就不显示
+// 差异区（照旧名单保存一遍也要过弹窗——写文件的动作由人确认）。
+// Opens the confirm dialog: nothing ticked, nothing opens (and nothing is sent). The consequence sentence picks
+// by whether an old file exists: a first save adds the "replaces the SANDCASTLE_ONLY environment variable"
+// sentence (the decided copy). When the scope is currently unrestricted (no file, or a comments-only file, with
+// no variable either) the dialog states up front that this save narrows it (review note 3). The diff lines list
+// honestly which numbers this save writes and drops; with no change the diff block hides (re-saving an unchanged
+// list still passes the dialog — a file write is a human's confirm).
+function openScope() {
+  var picked = scopeChecked();
+  if (picked.length === 0) return;
+  scSeq++;
+  scBusy = false;
+  setScopeBusy(false);
+  document.getElementById("sc-error").hidden = true;
+  document.getElementById("sc-heading").textContent = SC.title;
+  document.getElementById("sc-cons-text").textContent = settingsOnly === null ? SC.cons + SC.consNew : SC.cons;
+  var old = settingsOnly === null ? [] : settingsOnly;
+  var adds = picked.filter(function (n) { return old.indexOf(n) < 0; });
+  var drops = old.filter(function (n) { return picked.indexOf(n) < 0; });
+  var diff = document.getElementById("sc-diff");
+  var parts = [];
+  // 不限范围收窄成 N 个议题这句放差异区第一行；{N} 照 att 的占位写法替换。 / The "narrows from unrestricted to
+  // N issues" sentence takes the diff block's first line; {N} replaces like att's placeholder. 只勾一个用单数句
+  // （英文不写 1 issues）。 / One ticked uses the singular sentence (no "1 issues" in English).
+  if (settingsSource === "none" || (settingsSource === "file" && settingsOnly !== null && settingsOnly.length === 0)) {
+    parts.push(picked.length === 1 ? SC.narrowOne : SC.narrow.replace("{N}", String(picked.length)));
+  }
+  if (adds.length > 0) parts.push(SC.diffAdd + scopeNames(adds));
+  if (drops.length > 0) parts.push(SC.diffDrop + scopeNames(drops));
+  // 差异两行：每段一个块级 div 各占一行（空格拼进同一行时前一段的号和后一段的标题连着读，容易看错）。 / Two
+  // diff lines: one block-level div per part (space-joined on one line, the first part's numbers ran into the
+  // second part's label and misread).
+  while (diff.firstChild) diff.removeChild(diff.firstChild);
+  parts.forEach(function (t) {
+    var line = document.createElement("div");
+    line.textContent = t;
+    diff.appendChild(line);
+  });
+  diff.hidden = parts.length === 0;
+  document.getElementById("scope-dlg").showModal();
+}
+function submitScope() {
+  if (scBusy) return;
+  var subPicked = scopeChecked();
+  if (subPicked.length === 0) return;
+  var seq = scSeq;
+  scBusy = true;
+  setScopeBusy(true);
+  // 照 pause 的 pauseFail：非 ok 响应转成带 shown 的拒绝，后面的 then 全跳过、直达 catch。 / Like pause's
+  // pauseFail: a non-ok response becomes a rejection carrying shown, skipping every later then straight to catch.
+  function scopeFail(r) {
+    return r.text().then(function (b) {
+      var msg = b;
+      try {
+        var j = JSON.parse(b);
+        if (j && typeof j.message === "string") msg = j.message;
+      } catch (e) {}
+      throw { shown: msg || ACT.failed };
+    });
+  }
+  fetch("/api/nonce").then(function (r) {
+    if (!r.ok) return scopeFail(r);
+    return r.json();
+  }).then(function (n) {
+    // 请求体只用点下时刻捕获的 subPicked：提交中改勾选改变不了发出的名单。 / The body only ever uses the
+    // click-time subPicked: re-ticking mid-submit cannot change the list that gets sent.
+    return fetch("/api/scope", {
+      method: "POST",
+      headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
+      body: "issues=" + encodeURIComponent(subPicked.join(","))
+    });
+  }).then(function (r) {
+    if (!r.ok) return scopeFail(r);
+    return r.json();
+  }).then(function (out) {
+    if (out.ok) {
+      if (seq === scSeq) {
+        scBusy = false;
+        setScopeBusy(false);
+        document.getElementById("scope-dlg").close();
+      }
+      // 被更新的成功也 toast。 / A superseded success still toasts.
+      toast(SC.toast);
+      // 名单变了：重拉数据，勾选状态、过期提示、保存按钮跟着新名单走。 / The list changed: refetch, so tick
+      // state, the stale note and the save button follow the new list.
+      loadSettings();
+    } else if (seq === scSeq) {
+      scopeBack(typeof out.message === "string" && out.message !== "" ? out.message : ACT.failed);
+    }
+  }).catch(function (err) {
+    if (seq === scSeq) {
+      scopeBack(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+    }
+  });
+}
+document.getElementById("sc-close").onclick = function () {
+  document.getElementById("scope-dlg").close();
+};
+// 关闭（取消、Esc、成功后脚本 close）焦点回保存按钮：它不随列表重画消失，但没勾时是禁用的，
+// disabled 时不抢焦点。 / Closing (cancel, Esc, the script close after success) hands focus back to the save
+// button: it never disappears with a list redraw, but sits disabled with nothing ticked — no focus stealing
+// while disabled.
+document.getElementById("scope-dlg").addEventListener("close", function () {
+  var b = document.getElementById("scope-save");
+  if (!b.hidden && !b.disabled && document.activeElement !== b) b.focus();
+});
+document.getElementById("sc-submit").onclick = submitScope;
+document.getElementById("scope-save").onclick = openScope;
+// 勾选变化委托在列表容器上（行会整体重画，监听挂在容器不丢）：没勾选就禁用保存按钮，旁边那行 muted 说明
+// 讲清为什么（评审意见 4）。 / Tick changes delegate on the list container (rows redraw wholesale; the listener
+// on the container survives): the save button disables with nothing ticked, and the muted line beside it says
+// why (review note 4).
+document.getElementById("scope-list").addEventListener("change", function () {
+  document.getElementById("scope-save").disabled = scopeChecked().length === 0;
+});
 // 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（议题号校验过才给 href），这里只渲染；链接仍只认
 // https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。
 // The queue panel (console 6, #688): the reasons and links are computed server-side (an href only for validated
@@ -3015,6 +3357,10 @@ function route() {
     if (hl) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
+  // 进设置页拉一次名单数据（#1058）：离开再进会重拉，勾选与过期提示跟着最新状态走。 / Entering the settings
+  // route fetches the list data once (#1058): leaving and returning refetches, so the ticks and the stale note
+  // follow the latest state.
+  if (key === "settings") loadSettings();
   document.getElementById("route-issue").hidden = seg === null;
   if (seg !== null) {
     renderIssue(num);

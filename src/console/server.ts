@@ -27,7 +27,7 @@
 // on disconnect, and close() ends them all.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, type ActionName, type ManageDeps } from "./actions.ts";
+import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
 import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
@@ -176,10 +176,11 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       clients.delete(client);
     });
   };
-  // 一个写操作请求（#1004）：decide 与 issue-pause / issue-unpause（#1057）要求表单类型并限长读体（超 4 KB 回
-  // 413 并断开，不继续收），其余写路由照旧丢弃请求体；读完交给 handleAction（Origin + nonce 两道门在那边）。
-  // 结果函数抛错回 500，不泄堆栈。
-  // One write-action request (#1004): decide and issue-pause / issue-unpause (#1057) demand the form content type
+  // 一个写操作请求（#1004）：decide、issue-pause / issue-unpause（#1057）与 scope（#1058，设置页保存）要求表单
+  // 类型并限长读体（超 4 KB 回 413 并断开，不继续收），其余写路由照旧丢弃请求体；读完交给 handleAction
+  //（Origin + nonce 两道门在那边）。结果函数抛错回 500，不泄堆栈。
+  // One write-action request (#1004): decide, issue-pause / issue-unpause (#1057) and scope (#1058, the settings
+  // page's save) demand the form content type
   // and a bounded body read (over 4 KB answers 413 and cuts the connection instead of keeping it), other write
   // routes still drain and drop the body; the read string goes to handleAction (the Origin + nonce gates live
   // there). A throwing result function answers 500 with no stack leaked.
@@ -190,10 +191,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // body stops being received.
       res.on("finish", () => req.destroy());
     };
-    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause";
+    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope";
     if (formAction && !(headerOne(req.headers["content-type"]) ?? "").startsWith("application/x-www-form-urlencoded")) {
       cutAfterAnswer();
-      deny(res, 415, t("sandpipe ui：decide 与暂停 / 恢复只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide and pause / resume only take a form (application/x-www-form-urlencoded)"));
+      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复与设置页保存只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume and the settings-page save only take a form (application/x-www-form-urlencoded)"));
       return;
     }
     const form = await readBody(req, BODY_LIMIT_BYTES);
@@ -376,6 +377,35 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(`${redact(JSON.stringify(tail))}\n`);
+        return;
+      }
+      // 设置页的数据（#1058，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、没接上 manage
+      // 503；settingsSnapshot 在请求时现算（开着的议题 + only.txt 当前名单 + 生效范围的来源，不进每 2 秒的
+      // SSE line()），整串 JSON 过控制台脱敏再返回（议题标题是 forge 数据，照 timeline 的兜底口径）；读盘或
+      // 解析失败回 502——fail-closed，页面拿不到真实状态就不能给出可保存的样子。
+      // The settings page's data (#1058, a GET read route): rides on the cookie (the read 401 happened in the auth
+      // layer), non-GET 405, manage missing 503; settingsSnapshot is computed fresh per request (the open issues,
+      // the current only.txt list and the effective scope's source, never inside the SSE line() every 2 seconds),
+      // and the whole JSON string passes the console's redaction before returning (issue titles are forge data —
+      // the timeline's backstop); a disk or parse failure answers 502 — fail-closed, without the real state the
+      // page must not look savable.
+      if (route.kind === "settings") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        if (o.manage === undefined) {
+          deny(res, 503, t("sandpipe ui：设置页保存没有接上（项目配置或身份取不到）", "sandpipe ui: the settings-page save is not wired up (the project config or the identity is unreadable)"));
+          return;
+        }
+        try {
+          const snap = settingsSnapshot(o.root, o.manage);
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+          res.end(`${redact(JSON.stringify(snap))}\n`);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          deny(res, 502, t(`sandpipe ui：读设置失败：${redact(message)}`, `sandpipe ui: failed to read the settings: ${redact(message)}`));
+        }
         return;
       }
       // 写操作只认 POST（GET 永远不写文件）。 / Writes only take POST (GET never writes files).

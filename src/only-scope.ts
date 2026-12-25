@@ -1,8 +1,16 @@
 // 范围热更新（#874）的纯函数：only.txt 名单的解析、文件对环境变量的替换、重读后范围的重建。
-// 这里不读文件、不调 forge：main.ts 的 reloadOnly / refreshOnly 只做编排，本模块保证合并规则可单测。
+// 这里不读名单内容、不调 forge：main.ts 的 reloadOnly / refreshOnly 只做编排，本模块保证合并规则可单测；
+// #1058 起另有控制台设置页保存用的 renderOnly（排版）与 writeOnlyAtomic（唯一的写文件函数：临时文件独占创建、
+// 先 .tmp 再 rename、失败清理）。
 // Pure functions for the hot-reloaded scope (#874): parsing the only.txt list, the file replacing the
-// environment variable, and rebuilding the scope after a re-read. No file or forge access here: main.ts's
-// reloadOnly / refreshOnly do the orchestration, and this module keeps the merge rules unit-testable.
+// environment variable, and rebuilding the scope after a re-read. No list contents are read and the forge is
+// never called here: main.ts's reloadOnly / refreshOnly do the orchestration, and this module keeps the merge
+// rules unit-testable; since #1058 it also carries renderOnly (the layout) and writeOnlyAtomic (the one file-writing
+// function: exclusive temp creation, tmp first then rename, cleaned up on failure) behind the console settings
+// page's save.
+import { closeSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname } from "node:path";
 import { parentMentions, type OnlyExpansion } from "./guide.ts";
 
 /**
@@ -53,6 +61,60 @@ const splitNames = (text: string, out: string[]): string[] => {
  */
 export const resolveOnlyRoots = (fileText: string | undefined, env: string | undefined): string[] =>
   fileText !== undefined ? parseOnly(fileText) : splitNames(env ?? "", []);
+
+/**
+ * 控制台保存时重写 only.txt 的正文（#1058）：旧文本里 `#` 开头的整行注释按原顺序放最前面、原样保留（注释是
+ * 人写的备忘，不是指令，一行不动）；之后每行一个议题号——去重、升序、行首不带 `#`（parseOnly 直接认）。合法
+ * 性（正整数、安全整数、必须在当前开着的议题里）由调用方（actions.ts 的 handleScope）保证，本函数只管排版。
+ * Renders the only.txt body for the console's save (#1058): whole-line `#` comments from the old text keep their
+ * order at the top, verbatim (comments are a human's notes, never instructions — not a line touched); then one
+ * issue number per line — deduped, ascending, no leading `#` (parseOnly reads it straight back). Legality (a safe
+ * positive integer that is also a currently open issue) is the caller's job (actions.ts's handleScope); this
+ * function only lays the text out.
+ */
+export const renderOnly = (oldText: string, numbers: number[]): string => {
+  const comments = oldText.split(/\r?\n/).filter((line) => line.trim().startsWith("#"));
+  const nums = [...new Set(numbers)].sort((a, b) => a - b);
+  return `${[...comments, ...nums.map(String)].join("\n")}\n`;
+};
+
+/**
+ * only.txt 的原子写（#1058）：先写同目录的临时文件再 renameSync（照 delivery-state.ts 的 writeJsonAtomic），
+ * 半截写的文件不会顶掉旧份——某轮调度正好读到截断瞬间的空内容会被当成「不限范围」。临时文件用 openSync 的
+ * `"wx"` 独占创建（#1058 评审意见 1）：临时名带 pid 和随机后缀仍可能被猜到，普通写入会跟着预先放好的符号
+ * 链接写进链接指向的文件，`"wx"` 遇到已存在的路径（含链接本身）直接报错、不跟随；写或 rename 失败都清掉
+ * 临时文件，目录里不留 `.tmp-` 残留。目录不存在时先建（recursive，首次保存时 .sandcastle/ 缺了也能写）。
+ * tmpSuffix 只给测试注入固定后缀用（让临时路径可预测），生产调用不传。写失败抛给调用方。
+ * only.txt's atomic write (#1058): a temp file in the same directory first, then renameSync (following
+ * delivery-state.ts's writeJsonAtomic), so a half-written file never replaces the old one — a pass reading the
+ * truncated instant would take an empty file as "no limit". The temp file is created exclusively with openSync's
+ * `"wx"` (review note 1): a temp name with the pid and a random suffix is still guessable, and a plain write
+ * would follow a planted symlink into whatever it points at — `"wx"` fails on any existing path (the link itself
+ * included) without following it; a failed write or rename cleans the temp file up, leaving no `.tmp-` residue.
+ * The directory is created first when missing (recursive, so a first save still works without .sandcastle/).
+ * tmpSuffix exists for tests to pin the temp path; production calls leave it out. Write errors throw to the caller.
+ */
+export function writeOnlyAtomic(path: string, text: string, tmpSuffix?: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}-${tmpSuffix ?? randomBytes(6).toString("hex")}`;
+  const fd = openSync(tmp, "wx", 0o644);
+  try {
+    writeFileSync(fd, text);
+    closeSync(fd);
+    renameSync(tmp, path);
+  } catch (e) {
+    // 写或提交失败都清掉临时文件；这里的 close / unlink 失败忽略，不掩盖上面的原错误。
+    // A failed write or rename cleans the temp file up; a failing close or unlink here is ignored so it never
+    // masks the original error above.
+    try {
+      closeSync(fd);
+    } catch {}
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    throw e;
+  }
+}
 
 /** nextScope 的结果：scope 是 allowed 查的字符串议题号集合，byRoot 是各根议题累计的后代。 / nextScope's result: scope is the string-number set allowed looks at, byRoot holds the descendants accumulated per root. */
 export interface NextScope {

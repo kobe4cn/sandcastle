@@ -1,28 +1,33 @@
 // 控制台写操作（控制台 4，#685，ADR 0018）：取消 / 重试 / 恢复 / 清除限额四个接口（#1004 起加人工决定
-// /api/decide/:issue，#1057 起再加暂停 / 恢复议题 /api/issue-pause|issue-unpause/:issue），判定和请求文件与 CLI 共用
-// （ops.ts 的 requestCancel / requestRetryResume、limits-cmd.ts 的 clearLimitsResult），请求文件多带
-// source: "console"，控制进程只看文件名消费、不受影响。写操作三道门（验收标准 2）：cookie 在 server.ts 已过、
-// 这里查 Origin 等于自身地址、一次性 nonce（x-sandpipe-nonce 头，用过即作废、5 分钟过期）；任一不满足回 403
-// 且不写任何文件、也不碰 forge——decide 的评论以宿主机身份发出、会被当成可信作者的决定。每次操作（含被拒的）往
-// .sandcastle/logs/console-actions.jsonl 追加一行，target / message 过脱敏、截 200 字。
+// /api/decide/:issue，#1057 起再加暂停 / 恢复议题 /api/issue-pause|issue-unpause/:issue，#1058 起再加设置页保存
+// /api/scope 与它的读路由数据源 settingsSnapshot），判定和请求文件与 CLI 共用（ops.ts 的 requestCancel /
+// requestRetryResume、limits-cmd.ts 的 clearLimitsResult），请求文件多带 source: "console"，控制进程只看文件名
+// 消费、不受影响。写操作三道门（验收标准 2）：cookie 在 server.ts 已过、这里查 Origin 等于自身地址、一次性
+// nonce（x-sandpipe-nonce 头，用过即作废、5 分钟过期）；任一不满足回 403 且不写任何文件、也不碰 forge——decide
+// 的评论以宿主机身份发出、会被当成可信作者的决定。每次操作（含被拒的）往 .sandcastle/logs/
+// console-actions.jsonl 追加一行，target / message 过脱敏、截 200 字。
 // The console's write actions (console 4, #685, ADR 0018): the four endpoints for cancel / retry / resume / limits
-// clear (plus the manual decision /api/decide/:issue since #1004, and pause / resume issue
-// /api/issue-pause|issue-unpause/:issue since #1057) share the CLI's decisions and request files
-// (requestCancel / requestRetryResume in ops.ts, clearLimitsResult in limits-cmd.ts), with source: "console" added to
-// the files — the control process consumes by file name only, so it is unaffected. Three gates for a write
-// (acceptance 2): the cookie already checked in server.ts, then the Origin here must equal the console's own address,
-// then a one-time nonce (the x-sandpipe-nonce header, dead after one use, expiring in 5 minutes); any failure answers
-// 403 and writes nothing, nor touches the forge — decide's comment goes out under the host identity and would count
-// as a trusted author's decision. Every action (rejected ones included) appends a line to
+// clear (plus the manual decision /api/decide/:issue since #1004, pause / resume issue
+// /api/issue-pause|issue-unpause/:issue since #1057, and the settings-page save /api/scope with its read-route data
+// source settingsSnapshot since #1058) share the CLI's decisions and request files (requestCancel /
+// requestRetryResume in ops.ts, clearLimitsResult in limits-cmd.ts), with source: "console" added to the files —
+// the control process consumes by file name only, so it is unaffected. Three gates for a write (acceptance 2): the
+// cookie already checked in server.ts, then the Origin here must equal the console's own address, then a one-time
+// nonce (the x-sandpipe-nonce header, dead after one use, expiring in 5 minutes); any failure answers 403 and writes
+// nothing, nor touches the forge — decide's comment goes out under the host identity and would count as a trusted
+// author's decision. Every action (rejected ones included) appends a line to
 // .sandcastle/logs/console-actions.jsonl, the target and message redacted and capped at 200 chars.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge, IssueState } from "../forge.ts";
+import { onlyTicketNumbers } from "../lifecycle.ts";
+import { parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../only-scope.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
 import { requestCancel, requestRetryResume } from "../ops.ts";
+import { configDir } from "../profile.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
 import { consoleRedactor } from "./redact.ts";
@@ -34,8 +39,8 @@ export const NONCE_TTL_MS = 5 * 60_000;
 /** 操作日志（JSONL，每行 {at, action, target, ok, message}）。 / The action log (JSONL, one {at, action, target, ok, message} per line). */
 export const ACTION_LOG_FILE = ".sandcastle/logs/console-actions.jsonl";
 
-/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused). */
-export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause";
+/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用；scope 是 /api/scope，#1058）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused; scope is /api/scope, #1058). */
+export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause" | "scope";
 
 /** 控制台管理写操作的依赖（#1004 的 DecideDeps 推广成共用形式，#972 后续管理票复用）：forge 已经过
  * redactingForge，viewer 是启动时 forge.viewerLogin() 的结果——取不到身份时整组不交给 startConsole，路由回 503。
@@ -100,15 +105,19 @@ export type Nonces = ReturnType<typeof createNonces>;
  * handleAction's parameter check); limits/clear without a profile clears everything (rawTarget undefined); #1004 adds
  * the /api/stuck/:issue read route (the popup's stuck reason and options) and the /api/decide/:issue write route (the
  * manual decision); #1030 adds the /api/timeline/:issue read route (the issue detail's timeline, computed fresh per
- * request); #1031 adds the /api/log/:issue read route (the log tail a timeline segment expands, ?file= names the log).
+ * request); #1031 adds the /api/log/:issue read route (the log tail a timeline segment expands, ?file= names the log);
+ * #1058 adds the /api/scope write route (the settings page's save, no target segment) and the /api/settings read
+ * route (the settings page's data: open issues plus the current list).
  * An unrecognized path returns null (the server answers 404).
  */
-export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string };
+export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string } | { kind: "settings" };
 
 const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause" };
 
 export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/nonce") return { kind: "nonce" };
+  if (pathname === "/api/scope") return { kind: "action", action: "scope" };
+  if (pathname === "/api/settings") return { kind: "settings" };
   const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
   if (m === null) return null;
   const action = KIND_BY_WORD[m[1] ?? ""];
@@ -346,7 +355,138 @@ const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, ta
 };
 
 /**
- * 一次写操作（#685 验收标准 1、2）：校验顺序 Origin → nonce → 参数格式 → 结果函数。Origin 必须等于
+ * 读 only.txt（#1058）：路径是 join(configDir(root), "only.txt")——跟控制台的 root 走、不跟进程 cwd 走（sandpipe ui
+ * 正式运行时 root 就是 cwd，与 main.ts 的 reloadOnly 是同一份；设了 SANDCASTLE_PROJECT_DIR 时跟着走）。ENOENT 算没有文件返回 null（保存即新建，
+ * 已拍板）；其他读错误抛给调用方——fail-closed，读不了就不写（handleScope 回 500、settingsSnapshot 回 502）。
+ * Reads only.txt (#1058): the path is join(configDir(root), "only.txt") — it follows the console's root, not the
+ * process cwd (under a real sandpipe ui the root is the cwd, the same file main.ts's reloadOnly re-reads; it
+ * follows SANDCASTLE_PROJECT_DIR when set). ENOENT
+ * counts as no file and returns null (a save then creates it, as decided); any other read error throws to the
+ * caller — fail-closed, nothing is written when the file can't be read (handleScope answers 500, settingsSnapshot
+ * 502).
+ */
+export const readOnlyFile = (root: string): string | null => {
+  try {
+    return readFileSync(join(configDir(root), "only.txt"), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+};
+
+/** settingsSnapshot 的结果（#1058）：issues 是当前开着的议题（升序，标题给页面渲染）；only 是 only.txt 现在的名单（没有文件为 null）——与 issues 是两回事，名单里可以有已经关掉的号，页面上要照实标出来。scopeSource 说当前生效的名单来自哪（评审意见 3：一个都不勾时页面得写明控制器此刻的实际行为，不能看起来像「什么都不做」）：file = only.txt 生效（空文件也算——实际行为是不限范围）；env = 环境变量生效，envOnly 是它解析出的号（升序）；envBroken = 环境变量设了但解析不出（主流程每轮都在警告）；none = 文件和环境变量都没有、或环境变量解析出空名单——不限范围。 / settingsSnapshot's result (#1058): issues are the currently open ones (ascending, titles for the page to render); only is the list now in only.txt (null when there is no file) — a different thing from issues: the list may hold closed numbers, which the page reports as they are. scopeSource says where the effective list comes from (review note 3: with nothing ticked the page must state what the controller is actually doing, not look like "doing nothing"): file = only.txt rules (an empty file too — the behavior really is unrestricted); env = the variable rules, envOnly its parsed numbers (ascending); envBroken = the variable is set but unparsable (the main process warns every pass); none = neither file nor variable, or the variable parses to an empty list — unrestricted. */
+export type SettingsSnapshot = { issues: { number: number; title: string }[]; only: number[] | null; scopeSource: "file" | "env" | "envBroken" | "none"; envOnly: number[] | null };
+
+/**
+ * 环境变量这一侧的生效状态（评审意见 3）：没设、或解析出空名单，都算不限范围（resolveOnlyRoots 的口径——
+ * 空名单的实际行为就是不限）；解析不出归 envBroken，页面如实说明、不摆出「不限范围」的样子（fail-closed）。
+ * The variable side of the effective state (review note 3): unset, or parsing to an empty list, both count as
+ * unrestricted (resolveOnlyRoots's reading — an empty list really behaves as no limit); unparsable is envBroken,
+ * which the page reports honestly instead of showing an unrestricted look (fail-closed).
+ */
+const scopeFromEnv = (env: string | undefined): { source: "env" | "envBroken" | "none"; numbers: number[] | null } => {
+  if (env === undefined) return { source: "none", numbers: null };
+  const numbers = onlyTicketNumbers(resolveOnlyRoots(undefined, env));
+  if (numbers === undefined) return { source: "envBroken", numbers: null };
+  if (numbers.length === 0) return { source: "none", numbers: null };
+  return { source: "env", numbers: [...numbers].sort((a, b) => a - b) };
+};
+
+/**
+ * 设置页的数据源（#1058，GET /api/settings 用）：开着的议题全体（listOpenIssues([])——不筛标签）加 only.txt 的
+ * 当前名单，再加当前生效范围的来源（scopeSource / envOnly，评审意见 3），都在请求时现算。env 缺省取
+ * process.env.SANDCASTLE_ONLY（与 main.ts 的 reloadOnly 同源），测试注入别的值。旧文件存在却解析不出时抛错
+ *（fail-closed：页面拿不到真实状态就不能给出可保存的样子），server.ts 接住回 502；forge 与读盘的抛错同样
+ * 往外抛。
+ * The settings page's data source (#1058, used by GET /api/settings): every open issue (listOpenIssues([]) — no
+ * label filter) plus the list currently in only.txt, plus where the effective scope comes from (scopeSource /
+ * envOnly, review note 3), all computed fresh per request. env defaults to process.env.SANDCASTLE_ONLY (the same
+ * source main.ts's reloadOnly reads); tests inject their own. A present old file that cannot be parsed throws
+ * (fail-closed: without the real state the page must not look savable), caught in server.ts for a 502; forge and
+ * disk-read throws go out the same way.
+ */
+export function settingsSnapshot(root: string, manage: ManageDeps, env: string | undefined = process.env.SANDCASTLE_ONLY): SettingsSnapshot {
+  const issues = manage.forge.listOpenIssues([]).map((i) => ({ number: i.number, title: i.title })).sort((a, b) => a.number - b.number);
+  const text = readOnlyFile(root);
+  if (text === null) {
+    const fromEnv = scopeFromEnv(env);
+    return { issues, only: null, scopeSource: fromEnv.source, envOnly: fromEnv.numbers };
+  }
+  const roots = onlyTicketNumbers(parseOnly(text));
+  if (roots === undefined) {
+    throw new Error(t("only.txt 里有解析不出的内容（不是议题号），请手工整理后再打开设置页。", "only.txt holds something that cannot be parsed (not an issue number); tidy the file by hand before opening the settings page."));
+  }
+  return { issues, only: [...roots].sort((a, b) => a - b), scopeSource: "file", envOnly: null };
+}
+
+/** scope 操作写日志用的 target（保存动作落点只有一个文件）。 / The target logged for scope actions (the save lands on one file only). */
+const SCOPE_TARGET = "only.txt";
+
+/**
+ * 设置页保存（#1058）：表单 issues=12,15（逗号分隔的议题号），全部校验过了才写——格式（1–9 位数字、无前导 0，
+ * 同 decodeIssueNumber 的正则）→ 至少一个（空名单等于不限范围，设置页不许写出「放开」，误点不能收掉范围）→
+ * 都是当前开着的议题（listOpenIssues([]) 现查，不在的直接点名回 400）→ 旧文件读得了（ENOENT 算空文本，其他读
+ * 错误 500）→ 旧内容解析得出（解析不出 409，fail-closed，人得先手工整理）→ writeOnlyAtomic 原子写（renderOnly
+ * 保留手写注释）。任一步没过都一个字节不写。成功不触发待办刷新（only.txt 不改变待办的解析结果，照 issue-pause
+ * 的口径）。议题号是表单数据：逐段过正则才进 Number，畸形输入到不了 forge、也进不了文件。
+ * The settings page's save (#1058): the form's issues=12,15 (comma-separated issue numbers), written only after
+ * every check passes — format (1–9 digits, no leading zero, decodeIssueNumber's regex) → at least one (an empty
+ * list means no scope limit, and the settings page must never write "open up" — a stray click cannot drop the
+ * scope) → all currently open (checked fresh via listOpenIssues([]), offenders named in the 400) → the old file is
+ * readable (ENOENT counts as empty text, any other read error 500) → the old content parses (409 when it doesn't,
+ * fail-closed — a human tidies it first) → writeOnlyAtomic's atomic write (renderOnly keeps hand-written
+ * comments). Failing any step writes not a single byte. Success fires no to-do refresh (only.txt never changes
+ * what the to-do parses, matching issue-pause). Issue numbers are form data: each segment passes the regex before
+ * Number, so malformed input never reaches the forge nor the file.
+ */
+const handleScope = (root: string, call: ActionCall, manage: ManageDeps, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult): ActionResult => {
+  const raw = new URLSearchParams(call.form ?? "").get("issues") ?? "";
+  const picked: number[] = [];
+  for (const token of raw.split(",")) {
+    const s = token.trim();
+    if (s === "") continue;
+    if (!/^[1-9]\d{0,8}$/.test(s)) {
+      return finish(400, SCOPE_TARGET, false, t("名单格式不对：只收议题号，用逗号分隔。", "Bad list format: issue numbers only, comma separated."));
+    }
+    picked.push(Number(s));
+  }
+  if (picked.length === 0) {
+    return finish(400, SCOPE_TARGET, false, t("一个议题都没勾：空名单等于不限范围，请至少勾选一个议题。", "No issue is ticked: an empty list means no scope limit; tick at least one issue."));
+  }
+  const numbers = [...new Set(picked)];
+  let open: number[];
+  try {
+    open = manage.forge.listOpenIssues([]).map((i) => i.number);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return finish(502, SCOPE_TARGET, false, t(`读当前开着的议题失败，没有写入：${message}`, `Failed to list the currently open issues; nothing was written: ${message}`));
+  }
+  const ghosts = numbers.filter((n) => !open.includes(n));
+  if (ghosts.length > 0) {
+    return finish(400, SCOPE_TARGET, false, t(`这些议题号不在当前开着的议题里，没有写入：${ghosts.join("、")}。`, `These numbers are not currently open issues; nothing was written: ${ghosts.join(", ")}.`));
+  }
+  let oldText: string | null;
+  try {
+    oldText = readOnlyFile(root);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return finish(500, SCOPE_TARGET, false, t(`读原来的 only.txt 失败，没有写入：${message}`, `Failed to read the existing only.txt; nothing was written: ${message}`));
+  }
+  if (oldText !== null && onlyTicketNumbers(parseOnly(oldText)) === undefined) {
+    return finish(409, SCOPE_TARGET, false, t("原来的 only.txt 解析不出（有不是议题号的内容），没有写入；请手工整理这个文件后再保存。", "The existing only.txt cannot be parsed (it holds something that is not an issue number); nothing was written — tidy the file by hand and save again."));
+  }
+  try {
+    writeOnlyAtomic(join(configDir(root), "only.txt"), renderOnly(oldText ?? "", numbers));
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return finish(502, SCOPE_TARGET, false, t(`only.txt 没有写成：${message}`, `The only.txt write failed: ${message}`));
+  }
+  return finish(200, SCOPE_TARGET, true, t(`已写入 .sandcastle/only.txt（${numbers.length} 个议题），下一轮调度生效。`, `Written to .sandcastle/only.txt (${numbers.length} issue${numbers.length === 1 ? "" : "s"}); it applies on the next scheduling pass.`));
+};
+
+/**
+ * 一次写操作（#685 验收标准 1、2）：校验顺序 Origin → nonce → 参数格式 → 结果函数（#1058 起的 scope 没有路径
+ * 参数，名单在表单里、在 handleScope 里校验）。Origin 必须等于
  * `http://127.0.0.1:<port>` 或 `http://localhost:<port>`（照 hostOk 的写法），缺失也算不等；nonce 过 deps.nonces
  * 的 take（一次性、5 分钟）；参数先 decodeURIComponent 再过 safeDelivery 同款正则，格式不对回 400。三道门全过才调
  * CLI 同款的结果函数写文件（cancel / retry / resume 带 source: "console"）。返回 {ok, message}，message 过脱敏、
@@ -397,6 +537,15 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
       return handleIssuePause(root, call, deps.manage, target, call.action === "issue-pause", finish);
     }
     return handleDecide(call, deps.manage, target, finish, redact);
+  }
+  // 设置页保存（#1058）：没有 target 参数（名单在表单里），manage 缺 503，其余在 handleScope。 / The settings
+  // page's save (#1058): no target parameter (the list rides in the form), manage missing answers 503, the rest
+  // lives in handleScope.
+  if (call.action === "scope") {
+    if (deps.manage === undefined) {
+      return finish(503, SCOPE_TARGET, false, t("控制台没有接上设置页保存（项目配置或身份取不到）。", "The console has no settings-page save wired up (the project config or the identity is unreadable)."));
+    }
+    return handleScope(root, call, deps.manage, finish);
   }
   const target: string | null = call.action === "limits-clear" && call.rawTarget === undefined ? "all" : decodeSegment(call.rawTarget ?? "");
   if (target === null) {
