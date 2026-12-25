@@ -211,14 +211,18 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
 /* 原因块（agent 评论原样展示）：等宽、pre-wrap、超高滚动；长串按字符断行。 / The reason block (the agent's
    comment verbatim): monospace, pre-wrap, scrolls past a cap; long unbroken runs break per character. */
 .dc-reason { margin:0 0 12px; padding:8px 10px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:12rem; overflow:auto; }
-/* radio 卡竖排（弹窗在 main 外，main button 的样式够不着，这里显式写全）；选中态 --focus 描边加 6% 底，键盘
-   焦点圈另有全局 :focus-visible。 / Radio cards stack vertically (the dialog sits outside main, so main
-   button's styles never reach — everything is written out here); selected gets a --focus border with a 6%
-   ground, the keyboard focus ring stays the global :focus-visible. */
+/* radio 卡竖排（弹窗在 main 外，main button 的样式够不着，这里显式写全）；选中态 --focus 描边加 16% 底再
+   铺一个 ✓ 徽（打回意见 5：深色主题里 6% 底加描边几乎看不出选中，勾选标记 + 更厚的淡底才一眼可辨；token
+   只用已有的 --focus，不加新 token）。键盘焦点圈另有全局 :focus-visible。 / Radio cards stack vertically (the
+   dialog sits outside main, so main button's styles never reach — everything is written out here); selected
+   gets a --focus border over a 16% ground plus a ✓ badge (review note 5: in the dark theme a 6% ground and a
+   border barely read as selected — the check mark over a thicker tint is unmistakable; only the existing
+   --focus token serves, no new token). The keyboard focus ring stays the global :focus-visible. */
 #dc-options { display:flex; flex-direction:column; gap:8px; margin:0 0 12px; }
 .dc-opt { display:flex; align-items:baseline; gap:8px; width:100%; text-align:left; height:auto; min-height:34px; padding:7px 10px; border-radius:var(--r); border:1px solid var(--border-strong); background:var(--surface); font-size:13px; }
 .dc-opt:hover { background:var(--surface-2); }
-.dc-opt[aria-checked="true"] { border-color:var(--focus); background:color-mix(in srgb,var(--focus) 6%,var(--surface)); }
+.dc-opt[aria-checked="true"] { border-color:var(--focus); background:color-mix(in srgb,var(--focus) 16%,var(--surface)); }
+.dc-opt[aria-checked="true"]::before { content:"✓"; flex:none; font:700 13px/1 var(--mono); color:var(--focus); }
 .dc-opt-key { flex:none; font:12px/1.5 var(--mono); font-weight:700; color:var(--fg); }
 .dc-opt-title { color:var(--fg); font-weight:600; overflow-wrap:anywhere; }
 .dc-opt-note { flex:1; min-width:0; color:var(--muted); overflow-wrap:anywhere; }

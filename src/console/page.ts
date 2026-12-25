@@ -1180,6 +1180,17 @@ var decRowKey = null;
 var decChoice = null;
 var decWriting = false;
 var decDecided = false;
+// 提交进行中的锁（打回意见 1）：置位后卡片、文本框、提交钮全部锁死，selectDecide / updateDecideConsequence
+// 直接退场——nonce 往返的窗口里改选、改字都改不了发出去的正文，按钮也不可能被重新点亮。 / The submitting
+// lock (review note 1): once set, cards, the textbox and the submit button all lock and selectDecide /
+// updateDecideConsequence bow out at once — no re-pick or retyping inside the nonce round-trip can change the
+// posted body, and the button can never relight.
+var decBusy = false;
+// /api/stuck 的请求序号（打回意见 4）：每次打开自增，慢的旧响应回来时序号对不上就整份丢弃——不核对的话，先开
+// #5 再开 #7，#5 的迟到响应会把新弹窗画回旧内容。 / A request sequence for /api/stuck (review note 4): bumped on
+// every open; a slow stale response whose number no longer matches is dropped whole — without the check, opening
+// #5 then #7 lets #5's late reply repaint the new dialog with old content.
+var decSeq = 0;
 var toastTimer = null;
 // 轻提示（#1008）：底部一条 role="status"，show 类切显隐（CSS 过渡 200ms；系统减动效时页面样式整段禁掉过渡，
 // 落为瞬切）。常驻 DOM、不用 alert：快照确认时弹「#n 已回到队列」。文本只经 textContent；重复弹出重置定时器。
@@ -1217,18 +1228,25 @@ function inboxPrimaryBack(key) {
 // 打开决定弹窗（#1008）：行上的「做决定」或行上 Enter。议号不过 isIssueNum 不开（键里的议号来自快照，不可
 // 信）；先重置控件、记下议题与触发行再 showModal，然后 GET /api/stuck/<n> 取这条卡住评论的解析结果（reason /
 // options / decided）。HTTP 非 200 显示服务端返回的消息（409 已决定、502 读评论失败等，deny 是纯文本），网络
-// 错误显示 ACT.failed。 / Opening the decide dialog (#1008): the row's "Decide" or Enter on the row. A number
-// failing isIssueNum never opens (the key's issue number comes from the snapshot, untrusted); controls reset
-// first, the issue and trigger row noted, then showModal, then GET /api/stuck/<n> for this stuck comment's parsed
-// result (reason / options / decided). A non-200 shows the server's message (a 409 already-decided, a 502 failed
-// read and such — deny is plain text), a network error shows ACT.failed.
+// 错误显示 ACT.failed。每次打开 busy 复位、请求序号自增——响应回来序号对不上就是上一次的迟到货，整份丢弃
+// （打回意见 4）。 / Opening the decide dialog (#1008): the row's "Decide" or Enter on the row. A number failing
+// isIssueNum never opens (the key's issue number comes from the snapshot, untrusted); controls reset first, the
+// issue and trigger row noted, then showModal, then GET /api/stuck/<n> for this stuck comment's parsed result
+// (reason / options / decided). A non-200 shows the server's message (a 409 already-decided, a 502 failed read
+// and such — deny is plain text), a network error shows ACT.failed. Every open resets busy and bumps the request
+// sequence — a response arriving with a stale number is last round's leftover and gets dropped whole (review
+// note 4).
 function openDecide(it, key) {
   if (!isIssueNum(it.issue)) return;
+  decSeq++;
+  var seq = decSeq;
   decIssue = String(it.issue);
   decRowKey = key;
   decChoice = null;
   decWriting = false;
   decDecided = false;
+  decBusy = false;
+  setDecideBusy(false);
   document.getElementById("dc-heading").textContent = "";
   document.getElementById("dc-reason").textContent = "";
   document.getElementById("dc-options").textContent = "";
@@ -1242,15 +1260,26 @@ function openDecide(it, key) {
   fetch("/api/stuck/" + decIssue).then(function (r) {
     if (!r.ok) {
       return r.text().then(function (b) {
-        // 弹窗可能在响应回来前被 Esc 关掉：关了就不画。 / The dialog may close by Esc before the response
-        // lands: closed means nothing painted.
-        if (document.getElementById("decide-dlg").open) showDecideError(b);
+        // 弹窗可能在响应回来前被 Esc 关掉、或已被下一次打开顶掉（序号对不上）：都不画。 / The dialog may close
+        // by Esc before the response lands, or have been superseded by a later open (sequence mismatch): neither
+        // paints.
+        if (seq === decSeq && document.getElementById("decide-dlg").open) showDecideError(b);
       });
     }
-    return r.json().then(function (s) { renderDecide(s); });
+    return r.json().then(function (s) {
+      if (seq === decSeq) renderDecide(s);
+    });
   }).catch(function () {
-    if (document.getElementById("decide-dlg").open) showDecideError(ACT.failed);
+    if (seq === decSeq && document.getElementById("decide-dlg").open) showDecideError(ACT.failed);
   });
+}
+// busy 的开关（打回意见 1）：选项卡是 <button>，直接 disabled 就锁得住；「自己写」文本框一并锁——提交期间
+// 没有任何输入口。 / The busy switch (review note 1): the option cards are <button>s, so a plain disabled locks
+// them; the write-my-own textbox locks along — no input path stays open while submitting.
+function setDecideBusy(on) {
+  var wrap = document.getElementById("dc-options");
+  for (var i = 0; i < wrap.children.length; i++) wrap.children[i].disabled = on;
+  document.getElementById("dc-text").disabled = on;
 }
 function showDecideError(msg) {
   var el = document.getElementById("dc-error");
@@ -1288,7 +1317,15 @@ function renderDecide(s) {
     document.getElementById("dc-decided-note").hidden = false;
   }
   if (usable.length === 0) selectDecide("write");
-  else updateDecideConsequence();
+  else {
+    updateDecideConsequence();
+    // 焦点交给第一张选项卡（打回意见 2）：showModal 不动焦点，不这里接住的话焦点留在 body 上，A–I 直选和
+    // Enter 都够不着弹窗，得先按一次 Tab。没有选项时 selectDecide("write") 已把焦点放进文本框。 / Focus hands
+    // to the first option card (review note 2): showModal moves no focus, so without catching it here focus
+    // stays on body, A–I and Enter never reach the dialog and a Tab is needed first. With no options
+    // selectDecide("write") already lands focus in the textbox.
+    wrap.children[0].focus();
+  }
 }
 // 一张 radio 卡（#1008）：role="radio" + aria-checked 全 setAttribute（键不拼进任何选择器，找回靠遍历比
 // data-dec-key）；字母徽（自己写卡用文字）+ 标题 + 说明全 textContent；点击选中。 / One radio card (#1008):
@@ -1330,6 +1367,7 @@ function decideCardByKey(key) {
 // 重算。 / Selecting one (#1008): aria-checked rewritten across the group; "write my own" expands and focuses the
 // textbox while an option card tucks it away; the consequence preview recomputes with it.
 function selectDecide(key) {
+  if (decBusy) return;
   decChoice = key === "write" ? null : key;
   decWriting = key === "write";
   var wrap = document.getElementById("dc-options");
@@ -1344,16 +1382,21 @@ function selectDecide(key) {
 // 后果预览（#1008 验收标准 3）：把将要发表的评论正文拼出来亮在提交按钮上方——选项走 decFmt、自己写走
 // textFmt（两条模板与 decisionCommentBody 的默认同一条，POST /api/decide 发的正文和预览一字不差）；{n} 先
 // 换、{c} 后换，都用 split().join()（不 replace：正文里的 $ 序列不会被当成替换模式）。正文为空（没选、自己写
-// 没字）或已决定态就藏起来并禁用提交——提交按钮只在真有正文可发时可用。 / The consequence preview (#1008,
-// acceptance 3): the comment body that would be posted shows above the submit button — decFmt for an option,
-// textFmt for free text (the same templates decisionCommentBody defaults to, so the preview and the body POST
-// /api/decide sends match character for character); {n} swapped before {c}, both via split().join() (never
-// replace: a $ sequence in the body never reads as a replacement pattern). An empty body (nothing picked, no
-// text) or the already-decided state hides it and disables submit — the button is live only when there is a body
-// to post for real.
+// 去掉首尾空白后没字——只填空格也算没写，免得点亮一个必被服务端 400 的提交，打回意见 3）或已决定态就藏起来
+// 并禁用提交——提交按钮只在真有正文可发时可用。busy 期间直接退场：可用的重开只属于 busy 清掉之后的那次重算
+// （打回意见 1）。 / The consequence preview (#1008, acceptance 3): the comment body that would be posted shows
+// above the submit button — decFmt for an option, textFmt for free text (the same templates decisionCommentBody
+// defaults to, so the preview and the body POST /api/decide sends match character for character); {n} swapped
+// before {c}, both via split().join() (never replace: a $ sequence in the body never reads as a replacement
+// pattern). An empty body (nothing picked, or free text blank after trimming — whitespace alone counts as
+// unwritten, so the button can't light a submit the server would 400, review note 3) or the already-decided
+// state hides it and disables submit — the button is live only when there is a body to post for real. While busy
+// it bows out at once: reopening availability belongs only to the recompute after busy clears (review note 1).
 function updateDecideConsequence() {
+  if (decBusy) return;
+  var text = document.getElementById("dc-text").value.trim();
   var body = decWriting
-    ? DC.textFmt.split("{c}").join(document.getElementById("dc-text").value.trim())
+    ? (text === "" ? "" : DC.textFmt.split("{c}").join(text))
     : (decChoice === null ? "" : DC.decFmt.split("{c}").join(decChoice));
   var cons = document.getElementById("dc-cons");
   var submit = document.getElementById("dc-submit");
@@ -1368,28 +1411,48 @@ function updateDecideConsequence() {
   submit.disabled = false;
 }
 // 提交决定（#1008 验收标准 1）：先 GET /api/nonce 取一次性 nonce，再 POST /api/decide/<n>（choice= / text=
-// 表单编码，nonce 放 x-sandpipe-nonce 头，议号过 encodeURIComponent）。成功：记 inboxPending[行键] = 时刻、
-// 关弹窗（close 会把焦点还回触发行）、立即重绘收件箱——行换「已提交」禁用态，快照确认前一直在；失败：弹窗
-// 里显示服务端的原因、行不动。两步请求都先看 r.ok——服务端在路由之前拒掉的请求（403 跨源 / Host / token、
-// 401、413、415、404）回的是 text/plain，直接 r.json() 会抛错、只剩泛泛的「操作失败」；非 ok 读 r.text() 再试
-// JSON.parse，有字符串 message 显示 message，否则显示原文（空串退回「操作失败」）；nonce 取不到就停、不接着
-// POST。只有网络错误（fetch 本身失败）才显示「操作失败」。提交中禁用按钮防双击，失败后按当前状态重算可用性。
-// / Submitting the decision (#1008, acceptance 1): a fresh one-time nonce from GET /api/nonce first,
-// then POST /api/decide/<n> (choice= / text= form-encoded, the nonce in the x-sandpipe-nonce header, the issue
-// number through encodeURIComponent). On success: inboxPending[row key] = time noted, the dialog closed (close
-// hands focus back to the trigger row) and the inbox redrawn at once — the row swaps to the disabled "submitted"
-// state until a snapshot confirms it. On failure the dialog shows the server's reason and the row stays put. Both
-// steps check r.ok first — requests the server turns away before the route (403 cross-origin / Host / token, 401,
-// 413, 415, 404) answer text/plain, where a bare r.json() throws and leaves only the generic "action failed"; a
-// non-ok response reads r.text() then tries JSON.parse, showing message when it is a string and the raw text
-// otherwise (an empty body falls back to "action failed"); a failed nonce stops there, never going on to POST.
-// Only a network error (fetch itself failing) shows "action failed". The button disables while submitting
-// (double-click proof) and recomputes its availability from the current state on failure.
+// 表单编码，nonce 放 x-sandpipe-nonce 头，议号过 encodeURIComponent）。点下这一刻就把决定定格（打回意见
+// 1）：choice / text 先捕获，busy 置位锁死全部控件，nonce 回来后拼请求体只用捕获值、不再读界面——否则
+// nonce 往返的窗口里改选，发出去的就是改选后的值。成功：记 inboxPending[行键] = 时刻、关弹窗（close 会把
+// 焦点还回触发行）、立即重绘收件箱——行换「已提交」禁用态，快照确认前一直在；失败：弹窗里显示服务端的
+// 原因、行不动，busy 清掉后按当前状态重算可用性。两条出路（含 catch）都清 busy、解锁控件，Esc 中途关掉
+// 再打开也会在 openDecide 里复位。两步请求都先看 r.ok——服务端在路由之前拒掉的请求（403 跨源 / Host /
+// token、401、413、415、404）回的是 text/plain，直接 r.json() 会抛错、只剩泛泛的「操作失败」；非 ok 读
+// r.text() 再试 JSON.parse，有字符串 message 显示 message，否则显示原文（空串退回「操作失败」）；nonce
+// 取不到就停、不接着 POST。只有网络错误（fetch 本身失败）才显示「操作失败」。 / Submitting the decision
+// (#1008, acceptance 1): a fresh one-time nonce from GET /api/nonce first, then POST /api/decide/<n> (choice= /
+// text= form-encoded, the nonce in the x-sandpipe-nonce header, the issue number through encodeURIComponent).
+// The decision freezes at the click (review note 1): choice / text captured up front, busy set locking every
+// control, and the request body built only from the captured values once the nonce returns — never re-read from
+// the UI, otherwise a re-pick inside the nonce round-trip would leak into the posted body. On success:
+// inboxPending[row key] = time noted, the dialog closed (close hands focus back to the trigger row) and the
+// inbox redrawn at once — the row swaps to the disabled "submitted" state until a snapshot confirms it. On
+// failure the dialog shows the server's reason and the row stays put, with busy cleared and availability
+// recomputed from the current state. Both exits (catch included) clear busy and unlock, and an Esc closed
+// mid-submit reopens through openDecide's reset anyway. Both steps check r.ok first — requests the server turns
+// away before the route (403 cross-origin / Host / token, 401, 413, 415, 404) answer text/plain, where a bare
+// r.json() throws and leaves only the generic "action failed"; a non-ok response reads r.text() then tries
+// JSON.parse, showing message when it is a string and the raw text otherwise (an empty body falls back to
+// "action failed"); a failed nonce stops there, never going on to POST. Only a network error (fetch itself
+// failing) shows "action failed".
 function submitDecide() {
-  if (decIssue === null) return;
+  if (decIssue === null || decBusy) return;
   var submit = document.getElementById("dc-submit");
   if (submit.disabled) return;
-  submit.disabled = true;
+  var subChoice = decChoice;
+  var subWriting = decWriting;
+  var subText = subWriting ? document.getElementById("dc-text").value.trim() : "";
+  // 行键、议号、请求序号也在点下时刻捕获：POST 往返期间 Esc 掉再开另一个议题的话，decRowKey / decIssue 已换
+  // 成新行新议题——迟到的成功不能把待确认记到错的行上、更不能把 #5 的决定 POST 到 #7，迟到的失败也不能把
+  // 错误画进新弹窗、错手清掉新一轮的 busy。 / The row key, the issue and the request sequence are captured at
+  // the click too: an Esc plus another issue's dialog during the POST round-trip has already moved decRowKey /
+  // decIssue — a late success must not note pending on the wrong row, and certainly must not POST #5's decision
+  // at #7, and a late failure must not paint into the new dialog or clear the next round's busy by mistake.
+  var subRowKey = decRowKey;
+  var subIssue = decIssue;
+  var seq = decSeq;
+  decBusy = true;
+  setDecideBusy(true);
   // 非 ok 响应转成带 shown 的拒绝，让后面的 then 全跳过、直达 catch。 / A non-ok response becomes a rejection
   // carrying shown, skipping every later then straight to catch.
   function decideFail(r) {
@@ -1406,10 +1469,12 @@ function submitDecide() {
     if (!r.ok) return decideFail(r);
     return r.json();
   }).then(function (n) {
-    var form = decWriting
-      ? "text=" + encodeURIComponent(document.getElementById("dc-text").value.trim())
-      : "choice=" + encodeURIComponent(decChoice);
-    return fetch("/api/decide/" + encodeURIComponent(decIssue), {
+    // 请求行与请求体只用点下时刻捕获的 subIssue / subChoice / subText。 / The request line and body only ever
+    // use the click-time subIssue / subChoice / subText.
+    var form = subWriting
+      ? "text=" + encodeURIComponent(subText)
+      : "choice=" + encodeURIComponent(subChoice);
+    return fetch("/api/decide/" + encodeURIComponent(subIssue), {
       method: "POST",
       headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
       body: form
@@ -1419,16 +1484,28 @@ function submitDecide() {
     return r.json();
   }).then(function (out) {
     if (out.ok) {
-      if (decRowKey !== null) inboxPending[decRowKey] = { at: Date.now() };
-      document.getElementById("decide-dlg").close();
+      if (subRowKey !== null) inboxPending[subRowKey] = { at: Date.now() };
+      if (seq === decSeq) {
+        decBusy = false;
+        setDecideBusy(false);
+        document.getElementById("decide-dlg").close();
+      }
+      // 被更新的成功也要重绘：行照样换「已提交」待确认。 / A superseded success still redraws: the row swaps
+      // to the pending "submitted" state all the same.
       if (last) renderInbox(last);
-    } else {
+    } else if (seq === decSeq) {
+      decBusy = false;
+      setDecideBusy(false);
       updateDecideConsequence();
       showDecideError(typeof out.message === "string" ? out.message : ACT.failed);
     }
   }).catch(function (err) {
-    updateDecideConsequence();
-    showDecideError(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+    if (seq === decSeq) {
+      decBusy = false;
+      setDecideBusy(false);
+      updateDecideConsequence();
+      showDecideError(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+    }
   });
 }
 // 弹窗里的键盘（#1008）：A–I 直接选。挂在弹窗自己的 keydown 上——全局单键处理对弹窗一律退场（见全局

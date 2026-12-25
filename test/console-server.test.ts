@@ -381,7 +381,7 @@ describe("startConsole", () => {
     // item is gone from a snapshot fetched after the submit, and a failed pull (todo.error) decides nothing —
     // never confirm on unsure ground.
     expect(page).toContain("var inboxPending = Object.create(null);");
-    expect(page).toContain("inboxPending[decRowKey] = { at: Date.now() };");
+    expect(page).toContain("inboxPending[subRowKey] = { at: Date.now() };");
     expect(page).toContain("if (inboxPending[key] !== undefined) {");
     expect(page).toContain("if (todo && !todo.error && todo.fetchedAt) {");
     expect(page).toContain('toast(DC.toast.split("{n}").join(goneIssue));');
@@ -416,6 +416,75 @@ describe("startConsole", () => {
     const fn = page.slice(page.indexOf("var READ_KEY"), page.indexOf("// 队列面板"));
     expect(fn.length).toBeGreaterThan(0);
     expect(fn).not.toContain("innerHTML");
+  });
+
+  it("决定弹窗打回意见：提交定格、busy 锁控件、空白不算正文、焦点进第一张卡、过期响应丢弃（#1008）", () => {
+    const page = consolePage();
+    // 意见 1：请求体在点下时刻定格。choice / text 先捕获，busy 置位在取 nonce 之前；nonce 回来后拼请求体只用
+    // 捕获值、不再读界面——提交中改选 / 改字改变不了发出的正文。 / Note 1: the request body freezes at the
+    // click. choice / text captured first, busy set before the nonce fetch; past the nonce the body only ever
+    // uses the captured values and never re-reads the UI — re-picking or retyping mid-submit cannot change what
+    // gets posted.
+    const submit = page.slice(page.indexOf("function submitDecide()"), page.indexOf("function decideKeys"));
+    const capChoice = submit.indexOf("var subChoice = decChoice;");
+    const capText = submit.indexOf('var subText = subWriting ? document.getElementById("dc-text").value.trim() : "";');
+    const capBusy = submit.indexOf("decBusy = true;");
+    const nonce = submit.indexOf('fetch("/api/nonce")');
+    expect(capChoice).toBeGreaterThan(-1);
+    expect(capText).toBeGreaterThan(capChoice);
+    expect(capBusy).toBeGreaterThan(capText);
+    expect(capBusy).toBeLessThan(nonce);
+    const afterNonce = submit.slice(nonce);
+    expect(afterNonce).toContain('"text=" + encodeURIComponent(subText)');
+    expect(afterNonce).toContain('"choice=" + encodeURIComponent(subChoice)');
+    expect(afterNonce).not.toContain('getElementById("dc-text").value');
+    // 议号、行键、序号一并定格：POST 行用 subIssue（往返回合里重开别的议题不会把 #5 的决定发到 #7），成功记
+    // 待确认用 subRowKey，三条出路全按 seq 核对——迟到的失败不画进新弹窗、不清新一轮的 busy。 / Issue, row
+    // key and sequence freeze along: the POST line uses subIssue (reopening another issue mid-round-trip cannot
+    // post #5's decision at #7), success notes pending on subRowKey, and every exit checks seq — a late failure
+    // never paints into the new dialog nor clears the next round's busy.
+    expect(submit).toContain("var subRowKey = decRowKey;");
+    expect(submit).toContain("var subIssue = decIssue;");
+    expect(submit).toContain("var seq = decSeq;");
+    expect(afterNonce).toContain('"/api/decide/" + encodeURIComponent(subIssue)');
+    expect(afterNonce).not.toContain("encodeURIComponent(decIssue)");
+    expect(submit.split("seq === decSeq").length).toBe(4);
+    // busy 锁住全部控件（选项卡 + 文本框），selectDecide / updateDecideConsequence 在 busy 里退场——按钮不可能
+    // 被重新点亮，键盘 A–I 也改不了选择。 / busy locks every control (cards + textbox) and selectDecide /
+    // updateDecideConsequence bow out while busy — the button can never relight and A–I cannot re-pick either.
+    expect(page).toContain("function setDecideBusy(on)");
+    expect(page.slice(page.indexOf("function setDecideBusy(on)"), page.indexOf("function showDecideError")))
+      .toContain('document.getElementById("dc-text").disabled = on;');
+    const upd = page.slice(page.indexOf("function updateDecideConsequence()"), page.indexOf("function submitDecide()"));
+    expect(upd.indexOf("if (decBusy) return;")).toBeGreaterThan(-1);
+    const sel = page.slice(page.indexOf("function selectDecide(key)"), page.indexOf("// 后果预览"));
+    expect(sel.indexOf("if (decBusy) return;")).toBeGreaterThan(-1);
+    // 三条出路（成功 / 业务失败 / 网络错误）都清 busy；openDecide 每次打开也复位——Esc 中途关掉再开不卡死。 /
+    // All three exits (success / business failure / network error) clear busy, and every openDecide resets it —
+    // an Esc closed mid-submit never wedges the next open.
+    expect(submit.split("decBusy = false;").length).toBe(4);
+    const openFn = page.slice(page.indexOf("function openDecide("), page.indexOf("function setDecideBusy(on)"));
+    expect(openFn).toContain("decBusy = false;");
+    // 意见 4：过期响应整份丢弃——openDecide 里序号自增，三处回调（非 ok、json、网络错误）都核对序号。 / Note
+    // 4: stale responses drop whole — openDecide bumps the sequence and all three callbacks (non-ok, json,
+    // network error) check it.
+    expect(openFn).toContain("decSeq++");
+    expect(openFn.split("seq === decSeq").length).toBe(4);
+    // 意见 2：renderDecide 收尾把焦点交给第一张选项卡；没有选项时 selectDecide("write") 已把焦点放进文本框。 /
+    // Note 2: renderDecide hands focus to the first option card; with no options selectDecide("write") already
+    // lands focus in the textbox.
+    const render = page.slice(page.indexOf("function renderDecide(s)"), page.indexOf("function decideCard(o, key)"));
+    expect(render).toContain("wrap.children[0].focus();");
+    expect(page).toContain('if (decWriting) document.getElementById("dc-text").focus();');
+    // 意见 3：自己写去掉首尾空白后没字就算没写——只填空格不再点亮提交。 / Note 3: write-my-own blank after
+    // trimming counts as unwritten — whitespace alone no longer lights the submit.
+    expect(upd).toContain('text === "" ? "" : DC.textFmt.split("{c}").join(text)');
+    // 意见 5：选中卡深色主题下可辨——✓ 徽 + --focus 16% 淡底（样式在 page-style.ts）。 / Note 5: the selected
+    // card reads in the dark theme — a ✓ badge over a --focus 16% tint (styles live in page-style.ts).
+    const style = consoleStyle();
+    expect(style).toContain('.dc-opt[aria-checked="true"]::before { content:"✓";');
+    expect(style).toContain(".dc-opt[aria-checked=\"true\"] { border-color:var(--focus); background:color-mix(in srgb,var(--focus) 16%,var(--surface)); }");
+    expect(style).not.toContain("var(--focus) 6%");
   });
 
   it("英文页面：收件箱文案用英文（#1007）", () => {
