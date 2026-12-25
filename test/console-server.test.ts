@@ -300,6 +300,16 @@ describe("startConsole", () => {
     // 队列行的点击不接行内 <a> / <button> 冒上来的点击（否则点链接会多开一个标签页）。 / A queue row's click
     // ignores clicks bubbling up from an <a> / <button> inside it (else clicking a link opens an extra tab).
     expect(page).toContain('e.target.closest && e.target.closest("a,button")');
+    // 快照每 2 秒重绘会换掉行：show() 开头记下焦点行的稳定键（data-row-key），重绘后在可见路由里按键相等
+    // 找回同一行再 focus，比较用 getAttribute 不拼选择器。 / The 2-second snapshot redraw replaces the rows: show()
+    // first notes the focused row's stable key (data-row-key), and after the redraw finds the same row in the
+    // visible route by key equality and refocuses it — compared via getAttribute, never spliced into a selector.
+    expect(page).toContain('tr.setAttribute("data-row-key", key)');
+    expect(page).toContain("var focusKey = focusedRowKey();");
+    expect(page).toContain("restoreRowFocus(focusKey);");
+    expect(page).toContain('rows[i].getAttribute("data-row-key") === key');
+    expect(page).toContain('"queue:" + r.issue');
+    expect(page).toContain('"run:" + r.delivery');
     // 面板条目：页面 + 快照议题，模糊匹配先子串后子序列，不拿输入拼正则。 / Palette items: pages plus the
     // snapshot's issues, matched substring-first then subsequence — the input never becomes a regex.
     expect(page).toContain("function fuzzy(q, text)");

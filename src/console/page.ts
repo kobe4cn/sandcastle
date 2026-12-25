@@ -416,9 +416,14 @@ function isIssueNum(n) {
 // 行可聚焦（§8）：tabindex=0 让 j / k 能移进来，Enter 执行主动作。 / Rows are focusable (§8): tabindex=0 lets
 // j / k move onto them, Enter runs the primary action. 只认焦点就在行本身时的 Enter：行内按钮 / 链接冒上来的
 // Enter 留给它们自己（不 preventDefault）。 / Only an Enter with the row itself focused counts: one bubbling up
-// from a button or link inside the row is left to that control (no preventDefault).
-function focusRow(tr, primary) {
+// from a button or link inside the row is left to that control (no preventDefault). key 是行的稳定键（区块 +
+// 议题号 / 交付号），每 2 秒重绘后靠它把焦点还回同一行；只用 setAttribute 写、getAttribute 比，不拼选择器。
+// key is the row's stable key (section + issue / delivery number), used to hand the focus back to the same row
+// after each 2-second redraw; written with setAttribute and compared with getAttribute, never spliced into a
+// selector.
+function focusRow(tr, primary, key) {
   tr.setAttribute("tabindex", "0");
+  if (key !== null && key !== undefined) tr.setAttribute("data-row-key", key);
   tr.addEventListener("keydown", function (e) {
     if (e.target !== tr) return;
     if (e.key === "Enter") {
@@ -505,7 +510,7 @@ function runRow(r, snap) {
     if (last) show(last);
   };
   tr.onclick = toggle;
-  focusRow(tr, toggle);
+  focusRow(tr, toggle, "run:" + r.delivery);
   return tr;
 }
 function renderRunning(snap) {
@@ -571,7 +576,7 @@ function todoItem(it) {
   li.appendChild(title);
   // 有链接的待办行可聚焦，Enter 打开（§8：行支持 Enter）。 / A to-do row with a link is focusable and Enter opens
   // it (§8: rows support Enter).
-  if (url) focusRow(li, function () { window.open(url, "_blank", "noopener"); });
+  if (url) focusRow(li, function () { window.open(url, "_blank", "noopener"); }, isIssueNum(it.issue) ? "todo:" + it.kind + ":" + it.issue : null);
   return li;
 }
 // 待办面板（控制台 5，#686）：meta 行写拉取时间（没拉过「尚未拉取」；失败「拉取失败，数据来自 <上次时间>」
@@ -659,7 +664,7 @@ function renderQueue(snap) {
         if (e.target.closest && e.target.closest("a,button")) return;
         openRow();
       };
-      focusRow(tr, openRow);
+      focusRow(tr, openRow, isIssueNum(r.issue) ? "queue:" + r.issue : null);
     }
     body.appendChild(tr);
   });
@@ -745,7 +750,7 @@ function renderIssues(snap) {
     if (isIssueNum(s.num)) {
       var open = function () { location.hash = "#/issue/" + s.num; };
       tr.onclick = open;
-      focusRow(tr, open);
+      focusRow(tr, open, "issues:" + s.num);
     }
     body.appendChild(tr);
   });
@@ -1029,7 +1034,30 @@ var loadTimer = setTimeout(function () {
   document.getElementById("skeleton").hidden = true;
   document.getElementById("load-error").hidden = false;
 }, 10000);
+// 重绘前记下焦点行的键（焦点不在带键的行上就是 null）。 / Note the focused row's key before the redraw (null
+// when the focus isn't on a keyed row).
+function focusedRowKey() {
+  var a = document.activeElement;
+  return a && a.getAttribute ? a.getAttribute("data-row-key") : null;
+}
+// 重绘后在当前可见路由里按键相等找回那一行再 focus；找不到就不动。遍历 + getAttribute 比较，键（含不可信的
+// 议题 / 交付号）不进 querySelector。 / After the redraw, find the row with an equal key in the visible route and
+// refocus it; leave things be if it's gone. Walk + getAttribute comparison: the key (untrusted numbers included)
+// never enters querySelector.
+function restoreRowFocus(key) {
+  if (key === null) return;
+  var root = document.getElementById(visibleRoute);
+  if (!root) return;
+  var rows = root.querySelectorAll("[tabindex=\\"0\\"]");
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].getAttribute("data-row-key") === key) {
+      if (document.activeElement !== rows[i]) rows[i].focus();
+      return;
+    }
+  }
+}
 function show(snap) {
+  var focusKey = focusedRowKey();
   if (loadTimer !== null) {
     clearTimeout(loadTimer);
     loadTimer = null;
@@ -1046,6 +1074,7 @@ function show(snap) {
   renderIssues(snap);
   renderBanners(snap);
   if (routedIssue !== null) renderIssue(routedIssue);
+  restoreRowFocus(focusKey);
 }
 // 清除全部限额的按钮（弹窗确认，#685）：文案也是服务端下发的隐藏 span。 / The clear-all-limits button (with a
 // confirm dialog, #685): its copy comes from a server-supplied hidden span too.
