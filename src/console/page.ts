@@ -75,6 +75,7 @@ export function consolePage(): string {
 </div>
 <div class="top-actions">
 <button class="btn-ghost" id="cmdk-btn" type="button">${label("搜索", "Search")} <kbd>Ctrl K</kbd></button>
+<button class="btn-ghost" id="notify-btn" type="button" hidden></button>
 <button class="btn-ghost" id="theme-btn" type="button"></button>
 </div>
 </header>
@@ -257,6 +258,8 @@ export function consolePage(): string {
 <span id="a-confirm-clear" hidden>${label("清除这条限额记录？", "Clear this limit record?")}</span>
 <span id="a-confirm-clearall" hidden>${label("清除全部限额记录？", "Clear all limit records?")}</span>
 <span id="a-failed" hidden>${label("操作失败，稍后再试。", "The action failed; try again later.")}</span>
+<span id="n-btn" hidden>${label("开启通知", "Enable notifications")}</span>
+<span id="n-title" hidden>${label("sandpipe：需要你处理", "sandpipe: needs you")}</span>
 <span id="t-stuck" hidden>${label("卡住", "stuck")}</span>
 <span id="t-prOpen" hidden>${label("等审 PR", "PR awaiting review")}</span>
 <span id="t-needsTriage" hidden>${label("待分诊", "needs triage")}</span>
@@ -344,6 +347,12 @@ var STRIP = {
   noLimit: label("s-nolimit"),
   limited: label("s-limited"),
   reset: label("s-reset")
+};
+// 浏览器通知（#1016）的按钮文案和通知标题也走隐藏 span。 / The browser notifications' (#1016) button copy and
+// notification title ride the hidden spans too.
+var NOTIFY = {
+  btn: label("n-btn"),
+  title: label("n-title")
 };
 var THEME_LABEL = {
   auto: label("th-auto"),
@@ -987,6 +996,46 @@ document.getElementById("theme-btn").onclick = function () {
   }
   applyTheme();
 };
+// 浏览器通知（ADR 0020，#1016）：快照里出现新的需要动作级通知就弹一条，先在按钮上授权（requestPermission 只在
+// 点击里调，浏览器要求用户手势）。浏览器不支持 Notification（老浏览器、无窗口环境）时按钮不出现、什么都不做；
+// 旧浏览器的 requestPermission 返回值不是 Promise（没有 .then）也兼容。通知只放纯文本（标题 + 正文），不放链接
+// （docs/design/console.md：推送里不放控制台链接）。
+// Browser notifications (ADR 0020, #1016): every new action-level notification in the snapshot pops one, after the
+// user grants permission via the button (requestPermission is only called from the click — browsers require a user
+// gesture). Without Notification support (an old browser, no window) the button never shows and nothing happens; an
+// old browser whose requestPermission returns a non-Promise (no .then) is fine too. A notification carries plain
+// text only (title + body), never a link (docs/design/console.md: pushes carry no console link).
+var notifyOk = typeof Notification !== "undefined";
+var notifyBtn = document.getElementById("notify-btn");
+if (notifyOk) {
+  notifyBtn.textContent = NOTIFY.btn;
+  notifyBtn.hidden = false;
+}
+// 见过的通知 id（无原型对象，同 expanded）：第一帧收到的全部记下、不弹——刷新页面或 SSE 重连不能把最近的
+// 通知再弹一遍；之后每个新 id 各弹一次，tag 同 id 让浏览器自己合并同一条。
+// Seen notification ids (a prototype-less object, like expanded): everything in the first frame is recorded
+// without popping — a page refresh or an SSE reconnect must not re-pop recent notifications; afterwards each new
+// id pops once, and tag doubles the id so the browser merges duplicates on its own.
+var seen = null;
+function notifyAlerts(snap) {
+  var alerts = (snap && snap.alerts) || [];
+  if (seen === null) {
+    seen = Object.create(null);
+    alerts.forEach(function (a) { seen[a.id] = true; });
+    return;
+  }
+  if (!notifyOk || Notification.permission !== "granted") return;
+  alerts.forEach(function (a) {
+    if (seen[a.id]) return;
+    seen[a.id] = true;
+    new Notification(NOTIFY.title + (a.issue ? " #" + a.issue : ""), { body: a.text, tag: a.id });
+  });
+}
+notifyBtn.onclick = function () {
+  if (!notifyOk || Notification.permission === "granted") return;
+  var p = Notification.requestPermission(function () {});
+  if (p && typeof p.then === "function") p.then(function () {});
+};
 // 建一个 16px 图标：use 的 href 全是页面里写死的 #i-* 常量，不拼任何数据。 / Builds a 16px icon: the use's href
 // is always one of the page's own #i-* constants, no data is ever concatenated in.
 function icon(name) {
@@ -1075,6 +1124,7 @@ function show(snap) {
   renderBanners(snap);
   if (routedIssue !== null) renderIssue(routedIssue);
   restoreRowFocus(focusKey);
+  notifyAlerts(snap);
 }
 // 清除全部限额的按钮（弹窗确认，#685）：文案也是服务端下发的隐藏 span。 / The clear-all-limits button (with a
 // confirm dialog, #685): its copy comes from a server-supplied hidden span too.

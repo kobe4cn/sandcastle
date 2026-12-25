@@ -10,6 +10,7 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
+import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { redactKnown, redactSecrets, registerSecret, resetSecretsForTest } from "../src/redact.ts";
 
 const dirs: string[] = [];
@@ -102,6 +103,55 @@ describe("consoleSnapshot", () => {
   it("maxParallel 透传：不传为 null（读不到项目配置时页面显示 —），传了原样带上（状态条「运行中 N/max」用，#1005 验收标准 2）", () => {
     expect(consoleSnapshot(tempDir(), here()).maxParallel).toBeNull();
     expect(consoleSnapshot(tempDir(), here(), undefined, undefined, 4).maxParallel).toBe(4);
+  });
+
+  // 写一份最小 notify-state.json：只有 recent 数组，条目形状照 NotifyRecent。 / Writes a minimal notify-state.json:
+  // only the recent array, entries shaped like NotifyRecent.
+  const writeRecent = (root: string, recent: unknown): void => {
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    writeFileSync(join(root, NOTIFY_STATE_FILE), JSON.stringify({ recent }));
+  };
+
+  it("快照带最近的需要动作级通知（#1016）：只取 action 级、remind 滤掉，id / event / issue / text 都对，最多 10 条", () => {
+    const root = tempDir();
+    // recent 新的在前：stuck（action 级）、limited（remind 级，滤掉）、leftForHuman（action 级，没有 issue）。
+    // / recent is newest-first: stuck (action), limited (remind, filtered out), leftForHuman (action, no issue).
+    writeRecent(root, [
+      { event: "stuck", issue: "12", reason: "卡住了", at: 1700 },
+      { event: "limited", issue: "13", reason: "限额中", at: 1690 },
+      { event: "leftForHuman", reason: "留给人", at: 1680 },
+    ]);
+    const s = consoleSnapshot(root, here());
+    expect(s.alerts).toEqual([
+      { id: "1700:stuck:12", at: 1700, event: "stuck", issue: "12", text: "卡住了" },
+      { id: "1680:leftForHuman:", at: 1680, event: "leftForHuman", text: "留给人" },
+    ]);
+    // 超过 10 条时只留最新的 10 条（recent 新的在前，页面只弹最近的需要动作事件）。 / Only the latest 10 survive
+    // past ten (recent is newest-first; the page only pops recent action-level events).
+    writeRecent(root, Array.from({ length: 14 }, (_, i) => ({ event: "crashed", issue: String(13 - i), reason: `崩了 ${13 - i}`, at: 2013 - i })));
+    const many = consoleSnapshot(root, here());
+    expect(many.alerts).toHaveLength(10);
+    expect(many.alerts[0].id).toBe("2013:crashed:13");
+    expect(many.alerts[9].id).toBe("2004:crashed:4");
+  });
+
+  it("text 先过 redact 再进快照（#1016）：秘密值在服务端遮掉", () => {
+    const root = tempDir();
+    writeRecent(root, [{ event: "prAwaitingMerge", issue: "9", reason: "合并前泄漏 sec99ret 值", at: 1700 }]);
+    const s = consoleSnapshot(root, here(), consoleRedactor(root, [{ key: "T", value: "sec99ret" }]));
+    expect(s.alerts[0].text).not.toContain("sec99ret");
+    expect(s.alerts[0].text).toContain("***");
+  });
+
+  it("notify-state.json 缺失：alerts 是空数组，不抛错（#1016）", () => {
+    expect(consoleSnapshot(tempDir(), here()).alerts).toEqual([]);
+  });
+
+  it("notify-state.json 是坏 JSON：alerts 也是空数组（#1016）", () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    writeFileSync(join(root, NOTIFY_STATE_FILE), "{not json");
+    expect(consoleSnapshot(root, here()).alerts).toEqual([]);
   });
 });
 
