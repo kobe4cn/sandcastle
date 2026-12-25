@@ -352,6 +352,29 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    recognizable once focus moves away. */
 .seg[aria-expanded="true"] { stroke:var(--focus); stroke-width:2; }
 
+/* ---------- 依赖图（#1067，§5 分层依赖图；§8：唯一允许横向滚动的图，颜色只用 token） / The dependency graph
+   (#1067, §5's layered graph; §8: the only figure allowed horizontal scroll, colors through tokens only) ---------- */
+#deps-wrap { overflow-x:auto; }
+.ddeps { display:block; }
+.ddeps text { font-size:12px; }
+.dnode { cursor:pointer; }
+.dnode:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+.dnode .dbox { fill:var(--surface); stroke:var(--border); }
+/* 环上的节点（cycle）描边改 --warn 虚线：这是个提醒级异常，不是错误。 / A node on a cycle (cycle) switches to a
+   --warn dashed stroke: a reminder-level anomaly, not an error. */
+.dnode .dbox.cycle { stroke:var(--warn); stroke-dasharray:4 3; }
+/* 色条 / 图标 / 状态文字都吃 t-* 的 color（currentColor 落到 fill / stroke）：两种主题各取各的 token。
+   / The status bar, the icon and the state text all drink the t-* color (currentColor lands in fill / stroke):
+   each theme picks its own tokens. */
+.dnode .dbar { fill:currentColor; }
+.dnode .dicon { fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.dnode .dst { fill:currentColor; }
+.did { fill:var(--fg); }
+.dtitle { fill:var(--fg); }
+.dedge { fill:none; stroke:var(--muted); stroke-width:1.5; }
+.dedge.parent { stroke-dasharray:4 3; }
+.dbadge { fill:var(--muted); }
+
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */
 .pulse { animation:pulse 2s infinite; }
