@@ -4,8 +4,9 @@
  * `readTrendsInput` 只读盘不改任何状态；不新增存储、不进每 2 秒的 SSE line()（ADR 0020「可视化不保存
  * 状态」），页面入口由 #1034 接上。口径沿用 #973 的代拍板评论：
  * - 合并的 PR：窗口内 merges.jsonl 的条数（同一议题重开后再合并，每条都按一次合并算）。
- * - 中位周期：合并的 at 减去该议题在这次合并之前最近一次交付的开工时刻（交付 ID 尾部 UTC 时间戳），
- *   取不到的跳过；没有可算的就是 null（页面显示「—」）。
+ * - 中位周期：合并的 at 减去该议题在这次合并之前、上一次合并之后（没有上一次合并就不限）最早一次交付
+ *   的开工时刻（交付 ID 尾部 UTC 时间戳，开工须严格早于合并），取不到的跳过；没有可算的就是 null
+ *   （页面显示「—」）。
  * - 首次过门槛率：分母是窗口内合并的议题（按议题去重），分子是其中合并那次交付（该议题窗口内最后一次
  *   合并之前最近的交付）没有携带 gate 失败事件的议题；交付按 delivery id 去重——同一交付重试多次
  *   （历史里每次尝试一行）只算一次；议题的合并交付取不到时按不通过算（fail-closed，取不到不算它过）。
@@ -18,15 +19,16 @@
  *   因此不必逐点相等）；合并的 PR 一条，失败事件数一条（虚线由 #1034 画）。
  * - 失败分类按优先级：带 profile 的算限额；class 是 transient 的算断连；phase 是 gate 的算门槛；
  *   phase 是 review / re-review 的算审查；其余算其他。按周汇总，周从本地时间的周一开始，窗口覆盖到的
- *   每周都占一行（空周补 0，图上才对得齐）。
+ *   每周都占一行（空周补 0，图上才对得齐）；窗口没盖满 7 天的首周与末周标 partial（#1034 在页面注明）。
  * The trends aggregation (#1033, split out of #973): when a request arrives, local run records (merges.jsonl,
  * events.jsonl, the delivery history, console-actions.jsonl) are computed fresh into four metric cards, the daily
  * polyline and the weekly failure causes. The pure `trendsFor` is testable; `readTrendsInput` only reads the disk
  * and never mutates state; no new storage, never inside the SSE line() every 2 seconds (ADR 0020 "visualization
  * stores no state"); the page wires in via #1034. The rules follow #973's decided comment:
  * - Merged PRs: the merges.jsonl rows inside the window (a reopened issue re-merging counts again, each row once).
- * - Median cycle: the merge's at minus that issue's nearest delivery start (the delivery id's trailing UTC stamp)
- *   before that merge; uncomputable ones are skipped; with none computable it is null (the page shows "—").
+ * - Median cycle: the merge's at minus that issue's earliest delivery start (the delivery id's trailing UTC stamp)
+ *   after the previous merge and before this one (no previous merge, no lower bound; the start must still sit
+ *   strictly before the merge); uncomputable ones are skipped; with none computable it is null (the page shows "—").
  * - First-pass rate: the denominator is the issues merged in the window (deduplicated by issue), the numerator the
  *   ones whose merging delivery (the nearest delivery before that issue's last merge in the window) carries no
  *   gate-phase failure event; deliveries dedupe by delivery id — one delivery retried many times (one history row
@@ -45,7 +47,8 @@
  * - Failure classification by priority: one carrying a profile counts as a limit; class transient counts as
  *   transient; phase gate counts as the gate; phase review / re-review counts as review; everything else counts
  *   as other. Aggregated by week, weeks starting Monday local time, every week the window covers takes a row
- *   (empty weeks pad 0 so the chart lines up).
+ *   (empty weeks pad 0 so the chart lines up); the edge weeks the window doesn't cover fully are marked partial
+ *   (noted on the page by #1034).
  */
 
 import { join } from "node:path";
@@ -62,13 +65,13 @@ const DAY_MS = 86_400_000;
 export type TrendCardKey = "merged" | "cycle" | "firstPass" | "interventions";
 const CARD_KEYS: TrendCardKey[] = ["merged", "cycle", "firstPass", "interventions"];
 
-/** 一张指标卡：value 为 null 页面显示「—」（没有合并时的中位周期、首次过门槛率）；prev 是前一窗口同口径的值；better 是环比方向看好坏的结果；spark 是按天迷你走势，与本组 daily 的日期一一对应、当天取不到按 0。value 的单位：merged 是个数、cycle 是毫秒、firstPass 是 0–1 的比率、interventions 是个数（页面 #1034 负责格式化）。 / One metric card: value null renders "—" on the page (median cycle, first-pass rate with no merges); prev is the previous window's value by the same rule; better is the period-over-period direction read as good/bad; spark is the per-day mini trend matching this group's daily dates one to one, 0 for a day with no value. value's unit: merged a count, cycle in ms, firstPass a 0–1 ratio, interventions a count (the page, #1034, formats them). */
+/** 一张指标卡：value 为 null 页面显示「—」（没有合并时的中位周期、首次过门槛率）；prev 是前一窗口同口径的值；better 是环比方向看好坏的结果；spark 是按天迷你走势，与本组 daily 的日期一一对应——合并数与介入数是计数恒有值（没有就是 0），中位周期与首次过门槛率当天没有样本时是 null（#1034 画线遇 null 断开不画）。value 的单位：merged 是个数、cycle 是毫秒、firstPass 是 0–1 的比率、interventions 是个数（页面 #1034 负责格式化）。 / One metric card: value null renders "—" on the page (median cycle, first-pass rate with no merges); prev is the previous window's value by the same rule; better is the period-over-period direction read as good/bad; spark is the per-day mini trend matching this group's daily dates one to one — merged and interventions are counts and always carry a number (0 when none), while the median cycle and first-pass rate read null on a day without samples (#1034 breaks the line at null). value's unit: merged a count, cycle in ms, firstPass a 0–1 ratio, interventions a count (the page, #1034, formats them). */
 export type TrendCard = {
   key: TrendCardKey;
   value: number | null;
   prev: number | null;
   better: boolean | null;
-  spark: number[];
+  spark: (number | null)[];
 };
 
 /** 每日折线的一个点（date 是本地日期 YYYY-MM-DD，从 now 往回补满 days 个）。 / One daily point (date is a local YYYY-MM-DD; always days of them counting back from now). */
@@ -77,8 +80,8 @@ export type TrendDay = { date: string; merged: number; failures: number };
 /** 失败原因的五类（固定顺序 门槛 / 审查 / 限额 / 断连 / 其他）。 / The five failure causes (fixed order: gate / review / limit / transient / other). */
 type FailureKey = "gate" | "review" | "limit" | "transient" | "other";
 
-/** 一周的失败原因（week 是那周周一的本地日期 YYYY-MM-DD）。 / One week's failure causes (week is that week's Monday, a local YYYY-MM-DD). */
-export type TrendWeek = { week: string; gate: number; review: number; limit: number; transient: number; other: number };
+/** 一周的失败原因（week 是那周周一的本地日期 YYYY-MM-DD；窗口没盖满整周——首周或末周只被窗口盖到一部分——时 partial 为 true，#1034 在页面注明）。 / One week's failure causes (week is that week's Monday, a local YYYY-MM-DD; partial reads true when the window doesn't cover the whole week — an edge week only partly inside it — noted on the page by #1034). */
+export type TrendWeek = { week: string; gate: number; review: number; limit: number; transient: number; other: number; partial: boolean };
 
 /** 一份趋势快照。 / One trends snapshot. */
 export type Trends = {
@@ -205,6 +208,43 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     return d !== undefined && !gateFailed.has(`${issue} ${d.id}`);
   };
 
+  // 各议题的合并时刻（升序）：中位周期的起点要找「这次合并之前、上一次合并之后」里的交付，上一次合并
+  // 可能落在窗口之外，所以先把全部合并按议题收好。
+  // Merge times per issue (ascending): the cycle's start looks for a delivery "before this merge, after the
+  // previous one", and the previous merge may sit outside the window — so all merges are collected per issue first.
+  const mergesByIssue = new Map<string, number[]>();
+  for (const m of input.merges) {
+    const at = parseIso(m.at);
+    if (at === null) continue;
+    const list = mergesByIssue.get(m.issue) ?? [];
+    list.push(at);
+    mergesByIssue.set(m.issue, list);
+  }
+  for (const list of mergesByIssue.values()) list.sort((a, b) => a - b);
+
+  // 中位周期的起点：该议题在这次合并之前、上一次合并之后（没有上一次合并就不限）最早一次交付的开工时刻；
+  // 开工仍须严格早于合并，没有这样的交付返回 undefined（这个合并不进周期样本）。
+  // The median cycle's start: the issue's earliest delivery start after the previous merge and before this one
+  // (no previous merge, no lower bound), still strictly before the merge; undefined when there is none (the
+  // merge stays out of the cycle samples).
+  const cycleStartOf = (issue: string, mergeAt: number): number | undefined => {
+    const ms = mergesByIssue.get(issue) ?? [];
+    let prev: number | undefined;
+    for (let k = ms.length - 1; k >= 0; k--) {
+      const at = ms[k]!;
+      if (at < mergeAt) {
+        prev = at;
+        break;
+      }
+    }
+    for (const x of deliveriesByIssue.get(issue) ?? []) {
+      if (x.start >= mergeAt) break;
+      if (prev !== undefined && x.start <= prev) continue;
+      return x.start;
+    }
+    return undefined;
+  };
+
   // 每日折线：从 now 的本地日期往回恰好 days 个本地日。 / The daily polyline: exactly days local dates
   // counting back from now's local date.
   const nowDate = new Date(now);
@@ -222,21 +262,29 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     interventionsPerDay.push(0);
   }
 
-  // 失败原因按周：窗口覆盖到的每个周一各一行，空周补 0。 / Weekly failure causes: one row per Monday the
-  // window covers, empty weeks pad 0.
+  // 失败原因按周：窗口覆盖到的每个周一各一行，空周补 0；窗口没盖满整周（首周或末周只被窗口盖到一部分，
+  // 即周一早于窗口起点、或周末晚于窗口终点）标 partial，#1034 在页面注明。
+  // Weekly failure causes: one row per Monday the window covers, empty weeks pad 0; a week the window doesn't
+  // cover fully (an edge week only partly inside it — its Monday before the window's start or its Sunday past
+  // the window's end) is marked partial, noted on the page by #1034.
   const failures: TrendWeek[] = [];
   const weekIndex = new Map<string, TrendWeek>();
   const firstMonday = mondayOf(new Date(start));
   const lastMonday = mondayOf(nowDate);
   for (let m = firstMonday; m.getTime() <= lastMonday.getTime(); m = new Date(m.getFullYear(), m.getMonth(), m.getDate() + 7)) {
-    const row: TrendWeek = { week: dayKey(m), gate: 0, review: 0, limit: 0, transient: 0, other: 0 };
+    // 整周是 [周一, 周一 + 7 天 − 1 毫秒]，两端都落进 [start, now] 才算盖满。 / A whole week spans
+    // [Monday, Monday + 7 days − 1 ms]; only both ends landing in [start, now] counts as fully covered.
+    const monday = m.getTime();
+    const partial = !(monday >= start && monday + 7 * DAY_MS - 1 <= now);
+    const row: TrendWeek = { week: dayKey(m), gate: 0, review: 0, limit: 0, transient: 0, other: 0, partial };
     failures.push(row);
     weekIndex.set(row.week, row);
   }
 
-  // merges 一遍：数两窗的合并数、收中位周期样本、记议题最后一次合并、补每日折线与首次过门槛的按天 Map。
-  // One walk over merges: counts both windows, collects median-cycle samples, remembers each issue's last merge,
-  // feeds the daily polyline and the per-day first-pass Maps.
+  // merges 一遍：数两窗的合并数、收中位周期样本（起点走 cycleStartOf）、记议题最后一次合并、补每日折线
+  // 与首次过门槛的按天 Map。
+  // One walk over merges: counts both windows, collects median-cycle samples (the start via cycleStartOf),
+  // remembers each issue's last merge, feeds the daily polyline and the per-day first-pass Maps.
   let mergedCur = 0;
   let mergedPrev = 0;
   const cyclesCur: number[] = [];
@@ -248,20 +296,20 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
     if (at === null) continue;
     if (at >= start && at <= now) {
       mergedCur++;
-      const d = mergingDelivery(m.issue, at);
-      if (d !== undefined) cyclesCur.push(at - d.start);
+      const s = cycleStartOf(m.issue, at);
+      if (s !== undefined) cyclesCur.push(at - s);
       const seen = lastMergeCur.get(m.issue);
       if (seen === undefined || at >= seen) lastMergeCur.set(m.issue, at);
       const i = dayIndex.get(dayKey(new Date(at)));
       if (i !== undefined) {
         daily[i].merged++;
-        if (d !== undefined) cyclesPerDay[i].push(at - d.start);
+        if (s !== undefined) cyclesPerDay[i].push(at - s);
         firstPerDay[i].set(m.issue, firstPassOf(m.issue, at));
       }
     } else if (at >= prevStart && at < start) {
       mergedPrev++;
-      const d = mergingDelivery(m.issue, at);
-      if (d !== undefined) cyclesPrev.push(at - d.start);
+      const s = cycleStartOf(m.issue, at);
+      if (s !== undefined) cyclesPrev.push(at - s);
       const seen = lastMergePrev.get(m.issue);
       if (seen === undefined || at >= seen) lastMergePrev.set(m.issue, at);
     }
@@ -324,8 +372,8 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
   const ratePrev = rateOf(lastMergePrev);
   const cards: TrendCard[] = [
     { key: "merged", value: mergedCur, prev: mergedPrev, better: betterOf(mergedCur, mergedPrev, false), spark: daily.map((d) => d.merged) },
-    { key: "cycle", value: cycleCur, prev: cyclePrev, better: betterOf(cycleCur, cyclePrev, true), spark: cyclesPerDay.map((xs) => median(xs) ?? 0) },
-    { key: "firstPass", value: rateCur, prev: ratePrev, better: betterOf(rateCur, ratePrev, false), spark: firstPerDay.map((m) => (m.size === 0 ? 0 : passedCount(m) / m.size)) },
+    { key: "cycle", value: cycleCur, prev: cyclePrev, better: betterOf(cycleCur, cyclePrev, true), spark: cyclesPerDay.map((xs) => median(xs)) },
+    { key: "firstPass", value: rateCur, prev: ratePrev, better: betterOf(rateCur, ratePrev, false), spark: firstPerDay.map((m) => (m.size === 0 ? null : passedCount(m) / m.size)) },
     { key: "interventions", value: interventionsCur, prev: interventionsPrev, better: betterOf(interventionsCur, interventionsPrev, true), spark: interventionsPerDay },
   ];
   return { days, cards, daily, failures };

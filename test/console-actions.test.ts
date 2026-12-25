@@ -910,6 +910,11 @@ describe("人工决定路由（#1004）", () => {
     expect((await rawApi(c.port, "/api/trends?days=8", { cookie })).status).toBe(400);
     expect((await rawApi(c.port, "/api/trends?days=abc", { cookie })).status).toBe(400);
     expect((await rawApi(c.port, "/api/trends?days=", { cookie })).status).toBe(400);
+    // 重复给出多个 days 一律 400：两个合法值、一合法一非法都不许过——不能让前面的合法值把后面的非法值吞掉。
+    // / Several days params at once always 400: two legal values, or one legal and one broken, none may
+    // through — an earlier legal value must not swallow a later invalid one.
+    expect((await rawApi(c.port, "/api/trends?days=7&days=90", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/trends?days=90&days=abc", { cookie })).status).toBe(400);
     // 无 cookie 401（读路由）；POST 到读路由 405。 / No cookie 401 (a read route); POST to a read route 405.
     expect((await rawApi(c.port, "/api/trends", {})).status).toBe(401);
     expect((await rawApi(c.port, "/api/trends", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
