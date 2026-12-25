@@ -111,6 +111,65 @@ describe("todoPanel", () => {
     panel.close();
   });
 
+  it("标题里的 U+202E 被去掉，其余文字顺序不变（#1086 验收标准 2）", () => {
+    const base = gatherInput(3);
+    const panel = todoPanel({
+      gather: () => ({ ...base, issues: { ...base.issues, stuck: [{ ...base.issues.stuck[0], title: "按\u202E序排列" }] } }),
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    panel.refresh();
+    expect(panel.state().items.map((i) => i.title)).toEqual(["按序排列"]);
+    panel.close();
+  });
+
+  it("秘密被 U+200E 劈成两半也脱得掉：先剥控制字符再脱敏，标题不带秘密原值（#1089 评审）", () => {
+    const base = gatherInput(5);
+    // 秘密中间夹 U+200E：按原值匹配认不出来，先剥掉控制字符 redact 才能按干净文本匹配；顺序反了剥完拼回
+    // 的完整秘密会进快照。 / A U+200E sits inside the secret: matching on the raw value never recognizes it, so
+    // control characters go first and redact matches the clean text; the other order would let the reassembled
+    // secret into the snapshot.
+    const panel = todoPanel({
+      gather: () => ({ ...base, issues: { ...base.issues, stuck: [{ ...base.issues.stuck[0], title: `标${SECRET.slice(0, 5)}\u200E${SECRET.slice(5)}题` }] } }),
+      redact: (s) => s.replaceAll(SECRET, "***"),
+      now: () => NOW,
+    });
+    panel.refresh();
+    const title = panel.state().items[0].title;
+    expect(title).not.toContain(SECRET);
+    expect(title).not.toContain("\u200E");
+    expect(title).toBe("标***题");
+    panel.close();
+  });
+
+  it("标题超 200 码点截断，边界上的 emoji 不劈半（#1086 验收标准 2）", () => {
+    const base = gatherInput(4);
+    const panel = todoPanel({
+      gather: () => ({ ...base, issues: { ...base.issues, stuck: [{ ...base.issues.stuck[0], title: "长".repeat(199) + "😀x" }] } }),
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    panel.refresh();
+    const title = panel.state().items[0].title;
+    expect(Array.from(title).length).toBe(200);
+    expect(title.endsWith("😀")).toBe(true);
+    expect(title).not.toMatch(/[\ud800-\udbff]$/);
+    panel.close();
+  });
+
+  it("失败原因同样过 sanitizeText：U+202E 去掉、其余顺序不变，再按码点截 300", () => {
+    const panel = todoPanel({
+      gather: () => {
+        throw new Error("列议题\u202E时失败");
+      },
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    panel.refresh();
+    expect(panel.state().error).toBe("列议题时失败");
+    panel.close();
+  });
+
   it("close() 之后定时器不再触发拉取", () => {
     const gather = vi.fn(() => gatherInput());
     const panel = todoPanel({ gather, redact: (s) => s, now: () => NOW });

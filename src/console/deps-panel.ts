@@ -2,9 +2,11 @@
 // 列范围内开着的议题、解析 Blocked by / Parent——经 depsLayout 折成整图加每个父议题的子图，缓存在进程里，
 // state() 只读缓存：打开页面、刷新 SSE 都不会触发额外的平台调用。不新增存储、不进每 2 秒的 SSE 循环（2 分钟
 // 一次的定时器自己拉自己）。与待办面板（todo-panel.ts）刻意相反的地方：拉取失败时把 issues / views 清成 []，
-// 不拿旧图冒充新数据，error = 原因先脱敏再截 300（fetchedAt 仍是「最后一次成功拉取的时刻」的语义，失败不清，
-// 页面按 error 显示「拉取失败」）；成功时清掉 error。标题在 refresh 成功路径里 redact(title).slice(0, 200)——
-// 先脱敏后截断，截断点上的半段秘密认不出来，views 里的节点标题和 issues 同源。gather 是同步的（execFileSync
+// 不拿旧图冒充新数据，error = 原因按 sanitizeText → redact → clipText 清洗后截 300（fetchedAt 仍是「最后一次
+// 成功拉取的时刻」的语义，失败不清，页面按 error 显示「拉取失败」）；成功时清掉 error。标题在 refresh 成功
+// 路径里按 sanitizeText(title) → redact → 按码点 clip 到 200 清洗（#1086）——先剥控制字符再脱敏，秘密中间
+// 夹控制字符时按原值匹配认不出来（#1089 评审）；截断放在最后，截断点上的半段秘密认不出来，views 里的节点
+// 标题和 issues 同源。gather 是同步的（execFileSync
 // 列议题），只在定时器回调里跑，创建时不自动首拉（ui 在打印链接后用 setImmediate 触发，测试直接调
 // refresh()）；抛错接住不外传——gather 同步调 forge，抛错会带崩控制台进程。返回值不是数组、议题号（含
 // blockers / parent 里的）不是正整数时抛错走 error（fail-closed，forge 返回的畸形数据不进快照）。定时器
@@ -15,9 +17,12 @@
 // only reads the cache, so opening the page or refreshing SSE never triggers an extra platform call. No new storage,
 // never inside the 2-second SSE loop (the 2-minute timer pulls on its own). Deliberately opposite to the to-do panel
 // (todo-panel.ts): a failed pull empties issues / views — the old graph never poses as fresh data — with error set to
-// the reason redacted then capped at 300 (fetchedAt keeps its "last successful pull" meaning and survives a failure;
-// the page shows "fetch failed" off error); a success clears the error. Titles are redact(title).slice(0, 200) in the
-// refresh success path — redaction before truncation, so a secret straddling the cut never survives as a half — and
+// the reason cleaned through sanitizeText → redact → clipText at 300 (fetchedAt keeps its "last successful pull"
+// meaning and survives a failure;
+// the page shows "fetch failed" off error); a success clears the error. Titles are cleaned in the refresh success
+// path as sanitizeText(title) → redact → code-point clip at 200 (#1086) — control characters go first, since a
+// secret with controls inside never matches on the raw value (the #1089 review); truncation last, so a secret
+// straddling the cut never survives as a half — and
 // the node titles in views share that same source. gather is synchronous (execFileSync listing issues), so it only
 // runs in the timer callback; construction never pulls (ui triggers the first pull with setImmediate after printing
 // the link, tests call refresh() directly); a throw is caught, never rethrown — gather calls the forge synchronously,
@@ -31,7 +36,7 @@ import { loadProject, type Labels, type Project } from "../profile.ts";
 import { redactingForge } from "../redact.ts";
 import { inScope, rawScope, resolveScope, type Scope } from "../scope.ts";
 import { sandcastleEnv } from "../models.ts";
-import { consoleRedactor } from "./redact.ts";
+import { clipText, consoleRedactor, sanitizeText } from "./redact.ts";
 import { t } from "../term.ts";
 
 /** 依赖面板的缓存状态：最后一次成功拉取的时刻（没拉过为 null）、上一次失败的原因（脱敏后）、议题行和布局视图（views[0] 是整图，之后每个父议题一项）。 / The panel's cached state: when the last successful pull happened (null before any), the last failure's reason (redacted), the issue rows and layout views (views[0] is the whole graph, then one entry per parent). */
@@ -80,13 +85,13 @@ const validIssues = (raw: unknown): DepsIssue[] => {
 };
 
 /**
- * 建依赖面板：refresh() 拉一次（成功整体替换、标题脱敏截 200、清掉 error；失败 issues / views 清空、error 记
- * 脱敏后的原因），state() 只读缓存，close() 清掉定时器。now / every 注入（测试）；gather / redact 必给。
- * 构造函数不拉、不抛。
- * Builds the panel: refresh() pulls once (a success replaces wholesale with titles redacted and capped at 200 and
- * clears the error; a failure empties issues / views and records the redacted reason in error), state() only reads
- * the cache, close() clears the timer. now / every are injected (for tests); gather / redact are required. The
- * constructor neither pulls nor throws.
+ * 建依赖面板：refresh() 拉一次（成功整体替换、标题按 sanitizeText → redact → clipText 清洗截 200、清掉 error；
+ * 失败 issues / views 清空、error 记清洗后的原因），state() 只读缓存，close() 清掉定时器。now / every 注入
+ * （测试）；gather / redact 必给。构造函数不拉、不抛。
+ * Builds the panel: refresh() pulls once (a success replaces wholesale with titles cleaned through sanitizeText →
+ * redact → clipText at 200 and clears the error; a failure empties issues / views and records the cleaned
+ * reason in error), state() only reads the cache, close() clears the timer. now / every are injected (for tests);
+ * gather / redact are required. The constructor neither pulls nor throws.
  */
 export function depsPanel(o: {
   gather: () => DepsIssue[];
@@ -99,10 +104,12 @@ export function depsPanel(o: {
   const refresh = (): void => {
     const at = now();
     try {
-      // 标题先脱敏再截断（验收标准：先脱敏、截断到 200 字），布局吃同一份清洗后的行，节点标题不会绕过脱敏。
-      // Titles are redacted before truncation (the acceptance criterion: redact first, cap at 200), and the layouts
-      // consume those same cleaned rows, so node titles never bypass redaction.
-      const issues = validIssues(o.gather()).map((i) => ({ ...i, title: o.redact(i.title).slice(0, TITLE_LIMIT) }));
+      // 标题按固定顺序清洗：先剥控制字符再脱敏，最后按码点截断（#1086；先剥控制字符，秘密中间夹控制字符时
+      // redact 才认得出来，#1089 评审），布局吃同一份清洗后的行，节点标题不会绕过脱敏。
+      // Titles are cleaned in the fixed order: strip control characters first so redact can match a secret with
+      // controls inside, then clip by code point (#1086, #1089 review), and the layouts consume those same cleaned
+      // rows, so node titles never bypass redaction.
+      const issues = validIssues(o.gather()).map((i) => ({ ...i, title: clipText(o.redact(sanitizeText(i.title)), TITLE_LIMIT) }));
       // views[0] 是整图；对整图 parents 里的每个父议题再排一份子图（页面下拉切换时直接取，不在浏览器里重算）。
       // views[0] is the whole graph; each parent in its parents gets one subgraph view (taken directly on the page's
       // dropdown switch, never recomputed in the browser).
@@ -111,13 +118,15 @@ export function depsPanel(o: {
       for (const p of whole.parents) views.push({ parent: p, layout: depsLayout(issues, p) });
       state = { fetchedAt: new Date(at).toISOString(), issues, views };
     } catch (e) {
-      // 失败清掉旧图（不冒充新数据）；fetchedAt 仍是最后一次成功拉取的时刻；原因先脱敏再截断，免得截断点上的
-      // 秘密只剩认不出的半段。不往外抛：gather 同步调 forge，抛错会带崩控制台进程。
+      // 失败清掉旧图（不冒充新数据）；fetchedAt 仍是最后一次成功拉取的时刻；原因按 sanitizeText → redact →
+      // clipText 清洗——截断放在最后，免得截断点上的秘密只剩认不出的半段。不往外抛：gather 同步调 forge，
+      // 抛错会带崩控制台进程。
       // A failure empties the old graph (never posing as fresh data); fetchedAt still names the last successful pull;
-      // the reason is redacted before truncation, so a secret straddling the cut never survives as a half. Never
-      // rethrown: gather calls the forge synchronously, a rethrow would take the console process down.
+      // the reason goes through sanitizeText → redact → clipText — truncation last, so a secret straddling the cut
+      // never survives as a half. Never rethrown: gather calls the forge synchronously, a rethrow would take the
+      // console process down.
       const message = e instanceof Error ? e.message : String(e);
-      state = { ...state, issues: [], views: [], error: o.redact(message).slice(0, ERROR_LIMIT) };
+      state = { ...state, issues: [], views: [], error: clipText(o.redact(sanitizeText(message)), ERROR_LIMIT) };
     }
   };
   const timer = setInterval(refresh, o.every ?? EVERY_MS);
