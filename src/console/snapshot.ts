@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
+import { levelOf, readNotifyState } from "../notify-policy.ts";
 import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
 import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
 import { queuePanel, type QueuePanel } from "./queue-panel.ts";
@@ -14,6 +15,15 @@ import type { TodoState } from "./todo-panel.ts";
 
 /** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
 export type ControllerState = "online" | "offline" | "otherHost";
+
+/** 快照里最近的一条需要动作级通知（#1016）：id 由 at、event、issue 拼出（recent 里没有独立 id 字段），text 是脱敏后截断的 reason，只当纯文本渲染。 / One recent action-level notification in the snapshot (#1016): the id is assembled from at, event and issue (recent carries no separate id field), and text is the redacted, clipped reason — rendered as plain text only. */
+export type ConsoleAlert = {
+  id: string;
+  at: number;
+  event: string;
+  issue?: string;
+  text: string;
+};
 
 /** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量、限额和队列三张面板，以及待办面板的缓存（没建面板时不带 todo 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage, limits and queue panels and the to-do panel's cache (no todo key without a panel); every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
@@ -29,6 +39,8 @@ export type ConsoleSnapshot = {
   queue: QueuePanel;
   /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
   maxParallel: number | null;
+  /** 最近的需要动作级通知（#1016）：读不到 notify-state.json 时为空数组，页面据此弹浏览器通知。 / Recent action-level notifications (#1016): an empty array when notify-state.json is unreadable, and what the page pops browser notifications from. */
+  alerts: ConsoleAlert[];
   todo?: TodoState;
 };
 
@@ -63,6 +75,29 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
   const running = runningDeliveries(root, redact);
-  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running, usage, limits, queue, maxParallel };
-  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running, usage, limits, queue, maxParallel };
+  const alerts = recentAlerts(root, redact);
+  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running, usage, limits, queue, maxParallel, alerts };
+  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running, usage, limits, queue, maxParallel, alerts };
 }
+
+/**
+ * 最近的需要动作级通知（#1016，ADR 0020）：从 notify-state.json 的 recent（新的在前，已脱敏）里滤出 action 级、
+ * 取前 10 条；文件缺失或坏 JSON 时 recent 为空（readNotifyState 兜错）。text 再过一遍 redact 是幂等的，照
+ * runningDeliveries 的口径——秘密值带引号、换行时整串替换匹配不上，序列化后的兜底那层盖不住它。
+ * Recent action-level notifications (#1016, ADR 0020): filter notify-state.json's recent (newest first, already
+ * redacted) down to the action level and take the first 10; a missing or broken file leaves recent empty
+ * (readNotifyState catches its own errors). Running text through redact once more is idempotent, matching
+ * runningDeliveries — a secret with quotes or newlines never matches after the whole-string pass, which is the
+ * only layer the serialization-time fallback provides.
+ */
+const recentAlerts = (root: string, redact?: (s: string) => string): ConsoleAlert[] =>
+  readNotifyState(root)
+    .recent.filter((r) => levelOf(r.event) === "action")
+    .slice(0, 10)
+    .map((r) => ({
+      id: `${r.at}:${r.event}:${r.issue ?? ""}`,
+      at: r.at,
+      event: r.event,
+      ...(r.issue === undefined ? {} : { issue: r.issue }),
+      text: (redact ? redact(r.reason) : r.reason).slice(0, 200),
+    }));

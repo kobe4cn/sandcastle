@@ -209,6 +209,49 @@ describe("startConsole", () => {
     }
   });
 
+  it("浏览器通知：按钮、授权和弹通知的分支都在页面脚本里，通知只用纯文本（#1016）", () => {
+    const page = consolePage();
+    // 顶栏按钮默认 hidden，脚本只在浏览器支持 Notification 时把它显示出来。 / The top-bar button starts hidden;
+    // the script only reveals it when the browser supports Notification.
+    expect(page).toContain('<button class="btn-ghost" id="notify-btn" type="button" hidden>');
+    // 文案走服务端下发的隐藏 span，中英都在页面里。 / Copy rides the server-supplied hidden spans, both languages
+    // in the page.
+    expect(page).toContain('<span id="n-btn" hidden>');
+    expect(page).toContain('<span id="n-title" hidden>');
+    expect(page).toContain("sandpipe：需要你处理");
+    // 英文页面：通知标题和按钮文案也是英文（vitest 平时固定中文）。 / An English page: the notification title and
+    // the button copy are English too (vitest pins Chinese otherwise).
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      expect(consolePage()).toContain("sandpipe: needs you");
+      expect(consolePage()).toContain(">Enable notifications<");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+    // 不支持 Notification 时什么都不做。 / Without Notification support nothing happens.
+    expect(page).toContain('typeof Notification !== "undefined"');
+    // 授权只在按钮点击里调（浏览器要求用户手势），旧浏览器返回值不是 Promise（没有 .then）也兼容。 / Permission
+    // is only asked from the click (browsers require a user gesture); an old browser whose return value isn't a
+    // Promise (no .then) is fine too.
+    expect(page).toContain("Notification.requestPermission(function () {})");
+    expect(page).toContain('typeof p.then === "function"');
+    // 已授权才弹、没授权不弹。 / Only granted permission pops; an ungranted one never pops.
+    expect(page).toContain('Notification.permission !== "granted"');
+    // 第一帧只记 id 不弹（无原型对象），新 id 各弹一次，tag 同 id 去重。 / The first frame records ids without
+    // popping (a prototype-less object); each new id pops once, tag doubling the id for dedup.
+    expect(page).toContain("seen = Object.create(null)");
+    expect(page).toContain("new Notification(");
+    expect(page).toContain("body: a.text, tag: a.id");
+    // 快照的 alerts 每帧都进 notifyAlerts。 / The snapshot's alerts reach notifyAlerts on every frame.
+    expect(page).toContain("notifyAlerts(snap);");
+    // 通知链路不碰 innerHTML：标题和正文只经 Notification 构造参数（浏览器当纯文本渲染）。 / The notification
+    // path never touches innerHTML: title and body only go through the Notification constructor's arguments
+    // (which the browser renders as plain text).
+    const fn = page.slice(page.indexOf("function notifyAlerts"), page.indexOf("notifyBtn.onclick"));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn).not.toContain("innerHTML");
+  });
+
   it("样式：深浅两套 token、跟随系统加手动覆盖、系统字体栈、reduced-motion 降级（#1005 验收标准 3）", () => {
     const css = consoleStyle();
     expect(css).toContain("--bg:#F8FAFC");
