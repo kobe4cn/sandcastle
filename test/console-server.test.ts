@@ -598,6 +598,97 @@ describe("startConsole", () => {
     }
   });
 
+  it("设置页（#1058 验收标准 3）：勾选列表与确认弹窗、保存按钮与 toast，占位说明移除；设置区块不再有 maxParallel / 启停控制入口", () => {
+    const page = consolePage();
+    // 占位说明被真面板替换。 / The placeholder note is replaced by the real panel.
+    expect(page).not.toContain("设置项还没迁进来");
+    // 面板骨架：数据拿不到的空状态、卡片、过期提示行、列表、错误行、页脚保存按钮（列表空或没勾时隐藏）。
+    // / Panel skeleton: the empty state for unreadable data, the card, the stale note, the list, the error line
+    // and the footer save button (hidden with an empty list or nothing ticked).
+    expect(page).toContain('<div class="empty" id="scope-empty" hidden>');
+    expect(page).toContain('<p id="scope-empty-sub"></p>');
+    expect(page).toContain('<section class="card" id="scope-card" hidden>');
+    expect(page).toContain("<h2>编辑范围</h2>");
+    expect(page).toContain('<p class="dc-error" id="scope-stale" hidden></p>');
+    expect(page).toContain('<div id="scope-list"></div>');
+    expect(page).toContain('<p class="dc-error" id="scope-error" hidden></p>');
+    expect(page).toContain('<p class="card-foot"><button id="scope-save" type="button" hidden>');
+    // 文案走隐藏 span（vitest 固定中文）。 / Copy rides hidden spans (vitest pins Chinese).
+    expect(page).toContain("<span id=\"sc-title\" hidden>保存指定议题名单？</span>");
+    expect(page).toContain("<span id=\"sc-cons\" hidden>将原子写入 .sandcastle/only.txt，下一轮调度生效。正在跑的议题不受影响。</span>");
+    // 已拍板的确认弹窗补话：第一次保存（还没有 only.txt）会顶替 SANDCASTLE_ONLY 环境变量。 / The decided
+    // dialog addition: a first save (no only.txt yet) replaces the SANDCASTLE_ONLY environment variable.
+    expect(page).toContain("<span id=\"sc-cons-new\" hidden>之前没有 only.txt，新建后会顶替 SANDCASTLE_ONLY 环境变量。</span>");
+    expect(page).toContain("<span id=\"sc-stale\" hidden>名单里这些议题已经不在开着的议题里，保存后会去掉：</span>");
+    expect(page).toContain("<span id=\"sc-diff-add\" hidden>将写入：</span>");
+    expect(page).toContain("<span id=\"sc-diff-drop\" hidden>将从名单去掉：</span>");
+    expect(page).toContain('<span id="sc-toast" hidden>已写入 .sandcastle/only.txt，下一轮生效</span>');
+    // 弹窗照 pause-dlg 的 class 组合：原生 <dialog>、后果说明、差异行、错误行、按钮组；初始焦点在「取消」。
+    // / The dialog mirrors pause-dlg's class set: a native <dialog>, the consequence sentence, the diff line,
+    // the error line and the buttons; initial focus on "Cancel".
+    expect(page).toContain('<dialog id="scope-dlg" class="dlg" aria-labelledby="sc-heading">');
+    expect(page).toContain('<p class="dc-cons" id="sc-cons-text"></p>');
+    expect(page).toContain('<p class="dc-cons" id="sc-diff"></p>');
+    expect(page).toContain('<p class="dc-error" id="sc-error" hidden></p>');
+    expect(page).toContain('<button id="sc-close" type="button" autofocus>');
+    expect(page).toContain('<button id="sc-submit" type="button">确认写入</button>');
+    // 第一次保存的后果多带「顶替 SANDCASTLE_ONLY」一句。 / A first save adds the "replaces SANDCASTLE_ONLY"
+    // sentence to the consequences.
+    expect(page).toContain("settingsOnly === null ? SC.cons + SC.consNew : SC.cons");
+    // 列表与标题全走 createElement / textContent（标题是 forge 数据，不可信）；重画先清空。 / List and titles
+    // go through createElement / textContent (titles are forge data, untrusted); a redraw clears first.
+    expect(page).toContain('txt.textContent = "#" + it.number + " " + it.title;');
+    expect(page).toContain("while (list.firstChild) list.removeChild(list.firstChild);");
+    // 勾选状态进 data-num，勾选集合按它取（议题号不进 innerHTML）。 / Tick state rides data-num and the ticked
+    // set reads from it (issue numbers never enter innerHTML).
+    expect(page).toContain('box.setAttribute("data-num", String(it.number));');
+    expect(page).toContain('c.getAttribute("data-num")');
+    // 空勾不开弹窗、不发请求（空名单等于不限范围，绝不从设置页写出）。 / An empty tick set never opens the
+    // dialog nor sends anything (an empty list means no scope limit — never written from the settings page).
+    expect(page).toContain("if (picked.length === 0) return;");
+    // 提交定格照 pause：busy + seq，晚到的响应不动弹窗；请求体只用点下时刻捕获的勾选。 / The submit freezes
+    // like pause: busy + seq, a late response never touches the dialog; the body only carries the click-time
+    // ticks.
+    expect(page).toContain("function setScopeBusy(busy) {");
+    expect(page).toContain("if (seq === scSeq) {");
+    expect(page).toContain('body: "issues=" + encodeURIComponent(subPicked.join(","))');
+    // 成功后关弹窗、toast、重拉数据（勾选状态与过期提示跟着新名单变）。 / On success: close the dialog, toast
+    // and refetch (tick state and the stale note follow the new list).
+    expect(page).toContain("toast(SC.toast);");
+    expect(page).toContain("loadSettings();");
+    // 关闭弹窗焦点回保存按钮。 / Closing the dialog hands focus back to the save button.
+    expect(page).toContain('var b = document.getElementById("scope-save");');
+    // 进设置页才拉数据（route() 里挂 settings 键）。 / Data loads only when entering the route (keyed on
+    // settings inside route()).
+    expect(page).toContain('if (key === "settings") loadSettings();');
+    // 设置区块不再有 maxParallel / 启停控制入口（ADR 0020：范围编辑只是原子写 only.txt）。 / The settings
+    // section carries no maxParallel / start-stop controller entries (ADR 0020: scope editing is only an atomic
+    // only.txt write).
+    const slice = page.slice(page.indexOf('id="route-settings"'), page.indexOf('<span id="l-online"'));
+    expect(slice).not.toContain("maxParallel");
+    expect(slice).not.toContain("启动");
+    expect(slice).not.toContain("停止");
+  });
+
+  it("设置页英文文案（#1058）：sc-* span 与按钮都是英文", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain("<h2>Edit the scope</h2>");
+      expect(page).toContain("<span id=\"sc-title\" hidden>Save the ticket list?</span>");
+      expect(page).toContain("<span id=\"sc-cons\" hidden>Writes .sandcastle/only.txt atomically; it applies on the next scheduling pass. Running issues are unaffected.</span>");
+      expect(page).toContain("<span id=\"sc-cons-new\" hidden>There is no only.txt yet; once created it replaces the SANDCASTLE_ONLY environment variable.</span>");
+      expect(page).toContain("<span id=\"sc-stale\" hidden>These numbers in the list are no longer open issues and will be dropped on save:</span>");
+      expect(page).toContain('<span id="sc-diff-add" hidden>Will write: </span>');
+      expect(page).toContain('<span id="sc-diff-drop" hidden>Will drop from the list: </span>');
+      expect(page).toContain('<span id="sc-toast" hidden>Written to .sandcastle/only.txt; it applies next pass</span>');
+      expect(page).toContain('<button id="sc-submit" type="button">Confirm write</button>');
+      expect(page).toContain(">Save the list</button>");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("决定弹窗打回意见：提交定格、busy 锁控件、空白不算正文、焦点进第一张卡、过期响应丢弃（#1008）", () => {
     const page = consolePage();
     // 意见 1：请求体在点下时刻定格。choice / text 先捕获，busy 置位在取 nonce 之前；nonce 回来后拼请求体只用
