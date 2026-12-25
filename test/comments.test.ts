@@ -5,11 +5,15 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { commentBlocks, missingLanguage } from "../scripts/check-comments.mjs";
 
+// 显式放宽到 60 秒：门槛里整套测试并发跑时，起子进程加解析全仓 TS 约 7 秒，vitest 默认 5 秒会超时。
+// Explicitly relax to 60s: under the gate's full-suite parallel load, spawning the child process plus parsing
+// the whole repo's TS takes ~7s, exceeding vitest's default 5s timeout.
 it("注释都是中英对照 / all comments are bilingual", () => {
   const script = fileURLToPath(new URL("../scripts/check-comments.mjs", import.meta.url));
   const r = spawnSync(process.execPath, [script], { encoding: "utf8" });
   expect(r.status, r.stdout).toBe(0);
-});
+  expect(r.stdout).toContain("注释都是中英对照 / all comments are bilingual");
+}, 60_000);
 
 describe("commentBlocks 收集行尾注释", () => {
   const trailingLines = (src: string) => commentBlocks(src).filter((b) => b.trailing).map((b) => [b.line, b.text]);
