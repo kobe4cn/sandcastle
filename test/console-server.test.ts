@@ -2076,6 +2076,61 @@ describe("startConsole", () => {
     expect(page).not.toContain("cards: { merged: label(");
   });
 
+  it("趋势页加载态：trBusy 真跑置位/清除，busy 的清除只在请求仍持有序号时发生（#1095 验收标准 1）", () => {
+    const page = consolePage();
+    // trBusy 真跑一遍（抠出来执行，document 打桩）：置位时两块 card-body 带 aria-busy=true 与降透明度
+    // 类、提示可见并从隐藏 span 取文案；清除时全部还原。 / trBusy actually runs (lifted out with a stubbed
+    // document): while on, both card-body blocks carry aria-busy=true and the dimming class, the note is
+    // visible with copy taken from the hidden span; clearing restores everything.
+    const bodies = [0, 1].map(() => ({
+      attrs: {} as Record<string, string>,
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+    }));
+    const span = { textContent: "加载中…" };
+    const note = { hidden: true, textContent: "" };
+    const doc = {
+      querySelectorAll: () => bodies,
+      getElementById: (id: string) => (id === "tr-loading-note" ? note : span),
+    };
+    const s = page.indexOf("function trBusy(");
+    expect(s).toBeGreaterThan(0);
+    const trBusy = new Function("document", "trLabels", page.slice(s, page.indexOf("\n}", s) + 3) + "return trBusy;")(
+      doc, () => ({ loading: "加载中…" }),
+    ) as (on: boolean) => void;
+    trBusy(true);
+    expect(bodies[0].attrs["aria-busy"]).toBe("true");
+    expect(bodies[1].attrs["class"]).toBe("card-body tr-busy");
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toBe("加载中…");
+    trBusy(false);
+    expect(bodies[0].attrs["aria-busy"]).toBe("false");
+    expect(bodies[1].attrs["class"]).toBe("card-body");
+    expect(note.hidden).toBe(true);
+    expect(note.textContent).toBe("");
+    // loadTrends：busy 置位在序号之后、fetch 之前；清除在守卫之后，且只有仍持有序号的请求才清（被顶掉的
+    // 旧响应绝不能清，否则会灭掉新请求刚点亮的加载态）。 / loadTrends: busy is set after the sequence and
+    // before the fetch; cleared after the guard, and only by a request that still owns the sequence (a
+    // displaced response never clears, or it would snuff out the newer request's loading state).
+    const l = page.indexOf("function loadTrends(");
+    const lbody = page.slice(l, page.indexOf("\n}", l));
+    expect(lbody.indexOf("var seq = ++trendsSeq;")).toBeLessThan(lbody.indexOf("trBusy(true);"));
+    expect(lbody.indexOf("trBusy(true);")).toBeLessThan(lbody.indexOf("fetch("));
+    const guard = lbody.indexOf('if (seq !== trendsSeq || visibleRoute !== "route-trends") return;');
+    const settle = lbody.indexOf("if (seq === trendsSeq) trBusy(false);");
+    expect(guard).toBeGreaterThan(-1);
+    expect(settle).toBeGreaterThan(guard);
+    // catch 分支：trEmpty 之后清 busy（fetch 失败也把加载态撤掉）。 / The catch branch: busy clears after
+    // trEmpty (a failed fetch withdraws the loading state too).
+    const cbody = lbody.slice(lbody.indexOf(".catch(function () {"));
+    expect(cbody.indexOf("trEmpty(")).toBeGreaterThan(-1);
+    expect(cbody.indexOf("trBusy(false);")).toBeGreaterThan(cbody.indexOf("trEmpty("));
+    // 骨架里两块 card-body 之前有 role=status 的加载提示元素，文案走隐藏 span。 / The skeleton carries a
+    // role=status loading note ahead of both card-body blocks, its copy from a hidden span.
+    expect(page).toContain('<p class="tr-loading" id="tr-loading-note" role="status" hidden></p>');
+    expect(page).toContain('<span id="tr-loading" hidden>');
+    expect(page.indexOf('id="tr-loading-note"')).toBeLessThan(page.indexOf('id="tr-daily-body"'));
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {

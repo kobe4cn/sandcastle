@@ -439,6 +439,10 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .tr-sw-dash { border-top:2px dashed var(--chart-4); }
 .trend-chart, .stack-bar { display:block; }
 .chart-grid { stroke:var(--border); stroke-width:1; }
+/* 加载态（#1095）：两张图的主体降透明度、上方一行 muted 的「加载中…」提示（role=status）。 / The loading
+   state (#1095): both figures' bodies dim and a muted "loading" line shows above them (role=status). */
+.card-body.tr-busy { opacity:.5; }
+.tr-loading { margin:0 0 12px; color:var(--muted); font-size:13px; }
 /* 刻度字 12px（#1046：字号只许 12/13/14/16/20）。 / Tick text at 12px (#1046: font sizes stay 12/13/14/16/20). */
 .chart-axis { fill:var(--muted); font-size:12px; }
 .chart-line { fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
