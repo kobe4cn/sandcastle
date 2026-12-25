@@ -507,6 +507,15 @@ function isRegistered(deps: RunnerSetupDeps, state: "running" | "stopped"): bool
   return Number(out) > 0;
 }
 
+/**
+ * gitlab-runner 用 logrus 打日志、默认写 stderr：is valid / is removed 这几行都在 stderr 上，而 trySh 成功时只回
+ * stdout——不并过来真机上拿到的永远是空串。所以经 sh 常量脚本把 stderr 并进 stdout 再匹配。
+ * gitlab-runner logs via logrus to stderr by default: the is valid / is removed lines live there, while trySh returns
+ * only stdout on success — without merging, a real machine always yields an empty string. Hence a constant sh script
+ * folding stderr into stdout before matching.
+ */
+const VERIFY_SH = "gitlab-runner verify 2>&1";
+
 /** 复用注册记录前向 GitLab 核实的结论。 / The verdict of checking a registration against GitLab before reuse. */
 type RegistrationVerdict = "valid" | "stale" | "unknown";
 
@@ -525,8 +534,8 @@ type RegistrationVerdict = "valid" | "stale" | "unknown";
 function registrationVerdict(deps: RunnerSetupDeps, state: "running" | "stopped"): { verdict: RegistrationVerdict; out: string } {
   const args =
     state === "running"
-      ? ["exec", CONTAINER, "gitlab-runner", "verify"]
-      : ["run", "--rm", "--pull", "never", "--entrypoint", "gitlab-runner", "-v", `${VOLUME}:/etc/gitlab-runner:ro`, IMAGE, "verify"];
+      ? ["exec", CONTAINER, "sh", "-c", VERIFY_SH]
+      : ["run", "--rm", "--pull", "never", "--entrypoint", "sh", "-v", `${VOLUME}:/etc/gitlab-runner:ro`, IMAGE, "-c", VERIFY_SH];
   const out = registerGlTokens(deps.tryExec("podman", args).out);
   if (/is removed|is not valid|is invalid/i.test(out)) return { verdict: "stale", out };
   if (/is valid/i.test(out)) return { verdict: "valid", out };

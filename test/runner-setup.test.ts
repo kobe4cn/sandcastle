@@ -19,6 +19,11 @@ const MACHINE_RUNNING_ROOTFUL = JSON.stringify([{ Name: "podman-machine-default"
 const INSPECT = `container inspect --format {{.State.Running}}|{{index .Config.Labels "sandpipe.runner"}} sandpipe-gitlab-runner`;
 const REG_CHECK_EXEC = "exec sandpipe-gitlab-runner sh -c";
 const REG_CHECK_RUN = "run --rm --pull never --network none --entrypoint sh -v sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro";
+// 复用前的有效性核实：gitlab-runner 用 logrus 把 is valid / is removed 写在 stderr 上、退出码都是 0，所以经 sh -c
+// 常量脚本 `gitlab-runner verify 2>&1` 把 stderr 并进 stdout 再匹配（trySh 成功时只回 stdout）。路由要排在
+// REG_CHECK_EXEC（同为 exec ... sh -c 前缀）之前。
+const VERIFY_EXEC = "exec sandpipe-gitlab-runner sh -c gitlab-runner verify 2>&1";
+const VERIFY_RUN = "run --rm --pull never --entrypoint sh -v sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro docker.io/gitlab/gitlab-runner:v19.7.0 -c gitlab-runner verify 2>&1";
 const MACHINE_STOPPED = JSON.stringify([{ Name: "podman-machine-default", State: "stopped", Rootful: false }]);
 
 type Call = { cmd: string; args: string[]; env?: NodeJS.ProcessEnv };
@@ -78,6 +83,7 @@ function happyRoutes(runners: string[] = [NO_RUNNERS, ONLINE_RUNNER]): Route[] {
     { cmd: "podman", args: "exec sandpipe-gitlab-runner chmod 600", out: [""] },
     { cmd: "podman", args: "exec sandpipe-gitlab-runner stat -c %a", out: ["600"] },
     { cmd: "podman", args: "exec sandpipe-gitlab-runner gitlab-runner verify", out: ["Verifying runner... is valid"] },
+    { cmd: "podman", args: VERIFY_EXEC, out: ["Verifying runner... is valid"] },
     { cmd: "podman", args: "machine inspect", out: [MACHINE_RUNNING_ROOTLESS] },
     { cmd: "podman", args: "machine ssh id -u", out: ["501"] },
     { cmd: "podman", args: "machine ssh test -S", out: [""] },
@@ -358,8 +364,6 @@ describe("runner setup", () => {
     }
   });
 
-  const VERIFY_EXEC = "exec sandpipe-gitlab-runner gitlab-runner verify";
-  const VERIFY_RUN = "run --rm --pull never --entrypoint gitlab-runner";
   const staleRoutes = (out: string, inspect = "true|1") => {
     const routes = happyRoutes().map((r) => (r.args === VERIFY_EXEC ? { ...r, out: [out] } : r));
     routes.push({ cmd: "podman", args: INSPECT, out: [inspect] }, { cmd: "podman", args: REG_CHECK_EXEC, out: ["1"] });
@@ -432,6 +436,26 @@ describe("runner setup", () => {
     await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("--reregister");
     const oneoff = calls.find((c) => c.cmd === "podman" && c.args.join(" ").startsWith(VERIFY_RUN))!;
     expect(oneoff.args).not.toContain("--network");
+    expect(oneoff.args).toEqual([
+      "run", "--rm", "--pull", "never", "--entrypoint", "sh", "-v", "sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro",
+      "docker.io/gitlab/gitlab-runner:v19.7.0", "-c", "gitlab-runner verify 2>&1",
+    ]);
+  });
+
+  it("在跑的已注册容器：有效性核实走 sh -c 'gitlab-runner verify 2>&1'（文案在 stderr，靠 2>&1 并进 stdout）", async () => {
+    const { deps, calls } = baseDeps(staleRoutes("Verifying runner... is removed"));
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("--reregister");
+    const v = calls.find((c) => c.cmd === "podman" && c.args.join(" ").startsWith(VERIFY_EXEC))!;
+    expect(v.args).toEqual(["exec", "sandpipe-gitlab-runner", "sh", "-c", "gitlab-runner verify 2>&1"]);
+  });
+
+  it("verify 退出 0 但 stdout 为空（真机上不并 stderr 时的样子）判为认不出，按失败处理", async () => {
+    // 真实的 is valid / is removed 写在 stderr；只有 2>&1 并进 stdout 后 trySh 才拿得到，空 stdout 绝不当成有效。
+    const { deps, calls } = baseDeps(staleRoutes(""));
+    await expect(setupRunner({ yes: true, reregister: true }, deps)).rejects.toThrow("判断不了");
+    const seq = calls.map(joined);
+    expect(seq.some((s) => s.includes("rm -f"))).toBe(false);
+    expect(seq.some((s) => s.includes("POST user/runners"))).toBe(false);
   });
 
   it("轮询超时的报错给出 --reregister 这条出路", async () => {
