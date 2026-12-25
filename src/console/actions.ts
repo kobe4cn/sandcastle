@@ -151,7 +151,7 @@ export const decodeIssueNumber = (raw: string): string | null => {
  * 那条之后还没有决定评论，任一不满足回 409（kobe4cn PR 意见）。
  * choice 必须是最新一条卡住评论解析出的某个选项的 key（decisionCommentBody 本身不校验，kobe4cn 2026-12-25 评论）；
  * text 先去掉全部 HTML 注释定界符再去空白，空或超长回 400。三个 forge 调用按 评论 → 摘 stuck → 摘
- * ready-for-human 顺序，任一抛错回 502、消息过脱敏（finish 里做）；成功后 setImmediate 触发待办面板刷新。
+ * ready-for-human 顺序，任一抛错回 502、消息过脱敏（finish 里做），评论已发出后的抛错另说「已发出、标签要手动摘」；成功后 setImmediate 触发待办面板刷新。
  * The decide branch (#1004): only past every format check on the issue number and choice / text does a forge write
  * run — the comment goes out under the host identity and counts as a trusted author's decision, so nothing may be
  * posted when any check fails (issueComments is a read, allowed during validation). Past the format checks it first
@@ -160,7 +160,7 @@ export const decodeIssueNumber = (raw: string): string | null => {
  * the latest stuck comment parsed into (decisionCommentBody never checks that itself, kobe4cn's 2026-12-25 comment);
  * text has every HTML comment delimiter stripped before trimming, 400 when empty or over-long. The three forge calls
  * run comment → remove stuck → remove ready-for-human, any throw answers 502 with the message redacted (finish does
- * it); on success setImmediate fires the to-do panel's refresh.
+ * it), a throw after the comment went out saying it was posted and the labels need removing by hand; on success setImmediate fires the to-do panel's refresh.
  */
 const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult, redact: (s: string) => string): ActionResult => {
   const params = new URLSearchParams(call.form ?? "");
@@ -178,6 +178,7 @@ const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, fini
   if (!hasChoice && (text === "" || text.length > TEXT_MAX)) {
     return finish(400, target, false, t("自由文本去掉标记后为空，或超过 2000 字。", "The free text is empty once the markers are stripped, or longer than 2000 chars."));
   }
+  let posted = false;
   try {
     // 议题必须在等人决定（kobe4cn PR 意见）：带 stuck 标签、有可信卡住评论、那条之后还没有决定评论——choice 与
     // text 都先只读确认，任一不满足回 409、不写 forge。 / The issue must be awaiting a decision (kobe4cn's PR
@@ -205,12 +206,18 @@ const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, fini
       body = decisionCommentBody({ text });
     }
     decide.forge.commentIssue(target, body);
+    posted = true;
     decide.forge.removeLabel(target, decide.labels.stuck);
     decide.forge.removeLabel(target, decide.labels.readyForHuman);
     if (decide.refresh !== undefined) setImmediate(decide.refresh);
     return finish(200, target, true, t(`决定已发到议题 #${target}，${decide.labels.stuck} / ${decide.labels.readyForHuman} 标签已摘掉。`, `The decision was posted to issue #${target}; the ${decide.labels.stuck} / ${decide.labels.readyForHuman} labels were removed.`));
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    // 评论发出前后分开说（#1004 评审）：发出后摘标签失败时决定已经生效，只差标签要人手动摘。 / Before and after
+    // the comment are told apart (#1004 review): once posted the decision stands, only the labels need removing by hand.
+    if (posted) {
+      return finish(502, target, false, t(`决定评论已发出，标签没摘掉，请手动去掉 ${decide.labels.stuck} / ${decide.labels.readyForHuman}：${message}`, `The decision comment was posted but the labels were not removed; remove ${decide.labels.stuck} / ${decide.labels.readyForHuman} by hand: ${message}`));
+    }
     return finish(502, target, false, t(`决定没有发出去：${message}`, `The decision was not posted: ${message}`));
   }
 };

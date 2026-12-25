@@ -551,6 +551,25 @@ describe("人工决定路由（#1004）", () => {
     expect(calls.comments).toEqual(["决定：B（经控制台）"]);
   });
 
+  it("评论已发出、摘标签抛错：回 502 且写明「决定评论已发出」，commentIssue 恰好一次；英文同样分开说", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor(), failRemove: new Error("gh label failed") });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(502);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain("已发出");
+    expect(out.message).not.toContain("没有发出去");
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    setTermLanguage("en", {});
+    const r2 = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r2.status).toBe(502);
+    expect((JSON.parse(r2.body) as { message: string }).message).toContain("was posted");
+  });
+
   it("没接上 decide（项目配置或身份取不到）：decide 回 503、stuck 回 503，都不碰 forge", async () => {
     const root = tempDir();
     const c = await started({ root });
