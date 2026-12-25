@@ -84,6 +84,18 @@ _Avoid_: 错误类型、失败标签
 控制进程每轮调度后写出的一份流水线状态快照：`.sandcastle/logs/metrics.json`，加一份内容相同的 Prometheus 文本格式 `metrics.prom`（`sandpipe_` 前缀，给 node_exporter 的 textfile collector 读，不开 HTTP 端点）。字段（在跑、队列、最近 24 小时合并数 / stuck 数 / 按类别失败数 / 平均交付耗时、当天 token）全部从本地文件算出，是派生视图不是真相源，缺文件坏行按「没有」；合并记录单独追加写 `merges.jsonl`（`src/metrics.ts`，#374 子议题 2）。
 _Avoid_: 监控数据、监控端点
 
+**首次过门槛率**:
+趋势指标卡之一（控制台二期 C5，#1033）：窗口内合并的议题里，合并那次交付没有挂过 gate 失败事件的比例。分母按议题去重，交付按 delivery id 去重（同一交付重试多次只算一次，任一尝试挂过门槛就不算首次过）；合并交付取不到的议题按不通过（fail-closed），窗口内没有合并时显示「—」（`src/console/trends.ts`）。
+_Avoid_: 一次通过率、绿灯率
+
+**人工介入次数**:
+趋势指标卡之一（#1033）：窗口内 notify 为 stuck / leftForHuman 的失败事件条数，加上 console-actions 日志里 `decide` 且成功的行数——两类都代表人被叫来拿主意。
+_Avoid_: 人工成本、打断数
+
+**中位周期**:
+趋势指标卡之一（#1033）：窗口内各次合并的「合并时刻 − 该议题这次合并之前最近一次交付的开工时刻」（开工时刻取交付 ID 尾部的 14 位 UTC 时间戳）的中位数；取不到配对交付的合并跳过，全部取不到或窗口内没有合并时显示「—」，偶数个样本取中间两个的平均。
+_Avoid_: 平均耗时、交付时长
+
 **队列快照**:
 控制进程每轮调度后写出的 `.sandcastle/logs/queue.json`：每个候选议题的状态（`scheduled` / `skipped` / `running`）和 skipped 议题没开工的原因（`reason.kind` 与 plan() 的一处跳过日志一一对应）。空位占满、没调度的一轮沿用上一轮快照、只刷新在跑的议题；写失败只警告、不挡调度，读回对坏文件按「没有」、未知原因整条丢（`src/queue-snapshot.ts`，#687；控制台读它，#688）。
 _Avoid_: 队列文件、排队记录
