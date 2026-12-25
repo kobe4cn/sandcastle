@@ -374,8 +374,14 @@ const readJsonl = <T>(path: string, check: (v: unknown) => v is T): T[] => {
   return out;
 };
 
-/** 本议题的日志文件名（名字里带议题号才认；stat 不了的跳过），log 名截断到 120。 / This issue's log file names (only names carrying the issue number; ones that can't be statted are skipped), the log name clipped to 120. */
-const readIssueLogs = (root: string, issue: string): { name: string; mtimeMs: number }[] => {
+/**
+ * 本议题的日志文件名（名字里带议题号才认；stat 不了的跳过），log 名先脱敏、后截断到 120（和 gateTail 同序：
+ * 先截再脱敏时，跨在截断处的半截秘密值匹配不上、会漏出去）。
+ * This issue's log file names (only names carrying the issue number; ones that can't be statted are skipped), each
+ * name redacted first, then clipped to 120 (gateTail's order: clipping first would leave half a secret straddling
+ * the cut, which no longer matches and leaks).
+ */
+const readIssueLogs = (root: string, issue: string, redact: (s: string) => string): { name: string; mtimeMs: number }[] => {
   let names: string[];
   try {
     names = readdirSync(join(root, ".sandcastle/logs")).filter((n) => issueLogRe(issue).test(n));
@@ -385,7 +391,7 @@ const readIssueLogs = (root: string, issue: string): { name: string; mtimeMs: nu
   const out: { name: string; mtimeMs: number }[] = [];
   for (const name of names) {
     try {
-      out.push({ name: clip(name, 120), mtimeMs: statSync(join(root, ".sandcastle/logs", name)).mtimeMs });
+      out.push({ name: clip(redact(name), 120), mtimeMs: statSync(join(root, ".sandcastle/logs", name)).mtimeMs });
     } catch {
       // stat 不了（刚被清掉）跳过。 / Skip one that can't be statted (pruned just now).
     }
@@ -396,11 +402,14 @@ const readIssueLogs = (root: string, issue: string): { name: string; mtimeMs: nu
 /**
  * 从盘上收时间线的输入：交付历史、本议题失败事件、本议题 usage 行、本议题合并记录、本议题日志。
  * 议题号不合规（只该是 1–9 位数字）直接回空：上游 decodeIssueNumber 会拦，这里防御再拦一道。
+ * redact（可选，server 传控制台脱敏）在序列化前逐个处理日志名；序列化后整串再过一遍兜底由调用方做。
  * Gathers the timeline's input from disk: the delivery history, this issue's failure events, its usage rows,
  * its merge records and its logs. A malformed issue number (only 1–9 digits should arrive) answers empty:
- * decodeIssueNumber guards upstream, and this defends once more.
+ * decodeIssueNumber guards upstream, and this defends once more. redact (optional, the server passes the console's
+ * redaction) handles each log name before serialization; the whole-string pass after serialization stays with the
+ * caller as the backstop.
  */
-export function readTimelineInput(root: string, issue: string): TimelineInput {
+export function readTimelineInput(root: string, issue: string, redact: (s: string) => string = (s) => s): TimelineInput {
   if (!/^[0-9]{1,9}$/.test(issue)) return { deliveries: [], events: [], usage: [], merges: [], logs: [] };
   const logsDir = join(root, ".sandcastle/logs");
   const deliveries = listDeliveryHistory(root, issue).map((d) => ({ delivery: d.delivery, phase: d.phase, pr: d.pr !== undefined }));
@@ -409,5 +418,5 @@ export function readTimelineInput(root: string, issue: string): TimelineInput {
     .filter((u) => u.issue === issue)
     .map((u) => ({ at: u.at, phase: u.phase, run: u.run }));
   const merges = readJsonl(join(root, MERGES_FILE), isMergeRow).filter((m) => m.issue === issue);
-  return { deliveries, events, usage, merges, logs: readIssueLogs(root, issue) };
+  return { deliveries, events, usage, merges, logs: readIssueLogs(root, issue, redact) };
 }

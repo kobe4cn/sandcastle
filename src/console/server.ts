@@ -306,11 +306,12 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       }
       // 议题时间线（#1030，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、议题号不合格
       // 400；只在请求时现算（不进每 2 秒的 SSE line()），返回的整串 JSON 过控制台脱敏——日志名等字段可能
-      // 带进本地敏感值；读盘意外抛错也回 200 加七条空泳道，不回 500（时间线是派生视图，缺数据按「无记录」）。
+      // 带进本地敏感值（日志名在序列化前已逐个先脱敏后截断，这里是兜底）；读盘意外抛错也回 200 加七条空泳道，不回 500（时间线是派生视图，缺数据按「无记录」）。
       // The issue timeline (#1030, a GET read route): rides on the cookie (the read 401 happened in the auth
       // layer), non-GET 405, a malformed issue number 400; computed fresh per request (never inside the SSE
       // line() every 2 seconds), the whole JSON string passes the console's redaction — fields like log names may
-      // carry local secrets; an unexpected throw while reading still answers 200 with seven empty lanes, never
+      // carry local secrets (log names are already redacted then clipped one by one before serialization, this is
+      // the backstop); an unexpected throw while reading still answers 200 with seven empty lanes, never
       // 500 (the timeline is a derived view, missing data reads as "no record").
       if (route.kind === "timeline") {
         if (req.method !== "GET") {
@@ -324,7 +325,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         let body: string;
         try {
-          body = JSON.stringify(timelineFor(readTimelineInput(o.root, id), o.now?.() ?? Date.now()));
+          body = JSON.stringify(timelineFor(readTimelineInput(o.root, id, redact), o.now?.() ?? Date.now()));
         } catch {
           body = JSON.stringify(emptyTimeline());
         }
