@@ -177,19 +177,113 @@ export const reviewContext = (input: ReviewContextInput, opts: ReviewContextOpts
 /** 注入的引用议题上限：去重、去掉本议题之后才截断。 / The cap on injected referenced tickets: truncated only after deduping and dropping this ticket. */
 export const MAX_REFS = 5;
 
+// 代码围栏的开行：行首（最多 3 个空格缩进）≥3 个 ``` 或 ~~~，后面的信息串不管（handoff.ts 的 FENCE_RE 只认
+// ```，这里 ~~~ 也算）。
+// The opening line of a code fence: ``` or ~~~ (3 or more) at line start with up to three spaces of indent, the
+// info string after it ignored (handoff.ts's FENCE_RE only knows ```; ~~~ counts here too).
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
+
+// 把一段文本原位换成等长空格：looksLikeIssueRef 靠命中位置读前后字符，直接删掉会拼出新的「前一个字符」。
+// Blank a stretch of text to the same length in place: looksLikeIssueRef reads the chars around the hit position,
+// and deleting outright would splice a new "previous char" together.
+const blankOut = (s: string): string => " ".repeat(s.length);
+
+// 从 from 起找第一个长度恰为 len 的反引号串（跨过更短或更长的串），找不到回 -1。
+// Find the first backtick run of exactly len from `from`, skipping runs shorter or longer; -1 when none.
+const closingRun = (s: string, from: number, len: number): number => {
+  let i = from;
+  while (i < s.length) {
+    if (s[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (end < s.length && s[end] === "`") end += 1;
+    if (end - i === len) return i;
+    i = end;
+  }
+  return -1;
+};
+
+// 一行里行内代码的遮蔽：反引号串按等长配对（CommonMark：开头 N 个要配同样长度的关闭串），找不到配对的这串
+// 当普通文字、不遮后面的内容。
+// Shadow inline code in one line: backtick runs pair with equal-length runs (CommonMark: an opening run of N closes
+// at a run of the same length); an unpaired run stays plain text and does not shadow what follows.
+const shadowInlineCode = (line: string): string => {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      out += line[i]!;
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (end < line.length && line[end] === "`") end += 1;
+    const openLen = end - i;
+    const close = closingRun(line, end, openLen);
+    if (close < 0) {
+      out += line.slice(i, end);
+      i = end;
+    } else {
+      out += blankOut(line.slice(i, close + openLen));
+      i = close + openLen;
+    }
+  }
+  return out;
+};
+
+// 把正文里的代码区域换成等长空格（换行符原样保留，位置不错位），referencedIssues 扫这份文本：
+// 行内代码和围栏代码块里的 `#数字` 不当引用（#1073）。先处理围栏，再在围栏外处理行内代码；未闭合的围栏其后
+// 整段当代码（fail-closed，同 handoff 的先例）。正文是不可信输入：这份文本只用来少识别引用（更保守），
+// 不会放行更多号。
+// Blank the code regions of a body with same-length spaces (newlines kept as they are, so positions stay put) for
+// referencedIssues to scan: #digits inside inline code or fenced blocks is not a reference (#1073). Fences are
+// processed first, inline code only outside them; everything after an unclosed fence counts as code (fail-closed,
+// like the handoff precedent). The body is untrusted input: this text only makes the scan more conservative, never
+// lets more numbers through.
+function blankCodeRegions(body: string): string {
+  const out: string[] = [];
+  // 开着的围栏：用的字符（` 或 ~）和开行长度；null 表示当前不在围栏里。 / The open fence: its char (` or ~) and the opening run's length; null when outside a fence.
+  let fence: { char: string; len: number } | null = null;
+  for (const line of body.split("\n")) {
+    if (fence === null) {
+      const open = FENCE_OPEN_RE.exec(line);
+      if (open === null) {
+        out.push(shadowInlineCode(line));
+        continue;
+      }
+      out.push(blankOut(line));
+      fence = { char: open[1]![0]!, len: open[1]!.length };
+      continue;
+    }
+    out.push(blankOut(line));
+    // 关闭行：同一种字符、长度不短于开行，行尾只许空白。 / Closing line: same char, at least as long as the opening run, nothing but whitespace after.
+    if (new RegExp(`^ {0,3}${fence.char}{${fence.len},}\\s*$`).test(line)) fence = null;
+  }
+  return out.join("\n");
+}
+
 /**
  * `#数字` 像不像议题号：号码为 0 或以 0 开头（#0、#007）、`#` 前紧挨 [A-Za-z0-9&/]（HTML 实体 &#123;、URL
- * 片段）或号码后紧挨 [A-Za-z0-9]（#1F2B40 这类色值）、或 3/6/8 位且两侧都是反引号（`#475569` 这类色值）
- * 的都不算——误识别每次打一行读取失败的警告，还占 MAX_REFS 名额挤掉真引用（#1038）。「字母数字」只按
- * ASCII 判断，中文正文里 #12父议题、#34。 照常算引用。
+ * 片段）或号码后紧挨 [A-Za-z0-9]（#1F2B40 这类色值）、或 3/6/8 位且两侧都是反引号（`#475569` 这类色值）、
+ * 或号码 ≥ 6 位（#172235 这类全数字色值，明显超出仓库的议题号范围）的都不算——误识别每次打一行读取失败的
+ * 警告，还占 MAX_REFS 名额挤掉真引用（#1038、#1073）。「字母数字」只按 ASCII 判断，中文正文里
+ * #12父议题、#34。 照常算引用。传进来的 body 应是 blankCodeRegions 遮过代码区域的文本，调用方见
+ * referencedIssues。
  * Whether a #digits match looks like an issue ref: no when the number is 0 or has a leading zero (#0, #007), when
  * the char before # is [A-Za-z0-9&/] (HTML entities like &#123;, URL fragments) or the char after the digits is
- * [A-Za-z0-9] (color values like #1F2B40), or when it is 3/6/8 digits wrapped in backticks (`#475569`) — false
- * positives cost a read-failed warning line each and a MAX_REFS slot that squeezes out real refs (#1038). Letters
- * and digits mean ASCII only, so #12父议题 or #34。 in Chinese bodies still counts as a reference.
+ * [A-Za-z0-9] (color values like #1F2B40), when it is 3/6/8 digits wrapped in backticks (`#475569`), or when it has
+ * 6 or more digits (all-digit color values like #172235, clearly beyond the repo's ticket range) — false positives
+ * cost a read-failed warning line each and a MAX_REFS slot that squeezes out real refs (#1038, #1073). Letters and
+ * digits mean ASCII only, so #12父议题 or #34。 in Chinese bodies still counts as a reference. The body passed in
+ * should be blankCodeRegions' output with code regions blanked; see referencedIssues for the caller.
  */
 export const looksLikeIssueRef = (body: string, index: number, digits: string): boolean => {
   if (digits === "0" || digits.startsWith("0")) return false;
+  // ≥ 6 位的号码超出仓库范围，#172235 这类全数字色值就是 6 位（#1073）。
+  // Six or more digits is beyond the repo's range; all-digit color values like #172235 are six (#1073).
+  if (digits.length >= 6) return false;
   const before = index > 0 ? body[index - 1]! : "";
   const after = body[index + 1 + digits.length] ?? "";
   if (/[A-Za-z0-9&/]/.test(before) || /[A-Za-z0-9]/.test(after)) return false;
@@ -200,13 +294,16 @@ export const looksLikeIssueRef = (body: string, index: number, digits: string): 
 /**
  * 正文里引用的议题号（#n）：先取 `## Parent` 一节的（prep 拆出的父子关系是评审最常用的上下文，guides 的
  * parentMentions 去过重），再扫整份正文（What to build、Implementation guide 里的引用也算——评审没有 token
- * 自己读，拍板来源和相邻议题都得注入；不像议题号的写法先经 looksLikeIssueRef 过滤）。去重、去掉本议题之后
- * 才截前 MAX_REFS 个。
+ * 自己读，拍板来源和相邻议题都得注入；不像议题号的写法先经 looksLikeIssueRef 过滤）。整份正文先经
+ * blankCodeRegions 遮掉代码区域，行内代码和围栏里的 #数字 不当引用；Parent 一节也跳过 ≥ 6 位的号（prep 的
+ * Parent 段是人写的普通文字，不遮代码，位数过滤兜底，#1073）。去重、去掉本议题之后才截前 MAX_REFS 个。
  * Issue numbers (#n) referenced in the body: those in the `## Parent` section come first (the parent-child relation
  * prep writes is the review's most-used context, deduped by guide's parentMentions), then the whole body is scanned
  * (mentions in What to build and Implementation guide count too — the review has no token to read them itself, so
- * decision sources and adjacent tickets must be injected; lookalikes are filtered by looksLikeIssueRef first).
- * Deduped, minus this ticket, then truncated to MAX_REFS.
+ * decision sources and adjacent tickets must be injected; lookalikes are filtered by looksLikeIssueRef first). The
+ * whole body first goes through blankCodeRegions so #digits inside inline code or fences is not a reference; the
+ * Parent section also skips numbers of 6+ digits (prep's Parent section is plain prose and not blanked, the digit
+ * count is the safety net there, #1073). Deduped, minus this ticket, then truncated to MAX_REFS.
  */
 export const referencedIssues = (body: string, self: string): string[] => {
   const mine = self.replace(/^#/, "");
@@ -215,15 +312,19 @@ export const referencedIssues = (body: string, self: string): string[] => {
   for (const n of parentMentions(body)) {
     if (ids.length >= MAX_REFS) break;
     const id = String(n);
+    // ≥ 6 位的号不当引用（#172235 这类全数字色值，Parent 一节也跳过，#1073）。
+    // Numbers of 6+ digits are not references (all-digit color values like #172235); the Parent section skips them too (#1073).
+    if (id.length >= 6) continue;
     if (id === mine || seen.has(id)) continue;
     seen.add(id);
     ids.push(id);
   }
-  for (const m of body.matchAll(/#(\d+)/g)) {
+  const shadowed = blankCodeRegions(body);
+  for (const m of shadowed.matchAll(/#(\d+)/g)) {
     if (ids.length >= MAX_REFS) break;
     const id = m[1]!;
     // 拿不到命中位置就没法判断上下文，按不像引用处理（fail-closed）。 / Without the match position the context is unknowable; treat it as not a ref (fail-closed).
-    if (m.index === undefined || !looksLikeIssueRef(body, m.index, id)) continue;
+    if (m.index === undefined || !looksLikeIssueRef(shadowed, m.index, id)) continue;
     if (id === mine || seen.has(id)) continue;
     seen.add(id);
     ids.push(id);

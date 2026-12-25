@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 引用议题扫描不再把代码里和 6 位以上的 `#数字` 当议题号（#1073）：`src/review-context.ts` 的 `referencedIssues` 扫正文前先经新私有函数 `blankCodeRegions` 把代码区域换成等长空格（换行符原样保留、命中位置不错位；先处理围栏再在围栏外处理行内代码，行内代码按 CommonMark 等长反引号串配对、找不到配对的那串当普通文字，``` 和 ~~~ 围栏都认、未闭合的围栏其后整段当代码 fail-closed）——行内代码和围栏代码块里的 `#数字` 不当引用，#1063 正文 `` `--surface-2 #172235` `` 这类全数字色值不再去拉 #172235、日志不再出两条 ⚠；`looksLikeIssueRef` 加「号码 ≥ 6 位不当引用」（明显超出仓库的议题号范围），`## Parent` 一节的引用同样跳过 ≥ 6 位的号（「大于已知最大议题号 10 倍」一条需要给评审上下文注入最大议题号，移到 #1075）；test/review-context.test.ts 照 #1038 的 for 循环写法加行内代码 / 围栏 / 未闭合围栏 / ≥ 6 位四组用例，#1038 的「四位反引号 `#1011`」用例按代拍板决定改为不返回（closes #1073）
+
 - 控制台外壳打磨 3（#1049）：收件箱卡片 `#inbox` 与下面的两栏网格之间留出和其他卡片一样的 16px 间距（`src/console/page-style.ts` 新增 `#inbox { margin:0 0 16px; }`，不写内联 style）；收件箱的 ⋯ 菜单在点击菜单外部时也关闭（`src/console/page.ts` 新增整页唯一的 document 级 click 监听，`closest(".ib-more, .ib-menu")` 放行 ⋯ 与菜单自身的点击，关闭不移焦点，Esc 关闭并还焦点的行为不变）；「开启通知」按钮按授权状态显示——已授权或被浏览器拒绝时隐藏按钮，被拒绝时原位一行 muted 文字「浏览器已拒绝通知，可在浏览器设置里开启」（`renderNotify` 统一三态，页面加载、授权的 promise 与旧式回调各重画一次）（closes #1049）
 
 - 依赖面板每 2 分钟拉取并进快照 deps（控制台二期 C4b，#1032 拆出，#1066）：`sandpipe ui` 的控制台进程新增 `src/console/deps-panel.ts`——`depsPanel` 每 2 分钟（可注入）调一次 gather（列范围内开着的议题、解析 `## Blocked by` / `## Parent` 折成依赖图输入行），经 #1065 的 `depsLayout` 折成整图加每个父议题的子图缓存进内存（不新增存储、不进每 2 秒的 SSE 循环），经 SSE 快照的 `deps` 字段推给页面；标题先脱敏再截 200 字，拉取失败时 `issues` / `views` 清空（不拿旧图冒充新数据）、原因脱敏截 300 进 `error`（页面「拉取失败」的显示由 #1067 做），成功时清掉 `error`；gather 返回不是数组、议题号（含 blockers / parent 里的）不是正整数、state 不在四态里都走 `error`（fail-closed）；`depsPanelFor` 接线照待办面板：forge 过控制台脱敏、按项目 picked 标签列议题（不写死字符串）、范围懒解析（第一次成功后缓存）、loadProject 失败面板照建第一次 refresh 写进 error，创建不自动首拉（ui 打印链接后 setImmediate 触发）；`startConsole` 照 todo 加可选 `deps` 面板参数（快照合并、close() 一并关面板定时器，不传时不带 deps 键）。页面画依赖图由 #1067 接上（closes #1066）
