@@ -243,6 +243,11 @@ const zh = {
   /** 指引列了 `- **Protected**` 但没人确认（没有有效的 allow-protected 标签），附在留 PR 的原因后（验收 H2）。 / The guide lists `- **Protected**` entries no human confirmed (no valid allow-protected label), appended to the leave-for-human reason (acceptance H2). */
   protectedNeedsLabel: (entries: string[], label: string) =>
     `\n\n议题的实现指引用 \`- **Protected**\` 列了 ${entries.map((e) => `\`${e}\``).join("、")}，但这只是声明，要有写权限的人确认才放行：看过后直接合并这个 PR；或者以后同类议题开工前由有写权限的人给议题打 \`${label}\`，就会自动合并。`,
+  // 控制台放行受保护 PR 时留在 PR 上的评论（#1059，ADR 0018 / 0020）：写明打在哪个议题、只放行指引 Protected 列出的路径、不改合并条件。
+  // The comment left on the PR when the console allows protected paths (#1059, ADR 0018 / 0020): it names the issue
+  // that got the label, says only the guide's Protected paths are allowed, and that merge conditions are unchanged.
+  allowProtectedPrComment: (issue: string, label: string) =>
+    `经控制台放行：已给议题 #${issue} 打上 \`${label}\` 标签（有写权限的人在控制台确认）。只放行该议题实现指引 \`- **Protected**\` 列出的路径；合并条件不变：不会自动合并，也不会立刻重新过门槛。`,
   /** rebase 解冲突后新改到了议题放行的受保护路径，PR 补一条评论（#76）。 / Conflict resolution in the rebase touched new ticket-allowed protected paths; a PR comment reports them (#76). */
   protectedAllowedAfterRebase: (section: string) => `rebase 解冲突后新改到了议题放行的受保护路径：\n\n## Protected paths\n\n${section}`,
   /** 配了 protectedPaths 但取不到 diff，按命中处理（fail-closed）。 / protectedPaths is configured but the diff is unavailable; treated as a hit (fail-closed). */
@@ -774,6 +779,11 @@ const en: Messages = {
     `\n\nThese \`- **Protected**\` entries in the ticket's implementation guide matched no hit: ${entries.map((e) => `\`${e}\``).join(", ")}. Paths are relative to the repo root, directories end with \`/\`, and files must equal the path in the diff exactly.`,
   protectedNeedsLabel: (entries, label) =>
     `\n\nThe ticket's implementation guide lists ${entries.map((e) => `\`${e}\``).join(", ")} under \`- **Protected**\`, but that's only a declaration and needs confirmation from someone with write access: review and merge this PR yourself, or for similar tickets have someone with write access add \`${label}\` before the work starts, and it will auto-merge.`,
+  // 控制台放行受保护 PR 时留在 PR 上的评论（#1059，ADR 0018 / 0020）：写明打在哪个议题、只放行指引 Protected 列出的路径、不改合并条件。
+  // The comment left on the PR when the console allows protected paths (#1059, ADR 0018 / 0020): it names the issue
+  // that got the label, says only the guide's Protected paths are allowed, and that merge conditions are unchanged.
+  allowProtectedPrComment: (issue, label) =>
+    `Allowed via the console: issue #${issue} now carries \`${label}\` (confirmed in the console by someone with write access). Only the paths listed under \`- **Protected**\` in the ticket's implementation guide are allowed; merge conditions are unchanged — no auto-merge and no immediate re-run of the gates.`,
   protectedAllowedAfterRebase: (section) => `Resolving the rebase conflicts touched more protected paths the ticket allows:\n\n## Protected paths\n\n${section}`,
   reasonProtectedUnknown: "Couldn't read this ticket's diff, so whether it changes protected paths (protectedPaths) is unknown; a human needs to look before merging.",
   reasonAutoMergeOff: "The project config has autoMerge: false (trial period). Reviewer and gate both passed; waiting for a human to merge.",

@@ -251,6 +251,10 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
 /* 自己写文本框（2000 字上限与 decide 路由的 TEXT_MAX 一致）。 / The write-my-own textbox (the 2000-char cap
    matches the decide route's TEXT_MAX). */
 #dc-text { width:100%; margin:0 0 12px; padding:8px 10px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface-2); color:var(--fg); font:inherit; resize:vertical; }
+/* 放行弹窗的 PR 号输入框（#1059）：照 #dc-text 的底、边框与字号。 / The allow dialog's PR number input (#1059):
+   #dc-text's surface, border and type. */
+#ap-pr { width:100%; box-sizing:border-box; margin:0 0 12px; padding:8px 10px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface-2); color:var(--fg); font:inherit; }
+#ap-pr-wrap { display:block; font-size:13px; color:var(--muted); }
 /* 后果预览：琥珀提醒（将要发生的写操作）；错误行红、已决定提示灰。 / The consequence preview: an amber note
    (the write about to happen); the error line red, the already-decided note muted. */
 .dc-cons { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:13px; overflow-wrap:anywhere; }

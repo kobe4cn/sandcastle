@@ -390,6 +390,20 @@ swapped whole, split().join() only. -->
 <span id="pa-run" hidden>${label("同时取消当前运行", "Also cancel the current run")}</span>
 <span id="pa-toast-pause" hidden>${label("#{n} 已暂停", "#{n} paused")}</span>
 <span id="pa-toast-resume" hidden>${label("#{n} 已恢复", "#{n} resumed")}</span>
+<!-- 放行受保护 PR 弹窗（#1059，ADR 0018 / 0020）的文案：标题带 {n}（PR 号）占位、⋯ 菜单项、后果说明（{n}=PR
+号、{i}=议题号，写明打放行标签的是议题本体、只放行指引 Protected 列的路径、合并条件不变）、输入提示与确认
+toast。标签名 sandcastle:allow-protected 照 decide 弹窗写 stuck / ready-for-human 的先例直接落在文案里。占位
+都整串换、只用 split().join()。 / The allow-protected-PR dialog's (#1059, ADR 0018 / 0020) copy: a title with an
+{n} (PR number) placeholder, the ⋯ menu item, the consequence sentence ({n} = PR number, {i} = issue number — it
+says the label lands on the issue itself, only the guide's Protected paths are allowed, merge conditions are
+unchanged), the input hint and the confirmation toast. The label name sandcastle:allow-protected sits in the copy
+directly, the decide dialog's precedent for naming stuck / ready-for-human. Placeholders are swapped whole,
+split().join() only. -->
+<span id="ap-title" hidden>${label("放行受保护 PR {n}", "Allow protected PR {n}")}</span>
+<span id="ib-allow" hidden>${label("放行受保护 PR", "Allow protected PR")}</span>
+<span id="ap-cons" hidden>${label("确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected，受保护路径放行以它为准），并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，合并条件不变。", "Confirming adds the allow label (sandcastle:allow-protected — the protected-path grant keys off it) to this PR's linked issue #{i} and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges; merge conditions are unchanged.")}</span>
+<span id="ap-pr-label" hidden>${label("输入这条 PR 的号码以确认：", "Type this PR's number to confirm: ")}</span>
+<span id="ap-toast" hidden>${label("已放行 PR #{n}", "PR #{n} allowed")}</span>
 <!-- 设置页（#1058）的文案：后果说明两句（第二次起只取第一句）、过期提示、差异两行（冒号在 span 里，
 列表由脚本拼在后面）、保存成功 toast；无 {n} 占位。 / The settings page's (#1058) copy: the two consequence
 sentences (from the second save on only the first is used), the stale note, the two diff lines (the colon lives in
@@ -535,6 +549,27 @@ legible at a glance. -->
 <div class="dc-btns">
 <button id="sc-close" type="button" autofocus>${label("取消", "Cancel")}</button>
 <button id="sc-submit" type="button">${label("确认写入", "Confirm write")}</button>
+</div>
+</dialog>
+<!-- 放行受保护 PR 弹窗（#1059）：照 pause-dlg / scope-dlg 的组合——原生 <dialog> + showModal、后果说明、错误
+行、按钮组沿用 decide / pause 的 class；标题与后果由脚本写 textContent（PR / 议题号来自快照，不可信）。放行
+要人逐字输入 PR 号才确认：初始焦点落在输入框（评审意见 5 的口径在此不同——这里没有勾选框可误触，打数字无害
+而取消总在 Esc），确认按钮只在输入与 PR 号逐字相等时可用。样式沿用 .dlg / .dc-cons / .dc-error / .dc-btns，
+输入框用 #ap-pr 专用一条（照 #dc-text）。 / The allow-protected-PR dialog (#1059): pause-dlg / scope-dlg's
+composition — a native <dialog> + showModal, the consequence sentence, the error line and the buttons reusing
+decide / pause's classes; the title and consequence are script-written via textContent (the PR / issue numbers
+come from the snapshot, untrusted). Allowing takes the PR number typed out verbatim: initial focus sits on the
+input (review note 5's rule reads differently here — no checkbox to mistick, typing digits is harmless, and Esc
+always cancels); the confirm button enables only when the input equals the PR number byte for byte. Styles reuse
+.dlg / .dc-cons / .dc-error / .dc-btns, with one #ap-pr rule of its own (after #dc-text). -->
+<dialog id="allow-dlg" class="dlg" aria-labelledby="ap-heading">
+<h2 id="ap-heading"></h2>
+<p class="dc-cons" id="ap-cons-text"></p>
+<label id="ap-pr-wrap"><span id="ap-pr-label-text"></span> <input type="text" id="ap-pr" autocomplete="off" inputmode="numeric" autofocus></label>
+<p class="dc-error" id="ap-error" hidden></p>
+<div class="dc-btns">
+<button id="ap-close" type="button">${label("取消", "Cancel")}</button>
+<button id="ap-submit" type="button" disabled>${label("确认放行", "Confirm allow")}</button>
 </div>
 </dialog>
 <div id="toast" role="status"></div>
@@ -949,6 +984,18 @@ var SC = {
   narrow: label("sc-narrow"),
   narrowOne: label("sc-narrow-one")
 };
+// 放行受保护 PR 弹窗（#1059）的动态文案：menu 是 prOpen 行 ⋯ 菜单项、title 带占位 {n}（PR 号）、cons 带占位
+// {n}（PR 号）与 {i}（议题号）、prLabel 输入提示、toast 确认。都整串换、只用 split().join()。 / The
+// allow-protected-PR dialog's (#1059) dynamic copy: menu the prOpen row's ⋯ menu item, title carrying the {n} (PR
+// number) placeholder, cons carrying {n} (PR number) and {i} (issue number), prLabel the input hint, toast the
+// confirmation. All swapped whole, split().join() only.
+var AP = {
+  menu: label("ib-allow"),
+  title: label("ap-title"),
+  cons: label("ap-cons"),
+  prLabel: label("ap-pr-label"),
+  toast: label("ap-toast")
+};
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
 // prototype-less object: the keys come from the snapshot.
@@ -1238,6 +1285,18 @@ function inboxRow(it, key) {
       closeInboxMenu(false);
       openPause(String(it.issue), !pausedHere[String(it.issue)], key);
     }, !isIssueNum(it.issue)));
+    // 放行受保护 PR（#1059）：只在带 PR 的 prOpen 行出现，PR 号不过 isIssueNum 就不画（服务端还要用待办缓存把
+    // PR 映射回关联议题，映射不上会拒绝——菜单这里只是第一道筛）。closeInboxMenu 先收菜单再开弹窗，照暂停的
+    // 次序。 / Allowing a protected PR (#1059): only drawn on prOpen rows carrying a PR, and only when the PR
+    // number passes isIssueNum (the server still maps the PR back to its issue through the to-do cache and
+    // refuses unmapped ones — the menu entry is only the first sieve). closeInboxMenu retracts the menu before
+    // the dialog opens, pause's order.
+    if (it.kind === "prOpen" && it.pr && isIssueNum(String(it.pr.id))) {
+      menu.appendChild(inboxMenuItem(AP.menu, function () {
+        closeInboxMenu(false);
+        openAllow(String(it.pr.id), String(it.issue), key);
+      }, false));
+    }
     li.appendChild(menu);
   }
   focusRow(li, primaryFn, "inbox:" + key);
@@ -1895,6 +1954,140 @@ document.getElementById("pause-dlg").addEventListener("close", function () {
   if (pb && !pb.hidden && !pb.disabled && document.activeElement !== pb) pb.focus();
 });
 document.getElementById("pa-submit").onclick = submitPause;
+// —— 放行受保护 PR（#1059）：入口只在带 PR 的 prOpen 行的 ⋯ 菜单（openAllow 记下 PR 号、行上的议题号与触发行
+// key），提交走 POST /api/allow-protected/<PR>（decide / pause 同款 nonce 契约，表单体 pr=<逐字输入的 PR 号>）。
+// 确认按钮只在输入与 PR 号逐字相等时可用（服务端也做同一比较，两道一致）；议题号只进后果文案（真正的映射在
+// 服务端用待办缓存做，页面说的只是快照里看到的那一对）。成功后关弹窗、toast；失败错误行显示服务端原因；关闭
+// （取消、Esc、成功）把焦点还给触发行 ⋯（照 pause 的 paRowKey 办法）。
+// —— Allowing a protected PR (#1059): the entry lives only in a PR-carrying prOpen row's ⋯ menu (openAllow notes
+// the PR number, the row's issue number and the trigger row key); submitting POSTs /api/allow-protected/<PR>
+// (decide / pause's nonce contract, the form body pr=<the verbatim typed number>). The confirm button enables
+// only when the input equals the PR number byte for byte (the server makes the same comparison — both sides
+// agree); the issue number only feeds the consequence text (the real mapping is the server's, through the to-do
+// cache — the page only quotes the pair the snapshot showed). Success closes the dialog and toasts; failure puts
+// the server's reason in the error line; closing (cancel, Esc, success) hands focus back to the trigger row's ⋯
+// (pause's paRowKey approach).
+var apPr = null;
+var apIssue = null;
+var apRowKey = null;
+var apBusy = false;
+var apSeq = 0;
+// busy 置位时锁输入与两个按钮；解锁时确认按钮回到「逐字相等」的判定上。 / While busy the input and both buttons
+// lock; on unlock the confirm button falls back to the byte-equality test.
+function setAllowBusy(busy) {
+  document.getElementById("ap-pr").disabled = busy;
+  document.getElementById("ap-close").disabled = busy;
+  document.getElementById("ap-submit").disabled = busy || document.getElementById("ap-pr").value !== apPr;
+}
+// 打开弹窗：PR 号不过 isIssueNum 不开；先复位控件（输入清空、确认按钮禁用、错误行收起）、记下 PR 号 / 议题号 /
+// 触发行 key 再 showModal；标题与后果的占位整串换。 / Opening the dialog: a PR number failing isIssueNum never
+// opens; controls reset (input emptied, confirm disabled, error line hidden), the PR number / issue number /
+// trigger row key noted, then showModal; the title's and consequence's placeholders swap whole.
+function openAllow(prId, issue, rowKey) {
+  if (!isIssueNum(prId)) return;
+  apSeq++;
+  apPr = String(prId);
+  apIssue = issue === undefined ? null : String(issue);
+  apRowKey = rowKey === undefined ? null : String(rowKey);
+  apBusy = false;
+  var input = document.getElementById("ap-pr");
+  input.value = "";
+  setAllowBusy(false);
+  var err = document.getElementById("ap-error");
+  err.textContent = "";
+  err.hidden = true;
+  document.getElementById("ap-heading").textContent = AP.title.split("{n}").join("#" + apPr);
+  document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join("#" + apPr).split("{i}").join("#" + (apIssue ?? ""));
+  document.getElementById("ap-pr-label-text").textContent = AP.prLabel;
+  document.getElementById("allow-dlg").showModal();
+}
+// 提交放行：输入与 PR 号逐字相等才往下走；点下这一刻定格（subPr / subTyped 先捕获，busy 置位锁死控件），nonce
+// 回来后拼请求只用捕获值。失败照 decide 的 pauseFail 模式：非 ok 响应转成带 shown 的拒绝直达 catch（服务端在
+// 路由之前拒掉的请求回 text/plain）；网络错误显示「操作失败」。成功关弹窗、toast（弹窗已被更新的成功不重复
+// 关）。 / Submitting the allow: the input must equal the PR number byte for byte before anything moves;
+// everything freezes at the click (subPr / subTyped captured up front, busy set locking the controls) and the
+// request is built only from the captured values once the nonce returns. Failure follows decide's pauseFail
+// pattern: a non-ok response becomes a rejection carrying shown, straight to catch (requests the server turns
+// away before the route answer text/plain); a network error shows "action failed". Success closes the dialog and
+// toasts (a superseded success doesn't re-close).
+function submitAllow() {
+  if (apPr === null || apBusy) return;
+  var subPr = apPr;
+  var subTyped = document.getElementById("ap-pr").value;
+  if (subTyped !== subPr) return;
+  var seq = apSeq;
+  apBusy = true;
+  setAllowBusy(true);
+  function allowFail(r) {
+    return r.text().then(function (b) {
+      var msg = b;
+      try {
+        var j = JSON.parse(b);
+        if (j && typeof j.message === "string") msg = j.message;
+      } catch (e) {}
+      throw { shown: msg || ACT.failed };
+    });
+  }
+  fetch("/api/nonce").then(function (r) {
+    if (!r.ok) return allowFail(r);
+    return r.json();
+  }).then(function (n) {
+    // 请求行与请求体只用点下时刻捕获的 subPr / subTyped。 / The request line and body only ever use the
+    // click-time subPr / subTyped.
+    return fetch("/api/allow-protected/" + encodeURIComponent(subPr), {
+      method: "POST",
+      headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
+      body: "pr=" + encodeURIComponent(subTyped)
+    });
+  }).then(function (r) {
+    if (!r.ok) return allowFail(r);
+    return r.json();
+  }).then(function (out) {
+    if (out.ok) {
+      if (seq === apSeq) {
+        apBusy = false;
+        setAllowBusy(false);
+        document.getElementById("allow-dlg").close();
+      }
+      toast(AP.toast.split("{n}").join("#" + subPr));
+    } else if (seq === apSeq) {
+      apBusy = false;
+      setAllowBusy(false);
+      showAllowError(typeof out.message === "string" ? out.message : ACT.failed);
+    }
+  }).catch(function (err) {
+    if (seq === apSeq) {
+      apBusy = false;
+      setAllowBusy(false);
+      showAllowError(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+    }
+  });
+}
+function showAllowError(msg) {
+  var el = document.getElementById("ap-error");
+  el.textContent = msg;
+  el.hidden = false;
+}
+// 输入实时判定：逐字相等才点亮确认按钮（busy 时不动）。 / Live input check: the confirm button lights up on byte
+// equality only (untouched while busy).
+document.getElementById("ap-pr").addEventListener("input", function () {
+  if (apBusy) return;
+  document.getElementById("ap-submit").disabled = document.getElementById("ap-pr").value !== apPr;
+});
+// 关闭（取消按钮、Esc 的原生行为、提交成功后由脚本 close）把焦点还给触发行的 ⋯：照 pause 的 close 监听，按
+// apRowKey 现查（行被重绘换掉也能找回来）；没有触发行 key 就停在原地。 / Closing (the cancel button, Esc's
+// native behavior, a script close after a successful submit) hands focus back to the trigger row's ⋯: pause's
+// close listener, looked up fresh by apRowKey (surviving redraws); no trigger key leaves focus where it is.
+document.getElementById("ap-close").onclick = function () {
+  document.getElementById("allow-dlg").close();
+};
+document.getElementById("allow-dlg").addEventListener("close", function () {
+  if (apRowKey === null) return;
+  var row = inboxRowByKey(apRowKey);
+  var b = row && row.querySelector(".ib-more");
+  if (b && !b.disabled && document.activeElement !== b) b.focus();
+});
+document.getElementById("ap-submit").onclick = submitAllow;
 // —— 设置页（#1058）：数据来自 GET /api/settings（开着的议题 + only.txt 当前名单，only 为 null 表示还没有文
 // 件），保存走 POST /api/scope（同 decide / pause 的 nonce 契约）。列表、标题、差异全部 createElement /
 // textContent：标题是 forge 数据、名单来自本地不可信文件，都不走 HTML 字符串拼接。

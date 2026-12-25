@@ -157,7 +157,7 @@ export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoSta
   const { forge } = makeForge({ comments: commentsFor(), echo: true });
   const todo = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
   todo.refresh();
-  const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh() };
+  const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh() };
   return { forge, todo, manage };
 };
 

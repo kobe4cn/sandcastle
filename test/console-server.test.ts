@@ -598,6 +598,101 @@ describe("startConsole", () => {
     }
   });
 
+  it("放行受保护 PR 弹窗与入口：后果写清打标签的是议题、输入 PR 号逐字相等才可确认、⋯ 菜单只在带 PR 的 prOpen 行、提交定格（#1059 验收标准 3）", () => {
+    const page = consolePage();
+    // 弹窗本体照 pause-dlg / scope-dlg：原生 <dialog>，后果说明、错误行、按钮组沿用同一批 class。 / The dialog
+    // body mirrors pause-dlg / scope-dlg: a native <dialog>, the consequence sentence, the error line and the
+    // buttons reusing the same classes.
+    expect(page).toContain('<dialog id="allow-dlg" class="dlg" aria-labelledby="ap-heading">');
+    expect(page).toContain('<p class="dc-cons" id="ap-cons-text"></p>');
+    expect(page).toContain('<p class="dc-error" id="ap-error" hidden></p>');
+    // PR 号输入框：初始焦点落在输入框上（这里没有勾选框可误触，打数字无害，Esc 总能取消）。 / The PR number
+    // input: initial focus sits on it (no checkbox to mistick here, typing digits is harmless, Esc always
+    // cancels).
+    expect(page).toContain('<input type="text" id="ap-pr" autocomplete="off" inputmode="numeric" autofocus>');
+    // 确认按钮初始禁用；输入框样式照 #dc-text（#1059）。 / The confirm button starts disabled; the input's style
+    // follows #dc-text (#1059).
+    expect(page).toContain('<button id="ap-submit" type="button" disabled>');
+    expect(consoleStyle()).toContain("#ap-pr { width:100%; box-sizing:border-box;");
+    // 文案走隐藏 span（vitest 固定中文）：标题与后果带占位，后果写明打放行标签的是议题本体、只放行指引
+    // Protected 列的路径、不会自动合并。 / Copy rides the hidden spans (vitest pins Chinese): title and
+    // consequence carry placeholders, the consequence naming the issue as the label's target, the guide's
+    // Protected paths as the scope, and no auto-merge.
+    expect(page).toContain('<span id="ap-title" hidden>放行受保护 PR {n}</span>');
+    expect(page).toContain('<span id="ib-allow" hidden>放行受保护 PR</span>');
+    expect(page).toContain("<span id=\"ap-cons\" hidden>确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected，受保护路径放行以它为准），并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，合并条件不变。</span>");
+    expect(page).toContain('<span id="ap-pr-label" hidden>输入这条 PR 的号码以确认：</span>');
+    expect(page).toContain('<span id="ap-toast" hidden>已放行 PR #{n}</span>');
+    // 弹窗文字全走 textContent（PR / 议题号来自快照，不可信），{n} / {i} 用 split().join() 整串换。 / All dialog
+    // text goes through textContent (the PR / issue numbers come from the snapshot, untrusted), {n} / {i}
+    // swapped whole via split().join().
+    expect(page).toContain('document.getElementById("ap-heading").textContent = AP.title.split("{n}").join("#" + apPr);');
+    expect(page).toContain('document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join("#" + apPr).split("{i}").join("#" + (apIssue ?? ""));');
+    // 打开弹窗：PR 号不过 isIssueNum 不开；每次打开先复位（输入清空、错误行收起）。 / Opening: a PR number
+    // failing isIssueNum never opens; every open resets first (the input emptied, the error line hidden).
+    expect(page).toContain("function openAllow(prId, issue, rowKey) {");
+    expect(page).toContain('document.getElementById("allow-dlg").showModal();');
+    expect(page).toContain('input.value = "";');
+    expect(page).toContain('err.textContent = "";');
+    // 确认按钮只在输入与 PR 号逐字相等时可用：busy 时锁死，解锁回到逐字相等判定，输入监听实时判定。 / The
+    // confirm button enables only when the input equals the PR number byte for byte: locked while busy, back to
+    // the byte-equality test on unlock, judged live by the input listener.
+    expect(page).toContain("document.getElementById(\"ap-submit\").disabled = busy || document.getElementById(\"ap-pr\").value !== apPr;");
+    expect(page).toContain('document.getElementById("ap-submit").disabled = document.getElementById("ap-pr").value !== apPr;');
+    // 入口只在带 PR 的 prOpen 行的 ⋯ 菜单里（议题号畸形的服务端也会拒绝，菜单只做第一道筛）。 / The entry lives
+    // only in a PR-carrying prOpen row's ⋯ menu (a malformed issue number is still refused server-side — the
+    // menu is only the first sieve).
+    expect(page).toContain('if (it.kind === "prOpen" && it.pr && isIssueNum(String(it.pr.id))) {');
+    expect(page).toContain("openAllow(String(it.pr.id), String(it.issue), key);");
+    // 提交契约：先取一次性 nonce 再 POST /api/allow-protected/<PR>（nonce 放 x-sandpipe-nonce 头），表单体
+    // pr=<逐字输入的号>；输入与 PR 号逐字相等才提交。 / The submit contract: a fresh one-time nonce before
+    // POSTing /api/allow-protected/<PR> (the nonce in the x-sandpipe-nonce header), the form body pr=<the
+    // verbatim typed number>; the input must equal the PR number byte for byte before submitting.
+    const sub = page.slice(page.indexOf("function submitAllow()"), page.indexOf("function showAllowError"));
+    expect(sub.length).toBeGreaterThan(0);
+    expect(sub).toContain('"/api/allow-protected/" + encodeURIComponent(subPr)');
+    expect(sub).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');
+    expect(sub).toContain('body: "pr=" + encodeURIComponent(subTyped)');
+    expect(sub).toContain("if (subTyped !== subPr) return;");
+    // 点下定格：subPr / subTyped 在置 busy 之前捕获，请求拼装只用捕获值。 / Everything freezes at the click:
+    // subPr / subTyped captured before busy sets, the request built only from the captured values.
+    expect(sub.indexOf("var subTyped =")).toBeLessThan(sub.indexOf("apBusy = true;"));
+    // 两步请求都先看 r.ok；非 ok 走 r.text() → JSON.parse 取 message。 / Both steps check r.ok first; a non-ok
+    // response goes through r.text() → JSON.parse for message.
+    expect(sub).toContain("if (!r.ok) return allowFail(r);");
+    expect(sub).toContain("JSON.parse(b)");
+    // 不可信输入（PR / 议题号、服务端原因）：放行整段脚本不碰 innerHTML。 / Untrusted input (the PR / issue
+    // numbers, the server's reason): the whole allow script never touches innerHTML.
+    const fn = page.slice(page.indexOf("var apPr = null;"), page.indexOf('document.getElementById("ap-submit").onclick = submitAllow;'));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn).not.toContain("innerHTML");
+    // 关闭（取消、Esc、成功）焦点回触发行 ⋯：按 apRowKey 现查（照 pause 的办法，重绘换行也能找回）。 /
+    // Closing (cancel, Esc, success) hands focus to the trigger row's ⋯: looked up fresh by apRowKey (pause's
+    // approach, surviving redraws).
+    expect(page).toContain('document.getElementById("allow-dlg").addEventListener("close", function () {');
+    expect(page).toContain("var row = inboxRowByKey(apRowKey);");
+    // 成功 toast 用短文案（服务端的如实长消息留在弹窗错误行的职责之外——放行成功后弹窗已关）。 / The success
+    // toast uses the short copy (the server's long honest message has no dialog error line left to fill — the
+    // dialog is closed on success).
+    expect(page).toContain('toast(AP.toast.split("{n}").join("#" + subPr));');
+  });
+
+  it("放行受保护 PR 弹窗英文文案（#1059）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      // 隐藏 span 过 escapeHtml，撇号是 &#39;，浏览器 textContent 还原成 '。 / The hidden span is HTML-escaped, so
+      // the apostrophe is &#39; in the markup and textContent turns it back into '.
+      expect(page).toContain('<span id="ap-title" hidden>Allow protected PR {n}</span>');
+      expect(page).toContain('<span id="ib-allow" hidden>Allow protected PR</span>');
+      expect(page).toContain("<span id=\"ap-cons\" hidden>Confirming adds the allow label (sandcastle:allow-protected — the protected-path grant keys off it) to this PR&#39;s linked issue #{i} and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges; merge conditions are unchanged.</span>");
+      expect(page).toContain("<span id=\"ap-pr-label\" hidden>Type this PR&#39;s number to confirm: </span>");
+      expect(page).toContain('<span id="ap-toast" hidden>PR #{n} allowed</span>');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("设置页（#1058 验收标准 3）：勾选列表与确认弹窗、保存按钮与 toast，占位说明移除；设置区块不再有 maxParallel / 启停控制入口", () => {
     const page = consolePage();
     // 占位说明被真面板替换。 / The placeholder note is replaced by the real panel.

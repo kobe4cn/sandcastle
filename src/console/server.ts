@@ -191,10 +191,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // body stops being received.
       res.on("finish", () => req.destroy());
     };
-    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope";
+    const formAction = action === "decide" || action === "issue-pause" || action === "issue-unpause" || action === "scope" || action === "allow-protected";
     if (formAction && !(headerOne(req.headers["content-type"]) ?? "").startsWith("application/x-www-form-urlencoded")) {
       cutAfterAnswer();
-      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复与设置页保存只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume and the settings-page save only take a form (application/x-www-form-urlencoded)"));
+      deny(res, 415, t("sandpipe ui：decide、暂停 / 恢复、放行与设置页保存只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide, pause / resume, allow and the settings-page save only take a form (application/x-www-form-urlencoded)"));
       return;
     }
     const form = await readBody(req, BODY_LIMIT_BYTES);
@@ -553,15 +553,16 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // into the snapshot's deps field.
   const depsP = await depsPanelFor(root, { loadProject: loadOnce });
   let maxParallel: number | null = null;
-  // 人工决定与暂停 / 恢复的依赖（#1004、#1057 共用的 ManageDeps）：forge 过控制台脱敏，viewer 在启动时解析一次
-  // （失败就不给 manage，decide 与暂停 / 恢复的路由都回 503）——只这一步同步连 forge、在 listen 之前，比 gather
-  // 的四次列议题快得多。labels 整包传入（含 picked，暂停 = 摘它、恢复 = 加回）。refresh 接待办面板：
-  // 决定成功后立刻刷新，不用等下一轮定时拉取。
-  // The manual decision's and pause / resume's deps (the ManageDeps shared by #1004 and #1057): the forge goes
-  // through the console's redaction and viewer resolves once at startup (a failure hands over no manage, the decide
-  // and pause / resume routes all answer 503) — the only synchronous forge call before listen, far quicker than
-  // gather's four listings. labels goes in whole (picked included: pause removes it, resume adds it back). refresh
-  // is the to-do panel: a successful decision refreshes right away instead of waiting for the next timed pull.
+  // 人工决定与暂停 / 恢复、放行受保护 PR 的依赖（#1004、#1057、#1059 共用的 ManageDeps）：forge 过控制台脱敏，
+  // viewer 在启动时解析一次（失败就不给 manage，这些路由都回 503）——只这一步同步连 forge、在 listen 之前，比
+  // gather 的四次列议题快得多。labels 整包传入（含 picked，暂停 = 摘它、恢复 = 加回；含 allowProtected，放行 =
+  // 给议题加它）。refresh 接待办面板：决定成功后立刻刷新，不用等下一轮定时拉取。
+  // The manual decision's, pause / resume's and allow-protected-PR's deps (the ManageDeps shared by #1004, #1057
+  // and #1059): the forge goes through the console's redaction and viewer resolves once at startup (a failure hands
+  // over no manage, all those routes answer 503) — the only synchronous forge call before listen, far quicker than
+  // gather's four listings. labels goes in whole (picked included: pause removes it, resume adds it back;
+  // allowProtected included: allow adds it to the issue). refresh is the to-do panel: a successful decision
+  // refreshes right away instead of waiting for the next timed pull.
   let manage: ManageDeps | undefined;
   try {
     const project = await loadOnce();
@@ -572,6 +573,10 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
       viewer: project.forge.viewerLogin(),
       agentLogin: project.agentLogin,
       refresh: () => panel.refresh(),
+      // 放行受保护 PR（#1059）经待办缓存把 PR 号映射回关联议题：只读缓存 getter，绝不在这里碰平台。
+      // Allowing a protected PR (#1059) maps the PR number back to its linked issue through the to-do cache: a
+      // read-only cache getter, the platform is never touched here.
+      todo: () => panel.state(),
     };
   } catch {
     // 配置读不到或身份取不到：maxParallel 保持 null、manage 缺省（这些路由回 503），服务照常起。
