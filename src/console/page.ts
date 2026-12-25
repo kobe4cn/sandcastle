@@ -801,12 +801,13 @@ function inboxRowByKey(key) {
   return null;
 }
 // 跨 2 秒重绘保留行内控件焦点（§8：菜单要能 Tab 到达，不能每帧把焦点甩回 body）：重绘前若焦点在某收件箱行的
-// 主按钮 / ⋯ / 菜单项上，记下行键和它在本行控件里的序号；重绘后按行键找回同一行、focus 同序号控件，找不到就不
-// 动。只管收件箱内部，全局 focusedRowKey / restoreRowFocus 的语义不变。 / Keep in-row control focus across the
-// 2-second redraw (§8: the menu must stay Tab-reachable instead of dropping focus to body every frame): before
-// the redraw, if focus sits on an inbox row's primary button / ⋯ / menu item, note the row key and that
-// control's index within the row; afterwards find the same row by key and focus the control at that index,
-// leaving things be when it's gone. Inbox-only: the global focusedRowKey / restoreRowFocus semantics stay put.
+// 主按钮 / ⋯ / 菜单项（或行本身，序号记 -1）上，记下行键和它在本行控件里的序号；重绘后按行键找回同一行、
+// focus 同序号控件，找不到就不动。只管收件箱内部，全局 focusedRowKey / restoreRowFocus 的语义不变。
+// Keep in-row control focus across the 2-second redraw (§8: the menu must stay Tab-reachable instead of
+// dropping focus to body every frame): before the redraw, if focus sits on an inbox row's primary button / ⋯ /
+// menu item (or the row itself, index -1), note the row key and that control's index within the row; afterwards
+// find the same row by key and focus the control at that index, leaving things be when it's gone. Inbox-only:
+// the global focusedRowKey / restoreRowFocus semantics stay put.
 var INBOX_CONTROLS = ".ib-primary, .ib-more, .ib-menu button";
 function inboxFocusNow() {
   var a = document.activeElement;
@@ -814,9 +815,10 @@ function inboxFocusNow() {
   if (!a || !list || !list.contains(a)) return null;
   for (var i = 0; i < list.children.length; i++) {
     var row = list.children[i];
-    if (!row.contains(a) || row === a) continue;
+    if (!row.contains(a)) continue;
     var rowKey = row.getAttribute("data-row-key");
     if (!rowKey || rowKey.indexOf("inbox:") !== 0) return null;
+    if (row === a) return { key: rowKey.slice(6), at: -1 };
     var controls = row.querySelectorAll(INBOX_CONTROLS);
     for (var j = 0; j < controls.length; j++) {
       if (controls[j] === a) return { key: rowKey.slice(6), at: j };
@@ -829,7 +831,7 @@ function inboxFocusBack(keep) {
   if (keep === null) return;
   var row = inboxRowByKey(keep.key);
   if (!row) return;
-  var c = row.querySelectorAll(INBOX_CONTROLS)[keep.at];
+  var c = keep.at < 0 ? row : row.querySelectorAll(INBOX_CONTROLS)[keep.at];
   if (c && document.activeElement !== c) c.focus();
 }
 function closeInboxMenu(backToTrigger) {
@@ -913,9 +915,14 @@ function inboxRow(it, key) {
   primary.type = "button";
   primary.className = "ib-primary" + (act ? " ib-primary-act" : "");
   primary.textContent = usePr ? IB.openPr : IB.open;
+  // 没有可用链接（主按钮已禁用）时行上 Enter 也不标已读；标已读后立即重绘，未读点和标签页标题与菜单「标为
+  // 已读」一样当场更新。 / With no usable link (primary disabled) an Enter on the row doesn't mark read either;
+  // after marking, redraw at once so the unread dot and tab title update on the spot like the menu's "mark read".
   var openTarget = function () {
+    if (!target) return;
     markReadKey(key, true);
-    if (target) window.open(target, "_blank", "noopener");
+    if (last) renderInbox(last);
+    window.open(target, "_blank", "noopener");
   };
   if (!target) primary.disabled = true;
   else primary.onclick = openTarget;

@@ -288,6 +288,13 @@ describe("startConsole", () => {
     expect(render.indexOf("var keep = inboxFocusNow();")).toBeGreaterThan(0);
     expect(render.indexOf("var keep = inboxFocusNow();")).toBeLessThan(render.indexOf('list.textContent = "";'));
     expect(render.indexOf("inboxFocusBack(keep);")).toBeGreaterThan(render.indexOf("list.appendChild(inboxRow(it, key));"));
+    // 主按钮 / 行上 Enter（§1 点主按钮即已读）：没有可用链接时直接 return、不标已读；标已读后立即重绘，未读点
+    // 和 (N) Sandcastle 与菜单「标为已读」一样当场更新。 / Primary button / Enter on the row (§1: the primary
+    // button marks read): with no usable link it returns without marking; after marking it redraws at once, so
+    // the unread dot and (N) Sandcastle update on the spot just like the menu's "mark read".
+    expect(page).toContain(
+      'var openTarget = function () {\n    if (!target) return;\n    markReadKey(key, true);\n    if (last) renderInbox(last);\n',
+    );
     // 超时（§1）标「已超时」+ 等待时长；标签页标题 (N) Sandcastle / Sandcastle。 / Overdue (§1) gets an
     // "overdue" flag next to the wait; the tab title reads (N) Sandcastle / Sandcastle.
     expect(page).toContain('over.className = "ib-overdue"');
