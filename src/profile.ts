@@ -22,6 +22,7 @@ import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
 import { DEFAULT_NOTIFY_THRESHOLDS, type NotifyThresholds } from "./notify-policy.ts";
+import type { NotifyTarget, ResolvedNotifyTarget } from "./notify-targets.ts";
 import { limitedPodman } from "./sandbox/podman.ts";
 // 只引类型（#515）：ecs.ts 值导入本模块的 configDir，值导入回去会循环。 / Type-only (#515): ecs.ts value-imports this
 // module's configDir; a value import back would be circular.
@@ -391,12 +392,21 @@ export interface ProjectProfile {
    * digestAt 是每日待办汇总的发送时间（#699）：本地时间 HH:MM，false 关闭，不写为 "09:00"。
    * dedupeMinutes / remindStuckHours / remindPrHours / remindEveryHours 是通知分级催办的四个阈值（#1011，ADR 0020）：
    * 正数，单位分钟 / 小时，不写用默认 60 / 4 / 2 / 24。
+   * targets 是多目标推送（#1013，ADR 0020）：一组目标，各带 format（generic / slack / feishu）、URL 所在的 env 变量名、
+   * 可选的飞书签名密钥变量名 secretEnv 和最低推送级别 minLevel（action / remind / info，缺省 remind）；URL 和密钥都
+   * 只从 .sandcastle/.env（或宿主机同名变量）读、不写进配置文件。不写 targets 时由 env 合成一个 generic 目标
+   * （minLevel info），旧的单 webhook 配置照旧可用。
    * Proactive notifications (webhook, optional): the URL comes from the .sandcastle/.env variable named by env (nothing is sent when unset); it never goes into the config file.
    * digestAt is when the daily to-do digest is sent (#699): local-time HH:MM, false to disable, "09:00" when unset.
    * dedupeMinutes / remindStuckHours / remindPrHours / remindEveryHours are the four grading / reminder thresholds (#1011, ADR 0020):
    * positive numbers, minutes / hours, defaulting to 60 / 4 / 2 / 24 when unset.
+   * targets is multi-target push (#1013, ADR 0020): a group of targets, each with a format (generic / slack / feishu), the env variable
+   * holding its URL, an optional Feishu signing-secret variable secretEnv and a minimum push level minLevel (action / remind / info,
+   * "remind" when unset); URLs and secrets are only read from .sandcastle/.env (or the same-named host variable) and never go into
+   * the config file. Without targets, one generic target is synthesized from env (minLevel info), keeping the old single-webhook
+   * config working as before.
    */
-  notify?: { env?: string; digestAt?: string | false; dedupeMinutes?: number; remindStuckHours?: number; remindPrHours?: number; remindEveryHours?: number };
+  notify?: { env?: string; digestAt?: string | false; dedupeMinutes?: number; remindStuckHours?: number; remindPrHours?: number; remindEveryHours?: number; targets?: NotifyTarget[] };
 
   /**
    * agent 的 GitHub 凭据（可选，#185 / #188）：宿主机用 GitHub App 的私钥签只限当前仓库的安装 token，
@@ -570,8 +580,8 @@ export type Project = Required<
   browser: { pagePaths: RegExp[] };
   protectedPaths: RegExp[];
   trustedAuthors: string[];
-  /** 主动通知解析后带出：env 的变量名、digestAt（每日待办汇总时间，#699；false 关闭，默认 "09:00" 本地时间）、四个通知阈值（#1011，不写用默认 60 / 4 / 2 / 24）。 / Proactive notifications carried over: env's variable name, digestAt (daily digest time, #699; false disables, default "09:00" local time), and the four notification thresholds (#1011, defaulting to 60 / 4 / 2 / 24 when unset). */
-  notify: { env: string; digestAt: string | false } & NotifyThresholds;
+  /** 主动通知解析后带出：env 的变量名、digestAt（每日待办汇总时间，#699；false 关闭，默认 "09:00" 本地时间）、四个通知阈值（#1011，不写用默认 60 / 4 / 2 / 24）、targets（多目标推送，#1013：没写时由 env 合成一个 minLevel info 的 generic 目标，写了时逐项校验、minLevel 缺省补 "remind"）。 / Proactive notifications carried over: env's variable name, digestAt (daily digest time, #699; false disables, default "09:00" local time), the four notification thresholds (#1011, defaulting to 60 / 4 / 2 / 24 when unset), and targets (multi-target push, #1013: one minLevel-info generic target synthesized from env when unset; when set, each entry validated and minLevel defaulting to "remind"). */
+  notify: { env: string; digestAt: string | false; targets: ResolvedNotifyTarget[] } & NotifyThresholds;
   /** agentApp 解析后保持可选（privateKeyPath 已展开 ~）；agentLogin = agentLogin ?? agentApp.botLogin，转小写。 / agentApp stays optional once resolved (~ expanded in privateKeyPath); agentLogin = agentLogin ?? agentApp.botLogin, lowercased. */
   agentApp?: ProjectProfile["agentApp"];
   agentLogin?: string;
@@ -664,6 +674,52 @@ export function resolveNotifyThreshold(raw: number | undefined, field: string, f
     throw new Error(`${CONFIG_FILE}${t("：", ": ")}${t(`${field} 要是正数`, `${field} must be a positive number`)}`);
   }
   return raw;
+}
+
+/**
+ * 校验并解析 notify.targets（#1013，多目标推送，ADR 0020）：不写时由 notify.env 合成一个 minLevel info 的 generic
+ * 目标——旧的单 webhook 配置行为不变（policyNotifier 只拦 info 级、放 digest / test 过去，合成目标用 remind 会把
+ * 每日摘要丢掉，见本票的 decided 评论）；写了必须是非空数组，每项的 format / minLevel 取值合法、env / secretEnv
+ * 匹配环境变量名（大写字母或下划线开头，只含大写字母、数字、下划线），minLevel 缺省补 "remind"。错误信息带字段
+ * 路径和下标，写法照 resolveDigestAt。
+ * Validates and resolves notify.targets (#1013, multi-target push, ADR 0020): unset synthesizes one minLevel-info
+ * generic target from notify.env — the old single-webhook config keeps behaving exactly as before (policyNotifier only
+ * drops info-level events and lets digest / test through, so a synthesized target on remind would swallow the daily
+ * digest; see this ticket's decided comment); set, it must be a non-empty array whose entries carry a valid format /
+ * minLevel and env / secretEnv names matching an environment variable (leading uppercase letter or underscore, only
+ * uppercase letters, digits and underscores), with minLevel defaulting to "remind". The error message carries the field
+ * path and index, in resolveDigestAt's style.
+ */
+export function resolveNotifyTargets(raw: NotifyTarget[] | undefined, env: string): ResolvedNotifyTarget[] {
+  if (raw === undefined) return [{ format: "generic", env, minLevel: "info" }];
+  const bad = (message: string): never => {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${message}`);
+  };
+  if (!Array.isArray(raw) || raw.length === 0) bad(t("notify.targets 要是非空数组", "notify.targets must be a non-empty array"));
+  const envName = (key: string, at: string): string => {
+    if (typeof key !== "string" || !/^[A-Z_][A-Z0-9_]*$/.test(key)) {
+      bad(t(`${at} 要是合法的环境变量名（大写字母、数字、下划线，不以数字开头）`, `${at} must be a valid environment variable name (uppercase letters, digits, underscores; no leading digit)`));
+    }
+    return key;
+  };
+  return raw.map((target, i) => {
+    const at = `notify.targets[${i}]`;
+    if (typeof target !== "object" || target === null || Array.isArray(target)) bad(t(`${at} 要是对象`, `${at} must be an object`));
+    if (target.format !== "generic" && target.format !== "slack" && target.format !== "feishu") {
+      bad(t(`${at}.format 要是 generic、slack 或 feishu 之一`, `${at}.format must be one of generic, slack or feishu`));
+    }
+    const env = envName(target.env, `${at}.env`);
+    if (target.secretEnv !== undefined) envName(target.secretEnv, `${at}.secretEnv`);
+    if (target.minLevel !== undefined && target.minLevel !== "action" && target.minLevel !== "remind" && target.minLevel !== "info") {
+      bad(t(`${at}.minLevel 要是 action、remind 或 info 之一`, `${at}.minLevel must be one of action, remind or info`));
+    }
+    return {
+      format: target.format,
+      env,
+      ...(target.secretEnv !== undefined ? { secretEnv: target.secretEnv } : {}),
+      minLevel: target.minLevel ?? "remind",
+    };
+  });
 }
 
 /**
@@ -846,6 +902,7 @@ export function resolveProject(p: ProjectProfile): Project {
   // (remedyMountPolicy), so non-minimal configs remedy too; custom sandboxes (ECS-marked included) get undefined,
   // shouldRemedy keeps skipping their remedy, and the wiring fails closed.
   const remedySandbox = p.sandbox === undefined ? defaultSandbox(remedyMountPolicy(runPolicy), hasDeclaredServices(isolation.services)) : undefined;
+  const notifyEnv = p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK";
   return {
     forge: p.forge ?? githubForge(),
     remote: p.remote ?? "origin",
@@ -885,7 +942,8 @@ export function resolveProject(p: ProjectProfile): Project {
     protectedPaths: p.protectedPaths ?? [],
     trustedAuthors: p.trustedAuthors ?? [],
     notify: {
-      env: p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK",
+      env: notifyEnv,
+      targets: resolveNotifyTargets(p.notify?.targets, notifyEnv),
       digestAt: resolveDigestAt(p.notify?.digestAt),
       dedupeMinutes: resolveNotifyThreshold(p.notify?.dedupeMinutes, "notify.dedupeMinutes", DEFAULT_NOTIFY_THRESHOLDS.dedupeMinutes),
       remindStuckHours: resolveNotifyThreshold(p.notify?.remindStuckHours, "notify.remindStuckHours", DEFAULT_NOTIFY_THRESHOLDS.remindStuckHours),

@@ -113,10 +113,52 @@ describe("resolveProject", () => {
     expect([q.labels.noAccept, q.labels.acceptFailed]).toEqual(["sandcastle:no-accept", "review-failed"]);
   });
 
-  it("notify 不写时用默认变量名、写了只覆盖给的字段；四个通知阈值不写用默认 60 / 4 / 2 / 24（#1011）", () => {
-    expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24 });
-    expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24 });
-    expect(resolveProject({ ...minimal, notify: {} }).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24 });
+  it("notify 不写时用默认变量名、写了只覆盖给的字段；四个通知阈值不写用默认 60 / 4 / 2 / 24（#1011）；targets 不写时由 env 合成一个 minLevel info 的 generic 目标（#1013）", () => {
+    expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24, targets: [{ format: "generic", env: "SANDPIPE_NOTIFY_WEBHOOK", minLevel: "info" }] });
+    expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24, targets: [{ format: "generic", env: "MY_WEBHOOK", minLevel: "info" }] });
+    expect(resolveProject({ ...minimal, notify: {} }).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24, targets: [{ format: "generic", env: "SANDPIPE_NOTIFY_WEBHOOK", minLevel: "info" }] });
+  });
+
+  it("notify.targets 写了就用它、逐项带出，minLevel 缺省补 remind、写了原样保留（#1013）", () => {
+    const p = resolveProject({
+      ...minimal,
+      notify: { targets: [{ format: "slack", env: "SLACK_URL" }, { format: "feishu", env: "FEISHU_URL", secretEnv: "FEISHU_SIG", minLevel: "action" }] },
+    });
+    expect(p.notify.targets).toEqual([
+      { format: "slack", env: "SLACK_URL", minLevel: "remind" },
+      { format: "feishu", env: "FEISHU_URL", secretEnv: "FEISHU_SIG", minLevel: "action" },
+    ]);
+    // 写了 targets 时 notify.env 不再合成目标；没写 env 仍取默认变量名。
+    // With targets written, notify.env synthesizes no target; without env the variable name still defaults.
+    expect(resolveProject({ ...minimal, notify: { targets: [{ format: "generic", env: "ONLY" }] } }).notify.targets).toEqual([{ format: "generic", env: "ONLY", minLevel: "remind" }]);
+  });
+
+  // notify.targets 的坏配置：不是数组、空数组、每项的 format / minLevel / env / secretEnv 不合法，按坏配置原样喂给 resolveProject。
+  // Bad notify.targets values: a non-array, an empty array, and per-entry format / minLevel / env / secretEnv violations, fed to resolveProject as the bad config it is.
+  const badTargets: [string, unknown][] = [
+    ["notify.targets 非数组", "targets"],
+    ["notify.targets 空数组", []],
+    ["notify.targets[0].format 不认识", [{ format: "wecom", env: "A" }]],
+    ["notify.targets[0].env 小写", [{ format: "slack", env: "my_url" }]],
+    ["notify.targets[0].env 以数字开头", [{ format: "slack", env: "1_URL" }]],
+    ["notify.targets[0].secretEnv 小写", [{ format: "feishu", env: "A_URL", secretEnv: "bad" }]],
+    ["notify.targets[0].minLevel 不认识", [{ format: "slack", env: "A", minLevel: "urgent" }]],
+    ["notify.targets[0] 不是对象", ["slack"]],
+  ];
+  it.each(badTargets)("%s：报配置错误", (_name, value) => {
+    expect(() => resolveProject({ ...minimal, notify: { targets: value } } as unknown as ProjectProfile)).toThrow(/notify\.targets/);
+  });
+
+  it("英文文案：notify.targets 的数组、format、minLevel、env 各自的报错（#1013）", () => {
+    setTermLanguage("en", {});
+    try {
+      expect(() => resolveProject({ ...minimal, notify: { targets: [] } } as unknown as ProjectProfile)).toThrow("notify.targets must be a non-empty array");
+      expect(() => resolveProject({ ...minimal, notify: { targets: [{ format: "wecom", env: "A" }] } } as unknown as ProjectProfile)).toThrow("must be one of generic, slack or feishu");
+      expect(() => resolveProject({ ...minimal, notify: { targets: [{ format: "slack", env: "a" }] } } as unknown as ProjectProfile)).toThrow("must be a valid environment variable name");
+      expect(() => resolveProject({ ...minimal, notify: { targets: [{ format: "slack", env: "A", minLevel: "urgent" }] } } as unknown as ProjectProfile)).toThrow("must be one of action, remind or info");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   it("notify 的四个阈值写了用写的值（#1011，正数可带小数）", () => {
