@@ -322,6 +322,7 @@ an aria-label and their own data table. -->
 <div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}</span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
 <div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("人工介入次数", "Human interventions")}</span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
 </div>
+<p class="tr-loading" id="tr-loading-note" role="status" hidden></p>
 <section class="card" id="tr-daily-card">
 <div class="card-head"><h2>${label("每日产出", "Daily output")}</h2>
 <div class="seg-ctl" id="tr-range" role="radiogroup" aria-label="${label("时间范围", "Time range")}">
@@ -547,14 +548,14 @@ column headers, the two empty-state reasons, the four state names, and both fetc
 <span id="dp-fetched-fail" hidden>${label("上次成功 {t}", "Last succeeded at {t}")}</span>
 <!-- 趋势页（#1034）的文案（四张卡的名字直接写在骨架里）：计数单位两态、首次过门槛率的百分号、环比「较前 {n} 天」、
 首次过门槛率环比的百分点单位、五类失败名、两图的整图 aria（迷你走势线装饰性 aria-hidden，不配文案）、结论句模板（{c} 类别 / {p} 百分比整串换）、
-空状态两种原因、不满一周注记（括号随语言）、数据表四列表头。分类颜色 --chart-1…5 的顺序固定为
+空状态两个标题与两种原因、加载中提示、环比 sr-only 的变好 / 变差、不满一周注记（括号随语言）、数据表四列表头。分类颜色 --chart-1…5 的顺序固定为
 门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy (the four cards' names sit
 in the skeleton itself): the two count units, the first-pass percent sign, the "vs previous {n} days" delta tail,
 the first-pass delta's percentage-point unit, the five failure-cause names, both figures' whole-figure aria
 (the sparklines are decorative aria-hidden and carry no copy), the verdict template
-({c} category / {p} percent swapped whole), both empty-state reasons, the partial-week note (parentheses
-follow the language) and the tables' four headers. The --chart-1…5 color order is fixed as gate / review /
-limit / transient / other (§5). -->
+({c} category / {p} percent swapped whole), both empty-state titles and reasons, the loading note, the delta's
+sr-only better / worse, the partial-week note (parentheses follow the language) and the tables' four headers.
+The --chart-1…5 color order is fixed as gate / review / limit / transient / other (§5). -->
 <span id="tr-u-count" hidden>${label("个", "")}</span>
 <span id="tr-u-times" hidden>${label("次", "")}</span>
 <span id="tr-u-pct" hidden>${label("%", "%")}</span>
@@ -570,6 +571,11 @@ limit / transient / other (§5). -->
 <span id="tr-verdict" hidden>${label("{c}类失败占比最高（{p}%）。", "{c} failures are the largest share ({p}%).")}</span>
 <span id="tr-empty-none" hidden>${label("最近 {n} 天还没有合并或失败记录。", "No merges or failures in the last {n} days.")}</span>
 <span id="tr-empty-fail" hidden>${label("趋势数据拿不到，稍后再试。", "Trends data is unavailable; try again later.")}</span>
+<span id="tr-loading" hidden>${label("加载中…", "Loading…")}</span>
+<span id="tr-title-none" hidden>${label("趋势还没有数据", "No trends data yet")}</span>
+<span id="tr-title-fail" hidden>${label("趋势数据暂不可用", "Trends unavailable")}</span>
+<span id="tr-better" hidden>${label("变好", "Better")}</span>
+<span id="tr-worse" hidden>${label("变差", "Worse")}</span>
 <span id="tr-partial" hidden>${label("（不满一周）", " (partial)")}</span>
 <span id="tr-h-date" hidden>${label("日期", "Date")}</span>
 <span id="tr-h-merged" hidden>${label("合并的 PR", "Merged PRs")}</span>
@@ -4379,6 +4385,8 @@ function trLabels() {
       dailyAria: label("tr-daily-aria"), failAria: label("tr-fail-aria"),
       verdict: label("tr-verdict"), emptyNone: label("tr-empty-none"), emptyFail: label("tr-empty-fail"),
       partial: label("tr-partial"),
+      titleNone: label("tr-title-none"), titleFail: label("tr-title-fail"),
+      better: label("tr-better"), worse: label("tr-worse"), loading: label("tr-loading"),
     };
   }
   return TR;
@@ -4753,7 +4761,28 @@ function trEmpty(L, fail, days) {
   document.getElementById("tr-daily-body").hidden = true;
   document.getElementById("tr-fail-card").hidden = true;
   document.getElementById("tr-empty").hidden = false;
+  document.getElementById("tr-empty-title").textContent = fail ? L.titleFail : L.titleNone;
   document.getElementById("tr-empty-why").textContent = fail ? L.emptyFail : L.emptyNone.split("{n}").join(String(days));
+}
+// 加载态（#1095）：两张图的 card-body 标 aria-busy 并加降透明度类，role=status 的「加载中…」提示从隐藏
+// span 取文案；on=false 全部还原（旧图在被顶掉时也绝不提前清，见 loadTrends 的序号守卫）。
+// / The loading state (#1095): both figures' card-body get aria-busy and the dimming class, and the
+// role=status "loading" note reads its copy from a hidden span; on=false restores everything (a displaced
+// response never clears early — see loadTrends's sequence guard).
+function trBusy(on) {
+  var bodies = document.querySelectorAll("#tr-daily-body, #tr-fail-card .card-body");
+  for (var i = 0; i < bodies.length; i++) {
+    bodies[i].setAttribute("aria-busy", on ? "true" : "false");
+    bodies[i].setAttribute("class", on ? "card-body tr-busy" : "card-body");
+  }
+  var note = document.getElementById("tr-loading-note");
+  if (on) {
+    note.textContent = trLabels().loading;
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+    note.textContent = "";
+  }
 }
 function loadTrends(days) {
   if (days !== 7 && days !== 30 && days !== 90) return;
@@ -4762,11 +4791,13 @@ function loadTrends(days) {
   for (var i = 0; i < btns.length; i++) {
     var on = btns[i].getAttribute("data-days") === String(days) ? "true" : "false";
     btns[i].setAttribute("aria-checked", on);
+    btns[i].setAttribute("tabindex", on === "true" ? "0" : "-1");
   }
   // 递增序号 + 可见路由双守卫：离开趋势页后到的响应、切档后被顶掉的响应都不画。 / The rising sequence plus the
   // visible-route guard together: a response arriving after leaving the page, or one displaced by a range
   // switch, never draws.
   var seq = ++trendsSeq;
+  trBusy(true);
   var t0 = performance.now();
   fetch("/api/trends?days=" + String(days)).then(function (r) {
     return r.ok ? r.json() : null;
@@ -4777,9 +4808,16 @@ function loadTrends(days) {
       return;
     }
     renderTrends(data, days, t0);
+  }).then(function () {
+    // 加载态在本请求仍持有序号时清（守卫因离开路由而 return 的也算自己的响应）；被顶掉的旧响应不清，
+    // 不然会把新请求刚点亮的加载态灭掉。 / The loading state clears while this request still owns the
+    // sequence (a guard return because the route was left is still its own response); a displaced response
+    // never clears, or it would snuff out the loading state the newer request just lit.
+    if (seq === trendsSeq) trBusy(false);
   }).catch(function () {
     if (seq !== trendsSeq || visibleRoute !== "route-trends") return;
     trEmpty(trLabels(), true, days);
+    trBusy(false);
   });
 }
 // t0 是 loadTrends 在 fetch 前取的 performance.now()：空状态填完或两图与数据表都插入之后才算耗时写进
@@ -4797,6 +4835,10 @@ function renderTrends(data, days, t0) {
   document.getElementById("tr-fail-card").hidden = !has;
   document.getElementById("tr-empty").hidden = has;
   if (!has) {
+    // 空状态标题与 trEmpty 共用一个元素，两条路径都必须写（失败分支会把标题写成「暂不可用」）。
+    // / The empty state's title shares one element with trEmpty, so both paths must write it (the failure
+    // branch flips it to "unavailable").
+    document.getElementById("tr-empty-title").textContent = L.titleNone;
     document.getElementById("tr-empty-why").textContent = L.emptyNone.split("{n}").join(String(days));
     if (typeof t0 === "number") document.getElementById("route-trends").setAttribute("data-render-ms", String(Math.round(performance.now() - t0)));
     return;
