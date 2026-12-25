@@ -206,6 +206,49 @@ main button:disabled { opacity:.5; cursor:not-allowed; }
 #help-keys td { vertical-align:middle; }
 kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-bottom-width:2px; border-radius:4px; padding:0 5px; background:var(--surface-2); color:var(--fg); }
 
+/* ---------- 人工决定弹窗（#1008）：卡片式 radio 选项、后果预览、轻提示 / The decide dialog (#1008): card-style
+   radio options, the consequence preview, the toast ---------- */
+/* 原因块（agent 评论原样展示）：等宽、pre-wrap、超高滚动；长串按字符断行。 / The reason block (the agent's
+   comment verbatim): monospace, pre-wrap, scrolls past a cap; long unbroken runs break per character. */
+.dc-reason { margin:0 0 12px; padding:8px 10px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:12rem; overflow:auto; }
+/* radio 卡竖排（弹窗在 main 外，main button 的样式够不着，这里显式写全）；选中态 --focus 描边加 16% 底再
+   铺一个 ✓ 徽（打回意见 5：深色主题里 6% 底加描边几乎看不出选中，勾选标记 + 更厚的淡底才一眼可辨；token
+   只用已有的 --focus，不加新 token）。键盘焦点圈另有全局 :focus-visible。 / Radio cards stack vertically (the
+   dialog sits outside main, so main button's styles never reach — everything is written out here); selected
+   gets a --focus border over a 16% ground plus a ✓ badge (review note 5: in the dark theme a 6% ground and a
+   border barely read as selected — the check mark over a thicker tint is unmistakable; only the existing
+   --focus token serves, no new token). The keyboard focus ring stays the global :focus-visible. */
+#dc-options { display:flex; flex-direction:column; gap:8px; margin:0 0 12px; }
+.dc-opt { display:flex; align-items:baseline; gap:8px; width:100%; text-align:left; height:auto; min-height:34px; padding:7px 10px; border-radius:var(--r); border:1px solid var(--border-strong); background:var(--surface); font-size:13px; }
+.dc-opt:hover { background:var(--surface-2); }
+.dc-opt[aria-checked="true"] { border-color:var(--focus); background:color-mix(in srgb,var(--focus) 16%,var(--surface)); }
+.dc-opt[aria-checked="true"]::before { content:"✓"; flex:none; font:700 13px/1 var(--mono); color:var(--focus); }
+.dc-opt-key { flex:none; font:12px/1.5 var(--mono); font-weight:700; color:var(--fg); }
+.dc-opt-title { color:var(--fg); font-weight:600; overflow-wrap:anywhere; }
+.dc-opt-note { flex:1; min-width:0; color:var(--muted); overflow-wrap:anywhere; }
+/* 自己写文本框（2000 字上限与 decide 路由的 TEXT_MAX 一致）。 / The write-my-own textbox (the 2000-char cap
+   matches the decide route's TEXT_MAX). */
+#dc-text { width:100%; margin:0 0 12px; padding:8px 10px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface-2); color:var(--fg); font:inherit; resize:vertical; }
+/* 后果预览：琥珀提醒（将要发生的写操作）；错误行红、已决定提示灰。 / The consequence preview: an amber note
+   (the write about to happen); the error line red, the already-decided note muted. */
+.dc-cons { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:13px; overflow-wrap:anywhere; }
+.dc-error { margin:0 0 12px; color:var(--action); font-size:13px; overflow-wrap:anywhere; }
+.dc-decided { margin:0 0 12px; color:var(--muted); font-size:13px; }
+.dc-btns { display:flex; justify-content:flex-end; gap:8px; }
+.dc-btns button { height:30px; padding:0 12px; border-radius:var(--r); border:1px solid var(--border-strong); background:var(--surface); font-size:13px; }
+.dc-btns button:hover { background:var(--surface-2); }
+/* 提交是实心主动作（与收件箱需要动作的主按钮同一套：底 --fg、字 --bg）。 / Submit is the solid primary (the
+   same set as the inbox's action-level primary: a --fg ground with --bg text). */
+#dc-submit { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+#dc-submit:hover { background:var(--fg); color:var(--bg); }
+#dc-submit:disabled { opacity:.5; cursor:not-allowed; }
+/* 轻提示：固定底部居中，show 类切透明度（reduced-motion 时全局禁过渡、落为瞬切）；弹窗开着时它在顶层之下，
+   本来也只在弹窗关闭后的快照确认时弹。 / The toast: fixed at the bottom center, the show class switches opacity
+   (reduced-motion kills the transition globally — a snap); while the dialog is open it sits under the top layer,
+   and it only ever pops on a snapshot confirmation after the dialog has closed. */
+#toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); z-index:50; max-width:min(560px, calc(100vw - 32px)); padding:8px 14px; border-radius:8px; background:var(--fg); color:var(--bg); font-size:13px; opacity:0; pointer-events:none; transition:opacity 200ms ease-out; }
+#toast.show { opacity:1; }
+
 /* 可聚焦行（§8：j / k 移动、Enter 执行主动作）：焦点圈用全局 :focus-visible（2px --focus），这里补同 hover
    的行内底色，键盘用户也能看出落在哪一行。 / Focusable rows (§8: j / k move the focus, Enter runs the primary
    action): the focus ring is the global :focus-visible (2px --focus); this adds the same background as hover so
