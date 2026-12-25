@@ -76,7 +76,7 @@ const zhNextSteps: Record<NotifyEvent, (issue?: string) => string> = {
   exited: () => `运行 \`sandpipe run\` 重新启动`,
   digest: () => `按摘要逐条处理，也可以运行 \`sandpipe ui\` 在控制台里看`,
   prAwaitingMerge: (issue) => `打开 PR 看卡在哪里（CI、评审意见），能合并就运行 \`gh pr merge ${issue ?? "<PR 号>"}\``,
-  controllerIdle: () => `没有待处理的议题，属正常；要再跑一轮就运行 \`sandpipe run\``,
+  controllerIdle: () => `范围内有可开工的议题却连续几轮没开工：运行 \`sandpipe doctor\` 检查环境和限额，看终端日志里跳过的原因，处理后运行 \`sandpipe run\``,
   transientRepeated: () => `多半是外部服务波动：运行 \`sandpipe doctor\` 检查环境，稍后运行 \`sandpipe run\` 重试`,
   needsTriage: (issue) => `确认 #${issue ?? "<议题号>"} 该不该做：不做就关闭，要做就补清说明后运行 \`sandpipe run\``,
 };
@@ -1024,7 +1024,7 @@ const en: Messages = {
     exited: () => `Run \`sandpipe run\` to restart`,
     digest: () => `Work through the digest items, or run \`sandpipe ui\` to see them in the console`,
     prAwaitingMerge: (issue) => `Open the PR to see what holds it (CI, review comments); when it is mergeable run \`gh pr merge ${issue ?? "<pr number>"}\``,
-    controllerIdle: () => `No tickets waiting, which is normal; run \`sandpipe run\` for another pass`,
+    controllerIdle: () => `Tickets in scope are ready to start but none started for several rounds: run \`sandpipe doctor\` to check the environment and limits, read the skip reasons in the terminal log, then run \`sandpipe run\``,
     transientRepeated: () => `Usually an external service being flaky: run \`sandpipe doctor\` to check the environment, then run \`sandpipe run\` again later`,
     needsTriage: (issue) => `Confirm #${issue ?? "<issue>"} is worth doing: close it if not, or clarify it and run \`sandpipe run\``,
   },
