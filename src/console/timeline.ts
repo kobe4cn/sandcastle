@@ -126,8 +126,8 @@ const GATE_LOG_RE = /^gate-[0-9]+-([0-9]{8})-([0-9]{6})(?:-[0-9]+)?\.log$/;
 const issueLogRe = (issue: string): RegExp =>
   new RegExp(`^(?:gate-${issue}-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?|sandcastle-prep-base-prep-${issue}|sandcastle-issue-${issue}-.+)\\.log$`);
 
-/** ISO 字符串 → 毫秒，解析不出返回 null（观测数据，坏值按没有）。 / ISO string → ms, null when unparseable (observational data, a bad value counts as absent). */
-const parseIso = (at: string): number | null => {
+/** ISO 字符串 → 毫秒，解析不出返回 null（观测数据，坏值按没有；trends.ts 复用）。 / ISO string → ms, null when unparseable (observational data, a bad value counts as absent; reused by trends.ts). */
+export const parseIso = (at: string): number | null => {
   const t = Date.parse(at);
   return Number.isFinite(t) ? t : null;
 };
@@ -140,8 +140,8 @@ const localStampMs = (day: string, time: string): number | null => {
   return new Date(y, mo - 1, d, h, mi, s).getTime();
 };
 
-/** 交付 ID 尾部 UTC 时间戳 → 毫秒（deliveryAgeMs 同一套切片与越界校验）。 / A delivery id's trailing UTC timestamp → ms (deliveryAgeMs's same slicing and range checks). */
-const deliveryStartMs = (delivery: string): number | null => {
+/** 交付 ID 尾部 UTC 时间戳 → 毫秒（deliveryAgeMs 同一套切片与越界校验；trends.ts 复用）。 / A delivery id's trailing UTC timestamp → ms (deliveryAgeMs's same slicing and range checks; reused by trends.ts). */
+export const deliveryStartMs = (delivery: string): number | null => {
   const ts = deliveryTimestamp(delivery);
   if (ts === undefined) return null;
   const part = (i: number, len: number): number => Number(ts.slice(i, i + len));

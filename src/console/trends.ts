@@ -49,11 +49,11 @@
  */
 
 import { join } from "node:path";
-import { deliveryTimestamp, listDeliveryHistory, type DeliveryState } from "../delivery-state.ts";
+import { listDeliveryHistory, type DeliveryState } from "../delivery-state.ts";
 import { MAX_BYTES, readEvents, type FailureEvent } from "../events.ts";
 import { MERGES_FILE, readMerges, type MergeRecord } from "../metrics.ts";
 import { ACTION_LOG_FILE } from "./actions.ts";
-import { readJsonl } from "./timeline.ts";
+import { deliveryStartMs, parseIso, readJsonl } from "./timeline.ts";
 
 /** 一天（毫秒）。 / One day in milliseconds. */
 const DAY_MS = 86_400_000;
@@ -97,22 +97,6 @@ export type TrendsInput = {
   events: FailureEvent[];
   deliveries: DeliveryState[];
   actions: TrendActionRow[];
-};
-
-/** ISO 字符串 → 毫秒，解析不出返回 null（观测数据，坏值按没有；timeline.ts 同款）。 / ISO string → ms, null when unparseable (observational data, a bad value counts as absent; the same helper as timeline.ts). */
-const parseIso = (at: string): number | null => {
-  const t = Date.parse(at);
-  return Number.isFinite(t) ? t : null;
-};
-
-/** 交付 ID 尾部 UTC 时间戳 → 毫秒（deliveryTimestamp 的 14 位切片加越界校验，timeline.ts 的 deliveryStartMs 同款）。 / A delivery id's trailing UTC timestamp → ms (deliveryTimestamp's 14-digit slicing with range checks; the same helper as timeline.ts's deliveryStartMs). */
-const deliveryStartMs = (delivery: string): number | null => {
-  const ts = deliveryTimestamp(delivery);
-  if (ts === undefined) return null;
-  const part = (i: number, len: number): number => Number(ts.slice(i, i + len));
-  const mo = part(4, 2), d = part(6, 2), h = part(8, 2), mi = part(10, 2), s = part(12, 2);
-  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
-  return Date.UTC(part(0, 4), mo - 1, d, h, mi, s);
 };
 
 /** 中位数：偶数个取中间两个的平均。 / The median: an even count averages the middle two. */
