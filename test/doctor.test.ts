@@ -1894,6 +1894,25 @@ describe("diagnose：通知", () => {
     notifyNoLeak(checks, "通知", [WEBHOOK, FEISHU, SECRET]);
   });
 
+  it("--notify-test：.env 里 URL 变量写空值时取注入 env 的宿主机值发送，不报「未配置」（#1052）", async () => {
+    const root = readyRepo();
+    withConfig(root, `notify: { env: "SANDPIPE_NOTIFY_WEBHOOK", targets: [{ env: "HOOK_A", format: "generic" }] }`);
+    // HOOK_A 在 .env 里是空串：逐键合并后应取注入 env 里的值（旧写法 { ...env, ...vars } 会被空串盖掉）。
+    // HOOK_A is an empty string in .env: per-key merging should take the injected env's value (the old
+    // { ...env, ...vars } spread let the empty string win).
+    writeFileSync(join(root, ".sandcastle/.env"), `GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\nHOOK_A=\n`);
+    const calls: { url: unknown; init: RequestInit | undefined }[] = [];
+    const f = (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    const checks = await diagnose({ cwd: root, env: { HOOK_A: WEBHOOK }, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: f, notifyTest: true });
+    expect(check(checks, "通知 generic HOOK_A")).toMatchObject({ level: "ok", detail: expect.stringContaining("200") });
+    expect(calls.map((c) => c.url)).toEqual([WEBHOOK]);
+    for (const c of calls) expect(c.init?.method).toBe("POST");
+    notifyNoLeak(checks, "通知", [WEBHOOK]);
+  });
+
   it("--notify-test 多目标（英文项目）：检查名、成功和密钥缺值的文案是英文", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));

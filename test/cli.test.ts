@@ -152,10 +152,12 @@ export default defineProject({ sandbox: () => ({}) as never, install: { onSandbo
 // config follow the crashed case above). The URL is "not a url", which fails at fetch's URL parsing, never the network;
 // the raw value an error message carries must be scrubbed first.
 describe("notify --test 逐目标发测试消息", () => {
-  it("配置了一个 generic 目标、URL 是坏值：输出一行该目标失败、退出码 1，输出不含 URL 原值（验收标准 2）", () => {
-    const root = mkdtempSync(join(tmpdir(), "sandpipe-cli-"));
+  // 三份用例同一套最小配置（generic 目标，URL 变量 SANDPIPE_NOTIFY_WEBHOOK）；package.json 标 ESM，理由同上面的
+  // crashed 用例。
+  // The three cases share one minimal config (a generic target with URL variable SANDPIPE_NOTIFY_WEBHOOK); package.json
+  // marks ESM, same reason as the crashed case above.
+  const writeTestRepo = (root: string) => {
     mkdirSync(join(root, ".sandcastle"), { recursive: true });
-    // package.json 标 ESM，理由同上面的 crashed 用例。 / package.json marks ESM, same reason as the crashed case above.
     writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
     writeFileSync(
       join(root, ".sandcastle", "sandcastle.config.ts"),
@@ -164,6 +166,11 @@ export default defineProject({ install: { onSandboxReady: "x" }, isolation: { en
   gate: { script: () => "true", testFile: /t/, typecheck: "true" },
   notify: { env: "SANDPIPE_NOTIFY_WEBHOOK", targets: [{ env: "SANDPIPE_NOTIFY_WEBHOOK", format: "generic" }] } });`,
     );
+  };
+
+  it("配置了一个 generic 目标、URL 是坏值：输出一行该目标失败、退出码 1，输出不含 URL 原值（验收标准 2）", () => {
+    const root = mkdtempSync(join(tmpdir(), "sandpipe-cli-"));
+    writeTestRepo(root);
     writeFileSync(join(root, ".sandcastle", ".env"), "SANDPIPE_NOTIFY_WEBHOOK=not a url\n");
     try {
       const r = runCli(["notify", "--test"], {}, root);
@@ -173,6 +180,41 @@ export default defineProject({ install: { onSandboxReady: "x" }, isolation: { en
       expect(r.stdout).toContain("Failed to parse URL from ***");
       expect(r.stdout).not.toContain("not a url");
       expect(r.stderr).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  // .env 写空值：readNotifyUrl 的口径是退回宿主机同名变量（#1052），取宿主机的坏 URL 发送、在 URL 解析阶段失败。
+  // An empty value in .env falls back to the host's same-named variable (readNotifyUrl's rule, #1052): the host's
+  // broken URL is used, failing at URL parsing.
+  it(".env 里该键写空值、宿主机有值：取宿主机值发送（不是「未配置」），输出不含原值（验收标准 1）", () => {
+    const root = mkdtempSync(join(tmpdir(), "sandpipe-cli-"));
+    writeTestRepo(root);
+    writeFileSync(join(root, ".sandcastle", ".env"), "SANDPIPE_NOTIFY_WEBHOOK=\n");
+    try {
+      const r = runCli(["notify", "--test"], { SANDPIPE_NOTIFY_WEBHOOK: "not a url" }, root);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain("✗ generic SANDPIPE_NOTIFY_WEBHOOK");
+      expect(r.stdout).toContain("Failed to parse URL from ***");
+      expect(r.stdout).not.toContain("not configured");
+      expect(r.stdout).not.toContain("not a url");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("没有 .env 文件、只有宿主机变量：与正式运行一致报「未配置」、不发、退出码 1（验收标准 1）", () => {
+    const root = mkdtempSync(join(tmpdir(), "sandpipe-cli-"));
+    writeTestRepo(root);
+    try {
+      const r = runCli(["notify", "--test"], { SANDPIPE_NOTIFY_WEBHOOK: "not a url" }, root);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain("✗ generic SANDPIPE_NOTIFY_WEBHOOK");
+      expect(r.stdout).toContain("not configured, no notifications");
+      // 没配置就不发：坏 URL 只在宿主机变量里，解析失败的报错不该出现。 / Nothing is sent when unconfigured: the
+      // broken URL lives only in the host variable, so the parse error must not appear.
+      expect(r.stdout).not.toContain("Failed to parse URL");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
