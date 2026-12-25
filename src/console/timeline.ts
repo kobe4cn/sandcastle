@@ -1,0 +1,413 @@
+/**
+ * 议题详情时间线（#1030，#973 拆出）：把本地运行记录（交付状态、失败事件、usage.jsonl、merges.jsonl、
+ * 日志文件）现算成七条泳道（prep → 实现 → 审查 → 门槛 → 开 PR → PR 验收 → 合并）的段，纯函数
+ * `timelineFor` 可测，`readTimelineInput` 只读盘不改任何状态。不新增存储、不新增依赖。
+ * 口径按票下 decided 评论代拍板的结论（2026-12-25）：
+ * - 实现 / 审查 / prep 段：终点取 usage 记录的 `at`（会话结束时刻），没有 usage 的会话取日志 mtime；
+ *   起点取同一议题里这段终点之前最近一段的终点，第一段取交付开工时间（交付 ID 尾部时间戳），
+ *   都取不到画成点；这类段一律标 `approx`。
+ * - 门槛段：起点取门槛日志文件名里的本地时间，终点取 mtime，精确不标 `approx`；门槛失败事件若
+ *   `at` 落在某个门槛段的时间窗附近则给那段标 failed（不另立段），否则独立画 `at - durationMs` 到 `at`。
+ * - 非 gate 失败：`FailureEvent.durationMs` 默认是整个交付的已跑时长（src/main.ts），只有 gate 失败
+ *   才是它自己的时长，所以其余 phase 的失败画成 `at` 处的点段，标 `approx`。
+ * - 开 PR：最后一次门槛结束的时刻，点段标 `approx`；PR 验收从开 PR 到 merges.jsonl 的 `at`（已合并、
+ *   done）或到 now（没合并且交付还在、running）；交付结束了但没合并不画（不猜）。
+ * - 合并：merges.jsonl 的 `at`，点段，精确。
+ * - schedule / start / resume / interrupt 等不落日志的阶段不画。
+ * The issue-detail timeline (#1030, split out of #973): computes local run records (delivery state, failure
+ * events, usage.jsonl, merges.jsonl, log files) into segments across seven swimlanes (prep → implement →
+ * review → gate → open PR → PR acceptance → merge). The pure `timelineFor` is testable; `readTimelineInput`
+ * only reads the disk and never mutates state. No new storage, no new dependencies. The rules follow the
+ * delegated decisions in the ticket's decided comment (2026-12-25):
+ * - Implement / review / prep segments: the end takes the usage record's `at` (session end), or the log's
+ *   mtime for sessions without usage; the start takes the nearest earlier segment end within the issue, the
+ *   first one takes the delivery's start (the timestamp at the delivery id's tail); when nothing is available
+ *   it draws as a point — such segments always carry `approx`.
+ * - Gate segments: the start is the local time inside the gate log's file name, the end its mtime, exact with
+ *   no `approx`; a gate failure whose `at` falls near a gate segment's window marks that segment failed (no
+ *   extra segment), otherwise it draws standalone from `at - durationMs` to `at`.
+ * - Non-gate failures: `FailureEvent.durationMs` defaults to the whole delivery's age (src/main.ts) and only
+ *   gate failures carry the gate's own duration, so every other phase's failure draws as a point at `at`,
+ *   marked `approx`.
+ * - Open PR: the moment the last gate ended, a point marked `approx`; PR acceptance runs from the PR opening
+ *   to merges.jsonl's `at` (merged, done) or to now (unmerged with the delivery alive, running); an ended
+ *   delivery that never merged draws nothing (no guessing).
+ * - Merge: merges.jsonl's `at`, a point, exact.
+ * - Phases that leave no log (schedule / start / resume / interrupt) draw nothing.
+ */
+
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { clip } from "../decision-options.ts";
+import { deliveryTimestamp, listDeliveryHistory } from "../delivery-state.ts";
+import { readEvents, type FailureEvent } from "../events.ts";
+import { MERGES_FILE, type MergeRecord } from "../metrics.ts";
+
+/** 泳道顺序（从左到右 / 画图按这个数组）。 / Lane order (left to right; drawing follows this array). */
+export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
+export type Lane = (typeof LANES)[number];
+
+/** 一段：start 缺 = 点段（画在 end 处）；approx = 起点是推出来的近似值；log = 对应日志文件名（#1031 点击看日志用）。 / One segment: start absent = a point (drawn at end); approx = the start is a derived approximation; log = the log file behind it (for #1031's click-to-log). */
+export type Segment = {
+  lane: Lane;
+  attempt: number;
+  start?: number;
+  end?: number;
+  status: "done" | "running" | "failed";
+  approx?: boolean;
+  log?: string;
+};
+
+/** 一条泳道：段按最新在前排（attempt 从旧到新 1 起数），totalMs 只累计有起止的段，count 是段数。 / One lane: segments newest first (attempts count from 1, oldest to newest), totalMs sums only segments with a span, count is the segment count. */
+export type TimelineLane = { lane: Lane; segments: Segment[]; totalMs: number; count: number };
+export type Timeline = { lanes: TimelineLane[] };
+
+/** 交付的窄形状：timelineFor 只需要这三样，测试不用构造完整 DeliveryState。 / The narrow delivery shape: timelineFor needs only these three, tests skip building a full DeliveryState. */
+export type TimelineDelivery = { delivery: string; phase: string; pr: boolean };
+/** usage 行的窄形状。 / The narrow usage shape. */
+export type TimelineUsageRow = { at: string; phase: string; run: string };
+
+/** timelineFor 的输入：全是已经按议题筛过的观测数据（events 的 reason 等不进输出）。 / timelineFor's input: observational data already filtered to the issue (events' reason and friends never reach the output). */
+export type TimelineInput = {
+  deliveries: TimelineDelivery[];
+  events: FailureEvent[];
+  usage: TimelineUsageRow[];
+  merges: MergeRecord[];
+  logs: { name: string; mtimeMs: number }[];
+};
+
+/** phase → 泳道（含只出现在失败事件里的 build / browser / land 等；Map 防原型链键）。 / phase → lane (including build / browser / land and friends that only appear in failure events; a Map to dodge prototype-chain keys). */
+const LANE_OF_PHASE = new Map<string, Lane>(
+  Object.entries({
+    prep: "prep",
+    build: "implement", implement: "implement", verify: "implement", revise: "implement", fix: "implement",
+    review: "review", "re-review": "review",
+    gate: "gate", rebase: "gate",
+    accept: "accept", browser: "accept",
+    land: "merge", merge: "merge",
+  } satisfies Record<string, Lane>),
+);
+
+/** 会话泳道（prep / 实现 / 审查）里 usage phase → 泳道；rebase / accept 的 usage 不画会话段。 / usage phase → lane within the session lanes (prep / implement / review); rebase / accept usage draws no session segment. */
+const SESSION_PHASE_LANE = new Map<string, Lane>(
+  Object.entries({
+    prep: "prep",
+    implement: "implement", verify: "implement", revise: "implement", fix: "implement",
+    review: "review", "re-review": "review",
+  } satisfies Record<string, Lane>),
+);
+
+/** 会话日志 run 名前缀 → 泳道（usage 缺席时用来给 log-only 的会话定泳道；prep 的日志名剥掉 sandcastle-prep-base- 后同形）。 / Session-log run-name prefix → lane (assigns a lane to log-only sessions when usage is absent; prep's log name is the same shape once sandcastle-prep-base- is stripped). */
+const RUN_PREFIX_LANE = new Map<string, Lane>(
+  Object.entries({
+    implement: "implement", revise: "implement", fix: "implement",
+    review: "review", "re-review": "review",
+    prep: "prep",
+  } satisfies Record<string, Lane>),
+);
+
+/** 门槛失败事件认领门槛段的窗口：事件 at 比日志 mtime 晚几秒很正常（日志写完才记事件），再大就会误认下一轮。 / Window for a gate failure to claim a gate segment: the event's at lands a few seconds after the log's mtime (the log closes before the event is written), much wider would swallow the next round. */
+const GATE_MATCH_SLACK_MS = 90_000;
+
+/** 会话 / prep 日志名里的 run 名（gate 前缀在上面单独处理，别的不认）。 / The run name inside a session / prep log name (gate prefixes are handled separately above, nothing else is recognized). */
+const RUN_LOG_RE = /^(?:sandcastle-issue-[0-9]+-(.+)|sandcastle-prep-base-(.+))\.log$/;
+/** 门槛日志名：gate-<议题>-yyyymmdd-HHMMss[-N].log，同秒重名带 -N（gateTail 同一套）。 / Gate log name: gate-<issue>-yyyymmdd-HHMMss[-N].log, same-second collisions carry -N (gateTail's same scheme). */
+const GATE_LOG_RE = /^gate-[0-9]+-([0-9]{8})-([0-9]{6})(?:-[0-9]+)?\.log$/;
+/** 议题日志名匹配：门槛、prep、会话三类；议题号夹在连字符里所以 42 不会误中 420。 / The issue's log-name matcher: gate, prep and session kinds; the issue number sits between hyphens so 42 never matches 420. */
+const issueLogRe = (issue: string): RegExp =>
+  new RegExp(`^(?:gate-${issue}-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?|sandcastle-prep-base-prep-${issue}|sandcastle-issue-${issue}-.+)\\.log$`);
+
+/** ISO 字符串 → 毫秒，解析不出返回 null（观测数据，坏值按没有）。 / ISO string → ms, null when unparseable (observational data, a bad value counts as absent). */
+const parseIso = (at: string): number | null => {
+  const t = Date.parse(at);
+  return Number.isFinite(t) ? t : null;
+};
+
+/** yyyymmdd-HHMMSS → 本地时间毫秒（文件名写的是本地时间，gateTail 的 isoAt 同一解析）。 / yyyymmdd-HHMMSS → local-time ms (the file name carries local time, the same parse as gateTail's isoAt). */
+const localStampMs = (day: string, time: string): number | null => {
+  const y = Number(day.slice(0, 4)), mo = Number(day.slice(4, 6)), d = Number(day.slice(6, 8));
+  const h = Number(time.slice(0, 2)), mi = Number(time.slice(2, 4)), s = Number(time.slice(4, 6));
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
+  return new Date(y, mo - 1, d, h, mi, s).getTime();
+};
+
+/** 交付 ID 尾部 UTC 时间戳 → 毫秒（deliveryAgeMs 同一套切片与越界校验）。 / A delivery id's trailing UTC timestamp → ms (deliveryAgeMs's same slicing and range checks). */
+const deliveryStartMs = (delivery: string): number | null => {
+  const ts = deliveryTimestamp(delivery);
+  if (ts === undefined) return null;
+  const part = (i: number, len: number): number => Number(ts.slice(i, i + len));
+  const mo = part(4, 2), d = part(6, 2), h = part(8, 2), mi = part(10, 2), s = part(12, 2);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
+  return Date.UTC(part(0, 4), mo - 1, d, h, mi, s);
+};
+
+type RawSeg = Omit<Segment, "attempt">;
+
+/**
+ * 纯函数：把观测数据划分成七条泳道的段（见模块头注释的口径）。
+ * Pure function: partitions the observational data into the seven lanes' segments (rules in the module header).
+ */
+export function timelineFor(input: TimelineInput, now: number): Timeline {
+  const segs: RawSeg[] = [];
+
+  // 交付侧：开工时间（最早一条能解析出时间戳的交付）、是否开过 PR（或已合并）、还没结束的交付落在哪些泳道。
+  // The delivery side: the start (earliest delivery with a parseable timestamp), whether a PR ever opened (or a
+  // merge landed), and which lanes the not-yet-ended deliveries sit in.
+  let deliveryStart: number | null = null;
+  for (const d of input.deliveries) {
+    const t = deliveryStartMs(d.delivery);
+    if (t !== null && (deliveryStart === null || t < deliveryStart)) deliveryStart = t;
+  }
+  const opened = input.deliveries.some((d) => d.pr) || input.merges.length > 0;
+  const liveLanes = new Set<Lane>();
+  for (const d of input.deliveries) {
+    if (d.phase === "ended") continue;
+    const lane = LANE_OF_PHASE.get(d.phase);
+    if (lane !== undefined) liveLanes.add(lane);
+  }
+
+  // usage 按会话名分组：终点取同一会话最大的 at（run 字段就是日志文件名里的会话名）。解析不出的 at、
+  // 不落会话泳道的 phase 跳过。
+  // Usage grouped by session name: the end is the largest at within one session (the run field is the session
+  // name inside the log file name). Unparseable ats and phases outside the session lanes are skipped.
+  const runs = new Map<string, { lane: Lane; end: number }>();
+  for (const u of input.usage) {
+    const lane = SESSION_PHASE_LANE.get(u.phase);
+    if (lane === undefined) continue;
+    const end = parseIso(u.at);
+    if (end === null) continue;
+    const prev = runs.get(u.run);
+    if (prev === undefined || end >= prev.end) runs.set(u.run, { lane, end });
+  }
+
+  // 日志侧：每个会话 / prep 日志认一个 run 名（gate 日志单独按文件名解析出起止）；run 名对上 usage 就用
+  // usage 的终点（准），没有才取 mtime——mtime 还在被写 = 会话还活着。
+  // The log side: every session / prep log claims a run name (gate logs parse their span from the file name
+  // alone); a run matched in usage takes usage's end (exact), otherwise its mtime — an mtime still being
+  // written means the session is alive.
+  type GateAgg = { start: number; end: number; log: string };
+  const gateAggs: GateAgg[] = [];
+  const logRuns = new Map<string, { mtimeMs: number; log: string }>();
+  for (const f of input.logs) {
+    const gm = GATE_LOG_RE.exec(f.name);
+    if (gm !== null) {
+      const start = localStampMs(gm[1], gm[2]);
+      if (start !== null) gateAggs.push({ start, end: Math.max(start, f.mtimeMs), log: f.name });
+      continue;
+    }
+    const rm = RUN_LOG_RE.exec(f.name);
+    if (rm !== null && !logRuns.has(rm[1] ?? rm[2])) logRuns.set(rm[1] ?? rm[2], { mtimeMs: f.mtimeMs, log: f.name });
+  }
+
+  // 会话段（一律 approx）。 / Session segments (always approx).
+  for (const [run, agg] of runs) {
+    segs.push({ lane: agg.lane, end: agg.end, status: "done", approx: true, log: logRuns.get(run)?.log });
+  }
+  // log-only 的会话段：终点取 mtime，泳道从 run 名前缀认；这些段也是「进行中」标记的候选。
+  // Log-only session segments: the end is their mtime, the lane comes from the run-name prefix; these are also
+  // the candidates for the "running" mark.
+  const liveCandidates: RawSeg[] = [];
+  for (const [run, agg] of logRuns) {
+    if (runs.has(run)) continue;
+    const lane = RUN_PREFIX_LANE.get(run.split("-")[0]);
+    if (lane === undefined) continue;
+    const seg: RawSeg = { lane, end: agg.mtimeMs, status: "done", approx: true, log: agg.log };
+    segs.push(seg);
+    liveCandidates.push(seg);
+  }
+
+  // 门槛段（精确，log-only）：失败事件认领时间窗内最近的门槛段标 failed（不另立段），没认领上的才独立
+  // 画（gate 失败的 durationMs 是门槛自己的时长，decided 评论定案）。
+  // Gate segments (exact, log-only): a failure event claims the nearest gate segment inside its window and
+  // marks it failed (no extra segment); only unclaimed failures draw standalone (a gate failure's durationMs
+  // is the gate's own duration, per the decided comment).
+  const claimed = new Set<GateAgg>();
+  for (const ev of input.events) {
+    if (ev.phase !== "gate") continue;
+    const at = parseIso(ev.at);
+    if (at === null) continue;
+    const hit = gateAggs
+      .filter((g) => at >= g.start - GATE_MATCH_SLACK_MS && at <= g.end + GATE_MATCH_SLACK_MS)
+      .sort((a, b) => b.end - a.end)[0];
+    if (hit === undefined) {
+      const dur = ev.durationMs;
+      const start = typeof dur === "number" && Number.isFinite(dur) && dur > 0 ? at - dur : undefined;
+      segs.push({ lane: "gate", start: start !== undefined && start < at ? start : undefined, end: at, status: "failed" });
+    } else {
+      claimed.add(hit);
+      segs.push({ lane: "gate", start: hit.start, end: hit.end, status: "failed", log: hit.log });
+    }
+  }
+  for (const g of gateAggs) {
+    if (claimed.has(g)) continue;
+    const seg: RawSeg = { lane: "gate", start: g.start, end: g.end, status: "done", log: g.log };
+    segs.push(seg);
+    liveCandidates.push(seg);
+  }
+
+  // 其余失败：不猜长度，画成 at 处的点段（不落泳道的 phase——schedule / start / resume / interrupt——不画）。
+  // Every other failure: no length guessing, a point at at (phases without a lane — schedule / start / resume /
+  // interrupt — draw nothing).
+  for (const ev of input.events) {
+    if (ev.phase === "gate") continue;
+    const lane = LANE_OF_PHASE.get(ev.phase);
+    if (lane === undefined) continue;
+    const at = parseIso(ev.at);
+    if (at === null) continue;
+    segs.push({ lane, end: at, status: "failed", approx: true });
+  }
+
+  // 开 PR = 最后一次门槛结束（点，近似）；有 PR 开过才画。PR 验收从开 PR 到合并（done）或到 now
+  // （没合并且交付还在 = running）；结束了但没合并不画（不猜）。
+  // Open PR = the last gate's end (a point, approximate); drawn only once a PR opened. PR acceptance runs from
+  // the PR opening to the merge (done) or to now (unmerged with the delivery alive = running); ended without a
+  // merge draws nothing (no guessing).
+  let prOpen: number | null = null;
+  for (const g of gateAggs) if (prOpen === null || g.end > prOpen) prOpen = g.end;
+  if (opened && prOpen !== null) {
+    segs.push({ lane: "pr", end: prOpen, status: "done", approx: true });
+    const mergeAt = lastMergeAt(input.merges);
+    if (mergeAt !== null && mergeAt >= prOpen) {
+      segs.push({ lane: "accept", start: prOpen, end: mergeAt, status: "done", approx: true });
+    } else if (mergeAt === null && liveLanes.has("accept")) {
+      segs.push({ lane: "accept", start: prOpen, end: now, status: "running", approx: true });
+    }
+  }
+
+  // 合并：merges.jsonl 的 at，点段，精确（多条取最后一次）。
+  // Merge: merges.jsonl's at, a point, exact (the last one of many).
+  for (const t of mergeAts(input.merges)) segs.push({ lane: "merge", end: t, status: "done" });
+
+  // 「进行中」：交付还停在该泳道时，该泳道最新一段标 running（失败标记优先，所以只动 done 的段）。
+  // 只考虑 log-only 的段——usage 收尾的会话已经结束，哪怕交付正要重进这一泳道也不该标成在跑。
+  // "Running": with the delivery still sitting in the lane, that lane's newest segment is running (a failure
+  // mark wins, so only done segments move). Only log-only segments qualify — a usage-closed session has ended,
+  // even if the delivery is about to re-enter this lane.
+  for (const s of liveCandidates) {
+    if (s.status !== "done" || !liveLanes.has(s.lane)) continue;
+    const newest = segs
+      .filter((x) => x.lane === s.lane && x.status !== "failed")
+      .sort((a, b) => (b.end ?? 0) - (a.end ?? 0))[0];
+    if (newest === s) s.status = "running";
+  }
+
+  // 起点链：会话段的起点 = 全部段终点里严格早于自己终点最近的那个，第一段退到交付开工时间，再取不到
+  // 就画成点（失败点段不拉长，保持点）。链在标记 running 之后做，终点已经齐了。
+  // The start chain: a session segment's start = the nearest segment end strictly before its own end, the first
+  // falls back to the delivery's start, and with neither it draws as a point (failure points stay points, never
+  // stretched). The chain runs after the running marks, when every end is in place.
+  const anchors = segs.map((s) => s.end).filter((t): t is number => t !== undefined);
+  for (const s of segs) {
+    if (s.lane === "gate" || s.lane === "pr" || s.lane === "accept" || s.lane === "merge") continue;
+    if (s.start !== undefined || s.status === "failed") continue;
+    let start: number | null = null;
+    for (const a of anchors) if (a < (s.end ?? 0) && (start === null || a > start)) start = a;
+    if (start === null && deliveryStart !== null && deliveryStart < (s.end ?? 0)) start = deliveryStart;
+    if (start !== null) s.start = start;
+  }
+
+  // 装配：段按终点从旧到新排、attempt 从 1 起、最新在前；totalMs 只累计有起止的段。
+  // Assembly: segments sorted oldest to newest by end, attempts from 1, newest first; totalMs sums only spans.
+  return {
+    lanes: LANES.map((lane) => {
+      const inLane = segs
+        .filter((s) => s.lane === lane)
+        .sort((a, b) => (a.end ?? 0) - (b.end ?? 0) || (a.start ?? 0) - (b.start ?? 0));
+      const withAttempt = inLane.map((s, i) => ({ ...s, lane, attempt: i + 1 }));
+      const totalMs = withAttempt.reduce((acc, s) => acc + (s.start !== undefined && s.end !== undefined ? Math.max(0, s.end - s.start) : 0), 0);
+      return { lane, segments: withAttempt.reverse(), totalMs, count: withAttempt.length };
+    }),
+  };
+}
+
+/** merges.jsonl 里能解析的 at 升序排列。 / The parseable ats from merges.jsonl, ascending. */
+const mergeAts = (merges: MergeRecord[]): number[] =>
+  merges.map((m) => parseIso(m.at)).filter((t): t is number => t !== null).sort((a, b) => a - b);
+/** 最后一次合并的时刻，没有返回 null。 / The last merge's moment, null when none. */
+const lastMergeAt = (merges: MergeRecord[]): number | null => {
+  const ts = mergeAts(merges);
+  return ts.length > 0 ? ts[ts.length - 1] : null;
+};
+
+/** 七条全空的泳道（读盘意外、接口兜底回 200 用）。 / Seven all-empty lanes (for the 200 fallback when disk reads throw). */
+export function emptyTimeline(): Timeline {
+  return { lanes: LANES.map((lane) => ({ lane, segments: [], totalMs: 0, count: 0 })) };
+}
+
+const MAX_BYTES = 8 * 1024 * 1024;
+const isStr = (v: unknown): v is string => typeof v === "string";
+
+/** usage.jsonl 本行校验：at / issue / phase / run 都是字符串才算（观测数据，坏行按没有）。 / Per-line validation for usage.jsonl: at / issue / phase / run must all be strings (observational data, a broken line counts as absent). */
+const isUsageRow = (v: unknown): v is TimelineUsageRow & { issue: string } => {
+  if (v === null || typeof v !== "object") return false;
+  const r = v as Record<string, unknown>;
+  return isStr(r.at) && isStr(r.issue) && isStr(r.phase) && isStr(r.run);
+};
+
+/** merges.jsonl 本行校验（readMerges 的本地抄写，metrics.ts 不导出它）。 / Per-line validation for merges.jsonl (a local copy of readMerges; metrics.ts keeps it unexported). */
+const isMergeRow = (v: unknown): v is MergeRecord => {
+  if (v === null || typeof v !== "object") return false;
+  const r = v as Record<string, unknown>;
+  return isStr(r.issue) && isStr(r.pr) && isStr(r.at);
+};
+
+/** 逐行读 JSONL：文件缺失、读不了、超大（> 8MB 按「没有」，usage-panel 同一上限）都返回空。守卫通过才收，泛型把窄类型带给调用方。 / Line-by-line JSONL reader: a missing or unreadable file, or an oversized one (> 8MB counts as "none", usage-panel's same cap), all give an empty list. Rows pass the guard before joining; the generic hands the narrowed type to the caller. */
+const readJsonl = <T>(path: string, check: (v: unknown) => v is T): T[] => {
+  let text: string;
+  try {
+    text = statSync(path).size > MAX_BYTES ? "" : readFileSync(path, "utf8");
+  } catch {
+    return [];
+  }
+  if (text === "") return [];
+  const out: T[] = [];
+  for (const line of text.split("\n")) {
+    const s = line.trim();
+    if (s === "") continue;
+    try {
+      const v: unknown = JSON.parse(s);
+      if (check(v)) out.push(v);
+    } catch {
+      // 坏行跳过。 / Skip a broken line.
+    }
+  }
+  return out;
+};
+
+/** 本议题的日志文件名（名字里带议题号才认；stat 不了的跳过），log 名截断到 120。 / This issue's log file names (only names carrying the issue number; ones that can't be statted are skipped), the log name clipped to 120. */
+const readIssueLogs = (root: string, issue: string): { name: string; mtimeMs: number }[] => {
+  let names: string[];
+  try {
+    names = readdirSync(join(root, ".sandcastle/logs")).filter((n) => issueLogRe(issue).test(n));
+  } catch {
+    return [];
+  }
+  const out: { name: string; mtimeMs: number }[] = [];
+  for (const name of names) {
+    try {
+      out.push({ name: clip(name, 120), mtimeMs: statSync(join(root, ".sandcastle/logs", name)).mtimeMs });
+    } catch {
+      // stat 不了（刚被清掉）跳过。 / Skip one that can't be statted (pruned just now).
+    }
+  }
+  return out;
+};
+
+/**
+ * 从盘上收时间线的输入：交付历史、本议题失败事件、本议题 usage 行、本议题合并记录、本议题日志。
+ * 议题号不合规（只该是 1–9 位数字）直接回空：上游 decodeIssueNumber 会拦，这里防御再拦一道。
+ * Gathers the timeline's input from disk: the delivery history, this issue's failure events, its usage rows,
+ * its merge records and its logs. A malformed issue number (only 1–9 digits should arrive) answers empty:
+ * decodeIssueNumber guards upstream, and this defends once more.
+ */
+export function readTimelineInput(root: string, issue: string): TimelineInput {
+  if (!/^[0-9]{1,9}$/.test(issue)) return { deliveries: [], events: [], usage: [], merges: [], logs: [] };
+  const logsDir = join(root, ".sandcastle/logs");
+  const deliveries = listDeliveryHistory(root, issue).map((d) => ({ delivery: d.delivery, phase: d.phase, pr: d.pr !== undefined }));
+  const events = readEvents(root).filter((e) => e.issue === issue);
+  const usage = readJsonl(join(logsDir, "usage.jsonl"), isUsageRow)
+    .filter((u) => u.issue === issue)
+    .map((u) => ({ at: u.at, phase: u.phase, run: u.run }));
+  const merges = readJsonl(join(root, MERGES_FILE), isMergeRow).filter((m) => m.issue === issue);
+  return { deliveries, events, usage, merges, logs: readIssueLogs(root, issue) };
+}
