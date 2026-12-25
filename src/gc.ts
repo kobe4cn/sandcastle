@@ -141,8 +141,8 @@ async function serviceCandidates(root: string, valid: boolean, now: number, deps
 }
 
 /**
- * 产物候选（不走 prune()：它不认当前交付，会删掉过期但仍是当前交付的产物，票目录里只剩普通文件时还会把整个票目录
- * 递归删掉）：`artifacts/<票>/<交付>` 目录 mtime 超过 14 天、且不是该票当前交付的，一条候选；票目录本身不删。
+ * 产物候选（不走 prune()：它不认当前交付，会删掉过期但仍是当前交付的产物，议题目录里只剩普通文件时还会把整个议题目录
+ * 递归删掉）：`artifacts/<议题>/<交付>` 目录 mtime 超过 14 天、且不是该议题当前交付的，一条候选；议题目录本身不删。
  * Artifact candidates (not prune(): it ignores the current delivery, would remove an over-aged current delivery's
  * artifacts, and recursively deletes a whole ticket directory holding only plain files): an `artifacts/<issue>/<delivery>`
  * directory past 14 days by mtime that isn't that ticket's current delivery is one candidate; issue directories stay.
@@ -150,7 +150,7 @@ async function serviceCandidates(root: string, valid: boolean, now: number, deps
 function artifactCandidates(root: string, cutoff: number): GcCandidate[] {
   const base = join(root, ARTIFACTS_DIR);
   const current = new Map(listCurrentDeliveries(root).map((s) => [s.issue, s.delivery]));
-  const reason = t(`超过 ${LOG_MAX_AGE_DAYS} 天且不是该票的当前交付`, `older than ${LOG_MAX_AGE_DAYS} days and not the ticket's current delivery`);
+  const reason = t(`超过 ${LOG_MAX_AGE_DAYS} 天且不是该议题的当前交付`, `older than ${LOG_MAX_AGE_DAYS} days and not the ticket's current delivery`);
   const out: GcCandidate[] = [];
   for (const issue of listNames(base)) {
     for (const delivery of listNames(join(base, issue))) {
@@ -185,15 +185,15 @@ function logCandidates(root: string, cutoff: number): GcCandidate[] {
 }
 
 /**
- * 交付历史候选：`deliveries/<票>/*.json`（跳过 `.tmp-` 残留）mtime 超过 14 天、且文件里记的交付不是该票当前
- * 交付的，一条候选；读不出 JSON 的只按 mtime 判断（坏文件是观测数据）。`deliveries/<票>.json`（当前状态）永远不碰。
+ * 交付历史候选：`deliveries/<议题>/*.json`（跳过 `.tmp-` 残留）mtime 超过 14 天、且文件里记的交付不是该议题当前
+ * 交付的，一条候选；读不出 JSON 的只按 mtime 判断（坏文件是观测数据）。`deliveries/<议题>.json`（当前状态）永远不碰。
  * Delivery-history candidates: a `deliveries/<issue>/*.json` file (`.tmp-` leftovers skipped) past 14 days by mtime
  * whose recorded delivery isn't that ticket's current one; an unreadable JSON is judged by mtime alone (history is
  * observational data). `deliveries/<issue>.json` (the current state) is never touched.
  */
 function historyCandidates(root: string, cutoff: number): GcCandidate[] {
   const base = join(root, DELIVERIES_DIR);
-  const reason = t(`超过 ${LOG_MAX_AGE_DAYS} 天且不是该票的当前交付`, `older than ${LOG_MAX_AGE_DAYS} days and not the ticket's current delivery`);
+  const reason = t(`超过 ${LOG_MAX_AGE_DAYS} 天且不是该议题的当前交付`, `older than ${LOG_MAX_AGE_DAYS} days and not the ticket's current delivery`);
   const out: GcCandidate[] = [];
   for (const issue of listNames(base)) {
     const dir = join(base, issue);
@@ -222,7 +222,7 @@ function historyCandidates(root: string, cutoff: number): GcCandidate[] {
 
 /**
  * 请求文件候选（#280 的 `logs/requests/`，文件名 `<种类>-<交付 ID>`）：mtime 超过 14 天；或对应交付在尝试历史里
- * 找得到、而它票的当前状态已 `ended` 或当前交付已不是它（被新交付取代）——取消请求已经消费完了，留着只会让
+ * 找得到、而它所属议题的当前状态已 `ended` 或当前交付已不是它（被新交付取代）——取消请求已经消费完了，留着只会让
  * cancel 一直回「已经取消」。找不到交付的只按 mtime。目录不存在就没有候选。
  * Request-file candidates (#280's `logs/requests/`, files named `<kind>-<delivery id>`): past 14 days by mtime; or the
  * delivery turns up in the attempt history while its ticket's current state has `ended` or moved on to another delivery
@@ -323,7 +323,7 @@ export async function gc(args: readonly string[], root = process.cwd(), deps: Gc
   if (plan.length === 0) {
     console.log(
       t(
-        "没有可回收的资源（gc 只清本工具拥有的过期本地资源；worktree 和分支由 run 在票关闭后清理）。",
+        "没有可回收的资源（gc 只清本工具拥有的过期本地资源；worktree 和分支由 run 在议题关闭后清理）。",
         "Nothing to reclaim (gc only reclaims this tool's stale local resources; worktrees and branches are cleaned by run once tickets close).",
       ),
     );

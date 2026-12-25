@@ -1,6 +1,6 @@
-// sync-conflict：集成分支同步 baseBranch 冲突时开 ready-for-human 票的去重判断（#605、ADR 0016）。
-// 纯函数：正文标记怎么拼（与标签配置无关）、同分支已有票 / 列票失败时不重复开；文案（标题 / 正文）随分支、
-// base、冲突文件与标记的断言也在本文件。开票的编排在 main.ts（不可单测），判断都收在这里。
+// sync-conflict：集成分支同步 baseBranch 冲突时开 ready-for-human 议题的去重判断（#605、ADR 0016）。
+// 纯函数：正文标记怎么拼（与标签配置无关）、同分支已有议题 / 列议题失败时不重复开；文案（标题 / 正文）随分支、
+// base、冲突文件与标记的断言也在本文件。新建议题的编排在 main.ts（不可单测），判断都收在这里。
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
 import { hasOpenSyncConflict, shouldOpenSyncConflict, syncConflictMarker } from "../src/sync-conflict.ts";
@@ -16,13 +16,13 @@ describe("syncConflictMarker", () => {
 });
 
 describe("hasOpenSyncConflict", () => {
-  it("同分支有票时算已有（AC2）", () => {
+  it("同分支有议题时算已有（AC2）", () => {
     expect(hasOpenSyncConflict([{ body: withMarker("develop") }], "develop")).toBe(true);
   });
 
-  it("别的分支的票不算；没有标记的票不算（AC2）", () => {
+  it("别的分支的议题不算；没有标记的议题不算（AC2）", () => {
     expect(hasOpenSyncConflict([{ body: withMarker("other") }], "develop")).toBe(false);
-    expect(hasOpenSyncConflict([{ body: "普通票正文" }], "develop")).toBe(false);
+    expect(hasOpenSyncConflict([{ body: "普通议题正文" }], "develop")).toBe(false);
     expect(hasOpenSyncConflict([], "develop")).toBe(false);
   });
 
@@ -34,20 +34,20 @@ describe("hasOpenSyncConflict", () => {
 });
 
 describe("shouldOpenSyncConflict", () => {
-  it("列票失败（ok: false）这一轮不开（AC2）", () => {
+  it("列议题失败（ok: false）这一轮不开（AC2）", () => {
     expect(shouldOpenSyncConflict(failed, "develop")).toBe(false);
   });
 
-  it("同分支已有开着的票不再开（AC2）", () => {
+  it("同分支已有开着的议题不再开（AC2）", () => {
     expect(shouldOpenSyncConflict(listed([withMarker("develop")]), "develop")).toBe(false);
     expect(shouldOpenSyncConflict(listed([withMarker("other"), withMarker("develop")]), "develop")).toBe(false);
   });
 
-  it("别的分支的票不算，照开（AC2）", () => {
+  it("别的分支的议题不算，照开（AC2）", () => {
     expect(shouldOpenSyncConflict(listed([withMarker("ab")]), "a")).toBe(true);
   });
 
-  it("没有票时开（AC1）", () => {
+  it("没有议题时开（AC1）", () => {
     expect(shouldOpenSyncConflict(listed([]), "develop")).toBe(true);
   });
 });

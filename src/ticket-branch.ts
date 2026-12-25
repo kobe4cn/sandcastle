@@ -1,4 +1,4 @@
-// 重新开工时旧票分支的处理（#414）：票第一次开工失败后，本地 `sandcastle/issue-<n>` 分支留在旧的 main
+// 重新开工时旧议题分支的处理（#414）：议题第一次开工失败后，本地 `sandcastle/issue-<n>` 分支留在旧的 main
 // 上且没有任何提交；`@ai-hero/sandcastle` 的 createSandbox 遇到已存在的本地分支原样复用、不看
 // baseBranch，重新开工就一直在旧 main 上跑，同样的错误反复出现。resetStaleBranch 在建沙箱前把关：
 // 相对 base 没有自己提交的分支重置到最新 base；只剩无提交的远端同名分支时也从 base 重建——库里的
@@ -21,7 +21,7 @@ import type { Run } from "./lifecycle.ts";
 import { trySh } from "./shell.ts";
 
 /**
- * 旧票分支重置的结果：`reset` 已重置 / 重建到 base；`kept` 有自己的提交（或判断不了），不动；`absent`
+ * 旧议题分支重置的结果：`reset` 已重置 / 重建到 base；`kept` 有自己的提交（或判断不了），不动；`absent`
  * 哪都没有（或只剩有提交的远端分支），库会从 baseBranch 新建；`checked-out` 被某个 worktree 检出，不动。
  * The outcome of resetting a stale ticket branch: `reset` moved / recreated it at the base; `kept` it has commits
  * of its own (or that couldn't be determined), left alone; `absent` nowhere at all (or only a remote branch with
@@ -43,7 +43,7 @@ const shaOf = (run: Run, ref: string): string | undefined => {
 };
 
 /**
- * 把没有自己提交的票分支重置到 base（在宿主机当前目录跑 git，调用方先 fetch 好 base）。git 命令失败时
+ * 把没有自己提交的议题分支重置到 base（在宿主机当前目录跑 git，调用方先 fetch 好 base）。git 命令失败时
  * 按不重置处理，不抛错打断开工。
  * Reset a ticket branch that has no commits of its own to the base (runs git in the host's current directory; the
  * caller fetches the base first). Git failures count as "don't reset" — this must not break the rerun by throwing.
@@ -68,7 +68,7 @@ export function resetStaleBranch(branch: string, base: string, remote: string, r
 }
 
 /**
- * 目标分支在远端不存在时从 base 建出来推上去（#592、ADR 0016）：票要合进集成分支时，工作分支从
+ * 目标分支在远端不存在时从 base 建出来推上去（#592、ADR 0016）：议题要合进集成分支时，工作分支从
  * `<remote>/<target>` 切、PR 的 base 和 rebase 都对着它，开工前先在这里保证它在远端存在。
  * `git ls-remote --heads <remote> <target>` 有输出说明已存在，不动（created:false）；没有就先 fetch base、
  * 再 `git push <remote> <remote>/<base>:refs/heads/<target>` 建出来（created:true；fetch 让推上去的是最新
@@ -100,11 +100,11 @@ export function ensureTargetBranch(
 }
 
 /**
- * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，调度里每轮对有在做票的集成分支
- * 各调一次）：集成分支落后 baseBranch 时把 baseBranch **合并**进去——不是 rebase，父票 #585 的要求：集成分支
- * 上已经合入的票不能被改写。不建 worktree、不动本地分支：fetch base 和 target 之后全程对着
- * `<remote>/<分支>` 的远端跟踪 ref 操作——merge-tree 探冲突（有冲突只返回冲突文件列表、不推送，冲突开票在
- * 后续子票做），没冲突用 commit-tree 以集成分支为第一父、base 为第二父造出合并提交，普通 push（不 force）
+ * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，调度里每轮对有在做议题的集成分支
+ * 各调一次）：集成分支落后 baseBranch 时把 baseBranch **合并**进去——不是 rebase，父议题 #585 的要求：集成分支
+ * 上已经合入的议题不能被改写。不建 worktree、不动本地分支：fetch base 和 target 之后全程对着
+ * `<remote>/<分支>` 的远端跟踪 ref 操作——merge-tree 探冲突（有冲突只返回冲突文件列表、不推送，冲突的新建议题在
+ * 后续子议题做），没冲突用 commit-tree 以集成分支为第一父、base 为第二父造出合并提交，普通 push（不 force）
  * 推回 `<remote>/<target>`；被拒（别人刚推过）按 failed 返回、下一轮调度再试。任何 git 失败都不抛：返回
  * failed 和 warn（失败输出）交给调用方打日志（fail-closed，同 ensureTargetBranch）。
  * Auto-sync an integration branch with the baseBranch (#604, ADR 0016; the project.syncBranches switch, called once
@@ -145,9 +145,9 @@ export function syncTargetBranch(
 }
 
 /**
- * Spot 回收前 checkpoint 的提升结果（E4b，#516）：`adopted` 旁路 ref 只快进地进了票分支；`stale` checkpoint
- * 已在票分支历史里（比如上一次提升过、或 syncOut 重放已带上了这些提交）；`diverged` 两者分叉或快进失败，票
- * 分支不动；`none` 没有旁路 ref（或本地票分支不存在、git 判断不了），什么都没动。
+ * Spot 回收前 checkpoint 的提升结果（E4b，#516）：`adopted` 旁路 ref 只快进地进了议题分支；`stale` checkpoint
+ * 已在议题分支历史里（比如上一次提升过、或 syncOut 重放已带上了这些提交）；`diverged` 两者分叉或快进失败，议题
+ * 分支不动；`none` 没有旁路 ref（或本地议题分支不存在、git 判断不了），什么都没动。
  * The outcome of promoting a pre-reclaim checkpoint (E4b, #516): `adopted` the sidecar ref fast-forwarded into the
  * ticket branch; `stale` the checkpoint already sits in the branch's history (a previous promotion, or syncOut's
  * replay already carrying the commits); `diverged` the two diverged or the fast-forward failed — the ticket branch
@@ -157,8 +157,8 @@ export type CheckpointResult = "none" | "adopted" | "stale" | "diverged";
 
 /**
  * 把 Spot 回收前拉回的旁路 ref `refs/sandpipe/checkpoint/<branch>`（ecs.ts 的 checkpoint 每隔 checkpointS 秒
- * 经执行通道 fetch 进宿主机，E4b #516）只快进地提升进票分支，重跑进 build 时在 resetStaleBranch 之前调。会话
- * 中只写旁路 ref、不碰票分支：票分支被上游的 worktree 检出着，fetch 进已检出的分支会被 git 拒绝，update-ref
+ * 经执行通道 fetch 进宿主机，E4b #516）只快进地提升进议题分支，重跑进 build 时在 resetStaleBranch 之前调。会话
+ * 中只写旁路 ref、不碰议题分支：议题分支被上游的 worktree 检出着，fetch 进已检出的分支会被 git 拒绝，update-ref
  * 又不更新工作区，还会和上游 syncOut 的 `git am` 互相踩——所以等沙箱已关、重跑开工前才在这里提升。被 worktree
  * 检出时在那个 worktree 里 `merge --ff-only`（工作区跟着走），没检出时 `update-ref` 带旧 sha 防竞争。旁路 ref
  * 处理完就删（stale / diverged 也删，免得每次重跑都警告）。git 失败一律不抛、按不动处理。
@@ -179,12 +179,12 @@ export function adoptCheckpoint(branch: string, run: Run = trySh): CheckpointRes
   const head = shaOf(run, localRef);
   if (head === undefined) return "none";
   const drop = () => run("git", ["update-ref", "-d", ckptRef]);
-  // checkpoint 已在票分支历史里：不用动。 / The checkpoint already sits in the branch's history: nothing to move.
+  // checkpoint 已在议题分支历史里：不用动。 / The checkpoint already sits in the branch's history: nothing to move.
   if (run("git", ["merge-base", "--is-ancestor", ckpt, head]).ok) {
     drop();
     return "stale";
   }
-  // 判断不了快不快进（fail-closed）和真的分叉都按 diverged：不动票分支，只删旁路 ref。
+  // 判断不了快不快进（fail-closed）和真的分叉都按 diverged：不动议题分支，只删旁路 ref。
   // Both an undeterminable fast-forward (fail-closed) and a real divergence count as diverged: the ticket branch
   // stays put, only the sidecar ref is dropped.
   if (!run("git", ["merge-base", "--is-ancestor", head, ckpt]).ok) {

@@ -1,6 +1,6 @@
-// 静态报告（S11b，#287，父票 #214 的决定 1A）：`sandpipe report [<票号>]` 把 #286 的产物索引渲染成一份本地
-// HTML 报告，写到 `.sandcastle/logs/reports/<票号>.html`（不带票号写 all.html），不起 HTTP 服务。报告按
-// 「票 → 交付 → 尝试」展示各次交付与尝试的阶段和结果、失败事件（类别、原因、证据、退出码）、截图（相对路径
+// 静态报告（S11b，#287，父议题 #214 的决定 1A）：`sandpipe report [<议题号>]` 把 #286 的产物索引渲染成一份本地
+// HTML 报告，写到 `.sandcastle/logs/reports/<议题号>.html`（不带议题号写 all.html），不起 HTTP 服务。报告按
+// 「议题 → 交付 → 尝试」展示各次交付与尝试的阶段和结果、失败事件（类别、原因、证据、退出码）、截图（相对路径
 // <img> 引用，不拷贝文件）、RESULT.md 等产物和会话 / 门槛日志链接。只读既有数据（ADR 0009：不写交付状态和
 // 事件、不调 appendEvent；ADR 0005：清单校验结论只作证据展示），除报告文件本身和配了 `artifacts.s3` 时补下载
 // 回来的产物目录外不写任何文件（尽力读项目配置，读不到就跳过，#338）。安全：来自数据
@@ -102,7 +102,7 @@ function ageText(ms: number): string {
 }
 
 /**
- * 失败事件表（尝试上、票级与 orphan 共用一张骨架）：时间、阶段、类别、原因、证据、退出码和事件引用的清单
+ * 失败事件表（尝试上、议题级与 orphan 共用一张骨架）：时间、阶段、类别、原因、证据、退出码和事件引用的清单
  * 路径（绝对路径，越出 root 的只出文本）。
  * The failure-event table (one skeleton shared by attempts, ticket level and orphans): time, phase, class, reason,
  * evidence, exit code, and the manifest paths the event references (absolute; one escaping root stays text).
@@ -158,12 +158,12 @@ function deliveryHtml(ctx: RenderCtx, d: DeliveryEntry): string {
   return `<section class="delivery"><h3>${t("交付", "delivery")} ${text(ctx, d.delivery)}${age}</h3>${d.attempts.map((a) => attemptHtml(ctx, a)).join("\n")}</section>`;
 }
 
-/** 一张票：最近一次交付的状态、票级事件、日志链接和各次交付。 / One ticket: the latest delivery's state, ticket-level events, log links and the deliveries. */
+/** 一个议题：最近一次交付的状态、议题级事件、日志链接和各次交付。 / One ticket: the latest delivery's state, ticket-level events, log links and the deliveries. */
 function issueHtml(ctx: RenderCtx, i: IssueEntry): string {
   const parts = [`<h2>#${text(ctx, i.issue)}</h2>`];
   if (i.state === null) parts.push(`<p>${t("没有本地交付状态。", "No local delivery state.")}</p>`);
   else {
-    // 状态每票一份、只描述最近一次交付；它记的清单路径是绝对路径，越出 root 的只出文本。
+    // 状态每个议题一份、只描述最近一次交付；它记的清单路径是绝对路径，越出 root 的只出文本。
     // One state per ticket, describing only the latest delivery; its manifest paths are absolute, one escaping root stays text.
     const s = i.state;
     const manifests = (s.artifacts ?? []).map((a) => anchor(ctx, a.manifestPath, a.manifestPath)).join("<br>");
@@ -172,7 +172,7 @@ function issueHtml(ctx: RenderCtx, i: IssueEntry): string {
     );
   }
   if (i.events.length > 0) {
-    parts.push(`<h3>${t("票级失败事件（无交付归属）", "ticket-level failure events (no delivery)")}</h3>`);
+    parts.push(`<h3>${t("议题级失败事件（无交付归属）", "ticket-level failure events (no delivery)")}</h3>`);
     parts.push(eventTable(ctx, i.events));
   }
   if (i.logs.length > 0) {
@@ -184,7 +184,7 @@ function issueHtml(ctx: RenderCtx, i: IssueEntry): string {
 }
 
 /**
- * 报告末尾的「凭据扫描结果」一节（父票 #214 验收标准 5 里属于静态报告的那部分证据）：键名清单（不出值）、扫描
+ * 报告末尾的「凭据扫描结果」一节（父议题 #214 验收标准 5 里属于静态报告的那部分证据）：键名清单（不出值）、扫描
  * 的文件数、结论和两条固定说明——截图不做 OCR、agentApp 现签的临时 token 离线拿不到。
  * The "credential scan" section at the report's end (the share of parent #214's acceptance criterion 5 that belongs
  * to the static report): the key names (no values), the file count, the conclusion, and the two fixed notes —
@@ -199,7 +199,7 @@ function scanSection(scan: ScanSummary): string {
 }
 
 /**
- * 渲染整份报告（纯函数，不写文件）：<html lang> 按终端语言，布局按「票 → 交付 → 尝试」，顶层 orphanEvents
+ * 渲染整份报告（纯函数，不写文件）：<html lang> 按终端语言，布局按「议题 → 交付 → 尝试」，顶层 orphanEvents
  * 单独一节，带扫描结果时末尾附「凭据扫描结果」。完全没有数据（issues 与 orphanEvents 都空）由 report() 先拦下，
  * 不进这里。redact 默认恒等（直接渲染不脱敏，如测试）；links 收集渲染中出现的每个 root 内链接目标（去重——
  * 同一文件被链接多次只算一个），供写文件前的扫描。返回 html 和这份 links。
@@ -214,11 +214,11 @@ export function renderReport(index: DeliveryIndex, opts: { root: string; outDir:
   const ctx: RenderCtx = { root: opts.root, outDir: opts.outDir, redact: opts.redact ?? ((s: string) => s), links: [] };
   const body = [
     `<h1>${t("sandpipe 交付报告", "sandpipe delivery report")}</h1>`,
-    `<p class="note">${t("本地视角：只读本地文件生成，业务进度以票上的标记为准（ADR 0009）。", "Local view: generated read-only from local files; business progress is what the marks on the tickets say (ADR 0009).")}</p>`,
+    `<p class="note">${t("本地视角：只读本地文件生成，业务进度以议题上的标记为准（ADR 0009）。", "Local view: generated read-only from local files; business progress is what the marks on the tickets say (ADR 0009).")}</p>`,
     ...index.issues.map((i) => issueHtml(ctx, i)),
   ];
   if (index.orphanEvents.length > 0) {
-    body.push(`<h2>${t("无票号的失败事件", "failure events without a ticket")}</h2>`);
+    body.push(`<h2>${t("无议题号的失败事件", "failure events without a ticket")}</h2>`);
     body.push(eventTable(ctx, index.orphanEvents));
   }
   if (opts.scan !== undefined) body.push(scanSection(opts.scan));
@@ -249,13 +249,13 @@ ${body.join("\n")}
 }
 
 /**
- * `sandpipe report [<票号>]`：票号可选、不是纯数字时提示并以退出码 1 结束；索引为空（没有任何票和
+ * `sandpipe report [<议题号>]`：议题号可选、不是纯数字时提示并以退出码 1 结束；索引为空（没有任何议题和
  * orphan 事件）只提示、退出码 0、不写文件；否则渲染 → 凭据扫描（#288：内嵌文本先脱敏，再用已知原值扫
  * HTML——原值和转义后的值——以及报告链接到的文本文件）→ 扫到原值逐处报「文件:行:列 键名」（值不回显）、
  * 以退出码 1 结束、不建目录不写文件；没扫到才带扫描结果渲染、建目录写文件、打印报告路径。已知原值的来源
  * 见 report-scan.ts（webhook 键写死 SANDPIPE_NOTIFY_WEBHOOK）。照 inspect 用 process.exitCode，不
  * process.exit。配了 `artifacts.s3` 时尽力读项目配置，建索引前把 S3 上有、本地缺的交付先补下载回来，再照常
- * 校验（照 inspect 的软依赖，读不到配置就跳过；不传票号会列整个桶并全部拉回，下载失败只告警、该交付按缺失算）。
+ * 校验（照 inspect 的软依赖，读不到配置就跳过；不传议题号会列整个桶并全部拉回，下载失败只告警、该交付按缺失算）。
  * `sandpipe report [<issue>]`: the issue is optional, and a non-numeric one prints a note and ends with exit code
  * 1; an empty index (no tickets and no orphan events) only prints a note with exit code 0 and writes nothing;
  * otherwise render → credential scan (#288: the embedded text is redacted first, then the known raw values scan
@@ -271,7 +271,7 @@ ${body.join("\n")}
 export async function report(argv: string[], root = process.cwd(), deps?: InspectDeps & { secrets?: Secret[] }): Promise<void> {
   const issue = argv[0];
   if (issue !== undefined && !/^\d+$/.test(issue)) {
-    console.error(t("票号须是纯数字，如 sandpipe report 287", "The issue number must be digits only, e.g. sandpipe report 287"));
+    console.error(t("议题号须是纯数字，如 sandpipe report 287", "The issue number must be digits only, e.g. sandpipe report 287"));
     process.exitCode = 1;
     return;
   }

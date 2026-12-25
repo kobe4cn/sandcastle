@@ -1,4 +1,4 @@
-// 主动通知（可选）：配了 notify 时，票 stuck、留 PR 给人等事件向 webhook POST 一条 JSON（text 给人看——首行加可选的
+// 主动通知（可选）：配了 notify 时，议题 stuck、留 PR 给人等事件向 webhook POST 一条 JSON（text 给人看——首行加可选的
 // 「需要你做」段，Slack incoming webhook 直接认，飞书等群机器人要各自的格式、不兼容；event / issue / url / reason / action 给自建接收端）。
 // webhook URL 是凭据：只从 .sandcastle/.env（值为空时取宿主机同名环境变量）读，不进日志、警告、评论；
 // 发送失败（抛错、5xx、429）等 5 秒重试一次，仍失败才打一行警告（抛错时写明错误类型），从不 reject——通知不影响主流程。
@@ -19,8 +19,8 @@ import { t } from "./term.ts";
 
 /**
  * 通知事件；test 给 doctor 的 --notify-test（发一条测试消息）。budget / scheduleFailing / diskLow / exited 是「需要人管」
- * 的运行级事件（#397 / #398，不带票号）：exited 由 main.ts 在 Ctrl-C / SIGTERM（onInterrupt 的 beforeExit）和正常结束时发，
- * 异常退出仍走 cli 的 crashed、不重复。digest 是每日待办汇总（#700，digest.ts，不带票号）。
+ * 的运行级事件（#397 / #398，不带议题号）：exited 由 main.ts 在 Ctrl-C / SIGTERM（onInterrupt 的 beforeExit）和正常结束时发，
+ * 异常退出仍走 cli 的 crashed、不重复。digest 是每日待办汇总（#700，digest.ts，不带议题号）。
  * Notify events; test is for doctor's --notify-test (sends a test message). budget / scheduleFailing / diskLow / exited
  * are run-level "needs a human" events (#397 / #398, sent without a ticket): exited is sent by main.ts on Ctrl-C /
  * SIGTERM (onInterrupt's beforeExit) and at the normal end, while an abnormal exit still goes through cli's crashed — never both.
@@ -31,13 +31,13 @@ export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | 
 /** 发出的一条通知。 / One notification being sent. */
 export interface Notification {
   event: NotifyEvent;
-  /** 票号；不属于某张票的事件可省。 / Ticket number; optional for events not tied to a ticket. */
+  /** 议题号；不属于某个议题的事件可省。 / Ticket number; optional for events not tied to a ticket. */
   issue?: string;
-  /** 票的链接（forge 实现了 issueUrl 时才有）。 / Ticket link (only when the forge implements issueUrl). */
+  /** 议题的链接（forge 实现了 issueUrl 时才有）。 / Ticket link (only when the forge implements issueUrl). */
   url?: string;
   /** 一句原因。 / One-line reason. */
   reason: string;
-  /** 「需要你做」段：多行内容，有值时拼进 text 并另放同名字段；调用方在后续票接入。 / The "what you need to do" section: multi-line content, appended into text and mirrored as a same-named field when present; callers fill it in later tickets. */
+  /** 「需要你做」段：多行内容，有值时拼进 text 并另放同名字段；调用方在后续议题接入。 / The "what you need to do" section: multi-line content, appended into text and mirrored as a same-named field when present; callers fill it in later tickets. */
   action?: string;
 }
 

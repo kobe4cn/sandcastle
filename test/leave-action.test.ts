@@ -1,17 +1,17 @@
 // test/leave-action.test.ts —— 留 PR 给人时通知的「需要你做」段（`src/leave-action.ts`，纯函数）：
-// PR 链接从票链接改写（GitHub / GitLab / 没有 url），受保护、失败项、通用重跑三种 action 的拼装。
+// PR 链接从议题链接改写（GitHub / GitLab / 没有 url），受保护、失败项、通用重跑三种 action 的拼装。
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
 import { failuresAction, gateFailedItems, prLink, protectedAction, rerunAction } from "../src/leave-action.ts";
 
-describe("prLink：从票链接改写出 PR 链接", () => {
-  it("GitHub：/issues/<票号> 换成 /pull/<pr>", () => {
+describe("prLink：从议题链接改写出 PR 链接", () => {
+  it("GitHub：/issues/<议题号> 换成 /pull/<pr>", () => {
     expect(prLink("https://github.com/o/r/issues/132", "132", "45")).toBe("https://github.com/o/r/pull/45");
   });
-  it("GitLab：/-/issues/<票号> 换成 /-/merge_requests/<pr>", () => {
+  it("GitLab：/-/issues/<议题号> 换成 /-/merge_requests/<pr>", () => {
     expect(prLink("https://gitlab.com/o/r/-/issues/132", "132", "45")).toBe("https://gitlab.com/o/r/-/merge_requests/45");
   });
-  it("没有 url、或结尾不是这张票号：退回 PR #<pr>，不猜地址", () => {
+  it("没有 url、或结尾不是这个议题号：退回 PR #<pr>，不猜地址", () => {
     expect(prLink(undefined, "132", "45")).toBe("PR #45");
     expect(prLink("https://github.com/o/r/issues/999", "132", "45")).toBe("PR #45");
     expect(prLink("https://github.com/o/r/issues/132/files", "132", "45")).toBe("PR #45");

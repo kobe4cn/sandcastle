@@ -1,4 +1,4 @@
-// 报告的凭据扫描（S11c，#288，父票 #214 的决定 3A）：`sandpipe report` 写文件前的兜底。报告的内嵌文本先脱敏
+// 报告的凭据扫描（S11c，#288，父议题 #214 的决定 3A）：`sandpipe report` 写文件前的兜底。报告的内嵌文本先脱敏
 // （report.ts 的 text() 过 redactSecrets / redactKnown），扫描再拦两类漏网——被链接文件里的原值（日志、RESULT.md
 // 等不在 HTML 里）和脱敏没覆盖的文本（href / src 是路径、不过脱敏）。HTML 里的值经过 escapeHtml，原值含
 // & < > " ' 时直接扫原值会漏，所以 HTML 原值和转义后的值各扫一遍。只改报告模块：不动 collectBrowserCheck 的

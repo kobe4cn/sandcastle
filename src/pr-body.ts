@@ -62,7 +62,7 @@ const demoteHeadings = (md: string): string =>
 /**
  * PR 正文 `## 验收说明` 一节的内容（标题由 main.ts 的 pushAndOpenPr 加）：固定准备段落 + 文件内容，
  * 让验收的人能在宿主机上照做。不合格时给警告（文件不存在）或「格式不对」+ 问题列表 + 原文（二级标题降成 `###`），照样进正文让人看见。
- * pageChanged：有 `.browser-check/`，或 review 标了 `<browser-check>` 为 done / missing（改了页面）的票给项目配置的准备步骤（acceptancePrep），
+ * pageChanged：有 `.browser-check/`，或 review 标了 `<browser-check>` 为 done / missing（改了页面）的议题给项目配置的准备步骤（acceptancePrep），
  * 项目没配时写明要起 dev server；其余只要 checkout，不用起 dev server。
  * Content of the PR body's `## 验收说明` section (the heading is added by pushAndOpenPr in main.ts): fixed setup steps + the file's content,
  * so the verifier can follow along on the host. When invalid: a warning (file missing) or "bad format" + problem list + the original (level-2 headings demoted to `###`), still in the body for people to see.
@@ -98,7 +98,7 @@ const details = (title: string, content: string) => `<details><summary>${title}<
  * Browser check 一节的内容。有 `.browser-check/` 时先放评审自己看截图给的逐条结论（reviewerVerdict，review 的 `<browser-verdict>`；没给就写明），
  * 再放 implement 自评：RESULT.md 与截图说明（#83），说明后面逐张接截图引用 `![文件名](路径)`（#113）——路径与传给 `gh --attach` 的完全相同，
  * gh 会把引用改写成上传后的地址，截图就显示在这一节里而不是被追加到正文末尾；再走一轮时引用随整段替换（replaceGenerated），不堆积。
- * 改了页面但票里没有 Browser check 时（noTicketCheck）在最前面加提示，没有 `.browser-check/` 也给。两样都没有时 undefined，不放这一节。
+ * 改了页面但议题里没有 Browser check 时（noTicketCheck）在最前面加提示，没有 `.browser-check/` 也给。两样都没有时 undefined，不放这一节。
  * Content of the Browser check section. With `.browser-check/`: first the reviewer's own per-step verdict from the screenshots (reviewerVerdict,
  * the review's `<browser-verdict>`; says so when missing), then the implementer's self-check: RESULT.md and the screenshot note (#83),
  * followed by one screenshot reference per shot, `![filename](path)` (#113) — the path is exactly what's passed to `gh --attach`,
@@ -129,12 +129,12 @@ export type RestSections = {
   /** Review 一节：reviewer 摘要 + 打回记录。 / Review section: reviewer summary + revision history. */
   review: string;
   /**
-   * Browser check 一节（browserSection：评审结论、implement 自评即 RESULT.md 与截图说明，或票缺 Browser check 的提示）；都没有时 undefined，不放这一节。
+   * Browser check 一节（browserSection：评审结论、implement 自评即 RESULT.md 与截图说明，或议题缺 Browser check 的提示）；都没有时 undefined，不放这一节。
    * Browser check section (browserSection: the reviewer's verdict, the implementer's self-check i.e. RESULT.md and screenshot notes, or the missing-ticket-Browser-check notice); undefined when neither, so the section is omitted.
    */
   browser?: string;
   /**
-   * Protected paths 一节（protected-paths.ts 的 allowedSection：票允许改的受保护路径）；没有时 undefined，不放这一节。
+   * Protected paths 一节（protected-paths.ts 的 allowedSection：议题允许改的受保护路径）；没有时 undefined，不放这一节。
    * Protected paths section (allowedSection in protected-paths.ts: protected paths the ticket allows); undefined when none, so the section is omitted.
    */
   protected?: string;
@@ -202,7 +202,7 @@ export const sectionOf = (body: string, title: string): string | undefined => {
  * 从 `## Review` 标题行起、到 `## Commits` 标题行之前（没有 Commits 就到末尾），前后各留一个空行。
  * PR 再走一轮时上一轮的结论不在正文里保留（只留在更新评论里）：上一轮有、这一轮没有的节（如 Browser check）随整段消失，
  * 不能对每节单独 replaceSection——Gate / Budget / Usage 的 `<details>` 挂在最后一个 `##` 节下会被重复或误删，缺失的节会被插到 Closes 后面。
- * `## Commits` 及之后（含本票之前开的 PR 里 gh --attach 追加在末尾的截图行）逐字保留；正文里没有 `## Review` 时插在 `## Commits` 之前
+ * `## Commits` 及之后（含本议题之前开的 PR 里 gh --attach 追加在末尾的截图行）逐字保留；正文里没有 `## Review` 时插在 `## Commits` 之前
  * （没有 Commits 就追加到末尾），不走 replaceSection 的「插在 Closes 后面」。评审摘要里可能有 `## ` 二级标题，
  * 所以只认 `## Commits` 这一个终点、不靠中间的二级标题。
  * Wholesale-replace the tool-generated sections in the body with this round's rest (restSections output, starting with `## Review`):

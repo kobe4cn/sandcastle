@@ -77,14 +77,14 @@ describe("限流退避（#488）", () => {
   });
 });
 
-describe("已关闭票清扫的节流（#867）", () => {
+describe("已关闭议题清扫的节流（#867）", () => {
   it("首次（lastAt 为 undefined）为 true：进程启动后的第一轮照跑", () => {
     expect(sweepDue(undefined, 0)).toBe(true);
     expect(sweepDue(undefined, Date.now())).toBe(true);
     expect(CLOSED_SWEEP_INTERVAL_MS).toBe(30 * 60_000);
   });
 
-  it("间隔内为 false：不足 30 分钟不重查已关闭票", () => {
+  it("间隔内为 false：不足 30 分钟不重查已关闭议题", () => {
     expect(sweepDue(1_000, 1_000 + CLOSED_SWEEP_INTERVAL_MS - 1)).toBe(false);
     expect(sweepDue(1_000, 1_000 + 1)).toBe(false);
   });

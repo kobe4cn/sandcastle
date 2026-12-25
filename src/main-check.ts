@@ -1,7 +1,7 @@
-// 兜底完整测试的按分支计数状态（#603、ADR 0016 + 0013）：票合并到哪张目标分支就计在谁名下——顶层一份是
-// baseBranch 的，`branches` 里每个集成分支一份；攒够 mainCheckEvery 张就对那张分支跑一次兜底、开（或追加到）
-// 那张分支自己的 main-broken 票。状态文件是旧格式（没有 `branches`）时顶层照旧读（旧版本忽略未知字段的约定
-// 反过来也成立）；形状不对回落为空。main.ts 只做编排（读写文件、跑门槛、开票评论），判断都收在这里便于测试。
+// 兜底完整测试的按分支计数状态（#603、ADR 0016 + 0013）：议题合并到哪个目标分支就计在谁名下——顶层一份是
+// baseBranch 的，`branches` 里每个集成分支一份；攒够 mainCheckEvery 个就对那个分支跑一次兜底、开（或追加到）
+// 那个分支自己的 main-broken 议题。状态文件是旧格式（没有 `branches`）时顶层照旧读（旧版本忽略未知字段的约定
+// 反过来也成立）；形状不对回落为空。main.ts 只做编排（读写文件、跑门槛、新建议题 / 评论），判断都收在这里便于测试。
 // The per-branch counting state for the fallback full runs (#603, ADR 0016 + 0013): a merged ticket counts towards its
 // own target branch — the top level is the baseBranch's copy and `branches` holds one per integration branch; once
 // mainCheckEvery accumulate, a fallback runs against that branch and opens (or appends to) that branch's own main-broken
@@ -11,7 +11,7 @@
 import type { ForgeIssue } from "./forge.ts";
 import { mainBrokenTarget } from "./target-branch.ts";
 
-/** 一份计数：上次兜底通过的提交、上次通过以来攒下的按依赖选测试的票数。 / One counting copy: the commit of the last passing fallback and the dependency-selected tickets merged since. */
+/** 一份计数：上次兜底通过的提交、上次通过以来攒下的按依赖选测试的议题数。 / One counting copy: the commit of the last passing fallback and the dependency-selected tickets merged since. */
 export type BranchCheck = { lastPass: string | null; selectedSince: number };
 
 /**
@@ -71,9 +71,9 @@ export function withBranchCheck(s: MainCheckState, branch: string, base: string,
 }
 
 /**
- * 开着的 main-broken 票里属于这张分支的（#603、ADR 0016）：只留 `mainBrokenTarget` 解析为 branch 的票——不带
- * `branch:` 标签的解析为 base（base 的票不算任何集成分支的），解析出错的票（多个 `branch:` 标签、名字不合法）
- * 不算任何分支的。开票前的「已有票」和开票后的去重共用，都只在同分支内做。
+ * 开着的 main-broken 议题里属于这个分支的（#603、ADR 0016）：只留 `mainBrokenTarget` 解析为 branch 的议题——不带
+ * `branch:` 标签的解析为 base（base 的议题不算任何集成分支的），解析出错的议题（多个 `branch:` 标签、名字不合法）
+ * 不算任何分支的。新建议题前的「已有议题」和新建议题后的去重共用，都只在同分支内做。
  * Which of the open main-broken tickets belong to this branch (#603, ADR 0016): keep only those whose
  * `mainBrokenTarget` resolves to branch — one without a `branch:` label resolves to base (a base ticket isn't any
  * integration branch's), and a resolution failure (several `branch:` labels, an illegal name) belongs to no branch.

@@ -54,7 +54,7 @@ const deps = (over: { alive?: (pid: number) => boolean; procStart?: (pid: number
 /** 注入的当前时刻（2026-11-29T12:00Z，种子数据都在这天）：24 小时窗口和当天 token 都相对它算。 / The injected now (2026-11-29T12:00Z; the seed's data is all this day): the 24-hour window and today's tokens count relative to it. */
 const NOW = new Date("2026-11-29T12:00:00.000Z");
 
-/** 建一个有租约、两票当前状态、三份尝试历史、四条事件和一份通过校验的产物清单的 root。 / Build a root with a lease, two tickets' current state, three attempt-history files, four events and one verifying artifact manifest. */
+/** 建一个有租约、两个议题当前状态、三份尝试历史、四条事件和一份通过校验的产物清单的 root。 / Build a root with a lease, two tickets' current state, three attempt-history files, four events and one verifying artifact manifest. */
 const seeded = (): string => {
   const root = tempDir();
   writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-11-29T08:00:00.000Z", heartbeatAt: "2026-11-29T08:00:30.000Z" });
@@ -101,7 +101,7 @@ const seeded = (): string => {
     avgTicketMs: 28 * 3_600_000,
     tokensToday: 5350,
   });
-  // 合并记录挂在没有在跑交付的票号上：挂在 258 会命中 #854 的兜底（记录晚于交付开工时刻），258 就不再算在跑。
+  // 合并记录挂在没有在跑交付的议题号上：挂在 258 会命中 #854 的兜底（记录晚于交付开工时刻），258 就不再算在跑。
   // The merge record attaches to a ticket with no live delivery: on 258 it would hit #854's fallback (the record postdates the delivery's start) and 258 would leave running.
   appendMerge(root, { issue: "260", pr: "88", at: "2026-11-29T06:00:00.000Z" });
   writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `${JSON.stringify({ at: "2026-11-29T12:00:00.000Z", issue: "396", phase: "implement", run: "r1", profile: "p", model: "m", sessions: 1, input: 100, cacheCreation: 200, cacheRead: 5000, output: 50, peak: 5300 })}\n`);
@@ -159,7 +159,7 @@ const noConfig = async (): Promise<never> => {
 };
 
 describe("summarize", () => {
-  it("租约、当前每票状态、按时间排的历史、每行带最后失败类别；事件照读（验收标准 2）", () => {
+  it("租约、当前每个议题状态、按时间排的历史、每行带最后失败类别；事件照读（验收标准 2）", () => {
     const root = seeded();
     const s = summarize(root, deps());
     expect(s.lease.lease).toMatchObject({ pid: 333, host: "here" });
@@ -224,7 +224,7 @@ describe("summarize", () => {
 });
 
 describe("status / runs / inspect（只读命令）", () => {
-  it("status：租约一行、每票当前的交付 / 尝试 / 阶段 / 结果，文案注明本地视角（验收标准 2）", () => {
+  it("status：租约一行、每个议题当前的交付 / 尝试 / 阶段 / 结果，文案注明本地视角（验收标准 2）", () => {
     const root = seeded();
     const out = run((a) => status(a, root), []);
     expect(out).toContain("本地视角");
@@ -238,7 +238,7 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out).toContain("#259");
   });
 
-  it("status 全局视图：在跑的票和阶段、排队（截至快照时刻）、24 小时合并 / stuck、失败分布（类别中文）、平均耗时、当天 token，租约标「本机」（验收标准 1）", () => {
+  it("status 全局视图：在跑的议题和阶段、排队（截至快照时刻）、24 小时合并 / stuck、失败分布（类别中文）、平均耗时、当天 token，租约标「本机」（验收标准 1）", () => {
     const root = seeded();
     // 种子四条事件没有 notify: stuck，补一条 24 小时内的 stuck（#258 的 land 阶段）让 stuck 计 1、code 计 2。
     // The seed's four events carry no notify: stuck; add one within 24 hours (#258's land phase) so stuck counts 1 and code 2.
@@ -420,7 +420,7 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(snapshot(root)).toEqual(before);
   });
 
-  it("runs：按时间一行一次尝试，带票号、交付、尝试、阶段、结果、最后失败类别（验收标准 2）", () => {
+  it("runs：按时间一行一次尝试，带议题号、交付、尝试、阶段、结果、最后失败类别（验收标准 2）", () => {
     const root = seeded();
     const out = run((a) => runs(a, root), []);
     const lines = out.split("\n").filter((l) => l.includes("258-2026112904073"));
@@ -430,7 +430,7 @@ describe("status / runs / inspect（只读命令）", () => {
     expect(out).toContain("#259");
   });
 
-  it("runs 按时间排：票 9 较早的交付排在票 10 较晚的前面，不按票号字面序", () => {
+  it("runs 按时间排：议题 9 较早的交付排在议题 10 较晚的前面，不按议题号字面序", () => {
     const root = tempDir();
     const base: DeliveryState = {
       repo: root, issue: "10", delivery: "10-20261129040735", attempt: 1, phase: "ended", phaseResult: "ok", attempts: 1,
@@ -593,7 +593,7 @@ describe("cancel（S10c，#280：幂等、保留证据）", () => {
     expect(cancelDecision(state(), id, true, true, true)).toBe("already");
     expect(cancelDecision(state(), id, true, false, false)).toBe("idle");
     expect(cancelDecision(state(), id, true, true, false)).toBe("request");
-    // 当前状态读不回（null）不满足任何 already 条件，照常往下判；请求文件对不上在跑的票会被扫描删掉。 / An unreadable current state (null) matches no already condition and falls through; a request file matching no running ticket is deleted by the scan.
+    // 当前状态读不回（null）不满足任何 already 条件，照常往下判；请求文件对不上在跑的议题会被扫描删掉。 / An unreadable current state (null) matches no already condition and falls through; a request file matching no running ticket is deleted by the scan.
     expect(cancelDecision(null, id, true, true, false)).toBe("request");
   });
 
@@ -669,7 +669,7 @@ describe("cancel（S10c，#280：幂等、保留证据）", () => {
   it("cancel 有英文（setTermLanguage(\"en\")）：请求 / 已经取消 / 没有控制进程（验收标准 1）", () => {
     setTermLanguage("en", {});
     const root = seeded();
-    // 先测 idle（还没写请求文件），再写请求，最后 already 用另一张票的已结束交付。 / idle first (no request file yet), then the request, and already last via another ticket's ended delivery.
+    // 先测 idle（还没写请求文件），再写请求，最后 already 用另一个议题的已结束交付。 / idle first (no request file yet), then the request, and already last via another ticket's ended delivery.
     expect(run((a) => cancel(a, root, deps({ alive: () => false })), ["258-20261129040735"])).toContain("No sandpipe is running");
     expect(run((a) => cancel(a, root, deps()), ["258-20261129040735"])).toContain("Cancellation of delivery");
     expect(run((a) => cancel(a, root, deps()), ["259-20261129040800"])).toContain("already cancelled or ended");
@@ -692,13 +692,13 @@ describe("retry / resume（S10d，#281：新尝试不覆盖旧记录、恢复前
     // 找不到交付。 / No such delivery.
     expect(requestDecision("retry", null, id, false, true, false)).toBe("absent");
     expect(requestDecision("resume", null, id, false, true, false)).toBe("absent");
-    // 不是当前交付（票上有更新的）；当前状态读不回（null）也按对不上拒绝——请求的消费要拿它做变换。
+    // 不是当前交付（议题上有更新的）；当前状态读不回（null）也按对不上拒绝——请求的消费要拿它做变换。
     // Not the current delivery (a newer one exists); an unreadable current state (null) is rejected as a mismatch too — consuming the request needs it.
     expect(requestDecision("retry", state({ delivery: "258-20261129041000" }), id, true, true, false)).toBe("notCurrent");
     expect(requestDecision("resume", state({ delivery: "258-20261129041000" }), id, true, true, false)).toBe("notCurrent");
     expect(requestDecision("retry", null, id, true, true, false)).toBe("notCurrent");
     expect(requestDecision("resume", null, id, true, true, false)).toBe("notCurrent");
-    // 已结束（retry 同样拒绝，本票 decided 评 论 5）。 / Ended (retry rejected the same way — this ticket's decided comment 5).
+    // 已结束（retry 同样拒绝，本议题 decided 评 论 5）。 / Ended (retry rejected the same way — this ticket's decided comment 5).
     expect(requestDecision("retry", state({ phase: "ended", phaseResult: "ok" }), id, true, true, false)).toBe("ended");
     expect(requestDecision("resume", state({ phase: "ended", phaseResult: "failed" }), id, true, true, false)).toBe("ended");
     // 阶段不是检查点只有 resume 判；retry 不管阶段。 / Only resume checks the checkpoint; retry doesn't care about the phase.
@@ -726,7 +726,7 @@ describe("retry / resume（S10d，#281：新尝试不覆盖旧记录、恢复前
     resume(["258-20990101000000"], root, deps());
     expect(process.exitCode).toBe(1);
     expect(String(err.mock.calls[0]?.[0])).toContain("找不到");
-    // 不是当前交付：票上开了更新的交付。 / Not the current delivery: a newer one exists on the ticket.
+    // 不是当前交付：议题上开了更新的交付。 / Not the current delivery: a newer one exists on the ticket.
     saveDeliveryState(root, { ...readDeliveryState(root, "258")!, delivery: "258-20261129041000", attempt: 3, attempts: 3 });
     resume(["258-20261129040735"], root, deps());
     expect(process.exitCode).toBe(1);
@@ -1101,8 +1101,8 @@ describe("inspect 的环境与下一步（#225）", () => {
     expect(nextActions(st({ phaseResult: "cancelled" }), id, true)).toBe(`sandpipe retry ${id}, sandpipe resume ${id}`);
     expect(nextActions(st({ phase: "prep", phaseResult: "failed" }), id, false)).toBe(`sandpipe retry ${id}`);
     expect(nextActions(st({ phase: "ended", phaseResult: "ok" }), id, false)).toBe("无（交付已结束）");
-    expect(nextActions(st({ delivery: "7-20261202000000" }), id, false)).toBe("无（不是这张票的当前交付）");
-    expect(nextActions(null, id, false)).toBe("无（不是这张票的当前交付）");
+    expect(nextActions(st({ delivery: "7-20261202000000" }), id, false)).toBe("无（不是这个议题的当前交付）");
+    expect(nextActions(null, id, false)).toBe("无（不是这个议题的当前交付）");
     expect(nextActions(st({ phaseResult: "failed" }), id, false, (k) => k === "retry")).toBe(`（已请求重试）, sandpipe resume ${id}`);
     expect(nextActions(st(), id, true, (k) => k === "cancel")).toBe("（已请求取消）");
   });

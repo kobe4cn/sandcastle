@@ -1,7 +1,7 @@
-// 指标文件导出（#395，#374 子票 2）：控制进程每轮调度后往 `.sandcastle/logs/metrics.json` 写一份结构化指标，
+// 指标文件导出（#395，#374 子议题 2）：控制进程每轮调度后往 `.sandcastle/logs/metrics.json` 写一份结构化指标，
 // 同时写一份内容相同、Prometheus 文本格式的 `metrics.prom`（给 node_exporter 的 textfile collector 读，
 // #374 代拍板评论第 1 条的选项 C：不开 HTTP 端点、不加配置项）。汇总逻辑是纯函数 `collectMetrics`，只读本地文件，
-// 下一张子票的 `sandpipe status` 直接用它。指标是派生视图、不是真相源（ADR 0009）：缺文件、坏行一律按「没有」、
+// 下一个子议题的 `sandpipe status` 直接用它。指标是派生视图、不是真相源（ADR 0009）：缺文件、坏行一律按「没有」、
 // 不抛错；写失败只警告、不挡调度。本地此前没有「合并了」的记录，所以合并成功时往 `merges.jsonl` 追加一行，
 // `merged24h` 从这里数（队列只有控制进程知道，由它经 extra.queued 写进指标）。
 // Metrics-file export (#395, #374's sub-ticket 2): after each scheduling pass the control process writes one structured
@@ -32,18 +32,18 @@ const USAGE_LOG = ".sandcastle/logs/usage.jsonl";
 /** 24 小时窗口（毫秒）：merged24h / stuck / failuresByClass / avgTicketMs 都看它。 / The 24-hour window (ms): merged24h / stuck / failuresByClass / avgTicketMs all look through it. */
 const DAY_MS = 86_400_000;
 
-/** 合并成功的一行：票号、PR、时间。 / One successful merge: the issue, the PR, the time. */
+/** 合并成功的一行：议题号、PR、时间。 / One successful merge: the issue, the PR, the time. */
 export type MergeRecord = { issue: string; pr: string; at: string };
 
 /** 一份指标快照（#395）。 / One metrics snapshot (#395). */
 export type Metrics = {
   /** 这份快照的时刻（ISO）。 / The snapshot's moment (ISO). */
   at: string;
-  /** 在跑的交付：票号和当前阶段（deliveries/ 里 phase 不是 ended、也没落在已落地兜底里的，见 collectMetrics）。 / Deliveries running: issue and current phase (those under deliveries/ whose phase isn't ended and isn't caught by the landed fallback — see collectMetrics). */
+  /** 在跑的交付：议题号和当前阶段（deliveries/ 里 phase 不是 ended、也没落在已落地兜底里的，见 collectMetrics）。 / Deliveries running: issue and current phase (those under deliveries/ whose phase isn't ended and isn't caught by the landed fallback — see collectMetrics). */
   running: { issue: string; phase: string }[];
-  /** 队列：带 picked / prepped 标签、本轮没在跑也没开工的候选票，由控制进程经 extra 传入。 / The queue: picked / prepped-labelled candidates neither running nor started this pass, passed in by the control process through extra. */
+  /** 队列：带 picked / prepped 标签、本轮没在跑也没开工的候选议题，由控制进程经 extra 传入。 / The queue: picked / prepped-labelled candidates neither running nor started this pass, passed in by the control process through extra. */
   queued: string[];
-  /** 最近 24 小时合并的票数（merges.jsonl）。 / Tickets merged in the last 24 hours (merges.jsonl). */
+  /** 最近 24 小时合并的议题数（merges.jsonl）。 / Tickets merged in the last 24 hours (merges.jsonl). */
   merged24h: number;
   /** 最近 24 小时 events 里 notify 为 stuck 的条数。 / Events of the last 24 hours whose notify is stuck. */
   stuck: number;
@@ -185,7 +185,7 @@ export function collectMetrics(root: string, now: Date, extra?: { queued?: strin
   const current = listCurrentDeliveries(root);
   const merges = readMerges(root);
   // 兜底（#854）：phase 停在非 ended 但交付其实已落地的，不算在跑——状态里 PR 已写 merged，或 merges.jsonl 里有
-  // 这张票、不早于本次开工的合并记录。merges.jsonl 只追加不轮转，票重开后旧记录还在，只比票号会把重开的交付
+  // 这个议题、不早于本次开工的合并记录。merges.jsonl 只追加不轮转，议题重开后旧记录还在，只比议题号会把重开的交付
   // 误藏掉，所以比时刻；老格式交付 ID 推不出开工时刻时退化为「有任意一条就排除」（宁可少报 running）。
   // 正常路径不靠这里：#851 起落地后本地状态会补写成 ended。
   // Fallback (#854): a delivery stuck at a non-ended phase that has actually landed doesn't count as running — the
@@ -242,7 +242,7 @@ export function collectMetrics(root: string, now: Date, extra?: { queued?: strin
 const label = (v: string): string => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
 
 /**
- * 指标的 Prometheus 文本格式（纯函数，#374 代拍板评论第 1 条）：`sandpipe_` 前缀、计数 gauge；在跑和队列逐票一行
+ * 指标的 Prometheus 文本格式（纯函数，#374 代拍板评论第 1 条）：`sandpipe_` 前缀、计数 gauge；在跑和队列逐个议题一行
  * （带 issue / phase 标签），按类别的失败带 class 标签、按 FAILURE_CLASSES 的固定顺序排；avgTicketMs 没有时整行不
  * 出（textfile collector 里缺一条序列不是错误）；quota 非空时末尾追加 remaining / limit / reset_seconds 三组、
  * 带 resource 标签（#869），空数组同缺省。末行带换行。
@@ -298,7 +298,7 @@ export function writeMetrics(root: string, m: Metrics): void {
 }
 
 /**
- * 合并成功时往 merges.jsonl 追加一行（票号、PR、时间；写法照 events.ts 的 appendEvent）：只追加、不轮转，
+ * 合并成功时往 merges.jsonl 追加一行（议题号、PR、时间；写法照 events.ts 的 appendEvent）：只追加、不轮转，
  * 写不进只警告、不挡合并。
  * On a successful merge append one line to merges.jsonl (issue, PR, time; written after events.ts's appendEvent):
  * append-only, never rotated; a write failure only warns and never blocks the merge.
@@ -314,7 +314,7 @@ export function appendMerge(root: string, rec: { issue: string; pr: string; at: 
 }
 
 /**
- * 读回最近一份指标快照（给下一张子票的 status 读队列）：文件缺失、JSON 损坏、字段不对都返回 undefined，不抛。
+ * 读回最近一份指标快照（给下一个子议题的 status 读队列）：文件缺失、JSON 损坏、字段不对都返回 undefined，不抛。
  * Read back the latest metrics snapshot (for the next sub-ticket's status to read the queue): a missing file, broken
  * JSON or mistyped fields all return undefined, never a throw.
  */

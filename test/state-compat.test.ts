@@ -46,7 +46,7 @@ const seeded = (version = "v0.3"): string => {
 const deps = { hostname: "here", lease: { alive: () => true, procStart: () => "111" } };
 
 describe("v0.3 状态快照：新版本能读旧版本写的状态 / v0.3 state snapshots: a new version reads old state", () => {
-  it("readDeliveryState：两票的当前状态都读得回，未知字段不挡（验收标准 1）", () => {
+  it("readDeliveryState：两个议题的当前状态都读得回，未知字段不挡（验收标准 1）", () => {
     const root = seeded();
     const a = readDeliveryState(root, "101");
     expect(a?.issue).toBe("101");
@@ -110,7 +110,7 @@ describe("v0.3 状态快照：新版本能读旧版本写的状态 / v0.3 state 
     expect(s.lease.valid).toBe(true);
   });
 
-  it("buildDeliveryIndex：整仓和单票都能建出结果，产物树里的尝试都数到（验收标准 1）", () => {
+  it("buildDeliveryIndex：整仓和单个议题都能建出结果，产物树里的尝试都数到（验收标准 1）", () => {
     const root = seeded();
     const idx = buildDeliveryIndex(root);
     expect(idx.issues.map((i) => i.issue)).toEqual(["101", "102"]);
@@ -121,7 +121,7 @@ describe("v0.3 状态快照：新版本能读旧版本写的状态 / v0.3 state 
     // Attempt 1 has no artifact directory: the missing manifest counts as not ok; attempt 2 verifies.
     const checks = a?.deliveries[0]?.attempts.map((x) => x.check.ok);
     expect(checks).toEqual([false, true]);
-    // 102 那条没带尝试号的事件挂在票级，不进 orphanEvents。
+    // 102 那条没带尝试号的事件挂在议题级，不进 orphanEvents。
     // 102's event without an attempt number sits at ticket level, not in orphanEvents.
     expect(idx.issues[1]?.events).toHaveLength(1);
     expect(idx.orphanEvents).toEqual([]);

@@ -51,7 +51,7 @@ describe("resolveServices", () => {
     });
   });
 
-  it("自定义值保留；用户写的短名不改写；perTicket 这张票只解析", () => {
+  it("自定义值保留；用户写的短名不改写；perTicket 这个议题只解析", () => {
     expect(
       resolveServices(
         { postgres: { image: "postgres:17-alpine", mode: "perTicket", envKey: "PG_URL" }, redis: { image: "redis:7", envKey: "R_URL" } },
@@ -111,7 +111,7 @@ describe("ecsServiceEnv", () => {
     });
   });
 
-  it("redis：localhost 连接串加固定前缀 sp:（同一任务一套，不按票区分），键用 envKey 和 prefixKey", () => {
+  it("redis：localhost 连接串加固定前缀 sp:（同一任务一套，不按议题区分），键用 envKey 和 prefixKey", () => {
     expect(ecsServiceEnv(resolveServices({ redis: { envKey: "R_URL", prefixKey: "R_PREFIX" } }, { custom: true, ecs: true }))).toEqual({
       R_URL: `redis://localhost:${SERVICE_PORTS.redis}`,
       R_PREFIX: "sp:",
@@ -124,15 +124,15 @@ describe("ecsServiceEnv", () => {
 });
 
 describe("tenantName", () => {
-  it("形状：sp_<仓库哈希 6 位>_<票号>_<UTC 14 位时间戳>_<4 位 hex>", () => {
+  it("形状：sp_<仓库哈希 6 位>_<议题号>_<UTC 14 位时间戳>_<4 位 hex>", () => {
     expect(tenantName({ repo: "/repo/x", issue: "314", now: T0, rand: "a1b2" })).toBe(`sp_${repoHash("/repo/x")}_314_20261129123456_a1b2`);
   });
 
-  it("main 兜底检查时票号记 main", () => {
+  it("main 兜底检查时议题号记 main", () => {
     expect(tenantName({ repo: "/repo/x", issue: "main", now: T0, rand: "00ff" })).toMatch(/^sp_[a-f0-9]{6}_main_20261129123456_00ff$/);
   });
 
-  it("同一张票：时间戳或 rand 不同，名字就不同", () => {
+  it("同一个议题：时间戳或 rand 不同，名字就不同", () => {
     const a = tenantName({ repo: "/r", issue: "314", now: T0, rand: "0000" });
     const b = tenantName({ repo: "/r", issue: "314", now: new Date(T0.getTime() + 1000), rand: "0000" });
     const c = tenantName({ repo: "/r", issue: "314", now: T0, rand: "0001" });
@@ -155,13 +155,13 @@ describe("tenantName", () => {
     { issue: "314", rand: "a b" },
     { issue: "314", rand: "12345" },
     { issue: "#", rand: "abcd" },
-  ])("rand 不是 4 位 hex、或票号清洗后为空时抛错：$issue / $rand", ({ issue, rand }) => {
+  ])("rand 不是 4 位 hex、或议题号清洗后为空时抛错：$issue / $rand", ({ issue, rand }) => {
     expect(() => tenantName({ repo: "/repo/x", issue, now: T0, rand })).toThrow(Error);
   });
 });
 
 describe("parseTenantName", () => {
-  it("反解出仓库哈希和票号", () => {
+  it("反解出仓库哈希和议题号", () => {
     expect(parseTenantName(`sp_${repoHash("/repo/x")}_314_20261129123456_a1b2`)).toEqual({ repoHash: repoHash("/repo/x"), issue: "314" });
     expect(parseTenantName(tenantName({ repo: "/repo/x", issue: "main", now: T0, rand: "00ff" }))).toEqual({ repoHash: repoHash("/repo/x"), issue: "main" });
   });
@@ -249,7 +249,7 @@ describe("Redis 的 ACL", () => {
 });
 
 describe("tenantEnv", () => {
-  it("postgres：envKey 指向本票的库，密码 URL 编码", () => {
+  it("postgres：envKey 指向本议题的库，密码 URL 编码", () => {
     expect(
       tenantEnv("postgres", { image: "postgres:17-alpine", mode: "shared", envKey: "DATABASE_URL" }, { host: "pgsvc", name: "sp_x", password: "p@ss:w/ord" }),
     ).toEqual({ DATABASE_URL: "postgres://sp_x:p%40ss%3Aw%2Ford@pgsvc:5432/sp_x" });

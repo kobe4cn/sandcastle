@@ -1,5 +1,5 @@
-// 静态报告（S11b，#287）：renderReport 把 #286 的产物索引渲染成一份本地 HTML（票 → 交付 → 尝试、失败事件表、
-// 截图相对路径引用、日志链接），report 命令解析票号、空数据不写文件、结束时打印报告路径。
+// 静态报告（S11b，#287）：renderReport 把 #286 的产物索引渲染成一份本地 HTML（议题 → 交付 → 尝试、失败事件表、
+// 截图相对路径引用、日志链接），report 命令解析议题号、空数据不写文件、结束时打印报告路径。
 // 数据文本全部转义，越出 root 的绝对路径不渲染成 href / src。report 现在是 async：配了 artifacts.s3 时尽力读
 // 项目配置、建索引前从 S3 镜像补下载本地缺的交付（S12a-3，#338），测试都注入抛错的 loadProject，避免动态读到
 // 本仓库真实的 .sandcastle 配置。
@@ -68,7 +68,7 @@ const state = (issue: string, delivery: string, attempt: number, extra: Partial<
   ...extra,
 });
 
-/** 把当前交付状态写进 deliveries/<票>.json。 / Write the current delivery state to deliveries/<issue>.json. */
+/** 把当前交付状态写进 deliveries/<议题>.json。 / Write the current delivery state to deliveries/<issue>.json. */
 const saveState = (root: string, s: DeliveryState) => {
   file(root, join(".sandcastle", "logs", "deliveries", `${s.issue}.json`), JSON.stringify(s));
 };
@@ -127,7 +127,7 @@ describe("renderReport", () => {
     const { html } = renderReport(buildDeliveryIndex(root), { root, outDir: outDir(root) });
     expect(html).toContain('lang="zh"');
     expect(html).toContain("sandpipe 交付报告");
-    // 票级状态只描述最近一次交付。 / The ticket-level state describes only the latest delivery.
+    // 议题级状态只描述最近一次交付。 / The ticket-level state describes only the latest delivery.
     expect(html).toContain(d2);
     expect(html).toContain("gate");
     // 尝试：清单校验通过与失败两份结论都展示。 / Attempts: both the passing and failing manifest verdicts show.
@@ -220,7 +220,7 @@ describe("renderReport", () => {
 });
 
 describe("report", () => {
-  it("带票号写 <票号>.html、不带写 all.html，打印报告路径、退出码 0（验收标准 1）", async () => {
+  it("带议题号写 <议题号>.html、不带写 all.html，打印报告路径、退出码 0（验收标准 1）", async () => {
     const root = tmp();
     const d = "12-20261129040506";
     stockAttempt(root, "12", d, 1);
@@ -252,13 +252,13 @@ describe("report", () => {
     expect(html).toContain("good line");
   });
 
-  it("票号不是数字：报错、退出码 1、不写文件（验收标准 1）", async () => {
+  it("议题号不是数字：报错、退出码 1、不写文件（验收标准 1）", async () => {
     const root = tmp();
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await report(["abc"], root, { loadProject: noConfig });
     expect(process.exitCode).toBe(1);
-    expect(String(err.mock.calls[0]?.[0])).toContain("票号");
+    expect(String(err.mock.calls[0]?.[0])).toContain("议题号");
     expect(log).not.toHaveBeenCalled();
     expect(existsSync(outDir(root))).toBe(false);
   });
@@ -272,7 +272,7 @@ describe("report", () => {
     expect(existsSync(outDir(root))).toBe(false);
   });
 
-  it("英文提示：非数字票号和空数据都按 termLanguage 输出（验收标准 3）", async () => {
+  it("英文提示：非数字议题号和空数据都按 termLanguage 输出（验收标准 3）", async () => {
     setTermLanguage("en", {});
     const root = tmp();
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -375,7 +375,7 @@ describe("report 接 S3 镜像补下载（S12a-3，#338）", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     await report([issue], root, withS3(run));
-    // 先列前缀（带票号收窄）再下载，下载参数是目录对应的 S3 地址（尾斜杠留住）。 / List the prefix (narrowed to the issue) first, then download to the directory's S3 address (trailing slash kept).
+    // 先列前缀（带议题号收窄）再下载，下载参数是目录对应的 S3 地址（尾斜杠留住）。 / List the prefix (narrowed to the issue) first, then download to the directory's S3 address (trailing slash kept).
     expect(calls).toEqual([
       ["aws", ["s3", "ls", `s3://b/${issue}/`, "--recursive"]],
       ["aws", ["s3", "sync", `s3://b/${issue}/${d}/1/`, dir]],

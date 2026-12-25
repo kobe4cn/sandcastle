@@ -1,4 +1,4 @@
-// 指标文件导出（#395，#374 子票 2）的测试：collectMetrics 从本地文件算字段（缺文件、坏行按「没有」）、
+// 指标文件导出（#395，#374 子议题 2）的测试：collectMetrics 从本地文件算字段（缺文件、坏行按「没有」）、
 // writeMetrics 原子写 metrics.json 并写同内容的 metrics.prom、appendMerge 追加 merges.jsonl、24 小时边界。
 // Metrics-file export tests (#395, #374's sub-ticket 2): collectMetrics computes fields from local files (missing
 // files and broken lines count as none), writeMetrics writes metrics.json atomically plus the same-content metrics.prom,
@@ -110,7 +110,7 @@ describe("collectMetrics", () => {
 
   it("重启后接着等 → 合并（#851）：phase=gate 的本地状态经 endedLocal 补写成 ended 后不进 running", () => {
     const root = tempDir();
-    // 模拟「重启后接着等」：上一轮已开工到 gate（票上有没结束的交付标记），控制进程重启后 resumeMerging
+    // 模拟「重启后接着等」：上一轮已开工到 gate（议题上有没结束的交付标记），控制进程重启后 resumeMerging
     // 接着等检查并合并——这条路径不经过 build，本地 phase 停在 gate。
     // Simulating "resume after a restart": the previous run got the ticket to gate (an open delivery mark on the
     // ticket); after a restart resumeMerging waits for the checks again and merges — build never runs on this path,
@@ -128,7 +128,7 @@ describe("collectMetrics", () => {
     };
     saveDeliveryState(root, gate);
     expect(collectMetrics(root, NOW).running).toEqual([{ issue: "851", phase: "gate" }]);
-    // 合并后 endDeliveryMark 读票上最后一条标记（这里直接给出 ended）并用 endedLocal 的结果补写本地状态。
+    // 合并后 endDeliveryMark 读议题上最后一条标记（这里直接给出 ended）并用 endedLocal 的结果补写本地状态。
     // After the merge endDeliveryMark reads the ticket's last mark (given as ended here) and patches the local state with endedLocal's result.
     const marks = { id: "851-20261201000000", ended: true };
     const patched = endedLocal(marks, readDeliveryState(root, "851"), "ok");
@@ -137,7 +137,7 @@ describe("collectMetrics", () => {
     expect(collectMetrics(root, NOW).running).toEqual([]);
   });
 
-  it("兜底（#854）：phase=gate 但 PR 已 merged 的交付不进 running，对照 open 的票仍在", () => {
+  it("兜底（#854）：phase=gate 但 PR 已 merged 的交付不进 running，对照 open 的议题仍在", () => {
     const root = tempDir();
     const base: DeliveryState = {
       repo: root,
@@ -159,7 +159,7 @@ describe("collectMetrics", () => {
     expect(promText(m)).toContain('sandpipe_running{issue="901",phase="gate"} 1');
   });
 
-  it("兜底（#854）：phase=gate、没有 pr，merges.jsonl 有开工之后的合并记录时不进 running；别的票的记录不影响", () => {
+  it("兜底（#854）：phase=gate、没有 pr，merges.jsonl 有开工之后的合并记录时不进 running；别的议题的记录不影响", () => {
     const root = tempDir();
     const base: DeliveryState = {
       repo: root,
@@ -180,9 +180,9 @@ describe("collectMetrics", () => {
     expect(collectMetrics(root, NOW).running).toEqual([{ issue: "903", phase: "gate" }]);
   });
 
-  it("兜底（#854）：票重开后的新交付仍进 running——旧合并记录早于本次交付 ID 的开工时刻", () => {
+  it("兜底（#854）：议题重开后的新交付仍进 running——旧合并记录早于本次交付 ID 的开工时刻", () => {
     const root = tempDir();
-    // 904 第一次交付 2026-11-29 合并过，票重开后新交付 2026-12-01T06:00Z（NOW 前 6 小时）开工。
+    // 904 第一次交付 2026-11-29 合并过，议题重开后新交付 2026-12-01T06:00Z（NOW 前 6 小时）开工。
     // #904 merged once on 2026-11-29; after the ticket reopened the new delivery started 2026-12-01T06:00Z (6 hours before NOW).
     saveDeliveryState(root, {
       repo: root,
@@ -199,7 +199,7 @@ describe("collectMetrics", () => {
     expect(collectMetrics(root, NOW).running).toEqual([{ issue: "904", phase: "implement" }]);
   });
 
-  it("兜底（#854）：老格式交付 ID 推不出开工时刻时，有这张票的任意一条合并记录就排除", () => {
+  it("兜底（#854）：老格式交付 ID 推不出开工时刻时，有这个议题的任意一条合并记录就排除", () => {
     const root = tempDir();
     saveDeliveryState(root, {
       repo: root,
@@ -421,7 +421,7 @@ describe("writeMetrics / readMetricsSnapshot", () => {
 });
 
 describe("appendMerge", () => {
-  it("追加一行（票号、PR、时间），merged24h 读得到（验收标准 3）", () => {
+  it("追加一行（议题号、PR、时间），merged24h 读得到（验收标准 3）", () => {
     const root = tempDir();
     const at = NOW.toISOString();
     appendMerge(root, { issue: "395", pr: "99", at });

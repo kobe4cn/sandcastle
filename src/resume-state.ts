@@ -1,6 +1,6 @@
-// 评审通过的状态落盘（#49）：review 给出 merge 后、跑门槛前在票上留一条带 sha 的标记评论（另打 sandcastle:reviewed 标签），
+// 评审通过的状态落盘（#49）：review 给出 merge 后、跑门槛前在议题上留一条带 sha 的标记评论（另打 sandcastle:reviewed 标签），
 // 进程中断重启后分支 HEAD 还是这个 sha，就跳过 implement / review 直接跑门槛。这里只放纯函数和可注入的 helper
-// （hostHead 默认跑宿主机 git），读写票在 main.ts。
+// （hostHead 默认跑宿主机 git），读写议题在 main.ts。
 // Persisting a passed review (#49): after review says merge and before the gate, leave a marker comment with the sha on the ticket (plus the sandcastle:reviewed label);
 // after an interrupt and restart, if the branch HEAD is still that sha, skip implement / review and go straight to the gate. Only pure functions
 // and injectable helpers here (hostHead runs host git by default); main.ts reads and writes the ticket.
@@ -15,8 +15,8 @@ const DATA_PREFIX = "<!-- sandcastle:reviewed-data ";
 /**
  * notes 是 implementer 写的验收说明（`.pr-notes/验收说明.md`）：它不提交，重试关掉沙箱后 worktree 被删就没了，所以随标记一起存，恢复时补回 PR 正文。
  * notes are the implementer's acceptance notes (`.pr-notes/验收说明.md`): they're not committed and vanish with the worktree once a retry closes the sandbox, so they're stored with the marker and restored into the PR body on resume.
- * verifyPassed 是 verify（浏览器验收）的最终结论（#775）：只有页面票有值。随标记存下来，恢复路径才判得出要不要挡自动合并；
- * 老标记没有这个字段时解析成 undefined，页面票按没通过挡（fail-closed）。
+ * verifyPassed 是 verify（浏览器验收）的最终结论（#775）：只有页面议题有值。随标记存下来，恢复路径才判得出要不要挡自动合并；
+ * 老标记没有这个字段时解析成 undefined，页面议题按没通过挡（fail-closed）。
  * verifyPassed is verify's (the browser check's) final verdict (#775): set for page tickets only. It's stored with the
  * marker so the resume path can still tell whether to hold the auto-merge; old markers without the field parse as
  * undefined, and page tickets are held as not passed (fail-closed).
@@ -59,7 +59,7 @@ export function parseReviewed(comments: readonly string[]): ReviewedState | null
     // 旧评论没有 notes 字段：当成没存，恢复后照旧按验收说明缺失留给人。
     // Old comments have no notes field: treated as not stored, and the resume leaves the PR for a human as missing notes, as before.
     if (d.notes != null && typeof d.notes !== "string") return null;
-    // 旧评论没有 verifyPassed 字段（#775）：当成没存，页面票按 verify 没通过挡自动合并（fail-closed）。
+    // 旧评论没有 verifyPassed 字段（#775）：当成没存，页面议题按 verify 没通过挡自动合并（fail-closed）。
     // Old comments have no verifyPassed field (#775): treated as not stored, and page tickets are held as verify not passed (fail-closed).
     if (d.verifyPassed != null && typeof d.verifyPassed !== "boolean") return null;
     return { sha, summary: d.summary, revisions: d.revisions, browserTag: d.browserTag ?? undefined, browserVerdict: d.browserVerdict ?? undefined, notes: d.notes ?? undefined, verifyPassed: d.verifyPassed ?? undefined };

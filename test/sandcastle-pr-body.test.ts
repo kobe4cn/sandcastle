@@ -39,7 +39,7 @@ describe('Sandcastle 验收说明格式检查 checkAcceptanceNotes', () => {
 });
 
 describe('Sandcastle 验收说明一节 acceptanceSection', () => {
-  it('改了页面的票：项目配置的准备步骤（duckdb_crm：checkout / dev server / browser-lab / 登录）拼在文件内容前面', () => {
+  it('改了页面的议题：项目配置的准备步骤（duckdb_crm：checkout / dev server / browser-lab / 登录）拼在文件内容前面', () => {
     const section = acceptanceSection('sandcastle/issue-1', notes, { pageChanged: true, pagePrep: crm.acceptancePrep });
     expect(section.startsWith('### 准备')).toBe(true);
     for (const part of [
@@ -53,12 +53,12 @@ describe('Sandcastle 验收说明一节 acceptanceSection', () => {
     expect(section.indexOf('### 准备')).toBeLessThan(section.indexOf('### 做了什么'));
   });
 
-  it('改了页面但项目没配准备步骤：写明要起 dev server，不写「本票没改页面」', () => {
+  it('改了页面但项目没配准备步骤：写明要起 dev server，不写「本议题没改页面」', () => {
     const section = acceptanceSection('sandcastle/issue-3', notes, { pageChanged: true });
     expect(section.startsWith('### 准备')).toBe(true);
     expect(section).toContain('git checkout sandcastle/issue-3');
     expect(section).toContain('本议题改了页面，需要起 dev server（项目没配准备步骤）');
-    expect(section).not.toContain('本票没改页面');
+    expect(section).not.toContain('本议题没改页面');
     expect(section.endsWith(notes)).toBe(true);
   });
 
@@ -69,7 +69,7 @@ describe('Sandcastle 验收说明一节 acceptanceSection', () => {
     expect(pageChangedByReview(tag)).toBe(expected);
   });
 
-  it('没改页面的票：准备只有 checkout，不用起 dev server', () => {
+  it('没改页面的议题：准备只有 checkout，不用起 dev server', () => {
     const section = acceptanceSection('sandcastle/issue-2', notes, { pageChanged: false });
     expect(section.startsWith('### 准备')).toBe(true);
     expect(section).toContain('git checkout sandcastle/issue-2');
@@ -102,12 +102,12 @@ describe('Sandcastle PR 正文其余各节 restSections', () => {
     ].join('\n'));
   });
 
-  it('有票允许的受保护路径时：Browser check 之后、Gate 之前放 Protected paths 一节', () => {
+  it('有议题允许的受保护路径时：Browser check 之后、Gate 之前放 Protected paths 一节', () => {
     const body = restSections({ review: '摘要', browser: 'B', protected: '- `a` — `/a/`（ticket allowed）', gate: 'g', budget: 'b', usage: 'u' });
     expect(body.indexOf('## Browser check')).toBeLessThan(body.indexOf('## Protected paths\n\n- `a` — `/a/`（ticket allowed）'));
     expect(body.indexOf('## Protected paths')).toBeLessThan(body.indexOf('Gate'));
   });
-  it('没有票允许的受保护路径时没有 Protected paths 一节', () => {
+  it('没有议题允许的受保护路径时没有 Protected paths 一节', () => {
     expect(restSections({ review: '摘要', gate: 'g', budget: 'b', usage: 'u' })).not.toContain('Protected paths');
   });
   it('没做浏览器验收时没有 Browser check 一节', () => {
@@ -119,7 +119,7 @@ describe('Sandcastle PR 正文其余各节 restSections', () => {
 
 describe('Sandcastle PR 正文的 Browser check 一节 browserSection', () => {
   const b = { result: '- ✅ 列表正常（list.png）', shots: ['/tmp/list.png'] };
-  it('有 .browser-check/、票里有 Browser check、评审没给结论：写明没有逐条结论，再放 RESULT.md + 截图说明 + 截图引用', () => {
+  it('有 .browser-check/、议题里有 Browser check、评审没给结论：写明没有逐条结论，再放 RESULT.md + 截图说明 + 截图引用', () => {
     const zh = messages('zh');
     expect(browserSection(b, false)).toBe(
       `### ${zh.browserReviewerVerdict}\n\n${zh.browserNoReviewerVerdict}\n\n### ${zh.browserSelfCheck}\n\n- ✅ 列表正常（list.png）\n\n截图 1 张，附在下面。\n\n![list.png](/tmp/list.png)`,
@@ -153,11 +153,11 @@ describe('Sandcastle PR 正文的 Browser check 一节 browserSection', () => {
   it('没有 .browser-check/、也不缺 Browser check：没有这一节', () => {
     expect(browserSection(undefined, false)).toBeUndefined();
   });
-  it('票里缺 Browser check、没有 .browser-check/：只有提示', () => {
+  it('议题里缺 Browser check、没有 .browser-check/：只有提示', () => {
     expect(browserSection(undefined, true)).toBe(messages('zh').browserNoTicketCheck);
     expect(messages('zh').browserNoTicketCheck).toContain('议题里没有 Browser check，建议补 prep 规则');
   });
-  it('票里缺 Browser check、有 .browser-check/：提示在前，RESULT.md 在后', () => {
+  it('议题里缺 Browser check、有 .browser-check/：提示在前，RESULT.md 在后', () => {
     const s = browserSection(b, true, messages('zh'), '- ✅ 列表正常：有三行')!;
     expect(s.startsWith(messages('zh').browserNoTicketCheck)).toBe(true);
     expect(s.indexOf('有三行')).toBeLessThan(s.indexOf('列表正常（list.png）'));

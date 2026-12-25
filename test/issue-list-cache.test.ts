@@ -1,4 +1,4 @@
-// 按轮列票缓存 + 写标签失效包装的契约（#872，父票 #861）：同一轮里同一组标签只查一次 forge，
+// 按轮列议题缓存 + 写标签失效包装的契约（#872，父议题 #861）：同一轮里同一组标签只查一次 forge，
 // 本进程写标签（addLabel / removeLabel / createIssue）后失效，prep 结束由调用方 clear。
 // Contract of the per-pass issue-list cache and the write-invalidating forge wrapper (#872, parent #861): the same
 // label set queries the forge once per pass; writes through this process (addLabel / removeLabel / createIssue)

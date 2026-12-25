@@ -1,6 +1,6 @@
 // review 会话输出的代拍板块（#268 决定 1-a、2-a，#311）：review 不再自己写 forge，代拍板改成在输出里给
 // <decided>…</decided> 块，由编排器（main.ts 的 postDecided）代发成 issue 评论。这里只放取块和拼评论正文的纯函数。
-// 决定 2-a：review 不能「收窄范围」类代拍板，需要收窄的写进 <revise>——所以这里只有一种块，没有开票、改票的内容。
+// 决定 2-a：review 不能「收窄范围」类代拍板，需要收窄的写进 <revise>——所以这里只有一种块，没有新建议题、改议题的内容。
 //
 // Decision blocks from review session output (#268 decisions 1-a / 2-a, #311): review no longer writes to the forge
 // itself; decisions become <decided>…</decided> blocks that the orchestrator (postDecided in main.ts) posts as issue

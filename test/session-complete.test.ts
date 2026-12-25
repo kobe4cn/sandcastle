@@ -100,7 +100,7 @@ describe("trackAgent + settledByAgent（#929 决定：WeakMap 按 agent 查 trac
 });
 
 describe("sessionCompleteLine / completeReason（#929）", () => {
-  it("中文：exec 125 和看门狗各一句，带票号", () => {
+  it("中文：exec 125 和看门狗各一句，带议题号", () => {
     expect(sessionCompleteLine("929", "exec-lost")).toBe("  ⚠ #929 podman exec 返回 125，但会话已输出完成信号，按正常结束处理");
     expect(sessionCompleteLine("929", "watchdog")).toBe("  ⚠ #929 会话被看门狗强制结束，但已输出完成信号，按正常结束处理");
   });

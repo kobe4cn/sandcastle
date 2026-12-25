@@ -8,7 +8,7 @@ describe("parseOnly（#874：only.txt 的名单解析）", () => {
     expect(parseOnly("12,13")).toEqual(["12", "13"]);
   });
 
-  it("换行分隔，每行一张票", () => {
+  it("换行分隔，每行一个议题", () => {
     expect(parseOnly("12\n13")).toEqual(["12", "13"]);
   });
 
@@ -20,11 +20,11 @@ describe("parseOnly（#874：only.txt 的名单解析）", () => {
     expect(parseOnly("# 只做这两张\n12\n\n  # 13 之后再放开\n13")).toEqual(["12", "13"]);
   });
 
-  it("逗号后面带 # 的票引用照 onlyTicketNumbers 去掉开头的 #（12, #13）", () => {
+  it("逗号后面带 # 的议题引用照 onlyTicketNumbers 去掉开头的 #（12, #13）", () => {
     expect(parseOnly("12, #13")).toEqual(["12", "13"]);
   });
 
-  it("重复出现的票只留一次，顺序按第一次出现", () => {
+  it("重复出现的议题只留一次，顺序按第一次出现", () => {
     expect(parseOnly("12,13,12")).toEqual(["12", "13"]);
   });
 
@@ -45,7 +45,7 @@ describe("parseOnly（#874：only.txt 的名单解析）", () => {
 });
 
 describe("resolveOnlyRoots（#874：文件优先于环境变量）", () => {
-  it("文件存在时以文件为准，整体替换环境变量，不取并集（从文件删掉的票不能靠环境变量留下）", () => {
+  it("文件存在时以文件为准，整体替换环境变量，不取并集（从文件删掉的议题不能靠环境变量留下）", () => {
     expect(resolveOnlyRoots("12", "13,14")).toEqual(["12"]);
   });
 
@@ -62,7 +62,7 @@ describe("resolveOnlyRoots（#874：文件优先于环境变量）", () => {
     expect(resolveOnlyRoots(undefined, undefined)).toEqual([]);
   });
 
-  it("环境变量不套注释规则：开头的 # 是票引用、不是注释（#12 只做 #12，不能放开成不限范围）", () => {
+  it("环境变量不套注释规则：开头的 # 是议题引用、不是注释（#12 只做 #12，不能放开成不限范围）", () => {
     expect(resolveOnlyRoots(undefined, "#12")).toEqual(["12"]);
     expect(resolveOnlyRoots(undefined, " #12,#13")).toEqual(["12", "13"]);
     expect(resolveOnlyRoots(undefined, "12, 12 ,,13")).toEqual(["12", "13"]);
@@ -75,17 +75,17 @@ describe("resolveOnlyRoots（#874：文件优先于环境变量）", () => {
 });
 
 describe("nextScope（#874：重读后重建范围）", () => {
-  // 一张票的正文只写 ## Split into 清单，其余部分无关。 / A ticket body holding only the ## Split into list; the rest doesn't matter here.
-  const split = (children: number[]) => `## What to build\n\n做。\n\n## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join("\n")}`;
+  // 一个议题的正文只写 ## Split into 清单，其余部分无关。 / A ticket body holding only the ## Split into list; the rest doesn't matter here.
+  const split = (children: number[]) => `## What to build\n\n做。\n\n## Split into\n\n${children.map((n) => `- [ ] #${n} 子议题`).join("\n")}`;
 
-  it("根票和展开出的后代都在 scope 里，byRoot 按根票分账", () => {
+  it("根议题和展开出的后代都在 scope 里，byRoot 按根议题分账", () => {
     const expansion = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
     const { scope, byRoot } = nextScope([12], new Map(), expansion);
     expect([...scope].sort()).toEqual(["12", "13"]);
     expect(byRoot.get(12)).toEqual(new Set([13]));
   });
 
-  it("两个调度轮之间往名单加一张票：新根进 scope，旧根已展开的后代保留", () => {
+  it("两个调度轮之间往名单加一个议题：新根进 scope，旧根已展开的后代保留", () => {
     const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
     const pass1 = nextScope([12], new Map(), first);
     const second = expandOnly([12, 15], (n) => (n === 12 ? split([13]) : n === 15 ? split([16]) : undefined));
@@ -95,7 +95,7 @@ describe("nextScope（#874：重读后重建范围）", () => {
     expect(pass2.byRoot.get(15)).toEqual(new Set([16]));
   });
 
-  it("从名单移出的根票连同它拆出的后代一起离开 scope，byRoot 里也不再保留", () => {
+  it("从名单移出的根议题连同它拆出的后代一起离开 scope，byRoot 里也不再保留", () => {
     const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
     const pass1 = nextScope([12], new Map(), first);
     const pass2 = nextScope([15], pass1.byRoot, undefined);
@@ -104,7 +104,7 @@ describe("nextScope（#874：重读后重建范围）", () => {
     expect(pass2.byRoot.get(15)).toEqual(new Set());
   });
 
-  it("根票还在名单里时，上一轮展开的后代不丢：这轮展开失败（descendants 空）也保留", () => {
+  it("根议题还在名单里时，上一轮展开的后代不丢：这轮展开失败（descendants 空）也保留", () => {
     const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
     const pass1 = nextScope([12], new Map(), first);
     const failed: OnlyExpansion = { descendants: new Map([[12, []]]), split: new Set() };
@@ -116,7 +116,7 @@ describe("nextScope（#874：重读后重建范围）", () => {
     expect(pass3.byRoot.get(12)).toEqual(new Set([13]));
   });
 
-  it("新一轮展开出的后代并进上一轮的，重复的票只算一次", () => {
+  it("新一轮展开出的后代并进上一轮的，重复的议题只算一次", () => {
     const first = expandOnly([12], (n) => (n === 12 ? split([13]) : undefined));
     const pass1 = nextScope([12], new Map(), first);
     const second = expandOnly([12], (n) => (n === 12 ? split([13, 14]) : n === 13 ? split([14]) : undefined));
@@ -126,30 +126,30 @@ describe("nextScope（#874：重读后重建范围）", () => {
   });
 });
 
-describe("inOnlyScope（#961：## Parent 指向的父票在名单里也认）", () => {
-  it("票号本身在名单里就算，不看正文", () => {
+describe("inOnlyScope（#961：## Parent 指向的父议题在名单里也认）", () => {
+  it("议题号本身在名单里就算，不看正文", () => {
     expect(inOnlyScope(12, "", [12])).toBe(true);
     expect(inOnlyScope(12, "## What to build\n\n做。", [12, 15])).toBe(true);
   });
 
-  it("父票在名单里：## Parent 标题同一行写票号", () => {
+  it("父议题在名单里：## Parent 标题同一行写议题号", () => {
     expect(inOnlyScope(500, "## Parent #494\n\n做。", [494])).toBe(true);
   });
 
-  it("父票在名单里：## Parent 下一行写票号；同一票号重复出现去重后仍恰好一个，照认", () => {
+  it("父议题在名单里：## Parent 下一行写议题号；同一个议题号重复出现去重后仍恰好一个，照认", () => {
     expect(inOnlyScope(500, "## Parent\n\n#494\n\n做。", [494])).toBe(true);
     expect(inOnlyScope(500, "## Parent\n\n#494\n\n（再提一次 #494）", [494])).toBe(true);
   });
 
-  it("父票不在名单里的子票不算", () => {
+  it("父议题不在名单里的子议题不算", () => {
     expect(inOnlyScope(500, "## Parent\n\n#494", [15])).toBe(false);
   });
 
-  it("正文没有 ## Parent 段不算：别处的 #494 不当父票", () => {
+  it("正文没有 ## Parent 段不算：别处的 #494 不当父议题", () => {
     expect(inOnlyScope(500, "## What to build\n\n照 #494 做。", [494])).toBe(false);
   });
 
-  it("畸形 Parent fail-closed：两个不同票号（孙票的 `#494（由 #500 拆出）`）不认 Parent", () => {
+  it("畸形 Parent fail-closed：两个不同议题号（孙议题的 `#494（由 #500 拆出）`）不认 Parent", () => {
     expect(inOnlyScope(600, "## Parent\n\n#494（由 #500 拆出）", [494, 500])).toBe(false);
   });
 
@@ -158,8 +158,8 @@ describe("inOnlyScope（#961：## Parent 指向的父票在名单里也认）", 
     expect(inOnlyScope(600, "## Parent #99999999999999999999", [99999999999999999999])).toBe(false);
   });
 
-  it("只认一层不递归：孙票的 Parent 指向名单里票的子票不算", () => {
-    // 名单里只有 12；13 是 12 拆出的子票；孙票 14 的 Parent 指向 13——不往上爬，不算。
+  it("只认一层不递归：孙议题的 Parent 指向名单里议题的子议题不算", () => {
+    // 名单里只有 12；13 是 12 拆出的子议题；孙议题 14 的 Parent 指向 13——不往上爬，不算。
     expect(inOnlyScope(14, "## Parent #13", [12])).toBe(false);
   });
 });
@@ -167,7 +167,7 @@ describe("inOnlyScope（#961：## Parent 指向的父票在名单里也认）", 
 describe("onlyReloadAction（#874：重读后本轮怎么处理范围，解析不出时不放开）", () => {
   const roots = (fileText: string | undefined, env?: string) => onlyTicketNumbers(resolveOnlyRoots(fileText, env));
 
-  it("上一轮不限范围 + 文件内容解析不出（abc）：本轮不领新票，不能沿用成不限范围", () => {
+  it("上一轮不限范围 + 文件内容解析不出（abc）：本轮不领新议题，不能沿用成不限范围", () => {
     expect(onlyReloadAction(roots("abc"), false)).toEqual({ kind: "pause" });
   });
 
@@ -180,7 +180,7 @@ describe("onlyReloadAction（#874：重读后本轮怎么处理范围，解析�
     expect(onlyReloadAction(roots("# 先放开\n", "13"), false)).toEqual({ kind: "replace", roots: [] });
   });
 
-  it("合法票号：整体替换，上一轮有没有范围都一样", () => {
+  it("合法议题号：整体替换，上一轮有没有范围都一样", () => {
     expect(onlyReloadAction(roots("12, #13"), false)).toEqual({ kind: "replace", roots: [12, 13] });
     expect(onlyReloadAction(roots("12"), true)).toEqual({ kind: "replace", roots: [12] });
   });

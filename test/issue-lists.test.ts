@@ -1,8 +1,8 @@
-// issue-lists：列票结果的本地分组与筛选（#524）。
-// 按标签的 issue 列表接口有延迟（GitHub 的 label 索引不是严格实时），两次列票会看到同一张票的不同标签状态：
-// plan 先后取 candidates（排除 pr-open）和 waiting（带 pr-open）时，一张刚打上 / 去掉 pr-open 的票可能同时
-// 出现在两边，于是「被自己挡住」；带 pr-open 的票也可能整张从列表里消失，PR 上的 /sandcastle 打回没人接。
-// 修法是一次列出 picked 的票、在这里按标签分组（两边视图一致），打回候选再从开着的 PR 列表补一条路径。
+// issue-lists：列议题结果的本地分组与筛选（#524）。
+// 按标签的 issue 列表接口有延迟（GitHub 的 label 索引不是严格实时），两次列议题会看到同一个议题的不同标签状态：
+// plan 先后取 candidates（排除 pr-open）和 waiting（带 pr-open）时，一个刚打上 / 去掉 pr-open 的议题可能同时
+// 出现在两边，于是「被自己挡住」；带 pr-open 的议题也可能整个从列表里消失，PR 上的 /sandcastle 打回没人接。
+// 修法是一次列出 picked 的议题、在这里按标签分组（两边视图一致），打回候选再从开着的 PR 列表补一条路径。
 // issue-lists: local grouping and filtering of ticket listings (#524).
 // The label-based issue listing lags (GitHub's label index isn't strictly real-time), so two listings can see the same
 // ticket with different labels: when plan fetches candidates (pr-open excluded) and waiting (pr-open) one after the
@@ -30,13 +30,13 @@ const pr = (over: Partial<ForgePr> = {}): ForgePr => ({
 });
 
 describe("splitPicked", () => {
-  it("同一张票带 pr-open 时只进 waiting、不进 candidates，不会被自己挡住（AC1）", () => {
+  it("同一个议题带 pr-open 时只进 waiting、不进 candidates，不会被自己挡住（AC1）", () => {
     const { candidates, waiting } = splitPicked([issue(509, [L.picked, L.prepped, L.prOpen])], L);
     expect(candidates.map((i) => i.number)).toEqual([]);
     expect(waiting.map((i) => i.number)).toEqual([509]);
   });
 
-  it("不带 pr-open、带 prepped 的只进 candidates；两张票改同一个文件也不再互相来自两次列表（AC1）", () => {
+  it("不带 pr-open、带 prepped 的只进 candidates；两个议题改同一个文件也不再互相来自两次列表（AC1）", () => {
     const { candidates, waiting } = splitPicked(
       [issue(509, [L.picked, L.prepped]), issue(510, [L.picked, L.prepped, L.prOpen])],
       L,
@@ -60,12 +60,12 @@ describe("splitPicked", () => {
 });
 
 describe("reopenCandidates", () => {
-  it("标签列表漏掉的 pr-open 票，靠开着的 sandcastle/issue-<n> PR 也能成为候选（AC2）", () => {
+  it("标签列表漏掉的 pr-open 议题，靠开着的 sandcastle/issue-<n> PR 也能成为候选（AC2）", () => {
     // #510 身上有 sandcastle:pr-open，但标签列表持续不返回它（#524 的表现之一）
     expect(reopenCandidates([], [issue(510, [L.picked, L.prepped, L.prOpen])], [{ id: "522", branch: "sandcastle/issue-510" }], L)).toEqual([510]);
   });
 
-  it("PR 路径找到的票不在 picked 列表里、或不带 pr-open、或带 stuck 时不返回", () => {
+  it("PR 路径找到的议题不在 picked 列表里、或不带 pr-open、或带 stuck 时不返回", () => {
     const prs = [
       { id: "1", branch: "sandcastle/issue-501" },
       { id: "2", branch: "sandcastle/issue-502" },
@@ -76,7 +76,7 @@ describe("reopenCandidates", () => {
     expect(reopenCandidates([], picked, prs, L)).toEqual([]);
   });
 
-  it("别的分支名忽略；两路重复的票号去重并升序", () => {
+  it("别的分支名忽略；两路重复的议题号去重并升序", () => {
     const prs = [
       { id: "9", branch: "feature/other" },
       { id: "10", branch: "sandcastle/issue-524x" },

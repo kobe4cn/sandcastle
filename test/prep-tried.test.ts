@@ -1,5 +1,5 @@
 // prepTried 的记录结构与跳过判定（#934）：记录同时存 prep 后正文里的 open blockers，
-// blocker 全关后重新 prep，而不是被「票没变化」静默跳过、控制器空转。
+// blocker 全关后重新 prep，而不是被「议题没变化」静默跳过、控制器空转。
 // The prepTried entry and its skip decision (#934): an entry also stores the open blockers found in the body
 // after prep, so once they all close prep runs again instead of being silently skipped as "the ticket didn't
 // change" while the controller idles.
@@ -13,7 +13,7 @@ describe("prepAlreadyTried（#934）", () => {
     expect(prepAlreadyTried(entry, entry.updatedAt, [])).toBe(false);
   });
 
-  it("updatedAt 变了：票被更新过，重新 prep（false）", () => {
+  it("updatedAt 变了：议题被更新过，重新 prep（false）", () => {
     const entry: PrepTriedEntry = { updatedAt: "2026-12-23T00:00:00Z", openBlockers: [] };
     expect(prepAlreadyTried(entry, "2026-12-23T06:00:00Z", [])).toBe(false);
   });
@@ -22,7 +22,7 @@ describe("prepAlreadyTried（#934）", () => {
     expect(prepAlreadyTried(undefined, "2026-12-23T00:00:00Z", [])).toBe(false);
   });
 
-  it("记录和本轮都没有 open blocker、updatedAt 相同：票没变化，跳过（true）", () => {
+  it("记录和本轮都没有 open blocker、updatedAt 相同：议题没变化，跳过（true）", () => {
     const entry: PrepTriedEntry = { updatedAt: "2026-12-23T00:00:00Z", openBlockers: [] };
     expect(prepAlreadyTried(entry, entry.updatedAt, [])).toBe(true);
   });
@@ -37,9 +37,9 @@ describe("prepTriedSkipLine（#934）", () => {
   const original = termLanguage();
   afterEach(() => setTermLanguage(original, {}));
 
-  it("中文：说明已 prep 过、票没更新，写明更新票可重新触发", () => {
+  it("中文：说明已 prep 过、议题没更新，写明更新议题可重新触发", () => {
     setTermLanguage("zh", {});
-    expect(prepTriedSkipLine(929)).toBe("  跳过 prep #929：本次运行已 prep 过、票没有更新；更新票可重新触发");
+    expect(prepTriedSkipLine(929)).toBe("  跳过 prep #929：本次运行已 prep 过、议题没有更新；更新议题可重新触发");
   });
 
   it("英文：不出现中文文案", () => {

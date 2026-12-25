@@ -1,6 +1,6 @@
-// 重新开工时旧票分支的重置（#414）：`resetStaleBranch` 只对相对 base 没有自己提交的分支动 `branch -f`，
+// 重新开工时旧议题分支的重置（#414）：`resetStaleBranch` 只对相对 base 没有自己提交的分支动 `branch -f`，
 // 有提交的不动（交给 rebase 流程）、被 worktree 检出的不动（`branch -f` 会失败）。`adoptCheckpoint`（E4b，
-// #516）把 ECS 沙箱 Spot 回收前拉回的旁路 ref 只快进地提升进票分支。`ensureTargetBranch`（#592、ADR 0016）
+// #516）把 ECS 沙箱 Spot 回收前拉回的旁路 ref 只快进地提升进议题分支。`ensureTargetBranch`（#592、ADR 0016）
 // 在目标分支（集成分支）远端不存在时从 baseBranch 建出来推上去；`syncTargetBranch`（#604、ADR 0016）把
 // 落后于 baseBranch 的集成分支用合并提交同步过去。用真 git 和本地 bare 仓库，不连网络；`work` 扮演宿主机
 // 仓库（当前目录），`other` 用来让 main 前进。
@@ -243,7 +243,7 @@ describe("resetStaleBranch", () => {
   });
 });
 
-// ---- adoptCheckpoint（E4b，#516）：把 Spot 回收前拉回的旁路 ref 只快进地提升进票分支。 ----
+// ---- adoptCheckpoint（E4b，#516）：把 Spot 回收前拉回的旁路 ref 只快进地提升进议题分支。 ----
 // ---- adoptCheckpoint (E4b, #516): fast-forward the sidecar ref pulled back before a Spot reclaim into the ticket branch. ----
 
 const CKPT = `refs/sandpipe/checkpoint/${B}`;
@@ -257,7 +257,7 @@ const rev = (cwd: string, ref: string) => {
 };
 const hasRef = (cwd: string, ref: string) => rev(cwd, ref) !== "";
 
-/** 在 <from> 上做一个提交、把旁路 ref 指过去（经临时分支，结束删掉它）：checkpoint 领先票分支的现场。 / Make one commit on top of <from> and point the sidecar ref at it (via a temp branch, deleted afterwards): the scene of a checkpoint ahead of the ticket branch. */
+/** 在 <from> 上做一个提交、把旁路 ref 指过去（经临时分支，结束删掉它）：checkpoint 领先议题分支的现场。 / Make one commit on top of <from> and point the sidecar ref at it (via a temp branch, deleted afterwards): the scene of a checkpoint ahead of the ticket branch. */
 function ckptAhead(from: string, file: string) {
   git(work, "checkout", "-qb", "ckpt-src", from);
   commit(work, file);
@@ -267,16 +267,16 @@ function ckptAhead(from: string, file: string) {
 }
 
 describe("adoptCheckpoint", () => {
-  // 每条用例自己建票分支：base 是 main 上的提交 a（beforeEach 里已做）。 / Each case builds its own ticket branch; the base is commit a on main (made in beforeEach).
+  // 每条用例自己建一个议题分支：base 是 main 上的提交 a（beforeEach 里已做）。 / Each case builds its own ticket branch; the base is commit a on main (made in beforeEach).
   const branchAt = () => git(work, "branch", B, "main");
 
-  it("没有旁路 ref：none，票分支不动", () => {
+  it("没有旁路 ref：none，议题分支不动", () => {
     branchAt();
     expect(adoptCheckpoint(B)).toBe("none");
     expect(rev(work, `refs/heads/${B}`)).toBe(rev(work, "main"));
   });
 
-  it("本地票分支不存在：按 none 处理，旁路 ref 原样留着", () => {
+  it("本地议题分支不存在：按 none 处理，旁路 ref 原样留着", () => {
     git(work, "checkout", "-qb", "ckpt-src", "main");
     commit(work, "c1");
     git(work, "update-ref", CKPT, "ckpt-src");
@@ -286,7 +286,7 @@ describe("adoptCheckpoint", () => {
     expect(hasRef(work, CKPT)).toBe(true);
   });
 
-  it("票分支没被检出：update-ref 快进，分支指到 checkpoint、旁路 ref 已删（验收标准 2）", () => {
+  it("议题分支没被检出：update-ref 快进，分支指到 checkpoint、旁路 ref 已删（验收标准 2）", () => {
     branchAt();
     ckptAhead("main", "c1");
     const ckpt = rev(work, CKPT);
@@ -309,18 +309,18 @@ describe("adoptCheckpoint", () => {
     expect(hasRef(work, CKPT)).toBe(false);
   });
 
-  it("checkpoint 已在票分支历史里：stale，分支不动、旁路 ref 已删", () => {
+  it("checkpoint 已在议题分支历史里：stale，分支不动、旁路 ref 已删", () => {
     git(work, "checkout", "-qb", B, "main");
     commit(work, "b1");
     git(work, "checkout", "-q", "main");
-    git(work, "update-ref", CKPT, "main"); // checkpoint 是票分支的祖先。 / The checkpoint is an ancestor of the ticket branch.
+    git(work, "update-ref", CKPT, "main"); // checkpoint 是议题分支的祖先。 / The checkpoint is an ancestor of the ticket branch.
     const before = rev(work, `refs/heads/${B}`);
     expect(adoptCheckpoint(B)).toBe("stale");
     expect(rev(work, `refs/heads/${B}`)).toBe(before);
     expect(hasRef(work, CKPT)).toBe(false);
   });
 
-  it("两者分叉：diverged，票分支不动、旁路 ref 已删（不覆盖，验收标准 2）", () => {
+  it("两者分叉：diverged，议题分支不动、旁路 ref 已删（不覆盖，验收标准 2）", () => {
     git(work, "checkout", "-qb", B, "main");
     commit(work, "b1");
     git(work, "checkout", "-q", "main");
@@ -331,11 +331,11 @@ describe("adoptCheckpoint", () => {
     expect(hasRef(work, CKPT)).toBe(false);
   });
 
-  it("git 命令失败时不动票分支、不抛错打断开工", () => {
+  it("git 命令失败时不动议题分支、不抛错打断开工", () => {
     branchAt();
     const fail = () => ({ ok: false as const, out: "boom" });
     expect(adoptCheckpoint(B, fail)).toBe("none");
-    // 旁路 ref 和分支都在、但 merge-base 判断不了：按 diverged 不动票分支（fail-closed）。 / Both refs exist
+    // 旁路 ref 和分支都在、但 merge-base 判断不了：按 diverged 不动议题分支（fail-closed）。 / Both refs exist
     // yet merge-base can't tell: diverged, the ticket branch stays put (fail-closed).
     ckptAhead("main", "c1");
     const failMergeBase = (cmd: string, args: string[]) => (args[0] === "merge-base" ? { ok: false as const, out: "boom" } : trySh(cmd, args));

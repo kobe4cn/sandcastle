@@ -639,8 +639,8 @@ export interface LimitEntry {
 }
 
 /**
- * 每次都从文件读限额表（#634：文件是真相源，运行中的进程靠重读感知 CLI 的清除；并行的票在同一进程里也
- * 经文件共享——一张票撞了 opus 的限额，写进文件后别的票重读也一样跳过）：文件不存在或损坏当作空；
+ * 每次都从文件读限额表（#634：文件是真相源，运行中的进程靠重读感知 CLI 的清除；并行的议题在同一进程里也
+ * 经文件共享——一个议题撞了 opus 的限额，写进文件后别的议题重读也一样跳过）：文件不存在或损坏当作空；
  * 值同时认旧数字（ADR 0013，at 缺省）和 { until, at } 对象，已过期和认不出的条目丢掉。
  * Read the limits table from the file every time (#634: the file is the truth and running processes notice the CLI's
  * clears by rereading; parallel tickets share through the file too — once one ticket hits opus's limit and it lands
@@ -724,7 +724,7 @@ function effectiveLimits(): Map<string, LimitEntry> {
 
 /**
  * 记一条限额（读-改-写，#634）：先重读文件、只写/覆盖本次撞限额的那一个档案——整表写回会把 CLI 清掉的条目复活。
- * at 记撞限额那一刻，下一张子票用它写「来自 <时间> 的报错」。
+ * at 记撞限额那一刻，下一个子议题用它写「来自 <时间> 的报错」。
  * Record one limit (read-modify-write, #634): reread the file first and write/overwrite only the profile that just hit
  * the limit — writing the whole table back would resurrect entries the CLI cleared. at keeps the moment of the hit,
  * which the next sub-ticket uses to print "the error from <time>".
@@ -955,7 +955,7 @@ const limitEvidence = (text: string, hit: LimitHit, p: Profile): string => {
 const SUSPECTED_NOTIFY_AFTER = 3;
 /**
  * 按档案名数连续可疑限额的次数（#756）。放模块级、不放局部：跳过窗口 1 小时让「连续 3 次」至少跨约 2 小时、多次
- * runWithProfile 调用、可能跨多张票。进程内存，重启清零可接受——通知只是提醒，漏一次下次凑满还会发。
+ * runWithProfile 调用、可能跨多个议题。进程内存，重启清零可接受——通知只是提醒，漏一次下次凑满还会发。
  * Counts consecutive suspected limits per profile name (#756). Module-level, not local: the 1-hour skip window makes
  * "3 in a row" span at least ~2 hours, several runWithProfile calls and possibly several tickets. Process memory,
  * reset on restart, is fine — the notice is only a reminder, and a missed one re-fires on the next streak.
@@ -1189,7 +1189,7 @@ export async function runWithProfile<T extends AgentRun>(
 /**
  * 上下文预算的缺省值（token，#769 定下的 150k / 120k / 140k）：档案的 `budget` 三项都可省、省掉的取这里；
  * `claude/hooks/sandcastle-context.mjs` 的 `SOFT` / `HARD` / `TOTAL` 是 hook 拿不到环境变量时的兜底，必须与这三个数相等（测试钉住两边不漂移）。
- * 校准（#769 正文「决定（2026-12-16）」）：带预估的 6 张票 5 张一次做完、implement 峰值 41–61k，唯一超的 #793 是 commit 失败重试造成的；
+ * 校准（#769 正文「决定（2026-12-16）」）：带预估的 6 个议题 5 个一次做完、implement 峰值 41–61k，唯一超的 #793 是 commit 失败重试造成的；
  * soft 到 hard 之间留 20k，用来提交和写交接评论。
  * The context budget's defaults in tokens (#769's 150k / 120k / 140k): a profile's `budget` entries are optional and missing ones take these;
  * `SOFT` / `HARD` / `TOTAL` in `claude/hooks/sandcastle-context.mjs` are the hook's fallback when it can't read the env vars and must equal these three
@@ -1221,7 +1221,7 @@ export interface UsageRecord {
    */
   readonly limited?: boolean;
   /**
-   * 这张票的预估大小（#781 的 ticketEstimate，plan 时从票正文算），只有 implement 阶段的记录写；拆票校准（#768）拿它对照实际用量。
+   * 这个议题的预估大小（#781 的 ticketEstimate，plan 时从议题正文算），只有 implement 阶段的记录写；拆议题校准（#768）拿它对照实际用量。
    * The ticket's size estimate (#781's ticketEstimate, computed from the body by plan), written only on implement-phase records; split calibration (#768) compares it with actual usage.
    */
   readonly estimate?: TicketEstimate;
@@ -1738,7 +1738,7 @@ export function recordUsage(
   const record: UsageRecord = {
     at: new Date().toISOString(), issue, phase, run: name, profile: profile.name, model: usageModel(profile),
     sessions: iterations.length, ...totals, ...(limited ? { limited: true } : {}),
-    // 预估大小与预算收尾（#782，#768 拆票校准）：只有 implement 阶段且 plan 算出了预估才写；撞限额的那条也带 estimate、budgetWrap 为 false。
+    // 预估大小与预算收尾（#782，#768 拆议题校准）：只有 implement 阶段且 plan 算出了预估才写；撞限额的那条也带 estimate、budgetWrap 为 false。
     // Estimate and budget wrap-up (#782, #768's split calibration): written only for the implement phase when plan computed an estimate; the limit-hit record still carries estimate with budgetWrap false.
     ...(phase === "implement" && estimate
       ? { estimate, soft, budgetWrap: !limited && run?.completionSignal === undefined && totals.peak >= soft }
@@ -1759,7 +1759,7 @@ export function recordUsage(
 }
 
 /**
- * 从 .sandcastle/logs/usage.jsonl 读回全部票的全部用量记录，按文件顺序即时间顺序（当天合计 #152 在它上面筛）。
+ * 从 .sandcastle/logs/usage.jsonl 读回全部议题的全部用量记录，按文件顺序即时间顺序（当天合计 #152 在它上面筛）。
  * 文件不存在返回空数组；坏行和并发写入时写了一半的末行跳过。传 root 时读它下面的同名文件（usage 命令用，#390）。
  * Read every ticket's usage records back from .sandcastle/logs/usage.jsonl, in file order, i.e. time order (the day total #152 filters on this).
  * A missing file gives an empty array; broken lines and a half-written last line from concurrent writers are skipped.
@@ -1791,7 +1791,7 @@ export function readAllUsage(root?: string): UsageRecord[] {
 }
 
 /**
- * 从 readAllUsage 的结果里筛出这张票的用量记录（可只要某个阶段）。
+ * 从 readAllUsage 的结果里筛出这个议题的用量记录（可只要某个阶段）。
  * The records of one ticket filtered out of readAllUsage's result (optionally for one phase).
  */
 export function readUsage(issue: string, phase?: Phase): UsageRecord[] {

@@ -36,7 +36,7 @@ export function readHostEnv(files: string | string[], projectRoot = process.cwd(
 export const toContainerHost = (value: string): string => value.replace(/\b(localhost|127\.0\.0\.1)\b/g, CONTAINER_HOST);
 
 /**
- * 给库名 / 前缀加后缀（如 `_i12`），每张票用独立的库。不是 URL 的值直接拼接；URL 在路径末尾拼接，结尾的 / 保留，query 和 hash 不动。
+ * 给库名 / 前缀加后缀（如 `_i12`），每个议题用独立的库。不是 URL 的值直接拼接；URL 在路径末尾拼接，结尾的 / 保留，query 和 hash 不动。
  * URL 没有库名时抛错：静默返回原值会让测试打到开发库。
  * Appends a suffix (e.g. `_i12`) to a db name / prefix so each ticket gets its own database. Non-URL values are concatenated; for URLs the suffix goes at the end of the path, keeping a trailing slash, query and hash.
  * Throws when the URL has no db name: silently returning it unchanged would point tests at the dev database.
@@ -51,7 +51,7 @@ export function withDbSuffix(url: string, suffix: string): string {
     const shown = new URL(url);
     if (shown.password) shown.password = "***";
     throw new Error(
-      t(`withDbSuffix：${shown} 没有库名或前缀，无法按票隔离`, `withDbSuffix: ${shown} has no database name or prefix, so it cannot be isolated per ticket`),
+      t(`withDbSuffix：${shown} 没有库名或前缀，无法按议题隔离`, `withDbSuffix: ${shown} has no database name or prefix, so it cannot be isolated per ticket`),
     );
   }
   u.pathname = `${path}${suffix}${trailing ? "/" : ""}`;
