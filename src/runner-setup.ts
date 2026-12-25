@@ -96,6 +96,12 @@ const defaultDeps = (): RunnerSetupDeps => ({
 
 /** 错误的文字：Error 只取 message，不带「Error: 」前缀。 / An error's text: just an Error's message, without the "Error: " prefix. */
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** id 字段的文字：数字转字符串、字符串原样，别的算空（调用方再校验纯数字）。 / An id field's text: numbers stringified, strings as-is, anything else empty (callers check for digits). */
+function idText(v: unknown): string {
+  if (typeof v === "number") return String(v);
+  if (typeof v === "string") return v;
+  return "";
+}
 /** 单行截断：多行输出压成一行再截。 / One-line truncation: multi-line output flattened then cut. */
 const oneLine = (s: string, n = 200) => s.replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -255,7 +261,6 @@ export async function setupRunner(opts: { yes: boolean }, deps: RunnerSetupDeps 
     registerNewRunner(deps, proj);
   }
 
-
   // config.toml 由容器写出，chmod 也要在容器里做；做完读回来核对权限，不是 600 按失败处理。
   // The container writes config.toml, so the chmod happens inside it too; the mode is read back afterwards and
   // anything but 600 fails.
@@ -401,7 +406,7 @@ function fetchProject(deps: RunnerSetupDeps): GitLabProject {
     throw new Error(t("GitLab 项目信息的形状不对（不是对象）。", "the GitLab project's shape is unexpected (not an object)."));
   }
   const p = raw as Record<string, unknown>;
-  const id = typeof p.id === "number" ? String(p.id) : typeof p.id === "string" ? p.id : "";
+  const id = idText(p.id);
   if (!/^\d+$/.test(id)) {
     throw new Error(t("GitLab 项目 id 不是纯数字，按失败处理。", "the GitLab project id isn't digits; failing."));
   }
@@ -454,7 +459,7 @@ function findOnlineRunner(deps: RunnerSetupDeps): OnlineRunner | undefined {
     }
     const tags = tagsOf(r);
     if (!tags.includes(TAG) || r.status !== "online") continue;
-    const id = typeof r.id === "number" ? String(r.id) : typeof r.id === "string" ? r.id : "";
+    const id = idText(r.id);
     if (!/^\d+$/.test(id)) {
       throw new Error(t("在线 Runner 的 id 不是纯数字，按失败处理。", "the online runner's id isn't digits; failing."));
     }
