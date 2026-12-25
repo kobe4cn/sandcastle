@@ -46,6 +46,11 @@ export function consoleStyle(): string {
   }
 }
 * { box-sizing:border-box; }
+/* 脚本用 hidden 属性切换显隐；下面带 display 的类（.grid-2、.banner、#skeleton…）会盖掉 UA 的 [hidden]，
+   这里统一压回（作者样式永远赢 UA 样式，不看优先级）。 / The script toggles visibility with the hidden
+   attribute; the display-bearing classes below (.grid-2, .banner, #skeleton…) would override the UA's [hidden],
+   so push it back uniformly (author styles always beat UA styles, whatever the specificity). */
+[hidden] { display:none !important; }
 html, body { margin:0; }
 /* 字体栈与 tabular-nums 照 §3：数字列、计时右对齐时不抖。 / Font stack and tabular-nums per §3: number columns
    and timers don't wobble when right-aligned. */
@@ -121,6 +126,43 @@ main button:hover { background:var(--surface-2); }
 .empty b { color:var(--fg); font-size:14px; }
 .empty p { margin:0; line-height:1.6; }
 
+/* ---------- 横幅（§6：离线红、数据过期琥珀） / Banners (§6: offline in red, stale data in amber) ---------- */
+.banner { display:flex; flex-direction:column; gap:2px; padding:12px 16px; margin:0 0 16px; border:1px solid; border-radius:8px; font-size:13px; }
+.banner b { font-size:14px; }
+.banner p { margin:0; }
+.banner code { font:12px var(--mono); background:var(--surface-2); border:1px solid var(--border); border-radius:4px; padding:1px 6px; }
+.banner-offline { color:var(--action); border-color:color-mix(in srgb,var(--action) 40%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
+.banner-offline b { color:var(--action); }
+.banner-stale { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 40%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
+.banner-stale b { color:var(--warn); }
+
+/* 骨架屏：六条占位行上一道微光扫过（§6 首次加载；reduced-motion 时静止）。 / The skeleton: a shimmer sweeping
+   over six placeholder rows (§6's first load; static under reduced-motion). */
+#skeleton { display:flex; flex-direction:column; gap:12px; }
+.sk-row { position:relative; height:56px; border-radius:8px; background:var(--surface-2); overflow:hidden; }
+.sk-row::after { content:""; position:absolute; inset:0; transform:translateX(-100%); background:linear-gradient(90deg, transparent, color-mix(in srgb,var(--fg) 7%,transparent), transparent); animation:sk 1.6s infinite; }
+@keyframes sk { to { transform:translateX(100%); } }
+
+/* ---------- 弹窗与命令面板（§8：原生 <dialog> + showModal，Esc 原生关并还焦点） / Dialogs and the palette
+   (§8: native <dialog> + showModal; Esc closes natively and returns focus) ---------- */
+.dlg { border:1px solid var(--border-strong); border-radius:8px; background:var(--surface); color:var(--fg); padding:12px; width:min(560px, calc(100vw - 32px)); }
+.dlg::backdrop { background:rgba(0,0,0,.4); }
+.dlg h2 { margin:0 0 8px; }
+#cmdk-input { width:100%; height:32px; padding:0 10px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface-2); color:var(--fg); font:inherit; }
+#cmdk-list { list-style:none; margin:8px 0 0; padding:0; max-height:320px; overflow:auto; }
+#cmdk-list li { padding:6px 10px; border-radius:var(--r); font-size:13px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#cmdk-list li.active { background:var(--surface-2); box-shadow:inset 2px 0 0 var(--focus); }
+#cmdk-empty { margin:8px 0 0; }
+#help-keys { margin-top:8px; }
+#help-keys td { vertical-align:middle; }
+kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-bottom-width:2px; border-radius:4px; padding:0 5px; background:var(--surface-2); color:var(--fg); }
+
+/* 可聚焦行（§8：j / k 移动、Enter 执行主动作）：焦点圈用全局 :focus-visible（2px --focus），这里补同 hover
+   的行内底色，键盘用户也能看出落在哪一行。 / Focusable rows (§8: j / k move the focus, Enter runs the primary
+   action): the focus ring is the global :focus-visible (2px --focus); this adds the same background as hover so
+   keyboard users can also see which row they're on. */
+tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { background:var(--surface-2); }
+
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */
 .pulse { animation:pulse 2s infinite; }
@@ -131,6 +173,10 @@ main button:hover { background:var(--surface-2); }
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation:none !important; transition:none !important; }
+  /* * 匹配不到伪元素，骨架的微光要单独停（停在 -100% 时扫光在行外，等于静止）。 / * never matches pseudo
+     elements, so the skeleton's shimmer stops separately (at -100% the sweep sits outside the row — visually
+     static). */
+  .sk-row::after { animation:none; }
 }
 
 /* ---------- 窄屏（§6：≤900px 退化为单列，导航变顶部横向滚动） / Narrow screens (§6: single column at ≤900px,

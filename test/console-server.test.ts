@@ -261,6 +261,147 @@ describe("startConsole", () => {
     }
   });
 
+  it("交互外壳：⌘K 命令面板、? 帮助、g 跳页、j / k 行焦点，输入框和弹窗里单键不响应（#1006 验收标准 1）", () => {
+    const page = consolePage();
+    // 两个原生 <dialog> + showModal：Esc 由原生关闭并把焦点还给触发元素（§8）。 / Two native <dialog>s +
+    // showModal: Esc closes natively and hands focus back to the trigger (§8).
+    expect(page).toContain('<dialog id="cmdk" class="dlg">');
+    expect(page).toContain('<dialog id="help-dlg" class="dlg">');
+    expect(page).toContain("showModal()");
+    expect(page).toContain('id="cmdk-btn"');
+    // ⌘K / Ctrl+K（不带 Alt）打开命令面板。 / ⌘K / Ctrl+K (no Alt) opens the palette.
+    expect(page).toContain('(e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")');
+    // ? 开帮助。 / ? opens help.
+    expect(page).toContain('e.key === "?"');
+    // 焦点在输入框 / 弹窗里时单键不响应（Esc 分支提前返回，顺带取消挂着的 g）。 / With the focus in an input or
+    // a dialog single keys never respond (the Escape branch returns early and also cancels a pending g).
+    expect(page).toContain('e.key === "Escape" || inTextTarget(tgt)');
+    expect(page).toContain('tgt.closest("dialog")');
+    expect(page).toContain('tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!(tg && tg.isContentEditable)');
+    // g 等第二键；五个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the five jump
+    // entries (a prototype-less object, keeping __proto__-like keys out).
+    expect(page).toContain("var pendingG = false;");
+    // 带 Ctrl / ⌘ / Alt 的组合键（如 Ctrl+J 下载、Alt+G）不进单键分支，并取消挂着的 g。 / Combos with Ctrl /
+    // ⌘ / Alt (e.g. Ctrl+J downloads, Alt+G) skip the single-key branch and cancel a pending g.
+    expect(page).toContain("if (e.ctrlKey || e.metaKey || e.altKey) {\n    pendingG = false;\n    return;\n  }");
+    for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["t", "trends"], ["s", "settings"]] as const) {
+      expect(page).toContain(`GOTO.${k} = "${r}"`);
+    }
+    // j / k 在当前可见路由的行间移动；行靠 tabindex=0 进来，Enter 执行主动作。 / j / k move across the visible
+    // route's rows; rows join via tabindex=0 and Enter runs the primary action.
+    expect(page).toContain("function moveFocus(dir)");
+    expect(page).toContain("var visibleRoute =");
+    expect(page).toContain('setAttribute("tabindex", "0")');
+    expect(page).toContain('querySelectorAll("[tabindex=\\"0\\"]")');
+    // 行的 Enter 只在焦点就在行本身时执行主动作：行内按钮 / 链接冒上来的 Enter 留给它们自己。 / A row's Enter
+    // runs the primary action only when the row itself has focus: an Enter bubbling up from a button or link inside
+    // the row is left to that control.
+    expect(page).toContain('if (e.target !== tr) return;');
+    // 队列行的点击不接行内 <a> / <button> 冒上来的点击（否则点链接会多开一个标签页）。 / A queue row's click
+    // ignores clicks bubbling up from an <a> / <button> inside it (else clicking a link opens an extra tab).
+    expect(page).toContain('e.target.closest && e.target.closest("a,button")');
+    // 快照每 2 秒重绘会换掉行：show() 开头记下焦点行的稳定键（data-row-key），重绘后在可见路由里按键相等
+    // 找回同一行再 focus，比较用 getAttribute 不拼选择器。 / The 2-second snapshot redraw replaces the rows: show()
+    // first notes the focused row's stable key (data-row-key), and after the redraw finds the same row in the
+    // visible route by key equality and refocuses it — compared via getAttribute, never spliced into a selector.
+    expect(page).toContain('tr.setAttribute("data-row-key", key)');
+    expect(page).toContain("var focusKey = focusedRowKey();");
+    expect(page).toContain("restoreRowFocus(focusKey);");
+    expect(page).toContain('rows[i].getAttribute("data-row-key") === key');
+    expect(page).toContain('"queue:" + r.issue');
+    expect(page).toContain('"run:" + r.delivery');
+    // 面板条目：页面 + 快照议题，模糊匹配先子串后子序列，不拿输入拼正则。 / Palette items: pages plus the
+    // snapshot's issues, matched substring-first then subsequence — the input never becomes a regex.
+    expect(page).toContain("function fuzzy(q, text)");
+    expect(page).toContain("text.indexOf(q) >= 0");
+    expect(page).toContain("text.charAt(j) === q.charAt(i)");
+    expect(page).toContain("issueIndex(last)");
+  });
+
+  it("议题页：#/issues 四列表格与空状态，#/issue/<n> 详情，非纯数字议题号进空状态（#1006 验收标准 2）", () => {
+    const page = consolePage();
+    // 列表：议题号 / 标题 / 状态 / 所在位置 四列（label 服务端已求值）。 / The list: issue / title / state /
+    // location, four columns (label already evaluated server-side).
+    expect(page).toContain("<th>议题号</th><th>标题</th><th>状态</th><th>所在位置</th>");
+    expect(page).toContain('id="issues-body"');
+    expect(page).toContain('id="issues-empty"');
+    // 一期占位的「还没接上」不再出现：列表是真数据了。 / Phase one's "not wired up yet" placeholder is gone:
+    // the list is real data now.
+    expect(page).not.toContain("还没接上");
+    // 详情路由 + 空状态（畸形号 / 不在快照里 / 没快照共用）+ 三张卡片。 / The detail route + empty state
+    // (malformed / not in the snapshot / no snapshot all share it) + the three cards.
+    for (const id of ["route-issue", "issue-title", "issue-empty", "issue-detail", "issue-queue", "issue-todos", "issue-todo-none", "issue-runs", "issue-run-none"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // 深链解析：非五路由的 hash 以 issue/ 开头进议题路由。 / Deep links: a hash outside the five routes that
+    // starts with issue/ enters the issue route.
+    expect(page).toContain('h.indexOf("issue/") === 0 ? h.slice(6) : null');
+    // 议题号先验纯数字再拼链接 / hash。 / Issue numbers are checked to be pure digits before any link / hash.
+    expect(page).toContain("/^[0-9]{1,9}$/.test");
+    // 不在快照里的议题标题占位 —。 / An issue missing from the snapshot gets the — title placeholder.
+    expect(page).toContain('title: "—"');
+  });
+
+  it("离线红横幅、数据过期琥珀横幅、骨架屏与加载失败兜底（#1006 验收标准 3）", () => {
+    const page = consolePage();
+    // 离线：红色横幅 role="alert"（§8），写租约多久前过期、数据来自哪次快照、写操作排进请求文件与启动命令。
+    // / Offline: a red banner with role="alert" (§8) naming how long ago the lease expired, which snapshot the
+    // data came from, and that writes queue into request files plus the start command.
+    expect(page).toContain('<div class="banner banner-offline" id="banner-offline" role="alert" hidden>');
+    expect(page).toContain('id="banner-offline-lease"');
+    expect(page).toContain('id="banner-offline-snap"');
+    expect(page).toContain("<code>sandpipe run</code>");
+    expect(page).toContain("控制器离线");
+    // SSE 断开超过 10 秒出琥珀「数据过期」横幅：onerror 记断开时刻、onopen 清掉。 / SSE down past 10 seconds
+    // raises the amber "data stale" banner: onerror notes the moment, onopen clears it.
+    expect(page).toContain('<div class="banner banner-stale" id="banner-stale" role="status" hidden>');
+    expect(page).toContain("var sseDownAt = null;");
+    expect(page).toContain("if (sseDownAt === null) sseDownAt = Date.now();");
+    expect(page).toContain("Date.now() - sseDownAt <= 10000");
+    expect(page).toContain("数据过期");
+    // 首次加载骨架屏；10 秒没快照换错误说明（骨架收起、错误展开）。 / The skeleton on first load; past 10
+    // seconds without a snapshot it swaps to the error note (skeleton away, error in).
+    expect(page).toContain('id="skeleton"');
+    expect(page).toContain('class="sk-row"');
+    expect(page).toContain('id="load-error"');
+    expect(page).toContain("}, 10000);");
+    expect(page).toContain("没有收到快照");
+    // 总览两栏等首帧快照才展开；控制器离线时运行面板换空状态。 / The overview's two columns stay collapsed
+    // until the first frame; with the controller offline the run panel swaps to an empty state.
+    expect(page).toContain('id="overview-grid" hidden');
+    expect(page).toContain('id="running-empty-title"');
+    expect(page).toContain('id="running-empty-body"');
+  });
+
+  it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain("Controller offline");
+      expect(page).toContain("Data may be stale");
+      expect(page).toContain("No snapshot arrived");
+      expect(page).toContain("Loading");
+      expect(page).toContain("Keyboard shortcuts");
+      expect(page).toContain("Command palette");
+      expect(page).toContain("Search pages and issues");
+      expect(page).toContain("Location");
+      expect(page).toContain("Title");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("内联脚本能整体解析：模板串转义没写坏（new Function 只编译不执行）", () => {
+    const page = consolePage();
+    const start = page.indexOf("<script>");
+    const end = page.indexOf("</script>", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    // 模板串里 ${ 与反引号的转义写错只会在这里炸成语法错误。 / A mis-escaped ${ or backtick in the template
+    // string only blows up here as a syntax error.
+    expect(() => new Function(page.slice(start + "<script>".length, end))).not.toThrow();
+  });
+
   it("实际绑定的地址就是 127.0.0.1（listen 改绑别处会打红，#682 验收标准 1）", async () => {
     const c = await started();
     expect(c.host).toBe("127.0.0.1");
