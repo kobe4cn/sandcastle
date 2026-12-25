@@ -92,6 +92,27 @@ describe("latestStuck", () => {
     expect(out.reason.length).toBe(STUCK_REASON_MAX);
   });
 
+  it("reason 按固定顺序清洗（#1088）：U+202E 与 BEL 剥掉、\\n 保留、其余文字顺序不变", () => {
+    const out = latestStuck([comment("host-user", "<!-- sandcastle:needs-human -->\na‮b\u0007c\nd")], ["host-user"], identity);
+    expect(out.reason).toBe("abc\nd");
+  });
+
+  it("截断按码点（#1088）：截断点落在 emoji 上不劈开", () => {
+    // 3999 个 x + 😀 恰好 4000 个码点：按码点截是「恰好不超」整条留下；按 UTF-16 码元截到 4000 会劈开 emoji
+    // （劈了代理对退一位，只剩 3999 个 x）。 / 3999 x's + 😀 is exactly 4000 code points: the code-point cap
+    // reads "not over" and keeps it whole; the UTF-16-unit cut at 4000 would split the emoji (backing off to
+    // 3999 bare x's).
+    const out = latestStuck([comment("host-user", `<!-- sandcastle:needs-human -->\n${"x".repeat(3999)}😀y`)], ["host-user"], identity);
+    expect(out.reason).toBe(`${"x".repeat(3999)}😀`);
+  });
+
+  it("reason 先剥控制字符再脱敏（#1088 顺序）：秘密值中间夹双向控制符也遮得掉", () => {
+    const redact = (s: string): string => s.replaceAll("SECRET", "***");
+    const out = latestStuck([comment("host-user", "<!-- sandcastle:needs-human -->\n值 SEC‎RET 尾")], ["host-user"], redact);
+    expect(out.reason).not.toContain("SEC‎RET");
+    expect(out.reason).toBe("值 *** 尾");
+  });
+
   it("截断劈开代理对时退一位，不留半个 emoji", () => {
     // 3999 个 ASCII + 一个 4 字节字符（2 个码元）：截到 4000 会劈开，退到 3999。 / 3999 ASCII chars plus one
     // astral char (2 code units): the cut at 4000 would split it, backing off to 3999.

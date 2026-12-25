@@ -16,7 +16,7 @@
 // item → console-actions.jsonl gains one decide line. The SSE interval is a constant and can't be injected: presence
 // and absence each open their own connection and read the first frame only, then cancel.
 import { request } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -25,7 +25,9 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
+import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
+import { buildTodo } from "../src/todo.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 // 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
@@ -233,6 +235,48 @@ describe("控制台场景走通 e2e（#1009）", () => {
     const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({ action: "decide", target: ISSUE, ok: true });
+    panel.close();
+  });
+
+  it("净化端到端（验收标准 2，#1085 整个场景）：待办标题、通知原因、议题日志里的 U+202E 与控制字符在首帧快照与 /api/log 里都剥干净，\\t 保留", async () => {
+    const root = tempDir();
+    writeFreshLease(root);
+    // 磁盘夹具：action 级通知的原因与议题日志一行各带 U+202E 和 BEL，日志行里的 \t 要原样保留。 / The on-disk
+    // fixtures: the action-level notify reason and one issue-log line each carry U+202E and BEL, with the log
+    // line's \t meant to survive as is.
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    writeFileSync(join(root, NOTIFY_STATE_FILE), JSON.stringify({ recent: [{ event: "stuck", issue: ISSUE, reason: "a‮b\u0007c\nd", at: 1700 }] }));
+    writeFileSync(join(root, ".sandcastle", "logs", "sandcastle-issue-953-implement-953-1.log"), "a\tb‮c\u0007d\n");
+    // 真 todoPanel（不直接塞 state）：gather 返回标题带 U+202E 与 BEL 的 stuck 议题，标题真的走过共用函数。
+    // / A real todoPanel (never stuffing state directly): gather returns a stuck issue whose title carries
+    // U+202E and BEL, so the title really goes through the shared functions.
+    const gather = (): Parameters<typeof buildTodo>[0] => ({
+      issues: {
+        stuck: [{ number: Number(ISSUE), title: "标题‮里的控制\u0007字符", body: "", labels: [DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } }],
+        prOpen: [],
+        needsTriage: [],
+        mainBroken: [],
+      },
+      prs: [],
+      events: [],
+      now: Date.now(),
+    });
+    const panel = todoPanel({ gather, redact: consoleRedactor(root) });
+    panel.refresh();
+    const c = await started({ root, todo: panel });
+    const cookie = await cookieFor(c);
+    // 首帧快照：待办标题与通知文本里两种字符都剥掉，其余文字顺序不变（\n 保留）。 / The first frame: both
+    // characters stripped from the to-do title and the alert text, the remaining text in order (\n kept).
+    const snap = await firstFrame(c, cookie);
+    expect(snap.todo?.items.map((i) => i.title)).toEqual(["标题里的控制字符"]);
+    expect(snap.alerts.map((a) => a.text)).toEqual(["abc\nd"]);
+    // /api/log：返回的这一行是 a\tbcd——U+202E 与 BEL 剥掉、\t 原样保留（断言对 JSON 解析后的字符串做）。
+    // / /api/log: the line comes back as a\tbcd — U+202E and BEL stripped, \t intact (asserted on the
+    // JSON-parsed strings).
+    const logRaw = await rawApi(c.port, `/api/log/${ISSUE}?file=${encodeURIComponent("sandcastle-issue-953-implement-953-1.log")}`, { cookie });
+    expect(logRaw.status).toBe(200);
+    const tail = JSON.parse(logRaw.body) as { lines: string[] };
+    expect(tail.lines).toEqual(["a\tbcd"]);
     panel.close();
   });
 });
