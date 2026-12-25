@@ -369,8 +369,8 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    narrow screens; the legend is 12px muted (§3's auxiliary size), and the bar / icon / sample lines drink their
    own tokens. */
 .deps-top { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
-.deps-side { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.deps-legend { display:flex; align-items:center; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+.deps-side { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.deps-legend { flex:1 1 280px; min-width:0; display:flex; justify-content:flex-end; align-items:center; gap:4px 12px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
 .dl-item { display:inline-flex; align-items:center; gap:4px; }
 .dl-item svg.i { width:12px; height:12px; }
 .dl-bar { width:4px; height:12px; border-radius:2px; background:currentColor; }

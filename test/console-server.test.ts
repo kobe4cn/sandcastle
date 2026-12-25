@@ -1837,6 +1837,16 @@ describe("startConsole", () => {
     expect(page).toContain("橙色虚线描边：议题互相等待成环");
     expect(page).toContain("角标：父议题隔多层，指向它");
     expect(page).toContain(".dl-cycle { width:14px; height:10px; border:1.5px dashed var(--warn); border-radius:3px; }");
+    // 浏览器验收：图例约 1110px 宽，原来整块折到下拉框下面靠左。现在左边 deps-side 不伸缩，图例占这一行剩下的
+    // 宽度（flex:1 1 280px：剩下的不足 280px 才折行，所以宽屏和下拉同一行），条目在图例里靠右排、放不下时
+    // 在右侧折行；窄屏折到下一行时条目照样靠右。 / Browser acceptance: the ~1110px legend used to wrap whole below the
+    // dropdown, flush left. Now deps-side doesn't flex, the legend takes the rest of the row (flex:1 1 280px:
+    // it only wraps when under 280px is left, so wide screens keep it beside the dropdown), its items pack to the
+    // right and wrap on the right; on a narrow screen that wraps it, the items still sit right.
+    expect(page).toContain(".deps-side { flex:0 0 auto;");
+    expect(page).toContain(
+      ".deps-legend { flex:1 1 280px; min-width:0; display:flex; justify-content:flex-end; align-items:center; gap:4px 12px; flex-wrap:wrap;",
+    );
     // 评审 2（fetchedAt）：下拉框旁边一行时刻——成功「拉取于 {t}」、失败「上次成功 {t}」（失败时 fetchedAt 保留
     // 上次成功时刻）、从未成功不写；时刻走时间线同一个 fmtT（24 小时制）。 / Review 2 (fetchedAt): a moment line
     // beside the dropdown — "Fetched at {t}" on success, "Last succeeded at {t}" on failure (fetchedAt keeps the
