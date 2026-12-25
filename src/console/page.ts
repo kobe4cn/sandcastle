@@ -340,6 +340,7 @@ an aria-label and their own data table. -->
 <section class="card" id="tr-fail-card">
 <div class="card-head"><h2>${label("失败原因", "Failure causes")}</h2></div>
 <div class="card-body">
+<div class="tr-legend tr-legend-end"><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-1" aria-hidden="true"></span>${label("门槛", "Gate")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-2" aria-hidden="true"></span>${label("审查", "Review")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-3" aria-hidden="true"></span>${label("限额", "Limit")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-4" aria-hidden="true"></span>${label("断连", "Transient")}</span><span class="tr-leg"><span class="tr-sw tr-sw-solid tr-sw-5" aria-hidden="true"></span>${label("其他", "Other")}</span></div>
 <div id="tr-fail-chart"></div>
 <p class="lease" id="tr-fail-note" hidden></p>
 <details id="tr-fail-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-fail-tbody"></tbody></table></details>
@@ -347,7 +348,7 @@ an aria-label and their own data table. -->
 </section>
 <div class="empty" id="tr-empty" hidden>
 <svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
-<b>${label("趋势还没有数据", "No trends data yet")}</b>
+<b id="tr-empty-title">${label("趋势还没有数据", "No trends data yet")}</b>
 <p id="tr-empty-why"></p>
 </div>
 </section>
@@ -4520,8 +4521,18 @@ function trSpark(vals) {
   var X = function (ix) { return n === 1 ? W / 2 : 2 + (ix / (n - 1)) * (W - 4); };
   var Y = function (v2) { return H - 4 - ((v2 - min) / span) * (H - 8); };
   var cur = null;
+  // 一段只有孤立单点（两侧都是 null 断开）时画 r=1.5 的小圆点，不把点丢掉；两点以上照旧折线。
+  // / A run holding a lone isolated point (null breaks on both sides) draws a small dot at r=1.5 instead of
+  // dropping it; two points or more still go through the polyline.
   var flush = function () {
-    if (cur !== null && cur.length > 1) {
+    if (cur !== null && cur.length === 1) {
+      var xy = cur[0].split(",");
+      var dot = document.createElementNS(SVGNS, "circle");
+      dot.setAttribute("cx", xy[0]);
+      dot.setAttribute("cy", xy[1]);
+      dot.setAttribute("r", "1.5");
+      svg.appendChild(dot);
+    } else if (cur !== null && cur.length > 1) {
       var pl = document.createElementNS(SVGNS, "polyline");
       pl.setAttribute("points", cur.join(" "));
       svg.appendChild(pl);

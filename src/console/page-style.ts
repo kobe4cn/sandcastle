@@ -422,6 +422,9 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .trend-down { color:var(--muted); }
 .spark { display:block; color:var(--chart-1); }
 .spark polyline { fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+/* 孤立单点画成小圆点（#1095：两侧 null 断开时的 lone point 不丢）。 / An isolated lone point (null breaks on
+   both sides, #1095) draws as a small dot instead of being dropped. */
+.spark circle { fill:currentColor; }
 /* 7 / 30 / 90 分段控件：一段边框里三枚按钮，选中的那段 fg 加重。 / The 7 / 30 / 90 segmented control: three
    buttons inside one border, the selected segment heavy in fg. */
 .seg-ctl { display:inline-flex; border:1px solid var(--border-strong); border-radius:var(--r); overflow:hidden; }
@@ -434,9 +437,20 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    polyline / stacked-bar bodies: gridlines --border, tick text --muted, line colors written per line as tokens
    at draw time. */
 .tr-legend { display:flex; gap:16px; align-items:center; color:var(--muted); font-size:12px; }
+/* 图例靠右（§5 通用规则：图例写在图上方右侧），失败原因卡的五类图例用。 / Right-aligned legends (§5's
+   general rule: legends sit above the figure at the right), for the failure causes' five-item legend. */
+.tr-legend-end { justify-content:flex-end; }
 .tr-leg { display:inline-flex; align-items:center; gap:6px; }
 .tr-sw { width:16px; border-top:2px solid var(--chart-1); }
 .tr-sw-dash { border-top:2px dashed var(--chart-4); }
+/* 实心色块变体：失败原因图例的五类，颜色按 --chart-1…5 的固定顺序逐类写 token。 / The solid-swatch variant:
+   the failure legend's five classes, each color written per class in the fixed --chart-1…5 order. */
+.tr-sw-solid { width:10px; height:10px; border:0; border-radius:2px; }
+.tr-sw-1 { background:var(--chart-1); }
+.tr-sw-2 { background:var(--chart-2); }
+.tr-sw-3 { background:var(--chart-3); }
+.tr-sw-4 { background:var(--chart-4); }
+.tr-sw-5 { background:var(--chart-5); }
 .trend-chart, .stack-bar { display:block; }
 .chart-grid { stroke:var(--border); stroke-width:1; }
 /* 加载态（#1095）：两张图的主体降透明度、上方一行 muted 的「加载中…」提示（role=status）。 / The loading
