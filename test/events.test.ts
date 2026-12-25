@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BudgetExceeded } from "../src/budget.ts";
 import { buildManifest, localArtifactStore, verifyManifest } from "../src/artifacts.ts";
-import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, gateFailureEvidence, landLeaveEvent, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, withMergeEvents } from "../src/events.ts";
+import { appendEvent, classText, classifyFailure, deliveryAgeMs, EVENTS_FILE, EXTERNAL_QUOTA, EXTERNAL_QUOTA_REASON, failureEventFor, type FailureClass, type FailureEvent, gateFailureEvidence, landLeaveEvent, MAX_BYTES, mergeFailureClass, readEvents, REASON, failureRecorded, reasonText, withMergeEvents } from "../src/events.ts";
 import { messages } from "../src/i18n.ts";
 import { AgentAuthError, ResourceLimitError } from "../src/lifecycle.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -373,6 +373,20 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     // 上限从 old 行中间开始读：old 只剩半行丢掉，fresh 完整保留。 / A cap starting inside old: only its half
     // survives the cut and is dropped; fresh stays whole.
     expect(readEvents(root, fresh.length + 31)).toEqual([JSON.parse(fresh)]);
+  });
+
+  it("readEvents 不传 maxBytes 时整读、不设上限：比尾读用例长、甚至超过 MAX_BYTES 的文件，头一行也读到（#1046）", () => {
+    const root = tempDir();
+    const file = join(root, EVENTS_FILE);
+    mkdirSync(dirname(file), { recursive: true });
+    const head = JSON.stringify({ at: "2026-11-29T00:00:00.000Z", issue: "42", phase: "implement", class: "transient", reason: "head" });
+    const tail = JSON.stringify({ at: "2026-11-29T00:01:00.000Z", issue: "42", phase: "gate", class: "code", reason: "tail" });
+    // 垫行让整份超过时间线的 8MB 上限：其余调用方（去重、趋势、指标）不传 maxBytes，必须照旧整读，不能丢早期事件。
+    // / The filler pushes the file past the timeline's 8MB cap: other callers (dedup, trends, metrics) pass no
+    // maxBytes and must still read the whole file without losing early events.
+    const filler = `{"filler":"${"x".repeat(MAX_BYTES)}"}`;
+    writeFileSync(file, `${head}\n${filler}\n${tail}\n`);
+    expect(readEvents(root)).toEqual([JSON.parse(head), JSON.parse(tail)]);
   });
 
   it("mergeFailureClass：held（main-broken 挡下，ADR 0007）归 policy，其余按 reason 文本分类", () => {

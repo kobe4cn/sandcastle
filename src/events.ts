@@ -406,22 +406,25 @@ export function readLinesCapped(path: string, maxBytes: number): string[] {
 
 /**
  * 读全部失败事件：逐行 JSON.parse，坏行跳过，文件不在（或读不了）返回空数组。行序即写入序（追加写）。
- * 文件超过 `maxBytes`（缺省 8MB，与控制台时间线同一上限）时只读末尾、丢半行，而不是当作没有——失败事件
- * 只追加写，最新的在文件尾部，时间线最关心的正是它们（#1046）。
+ * 不传 `maxBytes` 时整读、不设上限（去重、趋势、指标等其余调用方行为不变）；控制台时间线传 8MB 上限
+ * （`MAX_BYTES`），文件超过上限时只读末尾、丢半行，而不是当作没有——失败事件只追加写，最新的在文件尾部，
+ * 时间线最关心的正是它们（#1046）。
  * 原在 ops.ts（#279），#395 挪到这里：metrics.ts 也要读事件，而 ops.ts 将来会 import metrics.ts（status 用
  * collectMetrics），留在 ops 会循环 import；ops.ts 再导出，老 import 不变。
  * Read every failure event: JSON.parse line by line, skipping broken ones; a missing (or unreadable) file gives an
- * empty array. Line order is write order (append-only). When the file exceeds `maxBytes` (8MB by default, the same
- * cap as the console's timeline) only the tail is read with the half line dropped, instead of treating it as
+ * empty array. Line order is write order (append-only). Without `maxBytes` it reads the whole file with no cap (the
+ * other callers — dedup, trends, metrics — behave as before); the console timeline passes the 8MB cap (`MAX_BYTES`),
+ * and when the file exceeds it only the tail is read with the half line dropped, instead of treating it as
  * absent — failure events are append-only so the newest live at the tail, exactly what the timeline cares
  * about (#1046). Originally in ops.ts (#279), moved here by #395: metrics.ts
  * reads events too while ops.ts will import metrics.ts (status using collectMetrics), so keeping it there would cycle;
  * ops.ts re-exports it, leaving older imports unchanged.
  */
-export function readEvents(root: string, maxBytes: number = MAX_BYTES): FailureEvent[] {
+export function readEvents(root: string, maxBytes?: number): FailureEvent[] {
+  const path = join(root, EVENTS_FILE);
   let lines: string[];
   try {
-    lines = readLinesCapped(join(root, EVENTS_FILE), maxBytes);
+    lines = maxBytes === undefined ? readFileSync(path, "utf8").split("\n") : readLinesCapped(path, maxBytes);
   } catch {
     return [];
   }
