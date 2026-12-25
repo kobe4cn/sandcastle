@@ -123,6 +123,25 @@ describe("todoPanel", () => {
     panel.close();
   });
 
+  it("秘密被 U+200E 劈成两半也脱得掉：先剥控制字符再脱敏，标题不带秘密原值（#1089 评审）", () => {
+    const base = gatherInput(5);
+    // 秘密中间夹 U+200E：按原值匹配认不出来，先剥掉控制字符 redact 才能按干净文本匹配；顺序反了剥完拼回
+    // 的完整秘密会进快照。 / A U+200E sits inside the secret: matching on the raw value never recognizes it, so
+    // control characters go first and redact matches the clean text; the other order would let the reassembled
+    // secret into the snapshot.
+    const panel = todoPanel({
+      gather: () => ({ ...base, issues: { ...base.issues, stuck: [{ ...base.issues.stuck[0], title: `标${SECRET.slice(0, 5)}\u200E${SECRET.slice(5)}题` }] } }),
+      redact: (s) => s.replaceAll(SECRET, "***"),
+      now: () => NOW,
+    });
+    panel.refresh();
+    const title = panel.state().items[0].title;
+    expect(title).not.toContain(SECRET);
+    expect(title).not.toContain("\u200E");
+    expect(title).toBe("标***题");
+    panel.close();
+  });
+
   it("标题超 200 码点截断，边界上的 emoji 不劈半（#1086 验收标准 2）", () => {
     const base = gatherInput(4);
     const panel = todoPanel({

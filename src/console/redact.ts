@@ -54,11 +54,14 @@ export function consoleRedactor(root: string, secrets?: readonly Secret[]): (s: 
 const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 /**
- * 不可信文本进页面的固定顺序是 redact → sanitizeText → clipText：先脱敏，再剥控制字符，最后截断——截断放在
- * 脱敏之后，跨在截断点上的秘密才不会只剩认不出的半段。
- * The fixed order for untrusted text bound for the page is redact → sanitizeText → clipText: redact first, then
- * strip control characters, clip last — truncation after redaction, so a secret straddling the cut never survives
- * as an unrecognizable half.
+ * 不可信文本进页面的固定顺序是 sanitizeText → redact → clipText：先剥控制字符，再脱敏，最后截断——秘密中间
+ * 夹着控制字符或双向控制符时（ANSI 颜色码包住 token 的一段、U+200E、\r），按原值匹配认不出来，先剥掉这些
+ * 字符 redact 才能按干净文本匹配（#1089 评审）；截断放最后，跨在截断点上的秘密照样先被脱敏。
+ * The fixed order for untrusted text bound for the page is sanitizeText → redact → clipText: strip control
+ * characters first, redact second, clip last — when control or bidi characters sit inside a secret (an ANSI color
+ * code wrapping part of a token, U+200E, \r), matching on the raw value never recognizes it, so stripping them
+ * first is what lets redact match the clean text (the #1089 review); clipping last keeps a secret straddling the
+ * cut redacted before it halves.
  */
 export function sanitizeText(s: string): string {
   return stripVTControlCharacters(s).replace(CONTROL_RE, "");
