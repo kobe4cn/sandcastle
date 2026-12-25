@@ -333,7 +333,7 @@ export function serviceDownContainer(e: unknown): string | null {
 /**
  * main 兜底完整测试（fullGateAt）的门槛异常转成结果（S09c-1，#289 打回）：ResourceLimitError 当门槛失败（非 0，stdout / stderr 带超限行），
  * runMainFullCheck 照常开 main-broken、挡住自动合并（ADR 0007），基线照样报失败；不能当「没跑成」吞掉，否则每次撞上限兜底都没结果，关卡被绕过（fail-closed）。
- * 其他错误照旧抛出（没跑成，下一张票合并后再试）。票的门槛不走这里：那边照旧抛出、打 stuck、不进 fix。
+ * 其他错误照旧抛出（没跑成，下一个议题合并后再试）。议题的门槛不走这里：那边照旧抛出、打 stuck、不进 fix。
  * Turn a gate exception from the fallback full run on main (fullGateAt) into a result (S09c-1, #289 review): a ResourceLimitError counts as a gate failure
  * (non-zero, the limit line in stdout / stderr), so runMainFullCheck opens main-broken and blocks auto-merge as usual (ADR 0007) and the baseline reports failure;
  * swallowing it as "didn't run" would leave the fallback without a verdict every time it hits the cap, bypassing the gate (fail-closed).
@@ -421,7 +421,7 @@ export function gateEnvReason(e: unknown): string | null {
 export const AGENT_AUTH_PREFIX = "agent auth:";
 
 /**
- * 会话中途认证失效（401、token 过期、要 /login）：凭据的问题，不是代码的错——不换档案、不记限额、不算票失败，抛给 untilAuthRecovered 等凭据更换后重跑。
+ * 会话中途认证失效（401、token 过期、要 /login）：凭据的问题，不是代码的错——不换档案、不记限额、不算议题失败，抛给 untilAuthRecovered 等凭据更换后重跑。
  * A mid-session authentication failure (401, expired token, /login required): the credentials' problem, not the code's — no profile switch, no limit record, not a ticket failure; thrown to untilAuthRecovered to wait for new credentials and rerun.
  */
 export class AgentAuthError extends Error {
@@ -436,7 +436,7 @@ export const EXEC_DISCONNECT_PREFIX = "exec disconnected:";
 
 /**
  * 会话因 exec 断连失败（退出码 125 / 137、`no exec session`，#957）：基础设施抖动，不是限额也不是代码的错——不换档案、
- * 不写 limits.json、不调 onLimited、不算票失败；TRANSIENT 只认这个前缀，retryTransient 等一等就用同一个档案重跑。
+ * 不写 limits.json、不调 onLimited、不算议题失败；TRANSIENT 只认这个前缀，retryTransient 等一等就用同一个档案重跑。
  * message 只留首行（报错原文可能夹着多行 stderr）并截到 200 个字符，原错误留在 cause 里。
  * A session failing on an exec disconnect (exit codes 125 / 137, "no exec session", #957): an infrastructure flake, neither
  * a limit nor a code problem — no profile switch, no limits.json write, no onLimited, not a ticket failure; TRANSIENT only
@@ -470,9 +470,9 @@ export function authRecovered(down: { fingerprint: string; since: number }, fing
   return fingerprint !== down.fingerprint || now - down.since >= maxWaitMs;
 }
 
-/** 凭据一直没换时，同一张票因认证失效最多撞几次（含第一次，#142 打回后定的）。 / How many auth-failure hits one ticket gets with the credentials never replaced (the first included; decided after #142's review). */
+/** 凭据一直没换时，同一个议题因认证失效最多撞几次（含第一次，#142 打回后定的）。 / How many auth-failure hits one ticket gets with the credentials never replaced (the first included; decided after #142's review). */
 export const AUTH_MAX_HITS = 3;
-/** 同一张票连续撞上认证失效的计数。 / Consecutive auth-failure hits for one ticket. */
+/** 同一个议题连续撞上认证失效的计数。 / Consecutive auth-failure hits for one ticket. */
 export type AuthHits = { count: number; fingerprint: string };
 
 /**
@@ -492,7 +492,7 @@ export function authHitCapped(hits: AuthHits, max = AUTH_MAX_HITS): boolean {
  * 跑 fn，撞上会话中途的认证失效就等到凭据换过（或满 30 分钟兜底）再重跑；其他错误照抛。
  * fn 要能从头重跑：build 重跑时在原分支上接着做。onDown 在等之前调用（打印原因、置主循环的暂停标志），fn 成功后调 onUp。
  * 凭据一直没换时最多撞 maxAuthHits 次（默认 3 次，含第一次，#142 打回后定的）：到上限不再等，调 onCap 后把错误抛出去，
- * 由调用方按普通失败处理（打 stuck）——不然误判的认证失效会让同一张票每 30 分钟无限重跑、整条运行卡死。凭据换过后计数重新数。
+ * 由调用方按普通失败处理（打 stuck）——不然误判的认证失效会让同一个议题每 30 分钟无限重跑、整条运行卡死。凭据换过后计数重新数。
  * deps 给测试注入假的 fingerprint / sleep / now。
  * Run fn; on a mid-session auth failure wait until the credentials are replaced (or the 30-minute fallback) and rerun; other errors are rethrown.
  * fn must be rerunnable from the start: a rerun of build continues on the same branch. onDown is called before waiting (print the reason, set the main loop's pause flag); onUp after fn succeeds.
@@ -567,7 +567,7 @@ export function isGateInfraFailure(exitCode: number, stderr: string, run: Run = 
 }
 
 /**
- * 等 podman 连上：每次探测之间异步 sleep（podmanProblem 是同步调用，连续探测会卡住事件循环、停掉别的票心跳）。
+ * 等 podman 连上：每次探测之间异步 sleep（podmanProblem 是同步调用，连续探测会卡住事件循环、停掉别的议题心跳）。
  * 连上返回 true；等满 budgetMs 还连不上返回 false。
  * Wait for podman to come back: an async sleep between probes (podmanProblem is synchronous; probing back to back would block the event loop and stall other tickets' heartbeats).
  * Returns true once connected; false if still unreachable after budgetMs.
@@ -685,7 +685,7 @@ export async function retryTransient<T>(
       return await fn();
     } catch (e) {
       const message = String((e as { stderr?: unknown }).stderr || e);
-      // 人工取消（stop 为真，main 传票的 cancel signal）一律不重跑：取消会停掉沙箱，错误文本里不一定有取消痕迹（#357）。
+      // 人工取消（stop 为真，main 传议题的 cancel signal）一律不重跑：取消会停掉沙箱，错误文本里不一定有取消痕迹（#357）。
       // A human cancel (stop true; main passes the ticket's cancel signal) is never rerun: cancelling stops the sandbox and the error text may carry no cancel mark (#357).
       if (stop()) throw e;
       // 认证失效不按临时错误重跑（重试也是同样的 401，白等约 21 分钟）：直接抛给 untilAuthRecovered 等凭据更换（#62 之三）。
@@ -699,7 +699,7 @@ export async function retryTransient<T>(
       if (NEVER_RETRY_TEXT.test(message)) throw e;
       // Fargate Spot 回收（E4，#501）：环境问题不是 agent 失败，单独计数（SPOT_RERUN_LIMIT 次）、每次等 60 秒后整步重跑；
       // attempt-- 让 for 的 attempt++ 抵消，普通临时错误的重试次数一分不占。重跑照「沙箱容器被外部停掉」路径基于宿主机上的
-      // 票分支——回收前的提交由 ecs.ts 的 checkpoint 拉回，build 开头 adoptCheckpoint 快进进票分支（E4b，#516）。
+      // 议题分支——回收前的提交由 ecs.ts 的 checkpoint 拉回，build 开头 adoptCheckpoint 快进进议题分支（E4b，#516）。
       // 超上限就落到下面的原有逻辑（TRANSIENT 不匹配就抛出）。
       // A Fargate Spot reclaim (E4, #501): an environment problem, not an agent failure — counted separately (SPOT_RERUN_LIMIT
       // times), each waiting 60s and rerunning the whole step; attempt-- cancels the for's attempt++ so the ordinary transient
@@ -753,7 +753,7 @@ export async function retryTransient<T>(
 
 /**
  * prep 的普通错误出口要不要跳过 prepTried（#471）：错误命中 TRANSIENT 时返回 true——podman 短暂断连这类环境错误
- * 不能按「票没变化」记住（否则本次运行里再也不 prep 它，结尾还误报「全部完成」），下次调度要再试。
+ * 不能按「议题没变化」记住（否则本次运行里再也不 prep 它，结尾还误报「全部完成」），下次调度要再试。
  * 唯一的例外是真缺镜像（decided 评论第 1 点）：报错说镜像不在本地、podman 又连得上、`podman image exists` 也说没有，
  * 这时返回 false，按普通失败写 prepTried——和 build 一致，等 podman 也救不了，别让每轮调度都白等。
  * Whether prep's ordinary error exit skips prepTried (#471): true when the error hits TRANSIENT — an environment error like a
@@ -770,7 +770,7 @@ export function prepKeepsUntried(e: unknown, run: Run = trySh): boolean {
 }
 
 /**
- * 镜像上记录 Containerfile 内容哈希的 label（doctor --fix 建镜像时打上，供后续票判断镜像是否过期，见 #89）。
+ * 镜像上记录 Containerfile 内容哈希的 label（doctor --fix 建镜像时打上，供后续议题判断镜像是否过期，见 #89）。
  * The label on the image recording the Containerfile's content hash (set when doctor --fix builds it, so later tickets can tell whether the image is stale, see #89).
  */
 export const IMAGE_LABEL = "sandpipe.containerfile";
@@ -939,16 +939,16 @@ export function logErrorDetail(file: string, what: string, e: unknown, appendFil
 }
 
 /**
- * Ctrl-C 退出时的一行提示：哪些票做到一半、worktree 和分支保留、重启会接着做；库打印的「To clean up: git worktree remove」不用照做。
+ * Ctrl-C 退出时的一行提示：哪些议题做到一半、worktree 和分支保留、重启会接着做；库打印的「To clean up: git worktree remove」不用照做。
  * The notice printed on Ctrl-C: which tickets were in progress, that worktrees and branches are kept and a restart continues them; the library's "To clean up: git worktree remove" needn't be followed.
  */
 export function interruptNotice(inProgress: string[], waitingChecks: string[]): string {
   if (inProgress.length === 0 && waitingChecks.length === 0)
-    return t("\n⏹ 已中断，没有做到一半的票。", "\n⏹ Interrupted; no ticket was in progress.");
+    return t("\n⏹ 已中断，没有做到一半的议题。", "\n⏹ Interrupted; no ticket was in progress.");
   const refs = (ids: string[]) => ids.map((id) => `#${id}`).join(t("、", ", "));
   const parts: string[] = [];
-  if (inProgress.length) parts.push(t(`做到一半的票：${refs(inProgress)}`, `in progress: ${refs(inProgress)}`));
-  if (waitingChecks.length) parts.push(t(`在等 PR 检查的票：${refs(waitingChecks)}`, `waiting for PR checks: ${refs(waitingChecks)}`));
+  if (inProgress.length) parts.push(t(`做到一半的议题：${refs(inProgress)}`, `in progress: ${refs(inProgress)}`));
+  if (waitingChecks.length) parts.push(t(`在等 PR 检查的议题：${refs(waitingChecks)}`, `waiting for PR checks: ${refs(waitingChecks)}`));
   return t(
     `\n⏹ 已中断。${parts.join("；")}。worktree 和分支都保留，重新运行 sandpipe 会接着做，不用手动清理（上面库打印的「To clean up: git worktree remove …」不用照做）。`,
     `\n⏹ Interrupted. ${parts.join("; ")}. Worktrees and branches are kept and rerunning sandpipe continues them; no manual cleanup needed (ignore the library's "To clean up: git worktree remove …" above).`,
@@ -967,8 +967,8 @@ export function idleStop(idlePolls: number, max: number): boolean {
 }
 
 /**
- * 把 SANDCASTLE_ONLY 里的名字解析成票号（#388）：与 main.ts 的 allowed 一致去掉开头的 #；有任一名字去掉 # 后不是
- * 正整数就返回 undefined，调用方这一轮不做退出判定（宁可按 maxIdlePolls 空转，也不因漏掉一张票提前结束）。
+ * 把 SANDCASTLE_ONLY 里的名字解析成议题号（#388）：与 main.ts 的 allowed 一致去掉开头的 #；有任一名字去掉 # 后不是
+ * 正整数就返回 undefined，调用方这一轮不做退出判定（宁可按 maxIdlePolls 空转，也不因漏掉一个议题提前结束）。
  * Parses the names in SANDCASTLE_ONLY into ticket numbers (#388): strips a leading # like main.ts's allowed; if any
  * name still isn't a positive integer after that, returns undefined and the caller skips this pass's exit decision
  * (better to idle per maxIdlePolls than end early by silently dropping a ticket).
@@ -985,10 +985,10 @@ export function onlyTicketNumbers(names: Iterable<string>): number[] | undefined
 }
 
 /**
- * SANDCASTLE_ONLY 指定票的退出判定（#388，取代 #380 一轮即停的 idleLimit）：每张指定票一个状态，
+ * SANDCASTLE_ONLY 指定议题的退出判定（#388，取代 #380 一轮即停的 idleLimit）：每个指定议题一个状态，
  * 全部进入需要人处理的状态（等人合并、stuck、已关闭）才返回退出文案立即结束；有任一在等（在跑 / 等 CI、
  * 等 blocker、等 main 修好，或 needs-triage 等其他情形）就返回 undefined，由调用方照常按 maxIdlePolls 空转
- * 计数（票上 sandcastle:decided 评论选了 A）。等人合并的票在文案里写明 PR 号（#380 的要求）。
+ * 计数（议题上 sandcastle:decided 评论选了 A）。等人合并的议题在文案里写明 PR 号（#380 的要求）。
  * The exit decision for tickets named in SANDCASTLE_ONLY (#388, replacing #380's one-pass idleLimit): one state per
  * named ticket; the exit message (ending the run at once) comes back only when every one is in a human's hands
  * (awaiting merge, stuck, closed), and with any one still waiting (running / waiting for CI, on a blocker, on main to
@@ -1007,7 +1007,7 @@ export function onlyStop(states: ReadonlyMap<number, OnlyState>): string | undef
   const refs = ids.map((n) => `#${n}`).join(t("、", ", "));
   const detail = ids.map((n) => line(n, states.get(n) as OnlyState)).join(t("；", "; "));
   return t(
-    `指定的票（${refs}）都做完了，或在等人合并 / 处理，结束运行：${detail}。`,
+    `指定的议题（${refs}）都做完了，或在等人合并 / 处理，结束运行：${detail}。`,
     `The named tickets (${refs}) are done or waiting for a human (merge or action); stopping: ${detail}.`,
   );
 }
@@ -1109,16 +1109,16 @@ export function stopTimeoutMs(raw: string | undefined, warn: (line: string) => v
  * Ctrl-C（退出码 130）或 SIGTERM（143，systemd / launchd 停服务时发）时打 interruptNotice，两个信号走同一路径。
  * 库在有沙箱时也装了 SIGINT 处理（跑完清理后 process.exit(1)），它装得比这里晚、排在后面；
  * 提示放在 exit 事件里用同步写，保证打在库的「Worktree preserved」之后、不被提前退出吞掉，退出码也在这里改回 130 / 143。没有沙箱时库不装处理，就由这里退出。
- * onExit（S09b，#274）在这个 exit 处理里同步调用，拿到进行中的票号和信号名，供调用方给每张票记一条 cancelled 失败事件；
+ * onExit（S09b，#274）在这个 exit 处理里同步调用，拿到进行中的议题号和信号名，供调用方给每个议题记一条 cancelled 失败事件；
  * 它被包住，出错不影响退出码和中断提示。
- * beforeExit（#398）在退出前 await（参数：信号名和进行中的票），总等待 capWait 封顶 capMs、默认 10 秒；回调抛错或超时都不影响
+ * beforeExit（#398）在退出前 await（参数：信号名和进行中的议题），总等待 capWait 封顶 capMs、默认 10 秒；回调抛错或超时都不影响
  * 退出码和中断提示，第二次信号不再等、立即退出。等待前把 process.exit 临时换成只记录不退出的桩：库的处理在同一信号的同一次
  * emit 里接着跑、会同步 process.exit(1)，emit 遍历的是 listener 拷贝、removeListener 拦不住，不换掉 await 根本来不及；
  * 桩只推迟退出，库的照常清理，finally 里恢复真的 process.exit 再按信号退出。库的处理会自己 detach，第二次信号只进到这里。
  * drain（#875）配置时行为变为「优雅退出」：第一次信号不退出，调 onStop()（main 置停领标志、叫醒主循环）并启动
  * timeoutMs 的超时定时器，等在跑的会话自然结束；main 等空后调返回值里的 drained()，按第一次信号的退出码
  * （SIGINT 130 / SIGTERM 143）走同一条 beforeExit + 退出路径；超过 timeoutMs 仍没等空就照旧走这条路径强杀，
- * 在跑的票照旧由 onExit 记 cancelled / interrupt。第二次信号仍立即退出。不传 drain 时行为完全不变。
+ * 在跑的议题照旧由 onExit 记 cancelled / interrupt。第二次信号仍立即退出。不传 drain 时行为完全不变。
  * 关键坑：库 shutdownRegistry 的 handleSignal（首次 registerShutdown 时装）会同步跑 teardown（podman rm -f）再
  * process.exit(1)，emit 遍历 listener 拷贝、第一次信号的同一次 emit 里摘不掉它。所以配了 drain 就在安装时拦：
  * 已在的外来 SIGINT / SIGTERM 处理立刻摘掉，再挂 newListener——它比 listener 真正挂上先发出，同步摘还摘不着，
@@ -1213,7 +1213,7 @@ export function onInterrupt(
       forceExit();
       return;
     }
-    // 配了 drain：第一次信号不退出，通知调用方停领新票（onStop 失败不挡兜底定时器），起超时定时器，到点还没等空就 forceExit 强杀。
+    // 配了 drain：第一次信号不退出，通知调用方停领新议题（onStop 失败不挡兜底定时器），起超时定时器，到点还没等空就 forceExit 强杀。
     // With drain: the first signal doesn't exit — tell the caller to stop picking up (a failed onStop never blocks the fallback timer) and start the timeout timer; forceExit kills when the deadline passes undrained.
     try {
       drain.onStop();
@@ -1254,7 +1254,7 @@ export function onInterrupt(
     if (exitCode === undefined) return;
     process.exitCode = exitCode;
     const s = state();
-    // onExit（S09b，#274）给每张进行中的票同步写 cancelled 失败事件（main.ts 的回调）；只能同步、包 try/catch，
+    // onExit（S09b，#274）给每个进行中的议题同步写 cancelled 失败事件（main.ts 的回调）；只能同步、包 try/catch，
     // 回调失败不能影响退出码和中断提示。signal 从退出码反推（130 = SIGINT，143 = SIGTERM）。
     // onExit (S09b, #274) writes a cancelled failure event synchronously for every in-progress ticket (main.ts's callback);
     // sync-only, wrapped in try/catch — a callback failure must not touch the exit code or the notice. The signal is derived from the exit code (130 = SIGINT, 143 = SIGTERM).
@@ -1308,9 +1308,9 @@ export function implementOutcome(complete: boolean, filesChanged: boolean): "don
 }
 
 /**
- * 沙箱里判断票的分支相对 baseRef 有没有文件改动：三点 diff（相对合并基点，写法同 main.ts 的 ticketDiffFiles）。
+ * 沙箱里判断议题的分支相对 baseRef 有没有文件改动：三点 diff（相对合并基点，写法同 main.ts 的 ticketDiffFiles）。
  * 复用的分支可能落后 main：两点 diff 会把 main 上新进的改动算到分支头上，只有空提交也会被判成有改动、再开空 PR（#387）。
- * 退出码非 0 一律算有改动——包括 git 出错（如 baseRef 不在时的 128）：判「有改动」最坏开出空 PR 给人看，判「无改动」会把票按无需改动交给人，偏保守取前者。
+ * 退出码非 0 一律算有改动——包括 git 出错（如 baseRef 不在时的 128）：判「有改动」最坏开出空 PR 给人看，判「无改动」会把议题按无需改动交给人，偏保守取前者。
  * Whether the ticket branch has file changes against baseRef in the sandbox: a three-dot diff (against the merge base, as ticketDiffFiles in main.ts does).
  * A reused branch may lag main: a two-dot diff would count main's new changes as the branch's, and even empty-only commits as changes, reopening empty PRs (#387).
  * Any non-zero exit counts as changed — including git errors (e.g. 128 when baseRef is missing): "changed" at worst opens an empty PR for a human, while "no change" hands the ticket over as no-change-needed, so the conservative pick is the former.

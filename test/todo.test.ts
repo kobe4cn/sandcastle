@@ -1,4 +1,4 @@
-// 待办清单与 sandpipe todo（#673）：buildTodo 按四类票（stuck / pr-open / needs-triage / main-broken）生成
+// 待办清单与 sandpipe todo（#673）：buildTodo 按四类议题（stuck / pr-open / needs-triage / main-broken）生成
 // 清单——等待起点取 events.jsonl 里对应通知事件的 at、没有退回 updatedAt，超过 24 小时排前标出，范围照
 // listedInScope 过滤（main-broken / flaky 仓库级豁免），renderTodo 渲染终端文本（中英），todo 命令照 promote
 // 加载项目与 forge（注入假依赖）。纯函数用例照 test/usage-report.test.ts（含「英文文案」），命令用例照
@@ -27,7 +27,7 @@ const NOW = Date.parse("2026-12-10T12:00:00.000Z");
 /** 相对 NOW 偏移 offsetMs 之前的 ISO 串（updatedAt / 事件 at 用），时间全部注入、不依赖 Date.now()。 / An ISO string offsetMs before NOW (for updatedAt / event at); time is fully injected, never Date.now(). */
 const iso = (offsetMs: number) => new Date(NOW - offsetMs).toISOString();
 
-/** 造一张票，只写 buildTodo 要读的字段。 / Make one ticket, only the fields buildTodo reads. */
+/** 造一个议题，只写 buildTodo 要读的字段。 / Make one ticket, only the fields buildTodo reads. */
 const issue = (number: number, updatedAt: string, o: { labels?: string[]; assignees?: string[] } = {}): ForgeIssue => ({
   number,
   title: `标题 ${number}`,
@@ -77,7 +77,7 @@ describe("buildTodo", () => {
     expect(items.map((x) => x.overdue)).toEqual([true, true, false, false]);
   });
 
-  it("同一张票同时带 stuck 和 pr-open 时两项都列（要人做的动作不同）（验收标准 1）", () => {
+  it("同一个议题同时带 stuck 和 pr-open 时两项都列（要人做的动作不同）（验收标准 1）", () => {
     const items = buildTodo({ issues: { ...empty(), stuck: [issue(7, iso(HOUR))], prOpen: [issue(7, iso(HOUR))] }, prs: [], events: [], now: NOW });
     expect(items.map((x) => x.kind)).toEqual(["stuck", "prOpen"]);
   });
@@ -96,10 +96,10 @@ describe("buildTodo", () => {
       events: [ev("1", "stuck", iso(5 * HOUR)), ev("1", "stuck", iso(2 * HOUR)), ev("2", "leftForHuman", iso(10 * HOUR)), ev("9", "stuck", iso(HOUR))],
       now: NOW,
     });
-    // 票 1 两条 stuck 事件取最后一条（2 小时前），不是第一条也不是 updatedAt 的 1 小时前。
+    // 议题 1 两条 stuck 事件取最后一条（2 小时前），不是第一条也不是 updatedAt 的 1 小时前。
     // Ticket 1 has two stuck events: the last one (2h ago) wins — neither the first nor updatedAt's 1h ago.
     expect(items.find((i) => i.issue === "1")!.waitedMs).toBe(2 * HOUR);
-    // 票 2 只认 leftForHuman，不拿别张票或别类的事件。 / Ticket 2 honours leftForHuman only — never another ticket's or another kind's event.
+    // 议题 2 只认 leftForHuman，不拿其他议题或别类的事件。 / Ticket 2 honours leftForHuman only — never another ticket's or another kind's event.
     expect(items.find((i) => i.issue === "2")!.waitedMs).toBe(10 * HOUR);
   });
 
@@ -116,7 +116,7 @@ describe("buildTodo", () => {
     expect(items.find((i) => i.issue === "4")!.waitedMs).toBe(50 * HOUR);
   });
 
-  it("范围：范围外的票不出现，没指派的票仍在，带仓库级标签的票不受范围限制（自定义标签名经 repoWideLabels 传入）（验收标准 1）", () => {
+  it("范围：范围外的议题不出现，没指派的议题仍在，带仓库级标签的议题不受范围限制（自定义标签名经 repoWideLabels 传入）（验收标准 1）", () => {
     const issues = {
       ...empty(),
       stuck: [issue(1, iso(HOUR), { assignees: ["bob"] }), issue(2, iso(HOUR)), issue(3, iso(HOUR), { labels: ["flaky"], assignees: ["bob"] })],
@@ -186,7 +186,7 @@ describe("renderTodo", () => {
     expect(lines[1]).toContain("等了 3 小时");
   });
 
-  it("票标题里的控制字符（含 TAB / LF / CR）压成空格，不伪造清单条目", () => {
+  it("议题标题里的控制字符（含 TAB / LF / CR）压成空格，不伪造清单条目", () => {
     const text = renderTodo([
       { kind: "stuck", issue: "1", title: "标题A\nB\tC\rD", waitedMs: HOUR, overdue: false },
       { kind: "prOpen", issue: "2", title: "T", waitedMs: HOUR, overdue: false },
@@ -288,7 +288,7 @@ describe("todo 命令", () => {
 
   const printed = () => vi.spyOn(console, "log").mockImplementation(() => {}).mock;
 
-  it("四类各查一次对应标签的 open 票、渲染到终端并返回 items（验收标准 2）", async () => {
+  it("四类各查一次对应标签的 open 议题、渲染到终端并返回 items（验收标准 2）", async () => {
     const spy = printed();
     const forge = fakeForge({
       issues: {
@@ -325,7 +325,7 @@ describe("todo 命令", () => {
     }
   });
 
-  it("forge 没有 listOpenPrs 时逐张 findPr 对上 PR，取不到的票不显示 PR（验收标准 2）", async () => {
+  it("forge 没有 listOpenPrs 时逐张 findPr 对上 PR，取不到的议题不显示 PR（验收标准 2）", async () => {
     printed();
     const forge = fakeForge({
       issues: { "sandcastle:pr-open": [issue(13, iso(HOUR)), issue(15, iso(HOUR))] },
@@ -336,7 +336,7 @@ describe("todo 命令", () => {
     expect(items.find((i) => i.issue === "15")!.pr).toBeUndefined();
   });
 
-  it("GitLab 上 PR 只显示编号、不带链接（MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的票）（验收标准 1、2）", async () => {
+  it("GitLab 上 PR 只显示编号、不带链接（MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的议题）（验收标准 1、2）", async () => {
     printed();
     const forge = fakeForge({
       name: "gitlab",
@@ -369,7 +369,7 @@ describe("todo 命令", () => {
     }
   });
 
-  it("--scope 过滤范围外的票（assignee:@me 换成本机登录账号）（验收标准 2）", async () => {
+  it("--scope 过滤范围外的议题（assignee:@me 换成本机登录账号）（验收标准 2）", async () => {
     printed();
     const forge = fakeForge({
       issues: {

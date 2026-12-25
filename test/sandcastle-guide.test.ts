@@ -71,7 +71,7 @@ describe('Sandcastle 指引里要改的文件 changedFiles', () => {
 });
 
 describe('预估大小 ticketEstimate', () => {
-  // 一张带验收标准节的票正文：guideLines 进 Implementation guide（最后一节，标记写在末尾，和真实票一致），
+  // 一段带验收标准节的议题正文：guideLines 进 Implementation guide（最后一节，标记写在末尾，和真实议题一致），
   // ac 是 `## Acceptance criteria` 的原文，默认一未勾一已勾。
   // A ticket body with an acceptance-criteria section: guideLines goes into the Implementation guide (the last
   // section, marker at its end as in real tickets); ac is the raw `## Acceptance criteria` text, one unchecked and
@@ -101,7 +101,7 @@ describe('预估大小 ticketEstimate', () => {
       '## Implementation guide', '', changeLine,
     ].join('\n');
     expect(ticketEstimate(inWhat).lines).toBeUndefined();
-    // 票末尾另起一节放标记同样不算（Implementation guide 一节到下一个 `## ` 为止）
+    // 议题末尾另起一节放标记同样不算（Implementation guide 一节到下一个 `## ` 为止）
     // A marker in a later section doesn't count either (the Implementation guide section ends at the next `## `)
     const afterGuide = [ticket(changeLine), '', '## Blocked by', '', '<!-- sandcastle:size lines=150 -->'].join('\n');
     expect(ticketEstimate(afterGuide).lines).toBeUndefined();
@@ -139,7 +139,7 @@ describe('预估大小 ticketEstimate', () => {
     }
   });
 
-  it('票型 kind：kind=verify 读出 verify、lines 照读，kind=xyz、kind 缺省和格式不对都按 code', () => {
+  it('议题类型 kind：kind=verify 读出 verify、lines 照读，kind=xyz、kind 缺省和格式不对都按 code', () => {
     const est = (marker: string) => ticketEstimate(ticket([changeLine, marker].join('\n')));
     expect(est('<!-- sandcastle:size lines=30 kind=verify -->')).toEqual({ change: 1, criteria: 2, lines: 30, kind: 'verify', checks: 0, fallback: false });
     // kind= 后面直接接 -->：非贪婪匹配，值不带进箭头
@@ -206,7 +206,7 @@ describe('预估大小 ticketEstimate', () => {
     expect(ticketEstimate(body).checks).toBe(0);
   });
 
-  it('以验证为主的票：lines=0、change=0 时 checks 也大于 0，kind 是 verify', () => {
+  it('以验证为主的议题：lines=0、change=0 时 checks 也大于 0，kind 是 verify', () => {
     const body = ticket([
       '- **Browser check**：',
       '  - 打开 /items，应该看到 10 行',
@@ -230,13 +230,13 @@ describe('预估大小 ticketEstimate', () => {
   });
 });
 
-describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
-  it('Blocked by：括号里的票号是说明不算，括号外一行几个都算', () => {
+describe('Sandcastle 的 blocker 与子议题 blockersOf / splitChildren', () => {
+  it('Blocked by：括号里的议题号是说明不算，括号外一行几个都算', () => {
     const body = [
       '## What to build', '', '见 #1。', '',
       '## Blocked by', '',
-      '- #487（原为 #472，已拆票）',
-      '- #548 (原为 #489，已拆票)',
+      '- #487（原为 #472，已拆议题）',
+      '- #548 (原为 #489，已拆议题)',
       '- #275、#276（#267 已拆分）',
       '- #305, #306',
       '- 无（#280 已关闭）',
@@ -246,7 +246,7 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
     expect(blockersOf(body)).toEqual([487, 548, 275, 276, 305, 306]);
   });
 
-  it('Blocked by：只认列表项里的票号，列表后的说明段落、续行、单独一行的票号不算', () => {
+  it('Blocked by：只认列表项里的议题号，列表后的说明段落、续行、单独一行的议题号不算', () => {
     const body = [
       '## Blocked by', '',
       '- #90（…）',
@@ -265,7 +265,7 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
     expect(blockersOf('## What to build\n\n依赖 #12。\n')).toEqual([]);
   });
 
-  it('Split into：只认列表项开头的票号，同一行后面的票、不以票号开头的列表项和说明段落都不算', () => {
+  it('Split into：只认列表项开头的议题号，同一行后面的议题、不以议题号开头的列表项和说明段落都不算', () => {
     const body = [
       '## Split into', '',
       '- [ ] #496 ①a：新建 publishing.ts（blocked by #495）',
@@ -278,18 +278,18 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
     expect(splitChildren(body)).toEqual([496, 497, 68]);
   });
 
-  it('parentOf：认同一行和下一行两种写法，只取第一个票号，没有 ## Parent 时返回 undefined', () => {
+  it('parentOf：认同一行和下一行两种写法，只取第一个议题号，没有 ## Parent 时返回 undefined', () => {
     // 下一行的写法（prep 模板的默认格式）
     expect(parentOf('## What to build\n\n做。\n\n## Parent\n\n#196\n\n## Blocked by\n\n- #1\n')).toBe(196);
-    // 同一行的写法；一节里出现多个票号时只取第一个
-    expect(parentOf('## Parent #196\n\n原为 #12 的拆票。\n')).toBe(196);
-    // 到下一个 ## 为止，后面一节里的票号不算
+    // 同一行的写法；一节里出现多个议题号时只取第一个
+    expect(parentOf('## Parent #196\n\n原为 #12 的拆议题。\n')).toBe(196);
+    // 到下一个 ## 为止，后面一节里的议题号不算
     expect(parentOf('## Parent\n\n#196\n\n## Blocked by\n\n- #12\n')).toBe(196);
-    expect(parentOf('## What to build\n\n没有父票，提到 #196 也不算。\n')).toBeUndefined();
-    expect(parentOf('## Parent\n\n（没有写票号）\n')).toBeUndefined();
+    expect(parentOf('## What to build\n\n没有父议题，提到 #196 也不算。\n')).toBeUndefined();
+    expect(parentOf('## Parent\n\n（没有写议题号）\n')).toBeUndefined();
   });
 
-  it('childrenToEndorse：open、作者是 agent 身份、## Parent 指回父票、列在 Split into 里的子票返回', () => {
+  it('childrenToEndorse：open、作者是 agent 身份、## Parent 指回父议题、列在 Split into 里的子议题返回', () => {
     const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块', '- [ ] #302 ②：接入'].join('\n');
     const child = (number: number, body: string, login: string) => ({ number, body, author: { login, bot: true } });
     expect(childrenToEndorse(300, parentBody, [
@@ -298,13 +298,13 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
     ], 'sandcastle-agent')).toEqual([301, 302]);
   });
 
-  it('childrenToEndorse：## Parent 指向别的票、作者不是 agent、不在 Split into 里的都不返回', () => {
+  it('childrenToEndorse：## Parent 指向别的议题、作者不是 agent、不在 Split into 里的都不返回', () => {
     const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块'].join('\n');
     const child = (number: number, body: string, login = 'app/sandcastle-agent') => ({ number, body, author: { login, bot: true } });
     expect(childrenToEndorse(300, parentBody, [
-      child(301, '## Parent\n\n#400\n'), // 指向别的父票
+      child(301, '## Parent\n\n#400\n'), // 指向别的父议题
       child(302, '## Parent\n\n#300\n', 'someone-else'), // 作者不是 agent 身份
-      child(303, '## Parent\n\n#300\n'), // 不在父票的 Split into 里
+      child(303, '## Parent\n\n#300\n'), // 不在父议题的 Split into 里
     ], 'sandcastle-agent')).toEqual([]);
   });
 
@@ -314,64 +314,64 @@ describe('Sandcastle 的 blocker 与子票 blockersOf / splitChildren', () => {
     expect(childrenToEndorse(300, parentBody, [child(311, 'sandcastle-agent'), child(312, 'sandcastle-agent[bot]'), child(313, 'app/sandcastle-agent')], 'sandcastle-agent')).toEqual([311, 312, 313]);
   });
 
-  it('childrenToEndorse：agentLogin 没配时返回空列表（子票作者就是宿主机，本来就可信）', () => {
+  it('childrenToEndorse：agentLogin 没配时返回空列表（子议题作者就是宿主机，本来就可信）', () => {
     const parentBody = ['## Split into', '', '- [ ] #301'].join('\n');
     const children = [{ number: 301, body: '## Parent\n\n#300\n', author: { login: 'someone', bot: false } }];
     expect(childrenToEndorse(300, parentBody, children, undefined)).toEqual([]);
   });
 
-  it('childrenToEndorse：孙票的 Parent 段先写祖父票号（#494（由 #500 拆出））也选中，只写别的票号照旧不选（#548）', () => {
+  it('childrenToEndorse：孙议题的 Parent 段先写祖父议题号（#494（由 #500 拆出））也选中，只写别的议题号照旧不选（#548）', () => {
     const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块', '- [ ] #302 ②：接入'].join('\n');
     const child = (number: number, body: string) => ({ number, body, author: { login: 'app/sandcastle-agent', bot: true } });
     expect(childrenToEndorse(300, parentBody, [
-      // prep 给孙票写的格式：第一个是祖父、第二个才是拆出它的父票
+      // prep 给孙议题写的格式：第一个是祖父、第二个才是拆出它的父议题
       child(301, '## Parent\n\n#200（由 #300 拆出）\n'),
-      // Parent 段里没有任何一个票号等于父票：照旧不选
+      // Parent 段里没有任何一个议题号等于父议题：照旧不选
       child(302, '## Parent\n\n#400\n'),
     ], 'sandcastle-agent')).toEqual([301]);
   });
 
-  it('parentMentions：取 Parent 段里所有票号（含标题行写法、全角括号），去重，没有这一节返回空（#548）', () => {
-    // 下一行的写法，段内多个票号都收、去重
+  it('parentMentions：取 Parent 段里所有议题号（含标题行写法、全角括号），去重，没有这一节返回空（#548）', () => {
+    // 下一行的写法，段内多个议题号都收、去重
     expect(parentMentions('## What to build\n\n做。\n\n## Parent\n\n#494（由 #500 拆出）\n\n## Blocked by\n\n- #1\n')).toEqual([494, 500]);
-    // 同一行的写法也不丢标题行上的票号
-    expect(parentMentions('## Parent #494\n\n原为 #494 的拆票，由 #500 拆出。\n')).toEqual([494, 500]);
-    // 到下一个 ## 为止，后面一节里的票号不算
+    // 同一行的写法也不丢标题行上的议题号
+    expect(parentMentions('## Parent #494\n\n原为 #494 的拆议题，由 #500 拆出。\n')).toEqual([494, 500]);
+    // 到下一个 ## 为止，后面一节里的议题号不算
     expect(parentMentions('## Parent\n\n#500\n\n## Blocked by\n\n- #494\n')).toEqual([500]);
-    expect(parentMentions('## What to build\n\n没有父票，提到 #500 也不算。\n')).toEqual([]);
-    expect(parentMentions('## Parent\n\n（没有写票号）\n')).toEqual([]);
+    expect(parentMentions('## What to build\n\n没有父议题，提到 #500 也不算。\n')).toEqual([]);
+    expect(parentMentions('## Parent\n\n（没有写议题号）\n')).toEqual([]);
   });
 
-  it('childrenParentMismatch：只返回列在 Split into、作者是 agent、Parent 段不含父票号的子票（#548 告警目标）', () => {
+  it('childrenParentMismatch：只返回列在 Split into、作者是 agent、Parent 段不含父议题号的子议题（#548 告警目标）', () => {
     const parentBody = ['## Split into', '', '- [ ] #301 ①：新建模块', '- [ ] #302 ②：接入', '- [ ] #304 ③：收尾'].join('\n');
     const child = (number: number, body: string, login = 'app/sandcastle-agent') => ({ number, body, author: { login, bot: true } });
     expect(childrenParentMismatch(300, parentBody, [
-      child(301, '## Parent\n\n#400\n'), // 列在 Split into 里但 Parent 指向别的票：要告警
+      child(301, '## Parent\n\n#400\n'), // 列在 Split into 里但 Parent 指向别的议题：要告警
       child(302, '## Parent\n\n#400\n', 'someone-else'), // 作者不是 agent 身份：不告警
       child(303, '## Parent\n\n#400\n'), // 不在 Split into 里：不告警
-      child(304, '## Parent\n\n#494（由 #300 拆出）\n'), // Parent 段里有父票号：会被背书，不告警
+      child(304, '## Parent\n\n#494（由 #300 拆出）\n'), // Parent 段里有父议题号：会被背书，不告警
     ], 'sandcastle-agent')).toEqual([301]);
     // agentLogin 没配时本来就不用背书，没有可告警的
     expect(childrenParentMismatch(300, parentBody, [child(301, '## Parent\n\n#400\n')], undefined)).toEqual([]);
   });
 });
 
-describe('prep 拆出的新子票 newlySplit', () => {
+describe('prep 拆出的新子议题 newlySplit', () => {
   const issue = (number: number, labels: string[]) => ({ number, labels });
 
-  it('新出现、不带 held 标签的票返回（可信子票仍触发立即再调度）', () => {
+  it('新出现、不带 held 标签的议题返回（可信子议题仍触发立即再调度）', () => {
     expect(newlySplit([issue(330, ['Sandcastle']), issue(331, ['Sandcastle'])], new Set(), ['needs-triage'])).toEqual([330, 331]);
   });
 
-  it('带 needs-triage 的票不返回（等维护者确认，不算新拆出的子票，否则调度每轮空转重排）', () => {
+  it('带 needs-triage 的议题不返回（等维护者确认，不算新拆出的子议题，否则调度每轮空转重排）', () => {
     expect(newlySplit([issue(328, ['Sandcastle', 'needs-triage'])], new Set(), ['needs-triage'])).toEqual([]);
   });
 
-  it('在 prepped 里的票不返回（这轮已经进过 prep 列表，不是新票）', () => {
+  it('在 prepped 里的议题不返回（这轮已经进过 prep 列表，不是新议题）', () => {
     expect(newlySplit([issue(329, ['Sandcastle'])], new Set([329]), ['needs-triage'])).toEqual([]);
   });
 
-  it('混合时只返回新出现又没被挡的票，保持输入顺序', () => {
+  it('混合时只返回新出现又没被挡的议题，保持输入顺序', () => {
     const issues = [issue(328, ['Sandcastle', 'needs-triage']), issue(329, ['Sandcastle']), issue(330, ['Sandcastle', 'sandcastle:stuck'])];
     expect(newlySplit(issues, new Set([329]), ['needs-triage', 'sandcastle:stuck'])).toEqual([]);
     expect(newlySplit(issues, new Set(), ['needs-triage', 'sandcastle:stuck'])).toEqual([329]);
@@ -431,17 +431,17 @@ describe('prep 卡住时要人拍板的问题原文 prepStuckQuestion（#671）'
   });
 });
 
-describe('SANDCASTLE_ONLY 拆出子票的范围展开 expandOnly', () => {
-  // 一张票的正文只写 ## Split into 清单，其余部分无关。
+describe('SANDCASTLE_ONLY 拆出子议题的范围展开 expandOnly', () => {
+  // 一个议题的正文只写 ## Split into 清单，其余部分无关。
   // A ticket body holding only the ## Split into list; the rest doesn't matter here.
-  const split = (children: number[]) => `## What to build\n\n做。\n\n## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join('\n')}`;
+  const split = (children: number[]) => `## What to build\n\n做。\n\n## Split into\n\n${children.map((n) => `- [ ] #${n} 子议题`).join('\n')}`;
 
-  it('一层展开：被选票 Split into 清单里的子票都算进范围', () => {
+  it('一层展开：被选议题 Split into 清单里的子议题都算进范围', () => {
     const bodies = new Map([[1, split([11, 12, 13])]]);
     expect(expandOnly([1], (n) => bodies.get(n))).toEqual({ descendants: new Map([[1, [11, 12, 13]]]), split: new Set([1]) });
   });
 
-  it('递归展开：子票再拆出的孙票也算，按 BFS 顺序', () => {
+  it('递归展开：子议题再拆出的孙议题也算，按 BFS 顺序', () => {
     const bodies = new Map([
       [1, split([11, 12])],
       [11, split([111, 112])],
@@ -450,7 +450,7 @@ describe('SANDCASTLE_ONLY 拆出子票的范围展开 expandOnly', () => {
     expect(expandOnly([1], (n) => bodies.get(n))).toEqual({ descendants: new Map([[1, [11, 12, 111, 112, 1121]]]), split: new Set([1, 11, 112]) });
   });
 
-  it('环：清单指回自己或互相指时不死循环，每张票只收一次', () => {
+  it('环：清单指回自己或互相指时不死循环，每个议题只收一次', () => {
     const bodies = new Map([
       [1, split([11, 12])],
       [11, split([1])],
@@ -459,7 +459,7 @@ describe('SANDCASTLE_ONLY 拆出子票的范围展开 expandOnly', () => {
     expect(expandOnly([1], (n) => bodies.get(n)).descendants).toEqual(new Map([[1, [11, 12]]]));
   });
 
-  it('bodyOf 返回 undefined 时这张票不展开（fail-closed：不扩大范围），也不再取它的子票', () => {
+  it('bodyOf 返回 undefined 时这个议题不展开（fail-closed：不扩大范围），也不再取它的子议题', () => {
     const bodies = new Map([[1, split([11])]]);
     const seen: number[] = [];
     const out = expandOnly([1], (n) => { seen.push(n); return bodies.get(n); });
@@ -467,7 +467,7 @@ describe('SANDCASTLE_ONLY 拆出子票的范围展开 expandOnly', () => {
     expect(seen).toEqual([1, 11]);
   });
 
-  it('只有 ## Parent 指向被选票、没被列进清单的票不纳入（谁都能写 Parent，不算数）', () => {
+  it('只有 ## Parent 指向被选议题、没被列进清单的议题不纳入（谁都能写 Parent，不算数）', () => {
     const bodies = new Map([
       [1, split([11])],
       [99, '## What to build\n\n做。\n\n## Parent\n\n#1\n'],
@@ -489,38 +489,38 @@ describe('SANDCASTLE_ONLY 拆出子票的范围展开 expandOnly', () => {
     expect(out.split).toEqual(new Set([1, 11, 111]));
   });
 
-  it('总数上限 100：全展开最多收 100 张，多张被选票共用这个上限', () => {
-    // 每张票列 10 张子票：1 层 10 张、2 层 100 张，收到 100 张为止（BFS 先收前 9 张子票的全部孙票）。
+  it('总数上限 100：全展开最多收 100 个，多个被选议题共用这个上限', () => {
+    // 每个议题列 10 个子议题：1 层 10 个、2 层 100 个，收到 100 个为止（BFS 先收前 9 个子议题的全部孙议题）。
     // Every ticket lists 10 children: 10 at depth 1 and 100 at depth 2; collecting stops at 100 (BFS takes all grandchildren of the first 9 children).
     const bodies = new Map<number, string>();
     for (let n = 1; n <= 2000; n++) bodies.set(n, split([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => n * 10 + i)));
     const out = expandOnly([1], (n) => bodies.get(n));
     expect(out.descendants.get(1)).toHaveLength(100);
     expect(out.descendants.get(1)!.slice(0, 10)).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
-    // 两张被选票也共用上限：第二张从第 101 张起收不到。
+    // 两个被选议题也共用上限：第二个从第 101 个起收不到。
     // Two roots share the cap: the second gets nothing once 100 are collected.
     expect(expandOnly([1, 2], (n) => bodies.get(n)).descendants.get(2)).toEqual([]);
-    // 子票被上限截掉的票不算已拆分（fail-closed：它留在退出判定里）：第 10 张子票 19 的孙票没收全。
+    // 子议题被上限截掉的议题不算已拆分（fail-closed：它留在退出判定里）：第 10 个子议题 19 的孙议题没收全。
     // A ticket whose children were cut by the cap doesn't count as split (fail-closed: it stays in the exit decision): child 19's grandchildren weren't all collected.
     expect(out.split.has(19)).toBe(false);
     expect(out.split.has(18)).toBe(true);
   });
 });
 
-describe('SANDCASTLE_ONLY 退出判定要遍历的票 onlyTargets', () => {
-  it('已拆分的被选票换成它的全部后代，未拆分的保持原样，按票号升序', () => {
+describe('SANDCASTLE_ONLY 退出判定要遍历的议题 onlyTargets', () => {
+  it('已拆分的被选议题换成它的全部后代，未拆分的保持原样，按议题号升序', () => {
     expect(onlyTargets([1, 2], { descendants: new Map([[1, [11, 12]], [2, []]]), split: new Set([1]) })).toEqual([2, 11, 12]);
   });
 
-  it('同一张票被多个被选票列到时去重', () => {
+  it('同一个议题被多个被选议题列到时去重', () => {
     expect(onlyTargets([5, 9], { descendants: new Map([[5, [30, 20]], [9, [20]]]), split: new Set([5, 9]) })).toEqual([20, 30]);
   });
 
-  it('展开结果里缺了这张被选票（还没展开过）时保持原样', () => {
+  it('展开结果里缺了这个被选议题（还没展开过）时保持原样', () => {
     expect(onlyTargets([7], { descendants: new Map(), split: new Set() })).toEqual([7]);
   });
-  it('两层拆分：自己也拆过的中间层子票换成它的后代，只遍历没再拆分的票', () => {
-    const split = (children: number[]) => `## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join('\n')}`;
+  it('两层拆分：自己也拆过的中间层子议题换成它的后代，只遍历没再拆分的议题', () => {
+    const split = (children: number[]) => `## Split into\n\n${children.map((n) => `- [ ] #${n} 子议题`).join('\n')}`;
     const bodies = new Map([
       [1, split([11, 12])],
       [11, split([111, 112])],
@@ -529,7 +529,7 @@ describe('SANDCASTLE_ONLY 退出判定要遍历的票 onlyTargets', () => {
   });
 
   it('正文取不到的后代不算已拆分，留在遍历里（fail-closed：按 waiting 算、不退出）', () => {
-    const split = (children: number[]) => `## Split into\n\n${children.map((n) => `- [ ] #${n} 子票`).join('\n')}`;
+    const split = (children: number[]) => `## Split into\n\n${children.map((n) => `- [ ] #${n} 子议题`).join('\n')}`;
     // 11 的正文取不到（bodies 里没有）。 / 11's body is unavailable (missing from bodies).
     const bodies = new Map([
       [1, split([11, 12])],
@@ -544,14 +544,14 @@ describe('Sandcastle 空转退出的原因 idleSummary', () => {
   const original = termLanguage();
   afterEach(() => setTermLanguage(original, {}));
 
-  it('中文：按票号升序逐行写出被哪些 blocker 挡住', () => {
+  it('中文：按议题号升序逐行写出被哪些 blocker 挡住', () => {
     setTermLanguage('zh', {});
     expect(idleSummary(new Map([[12, [3, 5]], [7, [2]]]), labels)).toBe(
-      ['一张票都没开工就结束了，原因：', '  #7 等 #2', '  #12 等 #3、#5'].join('\n'),
+      ['一个议题都没开工就结束了，原因：', '  #7 等 #2', '  #12 等 #3、#5'].join('\n'),
     );
   });
 
-  it('英文：没有被挡的票时给通用原因，含两个标签名', () => {
+  it('英文：没有被挡的议题时给通用原因，含两个标签名', () => {
     setTermLanguage('en', {});
     const s = idleSummary(new Map(), labels);
     expect(s.split('\n')).toHaveLength(1);
@@ -560,18 +560,18 @@ describe('Sandcastle 空转退出的原因 idleSummary', () => {
     expect(s).toMatch(/^No ticket/);
   });
 
-  it('英文：被挡的票用 waiting on 列出', () => {
+  it('英文：被挡的议题用 waiting on 列出', () => {
     setTermLanguage('en', {});
     expect(idleSummary(new Map([[12, [3, 5]], [7, [2]]]), labels)).toBe(
       ['Stopped without starting any ticket:', '  #7 waiting on #2', '  #12 waiting on #3, #5'].join('\n'),
     );
   });
 
-  it('中文：没有被挡的票时给通用原因，含两个标签名', () => {
+  it('中文：没有被挡的议题时给通用原因，含两个标签名', () => {
     setTermLanguage('zh', {});
     const s = idleSummary(new Map(), labels);
     expect(s.split('\n')).toHaveLength(1);
-    expect(s).toContain('没有可以开工的票');
+    expect(s).toContain('没有可以开工的议题');
     expect(s).toContain('Sandcastle');
     expect(s).toContain('sandcastle:stuck');
   });
@@ -581,21 +581,21 @@ describe('Sandcastle prep 出错被跳过时的结尾说明 prepErrorSummary', (
   const original = termLanguage();
   afterEach(() => setTermLanguage(original, {}));
 
-  it('中文：按票号升序列出被跳过的票，不说「全部完成」，写明下次运行会重试', () => {
+  it('中文：按议题号升序列出被跳过的议题，不说「全部完成」，写明下次运行会重试', () => {
     setTermLanguage('zh', {});
     expect(prepErrorSummary([193, 189, 190])).toBe(
-      '这次运行有 3 张范围内的票 prep 出错被跳过：#189、#190、#193，详情见错误日志；下次运行会重试',
+      '这次运行有 3 个范围内的议题 prep 出错被跳过：#189、#190、#193，详情见错误日志；下次运行会重试',
     );
   });
 
-  it('英文：按票号升序列出被跳过的票，不出现 All done', () => {
+  it('英文：按议题号升序列出被跳过的议题，不出现 All done', () => {
     setTermLanguage('en', {});
     const s = prepErrorSummary([191, 189]);
     expect(s).toBe('2 in-scope tickets were skipped by prep errors this run: #189, #191; details are in the error log, and the next run will retry them');
     expect(s).not.toContain('All done');
   });
 
-  it('单张票的英文用单数', () => {
+  it('单个议题的英文用单数', () => {
     setTermLanguage('en', {});
     expect(prepErrorSummary([189])).toContain('1 in-scope ticket ');
   });
@@ -690,7 +690,7 @@ describe('Sandcastle 门槛输出里重跑才过的文件 rerunPassedFiles（#65
   });
 });
 
-describe('Sandcastle 偶发失败按签名分组开票 flakyTickets', () => {
+describe('Sandcastle 偶发失败按签名分组新建议题 flakyTickets', () => {
   const timeout = 'Error: connect ETIMEDOUT 10.88.0.1:5432';
   const sig = flakySignature(timeout);
   const marker = `<!-- flaky-sig: ${sig} -->`;
@@ -703,13 +703,13 @@ describe('Sandcastle 偶发失败按签名分组开票 flakyTickets', () => {
     ]);
   });
 
-  it('(b) 正文含签名标记的票优先于标题能匹配上的票', () => {
+  it('(b) 正文含签名标记的议题优先于标题能匹配上的议题', () => {
     const open = [ticket(10, '偶发失败：test/b.test.ts'), ticket(11, '偶发失败：test/z.test.ts', `正文\n${marker}`)];
     expect(flakyTickets(['test/a.test.ts', 'test/b.test.ts'], summary, open).map((t) => t.existing)).toEqual([11]);
   });
 
-  it('(c) 没有标记时，老标题 `偶发失败：<文件>` 能匹配就用老票', () => {
-    const open = [ticket(12, '偶发失败：test/b.test.ts', '老票没有标记')];
+  it('(c) 没有标记时，老标题 `偶发失败：<文件>` 能匹配就用老议题', () => {
+    const open = [ticket(12, '偶发失败：test/b.test.ts', '老议题没有标记')];
     expect(flakyTickets(['test/a.test.ts', 'test/b.test.ts'], summary, open)[0]!.existing).toBe(12);
   });
 
@@ -722,7 +722,7 @@ describe('Sandcastle 偶发失败按签名分组开票 flakyTickets', () => {
     ]);
   });
 
-  it('(e) 签名里的 `-->` 在标记里换成 `--›`，正文含该标记的票能认出来', () => {
+  it('(e) 签名里的 `-->` 在标记里换成 `--›`，正文含该标记的议题能认出来', () => {
     const arrow = ' FAIL  test/a.test.ts > x\nError: expected --> got';
     const [t] = flakyTickets(['test/a.test.ts'], arrow, [ticket(15, '无关', '<!-- flaky-sig: Error: expected --› got -->')]);
     expect(t!.signature).toBe('Error: expected --> got');
@@ -731,7 +731,7 @@ describe('Sandcastle 偶发失败按签名分组开票 flakyTickets', () => {
   });
 });
 
-describe('Sandcastle 偶发失败开不开票 flakyTriage / flakyEnvironmental', () => {
+describe('Sandcastle 偶发失败开不新建议题 flakyTriage / flakyEnvironmental', () => {
   const now = new Date('2026-11-24T08:00:00Z');
   const timeout = { files: ['test/a.test.ts'], signature: 'Error: Test timed out in Nms.', existing: undefined };
   const assertion = { files: ['test/b.test.ts'], signature: 'AssertionError: expected N to be N', existing: undefined };
@@ -743,7 +743,7 @@ describe('Sandcastle 偶发失败开不开票 flakyTriage / flakyEnvironmental',
     expect(flakyEnvironmental('AssertionError: expected N to be N')).toBe(false);
   });
 
-  it('(b) 超时类第一次出现只记录不开票；断言类马上开票；两种都记进历史', () => {
+  it('(b) 超时类第一次出现只记录不新建议题；断言类马上新建议题；两种都记进历史', () => {
     const r = flakyTriage([timeout, assertion], [], '1200', now);
     expect(r.ticket).toEqual([assertion]);
     expect(r.deferred).toEqual([timeout]);
@@ -753,21 +753,21 @@ describe('Sandcastle 偶发失败开不开票 flakyTriage / flakyEnvironmental',
     ]);
   });
 
-  it('(c) 同一文件 7 天内出现过就开票；超过 7 天的旧记录不算，并从历史里删掉', () => {
+  it('(c) 同一文件 7 天内出现过就新建议题；超过 7 天的旧记录不算，并从历史里删掉', () => {
     expect(flakyTriage([timeout], [seen('test/a.test.ts', '2026-11-18T09:00:00Z')], '1200', now).ticket).toEqual([timeout]);
     const old = flakyTriage([timeout], [seen('test/a.test.ts', '2026-11-16T09:00:00Z'), seen('test/z.test.ts', '2026-11-23T00:00:00Z')], '1200', now);
     expect(old.deferred).toEqual([timeout]);
     expect(old.history.map((h) => h.file)).toEqual(['test/z.test.ts', 'test/a.test.ts']);
   });
 
-  it('(d) 已有老票的组照旧追加，不管是不是超时类', () => {
+  it('(d) 已有老议题的组照旧追加，不管是不是超时类', () => {
     const known = { ...timeout, existing: 1230 };
     expect(flakyTriage([known], [], '1200', now)).toMatchObject({ ticket: [known], deferred: [] });
   });
 });
 
 describe('prep 写坏正文的判定与恢复 prepBrokeBody / restoredBody（#883）', () => {
-  // 一张常见形状的票正文：What to build / Acceptance criteria / Blocked by，外加重复的「## 备注」看按次数比。
+  // 一段常见形状的议题正文：What to build / Acceptance criteria / Blocked by，外加重复的「## 备注」看按次数比。
   // A typical ticket body: What to build / Acceptance criteria / Blocked by, plus a duplicated "## 备注" for count-based comparison.
   const snapshot = '## What to build\n\n做。\n\n## Acceptance criteria\n\n- [ ] 完成\n\n## Blocked by\n\n- #1\n\n## 备注\n\n一\n\n## 备注\n\n二\n';
   const prepGood = `${snapshot}\n## Implementation guide\n\n- **Change**: \`a.ts:1\`\n`;
@@ -783,10 +783,10 @@ describe('prep 写坏正文的判定与恢复 prepBrokeBody / restoredBody（#88
     expect(prepBrokeBody(snapshot, '   \n\t  \r\n')).toBe(true);
   });
 
-  it('判好：快照本来就是空的（空串或只有空白）——没有可恢复的内容，判坏会让空票每轮重跑 prep', () => {
+  it('判好：快照本来就是空的（空串或只有空白）——没有可恢复的内容，判坏会让空议题每轮重跑 prep', () => {
     expect(prepBrokeBody('', '')).toBe(false);
     expect(prepBrokeBody('   \n\t  \r\n', '')).toBe(false);
-    // prep 在空票上补写了正文也不算坏：快照是空的，「恢复」只会把 prep 写好的内容抹掉 / prep filling in an empty ticket isn't broken either: the snapshot is empty, "restoring" would wipe prep's work
+    // prep 在空议题上补写了正文也不算坏：快照是空的，「恢复」只会把 prep 写好的内容抹掉 / prep filling in an empty ticket isn't broken either: the snapshot is empty, "restoring" would wipe prep's work
     expect(prepBrokeBody('', '## What to build\n\n做。\n')).toBe(false);
   });
 
@@ -802,7 +802,7 @@ describe('prep 写坏正文的判定与恢复 prepBrokeBody / restoredBody（#88
 
   it('判好：追加 Implementation guide、追加 Split into、只改标题下的正文、CRLF 与 LF 混用、标题末尾多空格、### 变化不影响', () => {
     expect(prepBrokeBody(snapshot, prepGood)).toBe(false);
-    expect(prepBrokeBody(snapshot, `${prepGood}\n## Split into\n\n- #900 子票\n`)).toBe(false);
+    expect(prepBrokeBody(snapshot, `${prepGood}\n## Split into\n\n- #900 子议题\n`)).toBe(false);
     expect(prepBrokeBody(snapshot, snapshot.replace('做。', '做了，改了这一节。'))).toBe(false);
     expect(prepBrokeBody(snapshot.replaceAll('\n', '\r\n'), snapshot.replace('\n', '\r\n'))).toBe(false);
     expect(prepBrokeBody(snapshot, snapshot.replace('## What to build', '## What to build  '))).toBe(false);
@@ -817,19 +817,19 @@ describe('prep 写坏正文的判定与恢复 prepBrokeBody / restoredBody（#88
   });
 
   it('restoredBody：after 带快照没有的 Split into 时把这一节接到快照末尾；after 为空时等于快照', () => {
-    const split = '\n## Split into\n\n- #900 子票\n';
-    expect(restoredBody(snapshot, `${snapshot}${split}`)).toBe(`${snapshot}\n\n## Split into\n\n- #900 子票\n`);
+    const split = '\n## Split into\n\n- #900 子议题\n';
+    expect(restoredBody(snapshot, `${snapshot}${split}`)).toBe(`${snapshot}\n\n## Split into\n\n- #900 子议题\n`);
     expect(restoredBody(snapshot, '')).toBe(snapshot);
     // 快照里本来就有 Split into：恢复成快照原样，不叠加 after 的版本 / the snapshot already has one: restore verbatim, no stacking
-    const withSplit = `${snapshot}\n## Split into\n\n- #800 老子票\n`;
+    const withSplit = `${snapshot}\n## Split into\n\n- #800 老子议题\n`;
     expect(restoredBody(withSplit, `${withSplit}${split}`)).toBe(withSplit);
   });
 });
 
-describe('Sandcastle 的父票关闭判定 parentCloseVerdict', () => {
+describe('Sandcastle 的父议题关闭判定 parentCloseVerdict', () => {
   const stateOf = (states: Record<number, 'open' | 'closed' | 'missing'>) => (n: number) => states[n] ?? 'missing';
 
-  it('没有 ## Scenario 的旧父票照旧可关（legacy），正文与评论里的待办不拖住', () => {
+  it('没有 ## Scenario 的旧父议题照旧可关（legacy），正文与评论里的待办不拖住', () => {
     const body = ['## What to build', '', '- [ ] 还没做的页面', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
     expect(parentCloseVerdict(body, ['- [ ] 评论里的待办'], stateOf({ 5: 'closed' }))).toEqual({ close: true, legacy: true });
   });
@@ -840,26 +840,26 @@ describe('Sandcastle 的父票关闭判定 parentCloseVerdict', () => {
   });
 
   it('「无用户场景」时只核对遗留待办：正文有一条未勾选待办就拖住，原因带原文行', () => {
-    const body = ['## Scenario', '', '无用户场景。', '', '## What to build', '', '- [ ] 页面还没拆票'].join('\n');
-    expect(parentCloseVerdict(body, [], stateOf({}))).toEqual({ close: false, reasons: [{ kind: 'todo', line: '- [ ] 页面还没拆票' }] });
+    const body = ['## Scenario', '', '无用户场景。', '', '## What to build', '', '- [ ] 页面还没拆议题'].join('\n');
+    expect(parentCloseVerdict(body, [], stateOf({}))).toEqual({ close: false, reasons: [{ kind: 'todo', line: '- [ ] 页面还没拆议题' }] });
   });
 
-  it('E2E 行指向的子票还没关闭时拖住（open 不算关闭）', () => {
+  it('E2E 行指向的子议题还没关闭时拖住（open 不算关闭）', () => {
     const body = ['## Scenario', '', '- **E2E**: #5', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
     expect(parentCloseVerdict(body, [], stateOf({ 5: 'open' }))).toEqual({ close: false, reasons: [{ kind: 'e2eNotClosed', n: 5 }] });
   });
 
-  it('E2E 子票 missing（平台确认不存在）不算关闭，一样拖住', () => {
+  it('E2E 子议题 missing（平台确认不存在）不算关闭，一样拖住', () => {
     const body = ['## Scenario', '', '- **E2E**: #5', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
     expect(parentCloseVerdict(body, [], stateOf({}))).toEqual({ close: false, reasons: [{ kind: 'e2eNotClosed', n: 5 }] });
   });
 
-  it('E2E 子票不在 ## Split into 清单里时拖住，即使它已关闭', () => {
+  it('E2E 子议题不在 ## Split into 清单里时拖住，即使它已关闭', () => {
     const body = ['## Scenario', '', '- **E2E**: #7', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
     expect(parentCloseVerdict(body, [], stateOf({ 7: 'closed' }))).toEqual({ close: false, reasons: [{ kind: 'e2eNotInSplit', n: 7 }] });
   });
 
-  it('E2E 子票已关闭且在 Split into、正文与评论都没有待办时可关', () => {
+  it('E2E 子议题已关闭且在 Split into、正文与评论都没有待办时可关', () => {
     const body = [
       '## Scenario', '', '角色：店员，入口：设置页。', '- **E2E**: #5', '',
       '## Acceptance criteria', '', '- [ ] 场景能走通', '',
@@ -871,18 +871,18 @@ describe('Sandcastle 的父票关闭判定 parentCloseVerdict', () => {
   it('E2E 已关闭但正文里还有未接手的待办时拖住', () => {
     const body = [
       '## Scenario', '', '- **E2E**: #5', '',
-      '## What to build', '', '- [ ] 邀请成员的页面还没拆票', '',
+      '## What to build', '', '- [ ] 邀请成员的页面还没拆议题', '',
       '## Split into', '', '- [x] #5 命令层',
     ].join('\n');
     expect(parentCloseVerdict(body, [], stateOf({ 5: 'closed' }))).toEqual({
       close: false,
-      reasons: [{ kind: 'todo', line: '- [ ] 邀请成员的页面还没拆票' }],
+      reasons: [{ kind: 'todo', line: '- [ ] 邀请成员的页面还没拆议题' }],
     });
   });
 
   it('可信作者评论里的待办也拖住', () => {
     const body = ['## Scenario', '', '- **E2E**: #5', '', '## Split into', '', '- [x] #5 命令层'].join('\n');
-    expect(parentCloseVerdict(body, ['页面和路由目前还没有子票：', '- [ ] 注册页面'], stateOf({ 5: 'closed' }))).toEqual({
+    expect(parentCloseVerdict(body, ['页面和路由目前还没有子议题：', '- [ ] 注册页面'], stateOf({ 5: 'closed' }))).toEqual({
       close: false,
       reasons: [{ kind: 'todo', line: '- [ ] 注册页面' }],
     });
@@ -899,23 +899,23 @@ describe('Sandcastle 的父票关闭判定 parentCloseVerdict', () => {
   it('待办行带（→ #n）且 #n 已不是 open 的算已接手，全角半角括号都认，missing 也算接手', () => {
     const mk = (todo: string) =>
       ['## Scenario', '', '- **E2E**: #5', '', '## What to build', '', todo, '', '## Split into', '', '- [x] #5 命令层'].join('\n');
-    expect(parentCloseVerdict(mk('- [ ] 页面子票（→ #6）'), [], stateOf({ 5: 'closed', 6: 'closed' }))).toEqual({ close: true, legacy: false });
-    // #7 没写进状态表 → missing：票已删除说明接手方已不存在，不再拖住 / #7 absent → missing: a deleted ticket no longer holds
-    expect(parentCloseVerdict(mk('- [ ] 页面子票 (→ #7)'), [], stateOf({ 5: 'closed' }))).toEqual({ close: true, legacy: false });
+    expect(parentCloseVerdict(mk('- [ ] 页面子议题（→ #6）'), [], stateOf({ 5: 'closed', 6: 'closed' }))).toEqual({ close: true, legacy: false });
+    // #7 没写进状态表 → missing：议题已删除说明接手方已不存在，不再拖住 / #7 absent → missing: a deleted ticket no longer holds
+    expect(parentCloseVerdict(mk('- [ ] 页面子议题 (→ #7)'), [], stateOf({ 5: 'closed' }))).toEqual({ close: true, legacy: false });
   });
 
-  it('→ #n 指的票还 open 时不算已接手，照样拖住', () => {
+  it('→ #n 指的议题还 open 时不算已接手，照样拖住', () => {
     const body = [
-      '## Scenario', '', '- **E2E**: #5', '', '## What to build', '', '- [ ] 页面子票（→ #6）', '',
+      '## Scenario', '', '- **E2E**: #5', '', '## What to build', '', '- [ ] 页面子议题（→ #6）', '',
       '## Split into', '', '- [x] #5 命令层',
     ].join('\n');
     expect(parentCloseVerdict(body, [], stateOf({ 5: 'closed', 6: 'open' }))).toEqual({
       close: false,
-      reasons: [{ kind: 'todo', line: '- [ ] 页面子票（→ #6）' }],
+      reasons: [{ kind: 'todo', line: '- [ ] 页面子议题（→ #6）' }],
     });
   });
 
-  it('待办行里多个 → #n 全部不是 open 才算已接手（一张还在做就仍拖住）', () => {
+  it('待办行里多个 → #n 全部不是 open 才算已接手（一个还在做就仍拖住）', () => {
     const mk = (todo: string) =>
       ['## Scenario', '', '- **E2E**: #5', '', '## What to build', '', todo, '', '## Split into', '', '- [x] #5 命令层'].join('\n');
     expect(parentCloseVerdict(mk('- [ ] 命令与页面（→ #6）（→ #7）'), [], stateOf({ 5: 'closed', 6: 'closed', 7: 'open' }))).toEqual({
@@ -943,25 +943,25 @@ describe('Sandcastle 的父票关闭判定 parentCloseVerdict', () => {
 
   it('多个原因逐条返回：E2E 未关闭和遗留待办同时给出', () => {
     const body = [
-      '## Scenario', '', '- **E2E**: #5', '', '## What to build', '', '- [ ] 页面还没拆票', '',
+      '## Scenario', '', '- **E2E**: #5', '', '## What to build', '', '- [ ] 页面还没拆议题', '',
       '## Split into', '', '- [x] #5 命令层',
     ].join('\n');
     expect(parentCloseVerdict(body, [], stateOf({ 5: 'open' }))).toEqual({
       close: false,
-      reasons: [{ kind: 'e2eNotClosed', n: 5 }, { kind: 'todo', line: '- [ ] 页面还没拆票' }],
+      reasons: [{ kind: 'e2eNotClosed', n: 5 }, { kind: 'todo', line: '- [ ] 页面还没拆议题' }],
     });
   });
 });
 
-describe('Sandcastle 的父票拦下评论 parentHeld', () => {
+describe('Sandcastle 的父议题拦下评论 parentHeld', () => {
   it('中文：列出各条原因，说明补齐后下一轮自动关闭或由人手动关闭', () => {
     const s = messages('zh').parentHeld([
       { kind: 'e2eNotClosed', n: 5 },
-      { kind: 'todo', line: '- [ ] 注册页面还没拆票' },
+      { kind: 'todo', line: '- [ ] 注册页面还没拆议题' },
     ]);
     expect(s).toContain('#5');
     expect(s).toContain('还没关闭');
-    expect(s).toContain('- [ ] 注册页面还没拆票');
+    expect(s).toContain('- [ ] 注册页面还没拆议题');
     expect(s).toContain('自动关闭');
     expect(s).toContain('手动关闭');
   });

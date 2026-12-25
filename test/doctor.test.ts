@@ -61,9 +61,9 @@ const runner =
 /**
  * tokenOk=false 时用 .env 的 token 调 gh api 返回 403（模拟 token 没给 Pull requests 权限）；
  * tokenOk="issues404" 时 issue 探针返回 404（模拟 fine-grained token 选不到个人账号下的仓库，#460）。
- * issues 是 listOpenIssues 按接入标签（Sandcastle）返回的 open 票（REST 列表接口，#866），mainBroken 是按 sandcastle:main-broken 返回的票号；
+ * issues 是 listOpenIssues 按接入标签（Sandcastle）返回的 open 议题（REST 列表接口，#866），mainBroken 是按 sandcastle:main-broken 返回的议题号；
  * missing 里的编号 issue view 报不存在，failing 里的报网络错误，其他返回 OPEN。
- * comments 是「其他控制进程」一节按号读的票评论（{body, login, bot}，与 github forge 的 issueComments 同构）。
+ * comments 是「其他控制进程」一节按号读的议题评论（{body, login, bot}，与 github forge 的 issueComments 同构）。
  * logins 是 agent 身份检查的两边登录名（#191）：api user 不带 env 是 viewerLogin（宿主机，host），带 GH_TOKEN 是
  * tokenLogin（agent，agent）；默认两边不同，doctor 才全绿。
  */
@@ -101,12 +101,12 @@ function fakeGh(
       // "headers + blank line + body" shape.
       if (/^repos\/\{owner\}\/\{repo\}\/issues\?labels=/.test(args[1] ?? "")) {
         if (tickets.listError) throw new Error("issue list 超时");
-        // doctor 只按单标签查 open 票：接入标签走 issues，sandcastle:main-broken 走 mainBroken，两边互不串
+        // doctor 只按单标签查 open 议题：接入标签走 issues，sandcastle:main-broken 走 mainBroken，两边互不串
         const label = decodeURIComponent(/labels=([^&]+)/.exec(args[1] ?? "")?.[1] ?? "");
         const list = label === "sandcastle:main-broken" ? (tickets.mainBroken ?? []).map((n) => ({ number: n, body: "无" })) : (tickets.issues ?? []);
         const body = list
           .map((i) =>
-            JSON.stringify({ number: i.number, title: `票 ${i.number}`, body: i.body, labels: [label], updatedAt: "2026-11-26T00:00:00Z", login: "alice", bot: false, assignees: [] }),
+            JSON.stringify({ number: i.number, title: `议题 ${i.number}`, body: i.body, labels: [label], updatedAt: "2026-11-26T00:00:00Z", login: "alice", bot: false, assignees: [] }),
           )
           .join("\n");
         return ['HTTP/2.0 200 OK', 'Etag: W/"doctor"', '', body].join("\n");
@@ -193,16 +193,16 @@ describe("diagnose", () => {
       项目知识: "warn",
       "models.json": "ok",
       ".env": "fail",
-      // 没设范围也不要求：按「处理所有 Sandcastle 票」通过
-      分票范围: "ok",
+      // 没设范围也不要求：按「处理所有 Sandcastle 议题」通过
+      分议题范围: "ok",
       "平台（github）": "ok",
       // .env 还没有：没有 agent token 可查，这一项报 ok（缺 token 由 .env 那一项报）
       "agent 身份": "ok",
       标签: "fail",
       "Blocked by": "ok",
-      // 刚 onboard 的项目没有开着的 main-broken 票
+      // 刚 onboard 的项目没有开着的 main-broken 议题
       "main 兜底测试": "ok",
-      // 没有 Sandcastle 票，也就没有别的机器的认领
+      // 没有 Sandcastle 议题，也就没有别的机器的认领
       "其他控制进程": "ok",
       远端分支: "ok",
       沙箱镜像: "fail",
@@ -769,11 +769,11 @@ describe("diagnose：花费上限", () => {
     const logs = join(root, ".sandcastle/logs");
     mkdirSync(logs, { recursive: true });
     writeFileSync(join(logs, "usage.jsonl"), `${usageLine(0, 1500)}\n${usageLine(-1, 999_000)}\n`);
-    expect(check(await run(root), "花费上限")).toMatchObject({ level: "ok", detail: "单票 2000.0k；当天 5000.0k；今日已用 1.5k" });
+    expect(check(await run(root), "花费上限")).toMatchObject({ level: "ok", detail: "单个议题 2000.0k；当天 5000.0k；今日已用 1.5k" });
   });
 
   it("没配：写不限，没有 usage.jsonl 时今日已用 0.0k", async () => {
-    expect(check(await run(readyRepo()), "花费上限")).toMatchObject({ level: "ok", detail: "单票 不限；当天 不限；今日已用 0.0k" });
+    expect(check(await run(readyRepo()), "花费上限")).toMatchObject({ level: "ok", detail: "单个议题 不限；当天 不限；今日已用 0.0k" });
   });
 
   it("没配：写 unlimited（英文项目用英文）", async () => {
@@ -813,7 +813,7 @@ describe("diagnose：挂载（S04a，#218）", () => {
     expect(prep.detail.match(/⚠/g)).toHaveLength(1);
   });
 
-  it("mounts.mode minimal：票阶段 .git 只读加可写层，prep 挂专用 worktree 同样收窄，没有 ⚠", async () => {
+  it("mounts.mode minimal：议题阶段 .git 只读加可写层，prep 挂专用 worktree 同样收窄，没有 ⚠", async () => {
     const root = readyRepo();
     setPolicy(root, '{ mode: "enforce", mounts: { mode: "minimal" } }');
     writeFileSync(join(root, ".sandcastle/.env"), "X=1\n");
@@ -964,14 +964,14 @@ describe("diagnose：运行策略", () => {
     expect(fix).toContain('change the network line to { mode: "internal" }');
   });
 
-  it("声明了 isolation.services：每项列一行测试服务，写明镜像、每票能碰到的范围和注入的变量（验收 C1）", async () => {
+  it("声明了 isolation.services：每项列一行测试服务，写明镜像、每个议题能碰到的范围和注入的变量（验收 C1）", async () => {
     const root = readyRepo();
     const config = join(root, ".sandcastle/sandcastle.config.ts");
     writeFileSync(config, readFileSync(config, "utf8").replace("  isolation: {", "  isolation: {\n    services: { postgres: {}, redis: { mode: \"perTicket\" } },"));
     const checks = await run(root);
     expect(check(checks, "测试服务 postgres")).toMatchObject({ level: "ok" });
-    expect(check(checks, "测试服务 postgres")!.detail).toBe("docker.io/library/postgres:17-alpine；共享实例，每票一个同名库和角色，其他角色（含 PUBLIC）连不上该库；注入 DATABASE_URL；run 启动时创建");
-    expect(check(checks, "测试服务 redis")!.detail).toBe("docker.io/library/redis:7-alpine；每票一个独立实例；注入 REDIS_URL, REDIS_PREFIX；run 启动时创建");
+    expect(check(checks, "测试服务 postgres")!.detail).toBe("docker.io/library/postgres:17-alpine；共享实例，每个议题一个同名库和角色，其他角色（含 PUBLIC）连不上该库；注入 DATABASE_URL；run 启动时创建");
+    expect(check(checks, "测试服务 redis")!.detail).toBe("docker.io/library/redis:7-alpine；每个议题一个独立实例；注入 REDIS_URL, REDIS_PREFIX；run 启动时创建");
   });
 
   it("没声明 isolation.services：不列测试服务", async () => {
@@ -1538,16 +1538,16 @@ describe("diagnose：Blocked by", () => {
   const run = (tickets: Parameters<typeof fakeGh>[3]) =>
     diagnose({ cwd: readyRepo(), env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, tickets) });
 
-  it("没有带 Sandcastle 标签的票：通过", async () => {
+  it("没有带 Sandcastle 标签的议题：通过", async () => {
     expect(check(await run({}), "Blocked by")?.level).toBe("ok");
   });
 
-  it("引用都存在：通过，写明查了几张票", async () => {
+  it("引用都存在：通过，写明查了几个议题", async () => {
     const c = check(await run({ issues: [{ number: 5, body: "## Blocked by\n- #3\n" }, { number: 6, body: "无" }] }), "Blocked by");
     expect(c).toMatchObject({ level: "ok", detail: expect.stringContaining("2") });
   });
 
-  it("引用了不存在的票：警告，列出 #n → #m，提示改正", async () => {
+  it("引用了不存在的议题：警告，列出 #n → #m，提示改正", async () => {
     const issues = [
       { number: 5, body: "## Blocked by\n- #3\n- #99\n" },
       { number: 7, body: "## Blocked by\n- #99、#4\n" },
@@ -1564,7 +1564,7 @@ describe("diagnose：Blocked by", () => {
     expect(c?.level).toBe("ok");
   });
 
-  it("列票失败：整项警告并附错误", async () => {
+  it("列议题失败：整项警告并附错误", async () => {
     const c = check(await run({ listError: true }), "Blocked by");
     expect(c).toMatchObject({ level: "warn", detail: expect.stringContaining("issue list 超时") });
   });
@@ -1574,23 +1574,23 @@ describe("diagnose：main 兜底测试", () => {
   const run = (tickets: Parameters<typeof fakeGh>[3]) =>
     diagnose({ cwd: readyRepo(), env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, tickets) });
 
-  it("有开着的 main-broken 票：警告，列出票号，提示期间不自动合并", async () => {
+  it("有开着的 main-broken 议题：警告，列出议题号，提示期间不自动合并", async () => {
     const c = check(await run({ mainBroken: [12, 15] }), "main 兜底测试");
     expect(c).toMatchObject({ level: "warn" });
     expect(c?.detail).toContain("#12、#15");
     expect(c?.fix).toContain("不自动合并");
   });
 
-  it("没有开着的 main-broken 票：通过（Sandcastle 票不算）", async () => {
+  it("没有开着的 main-broken 议题：通过（Sandcastle 议题不算）", async () => {
     expect(check(await run({ issues: [{ number: 5, body: "## Blocked by\n- #3\n" }] }), "main 兜底测试")?.level).toBe("ok");
   });
 
-  it("列票失败：整项警告并附错误", async () => {
+  it("列议题失败：整项警告并附错误", async () => {
     const c = check(await run({ listError: true }), "main 兜底测试");
     expect(c).toMatchObject({ level: "warn", detail: expect.stringContaining("issue list 超时") });
   });
 
-  it("有票（英文项目）：文案是英文，票号用逗号连接", async () => {
+  it("有议题（英文项目）：文案是英文，议题号用逗号连接", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
     writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
@@ -1600,30 +1600,30 @@ describe("diagnose：main 兜底测试", () => {
   });
 });
 
-describe("diagnose：分票范围", () => {
+describe("diagnose：分议题范围", () => {
   const scopeCheck = (root: string, env: NodeJS.ProcessEnv) =>
     diagnose({ cwd: root, env, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
 
-  it("没设也不要求：ok，写明处理所有 Sandcastle 票", async () => {
-    expect(check(await scopeCheck(readyRepo(), {}), "分票范围")).toMatchObject({ level: "ok", detail: "未设范围，处理所有 Sandcastle 票" });
+  it("没设也不要求：ok，写明处理所有 Sandcastle 议题", async () => {
+    expect(check(await scopeCheck(readyRepo(), {}), "分议题范围")).toMatchObject({ level: "ok", detail: "未设范围，处理所有 Sandcastle 议题" });
   });
 
   it("写法合法：ok，detail 是启动日志同一句", async () => {
-    expect(check(await scopeCheck(readyRepo(), { SANDCASTLE_SCOPE: "label:owner:alice" }), "分票范围")).toMatchObject({
+    expect(check(await scopeCheck(readyRepo(), { SANDCASTLE_SCOPE: "label:owner:alice" }), "分议题范围")).toMatchObject({
       level: "ok",
-      detail: "本次只处理：带 owner:alice 标签且带 Sandcastle 标签的票",
+      detail: "本次只处理：带 owner:alice 标签且带 Sandcastle 标签的议题",
     });
   });
 
   it(".sandcastle/.env 里的 SANDCASTLE_SCOPE 也算（命令行写进的环境变量优先）", async () => {
     const root = readyRepo();
     writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\nSANDCASTLE_SCOPE=label:team-b\n");
-    expect(check(await scopeCheck(root, { SANDCASTLE_SCOPE: "label:team-a" }), "分票范围")?.detail).toContain("team-a");
-    expect(check(await scopeCheck(root, {}), "分票范围")?.detail).toContain("team-b");
+    expect(check(await scopeCheck(root, { SANDCASTLE_SCOPE: "label:team-a" }), "分议题范围")?.detail).toContain("team-a");
+    expect(check(await scopeCheck(root, {}), "分议题范围")?.detail).toContain("team-b");
   });
 
   it("写法不合法：fail，detail 是解析错误", async () => {
-    expect(check(await scopeCheck(readyRepo(), { SANDCASTLE_SCOPE: "foo:bar" }), "分票范围")).toMatchObject({
+    expect(check(await scopeCheck(readyRepo(), { SANDCASTLE_SCOPE: "foo:bar" }), "分议题范围")).toMatchObject({
       level: "fail",
       detail: expect.stringContaining("不认识"),
     });
@@ -1632,7 +1632,7 @@ describe("diagnose：分票范围", () => {
   it("required 打开但没设范围：fail，fix 写明两种设置方法", async () => {
     const root = readyRepo();
     withConfig(root, "scope: { required: true }");
-    const c = check(await scopeCheck(root, {}), "分票范围");
+    const c = check(await scopeCheck(root, {}), "分议题范围");
     expect(c).toMatchObject({ level: "fail", detail: "没设范围" });
     expect(c?.fix).toContain("SANDCASTLE_SCOPE");
     expect(c?.fix).toContain("--scope");
@@ -1649,18 +1649,18 @@ describe("diagnose：分票范围", () => {
 
 describe("diagnose：其他控制进程", () => {
   const now = new Date().toISOString();
-  /** 开着一张 #5 的 Sandcastle 票，评论按参数给。 / One open Sandcastle ticket #5, comments per the argument. */
+  /** 开着一个 #5 的 Sandcastle 议题，评论按参数给。 / One open Sandcastle ticket #5, comments per the argument. */
   const claimedBy = (root: string, comments: { body: string; login: string; bot?: boolean }[], issues: { number: number; body: string }[] = [{ number: 5, body: "无" }]) =>
     diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, [], true, { issues, comments: Object.fromEntries(issues.map((i) => [i.number, comments])) }) });
 
-  it("别的认领者有有效认领：warn，列出票号和认领者", async () => {
+  it("别的认领者有有效认领：warn，列出议题号和认领者", async () => {
     const c = check(await claimedBy(readyRepo(), [{ body: `${claimMarker("box-11111111", now)}\n\n开工`, login: "kobe4cn", bot: true }]), "其他控制进程");
     expect(c).toMatchObject({ level: "warn" });
     expect(c?.detail).toContain("#5");
     expect(c?.detail).toContain("box-11111111");
   });
 
-  it("多张票被认领：票号之间用顿号连接", async () => {
+  it("多个议题被认领：议题号之间用顿号连接", async () => {
     const c = check(
       await claimedBy(
         readyRepo(),
@@ -1695,7 +1695,7 @@ describe("diagnose：其他控制进程", () => {
     ).toMatchObject({ level: "ok" });
   });
 
-  it("别的认领者有有效认领（英文项目）：文案是英文，票号用括号和逗号", async () => {
+  it("别的认领者有有效认领（英文项目）：文案是英文，议题号用括号和逗号", async () => {
     const root = pythonRepo();
     installFiles(root, detectProject(root));
     writeFileSync(join(root, ".sandcastle/.env"), "GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
@@ -2050,7 +2050,7 @@ describe("diagnose 的出错分支", () => {
       "--color",
       "8b0000",
       "--description",
-      "带这个标签的票全部通过后也不自动合并，留给人合并",
+      "带这个标签的议题全部通过后也不自动合并，留给人合并",
     ]);
   });
 

@@ -1,11 +1,11 @@
-// 队列快照（#687，#681 的子票）：控制进程每轮调度后把每张候选票的状态和没开工的原因写进
+// 队列快照（#687，#681 的子议题）：控制进程每轮调度后把每个候选议题的状态和没开工的原因写进
 // `.sandcastle/logs/queue.json`，给控制台（#688，ADR 0018）和以后的 `sandpipe todo` 读。此前这些原因只在
-// plan() 的终端日志里，跑完就没了。每种 reason.kind 和 plan() 的一处跳过日志一一对应；快照里只有票号、
-// 分支名和文件名，不放票正文或作者名，不需要脱敏。写法照 metrics.ts 的 writeMetrics：原子写、写失败只
-// 警告、不挡调度；读回对缺失 / 坏 JSON / 字段不对一律按「没有」（fail-closed），未知 kind 的票整条丢、
+// plan() 的终端日志里，跑完就没了。每种 reason.kind 和 plan() 的一处跳过日志一一对应；快照里只有议题号、
+// 分支名和文件名，不放议题正文或作者名，不需要脱敏。写法照 metrics.ts 的 writeMetrics：原子写、写失败只
+// 警告、不挡调度；读回对缺失 / 坏 JSON / 字段不对一律按「没有」（fail-closed），未知 kind 的议题整条丢、
 // 不当作放行。`limit` 由 markLimit 在当天 token 上限预检失败的轮次产出：沿用上一轮 tickets，除 running 以外的
 // 候选一律 skipped + limit（#907）。
-// #912 起逐票的跳过判定也搬到这里：judgeQueue 是纯函数（「候选票 → scheduled / skipped + reason」），依赖
+// #912 起逐个议题的跳过判定也搬到这里：judgeQueue 是纯函数（「候选议题 → scheduled / skipped + reason」），依赖
 // 经参数注入、本身不打日志不写文件；writeSnapshotsSeparately 让指标和快照各自兜各自的错。
 // The queue snapshot (#687, #681's sub-ticket): after each scheduling pass the control process writes every
 // candidate ticket's state and why it didn't start into `.sandcastle/logs/queue.json`, for the console (#688,
@@ -39,7 +39,7 @@ export type QueueReason =
   | { kind: "noSlot" }
   | { kind: "limit" };
 
-/** 快照里的一张票：scheduled 是本轮开工的，skipped 带 reason，running 是占着空位的（含 merging）。 / One ticket in the snapshot: scheduled started this pass, skipped carries a reason, running holds a slot (merging included). */
+/** 快照里的一个议题：scheduled 是本轮开工的，skipped 带 reason，running 是占着空位的（含 merging）。 / One ticket in the snapshot: scheduled started this pass, skipped carries a reason, running holds a slot (merging included). */
 export type QueueTicket = { issue: string; state: "scheduled" | "skipped" | "running"; reason?: QueueReason };
 
 /** 一份队列快照：at 是 ISO 时刻，tickets 按首次出现的顺序排列。 / One queue snapshot: at is an ISO instant, tickets ordered by first appearance. */
@@ -50,7 +50,7 @@ export const QUEUE_JSON = ".sandcastle/logs/queue.json";
 
 /**
  * 一轮调度的记录器：plan() 各跳过分支往里记，done 在轮末收出整份快照（不写文件，plan 抛错时主循环会整轮
- * 退避重跑）。同一张票后记的覆盖先记的，输出按首次出现的顺序排列（Map 保序）。
+ * 退避重跑）。同一个议题后记的覆盖先记的，输出按首次出现的顺序排列（Map 保序）。
  * One scheduling pass's recorder: plan()'s skip branches record into it and done collects the whole snapshot at the
  * end of the pass (no file writing — a throwing plan makes the main loop back off and rerun the pass). A later
  * record for the same ticket overwrites an earlier one; output keeps first-occurrence order (Maps preserve order).
@@ -77,8 +77,8 @@ export const queueRecorder = (): QueueRecorder => {
 };
 
 /**
- * 空位占满、没有调度的那一轮沿用上一轮的快照：running 集合里的票改成 running 并去掉 reason（原因已经不成立），
- * 其余原样，上一轮没有的 running 票补在末尾，at 更新。还没有上一轮时只写 running 的票。
+ * 空位占满、没有调度的那一轮沿用上一轮的快照：running 集合里的议题改成 running 并去掉 reason（原因已经不成立），
+ * 其余原样，上一轮没有的 running 议题补在末尾，at 更新。还没有上一轮时只写 running 的议题。
  * For a slots-all-taken pass with no scheduling, carry the previous snapshot: tickets now in the running set turn
  * running with their reason dropped (it no longer holds), the rest stay as they were, running tickets missing from
  * the previous snapshot append at the end, and at updates. Without a previous snapshot only the running tickets go in.
@@ -97,8 +97,8 @@ export const refreshRunning = (prev: QueueSnapshot | undefined, running: Iterabl
 };
 
 /**
- * 当天 token 上限预检失败的那一轮（#907）：沿用上一轮的 tickets，在跑的票照 refreshRunning 记 running 并去掉
- * reason（上一轮没有的在跑票补在末尾），其余候选一律 skipped + limit。结果不赋回上一轮快照：过了 0 点恢复后，
+ * 当天 token 上限预检失败的那一轮（#907）：沿用上一轮的 tickets，在跑的议题照 refreshRunning 记 running 并去掉
+ * reason（上一轮没有的在跑议题补在末尾），其余候选一律 skipped + limit。结果不赋回上一轮快照：过了 0 点恢复后，
  * 空位全满那一轮的 refreshRunning 不能把 limit 延续下去。
  * The pass whose day token-cap precheck failed (#907): carry the previous snapshot's tickets across, tickets holding a
  * slot record running with their reason dropped like refreshRunning (running tickets missing from the previous
@@ -120,7 +120,7 @@ export const markLimit = (prev: QueueSnapshot | undefined, running: Iterable<str
 };
 
 /**
- * 逐票判定的一张结果（#912）：scheduled 只带票，skipped 必带 reason；targetBranch 的 error 是 errorLine 收拾过
+ * 逐个议题判定的一个结果（#912）：scheduled 只带议题，skipped 必带 reason；targetBranch 的 error 是 errorLine 收拾过
  * 的单行报错，供 plan 那边 markStuck 用。
  * One verdict of the per-ticket judgment (#912): scheduled carries only the ticket, skipped always carries a reason;
  * targetBranch's error is the single line errorLine reduced, for plan's markStuck.
@@ -131,7 +131,7 @@ export type QueueVerdict<T> =
 
 /**
  * judgeQueue 的注入依赖（#912，签名照 plan() 现有逻辑取名）：全部同步回调、惰性、有顺序——closed 只查要开工的
- * 票、依赖只在目标分支解析成功后查，预取会改变 forge 调用次数，还会提前触发 untrusted 的打标签 / 评论副作用。
+ * 议题、依赖只在目标分支解析成功后查，预取会改变 forge 调用次数，还会提前触发 untrusted 的打标签 / 评论副作用。
  * 纯函数本身不打日志、不写文件；fallback / 没认出文件的两条 ⚠ 不是跳过、不进快照，由 files 的实现在判定途中打。
  * judgeQueue's injected dependencies (#912, named after plan()'s existing logic): all synchronous, lazy and ordered —
  * closed is confirmed only for tickets about to start and dependencies only after the target resolves; prefetching
@@ -150,9 +150,9 @@ export type QueueDeps<T> = {
   missingBlockers(issue: T): number[];
   /** 未关 blocker 编号。 / Open blocker numbers. */
   openBlockers(issue: T): number[];
-  /** 本票要改的文件（changedFiles）。 / The files this ticket changes (changedFiles). */
+  /** 本议题要改的文件（changedFiles）。 / The files this ticket changes (changedFiles). */
   files(issue: T): string[];
-  /** 票是否还开着（列表滞后的再确认；查询出错按 open 处理在实现里）。 / Whether the ticket is still open (the stale-listing reconfirmation; a failed lookup counts as open in the implementation). */
+  /** 议题是否还开着（列表滞后的再确认；查询出错按 open 处理在实现里）。 / Whether the ticket is still open (the stale-listing reconfirmation; a failed lookup counts as open in the implementation). */
   issueState(issue: T): "open" | "closed" | "missing";
   /** 目标分支；多个 branch: 标签、名字不合法时抛错。 / The target branch; throws on several branch: labels or an illegal name. */
   resolveTarget(issue: T): string;
@@ -164,21 +164,21 @@ export type QueueDeps<T> = {
 export type QueueCtx = {
   /** 等人审 / 正在做 / 上一轮 picked 已占的文件（judgeQueue 在副本上继续记账，不动调用方的 Map）。 / Files claimed by review / running / last pass's picked (judgeQueue keeps its own copy, never touching the caller's Map). */
   taken: ReadonlyMap<string, number>;
-  /** 等人审的票号（ownerKind: review）。 / Tickets waiting for review (ownerKind: review). */
+  /** 等人审的议题号（ownerKind: review）。 / Tickets waiting for review (ownerKind: review). */
   awaitingReview: ReadonlySet<number>;
-  /** 占着空位的票号（ownerKind: running）。 / Tickets holding a slot (ownerKind: running). */
+  /** 占着空位的议题号（ownerKind: running）。 / Tickets holding a slot (ownerKind: running). */
   running: ReadonlySet<string>;
   /** quiet 探测：透传给 untrusted，副作用在实现里跳过。 / Quiet probe: passed to untrusted, whose side effects skip it. */
   quiet: boolean;
 };
 
 /**
- * 「候选票 → scheduled / skipped + reason」的逐票判定（#912，plan() 的调度循环抽出来的纯函数）：依赖全部经
+ * 「候选议题 → scheduled / skipped + reason」的逐个议题判定（#912，plan() 的调度循环抽出来的纯函数）：依赖全部经
  * `deps` 注入，判定顺序就是 plan() 原来的顺序——cancelledLocally 在排序前过滤（先记），之后按 `deps.sort`
- * 排序逐票过 untrusted / missingBlockers / blockers / fileConflict / noSlot / closed / targetBranch /
- * dependencyBranch；空位占满时把当前票和排序后剩下的候选一起记 noSlot。 Forge 查询是惰性的：跳过分支短路，
- * 不预取（closed 只查要开工的票、依赖只在目标不是 base 时查——由 deps 自己判断），forge 调用次数和原实现
- * 一致。自己维护 taken 的副本：本轮 scheduled 的票逐个占文件，影响后续票的 fileConflict 判定。不打日志、
+ * 排序逐个议题过 untrusted / missingBlockers / blockers / fileConflict / noSlot / closed / targetBranch /
+ * dependencyBranch；空位占满时把当前议题和排序后剩下的候选一起记 noSlot。 Forge 查询是惰性的：跳过分支短路，
+ * 不预取（closed 只查要开工的议题、依赖只在目标不是 base 时查——由 deps 自己判断），forge 调用次数和原实现
+ * 一致。自己维护 taken 的副本：本轮 scheduled 的议题逐个占文件，影响后续议题的 fileConflict 判定。不打日志、
  * 不写文件、不碰记录器——副作用和日志由调用方按返回的 verdict 执行。
  * The per-ticket "candidates → scheduled / skipped + reason" judgment (#912, extracted from plan()'s scheduling
  * loop): every dependency is injected via `deps`, and the judgment order is plan()'s original one — cancelledLocally
@@ -195,7 +195,7 @@ export function judgeQueue<T extends { number: number }>(candidates: T[], slots:
   const verdicts: QueueVerdict<T>[] = [];
   const queue = candidates
     .filter((c) => {
-      // 本地取消的票进快照（#687）；这一处原本没有日志。被 allowed（only 范围）排除的票不进这里（调用方已滤）。
+      // 本地取消的议题进快照（#687）；这一处原本没有日志。被 allowed（only 范围）排除的议题不进这里（调用方已滤）。
       // Locally cancelled tickets go into the snapshot (#687); this branch never logged. Tickets excluded by allowed
       // (the only scope) never get here (the caller filtered them out).
       if (deps.isCancelled(c)) {
@@ -239,13 +239,13 @@ export function judgeQueue<T extends { number: number }>(candidates: T[], slots:
       continue;
     }
     if (picked >= slots) {
-      // 空位占满：当前票和排序后剩下的候选都记 noSlot（#687），快照里能看出「排到了但没位子」。
+      // 空位占满：当前议题和排序后剩下的候选都记 noSlot（#687），快照里能看出「排到了但没位子」。
       // Slots all taken: the current ticket and the remaining sorted candidates all record noSlot (#687), so the
       // snapshot shows "queued but no slot".
       for (const rest of queue.slice(qi)) verdicts.push({ issue: rest, state: "skipped", reason: { kind: "noSlot" } });
       break;
     }
-    // closed / targetBranch / dependencyBranch 只查要开工的票：noSlot 在它们之前，被挡住的票不浪费 forge 查询。
+    // closed / targetBranch / dependencyBranch 只查要开工的议题：noSlot 在它们之前，被挡住的议题不浪费 forge 查询。
     // closed / targetBranch / dependencyBranch are only asked for tickets about to start: noSlot precedes them, and
     // stopped tickets waste no forge lookups.
     if (deps.issueState(issue) !== "open") {
@@ -307,7 +307,7 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
 
 /**
- * 校验并收一条 reason：字段不对或 kind 不认识都返回 undefined，调用方把整条票丢掉（fail-closed，不当放行）。
+ * 校验并收一条 reason：字段不对或 kind 不认识都返回 undefined，调用方把整条议题丢掉（fail-closed，不当放行）。
  * Validate and collect one reason: mistyped fields or an unknown kind both return undefined and the caller drops the
  * whole ticket (fail-closed, never a pass-through).
  */
@@ -343,7 +343,7 @@ function reasonOf(v: unknown): QueueReason | undefined {
 
 /**
  * 读回最近一份队列快照（控制台 #688、`sandpipe todo` 用）：文件缺失、坏 JSON 或顶层字段不对都返回 undefined，
- * 不抛；字段不对的票整条丢（未知 kind 同），其余照读。
+ * 不抛；字段不对的议题整条丢（未知 kind 同），其余照读。
  * Read back the latest queue snapshot (console #688 and `sandpipe todo`): a missing file, broken JSON or mistyped
  * top-level fields all return undefined, never a throw; a mistyped ticket drops entirely (unknown kind alike) while
  * the rest read as they are.

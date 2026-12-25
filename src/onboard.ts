@@ -60,7 +60,7 @@ const regexLiterals = (sources: string[]) => sources.map((p) => String(new RegEx
 export const manual = (name: "config" | "onboarding-checklist", lang: Language) => `docs/${name}${lang === "en" ? "" : ".zh-CN"}.md`;
 
 /**
- * env 文件里没扫到时的兜底：探测到的服务 → 按惯例的键名；perTicketDb 表示要加库名后缀（每张票独立的库），否则只换主机；
+ * env 文件里没扫到时的兜底：探测到的服务 → 按惯例的键名；perTicketDb 表示要加库名后缀（每个议题独立的库），否则只换主机；
  * kind 只在能映射成 isolation.services 的服务上填（#413 的提示用）。
  * Fallback when the env files yield nothing: detected service → conventional key; perTicketDb means add a database-name suffix
  * (one database per ticket), otherwise only swap the host; kind is filled only for services that map to isolation.services (#413's hint).
@@ -153,7 +153,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
         "    },",
         ...note(
           "    ",
-          "关沙箱后删掉这张票的测试库：在宿主机上跑回收脚本（失败只警告），用时从 sandpipe 再 import runHostScript。例：",
+          "关沙箱后删掉这个议题的测试库：在宿主机上跑回收脚本（失败只警告），用时从 sandpipe 再 import runHostScript。例：",
           "Drop this ticket's test database after the sandbox closes: run a cleanup script on the host (failures only warn); import runHostScript from sandpipe when you use it. E.g.:",
         ),
         '    //   cleanup: async (runId) => { await runHostScript("node", ["scripts/drop-test-db.ts", `_i${runId}`], `#${runId} drop test db`); },',
@@ -164,16 +164,16 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
         "    env: (runId) => ({",
         ...note(
           "      ",
-          "测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每张票独立的库名 / 前缀（加 runId）。",
+          "测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每个议题独立的库名 / 前缀（加 runId）。",
           "If tests use external services (database, cache, object storage), give each ticket its own database name / prefix here (add runId).",
         ),
         "      SANDCASTLE_RUN_ID: runId,",
         "    }),",
-        ...note("    ", "cleanup: async (runId) => { /* 关沙箱后删掉这张票的测试库 */ },", "cleanup: async (runId) => { /* drop this ticket's test database after the sandbox closes */ },"),
+        ...note("    ", "cleanup: async (runId) => { /* 关沙箱后删掉这个议题的测试库 */ },", "cleanup: async (runId) => { /* drop this ticket's test database after the sandbox closes */ },"),
         "  },",
       ];
-  // #408（#375 子票）：onboard 默认收紧沙箱。挂载总是 minimal；网络默认 internal，但要从宿主机 .env 读服务地址的项目
-  // （keys 非空，isolation 里生成了 toContainerHost）在 internal 下连不上宿主机上的服务，第一张票会跑不通——
+  // #408（#375 子议题）：onboard 默认收紧沙箱。挂载总是 minimal；网络默认 internal，但要从宿主机 .env 读服务地址的项目
+  // （keys 非空，isolation 里生成了 toContainerHost）在 internal 下连不上宿主机上的服务，第一个议题会跑不通——
   // 这类项目网络留 default（#375 里 agent 代拍板的例外），注释写明改用 isolation.services 后怎么开 internal。
   // #408 (child of #375): onboard tightens the sandbox by default. Mounts are always minimal; the network defaults to
   // internal, but a project that reads service addresses from the host's .env (keys non-empty, toContainerHost generated
@@ -182,7 +182,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
   const networkNote = keys.length
     ? note(
         "    ",
-        "网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一张票会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }",
+        "网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一个议题会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }",
         "The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }",
       )
     : note(
@@ -210,11 +210,11 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
     `  language: ${q(lang)},`,
     ...note(
       "  ",
-      "试跑期：只开 PR 不合并、一次一张。按 docs/onboarding-checklist.zh-CN.md 走完前几张票再打开自动合并、调高并行数。",
+      "试跑期：只开 PR 不合并、一次一张。按 docs/onboarding-checklist.zh-CN.md 走完前几个议题再打开自动合并、调高并行数。",
       "Trial period: open PRs without merging, one ticket at a time. Follow docs/onboarding-checklist.md through the first few tickets before enabling auto-merge and raising parallelism.",
     ),
     "  autoMerge: false,",
-    ...note("  ", "同时实现几张票：受测试依赖的服务（连接数）与机器负载限制", "How many tickets to implement at once: limited by the services the tests use (connections) and machine load"),
+    ...note("  ", "同时实现几个议题：受测试依赖的服务（连接数）与机器负载限制", "How many tickets to implement at once: limited by the services the tests use (connections) and machine load"),
     "  maxParallel: 1,",
     "  runPolicy: {",
     ...note("    ", "限制模式：配了的运行策略落实不了就拒绝启动；删掉这行即兼容模式", "Enforce mode: refuse to start when a configured run-policy item can't be honored; delete this line for compat mode"),
@@ -236,7 +236,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
     ),
     ...note(
       "    ",
-      `阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 ${tokenKey}——票正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
+      `阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 ${tokenKey}——议题正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
       `Per-phase credential deny-list: a phase written in deny loses the listed keys from what it would otherwise get. review / re-review have no use for ${tokenKey} — the ticket body, comments and PR feedback are read on the host and injected by the orchestrator, decided comments are posted by it, and pushes happen on the host; delete the deny to roll back.`,
     ),
     `    credentials: { allow: { gate: [] }, deny: { review: [${q(tokenKey)}], "re-review": [${q(tokenKey)}] } },`,
@@ -265,7 +265,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
       ? [
           ...note(
             "  ",
-            `迁移（${f.migrations.tool}，${f.migrations.dir}/）：两张票各加一个迁移时 rebase 没有文本冲突也可能分叉，可以配 integrity 在合并前检查（比如迁移链是否接在 main 最新的迁移之后）。`,
+            `迁移（${f.migrations.tool}，${f.migrations.dir}/）：两个议题各加一个迁移时 rebase 没有文本冲突也可能分叉，可以配 integrity 在合并前检查（比如迁移链是否接在 main 最新的迁移之后）。`,
             `Migrations (${f.migrations.tool}, ${f.migrations.dir}/): when two tickets each add one, the chain can fork without a text conflict on rebase; set integrity to check before merging (e.g. that the chain follows main's latest migration).`,
           ),
           "",
@@ -275,7 +275,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
       ? [
           ...note(
             "  ",
-            "页面文件的路径（按探测到的前端框架给的默认值，按项目实际目录改）：票改到这些文件就算「改了页面」，要做浏览器验收。",
+            "页面文件的路径（按探测到的前端框架给的默认值，按项目实际目录改）：议题改到这些文件就算「改了页面」，要做浏览器验收。",
             "Page file paths (defaults for the detected frontend framework; adjust to the project's real layout): a ticket touching these counts as \"changing pages\" and needs a browser check.",
           ),
           `  browser: { pagePaths: [${regexLiterals(f.pagePaths).join(", ")}] },`,
@@ -286,7 +286,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
       ? [
           ...note(
             "  ",
-            "受保护路径（按探测结果给的默认值：快照、CI workflow、迁移目录……）：票改到命中的文件就不自动合并，留 PR 给人看。lockfile 等需要的自己加，见 sandpipe 的 docs/config.zh-CN.md。",
+            "受保护路径（按探测结果给的默认值：快照、CI workflow、迁移目录……）：议题改到命中的文件就不自动合并，留 PR 给人看。lockfile 等需要的自己加，见 sandpipe 的 docs/config.zh-CN.md。",
             "Protected paths (defaults from what was detected: snapshots, CI workflows, migration directory…): a ticket touching a matching file isn't auto-merged; the PR is left for a human. Add lockfiles etc. yourself if needed, see sandpipe's docs/config.md.",
           ),
           `  protectedPaths: [${regexLiterals(f.protectedPaths).join(", ")}],`,
@@ -295,7 +295,7 @@ export function configSource(f: ProjectFacts, importFrom: string, lang: Language
       : []),
     ...note(
       "  ",
-      "几张票会同时往末尾追加的索引文件（CHANGELOG、测试目录……），列在这里的不算「改同一个文件」，可以并行。",
+      "几个议题会同时往末尾追加的索引文件（CHANGELOG、测试目录……），列在这里的不算「改同一个文件」，可以并行。",
       "Index files several tickets append to at once (CHANGELOG, test catalog…); files listed here don't count as \"changing the same file\", so those tickets can run in parallel.",
     ),
     "  appendOnlyFiles: [],",
@@ -382,7 +382,7 @@ export function projectDocDraft(f: ProjectFacts, lang: Language = f.commitLangua
           "",
           bullet([
             L(
-              `${f.migrations.tool} 迁移（\`${f.migrations.dir}/\`）冲突时不要手工合并，rebase 结束后删掉本票的迁移重新生成。`,
+              `${f.migrations.tool} 迁移（\`${f.migrations.dir}/\`）冲突时不要手工合并，rebase 结束后删掉本议题的迁移重新生成。`,
               `Don't merge ${f.migrations.tool} migration (\`${f.migrations.dir}/\`) conflicts by hand: after the rebase, delete this ticket's migrations and regenerate them.`,
             ),
           ]),
@@ -1176,7 +1176,7 @@ export const envStepHint = (tokenKey: string) =>
   );
 
 /**
- * 「下一步」里提交推送那一步：沙箱从 origin/main 建分支，配置不推上去第一张票就拿不到（#460）；提交信息与 README 一致。
+ * 「下一步」里提交推送那一步：沙箱从 origin/main 建分支，配置不推上去第一个议题就拿不到（#460）；提交信息与 README 一致。
  * The commit-and-push step under "Next": sandboxes branch from origin/main, so the first ticket can't see the config until it's
  * pushed (#460); the commit message matches the README.
  */
@@ -1188,7 +1188,7 @@ export const pushStepHint = () =>
 
 /**
  * 有宿主机服务的项目改 internal 的下一步（#413，决定 B：只提示，生成的配置仍写 default）。
- * 能映射的服务给可直接粘贴、能通过 resolveServices 校验的 isolation.services 片段——postgres 每票一个实例（mode: "perTicket"）、
+ * 能映射的服务给可直接粘贴、能通过 resolveServices 校验的 isolation.services 片段——postgres 每个议题一个实例（mode: "perTicket"）、
  * redis 默认共享按前缀隔离，envKey 都用扫到的键名；每种服务最多一个键（services 只注入一个 envKey），多出来的键和
  * 映射不了的键（MySQL、Mongo……）列成「只能留 default」。全都能映射时末尾写明删掉 isolation.env 里 toContainerHost 那段、
  * network 改 internal；有映射不了的键时只让把换成 services 的键从那段去掉、network 留 default；一个能映射的都没有时
@@ -1231,11 +1231,11 @@ export function internalNetworkHint(f: ProjectFacts): string[] {
   return [
     rest.length
       ? t(
-          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。可以把能映射的测试服务（${mapped.join("、")}）换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），但还有映射不了的键，network 仍得留 default；片段可直接粘贴进 isolation：`,
+          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。可以把能映射的测试服务（${mapped.join("、")}）换成 isolation.services 的服务容器（每个议题自己的库 / 键前缀，ADR 0011），但还有映射不了的键，network 仍得留 default；片段可直接粘贴进 isolation：`,
           `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${allKeys.join(", ")}). The test services that map (${mapped.join(", ")}) can move to isolation.services (each ticket gets its own database / key prefix, ADR 0011), but some keys can't be mapped, so the network still has to stay default; paste this snippet straight into isolation:`,
         )
       : t(
-          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。把测试服务换成 isolation.services 的服务容器（每票自己的库 / 键前缀，ADR 0011），就能把 network 改成 internal；片段可直接粘贴进 isolation：`,
+          `想收紧网络：现在留 default，是因为 isolation 里生成了 toContainerHost（要从宿主机 .env 读 ${allKeys.join("、")}）。把测试服务换成 isolation.services 的服务容器（每个议题自己的库 / 键前缀，ADR 0011），就能把 network 改成 internal；片段可直接粘贴进 isolation：`,
           `To tighten the network: it stays default because isolation generates toContainerHost (the host's .env supplies ${allKeys.join(", ")}). Declare the test services with isolation.services instead (each ticket gets its own database / key prefix, ADR 0011) and network can go internal; paste this snippet straight into isolation:`,
         ),
     ...snippet,
@@ -1537,7 +1537,7 @@ export async function onboard(argv: string[], root = process.cwd(), decide: Deci
         ...(remaining > 0 ? [fillDocsHint(remaining)] : []),
         envStepHint(tokenKey),
         ...(internalHint ? [internalHint] : []),
-        // 提交推送在 doctor --fix 之前：沙箱从 origin/main 建分支，不推送第一张票就拿不到配置（#460）
+        // 提交推送在 doctor --fix 之前：沙箱从 origin/main 建分支，不推送第一个议题就拿不到配置（#460）
         // Commit and push before doctor --fix: sandboxes branch from origin/main, so without a push the first ticket can't see the config (#460)
         pushStepHint(),
         // 生成的 Containerfile 只是草稿，镜像等 doctor --fix 看过配置后再建（#89 决定）

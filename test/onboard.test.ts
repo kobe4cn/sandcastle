@@ -356,7 +356,7 @@ describe("installFiles", () => {
     // S05d5e (#312): besides the empty gate list (A1, #256), onboard also denies the forge token to review / re-review (#268 decision 3-a)
     expect(project.runPolicy.credentials?.allow).toEqual({ gate: [] });
     expect(project.runPolicy.credentials?.deny).toEqual({ review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] });
-    // #408（#375 子票）：沙箱默认收紧——mounts 总是 minimal；nodeRepo 有 compose 服务（keys 非空），network 留 default
+    // #408（#375 子议题）：沙箱默认收紧——mounts 总是 minimal；nodeRepo 有 compose 服务（keys 非空），network 留 default
     // #408 (child of #375): the sandbox is tightened by default — mounts always minimal; nodeRepo has compose services (keys non-empty), so network stays default
     expect(project.runPolicy.mounts?.mode).toBe("minimal");
     expect(project.runPolicy.network?.mode).toBe("default");
@@ -416,7 +416,7 @@ describe("installFiles", () => {
   });
 
   it("没有宿主机服务：默认 minimal + internal，checkCapabilities 全部已实施，doctor 的挂载 / 网络两节没有 ⚠", async () => {
-    // pythonRepo 没有 compose 服务：keys 为空，网络可以默认 internal（#408，#375 子票）
+    // pythonRepo 没有 compose 服务：keys 为空，网络可以默认 internal（#408，#375 子议题）
     // pythonRepo has no compose services: keys is empty, so the network can default to internal (#408, child of #375)
     const root = pythonRepo();
     const f = detectProject(root);
@@ -475,10 +475,10 @@ describe("configSource", () => {
       [
         "  isolation: {",
         "    env: (runId) => ({",
-        "      // 测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每张票独立的库名 / 前缀（加 runId）。",
+        "      // 测试依赖外部服务（数据库、缓存、对象存储）时，在这里给每个议题独立的库名 / 前缀（加 runId）。",
         "      SANDCASTLE_RUN_ID: runId,",
         "    }),",
-        "    // cleanup: async (runId) => { /* 关沙箱后删掉这张票的测试库 */ },",
+        "    // cleanup: async (runId) => { /* 关沙箱后删掉这个议题的测试库 */ },",
         "  },",
       ].join("\n"),
     );
@@ -488,7 +488,7 @@ describe("configSource", () => {
     const src = configSource({ ...detectProject(nodeRepo()), services: [] }, "sandpipe");
     // gate 空清单（A1，#256）之外再 deny 掉 review / re-review 的 GH_TOKEN（#268 决定 3-a）：review / re-review 拿不到 forge token
     // Besides the empty gate list (A1, #256), review / re-review's GH_TOKEN is also denied (#268 decision 3-a): review / re-review get no forge token
-    // #408（#375 子票）：没有宿主机服务时沙箱默认收紧——mounts minimal + network internal（#375 评论里人的决定）
+    // #408（#375 子议题）：没有宿主机服务时沙箱默认收紧——mounts minimal + network internal（#375 评论里人的决定）
     // #408 (child of #375): with no host services the sandbox is tightened by default — mounts minimal + network internal (the human's decision in #375's comments)
     expect(src).toContain(
       [
@@ -500,7 +500,7 @@ describe("configSource", () => {
         "    // 内网隔离：只经出口代理访问白名单域名（模型 API、forge、常见包仓库），宿主机上的服务连不上；删掉这行回到现在的网络",
         '    network: { mode: "internal" },',
         `    // 阶段凭据允许清单：写了的阶段只拿列出的键，没写的阶段照旧拿全集。这里只写 gate（门槛、rebase 后的 typecheck 和 main 兜底检查都算）：它只跑 shell 命令，拿不到 GH_TOKEN，也拿不到 .sandcastle/.env 里的其他键，测试要用的键得自己加进清单；install 只拿所有阶段都允许的键，这时拿不到 .env 的键（比如私有包源的 token）。自定义 sandbox 下这一项是「未验证」，enforce 会拒绝启动。`,
-        `    // 阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 GH_TOKEN——票正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
+        `    // 阶段凭据拒绝清单：deny 里写了的阶段从本该拿到的键里再去掉列出的键。review / re-review 用不到 GH_TOKEN——议题正文、评论和 PR 意见由编排器在宿主机读好注入，代拍板评论由编排器代发，push 由宿主机做；删掉 deny 即回滚。`,
         `    credentials: { allow: { gate: [] }, deny: { review: ["GH_TOKEN"], "re-review": ["GH_TOKEN"] } },`,
         "  },",
       ].join("\n"),
@@ -520,7 +520,7 @@ describe("configSource", () => {
     expect(src).not.toContain('network: { mode: "internal" }');
     // internal 网络下连不上宿主机上的服务（#375 里 agent 代拍板的例外）：注释要说清为什么没开、怎么改
     // Host services are unreachable under the internal network (the exception the agent decided in #375): the note must say why it's off and how to change it
-    expect(src).toContain("网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一张票会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }");
+    expect(src).toContain("网络暂留 default：这个项目要从宿主机 .env 读服务地址（isolation 里生成了 toContainerHost），internal 网络下宿主机上的服务连不上、第一个议题会跑不通。改用 isolation.services 声明测试服务后，把这行改成 { mode: \"internal\" }");
     expect(configSource(detectProject(root), "sandpipe", "en")).toContain("The network stays default for now: this project reads service addresses from the host's .env (toContainerHost is generated in isolation), and under the internal network services on the host are unreachable, so the first ticket would fail. Declare the test services with isolation.services, then change this line to { mode: \"internal\" }");
   });
 
@@ -811,7 +811,7 @@ describe("updateClaudeFiles", () => {
     const skill = join(root, ".claude/skills/prep-ticket/SKILL.md");
     const original = readFileSync(skill, "utf8");
     expect(original).toContain("prep-ticket");
-    // 拆票规则跟着装上，标签名已填好
+    // 拆议题规则跟着装上，标签名已填好
     const sizing = readFileSync(join(root, ".claude/skills/prep-ticket/ticket-sizing.md"), "utf8");
     expect(sizing).toContain("ready-for-agent");
     expect(sizing).not.toMatch(/\{\{/);
@@ -852,7 +852,7 @@ describe("updateClaudeFiles", () => {
 });
 
 describe("全局 prep-ticket skill", () => {
-  it("sandpipe skill 装到 ~/.claude/skills/：标签已填、带拆票规则；再装没有改动；改过的会被刷回", () => {
+  it("sandpipe skill 装到 ~/.claude/skills/：标签已填、带拆议题规则；再装没有改动；改过的会被刷回", () => {
     const claudeDir = mkdtempSync(join(tmpdir(), "claude-home-"));
     expect(hasGlobalSkill(claudeDir)).toBe(false);
     expect(installGlobalSkill(claudeDir)).toHaveLength(2);
@@ -878,7 +878,7 @@ describe("全局 prep-ticket skill", () => {
     expect(skill.match(/ready-for-agent|\{\{L_READY_FOR_AGENT\}\}/g)).toHaveLength(1);
   });
 
-  it("Blocked by 的写法：一个 blocker 一行列表项，列表项外的票号不算（#100）", () => {
+  it("Blocked by 的写法：一个 blocker 一行列表项，列表项外的议题号不算（#100）", () => {
     const skill = readFileSync(new URL("../claude/skills/prep-ticket/SKILL.md", import.meta.url), "utf8");
     expect(skill).toContain("one list item per blocker (`- #n`)");
     expect(skill).toContain("issue numbers outside list items (prose, continuation lines) don't count");
@@ -1396,7 +1396,7 @@ describe("起 agent 的提示和 .env 那一步", () => {
       expect(out).toContain('postgres: { mode: "perTicket", envKey: "DATABASE_URL" }');
       expect(out).toContain('redis: { envKey: "REDIS_URL" }');
       expect(out).toContain('network 那行改成 { mode: "internal" }');
-      // 只提示，不改生成的配置（#413 决定 B：第一张票照样跑通）/ Hint only, the generated config stays (#413 decision B: the first ticket still runs)
+      // 只提示，不改生成的配置（#413 决定 B：第一个议题照样跑通）/ Hint only, the generated config stays (#413 decision B: the first ticket still runs)
       const config = readFileSync(join(root, ".sandcastle/sandcastle.config.ts"), "utf8");
       expect(config).toContain('network: { mode: "default" }');
       expect(config).not.toContain("services:");
@@ -1423,7 +1423,7 @@ describe("起 agent 的提示和 .env 那一步", () => {
     }
   });
 
-  it("「下一步」每步一行：最后一步只给上线清单的链接，不再展开 baseline → 金丝雀 → 小票 → 自动合并", async () => {
+  it("「下一步」每步一行：最后一步只给上线清单的链接，不再展开 baseline → 金丝雀 → 小议题 → 自动合并", async () => {
     const root = nodeRepo();
     installFiles(root, detectProject(root));
     writeFileSync(join(root, ".sandcastle/PROJECT.md"), "人改过");

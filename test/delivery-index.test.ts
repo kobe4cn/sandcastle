@@ -1,5 +1,5 @@
 // 产物索引（S11a，#286）：buildDeliveryIndex 把交付状态、产物清单（附校验结论）、失败事件、会话 / 门槛日志
-// 按「票 → 交付 → 尝试」归并成一份只读索引；只读容错（坏行跳过、非数字目录忽略、越出 root 的 manifestPath 不跟）。
+// 按「议题 → 交付 → 尝试」归并成一份只读索引；只读容错（坏行跳过、非数字目录忽略、越出 root 的 manifestPath 不跟）。
 // 传镜像时先补下载 S3 上有、本地缺的尝试，下载失败清掉新建的目录（#343）。
 // Delivery index (S11a, #286): buildDeliveryIndex merges the delivery states, artifact manifests (with their
 // verification verdicts), failure events and session / gate logs into one read-only index by "issue → delivery →
@@ -47,7 +47,7 @@ const state = (issue: string, delivery: string, attempt: number, extra: Partial<
   ...extra,
 });
 
-/** 把当前交付状态写进 deliveries/<票>.json。 / Write the current delivery state to deliveries/<issue>.json. */
+/** 把当前交付状态写进 deliveries/<议题>.json。 / Write the current delivery state to deliveries/<issue>.json. */
 const saveState = (root: string, s: DeliveryState) => {
   file(root, join(".sandcastle", "logs", "deliveries", `${s.issue}.json`), JSON.stringify(s));
 };
@@ -91,7 +91,7 @@ const ev = (o: Partial<{ at: string; issue: string; delivery: string; attempt: n
 });
 
 describe("delivery-index", () => {
-  it("两次交付各一次尝试：状态、清单（附校验结论）、事件、日志都按票 → 交付 → 尝试归并", () => {
+  it("两次交付各一次尝试：状态、清单（附校验结论）、事件、日志都按议题 → 交付 → 尝试归并", () => {
     const root = tmp();
     const d1 = "12-20261128040506";
     const d2 = "12-20261129040506";
@@ -128,7 +128,7 @@ describe("delivery-index", () => {
     const second = issue.deliveries[1];
     expect(second.attempts[0].check).toEqual({ ok: false, reason: "sha256 mismatch: shots/01-login.png" });
     expect(second.attempts[0].events.map((e) => e.reason)).toEqual(["network down"]);
-    // 缺 delivery 的事件挂票级；会话日志（真名带分支前缀）和门槛日志都在，errors.log 不属于任何票不算。
+    // 缺 delivery 的事件挂议题级；会话日志（真名带分支前缀）和门槛日志都在，errors.log 不属于任何议题不算。
     expect(issue.events.map((e) => e.class)).toEqual(["policy"]);
     expect(issue.logs).toEqual([".sandcastle/logs/gate-12-20261129040506.log", ".sandcastle/logs/sandcastle-issue-12-implement-12-1.log"]);
   });
@@ -144,7 +144,7 @@ describe("delivery-index", () => {
     expect(issue.events).toHaveLength(1);
   });
 
-  it("非数字的票目录、尝试目录和票号文件被忽略", () => {
+  it("非数字的议题目录、尝试目录和议题号文件被忽略", () => {
     const root = tmp();
     const d = "12-20261129040506";
     stockAttempt(root, "12", d, 1);
@@ -173,7 +173,7 @@ describe("delivery-index", () => {
     expect(attempts[1].check).toEqual({ ok: false, reason: "manifest missing or unreadable" });
   });
 
-  it("事件和状态里的交付 ID 带 .. 时不跟去 root 外：不建尝试，事件留在票级", () => {
+  it("事件和状态里的交付 ID 带 .. 时不跟去 root 外：不建尝试，事件留在议题级", () => {
     const root = tmp();
     const outside = mkdtempSync(join(tmpdir(), "outside-"));
     dirs.push(outside);
@@ -195,7 +195,7 @@ describe("delivery-index", () => {
     expect(idx.issues[0].events[0].delivery).toBe(evil);
   });
 
-  it("不传票号时列出全部票（按票号数值序），事件里没目录的交付也从事件找回来", () => {
+  it("不传议题号时列出全部议题（按议题号数值序），事件里没目录的交付也从事件找回来", () => {
     const root = tmp();
     const d9 = "9-20261128040506";
     const d10 = "10-20261129040506";
@@ -205,7 +205,7 @@ describe("delivery-index", () => {
     const idx = buildDeliveryIndex(root);
     expect(idx.issues.map((i) => i.issue)).toEqual(["9", "10"]);
     expect(idx.issues[1].state?.delivery).toBe(d10);
-    // 票 10 没有产物目录：尝试只有事件这一条线索，目录按布局推出、清单按缺失算。 / Issue 10 has no artifact directory: the attempt exists only through the event, the directory follows the layout and the manifest counts as missing.
+    // 议题 10 没有产物目录：尝试只有事件这一条线索，目录按布局推出、清单按缺失算。 / Issue 10 has no artifact directory: the attempt exists only through the event, the directory follows the layout and the manifest counts as missing.
     const only = idx.issues[1].deliveries[0].attempts[0];
     expect(only.attempt).toBe(2);
     expect(only.dir).toBe(`.sandcastle/artifacts/10/${d10}/2`);
@@ -225,7 +225,7 @@ describe("delivery-index", () => {
     expect(snapshot(root)).toEqual(before);
   });
 
-  it("空 root：没有票、没有事件，不抛", () => {
+  it("空 root：没有议题、没有事件，不抛", () => {
     const root = tmp();
     expect(buildDeliveryIndex(root)).toEqual({ issues: [], orphanEvents: [] });
   });
@@ -302,7 +302,7 @@ describe("delivery-index", () => {
     expect(snapshot(root)).toEqual(before);
   });
 
-  it("传镜像且传了票号：镜像给出别票的尝试不跟，只补下载本票的", () => {
+  it("传镜像且传了议题号：镜像给出其他议题的尝试不跟，只补下载本议题的", () => {
     const root = tmp();
     const remote = tmp();
     const remoteDir = dirname(stockAttempt(remote, "13", "13-20261129040506", 1));
@@ -323,7 +323,7 @@ describe("delivery-index", () => {
     expect(idx.issues[0].deliveries[0].attempts[0].check).toEqual({ ok: true });
   });
 
-  it("兜底交付 ID（unknown）不带 ageMs；票号不是数字的事件进 orphanEvents", () => {
+  it("兜底交付 ID（unknown）不带 ageMs；议题号不是数字的事件进 orphanEvents", () => {
     const root = tmp();
     saveEvents(root, [ev({ issue: "abc", delivery: "unknown" }), ev({ phase: "start", class: "policy" })]);
     saveState(root, state("12", "unknown", 1));

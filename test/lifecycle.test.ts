@@ -916,7 +916,7 @@ describe("会话认证失效（#62 之三）", () => {
   });
 
   // 上限（#142 打回后定的）：误判的认证失效每 30 分钟重跑一次会让整条运行卡死，
-  // 凭据一直没换时同一张票最多撞 3 次（含第一次），到上限按普通失败抛出去（打 stuck）。
+  // 凭据一直没换时同一个议题最多撞 3 次（含第一次），到上限按普通失败抛出去（打 stuck）。
   // The cap (decided after #142's review): a misdetected auth failure rerunning every 30 minutes would hang the
   // whole run, so with the credentials never replaced a ticket hits at most 3 times (the first included); at the
   // cap the error is rethrown as an ordinary failure (marked stuck).
@@ -1178,7 +1178,7 @@ describe("报错输出脱敏（#236）", () => {
 });
 
 describe("interruptNotice", () => {
-  it("列出做到一半和在等检查的票，说明不用手动清理", () => {
+  it("列出做到一半和在等检查的议题，说明不用手动清理", () => {
     const zh = interruptNotice(["47"], ["43"]);
     expect(zh).toContain("#47");
     expect(zh).toContain("#43");
@@ -1378,7 +1378,7 @@ describe("子进程", () => {
     expect(r.stderr).toContain("no manual cleanup needed");
   }, 30_000);
 
-  it("onExit 同步拿到进行中的票和信号名（S09b，#274 的 cancelled 事件）：退出码仍是 130", () => {
+  it("onExit 同步拿到进行中的议题和信号名（S09b，#274 的 cancelled 事件）：退出码仍是 130", () => {
     const r = runScript(
       "int-event.ts",
       `onInterrupt(() => ({ inProgress: ["47", "48"], waitingChecks: [] }), (inProgress, signal) => console.error("EVENT " + signal + " " + inProgress.join(",")));\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.kill(process.pid, "SIGINT"), 50);`,
@@ -1459,7 +1459,7 @@ describe("子进程", () => {
 
   // #875 优雅退出的四条子进程测试。 / The four subprocess tests for the #875 graceful stop.
   // 配 drain + 库的外来 SIGTERM 处理（在 onInterrupt 之前装）：第一次信号不触发库的 teardown+exit(1)，
-  // 等空后 drained() 按第一次信号的退出码（SIGTERM → 143）退出，进行中的票清空后提示「没有做到一半」。
+  // 等空后 drained() 按第一次信号的退出码（SIGTERM → 143）退出，进行中的议题清空后提示「没有做到一半」。
   // Drain configured + the library's foreign SIGTERM handler (installed before onInterrupt): the first signal
   // doesn't fire the library's teardown+exit(1); drained() exits with the first signal's code (SIGTERM → 143)
   // once the in-progress ticket is gone, and the notice says nothing was in progress.
@@ -1530,7 +1530,7 @@ describe("子进程", () => {
     expect(r.stdout).toContain("done");
   }, 30_000);
 
-  // 另一控制进程持有租约时不被接管（原票 #213 第 5 条）：子进程真拿锁（真实 hostname、真实 /proc 的启动时间），
+  // 另一控制进程持有租约时不被接管（原议题 #213 第 5 条）：子进程真拿锁（真实 hostname、真实 /proc 的启动时间），
   // 父进程再 acquire 拿不到，返回对方 pid。
   // Another control process holding the lease is never taken over (parent #213, item 5): a real child takes the
   // lock (real hostname, real /proc start time), then the parent's acquire fails and returns the child's pid.
@@ -1740,7 +1740,7 @@ describe("implementOutcome (#377)", () => {
   });
 });
 
-describe("onlyTicketNumbers（#388：SANDCASTLE_ONLY 的票号解析）", () => {
+describe("onlyTicketNumbers（#388：SANDCASTLE_ONLY 的议题号解析）", () => {
   it("去掉开头的 # 再转数字 / strips a leading # before parsing", () => {
     expect(onlyTicketNumbers(["#5", "6"])).toEqual([5, 6]);
   });
@@ -1753,7 +1753,7 @@ describe("onlyTicketNumbers（#388：SANDCASTLE_ONLY 的票号解析）", () => 
 });
 
 describe("onlyStop（#388：SANDCASTLE_ONLY 的退出判定）", () => {
-  it("有票还在等（等 CI / blocker / main 修好）就不退出 / any waiting ticket keeps the run going", () => {
+  it("有议题还在等（等 CI / blocker / main 修好）就不退出 / any waiting ticket keeps the run going", () => {
     expect(onlyStop(new Map())).toBeUndefined();
     expect(onlyStop(new Map([[1, { kind: "waiting" }]]))).toBeUndefined();
     expect(onlyStop(new Map([[1, { kind: "awaitingMerge", pr: "9" }], [2, { kind: "waiting" }]]))).toBeUndefined();

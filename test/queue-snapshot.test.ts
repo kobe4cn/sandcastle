@@ -1,5 +1,5 @@
-// 队列快照（#687、#912）的测试：queueRecorder 按 plan() 的跳过分支记每张票的状态和原因（后记覆盖先记、按首次
-// 出现的顺序输出）、judgeQueue 用注入的假回调逐票判定 scheduled / skipped + reason（覆盖 9 种 kind 里所有有
+// 队列快照（#687、#912）的测试：queueRecorder 按 plan() 的跳过分支记每个议题的状态和原因（后记覆盖先记、按首次
+// 出现的顺序输出）、judgeQueue 用注入的假回调逐个议题判定 scheduled / skipped + reason（覆盖 9 种 kind 里所有有
 // 记录点的、noSlot 满位、判定惰性、quiet 透传）、refreshRunning 给空位占满的轮次沿用上一轮快照并刷新 running、
 // markLimit 给当天上限预检失败的轮次沿用上一轮快照并把其余候选标成 limit、
 // writeQueueSnapshot 原子写 + 失败只警告、readQueueSnapshot 对缺失 / 坏 JSON / 字段不对一律 undefined（未知
@@ -66,7 +66,7 @@ describe("queueRecorder", () => {
     });
   });
 
-  it("同一张票后记的覆盖先记的，输出按首次出现的顺序排列（验收标准 1）", () => {
+  it("同一个议题后记的覆盖先记的，输出按首次出现的顺序排列（验收标准 1）", () => {
     const rec = queueRecorder();
     rec.skip("501", { kind: "blockers", issues: ["#502"] });
     rec.skip("503", { kind: "untrusted" });
@@ -79,7 +79,7 @@ describe("queueRecorder", () => {
   });
 });
 
-/** judgeQueue 测试用的假候选票：只有票号和正文。 / A fake candidate for judgeQueue tests: only number and body. */
+/** judgeQueue 测试用的假候选议题：只有议题号和正文。 / A fake candidate for judgeQueue tests: only number and body. */
 type FakeIssue = { number: number; body: string };
 const issue = (n: number): FakeIssue => ({ number: n, body: `#${n} 的正文` });
 
@@ -146,7 +146,7 @@ describe("judgeQueue", () => {
     ]);
   });
 
-  it("空位满时剩下的票记 noSlot：slots=2、候选 4 张，前两张 scheduled、后两张 noSlot（验收标准 1）", () => {
+  it("空位满时剩下的议题记 noSlot：slots=2、候选 4 个，前两个 scheduled、后两个 noSlot（验收标准 1）", () => {
     const verdicts = judgeQueue([401, 402, 403, 404].map(issue), 2, baseDeps(), baseCtx());
     expect(verdicts).toEqual([
       { issue: issue(401), state: "scheduled" },
@@ -178,7 +178,7 @@ describe("judgeQueue", () => {
     ]);
   });
 
-  it("判定惰性：noSlot 的票不再查 issueState 和依赖，forge 调用次数和现状一致（验收标准 1）", () => {
+  it("判定惰性：noSlot 的议题不再查 issueState 和依赖，forge 调用次数和现状一致（验收标准 1）", () => {
     const calls = { files: 0, issueState: 0, dependencyCheck: 0 };
     const verdicts = judgeQueue(
       [701, 702, 703].map(issue),
@@ -211,7 +211,7 @@ describe("judgeQueue", () => {
     expect(calls).toEqual({ files: 3, issueState: 2, dependencyCheck: 2 });
   });
 
-  it("判定惰性：blockers 挡住的票不再问文件、issueState 和依赖（验收标准 1）", () => {
+  it("判定惰性：blockers 挡住的议题不再问文件、issueState 和依赖（验收标准 1）", () => {
     const calls = { files: 0, issueState: 0, dependencyCheck: 0 };
     const verdicts = judgeQueue(
       [711, 713].map(issue),
@@ -275,7 +275,7 @@ describe("refreshRunning", () => {
     });
   });
 
-  it("还没有上一轮快照时只写 running 的票（验收标准 2）", () => {
+  it("还没有上一轮快照时只写 running 的议题（验收标准 2）", () => {
     expect(refreshRunning(undefined, ["701", "702"], AT)).toEqual({
       at: "2026-12-18T08:00:00.000Z",
       tickets: [
@@ -286,7 +286,7 @@ describe("refreshRunning", () => {
     expect(refreshRunning(undefined, [], AT)).toEqual({ at: "2026-12-18T08:00:00.000Z", tickets: [] });
   });
 
-  it("上一轮 skipped 带 reason 的票进了本轮 running 集合：变 running 并去掉 reason（验收标准 2）", () => {
+  it("上一轮 skipped 带 reason 的议题进了本轮 running 集合：变 running 并去掉 reason（验收标准 2）", () => {
     const prev: QueueSnapshot = {
       at: "2026-12-18T07:00:00.000Z",
       tickets: [
@@ -328,7 +328,7 @@ describe("markLimit", () => {
     });
   });
 
-  it("还没有上一轮快照时只写 running 的票", () => {
+  it("还没有上一轮快照时只写 running 的议题", () => {
     expect(markLimit(undefined, ["901", "902"], AT)).toEqual({
       at: "2026-12-18T08:00:00.000Z",
       tickets: [
@@ -339,7 +339,7 @@ describe("markLimit", () => {
     expect(markLimit(undefined, [], AT)).toEqual({ at: "2026-12-18T08:00:00.000Z", tickets: [] });
   });
 
-  it("不在 prev 里的 running 票补在末尾（验收标准 2）", () => {
+  it("不在 prev 里的 running 议题补在末尾（验收标准 2）", () => {
     const prev: QueueSnapshot = {
       at: "2026-12-18T07:00:00.000Z",
       tickets: [
@@ -442,7 +442,7 @@ describe("writeQueueSnapshot / readQueueSnapshot", () => {
     expect(readQueueSnapshot(root)).toBeUndefined();
   });
 
-  it("字段不对的票整条丢、其余照读：未知 kind、缺 issue、state 不认识、reason 格式坏（验收标准 1）", () => {
+  it("字段不对的议题整条丢、其余照读：未知 kind、缺 issue、state 不认识、reason 格式坏（验收标准 1）", () => {
     const root = tempDir();
     const good: QueueSnapshot = {
       at: "2026-12-18T08:00:00.000Z",
@@ -450,7 +450,7 @@ describe("writeQueueSnapshot / readQueueSnapshot", () => {
     };
     writeQueueSnapshot(root, good);
     const raw = JSON.parse(readFileSync(join(root, QUEUE_JSON), "utf8")) as { tickets: unknown[] };
-    // 每种坏票都试一遍：删掉 readQueueSnapshot 对应的校验项后，good 之外的坏票会混进读回结果，用例变红。
+    // 每种坏议题都试一遍：删掉 readQueueSnapshot 对应的校验项后，good 之外的坏议题会混进读回结果，用例变红。
     // Each bad ticket is tried once: dropping the matching validation in readQueueSnapshot lets the bad ticket past
     // into the read-back alongside good, turning the case red.
     const bad = [
