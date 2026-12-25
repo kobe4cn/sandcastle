@@ -93,6 +93,10 @@ h2 { font-size:16px; font-weight:600; margin:0; }
 .stack { display:flex; flex-direction:column; gap:16px; }
 .card ul { margin:8px 0; padding-left:18px; }
 .card p.lease { margin:8px 0 0; }
+/* 卡片里一行的空状态统一留白（上 0、左右 16、下 12）：.card p.lease 的优先级更高，外边距仍是 8px 0 0，
+   这里只写 padding。 / The uniform padding (top 0, 16 on the sides, 12 below) for the card's one-line empty
+   states: .card p.lease outranks it, so the margin stays 8px 0 0 and only the padding is set here. */
+.card-empty { padding:0 16px 12px; }
 .card-foot { padding:12px 16px 0; }
 
 /* ---------- 表格（§3：行高约 36px、字号 13） / Tables (§3: ~36px rows, 13px type) ---------- */
