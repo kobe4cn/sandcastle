@@ -49,15 +49,15 @@ const ERROR_LIMIT = 300;
 /** 标题截断上限（#1066 验收标准）：先脱敏后截断。 / The title cap (#1066's acceptance criterion): redaction first, then truncation. */
 const TITLE_LIMIT = 200;
 
+/** 四态白名单：forge 返回的 state 不在里面的按畸形数据处理（fail-closed）。 / The four-state whitelist: a state outside it from the forge is malformed data (fail-closed). */
+const STATES: readonly DepsState4[] = ["action", "running", "blocked", "queued"];
+
 /**
  * 校验 gather 的返回（fail-closed）：必须是数组，议题号、blocker 和 parent 都得是正整数，否则抛错——forge
  * 返回的畸形数据不能当成「放行」进快照。
  * Validates gather's return (fail-closed): it must be an array and every issue number — in blockers / parent too —
  * a positive integer, throwing otherwise; malformed forge data must never slip into the snapshot as a pass.
  */
-/** 四态白名单：forge 返回的 state 不在里面的按畸形数据处理（fail-closed）。 / The four-state whitelist: a state outside it from the forge is malformed data (fail-closed). */
-const STATES: readonly DepsState4[] = ["action", "running", "blocked", "queued"];
-
 const validIssues = (raw: unknown): DepsIssue[] => {
   if (!Array.isArray(raw)) throw new Error(t("依赖面板：拉到的不是议题列表", "deps panel: the pull did not return an issue list"));
   const pos = (n: unknown): number => {
@@ -137,12 +137,9 @@ export function depsPanel(o: {
 const toDepsIssue = (i: ForgeIssue, labels: Labels, numbers: Set<number>): DepsIssue => {
   const blockers = blockersOf(i.body);
   const parent = parentOf(i.body);
-  const state: DepsState4 =
-    i.labels.includes(labels.stuck) || i.labels.includes(labels.readyForHuman)
-      ? "action"
-      : blockers.some((b) => numbers.has(b))
-        ? "blocked"
-        : "queued";
+  let state: DepsState4 = "queued";
+  if (i.labels.includes(labels.stuck) || i.labels.includes(labels.readyForHuman)) state = "action";
+  else if (blockers.some((b) => numbers.has(b))) state = "blocked";
   return { number: i.number, title: i.title, state, blockers, ...(parent === undefined ? {} : { parent }) };
 };
 
