@@ -290,6 +290,10 @@ describe("startConsole", () => {
     expect(page).toContain("var visibleRoute =");
     expect(page).toContain('setAttribute("tabindex", "0")');
     expect(page).toContain('querySelectorAll("[tabindex=\\"0\\"]")');
+    // 行的 Enter 只在焦点就在行本身时执行主动作：行内按钮 / 链接冒上来的 Enter 留给它们自己。 / A row's Enter
+    // runs the primary action only when the row itself has focus: an Enter bubbling up from a button or link inside
+    // the row is left to that control.
+    expect(page).toContain('if (e.target !== tr) return;');
     // 面板条目：页面 + 快照议题，模糊匹配先子串后子序列，不拿输入拼正则。 / Palette items: pages plus the
     // snapshot's issues, matched substring-first then subsequence — the input never becomes a regex.
     expect(page).toContain("function fuzzy(q, text)");

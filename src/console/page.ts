@@ -414,10 +414,13 @@ function isIssueNum(n) {
   return /^[0-9]{1,9}$/.test(String(n));
 }
 // 行可聚焦（§8）：tabindex=0 让 j / k 能移进来，Enter 执行主动作。 / Rows are focusable (§8): tabindex=0 lets
-// j / k move onto them, Enter runs the primary action.
+// j / k move onto them, Enter runs the primary action. 只认焦点就在行本身时的 Enter：行内按钮 / 链接冒上来的
+// Enter 留给它们自己（不 preventDefault）。 / Only an Enter with the row itself focused counts: one bubbling up
+// from a button or link inside the row is left to that control (no preventDefault).
 function focusRow(tr, primary) {
   tr.setAttribute("tabindex", "0");
   tr.addEventListener("keydown", function (e) {
+    if (e.target !== tr) return;
     if (e.key === "Enter") {
       e.preventDefault();
       primary();
