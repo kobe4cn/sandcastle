@@ -261,6 +261,18 @@ describe("createNotifier", () => {
     }
   });
 
+  it("controllerIdle 的第 3 行是排查方向（中英）：不说「属正常」/ normal，带 `sandpipe doctor`", async () => {
+    for (const language of ["zh", "en"] as const) {
+      const { calls, fetcher } = capture();
+      const notify = createNotifier({ url: "https://hooks.example/z", language, fetcher });
+      await notify({ event: "controllerIdle", reason: "r" });
+      const line = JSON.parse(String(calls[0].init.body)).text.split("\n")[2];
+      expect(line).not.toContain("属正常");
+      expect(line).not.toMatch(/normal/i);
+      expect(line).toContain("`sandpipe doctor`");
+    }
+  });
+
   it("reason 里有登记过的敏感值时，「为什么」行在 text 里替换成 ***（createNotifier 兜底；payload.reason 按调用方传入原样）", async () => {
     resetSecretsForTest();
     registerSecret("supersecrettoken99");
