@@ -85,7 +85,7 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  * ui() to catch; close() ends every SSE connection, clears the timers, stops the listener and closes the panel's
  * timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; now?: () => number }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; now?: () => number; maxParallel?: number }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -99,7 +99,10 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // The queue panel's issue-URL prefix is computed once at startup (parsing the local git remote, never the
   // platform); git must not run every 2 seconds.
   const webBase = repoWebBase(o.root);
-  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase), ...(o.todo ? { todo: o.todo.state() } : {}) }));
+  // maxParallel 透传给快照（状态条「运行中 N / max」用；没传 = 读不到项目配置，页面显示 —）。
+  // maxParallel passes through to the snapshot (for the strip's "running N / max"; absent = the project config
+  // couldn't be read, the page shows —).
+  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null), ...(o.todo ? { todo: o.todo.state() } : {}) }));
   const clients = new Set<Client>();
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
@@ -320,9 +323,22 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     process.exitCode = 1;
     return;
   }
-  const panel = await todoPanelFor(root);
+  // maxParallel 给状态条「运行中 N / max」：项目配置只加载一次，todoPanelFor 和这里共用同一个 promise；
+  // 读不到（配置缺失等）时为 null，状态条显示 —，服务照常起。
+  // maxParallel feeds the strip's "running N / max": the project config loads once, shared between todoPanelFor
+  // and here as the same promise; when it can't be read (a missing config and the like) it's null, the strip
+  // shows — and the server still starts.
+  let loading: Promise<Project> | null = null;
+  const loadOnce = (): Promise<Project> => (loading ??= loadProject());
+  const panel = await todoPanelFor(root, { loadProject: loadOnce });
+  let maxParallel: number | null = null;
   try {
-    const console_ = await startConsole({ root, port, todo: panel });
+    maxParallel = (await loadOnce()).maxParallel ?? null;
+  } catch {
+    // 配置读不到：快照的 maxParallel 保持 null。 / Config unreadable: the snapshot's maxParallel stays null.
+  }
+  try {
+    const console_ = await startConsole({ root, port, todo: panel, maxParallel: maxParallel ?? undefined });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { consolePage } from "../src/console/page.ts";
+import { consoleStyle } from "../src/console/page-style.ts";
 import { startConsole } from "../src/console/server.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
@@ -168,6 +169,98 @@ describe("startConsole", () => {
     }
   });
 
+  it("外壳骨架：左导航五项、主区五个路由区块、状态条五项和主题按钮（#1005 验收标准 1、3）", () => {
+    const page = consolePage();
+    // 导航五个入口和主区五个区块一一对应。 / Five nav entries map one-to-one onto five main-area sections.
+    for (const r of ["overview", "issues", "deps", "trends", "settings"]) {
+      expect(page).toContain(`<a href="#/${r}" data-route="${r}">`);
+      expect(page).toContain(`id="route-${r}"`);
+    }
+    expect(page).toContain('addEventListener("hashchange", route)');
+    // 认不出的 hash 回总览。 / An unknown hash falls back to the overview.
+    expect(page).toContain('ROUTES.indexOf(h) >= 0 ? h : "overview"');
+    // hash 为空（302 跳回 / 后）时用 replaceState 补写 #/overview，不多一条历史记录。 / With an empty hash (after the
+    // 302 back to /) replaceState fills in #/overview without adding a history entry.
+    expect(page).toContain('if (location.hash === "" || location.hash === "#") history.replaceState(null, "", "#/overview");');
+    // 状态条：控制器、运行中 N/max、限额、刷新于 N 秒前（每秒走动）、SSE，加主题按钮。 / The strip: the
+    // controller, running N/max, limits, refreshed-N-seconds-ago (ticking every second), SSE — plus the theme button.
+    for (const id of ["strip", "stat-controller", "stat-running", "run-count", "run-max", "stat-limits", "limits-stat", "stat-ago", "ago", "stat-sse", "sse", "theme-btn"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    expect(page).toContain("setInterval(tickAgo, 1000)");
+    expect(page).toContain("sandpipe-theme");
+    expect(page).toContain("sseState(true)");
+    expect(page).toContain("sseState(false)");
+    // 总览默认显示，其余四页先藏起来。 / The overview shows by default; the other four pages start hidden.
+    expect(page).toContain('<section data-route="overview" id="route-overview">');
+    for (const r of ["issues", "deps", "trends", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
+  });
+
+  it("四块面板（运行、待办、队列、用量 / 限额）都迁进了总览区块（#1005 验收标准 1）", () => {
+    const page = consolePage();
+    const overviewStart = page.indexOf('id="route-overview"');
+    const overviewEnd = page.indexOf('id="route-issues"');
+    expect(overviewStart).toBeGreaterThan(0);
+    expect(overviewEnd).toBeGreaterThan(overviewStart);
+    for (const id of ["running", "running-body", "todo-meta", "todo-list", "queue", "queue-body", "usage-table", "limits-table", "clear-all", "action-msg"]) {
+      const at = page.indexOf(`id="${id}"`);
+      expect(at).toBeGreaterThan(overviewStart);
+      expect(at).toBeLessThan(overviewEnd);
+    }
+  });
+
+  it("样式：深浅两套 token、跟随系统加手动覆盖、系统字体栈、reduced-motion 降级（#1005 验收标准 3）", () => {
+    const css = consoleStyle();
+    expect(css).toContain("--bg:#F8FAFC");
+    expect(css).toContain("--bg:#0B1220");
+    expect(css).toContain(':root[data-theme="dark"]');
+    expect(css).toContain("@media (prefers-color-scheme: dark)");
+    expect(css).toContain(':root:not([data-theme="light"])');
+    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(css).toContain("-apple-system");
+    // 页面内联了样式并带主题切换：跟随系统时不设 data-theme，选择记进 localStorage。 / The page inlines the
+    // styles and carries the theme switch: auto removes data-theme, and the choice persists in localStorage.
+    const page = consolePage();
+    expect(page).toContain(consoleStyle());
+    expect(page).toContain('removeAttribute("data-theme")');
+    expect(page).toContain("localStorage.setItem(THEME_KEY, themeMode)");
+    expect(page).toContain("主题：跟随系统");
+    expect(page).toContain("主题：浅");
+    expect(page).toContain("主题：深");
+  });
+
+  it("中文文案：导航、状态条和限额状态（#1005 验收标准 2）", () => {
+    const page = consolePage();
+    for (const w of ["总览", "议题", "依赖图", "趋势", "设置"]) expect(page).toContain(`>${w}</a>`);
+    expect(page).toContain("运行中");
+    expect(page).toContain("无限额");
+    expect(page).toContain("限额中");
+    expect(page).toContain("最早恢复");
+    expect(page).toContain("刷新于");
+    expect(page).toContain("秒前");
+    expect(page).toContain(">实时</span>");
+    expect(page).toContain(">重连中…</span>");
+  });
+
+  it("英文页面：导航、状态条和主题文案用英文（#1005）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      for (const w of ["Overview", "Issues", "Dependencies", "Trends", "Settings"]) expect(page).toContain(`>${w}</a>`);
+      expect(page).toContain("No limit");
+      expect(page).toContain("Limited");
+      expect(page).toContain("lifts at");
+      expect(page).toContain("Refreshed");
+      expect(page).toContain(">Live</span>");
+      expect(page).toContain(">Reconnecting…</span>");
+      expect(page).toContain("Theme: system");
+      expect(page).toContain("Theme: light");
+      expect(page).toContain("Theme: dark");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("实际绑定的地址就是 127.0.0.1（listen 改绑别处会打红，#682 验收标准 1）", async () => {
     const c = await started();
     expect(c.host).toBe("127.0.0.1");
@@ -221,6 +314,17 @@ describe("startConsole", () => {
     const plain = await started();
     const plainChunk = await firstChunk(await fetch(`http://127.0.0.1:${plain.port}/events`, { headers: { cookie: await cookieFor(plain) } }));
     expect("todo" in (JSON.parse(plainChunk.slice("data: ".length)) as Record<string, unknown>)).toBe(false);
+  });
+
+  it("startConsole 的 maxParallel 进 SSE 首帧快照：传 3 带 3，不传为 null（#1005 验收标准 2）", async () => {
+    const withMax = await startConsole({ root: tempDir(), port: 0, maxParallel: 3 });
+    servers.push(withMax);
+    const chunk = await firstChunk(await fetch(`http://127.0.0.1:${withMax.port}/events`, { headers: { cookie: await cookieFor(withMax) } }));
+    expect((JSON.parse(chunk.slice("data: ".length)) as { maxParallel: number | null }).maxParallel).toBe(3);
+    // 不传：null（页面显示 —）。 / Without it: null (the page shows —).
+    const plain = await started();
+    const plainChunk = await firstChunk(await fetch(`http://127.0.0.1:${plain.port}/events`, { headers: { cookie: await cookieFor(plain) } }));
+    expect((JSON.parse(plainChunk.slice("data: ".length)) as { maxParallel: number | null }).maxParallel).toBeNull();
   });
 
   it("/events 推的快照整串过脱敏：.env 的秘密值经租约 host 带出也不会出现在推送里（#682 验收标准 3）", async () => {

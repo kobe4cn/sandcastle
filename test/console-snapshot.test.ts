@@ -98,6 +98,11 @@ describe("consoleSnapshot", () => {
     expect(s.usage).toEqual({ today: [], week: [] });
     expect(s.limits).toEqual([]);
   });
+
+  it("maxParallel 透传：不传为 null（读不到项目配置时页面显示 —），传了原样带上（状态条「运行中 N/max」用，#1005 验收标准 2）", () => {
+    expect(consoleSnapshot(tempDir(), here()).maxParallel).toBeNull();
+    expect(consoleSnapshot(tempDir(), here(), undefined, undefined, 4).maxParallel).toBe(4);
+  });
 });
 
 describe("consoleRedactor", () => {

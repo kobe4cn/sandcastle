@@ -27,6 +27,8 @@ export type ConsoleSnapshot = {
   limits: LimitRow[];
   /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error). */
   queue: QueuePanel;
+  /** 项目配置的 maxParallel（控制台进程读不到项目配置时为 null，页面状态条显示 —）。 / The project's maxParallel (null when the console process can't read the project config; the page's status strip shows —). */
+  maxParallel: number | null;
   todo?: TodoState;
 };
 
@@ -40,9 +42,10 @@ export type ConsoleSnapshot = {
  * on this machine) is offline, valid on this machine is online, valid from another machine is otherHost. The running
  * deliveries come from run-panel (redact passes through, so gateTail is redacted line by line before serialization).
  * webBase is the platform URL prefix the queue panel builds issue links with (computed once at server startup);
- * without it the queue rows show bare numbers.
+ * without it the queue rows show bare numbers. maxParallel is the project's configured parallelism, passed through
+ * for the status strip's "running N / max" (null — the default — when the caller couldn't read the project config).
  */
-export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string, webBase?: string): ConsoleSnapshot {
+export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string, webBase?: string, maxParallel: number | null = null): ConsoleSnapshot {
   const localHost = deps.hostname?.() ?? hostname();
   const now = deps.now?.() ?? new Date();
   let lease: ReturnType<typeof readLease> = null;
@@ -60,6 +63,6 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
   const running = runningDeliveries(root, redact);
-  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running, usage, limits, queue };
-  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running, usage, limits, queue };
+  if (!lease || !leaseValid(lease, deps)) return { at, controller: "offline", lease: view ?? null, running, usage, limits, queue, maxParallel };
+  return { at, controller: sameMachine(lease, deps) ? "online" : "otherHost", lease: view ?? null, running, usage, limits, queue, maxParallel };
 }
