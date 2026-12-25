@@ -106,8 +106,8 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
 /**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
  * 它的缓存 state——只读缓存，绝不在这里碰平台；deps 同款带依赖面板的缓存（#1066）；不传时不带对应键，行为和
- * 原来一样。now 只注入 nonce 表的时钟
- * （测试验过期用）。decide（#1004，ui 建好交进来，测试传假的）接上人工决定：POST /api/decide/:issue 过
+ * 原来一样。now 只注入 nonce 表的时钟（测试验过期用）。
+ * decide（#1004，ui 建好交进来，测试传假的）接上人工决定：POST /api/decide/:issue 过
  * handleAction 的三道门后发决定评论、摘 stuck / ready-for-human，GET /api/stuck/:issue 返回卡住原因与选项——
  * 没传时两条路由回 503。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
  * nonce 表放在这里的闭包里；decide 的请求体限长 4 KB、要表单类型，其余写路由照旧丢弃）；GET /api/nonce 只发
@@ -117,8 +117,8 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  * Starts the console (tests call it in-process, with port: 0 for a random port). With todo — the to-do panel (built
  * by ui, a fake in tests) — the snapshot carries its cached state, cache reads only, the platform is never touched
  * here; deps does the same for the deps panel's cache (#1066); without either the snapshot has no matching key and
- * behaves exactly as before. now only injects the nonce table's
- * clock (tests checking expiry). decide (#1004, built by ui, a fake in tests) wires the manual decision: POST
+ * behaves exactly as before. now only injects the nonce table's clock
+ * (tests checking expiry). decide (#1004, built by ui, a fake in tests) wires the manual decision: POST
  * /api/decide/:issue posts the decision comment and removes stuck / ready-for-human past handleAction's three gates,
  * GET /api/stuck/:issue answers the stuck reason and options — without it both routes answer 503. POST /api/* writes
  * go to actions.ts's handleAction (the Origin and one-time-nonce gates live there, the nonce table in this closure;
@@ -478,12 +478,10 @@ export async function todoPanelFor(
 
 /**
  * `sandpipe ui [--port <端口>]`：起服务并打印带 token 的链接（顺带建好待办和依赖两块面板），首拉用 setImmediate
- * 放在链接
- * 之后——gather 同步调 forge（几秒），不能卡在 listen 之前或请求路径里（ADR 0018 接受这个卡顿）；之后每 2 分钟
+ * 放在链接之后——gather 同步调 forge（几秒），不能卡在 listen 之前或请求路径里（ADR 0018 接受这个卡顿）；之后每 2 分钟
  * 一次，一直挂着到 Ctrl-C。
  * `sandpipe ui [--port <port>]`: starts the server and prints the token-bearing link (building the to-do and deps
- * panels on
- * the way), with the first pull behind setImmediate after the link — gather calls the forge synchronously (a few
+ * panels on the way), with the first pull behind setImmediate after the link — gather calls the forge synchronously (a few
  * seconds), so it must not block the listen or sit in the request path (ADR 0018 accepts that pause); every 2
  * minutes after that, up until Ctrl-C.
  */
