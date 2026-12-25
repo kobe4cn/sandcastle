@@ -829,6 +829,54 @@ describe("startConsole", () => {
     expect(page).toContain(".seg.fail { fill:url(#tl-hatch)");
     expect(page).toContain(".tl-att-old");
     expect(page).toContain(".tl-x { fill:var(--action)");
+    // #1046 验收标准 2：SVG 按容器实际宽出图（不再有固定 760 的 viewBox），ResizeObserver 跟着卡片显示与
+    // 窗口变化重画；点段（无时长的开 PR 等）画成菱形（rotate(45) 的细块），不再占 48px 实心块。
+    // / #1046 acceptance 2: the SVG draws at the container's real width (no fixed 760 viewBox), a
+    // ResizeObserver redraws as the card shows or the window changes; point events (duration-less, like
+    // open-PR) draw as diamonds (rotate(45) thin marks), no longer 48px solid blocks.
+    expect(page).not.toContain('"0 0 760 ');
+    expect(page).toContain("clientWidth");
+    expect(page).toContain("ResizeObserver");
+    expect(page).toContain('rotate(45');
+    expect(page).toContain("seg-point");
+    // #1046 验收标准 3：刻度只取整步长（TICK_STEPS），时刻手拼 24 小时、不问浏览器 locale，单位「天」
+    // 走隐藏 span；数据表把点段的起止收成一个时刻（s.point 分叉）。字号只许 12/13/14/16/20（10/11px 清掉）。
+    // / #1046 acceptance 3: ticks take whole steps only (TICK_STEPS), times are hand-built 24h and never ask
+    // the browser's locale, the "day" unit goes through a hidden span; the data table folds a point's start
+    // and end into one moment (the s.point branch). Font sizes stay 12/13/14/16/20 (no 10/11px).
+    expect(page).toContain("TICK_STEPS");
+    expect(page).not.toContain("toLocaleTimeString");
+    expect(page).toContain('<span id="u-d" hidden>天</span>');
+    expect(page).toContain("s.point ?");
+    // 空泳道右列只写一个「—」：次数行只在有段时画（#1046 验收标准 3）。
+    expect(page).toContain("if (rows.length > 0) {\n      cnt.textContent = L.times");
+    expect(page).not.toContain(": \"—\";\n    g.appendChild(tot);\n    g.appendChild(cnt);");
+    // tickLabel 跨天带余下的小时（36 小时 →「1 天 12 小时」，不与 24 小时的「1 天」重复）。 / tickLabel keeps
+    // the remaining hours past a day (36 h → "1 d 12 h", never a duplicate of 24 h's "1 d").
+    expect(page).toContain('if (h > 0) return d + " " + UNITS.d + " " + h + " " + UNITS.h;');
+    expect(page).not.toContain("font-size:10px");
+    expect(page).not.toContain("font-size:11px");
+  });
+
+  it("时间线贴右边界：映射右端留一个最小块宽（最后一段保有 48px、不收窄），点段 #N 左翻留 10px（#1046 评审）", () => {
+    const page = consolePage();
+    // 评审 2：时间轴（刻度与段的起止）映射到 [TRACK_X, trackEnd - 48]，轨道右端留出最小块宽——贴着右边界
+    // 的最新段也保有 48px；旧的收窄钳制（trackEnd - fx，实测最后一块只剩 14px）删掉。页面脚本没有 DOM 可
+    // 跑，断言钉住机制：轴右端 = SPAN_W = TRACK_W - 48、钳制不存在；于是最后一段 fx ≤ trackEnd - 48、
+    // fw ≥ 48，宽度 ≥ 48 由映射保证。 / Review 2: the time axis (ticks and segment starts) maps onto
+    // [TRACK_X, trackEnd - 48], keeping one min block width at the track's right end — the newest segment
+    // hugging the boundary keeps its 48px; the old narrowing clamp (trackEnd - fx, the last block measured
+    // 14px in practice) is gone. The page script has no DOM to run, so the assertions pin the mechanism: the
+    // axis ends at SPAN_W = TRACK_W - 48 with no clamp; the last segment then has fx ≤ trackEnd - 48 and
+    // fw ≥ 48, its width ≥ 48 guaranteed by the mapping.
+    expect(page).toContain("var SPAN_W = TRACK_W - 48;");
+    expect(page).toContain("* SPAN_W");
+    expect(page).not.toContain("Math.max(1, trackEnd - fx)");
+    // 评审 3：点段的 #N 左翻留 10px——菱形半对角线约 7.07px，原来的 fx - 6 会压上约 1px。 / Review 3: a
+    // point's flipped #N leaves 10px — the diamond's half-diagonal is ~7.07px and the old fx - 6 overlapped
+    // it by about 1px.
+    expect(page).toContain("nx = fx - 10");
+    expect(page).not.toContain("nx = fx - 6");
   });
 
   it("日志尾部：日志区骨架、隐藏文案 span、可聚焦色块与 2 秒轮询的脚本模式都在页面里（#1031 验收标准 2）", () => {
@@ -979,6 +1027,9 @@ describe("startConsole", () => {
       expect(page).toContain(">PR acceptance</span>");
       expect(page).toContain(">attempt {n}</span>");
       expect(page).toContain(">{n} runs</span>");
+      // 时间线 #1046：刻度单位「天」的英文隐藏 span。 / Timeline #1046: the English hidden span for the
+      // "day" tick unit.
+      expect(page).toContain('<span id="u-d" hidden>d</span>');
       // 日志尾部（#1031 验收标准 2）：标题尾段、暂停跟随、新行浮条与已清理的英文文案。 / The log tail
       // (acceptance 2 on #1031): the title tail, following paused, the new-lines bar, and pruned copy in English.
       expect(page).toContain("log tail, 200 lines · redacted");

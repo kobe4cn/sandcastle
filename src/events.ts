@@ -13,7 +13,7 @@
 // Classification is the pure function classifyFailure: it decides by error type, error text and stderr signals, with the exit
 // code recorded as an extra field that never decides the class alone; anything undecidable becomes unknown, and evidence keeps
 // the redacted first line of the error or the tail of stderr.
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkReasonText } from "./artifacts.ts";
 import { BudgetExceeded } from "./budget.ts";
@@ -347,24 +347,89 @@ export function failureRecorded(events: readonly FailureEvent[], ev: FailureEven
     x.issue === ev.issue && x.delivery === ev.delivery && x.attempt === ev.attempt && x.phase === ev.phase && x.class === ev.class && x.reason === ev.reason);
 }
 
+/** events.jsonl / usage.jsonl 这类 JSON 行观测文件单次读取的字节上限（与控制台时间线的同一口径）。 / The per-read byte cap for JSON-lines observation files like events.jsonl / usage.jsonl (the same rule as the console's timeline). */
+export const MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 只读文件末尾的 `maxBytes` 字节（不足就读整份）。没读到文件开头时第一行多半是半行，由调用方丢——
+ * 这里只按字节切，text 与「是否从头」一起返回。读失败抛错，由调用方按各自的兜底口径处理。
+ * Reads only the last `maxBytes` bytes of a file (the whole file when smaller). When the read didn't reach the
+ * file's start the first line is likely a half one — dropping it is the caller's job: this only cuts by bytes
+ * and returns the text along with whether it started at the file's beginning. A failed read throws, and each
+ * caller applies its own fallback rule.
+ */
+function readTailText(path: string, maxBytes: number): { text: string; fromStart: boolean } {
+  const fd = openSync(path, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const start = Math.max(0, size - maxBytes);
+    const buf = Buffer.alloc(size - start);
+    let read = 0;
+    while (read < buf.length) {
+      const n = readSync(fd, buf, read, buf.length - read, start + read);
+      if (n <= 0) break;
+      read += n;
+    }
+    return { text: buf.toString("utf8"), fromStart: start === 0 };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 超过上限的文本先丢半行再按行拆（没读到文件开头时第一行是半行；整段连一个换行都没有时全丢）。
+ * Over-cap text drops the half line before splitting into lines (the first line is a half one when the read didn't reach the file's start; with no newline at all the whole read is one half line and all is dropped). */
+function tailLines(text: string, fromStart: boolean): string[] {
+  if (!fromStart) {
+    const nl = text.indexOf("\n");
+    if (nl < 0) return [];
+    text = text.slice(nl + 1);
+  }
+  return text.split("\n");
+}
+
+/**
+ * 按行读 JSON 行观测文件：不超过 `maxBytes` 整读再按换行拆；超过时只读末尾、丢首行半行（`readTailText` +
+ * `tailLines`）。文件缺失或读不了照旧抛错，由调用方 catch 后走各自的空结果。readEvents 与控制台时间线的
+ * readJsonl 共用（#1046）。
+ * Reads a JSON-lines observation file as lines: at most `maxBytes` it reads the whole file and splits on
+ * newlines; over that it reads only the tail with the first half line dropped (`readTailText` + `tailLines`).
+ * A missing or unreadable file still throws — callers catch it and fall back to their own empty result. Shared
+ * by readEvents and the console timeline's readJsonl (#1046).
+ */
+export function readLinesCapped(path: string, maxBytes: number): string[] {
+  if (statSync(path).size > maxBytes) {
+    const { text, fromStart } = readTailText(path, maxBytes);
+    return tailLines(text, fromStart);
+  }
+  return readFileSync(path, "utf8").split("\n");
+}
+
 /**
  * 读全部失败事件：逐行 JSON.parse，坏行跳过，文件不在（或读不了）返回空数组。行序即写入序（追加写）。
+ * 不传 `maxBytes` 时整读、不设上限（去重、趋势、指标等其余调用方行为不变）；控制台时间线传 8MB 上限
+ * （`MAX_BYTES`），文件超过上限时只读末尾、丢半行，而不是当作没有——失败事件只追加写，最新的在文件尾部，
+ * 时间线最关心的正是它们（#1046）。
  * 原在 ops.ts（#279），#395 挪到这里：metrics.ts 也要读事件，而 ops.ts 将来会 import metrics.ts（status 用
  * collectMetrics），留在 ops 会循环 import；ops.ts 再导出，老 import 不变。
  * Read every failure event: JSON.parse line by line, skipping broken ones; a missing (or unreadable) file gives an
- * empty array. Line order is write order (append-only). Originally in ops.ts (#279), moved here by #395: metrics.ts
+ * empty array. Line order is write order (append-only). Without `maxBytes` it reads the whole file with no cap (the
+ * other callers — dedup, trends, metrics — behave as before); the console timeline passes the 8MB cap (`MAX_BYTES`),
+ * and when the file exceeds it only the tail is read with the half line dropped, instead of treating it as
+ * absent — failure events are append-only so the newest live at the tail, exactly what the timeline cares
+ * about (#1046). Originally in ops.ts (#279), moved here by #395: metrics.ts
  * reads events too while ops.ts will import metrics.ts (status using collectMetrics), so keeping it there would cycle;
  * ops.ts re-exports it, leaving older imports unchanged.
  */
-export function readEvents(root: string): FailureEvent[] {
-  let text: string;
+export function readEvents(root: string, maxBytes?: number): FailureEvent[] {
+  const path = join(root, EVENTS_FILE);
+  let lines: string[];
   try {
-    text = readFileSync(join(root, EVENTS_FILE), "utf8");
+    lines = maxBytes === undefined ? readFileSync(path, "utf8").split("\n") : readLinesCapped(path, maxBytes);
   } catch {
     return [];
   }
   const out: FailureEvent[] = [];
-  for (const line of text.split("\n")) {
+  for (const line of lines) {
     const s = line.trim();
     if (s === "") continue;
     try {

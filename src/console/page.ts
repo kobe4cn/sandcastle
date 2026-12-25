@@ -365,6 +365,7 @@ the body to be posted character for character. Placeholders are swapped whole, s
 <span id="u-h" hidden>${label("小时", "h")}</span>
 <span id="u-m" hidden>${label("分", "m")}</span>
 <span id="u-s" hidden>${label("秒", "s")}</span>
+<span id="u-d" hidden>${label("天", "d")}</span>
 <span id="b-ago-pre" hidden>${label("距最后一次心跳已", "Last heartbeat")}</span>
 <span id="b-ago-post" hidden></span>
 <span id="b-nolease" hidden>${label("没有租约", "No lease")}</span>
@@ -505,11 +506,13 @@ var CTRL = {
   otherHost: { icon: "i-warn", cls: "t-warn" }
 };
 var ROUTES = ["overview", "issues", "deps", "trends", "settings"];
-// 时长单位与横幅文案（服务端 t() 定好）。 / Duration units and the banner copy (decided server-side by t()).
+// 时长单位与横幅文案（服务端 t() 定好）；d 供时间线刻度标「天」。 / Duration units and the banner copy
+// (decided server-side by t()); d feeds the timeline's "day" tick labels.
 var UNITS = {
   h: label("u-h"),
   m: label("u-m"),
-  s: label("u-s")
+  s: label("u-s"),
+  d: label("u-d")
 };
 var BANNER = {
   agoPre: label("b-ago-pre"),
@@ -1810,15 +1813,19 @@ function dur(ms) {
 // 议题时间线（#1030）：进 #/issue/<n> 时向 /api/timeline/<n> 取一次（服务端请求时现算、整串脱敏），按议题号
 // 缓存；取回后重放 renderIssue（快照里没这个议题也显示卡片）再画 SVG。取不到（接口失败）不动卡片。SVG 全程
 // createElementNS + setAttribute / textContent，不拼 HTML；颜色只写 token，不写 hex；版式按 docs/design/console.md
-// §5：七条泳道、顶部 5 个刻度、色块最小宽 48（点段同）、失败红斜纹加 ✕、重试最新在上旧的更矮更淡标 #N、
-// 右侧合计耗时和次数。
+// §5（#1046 修订）：七条泳道、整步长刻度、SVG 按容器实际宽出图（宽度拿不到退 760，ResizeObserver 补画）、
+// 实心块最小宽 48（点段画菱形不占块）、失败红斜纹加 ✕、失败块的 #N 挪块外、重试最新在上旧的更矮更淡标 #N、
+// 右侧合计耗时和次数、时刻一律 24 小时手拼。
 // The issue timeline (#1030): entering #/issue/<n> fetches /api/timeline/<n> once (computed fresh per request
 // server-side, the whole string redacted), cached by issue number; on arrival it replays renderIssue (the card
 // shows even when the snapshot lacks this issue) and then draws the SVG. Without one (the endpoint failing) the
 // card stays as it was. The SVG goes through createElementNS + setAttribute / textContent throughout, never
-// spliced HTML; colors are tokens only, never hex; the layout follows docs/design/console.md §5: seven lanes,
-// five ticks up top, a minimum block width of 48 (points too), failures in the red hatch plus ✕, retries stacked
-// newest-first with older ones shorter and fainter labeled #N, and the right column with total time and count.
+// spliced HTML; colors are tokens only, never hex; the layout follows docs/design/console.md §5 (as revised by
+// #1046): seven lanes, whole-step ticks, the SVG drawn at the container's real width (falling back to 760 when
+// no width is available, a ResizeObserver catching up later), solid blocks at a 48px minimum (points draw as
+// diamonds, never blocks), failures in the red hatch plus ✕ with a failed block's #N moved outside, retries
+// stacked newest-first with older ones shorter and fainter labeled #N, the right column with total time and
+// count, and times always hand-built 24-hour.
 var SVGNS = "http://www.w3.org/2000/svg";
 var tlCache = Object.create(null);
 var TL = null;
@@ -1842,9 +1849,14 @@ function tlNum(v) {
 function tlLaneName(L, lane) {
   return L.lanes[lane] || lane;
 }
+// 时刻一律手拼 24 小时（秒非零才带）：两种控制台语言都用 24 小时制，所以不问浏览器 locale——语言跟着
+// 控制台走（#1046 验收标准 3）。 / Times are always hand-built 24-hour (seconds only when nonzero): both
+// console languages are 24-hour, so the browser's locale is never consulted — the language follows the
+// console's (#1046 acceptance 3).
 function fmtT(t) {
   var d = new Date(t);
-  return isNaN(d.getTime()) ? "—" : d.toLocaleTimeString();
+  if (isNaN(d.getTime())) return "—";
+  return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (d.getSeconds() > 0 ? ":" + pad2(d.getSeconds()) : "");
 }
 function fetchTimeline(num) {
   fetch("/api/timeline/" + num).then(function (r) {
@@ -1867,8 +1879,11 @@ function tlHasSeg(tl) {
   }
   return false;
 }
-// 把响应收窄成段列表（坏形状的段跳过；点段 start 为 null 时画在 end 处）。 / Narrows the response into the
-// segment list (malformed segments skipped; a point with a null start draws at its end).
+// 把响应收窄成段列表（坏形状的段跳过；点段 start 为 null 时画在 end 处）。point 标记无时长段：start
+// 缺或与 end 相等——页面把它画成菱形、数据表收成一个时刻（#1046 验收标准 2/3）。 / Narrows the response into
+// the segment list (malformed segments skipped; a point with a null start draws at its end). point flags
+// duration-less segments: a missing start, or one equal to the end — the page draws those as diamonds and the
+// data table folds them into a single moment (#1046 acceptance 2/3).
 function tlSegs(tl) {
   var segs = [];
   tl.lanes.forEach(function (ln) {
@@ -1881,7 +1896,7 @@ function tlSegs(tl) {
       var an = tlNum(s.attempt);
       segs.push({ lane: lane, start: start, end: end !== null ? end : start,
         status: s.status === "failed" || s.status === "running" ? s.status : "done",
-        approx: s.approx === true, attempt: an === null ? 1 : an,
+        approx: s.approx === true, point: start === null || start === end, attempt: an === null ? 1 : an,
         log: typeof s.log === "string" && s.log !== "" ? s.log : null,
         total: tlNum(ln.totalMs), count: tlNum(ln.count) });
     });
@@ -1903,9 +1918,12 @@ function drawTimeline(num, tl) {
   head(tbody, ["h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]);
   segs.forEach(function (s) {
     var tr = document.createElement("tr");
+    // 点段（无时长）起止合成一个时刻、耗时写单个「—」（#1046 验收标准 3）；有起止的照旧写区间。
+    // / A point (no duration) folds its start and end into one moment with a single "—" for the duration
+    // (#1046 acceptance 3); a span keeps the range as before.
     var tds = [tlLaneName(L, s.lane), L.att.replace("{n}", String(s.attempt)),
-      (s.start !== null ? fmtT(s.start) : "—") + " – " + fmtT(s.end),
-      s.start !== null ? dur(s.end - s.start) : "—"];
+      s.point ? fmtT(s.end) : (s.start !== null ? fmtT(s.start) : "—") + " – " + fmtT(s.end),
+      s.point || s.start === null ? "—" : dur(s.end - s.start)];
     tds.forEach(function (v) {
       var td = document.createElement("td");
       td.textContent = v;
@@ -1913,9 +1931,21 @@ function drawTimeline(num, tl) {
     });
     tbody.appendChild(tr);
   });
-  // 版式：名称列从 8 起、轨道 96–648、右列右对齐 752；每行 22 高，旧重试 15。 / Layout: names from 8, the
-  // track 96–648, the right column right-aligned at 752; rows are 22 tall, older retries 15.
-  var NAME_X = 8, TRACK_X = 96, TRACK_W = 552, RIGHT_X = 752, ROW_H = 22, OLD_H = 15, GAP = 4;
+  // 版式随容器实际宽（#1046 验收标准 2）：名称列从 8 起、轨道从 96 起、右列右对齐到 W-8，轨道右侧留 112
+  // 给合计 / 次数；容器藏着时 clientWidth 是 0，退 760（与旧固定宽一致），显示后 ResizeObserver 按真宽补画。
+  // / Layout follows the container's real width (#1046 acceptance 2): names from 8, the track from 96, the
+  // right column right-aligned at W-8 with 112 kept to the track's right for totals / count; a hidden container
+  // has clientWidth 0 and falls back to 760 (the old fixed width), with the ResizeObserver catching up at the
+  // true width once it shows.
+  var W = host.clientWidth;
+  if (!(W > 0)) W = 760;
+  var NAME_X = 8, TRACK_X = 96, RIGHT_X = W - 8, TRACK_W = Math.max(120, W - TRACK_X - 112), ROW_H = 22, OLD_H = 15, GAP = 4;
+  var trackEnd = TRACK_X + TRACK_W;
+  // 时间轴（刻度与段的起止）映射到 [TRACK_X, trackEnd - 48]：轨道右端留出一个最小块宽，贴着右边界的最新段
+  // 也保有 48px、不再收窄（#1046 评审）。 / The time axis (ticks and segment starts) maps onto
+  // [TRACK_X, trackEnd - 48]: the track's right end keeps one min block width, so even the newest segment
+  // hugging the boundary keeps its 48px instead of being narrowed (#1046 review).
+  var SPAN_W = TRACK_W - 48;
   var svg = document.createElementNS(SVGNS, "svg");
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", L.aria);
@@ -1949,19 +1979,46 @@ function drawTimeline(num, tl) {
   if (!isFinite(min) || !isFinite(max)) { min = 0; max = 60000; }
   if (max <= min) max = min + 60000;
   var y = segs.length > 0 ? 26 : 8;
-  // 顶部 5 个刻度：起 / 三档中间 / 止，按整轴比例写 dur。 / Five ticks up top: start / three middle steps /
-  // end, each labeled dur() by the full-axis ratio.
+  // 时刻轴刻度（#1046 验收标准 3）：只取整步长（1/5/10/15 分、0.5/1/2/3/6/12/24 小时），从能 ≤5 格铺满
+  // 轴长的最小步长挑，标轴起点的整倍数——标签永远是整值（30 分、2 小时），绝不出「2 小时 16 分」。
+  // 靠边的刻度只挪标签锚点（start / end），刻度位置本身不动。
+  // / Time-axis ticks (#1046 acceptance 3): whole steps only (1/5/10/15 min, 0.5/1/2/3/6/12/24 h), picking the
+  // smallest step that tiles the axis in at most five and labeling whole multiples from the axis start — a
+  // label is always a whole value (30 min, 2 h), never "2 h 16 min". Edge ticks only move their label anchor
+  // (start / end), the tick position itself never moves.
+  var TICK_STEPS = [60000, 300000, 600000, 900000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, 86400000];
+  function tickLabel(ms) {
+    var m = Math.round(ms / 60000);
+    if (m <= 0) return "0 " + UNITS.m;
+    var d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+    if (d > 0) {
+      if (h > 0) return d + " " + UNITS.d + " " + h + " " + UNITS.h;
+      return d + " " + UNITS.d;
+    }
+    if (h > 0) return mm > 0 ? h + " " + UNITS.h + " " + mm + " " + UNITS.m : h + " " + UNITS.h;
+    return mm + " " + UNITS.m;
+  }
   if (segs.length > 0) {
-    for (var i = 0; i < 5; i++) {
+    var spanMs = max - min;
+    var step = TICK_STEPS[TICK_STEPS.length - 1];
+    for (var ti = 0; ti < TICK_STEPS.length; ti++) {
+      if (spanMs / TICK_STEPS[ti] <= 5) { step = TICK_STEPS[ti]; break; }
+    }
+    // 轴长超过 24 小时 ×6（issue 跑了一个多月）时步长翻倍到铺满 ≤6 格为止——2 天、4 天仍是整值。
+    // / When the axis runs past 6×24h (an issue open for over a month) the step doubles until it tiles in at
+    // most six — 2 days, 4 days, still whole values.
+    while (spanMs / step > 6) step *= 2;
+    for (var tv = min; tv <= max; tv += step) {
       var tick = document.createElementNS(SVGNS, "text");
-      tick.setAttribute("x", String(TRACK_X + (TRACK_W * i) / 4));
+      var tx = TRACK_X + ((tv - min) / spanMs) * SPAN_W;
+      tick.setAttribute("x", String(tx));
       tick.setAttribute("y", "16");
       var anchor = "middle";
-      if (i === 0) anchor = "start";
-      else if (i === 4) anchor = "end";
+      if (tv === min || tx < TRACK_X + 40) anchor = "start";
+      else if (tx > TRACK_X + SPAN_W - 48) anchor = "end";
       tick.setAttribute("text-anchor", anchor);
       tick.setAttribute("class", "tl-tick");
-      tick.textContent = dur(((max - min) * i) / 4);
+      tick.textContent = tickLabel(tv - min);
       svg.appendChild(tick);
     }
   }
@@ -1990,7 +2047,7 @@ function drawTimeline(num, tl) {
       // segments are already newest-first; j > 0 draws one step shorter and fainter (§5's retry stack).
       rows.forEach(function (s, j) {
         var h = j === 0 ? ROW_H : OLD_H;
-        drawSeg(g, s, y, h, count, j > 0, L, min, max, TRACK_X, TRACK_W, ROW_H, num);
+        drawSeg(g, s, y, h, count, j > 0, L, min, max, TRACK_X, SPAN_W, trackEnd, num);
         y += h + GAP;
       });
       y -= GAP;
@@ -2008,9 +2065,13 @@ function drawTimeline(num, tl) {
     cnt.setAttribute("y", String(y0 + 21));
     cnt.setAttribute("text-anchor", "end");
     cnt.setAttribute("class", "tl-total");
-    cnt.textContent = rows.length > 0 ? L.times.replace("{n}", String(count)) : "—";
     g.appendChild(tot);
-    g.appendChild(cnt);
+    // 没段的泳道右列只写一个「—」，次数行不画（#1046 验收标准 3）。 / A lane without segments writes a single
+    // "—" in the right column and skips the count line (#1046 acceptance 3).
+    if (rows.length > 0) {
+      cnt.textContent = L.times.replace("{n}", String(count));
+      g.appendChild(cnt);
+    }
     y += 8;
     if (li < lanes.length - 1) {
       y += 3;
@@ -2025,8 +2086,36 @@ function drawTimeline(num, tl) {
     }
     svg.appendChild(g);
   });
-  svg.setAttribute("viewBox", "0 0 760 " + String(y + 2));
+  // 出图按实际宽（#1046 验收标准 2）：width 属性兜底，viewBox 宽 = W，坐标 1:1 不缩放。
+  // / Drawing at the real width (#1046 acceptance 2): the width attribute is the fallback, the viewBox width
+  // is W, coordinates render 1:1 with no scaling.
+  svg.setAttribute("width", String(W));
+  svg.setAttribute("viewBox", "0 0 " + String(W) + " " + String(y + 2));
   host.appendChild(svg);
+  tlLastW = W;
+}
+// 卡片显示 / 窗口变宽窄时按新宽重画（#1046 验收标准 2）：宽度没变（高度变化不算）或拿不到（卡片还藏着，
+// clientWidth 0）都不动；没这个 API 的环境退回不重画——首帧已按当时宽画过。tlLastW 由 drawTimeline 维护，
+// 观察器自己的重画不再触发重画。
+// Redraws at the new width when the card shows or the window resizes (#1046 acceptance 2): an unchanged width
+// (height-only changes don't count) or an unavailable one (the card still hidden, clientWidth 0) does nothing;
+// without the API the fallback is no redraw — the first frame already drew at the width it had. tlLastW is
+// maintained by drawTimeline so the observer's own redraws don't retrigger.
+var tlRO = null;
+var tlLastW = -1;
+function tlRedrawOnResize() {
+  var host = document.getElementById("tl-svg");
+  if (host === null) return;
+  var w = host.clientWidth;
+  if (w === tlLastW || !(w > 0)) return;
+  if (routedIssue === null || tlCache[routedIssue] == null) return;
+  tlLastW = w;
+  drawTimeline(routedIssue, tlCache[routedIssue]);
+}
+if (typeof ResizeObserver !== "undefined" && tlRO === null) {
+  tlRO = new ResizeObserver(tlRedrawOnResize);
+  var tlHost = document.getElementById("tl-svg");
+  if (tlHost !== null) tlRO.observe(tlHost);
 }
 // 该泳道有起止段的总宽（没有就 0，右列写 —）。 / The lane's total span width (0 without one, the right column writes —).
 function s0Span(rows) {
@@ -2036,21 +2125,36 @@ function s0Span(rows) {
   });
   return ms;
 }
-// 画一段：色块（最小宽 48，右缘收敛进轨道）+ 左 3px 状态条 + 失败 ✕ + 重试 #N + 进行中右端虚线；
-// title 与 aria-label 写「泳道 第N次 · 状态 · 耗时/时刻（近似）」。 / Draws one segment: the block (minimum
-// width 48, its right edge pulled back into the track) + the left 3px status bar + the failure ✕ + the retry #N
-// + the running segment's dashed right edge; title and aria-label carry "lane attempt-N · status · duration/moment (approx)".
+// 画一段：实心块（最小宽 48——时间轴在轨道右端留出一个块宽（SPAN_W），贴右边界也保有 48、不收窄，更不挪
+// 标记本身：轴上的位置是数据）或点段菱形（10px 方块转 45°，不占 48 实心块，#1046 验收标准 2）+ 左 3px 状态条
+// （点段没有）+ 失败 ✕ + 重试 #N（失败块挪块外右侧，贴右边界翻到左侧，不压斜纹和 ✕）+ 进行中右端虚线；
+// title 与 aria-label 写「泳道 第N次 · 状态 · 耗时/时刻（近似）」。
+// / Draws one segment: a solid block (48 minimum — the time axis keeps one block width at the track's right
+// end (SPAN_W), so even a segment hugging the boundary holds its 48px, never narrowed, and the marker itself
+// never moves: its axis position is the data) or a point diamond (a 10px square rotated 45°, never a 48px
+// solid block, #1046 acceptance 2) + the left 3px status bar (no bar on points) + the failure ✕ + the retry #N
+// (a failed block's goes outside the block on the right, flipping left near the boundary, never over the hatch
+// or the ✕) + the running segment's dashed right edge; title and aria-label carry "lane attempt-N · status ·
+// duration/moment (approx)".
 // 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
 // tables, no nested ternaries).
 var SEG_CLS = { failed: "fail", running: "running", done: "done" };
 var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)" };
-function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW_H, num) {
+function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trackEnd, num) {
   var t0 = s.start !== null ? s.start : s.end;
-  var fx = TRACK_X + ((t0 - min) / (max - min)) * TRACK_W;
-  var fw = Math.max(48, ((s.end - t0) / (max - min)) * TRACK_W);
-  if (fx + fw > TRACK_X + TRACK_W) fx = TRACK_X + TRACK_W - fw;
+  var fx = TRACK_X + ((t0 - min) / (max - min)) * SPAN_W;
   if (fx < TRACK_X) fx = TRACK_X;
+  var point = s.point === true;
+  var cy = y + h / 2;
   var cls = "seg " + (SEG_CLS[s.status] || "done");
+  var fw = 0;
+  if (point) {
+    // 点段（无时长：开 PR、独立失败点）画 10px 菱形（方块绕中心转 45°）。 / A point (no duration: open-PR,
+    // a standalone failure) draws a 10px diamond (a square rotated 45° about its center).
+    cls += " seg-point";
+  } else {
+    fw = Math.max(48, ((s.end - t0) / (max - min)) * SPAN_W);
+  }
   if (old) cls += " retry-old";
   // 有日志的段可点开（§8）：Tab 聚焦、Enter 展开；没有 log 的段不可点也不进 Tab 序。 / A segment with a log
   // opens on click (§8): Tab focuses it, Enter expands; a segment without a log is inert and never enters the
@@ -2058,14 +2162,23 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
   var clickable = s.log !== null;
   if (clickable) cls += " clickable";
   var r = document.createElementNS(SVGNS, "rect");
-  r.setAttribute("x", String(fx));
-  r.setAttribute("y", String(y));
-  r.setAttribute("width", String(fw));
-  r.setAttribute("height", String(h));
-  r.setAttribute("rx", "4");
+  if (point) {
+    r.setAttribute("x", String(fx - 5));
+    r.setAttribute("y", String(cy - 5));
+    r.setAttribute("width", "10");
+    r.setAttribute("height", "10");
+    r.setAttribute("rx", "2");
+    r.setAttribute("transform", "rotate(45 " + String(fx) + " " + String(cy) + ")");
+  } else {
+    r.setAttribute("x", String(fx));
+    r.setAttribute("y", String(y));
+    r.setAttribute("width", String(fw));
+    r.setAttribute("height", String(h));
+    r.setAttribute("rx", "4");
+  }
   r.setAttribute("class", cls);
-  // 点段（start 为 null）没有可靠时长，写时刻；有起止写精确耗时。 / A point (null start) has no trustworthy
-  // duration and shows its moment; a span shows the exact duration.
+  // 点段没有可靠时长，写时刻；有起止写精确耗时。 / A point has no trustworthy duration and shows its moment;
+  // a span shows the exact duration.
   var line = tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt)) + " · " + (L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
   var title = document.createElementNS(SVGNS, "title");
   title.textContent = line;
@@ -2091,33 +2204,57 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
       }
     });
   }
-  var bar = document.createElementNS(SVGNS, "rect");
-  bar.setAttribute("x", String(fx));
-  bar.setAttribute("y", String(y + 1));
-  bar.setAttribute("width", "3");
-  bar.setAttribute("height", String(h - 2));
-  bar.setAttribute("fill", SEG_FILL[s.status] || "var(--ok)");
   parent.appendChild(r);
-  parent.appendChild(bar);
+  if (!point) {
+    var bar = document.createElementNS(SVGNS, "rect");
+    bar.setAttribute("x", String(fx));
+    bar.setAttribute("y", String(y + 1));
+    bar.setAttribute("width", "3");
+    bar.setAttribute("height", String(h - 2));
+    bar.setAttribute("fill", SEG_FILL[s.status] || "var(--ok)");
+    parent.appendChild(bar);
+  }
   if (s.status === "failed") {
     var mark = document.createElementNS(SVGNS, "text");
-    mark.setAttribute("x", String(fx + 8));
-    mark.setAttribute("y", String(y + h - 6));
+    // 点段的 ✕ 贴在菱形右侧、垂直居中；实心块的 ✕ 留在块内左上。 / A point's ✕ sits just right of the
+    // diamond, vertically centered; a block's ✕ keeps its spot at the block's top left.
+    mark.setAttribute("x", String(point ? fx + 10 : fx + 8));
+    mark.setAttribute("y", String(point ? cy + 4 : y + h - 6));
     mark.setAttribute("class", "tl-x");
     mark.textContent = "✕";
     parent.appendChild(mark);
   }
-  // 重试叠放才标 #N（最新 #2 在上、旧的 #1 更矮更淡）。 / The #N labels appear only on a retry stack (the
-  // newest #2 on top, the older #1 shorter and fainter).
+  // 重试叠放才标 #N（最新 #2 在上、旧的 #1 更矮更淡）。失败块的 #N 挪到块外右侧（贴右边界翻到块左侧），
+  // 不压斜纹和 ✕；点段的 #N 贴着菱形（失败点排在 ✕ 后），靠右边界时只挪标签到左侧（菱形半对角线约 7px，
+  // 左翻留 10px 才压不到）——菱形本身不动。
+  // / The #N labels appear only on a retry stack (the newest #2 on top, the older #1 shorter and fainter). A
+  // failed block's #N moves outside the block on the right (flipping to the block's left near the right
+  // boundary), never over the hatch or the ✕; a point's #N sits beside its diamond (after the ✕ when failed),
+  // and only the label flips left near the boundary (the diamond's half-diagonal is ~7px, so the flip keeps
+  // 10px — the first gap that clears it) — the diamond itself never moves.
   if (count > 1) {
     var rn = document.createElementNS(SVGNS, "text");
-    rn.setAttribute("x", String(fx + (s.status === "failed" ? 22 : 8)));
-    rn.setAttribute("y", String(y + h - 6));
+    var nx, ny, na = "start";
+    if (point) {
+      nx = s.status === "failed" ? fx + 26 : fx + 10;
+      ny = cy + 4;
+      if (nx + 24 > trackEnd) { nx = fx - 10; na = "end"; }
+    } else if (s.status === "failed") {
+      nx = fx + fw + 4;
+      ny = y + h - 6;
+      if (nx + 24 > trackEnd) { nx = fx - 4; na = "end"; }
+    } else {
+      nx = fx + 8;
+      ny = y + h - 6;
+    }
+    rn.setAttribute("x", String(nx));
+    rn.setAttribute("y", String(ny));
+    rn.setAttribute("text-anchor", na);
     rn.setAttribute("class", "tl-att-num" + (old ? " tl-att-old" : ""));
     rn.textContent = "#" + s.attempt;
     parent.appendChild(rn);
   }
-  if (s.status === "running") {
+  if (s.status === "running" && !point) {
     var live = document.createElementNS(SVGNS, "line");
     live.setAttribute("x1", String(fx + fw));
     live.setAttribute("x2", String(fx + fw));
