@@ -864,11 +864,13 @@ var inboxTimers = Object.create(null);
 var inboxSeen = null;
 // 已提交待确认的决定（#1008）：行键 → 提交时刻。提交成功立刻记、立即重绘把行换成「已提交」禁用态（不做
 // 乐观删除——议题没真的摘标签前不藏行）；快照里该项消失且这次拉取晚于提交时刻才确认（confirmInboxPending），
-// 刷新页面不丢。无原型对象：键里有来自快照的议题号。 / Submitted decisions awaiting confirmation (#1008): row
+// 只在页面内存里：刷新页面后待确认状态丢失，行恢复成「做决定」（服务端 decided / 409 兜底防重复发）。无原型
+// 对象：键里有来自快照的议题号。 / Submitted decisions awaiting confirmation (#1008): row
 // key → submit time. Noted the moment a submit succeeds, redrawing at once to swap the row to the disabled
 // "submitted" state (no optimistic removal — the row never hides before the labels are really off); confirmed
-// only when the item is gone from a snapshot fetched after the submit (confirmInboxPending), surviving a reload.
-// A prototype-less object: keys carry issue numbers from the snapshot.
+// only when the item is gone from a snapshot fetched after the submit (confirmInboxPending). It lives in page
+// memory only: a reload loses the pending state and the row reverts to "decide" (the server's decided / 409 guards
+// against a duplicate post). A prototype-less object: keys carry issue numbers from the snapshot.
 var inboxPending = Object.create(null);
 // 按行键找行：遍历子节点比 data-row-key，不把键拼进任何选择器；行上写的是 focusRow 加了 "inbox:" 前缀的键
 // （不和其他面板撞），这里拿同一个串比。 / Find a row by key: walk the children comparing data-row-key, never
