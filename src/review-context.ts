@@ -178,13 +178,35 @@ export const reviewContext = (input: ReviewContextInput, opts: ReviewContextOpts
 export const MAX_REFS = 5;
 
 /**
+ * `#数字` 像不像议题号：号码为 0 或以 0 开头（#0、#007）、`#` 前紧挨 [A-Za-z0-9&/]（HTML 实体 &#123;、URL
+ * 片段）或号码后紧挨 [A-Za-z0-9]（#1F2B40 这类色值）、或 3/6/8 位且两侧都是反引号（`#475569` 这类色值）
+ * 的都不算——误识别每次打一行读取失败的警告，还占 MAX_REFS 名额挤掉真引用（#1038）。「字母数字」只按
+ * ASCII 判断，中文正文里 #12父议题、#34。 照常算引用。
+ * Whether a #digits match looks like an issue ref: no when the number is 0 or has a leading zero (#0, #007), when
+ * the char before # is [A-Za-z0-9&/] (HTML entities like &#123;, URL fragments) or the char after the digits is
+ * [A-Za-z0-9] (color values like #1F2B40), or when it is 3/6/8 digits wrapped in backticks (`#475569`) — false
+ * positives cost a read-failed warning line each and a MAX_REFS slot that squeezes out real refs (#1038). Letters
+ * and digits mean ASCII only, so #12父议题 or #34。 in Chinese bodies still counts as a reference.
+ */
+export const looksLikeIssueRef = (body: string, index: number, digits: string): boolean => {
+  if (digits === "0" || digits.startsWith("0")) return false;
+  const before = index > 0 ? body[index - 1]! : "";
+  const after = body[index + 1 + digits.length] ?? "";
+  if (/[A-Za-z0-9&/]/.test(before) || /[A-Za-z0-9]/.test(after)) return false;
+  if ((digits.length === 3 || digits.length === 6 || digits.length === 8) && before === "`" && after === "`") return false;
+  return true;
+};
+
+/**
  * 正文里引用的议题号（#n）：先取 `## Parent` 一节的（prep 拆出的父子关系是评审最常用的上下文，guides 的
  * parentMentions 去过重），再扫整份正文（What to build、Implementation guide 里的引用也算——评审没有 token
- * 自己读，拍板来源和相邻议题都得注入）。去重、去掉本议题之后才截前 MAX_REFS 个。
+ * 自己读，拍板来源和相邻议题都得注入；不像议题号的写法先经 looksLikeIssueRef 过滤）。去重、去掉本议题之后
+ * 才截前 MAX_REFS 个。
  * Issue numbers (#n) referenced in the body: those in the `## Parent` section come first (the parent-child relation
  * prep writes is the review's most-used context, deduped by guide's parentMentions), then the whole body is scanned
  * (mentions in What to build and Implementation guide count too — the review has no token to read them itself, so
- * decision sources and adjacent tickets must be injected). Deduped, minus this ticket, then truncated to MAX_REFS.
+ * decision sources and adjacent tickets must be injected; lookalikes are filtered by looksLikeIssueRef first).
+ * Deduped, minus this ticket, then truncated to MAX_REFS.
  */
 export const referencedIssues = (body: string, self: string): string[] => {
   const mine = self.replace(/^#/, "");
@@ -200,6 +222,8 @@ export const referencedIssues = (body: string, self: string): string[] => {
   for (const m of body.matchAll(/#(\d+)/g)) {
     if (ids.length >= MAX_REFS) break;
     const id = m[1]!;
+    // 拿不到命中位置就没法判断上下文，按不像引用处理（fail-closed）。 / Without the match position the context is unknowable; treat it as not a ref (fail-closed).
+    if (m.index === undefined || !looksLikeIssueRef(body, m.index, id)) continue;
     if (id === mine || seen.has(id)) continue;
     seen.add(id);
     ids.push(id);
