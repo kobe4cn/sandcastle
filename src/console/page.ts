@@ -1,5 +1,5 @@
 // 控制台页面（sandpipe ui，ADR 0018 / 0020）：第二期外壳——左侧导航（总览 / 议题 / 依赖图 / 趋势 / 设置）、
-// 顶部常驻状态条（控制器三态、运行中 N/max、限额、刷新于 N 秒前、SSE 实时 / 重连中）、主区按 URL hash 切换
+// 顶部常驻状态条（控制器三态、运行中 N/max、限额、断开或超 5 秒没推送才显示的「刷新于 N 秒前」、SSE 实时 / 重连中）、主区按 URL hash 切换
 // （认不出的 hash 回总览；#/issues 列快照里队列与待办涉及的议题，#/issue/<n> 显示单个议题的队列状态、待办
 // 和在跑交付，外加进页面时向 /api/timeline/<n> 取一次、手绘 SVG 的七条泳道时间线）；第一版的运行、待办、队列、用量 / 限额面板在总览，依赖图 / 趋势 / 设置仍是
 // 空状态占位。交互：⌘K / Ctrl+K 命令面板（页面 + 议题，子串 / 子序列模糊匹配）、j / k 行焦点 + Enter 主动作、
@@ -497,8 +497,19 @@ var QUEUE_STATE = {
 // 展开着的门槛日志尾部按议题号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
 var expanded = Object.create(null);
 var last = null;
-// 最近一次快照的时刻，「刷新于 N 秒前」从这里起算。 / The latest snapshot's moment; "refreshed N seconds ago" counts from it.
-var lastAt = null;
+// 超过这么久没收到推送就不再算实时，「刷新于 N 秒前」整项露出（服务端每 2 秒推一次，5 秒 = 漏了两帧还多）。
+// Past this long without a frame we're no longer live and the "refreshed N seconds ago" entry shows (the server
+// pushes every 2s, so 5s means two missed frames and more).
+var STALE_MS = 5000;
+// SSE 是否已连上（onopen 置真、onerror 置假）：不能用「sseDownAt === null」代替，首次 onopen 之前它也是 null。
+// Whether SSE is connected (true on open, false on error): "sseDownAt === null" won't do — it is also null
+// before the first open.
+var connected = false;
+// 最近一次收到推送的时刻（onmessage 解析成功、show 之后写，不在 renderStrip 里写——行展开回调会重跑它，把
+// 点击误判成刚收到）：「刷新于 N 秒前」从这里起算。 / The moment the last frame arrived (written in onmessage
+// after it parses and renders, not in renderStrip — the row-expand callback re-runs that and would mistake a
+// click for a fresh frame): "refreshed N seconds ago" counts from it.
+var recvAt = null;
 // SSE 断开的时刻（onopen 清掉）：tickAgo 据此在 10 秒后顶「数据过期」横幅。 / When SSE went down (cleared by
 // onopen): tickAgo raises the "data stale" banner 10 seconds after it.
 var sseDownAt = null;
@@ -1648,12 +1659,13 @@ function showTables(snap) {
   });
 }
 // 状态条：控制器三态（图标 + 文字 + 色）、运行中 N/max（max 是项目 maxParallel，读不到显示 —）、限额状态
-//（有生效中的限额显示最早恢复时间，否则「无限额」）、「刷新于 N 秒前」。租约的 pid / host 放悬停提示和总览
-// 的 lease 行，状态条只写状态本身（§7：精确信息放 title）。
+//（有生效中的限额显示最早恢复时间，否则「无限额」）、「刷新于 N 秒前」（只在断开或超 5 秒没推送时显示，
+// 见 tickAgo）。租约的 pid / host 放悬停提示和总览的 lease 行，状态条只写状态本身（§7：精确信息放 title）。
 // The status strip: the controller's three states (icon + text + color), running N/max (max is the project's
 // maxParallel, — when unreadable), the limits state (the earliest reset time while a limit is in force, "no
-// limit" otherwise), and "refreshed N seconds ago". The lease's pid / host go into the hover tip and the
-// overview's lease line — the strip itself carries just the state (§7: precise details in the title).
+// limit" otherwise), and "refreshed N seconds ago" (shown only while disconnected or stale past 5s — tickAgo).
+// The lease's pid / host go into the hover tip and the overview's lease line — the strip itself carries just
+// the state (§7: precise details in the title).
 function renderStrip(snap) {
   var c = CTRL[snap.controller] || CTRL.otherHost;
   document.getElementById("controller-use").setAttribute("href", "#" + c.icon);
@@ -1681,15 +1693,28 @@ function renderStrip(snap) {
     ls.className = "t-warn";
   }
   document.getElementById("stat-ago").setAttribute("title", snap.at);
-  lastAt = Date.parse(snap.at);
+  // 不在这里写 recvAt：renderStrip 会被行展开回调的 show(last) 重跑，写在这里会把点击误判成「刚收到」。
+  // recvAt is not written here: renderStrip re-runs via the row-expand callback's show(last), which would mistake
+  // a click for "just received".
   tickAgo();
 }
-// 「刷新于 N 秒前」每秒走动：从快照时刻起算，时钟拨回（历史回放等）时停在 0。 / "Refreshed N seconds ago"
-// ticks every second from the snapshot's moment, clamped at 0 if the clock moves backwards (a replay and the like).
+// 「刷新于 N 秒前」只在不新鲜时显示：SSE 连着且 5 秒内收到过推送就整项隐藏（旁边的 SSE 信号已写着「实时」）；
+// 断开或超过 5 秒没推送时显示，N 从最后一次收到推送起算、每秒递增，还没收到过推送显示「–」。时钟拨回时停在 0。
+// "Refreshed N seconds ago" shows only while stale: with SSE up and a frame within 5s the whole entry hides (the
+// SSE signal next to it already says Live); when disconnected or past 5s without a frame it shows, N counting up
+// every second from the last received frame, "–" before the first one. Clamped at 0 if the clock moves backwards.
 function tickAgo() {
-  if (lastAt === null || isNaN(lastAt)) return;
-  var s = Math.max(0, Math.floor((Date.now() - lastAt) / 1000));
-  document.getElementById("ago").textContent = String(s);
+  if (connected && recvAt !== null && Date.now() - recvAt <= STALE_MS) {
+    document.getElementById("stat-ago").hidden = true;
+  } else {
+    document.getElementById("stat-ago").hidden = false;
+  }
+  if (recvAt === null) {
+    document.getElementById("ago").textContent = "–";
+  } else {
+    var s = Math.max(0, Math.floor((Date.now() - recvAt) / 1000));
+    document.getElementById("ago").textContent = String(s);
+  }
   // SSE 断开超过 10 秒顶琥珀「数据过期」横幅，重连（onopen 清 sseDownAt）后下一秒收起。 / SSE down past 10
   // seconds raises the amber "data stale" banner; the second after reconnecting (onopen clears sseDownAt) it lowers.
   document.getElementById("banner-stale").hidden = sseDownAt === null || Date.now() - sseDownAt <= 10000;
@@ -2055,6 +2080,7 @@ applyTheme();
 route();
 var es = new EventSource("/events");
 es.onopen = function () {
+  connected = true;
   sseDownAt = null;
   sseState(true);
 };
@@ -2062,10 +2088,16 @@ es.onerror = function () {
   // 记下断开时刻；已在等就不动（重连失败不刷新计时）。 / Note the disconnect moment; while already waiting leave
   // it (a failed reconnect doesn't restart the clock).
   if (sseDownAt === null) sseDownAt = Date.now();
+  connected = false;
   sseState(false);
+  // 马上重算一次：断开立刻露出「刷新于 N 秒前」，不等下一秒的定时器。 / Recompute right away: "refreshed N
+  // seconds ago" shows the moment we drop, without waiting for the next 1s tick.
+  tickAgo();
 };
 es.onmessage = function (m) {
-  try { show(JSON.parse(m.data)); } catch (e) { /* 坏帧丢掉 / drop a bad frame */ }
+  // 解析成功并画完才记「刚收到」（写法见 recvAt 的声明）。 / Mark "just received" only after the frame parses and
+  // renders (see recvAt's declaration for why not inside show).
+  try { show(JSON.parse(m.data)); recvAt = Date.now(); } catch (e) { /* 坏帧丢掉 / drop a bad frame */ }
 };
 sseState(false);
 </script>

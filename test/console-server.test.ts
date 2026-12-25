@@ -199,8 +199,9 @@ describe("startConsole", () => {
     // hash 为空（302 跳回 / 后）时用 replaceState 补写 #/overview，不多一条历史记录。 / With an empty hash (after the
     // 302 back to /) replaceState fills in #/overview without adding a history entry.
     expect(page).toContain('if (location.hash === "" || location.hash === "#") history.replaceState(null, "", "#/overview");');
-    // 状态条：控制器、运行中 N/max、限额、刷新于 N 秒前（每秒走动）、SSE，加主题按钮。 / The strip: the
-    // controller, running N/max, limits, refreshed-N-seconds-ago (ticking every second), SSE — plus the theme button.
+    // 状态条：控制器、运行中 N/max、限额、刷新于 N 秒前（仅断开或超 5 秒未推送时显示）、SSE，加主题按钮。 / The strip:
+    // the controller, running N/max, limits, refreshed-N-seconds-ago (shown only while disconnected or stale past 5s),
+    // SSE — plus the theme button.
     for (const id of ["strip", "stat-controller", "stat-running", "run-count", "run-max", "stat-limits", "limits-stat", "stat-ago", "ago", "stat-sse", "sse", "theme-btn"]) {
       expect(page).toContain(`id="${id}"`);
     }
@@ -211,6 +212,36 @@ describe("startConsole", () => {
     // 总览默认显示，其余四页先藏起来。 / The overview shows by default; the other four pages start hidden.
     expect(page).toContain('<section data-route="overview" id="route-overview">');
     for (const r of ["issues", "deps", "trends", "settings"]) expect(page).toContain(`<section data-route="${r}" id="route-${r}" hidden>`);
+  });
+
+  it("状态条「刷新于 N 秒前」只在断开或超过 5 秒没收到推送时显示（#1026 验收标准 1）", () => {
+    const page = consolePage();
+    // 阈值是具名常量 5 秒。 / The threshold is a named constant, 5 seconds.
+    expect(page).toContain("var STALE_MS = 5000;");
+    // 新鲜的判据：SSE 已连上且距上次收到推送不超过 5 秒，此时整项隐藏；否则显示。 / Fresh means SSE connected
+    // and the last frame within 5s: the whole entry hides; otherwise it shows.
+    expect(page).toContain("if (connected && recvAt !== null && Date.now() - recvAt <= STALE_MS) {");
+    expect(page).toContain('document.getElementById("stat-ago").hidden = true;');
+    expect(page).toContain('document.getElementById("stat-ago").hidden = false;');
+    // recvAt 只在 onmessage 解析成功、show 之后写，不在 renderStrip 里写（行展开回调会重跑它）。 / recvAt is
+    // written only in onmessage after the frame parses and renders, never in renderStrip (which the row-expand
+    // callback re-runs).
+    const onmessage = page.slice(page.indexOf("es.onmessage"), page.indexOf("sseState(false);", page.indexOf("es.onmessage")));
+    expect(onmessage).toContain("recvAt = Date.now();");
+    const renderStrip = page.slice(page.indexOf("function renderStrip"), page.indexOf("function tickAgo"));
+    expect(renderStrip).not.toContain("recvAt =");
+    expect(renderStrip).toContain('document.getElementById("stat-ago").setAttribute("title", snap.at);');
+    // 旧的「从快照时刻起算」变量已改名换义。 / The old "count from the snapshot moment" variable is renamed away.
+    expect(page).not.toContain("lastAt");
+    // onerror 设 connected = false 并立刻重算一次（断开马上露出「刷新于」）；onopen 设回 true。 / onerror clears
+    // connected and recomputes right away ("refreshed" shows the moment we drop); onopen sets it back.
+    const onerror = page.slice(page.indexOf("es.onerror"), page.indexOf("es.onmessage"));
+    expect(onerror).toContain("connected = false;");
+    expect(onerror).toContain("tickAgo();");
+    const onopen = page.slice(page.indexOf("es.onopen"), page.indexOf("es.onerror"));
+    expect(onopen).toContain("connected = true;");
+    // 每秒一跳的定时器保留，数字自然递增。 / The 1s ticker stays, so the number counts up by itself.
+    expect(page).toContain("setInterval(tickAgo, 1000)");
   });
 
   it("四块面板（运行、待办、队列、用量 / 限额）都迁进了总览区块（#1005 验收标准 1）", () => {
