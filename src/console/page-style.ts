@@ -16,8 +16,10 @@
 /** 控制台页面的完整样式（内联进 <style>）。 / The console page's full stylesheet (inlined into <style>). */
 export function consoleStyle(): string {
   return `
-/* token：浅色是默认，深色两份内容相同（不用预处理就得写两遍）。 / Tokens: light is the default; the two dark
-   blocks are identical (written twice for want of preprocessing). */
+/* token：浅色是默认，深色两份内容相同（不用预处理就得写两遍）。深色非文字 token 按 §9 对 --surface / --bg
+   ≥ 3:1，分隔线因此比常见深色主题亮一档，是有意的。 / Tokens: light is the default; the two dark blocks are
+   identical (written twice for want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1 against
+   --surface / --bg, so dividers sit a notch brighter than typical dark themes — intentional. */
 :root {
   --bg:#F8FAFC; --surface:#FFFFFF; --surface-2:#F1F5F9; --fg:#0F172A; --muted:#64748B; --border:#E2E8F0; --border-strong:#CBD5E1;
   --action:#DC2626; --warn:#B45309; --running:#2563EB; --ok:#15803D; --idle:#64748B;
@@ -29,19 +31,19 @@ export function consoleStyle(): string {
   color-scheme:light;
 }
 :root[data-theme="dark"] {
-  --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#1F2B40; --border-strong:#2C3B55;
+  --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#64748B; --border-strong:#74839C;
   --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
   --on-action:#0B1220; --focus:#60A5FA;
-  --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#475569;
+  --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
   color-scheme:dark;
 }
 @media (prefers-color-scheme: dark) {
   /* 跟随系统时的深色：手动钉成 light 的不覆盖。 / Dark while following the system: a manual light pin wins. */
   :root:not([data-theme="light"]) {
-    --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#1F2B40; --border-strong:#2C3B55;
+    --bg:#0B1220; --surface:#111A2B; --surface-2:#172235; --fg:#E2E8F0; --muted:#94A3B8; --border:#64748B; --border-strong:#74839C;
     --action:#F87171; --warn:#FBBF24; --running:#60A5FA; --ok:#4ADE80; --idle:#94A3B8;
     --on-action:#0B1220; --focus:#60A5FA;
-    --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#475569;
+    --chart-1:#60A5FA; --chart-2:#22D3EE; --chart-3:#A78BFA; --chart-4:#94A3B8; --chart-5:#64748B;
     color-scheme:dark;
   }
 }
