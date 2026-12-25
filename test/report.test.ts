@@ -160,7 +160,7 @@ describe("renderReport", () => {
     saveEvents(root, [ev({ issue: "12", delivery: d, attempt: 1, class: "resource", reason: "ticket budget exceeded" })]);
     const { html } = renderReport(buildDeliveryIndex(root, "12"), { root, outDir: outDir(root) });
     expect(html).toContain("资源超限");
-    expect(html).toContain("单票预算超限");
+    expect(html).toContain("单个议题预算超限");
     expect(html).not.toContain("ticket budget exceeded");
   });
 

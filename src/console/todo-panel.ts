@@ -1,6 +1,6 @@
 // 控制台（sandpipe ui，ADR 0018）的待办面板：后台每 2 分钟（可注入）调一次 gather 复用 sandpipe todo 的
 // gatherTodoInput / buildTodo（不另写查询），清单连同拉取时间缓存在进程里，state() 只读缓存——打开页面、
-// 刷新 SSE 都不会触发额外的平台调用。gather 是同步的（execFileSync 四次列票加 PR 查询），只在定时器回调里跑，
+// 刷新 SSE 都不会触发额外的平台调用。gather 是同步的（execFileSync 四次列议题加 PR 查询），只在定时器回调里跑，
 // 创建时不自动首拉（ui 在打印链接后用 setImmediate 触发，测试直接调 refresh()）；抛错接住不外传——保留旧
 // items 和 fetchedAt，原因脱敏后截 300 进 error，页面照常显示旧数据加「拉取失败」。定时器 unref()：面板不挡
 // 进程自然退出。

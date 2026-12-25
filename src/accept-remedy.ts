@@ -85,7 +85,7 @@ export type RemedyDeps = {
 };
 
 /**
- * 补救后复审用的 diff 命令（给下一张接线的子票）：remerge-diff 只看合并提交里冲突是怎么解的，不重放两边的
+ * 补救后复审用的 diff 命令（给下一个接线的子议题）：remerge-diff 只看合并提交里冲突是怎么解的，不重放两边的
  * 原有改动。
  * The diff command for the remedy's re-review (for the next wiring sub-ticket): remerge-diff shows only how the
  * conflicts were resolved in the merge commit, not both sides' pre-existing changes.
@@ -257,7 +257,7 @@ export async function runConflictRemedy(deps: RemedyDeps, c: PrAcceptCandidate, 
   try {
     outcome = await steps();
   } catch (err) {
-    // 注入依赖的意外失败也不抛出去（票的约定：不抛异常），兜底成 failed。
+    // 注入依赖的意外失败也不抛出去（议题的约定：不抛异常），兜底成 failed。
     // An unexpected failure of an injected dependency never escapes either (the ticket's contract: no throwing); it bottoms out as failed.
     outcome = { kind: "failed", reason: deps.m.remedyUnexpected(String(err)) };
   } finally {
@@ -341,9 +341,9 @@ export function remedyComment(m: Messages, sha: string, r: RemedyResult, secrets
 
 /**
  * 这次 conflict 要不要补救（纯函数，#746，接线在 main.ts 的 acceptOne）：按顺序判四个条件——这个 head 已经
- * 补救过一次（remedyTried，#744 的标记评论记的）、分支正被 running 里的交付票占用（补救要占一个验收并发位，
- * 和交付票抢同一个 worktree 分支会打架）、沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交，
- * #761 决定仍跳过，支持 isolated 另开票；isolated provider 只能经 project.sandbox 配、必然同时是自定义沙箱，
+ * 补救过一次（remedyTried，#744 的标记评论记的）、分支正被 running 里的交付议题占用（补救要占一个验收并发位，
+ * 和交付议题抢同一个 worktree 分支会打架）、沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交，
+ * #761 决定仍跳过，支持 isolated 另开一个议题；isolated provider 只能经 project.sandbox 配、必然同时是自定义沙箱，
  * 所以要放在 customSandbox 之前判，否则它的文案永远打不出来）、项目用自定义 sandbox（挂载由它自己决定，
  * 按会话强制 minimal 也不生效，.git 可能可写——agent 写进 .git/config 的 core.fsmonitor / core.sshCommand /
  * credential.helper 等会在宿主机随后的 git 命令里执行，core.hooksPath=/dev/null 挡不住，见 #761）——
@@ -379,7 +379,7 @@ export function shouldRemedy(
     return {
       ok: false,
       why: t(
-        `  ↻ PR #${c.id} 的分支 ${c.branch} 正被别的交付票占用，本轮不补救`,
+        `  ↻ PR #${c.id} 的分支 ${c.branch} 正被别的交付议题占用，本轮不补救`,
         `  ↻ PR #${c.id}'s branch ${c.branch} is held by another delivery ticket; no remedy this pass`,
       ),
     };
@@ -387,7 +387,7 @@ export function shouldRemedy(
     return {
       ok: false,
       why: t(
-        `  ↻ PR #${c.id} 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开票）`,
+        `  ↻ PR #${c.id} 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开一个议题）`,
         `  ↻ PR #${c.id}'s sandbox provider is isolated (format-patch sync would drop the merge commit); no remedy (supporting isolated is a separate ticket)`,
       ),
     };

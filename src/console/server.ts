@@ -138,7 +138,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       return;
     }
     const q = u.searchParams.get("token");
-    // 写路由不换 cookie（本票 decided 评论 1）：带 ?token= 的 POST 一律 403，不走 302——写操作不该被一个只猜到
+    // 写路由不换 cookie（本议题 decided 评论 1）：带 ?token= 的 POST 一律 403，不走 302——写操作不该被一个只猜到
     // token 的请求顺手发出，也不能靠 URL 里的 token 完成。 / Write routes never mint a cookie (this ticket's
     // decided comment 1): a POST carrying ?token= always gets 403 instead of the 302 — a write must not be fired by
     // a request that only guessed the token, nor completed by a token sitting in a URL.
@@ -160,7 +160,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       return;
     }
     if (!tokenOk(cookieOf(req.headers.cookie), hash)) {
-      // 写路由 cookie 不过回 403（本票 decided 评论 1：验收标准的「任一不满足返回 403」），读路由照旧 401。
+      // 写路由 cookie 不过回 403（本议题 decided 评论 1：验收标准的「任一不满足返回 403」），读路由照旧 401。
       // A write route answers 403 on a failed cookie (this ticket's decided comment 1, the acceptance criterion's
       // "any of the three unmet gets 403"); reads keep the old 401.
       deny(res, writeRoute(u.pathname, req.method) ? 403 : 401, t("sandpipe ui：用启动时打印的链接打开", "sandpipe ui: open the link printed at startup"));

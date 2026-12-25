@@ -55,7 +55,7 @@ const recording = (effect?: () => void) => {
 };
 
 describe("s3Mirror", () => {
-  it("upload：同步该目录到 s3://<bucket>/<票>/<交付>/<尝试>/，无 prefix / region 时不带多余参数", () => {
+  it("upload：同步该目录到 s3://<bucket>/<议题>/<交付>/<尝试>/，无 prefix / region 时不带多余参数", () => {
     const root = tmp();
     const store = localArtifactStore(root);
     const dir = stocked(store.dir("326", "326-20261130030009", 2));
@@ -169,7 +169,7 @@ describe("s3Mirror", () => {
     expect(emptyPrefix.calls[0]![1][2]).toBe("s3://artifacts/");
   });
 
-  it("list：取每行最后一列、剥掉 prefix，只认 <票>/<交付>/<尝试>/manifest.json，同一尝试去重", () => {
+  it("list：取每行最后一列、剥掉 prefix，只认 <议题>/<交付>/<尝试>/manifest.json，同一尝试去重", () => {
     const root = tmp();
     const out = [
       "2026-11-30 03:00:09        123 prod/326/326-20261130030009/2/manifest.json",
@@ -185,7 +185,7 @@ describe("s3Mirror", () => {
     ]);
   });
 
-  it("list：票或尝试不是纯数字、交付 ID 带 .. 或 / 的 key 丢掉", () => {
+  it("list：议题或尝试不是纯数字、交付 ID 带 .. 或 / 的 key 丢掉", () => {
     const root = tmp();
     const out = [
       "2026-11-30 03:00:09        123 abc/326-20261130030009/2/manifest.json",

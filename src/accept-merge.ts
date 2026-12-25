@@ -4,7 +4,7 @@
 // 了，验的会必须是看到的会）；任何一步 git 跑不下来（fetch 挂、输出解析不出）也按 stale 处理——结论是
 // 「无法证明远端 head 还是这个」，宁可不合也不猜（fail-closed，同 browserStale 的口径）。有冲突只报冲突
 // 文件、不建任何分支（ADR 0017：冲突不复用 rebase 补救，见 #653）；干净时用 commit-tree 造合并提交（父顺序
-// base 在前、head 在后）、branch -f 指过去，不推送——分支只在本机，验收完由 dropTempMerge 删。本票只做
+// base 在前、head 在后）、branch -f 指过去，不推送——分支只在本机，验收完由 dropTempMerge 删。本议题只做
 // 库函数，不接进 main.ts（#657 的验收会话调）。
 // The local temp merge for PR acceptance (#707, ADR 0017): merges a PR's head into the up-to-date base as a
 // local-only temp branch for the acceptance session to test on — no checkout, no working-tree touch (merge-tree

@@ -1,7 +1,7 @@
-// 「需要人管」的运行级告警判定（#374 子票 4，#397）：磁盘不足（diskLow）、当天预算到上限（budget）、
+// 「需要人管」的运行级告警判定（#374 子议题 4，#397）：磁盘不足（diskLow）、当天预算到上限（budget）、
 // 连续调度失败（scheduleFailing）要不要发通知，全部抽成纯函数，主循环只负责调用（去重规则是 #374
 // 代拍板第 4 条）。去重靠状态变化，不靠带数字的文本——磁盘剩余字节、已用 token 每轮都不同，放进去
-// 就没有「文本没变」可言，会每轮重发。票 stuck、main-broken 已经在发，不在这里。#870 加 forge 额度：
+// 就没有「文本没变」可言，会每轮重发。议题 stuck、main-broken 已经在发，不在这里。#870 加 forge 额度：
 // 低到阈值（quotaLow / quotaAlert）只打终端 ⚠ 并放慢轮询，不发通知。
 // Run-level "needs a human" alert decisions (#374 child 4, #397): whether to notify about low disk (diskLow), the
 // day budget cap (budget) or repeated scheduling failures (scheduleFailing), all as pure functions with the main
@@ -43,7 +43,7 @@ export function diskAlert(prev: string | undefined, cur: string | undefined): st
 
 /**
  * 当天上限告警的去重判定：从没到上限变成到上限（`!prevHit && hit`）时才发；回到上限以下后再到上限会再发。
- * 单票上限不在这里——超了走 stuck 通知（#374 代拍板第 4 条）。
+ * 单个议题上限不在这里——超了走 stuck 通知（#374 代拍板第 4 条）。
  * The day-cap alert's dedup decision: sent only on the transition into the cap (`!prevHit && hit`); after dropping
  * below it, reaching it again sends again. The per-ticket cap isn't here — going over it goes through the stuck
  * notification (#374's delegated decision 4).

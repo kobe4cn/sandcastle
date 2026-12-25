@@ -19,7 +19,7 @@ const NOW = Date.parse("2026-12-23T07:00:00.000Z");
 /** 假秘密：失败原因里的值，断言脱敏后带不出去。 / A fake secret inside the failure reason, asserted gone after redaction. */
 const SECRET = "todo-e2e-secret-9931";
 
-/** 造一张票，只写 buildTodo 要读的字段（照 test/todo.test.ts 的 issue）。 / Make one ticket with only the fields buildTodo reads (after test/todo.test.ts's issue). */
+/** 造一个议题，只写 buildTodo 要读的字段（照 test/todo.test.ts 的 issue）。 / Make one ticket with only the fields buildTodo reads (after test/todo.test.ts's issue). */
 const issue = (number: number): ForgeIssue => ({
   number,
   title: `标题 ${number}`,
@@ -30,7 +30,7 @@ const issue = (number: number): ForgeIssue => ({
   assignees: [],
 });
 
-/** buildTodo 的一份最小输入（一张 stuck 票或全空）。 / A minimal buildTodo input (one stuck ticket, or all empty). */
+/** buildTodo 的一份最小输入（一个 stuck 议题或全空）。 / A minimal buildTodo input (one stuck ticket, or all empty). */
 const gatherInput = (number?: number) => ({
   issues: { stuck: number === undefined ? [] : [issue(number)], prOpen: [], needsTriage: [], mainBroken: [] },
   prs: [],
@@ -127,7 +127,7 @@ describe("todoPanelFor", () => {
     const viewerLogin = vi.fn<() => string>(() => {
       throw new Error("gh api user 临时失败");
     });
-    // 假 forge：只给面板会调到的读方法；票指派给 alice，范围 @me 解析成 alice 后应留下。 / A fake forge with only
+    // 假 forge：只给面板会调到的读方法；议题指派给 alice，范围 @me 解析成 alice 后应留下。 / A fake forge with only
     // the read methods the panel calls; the ticket is assigned to alice, so it stays once @me resolves to alice.
     const forge = {
       name: "github",

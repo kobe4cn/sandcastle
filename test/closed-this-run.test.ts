@@ -1,7 +1,7 @@
-// closed-this-run：本次运行里已合并 / 已认定关闭的票号集合，以及合并后主动关票的纯逻辑（#519）。
-// forge 的列表 / 搜索索引有滞后——PR 正文 `closes #n` 关票是异步的，下一轮调度仍可能把刚合并的票列成 OPEN，
-// 结果刚合并的票又占一个空位、白跑一次 implement。控制进程在内存里记住本次运行已合并的票，唯一的列票入口
-// 统一过滤；合并成功后由控制进程主动关票，不再只依赖 forge 的 `closes` 关键字（GitLab 的 closeIssue 是先评论
+// closed-this-run：本次运行里已合并 / 已认定关闭的议题号集合，以及合并后主动关议题的纯逻辑（#519）。
+// forge 的列表 / 搜索索引有滞后——PR 正文 `closes #n` 关议题是异步的，下一轮调度仍可能把刚合并的议题列成 OPEN，
+// 结果刚合并的议题又占一个空位、白跑一次 implement。控制进程在内存里记住本次运行已合并的议题，唯一的列议题入口
+// 统一过滤；合并成功后由控制进程主动关议题，不再只依赖 forge 的 `closes` 关键字（GitLab 的 closeIssue 是先评论
 // 再关、已关闭时会多一条评论，所以先查 issueState 再关，不靠吞错误）。
 // 集合只在内存、不落盘（ADR 0009，本地状态可丢：丢了最多多问一次 issueState，行为退回现状），也只管本进程
 // （ADR 0014，多控制进程时别的进程靠 forge 状态兜底）。
@@ -43,19 +43,19 @@ function fakeForge(...rounds: (IssueState | Error)[]) {
 }
 
 describe("note / filterOpen", () => {
-  it("forge 仍把已合并的票列成 OPEN 时，listIssues 的结果经 filterOpen 不含它（AC1）", () => {
+  it("forge 仍把已合并的议题列成 OPEN 时，listIssues 的结果经 filterOpen 不含它（AC1）", () => {
     const run = createClosedThisRun();
     run.note("514");
     const listed = [
       { number: 500, title: "a", labels: [] },
-      { number: 514, title: "刚合并的票", labels: [] },
+      { number: 514, title: "刚合并的议题", labels: [] },
       { number: 520, title: "b", labels: [] },
     ];
     expect(run.has("514")).toBe(true);
     expect(run.filterOpen(listed).map((i) => i.number)).toEqual([500, 520]);
   });
 
-  it("没记过的票不受影响，集合按字符串编号区分", () => {
+  it("没记过的议题不受影响，集合按字符串编号区分", () => {
     const run = createClosedThisRun();
     run.note("51");
     expect(run.has("51")).toBe(true);
@@ -65,14 +65,14 @@ describe("note / filterOpen", () => {
 });
 
 describe("closeAfterMerge", () => {
-  it("关票评论的中英文案都带上 PR 号", () => {
+  it("关议题评论的中英文案都带上 PR 号", () => {
     expect(messages("zh").mergedClosed("#517")).toContain("#517");
     expect(messages("zh").mergedClosed("#517")).toContain("关闭本议题");
     expect(messages("en").mergedClosed("#517")).toContain("#517");
     expect(messages("en").mergedClosed("#517")).toContain("closed this ticket");
   });
 
-  it("合并到集成分支的关票评论（mergedTo）中英文案都带分支名、PR 号和 promote 命令（AC1）", () => {
+  it("合并到集成分支的关议题评论（mergedTo）中英文案都带分支名、PR 号和 promote 命令（AC1）", () => {
     expect(messages("zh").mergedTo("develop", "#517")).toContain("已合并到");
     expect(messages("zh").mergedTo("develop", "#517")).toContain("develop");
     expect(messages("zh").mergedTo("develop", "#517")).toContain("#517");
@@ -82,7 +82,7 @@ describe("closeAfterMerge", () => {
     expect(messages("en").mergedTo("develop", "#517")).toContain("sandpipe promote develop");
   });
 
-  it("issueState=open：调一次 closeIssue、带关票评论，返回 closed（AC2）", () => {
+  it("issueState=open：调一次 closeIssue、带关议题评论，返回 closed（AC2）", () => {
     const forge = fakeForge("open");
     const r = closeAfterMerge(forge, "514", comment);
     expect(r).toEqual({ closed: true });
@@ -97,13 +97,13 @@ describe("closeAfterMerge", () => {
     expect(forge.closeCalls).toEqual([]);
   });
 
-  it("issueState=missing 也跳过，不把查不到的票喂给 closeIssue", () => {
+  it("issueState=missing 也跳过，不把查不到的议题喂给 closeIssue", () => {
     const forge = fakeForge("missing");
     expect(closeAfterMerge(forge, "514", comment)).toEqual({ closed: false });
     expect(forge.closeCalls).toEqual([]);
   });
 
-  it("issueState 抛错：当作没关，照常关票（AC2）", () => {
+  it("issueState 抛错：当作没关，照常关议题（AC2）", () => {
     const forge = fakeForge(new Error("HTTP 504"), "open");
     const r = closeAfterMerge(forge, "514", comment);
     expect(r).toEqual({ closed: true });

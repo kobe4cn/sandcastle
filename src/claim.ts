@@ -1,4 +1,4 @@
-// 认领（#370、ADR 0014）：几台机器的范围有重叠、看上同一张票时，靠票上的认领评论保证只有一台开工。
+// 认领（#370、ADR 0014）：几台机器的范围有重叠、看上同一个议题时，靠议题上的认领评论保证只有一台开工。
 // 认领者 = 主机名 + 仓库路径哈希，不带 pid：同一台机器同一个 clone 重启后还认得是自己的（本地租约保证一个目录只有一个控制进程）。
 // 标记写在评论的隐藏注释里，时间也写在里面；评论按创建时间升序读（两个 forge 的 issueComments 都是升序），最早一条有效认领胜出，
 // 判断顺序不依赖 `at=`（本机刚发的认领 commentIssue 后要过一会儿才查得到 created_at 之类的字段，这里压根没有）。
@@ -30,7 +30,7 @@ export const claimMarker = (by: string, at: string): string => `<!-- sandcastle:
 export const releaseMarker = (by: string): string => `<!-- sandcastle:release by=${by} -->`;
 
 /**
- * 认领的过期时长：单张票的时长上限（ticketS，没配按 3 小时）再加 30 分钟。
+ * 认领的过期时长：单个议题的时长上限（ticketS，没配按 3 小时）再加 30 分钟。
  * How long a claim lasts: the per-ticket time limit (ticketS, 3 hours when unset) plus 30 minutes.
  */
 export const claimTtlMs = (ticketS: number | undefined): number => ((ticketS ?? 3 * 3600) + 30 * 60) * 1000;
@@ -68,7 +68,7 @@ const openClaims = (bodies: readonly string[], now: number, ttlMs: number): Map<
 };
 
 /**
- * 这台机器（me）对这张票能不能开工。按评论顺序找最早一条有效认领：有效指同一认领者后面没有 release，
+ * 这台机器（me）对这个议题能不能开工。按评论顺序找最早一条有效认领：有效指同一认领者后面没有 release，
  * 并且 `now - at < ttlMs`。最早的有效认领是自己的 → mine；是别人的 → taken；没有（含只剩过期的——过期后
  * 别的机器认领即接手，见 takenOver）→ free。同一认领者后发的认领替换它自己的旧认领：kill -9 后过了 TTL
  * 再重启的机器重新认领，旧认领的时间不能把新的也拖成过期。
@@ -122,9 +122,9 @@ export function takenOver(
 }
 
 /**
- * 仓库级票开票后的去重（#405、ADR 0014 决定 3A）：两个控制进程同时开了同类票（开票前的「先查」之间有竞态）时，
- * 各自重新列一遍票会拿到同一组号码，把除最小号以外的全部关掉——两边结论一致，号最小的那张谁都不会关、一定留下。
- * 少于两张（含空数组）没有重复可关，返回空数组；号码先去重，调用方传重复号也没关系。
+ * 仓库级议题新建后的去重（#405、ADR 0014 决定 3A）：两个控制进程同时开了同类议题（新建议题前的「先查」之间有竞态）时，
+ * 各自重新列一遍议题会拿到同一组号码，把除最小号以外的全部关掉——两边结论一致，号最小的那个谁都不会关、一定留下。
+ * 少于两个（含空数组）没有重复可关，返回空数组；号码先去重，调用方传重复号也没关系。
  * Post-open dedup for repo-wide tickets (#405, ADR 0014 decision 3A): when two controllers open the same kind of ticket
  * at once (a race between their look-before-opening checks), each re-lists the same set of numbers and closes all but the
  * smallest — the two sides agree, and the lowest-numbered ticket is never closed by anyone, so it always survives.

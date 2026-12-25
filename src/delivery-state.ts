@@ -1,7 +1,7 @@
 // 交付标记与本地交付状态（S08a，#258，ADR 0009「交付状态分层」）：业务进度以 forge 为准——交付的开始 / 结束
-// 标记评论写在票上（走现有 commentIssue / issueComments，只认宿主机写的，#189），控制进程重启后读标记判断
+// 标记评论写在议题上（走现有 commentIssue / issueComments，只认宿主机写的，#189），控制进程重启后读标记判断
 // 续跑还是开新交付；运行时状态（执行身份、进度、代码 SHA、环境、资源、产物引用、外部副作用）放本地
-// `.sandcastle/logs/deliveries/<票号>.json`，原子写、只记录：文件缺失、损坏、字段不全或 SHA 对不上时一律
+// `.sandcastle/logs/deliveries/<议题号>.json`，原子写、只记录：文件缺失、损坏、字段不全或 SHA 对不上时一律
 // 当作没有状态（fail-closed），恢复决策照旧走 resume-state.ts 的老逻辑，本地状态不产生任何「已通过」结论。
 // 建 PR 前的对账决策（S08b，#259）也在这里：prDecision 只认 forge 上这个分支的 open / merged PR，本地记的 PR 号不改变决定。
 // 强制中断点（S08d，#261）也在这里：SANDCASTLE_CRASH_AT 命中的点直接 process.exit(70)，供 e2e 按步骤核对恢复（docs/internal/e2e-plan.md）。
@@ -39,7 +39,7 @@ export const DELIVERIES_DIR = ".sandcastle/logs/deliveries";
  * (ADR 0009: local state may be lost, and losing it may only trigger revalidation).
  */
 export type DeliveryState = {
-  /** 执行身份：仓库根、票号、交付 ID、本次尝试的序号（第几次尝试）。 / Execution identity: repo root, issue id, delivery id, this attempt's number. */
+  /** 执行身份：仓库根、议题号、交付 ID、本次尝试的序号（第几次尝试）。 / Execution identity: repo root, issue id, delivery id, this attempt's number. */
   repo: string;
   issue: string;
   delivery: string;
@@ -68,13 +68,13 @@ export type DeliveryState = {
   /** 外部副作用：已开的 PR（S08b 起恢复时和 forge 对账）。 / External side effects: the opened PR (reconciled against the forge from S08b on). */
   pr?: { id: string; state: string };
   /**
-   * 本票建过的每票租户名（S07c，ADR 0011），只记录——由交付和尝试追溯到租户；main 兜底检查没有自己的交付状态，不写。
+   * 本议题建过的每个议题租户名（S07c，ADR 0011），只记录——由交付和尝试追溯到租户；main 兜底检查没有自己的交付状态，不写。
    * / The per-ticket tenants this ticket created (S07c, ADR 0011), recorded only — the delivery and attempt trace back to the tenants;
    * the main fallback check has no delivery state of its own and doesn't write it.
    */
   services?: string[];
   /**
-   * 本票的目标分支（ADR 0016）：目标不是 base 时才写这个键（和 services 同一约定——目标是 base 就不写，状态文件
+   * 本议题的目标分支（ADR 0016）：目标不是 base 时才写这个键（和 services 同一约定——目标是 base 就不写，状态文件
    * 内容与以前一致），报告和「已合并」日志用它显示合并去向；只记录。
    * / This ticket's target branch (ADR 0016): the key is written only when the target isn't base (same convention
    * as services — a base target leaves the key out so the state file stays exactly as before); the report and the
@@ -93,7 +93,7 @@ export type DeliveryState = {
 export type DeliveryOutcome = "ok" | "failed";
 
 /**
- * 交付 ID：`<票号>-<UTC 时间 yyyymmddHHMMss>`，可读、可排序、不用额外依赖（票里的 decided 评论）。
+ * 交付 ID：`<议题号>-<UTC 时间 yyyymmddHHMMss>`，可读、可排序、不用额外依赖（议题里的 decided 评论）。
  * The delivery id: `<issue>-<UTC yyyymmddHHMMss>`, readable and sortable with no extra dependency (the ticket's decided comment).
  */
 export function newDeliveryId(issueId: string, now: Date): string {
@@ -139,8 +139,8 @@ export function parseDeliveries(comments: readonly string[]): { id: string; ende
 }
 
 /**
- * 交付结束后的本地状态补写（#851，纯函数）：票上的标记和本地状态都在、交付 ID 对得上且本地还没标 ended 时，
- * 返回 phase=ended、phaseResult=outcome 的新状态；结束标记已在票上（重启前写过、resume 路径没经过 land）而本地
+ * 交付结束后的本地状态补写（#851，纯函数）：议题上的标记和本地状态都在、交付 ID 对得上且本地还没标 ended 时，
+ * 返回 phase=ended、phaseResult=outcome 的新状态；结束标记已在议题上（重启前写过、resume 路径没经过 land）而本地
  * 状态停在半路时，同样用这个结果补——`endDeliveryMark` 的幂等补写。其余（无标记、无本地状态、ID 不符、已 ended）
  * 返回 null，调用方不写盘（ADR 0009：本地状态只记录，缺了就当没有）。
  * The local-state patch after a delivery ends (#851, pure): when both the ticket's mark and the local state exist, the
@@ -204,7 +204,7 @@ export function prDecision(open: string | undefined, merged: string | undefined,
  * 强制中断点（S08d，#261）：`SANDCASTLE_CRASH_AT=implement|review|gate|pr` 是内部调试开关，只在
  * docs/internal/e2e-plan.md 说明，不进 docs/config*.md、不进 CHANGELOG。命中时直接 `process.exit(70)` 而不是抛错：
  * build 和 land 外面都套着 retryTransient，抛错会被当成临时错误重跑，测不到恢复；exit 则跳过 land 的 catch 和
- * endDeliveryMark，票上不写交付结束标记，重启后续用同一交付——这正是要核对的行为。
+ * endDeliveryMark，议题上不写交付结束标记，重启后续用同一交付——这正是要核对的行为。
  * The forced crash points (S08d, #261): `SANDCASTLE_CRASH_AT=implement|review|gate|pr` is an internal debug switch,
  * documented only in docs/internal/e2e-plan.md, never in docs/config*.md or the CHANGELOG. A hit calls
  * `process.exit(70)` instead of throwing: build and land both sit inside retryTransient, which would rerun a throw as
@@ -288,7 +288,7 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const fields = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null);
 
-/** 必填字段齐全、可选字段类型对、issue 和文件名的票号一致才算一份能用的状态。 / Usable only with every required field present, optional fields well-typed, and issue matching the file name. */
+/** 必填字段齐全、可选字段类型对、issue 和文件名的议题号一致才算一份能用的状态。 / Usable only with every required field present, optional fields well-typed, and issue matching the file name. */
 function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
   const s = fields(d);
   if (s === null) return false;
@@ -317,7 +317,7 @@ function isDeliveryState(d: unknown, issueId: string): d is DeliveryState {
 }
 
 /**
- * 读一张票的本地交付状态：文件不存在、JSON 解析失败、必填字段缺失或类型不对、票号对不上都返回 null（不抛）。
+ * 读一个议题的本地交付状态：文件不存在、JSON 解析失败、必填字段缺失或类型不对、议题号对不上都返回 null（不抛）。
  * Read a ticket's local delivery state: a missing file, a JSON parse failure, missing or mistyped required fields, or a
  * mismatched issue all return null (never throws).
  */
@@ -332,7 +332,7 @@ export function readDeliveryState(root: string, issueId: string): DeliveryState 
 
 /**
  * 本地交付状态写盘（原子）；写不进只警告、不挡运行——本地状态可丢（ADR 0009）。
- * 同一份状态同时另存到 `deliveries/<票>/<交付>-<尝试>.json`（S10b，#279）：同一尝试重复写覆盖这一份，
+ * 同一份状态同时另存到 `deliveries/<议题>/<交付>-<尝试>.json`（S10b，#279）：同一尝试重复写覆盖这一份，
  * 不同尝试各一份，retry 不覆盖旧记录、`runs` / `inspect` 才看得到历史。两份写都在同一个 try 里，失败只警告一次。
  * Persist the local delivery state (atomically); write failures only warn and never block the run — local state may
  * be lost (ADR 0009). The same state also goes to `deliveries/<issue>/<delivery>-<attempt>.json` (S10b, #279):
@@ -351,7 +351,7 @@ export function saveDeliveryState(root: string, s: DeliveryState): void {
 }
 
 /**
- * 一个目录下所有能用的历史状态：只收 `.json`（`.tmp-` 残留不是成品），坏 JSON、字段不全、票号和目录名对不上
+ * 一个目录下所有能用的历史状态：只收 `.json`（`.tmp-` 残留不是成品），坏 JSON、字段不全、议题号和目录名对不上
  * 的文件跳过（isDeliveryState，fail-closed）。读不了（目录不在等）返回空数组，不抛。
  * Every usable history state under one directory: `.json` only (`.tmp-` leftovers aren't finished writes); a bad JSON,
  * an incomplete record or an issue mismatching the directory is skipped (isDeliveryState, fail-closed). Unreadable
@@ -378,8 +378,8 @@ function historyIn(root: string, issueId: string): DeliveryState[] {
 }
 
 /**
- * 尝试历史（S10b，#279，只读）：不给 issueId 时遍历 `deliveries/` 下所有 `<票>/` 子目录，给了只看那一票；
- * 结果按时间序：先比交付 ID 尾部的 UTC 时间戳（deliveryTimestamp，不按票号字面序——`9-2025…` 排在 `10-2026…` 前），
+ * 尝试历史（S10b，#279，只读）：不给 issueId 时遍历 `deliveries/` 下所有 `<议题>/` 子目录，给了只看那一个议题；
+ * 结果按时间序：先比交付 ID 尾部的 UTC 时间戳（deliveryTimestamp，不按议题号字面序——`9-2025…` 排在 `10-2026…` 前），
  * 时间戳相同（或都没有）再比整个交付 ID（码点序），最后比 attempt。本地文件缺失或损坏一律按「没有」。
  * The attempt history (S10b, #279, read-only): without an issueId every `<issue>/` subdirectory under `deliveries/`
  * is walked, with one only that issue's. The result is chronological: first by the UTC timestamp at the delivery id's
@@ -405,8 +405,8 @@ export function listDeliveryHistory(root: string, issueId?: string): DeliverySta
 }
 
 /**
- * 每张票当前的交付状态（S10b，#279，`status` 用，只读）：只取 `deliveries/*.json`，跳过历史子目录和坏文件，
- * 按票号排序。`readDeliveryState` 是单票读，这里是整仓一览。
+ * 每个议题当前的交付状态（S10b，#279，`status` 用，只读）：只取 `deliveries/*.json`，跳过历史子目录和坏文件，
+ * 按议题号排序。`readDeliveryState` 是单个议题读，这里是整仓一览。
  * Every ticket's current delivery state (S10b, #279, for `status`, read-only): `deliveries/*.json` only, skipping the
  * history subdirectories and broken files, sorted by issue. `readDeliveryState` reads one ticket; this is the whole-repo view.
  */

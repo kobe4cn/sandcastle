@@ -37,10 +37,10 @@ const root = (): string => {
   return d;
 };
 
-/** 造一张票，只写 buildTodo 要读的字段（照 test/todo.test.ts 的 issue）。 / Make one ticket, only the fields buildTodo reads (issue from test/todo.test.ts). */
+/** 造一个议题，只写 buildTodo 要读的字段（照 test/todo.test.ts 的 issue）。 / Make one ticket, only the fields buildTodo reads (issue from test/todo.test.ts). */
 const issue = (number: number, updatedAt: string): ForgeIssue => ({ number, title: `标题 ${number}`, body: "", labels: [], updatedAt, author: { login: "u", bot: false } });
 
-/** gather 的返回：stuck 那么多张（updatedAt 在 2 天前，都超时）、pr-open 那么多张（3 小时前，都不超时）。 / gather's return: that many stuck tickets (updatedAt 2 days ago, all overdue) and pr-open ones (3 hours ago, none overdue). */
+/** gather 的返回：stuck 那么多个（updatedAt 在 2 天前，都超时）、pr-open 那么多个（3 小时前，都不超时）。 / gather's return: that many stuck tickets (updatedAt 2 days ago, all overdue) and pr-open ones (3 hours ago, none overdue). */
 const gatherWith = (now: number, stuck: number, prOpen: number) => () => ({
   issues: {
     stuck: Array.from({ length: stuck }, (_, i) => issue(i + 1, new Date(now - 48 * HOUR).toISOString())),
@@ -100,7 +100,7 @@ describe("digestDue", () => {
 });
 
 describe("maybeSendDigest", () => {
-  it("到点发一条：digest 事件不带票号、reason 首行带件数和超时件数、action 是 mrkdwn 清单、digest.json 记今天（验收标准 1）", async () => {
+  it("到点发一条：digest 事件不带议题号、reason 首行带件数和超时件数、action 是 mrkdwn 清单、digest.json 记今天（验收标准 1）", async () => {
     const r = root();
     const cap = capture();
     const now = at(1, 9, 0);

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { deliveryTimestamp, listCurrentDeliveries } from "../delivery-state.ts";
 
-/** 一条在跑的交付：票号、交付 ID、阶段、开始时间（交付 ID 推不出为 null）和最新门槛日志尾部（没有为空）。 / One running delivery: the issue, delivery id, phase, start time (null when the id gives none) and the latest gate log's tail (empty when there is none). */
+/** 一条在跑的交付：议题号、交付 ID、阶段、开始时间（交付 ID 推不出为 null）和最新门槛日志尾部（没有为空）。 / One running delivery: the issue, delivery id, phase, start time (null when the id gives none) and the latest gate log's tail (empty when there is none). */
 export type RunningDelivery = {
   issue: string;
   delivery: string;
@@ -64,7 +64,7 @@ function isoAt(stamp: string | undefined): string | null {
 }
 
 /**
- * 这张票最新一份 `gate-<票>-<时间戳>.log` 的末尾（最多 200 行、单行 2000 字符加省略号），逐行先去 ANSI，
+ * 这个议题最新一份 `gate-<议题号>-<时间戳>.log` 的末尾（最多 200 行、单行 2000 字符加省略号），逐行先去 ANSI，
  * 再先脱敏、再截断（先截断的话跨在截断点上的秘密值只剩残片，redact 认不出）。只读文件末尾最多 256 KB；
  * 没读到文件开头时丢掉第一行（半行）。目录 / 文件不在或读失败返回空数组。
  * The tail of this ticket's latest `gate-<issue>-<timestamp>.log` (200 lines at most, each capped at 2000 chars plus
@@ -80,7 +80,7 @@ export function gateTail(root: string, issue: string, redact?: (s: string) => st
   } catch {
     return [];
   }
-  // 前缀 gate-<票>- 后必须接时间戳（startGateProgress 的命名：yyyymmdd-HHMMss，同秒重名再加 -N）：
+  // 前缀 gate-<议题号>- 后必须接时间戳（startGateProgress 的命名：yyyymmdd-HHMMss，同秒重名再加 -N）：
   // gate-12- 不会误中 gate-123-（剩 23-… 过不了 8 位日期开头）。
   // The prefix gate-<issue>- must be followed by a timestamp (startGateProgress's naming: yyyymmdd-HHMMss, -N added
   // on a same-second clash): gate-12- never matches gate-123- (the leftover 23-… fails the 8-digit date lead).

@@ -25,7 +25,7 @@ export type ConsoleSnapshot = {
   usage: { today: UsageRow[]; week: UsageRow[] };
   /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
   limits: LimitRow[];
-  /** 队列面板：每张候选票的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error). */
+  /** 队列面板：每个候选议题的状态和没开工的原因（queue.json 读不到按 none / corrupt，不报错）。 / The queue panel: every candidate ticket's state and why it didn't start (a missing / corrupt queue.json comes back as none / corrupt, no error). */
   queue: QueuePanel;
   todo?: TodoState;
 };
@@ -34,7 +34,7 @@ export type ConsoleSnapshot = {
  * 读一次 run.lock 租约出快照（deps 注入探测与时刻，测试用）。判定照 ops.ts 的 summarize 口径：
  * 没有文件、解析不出或租约失效（同机 pid 死了 / 被复用）算 offline，有效且同机算 online，有效但不同机算 otherHost。
  * 在跑的交付由 run-panel 填（redact 透传给它，gateTail 每行在序列化前脱敏）。webBase 是队列面板拼 issue 链接用的
- * 平台地址前缀（server 启动时算一次），不传时队列行只有票号。
+ * 平台地址前缀（server 启动时算一次），不传时队列行只有议题号。
  * Reads the run.lock lease once into a snapshot (deps injects the probes and the clock, for tests). The judgment
  * follows summarize's rules in ops.ts: a missing file, an unparseable one or an invalid lease (a dead or reused pid
  * on this machine) is offline, valid on this machine is online, valid from another machine is otherHost. The running
@@ -55,7 +55,7 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // 用量和限额面板用同一个时刻，读不到按空表处理（usage-panel 内部兜错）。 / Both panels share this same moment; an unreadable one comes back as an empty table (usage-panel catches its own errors).
   const usage = readUsagePanel(root, now);
   const limits = readLimitsPanel(root, now);
-  // 队列面板和 at 用同一个时刻；webBase 没解析出来时行里只有票号（queue-panel 内部兜错）。 / The queue panel shares this same instant; without a resolved webBase the rows show bare numbers (queue-panel catches its own errors).
+  // 队列面板和 at 用同一个时刻；webBase 没解析出来时行里只有议题号（queue-panel 内部兜错）。 / The queue panel shares this same instant; without a resolved webBase the rows show bare numbers (queue-panel catches its own errors).
   const queue = queuePanel(root, now, webBase);
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };

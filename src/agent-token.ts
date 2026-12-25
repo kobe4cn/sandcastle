@@ -1,7 +1,7 @@
 // agent 的 GitHub 凭据（#185 之一，#188）：宿主机用 GitHub App 的私钥签 RS256 JWT，向 GitHub 换只限当前仓库的
 // 安装 token，按会话交给沙箱里的 agent（main.ts 的 runAgent → agentFor 的 stdin 凭据行），替代 .sandcastle/.env 里的 GH_TOKEN。
 // 私钥只在宿主机内存里（profile.ts 读文件、展开 ~），签出的 token 不进容器 env（sandboxFor 清空 GH_TOKEN）、不进任何命令行（ADR 0004）。
-// token 缓存在内存里，离过期不到 10 分钟就重新签；单个会话超过 token 的 1 小时寿命时 token 仍会过期，这一点票里接受。
+// token 缓存在内存里，离过期不到 10 分钟就重新签；单个会话超过 token 的 1 小时寿命时 token 仍会过期，这一点议题里接受。
 //
 // The agent's GitHub credential (#185 part 1, #188): the host signs an RS256 JWT with the GitHub App's private key and
 // exchanges it for an installation token scoped to this repository only, handed to the sandboxed agent per session
@@ -104,7 +104,7 @@ export function createAgentTokenSource(opts: AgentTokenOptions): AgentTokenSourc
   return {
     async get(): Promise<string> {
       if (cached && cached.expiresAt - now() > RENEW_BEFORE_MS) return cached.token;
-      // 同一时刻只签一次：并行的票各自开会话时共用这一个来源（模块级创建）。 / Mint once at a time: parallel tickets' sessions share this one source (created at module level).
+      // 同一时刻只签一次：并行的议题各自开会话时共用这一个来源（模块级创建）。 / Mint once at a time: parallel tickets' sessions share this one source (created at module level).
       if (!inFlight) inFlight = mint().finally(() => { inFlight = undefined; });
       return inFlight;
     },

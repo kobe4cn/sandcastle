@@ -64,7 +64,7 @@ const deliveryState = (issue: string, artifacts?: { manifestPath: string; sha: s
 });
 
 describe("artifacts", () => {
-  it("目录布局是 .sandcastle/artifacts/<票>/<交付>/<尝试>；清单落盘读回、校验 ok，headSha / reviewedSha / browserAt 都记进清单", () => {
+  it("目录布局是 .sandcastle/artifacts/<议题>/<交付>/<尝试>；清单落盘读回、校验 ok，headSha / reviewedSha / browserAt 都记进清单", () => {
     const root = tmp();
     const store = localArtifactStore(root);
     const dir = store.dir("260", "260-20261129040506", 2);
@@ -168,7 +168,7 @@ describe("artifacts", () => {
     expect(resumeMergeVerdict(deliveryState("291", refs), store)).toEqual(verifyArtifactRefs(refs, store));
   });
 
-  it("prune 删掉超过 14 天的 <票>/<交付> 目录（14 天整保留），删完空的票目录也删", () => {
+  it("prune 删掉超过 14 天的 <议题>/<交付> 目录（14 天整保留），删完空的议题目录也删", () => {
     const root = tmp();
     const store = localArtifactStore(root);
     const base = join(root, ".sandcastle", "artifacts");
@@ -183,7 +183,7 @@ describe("artifacts", () => {
     expect(removed).toEqual(["12/260-20260101-000000", "13/260-20260101-000000", "13"]);
     expect(existsSync(old1)).toBe(false);
     expect(existsSync(old2)).toBe(false);
-    // 14 天内（含正好 14 天）的保留，票目录 12 还有剩、不删；13 删空了连票目录一起删。
+    // 14 天内（含正好 14 天）的保留，议题目录 12 还有剩、不删；13 删空了连议题目录一起删。
     // Within 14 days (exactly 14 included) stays; issue 12 still has deliveries so it stays, while emptied issue 13 goes with them.
     expect(existsSync(edge)).toBe(true);
     expect(existsSync(fresh)).toBe(true);

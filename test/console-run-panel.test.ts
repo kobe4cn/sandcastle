@@ -1,4 +1,4 @@
-// 控制台运行状态面板：快照带在跑的交付（票号、交付 ID、阶段、开始时间、门槛日志尾部）、日志尾部脱敏、
+// 控制台运行状态面板：快照带在跑的交付（议题号、交付 ID、阶段、开始时间、门槛日志尾部）、日志尾部脱敏、
 // 坏状态文件跳过、尾部截断与最新一份选取、页面含面板骨架。
 // The console's run panel: the snapshot carries running deliveries (issue, delivery, phase, startedAt, gate log
 // tail), the tail is redacted, broken state files are skipped, the tail truncates and the latest log wins, and the
@@ -43,7 +43,7 @@ const writeGateLog = (root: string, name: string, body: string): void => {
 };
 
 describe("runningDeliveries", () => {
-  it("在跑的票列出来（按票号排序），ended / 已合并的不出现，坏状态文件跳过不抛错", () => {
+  it("在跑的议题列出来（按议题号排序），ended / 已合并的不出现，坏状态文件跳过不抛错", () => {
     const root = tempDir();
     saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080001", phase: "implement" }));
     saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261223080000", phase: "gate" }));
@@ -67,7 +67,7 @@ describe("runningDeliveries", () => {
 });
 
 describe("gateTail", () => {
-  it("取最新一份（按 mtime，不是文件名字典序）gate-<票>-*.log 的末尾；没有日志为空数组", () => {
+  it("取最新一份（按 mtime，不是文件名字典序）gate-<议题号>-*.log 的末尾；没有日志为空数组", () => {
     const root = tempDir();
     // 字典序更靠前的旧文件 mtime 更晚：按 mtime 取，拿到的应是 old 命名的那份。 / The older-named file has the later mtime: picking by mtime takes the "old"-named one.
     writeGateLog(root, "gate-12-20261222-080000.log", "older name");
@@ -111,7 +111,7 @@ describe("gateTail", () => {
 });
 
 describe("consoleSnapshot.running", () => {
-  it("两张在跑的票各一份混入 .env 秘密值的门槛日志：阶段都对、秘密值替换成 ***（#683 验收标准）", () => {
+  it("两个在跑的议题各一份混入 .env 秘密值的门槛日志：阶段都对、秘密值替换成 ***（#683 验收标准）", () => {
     resetSecretsForTest();
     const root = tempDir();
     mkdirSync(join(root, ".sandcastle"), { recursive: true });
