@@ -2060,9 +2060,13 @@ function drawTimeline(num, tl) {
     cnt.setAttribute("y", String(y0 + 21));
     cnt.setAttribute("text-anchor", "end");
     cnt.setAttribute("class", "tl-total");
-    cnt.textContent = rows.length > 0 ? L.times.replace("{n}", String(count)) : "—";
     g.appendChild(tot);
-    g.appendChild(cnt);
+    // 没段的泳道右列只写一个「—」，次数行不画（#1046 验收标准 3）。 / A lane without segments writes a single
+    // "—" in the right column and skips the count line (#1046 acceptance 3).
+    if (rows.length > 0) {
+      cnt.textContent = L.times.replace("{n}", String(count));
+      g.appendChild(cnt);
+    }
     y += 8;
     if (li < lanes.length - 1) {
       y += 3;
