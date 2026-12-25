@@ -1482,12 +1482,13 @@ function submitDecide() {
   var subRowKey = decRowKey;
   var subIssue = decIssue;
   var seq = decSeq;
-  // 待确认的提交时刻也在点下这一刻记（#1063）：服务端决定成功后在响应前同步刷新待办，那次拉取的 fetchedAt
-  // 晚于点下、早于响应到达——等响应回来再记 Date.now() 的话即时那次永远不算确认，toast 要拖到下一轮定时拉取。
-  // / The pending submit time is noted at the click too (#1063): the server refreshes the to-do panel
-  // synchronously before answering a successful decision, so that pull's fetchedAt falls after the click but
-  // before the response lands — noting Date.now() once the response arrives would never let that pull confirm,
-  // leaving the toast for the next timed pull.
+  // 待确认的提交时刻也在点下这一刻记（#1063）：服务端决定成功后紧接着（setImmediate）刷新待办，那次拉取的
+  // fetchedAt 晚于点下、早于浏览器收到响应——等响应回来再记 Date.now() 的话即时那次永远不算确认，toast 要拖到
+  // 下一轮定时拉取。
+  // / The pending submit time is noted at the click too (#1063): right after a successful decision the server
+  // refreshes the to-do panel (setImmediate), so that pull's fetchedAt falls after the click but before the
+  // browser receives the response — noting Date.now() once the response arrives would never let that pull
+  // confirm, leaving the toast for the next timed pull.
   var subAt = Date.now();
   decBusy = true;
   setDecideBusy(true);
