@@ -33,6 +33,10 @@ const zhEventNames: Record<NotifyEvent, string> = {
   diskLow: "磁盘剩余不足",
   exited: "控制进程退出了",
   digest: "每日待办汇总",
+  prAwaitingMerge: "PR 在等合并",
+  controllerIdle: "控制进程空转",
+  transientRepeated: "临时错误反复出现",
+  needsTriage: "议题要人分诊",
 };
 const enEventNames: Record<NotifyEvent, string> = {
   stuck: "ticket stuck",
@@ -46,6 +50,10 @@ const enEventNames: Record<NotifyEvent, string> = {
   diskLow: "disk space low",
   exited: "the control process exited",
   digest: "daily to-do digest",
+  prAwaitingMerge: "PR awaiting merge",
+  controllerIdle: "the control process is idle",
+  transientRepeated: "transient errors repeating",
+  needsTriage: "ticket needs triage",
 };
 
 /**
