@@ -588,8 +588,8 @@ export function agentFor(
       // uses forge.tokenEnv, while GH_TOKEN always counts as managed (GitHub's token key; GitLab has no agentApp, and env -u on a key
       // absent from the container is a no-op), so an excluded key is unset in the session rather than the container's empty string.
       if (allowed !== undefined) {
-        // exclude（main 传 [project.notify.env]）的键算受管、总被 env -u，无论 allowed 里有没有都不注入（fail-closed，ADR 0004）。
-        // Keys in exclude (main passes [project.notify.env]) count as managed and are always env -u'd, never injected
+        // exclude（main 传 notifyEnvKeys(project.notify)，#1013 起含全部推送目标的 URL 和飞书密钥变量）的键算受管、总被 env -u，无论 allowed 里有没有都不注入（fail-closed，ADR 0004）。
+        // Keys in exclude (main passes notifyEnvKeys(project.notify), carrying every target's URL and Feishu-secret variable since #1013) count as managed and are always env -u'd, never injected
         // whether or not allowed carries them (fail-closed, ADR 0004).
         const managed = [...new Set([...credentialUniverse("GH_TOKEN"), ...Object.keys(allowed), ...exclude])].sort();
         const given = new Map<string, string>();

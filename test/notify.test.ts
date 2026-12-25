@@ -361,6 +361,59 @@ describe("createNotifier", () => {
     }
   });
 
+  it("飞书带签名密钥：fetch 抛错时警告里没有 URL 也没有密钥（错误文本先逐个抹掉，#1013）", async () => {
+    const warns: string[] = [];
+    const calls: { url: string; init: RequestInit }[] = [];
+    const notify = createNotifier({
+      url: "https://hooks.example/feishu-url",
+      language: "zh",
+      format: "feishu",
+      secret: "sk-feishu-secret",
+      now: () => 1700000000000,
+      fetcher: (async (url: string | RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(url), init: init ?? {} });
+        throw new Error(`dial ${String(url)} with sk-feishu-secret failed`);
+      }) as typeof fetch,
+      warn: (l) => warns.push(l),
+      sleep: async () => {},
+    });
+    await expect(notify({ event: "stuck", issue: "1", reason: "r" })).resolves.toBeUndefined();
+    // 发出去的 body 是飞书 text 消息、带秒级 timestamp 和签名（签名算法的已知答案在 notify-targets.test.ts）。
+    // The body that goes out is a Feishu text message with a second-based timestamp and the sign (the signing
+    // algorithm's known answers live in notify-targets.test.ts).
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body.msg_type).toBe("text");
+    expect(body.timestamp).toBe("1700000000");
+    expect(typeof body.sign).toBe("string");
+    expect(body.sign).not.toBe("");
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).not.toContain("hooks.example");
+    expect(warns[0]).not.toContain("sk-feishu-secret");
+    expect(warns[0]).toContain("dial");
+  });
+
+  it("旧配置兼容：只给 url（format 缺省）与显式 format generic 的 payload 逐字一致——text / event / issue / url / reason / action 键完全相同", async () => {
+    const legacy: { init: RequestInit }[] = [];
+    const explicit: { init: RequestInit }[] = [];
+    const mk = (sink: { init: RequestInit }[], format?: "generic") =>
+      createNotifier({
+        url: "https://hooks.example/z",
+        language: "zh",
+        ...(format ? { format } : {}),
+        fetcher: (async (_url: string | RequestInfo | URL, init?: RequestInit) => {
+          sink.push({ init: init ?? {} });
+          return new Response("{}");
+        }) as typeof fetch,
+      });
+    const e = { event: "stuck" as const, issue: "132", url: "https://github.com/o/r/issues/132", reason: "实现没做完", action: "去 #132 看评审意见 & 改完再跑" };
+    await mk(legacy)(e);
+    await mk(explicit, "generic")(e);
+    expect(explicit[0].init.body).toBe(legacy[0].init.body);
+    const body = JSON.parse(String(legacy[0].init.body));
+    expect(Object.keys(body).sort()).toEqual(["action", "event", "issue", "reason", "text", "url"]);
+    expect(body.text.split("\n")).toHaveLength(4);
+  });
+
   it("fetch 抛错时警告写明错误类型：超时（AbortSignal.timeout 的 reason，name 为 TimeoutError）", async () => {
     const warns: string[] = [];
     const notify = createNotifier({

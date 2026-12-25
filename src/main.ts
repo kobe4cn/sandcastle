@@ -125,7 +125,8 @@ import { cacheKey, configFingerprint, hostArch, imageId, installError, installLi
 import { messages } from "./i18n.ts";
 import { branchCheck, parseMainCheck, sameBranchMainBroken, withBranchCheck, type MainCheckState } from "./main-check.ts";
 import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
-import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
+import { type NotifyEvent, readNotifyUrl } from "./notify.ts";
+import { createMultiNotifier, notifyEnvKeys } from "./notify-targets.ts";
 import { dueReminders, policyNotifier, readNotifyState, writeNotifyState } from "./notify-policy.ts";
 import { maybeSendDigest } from "./digest.ts";
 import { MAX_ACCEPT, PR_ACCEPT_OVER_LIMIT_MARK, formatPrAcceptance, gatherPrAcceptance, prClaimKey, readPrAcceptState, recordAccepted, recordVerdict, type PrAcceptCandidate } from "./pr-accept.ts";
@@ -238,11 +239,30 @@ if (blockingRunPolicy.length > 0) {
 // notifications or error outputs then passes redactKnown. With redactOutput: false everything goes out verbatim
 // (#208's rollback switch).
 const notifyUrl = readNotifyUrl(project.notify.env);
+// 多目标推送（#1013）：逐个目标读 URL 和飞书签名密钥（同一个 readNotifyUrl：.env 为空时取宿主机同名变量）。
+// .env 里有值的键上面 sandcastleEnv 那行已登记，宿主机 env 兜底读到的值这里单独登记——每个值都 registerSecret。
+// Multi-target push (#1013): read each target's URL and Feishu signing secret (the same readNotifyUrl: an empty .env
+// value falls back to the same-named host variable). Keys with a value in .env are registered by the sandcastleEnv loop
+// above; values read from the host env as the fallback register here — every value goes through registerSecret.
+const notifyTargets = project.notify.targets.map((target) => ({
+  target,
+  url: readNotifyUrl(target.env),
+  secret: target.secretEnv !== undefined ? readNotifyUrl(target.secretEnv) : undefined,
+}));
+// 沙箱凭据清空列表（#1013）：notify.env 加全部目标的 env / secretEnv——:539 的阶段允许键、credentialUniverse 的
+// exclude、sandboxFor 的容器级 env 置空串都吃这份列表。
+// The sandbox credential-clear list (#1013): notify.env plus every target's env / secretEnv — the phase allowed keys at
+// :539, credentialUniverse's exclude and sandboxFor's blanked container env all take this list.
+const notifyEnvKeyList = notifyEnvKeys(project.notify);
 setRedaction(project.redactOutput);
 // SANDCASTLE_SCOPE 不登记成敏感值：它是标签名不是凭据，登记了启动日志的范围一行会被打成 `***`（#370、ADR 0014）。
 // SANDCASTLE_SCOPE isn't registered as a secret: it's a label name, not a credential, and registering it would turn the startup log's scope line into `***` (#370, ADR 0014).
 for (const [envKey, value] of Object.entries(sandcastleEnv())) if (envKey !== "SANDCASTLE_SCOPE") registerSecret(value);
 registerSecret(notifyUrl);
+for (const { url, secret } of notifyTargets) {
+  registerSecret(url);
+  registerSecret(secret);
+}
 // 按轮列议题缓存（#872）：包在 redactingForge 外面，写标签 / 新建议题（addLabel / removeLabel / createIssue）之后失效；
 // 另两处失效在每轮调度开头和 prep 会话结束（沙箱里的 agent 用 gh 直接写，不经过这层），见 issue-list-cache.ts。
 // The per-pass issue-list cache (#872): wrapped outside redactingForge, invalidated after label / ticket writes
@@ -255,10 +275,12 @@ const forge = invalidatingForge(redactingForge(project.forge, redactKnown), () =
  * 消息里的 reason 先过脱敏（可能带命令输出）。策略包装器（notify-policy.ts，#1011）在入口再脱敏一次才做分级 /
  * 去重 / 催办判定：分级拦掉信息级（exited 不再推送）、同议题同类事件 1 小时去重、limited 按模型档案去重（清除后
  * 才再推）、stuck / prAwaitingMerge 超时未处理再催；去重状态落在 .sandcastle/logs/notify-state.json，重启不丢，
- * 进状态和进 webhook 的文本都是脱敏后的。
- * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output). The policy wrapper (notify-policy.ts, #1011) redacts once more at its entry before the grading / dedup / reminder decisions: grading drops info-level events (exited is no longer pushed), the same event on the same ticket dedupes for an hour, limited dedupes per model profile (pushing again only after a clear), and stuck / prAwaitingMerge remind when overdue and unhandled; the dedup state persists in .sandcastle/logs/notify-state.json and survives restarts, and everything reaching the state or the webhook is redacted.
+ * 进状态和进 webhook 的文本都是脱敏后的。多目标（#1013，notify-targets.ts）：notify.targets 的每个目标按各自的
+ * format 组装消息体、按各自的 minLevel 过滤（旧配置合成的 generic 目标是 info，行为不变），单个目标发送失败只警告、
+ * 不影响其他目标。
+ * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output). The policy wrapper (notify-policy.ts, #1011) redacts once more at its entry before the grading / dedup / reminder decisions: grading drops info-level events (exited is no longer pushed), the same event on the same ticket dedupes for an hour, limited dedupes per model profile (pushing again only after a clear), and stuck / prAwaitingMerge remind when overdue and unhandled; the dedup state persists in .sandcastle/logs/notify-state.json and survives restarts, and everything reaching the state or the webhook is redacted. Multi-target (#1013, notify-targets.ts): each notify.targets entry assembles its own message body by format and filters by its own minLevel (the synthesized generic target of an old config is info, so behavior is unchanged), and one target failing only warns without affecting the others.
  */
-const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
+const notifyInner = createMultiNotifier(notifyTargets, { language: project.language, warn: console.warn });
 const notifier = policyNotifier(redactingNotifier(notifyInner, redactKnown), { now: Date.now, root: process.cwd(), cfg: project.notify, redact: redactKnown });
 // 范围（#370、ADR 0014）：命令行 --scope（cli 写进进程环境变量）在前、.sandcastle/.env 的 SANDCASTLE_SCOPE 在后。
 // required 打开而没设范围时拒绝启动；设了就在启动日志第一行写明这次只处理哪些议题；没设时行为不变。
@@ -536,7 +558,7 @@ async function runAgent<T extends AgentRun>(
       // injects them over stdin and env -u's the rest; undefined without it, leaving agentFor's command line and stdin byte-for-byte as before.
       // claudeEnv 和项目 env 只由 sandboxFor 放进容器级 env，这里不再重复传：@ai-hero/sandcastle 0.14 起两边有同名键就直接报错。
       // claudeEnv and the project env reach the container-level env through sandboxFor only; passing them here too makes @ai-hero/sandcastle 0.14+ throw on the overlapping keys.
-      return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase, opts?.noForgeToken), [project.notify.env]), p);
+      return fn(agentFor(p, {}, phase, (mu) => modelUsage.push(mu), ghToken, allowedCredentials(phase, opts?.noForgeToken), notifyEnvKeyList), p);
     },
     (p, r, hit) => {
       usage.push(recordUsage(issue, phase, r, name, p, true, modelUsage, meta));
@@ -1067,13 +1089,13 @@ function allowedCredentials(phase: Phase, noForgeToken?: boolean): Record<string
   if (!sessionMintsToken(phase, noForgeToken)) {
     return tokenlessCredentials(phase, {
       policy: project.runPolicy,
-      universe: credentialUniverse(project.forge.tokenEnv, [project.notify.env]),
+      universe: credentialUniverse(project.forge.tokenEnv, notifyEnvKeyList),
       tokenEnv: project.forge.tokenEnv,
       env: sandcastleEnv(),
     });
   }
   if (project.runPolicy.credentials === undefined) return undefined;
-  const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
+  const universe = credentialUniverse(project.forge.tokenEnv, notifyEnvKeyList);
   const keys = phaseCredentials(project.runPolicy, universe).byPhase[phase];
   const fresh = sandcastleEnv();
   return Object.fromEntries(keys.map((k) => [k, fresh[k] ?? ""]));
@@ -1091,7 +1113,7 @@ function allowedCredentials(phase: Phase, noForgeToken?: boolean): Record<string
  */
 function credentialsToClear(): readonly string[] | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
-  const universe = credentialUniverse(project.forge.tokenEnv, [project.notify.env]);
+  const universe = credentialUniverse(project.forge.tokenEnv, notifyEnvKeyList);
   return credentialKeysToClear(universe, phaseCredentials(project.runPolicy, universe).containerKeys);
 }
 
@@ -1115,7 +1137,7 @@ function credentialsToClear(): readonly string[] | undefined {
  */
 function gateCredentialHead(plain: Record<string, string>, blankToken = false): { head: string; stdin: string } | undefined {
   if (project.runPolicy.credentials === undefined) return undefined;
-  const exclude = [project.notify.env];
+  const exclude = notifyEnvKeyList;
   const universe = credentialUniverse(project.forge.tokenEnv, exclude);
   return gateCredentialCommand(plain, universe, gateCredentialKeys(project.runPolicy, universe, project.forge.tokenEnv, blankToken), sandcastleEnv(), exclude);
 }
@@ -1124,14 +1146,16 @@ function gateCredentialHead(plain: Record<string, string>, blankToken = false): 
 // 才进得了 agent 的 shell，所以测试库连接与上下文预算都在这里注入。
 // Claude 凭据在这里清空（覆盖 sandcastle 从 .sandcastle/.env 读到的值）：容器级 env 对同一个容器里的所有会话都可见，
 // 别家档案的会话不能有；Claude 档案的会话由 agentFor 从 stdin 按会话送进去（models.ts）。
-// 通知 webhook 的 URL 同样清空：它是宿主机用的凭据（ADR 0004），agent 不需要也拿不到。
+// 通知 webhook 的 URL 同样清空：它是宿主机用的凭据（ADR 0004），agent 不需要也拿不到；多目标推送（#1013）把这个
+// 清空扩到 notify.targets 每个目标的 URL 和飞书签名密钥变量（notifyEnvKeyList）。
 // 配了 agentApp 时 GH_TOKEN 也清空（#188）：.env 里残留的旧 token 进不了容器，会话用的 App 安装 token 由 agentFor 按会话给。
 // 配了清单时（S05d2，#254）被任一阶段排除的键也在这里清空（credentialsToClear），会话和门槛按阶段从 stdin 拿回允许的键。
 // ECS 沙箱多注入 GH_REPO（#573，企业版再加 GH_HOST）：任务里的 origin 是 syncIn 的 bundle，没有它 gh 定位不到本仓库
 // （ghRepoEnv 只在 ECS + github 时非空，Podman 不变；它不碰凭据键，放在清空之后）。
 // Claude credentials are cleared here (overriding what sandcastle reads from .sandcastle/.env): the container-level env is visible to every session
 // in that container and other vendors' sessions must not have them; agentFor hands them to Claude profiles' sessions over stdin, per session (models.ts).
-// The notification webhook URL is cleared the same way: it's a host-side credential (ADR 0004) the agent neither needs nor can have.
+// The notification webhook URL is cleared the same way: it's a host-side credential (ADR 0004) the agent neither needs nor can have;
+// multi-target push (#1013) extends that to every notify.targets entry's URL and Feishu signing-secret variable (notifyEnvKeyList).
 // With agentApp configured, GH_TOKEN is cleared too (#188): an old token left in .env never enters the container, and the session's
 // App installation token comes from agentFor, per session. With the list configured (S05d2, #254), keys excluded by any phase
 // are cleared here too (credentialsToClear); sessions and gates get the allowed keys back over stdin, per phase.
@@ -1147,7 +1171,7 @@ function gateCredentialHead(plain: Record<string, string>, blankToken = false): 
 // never carries the ECS marker on this path and the two checks are equivalent.
 const sandboxFor = (env: Record<string, string>, issue?: string, factory: typeof project.sandbox = project.sandbox) => {
   const merged: Record<string, string> = {
-    ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), ...ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), [project.notify.env]: "",
+    ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), ...ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), ...Object.fromEntries(notifyEnvKeyList.map((k) => [k, ""])),
   };
   // 议题号（#545）只在沙箱带 ECS 标记时作为第二参数传下去（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）：
   // 用户自定义的非 ECS 工厂不认识第二参数，别的沙箱塞了也没人读。
