@@ -126,6 +126,7 @@ import { messages } from "./i18n.ts";
 import { branchCheck, parseMainCheck, sameBranchMainBroken, withBranchCheck, type MainCheckState } from "./main-check.ts";
 import { ecsServiceEnv, reachScript, SERVICE_PORTS } from "./services.ts";
 import { createNotifier, type NotifyEvent, readNotifyUrl } from "./notify.ts";
+import { dueReminders, policyNotifier, readNotifyState, writeNotifyState } from "./notify-policy.ts";
 import { maybeSendDigest } from "./digest.ts";
 import { MAX_ACCEPT, PR_ACCEPT_OVER_LIMIT_MARK, formatPrAcceptance, gatherPrAcceptance, prClaimKey, readPrAcceptState, recordAccepted, recordVerdict, type PrAcceptCandidate } from "./pr-accept.ts";
 import { gatherTodoInput } from "./todo.ts";
@@ -251,11 +252,14 @@ const issueListCache = createIssueListCache();
 const forge = invalidatingForge(redactingForge(project.forge, redactKnown), () => issueListCache.clear());
 /**
  * 主动通知（可选 webhook，notify.ts）：没配 URL 时是空操作；发送失败只警告、不阻塞。URL 是凭据，不进日志；
- * 消息里的 reason 先过脱敏（可能带命令输出）。
- * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output).
+ * 消息里的 reason 先过脱敏（可能带命令输出）。策略包装器（notify-policy.ts，#1011）在入口再脱敏一次才做分级 /
+ * 去重 / 催办判定：分级拦掉信息级（exited 不再推送）、同议题同类事件 1 小时去重、limited 按模型档案去重（清除后
+ * 才再推）、stuck / prAwaitingMerge 超时未处理再催；去重状态落在 .sandcastle/logs/notify-state.json，重启不丢，
+ * 进状态和进 webhook 的文本都是脱敏后的。
+ * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output). The policy wrapper (notify-policy.ts, #1011) redacts once more at its entry before the grading / dedup / reminder decisions: grading drops info-level events (exited is no longer pushed), the same event on the same ticket dedupes for an hour, limited dedupes per model profile (pushing again only after a clear), and stuck / prAwaitingMerge remind when overdue and unhandled; the dedup state persists in .sandcastle/logs/notify-state.json and survives restarts, and everything reaching the state or the webhook is redacted.
  */
 const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
-const notifier = redactingNotifier(notifyInner, redactKnown);
+const notifier = policyNotifier(redactingNotifier(notifyInner, redactKnown), { now: Date.now, root: process.cwd(), cfg: project.notify, redact: redactKnown });
 // 范围（#370、ADR 0014）：命令行 --scope（cli 写进进程环境变量）在前、.sandcastle/.env 的 SANDCASTLE_SCOPE 在后。
 // required 打开而没设范围时拒绝启动；设了就在启动日志第一行写明这次只处理哪些议题；没设时行为不变。
 // Scope (#370, ADR 0014): --scope from the command line (cli writes it into the process env) first, then .sandcastle/.env's
@@ -545,7 +549,7 @@ async function runAgent<T extends AgentRun>(
       // notifier); here a limited notification goes out only on hit.checkConfig (#756, the same profile suspected 3 times
       // in a row), asking a human to check the profile's config.
       if (hit?.checkConfig) {
-        void notifier({ event: "limited", issue, url: forge.issueUrl?.(issue), reason: M.notifySuspectedLimit(p.name) });
+        void notifier({ event: "limited", issue, url: forge.issueUrl?.(issue), reason: M.notifySuspectedLimit(p.name), profiles: [p.name] });
       }
       if (hit !== undefined) {
         recordIssueFailure(new Error(hit.message), {
@@ -1181,6 +1185,19 @@ type ListedIssue = ForgeIssue;
 // Repo-wide labels (#370, ADR 0014): main-broken and flaky belong to the whole repository, exempt from per-person
 // scoping; any control process may handle them.
 const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
+/**
+ * 本轮调度拉到的、还带着 stuck 标签的议题号（#1011，催办扫描的 stillOpen 用）：plan 从 picked 列表现算——那份列表
+ * 本来就查（#524，splitPicked 在本地按标签分），不多调 forge。undefined 表示本轮还没拉过议题（进程刚起），催办判定
+ * 拿不到信息、按仍未处理；列表经过范围过滤（listIssues 的口径），范围外的议题不在其中、也会按已处理不再催——范围
+ * 改动是唯一到不了的角落，可接受（催办间隔本身是 24 小时）。
+ * The numbers still carrying the stuck label among the tickets this pass listed (#1011, feeds the reminder scan's
+ * stillOpen): plan computes it from the picked listing — that listing is fetched anyway (#524, splitPicked splits it
+ * locally by label), so no extra forge call. undefined means this pass hasn't listed tickets yet (the process just
+ * started) and the reminder judgment has no information, so it counts as unhandled; the listing is scope-filtered
+ * (listIssues's terms), so out-of-scope tickets are missing from it and count as handled too — a scope change is the
+ * only corner this can't reach, acceptable (reminder spacing is 24 hours anyway).
+ */
+let stuckSeen: ReadonlySet<string> | undefined;
 const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
   closedThisRun.filterOpen(
     issueListCache
@@ -1657,10 +1674,15 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   const rec = quiet ? undefined : queueRecorder();
   // 只列一次 picked 的议题、在本地按标签分成 candidates / waiting（#524）：按标签的列表接口有延迟，两次列议题
   // 会看到同一个议题的不同标签状态，「等人审的它」把「候选的它」挡住。同一份列表分组后两边视图一致。
+  // 顺手把还带 stuck 标签的议题号记进 stuckSeen（#1011，催办扫描的 stillOpen 用）——同一份列表、零额外 forge 调用。
   // List the picked tickets once and split them locally into candidates / waiting (#524): the label-based listing
   // lags, and two listings could see the same ticket with different labels, making "itself under review" block
   // "itself as a candidate". Grouping one listing keeps both sides consistent.
-  const { candidates, waiting } = splitPicked(listIssues([LABEL.picked]), LABEL);
+  // The numbers still carrying stuck are recorded into stuckSeen along the way (#1011, the reminder scan's stillOpen)
+  // — the same listing, zero extra forge calls.
+  const pickedListed = listIssues([LABEL.picked]);
+  stuckSeen = new Set(pickedListed.filter((i) => i.labels.includes(LABEL.stuck)).map((i) => String(i.number)));
+  const { candidates, waiting } = splitPicked(pickedListed, LABEL);
   // 等人审的 PR 还没合进 main：它们改的文件先占上，免得新议题在旧 main 上改同一个文件，两个 PR 互相冲突。
   // PRs under review aren't in main yet: claim their files first, so a new ticket doesn't change the same file on an old main and make the two PRs conflict.
   const taken = new Map<string, number>();
@@ -3889,7 +3911,7 @@ function limitedComment(issueId: string) {
       forge.commentIssue(issueId, M.limitedWaiting(limited.phase, limited.profiles, new Date(limited.until).toLocaleString(), LIMITED_MARK));
       // 通知跟评论一起去重：只有评论真的发出去了才发，所以同一次等待只发一次、重启后不重复（#80）。
       // The notification deduplicates with the comment: sent only when the comment actually went out, so one per wait and none again after a restart (#80).
-      void notifier({ event: "limited", issue: issueId, url: forge.issueUrl?.(issueId), reason: M.notifyLimited(limited.phase, limited.profiles, new Date(limited.until).toLocaleString()) });
+      void notifier({ event: "limited", issue: issueId, url: forge.issueUrl?.(issueId), reason: M.notifyLimited(limited.phase, limited.profiles, new Date(limited.until).toLocaleString()), profiles: [...limited.profiles] });
     });
     if (!r.ok) console.warn(t(`  ⚠ #${issueId} 限额等待的评论没发出去：${r.out}`, `  ⚠ #${issueId}: couldn't post the limit-wait comment: ${r.out}`));
   };
@@ -7807,6 +7829,21 @@ for (let pass = 1; ; pass++) {
     lastDiskAlert = diskText; // 问题消失时置回 undefined，下次再出现会再发 / undefined again once the problem is gone, so the next appearance sends again
     if (dayCapAlert(lastDayCapHit, dayHit)) void notifier({ event: "budget", reason: M.notifyDayCap });
     lastDayCapHit = dayHit;
+    // 催办扫描（#1011，ADR 0020）：每轮一次，和磁盘 / 预算告警放在一起——同样是预检 continue 之前，预检失败的
+    // 轮也要能催。到期的 stuck / prAwaitingMerge 照常经 notifier 发出（decide 会更新催办条目，下一窗从催办时刻起算
+    // 24 小时）；「仍未处理」问 stillOpen：stuck 看上一轮调度拉到的列表里还带不带 stuck 标签（stuckSeen，plan 里现算、
+    // 不为这件事多调 forge），还没跑过调度拿不到信息时按仍未处理；prAwaitingMerge 的接线在 #1015。状态层失败
+    // （读写 notify-state.json）都只在函数里警告、不抛，不挡调度循环。
+    // The reminder scan (#1011, ADR 0020): once per pass, next to the disk / budget alerts — also before the preflight
+    // continue, so a pass failing its preflight can still remind. Due stuck / prAwaitingMerge entries go out through
+    // notifier as usual (decide updates the tracking entry, so the next window is 24 hours from the reminder); "still
+    // unhandled" is what stillOpen says: for stuck, whether the previous pass's listing still shows the stuck label
+    // (stuckSeen, computed in plan — no extra forge call for this); before the first listing there is no information and
+    // it counts as unhandled; prAwaitingMerge's wiring lands with #1015. State-layer failures (reading or writing
+    // notify-state.json) only warn inside the functions and never throw, so the scheduling loop is never blocked.
+    const reminders = dueReminders(readNotifyState(process.cwd()), Date.now(), project.notify, (event, issue) => (event === "stuck" ? stuckSeen === undefined || stuckSeen.has(issue) : true));
+    writeNotifyState(process.cwd(), reminders.state);
+    for (const d of reminders.due) void notifier(d);
     if (problems.length > 0) {
       // 当天上限撞上的那一轮（#907）也写队列快照：沿用上一轮 tickets，除 running 以外的候选记 limit，让控制台
       // （#688）能看到这轮没开工的原因；用 dayHit 判断，纯磁盘不足、认证失败这类问题轮不写。不赋回
