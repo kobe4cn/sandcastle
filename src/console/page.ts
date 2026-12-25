@@ -1773,7 +1773,9 @@ function submitPause() {
       // When "also cancel the current run" was ticked the toast shows the server's honest message wholesale
       // (review note 7: an idle / already / failed cancel result must not be covered by "paused"); without the
       // tick the short "{n} paused / resumed" copy stays.
-      toast(subCancel && out && typeof out.message === "string" && out.message !== "" ? out.message : (subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue));
+      var paDone = (subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue);
+      if (subCancel && out && typeof out.message === "string" && out.message !== "") paDone = out.message;
+      toast(paDone);
     } else if (seq === paSeq) {
       paBusy = false;
       setPauseBusy(false);

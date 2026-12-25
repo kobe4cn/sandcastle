@@ -552,7 +552,9 @@ describe("startConsole", () => {
     // (the menu's / button's text flips on the spot) and a confirmation toast pops; with the cancellation ticked
     // the toast carries the server's honest result (how many were written / why not, review note 7), unticked
     // keeps the short copy.
-    expect(page).toContain("subCancel && out && typeof out.message === \"string\" && out.message !== \"\" ? out.message : (subPause ? PA.toastPause : PA.toastResume).split(\"{n}\").join(subIssue)");
+    expect(page).toContain('var paDone = (subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue);');
+    expect(page).toContain('if (subCancel && out && typeof out.message === "string" && out.message !== "") paDone = out.message;');
+    expect(page).toContain("toast(paDone);");
     expect(page).not.toContain('PA.toastResume).split("{n}").join("#"');
   });
 
