@@ -226,6 +226,85 @@ describe("startConsole", () => {
     }
   });
 
+  it("收件箱：总览首屏「需要你处理」卡片、已读键、级别排序、⋯ 菜单和高亮播报都在页面里（#1007 验收标准 1、2）", () => {
+    const page = consolePage();
+    // 卡片在操作提示之后、两栏网格之前，默认 hidden、由脚本在收到快照时取消隐藏。 / The card sits between the
+    // action line and the two-column grid, hidden until the script unhides it on the first snapshot.
+    const atMsg = page.indexOf('id="action-msg"');
+    const atInbox = page.indexOf('id="inbox"');
+    const atGrid = page.indexOf('id="overview-grid"');
+    expect(atMsg).toBeGreaterThan(0);
+    expect(atInbox).toBeGreaterThan(atMsg);
+    expect(atGrid).toBeGreaterThan(atInbox);
+    expect(page).toContain('<section class="card" id="inbox" hidden>');
+    for (const id of ["inbox-list", "inbox-empty", "inbox-error"]) expect(page).toContain(`id="${id}"`);
+    // 播报区在卡片外、不 hidden（display:none 会让部分读屏不播）。 / The live region sits outside the card and
+    // never hidden (display:none keeps some screen readers from announcing).
+    expect(page).toContain('<span id="inbox-live" class="sr-only" aria-live="polite"></span>');
+    // 文案走服务端下发的隐藏 span。 / Copy rides the server-supplied hidden spans.
+    expect(page).toContain('<span id="ib-act" hidden>');
+    expect(page).toContain('<span id="ib-rem" hidden>');
+    // 已读状态只存 localStorage（ADR 0020）：键名、坏 JSON / 非数组当空、最多 500 条。 / Read state lives only
+    // in localStorage (ADR 0020): the key, bad JSON / non-arrays counting as empty, capped at 500.
+    expect(page).toContain('var READ_KEY = "sandpipe-console-read"');
+    expect(page).toContain("Array.isArray(arr)");
+    expect(page).toContain(".slice(-500)");
+    // 排序（§1）：需要动作在提醒前（级别 0/1），同级等待从长到短；后端 buildTodo 先超时再时长的排序不重用。
+    // Sorting (§1): action before reminders (levels 0/1), longest wait first within a level; the backend
+    // buildTodo's overdue-first order is not reused.
+    expect(page).toContain("var LEVEL = Object.create(null);");
+    expect(page).toContain('LEVEL.stuck = "act";');
+    expect(page).toContain('LEVEL.needsTriage = "rem";');
+    expect(page).toContain("if (ra !== rb) return ra - rb;");
+    expect(page).toContain("(Number(b.waitedMs) || 0) - (Number(a.waitedMs) || 0)");
+    // 首帧只记录（刷新页面不把已有项全闪一遍），之后新出现的需要动作项高亮 3 秒并经 aria-live 播报。
+    // The first frame only records (a reload never re-flashes what's already there); afterwards newly seen
+    // action rows flash for 3 seconds and get an aria-live sentence.
+    expect(page).toContain("inboxSeen === null");
+    expect(page).toContain("}, 3000);");
+    expect(page).toContain('id="inbox-live"');
+    // ⋯ 菜单（§8）：role="menu" / menuitem、Esc 关闭还焦点、按钮 aria-label + aria-haspopup。
+    // The ⋯ menu (§8): role="menu" / menuitem, Esc closes handing focus back, and the button carries an
+    // aria-label with aria-haspopup.
+    expect(page).toContain('menu.setAttribute("role", "menu")');
+    expect(page).toContain('b.setAttribute("role", "menuitem")');
+    expect(page).toContain('more.setAttribute("aria-haspopup", "menu")');
+    expect(page).toContain('if (e.key === "Escape") closeInboxMenu(true);');
+    // 超时（§1）标「已超时」+ 等待时长；标签页标题 (N) Sandcastle / Sandcastle。 / Overdue (§1) gets an
+    // "overdue" flag next to the wait; the tab title reads (N) Sandcastle / Sandcastle.
+    expect(page).toContain('over.className = "ib-overdue"');
+    expect(page).toContain("<title>Sandcastle</title>");
+    expect(page).toContain('document.title = n > 0 ? "(" + n + ") Sandcastle" : "Sandcastle";');
+    // show() 每帧重绘收件箱。 / show() redraws the inbox every frame.
+    expect(page).toContain("renderInbox(snap);");
+    // 不可信输入（forge 的标题 / 链接）：收件箱整段脚本不碰 innerHTML。 / Untrusted input (forge titles and
+    // links): the whole inbox script never touches innerHTML.
+    const fn = page.slice(page.indexOf("var READ_KEY"), page.indexOf("// 队列面板"));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn).not.toContain("innerHTML");
+  });
+
+  it("英文页面：收件箱文案用英文（#1007）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain("Needs your attention");
+      expect(page).toContain(">Needs action<");
+      expect(page).toContain(">Reminder<");
+      expect(page).toContain(">Overdue<");
+      expect(page).toContain(">Open issue<");
+      expect(page).toContain(">Open PR<");
+      expect(page).toContain(">Copy issue number<");
+      expect(page).toContain(">Mark read<");
+      expect(page).toContain(">Mark unread<");
+      expect(page).toContain(">More actions<");
+      expect(page).toContain("New item: ");
+      expect(page).toContain(", waited");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("浏览器通知：按钮、授权和弹通知的分支都在页面脚本里，通知只用纯文本（#1016）", () => {
     const page = consolePage();
     // 顶栏按钮默认 hidden，脚本只在浏览器支持 Notification 时把它显示出来。 / The top-bar button starts hidden;
