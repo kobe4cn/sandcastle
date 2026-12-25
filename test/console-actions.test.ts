@@ -1004,6 +1004,19 @@ describe("暂停 / 恢复议题（#1057）", () => {
     expect(r3.status).toBe(502);
     expect((JSON.parse(r3.body) as { message: string }).message).toContain("查不到议题");
     expect(boom.calls.added).toEqual([]);
+    // 程序缺陷类报错（TypeError 等，如 forge 没实现 issueState）不把 JS 内部原文给用户，只说状态查询失败。 /
+    // A programming-defect error (TypeError and the like, e.g. a forge without issueState) never shows the raw JS
+    // text to the user, only that the state query failed.
+    const bug = setup({ failState: new TypeError("manage.forge.issueState is not a function") });
+    const c5 = await started({ root: bug.root, manage: manageDeps(bug.forge).deps });
+    const cookie5 = await cookieFor(c5);
+    const r5 = await postForm(c5, cookie5, "/api/issue-unpause/953", await nonceOf(c5, cookie5), "");
+    expect(r5.status).toBe(502);
+    const m5 = (JSON.parse(r5.body) as { message: string }).message;
+    expect(m5).toContain("查不到议题");
+    expect(m5).not.toContain("is not a function");
+    expect(m5).not.toContain("issueState");
+    expect(bug.calls.added).toEqual([]);
     // 暂停不做这道门（评审只要求恢复）：missing 也照样摘标签。 / Pause has no such gate (the review only asked
     // for resume): missing still removes the label.
     const r4 = await postForm(c1, cookie1, "/api/issue-pause/953", await nonceOf(c1, cookie1), "");
@@ -1054,6 +1067,9 @@ describe("暂停 / 恢复议题（#1057）", () => {
     expect(out2.ok).toBe(true);
     expect(out2.message).toContain("未写取消请求");
     expect(out2.message).toContain("已经取消或已经结束");
+    // 句尾不重复句号（requestCancel 的原话自带「。」）。 / No doubled full stop (requestCancel's words end in one).
+    expect(out2.message).not.toContain("。。");
+    expect(out1.message).not.toContain("。。");
     expect(readFileSync(file, "utf8")).toContain("2020-01-01T00:00:00.000Z");
     expect(doneForge.calls.removed).toEqual([DEFAULT_LABELS.picked]);
   });

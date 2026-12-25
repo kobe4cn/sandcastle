@@ -21,7 +21,7 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
-import type { Forge, ForgeComment, ForgeIssue } from "../src/forge.ts";
+import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
@@ -82,6 +82,9 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
       const ls = labelsByIssue.get(Number(id));
       if (ls !== undefined) labelsByIssue.set(Number(id), ls.filter((l) => l !== label));
     },
+    // 恢复路由先确认议题存在且打开（#1057 评审意见 8）：演示里的议题都当打开。 / The resume route first confirms
+    // the issue exists and is open (review note 8 on #1057): every demo issue counts as open.
+    issueState: (): IssueState => "open",
     viewerLogin: (): string => HOST_LOGIN,
   } as unknown as Forge;
   return { forge, calls };

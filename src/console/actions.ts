@@ -278,6 +278,13 @@ const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, ta
     try {
       st = manage.forge.issueState(target);
     } catch (e) {
+      // 程序缺陷类报错（TypeError / ReferenceError，例如 forge 没实现 issueState）是内部原文，不给用户看，只说查询失败；
+      // forge 自己抛的错（已脱敏）照常带原因。 / A programming-defect error (TypeError / ReferenceError, e.g. a forge
+      // without issueState) is internal text the user never sees — just "the query failed"; the forge's own (redacted)
+      // errors still carry their reason.
+      if (e instanceof TypeError || e instanceof ReferenceError) {
+        return finish(502, target, false, t(`查不到议题 #${target} 的状态（状态查询失败），标签没动。`, `Cannot read issue #${target}'s state (the state query failed); the label was not touched.`));
+      }
       const message = e instanceof Error ? e.message : String(e);
       return finish(502, target, false, t(`查不到议题 #${target} 的状态，标签没动：${message}`, `Cannot read issue #${target}'s state; the label was not touched: ${message}`));
     }
@@ -311,7 +318,9 @@ const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, ta
         // request file actually written counts; already / idle count as ok but wrote nothing, so their own words
         // join the note (review note 2 on #1057).
         if (r.written === true) cancels++;
-        else if (r.ok) notes.push(r.message);
+        // 原话自带句末标点，去掉再由下面统一收尾，免得「。。」。 / Its own words end in a full stop; strip it so the
+        // single closing one below doesn't double up.
+        else if (r.ok) notes.push(r.message.replace(/[。.]+$/u, ""));
         else if (failMsg === "") failMsg = r.message;
       }
     } catch (e) {
