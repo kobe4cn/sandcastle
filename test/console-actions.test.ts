@@ -380,6 +380,48 @@ const expectConflict = async (k: { comments: ForgeComment[]; stuckIssues?: numbe
 };
 
 describe("人工决定路由（#1004）", () => {
+  it("页面契约链路（#1008 验收标准 1）：GET /api/nonce → GET /api/stuck/953 得 A、B → POST /api/decide/953 choice=B 发「决定：B（经控制台）」、摘 stuck 与 ready-for-human、不加 decided", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    // 弹窗的三步契约：取 nonce → 读卡住原因与选项 → 提交决定（nonce 在前两步之间不核销，GET 不消费）。 / The
+    // popup's three-step contract: fetch a nonce → read the stuck reason and options → submit the decision (the
+    // nonce survives the two GETs, reads never spend it).
+    const nonce = await nonceOf(c, cookie);
+    const stuckRaw = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect(stuckRaw.status).toBe(200);
+    const stuck = JSON.parse(stuckRaw.body) as { reason: string; options: { key: string; title: string }[] };
+    expect(stuck.reason).toContain("要人拍板：接入方式选哪个。");
+    expect(stuck.options.map((o) => o.key)).toEqual(["A", "B"]);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, nonce, "choice=B");
+    expect(r.status).toBe(200);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    expect(calls.removed).toEqual([DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]);
+    expect(calls.added).toEqual([]);
+  });
+
+  it("卡住评论没有 ## 选项（#1008 验收标准 2）：/api/stuck 返回空 options（弹窗只显示文本框），text 提交照样发出决定评论", async () => {
+    const root = tempDir();
+    const comments: ForgeComment[] = [
+      { body: "<!-- sandcastle:needs-human -->\n要人拍板：先修哪个。（没有列选项）", author: { login: AGENT_LOGIN, bot: true } },
+    ];
+    const { forge, calls } = fakeDecideForge({ comments });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const stuckRaw = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect(stuckRaw.status).toBe(200);
+    const stuck = JSON.parse(stuckRaw.body) as { reason: string; options: string[] };
+    expect(stuck.options).toEqual([]);
+    expect(stuck.reason).toContain("要人拍板：先修哪个。");
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), `text=${encodeURIComponent("先修 A")}`);
+    expect(r.status).toBe(200);
+    expect(calls.comments[0]).toContain("决定：先修 A（经控制台）");
+    expect(calls.removed).toEqual([DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]);
+  });
+
   it("choice=B 过三道门后发决定评论、摘 stuck / ready-for-human、从不加 decided；成功后立即刷新待办；日志记一行 decide（验收标准 1）", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });

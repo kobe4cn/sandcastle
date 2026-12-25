@@ -3,7 +3,8 @@
 // （认不出的 hash 回总览；#/issues 列快照里队列与待办涉及的议题，#/issue/<n> 显示单个议题的队列状态、待办
 // 和在跑交付，外加进页面时向 /api/timeline/<n> 取一次、手绘 SVG 的七条泳道时间线）；第一版的运行、待办、队列、用量 / 限额面板在总览，依赖图 / 趋势 / 设置仍是
 // 空状态占位。交互：⌘K / Ctrl+K 命令面板（页面 + 议题，子串 / 子序列模糊匹配）、j / k 行焦点 + Enter 主动作、
-// g + 字母跳页、? 快捷键帮助（输入框和弹窗里单键不响应）；控制器离线出红色横幅（role="alert"）、SSE 断开
+// g + 字母跳页、? 快捷键帮助（输入框和弹窗里单键不响应）、收件箱 stuck 行的「做决定」开人工决定弹窗（第二期
+// A6，#1008：radio 卡 + 自己写文本框 + 后果预览，提交后「已提交」待快照确认再弹 toast）；控制器离线出红色横幅（role="alert"）、SSE 断开
 // 超 10 秒出琥珀「数据过期」横幅、首次加载骨架屏（10 秒没快照换错误说明），空状态写现状 + 为什么 + 可以做什么。
 // 仍照 ADR 0018：内联 HTML 加原生 JS（esbuild 入口只有 cli / index，见 scripts/build.mjs，所以不加 assets、
 // 不引前端框架），样式在 page-style.ts 的 consoleStyle()。客户端只经 EventSource 收 /events 的快照、写值只用
@@ -18,7 +19,10 @@
 // hand-written SVG and fetched once from /api/timeline/<n> on entering the route); the v1 runs, to-do, queue and usage / limits panels live in the overview, with deps / trends /
 // settings still empty-state placeholders. Interaction: ⌘K / Ctrl+K the command palette (pages + issues, matched
 // by substring / subsequence), j / k row focus + Enter for the primary action, g + a letter to jump pages, ?
-// for help (single keys never respond inside inputs and dialogs); the controller being offline raises the red
+// for help (single keys never respond inside inputs and dialogs), and a stuck inbox row's "Decide" opening the
+// decide dialog (phase 2 A6, #1008: radio cards + a write-my-own textbox + the consequence preview; after
+// submitting the row reads "submitted" until a snapshot confirms and the toast pops); the controller being
+// offline raises the red
 // banner (role="alert"), SSE down past 10 seconds the amber "data stale" one, and the first load shows a skeleton
 // (swapped for an error note after 10 seconds without a snapshot), with empty states saying the situation + why +
 // what to do. Still ADR 0018: inline HTML with vanilla JS (esbuild's entries are cli / index only, see
@@ -29,6 +33,7 @@
 // escapeHtml, dynamic copy rides the hidden spans, and the client's label(id) reads their textContent. Text
 // inside the snapshot is redacted server-side already.
 import { escapeHtml } from "../report.ts";
+import { messages } from "../i18n.ts";
 import { t } from "../term.ts";
 import { consoleStyle } from "./page-style.ts";
 
@@ -327,6 +332,22 @@ try {
 <span id="ib-empty-none" hidden>${label("现在没有等人处理的事：议题卡住、PR 等审或 main 坏了时会出现在这里。", "Nothing is waiting on you: stuck tickets, PRs awaiting review or a broken main will show up here.")}</span>
 <span id="ib-empty-pending" hidden>${label("待办还没拉取过：等下一次拉取（每 2 分钟），或刷新页面。", "The to-do hasn't been fetched yet: wait for the next pull (every 2 minutes) or reload the page.")}</span>
 <span id="ib-empty-nodata" hidden>${label("还没有待办数据：控制台没带待办面板，用 sandpipe ui 启动后再看。", "No to-do data yet: the console runs without a to-do panel; start it with sandpipe ui and come back.")}</span>
+<!-- 人工决定弹窗（#1008，ADR 0020）的文案：标题带 {n} 占位（脚本换成议题号）、后果预览句、已提交按钮、
+确认 toast；decfmt / textfmt 是决定评论的两条模板——decisionCommentBody 的默认是 messages() 而它默认 zh
+（控制台不读项目语言），所以这两条永远停留评论语言，预览才和将要发表的正文一字不差。占位都整串换、只用
+split().join()。 / The decide dialog's (#1008, ADR 0020) copy: the title carries an {n} placeholder (the script
+swaps in the issue number), the consequence sentence, the submitted button and the confirmation toast; decfmt /
+textfmt are the two decision-comment templates — decisionCommentBody's default is messages(), which defaults to
+zh (the console never reads the project language), so both stay in the comment language and the preview matches
+the body to be posted character for character. Placeholders are swapped whole, split().join() only. -->
+<span id="dc-title" hidden>${label("为议题 {n} 做决定", "Decide issue {n}")}</span>
+<span id="dc-open" hidden>${label("做决定", "Decide")}</span>
+<span id="dc-write" hidden>${label("自己写", "Write my own")}</span>
+<span id="dc-consfmt" hidden>${label("将在 GitHub #{n} 发表评论『{c}』并摘掉 stuck、ready-for-human 标签，议题回到队列。", "Will post “{c}” on #{n} and remove the stuck / ready-for-human labels; the issue returns to the queue.")}</span>
+<span id="dc-submitted" hidden>${label("⟳ 已提交，等待控制器处理", "⟳ Submitted; waiting for the controller")}</span>
+<span id="dc-toast" hidden>${label("#{n} 已回到队列（快照已确认）", "#{n} is back in the queue (snapshot confirmed)")}</span>
+<span id="dc-decfmt" hidden>${escapeHtml(messages().decideOption("{c}"))}</span>
+<span id="dc-textfmt" hidden>${escapeHtml(messages().decideText("{c}"))}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -388,6 +409,29 @@ try {
 <tr><td><kbd>Esc</kbd></td><td>${label("关闭弹窗，焦点回到触发元素", "Close the dialog; focus returns to the trigger")}</td></tr>
 </tbody></table>
 </dialog>
+<!-- 人工决定弹窗（#1008，ADR 0020）：原生 <dialog> + showModal；原因 <pre> 只收 textContent（agent 评论，
+不可信），radiogroup 的 radio 卡、后果预览和错误行都由脚本填；自己写文本框 2000 字上限与 decide 路由的
+TEXT_MAX 一致；轻提示固定在底部、role="status" 播报快照确认。 / The decide dialog (#1008, ADR 0020): a native
+<dialog> + showModal; the reason <pre> only ever takes textContent (an agent comment, untrusted), the radiogroup's
+radio cards, the consequence preview and the error line are all filled by the script; the write-my-own textbox's
+2000-char cap matches the decide route's TEXT_MAX; the toast sits pinned at the bottom, role="status", announcing
+the snapshot confirmation. -->
+<dialog id="decide-dlg" class="dlg" aria-labelledby="dc-heading">
+<h2 id="dc-heading"></h2>
+<pre class="dc-reason" id="dc-reason" aria-label="${label("卡住原因", "Why it's stuck")}"></pre>
+<div id="dc-options" role="radiogroup" aria-label="${label("选项", "Options")}"></div>
+<div id="dc-write-wrap" hidden>
+<textarea id="dc-text" maxlength="2000" rows="3" aria-label="${label("自己写", "Write my own")}"></textarea>
+</div>
+<p class="dc-cons" id="dc-cons" hidden></p>
+<p class="dc-error" id="dc-error" hidden></p>
+<p class="dc-decided" id="dc-decided-note" hidden>${label("这条卡住评论之后已有决定；请刷新页面或等控制器处理。", "A decision was already made after this stuck comment; reload the page or wait for the controller.")}</p>
+<div class="dc-btns">
+<button id="dc-cancel" type="button">${label("取消", "Cancel")}</button>
+<button id="dc-submit" type="button" disabled>${label("确认并发表评论", "Confirm and post the comment")}</button>
+</div>
+</dialog>
+<div id="toast" role="status"></div>
 <script>
 "use strict";
 var LABEL = {
@@ -710,16 +754,18 @@ function renderTodo(snap) {
 // 收件箱（#1007，docs/design/console.md §1、§6）：快照待办按通知级别重排——需要动作（stuck、prOpen、
 // mainBroken）在提醒（needsTriage）前、同级等待从长到短；后端 buildTodo 的排序是先超时再时长，不是同一口径，
 // 不直接重用。一行 = 未读点 + 级别徽章 + 一句话（类别 + #号 + 标题）+ 等待时长（过了 24 小时另标「已超时」）
-// + 一个主按钮 + ⋯ 菜单。未读只存浏览器 localStorage（键 sandpipe-console-read，ADR 0020），点主按钮或菜单
-// 「标为已读」即已读。新出现的需要动作项红淡底高亮 3 秒（定时器褪去）并经 aria-live 播报一句；首帧只记录——
-// 刷新页面不能把已有项全闪一遍。标题 / 链接来自 forge（不可信）：一律 textContent，链接只认 safeUrl 过的
-// https://。页面每 2 秒整块重绘：开着的菜单和高亮窗口按行键跨帧保持。
+// + 一个主按钮 + ⋯ 菜单。stuck 行的主按钮是「做决定」（#1008，开人工决定弹窗、不标已读），其余行点主按钮或
+// 菜单「标为已读」即已读；未读只存浏览器 localStorage（键 sandpipe-console-read，ADR 0020）。新出现的需要
+// 动作项红淡底高亮 3 秒（定时器褪去）并经 aria-live 播报一句；首帧只记录——刷新页面不能把已有项全闪一遍。
+// 标题 / 链接来自 forge（不可信）：一律 textContent，链接只认 safeUrl 过的 https://。页面每 2 秒整块重绘：
+// 开着的菜单和高亮窗口按行键跨帧保持。
 // The inbox (#1007, docs/design/console.md §1 and §6): the snapshot's to-dos re-sorted by notification level —
 // action (stuck, prOpen, mainBroken) before reminders (needsTriage), longest-waited first within a level; the
 // backend buildTodo's order is overdue-first then duration, a different rule not reused as is. One row = an
 // unread dot + a level badge + one sentence (kind + #n + title) + the wait (past 24 hours an "overdue" flag
-// joins) + one primary button + a ⋯ menu. Unread state lives only in browser localStorage (key
-// sandpipe-console-read, ADR 0020); the primary button or the menu's "mark read" marks it read. A newly seen
+// joins) + one primary button + a ⋯ menu. A stuck row's primary button is "Decide" (#1008, opening the decide
+// dialog, never marking read); the other rows mark read by the primary button or the menu's "mark read", with
+// unread state living only in browser localStorage (key sandpipe-console-read, ADR 0020). A newly seen
 // action-level row flashes a faint red for 3 seconds (a timer fades it) and gets one aria-live sentence; the
 // first frame only records — a page reload must not re-flash everything already there. Titles and links come
 // from the forge (untrusted): textContent only, links only take safeUrl-screened https:// urls. The page
@@ -741,6 +787,22 @@ var IB = {
   emptyNone: label("ib-empty-none"),
   emptyPending: label("ib-empty-pending"),
   emptyNoData: label("ib-empty-nodata")
+};
+// 人工决定弹窗（#1008）的动态文案：open 是 stuck 行的主按钮、submitted 是待确认态按钮、decFmt / textFmt 是
+// 决定评论的两条模板（藏进 dc-decfmt / dc-textfmt 的 span，永远评论语言），cons 是后果预览句（{n}/{c} 占位）。
+// 都整串换、只用 split().join()（见后果预览处的注释）。 / The decide dialog's (#1008) dynamic copy: open is a
+// stuck row's primary button, submitted the pending-state button, decFmt / textFmt the two decision-comment
+// templates (hidden in the dc-decfmt / dc-textfmt spans, always the comment language), cons the consequence
+// sentence ({n}/{c} placeholders). All swapped whole, split().join() only (see the consequence preview's note).
+var DC = {
+  title: label("dc-title"),
+  open: label("dc-open"),
+  write: label("dc-write"),
+  cons: label("dc-consfmt"),
+  submitted: label("dc-submitted"),
+  toast: label("dc-toast"),
+  decFmt: label("dc-decfmt"),
+  textFmt: label("dc-textfmt")
 };
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
@@ -800,6 +862,14 @@ var inboxMenuOpen = null;
 var inboxNewAt = Object.create(null);
 var inboxTimers = Object.create(null);
 var inboxSeen = null;
+// 已提交待确认的决定（#1008）：行键 → 提交时刻。提交成功立刻记、立即重绘把行换成「已提交」禁用态（不做
+// 乐观删除——议题没真的摘标签前不藏行）；快照里该项消失且这次拉取晚于提交时刻才确认（confirmInboxPending），
+// 刷新页面不丢。无原型对象：键里有来自快照的议题号。 / Submitted decisions awaiting confirmation (#1008): row
+// key → submit time. Noted the moment a submit succeeds, redrawing at once to swap the row to the disabled
+// "submitted" state (no optimistic removal — the row never hides before the labels are really off); confirmed
+// only when the item is gone from a snapshot fetched after the submit (confirmInboxPending), surviving a reload.
+// A prototype-less object: keys carry issue numbers from the snapshot.
+var inboxPending = Object.create(null);
 // 按行键找行：遍历子节点比 data-row-key，不把键拼进任何选择器；行上写的是 focusRow 加了 "inbox:" 前缀的键
 // （不和其他面板撞），这里拿同一个串比。 / Find a row by key: walk the children comparing data-row-key, never
 // splicing the key into a selector; rows carry the "inbox:"-prefixed key focusRow wrote (no clash with other
@@ -917,15 +987,20 @@ function inboxRow(it, key) {
   waited.textContent = IB.wait + " " + dur(Number(it.waitedMs) || 0);
   wait.appendChild(waited);
   li.appendChild(wait);
-  // 一个主按钮（§1：需要动作实心、提醒描边；prOpen 打开 PR、其余打开议题），点击即已读。
-  // One primary button (§1: solid at the action level, outlined for reminders; prOpen opens the PR, the rest the
-  // issue), and clicking marks it read.
+  // 一个主按钮（§1：需要动作实心、提醒描边；stuck 是「做决定」开弹窗、prOpen 打开 PR、其余打开议题），点击
+  // 打开链接的即已读。 / One primary button (§1: solid at the action level, outlined for reminders; stuck reads
+  // "Decide" and opens the dialog, prOpen opens the PR, the rest the issue), and the link-opening ones mark it
+  // read.
   var actCell = document.createElement("span");
   actCell.className = "ib-act";
   var primary = document.createElement("button");
   primary.type = "button";
   primary.className = "ib-primary" + (act ? " ib-primary-act" : "");
-  primary.textContent = usePr ? IB.openPr : IB.open;
+  // stuck 行的主动作是「做决定」（#1008），其余打开链接；已提交待确认的行换成「已提交」禁用态（快照确认前
+  // 不许再点，也不用开链接——要不要处理已经定了）。 / A stuck row's primary action is "Decide" (#1008), the
+  // rest open their link; a submitted, unconfirmed row swaps to the disabled "submitted" state (nothing to click
+  // before a snapshot confirms it, and no link to open either — the call has been made).
+  primary.textContent = it.kind === "stuck" ? DC.open : (usePr ? IB.openPr : IB.open);
   // 没有可用链接（主按钮已禁用）时行上 Enter 也不标已读；标已读后立即重绘，未读点和标签页标题与菜单「标为
   // 已读」一样当场更新。 / With no usable link (primary disabled) an Enter on the row doesn't mark read either;
   // after marking, redraw at once so the unread dot and tab title update on the spot like the menu's "mark read".
@@ -935,8 +1010,19 @@ function inboxRow(it, key) {
     if (last) renderInbox(last);
     window.open(target, "_blank", "noopener");
   };
-  if (!target) primary.disabled = true;
-  else primary.onclick = openTarget;
+  // 主动作按行类别分派：stuck 开决定弹窗、其余 openTarget（Esc 还焦点、行上 Enter 走的都是它）。 /
+  // The primary action dispatches by kind: stuck opens the decide dialog, the rest openTarget (Esc hands focus
+  // back and the row's Enter both run it).
+  var primaryFn = openTarget;
+  if (it.kind === "stuck") primaryFn = function () { openDecide(it, key); };
+  if (inboxPending[key] !== undefined) {
+    primary.disabled = true;
+    primary.textContent = DC.submitted;
+  } else if (!target && it.kind !== "stuck") {
+    primary.disabled = true;
+  } else {
+    primary.onclick = primaryFn;
+  }
   actCell.appendChild(primary);
   li.appendChild(actCell);
   // ⋯ 菜单（§8：role="menu" / menuitem、Esc 关闭并还焦点、图标 aria-hidden、按钮有 aria-label）。
@@ -978,7 +1064,7 @@ function inboxRow(it, key) {
     }, false));
     li.appendChild(menu);
   }
-  focusRow(li, openTarget, "inbox:" + key);
+  focusRow(li, primaryFn, "inbox:" + key);
   if (inboxNewAt[key] !== undefined) li.classList.add("ib-new");
   return li;
 }
@@ -995,6 +1081,38 @@ function renderInbox(snap) {
     if (ra !== rb) return ra - rb;
     return (Number(b.waitedMs) || 0) - (Number(a.waitedMs) || 0);
   });
+  // 待确认的决定（#1008）：这一帧快照里项已消失、且拉取时刻晚于提交时刻，才算控制器确认——标签真的摘掉了，
+  // toast「#n 已回到队列」。拉取失败（todo.error）或没有拉取时刻不判（旧清单说不准）；行还在就保持「已提交」
+  // 禁用态，等下一帧。确认必须在建行前做，行才知道该不该仍显示待确认态。 / Pending decisions (#1008): an item
+  // gone from this frame's snapshot with a fetch time later than the submit counts as the controller confirming —
+  // the labels are really off, toast "n is back in the queue". A failed pull (todo.error) or no fetch time decides
+  // nothing (an old list proves nothing); while the row remains it stays as the disabled "submitted" state,
+  // waiting for the next frame. Confirming must happen before the rows are built, so a row knows whether it still
+  // shows as pending.
+  if (todo && !todo.error && todo.fetchedAt) {
+    var fetchedMs = Date.parse(todo.fetchedAt);
+    if (isFinite(fetchedMs)) {
+      var gone = [];
+      for (var pk in inboxPending) {
+        var stillThere = false;
+        for (var ii = 0; ii < items.length; ii++) {
+          if (readKeyOf(items[ii]) === pk) {
+            stillThere = true;
+            break;
+          }
+        }
+        if (!stillThere && fetchedMs > inboxPending[pk].at) gone.push(pk);
+      }
+      for (var gi = 0; gi < gone.length; gi++) {
+        // 键是 kind:issue:pr，取中间段还原 #n；toast 文案整串换占位、textContent 写入。 / A key is kind:issue:pr;
+        // the middle segment rebuilds #n. The toast copy swaps its placeholder whole and goes through
+        // textContent.
+        var goneIssue = gone[gi].split(":")[1] || "";
+        delete inboxPending[gone[gi]];
+        toast(DC.toast.split("{n}").join(goneIssue));
+      }
+    }
+  }
   var keep = inboxFocusNow();
   var list = document.getElementById("inbox-list");
   list.textContent = "";
@@ -1043,6 +1161,270 @@ function renderInbox(snap) {
     err.hidden = false;
   } else err.hidden = true;
 }
+// ---------- 人工决定弹窗（#1008，ADR 0020）：stuck 行的「做决定」----------
+// ---------- The decide dialog (#1008, ADR 0020): a stuck row's "Decide" ----------
+// 弹窗状态：当前议题号（已过 isIssueNum）、触发行键、选中项（A–I；「自己写」记在 decWriting、decChoice 空）、
+// 卡住评论之后是否已有决定（decided 为真禁用提交）、toast 的褪去定时器。 / Dialog state: the current issue
+// number (isIssueNum-checked already), the trigger row's key, the picked option (A–I; "write my own" lives in
+// decWriting with decChoice empty), whether a decision already follows the stuck comment (decided disables
+// submit) and the toast's fade timer.
+var decIssue = null;
+var decRowKey = null;
+var decChoice = null;
+var decWriting = false;
+var decDecided = false;
+var toastTimer = null;
+// 轻提示（#1008）：底部一条 role="status"，show 类切显隐（CSS 过渡 200ms；系统减动效时页面样式整段禁掉过渡，
+// 落为瞬切）。常驻 DOM、不用 alert：快照确认时弹「#n 已回到队列」。文本只经 textContent；重复弹出重置定时器。
+// The toast (#1008): one role="status" line at the bottom, shown / hidden by the show class (a 200ms CSS
+// transition; the page styles disable transitions wholesale under reduced motion, so it falls back to a snap).
+// It stays in the DOM — no alert(): "n is back in the queue" pops when a snapshot confirms. Text goes through
+// textContent only; a repeat pop resets the timer.
+function toast(msg) {
+  var el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () {
+    toastTimer = null;
+    el.classList.remove("show");
+    el.textContent = "";
+  }, 5000);
+}
+// 弹窗关闭后焦点回触发行（§8 的还焦点语义）：行还在就回到主按钮（「已提交」禁用态就退回行本身）；行没了
+// 不动——2 秒重绘可能已经换掉这批行，原生还焦点会落到 body。 / After the dialog closes, focus returns to the
+// trigger row (§8's hand-back): the primary button when the row remains (falling back to the row itself when the
+// button sits disabled — the "submitted" state), staying put when the row is gone — the 2-second redraw may have
+// swapped the rows out, and the native hand-back would land on body.
+function inboxPrimaryBack(key) {
+  if (key === null || key === undefined) return;
+  var row = inboxRowByKey(key);
+  if (!row) return;
+  var b = row.querySelector(".ib-primary");
+  if (b && !b.disabled) {
+    if (document.activeElement !== b) b.focus();
+    return;
+  }
+  if (document.activeElement !== row) row.focus();
+}
+// 打开决定弹窗（#1008）：行上的「做决定」或行上 Enter。议号不过 isIssueNum 不开（键里的议号来自快照，不可
+// 信）；先重置控件、记下议题与触发行再 showModal，然后 GET /api/stuck/<n> 取这条卡住评论的解析结果（reason /
+// options / decided）。HTTP 非 200 显示服务端返回的消息（409 已决定、502 读评论失败等，deny 是纯文本），网络
+// 错误显示 ACT.failed。 / Opening the decide dialog (#1008): the row's "Decide" or Enter on the row. A number
+// failing isIssueNum never opens (the key's issue number comes from the snapshot, untrusted); controls reset
+// first, the issue and trigger row noted, then showModal, then GET /api/stuck/<n> for this stuck comment's parsed
+// result (reason / options / decided). A non-200 shows the server's message (a 409 already-decided, a 502 failed
+// read and such — deny is plain text), a network error shows ACT.failed.
+function openDecide(it, key) {
+  if (!isIssueNum(it.issue)) return;
+  decIssue = String(it.issue);
+  decRowKey = key;
+  decChoice = null;
+  decWriting = false;
+  decDecided = false;
+  document.getElementById("dc-heading").textContent = "";
+  document.getElementById("dc-reason").textContent = "";
+  document.getElementById("dc-options").textContent = "";
+  var err = document.getElementById("dc-error");
+  err.textContent = "";
+  err.hidden = true;
+  document.getElementById("dc-decided-note").hidden = true;
+  document.getElementById("dc-text").value = "";
+  updateDecideConsequence();
+  document.getElementById("decide-dlg").showModal();
+  fetch("/api/stuck/" + decIssue).then(function (r) {
+    if (!r.ok) {
+      return r.text().then(function (b) {
+        // 弹窗可能在响应回来前被 Esc 关掉：关了就不画。 / The dialog may close by Esc before the response
+        // lands: closed means nothing painted.
+        if (document.getElementById("decide-dlg").open) showDecideError(b);
+      });
+    }
+    return r.json().then(function (s) { renderDecide(s); });
+  }).catch(function () {
+    if (document.getElementById("decide-dlg").open) showDecideError(ACT.failed);
+  });
+}
+function showDecideError(msg) {
+  var el = document.getElementById("dc-error");
+  el.textContent = msg;
+  el.hidden = false;
+}
+// 画弹窗内容（#1008）：标题「为议题 #n 做决定」；原因整段进 textContent（agent 评论，不可信，脱敏已在服务
+// 端做过）；选项过滤成 key 是单个 A–I 字母且 title 是字符串的项（快照来的数据不可信，宁缺毋滥），空了自动
+// 选中「自己写」只剩文本框（验收标准 2：解析不出就让人自己写）；decided 为真亮出已决定提示（提交由后果
+// 预览一并禁用）。 / Rendering the dialog (#1008): the heading "Decide issue #n"; the reason goes whole into
+// textContent (an agent comment, untrusted — redaction happened server-side already); options are filtered to
+// entries whose key is a single A–I letter and whose title is a string (snapshot data is untrusted — better
+// fewer than wrong), and an empty list auto-picks "write my own" leaving only the textbox (acceptance 2:
+// unparseable means write it yourself); decided reveals the already-decided note (submit gets disabled by the
+// consequence preview along with it).
+function renderDecide(s) {
+  if (decIssue === null || !document.getElementById("decide-dlg").open) return;
+  document.getElementById("dc-heading").textContent = DC.title.split("{n}").join("#" + decIssue);
+  document.getElementById("dc-reason").textContent = typeof s.reason === "string" ? s.reason : "";
+  var usable = [];
+  if (Array.isArray(s.options)) {
+    for (var i = 0; i < s.options.length; i++) {
+      var o = s.options[i];
+      if (o && /^[A-I]$/.test(o.key) && typeof o.title === "string") usable.push(o);
+    }
+  }
+  var wrap = document.getElementById("dc-options");
+  wrap.textContent = "";
+  for (var j = 0; j < usable.length; j++) wrap.appendChild(decideCard(usable[j], usable[j].key));
+  // 「自己写」恒挂末尾。 / The "write my own" card always trails.
+  wrap.appendChild(decideCard(null, "write"));
+  document.getElementById("dc-write-wrap").hidden = usable.length > 0;
+  if (s.decided === true) {
+    decDecided = true;
+    document.getElementById("dc-decided-note").hidden = false;
+  }
+  if (usable.length === 0) selectDecide("write");
+  else updateDecideConsequence();
+}
+// 一张 radio 卡（#1008）：role="radio" + aria-checked 全 setAttribute（键不拼进任何选择器，找回靠遍历比
+// data-dec-key）；字母徽（自己写卡用文字）+ 标题 + 说明全 textContent；点击选中。 / One radio card (#1008):
+// role="radio" and aria-checked both via setAttribute (keys never spliced into a selector — lookup walks the
+// children comparing data-dec-key); the letter badge (the write card gets the word) + title + note all
+// textContent; a click selects.
+function decideCard(o, key) {
+  var card = document.createElement("button");
+  card.type = "button";
+  card.className = "dc-opt";
+  card.setAttribute("role", "radio");
+  card.setAttribute("data-dec-key", key);
+  card.setAttribute("aria-checked", "false");
+  var badge = document.createElement("span");
+  badge.className = "dc-opt-key";
+  badge.textContent = o ? o.key : DC.write;
+  card.appendChild(badge);
+  if (o) {
+    var tt = document.createElement("span");
+    tt.className = "dc-opt-title";
+    tt.textContent = o.title;
+    card.appendChild(tt);
+    var note = document.createElement("span");
+    note.className = "dc-opt-note";
+    note.textContent = typeof o.note === "string" ? o.note : "";
+    card.appendChild(note);
+  }
+  card.onclick = function () { selectDecide(key); };
+  return card;
+}
+function decideCardByKey(key) {
+  var wrap = document.getElementById("dc-options");
+  for (var i = 0; i < wrap.children.length; i++) {
+    if (wrap.children[i].getAttribute("data-dec-key") === key) return wrap.children[i];
+  }
+  return null;
+}
+// 选中一项（#1008）：aria-checked 全量重写；「自己写」展开文本框并聚焦，选选项卡收起文本框；后果预览跟着
+// 重算。 / Selecting one (#1008): aria-checked rewritten across the group; "write my own" expands and focuses the
+// textbox while an option card tucks it away; the consequence preview recomputes with it.
+function selectDecide(key) {
+  decChoice = key === "write" ? null : key;
+  decWriting = key === "write";
+  var wrap = document.getElementById("dc-options");
+  for (var i = 0; i < wrap.children.length; i++) {
+    var k = wrap.children[i].getAttribute("data-dec-key");
+    wrap.children[i].setAttribute("aria-checked", k === key ? "true" : "false");
+  }
+  document.getElementById("dc-write-wrap").hidden = !decWriting;
+  if (decWriting) document.getElementById("dc-text").focus();
+  updateDecideConsequence();
+}
+// 后果预览（#1008 验收标准 3）：把将要发表的评论正文拼出来亮在提交按钮上方——选项走 decFmt、自己写走
+// textFmt（两条模板与 decisionCommentBody 的默认同一条，POST /api/decide 发的正文和预览一字不差）；{n} 先
+// 换、{c} 后换，都用 split().join()（不 replace：正文里的 $ 序列不会被当成替换模式）。正文为空（没选、自己写
+// 没字）或已决定态就藏起来并禁用提交——提交按钮只在真有正文可发时可用。 / The consequence preview (#1008,
+// acceptance 3): the comment body that would be posted shows above the submit button — decFmt for an option,
+// textFmt for free text (the same templates decisionCommentBody defaults to, so the preview and the body POST
+// /api/decide sends match character for character); {n} swapped before {c}, both via split().join() (never
+// replace: a $ sequence in the body never reads as a replacement pattern). An empty body (nothing picked, no
+// text) or the already-decided state hides it and disables submit — the button is live only when there is a body
+// to post for real.
+function updateDecideConsequence() {
+  var body = decWriting
+    ? DC.textFmt.split("{c}").join(document.getElementById("dc-text").value.trim())
+    : (decChoice === null ? "" : DC.decFmt.split("{c}").join(decChoice));
+  var cons = document.getElementById("dc-cons");
+  var submit = document.getElementById("dc-submit");
+  if (body === "" || decDecided) {
+    cons.textContent = "";
+    cons.hidden = true;
+    submit.disabled = true;
+    return;
+  }
+  cons.textContent = DC.cons.split("{n}").join(String(decIssue)).split("{c}").join(body);
+  cons.hidden = false;
+  submit.disabled = false;
+}
+// 提交决定（#1008 验收标准 1）：先 GET /api/nonce 取一次性 nonce，再 POST /api/decide/<n>（choice= / text=
+// 表单编码，nonce 放 x-sandpipe-nonce 头，议号过 encodeURIComponent）。成功：记 inboxPending[行键] = 时刻、
+// 关弹窗（close 会把焦点还回触发行）、立即重绘收件箱——行换「已提交」禁用态，快照确认前一直在；失败（任何
+// 状态码，路由恒回 {ok, message}）：弹窗里显示返回的消息、行不动。提交中禁用按钮防双击，失败后按当前状态
+// 重算可用性。 / Submitting the decision (#1008, acceptance 1): a fresh one-time nonce from GET /api/nonce first,
+// then POST /api/decide/<n> (choice= / text= form-encoded, the nonce in the x-sandpipe-nonce header, the issue
+// number through encodeURIComponent). On success: inboxPending[row key] = time noted, the dialog closed (close
+// hands focus back to the trigger row) and the inbox redrawn at once — the row swaps to the disabled "submitted"
+// state until a snapshot confirms it. On failure (any status code, the route always answers {ok, message}): the
+// dialog shows the returned message and the row stays put. The button disables while submitting (double-click
+// proof) and recomputes its availability from the current state on failure.
+function submitDecide() {
+  if (decIssue === null) return;
+  var submit = document.getElementById("dc-submit");
+  if (submit.disabled) return;
+  submit.disabled = true;
+  fetch("/api/nonce").then(function (r) { return r.json(); }).then(function (n) {
+    var form = decWriting
+      ? "text=" + encodeURIComponent(document.getElementById("dc-text").value.trim())
+      : "choice=" + encodeURIComponent(decChoice);
+    return fetch("/api/decide/" + encodeURIComponent(decIssue), {
+      method: "POST",
+      headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
+      body: form
+    });
+  }).then(function (r) { return r.json(); }).then(function (out) {
+    if (out.ok) {
+      if (decRowKey !== null) inboxPending[decRowKey] = { at: Date.now() };
+      document.getElementById("decide-dlg").close();
+      if (last) renderInbox(last);
+    } else {
+      updateDecideConsequence();
+      showDecideError(typeof out.message === "string" ? out.message : ACT.failed);
+    }
+  }).catch(function () {
+    updateDecideConsequence();
+    showDecideError(ACT.failed);
+  });
+}
+// 弹窗里的键盘（#1008）：A–I 直接选。挂在弹窗自己的 keydown 上——全局单键处理对弹窗一律退场（见全局
+// keydown 的注释），这里补上选项直达；带修饰键的组合、焦点在文本框里时不响应（打字优先），找不到对应卡片的
+// 键就放过。 / The dialog's own keys (#1008): A–I selects directly. It hangs on the dialog's keydown — the global
+// single-key handling steps aside inside dialogs (see the global keydown's note) — adding direct option access;
+// modifier combos and a focus inside the textbox don't respond (typing wins), and a key matching no card just
+// falls through.
+function decideKeys(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (inTextTarget(e.target)) return;
+  var ch = (e.key || "").toUpperCase();
+  if (ch.length !== 1) return;
+  if (decideCardByKey(ch) === null) return;
+  e.preventDefault();
+  selectDecide(ch);
+}
+document.getElementById("decide-dlg").addEventListener("keydown", decideKeys);
+// 关闭（取消按钮、Esc 的原生行为、提交成功）：焦点回触发行。 / Closing (the cancel button, Esc's native
+// behavior, a successful submit): focus hands back to the trigger row.
+document.getElementById("decide-dlg").addEventListener("close", function () {
+  inboxPrimaryBack(decRowKey);
+});
+document.getElementById("dc-cancel").onclick = function () {
+  document.getElementById("decide-dlg").close();
+};
+document.getElementById("dc-submit").onclick = submitDecide;
+document.getElementById("dc-text").addEventListener("input", updateDecideConsequence);
 // 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（议题号校验过才给 href），这里只渲染；链接仍只认
 // https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。
 // The queue panel (console 6, #688): the reasons and links are computed server-side (an href only for validated

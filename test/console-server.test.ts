@@ -305,7 +305,7 @@ describe("startConsole", () => {
     // 否则 Esc 还焦点、菜单首项聚焦、3 秒褪去高亮都找不到行。 / Row keys share one source: focusRow writes
     // "inbox:" + key into data-row-key, so inboxRowByKey must compare that same string, or handing focus back on
     // Esc, focusing the first menu item and the 3-second fade all miss the row.
-    expect(page).toContain('focusRow(li, openTarget, "inbox:" + key);');
+    expect(page).toContain('focusRow(li, primaryFn, "inbox:" + key);');
     expect(page).toContain('getAttribute("data-row-key") === "inbox:" + key');
     // 跨 2 秒重绘保留行内控件焦点（§8 菜单可 Tab 到达）：重绘前记下焦点所在收件箱行的键和第几个控件
     // （主按钮 / ⋯ / 菜单项），重绘后按行键找回同一行再 focus 同序号控件；全局 focusedRowKey 语义不动。
@@ -340,6 +340,65 @@ describe("startConsole", () => {
     expect(fn).not.toContain("innerHTML");
   });
 
+  it("人工决定弹窗：radio 卡、自己写文本框、后果预览、待确认与快照确认 toast 都在页面里（#1008 验收标准 2、3）", () => {
+    const page = consolePage();
+    // 弹窗本体在 help-dlg 旁边：原生 <dialog> + radiogroup + 自己写文本框，轻提示在弹窗外。 / The dialog body
+    // sits next to help-dlg: a native <dialog> + radiogroup + the write-my-own textbox, the toast outside it.
+    expect(page).toContain('<dialog id="decide-dlg" class="dlg" aria-labelledby="dc-heading">');
+    expect(page).toContain('id="dc-options" role="radiogroup"');
+    expect(page).toContain('<textarea id="dc-text" maxlength="2000" rows="3"');
+    expect(page).toContain('<div id="toast" role="status"></div>');
+    // 文案走隐藏 span；decfmt / textfmt 是决定评论的模板，与 decisionCommentBody 的默认（messages() 永远 zh）
+    // 同一条——预览才和 POST /api/decide 实际发出的正文一字不差，不随页面语言走。 / Copy rides the hidden spans;
+    // decfmt / textfmt are the decision-comment templates, the very one decisionCommentBody defaults to
+    // (messages() is always zh) — only then does the preview match what POST /api/decide actually posts,
+    // character for character, whatever the page language.
+    expect(page).toContain('<span id="dc-title" hidden>为议题 {n} 做决定</span>');
+    expect(page).toContain('<span id="dc-decfmt" hidden>决定：{c}（经控制台）</span>');
+    expect(page).toContain('<span id="dc-textfmt" hidden>决定：{c}（经控制台）</span>');
+    expect(page).toContain("⟳ 已提交，等待控制器处理");
+    expect(page).toContain("已回到队列（快照已确认）");
+    expect(page).toContain("将在 GitHub #{n} 发表评论");
+    // 原因（agent 评论，不可信）整段进 textContent；解析不出选项就只剩文本框（hidden = 有可用选项）。 /
+    // The reason (an agent comment, untrusted) goes whole into textContent; with no parseable options only the
+    // textbox remains (hidden = usable options exist).
+    expect(page).toContain('document.getElementById("dc-reason").textContent = typeof s.reason === "string" ? s.reason : "";');
+    expect(page).toContain('document.getElementById("dc-write-wrap").hidden = usable.length > 0;');
+    // radio 卡全由脚本建：role / aria-checked 走 setAttribute（键不拼进选择器）；A–I 直接选挂在弹窗自己的
+    // keydown 上（全局单键处理在弹窗里一律退场）。 / Radio cards are built entirely by the script: role /
+    // aria-checked via setAttribute (keys never spliced into selectors); A–I direct select hangs on the dialog's
+    // own keydown (the global single-key handling steps aside inside dialogs).
+    expect(page).toContain('card.setAttribute("role", "radio")');
+    expect(page).toContain('card.setAttribute("aria-checked", "false")');
+    expect(page).toContain('setAttribute("aria-checked", k === key ? "true" : "false")');
+    expect(page).toContain('document.getElementById("decide-dlg").addEventListener("keydown", decideKeys)');
+    // 后果预览：{n} 先换、{c} 后换，都用 split().join()（$ 序列不会被当成替换模式）。 / The consequence preview:
+    // {n} swapped before {c}, both via split().join() (a $ sequence never reads as a replacement pattern).
+    expect(page).toContain('cons.textContent = DC.cons.split("{n}").join(String(decIssue)).split("{c}").join(body);');
+    // 待确认（#1008）：提交成功记行键与时刻、行按钮换「已提交」禁用；快照里该项消失且这次拉取晚于提交才算
+    // 确认，拉取失败（todo.error）不判——拿不准就不确认。 / Pending decisions (#1008): a successful submit
+    // notes the row key and time and the row's button swaps to the disabled "submitted"; confirmed only when the
+    // item is gone from a snapshot fetched after the submit, and a failed pull (todo.error) decides nothing —
+    // never confirm on unsure ground.
+    expect(page).toContain("var inboxPending = Object.create(null);");
+    expect(page).toContain("inboxPending[decRowKey] = { at: Date.now() };");
+    expect(page).toContain("if (inboxPending[key] !== undefined) {");
+    expect(page).toContain("if (todo && !todo.error && todo.fetchedAt) {");
+    expect(page).toContain('toast(DC.toast.split("{n}").join(goneIssue));');
+    // 行键断言同步（#1008）：stuck 行的主动作换成 openDecide，其余行仍是打开链接。 / The row-key assertion is
+    // synced (#1008): a stuck row's primary action swaps to openDecide, the rest still open their link.
+    expect(page).toContain('focusRow(li, primaryFn, "inbox:" + key);');
+    expect(page).toContain('if (it.kind === "stuck") primaryFn = function () { openDecide(it, key); };');
+    // 提交先取一次性 nonce（x-sandpipe-nonce 头）再 POST 表单编码正文。 / A submit takes a fresh one-time nonce
+    // (the x-sandpipe-nonce header) before POSTing the form-encoded body.
+    expect(page).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');
+    // 不可信输入（agent 的原因 / 选项）：收件箱加弹窗整段脚本不碰 innerHTML。 / Untrusted input (the agent's
+    // reason / options): the whole inbox + dialog script never touches innerHTML.
+    const fn = page.slice(page.indexOf("var READ_KEY"), page.indexOf("// 队列面板"));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn).not.toContain("innerHTML");
+  });
+
   it("英文页面：收件箱文案用英文（#1007）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
@@ -356,6 +415,26 @@ describe("startConsole", () => {
       expect(page).toContain(">More actions<");
       expect(page).toContain("New item: ");
       expect(page).toContain(", waited");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
+  it("英文页面：决定弹窗文案用英文，决定评论模板仍跟 decisionCommentBody 的默认（#1008）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain('<span id="dc-title" hidden>Decide issue {n}</span>');
+      expect(page).toContain('<span id="dc-open" hidden>Decide</span>');
+      expect(page).toContain('<span id="dc-write" hidden>Write my own</span>');
+      expect(page).toContain('<span id="dc-submitted" hidden>⟳ Submitted; waiting for the controller</span>');
+      expect(page).toContain('<span id="dc-toast" hidden>#{n} is back in the queue (snapshot confirmed)</span>');
+      expect(page).toContain("Will post “{c}” on #{n}");
+      expect(page).toContain('aria-label="Options"');
+      // 决定评论的模板跟 decisionCommentBody 的默认（messages() 默认 zh）走，不随页面语言——预览和实际发表的
+      // 正文一字不差。 / The decision-comment templates follow decisionCommentBody's default (messages()
+      // defaults to zh), never the page language — the preview and the body actually posted match exactly.
+      expect(page).toContain('<span id="dc-decfmt" hidden>决定：{c}（经控制台）</span>');
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
