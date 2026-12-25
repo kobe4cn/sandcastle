@@ -310,6 +310,15 @@ const STUCK_BODY = [
   "- B：先走队列 —— 保守",
 ].join("\n");
 
+/** 放行用例的关联议题正文：实现指引里有一行 `- **Protected**`，声明两条路径（放行解析的成功样板）。 / The allow cases' linked issue body: the implementation guide carries one `- **Protected**` line declaring two paths (the allow parse's working sample). */
+const PROTECTED_BODY = [
+  "放行用例的议题正文。",
+  "",
+  "## Implementation guide",
+  "- 改 `src/console/actions.ts` 的放行分支",
+  "- **Protected**：`src/trust.ts`、`src/protected-paths.ts/`",
+].join("\n");
+
 /** 假评论列表：最后一条（最新）是陌生作者伪装的卡住评论——作者过滤坏了就会被当成最新卡住评论。 / The fake comments: the last (newest) one is a stranger's fake stuck comment — a broken author filter would take it as the latest. */
 const commentsFor = (): ForgeComment[] => [
   { body: "普通评论，没有标记", author: { login: "someone-else", bot: false } },
@@ -320,17 +329,21 @@ const commentsFor = (): ForgeComment[] => [
 
 /** 记录调用的假 forge：commentIssue 可注入抛错（验 502），addLabel / removeLabel 也能（#1057 暂停 / 恢复的 502）；
  * issueState 可注入状态或抛错（#1057 评审意见 8：恢复先确认议题存在且打开）；ensureLabel / commentPr 记录调用并可
- * 抛错（#1059 放行的分步 502）；读与写都只记录，removedIds / addedIds 记下议题号（#1057 断言动的是对的议题）。
+ * 抛错（#1059 放行的分步 502）；issue 返回关联议题正文（issueBody 注入、failIssue 抛错，#1059 评审意见 2：放行
+ * 先解析指引的 Protected 路径），issues 记下读过的议题号；读与写都只记录，removedIds / addedIds 记下议题号
+ * （#1057 断言动的是对的议题）。
  * / A call-recording fake forge: commentIssue can be made to throw (for the 502 case), and addLabel / removeLabel
  * too (#1057's pause / resume 502); issueState takes an injected state or a throw (review note 8 on #1057: resume
  * confirms the issue exists and is open first); ensureLabel / commentPr record their calls and can throw (#1059
- * allow's per-step 502); reads and writes are only recorded, with removedIds / addedIds noting the issue numbers
- * (#1057 asserts the right issue was touched). */
-const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error; openIssues?: { number: number; title: string }[]; failList?: Error; failEnsure?: Error; failPrComment?: Error }) => {
+ * allow's per-step 502); issue answers the linked issue's body (issueBody injects it, failIssue throws — review
+ * note 2 on #1059: the allow parses the guide's Protected paths first), with issues noting the read issue numbers;
+ * reads and writes are only recorded, with removedIds / addedIds noting the issue numbers (#1057 asserts the right
+ * issue was touched). */
+const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error; openIssues?: { number: number; title: string }[]; failList?: Error; failEnsure?: Error; failPrComment?: Error; issueBody?: string; failIssue?: Error }) => {
   // order 只记 #1059 放行关心的三个写调用（ensureLabel → addLabel → commentPr），断言放行的先后与「没混进别的写」。
   // / order records only the three write calls the #1059 allow cares about (ensureLabel → addLabel → commentPr),
   // asserting the allow's sequence and that no other write got mixed in.
-  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[], removedIds: [] as string[], addedIds: [] as string[], states: [] as string[], ensured: [] as { name: string; color: string; desc: string }[], prComments: [] as { id: string; body: string }[], order: [] as string[] };
+  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[], removedIds: [] as string[], addedIds: [] as string[], states: [] as string[], ensured: [] as { name: string; color: string; desc: string }[], prComments: [] as { id: string; body: string }[], order: [] as string[], issues: [] as string[] };
   const forge = {
     // 带 stuck 标签的 open 议题（默认只有 ISSUE）；openIssues 注入设置页要的全体开着的议题（#1058，标题可查
     // 页面渲染），failList 让列表调用抛错。 / Open issues carrying the stuck label (ISSUE only by default);
@@ -382,6 +395,17 @@ const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; fai
       calls.states.push(id);
       return o.issueState ?? "open";
     },
+    // 放行（#1059 评审意见 2）解析 Protected 路径前要读关联议题的正文：默认带 Protected 行（成功样板），issueBody
+    // 整体换、failIssue 抛错（502 fail-closed）。 / Parsing the Protected paths (review note 2 on #1059) reads the
+    // linked issue's body first: the default carries the Protected line (the working sample), issueBody swaps it
+    // wholesale and failIssue throws (502 fail-closed).
+    issue: (id: string): { title: string; body: string } => {
+      // 先记录再抛错：502 用例断言 calls.issues 是 [ISSUE]，说的是「读已发出、只是失败」。 / Records first, throws
+      // after: the 502 case asserts calls.issues is [ISSUE], meaning "the read went out and only failed".
+      calls.issues.push(id);
+      if (o.failIssue) throw o.failIssue;
+      return { title: "", body: o.issueBody ?? PROTECTED_BODY };
+    },
     viewerLogin: (): string => HOST_LOGIN,
   } as unknown as Forge;
   return { forge, calls };
@@ -390,14 +414,14 @@ const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; fai
 /** 一份已拉取的待办缓存：默认一条 PR 对上 ISSUE 的 prOpen 项（放行的映射源），items 可整体换。 / A fetched to-do cache: by default one prOpen item pairing the PR with ISSUE (the allow's mapping source), items swappable wholesale. */
 const todoState = (items: TodoItem[] = [{ kind: "prOpen", issue: ISSUE, title: "放行用例的 PR", pr: { id: PR }, waitedMs: 0, overdue: false }]): TodoState => ({ items, fetchedAt: new Date().toISOString() });
 
-/** 人工决定、暂停 / 恢复与放行共用的 manage 依赖（带刷新计数；todo 给了才接待办缓存）。 / The manage deps shared by the manual decision, pause / resume and allow (with a refresh counter; the to-do cache goes in only when given). */
-const manageDeps = (forge: Forge, todo?: TodoState): { deps: ManageDeps; refreshes: () => number } => {
+/** 人工决定、暂停 / 恢复与放行共用的 manage 依赖（带刷新计数；todo 给了才接待办缓存；viewer 可换成 agent 身份，放行的 agent 门用例要它）。 / The manage deps shared by the manual decision, pause / resume and allow (with a refresh counter; the to-do cache goes in only when given; viewer can be swapped for the agent identity — the allow's agent-gate case needs it). */
+const manageDeps = (forge: Forge, todo?: TodoState, viewer: string = HOST_LOGIN): { deps: ManageDeps; refreshes: () => number } => {
   let refreshes = 0;
   return {
     deps: {
       forge,
       labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected },
-      viewer: HOST_LOGIN,
+      viewer,
       agentLogin: AGENT_LOGIN,
       refresh: () => {
         refreshes++;
@@ -1238,6 +1262,7 @@ describe("放行受保护 PR（#1059）", () => {
     expect(calls.ensured).toEqual([]);
     expect(calls.prComments).toEqual([]);
     expect(calls.order).toEqual([]);
+    expect(calls.issues).toEqual([]);
   };
 
   /** 读操作日志的每行（action / target / ok）。 / Reads the action log's lines (action / target / ok). */
@@ -1458,6 +1483,153 @@ describe("放行受保护 PR（#1059）", () => {
     const r2 = await postForm(c2, cookie2, allowPath, await nonceOf(c2, cookie2), `pr=${PR}`);
     expect(r2.status).toBe(503);
     expect((JSON.parse(r2.body) as { message: string }).message).toContain("The console has no issue management wired up");
+  });
+
+  // —— #1059 评审意见 1：宿主机身份就是 agent 账号时，protectedGrant 的 labelActorOk 会拒掉 agent 打的标签，
+  // 放行成了假成功——放行前先挡，409、forge 零调用、文案写明用人的账号。 / Review note 1 on #1059: with the host
+  // identity being the agent account, protectedGrant's labelActorOk would refuse the agent-applied label and the
+  // allow would be a fake success — gate it before anything, 409, the forge untouched, the copy naming the human
+  // account.
+  it("agent 身份门（评审意见 1）：viewer 等于 agentLogin 时 409、forge 零调用、文案写明请用人的账号；英文终端下文案也是英文", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge, todoState(), AGENT_LOGIN);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, allowPath, await nonceOf(c, cookie), `pr=${PR}`);
+    expect(r.status).toBe(409);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain("agent 账号身份运行");
+    expect(out.message).toContain("请用人的账号运行 sandpipe ui");
+    expectForgeUntouched(calls);
+    expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+    // 英文文案。 / The English copy.
+    setTermLanguage("en", {});
+    const rootEn = tempDir();
+    const en = fakeDecideForge({ comments: [] });
+    const cEn = await started({ root: rootEn, manage: manageDeps(en.forge, todoState(), AGENT_LOGIN).deps });
+    const rEn = await postForm(cEn, await cookieFor(cEn), allowPath, await nonceOf(cEn, await cookieFor(cEn)), `pr=${PR}`);
+    expect(rEn.status).toBe(409);
+    expect((JSON.parse(rEn.body) as { message: string }).message).toContain("runs as the agent account");
+  });
+
+  // —— #1059 评审意见 2：只放行确实有 Protected 路径要放行的议题——解析不出路径 409、读正文失败 502，都在
+  // ensureLabel 之前 fail-closed。 / Review note 2 on #1059: only allow issues that actually declare Protected
+  // paths — an empty parse answers 409, an unreadable body 502, both fail-closed before ensureLabel.
+  it("指引没有 Protected 路径（评审意见 2）：解析不出路径 409、读正文失败 502——都发生在 ensureLabel 之前，一个写调用都没有", async () => {
+    const root1 = tempDir();
+    const noPaths = fakeDecideForge({ comments: [], issueBody: "## Implementation guide\n- 改 `src/console/page.ts`，没有受保护路径" });
+    const c1 = await started({ root: root1, manage: manageDeps(noPaths.forge, todoState()).deps });
+    const r1 = await postForm(c1, await cookieFor(c1), allowPath, await nonceOf(c1, await cookieFor(c1)), `pr=${PR}`);
+    expect(r1.status).toBe(409);
+    const out1 = JSON.parse(r1.body) as { ok: boolean; message: string };
+    expect(out1.ok).toBe(false);
+    expect(out1.message).toContain(`议题 #${ISSUE} 的实现指引里没有「- **Protected**」声明的路径`);
+    // 正文读了（解析要用），但三个写调用一个没发生。 / The body was read (the parse needs it), but not one of the
+    // three writes happened.
+    expect(noPaths.calls.issues).toEqual([ISSUE]);
+    expect(noPaths.calls.ensured).toEqual([]);
+    expect(noPaths.calls.addedIds).toEqual([]);
+    expect(noPaths.calls.prComments).toEqual([]);
+    expect(noPaths.calls.order).toEqual([]);
+    // 读正文失败：502、消息带原因、没有写调用。 / An unreadable body: 502, the message carries the reason, no
+    // write calls.
+    const root2 = tempDir();
+    const failRead = fakeDecideForge({ comments: [], failIssue: new Error("gh issue view failed") });
+    const c2 = await started({ root: root2, manage: manageDeps(failRead.forge, todoState()).deps });
+    const r2 = await postForm(c2, await cookieFor(c2), allowPath, await nonceOf(c2, await cookieFor(c2)), `pr=${PR}`);
+    expect(r2.status).toBe(502);
+    const out2 = JSON.parse(r2.body) as { ok: boolean; message: string };
+    expect(out2.ok).toBe(false);
+    expect(out2.message).toContain("读不到关联议题");
+    expect(out2.message).toContain("gh issue view failed");
+    expect(failRead.calls.issues).toEqual([ISSUE]);
+    expect(failRead.calls.ensured).toEqual([]);
+    expect(failRead.calls.order).toEqual([]);
+    // 两种被拒都进日志（ok:false、target 记路径 PR 号）。 / Both refusals still log (ok:false, target the path's
+    // PR number).
+    for (const root of [root1, root2]) {
+      expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+    }
+  });
+
+  // —— #1059 评审意见 5：映射不取「第一项」——同号 PR 对应多个等审项（缓存畸形）也 409 fail-closed。
+  // / Review note 5 on #1059: the mapping never takes "the first item" — one PR number matching several
+  // awaiting-review items (a corrupted cache) answers 409 fail-closed too.
+  it("映射恰好一项（评审意见 5）：同号 PR 挂在两个 prOpen 项上 409、forge 零调用", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const dup = todoState([
+      { kind: "prOpen", issue: ISSUE, title: "第一个", pr: { id: PR }, waitedMs: 0, overdue: false },
+      { kind: "prOpen", issue: "960", title: "第二个", pr: { id: PR }, waitedMs: 0, overdue: false },
+    ]);
+    const c = await started({ root, manage: manageDeps(forge, dup).deps });
+    const r = await postForm(c, await cookieFor(c), allowPath, await nonceOf(c, await cookieFor(c)), `pr=${PR}`);
+    expect(r.status).toBe(409);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain(`PR #${PR} 对应多个等审项`);
+    expectForgeUntouched(calls);
+    expect(logLines(root)).toEqual([expect.objectContaining({ action: "allow-protected", target: PR, ok: false })]);
+  });
+
+  // —— #1059 评审意见 2 的弹窗半边：GET /api/allow-protected/<PR> 读路由把放行范围（关联议题 + Protected 路径）
+  // 下发给弹窗；与写路由同一个解析，fail-closed 状态码透传；POST 写路由不受影响。 / The dialog half of review
+  // note 2 on #1059: a GET /api/allow-protected/<PR> read route hands the allow scope (the linked issue plus the
+  // Protected paths) to the dialog; the same resolver as the write route, fail-closed statuses passed through;
+  // the POST write route is untouched.
+  it("放行预览读路由（评审意见 2）：GET 回关联议题与 Protected 路径；PR 号畸形 400、没接 manage 503、解析失败状态码透传；无 cookie 401", async () => {
+    const ok = fakeDecideForge({ comments: [] });
+    const c = await started({ root: tempDir(), manage: manageDeps(ok.forge, todoState()).deps });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, allowPath, { cookie });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body)).toEqual({ issue: ISSUE, paths: ["src/trust.ts", "src/protected-paths.ts/"] });
+    expect(ok.calls.issues).toEqual([ISSUE]);
+    expect(ok.calls.ensured).toEqual([]);
+    // 无 cookie 401（读路由在鉴权层拒）、PR 号畸形 400。 / No cookie 401 (a read route refused in the auth
+    // layer), a malformed PR number 400.
+    expect((await rawApi(c.port, allowPath, {})).status).toBe(401);
+    expect((await rawApi(c.port, "/api/allow-protected/abc", { cookie })).status).toBe(400);
+    // 解析失败照写路由的口径透传：没接 manage 503、映射不到 409、无 Protected 路径 409、读正文失败 502。
+    // / Resolver failures pass through with the write route's rule: no manage 503, unmapped 409, no Protected
+    // paths 409, an unreadable body 502.
+    const c2 = await started({ root: tempDir() });
+    expect((await rawApi(c2.port, allowPath, { cookie: await cookieFor(c2) })).status).toBe(503);
+    const unmapped = fakeDecideForge({ comments: [] });
+    const c3 = await started({ root: tempDir(), manage: manageDeps(unmapped.forge, todoState([{ kind: "prOpen", issue: ISSUE, title: "别的 PR", pr: { id: "43" }, waitedMs: 0, overdue: false }])).deps });
+    const r3 = await rawApi(c3.port, allowPath, { cookie: await cookieFor(c3) });
+    expect(r3.status).toBe(409);
+    // deny 是纯文本体（stuck / settings 的读路由同一口径），直接对文本断言。 / deny writes a plain-text body (the
+    // stuck / settings read routes' same rule), so assert on the text directly.
+    expect(r3.body).toContain("映射不到议题");
+    const noPaths = fakeDecideForge({ comments: [], issueBody: "没有指引" });
+    const c4 = await started({ root: tempDir(), manage: manageDeps(noPaths.forge, todoState()).deps });
+    const r4 = await rawApi(c4.port, allowPath, { cookie: await cookieFor(c4) });
+    expect(r4.status).toBe(409);
+    expect(r4.body).toContain("没有「- **Protected**」声明的路径");
+    const failRead = fakeDecideForge({ comments: [], failIssue: new Error("boom") });
+    const c5 = await started({ root: tempDir(), manage: manageDeps(failRead.forge, todoState()).deps });
+    const r5 = await rawApi(c5.port, allowPath, { cookie: await cookieFor(c5) });
+    expect(r5.status).toBe(502);
+    expect(r5.body).toContain("boom");
+    // 预览是读：不走写路由的三道门，也不写日志；agent 身份同样 409（与写路由同源）。 / The preview is a read: no
+    // write gates, no log lines; the agent identity answers 409 all the same (one resolver with the write route).
+    const agent = fakeDecideForge({ comments: [] });
+    const rootAgent = tempDir();
+    const c6 = await started({ root: rootAgent, manage: manageDeps(agent.forge, todoState(), AGENT_LOGIN).deps });
+    const r6 = await rawApi(c6.port, allowPath, { cookie: await cookieFor(c6) });
+    expect(r6.status).toBe(409);
+    expect(r6.body).toContain("agent 账号身份运行");
+    expect(agent.calls.issues).toEqual([]);
+    expect(existsSync(join(rootAgent, ACTION_LOG_FILE))).toBe(false);
+    // 成功放行照旧（预览没花掉 nonce，GET 读不核销）。 / A successful allow still works (the preview never spent
+    // a nonce — GET reads don't redeem).
+    const cw = await started({ root: tempDir(), manage: manageDeps(fakeDecideForge({ comments: [] }).forge, todoState()).deps });
+    const cookieW = await cookieFor(cw);
+    const rw = await postForm(cw, cookieW, allowPath, await nonceOf(cw, cookieW), `pr=${PR}`);
+    expect(rw.status).toBe(200);
   });
 });
 

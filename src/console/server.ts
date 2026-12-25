@@ -27,7 +27,7 @@
 // on disconnect, and close() ends them all.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
+import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, resolveAllowTarget, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
 import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
@@ -406,6 +406,42 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
           const message = e instanceof Error ? e.message : String(e);
           deny(res, 502, t(`sandpipe ui：读设置失败：${redact(message)}`, `sandpipe ui: failed to read the settings: ${redact(message)}`));
         }
+        return;
+      }
+      // 放行预览（#1059 评审意见 2，GET 读路由）：弹窗打开时把放行范围（关联议题 + 指引里声明的 Protected 路径）
+      // 先给人看——解析用写路由同一份 resolveAllowTarget（fail-closed 口径完全一致：agent 门、待办缓存映射、读
+      // 正文），所以预览能出来的范围和真正放行的范围是同一份。凭 cookie（读路由的 401 在鉴权层已做；GET 打到
+      // 写路由名不算写操作，writeRoute 只认 POST），PR 号不合格 400、没接 manage 503、resolver 的 409 / 502 /
+      // 503 状态码与消息原样透传（消息过 redact——议题正文是外部内容）；只在请求时现算（不进每 2 秒的 SSE
+      // line()），成功 JSON 过控制台脱敏兜底。
+      // The allow preview (#1059 review note 2, a GET read route): when the dialog opens it shows the allow scope
+      // (the linked issue plus the Protected paths the guide declares) to the human first — the parse is the write
+      // route's own resolveAllowTarget (fail-closed rules exactly alike: the agent gate, the to-do cache mapping,
+      // the body read), so the scope a preview shows and the scope an allow grants are the same one. It rides on
+      // the cookie (the read 401 happened in the auth layer; a GET on a write-action name is no write, writeRoute
+      // only takes POST), a malformed PR number 400, manage missing 503, the resolver's 409 / 502 / 503 status and
+      // message passed through as they are (the message through redact — issue bodies are outside content);
+      // computed fresh per request (never inside the SSE line() every 2 seconds), the success JSON through the
+      // console's redaction backstop.
+      if (route.kind === "action" && route.action === "allow-protected" && req.method === "GET") {
+        // action 路由的 rawTarget 可缺（/api/scope 没有路径参数）——缺了当畸形 400。 / An action route's rawTarget
+        // may be absent (/api/scope has no path parameter) — absence counts as malformed 400.
+        const pr = decodeIssueNumber(route.rawTarget ?? "");
+        if (pr === null) {
+          deny(res, 400, t("sandpipe ui：PR 号格式不对", "sandpipe ui: bad PR-number format"));
+          return;
+        }
+        if (o.manage === undefined) {
+          deny(res, 503, t("sandpipe ui：放行没有接上（项目配置或身份取不到）", "sandpipe ui: the allow is not wired up (the project config or the identity is unreadable)"));
+          return;
+        }
+        const res2 = resolveAllowTarget(pr, o.manage);
+        if (!res2.ok) {
+          deny(res, res2.status, redact(res2.message));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(`${redact(JSON.stringify({ issue: res2.issue, paths: res2.paths }))}\n`);
         return;
       }
       // 写操作只认 POST（GET 永远不写文件）。 / Writes only take POST (GET never writes files).

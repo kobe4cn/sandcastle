@@ -35,6 +35,8 @@ import type { TodoState } from "./todo-panel.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
 import { consoleRedactor } from "./redact.ts";
+import { allowedProtected } from "../protected-paths.ts";
+import { isAgentLogin } from "../trust.ts";
 import { t } from "../term.ts";
 
 /** 一次性 nonce 的有效期：发出来超过这么久就作废（用过即删与它无关）。 / The one-time nonce's time to live: issued longer ago than this, it is dead (one-time deletion is separate). */
@@ -366,31 +368,101 @@ const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, ta
 };
 
 /**
+ * 放行的解析（#1059，写路由与 GET 预览读路由共用一份，fail-closed 口径完全一致）：agent 身份门 → 待办缓存映射
+ * （恰好一项）→ 读关联议题正文解析指引的 Protected 路径。ok 时给出议题号与路径列表；不 ok 时给出直接回给调用方
+ * 的 status / message。顺序有意为之：agent 门在任何 forge 调用之前（main.ts protectedGrant 的 labelActorOk 会拒
+ * 掉 agent 打的标签，#1059 评审意见 1——这时的放行是假成功），待办映射不碰 forge，只有读正文这一步同步调一次
+ * forge.issue（弹窗打开 / 写放行各一次，不进 SSE 循环，照 stuck 读路由的口径）。
+ * The allow's resolution (#1059, one copy shared by the write route and the GET preview read route, fail-closed
+ * rules exactly alike): the agent-identity gate → the to-do cache mapping (exactly one item) → reading the linked
+ * issue's body to parse the guide's Protected paths. When ok it yields the issue number and the path list; when
+ * not, the status / message to answer the caller with. The order is deliberate: the agent gate runs before any
+ * forge call (protectedGrant's labelActorOk in main.ts refuses agent-applied labels, review note 1 on #1059 — an
+ * allow then would be a fake success), the to-do mapping never touches the forge, and only the body read makes one
+ * synchronous forge.issue call (once per opened dialog / write, never inside the SSE loop — the stuck read route's
+ * rule).
+ */
+export type AllowResolution =
+  | { ok: true; issue: string; paths: string[] }
+  | { ok: false; status: number; message: string };
+
+export const resolveAllowTarget = (pr: string, manage: ManageDeps): AllowResolution => {
+  // agent 身份先挡（不碰 forge）：agent 打的放行标签会被流水线的可信判定拒掉，照实说，请人用人的账号跑 ui。
+  // / The agent identity is gated first (the forge untouched): an agent-applied allow label would be refused by
+  // the pipeline's trust check — say so honestly and have a human run the ui under their own account.
+  if (isAgentLogin(manage.viewer, manage.agentLogin)) {
+    return { ok: false, status: 409, message: t("控制台以 agent 账号身份运行，打的放行标签不会被控制器认，请用人的账号运行 sandpipe ui。", "The console runs as the agent account; an allow label it applies would not be recognized by the controller — run sandpipe ui under a human account.") };
+  }
+  // 映射只认待办缓存；todo 缺席或抛错（面板坏了）都 503、没拉到也 503。 / The mapping trusts only the to-do
+  // cache; an absent todo or a throwing one (a broken panel) answers 503, so does an unpulled cache.
+  if (manage.todo === undefined) {
+    return { ok: false, status: 503, message: t("控制台没有接上放行所需的待办面板（项目配置或身份取不到）。", "The console has no to-do panel wired up for allows (the project config or the identity is unreadable).") };
+  }
+  let todo: TodoState;
+  try {
+    todo = manage.todo();
+  } catch {
+    return { ok: false, status: 503, message: t("待办数据取不到，放行被拒。", "The to-do data is unreadable; the allow was refused.") };
+  }
+  if (todo.fetchedAt === null) {
+    return { ok: false, status: 503, message: t("待办数据还没拉到，放行被拒；等面板拉取后再试。", "The to-do data has not been fetched yet; the allow was refused — wait for the panel's pull and try again.") };
+  }
+  // 缓存里找 kind === "prOpen" 且 pr.id 等于该 PR 号的项，要求恰好一项（评审意见 5：不取第一项——同号 PR 对应
+  // 多项说明缓存畸形，一样拒绝）；没有、多项、或唯一一项的议题号格式不对（缓存数据畸形）都 409、不碰 forge。
+  // / The cache must hold exactly one item of kind "prOpen" whose pr.id equals the PR number (review note 5: never
+  // take the first — one PR number matching several items means a corrupted cache, refused all the same); none,
+  // several, or a sole item whose issue number fails the format check (a corrupted cache) all answer 409, the
+  // forge untouched.
+  const matches = todo.items.filter((it) => it.kind === "prOpen" && it.pr !== undefined && String(it.pr.id) === pr);
+  const issue = matches.length === 1 ? decodeIssueNumber(matches[0]!.issue) : null;
+  if (issue === null) {
+    if (matches.length > 1) {
+      return { ok: false, status: 409, message: t(`待办缓存里 PR #${pr} 对应多个等审项，放行被拒（fail-closed）。`, `PR #${pr} matches several awaiting-review items in the to-do cache; the allow was refused (fail-closed).`) };
+    }
+    return { ok: false, status: 409, message: t(`待办缓存里没有 PR #${pr} 对应的等审项，放行被拒（映射不到议题，fail-closed）。`, `No awaiting-review item for PR #${pr} in the to-do cache; the allow was refused (it maps to no issue, fail-closed).`) };
+  }
+  // 只放行确实声明了 Protected 路径的议题（评审意见 2）：解析用流水线同一份 allowedProtected（protectedGrant
+  // 同源，只认 `## Implementation guide` 里的 `- **Protected**` 项）；读正文失败 502、解析不出路径 409——都在
+  // ensureLabel 之前 fail-closed，人是在看得见放行范围的情况下确认的（路径列表经 GET 预览下发给弹窗）。
+  // / Only issues that actually declare Protected paths are allowed (review note 2): the parse is the pipeline's
+  // own allowedProtected (the same source as protectedGrant, reading only the `- **Protected**` item under
+  // `## Implementation guide`); an unreadable body answers 502, an empty parse 409 — both fail-closed before
+  // ensureLabel, and the human confirms with the scope on screen (the path list reaches the dialog through the GET
+  // preview).
+  let body: string;
+  try {
+    body = manage.forge.issue(issue).body;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { ok: false, status: 502, message: t(`放行被拒：读不到关联议题 #${issue} 的正文：${message}`, `The allow was refused: the linked issue #${issue}'s body is unreadable: ${message}`) };
+  }
+  const paths = allowedProtected(body);
+  if (paths.length === 0) {
+    return { ok: false, status: 409, message: t(`议题 #${issue} 的实现指引里没有「- **Protected**」声明的路径，放行被拒（fail-closed）。`, `Issue #${issue}'s implementation guide declares no “- **Protected**” paths; the allow was refused (fail-closed).`) };
+  }
+  return { ok: true, issue, paths };
+};
+
+/**
  * 放行受保护 PR 分支（#1059，ADR 0018 / 0020）：路径里的 PR 号已在 handleAction 过 decodeIssueNumber。① 表单
- * pr= 必须与路径 PR 号逐字相同（弹窗要求手动输入 PR 号确认；不一致 400、在碰 forge 之前）。② 放行的落点按
- * kobe4cn 2026-12-25 评论「决定：A」是 PR 关联的**议题**——流水线只在议题上读 allow-protected 标签（main.ts 的
- * protectedGrant，开工 / 恢复 merging 时读）——映射只认待办面板的 2 分钟缓存（ADR 0018）：manage.todo 缺席或
- * 还没拉到（fetchedAt null）都 503，缓存里找不到 kind === "prOpen" 且 pr.id 等于该 PR 号的项 409，映射出的
- * 议题号不是合法格式也按映射不到 409——四者都不调 forge（fail-closed：映射不到议题的 PR 一律不放行）。③ 三个
- * forge 调用按 ensureLabel（颜色与说明照 main.ts 留 PR 提示用的那份，"b60205" + allowProtectedLabelDesc）→
- * 给议题加标签 → 在 PR 发「经控制台放行」评论（M.allowProtectedPrComment）顺序，任一抛错回 502、消息写明已
- * 做到哪一步（照 handleDecide 的 posted 写法）。成功不触发待办刷新（allow-protected 不改变待办的解析结果，照
- * issue-pause 的口径）；评论与标签说明走项目语言（messages()，与 decide 的评论同一口径，不跟终端语言）。
+ * pr= 必须与路径 PR 号逐字相同（弹窗要求手动输入 PR 号确认；不一致 400、在碰 forge 之前）。② 解析交给共用
+ * resolveAllowTarget（agent 门 → 待办缓存映射恰好一项 → 读正文解析 Protected 路径，状态码 409 / 502 / 503 原样
+ * 回、失败的调用一个不发）。③ 三个 forge 调用按 ensureLabel（颜色与说明照 main.ts 留 PR 提示用的那份，"b60205"
+ * + allowProtectedLabelDesc）→ 给议题加标签 → 在 PR 发「经控制台放行」评论（M.allowProtectedPrComment）顺序，
+ * 任一抛错回 502、消息写明已做到哪一步（照 handleDecide 的 posted 写法）。成功不触发待办刷新（allow-protected
+ * 不改变待办的解析结果，照 issue-pause 的口径）；评论与标签说明走项目语言（messages()，与 decide 的评论同一口
+ * 径，不跟终端语言）。
  * The allow-protected-PR branch (#1059, ADR 0018 / 0020): the path's PR number has already been through
  * decodeIssueNumber in handleAction. ① The form's pr= must equal the path's PR number byte for byte (the dialog
- * demands the number typed by hand; a mismatch answers 400 before any forge call). ② Per kobe4cn's 2026-12-25
- * comment "decision: A" the grant lands on the PR's linked **issue** — the pipeline reads the allow-protected label
- * on issues only (protectedGrant in main.ts, at start-of-work / when resuming merging) — and the mapping comes only
- * from the to-do panel's 2-minute cache (ADR 0018): manage.todo absent or never pulled (fetchedAt null) answers
- * 503, a cache without an item of kind === "prOpen" whose pr.id equals that PR number answers 409, and a mapped
- * issue number that fails the format check counts as unmapped 409 — none of the four ever calls the forge
- * (fail-closed: a PR that maps to no issue is never allowed). ③ The three forge calls run ensureLabel (the color
- * and description matching main.ts's leave-for-human hint, "b60205" + allowProtectedLabelDesc) → add the label to
- * the issue → post the "allowed via console" comment on the PR (M.allowProtectedPrComment); any throw answers 502
- * with the message saying how far it got (handleDecide's posted pattern). Success fires no to-do refresh
- * (allow-protected never changes what the to-do parses, matching issue-pause); the comment and the label
- * description follow the project language (messages(), the same rule as decide's comment, not the terminal
- * language).
+ * demands the number typed by hand; a mismatch answers 400 before any forge call). ② The resolution goes through
+ * the shared resolveAllowTarget (the agent gate → the to-do cache mapping of exactly one item → reading the body
+ * for the Protected paths, its 409 / 502 / 503 statuses answered as they are, not one call made on a failure). ③
+ * The three forge calls run ensureLabel (the color and description matching main.ts's leave-for-human hint,
+ * "b60205" + allowProtectedLabelDesc) → add the label to the issue → post the "allowed via console" comment on the
+ * PR (M.allowProtectedPrComment); any throw answers 502 with the message saying how far it got (handleDecide's
+ * posted pattern). Success fires no to-do refresh (allow-protected never changes what the to-do parses, matching
+ * issue-pause); the comment and the label description follow the project language (messages(), the same rule as
+ * decide's comment, not the terminal language).
  */
 const handleAllowProtected = (call: ActionCall, manage: ManageDeps, target: string, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult): ActionResult => {
   // ① 表单的 pr= 必须等于路径 PR 号（外部值对外部值，逐字比较、不先归一化——多空格 / 前导 0 都算不一致）。
@@ -399,28 +471,13 @@ const handleAllowProtected = (call: ActionCall, manage: ManageDeps, target: stri
   if ((new URLSearchParams(call.form ?? "").get("pr") ?? "") !== target) {
     return finish(400, target, false, t("表单里的 PR 号与路径里的不一致，放行被拒。", "The form's PR number differs from the one in the path; the allow was refused."));
   }
-  // ② 映射只认待办缓存；todo 缺席或抛错（面板坏了）都 503、没拉到也 503。 / ② The mapping trusts only the to-do
-  // cache; an absent todo or a throwing one (a broken panel) answers 503, so does an unpulled cache.
-  if (manage.todo === undefined) {
-    return finish(503, target, false, t("控制台没有接上放行所需的待办面板（项目配置或身份取不到）。", "The console has no to-do panel wired up for allows (the project config or the identity is unreadable)."));
+  // ② agent 门、待办映射、Protected 路径解析：共用一份，状态码与消息原样回。 / ② The agent gate, the to-do
+  // mapping and the Protected-path parse: one shared copy, statuses and messages answered as they are.
+  const res = resolveAllowTarget(target, manage);
+  if (!res.ok) {
+    return finish(res.status, target, false, res.message);
   }
-  let todo: TodoState;
-  try {
-    todo = manage.todo();
-  } catch {
-    return finish(503, target, false, t("待办数据取不到，放行被拒。", "The to-do data is unreadable; the allow was refused."));
-  }
-  if (todo.fetchedAt === null) {
-    return finish(503, target, false, t("待办数据还没拉到，放行被拒；等面板拉取后再试。", "The to-do data has not been fetched yet; the allow was refused — wait for the panel's pull and try again."));
-  }
-  // ③ 缓存里找 kind === "prOpen" 且 pr.id 等于该 PR 号的项；找不到（或议题号格式不对，缓存数据畸形）409、不碰
-  // forge。 / ③ The cache must hold an item of kind "prOpen" whose pr.id equals the PR number; when it doesn't (or
-  // the mapped issue number is malformed, a corrupted cache) 409, the forge untouched.
-  const item = todo.items.find((it) => it.kind === "prOpen" && it.pr !== undefined && String(it.pr.id) === target);
-  const issue = item === undefined ? null : decodeIssueNumber(item.issue);
-  if (item === undefined || issue === null) {
-    return finish(409, target, false, t(`待办缓存里没有 PR #${target} 对应的等审项，放行被拒（映射不到议题，fail-closed）。`, `No awaiting-review item for PR #${target} in the to-do cache; the allow was refused (it maps to no issue, fail-closed).`));
-  }
+  const { issue } = res;
   const M = messages();
   let ensured = false;
   let labelled = false;

@@ -255,6 +255,10 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
    #dc-text's surface, border and type. */
 #ap-pr { width:100%; box-sizing:border-box; margin:0 0 12px; padding:8px 10px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface-2); color:var(--fg); font:inherit; }
 #ap-pr-wrap { display:block; font-size:13px; color:var(--muted); }
+/* 放行弹窗的 Protected 路径列表（#1059 评审意见 2）：收紧默认外边距、每行 can break，条目照列表缩进。
+   / The allow dialog's Protected path list (#1059 review note 2): the default margins pulled in, rows can
+   break, entries indented as a list. */
+.ap-paths { margin:0 0 12px; padding-left:20px; font-size:13px; overflow-wrap:anywhere; }
 /* 后果预览：琥珀提醒（将要发生的写操作）；错误行红、已决定提示灰。 / The consequence preview: an amber note
    (the write about to happen); the error line red, the already-decided note muted. */
 .dc-cons { margin:0 0 12px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); border-radius:var(--r); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); color:var(--warn); font-size:13px; overflow-wrap:anywhere; }

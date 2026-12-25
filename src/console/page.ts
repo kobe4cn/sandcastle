@@ -404,6 +404,14 @@ split().join() only. -->
 <span id="ap-cons" hidden>${label("只对挡在受保护路径上的 PR 有用：确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected），只放行该议题实现指引「- **Protected**」列出的路径，并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，也不会立刻重新过门槛，合并条件不变。", "Only useful for a PR held up by protected paths: confirming adds the allow label (sandcastle:allow-protected) to this PR's linked issue #{i}, which allows only the paths listed under “- **Protected**” in that issue's implementation guide, and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges and the gates don't re-run right away; merge conditions are unchanged.")}</span>
 <span id="ap-pr-label" hidden>${label("输入这条 PR 的号码以确认：", "Type this PR's number to confirm: ")}</span>
 <span id="ap-toast" hidden>${label("已放行 PR #{n}", "PR #{n} allowed")}</span>
+<!-- 放行范围（#1059 评审意见 2）的文案：加载说明、议题链接（{i} = 议题号）、路径标题、超出条数（{n} = 条数）。
+路径列表本体是脚本 createElement 的 <li>，不经过文案。 / The allow scope's (#1059 review note 2) copy: the
+loading note, the issue link ({i} = issue number), the paths heading and the overflow count ({n} = how many). The
+path list itself is script-built <li> elements, never through copy. -->
+<span id="ap-scope-loading" hidden>${label("正在读取放行范围…", "Reading the allow scope…")}</span>
+<span id="ap-issue-link" hidden>${label("议题 #{i}", "Issue #{i}")}</span>
+<span id="ap-paths-head" hidden>${label("该议题指引声明可放行的路径：", "Paths the issue's guide allows:")}</span>
+<span id="ap-paths-more" hidden>${label("…还有 {n} 条", "…and {n} more")}</span>
 <!-- 设置页（#1058）的文案：后果说明两句（第二次起只取第一句）、过期提示、差异两行（冒号在 span 里，
 列表由脚本拼在后面）、保存成功 toast；无 {n} 占位。 / The settings page's (#1058) copy: the two consequence
 sentences (from the second save on only the first is used), the stale note, the two diff lines (the colon lives in
@@ -560,12 +568,26 @@ composition — a native <dialog> + showModal, the consequence sentence, the err
 decide / pause's classes; the title and consequence are script-written via textContent (the PR / issue numbers
 come from the snapshot, untrusted). Allowing takes the PR number typed out verbatim: initial focus sits on the
 input (review note 5's rule reads differently here — no checkbox to mistick, typing digits is harmless, and Esc
-always cancels); the confirm button enables only when the input equals the PR number byte for byte. Styles reuse
-.dlg / .dc-cons / .dc-error / .dc-btns, with one #ap-pr rule of its own (after #dc-text). -->
+always cancels); the confirm button enables only when the input equals the PR number byte for byte. Below the
+input sits the allow-scope block (review note 2): the loading note, then the issue link and the guide's Protected
+paths, fed by the GET preview. Styles reuse .dlg / .dc-cons / .dc-error / .dc-btns, with one #ap-pr rule of its
+own (after #dc-text) and one .ap-paths list rule. -->
 <dialog id="allow-dlg" class="dlg" aria-labelledby="ap-heading">
 <h2 id="ap-heading"></h2>
 <p class="dc-cons" id="ap-cons-text"></p>
 <label id="ap-pr-wrap"><span id="ap-pr-label-text"></span> <input type="text" id="ap-pr" autocomplete="off" inputmode="numeric" autofocus></label>
+<!-- 放行范围区（评审意见 2）：打开时先显示「正在读取」，GET 预览回来后换成议题链接 + 路径列表（脚本
+createElement / textContent，不拼 HTML）；失败收起本区、错误进 ap-error。span 的文案 id 与目标元素 id
+不同名（ap-cons / ap-cons-text 的办法），getElementById 不撞名。 / The allow-scope block (review note 2): the
+"reading" note shows on open, swapped for the issue link plus the path list once the GET preview returns (script
+createElement / textContent, no HTML assembly); on failure the block folds away and the error lands in ap-error.
+The copy spans and their target elements take different ids (ap-cons / ap-cons-text's pattern) so getElementById
+never collides. -->
+<p class="dc-cons" id="ap-scope-status" hidden></p>
+<p class="dc-cons" id="ap-issue-link-wrap" hidden><a id="ap-issue-a" target="_blank" rel="noopener"></a></p>
+<p class="dc-cons" id="ap-paths-head-text" hidden></p>
+<ul id="ap-paths" class="ap-paths" hidden></ul>
+<p class="dc-cons" id="ap-paths-more-text" hidden></p>
 <p class="dc-error" id="ap-error" hidden></p>
 <div class="dc-btns">
 <button id="ap-close" type="button">${label("取消", "Cancel")}</button>
@@ -994,7 +1016,11 @@ var AP = {
   title: label("ap-title"),
   cons: label("ap-cons"),
   prLabel: label("ap-pr-label"),
-  toast: label("ap-toast")
+  toast: label("ap-toast"),
+  scopeLoading: label("ap-scope-loading"),
+  issueLink: label("ap-issue-link"),
+  pathsHead: label("ap-paths-head"),
+  pathsMore: label("ap-paths-more")
 };
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
@@ -1294,7 +1320,7 @@ function inboxRow(it, key) {
     if (it.kind === "prOpen" && it.pr && isIssueNum(String(it.pr.id))) {
       menu.appendChild(inboxMenuItem(AP.menu, function () {
         closeInboxMenu(false);
-        openAllow(String(it.pr.id), String(it.issue), key);
+        openAllow(String(it.pr.id), String(it.issue), key, typeof it.url === "string" ? it.url : undefined);
       }, false));
     }
     li.appendChild(menu);
@@ -1514,6 +1540,19 @@ function showDecideError(msg) {
   el.textContent = msg;
   el.hidden = false;
 }
+// 失败收尾（评审意见 3/4，allowBack 同款）：解锁；弹窗已关错误走 toast；开着才写错误行并把焦点放回「取消」
+// 按钮（busy 置位禁用了持焦点的选项卡，焦点掉到 body）。 / The failure wrap-up (review notes 3/4, allowBack's
+// shape): unlock; a closed dialog sends the error to the toast; only when open does the error line fill, with
+// focus back on "Cancel" (setting busy disabled the focused option card, dropping focus to body).
+function decideBack(msg) {
+  decBusy = false;
+  setDecideBusy(false);
+  updateDecideConsequence();
+  var dlg = document.getElementById("decide-dlg");
+  if (!dlg.open) { toast(msg); return; }
+  showDecideError(msg);
+  document.getElementById("dc-cancel").focus();
+}
 // 画弹窗内容（#1008）：标题「为议题 #n 做决定」；原因整段进 textContent（agent 评论，不可信，脱敏已在服务
 // 端做过）；选项过滤成 key 是单个 A–I 字母且 title 是字符串的项（快照来的数据不可信，宁缺毋滥），空了自动
 // 选中「自己写」只剩文本框（验收标准 2：解析不出就让人自己写）；decided 为真亮出已决定提示（提交由后果
@@ -1730,17 +1769,11 @@ function submitDecide() {
       // to the pending "submitted" state all the same.
       if (last) renderInbox(last);
     } else if (seq === decSeq) {
-      decBusy = false;
-      setDecideBusy(false);
-      updateDecideConsequence();
-      showDecideError(typeof out.message === "string" ? out.message : ACT.failed);
+      decideBack(typeof out.message === "string" ? out.message : ACT.failed);
     }
   }).catch(function (err) {
     if (seq === decSeq) {
-      decBusy = false;
-      setDecideBusy(false);
-      updateDecideConsequence();
-      showDecideError(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+      decideBack(err && typeof err.shown === "string" ? err.shown : ACT.failed);
     }
   });
 }
@@ -1768,6 +1801,11 @@ document.getElementById("decide-dlg").addEventListener("close", function () {
 document.getElementById("dc-cancel").onclick = function () {
   document.getElementById("decide-dlg").close();
 };
+// 提交中 Esc 的 cancel 事件拦下（评审意见 4，放行弹窗同款）。 / Esc's cancel event is refused mid-submit (review
+// note 4, the allow dialog's shape).
+document.getElementById("decide-dlg").addEventListener("cancel", function (e) {
+  if (decBusy) e.preventDefault();
+});
 document.getElementById("dc-submit").onclick = submitDecide;
 document.getElementById("dc-text").addEventListener("input", updateDecideConsequence);
 // ---------- 暂停 / 恢复议题（#1057，ADR 0020）：⋯ 菜单与议题页的入口 ----------
@@ -1910,15 +1948,11 @@ function submitPause() {
       if (subCancel && out && typeof out.message === "string" && out.message !== "") paDone = out.message;
       toast(paDone);
     } else if (seq === paSeq) {
-      paBusy = false;
-      setPauseBusy(false);
-      showPauseError(typeof out.message === "string" ? out.message : ACT.failed);
+      pauseBack(typeof out.message === "string" ? out.message : ACT.failed);
     }
   }).catch(function (err) {
     if (seq === paSeq) {
-      paBusy = false;
-      setPauseBusy(false);
-      showPauseError(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+      pauseBack(err && typeof err.shown === "string" ? err.shown : ACT.failed);
     }
   });
 }
@@ -1926,6 +1960,17 @@ function showPauseError(msg) {
   var el = document.getElementById("pa-error");
   el.textContent = msg;
   el.hidden = false;
+}
+// 失败收尾（评审意见 3/4，allowBack 同款）：解锁；弹窗已关错误走 toast；开着才写错误行并把焦点放回「取消」
+// 按钮。 / The failure wrap-up (review notes 3/4, allowBack's shape): unlock; a closed dialog sends the error to
+// the toast; only when open does the error line fill, with focus back on "Cancel".
+function pauseBack(msg) {
+  paBusy = false;
+  setPauseBusy(false);
+  var dlg = document.getElementById("pause-dlg");
+  if (!dlg.open) { toast(msg); return; }
+  showPauseError(msg);
+  document.getElementById("pa-close").focus();
 }
 // 关闭（取消按钮、Esc 的原生行为、提交成功后由脚本 close）：把焦点还给触发者（评审意见 4，不再依赖浏览器
 // 原生的 showDialog 前落点——收件箱行重绘后原菜单项已脱离 DOM，原生落点会掉到 BODY 上）。从 ⋯ 菜单进来的
@@ -1940,6 +1985,11 @@ function showPauseError(msg) {
 document.getElementById("pa-close").onclick = function () {
   document.getElementById("pause-dlg").close();
 };
+// 提交中 Esc 的 cancel 事件拦下（评审意见 4，放行弹窗同款）。 / Esc's cancel event is refused mid-submit (review
+// note 4, the allow dialog's shape).
+document.getElementById("pause-dlg").addEventListener("cancel", function (e) {
+  if (paBusy) e.preventDefault();
+});
 document.getElementById("pause-dlg").addEventListener("close", function () {
   if (paRowKey !== null) {
     var row = inboxRowByKey(paRowKey);
@@ -1980,12 +2030,14 @@ function setAllowBusy(busy) {
   document.getElementById("ap-submit").disabled = busy || document.getElementById("ap-pr").value !== apPr;
 }
 // 打开弹窗：PR 号不过 isIssueNum 不开；先复位控件（输入清空、确认按钮禁用、错误行收起）、记下 PR 号 / 议题号 /
-// 触发行 key 再 showModal；标题与后果的占位整串换。 / Opening the dialog: a PR number failing isIssueNum never
-// opens; controls reset (input emptied, confirm disabled, error line hidden), the PR number / issue number /
-// trigger row key noted, then showModal; the title's and consequence's placeholders swap whole.
-function openAllow(prId, issue, rowKey) {
+// 触发行 key / 议题链接再 showModal；标题与后果的占位整串换。打开的同时发起 GET 预览（评审意见 2）。
+// / Opening the dialog: a PR number failing isIssueNum never opens; controls reset (input emptied, confirm
+// disabled, error line hidden), the PR number / issue number / trigger row key / issue link noted, then
+// showModal; the title's and consequence's placeholders swap whole. The GET preview (review note 2) fires on open.
+function openAllow(prId, issue, rowKey, issueUrl) {
   if (!isIssueNum(prId)) return;
   apSeq++;
+  var seq = apSeq;
   apPr = String(prId);
   apIssue = issue === undefined ? null : String(issue);
   apRowKey = rowKey === undefined ? null : String(rowKey);
@@ -1999,8 +2051,79 @@ function openAllow(prId, issue, rowKey) {
   document.getElementById("ap-heading").textContent = AP.title.split("{n}").join("#" + apPr);
   document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join(apPr).split("{i}").join(apIssue ?? "");
   document.getElementById("ap-pr-label-text").textContent = AP.prLabel;
+  // 放行范围区复位成「正在读取」（评审意见 2）：链接、标题、列表、超出行全部收起清空，GET 预览回来再填。
+  // / The allow-scope block resets to "reading" (review note 2): the link, the heading, the list and the overflow
+  // line all fold away empty, refilled once the GET preview returns.
+  var status = document.getElementById("ap-scope-status");
+  status.textContent = AP.scopeLoading;
+  status.hidden = false;
+  document.getElementById("ap-issue-link-wrap").hidden = true;
+  document.getElementById("ap-paths-head-text").hidden = true;
+  var ul = document.getElementById("ap-paths");
+  while (ul.firstChild) ul.removeChild(ul.firstChild);
+  ul.hidden = true;
+  document.getElementById("ap-paths-more-text").hidden = true;
   document.getElementById("allow-dlg").showModal();
+  // GET 预览（读路由，与写路由同一份解析）：路径列表随弹窗数据下发；seq 防串台（弹窗重开后旧响应不写入）。
+  // 议题链接只认 https（it.url 是快照数据，不可信，别的 scheme 一律不设 href）；路径逐条 createElement +
+  // textContent（转义，绝不拼 HTML），超 AP_PATHS_MAX 的条数进「还有 n 条」行；失败本区收起、原因进错误行
+  // （预览是读，不动焦点——焦点本来就在输入框上）。
+  // / The GET preview (a read route, the same resolver as the write route): the path list reaches the dialog as
+  // data; seq guards against cross-talk (a stale response never writes after a reopen). The issue link only takes
+  // https (it.url is snapshot data, untrusted — any other scheme gets no href); each path goes through
+  // createElement + textContent (escaped, HTML never assembled), the count past AP_PATHS_MAX lands in the "n
+  // more" line; on failure the block folds away and the reason lands in the error line (a preview is a read,
+  // focus untouched — it sits on the input already).
+  fetch("/api/allow-protected/" + encodeURIComponent(prId)).then(function (r) {
+    if (!r.ok) return previewFail(r);
+    return r.json();
+  }).then(function (out) {
+    if (seq !== apSeq) return;
+    status.hidden = true;
+    if (typeof issueUrl === "string" && issueUrl.slice(0, 8) === "https://") {
+      var a = document.getElementById("ap-issue-a");
+      a.href = issueUrl;
+      a.textContent = AP.issueLink.split("{i}").join(apIssue ?? "");
+      document.getElementById("ap-issue-link-wrap").hidden = false;
+    }
+    var paths = Array.isArray(out.paths) ? out.paths.filter(function (p) { return typeof p === "string"; }) : [];
+    paths.slice(0, AP_PATHS_MAX).forEach(function (p) {
+      var li = document.createElement("li");
+      li.textContent = p;
+      ul.appendChild(li);
+    });
+    var head = document.getElementById("ap-paths-head-text");
+    head.textContent = AP.pathsHead;
+    head.hidden = paths.length === 0;
+    ul.hidden = paths.length === 0;
+    var more = document.getElementById("ap-paths-more-text");
+    if (paths.length > AP_PATHS_MAX) {
+      more.textContent = AP.pathsMore.split("{n}").join(String(paths.length - AP_PATHS_MAX));
+      more.hidden = false;
+    } else {
+      more.hidden = true;
+    }
+  }).catch(function (e2) {
+    if (seq !== apSeq) return;
+    status.hidden = true;
+    showAllowError(e2 && typeof e2.shown === "string" ? e2.shown : ACT.failed);
+  });
+  // 非 ok 的预览响应转成带 shown 的拒绝（提交的 allowFail 同款）。 / A non-ok preview response becomes a rejection
+  // carrying shown (the submit's allowFail, same shape).
+  function previewFail(r) {
+    return r.text().then(function (b) {
+      var msg = b;
+      try {
+        var j = JSON.parse(b);
+        if (j && typeof j.message === "string") msg = j.message;
+      } catch (e3) {}
+      throw { shown: msg || ACT.failed };
+    });
+  }
 }
+// 路径列表最多列 AP_PATHS_MAX 条（评审意见 2：限条数），超出的条数进「还有 n 条」行。 / The path list shows at
+// most AP_PATHS_MAX entries (review note 2: capped), the count past it lands in the "n more" line.
+var AP_PATHS_MAX = 10;
 // 提交放行：输入与 PR 号逐字相等才往下走；点下这一刻定格（subPr / subTyped 先捕获，busy 置位锁死控件），nonce
 // 回来后拼请求只用捕获值。失败照 decide 的 pauseFail 模式：非 ok 响应转成带 shown 的拒绝直达 catch（服务端在
 // 路由之前拒掉的请求回 text/plain）；网络错误显示「操作失败」。成功关弹窗、toast（弹窗已被更新的成功不重复
@@ -2051,15 +2174,11 @@ function submitAllow() {
       }
       toast(AP.toast.split("{n}").join(subPr));
     } else if (seq === apSeq) {
-      apBusy = false;
-      setAllowBusy(false);
-      showAllowError(typeof out.message === "string" ? out.message : ACT.failed);
+      allowBack(typeof out.message === "string" ? out.message : ACT.failed);
     }
   }).catch(function (err) {
     if (seq === apSeq) {
-      apBusy = false;
-      setAllowBusy(false);
-      showAllowError(err && typeof err.shown === "string" ? err.shown : ACT.failed);
+      allowBack(err && typeof err.shown === "string" ? err.shown : ACT.failed);
     }
   });
 }
@@ -2068,11 +2187,40 @@ function showAllowError(msg) {
   el.textContent = msg;
   el.hidden = false;
 }
+// 失败收尾（评审意见 3/4）：解锁；响应回来时弹窗已被关（busy 期间正常途径关不掉，这是兜底）错误改走 toast——
+// 往一个看不见的弹窗里写错误等于吞掉；开着才写错误行，并把焦点放回输入框（提交置 busy 禁用了持焦点的元素，
+// 焦点掉到 body，键盘用户得从页面顶重新 Tab）。 / The failure wrap-up (review notes 3/4): unlock; if the dialog
+// has already closed when the response lands (no normal path closes it while busy, this is the backstop) the
+// error goes to the toast instead — writing into an invisible dialog is swallowing it; only when open does the
+// error line fill, with focus back on the input (setting busy disabled the focused element, dropping focus to
+// body, a keyboard user would re-Tab from the top of the page).
+function allowBack(msg) {
+  apBusy = false;
+  setAllowBusy(false);
+  var dlg = document.getElementById("allow-dlg");
+  if (!dlg.open) { toast(msg); return; }
+  showAllowError(msg);
+  document.getElementById("ap-pr").focus();
+}
 // 输入实时判定：逐字相等才点亮确认按钮（busy 时不动）。 / Live input check: the confirm button lights up on byte
 // equality only (untouched while busy).
 document.getElementById("ap-pr").addEventListener("input", function () {
   if (apBusy) return;
   document.getElementById("ap-submit").disabled = document.getElementById("ap-pr").value !== apPr;
+});
+// 输入框按 Enter（评审意见 6）：号码输对时等同点「确认放行」，没输对只拦默认行为、不提交；busy 时不提交。
+// / Enter in the input (review note 6): the right number acts as clicking "Confirm allow"; a wrong one only has
+// its default refused, no submit; nothing submits while busy.
+document.getElementById("ap-pr").addEventListener("keydown", function (e) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  if (!apBusy && apPr !== null && document.getElementById("ap-pr").value === apPr) submitAllow();
+});
+// 提交中 Esc 的 cancel 事件拦下（评审意见 4）：busy 时关了弹窗，响应回来错误会写进一个看不见的弹窗——失败被
+// 吞。 / Esc's cancel event is refused mid-submit (review note 4): closing the dialog while busy would have the
+// response's error written into an invisible dialog — the failure swallowed.
+document.getElementById("allow-dlg").addEventListener("cancel", function (e) {
+  if (apBusy) e.preventDefault();
 });
 // 关闭（取消按钮、Esc 的原生行为、提交成功后由脚本 close）把焦点还给触发行的 ⋯：照 pause 的 close 监听，按
 // apRowKey 现查（行被重绘换掉也能找回来）；没有触发行 key 就停在原地。 / Closing (the cancel button, Esc's
@@ -2235,14 +2383,18 @@ function showScopeError(msg) {
   el.textContent = msg;
   el.hidden = false;
 }
-// 被拒后收尾（评审意见 2）：解锁并把焦点放回弹窗里的「取消」——提交时 setScopeBusy 禁用了当时持焦点的按钮，
-// 焦点落到 body，键盘用户得从页面顶重新 Tab；错误文案就在弹窗里，焦点也该在弹窗里。
-// The rejection wrap-up (review note 2): unlock and put focus back on the dialog's "Cancel" — submitting
+// 被拒后收尾（评审意见 2，评审意见 3/4 补 open 判断与 toast 兜底）：解锁；弹窗已关错误走 toast；开着才把焦点
+// 放回弹窗里的「取消」——提交时 setScopeBusy 禁用了当时持焦点的按钮，焦点落到 body，键盘用户得从页面顶重新
+// Tab；错误文案就在弹窗里，焦点也该在弹窗里。
+// The rejection wrap-up (review note 2, with review notes 3/4's open check and toast fallback): unlock; a closed
+// dialog sends the error to the toast; only when open does focus return to the dialog's "Cancel" — submitting
 // disabled the focused button via setScopeBusy, dropping focus to body, and a keyboard user would re-Tab from
 // the top of the page; the error text lives in the dialog, and so should the focus.
 function scopeBack(msg) {
   scBusy = false;
   setScopeBusy(false);
+  var dlg = document.getElementById("scope-dlg");
+  if (!dlg.open) { toast(msg); return; }
   showScopeError(msg);
   document.getElementById("sc-close").focus();
 }
@@ -2347,6 +2499,11 @@ function submitScope() {
 document.getElementById("sc-close").onclick = function () {
   document.getElementById("scope-dlg").close();
 };
+// 提交中 Esc 的 cancel 事件拦下（评审意见 4，放行弹窗同款）。 / Esc's cancel event is refused mid-submit (review
+// note 4, the allow dialog's shape).
+document.getElementById("scope-dlg").addEventListener("cancel", function (e) {
+  if (scBusy) e.preventDefault();
+});
 // 关闭（取消、Esc、成功后脚本 close）焦点回保存按钮：它不随列表重画消失，但没勾时是禁用的，
 // disabled 时不抢焦点。 / Closing (cancel, Esc, the script close after success) hands focus back to the save
 // button: it never disappears with a list redraw, but sits disabled with nothing ticked — no focus stealing

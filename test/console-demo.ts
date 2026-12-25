@@ -1,17 +1,20 @@
 // 控制台演示启动器（#1062，#1010 拆出）：不依赖真实 gh、不依赖真实控制器的演示控制台——临时目录里写好一份
-// 夹具 .sandcastle（新鲜租约、在跑交付、队列快照、今天的用量、限额、一个带选项 A/B 的 stuck 议题 #953），配上
-// 内存假 forge（commentIssue / removeLabel / addLabel 各打一行到 stdout，页面上提交决定后日志里能看到调用），
+// 夹具 .sandcastle（新鲜租约、在跑交付、队列快照、今天的用量、限额、一个带选项 A/B 的 stuck 议题 #953、一个带
+// PR 的等审议题 #1001 且正文声明受保护路径），配上内存假 forge（commentIssue / removeLabel / addLabel /
+// ensureLabel / commentPr 各打一行到 stdout，页面上提交决定或放行后日志里能看到调用），
 // 常驻起在固定端口，把带 ?token= 的链接写进 --url-file 给 verify 会话用。放 test/ 是因为它在 tsconfig 的 include
 // 里（typecheck 覆盖）、scripts/ 受保护且不在 include 里；不做成 sandpipe ui --demo（不进 dist、不改 CLI 公共接口）。
 // 夹具的写法（假 forge 的共享标签集合、租约的新鲜 / 过期判据）和 console-e2e.test.ts 共用这一份。
 // The console demo launcher (#1062, split from #1010): a demo console that needs no real gh and no real controller —
 // it writes a fixture .sandcastle into a temp directory (a fresh lease, one running delivery, a queue snapshot,
-// today's usage, limits and one stuck issue #953 with options A/B) and pairs it with an in-memory fake forge whose
-// commentIssue / removeLabel / addLabel each print one line to stdout, so a decision submitted on the page shows up
-// in the log. It stays up on a fixed port and writes the ?token= link into --url-file for the verify session. It
-// lives in test/ because that is inside tsconfig's include (typecheck covers it) while scripts/ is protected and
-// outside it; it is not a sandpipe ui --demo (nothing in dist, no CLI surface change). The fixture writing (the fake
-// forge's shared label set, the fresh / stale lease criteria) is shared with console-e2e.test.ts through this file.
+// today's usage, limits, one stuck issue #953 with options A/B, and one PR-carrying awaiting-review issue #1001
+// whose body declares protected paths) and pairs it with an in-memory fake forge whose commentIssue / removeLabel /
+// addLabel / ensureLabel / commentPr each print one line to stdout, so a decision or an allow submitted on the page
+// shows up in the log. It stays up on a fixed port and writes the ?token= link into --url-file for the verify
+// session. It lives in test/ because that is inside tsconfig's include (typecheck covers it) while scripts/ is
+// protected and outside it; it is not a sandpipe ui --demo (nothing in dist, no CLI surface change). The fixture
+// writing (the fake forge's shared label set, the fresh / stale lease criteria) is shared with
+// console-e2e.test.ts through this file.
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,6 +33,18 @@ import { buildTodo } from "../src/todo.ts";
 
 /** 演示（和 e2e）的 stuck 议题号。 / The demo's (and e2e's) stuck issue number. */
 export const ISSUE = "953";
+/** 演示（和 e2e）的等审议题号与它的 PR 号（#1059 评审意见 7：放行弹窗的演示行）。 / The demo's (and e2e's) awaiting-review issue number and its PR (review note 7 on #1059: the allow dialog's demo row). */
+export const PR_OPEN_ISSUE = "1001";
+export const PR_OPEN_PR = "1042";
+/** 等审议题的正文：实现指引里声明受保护路径——放行预览读路由据此把路径列表下发进弹窗。 / The awaiting-review issue's body: the implementation guide declares protected paths — the allow preview read route parses the dialog's path list from it. */
+export const PR_OPEN_BODY = [
+  "放行弹窗的演示议题：PR 改到了受保护路径上，等人放行。",
+  "",
+  "## Implementation guide",
+  "",
+  "- 主要改动放 `src/console/`。",
+  "- **Protected**：`src/trust.ts`、`src/protected-paths.ts/`",
+].join("\n");
 /** 假的 agent 登录名（卡住评论的作者，可信判据里算 bot 身份）。 / The fake agent login (the stuck comment's author, a bot identity for the trust check). */
 export const AGENT_LOGIN = "sandcastle-agent";
 /** 假的宿主机登录名（viewer，决定评论以它发出）。 / The fake host login (the viewer the decision comment goes out under). */
@@ -67,17 +82,31 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
   // the settings checklist more than one row (review note 1 on #1058).
   const labelsByIssue = new Map<number, string[]>([
     [Number(ISSUE), [DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]],
+    [Number(PR_OPEN_ISSUE), [DEFAULT_LABELS.prOpen]],
     [960, [DEFAULT_LABELS.readyForAgent]],
   ]);
-  const titles = new Map<number, string>([[960, "设置页勾选列表每个议题单独占一行"]]);
-  const calls = { comments: [] as string[], removed: [] as string[], added: [] as string[] };
-  const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? "要人拍板：接入方式选哪个", body: "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
+  const titles = new Map<number, string>([[960, "设置页勾选列表每个议题单独占一行"], [Number(PR_OPEN_ISSUE), "放行弹窗的演示议题"]]);
+  // 议题正文按号给（#1059 评审意见 7）：等审议题带 Protected 声明，其余正文为空。 / Issue bodies keyed by number
+  // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
+  const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
+  const calls = { comments: [] as string[], removed: [] as string[], added: [] as string[], prComments: [] as { id: string; body: string }[] };
+  const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? "要人拍板：接入方式选哪个", body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
     issueComments: (): ForgeComment[] => o.comments,
     commentIssue: (id: string, body: string): void => {
       if (o.echo) console.log(`fake-forge commentIssue ${id} ${body}`);
       calls.comments.push(body);
+    },
+    // 放行（#1059）的两个写调用也 echo：演示里提交放行后日志能看到「经控制台放行」评论与标签的建立。
+    // / The allow's (#1059) two write calls echo too: after an allow in the demo the log shows the "allowed via
+    // console" comment and the label being ensured.
+    ensureLabel: (name: string, color: string, desc: string): void => {
+      if (o.echo) console.log(`fake-forge ensureLabel ${name} ${color} ${desc}`);
+    },
+    commentPr: (id: string, body: string): void => {
+      if (o.echo) console.log(`fake-forge commentPr ${id} ${body}`);
+      calls.prComments.push({ id, body });
     },
     addLabel: (id: string, label: string): void => {
       if (o.echo) console.log(`fake-forge addLabel ${id} ${label}`);
@@ -107,7 +136,11 @@ export const gatherFor = (forge: Forge) => (now: number): Parameters<typeof buil
       needsTriage: forge.listOpenIssues([DEFAULT_LABELS.needsTriage]),
       mainBroken: forge.listOpenIssues([DEFAULT_LABELS.mainBroken]),
     },
-    prs: [],
+    // PR 列表给等审议题的 PR（#1059 评审意见 7）：buildTodo 按 sandcastle/issue-<n> 分支配对，待办面板才出
+    // 带 PR 的 prOpen 行（放行弹窗的入口）。 / The PR list carries the awaiting-review issue's PR (review note 7
+    // on #1059): buildTodo pairs it through the sandcastle/issue-<n> branch, so the to-do panel gets a
+    // PR-carrying prOpen row (the allow dialog's entry).
+    prs: [{ id: PR_OPEN_PR, branch: `sandcastle/issue-${PR_OPEN_ISSUE}` }],
     events: [],
     now,
   });
@@ -157,7 +190,11 @@ export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoSta
   const { forge } = makeForge({ comments: commentsFor(), echo: true });
   const todo = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
   todo.refresh();
-  const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh() };
+  // manage 带 todo 只读 getter（#1059 评审意见 7）：放行预览读路由与写路由从待办缓存把 PR 映射回议题——没接
+  // todo 的演示起不了放行弹窗。 / manage carries the todo read getter (review note 7 on #1059): the allow
+  // preview read route and the write route map the PR back to its issue through the to-do cache — a demo without
+  // it could never open the allow dialog.
+  const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked, allowProtected: DEFAULT_LABELS.allowProtected }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh(), todo: () => todo.state() };
   return { forge, todo, manage };
 };
 
