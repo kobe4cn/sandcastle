@@ -509,14 +509,19 @@ const requestId = (kind: RequestKind | "cancel", args: readonly string[]): strin
  * cancel 的结果函数（#685）：控制台的 POST /api/cancel/:id 和 CLI 的 `sandpipe cancel` 共用判定（cancelDecision）
  * 与请求文件（.sandcastle/logs/requests/cancel-<id>，原子写、内容含请求时间）；传了 o.source 就在文件里多带一个
  * source 键（控制台写 "console"，控制进程只看文件名消费、不受影响）。返回 {ok, message}：absent ok:false（CLI 退出
- * 码 1），already / idle ok:true（退出码 0），request 写文件后 ok:true；文案与 CLI 原来的逐字一致。
+ * 码 1），already / idle ok:true（退出码 0），request 写文件后 ok:true；文案与 CLI 原来的逐字一致。#1057 评审意见 2
+ * 起返回还带 written:true（只在 request 分支）：already / idle 虽然算 ok 但没有写出请求文件，调用方（控制台的
+ * 暂停 / 恢复）用它如实计数、不把「没写成」冒充成「已请求取消」。
  * The cancel result function (#685): the console's POST /api/cancel/:id and the CLI's `sandpipe cancel` share the
  * decision (cancelDecision) and the request file (.sandcastle/logs/requests/cancel-<id>, atomic, with the request
  * time); when o.source is given the file carries one extra source key (the console writes "console" — the control
  * process consumes by file name only, unaffected). Returns {ok, message}: absent ok:false (exit 1 in the CLI),
  * already / idle ok:true (exit 0), request writes the file then ok:true; the copy is verbatim what the CLI printed.
+ * Since review note 2 on #1057 the return also carries written:true (the request branch only): already / idle count
+ * as ok but wrote no request file, and the caller (the console's pause / resume) uses that to count honestly instead
+ * of passing "not written" off as "cancellation requested".
  */
-export function requestCancel(root: string, id: string, o: { source?: string; deps?: OpsDeps } = {}): { ok: boolean; message: string } {
+export function requestCancel(root: string, id: string, o: { source?: string; deps?: OpsDeps } = {}): { ok: boolean; message: string; written?: boolean } {
   const s = summarize(root, o.deps ?? {});
   // 先按尝试历史找；历史没有（尝试历史出现之前的交付只有当前状态）再看当前状态。
   // Look in the attempt history first; failing that (deliveries from before attempt history only have a current state), the current states.
@@ -535,7 +540,7 @@ export function requestCancel(root: string, id: string, o: { source?: string; de
       const body: { delivery: string; requestedAt: string; source?: string } = { delivery: id, requestedAt: new Date().toISOString() };
       if (o.source !== undefined) body.source = o.source;
       writeJsonAtomic(requestFile, body);
-      return { ok: true, message: t(`已请求取消交付 ${id}：控制进程会在几秒内中止这次尝试（证据保留）。`, `Cancellation of delivery ${id} requested: the control process aborts this attempt within seconds (evidence kept).`) };
+      return { ok: true, written: true, message: t(`已请求取消交付 ${id}：控制进程会在几秒内中止这次尝试（证据保留）。`, `Cancellation of delivery ${id} requested: the control process aborts this attempt within seconds (evidence kept).`) };
     }
   }
 }

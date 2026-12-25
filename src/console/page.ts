@@ -362,13 +362,16 @@ the body to be posted character for character. Placeholders are swapped whole, s
 <span id="dc-toast" hidden>${label("#{n} 已回到队列（快照已确认）", "#{n} is back in the queue (snapshot confirmed)")}</span>
 <span id="dc-decfmt" hidden>${escapeHtml(messages().decideOption("{c}"))}</span>
 <span id="dc-textfmt" hidden>${escapeHtml(messages().decideText("{c}"))}</span>
-<!-- 暂停 / 恢复议题弹窗（#1057，ADR 0020）的文案：标题带 {n} 占位、暂停 / 恢复两个后果说明（{n} 占位）、
-「同时取消当前运行」勾选框、两个确认 toast；ib-pause / ib-resume 同时用作 ⋯ 菜单和详情页按钮的文字。
-占位都整串换、只用 split().join()。 / The pause / resume dialog's (#1057, ADR 0020) copy: the title carries an
-{n} placeholder, the two consequence sentences (pause / resume, {n} placeholders), the "also cancel the current
-run" checkbox and the two confirmation toasts; ib-pause / ib-resume double as the ⋯ menu's and the detail page
-button's text. Placeholders are swapped whole, split().join() only. -->
-<span id="pa-title" hidden>${label("暂停 / 恢复议题 {n}", "Pause / resume issue {n}")}</span>
+<!-- 暂停 / 恢复议题弹窗（#1057，ADR 0020）的文案：标题按方向各一段（带 {n} 占位，评审意见 6：单写「暂停 /
+恢复议题」看不出这次是哪个动作）、暂停 / 恢复两个后果说明（{n} 占位）、「同时取消当前运行」勾选框、两个确认
+toast；ib-pause / ib-resume 同时用作 ⋯ 菜单、详情页按钮和弹窗确认按钮的文字。占位都整串换、只用 split().join()。
+/ The pause / resume dialog's (#1057, ADR 0020) copy: one title per direction ({n} placeholder, review note 6: a
+single "pause / resume issue" cannot tell which action this is), the two consequence sentences (pause / resume,
+{n} placeholders), the "also cancel the current run" checkbox and the two confirmation toasts; ib-pause /
+ib-resume double as the ⋯ menu's, the detail page button's and the dialog confirm button's text. Placeholders are
+swapped whole, split().join() only. -->
+<span id="pa-title-pause" hidden>${label("暂停议题 {n}", "Pause issue {n}")}</span>
+<span id="pa-title-resume" hidden>${label("恢复议题 {n}", "Resume issue {n}")}</span>
 <span id="ib-pause" hidden>${label("暂停议题", "Pause issue")}</span>
 <span id="ib-resume" hidden>${label("恢复议题", "Resume issue")}</span>
 <span id="pa-cons-pause" hidden>${label("确认后会摘掉议题 #{n} 的人工选中标签：它不再被领取，也会从 pr-open / 等主分支的候选里消失。", "Confirming removes issue #{n}'s human-picked label: it stops being picked up and disappears from the pr-open / awaiting-main candidates.")}</span>
@@ -464,13 +467,16 @@ the snapshot confirmation. -->
 <button id="dc-submit" type="button" disabled>${label("确认并发表评论", "Confirm and post the comment")}</button>
 </div>
 </dialog>
-<!-- 暂停 / 恢复议题弹窗（#1057，ADR 0020）：原生 <dialog> + showModal；标题、后果说明和勾选框文字都由脚本填
-（议题号是路径参数、不可信）；「同时取消当前运行」只在议题正在跑时显示、默认不勾；错误行只收脚本写的文字。
-样式沿用 decide-dlg 的 .dlg / .dc-cons / .dc-error / .dc-btns。 / The pause / resume dialog (#1057, ADR 0020): a
-native <dialog> + showModal; the title, the consequence sentence and the checkbox text are all filled by the
-script (the issue number is a path parameter, untrusted); "also cancel the current run" only shows while the
-issue is running and starts unchecked; the error line only ever takes script-written text. Styles reuse the
-decide dialog's .dlg / .dc-cons / .dc-error / .dc-btns. -->
+<!-- 暂停 / 恢复议题弹窗（#1057，ADR 0020）：原生 <dialog> + showModal；标题、后果说明、确认按钮和勾选框文字
+都由脚本填（议题号是路径参数、不可信）；「同时取消当前运行」只在议题正在跑时显示、默认不勾；初始焦点用
+autofocus 定在「取消」按钮上（评审意见 5：默认会压在勾选框上，按空格就勾上破坏性选项）；错误行只收脚本写的
+文字。样式沿用 decide-dlg 的 .dlg / .dc-cons / .dc-error / .dc-btns。 / The pause / resume dialog (#1057, ADR
+0020): a native <dialog> + showModal; the title, the consequence sentence, the confirm button and the checkbox
+text are all filled by the script (the issue number is a path parameter, untrusted); "also cancel the current
+run" only shows while the issue is running and starts unchecked; autofocus pins the initial focus on the
+"Cancel" button (review note 5: the default would land on the checkbox, where one spacebar press ticks the
+destructive option); the error line only ever takes script-written text. Styles reuse the decide dialog's .dlg /
+.dc-cons / .dc-error / .dc-btns. -->
 <dialog id="pause-dlg" class="dlg" aria-labelledby="pa-heading">
 <h2 id="pa-heading"></h2>
 <p class="dc-cons" id="pa-cons"></p>
@@ -479,7 +485,7 @@ decide dialog's .dlg / .dc-cons / .dc-error / .dc-btns. -->
 </div>
 <p class="dc-error" id="pa-error" hidden></p>
 <div class="dc-btns">
-<button id="pa-close" type="button">${label("取消", "Cancel")}</button>
+<button id="pa-close" type="button" autofocus>${label("取消", "Cancel")}</button>
 <button id="pa-submit" type="button">${label("确认", "Confirm")}</button>
 </div>
 </dialog>
@@ -859,13 +865,16 @@ var DC = {
   decFmt: label("dc-decfmt"),
   textFmt: label("dc-textfmt")
 };
-// 暂停 / 恢复弹窗（#1057）的动态文案：菜单 / 详情按钮随 pausedHere 在 pause / resume 之间切、cons 是后果说明、
-// run 是「同时取消当前运行」勾选框文字、toast 确认。都整串换、只用 split().join()。 / The pause / resume
-// dialog's (#1057) dynamic copy: the menu / detail button swaps between pause / resume by pausedHere, cons the
+// 暂停 / 恢复弹窗（#1057）的动态文案：菜单 / 详情按钮随 pausedHere 在 pause / resume 之间切、标题按方向分
+// pause / resume 两段（评审意见 6：不再共用一个「暂停 / 恢复议题 #n」）、cons 是后果说明、run 是「同时取消
+// 当前运行」勾选框文字、toast 确认。都整串换、只用 split().join()。 / The pause / resume dialog's (#1057)
+// dynamic copy: the menu / detail button swaps between pause and resume by pausedHere, the title comes in two
+// per-direction pieces pause / resume (review note 6: no more one shared "Pause / resume issue #n"), cons the
 // consequence sentence, run the "also cancel the current run" checkbox text, toast the confirmation. All swapped
 // whole, split().join() only.
 var PA = {
-  title: label("pa-title"),
+  titlePause: label("pa-title-pause"),
+  titleResume: label("pa-title-resume"),
   pause: label("ib-pause"),
   resume: label("ib-resume"),
   consPause: label("pa-cons-pause"),
@@ -1161,7 +1170,7 @@ function inboxRow(it, key) {
     // from there.
     menu.appendChild(inboxMenuItem(pausedHere[String(it.issue)] ? PA.resume : PA.pause, function () {
       closeInboxMenu(false);
-      openPause(String(it.issue), !pausedHere[String(it.issue)]);
+      openPause(String(it.issue), !pausedHere[String(it.issue)], key);
     }, !isIssueNum(it.issue)));
     li.appendChild(menu);
   }
@@ -1648,6 +1657,11 @@ var paIssue = null;
 var paPause = false;
 var paBusy = false;
 var paSeq = 0;
+// 关闭时把焦点还给谁（评审意见 4）：从收件箱 ⋯ 菜单进来记下行的 key、Esc 关掉后还给它那行的 ⋯ 按钮；
+// 从议题页按钮进来是 null、还给 #issue-pause。 / Who gets the focus back on close (review note 4): entering
+// from the inbox ⋯ menu notes the row's key, and Esc returns it to that row's ⋯ button; entering from the
+// issue-page button is null and returns it to #issue-pause.
+var paRowKey = null;
 // 提交进行中的锁：置位后确认钮、取消钮、勾选框全部禁用——nonce 往返的窗口里勾选改不了发出去的表单。 /
 // The submitting lock: once set, confirm, cancel and the checkbox all disable — no re-tick inside the nonce
 // round-trip can change the posted form.
@@ -1656,17 +1670,22 @@ function setPauseBusy(busy) {
   document.getElementById("pa-close").disabled = busy;
   document.getElementById("pa-cancel").disabled = busy;
 }
-// 打开暂停 / 恢复弹窗：议号不过 isIssueNum 不开；先复位控件、记下议号与方向再 showModal。「同时取消当前
-// 运行」只在暂停且快照显示这个议题有在跑交付时显示，且默认不勾（勾了要由人点）；弹窗文字全部走
-// textContent，{n} 整串换成 #号。 / Opening the pause / resume dialog: a number failing isIssueNum never opens;
-// controls reset first, the issue and direction noted, then showModal. "Also cancel the current run" shows only
-// when pausing and the snapshot shows this issue has running deliveries, and starts unchecked (ticking it is a
-// human's click); all dialog text goes through textContent, {n} swapped whole for the #number.
-function openPause(num, pause) {
+// 打开暂停 / 恢复弹窗：议号不过 isIssueNum 不开；先复位控件、记下议号、方向与触发行 key（评审意见 4，给
+// 关闭还焦点用）再 showModal。标题与确认按钮按方向取（评审意见 6）：标题「暂停议题 #n」「恢复议题 #n」、
+// 确认按钮「暂停议题」「恢复议题」。「同时取消当前运行」只在暂停且快照显示这个议题有在跑交付时显示，且
+// 默认不勾（勾了要由人点）；弹窗文字全部走 textContent，{n} 整串换成 #号。 / Opening the pause / resume
+// dialog: a number failing isIssueNum never opens; controls reset, the issue, direction and trigger row key
+// noted (review note 4, for the focus-back on close), then showModal. Title and confirm button come per
+// direction (review note 6): titles "Pause issue #n" / "Resume issue #n", confirm buttons "Pause issue" /
+// "Resume issue". "Also cancel the current run" shows only when pausing and the snapshot shows this issue has
+// running deliveries, and starts unchecked (ticking it is a human's click); all dialog text goes through
+// textContent, {n} swapped whole for the #number.
+function openPause(num, pause, rowKey) {
   if (!isIssueNum(num)) return;
   paSeq++;
   paIssue = String(num);
   paPause = pause;
+  paRowKey = rowKey === undefined ? null : String(rowKey);
   paBusy = false;
   setPauseBusy(false);
   var running = false;
@@ -1678,7 +1697,8 @@ function openPause(num, pause) {
   var err = document.getElementById("pa-error");
   err.textContent = "";
   err.hidden = true;
-  document.getElementById("pa-heading").textContent = PA.title.split("{n}").join("#" + paIssue);
+  document.getElementById("pa-heading").textContent = (paPause ? PA.titlePause : PA.titleResume).split("{n}").join("#" + paIssue);
+  document.getElementById("pa-submit").textContent = paPause ? PA.pause : PA.resume;
   document.getElementById("pa-cons").textContent = (pause ? PA.consPause : PA.consResume).split("{n}").join(paIssue);
   document.getElementById("pa-run-text").textContent = PA.run;
   document.getElementById("pause-dlg").showModal();
@@ -1748,7 +1768,12 @@ function submitPause() {
       // the button's text flips all the same.
       if (last) renderInbox(last);
       if (routedIssue !== null) renderIssue(routedIssue);
-      toast((subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue));
+      // 勾了「同时取消当前运行」时 toast 直接用服务端返回的如实消息（评审意见 7：idle / already / 出错的
+      // 结果不能再被「已暂停」盖掉）；没勾才用简短的 {n} 已暂停 / 已恢复。
+      // When "also cancel the current run" was ticked the toast shows the server's honest message wholesale
+      // (review note 7: an idle / already / failed cancel result must not be covered by "paused"); without the
+      // tick the short "{n} paused / resumed" copy stays.
+      toast(subCancel && out && typeof out.message === "string" && out.message !== "" ? out.message : (subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue));
     } else if (seq === paSeq) {
       paBusy = false;
       setPauseBusy(false);
@@ -1767,14 +1792,32 @@ function showPauseError(msg) {
   el.textContent = msg;
   el.hidden = false;
 }
-// 关闭（取消按钮、Esc 的原生行为、提交成功后由脚本 close）：焦点交还浏览器原生的 showDialog 前落点，这里
-// 不再做行级还焦点——入口可能是已被重绘换掉的菜单项，原生落点已经够用。 / Closing (the cancel button, Esc's
-// native behavior, a script close after a successful submit): focus hands back to the browser's native
-// pre-showModal spot; no row-level hand-back here — the entry may be a menu item a redraw has already replaced,
-// and the native spot is enough.
+// 关闭（取消按钮、Esc 的原生行为、提交成功后由脚本 close）：把焦点还给触发者（评审意见 4，不再依赖浏览器
+// 原生的 showDialog 前落点——收件箱行重绘后原菜单项已脱离 DOM，原生落点会掉到 BODY 上）。从 ⋯ 菜单进来的
+// 按 paRowKey 现查那一行（照 decide 的 inboxPrimaryBack，行被重绘换掉也能找回来），把焦点还给该行的
+// .ib-more；找不到对应行就停在原地。从议题页按钮进来的还给 #issue-pause（按钮 disabled 时不动）。
+// / Closing (the cancel button, Esc's native behavior, a script close after a successful submit): focus returns
+// to the trigger (review note 4, no longer relying on the browser's native pre-showModal spot — after an inbox
+// redraw the original menu item is detached and the native spot falls on BODY). Entering from the ⋯ menu looks
+// the row up fresh by paRowKey (like decide's inboxPrimaryBack, surviving redraws) and hands focus to that row's
+// .ib-more; no matching row leaves focus where it is. Entering from the issue-page button hands it to
+// #issue-pause (untouched while the button is disabled).
 document.getElementById("pa-close").onclick = function () {
   document.getElementById("pause-dlg").close();
 };
+document.getElementById("pause-dlg").addEventListener("close", function () {
+  if (paRowKey !== null) {
+    var row = inboxRowByKey(paRowKey);
+    var b = row && row.querySelector(".ib-more");
+    if (b && !b.disabled) {
+      if (document.activeElement !== b) b.focus();
+      return;
+    }
+    return;
+  }
+  var pb = document.getElementById("issue-pause");
+  if (pb && !pb.hidden && !pb.disabled && document.activeElement !== pb) pb.focus();
+});
 document.getElementById("pa-submit").onclick = submitPause;
 // 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（议题号校验过才给 href），这里只渲染；链接仍只认
 // https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。

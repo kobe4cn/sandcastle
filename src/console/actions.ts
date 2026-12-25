@@ -20,7 +20,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
-import type { Forge } from "../forge.ts";
+import type { Forge, IssueState } from "../forge.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
 import { requestCancel, requestRetryResume } from "../ops.ts";
 import { runningDeliveries } from "./run-panel.ts";
@@ -141,11 +141,13 @@ const decodeSegment = (raw: string): string | null => {
 };
 
 /**
- * decode 并校验一个议题号路径段（#1004：/api/decide 与 /api/stuck 共用）：decodeURIComponent 抛错或不是 1–9 位
- * 数字都算格式不对回 null。议题号进 forge 调用前先过这里，畸形输入到不了 gh。
+ * decode 并校验一个议题号路径段（#1004：/api/decide 与 /api/stuck 共用）：decodeURIComponent 抛错、不是 1–9 位
+ * 数字或以 0 开头都算格式不对回 null（#1057 评审意见 1：真实 gh 把 01 当成 #1、0 不是合法议题号，所以前导 0
+ * 一律不收）。议题号进 forge 调用前先过这里，畸形输入到不了 gh。
  * Decodes and validates one issue-number path segment (#1004, shared by /api/decide and /api/stuck): a
- * decodeURIComponent throw or anything but 1–9 digits is bad format, returning null. Issue numbers pass through here
- * before any forge call, so malformed input never reaches gh.
+ * decodeURIComponent throw, anything but 1–9 digits, or a leading zero is bad format, returning null (review note 1
+ * on #1057: real gh reads 01 as #1 and 0 is no legal issue number, so leading zeros are never accepted). Issue
+ * numbers pass through here before any forge call, so malformed input never reaches gh.
  */
 export const decodeIssueNumber = (raw: string): string | null => {
   let s: string;
@@ -154,7 +156,7 @@ export const decodeIssueNumber = (raw: string): string | null => {
   } catch {
     return null;
   }
-  return /^\d{1,9}$/.test(s) ? s : null;
+  return /^[1-9]\d{0,8}$/.test(s) ? s : null;
 };
 
 /**
@@ -239,24 +241,53 @@ const handleDecide = (call: ActionCall, manage: ManageDeps, target: string, fini
 
 /**
  * 暂停 / 恢复分支（#1057）：暂停 = 摘 picked 标签（forge.removeLabel）、恢复 = 加回（forge.addLabel），议题号已
- * 在 handleAction 里过 decodeIssueNumber。先动标签、再谈取消：标签动不成回 502、什么都没改。暂停时读表单
- * cancel=1 才取消在跑交付——交付 id 一律不信表单，用 runningDeliveries(root)（磁盘上的交付状态，字段
- * issue / delivery / phase / startedAt）按议题号现查、逐个 requestCancel(root, 交付 id, { source: "console" })；
- * 默认（没勾或没带 cancel=1）不写任何取消请求文件。取消写失败（ok:false）回 502 并说明标签已动、取消没写成；
- * 没有在跑的交付也照常成功。恢复不吃表单（unpause 的 cancel=1 是无效参数，直接忽略，避免把「恢复」误做成
- * 「取消」）。服务端查到几个就取消几个，不因一个失败停掉其余的。
+ * 在 handleAction 里过 decodeIssueNumber。恢复先只读确认议题存在且打开（forge.issueState，#1057 评审意见 8）：
+ * 平台确认不存在的编号回 404、已关闭回 409、查状态抛错 fail-closed 回 502——三者的共同点是不调 addLabel，任
+ * 意正整数都加不上 picked 标签（这道门只拦恢复；摘标签对已关闭议题也说得通，暂停不做）。先动标签、再谈取消：
+ * 标签动不成回 502、什么都没改。暂停时读表单 cancel=1 才取消在跑交付——交付 id 一律不信表单，用
+ * runningDeliveries(root)（磁盘上的交付状态，字段 issue / delivery / phase / startedAt）按议题号现查、逐个
+ * requestCancel(root, 交付 id, { source: "console" })；默认（没勾或没带 cancel=1）不写任何取消请求文件。
+ * requestCancel 的 already / idle 算 ok 但没写出请求文件（written 非 true，#1057 评审意见 2）：不计数、原话并进
+ * 「未写取消请求」说明，不冒充「已请求取消」；取消段任何抛错（磁盘不可写等）回 502 并说明标签已改、取消请求未
+ * 写出，和 ok:false 一样进日志（finish 里记）。没有在跑的交付也照常成功。恢复不吃表单（unpause 的 cancel=1 是
+ * 无效参数，直接忽略，避免把「恢复」误做成「取消」）。服务端查到几个就取消几个，不因一个失败停掉其余的。
  * The pause / resume branch (#1057): pause removes the picked label (forge.removeLabel), resume adds it back
- * (forge.addLabel); the issue number has already been through decodeIssueNumber in handleAction. Labels move
+ * (forge.addLabel); the issue number has already been through decodeIssueNumber in handleAction. Resume first
+ * confirms read-only that the issue exists and is open (forge.issueState, review note 8 on #1057): a number the
+ * forge confirms missing answers 404, a closed one 409, and a throwing lookup is fail-closed with 502 — what all
+ * three share is never calling addLabel, so no arbitrary positive integer can pick up the picked label (the gate
+ * only guards resume; removing a label from a closed issue still makes sense, so pause skips it). Labels move
  * first, cancellation second: a failed label change answers 502 and nothing else happened. On pause the form's
  * cancel=1 gates cancelling running deliveries — the delivery ids never come from the form; they are looked up
  * fresh by issue number via runningDeliveries(root) (the on-disk delivery states, fields issue / delivery / phase /
  * startedAt) and each one goes through requestCancel(root, delivery id, { source: "console" }); by default (unchecked
- * or no cancel=1) no cancellation request file is ever written. A failed cancellation write (ok:false) answers 502
- * saying the label did move but the cancellation didn't; no running deliveries still succeeds. Resume ignores the
- * form (a cancel=1 on unpause is a dead parameter, dropped on purpose, so "resume" can never be turned into
- * "cancel"). Every delivery the server finds gets its cancellation; one failure doesn't stop the rest.
+ * or no cancel=1) no cancellation request file is ever written. requestCancel's already / idle count as ok but wrote
+ * no request file (written not true, review note 2 on #1057): they are not counted and their own words join a
+ * "no cancellation request written" note instead of posing as "cancellation requested"; any throw inside the cancel
+ * section (an unwritable disk and the like) answers 502 saying the label moved but the cancellation request was not
+ * written, logged like ok:false (finish logs it). No running deliveries still succeeds. Resume ignores the form (a
+ * cancel=1 on unpause is a dead parameter, dropped on purpose, so "resume" can never be turned into "cancel").
+ * Every delivery the server finds gets its cancellation; one failure doesn't stop the rest.
  */
 const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, target: string, pause: boolean, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult): ActionResult => {
+  // 恢复的议题状态门（#1057 评审意见 8）：查不到状态 fail-closed（502）、确认不存在 404、已关闭 409，都不加
+  // 标签。 / Resume's issue-state gate (review note 8 on #1057): an unreadable state is fail-closed (502), a
+  // confirmed-missing number 404, a closed one 409 — none of them adds the label.
+  if (!pause) {
+    let st: IssueState;
+    try {
+      st = manage.forge.issueState(target);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return finish(502, target, false, t(`查不到议题 #${target} 的状态，标签没动：${message}`, `Cannot read issue #${target}'s state; the label was not touched: ${message}`));
+    }
+    if (st === "missing") {
+      return finish(404, target, false, t(`议题 #${target} 不存在，标签没动。`, `Issue #${target} does not exist; the label was not touched.`));
+    }
+    if (st === "closed") {
+      return finish(409, target, false, t(`议题 #${target} 已关闭，标签没动（已关闭的议题不会再被领取）。`, `Issue #${target} is closed; the label was not touched (a closed issue is never picked up again).`));
+    }
+  }
   try {
     if (pause) manage.forge.removeLabel(target, manage.labels.picked);
     else manage.forge.addLabel(target, manage.labels.picked);
@@ -271,19 +302,33 @@ const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, ta
     // on disk by issue number count; anything the form sends is never trusted.
     const running = runningDeliveries(root).filter((d) => String(d.issue) === target);
     let cancels = 0;
+    const notes: string[] = [];
     let failMsg = "";
-    for (const d of running) {
-      const r = requestCancel(root, d.delivery, { source: "console" });
-      if (r.ok) cancels++;
-      else if (failMsg === "") failMsg = r.message;
+    try {
+      for (const d of running) {
+        const r = requestCancel(root, d.delivery, { source: "console" });
+        // 只有真正写出请求文件才计数；already / idle 算 ok 但没写，原话并进说明（#1057 评审意见 2）。 / Only a
+        // request file actually written counts; already / idle count as ok but wrote nothing, so their own words
+        // join the note (review note 2 on #1057).
+        if (r.written === true) cancels++;
+        else if (r.ok) notes.push(r.message);
+        else if (failMsg === "") failMsg = r.message;
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return finish(502, target, false, t(`标签已改，取消请求未写出：${message}`, `The label moved, but the cancellation request was not written: ${message}`));
     }
     if (failMsg !== "") {
-      return finish(502, target, false, t(`标签已摘掉，但取消请求没写成：${failMsg}`, `The label was removed, but the cancellation request failed: ${failMsg}`));
+      return finish(502, target, false, t(`标签已改，取消请求未写出：${failMsg}`, `The label moved, but the cancellation request was not written: ${failMsg}`));
+    }
+    const pausedCopy = t(`议题 #${target} 已暂停：${manage.labels.picked} 标签已摘掉`, `Issue #${target} paused: the ${manage.labels.picked} label was removed`);
+    if (notes.length > 0) {
+      return finish(200, target, true, t(`${pausedCopy}；未写取消请求：${notes.join("；")}。`, `${pausedCopy}; no cancellation request written: ${notes.join("; ")}.`));
     }
     if (cancels === 0) {
-      return finish(200, target, true, t(`议题 #${target} 已暂停：${manage.labels.picked} 标签已摘掉；没有在跑的交付，无需取消。`, `Issue #${target} paused: the ${manage.labels.picked} label was removed; nothing is running, no cancellation needed.`));
+      return finish(200, target, true, t(`${pausedCopy}；没有在跑的交付，无需取消。`, `${pausedCopy}; nothing is running, no cancellation needed.`));
     }
-    return finish(200, target, true, t(`议题 #${target} 已暂停：${manage.labels.picked} 标签已摘掉；已请求取消 ${cancels} 个在跑交付。`, `Issue #${target} paused: the ${manage.labels.picked} label was removed; cancellation requested for ${cancels} running deliver${cancels === 1 ? "y" : "ies"}.`));
+    return finish(200, target, true, t(`${pausedCopy}；已请求取消 ${cancels} 个在跑交付。`, `${pausedCopy}; cancellation requested for ${cancels} running deliver${cancels === 1 ? "y" : "ies"}.`));
   }
   if (pause) {
     return finish(200, target, true, t(`议题 #${target} 已暂停：${manage.labels.picked} 标签已摘掉，不再被领取。`, `Issue #${target} paused: the ${manage.labels.picked} label was removed and it will not be picked up again.`));

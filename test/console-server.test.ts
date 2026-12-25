@@ -469,8 +469,12 @@ describe("startConsole", () => {
     // 勾选框只在暂停且快照显示有在跑交付时出现（恢复永远不出现）。 / The checkbox only appears when pausing and
     // the snapshot shows running deliveries (never on resume).
     expect(page).toContain('document.getElementById("pa-run-wrap").hidden = !(pause && running);');
-    // 文案走隐藏 span（vitest 固定中文）。 / Copy rides the hidden spans (vitest pins Chinese).
-    expect(page).toContain('<span id="pa-title" hidden>暂停 / 恢复议题 {n}</span>');
+    // 文案走隐藏 span（vitest 固定中文）；标题按方向写（评审意见 6），这次是暂停还是恢复一眼可辨。 / Copy rides
+    // the hidden spans (vitest pins Chinese); the title names the direction (review note 6), so whether this is a
+    // pause or a resume is legible at a glance.
+    expect(page).toContain('<span id="pa-title-pause" hidden>暂停议题 {n}</span>');
+    expect(page).toContain('<span id="pa-title-resume" hidden>恢复议题 {n}</span>');
+    expect(page).not.toContain('id="pa-title"');
     expect(page).toContain('<span id="ib-pause" hidden>暂停议题</span>');
     expect(page).toContain('<span id="ib-resume" hidden>恢复议题</span>');
     expect(page).toContain("<span id=\"pa-cons-pause\" hidden>确认后会摘掉议题 #{n} 的人工选中标签：它不再被领取，也会从 pr-open / 等主分支的候选里消失。</span>");
@@ -481,7 +485,24 @@ describe("startConsole", () => {
     // 弹窗文字全走 textContent（议号来自快照 / URL，不可信），{n} 用 split().join() 整串换。 / All dialog text
     // goes through textContent (the issue number comes from the snapshot / URL, untrusted), {n} swapped whole via
     // split().join().
-    expect(page).toContain('document.getElementById("pa-heading").textContent = PA.title.split("{n}").join("#" + paIssue);');
+    expect(page).toContain('document.getElementById("pa-heading").textContent = (paPause ? PA.titlePause : PA.titleResume).split("{n}").join("#" + paIssue);');
+    // 确认按钮按方向写「暂停议题」/「恢复议题」（评审意见 6：单写「确认」看不出这次是哪个动作，「恢复议题」
+    // 也和运行状态行里交付的「恢复」按钮区分开）。 / The confirm button names the direction, "Pause issue" /
+    // "Resume issue" (review note 6: a bare "Confirm" cannot tell which action this is, and "Resume issue" also
+    // stays distinct from the delivery "Resume" button in the running row).
+    expect(page).toContain('document.getElementById("pa-submit").textContent = paPause ? PA.pause : PA.resume;');
+    // 初始焦点落在「取消」按钮上（评审意见 5）：默认焦点压在「同时取消当前运行」勾选框的话，按空格就会勾上
+    // 破坏性选项。 / Initial focus sits on the "Cancel" button (review note 5): with the default focus on the
+    // "also cancel the current run" checkbox, one spacebar press would tick the destructive option.
+    expect(page).toContain('<button id="pa-close" type="button" autofocus>');
+    // 关闭（取消按钮、Esc、成功后脚本 close）焦点回触发元素（评审意见 4）：⋯ 菜单开的回对应行的 .ib-more（按
+    // 行键现查，重绘换行也能找回），议题页开的回触发按钮。 / Closing (the cancel button, Esc, a script close
+    // after success) hands focus back to the trigger (review note 4): opened from the ⋯ menu it goes to the
+    // row's .ib-more (looked up fresh by row key, surviving redraws), opened from the issue page to the trigger
+    // button.
+    expect(page).toContain('document.getElementById("pause-dlg").addEventListener("close", function () {');
+    expect(page).toContain('var b = row && row.querySelector(".ib-more");');
+    expect(page).toContain('var pb = document.getElementById("issue-pause");');
     // 模板自带 #，替换值不能再补 # / the template already carries the #, the swapped value must not add another
     expect(page).not.toContain('(pause ? PA.consPause : PA.consResume).split("{n}").join("#"');
     expect(page).toContain('document.getElementById("pa-cons").textContent = (pause ? PA.consPause : PA.consResume).split("{n}").join(paIssue);');
@@ -489,7 +510,7 @@ describe("startConsole", () => {
     // 显示）。 / Two entries: the ⋯ menu item (text swapping by pausedHere, disabled unless the number passes
     // isIssueNum) and the issue-page button (shown only while the issue is in the snapshot).
     expect(page).toContain('menu.appendChild(inboxMenuItem(pausedHere[String(it.issue)] ? PA.resume : PA.pause, function () {');
-    expect(page).toContain('openPause(String(it.issue), !pausedHere[String(it.issue)]);');
+    expect(page).toContain('openPause(String(it.issue), !pausedHere[String(it.issue)], key);');
     expect(page).toContain('<button type="button" id="issue-pause" hidden></button>');
     // 议题页按钮与下面的卡片之间留 16px（对齐卡片间距），走样式表、不写内联 style。 / The issue-page button keeps
     // 16px to the card below (matching the card gap), via the stylesheet, no inline style.
@@ -526,9 +547,12 @@ describe("startConsole", () => {
     expect(sub).toContain("if (!r.ok) return pauseFail(r);");
     expect(sub).toContain("JSON.parse(b)");
     expect(sub).not.toContain("innerHTML");
-    // 成功后重绘收件箱与议题页（菜单 / 按钮文字当场翻转）并弹确认 toast。 / On success the inbox and the issue
-    // page redraw (the menu's / button's text flips on the spot) and a confirmation toast pops.
-    expect(page).toContain('toast((subPause ? PA.toastPause : PA.toastResume).split("{n}").join(subIssue));');
+    // 成功后重绘收件箱与议题页（菜单 / 按钮文字当场翻转）并弹确认 toast；勾了取消时 toast 用服务端的如实结果
+    // （写了几个 / 为什么没写，评审意见 7），没勾保持短文案。 / On success the inbox and the issue page redraw
+    // (the menu's / button's text flips on the spot) and a confirmation toast pops; with the cancellation ticked
+    // the toast carries the server's honest result (how many were written / why not, review note 7), unticked
+    // keeps the short copy.
+    expect(page).toContain("subCancel && out && typeof out.message === \"string\" && out.message !== \"\" ? out.message : (subPause ? PA.toastPause : PA.toastResume).split(\"{n}\").join(subIssue)");
     expect(page).not.toContain('PA.toastResume).split("{n}").join("#"');
   });
 
@@ -540,7 +564,8 @@ describe("startConsole", () => {
       // the apostrophe is &#39; in the markup and textContent turns it back into '.
       expect(page).toContain('<span id="ib-pause" hidden>Pause issue</span>');
       expect(page).toContain('<span id="ib-resume" hidden>Resume issue</span>');
-      expect(page).toContain('<span id="pa-title" hidden>Pause / resume issue {n}</span>');
+      expect(page).toContain('<span id="pa-title-pause" hidden>Pause issue {n}</span>');
+      expect(page).toContain('<span id="pa-title-resume" hidden>Resume issue {n}</span>');
       expect(page).toContain("<span id=\"pa-cons-pause\" hidden>Confirming removes issue #{n}&#39;s human-picked label: it stops being picked up and disappears from the pr-open / awaiting-main candidates.</span>");
       expect(page).toContain("<span id=\"pa-cons-resume\" hidden>Confirming adds the human-picked label back to issue #{n}; it can be picked up again.</span>");
       expect(page).toContain("<span id=\"pa-run\" hidden>Also cancel the current run</span>");
