@@ -95,6 +95,8 @@ try {
 <symbol id="i-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></symbol>
 <symbol id="i-blocked" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6.5 6.5 11 11"/></symbol>
 <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
 </defs></svg>
 <div class="app">
 <header class="topbar">
@@ -304,10 +306,48 @@ one sentence each for the cycle stroke and the cross-layer badge. -->
 </section>
 <section data-route="trends" id="route-trends" hidden>
 <h1>${label("趋势", "Trends")}</h1>
-<div class="empty">
+<!-- 趋势页（#1034，§5）的骨架：四张指标卡（大数字 + 14px 单位 + 环比 + 迷你走势线）、每日折线卡（右上
+7 / 30 / 90 分段控件，role=radiogroup，默认 30）、失败原因卡、各图的展开数据表、带原因的空状态（默认隐藏）。
+数据由 loadTrends 拉 /api/trends 后填。卡上的迷你走势线是装饰性的（aria-hidden）：它画的就是该卡逐日的值，
+与页面其他文字重复，真正逐日或逐周的两张图都带 role="img"、aria-label 和各自的数据表。 / The trends page's
+(#1034, §5) skeleton: four metric cards (big number + 14px unit + delta + sparkline), the daily card (the
+7 / 30 / 90 segmented control top right, role=radiogroup, 30 by default), the failure-causes card, each figure's
+expandable data table, and the reason-carrying empty state (hidden by default). loadTrends fills it from
+/api/trends. A card's sparkline is decorative (aria-hidden): it plots the card's own per-day values again, which
+the surrounding text already states, while the two real figures — per-day and per-week — each carry role="img",
+an aria-label and their own data table. -->
+<div class="kpis" id="tr-kpis">
+<div class="card kpi" id="tr-card-merged"><span class="kpi-label">${label("合并的 PR", "Merged PRs")}</span><span class="kpi-value"><b id="tr-val-merged">—</b><span class="kpi-unit" id="tr-unit-merged"></span></span><span class="kpi-delta" id="tr-delta-merged"></span><span class="spark" id="tr-spark-merged"></span></div>
+<div class="card kpi" id="tr-card-cycle"><span class="kpi-label">${label("中位周期", "Median cycle")}</span><span class="kpi-value"><b id="tr-val-cycle">—</b><span class="kpi-unit" id="tr-unit-cycle"></span></span><span class="kpi-delta" id="tr-delta-cycle"></span><span class="spark" id="tr-spark-cycle"></span></div>
+<div class="card kpi" id="tr-card-firstPass"><span class="kpi-label">${label("首次过门槛率", "First-pass rate")}</span><span class="kpi-value"><b id="tr-val-firstPass">—</b><span class="kpi-unit" id="tr-unit-firstPass"></span></span><span class="kpi-delta" id="tr-delta-firstPass"></span><span class="spark" id="tr-spark-firstPass"></span></div>
+<div class="card kpi" id="tr-card-interventions"><span class="kpi-label">${label("人工介入次数", "Human interventions")}</span><span class="kpi-value"><b id="tr-val-interventions">—</b><span class="kpi-unit" id="tr-unit-interventions"></span></span><span class="kpi-delta" id="tr-delta-interventions"></span><span class="spark" id="tr-spark-interventions"></span></div>
+</div>
+<section class="card" id="tr-daily-card">
+<div class="card-head"><h2>${label("每日产出", "Daily output")}</h2>
+<div class="seg-ctl" id="tr-range" role="radiogroup" aria-label="${label("时间范围", "Time range")}">
+<button type="button" role="radio" aria-checked="false" data-days="7" id="tr-d7">${label("7 天", "7 days")}</button>
+<button type="button" role="radio" aria-checked="true" data-days="30" id="tr-d30">${label("30 天", "30 days")}</button>
+<button type="button" role="radio" aria-checked="false" data-days="90" id="tr-d90">${label("90 天", "90 days")}</button>
+</div>
+</div>
+<div class="card-body">
+<div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("失败事件（虚线）", "Failures (dashed)")}</span></div>
+<div id="tr-daily-chart"></div>
+<details id="tr-daily-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-daily-tbody"></tbody></table></details>
+</div>
+</section>
+<section class="card" id="tr-fail-card">
+<div class="card-head"><h2>${label("失败原因", "Failure causes")}</h2></div>
+<div class="card-body">
+<div id="tr-fail-chart"></div>
+<p class="lease" id="tr-fail-note" hidden></p>
+<details id="tr-fail-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-fail-tbody"></tbody></table></details>
+</div>
+</section>
+<div class="empty" id="tr-empty" hidden>
 <svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
-<b>${label("趋势还没有视图", "Trends have no charts yet")}</b>
-<p>${label("合并周期、首次过门槛率这类指标由后续版本接上。现在「用量」面板能看到今天和最近 7 天的 token 用量。", "Metrics like merge cycle time and the first-pass gate rate follow in a later version. The Usage panel already shows today's and the last 7 days' token usage.")}</p>
+<b>${label("趋势还没有数据", "No trends data yet")}</b>
+<p id="tr-empty-why"></p>
 </div>
 </section>
 <section data-route="settings" id="route-settings" hidden>
@@ -505,6 +545,39 @@ column headers, the two empty-state reasons, the four state names, and both fetc
 <span id="dp-st-queued" hidden>${label("排队", "Queued")}</span>
 <span id="dp-fetched" hidden>${label("拉取于 {t}", "Fetched at {t}")}</span>
 <span id="dp-fetched-fail" hidden>${label("上次成功 {t}", "Last succeeded at {t}")}</span>
+<!-- 趋势页（#1034）的文案：四张卡的名字（迷你走势线的 aria 用）、计数单位两态、环比「较前 {n} 天」、
+比率差值单位、五类失败名、两图的整图 aria、迷你走势 aria、结论句模板（{c} 类别 / {p} 百分比整串换）、
+空状态两种原因、不满一周注记（括号随语言）、数据表四列表头。分类颜色 --chart-1…5 的顺序固定为
+门槛 / 审查 / 限额 / 断连 / 其他（§5）。 / The trends page's (#1034) copy: the four cards' names (the
+sparklines' aria uses them), the two count units, the "vs previous {n} days" delta tail, the ratio-diff unit,
+the five failure-cause names, both figures' whole-figure aria, the sparkline aria, the verdict template
+({c} category / {p} percent swapped whole), both empty-state reasons, the partial-week note (parentheses
+follow the language) and the tables' four headers. The --chart-1…5 color order is fixed as gate / review /
+limit / transient / other (§5). -->
+<span id="tr-k-merged" hidden>${label("合并的 PR", "Merged PRs")}</span>
+<span id="tr-k-cycle" hidden>${label("中位周期", "Median cycle")}</span>
+<span id="tr-k-firstPass" hidden>${label("首次过门槛率", "First-pass rate")}</span>
+<span id="tr-k-interventions" hidden>${label("人工介入次数", "Human interventions")}</span>
+<span id="tr-u-count" hidden>${label("个", "")}</span>
+<span id="tr-u-times" hidden>${label("次", "")}</span>
+<span id="tr-u-pct" hidden>${label("%", "%")}</span>
+<span id="tr-u-pt" hidden>${label("个百分点", "pt")}</span>
+<span id="tr-ctx" hidden>${label("较前 {n} 天", "vs previous {n} days")}</span>
+<span id="tr-cat-gate" hidden>${label("门槛", "Gate")}</span>
+<span id="tr-cat-review" hidden>${label("审查", "Review")}</span>
+<span id="tr-cat-limit" hidden>${label("限额", "Limit")}</span>
+<span id="tr-cat-transient" hidden>${label("断连", "Transient")}</span>
+<span id="tr-cat-other" hidden>${label("其他", "Other")}</span>
+<span id="tr-daily-aria" hidden>${label("近 {n} 天每日合并的 PR 与失败事件折线图，数据表见下", "Daily merged PRs and failures over the last {n} days; the data table is below")}</span>
+<span id="tr-fail-aria" hidden>${label("按周的失败原因堆叠条，数据表见下", "Failure causes stacked by week; the data table is below")}</span>
+<span id="tr-verdict" hidden>${label("{c}类失败占比最高（{p}%）。", "{c} failures are the largest share ({p}%).")}</span>
+<span id="tr-empty-none" hidden>${label("最近 {n} 天还没有合并或失败记录。", "No merges or failures in the last {n} days.")}</span>
+<span id="tr-empty-fail" hidden>${label("趋势数据拿不到，稍后再试。", "Trends data is unavailable; try again later.")}</span>
+<span id="tr-partial" hidden>${label("（不满一周）", " (partial)")}</span>
+<span id="tr-h-date" hidden>${label("日期", "Date")}</span>
+<span id="tr-h-merged" hidden>${label("合并的 PR", "Merged PRs")}</span>
+<span id="tr-h-failures" hidden>${label("失败事件", "Failures")}</span>
+<span id="tr-h-week" hidden>${label("周", "Week")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -4283,6 +4356,506 @@ document.getElementById("deps-filter").onchange = function () {
   depsSel = this.value;
   if (last !== null) renderDeps(last);
 };
+// 趋势页（#1034，§5「趋势指标卡 / 每日折线 / 失败原因」）：进 #/trends 或切 7 / 30 / 90 档时 GET
+// /api/trends?days= 取数（服务端按请求现算、整串脱敏），画四张指标卡、每日折线与按周的失败原因堆叠条。
+// 递增序号守卫：响应回来时已离开趋势页或 days 已切走就丢弃。fetch 前后 performance.now() 计时，SVG 插入
+// 完成后把耗时写进趋势区块的 data-render-ms——「90 天 1 秒内出图」（原 #973 验收标准 3）的页面侧测量，
+// 服务端侧的同款测量在 test/console-trends-perf.test.ts。SVG 全程 createElementNS + setAttribute /
+// textContent，不拼 HTML；颜色只写 token，不写 hex（§2：图表不用 --action / --warn）。
+// The trends page (#1034, §5's metric cards / daily polyline / failure causes): entering #/trends or switching
+// the 7 / 30 / 90 range fetches GET /api/trends?days= (computed fresh per request server-side, the whole string
+// redacted) and draws the four metric cards, the daily polyline and the weekly failure-cause bars. A rising
+// sequence guards the fetch: a response arriving after leaving the route or after the range changed is dropped.
+// performance.now() around the fetch, and once the SVG is inserted the elapsed time lands in the trends
+// section's data-render-ms — the page-side measurement of "90 days drawn within 1s" (was acceptance 3 on
+// #973); the server-side twin lives in test/console-trends-perf.test.ts. The SVG goes through createElementNS
+// + setAttribute / textContent throughout, never spliced HTML; colors are tokens, never hex (§2: charts never
+// touch --action / --warn).
+var trendsDays = 30;
+var trendsSeq = 0;
+var TR = null;
+function trLabels() {
+  if (TR === null) {
+    TR = {
+      ctx: label("tr-ctx"), pct: label("tr-u-pct"), count: label("tr-u-count"), times: label("tr-u-times"), pt: label("tr-u-pt"),
+      cards: { merged: label("tr-k-merged"), cycle: label("tr-k-cycle"), firstPass: label("tr-k-firstPass"), interventions: label("tr-k-interventions") },
+      cats: { gate: label("tr-cat-gate"), review: label("tr-cat-review"), limit: label("tr-cat-limit"), transient: label("tr-cat-transient"), other: label("tr-cat-other") },
+      dailyAria: label("tr-daily-aria"), failAria: label("tr-fail-aria"),
+      verdict: label("tr-verdict"), emptyNone: label("tr-empty-none"), emptyFail: label("tr-empty-fail"),
+      partial: label("tr-partial"),
+    };
+  }
+  return TR;
+}
+// YYYY-MM-DD 写成 M/D（轴刻度与数据表共用；原型同款）。 / YYYY-MM-DD renders as M/D (shared by the axis ticks
+// and the tables; the prototype's same shape).
+function trMd(s) {
+  var p = String(s).split("-");
+  if (p.length !== 3) return s;
+  var m = parseInt(p[1], 10);
+  var d = parseInt(p[2], 10);
+  if (!isFinite(m) || !isFinite(d)) return s;
+  return m + "/" + d;
+}
+function trIsDate(s) {
+  return typeof s === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(s);
+}
+// 响应形状校验（fail-closed）：响应虽来自本机服务端，源头是本地文件，仍按不可信校验——days 是认得出的三档、
+// cards 恰四张且键序固定、spark 逐项 null 或有限数、daily / failures 每行日期是 YYYY-MM-DD、计数都是有限数。
+// 形状不对整页进空状态的失败原因，不给画一半的图。 / The response shape check (fail-closed): the response comes
+// from the local server but its source is local files, so it is validated as untrusted — days among the three
+// recognized ranges, exactly four cards with keys in the fixed order, each spark entry null or a finite number,
+// and every daily / failures row carrying a YYYY-MM-DD date and finite counts. A broken shape lands whole in the
+// empty state's failure reason, never as a half-drawn figure.
+function trOk(data) {
+  if (data === null || typeof data !== "object") return false;
+  if (data.days !== 7 && data.days !== 30 && data.days !== 90) return false;
+  var keys = ["merged", "cycle", "firstPass", "interventions"];
+  if (!Array.isArray(data.cards) || data.cards.length !== keys.length) return false;
+  var i, j, k;
+  for (i = 0; i < keys.length; i++) {
+    var c = data.cards[i];
+    if (c === null || typeof c !== "object" || c.key !== keys[i]) return false;
+    if (!Array.isArray(c.spark)) return false;
+    for (j = 0; j < c.spark.length; j++) {
+      var sv = c.spark[j];
+      if (sv !== null && (typeof sv !== "number" || !isFinite(sv))) return false;
+    }
+  }
+  if (!Array.isArray(data.daily)) return false;
+  for (i = 0; i < data.daily.length; i++) {
+    var d = data.daily[i];
+    if (d === null || typeof d !== "object" || !trIsDate(d.date)) return false;
+    if (typeof d.merged !== "number" || !isFinite(d.merged) || typeof d.failures !== "number" || !isFinite(d.failures)) return false;
+  }
+  if (!Array.isArray(data.failures)) return false;
+  var cats = ["gate", "review", "limit", "transient", "other"];
+  for (i = 0; i < data.failures.length; i++) {
+    var w = data.failures[i];
+    if (w === null || typeof w !== "object" || !trIsDate(w.week)) return false;
+    for (k = 0; k < cats.length; k++) {
+      var cv = w[cats[k]];
+      if (typeof cv !== "number" || !isFinite(cv)) return false;
+    }
+  }
+  return true;
+}
+// 有没有数据不能看 cards 的值（没数据时也是 0 或 null）：每日折线全为 0 或 daily 为空（兜底返回）都算没有。
+// / Whether there is data can't read the cards' values (with no data they still read 0 or null): an all-zero
+// polyline or an empty daily (the fallback response) both count as none.
+function trHasData(data) {
+  if (!Array.isArray(data.daily) || data.daily.length === 0) return false;
+  for (var i = 0; i < data.daily.length; i++) {
+    var d = data.daily[i];
+    if (d !== null && typeof d === "object") {
+      if ((typeof d.merged === "number" && d.merged > 0) || (typeof d.failures === "number" && d.failures > 0)) return true;
+    }
+  }
+  return false;
+}
+// 值与单位按卡片键格式化：cycle 页面格式化成时长（毫秒进、小时 / 分 / 秒出，§7）、firstPass 转百分比、两个
+// 计数各带语言的单位；null 或非有限数一律「—」。 / Value and unit format per card key: cycle becomes a duration
+// on the page (ms in, hours / minutes / seconds out, §7), firstPass a percentage, the two counts carry each
+// language's unit; null or a non-finite number always reads "—".
+function trValue(L, key, v) {
+  if (typeof v !== "number" || !isFinite(v)) return { text: "—", unit: "" };
+  if (key === "cycle") {
+    if (v >= 3600000) return { text: String(Math.round((v / 3600000) * 10) / 10), unit: UNITS.h };
+    if (v >= 60000) return { text: String(Math.round(v / 60000)), unit: UNITS.m };
+    return { text: String(Math.round(v / 1000)), unit: UNITS.s };
+  }
+  if (key === "firstPass") return { text: String(Math.round(v * 100)), unit: L.pct };
+  if (key === "interventions") return { text: String(Math.round(v)), unit: L.times };
+  return { text: String(Math.round(v)), unit: L.count };
+}
+// 环比数值 = 当前窗口 − 前一窗口，按卡片自己的单位格式化（计数差 / 比率百分点差 / 时长差），带符号；任一侧
+// 取不到就没有数值。方向由 better 决定，这里只管数值。 / The delta reads current window minus previous, formatted
+// in the card's own unit (a count / percentage-point / duration diff) with its sign; either side unknown, no
+// delta. better decides the direction, this only builds the amount.
+function trDeltaText(L, key, v, prev) {
+  if (typeof v !== "number" || !isFinite(v) || typeof prev !== "number" || !isFinite(prev)) return null;
+  var d = v - prev;
+  if (d === 0) return null;
+  var sign = d > 0 ? "+" : "−";
+  var f = trValue(L, key, Math.abs(d));
+  if (f.unit === "") return sign + f.text;
+  return sign + f.text + " " + f.unit;
+}
+// 96×32 迷你走势线（§5，无坐标轴、装饰性 aria-hidden）：非空值按 min/max 归一，null 断开不画，值全取不到
+// 就只有空 svg。 / The 96×32 sparkline (§5, no axes, decorative aria-hidden): non-null values normalized by
+// min/max, nulls break the line, all values unusable leaves just the empty svg.
+function trSpark(vals) {
+  var W = 96, H = 32;
+  var svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", "spark");
+  svg.setAttribute("viewBox", "0 0 96 32");
+  svg.setAttribute("width", "96");
+  svg.setAttribute("height", "32");
+  svg.setAttribute("aria-hidden", "true");
+  var ys = [], min = Infinity, max = -Infinity;
+  var i;
+  for (i = 0; i < vals.length; i++) {
+    var v = typeof vals[i] === "number" && isFinite(vals[i]) ? vals[i] : null;
+    ys.push(v);
+    if (v !== null) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+  }
+  var n = ys.length;
+  if (n === 0) return svg;
+  var span = max - min;
+  if (!(span > 0)) {
+    min -= 1;
+    max += 1;
+    span = max - min;
+  }
+  var X = function (ix) { return n === 1 ? W / 2 : 2 + (ix / (n - 1)) * (W - 4); };
+  var Y = function (v2) { return H - 4 - ((v2 - min) / span) * (H - 8); };
+  var cur = null;
+  var flush = function () {
+    if (cur !== null && cur.length > 1) {
+      var pl = document.createElementNS(SVGNS, "polyline");
+      pl.setAttribute("points", cur.join(" "));
+      svg.appendChild(pl);
+    }
+    cur = null;
+  };
+  for (i = 0; i < n; i++) {
+    if (ys[i] === null) flush();
+    else {
+      if (cur === null) cur = [];
+      cur.push(X(i).toFixed(1) + "," + Y(ys[i]).toFixed(1));
+    }
+  }
+  flush();
+  return svg;
+}
+// 一张指标卡：值与单位（null 写「—」）、环比（箭头 + 数值 + 较前 N 天；better 决定方向——变好 ok 色加向上
+// 箭头、变差 muted 加向下箭头，取不到或持平不标）、迷你走势线。 / One metric card: value and unit (null reads
+// "—"), the delta (arrow + amount + vs previous N days; better decides the direction — better in ok with an up
+// arrow, worse in muted with a down arrow, unknown or tied unmarked), the sparkline.
+function trCard(L, c, days) {
+  var key = c.key;
+  var val = trValue(L, key, c.value);
+  document.getElementById("tr-val-" + key).textContent = val.text;
+  document.getElementById("tr-unit-" + key).textContent = val.unit;
+  var de = document.getElementById("tr-delta-" + key);
+  de.textContent = "";
+  de.className = "kpi-delta";
+  var dtext = trDeltaText(L, key, c.value, c.prev);
+  if ((c.better === true || c.better === false) && dtext !== null) {
+    if (c.better) de.className = "kpi-delta trend-up";
+    else de.className = "kpi-delta trend-down";
+    de.appendChild(icon(c.better ? "i-up" : "i-down"));
+    de.appendChild(document.createTextNode(" " + dtext + " " + L.ctx.split("{n}").join(String(days))));
+  }
+  var host = document.getElementById("tr-spark-" + key);
+  host.textContent = "";
+  host.appendChild(trSpark(c.spark));
+}
+// 每日折线（§5）：第一条合并的 PR 实线（--chart-1）、第二条失败事件虚线（--chart-4），末端各加圆点；纵轴
+// 5 条网格线（含 0 与最大刻度）、左侧刻度值；横轴约 6 个日期刻度。整图 role="img" + aria-label，数据表在下。
+// 宽按容器实际宽出图（#1046 的同一口径：藏着时 clientWidth 0 退 760，显示后 ResizeObserver 按真宽补画）。
+// / The daily polyline (§5): merged PRs solid in --chart-1, failures dashed in --chart-4, a dot at each line's
+// end; five horizontal gridlines (0 through the max tick) with their values at the left; about six date ticks
+// across. The whole figure carries role="img" + an aria-label, its data table sits below. Width draws at the
+// container's real width (#1046's same rule: a hidden host has clientWidth 0 and falls back to 760, with the
+// ResizeObserver catching up at the real width once shown).
+function trDailyChart(L, days, daily, W) {
+  if (!(W > 0)) W = 760;
+  var H = 220, PL = 42, PR = 14, PT = 12, PB = 26;
+  var svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", "trend-chart");
+  svg.setAttribute("viewBox", "0 0 " + String(W) + " " + String(H));
+  svg.setAttribute("width", String(W));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", L.dailyAria.split("{n}").join(String(days)));
+  var n = daily.length;
+  if (n === 0) return svg;
+  var max = 1;
+  var i;
+  for (i = 0; i < n; i++) {
+    if (daily[i].merged > max) max = daily[i].merged;
+    if (daily[i].failures > max) max = daily[i].failures;
+  }
+  max += 1;
+  var chartW = W - PL - PR;
+  var chartH = H - PT - PB;
+  var X = function (ix) { return PL + (n === 1 ? chartW / 2 : (ix / (n - 1)) * chartW); };
+  var Y = function (v) { return PT + (1 - v / max) * chartH; };
+  var steps = [0, 0.25, 0.5, 0.75, 1];
+  for (i = 0; i < steps.length; i++) {
+    var v = Math.round(max * steps[i]);
+    var ln = document.createElementNS(SVGNS, "line");
+    ln.setAttribute("x1", String(PL));
+    ln.setAttribute("x2", String(W - PR));
+    ln.setAttribute("y1", Y(v).toFixed(1));
+    ln.setAttribute("y2", Y(v).toFixed(1));
+    ln.setAttribute("class", "chart-grid");
+    svg.appendChild(ln);
+    var tv = document.createElementNS(SVGNS, "text");
+    tv.setAttribute("x", String(PL - 6));
+    tv.setAttribute("y", (Y(v) + 4).toFixed(1));
+    tv.setAttribute("text-anchor", "end");
+    tv.setAttribute("class", "chart-axis");
+    tv.textContent = String(v);
+    svg.appendChild(tv);
+  }
+  var step = Math.max(1, Math.ceil(n / 6));
+  for (i = 0; i < n; i++) {
+    if (i % step !== 0 && i !== n - 1) continue;
+    var xl = document.createElementNS(SVGNS, "text");
+    xl.setAttribute("x", X(i).toFixed(1));
+    xl.setAttribute("y", String(H - 8));
+    var anchor;
+    if (i === 0) anchor = "start";
+    else if (i === n - 1) anchor = "end";
+    else anchor = "middle";
+    xl.setAttribute("text-anchor", anchor);
+    xl.setAttribute("class", "chart-axis");
+    xl.textContent = trMd(daily[i].date);
+    svg.appendChild(xl);
+  }
+  var lines = [["merged", null], ["failures", "5 3"]];
+  for (i = 0; i < lines.length; i++) {
+    var dstr = "";
+    for (var j = 0; j < n; j++) dstr += (j === 0 ? "M" : " L") + X(j).toFixed(1) + " " + Y(daily[j][lines[i][0]]).toFixed(1);
+    var p = document.createElementNS(SVGNS, "path");
+    p.setAttribute("d", dstr);
+    p.setAttribute("class", "chart-line");
+    p.setAttribute("stroke", i === 0 ? "var(--chart-1)" : "var(--chart-4)");
+    if (lines[i][1] !== null) p.setAttribute("stroke-dasharray", lines[i][1]);
+    svg.appendChild(p);
+    var dot = document.createElementNS(SVGNS, "circle");
+    dot.setAttribute("cx", X(n - 1).toFixed(1));
+    dot.setAttribute("cy", Y(daily[n - 1][lines[i][0]]).toFixed(1));
+    dot.setAttribute("r", "3.5");
+    dot.setAttribute("fill", i === 0 ? "var(--chart-1)" : "var(--chart-4)");
+    svg.appendChild(dot);
+  }
+  return svg;
+}
+// 图下一句结论（§5）：全窗口各类合计里占比最高的类别写进句子，并列取固定顺序里靠前的；整个窗口没有任何
+// 失败就不写。 / The verdict under the figure (§5): the category with the largest share of the window's totals
+// fills the sentence, ties go to the earlier one in the fixed order; no failure anywhere in the window, no
+// sentence.
+function trVerdict(L, weeks) {
+  var note = document.getElementById("tr-fail-note");
+  var cats = ["gate", "review", "limit", "transient", "other"];
+  var totals = [0, 0, 0, 0, 0];
+  var all = 0;
+  var i, k;
+  for (i = 0; i < weeks.length; i++) {
+    for (k = 0; k < cats.length; k++) {
+      var v = weeks[i][cats[k]];
+      if (typeof v === "number" && isFinite(v) && v > 0) {
+        totals[k] += v;
+        all += v;
+      }
+    }
+  }
+  if (!(all > 0)) {
+    note.hidden = true;
+    note.textContent = "";
+    return;
+  }
+  var best = 0;
+  for (i = 1; i < cats.length; i++) {
+    if (totals[i] > totals[best]) best = i;
+  }
+  note.textContent = L.verdict.split("{c}").join(L.cats[cats[best]]).split("{p}").join(String(Math.round((totals[best] / all) * 100)));
+  note.hidden = false;
+}
+// 失败原因（§5）：按周一行横向堆叠条，分类固定顺序 门槛 / 审查 / 限额 / 断连 / 其他，颜色 --chart-1…5；
+// 条长按各行的总数与全图最大总数等比，行尾写总数；不满一周的行在周标签后注明。整图 role="img" +
+// aria-label，数据表在下。宽与每日折线同口径：容器实际宽，拿不到退 760（#1046）。
+// / Failure causes (§5): one stacked horizontal bar per week, categories in the fixed order gate / review /
+// limit / transient / other in --chart-1…5; segment widths scale by the row's total against the figure's
+// largest total, the row's total at its end, and a partial week is noted after its label. The whole figure
+// carries role="img" + an aria-label, its data table sits below. Width follows the daily polyline's rule: the
+// container's real width, falling back to 760 when unavailable (#1046).
+function trFailChart(L, weeks, W) {
+  if (!(W > 0)) W = 760;
+  var ROW = 30, LW = 130, TW = 52;
+  var svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", "stack-bar");
+  svg.setAttribute("width", String(W));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", L.failAria);
+  if (weeks.length === 0) {
+    svg.setAttribute("viewBox", "0 0 " + String(W) + " 6");
+    return svg;
+  }
+  svg.setAttribute("viewBox", "0 0 " + String(W) + " " + String(weeks.length * ROW + 6));
+  var cats = ["gate", "review", "limit", "transient", "other"];
+  var maxTotal = 1;
+  var totals = [];
+  var i, k;
+  for (i = 0; i < weeks.length; i++) {
+    var t = 0;
+    for (k = 0; k < cats.length; k++) t += weeks[i][cats[k]];
+    totals.push(t);
+    if (t > maxTotal) maxTotal = t;
+  }
+  var chartW = W - LW - TW;
+  for (i = 0; i < weeks.length; i++) {
+    var y = i * ROW + 6;
+    var lab = document.createElementNS(SVGNS, "text");
+    lab.setAttribute("x", "0");
+    lab.setAttribute("y", String(y + 14));
+    lab.setAttribute("class", "chart-axis");
+    lab.textContent = trMd(weeks[i].week) + (weeks[i].partial === true ? L.partial : "");
+    svg.appendChild(lab);
+    var x = LW;
+    for (k = 0; k < cats.length; k++) {
+      var v = weeks[i][cats[k]];
+      if (!(v > 0)) continue;
+      var w = (v / maxTotal) * chartW;
+      var r = document.createElementNS(SVGNS, "rect");
+      r.setAttribute("x", x.toFixed(1));
+      r.setAttribute("y", String(y));
+      r.setAttribute("width", w.toFixed(1));
+      r.setAttribute("height", "18");
+      r.setAttribute("fill", "var(--chart-" + String(k + 1) + ")");
+      var title = document.createElementNS(SVGNS, "title");
+      title.textContent = L.cats[cats[k]] + " " + String(v);
+      r.appendChild(title);
+      svg.appendChild(r);
+      x += w;
+    }
+    var tot = document.createElementNS(SVGNS, "text");
+    tot.setAttribute("x", String(W));
+    tot.setAttribute("y", String(y + 14));
+    tot.setAttribute("text-anchor", "end");
+    tot.setAttribute("class", "chart-axis");
+    tot.textContent = String(totals[i]);
+    svg.appendChild(tot);
+  }
+  return svg;
+}
+// 空状态两种进法：接口失败或形状不对（数据拿不到）与真没数据（原因带窗口天数）。 / The empty state's two
+// entries: the endpoint failing or a broken shape (data unavailable) versus genuinely no data (the reason
+// carries the window's days).
+function trEmpty(L, fail, days) {
+  document.getElementById("tr-kpis").hidden = true;
+  document.getElementById("tr-daily-card").hidden = true;
+  document.getElementById("tr-fail-card").hidden = true;
+  document.getElementById("tr-empty").hidden = false;
+  document.getElementById("tr-empty-why").textContent = fail ? L.emptyFail : L.emptyNone.split("{n}").join(String(days));
+}
+function loadTrends(days) {
+  if (days !== 7 && days !== 30 && days !== 90) return;
+  trendsDays = days;
+  var btns = document.querySelectorAll("#tr-range button");
+  for (var i = 0; i < btns.length; i++) {
+    var on = btns[i].getAttribute("data-days") === String(days) ? "true" : "false";
+    btns[i].setAttribute("aria-checked", on);
+  }
+  // 递增序号 + 可见路由双守卫：离开趋势页后到的响应、切档后被顶掉的响应都不画。 / The rising sequence plus the
+  // visible-route guard together: a response arriving after leaving the page, or one displaced by a range
+  // switch, never draws.
+  var seq = ++trendsSeq;
+  var t0 = performance.now();
+  fetch("/api/trends?days=" + String(days)).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (seq !== trendsSeq || visibleRoute !== "route-trends") return;
+    if (data === null || typeof data !== "object" || !trOk(data) || data.days !== days) {
+      trEmpty(trLabels(), true, days);
+      return;
+    }
+    renderTrends(data, days, Math.round(performance.now() - t0));
+  }).catch(function () {
+    if (seq !== trendsSeq || visibleRoute !== "route-trends") return;
+    trEmpty(trLabels(), true, days);
+  });
+}
+function renderTrends(data, days, ms) {
+  var L = trLabels();
+  // 计时写区块属性（页面侧「1 秒出图」测量）。 / The timing lands on the section (the page-side "drawn within
+  // 1s" measurement).
+  document.getElementById("route-trends").setAttribute("data-render-ms", String(ms));
+  var has = trHasData(data);
+  document.getElementById("tr-kpis").hidden = !has;
+  document.getElementById("tr-daily-card").hidden = !has;
+  document.getElementById("tr-fail-card").hidden = !has;
+  document.getElementById("tr-empty").hidden = has;
+  if (!has) {
+    document.getElementById("tr-empty-why").textContent = L.emptyNone.split("{n}").join(String(days));
+    return;
+  }
+  var i;
+  for (i = 0; i < data.cards.length; i++) trCard(L, data.cards[i], days);
+  // 两图按容器实际宽出图（#1046 同口径），数据留底给 ResizeObserver 按新宽重画。 / Both figures draw at the
+  // container's real width (#1046's same rule), and the data is kept so the ResizeObserver can redraw at the
+  // new width.
+  trCache = data;
+  trCacheDays = days;
+  trCacheMs = ms;
+  // 每日折线 + 数据表（新在前）。 / The daily polyline + its table (newest first).
+  var dh = document.getElementById("tr-daily-chart");
+  dh.textContent = "";
+  dh.appendChild(trDailyChart(L, days, data.daily, dh.clientWidth));
+  var tb = document.getElementById("tr-daily-tbody");
+  tb.textContent = "";
+  head(tb, ["tr-h-date", "tr-h-merged", "tr-h-failures"]);
+  for (i = data.daily.length - 1; i >= 0; i--) {
+    row(tb, [{ text: trMd(data.daily[i].date) }, { text: String(data.daily[i].merged) }, { text: String(data.daily[i].failures) }]);
+  }
+  // 失败原因堆叠条、结论句与数据表。 / The failure-cause bars, the verdict sentence and the table.
+  var fh = document.getElementById("tr-fail-chart");
+  fh.textContent = "";
+  fh.appendChild(trFailChart(L, data.failures, fh.clientWidth));
+  trLastW = dh.clientWidth;
+  trVerdict(L, data.failures);
+  var ftb = document.getElementById("tr-fail-tbody");
+  ftb.textContent = "";
+  head(ftb, ["tr-h-week", "tr-cat-gate", "tr-cat-review", "tr-cat-limit", "tr-cat-transient", "tr-cat-other"]);
+  var cats = ["gate", "review", "limit", "transient", "other"];
+  for (i = 0; i < data.failures.length; i++) {
+    var w = data.failures[i];
+    var cs = [{ text: trMd(w.week) + (w.partial === true ? L.partial : "") }];
+    for (var kk = 0; kk < cats.length; kk++) cs.push({ text: String(w[cats[kk]]) });
+    row(ftb, cs);
+  }
+}
+// 宽变窄变时按新宽重画两图（#1046 的同一套做法）：宽度没变（高度变化不算）或拿不到（趋势页还藏着，clientWidth
+// 0）不动；没数据或不在趋势页也不动；没这个 API 的环境退回不重画——首帧已按当时宽画过。trLastW 由 renderTrends
+// 维护，观察器自己的重画不再触发重画。
+// Redraws both figures at the new width when it changes (#1046's same mechanism): an unchanged width (height-only
+// changes don't count) or an unavailable one (the trends page still hidden, clientWidth 0) does nothing, and so do
+// no-data or off-page states; without the API the fallback is no redraw — the first frame already drew at the
+// width it had. trLastW is maintained by renderTrends so the observer's own redraws don't retrigger.
+var trRO = null;
+var trLastW = -1;
+var trCache = null;
+var trCacheDays = 30;
+var trCacheMs = 0;
+function trRedrawOnResize() {
+  var host = document.getElementById("tr-daily-chart");
+  if (host === null) return;
+  var w = host.clientWidth;
+  if (w === trLastW || !(w > 0)) return;
+  if (visibleRoute !== "route-trends" || trCache === null) return;
+  renderTrends(trCache, trCacheDays, trCacheMs);
+}
+if (typeof ResizeObserver !== "undefined" && trRO === null) {
+  trRO = new ResizeObserver(trRedrawOnResize);
+  var trHost = document.getElementById("tr-daily-chart");
+  if (trHost !== null) trRO.observe(trHost);
+}
+// 趋势页 7 / 30 / 90 分段控件：点哪档拉哪档（loadTrends 的序号守卫丢掉被顶掉的旧响应）。 / The trends page's
+// 7 / 30 / 90 segmented control: clicking a range fetches it (loadTrends's sequence guard drops the displaced
+// response).
+(function () {
+  var btns = document.querySelectorAll("#tr-range button");
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener("click", function () {
+      loadTrends(parseInt(this.getAttribute("data-days"), 10));
+    });
+  }
+})();
 // 建一个 16px 图标：use 的 href 全是页面里写死的 #i-* 常量，不拼任何数据。 / Builds a 16px icon: the use's href
 // is always one of the page's own #i-* constants, no data is ever concatenated in.
 function icon(name) {
@@ -4329,6 +4902,10 @@ function route() {
   // route fetches the list data once (#1058): leaving and returning refetches, so the ticks and the stale note
   // follow the latest state.
   if (key === "settings") loadSettings();
+  // 进趋势页按当前档位拉一次（#1034）：离开再进重拉，图形与环比跟着最新数据走；档位留在 trendsDays。
+  // Entering the trends route fetches once at the current range (#1034): leaving and returning refetches, so the
+  // figures and deltas follow the latest data; the range stays in trendsDays.
+  if (key === "trends") loadTrends(trendsDays);
   document.getElementById("route-issue").hidden = seg === null;
   if (seg !== null) {
     renderIssue(num);

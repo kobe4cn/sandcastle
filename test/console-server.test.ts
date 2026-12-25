@@ -1929,6 +1929,84 @@ describe("startConsole", () => {
     expect(page).toContain("var depsParentsKey = null;");
   });
 
+  it("趋势页：四张指标卡骨架、7/30/90 分段控件默认 30、两图 role=img 与 aria、展开数据表、空状态与取数计时都在页面里（#1034 验收标准 1）", () => {
+    const page = consolePage();
+    // 一期占位退场：趋势页是真数据骨架了。 / Phase one's placeholder is gone: the trends page is a real-data
+    // skeleton now.
+    expect(page).not.toContain("趋势还没有视图");
+    // 骨架 id：四张卡、每日折线卡、失败原因卡、两个图的容器、两张数据表、空状态与原因行。 / The skeleton ids:
+    // four cards, the daily card, the failure-causes card, the two figure hosts, the two data tables, the empty
+    // state and its reason line.
+    for (const id of [
+      "tr-kpis", "tr-card-merged", "tr-card-cycle", "tr-card-firstPass", "tr-card-interventions",
+      "tr-val-merged", "tr-val-cycle", "tr-val-firstPass", "tr-val-interventions",
+      "tr-delta-merged", "tr-delta-cycle", "tr-delta-firstPass", "tr-delta-interventions",
+      "tr-spark-merged", "tr-spark-cycle", "tr-spark-firstPass", "tr-spark-interventions",
+      "tr-daily-card", "tr-daily-chart", "tr-daily-table", "tr-daily-tbody",
+      "tr-fail-card", "tr-fail-chart", "tr-fail-table", "tr-fail-tbody", "tr-fail-note",
+      "tr-empty", "tr-empty-why",
+    ]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // 四张卡的标签文字（服务端已求值）。 / The four cards' labels (evaluated server-side).
+    expect(page).toContain("合并的 PR");
+    expect(page).toContain("中位周期");
+    expect(page).toContain("首次过门槛率");
+    expect(page).toContain("人工介入次数");
+    // 7/30/90 分段控件：role=radiogroup、默认选中 30。 / The 7/30/90 segmented control: role=radiogroup with 30
+    // preselected.
+    expect(page).toContain('id="tr-range"');
+    expect(page).toContain('role="radiogroup"');
+    expect(page).toContain('id="tr-d7"');
+    expect(page).toContain('id="tr-d30"');
+    expect(page).toContain('id="tr-d90"');
+    expect(page).toContain('data-days="7"');
+    expect(page).toContain('data-days="30"');
+    expect(page).toContain('data-days="90"');
+    expect(page).toContain('aria-checked="true" data-days="30"');
+    // 每张图可展开数据表。 / Each figure carries an expandable data table.
+    expect(page).toContain("展开数据表");
+    // 空状态带原因：没数据的「最近 {n} 天还没有合并或失败记录」与拉取失败的兜底。 / The empty state carries its
+    // reason: "no merges or failures in the last {n} days" and the fetch-failure fallback.
+    expect(page).toContain("最近 {n} 天还没有合并或失败记录");
+    expect(page).toContain("趋势数据拿不到");
+    // 取数：进趋势路由拉一次、days 收窄成 7/30/90、递增序号守卫丢弃旧响应、fetch 前后计时写 data-render-ms。
+    // / The fetch: entering the route fetches once, days narrows to 7/30/90, a rising sequence guard drops stale
+    // responses, and timing around the fetch lands in data-render-ms.
+    expect(page).toContain('if (key === "trends") loadTrends(trendsDays);');
+    expect(page).toContain("var trendsDays = 30;");
+    expect(page).toContain("var trendsSeq = 0;");
+    expect(page).toContain('if (days !== 7 && days !== 30 && days !== 90) return;');
+    expect(page).toContain("var seq = ++trendsSeq;");
+    expect(page).toContain('if (seq !== trendsSeq || visibleRoute !== "route-trends") return;');
+    expect(page).toContain('setAttribute("data-render-ms"');
+    // 响应形状校验（fail-closed）与空状态判断：所有计数都为 0 或 daily 为空都算没数据。 / The response shape
+    // check (fail-closed) and the empty judgment: all-zero counts or an empty daily both count as no data.
+    expect(page).toContain("function trOk(data)");
+    expect(page).toContain("function trHasData(data)");
+    // 环比按好坏不看涨跌：变好 ok 色加向上箭头、变差 muted 加向下箭头。 / The delta reads good/bad, not up/down:
+    // better in ok with an up arrow, worse in muted with a down arrow.
+    expect(page).toContain('better ? "i-up" : "i-down"');
+    expect(page).toContain('"kpi-delta trend-up"');
+    expect(page).toContain('"kpi-delta trend-down"');
+    // SVG 手绘：网格线、轴文字、折线、迷你走势线、堆叠条各有自己的类，颜色全走 token。 / Hand-drawn SVG: the
+    // gridlines, axis text, polylines, sparklines and stacked bars each carry their own class, colors through
+    // tokens only.
+    expect(page).toContain('"chart-grid"');
+    expect(page).toContain('"chart-axis"');
+    expect(page).toContain('"chart-line"');
+    expect(page).toContain("chart-1");
+    expect(page).toContain("chart-4");
+    expect(page).toContain("function trSpark(");
+    expect(page).toContain("function trDailyChart(");
+    expect(page).toContain("function trFailChart(");
+    // 占位整串换：环比「较前 {n} 天」、结论句 {c}/{p}、不满一周注记。 / Placeholders swapped whole: the "vs
+    // previous {n} days" tail, the verdict's {c}/{p}, the partial-week note.
+    expect(page).toContain('split("{n}").join');
+    expect(page).toContain('split("{c}").join');
+    expect(page).toContain('split("{p}").join');
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
@@ -1984,6 +2062,27 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="dp-fetched-fail" hidden>Last succeeded at {t}</span>');
       expect(page).toContain("Solid arrow: Blocked by");
       expect(page).toContain("Dashed line: Parent");
+      // 趋势页（#1034）：标题、四张卡、分段控件三档、图例、环比尾段、结论句模板与空状态两种原因的英文文案。
+      // / The trends page (#1034): the title, the four cards, the three range buttons, the legend, the delta's
+      // tail, the verdict template and both empty-state reasons in English.
+      expect(page).toContain("<h1>Trends</h1>");
+      expect(page).toContain("Merged PRs");
+      expect(page).toContain("Median cycle");
+      expect(page).toContain("First-pass rate");
+      expect(page).toContain("Human interventions");
+      expect(page).toContain("Daily output");
+      expect(page).toContain("Failure causes");
+      expect(page).toContain('<span id="tr-ctx" hidden>vs previous {n} days</span>');
+      expect(page).toContain("Time range");
+      expect(page).toContain(">7 days</button>");
+      expect(page).toContain(">30 days</button>");
+      expect(page).toContain(">90 days</button>");
+      expect(page).toContain("Daily merged PRs and failures over the last {n} days; the data table is below");
+      expect(page).toContain("Failure causes stacked by week; the data table is below");
+      expect(page).toContain("are the largest share ({p}%)");
+      expect(page).toContain("No merges or failures in the last {n} days");
+      expect(page).toContain("Trends data is unavailable; try again later");
+      expect(page).toContain('<span id="tr-partial" hidden> (partial)</span>');
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
