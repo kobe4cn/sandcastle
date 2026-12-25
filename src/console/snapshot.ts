@@ -12,6 +12,7 @@ import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
 import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
 import { queuePanel, type QueuePanel } from "./queue-panel.ts";
 import type { TodoState } from "./todo-panel.ts";
+import type { DepsState } from "./deps-panel.ts";
 
 /** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
 export type ControllerState = "online" | "offline" | "otherHost";
@@ -25,7 +26,7 @@ export type ConsoleAlert = {
   text: string;
 };
 
-/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量、限额和队列三张面板，以及待办面板的缓存（没建面板时不带 todo 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage, limits and queue panels and the to-do panel's cache (no todo key without a panel); every text field still goes through redaction before reaching the page. */
+/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量、限额和队列三张面板，以及待办、依赖两块面板的缓存（没建面板时不带 todo / deps 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage, limits and queue panels and the to-do / deps panels' caches (no todo / deps key without a panel); every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
   at: string;
   controller: ControllerState;
@@ -42,6 +43,8 @@ export type ConsoleSnapshot = {
   /** 最近的需要动作级通知（#1016）：读不到 notify-state.json 时为空数组，页面据此弹浏览器通知。 / Recent action-level notifications (#1016): an empty array when notify-state.json is unreadable, and what the page pops browser notifications from. */
   alerts: ConsoleAlert[];
   todo?: TodoState;
+  /** 依赖面板的缓存（#1066，没建面板时不带 deps 键）：整图加每个父议题的子图，见 deps-panel.ts。 / The deps panel's cache (#1066, no deps key without a panel): the whole graph plus one subgraph per parent, see deps-panel.ts. */
+  deps?: DepsState;
 };
 
 /**
