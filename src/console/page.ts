@@ -476,7 +476,7 @@ column headers, the two empty-state reasons and the four state names. -->
 <span id="dp-h-blocked" hidden>${label("被谁挡", "Blocked by")}</span>
 <span id="dp-h-parent" hidden>${label("父议题", "Parent")}</span>
 <span id="dp-empty-pending" hidden>${label("尚未拉取：依赖面板还没完成第一次拉取（每 2 分钟一次），稍等或刷新页面。", "Not fetched yet: the deps panel hasn't finished its first pull (every 2 minutes) — wait a moment or reload.")}</span>
-<span id="dp-empty-open" hidden>${label("范围内没有开着的议题：检查范围 .sandcastle/only.txt 与标签，等下一轮拉取。", "No open issues in scope: check the scope in .sandcastle/only.txt and the labels, then wait for the next pull.")}</span>
+<span id="dp-empty-open" hidden>${label("范围内没有开着的议题：检查 SANDCASTLE_SCOPE 与议题上的 Sandcastle 标签，等下一轮拉取。", "No open issues in scope: check SANDCASTLE_SCOPE and the Sandcastle label on the issues, then wait for the next pull.")}</span>
 <span id="dp-st-action" hidden>${label("需要动作", "Needs action")}</span>
 <span id="dp-st-running" hidden>${label("运行中", "Running")}</span>
 <span id="dp-st-blocked" hidden>${label("被挡住", "Blocked")}</span>
