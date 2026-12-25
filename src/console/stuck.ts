@@ -1,0 +1,72 @@
+// 控制台人工决定（#1004，ADR 0020）读、写两条路由共用的纯函数：从可信作者（宿主机身份加 agent 身份）的评论里
+// 找最新一条卡住评论——含 needs-human 标记、或有 `## 选项` 小节标题——给出弹窗要显示的原因（去掉标记行、过
+// 调用方的脱敏、截 4000 字）和 `parseDecisionOptions` 解析出的选项。GET（弹窗显示）和 decide（choice 校验）共用
+// 同一份结果，保证弹窗显示的选项与提交时校验的完全一致。其他作者的评论哪怕带着标记也不采信（ADR 0006：
+// 评论正文是 agent 输出、不可信，标记只认宿主机 / agent 身份写的）。找不到时返回空 reason 和空选项，
+// 控制台退回自由文本框。
+// The console's manual decision (#1004, ADR 0020) pure functions shared by the read and write routes: among the
+// trusted authors' comments (the host identity plus the agent identity) find the latest stuck comment — one carrying
+// the needs-human marker, or with an `## 选项` section heading — and produce both the reason the popup shows (marker
+// lines stripped, passed through the caller's redaction, capped at 4000 chars) and the options parsed by
+// parseDecisionOptions. GET (popup display) and decide (choice validation) share one result, so the options the
+// popup shows are exactly the options the submit validates against. Comments by any other author are never honoured
+// even when they carry the marker (ADR 0006: comment bodies are agent output, untrusted; markers only count from the
+// host / agent identities). Nothing found returns an empty reason and no options — the console falls back to the
+// free-text box.
+import { clip, OPTIONS_HEADING, parseDecisionOptions, type DecisionOption } from "../decision-options.ts";
+import { NEEDS_HUMAN_MARK } from "../guide.ts";
+import { bodiesBy, type ForgeComment } from "../forge.ts";
+
+/** 卡住原因截到的长度（脱敏之后再截）。 / The cap for the stuck reason (redaction happens before it). */
+export const STUCK_REASON_MAX = 4000;
+
+/**
+ * 循环去掉全部 HTML 注释定界符（`<!--` 与 `-->`）直到一个不剩：一次 replace 拼得出残留（`<!<!---->--` 去一轮
+ * 会拼出新的定界符），自由文本发出前必须去到不再含为止，用户粘贴的内容才带不上 `<!-- sandcastle:… -->` 这类
+ * 机器标记。只去定界符、不动里面的文字。
+ * Strips every HTML comment delimiter (`<!--` and `-->`) in a loop until none is left: a single replace can splice
+ * new delimiters together (`<!<!---->--` grows fresh ones after one pass), so free text must be stripped until it no
+ * longer contains any before it goes out — only that keeps pasted content from carrying machine markers like
+ * `<!-- sandcastle:… -->`. Only the delimiters go; the text between them stays.
+ */
+export const stripCommentMarkers = (s: string): string => {
+  let out = s;
+  for (;;) {
+    const next = out.replace("<!--", "").replace("-->", "");
+    if (next === out) return out;
+    out = next;
+  }
+};
+
+/**
+ * 找最新一条卡住评论（#1004）：bodiesBy 先按作者过滤（登录名不分大小写，undefined 忽略），从后往前取第一条
+ * 含 needs-human 标记、或有 `## 选项` 小节标题行的正文；options 按原文解析（小节畸形就是空数组，弹窗据此退回
+ * 文本框），reason 去掉整行只有标记的行后过 redact、按 UTF-16 码元截 4000（末尾劈开代理对时退一位）。找不到
+ * 返回 { reason: "", options: [] }。
+ * Finds the latest stuck comment (#1004): bodiesBy filters by author first (logins case-insensitive, undefined
+ * ignored), then the scan walks backwards for the first body carrying the needs-human marker or an `## 选项` section
+ * heading line; options parse from the original body (a malformed section is an empty array — the popup's cue to
+ * fall back to the textbox), while the reason drops the marker-only lines, goes through redact, and is capped at
+ * 4000 by UTF-16 code units (backing off one when the cut would split a surrogate pair). Nothing found returns
+ * { reason: "", options: [] }.
+ */
+export const latestStuck = (
+  comments: readonly ForgeComment[],
+  logins: readonly (string | undefined)[],
+  redact: (s: string) => string,
+): { reason: string; options: DecisionOption[] } => {
+  const bodies = bodiesBy(comments, logins);
+  for (let i = bodies.length - 1; i >= 0; i--) {
+    const body = bodies[i];
+    const stuck =
+      body.includes(NEEDS_HUMAN_MARK) || body.split("\n").some((line) => OPTIONS_HEADING.test(line));
+    if (!stuck) continue;
+    // 标记行整行去掉（prompts 固定标记独占第一行）；正文是 agent 输出，先脱敏再截断，免得截断点上的秘密只剩
+    // 认不出的半段（照 todo-panel 的顺序）。 / Marker-only lines go whole (the prompts pin the marker as the first
+    // line on its own); the body is agent output, so redact before the cut — a secret straddling it never survives
+    // as a half (the todo-panel order).
+    const reason = clip(redact(body.split("\n").filter((line) => line.trim() !== NEEDS_HUMAN_MARK).join("\n").trim()), STUCK_REASON_MAX);
+    return { reason, options: parseDecisionOptions(body) };
+  }
+  return { reason: "", options: [] };
+};
