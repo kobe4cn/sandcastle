@@ -1688,6 +1688,8 @@ describe("startConsole", () => {
       b: { x: number; y: number; layer: number },
       isParent: boolean,
       lane: number,
+      inn?: number,
+      cor?: number,
     ) => string;
     const pts = (d: string) => {
       // 把 M/H/V 折线还原成点列。 / Turn the M/H/V polyline back into points.
@@ -1735,7 +1737,85 @@ describe("startConsole", () => {
     const back = pts(edgePath(at(3, 1), at(2, 1), false, 0));
     // 回边的长横线走目标行上方的走廊（行间空隙里），不压在任何节点行上。 / The back edge's long horizontal rides
     // the corridor above the target row (inside the row gap), never over a node row.
-    expect(back.some((q) => q[1] === at(2, 1).y - 12)).toBe(true);
+    expect(back.some((q, k) => k > 0 && q[1] === back[k - 1][1] && q[1] < at(2, 1).y && q[1] > at(2, 1).y - 24)).toBe(true);
+    // 不同源的连线不共用任何线段（浏览器验收 #5：#10 → #12 进 #12 的横线和 #20 → #21 出 #20 的横线同高、
+    // 在列间空隙里重合一段）。把折线拆成水平 / 竖直线段，任意两条不同源的边不能有共线且长度 > 0 的重叠。 /
+    // Edges from different sources share no segment (browser check #5: #10 → #12 entering #12 and #20 → #21
+    // leaving #20 sat at one height and overlapped in the gap). Split each polyline into H / V segments; no two
+    // edges from different sources may overlap collinearly over a positive length.
+    type Seg = { h: boolean; c: number; lo: number; hi: number };
+    const segs = (p: [number, number][]) => {
+      const out: Seg[] = [];
+      for (let k = 1; k < p.length; k++) {
+        const [ax, ay] = p[k - 1];
+        const [bx, by] = p[k];
+        if (ay === by && ax !== bx) out.push({ h: true, c: ay, lo: Math.min(ax, bx), hi: Math.max(ax, bx) });
+        else if (ax === bx && ay !== by) out.push({ h: false, c: ax, lo: Math.min(ay, by), hi: Math.max(ay, by) });
+      }
+      return out;
+    };
+    const overlaps = (p: [number, number][], q: [number, number][]) =>
+      segs(p).some((s) => segs(q).some((t) => s.h === t.h && s.c === t.c && Math.min(s.hi, t.hi) - Math.max(s.lo, t.lo) > 0));
+    // 验收现场原样：#10(0,0) → #12(1,1)、#20(0,1) → #21(1,2)。 / The check's exact scene.
+    expect(overlaps(pts(edgePath(at(0, 0), at(1, 1), false, 0, 0, 0)), pts(edgePath(at(0, 1), at(1, 2), false, 1, 0, 0)))).toBe(false);
+    // 一张更密的图：同列多源、汇入同一目标、两条跨层边进同一行的走廊、回边——按页面的分配方式给 lane（源在层内
+    // 的序号）、inn（进同一目标的序号）、cor（走同一行走廊的序号）。 / A denser graph: many sources per column,
+    // converging edges, two cross-layer edges sharing a row's corridor, back edges — lane / inn / cor assigned the
+    // way the page does it.
+    const grid: Record<number, [number, number]> = { 1: [0, 0], 2: [0, 1], 3: [0, 2], 4: [1, 0], 5: [1, 1], 6: [1, 2], 7: [2, 1], 8: [3, 1], 9: [2, 0] };
+    const es: [number, number, boolean][] = [
+      [1, 5, false], [2, 5, false], [3, 5, false], [1, 4, true], [2, 6, false], [3, 6, true], [2, 4, false],
+      [1, 7, false], [4, 8, false], [5, 7, false], [7, 8, false], [8, 7, false], [9, 4, false], [6, 9, false],
+    ];
+    const laneOf: Record<number, number> = {};
+    const perL: Record<number, number> = {};
+    for (const n of Object.keys(grid).map(Number).sort((a, b) => a - b)) {
+      const l = grid[n][0];
+      laneOf[n] = perL[l] ?? 0;
+      perL[l] = (perL[l] ?? 0) + 1;
+    }
+    const innC: Record<number, number> = {};
+    const corC: Record<number, number> = {};
+    const drawnEs = es.map(([f, t, par]) => {
+      const a = at(...grid[f]);
+      const b = at(...grid[t]);
+      const inn = innC[t] ?? 0;
+      innC[t] = inn + 1;
+      const usesCor = b.layer <= a.layer || b.layer - a.layer > 1;
+      const cor = usesCor ? corC[grid[t][1]] ?? 0 : 0;
+      if (usesCor) corC[grid[t][1]] = cor + 1;
+      return { f, p: pts(edgePath(a, b, par, laneOf[f], inn, cor)) };
+    });
+    for (const x of drawnEs) {
+      for (const y of drawnEs) {
+        if (x.f !== y.f) expect(overlaps(x.p, y.p), x.f + "->" + y.f).toBe(false);
+      }
+    }
+    // 画布宽度：最右一层有回边（出线往右拐进右侧空隙）时，画布要多留出一个列间空隙，回边的竖线不被裁掉
+    // （浏览器验收 #6：竖线画在 x=2626、画布只有 2624 宽）。 / Canvas width: with a back edge out of the last layer
+    // (it turns right into the gutter) the canvas keeps an extra gap so the vertical isn't clipped (browser check
+    // #6: the vertical sat at x=2626 on a 2624-wide canvas).
+    const wStart = page.indexOf("function depsCanvasW(");
+    expect(wStart).toBeGreaterThan(0);
+    const canvasW = new Function(consts + page.slice(wStart, page.indexOf("\n}\n", wStart) + 3) + "return depsCanvasW;")() as (
+      maxLayer: number,
+      gutter: boolean,
+    ) => number;
+    const lastBack = pts(edgePath(at(2, 1), at(2, 0), false, 3, 0, 0));
+    expect(Math.max(...lastBack.map((q) => q[0]))).toBeLessThan(canvasW(2, true));
+    expect(canvasW(2, false)).toBe(24 * 2 + 3 * 240 - 64);
+    // 空层压掉：depsLayout 给环封顶的层号会跳很远（验收里环被排到第 10 层、前面隔约 1500px 空白），页面按出现过
+    // 的层号排名重新编号，不留空列；层的先后不变。 / Empty layers collapse: depsLayout's capped cycle layer can
+    // jump far (the check saw the cycle on layer 10 after ~1500px of blank); the page renumbers by the rank of the
+    // layers that occur, no blank columns, order kept.
+    const dStart = page.indexOf("function depsDenseLayers(");
+    expect(dStart).toBeGreaterThan(0);
+    const dense = new Function(page.slice(page.indexOf("function dCoord("), page.indexOf("\n}\n", page.indexOf("function dCoord(")) + 3) + page.slice(dStart, page.indexOf("\n}\n", dStart) + 3) + "return depsDenseLayers;")() as (
+      nodes: unknown[],
+    ) => Record<number, number>;
+    const m = dense([{ layer: 0 }, { layer: 2 }, { layer: 10 }, { layer: 10 }, { layer: 1 }, null]);
+    expect([m[0], m[1], m[2], m[10]]).toEqual([0, 1, 2, 3]);
+    expect(page).toContain("depsDenseLayers(nodes)");
     // 下拉框按主题 token 着色：深色主题下不再是原生浅色亮块。 / The dropdown is colored via theme tokens: no native
     // light block under the dark theme.
     expect(page).toContain("#deps-filter { background:var(--surface); color:var(--fg); border:1px solid var(--border-strong);");
