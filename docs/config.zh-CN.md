@@ -361,6 +361,7 @@ aws cloudformation delete-stack --stack-name sandpipe-ecs-sandbox
 - **Daytona 沙箱**：没有 CPU / 内存限额；`runPolicy` 的 enforce 项在 Daytona 上都算未验证，`mode: "enforce"` 会拒绝启动；测试服务（`isolation.services`）不支持（见「可选」里的 `sandbox` 一行）。
 - **ECS 沙箱**：`resources.pids` 不支持；`timeouts.commandS` 超时是对进程组直接 SIGKILL（没有 TERM → 宽限，setsid 逃出进程组的进程收不到）；预览的 `preview.command` 要靠 `create` 写下的令牌文件（同机同用户才能跑，#553），命令能拿到按 `isolation.services` 推出的服务连接变量、拿不到 `.env` / `isolation.env(runId)` 的变量（#565），打印的私有 IP 地址也只有控制进程那台机器能打开；internal 模式下服务镜像只认 Docker Hub 官方镜像（自动经 ECR 的 pull-through cache）和 ECR 地址，其他来源要先手动推（见上面「ECS 沙箱（部署）」），白名单代理固定用控制机的 3128 端口、同一台机器上同时跑多个 internal 仓库会冲突；`resources.cpus` / `memoryMb` 只有和任务定义的 CPU / 内存一致才算已实施（见「必填」里的 `runPolicy` 一行）。
 - **GitLab**：不支持 merged results pipeline 和 merge train——流水线只有跑在 MR 头提交上才算数；没有「Request changes」评审状态（用 `/sandcastle` 评论代替）。
+- **GitLab Runner**：没有在线的项目级 Runner 时，检查会一直排队到超时（超时文案里会提到这一点）；`sandpipe runner setup` 围绕 Podman 起 `gitlab-runner` 容器并注册项目级 Runner（带 `sandpipe` 标签，作业可能需要写 `tags: [sandpipe]`），doctor 会核对——完全不想要 CI 可设 `mergeRequires.checks: "none"`。风险要心里有数：容器挂载 Podman socket，Runner 容器和它起的作业等同于拿到该用户 Podman 的全部权限——macOS 上 rootful machine 就是虚拟机里的 root——还会用到 `label=disable`；建议用 rootless 方式，并只在专用机器或专用用户下运行。
 - **产物清单还没有签名**，校验只能证明文件没被改过、仍和写在旁边的清单一致。
 - **测试服务只在 run 启动时创建一次**：run 中途服务容器挂了不会重建——重启 run 才恢复。
 - **Podman 以外的自定义沙箱**（ECS 除外）上 `runPolicy` 各项都算未验证；**换机器**时旧机器上没推送的实现提交会丢（那个议题从实现阶段重跑）。

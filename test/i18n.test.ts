@@ -104,6 +104,13 @@ describe("英文分钟数单复数 / minute pluralization", () => {
   it("reasonChecksTimeout 写 1 minute、2 minutes", () => {
     expect(en.reasonChecksTimeout("- x", 1)).toContain("after 1 minute,");
     expect(en.reasonChecksTimeout("- x", 2)).toContain("after 2 minutes,");
+    // #1099：超时原因补一句「可能没有可用的 Runner」（无条件附上、措辞中性），中英都有
+    // #1099: the timeout reason gains a "no available runner" sentence (added unconditionally, worded neutrally), in both languages
+    const zh = messages("zh");
+    expect(zh.reasonChecksTimeout("- x", 2)).toContain("可能没有可用的 Runner");
+    expect(zh.reasonChecksTimeout("- x", 2)).toContain("sandpipe runner setup");
+    expect(en.reasonChecksTimeout("- x", 2)).toContain("no available runner");
+    expect(en.reasonChecksTimeout("- x", 2)).toContain("sandpipe runner setup");
   });
 });
 
