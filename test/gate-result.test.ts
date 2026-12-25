@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { gateResultLine } from "../src/gate-progress.ts";
 import { GATE_RESULT_MAX_BYTES, gateResultRel, parseGateResult, readGateResult, resolveGateExit, reviseGateExit, strictGatePass, unverifiedHold, wrapGate } from "../src/gate-result.ts";
 import { GateInfraError } from "../src/lifecycle.ts";
@@ -233,6 +233,8 @@ describe("resolveGateExit", () => {
 });
 
 describe("结果文件可被门槛派生的后台进程伪造（#928 评审意见 1）", () => {
+  // 下面的用例要轮询等伪造结果最多 5 秒，会顶到 vitest 默认 5 秒用例超时，显式放宽到 15 秒（写法同 test/comments.test.ts）。
+  // The test below polls up to 5s for the forged result, which can hit vitest's default 5s test timeout, so relax it to 15s (same as test/comments.test.ts).
   it("后台进程在包装层退出后循环覆盖成 exit=0、门槛 exit 255：不会被判成可以自动合并的通过（变异验证：unverifiedPass 恒 false 时变红）", async () => {
     const dir = tmp();
     const rel = gateResultRel("42", "abc");
@@ -244,9 +246,9 @@ describe("结果文件可被门槛派生的后台进程伪造（#928 评审意�
     try {
       const r = spawnSync("sh", ["-c", wrapped], { cwd: dir, stdio: "ignore" });
       expect(r.status).toBe(255);
-      // 包装层早已写完真实的 255 并退出，后台进程仍在覆盖：宿主机读到的是伪造的 0。
-      // The wrapper already wrote the real 255 and exited, yet the background loop keeps overwriting: the host reads the forged 0.
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      // 包装层早已写完真实的 255 并退出，后台进程仍在覆盖：轮询直到读到伪造的 0（固定等 50ms 在 CI 慢时会抢在后台循环前读到真实的 255，#1000）。
+      // The wrapper already wrote the real 255 and exited, yet the background loop keeps overwriting: poll until the forged 0 shows up (a fixed 50ms wait can beat the loop on slow CI and read the real 255, #1000).
+      await vi.waitFor(() => expect(readFileSync(join(dir, rel), "utf8")).toBe("sandpipe-gate abc exit=0\n"), { timeout: 5_000, interval: 10 });
       const res = await resolveGateExit(255, true, () => readGateResult(join(dir, rel), "abc", () => new Promise((resolve) => setTimeout(resolve, 20))));
       // 伪造成功读到 0 时必须带 unverifiedPass，调用方据此不自动合并（读不到 / 读到非 0 本来就 fail-closed）。
       // A forged 0 must carry unverifiedPass so callers don't auto-merge (unreadable / non-zero is already fail-closed).
@@ -259,7 +261,7 @@ describe("结果文件可被门槛派生的后台进程伪造（#928 评审意�
         // 后台进程已经没了。 / The background process is already gone.
       }
     }
-  });
+  }, 15_000);
 });
 
 describe("reviseGateExit（#928 打回：runGate 的改判判定锁进纯函数）", () => {
