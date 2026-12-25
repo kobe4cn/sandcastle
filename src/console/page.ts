@@ -1,21 +1,33 @@
 // 控制台页面（sandpipe ui，ADR 0018 / 0020）：第二期外壳——左侧导航（总览 / 议题 / 依赖图 / 趋势 / 设置）、
 // 顶部常驻状态条（控制器三态、运行中 N/max、限额、刷新于 N 秒前、SSE 实时 / 重连中）、主区按 URL hash 切换
-// （认不出的 hash 回总览）；第一版的运行、待办、队列、用量 / 限额面板原样迁进总览，议题等四页先放空状态占位。
+// （认不出的 hash 回总览；#/issues 列快照里队列与待办涉及的议题，#/issue/<n> 显示单个议题的队列状态、待办
+// 和在跑交付，时间线归后续版本）；第一版的运行、待办、队列、用量 / 限额面板在总览，依赖图 / 趋势 / 设置仍是
+// 空状态占位。交互：⌘K / Ctrl+K 命令面板（页面 + 议题，子串 / 子序列模糊匹配）、j / k 行焦点 + Enter 主动作、
+// g + 字母跳页、? 快捷键帮助（输入框和弹窗里单键不响应）；控制器离线出红色横幅（role="alert"）、SSE 断开
+// 超 10 秒出琥珀「数据过期」横幅、首次加载骨架屏（10 秒没快照换错误说明），空状态写现状 + 为什么 + 可以做什么。
 // 仍照 ADR 0018：内联 HTML 加原生 JS（esbuild 入口只有 cli / index，见 scripts/build.mjs，所以不加 assets、
 // 不引前端框架），样式在 page-style.ts 的 consoleStyle()。客户端只经 EventSource 收 /events 的快照、写值只用
-// textContent / setAttribute（图标 href 全是页面里写死的 #i-* 常量，不拼任何数据）；服务端的插值（状态文案）
-// 一律过 escapeHtml，动态文案走隐藏 span，客户端 label(id) 读 textContent。快照里的文本在服务端已脱敏。
+// textContent / setAttribute（图标 href 全是页面里写死的 #i-* 常量，不拼任何数据；命令面板匹配不拿输入拼
+// 正则）；服务端的插值（状态文案）一律过 escapeHtml，动态文案走隐藏 span，客户端 label(id) 读 textContent。
+// 快照里的文本在服务端已脱敏。
 // The console page (sandpipe ui, ADR 0018 / 0020): the phase-2 shell — left navigation (overview / issues /
 // deps / trends / settings), a persistent top status strip (the controller's three states, running N/max, the
 // limits state, refreshed N seconds ago, SSE live / reconnecting), and the main area switched by URL hash (an
-// unknown hash falls back to the overview); the v1 runs, to-do, queue and usage / limits panels move into the
-// overview unchanged, with the four other pages left as empty-state placeholders. Still ADR 0018: inline HTML
-// with vanilla JS (esbuild's entries are cli / index only, see scripts/build.mjs, so no assets and no front-end
-// framework), with the styles in page-style.ts's consoleStyle(). The client only receives /events snapshots
-// through EventSource and only writes via textContent / setAttribute (icon hrefs are all #i-* constants defined
-// in the page itself, no data is ever concatenated in); server-side interpolation (the state labels) always goes
-// through escapeHtml, dynamic copy rides the hidden spans, and the client's label(id) reads their textContent.
-// Text inside the snapshot is redacted server-side already.
+// unknown hash falls back to the overview; #/issues lists the issues the snapshot's queue and to-dos touch, and
+// #/issue/<n> shows one issue's queue state, to-dos and running deliveries, the timeline left to a later
+// version); the v1 runs, to-do, queue and usage / limits panels live in the overview, with deps / trends /
+// settings still empty-state placeholders. Interaction: ⌘K / Ctrl+K the command palette (pages + issues, matched
+// by substring / subsequence), j / k row focus + Enter for the primary action, g + a letter to jump pages, ?
+// for help (single keys never respond inside inputs and dialogs); the controller being offline raises the red
+// banner (role="alert"), SSE down past 10 seconds the amber "data stale" one, and the first load shows a skeleton
+// (swapped for an error note after 10 seconds without a snapshot), with empty states saying the situation + why +
+// what to do. Still ADR 0018: inline HTML with vanilla JS (esbuild's entries are cli / index only, see
+// scripts/build.mjs, so no assets and no front-end framework), with the styles in page-style.ts's consoleStyle().
+// The client only receives /events snapshots through EventSource and only writes via textContent / setAttribute
+// (icon hrefs are all #i-* constants defined in the page itself, no data is ever concatenated in; palette
+// matching never turns the input into a regex); server-side interpolation (the state labels) always goes through
+// escapeHtml, dynamic copy rides the hidden spans, and the client's label(id) reads their textContent. Text
+// inside the snapshot is redacted server-side already.
 import { escapeHtml } from "../report.ts";
 import { t } from "../term.ts";
 import { consoleStyle } from "./page-style.ts";
@@ -62,6 +74,7 @@ export function consolePage(): string {
 <span class="stat" id="stat-sse"><svg class="i" aria-hidden="true"><use id="sse-use" href="#i-signal"/></svg><span id="sse">…</span></span>
 </div>
 <div class="top-actions">
+<button class="btn-ghost" id="cmdk-btn" type="button">${label("搜索", "Search")} <kbd>Ctrl K</kbd></button>
 <button class="btn-ghost" id="theme-btn" type="button"></button>
 </div>
 </header>
@@ -75,9 +88,38 @@ export function consolePage(): string {
 <main id="main">
 <section data-route="overview" id="route-overview">
 <h1>${label("总览", "Overview")}</h1>
+<div class="banner banner-offline" id="banner-offline" role="alert" hidden>
+<svg class="i" aria-hidden="true"><use href="#i-action"/></svg>
+<div>
+<b id="banner-offline-title"></b>
+<p id="banner-offline-lease"></p>
+<p id="banner-offline-snap"></p>
+<p>${label("写操作会排进请求文件，控制器恢复后执行；启动命令", "Write actions queue into the request file and run once the controller is back; start it with")} <code>sandpipe run</code>${label("。", ".")}</p>
+</div>
+</div>
+<div class="banner banner-stale" id="banner-stale" role="status" hidden>
+<svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>
+<div>
+<b>${label("数据过期", "Data may be stale")}</b>
+<p>${label("实时连接已断开超过 10 秒，页面不再自动刷新；重连后会恢复。", "The live feed has been down for over 10 seconds and the page stops auto-refreshing; it recovers on reconnect.")}</p>
+</div>
+</div>
+<div id="skeleton" role="status" aria-label="${label("加载中", "Loading")}">
+<div class="sk-row"></div>
+<div class="sk-row"></div>
+<div class="sk-row"></div>
+<div class="sk-row"></div>
+<div class="sk-row"></div>
+<div class="sk-row"></div>
+</div>
+<div class="empty" id="load-error" hidden>
+<svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>
+<b>${label("没有收到快照", "No snapshot arrived")}</b>
+<p>${label("页面打开已超过 10 秒，仍没收到一次数据：可能控制台服务没在跑，或控制器还没写过快照。启动控制台", "The page has been open for over 10 seconds without a single data frame; the console service may not be running, or the controller hasn't written a snapshot yet. Start the console with")} <code>sandpipe ui</code>${label("、确认控制器", ", check the controller with")} <code>sandpipe run</code>${label("，然后刷新页面。", " and reload the page.")}</p>
+</div>
 <p class="lease" id="lease"></p>
 <p class="lease" id="action-msg" role="status"></p>
-<div class="grid-2">
+<div class="grid-2" id="overview-grid" hidden>
 <div class="stack">
 <section class="card">
 <div class="card-head"><h2>${t("运行状态", "Runs")}</h2></div>
@@ -85,7 +127,11 @@ export function consolePage(): string {
 <thead><tr><th>${label("议题号", "Issue")}</th><th>${label("交付 ID", "Delivery")}</th><th>${label("阶段", "Phase")}</th><th>${label("已用时长", "Elapsed")}</th><th>${label("操作", "Actions")}</th></tr></thead>
 <tbody id="running-body"></tbody>
 </table>
-<p class="lease" id="running-empty" hidden style="padding:0 16px 12px">${label("没有在跑的交付", "No running deliveries")}</p>
+<div class="empty" id="running-empty" hidden style="padding:16px">
+<svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
+<b id="running-empty-title"></b>
+<p id="running-empty-body"></p>
+</div>
 </section>
 <section class="card">
 <div class="card-head"><h2>${label("队列", "Queue")}</h2></div>
@@ -120,10 +166,37 @@ export function consolePage(): string {
 </section>
 <section data-route="issues" id="route-issues" hidden>
 <h1>${label("议题", "Issues")}</h1>
-<div class="empty">
+<table id="issues">
+<thead><tr><th>${label("议题号", "Issue")}</th><th>${label("标题", "Title")}</th><th>${label("状态", "State")}</th><th>${label("所在位置", "Location")}</th></tr></thead>
+<tbody id="issues-body"></tbody>
+</table>
+<div class="empty" id="issues-empty" hidden>
 <svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
-<b>${label("议题列表还没接上", "The issue list isn't wired up yet")}</b>
-<p>${label("这一页以后按状态浏览范围内的全部议题；第二期先把外壳立起来，列表由后续版本接上。现在可以在总览的「运行状态」和「队列」面板看每个议题进行到哪一步，或直接到 GitHub 看。", "This page will list every issue in scope by state; the shell lands first and the list follows in a later version. For now the overview's Runs and Queue panels show where each issue stands, or read the issues on GitHub directly.")}</p>
+<b>${label("快照里没有议题", "No issues in the snapshot")}</b>
+<p>${label("议题列表来自控制器最近一次快照的队列和待办面板；还没收到快照，或快照里没有候选议题和待办。等控制器跑起来（sandpipe run）再回来看。", "The issue list comes from the controller's latest snapshot of the queue and to-do panels; either no snapshot has arrived yet or the snapshot has no candidate issues or to-dos. Come back once the controller runs (sandpipe run).")}</p>
+</div>
+</section>
+<section data-route="issue" id="route-issue" hidden>
+<h1 id="issue-title"></h1>
+<div class="empty" id="issue-empty">
+<svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
+<b>${label("快照里没有这个议题", "The snapshot doesn't have this issue")}</b>
+<p>${label("议题页只显示当前快照里队列和待办涉及的议题；这个议题号不合规，或不在其中（也可能还没收到快照）。议题时间线由后续版本接上；现在可以在议题列表里找，或到 GitHub 直接看。", "The issue page only shows the issues the current snapshot's queue and to-dos touch; this number is malformed or not among them (or no snapshot has arrived yet). The issue timeline follows in a later version; for now look in the issue list or read the issue on GitHub directly.")}</p>
+</div>
+<div class="stack" id="issue-detail" hidden>
+<section class="card">
+<div class="card-head"><h2>${label("队列", "Queue")}</h2></div>
+<div class="card-body"><p class="lease" id="issue-queue"></p></div>
+</section>
+<section class="card">
+<div class="card-head"><h2>${label("待办", "To-dos")}</h2></div>
+<div class="card-body"><ul id="issue-todos"></ul><p class="lease" id="issue-todo-none" hidden>${label("没有对应的待办", "No matching to-dos")}</p></div>
+</section>
+<section class="card">
+<div class="card-head"><h2>${t("运行状态", "Runs")}</h2></div>
+<table id="issue-runs"></table>
+<p class="lease" id="issue-run-none" hidden style="padding:0 16px 12px">${label("没有在跑的交付", "No running deliveries")}</p>
+</section>
 </div>
 </section>
 <section data-route="deps" id="route-deps" hidden>
@@ -153,7 +226,7 @@ export function consolePage(): string {
 </main>
 </div>
 <span id="l-online" hidden>${label("在线", "online")}</span>
-<span id="l-offline" hidden>${label("离线", "offline")}</span>
+<span id="l-offline" hidden>${label("控制器离线", "Controller offline")}</span>
 <span id="l-otherHost" hidden>${label("在其他机器", "on another machine")}</span>
 <span id="l-live" hidden>${label("实时", "Live")}</span>
 <span id="l-reconnect" hidden>${label("重连中…", "Reconnecting…")}</span>
@@ -194,6 +267,41 @@ export function consolePage(): string {
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
+<span id="l-issue" hidden>${label("议题", "Issue")}</span>
+<span id="u-h" hidden>${label("小时", "h")}</span>
+<span id="u-m" hidden>${label("分", "m")}</span>
+<span id="u-s" hidden>${label("秒", "s")}</span>
+<span id="u-ago" hidden>${label("秒前", "s ago")}</span>
+<span id="b-ago-pre" hidden>${label("距最后一次心跳已", "Last heartbeat")}</span>
+<span id="b-ago-post" hidden></span>
+<span id="b-nolease" hidden>${label("没有租约", "No lease")}</span>
+<span id="b-snap-pre" hidden>${label("数据来自", "Data is from the snapshot")}</span>
+<span id="b-snap-post" hidden>${label("的快照", "")}</span>
+<span id="r-empty-none" hidden>${label("没有在跑的交付", "No running deliveries")}</span>
+<span id="r-empty-offline" hidden>${label("控制器离线，这里显示的是最后一次快照的数据；没有在跑的交付。启动控制器（sandpipe run）后这里恢复实时。", "The controller is offline, so this shows the last snapshot's data; nothing is running. It goes live again once the controller starts (sandpipe run).")}</span>
+<span id="loc-run" hidden>${label("运行中", "Running")}</span>
+<span id="loc-todo" hidden>${label("待办", "To-dos")}</span>
+<span id="loc-queue" hidden>${label("队列", "Queue")}</span>
+<span id="h-rid" hidden>${label("交付 ID", "Delivery")}</span>
+<span id="h-rph" hidden>${label("阶段", "Phase")}</span>
+<span id="h-rel" hidden>${label("已用时长", "Elapsed")}</span>
+<span id="h-rac" hidden>${label("操作", "Actions")}</span>
+<dialog id="cmdk" class="dlg">
+<input id="cmdk-input" type="text" autocomplete="off" placeholder="${label("跳到页面或议题…", "Jump to a page or issue…")}" aria-label="${label("搜索页面或议题", "Search pages and issues")}">
+<ul id="cmdk-list"></ul>
+<p class="lease" id="cmdk-empty" hidden>${label("没有匹配的页面或议题", "No matching page or issue")}</p>
+</dialog>
+<dialog id="help-dlg" class="dlg">
+<h2>${label("快捷键", "Keyboard shortcuts")}</h2>
+<table id="help-keys"><tbody>
+<tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd></td><td>${label("命令面板", "Command palette")}</td></tr>
+<tr><td><kbd>j</kbd> <kbd>k</kbd></td><td>${label("在当前页的列表里移动焦点", "Move focus within the current page's lists")}</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>${label("执行所在行的主动作（或打开链接）", "Run the focused row's primary action (or open its link)")}</td></tr>
+<tr><td><kbd>g</kbd> <kbd>o</kbd> <kbd>i</kbd> <kbd>d</kbd> <kbd>t</kbd> <kbd>s</kbd></td><td>${label("g 后按第二键跳页：总览 / 议题 / 依赖图 / 趋势 / 设置", "After g a second key jumps: overview / issues / deps / trends / settings")}</td></tr>
+<tr><td><kbd>?</kbd></td><td>${label("快捷键帮助", "This help")}</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>${label("关闭弹窗，焦点回到触发元素", "Close the dialog; focus returns to the trigger")}</td></tr>
+</tbody></table>
+</dialog>
 <script>
 "use strict";
 var LABEL = {
@@ -250,11 +358,72 @@ var CTRL = {
   otherHost: { icon: "i-warn", cls: "t-warn" }
 };
 var ROUTES = ["overview", "issues", "deps", "trends", "settings"];
+// 时长单位与横幅文案（服务端 t() 定好）。 / Duration units and the banner copy (decided server-side by t()).
+var UNITS = {
+  h: label("u-h"),
+  m: label("u-m"),
+  s: label("u-s")
+};
+var BANNER = {
+  agoPre: label("b-ago-pre"),
+  agoPost: label("b-ago-post"),
+  noLease: label("b-nolease"),
+  snapPre: label("b-snap-pre"),
+  snapPost: label("b-snap-post"),
+  sAgo: label("u-ago")
+};
+var RUN_EMPTY = {
+  none: label("r-empty-none"),
+  offline: label("r-empty-offline")
+};
+var LOC = {
+  run: label("loc-run"),
+  todo: label("loc-todo"),
+  queue: label("loc-queue")
+};
+// 状态三重编码（§4）的图标 + 颜色类两重：待办四类与队列三态（文字一重走 TODO_LABEL / QUEUE_LABEL）。
+// The icon + color-class legs of the state triple encoding (§4): the four to-do kinds and the three queue states
+// (the text leg rides TODO_LABEL / QUEUE_LABEL).
+var TODO_STATE = {
+  stuck: { icon: "i-action", cls: "t-action" },
+  prOpen: { icon: "i-clock", cls: "t-warn" },
+  needsTriage: { icon: "i-warn", cls: "t-warn" },
+  mainBroken: { icon: "i-action", cls: "t-action" }
+};
+var QUEUE_STATE = {
+  running: { icon: "i-running", cls: "t-running" },
+  scheduled: { icon: "i-clock", cls: "" },
+  skipped: { icon: "i-idle", cls: "t-idle" }
+};
 // 展开着的门槛日志尾部按议题号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
 var expanded = Object.create(null);
 var last = null;
 // 最近一次快照的时刻，「刷新于 N 秒前」从这里起算。 / The latest snapshot's moment; "refreshed N seconds ago" counts from it.
 var lastAt = null;
+// SSE 断开的时刻（onopen 清掉）：tickAgo 据此在 10 秒后顶「数据过期」横幅。 / When SSE went down (cleared by
+// onopen): tickAgo raises the "data stale" banner 10 seconds after it.
+var sseDownAt = null;
+// 当前路由的议题号（已过纯数字校验），不在议题路由时为 null。 / The routed issue number (digit-checked already),
+// null off the issue route.
+var routedIssue = null;
+// 当前可见路由区块的 id，j / k 在它里面找行。 / The visible route section's id; j / k look for rows inside it.
+var visibleRoute = "route-overview";
+// 议题号必须 1–9 位纯数字（快照与 URL 里的都不可信，拼链接 / hash 前先验）。 / An issue number is 1–9 pure digits
+// (both the snapshot's and the URL's are untrusted; check before building any link or hash).
+function isIssueNum(n) {
+  return /^[0-9]{1,9}$/.test(String(n));
+}
+// 行可聚焦（§8）：tabindex=0 让 j / k 能移进来，Enter 执行主动作。 / Rows are focusable (§8): tabindex=0 lets
+// j / k move onto them, Enter runs the primary action.
+function focusRow(tr, primary) {
+  tr.setAttribute("tabindex", "0");
+  tr.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      primary();
+    }
+  });
+}
 function label(id) { return document.getElementById(id).textContent; }
 function pad2(n) {
   return (n < 10 ? "0" : "") + n;
@@ -325,17 +494,29 @@ function runRow(r, snap) {
   ops.appendChild(opButton(ACT.resume, function () { action("/api/resume/" + encodeURIComponent(r.delivery)); }));
   tr.appendChild(ops);
   tr.className = "run-row";
-  // 点一行展开 / 收起这个议题的门槛日志尾部。 / Clicking a row toggles this ticket's gate-log tail.
-  tr.onclick = function () {
+  // 点一行展开 / 收起这个议题的门槛日志尾部；Enter 的主动作同——不是取消，取消是危险操作不绑 Enter（§6）。
+  // Clicking a row toggles this ticket's gate-log tail; Enter's primary action is the same — not cancel, which is
+  // dangerous and never binds to Enter (§6).
+  var toggle = function () {
     expanded[r.issue] = !expanded[r.issue];
     if (last) show(last);
   };
+  tr.onclick = toggle;
+  focusRow(tr, toggle);
   return tr;
 }
 function renderRunning(snap) {
   var running = snap.running || [];
-  document.getElementById("running").hidden = running.length === 0;
-  document.getElementById("running-empty").hidden = running.length !== 0;
+  var table = document.getElementById("running");
+  var empty = document.getElementById("running-empty");
+  // 控制器离线：运行面板换成空状态（现状 + 为什么 + 可以做什么，§6），表收起；在线照旧。 / With the controller
+  // offline the runs panel swaps to an empty state (situation + why + what to do, §6) and the table tucks away;
+  // online stays as before.
+  var off = snap.controller === "offline";
+  table.hidden = off || running.length === 0;
+  empty.hidden = !(off || running.length === 0);
+  document.getElementById("running-empty-title").textContent = off ? LABEL.offline : RUN_EMPTY.none;
+  document.getElementById("running-empty-body").textContent = off ? RUN_EMPTY.offline : "";
   var body = document.getElementById("running-body");
   body.textContent = "";
   running.forEach(function (r) {
@@ -385,6 +566,9 @@ function todoItem(it) {
     title.rel = "noopener";
   }
   li.appendChild(title);
+  // 有链接的待办行可聚焦，Enter 打开（§8：行支持 Enter）。 / A to-do row with a link is focusable and Enter opens
+  // it (§8: rows support Enter).
+  if (url) focusRow(li, function () { window.open(url, "_blank", "noopener"); });
   return li;
 }
 // 待办面板（控制台 5，#686）：meta 行写拉取时间（没拉过「尚未拉取」；失败「拉取失败，数据来自 <上次时间>」
@@ -462,8 +646,198 @@ function renderQueue(snap) {
       why.appendChild(link);
     });
     tr.appendChild(why);
+    // 有链接的队列行可聚焦，Enter / 点击都打开（§6：Enter 执行该行主按钮或打开）。 / A queue row with a link is
+    // focusable; both Enter and a click open it (§6: Enter runs the row's primary action or opens it).
+    if (url) {
+      var openRow = function () { window.open(url, "_blank", "noopener"); };
+      tr.onclick = openRow;
+      focusRow(tr, openRow);
+    }
     body.appendChild(tr);
   });
+}
+// 议题索引：把快照里队列与待办（和在跑）涉及的议题折成一行一条。标题只从待办取（队列行没有标题，取不到
+// 显示 —）；状态取最有动作价值的一重：待办 > 在跑 > 队列。用无原型对象避免 __proto__ 这类键。
+// The issue index: folds the issues the snapshot's queue and to-dos (and running deliveries) touch into one row
+// each. Titles come only from the to-dos (queue rows carry none, — otherwise); the state is the most actionable
+// leg: to-do > running > queue. A prototype-less object keeps __proto__-like keys out.
+function issueIndex(snap) {
+  var map = Object.create(null);
+  var order = [];
+  function slot(n) {
+    var k = String(n);
+    if (!(k in map)) {
+      map[k] = { num: k, title: "—", state: null, run: false, todo: false, queue: false };
+      order.push(k);
+    }
+    return map[k];
+  }
+  ((snap.todo && snap.todo.items) || []).forEach(function (it) {
+    var s = slot(it.issue);
+    s.todo = true;
+    if (!s.state) {
+      var ts = TODO_STATE[it.kind] || { icon: "i-idle", cls: "t-idle" };
+      s.state = { icon: ts.icon, cls: ts.cls, text: TODO_LABEL[it.kind] || it.kind };
+    }
+    if (s.title === "—" && it.title) s.title = it.title;
+  });
+  (snap.running || []).forEach(function (r) {
+    var s = slot(r.issue);
+    s.run = true;
+    if (!s.state) s.state = { icon: QUEUE_STATE.running.icon, cls: QUEUE_STATE.running.cls, text: QUEUE_LABEL.running };
+  });
+  var q = snap.queue;
+  var rows = q && (q.status === "fresh" || q.status === "stale") ? q.rows || [] : [];
+  rows.forEach(function (r) {
+    var s = slot(r.issue);
+    s.queue = true;
+    if (!s.state) {
+      var qs = QUEUE_STATE[r.state] || QUEUE_STATE.skipped;
+      s.state = { icon: qs.icon, cls: qs.cls, text: QUEUE_LABEL[r.state] || r.state };
+    }
+  });
+  return order.map(function (k) { return map[k]; });
+}
+// 议题页（#/issues）：议题号、标题、状态（三重编码）、所在位置四列；行可聚焦，Enter / 点击进 #/issue/<n>。
+// The issues page (#/issues): issue, title, state (triple-encoded) and location columns; rows are focusable and
+// both Enter and a click open #/issue/<n>.
+function renderIssues(snap) {
+  var list = snap ? issueIndex(snap) : [];
+  var body = document.getElementById("issues-body");
+  body.textContent = "";
+  list.forEach(function (s) {
+    var tr = document.createElement("tr");
+    var num = document.createElement("td");
+    if (isIssueNum(s.num)) {
+      var a = document.createElement("a");
+      a.textContent = "#" + s.num;
+      a.href = "#/issue/" + s.num;
+      num.appendChild(a);
+    } else {
+      num.textContent = "#" + s.num;
+    }
+    tr.appendChild(num);
+    var title = document.createElement("td");
+    title.textContent = s.title;
+    tr.appendChild(title);
+    var st = document.createElement("td");
+    if (s.state) {
+      st.className = s.state.cls;
+      st.appendChild(icon(s.state.icon));
+      st.appendChild(document.createTextNode(" " + s.state.text));
+    }
+    tr.appendChild(st);
+    var locs = [];
+    if (s.run) locs.push(LOC.run);
+    if (s.todo) locs.push(LOC.todo);
+    if (s.queue) locs.push(LOC.queue);
+    var loc = document.createElement("td");
+    loc.textContent = locs.join(" · ");
+    tr.appendChild(loc);
+    if (isIssueNum(s.num)) {
+      var open = function () { location.hash = "#/issue/" + s.num; };
+      tr.onclick = open;
+      focusRow(tr, open);
+    }
+    body.appendChild(tr);
+  });
+  document.getElementById("issues").hidden = list.length === 0;
+  document.getElementById("issues-empty").hidden = list.length !== 0;
+}
+// 单个议题页（#/issue/<n>）：队列状态和原因、对应待办、在跑交付三块，标题从待办补。议题号不合规或快照里
+// 找不到时显示空状态（时间线由后续版本接上）。议题号来自 URL（不可信），先正则校验才进文本。
+// The single-issue page (#/issue/<n>): the queue state and reason, matching to-dos and running deliveries; the
+// title fills in from the to-dos. A malformed number or one missing from the snapshot shows the empty state (the
+// timeline follows in a later version). The number comes from the URL (untrusted) and is regex-checked before it
+// joins any text.
+function renderIssue(num) {
+  var snap = last;
+  var detail = document.getElementById("issue-detail");
+  var empty = document.getElementById("issue-empty");
+  var title = document.getElementById("issue-title");
+  var ok = isIssueNum(num);
+  title.textContent = ok ? "#" + num : label("l-issue");
+  var q = null;
+  var todos = [];
+  var runs = [];
+  if (ok && snap) {
+    var qp = snap.queue;
+    var rows = qp && (qp.status === "fresh" || qp.status === "stale") ? qp.rows || [] : [];
+    rows.forEach(function (r) {
+      if (String(r.issue) === num) q = r;
+    });
+    ((snap.todo && snap.todo.items) || []).forEach(function (it) {
+      if (String(it.issue) === num) todos.push(it);
+    });
+    (snap.running || []).forEach(function (r) {
+      if (String(r.issue) === num) runs.push(r);
+    });
+    if (todos.length > 0 && todos[0].title) title.textContent = "#" + num + " " + todos[0].title;
+  }
+  var found = ok && !!snap && (!!q || todos.length > 0 || runs.length > 0);
+  empty.hidden = found;
+  detail.hidden = !found;
+  if (!found) return;
+  var qEl = document.getElementById("issue-queue");
+  qEl.textContent = "";
+  if (q) {
+    qEl.appendChild(document.createTextNode((QUEUE_LABEL[q.state] || q.state) + (q.reason ? " · " + q.reason : "")));
+    (q.links || []).forEach(function (l, i) {
+      if (i > 0 || q.reason) qEl.appendChild(document.createTextNode(" "));
+      var url = safeUrl(l.href);
+      var a = document.createElement(url ? "a" : "span");
+      a.textContent = l.text;
+      if (url) {
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
+      qEl.appendChild(a);
+    });
+  } else {
+    qEl.textContent = label("l-none");
+  }
+  var tEl = document.getElementById("issue-todos");
+  tEl.textContent = "";
+  todos.forEach(function (it) {
+    tEl.appendChild(todoItem(it));
+  });
+  document.getElementById("issue-todo-none").hidden = todos.length !== 0;
+  var rEl = document.getElementById("issue-runs");
+  rEl.textContent = "";
+  head(rEl, ["h-rid", "h-rph", "h-rel", "h-rac"]);
+  runs.forEach(function (r) {
+    rEl.appendChild(runRow(r, snap));
+    if (expanded[r.issue]) rEl.appendChild(tailRow(r));
+  });
+  document.getElementById("issue-run-none").hidden = runs.length !== 0;
+}
+// 时长写人话（§7）：「5 小时 12 分」/「5h 12m」。 / Durations read like words (§7): 5h 12m in either language.
+function dur(ms) {
+  var s = Math.max(0, Math.floor(ms / 1000));
+  var h = Math.floor(s / 3600);
+  var m = Math.floor((s % 3600) / 60);
+  if (h > 0) return h + " " + UNITS.h + " " + m + " " + UNITS.m;
+  if (m > 0) return m + " " + UNITS.m;
+  return s + " " + UNITS.s;
+}
+// 横幅：控制器离线顶红色横幅（role="alert"，§8）——租约最后一次心跳在多久前（heartbeatAt 与快照时刻的差
+// 近似，没有租约写「没有租约」）、数据来自哪次快照、写操作排进请求文件、启动命令；「数据过期」横幅由
+// tickAgo 按 SSE 断开时长收放。
+// Banners: the controller being offline raises the red one (role="alert", §8) — how long since the lease's last
+// heartbeat (approximated by the heartbeatAt-to-snapshot gap, "no lease" without one), which snapshot the data is
+// from, that writes queue into the request file, and the start command; tickAgo raises and lowers the "data
+// stale" one by how long SSE has been down.
+function renderBanners(snap) {
+  var off = snap.controller === "offline";
+  document.getElementById("banner-offline").hidden = !off;
+  if (!off) return;
+  var at = Date.parse(snap.at);
+  var hb = snap.lease && snap.lease.heartbeatAt ? Date.parse(snap.lease.heartbeatAt) : NaN;
+  var leaseEl = document.getElementById("banner-offline-lease");
+  leaseEl.textContent = !isNaN(hb) && !isNaN(at) ? BANNER.agoPre + " " + dur(at - hb) + BANNER.agoPost : BANNER.noLease;
+  var snapEl = document.getElementById("banner-offline-snap");
+  snapEl.textContent = isNaN(at) ? "" : BANNER.snapPre + " " + Math.max(0, Math.floor((Date.now() - at) / 1000)) + " " + BANNER.sAgo + BANNER.snapPost;
 }
 /* 档案名来自本机的不可信文件，这里只走 createElement + textContent，不用 innerHTML。 / Profile names come from untrusted local files, so this only uses createElement + textContent, never innerHTML. */
 function showTables(snap) {
@@ -546,6 +920,9 @@ function tickAgo() {
   if (lastAt === null || isNaN(lastAt)) return;
   var s = Math.max(0, Math.floor((Date.now() - lastAt) / 1000));
   document.getElementById("ago").textContent = String(s);
+  // SSE 断开超过 10 秒顶琥珀「数据过期」横幅，重连（onopen 清 sseDownAt）后下一秒收起。 / SSE down past 10
+  // seconds raises the amber "data stale" banner; the second after reconnecting (onopen clears sseDownAt) it lowers.
+  document.getElementById("banner-stale").hidden = sseDownAt === null || Date.now() - sseDownAt <= 10000;
 }
 setInterval(tickAgo, 1000);
 // SSE 状态：连上「实时」（绿），断开「重连中…」（琥珀）——EventSource 自己重连，连上会再触发 onopen。
@@ -618,32 +995,218 @@ function route() {
   // empty hash (after the sandpipe ui link's 302 back to /) fill in #/overview; replaceState adds no history entry.
   if (location.hash === "" || location.hash === "#") history.replaceState(null, "", "#/overview");
   var h = location.hash.replace(/^#\\/?/, "");
+  // #/issue/<n>：issue/ 开头的 hash 都进议题页，1–9 位纯数字才当议题号，其余显示空状态；导航高亮挂「议题」。
+  // #/issue/<n>: any issue/-prefixed hash enters the issue page — only 1–9 pure digits count as the number, the
+  // rest shows the empty state; the nav highlights Issues.
+  var seg = h.indexOf("issue/") === 0 ? h.slice(6) : null;
+  var num = seg !== null && isIssueNum(seg) ? seg : "";
   var key = ROUTES.indexOf(h) >= 0 ? h : "overview";
+  if (seg !== null) key = "issue";
+  routedIssue = seg !== null && num !== "" ? num : null;
+  visibleRoute = seg !== null ? "route-issue" : "route-" + key;
   ROUTES.forEach(function (r) {
-    document.getElementById("route-" + r).hidden = r !== key;
+    var active = seg !== null ? r === "issues" : r === key;
+    document.getElementById("route-" + r).hidden = !active;
     var a = document.querySelector(".nav a[data-route=\\"" + r + "\\"]");
-    if (r === key) a.setAttribute("aria-current", "page");
+    if (active) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
+  document.getElementById("route-issue").hidden = seg === null;
+  if (seg !== null) renderIssue(num);
 }
 window.addEventListener("hashchange", route);
+// 首次加载 10 秒没收到快照：骨架换成错误说明；show() 里清掉。 / Ten seconds into the first load without a
+// snapshot: the skeleton swaps to the error note; show() clears the timer.
+var loadTimer = setTimeout(function () {
+  document.getElementById("skeleton").hidden = true;
+  document.getElementById("load-error").hidden = false;
+}, 10000);
 function show(snap) {
+  if (loadTimer !== null) {
+    clearTimeout(loadTimer);
+    loadTimer = null;
+  }
+  document.getElementById("skeleton").hidden = true;
+  document.getElementById("load-error").hidden = true;
+  document.getElementById("overview-grid").hidden = false;
   last = snap;
   renderStrip(snap);
   renderRunning(snap);
   showTables(snap);
   renderTodo(snap);
   renderQueue(snap);
+  renderIssues(snap);
+  renderBanners(snap);
+  if (routedIssue !== null) renderIssue(routedIssue);
 }
 // 清除全部限额的按钮（弹窗确认，#685）：文案也是服务端下发的隐藏 span。 / The clear-all-limits button (with a
 // confirm dialog, #685): its copy comes from a server-supplied hidden span too.
 document.getElementById("clear-all").textContent = ACT.clearAll;
 document.getElementById("clear-all").onclick = function () { action("/api/limits/clear", ACT.confirmClearAll); };
+// j / k 在当前可见路由的行间移动焦点（§6）：没有焦点时 j 到第一行、k 到最后一行，到头停住。 / j / k move the
+// focus across the visible route's rows (§6): with nothing focused j lands on the first row and k on the last;
+// they stop at the ends.
+function moveFocus(dir) {
+  var root = document.getElementById(visibleRoute);
+  if (!root) return;
+  var rows = root.querySelectorAll("[tabindex=\\"0\\"]");
+  if (rows.length === 0) return;
+  var cur = -1;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i] === document.activeElement) {
+      cur = i;
+      break;
+    }
+  }
+  var next = cur < 0 ? (dir > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, cur + dir));
+  rows[next].focus();
+}
+// 命令面板（⌘K / Ctrl+K）：页面 + 快照里的议题，按子串 / 子序列模糊匹配（不拿输入拼正则），↑↓ 选择、
+// Enter 跳转；打开时焦点在输入框（§8 第一项），Esc 原生关闭并把焦点还给触发元素。
+// The command palette (⌘K / Ctrl+K): pages plus the snapshot's issues, matched fuzzily by substring /
+// subsequence (the input never becomes a regex), ↑↓ to pick and Enter to jump; on open the focus sits in the
+// input (§8's first item), and Esc closes natively, handing focus back to the trigger.
+var cmdk = document.getElementById("cmdk");
+var cmdkInput = document.getElementById("cmdk-input");
+var cmdkList = document.getElementById("cmdk-list");
+var cmdkEmpty = document.getElementById("cmdk-empty");
+var cmdkAll = [];
+var cmdkShown = [];
+var cmdkActive = 0;
+function fuzzy(q, text) {
+  if (text.indexOf(q) >= 0) return true;
+  var i = 0;
+  for (var j = 0; j < text.length && i < q.length; j++) {
+    if (text.charAt(j) === q.charAt(i)) i++;
+  }
+  return i === q.length;
+}
+function paletteItems() {
+  var items = [];
+  ROUTES.forEach(function (r) {
+    var a = document.querySelector(".nav a[data-route=\\"" + r + "\\"]");
+    items.push({ text: a.textContent, search: r + " " + a.textContent, href: "#/" + r });
+  });
+  if (last) {
+    issueIndex(last).forEach(function (s) {
+      if (!isIssueNum(s.num)) return;
+      items.push({ text: "#" + s.num + " " + s.title, search: "#" + s.num + " " + s.num + " " + s.title + " " + (s.state ? s.state.text : ""), href: "#/issue/" + s.num });
+    });
+  }
+  return items;
+}
+function renderCmdk() {
+  var q = cmdkInput.value.toLowerCase();
+  cmdkShown = [];
+  cmdkAll.forEach(function (it) {
+    if (fuzzy(q, it.search.toLowerCase())) cmdkShown.push(it);
+  });
+  cmdkActive = 0;
+  cmdkList.textContent = "";
+  cmdkShown.forEach(function (it, i) {
+    var li = document.createElement("li");
+    li.textContent = it.text;
+    if (i === 0) li.className = "active";
+    li.onclick = function () { jumpCmdk(i); };
+    cmdkList.appendChild(li);
+  });
+  cmdkList.hidden = cmdkShown.length === 0;
+  cmdkEmpty.hidden = cmdkShown.length !== 0;
+}
+function moveCmdk(d) {
+  if (cmdkShown.length === 0) return;
+  cmdkActive = Math.min(cmdkShown.length - 1, Math.max(0, cmdkActive + d));
+  for (var i = 0; i < cmdkList.children.length; i++) {
+    cmdkList.children[i].className = i === cmdkActive ? "active" : "";
+  }
+  if (cmdkList.children[cmdkActive]) cmdkList.children[cmdkActive].scrollIntoView({ block: "nearest" });
+}
+function jumpCmdk(i) {
+  var it = cmdkShown[i];
+  cmdk.close();
+  if (it) location.hash = it.href;
+}
+function openCmdk() {
+  cmdkAll = paletteItems();
+  cmdkInput.value = "";
+  renderCmdk();
+  cmdk.showModal();
+  cmdkInput.focus();
+}
+document.getElementById("cmdk-btn").onclick = openCmdk;
+cmdkInput.addEventListener("input", renderCmdk);
+cmdkInput.addEventListener("keydown", function (e) {
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    moveCmdk(1);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    moveCmdk(-1);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    jumpCmdk(cmdkActive);
+  }
+});
+// 键盘（§6）：⌘K / Ctrl+K 命令面板、? 帮助、g + o/i/d/t/s 跳页、j / k 移动行焦点；焦点在输入框或弹窗里时
+// 单键一律不响应（Esc 关弹窗是 <dialog> 的原生行为，关闭后焦点也由原生回到触发元素）。g 等第二键，期间按
+// 别的键就取消；跳页映射用无原型对象避免 __proto__ 这类键。 / Keyboard (§6): ⌘K / Ctrl+K the palette, ? help,
+// g + o/i/d/t/s jumps and j / k row focus; while the focus sits in an input or a dialog single keys never respond
+// (Esc closing a dialog is the <dialog>'s native behavior, which also returns focus to the trigger). g waits for
+// its second key and any other key in between cancels; the jump map is a prototype-less object to keep
+// __proto__-like keys out.
+var GOTO = Object.create(null);
+GOTO.o = "overview";
+GOTO.i = "issues";
+GOTO.d = "deps";
+GOTO.t = "trends";
+GOTO.s = "settings";
+var pendingG = false;
+function inTextTarget(tg) {
+  var tag = tg && tg.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!(tg && tg.isContentEditable);
+}
+document.addEventListener("keydown", function (e) {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+    e.preventDefault();
+    openCmdk();
+    return;
+  }
+  var tgt = e.target;
+  if (e.key === "Escape" || inTextTarget(tgt) || (tgt && tgt.closest && tgt.closest("dialog"))) {
+    pendingG = false;
+    return;
+  }
+  if (pendingG) {
+    pendingG = false;
+    var dest = GOTO[e.key];
+    if (dest) location.hash = "#/" + dest;
+    return;
+  }
+  if (e.key === "g") {
+    pendingG = true;
+    return;
+  }
+  if (e.key === "?") {
+    document.getElementById("help-dlg").showModal();
+    return;
+  }
+  if (e.key === "j" || e.key === "k") {
+    moveFocus(e.key === "j" ? 1 : -1);
+  }
+});
 applyTheme();
 route();
 var es = new EventSource("/events");
-es.onopen = function () { sseState(true); };
-es.onerror = function () { sseState(false); };
+es.onopen = function () {
+  sseDownAt = null;
+  sseState(true);
+};
+es.onerror = function () {
+  // 记下断开时刻；已在等就不动（重连失败不刷新计时）。 / Note the disconnect moment; while already waiting leave
+  // it (a failed reconnect doesn't restart the clock).
+  if (sseDownAt === null) sseDownAt = Date.now();
+  sseState(false);
+};
 es.onmessage = function (m) {
   try { show(JSON.parse(m.data)); } catch (e) { /* 坏帧丢掉 / drop a bad frame */ }
 };
