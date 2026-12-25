@@ -273,6 +273,17 @@ describe("createNotifier", () => {
     }
   });
 
+  it("prAwaitingMerge 带 issue 时按议题号找 PR（中英）：第 3 行不把议题号当 PR 号拼 gh pr merge", async () => {
+    for (const language of ["zh", "en"] as const) {
+      const { calls, fetcher } = capture();
+      const notify = createNotifier({ url: "https://hooks.example/z", language, fetcher });
+      await notify({ event: "prAwaitingMerge", issue: "42", reason: "r" });
+      const line = JSON.parse(String(calls[0].init.body)).text.split("\n")[2];
+      expect(line).not.toContain("gh pr merge 42");
+      expect(line).toContain('`gh pr list --search "42"`');
+    }
+  });
+
   it("reason 里有登记过的敏感值时，「为什么」行在 text 里替换成 ***（createNotifier 兜底；payload.reason 按调用方传入原样）", async () => {
     resetSecretsForTest();
     registerSecret("supersecrettoken99");
