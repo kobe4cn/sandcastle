@@ -628,7 +628,10 @@ describe("startConsole", () => {
     // the error line and the buttons; initial focus on "Cancel".
     expect(page).toContain('<dialog id="scope-dlg" class="dlg" aria-labelledby="sc-heading">');
     expect(page).toContain('<p class="dc-cons" id="sc-cons-text"></p>');
-    expect(page).toContain('<p class="dc-cons" id="sc-diff"></p>');
+    // 差异区是块级容器（<p> 里不能套 div），「将写入」「将从名单去掉」各占一行。 / The diff area is a block
+    // container (a <p> cannot hold divs); "will write" and "will drop" each take their own line.
+    expect(page).toContain('<div class="dc-cons" id="sc-diff"></div>');
+    expect(page).not.toContain('<p class="dc-cons" id="sc-diff">');
     expect(page).toContain('<p class="dc-error" id="sc-error" hidden></p>');
     expect(page).toContain('<button id="sc-close" type="button" autofocus>');
     expect(page).toContain('<button id="sc-submit" type="button">确认写入</button>');
@@ -646,6 +649,15 @@ describe("startConsole", () => {
     expect(page).toContain("list.appendChild(row);");
     expect(page).not.toContain("list.appendChild(lab);");
     expect(page).toContain("while (list.firstChild) list.removeChild(list.firstChild);");
+    // 差异两行：先清空，每段一个 div 用 textContent 填（不再空格拼进同一行）；两段都空整块隐藏。 / Two diff
+    // lines: clear first, one div per part filled via textContent (no more space-joining into one line); both
+    // empty hides the whole block.
+    expect(page).toContain("while (diff.firstChild) diff.removeChild(diff.firstChild);");
+    expect(page).toContain('var line = document.createElement("div");');
+    expect(page).toContain("line.textContent = t;");
+    expect(page).toContain("diff.appendChild(line);");
+    expect(page).toContain("diff.hidden = parts.length === 0;");
+    expect(page).not.toContain('parts.join(" ")');
     // 勾选状态进 data-num，勾选集合按它取（议题号不进 innerHTML）。 / Tick state rides data-num and the ticked
     // set reads from it (issue numbers never enter innerHTML).
     expect(page).toContain('box.setAttribute("data-num", String(it.number));');

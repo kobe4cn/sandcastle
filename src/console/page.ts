@@ -514,7 +514,7 @@ destructive option); the error line only ever takes script-written text. Styles 
 按钮组沿用 decide / pause 的 class；标题、后果与差异由脚本写 textContent（议题标题是 forge 数据，不可信）。
 初始焦点照评审意见 5 落在「取消」上（默认焦点落进卡片里的话，空格键会误触勾选）；确认按钮「确认写入」不叫
 「确认」——写文件的动作要一眼可辨。 / The save-list confirm dialog (#1058): pause-dlg's composition — a native
-<dialog> + showModal, the consequence sentence, the diff line, the error line and the buttons reusing decide /
+<dialog> + showModal, the consequence sentence, the two diff lines, the error line and the buttons reusing decide /
 pause's classes; title, consequences and diff are script-written via textContent (issue titles are forge data,
 untrusted). Initial focus sits on "Cancel" per review note 5 (with the default inside the card, one spacebar press
 misticks a checkbox); the confirm button says "Confirm write", not a bare "Confirm" — a file-writing action must be
@@ -522,7 +522,7 @@ legible at a glance. -->
 <dialog id="scope-dlg" class="dlg" aria-labelledby="sc-heading">
 <h2 id="sc-heading"></h2>
 <p class="dc-cons" id="sc-cons-text"></p>
-<p class="dc-cons" id="sc-diff"></p>
+<div class="dc-cons" id="sc-diff"></div>
 <p class="dc-error" id="sc-error" hidden></p>
 <div class="dc-btns">
 <button id="sc-close" type="button" autofocus>${label("取消", "Cancel")}</button>
@@ -1997,12 +1997,12 @@ function showScopeError(msg) {
   el.hidden = false;
 }
 // 打开确认弹窗：一个都没勾就不开（也不发任何请求）。后果说明按有没有旧文件取：第一次保存多带「顶替
-// SANDCASTLE_ONLY 环境变量」一句（已拍板的文案）。差异行如实列出这次保存会写入和去掉的号；没有变化就不显示
-// 差异行（照旧名单保存一遍也要过弹窗——写文件的动作由人确认）。
+// SANDCASTLE_ONLY 环境变量」一句（已拍板的文案）。差异两行如实列出这次保存会写入和去掉的号（各占一行）；没有变化就不显示
+// 差异区（照旧名单保存一遍也要过弹窗——写文件的动作由人确认）。
 // Opens the confirm dialog: nothing ticked, nothing opens (and nothing is sent). The consequence sentence picks
 // by whether an old file exists: a first save adds the "replaces the SANDCASTLE_ONLY environment variable"
-// sentence (the decided copy). The diff line lists honestly which numbers this save writes and drops; with no
-// change the diff line hides (re-saving an unchanged list still passes the dialog — a file write is a human's
+// sentence (the decided copy). The diff lines list honestly which numbers this save writes and drops; with no
+// change the diff block hides (re-saving an unchanged list still passes the dialog — a file write is a human's
 // confirm).
 function openScope() {
   var picked = scopeChecked();
@@ -2020,7 +2020,15 @@ function openScope() {
   var parts = [];
   if (adds.length > 0) parts.push(SC.diffAdd + scopeNames(adds));
   if (drops.length > 0) parts.push(SC.diffDrop + scopeNames(drops));
-  diff.textContent = parts.join(" ");
+  // 差异两行：每段一个块级 div 各占一行（空格拼进同一行时前一段的号和后一段的标题连着读，容易看错）。 / Two
+  // diff lines: one block-level div per part (space-joined on one line, the first part's numbers ran into the
+  // second part's label and misread).
+  while (diff.firstChild) diff.removeChild(diff.firstChild);
+  parts.forEach(function (t) {
+    var line = document.createElement("div");
+    line.textContent = t;
+    diff.appendChild(line);
+  });
   diff.hidden = parts.length === 0;
   document.getElementById("scope-dlg").showModal();
 }
