@@ -611,6 +611,73 @@ describe("人工决定路由（#1004）", () => {
     expect((await rawApi(c2.port, `/api/stuck/${ISSUE}`, { cookie: await cookieFor(c2) })).status).toBe(502);
   });
 
+  it("GET /api/timeline：请求时现算七条泳道（没夹具的议题回全空）、整串 JSON 脱敏（日志名里的秘密值盖住）；议题号不合格 400、无 cookie 401、POST 405（#1030 验收标准 2）", async () => {
+    const root = tempDir();
+    const secret = "hush-token-9";
+    registerSecret(secret);
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    // 日志名里埋秘密值：响应里必须被盖住（#1030 的整串 JSON 脱敏）。 / A secret planted in a log name: the response must cover it (#1030's whole-string JSON redaction).
+    writeFileSync(join(root, ".sandcastle/logs", `sandcastle-issue-42-implement-42-1-${secret}.log`), "run\n");
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/timeline/42", { cookie });
+    expect(r.status).toBe(200);
+    const tl = JSON.parse(r.body) as { lanes: { lane: string; count: number; segments: { log?: string; approx?: boolean }[] }[] };
+    expect(tl.lanes.map((l) => l.lane)).toEqual(["prep", "implement", "review", "gate", "pr", "accept", "merge"]);
+    const impl = tl.lanes.find((l) => l.lane === "implement");
+    expect(impl?.count).toBe(1);
+    expect(impl?.segments[0]?.approx).toBe(true);
+    expect(impl?.segments[0]?.log).toContain("***");
+    expect(r.body).not.toContain(secret);
+    expect(r.body.endsWith("\n")).toBe(true);
+    // 议题号不合格式 400；无 cookie 401（读路由）；POST 到读路由 405。 / Bad issue numbers 400; no cookie 401 (a
+    // read route); POST to a read route 405.
+    expect((await rawApi(c.port, "/api/timeline/abc", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/timeline/%C3", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/timeline/42", {})).status).toBe(401);
+    expect((await rawApi(c.port, "/api/timeline/42", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+  });
+
+  // 前缀检查：秘密值任何 ≥4 字的前缀都不能出现在响应里（原样或 JSON 转义后）。 / Prefix check: no prefix (≥4 chars) of the secret may appear in the response, raw or JSON-escaped.
+  const expectNoSecretPrefix = (body: string, secret: string): void => {
+    for (let n = 4; n <= secret.length; n++) {
+      const p = secret.slice(0, n);
+      expect(body).not.toContain(p);
+      expect(body).not.toContain(JSON.stringify(p).slice(1, -1));
+    }
+  };
+
+  it("GET /api/timeline：秘密值跨在日志名第 110–130 字（截断点 120）时先脱敏后截断，响应里不出现它的任何前缀（#1030 review）", async () => {
+    const root = tempDir();
+    const secret = "Zq7WvKpM9tRb2nLs8yHc";
+    registerSecret(secret);
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    const head = "sandcastle-issue-42-implement-42-1-";
+    const name = `${head}${"x".repeat(110 - head.length)}${secret}.log`;
+    expect(name.indexOf(secret)).toBe(110);
+    writeFileSync(join(root, ".sandcastle/logs", name), "run\n");
+    const c = await started({ root });
+    const r = await rawApi(c.port, "/api/timeline/42", { cookie: await cookieFor(c) });
+    expect(r.status).toBe(200);
+    const impl = (JSON.parse(r.body) as { lanes: { lane: string; segments: { log?: string }[] }[] }).lanes.find((l) => l.lane === "implement");
+    expect(impl?.segments[0]?.log).toContain("***");
+    expectNoSecretPrefix(r.body, secret);
+  });
+
+  it("GET /api/timeline：秘密值里带反斜杠（JSON 会转义）时序列化前逐个脱敏，响应里不出现它的任何前缀（#1030 review）", async () => {
+    const root = tempDir();
+    const secret = "Qd4\\Fj8sNw2\\Tk6";
+    registerSecret(secret);
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle/logs", `sandcastle-issue-42-implement-42-1-${secret}.log`), "run\n");
+    const c = await started({ root });
+    const r = await rawApi(c.port, "/api/timeline/42", { cookie: await cookieFor(c) });
+    expect(r.status).toBe(200);
+    const impl = (JSON.parse(r.body) as { lanes: { lane: string; segments: { log?: string }[] }[] }).lanes.find((l) => l.lane === "implement");
+    expect(impl?.segments[0]?.log).toContain("***");
+    expectNoSecretPrefix(r.body, secret);
+  });
+
   it("文案分两路：终端语言 en 时响应 message 是英文，评论正文仍按项目语言（SANDPIPE_LANG=zh）是中文", async () => {
     setTermLanguage("en", {});
     const root = tempDir();

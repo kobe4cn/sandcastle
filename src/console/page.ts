@@ -1,7 +1,7 @@
 // 控制台页面（sandpipe ui，ADR 0018 / 0020）：第二期外壳——左侧导航（总览 / 议题 / 依赖图 / 趋势 / 设置）、
 // 顶部常驻状态条（控制器三态、运行中 N/max、限额、刷新于 N 秒前、SSE 实时 / 重连中）、主区按 URL hash 切换
 // （认不出的 hash 回总览；#/issues 列快照里队列与待办涉及的议题，#/issue/<n> 显示单个议题的队列状态、待办
-// 和在跑交付，时间线归后续版本）；第一版的运行、待办、队列、用量 / 限额面板在总览，依赖图 / 趋势 / 设置仍是
+// 和在跑交付，外加进页面时向 /api/timeline/<n> 取一次、手绘 SVG 的七条泳道时间线）；第一版的运行、待办、队列、用量 / 限额面板在总览，依赖图 / 趋势 / 设置仍是
 // 空状态占位。交互：⌘K / Ctrl+K 命令面板（页面 + 议题，子串 / 子序列模糊匹配）、j / k 行焦点 + Enter 主动作、
 // g + 字母跳页、? 快捷键帮助（输入框和弹窗里单键不响应）；控制器离线出红色横幅（role="alert"）、SSE 断开
 // 超 10 秒出琥珀「数据过期」横幅、首次加载骨架屏（10 秒没快照换错误说明），空状态写现状 + 为什么 + 可以做什么。
@@ -14,8 +14,8 @@
 // deps / trends / settings), a persistent top status strip (the controller's three states, running N/max, the
 // limits state, refreshed N seconds ago, SSE live / reconnecting), and the main area switched by URL hash (an
 // unknown hash falls back to the overview; #/issues lists the issues the snapshot's queue and to-dos touch, and
-// #/issue/<n> shows one issue's queue state, to-dos and running deliveries, the timeline left to a later
-// version); the v1 runs, to-do, queue and usage / limits panels live in the overview, with deps / trends /
+// #/issue/<n> shows one issue's queue state, to-dos and running deliveries, plus a seven-lane timeline drawn as
+// hand-written SVG and fetched once from /api/timeline/<n> on entering the route); the v1 runs, to-do, queue and usage / limits panels live in the overview, with deps / trends /
 // settings still empty-state placeholders. Interaction: ⌘K / Ctrl+K the command palette (pages + issues, matched
 // by substring / subsequence), j / k row focus + Enter for the primary action, g + a letter to jump pages, ?
 // for help (single keys never respond inside inputs and dialogs); the controller being offline raises the red
@@ -208,8 +208,17 @@ try {
 <div class="empty" id="issue-empty">
 <svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
 <b>${label("快照里没有这个议题", "The snapshot doesn't have this issue")}</b>
-<p>${label("议题页只显示当前快照里队列和待办涉及的议题；这个议题号不合规，或不在其中（也可能还没收到快照）。议题时间线由后续版本接上；现在可以在议题列表里找，或到 GitHub 直接看。", "The issue page only shows the issues the current snapshot's queue and to-dos touch; this number is malformed or not among them (or no snapshot has arrived yet). The issue timeline follows in a later version; for now look in the issue list or read the issue on GitHub directly.")}</p>
+<p>${label("议题页显示当前快照里队列和待办涉及的议题；这个议题号不合规，或不在其中（也可能还没收到快照），也没有可画时间线的运行记录。可以在议题列表里找，或到 GitHub 直接看。", "The issue page shows the issues the current snapshot's queue and to-dos touch; this number is malformed or not among them (or no snapshot has arrived yet), and there are no run records to draw a timeline from. Look in the issue list or read the issue on GitHub directly.")}</p>
 </div>
+<section class="card" id="issue-tl-card" hidden>
+<div class="card-head"><h2>${label("时间线", "Timeline")}</h2></div>
+<div class="card-body" id="tl-body">
+<div id="tl-svg"></div>
+<details id="tl-details"><summary>${label("展开数据表", "Expand data table")}</summary>
+<table id="tl-table"><tbody id="tl-tbody"></tbody></table>
+</details>
+</div>
+</section>
 <div class="stack" id="issue-detail" hidden>
 <section class="card">
 <div class="card-head"><h2>${label("队列", "Queue")}</h2></div>
@@ -318,6 +327,26 @@ try {
 <span id="h-rph" hidden>${label("阶段", "Phase")}</span>
 <span id="h-rel" hidden>${label("已用时长", "Elapsed")}</span>
 <span id="h-rac" hidden>${label("操作", "Actions")}</span>
+<span id="tl-aria" hidden>${label("议题时间线：七条泳道，横轴从最早到最近", "Issue timeline: seven lanes, earliest to latest across")}</span>
+<span id="tl-none" hidden>${label("无记录", "No record")}</span>
+<span id="tl-lane-prep" hidden>${label("prep", "Prep")}</span>
+<span id="tl-lane-implement" hidden>${label("实现", "Implement")}</span>
+<span id="tl-lane-review" hidden>${label("审查", "Review")}</span>
+<span id="tl-lane-gate" hidden>${label("门槛", "Gate")}</span>
+<span id="tl-lane-pr" hidden>${label("开 PR", "Open PR")}</span>
+<span id="tl-lane-accept" hidden>${label("PR 验收", "PR acceptance")}</span>
+<span id="tl-lane-merge" hidden>${label("合并", "Merge")}</span>
+<span id="tl-seg-done" hidden>${label("完成", "Done")}</span>
+<span id="tl-seg-running" hidden>${label("进行中", "Running")}</span>
+<span id="tl-seg-failed" hidden>${label("失败", "Failed")}</span>
+<span id="tl-att" hidden>${label("第 {n} 次", "attempt {n}")}</span>
+<span id="tl-times" hidden>${label("{n} 次", "{n} runs")}</span>
+<span id="tl-approx" hidden>${label("（近似时刻）", " (approximate)")}</span>
+<span id="tl-at" hidden>${label("时刻 ", "at ")}</span>
+<span id="h-tl-lane" hidden>${label("泳道", "Lane")}</span>
+<span id="h-tl-att" hidden>${label("第几次", "Attempt")}</span>
+<span id="h-tl-span" hidden>${label("起止", "Start – end")}</span>
+<span id="h-tl-dur" hidden>${label("耗时", "Duration")}</span>
 <dialog id="cmdk" class="dlg">
 <input id="cmdk-input" type="text" autocomplete="off" placeholder="${label("跳到页面或议题…", "Jump to a page or issue…")}" aria-label="${label("搜索页面或议题", "Search pages and issues")}">
 <ul id="cmdk-list"></ul>
@@ -802,12 +831,13 @@ function renderIssues(snap) {
   document.getElementById("issues").hidden = list.length === 0;
   document.getElementById("issues-empty").hidden = list.length !== 0;
 }
-// 单个议题页（#/issue/<n>）：队列状态和原因、对应待办、在跑交付三块，标题从待办补。议题号不合规或快照里
-// 找不到时显示空状态（时间线由后续版本接上）。议题号来自 URL（不可信），先正则校验才进文本。
+// 单个议题页（#/issue/<n>）：队列状态和原因、对应待办、在跑交付三块，标题从待补；时间线卡片另有数据来源
+// （/api/timeline/<n>，取回过就显示）。议题号不合规且没有时间线数据时显示空状态。议题号来自 URL（不可信），
+// 先正则校验才进文本。
 // The single-issue page (#/issue/<n>): the queue state and reason, matching to-dos and running deliveries; the
-// title fills in from the to-dos. A malformed number or one missing from the snapshot shows the empty state (the
-// timeline follows in a later version). The number comes from the URL (untrusted) and is regex-checked before it
-// joins any text.
+// title fills in from the to-dos. The timeline card has its own source (/api/timeline/<n>, shown once fetched).
+// A malformed number with no timeline data shows the empty state. The number comes from the URL (untrusted) and
+// is regex-checked before it joins any text.
 function renderIssue(num) {
   var snap = last;
   var detail = document.getElementById("issue-detail");
@@ -833,8 +863,18 @@ function renderIssue(num) {
     if (todos.length > 0 && todos[0].title) title.textContent = "#" + num + " " + todos[0].title;
   }
   var found = ok && !!snap && (!!q || todos.length > 0 || runs.length > 0);
-  empty.hidden = found;
+  // 时间线卡片（#1030）：快照里找得到的议题，取到过数据就显示（哪怕七条全空）；不在快照里的要真有段——
+  // 有运行记录——才显示（#1030 验收：不在快照里只要有运行记录也显示时间线），否则空状态让位前先确认
+  // 「没有可画时间线的运行记录」说得通。 / The timeline card (#1030): an issue present in the snapshot shows it
+  // once the data has arrived (even all-empty lanes); one missing from the snapshot needs a real segment — run
+  // records — for the timeline to show (acceptance on #1030: run records alone are enough), so the empty state's
+  // "no run records to draw from" only stays up when it's true.
+  var tlCard = document.getElementById("issue-tl-card");
+  var tlData = tlCache[num];
+  var hasTl = ok && tlData != null && (found || tlHasSeg(tlData));
+  empty.hidden = found || hasTl;
   detail.hidden = !found;
+  tlCard.hidden = !hasTl;
   if (!found) return;
   var qEl = document.getElementById("issue-queue");
   qEl.textContent = "";
@@ -889,6 +929,299 @@ function dur(ms) {
   if (h > 0) return h + " " + UNITS.h + " " + m + " " + UNITS.m;
   if (m > 0) return m + " " + UNITS.m;
   return s + " " + UNITS.s;
+}
+// 议题时间线（#1030）：进 #/issue/<n> 时向 /api/timeline/<n> 取一次（服务端请求时现算、整串脱敏），按议题号
+// 缓存；取回后重放 renderIssue（快照里没这个议题也显示卡片）再画 SVG。取不到（接口失败）不动卡片。SVG 全程
+// createElementNS + setAttribute / textContent，不拼 HTML；颜色只写 token，不写 hex；版式按 docs/design/console.md
+// §5：七条泳道、顶部 5 个刻度、色块最小宽 48（点段同）、失败红斜纹加 ✕、重试最新在上旧的更矮更淡标 #N、
+// 右侧合计耗时和次数。
+// The issue timeline (#1030): entering #/issue/<n> fetches /api/timeline/<n> once (computed fresh per request
+// server-side, the whole string redacted), cached by issue number; on arrival it replays renderIssue (the card
+// shows even when the snapshot lacks this issue) and then draws the SVG. Without one (the endpoint failing) the
+// card stays as it was. The SVG goes through createElementNS + setAttribute / textContent throughout, never
+// spliced HTML; colors are tokens only, never hex; the layout follows docs/design/console.md §5: seven lanes,
+// five ticks up top, a minimum block width of 48 (points too), failures in the red hatch plus ✕, retries stacked
+// newest-first with older ones shorter and fainter labeled #N, and the right column with total time and count.
+var SVGNS = "http://www.w3.org/2000/svg";
+var tlCache = Object.create(null);
+var TL = null;
+function tlLabels() {
+  if (TL === null) {
+    TL = {
+      aria: label("tl-aria"), none: label("tl-none"), att: label("tl-att"), times: label("tl-times"),
+      approx: label("tl-approx"), at: label("tl-at"),
+      lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
+      status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed") },
+    };
+  }
+  return TL;
+}
+// 响应是本机服务端给的，但数据源头是本地文件，仍按不可信校验：数值必须有限才算数。 / The response comes from
+// the local server, but its source is local files, so it is validated as untrusted: only finite numbers count.
+function tlNum(v) {
+  return typeof v === "number" && isFinite(v) ? v : null;
+}
+function tlLaneName(L, lane) {
+  return L.lanes[lane] || lane;
+}
+function fmtT(t) {
+  var d = new Date(t);
+  return isNaN(d.getTime()) ? "—" : d.toLocaleTimeString();
+}
+function fetchTimeline(num) {
+  fetch("/api/timeline/" + num).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (tl) {
+    if (routedIssue !== num || tl === null || typeof tl !== "object" || !Array.isArray(tl.lanes)) return;
+    tlCache[num] = tl;
+    renderIssue(num);
+    drawTimeline(num, tl);
+  }).catch(function () {});
+}
+// 快照里找不到的议题要真有段（有运行记录）时间线卡片才出现，全空七泳道顶不上去。 / An issue missing from the
+// snapshot needs a real segment (run records exist) before its timeline card appears — seven all-empty lanes
+// don't lift it.
+function tlHasSeg(tl) {
+  if (tl === null || typeof tl !== "object" || !Array.isArray(tl.lanes)) return false;
+  for (var i = 0; i < tl.lanes.length; i++) {
+    var ln = tl.lanes[i];
+    if (ln !== null && typeof ln === "object" && Array.isArray(ln.segments) && ln.segments.length > 0) return true;
+  }
+  return false;
+}
+// 把响应收窄成段列表（坏形状的段跳过；点段 start 为 null 时画在 end 处）。 / Narrows the response into the
+// segment list (malformed segments skipped; a point with a null start draws at its end).
+function tlSegs(tl) {
+  var segs = [];
+  tl.lanes.forEach(function (ln) {
+    if (ln === null || typeof ln !== "object" || !Array.isArray(ln.segments)) return;
+    var lane = typeof ln.lane === "string" ? ln.lane : "";
+    ln.segments.forEach(function (s) {
+      if (s === null || typeof s !== "object") return;
+      var start = tlNum(s.start), end = tlNum(s.end);
+      if (start === null && end === null) return;
+      var an = tlNum(s.attempt);
+      segs.push({ lane: lane, start: start, end: end !== null ? end : start,
+        status: s.status === "failed" || s.status === "running" ? s.status : "done",
+        approx: s.approx === true, attempt: an === null ? 1 : an,
+        total: tlNum(ln.totalMs), count: tlNum(ln.count) });
+    });
+  });
+  return segs;
+}
+function drawTimeline(num, tl) {
+  var host = document.getElementById("tl-svg");
+  var tbody = document.getElementById("tl-tbody");
+  if (host === null || tbody === null) return;
+  host.textContent = "";
+  tbody.textContent = "";
+  var L = tlLabels();
+  var lanes = [];
+  tl.lanes.forEach(function (ln) {
+    if (ln !== null && typeof ln === "object" && Array.isArray(ln.segments) && typeof ln.lane === "string") lanes.push(ln);
+  });
+  var segs = tlSegs(tl);
+  head(tbody, ["h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]);
+  segs.forEach(function (s) {
+    var tr = document.createElement("tr");
+    var tds = [tlLaneName(L, s.lane), L.att.replace("{n}", String(s.attempt)),
+      (s.start !== null ? fmtT(s.start) : "—") + " – " + fmtT(s.end),
+      s.start !== null ? dur(s.end - s.start) : "—"];
+    tds.forEach(function (v) {
+      var td = document.createElement("td");
+      td.textContent = v;
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  // 版式：名称列从 8 起、轨道 96–648、右列右对齐 752；每行 22 高，旧重试 15。 / Layout: names from 8, the
+  // track 96–648, the right column right-aligned at 752; rows are 22 tall, older retries 15.
+  var NAME_X = 8, TRACK_X = 96, TRACK_W = 552, RIGHT_X = 752, ROW_H = 22, OLD_H = 15, GAP = 4;
+  var svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", L.aria);
+  svg.setAttribute("class", "tl");
+  // 失败斜纹 pattern：fill 走 url(#tl-hatch)，颜色是 token（--surface 底 + --action 纹）。 / The failure hatch
+  // pattern: fill goes through url(#tl-hatch), colors are tokens (--surface ground + --action stripes).
+  var defs = document.createElementNS(SVGNS, "defs");
+  var pat = document.createElementNS(SVGNS, "pattern");
+  pat.setAttribute("id", "tl-hatch");
+  pat.setAttribute("width", "6");
+  pat.setAttribute("height", "6");
+  pat.setAttribute("patternUnits", "userSpaceOnUse");
+  pat.setAttribute("patternTransform", "rotate(135)");
+  var ground = document.createElementNS(SVGNS, "rect");
+  ground.setAttribute("width", "6");
+  ground.setAttribute("height", "6");
+  ground.setAttribute("fill", "var(--surface)");
+  var stripe = document.createElementNS(SVGNS, "line");
+  stripe.setAttribute("y2", "6");
+  stripe.setAttribute("stroke", "var(--action)");
+  stripe.setAttribute("stroke-width", "2.5");
+  pat.appendChild(ground);
+  pat.appendChild(stripe);
+  defs.appendChild(pat);
+  svg.appendChild(defs);
+  var min = Infinity, max = -Infinity;
+  segs.forEach(function (s) {
+    min = Math.min(min, s.start !== null ? s.start : s.end);
+    max = Math.max(max, s.end);
+  });
+  if (!isFinite(min) || !isFinite(max)) { min = 0; max = 60000; }
+  if (max <= min) max = min + 60000;
+  var y = segs.length > 0 ? 26 : 8;
+  // 顶部 5 个刻度：起 / 三档中间 / 止，按整轴比例写 dur。 / Five ticks up top: start / three middle steps /
+  // end, each labeled dur() by the full-axis ratio.
+  if (segs.length > 0) {
+    for (var i = 0; i < 5; i++) {
+      var tick = document.createElementNS(SVGNS, "text");
+      tick.setAttribute("x", String(TRACK_X + (TRACK_W * i) / 4));
+      tick.setAttribute("y", "16");
+      var anchor = "middle";
+      if (i === 0) anchor = "start";
+      else if (i === 4) anchor = "end";
+      tick.setAttribute("text-anchor", anchor);
+      tick.setAttribute("class", "tl-tick");
+      tick.textContent = dur(((max - min) * i) / 4);
+      svg.appendChild(tick);
+    }
+  }
+  lanes.forEach(function (ln, li) {
+    var y0 = y;
+    var rows = segs.filter(function (s) { return s.lane === ln.lane; });
+    var g = document.createElementNS(SVGNS, "g");
+    g.setAttribute("class", "lane");
+    var nm = document.createElementNS(SVGNS, "text");
+    nm.setAttribute("x", String(NAME_X));
+    nm.setAttribute("y", String(y0 + 13));
+    nm.setAttribute("class", "tl-lane-name");
+    nm.textContent = tlLaneName(L, ln.lane);
+    g.appendChild(nm);
+    if (rows.length === 0) {
+      var none = document.createElementNS(SVGNS, "text");
+      none.setAttribute("x", String(TRACK_X + 4));
+      none.setAttribute("y", String(y0 + 14));
+      none.setAttribute("class", "tl-muted");
+      none.textContent = L.none;
+      g.appendChild(none);
+      y += 22;
+    } else {
+      var count = rows.length;
+      // 服务端每条泳道的段就是最新在前；j > 0 的画矮一档、淡一档（§5 重试叠放）。 / The server's per-lane
+      // segments are already newest-first; j > 0 draws one step shorter and fainter (§5's retry stack).
+      rows.forEach(function (s, j) {
+        var h = j === 0 ? ROW_H : OLD_H;
+        drawSeg(g, s, y, h, count, j > 0, L, min, max, TRACK_X, TRACK_W, ROW_H);
+        y += h + GAP;
+      });
+      y -= GAP;
+    }
+    // 右列：合计耗时（点段不计宽所以可能为 0，全点写 —）与次数。 / The right column: total time (points add no
+    // width so it can be 0, all-points writes —) and the count.
+    var tot = document.createElementNS(SVGNS, "text");
+    tot.setAttribute("x", String(RIGHT_X));
+    tot.setAttribute("y", String(y0 + 9));
+    tot.setAttribute("text-anchor", "end");
+    tot.setAttribute("class", "tl-total");
+    tot.textContent = rows.length === 0 || s0Span(rows) === 0 ? "—" : dur(s0Span(rows));
+    var cnt = document.createElementNS(SVGNS, "text");
+    cnt.setAttribute("x", String(RIGHT_X));
+    cnt.setAttribute("y", String(y0 + 21));
+    cnt.setAttribute("text-anchor", "end");
+    cnt.setAttribute("class", "tl-total");
+    cnt.textContent = rows.length > 0 ? L.times.replace("{n}", String(count)) : "—";
+    g.appendChild(tot);
+    g.appendChild(cnt);
+    y += 8;
+    if (li < lanes.length - 1) {
+      y += 3;
+      var sep = document.createElementNS(SVGNS, "line");
+      sep.setAttribute("x1", String(NAME_X));
+      sep.setAttribute("x2", String(RIGHT_X));
+      sep.setAttribute("y1", String(y));
+      sep.setAttribute("y2", String(y));
+      sep.setAttribute("class", "tl-sep");
+      g.appendChild(sep);
+      y += 4;
+    }
+    svg.appendChild(g);
+  });
+  svg.setAttribute("viewBox", "0 0 760 " + String(y + 2));
+  host.appendChild(svg);
+}
+// 该泳道有起止段的总宽（没有就 0，右列写 —）。 / The lane's total span width (0 without one, the right column writes —).
+function s0Span(rows) {
+  var ms = 0;
+  rows.forEach(function (s) {
+    if (s.start !== null) ms += Math.max(0, s.end - s.start);
+  });
+  return ms;
+}
+// 画一段：色块（最小宽 48，右缘收敛进轨道）+ 左 3px 状态条 + 失败 ✕ + 重试 #N + 进行中右端虚线；
+// title 与 aria-label 写「泳道 第N次 · 状态 · 耗时/时刻（近似）」。 / Draws one segment: the block (minimum
+// width 48, its right edge pulled back into the track) + the left 3px status bar + the failure ✕ + the retry #N
+// + the running segment's dashed right edge; title and aria-label carry "lane attempt-N · status · duration/moment (approx)".
+// 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
+// tables, no nested ternaries).
+var SEG_CLS = { failed: "fail", running: "running", done: "done" };
+var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)" };
+function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW_H) {
+  var t0 = s.start !== null ? s.start : s.end;
+  var fx = TRACK_X + ((t0 - min) / (max - min)) * TRACK_W;
+  var fw = Math.max(48, ((s.end - t0) / (max - min)) * TRACK_W);
+  if (fx + fw > TRACK_X + TRACK_W) fx = TRACK_X + TRACK_W - fw;
+  if (fx < TRACK_X) fx = TRACK_X;
+  var cls = "seg " + (SEG_CLS[s.status] || "done");
+  if (old) cls += " retry-old";
+  var r = document.createElementNS(SVGNS, "rect");
+  r.setAttribute("x", String(fx));
+  r.setAttribute("y", String(y));
+  r.setAttribute("width", String(fw));
+  r.setAttribute("height", String(h));
+  r.setAttribute("rx", "4");
+  r.setAttribute("class", cls);
+  // 点段（start 为 null）没有可靠时长，写时刻；有起止写精确耗时。 / A point (null start) has no trustworthy
+  // duration and shows its moment; a span shows the exact duration.
+  var line = tlLaneName(L, s.lane) + " " + L.att.replace("{n}", String(s.attempt)) + " · " + (L.status[s.status] || s.status) + " · " + (s.start !== null ? dur(s.end - s.start) : fmtT(s.end)) + (s.approx ? L.approx : "");
+  var title = document.createElementNS(SVGNS, "title");
+  title.textContent = line;
+  r.appendChild(title);
+  r.setAttribute("aria-label", line);
+  var bar = document.createElementNS(SVGNS, "rect");
+  bar.setAttribute("x", String(fx));
+  bar.setAttribute("y", String(y + 1));
+  bar.setAttribute("width", "3");
+  bar.setAttribute("height", String(h - 2));
+  bar.setAttribute("fill", SEG_FILL[s.status] || "var(--ok)");
+  parent.appendChild(r);
+  parent.appendChild(bar);
+  if (s.status === "failed") {
+    var mark = document.createElementNS(SVGNS, "text");
+    mark.setAttribute("x", String(fx + 8));
+    mark.setAttribute("y", String(y + h - 6));
+    mark.setAttribute("class", "tl-x");
+    mark.textContent = "✕";
+    parent.appendChild(mark);
+  }
+  // 重试叠放才标 #N（最新 #2 在上、旧的 #1 更矮更淡）。 / The #N labels appear only on a retry stack (the
+  // newest #2 on top, the older #1 shorter and fainter).
+  if (count > 1) {
+    var rn = document.createElementNS(SVGNS, "text");
+    rn.setAttribute("x", String(fx + (s.status === "failed" ? 22 : 8)));
+    rn.setAttribute("y", String(y + h - 6));
+    rn.setAttribute("class", "tl-att-num" + (old ? " tl-att-old" : ""));
+    rn.textContent = "#" + s.attempt;
+    parent.appendChild(rn);
+  }
+  if (s.status === "running") {
+    var live = document.createElementNS(SVGNS, "line");
+    live.setAttribute("x1", String(fx + fw));
+    live.setAttribute("x2", String(fx + fw));
+    live.setAttribute("y1", String(y + 1));
+    live.setAttribute("y2", String(y + h - 1));
+    live.setAttribute("class", "tl-live");
+    parent.appendChild(live);
+  }
 }
 // 横幅：控制器离线顶红色横幅（role="alert"，§8）——标题（LABEL.offline）、租约最后一次心跳在多久前
 // （heartbeatAt 与快照时刻的差近似，没有租约写「没有租约」）、数据有多旧、写操作排进请求文件、启动命令；
@@ -1133,7 +1466,13 @@ function route() {
     else a.removeAttribute("aria-current");
   });
   document.getElementById("route-issue").hidden = seg === null;
-  if (seg !== null) renderIssue(num);
+  if (seg !== null) {
+    renderIssue(num);
+    // 进页面取一次时间线（fetchTimeline 内部有 routedIssue 守卫：离开路由后到的响应不写缓存、不画）。
+    // Fetching the timeline once on entering (fetchTimeline guards on routedIssue: a response arriving after
+    // leaving the route neither fills the cache nor draws).
+    fetchTimeline(num);
+  }
 }
 window.addEventListener("hashchange", route);
 // 首次加载 10 秒没收到快照：骨架换成错误说明；show() 里清掉。 / Ten seconds into the first load without a

@@ -481,6 +481,54 @@ describe("startConsole", () => {
     expect(page).not.toContain('qEl.textContent = label("l-none")');
   });
 
+  it("议题时间线：泳道卡片、隐藏文案 span、取数与手绘 SVG 的脚本模式都在页面里（#1030 验收标准 3）", () => {
+    const page = consolePage();
+    // 卡片与数据表：SVG 容器、展开数据表 <details>、表体。 / The card and the data table: the SVG host, the
+    // "expand data table" <details>, and the table body.
+    for (const id of ["issue-tl-card", "tl-svg", "tl-details", "tl-tbody"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    expect(page).toContain("展开数据表");
+    // 动态文案走服务端隐藏 span（§6）：泳道名、段状态、重试、合计与表头。 / Dynamic copy goes through the
+    // server's hidden spans (§6): lane names, segment states, retries, totals, and the table headers.
+    for (const id of ["tl-aria", "tl-none", "tl-att", "tl-times", "tl-approx", "tl-at",
+      "tl-lane-prep", "tl-lane-implement", "tl-lane-review", "tl-lane-gate", "tl-lane-pr", "tl-lane-accept", "tl-lane-merge",
+      "tl-seg-done", "tl-seg-running", "tl-seg-failed",
+      "h-tl-lane", "h-tl-att", "h-tl-span", "h-tl-dur"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // 进路由取一次：fetchTimeline 在 route() 里跟 renderIssue 一起调。 / Fetch once on entering the route:
+    // route() calls fetchTimeline alongside renderIssue.
+    expect(page).toContain('fetch("/api/timeline/" + num)');
+    expect(page).toContain("tlCache = Object.create(null)");
+    // 缓存按议题号、离开路由后的响应不画（routedIssue 守卫）；不在快照里的议题要真有段（有运行记录）才显示。
+    // / Cached by issue number; a response arriving after leaving the route doesn't draw (the routedIssue guard);
+    // an issue missing from the snapshot shows only with a real segment (run records exist).
+    expect(page).toContain("var tlData = tlCache[num];");
+    expect(page).toContain("(found || tlHasSeg(tlData))");
+    expect(page).toContain("routedIssue !== num");
+    // 议题不在快照里但有运行记录也显示时间线：空状态把时间线缓存也算进「有事可看」。 / The timeline shows even
+    // when the issue isn't in the snapshot but run records exist: the empty state counts a cached timeline as
+    // something to look at.
+    expect(page).toContain("empty.hidden = found || hasTl;");
+    expect(page).toContain("tlCard.hidden = !hasTl;");
+    // SVG 手绘：role="img"、整图 aria-label、createElementNS 画矩形、色块最小宽 48。 / Hand-drawn SVG: role="img",
+    // a whole-figure aria-label, rects via createElementNS, the 48px minimum block width.
+    expect(page).toContain('svg.setAttribute("role", "img")');
+    expect(page).toContain('createElementNS(SVGNS, "rect")');
+    expect(page).toContain("Math.max(48,");
+    // 失败斜纹 pattern 与泳道分隔线；title / aria-label 都写在段上。 / The failure-hatch pattern and the lane
+    // separators; title and aria-label both sit on the segment.
+    expect(page).toContain('pat.setAttribute("id", "tl-hatch")');
+    expect(page).toContain('r.appendChild(title)');
+    expect(page).toContain('r.setAttribute("aria-label", line)');
+    // 样式（内联 <style>）：失败红斜纹走 token、旧重试更淡、✕ 用 --action。 / Styles (the inline <style>): the
+    // failure hatch goes through tokens, older retries fade, and the ✕ uses --action.
+    expect(page).toContain(".seg.fail { fill:url(#tl-hatch)");
+    expect(page).toContain(".tl-att-old");
+    expect(page).toContain(".tl-x { fill:var(--action)");
+  });
+
   it("离线红横幅、数据过期琥珀横幅、骨架屏与加载失败兜底（#1006 验收标准 3）", () => {
     const page = consolePage();
     // 离线：红色横幅 role="alert"（§8），写租约多久前过期、数据来自哪次快照、写操作排进请求文件与启动命令。
@@ -545,6 +593,15 @@ describe("startConsole", () => {
       expect(page).toContain("No queue snapshot yet, or the queue file is unreadable");
       expect(page).toContain("This issue isn&#39;t in the current queue");
       expect(page).toContain("Try: check the scope in .sandcastle/only.txt");
+      // 时间线（#1030 验收标准 3）：卡片标题、数据表、泳道名与重试的英文文案。 / The timeline (acceptance 3 on
+      // #1030): the card title, the data table, lane names, and retry copy in English.
+      expect(page).toContain(">Timeline</h2>");
+      expect(page).toContain("Expand data table");
+      expect(page).toContain("Issue timeline: seven lanes, earliest to latest across");
+      expect(page).toContain(">Implement</span>");
+      expect(page).toContain(">PR acceptance</span>");
+      expect(page).toContain(">attempt {n}</span>");
+      expect(page).toContain(">{n} runs</span>");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

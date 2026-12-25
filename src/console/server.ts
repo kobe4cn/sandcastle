@@ -30,6 +30,7 @@ import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
+import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { repoWebBase } from "./queue-panel.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
 import { sandcastleEnv } from "../models.ts";
@@ -301,6 +302,35 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
           const message = e instanceof Error ? e.message : String(e);
           deny(res, 502, t(`sandpipe ui：读卡住评论失败：${redact(message)}`, `sandpipe ui: failed to read the stuck comment: ${redact(message)}`));
         }
+        return;
+      }
+      // 议题时间线（#1030，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、议题号不合格
+      // 400；只在请求时现算（不进每 2 秒的 SSE line()），返回的整串 JSON 过控制台脱敏——日志名等字段可能
+      // 带进本地敏感值（日志名在序列化前已逐个先脱敏后截断，这里是兜底）；读盘意外抛错也回 200 加七条空泳道，不回 500（时间线是派生视图，缺数据按「无记录」）。
+      // The issue timeline (#1030, a GET read route): rides on the cookie (the read 401 happened in the auth
+      // layer), non-GET 405, a malformed issue number 400; computed fresh per request (never inside the SSE
+      // line() every 2 seconds), the whole JSON string passes the console's redaction — fields like log names may
+      // carry local secrets (log names are already redacted then clipped one by one before serialization, this is
+      // the backstop); an unexpected throw while reading still answers 200 with seven empty lanes, never
+      // 500 (the timeline is a derived view, missing data reads as "no record").
+      if (route.kind === "timeline") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        const id = decodeIssueNumber(route.rawTarget);
+        if (id === null) {
+          deny(res, 400, t("sandpipe ui：议题号格式不对", "sandpipe ui: bad issue-number format"));
+          return;
+        }
+        let body: string;
+        try {
+          body = JSON.stringify(timelineFor(readTimelineInput(o.root, id, redact), o.now?.() ?? Date.now()));
+        } catch {
+          body = JSON.stringify(emptyTimeline());
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(`${redact(body)}\n`);
         return;
       }
       // 写操作只认 POST（GET 永远不写文件）。 / Writes only take POST (GET never writes files).

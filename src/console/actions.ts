@@ -85,24 +85,27 @@ export type Nonces = ReturnType<typeof createNonces>;
  * /api 路由的解析（server.ts 和 handleAction 共用一份真相）：/api/nonce 是 GET 读；写操作各自认一条路径，
  * 交付 id / 档案名是路径的最后一段（原样字节，decode 在 handleAction 的参数校验里做）；limits/clear 不带档案是
  * 清全部（rawTarget undefined）；#1004 起另有 /api/stuck/:issue 读路由（弹窗取卡住原因与选项）和 /api/decide/:issue
- * 写路由（人工决定）。认不出的路径回 null（server 回 404）。
+ * 写路由（人工决定）；#1030 起另有 /api/timeline/:issue 读路由（议题详情的时间线，请求时现算）。
+ * 认不出的路径回 null（server 回 404）。
  * The /api route parse (one source of truth shared by server.ts and handleAction): /api/nonce is a GET read; each
  * write action names one path whose last segment is the delivery id / profile name (raw bytes, decoded in
  * handleAction's parameter check); limits/clear without a profile clears everything (rawTarget undefined); #1004 adds
  * the /api/stuck/:issue read route (the popup's stuck reason and options) and the /api/decide/:issue write route (the
- * manual decision). An unrecognized path returns null (the server answers 404).
+ * manual decision); #1030 adds the /api/timeline/:issue read route (the issue detail's timeline, computed fresh per
+ * request). An unrecognized path returns null (the server answers 404).
  */
-export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string };
+export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string };
 
 const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide" };
 
 export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/nonce") return { kind: "nonce" };
-  const m = /^\/api\/(?:(cancel|retry|resume|decide)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+))$/.exec(pathname);
+  const m = /^\/api\/(?:(cancel|retry|resume|decide)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+))$/.exec(pathname);
   if (m === null) return null;
   const action = KIND_BY_WORD[m[1] ?? ""];
   if (action !== undefined) return { kind: "action", action, rawTarget: m[2] ?? "" };
   if (m[4] !== undefined) return { kind: "stuck", rawTarget: m[4] };
+  if (m[5] !== undefined) return { kind: "timeline", rawTarget: m[5] };
   return { kind: "action", action: "limits-clear", rawTarget: m[3] };
 }
 

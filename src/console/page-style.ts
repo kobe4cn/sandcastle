@@ -169,6 +169,35 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
    keyboard users can also see which row they're on. */
 tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { background:var(--surface-2); }
 
+/* ---------- 议题时间线（§5：手绘 SVG；颜色只写 token，不写 hex） / Issue timeline (§5: hand-drawn SVG; colors
+   are tokens only, never hex) ---------- */
+/* viewBox 缩放到容器宽（§8 无横向滚动），文字 12px 与正文小字一致。 / The viewBox scales to the container
+   width (§8: no horizontal scroll); text is 12px, matching the body's small text. */
+.tl { width:100%; height:auto; display:block; }
+.tl text { font-size:12px; }
+.tl-lane-name { fill:var(--fg); font-weight:500; }
+.tl-tick, .tl-muted, .tl-total { fill:var(--muted); }
+.tl-sep { stroke:var(--border); stroke-dasharray:3 3; }
+.seg { stroke-width:1; }
+/* 段底色：状态色按 16% 冲进 --surface（浅深两套都够看）；描边用纯状态色。 / Segment grounds: the status color
+   mixed 16% into --surface (reads on both themes); the stroke uses the pure status color. */
+.seg.done { fill:color-mix(in srgb,var(--ok) 16%,var(--surface)); stroke:var(--ok); }
+.seg.running { fill:color-mix(in srgb,var(--running) 16%,var(--surface)); stroke:var(--running); }
+/* 失败：红斜纹（pattern 在客户端脚本里，底 --surface、纹 --action）。 / Failures: the red hatch (the pattern
+   lives in the client script, --surface ground, --action stripes). */
+.seg.fail { fill:url(#tl-hatch); stroke:var(--action); }
+/* 还没轮到的泳道段：虚线空框（§5）。 / A lane's not-yet segment: a dashed empty box (§5). */
+.seg.todo { fill:none; stroke:var(--border); stroke-dasharray:3 3; }
+/* 重试叠放里旧的更淡（§5）。 / Older rows in a retry stack are fainter (§5). */
+.seg.retry-old { opacity:.75; }
+.tl-x { fill:var(--action); font-size:11px; font-weight:600; }
+.tl-att-num { fill:var(--fg); font-size:11px; }
+.tl-att-old { font-size:10px; }
+.tl-live { stroke:var(--running); stroke-dasharray:3 2; stroke-width:1.5; }
+#tl-details { margin-top:10px; }
+#tl-details summary { cursor:pointer; color:var(--muted); }
+#tl-table { margin-top:8px; }
+
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */
 .pulse { animation:pulse 2s infinite; }
