@@ -52,7 +52,7 @@ export function consolePage(): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sandpipe</title>
+<title>Sandcastle</title>
 <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(CONSOLE_FAVICON_SVG)}">
 <script>
 // 主题在首次绘制前就钉好：读 localStorage 里存的选择（主脚本 THEME_KEY 的同一字面量），只认 light / dark，
@@ -88,6 +88,7 @@ try {
 <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
 <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" style="fill:currentColor;stroke:none"/></symbol>
 <symbol id="i-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></symbol>
+<symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
 </defs></svg>
 <div class="app">
 <header class="topbar">
@@ -146,6 +147,14 @@ try {
 </div>
 <p class="lease" id="lease"></p>
 <p class="lease" id="action-msg" role="status"></p>
+<!-- 收件箱（#1007，§1）：总览最上方的「需要你处理」，快照到了才取消 hidden；播报区在卡片外且不 hidden（display:none 会让部分读屏不播）。 / The inbox (#1007, §1): the overview's topmost "needs your attention", hidden until a snapshot arrives; the live region sits outside the card and unhidden (display:none keeps some screen readers from announcing). -->
+<section class="card" id="inbox" hidden>
+<div class="card-head"><h2>${label("需要你处理", "Needs your attention")}</h2></div>
+<p class="lease card-empty" id="inbox-error" hidden></p>
+<ul id="inbox-list"></ul>
+<p class="lease card-empty" id="inbox-empty" hidden></p>
+</section>
+<span id="inbox-live" class="sr-only" aria-live="polite"></span>
 <div class="grid-2" id="overview-grid" hidden>
 <div class="stack">
 <section class="card">
@@ -302,6 +311,22 @@ try {
 <span id="t-fetched" hidden>${label("拉取于", "fetched at")}</span>
 <span id="t-failed" hidden>${label("拉取失败，数据来自", "fetch failed; data from")}</span>
 <span id="t-pending" hidden>${label("尚未拉取", "not fetched yet")}</span>
+<!-- 收件箱（#1007）的文案：类别徽章、主按钮、菜单项、等待与播报前缀、三种空状态原因，都由服务端按终端语言定好。 / The inbox's (#1007) copy: the level badges, the primary button, the menu items, the wait and announcement prefixes and the three empty-state reasons, all decided server-side in the terminal language. -->
+<span id="ib-act" hidden>${label("需要动作", "Needs action")}</span>
+<span id="ib-rem" hidden>${label("提醒", "Reminder")}</span>
+<span id="ib-overdue" hidden>${label("已超时", "Overdue")}</span>
+<span id="ib-open" hidden>${label("打开议题", "Open issue")}</span>
+<span id="ib-openpr" hidden>${label("打开 PR", "Open PR")}</span>
+<span id="ib-copy" hidden>${label("复制议题号", "Copy issue number")}</span>
+<span id="ib-markread" hidden>${label("标为已读", "Mark read")}</span>
+<span id="ib-markunread" hidden>${label("标为未读", "Mark unread")}</span>
+<span id="ib-more" hidden>${label("更多操作", "More actions")}</span>
+<span id="ib-wait" hidden>${label("已等", "waited")}</span>
+<span id="ib-live-pre" hidden>${label("新事项：", "New item: ")}</span>
+<span id="ib-live-wait" hidden>${label("，已等", ", waited")}</span>
+<span id="ib-empty-none" hidden>${label("现在没有等人处理的事：议题卡住、PR 等审或 main 坏了时会出现在这里。", "Nothing is waiting on you: stuck tickets, PRs awaiting review or a broken main will show up here.")}</span>
+<span id="ib-empty-pending" hidden>${label("待办还没拉取过：等下一次拉取（每 2 分钟），或刷新页面。", "The to-do hasn't been fetched yet: wait for the next pull (every 2 minutes) or reload the page.")}</span>
+<span id="ib-empty-nodata" hidden>${label("还没有待办数据：控制台没带待办面板，用 sandpipe ui 启动后再看。", "No to-do data yet: the console runs without a to-do panel; start it with sandpipe ui and come back.")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -670,6 +695,342 @@ function renderTodo(snap) {
     list.appendChild(todoItem(it));
   });
   document.getElementById("todo-empty").hidden = items.length !== 0;
+}
+// 收件箱（#1007，docs/design/console.md §1、§6）：快照待办按通知级别重排——需要动作（stuck、prOpen、
+// mainBroken）在提醒（needsTriage）前、同级等待从长到短；后端 buildTodo 的排序是先超时再时长，不是同一口径，
+// 不直接重用。一行 = 未读点 + 级别徽章 + 一句话（类别 + #号 + 标题）+ 等待时长（过了 24 小时另标「已超时」）
+// + 一个主按钮 + ⋯ 菜单。未读只存浏览器 localStorage（键 sandpipe-console-read，ADR 0020），点主按钮或菜单
+// 「标为已读」即已读。新出现的需要动作项红淡底高亮 3 秒（定时器褪去）并经 aria-live 播报一句；首帧只记录——
+// 刷新页面不能把已有项全闪一遍。标题 / 链接来自 forge（不可信）：一律 textContent，链接只认 safeUrl 过的
+// https://。页面每 2 秒整块重绘：开着的菜单和高亮窗口按行键跨帧保持。
+// The inbox (#1007, docs/design/console.md §1 and §6): the snapshot's to-dos re-sorted by notification level —
+// action (stuck, prOpen, mainBroken) before reminders (needsTriage), longest-waited first within a level; the
+// backend buildTodo's order is overdue-first then duration, a different rule not reused as is. One row = an
+// unread dot + a level badge + one sentence (kind + #n + title) + the wait (past 24 hours an "overdue" flag
+// joins) + one primary button + a ⋯ menu. Unread state lives only in browser localStorage (key
+// sandpipe-console-read, ADR 0020); the primary button or the menu's "mark read" marks it read. A newly seen
+// action-level row flashes a faint red for 3 seconds (a timer fades it) and gets one aria-live sentence; the
+// first frame only records — a page reload must not re-flash everything already there. Titles and links come
+// from the forge (untrusted): textContent only, links only take safeUrl-screened https:// urls. The page
+// redraws wholesale every 2 seconds: an open menu and the flash window both carry across frames by row key.
+var READ_KEY = "sandpipe-console-read";
+var IB = {
+  act: label("ib-act"),
+  rem: label("ib-rem"),
+  overdue: label("ib-overdue"),
+  open: label("ib-open"),
+  openPr: label("ib-openpr"),
+  copy: label("ib-copy"),
+  markRead: label("ib-markread"),
+  markUnread: label("ib-markunread"),
+  more: label("ib-more"),
+  wait: label("ib-wait"),
+  livePre: label("ib-live-pre"),
+  liveWait: label("ib-live-wait"),
+  emptyNone: label("ib-empty-none"),
+  emptyPending: label("ib-empty-pending"),
+  emptyNoData: label("ib-empty-nodata")
+};
+// kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
+// kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
+// prototype-less object: the keys come from the snapshot.
+var LEVEL = Object.create(null);
+LEVEL.stuck = "act";
+LEVEL.prOpen = "act";
+LEVEL.mainBroken = "act";
+LEVEL.needsTriage = "rem";
+// 已读集合（ADR 0020）：localStorage 里的字符串数组（项的身份 kind:issue:pr），坏 JSON / 非数组 / 非字符串
+// 项当空，最多 500 条、超出丢最旧；读写都 try/catch（同主题键的写法），存不进时本次会话内仍然生效。
+// The read set (ADR 0020): a string array in localStorage (a row's identity kind:issue:pr); bad JSON /
+// non-arrays / non-string entries count as empty, capped at 500 with the oldest dropped; reads and writes both
+// try/catch (the theme key's pattern), and when storing fails the state still holds for this visit.
+var readIds = null;
+function loadReads() {
+  if (readIds !== null) return readIds;
+  try {
+    var raw = localStorage.getItem(READ_KEY);
+    var arr = raw === null ? [] : JSON.parse(raw);
+    readIds = Array.isArray(arr) ? arr.filter(function (x) { return typeof x === "string"; }).slice(-500) : [];
+  } catch (e) {
+    readIds = [];
+  }
+  return readIds;
+}
+function saveReads() {
+  try {
+    localStorage.setItem(READ_KEY, JSON.stringify(readIds.slice(-500)));
+  } catch (e) {
+    // 存不进：本次会话内仍然生效。 / Storing failed: the state still holds for this visit.
+  }
+}
+function readKeyOf(it) {
+  return it.kind + ":" + it.issue + ":" + (it.pr ? it.pr.id : "");
+}
+function isReadKey(key) {
+  return loadReads().indexOf(key) >= 0;
+}
+function markReadKey(key, read) {
+  var ids = loadReads();
+  var at = ids.indexOf(key);
+  if (read && at < 0) {
+    ids.push(key);
+    saveReads();
+  } else if (!read && at >= 0) {
+    ids.splice(at, 1);
+    saveReads();
+  }
+}
+// 开着菜单的行键（重绘后保持打开）、还在高亮窗口内的行键 → 出现时刻、行键 → 褪去定时器、首帧见过的行键
+// （首帧全部记下、不高亮不播报）：都是无原型对象，键里有来自快照的议题号。 / The row key whose menu is open
+// (kept across redraws), row keys still inside the flash window → when they appeared, row key → its fade timer,
+// and row keys seen so far (the first frame records everything without flashing or announcing): all
+// prototype-less, keys carry issue numbers from the snapshot.
+var inboxMenuOpen = null;
+var inboxNewAt = Object.create(null);
+var inboxTimers = Object.create(null);
+var inboxSeen = null;
+// 按行键找行：遍历子节点比 data-row-key，不把键拼进任何选择器；行上写的是 focusRow 加了 "inbox:" 前缀的键
+// （不和其他面板撞），这里拿同一个串比。 / Find a row by key: walk the children comparing data-row-key, never
+// splicing the key into a selector; rows carry the "inbox:"-prefixed key focusRow wrote (no clash with other
+// panels), so compare that very string.
+function inboxRowByKey(key) {
+  var list = document.getElementById("inbox-list");
+  for (var i = 0; i < list.children.length; i++) {
+    if (list.children[i].getAttribute("data-row-key") === "inbox:" + key) return list.children[i];
+  }
+  return null;
+}
+// 跨 2 秒重绘保留行内控件焦点（§8：菜单要能 Tab 到达，不能每帧把焦点甩回 body）：重绘前若焦点在某收件箱行的
+// 主按钮 / ⋯ / 菜单项（或行本身，序号记 -1）上，记下行键和它在本行控件里的序号；重绘后按行键找回同一行、
+// focus 同序号控件，找不到就不动。只管收件箱内部，全局 focusedRowKey / restoreRowFocus 的语义不变。
+// Keep in-row control focus across the 2-second redraw (§8: the menu must stay Tab-reachable instead of
+// dropping focus to body every frame): before the redraw, if focus sits on an inbox row's primary button / ⋯ /
+// menu item (or the row itself, index -1), note the row key and that control's index within the row; afterwards
+// find the same row by key and focus the control at that index, leaving things be when it's gone. Inbox-only:
+// the global focusedRowKey / restoreRowFocus semantics stay put.
+var INBOX_CONTROLS = ".ib-primary, .ib-more, .ib-menu button";
+function inboxFocusNow() {
+  var a = document.activeElement;
+  var list = document.getElementById("inbox-list");
+  if (!a || !list || !list.contains(a)) return null;
+  for (var i = 0; i < list.children.length; i++) {
+    var row = list.children[i];
+    if (!row.contains(a)) continue;
+    var rowKey = row.getAttribute("data-row-key");
+    if (!rowKey || rowKey.indexOf("inbox:") !== 0) return null;
+    if (row === a) return { key: rowKey.slice(6), at: -1 };
+    var controls = row.querySelectorAll(INBOX_CONTROLS);
+    for (var j = 0; j < controls.length; j++) {
+      if (controls[j] === a) return { key: rowKey.slice(6), at: j };
+    }
+    return null;
+  }
+  return null;
+}
+function inboxFocusBack(keep) {
+  if (keep === null) return;
+  var row = inboxRowByKey(keep.key);
+  if (!row) return;
+  var c = keep.at < 0 ? row : row.querySelectorAll(INBOX_CONTROLS)[keep.at];
+  if (c && document.activeElement !== c) c.focus();
+}
+function closeInboxMenu(backToTrigger) {
+  var key = inboxMenuOpen;
+  if (key === null) return;
+  inboxMenuOpen = null;
+  if (last) renderInbox(last);
+  if (backToTrigger) {
+    var row = inboxRowByKey(key);
+    var btn = row && row.querySelector(".ib-more");
+    if (btn) btn.focus();
+  }
+}
+function fadeNewInbox(key) {
+  delete inboxNewAt[key];
+  delete inboxTimers[key];
+  var row = inboxRowByKey(key);
+  if (row) row.classList.remove("ib-new");
+}
+function copyIssueNum(n) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(n).catch(function () {});
+  } catch (e) {
+    // 剪贴板不可用：静默失败（§6）。 / No usable clipboard: silent failure (§6).
+  }
+}
+function inboxMenuItem(text, fn, disabled) {
+  var b = document.createElement("button");
+  b.type = "button";
+  b.setAttribute("role", "menuitem");
+  b.textContent = text;
+  if (disabled) b.disabled = true;
+  else b.onclick = fn;
+  return b;
+}
+function inboxRow(it, key) {
+  var act = LEVEL[it.kind] === "act";
+  var issueUrl = safeUrl(it.url);
+  var prUrl = it.pr ? safeUrl(it.pr.url) : null;
+  var usePr = it.kind === "prOpen" && prUrl;
+  var target = usePr ? prUrl : issueUrl;
+  var li = document.createElement("li");
+  li.className = "inbox-row" + (isReadKey(key) ? "" : " unread");
+  var dot = document.createElement("span");
+  dot.className = "ib-dot";
+  dot.setAttribute("aria-hidden", "true");
+  li.appendChild(dot);
+  // 级别徽章（§2：底 10%、描边 30%、文字用 token 本身；图标是三重编码的另一重）。
+  // The level badge (§2: a 10% ground, a 30% border, the token itself as text; the icon is the other leg of the
+  // triple encoding).
+  var badge = document.createElement("span");
+  badge.className = "ib-badge " + (act ? "ib-badge-act" : "ib-badge-rem");
+  badge.appendChild(icon(act ? "i-action" : "i-warn"));
+  badge.appendChild(document.createTextNode(act ? IB.act : IB.rem));
+  li.appendChild(badge);
+  // 一句话（§1：类别 + #号 + 标题）：textContent 只写值。 / One sentence (§1: kind + #n + title): textContent
+  // only ever writes.
+  var main = document.createElement("span");
+  main.className = "ib-main";
+  main.textContent = (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "");
+  li.appendChild(main);
+  var wait = document.createElement("span");
+  wait.className = "ib-wait";
+  if (it.overdue) {
+    var over = document.createElement("span");
+    over.className = "ib-overdue";
+    over.appendChild(icon("i-clock"));
+    over.appendChild(document.createTextNode(IB.overdue));
+    wait.appendChild(over);
+  }
+  var waited = document.createElement("span");
+  waited.textContent = IB.wait + " " + dur(Number(it.waitedMs) || 0);
+  wait.appendChild(waited);
+  li.appendChild(wait);
+  // 一个主按钮（§1：需要动作实心、提醒描边；prOpen 打开 PR、其余打开议题），点击即已读。
+  // One primary button (§1: solid at the action level, outlined for reminders; prOpen opens the PR, the rest the
+  // issue), and clicking marks it read.
+  var actCell = document.createElement("span");
+  actCell.className = "ib-act";
+  var primary = document.createElement("button");
+  primary.type = "button";
+  primary.className = "ib-primary" + (act ? " ib-primary-act" : "");
+  primary.textContent = usePr ? IB.openPr : IB.open;
+  // 没有可用链接（主按钮已禁用）时行上 Enter 也不标已读；标已读后立即重绘，未读点和标签页标题与菜单「标为
+  // 已读」一样当场更新。 / With no usable link (primary disabled) an Enter on the row doesn't mark read either;
+  // after marking, redraw at once so the unread dot and tab title update on the spot like the menu's "mark read".
+  var openTarget = function () {
+    if (!target) return;
+    markReadKey(key, true);
+    if (last) renderInbox(last);
+    window.open(target, "_blank", "noopener");
+  };
+  if (!target) primary.disabled = true;
+  else primary.onclick = openTarget;
+  actCell.appendChild(primary);
+  li.appendChild(actCell);
+  // ⋯ 菜单（§8：role="menu" / menuitem、Esc 关闭并还焦点、图标 aria-hidden、按钮有 aria-label）。
+  // The ⋯ menu (§8: role="menu" / menuitem, Esc closes and hands focus back, icons aria-hidden, the button
+  // carries an aria-label).
+  var more = document.createElement("button");
+  more.type = "button";
+  more.className = "ib-more";
+  more.setAttribute("aria-label", IB.more);
+  more.setAttribute("aria-haspopup", "menu");
+  if (inboxMenuOpen === key) more.setAttribute("aria-expanded", "true");
+  more.appendChild(icon("i-dots"));
+  more.onclick = function () {
+    if (inboxMenuOpen === key) closeInboxMenu(true);
+    else {
+      inboxMenuOpen = key;
+      if (last) renderInbox(last);
+      var first = inboxRowByKey(key);
+      var b = first && first.querySelector(".ib-menu button");
+      if (b) b.focus();
+    }
+  };
+  li.appendChild(more);
+  if (inboxMenuOpen === key) {
+    var menu = document.createElement("div");
+    menu.className = "ib-menu";
+    menu.setAttribute("role", "menu");
+    menu.appendChild(inboxMenuItem(IB.open, function () {
+      closeInboxMenu(false);
+      if (issueUrl) window.open(issueUrl, "_blank", "noopener");
+    }, !issueUrl));
+    menu.appendChild(inboxMenuItem(IB.copy, function () {
+      closeInboxMenu(false);
+      if (isIssueNum(it.issue)) copyIssueNum(String(it.issue));
+    }, !isIssueNum(it.issue)));
+    menu.appendChild(inboxMenuItem(isReadKey(key) ? IB.markUnread : IB.markRead, function () {
+      markReadKey(key, !isReadKey(key));
+      closeInboxMenu(true);
+    }, false));
+    li.appendChild(menu);
+  }
+  focusRow(li, openTarget, "inbox:" + key);
+  if (inboxNewAt[key] !== undefined) li.classList.add("ib-new");
+  return li;
+}
+function renderInbox(snap) {
+  document.getElementById("inbox").hidden = false;
+  var todo = snap.todo;
+  var items = ((todo && todo.items) || []).slice();
+  // 先级别（需要动作在提醒前）、同级等待从长到短（§1）；waitedMs 不是有限数按 0——宁可显示「刚出现」不显
+  // NaN。 / Level first (action before reminders), longest-waited first within a level (§1); a non-finite
+  // waitedMs counts as 0 — "just appeared" beats showing NaN.
+  items.sort(function (a, b) {
+    var ra = LEVEL[a.kind] === "act" ? 0 : 1;
+    var rb = LEVEL[b.kind] === "act" ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    return (Number(b.waitedMs) || 0) - (Number(a.waitedMs) || 0);
+  });
+  var keep = inboxFocusNow();
+  var list = document.getElementById("inbox-list");
+  list.textContent = "";
+  // 新出现的需要动作项（§6）：高亮 3 秒 + aria-live 各播报一句；首帧只记录。播报整句拼接（不 replace），
+  // 标题里的 $ 序列不会被当成替换模式。 / New action-level items (§6): a 3-second flash plus one aria-live
+  // sentence each; the first frame only records. Announcements build the whole sentence by concatenation (no
+  // replace), so a $ sequence in a title never reads as a replacement pattern.
+  var firstFrame = inboxSeen === null;
+  if (firstFrame) inboxSeen = Object.create(null);
+  var announce = [];
+  items.forEach(function (it) {
+    var key = readKeyOf(it);
+    if (!inboxSeen[key]) {
+      inboxSeen[key] = true;
+      if (!firstFrame && LEVEL[it.kind] === "act") {
+        inboxNewAt[key] = Date.now();
+        inboxTimers[key] = setTimeout(function () { fadeNewInbox(key); }, 3000);
+        announce.push(IB.livePre + (TODO_LABEL[it.kind] || it.kind) + " #" + it.issue + " " + (it.title || "") + IB.liveWait + " " + dur(Number(it.waitedMs) || 0));
+      }
+    }
+    list.appendChild(inboxRow(it, key));
+  });
+  inboxFocusBack(keep);
+  if (announce.length > 0) document.getElementById("inbox-live").textContent = announce.join("\\n");
+  // 未读的需要动作项数进标签页标题（§1 的 (N) Sandcastle，0 个只写 Sandcastle）。
+  // The unread action-level count rides the tab title (§1's (N) Sandcastle; with 0 just Sandcastle).
+  var n = 0;
+  items.forEach(function (it) {
+    if (LEVEL[it.kind] === "act" && !isReadKey(readKeyOf(it))) n++;
+  });
+  document.title = n > 0 ? "(" + n + ") Sandcastle" : "Sandcastle";
+  // 空状态写原因（§6）；拉取失败单独一行写在清单前（旧条目照常列出）。
+  // The empty state names its reason (§6); a fetch failure gets its own line ahead of the list (old items still
+  // listed).
+  var empty = document.getElementById("inbox-empty");
+  var failed = !!(todo && todo.error);
+  if (items.length === 0 && !failed) {
+    if (!todo) empty.textContent = IB.emptyNoData;
+    else if (todo.fetchedAt) empty.textContent = IB.emptyNone;
+    else empty.textContent = IB.emptyPending;
+    empty.hidden = false;
+  } else empty.hidden = true;
+  var err = document.getElementById("inbox-error");
+  if (failed) {
+    err.textContent = TODO_META.failed + " " + (todo.fetchedAt || "—") + " " + todo.error;
+    err.hidden = false;
+  } else err.hidden = true;
 }
 // 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（议题号校验过才给 href），这里只渲染；链接仍只认
 // https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。
@@ -1517,6 +1878,7 @@ function show(snap) {
   renderRunning(snap);
   showTables(snap);
   renderTodo(snap);
+  renderInbox(snap);
   renderQueue(snap);
   renderIssues(snap);
   renderBanners(snap);
@@ -1663,6 +2025,10 @@ document.addEventListener("keydown", function (e) {
     return;
   }
   var tgt = e.target;
+  // Esc 先关收件箱的 ⋯ 菜单（§6：Esc 关菜单、焦点回到触发按钮）；菜单没开时是空操作，下面的分支照旧。
+  // Esc first closes the inbox's ⋯ menu (§6: Esc closes a menu, focus back to its trigger); a no-op with no
+  // menu open, and the branch below proceeds as usual.
+  if (e.key === "Escape") closeInboxMenu(true);
   if (e.key === "Escape" || inTextTarget(tgt) || (tgt && tgt.closest && tgt.closest("dialog"))) {
     pendingG = false;
     return;

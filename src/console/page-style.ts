@@ -132,6 +132,49 @@ main button:hover { background:var(--surface-2); }
 .empty b { color:var(--fg); font-size:14px; }
 .empty p { margin:0; line-height:1.6; }
 
+/* ---------- 收件箱（#1007，§1：总览首屏「需要你处理」卡片） / The inbox (#1007, §1: the overview's
+   first-screen "needs your attention" card) ---------- */
+#inbox-list { margin:0; padding:0; list-style:none; }
+/* 行（§3 约 60px）：未读点、徽章、一句话、等待、主按钮、⋯ 六列网格，一句话一列撑满、超长省略；新事项的
+   红淡底要盖过 hover，所以 ib-new 写在 hover 规则之后。 / Rows (§3, ~60px): the unread dot, badge, sentence,
+   wait, primary button and ⋯ as a six-column grid, the sentence stretching and ellipsizing when long; the new
+   item's faint red ground must win over hover, so ib-new sits after the hover rule. */
+.inbox-row { position:relative; display:grid; grid-template-columns:8px auto minmax(0,1fr) auto auto auto; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--border); transition:background 200ms ease-out; }
+.inbox-row:last-child { border-bottom:0; }
+.inbox-row:hover { background:var(--surface-2); }
+.inbox-row.ib-new { background:color-mix(in srgb,var(--action) 14%,var(--surface)); }
+.inbox-row.unread .ib-main { font-weight:600; }
+/* 未读点（§1）：已读就藏掉；「已读 / 未读」的文字还由菜单项承担（§8 不只靠颜色）。 / The unread dot (§1):
+   hidden once read; the menu item's "mark read / unread" wording carries the state in text too (§8: never color
+   alone). */
+.ib-dot { width:8px; height:8px; border-radius:50%; background:var(--running); }
+.inbox-row:not(.unread) .ib-dot { visibility:hidden; }
+.ib-main { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ib-wait { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; white-space:nowrap; }
+/* 超时（§1）：红字加时钟图标。 / Overdue (§1): red text with the clock icon. */
+.ib-overdue { display:inline-flex; align-items:center; gap:4px; color:var(--action); font-weight:600; }
+/* 级别徽章（§2：底 10%、描边 30%、文字用 token 本身；需要动作红、提醒琥珀）。 / Level badges (§2: a 10%
+   ground, a 30% border, the token itself as text; action red, reminders amber). */
+.ib-badge { display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 10px; border-radius:999px; border:1px solid; font-size:12px; white-space:nowrap; justify-self:start; }
+.ib-badge-act { color:var(--action); border-color:color-mix(in srgb,var(--action) 30%,transparent); background:color-mix(in srgb,var(--action) 10%,var(--surface)); }
+.ib-badge-rem { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 30%,transparent); background:color-mix(in srgb,var(--warn) 10%,var(--surface)); }
+/* 主按钮（§1：需要动作实心——底 --fg、字 --bg；提醒描边沿用 main button 的外观）。 / The primary button (§1:
+   solid at the action level — a --fg ground with --bg text; reminders keep the main button's outlined look). */
+.ib-primary-act { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+.ib-primary-act:hover { background:var(--fg); color:var(--bg); }
+main button:disabled { opacity:.5; cursor:not-allowed; }
+/* ⋯ 按钮与菜单（§8：role="menu"，行内右上弹出；阴影用 token 冲透明，不写 rgba）。 / The ⋯ button and its
+   menu (§8: role="menu", popping up inside the row's top right; the shadow mixes a token toward transparency
+   instead of naming an rgba). */
+.ib-more { display:inline-flex; align-items:center; justify-content:center; width:28px; padding:0; }
+.ib-menu { position:absolute; right:12px; top:40px; z-index:10; min-width:180px; padding:4px; background:var(--surface); border:1px solid var(--border-strong); border-radius:8px; box-shadow:0 8px 24px color-mix(in srgb,var(--fg) 18%,transparent); display:flex; flex-direction:column; gap:2px; }
+.ib-menu button { height:30px; padding:0 10px; border:0; border-radius:var(--r); background:transparent; text-align:left; font-size:13px; white-space:nowrap; }
+.ib-menu button:hover { background:var(--surface-2); }
+.ib-menu button:disabled { color:var(--muted); cursor:not-allowed; background:transparent; opacity:.5; }
+/* aria-live 播报区视觉上藏掉但保留给读屏（display:none 会让部分读屏不播）。 / The aria-live region stays
+   invisible to the eye but present for screen readers (display:none keeps some of them from announcing). */
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
+
 /* ---------- 横幅（§6：离线红、数据过期琥珀） / Banners (§6: offline in red, stale data in amber) ---------- */
 .banner { display:flex; flex-direction:column; gap:2px; padding:12px 16px; margin:0 0 16px; border:1px solid; border-radius:8px; font-size:13px; }
 .banner b { font-size:14px; }
@@ -226,6 +269,17 @@ tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { backgr
   .nav a[aria-current="page"] { box-shadow:inset 0 -2px 0 var(--fg); }
   main { padding:12px; }
   .grid-2 { grid-template-columns:1fr; }
+  /* 收件箱行退化为四段（§6：徽章 / 一句话 / 等待与超时 / 整宽主按钮），⋯ 按钮浮在右上角。 / Inbox rows fall
+     back to four stacks (§6: badge / sentence / wait and overdue / a full-width primary button), the ⋯ button
+     floating at the top right. */
+  .inbox-row { grid-template-columns:8px minmax(0,1fr) 28px; grid-template-areas:"dot what more" "dot badge badge" "dot wait wait" "dot act act"; row-gap:6px; }
+  .ib-dot { grid-area:dot; align-self:start; margin-top:6px; }
+  .ib-badge { grid-area:badge; }
+  .ib-main { grid-area:what; white-space:normal; }
+  .ib-wait { grid-area:wait; }
+  .ib-act { grid-area:act; }
+  .ib-act .ib-primary { width:100%; justify-content:center; }
+  .ib-more { grid-area:more; }
 }
 `;
 }
