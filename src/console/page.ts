@@ -4777,17 +4777,20 @@ function loadTrends(days) {
       trEmpty(trLabels(), true, days);
       return;
     }
-    renderTrends(data, days, Math.round(performance.now() - t0));
+    renderTrends(data, days, t0);
   }).catch(function () {
     if (seq !== trendsSeq || visibleRoute !== "route-trends") return;
     trEmpty(trLabels(), true, days);
   });
 }
-function renderTrends(data, days, ms) {
+// t0 是 loadTrends 在 fetch 前取的 performance.now()：空状态填完或两图与数据表都插入之后才算耗时写进
+// data-render-ms（页面侧「1 秒出图」测量，从请求到出图）。ResizeObserver 重画传 null，不覆盖首帧测量值。
+// / t0 is the performance.now() loadTrends took before the fetch: the elapsed time is taken and written to
+// data-render-ms only once the empty state is filled or both figures and tables are inserted (the page-side
+// "drawn within 1s" measurement, request to drawn). The ResizeObserver redraw passes null and never overwrites
+// the first frame's measurement.
+function renderTrends(data, days, t0) {
   var L = trLabels();
-  // 计时写区块属性（页面侧「1 秒出图」测量）。 / The timing lands on the section (the page-side "drawn within
-  // 1s" measurement).
-  document.getElementById("route-trends").setAttribute("data-render-ms", String(ms));
   var has = trHasData(data);
   document.getElementById("tr-kpis").hidden = !has;
   document.getElementById("tr-daily-card").hidden = false;
@@ -4796,6 +4799,7 @@ function renderTrends(data, days, ms) {
   document.getElementById("tr-empty").hidden = has;
   if (!has) {
     document.getElementById("tr-empty-why").textContent = L.emptyNone.split("{n}").join(String(days));
+    if (typeof t0 === "number") document.getElementById("route-trends").setAttribute("data-render-ms", String(Math.round(performance.now() - t0)));
     return;
   }
   var i;
@@ -4805,7 +4809,6 @@ function renderTrends(data, days, ms) {
   // new width.
   trCache = data;
   trCacheDays = days;
-  trCacheMs = ms;
   // 每日折线 + 数据表（新在前）。 / The daily polyline + its table (newest first).
   var dh = document.getElementById("tr-daily-chart");
   dh.textContent = "";
@@ -4832,6 +4835,7 @@ function renderTrends(data, days, ms) {
     for (var kk = 0; kk < cats.length; kk++) cs.push({ text: String(w[cats[kk]]) });
     row(ftb, cs);
   }
+  if (typeof t0 === "number") document.getElementById("route-trends").setAttribute("data-render-ms", String(Math.round(performance.now() - t0)));
 }
 // 宽变窄变时按新宽重画两图（#1046 的同一套做法）：宽度没变（高度变化不算）或拿不到（趋势页还藏着，clientWidth
 // 0）不动；没数据或不在趋势页也不动；没这个 API 的环境退回不重画——首帧已按当时宽画过。trLastW 由 renderTrends
@@ -4844,14 +4848,13 @@ var trRO = null;
 var trLastW = -1;
 var trCache = null;
 var trCacheDays = 30;
-var trCacheMs = 0;
 function trRedrawOnResize() {
   var host = document.getElementById("tr-daily-chart");
   if (host === null) return;
   var w = host.clientWidth;
   if (w === trLastW || !(w > 0)) return;
   if (visibleRoute !== "route-trends" || trCache === null) return;
-  renderTrends(trCache, trCacheDays, trCacheMs);
+  renderTrends(trCache, trCacheDays, null);
 }
 if (typeof ResizeObserver !== "undefined" && trRO === null) {
   trRO = new ResizeObserver(trRedrawOnResize);

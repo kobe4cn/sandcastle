@@ -2045,6 +2045,27 @@ describe("startConsole", () => {
     expect(rbody).toContain('getElementById("tr-daily-body").hidden = !has');
   });
 
+  it("趋势页 data-render-ms 在 SVG 插入完成后才写：从请求到出图都算进去，重画不覆盖首帧测量（#1034 验收标准 2）", () => {
+    const page = consolePage();
+    const r = page.indexOf("function renderTrends(");
+    const rbody = page.slice(r, page.indexOf("\n}", r));
+    const failAppend = rbody.indexOf('getElementById("tr-fail-chart")');
+    const appendAfter = rbody.indexOf("fh.appendChild(", failAppend);
+    expect(failAppend).toBeGreaterThan(-1);
+    expect(appendAfter).toBeGreaterThan(-1);
+    // 最后一次写属性在失败原因图 appendChild 之后（没数据分支的写在前面，按最后一处比）。 / The last attribute
+    // write comes after the failure chart's appendChild (the no-data branch writes earlier, so compare the last).
+    expect(rbody.lastIndexOf('setAttribute("data-render-ms"')).toBeGreaterThan(appendAfter);
+    // loadTrends 只传 t0，不在出图前算好耗时。 / loadTrends passes only t0, never a pre-render elapsed time.
+    const l = page.indexOf("function loadTrends(");
+    const lbody = page.slice(l, page.indexOf("\n}", l));
+    expect(lbody).not.toContain("performance.now() - t0");
+    // ResizeObserver 重画不写测量值。 / The ResizeObserver redraw doesn't write a measurement.
+    const o = page.indexOf("function trRedrawOnResize(");
+    const obody = page.slice(o, page.indexOf("\n}", o));
+    expect(obody).toContain("renderTrends(trCache, trCacheDays, null)");
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
