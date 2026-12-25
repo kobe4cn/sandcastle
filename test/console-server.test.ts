@@ -453,6 +453,98 @@ describe("startConsole", () => {
     expect(fn).not.toContain("innerHTML");
   });
 
+  it("暂停 / 恢复弹窗与入口：后果文案、运行中才出现的勾选框默认不勾、⋯ 菜单与议题页两个入口、提交定格与 cancel=1（#1057 验收标准 3）", () => {
+    const page = consolePage();
+    // 弹窗本体照 decide-dlg：原生 <dialog>，后果说明、错误行、按钮组沿用同一批 class。 / The dialog body
+    // mirrors decide-dlg: a native <dialog>, the consequence sentence, the error line and the buttons reusing the
+    // same classes.
+    expect(page).toContain('<dialog id="pause-dlg" class="dlg" aria-labelledby="pa-heading">');
+    expect(page).toContain('<p class="dc-cons" id="pa-cons"></p>');
+    // 「同时取消当前运行」默认不勾：input 上没有 checked 属性，打开弹窗时脚本再显式复位一次。 / "Also cancel
+    // the current run" starts unchecked: no checked attribute on the input, and the script resets it again on
+    // every open.
+    expect(page).toContain('<label><input type="checkbox" id="pa-cancel"> <span id="pa-run-text"></span></label>');
+    expect(page).not.toContain('id="pa-cancel" checked');
+    expect(page).toContain('document.getElementById("pa-cancel").checked = false;');
+    // 勾选框只在暂停且快照显示有在跑交付时出现（恢复永远不出现）。 / The checkbox only appears when pausing and
+    // the snapshot shows running deliveries (never on resume).
+    expect(page).toContain('document.getElementById("pa-run-wrap").hidden = !(pause && running);');
+    // 文案走隐藏 span（vitest 固定中文）。 / Copy rides the hidden spans (vitest pins Chinese).
+    expect(page).toContain('<span id="pa-title" hidden>暂停 / 恢复议题 {n}</span>');
+    expect(page).toContain('<span id="ib-pause" hidden>暂停议题</span>');
+    expect(page).toContain('<span id="ib-resume" hidden>恢复议题</span>');
+    expect(page).toContain("<span id=\"pa-cons-pause\" hidden>确认后会摘掉议题 #{n} 的人工选中标签：它不再被领取，也会从 pr-open / 等主分支的候选里消失。</span>");
+    expect(page).toContain("<span id=\"pa-cons-resume\" hidden>确认后会把人工选中标签加回议题 #{n}：它恢复被领取。</span>");
+    expect(page).toContain("<span id=\"pa-run\" hidden>同时取消当前运行</span>");
+    expect(page).toContain('<span id="pa-toast-pause" hidden>#{n} 已暂停</span>');
+    expect(page).toContain('<span id="pa-toast-resume" hidden>#{n} 已恢复</span>');
+    // 弹窗文字全走 textContent（议号来自快照 / URL，不可信），{n} 用 split().join() 整串换。 / All dialog text
+    // goes through textContent (the issue number comes from the snapshot / URL, untrusted), {n} swapped whole via
+    // split().join().
+    expect(page).toContain('document.getElementById("pa-heading").textContent = PA.title.split("{n}").join("#" + paIssue);');
+    expect(page).toContain('document.getElementById("pa-cons").textContent = (pause ? PA.consPause : PA.consResume).split("{n}").join("#" + paIssue);');
+    // 入口两处：⋯ 菜单项（文案随 pausedHere 切、议号不过 isIssueNum 就禁用）和议题页按钮（议题在快照里才
+    // 显示）。 / Two entries: the ⋯ menu item (text swapping by pausedHere, disabled unless the number passes
+    // isIssueNum) and the issue-page button (shown only while the issue is in the snapshot).
+    expect(page).toContain('menu.appendChild(inboxMenuItem(pausedHere[String(it.issue)] ? PA.resume : PA.pause, function () {');
+    expect(page).toContain('openPause(String(it.issue), !pausedHere[String(it.issue)]);');
+    expect(page).toContain('<button type="button" id="issue-pause" hidden></button>');
+    expect(page).toContain("paBtn.hidden = !found;");
+    expect(page).toContain("paBtn.textContent = pausedHere[num] ? PA.resume : PA.pause;");
+    // 打开弹窗：议号不过 isIssueNum 不开；运行与否只看快照的 last.running。 / Opening: a number failing
+    // isIssueNum never opens; running-ness reads only the snapshot's last.running.
+    expect(page).toContain("((last && last.running) || []).forEach(function (r) {");
+    expect(page).toContain("if (String(r.issue) === paIssue) running = true;");
+    expect(page).toContain('document.getElementById("pause-dlg").showModal();');
+    // 快照不带标签：恢复入口只认本页记忆 pausedHere，成功暂停记上、成功恢复删掉。 / The snapshot carries no
+    // labels: the resume entry only trusts this page's pausedHere memory, noted on a successful pause and
+    // deleted on a successful resume.
+    expect(page).toContain("var pausedHere = Object.create(null);");
+    expect(page).toContain("if (subPause) pausedHere[subIssue] = true;");
+    expect(page).toContain("else delete pausedHere[subIssue];");
+    // 提交先取一次性 nonce 再 POST 表单（nonce 放 x-sandpipe-nonce 头），cancel=1 只在勾了取消时发。 / A
+    // submit takes a fresh one-time nonce before POSTing the form (the nonce in the x-sandpipe-nonce header),
+    // cancel=1 sent only when the cancellation is ticked.
+    const sub = page.slice(page.indexOf("function submitPause()"), page.indexOf("function showPauseError"));
+    expect(sub.length).toBeGreaterThan(0);
+    expect(sub).toContain('"/api/" + (subPause ? "issue-pause" : "issue-unpause") + "/" + encodeURIComponent(subIssue)');
+    expect(sub).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');
+    expect(sub).toContain('body: subCancel ? "cancel=1" : ""');
+    // 点下定格：subCancel 在置 busy 之前捕获，nonce 回来后不再读勾选框（submitPause 全段只读这一次）。 /
+    // Everything freezes at the click: subCancel captured before busy sets, the checkbox never re-read once the
+    // nonce returns (read exactly once in all of submitPause).
+    expect(sub.indexOf("var subCancel =")).toBeLessThan(sub.indexOf("paBusy = true;"));
+    expect(sub.split('document.getElementById("pa-cancel").checked').length).toBe(2);
+    // 两步请求都先看 r.ok；非 ok 走 r.text() → JSON.parse 取 message（服务端先拒的请求回 text/plain）。 /
+    // Both steps check r.ok first; a non-ok response goes through r.text() → JSON.parse for message (requests
+    // the server turns away first answer text/plain).
+    expect(sub).toContain("if (!r.ok) return pauseFail(r);");
+    expect(sub).toContain("JSON.parse(b)");
+    expect(sub).not.toContain("innerHTML");
+    // 成功后重绘收件箱与议题页（菜单 / 按钮文字当场翻转）并弹确认 toast。 / On success the inbox and the issue
+    // page redraw (the menu's / button's text flips on the spot) and a confirmation toast pops.
+    expect(page).toContain('toast((subPause ? PA.toastPause : PA.toastResume).split("{n}").join("#" + subIssue));');
+  });
+
+  it("暂停 / 恢复弹窗英文文案（#1057）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      // 隐藏 span 过 escapeHtml，撇号是 &#39;，浏览器 textContent 还原成 '。 / The hidden span is HTML-escaped, so
+      // the apostrophe is &#39; in the markup and textContent turns it back into '.
+      expect(page).toContain('<span id="ib-pause" hidden>Pause issue</span>');
+      expect(page).toContain('<span id="ib-resume" hidden>Resume issue</span>');
+      expect(page).toContain('<span id="pa-title" hidden>Pause / resume issue {n}</span>');
+      expect(page).toContain("<span id=\"pa-cons-pause\" hidden>Confirming removes issue #{n}&#39;s human-picked label: it stops being picked up and disappears from the pr-open / awaiting-main candidates.</span>");
+      expect(page).toContain("<span id=\"pa-cons-resume\" hidden>Confirming adds the human-picked label back to issue #{n}; it can be picked up again.</span>");
+      expect(page).toContain("<span id=\"pa-run\" hidden>Also cancel the current run</span>");
+      expect(page).toContain('<span id="pa-toast-pause" hidden>#{n} paused</span>');
+      expect(page).toContain('<span id="pa-toast-resume" hidden>#{n} resumed</span>');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("决定弹窗打回意见：提交定格、busy 锁控件、空白不算正文、焦点进第一张卡、过期响应丢弃（#1008）", () => {
     const page = consolePage();
     // 意见 1：请求体在点下时刻定格。choice / text 先捕获，busy 置位在取 nonce 之前；nonce 回来后拼请求体只用

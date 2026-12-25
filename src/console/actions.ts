@@ -15,6 +15,7 @@ import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge } from "../forge.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
 import { requestCancel, requestRetryResume } from "../ops.ts";
+import { runningDeliveries } from "./run-panel.ts";
 import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
 import { consoleRedactor } from "./redact.ts";
 import { t } from "../term.ts";
@@ -25,18 +26,23 @@ export const NONCE_TTL_MS = 5 * 60_000;
 /** 操作日志（JSONL，每行 {at, action, target, ok, message}）。 / The action log (JSONL, one {at, action, target, ok, message} per line). */
 export const ACTION_LOG_FILE = ".sandcastle/logs/console-actions.jsonl";
 
-/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004). */
-export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide";
+/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004；issue-pause / issue-unpause 是 /api/issue-pause|issue-unpause/:issue，#1057——resume 这个词已被交付恢复占用，不能复用）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004; issue-pause / issue-unpause are /api/issue-pause|issue-unpause/:issue, #1057 — the bare word resume is taken by delivery resume and can't be reused). */
+export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide" | "issue-pause" | "issue-unpause";
 
-/** 人工决定路由的依赖（#1004）：forge 已经过 redactingForge，viewer 是启动时 forge.viewerLogin() 的结果——取不到
- * 身份时整个 decide 不交给 startConsole，路由回 503。refresh 是待办面板的立即刷新，决定成功后才触发。
- * The manual-decision route's deps (#1004): forge has been through redactingForge, viewer is forge.viewerLogin()'s
- * result from startup — when the identity can't be read, decide is never handed to startConsole and the routes
- * answer 503. refresh is the to-do panel's immediate refresh, fired only after a successful decision.
+/** 控制台管理写操作的依赖（#1004 的 DecideDeps 推广成共用形式，#972 后续管理票复用）：forge 已经过
+ * redactingForge，viewer 是启动时 forge.viewerLogin() 的结果——取不到身份时整组不交给 startConsole，路由回 503。
+ * labels 比 decide 多带 picked（暂停 = 摘它、恢复 = 加回，取 project.labels.picked，默认 "Sandcastle"）。
+ * refresh 是待办面板的立即刷新，决定成功后才触发（暂停 / 恢复不触发：标签不改变待办的解析结果）。
+ * The console's management-write deps (DecideDeps from #1004 generalized into a shared shape, reused by #972's later
+ * management tickets): forge has been through redactingForge, viewer is forge.viewerLogin()'s result from startup —
+ * when the identity can't be read, the whole group is never handed to startConsole and the routes answer 503.
+ * labels carries picked beyond decide's two (pause removes it, resume adds it back; project.labels.picked, default
+ * "Sandcastle"). refresh is the to-do panel's immediate refresh, fired only after a successful decision (pause /
+ * resume don't fire it: the label doesn't change what the to-do parses).
  */
-export type DecideDeps = {
+export type ManageDeps = {
   forge: Forge;
-  labels: { stuck: string; readyForHuman: string };
+  labels: { stuck: string; readyForHuman: string; picked: string };
   viewer: string;
   agentLogin?: string;
   refresh?: () => void;
@@ -91,11 +97,11 @@ export type Nonces = ReturnType<typeof createNonces>;
  */
 export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string } | { kind: "timeline"; rawTarget: string } | { kind: "log"; rawTarget: string };
 
-const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide" };
+const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide", "issue-pause": "issue-pause", "issue-unpause": "issue-unpause" };
 
 export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/nonce") return { kind: "nonce" };
-  const m = /^\/api\/(?:(cancel|retry|resume|decide)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
+  const m = /^\/api\/(?:(cancel|retry|resume|decide|issue-pause|issue-unpause)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+)|timeline\/([^/]+)|log\/([^/]+))$/.exec(pathname);
   if (m === null) return null;
   const action = KIND_BY_WORD[m[1] ?? ""];
   if (action !== undefined) return { kind: "action", action, rawTarget: m[2] ?? "" };
@@ -105,11 +111,11 @@ export function matchApiRoute(pathname: string): ApiRoute | null {
   return { kind: "action", action: "limits-clear", rawTarget: m[3] };
 }
 
-/** 一次写操作请求带进来的信息：路由段（server.ts 已按 matchApiRoute 认过）加 Origin / nonce 头（多值头不算带，fail-closed）和限长读到的请求体（只有 decide 用，server.ts 读好传进来）。 / What one write-action request brings: the route segments (already matched via matchApiRoute in server.ts), the Origin / nonce headers (a multi-valued header counts as absent, fail-closed) and the body read up to the limit (decide only; server.ts reads it and passes it in). */
+/** 一次写操作请求带进来的信息：路由段（server.ts 已按 matchApiRoute 认过）加 Origin / nonce 头（多值头不算带，fail-closed）和限长读到的请求体（decide 与 issue-pause 用，server.ts 读好传进来）。 / What one write-action request brings: the route segments (already matched via matchApiRoute in server.ts), the Origin / nonce headers (a multi-valued header counts as absent, fail-closed) and the body read up to the limit (decide and issue-pause use it; server.ts reads it and passes it in). */
 export type ActionCall = { action: ActionName; rawTarget?: string; origin?: string; nonce?: string; form?: string };
 
-/** handleAction 的依赖：nonce 表、控制台自己的端口（Origin 要等于它的地址）和可选的 decide 依赖（没接上时该路由回 503）。 / handleAction's deps: the nonce table, the console's own port (the Origin must equal its address) and the optional decide deps (routes answer 503 without them). */
-export type ActionDeps = { nonces: Nonces; port: number; decide?: DecideDeps };
+/** handleAction 的依赖：nonce 表、控制台自己的端口（Origin 要等于它的地址）和可选的 manage 依赖（decide 与暂停 / 恢复共用，没接上时这些路由回 503）。 / handleAction's deps: the nonce table, the console's own port (the Origin must equal its address) and the optional manage deps (decide and pause / resume share them; those routes answer 503 without). */
+export type ActionDeps = { nonces: Nonces; port: number; manage?: ManageDeps };
 
 /** 接口的返回：HTTP 状态加 {ok, message}（中英文按终端语言）。 / The endpoint's answer: an HTTP status plus {ok, message} (in the terminal language). */
 export type ActionResult = { status: number; body: { ok: boolean; message: string } };
@@ -161,7 +167,7 @@ export const decodeIssueNumber = (raw: string): string | null => {
  * run comment → remove stuck → remove ready-for-human, any throw answers 502 with the message redacted (finish does
  * it), a throw after the comment went out saying it was posted and the labels need removing by hand; on success setImmediate fires the to-do panel's refresh.
  */
-const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult, redact: (s: string) => string): ActionResult => {
+const handleDecide = (call: ActionCall, manage: ManageDeps, target: string, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult, redact: (s: string) => string): ActionResult => {
   const params = new URLSearchParams(call.form ?? "");
   const hasChoice = params.has("choice");
   const hasText = params.has("text");
@@ -183,12 +189,12 @@ const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, fini
     // text 都先只读确认，任一不满足回 409、不写 forge。 / The issue must be awaiting a decision (kobe4cn's PR
     // review): it carries the stuck label, has a trusted stuck comment, and no decision comment follows it — both
     // choice and text confirm this read-only first; any miss answers 409 with no forge write.
-    const labelled = decide.forge.listOpenIssues([decide.labels.stuck]).some((i) => String(i.number) === target);
-    const stuck = labelled ? latestStuck(decide.forge.issueComments(target), stuckLogins(decide.viewer, decide.agentLogin), redact) : undefined;
+    const labelled = manage.forge.listOpenIssues([manage.labels.stuck]).some((i) => String(i.number) === target);
+    const stuck = labelled ? latestStuck(manage.forge.issueComments(target), stuckLogins(manage.viewer, manage.agentLogin), redact) : undefined;
     if (stuck === undefined || !stuck.found || stuck.decided) {
       let why: string;
       if (stuck === undefined) {
-        why = t(`议题 #${target} 没有 ${decide.labels.stuck} 标签`, `issue #${target} has no ${decide.labels.stuck} label`);
+        why = t(`议题 #${target} 没有 ${manage.labels.stuck} 标签`, `issue #${target} has no ${manage.labels.stuck} label`);
       } else if (!stuck.found) {
         why = t(`议题 #${target} 没有可信作者的卡住评论`, `issue #${target} has no stuck comment from a trusted author`);
       } else {
@@ -206,21 +212,75 @@ const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, fini
     } else {
       body = decisionCommentBody({ text });
     }
-    decide.forge.commentIssue(target, body);
+    manage.forge.commentIssue(target, body);
     posted = true;
-    decide.forge.removeLabel(target, decide.labels.stuck);
-    decide.forge.removeLabel(target, decide.labels.readyForHuman);
-    if (decide.refresh !== undefined) setImmediate(decide.refresh);
-    return finish(200, target, true, t(`决定已发到议题 #${target}，${decide.labels.stuck} / ${decide.labels.readyForHuman} 标签已摘掉。`, `The decision was posted to issue #${target}; the ${decide.labels.stuck} / ${decide.labels.readyForHuman} labels were removed.`));
+    manage.forge.removeLabel(target, manage.labels.stuck);
+    manage.forge.removeLabel(target, manage.labels.readyForHuman);
+    if (manage.refresh !== undefined) setImmediate(manage.refresh);
+    return finish(200, target, true, t(`决定已发到议题 #${target}，${manage.labels.stuck} / ${manage.labels.readyForHuman} 标签已摘掉。`, `The decision was posted to issue #${target}; the ${manage.labels.stuck} / ${manage.labels.readyForHuman} labels were removed.`));
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     // 评论发出前后分开说（#1004 评审）：发出后摘标签失败时决定已经生效，只差标签要人手动摘。 / Before and after
     // the comment are told apart (#1004 review): once posted the decision stands, only the labels need removing by hand.
     if (posted) {
-      return finish(502, target, false, t(`决定评论已发出，标签没摘掉，请手动去掉 ${decide.labels.stuck} / ${decide.labels.readyForHuman}：${message}`, `The decision comment was posted but the labels were not removed; remove ${decide.labels.stuck} / ${decide.labels.readyForHuman} by hand: ${message}`));
+      return finish(502, target, false, t(`决定评论已发出，标签没摘掉，请手动去掉 ${manage.labels.stuck} / ${manage.labels.readyForHuman}：${message}`, `The decision comment was posted but the labels were not removed; remove ${manage.labels.stuck} / ${manage.labels.readyForHuman} by hand: ${message}`));
     }
     return finish(502, target, false, t(`决定没有发出去：${message}`, `The decision was not posted: ${message}`));
   }
+};
+
+/**
+ * 暂停 / 恢复分支（#1057）：暂停 = 摘 picked 标签（forge.removeLabel）、恢复 = 加回（forge.addLabel），议题号已
+ * 在 handleAction 里过 decodeIssueNumber。先动标签、再谈取消：标签动不成回 502、什么都没改。暂停时读表单
+ * cancel=1 才取消在跑交付——交付 id 一律不信表单，用 runningDeliveries(root)（磁盘上的交付状态，字段
+ * issue / delivery / phase / startedAt）按议题号现查、逐个 requestCancel(root, 交付 id, { source: "console" })；
+ * 默认（没勾或没带 cancel=1）不写任何取消请求文件。取消写失败（ok:false）回 502 并说明标签已动、取消没写成；
+ * 没有在跑的交付也照常成功。恢复不吃表单（unpause 的 cancel=1 是无效参数，直接忽略，避免把「恢复」误做成
+ * 「取消」）。服务端查到几个就取消几个，不因一个失败停掉其余的。
+ * The pause / resume branch (#1057): pause removes the picked label (forge.removeLabel), resume adds it back
+ * (forge.addLabel); the issue number has already been through decodeIssueNumber in handleAction. Labels move
+ * first, cancellation second: a failed label change answers 502 and nothing else happened. On pause the form's
+ * cancel=1 gates cancelling running deliveries — the delivery ids never come from the form; they are looked up
+ * fresh by issue number via runningDeliveries(root) (the on-disk delivery states, fields issue / delivery / phase /
+ * startedAt) and each one goes through requestCancel(root, delivery id, { source: "console" }); by default (unchecked
+ * or no cancel=1) no cancellation request file is ever written. A failed cancellation write (ok:false) answers 502
+ * saying the label did move but the cancellation didn't; no running deliveries still succeeds. Resume ignores the
+ * form (a cancel=1 on unpause is a dead parameter, dropped on purpose, so "resume" can never be turned into
+ * "cancel"). Every delivery the server finds gets its cancellation; one failure doesn't stop the rest.
+ */
+const handleIssuePause = (root: string, call: ActionCall, manage: ManageDeps, target: string, pause: boolean, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult): ActionResult => {
+  try {
+    if (pause) manage.forge.removeLabel(target, manage.labels.picked);
+    else manage.forge.addLabel(target, manage.labels.picked);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return finish(502, target, false, t(`标签没动成：${message}`, `The label change failed: ${message}`));
+  }
+  // cancel=1 只在暂停时读：恢复不碰表单。 / cancel=1 is only read on pause: resume never touches the form.
+  const wantCancel = pause && new URLSearchParams(call.form ?? "").get("cancel") === "1";
+  if (wantCancel) {
+    // 交付 id 只认服务端磁盘上按议题号查到的，表单里传来的一律不信。 / Only delivery ids the server itself found
+    // on disk by issue number count; anything the form sends is never trusted.
+    const running = runningDeliveries(root).filter((d) => String(d.issue) === target);
+    let cancels = 0;
+    let failMsg = "";
+    for (const d of running) {
+      const r = requestCancel(root, d.delivery, { source: "console" });
+      if (r.ok) cancels++;
+      else if (failMsg === "") failMsg = r.message;
+    }
+    if (failMsg !== "") {
+      return finish(502, target, false, t(`标签已摘掉，但取消请求没写成：${failMsg}`, `The label was removed, but the cancellation request failed: ${failMsg}`));
+    }
+    if (cancels === 0) {
+      return finish(200, target, true, t(`议题 #${target} 已暂停：${manage.labels.picked} 标签已摘掉；没有在跑的交付，无需取消。`, `Issue #${target} paused: the ${manage.labels.picked} label was removed; nothing is running, no cancellation needed.`));
+    }
+    return finish(200, target, true, t(`议题 #${target} 已暂停：${manage.labels.picked} 标签已摘掉；已请求取消 ${cancels} 个在跑交付。`, `Issue #${target} paused: the ${manage.labels.picked} label was removed; cancellation requested for ${cancels} running deliver${cancels === 1 ? "y" : "ies"}.`));
+  }
+  if (pause) {
+    return finish(200, target, true, t(`议题 #${target} 已暂停：${manage.labels.picked} 标签已摘掉，不再被领取。`, `Issue #${target} paused: the ${manage.labels.picked} label was removed and it will not be picked up again.`));
+  }
+  return finish(200, target, true, t(`议题 #${target} 已恢复：${manage.labels.picked} 标签已加回。`, `Issue #${target} resumed: the ${manage.labels.picked} label was added back.`));
 };
 
 /**
@@ -255,18 +315,26 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
   if (call.nonce === undefined || !deps.nonces.take(call.nonce)) {
     return finish(403, "", false, t("一次性 nonce 缺失、无效或已用过，请求被拒。", "The one-time nonce is missing, invalid or already used; the request was refused."));
   }
-  // 人工决定（#1004）：议题号不合格 400；没接上 decide 依赖（项目配置或身份取不到）503；其余在 handleDecide。
-  // The manual decision (#1004): a malformed issue number 400; decide deps missing (project config or identity
-  // unreadable) 503; the rest lives in handleDecide.
-  if (call.action === "decide") {
+  // 人工决定与暂停 / 恢复（#1004、#1057）：议题号不合格 400；没接上 manage 依赖（项目配置或身份取不到）503；
+  // decide 的其余在 handleDecide、暂停 / 恢复的其余在 handleIssuePause。
+  // The manual decision and pause / resume (#1004, #1057): a malformed issue number 400; manage deps missing
+  // (project config or identity unreadable) 503; decide's rest lives in handleDecide, pause / resume's in
+  // handleIssuePause.
+  if (call.action === "decide" || call.action === "issue-pause" || call.action === "issue-unpause") {
     const target = decodeIssueNumber(call.rawTarget ?? "");
     if (target === null) {
       return finish(400, "", false, t("参数格式不对。", "Bad parameter format."));
     }
-    if (deps.decide === undefined) {
-      return finish(503, target, false, t("控制台没有接上人工决定（项目配置或身份取不到）。", "The console has no manual decision wired up (the project config or the identity is unreadable)."));
+    if (deps.manage === undefined) {
+      if (call.action === "decide") {
+        return finish(503, target, false, t("控制台没有接上人工决定（项目配置或身份取不到）。", "The console has no manual decision wired up (the project config or the identity is unreadable)."));
+      }
+      return finish(503, target, false, t("控制台没有接上议题管理操作（项目配置或身份取不到）。", "The console has no issue management wired up (the project config or the identity is unreadable)."));
     }
-    return handleDecide(call, deps.decide, target, finish, redact);
+    if (call.action !== "decide") {
+      return handleIssuePause(root, call, deps.manage, target, call.action === "issue-pause", finish);
+    }
+    return handleDecide(call, deps.manage, target, finish, redact);
   }
   const target: string | null = call.action === "limits-clear" && call.rawTarget === undefined ? "all" : decodeSegment(call.rawTarget ?? "");
   if (target === null) {
