@@ -1,9 +1,9 @@
 // 产物清单的 ed25519 签名（#410，#375 人在评论里决定 1A）：交付落盘清单时用本机密钥签名，`sandpipe inspect`
 // 靠它区分「文件被改」（逐文件 sha256 不符）和「清单被换」（签名不符）。私钥在
 // `<home>/.config/sandpipe/signing/ed25519.key`（0600、目录 0700），首次需要签名时自动生成、之后复用；公钥和
-// 签名随交付记录（`.sandcastle/logs/deliveries/<票>.json` 的 artifacts 项）保存。私钥绝不能进交付记录、日志或
+// 签名随交付记录（`.sandcastle/logs/deliveries/<议题>.json` 的 artifacts 项）保存。私钥绝不能进交付记录、日志或
 // 沙箱——签名只发生在宿主机编排进程里（collectBrowserCheck）。只用 node:crypto，不加依赖；密钥轮换和
-// Sigstore 不在本票范围。签名 / 验签是纯函数，密钥目录可注入，测试不写真的 ~/.config。
+// Sigstore 不在本议题范围。签名 / 验签是纯函数，密钥目录可注入，测试不写真的 ~/.config。
 // Artifact-manifest ed25519 signing (#410, decision 1A from the human comments on #375): the manifest written at
 // delivery time is signed with a local key so `sandpipe inspect` can tell "a file was modified" (a per-file sha256
 // mismatch) from "the manifest was replaced" (a signature mismatch). The private key lives at

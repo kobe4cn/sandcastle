@@ -1,4 +1,4 @@
-// 门槛进度：门槛输出逐行实时写进 .sandcastle/logs/gate-<票号>-<时间戳>.log，并定时打印心跳（已用时间）。
+// 门槛进度：门槛输出逐行实时写进 .sandcastle/logs/gate-<议题号>-<时间戳>.log，并定时打印心跳（已用时间）。
 // 终端不逐行打印门槛输出（run 有多个沙箱并行，会混在一起），只打印日志路径和心跳。
 // 完整输出在这里自己累积：沙箱传了 onLine 后返回的 stdout 可能只剩末尾一段，档位、flaky 要看完整输出。
 //
@@ -75,7 +75,7 @@ export const duration = (ms: number) =>
 /**
  * 门槛结束时的 ⏱ 行：通过且输出含 GATE_FLAKY 时带「有偶发失败」标记（和 main 兜底检查的写法一致），失败时不带。
  * who 只改开头怎么称呼这次门槛（#619）：集成分支的兜底传「`A` 兜底」/ "fallback on `A`" 之类的显示名，
- * 不给时仍是 #票号——兜底的 issueId 是 MAIN_CHECK_ID（"main"，租户后缀 _imain 靠它），不能拿来当分支名显示。
+ * 不给时仍是 #议题号——兜底的 issueId 是 MAIN_CHECK_ID（"main"，租户后缀 _imain 靠它），不能拿来当分支名显示。
  * The ⏱ line when a gate ends: when it passed and the output has GATE_FLAKY, it carries the "flaky failures" marker (same wording as the main fallback check); not on failure.
  * who only changes what the run is called at the head (#619): an integration branch's fallback passes a display name
  * like "`A` fallback" / "fallback on `A`"; without it the #issue-id stays — a fallback's issueId is MAIN_CHECK_ID
@@ -101,7 +101,7 @@ export function guardRefusedLine(issueId: string, reason: string, pr: string): s
 }
 
 /**
- * 门槛被基础设施杀掉（podman 断连等）时的一行：说「没跑成」，不说「失败」，也不计入票的失败。
+ * 门槛被基础设施杀掉（podman 断连等）时的一行：说「没跑成」，不说「失败」，也不计入议题的失败。
  * The line when infrastructure killed the gate (podman disconnected, etc.): says "didn't run", not "failed", and doesn't count against the ticket.
  */
 export function gateInfraLine(issueId: string, reason: string): string {
@@ -135,7 +135,7 @@ export function gateTokenDroppedLine(issueId: string, keys: string[]): string {
 }
 
 /**
- * 门槛依赖的服务连不上时的一行：打出匹配到的那一行，不说「失败」，也不计入票的失败。
+ * 门槛依赖的服务连不上时的一行：打出匹配到的那一行，不说「失败」，也不计入议题的失败。
  * The line when a service the gate depends on is unreachable: prints the matched line, not "failed", and doesn't count against the ticket.
  */
 export function gateEnvLine(issueId: string, line: string): string {
@@ -151,7 +151,7 @@ export function gateResourceLine(issueId: string, line: string): string {
 }
 
 /**
- * 票落地时门槛偶发失败记入了哪些 flaky 票（可能是复用的老票，所以说「记入」）；没有票时返回 undefined，不打。
+ * 议题落地时门槛偶发失败记入了哪些 flaky 议题（可能是复用的老议题，所以说「记入」）；没有议题时返回 undefined，不打。
  * Which flaky tickets the gate's flaky failures were recorded in when the ticket lands (may be reused existing tickets, hence "recorded in"); undefined when there are none, so nothing is printed.
  */
 export function flakyTicketsLine(issueId: string, tickets: string[]): string | undefined {

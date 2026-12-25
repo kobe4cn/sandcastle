@@ -1,6 +1,6 @@
 // test/stuck-action.test.ts —— stuck 通知的「需要你做」段（`src/stuck-action.ts`，纯函数）：
 // 会话上限列分支上已有的提交（超过 STUCK_COMMITS_MAX 条截断并注明一共几条）和分支链接，
-// 要人拍板写去票上评论回复，通用出口只给重来办法；分支链接从票链接推导（GitHub / GitLab / 认不出）。
+// 要人拍板写去议题上评论回复，通用出口只给重来办法；分支链接从议题链接推导（GitHub / GitLab / 认不出）。
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
 import { branchUrlFromIssueUrl, STUCK_COMMITS_MAX, stuckAction } from "../src/stuck-action.ts";
@@ -49,7 +49,7 @@ describe("stuckAction：会话上限（session）", () => {
 });
 
 describe("stuckAction：要人拍板（decision）", () => {
-  it("写明去票上看决定问题并评论回复、去掉 stuck", () => {
+  it("写明去议题上看决定问题并评论回复、去掉 stuck", () => {
     const action = stuckAction({ kind: "decision", stuckLabel: label }, zh);
     expect(action).toBe(["去议题上看 implementer 留的决定问题并评论回复。", "去掉 `sandcastle:stuck`，下一轮会重新调度。"].join("\n"));
   });
@@ -61,12 +61,12 @@ describe("stuckAction：通用重来办法（retry）", () => {
   });
 });
 
-describe("branchUrlFromIssueUrl：从票链接推分支链接", () => {
-  it("GitHub：/issues/<票号> 换成 /tree/<分支>", () => {
+describe("branchUrlFromIssueUrl：从议题链接推分支链接", () => {
+  it("GitHub：/issues/<议题号> 换成 /tree/<分支>", () => {
     expect(branchUrlFromIssueUrl("https://github.com/o/r/issues/670", "sandcastle/issue-670")).toBe("https://github.com/o/r/tree/sandcastle/issue-670");
   });
 
-  it("GitLab：/-/issues/<票号> 换成 /-/tree/<分支>", () => {
+  it("GitLab：/-/issues/<议题号> 换成 /-/tree/<分支>", () => {
     expect(branchUrlFromIssueUrl("https://gitlab.com/o/r/-/issues/670", "feat/x")).toBe("https://gitlab.com/o/r/-/tree/feat/x");
   });
 

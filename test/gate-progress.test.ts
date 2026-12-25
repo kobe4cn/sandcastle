@@ -16,7 +16,7 @@ describe("startGateProgress", () => {
     vi.useRealTimers();
   });
 
-  it("开头打印日志路径，文件名带票号和时间戳", () => {
+  it("开头打印日志路径，文件名带议题号和时间戳", () => {
     const logs: string[] = [];
     const p = startGateProgress({ issueId: "42", logDir: tmp(), now: () => new Date(2026, 0, 2, 3, 4, 5).getTime(), log: (s) => logs.push(s) });
     p.stop();
@@ -190,14 +190,14 @@ describe("gateDoneLine / flakyTicketsLine", () => {
     expect(gateDoneLine("7", "按依赖选门槛用时 3 秒", false, true)).toBe("  ⏱ #7 按依赖选门槛用时 3 秒，失败");
   });
 
-  it("给了 who（兜底对象）时显示它、不出现 #main；不给时仍是 #票号（#619）", () => {
+  it("给了 who（兜底对象）时显示它、不出现 #main；不给时仍是 #议题号（#619）", () => {
     const line = gateDoneLine("main", "完整门槛用时 4 秒", false, false, "acc/br-c 兜底");
     expect(line).toBe("  ⏱ acc/br-c 兜底 完整门槛用时 4 秒，失败");
     expect(line).not.toContain("#main");
     expect(gateDoneLine("main", "完整门槛用时 4 秒", true, false)).toBe("  ⏱ #main 完整门槛用时 4 秒，通过");
   });
 
-  it("记入的票号另打一行；没有票时不打", () => {
+  it("记入的议题号另打一行；没有议题时不打", () => {
     expect(flakyTicketsLine("7", ["#12", "#13"])).toBe("  ⚠ #7 门槛偶发失败已记入 #12、#13");
     expect(flakyTicketsLine("7", [])).toBeUndefined();
   });

@@ -1,6 +1,6 @@
 // main-check：兜底完整测试的按分支计数状态（#603、ADR 0016 + 0013）。
-// 纯函数：旧状态文件照常读、坏文件回落为空、base 与集成分支的计数互不影响；开 main-broken 票前后的
-// 「同一分支已有票」筛选也在这里。文案（标题 / 正文 / 再次失败评论）随 branch 参数带分支名的断言也在本文件。
+// 纯函数：旧状态文件照常读、坏文件回落为空、base 与集成分支的计数互不影响；开 main-broken 议题前后的
+// 「同一分支已有议题」筛选也在这里。文案（标题 / 正文 / 再次失败评论）随 branch 参数带分支名的断言也在本文件。
 import { describe, expect, it } from "vitest";
 import { messages } from "../src/i18n.ts";
 import { defaultTexts } from "../src/profile.ts";
@@ -78,7 +78,7 @@ describe("branchCheck / withBranchCheck", () => {
 
 describe("sameBranchMainBroken", () => {
   const base = "main";
-  // 号即内容：10 是 base 票（不带 branch: 标签）、11/12 是 branch:A、13 是 branch:B、14/15 解析出错
+  // 号即内容：10 是 base 议题（不带 branch: 标签）、11/12 是 branch:A、13 是 branch:B、14/15 解析出错
   const issue = (number: number, labels: string[]) => ({ number, labels });
   const open = [
     issue(10, []),
@@ -89,7 +89,7 @@ describe("sameBranchMainBroken", () => {
     issue(15, ["branch:a..b"]),
   ];
 
-  it("按分支各取对的那几张：base 票只归 base、branch:A 归 A、解析出错的票不算任何分支（AC2）", () => {
+  it("按分支各取对的那几个：base 议题只归 base、branch:A 归 A、解析出错的议题不算任何分支（AC2）", () => {
     expect(sameBranchMainBroken(open, base, base).map((i) => i.number)).toEqual([10]);
     expect(sameBranchMainBroken(open, "A", base).map((i) => i.number)).toEqual([11, 12]);
     expect(sameBranchMainBroken(open, "B", base).map((i) => i.number)).toEqual([13]);

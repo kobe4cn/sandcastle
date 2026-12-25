@@ -313,7 +313,7 @@ describe("N1b 撞限额换档案", () => {
     expect(profile.name).toBe("glm");
     expect(run.stdout).toBe("glm 干完了");
     expect(log.mock.calls.flat().join("\n")).toContain("档案 opus 撞上用量限额");
-    // opus 在别的阶段（所有票共用）也被跳过，直到 06:22Z
+    // opus 在别的阶段（所有议题共用）也被跳过，直到 06:22Z
     const again: string[] = [];
     await m.runWithProfile("review", "#8", async (p) => (again.push(p.name), done()));
     expect(again).toEqual(["sonnet"]);
@@ -538,7 +538,7 @@ describe("N1b 撞限额换档案", () => {
   // #734：第三方端点撞上周 / 月限额时 claude-code 报的是 unrecognized_model，limitPattern 匹配不上——当可疑限额处理。
   // #734: when a third-party endpoint hits its weekly/monthly cap claude-code reports unrecognized_model, which limitPattern can't match — treat it as a suspected limit.
   const UNRECOGNIZED = '[claude-code:unrecognized_model] {"model":"glm-5.3[1m]"}';
-  /** 第一个档案是第三方（ANTHROPIC_BASE_URL）、limitPattern 是票里那句真实配置。 / First profile is third-party (ANTHROPIC_BASE_URL) with the real limitPattern from the ticket. */
+  /** 第一个档案是第三方（ANTHROPIC_BASE_URL）、limitPattern 是议题里那句真实配置。 / First profile is third-party (ANTHROPIC_BASE_URL) with the real limitPattern from the ticket. */
   const suspectedProject = () => {
     project({
       profiles: {
@@ -555,7 +555,7 @@ describe("N1b 撞限额换档案", () => {
   // #957's revised decision (2026-12-23): #734's "suspected limit" stays — a lone unrecognized_model from a third-party
   // profile still goes down the suspected-limit path; the exec disconnect (125 / 137, "no exec session") runs before it,
   // see the ExecDisconnectError cases above.
-  it("第三方档案抛出 unrecognized_model：当可疑限额换下一个，until 是 now+1h，onLimited 的 message 带 ANTHROPIC_DEFAULT_ 提示；第二张票不再碰它（#734）", async () => {
+  it("第三方档案抛出 unrecognized_model：当可疑限额换下一个，until 是 now+1h，onLimited 的 message 带 ANTHROPIC_DEFAULT_ 提示；第二个议题不再碰它（#734）", async () => {
     suspectedProject();
     const tried: string[] = [];
     const hits: { message: string; until: number; resetAt: number | null }[] = [];
@@ -583,7 +583,7 @@ describe("N1b 撞限额换档案", () => {
     expect(log.mock.calls.flat().join("\n")).toContain("疑似限额");
     expect(log.mock.calls.flat().join("\n")).toContain("ANTHROPIC_DEFAULT_");
 
-    // 第二张票（同一阶段再调一次）：glm 按 limits.json 的记录跳过，fn 只见到 opus——档案故障只记一次、不逐票 stuck
+    // 第二个议题（同一阶段再调一次）：glm 按 limits.json 的记录跳过，fn 只见到 opus——档案故障只记一次、不逐个议题 stuck
     // A second ticket (another call for the same phase): glm is skipped by its limits.json record and fn only sees opus — the profile failure is recorded once, no per-ticket stuck
     const again: string[] = [];
     await m.runWithProfile("implement", "#8", async (p) => (again.push(p.name), done()));
@@ -1414,7 +1414,7 @@ describe("N1d 别家档案的环境变量", () => {
 
 // ---------------------------------------------------------------------------
 describe("budget 上下文预算（#824）", () => {
-  // 钩子是兜底值，命令行三个环境变量给容器里的会话（hook 读环境变量留给后一张票）
+  // 钩子是兜底值，命令行三个环境变量给容器里的会话（hook 读环境变量留给后一个议题）
   // The hook holds fallback values; the three command-line env vars go to the session in the container (hook reads env in a later ticket)
   const print = (p: Profile, phase?: (typeof PHASES)[number]) => m.agentFor(p, { GH_TOKEN: "x" }, phase).buildPrintCommand({ prompt: "hi", dangerouslySkipPermissions: true }).command;
 
@@ -2046,7 +2046,7 @@ describe("N1f 用量记录", () => {
     const stopSummary = () => JSON.stringify({ type: "system", subtype: "stop_hook_summary", stopReason: REASON });
     const attachment = () => JSON.stringify({ type: "attachment", attachment: { type: "session_context", content: MARK } });
     const queueOp = () => JSON.stringify({ type: "queue-operation", operation: { prompt: `继续（${MARK}）` } });
-    const firstPrompt = () => JSON.stringify({ type: "user", rowSource: "local", message: { role: "user", content: `票文：数一下 ${MARK}` } });
+    const firstPrompt = () => JSON.stringify({ type: "user", rowSource: "local", message: { role: "user", content: `议题正文：数一下 ${MARK}` } });
     const toolResult = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: text }] } });
     const rec = (lines: string[]) => m.recordUsage("#7", "implement", { stdout: "", iterations: [{ sessionFilePath: file(lines) }] }, "implement", p);
     expect(rec([feedback()]).stopBlocked).toBe(1);
@@ -2161,7 +2161,7 @@ describe("N1f 用量记录", () => {
     expect(warn.mock.calls.flat().join("\n")).toContain("用量没写进 .sandcastle/logs/usage.jsonl");
   });
 
-  it("readUsage：只返回这张票指定 phase 的记录，按文件顺序；坏行和写了一半的末行跳过", () => {
+  it("readUsage：只返回这个议题指定 phase 的记录，按文件顺序；坏行和写了一半的末行跳过", () => {
     const p = profile();
     const empty = { stdout: "", iterations: [] };
     m.recordUsage("41", "prep", empty, "prep-41", p);
@@ -2179,7 +2179,7 @@ describe("N1f 用量记录", () => {
     expect(m.readUsage("41", "prep")).toEqual([]);
   });
 
-  it("readAllUsage：返回全部票的全部记录，按文件顺序；坏行和写了一半的末行跳过", () => {
+  it("readAllUsage：返回全部议题的全部记录，按文件顺序；坏行和写了一半的末行跳过", () => {
     const p = profile();
     const empty = { stdout: "", iterations: [] };
     m.recordUsage("41", "prep", empty, "prep-41", p);

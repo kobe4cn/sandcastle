@@ -10,7 +10,7 @@
 // 读不到配置就跳过，#328），其余只碰本地文件：run.lock 租约（#278 的 readLease / leaseValid）、
 // `.sandcastle/logs/deliveries/` 的当前状态与尝试历史、`.sandcastle/logs/events.jsonl` 的失败事件、产物清单
 // （readManifest / verifyManifest，只读不 prune）。读不回的（文件缺失、JSON 损坏、字段不全）一律按「没有」，
-// 不抛、不打印堆栈——本地视角，业务进度以票上的标记为准。`summarize` 是给测试用的纯汇总：返回结构化结果，
+// 不抛、不打印堆栈——本地视角，业务进度以议题上的标记为准。`summarize` 是给测试用的纯汇总：返回结构化结果，
 // 命令只做格式化；产物清单校验（要逐文件算 sha256）单独放在 `artifactChecks`，status / runs 不为它买单。
 // cancel 是停在跑的尝试：只有「该发请求」这一种结果写一个取消请求文件（`CANCEL_REQUESTS_DIR`，交给控制进程的
 // 扫描定时器消费），其余结果一律不写、只提示——幂等，重复取消无害（#213 的决定）。retry / resume（S10d，#281）同走
@@ -67,9 +67,9 @@ export type AttemptRow = {
 export type OpsSummary = {
   /** run.lock 里的租约和它还有没有效（读不到为 null、无效）。 / The run.lock lease and whether it still holds (null when unreadable). */
   lease: { lease: Lease | null; valid: boolean };
-  /** 每张票当前的交付状态（deliveries/*.json，按票号排）。 / Each ticket's current delivery state (deliveries/*.json, sorted by issue). */
+  /** 每个议题当前的交付状态（deliveries/*.json，按议题号排）。 / Each ticket's current delivery state (deliveries/*.json, sorted by issue). */
   current: DeliveryState[];
-  /** 尝试历史（deliveries/<票>/<交付>-<尝试>.json，按时间序：交付 ID 尾部时间戳、交付 ID、attempt，见 listDeliveryHistory）。 / The attempt history (deliveries/<issue>/<delivery>-<attempt>.json, chronological: the delivery id's tail timestamp, the delivery id, then attempt — see listDeliveryHistory). */
+  /** 尝试历史（deliveries/<议题>/<交付>-<尝试>.json，按时间序：交付 ID 尾部时间戳、交付 ID、attempt，见 listDeliveryHistory）。 / The attempt history (deliveries/<issue>/<delivery>-<attempt>.json, chronological: the delivery id's tail timestamp, the delivery id, then attempt — see listDeliveryHistory). */
   history: AttemptRow[];
   /** events.jsonl 里全部能读的事件（含不属于任何交付的，如 enforce 拒绝启动）。 / Every readable event in events.jsonl (including ones tied to no delivery, e.g. an enforce block). */
   events: FailureEvent[];
@@ -122,7 +122,7 @@ export function summarize(root: string, deps: OpsDeps = {}): OpsSummary {
     lease: { lease, valid: lease !== null && leaseValid(lease, leaseDeps) },
     current: listCurrentDeliveries(root),
     history: listDeliveryHistory(root).map((state) => {
-      // 只挂票、交付、尝试号都对得上的；没带尝试号的事件（如有）留给 inspect 按交付整段看。
+      // 只挂议题、交付、尝试号都对得上的；没带尝试号的事件（如有）留给 inspect 按交付整段看。
       // Only events matching the issue, delivery and attempt attach; one without an attempt number (if any) is left for inspect's whole-delivery view.
       const mine = events.filter((e) => e.issue === state.issue && e.delivery === state.delivery && e.attempt === state.attempt);
       return { state, events: mine, lastFailureClass: mine.at(-1)?.class };
@@ -193,7 +193,7 @@ function leaseLines(l: { lease: Lease | null; valid: boolean }, otherHost: boole
 }
 
 /**
- * 每张票当前的交付 / 尝试 / 阶段 / 结果（status 的票清单）。 / Each ticket's current delivery / attempt /
+ * 每个议题当前的交付 / 尝试 / 阶段 / 结果（status 的议题清单）。 / Each ticket's current delivery / attempt /
  * phase / result (status's ticket list).
  */
 function currentLines(current: DeliveryState[]): string[] {
@@ -201,13 +201,13 @@ function currentLines(current: DeliveryState[]): string[] {
   return current.map((d) => `  #${d.issue} ${t("交付", "delivery")} ${d.delivery} ${t("尝试", "attempt")} ${d.attempt}/${d.attempts} ${t("阶段", "phase")} ${d.phase} ${d.phaseResult}`);
 }
 
-/** 一次尝试一行：票号、交付 ID、尝试号、阶段、结果、最后一条失败事件的类别。 / One attempt per line: issue, delivery id, attempt, phase, result, and the last failure event's class. */
+/** 一次尝试一行：议题号、交付 ID、尝试号、阶段、结果、最后一条失败事件的类别。 / One attempt per line: issue, delivery id, attempt, phase, result, and the last failure event's class. */
 function attemptLine(row: AttemptRow): string {
   const cls = row.lastFailureClass ?? "-";
   return `  #${row.state.issue} ${row.state.delivery} ${t("尝试", "attempt")} ${row.state.attempt} ${row.state.phase} ${row.state.phaseResult} ${t("失败类别", "failure class")} ${cls}`;
 }
 
-/** 在跑的一行：张数 + 每张「#票 阶段」。 / The running line: the count plus each "#issue phase". */
+/** 在跑的一行：张数 + 每张「#议题 阶段」。 / The running line: the count plus each "#issue phase". */
 function runningLine(running: Metrics["running"]): string {
   if (running.length === 0) return t("  在跑 0 张", "  Running 0");
   const xs = running.map((r) => `#${r.issue} ${r.phase}`);
@@ -215,7 +215,7 @@ function runningLine(running: Metrics["running"]): string {
 }
 
 /**
- * 排队的一行：有快照时列票号并注明「截至 <快照时刻>」（快照里没排队的写「没有」）；没有快照写「不知道」——
+ * 排队的一行：有快照时列议题号并注明「截至 <快照时刻>」（快照里没排队的写「没有」）；没有快照写「不知道」——
  * 队列只有控制进程知道，快照读不回时不显示成空队列，那会是谎话。
  * The queue line: with a snapshot, the ticket numbers noted "as of <snapshot moment>" ("none" when the snapshot's queue
  * is empty); without one, "unknown" — the queue is known only to the control process, and showing an empty queue when
@@ -229,7 +229,7 @@ function queueLine(queued: string[], snapshotAt: string | null): string {
 }
 
 /**
- * 全局视图一段（#396，#374 子票 3）：在跑 / 排队 / 最近 24 小时的合并与 stuck / 按类别的失败分布（类别经
+ * 全局视图一段（#396，#374 子议题 3）：在跑 / 排队 / 最近 24 小时的合并与 stuck / 按类别的失败分布（类别经
  * classText 按界面语言显示）/ 平均耗时（gate-progress 的 duration：不到一分钟秒、否则分钟）/ 当天 token /
  * forge 额度（#870：逐项 remaining/limit，最早重置时刻取全部项里最小的 reset；快照没有 quota 或为空数组时
  * 不出这一行）。数据全来自 summarize 的 metrics（collectMetrics 只读本地），没有的项写「没有」。
@@ -266,7 +266,7 @@ function globalLines(m: Metrics, snapshotAt: string | null): string[] {
 }
 
 /**
- * `sandpipe status`：控制进程租约（有没有有效的控制进程、pid、host、最后心跳，本机还是其他机器）+ 每张票当前的
+ * `sandpipe status`：控制进程租约（有没有有效的控制进程、pid、host、最后心跳，本机还是其他机器）+ 每个议题当前的
  * 交付 / 尝试 / 阶段 / 结果 + 全局视图一段（在跑 / 排队 / 24 小时合并 / stuck / 失败分布 / 平均耗时 / 当天 token，
  * #396）。`--json` 把这些收成一个 JSON 对象（collectMetrics 的字段——avgTicketMs 没有时写 null、quota 没有
  * 时写 null，键一直在——加 lease / otherHost / snapshotAt）一口气输出，前面不打任何行；两种输出都只调一次
@@ -286,10 +286,10 @@ export function status(args: readonly string[], root = process.cwd(), deps: OpsD
     return;
   }
   const lines = [
-    t("本地视角：只读本地文件，业务进度以票上的标记为准（ADR 0009）。", "Local view: local files only; business progress is what the marks on the tickets say (ADR 0009)."),
+    t("本地视角：只读本地文件，业务进度以议题上的标记为准（ADR 0009）。", "Local view: local files only; business progress is what the marks on the tickets say (ADR 0009)."),
     t("控制进程租约：", "Control-process lease:"),
     ...leaseLines(s.lease, s.otherHost),
-    t("票（当前的交付 / 尝试 / 阶段 / 结果）：", "Tickets (current delivery / attempt / phase / result):"),
+    t("议题（当前的交付 / 尝试 / 阶段 / 结果）：", "Tickets (current delivery / attempt / phase / result):"),
     ...currentLines(s.current),
     ...globalLines(s.metrics, s.snapshotAt),
   ];
@@ -439,7 +439,7 @@ export function nextActions(current: DeliveryState | null, id: string, leaseVali
     else if (d === "already") out.push(kind === "retry" ? t("（已请求重试）", "(retry requested)") : t("（已请求恢复）", "(resume requested)"));
   }
   if (out.length > 0) return out.join(", ");
-  if (current === null || current.delivery !== id) return t("无（不是这张票的当前交付）", "none (not the ticket's current delivery)");
+  if (current === null || current.delivery !== id) return t("无（不是这个议题的当前交付）", "none (not the ticket's current delivery)");
   if (current.phase === "ended") return t("无（交付已结束）", "none (the delivery has ended)");
   return t("无", "none");
 }
@@ -451,7 +451,7 @@ export const CANCEL_REQUESTS_DIR = ".sandcastle/logs/requests";
  * cancel 的判定（纯函数，S10c，#280）：找不到交付 → `absent`（退出码 1）；当前状态已是别的交付（有更新的）、
  * 已结束（phase 为 ended）、已取消（phaseResult 为 cancelled）或请求文件已存在 → `already`（幂等：退出码 0、
  * 不写）；租约无效（没有在跑的控制进程）→ `idle`（退出码 0、不写）；其余 → `request`（写请求文件）。current
- * 读不回（null）不满足任何 already 条件、照常往下判——写出的请求文件对不上在跑的票时会被控制进程的扫描删掉，无害。
+ * 读不回（null）不满足任何 already 条件、照常往下判——写出的请求文件对不上在跑的议题时会被控制进程的扫描删掉，无害。
  * The cancel decision (pure, S10c, #280): no such delivery → `absent` (exit 1); the current state is another delivery
  * (a newer one), ended (phase ended), cancelled (phaseResult cancelled), or the request file already exists → `already`
  * (idempotent: exit 0, no write); an invalid lease (no control process running) → `idle` (exit 0, no write); otherwise
@@ -523,9 +523,9 @@ export function requestCancel(root: string, id: string, o: { source?: string; de
 
 /**
  * `sandpipe cancel <交付 ID>`（S10c，#280）：停这个交付的当前尝试、保留证据（分支、产物、日志、交付状态都不删；worktree
- * 有未提交改动才留，干净的由库回收）。照 inspect 的读法找票号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
+ * 有未提交改动才留，干净的由库回收）。照 inspect 的读法找议题号（history 里同一交付的第一行），当前状态用 readDeliveryState、租约用
  * summarize 的判定，交给 `cancelDecision` 出结果；只有 `request` 写请求文件（原子写、内容含请求时间），由控制
- * 进程的扫描定时器消费——abort 该票的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。#685 起主体是 `requestCancel`（与控制台共用），这里只取参数和打印。
+ * 进程的扫描定时器消费——abort 该议题的 AbortController，中止后由 start 的取消分支收尾。不连 forge、不加载项目配置。#685 起主体是 `requestCancel`（与控制台共用），这里只取参数和打印。
  * `sandpipe cancel <delivery id>` (S10c, #280): stop this delivery's current attempt, keeping the evidence (branch,
  * artifacts, logs and the delivery state are all kept; the worktree stays only with uncommitted changes, a clean one is reclaimed by the library). The issue is found as inspect does (the first history
  * row of the same delivery), the current state via readDeliveryState and the lease via summarize's verdict, all handed
@@ -545,9 +545,9 @@ export type RequestKind = "retry" | "resume";
 /**
  * retry / resume 的判定（纯函数，S10d，#281）：找不到交付或当前状态读不回 → `notCurrent` 一类里按 absent / notCurrent
  * 拒绝（退出码 1，消费请求要拿当前状态做变换，读不回时写了也会被控制进程删掉）；已结束（phase ended，retry 同样拒绝，
- * 本票的 decided 评论 5）→ `ended`；resume 还要求阶段是允许的检查点（CRASH_POINTS：implement / review / gate / pr），
+ * 本议题的 decided 评论 5）→ `ended`；resume 还要求阶段是允许的检查点（CRASH_POINTS：implement / review / gate / pr），
  * 否则 `notCheckpoint`；正在跑（租约有效 + phaseResult running + 没 pending——pending 表示请求已消费、还没开工，
- * 本票的 decided 评论 3 的近似判断）→ `running`（提示先 cancel）；请求文件已在 → `already`（幂等：退出码 0、不写）；
+ * 本议题的 decided 评论 3 的近似判断）→ `running`（提示先 cancel）；请求文件已在 → `already`（幂等：退出码 0、不写）；
  * 其余 → `request`（写请求文件）。租约无效不算正在跑也不挡写：请求由正在跑的控制进程或下一次 sandpipe run 消费。
  * The retry / resume decision (pure, S10d, #281): no such delivery, or an unreadable current state → refused as absent /
  * notCurrent (exit 1 — consuming the request transforms that state, and one that can't be read is deleted by the control
@@ -621,7 +621,7 @@ export function requestRetryResume(kind: RequestKind, root: string, id: string, 
       writeJsonAtomic(requestFile, body);
       return { ok: true, message: `${kind === "retry"
         ? t(`已请求重试交付 ${id}：控制进程（正在跑的，或下一次 sandpipe run）会为它开一次新尝试，旧尝试的记录保留。`, `Retry of delivery ${id} requested: the control process (the running one, or the next sandpipe run) opens a new attempt for it, keeping the previous attempt's records.`)
-        : t(`已请求恢复交付 ${id}：控制进程（正在跑的，或下一次 sandpipe run）按现有恢复路径继续，尝试号不变。`, `Resume of delivery ${id} requested: the control process (the running one, or the next sandpipe run) continues on the existing resume path, attempt number unchanged.`)}\n${t(`若票带 sandcastle:stuck，需先手动去掉标签，否则这张票不会被调度、请求会一直挂着。`, `If the ticket carries sandcastle:stuck, remove the label by hand first; otherwise it's never scheduled and the request just waits.`)}` };
+        : t(`已请求恢复交付 ${id}：控制进程（正在跑的，或下一次 sandpipe run）按现有恢复路径继续，尝试号不变。`, `Resume of delivery ${id} requested: the control process (the running one, or the next sandpipe run) continues on the existing resume path, attempt number unchanged.`)}\n${t(`若议题带 sandcastle:stuck，需先手动去掉标签，否则这个议题不会被调度、请求会一直挂着。`, `If the ticket carries sandcastle:stuck, remove the label by hand first; otherwise it's never scheduled and the request just waits.`)}` };
     }
   }
 }
@@ -640,7 +640,7 @@ export function retry(args: readonly string[], root = process.cwd(), deps: OpsDe
 }
 
 /**
- * `sandpipe resume <交付 ID>`（S10d，#281）：先验证本地状态（交付存在、是这张票的当前交付、没结束、阶段是允许的检查点、
+ * `sandpipe resume <交付 ID>`（S10d，#281）：先验证本地状态（交付存在、是这个议题的当前交付、没结束、阶段是允许的检查点、
  * 没在跑），通过才写 `resume-<交付 ID>` 请求文件，控制进程消费后按现有恢复路径继续，尝试号不变；不写 forge、不改标签。
  * `sandpipe resume <delivery id>` (S10d, #281): validate the local state first (the delivery exists, is this ticket's
  * current one, hasn't ended, sits at an allowed checkpoint, and isn't running); only then write a `resume-<delivery id>`

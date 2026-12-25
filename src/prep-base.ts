@@ -1,10 +1,10 @@
 // prep / plan 的专用基线分支（#844，取代 #832 的宿主机基线门）：prep 沙箱此前挂宿主机工作区（本地 HEAD），
-// 人在宿主机上切分支、留未推送提交、本地 main 落后都会挡住开新票。改为和 build 一个口径、固定读 origin/main：
+// 人在宿主机上切分支、留未推送提交、本地 main 落后都会挡住开新议题。改为和 build 一个口径、固定读 origin/main：
 // 库里维护一个 sandcastle/prep-base 分支，每轮调度 fetch 后由 resetPrepBase 硬重置到 BASE_REF，prep 的
 // sandcastle.run 用 branchStrategy=branch 让库在它上面建读源 worktree（库自己建、结束自己删；cwd 仍是项目
-// 根——.env、logs、镜像名都跟着它走）。分支名带 sandcastle/ 前缀但不匹配任何票分支名单：清理只认
+// 根——.env、logs、镜像名都跟着它走）。分支名带 sandcastle/ 前缀但不匹配任何议题分支名单：清理只认
 // sandcastle/issue-*（src/main.ts 的 cleanupClosedIssues、src/promote.ts、src/todo.ts），prep 不提交也不 push，
-// 不会被当成票分支。
+// 不会被当成议题分支。
 // The dedicated baseline branch for prep / plan (#844, replacing #832's host baseline gate): prep sandboxes used to
 // mount the host's working tree (local HEAD), so a branch switch, unpushed commits or a behind local main on the
 // host all blocked new tickets. Aligned with build, prep now always reads origin/main: sandpipe keeps a

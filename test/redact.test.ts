@@ -132,7 +132,7 @@ describe("redactingForge", () => {
     wrapped.createIssue({ title: `标题 ${TOKEN}`, body: `正文 ${TOKEN}`, labels: [] });
     wrapped.editIssueBody("7", `正文 ${TOKEN}`);
     wrapped.commentIssue("7", `评论 ${TOKEN}`);
-    wrapped.closeIssue("7", `关票评论 ${TOKEN}`);
+    wrapped.closeIssue("7", `关议题评论 ${TOKEN}`);
     wrapped.createPr({ base: "main", head: "b", title: `标题 ${TOKEN}`, body: `正文 ${TOKEN}`, attachments: [] });
     wrapped.editPrBody("9", `正文 ${TOKEN}`);
     wrapped.commentPr("9", `评论 ${TOKEN}`);

@@ -1,5 +1,5 @@
 // verify 阶段的触发判定（ADR 0019）：浏览器验收从 implement 搬进独立的 verify 会话后，
-// implement 结束时决定这张票要不要起 verify；verify 不通过时怎么从 RESULT.md 里挑出失败项、评审 revise 改没改到
+// implement 结束时决定这个议题要不要起 verify；verify 不通过时怎么从 RESULT.md 里挑出失败项、评审 revise 改没改到
 // 页面、最终结论在 land 要不要挡合并（#775）。触发判定只决定跑不跑 verify，不在 protectedPaths 里。
 // The trigger for the verify phase (ADR 0019): after the browser check moved out of implement into its own verify
 // session, this decides at the end of implement whether the ticket gets one; how failing items are picked from
@@ -18,9 +18,9 @@ const FAILED = /❌|⚠|未验/;
 const NOT_COMPLETED = "verify 没有完成验收（没有 RESULT.md / 没输出 VERIFIED）";
 
 /**
- * 这张票是不是「页面票」、implement 之后要起一次 verify 会话：项目开了浏览器验收（PROJECT.md 有「浏览器验收」一节），
- * 并且票里写了 Browser check，或 implement 的 diff 命中 `browser.pagePaths`。diff 取不到（undefined）也算（fail-closed，
- * 与 browserStale 同口径）：宁可多跑一次 verify，不让改了页面的票漏掉浏览器验收。项目没开浏览器验收时一律 false，
+ * 这个议题是不是「页面议题」、implement 之后要起一次 verify 会话：项目开了浏览器验收（PROJECT.md 有「浏览器验收」一节），
+ * 并且议题里写了 Browser check，或 implement 的 diff 命中 `browser.pagePaths`。diff 取不到（undefined）也算（fail-closed，
+ * 与 browserStale 同口径）：宁可多跑一次 verify，不让改了页面的议题漏掉浏览器验收。项目没开浏览器验收时一律 false，
  * verify 提示词也渲染为空。
  * Whether the ticket is a "page ticket" that gets one verify session after implement: the project has browser checks on
  * (PROJECT.md holds a Browser check section), and either the ticket carries a Browser check or implement's diff hits
@@ -30,7 +30,7 @@ const NOT_COMPLETED = "verify 没有完成验收（没有 RESULT.md / 没输出 
  */
 export function isPageTicket(o: {
   hasBrowser: boolean;
-  /** 票正文有没有 `- **Browser check**`（main.ts 的 ticketHasBrowserCheck）。 / Whether the ticket body has `- **Browser check**` (ticketHasBrowserCheck in main.ts). */
+  /** 议题正文有没有 `- **Browser check**`（main.ts 的 ticketHasBrowserCheck）。 / Whether the ticket body has `- **Browser check**` (ticketHasBrowserCheck in main.ts). */
   browserCheck?: boolean;
   /** implement 相对目标分支的改动文件；取不到为 undefined。 / The files implement changed against the target branch; undefined when unreadable. */
   changed: string[] | undefined;
@@ -71,11 +71,11 @@ export function revisePagesHit(changed: string[] | undefined, pagePaths: RegExp[
 
 /**
  * verify 的最终结论要不要挡自动合并（ADR 0019，#775 PR 验收 must-fix 1、复验 must-fix 1）：main.ts 的 verifyLoop
- * 把最后一轮 verifyFailures 的「失败项为空」存成 Reviewed.verifyPassed，并随评审标记落盘。页面票（land 按最终 diff
- * 与票上的 Browser check 用 isPageTicket 的口径重判）在结论不是 true 时都挡、留 PR 给人：false 是用完轮数仍有 ❌ /
+ * 把最后一轮 verifyFailures 的「失败项为空」存成 Reviewed.verifyPassed，并随评审标记落盘。页面议题（land 按最终 diff
+ * 与议题上的 Browser check 用 isPageTicket 的口径重判）在结论不是 true 时都挡、留 PR 给人：false 是用完轮数仍有 ❌ /
  * ⚠ / 「未验」项或没收尾（没输出 VERIFIED 时 RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到）；undefined 是
- * 恢复路径的老标记没存过这个字段——只写了 Browser check、diff 又没命中 pagePaths 的票 browserStale 也不成立，
- * 不挡会被自动合并，所以按没通过算（fail-closed）。非页面票 verify 没跑过，不挡。
+ * 恢复路径的老标记没存过这个字段——只写了 Browser check、diff 又没命中 pagePaths 的议题 browserStale 也不成立，
+ * 不挡会被自动合并，所以按没通过算（fail-closed）。非页面议题 verify 没跑过，不挡。
  * Whether verify's final verdict must block the auto-merge (ADR 0019, #775 PR acceptance must-fix 1 and re-review
  * must-fix 1): verifyLoop in main.ts stores "the last round's verifyFailures is empty" as Reviewed.verifyPassed and
  * persists it with the review marker. A page ticket (re-judged at land from the final diff and the ticket's Browser

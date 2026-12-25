@@ -47,7 +47,7 @@ afterEach(() => {
   process.exitCode = undefined;
 });
 
-/** 集成分支：从 origin/main 切出、两条带票号的提交、推回远端（work 回到 main）。 / An integration branch: cut from origin/main, two commits carrying ticket refs, pushed back (work returns to main). */
+/** 集成分支：从 origin/main 切出、两条带议题号的提交、推回远端（work 回到 main）。 / An integration branch: cut from origin/main, two commits carrying ticket refs, pushed back (work returns to main). */
 const integration = () => {
   git(work, "checkout", "-qb", B, "origin/main");
   commitMsg(work, "f1", "实现 A（#12）");
@@ -67,7 +67,7 @@ type Setup = {
   issues?: Record<string, { title: string; body: string }>;
 };
 
-/** 记录写调用的假 forge：mergePr / addLabel 也记录——用例断言它们从不被调（本票红线）。 / A fake forge recording write calls: mergePr / addLabel are recorded too — cases assert they are never called (this ticket's red line). */
+/** 记录写调用的假 forge：mergePr / addLabel 也记录——用例断言它们从不被调（本议题红线）。 / A fake forge recording write calls: mergePr / addLabel are recorded too — cases assert they are never called (this ticket's red line). */
 function fakeForge(setup: Setup = {}) {
   const calls = {
     createPr: [] as { base: string; head: string; title: string; body: string }[],
@@ -118,7 +118,7 @@ const noWrites = (forge: ReturnType<typeof fakeForge>, errorPath = false) => {
 // ---- 纯函数 ---- / ---- Pure functions ----
 
 describe("ticketRefs", () => {
-  it("从提交信息里抽 #n 候选票号、去重、按首次出现排序", () => {
+  it("从提交信息里抽 #n 候选议题号、去重、按首次出现排序", () => {
     const log = "修复 A（closes #12）\n\n正文提到 #13 和 #12\n实现 B（#13）\n";
     expect(ticketRefs(log)).toEqual(["12", "13"]);
   });
@@ -131,24 +131,24 @@ describe("ticketRefs", () => {
 describe("promoteBody", () => {
   const m = messages("zh");
   const tickets = [
-    { id: "12", title: "票十二", pr: "34" },
-    { id: "13", title: "票十三", pr: "35" },
+    { id: "12", title: "议题十二", pr: "34" },
+    { id: "13", title: "议题十三", pr: "35" },
   ];
 
-  it("正文有小节标题、票行（票号、标题、各自的 PR）和相对 baseBranch 的提交数", () => {
+  it("正文有小节标题、议题行（议题号、标题、各自的 PR）和相对 baseBranch 的提交数", () => {
     const body = promoteBody(tickets, 3, "main", m);
     expect(body).toContain("## 本分支合入的议题");
-    expect(body).toContain("- #12 票十二（PR #34）");
-    expect(body).toContain("- #13 票十三（PR #35）");
+    expect(body).toContain("- #12 议题十二（PR #34）");
+    expect(body).toContain("- #13 议题十三（PR #35）");
     expect(body).toContain("`main`");
     expect(body).toContain("3");
   });
 
-  it("正文只写 #n，不写 Closes #n（这些票已由 Sandcastle 关掉）", () => {
+  it("正文只写 #n，不写 Closes #n（这些议题已由 Sandcastle 关掉）", () => {
     expect(promoteBody(tickets, 2, "main", m)).not.toMatch(/closes/i);
   });
 
-  it("没识别到票时写明，提交数仍在", () => {
+  it("没识别到议题时写明，提交数仍在", () => {
     const body = promoteBody([], 2, "main", m);
     expect(body).toContain("没识别到");
     expect(body).toContain("2");
@@ -158,7 +158,7 @@ describe("promoteBody", () => {
 // ---- 编排 ---- / ---- Orchestration ----
 
 describe("promote", () => {
-  it("首次：开 PR，base 是 baseBranch、head 是集成分支，正文含核实过的票列表与提交数（AC1）", async () => {
+  it("首次：开 PR，base 是 baseBranch、head 是集成分支，正文含核实过的议题列表与提交数（AC1）", async () => {
     integration();
     const forge = fakeForge({
       // #14 的已合并 PR base 是 main：不是从这个集成分支合进来的，不算；#99 没有 merged PR，也不算。
@@ -166,9 +166,9 @@ describe("promote", () => {
       merged: { "sandcastle/issue-12": "34", "sandcastle/issue-13": "35", "sandcastle/issue-14": "36" },
       prs: { "34": { base: B }, "35": { base: B }, "36": { base: "main" } },
       issues: {
-        "12": { title: "票十二", body: "" },
-        "13": { title: "票十三", body: "" },
-        "14": { title: "票十四", body: "" },
+        "12": { title: "议题十二", body: "" },
+        "13": { title: "议题十三", body: "" },
+        "14": { title: "议题十四", body: "" },
       },
     });
     const r = await promote([B], { forge, loadProject: fakeLoad({}) });
@@ -177,8 +177,8 @@ describe("promote", () => {
     expect(forge.calls.createPr[0].base).toBe("main");
     expect(forge.calls.createPr[0].head).toBe(B);
     expect(forge.calls.createPr[0].title).toContain(B);
-    expect(forge.calls.createPr[0].body).toContain("- #12 票十二（PR #34）");
-    expect(forge.calls.createPr[0].body).toContain("- #13 票十三（PR #35）");
+    expect(forge.calls.createPr[0].body).toContain("- #12 议题十二（PR #34）");
+    expect(forge.calls.createPr[0].body).toContain("- #13 议题十三（PR #35）");
     expect(forge.calls.createPr[0].body).toContain("2");
     expect(forge.calls.createPr[0].body).not.toContain("#14");
     expect(forge.calls.editPrBody).toEqual([]);
@@ -190,14 +190,14 @@ describe("promote", () => {
     const forge = fakeForge({
       merged: { "sandcastle/issue-12": "34" },
       prs: { "34": { base: B }, "901": { base: "main" } },
-      issues: { "12": { title: "票十二", body: "" } },
+      issues: { "12": { title: "议题十二", body: "" } },
       open: { [B]: "901" },
     });
     const r = await promote([B], { forge, loadProject: fakeLoad({}) });
     expect(r).toEqual({ ok: true, pr: "901", updated: true });
     expect(forge.calls.createPr).toEqual([]);
     expect(forge.calls.editPrBody).toHaveLength(1);
-    expect(forge.calls.editPrBody[0]).toEqual(["901", expect.stringContaining("- #12 票十二（PR #34）")]);
+    expect(forge.calls.editPrBody[0]).toEqual(["901", expect.stringContaining("- #12 议题十二（PR #34）")]);
     noWrites(forge);
   });
 

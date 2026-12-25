@@ -46,7 +46,7 @@ describe("createNotifier", () => {
     };
   };
 
-  it("POST JSON：body 带 text / event / issue / url / reason，中文文案含事件、票号、链接、原因", async () => {
+  it("POST JSON：body 带 text / event / issue / url / reason，中文文案含事件、议题号、链接、原因", async () => {
     const { calls, fetcher } = capture();
     const warns: string[] = [];
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher, warn: (l) => warns.push(l) });
@@ -138,7 +138,7 @@ describe("createNotifier", () => {
     expect(body.text).toContain("not merged");
   });
 
-  it("新事件 diskLow / budget / scheduleFailing / exited / digest：不带票号也能发，body 无 issue / url 字段，中文文案含事件说法和原因", async () => {
+  it("新事件 diskLow / budget / scheduleFailing / exited / digest：不带议题号也能发，body 无 issue / url 字段，中文文案含事件说法和原因", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     await notify({ event: "diskLow", reason: "/var/lib/containers/storage: low" });
@@ -178,7 +178,7 @@ describe("createNotifier", () => {
     expect(bodies[0].text).toContain("/var/lib/containers/storage: low");
   });
 
-  it("exited 的原因文案（#398）：信号版写明信号和进行中的票（空时写明），结束版分全部完成 / 空转 / 指定票交给人", () => {
+  it("exited 的原因文案（#398）：信号版写明信号和进行中的议题（空时写明），结束版分全部完成 / 空转 / 指定议题交给人", () => {
     expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("SIGINT");
     expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("#47、#48");
     expect(messages("zh").notifyExitedSignal("SIGTERM", [])).toContain("没有进行中的议题");

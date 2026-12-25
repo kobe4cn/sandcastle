@@ -89,7 +89,7 @@ const deps = (
 });
 
 describe("selectCandidates：跳过原因与候选 / selectCandidates: skip reasons and candidates", () => {
-  it("可信作者的普通 PR 进候选，带上 base / 正文 / 关联票（#708：验收会话要用，main 不再查一次列表）", () => {
+  it("可信作者的普通 PR 进候选，带上 base / 正文 / 关联议题（#708：验收会话要用，main 不再查一次列表）", () => {
     const r = selectCandidates([pr("801", { base: "dev", body: "修复了 X，closes #12", closingIssues: ["12"] })], deps());
     expect(r).toEqual({ candidates: [{ id: "801", branch: "feature/x", headSha: "sha-801", base: "dev", body: "修复了 X，closes #12", closingIssues: ["12"], remedyTried: false }], skipped: [], overLimit: [] });
   });
@@ -440,7 +440,7 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
   it("宿主机评论里有 over-limit 标记 → noticed: true，没有 → false（#723：超限评论只发一次）", () => {
     const r = root();
     const shas = ["s1", "s2", "s3", "s4", "s5"].map(prAcceptMarker);
-    const withMark = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => [...shas, `票卡住了……\n\n${PR_ACCEPT_OVER_LIMIT_MARK}`] }));
+    const withMark = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => [...shas, `议题卡住了……\n\n${PR_ACCEPT_OVER_LIMIT_MARK}`] }));
     expect(withMark.overLimit).toEqual([{ id: "801", count: 5, noticed: true }]);
     const withoutMark = gatherPrAcceptance(gatherDeps({ root: r, hostComments: () => shas }));
     expect(withoutMark.overLimit).toEqual([{ id: "801", count: 5, noticed: false }]);
@@ -494,7 +494,7 @@ describe("gatherPrAcceptance：平台支持与失败路径 / gatherPrAcceptance:
 });
 
 describe("prClaimKey：验收认领的键 / prClaimKey: the acceptance claim key", () => {
-  it("PR 号加 pr- 前缀，与票号的认领键区分开（本进程 claimed 集合用；PR 上的评论格式照旧）", () => {
+  it("PR 号加 pr- 前缀，与议题号的认领键区分开（本进程 claimed 集合用；PR 上的评论格式照旧）", () => {
     expect(prClaimKey("12")).toBe("pr-12");
   });
 });

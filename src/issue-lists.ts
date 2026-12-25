@@ -1,9 +1,9 @@
-// issue-lists：列票结果的本地分组与筛选（#524）。
-// 按标签的 issue 列表接口有延迟（GitHub 的 label 索引不是严格实时，`gh issue list --label` 也一样）：两次列票
-// 会看到同一张票的不同标签状态，plan 先后取 candidates（排除 pr-open）和 waiting（带 pr-open）时，一张刚打上 /
-// 去掉 pr-open 的票可能同时出现在两边——「票被自己的 PR 挡住」；带 pr-open 的票也可能从标签列表里整张消失
+// issue-lists：列议题结果的本地分组与筛选（#524）。
+// 按标签的 issue 列表接口有延迟（GitHub 的 label 索引不是严格实时，`gh issue list --label` 也一样）：两次列议题
+// 会看到同一个议题的不同标签状态，plan 先后取 candidates（排除 pr-open）和 waiting（带 pr-open）时，一个刚打上 /
+// 去掉 pr-open 的议题可能同时出现在两边——「议题被自己的 PR 挡住」；带 pr-open 的议题也可能从标签列表里整个消失
 // （去掉再加回标签也没用，持续一个多小时），PR 上的 /sandcastle 打回就没人接。所以这里只做两件事：
-//   · splitPicked：一次列出的 picked 票按标签分成 candidates / waiting，两边出自同一份列表，视图天然一致；
+//   · splitPicked：一次列出的 picked 议题按标签分成 candidates / waiting，两边出自同一份列表，视图天然一致；
 //   · reopenCandidates / freshSendBacks：打回候选取「标签列表 + picked 列表 + 开着的 sandcastle/issue-* PR
 //     列表」的并集（PR 列表和 issue 的标签列表不是同一个索引），再筛出晚于分支最新提交的打回信号。
 // 本模块只做列表和时间筛选，不判合并、不判可信：可信作者过滤（ADR 0006、#80）留在调用方 main.ts。
@@ -28,10 +28,10 @@ import type { Author } from "./trust.ts";
 export type ListLabels = { prepped: string; prOpen: string; stuck: string; needsTriage: string };
 
 /**
- * 一次列出的 picked 票按标签分成 candidates / waiting（#524）：
+ * 一次列出的 picked 议题按标签分成 candidates / waiting（#524）：
  *   · candidates：带 prepped，且不带 pr-open / stuck / needs-triage——可以在 main 上开工；
  *   · waiting：带 pr-open——PR 在等人审，改的文件先占上。
- * 两组按构造互不相交（先判 pr-open），同一张票不会同时出现在两边，plan 也就不会因为这张票自己而跳过它。
+ * 两组按构造互不相交（先判 pr-open），同一个议题不会同时出现在两边，plan 也就不会因为这个议题自己而跳过它。
  * Split one picked listing into candidates / waiting by label (#524):
  *   · candidates: labelled prepped and not pr-open / stuck / needs-triage — ready to start on main;
  *   · waiting: labelled pr-open — the PR awaits human review and its files stay claimed.
@@ -53,9 +53,9 @@ export function splitPicked(issues: ForgeIssue[], labels: ListLabels): { candida
 const BRANCH_OF = /^sandcastle\/issue-(\d+)$/;
 
 /**
- * 打回候选的票号（#524）：原来的 pr-open 标签列表全收，再补一条路径——PR 分支匹配 `sandcastle/issue-<n>` 的
- * 票号，但这张票必须在 picked 列表里（scope 过滤的同一口径，ADR 0014），且标签带 pr-open、不带 stuck：已经
- * 回流、去掉了 pr-open 的票不会每轮重复回流、重复评论，stuck 的留给人。结果去重并升序。
+ * 打回候选的议题号（#524）：原来的 pr-open 标签列表全收，再补一条路径——PR 分支匹配 `sandcastle/issue-<n>` 的
+ * 议题号，但这个议题必须在 picked 列表里（scope 过滤的同一口径，ADR 0014），且标签带 pr-open、不带 stuck：已经
+ * 回流、去掉了 pr-open 的议题不会每轮重复回流、重复评论，stuck 的留给人。结果去重并升序。
  * Send-back candidate numbers (#524): everything from the original pr-open label listing, plus one more path — numbers
  * whose PR branch matches `sandcastle/issue-<n>`, but only when the ticket is in the picked listing (the same scope
  * filtering, ADR 0014) and labelled pr-open without stuck: a ticket already sent back (pr-open removed) isn't

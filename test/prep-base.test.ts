@@ -1,7 +1,7 @@
 // prep / plan 的专用基线分支（#844）：resetPrepBase 每轮调度把 sandcastle/prep-base 硬重置到 origin/main
 // ——先移除残留的 prep worktree（带 signal 中断的 run 会把它留下，分支处于检出状态时 branch -f 会失败），
 // 再 branch -f。prep 沙箱经 branchStrategy=branch 在它上面建读源 worktree，宿主机在哪个分支、有没有未推送
-// 提交、工作区干不干净都不再影响开新票。用真 git 和本地 bare 仓库，不连网络；work 扮演宿主机仓库（当前
+// 提交、工作区干不干净都不再影响开新议题。用真 git 和本地 bare 仓库，不连网络；work 扮演宿主机仓库（当前
 // 目录），other 让 origin/main 前进。
 // The dedicated baseline branch for prep / plan (#844): each pass resetPrepBase hard-resets sandcastle/prep-base
 // to origin/main — removing any leftover prep worktree first (a signal-interrupted run leaves one behind, and

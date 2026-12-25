@@ -1,5 +1,5 @@
 // 调度轮碰到 GitHub 限流的整轮跳过（#482）：一次瞬时限流（GraphQL 的 API rate limit already exceeded，也可能是
-// secondary rate limit）不该结束整个控制进程——S2 验收里 46 分钟时一次限流就退出、扔下 15 张票。判断抽成纯函数，
+// secondary rate limit）不该结束整个控制进程——S2 验收里 46 分钟时一次限流就退出、扔下 15 个议题。判断抽成纯函数，
 // 只认 events.ts 的 EXTERNAL_QUOTA；不进 lifecycle.ts 是因为那边 import 了 events，反向会成环。
 // The scheduling pass skipping a whole pass on a GitHub rate limit (#482): one short-lived limit (GraphQL's
 // "API rate limit already exceeded", or a secondary rate limit) must not end the whole control process — the S2
@@ -45,7 +45,7 @@ export function quotaStep(failures: number, max = SCHEDULE_QUOTA_FAIL_MAX): { ne
  * 返回 undefined，交回原来的 TRANSIENT 逻辑；命中则 next 是算上这一轮的连续限流轮数，stop 为真表示超过了
  * max（next > max，即第 max + 1 次）、该抛错结束运行并写明原因，否则本轮当空转跳过、等一个调度间隔再试。
  * 任一轮成功由调用方把计数清零。与 lifecycle.ts 的 scheduleFailStep 同构，但不 import 它：那边依赖 events.ts，
- * 这里按票里的指引只 import EXTERNAL_QUOTA，步进语义照票面写（超过上限才停，不是到上限就停）。
+ * 这里按议题里的指引只 import EXTERNAL_QUOTA，步进语义照议题面写（超过上限才停，不是到上限就停）。
  * The counting step for a scheduling pass hitting a rate limit (#482): when the error text (stderr first, the same
  * read main.ts applies for TRANSIENT) misses EXTERNAL_QUOTA, undefined goes back to the original TRANSIENT logic; on a
  * hit, next is the number of consecutive limited passes including this one, and a true stop means max is exceeded
@@ -95,8 +95,8 @@ export function isForgeQuota(e: unknown): boolean {
 /**
  * 落地撞 forge 限流时挂起等额度恢复（#868，结构照 limit-wait.ts 的 untilAfterLimit）：fn 抛出的错误不是限流
  * （isForgeQuota 不命中）就原样抛出；是限流且 cancelled 已为 true 就抛出这次的错误；否则按 quotaBackoffMs(n, baseMs)
- * （n 从 1 数起）睡一轮再重跑 fn，直到成功、抛出非限流错误或取消。不设次数上限——票面就是一直等到额度恢复。
- * 等待要发生在宿主机锁之外（main.ts 的接线把 untilForgeQuota 包在 withHost 外面），一张票等额度不卡别的票落地；
+ * （n 从 1 数起）睡一轮再重跑 fn，直到成功、抛出非限流错误或取消。不设次数上限——议题面就是一直等到额度恢复。
+ * 等待要发生在宿主机锁之外（main.ts 的接线把 untilForgeQuota 包在 withHost 外面），一个议题等额度不卡别的议题落地；
  * 等待期间不记失败事件（调用方在 onWait 里只打日志）。sleep / baseMs 由调用方注入（main.ts 用 limit-wait 的
  * sleepUntil 按 60 秒分步睡，测试注入假 sleep），cancelled 在开跑前和每次睡醒后各查一次，都抛最后一次的错误。
  * what 与 untilAfterLimit / retryTransient 的第一参对齐，目前不直接输出：等待日志由调用方在 onWait 里拼。
@@ -139,13 +139,13 @@ export async function untilForgeQuota<T>(
   }
 }
 
-/** 已关闭票残留清理与拆分父票自动关闭的节流间隔（#867 的局部取舍）：每轮查六个标签加一次 search 太费限额，首轮照跑、之后至少隔这么久。 / The throttle interval for the closed-ticket sweep and split-parent auto-close (#867's local trade-off): querying six labels plus one search every pass spends too much quota — the first pass runs it, afterwards at most once per this long. */
+/** 已关闭议题残留清理与拆分父议题自动关闭的节流间隔（#867 的局部取舍）：每轮查六个标签加一次 search 太费限额，首轮照跑、之后至少隔这么久。 / The throttle interval for the closed-ticket sweep and split-parent auto-close (#867's local trade-off): querying six labels plus one search every pass spends too much quota — the first pass runs it, afterwards at most once per this long. */
 export const CLOSED_SWEEP_INTERVAL_MS = 30 * 60_000;
 
 /**
- * 已关闭票清扫到没到点（#867）：lastAt 为 undefined（进程启动后的第一轮）就是 true；now 距上次执行满 intervalMs
+ * 已关闭议题清扫到没到点（#867）：lastAt 为 undefined（进程启动后的第一轮）就是 true；now 距上次执行满 intervalMs
  * （默认 CLOSED_SWEEP_INTERVAL_MS）才算 true——「至少隔 30 分钟才再跑一次」，间隔内的轮直接跳过。时钟回拨（now <
- * lastAt，#876）也算到点：差值是负数永远凑不满间隔，不特殊处理的话回拨后会长时间不清扫已关闭票的残留。时间戳由调用方
+ * lastAt，#876）也算到点：差值是负数永远凑不满间隔，不特殊处理的话回拨后会长时间不清扫已关闭议题的残留。时间戳由调用方
  * 在执行之后才写（失败也写），这里只做纯判断。
  * Whether the closed-ticket sweep is due (#867): an undefined lastAt (the first pass after the process started) is true;
  * true only when now is intervalMs (CLOSED_SWEEP_INTERVAL_MS by default) or more past the last run — "at least 30 minutes

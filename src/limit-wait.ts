@@ -1,4 +1,4 @@
-// 用量限额：等到重置后接着跑，不当成票的失败。从 main.ts 搬出来，好单测「醒来重读 models.json」（main.ts 有顶层副作用，测试不 import 它）。
+// 用量限额：等到重置后接着跑，不当成议题的失败。从 main.ts 搬出来，好单测「醒来重读 models.json」（main.ts 有顶层副作用，测试不 import 它）。
 // Usage limits: wait for the reset and continue, not counted as a ticket failure. Moved out of main.ts so "reread models.json on waking" can be unit-tested (main.ts has top-level side effects and tests don't import it).
 //
 // 撞限额的识别、重置时间的解析和换档案在 models.ts；这里处理「这个阶段的档案都在等」：等到最早恢复的那个再从头跑。
@@ -55,7 +55,7 @@ export async function sleepUntil(at: number, recheck?: () => number, wake?: Abor
  * 跑 fn，撞上用量限额就等到重置后重跑；其他错误照抛。
  * fn 要能从头重跑：prep 本来就幂等；build 重跑时在原分支上接着做（implementer 先看已有提交）。
  * onLimit 在等之前调用，比如把分支推到远端。
- * 醒来后先重读 models.json 再重跑（#43）：等待期间补上的新档案马上能用。配置是模块级的，所有票共用。
+ * 醒来后先重读 models.json 再重跑（#43）：等待期间补上的新档案马上能用。配置是模块级的，所有议题共用。
  * AllProfilesLimited 的等待带 recheck（#634）：每轮醒来重读 limits.json，CLI 清掉记录后不用重启就续跑；
  * 普通限额报错等的是报错里的重置时间，没有可重读的状态，不带。
  * deps 给测试注入假的 sleepUntil / reload。deps.comment 在抛 AllProfilesLimited 进入等待时调（#48），同一次调用里只调一次；

@@ -1,4 +1,4 @@
-// split-milestones：prep 拆出的子票继承父票里程碑（#962）——挑子票的纯函数与补里程碑的编排（假 forge，不调 gh）。
+// split-milestones：prep 拆出的子议题继承父议题里程碑（#962）——挑子议题的纯函数与补里程碑的编排（假 forge，不调 gh）。
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Forge, ForgeIssue } from "../src/forge.ts";
 import { inOnlyScope } from "../src/only-scope.ts";
@@ -24,7 +24,7 @@ type MilestoneForge = Pick<Forge, "listOpenIssues" | "issueMilestone" | "setIssu
 
 /**
  * 记录 setIssueMilestone 调用的假 forge：里程碑查 milestones（缺号 = 没设里程碑，返回 undefined），
- * fail.query / fail.set 对单张票注入查询 / 写入失败，fail.list 让列 open 票抛错。写入先记录再抛，断言能看出试过写。
+ * fail.query / fail.set 对单个议题注入查询 / 写入失败，fail.list 让列 open 议题抛错。写入先记录再抛，断言能看出试过写。
  */
 function fakeForge(
   issues: { number: number; body: string }[],
@@ -53,7 +53,7 @@ function fakeForge(
 }
 
 describe("milestoneHeirs", () => {
-  it("## Parent 指回父票的子票被选中：同一行和下一行两种写法", () => {
+  it("## Parent 指回父议题的子议题被选中：同一行和下一行两种写法", () => {
     const children = [
       issue(11, "## Parent\n\n#5"),
       issue(12, "## Parent: #5"),
@@ -62,30 +62,30 @@ describe("milestoneHeirs", () => {
     expect(milestoneHeirs(5, children)).toEqual([11, 12, 13]);
   });
 
-  it("没有 ## Parent 段、或 Parent 指向别的票的子票不选", () => {
+  it("没有 ## Parent 段、或 Parent 指向别的议题的子议题不选", () => {
     const children = [issue(11, "普通正文，没有 Parent 一节"), issue(12, "## Parent\n\n#6"), issue(13, "")];
     expect(milestoneHeirs(5, children)).toEqual([]);
   });
 
-  it("孙票的 Parent 段「#祖父（由 #父票 拆出）」含两个号，对祖父也算指回（与 childrenToEndorse 同口径，#548）", () => {
+  it("孙议题的 Parent 段「#祖父（由 #父议题 拆出）」含两个号，对祖父也算指回（与 childrenToEndorse 同口径，#548）", () => {
     const grandchild = issue(21, "## Parent\n\n#5（由 #6 拆出）");
     expect(milestoneHeirs(5, [grandchild])).toEqual([21]);
     expect(milestoneHeirs(6, [grandchild])).toEqual([21]);
   });
 
-  it("父票自己不选：正文 Parent 提到自己也不补", () => {
+  it("父议题自己不选：正文 Parent 提到自己也不补", () => {
     const parent = issue(5, "## Parent\n\n#5");
     expect(milestoneHeirs(5, [parent, issue(11, "## Parent\n#5")])).toEqual([11]);
   });
 
-  it("同一个子票只出现一次（去重，保持输入顺序）", () => {
+  it("同一个子议题只出现一次（去重，保持输入顺序）", () => {
     const children = [issue(11, "## Parent\n#5 #6 #5"), issue(12, "## Parent\n#5")];
     expect(milestoneHeirs(5, children)).toEqual([11, 12]);
   });
 });
 
 describe("inheritSplitMilestones", () => {
-  it("给 Parent 指回父票、没有里程碑的 open 子票补上父票里程碑", () => {
+  it("给 Parent 指回父议题、没有里程碑的 open 子议题补上父议题里程碑", () => {
     const { forge, setCalls } = fakeForge(
       [
         { number: 5, body: "## Split into\n- #11" },
@@ -97,7 +97,7 @@ describe("inheritSplitMilestones", () => {
     expect(setCalls).toEqual(["11=7"]);
   });
 
-  it("已有里程碑的子票不动：不写、别的没里程碑的子票照补", () => {
+  it("已有里程碑的子议题不动：不写、别的没里程碑的子议题照补", () => {
     const { forge, setCalls } = fakeForge(
       [
         { number: 5, body: "## Parent\n#5" },
@@ -110,7 +110,7 @@ describe("inheritSplitMilestones", () => {
     expect(setCalls).toEqual(["12=7"]);
   });
 
-  it("父票没有里程碑时整段跳过：不列 open 票、不写", () => {
+  it("父议题没有里程碑时整段跳过：不列 open 议题、不写", () => {
     const { forge, setCalls, listCalls } = fakeForge([{ number: 11, body: "## Parent\n#5" }], { 5: undefined });
     inheritSplitMilestones(forge, 5);
     expect(setCalls).toEqual([]);
@@ -127,7 +127,7 @@ describe("inheritSplitMilestones", () => {
     expect(() => inheritSplitMilestones(noWrite, 5)).not.toThrow();
   });
 
-  it("查父票里程碑失败只警告：不列 open 票、不写、不抛出", () => {
+  it("查父议题里程碑失败只警告：不列 open 议题、不写、不抛出", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { forge, setCalls, listCalls } = fakeForge([{ number: 11, body: "## Parent\n#5" }], {}, { query: [5] });
     expect(() => inheritSplitMilestones(forge, 5)).not.toThrow();
@@ -136,7 +136,7 @@ describe("inheritSplitMilestones", () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it("列 open 票失败只警告、不写", () => {
+  it("列 open 议题失败只警告、不写", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { forge, setCalls } = fakeForge([], { 5: 7 }, { list: new Error("gh 撞限流") });
     expect(() => inheritSplitMilestones(forge, 5)).not.toThrow();
@@ -144,7 +144,7 @@ describe("inheritSplitMilestones", () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it("查子票里程碑失败跳过这张、不当成「没有里程碑」去写，别的子票照补", () => {
+  it("查子议题里程碑失败跳过这个、不当成「没有里程碑」去写，别的子议题照补", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { forge, setCalls } = fakeForge(
       [
@@ -177,8 +177,8 @@ describe("inheritSplitMilestones", () => {
   });
 });
 
-describe("#958 场景：only.txt 名单里拆过票的父票，子票继承里程碑且在指定范围里", () => {
-  it("父票 #A 有里程碑 M、拆出的子票 #B Parent 指回 #A：补上里程碑，inOnlyScope(#B, body, [#A]) 为真", () => {
+describe("#958 场景：only.txt 名单里拆过议题的父议题，子议题继承里程碑且在指定范围里", () => {
+  it("父议题 #A 有里程碑 M、拆出的子议题 #B Parent 指回 #A：补上里程碑，inOnlyScope(#B, body, [#A]) 为真", () => {
     const body = "## Parent\n\n#101";
     const { forge, setCalls } = fakeForge(
       [
@@ -192,7 +192,7 @@ describe("#958 场景：only.txt 名单里拆过票的父票，子票继承里�
     expect(inOnlyScope(102, body, [101])).toBe(true);
   });
 
-  it("子票已有自己的里程碑 M2 时不写", () => {
+  it("子议题已有自己的里程碑 M2 时不写", () => {
     const { forge, setCalls } = fakeForge(
       [
         { number: 101, body: "## Split into\n- #102" },

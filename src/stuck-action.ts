@@ -1,6 +1,6 @@
 // stuck 通知的「需要你做」段（#670，通知之三）：会话上限的 stuck（再 prep 后仍没做完、外部 PR 超限）列
-// 分支上已有的提交（最多 STUCK_COMMITS_MAX 条，超出注明一共几条）和分支链接，要人拍板的 stuck 写去票上
-// 评论回复，其余出口共用通用重来办法（去掉 stuck 重新调度）。纯函数，不调 forge、不读全局：分支链接从票
+// 分支上已有的提交（最多 STUCK_COMMITS_MAX 条，超出注明一共几条）和分支链接，要人拍板的 stuck 写去议题上
+// 评论回复，其余出口共用通用重来办法（去掉 stuck 重新调度）。纯函数，不调 forge、不读全局：分支链接从议题
 // 链接推导（Forge 接口没有 branchUrl，`src/forges/*` 在受保护路径里不能加方法）；mrkdwn 转义和截断在
 // notify.ts、脱敏在 redact.ts，这里不重复做。重跑不写 `sandpipe retry`：落地后交付已经是 ended，retry
 // 会被拒（#670 的 decided 评论；放宽另见 #679）。
@@ -45,8 +45,8 @@ export function stuckAction(
 }
 
 /**
- * 从票链接推分支链接：GitHub 的 `/issues/<票号>` 换成 `/tree/<分支>`，GitLab 的 `/-/issues/<票号>` 换成
- * `/-/tree/<分支>`（GitLab 先判：它的链接结尾同样是 /issues/<票号>，落到 GitHub 的改写会把 -/ 段留下）；
+ * 从议题链接推分支链接：GitHub 的 `/issues/<议题号>` 换成 `/tree/<分支>`，GitLab 的 `/-/issues/<议题号>` 换成
+ * `/-/tree/<分支>`（GitLab 先判：它的链接结尾同样是 /issues/<议题号>，落到 GitHub 的改写会把 -/ 段留下）；
  * 分支名 URL 编码但保留 `/`。认不出格式或没有 url 时返回 undefined，调用方只写分支名、不猜地址。
  * Derives the branch link from the ticket link: GitHub's `/issues/<id>` becomes `/tree/<branch>` and GitLab's
  * `/-/issues/<id>` becomes `/-/tree/<branch>` (GitLab first: its links also end in /issues/<id>, so the GitHub

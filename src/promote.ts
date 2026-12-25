@@ -1,8 +1,8 @@
 // sandpipe promote（#586、ADR 0016）：为集成分支对 baseBranch 开 PR、交给人审核——只开不合，也不给 PR 打任何
 // 放行标签；集成分支永远不自动合进 baseBranch。这是给人跑的 CLI 命令（cli.ts 动态 import，不加载 main.ts）。
-// 票列表来自提交信息里的 `#n` 候选，但默认合并方式是 rebase、`(#n)` 只是约定，所以每个候选都要经
+// 议题列表来自提交信息里的 `#n` 候选，但默认合并方式是 rebase、`(#n)` 只是约定，所以每个候选都要经
 // `findPr("sandcastle/issue-<n>", "merged")` + `viewPr(pr).base === 分支` 核实才写进正文；正文只写 `#n`、不写
-// `Closes #n`（这些票已由 Sandcastle 关掉）。票分支名模式在这里自己定义，不从 main.ts 导入——main.ts 有顶层副作用。
+// `Closes #n`（这些议题已由 Sandcastle 关掉）。议题分支名模式在这里自己定义，不从 main.ts 导入——main.ts 有顶层副作用。
 // sandpipe promote (#586, ADR 0016): opens a PR from an integration branch to baseBranch for a human to review —
 // opened only, never merged, and never given any go-ahead label; an integration branch is never auto-merged into
 // baseBranch. This is a human-run CLI command (dynamically imported by cli.ts, never loading main.ts). The ticket list
@@ -19,17 +19,17 @@ import { redactKnown, redactingForge } from "./redact.ts";
 import { attempt, trySh } from "./shell.ts";
 import { setTermLanguage, t } from "./term.ts";
 
-/** 票的工作分支名前缀（main.ts 有同样的式子，这里自己写、不导入）。 / The prefix of a ticket's work branch (main.ts has the same expression; defined here, not imported). */
+/** 议题的工作分支名前缀（main.ts 有同样的式子，这里自己写、不导入）。 / The prefix of a ticket's work branch (main.ts has the same expression; defined here, not imported). */
 const ISSUE_BRANCH_PREFIX = "sandcastle/issue-";
 
-/** 一张合进集成分支的票：票号（不带 #）、标题、它自己的 PR 编号。 / One ticket merged into the integration branch: number (no #), title, and its own PR number. */
+/** 一个合进集成分支的议题：议题号（不带 #）、标题、它自己的 PR 编号。 / One ticket merged into the integration branch: number (no #), title, and its own PR number. */
 export type PromoteTicket = { id: string; title: string; pr: string };
 
 /** promote 的结果：ok 时 pr 是开出的 / 更新的 PR 编号，updated 区分「只更新了正文」；失败时 error 是给终端的报错。 / promote's outcome: on ok, pr is the opened / updated PR number and updated tells "body updated only"; on failure, error is the terminal message. */
 export type PromoteResult = { ok: true; pr: string; updated: boolean } | { ok: false; error: string };
 
 /**
- * 从提交信息（subject 与 body 拼在一起的文本）里抽 `#n` 候选票号：去重、按首次出现排序、不带 #。
+ * 从提交信息（subject 与 body 拼在一起的文本）里抽 `#n` 候选议题号：去重、按首次出现排序、不带 #。
  * 只是候选——还要经 findPr + viewPr 核实（见模块头）。
  * Extract `#n` candidate ticket numbers from commit messages (subjects and bodies in one text): deduped,
  * in first-appearance order, without the #. These are candidates only — verified further via findPr + viewPr (see the module header).
@@ -47,7 +47,7 @@ export function ticketRefs(log: string): string[] {
 }
 
 /**
- * 组装 promote 开出的 PR 正文：小节标题、「- #n 标题（PR #x）」的票列表（没有时写明）和相对 baseBranch 的
+ * 组装 promote 开出的 PR 正文：小节标题、「- #n 标题（PR #x）」的议题列表（没有时写明）和相对 baseBranch 的
  * 提交数。文案走 i18n.ts（发到平台的文字，按项目语言）。纯函数。
  * Assembles the body of the PR promote opens: a section heading, the ticket list as "- #n title (PR #x)" (stating
  * plainly when empty), and the commit count past baseBranch. The texts come from i18n.ts (platform-bound text, per

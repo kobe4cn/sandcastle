@@ -5,7 +5,7 @@
 // ADR 0010 / #189）和 .sandcastle/logs/pr-accept.json（宽松读，ADR 0013；发评论失败、写文件成功时只在文件里的
 // 也算，只会更严），次数按两者并集的大小。冲突补救另有标记（#744）：宿主机第一行 pr-accept-remedy@<sha> 表示该
 // head SHA 补救过一次（成功或失败都算，#663 决定第 1 条），之后不再补救同一 SHA、不计次；补救推出的新 head SHA
-// 照常候选、照常计次，候选带 remedyTried 供 #663 的后续子票判断。本票只挑候选、在终端列出（schedule 在 plan
+// 照常候选、照常计次，候选带 remedyTried 供 #663 的后续子议题判断。本议题只挑候选、在终端列出（schedule 在 plan
 // 之前调），不起验收会话；
 // recordAccepted 发标记评论并写文件，留给 #657 在验收会话结束后调——现在调等于把没验过的 SHA 记成已验。
 // 每次验收的结论另记在每条记录的可选 results 里（recordVerdict，#707，只写文件不发评论）：纯记录、不参与
@@ -75,7 +75,7 @@ export const PR_ACCEPT_OVER_LIMIT_MARK = "<!-- sandcastle:pr-accept-over-limit -
 export const PR_ACCEPT_REMEDY_MARK_PREFIX = "<!-- sandcastle:pr-accept-remedy@";
 
 /**
- * 验收认领在本进程 claimed 集合里的键（#723）：PR 号加前缀，与票号的认领键区分开（PR 12 的票键是 "12"，
+ * 验收认领在本进程 claimed 集合里的键（#723）：PR 号加前缀，与议题号的认领键区分开（PR 12 的议题键是 "12"，
  * 验收键是 "pr-12"）；PR 上的认领评论格式照旧（claimMarker），别的进程按评论判定、看不到这个键。
  * The acceptance claim's key in this process's claimed set (#723): the PR number with a prefix, distinct from
  * issue-number claim keys (PR 12's ticket key is "12", its acceptance key "pr-12"); the claim comment on the PR
@@ -203,7 +203,7 @@ export function prAcceptRemedyMarker(sha: string): string {
 /**
  * 从一组评论正文里取出全部补救标记的 SHA（去重、保持出现顺序）：标记必须在评论第一行，别处出现的（引用、
  * 别的工具贴的）不算——正则锚 ^，照 parsePrAcceptMarkers 的写法。调用方先把评论过滤到宿主机身份（bodiesBy），
- * 伪造的进不来；本票（#744）只解析，发评论留给 #663 的后续子票。
+ * 伪造的进不来；本议题（#744）只解析，发评论留给 #663 的后续子议题。
  * Collects every remedy marker's SHA out of comment bodies (deduplicated, first-seen order): the marker must sit on
  * a comment's first line; ones elsewhere (quoted, pasted by other tools) don't count — the regex anchors at ^, as
  * parsePrAcceptMarkers does. The caller filters comments to the host identity first (bodiesBy), so forged ones never
@@ -240,10 +240,10 @@ export type PrAcceptSkipReason =
   | "lookup";
 
 /**
- * 一个候选：PR 号、分支和 head SHA（验收结论要绑定的），外加起会话要用的 base / 正文 / 关联票——都从同一条
+ * 一个候选：PR 号、分支和 head SHA（验收结论要绑定的），外加起会话要用的 base / 正文 / 关联议题——都从同一条
  * 列表行带过来（#708：候选和它的元数据来自同一次读取，main 不再查一次列表）；remedyTried（#744）表示这个
- * head SHA 冲突补救过一次没有（宿主机的 pr-accept-remedy@ 标记评论，成功或失败都算），供 #663 的后续子票在
- * 冲突时判断要不要补救——本票只把字段带出来，不做补救。
+ * head SHA 冲突补救过一次没有（宿主机的 pr-accept-remedy@ 标记评论，成功或失败都算），供 #663 的后续子议题在
+ * 冲突时判断要不要补救——本议题只把字段带出来，不做补救。
  * One candidate: the PR number, branch and the head SHA (what a verdict binds to), plus the base / body / linked
  * tickets the session needs — all carried over from the same listing row (#708: a candidate and its metadata come
  * from one read, so main never lists again); remedyTried (#744) tells whether this head SHA has had one conflict
@@ -339,7 +339,7 @@ export function selectCandidates(
 }
 
 /**
- * 记一次已验（#657 在验收会话结束后调，本票只实现）：先发宿主机标记评论再写文件——评论是次数的依据，发不
+ * 记一次已验（#657 在验收会话结束后调，本议题只实现）：先发宿主机标记评论再写文件——评论是次数的依据，发不
  * 出去（抛错往外传，由 #657 决定重试）就不写文件，免得这条只剩文件记得、文件丢了次数就少算；写文件失败只
  * 警告，评论已发、次数不丢。SHA 已在文件里的不重复写。
  * Records one acceptance (#657 calls it once the acceptance session ended; this ticket only implements it): the
@@ -377,7 +377,7 @@ export function recordAccepted(
 }
 
 /**
- * 记一次验收结论（#657 在验收会话结束后调，本票只实现）：只写 .sandcastle/logs/pr-accept.json 的 results、
+ * 记一次验收结论（#657 在验收会话结束后调，本议题只实现）：只写 .sandcastle/logs/pr-accept.json 的 results、
  * 不发评论——结论不是次数的依据（次数以标记评论和 shas 为准），所以冲突只进 results、不进 shas，不占
  * MAX_ACCEPT 额度，base 动了还能再验。写失败只警告不抛：结论丢了可惜，但不该挂掉调用方的收尾。
  * humanMerge（#718）传了就写进记录，空数组也写（「检查过、没变化」和缺字段的「没检查过」要分得开）。

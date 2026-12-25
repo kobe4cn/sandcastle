@@ -113,7 +113,7 @@ const svcOut = (h: string, self: string, now: number): string =>
     { Names: ["sandpipe-svc-zzzzzz-postgres-7"], Labels: { "sandpipe.repo": "zzzzzz", "sandpipe.owner": "7@here" } },
   ]);
 
-/** 建一个有有效格式租约、两票当前状态和五类候选 / 非候选文件的 root。 / Build a root with a valid-format lease, two tickets' current states, and candidate / non-candidate files of all five kinds. */
+/** 建一个有有效格式租约、两个议题当前状态和五类候选 / 非候选文件的 root。 / Build a root with a valid-format lease, two tickets' current states, and candidate / non-candidate files of all five kinds. */
 const seeded = (): string => {
   const root = tempDir();
   writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-11-29T08:00:00.000Z", heartbeatAt: "2026-11-29T08:00:30.000Z" });
@@ -125,7 +125,7 @@ const seeded = (): string => {
   put(root, ".sandcastle/logs/deliveries/258/258-20261126000000-1.json", "{ 坏 JSON", OLD);
   put(root, ".sandcastle/logs/deliveries/258/.tmp-258-20261125000000-1.json", "{}", OLD);
   utimesSync(join(root, `.sandcastle/logs/deliveries/258/${A}-1.json`), OLD, OLD);
-  // 产物：当前交付（过期也不删）、旧交付（删）、14 天内的（不删）、#259 当前交付已结束（过期也不删）、无当前状态的票（删）、票目录下的普通文件（不碰）。
+  // 产物：当前交付（过期也不删）、旧交付（删）、14 天内的（不删）、#259 当前交付已结束（过期也不删）、无当前状态的议题（删）、议题目录下的普通文件（不碰）。
   // Artifacts: the current delivery (kept however old), an old one (removed), one within 14 days (kept), #259's ended current delivery (kept), a ticket with no current state (removed), a plain file in a ticket directory (untouched).
   put(root, `.sandcastle/artifacts/258/${A}/1/RESULT.md`, "# ok\n", OLD);
   put(root, `.sandcastle/artifacts/258/${B}/1/RESULT.md`, "# old\n", OLD);
@@ -169,7 +169,7 @@ const snapshot = (root: string): string[] => {
 };
 
 describe("gcPlan：回收策略（验收标准 1）", () => {
-  it("五类候选：超过 14 天且不是当前交付的产物 / 历史、过期日志、被取代或过期请求；14 天内、当前交付、usage.jsonl / *.json / .tmp- / 票目录普通文件都不在计划里", async () => {
+  it("五类候选：超过 14 天且不是当前交付的产物 / 历史、过期日志、被取代或过期请求；14 天内、当前交付、usage.jsonl / *.json / .tmp- / 议题目录普通文件都不在计划里", async () => {
     const plan = await gcPlan(seeded(), deps());
     expect(plan.map((c) => c.target).sort()).toEqual(
       [
@@ -184,7 +184,7 @@ describe("gcPlan：回收策略（验收标准 1）", () => {
       ].sort(),
     );
     expect(plan.map((c) => c.kind).sort()).toEqual(["artifact", "artifact", "history", "history", "log", "log", "request", "request"]);
-    // 受保护的：14 天内的、当前交付的（产物和历史，即使过期）、数据文件、当前状态 deliveries/<票>.json。
+    // 受保护的：14 天内的、当前交付的（产物和历史，即使过期）、数据文件、当前状态 deliveries/<议题>.json。
     // Protected: the within-14-days ones, the current deliveries' (artifacts and history, however old), data files, the current states deliveries/<issue>.json.
     const targets = plan.map((c) => c.target);
     for (const keep of [

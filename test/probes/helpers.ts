@@ -1,7 +1,7 @@
-// 隔离探针的共用夹具（#423，#412 第一张子票）：在真容器里验证威胁模型的隔离边界（ADR 0012）。探针文件用
+// 隔离探针的共用夹具（#423，#412 第一个子议题）：在真容器里验证威胁模型的隔离边界（ADR 0012）。探针文件用
 // describe.skipIf(!probesEnabled) 包住，默认（含 CI）整组跳过、不碰 podman；人在装了 Podman 的宿主机上设
 // SANDPIPE_PROBES=1 实跑（步骤见 docs/internal/e2e-plan.md「P. 隔离探针」）。这里集中放各探针共用的事：
-// 开关、Podman 可用性、镜像名、临时仓库加两张票的 worktree、上游会传给 provider 的挂载清单、按 sandpipe
+// 开关、Podman 可用性、镜像名、临时仓库加两个议题的 worktree、上游会传给 provider 的挂载清单、按 sandpipe
 // 实际配置（仓库内 limitedPodman、mounts minimal）起容器，以及清理（关沙箱、删服务容器、清进程级缓存）。
 //
 // Shared fixtures for the isolation probes (#423, first sub-ticket of #412): verifying the threat model's isolation
@@ -62,7 +62,7 @@ export function probeImage(): string {
   return process.env.SANDPIPE_PROBE_IMAGE || defaultImageName(repoRoot);
 }
 
-/** 一个探针用的临时仓库：root 是仓库根，worktree(票号) 给出票的 worktree 路径，remove 清理。 / A temp repo for probes: root is the repo root, worktree(ticket) gives a ticket's worktree path, remove cleans up. */
+/** 一个探针用的临时仓库：root 是仓库根，worktree(议题号) 给出议题的 worktree 路径，remove 清理。 / A temp repo for probes: root is the repo root, worktree(ticket) gives a ticket's worktree path, remove cleans up. */
 export interface ProbeRepo {
   root: string;
   git: string;
@@ -71,7 +71,7 @@ export interface ProbeRepo {
 }
 
 /**
- * 建一个临时 git 仓库加两张票的 worktree（分支 sandcastle/issue-<票号>、worktree 按流水线命名放在
+ * 建一个临时 git 仓库加两个议题的 worktree（分支 sandcastle/issue-<议题号>、worktree 按流水线命名放在
  * .sandcastle/worktrees/ 下），并补上上游 protectGitControlFiles 会先确保存在的 config.worktree 和
  * refs/remotes/origin/main——前者不先建，podman 会把缺失的挂载源建成目录；后者是 P1 要写失败的靶子。
  * root 先 realpath 再用：macOS 的 tmpdir() 是 /var/folders → /private/var 的符号链接，git 往 worktree 的
@@ -111,7 +111,7 @@ export function tempRepoWithTickets(tickets: readonly [string, string] | readonl
  * 上游沙箱会给 provider 的挂载清单（标准非 Windows 布局）：worktree 挂 /home/agent/workspace、宿主 .git 整体
  * 挂同路径，再叠上 protectGitControlFiles 的产物——git 控制文件（config、hooks、info、每个 worktree 的
  * commondir / config.worktree、worktree 里的 .git 文件）只读保护，和为够到它们建的可写锚点（worktrees、
- * 每个票的 gitdir，#359）。minimal 模式的收窄正对着这份清单做（别的票的 gitdir 就是被它去掉的可写锚点）。
+ * 每个议题的 gitdir，#359）。minimal 模式的收窄正对着这份清单做（别的议题的 gitdir 就是被它去掉的可写锚点）。
  * The mount list upstream hands the provider (standard non-Windows layout): the worktree at /home/agent/workspace, the
  * host .git at the same path, plus what protectGitControlFiles adds — read-only protection for the git control files
  * (config, hooks, info, each worktree's commondir / config.worktree, the worktree's .git file) and the writable anchors
@@ -152,7 +152,7 @@ export interface ProbeBox {
 }
 
 /**
- * 按 sandpipe 实际配置给一张票起沙箱：仓库内 limitedPodman、mounts minimal（收窄挂载正是被测的边界），声明了
+ * 按 sandpipe 实际配置给一个议题起沙箱：仓库内 limitedPodman、mounts minimal（收窄挂载正是被测的边界），声明了
  * 服务时给 serviceNetwork（沙箱接服务网络、用服务的 DNS 名）。调用写法照 test/sandbox-podman.test.ts——上游
  * provider 类型没把 create 写出来，这里断言成带 create 的形状再调。
  * Start a ticket's sandbox through sandpipe's actual config: the in-repo limitedPodman with mounts minimal (the

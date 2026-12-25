@@ -1,10 +1,10 @@
-// issue-list-cache：调度轮内的列票缓存 + 写标签后失效（#872，父票 #861）。
+// issue-list-cache：调度轮内的列议题缓存 + 写标签后失效（#872，父议题 #861）。
 // listIssues 是调用量最大的查询（plan 的 candidates、toPrep、resume-merging / newlySplit 都经过它），
 // 同一轮里同一组 include 标签的结果不会变（变的地方都经过本进程的 forge 写方法或 prep 会话），缓存后
 // 一轮只查一次。两处失效：
 //   · invalidatingForge：本进程的 addLabel / removeLabel / createIssue（成功或抛错都算写过了）之后清空——
 //     #393 的「刚打上的标签查不到」不能回来；
-//   · prep 会话结束由 main.ts 清一次：prep 的 agent 在沙箱里直接用 gh 打 prepped / human-merge、建子票，
+//   · prep 会话结束由 main.ts 清一次：prep 的 agent 在沙箱里直接用 gh 打 prepped / human-merge、建子议题，
 //     不经过本进程的 forge，只靠 invalidatingForge 会漏。
 // 缓存只在一轮内有效（每轮 schedule() 开头清空，ADR 0014：别的控制进程打的标签下一轮才看到，可接受）；
 // 只在内存、不落盘（ADR 0009）。落地闸门（humanMergeHold / mainBrokenHold）直接调 forge.listOpenIssues，
@@ -25,7 +25,7 @@
 import type { Forge, ForgeIssue } from "./forge.ts";
 
 /**
- * 按标签组合缓存的列票结果：get 未命中时调 load 并记住结果，命中时直接返回缓存的同一数组；clear 全清。
+ * 按标签组合缓存的列议题结果：get 未命中时调 load 并记住结果，命中时直接返回缓存的同一数组；clear 全清。
  * Caches listed issues per label combination: get calls load on a miss and remembers the result, a hit returns the
  * same cached array; clear empties everything.
  */
@@ -50,7 +50,7 @@ export function createIssueListCache() {
 }
 
 /**
- * 包一层 forge：写标签 / 建票的动作之后清一次缓存（原方法抛错也清——写可能已在平台上生效），其余方法照
+ * 包一层 forge：写标签 / 新建议题的动作之后清一次缓存（原方法抛错也清——写可能已在平台上生效），其余方法照
  * redactingForge 用展开透传，不用 Proxy（Forge 的可选方法按「是否存在」判定，Proxy 的无条件 get 会伪造出它）。
  * Wraps a forge: writes to labels / tickets clear the cache afterwards (a thrown error still clears — the write may
  * have taken effect on the platform); every other method passes through via the spread, like redactingForge, without

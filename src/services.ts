@@ -1,4 +1,4 @@
-// 测试服务的声明配置与每票租户的纯逻辑（S07a、#210 之一；ADR 0011）：resolveServices 校验 isolation.services 并填默认值，
+// 测试服务的声明配置与每议题租户的纯逻辑（S07a、#210 之一；ADR 0011）：resolveServices 校验 isolation.services 并填默认值，
 // tenantName / parseTenantName 生成和反解租户名，pg* / redis* 渲染租户的 SQL 与 ACL 文本，tenantEnv 渲染进沙箱的环境变量。
 // 本模块只有纯函数（newPassword 除外），不调 podman、不 import src/sandbox/——起容器、健康检查在 S07b 的 src/sandbox/services.ts（受保护）。
 // 密码只出现在 SQL / ACL 文本里：文本由调用方经 stdin 送进容器，不进命令行参数，进程列表里看不到。
@@ -16,11 +16,11 @@ import { t } from "./term.ts";
 /** 服务种类：S07 只内置 PostgreSQL 和 Redis。 / Service kinds: S07 ships only PostgreSQL and Redis. */
 export type ServiceKind = "postgres" | "redis";
 
-/** 实例模式：shared 全项目一个容器、按租户隔离（本票生效）；perTicket 每票独立实例（只解析，行为在 S07e）。 / Instance mode: shared is one container per project isolated by tenant (what this ticket wires); perTicket is one instance per ticket (parsed only, landing in S07e). */
+/** 实例模式：shared 全项目一个容器、按租户隔离（本议题生效）；perTicket 每个议题独立实例（只解析，行为在 S07e）。 / Instance mode: shared is one container per project isolated by tenant (what this ticket wires); perTicket is one instance per ticket (parsed only, landing in S07e). */
 export type ServiceMode = "shared" | "perTicket";
 
 /**
- * 配置里 `isolation.services` 的形状（S07a、#210 之一）：全部可选，声明了哪项 sandpipe 就起哪个服务容器（S07b 起生效，本票只解析）。
+ * 配置里 `isolation.services` 的形状（S07a、#210 之一）：全部可选，声明了哪项 sandpipe 就起哪个服务容器（S07b 起生效，本议题只解析）。
  * The shape of `isolation.services` as written in the config (S07a, part of #210): everything optional; each declared entry gets its service
  * container started by sandpipe (in effect from S07b; this ticket only parses).
  */
@@ -43,7 +43,7 @@ export type ResolvedServices = {
   redis?: { image: string; mode: ServiceMode; envKey: string; prefixKey: string };
 };
 
-/** 租户名的输入：repo 是宿主机上的仓库路径，issue 是票号（main 上的兜底检查记 "main"），now / rand 注入以便测试。 / Tenant-name inputs: repo is the repo path on the host, issue the ticket number ("main" for the fallback check on main), now / rand injected for tests. */
+/** 租户名的输入：repo 是宿主机上的仓库路径，issue 是议题号（main 上的兜底检查记 "main"），now / rand 注入以便测试。 / Tenant-name inputs: repo is the repo path on the host, issue the ticket number ("main" for the fallback check on main), now / rand injected for tests. */
 export type TenantNameInput = { repo: string; issue: string; now: Date; rand: string };
 
 /**
@@ -108,14 +108,14 @@ export function resolveServices(raw: unknown, sandbox: { custom: boolean; ecs: b
   return resolved;
 }
 
-/** 完整租户名：sp_<仓库哈希>_<票号>_<14 位时间戳>_<4 位 hex>；截断名（超 63 字节时）结尾换成 _<原文哈希 8 位>。 / A full tenant name: sp_<repo hash>_<issue>_<14-digit timestamp>_<4 hex>; a truncated one (over 63 bytes) ends in _<8-hex hash of the original>. */
+/** 完整租户名：sp_<仓库哈希>_<议题号>_<14 位时间戳>_<4 位 hex>；截断名（超 63 字节时）结尾换成 _<原文哈希 8 位>。 / A full tenant name: sp_<repo hash>_<issue>_<14-digit timestamp>_<4 hex>; a truncated one (over 63 bytes) ends in _<8-hex hash of the original>. */
 const FULL_NAME = /^sp_([a-f0-9]{6})_([a-z0-9]+)_(\d{14})_([a-f0-9]{4})$/;
 /** 截断租户名：长度一定正好 63（parseTenantName 先查长度），中段可能被截掉一截（仍含 _），结尾是原文哈希 8 位。 / A truncated tenant name: always exactly 63 long (parseTenantName checks that first); the middle may be cut short (still has _) and the tail is the 8-hex original hash. */
 const CUT_NAME = /^sp_([a-f0-9]{6})_([a-z0-9_]+)_([a-f0-9]{8})$/;
 
 /**
- * 每票租户的名字（ADR 0011）：`sp_<仓库路径 sha256 前 6 位>_<票号>_<UTC yyyymmddHHMMss>_<rand 4 位 hex>`，同一张票两次调用只要
- * 时间戳或 rand 不同就不同。rand 不是 4 位 hex、票号清洗后为空时抛错。票号只留小写字母数字（runId 是票号或 "main"），名字整体只含 [a-z0-9_]；超过 63 字节（PG 角色名上限）
+ * 每议题租户的名字（ADR 0011）：`sp_<仓库路径 sha256 前 6 位>_<议题号>_<UTC yyyymmddHHMMss>_<rand 4 位 hex>`，同一个议题两次调用只要
+ * 时间戳或 rand 不同就不同。rand 不是 4 位 hex、议题号清洗后为空时抛错。议题号只留小写字母数字（runId 是议题号或 "main"），名字整体只含 [a-z0-9_]；超过 63 字节（PG 角色名上限）
  * 时截断再接 `_` 加名字原文的 sha256 前 8 位，最终仍不超过 63、不同的长名字仍然不同。
  * The per-ticket tenant's name (ADR 0011): `sp_<first 6 hex of the repo path's sha256>_<issue>_<UTC yyyymmddHHMMss>_<4-hex rand>`; two calls
  * for one ticket differ whenever the timestamp or rand differs; it throws if rand isn't 4 hex digits or the issue cleans to empty. The issue keeps lowercase alphanumerics only (runId is the ticket number or
@@ -126,7 +126,7 @@ export function tenantName({ repo, issue, now, rand }: TenantNameInput): string 
   const hash = createHash("sha256").update(repo).digest("hex").slice(0, 6);
   const id = issue.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (!/^[0-9a-f]{4}$/i.test(rand)) throw new Error(t(`租户名的 rand 必须是 4 位 hex，收到 ${JSON.stringify(rand)}`, `a tenant name's rand must be 4 hex digits, got ${JSON.stringify(rand)}`));
-  if (id === "") throw new Error(t(`租户名的票号去掉非字母数字后为空：${JSON.stringify(issue)}`, `a tenant name's issue is empty after dropping non-alphanumerics: ${JSON.stringify(issue)}`));
+  if (id === "") throw new Error(t(`租户名的议题号去掉非字母数字后为空：${JSON.stringify(issue)}`, `a tenant name's issue is empty after dropping non-alphanumerics: ${JSON.stringify(issue)}`));
   const p2 = (n: number) => String(n).padStart(2, "0");
   const ts = `${now.getUTCFullYear()}${p2(now.getUTCMonth() + 1)}${p2(now.getUTCDate())}${p2(now.getUTCHours())}${p2(now.getUTCMinutes())}${p2(now.getUTCSeconds())}`;
   let name = `sp_${hash}_${id}_${ts}_${rand.toLowerCase()}`;
@@ -135,7 +135,7 @@ export function tenantName({ repo, issue, now, rand }: TenantNameInput): string 
 }
 
 /**
- * 反解租户名：能认出的返回仓库哈希和票号（截断名的票号可能被截掉一截，仓库哈希仍可反解，回收只靠它）；不是本工具起的名字返回 undefined。
+ * 反解租户名：能认出的返回仓库哈希和议题号（截断名的议题号可能被截掉一截，仓库哈希仍可反解，回收只靠它）；不是本工具起的名字返回 undefined。
  * Parse a tenant name: a recognized one yields the repo hash and issue (a truncated name's issue may be cut short — the repo hash still
  * parses, which is all recovery needs); a name this tool didn't generate yields undefined.
  */
@@ -147,14 +147,14 @@ export function parseTenantName(name: string): { repoHash: string; issue: string
   return undefined;
 }
 
-// PG 标识符一律双引号、字符串字面量里的单引号双写：租户名本身只含 [a-z0-9_]，引号是防御（票的 watch out）。
+// PG 标识符一律双引号、字符串字面量里的单引号双写：租户名本身只含 [a-z0-9_]，引号是防御（议题的 watch out）。
 // PG identifiers are always double-quoted and single quotes in literals doubled: tenant names themselves are [a-z0-9_] only, the quoting is defensive (the ticket's watch out).
 const pgIdent = (s: string) => `"${s.replace(/"/g, '""')}"`;
 const pgLit = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 /**
  * 建一个租户的 SQL（整段经 stdin 送进容器）：建同名 LOGIN 角色、建同名库并把 owner 设为该角色，再 `REVOKE ALL ON DATABASE …
- * FROM PUBLIC`——别的角色（含 PUBLIC）连不上这个库，账号只能进自己票的库（#210 原验收 2）。
+ * FROM PUBLIC`——别的角色（含 PUBLIC）连不上这个库，账号只能进自己议题的库（#210 原验收 2）。
  * The SQL that creates one tenant (fed to the container via stdin as a whole): create the same-named LOGIN role, create the same-named
  * database with the role as owner, then `REVOKE ALL ON DATABASE … FROM PUBLIC` — no other role (PUBLIC included) connects to it, so an
  * account only reaches its own ticket's database (#210's original acceptance 2). Ends with `\q` (#917): exiting doesn't rely on stdin's
@@ -247,7 +247,7 @@ export const SERVICE_PORTS: Record<ServiceKind, number> = { postgres: 5432, redi
 /**
  * ECS 沙箱下声明服务时进沙箱的环境变量（#543，ADR 0011 的 ECS 例外）：服务是同一任务里的辅助容器，和执行容器共享
  * localhost（Fargate 同任务的容器共用一个网络命名空间），端口用 SERVICE_PORTS。postgres 按 #500 决定 2A 走 trust 认证、
- * 无密码——只覆盖同任务 localhost，不产生凭据；redis 无 ACL，键前缀固定 `sp:`（同一任务一套，不按票区分）。没声明的服务
+ * 无密码——只覆盖同任务 localhost，不产生凭据；redis 无 ACL，键前缀固定 `sp:`（同一任务一套，不按议题区分）。没声明的服务
  * 不出键，一个都没声明返回空对象。
  * The env passed into the sandbox when services are declared under the ECS sandbox (#543, ADR 0011's ECS exception): the services
  * are sidecar containers in the same task, sharing localhost with the exec container (containers of one Fargate task share a
