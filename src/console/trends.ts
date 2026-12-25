@@ -173,8 +173,8 @@ const isActionRow = (v: unknown): v is TrendActionRow => {
 export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): Trends {
   const windowMs = days * DAY_MS;
   const start = now - windowMs;
-  // Date.parse 的结果都是整数毫秒，前一窗口的右端用 start - 1 表示「不含 start」。
-  // Date.parse answers whole milliseconds, so the previous window's right edge is start - 1, "start excluded".
+  // 前一窗口是 [prevStart, start)：右端不含 start，恰在 start 的点只算当前窗口。
+  // The previous window is [prevStart, start): start is excluded, so a point exactly at start counts only in the current one.
   const prevStart = start - windowMs;
 
   // 每议题的交付清单：delivery id 去重，只留能解析出开工时刻的，按时间升序。
