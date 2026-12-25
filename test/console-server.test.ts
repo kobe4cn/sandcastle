@@ -354,6 +354,14 @@ describe("startConsole", () => {
     expect(consoleStyle()).not.toContain("#notify-denied { color:");
   });
 
+  it("运行卡片的门槛日志尾部：2000 字无空格长行在 <pre> 里按字符折行，不把表格撑出卡片（#1087 验收发现）", () => {
+    // 表格是自动布局，pre-wrap 遇到无空格长串不折行，最小内容宽就是整行宽，td 跟着撑宽、溢出卡片挡住旁边面板。
+    // overflow-wrap:anywhere 会算进最小内容宽，长串按字符折行。 / The table uses auto layout and pre-wrap won't
+    // break an unbroken run, so its min-content width is the whole line and the cell spills past the card;
+    // overflow-wrap:anywhere counts toward min-content, so the run breaks per character.
+    expect(consoleStyle()).toMatch(/td pre \{[^}]*white-space:pre-wrap;[^}]*overflow-wrap:anywhere;[^}]*\}/);
+  });
+
   it("右栏窄卡片的表格包在横向滚动容器里：1280 宽下限额表（含操作列）表头底色条不再超出卡片右边框（#1077 验收发现）", () => {
     // 表头 nowrap、五列放不进 2fr 的右栏时，表格在容器里横向滚动，不撑出卡片。 / With nowrap headers, five columns
     // that don't fit the 2fr right column scroll inside the wrapper instead of spilling out of the card.
