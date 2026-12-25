@@ -73,6 +73,10 @@ svg.i { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stro
 .stat b { font-weight:600; color:var(--fg); }
 .stat + .stat { border-left:1px solid var(--border); }
 .top-actions { display:flex; gap:4px; align-items:center; }
+/* 通知拒绝说明（#1049）：颜色和字号来自 .lease 的 --muted，这里只让它单行放下，顶栏在 ≤900px 会整体折行。
+   The notification-denied note (#1049): color and size come from .lease's --muted; this only keeps it on one
+   line, and the top bar wraps as a whole at ≤900px. */
+#notify-denied { white-space:nowrap; }
 .btn-ghost { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 8px; border:1px solid var(--border-strong); border-radius:var(--r); background:var(--surface); font-size:12px; color:var(--muted); white-space:nowrap; }
 .btn-ghost:hover { background:var(--surface-2); color:var(--fg); }
 
@@ -134,6 +138,10 @@ main button:hover { background:var(--surface-2); }
 
 /* ---------- 收件箱（#1007，§1：总览首屏「需要你处理」卡片） / The inbox (#1007, §1: the overview's
    first-screen "needs your attention" card) ---------- */
+/* 卡片与下面的两栏网格之间留出和其他卡片一样的间距：16px 对齐 .grid-2 / .stack 的 gap、横幅的下外边距，
+   项目没有间距变量。 / The card keeps the same gap to the two-column grid below as any other card: 16px
+   matches .grid-2 / .stack's gap and the banner's bottom margin (the project has no spacing variable). */
+#inbox { margin:0 0 16px; }
 #inbox-list { margin:0; padding:0; list-style:none; }
 /* 行（§3 约 60px）：未读点、徽章、一句话、等待、主按钮、⋯ 六列网格，一句话一列撑满、超长省略；新事项的
    红淡底要盖过 hover，所以 ib-new 写在 hover 规则之后。 / Rows (§3, ~60px): the unread dot, badge, sentence,
