@@ -389,6 +389,12 @@ describe("startConsole", () => {
     // synced (#1008): a stuck row's primary action swaps to openDecide, the rest still open their link.
     expect(page).toContain('focusRow(li, primaryFn, "inbox:" + key);');
     expect(page).toContain('if (it.kind === "stuck") primaryFn = function () { openDecide(it, key); };');
+    // 已提交待确认时行上 Enter 也不许重开弹窗：primaryFn 在待确认分支里换成空操作再交给 focusRow。 / While a
+    // submit awaits confirmation the row's Enter must not reopen the dialog either: primaryFn swaps to a no-op in
+    // the pending branch before focusRow gets it.
+    const pendingBranch = page.slice(page.indexOf("if (inboxPending[key] !== undefined) {"), page.indexOf("actCell.appendChild(primary);"));
+    expect(pendingBranch).toContain("primaryFn = function () {};");
+    expect(pendingBranch.indexOf("primaryFn = function () {};")).toBeLessThan(pendingBranch.indexOf("} else"));
     // 提交先取一次性 nonce（x-sandpipe-nonce 头）再 POST 表单编码正文。 / A submit takes a fresh one-time nonce
     // (the x-sandpipe-nonce header) before POSTing the form-encoded body.
     expect(page).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');

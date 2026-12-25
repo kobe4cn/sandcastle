@@ -1016,6 +1016,11 @@ function inboxRow(it, key) {
   var primaryFn = openTarget;
   if (it.kind === "stuck") primaryFn = function () { openDecide(it, key); };
   if (inboxPending[key] !== undefined) {
+    // 快照确认前不许再点：按钮禁用之外，交给 focusRow 的行上 Enter 也换成空操作，免得焦点退回行本身后再按
+    // Enter（或 j/k 移来按 Enter）把弹窗重新打开。 / No second press before the snapshot confirms: beyond the
+    // disabled button, the row's Enter handed to focusRow swaps to a no-op too, so Enter on the row (focus falls
+    // back to it, or j/k lands on it) can't reopen the dialog.
+    primaryFn = function () {};
     primary.disabled = true;
     primary.textContent = DC.submitted;
   } else if (!target && it.kind !== "stuck") {
