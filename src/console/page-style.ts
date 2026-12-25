@@ -121,7 +121,11 @@ tr:last-child td { border-bottom:0; }
 .table-scroll { overflow-x:auto; }
 tbody tr.run-row { cursor:pointer; }
 tbody tr.run-row:hover td { background:var(--surface-2); }
-td pre { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); padding:8px; overflow:auto; max-height:16rem; font:12px/1.5 var(--mono); margin:0; white-space:pre-wrap; }
+/* 运行卡片的门槛日志尾部：单行最长 2000 字，无空格长串按字符折行（overflow-wrap:anywhere 算进最小内容宽），
+   不把自动布局的表格撑出卡片（#1087 验收发现）。 / The run card's gate-log tail: lines run up to 2000 chars, and
+   unbroken runs break per character (overflow-wrap:anywhere counts toward min-content), so the auto-layout table
+   doesn't spill past the card (found in #1087's check). */
+td pre { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); padding:8px; overflow:auto; max-height:16rem; font:12px/1.5 var(--mono); margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
 td.expired { color:var(--action); }
 
 /* 主区里的操作按钮（行内取消 / 重试 / 恢复、清除限额）。 / Action buttons in the main area (the inline
