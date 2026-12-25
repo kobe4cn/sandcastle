@@ -1362,21 +1362,43 @@ function updateDecideConsequence() {
 }
 // 提交决定（#1008 验收标准 1）：先 GET /api/nonce 取一次性 nonce，再 POST /api/decide/<n>（choice= / text=
 // 表单编码，nonce 放 x-sandpipe-nonce 头，议号过 encodeURIComponent）。成功：记 inboxPending[行键] = 时刻、
-// 关弹窗（close 会把焦点还回触发行）、立即重绘收件箱——行换「已提交」禁用态，快照确认前一直在；失败（任何
-// 状态码，路由恒回 {ok, message}）：弹窗里显示返回的消息、行不动。提交中禁用按钮防双击，失败后按当前状态
-// 重算可用性。 / Submitting the decision (#1008, acceptance 1): a fresh one-time nonce from GET /api/nonce first,
+// 关弹窗（close 会把焦点还回触发行）、立即重绘收件箱——行换「已提交」禁用态，快照确认前一直在；失败：弹窗
+// 里显示服务端的原因、行不动。两步请求都先看 r.ok——服务端在路由之前拒掉的请求（403 跨源 / Host / token、
+// 401、413、415、404）回的是 text/plain，直接 r.json() 会抛错、只剩泛泛的「操作失败」；非 ok 读 r.text() 再试
+// JSON.parse，有字符串 message 显示 message，否则显示原文（空串退回「操作失败」）；nonce 取不到就停、不接着
+// POST。只有网络错误（fetch 本身失败）才显示「操作失败」。提交中禁用按钮防双击，失败后按当前状态重算可用性。
+// / Submitting the decision (#1008, acceptance 1): a fresh one-time nonce from GET /api/nonce first,
 // then POST /api/decide/<n> (choice= / text= form-encoded, the nonce in the x-sandpipe-nonce header, the issue
 // number through encodeURIComponent). On success: inboxPending[row key] = time noted, the dialog closed (close
 // hands focus back to the trigger row) and the inbox redrawn at once — the row swaps to the disabled "submitted"
-// state until a snapshot confirms it. On failure (any status code, the route always answers {ok, message}): the
-// dialog shows the returned message and the row stays put. The button disables while submitting (double-click
-// proof) and recomputes its availability from the current state on failure.
+// state until a snapshot confirms it. On failure the dialog shows the server's reason and the row stays put. Both
+// steps check r.ok first — requests the server turns away before the route (403 cross-origin / Host / token, 401,
+// 413, 415, 404) answer text/plain, where a bare r.json() throws and leaves only the generic "action failed"; a
+// non-ok response reads r.text() then tries JSON.parse, showing message when it is a string and the raw text
+// otherwise (an empty body falls back to "action failed"); a failed nonce stops there, never going on to POST.
+// Only a network error (fetch itself failing) shows "action failed". The button disables while submitting
+// (double-click proof) and recomputes its availability from the current state on failure.
 function submitDecide() {
   if (decIssue === null) return;
   var submit = document.getElementById("dc-submit");
   if (submit.disabled) return;
   submit.disabled = true;
-  fetch("/api/nonce").then(function (r) { return r.json(); }).then(function (n) {
+  // 非 ok 响应转成带 shown 的拒绝，让后面的 then 全跳过、直达 catch。 / A non-ok response becomes a rejection
+  // carrying shown, skipping every later then straight to catch.
+  function decideFail(r) {
+    return r.text().then(function (b) {
+      var msg = b;
+      try {
+        var j = JSON.parse(b);
+        if (j && typeof j.message === "string") msg = j.message;
+      } catch (e) {}
+      throw { shown: msg || ACT.failed };
+    });
+  }
+  fetch("/api/nonce").then(function (r) {
+    if (!r.ok) return decideFail(r);
+    return r.json();
+  }).then(function (n) {
     var form = decWriting
       ? "text=" + encodeURIComponent(document.getElementById("dc-text").value.trim())
       : "choice=" + encodeURIComponent(decChoice);
@@ -1385,7 +1407,10 @@ function submitDecide() {
       headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" },
       body: form
     });
-  }).then(function (r) { return r.json(); }).then(function (out) {
+  }).then(function (r) {
+    if (!r.ok) return decideFail(r);
+    return r.json();
+  }).then(function (out) {
     if (out.ok) {
       if (decRowKey !== null) inboxPending[decRowKey] = { at: Date.now() };
       document.getElementById("decide-dlg").close();
@@ -1394,9 +1419,9 @@ function submitDecide() {
       updateDecideConsequence();
       showDecideError(typeof out.message === "string" ? out.message : ACT.failed);
     }
-  }).catch(function () {
+  }).catch(function (err) {
     updateDecideConsequence();
-    showDecideError(ACT.failed);
+    showDecideError(err && typeof err.shown === "string" ? err.shown : ACT.failed);
   });
 }
 // 弹窗里的键盘（#1008）：A–I 直接选。挂在弹窗自己的 keydown 上——全局单键处理对弹窗一律退场（见全局

@@ -392,6 +392,19 @@ describe("startConsole", () => {
     // 提交先取一次性 nonce（x-sandpipe-nonce 头）再 POST 表单编码正文。 / A submit takes a fresh one-time nonce
     // (the x-sandpipe-nonce header) before POSTing the form-encoded body.
     expect(page).toContain('headers: { "x-sandpipe-nonce": n.nonce, "content-type": "application/x-www-form-urlencoded" }');
+    // 服务端先拒的请求（403 / 401 / 413 / 415 / 404）回 text/plain：两步请求都先看 r.ok，非 ok 读 r.text() 再试
+    // JSON.parse 取 message，取不到显示原文；nonce 失败不接着 POST；只有网络错误才是泛泛的「操作失败」。 /
+    // Requests the server turns away first (403 / 401 / 413 / 415 / 404) answer text/plain: both steps check r.ok
+    // first, a non-ok response reads r.text() then tries JSON.parse for message, falling back to the raw text; a
+    // failed nonce never goes on to POST; only a network error shows the generic "action failed".
+    const submit = page.slice(page.indexOf("function submitDecide()"), page.indexOf("function decideKeys"));
+    expect(submit).toContain("if (!r.ok) return decideFail(r);");
+    expect(submit.split("if (!r.ok) return decideFail(r);").length).toBe(3);
+    expect(submit).toContain("return r.text().then(function (b) {");
+    expect(submit).toContain("JSON.parse(b)");
+    expect(submit).toContain('typeof j.message === "string"');
+    expect(submit.indexOf("if (!r.ok) return decideFail(r);")).toBeLessThan(submit.indexOf("return r.json();"));
+    expect(submit).not.toContain("always answers {ok, message}");
     // 不可信输入（agent 的原因 / 选项）：收件箱加弹窗整段脚本不碰 innerHTML。 / Untrusted input (the agent's
     // reason / options): the whole inbox + dialog script never touches innerHTML.
     const fn = page.slice(page.indexOf("var READ_KEY"), page.indexOf("// 队列面板"));
