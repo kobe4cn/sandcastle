@@ -2131,6 +2131,82 @@ describe("startConsole", () => {
     expect(page.indexOf('id="tr-loading-note"')).toBeLessThan(page.indexOf('id="tr-daily-body"'));
   });
 
+  it("趋势页失败原因图上方右侧有五类图例，trSpark 的孤立单点画成 r=1.5 的圆点（#1095 验收标准 2）", () => {
+    const page = consolePage();
+    // 图例在失败原因图之前、靠右（§5：图例写在图上方右侧），五个色块类齐全。 / The legend sits before the
+    // failure chart, right-aligned (§5: legends go above the figure at the right), all five swatch classes in.
+    const legend = page.indexOf('class="tr-legend tr-legend-end"');
+    expect(legend).toBeGreaterThan(-1);
+    expect(legend).toBeLessThan(page.indexOf('id="tr-fail-chart"'));
+    for (const c of ["tr-sw-1", "tr-sw-2", "tr-sw-3", "tr-sw-4", "tr-sw-5"]) expect(page).toContain(c);
+    // trSpark 抠出来真跑（document.createElementNS 打桩）：[null, 3, null] 的中间孤立点画成一个 r=1.5 的
+    // circle，不丢点；连续段照旧走 polyline。 / trSpark lifted out and actually run
+    // (document.createElementNS stubbed): [null, 3, null]'s isolated middle point draws as one circle at
+    // r=1.5 instead of being dropped; contiguous runs still go through polyline.
+    const s = page.indexOf("function trSpark(");
+    expect(s).toBeGreaterThan(0);
+    const created: { tag: string; attrs: Record<string, string> }[] = [];
+    const doc = {
+      createElementNS: (_ns: string, tag: string) => {
+        const el: { tag: string; attrs: Record<string, string>; kids: unknown[]; setAttribute: (k: string, v: string) => void; appendChild: (c: unknown) => void } = {
+          tag,
+          attrs: {},
+          kids: [],
+          setAttribute(k: string, v: string) { this.attrs[k] = v; },
+          appendChild(c: unknown) { this.kids.push(c); },
+        };
+        created.push(el);
+        return el;
+      },
+    };
+    const trSpark = new Function("document", "SVGNS", page.slice(s, page.indexOf("\n}", s) + 3) + "return trSpark;")(
+      doc, "http://www.w3.org/2000/svg",
+    ) as (vals: (number | null)[]) => unknown;
+    trSpark([null, 3, null]);
+    let circles = created.filter((e) => e.tag === "circle");
+    expect(circles).toHaveLength(1);
+    expect(circles[0].attrs["r"]).toBe("1.5");
+    expect(created.some((e) => e.tag === "polyline")).toBe(false);
+    // 末尾孤立点同样画圆点、前面的连续段走折线。 / A trailing isolated point draws a dot too while the run
+    // before it stays a polyline.
+    created.length = 0;
+    trSpark([1, 2, null, 3]);
+    expect(created.filter((e) => e.tag === "circle")).toHaveLength(1);
+    expect(created.filter((e) => e.tag === "polyline")).toHaveLength(1);
+  });
+
+  it("趋势页失败分支的空状态标题是「趋势数据暂不可用」，无数据分支仍是「趋势还没有数据」（#1095 验收标准 2）", () => {
+    const page = consolePage();
+    const s = page.indexOf("function trEmpty(");
+    expect(s).toBeGreaterThan(0);
+    const run = (fail: boolean) => {
+      const els: Record<string, { hidden: boolean; textContent: string }> = {};
+      const doc = { getElementById: (id: string) => (els[id] = els[id] || { hidden: true, textContent: "" }) };
+      const L = {
+        emptyFail: "趋势数据拿不到，稍后再试。", emptyNone: "最近 {n} 天还没有合并或失败记录。",
+        titleFail: "趋势数据暂不可用", titleNone: "趋势还没有数据",
+      };
+      const trEmpty = new Function("document", page.slice(s, page.indexOf("\n}", s) + 3) + "return trEmpty;")(doc) as (L: Record<string, string>, fail: boolean, days: number) => void;
+      trEmpty(L, fail, 30);
+      return els;
+    };
+    const fail = run(true);
+    expect(fail["tr-empty-title"].textContent).toBe("趋势数据暂不可用");
+    expect(fail["tr-empty-why"].textContent).toContain("趋势数据拿不到");
+    const none = run(false);
+    expect(none["tr-empty-title"].textContent).toBe("趋势还没有数据");
+    expect(none["tr-empty-why"].textContent).toContain("30");
+    // renderTrends 的无数据分支也写标题：两条路径共用同一个元素。 / renderTrends's no-data branch writes the
+    // title too: both paths share the one element.
+    const r = page.indexOf("function renderTrends(");
+    expect(page.slice(r, page.indexOf("\n}", r))).toContain("textContent = L.titleNone");
+    // 骨架：标题元素带 id，两个标题的文案走隐藏 span。 / Skeleton: the title element carries an id and both
+    // titles' copy rides hidden spans.
+    expect(page).toContain('<b id="tr-empty-title">');
+    expect(page).toContain('<span id="tr-title-fail" hidden>趋势数据暂不可用</span>');
+    expect(page).toContain('<span id="tr-title-none" hidden>趋势还没有数据</span>');
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
@@ -2207,6 +2283,16 @@ describe("startConsole", () => {
       expect(page).toContain("No merges or failures in the last {n} days");
       expect(page).toContain("Trends data is unavailable; try again later");
       expect(page).toContain('<span id="tr-partial" hidden> (partial)</span>');
+      // 收尾 #1095：加载中、空状态两个标题、失败图例五类与环比 sr-only 变好 / 变差的英文文案。
+      // / Wrap-up #1095: English copy for loading, both empty-state titles, the failure legend's five
+      // classes and the delta's sr-only better / worse.
+      expect(page).toContain('<span id="tr-loading" hidden>Loading…</span>');
+      expect(page).toContain('<span id="tr-title-none" hidden>No trends data yet</span>');
+      expect(page).toContain('<span id="tr-title-fail" hidden>Trends unavailable</span>');
+      expect(page).toContain('<span id="tr-better" hidden>Better</span>');
+      expect(page).toContain('<span id="tr-worse" hidden>Worse</span>');
+      expect(page).toContain("></span>Gate</span>");
+      expect(page).toContain("></span>Other</span>");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
