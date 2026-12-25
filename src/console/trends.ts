@@ -161,14 +161,18 @@ export function trendsFor(input: TrendsInput, days: 7 | 30 | 90, now: number): T
   // The previous window is [prevStart, start): start is excluded, so a point exactly at start counts only in the current one.
   const prevStart = start - windowMs;
 
-  // 每议题的交付清单：delivery id 去重，只留能解析出开工时刻的，按时间升序。
-  // Per-issue delivery list: deduped by delivery id, only entries with a parseable start, ascending by time.
+  // 每议题的交付清单：delivery id 去重（查 `${issue} ${delivery}` 的 Set，不线性扫清单），只留能解析出开工时刻的，按时间升序。
+  // Per-issue delivery list: deduped by delivery id (a Set keyed `${issue} ${delivery}`, no linear scan of the list),
+  // only entries with a parseable start, ascending by time.
   const deliveriesByIssue = new Map<string, { id: string; start: number }[]>();
+  const seenDeliveries = new Set<string>();
   for (const d of input.deliveries) {
     const startMs = deliveryStartMs(d.delivery);
     if (startMs === null) continue;
+    const key = `${d.issue} ${d.delivery}`;
+    if (seenDeliveries.has(key)) continue;
+    seenDeliveries.add(key);
     const list = deliveriesByIssue.get(d.issue) ?? [];
-    if (list.some((x) => x.id === d.delivery)) continue;
     list.push({ id: d.delivery, start: startMs });
     deliveriesByIssue.set(d.issue, list);
   }
