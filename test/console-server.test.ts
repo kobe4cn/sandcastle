@@ -270,6 +270,12 @@ describe("startConsole", () => {
     expect(page).toContain('b.setAttribute("role", "menuitem")');
     expect(page).toContain('more.setAttribute("aria-haspopup", "menu")');
     expect(page).toContain('if (e.key === "Escape") closeInboxMenu(true);');
+    // 行键同源：focusRow 写进 data-row-key 的是带前缀的 "inbox:" + key，inboxRowByKey 必须拿同一个串比，
+    // 否则 Esc 还焦点、菜单首项聚焦、3 秒褪去高亮都找不到行。 / Row keys share one source: focusRow writes
+    // "inbox:" + key into data-row-key, so inboxRowByKey must compare that same string, or handing focus back on
+    // Esc, focusing the first menu item and the 3-second fade all miss the row.
+    expect(page).toContain('focusRow(li, openTarget, "inbox:" + key);');
+    expect(page).toContain('getAttribute("data-row-key") === "inbox:" + key');
     // 超时（§1）标「已超时」+ 等待时长；标签页标题 (N) Sandcastle / Sandcastle。 / Overdue (§1) gets an
     // "overdue" flag next to the wait; the tab title reads (N) Sandcastle / Sandcastle.
     expect(page).toContain('over.className = "ib-overdue"');

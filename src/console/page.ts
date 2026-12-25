@@ -789,12 +789,14 @@ var inboxMenuOpen = null;
 var inboxNewAt = Object.create(null);
 var inboxTimers = Object.create(null);
 var inboxSeen = null;
-// 按行键找行：遍历子节点比 data-row-key，不把键拼进任何选择器。 / Find a row by key: walk the children
-// comparing data-row-key, never splicing the key into a selector.
+// 按行键找行：遍历子节点比 data-row-key，不把键拼进任何选择器；行上写的是 focusRow 加了 "inbox:" 前缀的键
+// （不和其他面板撞），这里拿同一个串比。 / Find a row by key: walk the children comparing data-row-key, never
+// splicing the key into a selector; rows carry the "inbox:"-prefixed key focusRow wrote (no clash with other
+// panels), so compare that very string.
 function inboxRowByKey(key) {
   var list = document.getElementById("inbox-list");
   for (var i = 0; i < list.children.length; i++) {
-    if (list.children[i].getAttribute("data-row-key") === key) return list.children[i];
+    if (list.children[i].getAttribute("data-row-key") === "inbox:" + key) return list.children[i];
   }
   return null;
 }
