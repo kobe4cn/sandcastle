@@ -47,10 +47,10 @@
 
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { clip } from "../decision-options.ts";
 import { deliveryTimestamp, listDeliveryHistory } from "../delivery-state.ts";
 import { MAX_BYTES, readEvents, readLinesCapped, type FailureEvent } from "../events.ts";
 import { MERGES_FILE, type MergeRecord } from "../metrics.ts";
+import { clipText, sanitizeText } from "./redact.ts";
 
 /** 泳道顺序（从左到右 / 画图按这个数组）。 / Lane order (left to right; drawing follows this array). */
 export const LANES = ["prep", "implement", "review", "gate", "pr", "accept", "merge"] as const;
@@ -404,11 +404,13 @@ const readJsonl = <T>(path: string, check: (v: unknown) => v is T, maxBytes: num
 };
 
 /**
- * 本议题的日志文件名（名字里带议题号才认；stat 不了的跳过），log 名先脱敏、后截断到 120（和 gateTail 同序：
- * 先截再脱敏时，跨在截断处的半截秘密值匹配不上、会漏出去）。
+ * 本议题的日志文件名（名字里带议题号才认；stat 不了的跳过），log 名先剥控制字符、再脱敏、最后按码点截断到
+ * 120（固定顺序见 redact.ts 的 sanitizeText，和 gateTail 同序：先截再脱敏时，跨在截断处的半截秘密值匹配
+ * 不上、会漏出去）。
  * This issue's log file names (only names carrying the issue number; ones that can't be statted are skipped), each
- * name redacted first, then clipped to 120 (gateTail's order: clipping first would leave half a secret straddling
- * the cut, which no longer matches and leaks).
+ * name stripped of control characters first, redacted second, clipped by code point to 120 last (the fixed order in
+ * redact.ts's sanitizeText, gateTail's order: clipping first would leave half a secret straddling the cut, which no
+ * longer matches and leaks).
  */
 const readIssueLogs = (root: string, issue: string, redact: (s: string) => string): { name: string; mtimeMs: number }[] => {
   let names: string[];
@@ -420,7 +422,7 @@ const readIssueLogs = (root: string, issue: string, redact: (s: string) => strin
   const out: { name: string; mtimeMs: number }[] = [];
   for (const name of names) {
     try {
-      out.push({ name: clip(redact(name), 120), mtimeMs: statSync(join(root, ".sandcastle/logs", name)).mtimeMs });
+      out.push({ name: clipText(redact(sanitizeText(name)), 120), mtimeMs: statSync(join(root, ".sandcastle/logs", name)).mtimeMs });
     } catch {
       // stat 不了（刚被清掉）跳过。 / Skip one that can't be statted (pruned just now).
     }

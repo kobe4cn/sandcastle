@@ -1,6 +1,6 @@
 /**
  * 议题日志尾部（#1031，#973 拆出）：按议题号 + 文件名读 `.sandcastle/logs/` 里一份日志的末尾 200 行，
- * 每行先脱敏、再截断到 2000 字（gateTail 同一口径，见 src/console/run-panel.ts）。
+ * 每行先剥控制字符、再脱敏、最后按码点截断到 2000 字（gateTail 同一口径，见 src/console/run-panel.ts）。
  * `file` 是不可信输入（来自请求的 query 参数）：它永远不拼进路径去 stat / resolve，只拿来和
  * `readdirSync` 的目录列表逐项比对——名字不合规（空、超 200 字、含 `/`、`\`、`..`、NUL）、不过议题日志
  * 名正则、或不在列表里都回 null（HTTP 404，和「不在列表」同一个 404，不回显差别、不给探测目录结构的
@@ -9,12 +9,13 @@
  * 列表只认 `isFile()` 的目录项、打开带 `O_NOFOLLOW | O_NONBLOCK`、打开后 `fstatSync` 再确认一次是普通
  * 文件：prep / 实现会话把宿主机仓库 bind-mount 进容器，agent 能往这个目录写东西——同名符号链接不能跟着
  * 读出去，同名 FIFO 不能让同步的 openSync 挂死整个控制台（#1053 评审打回）。
- * 已知缺口（fail-closed，可以接受）：时间线段里的 `log` 名是 `clip(redact(name), 120)`（timeline.ts 的
- * readIssueLogs），文件名本身含秘密值或超 120 字时页面上带的版本对不上原文件名、回 404——宁可不展开也
- * 不放宽比对。
+ * 已知缺口（fail-closed，可以接受）：时间线段里的 `log` 名是 `clipText(redact(sanitizeText(name)), 120)`
+ * （timeline.ts 的 readIssueLogs），文件名本身含秘密值、控制字符或超 120 字时页面上带的版本对不上原文件
+ * 名、回 404——宁可不展开也不放宽比对。
  * The issue log tail (#1031, split out of #973): reads the last 200 lines of one log under `.sandcastle/logs/`
- * by issue number plus file name, each line redacted first, then clipped to 2000 chars (gateTail's same rules,
- * see src/console/run-panel.ts). `file` is untrusted input (a request query parameter): it is never spliced
+ * by issue number plus file name, each line stripped of control characters first, redacted second, then clipped by
+ * code point to 2000 (gateTail's same rules, see src/console/run-panel.ts). `file` is untrusted input (a request
+ * query parameter): it is never spliced
  * into a path for stat / resolve, only compared item by item against the `readdirSync` listing — a malformed
  * name (empty, over 200 chars, containing `/`, `\`, `..`, NUL), one failing the issue log-name regex, or one
  * absent from the listing all return null (HTTP 404, the same 404 as "absent from the listing", with no echo
@@ -25,14 +26,16 @@
  * after the open re-confirms a regular file: prep / implement sessions bind-mount the host repo into the
  * container and the agent can write into this directory — a same-named symlink must not be followed and read
  * out, a same-named FIFO must not wedge the whole console on the synchronous openSync (PR #1053 review).
- * Known gap (fail-closed, acceptable): the `log` name on a timeline segment is `clip(redact(name), 120)`
- * (timeline.ts's readIssueLogs), so a file name carrying a secret or over 120 chars never matches its original
- * on the page and answers 404 — refusing to expand beats loosening the comparison.
+ * Known gap (fail-closed, acceptable): the `log` name on a timeline segment is
+ * `clipText(redact(sanitizeText(name)), 120)` (timeline.ts's readIssueLogs), so a file name carrying a secret,
+ * control characters or over 120 chars never matches its original on the page and answers 404 — refusing to
+ * expand beats loosening the comparison.
  */
 
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { clipText, sanitizeText } from "./redact.ts";
 
 /** 日志尾部保留的行数（同 run-panel 的 TAIL_LINES）。 / How many lines the log tail keeps (run-panel's TAIL_LINES). */
 const TAIL_LINES = 200;
@@ -130,14 +133,16 @@ export function logTail(root: string, issue: string, file: string, redact: (s: s
   const lines = stripVTControlCharacters(text).split("\n");
   // 末尾换行产生的空串不算一行。 / The trailing empty piece a final newline leaves isn't a line.
   if (lines[lines.length - 1] === "") lines.pop();
-  // 每行先脱敏再截断：先截断会把秘密值劈成认不出的残片（gateTail 同序）。 / Each line is redacted before
-  // truncation: truncating first would cut a secret into a fragment redaction can't recognize (gateTail's
-  // same order).
+  // 每行先剥控制字符、再脱敏、最后按码点截断：先截断会把秘密值劈成认不出的残片，秘密中间夹着控制字符
+  // 或双向控制符时脱敏按原值也匹配不上（固定顺序见 redact.ts 的 sanitizeText，gateTail 同序）。
+  // Each line strips control characters first, redacts second, clips by code point last: truncating first would
+  // cut a secret into a fragment redaction can't recognize, and a secret with control or bidi characters inside
+  // never matches by its raw value either (the fixed order in redact.ts's sanitizeText, gateTail's same order).
   return {
     lines: lines
       .slice(-TAIL_LINES)
-      .map((line) => redact(line))
-      .map((line) => (line.length > LINE_LIMIT ? `${line.slice(0, LINE_LIMIT)}…` : line)),
+      .map((line) => redact(sanitizeText(line)))
+      .map((line) => (Array.from(line).length > LINE_LIMIT ? `${clipText(line, LINE_LIMIT)}…` : line)),
     pruned: false,
   };
 }

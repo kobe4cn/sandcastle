@@ -406,6 +406,18 @@ describe("readTimelineInput", () => {
     for (const l of input.logs) expect(typeof l.mtimeMs).toBe("number");
   });
 
+  it("日志名剥控制字符与双向控制符：会话日志名里的 U+202E 被剥掉（sanitizeText → redact → clipText）", () => {
+    const root = tempDir();
+    const dir = join(root, ".sandcastle/logs");
+    mkdirSync(dir, { recursive: true });
+    // 只有会话日志名（sandcastle-issue-<n>-.+\.log）能带任意字符，gate / prep 名的正则不允许。
+    // Only session log names (sandcastle-issue-<n>-.+\.log) can carry arbitrary characters; the gate / prep
+    // regexes don't allow them.
+    writeFileSync(join(dir, "sandcastle-issue-42-a‮b.log"), "run\n");
+    const input = readTimelineInput(root, "42");
+    expect(input.logs.map((l) => l.name)).toEqual(["sandcastle-issue-42-ab.log"]);
+  });
+
   it("缺盘、议题号不合规都回全空，不抛错", () => {
     const empty = { deliveries: [], events: [], usage: [], merges: [], logs: [] };
     expect(readTimelineInput(tempDir(), "42")).toEqual(empty);

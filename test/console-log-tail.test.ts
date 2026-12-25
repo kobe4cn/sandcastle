@@ -1,8 +1,9 @@
-// 议题日志尾部（#1031）：按议题号 + 文件名读日志末尾 200 行（先脱敏再截断），名字不合规 / 不在目录列表
-// 里回 null（404），在列表里但读不了回 pruned——file 是不可信输入，绝不拼进路径。
-// The issue log tail (#1031): reads a log's last 200 lines by issue number plus file name (redact first,
-// truncate after); a malformed name or one absent from the directory listing returns null (404), one present
-// but unreadable returns pruned — `file` is untrusted input and is never spliced into a path.
+// 议题日志尾部（#1031）：按议题号 + 文件名读日志末尾 200 行（先剥控制字符再脱敏、最后按码点截断），名字
+// 不合规 / 不在目录列表里回 null（404），在列表里但读不了回 pruned——file 是不可信输入，绝不拼进路径。
+// The issue log tail (#1031): reads a log's last 200 lines by issue number plus file name (control characters
+// stripped first, redact second, clip by code point last); a malformed name or one absent from the directory
+// listing returns null (404), one present but unreadable returns pruned — `file` is untrusted input and is never
+// spliced into a path.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,6 +74,40 @@ describe("logTail", () => {
     // secret's first 10 chars at char 2000, a fragment redaction can't recognize.
     expect(line).not.toContain(secret.slice(0, 10));
     expect(line?.endsWith("…") || line?.includes("***")).toBe(true);
+  });
+
+  it("控制字符与双向控制符剥掉、\\t 保留：a\\tb‮c\\u0007d\\r 清洗后是 a\\tbcd", () => {
+    const root = tempDir();
+    writeLog(root, "sandcastle-issue-42-implement-42-1.log", "a\tb‮c\u0007d\r");
+    const out = logTail(root, "42", "sandcastle-issue-42-implement-42-1.log", (s) => s);
+    expect(out?.lines).toEqual(["a\tbcd"]);
+  });
+
+  it("超长行按码点截断：emoji 在截断边界上不被切半", () => {
+    const root = tempDir();
+    // 1999 个 x + 😀 = 2000 个码点，"tail" 挤出界；旧实现按 UTF-16 长度数、按 UTF-16 切，会把 emoji 劈成半截代理项。
+    // 1999 x's + 😀 = 2000 code points, "tail" lands past the cut; the old code counted and cut by UTF-16 units,
+    // splitting the emoji into a lone surrogate.
+    writeLog(root, "sandcastle-issue-42-implement-42-1.log", `${"x".repeat(1999)}😀tail`);
+    const out = logTail(root, "42", "sandcastle-issue-42-implement-42-1.log", (s) => s);
+    expect(out?.lines).toEqual([`${"x".repeat(1999)}😀…`]);
+  });
+
+  it("超长与否按码点数判断：码点不超 2000 的宽字符行不加省略号", () => {
+    const root = tempDir();
+    // 1001 个 emoji：按码点数是 1001（不超长、原样返回），按 UTF-16 长度数是 2002——旧判断会误加省略号。
+    // 1001 emoji: 1001 code points (within the cap, returned as-is) but 2002 UTF-16 units — the old length
+    // check would wrongly append the ellipsis.
+    writeLog(root, "sandcastle-issue-42-implement-42-1.log", "😀".repeat(1001));
+    const out = logTail(root, "42", "sandcastle-issue-42-implement-42-1.log", (s) => s);
+    expect(out?.lines).toEqual(["😀".repeat(1001)]);
+  });
+
+  it("秘密中间夹控制字符也被脱敏：先剥字符 redact 才能按干净文本匹配", () => {
+    const root = tempDir();
+    writeLog(root, "sandcastle-issue-42-implement-42-1.log", "SEC‎RET plain");
+    const out = logTail(root, "42", "sandcastle-issue-42-implement-42-1.log", (s) => s.replaceAll("SECRET", "***"));
+    expect(out?.lines).toEqual(["*** plain"]);
   });
 
   it("运行期登记的秘密值也脱敏（redactKnown 叠在已知值之上）", () => {
