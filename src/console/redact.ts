@@ -8,6 +8,7 @@
 // the notifyEnvKeys(project.notify) injected through setConsoleNotifyKeys; ui() injects at startup and the default key
 // SANDPIPE_NOTIFY_WEBHOOK stays when no project config is readable) — with redactKnown layered on top. Every string
 // bound for the page goes through it.
+import { stripVTControlCharacters } from "node:util";
 import { type Secret, knownNotifySecrets } from "../report-scan.ts";
 import { redactKnown, redactSecrets } from "../redact.ts";
 
@@ -38,4 +39,39 @@ export function setConsoleNotifyKeys(keys: readonly string[]): void {
 export function consoleRedactor(root: string, secrets?: readonly Secret[]): (s: string) => string {
   const values = (secrets ?? knownNotifySecrets(root, notifyKeys)).map((s) => s.value);
   return (s: string): string => redactKnown(redactSecrets(s, values));
+}
+
+/**
+ * 剥掉不可信文本里的 ANSI 转义、C0 控制字符（\t 与 \n 例外，保留）、DEL 和双向控制符——页面文本按 ADR 0018 只做
+ * textContent 渲染，但终端控制符仍能借快照排版错乱，双向控制符能颠倒阅读顺序（特洛伊木马源码）。先过
+ * stripVTControlCharacters 再剥单个字符：只剥 ESC 会留下 `[31m` 这类残段。\r 在 U+000B–U+001F 段里一并剥掉。
+ * Strips ANSI escapes, C0 control characters (\t and \n are the exceptions and survive), DEL and the bidi controls
+ * from untrusted text — page text renders through textContent per ADR 0018, but terminal control codes can still
+ * scramble layout through a snapshot, and bidi controls can reverse reading order (the trojan-source trick).
+ * stripVTControlCharacters runs before the single-character strip: stripping ESC alone leaves residues like `[31m`.
+ * \r goes with the U+000B–U+001F range.
+ */
+const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * 不可信文本进页面的固定顺序是 redact → sanitizeText → clipText：先脱敏，再剥控制字符，最后截断——截断放在
+ * 脱敏之后，跨在截断点上的秘密才不会只剩认不出的半段。
+ * The fixed order for untrusted text bound for the page is redact → sanitizeText → clipText: redact first, then
+ * strip control characters, clip last — truncation after redaction, so a secret straddling the cut never survives
+ * as an unrecognizable half.
+ */
+export function sanitizeText(s: string): string {
+  return stripVTControlCharacters(s).replace(CONTROL_RE, "");
+}
+
+/**
+ * 按码点截断：不超过 max 个码点原样返回，超了取前 max 个码点——emoji 等代理对不会被劈成半截。注意按码点截
+ * 仍会拆开 ZWJ 组合 emoji 与国旗（一个字形占多个码点），这里只承诺不切代理对。
+ * Clips by code point: returned as-is within max code points, otherwise the first max — surrogate pairs (emoji and
+ * the like) never split down the middle. Clipping by code point can still break ZWJ combined emoji and flags (one
+ * glyph spans several code points); only surrogate pairs are promised intact.
+ */
+export function clipText(s: string, max: number): string {
+  const points = Array.from(s);
+  return points.length <= max ? s : points.slice(0, max).join("");
 }

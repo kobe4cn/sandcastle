@@ -174,6 +174,27 @@ describe("depsPanel", () => {
     panel.close();
   });
 
+  it("标题和 error 里的 U+202E 都被去掉，其余文字顺序不变（#1086 验收标准 2）", () => {
+    // 标题路径：sanitizeText 剥掉双向控制符，views 里的节点标题同源。 / The title path: sanitizeText strips the
+    // bidi control, and the node titles in views share the same source.
+    const panel = depsPanel({ gather: () => [dep(1, { title: "左\u202E右" })], redact: (s) => s, now: () => NOW });
+    panel.refresh();
+    expect(panel.state().issues[0].title).toBe("左右");
+    expect(panel.state().views[0].layout.nodes[0].title).toBe("左右");
+    panel.close();
+    // error 路径：失败原因同样剥掉双向控制符。 / The error path: the failure reason strips the bidi control too.
+    const failing = depsPanel({
+      gather: () => {
+        throw new Error("列议题\u202E失败");
+      },
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    failing.refresh();
+    expect(failing.state().error).toBe("列议题失败");
+    failing.close();
+  });
+
   it("close() 之后定时器不再触发拉取", () => {
     const gather = vi.fn(() => [dep(1)]);
     const panel = depsPanel({ gather, redact: (s) => s, now: () => NOW });

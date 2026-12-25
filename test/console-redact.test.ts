@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { consoleRedactor, setConsoleNotifyKeys } from "../src/console/redact.ts";
+import { clipText, consoleRedactor, sanitizeText, setConsoleNotifyKeys } from "../src/console/redact.ts";
 
 /** 假凭据（只作为测试值出现，从不是真凭据）；长于 8 个字符才会被认。 / A fake credential (a test value only, never real); longer than 8 characters so it's recognized. */
 const FAKE = "https://hooks.example.com/CoNsOleFaKe123456";
@@ -46,5 +46,34 @@ describe("consoleRedactor 的通知键（#1043）", () => {
   it("默认键 SANDPIPE_NOTIFY_WEBHOOK 照常认：读不到项目配置时兜底不变（验收标准 1）", () => {
     const root = rootWithEnv(`SANDPIPE_NOTIFY_WEBHOOK=${FAKE}\n`);
     expect(consoleRedactor(root)(`pushed ${FAKE}`)).toBe("pushed ***");
+  });
+});
+
+describe("sanitizeText / clipText（#1086）", () => {
+  it("控制字符、DEL、双向控制符被剥掉，ANSI 序列整段消失，\\n \\t 保留（验收标准 1）", () => {
+    expect(sanitizeText("a\u0001b\u001B[31mred\u007Fc\u202Ed\u2066e\u200Ff")).toBe("abredcdef");
+    expect(sanitizeText("行一\n行二\t缩进")).toBe("行一\n行二\t缩进");
+  });
+
+  it("\\r 一并剥掉；普通文本与空串原样返回", () => {
+    expect(sanitizeText("一\r二")).toBe("一二");
+    expect(sanitizeText("普通文本")).toBe("普通文本");
+    expect(sanitizeText("")).toBe("");
+  });
+
+  it("clipText 按码点数截断：不超长原样返回，超长取前 max 个码点", () => {
+    expect(clipText("中文中文中文", 4)).toBe("中文中文");
+    expect(clipText("abc", 10)).toBe("abc");
+    expect(clipText("", 5)).toBe("");
+  });
+
+  it("emoji 跨在截断边界上不被切半（验收标准 1）", () => {
+    // 3 个 ASCII + 一个 4 字节字符（2 个码元）+ 1 个 ASCII：按 UTF-16 码元截 4 会劈开 😀，按码点截保持完整。
+    // / 3 ASCII plus one astral char (2 code units) plus 1 ASCII: a UTF-16 unit cut at 4 would split the emoji,
+    // / code-point clipping keeps it whole.
+    const out = clipText(`yyy😀x`, 4);
+    expect(out).toBe("yyy😀");
+    expect(Array.from(out).length).toBe(4);
+    expect(out).not.toMatch(/[\ud800-\udbff]$/);
   });
 });

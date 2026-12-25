@@ -111,6 +111,46 @@ describe("todoPanel", () => {
     panel.close();
   });
 
+  it("标题里的 U+202E 被去掉，其余文字顺序不变（#1086 验收标准 2）", () => {
+    const base = gatherInput(3);
+    const panel = todoPanel({
+      gather: () => ({ ...base, issues: { ...base.issues, stuck: [{ ...base.issues.stuck[0], title: "按\u202E序排列" }] } }),
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    panel.refresh();
+    expect(panel.state().items.map((i) => i.title)).toEqual(["按序排列"]);
+    panel.close();
+  });
+
+  it("标题超 200 码点截断，边界上的 emoji 不劈半（#1086 验收标准 2）", () => {
+    const base = gatherInput(4);
+    const panel = todoPanel({
+      gather: () => ({ ...base, issues: { ...base.issues, stuck: [{ ...base.issues.stuck[0], title: "长".repeat(199) + "😀x" }] } }),
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    panel.refresh();
+    const title = panel.state().items[0].title;
+    expect(Array.from(title).length).toBe(200);
+    expect(title.endsWith("😀")).toBe(true);
+    expect(title).not.toMatch(/[\ud800-\udbff]$/);
+    panel.close();
+  });
+
+  it("失败原因同样过 sanitizeText：U+202E 去掉、其余顺序不变，再按码点截 300", () => {
+    const panel = todoPanel({
+      gather: () => {
+        throw new Error("列议题\u202E时失败");
+      },
+      redact: (s) => s,
+      now: () => NOW,
+    });
+    panel.refresh();
+    expect(panel.state().error).toBe("列议题时失败");
+    panel.close();
+  });
+
   it("close() 之后定时器不再触发拉取", () => {
     const gather = vi.fn(() => gatherInput());
     const panel = todoPanel({ gather, redact: (s) => s, now: () => NOW });
