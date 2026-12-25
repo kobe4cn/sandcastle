@@ -383,6 +383,23 @@ describe("startConsole", () => {
     expect(page).toContain("/^[0-9]{1,9}$/.test");
     // 不在快照里的议题标题占位 —。 / An issue missing from the snapshot gets the — title placeholder.
     expect(page).toContain('title: "—"');
+    // 显隐和高亮拆成两个变量（#1024 验收标准 1）：#/issue/<n> 只显示议题区块、列表不再跟着一起显示，
+    // 导航「议题」照常高亮。 / Visibility and highlighting split into two variables (acceptance 1 on #1024):
+    // #/issue/<n> shows only the issue section — the list no longer renders along with it — while the nav keeps
+    // highlighting Issues.
+    expect(page).toContain('document.getElementById("route-" + r).hidden = r !== key;');
+    expect(page).toContain('var hl = seg !== null ? r === "issues" : r === key;');
+    // 队列卡片空状态写 §6 的三件事：现状、为什么、可以做什么，不再只写「无」（#1024 验收标准 3）；为什么按
+    // 队列状态分两种。 / The queue card's empty state names the three §6 things: the state, why, and what to do —
+    // never a bare "none" (acceptance 3 on #1024); the why splits on the queue status.
+    expect(page).toContain('id="q-empty-none"');
+    expect(page).toContain('id="q-empty-notin"');
+    expect(page).toContain('id="q-empty-act"');
+    expect(page).toContain("还没有队列快照，或队列文件读不了");
+    expect(page).toContain("这个议题不在当前队列里");
+    expect(page).toContain("检查范围 .sandcastle/only.txt");
+    expect(page).toContain('st === "fresh" || st === "stale" ? QUEUE_EMPTY.notIn : QUEUE_EMPTY.none');
+    expect(page).not.toContain('qEl.textContent = label("l-none")');
   });
 
   it("离线红横幅、数据过期琥珀横幅、骨架屏与加载失败兜底（#1006 验收标准 3）", () => {
@@ -395,6 +412,19 @@ describe("startConsole", () => {
     expect(page).toContain('id="banner-offline-snap"');
     expect(page).toContain("<code>sandpipe run</code>");
     expect(page).toContain("控制器离线");
+    // 横幅标题由脚本赋值（#1024 验收标准 2）；数据有多旧锚在租约心跳——快照每 2 秒重新生成，从 snap.at 起算
+    // 永远是 0 秒——没有租约退到队列文件时刻，两样都取不到写「没有记录」；数值走 dur()（隔得久秒数很大），
+    // 旧的从 snap.at 起算的秒数不再出现。 / The banner title is assigned by the script (acceptance 2 on
+    // #1024); the data age anchors on the lease heartbeat — the snapshot regenerates every 2 seconds, so
+    // measuring from snap.at always reads 0 — falls back to the queue file's instant without a lease, and reads
+    // "no record" with neither; the value goes through dur() (huge second counts over long gaps), and the old
+    // snap.at-based second count is gone.
+    expect(page).toContain('id="banner-offline-title"');
+    expect(page).toContain('getElementById("banner-offline-title").textContent = LABEL.offline;');
+    expect(page).toContain("var t = !isNaN(hb) ? hb : Date.parse(snap.queue && snap.queue.at);");
+    expect(page).toContain('BANNER.snapPre + " " + dur(Date.now() - t) + BANNER.snapPost');
+    expect(page).toContain("isNaN(t) ? BANNER.noRecord");
+    expect(page).not.toContain("Math.floor((Date.now() - at) / 1000)");
     // SSE 断开超过 10 秒出琥珀「数据过期」横幅：onerror 记断开时刻、onopen 清掉。 / SSE down past 10 seconds
     // raises the amber "data stale" banner: onerror notes the moment, onopen clears it.
     expect(page).toContain('<div class="banner banner-stale" id="banner-stale" role="status" hidden>');
@@ -429,6 +459,13 @@ describe("startConsole", () => {
       expect(page).toContain("Search pages and issues");
       expect(page).toContain("Location");
       expect(page).toContain("Title");
+      // 横幅标题赋值与「没有记录」、队列卡片空状态（#1024）的英文文案。 / The English copy for the banner-title
+      // assignment and "no record", plus the queue card's empty state (#1024).
+      expect(page).toContain("no record");
+      expect(page).toContain("Data is from the snapshot");
+      expect(page).toContain("No queue snapshot yet, or the queue file is unreadable");
+      expect(page).toContain("This issue isn&#39;t in the current queue");
+      expect(page).toContain("Try: check the scope in .sandcastle/only.txt");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

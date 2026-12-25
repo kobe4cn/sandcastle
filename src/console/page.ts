@@ -270,16 +270,19 @@ export function consolePage(): string {
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
+<span id="q-empty-none" hidden>${label("还没有队列快照，或队列文件读不了", "No queue snapshot yet, or the queue file is unreadable")}</span>
+<span id="q-empty-notin" hidden>${label("这个议题不在当前队列里", "This issue isn't in the current queue")}</span>
+<span id="q-empty-act" hidden>${label("可以：检查范围 .sandcastle/only.txt、标签是否齐，或等下一轮调度。", "Try: check the scope in .sandcastle/only.txt and whether labels are set, or wait for the next scheduling round.")}</span>
 <span id="l-issue" hidden>${label("议题", "Issue")}</span>
 <span id="u-h" hidden>${label("小时", "h")}</span>
 <span id="u-m" hidden>${label("分", "m")}</span>
 <span id="u-s" hidden>${label("秒", "s")}</span>
-<span id="u-ago" hidden>${label("秒前", "s ago")}</span>
 <span id="b-ago-pre" hidden>${label("距最后一次心跳已", "Last heartbeat")}</span>
 <span id="b-ago-post" hidden></span>
 <span id="b-nolease" hidden>${label("没有租约", "No lease")}</span>
+<span id="b-norecord" hidden>${label("没有记录", "no record")}</span>
 <span id="b-snap-pre" hidden>${label("数据来自", "Data is from the snapshot")}</span>
-<span id="b-snap-post" hidden>${label("的快照", "")}</span>
+<span id="b-snap-post" hidden>${label("前的快照", " ago.")}</span>
 <span id="r-empty-none" hidden>${label("没有在跑的交付", "No running deliveries")}</span>
 <span id="r-empty-offline" hidden>${label("控制器离线，这里显示的是最后一次快照的数据；没有在跑的交付。启动控制器（sandpipe run）后这里恢复实时。", "The controller is offline, so this shows the last snapshot's data; nothing is running. It goes live again once the controller starts (sandpipe run).")}</span>
 <span id="loc-run" hidden>${label("运行中", "Running")}</span>
@@ -377,13 +380,20 @@ var BANNER = {
   agoPre: label("b-ago-pre"),
   agoPost: label("b-ago-post"),
   noLease: label("b-nolease"),
+  noRecord: label("b-norecord"),
   snapPre: label("b-snap-pre"),
-  snapPost: label("b-snap-post"),
-  sAgo: label("u-ago")
+  snapPost: label("b-snap-post")
 };
 var RUN_EMPTY = {
   none: label("r-empty-none"),
   offline: label("r-empty-offline")
+};
+// 议题页队列卡片的空状态（§6 三件事：现状、为什么、可以做什么）。 / The issue page's queue-card empty state
+// (the three §6 things: the state now, why, and what to do).
+var QUEUE_EMPTY = {
+  none: label("q-empty-none"),
+  notIn: label("q-empty-notin"),
+  act: label("q-empty-act")
 };
 var LOC = {
   run: label("loc-run"),
@@ -817,7 +827,18 @@ function renderIssue(num) {
       qEl.appendChild(a);
     });
   } else {
-    qEl.textContent = label("l-none");
+    // 空状态写 §6 的三件事：现状、为什么、可以做什么（不只写「无」）。为什么按快照的队列状态分两种：
+    // fresh / stale 是「不在这个队列里」，none / corrupt / 没收到快照是「还没有队列快照」。全部走
+    // createElement + textContent，不拼 HTML。 / The empty state names the three §6 things: the state now, why,
+    // and what to do (never a bare "none"). The why splits on the snapshot's queue status: fresh / stale is "not
+    // in this queue", none / corrupt / no snapshot yet is "no queue snapshot". Everything goes through
+    // createElement + textContent, never spliced HTML.
+    var st = snap.queue ? snap.queue.status : "none";
+    var b = document.createElement("b");
+    b.textContent = st === "fresh" || st === "stale" ? QUEUE_EMPTY.notIn : QUEUE_EMPTY.none;
+    qEl.appendChild(b);
+    qEl.appendChild(document.createElement("br"));
+    qEl.appendChild(document.createTextNode(QUEUE_EMPTY.act));
   }
   var tEl = document.getElementById("issue-todos");
   tEl.textContent = "";
@@ -843,23 +864,30 @@ function dur(ms) {
   if (m > 0) return m + " " + UNITS.m;
   return s + " " + UNITS.s;
 }
-// 横幅：控制器离线顶红色横幅（role="alert"，§8）——租约最后一次心跳在多久前（heartbeatAt 与快照时刻的差
-// 近似，没有租约写「没有租约」）、数据来自哪次快照、写操作排进请求文件、启动命令；「数据过期」横幅由
-// tickAgo 按 SSE 断开时长收放。
-// Banners: the controller being offline raises the red one (role="alert", §8) — how long since the lease's last
-// heartbeat (approximated by the heartbeatAt-to-snapshot gap, "no lease" without one), which snapshot the data is
-// from, that writes queue into the request file, and the start command; tickAgo raises and lowers the "data
-// stale" one by how long SSE has been down.
+// 横幅：控制器离线顶红色横幅（role="alert"，§8）——标题（LABEL.offline）、租约最后一次心跳在多久前
+// （heartbeatAt 与快照时刻的差近似，没有租约写「没有租约」）、数据有多旧、写操作排进请求文件、启动命令；
+// 「数据过期」横幅由 tickAgo 按 SSE 断开时长收放。
+// Banners: the controller being offline raises the red one (role="alert", §8) — the title (LABEL.offline), how
+// long since the lease's last heartbeat (approximated by the heartbeatAt-to-snapshot gap, "no lease" without
+// one), how old the data is, that writes queue into the request file, and the start command; tickAgo raises and
+// lowers the "data stale" one by how long SSE has been down.
 function renderBanners(snap) {
   var off = snap.controller === "offline";
   document.getElementById("banner-offline").hidden = !off;
   if (!off) return;
+  document.getElementById("banner-offline-title").textContent = LABEL.offline;
   var at = Date.parse(snap.at);
   var hb = snap.lease && snap.lease.heartbeatAt ? Date.parse(snap.lease.heartbeatAt) : NaN;
   var leaseEl = document.getElementById("banner-offline-lease");
   leaseEl.textContent = !isNaN(hb) && !isNaN(at) ? BANNER.agoPre + " " + dur(at - hb) + BANNER.agoPost : BANNER.noLease;
+  // 「数据来自 N 前的快照」锚在租约心跳时刻：快照每 2 秒重新生成，从 snap.at 起算永远是 0 秒；没有租约退到
+  // 队列文件时刻，两样都取不到写「没有记录」。数值走 dur()（隔得久时秒数很大）。 / The "data from a snapshot
+  // N ago" line anchors on the lease heartbeat: the snapshot regenerates every 2 seconds, so measuring from
+  // snap.at always reads 0; without a lease fall back to the queue file's instant, and with neither show "no
+  // record". The value goes through dur() (the seconds get huge across long gaps).
+  var t = !isNaN(hb) ? hb : Date.parse(snap.queue && snap.queue.at);
   var snapEl = document.getElementById("banner-offline-snap");
-  snapEl.textContent = isNaN(at) ? "" : BANNER.snapPre + " " + Math.max(0, Math.floor((Date.now() - at) / 1000)) + " " + BANNER.sAgo + BANNER.snapPost;
+  snapEl.textContent = isNaN(t) ? BANNER.noRecord : BANNER.snapPre + " " + dur(Date.now() - t) + BANNER.snapPost;
 }
 /* 档案名来自本机的不可信文件，这里只走 createElement + textContent，不用 innerHTML。 / Profile names come from untrusted local files, so this only uses createElement + textContent, never innerHTML. */
 function showTables(snap) {
@@ -1067,10 +1095,15 @@ function route() {
   routedIssue = seg !== null && num !== "" ? num : null;
   visibleRoute = seg !== null ? "route-issue" : "route-" + key;
   ROUTES.forEach(function (r) {
-    var active = seg !== null ? r === "issues" : r === key;
-    document.getElementById("route-" + r).hidden = !active;
+    // 显隐和高亮是两个变量：#/issue/<n> 的 key 是 "issue"，不在 ROUTES 里，五个区块全隐藏、只剩议题区块
+    // （#1023 验收：列表不再和详情一起显示）；导航仍按父路由高亮「议题」。 / Visibility and highlighting are
+    // two variables: a #/issue/<n> hash has the key "issue", which is not in ROUTES, so all five sections hide
+    // and only the issue section shows (acceptance on #1023: the list no longer renders under the detail);
+    // the nav still highlights Issues, the deep link's parent route.
+    document.getElementById("route-" + r).hidden = r !== key;
+    var hl = seg !== null ? r === "issues" : r === key;
     var a = document.querySelector(".nav a[data-route=\\"" + r + "\\"]");
-    if (active) a.setAttribute("aria-current", "page");
+    if (hl) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
   document.getElementById("route-issue").hidden = seg === null;
