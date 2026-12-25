@@ -108,6 +108,28 @@ describe("gateTail", () => {
     expect(line).not.toContain(secret.slice(0, 10));
     expect(line.endsWith("…") || line.includes("***")).toBe(true);
   });
+
+  it("控制字符与双向控制符剥掉、\\t 保留：a\\tb‮c\\u0007d\\r 清洗后是 a\\tbcd（没传 redact 也照剥）", () => {
+    const root = tempDir();
+    writeGateLog(root, "gate-12-20261223-080000.log", "a\tb‮c\u0007d\r");
+    expect(gateTail(root, "12")).toEqual(["a\tbcd"]);
+  });
+
+  it("超长行按码点截断：emoji 在截断边界上不被切半", () => {
+    const root = tempDir();
+    // 旧实现按 UTF-16 长度数、按 UTF-16 切，会把 emoji 劈成半截代理项。 / The old code counted and cut by UTF-16 units, splitting the emoji into a lone surrogate.
+    writeGateLog(root, "gate-12-20261223-080000.log", `${"x".repeat(1999)}😀tail`);
+    expect(gateTail(root, "12")).toEqual([`${"x".repeat(1999)}😀…`]);
+  });
+
+  it("超长与否按码点数判断：码点不超 2000 的宽字符行不加省略号", () => {
+    const root = tempDir();
+    // 1001 个 emoji：按码点数是 1001（不超长、原样返回），按 UTF-16 长度数是 2002——旧判断会误加省略号。
+    // 1001 emoji: 1001 code points (within the cap, returned as-is) but 2002 UTF-16 units — the old length
+    // check would wrongly append the ellipsis.
+    writeGateLog(root, "gate-12-20261223-080000.log", "😀".repeat(1001));
+    expect(gateTail(root, "12")).toEqual(["😀".repeat(1001)]);
+  });
 });
 
 describe("consoleSnapshot.running", () => {
