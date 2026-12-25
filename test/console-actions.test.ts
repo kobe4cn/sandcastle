@@ -1416,15 +1416,19 @@ describe("设置页保存（#1058）", () => {
     const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 15, title: "乙 & <tag>" }, { number: 12, title: "甲" }] });
     const c = await started({ root, manage: manageDeps(forge).deps });
     const restore = pointProjectDir(root);
+    // scopeSource 断言要求环境变量没设（来源用例单独注入）。 / The scopeSource assertions need the variable
+    // unset (the source test injects its own).
+    const prevOnly = process.env.SANDCASTLE_ONLY;
+    delete process.env.SANDCASTLE_ONLY;
     try {
       const cookie = await cookieFor(c);
       const empty = await rawApi(c.port, "/api/settings", { cookie });
       expect(empty.status).toBe(200);
-      expect(JSON.parse(empty.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: null });
+      expect(JSON.parse(empty.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: null, scopeSource: "none", envOnly: null });
       writeFileSync(onlyPath(root), "# 手写注释\n12\n");
       const withFile = await rawApi(c.port, "/api/settings", { cookie });
       expect(withFile.status).toBe(200);
-      expect(JSON.parse(withFile.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: [12] });
+      expect(JSON.parse(withFile.body)).toEqual({ issues: [{ number: 12, title: "甲" }, { number: 15, title: "乙 & <tag>" }], only: [12], scopeSource: "file", envOnly: null });
       // 非 GET 405（nonce 只是随手取的，读分支不核销）。 / Non-GET 405 (the nonce is fetched in passing; read
       // branches never spend one).
       expect((await rawApi(c.port, "/api/settings", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "" })).status).toBe(405);
@@ -1434,6 +1438,47 @@ describe("设置页保存（#1058）", () => {
       const bad = await rawApi(c.port, "/api/settings", { cookie });
       expect(bad.status).toBe(502);
     } finally {
+      if (prevOnly === undefined) delete process.env.SANDCASTLE_ONLY;
+      else process.env.SANDCASTLE_ONLY = prevOnly;
+      restore();
+    }
+  });
+
+  it("GET /api/settings 带生效范围的来源（评审意见 3）：环境变量生效带 envOnly 升序、解析不出 envBroken、空名单不限范围、文件里只剩注释是 file + 空名单", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "甲" }, { number: 13, title: "乙" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const restore = pointProjectDir(root);
+    const prev = process.env.SANDCASTLE_ONLY;
+    const issues = [{ number: 12, title: "甲" }, { number: 13, title: "乙" }];
+    try {
+      const cookie = await cookieFor(c);
+      // 环境变量生效：envOnly 去重升序。 / The variable rules: envOnly deduped, ascending.
+      process.env.SANDCASTLE_ONLY = "13, 12, 13";
+      const env = await rawApi(c.port, "/api/settings", { cookie });
+      expect(env.status).toBe(200);
+      expect(JSON.parse(env.body)).toEqual({ issues, only: null, scopeSource: "env", envOnly: [12, 13] });
+      // 解析不出：envBroken（fail-closed——页面如实说明，不摆「不限范围」的样子）。 / Unparsable: envBroken
+      // (fail-closed — the page says so instead of showing an unrestricted look).
+      process.env.SANDCASTLE_ONLY = "abc";
+      const broken = await rawApi(c.port, "/api/settings", { cookie });
+      expect(broken.status).toBe(200);
+      expect(JSON.parse(broken.body)).toEqual({ issues, only: null, scopeSource: "envBroken", envOnly: null });
+      // 空名单等于不限范围。 / An empty list means unrestricted.
+      process.env.SANDCASTLE_ONLY = "";
+      const blank = await rawApi(c.port, "/api/settings", { cookie });
+      expect(blank.status).toBe(200);
+      expect(JSON.parse(blank.body)).toEqual({ issues, only: null, scopeSource: "none", envOnly: null });
+      // 文件里只剩注释：file + only []——实际行为不限范围，状态行照实写。 / A comments-only file: file with an
+      // empty only — behaviorally unrestricted, the status line says exactly that.
+      delete process.env.SANDCASTLE_ONLY;
+      writeFileSync(onlyPath(root), "# 只写注释\n\n");
+      const commentsOnly = await rawApi(c.port, "/api/settings", { cookie });
+      expect(commentsOnly.status).toBe(200);
+      expect(JSON.parse(commentsOnly.body)).toEqual({ issues, only: [], scopeSource: "file", envOnly: null });
+    } finally {
+      if (prev === undefined) delete process.env.SANDCASTLE_ONLY;
+      else process.env.SANDCASTLE_ONLY = prev;
       restore();
     }
   });

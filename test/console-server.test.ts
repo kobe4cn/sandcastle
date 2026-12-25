@@ -602,17 +602,21 @@ describe("startConsole", () => {
     const page = consolePage();
     // 占位说明被真面板替换。 / The placeholder note is replaced by the real panel.
     expect(page).not.toContain("设置项还没迁进来");
-    // 面板骨架：数据拿不到的空状态、卡片、过期提示行、列表、错误行、页脚保存按钮（列表空或没勾时隐藏）。
-    // / Panel skeleton: the empty state for unreadable data, the card, the stale note, the list, the error line
-    // and the footer save button (hidden with an empty list or nothing ticked).
+    // 面板骨架：数据拿不到的空状态、卡片、当前范围状态行、过期提示行、列表、错误行、页脚保存按钮（没勾时
+    // 禁用、旁边 muted 说明讲清为什么——评审意见 4：直接消失没有说明）。 / Panel skeleton: the empty state
+    // for unreadable data, the card, the current-scope status line, the stale note, the list, the error line
+    // and the footer save button (disabled with nothing ticked, the muted line beside it saying why — review
+    // note 4: vanishing explains nothing).
     expect(page).toContain('<div class="empty" id="scope-empty" hidden>');
     expect(page).toContain('<p id="scope-empty-sub"></p>');
     expect(page).toContain('<section class="card" id="scope-card" hidden>');
     expect(page).toContain("<h2>编辑范围</h2>");
+    expect(page).toContain('<p class="lease" id="scope-state"></p>');
     expect(page).toContain('<p class="dc-error" id="scope-stale" hidden></p>');
     expect(page).toContain('<div id="scope-list"></div>');
     expect(page).toContain('<p class="dc-error" id="scope-error" hidden></p>');
-    expect(page).toContain('<p class="card-foot"><button id="scope-save" type="button" hidden>');
+    expect(page).toContain('<p class="card-foot"><button id="scope-save" type="button" disabled>');
+    expect(page).toContain('<span class="lease" id="scope-none">至少选一个议题；要不限范围请删除 only.txt。</span>');
     // 文案走隐藏 span（vitest 固定中文）。 / Copy rides hidden spans (vitest pins Chinese).
     expect(page).toContain("<span id=\"sc-title\" hidden>保存指定议题名单？</span>");
     expect(page).toContain("<span id=\"sc-cons\" hidden>将原子写入 .sandcastle/only.txt，下一轮调度生效。正在跑的议题不受影响。</span>");
@@ -623,6 +627,15 @@ describe("startConsole", () => {
     expect(page).toContain("<span id=\"sc-diff-add\" hidden>将写入：</span>");
     expect(page).toContain("<span id=\"sc-diff-drop\" hidden>将从名单去掉：</span>");
     expect(page).toContain('<span id="sc-toast" hidden>已写入 .sandcastle/only.txt，下一轮生效</span>');
+    // 当前范围状态行与收窄提示（评审意见 3）：一个都不勾时页面照样说清控制器此刻的实际行为。 / The current-scope
+    // status line and the narrowing note (review note 3): with nothing ticked the page still states what the
+    // controller is actually doing.
+    expect(page).toContain('<span id="sc-state-file" hidden>当前名单（only.txt）：</span>');
+    expect(page).toContain('<span id="sc-state-file-empty" hidden>当前不限范围：only.txt 里没有议题号。</span>');
+    expect(page).toContain('<span id="sc-state-env" hidden>当前按环境变量 SANDCASTLE_ONLY：</span>');
+    expect(page).toContain('<span id="sc-state-env-broken" hidden>环境变量 SANDCASTLE_ONLY 里的名字认不出：先在终端修正它，或在这里保存一份名单接手。</span>');
+    expect(page).toContain('<span id="sc-state-none" hidden>当前不限范围（没有 only.txt）。</span>');
+    expect(page).toContain('<span id="sc-narrow" hidden>这次保存会从不限范围收窄为 {N} 个议题。</span>');
     // 弹窗照 pause-dlg 的 class 组合：原生 <dialog>、后果说明、差异行、错误行、按钮组；初始焦点在「取消」。
     // / The dialog mirrors pause-dlg's class set: a native <dialog>, the consequence sentence, the diff line,
     // the error line and the buttons; initial focus on "Cancel".
@@ -675,8 +688,25 @@ describe("startConsole", () => {
     // and refetch (tick state and the stale note follow the new list).
     expect(page).toContain("toast(SC.toast);");
     expect(page).toContain("loadSettings();");
+    // 被拒后解锁并把焦点放回弹窗的「取消」（评审意见 2：提交禁用了持焦点的按钮，焦点落到 body）。 / A rejection
+    // unlocks and puts focus back on the dialog's "Cancel" (review note 2: submitting disabled the focused
+    // button, dropping focus to body).
+    expect(page).toContain("function scopeBack(msg) {");
+    expect(page).toContain('document.getElementById("sc-close").focus();');
     // 关闭弹窗焦点回保存按钮。 / Closing the dialog hands focus back to the save button.
     expect(page).toContain('var b = document.getElementById("scope-save");');
+    // 状态行按 scopeSource 分四种如实写（评审意见 3），来源字段认不出也算数据坏（fail-closed）。 / The status
+    // line writes all four scopeSource kinds honestly (review note 3), and an unknown source counts as broken
+    // data too (fail-closed).
+    expect(page).toContain('if (settingsSource === "file") {');
+    expect(page).toContain('stateEl.textContent = SC.stateEnvBroken;');
+    expect(page).toContain('if (src !== "file" && src !== "env" && src !== "envBroken" && src !== "none") throw');
+    // 没勾时禁用保存按钮（不隐藏），旁边那行 muted 说明是解释。 / The save button disables (never hides) with
+    // nothing ticked; the muted line beside it is the explanation.
+    expect(page).toContain('document.getElementById("scope-save").disabled = scopeChecked().length === 0;');
+    // 从不限范围收窄时确认框第一行写明（评审意见 3）。 / Narrowing from unrestricted names itself on the dialog's
+    // first line (review note 3).
+    expect(page).toContain('parts.push(SC.narrow.replace("{N}", String(picked.length)));');
     // 进设置页才拉数据（route() 里挂 settings 键）。 / Data loads only when entering the route (keyed on
     // settings inside route()).
     expect(page).toContain('if (key === "settings") loadSettings();');
@@ -701,6 +731,13 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="sc-diff-add" hidden>Will write: </span>');
       expect(page).toContain('<span id="sc-diff-drop" hidden>Will drop from the list: </span>');
       expect(page).toContain('<span id="sc-toast" hidden>Written to .sandcastle/only.txt; it applies next pass</span>');
+      expect(page).toContain('<span id="sc-state-file" hidden>The current list (only.txt): </span>');
+      expect(page).toContain('<span id="sc-state-file-empty" hidden>Currently unrestricted: only.txt holds no issue numbers.</span>');
+      expect(page).toContain('<span id="sc-state-env" hidden>Currently following the SANDCASTLE_ONLY environment variable: </span>');
+      expect(page).toContain('<span id="sc-state-env-broken" hidden>The SANDCASTLE_ONLY environment variable holds names that cannot be parsed: fix it in your terminal first, or save a list here to take over.</span>');
+      expect(page).toContain('<span id="sc-state-none" hidden>Currently unrestricted (no only.txt).</span>');
+      expect(page).toContain('<span id="sc-narrow" hidden>This save narrows the scope from unrestricted to {N} issues.</span>');
+      expect(page).toContain('<span class="lease" id="scope-none">Tick at least one issue; to go unrestricted, delete only.txt.</span>');
       expect(page).toContain('<button id="sc-submit" type="button">Confirm write</button>');
       expect(page).toContain(">Save the list</button>");
     } finally {

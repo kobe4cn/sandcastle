@@ -24,7 +24,7 @@ import { safeDelivery } from "../artifacts.ts";
 import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge, IssueState } from "../forge.ts";
 import { onlyTicketNumbers } from "../lifecycle.ts";
-import { parseOnly, renderOnly, writeOnlyAtomic } from "../only-scope.ts";
+import { parseOnly, renderOnly, resolveOnlyRoots, writeOnlyAtomic } from "../only-scope.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
 import { requestCancel, requestRetryResume } from "../ops.ts";
 import { configDir } from "../profile.ts";
@@ -374,27 +374,49 @@ export const readOnlyFile = (root: string): string | null => {
   }
 };
 
-/** settingsSnapshot 的结果（#1058）：issues 是当前开着的议题（升序，标题给页面渲染）；only 是 only.txt 现在的名单（没有文件为 null）——与 issues 是两回事，名单里可以有已经关掉的号，页面上要照实标出来。 / settingsSnapshot's result (#1058): issues are the currently open ones (ascending, titles for the page to render); only is the list now in only.txt (null when there is no file) — a different thing from issues: the list may hold closed numbers, which the page reports as they are. */
-export type SettingsSnapshot = { issues: { number: number; title: string }[]; only: number[] | null };
+/** settingsSnapshot 的结果（#1058）：issues 是当前开着的议题（升序，标题给页面渲染）；only 是 only.txt 现在的名单（没有文件为 null）——与 issues 是两回事，名单里可以有已经关掉的号，页面上要照实标出来。scopeSource 说当前生效的名单来自哪（评审意见 3：一个都不勾时页面得写明控制器此刻的实际行为，不能看起来像「什么都不做」）：file = only.txt 生效（空文件也算——实际行为是不限范围）；env = 环境变量生效，envOnly 是它解析出的号（升序）；envBroken = 环境变量设了但解析不出（主流程每轮都在警告）；none = 文件和环境变量都没有、或环境变量解析出空名单——不限范围。 / settingsSnapshot's result (#1058): issues are the currently open ones (ascending, titles for the page to render); only is the list now in only.txt (null when there is no file) — a different thing from issues: the list may hold closed numbers, which the page reports as they are. scopeSource says where the effective list comes from (review note 3: with nothing ticked the page must state what the controller is actually doing, not look like "doing nothing"): file = only.txt rules (an empty file too — the behavior really is unrestricted); env = the variable rules, envOnly its parsed numbers (ascending); envBroken = the variable is set but unparsable (the main process warns every pass); none = neither file nor variable, or the variable parses to an empty list — unrestricted. */
+export type SettingsSnapshot = { issues: { number: number; title: string }[]; only: number[] | null; scopeSource: "file" | "env" | "envBroken" | "none"; envOnly: number[] | null };
+
+/**
+ * 环境变量这一侧的生效状态（评审意见 3）：没设、或解析出空名单，都算不限范围（resolveOnlyRoots 的口径——
+ * 空名单的实际行为就是不限）；解析不出归 envBroken，页面如实说明、不摆出「不限范围」的样子（fail-closed）。
+ * The variable side of the effective state (review note 3): unset, or parsing to an empty list, both count as
+ * unrestricted (resolveOnlyRoots's reading — an empty list really behaves as no limit); unparsable is envBroken,
+ * which the page reports honestly instead of showing an unrestricted look (fail-closed).
+ */
+const scopeFromEnv = (env: string | undefined): { source: "env" | "envBroken" | "none"; numbers: number[] | null } => {
+  if (env === undefined) return { source: "none", numbers: null };
+  const numbers = onlyTicketNumbers(resolveOnlyRoots(undefined, env));
+  if (numbers === undefined) return { source: "envBroken", numbers: null };
+  if (numbers.length === 0) return { source: "none", numbers: null };
+  return { source: "env", numbers: [...numbers].sort((a, b) => a - b) };
+};
 
 /**
  * 设置页的数据源（#1058，GET /api/settings 用）：开着的议题全体（listOpenIssues([])——不筛标签）加 only.txt 的
- * 当前名单，都在请求时现算。旧文件存在却解析不出时抛错（fail-closed：页面拿不到真实状态就不能给出可保存的
- * 样子），server.ts 接住回 502；forge 与读盘的抛错同样往外抛。
+ * 当前名单，再加当前生效范围的来源（scopeSource / envOnly，评审意见 3），都在请求时现算。env 缺省取
+ * process.env.SANDCASTLE_ONLY（与 main.ts 的 reloadOnly 同源），测试注入别的值。旧文件存在却解析不出时抛错
+ *（fail-closed：页面拿不到真实状态就不能给出可保存的样子），server.ts 接住回 502；forge 与读盘的抛错同样
+ * 往外抛。
  * The settings page's data source (#1058, used by GET /api/settings): every open issue (listOpenIssues([]) — no
- * label filter) plus the list currently in only.txt, both computed fresh per request. A present old file that
- * cannot be parsed throws (fail-closed: without the real state the page must not look savable), caught in server.ts
- * for a 502; forge and disk-read throws go out the same way.
+ * label filter) plus the list currently in only.txt, plus where the effective scope comes from (scopeSource /
+ * envOnly, review note 3), all computed fresh per request. env defaults to process.env.SANDCASTLE_ONLY (the same
+ * source main.ts's reloadOnly reads); tests inject their own. A present old file that cannot be parsed throws
+ * (fail-closed: without the real state the page must not look savable), caught in server.ts for a 502; forge and
+ * disk-read throws go out the same way.
  */
-export function settingsSnapshot(root: string, manage: ManageDeps): SettingsSnapshot {
+export function settingsSnapshot(root: string, manage: ManageDeps, env: string | undefined = process.env.SANDCASTLE_ONLY): SettingsSnapshot {
   const issues = manage.forge.listOpenIssues([]).map((i) => ({ number: i.number, title: i.title })).sort((a, b) => a.number - b.number);
   const text = readOnlyFile(root);
-  if (text === null) return { issues, only: null };
+  if (text === null) {
+    const fromEnv = scopeFromEnv(env);
+    return { issues, only: null, scopeSource: fromEnv.source, envOnly: fromEnv.numbers };
+  }
   const roots = onlyTicketNumbers(parseOnly(text));
   if (roots === undefined) {
     throw new Error(t("only.txt 里有解析不出的内容（不是议题号），请手工整理后再打开设置页。", "only.txt holds something that cannot be parsed (not an issue number); tidy the file by hand before opening the settings page."));
   }
-  return { issues, only: [...roots].sort((a, b) => a - b) };
+  return { issues, only: [...roots].sort((a, b) => a - b), scopeSource: "file", envOnly: null };
 }
 
 /** scope 操作写日志用的 target（保存动作落点只有一个文件）。 / The target logged for scope actions (the save lands on one file only). */

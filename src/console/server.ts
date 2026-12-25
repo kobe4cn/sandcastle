@@ -380,14 +380,15 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         return;
       }
       // 设置页的数据（#1058，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、没接上 manage
-      // 503；settingsSnapshot 在请求时现算（开着的议题 + only.txt 当前名单，不进每 2 秒的 SSE line()），整串
-      // JSON 过控制台脱敏再返回（议题标题是 forge 数据，照 timeline 的兜底口径）；读盘或解析失败回 502——
-      // fail-closed，页面拿不到真实状态就不能给出可保存的样子。
+      // 503；settingsSnapshot 在请求时现算（开着的议题 + only.txt 当前名单 + 生效范围的来源，不进每 2 秒的
+      // SSE line()），整串 JSON 过控制台脱敏再返回（议题标题是 forge 数据，照 timeline 的兜底口径）；读盘或
+      // 解析失败回 502——fail-closed，页面拿不到真实状态就不能给出可保存的样子。
       // The settings page's data (#1058, a GET read route): rides on the cookie (the read 401 happened in the auth
-      // layer), non-GET 405, manage missing 503; settingsSnapshot is computed fresh per request (the open issues
-      // plus the current only.txt list, never inside the SSE line() every 2 seconds), and the whole JSON string
-      // passes the console's redaction before returning (issue titles are forge data — the timeline's backstop);
-      // a disk or parse failure answers 502 — fail-closed, without the real state the page must not look savable.
+      // layer), non-GET 405, manage missing 503; settingsSnapshot is computed fresh per request (the open issues,
+      // the current only.txt list and the effective scope's source, never inside the SSE line() every 2 seconds),
+      // and the whole JSON string passes the console's redaction before returning (issue titles are forge data —
+      // the timeline's backstop); a disk or parse failure answers 502 — fail-closed, without the real state the
+      // page must not look savable.
       if (route.kind === "settings") {
         if (req.method !== "GET") {
           deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
