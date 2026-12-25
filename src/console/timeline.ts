@@ -126,8 +126,8 @@ const GATE_LOG_RE = /^gate-[0-9]+-([0-9]{8})-([0-9]{6})(?:-[0-9]+)?\.log$/;
 const issueLogRe = (issue: string): RegExp =>
   new RegExp(`^(?:gate-${issue}-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?|sandcastle-prep-base-prep-${issue}|sandcastle-issue-${issue}-.+)\\.log$`);
 
-/** ISO 字符串 → 毫秒，解析不出返回 null（观测数据，坏值按没有）。 / ISO string → ms, null when unparseable (observational data, a bad value counts as absent). */
-const parseIso = (at: string): number | null => {
+/** ISO 字符串 → 毫秒，解析不出返回 null（观测数据，坏值按没有；trends.ts 复用）。 / ISO string → ms, null when unparseable (observational data, a bad value counts as absent; reused by trends.ts). */
+export const parseIso = (at: string): number | null => {
   const t = Date.parse(at);
   return Number.isFinite(t) ? t : null;
 };
@@ -140,8 +140,8 @@ const localStampMs = (day: string, time: string): number | null => {
   return new Date(y, mo - 1, d, h, mi, s).getTime();
 };
 
-/** 交付 ID 尾部 UTC 时间戳 → 毫秒（deliveryAgeMs 同一套切片与越界校验）。 / A delivery id's trailing UTC timestamp → ms (deliveryAgeMs's same slicing and range checks). */
-const deliveryStartMs = (delivery: string): number | null => {
+/** 交付 ID 尾部 UTC 时间戳 → 毫秒（deliveryAgeMs 同一套切片与越界校验；trends.ts 复用）。 / A delivery id's trailing UTC timestamp → ms (deliveryAgeMs's same slicing and range checks; reused by trends.ts). */
+export const deliveryStartMs = (delivery: string): number | null => {
   const ts = deliveryTimestamp(delivery);
   if (ts === undefined) return null;
   const part = (i: number, len: number): number => Number(ts.slice(i, i + len));
@@ -381,8 +381,8 @@ const isMergeRow = (v: unknown): v is MergeRecord => {
   return isStr(r.issue) && isStr(r.pr) && isStr(r.at);
 };
 
-/** 逐行读 JSONL：文件缺失、读不了都返回空；超过 `maxBytes` 时只读末尾、丢半行（#1046，events.jsonl 同一口径），不再按「没有」——追加写的观测文件最新的在尾部，超限丢头部也不该丢时间线要的最新行。守卫通过才收，泛型把窄类型带给调用方。 / Line-by-line JSONL reader: a missing or unreadable file gives an empty list; over `maxBytes` only the tail is read with the half line dropped (#1046, the same rule as events.jsonl) instead of counting as "none" — append-only observation files keep their newest lines at the tail, and hitting the cap must not throw those away with the head. Rows pass the guard before joining; the generic hands the narrowed type to the caller. */
-const readJsonl = <T>(path: string, check: (v: unknown) => v is T, maxBytes: number = MAX_BYTES): T[] => {
+/** 逐行读 JSONL：文件缺失、读不了都返回空；超过 `maxBytes` 时只读末尾、丢半行（#1046，events.jsonl 同一口径），不再按「没有」——追加写的观测文件最新的在尾部，超限丢头部也不该丢时间线要的最新行。守卫通过才收，泛型把窄类型带给调用方。trends.ts 读 console-actions.jsonl（#1033）也用它，不另抄一份。 / Line-by-line JSONL reader: a missing or unreadable file gives an empty list; over `maxBytes` only the tail is read with the half line dropped (#1046, the same rule as events.jsonl) instead of counting as "none" — append-only observation files keep their newest lines at the tail, and hitting the cap must not throw those away with the head. Rows pass the guard before joining; the generic hands the narrowed type to the caller. trends.ts reuses it for console-actions.jsonl (#1033) instead of copying. */
+export const readJsonl = <T>(path: string, check: (v: unknown) => v is T, maxBytes: number = MAX_BYTES): T[] => {
   let lines: string[];
   try {
     lines = readLinesCapped(path, maxBytes);

@@ -178,6 +178,59 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— #1033 浏览器验收：演示夹具带趋势数据（合并、交付历史、失败事件、控制台动作，时间都相对启动时刻），
+  // 浏览器里 GET /api/trends 能看到非空的四张卡、环比两个方向和五类失败原因。
+  // —— #1033 browser check: the demo fixture carries trend data (merges, delivery history, failure events, console
+  // actions, all timed relative to startup), so GET /api/trends in the browser shows non-empty cards, both
+  // period-over-period directions and all five failure causes.
+  it("趋势夹具（#1033 浏览器验收）：days=7 时四张卡非空且环比两个方向都有，五类失败原因各有数，同一交付重试只算一次", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/trends?days=7", { cookie });
+    expect(r.status).toBe(200);
+    type T = { cards: { key: string; value: number | null; prev: number | null; better: boolean | null }[]; daily: { merged: number; failures: number }[]; failures: Record<string, number>[] };
+    const t = JSON.parse(r.body) as T;
+    const card = (k: string) => t.cards.find((x) => x.key === k);
+    expect(card("merged")).toMatchObject({ value: 3, prev: 2, better: true });
+    expect(card("cycle")).toMatchObject({ value: 5 * 3_600_000, prev: 11 * 3_600_000, better: true });
+    // 901 的交付重试了两次、第一次挂过 gate：按交付去重只算一次不通过，2/3。 / 901's delivery retried twice with a gate failure on the first: deduped by delivery it fails once, 2/3.
+    expect(card("firstPass")?.value).toBeCloseTo(2 / 3);
+    expect(card("firstPass")).toMatchObject({ prev: 0.5, better: true });
+    // 介入变多是变差：better 为 false（环比看好坏不看涨跌）。 / More interventions is worse: better false (good/bad, not up/down).
+    expect(card("interventions")).toMatchObject({ value: 3, prev: 1, better: false });
+    const sum = (k: string) => t.failures.reduce((n, w) => n + (w[k] ?? 0), 0);
+    expect({ gate: sum("gate"), review: sum("review"), limit: sum("limit"), transient: sum("transient"), other: sum("other") }).toEqual({ gate: 1, review: 1, limit: 1, transient: 1, other: 2 });
+    expect(t.daily.reduce((n, d) => n + d.merged, 0)).toBe(3);
+    todo.close();
+  });
+
+  // —— #1033 浏览器验收（坏行跳过）：四份趋势输入各夹一行坏 JSON 和一行字段类型不对的行，交付历史夹一份坏文件；
+  // 上一条用例的数字原样不变，说明坏行都被跳过、接口照常回 200。
+  // —— #1033 browser check (broken lines skipped): each of the trend inputs carries one broken-JSON line and one
+  // wrong-typed line, the delivery history one broken file; the previous case's numbers stay as they are, so every
+  // broken line is skipped and the route still answers 200.
+  it("趋势夹具坏行（#1033 浏览器验收）：merges / events / console-actions 各有坏 JSON 行与类型不对的行，交付历史有坏文件", () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const bad = (rel: string): string[] =>
+      readFileSync(join(root, rel), "utf8").split("\n").filter((l) => {
+        if (l.trim() === "") return false;
+        try {
+          JSON.parse(l);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+    for (const f of [".sandcastle/logs/merges.jsonl", ".sandcastle/logs/events.jsonl", ".sandcastle/logs/console-actions.jsonl"]) expect(bad(f).length, f).toBeGreaterThan(0);
+    expect(readFileSync(join(root, ".sandcastle/logs/merges.jsonl"), "utf8")).toContain('"issue":901');
+    expect(readFileSync(join(root, ".sandcastle/logs/console-actions.jsonl"), "utf8")).toContain('"ok":"true"');
+    expect(existsSync(join(root, ".sandcastle/logs/deliveries/901/broken.json"))).toBe(true);
+  });
+
   it("--stale（验收标准 1）：过期租约的首帧 controller 为 offline，页面仍带离线横幅元素（HTML 里始终 hidden，亮不亮由脚本按快照决定）", async () => {
     const root = tempDir();
     seedConsoleDemo(root, { stale: true });

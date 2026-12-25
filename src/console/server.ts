@@ -33,6 +33,8 @@ import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
+import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
+import { MAX_BYTES } from "../events.ts";
 import { logTail } from "./log-tail.ts";
 import { repoWebBase } from "./queue-panel.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
@@ -411,6 +413,54 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(`${redact(JSON.stringify(tail))}\n`);
+        return;
+      }
+      // 趋势聚合（#1033，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405；days 是请求带来
+      // 的不可信输入，只认 7、30、90，缺省 30，其余值 400，重复给出多个 days 也 400；数据在请求时从本地
+      // 运行记录现算（trends.ts，ADR 0020「可视化不保存状态」，不进每 2 秒的 SSE line()），整串 JSON 过
+      // 控制台脱敏再返回——返回体里全是数字与日期、不该有自由字符串，脱敏只是兜底；读盘或计算抛错回 200
+      // 带空快照（趋势是派生视图，缺数据按「没有记录」读，不给 500）。
+      // The trends aggregation (#1033, a GET read route): rides on the cookie (the read 401 happened in the auth
+      // layer), non-GET 405; days is untrusted input from the request, only 7, 30 or 90 accepted, 30 by default,
+      // anything else 400, several days params at once 400 too; the data is computed fresh per request from the
+      // local run records (trends.ts, ADR 0020
+      // "visualization stores no state", never inside the SSE line() every 2 seconds), and the whole JSON string
+      // passes the console's redaction before returning — the body carries numbers and dates only, no free-form
+      // strings should be there, redaction is just the backstop; an unexpected throw while reading still answers
+      // 200 with the empty snapshot (the trends are a derived view, missing data reads as "no record", never 500).
+      if (route.kind === "trends") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        // days 用 getAll：重复给出多个 days（days=7&days=90、days=90&days=abc）一律 400——不能让
+        // searchParams.get 只看第一个、把后面的非法值吞掉。
+        // days goes through getAll: several days params at once (days=7&days=90, days=90&days=abc) always
+        // 400 — searchParams.get reads only the first and would swallow a later invalid value.
+        const raws = u.searchParams.getAll("days");
+        let days: 7 | 30 | 90;
+        if (raws.length === 0) days = 30;
+        else if (raws.length === 1) {
+          const raw = raws[0];
+          if (raw === "7") days = 7;
+          else if (raw === "30") days = 30;
+          else if (raw === "90") days = 90;
+          else {
+            deny(res, 400, t("sandpipe ui：days 只认 7、30、90", "sandpipe ui: days only takes 7, 30 or 90"));
+            return;
+          }
+        } else {
+          deny(res, 400, t("sandpipe ui：days 只认 7、30、90", "sandpipe ui: days only takes 7, 30 or 90"));
+          return;
+        }
+        let body: string;
+        try {
+          body = JSON.stringify(trendsFor(readTrendsInput(o.root, MAX_BYTES), days, o.now?.() ?? Date.now()));
+        } catch {
+          body = JSON.stringify(emptyTrends(days));
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(`${redact(body)}\n`);
         return;
       }
       // 设置页的数据（#1058，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、没接上 manage

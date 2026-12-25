@@ -25,7 +25,10 @@ import { type ManageDeps } from "../src/console/actions.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
-import { saveDeliveryState } from "../src/delivery-state.ts";
+import { DELIVERIES_DIR, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
+import { ACTION_LOG_FILE } from "../src/console/actions.ts";
+import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
+import { MERGES_FILE } from "../src/metrics.ts";
 import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
@@ -197,6 +200,80 @@ export const writeScenarioFiles = (root: string): void => {
   writeFileSync(join(root, ".sandcastle/logs/limits.json"), JSON.stringify({ glm: { until: Date.now() + 60_000 } }));
 };
 
+// —— 趋势页的演示夹具（#1033 浏览器验收）：GET /api/trends 在演示里有非空数据可看。时间都相对 now（默认启动
+// 时刻），只写交付历史子目录（不写 deliveries/<n>.json，在跑面板不受影响）。days=7 下：当前窗合并 901 / 902 /
+// 903，前一窗合并 904 / 905——合并 3 比 2、中位周期 5h 比 11h、首次过门槛率 2/3 比 1/2（901 的交付重试两次、
+// 第一次挂过 gate，按交付去重只算一次）三张卡变好；人工介入 3 比 1 变差（环比两个方向都看得到）；当前窗的失败
+// 事件五类齐全：门槛 1、审查 1、限额 1（带 profile 又是 transient，按限额算）、断连 1、其他 2。窗口边界恰在
+// now − days×24h 依赖请求时刻，演示里摆不出来，由 test/console-trends.test.ts 锁住。
+// —— Demo fixtures for the trends route (#1033 browser check): GET /api/trends has non-empty data in the demo.
+// Every time is relative to now (startup by default); only the delivery history subdirectories are written (no
+// deliveries/<n>.json, so the running panel is untouched). With days=7: 901 / 902 / 903 merge in the current
+// window, 904 / 905 in the previous one — merged 3 vs 2, median cycle 5h vs 11h, first-pass 2/3 vs 1/2 (901's
+// delivery retried twice with a gate failure on the first, deduped by delivery to one) all improve; interventions
+// 3 vs 1 worsen (both directions visible); the current window's failures cover all five causes: gate 1, review 1,
+// limit 1 (a profile on a transient event counts as the limit), transient 1, other 2. A window edge exactly at
+// now − days×24h hinges on the request time, can't be staged in a demo, and is locked by test/console-trends.test.ts.
+
+const HOUR_MS = 3_600_000;
+/** 交付 ID：议题号 + 尾部 14 位 UTC 时间戳（deliveryTimestamp 的格式）。 / A delivery id: the issue plus a trailing 14-digit UTC stamp (deliveryTimestamp's format). */
+const deliveryIdAt = (issue: string, ms: number): string => `${issue}-${new Date(ms).toISOString().replace(/[-:T]/g, "").slice(0, 14)}`;
+
+/** 写趋势夹具：merges.jsonl、交付历史、events.jsonl、console-actions.jsonl。 / Writes the trend fixtures: merges.jsonl, the delivery history, events.jsonl, console-actions.jsonl. */
+export const writeTrendFiles = (root: string, at = Date.now()): void => {
+  // 对齐到整秒：交付 ID 只记到秒，中位周期才是整 5h / 11h。 / Aligned to a whole second: delivery ids stop at seconds, so the median cycle comes out at exactly 5h / 11h.
+  const now = Math.floor(at / 1000) * 1000;
+  const ago = (h: number): number => now - h * HOUR_MS;
+  const iso = (h: number): string => new Date(ago(h)).toISOString();
+  // [议题, 开工距 now 的小时数, 合并距 now 的小时数, 尝试次数] / [issue, start hours ago, merge hours ago, attempts]
+  const runs: [string, number, number, number][] = [
+    ["901", 77, 72, 2],
+    ["902", 51, 48, 1],
+    ["903", 32, 24, 1],
+    ["904", 250, 240, 1],
+    ["905", 228, 216, 1],
+  ];
+  const did = new Map<string, string>();
+  for (const [issue, start, , attempts] of runs) {
+    const delivery = deliveryIdAt(issue, ago(start));
+    did.set(issue, delivery);
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const s: DeliveryState = { repo: root, issue, delivery, attempt, attempts, phase: "ended", phaseResult: attempt === attempts ? "ok" : "failed", baseSha: "b".repeat(40), headSha: "a".repeat(40) };
+      writeJsonAtomic(join(root, DELIVERIES_DIR, issue, `${delivery}-${attempt}.json`), s);
+    }
+  }
+  mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+  // 每份 jsonl 末尾夹一行坏 JSON（截断）和一行字段类型不对的行，交付历史夹一份坏文件：读侧逐行跳过，
+  // 浏览器里 /api/trends 照常回 200、数字与没有坏行时一样（#1033 浏览器验收「坏行跳过」）。
+  // / Each jsonl ends with a broken-JSON (truncated) line and a wrong-typed line, the delivery history carries one
+  // broken file: the readers skip them line by line, so /api/trends in the browser still answers 200 with the same
+  // numbers as without them (#1033 browser check "broken lines skipped").
+  const BROKEN = '{"issue":"999","at":"坏行 / broken line\n';
+  const lines = (rows: unknown[], wrongTyped: unknown): string => `${rows.map((r) => `${JSON.stringify(r)}\n`).join("")}${BROKEN}${JSON.stringify(wrongTyped)}\n`;
+  writeFileSync(join(root, DELIVERIES_DIR, "901", "broken.json"), '{"issue":"901","delivery":');
+  writeFileSync(join(root, MERGES_FILE), lines(runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) })), { issue: 901, pr: "1101", at: iso(1) }));
+  const events: FailureEvent[] = [
+    // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他两条（stuck 与 leftForHuman 各一，算人工介入）。
+    // / Current window: gate (901's first attempt), review, limit, transient, two others (one stuck, one leftForHuman — interventions).
+    { at: iso(76), issue: "901", delivery: did.get("901"), attempt: 1, phase: "gate", class: "code", reason: "lint 不过 / lint failed" },
+    { at: iso(31), issue: "903", delivery: did.get("903"), attempt: 1, phase: "review", class: "code", reason: "评审打回 / review rejected" },
+    { at: iso(49), issue: "958", phase: "implement", class: "transient", reason: "撞用量限额 / usage limit hit", profile: "glm" },
+    { at: iso(96), issue: "958", phase: "implement", class: "transient", reason: "连接被重置 / connection reset" },
+    { at: iso(120), issue: ISSUE, phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" },
+    { at: iso(12), issue: "959", phase: "verify", class: "incomplete", reason: "留给人 / left for a human", notify: "leftForHuman" },
+    // 前一窗：904 挂过 gate；一条 stuck。 / Previous window: 904's gate failure; one stuck.
+    { at: iso(249), issue: "904", delivery: did.get("904"), attempt: 1, phase: "gate", class: "code", reason: "测试不过 / tests failed" },
+    { at: iso(260), issue: "906", phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" },
+  ];
+  writeFileSync(join(root, EVENTS_FILE), lines(events, { at: 12345, issue: "901", phase: "gate", class: "code", reason: "类型不对 / wrong type" }));
+  // 控制台动作：只有 decide 且成功的那行算介入；失败的 decide 与 resume 不算。 / Console actions: only the successful decide counts; the failed decide and the resume don't.
+  writeFileSync(join(root, ACTION_LOG_FILE), lines([
+    { at: iso(20), action: "decide", target: ISSUE, ok: true, message: "choice A" },
+    { at: iso(21), action: "decide", target: ISSUE, ok: false, message: "409" },
+    { at: iso(22), action: "resume", target: "958", ok: true, message: "resumed" },
+  ], { at: iso(23), action: "decide", target: ISSUE, ok: "true", message: "类型不对 / wrong type" }));
+};
+
 // —— 通知目标的演示夹具（#1060）：设置页「通知」卡片的只读展示素材。generic 一行的 URL 写进临时 .env（页面上
 // 显示「已设置」），feishu 一行连 URL 带签名密钥都不写（显示「未设置」）。值全是假的 example.invalid；凭据
 // 口径（docs/design/console.md §7）下页面只显示变量名与是否已设置，URL 与密钥的值不出现。
@@ -220,15 +297,16 @@ export const writeDemoEnv = (root: string): void => {
 };
 
 /**
- * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件 + 通知目标的 .env。临时 root 是唯一的
+ * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件 + 趋势夹具（#1033）+ 通知目标的 .env。临时 root 是唯一的
  * 写入目标。
  * Seeds the demo fixtures in one call: the lease (fresh by default, expired with stale), the on-disk scenario
- * files and the notify targets' .env. The temp root is the only write target.
+ * files, the trend fixtures (#1033) and the notify targets' .env. The temp root is the only write target.
  */
 export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
   if (o?.stale === true) writeStaleLease(root);
   else writeFreshLease(root);
   writeScenarioFiles(root);
+  writeTrendFiles(root);
   writeDemoEnv(root);
 };
 

@@ -1,0 +1,420 @@
+/**
+ * src/console/trends.ts 的单测（#1033 验收标准 1）：纯函数 trendsFor 把四种观测数据现算成四张指标卡、
+ * 每日折线与按周的失败原因——空数据补满 0 或「—」、窗口边界算在当前窗口内、环比按好坏定方向、五类失败
+ * 的优先级与按周汇总、同一交付重试多次首次过门槛率只算一次；再加 readTrendsInput 的读盘口径（缺文件、
+ * 坏行、maxBytes）。评审修复（#1033 复验）也在这里：中位周期从上一次合并之后最早一次开工算起（重开不跨
+ * 前次合并）、spark 里周期与首次过门槛率当天没有样本写 null、周汇总行带 partial、周期起点全用本地钟点
+ * 夹具锁住。全部用直构的窄输入与 tempDir 夹具，不依赖网络与真实仓库。
+ * Unit tests for src/console/trends.ts (#1033 acceptance 1): the pure trendsFor computes the four kinds of
+ * observational data into the four metric cards, the daily polyline and the weekly failure causes — empty data
+ * padded with 0 or "—", a window edge counting as inside the current window, the period-over-period direction
+ * read as good/bad, the five failure causes' priority and weekly aggregation, one delivery retried many times
+ * counting once toward the first-pass rate; plus readTrendsInput's disk rules (missing files, broken lines,
+ * maxBytes). The rework findings (#1033 re-review) are locked here too: the median cycle starts at the earliest
+ * delivery begun after the previous merge (a reopen never reaches past it), the cycle and first-pass sparks read
+ * null on days without samples, the weekly rows carry partial, the cycle-start fixtures built fully in local
+ * clock time. Everything uses directly constructed narrow inputs and tempDir fixtures, no network and no real repo.
+ */
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { emptyTrends, readTrendsInput, trendsFor, type TrendActionRow, type Trends, type TrendCard, type TrendCardKey, type TrendDay, type TrendsInput } from "../src/console/trends.ts";
+import type { FailureEvent } from "../src/events.ts";
+import type { MergeRecord } from "../src/metrics.ts";
+import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
+
+/** 每个用例独立的临时目录，跑完删。 / A temp dir per case, removed afterwards. */
+const dirs: string[] = [];
+const tempDir = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "sandcastle-trends-"));
+  dirs.push(d);
+  return d;
+};
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** 固定基点：2026-01-15 23:00 UTC 当「现在」，7 天窗口从 01-08 23:00 UTC 起（取 23 点是为了当前窗能放下 T(22) 以内的夹具时刻）。 / A fixed base: 2026-01-15 23:00 UTC as "now"; the 7-day window starts at 01-08 23:00 UTC (23:00 so the current window fits fixture moments up to T(22)). */
+const DAY_MS = 86_400_000;
+const NOW = Date.UTC(2026, 0, 15, 23, 0, 0);
+/** 当前窗口内的时刻（2026-01-15 的 UTC 钟点）。 / A moment inside the current window (a UTC hour on 2026-01-15). */
+const T = (h: number, m = 0): number => Date.UTC(2026, 0, 15, h, m);
+/** 绝对时刻（2026 年 1 月的某日某点），用于前一窗口的夹具。 / An absolute moment (some January day and hour), for previous-window fixtures. */
+const P = (d: number, h: number, m = 0): number => Date.UTC(2026, 0, d, h, m);
+/** 本地时刻（1 月的某日某点）：按日落桶的断言用它构造，日期才不随机器时区漂移。 / A local moment (some January day and hour): day-bucketed assertions build on it so dates never drift with the machine's zone. */
+const localMs = (d: number, h = 10): number => new Date(2026, 0, d, h).getTime();
+const iso = (ms: number): string => new Date(ms).toISOString();
+/** 交付 ID：尾部 14 位 UTC yyyymmddHHMMss（newDeliveryId 同形）。 / A delivery id: trailing 14-digit UTC yyyymmddHHMMss (newDeliveryId's shape). */
+const delId = (ms: number, issue = "7"): string => `${issue}-${new Date(ms).toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}`;
+const merge = (issue: string, pr: string, at: number): MergeRecord => ({ issue, pr, at: iso(at) });
+const fail = (at: number, phase: string, extra: Partial<FailureEvent> = {}): FailureEvent =>
+  ({ at: iso(at), issue: "7", phase, class: "code", reason: "测试失败", ...extra });
+const act = (at: number, action = "decide", ok = true): TrendActionRow => ({ at: iso(at), action, ok });
+const state = (issue: string, delivery: string, extra: Partial<DeliveryState> = {}): DeliveryState => ({
+  repo: "example/demo", issue, delivery, attempt: 1, attempts: 1, phase: "gate", phaseResult: "running",
+  baseSha: "b".repeat(40), headSha: "a".repeat(40), ...extra,
+});
+/** 取一张指标卡，取不到直接失败。 / Fetch one metric card, failing outright when absent. */
+const card = (t: Trends, key: TrendCardKey): TrendCard => {
+  const c = t.cards.find((x) => x.key === key);
+  if (c === undefined) throw new Error(`card ${key} missing`);
+  return c;
+};
+/** 按本地日期取折线上的点，取不到直接失败。 / Fetch one polyline point by local date, failing outright when absent. */
+const dayOf = (t: Trends, date: string): TrendDay => {
+  const d = t.daily.find((x) => x.date === date);
+  if (d === undefined) throw new Error(`day ${date} missing`);
+  return d;
+};
+const emptyInput = (): TrendsInput => ({ merges: [], events: [], deliveries: [], actions: [] });
+
+describe("trendsFor 纯函数（#1033 验收标准 1）", () => {
+  it("空数据：合并与人工介入是 0、中位周期与首次过门槛率是「—」，折线按天补满 0、空周补 0", () => {
+    const t = trendsFor(emptyInput(), 7, NOW);
+    expect(t.days).toBe(7);
+    expect(t.cards.map((c) => c.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
+    expect(card(t, "merged")).toMatchObject({ value: 0, prev: 0, better: null });
+    expect(card(t, "cycle")).toMatchObject({ value: null, prev: null, better: null });
+    expect(card(t, "firstPass")).toMatchObject({ value: null, prev: null, better: null });
+    expect(card(t, "interventions")).toMatchObject({ value: 0, prev: 0, better: null });
+    // 每日折线恰好 7 个点、从今天的本地日期往回数，全 0。 / The daily polyline: exactly 7 points counting back from today's local date, all 0.
+    const today = new Date(NOW);
+    const p2 = (n: number): string => String(n).padStart(2, "0");
+    const expected = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (6 - i));
+      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    });
+    expect(t.daily.map((d) => d.date)).toEqual(expected);
+    for (const d of t.daily) expect(d).toEqual({ date: d.date, merged: 0, failures: 0 });
+    // spark：合并数与介入数是计数、全 0；中位周期与首次过门槛率当天没有样本是 null（不是 0）。 / spark: merged and interventions are counts, all 0; cycle and first-pass read null (not 0) on days without samples.
+    expect(card(t, "merged").spark).toEqual(Array(7).fill(0));
+    expect(card(t, "interventions").spark).toEqual(Array(7).fill(0));
+    expect(card(t, "cycle").spark).toEqual(Array(7).fill(null));
+    expect(card(t, "firstPass").spark).toEqual(Array(7).fill(null));
+    // 周从本地周一起：这个窗口覆盖 2026-01-05 与 2026-01-12 两个周一（机时区再偏也不出这两个），首末周都没盖满 7 天。 / Weeks start Monday local: this window covers the Mondays 2026-01-05 and 2026-01-12 (no machine zone falls outside these two), neither fully covered by the window.
+    expect(t.failures).toEqual([
+      { week: "2026-01-05", gate: 0, review: 0, limit: 0, transient: 0, other: 0, partial: true },
+      { week: "2026-01-12", gate: 0, review: 0, limit: 0, transient: 0, other: 0, partial: true },
+    ]);
+  });
+
+  it("窗口边界：恰在 now - days×24h 与恰在 now 的合并算当前窗口，早一毫秒算前一窗，晚一毫秒两边都不算", () => {
+    const start = NOW - 7 * DAY_MS;
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [
+        merge("7", "10", start),
+        merge("7", "11", NOW),
+        merge("8", "20", start - 1),
+        merge("9", "30", NOW + 1),
+      ],
+    }, 7, NOW);
+    expect(card(t, "merged")).toMatchObject({ value: 2, prev: 1, better: true });
+  });
+
+  it("环比按好坏定方向：合并越多、周期越短越好；持平与取不到都是 null", () => {
+    const h = 3_600_000;
+    // 当前窗：议题 7 合并两次（每次的起点取上一次合并之后最早一次开工，两次都是 3h）+ 一次 stuck；前一窗：
+    // 议题 8 合并一次（周期 5h）、交付挂过门槛（首次过门槛率 0）+ 两次 leftForHuman。合并 / 周期 / 首次过门槛
+    // 三张卡「当前更好」→ better true；介入 2 对 2 持平 → null。
+    // Current window: issue 7 merges twice (each start taken at the earliest one after the previous merge, 3h
+    // both times) plus one stuck; previous window: issue 8 merges once (cycle 5h) with a gate-failed delivery
+    // (first-pass rate 0) plus two leftForHuman. Merged / cycle / first-pass read "current is better" → better
+    // true; interventions tie 2 to 2 → null.
+    const t = trendsFor({
+      merges: [merge("7", "12", T(12)), merge("7", "13", T(16)), merge("8", "20", P(5, 12))],
+      events: [
+        fail(P(5, 8), "gate", { issue: "8", delivery: delId(P(5, 7)) }),
+        fail(P(3, 9), "gate", { issue: "8", notify: "leftForHuman" }),
+        fail(P(4, 9), "gate", { issue: "8", notify: "leftForHuman" }),
+        fail(T(11), "gate", { notify: "stuck" }),
+      ],
+      deliveries: [state("7", delId(T(9))), state("7", delId(T(13))), state("8", delId(P(5, 7)))],
+      actions: [act(T(14))],
+    }, 7, NOW);
+    expect(card(t, "merged")).toMatchObject({ value: 2, prev: 1, better: true });
+    expect(card(t, "cycle")).toMatchObject({ value: 3 * h, prev: 5 * h, better: true });
+    expect(card(t, "firstPass")).toMatchObject({ value: 1, prev: 0, better: true });
+    expect(card(t, "interventions")).toMatchObject({ value: 2, prev: 2 });
+    // 反过来当前更差 → false：合并少一半、介入多一倍。 / The mirror, current worse → false: half the merges, double the interventions.
+    const bad = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", P(5, 12)), merge("8", "20", P(4, 12))],
+      events: [fail(T(11), "gate", { notify: "stuck" }), fail(T(12), "gate", { notify: "stuck" })],
+    }, 7, NOW);
+    expect(card(bad, "merged")).toMatchObject({ value: 0, prev: 2, better: false });
+    expect(card(bad, "interventions")).toMatchObject({ value: 2, prev: 0, better: false });
+    // 持平 → null：两窗各合并一次、介入都为 0；两边都没有交付历史，首次过门槛率按 fail-closed 双双为 0
+    // （0 对 0 也是持平）。 / A tie → null: one merge per window, interventions 0 both; neither side has any
+    // delivery history, so both first-pass rates land at 0 by fail-closed (0 vs 0 is a tie too).
+    const tie = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", T(12)), merge("7", "13", P(5, 12))],
+    }, 7, NOW);
+    expect(card(tie, "merged")).toMatchObject({ value: 1, prev: 1, better: null });
+    expect(card(tie, "interventions")).toMatchObject({ value: 0, prev: 0, better: null });
+    expect(card(tie, "cycle")).toMatchObject({ value: null, prev: null, better: null });
+    expect(card(tie, "firstPass")).toMatchObject({ value: 0, prev: 0, better: null });
+  });
+
+  it("五类失败的优先级（限额 > 断连 > 门槛 > 审查 > 其他）与按周汇总，空周补 0", () => {
+    const t = trendsFor({
+      ...emptyInput(),
+      events: [
+        // 本地 01-12（周一那周）：六类各一条 + 一条 profile 与 transient 同时在（限额优先，压过断连）。
+        // Local 01-12 (the Monday week): one of each plus one carrying both profile and transient (limit
+        // wins, beating transient).
+        fail(localMs(12, 9), "gate", { profile: "glm" }),
+        fail(localMs(12, 10), "gate", { class: "transient" }),
+        fail(localMs(12, 11), "gate", { profile: "glm", class: "transient" }),
+        fail(localMs(12, 12), "gate"),
+        fail(localMs(12, 13), "review"),
+        fail(localMs(12, 14), "re-review"),
+        fail(localMs(12, 15), "implement"),
+        // 本地 01-10（上一个周一那周）：只一条门槛。 / Local 01-10 (the earlier Monday's week): a single gate failure.
+        fail(localMs(10, 9), "gate"),
+      ],
+    }, 7, NOW);
+    expect(t.failures).toEqual([
+      { week: "2026-01-05", gate: 1, review: 0, limit: 0, transient: 0, other: 0, partial: true },
+      { week: "2026-01-12", gate: 1, review: 2, limit: 2, transient: 1, other: 1, partial: true },
+    ]);
+    // 每日折线的失败数按本地日期落点。 / The polyline's failure counts land by local date.
+    expect(dayOf(t, "2026-01-12").failures).toBe(7);
+    expect(dayOf(t, "2026-01-10").failures).toBe(1);
+    expect(dayOf(t, "2026-01-12").merged).toBe(0);
+  });
+
+  it("同一交付重试多次（同 delivery id 的多行历史）首次过门槛率只算一次；任一尝试挂过门槛就不算首次过", () => {
+    const dId = delId(T(9));
+    const t = trendsFor({
+      merges: [merge("7", "12", T(10)), merge("7", "13", T(11))],
+      events: [fail(T(9, 30), "gate", { delivery: dId, attempt: 1 })],
+      deliveries: [state("7", dId, { attempt: 1, attempts: 2 }), state("7", dId, { attempt: 2, attempts: 2 })],
+      actions: [],
+    }, 7, NOW);
+    // 议题 7 窗口内合并两次，分母按议题去重仍是 1；交付第 1 次尝试挂过门槛 → 分子 0。 / Issue 7 merges twice
+    // in the window, the denominator still dedupes to 1; attempt 1 failed the gate → numerator 0.
+    expect(card(t, "firstPass")).toMatchObject({ value: 0, prev: null, better: null });
+  });
+
+  it("议题有合并但交付历史取不到合并交付：按不通过算（fail-closed），周期取不到跳过", () => {
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", T(12)), merge("8", "20", T(12))],
+    }, 7, NOW);
+    expect(card(t, "firstPass")).toMatchObject({ value: 0, prev: null });
+    expect(card(t, "cycle")).toMatchObject({ value: null });
+    expect(card(t, "merged")).toMatchObject({ value: 2 });
+  });
+
+  it("中位周期：奇数个样本取中间、偶数个取中间两个的平均；起点取上一次合并之后最早一次开工、开工必须严格早于合并", () => {
+    const h = 3_600_000;
+    const mk = (starts: number[], mergesAt: number[]): TrendsInput => ({
+      ...emptyInput(),
+      merges: mergesAt.map((at, i) => merge("7", String(20 + i), at)),
+      deliveries: starts.map((s) => state("7", delId(s))),
+    });
+    // 每次合并的起点是上一次合并之后（第一次合并不限）最早一次开工、且严格早于合并：开工 T(9)/T(12)/T(17)，
+    // 合并 T(10)/T(15)/T(22) → 周期 1h/3h/5h → 中位 3h。 / Each merge starts at the earliest delivery begun
+    // after the previous merge (the first merge has no lower bound) and strictly before it: starts
+    // T(9)/T(12)/T(17), merges T(10)/T(15)/T(22) → cycles 1h/3h/5h → median 3h.
+    const odd = trendsFor(mk([T(9), T(12), T(17)], [T(10), T(15), T(22)]), 7, NOW);
+    expect(card(odd, "cycle")).toMatchObject({ value: 3 * h });
+    // 四个样本 1h/3h/5h/7h → 中位 4h；窗口换 30 天才放得下 1 月 2 日的夹具。 / Four samples 1h/3h/5h/7h →
+    // median 4h; a 30-day window to fit the January 2 fixtures.
+    const even = trendsFor(mk([P(1, 9), P(1, 12), P(1, 17), P(2, 1)], [P(1, 10), P(1, 15), P(1, 22), P(2, 8)]), 30, NOW);
+    expect(card(even, "cycle")).toMatchObject({ value: 4 * h, prev: null });
+    // 交付开工晚于合并的配不上（严格更早才取）。 / A delivery starting after its merge never pairs (strictly earlier only).
+    const late = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", T(12))],
+      deliveries: [state("7", delId(T(13)))],
+    }, 7, NOW);
+    expect(card(late, "cycle")).toMatchObject({ value: null });
+  });
+
+  it("中位周期从第一次开工算起：同一议题三次交付、一次合并，周期从最早一次开工量而不是最近一次交付", () => {
+    const h = 3_600_000;
+    // 开工 T(9)/T(11)/T(14)、合并 T(15)：没有上一次合并就不限下界，起点取最早开工 T(9) → 周期 6h
+    // （配最近一次交付会是 1h，不对）。 / Starts T(9)/T(11)/T(14), one merge T(15): no previous merge means
+    // no lower bound, so the start is the earliest T(9) → cycle 6h (the nearest delivery would give 1h — wrong).
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", T(15))],
+      deliveries: [state("7", delId(T(9))), state("7", delId(T(11))), state("7", delId(T(14)))],
+    }, 7, NOW);
+    expect(card(t, "cycle")).toMatchObject({ value: 6 * h });
+  });
+
+  it("重开再合并：第二次合并的周期只从上一次合并之后算起，不跨重开前、也不取最近一次交付", () => {
+    const h = 3_600_000;
+    // 开工 T(9)（重开前）/ T(13) / T(14)，第一次合并 T(12)、重开后再合并 T(15)：第二次的起点是上一次合并
+    // 之后的最早开工 T(13) → 2h（从重开前的 T(9) 是 6h、取最近的 T(14) 是 1h，都不对）；样本 3h、2h →
+    // 中位 2.5h。 / Starts T(9) before the reopen / T(13) / T(14), first merge T(12), re-merge T(15) after it:
+    // the second cycle starts at the earliest delivery begun after the previous merge, T(13) → 2h (6h from the
+    // pre-reopen T(9), 1h from the nearest T(14) — both wrong); samples 3h and 2h → median 2.5h.
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", T(12)), merge("7", "13", T(15))],
+      deliveries: [state("7", delId(T(9))), state("7", delId(T(13))), state("7", delId(T(14)))],
+    }, 7, NOW);
+    expect(card(t, "cycle")).toMatchObject({ value: 2.5 * h });
+  });
+
+  it("spark：没有合并的日子中位周期与首次过门槛率是 null（不是 0），合并数与介入数仍是 0", () => {
+    // 全用本地钟点构造：今天 09:00 开工、11:00 合并，now 是今天 12:00——今天有点、前 6 天没有样本。
+    // Built fully in local clock time: started today 09:00, merged 11:00, now today 12:00 — today has a point,
+    // the earlier 6 days have none.
+    const at = (h: number): number => new Date(2026, 0, 15, h).getTime();
+    const now = at(12);
+    const t = trendsFor({
+      merges: [merge("7", "12", at(11))],
+      events: [],
+      deliveries: [state("7", delId(at(9)))],
+      actions: [],
+    }, 7, now);
+    const today = t.daily.length - 1;
+    expect(today).toBe(6);
+    const h = 3_600_000;
+    expect(card(t, "cycle").spark).toEqual([...Array(today).fill(null), 2 * h]);
+    expect(card(t, "firstPass").spark).toEqual([...Array(today).fill(null), 1]);
+    expect(card(t, "merged").spark).toEqual([...Array(today).fill(0), 1]);
+    expect(card(t, "interventions").spark).toEqual(Array(7).fill(0));
+  });
+
+  it("partial：窗口没盖满 7 天的首末周标 true，盖满的中间周标 false（7 天窗口首行 partial 为 true）", () => {
+    // 全用本地钟点构造：now 本地 01-15（周四）10:00，30 天窗口从本地 12-16 10:00 起——首周（12-15 那周）与
+    // 末周（01-12 那周）只被窗口盖到一部分，中间 12-22 / 12-29 / 01-05 三周完整。 / Built fully in local clock
+    // time: now local Jan 15 (a Thursday) 10:00, the 30-day window from local Dec 16 10:00 — the first (the week
+    // of Dec 15) and last (the week of Jan 12) weeks are only partly covered, the middle weeks Dec 22 / Dec 29 /
+    // Jan 5 are complete.
+    const now = new Date(2026, 0, 15, 10).getTime();
+    const t = trendsFor({
+      ...emptyInput(),
+      events: [fail(new Date(2025, 11, 23, 9).getTime(), "gate"), fail(new Date(2026, 0, 5, 9).getTime(), "gate")],
+    }, 30, now);
+    expect(t.failures.map((w) => [w.week, w.partial])).toEqual([
+      ["2025-12-15", true],
+      ["2025-12-22", false],
+      ["2025-12-29", false],
+      ["2026-01-05", false],
+      ["2026-01-12", true],
+    ]);
+    expect(t.failures.find((w) => w.week === "2025-12-22")?.gate).toBe(1);
+    expect(t.failures.find((w) => w.week === "2026-01-05")?.gate).toBe(1);
+    // 7 天窗口：首周只从窗口起点开始盖、末周只盖到 now，首末行都是 partial。 / A 7-day window: the first week
+    // only starts at the window's beginning and the last stops at now, both edge rows read partial.
+    const short = trendsFor({ ...emptyInput(), events: [fail(NOW, "gate")] }, 7, NOW);
+    expect(short.failures.map((w) => w.partial)).toEqual([true, true]);
+  });
+
+  it("人工介入次数：stuck 与 leftForHuman 的事件加 decide 且成功的动作，别的 notify、别的 action、ok=false 不算", () => {
+    const t = trendsFor({
+      ...emptyInput(),
+      events: [
+        fail(T(9), "gate", { notify: "stuck" }),
+        fail(T(10), "gate", { notify: "leftForHuman" }),
+        fail(T(11), "gate", { notify: "limited" }),
+        fail(P(4, 9), "gate", { notify: "stuck" }),
+      ],
+      actions: [act(T(12)), act(T(12, 30), "decide", false), act(T(13), "settings")],
+    }, 7, NOW);
+    expect(card(t, "interventions")).toMatchObject({ value: 3, prev: 1, better: false });
+    // 当前窗的介入都能落到某一天的点上（机时区再偏也在 7 天折线内）。 / Every current-window intervention
+    // lands on some day's point (any machine zone keeps it inside the 7-day polyline).
+    expect(card(t, "interventions").spark.reduce<number>((a, b) => a + (b ?? 0), 0)).toBe(3);
+    expect(card(t, "interventions").spark.reduce<number>((a, b) => a + (b ?? 0), 0)).toBe(card(t, "interventions").value);
+  });
+
+  it("坏时间戳的行按没有处理：不抛错、不计数、不进折线与周汇总", () => {
+    const t = trendsFor({
+      merges: [{ issue: "7", pr: "12", at: "不是时间" }, merge("7", "13", T(12))],
+      events: [{ ...fail(T(10), "gate"), at: "坏" }, fail(T(11), "gate")],
+      deliveries: [],
+      actions: [{ at: "坏", action: "decide", ok: true }, act(T(12))],
+    }, 7, NOW);
+    expect(card(t, "merged")).toMatchObject({ value: 1, prev: 0 });
+    expect(card(t, "interventions")).toMatchObject({ value: 1 });
+    expect(t.failures.reduce((a, w) => a + w.gate, 0)).toBe(1);
+    expect(t.daily.reduce((a, d) => a + d.failures, 0)).toBe(1);
+  });
+
+  it("days=30：折线 30 个点、窗口放得下更早的合并", () => {
+    const t = trendsFor({
+      ...emptyInput(),
+      merges: [merge("7", "12", NOW - 20 * DAY_MS)],
+    }, 30, NOW);
+    expect(t.days).toBe(30);
+    expect(t.daily).toHaveLength(30);
+    expect(card(t, "merged")).toMatchObject({ value: 1 });
+  });
+});
+
+describe("emptyTrends", () => {
+  it("卡片全「—」、spark 空、daily 与 failures 空，days 原样带回", () => {
+    const e = emptyTrends(90);
+    expect(e.days).toBe(90);
+    expect(e.cards.map((c) => c.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
+    for (const c of e.cards) {
+      expect(c.value).toBeNull();
+      expect(c.prev).toBeNull();
+      expect(c.better).toBeNull();
+      expect(c.spark).toEqual([]);
+    }
+    expect(e.daily).toEqual([]);
+    expect(e.failures).toEqual([]);
+  });
+});
+
+describe("readTrendsInput", () => {
+  it("缺文件回全空，不抛错", () => {
+    expect(readTrendsInput(tempDir())).toEqual({ merges: [], events: [], deliveries: [], actions: [] });
+  });
+
+  it("好行读出、坏行与不合形状的行跳过；交付历史带进来", () => {
+    const root = tempDir();
+    const dir = join(root, ".sandcastle/logs");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "merges.jsonl"), [
+      JSON.stringify(merge("7", "12", T(11))),
+      "{broken",
+      JSON.stringify({ issue: "7", pr: "13" }),
+      "",
+    ].join("\n"));
+    writeFileSync(join(dir, "events.jsonl"), [
+      JSON.stringify(fail(T(10), "gate", { delivery: delId(T(9)) })),
+      "]]",
+      "",
+    ].join("\n"));
+    writeFileSync(join(dir, "console-actions.jsonl"), [
+      JSON.stringify(act(T(12))),
+      JSON.stringify({ at: iso(T(12, 30)), action: "decide" }),
+      "not json",
+      "",
+    ].join("\n"));
+    saveDeliveryState(root, state("7", delId(T(9)), { attempt: 2, attempts: 2 }));
+    const input = readTrendsInput(root);
+    expect(input.merges).toEqual([merge("7", "12", T(11))]);
+    expect(input.events).toHaveLength(1);
+    expect(input.events[0]?.delivery).toBe(delId(T(9)));
+    expect(input.actions).toEqual([act(T(12))]);
+    expect(input.deliveries).toHaveLength(1);
+    expect(input.deliveries[0]?.delivery).toBe(delId(T(9)));
+    expect(input.deliveries[0]?.attempt).toBe(2);
+  });
+
+  it("maxBytes 注入：merges 超限时只留末尾的整行", () => {
+    const root = tempDir();
+    const dir = join(root, ".sandcastle/logs");
+    mkdirSync(dir, { recursive: true });
+    const a = JSON.stringify(merge("7", "12", T(9)));
+    const b = JSON.stringify(merge("7", "13", T(11)));
+    writeFileSync(join(dir, "merges.jsonl"), `${a}\n${b}\n`);
+    // 上限卡在两行之间：首行随截断丢掉，只剩末尾整行。 / The cap lands between the lines: the first drops with the truncation, only the trailing whole line stays.
+    const input = readTrendsInput(root, a.length + 2);
+    expect(input.merges).toEqual([merge("7", "13", T(11))]);
+  });
+});

@@ -872,6 +872,54 @@ describe("人工决定路由（#1004）", () => {
     expectNoSecretPrefix(r.body, secret);
   });
 
+  it("GET /api/trends：请求时现算四张卡与每日折线（缺省 days=30、只认 7/30/90）、整串 JSON 兜底脱敏；days 不合格 400、无 cookie 401、POST 405（#1033 验收标准 2）", async () => {
+    const root = tempDir();
+    const secret = "hush-token-trends";
+    registerSecret(secret);
+    const dir = join(root, ".sandcastle/logs");
+    mkdirSync(dir, { recursive: true });
+    // 一条刚发生的合并（pr 字段里埋秘密值：响应体不该把它带出去）；没有交付历史 → 首次过门槛率按
+    // fail-closed 是 0。 / One just-now merge (the secret planted in the pr field: the response body must
+    // never carry it out); no delivery history → the first-pass rate sits at 0 by fail-closed.
+    writeFileSync(join(dir, "merges.jsonl"), `${JSON.stringify({ issue: "42", pr: `12-${secret}`, at: new Date().toISOString() })}\n`);
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/trends", { cookie });
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { days: number; cards: { key: string; value: number | null; prev: number | null }[]; daily: { date: string; merged: number }[]; failures: unknown[] };
+    // 缺省 days=30；卡片按固定顺序；折线补满 30 个点、周汇总至少覆盖本周。 / days defaults to 30; the cards
+    // follow the fixed order; the polyline pads to 30 points and the weekly rows cover at least this week.
+    expect(out.days).toBe(30);
+    expect(out.cards.map((x) => x.key)).toEqual(["merged", "cycle", "firstPass", "interventions"]);
+    expect(out.cards[0]).toMatchObject({ value: 1, prev: 0 });
+    expect(out.cards[2]?.value).toBe(0);
+    expect(out.daily).toHaveLength(30);
+    expect(out.failures.length).toBeGreaterThan(0);
+    expect(r.body).not.toContain(secret);
+    expectNoSecretPrefix(r.body, secret);
+    expect(r.body.endsWith("\n")).toBe(true);
+    // days 只认 7、30、90：7 与 90 都 200 且折线跟着变，8 / abc / 空串一律 400。 / days takes only 7, 30
+    // and 90: 7 and 90 answer 200 with the polyline following, while 8 / abc / empty all 400.
+    expect((await rawApi(c.port, "/api/trends?days=7", { cookie })).status).toBe(200);
+    const d7 = JSON.parse((await rawApi(c.port, "/api/trends?days=7", { cookie })).body) as { days: number; daily: unknown[] };
+    expect(d7.days).toBe(7);
+    expect(d7.daily).toHaveLength(7);
+    const d90 = JSON.parse((await rawApi(c.port, "/api/trends?days=90", { cookie })).body) as { days: number; daily: unknown[] };
+    expect(d90.days).toBe(90);
+    expect(d90.daily).toHaveLength(90);
+    expect((await rawApi(c.port, "/api/trends?days=8", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/trends?days=abc", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/trends?days=", { cookie })).status).toBe(400);
+    // 重复给出多个 days 一律 400：两个合法值、一合法一非法都不许过——不能让前面的合法值把后面的非法值吞掉。
+    // / Several days params at once always 400: two legal values, or one legal and one broken, none may
+    // through — an earlier legal value must not swallow a later invalid one.
+    expect((await rawApi(c.port, "/api/trends?days=7&days=90", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/trends?days=90&days=abc", { cookie })).status).toBe(400);
+    // 无 cookie 401（读路由）；POST 到读路由 405。 / No cookie 401 (a read route); POST to a read route 405.
+    expect((await rawApi(c.port, "/api/trends", {})).status).toBe(401);
+    expect((await rawApi(c.port, "/api/trends", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+  });
+
   it("文案分两路：终端语言 en 时响应 message 是英文，评论正文仍按项目语言（SANDPIPE_LANG=zh）是中文", async () => {
     setTermLanguage("en", {});
     const root = tempDir();

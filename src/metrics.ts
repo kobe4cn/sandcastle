@@ -16,7 +16,7 @@ import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from
 import { dirname, join } from "node:path";
 import { daySpend } from "./budget.ts";
 import { DELIVERIES_DIR, listCurrentDeliveries, writeJsonAtomic, type DeliveryState } from "./delivery-state.ts";
-import { deliveryAgeMs, EVENTS_FILE, FAILURE_CLASSES, readEvents, type FailureClass } from "./events.ts";
+import { deliveryAgeMs, EVENTS_FILE, FAILURE_CLASSES, readEvents, readLinesCapped, type FailureClass } from "./events.ts";
 import type { ForgeQuota } from "./forge.ts";
 import type { UsageRecord } from "./models.ts";
 import { t } from "./term.ts";
@@ -78,18 +78,24 @@ function isMergeRecord(v: unknown): v is MergeRecord {
 
 /**
  * 读全部合并记录：逐行 JSON.parse，坏行、缺字段的行跳过，文件不在（或读不了）返回空数组（按「没有」）。
+ * 不传 `maxBytes` 时整读、行为不变（collectMetrics 等老调用方）；控制台趋势（#1033）传 `MAX_BYTES`，
+ * 超过时只读末尾整行、丢首行半行（readLinesCapped）——merges.jsonl 只追加，最新的在尾部，超限不能把
+ * 它们当「没有」丢掉。
  * Read every merge record: JSON.parse line by line, skipping broken and field-less lines; a missing (or unreadable)
- * file gives an empty array (counts as "none").
+ * file gives an empty array (counts as "none"). Without `maxBytes` it reads the whole file as before (collectMetrics
+ * and the other older callers); the console trends (#1033) pass `MAX_BYTES` — over the cap only the tail's whole
+ * lines are read with the first half line dropped (readLinesCapped): merges.jsonl is append-only with the newest
+ * at the tail, and hitting the cap must not throw those away as "none".
  */
-function readMerges(root: string): MergeRecord[] {
-  let text: string;
+export function readMerges(root: string, maxBytes?: number): MergeRecord[] {
+  let lines: string[];
   try {
-    text = readFileSync(join(root, MERGES_FILE), "utf8");
+    lines = maxBytes === undefined ? readFileSync(join(root, MERGES_FILE), "utf8").split("\n") : readLinesCapped(join(root, MERGES_FILE), maxBytes);
   } catch {
     return [];
   }
   const out: MergeRecord[] = [];
-  for (const line of text.split("\n")) {
+  for (const line of lines) {
     const s = line.trim();
     if (s === "") continue;
     try {
