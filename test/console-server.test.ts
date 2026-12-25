@@ -676,9 +676,9 @@ describe("startConsole", () => {
       const page = consolePage();
       expect(page).toContain("<h2>Edit the scope</h2>");
       expect(page).toContain("<span id=\"sc-title\" hidden>Save the ticket list?</span>");
-      expect(page).toContain("<span id=\"sc-cons\" hidden>Writes .sandcastle/only.txt atomically; it applies on the next scheduling pass. Running issues are unaffected.</span>");
+      expect(page).toContain("<span id=\"sc-cons\" hidden>Writes .sandcastle/only.txt atomically; it applies on the next scheduling pass. Running issues are unaffected. </span>");
       expect(page).toContain("<span id=\"sc-cons-new\" hidden>There is no only.txt yet; once created it replaces the SANDCASTLE_ONLY environment variable.</span>");
-      expect(page).toContain("<span id=\"sc-stale\" hidden>These numbers in the list are no longer open issues and will be dropped on save:</span>");
+      expect(page).toContain("<span id=\"sc-stale\" hidden>These numbers in the list are no longer open issues and will be dropped on save: </span>");
       expect(page).toContain('<span id="sc-diff-add" hidden>Will write: </span>');
       expect(page).toContain('<span id="sc-diff-drop" hidden>Will drop from the list: </span>');
       expect(page).toContain('<span id="sc-toast" hidden>Written to .sandcastle/only.txt; it applies next pass</span>');

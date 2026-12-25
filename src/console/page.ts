@@ -394,9 +394,9 @@ swapped whole, split().join() only. -->
 sentences (from the second save on only the first is used), the stale note, the two diff lines (the colon lives in
 the span, the script appends the list) and the saved toast; no {n} placeholders. -->
 <span id="sc-title" hidden>${label("保存指定议题名单？", "Save the ticket list?")}</span>
-<span id="sc-cons" hidden>${label("将原子写入 .sandcastle/only.txt，下一轮调度生效。正在跑的议题不受影响。", "Writes .sandcastle/only.txt atomically; it applies on the next scheduling pass. Running issues are unaffected.")}</span>
+<span id="sc-cons" hidden>${label("将原子写入 .sandcastle/only.txt，下一轮调度生效。正在跑的议题不受影响。", "Writes .sandcastle/only.txt atomically; it applies on the next scheduling pass. Running issues are unaffected. ")}</span>
 <span id="sc-cons-new" hidden>${label("之前没有 only.txt，新建后会顶替 SANDCASTLE_ONLY 环境变量。", "There is no only.txt yet; once created it replaces the SANDCASTLE_ONLY environment variable.")}</span>
-<span id="sc-stale" hidden>${label("名单里这些议题已经不在开着的议题里，保存后会去掉：", "These numbers in the list are no longer open issues and will be dropped on save:")}</span>
+<span id="sc-stale" hidden>${label("名单里这些议题已经不在开着的议题里，保存后会去掉：", "These numbers in the list are no longer open issues and will be dropped on save: ")}</span>
 <span id="sc-diff-add" hidden>${label("将写入：", "Will write: ")}</span>
 <span id="sc-diff-drop" hidden>${label("将从名单去掉：", "Will drop from the list: ")}</span>
 <span id="sc-toast" hidden>${label("已写入 .sandcastle/only.txt，下一轮生效", "Written to .sandcastle/only.txt; it applies next pass")}</span>

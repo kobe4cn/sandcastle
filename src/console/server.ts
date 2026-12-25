@@ -398,7 +398,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
           return;
         }
         try {
-          const snap = settingsSnapshot(o.manage);
+          const snap = settingsSnapshot(o.root, o.manage);
           res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
           res.end(`${redact(JSON.stringify(snap))}\n`);
         } catch (e) {

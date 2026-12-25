@@ -1352,6 +1352,33 @@ describe("设置页保存（#1058）", () => {
     }
   });
 
+  it("路径跟控制台的 root 走、不跟进程 cwd 走（root ≠ cwd、没设 SANDCASTLE_PROJECT_DIR）：GET /api/settings 读、POST /api/scope 写的都是 <root>/.sandcastle/only.txt", async () => {
+    const root = tempDir();
+    const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "甲" }, { number: 13, title: "乙" }] });
+    const c = await started({ root, manage: manageDeps(forge).deps });
+    const prev = process.env.SANDCASTLE_PROJECT_DIR;
+    delete process.env.SANDCASTLE_PROJECT_DIR;
+    const file = join(root, ".sandcastle", "only.txt");
+    const cwdFile = join(process.cwd(), ".sandcastle", "only.txt");
+    const cwdBefore = existsSync(cwdFile) ? readFileSync(cwdFile, "utf8") : null;
+    try {
+      expect(process.cwd()).not.toBe(root);
+      mkdirSync(join(root, ".sandcastle"), { recursive: true });
+      writeFileSync(file, "# 备忘\n13\n");
+      const cookie = await cookieFor(c);
+      const g = await rawApi(c.port, "/api/settings", { cookie });
+      expect(g.status).toBe(200);
+      expect((JSON.parse(g.body) as { only: number[] | null }).only).toEqual([13]);
+      const r = await postForm(c, cookie, "/api/scope", await nonceOf(c, cookie), "issues=12");
+      expect(r.status).toBe(200);
+      expect(readFileSync(file, "utf8")).toBe("# 备忘\n12\n");
+      expect(existsSync(cwdFile) ? readFileSync(cwdFile, "utf8") : null).toBe(cwdBefore);
+    } finally {
+      if (prev === undefined) delete process.env.SANDCASTLE_PROJECT_DIR;
+      else process.env.SANDCASTLE_PROJECT_DIR = prev;
+    }
+  });
+
   it("成功保存保留手写注释（验收标准 1）：注释行在前原样，议题号去重升序", async () => {
     const root = tempDir();
     const { forge } = fakeDecideForge({ comments: [], openIssues: [{ number: 12, title: "甲" }, { number: 13, title: "乙" }, { number: 14, title: "丙" }] });
