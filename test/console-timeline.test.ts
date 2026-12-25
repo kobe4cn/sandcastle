@@ -35,7 +35,7 @@ const T = (h: number, m = 0, s = 0): number => Date.UTC(2026, 0, 15, h, m, s);
 const iso = (ms: number): string => new Date(ms).toISOString();
 /** 交付 ID：尾部 14 位 UTC yyyymmddHHMMss（newDeliveryId 同形）。 / A delivery id: trailing 14-digit UTC yyyymmddHHMMss (newDeliveryId's shape). */
 const delId = (ms: number, issue = "7"): string => `${issue}-${new Date(ms).toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}`;
-/** 本地时间文件名戳：yyyymmdd-HHMMSS（gate 日志名同形），不依赖机时区。 / A local-time file-name stamp: yyyymmdd-HHMMSS (the gate log name's shape), independent of the machine's zone. */
+/** 本地时间文件名戳：yyyymmdd-HHMMSS（gate 日志名同形）：按机时区写进文件名，实现侧 localStampMs 再按机时区解析回同一时刻，往返精确。要断言段的时刻就用 UTC 时刻构造 Date（如 new Date(T(11, 5))），别用本地构造器——那会让段时刻随机器时区漂移（#1046 评审 1）。 / A local-time file-name stamp: yyyymmdd-HHMMSS (the gate log name's shape): written in the machine's zone, and localStampMs on the implementation side parses it back in the same zone — an exact round trip. To assert a segment's moment build the Date from a UTC epoch (e.g. new Date(T(11, 5))), never the local constructor — that drifts with the machine's zone (#1046 review 1). */
 const localStamp = (d: Date): string => {
   const p = (n: number): string => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
@@ -193,9 +193,12 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
 
   it("同一次运行有多条失败事件（含门槛段）：只标一次、不新增段、次数不重复计（#1046 验收标准 1）", () => {
     const t0 = T(8), t1 = T(9);
-    const local = new Date(2026, 0, 15, 16, 5, 0);
-    const gateName = `gate-7-${localStamp(local)}.log`;
-    const gateEnd = local.getTime() + 240_000;
+    // 门槛时刻放 [t1 + 90s, NOW] 里（11:05 UTC）：任何时区下 gateEnd 都晚于实现窗，gate 失败认领不上实现段。
+    // / The gate moment sits inside [t1 + 90s, NOW] (11:05 UTC): on every zone gateEnd stays after the
+    // implement window, so the gate failures can never claim the implement segment.
+    const gateAt = new Date(T(11, 5));
+    const gateName = `gate-7-${localStamp(gateAt)}.log`;
+    const gateEnd = gateAt.getTime() + 240_000;
     const tl = timelineFor({
       ...base(),
       deliveries: [{ delivery: delId(t0), phase: "gate", pr: false }],
@@ -222,7 +225,7 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     const gate = laneOf(tl, "gate");
     expect(gate.count).toBe(1);
     expect(gate.segments).toHaveLength(1);
-    expect(gate.segments[0]).toMatchObject({ start: local.getTime(), end: gateEnd, status: "failed", log: gateName });
+    expect(gate.segments[0]).toMatchObject({ start: gateAt.getTime(), end: gateEnd, status: "failed", log: gateName });
   });
 
   it("gate 失败 durationMs 缺失或非法时退成点段", () => {
@@ -256,10 +259,11 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
 
   it("进行中段：PR 验收没合并、交付还在 → 从开 PR 到 now；合并后 → 到 merges.jsonl 的 at；结束没合并不画", () => {
     const t0 = T(8);
-    // 文件名本地时间 + 4 分钟当 mtime：起点永远早于终点，不依赖机时区。 / The file name's local time plus four minutes as mtime: the start always precedes the end, regardless of the machine's zone.
-    const local = new Date(2026, 0, 15, 11, 0, 0);
-    const gateName = `gate-7-${localStamp(local)}.log`;
-    const gateEnd = local.getTime() + 240_000;
+    // 门槛时刻 11:00 UTC（早于 NOW 12:00）：accept 段 [gateEnd, NOW] 在任何时区都正序。 / The gate moment at
+    // 11:00 UTC (before NOW 12:00): the accept segment [gateEnd, NOW] stays in order on every zone.
+    const gateAt = new Date(T(11));
+    const gateName = `gate-7-${localStamp(gateAt)}.log`;
+    const gateEnd = gateAt.getTime() + 240_000;
     const mergeAt = T(11, 40);
     const openOnly = timelineFor({
       ...base(),
@@ -297,9 +301,9 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
   });
 
   it("门槛段：起点取文件名本地时间、终点 mtime，精确不 approx；失败事件认领门槛段不另立段", () => {
-    const local = new Date(2026, 0, 15, 16, 5, 0);
-    const name = `gate-7-${localStamp(local)}.log`;
-    const end = local.getTime() + 240_000;
+    const gateAt = new Date(T(11, 5));
+    const name = `gate-7-${localStamp(gateAt)}.log`;
+    const end = gateAt.getTime() + 240_000;
     const tl = timelineFor({
       ...base(),
       deliveries: [{ delivery: delId(T(8)), phase: "implement", pr: false }],
@@ -308,7 +312,7 @@ describe("timelineFor 纯函数（#1030 验收标准 1）", () => {
     }, NOW);
     const gate = laneOf(tl, "gate");
     expect(gate.count).toBe(1);
-    expect(gate.segments[0]).toMatchObject({ start: local.getTime(), end, status: "failed", log: name });
+    expect(gate.segments[0]).toMatchObject({ start: gateAt.getTime(), end, status: "failed", log: name });
     expect(gate.segments[0].approx).toBeUndefined();
 
     // 失败事件离得太远（10 分钟）：认领不上，门槛泳道两条段——日志段 done + 独立失败段。 / A failure ten minutes away claims nothing: the gate lane holds two segments — the log's done plus a standalone failure.

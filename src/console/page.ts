@@ -1941,6 +1941,11 @@ function drawTimeline(num, tl) {
   if (!(W > 0)) W = 760;
   var NAME_X = 8, TRACK_X = 96, RIGHT_X = W - 8, TRACK_W = Math.max(120, W - TRACK_X - 112), ROW_H = 22, OLD_H = 15, GAP = 4;
   var trackEnd = TRACK_X + TRACK_W;
+  // 时间轴（刻度与段的起止）映射到 [TRACK_X, trackEnd - 48]：轨道右端留出一个最小块宽，贴着右边界的最新段
+  // 也保有 48px、不再收窄（#1046 评审）。 / The time axis (ticks and segment starts) maps onto
+  // [TRACK_X, trackEnd - 48]: the track's right end keeps one min block width, so even the newest segment
+  // hugging the boundary keeps its 48px instead of being narrowed (#1046 review).
+  var SPAN_W = TRACK_W - 48;
   var svg = document.createElementNS(SVGNS, "svg");
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", L.aria);
@@ -2005,12 +2010,12 @@ function drawTimeline(num, tl) {
     while (spanMs / step > 6) step *= 2;
     for (var tv = min; tv <= max; tv += step) {
       var tick = document.createElementNS(SVGNS, "text");
-      var tx = TRACK_X + ((tv - min) / spanMs) * TRACK_W;
+      var tx = TRACK_X + ((tv - min) / spanMs) * SPAN_W;
       tick.setAttribute("x", String(tx));
       tick.setAttribute("y", "16");
       var anchor = "middle";
       if (tv === min || tx < TRACK_X + 40) anchor = "start";
-      else if (tx > trackEnd - 48) anchor = "end";
+      else if (tx > TRACK_X + SPAN_W - 48) anchor = "end";
       tick.setAttribute("text-anchor", anchor);
       tick.setAttribute("class", "tl-tick");
       tick.textContent = tickLabel(tv - min);
@@ -2042,7 +2047,7 @@ function drawTimeline(num, tl) {
       // segments are already newest-first; j > 0 draws one step shorter and fainter (§5's retry stack).
       rows.forEach(function (s, j) {
         var h = j === 0 ? ROW_H : OLD_H;
-        drawSeg(g, s, y, h, count, j > 0, L, min, max, TRACK_X, TRACK_W, trackEnd, num);
+        drawSeg(g, s, y, h, count, j > 0, L, min, max, TRACK_X, SPAN_W, trackEnd, num);
         y += h + GAP;
       });
       y -= GAP;
@@ -2120,22 +2125,24 @@ function s0Span(rows) {
   });
   return ms;
 }
-// 画一段：实心块（最小宽 48；贴右边界收窄、绝不挪标记本身——轴上的位置是数据）或点段菱形（10px 方块转
-// 45°，不占 48 实心块，#1046 验收标准 2）+ 左 3px 状态条（点段没有）+ 失败 ✕ + 重试 #N（失败块挪块外右侧，
-// 贴右边界翻到左侧，不压斜纹和 ✕）+ 进行中右端虚线；title 与 aria-label 写「泳道 第N次 · 状态 · 耗时/时刻（近似）」。
-// / Draws one segment: a solid block (48 minimum; narrowed near the right boundary, the marker itself never
-// moved — its axis position is the data) or a point diamond (a 10px square rotated 45°, never a 48px solid
-// block, #1046 acceptance 2) + the left 3px status bar (no bar on points) + the failure ✕ + the retry #N (a
-// failed block's goes outside the block on the right, flipping left near the boundary, never over the hatch or
-// the ✕) + the running segment's dashed right edge; title and aria-label carry "lane attempt-N · status ·
+// 画一段：实心块（最小宽 48——时间轴在轨道右端留出一个块宽（SPAN_W），贴右边界也保有 48、不收窄，更不挪
+// 标记本身：轴上的位置是数据）或点段菱形（10px 方块转 45°，不占 48 实心块，#1046 验收标准 2）+ 左 3px 状态条
+// （点段没有）+ 失败 ✕ + 重试 #N（失败块挪块外右侧，贴右边界翻到左侧，不压斜纹和 ✕）+ 进行中右端虚线；
+// title 与 aria-label 写「泳道 第N次 · 状态 · 耗时/时刻（近似）」。
+// / Draws one segment: a solid block (48 minimum — the time axis keeps one block width at the track's right
+// end (SPAN_W), so even a segment hugging the boundary holds its 48px, never narrowed, and the marker itself
+// never moves: its axis position is the data) or a point diamond (a 10px square rotated 45°, never a 48px
+// solid block, #1046 acceptance 2) + the left 3px status bar (no bar on points) + the failure ✕ + the retry #N
+// (a failed block's goes outside the block on the right, flipping left near the boundary, never over the hatch
+// or the ✕) + the running segment's dashed right edge; title and aria-label carry "lane attempt-N · status ·
 // duration/moment (approx)".
 // 段状态 → 色块类名 / 状态条颜色（查表，不写嵌套三元）。 / Segment status → block class / status-bar colour (lookup
 // tables, no nested ternaries).
 var SEG_CLS = { failed: "fail", running: "running", done: "done" };
 var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)" };
-function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, trackEnd, num) {
+function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, SPAN_W, trackEnd, num) {
   var t0 = s.start !== null ? s.start : s.end;
-  var fx = TRACK_X + ((t0 - min) / (max - min)) * TRACK_W;
+  var fx = TRACK_X + ((t0 - min) / (max - min)) * SPAN_W;
   if (fx < TRACK_X) fx = TRACK_X;
   var point = s.point === true;
   var cy = y + h / 2;
@@ -2146,8 +2153,7 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, tra
     // a standalone failure) draws a 10px diamond (a square rotated 45° about its center).
     cls += " seg-point";
   } else {
-    fw = Math.max(48, ((s.end - t0) / (max - min)) * TRACK_W);
-    if (fx + fw > trackEnd) fw = Math.max(1, trackEnd - fx);
+    fw = Math.max(48, ((s.end - t0) / (max - min)) * SPAN_W);
   }
   if (old) cls += " retry-old";
   // 有日志的段可点开（§8）：Tab 聚焦、Enter 展开；没有 log 的段不可点也不进 Tab 序。 / A segment with a log
@@ -2219,18 +2225,20 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, tra
     parent.appendChild(mark);
   }
   // 重试叠放才标 #N（最新 #2 在上、旧的 #1 更矮更淡）。失败块的 #N 挪到块外右侧（贴右边界翻到块左侧），
-  // 不压斜纹和 ✕；点段的 #N 贴着菱形（失败点排在 ✕ 后），靠右边界时只挪标签到左侧——菱形本身不动。
+  // 不压斜纹和 ✕；点段的 #N 贴着菱形（失败点排在 ✕ 后），靠右边界时只挪标签到左侧（菱形半对角线约 7px，
+  // 左翻留 10px 才压不到）——菱形本身不动。
   // / The #N labels appear only on a retry stack (the newest #2 on top, the older #1 shorter and fainter). A
   // failed block's #N moves outside the block on the right (flipping to the block's left near the right
   // boundary), never over the hatch or the ✕; a point's #N sits beside its diamond (after the ✕ when failed),
-  // and only the label flips left near the boundary — the diamond itself never moves.
+  // and only the label flips left near the boundary (the diamond's half-diagonal is ~7px, so the flip keeps
+  // 10px — the first gap that clears it) — the diamond itself never moves.
   if (count > 1) {
     var rn = document.createElementNS(SVGNS, "text");
     var nx, ny, na = "start";
     if (point) {
       nx = s.status === "failed" ? fx + 26 : fx + 10;
       ny = cy + 4;
-      if (nx + 24 > trackEnd) { nx = fx - 6; na = "end"; }
+      if (nx + 24 > trackEnd) { nx = fx - 10; na = "end"; }
     } else if (s.status === "failed") {
       nx = fx + fw + 4;
       ny = y + h - 6;

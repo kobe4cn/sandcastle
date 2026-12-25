@@ -858,6 +858,27 @@ describe("startConsole", () => {
     expect(page).not.toContain("font-size:11px");
   });
 
+  it("时间线贴右边界：映射右端留一个最小块宽（最后一段保有 48px、不收窄），点段 #N 左翻留 10px（#1046 评审）", () => {
+    const page = consolePage();
+    // 评审 2：时间轴（刻度与段的起止）映射到 [TRACK_X, trackEnd - 48]，轨道右端留出最小块宽——贴着右边界
+    // 的最新段也保有 48px；旧的收窄钳制（trackEnd - fx，实测最后一块只剩 14px）删掉。页面脚本没有 DOM 可
+    // 跑，断言钉住机制：轴右端 = SPAN_W = TRACK_W - 48、钳制不存在；于是最后一段 fx ≤ trackEnd - 48、
+    // fw ≥ 48，宽度 ≥ 48 由映射保证。 / Review 2: the time axis (ticks and segment starts) maps onto
+    // [TRACK_X, trackEnd - 48], keeping one min block width at the track's right end — the newest segment
+    // hugging the boundary keeps its 48px; the old narrowing clamp (trackEnd - fx, the last block measured
+    // 14px in practice) is gone. The page script has no DOM to run, so the assertions pin the mechanism: the
+    // axis ends at SPAN_W = TRACK_W - 48 with no clamp; the last segment then has fx ≤ trackEnd - 48 and
+    // fw ≥ 48, its width ≥ 48 guaranteed by the mapping.
+    expect(page).toContain("var SPAN_W = TRACK_W - 48;");
+    expect(page).toContain("* SPAN_W");
+    expect(page).not.toContain("Math.max(1, trackEnd - fx)");
+    // 评审 3：点段的 #N 左翻留 10px——菱形半对角线约 7.07px，原来的 fx - 6 会压上约 1px。 / Review 3: a
+    // point's flipped #N leaves 10px — the diamond's half-diagonal is ~7.07px and the old fx - 6 overlapped
+    // it by about 1px.
+    expect(page).toContain("nx = fx - 10");
+    expect(page).not.toContain("nx = fx - 6");
+  });
+
   it("日志尾部：日志区骨架、隐藏文案 span、可聚焦色块与 2 秒轮询的脚本模式都在页面里（#1031 验收标准 2）", () => {
     const page = consolePage();
     // 日志区默认隐藏：标题 + 状态区、<pre class="log">、浮条按钮。 / The log area starts hidden: title plus
