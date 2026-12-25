@@ -284,6 +284,27 @@ tbody tr[tabindex="0"]:focus-visible td, li[tabindex="0"]:focus-visible { backgr
 #tl-details summary { cursor:pointer; color:var(--muted); }
 #tl-table { margin-top:8px; }
 
+/* ---------- 日志尾部（#1031：点色块展开的最后 200 行；跟随 / 暂停 / 浮条） / Log tail (#1031: the last 200
+   lines a segment expands on click; following / paused / the floating bar) ---------- */
+#log-area { margin-top:12px; }
+.log-head { display:flex; align-items:baseline; gap:8px; margin-bottom:6px; }
+.log-head b { font-size:13px; }
+#log-state { color:var(--muted); font-size:12px; }
+#log-wrap { position:relative; }
+pre.log { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); padding:8px; overflow:auto; max-height:24rem; font:12px/1.5 var(--mono); margin:0; white-space:pre-wrap; word-break:break-all; }
+/* 脱敏值：带底框的 ***（颜色全走 token，底框画法同横幅的 code）。 / Redacted values: boxed *** (token colors
+   only, the banner code's same boxing). */
+pre.log mark { background:var(--surface); border:1px solid var(--border-strong); border-radius:4px; padding:0 4px; color:var(--muted); }
+/* 新行浮条：浮在日志底部中间（不占布局，跟随暂停时才出现）。 / The new-lines bar floats mid-bottom over the
+   log (out of the layout flow; it only shows while following is paused). */
+.log-more { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); height:26px; padding:0 12px; border-radius:999px; border:1px solid var(--border-strong); background:var(--surface); color:var(--fg); font-size:12px; box-shadow:0 4px 12px color-mix(in srgb,var(--fg) 14%,transparent); cursor:pointer; }
+.log-more:hover { background:var(--surface-2); }
+/* 可点的色块（§8）：光标提示可点；焦点圈全局 :focus-visible 已有，SVG rect 的 outline 支持参差，显式补
+   一条 2px --focus。 / A clickable segment (§8): the cursor hints clickability; the global :focus-visible
+   already rings focus, but outline on SVG rects is unevenly supported, so an explicit 2px --focus rule. */
+.seg.clickable { cursor:pointer; }
+.seg:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */
 .pulse { animation:pulse 2s infinite; }

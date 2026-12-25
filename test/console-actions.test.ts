@@ -720,6 +720,58 @@ describe("人工决定路由（#1004）", () => {
     expectNoSecretPrefix(r.body, secret);
   });
 
+  it("GET /api/log：列表里的日志回尾部行、先脱敏再截断，整串 JSON 兜底脱敏；不在列表 / 名字不合规 404、坏议题号 400、无 cookie 401、POST 405（#1031 验收标准 1）", async () => {
+    const root = tempDir();
+    const secret = "hush-token-9";
+    registerSecret(secret);
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle/logs", "sandcastle-issue-42-implement-42-1.log"), `${"x".repeat(1990)}${secret} tail\nline2\n`);
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const file = encodeURIComponent("sandcastle-issue-42-implement-42-1.log");
+    const r = await rawApi(c.port, `/api/log/42?file=${file}`, { cookie });
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { lines: string[]; pruned: boolean };
+    expect(out.pruned).toBe(false);
+    expect(out.lines).toHaveLength(2);
+    // 先脱敏再截断：第 2000 字上的秘密值盖成 ***，前半段残片不明文出现；整串响应里也不出现。
+    // Redact before truncate: the secret at char 2000 covers to ***, no plaintext fragment survives; the whole
+    // response carries none either.
+    expect(out.lines[0]).not.toContain(secret.slice(0, 10));
+    expect(r.body).not.toContain(secret);
+    expect(r.body.endsWith("\n")).toBe(true);
+    // 不在列表里的名字和名字不合规同一个 404。 / A name absent from the listing and a malformed one share the same 404.
+    expect((await rawApi(c.port, `/api/log/42?file=${encodeURIComponent("sandcastle-issue-42-implement-42-9.log")}`, { cookie })).status).toBe(404);
+    expect((await rawApi(c.port, `/api/log/42?file=${encodeURIComponent("../x.log")}`, { cookie })).status).toBe(404);
+    expect((await rawApi(c.port, "/api/log/42", { cookie })).status).toBe(404);
+    expect((await rawApi(c.port, "/api/log/abc?file=x.log", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/log/%C3?file=x.log", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/log/42?file=x.log", {})).status).toBe(401);
+    expect((await rawApi(c.port, "/api/log/42?file=x.log", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+  });
+
+  it("GET /api/log：列表里但读不了（同名的目录占位）回 { pruned: true }，文件被清理时页面按「日志已被清理」处理（#1031 验收标准 1）", async () => {
+    const root = tempDir();
+    mkdirSync(join(root, ".sandcastle/logs", "gate-42-20260115-120000.log"), { recursive: true });
+    const c = await started({ root });
+    const r = await rawApi(c.port, `/api/log/42?file=${encodeURIComponent("gate-42-20260115-120000.log")}`, { cookie: await cookieFor(c) });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body)).toEqual({ lines: [], pruned: true });
+  });
+
+  it("GET /api/log：秘密值里带反斜杠（JSON 会转义）时逐行脱敏在前、整串兜底在后，响应里不出现它的任何前缀（#1031）", async () => {
+    const root = tempDir();
+    const secret = "Qd4\\Fj8sNw2\\Tk6";
+    registerSecret(secret);
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle/logs", "sandcastle-issue-42-implement-42-1.log"), `run ${secret}\n`);
+    const c = await started({ root });
+    const r = await rawApi(c.port, `/api/log/42?file=${encodeURIComponent("sandcastle-issue-42-implement-42-1.log")}`, { cookie: await cookieFor(c) });
+    expect(r.status).toBe(200);
+    expect((JSON.parse(r.body) as { lines: string[] }).lines[0]).toContain("***");
+    expectNoSecretPrefix(r.body, secret);
+  });
+
   it("文案分两路：终端语言 en 时响应 message 是英文，评论正文仍按项目语言（SANDPIPE_LANG=zh）是中文", async () => {
     setTermLanguage("en", {});
     const root = tempDir();

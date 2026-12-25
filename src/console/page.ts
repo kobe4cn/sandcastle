@@ -231,6 +231,13 @@ try {
 <details id="tl-details"><summary>${label("展开数据表", "Expand data table")}</summary>
 <table id="tl-table"><tbody id="tl-tbody"></tbody></table>
 </details>
+<div id="log-area" hidden>
+<div class="log-head"><b id="log-title"></b><span id="log-state" role="status"></span></div>
+<div id="log-wrap">
+<pre class="log" id="log-pre"></pre>
+<button type="button" class="log-more" id="log-more" hidden></button>
+</div>
+</div>
 </div>
 </section>
 <div class="stack" id="issue-detail" hidden>
@@ -393,6 +400,10 @@ the body to be posted character for character. Placeholders are swapped whole, s
 <span id="h-tl-att" hidden>${label("第几次", "Attempt")}</span>
 <span id="h-tl-span" hidden>${label("起止", "Start – end")}</span>
 <span id="h-tl-dur" hidden>${label("耗时", "Duration")}</span>
+<span id="log-cap" hidden>${label("日志尾部 200 行 · 已脱敏", "log tail, 200 lines · redacted")}</span>
+<span id="log-paused" hidden>${label("已暂停跟随", "Following paused")}</span>
+<span id="log-more-n" hidden>${label("↓ 有 {n} 行新输出", "↓ {n} new lines")}</span>
+<span id="log-pruned" hidden>${label("日志已被清理", "Log pruned")}</span>
 <dialog id="cmdk" class="dlg">
 <input id="cmdk-input" type="text" autocomplete="off" placeholder="${label("跳到页面或议题…", "Jump to a page or issue…")}" aria-label="${label("搜索页面或议题", "Search pages and issues")}">
 <ul id="cmdk-list"></ul>
@@ -1702,6 +1713,9 @@ function renderIssues(snap) {
 // A malformed number with no timeline data shows the empty state. The number comes from the URL (untrusted) and
 // is regex-checked before it joins any text.
 function renderIssue(num) {
+  // 换议题收起上一个议题的日志（#1031）：定时器与展开段都跟着议题走。 / Switching issues collapses the
+  // previous issue's log (#1031): both the timer and the expanded segment ride the issue.
+  if (logIssue !== null && logIssue !== num) closeLog();
   var snap = last;
   var detail = document.getElementById("issue-detail");
   var empty = document.getElementById("issue-empty");
@@ -1813,6 +1827,7 @@ function tlLabels() {
     TL = {
       aria: label("tl-aria"), none: label("tl-none"), att: label("tl-att"), times: label("tl-times"),
       approx: label("tl-approx"), at: label("tl-at"),
+      logCap: label("log-cap"), logPaused: label("log-paused"), logMore: label("log-more-n"), logPruned: label("log-pruned"),
       lanes: { prep: label("tl-lane-prep"), implement: label("tl-lane-implement"), review: label("tl-lane-review"), gate: label("tl-lane-gate"), pr: label("tl-lane-pr"), accept: label("tl-lane-accept"), merge: label("tl-lane-merge") },
       status: { done: label("tl-seg-done"), running: label("tl-seg-running"), failed: label("tl-seg-failed") },
     };
@@ -1867,6 +1882,7 @@ function tlSegs(tl) {
       segs.push({ lane: lane, start: start, end: end !== null ? end : start,
         status: s.status === "failed" || s.status === "running" ? s.status : "done",
         approx: s.approx === true, attempt: an === null ? 1 : an,
+        log: typeof s.log === "string" && s.log !== "" ? s.log : null,
         total: tlNum(ln.totalMs), count: tlNum(ln.count) });
     });
   });
@@ -1974,7 +1990,7 @@ function drawTimeline(num, tl) {
       // segments are already newest-first; j > 0 draws one step shorter and fainter (§5's retry stack).
       rows.forEach(function (s, j) {
         var h = j === 0 ? ROW_H : OLD_H;
-        drawSeg(g, s, y, h, count, j > 0, L, min, max, TRACK_X, TRACK_W, ROW_H);
+        drawSeg(g, s, y, h, count, j > 0, L, min, max, TRACK_X, TRACK_W, ROW_H, num);
         y += h + GAP;
       });
       y -= GAP;
@@ -2028,7 +2044,7 @@ function s0Span(rows) {
 // tables, no nested ternaries).
 var SEG_CLS = { failed: "fail", running: "running", done: "done" };
 var SEG_FILL = { failed: "var(--action)", running: "var(--running)", done: "var(--ok)" };
-function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW_H) {
+function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW_H, num) {
   var t0 = s.start !== null ? s.start : s.end;
   var fx = TRACK_X + ((t0 - min) / (max - min)) * TRACK_W;
   var fw = Math.max(48, ((s.end - t0) / (max - min)) * TRACK_W);
@@ -2036,6 +2052,11 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
   if (fx < TRACK_X) fx = TRACK_X;
   var cls = "seg " + (SEG_CLS[s.status] || "done");
   if (old) cls += " retry-old";
+  // 有日志的段可点开（§8）：Tab 聚焦、Enter 展开；没有 log 的段不可点也不进 Tab 序。 / A segment with a log
+  // opens on click (§8): Tab focuses it, Enter expands; a segment without a log is inert and never enters the
+  // tab order.
+  var clickable = s.log !== null;
+  if (clickable) cls += " clickable";
   var r = document.createElementNS(SVGNS, "rect");
   r.setAttribute("x", String(fx));
   r.setAttribute("y", String(y));
@@ -2050,6 +2071,16 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
   title.textContent = line;
   r.appendChild(title);
   r.setAttribute("aria-label", line);
+  if (clickable) {
+    r.setAttribute("tabindex", "0");
+    r.addEventListener("click", function () { openLog(num, s); });
+    r.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        openLog(num, s);
+      }
+    });
+  }
   var bar = document.createElementNS(SVGNS, "rect");
   bar.setAttribute("x", String(fx));
   bar.setAttribute("y", String(y + 1));
@@ -2086,6 +2117,156 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
     parent.appendChild(live);
   }
 }
+// 日志尾部（#1031）：点时间线色块展开对应日志的最后 200 行（服务端逐行脱敏、截断），每 2 秒轮询并跟随
+// 新输出；向上滚动暂停跟随、底部浮条提示「↓ 有 N 行新输出」，点浮条或滚回底部恢复。file 参数不可信：
+// 只按 encodeURIComponent 透传给 /api/log，服务端拿它和日志目录列表比对、不在列表回 404——404 与
+// { pruned: true } 同一种处理：「日志已被清理」并停轮询。回包守卫同 fetchTimeline：离开议题、换议题或换
+// 段（logGen 代次不符）的旧回包一律不写。行全部 textContent / createElement 写入，脱敏的 *** 拆成
+// <mark> 节点，不拼 HTML。
+// The log tail (#1031): clicking a timeline segment expands the last 200 lines of its log (redacted and
+// clipped per line server-side), polled every 2 seconds and following new output; scrolling up pauses
+// following, a bar floats up at the bottom with "↓ N new lines", and clicking it or scrolling back to the
+// bottom resumes. The file parameter is untrusted: it only rides encodeURIComponent to /api/log, and the
+// server compares it against the log directory's listing, answering 404 when absent — 404 and
+// { pruned: true } share one treatment: "log pruned" and polling stops. Response guards mirror fetchTimeline:
+// stale responses arriving after leaving the issue, switching issues or segments (a stale logGen generation)
+// never write. Lines go through textContent / createElement only, redacted *** splits into <mark> nodes, no
+// spliced HTML.
+var logTimer = null;
+var logGen = 0;
+var logIssue = null;
+var logPrev = null;
+var logFollowing = true;
+var logPruned = false;
+function closeLog() {
+  if (logTimer !== null) {
+    clearInterval(logTimer);
+    logTimer = null;
+  }
+  logGen++;
+  logIssue = null;
+  logPrev = null;
+  logFollowing = true;
+  logPruned = false;
+  document.getElementById("log-area").hidden = true;
+  document.getElementById("log-more").hidden = true;
+  document.getElementById("log-state").textContent = "";
+}
+function setLogState() {
+  var L = tlLabels();
+  var st = document.getElementById("log-state");
+  if (logPruned) st.textContent = L.logPruned;
+  else if (!logFollowing) st.textContent = L.logPaused;
+  else st.textContent = "";
+}
+function logAtBottom() {
+  var pre = document.getElementById("log-pre");
+  return pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+}
+function scrollLogToBottom() {
+  var pre = document.getElementById("log-pre");
+  pre.scrollTop = pre.scrollHeight;
+}
+function openLog(num, seg) {
+  closeLog();
+  logIssue = num;
+  var L = tlLabels();
+  document.getElementById("log-title").textContent = tlLaneName(L, seg.lane) + " " + L.att.replace("{n}", String(seg.attempt)) + " · " + L.logCap;
+  document.getElementById("log-pre").textContent = "";
+  document.getElementById("log-area").hidden = false;
+  setLogState();
+  var gen = ++logGen;
+  var poll = function () { pollLog(num, seg, gen); };
+  poll();
+  logTimer = setInterval(poll, 2000);
+}
+function pollLog(num, seg, gen) {
+  fetch("/api/log/" + num + "?file=" + encodeURIComponent(seg.log)).then(function (r) {
+    // 404（名字不在列表）与 pruned（在列表里但读不了）都按「日志已被清理」。 / 404 (the name isn't in the
+    // listing) and pruned (in it but unreadable) both count as "log pruned".
+    if (r.status === 404) return { pruned: true, lines: [] };
+    return r.ok ? r.json() : null;
+  }).then(function (out) {
+    if (gen !== logGen || routedIssue !== num || out === null || typeof out !== "object" || !Array.isArray(out.lines)) return;
+    var lines = out.lines.filter(function (l) { return typeof l === "string"; });
+    if (out.pruned === true) {
+      logPruned = true;
+      if (logTimer !== null) {
+        clearInterval(logTimer);
+        logTimer = null;
+      }
+      setLogState();
+      return;
+    }
+    var fresh = newLogLines(logPrev, lines);
+    logPrev = lines;
+    renderLogLines(lines);
+    if (logFollowing) {
+      document.getElementById("log-more").hidden = true;
+      scrollLogToBottom();
+    } else if (fresh > 0) {
+      document.getElementById("log-more").textContent = tlLabels().logMore.replace("{n}", String(fresh));
+      document.getElementById("log-more").hidden = false;
+    }
+    setLogState();
+  }).catch(function () {});
+}
+// 「有 N 行新输出」的 N：旧末行在新数组里最后出现的位置之后的行数；找不到旧末行（日志截断窗口滑走）按
+// 全部算。首次响应不算新行。 / The N in "N new lines": the lines after the last position of the old final
+// line in the new array; without the old final line (the truncation window slid past) count them all. The
+// first response is never new lines.
+function newLogLines(prev, next) {
+  if (prev === null || prev.length === 0) return 0;
+  var last = prev[prev.length - 1];
+  var idx = -1;
+  for (var i = next.length - 1; i >= 0; i--) {
+    if (next[i] === last) {
+      idx = i;
+      break;
+    }
+  }
+  return idx < 0 ? next.length : next.length - 1 - idx;
+}
+function renderLogLines(lines) {
+  var pre = document.getElementById("log-pre");
+  pre.textContent = "";
+  var frag = document.createDocumentFragment();
+  lines.forEach(function (line, i) {
+    if (i > 0) frag.appendChild(document.createTextNode("\\n"));
+    // 脱敏值显示成带底框的 ***：按 *** 拆行、分隔处插 <mark>，不用 innerHTML。 / Redacted values read as
+    // boxed ***: split each line on ***, inserting a <mark> at every seam, never innerHTML.
+    var parts = line.split("***");
+    for (var p = 0; p < parts.length; p++) {
+      if (p > 0) {
+        var m = document.createElement("mark");
+        m.textContent = "***";
+        frag.appendChild(m);
+      }
+      if (parts[p] !== "") frag.appendChild(document.createTextNode(parts[p]));
+    }
+  });
+  pre.appendChild(frag);
+}
+// 恢复跟随（点浮条或滚回底部）；已判清理的日志没有可跟随的新输出，浮条也不出现。 / Resumes following
+// (clicking the bar or scrolling back to the bottom); a pruned log has no new output to follow and the bar
+// never shows.
+function resumeLog() {
+  if (logPruned) return;
+  logFollowing = true;
+  document.getElementById("log-more").hidden = true;
+  setLogState();
+  scrollLogToBottom();
+}
+document.getElementById("log-pre").addEventListener("scroll", function () {
+  if (logIssue === null || logPruned) return;
+  if (logAtBottom()) {
+    if (!logFollowing) resumeLog();
+  } else if (logFollowing) {
+    logFollowing = false;
+    setLogState();
+  }
+});
+document.getElementById("log-more").addEventListener("click", resumeLog);
 // 横幅：控制器离线顶红色横幅（role="alert"，§8）——标题（LABEL.offline）、租约最后一次心跳在多久前
 // （heartbeatAt 与快照时刻的差近似，没有租约写「没有租约」）、数据有多旧、写操作排进请求文件、启动命令；
 // 「数据过期」横幅由 tickAgo 按 SSE 断开时长收放。
@@ -2349,6 +2530,11 @@ function route() {
     // Fetching the timeline once on entering (fetchTimeline guards on routedIssue: a response arriving after
     // leaving the route neither fills the cache nor draws).
     fetchTimeline(num);
+  } else {
+    // 离开议题页收起日志区、清掉轮询定时器（#1031）：留在后台的定时器每 2 秒白拉一次接口。
+    // Leaving the issue page collapses the log area and clears the poll timer (#1031): a timer left behind
+    // would hit the endpoint every 2 seconds for nothing.
+    closeLog();
   }
 }
 window.addEventListener("hashchange", route);
