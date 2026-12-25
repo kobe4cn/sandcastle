@@ -27,6 +27,7 @@ import { messages } from "./i18n.ts";
 import { buildImageArgs, containerfileHash, findContainerfile, imageLabel } from "./lifecycle.ts";
 import { credentialUniverse, formatK, inspectModels, readAllUsage } from "./models.ts";
 import { createNotifier } from "./notify.ts";
+import { redactKnown, redactingNotifier } from "./redact.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { CLAUDE_FILES, fillDocsHint, internalNetworkHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
 import { OPEN_QUESTIONS, readOpenQuestions } from "./open-questions.ts";
@@ -806,7 +807,11 @@ export async function diagnose(opts: {
           throw e;
         }
       };
-      await createNotifier({ url, language: project.language, fetcher, warn: () => {}, retry: false })({ event: "test", reason: messages(project.language).notifyTest });
+      // 测试推送也套 redactingNotifier 走脱敏，和 sandpipe run（main.ts）一致：.sandcastle/.env 里的值都登记过，
+      // webhook URL 这类凭据不会进消息正文。
+      // The test push also goes through redactingNotifier, same as sandpipe run (main.ts): every .sandcastle/.env value
+      // is registered, so credentials like the webhook URL can't reach the message body.
+      await redactingNotifier(createNotifier({ url, language: project.language, fetcher, warn: () => {}, retry: false }), redactKnown)({ event: "test", reason: messages(project.language).notifyTest });
       if (outcome.status !== undefined && outcome.status >= 200 && outcome.status < 300)
         add(name, "ok", t(`测试消息发到了（HTTP ${outcome.status}）`, `test message delivered (HTTP ${outcome.status})`));
       else if (outcome.status !== undefined)

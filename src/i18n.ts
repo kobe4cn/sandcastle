@@ -57,15 +57,41 @@ const enEventNames: Record<NotifyEvent, string> = {
 };
 
 /**
- * 拼通知的一行 text：议题号（有链接时跟在后面）、事件说法、原因，用「 — 」隔开。
- * Assembles the one-line text: ticket number (link appended when present), the event's wording, the reason, joined by " — ".
+ * 每个事件的固定下一步建议（四行正文第 3 行，ADR 0020）：带具体命令，有议题号时代入，没带时留占位符；
+ * 调用方传了 action（自己算好的处理办法）时不用它。中文版，英文版见 en 对象里的同名字段。
+ * Each event's fixed next-step suggestion (line 3 of the four-line body, ADR 0020): a concrete command, with the ticket
+ * number filled in when present and a placeholder when not; unused when the caller passes an action (its own worked-out
+ * next move). This is the zh set; the en set sits in the same-named field of the en object.
  */
-const notifyLine = (event: string, issue: string | undefined, url: string | undefined, reason: string, label: string): string => {
+const zhNextSteps: Record<NotifyEvent, (issue?: string) => string> = {
+  stuck: (issue) => `看议题评论里的「## 选项」做个决定，处理后运行 \`gh issue edit ${issue ?? "<议题号>"} --remove-label sandcastle:stuck\``,
+  leftForHuman: (issue) => `审查并处理这个 PR，然后运行 \`gh issue edit ${issue ?? "<议题号>"} --remove-label ready-for-human\``,
+  mainBroken: () => `修好 main 后运行 \`sandpipe run\`，留成 PR 的议题会自动 rebase 重跑门槛`,
+  limited: () => `运行 \`sandpipe doctor\` 查看各档案的限额和恢复时间`,
+  crashed: () => `按终端里的报错处理后运行 \`sandpipe run\` 重新启动`,
+  test: () => `无需处理；要再发一条测试消息就运行 \`sandpipe doctor --notify-test\``,
+  budget: () => `运行 \`sandpipe doctor\` 查看当天用量和限额，过了本地零点自动恢复`,
+  scheduleFailing: () => `运行 \`sandpipe doctor\` 检查环境；连续失败多半是外部服务波动，稍后再运行 \`sandpipe run\``,
+  diskLow: () => `运行 \`podman system prune\` 清理后重跑 \`sandpipe run\``,
+  exited: () => `运行 \`sandpipe run\` 重新启动`,
+  digest: () => `按摘要逐条处理，也可以运行 \`sandpipe ui\` 在控制台里看`,
+  prAwaitingMerge: (issue) => `打开 PR 看卡在哪里（CI、评审意见），能合并就运行 \`gh pr merge ${issue ?? "<PR 号>"}\``,
+  controllerIdle: () => `没有待处理的议题，属正常；要再跑一轮就运行 \`sandpipe run\``,
+  transientRepeated: () => `多半是外部服务波动：运行 \`sandpipe doctor\` 检查环境，稍后运行 \`sandpipe run\` 重试`,
+  needsTriage: (issue) => `确认 #${issue ?? "<议题号>"} 该不该做：不做就关闭，要做就补清说明后运行 \`sandpipe run\``,
+};
+
+/**
+ * 拼通知四行正文的首行（ADR 0020）：议题号（有链接时跟在后面）和事件说法，用「 — 」隔开；为什么 / 下一步 / 链接三行由 notify.ts 另拼。
+ * Assembles the first line of the notification's four-line body (ADR 0020): ticket number (link appended when present) and the event's wording,
+ * joined by " — "; notify.ts assembles the why / next-step / link lines.
+ */
+const notifyLine = (event: string, issue: string | undefined, url: string | undefined, label: string): string => {
   const parts: string[] = [];
   if (issue && url) parts.push(`#${issue} ${url}`);
   else if (issue) parts.push(`#${issue}`);
   else if (url) parts.push(url);
-  parts.push(event, reason);
+  parts.push(event);
   return `${label}${parts.join(" — ")}`;
 };
 
@@ -529,18 +555,25 @@ const zh = {
 
   // —— 主动通知（webhook，notify.ts） —— / Proactive notifications (webhook, notify.ts)
   /**
-   * webhook 消息 text 的首行：一行给人看，Slack incoming webhook 直接认（飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）；
-   * 有「需要你做」段时由 notify.ts 在其后另起一段。
-   * The first line of the webhook message's text: one human-readable line, accepted as-is by a Slack incoming webhook (Lark,
-   * WeCom and DingTalk bots need their own formats and are not compatible); with a "what you need to do" section present,
-   * notify.ts appends it on its own lines after this.
+   * webhook 消息 text 的首行（四行正文第 1 行「发生了什么」，ADR 0020）：一行给人看，Slack incoming webhook 直接认
+   * （飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）；后面三行（为什么 / 下一步 / 链接）由 notify.ts 拼上。
+   * The first line of the webhook message's text (line 1 "what happened" of the four-line body, ADR 0020): one
+   * human-readable line, accepted as-is by a Slack incoming webhook (Lark, WeCom and DingTalk bots need their own
+   * formats and are not compatible); notify.ts assembles the three lines after it (why / next step / link).
    */
-  notifyText: (event: NotifyEvent, issue: string | undefined, url: string | undefined, reason: string) =>
-    notifyLine(zhEventNames[event], issue, url, reason, "Sandcastle："),
-  /** 「需要你做」段的标签，拼在首行后（#668）。 / The label of the "what you need to do" section, appended after the first line (#668). */
-  notifyActionLabel: "需要你做：",
+  notifyText: (event: NotifyEvent, issue: string | undefined, url: string | undefined) =>
+    notifyLine(zhEventNames[event], issue, url, "Sandcastle："),
+  /** 四行正文第 2 行的「为什么」标签：后面接脱敏后的 reason，不做 mrkdwn 转义（ADR 0020）。 / The "why" label of body line 2: the redacted reason follows, without mrkdwn escaping (ADR 0020). */
+  notifyWhy: "为什么：",
+  /** 四行正文第 3 行的「下一步」标签：后面接调用方的 action 或按事件的固定建议（notifyNextSteps，ADR 0020）。 / The "next step" label of body line 3: the caller's action or the per-event fixed suggestion follows (notifyNextSteps, ADR 0020). */
+  notifyNext: "下一步：",
+  /** 四行正文第 4 行的「链接」标签：后面接议题 / PR 链接；没有链接时整段省略、只留 notifyUiHint（ADR 0020）。 / The "link" label of body line 4: the ticket / PR link follows; without a link the whole segment is dropped, leaving only notifyUiHint (ADR 0020). */
+  notifyLink: "链接：",
+  /** 四行正文第 4 行末尾的固定提示：控制台链接带 token、端口随机，不放推送里（ADR 0020）。 / The fixed hint at the end of body line 4: the console URL carries a token and a random port, so it stays out of pushes (ADR 0020). */
+  notifyUiHint: "在本机运行 `sandpipe ui` 查看",
   /** 「需要你做」段超过上限截断后的注明（#668）。 / The note appended when the "what you need to do" section is clipped (#668). */
   notifyActionTruncated: "…（已截断）",
+  notifyNextSteps: zhNextSteps,
   /** 「需要你做」段里指路 PR 的一行（#669，leave-action.ts）。 / The line pointing at the PR inside the "what you need to do" section (#669, leave-action.ts). */
   notifyActionPr: (link: string) => `PR：${link}`,
   /** 「需要你做」段：受保护路径挡合并时列命中的文件（#669）。 / The "what you need to do" section: the hit files when protected paths hold the merge (#669). */
@@ -966,15 +999,35 @@ const en: Messages = {
 
   // —— 主动通知（webhook，notify.ts） —— / Proactive notifications (webhook, notify.ts)
   /**
-   * webhook 消息 text 的首行：一行给人看，Slack incoming webhook 直接认（飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）；
-   * 有「需要你做」段时由 notify.ts 在其后另起一段。
-   * The first line of the webhook message's text: one human-readable line, accepted as-is by a Slack incoming webhook (Lark,
-   * WeCom and DingTalk bots need their own formats and are not compatible); with a "what you need to do" section present,
-   * notify.ts appends it on its own lines after this.
+   * webhook 消息 text 的首行（四行正文第 1 行「发生了什么」，ADR 0020）：一行给人看，Slack incoming webhook 直接认
+   * （飞书、企业微信、钉钉的群机器人要各自的格式，不兼容）；后面三行（为什么 / 下一步 / 链接）由 notify.ts 拼上。
+   * The first line of the webhook message's text (line 1 "what happened" of the four-line body, ADR 0020): one
+   * human-readable line, accepted as-is by a Slack incoming webhook (Lark, WeCom and DingTalk bots need their own
+   * formats and are not compatible); notify.ts assembles the three lines after it (why / next step / link).
    */
-  notifyText: (event, issue, url, reason) => notifyLine(enEventNames[event], issue, url, reason, "Sandcastle: "),
-  notifyActionLabel: "What you need to do:",
+  notifyText: (event, issue, url) => notifyLine(enEventNames[event], issue, url, "Sandcastle: "),
+  notifyWhy: "Why: ",
+  notifyNext: "Next: ",
+  notifyLink: "Link: ",
+  notifyUiHint: "Run `sandpipe ui` locally to view",
   notifyActionTruncated: "… (truncated)",
+  notifyNextSteps: {
+    stuck: (issue) => `Decide per the "## Options" section on the ticket, then run \`gh issue edit ${issue ?? "<issue>"} --remove-label sandcastle:stuck\``,
+    leftForHuman: (issue) => `Review and handle the PR, then run \`gh issue edit ${issue ?? "<issue>"} --remove-label ready-for-human\``,
+    mainBroken: () => `Fix main and run \`sandpipe run\` — tickets held as PRs rebase and re-gate on their own`,
+    limited: () => `Run \`sandpipe doctor\` for each profile's limits and resume times`,
+    crashed: () => `Fix the error shown in the terminal, then run \`sandpipe run\` to restart`,
+    test: () => `Nothing to do; run \`sandpipe doctor --notify-test\` to send another test message`,
+    budget: () => `Run \`sandpipe doctor\` for today's usage and caps; it recovers after local midnight`,
+    scheduleFailing: () => `Run \`sandpipe doctor\` to check the environment; repeated failures usually mean an external service is flaky — run \`sandpipe run\` again later`,
+    diskLow: () => `Run \`podman system prune\` to clean up, then rerun \`sandpipe run\``,
+    exited: () => `Run \`sandpipe run\` to restart`,
+    digest: () => `Work through the digest items, or run \`sandpipe ui\` to see them in the console`,
+    prAwaitingMerge: (issue) => `Open the PR to see what holds it (CI, review comments); when it is mergeable run \`gh pr merge ${issue ?? "<pr number>"}\``,
+    controllerIdle: () => `No tickets waiting, which is normal; run \`sandpipe run\` for another pass`,
+    transientRepeated: () => `Usually an external service being flaky: run \`sandpipe doctor\` to check the environment, then run \`sandpipe run\` again later`,
+    needsTriage: (issue) => `Confirm #${issue ?? "<issue>"} is worth doing: close it if not, or clarify it and run \`sandpipe run\``,
+  },
   notifyActionPr: (link) => `PR: ${link}`,
   notifyActionProtectedFiles: (files) => `Protected paths held the auto-merge; files touched:\n${files.map((f) => `- \`${f}\``).join("\n")}`,
   notifyActionNoDiff: "This ticket's diff is unreadable, so the touched protected files can't be listed.",

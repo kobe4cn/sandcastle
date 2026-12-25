@@ -1,10 +1,12 @@
-// 主动通知：webhook URL 的读取与消息发送（不连网，fetch 换成假的）。
+// 主动通知：webhook URL 的读取、四行正文（发生了什么 / 为什么 / 下一步 / 链接，ADR 0020）与消息发送（不连网，fetch 换成假的）。
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createNotifier, readNotifyUrl } from "../src/notify.ts";
+import { NOTIFY_EVENTS, nextStep } from "../src/notify-next.ts";
 import { messages } from "../src/i18n.ts";
+import { redactKnown, redactingNotifier, registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
 /** 临时目录，带空的 .sandcastle/。 / Temp directory with an empty .sandcastle/. */
@@ -13,6 +15,22 @@ const withSandcastle = (): string => {
   mkdirSync(join(dir, ".sandcastle"), { recursive: true });
   return dir;
 };
+
+describe("nextStep", () => {
+  it("每个事件都有非空建议（遍历 NOTIFY_EVENTS）；带议题号时代入命令，没带时留占位符", () => {
+    const M = messages("zh");
+    expect(nextStep("stuck", "12", M)).toContain("gh issue edit 12 --remove-label sandcastle:stuck");
+    expect(nextStep("stuck", undefined, M)).toContain("<议题号>");
+    for (const event of NOTIFY_EVENTS) expect(nextStep(event, undefined, M)).not.toBe("");
+  });
+
+  it("下一步建议英文单独一版（遍历 NOTIFY_EVENTS）", () => {
+    const M = messages("en");
+    expect(nextStep("stuck", "12", M)).toContain("gh issue edit 12 --remove-label sandcastle:stuck");
+    expect(nextStep("mainBroken", undefined, M)).toContain("sandpipe run");
+    for (const event of NOTIFY_EVENTS) expect(nextStep(event, undefined, M)).not.toBe("");
+  });
+});
 
 describe("readNotifyUrl", () => {
   it("读 .sandcastle/.env 里的值；值为空时取宿主机同名环境变量；文件不存在返回 undefined", () => {
@@ -67,63 +85,84 @@ describe("createNotifier", () => {
     expect(warns).toEqual([]);
   });
 
-  it("带 action：text 是首行 + 换行 + 「需要你做：」+ 多行内容，body 另带 action 原文", async () => {
+  it("带 action：text 是四行——发生了什么 / 为什么 / 下一步（action 多行原样）/ 链接，body 另带 action 原文", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     const action = "去 #132 的评论看评审意见\n按指引改完再跑测试";
-    await notify({ event: "stuck", issue: "132", url: "https://github.com/o/r/issues/132", reason: "实现没做完", action });
+    const link = "https://github.com/o/r/issues/132";
+    await notify({ event: "stuck", issue: "132", url: link, reason: "实现没做完", action });
     const body = JSON.parse(String(calls[0].init.body));
-    const first = messages("zh").notifyText("stuck", "132", "https://github.com/o/r/issues/132", "实现没做完");
-    expect(body.text).toBe(`${first}\n需要你做：\n${action}`);
+    const M = messages("zh");
+    expect(body.text).toBe(
+      [M.notifyText("stuck", "132", link), `${M.notifyWhy}实现没做完`, `${M.notifyNext}${action}`, `${M.notifyLink}${link} — ${M.notifyUiHint}`].join("\n"),
+    );
     expect(body.action).toBe(action);
   });
 
-  it("不带 action（含空串）时 text 与现在逐字相同、body 无 action 键", async () => {
+  it("不带 action（含空串）时 text 仍是四行、下一步用固定建议，body 无 action 键", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     await notify({ event: "stuck", issue: "1", reason: "r" });
     await notify({ event: "stuck", issue: "1", reason: "r", action: "" });
-    const first = messages("zh").notifyText("stuck", "1", undefined, "r");
+    const M = messages("zh");
     for (const call of calls) {
       const body = JSON.parse(String(call.init.body));
-      expect(body.text).toBe(first);
+      expect(body.text.split("\n")).toEqual([
+        M.notifyText("stuck", "1", undefined),
+        `${M.notifyWhy}r`,
+        `${M.notifyNext}${M.notifyNextSteps.stuck("1")}`,
+        M.notifyUiHint,
+      ]);
       expect("action" in body).toBe(false);
     }
   });
 
-  it("action 段转义 mrkdwn 的 < > &（& 先转，< > 转出的 &lt; &gt; 不被再转；原文里的字面 &amp; 照常转成 &amp;amp;），payload.action 保持原文不转义", async () => {
+  it("没传 action 时固定建议也过 mrkdwn 转义：没带议题号时的占位符 <议题号> 变 &lt;议题号&gt;", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+    await notify({ event: "stuck", reason: "r" });
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body.text.split("\n")[2]).toContain("&lt;议题号&gt;");
+    expect(body.text.split("\n")[2]).not.toContain("<议题号>");
+  });
+
+  it("下一步段转义 mrkdwn 的 < > &（& 先转，< > 转出的 &lt; &gt; 不被再转；原文里的字面 &amp; 照常转成 &amp;amp;），payload.action 保持原文不转义", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     await notify({ event: "stuck", issue: "1", reason: "r", action: "a<b>&c" });
     await notify({ event: "stuck", issue: "1", reason: "r", action: "已有实体 &amp; 不加码" });
-    const first = messages("zh").notifyText("stuck", "1", undefined, "r");
+    const next = messages("zh").notifyNext;
     const bodies = calls.map((c) => JSON.parse(String(c.init.body)));
-    expect(bodies[0].text).toBe(`${first}\n需要你做：\na&lt;b&gt;&amp;c`);
-    expect(bodies[1].text).toBe(`${first}\n需要你做：\n已有实体 &amp;amp; 不加码`);
+    expect(bodies[0].text.split("\n")[2]).toBe(`${next}a&lt;b&gt;&amp;c`);
+    expect(bodies[1].text.split("\n")[2]).toBe(`${next}已有实体 &amp;amp; 不加码`);
     expect(bodies[0].action).toBe("a<b>&c");
     expect(bodies[1].action).toBe("已有实体 &amp; 不加码");
   });
 
-  it("action 超过 1500 码点时截断并注明：按码点数（不是 UTF-16 单元）、payload.action 不截断", async () => {
+  it("action 超过 1500 码点时截断并注明：按码点数（不是 UTF-16 单元）、payload.action 不截断，四行里链接行不被切掉", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
     // 😀 是代理对（2 个 UTF-16 单元、1 个码点）：1501 个码点按码点截到 1500，按 UTF-16 截会劈开代理对
     // 😀 is a surrogate pair (2 UTF-16 units, 1 code point): 1501 code points clip to 1500 by code point; UTF-16 slicing would split a pair
     const action = "😀".repeat(1501);
-    await notify({ event: "stuck", issue: "1", reason: "r", action });
+    const link = "https://github.com/o/r/issues/1";
+    await notify({ event: "stuck", issue: "1", url: link, reason: "r", action });
     const body = JSON.parse(String(calls[0].init.body));
-    const first = messages("zh").notifyText("stuck", "1", undefined, "r");
-    expect(body.text).toBe(`${first}\n需要你做：\n${"😀".repeat(1500)}${messages("zh").notifyActionTruncated}`);
+    const M = messages("zh");
+    const lines = body.text.split("\n");
+    expect(lines[2]).toBe(`${M.notifyNext}${"😀".repeat(1500)}${M.notifyActionTruncated}`);
+    expect(lines).toHaveLength(4);
+    expect(lines[3]).toBe(`${M.notifyLink}${link} — ${M.notifyUiHint}`);
     expect(body.action).toBe(action);
   });
 
-  it("英文版 action 段单独一版：What you need to do:", async () => {
+  it("英文版四行正文单独一版：Why: / Next: / Link: 与 Run `sandpipe ui` locally to view（没有链接时第 4 行只留提示）", async () => {
     const { calls, fetcher } = capture();
     const notify = createNotifier({ url: "https://hooks.example/z", language: "en", fetcher });
     await notify({ event: "leftForHuman", issue: "7", reason: "not merged", action: "merge the PR by hand" });
     const body = JSON.parse(String(calls[0].init.body));
-    const first = messages("en").notifyText("leftForHuman", "7", undefined, "not merged");
-    expect(body.text).toBe(`${first}\nWhat you need to do:\nmerge the PR by hand`);
+    const M = messages("en");
+    expect(body.text).toBe([M.notifyText("leftForHuman", "7", undefined), `${M.notifyWhy}not merged`, `${M.notifyNext}merge the PR by hand`, M.notifyUiHint].join("\n"));
     expect(body.action).toBe("merge the PR by hand");
   });
 
@@ -176,6 +215,82 @@ describe("createNotifier", () => {
     expect(bodies[3].text).toContain("the control process exited");
     expect(bodies[4].text).toContain("daily to-do digest");
     expect(bodies[0].text).toContain("/var/lib/containers/storage: low");
+  });
+
+  it("遍历全部事件（中文）：text 恰好四行，第 3 行有反引号命令，第 4 行含 sandpipe ui，全文没有控制台地址", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+    for (const event of NOTIFY_EVENTS) await notify({ event, issue: "12", reason: "r" });
+    const M = messages("zh");
+    const bodies = calls.map((c) => JSON.parse(String(c.init.body)));
+    expect(bodies).toHaveLength(NOTIFY_EVENTS.length);
+    for (const body of bodies) {
+      const lines = body.text.split("\n");
+      expect(lines).toHaveLength(4);
+      expect(lines[0]).toContain("#12");
+      expect(lines[1]).toBe(`${M.notifyWhy}r`);
+      expect(lines[2].startsWith(M.notifyNext)).toBe(true);
+      expect(lines[2].slice(M.notifyNext.length)).not.toBe("");
+      expect(lines[2]).toMatch(/`[^`]+`/);
+      expect(lines[3]).toBe(M.notifyUiHint);
+      expect(body.text).not.toContain("127.0.0.1");
+      expect(body.text).not.toContain("localhost");
+      expect(body.text).not.toContain("token=");
+    }
+    // 带议题号时 stuck 的建议把号代进命令里。 / With a ticket number, stuck's suggestion carries it into the command.
+    expect(bodies[NOTIFY_EVENTS.indexOf("stuck")].text.split("\n")[2]).toContain("edit 12");
+  });
+
+  it("遍历全部事件（英文）：四行格式、下一步有反引号命令、第 4 行含 sandpipe ui，全文没有控制台地址", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createNotifier({ url: "https://hooks.example/z", language: "en", fetcher });
+    for (const event of NOTIFY_EVENTS) await notify({ event, url: "https://github.com/o/r/issues/12", reason: "r" });
+    const M = messages("en");
+    expect(calls).toHaveLength(NOTIFY_EVENTS.length);
+    for (const call of calls) {
+      const body = JSON.parse(String(call.init.body));
+      const lines = body.text.split("\n");
+      expect(lines).toHaveLength(4);
+      expect(lines[1]).toBe(`${M.notifyWhy}r`);
+      expect(lines[2].startsWith(M.notifyNext)).toBe(true);
+      expect(lines[2]).toMatch(/`[^`]+`/);
+      expect(lines[3]).toBe(`${M.notifyLink}https://github.com/o/r/issues/12 — ${M.notifyUiHint}`);
+      expect(body.text).not.toContain("127.0.0.1");
+      expect(body.text).not.toContain("localhost");
+      expect(body.text).not.toContain("token=");
+    }
+  });
+
+  it("reason 里有登记过的敏感值时，「为什么」行在 text 里替换成 ***（createNotifier 兜底；payload.reason 按调用方传入原样）", async () => {
+    resetSecretsForTest();
+    registerSecret("supersecrettoken99");
+    try {
+      const { calls, fetcher } = capture();
+      const notify = createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher });
+      await notify({ event: "stuck", issue: "1", reason: "令牌 supersecrettoken99 已泄漏" });
+      const body = JSON.parse(String(calls[0].init.body));
+      expect(body.text.split("\n")[1]).toBe(`${messages("zh").notifyWhy}令牌 *** 已泄漏`);
+      expect(body.text).not.toContain("supersecrettoken99");
+      expect(body.reason).toBe("令牌 supersecrettoken99 已泄漏");
+    } finally {
+      resetSecretsForTest();
+    }
+  });
+
+  it("套 redactingNotifier 后 payload.reason 也脱敏（照 redact.test.ts 的包装用例）", async () => {
+    resetSecretsForTest();
+    registerSecret("supersecrettoken99");
+    try {
+      const { calls, fetcher } = capture();
+      const notify = redactingNotifier(createNotifier({ url: "https://hooks.example/z", language: "zh", fetcher }), redactKnown);
+      await notify({ event: "stuck", issue: "1", reason: "令牌 supersecrettoken99 已泄漏" });
+      const body = JSON.parse(String(calls[0].init.body));
+      expect(body.text.split("\n")[1]).toBe(`${messages("zh").notifyWhy}令牌 *** 已泄漏`);
+      expect(body.reason).toBe("令牌 *** 已泄漏");
+      expect(body.text).not.toContain("supersecrettoken99");
+    } finally {
+      resetSecretsForTest();
+    }
   });
 
   it("exited 的原因文案（#398）：信号版写明信号和进行中的议题（空时写明），结束版分全部完成 / 空转 / 指定议题交给人", () => {
