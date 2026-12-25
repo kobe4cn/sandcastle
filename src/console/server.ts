@@ -5,6 +5,8 @@
 // GET /api/nonce）没过一律 401，写路由（POST /api/*，#685）没过一律 403 且带 ?token= 也不换 cookie——写操作
 // 不该被一个能猜到 token 的跨站请求顺手发出。Host 头必须指向本机这个端口（127.0.0.1 或 localhost），防
 // DNS rebinding，不符合 403。写操作还要过 actions.ts 的 Origin 与一次性 nonce 两道门，GET 永远不写文件。
+// #1004 起另有 /api/stuck/:issue 读路由（弹窗取卡住原因与选项，凭 cookie）和 /api/decide/:issue 写路由
+// （表单提交人工决定），写路由的请求体限长 4 KB、超限回 413 并断开。
 // --port 指定的端口被占用时打一句提示、退出码 1。GET /events 是 SSE：连上推一次，之后每 2 秒推一次快照
 // （先 JSON 序列化再整串过脱敏），连接断开清掉自己的定时器，close() 结束全部连接。
 // The console server (sandpipe ui, ADR 0018): its own process, bound to 127.0.0.1 only, node:http with no extra
@@ -15,13 +17,16 @@
 // /api/nonce) get 401 otherwise, writes (POST /api/*, #685) get 403 — and a ?token= on a write never mints a
 // cookie either, so a cross-site request that merely guessed the token cannot fire a write on the way. The Host
 // header must name this local port (127.0.0.1 or localhost) to guard against DNS rebinding, 403 otherwise. A write
-// still has to pass actions.ts's Origin and one-time-nonce gates; GET never writes files. A --port already taken
-// answers with one line and exit code 1. GET /events is SSE: one push on connect, then one every 2 seconds
-// (JSON-serialized, then the whole string through redaction), each connection clearing its own timer on disconnect,
-// and close() ends them all.
+// still has to pass actions.ts's Origin and one-time-nonce gates; GET never writes files. #1004 adds the
+// /api/stuck/:issue read route (the popup's stuck reason and options, riding on the cookie) and the /api/decide/:issue
+// write route (a manual decision submitted as a form); write-route bodies are capped at 4 KB — over it, 413 and cut.
+// A --port already taken answers with one line and exit code 1. GET /events is SSE: one push on connect, then one
+// every 2 seconds (JSON-serialized, then the whole string through redaction), each connection clearing its own timer
+// on disconnect, and close() ends them all.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createNonces, handleAction, matchApiRoute } from "./actions.ts";
+import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, type ActionName, type DecideDeps } from "./actions.ts";
+import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage } from "./page.ts";
 import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
@@ -38,6 +43,8 @@ import { setTermLanguage, t } from "../term.ts";
 
 /** SSE 推送间隔。 / The SSE push interval. */
 const SSE_INTERVAL_MS = 2_000;
+/** 写路由请求体的限长（#1004）：decide 的表单很小，超过就算滥用，回 413 并断开。 / The write-route body cap (#1004): decide's form is tiny, anything over it is abuse — 413 and cut. */
+const BODY_LIMIT_BYTES = 4096;
 /** 会话 cookie 名（预览网关的是 sandpipe_preview，这里分开避免互相盖）。 / The session cookie's name (the preview gateway uses sandpipe_preview; separate so they never overwrite each other). */
 const COOKIE = "sandpipe_ui";
 
@@ -65,27 +72,57 @@ const writeRoute = (pathname: string, method: string | undefined): boolean => me
 /** 单值化一个请求头：多值（node 拼成的数组）算没带，fail-closed。 / Narrows a request header to one value: multi-valued (node's array) counts as absent, fail-closed. */
 const headerOne = (v: string | string[] | undefined): string | undefined => (typeof v === "string" ? v : undefined);
 
+/**
+ * 限长读一个写路由的请求体（#1004）：累计超过 limit 就回 null（调用方回 413 并断开），读满返回整串 utf8。
+ * 连接出错按空串算（校验层会回 4xx），不让读挂死。
+ * Reads a write route's body up to the limit (#1004): past limit cumulatively it answers null (the caller replies 413
+ * and cuts the connection), a full read resolves the whole utf8 string. A broken connection resolves to "" (the
+ * validation layer answers 4xx) so the read never hangs.
+ */
+const readBody = (req: IncomingMessage, limit: number): Promise<string | null> =>
+  new Promise((resolve) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > limit) {
+        chunks.length = 0;
+        resolve(null);
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", () => resolve(""));
+  });
+
 /** 一个 SSE 客户端：响应和它自己的推送定时器。 / One SSE client: the response plus its own push timer. */
 type Client = { res: ServerResponse; timer: NodeJS.Timeout };
 
 /**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
  * 它的缓存 state——只读缓存，绝不在这里碰平台；不传时不带 todo 键，行为和原来一样。now 只注入 nonce 表的时钟
- * （测试验过期用）。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
- * nonce 表放在这里的闭包里）；GET /api/nonce 只发 nonce、不写文件。返回打印给用户的链接（token 只在这里出现
- * 一次）、实际绑到的地址和端口、在连的 SSE 数（测试观察断开清理用）和 close()；listen 失败（端口被占用等）
- * reject 给 ui() 接住；close() 结束全部 SSE、清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
+ * （测试验过期用）。decide（#1004，ui 建好交进来，测试传假的）接上人工决定：POST /api/decide/:issue 过
+ * handleAction 的三道门后发决定评论、摘 stuck / ready-for-human，GET /api/stuck/:issue 返回卡住原因与选项——
+ * 没传时两条路由回 503。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
+ * nonce 表放在这里的闭包里；decide 的请求体限长 4 KB、要表单类型，其余写路由照旧丢弃）；GET /api/nonce 只发
+ * nonce、不写文件。返回打印给用户的链接（token 只在这里出现一次）、实际绑到的地址和端口、在连的 SSE 数
+ * （测试观察断开清理用）和 close()；listen 失败（端口被占用等）reject 给 ui() 接住；close() 结束全部 SSE、
+ * 清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
  * Starts the console (tests call it in-process, with port: 0 for a random port). With todo — the to-do panel (built
  * by ui, a fake in tests) — the snapshot carries its cached state, cache reads only, the platform is never touched
  * here; without it the snapshot has no todo key and behaves exactly as before. now only injects the nonce table's
- * clock (tests checking expiry). POST /api/* writes go to actions.ts's handleAction (the Origin and one-time-nonce
- * gates live there, the nonce table in this closure); GET /api/nonce issues a nonce and writes nothing. Returns the
- * link printed for the user (the token shows up only there), the address and port actually bound, the live SSE count
- * (tests watch it to check disconnect cleanup) and close(); listen failures (a taken port and the like) reject for
- * ui() to catch; close() ends every SSE connection, clears the timers, stops the listener and closes the panel's
- * timer too — ui() calls it from SIGINT.
+ * clock (tests checking expiry). decide (#1004, built by ui, a fake in tests) wires the manual decision: POST
+ * /api/decide/:issue posts the decision comment and removes stuck / ready-for-human past handleAction's three gates,
+ * GET /api/stuck/:issue answers the stuck reason and options — without it both routes answer 503. POST /api/* writes
+ * go to actions.ts's handleAction (the Origin and one-time-nonce gates live there, the nonce table in this closure;
+ * decide's body is capped at 4 KB and must be a form, other write routes still drain and drop it); GET /api/nonce
+ * issues a nonce and writes nothing. Returns the link printed for the user (the token shows up only there), the
+ * address and port actually bound, the live SSE count (tests watch it to check disconnect cleanup) and close();
+ * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
+ * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; now?: () => number; maxParallel?: number }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; now?: () => number; maxParallel?: number; decide?: DecideDeps }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -124,6 +161,38 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       clearInterval(client.timer);
       clients.delete(client);
     });
+  };
+  // 一个写操作请求（#1004）：decide 要求表单类型并限长读体（超 4 KB 回 413 并断开，不继续收），其余写路由照旧
+  // 丢弃请求体；读完交给 handleAction（Origin + nonce 两道门在那边）。结果函数抛错回 500，不泄堆栈。
+  // One write-action request (#1004): decide demands the form content type and a bounded body read (over 4 KB
+  // answers 413 and cuts the connection instead of keeping it), other write routes still drain and drop the body;
+  // the read string goes to handleAction (the Origin + nonce gates live there). A throwing result function answers
+  // 500 with no stack leaked.
+  const serveAction = async (req: IncomingMessage, res: ServerResponse, action: ActionName, rawTarget?: string): Promise<void> => {
+    const cutAfterAnswer = (): void => {
+      // 响应发完再断请求连接：先回 413 / 415，客户端收得到结论，超限的请求体也不再收。
+      // Cut the request connection once the response is out: the client gets the 413 / 415 first, and the oversized
+      // body stops being received.
+      res.on("finish", () => req.destroy());
+    };
+    if (action === "decide" && !(headerOne(req.headers["content-type"]) ?? "").startsWith("application/x-www-form-urlencoded")) {
+      cutAfterAnswer();
+      deny(res, 415, t("sandpipe ui：decide 只收表单（application/x-www-form-urlencoded）", "sandpipe ui: decide only takes a form (application/x-www-form-urlencoded)"));
+      return;
+    }
+    const form = await readBody(req, BODY_LIMIT_BYTES);
+    if (form === null) {
+      cutAfterAnswer();
+      deny(res, 413, t("sandpipe ui：请求体超过 4 KB，已拒收", "sandpipe ui: the request body exceeds 4 KB and was refused"));
+      return;
+    }
+    const out = await handleAction(
+      o.root,
+      { action, rawTarget, origin: headerOne(req.headers.origin), nonce: headerOne(req.headers["x-sandpipe-nonce"]), form: action === "decide" ? form : undefined },
+      { nonces, port, decide: o.decide },
+    );
+    res.writeHead(out.status, { "content-type": "application/json; charset=utf-8" });
+    res.end(`${JSON.stringify(out.body)}\n`);
   };
   const server: Server = createServer((req, res) => {
     // req.url 是外部进程发来的原样字节，畸形路径（坏的百分号编码等）会让 new URL 抛错：接住回 400，不能崩掉服务。
@@ -191,28 +260,55 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         res.end(`${JSON.stringify({ nonce: nonces.issue() })}\n`);
         return;
       }
-      // 写操作只认 POST（GET 永远不写文件），请求体不用、直接丢掉。 / Writes only take POST (GET never writes
-      // files); the request body is unused and just drained.
+      // 卡住的议题（#1004，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），议题号不合格 400、没接上
+      // decide 依赖 503；issueComments 同步调 forge（只在弹窗打开时发生，不进 SSE 循环），抛错回 502、消息
+      // 过脱敏。返回 { reason, options }，reason 是 agent 输出、只脱敏后返回，页面要用 textContent 渲染。
+      // The stuck issue (#1004, a GET read route): rides on the cookie (the read 401 happened in the auth layer), a
+      // malformed issue number 400, decide deps missing 503; issueComments calls the forge synchronously (only when
+      // a popup opens, never in the SSE loop), a throw answers 502 with the message redacted. Returns
+      // { reason, options } — the reason is agent output, returned only after redaction, and the page must render it
+      // with textContent.
+      if (route.kind === "stuck") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        const id = decodeIssueNumber(route.rawTarget);
+        if (id === null) {
+          deny(res, 400, t("sandpipe ui：议题号格式不对", "sandpipe ui: bad issue-number format"));
+          return;
+        }
+        if (o.decide === undefined) {
+          deny(res, 503, t("sandpipe ui：人工决定没有接上（项目配置或身份取不到）", "sandpipe ui: the manual decision is not wired up (the project config or the identity is unreadable)"));
+          return;
+        }
+        try {
+          const stuck = latestStuck(o.decide.forge.issueComments(id), stuckLogins(o.decide.viewer, o.decide.agentLogin), redact);
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+          // 带出 decided（卡住评论之后已有决定，decide 会回 409），判断与 decide 同一个 latestStuck。 / Passes
+          // decided through (a decision already follows the stuck comment, decide would 409), the same latestStuck as decide.
+          res.end(`${JSON.stringify({ reason: stuck.reason, options: stuck.options, decided: stuck.decided })}\n`);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          deny(res, 502, t(`sandpipe ui：读卡住评论失败：${redact(message)}`, `sandpipe ui: failed to read the stuck comment: ${redact(message)}`));
+        }
+        return;
+      }
+      // 写操作只认 POST（GET 永远不写文件）。 / Writes only take POST (GET never writes files).
       if (req.method !== "POST") {
         deny(res, 405, t("sandpipe ui：这个接口只认 POST", "sandpipe ui: this endpoint only accepts POST"));
         return;
       }
-      req.resume();
-      void handleAction(o.root, { action: route.action, rawTarget: route.rawTarget, origin: headerOne(req.headers.origin), nonce: headerOne(req.headers["x-sandpipe-nonce"]) }, { nonces, port })
-        .then((out) => {
-          res.writeHead(out.status, { "content-type": "application/json; charset=utf-8" });
-          res.end(`${JSON.stringify(out.body)}\n`);
-        })
-        .catch(() => {
-          // 结果函数抛错（日志或请求文件写不进等）：fail-closed 回 500，不把堆栈泄进响应、不让服务崩。
-          // A throwing result function (log or request file unwritable and the like): fail-closed with a 500, no
-          // stack leaked into the response and no crash.
-          try {
-            deny(res, 500, t("sandpipe ui：操作没做成", "sandpipe ui: the action failed"));
-          } catch {
-            // 响应已经断了的连接写不进去，忽略。 / An already-gone connection can't be written to; ignore.
-          }
-        });
+      void serveAction(req, res, route.action, route.rawTarget).catch(() => {
+        // 结果函数抛错（日志或请求文件写不进等）：fail-closed 回 500，不把堆栈泄进响应、不让服务崩。
+        // A throwing result function (log or request file unwritable and the like): fail-closed with a 500, no
+        // stack leaked into the response and no crash.
+        try {
+          deny(res, 500, t("sandpipe ui：操作没做成", "sandpipe ui: the action failed"));
+        } catch {
+          // 响应已经断了的连接写不进去，忽略。 / An already-gone connection can't be written to; ignore.
+        }
+      });
       return;
     }
     deny(res, 404, t("sandpipe ui：没有这个路径", "sandpipe ui: no such path"));
@@ -332,13 +428,31 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   const loadOnce = (): Promise<Project> => (loading ??= loadProject());
   const panel = await todoPanelFor(root, { loadProject: loadOnce });
   let maxParallel: number | null = null;
+  // 人工决定的依赖（#1004）：forge 过控制台脱敏，viewer 在启动时解析一次（失败就不给 decide，两条路由都回
+  // 503）——只这一步同步连 forge、在 listen 之前，比 gather 的四次列议题快得多。refresh 接待办面板：
+  // 决定成功后立刻刷新，不用等下一轮定时拉取。
+  // The manual decision's deps (#1004): the forge goes through the console's redaction and viewer resolves once at
+  // startup (a failure hands over no decide, both routes answer 503) — the only synchronous forge call before
+  // listen, far quicker than gather's four listings. refresh is the to-do panel: a successful decision refreshes
+  // right away instead of waiting for the next timed pull.
+  let decide: DecideDeps | undefined;
   try {
-    maxParallel = (await loadOnce()).maxParallel ?? null;
+    const project = await loadOnce();
+    maxParallel = project.maxParallel ?? null;
+    decide = {
+      forge: redactingForge(project.forge, consoleRedactor(root)),
+      labels: project.labels,
+      viewer: project.forge.viewerLogin(),
+      agentLogin: project.agentLogin,
+      refresh: () => panel.refresh(),
+    };
   } catch {
-    // 配置读不到：快照的 maxParallel 保持 null。 / Config unreadable: the snapshot's maxParallel stays null.
+    // 配置读不到或身份取不到：maxParallel 保持 null、decide 缺省（路由回 503），服务照常起。
+    // Config unreadable or the identity unreadable: maxParallel stays null, decide stays absent (routes answer 503),
+    // the server still starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, maxParallel: maxParallel ?? undefined });
+    const console_ = await startConsole({ root, port, todo: panel, maxParallel: maxParallel ?? undefined, decide });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.

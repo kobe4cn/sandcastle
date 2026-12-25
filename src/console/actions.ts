@@ -1,23 +1,28 @@
-// 控制台写操作（控制台 4，#685，ADR 0018）：取消 / 重试 / 恢复 / 清除限额四个接口，判定和请求文件与 CLI 共用
+// 控制台写操作（控制台 4，#685，ADR 0018）：取消 / 重试 / 恢复 / 清除限额四个接口（#1004 起加人工决定
+// /api/decide/:issue），判定和请求文件与 CLI 共用
 // （ops.ts 的 requestCancel / requestRetryResume、limits-cmd.ts 的 clearLimitsResult），请求文件多带
 // source: "console"，控制进程只看文件名消费、不受影响。写操作三道门（验收标准 2）：cookie 在 server.ts 已过、
 // 这里查 Origin 等于自身地址、一次性 nonce（x-sandpipe-nonce 头，用过即作废、5 分钟过期）；任一不满足回 403
-// 且不写任何文件——.sandcastle/logs/requests/ 只有三道门全过后的结果函数才会建。每次操作（含被拒的）往
+// 且不写任何文件、也不碰 forge——decide 的评论以宿主机身份发出、会被当成可信作者的决定。每次操作（含被拒的）往
 // .sandcastle/logs/console-actions.jsonl 追加一行，target / message 过脱敏、截 200 字。
 // The console's write actions (console 4, #685, ADR 0018): the four endpoints for cancel / retry / resume / limits
-// clear share the CLI's decisions and request files (requestCancel / requestRetryResume in ops.ts, clearLimitsResult
-// in limits-cmd.ts), with source: "console" added to the files — the control process consumes by file name only, so
-// it is unaffected. Three gates for a write (acceptance 2): the cookie already checked in server.ts, then the Origin
-// here must equal the console's own address, then a one-time nonce (the x-sandpipe-nonce header, dead after one use,
-// expiring in 5 minutes); any failure answers 403 and writes nothing — .sandcastle/logs/requests/ is only ever
-// created by the result functions past all three gates. Every action (rejected ones included) appends a line to
+// clear (plus the manual decision /api/decide/:issue since #1004) share the CLI's decisions and request files
+// (requestCancel / requestRetryResume in ops.ts, clearLimitsResult in limits-cmd.ts), with source: "console" added to
+// the files — the control process consumes by file name only, so it is unaffected. Three gates for a write
+// (acceptance 2): the cookie already checked in server.ts, then the Origin here must equal the console's own address,
+// then a one-time nonce (the x-sandpipe-nonce header, dead after one use, expiring in 5 minutes); any failure answers
+// 403 and writes nothing, nor touches the forge — decide's comment goes out under the host identity and would count
+// as a trusted author's decision. Every action (rejected ones included) appends a line to
 // .sandcastle/logs/console-actions.jsonl, the target and message redacted and capped at 200 chars.
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { safeDelivery } from "../artifacts.ts";
+import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
+import type { Forge } from "../forge.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
 import { requestCancel, requestRetryResume } from "../ops.ts";
+import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
 import { consoleRedactor } from "./redact.ts";
 import { t } from "../term.ts";
 
@@ -27,8 +32,22 @@ export const NONCE_TTL_MS = 5 * 60_000;
 /** 操作日志（JSONL，每行 {at, action, target, ok, message}）。 / The action log (JSONL, one {at, action, target, ok, message} per line). */
 export const ACTION_LOG_FILE = ".sandcastle/logs/console-actions.jsonl";
 
-/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile]). */
-export type ActionName = "cancel" | "retry" | "resume" | "limits-clear";
+/** 写操作的名字（日志的 action 字段；limits-clear 是 /api/limits/clear[/:profile]，decide 是 /api/decide/:issue，#1004）。 / A write action's name (the log's action field; limits-clear is /api/limits/clear[/:profile], decide is /api/decide/:issue, #1004). */
+export type ActionName = "cancel" | "retry" | "resume" | "limits-clear" | "decide";
+
+/** 人工决定路由的依赖（#1004）：forge 已经过 redactingForge，viewer 是启动时 forge.viewerLogin() 的结果——取不到
+ * 身份时整个 decide 不交给 startConsole，路由回 503。refresh 是待办面板的立即刷新，决定成功后才触发。
+ * The manual-decision route's deps (#1004): forge has been through redactingForge, viewer is forge.viewerLogin()'s
+ * result from startup — when the identity can't be read, decide is never handed to startConsole and the routes
+ * answer 503. refresh is the to-do panel's immediate refresh, fired only after a successful decision.
+ */
+export type DecideDeps = {
+  forge: Forge;
+  labels: { stuck: string; readyForHuman: string };
+  viewer: string;
+  agentLogin?: string;
+  refresh?: () => void;
+};
 
 /** 截到 200 字（照 limit-wait.ts 等处的截法，不加省略号）。 / Cap at 200 chars (the slice used in limit-wait.ts and elsewhere, no ellipsis). */
 const cut = (s: string): string => s.slice(0, 200);
@@ -63,32 +82,35 @@ export function createNonces(now: () => number = Date.now): { issue(): string; t
 export type Nonces = ReturnType<typeof createNonces>;
 
 /**
- * /api 路由的解析（server.ts 和 handleAction 共用一份真相）：/api/nonce 是 GET 读；四个写操作各自认一条路径，
+ * /api 路由的解析（server.ts 和 handleAction 共用一份真相）：/api/nonce 是 GET 读；写操作各自认一条路径，
  * 交付 id / 档案名是路径的最后一段（原样字节，decode 在 handleAction 的参数校验里做）；limits/clear 不带档案是
- * 清全部（rawTarget undefined）。认不出的路径回 null（server 回 404）。
- * The /api route parse (one source of truth shared by server.ts and handleAction): /api/nonce is a GET read; each of
- * the four write actions names one path whose last segment is the delivery id / profile name (raw bytes, decoded in
- * handleAction's parameter check); limits/clear without a profile clears everything (rawTarget undefined). An
- * unrecognized path returns null (the server answers 404).
+ * 清全部（rawTarget undefined）；#1004 起另有 /api/stuck/:issue 读路由（弹窗取卡住原因与选项）和 /api/decide/:issue
+ * 写路由（人工决定）。认不出的路径回 null（server 回 404）。
+ * The /api route parse (one source of truth shared by server.ts and handleAction): /api/nonce is a GET read; each
+ * write action names one path whose last segment is the delivery id / profile name (raw bytes, decoded in
+ * handleAction's parameter check); limits/clear without a profile clears everything (rawTarget undefined); #1004 adds
+ * the /api/stuck/:issue read route (the popup's stuck reason and options) and the /api/decide/:issue write route (the
+ * manual decision). An unrecognized path returns null (the server answers 404).
  */
-export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string };
+export type ApiRoute = { kind: "nonce" } | { kind: "action"; action: ActionName; rawTarget?: string } | { kind: "stuck"; rawTarget: string };
 
-const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume" };
+const KIND_BY_WORD: Record<string, ActionName | undefined> = { cancel: "cancel", retry: "retry", resume: "resume", decide: "decide" };
 
 export function matchApiRoute(pathname: string): ApiRoute | null {
   if (pathname === "/api/nonce") return { kind: "nonce" };
-  const m = /^\/api\/(?:(cancel|retry|resume)\/([^/]+)|limits\/clear(?:\/([^/]+))?)$/.exec(pathname);
+  const m = /^\/api\/(?:(cancel|retry|resume|decide)\/([^/]+)|limits\/clear(?:\/([^/]+))?|stuck\/([^/]+))$/.exec(pathname);
   if (m === null) return null;
   const action = KIND_BY_WORD[m[1] ?? ""];
   if (action !== undefined) return { kind: "action", action, rawTarget: m[2] ?? "" };
+  if (m[4] !== undefined) return { kind: "stuck", rawTarget: m[4] };
   return { kind: "action", action: "limits-clear", rawTarget: m[3] };
 }
 
-/** 一次写操作请求带进来的信息：路由段（server.ts 已按 matchApiRoute 认过）加 Origin / nonce 头（多值头不算带，fail-closed）。 / What one write-action request brings: the route segments (already matched via matchApiRoute in server.ts) plus the Origin / nonce headers (a multi-valued header counts as absent, fail-closed). */
-export type ActionCall = { action: ActionName; rawTarget?: string; origin?: string; nonce?: string };
+/** 一次写操作请求带进来的信息：路由段（server.ts 已按 matchApiRoute 认过）加 Origin / nonce 头（多值头不算带，fail-closed）和限长读到的请求体（只有 decide 用，server.ts 读好传进来）。 / What one write-action request brings: the route segments (already matched via matchApiRoute in server.ts), the Origin / nonce headers (a multi-valued header counts as absent, fail-closed) and the body read up to the limit (decide only; server.ts reads it and passes it in). */
+export type ActionCall = { action: ActionName; rawTarget?: string; origin?: string; nonce?: string; form?: string };
 
-/** handleAction 的依赖：nonce 表和控制台自己的端口（Origin 要等于它的地址）。 / handleAction's deps: the nonce table and the console's own port (the Origin must equal its address). */
-export type ActionDeps = { nonces: Nonces; port: number };
+/** handleAction 的依赖：nonce 表、控制台自己的端口（Origin 要等于它的地址）和可选的 decide 依赖（没接上时该路由回 503）。 / handleAction's deps: the nonce table, the console's own port (the Origin must equal its address) and the optional decide deps (routes answer 503 without them). */
+export type ActionDeps = { nonces: Nonces; port: number; decide?: DecideDeps };
 
 /** 接口的返回：HTTP 状态加 {ok, message}（中英文按终端语言）。 / The endpoint's answer: an HTTP status plus {ok, message} (in the terminal language). */
 export type ActionResult = { status: number; body: { ok: boolean; message: string } };
@@ -103,6 +125,103 @@ const decodeSegment = (raw: string): string | null => {
   }
   // 档案名和交付 id 都过 safeDelivery 同一款正则（^[A-Za-z0-9._-]+$，且不是 . / ..）。 / Profile names and delivery ids both go through safeDelivery's same regex (^[A-Za-z0-9._-]+$, not . / ..).
   return s !== "" && safeDelivery(s) ? s : null;
+};
+
+/**
+ * decode 并校验一个议题号路径段（#1004：/api/decide 与 /api/stuck 共用）：decodeURIComponent 抛错或不是 1–9 位
+ * 数字都算格式不对回 null。议题号进 forge 调用前先过这里，畸形输入到不了 gh。
+ * Decodes and validates one issue-number path segment (#1004, shared by /api/decide and /api/stuck): a
+ * decodeURIComponent throw or anything but 1–9 digits is bad format, returning null. Issue numbers pass through here
+ * before any forge call, so malformed input never reaches gh.
+ */
+export const decodeIssueNumber = (raw: string): string | null => {
+  let s: string;
+  try {
+    s = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  return /^\d{1,9}$/.test(s) ? s : null;
+};
+
+/**
+ * decide 分支（#1004）：议题号、choice / text 的格式校验全过了才碰 forge 的写方法——评论以宿主机身份发出、
+ * 会被当成可信作者的决定，所以任何一道校验不过都不能发出任何东西（issueComments 只读，允许在校验阶段调）。
+ * 格式过了之后先只读确认议题在等人决定：带 stuck 标签（listOpenIssues 查）、latestStuck 找得到可信卡住评论、
+ * 那条之后还没有决定评论，任一不满足回 409（kobe4cn PR 意见）。
+ * choice 必须是最新一条卡住评论解析出的某个选项的 key（decisionCommentBody 本身不校验，kobe4cn 2026-12-25 评论）；
+ * text 先去掉全部 HTML 注释定界符再去空白，空或超长回 400。三个 forge 调用按 评论 → 摘 stuck → 摘
+ * ready-for-human 顺序，任一抛错回 502、消息过脱敏（finish 里做），评论已发出后的抛错另说「已发出、标签要手动摘」；成功后 setImmediate 触发待办面板刷新。
+ * The decide branch (#1004): only past every format check on the issue number and choice / text does a forge write
+ * run — the comment goes out under the host identity and counts as a trusted author's decision, so nothing may be
+ * posted when any check fails (issueComments is a read, allowed during validation). Past the format checks it first
+ * confirms read-only that the issue awaits a decision: it carries the stuck label (via listOpenIssues), latestStuck
+ * finds a trusted stuck comment, and no decision follows it — any miss answers 409 (kobe4cn's PR review). choice must be one of the keys
+ * the latest stuck comment parsed into (decisionCommentBody never checks that itself, kobe4cn's 2026-12-25 comment);
+ * text has every HTML comment delimiter stripped before trimming, 400 when empty or over-long. The three forge calls
+ * run comment → remove stuck → remove ready-for-human, any throw answers 502 with the message redacted (finish does
+ * it), a throw after the comment went out saying it was posted and the labels need removing by hand; on success setImmediate fires the to-do panel's refresh.
+ */
+const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, finish: (status: number, target: string, ok: boolean, message: string) => ActionResult, redact: (s: string) => string): ActionResult => {
+  const params = new URLSearchParams(call.form ?? "");
+  const hasChoice = params.has("choice");
+  const hasText = params.has("text");
+  if (hasChoice === hasText) {
+    return finish(400, target, false, t("choice 与 text 必须恰好带一个。", "Provide exactly one of choice and text."));
+  }
+  // 格式校验（只看表单、不碰 forge）。 / Format checks (the form only, no forge).
+  const choice = hasChoice ? (params.get("choice") ?? "") : "";
+  const text = hasChoice ? "" : stripCommentMarkers(params.get("text") ?? "").trim();
+  if (hasChoice && (choice.length !== 1 || !KEYS.includes(choice))) {
+    return finish(400, target, false, t("choice 必须是单个选项字母。", "choice must be a single option letter."));
+  }
+  if (!hasChoice && (text === "" || text.length > TEXT_MAX)) {
+    return finish(400, target, false, t("自由文本去掉标记后为空，或超过 2000 字。", "The free text is empty once the markers are stripped, or longer than 2000 chars."));
+  }
+  let posted = false;
+  try {
+    // 议题必须在等人决定（kobe4cn PR 意见）：带 stuck 标签、有可信卡住评论、那条之后还没有决定评论——choice 与
+    // text 都先只读确认，任一不满足回 409、不写 forge。 / The issue must be awaiting a decision (kobe4cn's PR
+    // review): it carries the stuck label, has a trusted stuck comment, and no decision comment follows it — both
+    // choice and text confirm this read-only first; any miss answers 409 with no forge write.
+    const labelled = decide.forge.listOpenIssues([decide.labels.stuck]).some((i) => String(i.number) === target);
+    const stuck = labelled ? latestStuck(decide.forge.issueComments(target), stuckLogins(decide.viewer, decide.agentLogin), redact) : undefined;
+    if (stuck === undefined || !stuck.found || stuck.decided) {
+      let why: string;
+      if (stuck === undefined) {
+        why = t(`议题 #${target} 没有 ${decide.labels.stuck} 标签`, `issue #${target} has no ${decide.labels.stuck} label`);
+      } else if (!stuck.found) {
+        why = t(`议题 #${target} 没有可信作者的卡住评论`, `issue #${target} has no stuck comment from a trusted author`);
+      } else {
+        why = t(`议题 #${target} 的卡住评论之后已经有决定评论`, `issue #${target} already has a decision after its stuck comment`);
+      }
+      return finish(409, target, false, t(`${why}，不在等人决定，没有发评论。`, `${why}, so it is not awaiting a decision; no comment was posted.`));
+    }
+    let body: string;
+    if (hasChoice) {
+      // key 必须在那条卡住评论解析出的选项里。 / The key must be among the options that stuck comment parsed into.
+      if (!stuck.options.some((o) => o.key === choice)) {
+        return finish(400, target, false, t("choice 不在这条卡住评论列出的选项里，没有发评论。", "choice is not among the options this stuck comment lists; no comment was posted."));
+      }
+      body = decisionCommentBody({ key: choice });
+    } else {
+      body = decisionCommentBody({ text });
+    }
+    decide.forge.commentIssue(target, body);
+    posted = true;
+    decide.forge.removeLabel(target, decide.labels.stuck);
+    decide.forge.removeLabel(target, decide.labels.readyForHuman);
+    if (decide.refresh !== undefined) setImmediate(decide.refresh);
+    return finish(200, target, true, t(`决定已发到议题 #${target}，${decide.labels.stuck} / ${decide.labels.readyForHuman} 标签已摘掉。`, `The decision was posted to issue #${target}; the ${decide.labels.stuck} / ${decide.labels.readyForHuman} labels were removed.`));
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    // 评论发出前后分开说（#1004 评审）：发出后摘标签失败时决定已经生效，只差标签要人手动摘。 / Before and after
+    // the comment are told apart (#1004 review): once posted the decision stands, only the labels need removing by hand.
+    if (posted) {
+      return finish(502, target, false, t(`决定评论已发出，标签没摘掉，请手动去掉 ${decide.labels.stuck} / ${decide.labels.readyForHuman}：${message}`, `The decision comment was posted but the labels were not removed; remove ${decide.labels.stuck} / ${decide.labels.readyForHuman} by hand: ${message}`));
+    }
+    return finish(502, target, false, t(`决定没有发出去：${message}`, `The decision was not posted: ${message}`));
+  }
 };
 
 /**
@@ -136,6 +255,19 @@ export async function handleAction(root: string, call: ActionCall, deps: ActionD
   }
   if (call.nonce === undefined || !deps.nonces.take(call.nonce)) {
     return finish(403, "", false, t("一次性 nonce 缺失、无效或已用过，请求被拒。", "The one-time nonce is missing, invalid or already used; the request was refused."));
+  }
+  // 人工决定（#1004）：议题号不合格 400；没接上 decide 依赖（项目配置或身份取不到）503；其余在 handleDecide。
+  // The manual decision (#1004): a malformed issue number 400; decide deps missing (project config or identity
+  // unreadable) 503; the rest lives in handleDecide.
+  if (call.action === "decide") {
+    const target = decodeIssueNumber(call.rawTarget ?? "");
+    if (target === null) {
+      return finish(400, "", false, t("参数格式不对。", "Bad parameter format."));
+    }
+    if (deps.decide === undefined) {
+      return finish(503, target, false, t("控制台没有接上人工决定（项目配置或身份取不到）。", "The console has no manual decision wired up (the project config or the identity is unreadable)."));
+    }
+    return handleDecide(call, deps.decide, target, finish, redact);
   }
   const target: string | null = call.action === "limits-clear" && call.rawTarget === undefined ? "all" : decodeSegment(call.rawTarget ?? "");
   if (target === null) {

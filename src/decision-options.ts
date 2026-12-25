@@ -22,14 +22,14 @@ const BODY_MAX = 20000;
 const FIELD_MAX = 200;
 /** 单行超过这个长度直接不合规（正常选项行最多 ~420 字，千字往上是垃圾或注入填充）。 / A line beyond this is malformed outright (a normal option line tops out around 420 chars; anything near a thousand is garbage or injection padding). */
 const LINE_MAX = 1000;
-/** 自由文本写进评论前截到的长度（写进评论的原文要截断）。 / Free text is clipped to this before it goes into a comment (verbatim text into comments must be clipped). */
-const TEXT_MAX = 2000;
+/** 自由文本写进评论前截到的长度（写进评论的原文要截断；decide 路由校验用同一值，#1004）。 / Free text is clipped to this before it goes into a comment (verbatim text into comments must be clipped; the decide route validates against the same value, #1004). */
+export const TEXT_MAX = 2000;
 /** 选项字母写进评论前截到的长度，正常只有一位。 / The option letter is clipped to this before going into a comment; normally one char. */
 const KEY_MAX = 40;
-/** 选项小节标题：也认英文拼写。 / The options section heading; the English spelling counts too. */
-const HEADING = /^## (?:选项|Options)\s*$/;
-/** 选项字母从 A 起最多到 I（最多 9 项）。 / Option letters run A through I (at most 9 options). */
-const KEYS = "ABCDEFGHI";
+/** 选项小节标题：也认英文拼写（控制台找卡住评论也用它认这条小节，#1004）。 / The options section heading; the English spelling counts too (the console spots the section with it too, #1004). */
+export const OPTIONS_HEADING = /^## (?:选项|Options)\s*$/;
+/** 选项字母从 A 起最多到 I（最多 9 项；控制台 decide 校验 choice 也用它，#1004）。 / Option letters run A through I (at most 9 options; the console's decide checks choice against it too, #1004). */
+export const KEYS = "ABCDEFGHI";
 /** 标题与说明之间的分隔写法。 / Separator spellings between title and note. */
 const SEPARATORS = ["——", "—", "--"] as const;
 
@@ -37,7 +37,7 @@ const SEPARATORS = ["——", "—", "--"] as const;
  * 按 UTF-16 码元截断，末尾劈开代理对时退一位（不可信输入里可能有 emoji 等 4 字节字符）。
  * Clip by UTF-16 code units, backing off one when the cut would split a surrogate pair (untrusted input may carry emoji and other astral chars).
  */
-const clip = (s: string, max: number): string => {
+export const clip = (s: string, max: number): string => {
   const cut = s.slice(0, max);
   const last = cut.charCodeAt(cut.length - 1);
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
@@ -83,7 +83,7 @@ export const parseDecisionOptions = (body: string): DecisionOption[] => {
   // 从后往前找最后一个选项小节标题（标题行本身锚定、线性）。 / Find the last options heading scanning backwards (the heading line is anchored and linear).
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (HEADING.test(lines[i])) {
+    if (OPTIONS_HEADING.test(lines[i])) {
       start = i;
       break;
     }

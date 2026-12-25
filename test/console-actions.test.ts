@@ -1,25 +1,32 @@
-// 控制台写操作（控制台 4，#685）：真实服务上验三道门——无 nonce、nonce 用两次、nonce 过期（注入 now）、
-// Origin 不对或缺失、无 cookie、URL 带 token 的 POST 都回 403 且 .sandcastle/logs/requests 不存在；在跑的交付
-// POST cancel 写出 cancel-<id> 且带 source: "console"；GET 写路由不写文件；limits clear 真的清掉 limits.json
-// 的条目（已过期的条目不算错误）；console-actions.jsonl 每次操作（含被拒的）各一行；拒绝文案有英文。
-// The console's write actions (console 4, #685): on a real server, the three gates — no nonce, a nonce used twice,
-// an expired nonce (injected now), a wrong or missing Origin, no cookie, and a POST with the token in the URL all
-// answer 403 with .sandcastle/logs/requests never created; POSTing cancel of a running delivery writes cancel-<id>
-// with source: "console"; a GET on a write route writes nothing; a limits clear really drops the entry from
-// limits.json (an expired entry is no error); console-actions.jsonl carries one line per action (rejected included);
-// and the rejection copy exists in English.
+// 控制台写操作（控制台 4，#685；#1004 起含人工决定）：真实服务上验三道门——无 nonce、nonce 用两次、nonce 过期
+// （注入 now）、Origin 不对或缺失、无 cookie、URL 带 token 的 POST 都回 403 且 .sandcastle/logs/requests 不存在；
+// 在跑的交付 POST cancel 写出 cancel-<id> 且带 source: "console"；GET 写路由不写文件；limits clear 真的清掉
+// limits.json 的条目（已过期的条目不算错误）；console-actions.jsonl 每次操作（含被拒的）各一行；拒绝文案有英文。
+// 人工决定路由：choice 过三道门后必须能对上最新一条可信作者卡住评论解析出的选项才发评论、摘两个标签、从不加
+// decided；text 去掉 HTML 注释定界符再发；防护（格式、限长、content-type）与 GET /api/stuck 的作者过滤都有锁。
+// The console's write actions (console 4, #685; the manual decision included since #1004): on a real server, the
+// three gates — no nonce, a nonce used twice, an expired nonce (injected now), a wrong or missing Origin, no cookie,
+// and a POST with the token in the URL all answer 403 with .sandcastle/logs/requests never created; POSTing cancel
+// of a running delivery writes cancel-<id> with source: "console"; a GET on a write route writes nothing; a limits
+// clear really drops the entry from limits.json (an expired entry is no error); console-actions.jsonl carries one
+// line per action (rejected included); and the rejection copy exists in English. The decision routes: past the three
+// gates choice must match an option parsed from the latest trusted-author stuck comment before a comment is posted
+// and the two labels removed — never decided; text goes out with the HTML comment delimiters stripped; the guards
+// (format, size cap, content type) and GET /api/stuck's author filter are all locked.
 import { request } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ACTION_LOG_FILE } from "../src/console/actions.ts";
+import { ACTION_LOG_FILE, type DecideDeps } from "../src/console/actions.ts";
 import { startConsole } from "../src/console/server.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
+import type { Forge, ForgeComment } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { readLimits } from "../src/models.ts";
 import { CANCEL_REQUESTS_DIR } from "../src/ops.ts";
+import { DEFAULT_LABELS } from "../src/profile.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 
@@ -40,27 +47,28 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（now 可注入验 nonce 过期），自动登记收尾。 / Starts a server on a random port (now injectable for the nonce-expiry case), registered for teardown. */
-const started = async (o: { root: string; now?: () => number }) => {
+/** 起一个随机端口的服务（now 可注入验 nonce 过期；decide 注入人工决定依赖），自动登记收尾。 / Starts a server on a random port (now injectable for the nonce-expiry case; decide injects the manual-decision deps), registered for teardown. */
+const started = async (o: { root: string; now?: () => number; decide?: DecideDeps }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
 };
 
-/** node:http 的请求（Host / Origin / cookie / nonce 头都可自定义；fetch 会拦其中几个）。 / A request through node:http (the Host / Origin / cookie / nonce headers are all settable; fetch refuses some of them). */
-const rawApi = (port: number, path: string, o: { method?: string; host?: string; cookie?: string; origin?: string; nonce?: string } = {}): Promise<{ status: number | undefined; body: string }> =>
+/** node:http 的请求（Host / Origin / cookie / nonce / content-type 头与请求体都可自定义；fetch 会拦其中几个）。 / A request through node:http (the Host / Origin / cookie / nonce / content-type headers and the body are all settable; fetch refuses some of them). */
+const rawApi = (port: number, path: string, o: { method?: string; host?: string; cookie?: string; origin?: string; nonce?: string; contentType?: string; body?: string } = {}): Promise<{ status: number | undefined; body: string }> =>
   new Promise((resolve, reject) => {
     const headers: Record<string, string> = { host: o.host ?? `127.0.0.1:${port}` };
     if (o.cookie !== undefined) headers.cookie = o.cookie;
     if (o.origin !== undefined) headers.origin = o.origin;
     if (o.nonce !== undefined) headers["x-sandpipe-nonce"] = o.nonce;
+    if (o.contentType !== undefined) headers["content-type"] = o.contentType;
     const req = request({ host: "127.0.0.1", port, path, method: o.method ?? "GET", headers }, (res) => {
       let data = "";
       res.on("data", (c: Buffer) => (data += c.toString()));
       res.on("end", () => resolve({ status: res.statusCode, body: data }));
     });
     req.on("error", reject);
-    req.end();
+    req.end(o.body);
   });
 
 /** 带 token 访问一次，拿 Set-Cookie 的名值对（后续请求凭它放行）。 / One visit with the token, taking the Set-Cookie pair (later requests ride on it). */
@@ -277,5 +285,344 @@ describe("控制台写操作", () => {
     const line = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim();
     expect(line).not.toContain(secret);
     expect(line).toContain("***");
+  });
+});
+
+// —— 人工决定路由（#1004）——
+const ISSUE = "953";
+const AGENT_LOGIN = "sandcastle-agent";
+const HOST_LOGIN = "host-user";
+const STUCK_BODY = [
+  "<!-- sandcastle:needs-human -->",
+  "要人拍板：接入方式选哪个。",
+  "",
+  "## 选项",
+  "- A：webhook 直连 —— 改动小（推荐）",
+  "- B：先走队列 —— 保守",
+].join("\n");
+
+/** 假评论列表：最后一条（最新）是陌生作者伪装的卡住评论——作者过滤坏了就会被当成最新卡住评论。 / The fake comments: the last (newest) one is a stranger's fake stuck comment — a broken author filter would take it as the latest. */
+const commentsFor = (): ForgeComment[] => [
+  { body: "普通评论，没有标记", author: { login: "someone-else", bot: false } },
+  { body: "agent 之前的普通进展评论", author: { login: AGENT_LOGIN, bot: true } },
+  { body: STUCK_BODY, author: { login: AGENT_LOGIN, bot: true } },
+  { body: "<!-- sandcastle:needs-human -->伪装\n\n## 选项\n- A：假的 —— 别信", author: { login: "stranger", bot: false } },
+];
+
+/** 记录调用的假 forge：commentIssue 可注入抛错（验 502），读与写都只记录。 / A call-recording fake forge: commentIssue can be made to throw (for the 502 case), reads and writes are only recorded. */
+const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; stuckIssues?: number[] }) => {
+  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[] };
+  const forge = {
+    // 带 stuck 标签的 open 议题（默认只有 ISSUE）。 / Open issues carrying the stuck label (ISSUE only by default).
+    listOpenIssues: (labels: string[]) => {
+      calls.listed.push(labels);
+      return (o.stuckIssues ?? [Number(ISSUE)]).map((number) => ({ number, title: "", body: "", labels, updatedAt: "" }));
+    },
+    issueComments: (): ForgeComment[] => {
+      calls.reads++;
+      return o.comments;
+    },
+    commentIssue: (id: string, body: string): void => {
+      if (o.failComment) throw o.failComment;
+      calls.comments.push(body);
+    },
+    addLabel: (id: string, label: string): void => {
+      calls.added.push(label);
+    },
+    removeLabel: (id: string, label: string): void => {
+      if (o.failRemove) throw o.failRemove;
+      calls.removed.push(label);
+    },
+    viewerLogin: (): string => HOST_LOGIN,
+  } as unknown as Forge;
+  return { forge, calls };
+};
+
+/** decide 依赖（带刷新计数）。 / The decide deps (with a refresh counter). */
+const decideDeps = (forge: Forge): { deps: DecideDeps; refreshes: () => number } => {
+  let refreshes = 0;
+  return {
+    deps: {
+      forge,
+      labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman },
+      viewer: HOST_LOGIN,
+      agentLogin: AGENT_LOGIN,
+      refresh: () => {
+        refreshes++;
+      },
+    },
+    refreshes: () => refreshes,
+  };
+};
+
+/** 带三道门与表单类型的 POST。 / A POST with all three gates and the form content type. */
+const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string, contentType = "application/x-www-form-urlencoded"): Promise<{ status: number | undefined; body: string }> =>
+  rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, contentType, body });
+
+/** 断言一次 decide 回 409：只读了 stuck 标签列表，没发评论、没动标签、没刷新，日志一行 ok:false。 / Asserts one decide answers 409: only the stuck-label listing was read, nothing posted, no label touched, no refresh, one ok:false log line. */
+const expectConflict = async (k: { comments: ForgeComment[]; stuckIssues?: number[]; form: string }): Promise<void> => {
+  const root = tempDir();
+  const { forge, calls } = fakeDecideForge({ comments: k.comments, stuckIssues: k.stuckIssues });
+  const { deps, refreshes } = decideDeps(forge);
+  const c = await started({ root, decide: deps });
+  const cookie = await cookieFor(c);
+  const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), k.form);
+  expect(r.status, k.form).toBe(409);
+  expect((JSON.parse(r.body) as { ok: boolean }).ok).toBe(false);
+  expect(calls.listed).toEqual([[DEFAULT_LABELS.stuck]]);
+  expect(calls.comments).toEqual([]);
+  expect(calls.removed).toEqual([]);
+  expect(calls.added).toEqual([]);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(refreshes()).toBe(0);
+  const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+  expect(lines).toEqual([expect.objectContaining({ action: "decide", target: ISSUE, ok: false })]);
+};
+
+describe("人工决定路由（#1004）", () => {
+  it("choice=B 过三道门后发决定评论、摘 stuck / ready-for-human、从不加 decided；成功后立即刷新待办；日志记一行 decide（验收标准 1）", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps, refreshes } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(true);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    expect(calls.removed).toEqual([DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]);
+    // 从不加 sandcastle:decided——评论以宿主机身份发出，标签状态机不能被控制台改写。 / Never adds
+    // sandcastle:decided — the comment goes out under the host identity, the label state machine must stay
+    // untouched by the console.
+    expect(calls.added).toEqual([]);
+    // 成功后 setImmediate 触发待办面板刷新。 / On success setImmediate fires the to-do panel's refresh.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(refreshes()).toBe(1);
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ action: "decide", target: ISSUE, ok: true });
+  });
+
+  it("agentLogin 配置不带 [bot] 后缀、卡住评论作者是 name[bot]：choice=B 照样认（同 src/main.ts 的 agentLogins）", async () => {
+    const root = tempDir();
+    const comments = commentsFor().map((c) => (c.author.login === AGENT_LOGIN ? { ...c, author: { login: `${AGENT_LOGIN}[bot]`, bot: true } } : c));
+    const { forge, calls } = fakeDecideForge({ comments });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(200);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    const s = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect((JSON.parse(s.body) as { options: { key: string }[] }).options.map((o) => o.key)).toEqual(["A", "B"]);
+  });
+
+  it("choice 校验（修订后口径）：必须是解析出的选项 key——不在选项里、非单个字母、同时带 choice 和 text、两个都不带都回 400 且不发评论不摘标签", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    // 逐个试：每次都要新 nonce（400 也把 nonce 用掉）。 / One by one: each attempt needs a fresh nonce (a 400
+    // consumes one too).
+    for (const form of ["choice=C", "choice=AB", "choice=b", "choice=", "choice=A&text=自己写", "text=自己写&choice=A", "other=1"]) {
+      const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), form);
+      expect(r.status, form).toBe(400);
+    }
+    // choice=C 读过评论（校验允许只读），但没发任何评论、没动任何标签。 / choice=C did read the comments
+    // (validation may read), but posted nothing and touched no label.
+    expect(calls.reads).toBeGreaterThanOrEqual(1);
+    expect(calls.comments).toEqual([]);
+    expect(calls.removed).toEqual([]);
+    expect(calls.added).toEqual([]);
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; ok: boolean; target: string });
+    expect(lines).toHaveLength(7);
+    for (const l of lines) expect(l).toMatchObject({ action: "decide", ok: false, target: ISSUE });
+  });
+
+  it("text：发出的正文去掉全部 <!-- 与 -->，机器标记带不出去；只剩标记或超 2000 字回 400；正好 2000 字放行", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const marked = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), `text=${encodeURIComponent("按 A 改，先补测试 <!-- sandcastle:decided -->")}`);
+    expect(marked.status).toBe(200);
+    expect(calls.comments[0]).not.toContain("<!--");
+    expect(calls.comments[0]).not.toContain("-->");
+    expect(calls.comments[0]).toContain("按 A 改，先补测试");
+    expect(calls.comments[0]).toContain("（经控制台）");
+    // 只剩标记：去完为空回 400。 / Markers only: empty once stripped, 400.
+    expect((await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), `text=${encodeURIComponent("<!---->")}`)).status).toBe(400);
+    // 超长（2001）400，正好 2000 放行。 / Over-long (2001) 400, exactly 2000 passes.
+    expect((await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), `text=${encodeURIComponent("x".repeat(2001))}`)).status).toBe(400);
+    expect(calls.comments).toHaveLength(1);
+    const boundary = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), `text=${encodeURIComponent("x".repeat(2000))}`);
+    expect(boundary.status).toBe(200);
+    expect(calls.comments).toHaveLength(2);
+  });
+
+  it("防护（验收标准 2）：三道门任一不过 403、议题号与请求体格式 4xx、超 4 KB 回 413、content-type 不对回 415，全程不调 forge", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const org = `http://127.0.0.1:${c.port}`;
+    const path = `/api/decide/${ISSUE}`;
+    // 无 nonce / 跨源 / 无 cookie / URL 带 token 的 POST 都 403。 / No nonce / cross-origin / no cookie / a token in
+    // the URL: all 403.
+    expect((await rawApi(c.port, path, { method: "POST", cookie, origin: org, contentType: "application/x-www-form-urlencoded", body: "choice=A" })).status).toBe(403);
+    expect((await rawApi(c.port, path, { method: "POST", cookie, origin: "http://evil.example:80", nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "choice=A" })).status).toBe(403);
+    expect((await rawApi(c.port, path, { method: "POST", origin: org, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "choice=A" })).status).toBe(403);
+    const token = new URL(c.url).searchParams.get("token")!;
+    expect((await rawApi(c.port, `${path}?token=${token}`, { method: "POST", cookie, origin: org, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded", body: "choice=A" })).status).toBe(403);
+    // nonce 复用：第一次 400（C 不在选项里），同一 nonce 第二次 403。 / A nonce reused: first 400 (C is not among
+    // the options), the same nonce a second time 403.
+    const n = await nonceOf(c, cookie);
+    expect((await postForm(c, cookie, path, n, "choice=C")).status).toBe(400);
+    expect((await postForm(c, cookie, path, n, "choice=A")).status).toBe(403);
+    // 议题号不合格式：非数字、超 9 位、坏编码都 400。 / Bad issue numbers: not digits, over 9 digits, broken
+    // encoding — all 400.
+    expect((await postForm(c, cookie, "/api/decide/abc", await nonceOf(c, cookie), "choice=A")).status).toBe(400);
+    expect((await postForm(c, cookie, "/api/decide/1234567890", await nonceOf(c, cookie), "choice=A")).status).toBe(400);
+    expect((await postForm(c, cookie, "/api/decide/%C3", await nonceOf(c, cookie), "choice=A")).status).toBe(400);
+    // 请求体超过 4 KB 回 413；content-type 不是表单回 415。 / A body over 4 KB 413; a non-form content type 415.
+    expect((await postForm(c, cookie, path, await nonceOf(c, cookie), `choice=A&pad=${"x".repeat(5000)}`)).status).toBe(413);
+    expect((await postForm(c, cookie, path, await nonceOf(c, cookie), "choice=A", "text/plain")).status).toBe(415);
+    // 没发过评论、没动过标签；唯一一次读是 choice=C 那次校验读（只读、允许）。 / Nothing posted, no label
+    // touched; the only read is the choice=C validation read (read-only, allowed).
+    expect(calls.reads).toBe(1);
+    expect(calls.comments).toEqual([]);
+    expect(calls.removed).toEqual([]);
+    // 日志只记进了 handleAction 的 7 次尝试（无 cookie、token 进 URL、413、415 在鉴权层 / serveAction 就拒了，
+    // 不进 handleAction 的 finish）；门拒的 target 记空串，校验拒的记议题号。 / The log carries only the 7 attempts
+    // that reached handleAction (no-cookie, token-in-URL, 413 and 415 are refused in the auth layer / serveAction,
+    // before handleAction's finish); gate rejections log an empty target, validation ones the issue number.
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(7);
+    expect(lines.map((l) => l.target)).toEqual(["", "", ISSUE, "", "", "", ""]);
+    for (const l of lines) expect(l).toMatchObject({ action: "decide", ok: false });
+  });
+
+  it("forge 抛错回 502、消息已脱敏，评论发不出去就不摘标签（验收标准 2）", async () => {
+    const root = tempDir();
+    const secret = "hush-run-258val";
+    registerSecret(secret);
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor(), failComment: new Error(`gh api failed: ${secret}`) });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=A");
+    expect(r.status).toBe(502);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).not.toContain(secret);
+    expect(out.message).toContain("***");
+    // 评论没发出去，标签一个都没摘。 / No comment went out, no label was removed.
+    expect(calls.removed).toEqual([]);
+    const line = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim();
+    expect(line).not.toContain(secret);
+  });
+
+  it("议题没有 stuck 标签回 409（kobe4cn PR 意见）：text 与 choice 都不发评论不摘标签，日志照记 ok:false", async () => {
+    await expectConflict({ comments: commentsFor(), stuckIssues: [1], form: `text=${encodeURIComponent("就按 A")}` });
+    await expectConflict({ comments: commentsFor(), stuckIssues: [], form: "choice=A" });
+  });
+
+  it("没有可信作者的卡住评论回 409（只有陌生作者伪装的不算）：text 也不发", async () => {
+    await expectConflict({ comments: commentsFor().filter((c) => c.body !== STUCK_BODY), form: `text=${encodeURIComponent("就按 A")}` });
+  });
+
+  it("卡住评论之后已有可信作者的决定评论回 409：中英两种文案都认，choice 与 text 都不再发", async () => {
+    await expectConflict({ comments: [...commentsFor(), { body: "Decision: A (via console)", author: { login: HOST_LOGIN, bot: false } }], form: "choice=B" });
+    await expectConflict({ comments: [...commentsFor(), { body: "决定：先补测试（经控制台）", author: { login: HOST_LOGIN, bot: false } }], form: `text=${encodeURIComponent("再来一次")}` });
+  });
+
+  it("卡住评论之前的旧决定评论不算数：再次卡住后照样能决定", async () => {
+    const root = tempDir();
+    const comments = [{ body: "决定：A（经控制台）", author: { login: HOST_LOGIN, bot: false } }, ...commentsFor()];
+    const { forge, calls } = fakeDecideForge({ comments });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    expect((await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B")).status).toBe(200);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+  });
+
+  it("评论已发出、摘标签抛错：回 502 且写明「决定评论已发出」，commentIssue 恰好一次；英文同样分开说", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor(), failRemove: new Error("gh label failed") });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(502);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain("已发出");
+    expect(out.message).not.toContain("没有发出去");
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    setTermLanguage("en", {});
+    const r2 = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r2.status).toBe(502);
+    expect((JSON.parse(r2.body) as { message: string }).message).toContain("was posted");
+  });
+
+  it("没接上 decide（项目配置或身份取不到）：decide 回 503、stuck 回 503，都不碰 forge", async () => {
+    const root = tempDir();
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const n = await nonceOf(c, cookie);
+    expect((await postForm(c, cookie, `/api/decide/${ISSUE}`, n, "choice=A")).status).toBe(503);
+    expect((await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie })).status).toBe(503);
+  });
+
+  it("GET /api/stuck：只取可信作者的最新一条卡住评论（陌生作者的标记评论不采信），reason 去标记行、options 解析；议题号不合格 400、无 cookie 401、POST 405、forge 抛错 502（验收标准 3）", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect(r.status).toBe(200);
+    const stuck = JSON.parse(r.body) as { reason: string; options: { key: string; title: string; note: string }[] };
+    expect(stuck.reason).toContain("要人拍板：接入方式选哪个。");
+    expect(stuck.reason).not.toContain("sandcastle:needs-human");
+    expect(stuck.options).toEqual([
+      { key: "A", title: "webhook 直连", note: "改动小（推荐）" },
+      { key: "B", title: "先走队列", note: "保守" },
+    ]);
+    // 议题号不合格式 400；无 cookie 401（读路由）；POST 到读路由 405。 / Bad issue numbers 400; no cookie 401 (a
+    // read route); POST to a read route 405.
+    expect((await rawApi(c.port, "/api/stuck/abc", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/stuck/%C3", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, `/api/stuck/${ISSUE}`, {})).status).toBe(401);
+    expect((await rawApi(c.port, `/api/stuck/${ISSUE}`, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
+    expect(calls.reads).toBe(1);
+    // forge 抛错回 502。 / A throwing forge 502.
+    const boom = fakeDecideForge({ comments: [] });
+    (boom.forge as unknown as { issueComments: () => ForgeComment[] }).issueComments = () => {
+      throw new Error("gh api comments failed");
+    };
+    const { deps: boomDeps } = decideDeps(boom.forge);
+    const c2 = await started({ root: tempDir(), decide: boomDeps });
+    expect((await rawApi(c2.port, `/api/stuck/${ISSUE}`, { cookie: await cookieFor(c2) })).status).toBe(502);
+  });
+
+  it("文案分两路：终端语言 en 时响应 message 是英文，评论正文仍按项目语言（SANDPIPE_LANG=zh）是中文", async () => {
+    setTermLanguage("en", {});
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(200);
+    expect((JSON.parse(r.body) as { message: string }).message).toContain(`The decision was posted to issue #${ISSUE}`);
+    // 评论正文跟项目语言（i18n 的 messages()），不跟终端语言。 / The comment body follows the project language
+    // (i18n's messages()), not the terminal language.
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
   });
 });
