@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 控制台二期 A1（#1003，ADR 0020「选项写成固定格式」）：卡住评论的选项改成固定格式——prep 结果 3 / 4 与 implement「必须停下」在有可选项时于评论末尾另起 `## 选项` 小节、逐行列出 `- A：标题 —— 一句说明`（prompts/prep.md、prompts/implement.md，needs-human 标记与占位符不动）；新模块 `src/decision-options.ts`：`parseDecisionOptions` 从评论正文解析选项（正文截 20000 字符、只认连续的选项行，任一行不合规整体返回空数组，控制台据此退回文本框）、`decisionCommentBody` 出 `决定：X（经控制台）` 的决定评论正文（中英文案进 i18n）；`/api/stuck`、`/api/decide` 入口由 #1004 接上（closes #1003）
 - 术语统一（3/9）：中文语境的「票」改成「议题」——prompts/ 全部提示词、prep skill 与 hook 的两份副本（claude/ 与 .claude/）、.sandcastle/ 的注释与示例、scripts/acceptance/ 验收脚本、package.json 的 description，以及注入小节标题与提示词引用的同步改名（`### 票`→`### 议题`、`### 引用的票`→`### 引用的议题`、`### 关联的票`→`### 关联的议题`，src/review-context.ts / src/accept-session.ts / src/handoff.ts），相关测试断言同步，并各加一条「提示词引用的小节名与注入输出一致」的锁一致性用例。英文文案、标识符、文件名、配置键、标签名、CLI 参数不动；纯文案变化，不改任何行为（closes #976）
 - 中文文档术语统一（ADR 0020，#975 拆出）：DEVELOPMENT.md、README.zh-CN.md、docs/onboarding-checklist.zh-CN.md、docs/team-guide.zh-CN.md 中文语境的「票」换叫「议题」（子议题、父议题、拆议题、议题号、议题类型等组合词一并换），英文手册与英文文案不动；132 行原地替换、不增删行，中英手册结构由 `test/docs-i18n.test.ts` 锁住（closes #983）
 

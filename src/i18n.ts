@@ -113,6 +113,10 @@ const zh = {
   decisions: (n: number, issueId: string, label: string) =>
     `## 代拍板\n\nagent 按「必须停下 / 可以代拍板」的规则自己定了 ${n} 个设计决定，请事后确认（不同意就在 issue 上回复，确认后去掉 #${issueId} 的 \`${label}\`）：`,
   decisionN: (n: number) => `第 ${n} 个`,
+  // 控制台人工决定评论的正文（#1003，ADR 0020；decision-options.ts 的 decisionCommentBody 拼）
+  // Body of the console's decision comment (#1003, ADR 0020; built by decisionCommentBody in decision-options.ts)
+  decideOption: (key: string) => `决定：${key}（经控制台）`,
+  decideText: (text: string) => `决定：${text}（经控制台）`,
   reopened: "收到打回，这个议题重新进入 Sandcastle：implementer 会先处理这个 PR 上的意见。",
   flakyTicketsOpened: (tickets: string) => `门槛里的偶发失败已新建议题：${tickets}`,
   flakyDeferred: (files: string) =>
@@ -639,6 +643,8 @@ const en: Messages = {
   decisions: (n, issueId, label) =>
     `## Decisions made by the agent\n\nThe agent made ${n} design decision(s) itself under the “must stop / may decide” rules. Please confirm them (reply on the issue if you disagree; once confirmed, remove \`${label}\` from #${issueId}):`,
   decisionN: (n) => `Decision ${n}`,
+  decideOption: (key) => `Decision: ${key} (via console)`,
+  decideText: (text) => `Decision: ${text} (via console)`,
   reopened: "Changes requested; this ticket is back in Sandcastle. The implementer will address the feedback on this PR first.",
   flakyTicketsOpened: (tickets) => `Opened tickets for flaky failures in the gate: ${tickets}`,
   flakyDeferred: (files) =>
