@@ -790,7 +790,15 @@ function createRunner(deps: RunnerSetupDeps, proj: GitLabProject): { id: string;
   registerSecret(token);
   const id = idText(obj?.id);
   if (!/^\d+$/.test(id)) {
-    throw new Error(t("建 Runner 的返回里没有纯数字的 id（注册失败时要靠它回收），按失败处理（返回原文没打印）。", "the create-runner response carries no digits-only id (the cleanup after a failed registration needs it); failing (its raw text isn't printed)."));
+    // 令牌已拿到、GitLab 上已多出一个 Runner，可没有 id 就没法自动回收：写明怎么手动删，不留孤儿。
+    // The token came back, so GitLab now has a new runner, but without an id it can't be cleaned up automatically:
+    // spell out how to delete it by hand instead of leaving an orphan.
+    throw new Error(
+      t(
+        `建 Runner 的返回里没有纯数字的 id，按失败处理、不注册（返回原文没打印）。GitLab 上已建出一个 Runner、但拿不到它的 id，请到项目设置 → CI/CD → Runners 里手动删掉标签为 ${TAG} 的新 Runner。`,
+        `the create-runner response carries no digits-only id; failing without registering (its raw text isn't printed). GitLab has already created a runner but its id is unavailable — delete the new runner tagged ${TAG} by hand under the project's Settings → CI/CD → Runners.`,
+      ),
+    );
   }
   return { id, token };
 }

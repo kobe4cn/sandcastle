@@ -478,6 +478,35 @@ describe("runner setup", () => {
     }
   });
 
+  it("POST 成功拿到 glrt- 令牌但 id 不是纯数字：错误里指路手动删除 sandpipe 标签的新 Runner，不注册、不带出令牌", async () => {
+    const routes = happyRoutes();
+    routes.find((r) => r.args === "api --method POST user/runners")!.out = [JSON.stringify({ token: TOKEN, id: "abc" })];
+    const { deps, calls, logs } = baseDeps(routes);
+    const err = await setupRunner({ yes: true }, deps).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toContain("CI/CD → Runners");
+    expect(err?.message).toContain("sandpipe");
+    expect(err?.message).toContain("手动");
+    expect(err?.message).not.toContain(TOKEN);
+    expect(logs.join("\n")).not.toContain(TOKEN);
+    expect(calls.some((c) => c.args.includes("register"))).toBe(false);
+    expect(calls.some((c) => c.args.includes("DELETE"))).toBe(false);
+
+    setTermLanguage("en", {});
+    const routesEn = happyRoutes();
+    routesEn.find((r) => r.args === "api --method POST user/runners")!.out = [JSON.stringify({ token: TOKEN, id: "abc" })];
+    const en = baseDeps(routesEn);
+    const errEn = await setupRunner({ yes: true }, en.deps).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(errEn?.message).toContain("CI/CD → Runners");
+    expect(errEn?.message).toContain("delete");
+    expect(errEn?.message).not.toContain(TOKEN);
+  });
+
   it("glab 的返回解析失败或形状不对时明确报错：项目返回坏 JSON、id 非纯数字、列表不是数组、列表元素缺 status", async () => {
     const cases: { name: string; routes: Route[] }[] = [
       { name: "项目返回坏 JSON", routes: happyRoutes().map((r) => (r.args === "api projects/:id" ? { ...r, out: ["not json"] } : r)) },
