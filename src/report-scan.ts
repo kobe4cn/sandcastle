@@ -3,8 +3,9 @@
 // 等不在 HTML 里）和脱敏没覆盖的文本（href / src 是路径、不过脱敏）。HTML 里的值经过 escapeHtml，原值含
 // & < > " ' 时直接扫原值会漏，所以 HTML 原值和转义后的值各扫一遍。只改报告模块：不动 collectBrowserCheck 的
 // 落盘、不碰清单 sha256 证据链（ADR 0005）。已知原值三处来源：credentialUniverse() 列的键（.sandcastle/.env
-// 有值的键 + 两个 Claude 键）、CLAUDE_CREDENTIALS、通知 webhook——webhook 键写死 SANDPIPE_NOTIFY_WEBHOOK
-// （报告不读项目配置，项目自定义了 notify.env 的键这一项会漏，文档已注明）；agentApp 现签的临时 token 离线
+// 有值的键 + 两个 Claude 键）、CLAUDE_CREDENTIALS、通知目标的键——knownNotifySecrets 认全部目标的键
+// （notifyEnvKeys(project.notify)，#1043：每个键经 readNotifyUrl 读 .env 或宿主机同名变量、键名照各自变量名报，
+// 读不到项目配置时由调用方退回默认键 SANDPIPE_NOTIFY_WEBHOOK）；agentApp 现签的临时 token 离线
 // 拿不到，不在来源里。少于 8 个字符的值跳过（与 redact.ts 的阈值一致）。终端、报告、ScanSummary 里只出现
 // 键名，不出现值。
 // The report's credential scan (S11c, #288, parent #214's decision 3A): the backstop before `sandpipe report` writes
@@ -15,12 +16,14 @@
 // with both the raw and the escaped value. This touches the report module only: collectBrowserCheck's persistence is
 // untouched and neither is the manifest sha256 evidence chain (ADR 0005). Known values come from three places: the keys
 // credentialUniverse() lists (the valued keys of .sandcastle/.env + the two Claude keys), CLAUDE_CREDENTIALS, and the
-// notification webhook — the webhook key is hardcoded as SANDPIPE_NOTIFY_WEBHOOK (the report reads no project config,
-// so a project with a custom notify.env key is a known gap, noted in the docs); the agentApp's freshly minted tokens
-// are unavailable offline and aren't a source. Values under 8 characters are skipped (the same threshold as redact.ts).
-// Only key names ever reach the terminal, the report or a ScanSummary — never values.
+// push targets' keys — knownNotifySecrets recognizes every target's key (notifyEnvKeys(project.notify), #1043: each key
+// reads its value through readNotifyUrl from .env or the same-named host variable and reports under its own name, with
+// the caller falling back to the default key SANDPIPE_NOTIFY_WEBHOOK when no project config is readable); the agentApp's
+// freshly minted tokens are unavailable offline and aren't a source. Values under 8 characters are skipped (the same
+// threshold as redact.ts). Only key names ever reach the terminal, the report or a ScanSummary — never values.
 import { readFileSync } from "node:fs";
-import { CLAUDE_CREDENTIALS } from "./models.ts";
+import { CLAUDE_CREDENTIALS, credentialUniverse, sandcastleEnv } from "./models.ts";
+import { readNotifyUrl } from "./notify.ts";
 import { MIN_SECRET_LEN } from "./redact.ts";
 import { escapeHtml } from "./report.ts";
 
@@ -50,6 +53,35 @@ export function knownSecrets(env: Record<string, string>, keys: readonly string[
     .filter(([, value]) => value.length >= MIN_SECRET_LEN)
     .map(([key, value]) => ({ key, value }))
     .sort((a, b) => (a.key < b.key ? -1 : 1));
+}
+
+/**
+ * 已知凭据并认全部通知目标的键（#1043）：keys 的每个键经 readNotifyUrl 读值（.sandcastle/.env 优先、退宿主机同名
+ * 变量），键名照各自的变量名报、不再都折进 SANDPIPE_NOTIFY_WEBHOOK；env 与 sandcastleEnv() 合并后一起查（同一键
+ * 两处读到的值相同，不重复）。keys 由调用方按 notifyEnvKeys(project.notify) 给，读不到项目配置时给
+ * ["SANDPIPE_NOTIFY_WEBHOOK"]。root 是读 .sandcastle/.env 的项目根。report（sandpipe report）和控制台脱敏
+ * （console/redact.ts）共用这一份组装。
+ * Known credentials extended to recognize every push target's key (#1043): each key in keys reads its value through
+ * readNotifyUrl (.sandcastle/.env first, falling back to the same-named host variable) and reports under its own
+ * variable name instead of folding into SANDPIPE_NOTIFY_WEBHOOK; env merges with sandcastleEnv() for the lookup (the
+ * same key reads the same value in both places, no duplication). The caller passes keys from
+ * notifyEnvKeys(project.notify), or ["SANDPIPE_NOTIFY_WEBHOOK"] when no project config is readable. root is the project
+ * root whose .sandcastle/.env is read. Shared by report (sandpipe report) and the console's redaction
+ * (console/redact.ts).
+ */
+export function knownNotifySecrets(root: string, keys: readonly string[]): Secret[] {
+  return knownSecrets(
+    {
+      ...sandcastleEnv(),
+      ...Object.fromEntries(
+        keys.flatMap((k): [string, string][] => {
+          const v = readNotifyUrl(k, root);
+          return v === undefined ? [] : [[k, v]];
+        }),
+      ),
+    },
+    [...credentialUniverse(), ...keys],
+  );
 }
 
 /**

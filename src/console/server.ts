@@ -28,7 +28,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, type ActionName, type DecideDeps } from "./actions.ts";
 import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
-import { consoleRedactor } from "./redact.ts";
+import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { repoWebBase } from "./queue-panel.ts";
@@ -36,6 +36,7 @@ import { todoPanel, type TodoState } from "./todo-panel.ts";
 import { sandcastleEnv } from "../models.ts";
 import type { Forge } from "../forge.ts";
 import { loadProject, type Project } from "../profile.ts";
+import { notifyEnvKeys } from "../notify-targets.ts";
 import { redactingForge } from "../redact.ts";
 import { rawScope, resolveScope, type Scope } from "../scope.ts";
 import { newToken } from "../sandbox/preview.ts";
@@ -465,6 +466,12 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // shows — and the server still starts.
   let loading: Promise<Project> | null = null;
   const loadOnce = (): Promise<Project> => (loading ??= loadProject());
+  // 脱敏扫的通知键（#1043）：配置读到就把全部目标的键注入 setConsoleNotifyKeys（后续 consoleRedactor 的所有
+  // 调用点都生效），读不到保留默认键 SANDPIPE_NOTIFY_WEBHOOK，服务照常起。
+  // The redaction scan's notify keys (#1043): with the config readable, inject every target's key into
+  // setConsoleNotifyKeys (every later consoleRedactor call site picks it up); the default key
+  // SANDPIPE_NOTIFY_WEBHOOK stays when it isn't, and the server still starts.
+  await loadOnce().then((p) => setConsoleNotifyKeys(notifyEnvKeys(p.notify)), () => {});
   const panel = await todoPanelFor(root, { loadProject: loadOnce });
   let maxParallel: number | null = null;
   // 人工决定的依赖（#1004）：forge 过控制台脱敏，viewer 在启动时解析一次（失败就不给 decide，两条路由都回
