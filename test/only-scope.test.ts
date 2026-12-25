@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -87,6 +87,38 @@ describe("writeOnlyAtomic（#1058：only.txt 的原子写）", () => {
       const path = join(dir, "sub", "only.txt");
       writeOnlyAtomic(path, "12\n");
       expect(readFileSync(path, "utf8")).toBe("12\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("临时路径已存在（比如别人预先放好的符号链接）时独占创建失败：报错、链接指向的文件原样、链接本身不动", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandpipe-only-scope-"));
+    try {
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "别动我\n");
+      const path = join(dir, "only.txt");
+      // 固定后缀注入让临时路径可预测，先在它上面放一个符号链接。 / The fixed suffix injection makes the temp
+      // path predictable so a symlink can be planted there first.
+      symlinkSync(victim, `${path}.tmp-${process.pid}-fixed`);
+      expect(() => writeOnlyAtomic(path, "12\n", "fixed")).toThrow();
+      expect(readFileSync(victim, "utf8")).toBe("别动我\n");
+      expect(existsSync(path)).toBe(false);
+      // 链接本身还在：独占创建没写成、也没把不是我们建的路径清掉。 / The link itself survives: the exclusive
+      // create never succeeded and never removed a path we did not create.
+      expect(existsSync(`${path}.tmp-${process.pid}-fixed`)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("写失败（rename 提交不了，目标是目录）后不留 .tmp- 临时文件，目录里原有内容不动", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandpipe-only-scope-"));
+    try {
+      const target = join(dir, "only.txt");
+      mkdirSync(target);
+      expect(() => writeOnlyAtomic(target, "12\n")).toThrow();
+      expect(readdirSync(dir)).toEqual(["only.txt"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
