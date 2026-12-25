@@ -407,6 +407,7 @@ the span, the script appends the list) and the saved toast; no {n} placeholders.
 <span id="sc-state-env-broken" hidden>${label("环境变量 SANDCASTLE_ONLY 里的名字认不出：先在终端修正它，或在这里保存一份名单接手。", "The SANDCASTLE_ONLY environment variable holds names that cannot be parsed: fix it in your terminal first, or save a list here to take over.")}</span>
 <span id="sc-state-none" hidden>${label("当前不限范围（没有 only.txt）。", "Currently unrestricted (no only.txt).")}</span>
 <span id="sc-narrow" hidden>${label("这次保存会从不限范围收窄为 {N} 个议题。", "This save narrows the scope from unrestricted to {N} issues.")}</span>
+<span id="sc-narrow-one" hidden>${label("这次保存会从不限范围收窄为 1 个议题。", "This save narrows the scope from unrestricted to 1 issue.")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -945,7 +946,8 @@ var SC = {
   stateEnv: label("sc-state-env"),
   stateEnvBroken: label("sc-state-env-broken"),
   stateNone: label("sc-state-none"),
-  narrow: label("sc-narrow")
+  narrow: label("sc-narrow"),
+  narrowOne: label("sc-narrow-one")
 };
 // kind → 通知级别（§9：needs-triage 归提醒级；认不出的 kind 也按提醒处理）。无原型对象：键来自快照。
 // kind → notification level (§9: needs-triage sits at reminder; unknown kinds count as reminders too). A
@@ -2076,9 +2078,10 @@ function openScope() {
   var diff = document.getElementById("sc-diff");
   var parts = [];
   // 不限范围收窄成 N 个议题这句放差异区第一行；{N} 照 att 的占位写法替换。 / The "narrows from unrestricted to
-  // N issues" sentence takes the diff block's first line; {N} replaces like att's placeholder.
+  // N issues" sentence takes the diff block's first line; {N} replaces like att's placeholder. 只勾一个用单数句
+  // （英文不写 1 issues）。 / One ticked uses the singular sentence (no "1 issues" in English).
   if (settingsSource === "none" || (settingsSource === "file" && settingsOnly !== null && settingsOnly.length === 0)) {
-    parts.push(SC.narrow.replace("{N}", String(picked.length)));
+    parts.push(picked.length === 1 ? SC.narrowOne : SC.narrow.replace("{N}", String(picked.length)));
   }
   if (adds.length > 0) parts.push(SC.diffAdd + scopeNames(adds));
   if (drops.length > 0) parts.push(SC.diffDrop + scopeNames(drops));

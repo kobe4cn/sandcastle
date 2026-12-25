@@ -636,6 +636,7 @@ describe("startConsole", () => {
     expect(page).toContain('<span id="sc-state-env-broken" hidden>环境变量 SANDCASTLE_ONLY 里的名字认不出：先在终端修正它，或在这里保存一份名单接手。</span>');
     expect(page).toContain('<span id="sc-state-none" hidden>当前不限范围（没有 only.txt）。</span>');
     expect(page).toContain('<span id="sc-narrow" hidden>这次保存会从不限范围收窄为 {N} 个议题。</span>');
+    expect(page).toContain('<span id="sc-narrow-one" hidden>这次保存会从不限范围收窄为 1 个议题。</span>');
     // 弹窗照 pause-dlg 的 class 组合：原生 <dialog>、后果说明、差异行、错误行、按钮组；初始焦点在「取消」。
     // / The dialog mirrors pause-dlg's class set: a native <dialog>, the consequence sentence, the diff line,
     // the error line and the buttons; initial focus on "Cancel".
@@ -706,7 +707,9 @@ describe("startConsole", () => {
     expect(page).toContain('document.getElementById("scope-save").disabled = scopeChecked().length === 0;');
     // 从不限范围收窄时确认框第一行写明（评审意见 3）。 / Narrowing from unrestricted names itself on the dialog's
     // first line (review note 3).
-    expect(page).toContain('parts.push(SC.narrow.replace("{N}", String(picked.length)));');
+    // 只勾一个用单数句（英文 1 issues 单复数不对）。 / One ticked uses the singular sentence.
+    expect(page).toContain('parts.push(picked.length === 1 ? SC.narrowOne : SC.narrow.replace("{N}", String(picked.length)));');
+    expect(page).toContain('narrowOne: label("sc-narrow-one")');
     // 进设置页才拉数据（route() 里挂 settings 键）。 / Data loads only when entering the route (keyed on
     // settings inside route()).
     expect(page).toContain('if (key === "settings") loadSettings();');
@@ -737,6 +740,8 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="sc-state-env-broken" hidden>The SANDCASTLE_ONLY environment variable holds names that cannot be parsed: fix it in your terminal first, or save a list here to take over.</span>');
       expect(page).toContain('<span id="sc-state-none" hidden>Currently unrestricted (no only.txt).</span>');
       expect(page).toContain('<span id="sc-narrow" hidden>This save narrows the scope from unrestricted to {N} issues.</span>');
+      expect(page).toContain('<span id="sc-narrow-one" hidden>This save narrows the scope from unrestricted to 1 issue.</span>');
+      expect(page).not.toContain("to 1 issues");
       expect(page).toContain('<span class="lease" id="scope-none">Tick at least one issue; to go unrestricted, delete only.txt.</span>');
       expect(page).toContain('<button id="sc-submit" type="button">Confirm write</button>');
       expect(page).toContain(">Save the list</button>");
