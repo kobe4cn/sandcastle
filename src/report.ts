@@ -27,7 +27,7 @@ import { s3Mirror } from "./artifact-mirror.ts";
 import { buildDeliveryIndex, type AttemptEntry, type DeliveryEntry, type DeliveryIndex, type IssueEntry } from "./delivery-index.ts";
 import { classText, type FailureEvent, reasonText } from "./events.ts";
 import { notifyEnvKeys } from "./notify-targets.ts";
-import { s3ConfigOf, loadProjectSoft, type InspectDeps } from "./ops.ts";
+import { loadProjectSoft, type InspectDeps } from "./ops.ts";
 import { checkReasonText } from "./artifacts.ts";
 import { redactKnown, redactSecrets } from "./redact.ts";
 import { knownNotifySecrets, scanReport, type ScanSummary, type Secret } from "./report-scan.ts";
@@ -277,16 +277,14 @@ export async function report(argv: string[], root = process.cwd(), deps?: Inspec
     process.exitCode = 1;
     return;
   }
-  // 项目配置尽力读一次、两处共用（#1043）：S3 补下载（s3ConfigOf）和扫描的通知键（notifyEnvKeys）要的是同一个
-  // project——loadProjectSoft 读不到不抛，读到再从 deps 塞回 s3ConfigOf，不加载第二次；读不到时 S3 跳过、扫描
-  // 键退回默认变量名。放在空索引早退之前——本地全空、只在 S3 上有也要能报出来。
-  // The project config is read best-effort once and shared (#1043): the S3 backfill (s3ConfigOf) and the scan's notify
-  // keys (notifyEnvKeys) want the same project — loadProjectSoft never throws; when it reads one, it's fed back into
-  // s3ConfigOf through deps so nothing loads a second time; when not, the backfill is skipped and the scan keys fall
-  // back to the default variable name. This sits before the empty-index early return — a tree with nothing local but
+  // 项目配置尽力读一次、两处共用（#1043）：S3 补下载（artifacts.s3）和扫描的通知键（notifyEnvKeys）要的是同一个
+  // project——loadProjectSoft 读不到不抛，不加载第二次；读不到时 S3 跳过、扫描键退回默认变量名。放在空索引早退之前——本地全空、只在 S3 上有也要能报出来。
+  // The project config is read best-effort once and shared (#1043): the S3 backfill (artifacts.s3) and the scan's
+  // notify keys (notifyEnvKeys) want the same project — loadProjectSoft never throws and nothing loads a second time;
+  // when it's unreadable, the backfill is skipped and the scan keys fall back to the default variable name. This sits before the empty-index early return — a tree with nothing local but
   // deliveries on S3 must still be reportable.
   const project = await loadProjectSoft(root, deps ?? {});
-  const s3 = project === undefined ? undefined : await s3ConfigOf(root, { ...(deps ?? {}), loadProject: async () => project });
+  const s3 = project?.artifacts?.s3;
   const mirror = s3 === undefined ? undefined : s3Mirror(root, s3, deps?.run);
   const index = buildDeliveryIndex(root, issue, mirror);
   if (index.issues.length === 0 && index.orphanEvents.length === 0) {
