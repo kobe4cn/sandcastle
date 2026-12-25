@@ -4,7 +4,11 @@
  * `file` 是不可信输入（来自请求的 query 参数）：它永远不拼进路径去 stat / resolve，只拿来和
  * `readdirSync` 的目录列表逐项比对——名字不合规（空、超 200 字、含 `/`、`\`、`..`、NUL）、不过议题日志
  * 名正则、或不在列表里都回 null（HTTP 404，和「不在列表」同一个 404，不回显差别、不给探测目录结构的
- * 回声）；在列表里但打开或读取失败（刚被清理等，ENOENT / EISDIR 都算）回 `{ lines: [], pruned: true }`。
+ * 回声）；在列表里但打开或读取失败（刚被清理、无读权限等，ENOENT / EACCES 都算）回
+ * `{ lines: [], pruned: true }`。
+ * 列表只认 `isFile()` 的目录项、打开带 `O_NOFOLLOW | O_NONBLOCK`、打开后 `fstatSync` 再确认一次是普通
+ * 文件：prep / 实现会话把宿主机仓库 bind-mount 进容器，agent 能往这个目录写东西——同名符号链接不能跟着
+ * 读出去，同名 FIFO 不能让同步的 openSync 挂死整个控制台（#1053 评审打回）。
  * 已知缺口（fail-closed，可以接受）：时间线段里的 `log` 名是 `clip(redact(name), 120)`（timeline.ts 的
  * readIssueLogs），文件名本身含秘密值或超 120 字时页面上带的版本对不上原文件名、回 404——宁可不展开也
  * 不放宽比对。
@@ -15,13 +19,18 @@
  * name (empty, over 200 chars, containing `/`, `\`, `..`, NUL), one failing the issue log-name regex, or one
  * absent from the listing all return null (HTTP 404, the same 404 as "absent from the listing", with no echo
  * of the difference and nothing to probe the directory layout with); one present in the listing but failing to
- * open or read (just pruned and the like — ENOENT / EISDIR alike) returns `{ lines: [], pruned: true }`.
+ * open or read (just pruned, no read permission and the like — ENOENT / EACCES alike) returns
+ * `{ lines: [], pruned: true }`.
+ * The listing only counts `isFile()` dirents, the open carries `O_NOFOLLOW | O_NONBLOCK`, and a `fstatSync`
+ * after the open re-confirms a regular file: prep / implement sessions bind-mount the host repo into the
+ * container and the agent can write into this directory — a same-named symlink must not be followed and read
+ * out, a same-named FIFO must not wedge the whole console on the synchronous openSync (PR #1053 review).
  * Known gap (fail-closed, acceptable): the `log` name on a timeline segment is `clip(redact(name), 120)`
  * (timeline.ts's readIssueLogs), so a file name carrying a secret or over 120 chars never matches its original
  * on the page and answers 404 — refusing to expand beats loosening the comparison.
  */
 
-import { closeSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
@@ -33,6 +42,14 @@ const LINE_LIMIT = 2000;
 const TAIL_BYTES = 256 * 1024;
 /** 文件名本身的长度上限（请求参数，超了直接拒）。 / The file name's own length cap (a request parameter; over it is refused outright). */
 const NAME_LIMIT = 200;
+/**
+ * 打开标志：O_NOFOLLOW 拒绝符号链接（列表比对和 open 之间有 TOCTOU 窗口，这里兜底）、O_NONBLOCK 让
+ * FIFO 立即返回不挂死控制台；某平台没有这些常量时按 0 参与，退化为 O_RDONLY。
+ * The open flags: O_NOFOLLOW refuses symlinks (the listing comparison and the open have a TOCTOU window, this
+ * is the backstop), O_NONBLOCK makes a FIFO return at once instead of wedging the console; on a platform
+ * without a constant it participates as 0 and degrades to O_RDONLY.
+ */
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /**
  * 议题日志名正则：逐字照抄 src/console/timeline.ts 的 `issueLogRe`（门槛、prep、会话三类；议题号夹在连
@@ -58,26 +75,33 @@ export function logTail(root: string, issue: string, file: string, redact: (s: s
   if (file === "" || file.length > NAME_LIMIT) return null;
   if (file.includes("/") || file.includes("\\") || file.includes("..") || file.includes("\0")) return null;
   if (!issueLogRe(issue).test(file)) return null;
-  // ② 只和目录列表逐项比对，file 绝不参与路径构造；目录读不了按没有这份日志。 / ② Compare against the
-  // directory listing item by item only — file never takes part in path building; an unreadable directory
-  // counts as no such log.
-  let names: string[];
+  // ② 只和目录列表逐项比对，file 绝不参与路径构造；目录读不了按没有这份日志。列表只认 isFile() 的目录项
+  // （先例 run-panel 的 gateTail）：符号链接、FIFO、目录都进不了这一步。 / ② Compare against the directory
+  // listing item by item only — file never takes part in path building; an unreadable directory counts as no
+  // such log. The listing only counts isFile() dirents (the run-panel gateTail precedent): symlinks, FIFOs
+  // and directories never reach this step.
+  let entries: Dirent[];
   try {
-    names = readdirSync(join(root, ".sandcastle/logs"));
+    entries = readdirSync(join(root, ".sandcastle/logs"), { withFileTypes: true });
   } catch {
     return null;
   }
-  if (!names.some((n) => n === file)) return null;
+  if (!entries.some((e) => e.isFile() && e.name === file)) return null;
   // ③ 到这里 file 确实是列表里的一员，join 读取（尾部逻辑照 run-panel 的 gateTail）。打开或读失败不回退
-  // 去读别的文件，按「已被清理」。 / ③ By now file really is one of the listing, so join and read (the tail
-  // logic copies run-panel's gateTail). A failed open or read never falls back to another file; it counts as
-  // "pruned".
+  // 去读别的文件；O_NOFOLLOW 命中（ELOOP，两次检查之间被换成符号链接）按 404，其余按「已被清理」。
+  // ③ By now file really is one of the listing, so join and read (the tail logic copies run-panel's
+  // gateTail). A failed open or read never falls back to another file; O_NOFOLLOW firing (ELOOP, the name
+  // swapped for a symlink between the two checks) counts as 404, everything else as "pruned".
   let text: string;
   let fromStart: boolean;
   try {
-    const fd = openSync(join(root, ".sandcastle/logs", file), "r");
+    const fd = openSync(join(root, ".sandcastle/logs", file), OPEN_FLAGS);
     try {
-      const size = fstatSync(fd).size;
+      // 打开后再确认一次是普通文件（TOCTOU 兜底）：不是就关掉 fd 回 404。 / A second regular-file check
+      // after the open (the TOCTOU backstop): anything else closes the fd and answers 404.
+      const st = fstatSync(fd);
+      if (!st.isFile()) return null;
+      const size = st.size;
       const start = Math.max(0, size - TAIL_BYTES);
       const buf = Buffer.alloc(size - start);
       let read = 0;
@@ -91,7 +115,8 @@ export function logTail(root: string, issue: string, file: string, redact: (s: s
     } finally {
       closeSync(fd);
     }
-  } catch {
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ELOOP") return null;
     return { lines: [], pruned: true };
   }
   if (!fromStart) {

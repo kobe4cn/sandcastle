@@ -853,7 +853,7 @@ describe("startConsole", () => {
     // / A segment with a log is clickable (§8): tabindex puts it in the tab order, both click and
     // keydown(Enter) call openLog; segments without a log get neither.
     expect(page).toContain('r.setAttribute("tabindex", "0")');
-    expect(page).toContain('r.addEventListener("click", function () { openLog(num, s); })');
+    expect(page).toContain('r.addEventListener("click", function () { openLog(num, s, r); })');
     expect(page).toContain("if (e.key === \"Enter\")");
     // 每 2 秒轮询 /api/log、file 过 encodeURIComponent 透传；离开议题、换议题或换段的旧回包不写（gen 守卫）。
     // / Polls /api/log every 2 seconds with file riding encodeURIComponent; stale responses after leaving the
@@ -882,6 +882,28 @@ describe("startConsole", () => {
     expect(page).toContain(".seg.clickable { cursor:pointer; }");
     expect(page).toContain(".seg:focus-visible { outline:2px solid var(--focus)");
     expect(page).toContain("pre.log mark { background:var(--surface)");
+    // 暂停期间新行数累加（先 3 后 2 浮条显示 5 不是 2，#1053 评审）：logPending += fresh，恢复跟随
+    // （resumeLog）和收起日志区（closeLog）都清零。 / The new-line count accumulates while paused (3 then 2
+    // reads 5 on the bar, not 2, the PR #1053 review): logPending += fresh, zeroed both when following
+    // resumes (resumeLog) and when the log area collapses (closeLog).
+    expect(page).toContain("logPending += fresh;");
+    expect(page).toContain('tlLabels().logMore.replace("{n}", String(logPending))');
+    expect(page).toContain("logFollowing = true;\n  logPending = 0;");
+    expect((page.match(/logPending = 0;/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    // 展开着的色块标 aria-expanded="true"（配 .seg[aria-expanded="true"] 的常驻 2px --focus 描边，焦点移走
+    // 也认得出，#1053 评审）：其余可点段显式 false、openLog 收 rect 元素、closeLog 摘标、时间线重画按
+    // lane+attempt（logKey）补标。 / The expanded segment carries aria-expanded="true" (with the persistent
+    // 2px --focus stroke of .seg[aria-expanded="true"], recognizable once focus moves away, the PR #1053
+    // review): every other clickable segment states false explicitly, openLog takes the rect element,
+    // closeLog unmarks, and a timeline redraw re-marks by lane+attempt (logKey).
+    expect(page).toContain('r.setAttribute("aria-expanded", "true")');
+    expect(page).toContain('r.setAttribute("aria-expanded", "false")');
+    expect(page).toContain('function openLog(num, seg, el)');
+    expect(page).toContain('el.setAttribute("aria-expanded", "true")');
+    expect(page).toContain('logSegEl.setAttribute("aria-expanded", "false")');
+    expect(page).toContain("logKey.lane === s.lane && logKey.attempt === s.attempt");
+    expect(page).toContain('openLog(num, s, r)');
+    expect(page).toContain('.seg[aria-expanded="true"] { stroke:var(--focus); stroke-width:2; }');
   });
 
   it("离线红横幅、数据过期琥珀横幅、骨架屏与加载失败兜底（#1006 验收标准 3）", () => {

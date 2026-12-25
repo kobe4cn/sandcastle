@@ -304,6 +304,11 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    already rings focus, but outline on SVG rects is unevenly supported, so an explicit 2px --focus rule. */
 .seg.clickable { cursor:pointer; }
 .seg:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+/* 展开着的色块（aria-expanded="true"）：2px --focus 描边常驻（--focus 就是本页的强调蓝，两个主题都有），
+   焦点移走也能认出哪个段开着日志。 / The expanded segment (aria-expanded="true"): a persistent 2px --focus
+   stroke (--focus is this page's accent blue, defined in both themes), so the segment with the log open stays
+   recognizable once focus moves away. */
+.seg[aria-expanded="true"] { stroke:var(--focus); stroke-width:2; }
 
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */

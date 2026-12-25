@@ -3,7 +3,8 @@
 // The issue log tail (#1031): reads a log's last 200 lines by issue number plus file name (redact first,
 // truncate after); a malformed name or one absent from the directory listing returns null (404), one present
 // but unreadable returns pruned — `file` is untrusted input and is never spliced into a path.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -21,6 +22,17 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   resetSecretsForTest();
 });
+
+/**
+ * 平台支不支持 mkfifo（Linux / macOS 支持，Windows 没有这个命令）：用例加载时探测一次。
+ * Whether the platform has mkfifo (Linux / macOS yes, Windows lacks the command): probed once at load.
+ */
+const mkfifoOk = (): boolean => {
+  const probe = mkdtempSync(join(tmpdir(), "sandpipe-mkfifo-probe-"));
+  const r = spawnSync("mkfifo", [join(probe, "probe.fifo")]);
+  rmSync(probe, { recursive: true, force: true });
+  return r.status === 0;
+};
 
 /** 造 .sandcastle/logs 并写一份本议题的会话日志。 / Builds .sandcastle/logs and writes one session log for the issue. */
 const writeLog = (root: string, name: string, body: string): void => {
@@ -100,19 +112,55 @@ describe("logTail", () => {
     expect(logTail(root, "42", `gate-42-20260115-120000-${"x".repeat(200)}.log`, (s) => s)).toBeNull();
   });
 
-  it("在列表里但打不开（同名的目录占位）回 { lines: [], pruned: true }——文件已被清理的口径", () => {
+  it("同名的目录占位不是日志：列表只认 isFile()，回 null 不再算「已被清理」（#1053 评审）", () => {
     const root = tempDir();
-    // 用同名目录制造「列表里有、openSync 打不开」（EISDIR），等价于 readdir 之后文件被清理。
-    // A same-named directory fakes "present in the listing, openSync fails" (EISDIR), standing in for a file
-    // pruned right after the readdir.
     mkdirSync(join(root, ".sandcastle/logs", "gate-42-20260115-120000.log"), { recursive: true });
-    const out = logTail(root, "42", "gate-42-20260115-120000.log", (s) => s);
-    expect(out).toEqual({ lines: [], pruned: true });
+    expect(logTail(root, "42", "gate-42-20260115-120000.log", (s) => s)).toBeNull();
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "在列表里但打不开（无读权限）回 { lines: [], pruned: true }——文件已被清理的口径",
+    () => {
+      const root = tempDir();
+      writeLog(root, "gate-42-20260115-120000.log", "gate\n");
+      // chmod 000 制造「列表里是普通文件、openSync EACCES」：等价于 readdir 之后文件刚被清理（ENOENT 同路）。
+      // chmod 000 fakes "a regular file in the listing, openSync EACCES": the same route as a file pruned
+      // right after the readdir (ENOENT rides along).
+      chmodSync(join(root, ".sandcastle/logs", "gate-42-20260115-120000.log"), 0o000);
+      const out = logTail(root, "42", "gate-42-20260115-120000.log", (s) => s);
+      expect(out).toEqual({ lines: [], pruned: true });
+    },
+  );
 
   it("空文件回空行数组、pruned 为 false", () => {
     const root = tempDir();
     writeLog(root, "gate-42-20260115-120000.log", "");
     expect(logTail(root, "42", "gate-42-20260115-120000.log", (s) => s)).toEqual({ lines: [], pruned: false });
   });
+
+  it("同名的符号链接不跟着读：列表只认 isFile()，回 null 不回目标文件内容（#1053 评审）", () => {
+    const root = tempDir();
+    const logs = join(root, ".sandcastle/logs");
+    mkdirSync(logs, { recursive: true });
+    // 符号链接指向带哨兵内容的文件：类型检查失守时会把它当日志读出去。 / The symlink targets a file with
+    // sentinel content: with a broken type check it would be read out as the log.
+    writeFileSync(join(logs, "outside.txt"), "SENTINEL-not-a-log");
+    symlinkSync(join(logs, "outside.txt"), join(logs, "gate-42-20260115-120000.log"));
+    const out = logTail(root, "42", "gate-42-20260115-120000.log", (s) => s);
+    expect(out).toBeNull();
+  });
+
+  it.skipIf(!mkfifoOk())(
+    "同名的 FIFO 不读也不挂死：立即回 null（#1053 评审）",
+    () => {
+      const root = tempDir();
+      const logs = join(root, ".sandcastle/logs");
+      mkdirSync(logs, { recursive: true });
+      spawnSync("mkfifo", [join(logs, "gate-42-20260115-120000.log")]);
+      // 没有 O_NONBLOCK 的同步 openSync 会在这里永远卡住（无写端），用例整体超时即挂死复现。
+      // A synchronous openSync without O_NONBLOCK hangs here forever (no writer); a whole-test timeout means
+      // the hang is back.
+      expect(logTail(root, "42", "gate-42-20260115-120000.log", (s) => s)).toBeNull();
+    },
+  );
 });

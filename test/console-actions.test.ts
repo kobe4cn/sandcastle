@@ -14,7 +14,7 @@
 // and the two labels removed — never decided; text goes out with the HTML comment delimiters stripped; the guards
 // (format, size cap, content type) and GET /api/stuck's author filter are all locked.
 import { request } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -750,14 +750,24 @@ describe("人工决定路由（#1004）", () => {
     expect((await rawApi(c.port, "/api/log/42?file=x.log", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce: await nonceOf(c, cookie) })).status).toBe(405);
   });
 
-  it("GET /api/log：列表里但读不了（同名的目录占位）回 { pruned: true }，文件被清理时页面按「日志已被清理」处理（#1031 验收标准 1）", async () => {
-    const root = tempDir();
-    mkdirSync(join(root, ".sandcastle/logs", "gate-42-20260115-120000.log"), { recursive: true });
-    const c = await started({ root });
-    const r = await rawApi(c.port, `/api/log/42?file=${encodeURIComponent("gate-42-20260115-120000.log")}`, { cookie: await cookieFor(c) });
-    expect(r.status).toBe(200);
-    expect(JSON.parse(r.body)).toEqual({ lines: [], pruned: true });
-  });
+  it.skipIf(process.getuid?.() === 0)(
+    "GET /api/log：在列表里但读不了（无读权限）回 { pruned: true }，文件被清理时页面按「日志已被清理」处理（#1031 验收标准 1）",
+    async () => {
+      const root = tempDir();
+      mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+      // chmod 000 制造「列表里是普通文件、openSync EACCES」（同名的目录占位已被 isFile 过滤挡在列表外，
+      // 见 test/console-log-tail.test.ts）。 / chmod 000 fakes "a regular file in the listing, openSync
+      // EACCES" (a same-named directory placeholder is kept out of the listing by the isFile filter, see
+      // test/console-log-tail.test.ts).
+      const p = join(root, ".sandcastle/logs", "gate-42-20260115-120000.log");
+      writeFileSync(p, "gate\n");
+      chmodSync(p, 0o000);
+      const c = await started({ root });
+      const r = await rawApi(c.port, `/api/log/42?file=${encodeURIComponent("gate-42-20260115-120000.log")}`, { cookie: await cookieFor(c) });
+      expect(r.status).toBe(200);
+      expect(JSON.parse(r.body)).toEqual({ lines: [], pruned: true });
+    },
+  );
 
   it("GET /api/log：秘密值里带反斜杠（JSON 会转义）时逐行脱敏在前、整串兜底在后，响应里不出现它的任何前缀（#1031）", async () => {
     const root = tempDir();

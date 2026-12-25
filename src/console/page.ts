@@ -2073,11 +2073,21 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
   r.setAttribute("aria-label", line);
   if (clickable) {
     r.setAttribute("tabindex", "0");
-    r.addEventListener("click", function () { openLog(num, s); });
+    // 展开着的段标 aria-expanded="true"（配常驻 2px 描边样式，焦点移走也认得出）；重画后按 lane+attempt
+    // 补标，其余可点段显式写 false。 / The expanded segment gets aria-expanded="true" (with a persistent
+    // 2px-stroke style, recognizable once focus moves away); re-marked after a redraw by lane+attempt, every
+    // other clickable segment states false explicitly.
+    if (logIssue === num && logKey !== null && logKey.lane === s.lane && logKey.attempt === s.attempt) {
+      r.setAttribute("aria-expanded", "true");
+      logSegEl = r;
+    } else {
+      r.setAttribute("aria-expanded", "false");
+    }
+    r.addEventListener("click", function () { openLog(num, s, r); });
     r.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {
         e.preventDefault();
-        openLog(num, s);
+        openLog(num, s, r);
       }
     });
   }
@@ -2122,7 +2132,9 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
 // 只按 encodeURIComponent 透传给 /api/log，服务端拿它和日志目录列表比对、不在列表回 404——404 与
 // { pruned: true } 同一种处理：「日志已被清理」并停轮询。回包守卫同 fetchTimeline：离开议题、换议题或换
 // 段（logGen 代次不符）的旧回包一律不写。行全部 textContent / createElement 写入，脱敏的 *** 拆成
-// <mark> 节点，不拼 HTML。
+// <mark> 节点，不拼 HTML。暂停期间新行数在 logPending 里累加（先 3 后 2 显示 5 不是 2），恢复跟随即清零；
+// 展开着的色块带 aria-expanded="true"（常驻 2px 描边，焦点移走也能认出），时间线重画后按 lane+attempt
+// （logKey）补标。
 // The log tail (#1031): clicking a timeline segment expands the last 200 lines of its log (redacted and
 // clipped per line server-side), polled every 2 seconds and following new output; scrolling up pauses
 // following, a bar floats up at the bottom with "↓ N new lines", and clicking it or scrolling back to the
@@ -2131,13 +2143,18 @@ function drawSeg(parent, s, y, h, count, old, L, min, max, TRACK_X, TRACK_W, ROW
 // { pruned: true } share one treatment: "log pruned" and polling stops. Response guards mirror fetchTimeline:
 // stale responses arriving after leaving the issue, switching issues or segments (a stale logGen generation)
 // never write. Lines go through textContent / createElement only, redacted *** splits into <mark> nodes, no
-// spliced HTML.
+// spliced HTML. While paused the new-line count accumulates in logPending (3 then 2 reads 5, not 2), cleared
+// the moment following resumes; the expanded segment carries aria-expanded="true" (a persistent 2px stroke,
+// recognizable once focus moves away), re-applied after a timeline redraw by lane+attempt (logKey).
 var logTimer = null;
 var logGen = 0;
 var logIssue = null;
 var logPrev = null;
 var logFollowing = true;
 var logPruned = false;
+var logPending = 0;
+var logSegEl = null;
+var logKey = null;
 function closeLog() {
   if (logTimer !== null) {
     clearInterval(logTimer);
@@ -2148,6 +2165,12 @@ function closeLog() {
   logPrev = null;
   logFollowing = true;
   logPruned = false;
+  logPending = 0;
+  if (logSegEl !== null) {
+    logSegEl.setAttribute("aria-expanded", "false");
+    logSegEl = null;
+  }
+  logKey = null;
   document.getElementById("log-area").hidden = true;
   document.getElementById("log-more").hidden = true;
   document.getElementById("log-state").textContent = "";
@@ -2167,9 +2190,15 @@ function scrollLogToBottom() {
   var pre = document.getElementById("log-pre");
   pre.scrollTop = pre.scrollHeight;
 }
-function openLog(num, seg) {
+function openLog(num, seg, el) {
   closeLog();
   logIssue = num;
+  // 记下展开的是哪一段：时间线重画（新 fetchTimeline）会重建 rect 元素，按 lane+attempt 补标。
+  // Remember which segment is expanded: a timeline redraw (a new fetchTimeline) rebuilds the rect elements,
+  // re-marked by lane+attempt.
+  logKey = { lane: seg.lane, attempt: seg.attempt };
+  el.setAttribute("aria-expanded", "true");
+  logSegEl = el;
   var L = tlLabels();
   document.getElementById("log-title").textContent = tlLaneName(L, seg.lane) + " " + L.att.replace("{n}", String(seg.attempt)) + " · " + L.logCap;
   document.getElementById("log-pre").textContent = "";
@@ -2210,7 +2239,10 @@ function pollLog(num, seg, gen) {
       document.getElementById("log-more").hidden = true;
       scrollLogToBottom();
     } else if (fresh > 0) {
-      document.getElementById("log-more").textContent = tlLabels().logMore.replace("{n}", String(fresh));
+      // 暂停期间累加（先 3 后 2 显示 5 不是 2），恢复跟随时在 resumeLog 里清零。 / Accumulates while paused
+      // (3 then 2 reads 5, not 2), zeroed in resumeLog when following resumes.
+      logPending += fresh;
+      document.getElementById("log-more").textContent = tlLabels().logMore.replace("{n}", String(logPending));
       document.getElementById("log-more").hidden = false;
     }
     setLogState();
@@ -2258,6 +2290,7 @@ function renderLogLines(lines) {
 function resumeLog() {
   if (logPruned) return;
   logFollowing = true;
+  logPending = 0;
   document.getElementById("log-more").hidden = true;
   setLogState();
   scrollLogToBottom();
