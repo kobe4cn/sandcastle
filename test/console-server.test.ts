@@ -179,6 +179,9 @@ describe("startConsole", () => {
     expect(page).toContain('addEventListener("hashchange", route)');
     // 认不出的 hash 回总览。 / An unknown hash falls back to the overview.
     expect(page).toContain('ROUTES.indexOf(h) >= 0 ? h : "overview"');
+    // hash 为空（302 跳回 / 后）时用 replaceState 补写 #/overview，不多一条历史记录。 / With an empty hash (after the
+    // 302 back to /) replaceState fills in #/overview without adding a history entry.
+    expect(page).toContain('if (location.hash === "" || location.hash === "#") history.replaceState(null, "", "#/overview");');
     // 状态条：控制器、运行中 N/max、限额、刷新于 N 秒前（每秒走动）、SSE，加主题按钮。 / The strip: the
     // controller, running N/max, limits, refreshed-N-seconds-ago (ticking every second), SSE — plus the theme button.
     for (const id of ["strip", "stat-controller", "stat-running", "run-count", "run-max", "stat-limits", "limits-stat", "stat-ago", "ago", "stat-sse", "sse", "theme-btn"]) {

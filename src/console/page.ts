@@ -614,6 +614,9 @@ function icon(name) {
 // and highlight the nav; an unknown hash shows the overview without rewriting the URL, so a refresh still judges
 // by the original hash. Called once up front, which is what keeps a refresh on the same route.
 function route() {
+  // hash 为空（sandpipe ui 的链接 302 跳回 / 后）时补写 #/overview；用 replaceState 不多一条历史记录。 / With an
+  // empty hash (after the sandpipe ui link's 302 back to /) fill in #/overview; replaceState adds no history entry.
+  if (location.hash === "" || location.hash === "#") history.replaceState(null, "", "#/overview");
   var h = location.hash.replace(/^#\\/?/, "");
   var key = ROUTES.indexOf(h) >= 0 ? h : "overview";
   ROUTES.forEach(function (r) {
