@@ -26,7 +26,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, type ActionName, type DecideDeps } from "./actions.ts";
-import { latestStuck } from "./stuck.ts";
+import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage } from "./page.ts";
 import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
@@ -283,7 +283,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
           return;
         }
         try {
-          const stuck = latestStuck(o.decide.forge.issueComments(id), [o.decide.viewer, o.decide.agentLogin], redact);
+          const stuck = latestStuck(o.decide.forge.issueComments(id), stuckLogins(o.decide.viewer, o.decide.agentLogin), redact);
           res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
           res.end(`${JSON.stringify(stuck)}\n`);
         } catch (e) {

@@ -105,7 +105,7 @@ import { blockersOf, changedFiles, childrenParentMismatch, childrenToEndorse, ex
 import { PREP_BRANCH, resetPrepBase } from "./prep-base.ts";
 import { prepAlreadyTried, prepTriedSkipLine, type PrepTriedEntry } from "./prep-tried.ts";
 import { acceptanceSection, browserSection, checkAcceptanceNotes, pageChangedByReview, replaceGenerated, replaceSection, restSections, sectionOf } from "./pr-body.ts";
-import { bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
+import { agentLoginVariants, bodiesBy, type ForgeComment, type ForgeIssue, type ForgePr, type IssueState } from "./forge.ts";
 import { humanMergeGateAsHost, mainBrokenBlocker, type MergeFlowDeps, type MergeResult, mergeAfterPush, mergeWhenReady, type RebasePushDeps, pushAfterRebaseMark, sendBacksAsHost } from "./merge-flow.ts";
 import { prAutoMergeBlock, prHumanMergeHold } from "./merge-checks.ts";
 import { configDir, loadProject } from "./profile.ts";
@@ -1220,11 +1220,7 @@ const hostBodies = (comments: readonly ForgeComment[]) => bodiesBy(comments, [fo
  * REST reports an App comment's author as `name[bot]`, while the configured botLogin may lack the suffix, so both count
  * (logins are lowercased; agentLogin already is in profile.ts).
  */
-const agentLogins = (() => {
-  if (project.agentLogin === undefined) return [];
-  // botLogin 配置里可能没写后缀，两种都认 / The configured botLogin may lack the suffix, so both count
-  return project.agentLogin.endsWith("[bot]") ? [project.agentLogin] : [project.agentLogin, `${project.agentLogin}[bot]`];
-})();
+const agentLogins = agentLoginVariants(project.agentLogin);
 const decidedBodies = (comments: readonly ForgeComment[]) => bodiesBy(comments, [forge.viewerLogin(), ...agentLogins]);
 
 // ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@
 // free-text box.
 import { clip, OPTIONS_HEADING, parseDecisionOptions, type DecisionOption } from "../decision-options.ts";
 import { NEEDS_HUMAN_MARK } from "../guide.ts";
-import { bodiesBy, type ForgeComment } from "../forge.ts";
+import { agentLoginVariants, bodiesBy, type ForgeComment } from "../forge.ts";
 
 /** 卡住原因截到的长度（脱敏之后再截）。 / The cap for the stuck reason (redaction happens before it). */
 export const STUCK_REASON_MAX = 4000;
@@ -37,6 +37,18 @@ export const stripCommentMarkers = (s: string): string => {
     out = next;
   }
 };
+
+/**
+ * 卡住评论采信的作者（#1004）：宿主机身份原样，agent 身份经 agentLoginVariants 展开（配置不带 `[bot]` 时也认
+ * `name[bot]`，同编排器）。GET /api/stuck 与 decide 的选项校验都走这里，两边认的作者一致。
+ * The authors a stuck comment is honoured from (#1004): the host identity as is, the agent identity expanded by
+ * agentLoginVariants (a configured login without `[bot]` also matches `name[bot]`, as in the orchestrator). Both
+ * GET /api/stuck and decide's option check go through here, so they honour the same authors.
+ */
+export const stuckLogins = (viewer: string | undefined, agentLogin: string | undefined): string[] => [
+  ...(viewer === undefined ? [] : [viewer]),
+  ...agentLoginVariants(agentLogin),
+];
 
 /**
  * 找最新一条卡住评论（#1004）：bodiesBy 先按作者过滤（登录名不分大小写，undefined 忽略），从后往前取第一条

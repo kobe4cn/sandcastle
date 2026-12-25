@@ -378,6 +378,20 @@ describe("人工决定路由（#1004）", () => {
     expect(lines[0]).toMatchObject({ action: "decide", target: ISSUE, ok: true });
   });
 
+  it("agentLogin 配置不带 [bot] 后缀、卡住评论作者是 name[bot]：choice=B 照样认（同 src/main.ts 的 agentLogins）", async () => {
+    const root = tempDir();
+    const comments = commentsFor().map((c) => (c.author.login === AGENT_LOGIN ? { ...c, author: { login: `${AGENT_LOGIN}[bot]`, bot: true } } : c));
+    const { forge, calls } = fakeDecideForge({ comments });
+    const { deps } = decideDeps(forge);
+    const c = await started({ root, decide: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
+    expect(r.status).toBe(200);
+    expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+    const s = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect((JSON.parse(s.body) as { options: { key: string }[] }).options.map((o) => o.key)).toEqual(["A", "B"]);
+  });
+
   it("choice 校验（修订后口径）：必须是解析出的选项 key——不在选项里、非单个字母、同时带 choice 和 text、两个都不带都回 400 且不发评论不摘标签", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });

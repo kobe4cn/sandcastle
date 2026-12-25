@@ -73,6 +73,18 @@ export const bodiesBy = (comments: readonly ForgeComment[], logins: readonly (st
   return comments.filter((c) => wanted.has(c.author.login.toLowerCase())).map((c) => c.body);
 };
 
+/**
+ * agent 身份要认的登录名（#189、#1004）：GitHub REST 返回的 App 评论作者是 `name[bot]`，而配置里的 botLogin 可能没写
+ * 后缀，所以没带后缀时两种都认；没配 agentLogin 返回空数组。编排器（src/main.ts）与控制台共用这一处。
+ * The logins the agent identity answers to (#189, #1004): GitHub REST reports an App comment's author as
+ * `name[bot]`, while the configured botLogin may lack the suffix, so without it both count; no agentLogin gives an
+ * empty array. Shared by the orchestrator (src/main.ts) and the console.
+ */
+export const agentLoginVariants = (agentLogin?: string): string[] => {
+  if (agentLogin === undefined || agentLogin.length === 0) return [];
+  return agentLogin.endsWith("[bot]") ? [agentLogin] : [agentLogin, `${agentLogin}[bot]`];
+};
+
 /** 一个 PR / MR 在 Sandcastle 里需要知道的东西。 / What Sandcastle needs to know about a PR / MR. */
 export type ForgePr = {
   id: string;

@@ -22,7 +22,7 @@ import { decisionCommentBody, KEYS, TEXT_MAX } from "../decision-options.ts";
 import type { Forge } from "../forge.ts";
 import { clearLimitsResult } from "../limits-cmd.ts";
 import { requestCancel, requestRetryResume } from "../ops.ts";
-import { latestStuck, stripCommentMarkers } from "./stuck.ts";
+import { latestStuck, stripCommentMarkers, stuckLogins } from "./stuck.ts";
 import { consoleRedactor } from "./redact.ts";
 import { t } from "../term.ts";
 
@@ -174,7 +174,7 @@ const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, fini
       }
       // 先读议题评论、解析选项再校验：只读、允许；key 不在选项里就不发任何东西。 / Read the issue's comments and
       // parse the options before validating: a read, allowed; a key outside the options posts nothing.
-      const options = latestStuck(decide.forge.issueComments(target), [decide.viewer, decide.agentLogin], redact).options;
+      const options = latestStuck(decide.forge.issueComments(target), stuckLogins(decide.viewer, decide.agentLogin), redact).options;
       if (!options.some((o) => o.key === choice)) {
         return finish(400, target, false, t("choice 不在这条卡住评论列出的选项里，没有发评论。", "choice is not among the options this stuck comment lists; no comment was posted."));
       }

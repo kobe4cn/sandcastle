@@ -7,7 +7,7 @@
 // middle); stripCommentMarkers loops the delimiters away, leaving no residue from spliced constructs like
 // `<!<!---->--`. Malformed input never throws.
 import { describe, expect, it } from "vitest";
-import { latestStuck, stripCommentMarkers, STUCK_REASON_MAX } from "../src/console/stuck.ts";
+import { latestStuck, stripCommentMarkers, stuckLogins, STUCK_REASON_MAX } from "../src/console/stuck.ts";
 import type { ForgeComment } from "../src/forge.ts";
 
 /** 一条假评论。 / One fake comment. */
@@ -105,6 +105,15 @@ describe("latestStuck", () => {
   it("登录名不分大小写，logins 里的 undefined 忽略", () => {
     const out = latestStuck([comment("HOST-User", stuckBody)], ["host-user", undefined], identity);
     expect(out.options).toHaveLength(2);
+  });
+
+  it("agent 身份配置不带 [bot] 后缀时，作者为 name[bot] 的 App 评论也认（同 src/main.ts 的 agentLogins）", () => {
+    // botLogin 配成 bot-x，REST 返回的 App 评论作者是 bot-x[bot]。 / botLogin configured as bot-x while REST reports
+    // the App comment's author as bot-x[bot].
+    const out = latestStuck([comment("bot-x[bot]", stuckBody)], stuckLogins("host-user", "bot-x"), identity);
+    expect(out.options.map((o) => o.key)).toEqual(["A", "B"]);
+    // 宿主机身份不跟着补后缀。 / The host identity gets no suffix variant.
+    expect(latestStuck([comment("host-user[bot]", stuckBody)], stuckLogins("host-user", "bot-x"), identity).options).toEqual([]);
   });
 
   it("没有卡住评论返回空 reason 和空选项，不抛错", () => {
