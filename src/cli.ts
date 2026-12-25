@@ -54,6 +54,7 @@ const help = () =>
   sandpipe todo [--scope label:<标签名>|assignee:<登录名>]  只读列出等人处理的事：stuck、pr-open（带 PR 链接）、
                       needs-triage、main-broken 的议题，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；
                       套用范围（main-broken 这类仓库级议题不受限），没设范围就显示全部
+  sandpipe notify --test  对配置的每个通知目标各发一条测试消息，逐个目标报成功或失败（URL 和密钥只查有没有值，不回显）
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
   sandpipe upgrade     装 npm 上的最新版本（按安装方式用 npm 或 pnpm）
@@ -124,6 +125,7 @@ const help = () =>
                       (with the PR link), needs-triage and main-broken tickets, each with a link, the action to take
                       and how long it has waited; anything past 24 hours sorts first and gets flagged; the scope
                       applies (repo-wide tickets like main-broken escape it), and with no scope set everything shows
+  sandpipe notify --test  send one test notification to each configured target, reporting per target (URL and secret are only checked for presence, never echoed)
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
   sandpipe upgrade     install the latest version from npm (with npm or pnpm, matching how it was installed)
@@ -203,6 +205,10 @@ try {
   // pr-open / needs-triage / main-broken), dynamically imported — todo.ts reads only the config and platform listings,
   // never loading main.ts.
   else if (cmd === "todo") await (await import("./todo.ts")).todo(rest);
+  // notify --test（#1044）：对配置的每个通知目标各发一条测试消息，动态 import——notify-cmd.ts 只读配置和 .env，不加载 main.ts。
+  // notify --test (#1044): sends one test notification per configured target, dynamically imported — notify-cmd.ts reads
+  // only the config and .env, never loading main.ts.
+  else if (cmd === "notify") await (await import("./notify-cmd.ts")).notify(rest);
   else if (cmd === "update") {
     const { updateClaudeFiles, hasGlobalSkill, installGlobalSkill } = await import("./onboard.ts");
     // 全局 skill 盖过项目里的同名 skill，装过就一起刷新，免得项目里用到旧版
