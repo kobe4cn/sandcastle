@@ -571,7 +571,7 @@ const zh = {
   notifyLink: "链接：",
   /** 四行正文第 4 行末尾的固定提示：控制台链接带 token、端口随机，不放推送里（ADR 0020）。 / The fixed hint at the end of body line 4: the console URL carries a token and a random port, so it stays out of pushes (ADR 0020). */
   notifyUiHint: "在本机运行 `sandpipe ui` 查看",
-  /** 「需要你做」段超过上限截断后的注明（#668）。 / The note appended when the "what you need to do" section is clipped (#668). */
+  /** 「下一步」段（调用方的 action）超过上限截断后的注明（#668）。 / The note appended when the "next step" section (the caller's action) is clipped (#668). */
   notifyActionTruncated: "…（已截断）",
   notifyNextSteps: zhNextSteps,
   /** 「需要你做」段里指路 PR 的一行（#669，leave-action.ts）。 / The line pointing at the PR inside the "what you need to do" section (#669, leave-action.ts). */
