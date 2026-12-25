@@ -1611,6 +1611,70 @@ describe("startConsole", () => {
     expect(page).toContain('id="running-empty-body"');
   });
 
+  it("依赖图页：筛选下拉、SVG 容器、表格 details、空状态与拉取失败块、i-blocked 图标、隐藏文案 span 与 renderDeps 的脚本模式都在页面里（#1067 验收标准 1）", () => {
+    const page = consolePage();
+    // 骨架：下拉、横向滚动容器、表格（details + 表体）、空状态与拉取失败块都在 route-deps 里。 / The skeleton: the
+    // dropdown, the horizontally scrollable host, the table (details + body), the empty state and the fetch-failed
+    // block all sit inside route-deps.
+    for (const id of ["deps-filter", "deps-wrap", "deps-table", "deps-grid", "deps-tbody", "deps-empty", "deps-empty-why", "deps-failed", "deps-error"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    expect(page).toContain("以表格查看依赖");
+    // 新图标 i-blocked（§4：被挡住 = idle 色 + 圆内斜杠）。 / The new icon i-blocked (§4: blocked = the idle color
+    // plus a slash inside the circle).
+    expect(page).toContain('<symbol id="i-blocked" viewBox="0 0 24 24">');
+    // 动态文案走服务端隐藏 span（§6）：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、四态文字。
+    // / Dynamic copy rides the server's hidden spans (§6): the dropdown's "all", the whole-figure aria ({n}/{m}
+    // swapped whole), the four column headers, the two empty-state reasons and the four state names.
+    for (const id of ["dp-all", "dp-aria", "dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent", "dp-empty-pending", "dp-empty-open", "dp-st-action", "dp-st-running", "dp-st-blocked", "dp-st-queued"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    // 判空顺序：deps.error 有值 → 拉取失败块、不画图（不能按 fetchedAt 判断——失败时它保留上次成功时刻）；
+    // 空 issues / views 的原因按 fetchedAt === null 挑。 / The judgment order: a set deps.error → the fetch-failed
+    // block and no graph (never judged off fetchedAt — through a failure it keeps the last success's moment); with
+    // empty issues / views the reason is picked off fetchedAt === null.
+    expect(page).toContain('if (ok && typeof d.error === "string" && d.error !== "") {');
+    expect(page).toContain("d.fetchedAt === null ? L.why.pending : L.why.open");
+    // 布局由服务端 depsLayout 排好，页面只折算坐标：节点 176×56、列距 64、行距 24；筛选不重算布局，直接取对应
+    // view 重画。 / The layout comes precomputed from the server's depsLayout and the page only maps coordinates:
+    // nodes 176×56, column gap 64, row gap 24; a filter never recomputes the layout — it picks the matching view
+    // and redraws.
+    expect(page).toContain("var DN_W = 176, DN_H = 56, DGAP_X = 64, DGAP_Y = 24, DPAD = 24;");
+    // SVG 手绘：role="img"、整图 aria-label 用 dp-aria 换 {n}/{m}、createElementNS 画 path、Blocked by 实线带箭头
+    // marker、Parent 虚线。 / Hand-drawn SVG: role="img", the whole-figure aria-label off dp-aria swapping {n}/{m},
+    // paths via createElementNS, Blocked by solid with the arrow marker, Parent dashed.
+    expect(page).toContain('svg.setAttribute("role", "img")');
+    expect(page).toContain('L.aria.replace("{n}"');
+    expect(page).toContain('createElementNS(SVGNS, "path")');
+    expect(page).toContain('p.setAttribute("marker-end", "url(#dp-arr)")');
+    expect(page).toContain('p.setAttribute("class", isParent ? "dedge parent" : "dedge")');
+    // 节点可聚焦：data-row-key="deps:<n>"（焦点恢复按它找回），Enter 进 #/issue/<n> 前先 isIssueNum。 / Focusable
+    // nodes: data-row-key="deps:<n>" (focus restoration finds them back), and isIssueNum before Enter goes to
+    // #/issue/<n>.
+    expect(page).toContain('focusRow(g, open, "deps:" + nd.number)');
+    expect(page).toContain('location.hash = "#/issue/" + num');
+    // running 合并：依赖面板自己从不产出 running，用快照在跑交付的 issue（字符串）把节点改画成 running。 / The
+    // running merge: the deps panel never produces running itself, so the snapshot's running deliveries' issue
+    // (a string) repaints the node as running.
+    expect(page).toContain('runningNums[rr.issue] = true');
+    expect(page).toContain('runningNums[String(nd.number)] === true ? "running"');
+    // 下拉：选中值存模块变量、SSE 刷新时保持（change 后重画 deps）。 / The dropdown: the selection lives in a
+    // module variable and survives an SSE refresh (a change redraws deps).
+    expect(page).toContain("depsSel = this.value;");
+    expect(page).toContain("if (last !== null) renderDeps(last);");
+    // show() 每帧都调 renderDeps：SSE 刷新后图才会跟着更新。 / show() calls renderDeps every frame: only then does
+    // the graph follow a refresh.
+    const show = page.slice(page.indexOf("function show(snap)"), page.indexOf("function moveFocus"));
+    expect(show).toContain("renderDeps(snap);");
+    // 样式（内联 <style>）：横向滚动容器（§8：依赖图是唯一允许横向滚动的图）、连线虚线与 focus-visible、cycle 描边。
+    // / Styles (the inline <style>): the horizontally scrollable host (§8: the deps graph is the only figure allowed
+    // horizontal scroll), the dashed edges and focus-visible, the cycle stroke.
+    expect(page).toContain("#deps-wrap { overflow-x:auto; }");
+    expect(page).toContain(".dedge.parent { stroke-dasharray:4 3; }");
+    expect(page).toContain(".dnode:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }");
+    expect(page).toContain(".dnode .dbox.cycle { stroke:var(--warn); stroke-dasharray:4 3; }");
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
@@ -1649,6 +1713,17 @@ describe("startConsole", () => {
       expect(page).toContain("Following paused");
       expect(page).toContain("↓ {n} new lines");
       expect(page).toContain("Log pruned");
+      // 依赖图（#1067）：下拉 aria、表格 summary、空状态与整图 aria 的英文文案。 / The deps graph (#1067): English
+      // copy for the dropdown aria, the table summary, the empty state and the whole-figure aria.
+      expect(page).toContain("Filter by parent issue");
+      expect(page).toContain("View dependencies as a table");
+      expect(page).toContain("No issues yet");
+      expect(page).toContain("Fetch failed");
+      expect(page).toContain("Dependency graph: {n} issues, {m} dependencies");
+      expect(page).toContain('<span id="dp-all" hidden>All</span>');
+      expect(page).toContain('<span id="dp-st-action" hidden>Needs action</span>');
+      expect(page).toContain('<span id="dp-st-blocked" hidden>Blocked</span>');
+      expect(page).toContain('<span id="dp-st-queued" hidden>Queued</span>');
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

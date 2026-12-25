@@ -93,6 +93,7 @@ try {
 <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
 <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" style="fill:currentColor;stroke:none"/></symbol>
 <symbol id="i-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></symbol>
+<symbol id="i-blocked" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6.5 6.5 11 11"/></symbol>
 <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
 </defs></svg>
 <div class="app">
@@ -264,10 +265,21 @@ back to "Pause issue" — the dialog's consequence copy says the state comes fro
 </section>
 <section data-route="deps" id="route-deps" hidden>
 <h1>${label("依赖图", "Dependencies")}</h1>
-<div class="empty">
+<select id="deps-filter" hidden aria-label="${label("按父议题筛选", "Filter by parent issue")}"></select>
+<div id="deps-wrap" hidden></div>
+<details id="deps-table" hidden>
+<summary>${label("以表格查看依赖", "View dependencies as a table")}</summary>
+<table id="deps-grid"><tbody id="deps-tbody"></tbody></table>
+</details>
+<div class="empty" id="deps-empty" hidden>
 <svg class="i" aria-hidden="true"><use href="#i-idle"/></svg>
-<b>${label("依赖图还没画出来", "The dependency graph isn't drawn yet")}</b>
-<p>${label("依赖图会按 Blocked by / Parent 关系把议题分层摆开。现在队列面板的「没开工的原因」一列写着每个议题被谁挡住。", "The graph will lay the issues out in layers by their Blocked by / Parent relations. For now the Queue panel's why-not-started column already says who blocks each issue.")}</p>
+<b>${label("还没有议题", "No issues yet")}</b>
+<p id="deps-empty-why"></p>
+</div>
+<div class="empty" id="deps-failed" hidden>
+<svg class="i" aria-hidden="true"><use href="#i-warn"/></svg>
+<b>${label("拉取失败", "Fetch failed")}</b>
+<p id="deps-error"></p>
 </div>
 </section>
 <section data-route="trends" id="route-trends" hidden>
@@ -454,6 +466,21 @@ signing-secret note ({e} swapped whole). -->
 <span id="nt-unset" hidden>${label("未设置", "unset")}</span>
 <span id="nt-secret-set" hidden>${label("；签名密钥 {e}：已设置", "; signing secret {e}: set")}</span>
 <span id="nt-secret-unset" hidden>${label("；签名密钥 {e}：未设置", "; signing secret {e}: unset")}</span>
+<!-- 依赖图页（#1067）的文案：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、四态文字。
+/ The deps page's (#1067) copy: the dropdown's "all", the whole-figure aria ({n}/{m} swapped whole), the four
+column headers, the two empty-state reasons and the four state names. -->
+<span id="dp-all" hidden>${label("全部", "All")}</span>
+<span id="dp-aria" hidden>${label("依赖图：{n} 个议题，{m} 条依赖", "Dependency graph: {n} issues, {m} dependencies")}</span>
+<span id="dp-h-issue" hidden>${label("议题", "Issue")}</span>
+<span id="dp-h-state" hidden>${label("状态", "Status")}</span>
+<span id="dp-h-blocked" hidden>${label("被谁挡", "Blocked by")}</span>
+<span id="dp-h-parent" hidden>${label("父议题", "Parent")}</span>
+<span id="dp-empty-pending" hidden>${label("尚未拉取：依赖面板还没完成第一次拉取（每 2 分钟一次），稍等或刷新页面。", "Not fetched yet: the deps panel hasn't finished its first pull (every 2 minutes) — wait a moment or reload.")}</span>
+<span id="dp-empty-open" hidden>${label("范围内没有开着的议题：检查范围 .sandcastle/only.txt 与标签，等下一轮拉取。", "No open issues in scope: check the scope in .sandcastle/only.txt and the labels, then wait for the next pull.")}</span>
+<span id="dp-st-action" hidden>${label("需要动作", "Needs action")}</span>
+<span id="dp-st-running" hidden>${label("运行中", "Running")}</span>
+<span id="dp-st-blocked" hidden>${label("被挡住", "Blocked")}</span>
+<span id="dp-st-queued" hidden>${label("排队", "Queued")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -3746,6 +3773,350 @@ notifyBtn.onclick = function () {
   var p = Notification.requestPermission(function () { renderNotify(); });
   if (p && typeof p.then === "function") p.then(renderNotify);
 };
+// —— 依赖图页（#1067，§5 分层依赖图；§8：唯一允许横向滚动的图）——
+// views[0] 是整图、之后每个父议题一项，布局由服务端 depsLayout 排好（节点带 layer / row / badge / cycle），页面只把
+// (layer, row) 折算成坐标手绘 SVG：节点 176×56、列距 64、行距 24、外边距 24。筛选不在浏览器里重算布局——选中值
+// 存模块变量，直接取对应 view 重画，父议题已不在 views（关了、或刷新后没排出来）回「全部」。判空顺序：快照没
+// deps 键（面板没接）或形状不对 → 空状态「尚未拉取」；deps.error 有值 → 拉取失败块、不画图（不能按 fetchedAt
+// 判断——失败时它保留上次成功时刻）；views / issues 空 → 空状态按 fetchedAt === null 挑原因。节点文本一律
+// textContent（标题来自不可信作者，服务端已脱敏截 200）。
+// —— The deps page (#1067, §5's layered graph; §8: the only figure allowed horizontal scroll) ——
+// views[0] is the whole graph and each parent gets one more entry, the layout precomputed by the server's
+// depsLayout (nodes carry layer / row / badge / cycle); the page only maps (layer, row) onto hand-drawn SVG
+// coordinates: nodes 176×56, column gap 64, row gap 24, a 24px margin. A filter never recomputes the layout in the
+// browser — the selection lives in a module variable, the matching view is taken and redrawn, and a parent gone
+// from views (closed, or not laid out after a refresh) falls back to "all". Judgment order: no deps key in the
+// snapshot (panel not wired) or a misshapen one → the "not fetched yet" empty state; a set deps.error → the
+// fetch-failed block and no graph (never judged off fetchedAt — through a failure it keeps the last success's
+// moment); empty views / issues → the empty state with the reason picked off fetchedAt === null. Node text always
+// goes through textContent (titles come from untrusted authors, redacted and capped at 200 server-side).
+var depsSel = "";
+var DN_W = 176, DN_H = 56, DGAP_X = 64, DGAP_Y = 24, DPAD = 24;
+var DL = null;
+function depsLabels() {
+  if (DL === null) {
+    DL = {
+      all: label("dp-all"), aria: label("dp-aria"), none: label("l-none"),
+      why: { pending: label("dp-empty-pending"), open: label("dp-empty-open") },
+      state: { action: label("dp-st-action"), running: label("dp-st-running"), blocked: label("dp-st-blocked"), queued: label("dp-st-queued") },
+    };
+  }
+  return DL;
+}
+// 状态映射（照 QUEUE_STATE 的映射表写法）：图标 + 文字色类；被挡住的色是 idle（§4：被挡住 = idle 色 + 圆内斜杠
+// i-blocked）。认不出的状态退回排队（面板自己有四态白名单，这里是页面侧的兜底）。 / The state map (written like
+// QUEUE_STATE's): icon + text color class; blocked rides the idle color (§4: blocked = the idle color plus the
+// in-circle slash i-blocked). An unknown state falls back to queued (the panel itself whitelists the four states —
+// this is the page-side stopgap).
+var DEPS_STATE = {
+  action: { icon: "i-action", cls: "t-action" },
+  running: { icon: "i-running", cls: "t-running" },
+  blocked: { icon: "i-blocked", cls: "t-idle" },
+  queued: { icon: "i-idle", cls: "t-idle" },
+};
+// view 形状校验（fail-closed）：layout 要有 nodes / edges 数组，畸形 view 跳过不画。 / View shape check
+// (fail-closed): the layout must carry nodes / edges arrays — a misshapen view is skipped, never drawn.
+function depsViewOk(v) {
+  return v !== null && typeof v === "object" && v.layout !== null && typeof v.layout === "object" && Array.isArray(v.layout.nodes) && Array.isArray(v.layout.edges);
+}
+// 有限非负数才算坐标（布局数据按不可信校验，坏行退 0、不画到界外）。 / Only a finite non-negative number is a
+// coordinate (layout data is validated as untrusted; a bad row falls back to 0 instead of off-canvas).
+function dCoord(v) {
+  return typeof v === "number" && isFinite(v) && v >= 0 ? v : 0;
+}
+function renderDeps(snap) {
+  var wrap = document.getElementById("deps-wrap");
+  var sel = document.getElementById("deps-filter");
+  var det = document.getElementById("deps-table");
+  var empty = document.getElementById("deps-empty");
+  var why = document.getElementById("deps-empty-why");
+  var failed = document.getElementById("deps-failed");
+  var err = document.getElementById("deps-error");
+  var tbody = document.getElementById("deps-tbody");
+  var L = depsLabels();
+  var d = snap !== null && typeof snap === "object" ? snap.deps : undefined;
+  wrap.textContent = "";
+  sel.textContent = "";
+  tbody.textContent = "";
+  var ok = d !== null && typeof d === "object" && Array.isArray(d.views) && Array.isArray(d.issues);
+  if (ok && typeof d.error === "string" && d.error !== "") {
+    // 拉取失败：显示原因（服务端已脱敏截 300），不画图。 / Fetch failed: show the reason (redacted and capped at
+    // 300 server-side) and draw no graph.
+    empty.hidden = true;
+    failed.hidden = false;
+    err.textContent = d.error;
+    wrap.hidden = true;
+    sel.hidden = true;
+    det.hidden = true;
+    return;
+  }
+  failed.hidden = true;
+  if (!ok || d.views.length === 0 || d.issues.length === 0) {
+    empty.hidden = false;
+    why.textContent = !ok || d.fetchedAt === null ? L.why.pending : L.why.open;
+    wrap.hidden = true;
+    sel.hidden = true;
+    det.hidden = true;
+    return;
+  }
+  // 选中父议题的 view；选中的已不在 views（父议题关了、或刷新后没排出来）回「全部」。 / The selected parent's
+  // view; one gone from views (the parent closed, or not laid out after a refresh) falls back to "all".
+  var view = null;
+  var vi, cand;
+  if (depsSel !== "") {
+    for (vi = 0; vi < d.views.length; vi++) {
+      cand = d.views[vi];
+      if (depsViewOk(cand) && String(cand.parent) === depsSel) {
+        view = cand;
+        break;
+      }
+    }
+    if (view === null) depsSel = "";
+  }
+  if (view === null) {
+    for (vi = 0; vi < d.views.length; vi++) {
+      cand = d.views[vi];
+      if (depsViewOk(cand) && cand.parent === null) {
+        view = cand;
+        break;
+      }
+    }
+  }
+  var ly = view !== null ? view.layout : null;
+  var nodes = ly !== null ? ly.nodes : [];
+  var edges = ly !== null ? ly.edges : [];
+  if (nodes.length === 0) {
+    // 布局没有节点（理论上不该发生）：按空状态处理。 / A node-less layout (which should not happen) counts as
+    // the empty state.
+    empty.hidden = false;
+    why.textContent = L.why.open;
+    wrap.hidden = true;
+    sel.hidden = true;
+    det.hidden = true;
+    return;
+  }
+  // 坐标表与每层内的源序号（0 起）：不同源的竖线按它错开 4px，不共用主干（§5）。 / The coordinate table plus
+  // each source's index within its layer (from 0): verticals offset 4px by it, never sharing a trunk (§5).
+  var pos = Object.create(null);
+  var laneIdx = Object.create(null);
+  var perLayer = Object.create(null);
+  var maxLayer = 0, maxRow = 0;
+  var i, n;
+  for (i = 0; i < nodes.length; i++) {
+    n = nodes[i];
+    if (n === null || typeof n !== "object" || !isIssueNum(n.number)) continue;
+    var layer = dCoord(n.layer), rowN = dCoord(n.row);
+    pos[n.number] = { x: DPAD + layer * (DN_W + DGAP_X), y: DPAD + rowN * (DN_H + DGAP_Y), layer: layer };
+    laneIdx[n.number] = perLayer[layer] || 0;
+    perLayer[layer] = (perLayer[layer] || 0) + 1;
+    if (layer > maxLayer) maxLayer = layer;
+    if (rowN > maxRow) maxRow = rowN;
+  }
+  // running 合并：依赖面板自己从不产出 running（forge 列不出「运行中」的票），用快照的在跑交付（issue 是
+  // 字符串）把节点改画成 running。 / The running merge: the deps panel never produces running itself (the forge
+  // can't list running issues), so the snapshot's running deliveries (issue is a string) repaint nodes running.
+  var runningNums = Object.create(null);
+  var rl = snap !== null && typeof snap === "object" ? snap.running : null;
+  if (Array.isArray(rl)) {
+    for (i = 0; i < rl.length; i++) {
+      var rr = rl[i];
+      if (rr !== null && typeof rr === "object" && typeof rr.issue === "string") runningNums[rr.issue] = true;
+    }
+  }
+  var W = DPAD * 2 + (maxLayer + 1) * (DN_W + DGAP_X) - DGAP_X;
+  var H = DPAD * 2 + (maxRow + 1) * (DN_H + DGAP_Y) - DGAP_Y;
+  var svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("class", "ddeps");
+  svg.setAttribute("width", String(W));
+  svg.setAttribute("height", String(H));
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  // 箭头 marker：Blocked by 的实线端点用（fill 走 token）。 / The arrow marker, for the solid Blocked by ends
+  // (the fill rides a token).
+  var defs = document.createElementNS(SVGNS, "defs");
+  var mk = document.createElementNS(SVGNS, "marker");
+  mk.setAttribute("id", "dp-arr");
+  mk.setAttribute("viewBox", "0 0 10 10");
+  mk.setAttribute("refX", "8");
+  mk.setAttribute("refY", "5");
+  mk.setAttribute("markerWidth", "7");
+  mk.setAttribute("markerHeight", "7");
+  mk.setAttribute("orient", "auto");
+  var mp = document.createElementNS(SVGNS, "path");
+  mp.setAttribute("d", "M0 0 10 5 0 10z");
+  mp.setAttribute("fill", "var(--muted)");
+  mk.appendChild(mp);
+  defs.appendChild(mk);
+  svg.appendChild(defs);
+  // 边先画（压在节点下面）：Blocked by 实线带箭头（blocker → 被挡者），Parent 虚线不带箭头；跨多层
+  // （to.layer - from.layer > 1）的走目标行上方的走廊（目标行顶 − 12），不穿中间节点（§5）。 / Edges first
+  // (under the nodes): Blocked by solid with the arrow (blocker → blocked), Parent dashed without one;
+  // cross-multi-layer ones (to.layer - from.layer > 1) take the corridor above the target row (its top − 12),
+  // never through intermediate nodes (§5).
+  var drawn = 0, edgeDrawn = 0;
+  for (i = 0; i < edges.length; i++) {
+    var e = edges[i];
+    if (e === null || typeof e !== "object") continue;
+    var a = pos[e.from], b = pos[e.to];
+    if (a === undefined || b === undefined) continue;
+    var isParent = e.kind === "parent";
+    var x1 = a.x + DN_W, y1 = a.y + DN_H / 2, x2 = b.x - 6, y2 = b.y + DN_H / 2;
+    var mx = x1 + DGAP_X / 2 + (((laneIdx[e.from] || 0) % 4) - 1.5) * 4;
+    var dd;
+    if (!isParent && b.layer - a.layer > 1) {
+      var cy = b.y - 12;
+      var mx2 = b.x - DGAP_X / 2 + (((laneIdx[e.from] || 0) % 4) - 1.5) * 4;
+      dd = "M" + x1 + " " + y1 + "H" + mx + "V" + cy + "H" + mx2 + "V" + y2 + "H" + x2;
+    } else {
+      dd = "M" + x1 + " " + y1 + "H" + mx + "V" + y2 + "H" + x2;
+    }
+    var p = document.createElementNS(SVGNS, "path");
+    p.setAttribute("class", isParent ? "dedge parent" : "dedge");
+    p.setAttribute("d", dd);
+    if (!isParent) p.setAttribute("marker-end", "url(#dp-arr)");
+    svg.appendChild(p);
+    edgeDrawn++;
+  }
+  for (i = 0; i < nodes.length; i++) {
+    var nd = nodes[i];
+    if (nd === null || typeof nd !== "object" || !isIssueNum(nd.number)) continue;
+    var pt = pos[nd.number];
+    var stName = runningNums[String(nd.number)] === true ? "running" : typeof nd.state === "string" ? nd.state : "queued";
+    var st = DEPS_STATE[stName] || DEPS_STATE.queued;
+    var stText = L.state[stName] || L.state.queued;
+    var title = typeof nd.title === "string" ? nd.title : "";
+    var g = document.createElementNS(SVGNS, "g");
+    g.setAttribute("class", "dnode");
+    g.setAttribute("transform", "translate(" + pt.x + "," + pt.y + ")");
+    g.setAttribute("role", "link");
+    g.setAttribute("aria-label", "#" + nd.number + " " + title + " · " + stText);
+    var full = document.createElementNS(SVGNS, "title");
+    full.textContent = "#" + nd.number + " " + title;
+    g.appendChild(full);
+    var box = document.createElementNS(SVGNS, "rect");
+    box.setAttribute("class", "dbox" + (nd.cycle === true ? " cycle" : ""));
+    box.setAttribute("width", String(DN_W));
+    box.setAttribute("height", String(DN_H));
+    box.setAttribute("rx", "6");
+    g.appendChild(box);
+    var bar = document.createElementNS(SVGNS, "rect");
+    bar.setAttribute("class", "dbar " + st.cls);
+    bar.setAttribute("width", "4");
+    bar.setAttribute("height", String(DN_H));
+    bar.setAttribute("rx", "2");
+    g.appendChild(bar);
+    var ic = document.createElementNS(SVGNS, "svg");
+    ic.setAttribute("class", "dicon " + st.cls);
+    ic.setAttribute("x", "12");
+    ic.setAttribute("y", "9");
+    ic.setAttribute("width", "14");
+    ic.setAttribute("height", "14");
+    ic.setAttribute("viewBox", "0 0 24 24");
+    ic.setAttribute("aria-hidden", "true");
+    var use = document.createElementNS(SVGNS, "use");
+    use.setAttribute("href", "#" + st.icon);
+    ic.appendChild(use);
+    g.appendChild(ic);
+    var idt = document.createElementNS(SVGNS, "text");
+    idt.setAttribute("class", "did");
+    idt.setAttribute("x", "32");
+    idt.setAttribute("y", "21");
+    idt.textContent = "#" + nd.number;
+    g.appendChild(idt);
+    var stx = document.createElementNS(SVGNS, "text");
+    stx.setAttribute("class", "dst " + st.cls);
+    stx.setAttribute("x", String(DN_W - 10));
+    stx.setAttribute("y", "21");
+    stx.setAttribute("text-anchor", "end");
+    stx.textContent = stText;
+    g.appendChild(stx);
+    // 第二行截断标题：带角标时缩到 7 字（右下角要放 ↖ #n），其余 12 字；全称在 <title> 与 aria-label 里。
+    // / The second line's truncated title: 7 chars with the badge (↖ #n sits bottom right), 12 otherwise; the
+    // full one lives in <title> and the aria-label.
+    var lim = nd.badge !== undefined && isIssueNum(nd.badge) ? 7 : 12;
+    var tt = document.createElementNS(SVGNS, "text");
+    tt.setAttribute("class", "dtitle");
+    tt.setAttribute("x", "12");
+    tt.setAttribute("y", "43");
+    tt.textContent = title.length > lim ? title.slice(0, lim) + "…" : title;
+    g.appendChild(tt);
+    if (nd.badge !== undefined && isIssueNum(nd.badge)) {
+      var bd = document.createElementNS(SVGNS, "text");
+      bd.setAttribute("class", "dbadge");
+      bd.setAttribute("x", String(DN_W - 10));
+      bd.setAttribute("y", "43");
+      bd.setAttribute("text-anchor", "end");
+      bd.textContent = "↖ #" + nd.badge;
+      g.appendChild(bd);
+    }
+    var open = function (num) {
+      return function () {
+        // isIssueNum 再拦一次：键盘与点击两个入口都只放行 1–9 位数字。 / isIssueNum gates once more: both the
+        // keyboard and click entries only pass 1–9 digits.
+        if (isIssueNum(num)) location.hash = "#/issue/" + num;
+      };
+    }(nd.number);
+    focusRow(g, open, "deps:" + nd.number);
+    g.onclick = open;
+    svg.appendChild(g);
+    drawn++;
+  }
+  svg.setAttribute("aria-label", L.aria.replace("{n}", String(drawn)).replace("{m}", String(edgeDrawn)));
+  wrap.appendChild(svg);
+  // 下拉：第一项「全部」，其余按整图（views[0]）的 parents 填，选中值写回。 / The dropdown: "all" first, then
+  // the whole graph's (views[0]'s) parents, with the selection written back.
+  var whole = d.views.length > 0 && depsViewOk(d.views[0]) && d.views[0].parent === null ? d.views[0].layout : null;
+  var parents = whole !== null && Array.isArray(whole.parents) ? whole.parents : [];
+  var opt = document.createElement("option");
+  opt.value = "";
+  opt.textContent = L.all;
+  sel.appendChild(opt);
+  for (i = 0; i < parents.length; i++) {
+    if (!isIssueNum(parents[i])) continue;
+    var o = document.createElement("option");
+    o.value = String(parents[i]);
+    o.textContent = "#" + parents[i];
+    sel.appendChild(o);
+  }
+  sel.value = depsSel;
+  wrap.hidden = false;
+  sel.hidden = false;
+  det.hidden = false;
+  empty.hidden = true;
+  // 表格与图同一份 view：被挡 / 父议题从边收（筛选后表格跟着只剩子图），跨层父议题从 badge 收。 / The table
+  // shares the view with the figure: blockers and parents fold off the edges (after a filter the table keeps only
+  // the subgraph too), a cross-layer parent comes off the badge.
+  head(tbody, ["dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent"]);
+  var blockOf = Object.create(null), parOf = Object.create(null);
+  for (i = 0; i < edges.length; i++) {
+    var e2 = edges[i];
+    if (e2 === null || typeof e2 !== "object" || !isIssueNum(e2.from) || !isIssueNum(e2.to)) continue;
+    if (e2.kind === "parent") parOf[e2.to] = e2.from;
+    else {
+      if (blockOf[e2.to] === undefined) blockOf[e2.to] = [];
+      blockOf[e2.to].push(e2.from);
+    }
+  }
+  for (i = 0; i < nodes.length; i++) {
+    var nr = nodes[i];
+    if (nr === null || typeof nr !== "object" || !isIssueNum(nr.number)) continue;
+    var bs = blockOf[nr.number] || [];
+    var pn = nr.badge !== undefined && isIssueNum(nr.badge) ? nr.badge : parOf[nr.number];
+    var stName2 = runningNums[String(nr.number)] === true ? "running" : typeof nr.state === "string" ? nr.state : "queued";
+    row(tbody, [
+      { text: "#" + nr.number + " " + (typeof nr.title === "string" ? nr.title : "") },
+      { text: L.state[stName2] || L.state.queued },
+      { text: bs.length > 0 ? bs.map(function (b) { return "#" + b; }).join(" ") : L.none },
+      { text: pn !== undefined ? "#" + pn : L.none },
+    ]);
+  }
+}
+// 下拉换选中：改模块变量、只重画依赖图（不整页 show，别的面板没必要跟着动）。 / Switching the dropdown: set the
+// module variable and redraw only the deps graph (no whole-page show — the other panels need not follow).
+document.getElementById("deps-filter").onchange = function () {
+  depsSel = this.value;
+  if (last !== null) renderDeps(last);
+};
 // 建一个 16px 图标：use 的 href 全是页面里写死的 #i-* 常量，不拼任何数据。 / Builds a 16px icon: the use's href
 // is always one of the page's own #i-* constants, no data is ever concatenated in.
 function icon(name) {
@@ -3853,6 +4224,7 @@ function show(snap) {
   renderQueue(snap);
   renderIssues(snap);
   renderBanners(snap);
+  renderDeps(snap);
   if (routedIssue !== null) renderIssue(routedIssue);
   restoreRowFocus(focusKey);
   notifyAlerts(snap);
