@@ -1,8 +1,13 @@
 // 范围热更新（#874）的纯函数：only.txt 名单的解析、文件对环境变量的替换、重读后范围的重建。
-// 这里不读文件、不调 forge：main.ts 的 reloadOnly / refreshOnly 只做编排，本模块保证合并规则可单测。
+// 这里不读名单内容、不调 forge：main.ts 的 reloadOnly / refreshOnly 只做编排，本模块保证合并规则可单测；
+// #1058 起另有控制台设置页保存用的 renderOnly（排版）与 writeOnlyAtomic（唯一的写文件函数，先 .tmp 再 rename）。
 // Pure functions for the hot-reloaded scope (#874): parsing the only.txt list, the file replacing the
-// environment variable, and rebuilding the scope after a re-read. No file or forge access here: main.ts's
-// reloadOnly / refreshOnly do the orchestration, and this module keeps the merge rules unit-testable.
+// environment variable, and rebuilding the scope after a re-read. No list contents are read and the forge is
+// never called here: main.ts's reloadOnly / refreshOnly do the orchestration, and this module keeps the merge
+// rules unit-testable; since #1058 it also carries renderOnly (the layout) and writeOnlyAtomic (the one file-writing
+// function, tmp first then rename) behind the console settings page's save.
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { parentMentions, type OnlyExpansion } from "./guide.ts";
 
 /**
@@ -53,6 +58,38 @@ const splitNames = (text: string, out: string[]): string[] => {
  */
 export const resolveOnlyRoots = (fileText: string | undefined, env: string | undefined): string[] =>
   fileText !== undefined ? parseOnly(fileText) : splitNames(env ?? "", []);
+
+/**
+ * 控制台保存时重写 only.txt 的正文（#1058）：旧文本里 `#` 开头的整行注释按原顺序放最前面、原样保留（注释是
+ * 人写的备忘，不是指令，一行不动）；之后每行一个议题号——去重、升序、行首不带 `#`（parseOnly 直接认）。合法
+ * 性（正整数、安全整数、必须在当前开着的议题里）由调用方（actions.ts 的 handleScope）保证，本函数只管排版。
+ * Renders the only.txt body for the console's save (#1058): whole-line `#` comments from the old text keep their
+ * order at the top, verbatim (comments are a human's notes, never instructions — not a line touched); then one
+ * issue number per line — deduped, ascending, no leading `#` (parseOnly reads it straight back). Legality (a safe
+ * positive integer that is also a currently open issue) is the caller's job (actions.ts's handleScope); this
+ * function only lays the text out.
+ */
+export const renderOnly = (oldText: string, numbers: number[]): string => {
+  const comments = oldText.split(/\r?\n/).filter((line) => line.trim().startsWith("#"));
+  const nums = [...new Set(numbers)].sort((a, b) => a - b);
+  return `${[...comments, ...nums.map(String)].join("\n")}\n`;
+};
+
+/**
+ * only.txt 的原子写（#1058）：先写同目录的 `<path>.tmp-<pid>` 再 renameSync（照 delivery-state.ts 的
+ * writeJsonAtomic），半截写的文件不会顶掉旧份——某轮调度正好读到截断瞬间的空内容会被当成「不限范围」。目录
+ * 不存在时先建（recursive，首次保存时 .sandcastle/ 缺了也能写）。写失败抛给调用方。
+ * only.txt's atomic write (#1058): `<path>.tmp-<pid>` in the same directory first, then renameSync (following
+ * delivery-state.ts's writeJsonAtomic), so a half-written file never replaces the old one — a pass reading the
+ * truncated instant would take an empty file as "no limit". The directory is created first when missing
+ * (recursive, so a first save still works without .sandcastle/). Write errors throw to the caller.
+ */
+export function writeOnlyAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
+}
 
 /** nextScope 的结果：scope 是 allowed 查的字符串议题号集合，byRoot 是各根议题累计的后代。 / nextScope's result: scope is the string-number set allowed looks at, byRoot holds the descendants accumulated per root. */
 export interface NextScope {
