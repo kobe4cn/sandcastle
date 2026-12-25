@@ -152,6 +152,63 @@ The section is injected into the prompts of two phases, prep and implement: prep
 | `beforeSchedule()` | none | Maintenance run on the host at the start of every scheduling pass |
 | `texts` | generic | Bodies of auto-opened tickets and inline prompts |
 
+## Notifications
+
+With `notify.env` or `notify.targets` configured (rows in the Optional table above), the control process pushes a four-line message to each target when the pipeline needs attention (ADR 0020). Each event has a level, and the level decides which targets receive it:
+
+| Event | Level |
+|---|---|
+| `stuck` | Action |
+| `mainBroken` | Action |
+| `prAwaitingMerge` | Action |
+| `crashed` | Action |
+| `leftForHuman` | Action |
+| `limited` | Remind |
+| `budget` | Remind |
+| `scheduleFailing` | Remind |
+| `diskLow` | Remind |
+| `transientRepeated` | Remind |
+| `controllerIdle` | Remind |
+| `needsTriage` | Remind |
+| `exited` | Info |
+| `digest` | Info |
+| `test` | Info |
+
+Action means the pipeline stalls right there unless a human handles it; remind means it is slowing down or idling; info is informational. Only action and remind are pushed: `exited` is dropped by the notification policy, `digest` only reaches targets whose `minLevel` is `info`, and `test` ignores `minLevel` and goes to every target with a URL (`sandpipe notify --test`).
+
+| Threshold | Default |
+|---|---|
+| `notify.dedupeMinutes` | 60 minutes |
+| `notify.remindStuckHours` | 4 hours |
+| `notify.remindPrHours` | 2 hours |
+| `notify.remindEveryHours` | 24 hours |
+
+The same event on the same ticket stays silent for `notify.dedupeMinutes` (run-level events dedupe by event, `limited` per model profile). A stuck ticket or a PR awaiting a merge reminds once after `notify.remindStuckHours` / `notify.remindPrHours` and then once per `notify.remindEveryHours` while still unhandled; a ticket a human has handled (the stuck label removed, say) stops reminding and times anew if it happens again. The state lives in `.sandcastle/logs/notify-state.json` and survives restarts. All four are configurable in the Optional table above (positive numbers).
+
+A config with a Slack target and a Feishu target with signing enabled:
+
+```ts
+notify: {
+  targets: [
+    { format: "slack", env: "SLACK_WEBHOOK_URL" },
+    { format: "feishu", env: "FEISHU_WEBHOOK_URL", secretEnv: "FEISHU_SIGN_SECRET" },
+  ],
+},
+```
+
+The values go in `.sandcastle/.env` under the variable names given by `env` / `secretEnv` and are never committed; `minLevel` defaults to `remind` (such a target takes action and remind, and takes everything at `info`). `sandpipe doctor` checks each target's connectivity, and `sandpipe notify --test` sends one test message per target.
+
+An example message, for a stuck ticket (always four lines):
+
+```text
+Sandcastle: #7 https://github.com/acme/app/issues/7 — ticket stuck
+Why: the test gate failed 3 times in a row
+Next: Remove `sandcastle:stuck`; the next scheduling pass picks it up again.
+Link: https://github.com/acme/app/issues/7 — Run `sandpipe ui` locally to view
+```
+
+The last line carries the ticket or PR link plus the hint to run `sandpipe ui` locally; the console URL itself (token, random port) never goes into a push.
+
 ## Target branch
 
 Not every ticket should merge straight into `baseBranch`: a batch of changes can gather on an integration branch first and reach `baseBranch` later through a human-reviewed PR. A ticket's target branch resolves in this order (ADR 0016):

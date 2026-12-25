@@ -152,6 +152,63 @@ PROJECT.md 的「安全与部署」是可选节（英文项目写 `## Security &
 | `beforeSchedule()` | 无 | 每次调度开头在宿主机上跑的维护 |
 | `texts` | 通用版 | 自动开的议题和内联提示词的正文 |
 
+## 通知
+
+配了 `notify.env` 或 `notify.targets`（见上面可选表的两行）时，流水线需要人注意的事件会向每个目标推送一条四行消息（ADR 0020）。每个事件有级别，级别决定哪些目标收得到：
+
+| 事件 | 级别 |
+|---|---|
+| `stuck` | 需要动作 |
+| `mainBroken` | 需要动作 |
+| `prAwaitingMerge` | 需要动作 |
+| `crashed` | 需要动作 |
+| `leftForHuman` | 需要动作 |
+| `limited` | 提醒 |
+| `budget` | 提醒 |
+| `scheduleFailing` | 提醒 |
+| `diskLow` | 提醒 |
+| `transientRepeated` | 提醒 |
+| `controllerIdle` | 提醒 |
+| `needsTriage` | 提醒 |
+| `exited` | 信息 |
+| `digest` | 信息 |
+| `test` | 信息 |
+
+需要动作指不处理流水线就停在那里；提醒指流水线在降速或空转；信息级仅供参考。默认只推前两级：`exited` 被通知策略挡下不推，`digest` 只送到 `minLevel` 设为 `info` 的目标，`test` 不受 `minLevel` 限制、发给每个配了 URL 的目标（`sandpipe notify --test`）。
+
+| 阈值 | 默认值 |
+|---|---|
+| `notify.dedupeMinutes` | 60 分钟 |
+| `notify.remindStuckHours` | 4 小时 |
+| `notify.remindPrHours` | 2 小时 |
+| `notify.remindEveryHours` | 24 小时 |
+
+同一议题同一类事件在 `notify.dedupeMinutes` 内只推一次（运行级事件按事件去重，`limited` 按模型档案去重）。stuck 议题和等合并的 PR 在 `notify.remindStuckHours` / `notify.remindPrHours` 之后仍没处理就各催一次，之后每 `notify.remindEveryHours` 一次，直到人处理；人处理过的（比如摘掉了 stuck 标签）不再催，再发生时重新计时。状态落在 `.sandcastle/logs/notify-state.json`，控制进程重启不丢。四个阈值都可在上面的可选表里配置（正数）。
+
+一个配了 Slack 目标和一个开了签名的飞书目标的示例：
+
+```ts
+notify: {
+  targets: [
+    { format: "slack", env: "SLACK_WEBHOOK_URL" },
+    { format: "feishu", env: "FEISHU_WEBHOOK_URL", secretEnv: "FEISHU_SIGN_SECRET" },
+  ],
+},
+```
+
+值写在 `.sandcastle/.env` 里 `env` / `secretEnv` 给出的变量名下，永不提交；`minLevel` 不写默认 `remind`（该目标只收需要动作和提醒两级，设为 `info` 全收）。`sandpipe doctor` 逐目标检查连通性，`sandpipe notify --test` 给每个目标各发一条测试消息。
+
+一条 stuck 议题的示例消息（固定四行）：
+
+```text
+Sandcastle：#7 https://github.com/acme/app/issues/7 — 议题卡住了
+为什么：连续 3 次没过测试门槛
+下一步：去掉 `sandcastle:stuck`，下一轮会重新调度。
+链接：https://github.com/acme/app/issues/7 — 在本机运行 `sandpipe ui` 查看
+```
+
+最后一行带议题或 PR 链接和在本机运行 `sandpipe ui` 的提示；控制台地址本身（带 token、端口随机）不进推送。
+
 ## 目标分支
 
 不是每个议题都该直接合进 `baseBranch`：一批改动可以先聚在一个集成分支上，要上线时再由人对 `baseBranch` 开 PR、审核后合并。一个议题的目标分支按下面的顺序解析（ADR 0016）：
