@@ -1,7 +1,7 @@
-// 用量命令（#373 子票 2，#390）：summarizeUsage 把 usage.jsonl 的记录按票 / 按本地日 / 按阶段折算成 token 汇总
+// 用量命令（#373 子议题 2，#390）：summarizeUsage 把 usage.jsonl 的记录按议题 / 按本地日 / 按阶段折算成 token 汇总
 // （口径与花费上限一致：recordTokens，models 明细不重复相加、limited 也计），renderUsage 渲染成终端表格（配了
-// 上限的合计行带占比、没配写 —）。summarizeSizing / renderSizing 另出「预估 vs 实际」一段（#783：每张有 estimate
-// 的票对照会话数 / 峰值 / 预算收尾，再按票型汇总超预算前 5）。usage 命令只读不写（ADR 0009）：票号非数字退出码 1、
+// 上限的合计行带占比、没配写 —）。summarizeSizing / renderSizing 另出「预估 vs 实际」一段（#783：每个有 estimate
+// 的议题对照会话数 / 峰值 / 预算收尾，再按议题类型汇总超预算前 5）。usage 命令只读不写（ADR 0009）：议题号非数字退出码 1、
 // 没有记录只提示退出码 0，项目配置的 spendLimit 尽力读（读不到当没配），测试都注入 loadProject，避免动态读到本仓库真实的 .sandcastle 配置。
 // The usage command (sub-ticket 2 of #373, #390): summarizeUsage folds usage.jsonl records into token totals by
 // ticket / local day / phase (counted as the spend caps count: recordTokens, the models detail never double-added,
@@ -62,12 +62,12 @@ const rec = (o: { at: string; issue: string; phase: Phase; input?: number; cache
 const est = (o: { change?: number; criteria?: number; lines?: number; fallback?: boolean; kind?: "code" | "verify"; checks?: number } = {}): UsageRecord["estimate"] =>
   ({ change: o.change ?? 2, criteria: o.criteria ?? 3, ...(o.lines !== undefined ? { lines: o.lines } : {}), ...(o.kind !== undefined ? { kind: o.kind } : {}), ...(o.checks !== undefined ? { checks: o.checks } : {}), fallback: o.fallback ?? false });
 
-/** 造一张票的 implement 记录：sessions 条（每条 peak 递增），前 wraps 条带 budgetWrap: true，每条都带同一个预估。 / Make one ticket's implement records: `sessions` of them (peaks stepping up), the first `wraps` carrying budgetWrap: true, all with the same estimate. */
+/** 造一个议题的 implement 记录：sessions 条（每条 peak 递增），前 wraps 条带 budgetWrap: true，每条都带同一个预估。 / Make one ticket's implement records: `sessions` of them (peaks stepping up), the first `wraps` carrying budgetWrap: true, all with the same estimate. */
 const ticketRecs = (issue: string, e: UsageRecord["estimate"], sessions: number, wraps = 0): UsageRecord[] =>
   Array.from({ length: sessions }, (_, i) =>
     rec({ at: localIso(0), issue, phase: "implement", input: 1000, peak: 10_000 * (i + 1), estimate: e, budgetWrap: i < wraps ? true : undefined }));
 
-/** 三票两天的样例：390 两个阶段两天、含一条只有 models 明细的和一条 limited 的；391 一个阶段。 / A sample over two tickets and two days: 390 in two phases across two days, one models-only record and one limited among them; 391 in one phase. */
+/** 三议题两天的样例：390 两个阶段两天、含一条只有 models 明细的和一条 limited 的；391 一个阶段。 / A sample over two tickets and two days: 390 in two phases across two days, one models-only record and one limited among them; 391 in one phase. */
 const sample = (): UsageRecord[] => [
   rec({ at: localIso(0), issue: "390", phase: "prep", input: 1000 }),
   rec({ at: localIso(0), issue: "390", phase: "implement", input: 2000, cacheRead: 500 }),
@@ -80,7 +80,7 @@ const sample = (): UsageRecord[] => [
 ];
 
 describe("summarizeUsage", () => {
-  it("按票、按阶段、按本地日合计；token 口径与上限一致（models 不重复相加、limited 也计），票按票号升序、阶段按 PHASES 顺序（验收标准 1）", () => {
+  it("按议题、按阶段、按本地日合计；token 口径与上限一致（models 不重复相加、limited 也计），议题按议题号升序、阶段按 PHASES 顺序（验收标准 1）", () => {
     const s = summarizeUsage(sample(), {});
     expect(s.tickets.map((t) => t.issue)).toEqual(["390", "391"]);
     expect(s.tickets[0]).toMatchObject({ issue: "390", total: 5000 });
@@ -98,7 +98,7 @@ describe("summarizeUsage", () => {
     ]);
   });
 
-  it("带票号只汇总这张票：它的各阶段用量和各天合计（验收标准 1）", () => {
+  it("带议题号只汇总这个议题：它的各阶段用量和各天合计（验收标准 1）", () => {
     const s = summarizeUsage(sample(), {}, "390");
     expect(s.tickets.map((t) => t.issue)).toEqual(["390"]);
     expect(s.tickets[0]!.phases).toEqual([
@@ -165,11 +165,11 @@ describe("summarizeUsage", () => {
 });
 
 describe("summarizeSizing", () => {
-  it("按票对照预估与实际：会话数、最大峰值、预算收尾次数；预估取最后一条带 estimate 的 implement 记录，非 implement 记录不算（验收标准 1）", () => {
+  it("按议题对照预估与实际：会话数、最大峰值、预算收尾次数；预估取最后一条带 estimate 的 implement 记录，非 implement 记录不算（验收标准 1）", () => {
     const s = summarizeSizing([
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, peak: 50_000, estimate: est({ criteria: 3, change: 2, lines: 150 }) }),
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 2000, peak: 120_000, budgetWrap: true, soft: 100_000 }),
-      // 最后一条带 estimate 的赢：票 2 的预估取第二条（标准 5），第一条的不算
+      // 最后一条带 estimate 的赢：议题 2 的预估取第二条（标准 5），第一条的不算
       rec({ at: localIso(0), issue: "2", phase: "implement", input: 1000, peak: 10_000, estimate: est({ criteria: 1, change: 1, lines: 50 }) }),
       rec({ at: localIso(0), issue: "2", phase: "implement", input: 2000, peak: 20_000, estimate: est({ criteria: 5, change: 3, lines: 700 }) }),
       // 非 implement 记录：即使带了 estimate 也不进对照
@@ -199,7 +199,7 @@ describe("summarizeSizing", () => {
     expect(resumed.tickets[0]).toMatchObject({ sessions: 2, peak: 70_000, budgetWraps: 0, over: true });
   });
 
-  it("没有 estimate 的票不进这一段（会话数、峰值再多也不出现）；整组没有带 estimate 的记录时 tickets 为空、renderSizing 返回空串（验收标准 1、3）", () => {
+  it("没有 estimate 的议题不进这一段（会话数、峰值再多也不出现）；整组没有带 estimate 的记录时 tickets 为空、renderSizing 返回空串（验收标准 1、3）", () => {
     const s = summarizeSizing([rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, peak: 900_000, budgetWrap: true })]);
     expect(s.tickets).toEqual([]);
     expect(s.buckets).toEqual([]);
@@ -221,7 +221,7 @@ describe("summarizeSizing", () => {
     expect(s.verify).toBeUndefined();
   });
 
-  it("票型按标准数 / Change 行数 / 行数桶 / 兜底分组：给票数、超预算数与占比，按超预算票数降序、同数按占比降序，取前 5（验收标准 2）", () => {
+  it("议题类型按标准数 / Change 行数 / 行数桶 / 兜底分组：给议题数、超预算数与占比，按超预算议题数降序、同数按占比降序，取前 5（验收标准 2）", () => {
     const s = summarizeSizing([
       ...ticketRecs("11", est({ criteria: 3, change: 2, lines: 150 }), 1),
       ...ticketRecs("12", est({ criteria: 3, change: 2, lines: 150 }), 2),
@@ -237,7 +237,7 @@ describe("summarizeSizing", () => {
       ...ticketRecs("51", est({ criteria: 2, change: 1 }), 1),
       ...ticketRecs("61", est({ criteria: 9, change: 9, lines: 50 }), 1),
     ]);
-    // 同为超预算 2：占比高的在前（B/C 100% > A 2/3 > D 2/4）；票 61 那组（0 超）被前 5 截掉
+    // 同为超预算 2：占比高的在前（B/C 100% > A 2/3 > D 2/4）；议题 61 那组（0 超）被前 5 截掉
     expect(s.buckets).toEqual([
       { criteria: 5, change: 4, band: ">800", fallback: true, tickets: 2, over: 2 },
       { criteria: 1, change: 1, band: "≤400", fallback: false, tickets: 2, over: 2 },
@@ -254,28 +254,28 @@ describe("summarizeSizing", () => {
     expect(s.buckets.map((b) => b.band)).toEqual(["≤200", "≤400", "≤800", ">800", "unknown"]);
   });
 
-  it("票型前 5 只用 code 票算，verify 票单独一组：票数 / 超预算数与占比 / checks 范围（#836 验收标准 1）", () => {
+  it("议题类型前 5 只用 code 议题算，verify 议题单独一组：议题数 / 超预算数与占比 / checks 范围（#836 验收标准 1）", () => {
     const records = [
-      // verify 票两张（同一票型，若不过滤会并成一组挤进前 5）：3 号超预算、4 号一次完成
+      // verify 议题两个（同一个议题型，若不过滤会并成一组挤进前 5）：3 号超预算、4 号一次完成
       ...ticketRecs("3", est({ criteria: 9, change: 9, lines: 900, kind: "verify", checks: 4 }), 2),
       ...ticketRecs("4", est({ criteria: 9, change: 9, lines: 900, kind: "verify", checks: 2 }), 1),
-      // code 票一组，两张都超预算
+      // code 议题一组，两个都超预算
       ...ticketRecs("1", est({ criteria: 3, change: 2, lines: 150 }), 2),
       ...ticketRecs("2", est({ criteria: 3, change: 2, lines: 150 }), 1, 1),
     ];
     const s = summarizeSizing(records);
     expect(s.buckets).toEqual([{ criteria: 3, change: 2, band: "≤200", fallback: false, tickets: 2, over: 2 }]);
     expect(s.verify).toEqual({ tickets: 2, over: 1, share: 0.5, minChecks: 2, maxChecks: 4 });
-    // 带票号时不出 verify 组
+    // 带议题号时不出 verify 组
     expect(summarizeSizing(records, "3").verify).toBeUndefined();
   });
 
-  it("没有 verify 票时没有这一组（undefined，#836 验收标准 1）", () => {
+  it("没有 verify 议题时没有这一组（undefined，#836 验收标准 1）", () => {
     const s = summarizeSizing([...ticketRecs("1", est({ criteria: 3, change: 2, lines: 150, kind: "code", checks: 0 }), 2)]);
     expect(s.verify).toBeUndefined();
   });
 
-  it("带票号：只汇总这张票、票型汇总为空（验收标准 3）", () => {
+  it("带议题号：只汇总这个议题、议题类型汇总为空（验收标准 3）", () => {
     const s = summarizeSizing([
       ...ticketRecs("1", est({ criteria: 3, change: 2, lines: 150 }), 2),
       ...ticketRecs("2", est({ criteria: 1, change: 1, lines: 50 }), 1),
@@ -287,7 +287,7 @@ describe("summarizeSizing", () => {
 });
 
 describe("renderSizing", () => {
-  it("渲染：每张有预估的票一行（超预算标 ← 超预算），票型桶带兜底标记、未知行数和占比（验收标准 2、3）", () => {
+  it("渲染：每个有预估的议题一行（超预算标 ← 超预算），议题类型桶带兜底标记、未知行数和占比（验收标准 2、3）", () => {
     const s = summarizeSizing([
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 1000, peak: 50_000, estimate: est({ criteria: 3, change: 2, lines: 150 }) }),
       rec({ at: localIso(0), issue: "1", phase: "implement", input: 2000, peak: 120_000, budgetWrap: true }),
@@ -301,13 +301,13 @@ describe("renderSizing", () => {
     expect(out.split("\n")[0]).toContain("预估 vs 实际");
     expect(out).toMatch(/^#1  预估 标准 3 \/ Change 2 \/ 150 行  实际 会话 2 \/ 峰值 120\.0k \/ 预算收尾 1  ← 超预算$/m);
     expect(out).toMatch(/^#2  预估 标准 1 \/ Change 1 \/ 行数未知  实际 会话 1 \/ 峰值 30\.0k \/ 预算收尾 0$/m);
-    expect(out).toContain("票型（超预算最多的前 5，只算 code 票）：");
-    expect(out).toMatch(/^  标准 5 \/ Change 4 \/ >800 行（兜底）  2 票 · 超预算 2（100%）$/m);
-    expect(out).toMatch(/^  标准 3 \/ Change 2 \/ ≤200 行  1 票 · 超预算 1（100%）$/m);
-    expect(out).toMatch(/^  标准 1 \/ Change 1 \/ 行数未知  1 票 · 超预算 0（0%）$/m);
+    expect(out).toContain("议题类型（超预算最多的前 5，只算 code 议题）：");
+    expect(out).toMatch(/^  标准 5 \/ Change 4 \/ >800 行（兜底）  2 议题 · 超预算 2（100%）$/m);
+    expect(out).toMatch(/^  标准 3 \/ Change 2 \/ ≤200 行  1 议题 · 超预算 1（100%）$/m);
+    expect(out).toMatch(/^  标准 1 \/ Change 1 \/ 行数未知  1 议题 · 超预算 0（0%）$/m);
   });
 
-  it("verify 票的行标 verify checks=N、票型标题注明只算 code 票、后面接 verify 组一行（#836 验收标准 1）", () => {
+  it("verify 议题的行标 verify checks=N、议题类型标题注明只算 code 议题、后面接 verify 组一行（#836 验收标准 1）", () => {
     const s = summarizeSizing([
       ...ticketRecs("5", est({ criteria: 2, change: 1, lines: 100, kind: "verify", checks: 3 }), 2),
       rec({ at: localIso(0), issue: "6", phase: "implement", input: 1000, peak: 40_000, estimate: est({ criteria: 1, change: 1, kind: "verify", checks: 1 }) }),
@@ -315,21 +315,21 @@ describe("renderSizing", () => {
     ]);
     const out = renderSizing(s);
     expect(out).toMatch(/^#5  预估 标准 2 \/ Change 1 \/ 100 行  verify checks=3  实际 会话 2 \/ 峰值 20\.0k \/ 预算收尾 0  ← 超预算$/m);
-    expect(out).toContain("票型（超预算最多的前 5，只算 code 票）：");
-    expect(out).toContain("verify 票：2 票 · 超预算 1（50%）· checks 1–3");
-    // 没有 verify 票时这一组不渲染
+    expect(out).toContain("议题类型（超预算最多的前 5，只算 code 议题）：");
+    expect(out).toContain("verify 议题：2 议题 · 超预算 1（50%）· checks 1–3");
+    // 没有 verify 议题时这一组不渲染
     const none = renderSizing(summarizeSizing([rec({ at: localIso(0), issue: "8", phase: "implement", input: 1000, estimate: est({}) })]));
     expect(none).not.toContain("verify");
   });
 
-  it("只有 verify 票（没有 code 票）时不出票型标题、只出 verify 组一行（#836 验收标准 1）", () => {
+  it("只有 verify 议题（没有 code 议题）时不出议题类型标题、只出 verify 组一行（#836 验收标准 1）", () => {
     const out = renderSizing(summarizeSizing([rec({ at: localIso(0), issue: "9", phase: "implement", input: 1000, estimate: est({ criteria: 1, change: 1, lines: 50, kind: "verify", checks: 2 }) })]));
     expect(out).toMatch(/^#9  预估 标准 1 \/ Change 1 \/ 50 行  verify checks=2  实际 会话 1 \/ 峰值 0\.0k \/ 预算收尾 0$/m);
-    expect(out).not.toContain("票型（超预算最多的前 5，只算 code 票）：");
-    expect(out).toContain("verify 票：1 票 · 超预算 0（0%）· checks 2–2");
+    expect(out).not.toContain("议题类型（超预算最多的前 5，只算 code 议题）：");
+    expect(out).toContain("verify 议题：1 议题 · 超预算 0（0%）· checks 2–2");
   });
 
-  it("英文文案（setTermLanguage(\"en\")）：标题、行标签与票型（验收标准 3）", () => {
+  it("英文文案（setTermLanguage(\"en\")）：标题、行标签与议题类型（验收标准 3）", () => {
     setTermLanguage("en", {});
     try {
       const s = summarizeSizing([
@@ -346,7 +346,7 @@ describe("renderSizing", () => {
     }
   });
 
-  it("英文文案：verify 行标注、verify 组一行与只算 code 票的标题（#836 验收标准 2）", () => {
+  it("英文文案：verify 行标注、verify 组一行与只算 code 议题的标题（#836 验收标准 2）", () => {
     setTermLanguage("en", {});
     try {
       const s = summarizeSizing([
@@ -364,7 +364,7 @@ describe("renderSizing", () => {
 });
 
 describe("renderUsage", () => {
-  it("每张票一行合计加各阶段一行，每天一行合计；配了上限写占比、四舍五入到整数（验收标准 1）", () => {
+  it("每个议题一行合计加各阶段一行，每天一行合计；配了上限写占比、四舍五入到整数（验收标准 1）", () => {
     const out = renderUsage(summarizeUsage(sample(), { ticketTokens: 10_000, dayTokens: 8400 }));
     const lines = out.split("\n");
     expect(lines.filter((l) => l.startsWith("#390")).join("\n")).toContain("#390  合计 5.0k（50%）");
@@ -466,7 +466,7 @@ describe("usage 命令", () => {
     return log.mock.calls.map((c) => c.join(" ")).join("\n");
   };
 
-  it("不带票号列出每张票和各天，带票号只列这张票，退出码 0（验收标准 1）", async () => {
+  it("不带议题号列出每个议题和各天，带议题号只列这个议题，退出码 0（验收标准 1）", async () => {
     const root = tmp();
     write(root, sample());
     const all = await run([], root);
@@ -493,18 +493,18 @@ describe("usage 命令", () => {
     expect(process.exitCode ?? 0).toBe(0);
   });
 
-  it("票号非数字：报错、退出码 1、不打印表格（验收标准 1）", async () => {
+  it("议题号非数字：报错、退出码 1、不打印表格（验收标准 1）", async () => {
     const root = tmp();
     write(root, sample());
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await usage(["abc"], root, { loadProject: noConfig });
     expect(process.exitCode).toBe(1);
-    expect(String(err.mock.calls[0]?.[0])).toContain("票号");
+    expect(String(err.mock.calls[0]?.[0])).toContain("议题号");
     expect(log).not.toHaveBeenCalled();
   });
 
-  it("没有记录：只提示、退出码 0（usage.jsonl 不存在和票号没有记录两种）", async () => {
+  it("没有记录：只提示、退出码 0（usage.jsonl 不存在和议题号没有记录两种）", async () => {
     const empty = await run([], tmp());
     expect(empty).toContain("没有用量记录");
     expect(process.exitCode ?? 0).toBe(0);
@@ -538,7 +538,7 @@ describe("usage 命令", () => {
     // 逐字对照：不出现新段落、也不多打空行（console.log 只调了一次）
     expect(all).toBe(renderUsage(summarizeUsage(sample(), {})));
     expect(all).not.toContain("预估 vs 实际");
-    expect(all).not.toContain("票型（超预算最多的前 5，只算 code 票）：");
+    expect(all).not.toContain("议题类型（超预算最多的前 5，只算 code 议题）：");
     expect(process.exitCode ?? 0).toBe(0);
   });
 
@@ -552,11 +552,11 @@ describe("usage 命令", () => {
     expect(all).toMatch(/\n\n预估 vs 实际/);
     expect(all).toContain("#390  预估 标准 3 / Change 2 / 150 行  实际 会话 1 / 峰值 120.0k / 预算收尾 1  ← 超预算");
     expect(all).toContain("#391  预估 标准 1 / Change 1 / 30 行");
-    expect(all).toContain("票型（超预算最多的前 5，只算 code 票）：");
+    expect(all).toContain("议题类型（超预算最多的前 5，只算 code 议题）：");
     expect(process.exitCode ?? 0).toBe(0);
   });
 
-  it("带票号：新段落只列这张票的行、不列票型汇总（验收标准 3）", async () => {
+  it("带议题号：新段落只列这个议题的行、不列议题类型汇总（验收标准 3）", async () => {
     const root = tmp();
     write(root, [
       rec({ at: localIso(0), issue: "390", phase: "implement", input: 2000, peak: 120_000, budgetWrap: true, estimate: est({ criteria: 3, change: 2, lines: 150 }) }),
@@ -566,7 +566,7 @@ describe("usage 命令", () => {
     expect(one).toContain("预估 vs 实际");
     expect(one).toContain("#390  预估 标准 3 / Change 2 / 150 行");
     expect(one).not.toContain("#391  预估");
-    expect(one).not.toContain("票型（超预算最多的前 5，只算 code 票）：");
+    expect(one).not.toContain("议题类型（超预算最多的前 5，只算 code 议题）：");
     expect(process.exitCode ?? 0).toBe(0);
   });
 });

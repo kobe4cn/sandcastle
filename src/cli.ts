@@ -7,11 +7,11 @@ import { scopeArg } from "./scope.ts";
 const help = () =>
   t(
     `用法（在目标项目根目录运行）：
-  sandpipe [run]       跑流水线；SANDCASTLE_ONLY=12,13 只做这几张票（也可在 .sandcastle/only.txt 写票号：每轮重读、
+  sandpipe [run]       跑流水线；SANDCASTLE_ONLY=12,13 只做这几个议题（也可在 .sandcastle/only.txt 写议题号：每轮重读、
                       改完下一轮生效不用重启，文件优先于环境变量，逗号或换行分隔，# 开头的行是注释，空文件不限范围）
-                      [--scope label:<标签名>|assignee:<登录名>] 多人分票：只处理范围内（且带 Sandcastle 标签）的票；
+                      [--scope label:<标签名>|assignee:<登录名>] 多人分议题：只处理范围内（且带 Sandcastle 标签）的议题；
                       可写 label:<标签名> 或 assignee:<登录名>（推荐 assignee:@me，本机 gh / glab 登录账号），多个用逗号分开表示「且」（例 assignee:@me,label:x）；
-                      assignee: 范围也接没指派人的票（先认领先做），已指派给别人的不碰；也可以在 .sandcastle/.env 里写 SANDCASTLE_SCOPE（不提交、每人一份），命令行优先
+                      assignee: 范围也接没指派人的议题（先认领先做），已指派给别人的不碰；也可以在 .sandcastle/.env 里写 SANDCASTLE_SCOPE（不提交、每人一份），命令行优先
   sandpipe onboard     接入新项目：生成 .sandcastle/ 配置与 PROJECT.md，装上下文预算 hook
                       [--no-agent] 不让 agent 补全 PROJECT.md；[--model <名>] agent 用的模型，默认 opus
                       [--lang zh|en] PROJECT.md 草稿和 issue / PR / 终端用的语言，默认按提交信息判断（提交少于 5 条时按项目文档）
@@ -20,8 +20,8 @@ const help = () =>
   sandpipe doctor      跑之前的检查：配置、PROJECT.md、项目知识、models.json、.env、平台登录、标签、镜像、hook
                       [--fix] 缺的标签和镜像直接建上
                       [--notify-test] 发一条测试通知
-  sandpipe status      只读汇总（本地视角，不连平台）：控制进程租约（本机还是其他机器）+ 全局视图（在跑 / 排队的票、
-                      最近 24 小时合并 / stuck / 失败分布、平均耗时、当天 token）+ 每张票当前的交付 / 尝试 / 阶段 / 结果
+  sandpipe status      只读汇总（本地视角，不连平台）：控制进程租约（本机还是其他机器）+ 全局视图（在跑 / 排队的议题、
+                      最近 24 小时合并 / stuck / 失败分布、平均耗时、当天 token）+ 每个议题当前的交付 / 尝试 / 阶段 / 结果
                       [--json] 上面的信息改输出一份 JSON（指标 + 租约 + 快照时刻），给脚本消费
   sandpipe runs        只读列出交付和各次尝试（含已结束的），带最后一条失败事件的类别
   sandpipe inspect <交付 ID>  只读看一个交付的各次尝试、环境、失败事件、产物清单校验和下一步可执行的操作（找不到时退出码 1）
@@ -29,11 +29,11 @@ const help = () =>
                       已结束 / 已取消 / 没有在跑的只提示（退出码 0），交付不存在退出码 1
   sandpipe retry <交付 ID>  同一交付再开一次新尝试（旧尝试的记录保留）：写一个 retry 请求文件，由控制进程（正在
                       跑的，或下一次 run）消费后从头重跑；正在跑的先 cancel（退出码 1），重复请求只提示（退出码 0）
-  sandpipe resume <交付 ID>  恢复这个交付（尝试号不变，按现有恢复路径继续）：先验证本地状态——是这张票的当前
+  sandpipe resume <交付 ID>  恢复这个交付（尝试号不变，按现有恢复路径继续）：先验证本地状态——是这个议题的当前
                       交付、没结束、在允许恢复的检查点、没在跑——通过才写 resume 请求文件；验证不过退出码 1
-  sandpipe report [<票号>]  生成本地 HTML 报告到 .sandcastle/logs/reports/：各次交付与尝试、失败事件、截图与
-                      RESULT.md、日志链接（不传票号写 all.html，找不到数据只提示）
-  sandpipe usage [<票号>]  只读列出 token 用量（.sandcastle/logs/usage.jsonl）：按票、按本地日期、按阶段
+  sandpipe report [<议题号>]  生成本地 HTML 报告到 .sandcastle/logs/reports/：各次交付与尝试、失败事件、截图与
+                      RESULT.md、日志链接（不传议题号写 all.html，找不到数据只提示）
+  sandpipe usage [<议题号>]  只读列出 token 用量（.sandcastle/logs/usage.jsonl）：按议题、按本地日期、按阶段
                       （prep / implement / review / revise / fix / rebase / re-review），配了花费上限时合计行给占比；
                       warmup 是第一次动手（Edit / Write / MultiEdit，或判定为写文件的 Bash）前那条 assistant 消息
                       的上下文大小，Bash 判不准时偏向不算；写到临时目录（/tmp、$TMPDIR、/var/tmp、/dev）的日志不算动手
@@ -41,18 +41,18 @@ const help = () =>
                       （和记录时间）；clear <档案> 清一条、clear 清全部，正在等限额的控制进程一分钟内续跑、不用重启
   sandpipe gc [--dry-run]  清理本工具拥有的过期本地资源：容器、服务容器、产物、日志、交付历史、请求文件（不连平台；
                       --dry-run 只列候选，不删任何东西）
-  sandpipe preview <票号> [--ttl <分钟>] [--close]  打开这张票正在跑的沙箱里的应用（本机 127.0.0.1、token 鉴权、
+  sandpipe preview <议题号> [--ttl <分钟>] [--close]  打开这个议题正在跑的沙箱里的应用（本机 127.0.0.1、token 鉴权、
                       到期自动失效，沙箱关闭时一起关；--close 提前撤销；要配 preview）
   sandpipe ui [--port <端口>]  本机控制台（ADR 0018）：起一个只监听 127.0.0.1 的网页，浏览器打开打印出来的链接
                       （带 token，换成 cookie 后一直有效到 Ctrl-C），看控制进程在线 / 离线 / 在其他机器，
                       SSE 每 2 秒刷新；页面上的文本都过脱敏
-  sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不开票（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
-  sandpipe promote <分支>  为集成分支对 baseBranch 开 PR（只开不合并，交给人审核）：正文列出分支上合入的票和相对
+  sandpipe baseline    在沙箱里对 origin/main 跑一次完整门槛，只报告不新建议题（接入新项目时，见 docs/onboarding-checklist.zh-CN.md）
+  sandpipe promote <分支>  为集成分支对 baseBranch 开 PR（只开不合并，交给人审核）：正文列出分支上合入的议题和相对
                       baseBranch 的提交数；同一分支已有 open PR 时只更新正文；分支不存在、相对 baseBranch 没有新
                       提交、分支就是 baseBranch 时报错
   sandpipe todo [--scope label:<标签名>|assignee:<登录名>]  只读列出等人处理的事：stuck、pr-open（带 PR 链接）、
-                      needs-triage、main-broken 的票，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；
-                      套用范围（main-broken 这类仓库级票不受限），没设范围就显示全部
+                      needs-triage、main-broken 的议题，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；
+                      套用范围（main-broken 这类仓库级议题不受限），没设范围就显示全部
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
   sandpipe upgrade     装 npm 上的最新版本（按安装方式用 npm 或 pnpm）
@@ -173,7 +173,7 @@ try {
   else if (cmd === "retry") (await import("./ops.ts")).retry(rest);
   else if (cmd === "resume") (await import("./ops.ts")).resume(rest);
   else if (cmd === "report") await (await import("./report.ts")).report(rest);
-  // usage（#373 子票 2，#390）同路只读：只读 usage.jsonl 按票 / 按天 / 按阶段汇总 token，不连 forge、不写任何文件；
+  // usage（#373 子议题 2，#390）同路只读：只读 usage.jsonl 按议题 / 按天 / 按阶段汇总 token，不连 forge、不写任何文件；
   // 项目配置的 spendLimit 尽力读来算合计行的占比，读不到当没配。
   // usage (sub-ticket 2 of #373, #390) takes the same read-only path: usage.jsonl only, folded into per-ticket /
   // per-day / per-phase token totals, no forge, nothing written; the config's spendLimit is read best-effort for
@@ -196,7 +196,7 @@ try {
   // promote（#586、ADR 0016）：为集成分支对 baseBranch 开 PR（只开不合），动态 import——promote.ts 只读配置，不加载 main.ts。
   // promote (#586, ADR 0016): opens a PR from an integration branch to baseBranch (opened only, never merged), dynamically imported — promote.ts reads only the config and never loads main.ts.
   else if (cmd === "promote") await (await import("./promote.ts")).promote(rest);
-  // todo（#673、父票 #667 的通知系列）：只读列出等人处理的待办清单（stuck / pr-open / needs-triage / main-broken），
+  // todo（#673、父议题 #667 的通知系列）：只读列出等人处理的待办清单（stuck / pr-open / needs-triage / main-broken），
   // 动态 import——todo.ts 只读配置和平台列表，不加载 main.ts。
   // todo (#673, the notification series of parent #667): read-only to-do list of what's waiting on a human (stuck /
   // pr-open / needs-triage / main-broken), dynamically imported — todo.ts reads only the config and platform listings,

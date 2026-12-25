@@ -1,5 +1,5 @@
-// 范围（#370、ADR 0014）：SANDCASTLE_SCOPE / --scope 的 label: 和 assignee: 写法——解析、票在不在范围内、
-// listIssues 的过滤。两个控制进程用不同范围各跑各的票，靠这些纯函数挡住范围外的票。
+// 范围（#370、ADR 0014）：SANDCASTLE_SCOPE / --scope 的 label: 和 assignee: 写法——解析、议题在不在范围内、
+// listIssues 的过滤。两个控制进程用不同范围各跑各的议题，靠这些纯函数挡住范围外的议题。
 // Scope (#370, ADR 0014): the label: and assignee: forms of SANDCASTLE_SCOPE / --scope — parsing, whether a ticket
 // is in scope, and the listIssues filter. Two control processes with different scopes each mind their own tickets;
 // these pure functions keep out-of-scope tickets out.
@@ -95,18 +95,18 @@ describe("checkScope（scope.required 的拒绝启动）", () => {
 });
 
 describe("scopeLine（启动日志第一行）", () => {
-  it("写出只处理带范围标签且带 Sandcastle 标签的票", () => {
-    expect(scopeLine(parseScope("label:owner:alice"))).toBe("本次只处理：带 owner:alice 标签且带 Sandcastle 标签的票");
-    expect(scopeLine(parseScope("label:team-a, label:owner:alice"))).toBe("本次只处理：带 team-a、owner:alice 标签且带 Sandcastle 标签的票");
+  it("写出只处理带范围标签且带 Sandcastle 标签的议题", () => {
+    expect(scopeLine(parseScope("label:owner:alice"))).toBe("本次只处理：带 owner:alice 标签且带 Sandcastle 标签的议题");
+    expect(scopeLine(parseScope("label:team-a, label:owner:alice"))).toBe("本次只处理：带 team-a、owner:alice 标签且带 Sandcastle 标签的议题");
   });
 
-  it("写了指派人：只处理指派给该 login 或没指派人、且带 Sandcastle 标签的票（#456）", () => {
-    expect(scopeLine(parseScope("assignee:alice"))).toBe("本次只处理：指派给 alice 或没指派人、且带 Sandcastle 标签的票");
+  it("写了指派人：只处理指派给该 login 或没指派人、且带 Sandcastle 标签的议题（#456）", () => {
+    expect(scopeLine(parseScope("assignee:alice"))).toBe("本次只处理：指派给 alice 或没指派人、且带 Sandcastle 标签的议题");
   });
 
   it("指派人和标签混写：两段都写出来（「且」）", () => {
     expect(scopeLine(parseScope("label:team-a, assignee:alice"))).toBe(
-      "本次只处理：带 team-a 标签、指派给 alice 或没指派人，且带 Sandcastle 标签的票",
+      "本次只处理：带 team-a 标签、指派给 alice 或没指派人，且带 Sandcastle 标签的议题",
     );
   });
 
@@ -175,11 +175,11 @@ describe("parseScope", () => {
 describe("inScope", () => {
   const scope = parseScope("label:owner:alice");
 
-  it("没设范围时所有票都在范围内（行为不变）", () => {
+  it("没设范围时所有议题都在范围内（行为不变）", () => {
     expect(inScope(undefined, issue(["Sandcastle"]))).toBe(true);
   });
 
-  it("带范围标签的票在范围内，不带的不在", () => {
+  it("带范围标签的议题在范围内，不带的不在", () => {
     expect(inScope(scope, issue(["Sandcastle", "owner:alice"]))).toBe(true);
     expect(inScope(scope, issue(["Sandcastle", "owner:bob"]))).toBe(false);
     expect(inScope(scope, issue(["Sandcastle"]))).toBe(false);
@@ -191,7 +191,7 @@ describe("inScope", () => {
     expect(inScope(both, issue(["team-a"]))).toBe(false);
   });
 
-  it("assignee: 范围留指派给该 login 和没指派人的票，只指派给别人的不留；比较不区分大小写（#456）", () => {
+  it("assignee: 范围留指派给该 login 和没指派人的议题，只指派给别人的不留；比较不区分大小写（#456）", () => {
     const byAssignee = parseScope("assignee:alice");
     expect(inScope(byAssignee, issue(["Sandcastle"], ["alice"]))).toBe(true);
     expect(inScope(byAssignee, issue(["Sandcastle"], ["Alice"]))).toBe(true);
@@ -202,7 +202,7 @@ describe("inScope", () => {
     expect(inScope(byAssignee, issue(["Sandcastle"], []))).toBe(true);
   });
 
-  it("assignees 缺字段当空（没指派的票也在 assignee: 范围内，#456）", () => {
+  it("assignees 缺字段当空（没指派的议题也在 assignee: 范围内，#456）", () => {
     expect(inScope(parseScope("assignee:alice"), { labels: ["Sandcastle"] })).toBe(true);
   });
 
@@ -220,7 +220,7 @@ describe("listedInScope（listIssues 的过滤）", () => {
   const scope = parseScope("label:owner:alice");
   const repoWide = ["sandcastle:main-broken", "flaky"];
 
-  it("带 main-broken / flaky 的票不受范围限制", () => {
+  it("带 main-broken / flaky 的议题不受范围限制", () => {
     expect(listedInScope(scope, issue(["sandcastle:main-broken"]), ["Sandcastle"], repoWide)).toBe(true);
     expect(listedInScope(scope, issue(["flaky", "Sandcastle"]), ["Sandcastle"], repoWide)).toBe(true);
   });
@@ -230,7 +230,7 @@ describe("listedInScope（listIssues 的过滤）", () => {
     expect(listedInScope(scope, issue(["什么标签都行"]), ["sandcastle:main-broken", "Sandcastle"], repoWide)).toBe(true);
   });
 
-  it("其余票按范围过滤；没设范围时全留（行为不变）", () => {
+  it("其余议题按范围过滤；没设范围时全留（行为不变）", () => {
     expect(listedInScope(scope, issue(["owner:alice"]), ["Sandcastle"], repoWide)).toBe(true);
     expect(listedInScope(scope, issue(["owner:bob"]), ["Sandcastle"], repoWide)).toBe(false);
     expect(listedInScope(undefined, issue(["owner:bob"]), ["Sandcastle"], repoWide)).toBe(true);

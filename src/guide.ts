@@ -1,6 +1,6 @@
 /**
- * 解析 issue 正文与门槛失败摘要的纯函数：plan() 靠它们判断 blocker 和「两张票改同一个文件」，
- * reportFlaky() 靠 flakyFailures 按报错签名去重开偶发失败的票，主循环空转退出时用 idleSummary 说明原因。单独放出来是为了能测。
+ * 解析 issue 正文与门槛失败摘要的纯函数：plan() 靠它们判断 blocker 和「两个议题改同一个文件」，
+ * reportFlaky() 靠 flakyFailures 按报错签名去重开偶发失败的议题，主循环空转退出时用 idleSummary 说明原因。单独放出来是为了能测。
  * 指引的写法见 prompts/ticket-sizing.md 的 `## Implementation guide` 模板。
  * Pure functions parsing issue bodies and gate failure summaries: plan() uses them to find blockers and "two tickets changing the same file",
  * reportFlaky() uses flakyFailures to dedupe flaky tickets by error signature, and the main loop uses idleSummary to explain an idle exit. Kept separate so they can be tested.
@@ -58,7 +58,7 @@ export const lostHeadings = (before: string, after: string): string[] => {
 /**
  * prep 是否把正文写坏了（#883）：prep 后为空或只有空白判坏；快照里任一标题的出现次数变少也判坏。
  * 快照本身就是空的（空串或只有空白）判好——没有可恢复的内容，「恢复」只会原样写回空串，判坏会让只写了
- * 标题、正文为空的票每轮重跑 prep、每轮发一条恢复评论，永远 prep 不上。追加新标题（Implementation guide、
+ * 标题、正文为空的议题每轮重跑 prep、每轮发一条恢复评论，永远 prep 不上。追加新标题（Implementation guide、
  * Split into）、只改标题下面的正文都判好——prep 正常要做的就是这些。
  * Whether prep broke the body (#883): empty or blank-only afterwards is broken, and so is any snapshot heading's
  * occurrence count dropping. An already-empty snapshot (empty or blank-only) is intact — there is nothing to
@@ -73,9 +73,9 @@ export const prepBrokeBody = (before: string, after: string): boolean => {
 };
 
 /**
- * 写回的正文（#883，代拍板选 B）：恢复成快照原样；prep 正好在拆票时写坏了正文、after 已有快照里没有的
+ * 写回的正文（#883，代拍板选 B）：恢复成快照原样；prep 正好在拆议题时写坏了正文、after 已有快照里没有的
  * `## Split into` 时，把这一节（section(after, "Split into") 取，不含标题行）以 `\n\n## Split into\n…` 接到
- * 快照末尾——丢了它 endorseSplitChildren 读不到子票、子票没人背书、父票也不会自动关。快照里本来就有这一节时
+ * 快照末尾——丢了它 endorseSplitChildren 读不到子议题、子议题没人背书、父议题也不会自动关。快照里本来就有这一节时
  * 照原样恢复，不叠加 after 的版本。
  * The body to write back (#883, decided option B): the snapshot verbatim; when prep broke the body while splitting
  * and after already carries a `## Split into` the snapshot lacks, that section (via section(after, "Split into"),
@@ -103,9 +103,9 @@ const firstPath = (text: string) => {
 };
 
 /**
- * 只追加的索引文件（项目配置 appendOnlyFiles）：几张票同时往末尾追加行也不会真冲突（prompts/rebase.md 与 PROJECT.md「合并冲突」已写明两边都保留），
- * 不拿来判断「两张票改同一个文件」。比如测试目录索引几乎每张加测试的票都改，
- * 不排除的话这类票只能一张接一张做，两个空位经常只用上一个（duckdb_crm 2026-11 #732）。
+ * 只追加的索引文件（项目配置 appendOnlyFiles）：几个议题同时往末尾追加行也不会真冲突（prompts/rebase.md 与 PROJECT.md「合并冲突」已写明两边都保留），
+ * 不拿来判断「两个议题改同一个文件」。比如测试目录索引几乎每个加测试的议题都改，
+ * 不排除的话这类议题只能一个接一个做，两个空位经常只用上一个（duckdb_crm 2026-11 #732）。
  * Append-only index files (project config appendOnlyFiles): several tickets appending lines at the end don't really conflict (prompts/rebase.md and PROJECT.md's merge conflicts section say to keep both sides),
  * so they don't count for "two tickets changing the same file". A test index, for example, is touched by almost every ticket that adds tests;
  * without excluding it those tickets run one at a time and often only one of two slots is used (duckdb_crm 2026-11 #732).
@@ -119,7 +119,7 @@ const NO_APPEND_ONLY: ReadonlySet<string> = new Set();
  * `fallback` 是指引里一条 Change 都没有时的兜底：取除 New / Reuse / ADRs / Tests / E2E 之外各条里的 \`path:行号\` 引用
  * （E2E 子条目里的 `e2e/x.spec.ts:10` 是要跑的场景，不是要改的文件，#835）。
  * 只追加的索引文件（appendOnly）不算：有 Change 行就不走兜底（哪怕全是索引文件），返回的数组里也过滤掉。
- * 宁可多认（多排队）也不漏认（两张并行的票改同一个文件，到合并才冲突）。
+ * 宁可多认（多排队）也不漏认（两个并行的议题改同一个文件，到合并才冲突）。
  * Existing files the guide changes (`:line` removed); both forms are recognized:
  * - `- **Change**: \`path:line\` …`, one file per line (parenthetical notes and full-width colons are fine);
  * - indented sub-items under `- **Change** (note):`, each starting with a \`path:line\`.
@@ -163,14 +163,14 @@ export const changedFiles = (body: string, appendOnly: ReadonlySet<string> = NO_
 };
 
 /**
- * 拆票校准的预估大小（#768 第一张）：change 是 changedFiles 认出的要改文件数（appendOnly 已过滤），
+ * 拆议题校准的预估大小（#768 第一个）：change 是 changedFiles 认出的要改文件数（appendOnly 已过滤），
  * criteria 是 `## Acceptance criteria` 里的复选框条数，lines 是 Implementation guide 一节里预估标记的
  * 预估新增行数（含测试，prep 写指引时按 prompts/ticket-sizing.md 的模板带上），fallback 照抄
- * changedFiles（true 表示走了兜底，正文没有 Change 行）。kind 是票型（#833 决定 1：code 写代码 / verify
+ * changedFiles（true 表示走了兜底，正文没有 Change 行）。kind 是议题类型（#833 决定 1：code 写代码 / verify
  * 以验证为主，从预估标记的 kind= 读，值认不出、标记缺失或格式不对都按 code）、checks 是验证工作量
  * （#835：Browser check 与 E2E 的子条目数）。两个字段可选是因为老的 usage.jsonl 记录没有它们（类型经
  * models.ts 的 UsageRecord.estimate 复用）；ticketEstimate 返回值总带这两个字段，读老记录时按 code / 0 处理。
- * 后面 #768 的子票把它写进 usage.jsonl、出报告。
+ * 后面 #768 的子议题把它写进 usage.jsonl、出报告。
  * The size estimate for split calibration (first ticket of #768): change is the number of existing files
  * changedFiles recognizes (append-only files already filtered out), criteria the checkbox items under
  * `## Acceptance criteria`, and lines the predicted added line count from the size marker in the
@@ -247,7 +247,7 @@ const countSubItems = (guide: string, label: string): number => {
 };
 
 /**
- * 从票正文算拆票校准要的预估大小：change / fallback 复用 changedFiles，criteria 数验收标准节的
+ * 从议题正文算拆议题校准要的预估大小：change / fallback 复用 changedFiles，criteria 数验收标准节的
  * 复选框条数，lines 只认 Implementation guide 一节里的预估标记——没写或格式不对时为 undefined。
  * kind 按标记里的 kind= 值（严格等于 verify 才是 verify，否则 code），checks 数 Implementation guide
  * 一节里 Browser check 与 E2E 的验证步数（#835）。尺寸从正文结构算（Change 行、复选框、验证步数），
@@ -277,8 +277,8 @@ export const ticketEstimate = (body: string, appendOnly?: ReadonlySet<string>): 
 };
 
 /**
- * 去掉括号（全角、半角）里的说明，比如「（原为 #472，已拆票）」「(#267 已拆分)」。
- * Remove notes in parentheses (full- or half-width), e.g. "（原为 #472，已拆票）" or "(#267 已拆分)".
+ * 去掉括号（全角、半角）里的说明，比如「（原为 #472，已拆议题）」「(#267 已拆分)」。
+ * Remove notes in parentheses (full- or half-width), e.g. "（原为 #472，已拆议题）" or "(#267 已拆分)".
  */
 const stripParens = (line: string) => {
   let prev;
@@ -300,15 +300,15 @@ const stripParens = (line: string) => {
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(.*)$/;
 
 /**
- * `## Blocked by` 里的 blocker 票号：只认列表项（`- #68 …`、`1. #93`、`- [ ] #92`）里的，列表后面的说明段落、
- * 续行和单独一行的票号都不算——曾经把列表后面一段「属于 #77（自举）。」里的票也当成 blocker，
- * 长期开着的 epic 让那张票一直排不上（2026-11 #93）。列表项内括号里的票号仍是说明
- * （「#487（原为 #472，已拆票）」「无（#275 已关闭）」）不算，括号外的都算，一行写几个（「#275、#276」「#305, #306」）也认。
- * 曾经把括号里拆过的父票也算成 blocker，父票拆完一直 open，这些票就永远排不上（2026-11-09 #473–#476）。
+ * `## Blocked by` 里的 blocker 议题号：只认列表项（`- #68 …`、`1. #93`、`- [ ] #92`）里的，列表后面的说明段落、
+ * 续行和单独一行的议题号都不算——曾经把列表后面一段「属于 #77（自举）。」里的议题也当成 blocker，
+ * 长期开着的 epic 让那个议题一直排不上（2026-11 #93）。列表项内括号里的议题号仍是说明
+ * （「#487（原为 #472，已拆议题）」「无（#275 已关闭）」）不算，括号外的都算，一行写几个（「#275、#276」「#305, #306」）也认。
+ * 曾经把括号里拆过的父议题也算成 blocker，父议题拆完一直 open，这些议题就永远排不上（2026-11-09 #473–#476）。
  * Blocker numbers in `## Blocked by`: only those inside list items (`- #68 …`, `1. #93`, `- [ ] #92`); prose after the list,
  * continuation lines and a bare `#12` line don't count — a trailing paragraph "属于 #77（自举）。" used to count as a blocker
  * and a long-open epic kept that ticket unschedulable (2026-11 #93). Inside a list item, numbers in parentheses are still notes
- * ("#487（原为 #472，已拆票）", "无（#275 已关闭）") and don't count; everything outside does, so several per line ("#275、#276", "#305, #306") work too.
+ * ("#487（原为 #472，已拆议题）", "无（#275 已关闭）") and don't count; everything outside does, so several per line ("#275、#276", "#305, #306") work too.
  * Split parents in parentheses used to count as blockers, and since a split parent stays open those tickets never got scheduled (2026-11-09 #473–#476).
  */
 export const blockersOf = (body: string): number[] => {
@@ -320,9 +320,9 @@ export const blockersOf = (body: string): number[] => {
 };
 
 /**
- * `## Split into` 里的子票：只认列表项开头的票号（`- [ ] #496 …`、`- #68 …`），同一行后面提到的票、
- * 不以票号开头的列表项（「- 删除 … 挪到 #500，排在 #468 之后」）和说明段落都不算。曾经把这些也算成子票，
- * 其中有一张 open，父票就一直不自动关（2026-11-09 #464 被 #500 挡住，#500 又被 #464 挡住）。
+ * `## Split into` 里的子议题：只认列表项开头的议题号（`- [ ] #496 …`、`- #68 …`），同一行后面提到的议题、
+ * 不以议题号开头的列表项（「- 删除 … 挪到 #500，排在 #468 之后」）和说明段落都不算。曾经把这些也算成子议题，
+ * 其中有一个 open，父议题就一直不自动关（2026-11-09 #464 被 #500 挡住，#500 又被 #464 挡住）。
  * Children in `## Split into`: only numbers at the start of a list item (`- [ ] #496 …`, `- #68 …`); tickets mentioned later on the line,
  * list items not starting with a number ("- 删除 … 挪到 #500，排在 #468 之后") and prose don't count. They used to count as children,
  * and with one of them open the parent never auto-closed (2026-11-09 #464 blocked by #500, which was blocked by #464).
@@ -337,8 +337,8 @@ export const splitChildren = (body: string): number[] => {
 };
 
 /**
- * 父票暂时不能关的一条原因（parentCloseVerdict 的返回）：`## Scenario` 里没有 E2E 行 / E2E 子票不在
- * `## Split into` 里 / E2E 子票没关闭（`missing` 也算）/ 一条未接手的待办（line 是原文行，截到 200 字）。纯函数只出结构，文案在 i18n。
+ * 父议题暂时不能关的一条原因（parentCloseVerdict 的返回）：`## Scenario` 里没有 E2E 行 / E2E 子议题不在
+ * `## Split into` 里 / E2E 子议题没关闭（`missing` 也算）/ 一条未接手的待办（line 是原文行，截到 200 字）。纯函数只出结构，文案在 i18n。
  * One reason a parent ticket can't close yet (returned by parentCloseVerdict): no E2E line in `## Scenario` / the E2E
  * child isn't in `## Split into` / the E2E child isn't closed (`missing` included) / a not-yet-handed-off todo (line is
  * the raw line, truncated to 200 chars). The pure function returns structure only; wording lives in i18n.
@@ -361,13 +361,13 @@ const stripSection = (body: string, title: string) =>
   body.replace(new RegExp(`^##\\s*${title}[^\\n]*\\n[\\s\\S]*?(?=^##\\s|(?![\\s\\S]))`, "gmi"), "");
 
 /**
- * 关父票前核对场景与遗留待办（#766，#764 之二）：`## Scenario` 为空 → 拆票规则改版前的旧父票不做任何核对、
- * 照旧关（legacy，ADR 0013），被它 block 的票不能因为新规则永远排不上；写了「无用户场景」→ 只核对遗留待办；
- * 否则 E2E 行指向的场景子票必须在 `## Split into` 里且已关闭（`missing` 不算关闭）。
+ * 关父议题前核对场景与遗留待办（#766，#764 之二）：`## Scenario` 为空 → 拆议题规则改版前的旧父议题不做任何核对、
+ * 照旧关（legacy，ADR 0013），被它 block 的议题不能因为新规则永远排不上；写了「无用户场景」→ 只核对遗留待办；
+ * 否则 E2E 行指向的场景子议题必须在 `## Split into` 里且已关闭（`missing` 不算关闭）。
  * 待办 = 未勾选的 `- [ ]` 行（正文去掉 `## Split into`、`## Acceptance criteria` 两节后，加上 commentBodies）；
  * 行里带 `→ #n`（prep 写全角括号 `（→ #n）`，半角也认）且每个 #n 都已不是 open 的算已接手（`missing` 算接手——
- * 票已删除、没有东西可等；和 E2E 那条语义相反）。commentBodies 由调用方先过滤成可信作者的正文（ADR 0006），
- * 不可信作者的待办拖不住父票。不满足时逐条给原因，全部满足才可关。
+ * 议题已删除、没有东西可等；和 E2E 那条语义相反）。commentBodies 由调用方先过滤成可信作者的正文（ADR 0006），
+ * 不可信作者的待办拖不住父议题。不满足时逐条给原因，全部满足才可关。
  * Check the scenario and leftover todos before closing a parent (#766, #764 part 2): an empty `## Scenario` means a
  * legacy parent split before the rule change — it skips every check and closes as before (legacy, ADR 0013), so tickets
  * it block aren't stuck behind the new rules; "no user scenario" in the section means only the todos are checked;
@@ -385,13 +385,13 @@ export const parentCloseVerdict = (
   stateOf: (n: number) => IssueState,
 ): { close: true; legacy: boolean } | { close: false; reasons: ParentHoldReason[] } => {
   const scenario = section(body, "Scenario");
-  // 没有 ## Scenario 的旧父票不做任何核对，照旧关（ADR 0013）：被它 block 的票不能因为新规则永远排不上。
+  // 没有 ## Scenario 的旧父议题不做任何核对，照旧关（ADR 0013）：被它 block 的议题不能因为新规则永远排不上。
   // Legacy parents without ## Scenario skip every check and close as before (ADR 0013): tickets they block must not
   // be stuck forever behind the new rules.
   if (scenario === "") return { close: true, legacy: true };
   const reasons: ParentHoldReason[] = [];
   if (!scenario.includes("无用户场景")) {
-    // E2E 行：列表项以 `**E2E**` 开头，行内第一个票号指向场景子票；有几行核对几行。
+    // E2E 行：列表项以 `**E2E**` 开头，行内第一个议题号指向场景子议题；有几行核对几行。
     // E2E lines: list items starting with `**E2E**`, the first number on the line points at the scenario child;
     // every line is checked.
     const e2e = scenario
@@ -426,7 +426,7 @@ export const parentCloseVerdict = (
 /**
  * `## Parent` 一节的原文（含标题行，到下一个 `## ` 为止）：同一行的 `## Parent #12` 和下一行的 `#12`
  * 两种写法都要认，所以用独立的正则而不是 section()——它的捕获组从标题行的换行开始，会把 `## Parent #12`
- * 里的票号丢掉。没有这一节时为空串。
+ * 里的议题号丢掉。没有这一节时为空串。
  * The raw `## Parent` section (heading line included, up to the next `## `): both `## Parent #12` on the heading line
  * and `#12` on the next line count, hence a dedicated regex rather than section() — its capture group starts after the
  * heading line's newline and would drop the number in `## Parent #12`. Empty string when the section is absent.
@@ -435,7 +435,7 @@ const parentSection = (body: string): string =>
   body.match(/^##\s*Parent[^\n]*(?:\n[\s\S]*?(?=^##\s|(?![\s\S])))?/mi)?.[0] ?? "";
 
 /**
- * 子票正文 `## Parent` 指回的父票号（一节里第一个 `#n`）。没有这一节、或一节里没有票号时返回 undefined。
+ * 子议题正文 `## Parent` 指回的父议题号（一节里第一个 `#n`）。没有这一节、或一节里没有议题号时返回 undefined。
  * The parent ticket a child's `## Parent` points back to (the first `#n` in the section).
  * Returns undefined when the section is absent or holds no ticket number.
  */
@@ -445,9 +445,9 @@ export const parentOf = (body: string): number | undefined => {
 };
 
 /**
- * 子票正文 `## Parent` 段里出现的所有票号（去重）：prep 给孙票写的 Parent 段是 `#494（由 #500 拆出）`——
- * 第一个是祖父、第二个才是拆出它的父票，背书判定看「段里任何一个 `#n`」（#548），与 parentOf 的「只取第一个」
- * 分工。没有这一节、或一节里没有票号时返回空数组。
+ * 子议题正文 `## Parent` 段里出现的所有议题号（去重）：prep 给孙议题写的 Parent 段是 `#494（由 #500 拆出）`——
+ * 第一个是祖父、第二个才是拆出它的父议题，背书判定看「段里任何一个 `#n`」（#548），与 parentOf 的「只取第一个」
+ * 分工。没有这一节、或一节里没有议题号时返回空数组。
  * All ticket numbers (deduped) appearing in a child's `## Parent` section: prep writes a grandchild's Parent as
  * `#494 (split from #500)` — the first is the grandparent, the second the parent that split it, so the endorsement
  * check looks for "any `#n` in the section" (#548), while parentOf keeps taking the first.
@@ -459,11 +459,11 @@ export const parentMentions = (body: string): number[] => {
 };
 
 /**
- * prep 拆票后宿主机要背书（打 sandcastle:trusted）的子票（#198）：子票是 agent 在沙箱里用 gh issue create 开的，
- * 配了 agentLogin 后作者是 agent 身份，会被可信判定挡住。返回同时满足三条的子票号：列在 parentBody 的
- * `## Split into` 里、作者是 agent 身份（isAgentLogin）、正文 `## Parent` 段里任一 `#n` 等于 parent（孙票的
- * Parent 段先写祖父票号也算，#548）。
- * agentLogin 没配时子票作者就是宿主机身份、本来就可信，返回空列表。
+ * prep 拆议题后宿主机要背书（打 sandcastle:trusted）的子议题（#198）：子议题是 agent 在沙箱里用 gh issue create 开的，
+ * 配了 agentLogin 后作者是 agent 身份，会被可信判定挡住。返回同时满足三条的子议题号：列在 parentBody 的
+ * `## Split into` 里、作者是 agent 身份（isAgentLogin）、正文 `## Parent` 段里任一 `#n` 等于 parent（孙议题的
+ * Parent 段先写祖父议题号也算，#548）。
+ * agentLogin 没配时子议题作者就是宿主机身份、本来就可信，返回空列表。
  * Children the host should endorse (label sandcastle:trusted) after prep split a ticket (#198): they are opened in the
  * sandbox by the agent with `gh issue create`, so with agentLogin configured their author is the agent identity and the
  * trust check would hold them. Returns the numbers of children that are listed in parentBody's `## Split into`, authored
@@ -485,9 +485,9 @@ export const childrenToEndorse = (
 };
 
 /**
- * 列在父票 `## Split into` 里、作者是 agent 身份、但 `## Parent` 段里没有父票号的子票（#548）：这些票
+ * 列在父议题 `## Split into` 里、作者是 agent 身份、但 `## Parent` 段里没有父议题号的子议题（#548）：这些议题
  * childrenToEndorse 不会选中、背书静默漏掉，下一轮被打 needs-triage 空转。endorseSplitChildren 对返回的
- * 票号逐个打警告，漏背书能在宿主机日志里直接看到。条件与 childrenToEndorse 的前两条相同，第三条取反；
+ * 议题号逐个打警告，漏背书能在宿主机日志里直接看到。条件与 childrenToEndorse 的前两条相同，第三条取反；
  * agentLogin 没配时本来就不用背书，返回空。
  * Children listed in the parent's `## Split into`, authored by the agent identity, whose `## Parent` section doesn't
  * mention the parent (#548): childrenToEndorse skips them silently, the endorsement is missed and the next pass holds
@@ -509,8 +509,8 @@ export const childrenParentMismatch = (
 };
 
 /**
- * 这次 prep 新拆出的子票：不在 prepped（这轮已进过 prep 列表的票号）里、也不带 held 中任何标签的票号（保持输入顺序）。
- * 带 needs-triage 的票（作者没写权限，等维护者确认）进不了 toPrep，也不算新拆出的子票：否则调度每一轮都把它当成
+ * 这次 prep 新拆出的子议题：不在 prepped（这轮已进过 prep 列表的议题号）里、也不带 held 中任何标签的议题号（保持输入顺序）。
+ * 带 needs-triage 的议题（作者没写权限，等维护者确认）进不了 toPrep，也不算新拆出的子议题：否则调度每一轮都把它当成
  * 「刚拆出」，立即重排、不再按 POLL_INTERVAL 等待，30 秒空转一轮（#329）。held 由调用方传 LABEL.needsTriage（可配置）。
  * Children newly split off by this prep: numbers not in prepped (tickets already in this pass's prep list) and carrying
  * none of the held labels, in input order. Tickets with needs-triage (author lacks write access; waiting for a maintainer)
@@ -604,7 +604,7 @@ const NOT_ERROR = /^(?: FAIL |[\s⎯━─=*]{3,}| *(?:Test Files|Tests) )/;
 /**
  * 报错行的归一化签名：去掉首尾空白，把 `host.containers.internal`、IP、UUID 这类易变值换成占位，
  * 数字串（端口、行号、随机数）换成 `N`，截到 160 字。同一根因只有 IP / 端口 / 行号不同的报错
- * 得到同一个签名，reportFlaky 靠它认出「又出现一次」，不再一个文件开一张票（#607）。
+ * 得到同一个签名，reportFlaky 靠它认出「又出现一次」，不再一个文件开一个议题（#607）。
  * Normalized signature of an error line: trim, replace volatile values like `host.containers.internal`, IPs and UUIDs with placeholders,
  * digit runs (ports, line numbers, random numbers) with `N`, cut to 160 characters. Errors with the same root cause that differ only in IP / port / line
  * get the same signature, so reportFlaky recognizes "it happened again" instead of opening a ticket per file (#607).
@@ -647,9 +647,9 @@ export const flakyFailures = (summary: string, testFile: RegExp = DEFAULT_TEST_F
 
 /**
  * 门槛输出里重跑才过的测试文件（#658）：每个 GATE_FLAKY 之前列出的文件按项目 testFile 正则整行匹配、去重
- * （单元测试和后面一段各可能重跑通过一次，两个 GATE_FLAKY 前的文件都算）。reportFlaky 用它开票；PR 验收的
- * 门槛也用它，但只把文件名写进验收报告、不开票（#720 验收意见 2）——门槛输出来自不可信的 PR 代码，伪造的
- * GATE_FLAKY 行拿不出整行匹配的文件就得不到清单，也不能让宿主机拿自己的 token 开票。
+ * （单元测试和后面一段各可能重跑通过一次，两个 GATE_FLAKY 前的文件都算）。reportFlaky 用它新建议题；PR 验收的
+ * 门槛也用它，但只把文件名写进验收报告、不新建议题（#720 验收意见 2）——门槛输出来自不可信的 PR 代码，伪造的
+ * GATE_FLAKY 行拿不出整行匹配的文件就得不到清单，也不能让宿主机拿自己的 token 新建议题。
  * The test files that passed only on a gate rerun (#658): the files listed before each GATE_FLAKY, matched whole-line
  * against the project's testFile regex and deduped (the unit tests and a later stage may each pass on one rerun; the
  * files before both GATE_FLAKY markers count). reportFlaky opens tickets with it; the PR-acceptance gate uses it too,
@@ -663,10 +663,10 @@ export const rerunPassedFiles = (gateOutput: string, testFile: RegExp = DEFAULT_
 };
 
 /**
- * reportFlaky 的分组与匹配（#607）：门槛里重跑才通过的文件按 flakyFailures 的签名分组，同签名共用一张票；
- * 解析不到报错（摘要被截断）的文件签名为空串，各自一组、没有标记，只按标题去重。每组生成新票标题
+ * reportFlaky 的分组与匹配（#607）：门槛里重跑才通过的文件按 flakyFailures 的签名分组，同签名共用一个议题；
+ * 解析不到报错（摘要被截断）的文件签名为空串，各自一组、没有标记，只按标题去重。每组生成新议题标题
  * （组里第一个文件，多文件加「等 N 个文件」）和正文末尾的隐藏标记 `<!-- flaky-sig: … -->`（签名里的 `-->`
- * 换成 `--›`，免得提前收掉注释），再在已开的 flaky 票里按 ①正文含标记 → ②标题 `偶发失败：<文件>` 找 existing。
+ * 换成 `--›`，免得提前收掉注释），再在已开的 flaky 议题里按 ①正文含标记 → ②标题 `偶发失败：<文件>` 找 existing。
  * Grouping and matching for reportFlaky (#607): files that passed only on a gate rerun are grouped by flakyFailures signature, one ticket per signature;
  * files with no parsable error (truncated summary) get an empty signature, each in its own group without a marker, deduped by title only. Each group gets a new ticket title
  * (its first file, plus "and N files" for several) and a hidden marker at the end of the body `<!-- flaky-sig: … -->` (`-->` in the signature
@@ -706,7 +706,7 @@ export const FLAKY_WINDOW_DAYS = 7;
 
 /**
  * 报错只是超时或连不上（负载、并发抢 PG 这类环境症状）：签名含 timeout / timed out / ETIMEDOUT / ECONN* / connect / 超时 / 连接。
- * 签名为空（摘要截断、日志被冲掉）也算：没有报错可查，开票只会是一张没法修的空票（#1236）。
+ * 签名为空（摘要截断、日志被冲掉）也算：没有报错可查，新建议题只会是一个没法修的空议题（#1236）。
  * The error is just a timeout or connection failure (environmental symptoms like load or contention for PG): the signature contains timeout / timed out / ETIMEDOUT / ECONN* / connect / 超时 / 连接.
  * An empty signature (truncated summary, log overwritten) counts too: with no error to investigate, a ticket would be empty and unfixable (#1236).
  */
@@ -714,12 +714,12 @@ export const flakyEnvironmental = (signature: string): boolean =>
   signature === "" || /time(?:d)? ?out|ETIMEDOUT|ECONN|EPIPE|connect|超时|连接/i.test(signature);
 
 /**
- * 偶发失败开不开票（2026-11-24）：过去 40 多张偶发失败票七成是负载下超时、并发抢资源，修完产品代码不变，
- * 单次负载抖动就开票会把真 bug（#563、#1141）淹掉。规则：
- * - 已有同签名 / 同标题的票：照旧在老票上追加一次出现记录；
- * - 报错是断言失败这类（flakyEnvironmental 为假）：马上开票，可能是真 bug；
- * - 只是超时 / 连不上：同一文件在 FLAKY_WINDOW_DAYS 天内已经出现过才开票，否则只记一次出现、不开票。
- * 返回要开票（或追加）的组、只记录的组，以及去掉窗口外旧记录、加上这次出现后的新历史。
+ * 偶发失败开不新建议题（2026-11-24）：过去 40 多个偶发失败议题七成是负载下超时、并发抢资源，修完产品代码不变，
+ * 单次负载抖动就新建议题会把真 bug（#563、#1141）淹掉。规则：
+ * - 已有同签名 / 同标题的议题：照旧在老议题上追加一次出现记录；
+ * - 报错是断言失败这类（flakyEnvironmental 为假）：马上新建议题，可能是真 bug；
+ * - 只是超时 / 连不上：同一文件在 FLAKY_WINDOW_DAYS 天内已经出现过才新建议题，否则只记一次出现、不新建议题。
+ * 返回要新建议题（或追加）的组、只记录的组，以及去掉窗口外旧记录、加上这次出现后的新历史。
  * Whether a flaky failure opens a ticket (2026-11-24): of 40-odd past flaky tickets, 70% were timeouts under load or resource contention, fixed without product code changes;
  * opening a ticket for every load blip buried the real bugs (#563, #1141). Rules:
  * - an existing ticket with the same signature / title: append an occurrence to it as before;
@@ -747,8 +747,8 @@ export const flakyTriage = <G extends { files: string[]; signature: string; exis
 };
 
 /**
- * 一张票都没开工就空转退出时打印的原因。`waiting` 是最后一次调度里被还开着的 blocker 挡住的票（票号 → blocker 票号），
- * 按票号升序逐行写出「#n 等 #m、#k」；为空时说明没有可以开工的票（没有带 picked 标签、还没开工的票，或者都在等人审 PR / 带 stuck）。
+ * 一个议题都没开工就空转退出时打印的原因。`waiting` 是最后一次调度里被还开着的 blocker 挡住的议题（议题号 → blocker 议题号），
+ * 按议题号升序逐行写出「#n 等 #m、#k」；为空时说明没有可以开工的议题（没有带 picked 标签、还没开工的议题，或者都在等人审 PR / 带 stuck）。
  * 不存在的 blocker 会被打 stuck，不在 `waiting` 里，所以通用原因里要提到 stuck。
  * Reason printed when the run idles out without starting any ticket. `waiting` holds the tickets blocked by still-open blockers in the last pass (ticket → blocker numbers),
  * written one per line in ascending ticket order as "#n waiting on #m, #k"; when empty, explains that no ticket can start (no un-started ticket with the picked label, or all waiting on PR review / labelled stuck).
@@ -757,7 +757,7 @@ export const flakyTriage = <G extends { files: string[]; signature: string; exis
 export const idleSummary = (waiting: ReadonlyMap<number, number[]>, labels: { picked: string; stuck: string }): string => {
   if (waiting.size === 0)
     return t(
-      `没有可以开工的票：没有带 ${labels.picked} 标签、还没开工的票，或者都在等人审 PR / 带 ${labels.stuck} 等人处理`,
+      `没有可以开工的议题：没有带 ${labels.picked} 标签、还没开工的议题，或者都在等人审 PR / 带 ${labels.stuck} 等人处理`,
       `No ticket can start: no un-started ticket labelled ${labels.picked}, or all are waiting on PR review / labelled ${labels.stuck} for a human`,
     );
   const lines = [...waiting]
@@ -766,12 +766,12 @@ export const idleSummary = (waiting: ReadonlyMap<number, number[]>, labels: { pi
       const refs = blockers.map((b) => `#${b}`);
       return t(`  #${n} 等 ${refs.join("、")}`, `  #${n} waiting on ${refs.join(", ")}`);
     });
-  return [t("一张票都没开工就结束了，原因：", "Stopped without starting any ticket:"), ...lines].join("\n");
+  return [t("一个议题都没开工就结束了，原因：", "Stopped without starting any ticket:"), ...lines].join("\n");
 };
 
 /**
- * 运行结束时还有范围内的票因 prep 出错被跳过时打印的说明（#471）：这些票没 stuck、没 blocker，空转退出照旧打
- * 「全部完成」会让人以为都做完了（S2 压测里 30 张只合并 6 张）。`nums` 按票号升序列出，提示详情在错误日志、下次运行会重试。
+ * 运行结束时还有范围内的议题因 prep 出错被跳过时打印的说明（#471）：这些议题没 stuck、没 blocker，空转退出照旧打
+ * 「全部完成」会让人以为都做完了（S2 压测里 30 个只合并 6 个）。`nums` 按议题号升序列出，提示详情在错误日志、下次运行会重试。
  * 不说「全部完成」，也不写 All done。
  * Printed when the run ends with in-scope tickets skipped by prep errors (#471): those tickets are neither stuck nor
  * blocked, so an idle exit claiming "All done" would read as everything finished (the S2 load run merged only 6 of 30).
@@ -781,21 +781,21 @@ export const idleSummary = (waiting: ReadonlyMap<number, number[]>, labels: { pi
 export const prepErrorSummary = (nums: readonly number[]): string => {
   const sorted = [...nums].sort((a, b) => a - b);
   return t(
-    `这次运行有 ${sorted.length} 张范围内的票 prep 出错被跳过：${sorted.map((n) => `#${n}`).join("、")}，详情见错误日志；下次运行会重试`,
+    `这次运行有 ${sorted.length} 个范围内的议题 prep 出错被跳过：${sorted.map((n) => `#${n}`).join("、")}，详情见错误日志；下次运行会重试`,
     `${sorted.length} in-scope ticket${sorted.length === 1 ? "" : "s"} were skipped by prep errors this run: ${sorted.map((n) => `#${n}`).join(", ")}; details are in the error log, and the next run will retry them`,
   );
 };
 
-/** 展开的深度上限（被选票往下数几层）。 / The depth cap of the expansion (how many levels below a selected ticket). */
+/** 展开的深度上限（被选议题往下数几层）。 / The depth cap of the expansion (how many levels below a selected ticket). */
 const ONLY_EXPAND_DEPTH = 3;
-/** 展开收进来的后代总数上限（所有被选票共用），封住环和超长清单带来的查询量。 / The total cap on collected descendants (shared by all selected tickets), bounding the lookups a cycle or a long list could cause. */
+/** 展开收进来的后代总数上限（所有被选议题共用），封住环和超长清单带来的查询量。 / The total cap on collected descendants (shared by all selected tickets), bounding the lookups a cycle or a long list could cause. */
 const ONLY_EXPAND_MAX = 100;
 
 /**
- * expandOnly 的结果（#623）：descendants 是每张被选票展开出的全部后代（没拆分的是空列表，范围用它）；split 是
- * 展开树里「自己已拆分」的票——正文取到了、`## Split into` 非空、而且子票全收进来了（没被总数上限截掉）。
- * 退出判定只遍历不在 split 里的票（叶子）：拆过的票会一直 open、按它算永远是 waiting。正文取不到的票、到了
- * 深度上限没往下展开的票、子票被上限截掉的票都不在 split 里，照旧留在遍历里（fail-closed：按自己的状态算）。
+ * expandOnly 的结果（#623）：descendants 是每个被选议题展开出的全部后代（没拆分的是空列表，范围用它）；split 是
+ * 展开树里「自己已拆分」的议题——正文取到了、`## Split into` 非空、而且子议题全收进来了（没被总数上限截掉）。
+ * 退出判定只遍历不在 split 里的议题（叶子）：拆过的议题会一直 open、按它算永远是 waiting。正文取不到的议题、到了
+ * 深度上限没往下展开的议题、子议题被上限截掉的议题都不在 split 里，照旧留在遍历里（fail-closed：按自己的状态算）。
  * The result of expandOnly (#623): descendants is every selected ticket's full descendant list (empty when it hasn't
  * split; the scope uses it); split holds the tickets in the expansion tree that have split themselves — body
  * fetched, a non-empty `## Split into`, and every child collected (none cut by the total cap). The exit decision
@@ -809,11 +809,11 @@ export interface OnlyExpansion {
 }
 
 /**
- * 展开 SANDCASTLE_ONLY 的选中范围（#623）：被选票正文 `## Split into` 清单里的子票自动算进范围，子票再拆出的
- * 孙票递归也算（BFS，visited 防环，深度上限 3、总数上限 100）。展开本身仍只认 Split into 清单；`## Parent`
- * 指回名单内父票的票由 only-scope.ts 的 `inOnlyScope` 另行算进范围（#958 的决定，#961），可信作者过滤照旧兜底。
- * `bodyOf` 返回 undefined（查不到正文）时这张票不展开：fail-closed，宁可范围
- * 不变也不按猜的扩大。返回每张被选票展开出的全部后代和已拆分的票（OnlyExpansion）；一张票的正文在一次展开里只取一次。
+ * 展开 SANDCASTLE_ONLY 的选中范围（#623）：被选议题正文 `## Split into` 清单里的子议题自动算进范围，子议题再拆出的
+ * 孙议题递归也算（BFS，visited 防环，深度上限 3、总数上限 100）。展开本身仍只认 Split into 清单；`## Parent`
+ * 指回名单内父议题的议题由 only-scope.ts 的 `inOnlyScope` 另行算进范围（#958 的决定，#961），可信作者过滤照旧兜底。
+ * `bodyOf` 返回 undefined（查不到正文）时这个议题不展开：fail-closed，宁可范围
+ * 不变也不按猜的扩大。返回每个被选议题展开出的全部后代和已拆分的议题（OnlyExpansion）；一个议题的正文在一次展开里只取一次。
  * Expand the SANDCASTLE_ONLY selection (#623): children listed in a selected ticket's `## Split into` count as in
  * scope automatically, and grandchildren recursively (BFS, visited against cycles, depth cap 3, total cap 100).
  * The expansion itself still counts only the Split into list; a ticket whose `## Parent` names a listed parent
@@ -823,7 +823,7 @@ export interface OnlyExpansion {
  * list and the tickets that have split (OnlyExpansion); a ticket's body is fetched once per expansion.
  */
 export const expandOnly = (roots: number[], bodyOf: (n: number) => string | undefined): OnlyExpansion => {
-  // 备忘 bodyOf：同一张票（多个被选票共用的后代）只取一次正文。 / Memoize bodyOf: a ticket shared by several roots has its body fetched once.
+  // 备忘 bodyOf：同一个议题（多个被选议题共用的后代）只取一次正文。 / Memoize bodyOf: a ticket shared by several roots has its body fetched once.
   const bodies = new Map<number, string | undefined>();
   const body = (n: number): string | undefined => {
     if (!bodies.has(n)) bodies.set(n, bodyOf(n));
@@ -833,7 +833,7 @@ export const expandOnly = (roots: number[], bodyOf: (n: number) => string | unde
   const split = new Set<number>();
   let total = 0;
   for (const root of roots) {
-    const seen = new Set<number>([root]); // 每张被选票自己的 visited：含 root，指回自己也不重复收。 / Each root's own visited set: it includes the root, so a list pointing back at it collects nothing twice.
+    const seen = new Set<number>([root]); // 每个被选议题自己的 visited：含 root，指回自己也不重复收。 / Each root's own visited set: it includes the root, so a list pointing back at it collects nothing twice.
     const queue: { n: number; depth: number }[] = [{ n: root, depth: 0 }];
     const found: number[] = [];
     while (queue.length > 0) {
@@ -841,7 +841,7 @@ export const expandOnly = (roots: number[], bodyOf: (n: number) => string | unde
       const text = body(n);
       if (text === undefined) continue;
       const children = splitChildren(text);
-      // 子票有被总数上限截掉的就不算已拆分（fail-closed：留在退出判定里）。 / Children cut by the total cap mean it doesn't count as split (fail-closed: it stays in the exit decision).
+      // 子议题有被总数上限截掉的就不算已拆分（fail-closed：留在退出判定里）。 / Children cut by the total cap mean it doesn't count as split (fail-closed: it stays in the exit decision).
       let complete = true;
       for (const child of children) {
         if (seen.has(child)) continue;
@@ -863,10 +863,10 @@ export const expandOnly = (roots: number[], bodyOf: (n: number) => string | unde
 };
 
 /**
- * SANDCASTLE_ONLY 退出判定要遍历的票（#623）：已拆分的被选票（展开结果非空）换成它的后代，后代里自己又拆过的
- * （在 split 里的中间层）也去掉、只留没再拆分的叶子——拆过的票会一直 open（子票没全关就不自动关），按它算会
+ * SANDCASTLE_ONLY 退出判定要遍历的议题（#623）：已拆分的被选议题（展开结果非空）换成它的后代，后代里自己又拆过的
+ * （在 split 里的中间层）也去掉、只留没再拆分的叶子——拆过的议题会一直 open（子议题没全关就不自动关），按它算会
  * 永远是 waiting、空转到 maxIdlePolls；没拆分的保持原样。正文取不到或到了深度上限的后代不在 split 里，照旧
- * 留下（fail-closed）。一张被选票的后代全被去掉（只剩环）时保留它本身。同一张票被多个被选票列到时去重，按票号升序。
+ * 留下（fail-closed）。一个被选议题的后代全被去掉（只剩环）时保留它本身。同一个议题被多个被选议题列到时去重，按议题号升序。
  * The tickets the SANDCASTLE_ONLY exit decision walks (#623): a selected ticket that has split (a non-empty
  * expansion) is replaced by its descendants, minus those that split again themselves (mid-level tickets in split),
  * leaving only leaves — a split ticket stays open (auto-closing waits for every child to close) and would count as

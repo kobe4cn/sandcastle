@@ -535,7 +535,7 @@ describe("resolveProject", () => {
       { ecs: { stack: "staging" } },
     );
     const project = resolveProject({ ...minimal, sandbox: ecsFactory, runPolicy: { timeouts: { commandS: 42 } } });
-    // 传了票号：limits 三样齐全，票号原样到达工厂；#556 起 networkMode 没配时是 undefined（toEqual 忽略）。
+    // 传了议题号：limits 三样齐全，议题号原样到达工厂；#556 起 networkMode 没配时是 undefined（toEqual 忽略）。
     // With the issue number: the limits carry all three, the issue arriving verbatim; since #556 networkMode is undefined when unconfigured (ignored by toEqual).
     void project.sandbox({ A: "1" }, { issue: "7" });
     expect(calls).toEqual([{ env: { A: "1" }, limits: { commandS: 42, issue: "7", networkMode: undefined } }]);

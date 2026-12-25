@@ -1,10 +1,10 @@
-// 产物索引（S11a，#286，父票 #214 的决定 1A / 2A / 3A）：把同一张票散在本地几处的数据按「票 → 交付 → 尝试」
+// 产物索引（S11a，#286，父议题 #214 的决定 1A / 2A / 3A）：把同一个议题散在本地几处的数据按「议题 → 交付 → 尝试」
 // 归并成一份只读索引，后面的 `sandpipe report` 只读它。数据全部来自既有文件——交付状态
-// `.sandcastle/logs/deliveries/<票>.json`、产物清单 `.sandcastle/artifacts/<票>/<交付>/<尝试>/manifest.json`、
+// `.sandcastle/logs/deliveries/<议题>.json`、产物清单 `.sandcastle/artifacts/<议题>/<交付>/<尝试>/manifest.json`、
 // 失败事件 `.sandcastle/logs/events.jsonl`、会话与门槛日志 `.sandcastle/logs/*.log`——只在传了镜像时补下载
 // S3 上有、本地缺的产物目录（下载失败清掉新建的目录），不调 appendEvent，也不另建状态真相源（ADR 0009：本地状态
 // 只记录；ADR 0005：产物只是证据，校验结论不参与判定）。
-// 只读且容错：坏事件行跳过（readEvents）、非数字的票 / 尝试目录忽略、越出 root 的 manifestPath 不跟，
+// 只读且容错：坏事件行跳过（readEvents）、非数字的议题 / 尝试目录忽略、越出 root 的 manifestPath 不跟，
 // 读不回或对不上的一律按「没有」，不抛。
 // The delivery index (S11a, #286, parent #214's decisions 1A / 2A / 3A): one read-only index merging, per
 // "issue → delivery → attempt", the data a ticket has scattered across local files, for the later `sandpipe report`
@@ -27,10 +27,10 @@ import { deliveryAgeMs, EVENTS_FILE, type FailureEvent } from "./events.ts";
 import { readEvents } from "./ops.ts";
 
 /**
- * 会话日志与门槛日志的文件名里认票号：日志名是「分支名（/ 等换成 -）＋ run 名」，run 名带票号——
- * `implement-<票>-<n>`、`review-<票>-<轮>`、`revise-<票>-<n>`、`re-review-<票>-<kind>`、`fix-<票>`，门槛是
- * `gate-<票>-<时间戳>`（gate-progress.ts）。从 run 名那段取票号，分支名部分不含这些前缀；errors.log 不属于
- * 任何票，不进索引。
+ * 会话日志与门槛日志的文件名里认议题号：日志名是「分支名（/ 等换成 -）＋ run 名」，run 名带议题号——
+ * `implement-<议题>-<n>`、`review-<议题>-<轮>`、`revise-<议题>-<n>`、`re-review-<议题>-<kind>`、`fix-<议题>`，门槛是
+ * `gate-<议题>-<时间戳>`（gate-progress.ts）。从 run 名那段取议题号，分支名部分不含这些前缀；errors.log 不属于
+ * 任何议题，不进索引。
  * Pulling the issue out of a session / gate log's file name: the name is "branch (/ etc. turned into -) + run name",
  * and the run name carries the issue — `implement-<issue>-<n>`, `review-<issue>-<round>`, `revise-<issue>-<n>`,
  * `re-review-<issue>-<kind>`, `fix-<issue>`, plus the gate's `gate-<issue>-<timestamp>` (gate-progress.ts). The issue
@@ -55,21 +55,21 @@ export type DeliveryEntry = {
   attempts: AttemptEntry[];
 };
 
-/** 一张票：当前交付状态（只有最近一次交付，读不回为 null）、各次交付、票级事件和日志。 / One ticket: the current delivery state (the latest delivery only, null when unreadable), its deliveries, ticket-level events and logs. */
+/** 一个议题：当前交付状态（只有最近一次交付，读不回为 null）、各次交付、议题级事件和日志。 / One ticket: the current delivery state (the latest delivery only, null when unreadable), its deliveries, ticket-level events and logs. */
 export type IssueEntry = {
   issue: string;
   state: DeliveryState | null;
   deliveries: DeliveryEntry[];
   /** 缺 delivery 的事件（如模块顶层的策略阻断；实践中 delivery / attempt 一起来自状态读取，缺尝试号的同样落这里）。 / Events lacking a delivery (e.g. a module-top-level policy block; in practice delivery / attempt come from one state read, so an event without an attempt number lands here too). */
   events: FailureEvent[];
-  /** 该票的会话日志和门槛日志，相对 root、/ 分隔。 / The ticket's session and gate logs, relative to root, /-separated. */
+  /** 该议题的会话日志和门槛日志，相对 root、/ 分隔。 / The ticket's session and gate logs, relative to root, /-separated. */
   logs: string[];
 };
 
-/** 整份索引。事件一条只出现一次：挂在尝试上、票级或 orphanEvents 三者之一。 / The whole index. Every event appears exactly once: on an attempt, at ticket level, or in orphanEvents. */
+/** 整份索引。事件一条只出现一次：挂在尝试上、议题级或 orphanEvents 三者之一。 / The whole index. Every event appears exactly once: on an attempt, at ticket level, or in orphanEvents. */
 export type DeliveryIndex = {
   issues: IssueEntry[];
-  /** 连票号都没有（或票号不是数字）的事件，如启动即被策略阻断。 / Events carrying no issue at all (or a non-numeric one), e.g. blocked at startup. */
+  /** 连议题号都没有（或议题号不是数字）的事件，如启动即被策略阻断。 / Events carrying no issue at all (or a non-numeric one), e.g. blocked at startup. */
   orphanEvents: FailureEvent[];
 };
 
@@ -83,11 +83,11 @@ const listDir = (path: string): Dirent[] => {
 };
 
 /**
- * 建产物索引（只读）：先枚举产物目录树（`<票>/<交付>/<尝试>`，票和尝试目录要纯数字），再合并
- * `deliveries/<票>.json` 的当前状态（状态只记最近一次交付，旧交付从目录树和事件找回来；状态记的
+ * 建产物索引（只读）：先枚举产物目录树（`<议题>/<交付>/<尝试>`，议题和尝试目录要纯数字），再合并
+ * `deliveries/<议题>.json` 的当前状态（状态只记最近一次交付，旧交付从目录树和事件找回来；状态记的
  * manifestPath 落在 root 里且是产物布局的，也照它补出尝试，越出 root 的不跟），然后挂 events.jsonl 的事件
- * （readEvents，坏行已跳过），最后收该票的会话 / 门槛日志。给 issue 时只看那一张票（别票的事件和 orphanEvents
- * 都不进结果）；票按数值序、交付按 ID、尝试按序号排。传镜像时先补下载 S3 上有、本地缺的尝试（不传 issue 会列
+ * （readEvents，坏行已跳过），最后收该议题的会话 / 门槛日志。给 issue 时只看那一个议题（其他议题的事件和 orphanEvents
+ * 都不进结果）；议题按数值序、交付按 ID、尝试按序号排。传镜像时先补下载 S3 上有、本地缺的尝试（不传 issue 会列
  * 整个桶、全部拉回来——下载回来的目录 mtime 是新的，prune 要再等 14 天才清；下载失败清掉新建的目录，该尝试按
  * 缺失算），随后照常枚举。
  * Build the delivery index (read-only): enumerate the artifact tree first (`<issue>/<delivery>/<attempt>`, issue and
@@ -143,7 +143,7 @@ export function buildDeliveryIndex(root: string, issue?: string, mirror?: Pick<A
   if (mirror) {
     for (const item of mirror.list(issue)) {
       if (!DIGITS.test(item.issue) || !DIGITS.test(String(item.attempt)) || !safeDelivery(item.delivery)) continue;
-      // 传了 issue 时别票的尝试不跟（正常镜像按前缀只给这张票，这里是兜底）。 / With an issue given, another ticket's attempts are never followed (a proper mirror narrows by prefix; this is the fallback).
+      // 传了 issue 时其他议题的尝试不跟（正常镜像按前缀只给这个议题，这里是兜底）。 / With an issue given, another ticket's attempts are never followed (a proper mirror narrows by prefix; this is the fallback).
       if (issue !== undefined && item.issue !== issue) continue;
       const dir = join(root, ARTIFACTS_DIR, item.issue, item.delivery, String(item.attempt));
       // 本地已有清单的不动（省一次 aws）。 / One already holding a manifest locally is left alone (saves an aws run).
@@ -166,7 +166,7 @@ export function buildDeliveryIndex(root: string, issue?: string, mirror?: Pick<A
     }
   }
 
-  // 1) 产物目录树：以它为准枚举交付（状态文件每票只有一份）。 / The artifact tree: deliveries enumerate from it (there's one state file per ticket).
+  // 1) 产物目录树：以它为准枚举交付（状态文件每个议题只有一份）。 / The artifact tree: deliveries enumerate from it (there's one state file per ticket).
   const base = join(root, ARTIFACTS_DIR);
   for (const d of listDir(base)) {
     if (!d.isDirectory() || !DIGITS.test(d.name) || (issue !== undefined && d.name !== issue)) continue;
@@ -179,7 +179,7 @@ export function buildDeliveryIndex(root: string, issue?: string, mirror?: Pick<A
     }
   }
 
-  // 2) 当前交付状态：state 挂票上，它的交付 / 尝试和清单引用也各就各位。 / The current delivery states: state goes on the ticket, and its delivery / attempt and manifest references fall into place too.
+  // 2) 当前交付状态：state 挂议题上，它的交付 / 尝试和清单引用也各就各位。 / The current delivery states: state goes on the ticket, and its delivery / attempt and manifest references fall into place too.
   for (const f of listDir(join(root, DELIVERIES_DIR))) {
     if (!f.isFile() || !f.name.endsWith(".json")) continue;
     const id = f.name.slice(0, -".json".length);
@@ -196,14 +196,14 @@ export function buildDeliveryIndex(root: string, issue?: string, mirror?: Pick<A
       const rel = relative(root, dirname(a.manifestPath));
       if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
       const segs = rel.split(sep);
-      // 只认产物布局 …/<票>/<交付>/<尝试>，且票号要和状态对得上（对不上是别票的，树那边已经枚举过）。
+      // 只认产物布局 …/<议题>/<交付>/<尝试>，且议题号要和状态对得上（对不上是其他议题的，树那边已经枚举过）。
       // Only the artifact layout …/<issue>/<delivery>/<attempt> counts, with the issue matching the state (a mismatch is another ticket's, already enumerated from the tree).
       if (segs.length !== 5 || segs.slice(0, 2).join("/") !== ARTIFACTS_DIR || segs[2] !== s.issue || !DIGITS.test(segs[4])) continue;
       attemptOf(entry, segs[3], Number(segs[4]));
     }
   }
 
-  // 3) 失败事件：票、交付、尝试都在的挂到尝试上；有票没交付的挂票级；连票号都没有（或不是数字）的进 orphanEvents。
+  // 3) 失败事件：议题、交付、尝试都在的挂到尝试上；有议题没交付的挂议题级；连议题号都没有（或不是数字）的进 orphanEvents。
   // 3) Failure events: one with issue, delivery and attempt attaches to that attempt; with a ticket but no delivery it sits at ticket level; with no issue at all (or a non-numeric one) it goes to orphanEvents.
   const orphanEvents: FailureEvent[] = [];
   for (const e of readEvents(root)) {
@@ -213,12 +213,12 @@ export function buildDeliveryIndex(root: string, issue?: string, mirror?: Pick<A
     }
     if (issue !== undefined && e.issue !== issue) continue;
     const entry = issueOf(e.issue);
-    // 交付 ID 不是安全路径段的事件不建尝试，留在票级。 / An event whose delivery id is not a safe path segment builds no attempt and stays at ticket level.
+    // 交付 ID 不是安全路径段的事件不建尝试，留在议题级。 / An event whose delivery id is not a safe path segment builds no attempt and stays at ticket level.
     if (typeof e.delivery === "string" && safeDelivery(e.delivery) && typeof e.attempt === "number" && Number.isInteger(e.attempt)) attemptOf(entry, e.delivery, e.attempt).events.push(e);
     else entry.events.push(e);
   }
 
-  // 4) 会话与门槛日志：按文件名里的票号归票，相对 root 存。 / Session and gate logs: filed by the issue in their names, stored relative to root.
+  // 4) 会话与门槛日志：按文件名里的议题号归议题，相对 root 存。 / Session and gate logs: filed by the issue in their names, stored relative to root.
   const logsDir = dirname(join(root, EVENTS_FILE));
   for (const f of listDir(logsDir)) {
     if (!f.isFile() || !f.name.endsWith(".log")) continue;
@@ -227,7 +227,7 @@ export function buildDeliveryIndex(root: string, issue?: string, mirror?: Pick<A
     issueOf(m[1]).logs.push(relative(root, join(logsDir, f.name)).split(sep).join("/"));
   }
 
-  // 排序稳定成阅读序：票按数值（都是纯数字）、交付按 ID（尾部时间戳同票内即时间序）、尝试按序号、日志按文件名。
+  // 排序稳定成阅读序：议题按数值（都是纯数字）、交付按 ID（尾部时间戳同议题内即时间序）、尝试按序号、日志按文件名。
   // Sorted into reading order: issues numerically (all plain digits), deliveries by id (the tail timestamp is chronological within a ticket), attempts by number, logs by file name.
   const out: DeliveryIndex = {
     issues: [...issues.values()].sort((a, b) => Number(a.issue) - Number(b.issue) || byCodePoint(a.issue, b.issue)),

@@ -1,11 +1,11 @@
-// sandpipe todo（#673、父票 #667 的通知系列）：把「等人处理的事」列成一份待办清单——stuck（要人拍板）、
-// pr-open（PR 等人审）、needs-triage（要人确认作者可信）、main-broken（要人修 main）的票，每项带链接、要做的
+// sandpipe todo（#673、父议题 #667 的通知系列）：把「等人处理的事」列成一份待办清单——stuck（要人拍板）、
+// pr-open（PR 等人审）、needs-triage（要人确认作者可信）、main-broken（要人修 main）的议题，每项带链接、要做的
 // 动作和等了多久，超过 24 小时的排前并标出。只读命令（ADR 0009）：每类一次 forge 读，不写任何平台对象；范围
 // 照 run 的写法解析（--scope / SANDCASTLE_SCOPE，命令行优先），但即使配了 scope.required 也不拒绝运行——没给
 // 范围就显示全部。buildTodo / renderTodo 是纯函数（#674 的每日汇总复用）：不读文件、不调 forge、不读时钟，时间
 // 和标签名都由调用方注入。等待起点取 events.jsonl 里对应通知事件的 at（stuck → notify "stuck"、pr-open →
-// notify "leftForHuman"；main.ts 有两处实时 stuck 只发通知不写事件，这类票退回 updatedAt，属预期），没有事件时
-// 退回票的 updatedAt。票分支名模式和默认仓库级标签在模块内自定义（不从 main.ts 导入——它有顶层副作用）。
+// notify "leftForHuman"；main.ts 有两处实时 stuck 只发通知不写事件，这类议题退回 updatedAt，属预期），没有事件时
+// 退回议题的 updatedAt。议题分支名模式和默认仓库级标签在模块内自定义（不从 main.ts 导入——它有顶层副作用）。
 // sandpipe todo (#673, the notification series of parent #667): lists "what's waiting on a human" as one to-do
 // list — stuck (a human must decide), pr-open (a PR awaiting review), needs-triage (a human must confirm the
 // author), main-broken (a human must fix main) tickets, each with a link, the action to take and how long it has
@@ -29,11 +29,11 @@ import type { Scope } from "./scope.ts";
 import { attempt } from "./shell.ts";
 import { setTermLanguage, t } from "./term.ts";
 
-/** 票的工作分支名前缀（main.ts / promote.ts 有同样的式子，各自定义、不导入）。 / The prefix of a ticket's work branch (main.ts / promote.ts carry the same expression, each defined on its own, never imported). */
+/** 议题的工作分支名前缀（main.ts / promote.ts 有同样的式子，各自定义、不导入）。 / The prefix of a ticket's work branch (main.ts / promote.ts carry the same expression, each defined on its own, never imported). */
 const ISSUE_BRANCH_PREFIX = "sandcastle/issue-";
 
 /**
- * 仓库级标签的缺省名（main.ts 的 REPO_WIDE_LABELS 同义）：带这些标签的票不受范围限制、全仓库可见。调用方配置了
+ * 仓库级标签的缺省名（main.ts 的 REPO_WIDE_LABELS 同义）：带这些标签的议题不受范围限制、全仓库可见。调用方配置了
  * 别的标签名时经 buildTodo 的 repoWideLabels 传入。
  * The default repo-wide label names (synonym of main.ts's REPO_WIDE_LABELS): tickets carrying them escape the scope
  * and stay visible repo-wide. A caller with other configured names passes them via buildTodo's repoWideLabels.
@@ -46,7 +46,7 @@ const OVERDUE_MS = 24 * 60 * 60 * 1000;
 /** 待办类别：stuck（要人拍板）、pr-open（PR 等人审）、needs-triage（要人确认作者可信）、main-broken（要人修 main）。 / To-do kinds: stuck (a human must decide), pr-open (a PR awaiting review), needs-triage (a human must confirm the author), main-broken (a human must fix main). */
 export type TodoKind = "stuck" | "prOpen" | "needsTriage" | "mainBroken";
 
-/** 一条待办：类别、票号（不带 #）、标题、票的链接、pr-open 项对上的 PR、等了多久、是否超过 24 小时。 / One to-do: kind, issue number (no #), title, the issue's link, the matched PR on a pr-open item, how long waited, whether past 24 hours. */
+/** 一条待办：类别、议题号（不带 #）、标题、议题的链接、pr-open 项对上的 PR、等了多久、是否超过 24 小时。 / One to-do: kind, issue number (no #), title, the issue's link, the matched PR on a pr-open item, how long waited, whether past 24 hours. */
 export type TodoItem = {
   kind: TodoKind;
   issue: string;
@@ -65,17 +65,17 @@ const KIND_NOTIFY: Record<TodoKind, "stuck" | "leftForHuman" | undefined> = {
   mainBroken: undefined,
 };
 
-/** 类别的固定顺序（同一张票两项都列时按这个先后）。 / The kinds' fixed order (a twice-listed ticket follows it). */
+/** 类别的固定顺序（同一个议题两项都列时按这个先后）。 / The kinds' fixed order (a twice-listed ticket follows it). */
 const KINDS: readonly TodoKind[] = ["stuck", "prOpen", "needsTriage", "mainBroken"];
 
-/** 该票最后一条带这个 notify 的事件的 at（事件按写入序，数组里最后一条即最新）；没有时 undefined。 / The `at` of the ticket's last event carrying this notify (events are in write order, so the last in the array is the newest); undefined when there is none. */
+/** 该议题最后一条带这个 notify 的事件的 at（事件按写入序，数组里最后一条即最新）；没有时 undefined。 / The `at` of the ticket's last event carrying this notify (events are in write order, so the last in the array is the newest); undefined when there is none. */
 function lastEventAt(events: readonly FailureEvent[], issue: string, notify: "stuck" | "leftForHuman"): string | undefined {
   let at: string | undefined;
   for (const ev of events) if (ev.issue === issue && ev.notify === notify) at = ev.at;
   return at;
 }
 
-/** 按分支 sandcastle/issue-<n> 在 open PR 列表里对上这张票的 PR；对不上时 undefined（该项不显示 PR，动作文案照给）。PR 链接只取 prUrl，没给时只带编号。 / Match the ticket's PR from the open-PR list by branch sandcastle/issue-<n>; undefined when unmatched (the item shows no PR, the action text still given). The PR link comes only from prUrl; without it the PR carries just its number. */
+/** 按分支 sandcastle/issue-<n> 在 open PR 列表里对上这个议题的 PR；对不上时 undefined（该项不显示 PR，动作文案照给）。PR 链接只取 prUrl，没给时只带编号。 / Match the ticket's PR from the open-PR list by branch sandcastle/issue-<n>; undefined when unmatched (the item shows no PR, the action text still given). The PR link comes only from prUrl; without it the PR carries just its number. */
 function prFor(prs: readonly { id: string; branch: string }[], id: string, prUrl?: (prId: string) => string | undefined): { id: string; url?: string } | undefined {
   const found = prs.find((p) => p.branch === `${ISSUE_BRANCH_PREFIX}${id}`);
   if (found === undefined) return undefined;
@@ -84,10 +84,10 @@ function prFor(prs: readonly { id: string; branch: string }[], id: string, prUrl
 }
 
 /**
- * 生成待办清单（纯函数）：每类每张票一项（同一张票同时带 stuck 和 pr-open 时两项都列，要人做的动作不同）；范围经
- * listedInScope 过滤（带仓库级标签的票豁免）；等待起点取对应通知事件的 at、没有退回 updatedAt；超过 24 小时
- * overdue；排序 overdue 在前、组内等待从长到短。票的链接用 issueUrl，PR 的链接只用 prUrl（不拿 issueUrl 生成：
- * GitLab 上 MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的票），没给 prUrl 时 PR 只带编号。时间认不出
+ * 生成待办清单（纯函数）：每类每个议题一项（同一个议题同时带 stuck 和 pr-open 时两项都列，要人做的动作不同）；范围经
+ * listedInScope 过滤（带仓库级标签的议题豁免）；等待起点取对应通知事件的 at、没有退回 updatedAt；超过 24 小时
+ * overdue；排序 overdue 在前、组内等待从长到短。议题的链接用 issueUrl，PR 的链接只用 prUrl（不拿 issueUrl 生成：
+ * GitLab 上 MR 和 issue 是两套编号，issueUrl(MR 号) 会指到同号的议题），没给 prUrl 时 PR 只带编号。时间认不出
  * （非 ISO）或时钟回拨时按 0 算——宁可显示「刚发生」，也不显示 NaN / 负数。
  * Build the to-do list (pure): one item per ticket per kind (a ticket carrying both stuck and pr-open lists twice —
  * the human actions differ); the scope filters through listedInScope (repo-wide-labelled tickets exempt); the waiting
@@ -112,7 +112,7 @@ export function buildTodo(input: {
   for (const kind of KINDS) {
     const notify = KIND_NOTIFY[kind];
     for (const issue of input.issues[kind] ?? []) {
-      // include 传空：仓库级豁免由票上的标签判断（main-broken 的票本来就带这个标签列进来）。
+      // include 传空：仓库级豁免由议题上的标签判断（main-broken 的议题本来就带这个标签列进来）。
       // An empty include: the repo-wide exemption is decided by the ticket's own labels (a main-broken ticket is
       // listed here precisely because it carries that label).
       if (!listedInScope(input.scope, issue, [], repoWide)) continue;
@@ -136,7 +136,7 @@ export function buildTodo(input: {
   return items.sort((a, b) => Number(b.overdue) - Number(a.overdue) || b.waitedMs - a.waitedMs);
 }
 
-/** 票标题压成一行：控制字符（含 TAB / LF / CR）换成空格——待办清单一行一项，标题里的换行不能伪造清单条目（needs-triage 的票正是不可信作者开的）。 / Flatten a ticket title to one line: control characters (TAB / LF / CR included) become spaces — one item per line, so a newline in a title can't forge list entries (needs-triage tickets come from untrusted authors precisely). */
+/** 议题标题压成一行：控制字符（含 TAB / LF / CR）换成空格——待办清单一行一项，标题里的换行不能伪造清单条目（needs-triage 的议题正是不可信作者开的）。 / Flatten a ticket title to one line: control characters (TAB / LF / CR included) become spaces — one item per line, so a newline in a title can't forge list entries (needs-triage tickets come from untrusted authors precisely). */
 const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, " ");
 
 /** 等了多久的人话：不到 1 分钟 / N 分钟 / N 小时 / N 天。 / How long waited in plain words: under a minute / N minutes / N hours / N days. */
@@ -155,7 +155,7 @@ function kindText(): Record<TodoKind, { name: string; action: string }> {
   return {
     stuck: {
       name: t("卡住", "stuck"),
-      action: t("看票上的评论，拍板后去掉 sandcastle:stuck 和 ready-for-human", "read the ticket's comments, decide, then remove sandcastle:stuck and ready-for-human"),
+      action: t("看议题上的评论，拍板后去掉 sandcastle:stuck 和 ready-for-human", "read the ticket's comments, decide, then remove sandcastle:stuck and ready-for-human"),
     },
     prOpen: {
       name: t("等审 PR", "PR awaiting review"),
@@ -173,7 +173,7 @@ function kindText(): Record<TodoKind, { name: string; action: string }> {
 }
 
 /**
- * 渲染待办清单（纯函数）：每项一行——标记（超过 24 小时加「⚠ 超过 24 小时」）、类别、`#n 标题`、链接（票的，
+ * 渲染待办清单（纯函数）：每项一行——标记（超过 24 小时加「⚠ 超过 24 小时」）、类别、`#n 标题`、链接（议题的，
  * pr-open 项再带 PR 的；PR 没有链接时只写 PR #N）、要做的动作、等了多久；空清单返回「没有等人处理的事」。 waitedMs 已在 buildTodo 算好，
  * 这里不读时钟。
  * Render the to-do list (pure): one line per item — the marker ("⚠ over 24h" added past 24 hours), the kind,
@@ -191,7 +191,7 @@ export function renderTodo(items: readonly TodoItem[]): string {
     .join("\n");
 }
 
-/** 组一项的各段（两类渲染共用）：类别、`#n 标题`、票链接、PR、要做的动作、等了多久。 / One item's parts (shared by both renderers): the kind, `#n title`, the issue link, the PR, the action to take, how long waited. */
+/** 组一项的各段（两类渲染共用）：类别、`#n 标题`、议题链接、PR、要做的动作、等了多久。 / One item's parts (shared by both renderers): the kind, `#n title`, the issue link, the PR, the action to take, how long waited. */
 const todoParts = (it: TodoItem): string[] => {
   const K = kindText();
   const parts: string[] = [K[it.kind].name, `#${it.issue} ${oneLine(it.title)}`];
@@ -227,7 +227,7 @@ export function renderTodoMrkdwn(items: readonly TodoItem[]): string {
 /**
  * 收集 buildTodo 的输入（#700 从 todo() 抽出，每日汇总 digest.ts 复用）：四类各一次 listOpenIssues；PR 号优先
  * listOpenPrs 一次拿全（只有 GitHub 实现），没有该方法或读失败时逐张 findPr（listOpenPrs / findPr 都包 attempt，
- * 取不到的票不显示 PR）；事件读 root 下的事件文件；issueUrl / prUrl 按平台给（prUrl 只在 GitHub 上）；仓库级标签
+ * 取不到的议题不显示 PR）；事件读 root 下的事件文件；issueUrl / prUrl 按平台给（prUrl 只在 GitHub 上）；仓库级标签
  * 用配置的标签名。只读不写、不调 setTermLanguage / console.log（留在命令层）；forge 的同步读可能抛错（比如限流），
  * 由调用方决定怎么处理。
  * Gathers buildTodo's input (extracted from todo() by #700, reused by the daily digest in digest.ts): one
@@ -245,7 +245,7 @@ export function gatherTodoInput(forge: Forge, labels: Labels, root: string, now:
     needsTriage: forge.listOpenIssues([labels.needsTriage]),
     mainBroken: forge.listOpenIssues([labels.mainBroken]),
   };
-  // PR 号：有 listOpenPrs 时一次拿全；没有该方法、或读失败时逐张 findPr，取不到的票不显示 PR。
+  // PR 号：有 listOpenPrs 时一次拿全；没有该方法、或读失败时逐张 findPr，取不到的议题不显示 PR。
   // PR numbers: one listOpenPrs call when available; without the method — or when it fails — findPr per ticket,
   // and a ticket whose PR can't be found shows none.
   const listOpenPrs = forge.listOpenPrs;
@@ -268,7 +268,7 @@ export function gatherTodoInput(forge: Forge, labels: Labels, root: string, now:
     events: readEvents(root),
     now,
     issueUrl: (id) => forge.issueUrl?.(id),
-    // PR 链接只在 GitHub 上给：/issues/<PR 号> 会跳到 PR；GitLab 的 issueUrl(MR 号) 会指到同号的票，所以不传、只显示编号。
+    // PR 链接只在 GitHub 上给：/issues/<PR 号> 会跳到 PR；GitLab 的 issueUrl(MR 号) 会指到同号的议题，所以不传、只显示编号。
     // A PR link only on GitHub, where /issues/<PR number> redirects to the PR; GitLab's issueUrl(MR number) would
     // point at the same-numbered ticket, so nothing is passed and only the number shows.
     ...(forge.name === "github" ? { prUrl: (id: string) => forge.issueUrl?.(id) } : {}),

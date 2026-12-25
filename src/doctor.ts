@@ -1,7 +1,7 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
 // 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
-// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 票的 Blocked by 引用、开着的 main-broken 票、分票范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、ECS 沙箱（配了 ecsSandbox 时查栈、权限、配额、本机容器工具）、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、机器资源（CPU / 内存 vs maxParallel，估算）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
+// 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 议题的 Blocked by 引用、开着的 main-broken 议题、分议题范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、ECS 沙箱（配了 ecsSandbox 时查栈、权限、配额、本机容器工具）、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、机器资源（CPU / 内存 vs maxParallel，估算）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
 // Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
@@ -62,16 +62,16 @@ const LABEL_META: Record<keyof Labels, [color: string, zh: string, en: string]> 
   reviewed: ["c2e0c6", "Sandcastle 评审已通过、正在跑门槛", "Review passed; Sandcastle is running the gate"],
   stuck: ["d93f0b", "Sandcastle 做不下去，需要人介入（见评论）", "Sandcastle is stuck and needs a human (see comments)"],
   decided: ["fef2c0", "agent 代拍板过设计决定，等人事后确认", "The agent made a design decision; confirm it afterwards"],
-  flaky: ["fbca04", "偶发失败的测试（Sandcastle 门槛自动开票）", "Flaky test (opened automatically by the Sandcastle gate)"],
-  mainBroken: ["d73a4a", "main 上的兜底完整测试失败（Sandcastle 自动开票）", "Fallback full test run on main failed (opened automatically by Sandcastle)"],
-  waitingMain: ["d4c5f9", "被 main-broken 挡住留 PR 的票；main 修好后自动 rebase 重跑门槛再合并", "Held as a PR by a main-broken ticket; auto-rebased and re-gated once main is fixed"],
-  syncConflict: ["e11d21", "集成分支同步 baseBranch 冲突，需人工合并解决（Sandcastle 自动开票）", "Integration branch sync conflicts with the base; a human resolves it (opened automatically)"],
+  flaky: ["fbca04", "偶发失败的测试（Sandcastle 门槛自动新建议题）", "Flaky test (opened automatically by the Sandcastle gate)"],
+  mainBroken: ["d73a4a", "main 上的兜底完整测试失败（Sandcastle 自动新建议题）", "Fallback full test run on main failed (opened automatically by Sandcastle)"],
+  waitingMain: ["d4c5f9", "被 main-broken 挡住留 PR 的议题；main 修好后自动 rebase 重跑门槛再合并", "Held as a PR by a main-broken ticket; auto-rebased and re-gated once main is fixed"],
+  syncConflict: ["e11d21", "集成分支同步 baseBranch 冲突，需人工合并解决（Sandcastle 自动新建议题）", "Integration branch sync conflicts with the base; a human resolves it (opened automatically)"],
   readyForAgent: ["0075ca", "可以交给 agent 做", "Ready for an agent"],
   readyForHuman: ["e4e669", "需要人来做", "Needs a human"],
-  needsTriage: ["d876e3", "票的作者没有写权限，等有写权限的人确认", "Ticket author lacks write access; waiting for a maintainer"],
-  trusted: ["0e8a16", "有写权限的人确认过这张票可以交给 Sandcastle", "A maintainer confirmed this ticket can go to Sandcastle"],
+  needsTriage: ["d876e3", "议题的作者没有写权限，等有写权限的人确认", "Ticket author lacks write access; waiting for a maintainer"],
+  trusted: ["0e8a16", "有写权限的人确认过这个议题可以交给 Sandcastle", "A maintainer confirmed this ticket can go to Sandcastle"],
   allowProtected: ["b60205", "有写权限的人确认指引里列的受保护路径可以自动合并", "A maintainer confirmed the protected paths listed in the guide may auto-merge"],
-  humanMerge: ["8b0000", "带这个标签的票全部通过后也不自动合并，留给人合并", "A ticket with this label is never auto-merged after passing everything; a human merges it"],
+  humanMerge: ["8b0000", "带这个标签的议题全部通过后也不自动合并，留给人合并", "A ticket with this label is never auto-merged after passing everything; a human merges it"],
   noAccept: ["e99695", "人打的：带这个标签的 PR 跳过 PR 验收", "Applied by a human: a PR with this label skips PR acceptance"],
   acceptFailed: ["b60205", "PR 验收没通过（打回），重验通过后去掉", "PR acceptance failed (sent back); removed once it passes again"],
 };
@@ -393,7 +393,7 @@ export async function diagnose(opts: {
   }
 
   // ---- 浏览器验收 ---- / Browser check
-  // 启发式检查，只警告：探测到网页界面或配了 browser.pagePaths，但 PROJECT.md 没写怎么在沙箱里起 dev server，改页面的票只能留给人看；
+  // 启发式检查，只警告：探测到网页界面或配了 browser.pagePaths，但 PROJECT.md 没写怎么在沙箱里起 dev server，改页面的议题只能留给人看；
   // 文案和 run 启动时的警告共用 browserSetupWarning。PROJECT.md 解析失败上面已经报过，这里跳过。
   // A heuristic check that only warns: a web UI was detected or browser.pagePaths is set, but PROJECT.md doesn't say how to start the dev server in the sandbox, so tickets that change pages are left for a human;
   // the text is shared with run's startup warning via browserSetupWarning. A PROJECT.md parse failure was already reported above, so skip it here.
@@ -508,7 +508,7 @@ export async function diagnose(opts: {
     add(
       t("花费上限", "Spend limits"),
       "ok",
-      t(`单票 ${ticket}；当天 ${day}；今日已用 ${used}`, `Per ticket ${ticket}; per day ${day}; used today ${used}`),
+      t(`单个议题 ${ticket}；当天 ${day}；今日已用 ${used}`, `Per ticket ${ticket}; per day ${day}; used today ${used}`),
     );
   }
 
@@ -594,22 +594,22 @@ export async function diagnose(opts: {
         ? internalNetworkHint(facts).join("\n      ")
         : undefined;
     add(t("网络（所有阶段）", "Network (all stages)"), "ok", `${scope.high ? "⚠ " : ""}${scope.text}`, internalFix);
-    // 测试服务（S07，#210；验收 C1）：声明了 isolation.services 的每项列一行，写明镜像、实例模式、注入的环境变量和每票账号能碰到的范围。只报告、按通过；没声明不列。
+    // 测试服务（S07，#210；验收 C1）：声明了 isolation.services 的每项列一行，写明镜像、实例模式、注入的环境变量和每个议题账号能碰到的范围。只报告、按通过；没声明不列。
     // Test services (S07, #210; acceptance C1): one line per declared isolation.services entry, naming the image, instance mode, injected env vars, and what each ticket's account can reach. Report only, passing; nothing listed when none are declared.
     const sep2 = t("；", "; ");
     const created = t("run 启动时创建", "created at run start");
     if (svc.postgres) {
       const p = svc.postgres;
       const reach = p.mode === "perTicket"
-        ? t("每票一个独立实例", "one instance per ticket")
-        : t("共享实例，每票一个同名库和角色，其他角色（含 PUBLIC）连不上该库", "shared instance; each ticket gets its own database and role, and no other role (PUBLIC included) can connect to it");
+        ? t("每个议题一个独立实例", "one instance per ticket")
+        : t("共享实例，每个议题一个同名库和角色，其他角色（含 PUBLIC）连不上该库", "shared instance; each ticket gets its own database and role, and no other role (PUBLIC included) can connect to it");
       add(`${t("测试服务", "Test service")} postgres`, "ok", [p.image, reach, `${t("注入", "injects")} ${p.envKey}`, created].join(sep2));
     }
     if (svc.redis) {
       const r = svc.redis;
       const reach = r.mode === "perTicket"
-        ? t("每票一个独立实例", "one instance per ticket")
-        : t("共享实例，每票一个 ACL 用户，只能读写自己前缀的键和频道，admin / dangerous 命令禁用，default 用户关闭", "shared instance; each ticket gets its own ACL user limited to keys and channels under its prefix, admin / dangerous commands denied, default user off");
+        ? t("每个议题一个独立实例", "one instance per ticket")
+        : t("共享实例，每个议题一个 ACL 用户，只能读写自己前缀的键和频道，admin / dangerous 命令禁用，default 用户关闭", "shared instance; each ticket gets its own ACL user limited to keys and channels under its prefix, admin / dangerous commands denied, default user off");
       add(`${t("测试服务", "Test service")} redis`, "ok", [r.image, reach, `${t("注入", "injects")} ${r.envKey}, ${r.prefixKey}`, created].join(sep2));
     }
   }
@@ -744,16 +744,16 @@ export async function diagnose(opts: {
     agentToken = forge && !project?.agentApp ? vars[forge.tokenEnv] || env[forge.tokenEnv] : undefined;
   }
 
-  // ---- 分票范围 ---- / Work scope
+  // ---- 分议题范围 ---- / Work scope
   // 本进程的范围（#370、ADR 0014）：与 main.ts 启动时同一条路——两个来源（命令行写进的环境变量、.sandcastle/.env）
   // 合并出原文再解析。scope.required 打开而没设时报错（main.ts 会拒绝启动），设了但写错也报错；
-  // 没设也不要求是单人口径，处理所有 Sandcastle 票。
+  // 没设也不要求是单人口径，处理所有 Sandcastle 议题。
   // This process's scope (#370, ADR 0014): the same path main.ts takes at startup — the two sources (the environment
   // variable the command line wrote, and .sandcastle/.env) merge into the raw text, then parse. required without a
   // scope fails (main.ts refuses to start), and so does a malformed one; unset and not required is the single-user
   // case, handling every Sandcastle ticket.
   if (project) {
-    const name = t("分票范围", "Work scope");
+    const name = t("分议题范围", "Work scope");
     const raw = rawScope(env.SANDCASTLE_SCOPE, vars.SANDCASTLE_SCOPE);
     const missing = checkScope(raw, project.scope.required);
     if (missing) add(name, "fail", t("没设范围", "No scope set"), missing);
@@ -762,7 +762,7 @@ export async function diagnose(opts: {
         // me 是本机宿主机登录账号，给 assignee:@me 解析用（ADR 0010）；viewerLogin 出错也算解析失败。
         // me is this machine's host login, used to resolve assignee:@me (ADR 0010); a viewerLogin failure counts as a parse failure.
         const scope = resolveScope(raw, () => forge?.viewerLogin() ?? "");
-        add(name, "ok", scope ? scopeLine(scope) : t("未设范围，处理所有 Sandcastle 票", "No scope set; handling all Sandcastle tickets"));
+        add(name, "ok", scope ? scopeLine(scope) : t("未设范围，处理所有 Sandcastle 议题", "No scope set; handling all Sandcastle tickets"));
       } catch (e) {
         add(name, "fail", errText(e));
       }
@@ -932,7 +932,7 @@ export async function diagnose(opts: {
         );
       }
       // 不同账号、但配置没认这个身份（没配 agentApp 时 project.agentLogin 没参与上面的比较，#202）：agent 打的
-      // sandcastle:trusted、开的票、写的 /sandcastle 仍按有写权限算可信，warn 并直接给出要填的值。配了 agentApp 时
+      // sandcastle:trusted、开的议题、写的 /sandcastle 仍按有写权限算可信，warn 并直接给出要填的值。配了 agentApp 时
       // agentLogin 就取自 project.agentLogin，进不了这里。
       // Different accounts, but the config doesn't recognize the identity (project.agentLogin takes no part in the
       // comparison above when agentApp is unset, #202): the agent's sandcastle:trusted labels, tickets and /sandcastle
@@ -944,11 +944,11 @@ export async function diagnose(opts: {
             name,
             "warn",
             t(
-              `agent（${agentLogin}）和宿主机（${hostLogin}）不是同一个账号，但没配 agentLogin：agent 打的 sandcastle:trusted 标签、开的票、写的 /sandcastle 仍按有写权限算可信`,
+              `agent（${agentLogin}）和宿主机（${hostLogin}）不是同一个账号，但没配 agentLogin：agent 打的 sandcastle:trusted 标签、开的议题、写的 /sandcastle 仍按有写权限算可信`,
               `The agent (${agentLogin}) and the host (${hostLogin}) are different accounts, but agentLogin isn't configured: the agent's sandcastle:trusted labels, tickets and /sandcastle comments still count as write-access trusted`,
             ),
             t(
-              `在 sandcastle.config.ts 里配 agentLogin: "${agentLogin}"，否则 agent 打的 trusted 标签、开的票按有写权限算可信`,
+              `在 sandcastle.config.ts 里配 agentLogin: "${agentLogin}"，否则 agent 打的 trusted 标签、开的议题按有写权限算可信`,
               `Set agentLogin: "${agentLogin}" in sandcastle.config.ts, otherwise the agent's trusted labels and tickets count as write-access trusted`,
             ),
           );
@@ -957,7 +957,7 @@ export async function diagnose(opts: {
             name,
             "warn",
             t(
-              `agentLogin 配的是 ${project.agentLogin}，token 查到的登录名是 ${agentLogin}：agent 的身份没被认出来，打的 trusted 标签、开的票按有写权限算可信`,
+              `agentLogin 配的是 ${project.agentLogin}，token 查到的登录名是 ${agentLogin}：agent 的身份没被认出来，打的 trusted 标签、开的议题按有写权限算可信`,
               `agentLogin is set to ${project.agentLogin} but the token's login is ${agentLogin}: the agent isn't recognized, so its trusted labels and tickets count as write-access trusted`,
             ),
             t(`把 sandcastle.config.ts 的 agentLogin 改成 "${agentLogin}"`, `Change agentLogin to "${agentLogin}" in sandcastle.config.ts`),
@@ -985,7 +985,7 @@ export async function diagnose(opts: {
           add(
             L,
             "fail",
-            t(`缺 ${names(required)}：给票打标签会失败${later}`, `Missing ${names(required)}: labelling tickets will fail${later}`),
+            t(`缺 ${names(required)}：给议题打标签会失败${later}`, `Missing ${names(required)}: labelling tickets will fail${later}`),
             t("sandpipe doctor --fix 补建", "sandpipe doctor --fix creates them"),
           );
         } else add(L, "ok", t(`都在${later}`, `present${later}`));
@@ -995,7 +995,7 @@ export async function diagnose(opts: {
     }
 
     // ---- Blocked by ---- / Blocked by
-    // 只警告：open 的 Sandcastle 票在 ## Blocked by 里引用了本仓库不存在的票，调度会把它打成 stuck，接入时就提示。单个 blocker 查询出错（不是 missing）记成 open，即跳过它。名字是票里的节名，中英相同。
+    // 只警告：open 的 Sandcastle 议题在 ## Blocked by 里引用了本仓库不存在的议题，调度会把它打成 stuck，接入时就提示。单个 blocker 查询出错（不是 missing）记成 open，即跳过它。名字是议题里的节名，中英相同。
     // Warn only: an open Sandcastle ticket whose ## Blocked by references a ticket that doesn't exist in this repo gets marked stuck by the scheduler, so flag it at onboarding. A blocker whose lookup errors (other than missing) counts as open, i.e. is skipped. The name is the ticket's section name, the same in both languages.
     if (reachable) {
       const name = "Blocked by";
@@ -1013,14 +1013,14 @@ export async function diagnose(opts: {
           return states.get(m);
         };
         const bad = issues.flatMap((i) => blockersOf(i.body).filter((m) => stateOf(m) === "missing").map((m) => `#${i.number} → #${m}`));
-        if (!issues.length) add(name, "ok", t(`没有带 ${project.labels.picked} 标签的 open 票`, `No open tickets labelled ${project.labels.picked}`));
-        else if (!bad.length) add(name, "ok", t(`查了 ${issues.length} 张票，引用都存在`, `checked ${issues.length} ticket(s), all references exist`));
+        if (!issues.length) add(name, "ok", t(`没有带 ${project.labels.picked} 标签的 open 议题`, `No open tickets labelled ${project.labels.picked}`));
+        else if (!bad.length) add(name, "ok", t(`查了 ${issues.length} 个议题，引用都存在`, `checked ${issues.length} ticket(s), all references exist`));
         else
           add(
             name,
             "warn",
-            t(`引用了不存在的票：${bad.join("、")}`, `References to tickets that don't exist: ${bad.join(", ")}`),
-            t("改正票里的 ## Blocked by，或删掉这一行", "Fix the ticket's ## Blocked by, or remove the line"),
+            t(`引用了不存在的议题：${bad.join("、")}`, `References to tickets that don't exist: ${bad.join(", ")}`),
+            t("改正议题里的 ## Blocked by，或删掉这一行", "Fix the ticket's ## Blocked by, or remove the line"),
           );
       } catch (e) {
         add(name, "warn", errText(e));
@@ -1028,7 +1028,7 @@ export async function diagnose(opts: {
     }
 
     // ---- main 兜底测试 ---- / Main fallback test
-    // 只警告：开着的 main-broken 票表示 main 上的兜底完整测试失败，期间其他票做完只留 PR、不自动合并（ADR 0007）；修复票由流水线排最前，不妨碍启动。
+    // 只警告：开着的 main-broken 议题表示 main 上的兜底完整测试失败，期间其他议题做完只留 PR、不自动合并（ADR 0007）；修复议题由流水线排最前，不妨碍启动。
     // Warn only: an open main-broken ticket means the fallback full test run on main failed; while one is open, other tickets only get PRs and aren't merged automatically (ADR 0007). The pipeline schedules the fix ticket first, so this doesn't block startup.
     if (reachable) {
       const name = t("main 兜底测试", "Main fallback test");
@@ -1039,17 +1039,17 @@ export async function diagnose(opts: {
           add(
             name,
             "warn",
-            t(`开着的 main-broken 票：${nums}`, `Open main-broken ticket(s): ${nums}`),
-            t("先修好这些票；期间其他票做完只开 PR、不自动合并", "Fix these tickets first; until then other tickets only get PRs and aren't merged automatically"),
+            t(`开着的 main-broken 议题：${nums}`, `Open main-broken ticket(s): ${nums}`),
+            t("先修好这些议题；期间其他议题做完只开 PR、不自动合并", "Fix these tickets first; until then other tickets only get PRs and aren't merged automatically"),
           );
-        } else add(name, "ok", t("没有开着的 main-broken 票", "No open main-broken tickets"));
+        } else add(name, "ok", t("没有开着的 main-broken 议题", "No open main-broken tickets"));
       } catch (e) {
         add(name, "warn", errText(e));
       }
     }
 
     // ---- 其他控制进程 ---- / Other controllers
-    // 多人分票（#370、ADR 0014）：开着的 Sandcastle 票上有别的机器的有效认领时提醒——那些票正被范围重叠的机器做，
+    // 多人分议题（#370、ADR 0014）：开着的 Sandcastle 议题上有别的机器的有效认领时提醒——那些议题正被范围重叠的机器做，
     // 本机开工前会自己放弃（main.ts 的 claimTicket），这里只是让 doctor 一眼看得见。口径与控制进程完全一致：
     // 评论先经可信作者过滤（ADR 0006，agent 身份写的不算），认领者按本机的主机名 + 仓库路径算，TTL 同 claimTtlMs。
     // 只警告、不挡运行；doctor 只读，不发评论、不加减标签。
@@ -1076,13 +1076,13 @@ export async function diagnose(opts: {
           add(
             name,
             "warn",
-            t(`其他机器认领中的票：${taken.join(t("、", ", "))}`, `Tickets claimed by other machines: ${taken.join(t("、", ", "))}`),
+            t(`其他机器认领中的议题：${taken.join(t("、", ", "))}`, `Tickets claimed by other machines: ${taken.join(t("、", ", "))}`),
             t(
-              "那些票开工前会自动让给认领的机器；要与它们并行，调整各自的 SANDCASTLE_SCOPE 不重叠",
+              "那些议题开工前会自动让给认领的机器；要与它们并行，调整各自的 SANDCASTLE_SCOPE 不重叠",
               "Those tickets are yielded to the claiming machines before starting; to work in parallel, adjust the scopes so they don't overlap",
             ),
           );
-        else add(name, "ok", t("没有其他机器认领中的票", "No tickets claimed by other machines"));
+        else add(name, "ok", t("没有其他机器认领中的议题", "No tickets claimed by other machines"));
       } catch (e) {
         add(name, "warn", errText(e));
       }
