@@ -281,6 +281,22 @@ describe("只读运维命令", () => {
     expect(zh.stdout).toContain("sandpipe notify --test");
   }, 30_000);
 
+  // runner setup（#1098）：--help 中英各列一行；项目外跑（连 glab / podman 都没碰）只打一行找不到配置的提示，
+  // 退出码 1、不带堆栈、不写任何文件——与 run 的项目外行为一致。
+  // runner setup (#1098): listed once in each help; outside a project (before glab / podman are ever touched) it
+  // prints a one-line config-not-found message, exit 1, no stack, no files written — same as run outside a project.
+  it("--help 中英两份都列出 sandpipe runner setup；项目外跑 runner setup 只打一行提示、退出码 1、不带堆栈、不写文件（#1098）", () => {
+    const en = runCli(["--help"]);
+    expect(en.stdout).toContain("sandpipe runner setup [--yes]");
+    const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
+    expect(zh.stdout).toContain("sandpipe runner setup [--yes]");
+    const r = runCli(["runner", "setup", "--yes"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/^✗ .*sandcastle\.config\.ts not found/m);
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+    expect(readdirSync(dir)).toEqual([]);
+  }, 30_000);
+
   it("--help 的 --scope 说明中英两份都列出 label / assignee 写法、逗号「且」和没指派人也接（验收标准 1、2）", () => {
     const en = runCli(["--help"]);
     for (const part of ["label:<name>", "assignee:<login>", "assignee:@me", "unassigned"]) expect(en.stdout).toContain(part);
