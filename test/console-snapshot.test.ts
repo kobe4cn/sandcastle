@@ -143,6 +143,31 @@ describe("consoleSnapshot", () => {
     expect(s.alerts[0].text).toContain("***");
   });
 
+  it("text 按固定顺序清洗（#1088）：U+202E 与 BEL 剥掉、\\n 保留、其余文字顺序不变", () => {
+    const root = tempDir();
+    writeRecent(root, [{ event: "stuck", issue: "9", reason: "a‮b\u0007c\nd", at: 1700 }]);
+    const s = consoleSnapshot(root, here());
+    expect(s.alerts[0]?.text).toBe("abc\nd");
+  });
+
+  it("text 先剥控制字符再脱敏（#1088 顺序）：秘密值中间夹双向控制符也遮得掉", () => {
+    const root = tempDir();
+    writeRecent(root, [{ event: "stuck", issue: "9", reason: "值 sec‎99ret 尾", at: 1700 }]);
+    const s = consoleSnapshot(root, here(), consoleRedactor(root, [{ key: "T", value: "sec99ret" }]));
+    expect(s.alerts[0]?.text).not.toContain("sec99ret");
+    expect(s.alerts[0]?.text).toContain("***");
+  });
+
+  it("text 截断按码点（#1088）：截断点落在 emoji 上不劈开", () => {
+    const root = tempDir();
+    // 199 个 ASCII + 一个 emoji（2 个码元）恰好 200 个码点：按码点整条留下，按 UTF-16 码元截会劈开 emoji。
+    // / 199 ASCII chars plus one emoji (2 code units) is exactly 200 code points: code-point clipping keeps it
+    // whole, UTF-16-unit clipping would split the emoji.
+    writeRecent(root, [{ event: "stuck", issue: "9", reason: `${"x".repeat(199)}😀‮`, at: 1700 }]);
+    const s = consoleSnapshot(root, here());
+    expect(s.alerts[0]?.text).toBe(`${"x".repeat(199)}😀`);
+  });
+
   it("notify-state.json 缺失：alerts 是空数组，不抛错（#1016）", () => {
     expect(consoleSnapshot(tempDir(), here()).alerts).toEqual([]);
   });

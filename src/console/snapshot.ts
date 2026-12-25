@@ -8,6 +8,7 @@ import { hostname } from "node:os";
 import { leaseValid, readLease, sameMachine, type LeaseDeps } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { levelOf, readNotifyState } from "../notify-policy.ts";
+import { clipText, sanitizeText } from "./redact.ts";
 import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
 import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
 import { queuePanel, type QueuePanel } from "./queue-panel.ts";
@@ -17,7 +18,7 @@ import type { DepsState } from "./deps-panel.ts";
 /** 控制进程状态：online（租约有效且同机）、offline（没有租约、解析不出或租约失效）、otherHost（租约有效但来自其他机器）。 / The controller's state: online (a valid lease on this machine), offline (no lease, unparseable, or an invalid one), otherHost (a valid lease from another machine). */
 export type ControllerState = "online" | "offline" | "otherHost";
 
-/** 快照里最近的一条需要动作级通知（#1016）：id 由 at、event、issue 拼出（recent 里没有独立 id 字段），text 是脱敏后截断的 reason，只当纯文本渲染。 / One recent action-level notification in the snapshot (#1016): the id is assembled from at, event and issue (recent carries no separate id field), and text is the redacted, clipped reason — rendered as plain text only. */
+/** 快照里最近的一条需要动作级通知（#1016）：id 由 at、event、issue 拼出（recent 里没有独立 id 字段），text 是剥控制字符后脱敏、再按码点截断的 reason（sanitizeText → redact → clipText，#1088），只当纯文本渲染。 / One recent action-level notification in the snapshot (#1016): the id is assembled from at, event and issue (recent carries no separate id field), and text is the reason with control characters stripped, redacted, then clipped by code point (sanitizeText → redact → clipText, #1088) — rendered as plain text only. */
 export type ConsoleAlert = {
   id: string;
   at: number;
@@ -85,13 +86,15 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
 
 /**
  * 最近的需要动作级通知（#1016，ADR 0020）：从 notify-state.json 的 recent（新的在前，已脱敏）里滤出 action 级、
- * 取前 10 条；文件缺失或坏 JSON 时 recent 为空（readNotifyState 兜错）。text 再过一遍 redact 是幂等的，照
- * runningDeliveries 的口径——秘密值带引号、换行时整串替换匹配不上，序列化后的兜底那层盖不住它。
+ * 取前 10 条；文件缺失或坏 JSON 时 recent 为空（readNotifyState 兜错）。text 按 sanitizeText → redact → clipText
+ * 清洗（#1088，照 todo-panel 的固定顺序）：reason 写盘时已脱敏，但落盘前没剥控制字符——先剥（`\n` 保留）再脱敏
+ * 才幂等（秘密中间夹控制字符或双向控制符时按原值匹配认不出来），最后按码点截 200。
  * Recent action-level notifications (#1016, ADR 0020): filter notify-state.json's recent (newest first, already
  * redacted) down to the action level and take the first 10; a missing or broken file leaves recent empty
- * (readNotifyState catches its own errors). Running text through redact once more is idempotent, matching
- * runningDeliveries — a secret with quotes or newlines never matches after the whole-string pass, which is the
- * only layer the serialization-time fallback provides.
+ * (readNotifyState catches its own errors). text goes through sanitizeText → redact → clipText (#1088, the
+ * todo-panel fixed order): the reason was redacted when written but never stripped of control characters —
+ * stripping first (\n kept) keeps the second redact idempotent (a secret with control or bidi characters inside
+ * never matches on the raw value), and the clip by code point at 200 comes last.
  */
 const recentAlerts = (root: string, redact?: (s: string) => string): ConsoleAlert[] =>
   readNotifyState(root)
@@ -102,5 +105,5 @@ const recentAlerts = (root: string, redact?: (s: string) => string): ConsoleAler
       at: r.at,
       event: r.event,
       ...(r.issue === undefined ? {} : { issue: r.issue }),
-      text: (redact ? redact(r.reason) : r.reason).slice(0, 200),
+      text: clipText(redact ? redact(sanitizeText(r.reason)) : sanitizeText(r.reason), 200),
     }));
