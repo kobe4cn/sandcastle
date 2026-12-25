@@ -31,6 +31,7 @@ import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
+import { logTail } from "./log-tail.ts";
 import { repoWebBase } from "./queue-panel.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
 import { sandcastleEnv } from "../models.ts";
@@ -332,6 +333,36 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
         }
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(`${redact(body)}\n`);
+        return;
+      }
+      // 议题日志尾部（#1031，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET 405、议题号不合格
+      // 400；`file` 是请求带来的不可信输入，logTail 只拿它和日志目录列表逐项比对、绝不拼进路径——名字不合规
+      // 或不在列表里同一个 404（不回显差别，不给探测目录结构的回声），在列表里但读不了（刚被清理）回
+      // { pruned: true }；行已在 logTail 里逐行脱敏，整串 JSON 再过一次兜底（同 timeline 的 131–134 行注释）。
+      // The issue log tail (#1031, a GET read route): rides on the cookie (the read 401 happened in the auth
+      // layer), non-GET 405, a malformed issue number 400; `file` is untrusted input from the request, and
+      // logTail only compares it item by item against the log directory's listing, never splicing it into a
+      // path — malformed or absent from the listing share one 404 (no echo of the difference, nothing to probe
+      // the directory layout with), present but unreadable (just pruned) answers { pruned: true }; lines were
+      // redacted one by one inside logTail, and the whole JSON string passes once more as the backstop (same as
+      // the timeline's comment at lines 131–134).
+      if (route.kind === "log") {
+        if (req.method !== "GET") {
+          deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
+          return;
+        }
+        const id = decodeIssueNumber(route.rawTarget);
+        if (id === null) {
+          deny(res, 400, t("sandpipe ui：议题号格式不对", "sandpipe ui: bad issue-number format"));
+          return;
+        }
+        const tail = logTail(o.root, id, u.searchParams.get("file") ?? "", redact);
+        if (tail === null) {
+          deny(res, 404, t("sandpipe ui：没有这份日志", "sandpipe ui: no such log"));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(`${redact(JSON.stringify(tail))}\n`);
         return;
       }
       // 写操作只认 POST（GET 永远不写文件）。 / Writes only take POST (GET never writes files).

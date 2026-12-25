@@ -831,6 +831,81 @@ describe("startConsole", () => {
     expect(page).toContain(".tl-x { fill:var(--action)");
   });
 
+  it("日志尾部：日志区骨架、隐藏文案 span、可聚焦色块与 2 秒轮询的脚本模式都在页面里（#1031 验收标准 2）", () => {
+    const page = consolePage();
+    // 日志区默认隐藏：标题 + 状态区、<pre class="log">、浮条按钮。 / The log area starts hidden: title plus
+    // state, the <pre class="log">, and the floating bar button.
+    for (const id of ["log-area", "log-title", "log-state", "log-pre", "log-more"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    expect(page).toContain('<div id="log-area" hidden>');
+    expect(page).toContain('class="log" id="log-pre"');
+    // 动态文案走服务端隐藏 span（§6）：标题尾段、已暂停跟随、新行浮条、日志已被清理。 / Dynamic copy goes
+    // through the server's hidden spans (§6): the title's tail, following paused, the new-lines bar, log pruned.
+    for (const id of ["log-cap", "log-paused", "log-more-n", "log-pruned"]) {
+      expect(page).toContain(`id="${id}"`);
+    }
+    expect(page).toContain("日志尾部 200 行 · 已脱敏");
+    expect(page).toContain("已暂停跟随");
+    expect(page).toContain("↓ 有 {n} 行新输出");
+    expect(page).toContain("日志已被清理");
+    // 有 log 的段可点（§8）：tabindex 进 Tab 序、click 与 keydown(Enter) 都调 openLog；没有 log 的段不加。
+    // / A segment with a log is clickable (§8): tabindex puts it in the tab order, both click and
+    // keydown(Enter) call openLog; segments without a log get neither.
+    expect(page).toContain('r.setAttribute("tabindex", "0")');
+    expect(page).toContain('r.addEventListener("click", function () { openLog(num, s, r); })');
+    expect(page).toContain("if (e.key === \"Enter\")");
+    // 每 2 秒轮询 /api/log、file 过 encodeURIComponent 透传；离开议题、换议题或换段的旧回包不写（gen 守卫）。
+    // / Polls /api/log every 2 seconds with file riding encodeURIComponent; stale responses after leaving the
+    // issue, switching issues or segments never write (the gen guard).
+    expect(page).toContain('fetch("/api/log/" + num + "?file=" + encodeURIComponent(seg.log))');
+    expect(page).toContain("setInterval(poll, 2000)");
+    expect(page).toContain("if (gen !== logGen || routedIssue !== num");
+    // 404 与 pruned 同一种处理：显示「日志已被清理」并停轮询。 / 404 and pruned share one treatment: show
+    // "log pruned" and stop polling.
+    expect(page).toContain("if (r.status === 404) return { pruned: true, lines: [] };");
+    expect(page).toContain("logPruned = true;");
+    // 跟随：滚回底部（容差 4px）恢复、离开底部暂停；*** 拆 <mark> 节点不拼 innerHTML。 / Following: back to
+    // the bottom (a 4px tolerance) resumes, leaving it pauses; *** splits into <mark> nodes, no innerHTML.
+    expect(page).toContain("pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4");
+    expect(page).toContain('document.createElement("mark")');
+    // 代码里不出现 innerHTML 赋值（注释里提它的地方不算）。 / No innerHTML assignment in the code (comments
+    // mentioning it don't count).
+    expect(page).not.toContain(".innerHTML =");
+    // 离开议题页清定时器、换议题收日志：closeLog 至少 3 处调用（openLog 重开、renderIssue 换议题、route
+    // 离开页面），换议题的判定串单独锁；样式有可点光标与 .seg 焦点框。 / Leaving the page clears the timer
+    // and switching issues collapses the log: closeLog has at least three call sites (openLog reopening,
+    // renderIssue on a switch, route on leaving), the switch condition is locked on its own; styles carry the
+    // clickable cursor and the .seg focus ring.
+    expect((page.match(/closeLog\(\);/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect(page).toContain("if (logIssue !== null && logIssue !== num) closeLog();");
+    expect(page).toContain(".seg.clickable { cursor:pointer; }");
+    expect(page).toContain(".seg:focus-visible { outline:2px solid var(--focus)");
+    expect(page).toContain("pre.log mark { background:var(--surface)");
+    // 暂停期间新行数累加（先 3 后 2 浮条显示 5 不是 2，#1053 评审）：logPending += fresh，恢复跟随
+    // （resumeLog）和收起日志区（closeLog）都清零。 / The new-line count accumulates while paused (3 then 2
+    // reads 5 on the bar, not 2, the PR #1053 review): logPending += fresh, zeroed both when following
+    // resumes (resumeLog) and when the log area collapses (closeLog).
+    expect(page).toContain("logPending += fresh;");
+    expect(page).toContain('tlLabels().logMore.replace("{n}", String(logPending))');
+    expect(page).toContain("logFollowing = true;\n  logPending = 0;");
+    expect((page.match(/logPending = 0;/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    // 展开着的色块标 aria-expanded="true"（配 .seg[aria-expanded="true"] 的常驻 2px --focus 描边，焦点移走
+    // 也认得出，#1053 评审）：其余可点段显式 false、openLog 收 rect 元素、closeLog 摘标、时间线重画按
+    // lane+attempt（logKey）补标。 / The expanded segment carries aria-expanded="true" (with the persistent
+    // 2px --focus stroke of .seg[aria-expanded="true"], recognizable once focus moves away, the PR #1053
+    // review): every other clickable segment states false explicitly, openLog takes the rect element,
+    // closeLog unmarks, and a timeline redraw re-marks by lane+attempt (logKey).
+    expect(page).toContain('r.setAttribute("aria-expanded", "true")');
+    expect(page).toContain('r.setAttribute("aria-expanded", "false")');
+    expect(page).toContain('function openLog(num, seg, el)');
+    expect(page).toContain('el.setAttribute("aria-expanded", "true")');
+    expect(page).toContain('logSegEl.setAttribute("aria-expanded", "false")');
+    expect(page).toContain("logKey.lane === s.lane && logKey.attempt === s.attempt");
+    expect(page).toContain('openLog(num, s, r)');
+    expect(page).toContain('.seg[aria-expanded="true"] { stroke:var(--focus); stroke-width:2; }');
+  });
+
   it("离线红横幅、数据过期琥珀横幅、骨架屏与加载失败兜底（#1006 验收标准 3）", () => {
     const page = consolePage();
     // 离线：红色横幅 role="alert"（§8），写租约多久前过期、数据来自哪次快照、写操作排进请求文件与启动命令。
@@ -904,6 +979,12 @@ describe("startConsole", () => {
       expect(page).toContain(">PR acceptance</span>");
       expect(page).toContain(">attempt {n}</span>");
       expect(page).toContain(">{n} runs</span>");
+      // 日志尾部（#1031 验收标准 2）：标题尾段、暂停跟随、新行浮条与已清理的英文文案。 / The log tail
+      // (acceptance 2 on #1031): the title tail, following paused, the new-lines bar, and pruned copy in English.
+      expect(page).toContain("log tail, 200 lines · redacted");
+      expect(page).toContain("Following paused");
+      expect(page).toContain("↓ {n} new lines");
+      expect(page).toContain("Log pruned");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }
