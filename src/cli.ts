@@ -55,6 +55,9 @@ const help = () =>
                       needs-triage、main-broken 的议题，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；
                       套用范围（main-broken 这类仓库级议题不受限），没设范围就显示全部
   sandpipe notify --test  对配置的每个通知目标各发一条测试消息，逐个目标报成功或失败（URL 和密钥只查有没有值，不回显）
+  sandpipe runner setup [--yes]  只对 GitLab 项目：围绕 Podman 起常驻 gitlab-runner 容器、用 glab 建项目级 Runner 并非
+                      交互注册（docker executor 指向 Podman socket），建完 verify 并确认 Runner 在线；已装且在线时
+                      只报状态（幂等）。--yes 跳过执行前确认；非交互终端没给 --yes 时拒绝执行
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
   sandpipe upgrade     装 npm 上的最新版本（按安装方式用 npm 或 pnpm）
@@ -126,6 +129,10 @@ const help = () =>
                       and how long it has waited; anything past 24 hours sorts first and gets flagged; the scope
                       applies (repo-wide tickets like main-broken escape it), and with no scope set everything shows
   sandpipe notify --test  send one test notification to each configured target, reporting per target (URL and secret are only checked for presence, never echoed)
+  sandpipe runner setup [--yes]  GitLab projects only: start a persistent gitlab-runner container around Podman, create a project-level runner with glab
+                      and register it non-interactively (docker executor pointed at the Podman socket), then verify and confirm the runner is
+                      online; an installed online runner only reports status (idempotent). --yes skips the pre-run confirmation; a non-interactive
+                      terminal refuses unless --yes is given
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
   sandpipe upgrade     install the latest version from npm (with npm or pnpm, matching how it was installed)
@@ -209,6 +216,12 @@ try {
   // notify --test (#1044): sends one test notification per configured target, dynamically imported — notify-cmd.ts reads
   // only the config and .env, never loading main.ts.
   else if (cmd === "notify") await (await import("./notify-cmd.ts")).notify(rest);
+  // runner setup（#1098，#995 拆出）：GitLab 项目围绕 Podman 起 gitlab-runner 容器并注册项目级 Runner；动态
+  // import——runner-setup.ts 只读项目配置和宿主机命令，不加载 main.ts、不连 GitHub 的 forge。
+  // runner setup (#1098, split from #995): starts a gitlab-runner container around Podman and registers a
+  // project-level runner for GitLab projects; dynamically imported — runner-setup.ts only reads the project config
+  // and the host's commands, never loading main.ts nor contacting the GitHub forge.
+  else if (cmd === "runner") await (await import("./runner-setup.ts")).runner(rest);
   else if (cmd === "update") {
     const { updateClaudeFiles, hasGlobalSkill, installGlobalSkill } = await import("./onboard.ts");
     // 全局 skill 盖过项目里的同名 skill，装过就一起刷新，免得项目里用到旧版

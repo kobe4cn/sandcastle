@@ -1,0 +1,350 @@
+// src/runner-setup.ts（#1098）：sandpipe runner setup 的流程与守卫。glab / podman 全部打桩（按 cmd + args 前缀出
+// 预设输出并记录每次调用），loadProject 给假项目，不起子进程、不连网络；终端语言 vitest 固定 zh，英文文案单独一条。
+// src/runner-setup.ts (#1098): the runner setup flow and its guards. glab / podman are stubbed (canned outputs by
+// cmd + args prefix, every call recorded), loadProject returns a fake project; no subprocess, no network. The
+// terminal language is pinned to zh by vitest, with one separate test for the English copy.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Project } from "../src/profile.ts";
+import { resetSecretsForTest } from "../src/redact.ts";
+import { runner, setupRunner, type RunnerSetupDeps } from "../src/runner-setup.ts";
+import { setTermLanguage } from "../src/term.ts";
+
+const TOKEN = "glrt-faketoken0123456789abcdef";
+const PROJECT_JSON = JSON.stringify({ id: 42, path_with_namespace: "acme/app", web_url: "https://gitlab.com/acme/app" });
+const NO_RUNNERS = "[]";
+const ONLINE_RUNNER = JSON.stringify([{ id: 7, description: "sandpipe runner", status: "online", tag_list: ["sandpipe"] }]);
+const LINUX_SOCKET = "/run/user/1000/podman/podman.sock";
+const MACHINE_RUNNING_ROOTLESS = JSON.stringify([{ Name: "podman-machine-default", State: "running", Rootful: false }]);
+const MACHINE_RUNNING_ROOTFUL = JSON.stringify([{ Name: "podman-machine-default", State: "running", Rootful: true }]);
+const MACHINE_STOPPED = JSON.stringify([{ Name: "podman-machine-default", State: "stopped", Rootful: false }]);
+
+type Call = { cmd: string; args: string[]; env?: NodeJS.ProcessEnv };
+type Route = { cmd: string; args: string; out?: string[]; error?: string };
+
+const joined = (c: Call) => `${c.cmd} ${c.args.join(" ")}`.replace(/\s+/g, " ");
+
+/**
+ * 按路由表出输出的假 exec / tryExec：args 用空格连接做前缀匹配，out 多条时依次消费、最后一条常驻；
+ * 带 error 的路由让 exec 抛错、tryExec 报失败；没命中路由时 exec 抛错、tryExec 报失败（容器 inspect 的
+ * 「不存在」就靠没命中表达）。每次调用（含 env）都记录进 calls。
+ */
+function fakeRoutes(routes: Route[]) {
+  const calls: Call[] = [];
+  const take = (c: Call): { out?: string; error?: string } => {
+    const r = routes.find((x) => x.cmd === c.cmd && c.args.join(" ").startsWith(x.args));
+    if (!r) return {};
+    if (r.error !== undefined) return { error: r.error };
+    const out = r.out === undefined ? undefined : r.out.length > 1 ? (r.out.shift() as string) : r.out[0];
+    return { out };
+  };
+  const exec = (cmd: string, args: string[], env?: NodeJS.ProcessEnv) => {
+    const call: Call = { cmd, args, env };
+    calls.push(call);
+    const r = take(call);
+    if (r.error !== undefined) throw new Error(r.error);
+    if (r.out === undefined) throw new Error(`unexpected command: ${joined(call)}`);
+    return r.out;
+  };
+  const tryExec = (cmd: string, args: string[]) => {
+    const call: Call = { cmd, args };
+    calls.push(call);
+    const r = take(call);
+    if (r.error !== undefined) return { ok: false as const, out: r.error };
+    return r.out === undefined ? { ok: false as const, out: "command failed" } : { ok: true as const, out: r.out };
+  };
+  return { calls, exec, tryExec };
+}
+
+const gitlabProject = () => ({ forge: { name: "gitlab" } }) as unknown as Project;
+const githubProject = () => ({ forge: { name: "github" } }) as unknown as Project;
+
+/** 完整流程的路由表（linux）：runners 列表的 out 由调用方给（默认先空后在线，覆盖幂等检查与最后轮询两跳）。 */
+function happyRoutes(runners: string[] = [NO_RUNNERS, ONLINE_RUNNER]): Route[] {
+  return [
+    // 注意顺序：projects/:id/runners 是 projects/:id 的前缀，具体的放前面。
+    { cmd: "glab", args: "api projects/:id/runners", out: runners },
+    { cmd: "glab", args: "api projects/:id", out: [PROJECT_JSON] },
+    { cmd: "glab", args: "api --method POST user/runners", out: [JSON.stringify({ id: 9, token: TOKEN })] },
+    { cmd: "podman", args: "info", out: ["ok"] },
+    { cmd: "systemctl", args: "--user enable --now podman.socket", out: [""] },
+    { cmd: "loginctl", args: "enable-linger", out: [""] },
+    { cmd: "podman", args: "run -d --name sandpipe-gitlab-runner", out: ["abc123"] },
+    { cmd: "podman", args: "start sandpipe-gitlab-runner", out: ["abc123"] },
+    { cmd: "podman", args: "exec -e CI_SERVER_TOKEN sandpipe-gitlab-runner gitlab-runner register", out: ["Registering runner... succeeded"] },
+    { cmd: "podman", args: "exec sandpipe-gitlab-runner chmod 600", out: [""] },
+    { cmd: "podman", args: "exec sandpipe-gitlab-runner stat -c %a", out: ["600"] },
+    { cmd: "podman", args: "exec sandpipe-gitlab-runner gitlab-runner verify", out: ["Verifying runner... is valid"] },
+    { cmd: "podman", args: "machine inspect", out: [MACHINE_RUNNING_ROOTLESS] },
+    { cmd: "podman", args: "machine ssh id -u", out: ["501"] },
+  ];
+}
+
+function baseDeps(routes: Route[], over: Partial<RunnerSetupDeps> = {}) {
+  const logs: string[] = [];
+  const confirmMessages: string[] = [];
+  const fake = fakeRoutes(routes);
+  const deps: RunnerSetupDeps = {
+    exec: fake.exec,
+    tryExec: fake.tryExec,
+    platform: "linux",
+    env: { XDG_RUNTIME_DIR: "/run/user/1000" },
+    isTTY: true,
+    confirm: async (message) => {
+      confirmMessages.push(message);
+      // 确认也记进 calls，顺序断言里能看到「确认」卡在只读检查之后、一切系统改动之前。
+      fake.calls.push({ cmd: "confirm", args: [message] });
+      return true;
+    },
+    log: (msg) => logs.push(msg),
+    loadProject: async () => gitlabProject(),
+    sleep: async () => {},
+    ...over,
+  };
+  return { deps, logs, confirmMessages, calls: fake.calls };
+}
+
+let errorSpy: ReturnType<typeof vi.spyOn>;
+const printedError = () => errorSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
+
+beforeEach(() => {
+  setTermLanguage("zh", {});
+  errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => {
+  process.exitCode = 0;
+  resetSecretsForTest();
+  vi.restoreAllMocks();
+});
+
+describe("runner setup", () => {
+  it("非 GitLab 项目报错退出，不跑任何外部命令", async () => {
+    const { deps, calls } = baseDeps([], { loadProject: async () => githubProject() });
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("只适用于 GitLab");
+    expect(calls).toEqual([]);
+  });
+
+  it("完整流程（linux）：只读检查和幂等查询在确认之前，确认之后才起 socket / 容器、建 Runner、注册、验证", async () => {
+    const { deps, logs, confirmMessages, calls } = baseDeps(happyRoutes());
+    await setupRunner({ yes: false }, deps);
+    expect(calls.map(joined)).toEqual([
+      "glab api projects/:id",
+      "glab api projects/:id/runners?type=project_type",
+      "podman info",
+      expect.stringMatching(/^confirm /),
+      "systemctl --user enable --now podman.socket",
+      "loginctl enable-linger",
+      "podman container inspect sandpipe-gitlab-runner",
+      expect.stringMatching(/^podman run -d --name sandpipe-gitlab-runner/),
+      "glab api --method POST user/runners -f runner_type=project_type -f project_id=42 -f tag_list=sandpipe",
+      expect.stringMatching(/^podman exec -e CI_SERVER_TOKEN sandpipe-gitlab-runner gitlab-runner register/),
+      "podman exec sandpipe-gitlab-runner chmod 600 /etc/gitlab-runner/config.toml",
+      "podman exec sandpipe-gitlab-runner stat -c %a /etc/gitlab-runner/config.toml",
+      "podman exec sandpipe-gitlab-runner gitlab-runner verify",
+      "glab api projects/:id/runners?type=project_type",
+    ]);
+    // 确认前列出了将做的事：常驻容器、项目级 Runner、令牌落盘。
+    expect(confirmMessages).toHaveLength(1);
+    expect(confirmMessages[0]).toContain("sandpipe-gitlab-runner");
+    expect(confirmMessages[0]).toContain("项目级 Runner");
+    expect(confirmMessages[0]).toContain("config.toml");
+    // 容器参数：命名卷持久化配置、挂 socket、不 privileged、固定镜像。
+    const run = calls.find((c) => c.cmd === "podman" && c.args[0] === "run")!;
+    expect(run.args).toEqual([
+      "run", "-d", "--name", "sandpipe-gitlab-runner", "--restart", "always",
+      "-v", "sandpipe-gitlab-runner-config:/etc/gitlab-runner",
+      "-v", `${LINUX_SOCKET}:/var/run/docker.sock`,
+      "--security-opt", "label=disable", "docker.io/gitlab/gitlab-runner:latest",
+    ]);
+    // 注册：令牌不进 argv，只走 exec 的 env 参数；其余参数照 #995 的决定。
+    const reg = calls.find((c) => c.args.includes("register"))!;
+    expect(reg.args).toEqual([
+      "exec", "-e", "CI_SERVER_TOKEN", "sandpipe-gitlab-runner", "gitlab-runner", "register",
+      "--non-interactive", "--url", "https://gitlab.com", "--executor", "docker",
+      "--docker-image", "alpine:latest", "--docker-host", "unix:///var/run/docker.sock",
+    ]);
+    expect(reg.env?.CI_SERVER_TOKEN).toBe(TOKEN);
+    // 输出里没有令牌，最后报告在线。
+    expect(logs.join("\n")).not.toContain(TOKEN);
+    expect(logs.at(-1)).toContain("在线");
+  });
+
+  it("已装且在线时只报状态：不建 Runner、不动容器，podman 都不碰", async () => {
+    const { deps, logs, calls } = baseDeps(happyRoutes([ONLINE_RUNNER]));
+    await setupRunner({ yes: false }, deps);
+    expect(calls.map(joined)).toEqual([
+      "glab api projects/:id",
+      "glab api projects/:id/runners?type=project_type",
+    ]);
+    expect(logs.join("\n")).toContain("已在线");
+    expect(logs.join("\n")).toContain("#7");
+  });
+
+  it("确认拒绝时什么都不改：没有 systemctl / loginctl / 容器 / Runner", async () => {
+    const { deps, logs, calls } = baseDeps(happyRoutes(), { confirm: async () => false });
+    await setupRunner({ yes: false }, deps);
+    const seq = calls.map(joined);
+    expect(logs.join("\n")).toContain("没有确认");
+    expect(seq.some((s) => s.startsWith("systemctl"))).toBe(false);
+    expect(seq.some((s) => s.startsWith("loginctl"))).toBe(false);
+    expect(seq.some((s) => s.startsWith("podman run"))).toBe(false);
+    expect(seq.some((s) => s.includes("user/runners"))).toBe(false);
+    expect(seq.some((s) => s.startsWith("podman exec"))).toBe(false);
+  });
+
+  it("非 TTY 又没给 --yes 拒绝执行：只读检查跑完就停，不做任何系统改动", async () => {
+    const { deps, calls } = baseDeps(happyRoutes(), { isTTY: false });
+    await expect(setupRunner({ yes: false }, deps)).rejects.toThrow("--yes");
+    const seq = calls.map(joined);
+    expect(seq).toEqual([
+      "glab api projects/:id",
+      "glab api projects/:id/runners?type=project_type",
+      "podman info",
+    ]);
+  });
+
+  it("非 TTY 但给了 --yes 照常执行", async () => {
+    const { deps, calls } = baseDeps(happyRoutes(), { isTTY: false, confirm: async () => false });
+    await setupRunner({ yes: true }, deps);
+    expect(calls.map(joined)).toContain("systemctl --user enable --now podman.socket");
+    expect(calls.some((c) => c.cmd === "confirm")).toBe(false);
+  });
+
+  it("Podman 不可用时报错，不往下走", async () => {
+    // 不给 podman info 的路由 = trySh 失败。
+    const routes = happyRoutes().filter((r) => r.args !== "info");
+    const { deps, calls } = baseDeps(routes);
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("Podman");
+    expect(calls.some((c) => c.args.includes("user/runners"))).toBe(false);
+  });
+
+  it("macOS：rootless machine 挂 /run/user/<uid> 的 socket，不碰 systemctl；Rootful 挂 /run/podman；machine 没启动报错", async () => {
+    const rootless = baseDeps(happyRoutes(), { platform: "darwin" });
+    await setupRunner({ yes: true }, rootless.deps);
+    const run1 = rootless.calls.find((c) => c.cmd === "podman" && c.args[0] === "run")!;
+    expect(run1.args).toContain("/run/user/501/podman/podman.sock:/var/run/docker.sock");
+    const seq1 = rootless.calls.map(joined);
+    expect(seq1.some((s) => s.startsWith("systemctl"))).toBe(false);
+    expect(seq1.some((s) => s.startsWith("loginctl"))).toBe(false);
+
+    const rootfulRoutes = happyRoutes().map((r) => (r.args === "machine inspect" ? { ...r, out: [MACHINE_RUNNING_ROOTFUL] } : r));
+    const rootful = baseDeps(rootfulRoutes, { platform: "darwin" });
+    await setupRunner({ yes: true }, rootful.deps);
+    const run2 = rootful.calls.find((c) => c.cmd === "podman" && c.args[0] === "run")!;
+    expect(run2.args).toContain("/run/podman/podman.sock:/var/run/docker.sock");
+    expect(rootful.calls.some((c) => c.args.includes("ssh"))).toBe(false);
+
+    const stopped = baseDeps(happyRoutes().map((r) => (r.args === "machine inspect" ? { ...r, out: [MACHINE_STOPPED] } : r)), {
+      platform: "darwin",
+    });
+    await expect(setupRunner({ yes: true }, stopped.deps)).rejects.toThrow("podman machine start");
+    expect(stopped.calls.some((c) => c.args.includes("user/runners"))).toBe(false);
+  });
+
+  it("容器已存在时复用（start 确认在跑），不再 podman run", async () => {
+    const routes = happyRoutes();
+    routes.push({ cmd: "podman", args: "container inspect sandpipe-gitlab-runner", out: ["existing"] });
+    const { deps, logs, calls } = baseDeps(routes);
+    await setupRunner({ yes: true }, deps);
+    const seq = calls.map(joined);
+    expect(seq.some((s) => s.startsWith("podman run"))).toBe(false);
+    expect(seq).toContain("podman start sandpipe-gitlab-runner");
+    expect(logs.join("\n")).toContain("复用");
+  });
+
+  it("建 Runner 的返回不是 glrt- 开头的令牌（缺 token / 形状不对）时报错，不注册", async () => {
+    for (const bad of [JSON.stringify({ id: 9 }), JSON.stringify({ id: 9, token: "abc123notglrt" }), "not json"]) {
+      const routes = happyRoutes();
+      const post = routes.find((r) => r.args === "api --method POST user/runners")!;
+      post.out = [bad];
+      const { deps, calls } = baseDeps(routes);
+      await expect(setupRunner({ yes: true }, deps)).rejects.toThrow();
+      expect(calls.some((c) => c.args.includes("register"))).toBe(false);
+    }
+  });
+
+  it("glab 的返回解析失败或形状不对时明确报错：项目返回坏 JSON、id 非纯数字、列表不是数组、列表元素缺 status", async () => {
+    const cases: { name: string; routes: Route[] }[] = [
+      { name: "项目返回坏 JSON", routes: happyRoutes().map((r) => (r.args === "api projects/:id" ? { ...r, out: ["not json"] } : r)) },
+      {
+        name: "id 非纯数字",
+        routes: happyRoutes().map((r) =>
+          r.args === "api projects/:id" ? { ...r, out: [JSON.stringify({ id: "abc", path_with_namespace: "a/b", web_url: "https://g.com/a/b" })] } : r,
+        ),
+      },
+      { name: "列表不是数组", routes: happyRoutes().map((r) => (r.args.startsWith("api projects/:id/runners") ? { ...r, out: ["{}"] } : r)) },
+      {
+        name: "列表元素缺 status",
+        routes: happyRoutes().map((r) => (r.args.startsWith("api projects/:id/runners") ? { ...r, out: [JSON.stringify([{ id: 7, tag_list: ["sandpipe"] }])] } : r)),
+      },
+    ];
+    for (const c of cases) {
+      const { deps } = baseDeps(c.routes);
+      await expect(setupRunner({ yes: true }, deps), c.name).rejects.toThrow();
+    }
+  });
+
+  it("令牌不进任何 argv，注册失败的错误信息也脱敏成 ***", async () => {
+    const routes = happyRoutes();
+    const reg = routes.find((r) => r.args.startsWith("exec -e CI_SERVER_TOKEN"))!;
+    reg.error = `Command failed: podman exec sandpipe-gitlab-runner ... ${TOKEN} (exit 1)`;
+    const { deps, logs, calls } = baseDeps(routes);
+    const err = await setupRunner({ yes: true }, deps).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err).toBeDefined();
+    expect(err?.message).toContain("gitlab-runner register 失败");
+    expect(err?.message).not.toContain(TOKEN);
+    expect(err?.message).toContain("***");
+    for (const c of calls) expect(c.args.join(" ")).not.toContain(TOKEN);
+    expect(logs.join("\n")).not.toContain(TOKEN);
+  });
+
+  it("config.toml 权限不是 600 时报错", async () => {
+    const routes = happyRoutes().map((r) => (r.args === "exec sandpipe-gitlab-runner stat -c %a" ? { ...r, out: ["644"] } : r));
+    const { deps } = baseDeps(routes);
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("600");
+  });
+
+  it("gitlab-runner verify 失败时报错，不再轮询在线", async () => {
+    const routes = happyRoutes().map((r) => (r.args === "exec sandpipe-gitlab-runner gitlab-runner verify" ? { ...r, error: "verify failed" } : r));
+    const { deps, calls } = baseDeps(routes);
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("verify");
+    expect(calls.filter((c) => c.cmd === "glab" && c.args.join(" ").startsWith("api projects/:id/runners"))).toHaveLength(1);
+  });
+
+  it("注册成功但 Runner 一直不在线：轮询若干次后超时报错（fail-closed，不当作成功）", async () => {
+    const { deps, calls } = baseDeps(happyRoutes([NO_RUNNERS]));
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow();
+    expect(calls.filter((c) => c.cmd === "glab" && c.args.join(" ").startsWith("api projects/:id/runners")).length).toBeGreaterThan(2);
+  });
+
+  it("runner 入口：不认识的参数报用法并置退出码 1；setup 的报错经入口置退出码 1", async () => {
+    await runner(["bogus"]);
+    expect(process.exitCode).toBe(1);
+    expect(printedError()).toContain("sandpipe runner setup [--yes]");
+    process.exitCode = 0;
+
+    await runner(["setup", "--bogus"]);
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+
+    const { deps } = baseDeps([], { loadProject: async () => githubProject() });
+    await runner(["setup", "--yes"], deps);
+    expect(process.exitCode).toBe(1);
+    expect(printedError()).toContain("只适用于 GitLab");
+  });
+
+  it("英文文案：非 GitLab、非 TTY 拒绝、已在线都用英文", async () => {
+    setTermLanguage("en", {});
+    const github = baseDeps([], { loadProject: async () => githubProject() });
+    await expect(setupRunner({ yes: true }, github.deps)).rejects.toThrow("only applies to GitLab projects");
+
+    const refused = baseDeps(happyRoutes(), { isTTY: false });
+    await expect(setupRunner({ yes: false }, refused.deps)).rejects.toThrow("--yes");
+
+    const online = baseDeps(happyRoutes([ONLINE_RUNNER]));
+    await setupRunner({ yes: false }, online.deps);
+    expect(online.logs.join("\n")).toContain("already online");
+  });
+});
