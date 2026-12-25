@@ -340,6 +340,41 @@ describe("startConsole", () => {
     expect(fn).not.toContain("innerHTML");
   });
 
+  it("收件箱间距：#inbox 与下面的网格之间留出和其他卡片一样的间距，间距在样式表里、页面不写内联 style（#1049 验收标准 1）", () => {
+    // 16px 对齐 .grid-2 / .stack 的 gap 和横幅的下外边距：卡片间距统一走样式表。 / 16px matches .grid-2 /
+    // .stack's gap and the banner's bottom margin: card spacing stays in the stylesheet.
+    expect(consoleStyle()).toContain("#inbox { margin:0 0 16px; }");
+    const page = consolePage();
+    expect(page).toContain('<section class="card" id="inbox" hidden>');
+    // 不写内联 style：间距只在 page-style.ts 一处。 / No inline style: the spacing lives only in page-style.ts.
+    expect(page).not.toContain('id="inbox" hidden style=');
+    // 通知拒绝说明只用现成的 muted class（.lease），加一条 nowrap 让它单行放下。 / The notification-denied note
+    // rides the existing muted class (.lease), with one nowrap rule to keep it on a single line.
+    expect(consoleStyle()).toContain("#notify-denied { white-space:nowrap; }");
+    expect(consoleStyle()).not.toContain("#notify-denied { color:");
+  });
+
+  it("收件箱 ⋯ 菜单点外部关闭：document 级 click 监听放行 ⋯ 与菜单自身、关时不移焦点，Esc 还焦点的行为不变（#1049 验收标准 2）", () => {
+    const page = consolePage();
+    // 整页唯一一个 document 级 click 监听：菜单没开直接返回，⋯ / 菜单内的点击放行。 / The page's only
+    // document-level click listener: return at once with no menu open, and let clicks inside the ⋯ or the
+    // menu through.
+    const at = page.indexOf('document.addEventListener("click", function (e) {');
+    expect(at).toBeGreaterThan(0);
+    const doc = page.slice(at, page.indexOf("});", at));
+    expect(doc).toContain("inboxMenuOpen === null");
+    // 判目标必须用 closest（⋯ 点击重建整行，冒泡到 document 时原按钮已脱离 DOM，closest 对脱离节点也能匹配
+    // 自身；contains 会一点开就被关掉）。 / The target check must be closest (a ⋯ click rebuilds the whole
+    // row, so the original button is detached by the time the event reaches document; closest still matches a
+    // detached node against itself — contains would close the menu the moment it opens).
+    expect(doc).toContain('tg.closest(".ib-more, .ib-menu")');
+    // 关闭不还焦点（点外部焦点不跳走）；Esc 还焦点的旧行为保持。 / Closing without handing focus back (an
+    // outside click never moves focus); Esc keeps the old hand-back.
+    expect(doc).toContain("closeInboxMenu(false);");
+    expect(doc).not.toContain("closeInboxMenu(true)");
+    expect(page).toContain('if (e.key === "Escape") closeInboxMenu(true);');
+  });
+
   it("人工决定弹窗：radio 卡、自己写文本框、后果预览、待确认与快照确认 toast 都在页面里（#1008 验收标准 2、3）", () => {
     const page = consolePage();
     // 弹窗本体在 help-dlg 旁边：原生 <dialog> + radiogroup + 自己写文本框，轻提示在弹窗外。 / The dialog body
@@ -549,10 +584,11 @@ describe("startConsole", () => {
     }
     // 不支持 Notification 时什么都不做。 / Without Notification support nothing happens.
     expect(page).toContain('typeof Notification !== "undefined"');
-    // 授权只在按钮点击里调（浏览器要求用户手势），旧浏览器返回值不是 Promise（没有 .then）也兼容。 / Permission
-    // is only asked from the click (browsers require a user gesture); an old browser whose return value isn't a
-    // Promise (no .then) is fine too.
-    expect(page).toContain("Notification.requestPermission(function () {})");
+    // 授权只在按钮点击里调（浏览器要求用户手势），旧浏览器返回值不是 Promise（没有 .then）也兼容；授权结果
+    // 回来后由 renderNotify 按新状态重画。 / Permission is only asked from the click (browsers require a user
+    // gesture); an old browser whose return value isn't a Promise (no .then) is fine too. Once the answer
+    // arrives, renderNotify redraws against the new state.
+    expect(page).toContain('Notification.requestPermission(function () { renderNotify(); })');
     expect(page).toContain('typeof p.then === "function"');
     // 已授权才弹、没授权不弹。 / Only granted permission pops; an ungranted one never pops.
     expect(page).toContain('Notification.permission !== "granted"');
@@ -569,6 +605,44 @@ describe("startConsole", () => {
     const fn = page.slice(page.indexOf("function notifyAlerts"), page.indexOf("notifyBtn.onclick"));
     expect(fn.length).toBeGreaterThan(0);
     expect(fn).not.toContain("innerHTML");
+  });
+
+  it("浏览器通知按授权状态显示：granted 双藏、denied 藏按钮换 muted 说明、default 只显按钮，加载与授权后各重画一次（#1049 验收标准 3）", () => {
+    const page = consolePage();
+    // 顶栏的说明位与文案 span：说明走现成的 .lease（muted），文案中英都由服务端下发。 / The top-bar note slot
+    // and copy span: the note rides the existing .lease (muted), copy supplied per language by the server.
+    expect(page).toContain('<span class="lease" id="notify-denied" hidden></span>');
+    expect(page).toContain('<span id="n-denied" hidden>');
+    expect(page).toContain("浏览器已拒绝通知，可在浏览器设置里开启");
+    expect(page).toContain('denied: label("n-denied")');
+    // 三态都收在 renderNotify 里：先判不支持（notifyOk）再读 permission，否则无 Notification 环境直接抛。
+    // All three states live in renderNotify: notifyOk is checked before reading permission, or an environment
+    // without Notification throws outright.
+    const fn = page.slice(page.indexOf("function renderNotify()"), page.indexOf("// 见过的通知 id"));
+    expect(fn.length).toBeGreaterThan(0);
+    expect(fn.indexOf("if (!notifyOk) return;")).toBeGreaterThan(-1);
+    expect(fn.indexOf("if (!notifyOk) return;")).toBeLessThan(fn.indexOf("Notification.permission"));
+    expect(fn).toContain('if (p === "granted") {');
+    expect(fn).toContain('} else if (p === "denied") {');
+    expect(fn).toContain("notifyDenied.textContent = NOTIFY.denied;");
+    // granted：按钮和说明都藏（没有可开的了）；denied：按钮藏、说明显示；default：只显按钮。
+    // granted: both the button and the note hide (nothing left to enable); denied: the button hides and the
+    // note shows; default: the button alone.
+    expect(fn.split("hidden = true").length).toBe(5);
+    expect(fn.split("hidden = false").length).toBe(3);
+    // 加载时画一次，授权的 promise 和旧式回调里各再画一次。 / Drawn once on load, then once more from both the
+    // permission promise and the old-style callback.
+    expect(page).toContain("\nrenderNotify();");
+    expect(page).toContain("p.then(renderNotify);");
+    expect(page).toContain("Notification.requestPermission(function () { renderNotify(); })");
+    // 英文文案单独断言（vitest 平时固定中文）。 / The English copy gets its own assertion (vitest pins Chinese
+    // otherwise).
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      expect(consolePage()).toContain("Notifications are blocked by the browser; enable them in the browser settings");
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
   });
 
   it("主题在 head 里首次绘制前应用：内联脚本钉 data-theme，刷新不再闪浅色（#1025 验收标准 2）", () => {

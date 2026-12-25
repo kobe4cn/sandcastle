@@ -107,7 +107,7 @@ try {
 </div>
 <div class="top-actions">
 <button class="btn-ghost" id="cmdk-btn" type="button">${label("搜索", "Search")} <kbd>Ctrl K</kbd></button>
-<button class="btn-ghost" id="notify-btn" type="button" hidden></button>
+<button class="btn-ghost" id="notify-btn" type="button" hidden></button><span class="lease" id="notify-denied" hidden></span>
 <button class="btn-ghost" id="theme-btn" type="button"></button>
 </div>
 </header>
@@ -316,6 +316,7 @@ try {
 <span id="a-failed" hidden>${label("操作失败，稍后再试。", "The action failed; try again later.")}</span>
 <span id="n-btn" hidden>${label("开启通知", "Enable notifications")}</span>
 <span id="n-title" hidden>${label("sandpipe：需要你处理", "sandpipe: needs you")}</span>
+<span id="n-denied" hidden>${label("浏览器已拒绝通知，可在浏览器设置里开启","Notifications are blocked by the browser; enable them in the browser settings")}</span>
 <span id="t-stuck" hidden>${label("卡住", "stuck")}</span>
 <span id="t-prOpen" hidden>${label("等审 PR", "PR awaiting review")}</span>
 <span id="t-needsTriage" hidden>${label("待分诊", "needs triage")}</span>
@@ -491,7 +492,8 @@ var STRIP = {
 // notification title ride the hidden spans too.
 var NOTIFY = {
   btn: label("n-btn"),
-  title: label("n-title")
+  title: label("n-title"),
+  denied: label("n-denied")
 };
 var THEME_LABEL = {
   auto: label("th-auto"),
@@ -942,6 +944,21 @@ function closeInboxMenu(backToTrigger) {
     if (btn) btn.focus();
   }
 }
+// 点菜单外部就关（#1049）：焦点不动（Esc 才还焦点）。菜单项自己会关菜单，监听里见到已关直接返回；⋯ / 菜单
+// 内的点击要放行——⋯ 点击会经 onclick 重建整行，冒泡到 document 时 e.target 已是脱离 DOM 的旧按钮，必须用
+// closest 判（对脱离节点也能匹配自身），contains 会一点开就被关掉。整页只有这一个 document 级 click 监听，
+// 不与行展开冲突。
+// An outside click closes the menu (#1049): focus stays put (only Esc hands it back). Menu items close it
+// themselves, so the listener returns at once when it's already closed; clicks inside the ⋯ or the menu must
+// pass — a ⋯ click rebuilds the whole row in its onclick, so by the time the event reaches document, e.target
+// is the old detached button, and only closest decides right (it still matches a detached node against itself;
+// contains would close the menu the moment it opens). This is the page's only document-level click listener,
+// clashing with nothing.
+document.addEventListener("click", function (e) {
+  var tg = e.target;
+  if (inboxMenuOpen === null || (tg && tg.closest && tg.closest(".ib-more, .ib-menu"))) return;
+  closeInboxMenu(false);
+});
 function fadeNewInbox(key) {
   delete inboxNewAt[key];
   delete inboxTimers[key];
@@ -2627,10 +2644,32 @@ document.getElementById("theme-btn").onclick = function () {
 // text only (title + body), never a link (docs/design/console.md: pushes carry no console link).
 var notifyOk = typeof Notification !== "undefined";
 var notifyBtn = document.getElementById("notify-btn");
-if (notifyOk) {
-  notifyBtn.textContent = NOTIFY.btn;
-  notifyBtn.hidden = false;
+var notifyDenied = document.getElementById("notify-denied");
+// 按授权状态画按钮和说明（#1049）：granted 没有可开的了，按钮和说明都藏；denied 藏按钮、原位一行 .lease
+// muted 文字指向浏览器设置；default 只显按钮。不支持 Notification 时两者都保持 hidden——先判 notifyOk 再读
+// permission。别的标签页改授权这边收不到事件，接受：下次刷新 / 重连由本函数按当时的权限重画。
+// Draw the button and note by permission state (#1049): granted has nothing left to enable so both hide;
+// denied hides the button and shows a one-line .lease muted note pointing at the browser settings; default
+// shows the button alone. Without Notification support both stay hidden — notifyOk is checked before reading
+// permission. A permission change in another tab fires no event here, accepted: the next reload / reconnect
+// reruns this function against the then-current permission.
+function renderNotify() {
+  if (!notifyOk) return;
+  var p = Notification.permission;
+  if (p === "granted") {
+    notifyBtn.hidden = true;
+    notifyDenied.hidden = true;
+  } else if (p === "denied") {
+    notifyBtn.hidden = true;
+    notifyDenied.hidden = false;
+    notifyDenied.textContent = NOTIFY.denied;
+  } else {
+    notifyBtn.hidden = false;
+    notifyDenied.hidden = true;
+    notifyBtn.textContent = NOTIFY.btn;
+  }
 }
+renderNotify();
 // 见过的通知 id（无原型对象，同 expanded）：第一帧收到的全部记下、不弹——刷新页面或 SSE 重连不能把最近的
 // 通知再弹一遍；之后每个新 id 各弹一次，tag 同 id 让浏览器自己合并同一条。
 // Seen notification ids (a prototype-less object, like expanded): everything in the first frame is recorded
@@ -2653,8 +2692,11 @@ function notifyAlerts(snap) {
 }
 notifyBtn.onclick = function () {
   if (!notifyOk || Notification.permission === "granted") return;
-  var p = Notification.requestPermission(function () {});
-  if (p && typeof p.then === "function") p.then(function () {});
+  // 授权结果回来按新状态重画；promise 和旧式回调各接一次（有的浏览器两边都触发，renderNotify 幂等）。
+  // Redraw by the new state once the answer arrives; both the promise and the old-style callback are wired
+  // (some browsers fire both, and renderNotify is idempotent).
+  var p = Notification.requestPermission(function () { renderNotify(); });
+  if (p && typeof p.then === "function") p.then(renderNotify);
 };
 // 建一个 16px 图标：use 的 href 全是页面里写死的 #i-* 常量，不拼任何数据。 / Builds a 16px icon: the use's href
 // is always one of the page's own #i-* constants, no data is ever concatenated in.
