@@ -1675,6 +1675,72 @@ describe("startConsole", () => {
     expect(page).toContain(".dnode .dbox.cycle { stroke:var(--warn); stroke-dasharray:4 3; }");
   });
 
+  it("依赖图连线走向：Parent 虚线与 Blocked by 实线不共用路径、回边从目标左侧朝内进、下拉框吃主题 token（#1067 浏览器验收）", () => {
+    const page = consolePage();
+    // 把页面里的常量行和纯函数 depsEdgePath 抠出来执行（不碰 DOM）。 / Lift the constants line and the pure
+    // depsEdgePath out of the page and run them (no DOM).
+    const consts = page.slice(page.indexOf("var DN_W = 176"), page.indexOf(";", page.indexOf("var DN_W = 176")) + 1);
+    const fStart = page.indexOf("function depsEdgePath(");
+    expect(fStart).toBeGreaterThan(0);
+    const fEnd = page.indexOf("\n}\n", fStart) + 3;
+    const edgePath = new Function(consts + page.slice(fStart, fEnd) + "return depsEdgePath;")() as (
+      a: { x: number; y: number; layer: number },
+      b: { x: number; y: number; layer: number },
+      isParent: boolean,
+      lane: number,
+    ) => string;
+    const pts = (d: string) => {
+      // 把 M/H/V 折线还原成点列。 / Turn the M/H/V polyline back into points.
+      const out: [number, number][] = [];
+      const re = /([MHV])([-\d.]+)(?: ([-\d.]+))?/g;
+      let m: RegExpExecArray | null;
+      let x = 0, y = 0;
+      while ((m = re.exec(d)) !== null) {
+        if (m[1] === "M") { x = Number(m[2]); y = Number(m[3]); }
+        else if (m[1] === "H") x = Number(m[2]);
+        else y = Number(m[2]);
+        out.push([x, y]);
+      }
+      return out;
+    };
+    const at = (layer: number, row: number) => ({ x: 24 + layer * 240, y: 24 + row * 80, layer });
+    // 同一对节点既有 Parent 又有 Blocked by：两条线没有一段重合（竖线和横线都不同）。 / One pair with both a
+    // Parent and a Blocked by edge: the two lines share no segment (verticals and horizontals both differ).
+    const blk = pts(edgePath(at(0, 0), at(1, 1), false, 0));
+    const par = pts(edgePath(at(0, 0), at(1, 1), true, 0));
+    const xs = (p: [number, number][]) => new Set(p.slice(1, -1).map((q) => q[0]));
+    const ys = (p: [number, number][]) => new Set(p.map((q) => q[1]));
+    for (const x of xs(par)) expect(xs(blk).has(x)).toBe(false);
+    for (const y of ys(par)) expect(ys(blk).has(y)).toBe(false);
+    // 不同源的 Parent 横线与 Blocked by 进同一行的横线不在同一高度（不会读成「父议题挡了它」）。 / A Parent
+    // horizontal never sits at the height of a Blocked by entering the same row.
+    const parOther = pts(edgePath(at(0, 2), at(1, 1), true, 1));
+    expect(parOther[parOther.length - 1][1]).not.toBe(blk[blk.length - 1][1]);
+    // 回边（目标层 ≤ 源层，环上才有）：最后一段从上往下落在目标顶边，箭头朝内；不从左边朝外、也不穿过目标
+    // 节点；目标在第 0 层也不出画布左缘。 / A back edge (target layer ≤ source layer, only on cycles): the last
+    // segment drops onto the target's top edge, arrow pointing in — never outward from its left, never across the
+    // node; a target on layer 0 still stays inside the canvas's left edge.
+    for (const [src, dst] of [[at(3, 1), at(2, 1)], [at(1, 0), at(0, 0)], [at(1, 0), at(1, 2)]] as const) {
+      const back = pts(edgePath(src, dst, false, 0));
+      const [px, py] = back[back.length - 2];
+      const [ex, ey] = back[back.length - 1];
+      expect(px).toBe(ex);
+      expect(ey).toBeGreaterThan(py);
+      expect(ey).toBeLessThanOrEqual(dst.y);
+      expect(ex).toBeGreaterThan(dst.x);
+      expect(ex).toBeLessThan(dst.x + 176);
+      expect(Math.min(...back.map((q) => q[0]))).toBeGreaterThanOrEqual(0);
+      expect(Math.min(...back.map((q) => q[1]))).toBeGreaterThanOrEqual(0);
+    }
+    const back = pts(edgePath(at(3, 1), at(2, 1), false, 0));
+    // 回边的长横线走目标行上方的走廊（行间空隙里），不压在任何节点行上。 / The back edge's long horizontal rides
+    // the corridor above the target row (inside the row gap), never over a node row.
+    expect(back.some((q) => q[1] === at(2, 1).y - 12)).toBe(true);
+    // 下拉框按主题 token 着色：深色主题下不再是原生浅色亮块。 / The dropdown is colored via theme tokens: no native
+    // light block under the dark theme.
+    expect(page).toContain("#deps-filter { background:var(--surface); color:var(--fg); border:1px solid var(--border-strong);");
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
