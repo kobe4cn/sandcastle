@@ -1,7 +1,7 @@
 // review / re-review 会话注入的议题上下文（#268 之三）：拼 Markdown 的纯函数和正文里引用议题的解析（#925 起 Parent 优先、整份正文、最多 5 个）。
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { gatherTicketContext, referencedIssues, reviewContext, type ReviewContextInput, type TicketContextDeps } from "../src/review-context.ts";
+import { gatherTicketContext, looksLikeIssueRef, referencedIssues, reviewContext, type ReviewContextInput, type TicketContextDeps } from "../src/review-context.ts";
 import { TRANSIENT } from "../src/lifecycle.ts";
 import type { ForgeComment, ForgeReviewComment } from "../src/forge.ts";
 import { registerSecret, resetSecretsForTest } from "../src/redact.ts";
@@ -198,6 +198,28 @@ describe("referencedIssues", () => {
 
   it("没有引用时返回空数组（#925）", () => {
     expect(referencedIssues("## What to build\n做事。", "7")).toEqual([]);
+  });
+
+  it("色值、#0、HTML 实体这类不像议题号的写法不返回（#1038）", () => {
+    for (const body of ["`#475569`", "#0", "#007", "&#123;", "a#12", "#1F2B40"]) {
+      expect(referencedIssues(body, "7")).toEqual([]);
+    }
+    expect(looksLikeIssueRef("`#475569`", 1, "475569")).toBe(false);
+    expect(looksLikeIssueRef("#0", 0, "0")).toBe(false);
+  });
+
+  it("普通引用照常返回：#1011、(#998)、- #12、四位反引号 `#1011`、紧跟中文（#1038）", () => {
+    expect(referencedIssues("见 #1011。", "7")).toEqual(["1011"]);
+    expect(referencedIssues("(#998)", "7")).toEqual(["998"]);
+    expect(referencedIssues("- #12", "7")).toEqual(["12"]);
+    expect(referencedIssues("`#1011`", "7")).toEqual(["1011"]);
+    expect(referencedIssues("#12父议题", "7")).toEqual(["12"]);
+    expect(referencedIssues("#34。", "7")).toEqual(["34"]);
+  });
+
+  it("误识别的号码不占 MAX_REFS 名额：色值加 5 个真实引用时真实引用全部保留（#1038）", () => {
+    const body = "## What to build\n`#475569` `#1F2B40` #0 `#abcdef01` 之后看 #11 #12 #13 #14 #15。";
+    expect(referencedIssues(body, "7")).toEqual(["11", "12", "13", "14", "15"]);
   });
 });
 
