@@ -98,6 +98,23 @@ describe("startConsole", () => {
     expect(bad.headers.get("set-cookie")).toBeNull();
   });
 
+  it("favicon：凭 cookie 访问 /favicon.ico 回 200 的 SVG，无 cookie 仍 401；页面 head 带内联 data URI 图标（#1025 验收标准 3）", async () => {
+    const c = await started();
+    const cookie = await cookieFor(c);
+    const ok = await fetch(`http://127.0.0.1:${c.port}/favicon.ico`, { headers: { cookie } });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toBe("image/svg+xml");
+    expect(await ok.text()).toContain("<svg");
+    // favicon 在 cookie 鉴权之后：浏览器同源请求会带 cookie，没 cookie 不放宽。 / The favicon sits behind the
+    // cookie auth: same-origin browser requests carry the cookie, and without one nothing is loosened.
+    expect((await fetch(`http://127.0.0.1:${c.port}/favicon.ico`, { redirect: "manual" })).status).toBe(401);
+    // 页面 head 里是 data URI 的 SVG；「#」必须编成 %23，不编会在属性里截断。 / The head carries the SVG as a data
+    // URI; “#” must encode to %23 or the URI truncates inside the attribute.
+    const page = consolePage();
+    expect(page).toContain('<link rel="icon" href="data:image/svg+xml,');
+    expect(page).toContain("%23");
+  });
+
   it("凭 cookie 访问 / 回 200 HTML；localhost 的 Host 也认（#682 验收标准 2）", async () => {
     const c = await started();
     const page = await fetch(`http://localhost:${c.port}/`, { headers: { cookie: await cookieFor(c) }, redirect: "manual" });
@@ -250,6 +267,68 @@ describe("startConsole", () => {
     const fn = page.slice(page.indexOf("function notifyAlerts"), page.indexOf("notifyBtn.onclick"));
     expect(fn.length).toBeGreaterThan(0);
     expect(fn).not.toContain("innerHTML");
+  });
+
+  it("主题在 head 里首次绘制前应用：内联脚本钉 data-theme，刷新不再闪浅色（#1025 验收标准 2）", () => {
+    const page = consolePage();
+    const head = page.slice(0, page.indexOf("</head>"));
+    // 读 sandpipe-theme、只认 light / dark：auto（与读不到）不设属性、跟随系统，和主脚本的 THEME_KEY 一致。
+    // Reads sandpipe-theme, honoring only light / dark: auto (and an unreadable value) sets no attribute and
+    // follows the system, matching the main script's THEME_KEY.
+    expect(head).toContain('localStorage.getItem("sandpipe-theme")');
+    expect(head).toContain('document.documentElement.setAttribute("data-theme", v)');
+    expect(head).toContain('v === "light" || v === "dark"');
+    // 脚本要在 <style> 之前，首帧就用上主题。 / The script sits before <style>, so the theme holds from frame one.
+    expect(head.indexOf("<script>")).toBeGreaterThan(-1);
+    expect(head.indexOf("<script>")).toBeLessThan(head.indexOf("<style>"));
+    // 末尾的 applyTheme() 保留：它还要等 body 有了才画 #theme-btn。 / The trailing applyTheme() stays: it still
+    // waits for body to exist before drawing #theme-btn.
+    expect(page).toContain("\napplyTheme();");
+  });
+
+  it("队列空状态与其他卡片一致：三处一行空状态都用 card-empty、不再写内联 padding（#1025 验收标准 1）", () => {
+    const page = consolePage();
+    // 「还没有队列快照」（queue-note）、「没有候选议题」（queue-empty）、「没有在跑的交付」（issue-run-none）。
+    // “No queue snapshot yet” (queue-note), “No candidate tickets” (queue-empty), “No running deliveries”
+    // (issue-run-none).
+    expect(page).toContain('<p class="lease card-empty" id="queue-note" hidden>');
+    expect(page).toContain('<p class="lease card-empty" id="queue-empty" hidden>');
+    expect(page).toContain('<p class="lease card-empty" id="issue-run-none" hidden>');
+    // 大号空状态（运行面板）不随这批改。 / The large empty state (the runs panel) stays out of this change.
+    expect(page).toContain('<div class="empty" id="running-empty" hidden style="padding:16px">');
+    // 三处都不再有内联 padding。 / None of the three carries an inline padding anymore.
+    expect(page).not.toContain('id="queue-note" hidden style=');
+    expect(page).not.toContain('id="queue-empty" hidden style=');
+    expect(page).not.toContain('id="issue-run-none" hidden style=');
+  });
+
+  it("深浅两套的琥珀文字 --warn 按 §9 对底色 ≥ 4.5:1（#1025 验收标准 1）", () => {
+    const css = consoleStyle();
+    const grab = (block: string, name: string): string =>
+      block.match(new RegExp(`--${name}:#([0-9A-Fa-f]{6})`))?.[1] ?? "";
+    const dark = css.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)?.[1] ?? "";
+    const light = css.match(/:root \{([^}]*)\}/)?.[1] ?? "";
+    // WCAG 相对亮度与对比度（亮者作分子）。 / WCAG relative luminance and contrast (the lighter one on top).
+    const linear = (v: number): number => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+    const lum = (hex: string): number => {
+      const c = [0, 2, 4].map((i) => linear(parseInt(hex.slice(i, i + 2), 16) / 255));
+      return 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+    };
+    const ratio = (a: string, b: string): number => {
+      const [l1, l2] = [lum(a), lum(b)].sort((x, y) => y - x);
+      return (l1 + 0.05) / (l2 + 0.05);
+    };
+    // queue-note 的文字色是 --warn（#queue-note { color:var(--warn) }），当文字查：两套都 ≥ 4.5:1。
+    // queue-note's text color is --warn (#queue-note { color:var(--warn) }), checked as text: both themes ≥ 4.5:1.
+    for (const [name, block, bg, surface] of [
+      ["深色", dark, grab(dark, "bg"), grab(dark, "surface")],
+      ["浅色", light, grab(light, "bg"), grab(light, "surface")],
+    ] as const) {
+      const warn = grab(block, "warn");
+      expect(warn, `缺 --warn / missing --warn (${name})`).toBeTruthy();
+      expect(ratio(warn, bg), `${name} --warn #${warn} 对 / vs --bg #${bg}: ${ratio(warn, bg).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(warn, surface), `${name} --warn #${warn} 对 / vs --surface #${surface}: ${ratio(warn, surface).toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("样式：深浅两套 token、跟随系统加手动覆盖、系统字体栈、reduced-motion 降级（#1005 验收标准 3）", () => {
@@ -436,13 +515,24 @@ describe("startConsole", () => {
 
   it("内联脚本能整体解析：模板串转义没写坏（new Function 只编译不执行）", () => {
     const page = consolePage();
-    const start = page.indexOf("<script>");
-    const end = page.indexOf("</script>", start);
-    expect(start).toBeGreaterThan(0);
-    expect(end).toBeGreaterThan(start);
+    // 遍历全部 <script>…</script> 逐段编译：head 的主题脚本和主脚本都要查，只取第一个会漏掉其余。
+    // Walk every <script>…</script> and compile each: the head theme script and the main script both get checked —
+    // taking only the first would skip the rest.
+    const bodies: string[] = [];
+    let from = 0;
+    for (;;) {
+      const start = page.indexOf("<script>", from);
+      if (start < 0) break;
+      const end = page.indexOf("</script>", start);
+      expect(end).toBeGreaterThan(start);
+      bodies.push(page.slice(start + "<script>".length, end));
+      from = end + "</script>".length;
+    }
+    // head 主题脚本 + 主脚本，至少两段。 / The head theme script plus the main script: at least two blocks.
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
     // 模板串里 ${ 与反引号的转义写错只会在这里炸成语法错误。 / A mis-escaped ${ or backtick in the template
     // string only blows up here as a syntax error.
-    expect(() => new Function(page.slice(start + "<script>".length, end))).not.toThrow();
+    for (const body of bodies) expect(() => new Function(body)).not.toThrow();
   });
 
   it("实际绑定的地址就是 127.0.0.1（listen 改绑别处会打红，#682 验收标准 1）", async () => {

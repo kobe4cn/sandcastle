@@ -32,6 +32,17 @@ import { escapeHtml } from "../report.ts";
 import { t } from "../term.ts";
 import { consoleStyle } from "./page-style.ts";
 
+/** 内联 favicon：写死的常量、不拼任何数据，仿左上角 brand-mark（20×20、圆角 5、粗体 12px 字母 s 居中）。
+    favicon 不吃页面样式、CSS 变量够不着，是 docs/design/console.md §2「组件不写 hex」的例外，颜色因此写死；
+    字母用 y 基线定位（x 高字形在 20px 方框居中约在 13），不依赖 dominant-baseline（部分渲染器不认）。 /
+    The inline favicon: a hardcoded constant, no data ever concatenated — a take on the brand-mark at the top left
+    (20×20, radius 5, a bold 12px letter s centered). A favicon takes no page styles and can't reach CSS
+    variables, the exception to docs/design/console.md §2's "no hex in components", so the colors are written out;
+    the letter sits on a y baseline (an x-height glyph centers around 13 in a 20px box), not on
+    dominant-baseline, which some renderers ignore. */
+export const CONSOLE_FAVICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" rx="5" fill="#0F172A"/><text x="10" y="13" fill="#F8FAFC" font-family="system-ui,sans-serif" font-size="12" font-weight="700" text-anchor="middle">s</text></svg>';
+
 /** 渲染控制台页面（按终端语言；cookie 会随请求自动带上，页面不用碰 token）。 / Renders the console page (in the terminal language; the cookie rides along with requests, the page never touches the token). */
 export function consolePage(): string {
   // 三种状态的文案在服务端定好、藏在页面里，客户端按 controller 键取——脚本里就没有服务端插值了。 / The three state labels are decided server-side and hidden in the page; the client picks one by the controller key, leaving no interpolation inside the script.
@@ -42,6 +53,21 @@ export function consolePage(): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sandpipe</title>
+<link rel="icon" href="data:image/svg+xml,${encodeURIComponent(CONSOLE_FAVICON_SVG)}">
+<script>
+// 主题在首次绘制前就钉好：读 localStorage 里存的选择（主脚本 THEME_KEY 的同一字面量），只认 light / dark，
+// auto 与读不到都不设属性、交给 prefers-color-scheme——不这样深色用户刷新会先闪一帧浅色。整页是一个模板
+// 串，这段不能出现反引号和插值记号；末尾的 applyTheme() 保留，它要等 body 有了才能画 #theme-btn。
+// Pin the theme before first paint: read the stored choice from localStorage (the same literal as the main
+// script's THEME_KEY), honoring only light / dark — auto and an unreadable value set no attribute and defer to
+// prefers-color-scheme, else dark users flash one light frame on refresh. The whole page is one template string,
+// so no backticks or interpolation marks may appear here; the trailing applyTheme() stays, it needs body to
+// exist before it can draw #theme-btn.
+try {
+  var v = localStorage.getItem("sandpipe-theme");
+  if (v === "light" || v === "dark") document.documentElement.setAttribute("data-theme", v);
+} catch (e) {}
+</script>
 <style>${consoleStyle()}</style>
 </head>
 <body>
@@ -136,12 +162,12 @@ export function consolePage(): string {
 </section>
 <section class="card">
 <div class="card-head"><h2>${label("队列", "Queue")}</h2></div>
-<p class="lease" id="queue-note" hidden style="padding:0 16px"></p>
+<p class="lease card-empty" id="queue-note" hidden></p>
 <table id="queue">
 <thead><tr><th>${label("议题号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>
 <tbody id="queue-body"></tbody>
 </table>
-<p class="lease" id="queue-empty" hidden style="padding:0 16px 12px">${label("没有候选议题", "No candidate tickets")}</p>
+<p class="lease card-empty" id="queue-empty" hidden>${label("没有候选议题", "No candidate tickets")}</p>
 </section>
 </div>
 <div class="stack">
@@ -196,7 +222,7 @@ export function consolePage(): string {
 <section class="card">
 <div class="card-head"><h2>${t("运行状态", "Runs")}</h2></div>
 <table id="issue-runs"></table>
-<p class="lease" id="issue-run-none" hidden style="padding:0 16px 12px">${label("没有在跑的交付", "No running deliveries")}</p>
+<p class="lease card-empty" id="issue-run-none" hidden>${label("没有在跑的交付", "No running deliveries")}</p>
 </section>
 </div>
 </section>

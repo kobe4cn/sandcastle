@@ -27,7 +27,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, type ActionName, type DecideDeps } from "./actions.ts";
 import { latestStuck, stuckLogins } from "./stuck.ts";
-import { consolePage } from "./page.ts";
+import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
 import { consoleRedactor } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { repoWebBase } from "./queue-panel.ts";
@@ -245,6 +245,15 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     if (u.pathname === "/") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(consolePage());
+      return;
+    }
+    if (u.pathname === "/favicon.ico") {
+      // 内联 favicon 回写死的 SVG（浏览器地址栏的 /favicon.ico 不再 404）；放在 cookie 鉴权之后：同源请求
+      // 浏览器会带 cookie，没 cookie 仍 401，不放宽鉴权。 / The inline favicon answers with the hardcoded SVG
+      // (the browser's automatic /favicon.ico stops 404ing); it sits behind the cookie auth: same-origin requests
+      // carry the cookie, without one it stays 401 — auth is not loosened.
+      res.writeHead(200, { "content-type": "image/svg+xml" });
+      res.end(CONSOLE_FAVICON_SVG);
       return;
     }
     const route = matchApiRoute(u.pathname);
