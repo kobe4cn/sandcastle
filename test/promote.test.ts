@@ -137,7 +137,7 @@ describe("promoteBody", () => {
 
   it("正文有小节标题、票行（票号、标题、各自的 PR）和相对 baseBranch 的提交数", () => {
     const body = promoteBody(tickets, 3, "main", m);
-    expect(body).toContain("## 本分支合入的票");
+    expect(body).toContain("## 本分支合入的议题");
     expect(body).toContain("- #12 票十二（PR #34）");
     expect(body).toContain("- #13 票十三（PR #35）");
     expect(body).toContain("`main`");

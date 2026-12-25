@@ -57,7 +57,7 @@ describe('Sandcastle 验收说明一节 acceptanceSection', () => {
     const section = acceptanceSection('sandcastle/issue-3', notes, { pageChanged: true });
     expect(section.startsWith('### 准备')).toBe(true);
     expect(section).toContain('git checkout sandcastle/issue-3');
-    expect(section).toContain('本票改了页面，需要起 dev server（项目没配准备步骤）');
+    expect(section).toContain('本议题改了页面，需要起 dev server（项目没配准备步骤）');
     expect(section).not.toContain('本票没改页面');
     expect(section.endsWith(notes)).toBe(true);
   });
@@ -155,7 +155,7 @@ describe('Sandcastle PR 正文的 Browser check 一节 browserSection', () => {
   });
   it('票里缺 Browser check、没有 .browser-check/：只有提示', () => {
     expect(browserSection(undefined, true)).toBe(messages('zh').browserNoTicketCheck);
-    expect(messages('zh').browserNoTicketCheck).toContain('票里没有 Browser check，建议补 prep 规则');
+    expect(messages('zh').browserNoTicketCheck).toContain('议题里没有 Browser check，建议补 prep 规则');
   });
   it('票里缺 Browser check、有 .browser-check/：提示在前，RESULT.md 在后', () => {
     const s = browserSection(b, true, messages('zh'), '- ✅ 列表正常：有三行')!;

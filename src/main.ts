@@ -1,45 +1,45 @@
 // Sandcastle：prep → plan → implement + review → 门槛 → 合并（不能合并的留 PR）
 //
-// 调度（不分轮）：最多 MAX_PARALLEL 个空位。有空位时做一次「整理 → prep → plan」，把空位补满；每张票
+// 调度（不分轮）：最多 MAX_PARALLEL 个空位。有空位时做一次「整理 → prep → plan」，把空位补满；每个议题
 // 独立跑 build → land，做完马上让出空位并触发下一次调度。有空位但开不了工时每 POLL_INTERVAL_MS 轮询一次
-// （人合并了 PR、blocker 关了、去掉了 stuck，都能在下一次轮询开工）；没票在做、也开不出新票算一次空转，
-// 连续 MAX_ITERATIONS 次空转就结束。设了 SANDCASTLE_ONLY 时空转不立即结束：指定的票还有没到人手里的
+// （人合并了 PR、blocker 关了、去掉了 stuck，都能在下一次轮询开工）；没议题在做、也开不出新议题算一次空转，
+// 连续 MAX_ITERATIONS 次空转就结束。设了 SANDCASTLE_ONLY 时空转不立即结束：指定的议题还有没到人手里的
 // （等 CI、等 blocker、等 main 修好）就照常计空转，全部等人合并（写明 PR 号）、stuck 或已关闭才结束。
-// 指定的票拆出的子票自动算进范围（## Split into 清单，孙票递归，#623），退出判定里已拆分的被选票用它的后代代替。
+// 指定的议题拆出的子议题自动算进范围（## Split into 清单，孙议题递归，#623），退出判定里已拆分的被选议题用它的后代代替。
 // 宿主机上的 git / 标签操作（调度与落地）串行，build 在沙箱里并行。
 //
-// 每次调度与每张票：
+// 每次调度与每个议题：
 //   Phase 0 (Prep):  人工给 issue 打上 `Sandcastle` 标签即为「选中」。还没有
-//                    `sandcastle:prepped` 的选中票逐张（串行）跑 prep-ticket（`## Blocked by` 里
-//                    还有 open 票的脚本直接跳过，不开会话）：
-//                    够小且指引新鲜 → 打 prepped；太大 → 拆成子票（子票继承
-//                    `Sandcastle`，父票去掉）；要人拍板 → 打 sandcastle:stuck（能代拍板的按提示词的「设计决定」自己定）。
+//                    `sandcastle:prepped` 的选中议题逐个（串行）跑 prep-ticket（`## Blocked by` 里
+//                    还有 open 议题的脚本直接跳过，不开会话）：
+//                    够小且指引新鲜 → 打 prepped；太大 → 拆成子议题（子议题继承
+//                    `Sandcastle`，父议题去掉）；要人拍板 → 打 sandcastle:stuck（能代拍板的按提示词的「设计决定」自己定）。
 //   Phase 1 (Plan):  脚本自己算（不用 agent）：只看 `Sandcastle` + `sandcastle:prepped`、且没有
-//                    pr-open / stuck 的票，排除仍有未关闭 blocker 的票；剩下的按编号从小到大，
-//                    和已选的票或等人审（pr-open）的票改同一个文件（指引的 Change 行）就跳过。
-//   Phase 2 (Build): 每张票一个沙箱，从 origin/main 建分支：implementer（每次迭代
+//                    pr-open / stuck 的议题，排除仍有未关闭 blocker 的议题；剩下的按编号从小到大，
+//                    和已选的议题或等人审（pr-open）的议题改同一个文件（指引的 Change 行）就跳过。
+//   Phase 2 (Build): 每个议题一个沙箱，从 origin/main 建分支：implementer（每次迭代
 //                    都是全新的 Claude 会话）→ reviewer（给出 merge / revise / pr 结论；revise
 //                    时把修改意见交给新的 implementer 会话改完再审，最多 REVISE_MAX 次）→
 //                    门槛（脚本自己跑 typecheck + 完整测试，失败时让 implementer 修一次）。
-//                    最多 MAX_PARALLEL 张并行，每个沙箱用独立的测试库与前缀。
+//                    最多 MAX_PARALLEL 个并行，每个沙箱用独立的测试库与前缀。
 //   Phase 3 (Land):  在宿主机上 push、开 PR（`Closes #n`）。reviewer 说 merge 且门槛通过
 //                    → `gh pr merge --rebase`，issue 自动关闭；否则（或配置 autoMerge: false）打 sandcastle:pr-open 等人审。
-//                    合并不了（先合并的票造成冲突，或项目配置的一致性检查没过，如迁移链分叉）时，rebase 到
+//                    合并不了（先合并的议题造成冲突，或项目配置的一致性检查没过，如迁移链分叉）时，rebase 到
 //                    最新的 origin/main（冲突与迁移交给 agent，prompts/rebase.md），重跑门槛后再合并一次。
 //   每次调度开头：等人审的 PR 上有晚于分支最新提交的打回信号（`/sandcastle` 开头的评论或 review，
-//                    或别人点的 Request changes）→ 去掉 issue 的 sandcastle:pr-open，这张票这次
+//                    或别人点的 Request changes）→ 去掉 issue 的 sandcastle:pr-open，这个议题这次
 //                    重新进入 plan，implementer 先读 PR 上的意见。
-//   外部 PR：别人开的、`Closes` 了 Sandcastle 票的 PR（分支不是 `sandcastle/` 开头），打回后在它的分支上
+//   外部 PR：别人开的、`Closes` 了 Sandcastle 议题的 PR（分支不是 `sandcastle/` 开头），打回后在它的分支上
 //                    接着改：只做普通 push，不 rebase、不合并、不删分支，结果评论在 PR 上留给人合并。
 //
 // 每个阶段用哪个模型（Claude 订阅或别家的 Anthropic 兼容接口）、撞限额时换哪个：.sandcastle/models.json（models.ts）。
 // 标签状态机见 docs/config.md 的「标签」；完整的设计说明见 docs/internal/sandcastle.md。
 //
-// 随项目变的部分（托管平台、测试隔离、门槛、合并前检查、自动开票的文案）都在目标项目的
+// 随项目变的部分（托管平台、测试隔离、门槛、合并前检查、自动新建议题的文案）都在目标项目的
 // .sandcastle/sandcastle.config.ts（profile.ts 的 ProjectProfile）；托管平台的操作都走 Forge（forge.ts）。
 //
 // Usage（在目标项目根目录）: npx tsx <本仓库>/src/main.ts
-//        SANDCASTLE_ONLY=328,329 npx tsx <本仓库>/src/main.ts   只处理这几张票（试跑、单独补跑；每轮重读 .sandcastle/only.txt，改范围不用重启，#874）
+//        SANDCASTLE_ONLY=328,329 npx tsx <本仓库>/src/main.ts   只处理这几个议题（试跑、单独补跑；每轮重读 .sandcastle/only.txt，改范围不用重启，#874）
 //        SANDCASTLE_BASELINE=1 …（即 sandpipe baseline）   对 origin/main 跑一次完整门槛就退出
 //
 // Sandcastle: prep → plan → implement + review → gate → merge (PRs that can't merge are left open)
@@ -192,7 +192,7 @@ import { isForgeQuota, quotaBackoffMs, quotaStep, SCHEDULE_QUOTA_FAIL_MAX, sched
 // ---------------------------------------------------------------------------
 
 const project = await loadProject();
-/** 写到平台上的文字（PR、评论、自动开的票）按项目语言。 / Text written to the forge (PRs, comments, auto-opened tickets) follows the project's language. */
+/** 写到平台上的文字（PR、评论、自动开的议题）按项目语言。 / Text written to the forge (PRs, comments, auto-opened tickets) follows the project's language. */
 const M = messages(project.language);
 // 终端输出也跟项目语言（设了 SANDPIPE_LANG 时以它为准） / Terminal output follows the project's language too (SANDPIPE_LANG wins when set)
 setTermLanguage(project.language);
@@ -222,7 +222,7 @@ const blockingRunPolicy = blockingCapabilities(
   }),
 );
 if (blockingRunPolicy.length > 0) {
-  // enforce 拒绝启动记一条失败事件（S09b，#274）：发生在模块顶层、还没有票号，root 落在 process.cwd()；
+  // enforce 拒绝启动记一条失败事件（S09b，#274）：发生在模块顶层、还没有议题号，root 落在 process.cwd()；
   // 此时统一脱敏还没设置，appendEvent 自己会过 redactKnown。事件是观测数据，先写再抛。
   // The enforce start refusal appends one failure event (S09b, #274): it happens at module top level with no ticket yet,
   // rooted at process.cwd(); unified redaction isn't set up yet, and appendEvent itself runs redactKnown. The event is observational: write it, then throw.
@@ -242,7 +242,7 @@ setRedaction(project.redactOutput);
 // SANDCASTLE_SCOPE isn't registered as a secret: it's a label name, not a credential, and registering it would turn the startup log's scope line into `***` (#370, ADR 0014).
 for (const [envKey, value] of Object.entries(sandcastleEnv())) if (envKey !== "SANDCASTLE_SCOPE") registerSecret(value);
 registerSecret(notifyUrl);
-// 按轮列票缓存（#872）：包在 redactingForge 外面，写标签 / 建票（addLabel / removeLabel / createIssue）之后失效；
+// 按轮列议题缓存（#872）：包在 redactingForge 外面，写标签 / 新建议题（addLabel / removeLabel / createIssue）之后失效；
 // 另两处失效在每轮调度开头和 prep 会话结束（沙箱里的 agent 用 gh 直接写，不经过这层），见 issue-list-cache.ts。
 // The per-pass issue-list cache (#872): wrapped outside redactingForge, invalidated after label / ticket writes
 // (addLabel / removeLabel / createIssue); two more invalidations live at the top of every pass and at the end of a prep
@@ -257,7 +257,7 @@ const forge = invalidatingForge(redactingForge(project.forge, redactKnown), () =
 const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
 const notifier = redactingNotifier(notifyInner, redactKnown);
 // 范围（#370、ADR 0014）：命令行 --scope（cli 写进进程环境变量）在前、.sandcastle/.env 的 SANDCASTLE_SCOPE 在后。
-// required 打开而没设范围时拒绝启动；设了就在启动日志第一行写明这次只处理哪些票；没设时行为不变。
+// required 打开而没设范围时拒绝启动；设了就在启动日志第一行写明这次只处理哪些议题；没设时行为不变。
 // Scope (#370, ADR 0014): --scope from the command line (cli writes it into the process env) first, then .sandcastle/.env's
 // SANDCASTLE_SCOPE. With required on and nothing set, startup is refused; set, the startup log's first line names which
 // tickets this run handles; unset keeps the old behavior.
@@ -270,7 +270,7 @@ if (SCOPE !== undefined) console.log(scopeLine(SCOPE));
 // agent 多久没输出算卡死：库默认 600 秒，太短（门槛失败后的 fix 会话要在后台重跑慢测试，等通知期间没有输出）。
 // How long without agent output counts as stuck: the library default of 600 seconds is too short (fix sessions after a failed gate rerun slow tests in the background with no output while waiting).
 const AGENT_IDLE_TIMEOUT_S = project.agentIdleTimeoutS;
-// 阶段与单票时长（S03，#206）：不配时为空对象，guardSandbox / asStage / timeoutScope 什么都不加，只剩空闲超时。
+// 阶段与单个议题时长（S03，#206）：不配时为空对象，guardSandbox / asStage / timeoutScope 什么都不加，只剩空闲超时。
 // Stage and ticket time limits (S03, #206): an empty object when unset, so guardSandbox / asStage / timeoutScope add nothing and only the idle timeout remains.
 const TIMEOUTS = project.runPolicy.timeouts ?? {};
 // git 准备超时统一 30 秒（#863 决定 A）：上游默认 10 秒在 5 并发、机器负载高时偶发超时；五处 createSandbox / prep
@@ -287,17 +287,17 @@ const withStage = <T>(stage: string, fn: (signal: AbortSignal) => Promise<T>): P
   const scope = timeoutScope("stage", TIMEOUTS.stageS, stage);
   return fn(scope.signal).finally(scope.dispose);
 };
-const POLL_INTERVAL_MS = project.pollIntervalMs; // 有空位时隔多久重新调度一次（整理 → prep → plan），看有没有新开得了工的票 / how often to reschedule when a slot is free (tidy → prep → plan), looking for newly startable tickets
-const MAX_ITERATIONS = project.maxIdlePolls; // 连续空转（没有票在做、也开不出新票）多少次就结束运行 / how many idle polls in a row (nothing running, nothing startable) end the run
-const MAX_PARALLEL = project.maxParallel; // 同时实现的票数：受测试依赖的服务与机器负载限制；门槛另外排队、同一时间只跑一个（runGate） / tickets implemented at once: limited by test services and machine load; gates queue separately, one at a time (runGate)
-const IMPLEMENT_MAX_ITERATIONS = project.implementMaxSessions; // 一张票最多开几次全新会话；超过说明票太大，交给人 / maximum fresh sessions per ticket; beyond that the ticket is too big and goes to a human
+const POLL_INTERVAL_MS = project.pollIntervalMs; // 有空位时隔多久重新调度一次（整理 → prep → plan），看有没有新开得了工的议题 / how often to reschedule when a slot is free (tidy → prep → plan), looking for newly startable tickets
+const MAX_ITERATIONS = project.maxIdlePolls; // 连续空转（没有议题在做、也开不出新议题）多少次就结束运行 / how many idle polls in a row (nothing running, nothing startable) end the run
+const MAX_PARALLEL = project.maxParallel; // 同时实现的议题数：受测试依赖的服务与机器负载限制；门槛另外排队、同一时间只跑一个（runGate） / tickets implemented at once: limited by test services and machine load; gates queue separately, one at a time (runGate)
+const IMPLEMENT_MAX_ITERATIONS = project.implementMaxSessions; // 一个议题最多开几次全新会话；超过说明议题太大，交给人 / maximum fresh sessions per ticket; beyond that the ticket is too big and goes to a human
 /**
  * 第一次没做完时脚本留在 issue 上的标记；prep 看到它就按「实现没做完」重新准备，再没做完才打 stuck。
  * Marker the script leaves on the issue when the first attempt didn't finish; prep re-prepares it as "implementation unfinished", and only another failure means stuck.
  */
 const REPREP_MARK = "<!-- sandcastle:reprep -->";
 /**
- * implementer 的两个完成信号：做完了；遇到必须由人拍板的设计决定（提示词的「设计决定」），票直接交给人，不再开新会话。
+ * implementer 的两个完成信号：做完了；遇到必须由人拍板的设计决定（提示词的「设计决定」），议题直接交给人，不再开新会话。
  * The implementer's two completion signals: done; or hit a design decision a human must make (the prompt's "design decisions"), handing the ticket to a human without more sessions.
  */
 const COMPLETE = "<promise>COMPLETE</promise>";
@@ -319,13 +319,13 @@ const DECIDED_MARK = "<!-- sandcastle:decided -->";
  */
 const PREP_BODY_RESTORED_MARK = "<!-- sandcastle:prep-body-restored -->";
 /**
- * 全部档案撞限额进入等待时票上评论的标记（#48）；最后一条评论已经是它就不再发（重启后不重复）。
+ * 全部档案撞限额进入等待时议题上评论的标记（#48）；最后一条评论已经是它就不再发（重启后不重复）。
  * Marker on the issue comment posted when every profile hit its limit and the ticket starts waiting (#48); not posted again while it's the last comment (no repeats after a restart).
  */
 const LIMITED_MARK = "<!-- sandcastle:limited -->";
 /**
- * 父票被拦下（子票全关但场景/待办没核对过，#766）时脚本评论的第一行：评论去重靠它、认全部宿主机评论（.some，
- * 不是 .at(-1)）——父票每轮都重新判定，宿主机在标记之后又发的评论不影响它仍然有效（ADR 0014：多控制进程并发时
+ * 父议题被拦下（子议题全关但场景/待办没核对过，#766）时脚本评论的第一行：评论去重靠它、认全部宿主机评论（.some，
+ * 不是 .at(-1)）——父议题每轮都重新判定，宿主机在标记之后又发的评论不影响它仍然有效（ADR 0014：多控制进程并发时
  * 可能各评论一次，可接受）。
  * First line of the script's comment when a parent is held (children all closed but the scenario/todos aren't checked
  * yet, #766): dedupe matches this marker over all host comments (.some, not .at(-1)) — the parent is re-judged every
@@ -341,10 +341,10 @@ const BASE_BRANCH = project.baseBranch;
 // 从远端 main 建分支：已合并的代码在远端，不动宿主机本地 main 的工作区。
 // Branch from the remote main: merged code is on the remote, and the host's local main worktree isn't touched.
 const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
-// 只处理这几张票（#874）：初始值是环境变量 SANDCASTLE_ONLY（逗号分隔），之后每轮 reloadOnly() 重读配置目录下的
+// 只处理这几个议题（#874）：初始值是环境变量 SANDCASTLE_ONLY（逗号分隔），之后每轮 reloadOnly() 重读配置目录下的
 // only.txt——文件存在时整体替换环境变量（不取并集），文件为空（只有注释或空行也算）表示不限范围，改完下一轮
-// 生效、不用重启。名字解析不出时上一轮有范围就沿用、上一轮不限范围就暂停领新票（不放开），都打警告。被选票 ## Split into 拆出的子票自动算进范围
-//（孙票递归，refreshOnly 每轮展开），不用手动把子票加进名单。
+// 生效、不用重启。名字解析不出时上一轮有范围就沿用、上一轮不限范围就暂停领新议题（不放开），都打警告。被选议题 ## Split into 拆出的子议题自动算进范围
+//（孙议题递归，refreshOnly 每轮展开），不用手动把子议题加进名单。
 // Only these tickets (#874): initially the SANDCASTLE_ONLY environment variable (comma separated), later re-read from
 // only.txt in the config directory every pass by reloadOnly() — a present file replaces the variable wholesale (no
 // union), an empty file (comments and blank lines included) means no scope limit, and a change applies the next pass
@@ -353,22 +353,22 @@ const BASE_REF = `${REMOTE}/${BASE_BRANCH}`;
 // ticket's ## Split into count automatically (grandchildren recursively; refreshOnly re-expands every pass), so they
 // don't have to be added to the list by hand.
 let onlyNames = resolveOnlyRoots(undefined, process.env.SANDCASTLE_ONLY);
-// 当前生效的根票号（onlyNames 解析不出时为 undefined，沿用上一轮的范围）。 / The roots in effect (undefined when onlyNames can't be parsed; the previous scope stays).
+// 当前生效的根议题号（onlyNames 解析不出时为 undefined，沿用上一轮的范围）。 / The roots in effect (undefined when onlyNames can't be parsed; the previous scope stays).
 let onlyRoots: number[] | undefined = onlyTicketNumbers(onlyNames);
-// 是否只做指定票（#388）：空转退出的判定和文案都随它变，别在多处重复写名单长度；每轮随重读切换（#874）。
+// 是否只做指定议题（#388）：空转退出的判定和文案都随它变，别在多处重复写名单长度；每轮随重读切换（#874）。
 // Whether only the named tickets are done (#388): the idle-exit decision and message follow it; don't repeat the list
 // length here; it flips with each re-read (#874).
 let onlyMode = onlyNames.length > 0;
-// 展开后的选中范围（#623）：根票加上被选票拆出的全部后代，refreshOnly 每轮更新；allowed 只看它。
+// 展开后的选中范围（#623）：根议题加上被选议题拆出的全部后代，refreshOnly 每轮更新；allowed 只看它。
 // The expanded selection (#623): the roots plus every descendant split off a selected ticket, updated by refreshOnly
 // every pass; allowed looks only here.
 let onlyScope = new Set<string>(onlyNames);
-// 各根票累计展开出的后代（#874）：根票还在名单里时重读不清掉，展开失败（forge.issue 出错）时保留上一轮的。
+// 各根议题累计展开出的后代（#874）：根议题还在名单里时重读不清掉，展开失败（forge.issue 出错）时保留上一轮的。
 // Descendants accumulated per root (#874): kept across re-reads while the root stays named, and kept from the last
 // pass when its expansion fails (a forge.issue error).
 let onlyByRoot = new Map<number, Set<number>>();
 // 暂停领取（#874）：上一轮不限范围、这轮 only.txt 写了却解析不出（或读不了）时为真——onlyMode 为真、onlyScope
-// 为空，allowed 一律 false，在跑的票照常；空转不计数（等人改好文件，不因空范围结束运行），改好后下一轮恢复。
+// 为空，allowed 一律 false，在跑的议题照常；空转不计数（等人改好文件，不因空范围结束运行），改好后下一轮恢复。
 // Pickup paused (#874): true when the previous pass was unlimited and only.txt is now written but unparsable (or
 // unreadable) — onlyMode is true with an empty onlyScope so allowed is always false, running tickets carry on; idle
 // passes aren't counted (waiting for the human to fix the file, not ending the run over an empty scope); a fixed
@@ -385,7 +385,7 @@ const PROMPTS = renderPrompts({ doc: DOC, forgeGuide: forge.agentGuide(), labels
 const APPEND_ONLY: ReadonlySet<string> = new Set(project.appendOnlyFiles);
 
 /**
- * 调度顺序：main 坏了的修复票排最前，其余按编号从小到大（早建的票通常是后面票的 blocker）。
+ * 调度顺序：main 坏了的修复议题排最前，其余按编号从小到大（早建的议题通常是后面议题的 blocker）。
  * Scheduling order: main-broken fix tickets first, the rest by ascending number (older tickets usually block later ones).
  */
 // 泛型参数（#912）：judgeQueue 的 sort 回调按参数反推 T，写成具体类型会把候选收窄成 { number, labels }。
@@ -396,7 +396,7 @@ const byUrgency = <T extends { number: number; labels: string[] }>(a: T, b: T) =
   return urgent(a) - urgent(b) || a.number - b.number;
 };
 
-// 同一会话超过预算前自动压缩；预算本身靠 prep 把票切小来保证。
+// 同一会话超过预算前自动压缩；预算本身靠 prep 把议题切小来保证。
 // A session compacts automatically before exceeding the budget; the budget itself is upheld by prep cutting tickets small.
 const claudeEnv = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CONTEXT_BUDGET) };
 
@@ -454,7 +454,7 @@ const agentTokens = project.agentApp && ghRepo
 
 /**
  * 当天 token 合计是否已到上限（spendLimit.dayTokens，#152）：未配或没到返回 undefined，已到返回已用和上限。
- * 每次现算（usage.jsonl 全量读回再筛本地日期），不缓存——别的并行票随时在追加记录。
+ * 每次现算（usage.jsonl 全量读回再筛本地日期），不缓存——别的并行议题随时在追加记录。
  * Whether today's token total is over the day cap (spendLimit.dayTokens, #152): undefined when unconfigured or under it, the spend and the cap once reached.
  * Always computed fresh (usage.jsonl read back in full, then filtered to the local date), never cached — parallel tickets append records at any time.
  */
@@ -472,7 +472,7 @@ function dayCapHit(): { used: number; limit: number } | undefined {
  * Run one agent session: which profile (model, vendor) a phase uses comes from .sandcastle/models.json, switching to the next on limits (models.ts).
  * Usage is appended to .sandcastle/logs/usage.jsonl and also pushed onto usage (a session that hit a limit and switched profiles gets a limited record too); build's collected records go into the PR's usage table, prep's are read back from usage.jsonl on landing, rebase's stay out of the table (when the re-review after a rebase fails, its usage table is attached to the comment leaving the PR, #71).
  * Per-model usage (subagents included, e.g. the small model reading screenshots under a third-party profile) is collected from stream-json result lines into the record's models field (#53).
- * estimate（#782 拆票校准）和 handoff（#778 交接）并成一个 meta 透传给 recordUsage：estimate 只有 implement 阶段的记录会带上它和 budgetWrap / soft（那边按阶段过滤，其他阶段传了也不写），handoff 是本次会话的属性、原样写入（由 implementAndReview 每次会话前的 writeHandoff 填，#807）。
+ * estimate（#782 拆议题校准）和 handoff（#778 交接）并成一个 meta 透传给 recordUsage：estimate 只有 implement 阶段的记录会带上它和 budgetWrap / soft（那边按阶段过滤，其他阶段传了也不写），handoff 是本次会话的属性、原样写入（由 implementAndReview 每次会话前的 writeHandoff 填，#807）。
  * estimate (#782 split calibration) and handoff (#778 handoff) fold into one meta passed through to recordUsage: estimate reaches only implement-phase records with budgetWrap / soft (filtered by phase there, other phases drop it even when passed), while handoff is a property of this session, written as is (filled by writeHandoff before each of implementAndReview's sessions, #807).
  */
 async function runAgent<T extends AgentRun>(
@@ -495,8 +495,8 @@ async function runAgent<T extends AgentRun>(
   // The modelUsage of this attempt's session result lines (collected by agentFor's onModelUsage callback, subagent models included);
   // reset at the start of every (p) => call: after a limit switches profiles, the limited record carries only its own, the final one none of the failed attempts'.
   let modelUsage: Record<string, ModelUsageEntry>[] = [];
-  // 花费上限（#151 单票 / #152 每天）：开每个会话之前先过 spendGate（从 runAgent 抽出的可注入检查，budget.ts；行为不变——
-  // 每天超限睡到本地 0 点后恢复，单票超限抛 BudgetExceeded 给调用方，implement / review 等走落地的失败分支、prep 走自己的 catch，都打 stuck）。
+  // 花费上限（#151 单个议题 / #152 每天）：开每个会话之前先过 spendGate（从 runAgent 抽出的可注入检查，budget.ts；行为不变——
+  // 每天超限睡到本地 0 点后恢复，单个议题超限抛 BudgetExceeded 给调用方，implement / review 等走落地的失败分支、prep 走自己的 catch，都打 stuck）。
   // Spend caps (#151 per ticket, #152 per day): every session passes spendGate first (the injectable check extracted from runAgent, budget.ts; behavior unchanged —
   // over the day cap it sleeps to local midnight and resumes; over the ticket cap BudgetExceeded goes to the caller, implement / review etc. taking the landing's failure branch and prep its own catch, both marking stuck).
   await spendGate(issue, {
@@ -567,12 +567,12 @@ async function runAgent<T extends AgentRun>(
 }
 
 // ---------------------------------------------------------------------------
-// 每张票的测试环境：项目配置的 isolation（独立的测试库、前缀……），关沙箱后回收。
+// 每个议题的测试环境：项目配置的 isolation（独立的测试库、前缀……），关沙箱后回收。
 // Each ticket's test environment: the project's isolation (separate test databases, prefixes…), reclaimed after the sandbox closes.
 // ---------------------------------------------------------------------------
 
 /**
- * 这张票进沙箱的测试环境（S07c、ADR 0011）：声明了服务时先建每票租户（名字以 runId 作票号），连接串并进 env；项目
+ * 这个议题进沙箱的测试环境（S07c、ADR 0011）：声明了服务时先建每个议题租户（名字以 runId 作议题号），连接串并进 env；项目
  * isolation.env 写的值后并进去、优先——项目可以覆盖连接串。没声明服务时 env 和租户都和以前完全一样。
  * 租户名由调用方写进交付状态（build 写；main 兜底检查不写），密码已在 createTenants 里登记脱敏。
  * ECS 沙箱例外（#543，ADR 0011 的 ECS 例外）：不起宿主机容器、不建租户，连接串来自 ecsServiceEnv（同任务辅助容器的
@@ -599,7 +599,7 @@ async function testEnv(runId: string): Promise<{ env: Record<string, string>; te
   if (!runningServices || !hasDeclaredServices(services)) return { env: projectEnv, tenants: [] };
   const tenants = await createTenants(execStdin, runningServices, services, {
     repo: process.cwd(), issue: runId, now: new Date(),
-    // perTicket 实例（S07e）由 podmanRun 按票起，起好就 trackContainer 登记（退出时统一删，没就绪也清）；expires 按单票时长算。
+    // perTicket 实例（S07e）由 podmanRun 按议题起，起好就 trackContainer 登记（退出时统一删，没就绪也清）；expires 按单个议题时长算。
     // A perTicket instance (S07e) is started per ticket by podmanRun and tracked with trackContainer right away (removed on exit
     // even when it never became ready); expires follows the per-ticket duration.
     podman: podmanRun, onCreated: trackContainer, ticketS: TIMEOUTS.ticketS,
@@ -641,7 +641,7 @@ async function dropTestResources(runId: string, tenants: readonly Tenant[]) {
 }
 
 // 浏览器验收的产物：implementer 写在 worktree 的 .browser-check/（.gitignore 忽略），关沙箱前拷到项目里的
-// `.sandcastle/artifacts/<票>/<交付>/<尝试>/`（S08c，#260，之前是系统临时目录），带 manifest.json 绑定这次交付的
+// `.sandcastle/artifacts/<议题>/<交付>/<尝试>/`（S08c，#260，之前是系统临时目录），带 manifest.json 绑定这次交付的
 // SHA 证据（headSha / reviewedSha / browserAt，见 artifacts.ts）；开 PR 时把截图用 `gh --attach` 上传（正文
 // Browser check 一节里引用了路径，gh 改写成上传地址、显示在那里）、RESULT.md 写进正文。清单只是证据，不参与
 // 任何门槛判定（ADR 0005 的过期判定不动），按日志规则（14 天）由 pruneLogDir 清理。
@@ -778,12 +778,12 @@ const GATE_SCRIPT = project.gate.script({ baseRef: BASE_REF });
 // 门槛独占时可以给更多资源（项目配置 gate.env，比如更多 worker）。
 // Only one gate runs at a time (regardless of tier): in parallel, CPU and the test services saturate, making them slower and more timeout-prone than running in sequence.
 // With the gate to itself it can be given more resources (project config gate.env, e.g. more workers).
-// PR 验收 > 票 > 兜底让位：有 PR 验收或票在等门槛时 main 兜底完整测试不开跑（已开跑的不中断），同档内先来先得（src/gate-queue.ts）。
+// PR 验收 > 议题 > 兜底让位：有 PR 验收或议题在等门槛时 main 兜底完整测试不开跑（已开跑的不中断），同档内先来先得（src/gate-queue.ts）。
 // PR acceptance, then tickets, then the yielding fallback: the main fallback full run doesn't start while a PR acceptance or a ticket waits for the gate (one already running is not interrupted); first come first served within a tier (src/gate-queue.ts).
 const gateQueue = createGateQueue({
   onYield: (n) =>
     console.log(
-      t(`  ⏳ main 兜底完整测试让位：${n} 个票 / PR 验收在等门槛，先跑它们的`, `  ⏳ The fallback full run on main yields: ${n} ticket(s) / PR acceptance(s) waiting for the gate go first`),
+      t(`  ⏳ main 兜底完整测试让位：${n} 个议题 / PR 验收在等门槛，先跑它们的`, `  ⏳ The fallback full run on main yields: ${n} ticket(s) / PR acceptance(s) waiting for the gate go first`),
     ),
 });
 type ExecResult = { stdout: string; stderr?: string; exitCode: number };
@@ -793,7 +793,7 @@ const GATE_LOG_DIR = ".sandcastle/logs";
 const ERROR_LOG = ".sandcastle/logs/errors.log";
 
 /**
- * 跑一次门槛：所有门槛排同一个队，PR 验收（prio "accept"）优先于票（"ticket"），两者都优先于 main 兜底（"fallback"）；用时（和排队时间）打进日志，并追加在输出末尾一行 GATE_TIME（进 PR 的 Gate 一节）。
+ * 跑一次门槛：所有门槛排同一个队，PR 验收（prio "accept"）优先于议题（"ticket"），两者都优先于 main 兜底（"fallback"）；用时（和排队时间）打进日志，并追加在输出末尾一行 GATE_TIME（进 PR 的 Gate 一节）。
  * 运行中输出实时写进 .sandcastle/logs/gate-*.log，定时打印心跳（gate-progress.ts 的 HEARTBEAT_MS）。
  * Run the gate once: all gates share one queue, PR acceptance (prio "accept") ahead of tickets ("ticket"), both ahead of the main fallback ("fallback"); the time taken (and time queued) is logged and appended as a GATE_TIME line at the end of the output (goes into the PR's Gate section).
  * While running, output is written live to .sandcastle/logs/gate-*.log and a heartbeat is printed periodically (HEARTBEAT_MS in gate-progress.ts).
@@ -869,7 +869,7 @@ async function runGate<R extends ExecResult>(
     // 兜底的 stdout 也去掉 ANSI 转义码并过脱敏，和 output() 一样是纯文本、不含登记过的敏感值（#237）。
     // Strip ANSI escape codes and redact the fallback stdout too, so it is plain text and free of registered secrets like output() (#237).
     // 门槛进程是被基础设施杀掉的（podman 断连、退出码 125 / 255、podman 断时的 137）：报「没跑成」，抛给 retryTransient 整步重跑，不打「失败」、不进 fix 会话。
-    // podman 的连接错误在 r.stderr 里（门槛命令的 2>&1 在容器内）。排队的票断连时 exec 立刻失败，同样走这里。
+    // podman 的连接错误在 r.stderr 里（门槛命令的 2>&1 在容器内）。排队的议题断连时 exec 立刻失败，同样走这里。
     // 这套判断只对 podman 沙箱生效；自定义 sandbox（ECS 等，#569）下门槛不经 podman，非 0 退出按普通门槛失败处理（进 fix 流程），不探测 podman。
     // If infrastructure killed the gate (podman disconnected, exit code 125 / 255, 137 while podman is down): report "didn't run" and throw to retryTransient to rerun the whole step; no "failed", no fix session.
     // podman's connection errors are in r.stderr (the gate command's 2>&1 runs inside the container). A queued ticket whose exec fails at once during a disconnect lands here too.
@@ -981,7 +981,7 @@ async function prepareSandbox(sandbox: Sandbox, issueId: string, phase: "build" 
   const key = cached && runEnv.arch && runEnv.toolchain && lockHash
     ? cacheKey({ arch: runEnv.arch, toolchain: runEnv.toolchain, lockHash, config: runEnv.config })
     : undefined;
-  // 只从可信的 worktree 存缓存（#263 复核）：缓存键不含分支改过的安装脚本、.npmrc 和 agent 动过的 node_modules，从票分支存进去会污染之后所有票的门槛。
+  // 只从可信的 worktree 存缓存（#263 复核）：缓存键不含分支改过的安装脚本、.npmrc 和 agent 动过的 node_modules，从议题分支存进去会污染之后所有议题的门槛。
   // 所以要同时满足：缓存路径装之前都不存在（这次是全新安装，不是上次会话留下的）、没有领先 BASE_REF 的提交、工作区干净。
   // Save only from a trusted worktree (#263 review): the key doesn't cover install scripts or .npmrc changed on a branch, nor node_modules the agent touched, so saving from a ticket branch would poison every later ticket's gate.
   // So all of these must hold: none of the cached paths existed before the install (a fresh install, not leftovers from an earlier session), no commits ahead of BASE_REF, a clean working tree.
@@ -1145,7 +1145,7 @@ const sandboxFor = (env: Record<string, string>, issue?: string, factory: typeof
   const merged: Record<string, string> = {
     ...claudeEnv, ...env, ...containerCredentialsCleared(project.agentApp !== undefined, credentialsToClear()), ...ghRepoEnv(ecsInfoOf(project.sandbox) !== undefined, project.forge.name, ghRepo), [project.notify.env]: "",
   };
-  // 票号（#545）只在沙箱带 ECS 标记时作为第二参数传下去（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）：
+  // 议题号（#545）只在沙箱带 ECS 标记时作为第二参数传下去（进 RunTask 的 sandpipe.issue 标签，供 `sandpipe preview` 反查）：
   // 用户自定义的非 ECS 工厂不认识第二参数，别的沙箱塞了也没人读。
   // The issue number (#545) goes down as the second argument only when the sandbox carries the ECS marker (it feeds
   // RunTask's sandpipe.issue tag, for `sandpipe preview` to look the task up): a user's custom non-ECS factory doesn't
@@ -1173,11 +1173,11 @@ async function closeQuietly(issueId: string, close: () => Promise<unknown>) {
 }
 
 /**
- * 带全部 `include` 标签、不带任何 `exclude` 标签的 open 票（排除的标签在本地过滤）。
+ * 带全部 `include` 标签、不带任何 `exclude` 标签的 open 议题（排除的标签在本地过滤）。
  * Open tickets with every `include` label and none of the `exclude` labels (exclusions are filtered locally).
  */
 type ListedIssue = ForgeIssue;
-// 仓库级标签（#370、ADR 0014）：main-broken、flaky 是全仓库的票，不受分票范围限制，任何控制进程都可以处理。
+// 仓库级标签（#370、ADR 0014）：main-broken、flaky 是全仓库的议题，不受分议题范围限制，任何控制进程都可以处理。
 // Repo-wide labels (#370, ADR 0014): main-broken and flaky belong to the whole repository, exempt from per-person
 // scoping; any control process may handle them.
 const REPO_WIDE_LABELS = [LABEL.mainBroken, LABEL.flaky];
@@ -1189,18 +1189,18 @@ const listIssues = (include: string[], exclude: string[] = []): ListedIssue[] =>
       // One forge query per include-label set per pass (#872); exclude, scope filtering and closedThisRun stay after
       // the cache, which stores the forge's raw result.
       .get(include, () => forge.listOpenIssues(include))
-      // 排除的标签照旧在本地过滤；范围外的票从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
+      // 排除的标签照旧在本地过滤；范围外的议题从这里就不再出现——不 prep、不评论、不加减标签（#370、ADR 0014）
       // Excluded labels still filter locally; out-of-scope tickets drop out here — no prep, no comments, no label changes (#370, ADR 0014)
       .filter((issue) => !issue.labels.some((label) => exclude.includes(label)))
       .filter((issue) => listedInScope(SCOPE, issue, include, REPO_WIDE_LABELS)),
-    // 本次运行里已合并 / 已认定关闭的票不再出现（#519）：`closes #n` 异步关票时 forge 列表有滞后，plan 的
-    // candidates、toPrep、resume-merging / newlySplit 的列票都经过这里，一处生效。
+    // 本次运行里已合并 / 已认定关闭的议题不再出现（#519）：`closes #n` 异步关议题时 forge 列表有滞后，plan 的
+    // candidates、toPrep、resume-merging / newlySplit 的列议题都经过这里，一处生效。
     // Tickets merged / confirmed closed during this run drop out here (#519): the forge's listing lags while `closes #n`
     // closes asynchronously; plan's candidates, toPrep and the resume-merging / newlySplit listings all flow through
     // here, so one filter covers them all.
   );
 
-/** 票作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
+/** 议题作者可不可信（查权限按登录名缓存 1 小时，见 trust.ts）。agent 身份（agentLogin）例外：即使是 bot 也不可信（#190）。 / Whether a ticket's author is trusted (permission lookups cached per login for an hour; see trust.ts). The agent identity (agentLogin) is the exception: never trusted, even as a bot (#190). */
 const isTrustedAuthor = createTrust({ permission: (l) => forge.repoPermission(l), trustedAuthors: project.trustedAuthors, agentLogin: project.agentLogin });
 
 /**
@@ -1233,7 +1233,7 @@ const decidedBodies = (comments: readonly ForgeComment[]) => bodiesBy(comments, 
 // ---------------------------------------------------------------------------
 
 /**
- * 票的状态，每次调度开头清空（blocker 可能在两次调度之间被合并）。
+ * 议题的状态，每次调度开头清空（blocker 可能在两次调度之间被合并）。
  * State of tickets, cleared at the start of every pass (blockers may be merged between passes).
  */
 const issueStates = new Map<number, IssueState>();
@@ -1247,14 +1247,14 @@ function issueState(n: number): IssueState {
 const isOpen = (n: number) => issueState(n) === "open";
 
 /**
- * 最后一次调度里被还开着的 blocker 挡住的票（票号 → blocker 票号），每次调度开头清空。一张票都没开工就空转退出时用来说明原因。
+ * 最后一次调度里被还开着的 blocker 挡住的议题（议题号 → blocker 议题号），每次调度开头清空。一个议题都没开工就空转退出时用来说明原因。
  * Tickets blocked by still-open blockers in the last pass (ticket → blocker numbers), cleared at the start of every pass. Used to explain an idle exit when no ticket was ever started.
  */
 const waitingOn = new Map<number, number[]>();
 
 /**
- * 被依赖票的已合并 PR（票号 → PR；null 是查过、确定没有）：plan 一轮跑两次（prep 里 quiet 一次、正式一次），
- * 查询结果按票号缓存，同一轮不重复调 forge；每轮调度开头清空。
+ * 被依赖议题的已合并 PR（议题号 → PR；null 是查过、确定没有）：plan 一轮跑两次（prep 里 quiet 一次、正式一次），
+ * 查询结果按议题号缓存，同一轮不重复调 forge；每轮调度开头清空。
  * The dependency's merged PR (ticket → PR; null means looked up and none found): plan runs twice a pass (once
  * quiet inside prep, once for real), so lookups are cached per ticket and the forge isn't called twice per pass;
  * cleared at the start of every pass.
@@ -1262,7 +1262,7 @@ const waitingOn = new Map<number, number[]>();
 const blockerPrCache = new Map<number, ForgePr | null>();
 
 /**
- * 本轮已 fetch 过的目标分支（依赖只认同一目标分支或 baseBranch 上的合并，#601）：plan 一轮跑两次、每张非
+ * 本轮已 fetch 过的目标分支（依赖只认同一目标分支或 baseBranch 上的合并，#601）：plan 一轮跑两次、每个非
  * base 的目标判断前都要 fetch 一次，记在这里去重；每轮调度开头清空（本轮只保证 fetch 过 base）。
  * Target branches already fetched this pass (a dependency counts only on the same target branch or the baseBranch,
  * #601): plan runs twice a pass and each non-base target needs one fetch before judging, deduplicated here; cleared
@@ -1271,7 +1271,7 @@ const blockerPrCache = new Map<number, ForgePr | null>();
 const fetchedTargets = new Set<string>();
 
 /**
- * 最后一轮调度的队列（#395）：plan 非 quiet 调用时更新为 candidates 里没在跑、没开工的票号，主循环每轮写进指标文件；
+ * 最后一轮调度的队列（#395）：plan 非 quiet 调用时更新为 candidates 里没在跑、没开工的议题号，主循环每轮写进指标文件；
  * 队列只有控制进程知道，本地文件里查不到（ADR 0009：metrics 是派生视图）。还没调度过时是空数组（按「没有」）。
  * The queue as of the last scheduling pass (#395): plan's non-quiet call updates it to the candidates neither running nor
  * started, and the main loop writes it into the metrics files each pass; the queue is known only to the control process and
@@ -1289,14 +1289,14 @@ let lastQueued: string[] = [];
  */
 let lastQueueSnapshot: QueueSnapshot | undefined;
 
-/** `## Blocked by` 里还没关的票。 / Tickets in `## Blocked by` that are still open. */
+/** `## Blocked by` 里还没关的议题。 / Tickets in `## Blocked by` that are still open. */
 const openBlockers = (body: string) => blockersOf(body).filter(isOpen);
 
-/** `## Blocked by` 里平台确认不存在的票。 / Tickets in `## Blocked by` that the forge confirms don't exist. */
+/** `## Blocked by` 里平台确认不存在的议题。 / Tickets in `## Blocked by` that the forge confirms don't exist. */
 const missingBlockers = (body: string) => blockersOf(body).filter((n) => issueState(n) === "missing");
 
 /**
- * blocker 不存在的票：打印原因，打 stuck 并留言；人改好 Blocked by、去掉 stuck 后照常调度。
+ * blocker 不存在的议题：打印原因，打 stuck 并留言；人改好 Blocked by、去掉 stuck 后照常调度。
  * Tickets whose blocker doesn't exist: log why, label stuck and comment; once a human fixes Blocked by and removes stuck, scheduling resumes.
  */
 function stuckOnMissing(issue: { number: number }, missing: number[]) {
@@ -1314,9 +1314,9 @@ function stuckOnMissing(issue: { number: number }, missing: number[]) {
 }
 
 /**
- * 作者不可信、又没有 trusted 标签的票：打 needs-triage、评论一次，返回 true 表示已挡住（调用方 continue）。
+ * 作者不可信、又没有 trusted 标签的议题：打 needs-triage、评论一次，返回 true 表示已挡住（调用方 continue）。
  * 带了 trusted 标签、但标签不是宿主机身份或有写权限的人打的（agent 打的不算，#190）：一样挡住、评论另一条文案。
- * 打了 needs-triage 的票下次从候选里排除，所以不会重复评论。quiet 时只跳过，不打标签、不评论。
+ * 打了 needs-triage 的议题下次从候选里排除，所以不会重复评论。quiet 时只跳过，不打标签、不评论。
  * 查权限、查打标签的人（#197）出错只警告、按失败的步骤写明、这一轮跳过，不打标签。
  * Tickets whose author isn't trusted and that lack the trusted label: label needs-triage and comment once; returns true when held (the caller continues).
  * Tickets carrying the trusted label but not from the host identity or someone with write access (the agent's doesn't count, #190) are held the same way, with a different comment.
@@ -1390,13 +1390,13 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
 }
 
 /**
- * 拆过的父票：prep 拆票时去掉父票的 Sandcastle，正文加 `## Split into`，之后没人管它，
- * 被它 block 的票就一直排不上（2026-11-04 #381 的子票 #389、#390 都合并了，#382 仍在等 #381）。
- * 每次调度开头查不带 Sandcastle、有 `## Split into` 的 open 票，子票全关了还要核对场景与遗留待办（#766，
- * 判定在 parentCloseVerdict）：没有 `## Scenario` 的旧父票照旧关（ADR 0013）；可关才勾上清单、关掉父票、
+ * 拆过的父议题：prep 拆议题时去掉父议题的 Sandcastle，正文加 `## Split into`，之后没人管它，
+ * 被它 block 的议题就一直排不上（2026-11-04 #381 的子议题 #389、#390 都合并了，#382 仍在等 #381）。
+ * 每次调度开头查不带 Sandcastle、有 `## Split into` 的 open 议题，子议题全关了还要核对场景与遗留待办（#766，
+ * 判定在 parentCloseVerdict）：没有 `## Scenario` 的旧父议题照旧关（ADR 0013）；可关才勾上清单、关掉父议题、
  * 摘掉拦下时可能打的 ready-for-human，不可关就保持打开、打 ready-for-human、按 PARENT_HELD_MARK 评论一次——
- * 这一次查询走搜索限流，和已关闭票的标签清理共用一个时间戳、节流成每 30 分钟一次（#861，#867）。
- * 「上下文不够」那种父票保留 Sandcastle、由自己的 PR 关，不在这里处理。平台出错只打警告。
+ * 这一次查询走搜索限流，和已关闭议题的标签清理共用一个时间戳、节流成每 30 分钟一次（#861，#867）。
+ * 「上下文不够」那种父议题保留 Sandcastle、由自己的 PR 关，不在这里处理。平台出错只打警告。
  * Split parents: when prep splits a ticket it removes Sandcastle from the parent and adds `## Split into` to its body; nobody tends it afterwards,
  * so tickets it blocks never get scheduled (2026-11-04: #381's children #389 and #390 were both merged, yet #382 still waited on #381).
  * At the start of every pass, find open tickets without Sandcastle that have `## Split into`; when all children are closed the scenario and
@@ -1409,42 +1409,42 @@ function holdUntrusted(issue: ListedIssue, quiet = false): boolean {
 function closeFinishedParents() {
   const parents = attempt(() => forge.listSplitParents(LABEL.picked));
   if (!parents.ok) {
-    console.warn(t("  ⚠ 查拆过的父票失败：", "  ⚠ Listing split parent tickets failed: ") + parents.out.slice(0, 200));
+    console.warn(t("  ⚠ 查拆过的父议题失败：", "  ⚠ Listing split parent tickets failed: ") + parents.out.slice(0, 200));
     return;
   }
   for (const parent of parents.value) {
     const children = splitChildren(parent.body);
     if (children.length === 0 || children.some(isOpen)) continue;
-    // 关父票前先核对场景与遗留待办（#766）：评论正文先过滤成可信作者的（isTrustedAuthor 同步、查权限出错会抛），
-    // 任一步失败就跳过这张父票——不关、不评论，下一轮重来（fail-closed）。
+    // 关父议题前先核对场景与遗留待办（#766）：评论正文先过滤成可信作者的（isTrustedAuthor 同步、查权限出错会抛），
+    // 任一步失败就跳过这个父议题——不关、不评论，下一轮重来（fail-closed）。
     // Check the scenario and leftover todos before closing (#766): filter comment bodies down to trusted authors'
     // first (isTrustedAuthor is sync but throws when a permission lookup fails); on either failure skip this parent —
     // no close, no comment, retried next pass (fail-closed).
     const comments = attempt(() => forge.issueComments(String(parent.number)));
     if (!comments.ok) {
-      console.warn(t(`  ⚠ 跳过父票 #${parent.number}：查评论失败：`, `  ⚠ Skipping parent #${parent.number}: listing comments failed: `) + comments.out.slice(0, 200));
+      console.warn(t(`  ⚠ 跳过父议题 #${parent.number}：查评论失败：`, `  ⚠ Skipping parent #${parent.number}: listing comments failed: `) + comments.out.slice(0, 200));
       continue;
     }
     const trusted = attempt(() => comments.value.filter((c) => isTrustedAuthor(c.author)).map((c) => c.body));
     if (!trusted.ok) {
-      console.warn(t(`  ⚠ 跳过父票 #${parent.number}：查评论作者权限失败：`, `  ⚠ Skipping parent #${parent.number}: checking comment authors' permission failed: `) + trusted.out.slice(0, 200));
+      console.warn(t(`  ⚠ 跳过父议题 #${parent.number}：查评论作者权限失败：`, `  ⚠ Skipping parent #${parent.number}: checking comment authors' permission failed: `) + trusted.out.slice(0, 200));
       continue;
     }
     const verdict = parentCloseVerdict(parent.body, trusted.value, issueState);
     if (!verdict.close) {
       // listSplitParents 拿不到标签，无条件去打；失败下一轮重试 / listSplitParents can't fetch labels, so apply unconditionally; a failure retries next pass
       const labelled = attempt(() => forge.addLabel(String(parent.number), LABEL.readyForHuman));
-      if (!labelled.ok) console.warn(t(`  ⚠ 父票 #${parent.number} 打 ${LABEL.readyForHuman} 失败：`, `  ⚠ Labelling parent #${parent.number} ${LABEL.readyForHuman} failed: `) + labelled.out.slice(0, 200));
+      if (!labelled.ok) console.warn(t(`  ⚠ 父议题 #${parent.number} 打 ${LABEL.readyForHuman} 失败：`, `  ⚠ Labelling parent #${parent.number} ${LABEL.readyForHuman} failed: `) + labelled.out.slice(0, 200));
       // 只评论一次：宿主机评论里已有带标记的就不再发（评论去重靠标记，见 PARENT_HELD_MARK）。
       // Comment once: skipped when a host comment already carries the marker (dedupe via PARENT_HELD_MARK).
       const commented = attempt(() => {
         if (hostBodies(comments.value).some((b) => b.startsWith(PARENT_HELD_MARK))) return;
         forge.commentIssue(String(parent.number), `${PARENT_HELD_MARK}\n${M.parentHeld(verdict.reasons)}`);
       });
-      if (!commented.ok) console.warn(t(`  ⚠ 父票 #${parent.number} 拦下评论失败：`, `  ⚠ Commenting on held parent #${parent.number} failed: `) + commented.out.slice(0, 200));
+      if (!commented.ok) console.warn(t(`  ⚠ 父议题 #${parent.number} 拦下评论失败：`, `  ⚠ Commenting on held parent #${parent.number} failed: `) + commented.out.slice(0, 200));
       continue;
     }
-    if (verdict.legacy) console.warn(t(`  ⚠ 父票 #${parent.number} 没有 ## Scenario 一节，按旧规则只看子票关闭（兼容改动前拆的父票）`, `  ⚠ Parent #${parent.number} has no ## Scenario section; closing by the legacy children-only rule (parents split before the change)`));
+    if (verdict.legacy) console.warn(t(`  ⚠ 父议题 #${parent.number} 没有 ## Scenario 一节，按旧规则只看子议题关闭（兼容改动前拆的父议题）`, `  ⚠ Parent #${parent.number} has no ## Scenario section; closing by the legacy children-only rule (parents split before the change)`));
     const body = parent.body.replace(/^(\s*[-*]\s*)\[ \](?=\s*#\d+)/gm, "$1[x]");
     const refs = children.map((n) => `#${n}`);
     if (body !== parent.body) attempt(() => forge.editIssueBody(String(parent.number), body));
@@ -1452,27 +1452,27 @@ function closeFinishedParents() {
     const list = refs.join(t("、", ", "));
     if (closed.ok) {
       issueStates.set(parent.number, "closed");
-      console.log(t(`  ✓ 父票 #${parent.number} 的子票 ${list} 都已关闭，已关闭父票`, `  ✓ Children ${list} of #${parent.number} are all closed; closed the parent`));
+      console.log(t(`  ✓ 父议题 #${parent.number} 的子议题 ${list} 都已关闭，已关闭父议题`, `  ✓ Children ${list} of #${parent.number} are all closed; closed the parent`));
       // 关成功后摘掉之前拦下时可能打的 ready-for-human；listSplitParents 拿不到标签只能无条件去，失败忽略
-      // （列表索引滞后时标签查询也可能失败，父票已关、下一轮不再出现）。
+      // （列表索引滞后时标签查询也可能失败，父议题已关、下一轮不再出现）。
       // After closing, drop the ready-for-human label a hold may have added; listSplitParents can't fetch labels so
       // remove unconditionally, failures ignored (the index may lag and the label query fail — the parent is closed
       // and won't appear again next pass).
       attempt(() => forge.removeLabel(String(parent.number), LABEL.readyForHuman));
     } else {
-      console.warn(t(`  ⚠ 关闭父票 #${parent.number} 失败：`, `  ⚠ Closing parent #${parent.number} failed: `) + closed.out.slice(0, 200));
+      console.warn(t(`  ⚠ 关闭父议题 #${parent.number} 失败：`, `  ⚠ Closing parent #${parent.number} failed: `) + closed.out.slice(0, 200));
     }
   }
 }
 
 /**
- * prep 拆出的子票由宿主机背书（#198）：子票是 agent 在沙箱里开的，配了 agentLogin 后作者是 agent 身份，
- * 下一次调度的可信判定会把它们挡住（needs-triage）。prep 会话结束后重新读 open 票，找到父票的
- * `## Split into`，对每张 open、作者是 agent 身份、`## Parent` 段里任一 `#n` 等于父票（孙票先写祖父票号也算，#548）、
- * 还没带 trusted 标签的子票，用宿主机自己的身份打 trusted——父票在这次 prep 前已通过可信判定（holdUntrusted 没挡），labelActorOk
- * 认宿主机打的标签，子票照常调度。判定在 childrenToEndorse（guide.ts，有测试）。
- * 不用 listSplitParents 找父票：它走搜索索引，prep 刚改的正文可能还搜不到；「上下文不够」那种父票
- * 保留了 Sandcastle，会被 withoutLabel 排除。每步失败只警告：背书漏了的话子票下一轮会被打
+ * prep 拆出的子议题由宿主机背书（#198）：子议题是 agent 在沙箱里开的，配了 agentLogin 后作者是 agent 身份，
+ * 下一次调度的可信判定会把它们挡住（needs-triage）。prep 会话结束后重新读 open 议题，找到父议题的
+ * `## Split into`，对每个 open、作者是 agent 身份、`## Parent` 段里任一 `#n` 等于父议题（孙议题先写祖父议题号也算，#548）、
+ * 还没带 trusted 标签的子议题，用宿主机自己的身份打 trusted——父议题在这次 prep 前已通过可信判定（holdUntrusted 没挡），labelActorOk
+ * 认宿主机打的标签，子议题照常调度。判定在 childrenToEndorse（guide.ts，有测试）。
+ * 不用 listSplitParents 找父议题：它走搜索索引，prep 刚改的正文可能还搜不到；「上下文不够」那种父议题
+ * 保留了 Sandcastle，会被 withoutLabel 排除。每步失败只警告：背书漏了的话子议题下一轮会被打
  * needs-triage 等人确认，可接受的降级。
  * The host endorses prep's split children (#198): they are opened by the agent in the sandbox, so with agentLogin
  * configured their author is the agent identity and the next pass's trust check would hold them (needs-triage).
@@ -1487,39 +1487,39 @@ function closeFinishedParents() {
  * human — an acceptable degradation.
  */
 function endorseSplitChildren(parent: number) {
-  // 没配 agentLogin 时子票的作者就是宿主机身份，本来就可信，不打标签。
+  // 没配 agentLogin 时子议题的作者就是宿主机身份，本来就可信，不打标签。
   // Without an agentLogin the children are authored by the host identity, trusted already; no labelling.
   if (project.agentLogin === undefined) return;
   const open = attempt(() => forge.listOpenIssues([]));
   if (!open.ok) {
-    console.warn(t("  ⚠ 查 open 票给拆出的子票背书失败：", "  ⚠ Listing open tickets to endorse split children failed: ") + open.out.slice(0, 200));
+    console.warn(t("  ⚠ 查 open 议题给拆出的子议题背书失败：", "  ⚠ Listing open tickets to endorse split children failed: ") + open.out.slice(0, 200));
     return;
   }
   const parentBody = open.value.find((i) => i.number === parent)?.body;
-  // 父票不在 open 列表里（已被关掉）就没有 Split into 可查，不打标签。/ The parent isn't in the open list (already closed): no Split into to read, nothing to endorse.
+  // 父议题不在 open 列表里（已被关掉）就没有 Split into 可查，不打标签。/ The parent isn't in the open list (already closed): no Split into to read, nothing to endorse.
   if (parentBody === undefined) return;
-  // 已带 trusted 的滤掉，不给同一张票重复打；已关闭的票不在 listOpenIssues 里，自然排除。
+  // 已带 trusted 的滤掉，不给同一个议题重复打；已关闭的议题不在 listOpenIssues 里，自然排除。
   // Already-trusted tickets are filtered out so none is labelled twice; closed ones aren't in listOpenIssues and drop out on their own.
   const candidates = open.value.filter((i) => !i.labels.includes(LABEL.trusted));
   for (const n of childrenToEndorse(parent, parentBody, candidates, project.agentLogin)) {
     attempt(() => forge.ensureLabel(LABEL.trusted, "0e8a16", M.trustedLabelDesc));
     const labelled = attempt(() => forge.addLabel(String(n), LABEL.trusted));
-    if (labelled.ok) console.log(t(`  ✓ 给拆出的子票 #${n} 打上 ${LABEL.trusted}（宿主机背书）`, `  ✓ Labelled split child #${n} ${LABEL.trusted} (host endorsement)`));
-    else console.warn(t(`  ⚠ 给拆出的子票 #${n} 打 ${LABEL.trusted} 失败：`, `  ⚠ Labelling split child #${n} ${LABEL.trusted} failed: `) + labelled.out.slice(0, 200));
+    if (labelled.ok) console.log(t(`  ✓ 给拆出的子议题 #${n} 打上 ${LABEL.trusted}（宿主机背书）`, `  ✓ Labelled split child #${n} ${LABEL.trusted} (host endorsement)`));
+    else console.warn(t(`  ⚠ 给拆出的子议题 #${n} 打 ${LABEL.trusted} 失败：`, `  ⚠ Labelling split child #${n} ${LABEL.trusted} failed: `) + labelled.out.slice(0, 200));
   }
-  // 列在 Split into 里却因 Parent 段不含父票号被跳过的子票逐个告警（#548）：孙票的 Parent 段先写祖父票号时
+  // 列在 Split into 里却因 Parent 段不含父议题号被跳过的子议题逐个告警（#548）：孙议题的 Parent 段先写祖父议题号时
   // 背书曾静默漏掉，只能从下一轮的 needs-triage 空转倒查；只看 candidates（open、还没 trusted），已背书或
-  // 已关闭的子票不会每轮误报。/ Warn per child listed in Split into but skipped because its Parent section doesn't
+  // 已关闭的子议题不会每轮误报。/ Warn per child listed in Split into but skipped because its Parent section doesn't
   // mention the parent (#548): with a grandparent number first the endorsement used to be missed silently and only
   // surfaced as next pass's needs-triage spin. Only candidates (open, not yet trusted) — endorsed or closed children
   // won't be reported over and over.
   for (const n of childrenParentMismatch(parent, parentBody, candidates, project.agentLogin)) {
-    console.warn(t(`  ⚠ 拆出的子票 #${n} 列在 #${parent} 的 Split into 里，但 ## Parent 没指回 #${parent}，未背书`, `  ⚠ Split child #${n} is listed in #${parent}'s Split into but its ## Parent doesn't point back to #${parent}; not endorsed`));
+    console.warn(t(`  ⚠ 拆出的子议题 #${n} 列在 #${parent} 的 Split into 里，但 ## Parent 没指回 #${parent}，未背书`, `  ⚠ Split child #${n} is listed in #${parent}'s Split into but its ## Parent doesn't point back to #${parent}; not endorsed`));
   }
 }
 
 /**
- * 已关闭票上的残留状态标签：prepped / pr-open / merging / reviewed / stuck / waiting-main 去掉（decided 等人事后确认、
+ * 已关闭议题上的残留状态标签：prepped / pr-open / merging / reviewed / stuck / waiting-main 去掉（decided 等人事后确认、
  * flaky 是分类，不动）。逐个查六个标签、费限额，由 cleanupClosedIssues 按 sweepLabels 调用（#867，每 30 分钟一次）。
  * Stale status labels on closed tickets: prepped / pr-open / merging / reviewed / stuck / waiting-main are removed
  * (decided waits for human confirmation and flaky is a classification, both untouched). Querying six labels one by one
@@ -1529,7 +1529,7 @@ function clearClosedIssueLabels() {
   for (const label of [LABEL.prepped, LABEL.prOpen, LABEL.merging, LABEL.reviewed, LABEL.stuck, LABEL.waitingMain]) {
     const closed = attempt(() => forge.listClosedIssueNumbers(label));
     if (!closed.ok) {
-      console.warn(t(`  ⚠ 查带 ${label} 的已关闭票失败：`, `  ⚠ Listing closed tickets labelled ${label} failed: `) + closed.out.slice(0, 200));
+      console.warn(t(`  ⚠ 查带 ${label} 的已关闭议题失败：`, `  ⚠ Listing closed tickets labelled ${label} failed: `) + closed.out.slice(0, 200));
       continue;
     }
     const cleared: string[] = [];
@@ -1538,18 +1538,18 @@ function clearClosedIssueLabels() {
       if (edited.ok) cleared.push(`#${n}`);
       else console.warn(t(`  ⚠ 去掉 #${n} 的 ${label} 失败：`, `  ⚠ Removing ${label} from #${n} failed: `) + edited.out.slice(0, 200));
     }
-    if (cleared.length > 0) console.log(t(`  🧹 已关闭的票去掉 ${label}：${cleared.join("、")}`, `  🧹 Removed ${label} from closed tickets: ${cleared.join(", ")}`));
+    if (cleared.length > 0) console.log(t(`  🧹 已关闭的议题去掉 ${label}：${cleared.join("、")}`, `  🧹 Removed ${label} from closed tickets: ${cleared.join(", ")}`));
   }
 }
 
 /**
- * 已关闭票的残留：人在 GitHub 上手动合并 Sandcastle 的 PR、或在运行中途合并 / 关掉正在做的票时，
+ * 已关闭议题的残留：人在 GitHub 上手动合并 Sandcastle 的 PR、或在运行中途合并 / 关掉正在做的议题时，
  * land 不会走到删分支那一步（2026-11-08 #450：PR #456 由人合并），远端分支、本地 worktree 与分支、
  * sandcastle:* 状态标签都留着。每次调度开头清一次：
- * - 已关闭票上的 prepped / pr-open / stuck / waiting-main 去掉（decided 等人事后确认、flaky 是分类，不动）——
+ * - 已关闭议题上的 prepped / pr-open / stuck / waiting-main 去掉（decided 等人事后确认、flaky 是分类，不动）——
  *   这一段查六个标签、费限额，节流成每 30 分钟一次（#867，schedule() 按 sweepDue 传 sweepLabels）；
- * - `sandcastle/issue-<n>` 只在票已关闭、且这个分支有已合并的 PR 时删：远端分支、本地 worktree、本地分支。
- *   worktree 有未提交改动时 git 拒绝删除，留着并警告。没合并就关掉的票（不做了）分支留着，里面的提交可能还有人要看。
+ * - `sandcastle/issue-<n>` 只在议题已关闭、且这个分支有已合并的 PR 时删：远端分支、本地 worktree、本地分支。
+ *   worktree 有未提交改动时 git 拒绝删除，留着并警告。没合并就关掉的议题（不做了）分支留着，里面的提交可能还有人要看。
  *   这一段只用 git、issueState、findPr，不节流，每轮照跑。
  * 出错只打警告。
  * Closed-ticket leftovers: when a human merges Sandcastle's PR by hand on GitHub, or merges / closes an in-flight ticket
@@ -1589,7 +1589,7 @@ async function cleanupClosedIssues(sweepLabels: boolean) {
   for (const branch of new Set([...remoteBranches, ...localBranches])) {
     const id = branch.match(branchOf)![1]!;
     if (!issueClosed(id)) continue;
-    // 清理这一步认定票已关了，同一轮的 plan 却还可能列它（forge 列表 / 搜索索引滞后，#519）：记进集合后
+    // 清理这一步认定议题已关了，同一轮的 plan 却还可能列它（forge 列表 / 搜索索引滞后，#519）：记进集合后
     // listIssues 就不再返回它，打断「同一轮先清理、又开工」的循环。issueClosed 查询出错按「没关」走 continue，
     // 不会误记。
     // This pass's cleanup has confirmed the ticket closed, yet the same pass's plan may still list it (the forge's
@@ -1621,8 +1621,8 @@ async function cleanupClosedIssues(sweepLabels: boolean) {
 }
 
 /**
- * 这张票的本地状态是不是「当前交付已被 cancel 命令取消」（S10c，#280）：plan 用它跳过，直到 retry / resume（#213
- * 的后续子票）把状态换掉。phase 已是 ended 的不算（交付走完了）；本地状态读不回按没取消——本地状态可丢，丢了只会
+ * 这个议题的本地状态是不是「当前交付已被 cancel 命令取消」（S10c，#280）：plan 用它跳过，直到 retry / resume（#213
+ * 的后续子议题）把状态换掉。phase 已是 ended 的不算（交付走完了）；本地状态读不回按没取消——本地状态可丢，丢了只会
  * 导向多跑、不会导向放行合并（ADR 0009）。
  * Whether this ticket's local state says "its current delivery was cancelled by the cancel command" (S10c, #280):
  * plan skips on it until retry / resume (a follow-up of #213) replaces the state. A phase already ended doesn't count
@@ -1635,11 +1635,11 @@ function cancelledLocally(n: number): boolean {
 }
 
 /**
- * 能在 main 上开工、且可以并行的票，按编号从小到大。
- * blocker 没关（包括已开 PR 未合并）的跳过；和已选的票、或等人审（pr-open）的票改同一个文件的跳过，
+ * 能在 main 上开工、且可以并行的议题，按编号从小到大。
+ * blocker 没关（包括已开 PR 未合并）的跳过；和已选的议题、或等人审（pr-open）的议题改同一个文件的跳过，
  * 所以冲突时总是编号小的先做，等人审的 PR 合入或关闭前不会有第二个 PR 改同一个文件。
- * 被 blocker 挡住的票不占文件，不会连带挡住编号大的票。
- * running 是正在 build / 落地的票：不再选，它们改的文件和等人审的票一样先占上；最多补满 slots 张。
+ * 被 blocker 挡住的议题不占文件，不会连带挡住编号大的议题。
+ * running 是正在 build / 落地的议题：不再选，它们改的文件和等人审的议题一样先占上；最多补满 slots 个。
  * Tickets that can start on main and run in parallel, in ascending number order.
  * Skip tickets with open blockers (including PRs opened but not merged), and tickets changing a file also changed by a picked ticket or one under review (pr-open),
  * so on a clash the lower number always goes first, and no second PR touches the same file until the one under review is merged or closed.
@@ -1655,13 +1655,13 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   // slots) runs several times a pass and stands for no scheduling, and recording would overwrite the snapshot the
   // real scheduling pass left — the same reading as lastQueued.
   const rec = quiet ? undefined : queueRecorder();
-  // 只列一次 picked 的票、在本地按标签分成 candidates / waiting（#524）：按标签的列表接口有延迟，两次列票
-  // 会看到同一张票的不同标签状态，「等人审的它」把「候选的它」挡住。同一份列表分组后两边视图一致。
+  // 只列一次 picked 的议题、在本地按标签分成 candidates / waiting（#524）：按标签的列表接口有延迟，两次列议题
+  // 会看到同一个议题的不同标签状态，「等人审的它」把「候选的它」挡住。同一份列表分组后两边视图一致。
   // List the picked tickets once and split them locally into candidates / waiting (#524): the label-based listing
   // lags, and two listings could see the same ticket with different labels, making "itself under review" block
   // "itself as a candidate". Grouping one listing keeps both sides consistent.
   const { candidates, waiting } = splitPicked(listIssues([LABEL.picked]), LABEL);
-  // 等人审的 PR 还没合进 main：它们改的文件先占上，免得新票在旧 main 上改同一个文件，两个 PR 互相冲突。
+  // 等人审的 PR 还没合进 main：它们改的文件先占上，免得新议题在旧 main 上改同一个文件，两个 PR 互相冲突。
   // PRs under review aren't in main yet: claim their files first, so a new ticket doesn't change the same file on an old main and make the two PRs conflict.
   const taken = new Map<string, number>();
   const awaitingReview = new Set<number>();
@@ -1669,17 +1669,17 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     awaitingReview.add(w.number);
     for (const f of changedFiles(w.body, APPEND_ONLY).files) if (!taken.has(f)) taken.set(f, w.number);
   }
-  // 带 merging 的票（上次运行在等检查 / 合并时被中断，由 resumeMerging 接着做）和正在做的票一样占着文件、不重新开工。
+  // 带 merging 的议题（上次运行在等检查 / 合并时被中断，由 resumeMerging 接着做）和正在做的议题一样占着文件、不重新开工。
   // Tickets labelled merging (interrupted last run while waiting for checks / merging; resumeMerging picks them up) claim files like running ones and aren't started again.
   const merging = (c: ListedIssue) => c.labels.includes(LABEL.merging);
   for (const r of candidates.filter((c) => running.has(String(c.number)) || merging(c))) {
-    rec?.running(String(r.number)); // 占着空位的票进快照（#687） / tickets holding a slot go into the snapshot (#687)
+    rec?.running(String(r.number)); // 占着空位的议题进快照（#687） / tickets holding a slot go into the snapshot (#687)
     for (const f of changedFiles(r.body, APPEND_ONLY).files) if (!taken.has(f)) taken.set(f, r.number);
   }
-  // 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016）：目标不是 base 的票，被依赖票的合并提交
-  // 不是 <remote>/<目标> 也不是 <remote>/<base> 的祖先时，它的改动在本票的分支上看不到，不开工。到这里
-  // 依赖都已关闭（judgeQueue 的逐票判定先按缺失 / 未关过滤过），问的只是「合在了哪条分支」。目标是 base 的
-  // 票完全不进这里：不调 forge、不跑 git，老场景零变化。
+  // 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016）：目标不是 base 的议题，被依赖议题的合并提交
+  // 不是 <remote>/<目标> 也不是 <remote>/<base> 的祖先时，它的改动在本议题的分支上看不到，不开工。到这里
+  // 依赖都已关闭（judgeQueue 的逐个议题判定先按缺失 / 未关过滤过），问的只是「合在了哪条分支」。目标是 base 的
+  // 议题完全不进这里：不调 forge、不跑 git，老场景零变化。
   // A dependency counts only when merged onto the same target branch or the baseBranch (#601, ADR 0016): when this
   // ticket targets something other than base and the dependency's merge commit is an ancestor of neither
   // <remote>/<target> nor <remote>/<base>, its changes aren't visible on this ticket's branch and it doesn't start.
@@ -1703,7 +1703,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     for (const n of blockersOf(c.body)) {
       const found = blockerPr(n);
       if (!found.ok) {
-        // fail-closed：查不到就当不满足、这一轮跳过本票，只打日志不打 stuck（出错不缓存，下轮重试）。
+        // fail-closed：查不到就当不满足、这一轮跳过本议题，只打日志不打 stuck（出错不缓存，下轮重试）。
         // Fail-closed: an unreadable dependency counts as unsatisfied and skips this ticket this pass — log only,
         // no stuck label (errors aren't cached; retried next pass).
         return { kind: "dependencyBranch", blocker: `#${n}`, target }; // 查询失败不带 mergedOn（#687） / the failed lookup omits mergedOn (#687)
@@ -1713,11 +1713,11 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
     }
     return undefined;
   };
-  // 「候选票 → scheduled / skipped + reason」的逐票判定（#912）：搬进 queue-snapshot.ts 的 judgeQueue 纯函数，
-  // 依赖全部经参数注入（forge 查询惰性、有顺序：closed 只查要开工的票、依赖只在目标不是 base 时查——
+  // 「候选议题 → scheduled / skipped + reason」的逐个议题判定（#912）：搬进 queue-snapshot.ts 的 judgeQueue 纯函数，
+  // 依赖全部经参数注入（forge 查询惰性、有顺序：closed 只查要开工的议题、依赖只在目标不是 base 时查——
   // dependencyReason 里兜着，预取会改变 forge 调用次数、还会提前触发 untrusted 的打标签副作用）；plan 只按
   // 判定结果打原有日志、执行副作用（stuckOnMissing / waitingOn / markStuck）并喂给 queueRecorder。fallback /
-  // 没认出文件的两条 ⚠ 不是跳过、不进快照，由 files 回调在判定途中打。被 allowed（only 范围）排除的票不进
+  // 没认出文件的两条 ⚠ 不是跳过、不进快照，由 files 回调在判定途中打。被 allowed（only 范围）排除的议题不进
   // 快照，照旧在这里先滤掉。
   // The per-ticket "candidate → scheduled / skipped + reason" judgment (#912) moved into judgeQueue, a pure function
   // in queue-snapshot.ts with every dependency injected (forge lookups are lazy and ordered: closed is confirmed only
@@ -1761,8 +1761,8 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   for (const v of verdicts) {
     const n = String(v.issue.number);
     if (v.state === "scheduled") {
-      rec?.schedule(n); // 开工的票进快照（#687） / the ticket about to start goes into the snapshot (#687)
-      // 已有外部 PR（`Closes` 了这张票）时在它的分支上接着改；否则照旧用自己的分支。
+      rec?.schedule(n); // 开工的议题进快照（#687） / the ticket about to start goes into the snapshot (#687)
+      // 已有外部 PR（`Closes` 了这个议题）时在它的分支上接着改；否则照旧用自己的分支。
       // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
       const pr = prFor(n);
       const branch = pr && !pr.branch.startsWith("sandcastle/") ? pr.branch : ownBranch(n);
@@ -1804,10 +1804,10 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
         break;
       }
       case "closed":
-        log(t(`  跳过 #${n}：票其实已关闭（列表滞后）`, `  Skipping #${n}: it is already closed (stale listing)`));
+        log(t(`  跳过 #${n}：议题其实已关闭（列表滞后）`, `  Skipping #${n}: it is already closed (stale listing)`));
         break;
       case "targetBranch": {
-        // 目标分支解析抛错（多个 branch: 标签、名字不合法）只影响这张票：打 stuck 交给人，不让整轮调度挂掉。
+        // 目标分支解析抛错（多个 branch: 标签、名字不合法）只影响这个议题：打 stuck 交给人，不让整轮调度挂掉。
         // quiet 时不打，同上面缺 blocker 的处理。 / A throwing target-branch resolution (several branch: labels, an
         // illegal name) affects only this ticket: mark it stuck for a human instead of taking down the whole scheduling
         // pass. Not marked when quiet, like the missing-blocker case above.
@@ -1828,7 +1828,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
         // mergedOn 收进 const：属性收窄带不进闭包。 / mergedOn goes into a const: property narrowing doesn't carry into closures.
         const mergedOn = reason.mergedOn;
         log(t(
-          `  跳过 #${n}：依赖 ${blocker} 合在 \`${mergedOn}\`，本票目标是 \`${target}\``,
+          `  跳过 #${n}：依赖 ${blocker} 合在 \`${mergedOn}\`，本议题目标是 \`${target}\``,
           `  Skipping #${n}: dependency ${blocker} merged into \`${mergedOn}\` while this ticket targets \`${target}\``,
         ));
         if (!quiet) {
@@ -1839,7 +1839,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
       }
     }
   }
-  // 队列快照（#395）：非 quiet 的调度调用把没在跑、没开工的候选票号留给指标文件；prep 里那次 quiet 调用只探
+  // 队列快照（#395）：非 quiet 的调度调用把没在跑、没开工的候选议题号留给指标文件；prep 里那次 quiet 调用只探
   // 剩余空位、不代表一次调度，不更新它。
   // The queue snapshot (#395): the non-quiet scheduling call leaves the candidates neither running nor started for the
   // metrics files; the quiet call inside prep only probes the remaining slots, stands for no scheduling pass, and doesn't update it.
@@ -1865,7 +1865,7 @@ const peakContext = (...runs: ({ readonly iterations: readonly sandcastle.Iterat
   );
 
 /**
- * 票能放行的受保护路径：指引里的 `- **Protected**` 项，且票带 allow-protected 标签、标签是有写权限的人（不是 agent）打的（验收 H2）。
+ * 议题能放行的受保护路径：指引里的 `- **Protected**` 项，且议题带 allow-protected 标签、标签是有写权限的人（不是 agent）打的（验收 H2）。
  * 查标签是谁打的出错，或 forge 查不了，都按没确认处理（fail-closed）；没确认的项放进 protectedPending，留 PR 时提示。
  * The protected paths a ticket may change: the guide's `- **Protected**` entries, provided the ticket carries the allow-protected label applied by
  * someone with write access (not the agent) (acceptance H2). An error looking up who applied it, or a forge that can't tell, counts as unconfirmed
@@ -1888,19 +1888,19 @@ const protectedGrant = (issue: { number: number; body: string; labels: readonly 
 };
 
 /**
- * browserCheck：票正文有没有 `- **Browser check**`（plan 时设；resume 构造的不带，那条路不走 land）。
- * reviewed：票带 sandcastle:reviewed（#49，plan 时设）；build 打 / 去这个标签时同步改它，retryTransient 重跑 build 时看得到。
- * estimate：票的预估大小（#781 的 ticketEstimate，plan 时从正文算），implement 的用量记录带上它做拆票校准（#768）；resume 构造的不带，那路的 implement 记录不写这个字段。
+ * browserCheck：议题正文有没有 `- **Browser check**`（plan 时设；resume 构造的不带，那条路不走 land）。
+ * reviewed：议题带 sandcastle:reviewed（#49，plan 时设）；build 打 / 去这个标签时同步改它，retryTransient 重跑 build 时看得到。
+ * estimate：议题的预估大小（#781 的 ticketEstimate，plan 时从正文算），implement 的用量记录带上它做拆议题校准（#768）；resume 构造的不带，那路的 implement 记录不写这个字段。
  * browserCheck: whether the ticket body has `- **Browser check**` (set by plan; the ones built on resume lack it, and that path doesn't go through land).
  * reviewed: the ticket is labelled sandcastle:reviewed (#49, set by plan); build updates it when adding / removing the label so a retryTransient rerun of build sees it.
  * estimate: the ticket's size estimate (#781's ticketEstimate, computed from the body by plan), carried on implement's usage records for split calibration (#768); resume-built ones lack it, so their implement records carry no such field.
- * allowProtected：票实现指引里 `- **Protected**` 允许改、且有人用 allow-protected 标签确认过的受保护路径（protected-paths.ts 的 grantedProtected，#76、验收 H2）；plan 和恢复路径从票正文取，缺省（如外部 PR）按 [] 处理，命中全挡。
+ * allowProtected：议题实现指引里 `- **Protected**` 允许改、且有人用 allow-protected 标签确认过的受保护路径（protected-paths.ts 的 grantedProtected，#76、验收 H2）；plan 和恢复路径从议题正文取，缺省（如外部 PR）按 [] 处理，命中全挡。
  * allowProtected: protected paths the ticket's implementation guide allows via `- **Protected**` and a human confirmed with the allow-protected label (grantedProtected in protected-paths.ts, #76, acceptance H2); plan and the resume path read it from the ticket body, and when absent (e.g. external PRs) it's treated as [], so every hit blocks.
  * protectedPending：指引列了、但没人用 allow-protected 标签确认的放行项（验收 H2），只用来在留 PR 时提示。
  * protectedPending: entries the guide lists but nobody confirmed with the allow-protected label (acceptance H2), used only for the leave-for-human hint.
- * afterMainFix：票带 sandcastle:waiting-main（#86），是 main-broken 修好后的恢复：强制 rebase、重跑门槛后合并，waiting-main 留到结果出来再去（#119）。
+ * afterMainFix：议题带 sandcastle:waiting-main（#86），是 main-broken 修好后的恢复：强制 rebase、重跑门槛后合并，waiting-main 留到结果出来再去（#119）。
  * afterMainFix: the ticket carries sandcastle:waiting-main (#86), a resume after main-broken was fixed: a forced rebase reruns the gate before merging, and waiting-main comes off only once the outcome is in (#119).
- * target：票要合进的目标分支（#592、ADR 0016；plan 和恢复 merging 的循环用 resolveTargetBranch 解析，解析抛错的票
+ * target：议题要合进的目标分支（#592、ADR 0016；plan 和恢复 merging 的循环用 resolveTargetBranch 解析，解析抛错的议题
  * 打 stuck 不开工）。等于 baseBranch 时一切照旧；工作分支从它切、PR 的 base、rebase / 冲突 / 「没有改动」判断都对它做。
  * target: the branch this ticket merges into (#592, ADR 0016; plan and the merging-resume loop resolve it with
  * resolveTargetBranch — a throwing resolution marks the ticket stuck instead of starting it). Equal to baseBranch keeps
@@ -1911,10 +1911,10 @@ type Issue = { id: string; title: string; branch: string; target: string; browse
 
 const ownBranch = (issueId: string | number) => `sandcastle/issue-${issueId}`;
 
-/** 票目标分支的远端跟踪 ref（`<remote>/<target>`，#592）：工作分支从它切、门槛前 rebase 也对它做。 / The target branch's remote-tracking ref (`<remote>/<target>`, #592): the work branch is cut from it and the pre-gate rebase faces it. */
+/** 议题目标分支的远端跟踪 ref（`<remote>/<target>`，#592）：工作分支从它切、门槛前 rebase 也对它做。 / The target branch's remote-tracking ref (`<remote>/<target>`, #592): the work branch is cut from it and the pre-gate rebase faces it. */
 const targetRef = (issue: Issue) => `${REMOTE}/${issue.target}`;
 /**
- * 外部 PR：别人（其他 agent、人）开的、`Closes` 了这张票的 PR，分支不是 `sandcastle/` 开头。
+ * 外部 PR：别人（其他 agent、人）开的、`Closes` 了这个议题的 PR，分支不是 `sandcastle/` 开头。
  * Sandcastle 在它的分支上接着改，但只做普通 push：不 force、不 rebase、不合并、不删分支，合并留给人。
  * External PR: a PR opened by someone else (another agent, a person) that `Closes` this ticket, with a branch not starting with `sandcastle/`.
  * Sandcastle continues on its branch but only with plain pushes: no force, no rebase, no merge, no branch deletion; merging is left to a human.
@@ -1937,7 +1937,7 @@ const branchCommits = (issue: Issue): string[] => {
 
 /**
  * 会话上限的 stuck（再 prep 后仍没做完、外部 PR 超限）通知的「需要你做」段：分支链接 + 已有提交 + 通用重来
- * 办法（#670）。链接从票链接推导：Forge 接口没有 branchUrl，`src/forges/*` 在受保护路径里不能加方法。
+ * 办法（#670）。链接从议题链接推导：Forge 接口没有 branchUrl，`src/forges/*` 在受保护路径里不能加方法。
  * The "what you need to do" section for a session-limit stuck (still unfinished after a re-prep, or over the limit
  * on an external PR): the branch link, the commits already there, and the generic rerun note (#670). The link is
  * derived from the ticket link: the Forge interface has no branchUrl, and src/forges/* is on the protected paths.
@@ -1959,7 +1959,7 @@ function pushBranch(issue: Issue) {
 }
 
 /**
- * 这张票的 open PR：先按 issue 关联（PR 正文的关闭写法），同时有自己的分支时用自己的；
+ * 这个议题的 open PR：先按 issue 关联（PR 正文的关闭写法），同时有自己的分支时用自己的；
  * 关联里只有一个本仓库的外部 PR 时用它；有多个外部 PR 时不猜，返回 null 并打日志。
  * 关联查不到（接口出错、没有关联）时退回按分支名 `sandcastle/issue-n` 查。
  * fork 来的 PR 一律排除：接手的分支都在本仓库，推分支的人必然有写权限，所以外部 PR 不用另查作者（#80）。
@@ -1991,10 +1991,10 @@ function prFor(issueId: string | number): ForgePr | null {
 }
 
 /**
- * 被依赖票（已关闭）的改动落到哪了：先查自己分支上已合并的 PR（#600 的 mergeCommit 就从这里来），没有再从
+ * 被依赖议题（已关闭）的改动落到哪了：先查自己分支上已合并的 PR（#600 的 mergeCommit 就从这里来），没有再从
  * issue 关联的 PR 里找第一个已合并、带合并提交的（照 prFor 的过滤，fork 不算）；都没有时 null（手动关闭、没有
- * 代码——按老行为算落地）。结果按票号缓存进 blockerPrCache（plan 一轮跑两次）。forge 出错返回 { ok: false }，
- * 由调用方把这张票当作不满足、这一轮跳过（fail-closed，下轮重试），出错不写缓存。viewPr 返回 null 也算 forge
+ * 代码——按老行为算落地）。结果按议题号缓存进 blockerPrCache（plan 一轮跑两次）。forge 出错返回 { ok: false }，
+ * 由调用方把这个议题当作不满足、这一轮跳过（fail-closed，下轮重试），出错不写缓存。viewPr 返回 null 也算 forge
  * 出错（它按约定出错不抛、只返回 null）：自己分支有号却读成 null 时不再去查关联 PR，关联 PR 里有一个读成 null
  * 也整体算出错——判断在 pickBlockerPr。
  * Where a (closed) dependency's changes landed: first the PR merged from its own branch (where #600's mergeCommit
@@ -2130,7 +2130,7 @@ async function pushAndOpenPr(issue: Issue, notes: PrNotes, shots: string[]): Pro
 }
 
 /**
- * 记一条票上失败事件（S09b，#274 各出口共用）：回读本地交付状态补 delivery / attempt / 产物引用，耗时没给就按交付开始推；
+ * 记一条议题上失败事件（S09b，#274 各出口共用）：回读本地交付状态补 delivery / attempt / 产物引用，耗时没给就按交付开始推；
  * 阶段用调用方给的（这条出口发生在哪，调用方最清楚）。state 传已读到的（gate 的钩子，null 表示 knowingly 没有），
  * undefined 才自己回读。读状态等出错整条吞掉——事件只观测，绝不能影响控制流。
  * Record one ticket's failure event (shared by every exit, S09b #274): the local delivery state fills in delivery / attempt /
@@ -2186,7 +2186,7 @@ function recordIssueFailure(
 }
 
 /**
- * 认证失效记一条 credential 事件（S09b，#274）：onAuthDown 本身没有票号、不改签名，两个调用点（build 的
+ * 认证失效记一条 credential 事件（S09b，#274）：onAuthDown 本身没有议题号、不改签名，两个调用点（build 的
  * untilAuthRecovered、prep 的 catch）各自包一层。#62 定了凭据失效只写终端、不发通知，这里也不带 notify。
  * Record a credential event on an auth outage (S09b, #274): onAuthDown itself carries no ticket id and keeps its signature,
  * so both call sites (build's untilAuthRecovered and prep's catch) wrap it. #62 decided dead credentials only go to the
@@ -2202,14 +2202,14 @@ function leaveForHuman(issue: Issue, pr: string, reason: string, event: { phase:
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。action 是「需要你做」段（#669），由调用方按出口拼好传入，只进通知。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts). action is the "what you need to do" section (#669), assembled per exit by the caller and sent to the notification only.
   void notifier({ event: "leftForHuman", issue: issue.id, url: forge.issueUrl?.(issue.id), reason, action });
   // 留给人的出口记一条失败事件（S09b，#274）：策略阻断（受保护路径、浏览器验收、reviewer 要求人审 #864）由调用方传
-  // 显式 policy（必要时带固定英文 reason，#394）；已经写过同一次失败事件的调用点传 null，一条失败只记一条（本票 decided 评论）。
+  // 显式 policy（必要时带固定英文 reason，#394）；已经写过同一次失败事件的调用点传 null，一条失败只记一条（本议题 decided 评论）。
   // The leave-for-human exit appends one failure event (S09b, #274): policy blocks (protected paths, the browser check, a
   // reviewer-requested human review #864) come in as an explicit policy from the caller (with a fixed English reason when
   // one applies, #394); call sites that already recorded this same failure pass null — one failure, one event (this ticket's decided comment).
   if (event !== null) recordIssueFailure(reason, { issue: issue.id, phase: event.phase, class: event.class, reason: event.reason, notify: "leftForHuman" });
 }
 
-/** 「需要你做」段里的 PR 链接（#669）：从票链接改写（leave-action.ts 的 prLink）；issueUrl 有缓存，各出口现取不贵。 / The PR link for the "what you need to do" section (#669): rewritten from the ticket link (prLink in leave-action.ts); issueUrl is cached, so per-exit calls are cheap. */
+/** 「需要你做」段里的 PR 链接（#669）：从议题链接改写（leave-action.ts 的 prLink）；issueUrl 有缓存，各出口现取不贵。 / The PR link for the "what you need to do" section (#669): rewritten from the ticket link (prLink in leave-action.ts); issueUrl is cached, so per-exit calls are cheap. */
 const actionPrLink = (issue: Issue, pr: string): string => prLink(forge.issueUrl?.(issue.id), issue.id, pr);
 
 /**
@@ -2238,13 +2238,13 @@ function landOnceFor(issueId: string, pr: string): LandOnce {
 }
 
 /**
- * agent 代拍板过的票：打 sandcastle:decided，把那些评论贴到 PR 上，人事后确认。平台出错只警告，不影响落地。
+ * agent 代拍板过的议题：打 sandcastle:decided，把那些评论贴到 PR 上，人事后确认。平台出错只警告，不影响落地。
  * 标记只认宿主机和 agent 身份写的（decidedBodies），别人冒写的贴不上 PR（#189）。
  * Tickets where the agent made decisions: label sandcastle:decided and copy those comments to the PR for a human to confirm later. Forge errors only warn and don't block landing.
  * The marker honours only the host's and the agent's identities (decidedBodies); ones forged by anyone else don't reach the PR (#189).
  */
 function reportDecisions(issueId: string, pr: string, once: LandOnce) {
-  // 落地重跑（#868）时已经贴过就整段跳过，不再读票评论。 / On a landing rerun (#868) skip the whole thing once posted, without rereading the ticket's comments.
+  // 落地重跑（#868）时已经贴过就整段跳过，不再读议题评论。 / On a landing rerun (#868) skip the whole thing once posted, without rereading the ticket's comments.
   if (landPosted(once.bodies, landPostedMarks, "decisions", once.delivery)) return;
   const r = attempt(() => decidedBodies(forge.issueComments(issueId)));
   if (!r.ok) return console.warn(t(`  ⚠ 读 #${issueId} 的代拍板评论失败：`, `  ⚠ Reading #${issueId}'s decision comments failed: `) + r.out.slice(0, 200));
@@ -2264,7 +2264,7 @@ function reportDecisions(issueId: string, pr: string, once: LandOnce) {
  * 且 forge 支持 commentIssueAs（GitHub）时用 agent token 发——decidedBodies 认 agent 身份，正文不用转义；
  * 否则（没配 agentApp、GitLab 没有 commentIssueAs、取 token 失败）退回宿主机身份 commentIssue，正文里的
  * `<!--` 一律转义（decidedComment 的 escape），免得被当成宿主机写的标记（#189）。每次发送包 attempt、
- * 失败只记日志，不让 review 失败——评论没发出去最多少一条代拍板记录，落地时 reportDecisions 只认票上已有的。
+ * 失败只记日志，不让 review 失败——评论没发出去最多少一条代拍板记录，落地时 reportDecisions 只认议题上已有的。
  * Proxy-post the review session's decision blocks as issue comments (#268 decision 1-a, ADR 0010's exception):
  * review no longer writes to the forge itself; after each review round the `<decided>…</decided>` blocks from stdout
  * (src/review-decided.ts) are posted one by one. With agentApp configured and a forge supporting commentIssueAs
@@ -2298,9 +2298,9 @@ async function postDecided(issueId: string, stdout: string) {
 }
 
 /**
- * review / re-review 会话注入的票上下文（#268 之三）：以宿主机身份读本票、评论、PR 意见和引用的票，
+ * review / re-review 会话注入的议题上下文（#268 之三）：以宿主机身份读本议题、评论、PR 意见和引用的议题，
  * 拼成 {{TICKET_CONTEXT}} 的 Markdown，会话不再自己调 forge 读。读取和失败的出口都在 review-context.ts 的
- * gatherTicketContext（每次读取单独 try/catch，失败一行终端警告加一条 errors.log；本票正文 GraphQL 和 REST
+ * gatherTicketContext（每次读取单独 try/catch，失败一行终端警告加一条 errors.log；本议题正文 GraphQL 和 REST
  * 都读不到时按退避表就地重读，用完仍失败抛 TRANSIENT 认得出的错误、由外层 retryTransient 重跑 build，
  * #675、#925），这里只组装依赖。评论的过滤在 review-context.ts（isTrustedAuthor + 代拍板标记，ADR 0006 / #189）。
  * The ticket context injected into review / re-review sessions (#268 part 3): reads this ticket, its comments, PR
@@ -2343,7 +2343,7 @@ function markStuck(issueId: string, reason: string, event: { phase: string; clas
   // limits all carry at least that (#670).
   void notifier({ event: "stuck", issue: issueId, url: forge.issueUrl?.(issueId), reason, action: action ?? stuckAction({ kind: "retry", stuckLabel: LABEL.stuck }, M) });
   // 打 stuck 的出口记一条失败事件（S09b，#274）；已经写过同一次失败事件的调用点（landTicket rejected、prep 的
-  // 预算 / 时长分支）传 null，一条失败只记一条（本票 decided 评论）。
+  // 预算 / 时长分支）传 null，一条失败只记一条（本议题 decided 评论）。
   // The stuck exit appends one failure event (S09b, #274); call sites that already recorded this same failure
   // (landTicket's rejected branch, prep's budget / timeout branches) pass null — one failure, one event (this ticket's decided comment).
   if (event !== null) recordIssueFailure(reason, { issue: issueId, phase: event.phase, class: event.class, notify: "stuck" });
@@ -2353,10 +2353,10 @@ function markStuck(issueId: string, reason: string, event: { phase: string; clas
 const REVISE_COMMAND = "/sandcastle";
 
 /**
- * 等人审的票：PR 上有晚于分支最新提交的打回信号（`/sandcastle` 开头的评论或 review，或别人点的
+ * 等人审的议题：PR 上有晚于分支最新提交的打回信号（`/sandcastle` 开头的评论或 review，或别人点的
  * Request changes）→ 去掉 issue 的 pr-open，让它回到 plan。比较时间是为了不重复回流：
  * Sandcastle 改完推上新提交后，同一条意见不再算数。
- * 候选不只来自 pr-open 标签列表（索引有延迟，会漏票，#524）：也看开着的 `sandcastle/issue-*` PR 列表，
+ * 候选不只来自 pr-open 标签列表（索引有延迟，会漏议题，#524）：也看开着的 `sandcastle/issue-*` PR 列表，
  * 分组和筛信号在 src/issue-lists.ts；可信作者判断仍在这里（#80）。
  * Tickets under review: a send-back signal on the PR newer than the branch's latest commit (a comment or review starting with `/sandcastle`, or someone else's
  * Request changes) → remove the issue's pr-open so it returns to plan. Comparing times avoids repeated send-backs:
@@ -2366,9 +2366,9 @@ const REVISE_COMMAND = "/sandcastle";
  * trusted-author judgement stays here (#80).
  */
 function reopenRequestedRevisions() {
-  // 候选取三路的并集（#524）：按标签的列表可能漏掉带 pr-open 的票（索引延迟，去掉再加回标签也没用），PR
-  // 列表是另一个索引；PR 路径找到的票必须仍在 picked 列表里（scope 过滤的同一口径，ADR 0014）、且标签带
-  // pr-open，已经回流、去掉了 pr-open 的票才不会每轮重复回流、重复评论。
+  // 候选取三路的并集（#524）：按标签的列表可能漏掉带 pr-open 的议题（索引延迟，去掉再加回标签也没用），PR
+  // 列表是另一个索引；PR 路径找到的议题必须仍在 picked 列表里（scope 过滤的同一口径，ADR 0014）、且标签带
+  // pr-open，已经回流、去掉了 pr-open 的议题才不会每轮重复回流、重复评论。
   // Candidates are the union of three paths (#524): the label-based listing can miss a pr-open ticket (index lag;
   // removing and re-adding the label doesn't help), while the PR listing is a different index; a ticket found via the
   // PR path must still be in the picked listing (the same scope filtering, ADR 0014) and carry pr-open, so a ticket
@@ -2397,7 +2397,7 @@ function reopenRequestedRevisions() {
     if (!allowed(issueId)) continue;
     const pr = prFor(issueId);
     if (!pr) continue;
-    // 只认可信作者的打回：外部用户的 /sandcastle 和 Request changes 不让票回流（#80）。查权限出错只警告，这一轮跳过。
+    // 只认可信作者的打回：外部用户的 /sandcastle 和 Request changes 不让议题回流（#80）。查权限出错只警告，这一轮跳过。
     // Only trusted authors can send a ticket back: outside users' /sandcastle and Request changes don't requeue it (#80). Permission lookup errors only warn and skip this pass.
     // 先按时间筛，只对晚于最新提交的信号查权限；截止时间认 rebase-from 标记（#914），宿主机身份在组装时烧进
     // 去（sendBacksAsHost）。 / Filter by time first, so only signals newer than the latest commit need a permission lookup; the cutoff honours rebase-from markers (#914), with the host identity baked in at assembly (sendBacksAsHost).
@@ -2408,16 +2408,16 @@ function reopenRequestedRevisions() {
       continue;
     }
     if (!sentBack.value) continue;
-    // 列表滞后（#524）：票其实已关闭（宿主机手动合并后索引还报 OPEN）时不回流，免得对已合并的 PR 留言、
+    // 列表滞后（#524）：议题其实已关闭（宿主机手动合并后索引还报 OPEN）时不回流，免得对已合并的 PR 留言、
     // 下一轮又把它当候选。查询出错时 issueState 按 open 处理，行为退回现状。
     // Stale listing (#524): a ticket that is actually closed (the index still says OPEN after a manual merge on the
     // host) isn't requeued, avoiding a comment on a merged PR and a ghost candidate next pass. A failed lookup counts
     // as open in issueState, falling back to today's behaviour.
     if (issueState(issueId) !== "open") {
-      console.log(t(`  ↺ #${issueId} 收到打回信号，但票已关闭（列表滞后），不回流`, `  ↺ #${issueId} has a send-back signal but is already closed (stale listing); not requeued`));
+      console.log(t(`  ↺ #${issueId} 收到打回信号，但议题已关闭（列表滞后），不回流`, `  ↺ #${issueId} has a send-back signal but is already closed (stale listing); not requeued`));
       continue;
     }
-    // 一并去掉 waiting-main：它只表示「其他关卡都过了、只被 main-broken 挡住」，打回后票离开这个状态；
+    // 一并去掉 waiting-main：它只表示「其他关卡都过了、只被 main-broken 挡住」，打回后议题离开这个状态；
     // 残留的话，重新实现后因别的原因留下的 PR 会被 resumeWaitingMain 自动合并（#86）。去 waiting-main 出错只警告。
     // Also remove waiting-main: it only means "every other gate passed; held only by main-broken", and a send-back leaves that state;
     // if it lingered, a PR left for another reason after reimplementing would be auto-merged by resumeWaitingMain (#86). Errors removing waiting-main only warn.
@@ -2432,15 +2432,15 @@ function reopenRequestedRevisions() {
 }
 
 /**
- * main-broken 修好后的恢复（#86，ADR 0007「恢复」）：带 waiting-main + pr-open 的票，没有开着的
+ * main-broken 修好后的恢复（#86，ADR 0007「恢复」）：带 waiting-main + pr-open 的议题，没有开着的
  * main-broken 挡住时自动回到合并流程——打 merging、去 pr-open，交给下面恢复 merging 的循环（同一轮接手），
  * 在 resumeMerging 里强制 rebase、重跑门槛后合并。
- * 标签顺序：先加 merging、再去 pr-open。中途崩了的票同时带两个标签，恢复循环会排除它，但这里的筛选
+ * 标签顺序：先加 merging、再去 pr-open。中途崩了的议题同时带两个标签，恢复循环会排除它，但这里的筛选
  * 不排除 merging，下一轮会把 pr-open 去掉补完；反过来先去 pr-open 的话，崩了会被 plan 重新实现。
  * 打 merging 失败时同理不去 pr-open（shouldRemovePrOpenOnResume），下一轮再试。
  * 恢复前先认领（#405、ADR 0014）：打 merging、去 pr-open 也会被两个进程同时做；没认上就留给持有方，打 merging 失败时释放。
- * 挡不挡按候选自己的目标分支算（mainBrokenHolding，#602、ADR 0016）：branch:A 的 main-broken 票不挡别的分支的恢复。
- * 列 main-broken 票出错、或候选的目标分支算不出（多个 branch: 标签、名字不合法）时这一轮不恢复（fail-closed，和挡住时的判定同口径）。
+ * 挡不挡按候选自己的目标分支算（mainBrokenHolding，#602、ADR 0016）：branch:A 的 main-broken 议题不挡别的分支的恢复。
+ * 列 main-broken 议题出错、或候选的目标分支算不出（多个 branch: 标签、名字不合法）时这一轮不恢复（fail-closed，和挡住时的判定同口径）。
  * The resume after main-broken was fixed (#86, ADR 0007 "Resume"): tickets with waiting-main + pr-open and no open
  * main-broken holding them go back to the merge flow — labelled merging, pr-open removed — and the merging-resume
  * loop below picks them up in the same pass, where resumeMerging forces the rebase and reruns the gate before merging.
@@ -2457,12 +2457,12 @@ function reopenRequestedRevisions() {
 function resumeWaitingMain() {
   const open = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
   if (!open.ok) {
-    console.warn(t(`  ⚠ 查开着的 ${LABEL.mainBroken} 票失败，这一轮不恢复 waiting-main：`, `  ⚠ Listing open ${LABEL.mainBroken} tickets failed; not resuming waiting-main tickets this pass: `) + open.out.slice(0, 200));
+    console.warn(t(`  ⚠ 查开着的 ${LABEL.mainBroken} 议题失败，这一轮不恢复 waiting-main：`, `  ⚠ Listing open ${LABEL.mainBroken} tickets failed; not resuming waiting-main tickets this pass: `) + open.out.slice(0, 200));
     return;
   }
   const candidates = listIssues([LABEL.picked, LABEL.waitingMain, LABEL.prOpen], [LABEL.stuck]);
-  // 逐张候选算目标分支（#602、ADR 0016），再按它筛开着的 main-broken 票（mainBrokenHolding）：branch:A 的票
-  // 不挡别的分支的恢复。算不出目标（多个 branch: 标签、名字不合法）就跳过这张、这一轮不恢复（fail-closed）。
+  // 逐个候选算目标分支（#602、ADR 0016），再按它筛开着的 main-broken 议题（mainBrokenHolding）：branch:A 的议题
+  // 不挡别的分支的恢复。算不出目标（多个 branch: 标签、名字不合法）就跳过这个、这一轮不恢复（fail-closed）。
   // Resolve each candidate's target branch (#602, ADR 0016) and filter the open main-broken tickets by it
   // (mainBrokenHolding): a branch:A ticket doesn't hold resumes onto other branches. An unresolvable target (several
   // branch: labels, an illegal name) skips the ticket for this pass (fail-closed).
@@ -2482,9 +2482,9 @@ function resumeWaitingMain() {
     // claim and recovery there is no release here: the merging-resume loop below calls start on the same pass, whose
     // leading claimTicket short-circuits through the claimed set, and start's finally releases.
     if (!claimTicket(String(n), true)) continue;
-    // 打 merging 失败就不去 pr-open，下一轮再试：否则票只剩 picked，会被 plan 重新实现，带着 waiting-main 留下的新 PR 会被自动合并。
+    // 打 merging 失败就不去 pr-open，下一轮再试：否则议题只剩 picked，会被 plan 重新实现，带着 waiting-main 留下的新 PR 会被自动合并。
     // If adding merging failed, keep pr-open and retry next pass: otherwise plan would reimplement the ticket and a new PR left with waiting-main would be auto-merged.
-    // 这时还要释放认领：票还带 pr-open，下面的 merging 恢复循环捡不到它，不释放的话认领会挂到 TTL 过期。
+    // 这时还要释放认领：议题还带 pr-open，下面的 merging 恢复循环捡不到它，不释放的话认领会挂到 TTL 过期。
     // Release the claim too: the ticket still carries pr-open, so the merging-resume loop below won't pick it up; without a release the claim hangs until the TTL passes.
     if (!shouldRemovePrOpenOnResume(markMerging(String(n), true))) {
       releaseTicket(String(n));
@@ -2497,13 +2497,13 @@ function resumeWaitingMain() {
 }
 
 /**
- * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，默认开）：每轮调度对「有在做票」
+ * 集成分支自动同步 baseBranch（#604、ADR 0016；开关 project.syncBranches，默认开）：每轮调度对「有在做议题」
  * 的集成分支各调一次 syncTargetBranch——落后就合进一个以集成分支为第一父、base 为第二父的合并提交（不是
- * rebase，父票 #585 的要求）并普通推送；有冲突只打警告、不推送，随后开 ready-for-human 票交人解决（#605：
- * 按正文标记在同一分支内去重，列票失败这一轮不开）。同步前先看开着的
- * main-broken 票：base 坏了（或票的目标解析不出来，fail-closed）这一轮不同步，不把已知坏掉的 base 合并进
- * 集成分支（mainBrokenHolding 以 base 为目标筛，同 resumeWaitingMain 的口径）；列票失败同样不同步。
- * 判断不了「有在做票」之外还有哪些集成分支在用，只同步 running 里的目标（其余分支等有票在做时自然同步）。
+ * rebase，父议题 #585 的要求）并普通推送；有冲突只打警告、不推送，随后开 ready-for-human 议题交人解决（#605：
+ * 按正文标记在同一分支内去重，列议题失败这一轮不开）。同步前先看开着的
+ * main-broken 议题：base 坏了（或议题的目标解析不出来，fail-closed）这一轮不同步，不把已知坏掉的 base 合并进
+ * 集成分支（mainBrokenHolding 以 base 为目标筛，同 resumeWaitingMain 的口径）；列议题失败同样不同步。
+ * 判断不了「有在做议题」之外还有哪些集成分支在用，只同步 running 里的目标（其余分支等有议题在做时自然同步）。
  * Auto-sync integration branches with the baseBranch (#604, ADR 0016; the project.syncBranches switch, on by
  * default): every scheduling pass calls syncTargetBranch once per integration branch that has tickets in flight —
  * when behind, a merge commit goes in with the integration branch as the first parent and the base as the second
@@ -2521,11 +2521,11 @@ function syncIntegrationBranches() {
   if (targets.length === 0) return;
   const open = attempt(() => forge.listOpenIssues([LABEL.mainBroken]));
   if (!open.ok) {
-    console.warn(t(`  ⚠ 查开着的 ${LABEL.mainBroken} 票失败，这一轮不同步集成分支：`, `  ⚠ Listing open ${LABEL.mainBroken} tickets failed; not syncing integration branches this pass: `) + open.out.slice(0, 200));
+    console.warn(t(`  ⚠ 查开着的 ${LABEL.mainBroken} 议题失败，这一轮不同步集成分支：`, `  ⚠ Listing open ${LABEL.mainBroken} tickets failed; not syncing integration branches this pass: `) + open.out.slice(0, 200));
     return;
   }
   if (mainBrokenHolding(open.value, BASE_BRANCH, BASE_BRANCH).length > 0) {
-    console.log(t(`  ⏸ ${BASE_BRANCH} 上有开着的 ${LABEL.mainBroken} 票，这一轮不同步集成分支`, `  ⏸ An open ${LABEL.mainBroken} ticket on ${BASE_BRANCH}; not syncing integration branches this pass`));
+    console.log(t(`  ⏸ ${BASE_BRANCH} 上有开着的 ${LABEL.mainBroken} 议题，这一轮不同步集成分支`, `  ⏸ An open ${LABEL.mainBroken} ticket on ${BASE_BRANCH}; not syncing integration branches this pass`));
     return;
   }
   const conflicts: { target: string; files: string[] }[] = [];
@@ -2538,9 +2538,9 @@ function syncIntegrationBranches() {
     } else if (r.status === "failed") console.warn(t(`  ⚠ 同步集成分支 ${target} 失败：`, `  ⚠ Syncing integration branch ${target} failed: `) + (r.warn ?? "").slice(0, 200));
   }
   if (conflicts.length === 0) return;
-  // 冲突的分支这一轮统一开票（列票只做一次，不按分支重复列）：每张开一张 ready-for-human 票，同分支已有
-  // 开着的（按正文标记，人处理时可能先去掉 ready-for-human）不重复开；列票失败这一轮不开（fail-closed，下
-  // 一轮再试）。票不带 Sandcastle / ready-for-agent，不进自动流水线。人关了票但冲突还在时下一轮会再开。
+  // 冲突的分支这一轮统一新建议题（列议题只做一次，不按分支重复列）：每开一个 ready-for-human 议题，同分支已有
+  // 开着的（按正文标记，人处理时可能先去掉 ready-for-human）不重复开；列议题失败这一轮不开（fail-closed，下
+  // 一轮再试）。议题不带 Sandcastle / ready-for-agent，不进自动流水线。人关了议题但冲突还在时下一轮会再开。
   // Conflicting branches are ticketed together here (one listing, not one per branch): each gets a
   // ready-for-human ticket; an open one for the same branch (by the body marker — a human may drop
   // ready-for-human while working on it) means no duplicate; a listing failure opens nothing this pass
@@ -2548,10 +2548,10 @@ function syncIntegrationBranches() {
   // pipeline. If a human closes the ticket while the conflict remains, the next pass opens one again.
   const listed = attempt(() => forge.listOpenIssues([LABEL.syncConflict]));
   if (!listed.ok) {
-    console.warn(t(`  ⚠ 查开着的 ${LABEL.syncConflict} 票失败，这一轮不开同步冲突票：`, `  ⚠ Listing open ${LABEL.syncConflict} tickets failed; not opening sync-conflict tickets this pass: `) + listed.out.slice(0, 200));
+    console.warn(t(`  ⚠ 查开着的 ${LABEL.syncConflict} 议题失败，这一轮不开同步冲突议题：`, `  ⚠ Listing open ${LABEL.syncConflict} tickets failed; not opening sync-conflict tickets this pass: `) + listed.out.slice(0, 200));
     return;
   }
-  // GitHub 建票要求标签先存在，第一次开出来时顺带建（颜色与 doctor 的 LABEL_META 一致）。 / GitHub requires
+  // GitHub 新建议题要求标签先存在，第一次开出来时顺带建（颜色与 doctor 的 LABEL_META 一致）。 / GitHub requires
   // a label to exist before an issue can carry it; created on first use (color matching doctor's LABEL_META).
   attempt(() => forge.ensureLabel(LABEL.syncConflict, "e11d21", M.syncConflictLabelDesc));
   for (const { target, files } of conflicts) {
@@ -2563,19 +2563,19 @@ function syncIntegrationBranches() {
         labels: [LABEL.syncConflict, LABEL.readyForHuman],
       })
     );
-    if (created.ok) console.log(t(`  🧾 集成分支 ${target} 同步冲突已开票：${created.value}`, `  🧾 Opened a sync-conflict ticket for integration branch ${target}: ${created.value}`));
-    else console.warn(t(`  ⚠ 为集成分支 ${target} 开同步冲突票失败：`, `  ⚠ Opening a sync-conflict ticket for integration branch ${target} failed: `) + created.out.slice(0, 200));
+    if (created.ok) console.log(t(`  🧾 集成分支 ${target} 同步冲突已新建议题：${created.value}`, `  🧾 Opened a sync-conflict ticket for integration branch ${target}: ${created.value}`));
+    else console.warn(t(`  ⚠ 为集成分支 ${target} 开同步冲突议题失败：`, `  ⚠ Opening a sync-conflict ticket for integration branch ${target} failed: `) + created.out.slice(0, 200));
   }
 }
 
 /**
- * 门槛里重跑才通过的测试文件：按报错签名去重开票（带 Sandcastle，下次调度自动 prep + 修）。
- * 同签名（同根因落在不同文件）只开一张；已有同签名、或标题 `偶发失败：<文件>` 相同的老票，
- * 就在那张票上追加一次出现记录，不重复开票。只是超时 / 连不上、且同一文件 7 天内第一次出现的，
- * 只记进 FLAKY_FILE、不开票（规则见 guide.ts 的 flakyTriage）。返回票号与只记录的文件，写进 PR 评论。
- * 只被实现门槛的落地调用（source 是票号）；PR 验收的门槛不开票——重跑才过的文件只写进验收报告
+ * 门槛里重跑才通过的测试文件：按报错签名去重新建议题（带 Sandcastle，下次调度自动 prep + 修）。
+ * 同签名（同根因落在不同文件）只开一个；已有同签名、或标题 `偶发失败：<文件>` 相同的老议题，
+ * 就在那个议题上追加一次出现记录，不重复新建议题。只是超时 / 连不上、且同一文件 7 天内第一次出现的，
+ * 只记进 FLAKY_FILE、不新建议题（规则见 guide.ts 的 flakyTriage）。返回议题号与只记录的文件，写进 PR 评论。
+ * 只被实现门槛的落地调用（source 是议题号）；PR 验收的门槛不新建议题——重跑才过的文件只写进验收报告
  * （guide.ts 的 rerunPassedFiles，#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能
- * 让宿主机拿自己的 token 开票）。
+ * 让宿主机拿自己的 token 新建议题）。
  * Test files that passed only on a gate rerun: open tickets deduped by error signature (with Sandcastle, so the next pass preps and fixes them).
  * One ticket per signature (one root cause across files); when an old ticket has the same signature or the title `偶发失败：<file>`,
  * append an occurrence to it instead of opening another. Plain timeouts / connection failures seen for the first time in 7 days for that file
@@ -2604,7 +2604,7 @@ function reportFlaky(source: string, pr: string, gateOutput: string): { tickets:
   const others = [...running.values()].filter((i) => i.id !== source).map((i) => `#${i.id}`);
   const load = loadavg().map((n) => n.toFixed(1)).join(" / ");
   const env = M.flakyEnv(others, load, cpus().length);
-  // 分组、签名标记、标题与已有票的匹配见 guide.ts 的 flakyTickets；开不开票见 flakyTriage；正文见项目配置 texts.flakyIssueBody。
+  // 分组、签名标记、标题与已有议题的匹配见 guide.ts 的 flakyTickets；开不新建议题见 flakyTriage；正文见项目配置 texts.flakyIssueBody。
   // Grouping, signature markers, titles and matching existing tickets: flakyTickets in guide.ts; whether to open: flakyTriage; body: the project's texts.flakyIssueBody.
   let history: FlakySighting[] = [];
   try {
@@ -2616,11 +2616,11 @@ function reportFlaky(source: string, pr: string, gateOutput: string): { tickets:
   if (deferred.length)
     console.log(
       t(
-        `  ⚠ #${source} 门槛偶发超时 / 连接失败，7 天内第一次，只记录不开票：${deferred.join("、")}`,
+        `  ⚠ #${source} 门槛偶发超时 / 连接失败，7 天内第一次，只记录不新建议题：${deferred.join("、")}`,
         `  ⚠ #${source} gate had a flaky timeout / connection failure, the first in 7 days; recorded without a ticket: ${deferred.join(", ")}`,
       ),
     );
-  // 同一文件 7 天内之前的出现（超时类第二次出现才开票，票里列出前几次，方便判断是不是同一个环境时段）
+  // 同一文件 7 天内之前的出现（超时类第二次出现才新建议题，议题里列出前几次，方便判断是不是同一个环境时段）
   // Earlier occurrences of the same file within 7 days (timeouts open a ticket on the second occurrence, and the ticket lists the earlier ones to judge whether it's the same environmental window)
   const prior = (groupFiles: string[]) => {
     const seenAt = history.filter((h) => groupFiles.includes(h.file)).map((h) => M.flakyPriorItem(h.at.slice(0, 16), h.issue, h.file));
@@ -2637,10 +2637,10 @@ function reportFlaky(source: string, pr: string, gateOutput: string): { tickets:
     const id = forge.createIssue({
       title, body: marker ? `${body}\n${marker}` : body, labels: [LABEL.flaky, LABEL.picked, LABEL.readyForAgent],
     });
-    // 同一组的票开了不止一张（两个进程同时开票的竞态，#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、
-    // 评论注明重复；号小的一定留下——两边重新列票拿到同一组号码、算出的「要关的」集合一致（可能都去关同一
-    // 张，失败只警告）。PR 评论只报留下的那张，不指向已关掉的票。列票失败就跳过去重：同组两张票同时开着
-    // 不挡任何合并，下次出现会追加到其中一张上。
+    // 同一组的议题开了不止一个（两个进程同时新建议题的竞态，#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、
+    // 评论注明重复；号小的一定留下——两边重新列议题拿到同一组号码、算出的「要关的」集合一致（可能都去关同一
+    // 一个，失败只警告）。PR 评论只报留下的那个，不指向已关掉的议题。列议题失败就跳过去重：同组两个议题同时开着
+    // 不挡任何合并，下次出现会追加到其中一个上。
     // More than one ticket open for the same group (two processes racing to open one, #405, ADR 0014 decision 3A):
     // re-list, close the higher-numbered ones with a duplicate note; the lowest always survives — both sides re-list
     // the same numbers and compute the same to-close set (they may both close the same one; failures only warn). The
@@ -2654,7 +2654,7 @@ function reportFlaky(source: string, pr: string, gateOutput: string): { tickets:
     const min = group.length ? Math.min(...group) : Number(id);
     for (const n of duplicatesToClose(group)) {
       const close = attempt(() => forge.closeIssue(String(n), M.duplicateOf(String(min))));
-      if (!close.ok) console.warn(t(`  ⚠ 关重复的偶发失败票 #${n} 失败：`, `  ⚠ Closing duplicate flaky ticket #${n} failed: `) + close.out.slice(0, 200));
+      if (!close.ok) console.warn(t(`  ⚠ 关重复的偶发失败议题 #${n} 失败：`, `  ⚠ Closing duplicate flaky ticket #${n} failed: `) + close.out.slice(0, 200));
     }
     return `#${min}`;
   });
@@ -2663,7 +2663,7 @@ function reportFlaky(source: string, pr: string, gateOutput: string): { tickets:
 
 // ---------------------------------------------------------------------------
 // Build one issue inside its own sandbox
-// 在独立沙箱里构建一张票
+// 在独立沙箱里构建一个议题
 // ---------------------------------------------------------------------------
 
 type Sandbox = Awaited<ReturnType<typeof sandcastle.createSandbox>>;
@@ -2674,7 +2674,7 @@ type RunAgent = (phase: Phase, name: string, fn: (agent: sandcastle.AgentProvide
  */
 const budgetK = (n: number) => Math.round(n / 1000) + "k";
 /**
- * 评审的结果，门槛和 PR 正文要用。恢复时（#49）runs 为空，其余来自票上的标记评论。
+ * 评审的结果，门槛和 PR 正文要用。恢复时（#49）runs 为空，其余来自议题上的标记评论。
  * The review's results, used by the gate and the PR body. On resume (#49) runs is empty and the rest comes from the marker comment on the ticket.
  */
 type Reviewed = {
@@ -2699,10 +2699,10 @@ type Reviewed = {
    */
   browserAt?: string;
   /**
-   * verify（浏览器验收）最终有没有通过（ADR 0019，#775）：最后一轮 verifyFailures 为空才是 true，只有页面票有值。
+   * verify（浏览器验收）最终有没有通过（ADR 0019，#775）：最后一轮 verifyFailures 为空才是 true，只有页面议题有值。
    * 会话没收尾（没输出 VERIFIED）时 RESULT.md 可能还是全 ✅，这个缺口 browser-gate 看不到，land 由
    * verifyBlocksMerge 并进浏览器验收的 block。随评审标记落盘；恢复路径从标记读回，老标记没有这个字段时为
-   * undefined，页面票按没通过挡（fail-closed，只写了 Browser check、diff 没命中 pagePaths 的票 browserStale 也不成立）。
+   * undefined，页面议题按没通过挡（fail-closed，只写了 Browser check、diff 没命中 pagePaths 的议题 browserStale 也不成立）。
    * Whether verify (the browser check) finally passed (ADR 0019, #775): true only when the last round's verifyFailures
    * is empty; set for page tickets only. A session that never finished (no VERIFIED output) may still have left an
    * all-✅ RESULT.md — a gap browser-gate can't see — so land merges it into the browser-check block via
@@ -2714,7 +2714,7 @@ type Reviewed = {
 };
 
 async function build(issue: Issue) {
-  // 自家票：开工前把关没有自己提交的旧分支，重置到最新 base（#414，根因与判断顺序见 ticket-branch.ts）；
+  // 自家议题：开工前把关没有自己提交的旧分支，重置到最新 base（#414，根因与判断顺序见 ticket-branch.ts）；
   // 外部 PR 分支照旧只走 syncExternalBranch。
   // Our own ticket: guard the stale branch with no commits of its own before starting, resetting it to the latest
   // base (#414; root cause and check order in ticket-branch.ts); external PR branches keep going through syncExternalBranch only.
@@ -2733,7 +2733,7 @@ async function build(issue: Issue) {
       await gitRemote(["fetch", REMOTE, issue.branch]);
     }
     // Spot 回收续跑（E4b，#516）：上次会话被回收前，ecs.ts 的 checkpoint 已把任务里的提交 fetch 进旁路 ref；
-    // 开工前在这里只快进地提升进票分支（沙箱已关、不会和 syncOut 互踩）。不能快进（分叉，比如第一个会话
+    // 开工前在这里只快进地提升进议题分支（沙箱已关、不会和 syncOut 互踩）。不能快进（分叉，比如第一个会话
     // syncOut 重放换了 SHA）就不覆盖，记警告，旁路 ref 已被 adoptCheckpoint 删掉、不会反复警告。
     // Spot-reclaim resume (E4b, #516): before the last session was reclaimed, ecs.ts's checkpoint had fetched the task's
     // commits into a sidecar ref; adopt them into the ticket branch fast-forward-only right before starting (the sandbox
@@ -2746,7 +2746,7 @@ async function build(issue: Issue) {
     else if (adopted === "diverged")
       console.warn(
         t(
-          `  ⚠ #${issue.id} 的 checkpoint 不能快进到票分支，未覆盖`,
+          `  ⚠ #${issue.id} 的 checkpoint 不能快进到议题分支，未覆盖`,
           `  ⚠ #${issue.id}'s checkpoint cannot fast-forward onto the ticket branch; left it alone`,
         ),
       );
@@ -2786,7 +2786,7 @@ async function build(issue: Issue) {
       );
   }
   const { env, tenants } = await testEnv(issue.id);
-  // 单票总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
+  // 单个议题总时长（S03，#206）：一次 build 尝试从建沙箱算起（撞限额等重置、临时错误重跑都是新的一次），到门槛跑完；落地在宿主机上做，不算。
   // 超时后 guardSandbox 让这个沙箱上的 run / exec 都以 RunTimeout 拒绝，finally 关沙箱停掉容器。
   // parent 是 cancel 的 controller（S10c，#280）：abort 后这个沙箱上的 run / exec 以 abort 的 reason 拒绝，start 的取消分支收尾。
   // Ticket total (S03, #206): one build attempt, counted from creating the sandbox (waiting out a limit or rerunning on a transient error starts a new one) to the end of the gate; landing happens on the host and isn't counted.
@@ -2799,7 +2799,7 @@ async function build(issue: Issue) {
     const creating = sandcastle.createSandbox({
       branch: issue.branch,
       baseBranch: targetRef(issue),
-      // 建沙箱时带上票号（#545）：ECS 任务打 sandpipe.issue 标签。 / The issue number rides the creation (#545): the ECS task gets the sandpipe.issue tag.
+      // 建沙箱时带上议题号（#545）：ECS 任务打 sandpipe.issue 标签。 / The issue number rides the creation (#545): the ECS task gets the sandpipe.issue tag.
       sandbox: sandboxFor(env, issue.id),
       copyToWorktree,
       timeouts: GIT_SETUP_TIMEOUTS,
@@ -2814,7 +2814,7 @@ async function build(issue: Issue) {
       { stageS: TIMEOUTS.stageS, ticket: ticket.signal },
     );
     // git 准备命令的读配置竞争在里层 guardSandbox 外再原地重试（#852）：guardSandbox 在里层，每次重试有自己的阶段
-    // 超时；票已取消就不重试。 / The git-setup config-read race retries in place outside the inner guardSandbox (#852):
+    // 超时；议题已取消就不重试。 / The git-setup config-read race retries in place outside the inner guardSandbox (#852):
     // guardSandbox sits inside so every retry gets its own stage timeout; a cancelled ticket retries no more.
     // settled（#922 之二，#929）：run 的参数里带着包过的 agent，settledByAgent 据此查 tracker，已输出完成信号的
     // 会话在原地重试判定之前就原样抛出。没包过的 agent（review / verify 等）查不到 tracker，行为不变。
@@ -2898,7 +2898,7 @@ async function build(issue: Issue) {
     } else {
       bumpDelivery({ phase: "gate" });
     }
-    // S08d 强制中断点「review」：评审刚结束（票上已带 reviewed 标记）、门槛还没开；恢复路径（上面 resumed 分支）没有评审，不加。
+    // S08d 强制中断点「review」：评审刚结束（议题上已带 reviewed 标记）、门槛还没开；恢复路径（上面 resumed 分支）没有评审，不加。
     // The S08d forced crash point "review": the review just ended (the ticket already carries the reviewed mark) and the
     // gate hasn't started; the resume path (the resumed branch above) has no review, so it gets no crash point.
     crashIf("review");
@@ -2911,7 +2911,7 @@ async function build(issue: Issue) {
 }
 
 /**
- * 交付开始（S08a，#258，ADR 0009）：按票上的交付标记和本地状态决定续用还是新开（deliveryDecision），新开时在票上写开始标记，
+ * 交付开始（S08a，#258，ADR 0009）：按议题上的交付标记和本地状态决定续用还是新开（deliveryDecision），新开时在议题上写开始标记，
  * 两路都落一份本地交付状态。判断不依赖本地状态：标记读不到按新开、本地状态对不上被忽略，照常跑、不挡 build。
  * Delivery start (S08a, #258, ADR 0009): continue or open anew per the ticket's delivery marks and the local state
  * (deliveryDecision); opening anew posts the start mark on the ticket, and both paths persist a local delivery state.
@@ -2938,9 +2938,9 @@ async function startDelivery(issue: Issue, sandbox: Sandbox, comments: readonly 
     phaseResult: "running",
     baseSha: head,
     headSha: head,
-    // 锁文件哈希按本票 worktree 算（整体验收 E2）：inspect 的环境行能看出锁文件变了。 / Lock hash from this ticket's worktree (acceptance E2): inspect's environment line shows a lockfile change.
+    // 锁文件哈希按本议题 worktree 算（整体验收 E2）：inspect 的环境行能看出锁文件变了。 / Lock hash from this ticket's worktree (acceptance E2): inspect's environment line shows a lockfile change.
     env: { ...runEnv, ...(lockfileHash(sandbox.worktreePath) ? { lockHash: lockfileHash(sandbox.worktreePath) } : {}) },
-    // 本票的租户名（S07c，ADR 0011）：只记录，由交付和尝试追溯到租户；没建租户（没声明服务）就不写这个键，状态文件和以前一样。
+    // 本议题的租户名（S07c，ADR 0011）：只记录，由交付和尝试追溯到租户；没建租户（没声明服务）就不写这个键，状态文件和以前一样。
     // This ticket's tenant names (S07c, ADR 0011): recorded only, so the delivery and attempt trace back to the tenants; without
     // tenants (no services declared) the key isn't written and the state file stays exactly as before.
     ...(services.length > 0 ? { services: [...services] } : {}),
@@ -2997,7 +2997,7 @@ const sandboxHead = async (sandbox: Sandbox) =>
   (await sandbox.exec("git rev-parse HEAD").catch(() => undefined))?.stdout.trim() ?? "";
 
 /**
- * 票相对目标分支（#592，targetRef）改了哪些文件（git diff --name-only，相对仓库根）；取不到时返回 undefined。
+ * 议题相对目标分支（#592，targetRef）改了哪些文件（git diff --name-only，相对仓库根）；取不到时返回 undefined。
  * Files the ticket changed against its target branch (#592, targetRef) (git diff --name-only, relative to the repo root); undefined when it can't be read.
  */
 const ticketDiffFiles = (sandbox: Sandbox, issue: Issue): Promise<string[] | undefined> => diffNames(sandbox, `${targetRef(issue)}...HEAD`);
@@ -3012,7 +3012,7 @@ const diffNames = async (sandbox: Sandbox, range: string): Promise<string[] | un
 };
 
 /**
- * implement 会话开工前注入交接（#807，GLOSSARY「交接」）：取票评论（失败当没有交接）→ 只留宿主机身份 /
+ * implement 会话开工前注入交接（#807，GLOSSARY「交接」）：取议题评论（失败当没有交接）→ 只留宿主机身份 /
  * 可信作者（pickHandoff；viewerLogin 失败只用 agentLogins）→ latestHandoff → 标记里的 head 等于沙箱当前 HEAD
  * 才有效。有效时把截断包裹后的交接 + 相对合并基点的 diff stat 写进沙箱工作区的 `.sandcastle-handoff.md`
  * （不入库：同一次写进 `info/exclude`，老项目没跑 onboard update 也不会被 implementer 的 `git add -A` 提交；
@@ -3063,7 +3063,7 @@ async function writeHandoff(sandbox: Sandbox, issue: Issue): Promise<boolean> {
 }
 
 /**
- * 票带 reviewed 时读票上的标记评论，和 worktree 的 HEAD 比：一致返回评审结果；不一致或读不出来就清掉状态，返回 undefined 正常重做。
+ * 议题带 reviewed 时读议题上的标记评论，和 worktree 的 HEAD 比：一致返回评审结果；不一致或读不出来就清掉状态，返回 undefined 正常重做。
  * When the ticket is labelled reviewed, read its marker comment and compare with the worktree HEAD: return the review results when they match; otherwise clear the state and return undefined to redo normally.
  */
 async function resumeReviewed(issue: Issue, sandbox: Sandbox, comments?: readonly string[]): Promise<Reviewed | undefined> {
@@ -3140,9 +3140,9 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
     implement.stdout += r.stdout;
     implement.completionSignal = r.completionSignal;
   }
-  // 有没有改动看分支本身，不看这次会话的输出（重新准备后父票只剩已完成的部分，收尾时可能不再提交），且按相对合并基点的
+  // 有没有改动看分支本身，不看这次会话的输出（重新准备后父议题只剩已完成的部分，收尾时可能不再提交），且按相对合并基点的
   // 三点 diff 比：只有空提交时 isolated provider 同步回宿主机会丢掉它、本地会开一个空 PR（#377）；复用的分支落后
-  // BASE_REF 时，两点 diff 会把 main 上新进的改动也算成这张票的（#387）。
+  // BASE_REF 时，两点 diff 会把 main 上新进的改动也算成这个议题的（#387）。
   // Whether anything changed is judged from the branch itself, not this session's output (after re-prep the parent may only have finished
   // parts left, and wrapping up may not commit), and via a three-dot diff against the merge base: with only empty commits the isolated
   // provider drops them when syncing back and local would open an empty PR (#377); when a reused branch lags BASE_REF, a two-dot diff
@@ -3152,7 +3152,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   if (outcome !== "done") {
     return { done: false as const, implement, noChange: outcome === "no-change" };
   }
-  // 浏览器验收搬进 verify 会话（ADR 0019，#774）：页面票（票里有 Browser check，或 diff 命中 browser.pagePaths——取不到
+  // 浏览器验收搬进 verify 会话（ADR 0019，#774）：页面议题（议题里有 Browser check，或 diff 命中 browser.pagePaths——取不到
   // diff 也算，fail-closed）在 review 之前起 verify 会话，做截图、RESULT.md 和 e2e 沉淀。verify 不通过（RESULT.md 有
   // ❌ / ⚠ / 「未验」项，或会话没输出 VERIFIED，#775）时把这些项当修改意见开 revise 会话，改完重跑 verify；最多
   // VERIFY_MAX 轮（与评审的 reviseMax 分开计数），用完仍不通过照常往下走，由 browser-gate 加 verify 的最终结论
@@ -3169,7 +3169,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   // 浏览器验收在 verify 里做：记下 verify 结束时的 HEAD，之后 revise / fix 改了页面就判截图过期（#58）。由编排器记，不靠 agent 写。
   // The browser check happens in verify: record HEAD when verify ends, so pages changed later by revise / fix mark the screenshots stale (#58). Recorded by the orchestrator, not the agent.
   let browserAt: string | undefined;
-  // verify 的 revise 轮数（页面票整个生命周期内只增不减，评审打回后重跑 verify 不重置）和会话序号（名字要唯一）。
+  // verify 的 revise 轮数（页面议题整个生命周期内只增不减，评审打回后重跑 verify 不重置）和会话序号（名字要唯一）。
   // The verify revise rounds (only ever incremented over the page ticket's lifetime; a verify rerun after a review send-back doesn't reset it) and the session counter (names must stay unique).
   let verifyRounds = 0;
   let verifyRuns = 0;
@@ -3239,7 +3239,7 @@ async function implementAndReview(issue: Issue, sandbox: Sandbox, run: RunAgent,
   // 会话结束后把 stdout 里的代拍板块代发成 issue 评论（#268 决定 1-a）：首轮和每次 revise 后的轮次都经过这里。
   // After the session, the decision blocks in stdout are proxy-posted as issue comments (#268 decision 1-a): the first round and every post-revise round go through here.
   const runReview = async (round: number) => {
-    // 票上下文在起会话前读（gatherTicketContext 现在是异步的，#925）：本票正文读不到会在这里抛 transient，
+    // 议题上下文在起会话前读（gatherTicketContext 现在是异步的，#925）：本议题正文读不到会在这里抛 transient，
     // 交给外层 retryTransient 重跑整个 build，评审不带着「读取失败」开跑。
     // The ticket context is read before the session starts (gatherTicketContext is now async, #925): an unreadable
     // body throws a transient error here, for the outer retryTransient to rerun the whole build — the review never
@@ -3311,7 +3311,7 @@ async function reReviewSession(issue: Issue, sandbox: Sandbox, run: RunAgent, ki
   // 复审前后各取一次沙箱 HEAD：复审会话提交了改动或取不到 HEAD 就按不通过（#72）。只用 sandbox.exec，rebase 路径这时宿主机锁是放开的。
   // Read the sandbox HEAD before and after: if the re-review committed, or HEAD is unreadable, it fails (#72). sandbox.exec only, since on the rebase path the host lock is released here.
   const reBefore = await sandboxHead(sandbox);
-  // 票上下文在起会话前读（#925，理由同 runReview）：读不到抛 transient，交给外层 retryTransient。
+  // 议题上下文在起会话前读（#925，理由同 runReview）：读不到抛 transient，交给外层 retryTransient。
   // The ticket context is read before the session starts (#925, same reason as runReview): an unreadable body throws
   // a transient error for the outer retryTransient.
   const ticketCtx = await ticketContext(issue.id);
@@ -3515,9 +3515,9 @@ const rebasePushDeps = (branch: string): RebasePushDeps => ({
 });
 
 /**
- * 调用方持有宿主机锁（withHost）。开沙箱、rebase、跑门槛这段放开锁（和 build 一样只动本票的分支与 worktree；
- * 这张票还在 running 里，它改的文件不会被新票占用；票没关，清理不会删它的 worktree），push 与合并前再拿回锁。
- * 放开期间别的票可能先合进 main：这里的合并会失败，按原有路径留 PR。
+ * 调用方持有宿主机锁（withHost）。开沙箱、rebase、跑门槛这段放开锁（和 build 一样只动本议题的分支与 worktree；
+ * 这个议题还在 running 里，它改的文件不会被新议题占用；议题没关，清理不会删它的 worktree），push 与合并前再拿回锁。
+ * 放开期间别的议题可能先合进 main：这里的合并会失败，按原有路径留 PR。
  * The caller holds the host lock (withHost). Opening the sandbox, rebasing and running the gate happen with the lock released (like build, touching only this ticket's branch and worktree;
  * the ticket is still in running, so its files can't be claimed by new tickets; the ticket isn't closed, so cleanup won't remove its worktree); the lock is retaken before push and merge.
  * Meanwhile other tickets may merge into main first: then this merge fails and the PR is left open as usual.
@@ -3528,7 +3528,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
   let opened: Awaited<ReturnType<typeof sandcastle.createSandbox>> | undefined;
   let tenants: Tenant[] = [];
   try {
-    // 建租户挪到 release 之后、try 之内：不占宿主机锁（建租户只动共享容器，不动本票的分支和 worktree），
+    // 建租户挪到 release 之后、try 之内：不占宿主机锁（建租户只动共享容器，不动本议题的分支和 worktree），
     // 失败时 finally 照样把已建好的删掉（createTenants 自己还会逆序回滚）。
     // Tenant creation moves after release and inside the try: it holds no host lock (tenants touch only the shared
     // containers, not this ticket's branch or worktree), and on failure the finally still drops whatever got created
@@ -3541,9 +3541,9 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, services: [...(local.services ?? []), ...tenants.map((tn) => tn.name)] });
     await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
-    // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。建沙箱带票号（#545），同 build 路径。
+    // 解冲突的 rebase 会话也受阶段时长限制（S03，#206）。建沙箱带议题号（#545），同 build 路径。
     // The conflict-resolving rebase session is bound by the stage limit too (S03, #206). The creation carries the issue number (#545), same as the build path.
-    // git 准备命令的读配置竞争原地重试（#852）；票已取消就不再原地重试（#863 补上 stop，同 build）。超时统一 30 秒（#863）。
+    // git 准备命令的读配置竞争原地重试（#852）；议题已取消就不再原地重试（#863 补上 stop，同 build）。超时统一 30 秒（#863）。
     // The git-setup config-read race retries in place (#852); a cancelled ticket stops the in-place retries too (#863 adds stop, same as build). The timeout is a uniform 30s (#863).
     const sandbox = withGitSetupRetry(guardSandbox(await sandcastle.createSandbox({ branch: issue.branch, baseBranch: targetRef(issue), sandbox: sandboxFor(env, issue.id), copyToWorktree, timeouts: GIT_SETUP_TIMEOUTS }), { stageS: TIMEOUTS.stageS }), { stop: () => cancels.get(issue.id)?.signal.aborted === true });
     opened = sandbox;
@@ -3562,7 +3562,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     const oldHead = await sandboxHead(sandbox);
     const mergeBase = await sandbox.exec(`git merge-base ${targetRef(issue)} HEAD`).catch(() => undefined);
     const oldBase = mergeBase?.exitCode === 0 ? mergeBase.stdout.trim() : "";
-    // rebase 前改了哪些文件：解冲突后只补报新出现的票放行命中，rebase 前的已在 PR 里标过（#76）。只在票有放行项时取。
+    // rebase 前改了哪些文件：解冲突后只补报新出现的议题放行命中，rebase 前的已在 PR 里标过（#76）。只在议题有放行项时取。
     // Which files changed before the rebase: after conflict resolution only newly appearing ticket-allowed hits are reported, the earlier ones are already flagged in the PR (#76). Only read when the ticket has allowed entries.
     // 也用来判断解冲突有没有改到页面（#58）：配了 pagePaths 且有浏览器验收时取。
     // Also used to judge whether conflict resolution touched pages (#58): read when pagePaths is set and the browser check is configured.
@@ -3655,7 +3655,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
     // 不起 agent 的快速路径不查：diff 的文件集合没变，land 已查过（docs/adr/0003-protected-paths.md）。
     // With protected paths configured: resolving conflicts may touch new files, so re-read the diff in the sandbox and check again before pushing; an unreadable diff counts as a hit (fail-closed).
     // The fast path without an agent isn't checked: the set of changed files is unchanged and land already checked it (docs/adr/0003-protected-paths.md).
-    // 票放行的命中不挡，但 rebase 前没有的那些在 push 后补一条 PR 评论（#76）。
+    // 议题放行的命中不挡，但 rebase 前没有的那些在 push 后补一条 PR 评论（#76）。
     // Ticket-allowed hits don't block, but the ones not there before the rebase get a PR comment after the push (#76).
     let allowedAfterRebase: string | undefined;
     let changedAfter: string[] | undefined;
@@ -3708,7 +3708,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
       const r = attempt(() => forge.commentPr(pr, M.protectedAllowedAfterRebase(allowedAfterRebase!)));
       if (!r.ok) console.warn(t(`  ⚠ #${issue.id} rebase 后受保护路径的评论没发出去：${r.out}`, `  ⚠ #${issue.id}: couldn't post the post-rebase protected-path comment: ${r.out}`));
     }
-    // 等检查前先关沙箱、清测试库：等的时候空位已让出，新开的票不该和这张票的资源同时占着。
+    // 等检查前先关沙箱、清测试库：等的时候空位已让出，新开的议题不该和这个议题的资源同时占着。
     // Close the sandbox and drop test resources before waiting for checks: the slot is freed meanwhile, so a newly started ticket shouldn't overlap this ticket's resources.
     if (opened) {
       await closeQuietly(issue.id, () => opened!.close());
@@ -3735,7 +3735,7 @@ async function rebaseAndMerge(issue: Issue, pr: string, host: HostGap, merge = t
 }
 
 // ---------------------------------------------------------------------------
-// 用量限额：等到重置后接着跑，不当成票的失败
+// 用量限额：等到重置后接着跑，不当成议题的失败
 // Usage limits: wait for the reset and continue, not counted as a ticket failure
 // ---------------------------------------------------------------------------
 
@@ -3747,9 +3747,9 @@ async function pushIfAhead(issue: Issue) {
   if (ahead.ok && Number(ahead.out) > 0) await pushBranch(issue);
 }
 
-// 认领（#370、ADR 0014）：范围重叠的两台机器同时看上同一张票时，靠票上的认领评论保证只有一台开工。
+// 认领（#370、ADR 0014）：范围重叠的两台机器同时看上同一个议题时，靠议题上的认领评论保证只有一台开工。
 // 只在设了范围时启用（ADR 0014），没设范围时单人使用、行为不变。认领者不带 pid（claim.ts），
-// 同一台机器同一个 clone 重启后还认得是自己的。过期时长 = 单票时长上限 + 30 分钟；持有方被 kill -9 后认领
+// 同一台机器同一个 clone 重启后还认得是自己的。过期时长 = 单个议题时长上限 + 30 分钟；持有方被 kill -9 后认领
 // 过期，别的控制进程认领即接手（评论写明接手了谁并代发释放，#404）。
 // Claims (#370, ADR 0014): when two machines with overlapping scopes go for the same ticket, a claim comment on it makes
 // sure only one starts. Enabled only with a scope set (ADR 0014); a single user without a scope keeps the old behavior.
@@ -3761,7 +3761,7 @@ const CLAIM_TTL_MS = claimTtlMs(TIMEOUTS.ticketS);
 const claimed = new Set<string>();
 
 /**
- * 开工前认领（#370、ADR 0014）：发认领评论后重读全部评论，最早一条有效认领是别人的就放弃这张票、
+ * 开工前认领（#370、ADR 0014）：发认领评论后重读全部评论，最早一条有效认领是别人的就放弃这个议题、
  * 并按 ADR 0014 补发一条自己的释放（输了不释放会把坑占到 TTL 过期）。认领排在别人的过期认领后面时即接手
  * （#404）：评论写明接手了谁、何时认领，并代发对方的 release。没设范围时不认领；本进程已持有的直接放行；
  * 任一步出错都按放弃处理（fail-closed：取不到评论时不能放行开工），认领评论已发出的再尽力补发释放。quiet 压掉「已被认领」日志（恢复 merging 的循环每轮都跑）。
@@ -3799,7 +3799,7 @@ function claimTicket(id: string, quiet = false, target = id, peek = false): bool
     });
     if (!pre.ok || !pre.value) return false;
   }
-  // 认领评论已发出、还没释放：之后任一步出错时要补发释放，否则票上留着认领又没进 claimed，别人要等 TTL 过了才能做。
+  // 认领评论已发出、还没释放：之后任一步出错时要补发释放，否则议题上留着认领又没进 claimed，别人要等 TTL 过了才能做。
   // The claim comment is out and not yet released: if a later step fails, post a release, or the claim stays on the ticket
   // without being in claimed and others have to wait out the TTL.
   let posted = false;
@@ -3845,9 +3845,9 @@ function claimTicket(id: string, quiet = false, target = id, peek = false): bool
 }
 
 /**
- * 结束时释放认领（#370、ADR 0014）：所有出口都要释放——实现结束（start 的 finally）、prep 结束（含拆票、stuck、
- * 限额 / 认证 break 这些不开工的出口）。没设范围、或本进程没持有这张票时什么都不做；票已关闭就不发评论（人已收尾，
- * 留着只会打扰）；失败只警告，不影响票本身的出口。target 是释放评论发往、日志称呼的对象（缺省同 id）：PR 验收
+ * 结束时释放认领（#370、ADR 0014）：所有出口都要释放——实现结束（start 的 finally）、prep 结束（含拆议题、stuck、
+ * 限额 / 认证 break 这些不开工的出口）。没设范围、或本进程没持有这个议题时什么都不做；议题已关闭就不发评论（人已收尾，
+ * 留着只会打扰）；失败只警告，不影响议题本身的出口。target 是释放评论发往、日志称呼的对象（缺省同 id）：PR 验收
  * 持有的是 pr-<id> 键、评论发到 PR 上（#723）。
  * Release the claim on the way out (#370, ADR 0014): every exit releases — the implementation's end (start's finally) and
  * prep's end (including the split / stuck / limit / auth exits that never start work). Nothing happens without a scope or
@@ -3866,7 +3866,7 @@ function releaseTicket(id: string, target = id): void {
 }
 
 /**
- * issue 已关闭（人在运行中途合并了 PR、或手动关了票）。查不到时当作没关。
+ * issue 已关闭（人在运行中途合并了 PR、或手动关了议题）。查不到时当作没关。
  * The issue is closed (a human merged the PR or closed the ticket mid-run). Treated as open when the lookup fails.
  */
 function issueClosed(id: string) {
@@ -3875,8 +3875,8 @@ function issueClosed(id: string) {
 }
 
 /**
- * 给 untilAfterLimit 的 deps.comment：全部档案撞限额时在票上评论一次，并随之发一条 limited 通知（#133）。
- * 已关的票不发；宿主机写的最后一条评论已经带 LIMITED_MARK 不发（#189）；失败只警告。
+ * 给 untilAfterLimit 的 deps.comment：全部档案撞限额时在议题上评论一次，并随之发一条 limited 通知（#133）。
+ * 已关的议题不发；宿主机写的最后一条评论已经带 LIMITED_MARK 不发（#189）；失败只警告。
  * deps.comment for untilAfterLimit: comment once on the ticket when every profile hit its limit, and send one limited notification with it (#133).
  * Not on closed tickets, not when the host's last comment already has LIMITED_MARK (#189); failures only warn.
  */
@@ -3896,7 +3896,7 @@ function limitedComment(issueId: string) {
 }
 
 /**
- * Phase 3：一张票的落地。在宿主机上做，用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。
+ * Phase 3：一个议题的落地。在宿主机上做，用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。
  * Phase 3: landing one ticket. Done on the host with the host's git / forge credentials; the sandbox has no write access to the repo.
  */
 /**
@@ -3940,13 +3940,13 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
   // The merge flow's leave-PR exit records a merge-phase event by default (S09b, #274); finishMerge overrides it where the rebase already recorded one.
   leaveForHuman: (reason) => leaveForHuman(issue, pr, reason, { phase: "merge" }),
   markMerging: (on) => markMerging(issue.id, on),
-  // 合并前重读一次票和 PR 的标签、再查 PR 上的打回信号（#641、#913）：带 labels.humanMerge 的票或 PR，门槛、
+  // 合并前重读一次议题和 PR 的标签、再查 PR 上的打回信号（#641、#913）：带 labels.humanMerge 的议题或 PR，门槛、
   // 评审都过了也不自动合并，留 PR 给人；PR 上有可信作者晚于分支最新提交的 /sandcastle 打回或 Request changes
-  // 也留 PR（等 CI 期间发的打回同样挡住），交给下一轮调度开头现有的打回流程处理。检查顺序：票标签 → PR 标签 →
+  // 也留 PR（等 CI 期间发的打回同样挡住），交给下一轮调度开头现有的打回流程处理。检查顺序：议题标签 → PR 标签 →
   // 打回信号。都用实时接口（ADR 0007 同款时机），不用排期时缓存的 issue.labels——实现或门槛进行到一半才补上的
   // 标签也生效；标签谁打的不查（这个标签只会让合并更严，ADR 0006 不适用），打回信号只认可信作者（ADR 0006，
   // sendBackHold 判）。读出错一律按有标签 / 有信号处理（fail-closed）。forge 没实现 prLabels（自定义 forge）时
-  // 跳过 PR 标签检查，票标签和打回信号的检查照常做（代拍板：读失败才算 fail-closed，没实现这个方法不算）。
+  // 跳过 PR 标签检查，议题标签和打回信号的检查照常做（代拍板：读失败才算 fail-closed，没实现这个方法不算）。
   // 不调 markWaitingMain：不是在等 main 修好，等人合并。判定抽在 merge-flow.ts 的 humanMergeGate（#913 评审，
   // 闸门本身要有测试锁住），这里只接线；宿主机身份的读取和 hostLogins / fail-closed 判定在
   // humanMergeGateAsHost（#914 评审抽出）。
@@ -3973,9 +3973,9 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
     command: REVISE_COMMAND,
     trusted: isTrustedAuthor,
   }, forge),
-  // 合并前查开着的 main-broken 票（ADR 0007）：列票出错按有票处理（fail-closed），由 merge-flow 留 PR。
-  // 只算挡住这张票目标分支的票（mainBrokenHolding，#602、ADR 0016）：branch:A 的票不挡别的分支的合并。
-  // 被挡住（含 fail-closed）而留 PR 的票打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
+  // 合并前查开着的 main-broken 议题（ADR 0007）：列议题出错按有议题处理（fail-closed），由 merge-flow 留 PR。
+  // 只算挡住这个议题目标分支的议题（mainBrokenHolding，#602、ADR 0016）：branch:A 的议题不挡别的分支的合并。
+  // 被挡住（含 fail-closed）而留 PR 的议题打 sandcastle:waiting-main（#86），main 修好后自动恢复合并。
   // Look up the open main-broken tickets before merging (ADR 0007); a listing error counts as a hold (fail-closed) and merge-flow leaves the PR.
   // Only the tickets holding this ticket's target branch count (mainBrokenHolding, #602, ADR 0016): a branch:A ticket
   // doesn't hold merges onto other branches. A ticket held (including fail-closed) as a PR gets sandcastle:waiting-main
@@ -3990,8 +3990,8 @@ const mergeDeps = (issue: Issue, pr: string, host: HostGap): MergeFlowDeps => ({
     const n = mainBrokenBlocker(holding, issue.id);
     if (n !== undefined) markWaitingMain(issue.id);
     if (n === undefined) return undefined;
-    // 文案的 branch 用挡住它的那张 main-broken 票自己的分支（branch: 标签），不用 issue.target（#619）：
-    // base 坏了的票（没有 branch: 标签）也挡集成分支的票，这时文案必须仍写 main；mainBrokenTarget 解析不出
+    // 文案的 branch 用挡住它的那个 main-broken 议题自己的分支（branch: 标签），不用 issue.target（#619）：
+    // base 坏了的议题（没有 branch: 标签）也挡集成分支的议题，这时文案必须仍写 main；mainBrokenTarget 解析不出
     // （undefined，fail-closed 挡着）或等于 baseBranch 时不带 branch，文案逐字不变。
     // The branch for the copy comes from the holding main-broken ticket's own branch (its branch: label), not
     // issue.target (#619): a ticket for a broken base (no branch: label) holds integration-branch tickets too, and
@@ -4027,7 +4027,7 @@ function markMerging(issueId: string, on: boolean): boolean {
 
 let waitingMainLabelEnsured = false;
 /**
- * 这一轮恢复里又被 main-broken 挡住的票（markWaitingMain 被调过就在，不管 addLabel 成没成功；#119）。
+ * 这一轮恢复里又被 main-broken 挡住的议题（markWaitingMain 被调过就在，不管 addLabel 成没成功；#119）。
  * 放在模块级而不是 finishMerge 的 deps 里：rebase 那条路在 rebaseAndMerge 里自己另建一份 mergeDeps，捕获不到。
  * Tickets held again by main-broken during this resume (present once markWaitingMain was called, whether or not addLabel
  * succeeded; #119). Module-level rather than wrapped into finishMerge's deps: the rebase path builds its own mergeDeps
@@ -4035,7 +4035,7 @@ let waitingMainLabelEnsured = false;
  */
 const heldThisResume = new Set<string>();
 /**
- * 被 main-broken 挡住（含列票出错 fail-closed）留 PR 的票打 sandcastle:waiting-main（#86）：第一次用时先建标签。
+ * 被 main-broken 挡住（含列议题出错 fail-closed）留 PR 的议题打 sandcastle:waiting-main（#86）：第一次用时先建标签。
  * 每次被调用都先记进 heldThisResume（#119）：afterMainFix 恢复据此分辨这次是不是又被挡住，被挡时保留 waiting-main。
  * 出错只警告，不影响留 PR：标签没打上时 main 修好后不会自动恢复，要人手动合并。
  * Add sandcastle:waiting-main to a ticket held as a PR by a main-broken ticket, including the fail-closed listing error (#86); the label is created on first use.
@@ -4092,9 +4092,9 @@ function clearReviewed(issue: Issue) {
 }
 
 /**
- * 交付结束（S08a，#258）：读票上最后一条交付标记，有开始没结束才写结束标记（没有标记就跳过；已结束不再重复写，
+ * 交付结束（S08a，#258）：读议题上最后一条交付标记，有开始没结束才写结束标记（没有标记就跳过；已结束不再重复写，
  * 落地重试不会重复发评论），本地状态匹配同一交付且还没标 ended 时经 `endedLocal` 补成 ended（#851）——标记已结束
- * 而本地停在半路（重启前的 resume 路径没经过 land）也要补上，metrics 的 running 才不会一直留着这张票。
+ * 而本地停在半路（重启前的 resume 路径没经过 land）也要补上，metrics 的 running 才不会一直留着这个议题。
  * 读不到评论、写不上标记都只跳过 / 警告：结束标记丢了最多让下次重启续用同一交付 ID，不产生任何「已通过」结论（ADR 0009）。
  * Delivery end (S08a, #258): reads the ticket's last delivery mark and posts the end mark only when it started and
  * hasn't ended (no marks → skip; an ended mark isn't reposted, so a landing retry never double-posts), patching the
@@ -4123,8 +4123,8 @@ function endDeliveryMark(issue: Issue, ok: boolean) {
 }
 
 /**
- * 落地的外层包装（S08a，#258）：结束时在票上写交付结束标记——ok = build 做完（outcome fulfilled 且 done）且落地走完任一出口
- * （自动合并、留 PR 给人都算，见票里的 decided 评论），failed = build 抛错或落地中途抛错；本地状态同时标成 ended。
+ * 落地的外层包装（S08a，#258）：结束时在议题上写交付结束标记——ok = build 做完（outcome fulfilled 且 done）且落地走完任一出口
+ * （自动合并、留 PR 给人都算，见议题里的 decided 评论），failed = build 抛错或落地中途抛错；本地状态同时标成 ended。
  * retryTransient 重试的是这层：第一次抛错写上 failed 后重试成功也不再改写（endDeliveryMark 见已结束就跳过），记录停在
  * failed——outcome 只是 forge 上的记录，不影响任何恢复判定。撞 forge 限流（#868）时不写 failed：交付还没结束，
  * 外层的 untilForgeQuota 等到额度后会从落地重跑，错误原样抛出。
@@ -4149,14 +4149,14 @@ async function land(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnTy
 }
 
 async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<ReturnType<typeof build>>>, host: HostGap) {
-  // 不论成败先清掉 reviewed（#49）：门槛失败留 PR 后人可能用 /sandcastle 打回，票重新进 build 时 sha 没变，不清会错误地跳过 implement。
+  // 不论成败先清掉 reviewed（#49）：门槛失败留 PR 后人可能用 /sandcastle 打回，议题重新进 build 时 sha 没变，不清会错误地跳过 implement。
   // Clear reviewed first whatever the outcome (#49): after a failed gate leaves a PR, a human may send it back with /sandcastle; the ticket re-enters build with the same sha and would wrongly skip implement.
   if (issue.reviewed) clearReviewed(issue);
-  // 运行期间人已经合并了这张票的 PR 或关了票：不再 push、开 PR、打标签，本地分支留着备查。
+  // 运行期间人已经合并了这个议题的 PR 或关了议题：不再 push、开 PR、打标签，本地分支留着备查。
   // A human already merged this ticket's PR or closed it during the run: no push, PR or labels; the local branch is kept for reference.
   if (issueClosed(issue.id)) {
-    console.log(t(`  ⏭ #${issue.id} 已被关闭（运行期间有人合并了 PR 或关了票），跳过落地`, `  ⏭ #${issue.id} was closed (someone merged the PR or closed it during the run); skipping landing`));
-    // 票确认已关（#519）：记进集合，forge 列表滞后时本轮之后的调度也不再选中它。
+    console.log(t(`  ⏭ #${issue.id} 已被关闭（运行期间有人合并了 PR 或关了议题），跳过落地`, `  ⏭ #${issue.id} was closed (someone merged the PR or closed it during the run); skipping landing`));
+    // 议题确认已关（#519）：记进集合，forge 列表滞后时本轮之后的调度也不再选中它。
     // The ticket is confirmed closed (#519): note it, so later passes in this run don't pick it while the forge's listing lags.
     closedThisRun.note(issue.id);
     return;
@@ -4185,7 +4185,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     const envDown = gateEnvReason(outcome.reason);
     const authLine = agentAuthReason(outcome.reason);
     let stuckMessage: string;
-    // 单票花费上限（#151）：runAgent 开会话之前抛的 BudgetExceeded 一路传到这里（本进程内创建，没跨沙箱，instanceof 认得出）。
+    // 单个议题花费上限（#151）：runAgent 开会话之前抛的 BudgetExceeded 一路传到这里（本进程内创建，没跨沙箱，instanceof 认得出）。
     // Per-ticket spend cap (#151): a BudgetExceeded thrown by runAgent before a session starts reaches here unchanged (created inside this process, never crossing the sandbox, so instanceof works).
     if (outcome.reason instanceof BudgetExceeded) stuckMessage = M.ticketBudget(formatK(outcome.reason.used), formatK(outcome.reason.limit), LABEL.stuck);
     else if (isAgentIdleTimeout(outcome.reason)) stuckMessage = M.agentIdleTimeout(AGENT_IDLE_TIMEOUT_S, LABEL.stuck);
@@ -4223,7 +4223,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       console.log(t(`  ✋ #${issue.id} 要人拍板，打 ${LABEL.stuck}`, `  ✋ #${issue.id} needs a human decision; labelled ${LABEL.stuck}`));
       return;
     }
-    // 做完了但相对 main 没有文件改动（#377）：不开 PR，写明原因交给人确认后关票。顺序收在 lifecycle 的 landNoChange 里（#387）。
+    // 做完了但相对 main 没有文件改动（#377）：不开 PR，写明原因交给人确认后关议题。顺序收在 lifecycle 的 landNoChange 里（#387）。
     // Finished but no file changes against main (#377): no PR; explain why and hand it to a human to confirm and close. The ordering lives in landNoChange in lifecycle (#387).
     if (result.noChange) {
       landNoChange(
@@ -4247,7 +4247,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       );
       return;
     }
-    // 外部 PR 不退回 prep（prep 会按 sandcastle/issue-n 拆票）：推上已有的提交，交给人。
+    // 外部 PR 不退回 prep（prep 会按 sandcastle/issue-n 拆议题）：推上已有的提交，交给人。
     // External PRs don't go back to prep (prep would split along sandcastle/issue-n): push the existing commits and hand it to a human.
     if (isExternal(issue)) {
       const pushed = (await pushBranch(issue)).ok;
@@ -4275,7 +4275,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   const overBudget = peak > CONTEXT_BUDGET ? M.overBudget : "";
   const flaky = result.gate.output.includes("GATE_FLAKY");
   const tierName = result.gate.tier === "selected" ? project.gate.selectedDescription : M.tierFull;
-  // 先 push 开 PR 才有 PR 号；开票放在后面，票号用评论补到 PR 上。
+  // 先 push 开 PR 才有 PR 号；新建议题放在后面，议题号用评论补到 PR 上。
   // Push and open the PR first to get its number; tickets are opened afterwards and their numbers added to the PR in a comment.
   const gateNote = !result.gate.ok
     ? M.gateFailed(result.gate.output)
@@ -4291,7 +4291,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // 改了页面：diff 命中 browser.pagePaths，或有 .browser-check/，或 review 说改了。 / Pages changed: the diff hits browser.pagePaths, or there's a .browser-check/, or the review says so.
   const pageChanged =
     pageFiles(result.changed ?? [], project.browser.pagePaths).length > 0 || result.browser !== undefined || pageChangedByReview(result.browserTag);
-  // 改了页面但票里没有 Browser check：PR 正文的 Browser check 一节写提示（没有 .browser-check/ 也写），另发一条评论。
+  // 改了页面但议题里没有 Browser check：PR 正文的 Browser check 一节写提示（没有 .browser-check/ 也写），另发一条评论。
   // Pages changed but the ticket has no Browser check: the PR body's Browser check section carries a notice (even without .browser-check/), plus a separate comment.
   const noTicketCheck = pageChanged && issue.browserCheck === false;
   const opened = await pushAndOpenPr(
@@ -4301,7 +4301,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       rest: restSections({
         review: `${result.summary}${revisionNote}`,
         browser: browserSection(result.browser, noTicketCheck, M, result.browserVerdict),
-        // 票的实现指引允许改的受保护路径命中：不挡合并，但在 PR 里标出来（#76）。 / Protected-path hits the ticket's guide allows: they don't block the merge but are flagged in the PR (#76).
+        // 议题的实现指引允许改的受保护路径命中：不挡合并，但在 PR 里标出来（#76）。 / Protected-path hits the ticket's guide allows: they don't block the merge but are flagged in the PR (#76).
         protected: allowedSection(result.changed, project.protectedPaths, issue.allowProtected ?? [], M),
         gate: gateNote,
         budget: `${budgetNote}${overBudget}`,
@@ -4310,9 +4310,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     },
     result.browser?.shots ?? [],
   );
-  // forge 上这个分支的 PR 已经合了（S08b，#259，票里的代拍板评论）：push 没做、PR 没新建，直接按已合并跳过落地——
+  // forge 上这个分支的 PR 已经合了（S08b，#259，议题里的代拍板评论）：push 没做、PR 没新建，直接按已合并跳过落地——
   // 不报告代拍板、不发 noTicketCheck / flaky 评论、不进合并流程，本地状态有就记成 merged，最后打 stuck 停下。issueClosed 管
-  // 「票被关」，这里管「PR 被合」：把已合并的 PR 号喂给 mergePr 只会失败、掉进 rebase 补救，最后错记成合并失败。
+  // 「议题被关」，这里管「PR 被合」：把已合并的 PR 号喂给 mergePr 只会失败、掉进 rebase 补救，最后错记成合并失败。
   // The branch's PR is already merged on the forge (S08b, #259, per the ticket's decided comment): no push happened and
   // no PR was filed, so skip landing as merged — no decision report, no noTicketCheck / flaky comments, no merge flow;
   // record merged into the local state when one exists, then mark stuck. issueClosed covers "ticket closed" while this covers
@@ -4325,13 +4325,13 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
         `  ⏭ #${issue.id}: PR #${opened.id} on branch ${issue.branch} is already merged; not refiling a PR and skipping landing`,
       ),
     );
-    // PR 已合并是和 finishMerge 同一的事实（#519）：记进集合，票被重开、人又去掉 stuck 时也先别让本次运行再选它。
+    // PR 已合并是和 finishMerge 同一的事实（#519）：记进集合，议题被重开、人又去掉 stuck 时也先别让本次运行再选它。
     // A merged PR is the same fact as finishMerge's (#519): note it, so a reopened ticket whose stuck a human removed
     // isn't picked again by this run either.
     closedThisRun.note(issue.id);
     const local = readDeliveryState(process.cwd(), issue.id);
     if (local) saveDeliveryState(process.cwd(), { ...local, pr: { id: opened.id, state: "merged" } });
-    // 票还开着、分支上的 PR 却已合并（票被重开，或 PR 合进了别的分支没关票）：打 stuck 停下等人，免得 plan() 下一轮
+    // 议题还开着、分支上的 PR 却已合并（议题被重开，或 PR 合进了别的分支没关议题）：打 stuck 停下等人，免得 plan() 下一轮
     // 再选中它、重跑 implement 又撞上 merged 空转（PR #269 审查的需要人判断，维护者选 fail-closed）。
     // The ticket is still open though the branch's PR is merged (ticket reopened, or the PR merged elsewhere without closing
     // it): mark stuck and wait for a human, so plan() doesn't pick it again next round, rerun implement and hit merged in a
@@ -4340,7 +4340,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       markStuck(
         issue.id,
         t(
-          `分支 ${issue.branch} 上的 PR #${opened.id} 已合并，但票仍开着；确认改动已落地就关票，要重做就换分支或删掉旧分支后去掉 ${LABEL.stuck}`,
+          `分支 ${issue.branch} 上的 PR #${opened.id} 已合并，但议题仍开着；确认改动已落地就关议题，要重做就换分支或删掉旧分支后去掉 ${LABEL.stuck}`,
           `PR #${opened.id} on branch ${issue.branch} is merged but the ticket is still open; close it if the change landed, or to redo it use a new branch or delete the old one, then remove ${LABEL.stuck}`,
         ),
       ),
@@ -4360,14 +4360,14 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   const once = landOnceFor(issue.id, pr);
   reportDecisions(issue.id, pr, once);
   if (noTicketCheck) postLandOnce({ bodies: once.bodies, done: landPostedMarks, post: (body) => attempt(() => forge.commentPr(pr, body)).ok }, "noTicketCheck", once.delivery, M.browserNoTicketCheck);
-  // flaky 整段（开票 / 评论老票 / PR 评论）发过一次就跳过。 / The whole flaky block (filing / commenting tickets / the PR comment) is skipped once done.
+  // flaky 整段（新建议题 / 评论老议题 / PR 评论）发过一次就跳过。 / The whole flaky block (filing / commenting tickets / the PR comment) is skipped once done.
   if (flaky && result.gate.ok && !landPosted(once.bodies, landPostedMarks, "flaky", once.delivery)) {
-    // 开 flaky 票 / 评论老票时 gh 出错不让整个落地失败（票会被打成 stuck）：打一行提示，跳过 PR 评论，继续合并。
+    // 开 flaky 议题 / 评论老议题时 gh 出错不让整个落地失败（议题会被打成 stuck）：打一行提示，跳过 PR 评论，继续合并。
     // A gh error while filing / commenting on flaky tickets must not fail the whole landing (the ticket would go stuck): print a line, skip the PR comment, keep merging.
     const reported = attempt(() => reportFlaky(issue.id, pr, result.gate.output));
     if (!reported.ok) {
       const first = reported.out.trim().split("\n")[0] ?? "";
-      console.log(t(`  ⚠ #${issue.id} 门槛有偶发失败，开 flaky 票失败：${first}`, `  ⚠ #${issue.id} gate had flaky failures; filing the flaky ticket failed: ${first}`));
+      console.log(t(`  ⚠ #${issue.id} 门槛有偶发失败，开 flaky 议题失败：${first}`, `  ⚠ #${issue.id} gate had flaky failures; filing the flaky ticket failed: ${first}`));
     } else {
       const { tickets, deferred } = reported.value;
       const ticketsLine = flakyTicketsLine(issue.id, tickets);
@@ -4378,7 +4378,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
       ];
       // 没有要写进 PR 的说明时只记进集合（本进程内不再重跑 reportFlaky）。 / With nothing to tell the PR, only record it in the set (no rerun of reportFlaky in this process).
       // PR 评论的发送包进 attempt（#880）：撞限流等失败只打警告、不让整个落地失败，且不管成败都记下 land-once 标记——
-      // postLandOnce 只在 post 返回 true 时记，不记的话限流恢复后 land 重跑会再跑一遍 reportFlaky，重复开票 / 评论老票，
+      // postLandOnce 只在 post 返回 true 时记，不记的话限流恢复后 land 重跑会再跑一遍 reportFlaky，重复新建议题 / 评论老议题，
       // 比丢一条 PR 说明更糟（decided 评论）。只包这一处，别的评论调用不动。main.ts 有顶层副作用不能直接测
       // （closed-this-run.ts 头注释同款），这条行为没有单测。
       // The PR comment's send is wrapped in attempt (#880): a rate limit and other failures only warn and don't fail the
@@ -4433,12 +4433,12 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   const notesNote = notesProblems.length
     ? M.reasonNotes(notesProblems.join(M.sep))
     : "";
-  // 改了页面的票，浏览器验收是自动合并的硬条件（src/browser-gate.ts）；不满足时同样附进每条留给人的原因。
+  // 改了页面的议题，浏览器验收是自动合并的硬条件（src/browser-gate.ts）；不满足时同样附进每条留给人的原因。
   // For tickets that change pages, the browser check is a hard condition for auto-merge (src/browser-gate.ts); when unmet it's likewise added to every leave-for-human reason.
   // verify 用完轮数仍没收尾（会话没输出 VERIFIED，#775 PR 验收 must-fix 1）时，RESULT.md 可能还是全 ✅——这个缺口
   // browser-gate 看不到，结论在 Reviewed.verifyPassed 里，并进同一个 block（fail-closed，不动 browser-gate.ts）。
-  // 页面票按 isPageTicket 的口径用最终 diff 重判（复验 must-fix 1）：恢复路径的老标记没有 verifyPassed 时也按
-  // 没通过挡——只写了 Browser check、diff 没命中 pagePaths 的票 browserStale 同样不成立，不挡会被自动合并。
+  // 页面议题按 isPageTicket 的口径用最终 diff 重判（复验 must-fix 1）：恢复路径的老标记没有 verifyPassed 时也按
+  // 没通过挡——只写了 Browser check、diff 没命中 pagePaths 的议题 browserStale 同样不成立，不挡会被自动合并。
   // When verify ran out of rounds without finishing (the session output no VERIFIED, #775 PR acceptance must-fix 1),
   // RESULT.md may still be all ✅ — a gap browser-gate can't see; the verdict sits in Reviewed.verifyPassed and merges
   // into the same block (fail-closed, browser-gate.ts untouched). The page ticket is re-judged from the final diff
@@ -4460,7 +4460,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
   // 终端也逐条写缺什么（和 PR 评论同一段原因）。 / The terminal also lists what's missing (the same reason as the PR comment).
   const logBrowserBlock = () => browserBlock && console.log(`    ${browserBlock}`);
   if (result.verdict !== "merge") {
-    // 开工后 main 上合进了改同一处的票：先 rebase 好再交给人，免得人审的是一个合不进去的 PR。
+    // 开工后 main 上合进了改同一处的议题：先 rebase 好再交给人，免得人审的是一个合不进去的 PR。
     // A ticket changing the same spot merged into main after this one started: rebase first, so the human doesn't review a PR that can't merge.
     const rebased = result.gate.ok ? await rebaseIfConflicting(issue, pr, host) : { note: "", skipEvent: false };
     leaveForHuman(
@@ -4525,9 +4525,9 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     logBrowserBlock();
     return;
   }
-  // 票的最终 diff 改到了受保护路径，或配了规则却取不到 diff（fail-closed）：不自动合并（docs/adr/0003-protected-paths.md）。
+  // 议题的最终 diff 改到了受保护路径，或配了规则却取不到 diff（fail-closed）：不自动合并（docs/adr/0003-protected-paths.md）。
   // The ticket's final diff touches protected paths, or rules are configured but the diff is unreadable (fail-closed): no auto-merge (docs/adr/0003-protected-paths.md).
-  // 票实现指引里 `- **Protected**` 允许的命中不算，原因只列没被允许的（#76）。 / Hits allowed by the ticket guide's `- **Protected**` don't count; the reason lists only the rest (#76).
+  // 议题实现指引里 `- **Protected**` 允许的命中不算，原因只列没被允许的（#76）。 / Hits allowed by the ticket guide's `- **Protected**` don't count; the reason lists only the rest (#76).
   const protectedReason = protectedBlock(result.changed, project.protectedPaths, M, issue.allowProtected ?? []);
   if (protectedReason) {
     // 策略阻断归 policy（S09b，#274）：受保护路径挡合并是流水线主动挡的，不是代码或环境出错。
@@ -4537,7 +4537,7 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
     const pending = issue.protectedPending ?? [];
     if (pending.length > 0) attempt(() => forge.ensureLabel(LABEL.allowProtected, "b60205", M.allowProtectedLabelDesc));
     const grantHint = pending.length > 0 ? M.protectedNeedsLabel(pending, LABEL.allowProtected) : "";
-    // 通知的「需要你做」段列的还是挡合并的文件，与 protectedBlock 同口径（去掉票放行的命中，#669）；取不到 diff 时不列文件。
+    // 通知的「需要你做」段列的还是挡合并的文件，与 protectedBlock 同口径（去掉议题放行的命中，#669）；取不到 diff 时不列文件。
     // The notification's "what you need to do" section also lists the files holding the merge, the same view as
     // protectedBlock (ticket-allowed hits dropped, #669); no files when the diff is unreadable.
     const blockedFiles = result.changed === undefined
@@ -4593,11 +4593,11 @@ async function landTicket(issue: Issue, outcome: PromiseSettledResult<Awaited<Re
 }
 
 /**
- * 自动合并收尾（land 的最后一步，也是 resumeMerging 接着做的那一步）：等检查 → 合并 → 删分支。整个过程票上带 sandcastle:merging。
+ * 自动合并收尾（land 的最后一步，也是 resumeMerging 接着做的那一步）：等检查 → 合并 → 删分支。整个过程议题上带 sandcastle:merging。
  * The auto-merge finish (the last step of land, and the step resumeMerging continues): wait for checks → merge → delete the branch. The ticket carries sandcastle:merging throughout.
  */
 async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTier, forceRebase = false): Promise<"merged" | "left"> {
-  // 先合并的票可能让这张冲突：rebase 到最新的 origin/main（冲突交给 agent）、重跑门槛，再合并一次。
+  // 先合并的议题可能让这个冲突：rebase 到最新的 origin/main（冲突交给 agent）、重跑门槛，再合并一次。
   // 一致性检查要先在宿主机上查：没有文本冲突时平台会照样合并，坏掉的状态就进了 main。
   // An earlier merge may make this one conflict: rebase onto the latest origin/main (conflicts go to the agent), rerun the gate, and merge again.
   // The integrity check must run on the host first: without a text conflict the forge would merge anyway, putting the broken state into main.
@@ -4607,9 +4607,9 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // The resume after main-broken was fixed (#86) forces rebase recovery: the gate ran against the broken main and
   // must rerun, so checks aren't awaited and it goes straight to the rebase; brokenOut is the resume note for the comment if the rebase fails.
   const chainOk = forceRebase ? false : trySh("sh", ["-c", integrityOk(issue.branch)]).ok;
-  // 合并守卫（#594、ADR 0016）：PR 的 base 必须与票解析出的目标分支一致，读不到也按不一致拒绝（fail-closed）——
+  // 合并守卫（#594、ADR 0016）：PR 的 base 必须与议题解析出的目标分支一致，读不到也按不一致拒绝（fail-closed）——
   // 人把 PR 的 base 改去了别的分支、或平台读不出来时留给人工。守卫放在 mergeWhenReady 之前：land 和
-  // resumeMerging 都经过 finishMerge，自动合并的每条路径都被它挡到（目标等于 baseBranch 的票也过守卫）。
+  // resumeMerging 都经过 finishMerge，自动合并的每条路径都被它挡到（目标等于 baseBranch 的议题也过守卫）。
   // The merge guard (#594, ADR 0016): the PR's base must equal the ticket's resolved target branch, and an unreadable
   // base refuses as a mismatch (fail-closed) — a PR a human retargeted, or a base the platform can't read, is left for
   // a human. The guard sits before mergeWhenReady: land and resumeMerging both pass through finishMerge, so every
@@ -4617,7 +4617,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   const guardView = attempt(() => forge.viewPr(pr));
   const guardBlock = mergeBlock(guardView.ok ? guardView.value?.base : undefined, issue.target);
   if (guardBlock !== undefined) {
-    // 从 resume 进来时票上带着 merging，留给人的出口不去它（leaveForHuman 只贴 pr-open 和评论），先摘掉再留。
+    // 从 resume 进来时议题上带着 merging，留给人的出口不去它（leaveForHuman 只贴 pr-open 和评论），先摘掉再留。
     // A resume enters with merging on the ticket and the leave-for-human exit won't take it off (leaveForHuman only
     // adds pr-open and comments), so remove it first.
     attempt(() => forge.removeLabel(issue.id, LABEL.merging));
@@ -4631,7 +4631,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   }
   // 等检查 → 合并 → 分支保护 / rebase 补救 → 留 PR（merge-flow.ts）。rebase 补救失败（MergeResult 的 ok:false）时在这里
   // 记一条 rebase 事件（S09b，#274；类别 mergeFailureClass、held → policy，ADR 0007），并置 rebaseEvent：随后 merge-flow 的
-  // leaveForHuman 跳过默认的 merge 事件——同一次失败只记一条（本票 decided 评论）。merge-flow.ts 不能改（ADR 0003），
+  // leaveForHuman 跳过默认的 merge 事件——同一次失败只记一条（本议题 decided 评论）。merge-flow.ts 不能改（ADR 0003），
   // 所以把传给它的 deps 的 leaveForHuman 包一层。
   // Wait for checks → merge → branch protection → rebase recovery → leave the PR (merge-flow.ts). A failed rebase recovery
   // (MergeResult's ok:false) records one rebase event here (S09b, #274; class from mergeFailureClass, held → policy, ADR 0007)
@@ -4667,17 +4667,17 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   const landed = issue.target !== BASE_BRANCH ? ` → ${issue.target}` : "";
   console.log(t(`  ✓ #${issue.id} 已合并（PR #${pr}）${landed}`, `  ✓ #${issue.id} merged (PR #${pr})${landed}`));
   noteMerged(tier, issue.target);
-  // 合并成功就记进集合（#519）：`closes #n` 异步关票时 forge 列表有滞后，不记的话下一轮调度又把刚合并的票
-  // 开工一次（白占一个空位、白跑一次 implement——票分支已删，会话只能落到「没有改动」）。记录不看 issueState
+  // 合并成功就记进集合（#519）：`closes #n` 异步关议题时 forge 列表有滞后，不记的话下一轮调度又把刚合并的议题
+  // 开工一次（白占一个空位、白跑一次 implement——议题分支已删，会话只能落到「没有改动」）。记录不看 issueState
   // 的查询结果：合并成功本身就是要记的事实。
   // Note the ticket on merge success (#519): the forge's listing lags while `closes #n` closes asynchronously; without
   // this the next pass starts the just-merged ticket again (a wasted slot and implement session — its branch is gone,
   // so the session can only end with "no changes"). The note ignores issueState's result: the merge itself is the fact.
   closedThisRun.note(issue.id);
-  // 不再只依赖 forge 的 `closes` 关键字：合并后主动关票，先查已关就不调（GitLab 的 closeIssue 先评论再关，
-  // 已关闭时会多留一条评论）。关不上只警告、绝不抛——这里抛了会让已合并的票走失败出口被打 stuck。
-  // 目标分支不是 base 时平台根本不会按 `closes` 关票（PR 不落默认分支），换 mergedTo 文案自己关并指路
-  // promote（#594、ADR 0016）；目标仍是 base 的票保持原 mergedClosed 文案。
+  // 不再只依赖 forge 的 `closes` 关键字：合并后主动关议题，先查已关就不调（GitLab 的 closeIssue 先评论再关，
+  // 已关闭时会多留一条评论）。关不上只警告、绝不抛——这里抛了会让已合并的议题走失败出口被打 stuck。
+  // 目标分支不是 base 时平台根本不会按 `closes` 关议题（PR 不落默认分支），换 mergedTo 文案自己关并指路
+  // promote（#594、ADR 0016）；目标仍是 base 的议题保持原 mergedClosed 文案。
   // Don't rely on the forge's `closes` keyword alone: close the ticket proactively after the merge, checking first so
   // it isn't called when already closed (GitLab's closeIssue comments before closing and would leave an extra comment).
   // A failure only warns and never throws — throwing here would send the already-merged ticket down the failure exit
@@ -4686,7 +4686,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
   // keeps the original mergedClosed wording.
   const closedIssue = closeAfterMerge(forge, issue.id, issue.target !== BASE_BRANCH ? M.mergedTo(issue.target, `#${pr}`) : M.mergedClosed(`#${pr}`));
   if (closedIssue.warn !== undefined) {
-    console.warn(t(`  ⚠ #${issue.id} 关票失败：`, `  ⚠ #${issue.id}: closing the issue failed: `) + closedIssue.warn.slice(0, 200));
+    console.warn(t(`  ⚠ #${issue.id} 关议题失败：`, `  ⚠ #${issue.id}: closing the issue failed: `) + closedIssue.warn.slice(0, 200));
   }
   // 合并成功记进本地 merges.jsonl（#395）：merged24h 从这里算；rebase 后的合并也走这条尾路，不漏记。追加失败只警告。
   // Record the successful merge in local merges.jsonl (#395): merged24h is derived from it; merges after a rebase flow
@@ -4696,15 +4696,15 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
 }
 
 /**
- * 上次运行在等检查 / 合并时被中断的票（带 sandcastle:merging）：PR 已开、门槛已过，不重新实现，直接回到 finishMerge。
- * 找不到这张票自己分支上开着的 PR（人关了 PR、删了分支）就去掉标签，交回 plan 照常调度。
+ * 上次运行在等检查 / 合并时被中断的议题（带 sandcastle:merging）：PR 已开、门槛已过，不重新实现，直接回到 finishMerge。
+ * 找不到这个议题自己分支上开着的 PR（人关了 PR、删了分支）就去掉标签，交回 plan 照常调度。
  * 门槛档位已经查不到了，按「按依赖选」记（多算一次，兜底完整测试只会提前、不会漏）。
  * Tickets interrupted last run while waiting for checks / merging (labelled sandcastle:merging): the PR is open and the gate passed, so don't reimplement; go straight back to finishMerge.
  * If there's no open PR on the ticket's own branch (a human closed the PR or deleted the branch), remove the label and hand it back to plan.
  * The gate tier is no longer known, so it's counted as dependency-selected (one extra count only brings the fallback full run forward, never skips it).
  * main-broken 修好后的恢复（afterMainFix，#86）也走这里：强制 rebase、重跑门槛再合并，waiting-main 留到结果出来按结果去（#119）。
  * 返回值（#851，`resumeLand` 据此写交付结束标记）：合并（普通或 afterMainFix）、或 autoMerge 关着留 PR 给人审返回 "ended"；
- * 没有开着的 PR、或本地状态缺失 / 产物校验不过交回 build 重新验证返回 "handedBack"——交回的票不结束交付，
+ * 没有开着的 PR、或本地状态缺失 / 产物校验不过交回 build 重新验证返回 "handedBack"——交回的议题不结束交付，
  * 否则下次 startDelivery 见 ended 会新开交付，破坏「续用同一交付重新验证」。
  * The resume after main-broken was fixed (afterMainFix, #86) also comes through here: a forced rebase reruns the gate before merging, and waiting-main comes off per the outcome once it is in (#119).
  * The return value (#851, `resumeLand` posts the delivery end mark by it): "ended" when merged (plain or afterMainFix) or when autoMerge is off and the PR is left for a human;
@@ -4714,7 +4714,7 @@ async function finishMerge(issue: Issue, pr: string, host: HostGap, tier: GateTi
 async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "handedBack"> {
   const pr = prFor(issue.id);
   if (!pr || pr.branch !== issue.branch) {
-    // 去掉 merging 的同时去掉 waiting-main：票回到 plan 就离开了「其他关卡都过了、只被 main-broken 挡住」的状态，
+    // 去掉 merging 的同时去掉 waiting-main：议题回到 plan 就离开了「其他关卡都过了、只被 main-broken 挡住」的状态，
     // 残留的话之后因别的原因留下的 PR 会被 resumeWaitingMain 自动合并（#86）。
     // Remove waiting-main along with merging: back in plan, the ticket is no longer "every other gate passed; held only by main-broken",
     // and a lingering label would let resumeWaitingMain auto-merge a PR later left for another reason (#86).
@@ -4728,7 +4728,7 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
     await gitRemoteOrThrow(["fetch", REMOTE, `${issue.branch}:${issue.branch}`]);
   }
   if (issue.afterMainFix) {
-    // 恢复时已查不到当初挡它的那张票，用票自己的目标分支近似（#619）：base 写 main（文案逐字不变），集成分支写分支名。
+    // 恢复时已查不到当初挡它的那个议题，用议题自己的目标分支近似（#619）：base 写 main（文案逐字不变），集成分支写分支名。
     // The ticket that held it is no longer findable on resume, so the ticket's own target branch approximates it (#619):
     // base says main (byte-identical wording), an integration branch is named.
     const fixed = checkName(issue.target);
@@ -4738,7 +4738,7 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
   }
   if (!project.autoMerge) {
     leaveForHuman(issue, pr.id, M.reasonAutoMergeOff, undefined, rerunAction(M.reasonAutoMergeOff, actionPrLink(issue, pr.id), M));
-    // afterMainFix 时 waiting-main 留到这里才去（#119）：autoMerge 关着留了 PR，票已离开「只被 main-broken 挡住」的状态。
+    // afterMainFix 时 waiting-main 留到这里才去（#119）：autoMerge 关着留了 PR，议题已离开「只被 main-broken 挡住」的状态。
     // 先 leaveForHuman 让 pr-open 落上，再去 waiting-main，两步之间崩了下轮只多恢复一次，不会 fail-open。
     // On afterMainFix waiting-main comes off only here (#119): the PR is left with autoMerge off, so the ticket has left
     // "held only by main-broken". leaveForHuman puts pr-open on first and waiting-main comes off second; a crash in
@@ -4750,7 +4750,7 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
   }
   if (!issue.afterMainFix) {
     // 恢复先对本地交付状态做整体判定（S09c-2 / S09c-3，#290 / #291，ADR 0009）：状态整份丢失（readDeliveryState
-    // 返回 null——换机器、清掉 .sandcastle/、升级前就带 merging 的票）或记的产物校验不过（清单缺失、文件缺失、
+    // 返回 null——换机器、清掉 .sandcastle/、升级前就带 merging 的议题）或记的产物校验不过（清单缺失、文件缺失、
     // sha 不符）都不复用上次门槛 / 浏览器验收的通过结果，记一条 resume / incomplete 事件、去掉 merging 交回 build
     // 重新验证（PR 保留；decided 评论：不走 forceRebase，分支已最新会报 rebaseNotBehind；build 的 resumeReviewed
     // 重跑门槛，浏览器验收恢复时本就按过期重跑）。状态在且校验通过、或没记产物（同机器没做浏览器验收的正常续跑）
@@ -4765,7 +4765,7 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
     // without a browser check), goes to finishMerge as before.
     const local = readDeliveryState(process.cwd(), issue.id);
     // 配了 S3 镜像（S12a，#326）先按交付状态里记的产物引用补下载：本地目录没了（换主机、清掉 .sandcastle/artifacts）
-    // 而桶里还在就拉回来，再走下面的校验；桶里也没有就什么都没下回来，照旧校验失败交回 build 重新验证（本票只覆盖
+    // 而桶里还在就拉回来，再走下面的校验；桶里也没有就什么都没下回来，照旧校验失败交回 build 重新验证（本议题只覆盖
     // 这条恢复路径，inspect / report 的补下载在 #328）。下载的副本同样要过 verifyManifest 的 sha256 校验。
     // With the S3 mirror configured (S12a, #326), first backfill per the artifact references the delivery state records:
     // a directory gone locally (another host, a wiped .sandcastle/artifacts) but still in the bucket comes back down
@@ -4793,15 +4793,15 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
     await finishMerge(issue, pr.id, host, "selected", false);
     return "ended";
   }
-  // 分支已包含最新 origin/main 时（如修复票没合代码就关了）不能强制 rebase：rebaseAndMerge 会按 rebaseNotBehind
+  // 分支已包含最新 origin/main 时（如修复议题没合代码就关了）不能强制 rebase：rebaseAndMerge 会按 rebaseNotBehind
   // 当成合并失败，照普通 finishMerge 走（门槛重跑交给一致性检查判定）。先 fetch，判定对着最新 origin/main 做。
   // When the branch already contains the latest origin/main (e.g. the fix ticket closed without merging code) a forced
   // rebase isn't possible: rebaseAndMerge would report rebaseNotBehind and count as a merge failure, so the plain
   // finishMerge path runs instead (leaving the gate rerun to the integrity check). Fetch first so the check runs against the latest origin/main.
   await gitRemoteOrThrow(["fetch", REMOTE, issue.target]);
   const upToDate = trySh("git", ["merge-base", "--is-ancestor", targetRef(issue), issue.branch]).ok;
-  // afterMainFix：waiting-main 不在一开始就去（#119），留到结果出来按结果处理。先清掉这张票上一轮被挡的记录，
-  // finishMerge 里再被挡（rebase 后新开的 main-broken 票、列票出错的 fail-closed）会经 markWaitingMain 重新记上。
+  // afterMainFix：waiting-main 不在一开始就去（#119），留到结果出来按结果处理。先清掉这个议题上一轮被挡的记录，
+  // finishMerge 里再被挡（rebase 后新开的 main-broken 议题、列议题出错的 fail-closed）会经 markWaitingMain 重新记上。
   // afterMainFix: waiting-main no longer comes off up front (#119); the outcome decides. The ticket's earlier hold record
   // is cleared first, and a fresh hold inside finishMerge (a new main-broken ticket after the rebase, or the fail-closed
   // listing error) records it again through markWaitingMain.
@@ -4826,9 +4826,9 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
       if (!keepWaitingMainOnQuota(markMerging(issue.id, true))) attempt(() => forge.removeLabel(issue.id, LABEL.waitingMain));
       throw e;
     }
-    // 抛错被 catch 时 mergeWhenReady 的 finally 已经去掉 merging，票已离开「其他关卡都过了、只被 main-broken 挡住」的状态：
+    // 抛错被 catch 时 mergeWhenReady 的 finally 已经去掉 merging，议题已离开「其他关卡都过了、只被 main-broken 挡住」的状态：
     // start 的兜底会打 stuck、下一轮 listIssues([picked, merging]) 捡不到它，保留 waiting-main 起不到「仍走 afterMainFix」的作用，
-    // 只会让人去掉 stuck 重新实现后因别的原因留 PR 的票被 resumeWaitingMain 误自动合并（fail-open），所以去掉再重新抛出。
+    // 只会让人去掉 stuck 重新实现后因别的原因留 PR 的议题被 resumeWaitingMain 误自动合并（fail-open），所以去掉再重新抛出。
     // 「中断后下一轮仍走 afterMainFix」只覆盖进程被杀、finally 没跑、merging 还在的情形。
     // When the throw is caught here, mergeWhenReady's finally has already removed merging and the ticket has left
     // "every other gate passed; held only by main-broken": start's fallback marks stuck and listIssues([picked, merging])
@@ -4850,7 +4850,7 @@ async function resumeMerging(issue: Issue, host: HostGap): Promise<"ended" | "ha
 }
 
 /**
- * 恢复合并的外层包装（#851，仿 `land`）：结束时在票上写交付结束标记——resumeMerging 返回 "ended"（合并，或
+ * 恢复合并的外层包装（#851，仿 `land`）：结束时在议题上写交付结束标记——resumeMerging 返回 "ended"（合并，或
  * autoMerge 关着留 PR 给人审）写 ok；中途抛错写 failed 并重新抛出。retryTransient 重试的是这层：第一次抛错写上
  * failed 后重试成功也不再改写（endDeliveryMark 见标记已结束就不再发评论、本地已 ended 不重写），与 land 语义一致。
  * 返回 "handedBack"（没有开着的 PR、本地状态缺失 / 产物校验不过交回 build）不写标记：交回 build 后要续用同一交付
@@ -4880,11 +4880,11 @@ async function resumeLand(issue: Issue, host: HostGap) {
 // ---------------------------------------------------------------------------
 // main 上定期的兜底完整测试（2026-11-24）
 // ---------------------------------------------------------------------------
-// 按依赖选测试的票每合并 MAIN_CHECK_EVERY 张，对当时的 origin/main 跑一次完整测试（排在票的门槛后面，有票在等就让位；已开跑的不中断）。
-// 兜住依赖图漏选，和「两张票各自通过、合在一起才坏」。失败就开一张带 LABEL.mainBroken 的修复票（调度时排最前），
-// main-broken 票开着时其他票留 PR、不自动合并，见 ADR 0007。状态存在 MAIN_CHECK_FILE：重启后接着计数，失败票里列出上次通过以来进 main 的提交。
-// #603（ADR 0016）起按票的目标分支分开计数、分开跑：合并到集成分支 A 的票计在 A 名下，攒够就对 <remote>/A 跑兜底，
-// 失败开 A 自己的 main-broken 票（带 branch:A 标签，修复票自动以 A 为目标）；baseBranch 的行为一字不变。
+// 按依赖选测试的议题每合并 MAIN_CHECK_EVERY 个，对当时的 origin/main 跑一次完整测试（排在议题的门槛后面，有议题在等就让位；已开跑的不中断）。
+// 兜住依赖图漏选，和「两个议题各自通过、合在一起才坏」。失败就开一个带 LABEL.mainBroken 的修复议题（调度时排最前），
+// main-broken 议题开着时其他议题留 PR、不自动合并，见 ADR 0007。状态存在 MAIN_CHECK_FILE：重启后接着计数，失败议题里列出上次通过以来进 main 的提交。
+// #603（ADR 0016）起按议题的目标分支分开计数、分开跑：合并到集成分支 A 的议题计在 A 名下，攒够就对 <remote>/A 跑兜底，
+// 失败开 A 自己的 main-broken 议题（带 branch:A 标签，修复议题自动以 A 为目标）；baseBranch 的行为一字不变。
 // Periodic fallback full run on main (2026-11-24)
 // After every MAIN_CHECK_EVERY merged dependency-selected tickets, run the full suite on the origin/main of the moment (queued behind tickets' gates, yielding while a ticket waits; a run already started is not interrupted).
 // Catches what the dependency graph misses, and "two tickets that pass alone but break together". On failure open a fix ticket labelled LABEL.mainBroken (scheduled first);
@@ -4894,7 +4894,7 @@ async function resumeLand(issue: Issue, host: HostGap) {
 // (labelled branch:A, so fix tickets target A automatically). The baseBranch's behaviour is unchanged to the letter.
 const MAIN_CHECK_EVERY = project.mainCheckEvery;
 const MAIN_CHECK_FILE = ".sandcastle/logs/main-check.json";
-const MAIN_CHECK_ID = "main"; // 测试资源后缀 _imain，和票的 _i<n> 不撞 / test resource suffix _imain, distinct from tickets' _i<n>
+const MAIN_CHECK_ID = "main"; // 测试资源后缀 _imain，和议题的 _i<n> 不撞 / test resource suffix _imain, distinct from tickets' _i<n>
 // 日志里兜底对象的称呼：base 就叫 main，集成分支直接写分支名（平台文案由 i18n 的 branch 参数渲染成「集成分支 `A`」）。
 // What the fallback target is called in logs: base is plain "main", an integration branch is named directly (forge-facing
 // text renders it as "integration branch `A`" from the i18n branch argument).
@@ -4929,7 +4929,7 @@ let mainCheckRunning = false;
 // 下一轮再试，但同一 id@headSha 连满 STALE_SKIP_AFTER 轮后由 acceptStaleStreak 计数进 acceptStaleSkipped、
 // 本次运行跳过（#716：一直拿不到 base 的候选会一直排在最前，饿死后面的 PR）。已验过的 SHA 由候选筛选挡掉。
 // conflict 还会在 acceptOne 里接一次冲突补救（#746）：shouldRemedy 把关——这个 head 已补救过一次、分支正被
-// 交付票占用、自定义沙箱、provider 是 isolated 的都跳过（挂载不挡：#761 起补救会话按会话强制 minimal 挂载）；
+// 交付议题占用、自定义沙箱、provider 是 isolated 的都跳过（挂载不挡：#761 起补救会话按会话强制 minimal 挂载）；
 // 补救解不了评论请作者自己解决，结果不影响 conflict 结论、组合挡板照记。
 // A conflict also gets one conflict-remedy attempt inside acceptOne (#746): shouldRemedy gates it — heads already
 // remedied once, branches held by a delivery ticket, custom sandboxes and isolated providers all skip (mounts don't
@@ -4992,13 +4992,13 @@ const acceptClaimBackoff: ClaimBackoffState = new Map();
 let acceptPass = 0;
 
 /**
- * 票合并后记一笔，记在它目标分支的名下（#603）；按依赖选测试的票攒够 MAIN_CHECK_EVERY 张就在后台对那张
+ * 议题合并后记一笔，记在它目标分支的名下（#603）；按依赖选测试的议题攒够 MAIN_CHECK_EVERY 个就在后台对那个
  * 分支开跑兜底（不等它，不占宿主机锁）。
  * Record a merged ticket under its target branch (#603); once MAIN_CHECK_EVERY dependency-selected tickets accumulate
  * there, start the fallback against that branch in the background (not awaited, no host lock).
  */
 function noteMerged(tier: GateTier, target: string) {
-  // 只动这张票目标分支的计数，别的分支照旧（branchCheck / withBranchCheck）。 / Only this ticket's target branch's
+  // 只动这个议题目标分支的计数，别的分支照旧（branchCheck / withBranchCheck）。 / Only this ticket's target branch's
   // counter moves; other branches are untouched (branchCheck / withBranchCheck).
   const s = readMainCheck();
   const mine = branchCheck(s, target, BASE_BRANCH);
@@ -5013,7 +5013,7 @@ function noteMerged(tier: GateTier, target: string) {
     .catch((e) =>
       console.warn(
         t(
-          `  ⚠ ${checkName(target)} 兜底完整测试没跑成：${e instanceof Error ? e.message : e}（下一张票合并后再试）`,
+          `  ⚠ ${checkName(target)} 兜底完整测试没跑成：${e instanceof Error ? e.message : e}（下一个议题合并后再试）`,
           `  ⚠ The fallback full run on ${checkName(target)} didn't run: ${e instanceof Error ? e.message : e} (will retry after the next merge)`,
         ),
       ),
@@ -5059,7 +5059,7 @@ async function fullGateAt(
   // Point a local branch at this commit first: createSandbox builds the worktree from the local branch (only without one does it branch from baseRef, which may have moved on).
   const branch = `sandcastle/main-check-${sha.slice(0, 8)}`;
   sh("git", ["branch", "-f", branch, sha]);
-  // main 兜底检查也建租户（票号记 "main"），但不写交付状态——它没有自己的交付状态对象（ADR 0011）。
+  // main 兜底检查也建租户（议题号记 "main"），但不写交付状态——它没有自己的交付状态对象（ADR 0011）。
   // The main fallback check creates tenants too (issue "main") but records no delivery state — it has none of its own (ADR 0011).
   const { env, tenants } = await testEnv(runId);
   // 建沙箱失败时也删本次的租户再抛（下面的 finally 还没生效）。 / A failed sandbox creation drops this run's tenants too before rethrowing (the finally below isn't in effect yet).
@@ -5108,19 +5108,19 @@ async function fullGateAt(
  * 可信作者的评论）。沙箱 env 把已知平台 token 键清空（forge 的 tokenEnv 加 PLATFORM_TOKEN_KEYS，#713）：容器级
  * env 只在配了 agentApp / runPolicy.credentials 时才清，sandboxFor 里这些空串挡住 .env 和宿主机带进
  * podman run -e 的 token（#706 只管 agent 进程）。
- * 花费按 pr-<id> 统计，不占票号。runAgent 只在撞限额时自己记事件，其余异常在这里记失败事件（phase accept）
+ * 花费按 pr-<id> 统计，不占议题号。runAgent 只在撞限额时自己记事件，其余异常在这里记失败事件（phase accept）
  * 再往上抛：失败时不写结论、不发已验标记。#717 起会话前先读临时合并提交的 diff 做密钥扫描（下面 deps 里的
  * readDiff / knownSecrets：已知凭据值加固定密钥格式，命中强制打回、报告只写文件和行，diff 读不出来也走失败
  * 事件不出结论）。#658 起会话前先对临时合并结果跑完整门槛（下面 deps 里的 runGate：
  * PR 合进 base 的代码、不带 token——容器级 env 和凭据 stdin 注入两层都清，gate.env 里显式写的 token 键也删
  * （#741），重跑才过的文件只写进验收报告
- * 不开票，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。#722 起结论还在会话结束后发到 PR 上
+ * 不新建议题，见 #720 验收意见；重跑约定与结论覆盖见 runAcceptOnce）。#722 起结论还在会话结束后发到 PR 上
  * （deps 里的 publish：revise 发 Request changes review、打 `sandcastle:accept-failed`——配了 agentApp 且 forge
  * 支持时以 agent 身份发（ADR 0010），否则退宿主机普通评论；#754 起打回带截图时宿主机身份另发截图评论、正文末尾
  * 指向它；merge 去掉这个标签；human 评论写明留给人和原因；
  * 正文一律 acceptPublishBody：`<!--` 转义、`@mention` 中和、截断、附本地报告路径，首行机器标识（#733：带标识
  * 的评论不回流进验收上下文，留给人的前缀句走 lead、不动首行））。#746 起 conflict 交给冲突补救
- * （runConflictRemedy，shouldRemedy 把关：每个 head 一次、分支没被交付票占用、非自定义沙箱且 provider 非
+ * （runConflictRemedy，shouldRemedy 把关：每个 head 一次、分支没被交付议题占用、非自定义沙箱且 provider 非
  * isolated——会话经 noForgeToken 不签平台 token，#761 起跑在按会话强制 minimal 挂载的补救沙箱里）；补救结果不改变返回的 conflict 结论，补救的异常在
  * 外层 catch 之外单独接住、不记成验收失败，补救 failed 时以宿主机身份把脱敏后的补救评论发到 PR。
  * 开头先 worktree prune——崩溃后残留的 worktree 占着
@@ -5169,7 +5169,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
     const r = trySh(cmd, args);
     return { ok: r.ok, stdout: r.out };
   };
-  // 以宿主机身份读注入内容（会话没有平台 token，自己不读）：关联票逐张读、单张失败只标那一张；评论只留可信
+  // 以宿主机身份读注入内容（会话没有平台 token，自己不读）：关联议题逐个读、单个失败只标那一个；评论只留可信
   // 作者的，isTrustedAuthor 抛错当不可信，读评论整体失败传空数组并警告。
   // Read the injected context as the host identity (the session has no platform token and reads nothing itself):
   // each related ticket is read on its own with only that one marked on failure; comments keep trusted authors
@@ -5573,8 +5573,8 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // verdict this time).
         runGate: (m) => fullGateAt(m.sha, BASE_REF, t(`PR #${c.id} 验收`, `PR #${c.id} acceptance`), { runId: `pr${c.id}`, blankToken: true, prio: "accept" }),
         // 重跑才过的文件只按项目正则从门槛输出里抽（guide.ts 的 rerunPassedFiles），写进验收报告——验收来源
-        // 不开偶发失败票（#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
-        // token 开票），Sandcastle 自己的门槛开票规则不动。
+        // 不开偶发失败议题（#720 验收意见 2：门槛输出来自不可信的 PR 代码，伪造的 GATE_FLAKY 不能让宿主机拿自己的
+        // token 新建议题），Sandcastle 自己的门槛新建议题规则不动。
         // The rerun-passed files are extracted from the gate output by the project's regex only (rerunPassedFiles in
         // guide.ts) and go into the acceptance report — the acceptance source opens no flaky tickets (#720 acceptance
         // review item 2: the gate output is untrusted PR code, and a forged GATE_FLAKY must not make the host open
@@ -5740,7 +5740,7 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
         // 留人评论的导语：两种出口（条件不满足 / 闸门拦下）共用一条。
         // The hold comment's lead: shared by both exits (an unmet condition / a gate hold).
         const holdLead = t("PR 验收没有达到自动合并的条件，留给人处理，原因见下。", "The PR acceptance didn't meet the auto-merge conditions; left for a human, the reason follows.");
-        // 依据（AC1）：关联票任一有验收标准（ticketEstimate 的 criteria > 0）就算有；读票抛错按没有（fail-closed）。
+        // 依据（AC1）：关联议题任一有验收标准（ticketEstimate 的 criteria > 0）就算有；读议题抛错按没有（fail-closed）。
         // The basis (AC1): any linked ticket with acceptance criteria (ticketEstimate's criteria > 0) counts; a throw reading one counts as none (fail-closed).
         const hasTicketCriteria = c.closingIssues.some((n) => {
           try {
@@ -5801,8 +5801,8 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
               const posted = attempt(() => forge.commentPr(c.id, acceptPublishBody(redactKnown(reason), acceptReportPath(c.id, c.headSha), holdLead)));
               if (!posted.ok) console.warn(t(`  ⚠ PR #${c.id} 的自动合并留人评论没发出去：${posted.out}`, `  ⚠ PR #${c.id}: couldn't post the auto-merge hold comment: ${posted.out}`));
             },
-            // 合并前查开着的 main-broken 票（ADR 0007），只算挡本 PR 目标分支的（ADR 0016 按 c.base）；外部 PR
-            // 不打 sandcastle:waiting-main（它不是票，标签打不上去），列票出错按有票处理（fail-closed）。
+            // 合并前查开着的 main-broken 议题（ADR 0007），只算挡本 PR 目标分支的（ADR 0016 按 c.base）；外部 PR
+            // 不打 sandcastle:waiting-main（它不是议题，标签打不上去），列议题出错按有议题处理（fail-closed）。
             // Look up the open main-broken tickets before merging (ADR 0007), only the ones holding this PR's target
             // branch (ADR 0016, by c.base); external PRs get no sandcastle:waiting-main (they aren't tickets, the
             // label can't apply), and a listing error counts as a hold (fail-closed).
@@ -5812,13 +5812,13 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
               const holding = mainBrokenHolding(r.value, c.base, BASE_BRANCH);
               const n = mainBrokenBlocker(holding, `pr-${c.id}`);
               if (n === undefined) return undefined;
-              // 文案的 branch 用挡住它的那张 main-broken 票自己的分支（branch: 标签），与 mergeDeps 同口径（#619）。
+              // 文案的 branch 用挡住它的那个 main-broken 议题自己的分支（branch: 标签），与 mergeDeps 同口径（#619）。
               // The copy's branch comes from the holding main-broken ticket's own branch (its branch: label), the same reading as mergeDeps (#619).
               const holder = holding.find((i) => i.number === n);
               const broken = holder === undefined ? undefined : mainBrokenTarget(holder, BASE_BRANCH);
               return { blocker: n, branch: broken !== undefined ? checkBranchArg(broken) : undefined };
             },
-            // human-merge 闸门（AC2）：读 PR 和关联票的实时标签，读失败 / 关联票已关闭都 fail-closed 留人；
+            // human-merge 闸门（AC2）：读 PR 和关联议题的实时标签，读失败 / 关联议题已关闭都 fail-closed 留人；
             // forge 没实现 prLabels 也算读失败（判定在 prHumanMergeHold，这里只接线）。
             // The human-merge gate (AC2): reads the PR's and the linked tickets' labels live; a failed read or a
             // closed linked ticket fails closed to a human, and a forge without prLabels counts as a failed read too
@@ -5861,8 +5861,8 @@ async function acceptOne(c: PrAcceptCandidate): Promise<RunAcceptOutcome> {
 }
 
 /**
- * 接入新项目时的门槛基线（sandpipe baseline）：对 origin/main 跑一次完整门槛，只报告、不开票。
- * 通过时记为兜底完整测试的起点；失败说明门槛本身或 main 有问题，先修好再让 Sandcastle 做票。
+ * 接入新项目时的门槛基线（sandpipe baseline）：对 origin/main 跑一次完整门槛，只报告、不新建议题。
+ * 通过时记为兜底完整测试的起点；失败说明门槛本身或 main 有问题，先修好再让 Sandcastle 做议题。
  * Gate baseline when onboarding a project (sandpipe baseline): run the full gate once on origin/main, report only, no tickets.
  * A pass becomes the starting point for fallback full runs; a failure means the gate itself or main is broken; fix it before letting Sandcastle work tickets.
  */
@@ -5876,7 +5876,7 @@ async function runBaseline(): Promise<boolean> {
   if (gate.exitCode !== 0) {
     console.log(
       t(
-        "✗ 门槛基线没过：先修好 main 或 gate.script（见上面的输出），再让 Sandcastle 做票。",
+        "✗ 门槛基线没过：先修好 main 或 gate.script（见上面的输出），再让 Sandcastle 做议题。",
         "✗ Gate baseline failed: fix main or gate.script first (see the output above) before letting Sandcastle work tickets.",
       ),
     );
@@ -5896,9 +5896,9 @@ async function runBaseline(): Promise<boolean> {
 }
 
 /**
- * 对一张目标分支跑兜底完整测试（#603 起收 branch 参数）：base 用 BASE_REF，集成分支先 fetch 再取
- * `<remote>/<branch>` 的最新提交。失败开（或追加到）这张分支自己的 main-broken 票——带 `branch:<分支名>` 标签，
- * 修复票自动以它为目标（ADR 0016）；已有票、去重都只在同分支内筛（sameBranchMainBroken）。
+ * 对一个目标分支跑兜底完整测试（#603 起收 branch 参数）：base 用 BASE_REF，集成分支先 fetch 再取
+ * `<remote>/<branch>` 的最新提交。失败开（或追加到）这个分支自己的 main-broken 议题——带 `branch:<分支名>` 标签，
+ * 修复议题自动以它为目标（ADR 0016）；已有议题、去重都只在同分支内筛（sameBranchMainBroken）。
  * Run the fallback full suite against one target branch (takes branch since #603): base uses BASE_REF, an integration
  * branch is fetched first and its `<remote>/<branch>` tip taken. A failure opens (or appends to) that branch's own
  * main-broken ticket — labelled `branch:<name>` so fix tickets target it automatically (ADR 0016); both the
@@ -5913,7 +5913,7 @@ async function runMainFullCheck(branch: string) {
   const counted = branchCheck(readMainCheck(), branch, BASE_BRANCH).selectedSince;
   console.log(
     t(
-      `  🛡 ${name} 兜底完整测试排队：${short}（上次通过以来合并了 ${counted} 张按依赖选测试的票）`,
+      `  🛡 ${name} 兜底完整测试排队：${short}（上次通过以来合并了 ${counted} 个按依赖选测试的议题）`,
       `  🛡 Fallback full run on ${name} queued: ${short} (${counted} dependency-selected tickets merged since the last pass)`,
     ),
   );
@@ -5922,7 +5922,7 @@ async function runMainFullCheck(branch: string) {
   // keeps #main (issueId unchanged, wording byte-identical).
   const who = branch === BASE_BRANCH ? undefined : t(`${name} 兜底`, `fallback on ${name}`);
   const gate = await fullGateAt(sha, ref, who);
-  // 跑的期间又合并进来的票留给下一次兜底。 / Tickets merged while this runs are left for the next fallback run.
+  // 跑的期间又合并进来的议题留给下一次兜底。 / Tickets merged while this runs are left for the next fallback run.
   const now = readMainCheck();
   const mine = branchCheck(now, branch, BASE_BRANCH);
   const rest = Math.max(0, mine.selectedSince - counted);
@@ -5938,7 +5938,7 @@ async function runMainFullCheck(branch: string) {
     : `${M.mainBrokenNoHistory}\n${trySh("git", ["log", "--oneline", "-n", "20", sha]).out}`;
   const summary = `\`\`\`\n${gate.stdout.slice(-3000)}\n\`\`\``;
   const open = forge.listOpenIssues([LABEL.mainBroken]);
-  // 只认这张分支自己的票（base 的和别的分支的不算），取号最小的那张，不依赖 forge 返回的顺序。 / Only this
+  // 只认这个分支自己的议题（base 的和别的分支的不算），取号最小的那个，不依赖 forge 返回的顺序。 / Only this
   // branch's own tickets count (base's and other branches' don't); take the lowest-numbered one, not whatever order
   // the forge returns.
   const existing = sameBranchMainBroken(open, branch, BASE_BRANCH).map((i) => i.number).sort((a, b) => a - b)[0];
@@ -5950,7 +5950,7 @@ async function runMainFullCheck(branch: string) {
     return;
   }
   attempt(() => forge.ensureLabel(LABEL.mainBroken, "d73a4a", M.mainBrokenLabelDesc));
-  // GitHub 建票要求标签先存在：集成分支的 branch: 标签第一次用到时顺带建。 / GitHub requires a label to exist
+  // GitHub 新建议题要求标签先存在：集成分支的 branch: 标签第一次用到时顺带建。 / GitHub requires a label to exist
   // before an issue can carry it: a branch's branch: label is created on first use.
   if (branch !== BASE_BRANCH) attempt(() => forge.ensureLabel(`branch:${branch}`, "1d76db", M.branchLabelDesc(branch)));
   const id = forge.createIssue({
@@ -5958,10 +5958,10 @@ async function runMainFullCheck(branch: string) {
     body: project.texts.mainBrokenIssueBody({ sha, summary, commits, ...(branch === BASE_BRANCH ? {} : { branch }) }),
     labels: [...(branch === BASE_BRANCH ? [] : [`branch:${branch}`]), LABEL.mainBroken, LABEL.picked, LABEL.readyForAgent],
   });
-  // 两个进程同时判定这张分支坏了、各开了一张票（#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、评论注明
-  // 重复；号小的一定留下——两边算出的「要关的」集合一致（可能都去关同一张，失败只警告）。计数在各自本地
-  // 文件里、不试图共享，靠事后去重收敛。日志和通知报留下的那张。去重只在同分支内做（#603）：别的分支的
-  // main-broken 票不是这张的重复。列票失败就跳过去重：两张同分支的 main-broken 票同时开着互不挡合并（ADR 0007）。
+  // 两个进程同时判定这个分支坏了、各开了一个议题（#405、ADR 0014 决定 3A）：重新列一遍，关掉号大的、评论注明
+  // 重复；号小的一定留下——两边算出的「要关的」集合一致（可能都去关同一个，失败只警告）。计数在各自本地
+  // 文件里、不试图共享，靠事后去重收敛。日志和通知报留下的那个。去重只在同分支内做（#603）：别的分支的
+  // main-broken 议题不是这个的重复。列议题失败就跳过去重：两个同分支的 main-broken 议题同时开着互不挡合并（ADR 0007）。
   // Both processes judged this branch broken and each opened a ticket (#405, ADR 0014 decision 3A): re-list, close the
   // higher-numbered ones with a duplicate note; the lowest always survives — both sides compute the same to-close set
   // (they may both close the same one; failures only warn). The counter lives in each machine's local file with no
@@ -5975,10 +5975,10 @@ async function runMainFullCheck(branch: string) {
     if (numbers.length) keep = String(Math.min(...numbers));
     for (const n of duplicatesToClose(numbers)) {
       const close = attempt(() => forge.closeIssue(String(n), M.duplicateOf(keep)));
-      if (!close.ok) console.warn(t(`  ⚠ 关重复的 main-broken 票 #${n} 失败：`, `  ⚠ Closing duplicate main-broken ticket #${n} failed: `) + close.out.slice(0, 200));
+      if (!close.ok) console.warn(t(`  ⚠ 关重复的 main-broken 议题 #${n} 失败：`, `  ⚠ Closing duplicate main-broken ticket #${n} failed: `) + close.out.slice(0, 200));
     }
   }
-  console.log(t(`  🛡 ${name} 兜底完整测试失败：${short}，已开票 #${keep}`, `  🛡 Fallback full run on ${name} failed: ${short}, opened #${keep}`));
+  console.log(t(`  🛡 ${name} 兜底完整测试失败：${short}，已新建议题 #${keep}`, `  🛡 Fallback full run on ${name} failed: ${short}, opened #${keep}`));
   // 通知不 await（forge 调用是同步的），失败只警告（notify.ts）。 / Not awaited (forge calls are synchronous); failures only warn (notify.ts).
   void notifier({ event: "mainBroken", issue: keep, url: forge.issueUrl?.(keep), reason: short });
 }
@@ -6004,7 +6004,7 @@ function acquireHost(): Promise<() => void> {
 }
 /**
  * 持锁跑 fn。fn 拿到的 HostGap 能中途放开锁、之后再排队拿回：落地里的 rebase 补救要在沙箱里跑门槛（完整测试
- * 半小时以上，还可能排队），期间放开锁让调度照常开新票（2026-11-24 #1165 的 rebase 让空位白等了约 40 分钟）。
+ * 半小时以上，还可能排队），期间放开锁让调度照常开新议题（2026-11-24 #1165 的 rebase 让空位白等了约 40 分钟）。
  * Run fn holding the lock. The HostGap fn receives can release the lock midway and queue for it again later: rebase recovery during landing runs the gate in a sandbox (the full suite
  * takes half an hour or more, maybe queued), and releasing the lock meanwhile lets scheduling start new tickets as usual (on 2026-11-24 #1165's rebase left a slot idle for about 40 minutes).
  */
@@ -6027,7 +6027,7 @@ async function withHost<T>(fn: (gap: HostGap) => Promise<T>): Promise<T> {
 }
 
 /**
- * 有票做完、让出空位时叫醒主循环；主循环没在等时记下来，下次等的时候立刻返回。
+ * 有议题做完、让出空位时叫醒主循环；主循环没在等时记下来，下次等的时候立刻返回。
  * Wake the main loop when a ticket finishes and frees its slot; if the loop isn't waiting, remember it so the next wait returns immediately.
  */
 let notify: (() => void) | null = null;
@@ -6054,8 +6054,8 @@ async function waitForSlotOrPoll(ms: number) {
 }
 
 /**
- * #875 优雅退出：收到第一个信号（onInterrupt 的 drain.onStop）置位——不再开工新票 / 恢复 merging、不再 prep、
- * 不再挑 PR 验收候选；主循环看到它就不再 schedule，等 running 里除 ciWaiting 外的票清空后调 drained() 退出。
+ * #875 优雅退出：收到第一个信号（onInterrupt 的 drain.onStop）置位——不再开工新议题 / 恢复 merging、不再 prep、
+ * 不再挑 PR 验收候选；主循环看到它就不再 schedule，等 running 里除 ciWaiting 外的议题清空后调 drained() 退出。
  * drainRecheck 给长等待的 sleepUntil 用：停领中立刻醒来，不等满一轮。
  * The #875 graceful stop: set by the first signal (onInterrupt's drain.onStop) — no new starts / merging resumes,
  * no more prep, no more PR-acceptance picks; once the main loop sees it, it stops scheduling and waits for every
@@ -6065,7 +6065,7 @@ async function waitForSlotOrPoll(ms: number) {
 let stopClaiming = false;
 const drainRecheck = (): number => (stopClaiming ? Date.now() : Number.POSITIVE_INFINITY);
 // 停领叫醒（#891）：onStop 时 abort，正在等额度的 sleepUntil（限流退避两处、prep 限额一处）立即返回。独立的
-// signal、不复用 waitForSlotOrPoll 的 notify——notify 会被跑完的票触发，限流退避故意不让跑完的票提前唤醒
+// signal、不复用 waitForSlotOrPoll 的 notify——notify 会被跑完的议题触发，限流退避故意不让跑完的议题提前唤醒
 //（计数要比退避消耗得慢），只能被停领叫醒。
 // The drain wake (#891): aborted by onStop, so sleepUntil calls waiting on quota (the two rate-limit backoffs and
 // prep's limit) return at once. An independent signal, not waitForSlotOrPoll's notify — finished tickets fire
@@ -6074,20 +6074,20 @@ const drainRecheck = (): number => (stopClaiming ? Date.now() : Number.POSITIVE_
 const drainWake = new AbortController();
 
 /**
- * 正在 build 或落地的票。一张票从开工到落地完一直占着空位：落地里的 rebase 补救也要跑门槛（跑门槛时放开宿主机锁，调度照常开另一个空位）。
+ * 正在 build 或落地的议题。一个议题从开工到落地完一直占着空位：落地里的 rebase 补救也要跑门槛（跑门槛时放开宿主机锁，调度照常开另一个空位）。
  * Tickets being built or landed. A ticket holds its slot from start to the end of landing: rebase recovery during landing also runs the gate (with the host lock released, so scheduling can fill another slot).
  */
 const running = new Map<string, Issue>();
 
 /**
- * 在等 forge 检查的票：仍在 running 里（不被重新开工、文件照样占着），但不算空位。
+ * 在等 forge 检查的议题：仍在 running 里（不被重新开工、文件照样占着），但不算空位。
  * Tickets waiting for forge checks: still in running (not started again, their files still claimed), but not counted as slots.
  */
 const ciWaiting = new Set<string>();
 /**
- * 占着空位的票数：在 build / 落地的票，加上开关打开且正在跑的 PR 验收会话占的一个（acceptSlotsTaken，#664、
+ * 占着空位的议题数：在 build / 落地的议题，加上开关打开且正在跑的 PR 验收会话占的一个（acceptSlotsTaken，#664、
  * ADR 0017「调度」：与交付抢资源时 PR 验收优先——验收在 plan 之前先占空位，占着时交付少开一个，MAX_PARALLEL=1 时验收
- * 在跑就不调度交付；开关关着恒为 0，空位算法和只数票完全一样）。
+ * 在跑就不调度交付；开关关着恒为 0，空位算法和只数议题完全一样）。
  * Number of tickets holding a slot: those building / landing, plus the one held by a running PR-acceptance session
  * while the switch is on (acceptSlotsTaken, #664, ADR 0017 "scheduling": PR acceptance wins when it contends with
  * delivery — the acceptance takes its slot before plan, and while it holds one delivery starts one fewer; with MAX_PARALLEL=1 an
@@ -6096,9 +6096,9 @@ const ciWaiting = new Set<string>();
 const busy = () => running.size - ciWaiting.size + acceptSlotsTaken(project.prAcceptance.enabled, acceptRunning);
 
 /**
- * 每张在跑的票的取消控制器（S10c，#280，#213 定的请求文件机制、无 IPC）：CLI 的 cancel 写请求文件，扫描定时器
- * （scanCancelRequests）对上号后 abort 这张票的 controller，build 的 timeoutScope 拿它当 parent——abort 只作用于
- * 沙箱里的 run / exec，已 fulfilled 进落地、resume 的票不受影响（请求文件在票让出空位后被下一次扫描删掉）。
+ * 每个在跑的议题的取消控制器（S10c，#280，#213 定的请求文件机制、无 IPC）：CLI 的 cancel 写请求文件，扫描定时器
+ * （scanCancelRequests）对上号后 abort 这个议题的 controller，build 的 timeoutScope 拿它当 parent——abort 只作用于
+ * 沙箱里的 run / exec，已 fulfilled 进落地、resume 的议题不受影响（请求文件在议题让出空位后被下一次扫描删掉）。
  * One AbortController per running ticket (S10c, #280; the request-file mechanism decided in #213, no IPC): the CLI's
  * cancel writes a request file, the scan timer (scanCancelRequests) aborts the matching ticket's controller once
  * matched, and build's timeoutScope takes it as parent — an abort reaches only run / exec in the sandbox, never a
@@ -6110,9 +6110,9 @@ const cancels = new Map<string, AbortController>();
 const CANCEL_SCAN_MS = 5000;
 
 /**
- * 扫一次取消请求目录（S10c，#280 的控制进程侧，定时器每 5 秒调一次）：`cancel-<交付 ID>` 对上正在跑的票（它本地
+ * 扫一次取消请求目录（S10c，#280 的控制进程侧，定时器每 5 秒调一次）：`cancel-<交付 ID>` 对上正在跑的议题（它本地
  * 状态里的 delivery）就 abort 它的 controller（请求文件留给 start 的取消分支删，那里还要收尾）；对不上任何在跑
- * 票的直接删掉（交付已结束 / 票让出了空位 / 状态丢了），免得以后误取消、也免得 CLI 一直回「已经取消」。目录不存在
+ * 议题的直接删掉（交付已结束 / 议题让出了空位 / 状态丢了），免得以后误取消、也免得 CLI 一直回「已经取消」。目录不存在
  * 安静返回，其他异常只警告——扫描是观测性的，绝不让它影响主流程。
  * Scan the cancel-request directory once (the control-process side of S10c, #280, called by a timer every 5 s): a
  * `cancel-<delivery id>` matching a running ticket (the delivery in its local state) aborts that ticket's controller
@@ -6144,7 +6144,7 @@ function scanCancelRequests(): void {
 
 /**
  * 消费一次 retry / resume 请求（S10d，#281 的控制进程侧，主循环每轮在 plan 之前调一次）：`retry-` / `resume-<交付 ID>`
- * 对上某张票的当前交付（listCurrentDeliveries）、且这张票不在 running 里时，把 applyRequest 的结果写回本地状态再删
+ * 对上某个议题的当前交付（listCurrentDeliveries）、且这个议题不在 running 里时，把 applyRequest 的结果写回本地状态再删
  * 请求文件——retry 开一次新尝试（saveDeliveryState 另存新尝试的历史，旧尝试的文件不动）、resume 清掉本地已取消的
  * 跳过，两路都留下 pending 等 startDelivery 认领（沿用尝试号、去掉字段）。在 running 里的先不动（下一轮再看：不能把
  * 正在跑的尝试脚下的状态换掉）；对不上任何当前交付、phase 已 ended（请求挂着挂着交付走完了）或状态已带 pending
@@ -6199,7 +6199,7 @@ function consumeRequests(runningTickets: ReadonlySet<string>): void {
 // 会话中途认证失效的状态（#62 之三）：置上后主循环把它并进每轮预检，暂停开新会话；build 的 untilAuthRecovered 重跑成功（onUp）或预检发现凭据换过 / 等满 30 分钟时清掉。
 // State of a mid-session auth failure (#62 part 3): while set, the main loop folds it into the pass preflight, pausing new sessions; cleared when build's untilAuthRecovered reruns successfully (onUp) or the preflight sees the credentials replaced / the 30 minutes elapsed.
 let agentAuthDown: { reason: string; fingerprint: string; since: number } | undefined;
-// prep 撞上认证失效的逐票计数（#142 打回后的上限，和 build 共用 nextAuthHits）：凭据一直没换时同一张票的 prep 最多撞 3 次，到上限按普通失败走、写 prepTried；prep 成功时删掉。
+// prep 撞上认证失效的逐个议题计数（#142 打回后的上限，和 build 共用 nextAuthHits）：凭据一直没换时同一个议题的 prep 最多撞 3 次，到上限按普通失败走、写 prepTried；prep 成功时删掉。
 // Per-ticket count of prep auth-failure hits (the cap added after #142's review, sharing nextAuthHits with build): with the credentials never replaced, one ticket's prep hits at most 3 times, then takes the ordinary failure path and writes prepTried; deleted when prep succeeds.
 const prepAuthHits = new Map<number, AuthHits>();
 /** 预检问题里的原因行：固定文本加那一行原因，不带时间——带了时间去重会失效，每轮都重打一遍。 / The reason line for preflight problems: fixed text plus the reason line, no timestamp — a timestamp would break dedup and reprint every pass. */
@@ -6218,7 +6218,7 @@ function onAuthDown(reason: string) {
 
 /**
  * 认证失效撞满 3 次、凭据一直没换（#142 打回后加的上限）：不再等，错误按普通失败抛出去走 stuck 出口（land 的 rejected 分支评论、发 stuck 通知）。
- * 清掉全局暂停标志，别的票照常调度。通知走的是 stuck 那一路，不违背「凭据失效暂停期间不发通知」（#62）。
+ * 清掉全局暂停标志，别的议题照常调度。通知走的是 stuck 那一路，不违背「凭据失效暂停期间不发通知」（#62）。
  * An auth failure exhausted its 3 hits with the credentials never replaced (cap added after #142's review): stop waiting; the error is rethrown as an ordinary failure into the stuck exit (land's rejected branch comments and sends the stuck notification).
  * The global pause flag is cleared so other tickets keep scheduling. The notification goes through the stuck channel, which doesn't break "no notifications while paused on dead credentials" (#62).
  */
@@ -6228,23 +6228,23 @@ function onAuthCapped() {
 }
 
 /**
- * 一张票独立跑完 build → 落地，做完就让出空位，不等同批的其他票。
+ * 一个议题独立跑完 build → 落地，做完就让出空位，不等同批的其他议题。
  * One ticket runs build → land on its own and frees its slot when done, without waiting for others in the same batch.
  */
 function start(issue: Issue, resume = false, quiet = false): boolean {
-  // #875 优雅退出：停领中不开工新票、也不恢复 merging——放在认领之前，认领是有副作用的，停领后不能留下新认领。
+  // #875 优雅退出：停领中不开工新议题、也不恢复 merging——放在认领之前，认领是有副作用的，停领后不能留下新认领。
   // The #875 graceful stop: nothing starts and no merging resumes while draining — placed ahead of the claim,
   // which has side effects we must not leave behind after the stop.
   if (stopClaiming) return false;
-  // 开工前认领（#370、ADR 0014）：恢复 merging 的 resume 也一样要认领。被别人认领时返回 false，这张票本轮不开工。
+  // 开工前认领（#370、ADR 0014）：恢复 merging 的 resume 也一样要认领。被别人认领时返回 false，这个议题本轮不开工。
   // Claim before starting (#370, ADR 0014): resuming a merge claims too. Someone else's claim returns false and the ticket doesn't start this pass.
   if (!claimTicket(issue.id, quiet)) return false;
   running.set(issue.id, issue);
-  // 取消控制器随票建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
+  // 取消控制器随议题建立（S10c，#280）：build 的 timeoutScope 拿它当 parent，scanCancelRequests 对上请求文件时 abort 它。
   // The cancel controller is created with the ticket (S10c, #280): build's timeoutScope takes it as parent, and scanCancelRequests aborts it once a request file matches.
   cancels.set(issue.id, new AbortController());
   void (async () => {
-    // 撞上限额的票等重置后在原分支上重跑，不打 stuck。接着等合并的票（resume）不 build。
+    // 撞上限额的议题等重置后在原分支上重跑，不打 stuck。接着等合并的议题（resume）不 build。
     // 认证失效（#62 之三）在最外层等：凭据换过或满 30 分钟后在原分支上重跑，限额等待和临时错误重试都在它里面；不算失败、不打 stuck。
     // 凭据一直没换时最多撞 3 次（含第一次，#142 打回后定的）：到上限不再等，按普通失败走 stuck（onAuthCapped 清掉暂停标志）。
     // Tickets that hit a usage limit rerun on the same branch after the reset, without being marked stuck. Tickets resuming a merge (resume) skip build.
@@ -6271,11 +6271,11 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
             onCap: onAuthCapped,
           }),
         ]);
-    // 取消分支（S10c，#280）：cancel 请求文件已 abort 这张票的 controller，build 的 reject 落在这里收尾——记一条
+    // 取消分支（S10c，#280）：cancel 请求文件已 abort 这个议题的 controller，build 的 reject 落在这里收尾——记一条
     // cancelled 事件、本地状态写 phaseResult "cancelled"（phase 保持原值）、删请求文件，然后直接 return：不走下面的
     // withHost / land，否则会进 landTicket 的 rejected 分支打 stuck、盖掉 cancelled（#213 定了取消不打 stuck、不写
-    // forge）。只看 signal.aborted，不靠错误分类（abort 的 reject 可能被 Effect 包成 FiberFailure）。resume 的票
-    // （outcome 为 undefined）和已 fulfilled 进落地的票不受影响，请求文件由扫描定时器在票让出空位后删掉。
+    // forge）。只看 signal.aborted，不靠错误分类（abort 的 reject 可能被 Effect 包成 FiberFailure）。resume 的议题
+    // （outcome 为 undefined）和已 fulfilled 进落地的议题不受影响，请求文件由扫描定时器在议题让出空位后删掉。
     // The cancel branch (S10c, #280): a cancel request file has aborted this ticket's controller and build's rejection
     // lands here for wrap-up — record one cancelled event, write phaseResult "cancelled" into the local state (phase
     // keeps its value), delete the request file, then return outright: never reach withHost / land below, which would
@@ -6288,16 +6288,16 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
       recordIssueFailure(outcome.reason, { issue: issue.id, phase: local?.phase ?? "build", class: "cancelled", reason: REASON.cancelCommand, state: local });
       if (local !== null) {
         saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
-        // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
+        // local 为 null（本轮没有本地状态）时不动文件，扫描会在议题让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
         rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, `cancel-${local.delivery}`), { force: true });
       }
       console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：分支、产物、日志（worktree 有未提交改动才留，干净的由库回收、下次从分支重建）`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: branch, artifacts, logs (the worktree stays only with uncommitted changes; a clean one is reclaimed by the library and rebuilt from the branch next time)`));
       return;
     }
     // 落地在宿主机上做：用宿主机的 git / 平台凭据，沙箱没有写仓库的权限。
-    // 每张票单独兜底：一张票落地出错（网络、人在运行中途合并或删了分支等）不让整个运行崩掉。
-    // 撞 forge 限流（#868）不进兜底出口：untilForgeQuota 包在 withHost 外面，等待在宿主机锁之外进行（一张票等
-    // 额度不卡别的票落地），按 pollIntervalMs 退避等恢复后从落地重跑；等待期间不记失败事件、不发通知、不打 stuck。
+    // 每个议题单独兜底：一个议题落地出错（网络、人在运行中途合并或删了分支等）不让整个运行崩掉。
+    // 撞 forge 限流（#868）不进兜底出口：untilForgeQuota 包在 withHost 外面，等待在宿主机锁之外进行（一个议题等
+    // 额度不卡别的议题落地），按 pollIntervalMs 退避等恢复后从落地重跑；等待期间不记失败事件、不发通知、不打 stuck。
     // Landing happens on the host with the host's git / forge credentials; the sandbox has no write access to the repo.
     // Each ticket is guarded separately: one ticket's landing error (network, a human merging or deleting the branch mid-run, etc.) doesn't crash the whole run.
     // A forge rate limit (#868) never reaches the fallback exit: untilForgeQuota wraps around withHost so the wait runs outside the host lock (one ticket's quota wait doesn't hold up other tickets' landings), backing off by pollIntervalMs and rerunning from landing once the quota recovers; nothing is recorded as a failure, notified or labelled stuck while waiting.
@@ -6318,14 +6318,14 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
         onWait: (_n, ms) => console.log(t(`  ◐ #${issue.id} 落地撞到 forge 限流（外部额度），等 ${Math.round(ms / 60_000)} 分钟后从落地继续`, `  ◐ #${issue.id} landing hit a forge rate limit (external quota); resuming from landing in ${Math.round(ms / 60_000)} min`)),
       });
     } catch (e) {
-      // 取消（#868）：cancel 命令在等待期间或重跑前 abort 了这张票，untilForgeQuota 抛出最后一次的限流错误——照
+      // 取消（#868）：cancel 命令在等待期间或重跑前 abort 了这个议题，untilForgeQuota 抛出最后一次的限流错误——照
       // build 取消分支收尾：记一条 cancelled 事件（phase 写 land）、本地状态写 phaseResult、删请求文件、打 ⏹，
-      // 然后 return：不打 stuck、不写评论（#213）；afterMainFix 恢复的票摘 merging + waiting-main（#871，见下）。
+      // 然后 return：不打 stuck、不写评论（#213）；afterMainFix 恢复的议题摘 merging + waiting-main（#871，见下）。
       // Cancel (#868): a cancel command aborted this ticket during the wait or before a rerun, and untilForgeQuota threw the last rate-limit error — wrap up like build's cancel branch: record one cancelled event (phase "land"), write phaseResult into the local state, delete the request file, log ⏹, then return: no stuck label, no comment (#213); an afterMainFix resume drops merging + waiting-main (#871, below).
       if (cancels.get(issue.id)?.signal.aborted === true) {
         const local = readDeliveryState(process.cwd(), issue.id);
         recordIssueFailure(e, { issue: issue.id, phase: "land", class: "cancelled", reason: REASON.cancelCommand, state: local });
-        // afterMainFix 恢复的票（#871）：限流等待前 resumeMerging 重新打过 merging、保留了 waiting-main；取消就是离开了
+        // afterMainFix 恢复的议题（#871）：限流等待前 resumeMerging 重新打过 merging、保留了 waiting-main；取消就是离开了
         // 「只被 main-broken 挡住」的状态，摘掉 merging 和 waiting-main，否则重新实现后别的原因留下的 PR 会被
         // resumeWaitingMain 自动合并（fail-closed）。摘不掉只打警告。
         // An afterMainFix resume (#871): resumeMerging re-added merging and kept waiting-main before the quota wait; a
@@ -6337,7 +6337,7 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
         }
         if (local !== null) {
           saveDeliveryState(process.cwd(), { ...local, phaseResult: "cancelled" });
-          // local 为 null（本轮没有本地状态）时不动文件，扫描会在票让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
+          // local 为 null（本轮没有本地状态）时不动文件，扫描会在议题让出空位后删掉。 / With local null (no local state this round) leave the file; the scan deletes it once the slot frees.
           rmSync(join(process.cwd(), CANCEL_REQUESTS_DIR, `cancel-${local.delivery}`), { force: true });
         }
         console.log(t(`  ⏹ #${issue.id} 已取消（cancel 命令），证据保留：分支、产物、日志（worktree 有未提交改动才留，干净的由库回收、下次从分支重建）`, `  ⏹ #${issue.id} cancelled (cancel command); evidence kept: branch, artifacts, logs (the worktree stays only with uncommitted changes; a clean one is reclaimed by the library and rebuilt from the branch next time)`));
@@ -6373,9 +6373,9 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
       // Release the claim on the way out (#370, ADR 0014): synchronous, never awaited — safe even outside the host lock (prep's lock is already released by now).
       releaseTicket(issue.id);
       running.delete(issue.id);
-      // 取消控制器随票清掉（S10c，#280）：map 不留已结束票的条目。 / Drop the cancel controller with the ticket (S10c, #280): the map keeps no entry for a finished ticket.
+      // 取消控制器随议题清掉（S10c，#280）：map 不留已结束议题的条目。 / Drop the cancel controller with the ticket (S10c, #280): the map keeps no entry for a finished ticket.
       cancels.delete(issue.id);
-      console.log(t(`  ⇢ #${issue.id} 让出空位（还有 ${running.size} 张在做）`, `  ⇢ #${issue.id} freed its slot (${running.size} still running)`));
+      console.log(t(`  ⇢ #${issue.id} 让出空位（还有 ${running.size} 个在做）`, `  ⇢ #${issue.id} freed its slot (${running.size} still running)`));
       signalSlotFreed();
     });
   // 认领成功即算开工：后面的 build / 落地都在上面的异步链里各自兜错，不会抛到这里。
@@ -6384,7 +6384,7 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
 }
 
 /**
- * 本次运行里 prep 过、但没打上 prepped 也没拆的票，记 prep 结束时 issue 的 updatedAt 和当时正文里的
+ * 本次运行里 prep 过、但没打上 prepped 也没拆的议题，记 prep 结束时 issue 的 updatedAt 和当时正文里的
  * open blockers（#934）：轮询比原来按轮跑频繁得多，issue 没变就不再开 prep 会话；有人评论、改正文或
  * 改标签后再试，blocker 全关后也再试（判定见 prepAlreadyTried）。
  * Tickets prepped this run that got neither the prepped label nor a split, recording the issue's updatedAt at
@@ -6395,8 +6395,8 @@ function start(issue: Issue, resume = false, quiet = false): boolean {
 const prepTried = new Map<number, PrepTriedEntry>();
 
 /**
- * 本次运行里因 prep 出错被跳过的票（#471，S2 压测）：prep 的 catch 落到普通错误出口时记入、正常返回时移除。
- * 这些票没 stuck、没 blocker，仍在范围内；空转退出时若还有它们，结尾不说「全部完成」，改列票号提示下次重试。
+ * 本次运行里因 prep 出错被跳过的议题（#471，S2 压测）：prep 的 catch 落到普通错误出口时记入、正常返回时移除。
+ * 这些议题没 stuck、没 blocker，仍在范围内；空转退出时若还有它们，结尾不说「全部完成」，改列议题号提示下次重试。
  * Tickets skipped by prep errors in this run (#471, the S2 load run): added when prep's catch falls to the ordinary-error
  * exit, removed on a normal return. They are neither stuck nor blocked and stay in scope; if any remain at the idle exit,
  * the ending lists them and notes the retry instead of claiming "All done".
@@ -6404,8 +6404,8 @@ const prepTried = new Map<number, PrepTriedEntry>();
 const prepErrored = new Set<number>();
 
 /**
- * 本次运行里已合并 / 已认定关闭的票号（#519）：`closes #n` 异步关票时 forge 列表有滞后，不记的话刚合并的
- * 票下一轮调度又被开工（白占一个空位、白跑一次 implement），同一轮的清理也修「知道票关了、plan 还列它」的
+ * 本次运行里已合并 / 已认定关闭的议题号（#519）：`closes #n` 异步关议题时 forge 列表有滞后，不记的话刚合并的
+ * 议题下一轮调度又被开工（白占一个空位、白跑一次 implement），同一轮的清理也修「知道议题关了、plan 还列它」的
  * 循环。模块级、活过多轮调度，不能放进 issueStates（每轮开头 clear）。只在内存、不落盘（ADR 0009）；只管
  * 本进程，别的控制进程靠 forge 状态兜底（ADR 0014）。逻辑在 src/closed-this-run.ts（有测试）。
  * Ticket numbers merged / confirmed closed during this run (#519): the forge's listing lags while `closes #n` closes
@@ -6419,14 +6419,14 @@ const closedThisRun = createClosedThisRun();
 
 /**
  * prep 撞限额的通知这次进程里发过没有：`prepLimitedUntil` 是 schedule() 的局部变量、每轮从 undefined 开始，
- * 不能拿它判断「从无到有」；撞限额后置 true，任一张票的 prep 正常返回（限额已过）置回 false。重启后会再发一次，可以接受。
+ * 不能拿它判断「从无到有」；撞限额后置 true，任一个议题的 prep 正常返回（限额已过）置回 false。重启后会再发一次，可以接受。
  * Whether the prep limit notification already went out in this process: prepLimitedUntil is local to schedule() and starts
  * from undefined every pass, so it can't tell "just became limited"; set to true on a hit, back to false once any prep returns
  * normally (the limit has passed). After a restart it sends again; acceptable.
  */
 let prepLimitNotified = false;
 
-// 已关闭票清扫（closeFinishedParents 的 search 加 cleanupClosedIssues 的六个标签查询）上次执行的时刻（#867）：
+// 已关闭议题清扫（closeFinishedParents 的 search 加 cleanupClosedIssues 的六个标签查询）上次执行的时刻（#867）：
 // 每轮都查一遍太费限额，节流成每 30 分钟一次；模块级、不在下面每轮的缓存清空里清掉（重启后首轮照跑）。
 // When the closed-ticket sweep (closeFinishedParents's search plus cleanupClosedIssues's six label queries) last ran (#867):
 // querying every pass spends too much quota, so it is throttled to once per 30 minutes; module-level and never cleared by
@@ -6448,15 +6448,15 @@ async function schedule(): Promise<ScheduleResult> {
   waitingOn.clear();
   blockerPrCache.clear();
   fetchedTargets.clear();
-  // 列票缓存也只在轮内有效（#872）：别的控制进程打的标签下一轮才看到，可接受（ADR 0014）。
+  // 列议题缓存也只在轮内有效（#872）：别的控制进程打的标签下一轮才看到，可接受（ADR 0014）。
   // The issue-list cache is pass-scoped too (#872): labels written by other control processes become visible next pass, acceptable (ADR 0014).
   issueListCache.clear();
   // prep 读源基线门（#844，取代 #832 的宿主机基线门）：fetch 后把 sandcastle/prep-base 硬重置到 BASE_REF，
   // prep 的沙箱经 branchStrategy=branch 挂它建的读源 worktree，不再挂宿主机工作区——宿主机在哪个分支、
-  // 有没有未推送 / 未提交改动都不再影响开新票，本地 main 也不被快进。重置失败时本轮跳过 prep 并打一次
+  // 有没有未推送 / 未提交改动都不再影响开新议题，本地 main 也不被快进。重置失败时本轮跳过 prep 并打一次
   // ⏸ 警告（不退回挂宿主机，宁可少 prep 也不读错代码）；plan 不读代码（见 listIssues / plan），照常跑。
-  // 重置在 withHost 锁内、prep 循环之前，天然和 prep 的读串行（prep 逐张串行跑在同一个 schedule 里）。
-  // 已在跑的票、恢复 merging、PR 验收、合并照常。
+  // 重置在 withHost 锁内、prep 循环之前，天然和 prep 的读串行（prep 逐个串行跑在同一个 schedule 里）。
+  // 已在跑的议题、恢复 merging、PR 验收、合并照常。
   // Prep's read-source baseline gate (#844, replacing #832's host baseline gate): after the fetch, sandcastle/prep-base
   // is hard-reset to BASE_REF and prep sandboxes mount the read-source worktree the library builds from it via
   // branchStrategy=branch instead of the host's working tree — the host's branch, unpushed or uncommitted changes no
@@ -6470,7 +6470,7 @@ async function schedule(): Promise<ScheduleResult> {
   reopenRequestedRevisions();
   resumeWaitingMain();
   syncIntegrationBranches();
-  // 已关闭票清扫节流（#867）：拆分父票自动关闭（一次 --search）和六个标签的残留查询每轮都跑太费限额，
+  // 已关闭议题清扫节流（#867）：拆分父议题自动关闭（一次 --search）和六个标签的残留查询每轮都跑太费限额，
   // 首轮照跑、之后至少隔 30 分钟；时间戳在执行之后才写（失败也写，一次查不到的残留等下次即可）。
   // 分支 / worktree 清理（cleanupClosedIssues 后半段）不节流，每轮照跑。
   // The closed-ticket sweep is throttled (#867): split-parent auto-close (one --search) and the six label queries spent
@@ -6479,7 +6479,7 @@ async function schedule(): Promise<ScheduleResult> {
   // (cleanupClosedIssues's second half) isn't throttled and runs every pass.
   const closedSweep = sweepDue(lastClosedSweepAt, Date.now());
   if (closedSweep) closeFinishedParents();
-  // 先展开一次 SANDCASTLE_ONLY（#623）：上一轮 prep 拆出的子票要先进 allowed，下面的 toPrep 才看得见它们。
+  // 先展开一次 SANDCASTLE_ONLY（#623）：上一轮 prep 拆出的子议题要先进 allowed，下面的 toPrep 才看得见它们。
   // Expand the SANDCASTLE_ONLY selection once first (#623): last pass's split children must enter allowed before toPrep below can see them.
   refreshOnly();
   await cleanupClosedIssues(closedSweep);
@@ -6490,19 +6490,19 @@ async function schedule(): Promise<ScheduleResult> {
     console.warn(t("  ⚠ 调度前的维护出错：", "  ⚠ Pre-scheduling maintenance failed: ") + String(e).slice(0, 300));
   }
 
-  // Prep —— 串行，因为拆票会改别的票的 Blocked by。
-  // 每次重新查询，所以上次拆出来的子票（继承了 Sandcastle 标签）这里会被看到。
-  // 有 open blocker 的票脚本直接跳过，不开会话（prep agent 遇到这种票也只会什么都不改就结束）；
-  // 跳过的票仍留在 toPrep 里，下面判断「这次拆出了新子票」时不会把它当成新票。
-  // 撞上用量限额不在这里等（会占着宿主机锁，做完的票落不了地）：停止这次 prep，交给主循环决定等多久。
-  // 按编号从小到大：和 plan 的顺序一致，早建的票（通常是后面票的 blocker）先 prep、先开工。
+  // Prep —— 串行，因为拆议题会改别的议题的 Blocked by。
+  // 每次重新查询，所以上次拆出来的子议题（继承了 Sandcastle 标签）这里会被看到。
+  // 有 open blocker 的议题脚本直接跳过，不开会话（prep agent 遇到这种议题也只会什么都不改就结束）；
+  // 跳过的议题仍留在 toPrep 里，下面判断「这次拆出了新子议题」时不会把它当成新议题。
+  // 撞上用量限额不在这里等（会占着宿主机锁，做完的议题落不了地）：停止这次 prep，交给主循环决定等多久。
+  // 按编号从小到大：和 plan 的顺序一致，早建的议题（通常是后面议题的 blocker）先 prep、先开工。
   // Prep is serial, because splitting tickets changes other tickets' Blocked by.
   // Re-queried every pass, so children split off last time (which inherit the Sandcastle label) show up here.
   // Tickets with open blockers are skipped without a session (a prep agent would end without changing anything anyway);
   // skipped tickets stay in toPrep, so the "new children were split off" check below doesn't count them as new.
   // Usage limits aren't waited out here (that would hold the host lock and block finished tickets from landing): stop this prep and let the main loop decide how long to wait.
   // Ascending number order, matching plan: older tickets (usually blockers of later ones) are prepped and started first.
-  // prep 基线没重置好（#844）时候选置空：下面的 prep 循环零次、一张票都不会开工；循环本身不动，列表查询也不浪费。
+  // prep 基线没重置好（#844）时候选置空：下面的 prep 循环零次、一个议题都不会开工；循环本身不动，列表查询也不浪费。
   // With prep's baseline unset (#844) the candidate list is empty: the prep loop below runs zero times and starts
   // nothing; the loop stays as is and the listing isn't wasted either.
   const toPrep = prepBase.ok
@@ -6513,7 +6513,7 @@ async function schedule(): Promise<ScheduleResult> {
   let prepLimitedUntil: number | undefined;
   const slots = MAX_PARALLEL - busy();
   for (const issue of toPrep) {
-    // #875 优雅退出：停领中不再 prep 新票（prep 会打 prepped、建沙箱，是调度要停的第一件事），剩下的等恢复调度再说。
+    // #875 优雅退出：停领中不再 prep 新议题（prep 会打 prepped、建沙箱，是调度要停的第一件事），剩下的等恢复调度再说。
     // The #875 graceful stop: no more prep while draining (prep labels prepped and creates sandboxes — the first thing a stop must halt); the rest waits for scheduling to resume.
     if (stopClaiming) break;
     // 当天合计上限（#152）：超限时不再 prep——prep 持着宿主机锁，在 runAgent 里睡到 0 点会卡住所有落地和合并。
@@ -6528,12 +6528,12 @@ async function schedule(): Promise<ScheduleResult> {
       ));
       break;
     }
-    // 已有够填满空位的可开工票就先开工，剩下的票等下次调度（有票做完或轮询）再 prep。
-    // 否则一下子建了二十多张票时，要把它们逐张 prep 完（每张几分钟）才开工，空位空等一两个小时（2026-11-23）。
+    // 已有够填满空位的可开工议题就先开工，剩下的议题等下次调度（有议题做完或轮询）再 prep。
+    // 否则一下子建了二十多个议题时，要把它们逐个 prep 完（每个几分钟）才开工，空位空等一两个小时（2026-11-23）。
     // When there are already enough startable tickets to fill the slots, start them first and prep the rest next pass (when a ticket finishes or on the poll).
     // Otherwise, after twenty-odd tickets are created at once, every one would have to be prepped (minutes each) before any work starts, leaving slots idle for an hour or two (2026-11-23).
     if (slots > 0 && plan(new Set(running.keys()), slots, true).length >= slots) {
-      console.log(t(`  已有 ${slots} 张可开工的票，先开工；其余票下次调度再 prep`, `  ${slots} ticket(s) ready to start, starting them first; the rest are prepped next pass`));
+      console.log(t(`  已有 ${slots} 个可开工的议题，先开工；其余议题下次调度再 prep`, `  ${slots} ticket(s) ready to start, starting them first; the rest are prepped next pass`));
       break;
     }
     if (holdUntrusted(issue)) continue;
@@ -6557,8 +6557,8 @@ async function schedule(): Promise<ScheduleResult> {
       console.log(prepTriedSkipLine(issue.number));
       continue;
     }
-    // 开工前认领（#370、ADR 0014）：被别人认领的票本轮不 prep、也不写 prepTried（这张票本进程没动过）。
-    // 认领到下面 runAgent 之间不能再出现别的 continue，否则认领了不跑、白占一张。
+    // 开工前认领（#370、ADR 0014）：被别人认领的议题本轮不 prep、也不写 prepTried（这个议题本进程没动过）。
+    // 认领到下面 runAgent 之间不能再出现别的 continue，否则认领了不跑、白占一个。
     // Claim before prepping (#370, ADR 0014): a ticket claimed by someone else is neither prepped nor recorded in
     // prepTried this pass (this process never touched it). No other continue may appear between the claim and runAgent
     // below, or the ticket would be held without being worked on.
@@ -6574,7 +6574,7 @@ async function schedule(): Promise<ScheduleResult> {
     // none may sit between the claim and runAgent (see the comment above).
     const commentsBefore = attempt(() => forge.issueComments(String(issue.number)));
     // prep 前的正文快照（#883）：结束后据此判断 prep 有没有把正文写坏。必须现读——toPrep 里的 issue.body 可能
-    // 是列票时的旧值。读失败记 ok:false，结束后就不做检查（验收 3：不能 fail-closed，拍不到快照不阻塞 prep）。
+    // 是列议题时的旧值。读失败记 ok:false，结束后就不做检查（验收 3：不能 fail-closed，拍不到快照不阻塞 prep）。
     // 与 commentsBefore 一样不能加 continue：认领和 runAgent 之间不许再出现（ADR 0014）。
     // The body snapshot from before prep started (#883): afterwards it tells whether prep broke the body. It must be
     // read fresh — issue.body in toPrep may be stale from listing time. A failed read records ok:false and the check
@@ -6588,7 +6588,7 @@ async function schedule(): Promise<ScheduleResult> {
       // prep 会话同样是一个阶段（S03，#206）：sandcastle.run 收到中断后自己关掉它建的沙箱。
       // The prep session is one stage too (S03, #206): sandcastle.run closes the sandbox it created once aborted.
       // prep 也走 retryTransient（#471，S2 压测）：podman 短暂断连时 podman create 报「镜像不在本地」，不重跑就落到
-      // 普通失败出口写 prepTried，本次运行里再也不 prep 这张票。等待期间照旧持宿主机锁（本票 decided 评论第 2 点）。
+      // 普通失败出口写 prepTried，本次运行里再也不 prep 这个议题。等待期间照旧持宿主机锁（本议题 decided 评论第 2 点）。
       // Prep goes through retryTransient too (#471, the S2 load run): during a brief podman disconnect podman create reports
       // "image not found locally"; without a rerun that falls to the ordinary-error exit writing prepTried, and this run
       // never preps the ticket again. The host lock is held while waiting (this ticket's decided comment, point 2).
@@ -6604,7 +6604,7 @@ async function schedule(): Promise<ScheduleResult> {
         // prep 读源走专用基线分支（#844）：库在 sandcastle/prep-base 上建读源 worktree（每次 prep 前已重置到
         // BASE_REF，见 schedule 顶部的 prepBase），不再挂宿主机工作区；cwd 不传、保持项目根——.env、logs、
         // 镜像名都跟着 cwd 走，动了会连锁变化。prep 不提交，库在 run 结束时自己删 worktree（中断留下的
-        // 残留由下轮 resetPrepBase 移除）；不 push，票分支的清理只认 sandcastle/issue-*，不会碰这个分支。
+        // 残留由下轮 resetPrepBase 移除）；不 push，议题分支的清理只认 sandcastle/issue-*，不会碰这个分支。
         // Prep's read source is the dedicated baseline branch (#844): the library builds the read-source worktree on
         // sandcastle/prep-base (reset to BASE_REF before every prep — prepBase at the top of schedule) instead of
         // mounting the host's working tree; cwd stays unset at the project root — .env, logs and the image name all
@@ -6626,15 +6626,15 @@ async function schedule(): Promise<ScheduleResult> {
       // 正常返回说明限额已过，下次再撞要重新通知。 / A normal return means the limit has passed; the next hit notifies again.
       prepLimitNotified = false;
       prepAuthHits.delete(issue.number);
-      // prep 成功：这张票不再算「被跳过」（可能在更早的调度轮里出过错，#471）。 / Prep succeeded: the ticket no longer counts as skipped (it may have errored in an earlier pass, #471).
+      // prep 成功：这个议题不再算「被跳过」（可能在更早的调度轮里出过错，#471）。 / Prep succeeded: the ticket no longer counts as skipped (it may have errored in an earlier pass, #471).
       prepErrored.delete(issue.number);
       // 正文校验（#883）：prep 结束后把正文和开工前的快照比，变空或快照里的 `## ` 标题变少就判 prep 写坏了——
-      // 恢复成快照（restoredBody 会保留拆票新加的 Split into 一节）、留评论、去掉 prepped（prep agent 在沙箱里
+      // 恢复成快照（restoredBody 会保留拆议题新加的 Split into 一节）、留评论、去掉 prepped（prep agent 在沙箱里
       // 自己打的，宿主机代为纠正，ADR 0010）、置 keepUntried：恢复会改 updatedAt，不置的话下面的 prepTried.set
-      // 会把恢复后的状态当成「票没变化」，下一轮不再 prep。gh 一直失败时每轮都可能触发恢复，这是预期行为，不加上限。
+      // 会把恢复后的状态当成「议题没变化」，下一轮不再 prep。gh 一直失败时每轮都可能触发恢复，这是预期行为，不加上限。
       // 快照没拍到或结束后读不到正文时只警告一行、这一轮不做检查，照常往下走（验收 3：不能 fail-closed）。
       // 超时 / 出错的 catch 分支不做检查。这些调用都在 try 里，一律 attempt：抛进 catch 会把成功的 prep 记成失败
-      // （照下面查 stuck 的注释）；写失败也只警告，票保持 prepped 与否下一轮 prep 都会再做一遍同样的检查。
+      // （照下面查 stuck 的注释）；写失败也只警告，议题保持 prepped 与否下一轮 prep 都会再做一遍同样的检查。
       // Body check (#883): after prep ends, compare the body with the snapshot taken before it started; an emptied
       // body or a snapshot heading's count dropping means prep broke it — restore the snapshot (restoredBody keeps a
       // freshly split-off Split into section), leave a comment, remove prepped (added by the prep agent in the
@@ -6676,7 +6676,7 @@ async function schedule(): Promise<ScheduleResult> {
         }
       } else
         console.warn(t(`  ⚠ 拍 #${issue.number} 的正文快照失败，这一轮不检查 prep 有没有写坏正文：`, `  ⚠ Snapshotting #${issue.number}'s body failed; skipping the broken-body check this pass: `) + bodyBefore.out.slice(0, 200));
-      // prep 会话在沙箱里打的 stuck 宿主机看不到，结束后查一次标签补发通知（#133）；prep 前这张票一定没带 stuck（toPrep 已排除）。
+      // prep 会话在沙箱里打的 stuck 宿主机看不到，结束后查一次标签补发通知（#133）；prep 前这个议题一定没带 stuck（toPrep 已排除）。
       // A stuck label the prep session added in the sandbox is invisible to the host; check the label once after it ends and notify (#133). Before prep the ticket never carries stuck (toPrep excludes it).
       const s = attempt(() => forge.listOpenIssues([LABEL.stuck]).some((i) => i.number === issue.number));
       if (s.ok && s.value) {
@@ -6702,8 +6702,8 @@ async function schedule(): Promise<ScheduleResult> {
         });
       } else if (!s.ok) console.warn(t(`  ⚠ 查 #${issue.number} 有没有打上 ${LABEL.stuck} 失败：`, `  ⚠ Checking whether #${issue.number} got ${LABEL.stuck} failed: `) + s.out.slice(0, 200));
     } catch (e) {
-      // 单票花费上限（#151）：prep 会话没开成（runAgent 开会话之前抛的 BudgetExceeded）。票停下——markStuck 评论写明
-      // 已用和上限、发 stuck 通知——但不走下面的错误出口：照常落到 prepTried.set，本轮不再重跑这张票。
+      // 单个议题花费上限（#151）：prep 会话没开成（runAgent 开会话之前抛的 BudgetExceeded）。议题停下——markStuck 评论写明
+      // 已用和上限、发 stuck 通知——但不走下面的错误出口：照常落到 prepTried.set，本轮不再重跑这个议题。
       // Per-ticket spend cap (#151): the prep session never started (a BudgetExceeded thrown by runAgent before a session opens). The ticket is stopped —
       // markStuck comments the spend and the cap and sends the stuck notification — without taking the error exit below: it still falls through to prepTried.set, so this pass doesn't retry the ticket.
       if (e instanceof BudgetExceeded) {
@@ -6715,7 +6715,7 @@ async function schedule(): Promise<ScheduleResult> {
         // 打了 stuck 就不再算「被跳过等下次重试」（可能早先轮次出过错记着，#471）。 / Stuck means no longer "skipped, retried next run" (an earlier pass may have recorded it, #471).
         prepErrored.delete(issue.number);
       } else if (e instanceof RunTimeout) {
-        // 阶段时长超限（S03，#206）：同样停下这张票，评论写明哪个阶段、限多少秒。 / Stage time limit hit (S03, #206): stop the ticket the same way, the comment naming the stage and the limit.
+        // 阶段时长超限（S03，#206）：同样停下这个议题，评论写明哪个阶段、限多少秒。 / Stage time limit hit (S03, #206): stop the ticket the same way, the comment naming the stage and the limit.
         // 时长超限同样先记事件再 markStuck（null），类别自动归 resource。 / A time-limit hit records its event first too, then markStuck (null); the class lands resource automatically.
         recordIssueFailure(e, { issue: String(issue.number), phase: "prep", notify: "stuck" });
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
@@ -6763,28 +6763,28 @@ async function schedule(): Promise<ScheduleResult> {
         recordIssueFailure(e, { issue: String(issue.number), phase: "prep" });
         logErrorDetail(ERROR_LOG, `prep #${issue.number}`, e, appendFileSync);
         console.error(t(`  ✗ prep #${issue.number} 出错：`, `  ✗ prep #${issue.number} error: `) + errorLine(e) + t(`（详情见 ${ERROR_LOG}）`, ` (details in ${ERROR_LOG})`));
-        // 票还在范围内（没 stuck、没 blocker）：记下来，结尾若仍剩这些票就不说「全部完成」（#471）。 / The ticket is still in scope (not stuck, unblocked): remember it, and the ending won't claim "All done" while any remain (#471).
+        // 议题还在范围内（没 stuck、没 blocker）：记下来，结尾若仍剩这些议题就不说「全部完成」（#471）。 / The ticket is still in scope (not stuck, unblocked): remember it, and the ending won't claim "All done" while any remain (#471).
         prepErrored.add(issue.number);
-        // 临时错误重跑用完（真缺镜像除外，decided 评论第 1 点）：不写 prepTried，下次调度再试这张票（#471）。
+        // 临时错误重跑用完（真缺镜像除外，decided 评论第 1 点）：不写 prepTried，下次调度再试这个议题（#471）。
         // Transient retries exhausted (a truly missing image excepted, decided comment point 1): no prepTried entry, the next pass tries the ticket again (#471).
         if (prepKeepsUntried(e)) keepUntried = true;
       }
     } finally {
-      // prep 结束释放认领（#370、ADR 0014）：放 finally 才能覆盖所有出口——正常结束、拆票、stuck（花费 / 时长超限）、
+      // prep 结束释放认领（#370、ADR 0014）：放 finally 才能覆盖所有出口——正常结束、拆议题、stuck（花费 / 时长超限）、
       // 限额 break、认证失效 break 和普通错误，都先释放再离开。放在 endorseSplitChildren 之前：背书抛错也不把认领带出去。
       // Release the claim when prep ends (#370, ADR 0014): only a finally covers every exit — normal end, splitting,
       // stuck (spend / time cap), the limit break, the auth break and ordinary errors all release before leaving.
       // Before endorseSplitChildren so an endorsement error can't carry the claim out of the loop.
       releaseTicket(String(issue.number));
-      // prep 会话结束后给拆出的子票背书（#198，endorseSplitChildren）。放 finally 而不是 catch 之后：
-      // catch 里撞用量限额和认证失效的两个分支会 break，跳过循环体后面的代码，这时子票可能已经开好，
+      // prep 会话结束后给拆出的子议题背书（#198，endorseSplitChildren）。放 finally 而不是 catch 之后：
+      // catch 里撞用量限额和认证失效的两个分支会 break，跳过循环体后面的代码，这时子议题可能已经开好，
       // 背书就漏了；finally 在 break 之前执行。
       // Endorse the split children once the prep session ends (#198, endorseSplitChildren). In a finally rather
       // than after the catch: the usage-limit and auth branches inside catch break out, skipping the rest of the
       // loop body while the children may already exist, and the endorsement would be missed; finally runs before the break.
       endorseSplitChildren(issue.number);
-      // prep 拆出的子票继承父票里程碑（#962，#958 拆出 2/2）：紧接子票背书之后。## Parent 指回本票、自己没有
-      // 里程碑的 open 子票补上本票的里程碑，已有里程碑的不动；任何一步失败只警告，不挡调度。不塞进
+      // prep 拆出的子议题继承父议题里程碑（#962，#958 拆出 2/2）：紧接子议题背书之后。## Parent 指回本议题、自己没有
+      // 里程碑的 open 子议题补上本议题的里程碑，已有里程碑的不动；任何一步失败只警告，不挡调度。不塞进
       // endorseSplitChildren：它没配 agentLogin 时直接 return，而补里程碑跟 agentLogin 无关。
       // Split children inherit the parent's milestone (#962, split 2/2 of #958), right after the endorsement.
       // Open children whose `## Parent` points back to this ticket and that carry no milestone of their own get
@@ -6792,20 +6792,20 @@ async function schedule(): Promise<ScheduleResult> {
       // Not folded into endorseSplitChildren: that returns early without an agentLogin, while milestone
       // inheritance doesn't depend on one.
       inheritSplitMilestones(forge, issue.number);
-      // prep 的 agent 在沙箱里用 gh 直接打 prepped / human-merge、建子票，不经过本进程的 forge，invalidatingForge
-      // 看不到：prep 会话结束（成功或失败都要，finally 覆盖全部出口）清一次列票缓存，prep → plan 才不会漏刚
-      // 准备好的票（#393、#872）。
+      // prep 的 agent 在沙箱里用 gh 直接打 prepped / human-merge、建子议题，不经过本进程的 forge，invalidatingForge
+      // 看不到：prep 会话结束（成功或失败都要，finally 覆盖全部出口）清一次列议题缓存，prep → plan 才不会漏刚
+      // 准备好的议题（#393、#872）。
       // Prep's agent labels prepped / human-merge and creates child tickets with gh directly in the sandbox, bypassing
       // this process's forge — invalidatingForge can't see it: clear the issue-list cache when a prep session ends
       // (success or failure alike; the finally covers every exit) so prep → plan doesn't miss freshly prepped tickets (#393, #872).
       issueListCache.clear();
     }
     const after = attempt(() => forge.issueUpdatedAt(String(issue.number)));
-    // keepUntried（临时错误重跑用完）时跳过：写了就会「票没变化不再 prep」，断连恢复后这张票也回不来（#471）。
+    // keepUntried（临时错误重跑用完）时跳过：写了就会「议题没变化不再 prep」，断连恢复后这个议题也回不来（#471）。
     // Skipped when keepUntried (transient retries exhausted): an entry would mean "the ticket didn't change, don't prep again", and the ticket would stay dead even after the disconnect heals (#471).
     if (after.ok && !keepUntried) {
-      // 记录里还要存 prep 后正文里的 open blockers（#934）：prep 可能给本票写了 Blocked by，之后 blocker
-      // 全关时凭这条记录重新 prep，而不是被「票没变」静默跳过。正文现读一次；读不到记 []，退回只看
+      // 记录里还要存 prep 后正文里的 open blockers（#934）：prep 可能给本议题写了 Blocked by，之后 blocker
+      // 全关时凭这条记录重新 prep，而不是被「议题没变」静默跳过。正文现读一次；读不到记 []，退回只看
       // updatedAt 的老行为，不会变差。
       // The entry also stores the open blockers in the body after prep (#934): prep may have written a Blocked by
       // onto this ticket, and once those blockers all close the entry re-preps it instead of silently skipping as
@@ -6815,14 +6815,14 @@ async function schedule(): Promise<ScheduleResult> {
     }
   }
 
-  // prep 循环后再展开一次（#623）：刚拆出的子票（父票正文这轮才有 Split into）要立即进 allowed，下面
-  // issues 为空时的 newlySplit 列票才认得到它们、返回 split: true 让主循环马上再排一轮，而不是空转等轮询。
+  // prep 循环后再展开一次（#623）：刚拆出的子议题（父议题正文这轮才有 Split into）要立即进 allowed，下面
+  // issues 为空时的 newlySplit 列议题才认得到它们、返回 split: true 让主循环马上再排一轮，而不是空转等轮询。
   // Expand once more after the prep loop (#623): freshly split children (the parent's body only got its Split into
   // this pass) must enter allowed at once, so the newlySplit listing below (in the no-issues branch) sees them and
   // returns split: true for the main loop to reschedule immediately instead of idling to the next poll.
   refreshOnly();
 
-  // 上次运行在等检查 / 合并时中断的票：接着等，不重新实现（见 resumeMerging）。带 waiting-main 的是
+  // 上次运行在等检查 / 合并时中断的议题：接着等，不重新实现（见 resumeMerging）。带 waiting-main 的是
   // main-broken 修好后的恢复（resumeWaitingMain 刚打过 merging、去过 pr-open，或上次恢复没做完、去标签前被中断，#119），走强制 rebase。
   // Tickets interrupted last run while waiting for checks / merging: resume that, without reimplementing (see resumeMerging).
   // One carrying waiting-main is a resume after main-broken was fixed (resumeWaitingMain just added merging and removed
@@ -6830,7 +6830,7 @@ async function schedule(): Promise<ScheduleResult> {
   for (const issue of listIssues([LABEL.picked, LABEL.merging], [LABEL.prOpen, LABEL.stuck]).sort(byUrgency)) {
     if (!allowed(issue.number) || running.has(String(issue.number))) continue;
     // 恢复 merging 也要解析目标分支（#592）：解析抛错（多个 branch: 标签、名字不合法）打 stuck 交给人、跳过
-    // 这张票，不让整轮挂掉；stuck 标签会让下一轮的列表不再选中它，不会反复打。
+    // 这个议题，不让整轮挂掉；stuck 标签会让下一轮的列表不再选中它，不会反复打。
     // The merging resume resolves the target branch too (#592): a throwing resolution (several branch: labels, an
     // illegal name) marks the ticket stuck for a human and skips it rather than taking down the pass; the stuck label
     // keeps it out of next pass's listing, so it isn't marked repeatedly.
@@ -6923,9 +6923,9 @@ async function schedule(): Promise<ScheduleResult> {
       // The #875 graceful stop: no new acceptance candidate while draining — an acceptance session is new work, exactly what a stop must halt.
       console.log(t("  PR 验收：停领中，本轮不挑新的验收候选", "  PR acceptance: draining; no new acceptance candidate this pass"));
     } else if (busy() >= MAX_PARALLEL) {
-      // 起验收前再看一眼空位（#664）：验收也占空位（busy 里含 acceptSlotsTaken），而恢复 merging 的票直接
+      // 起验收前再看一眼空位（#664）：验收也占空位（busy 里含 acceptSlotsTaken），而恢复 merging 的议题直接
       // start、不查空位，走到这里空位可能已被占满——满了这轮不起，等有空位再验（验收结束时 signalSlotFreed
-      // 叫醒主循环；被恢复的票让出空位时也一样）。
+      // 叫醒主循环；被恢复的议题让出空位时也一样）。
       // Re-check the slots before starting an acceptance (#664): an acceptance takes a slot too (busy includes
       // acceptSlotsTaken), and a resumed merging ticket starts directly without a slot check, so slots can already
       // be full here — full means no session this pass; it waits for a free slot (the acceptance's signalSlotFreed
@@ -7031,7 +7031,7 @@ async function schedule(): Promise<ScheduleResult> {
             acceptRunning = false;
             acceptInFlight.delete(key);
             // 会话结束（成功、抛错、冲突、stale 都走这里）释放认领（#723、ADR 0014：所有出口都释放），并让出
-            // 验收占的空位、叫醒等空位的主循环（照交付票 start 的 finally）。
+            // 验收占的空位、叫醒等空位的主循环（照交付议题 start 的 finally）。
             // The session's end (success, a throw, a conflict and a stale all land here) releases the claim
             // (#723, ADR 0014: every exit releases) and frees the acceptance's slot, waking the loop waiting
             // for one (as a delivery ticket's start finally does).
@@ -7043,7 +7043,7 @@ async function schedule(): Promise<ScheduleResult> {
   }
 
   // 消费 retry / resume 请求（S10d，#281）：在 plan 之前——消费后 phaseResult 不再是 cancelled，本轮调度就能重新选
-  // 这张票。不放进 plan（prep 循环里还有一次 quiet 调用，那里不该消费）。
+  // 这个议题。不放进 plan（prep 循环里还有一次 quiet 调用，那里不该消费）。
   // Consume the retry / resume requests (S10d, #281) before plan — once consumed the phaseResult is no longer
   // cancelled and this very pass can pick the ticket again. Never inside plan (the prep loop makes one quiet call
   // there that must not consume).
@@ -7052,9 +7052,9 @@ async function schedule(): Promise<ScheduleResult> {
   // Plan
   const issues = plan(new Set(running.keys()), MAX_PARALLEL - busy());
   if (issues.length === 0) {
-    // 这次 prep 拆出的子票还没 prep 过（下次才看到），这时不能当作没活可做。
-    // 只认这次新出现的票：留在 toPrep 里的票（如等 blocker）下次仍不会有新票。
-    // 带 needs-triage 的票（等维护者确认）进不了 toPrep，不算新拆出的子票，否则每轮都立即重排（#329）。
+    // 这次 prep 拆出的子议题还没 prep 过（下次才看到），这时不能当作没活可做。
+    // 只认这次新出现的议题：留在 toPrep 里的议题（如等 blocker）下次仍不会有新议题。
+    // 带 needs-triage 的议题（等维护者确认）进不了 toPrep，不算新拆出的子议题，否则每轮都立即重排（#329）。
     // Children split off by this prep haven't been prepped yet (they're seen next pass), so this can't count as having nothing to do.
     // Only tickets that newly appeared count: tickets left in toPrep (e.g. waiting on blockers) won't yield new ones next time either.
     // Tickets with needs-triage (waiting for a maintainer) never enter toPrep and don't count as newly split, or every pass would reschedule immediately (#329).
@@ -7065,12 +7065,12 @@ async function schedule(): Promise<ScheduleResult> {
       [LABEL.needsTriage],
     );
     const children = split.map((n) => `#${n}`);
-    if (split.length > 0) console.log(t(`拆出了子票 ${children.join("、")}，马上 prep。`, `Split off ${children.join(", ")}; prepping them now.`));
+    if (split.length > 0) console.log(t(`拆出了子议题 ${children.join("、")}，马上 prep。`, `Split off ${children.join(", ")}; prepping them now.`));
     return { started: 0, split: split.length > 0 && prepLimitedUntil === undefined, prepLimitedUntil };
   }
   let started = 0;
   for (const issue of issues) {
-    // 认领成功才打「开工」日志、才数进 started（#370）：被别人认领的票本轮不开工，留给认领它的那台。
+    // 认领成功才打「开工」日志、才数进 started（#370）：被别人认领的议题本轮不开工，留给认领它的那台。
     // The start log and the started count come only after a successful claim (#370): a ticket claimed by someone else
     // doesn't start this pass and stays with whoever claimed it.
     if (!start(issue)) continue;
@@ -7080,20 +7080,20 @@ async function schedule(): Promise<ScheduleResult> {
   return { started, split: false, prepLimitedUntil };
 }
 
-// 最近一次展开的结果（#623）：被选票 → 全部后代，加上展开树里自己已拆分的票。refreshOnly 更新，onlyStates 拿它
-// 把已拆分的被选票换成没再拆分的后代（叶子）。
+// 最近一次展开的结果（#623）：被选议题 → 全部后代，加上展开树里自己已拆分的议题。refreshOnly 更新，onlyStates 拿它
+// 把已拆分的被选议题换成没再拆分的后代（叶子）。
 // The latest expansion (#623): selected ticket → all its descendants, plus the tickets in the tree that have split
 // themselves. refreshOnly updates it; onlyStates uses it to swap a split selected ticket for its unsplit descendants (leaves).
 let onlyExpanded: OnlyExpansion = { descendants: new Map(), split: new Set() };
 /**
  * 每轮重读范围文件（#874）：读配置目录下的 only.txt（join(configDir(), "only.txt")，设了 SANDCASTLE_PROJECT_DIR
- * 时路径跟着 configDir 走）。文件存在时整体替换环境变量 SANDCASTLE_ONLY（不取并集：从文件里删掉的票，只要还在
+ * 时路径跟着 configDir 走）。文件存在时整体替换环境变量 SANDCASTLE_ONLY（不取并集：从文件里删掉的议题，只要还在
  * 环境变量里就继续被领取），文件不存在时用环境变量，文件为空（只有注释或空行也算）表示不限范围；空位全满的轮
  * 也读（同 reloadModels 的理由：改了配置下一轮生效）。名字解析不出（onlyTicketNumbers 返回 undefined）时按
- * only-scope.ts 的 onlyReloadAction：上一轮有范围就沿用，上一轮不限范围就暂停领新票（onlyPaused，不放开——人写了
+ * only-scope.ts 的 onlyReloadAction：上一轮有范围就沿用，上一轮不限范围就暂停领新议题（onlyPaused，不放开——人写了
  * 名单说明想收窄），已暂停的继续暂停（stillPaused，#891，文案不再说成沿用上一轮的范围）；都打警告（每轮重打，照 reloadModels 的警告写法——改坏了一直放着就要一直提醒）；文件读失败
- *（文件存在但读不到）也照此处理。根票名单变了才打一行日志（没变不打；后代的增减由 refreshOnly 自己报），
- * 范围重建走 nextScope：移出的根票连同累计的后代一起离开范围，留下的根票保留已展开的后代（展开在 refreshOnly
+ *（文件存在但读不到）也照此处理。根议题名单变了才打一行日志（没变不打；后代的增减由 refreshOnly 自己报），
+ * 范围重建走 nextScope：移出的根议题连同累计的后代一起离开范围，留下的根议题保留已展开的后代（展开在 refreshOnly
  * 里做，本函数只动名单，不调 forge）。
  * Re-reads the scope file every pass (#874): reads only.txt in the config directory (join(configDir(), "only.txt"),
  * following SANDCASTLE_PROJECT_DIR). A present file replaces the SANDCASTLE_ONLY environment variable wholesale (no
@@ -7128,7 +7128,7 @@ function reloadOnly(): void {
       readError !== undefined
         ? t(`only.txt 读不了（${readError}）`, `Couldn't read only.txt (${readError})`)
         : t(`${src} 里的名字认不出（${clamp(names.join("、"))}）`, `Can't parse the names in ${src} (${clamp(names.join(", "))})`);
-    // 文案按动作分三种（#891）：已暂停后仍未解析出说「继续暂停、不领新票」，不再误写成「沿用上一轮的范围」
+    // 文案按动作分三种（#891）：已暂停后仍未解析出说「继续暂停、不领新议题」，不再误写成「沿用上一轮的范围」
     // （暂停时范围本来就是空，沿用无从谈起）；首次暂停说明成因。stillPaused 不重复落暂停状态——onlyPaused /
     // onlyScope 等上一轮已是暂停值，没有要变的。
     // The wording splits three ways by action (#891): a pause followed by another unparsable pass says "still paused,
@@ -7137,11 +7137,11 @@ function reloadOnly(): void {
     // onlyScope etc. already hold last pass's paused values, nothing to change.
     let what: string;
     if (action.kind === "keep") what = t("沿用上一轮的范围", "keeping the previous scope");
-    else if (action.kind === "stillPaused") what = t("继续暂停、不领新票（在跑的票照常）", "still paused; no new tickets are taken (running ones carry on)");
-    else what = t("上一轮不限范围，本轮起不领新票（在跑的票照常）", "the previous pass was unlimited, so no new tickets are taken (running ones carry on)");
+    else if (action.kind === "stillPaused") what = t("继续暂停、不领新议题（在跑的议题照常）", "still paused; no new tickets are taken (running ones carry on)");
+    else what = t("上一轮不限范围，本轮起不领新议题（在跑的议题照常）", "the previous pass was unlimited, so no new tickets are taken (running ones carry on)");
     console.warn(
       t(
-        `  ⚠ ${why}，${what}；写成票号（可带 #，逗号或换行分隔）后下一轮生效`,
+        `  ⚠ ${why}，${what}；写成议题号（可带 #，逗号或换行分隔）后下一轮生效`,
         `  ⚠ ${why}; ${what}. Write ticket numbers (a leading # is fine, comma or newline separated) and it applies next pass`,
       ),
     );
@@ -7173,17 +7173,17 @@ function reloadOnly(): void {
         `Scope updated (re-read only.txt): only ${refs}`,
       ),
     );
-  } else console.log(t("范围已更新（重读 only.txt）：不限范围，处理全部带 Sandcastle 标签的票", "Scope updated (re-read only.txt): no limit, every ticket labelled Sandcastle"));
+  } else console.log(t("范围已更新（重读 only.txt）：不限范围，处理全部带 Sandcastle 标签的议题", "Scope updated (re-read only.txt): no limit, every ticket labelled Sandcastle"));
 }
 
 /**
- * 重新展开选中范围（#623）：被选票正文 `## Split into` 拆出的子票自动算进范围（孙票递归，expandOnly）。正文经
- * forge.issue 逐张取（不用 listSplitParents：它走搜索索引、有延迟，而且只返回 open 票），出错按取不到处理
- *（fail-closed：这张票不展开，范围宁可不变也不按猜的扩大）；取不到正文的票不会再往下取它的子票，所以 API
- * 调用数不超过展开的后代数（深度 3、总数 100 封顶）。每次调度 prep 前后各调一次：prep 前让上一轮拆出的子票
- * 能进本轮的 toPrep，prep 后让刚拆出的子票被 allowed 认到、触发 `split: true` 立即进入下一轮。根票名单来自
- * reloadOnly 每轮重读的 only.txt / SANDCASTLE_ONLY（#874）；范围按 nextScope 重建——移出的根票的后代在重读时
- * 已经丢掉，留下的根票在上一轮累计的后代上并出本轮的展开。展开只会扩大名单，不绕过 --scope 过滤和
+ * 重新展开选中范围（#623）：被选议题正文 `## Split into` 拆出的子议题自动算进范围（孙议题递归，expandOnly）。正文经
+ * forge.issue 逐个取（不用 listSplitParents：它走搜索索引、有延迟，而且只返回 open 议题），出错按取不到处理
+ *（fail-closed：这个议题不展开，范围宁可不变也不按猜的扩大）；取不到正文的议题不会再往下取它的子议题，所以 API
+ * 调用数不超过展开的后代数（深度 3、总数 100 封顶）。每次调度 prep 前后各调一次：prep 前让上一轮拆出的子议题
+ * 能进本轮的 toPrep，prep 后让刚拆出的子议题被 allowed 认到、触发 `split: true` 立即进入下一轮。根议题名单来自
+ * reloadOnly 每轮重读的 only.txt / SANDCASTLE_ONLY（#874）；范围按 nextScope 重建——移出的根议题的后代在重读时
+ * 已经丢掉，留下的根议题在上一轮累计的后代上并出本轮的展开。展开只会扩大名单，不绕过 --scope 过滤和
  * holdUntrusted 可信检查（那两步照旧各自跑）。
  * Re-expands the selection (#623): children split off via a selected ticket's `## Split into` count automatically
  * (grandchildren recursively, expandOnly). Bodies are fetched one by one via forge.issue (not listSplitParents: it
@@ -7209,11 +7209,11 @@ function refreshOnly(): void {
     return r.ok ? r.value : undefined;
   });
   const { scope, byRoot } = nextScope(onlyRoots, onlyByRoot, expansion);
-  // `## Parent` 指回名单内父票的子票也算进范围（#961，#958 的决定 2、3）：对 open 票逐张判定后并进本轮 scope。
-  // 父票集合只拿 onlyRoots（only.txt 原始名单），不拿已展开的 scope——不递归。不写进 byRoot / onlyExpanded：
-  // 退出判定（onlyStates / onlyTargets）仍只看根票和 Split into 展开的叶子，Parent 判进来的子票不参与
-  //（父票还开着就不会提前退出）。每轮重建 scope，父票移出名单后子票下一轮随之移出。正文和名单都不可信，
-  // 判定严格、出错按不算处理（inOnlyScope）；列票失败只警告、不扩大范围（fail-closed）。
+  // `## Parent` 指回名单内父议题的子议题也算进范围（#961，#958 的决定 2、3）：对 open 议题逐个判定后并进本轮 scope。
+  // 父议题集合只拿 onlyRoots（only.txt 原始名单），不拿已展开的 scope——不递归。不写进 byRoot / onlyExpanded：
+  // 退出判定（onlyStates / onlyTargets）仍只看根议题和 Split into 展开的叶子，Parent 判进来的子议题不参与
+  //（父议题还开着就不会提前退出）。每轮重建 scope，父议题移出名单后子议题下一轮随之移出。正文和名单都不可信，
+  // 判定严格、出错按不算处理（inOnlyScope）；列议题失败只警告、不扩大范围（fail-closed）。
   // Children whose `## Parent` names a listed parent count as in scope too (#961, decisions 2 and 3 of #958): judge
   // each open ticket and union the hits into this pass's scope. The parent set is onlyRoots (the raw only.txt list),
   // never the expanded scope — no recursion. These hits don't go into byRoot / onlyExpanded: the exit decision
@@ -7231,8 +7231,8 @@ function refreshOnly(): void {
       // 对照替换前的 onlyScope：上一轮已算进来的不再报，只报这轮新命中的。 / Against onlyScope before the swap: report only this pass's new hits, not ones already in scope.
       if (!onlyScope.has(ref)) parentAdded.push(i.number);
     }
-  } else console.warn(t("  ⚠ 列 open 票失败，## Parent 指向的子票这轮不并入指定范围：", "  ⚠ Listing open tickets failed; children whose ## Parent names a listed parent stay out of scope this pass: ") + listed.out.slice(0, 200));
-  // 对照替换前的 onlyScope 找新算进来的后代：根票的新增由 reloadOnly 的「范围已更新」报，这里只报拆出的后代。
+  } else console.warn(t("  ⚠ 列 open 议题失败，## Parent 指向的子议题这轮不并入指定范围：", "  ⚠ Listing open tickets failed; children whose ## Parent names a listed parent stay out of scope this pass: ") + listed.out.slice(0, 200));
+  // 对照替换前的 onlyScope 找新算进来的后代：根议题的新增由 reloadOnly 的「范围已更新」报，这里只报拆出的后代。
   // Descendants newly in scope, against onlyScope before the swap: new roots are reported by reloadOnly's "scope
   // updated" line, so this reports split-off descendants only.
   const added: number[] = [];
@@ -7244,22 +7244,22 @@ function refreshOnly(): void {
   onlyExpanded = expansion;
   if (added.length > 0) {
     const refs = [...new Set(added)].sort((a, b) => a - b).map((n) => `#${n}`).join(t("、", ", "));
-    console.log(t(`范围：拆出的子票 ${refs} 自动算进指定范围`, `Scope: split-off children ${refs} count as named automatically`));
+    console.log(t(`范围：拆出的子议题 ${refs} 自动算进指定范围`, `Scope: split-off children ${refs} count as named automatically`));
   }
-  // Parent 命中的和拆出的后代分开报：成因不同（Split into 清单 vs 子票自称的 Parent），排障时好区分。
+  // Parent 命中的和拆出的后代分开报：成因不同（Split into 清单 vs 子议题自称的 Parent），排障时好区分。
   // Parent hits get their own line apart from split-off descendants: different causes (the Split into list vs a
   // child's self-declared Parent), easier to tell apart when debugging.
   if (parentAdded.length > 0) {
     const refs = [...new Set(parentAdded)].sort((a, b) => a - b).map((n) => `#${n}`).join(t("、", ", "));
-    console.log(t(`范围：## Parent 指向名单内父票的子票 ${refs} 也算进指定范围`, `Scope: children whose ## Parent names a listed parent (${refs}) count as named too`));
+    console.log(t(`范围：## Parent 指向名单内父议题的子议题 ${refs} 也算进指定范围`, `Scope: children whose ## Parent names a listed parent (${refs}) count as named too`));
   }
 }
 
 /**
- * SANDCASTLE_ONLY 指定票当前的状态（#388）：已关闭看 issueState（查询出错按 open，missing / 没 prep、被可信
+ * SANDCASTLE_ONLY 指定议题当前的状态（#388）：已关闭看 issueState（查询出错按 open，missing / 没 prep、被可信
  * 作者过滤挡住等都不算「要人处理」，归 waiting）；stuck 按标签；等人合并 = 有 open PR 且不在等 main 修好
  * （ADR 0007：等 main 修好属于继续等）；在跑 / 等 CI 看 running。查不到的信息（标签、PR 查询出错）一律按
- * waiting 算：宁可多空转到 maxIdlePolls，也不提前结束还有机会自己往下走的运行（票上 sandcastle:decided 评论选了 A）。
+ * waiting 算：宁可多空转到 maxIdlePolls，也不提前结束还有机会自己往下走的运行（议题上 sandcastle:decided 评论选了 A）。
  * The current state of each ticket named in SANDCASTLE_ONLY (#388): closed via issueState (a failed lookup counts as
  * open; missing / not prepped / held by the trusted-author filter isn't human work and lands in waiting); stuck via its
  * label; awaiting merge = an open PR without waiting-for-main (ADR 0007: waiting for main to be fixed counts as still
@@ -7275,12 +7275,12 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
   };
   const stuck = withLabel(LABEL.stuck);
   const waitingMain = withLabel(LABEL.waitingMain);
-  // reloadOnly 每轮解析好的根票号；解析不出（undefined）时返回空 Map（onlyStop 判 undefined），这一轮不退出，
-  // 不静默漏票。
+  // reloadOnly 每轮解析好的根议题号；解析不出（undefined）时返回空 Map（onlyStop 判 undefined），这一轮不退出，
+  // 不静默漏议题。
   // The root numbers reloadOnly parses every pass; when undefined (unparsable) it returns an empty Map (onlyStop
   // says undefined) so this pass doesn't exit, instead of silently dropping a ticket.
   if (onlyRoots === undefined) return states;
-  // 已拆分的被选票换成它没再拆分的后代（叶子，#623）：拆过的票（含中间层子票）会一直 open，按它算会永远是
+  // 已拆分的被选议题换成它没再拆分的后代（叶子，#623）：拆过的议题（含中间层子议题）会一直 open，按它算会永远是
   // waiting、空转到 maxIdlePolls；正文取不到或到了深度上限的后代照旧留下（fail-closed）。
   // A selected ticket that has split gives way to its unsplit descendants (leaves, #623): a split ticket (mid-level
   // children included) stays open and would count as waiting forever, idling to maxIdlePolls; descendants whose body
@@ -7299,9 +7299,9 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
   return states;
 }
 
-// 有空位就调度一次；然后等「有票做完」或「过了 POLL_INTERVAL_MS」，先到哪个算哪个。
-// 等人审的 PR 合入、blocker 关闭、人去掉 stuck 之后，下一次轮询就能开工，不用等正在做的票做完。
-// 没有票在做、也开不出新票时算一次空转；连续 MAX_ITERATIONS 次空转就结束运行。
+// 有空位就调度一次；然后等「有议题做完」或「过了 POLL_INTERVAL_MS」，先到哪个算哪个。
+// 等人审的 PR 合入、blocker 关闭、人去掉 stuck 之后，下一次轮询就能开工，不用等正在做的议题做完。
+// 没有议题在做、也开不出新议题时算一次空转；连续 MAX_ITERATIONS 次空转就结束运行。
 // Schedule once when a slot is free; then wait for "a ticket finished" or "POLL_INTERVAL_MS passed", whichever comes first.
 // Once a PR under review is merged, a blocker closes or a human removes stuck, the next poll can start work without waiting for running tickets.
 // Nothing running and nothing startable counts as an idle poll; MAX_ITERATIONS idle polls in a row end the run.
@@ -7309,7 +7309,7 @@ function onlyStates(): ReadonlyMap<number, OnlyState> {
 // 开跑前：运行锁 → podman 检查 → 清孤儿容器；Ctrl-C 的提示（baseline 也一样，它也建沙箱）
 // Before starting: run lock → podman check → orphan container cleanup; the Ctrl-C notice (baseline too, since it also creates sandboxes)
 // ---------------------------------------------------------------------------
-// 同一仓库同时只跑一个 sandpipe：两个进程会抢同一张票、同一个 worktree，清孤儿容器也会删掉对方正在用的。
+// 同一仓库同时只跑一个 sandpipe：两个进程会抢同一个议题、同一个 worktree，清孤儿容器也会删掉对方正在用的。
 // 锁文件里是一份租约（S10a，#278）：pid、host、本机标识、进程启动时间。上次被 SIGKILL 留下的锁 pid 已死、直接接管；
 // pid 活着但启动时间对不上（PID 被别的进程复用）也接管；pid 活着且是同一进程、或租约在另一台机器上就不接管——
 // 同一台机器按本机标识判断（#483）：先比稳定的 machineId，缺了才比 hostname，hostname 变了不再挡本机死锁的接管。
@@ -7341,7 +7341,7 @@ process.on("exit", runLock.release);
 // reports); never part of the takeover decision — a live but stuck process isn't taken over either. Write
 // failures only warn inside heartbeat.
 setInterval(runLock.heartbeat, LEASE_HEARTBEAT_MS).unref();
-// 取消请求扫描（S10c，#280）：unref 的定时器每 5 秒扫一次请求目录，对上正在跑的票就 abort 它的 controller；
+// 取消请求扫描（S10c，#280）：unref 的定时器每 5 秒扫一次请求目录，对上正在跑的议题就 abort 它的 controller；
 // unref 让它不挡进程退出（和心跳同一个写法）。
 // The cancel-request scan (S10c, #280): an unref'd timer scans the request directory every 5 s and aborts a running
 // ticket's controller on a match; unref keeps it from holding the process open (same style as the heartbeat).
@@ -7362,7 +7362,7 @@ const { drained } = onInterrupt(
     inProgress: [...running.keys()].filter((id) => !ciWaiting.has(id)),
     waitingChecks: [...ciWaiting],
   }),
-  // Ctrl-C / SIGTERM 给每张进行中的票同步写一条 cancelled 事件（S09b，#274）：signal 文本被 classifyFailure 归
+  // Ctrl-C / SIGTERM 给每个进行中的议题同步写一条 cancelled 事件（S09b，#274）：signal 文本被 classifyFailure 归
   // cancelled、reason 是 interrupt signal；recordIssueFailure 内部已包 try/catch，exit 处理里同步安全。
   // Ctrl-C / SIGTERM records one cancelled event per in-progress ticket, synchronously (S09b, #274): classifyFailure
   // classes the signal text cancelled with reason "interrupt signal"; recordIssueFailure already swallows its own
@@ -7371,7 +7371,7 @@ const { drained } = onInterrupt(
     for (const id of inProgress) recordIssueFailure(signal, { issue: id, phase: "interrupt", class: "cancelled" });
   },
   // Ctrl-C / SIGTERM 退出前发一条 exited（#398）：onInterrupt 里先 await 它再退出（capWait 封顶 10 秒、第二次
-  // 信号不等），原因写明信号和退出时还在进行中的票。notifier 从不 reject，重试一次最坏约 25 秒，靠封顶兜住。
+  // 信号不等），原因写明信号和退出时还在进行中的议题。notifier 从不 reject，重试一次最坏约 25 秒，靠封顶兜住。
   // #570 起 ECS 工厂带 stopRunTasks（鸭子读，别的 sandbox 没有）：退出前停掉本次运行在本仓库的任务，防孤儿
   // 任务一直计费；与通知并行（共用同一封顶，不串行在通知之后），失败只告警不挡退出。
   // Before exiting on Ctrl-C / SIGTERM one exited goes out (#398): onInterrupt awaits it first (capped at 10 s by
@@ -7405,14 +7405,14 @@ const { drained } = onInterrupt(
       stopClaiming = true;
       drainWake.abort(); // 正在等额度的 sleepUntil 立即醒来（#891） / sleepUntil waits on quota wake at once (#891)
       console.log(t(
-        `  ⏹ 收到中断信号：停领新票，等在跑的会话结束（最多 ${Math.round(stopTimeoutMsValue / 1000)} 秒，SANDPIPE_STOP_TIMEOUT 可调）；再收到一次信号立即退出`,
+        `  ⏹ 收到中断信号：停领新议题，等在跑的会话结束（最多 ${Math.round(stopTimeoutMsValue / 1000)} 秒，SANDPIPE_STOP_TIMEOUT 可调）；再收到一次信号立即退出`,
         `  ⏹ Interrupt signal received; no new tickets will be picked up. Waiting for the running sessions to finish (at most ${Math.round(stopTimeoutMsValue / 1000)} s, configurable via SANDPIPE_STOP_TIMEOUT); another signal exits immediately`,
       ));
       signalSlotFreed();
     },
   },
 );
-// 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的票」），
+// 默认的 podman 沙箱：先确认 podman 能用（macOS 上 podman machine 没起时，之前会在 prep 里报一长串堆栈、最后提示「没有可开工的议题」），
 // 再删掉本仓库上次运行留下的容器（主进程被 SIGKILL、运行中途 podman 挂掉时库来不及删）。持有运行锁，这时本仓库的容器全是孤儿；别的仓库的不碰。
 // With the default podman sandbox: first make sure podman works (on macOS with the podman machine stopped, prep used to print a long stack and end with "no tickets can start"),
 // then remove this repository's containers left by the last run (the library can't remove them when the main process is SIGKILLed or podman dies mid-run). We hold the run lock, so all of this repo's containers are orphans now; other repositories' are never touched.
@@ -7432,7 +7432,7 @@ if (!project.customSandbox) {
   if (stale) console.warn(`⚠ ${stale}`);
 }
 // 环境指纹（#240 / S06a）：每次 run 启动往 env.jsonl 记一条，只记录、不拦截（#209「配置兼容」）；
-// 自定义沙箱时不调 podman，镜像 ID / 架构 / Containerfile 哈希不写，配置指纹照记（见票里的 decided 评论）。
+// 自定义沙箱时不调 podman，镜像 ID / 架构 / Containerfile 哈希不写，配置指纹照记（见议题里的 decided 评论）。
 // runEnv 留给 S06c（逐个沙箱记录）/ S06d（依赖缓存）复用。
 // Environment fingerprint (#240 / S06a): one record into env.jsonl per run startup, recorded but never enforced (#209 "config compat");
 // with a custom sandbox podman isn't called, so image ID / arch / Containerfile hash are omitted while the config fingerprint is still recorded (see the ticket's decided comment).
@@ -7450,7 +7450,7 @@ const runEnv = {
   config: configFingerprint(project.install, project.runPolicy),
 };
 recordEnv({ kind: "run", at: new Date().toISOString(), ...runEnv });
-// 门槛依赖的服务（gate.services）：启动时逐个连一次，连不上直接退出，不等第一张票跑到门槛才发现（#55）。
+// 门槛依赖的服务（gate.services）：启动时逐个连一次，连不上直接退出，不等第一个议题跑到门槛才发现（#55）。
 // Services the gate depends on (gate.services): connect to each once at startup and exit if any is unreachable, instead of finding out when the first ticket reaches the gate (#55).
 {
   const problem = await servicesProblem(project.gate.services ?? [], probeTcp);
@@ -7505,7 +7505,7 @@ if (!project.customSandbox) {
 // which the sandbox joins too — profile.ts derives limitedPodman's name from process.cwd() as well, the two must agree. A failure throws: the top level turns it into exit code 1.
 // The ECS sandbox is the exception (#543, ADR 0011's ECS exception): no shared containers on the host — services are same-task
 // sidecars; runningServices stays undefined, so tenant create / drop and the in-sandbox reachability check (both hung off it) skip themselves.
-let runningServices: RunningServices | undefined; // 留给 S07c（每票租户）：连接串和管理员密码从这里取 / Kept for S07c (per-ticket tenants): connection strings and admin passwords are read from here
+let runningServices: RunningServices | undefined; // 留给 S07c（每个议题租户）：连接串和管理员密码从这里取 / Kept for S07c (per-ticket tenants): connection strings and admin passwords are read from here
 {
   const services = project.isolation.services;
   if (hasDeclaredServices(services) && !ecsInfoOf(project.sandbox)) {
@@ -7515,13 +7515,13 @@ let runningServices: RunningServices | undefined; // 留给 S07c（每票租户�
       networkMode: project.runPolicy.network?.mode ?? "default",
       onCreated: trackContainer,
     });
-    // 只列 shared 容器（perTicket 的不起在这里）；有 perTicket 服务时注明它们按票起。 / List shared containers only (perTicket ones don't start here); note perTicket services when declared.
+    // 只列 shared 容器（perTicket 的不起在这里）；有 perTicket 服务时注明它们按议题起。 / List shared containers only (perTicket ones don't start here); note perTicket services when declared.
     const shared = Object.keys(runningServices.containers);
     const perTicket = (["postgres", "redis"] as const).filter((k) => services[k]?.mode === "perTicket");
     let line: string;
     if (shared.length > 0) line = t(`  🐳 共享服务容器就绪：${shared.join("、")}，网络 ${runningServices.network}`, `  🐳 Shared service containers ready: ${shared.join(", ")}, network ${runningServices.network}`);
     else line = t(`  🐳 服务网络就绪：${runningServices.network}`, `  🐳 Services network ready: ${runningServices.network}`);
-    if (perTicket.length > 0) line += t(`；perTicket 服务（${perTicket.join("、")}）每票单独起容器、交付结束删除`, `; perTicket services (${perTicket.join(", ")}) start one container per ticket, removed when the delivery ends`);
+    if (perTicket.length > 0) line += t(`；perTicket 服务（${perTicket.join("、")}）每个议题单独起容器、交付结束删除`, `; perTicket services (${perTicket.join(", ")}) start one container per ticket, removed when the delivery ends`);
     console.log(line);
   }
 }
@@ -7543,7 +7543,7 @@ for (const d of hostDiskProblems()) {
   if (d.status === "unknown")
     console.warn(`  ⚠ ${t(`${d.path} 剩余空间量不到：${d.error}（不挡运行）`, `${d.path}: free space couldn't be measured: ${d.error} (doesn't block the run)`)}`);
 }
-// 项目有页面（探测到网页界面或配了 browser.pagePaths）却没配浏览器验收：启动就警告，不等改页面的票留 PR 才发现。
+// 项目有页面（探测到网页界面或配了 browser.pagePaths）却没配浏览器验收：启动就警告，不等改页面的议题留 PR 才发现。
 // The project has pages (a detected web UI or browser.pagePaths set) but no browser check configured: warn at startup rather than when a page-changing ticket's PR is left open.
 if ((project.browser.pagePaths.length > 0 || detectProject(process.cwd()).webUi) && !DOC.hasBrowser)
   console.warn(`⚠ ${browserSetupWarning(manual("config", termLanguage()))}`);
@@ -7605,7 +7605,7 @@ let scheduleFailures = 0;
 // A preflight failing on a rate limit counts into the same counter (#488): alternating preflight and scheduling passes
 // can't reset one side while the other counts, never reaching the cap.
 let scheduleQuotaFailures = 0;
-// 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一张子票会读这个状态。
+// 上一轮预检的问题文本（原因 + 处理方法拼成）：和这一轮相同就只打一行「预检仍未通过」不刷屏；从失败转为通过时打一行「预检通过」。下一个子议题会读这个状态。
 // The previous pass's preflight problem text (reasons + fixes joined): identical to this pass's means a single "preflight still failing" line instead of a flood; a transition back to passing prints one "preflight passed" line. A later child ticket reads this state.
 let preflightFailed: string | undefined;
 // 磁盘告警上一轮的去重文本（alerts.ts，#397）：文本变了才发 diskLow。单独记、不复用 preflightFailed——
@@ -7638,8 +7638,8 @@ let lastQuotaLowResetSec: number | undefined;
 // two never diverge (saying 2 min while waiting 4). It reads lastQuotaLow — updated from the quota read this pass
 // inside writeMetricsPass, and both call sites run after that, so they see this pass's state.
 const pollIntervalMs = (): number => (lastQuotaLow ? POLL_INTERVAL_MS * 2 : POLL_INTERVAL_MS);
-let everStarted = false; // 这次运行开工过票没有 / whether this run ever started a ticket
-// 结束方式（#398 的 exited 通知）：SANDCASTLE_ONLY 的票都交给人时是 "only"，正常走完循环是 undefined
+let everStarted = false; // 这次运行开工过议题没有 / whether this run ever started a ticket
+// 结束方式（#398 的 exited 通知）：SANDCASTLE_ONLY 的议题都交给人时是 "only"，正常走完循环是 undefined
 //（再按 everStarted 分「全部完成 / 空转」）。 / How the run ended (the exited notice, #398): "only" when every
 // SANDCASTLE_ONLY ticket is with a human, undefined for the normal loop end (everStarted then splits done / idle).
 let endedBy: "only" | undefined;
@@ -7705,8 +7705,8 @@ function writeMetricsPass(): void {
     },
     () => {
       // 队列快照（#687）：调度后的轮次和空位全满、没有调度的轮次都会走到这里。空位全满那一轮没有新判定，用
-      // refreshRunning 沿用上一轮的 tickets（running 集合里的票改成 running、去掉原因）并更新 at；还没有上一轮时
-      // 只写 running 的票。没调 plan 的轮次（空位全满）沿用上一轮快照（quiet 探测在 plan 里就不记录，更不会
+      // refreshRunning 沿用上一轮的 tickets（running 集合里的议题改成 running、去掉原因）并更新 at；还没有上一轮时
+      // 只写 running 的议题。没调 plan 的轮次（空位全满）沿用上一轮快照（quiet 探测在 plan 里就不记录，更不会
       // 碰这里）。写失败 writeQueueSnapshot 内部只警告；这里的 try/catch 兜 refreshRunning 的意外读错，
       // 指标已写完、两边互不影响（#912 起快照挪出指标的 try/catch，各自兜各自的错）。
       // The queue snapshot (#687): both the after-scheduling pass and the slots-all-taken, nothing-scheduled pass come
@@ -7724,7 +7724,7 @@ function writeMetricsPass(): void {
   );
 }
 for (let pass = 1; ; pass++) {
-  // #875 优雅退出：停领中不再 schedule——等 running 里除 ciWaiting 外的票清空（ciWaiting 只是等 forge 检查，
+  // #875 优雅退出：停领中不再 schedule——等 running 里除 ciWaiting 外的议题清空（ciWaiting 只是等 forge 检查，
   // 回来照常续落地）且 PR 验收会话结束后调 drained() 按第一次信号的退出码退出；没等空就轮询，下一轮再看。
   // The #875 graceful stop: no more scheduling while draining — wait until every ticket in running except
   // ciWaiting (those only await forge checks and resume landing on return) is gone and the PR-acceptance session
@@ -7769,7 +7769,7 @@ for (let pass = 1; ; pass++) {
   if (busy() < MAX_PARALLEL) {
     const now = new Date().toLocaleString();
     console.log(t(`\n=== 调度 ${pass}（${now}，${busy()}/${MAX_PARALLEL} 个空位已占）===\n`, `\n=== Pass ${pass} (${now}, ${busy()}/${MAX_PARALLEL} slots taken) ===\n`));
-    // 每轮调度前预检（#62 之二）：平台登录、Claude 凭据、磁盘。失败时这一轮不开任何新会话（prep / implement 都不开）——schedule 一开头就 fetch，凭据失效会让整个运行崩掉；不打 stuck、不算空转，已在跑的票不受影响。
+    // 每轮调度前预检（#62 之二）：平台登录、Claude 凭据、磁盘。失败时这一轮不开任何新会话（prep / implement 都不开）——schedule 一开头就 fetch，凭据失效会让整个运行崩掉；不打 stuck、不算空转，已在跑的议题不受影响。
     // The preflight before each pass (#62 part 2): forge login, Claude credentials, disk. A failure means no new sessions this pass (neither prep nor implement) — schedule fetches first, and dead credentials would crash the whole run; no stuck label, no idle counting, already-running tickets are unaffected.
     // 会话中途认证失效的标志（#62 之三）先看能不能清：凭据换过或等满 30 分钟就清掉（prep 置的标志没有 onUp 去清，靠这里）；还在的话并进预检问题，同样暂停开新会话。
     // First see whether the mid-session auth-failure flag (#62 part 3) can be cleared: gone once the credentials changed or the 30 minutes elapsed (a flag set by prep has no onUp; this is what clears it); while set it joins the preflight problems and pauses new sessions the same way.
@@ -7798,7 +7798,7 @@ for (let pass = 1; ; pass++) {
       });
     }
     // 「需要人管」的运行级告警（#397，alerts.ts）：判断放在预检 continue 之前——磁盘不足、当天上限正是预检
-    // 不通过的原因，那一轮也要能发出去；两类都不带 issue（不属于某张票）。
+    // 不通过的原因，那一轮也要能发出去；两类都不带 issue（不属于某个议题）。
     // Run-level "needs a human" alerts (#397, alerts.ts): decided before the preflight continue — low disk and the
     // day cap are exactly what fails the preflight, so their passes must still send; neither carries an issue (no ticket).
     const diskText = diskAlertText(passDisk);
@@ -7821,7 +7821,7 @@ for (let pass = 1; ; pass++) {
       // 预检里的 GitHub 限流（#488）不是配置问题：不打 ⛔、不给 gh auth 建议，改走调度轮同一个限流计数
       // （quotaStep 步进、quotaBackoffMs 退避、超过 SCHEDULE_QUOTA_FAIL_MAX 才结束运行），打一行 ⚠ 写明第几次、
       // 等几分钟。不记失败事件（只调度轮记，保持 #482 的行为）、不动 preflightFailed（限流过了不需要「预检通过」一行）。
-      // 用 sleepUntil 真等满退避：waitForSlotOrPoll 会被跑完的票提前唤醒，限流没恢复就再撞一次，计数比退避消耗得快。
+      // 用 sleepUntil 真等满退避：waitForSlotOrPoll 会被跑完的议题提前唤醒，限流没恢复就再撞一次，计数比退避消耗得快。
       // 夹着别的预检问题（磁盘不足之类）时也先按限流退避——那些问题不带 quota，下一轮没有限流时会照常 ⛔ 报出来。
       // A GitHub rate limit among the preflight problems (#488) isn't a configuration problem: no ⛔ and no gh auth
       // advice — it goes through the scheduling pass's same rate-limit count (quotaStep for stepping, quotaBackoffMs for
@@ -7843,7 +7843,7 @@ for (let pass = 1; ; pass++) {
           );
         scheduleQuotaFailures = step.next;
         const waitMs = quotaBackoffMs(scheduleQuotaFailures, POLL_INTERVAL_MS);
-        // 和调度轮的限流跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开票）。
+        // 和调度轮的限流跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开一个议题）。
         // Same as the scheduling pass's rate-limit skip: no idlePolls counting, no touching everStarted, no notifier (a notice would be its own ticket).
         console.warn(
           t(
@@ -7869,7 +7869,7 @@ for (let pass = 1; ; pass++) {
       console.log(t("  ✔ 预检通过，继续调度", "  ✔ Preflight passed; resuming scheduling"));
       preflightFailed = undefined;
     }
-    // 调度轮撞上临时错误（列 prepped 票、查 PR 状态等 forge 读调用的 HTTP 504 之类）整轮退避重跑（#293 之一）：
+    // 调度轮撞上临时错误（列 prepped 议题、查 PR 状态等 forge 读调用的 HTTP 504 之类）整轮退避重跑（#293 之一）：
     // 每轮重新查询，prepTried 和 running.has 防重复 prep / 重复开工。等待包在 withHost 外面——重试的 sleep 发生在
     // withHost(schedule) 返回之后、不持宿主机锁，进行中的落地 / 合并不会被卡住；schedule 开头 gitRemoteOrThrow 的
     // fetch 自己还有一层 REMOTE_RETRY_WAITS_MS 重试（约 33 分钟），外面这层会叠加等待，不改它。
@@ -7882,7 +7882,7 @@ for (let pass = 1; ; pass++) {
     let r: ScheduleResult;
     try {
       r = await retryTransient(t("调度", "scheduling"), () => withHost(schedule), {
-        // 每次整轮重跑记一条不带票号的 transient 事件（S09b，#274 的序号先例；recordIssueFailure 要求票号，不用）。
+        // 每次整轮重跑记一条不带议题号的 transient 事件（S09b，#274 的序号先例；recordIssueFailure 要求议题号，不用）。
         // Each whole-pass rerun records one ticket-less transient event (the ordinal precedent of S09b, #274; recordIssueFailure needs a ticket, so not that).
         onRetry: (n, e) => appendEvent(failureEventFor(e, { phase: "schedule", class: "transient", retry: n })),
       });
@@ -7908,14 +7908,14 @@ for (let pass = 1; ; pass++) {
           );
         scheduleQuotaFailures = quota.next;
         // 退避随连续次数翻倍、封顶 QUOTA_BACKOFF_CAP_MS（#488）：空位全空时一轮约一个调度间隔，固定等一个间隔
-        // 10 轮只扛约 10 分钟；用 sleepUntil 真等满——waitForSlotOrPoll 会被跑完的票提前唤醒，计数比退避消耗得快。
+        // 10 轮只扛约 10 分钟；用 sleepUntil 真等满——waitForSlotOrPoll 会被跑完的议题提前唤醒，计数比退避消耗得快。
         // 例外只有停领（drainWake，#891）：要退出了就不必把退避等完。
         // The backoff doubles per consecutive hit, capped at QUOTA_BACKOFF_CAP_MS (#488): a pass takes about one
         // scheduling interval when all slots are free, so a flat one-interval wait covers only ~10 minutes in 10 passes;
         // sleepUntil waits it out for real — waitForSlotOrPoll gets woken early by finished tickets, burning the count faster than the backoff.
         // The only exception is the drain (drainWake, #891): once exiting, the backoff needn't be sat out.
         const waitMs = quotaBackoffMs(scheduleQuotaFailures, POLL_INTERVAL_MS);
-        // 和 TRANSIENT 跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开票）。
+        // 和 TRANSIENT 跳过一致：不计入 idlePolls、不动 everStarted、不发 notifier（要通知另开一个议题）。
         // Same as a TRANSIENT skip: no idlePolls counting, no touching everStarted, no notifier (a notice would be its own ticket).
         console.warn(
           t(
@@ -7942,7 +7942,7 @@ for (let pass = 1; ; pass++) {
       if (step.stop) throw e;
       scheduleFailures = step.next;
       // 连续第 SCHEDULE_FAIL_MAX - 1 轮时先叫人来看（#397，alerts.ts）：下一轮再失败就结束运行、发 crashed；
-      // 不带 issue（不属于某张票）。
+      // 不带 issue（不属于某个议题）。
       // At SCHEDULE_FAIL_MAX - 1 passes in a row the human gets a heads-up first (#397, alerts.ts): one more failed
       // pass ends the run and sends crashed; no issue (no single ticket).
       if (scheduleFailAlert(step.next, SCHEDULE_FAIL_MAX))
@@ -7969,13 +7969,13 @@ for (let pass = 1; ; pass++) {
       idlePolls = 0;
       everStarted = true;
     } else if (r.prepLimitedUntil !== undefined) {
-      // 没票在做、prep 在等限额：等到重置再来，不算空转。recheck 每轮（≤60 秒）重读 limits.json（#634）：
+      // 没议题在做、prep 在等限额：等到重置再来，不算空转。recheck 每轮（≤60 秒）重读 limits.json（#634）：
       // CLI 清掉记录后不用重启就续跑。reloadModels 在主循环开头调过，phaseLimitedUntil 拿得到配置。
       // Nothing running and prep is waiting on a limit: wait for the reset, not counted as idle. The recheck rereads
       // limits.json every round (≤60 s, #634): after the CLI clears the record it resumes without a restart.
       // reloadModels ran at the top of the main loop, so phaseLimitedUntil has its config.
       const until = new Date(r.prepLimitedUntil).toLocaleString();
-      console.log(t(`没有票在做，等 prep 的用量限额到 ${until} 重置`, `Nothing running; waiting for prep's usage limit to reset at ${until}`));
+      console.log(t(`没有议题在做，等 prep 的用量限额到 ${until} 重置`, `Nothing running; waiting for prep's usage limit to reset at ${until}`));
       // 停领中提前醒来（#875、#891）：限额定时器和 drain 等待都要等，先看 drain——它更急着退出。drainWake.signal
       // 让停领那一刻立即返回，不等满一个 60 秒步；recheck 照旧每步醒来重读 limits.json（#634）。
       // Wake early while draining (#875, #891): both the limit timer and the drain wait are waits; drain is checked
@@ -7984,13 +7984,13 @@ for (let pass = 1; ; pass++) {
       await sleepUntil(r.prepLimitedUntil, () => (stopClaiming ? Date.now() : phaseLimitedUntil("prep")), drainWake.signal);
       continue;
     } else if (onlyPaused) {
-      // only.txt 写坏导致暂停领取（#874）：空范围不是做完，不计空转、不做指定票退出判定，等人改好文件下一轮恢复；
+      // only.txt 写坏导致暂停领取（#874）：空范围不是做完，不计空转、不做指定议题退出判定，等人改好文件下一轮恢复；
       // 落到循环底部共用的轮询等待。
       // Pickup paused by a broken only.txt (#874): an empty scope isn't done — no idle counting and no named-ticket
       // exit decision; wait for the human to fix the file, resuming next pass; fall through to the shared poll wait.
     } else {
-      // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的票还会自己往下走，
-      // 只有指定票全部进入需要人处理的状态才立即结束（等人合并的写明 PR 号）；否则照常按 maxIdlePolls 空转计数。
+      // SANDCASTLE_ONLY（#388）：一轮开不了工不等于做完——等 CI、等 blocker、等 main 修好的议题还会自己往下走，
+      // 只有指定议题全部进入需要人处理的状态才立即结束（等人合并的写明 PR 号）；否则照常按 maxIdlePolls 空转计数。
       // SANDCASTLE_ONLY (#388): one idle pass doesn't mean done — tickets waiting for CI, a blocker or main to be
       // fixed can still progress on their own; the run ends at once only when every named ticket is in a human's
       // hands (awaiting merge naming its PR); otherwise idle polls keep counting per maxIdlePolls.
@@ -8004,7 +8004,7 @@ for (let pass = 1; ; pass++) {
       if (idleStop(idlePolls, MAX_ITERATIONS)) {
         console.log(
           t(
-            `没有可以开工的票（都在等 blocker、等人审 PR，或需要人处理），连续空转 ${idlePolls} 次，结束运行。`,
+            `没有可以开工的议题（都在等 blocker、等人审 PR，或需要人处理），连续空转 ${idlePolls} 次，结束运行。`,
             `No tickets can start (all waiting on blockers, PR reviews, or a human); ${idlePolls} idle polls in a row, stopping.`,
           ),
         );
@@ -8016,13 +8016,13 @@ for (let pass = 1; ; pass++) {
       const progress = idleProgress(idlePolls, MAX_ITERATIONS);
       console.log(
         t(
-          `没有可以开工的票（都在等 blocker、等人审 PR，或需要人处理），${mins} 分钟后再查（${progress}）。`,
+          `没有可以开工的议题（都在等 blocker、等人审 PR，或需要人处理），${mins} 分钟后再查（${progress}）。`,
           `No tickets can start (all waiting on blockers, PR reviews, or a human); checking again in ${mins} min (${progress}).`,
         ),
       );
     }
   } else {
-    // 空位全满、这轮不调度（#395）：指标照写——running 会变（沙箱里的票自己在走），队列沿用上一轮的 lastQueued。
+    // 空位全满、这轮不调度（#395）：指标照写——running 会变（沙箱里的议题自己在走），队列沿用上一轮的 lastQueued。
     // Every slot taken, no scheduling this pass (#395): metrics are still written — running changes (sandboxed tickets
     // progress on their own) — with the previous pass's lastQueued as the queue.
     writeMetricsPass();
@@ -8035,17 +8035,17 @@ for (let pass = 1; ; pass++) {
   await waitForSlotOrPoll(pollIntervalMs());
 }
 
-// 最后合并的票在上次 fetch 之后才进远端，收尾再同步一次（#844 后收尾不再碰宿主机工作区：没有基线门要评）。
+// 最后合并的议题在上次 fetch 之后才进远端，收尾再同步一次（#844 后收尾不再碰宿主机工作区：没有基线门要评）。
 // The last merged tickets reached the remote after the previous fetch, so sync once more at the end (after #844 the
 // wrap-up no longer touches the host's working tree: there is no baseline gate left to judge).
 await gitRemoteOrThrow(["fetch", REMOTE, BASE_BRANCH]);
-// 还有没有带 pr-open 的 open 票；查不到时当作有，照旧提醒去审。 / Whether any open ticket still has pr-open; if the query fails assume yes and keep the review reminder.
+// 还有没有带 pr-open 的 open 议题；查不到时当作有，照旧提醒去审。 / Whether any open ticket still has pr-open; if the query fails assume yes and keep the review reminder.
 function prOpenLeft(): boolean {
   const r = attempt(() => listIssues([LABEL.prOpen]));
   return !r.ok || r.value.length > 0;
 }
-// 结尾文案：范围内还有因 prep 出错被跳过的票时不打「全部完成」（#471，S2 压测 30 张只合并 6 张），列出票号、
-// 写明下次运行会重试；一张票都没开工的空转退出照旧说明原因，其余才说「全部完成」。
+// 结尾文案：范围内还有因 prep 出错被跳过的议题时不打「全部完成」（#471，S2 压测 30 个只合并 6 个），列出议题号、
+// 写明下次运行会重试；一个议题都没开工的空转退出照旧说明原因，其余才说「全部完成」。
 // Ending text: while in-scope tickets skipped by prep errors remain, never claim "All done" (#471, the S2 load run
 // merged only 6 of 30) — list the numbers and note the next run retries; an idle exit that never started a ticket keeps
 // explaining why; everything else still says "All done".
@@ -8055,19 +8055,19 @@ else if (everStarted)
   console.log(
     t(
       `\n全部完成。${BASE_REF} 已是最新（宿主机工作区未被改动）` +
-        (prOpenLeft() ? `；带 ${LABEL.prOpen} 的票在 ${forge.name} 上等你审。` : "。"),
+        (prOpenLeft() ? `；带 ${LABEL.prOpen} 的议题在 ${forge.name} 上等你审。` : "。"),
       `\nAll done. ${BASE_REF} is up to date (the host's working tree was left untouched)` +
         (prOpenLeft() ? `; tickets labelled ${LABEL.prOpen} are waiting for your review on ${forge.name}.` : "."),
     ),
   );
 else console.log(`\n${idleSummary(waitingOn, LABEL)}`);
 // 正常结束也发一条 exited（#398）：capWait 封顶 10 秒——notifier 重试最坏约 25 秒，不能拖住退出；
-// 原因按结束方式写明（全部完成 / 连续空转 / 指定的票都已交给人）。baseline 分支（SANDCASTLE_BASELINE）
+// 原因按结束方式写明（全部完成 / 连续空转 / 指定的议题都已交给人）。baseline 分支（SANDCASTLE_BASELINE）
 // 不是运行循环，不发。
 // The normal end also sends one exited (#398): capped at 10 s by capWait — a notifier retry can take ~25 s at
 // worst and must not hold the exit; the reason names how the run ended (all done / idle cap / named tickets with
 // a human). The baseline branch (SANDCASTLE_BASELINE) isn't the run loop and sends nothing.
-// prep 出错被跳过的票还剩着时按「空转」报（#471）：说 done 会让用户以为都做完了。 / With skipped prep tickets remaining the reason is "idle" (#471): "done" would read as everything finished.
+// prep 出错被跳过的议题还剩着时按「空转」报（#471）：说 done 会让用户以为都做完了。 / With skipped prep tickets remaining the reason is "idle" (#471): "done" would read as everything finished.
 await capWait(notifier({ event: "exited", reason: M.notifyExitedEnd(endedBy ?? (everStarted && prepErrored.size === 0 ? "done" : "idle")) }), 10_000);
 }
 
