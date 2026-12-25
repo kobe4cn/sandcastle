@@ -120,7 +120,7 @@ describe("installError", () => {
 });
 
 describe("installLine", () => {
-  it("中文一行：票号、耗时（duration 秒）、阶段、缓存", () => {
+  it("中文一行：议题号、耗时（duration 秒）、阶段、缓存", () => {
     expect(installLine({ kind: "sandbox", at: "2026-11-29T00:00:00.000Z", issue: "12", phase: "build", installMs: 12_300, cache: "off" })).toBe(
       "  📦 #12 依赖安装 12 秒（build，缓存：off）",
     );

@@ -1,9 +1,9 @@
-// 每日待办汇总（#700，父票 #674 / #667 的通知系列）：控制进程每轮都判一次到点没到（main.ts 的主循环里放在
+// 每日待办汇总（#700，父议题 #674 / #667 的通知系列）：控制进程每轮都判一次到点没到（main.ts 的主循环里放在
 // if (busy() < MAX_PARALLEL) 之前——放进 if 会被预检失败的 continue 跳过，也走不到空位全满的分支），到点且当天
 // 没发过时，把 gather 来的输入（todo.ts 的 gatherTodoInput）经 buildTodo 出清单、renderTodoMrkdwn 渲染成 digest
 // 事件的「需要你做」段发到 webhook；清单空不发、但记为已发。「今天已发」落在 .sandcastle/logs/digest.json
 // （{ "lastSent": "YYYY-MM-DD" }）：读不回当没有，最坏多发一次——控制进程没在跑的那天本来就不发，由
-// `sandpipe todo` 补位（父票 #667 已定的技术决定）。digest 不属于某张票：通知不带 issue，也不写 events.jsonl
+// `sandpipe todo` 补位（父议题 #667 已定的技术决定）。digest 不属于某个议题：通知不带 issue，也不写 events.jsonl
 // （那里只记失败，见 src/events.ts 头注释）。判定和落盘的纯函数都在本模块，main.ts 只编排。
 // The daily to-do digest (#700, the notification series of parents #674 / #667): every scheduling pass checks
 // whether it's due (main.ts's loop calls this before if (busy() < MAX_PARALLEL) — inside the if, the preflight

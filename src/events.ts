@@ -1,4 +1,4 @@
-// 失败事件（S09a，#273，父票 #212 的 S09）：统一失败出口的 JSON 行事件流，追加写 <root>/.sandcastle/logs/events.jsonl。
+// 失败事件（S09a，#273，父议题 #212 的 S09）：统一失败出口的 JSON 行事件流，追加写 <root>/.sandcastle/logs/events.jsonl。
 // 只追加、不轮转（pruneLogs 只清一层的 .log，.jsonl 同 usage.jsonl 一样保留，见 #212 的 decided 评论）；写失败只警告、
 // 不影响流水线——事件是观测数据不是门槛，回滚时停写这个文件即可。本片先接两个最主要的失败出口：落地时的 build 失败
 // （landTicket 的 rejected 分支）和门槛失败（gateAndCollect 的 exitCode !== 0），后续片再接中断退出等出口。
@@ -39,7 +39,7 @@ export const FAILURE_CLASSES = ["code", "transient", "credential", "resource", "
 export type FailureClass = (typeof FAILURE_CLASSES)[number];
 
 /**
- * 一条失败事件。策略阻断发生在模块顶层，那时还没有票，所以 issue / delivery 允许为空；
+ * 一条失败事件。策略阻断发生在模块顶层，那时还没有议题，所以 issue / delivery 允许为空；
  * artifacts 引用交付状态里的清单（ADR 0009：只引用，不另存）。
  * One failure event. A policy block happens at module top level, before any ticket exists, so issue / delivery may be
  * absent; artifacts reference the delivery state's manifests (ADR 0009: referenced, never duplicated).
@@ -76,9 +76,9 @@ const POLICY = /runPolicy 为 enforce|runPolicy is enforce/;
 // A resource limit: memory / PID only surface as the [sandpipe] line podman.ts appends to stderr, localized by t(), so match
 // the prefix plus runPolicy.resources.; runPolicy.timeouts. / ticket budget are the message signatures of RunTimeout / BudgetExceeded (a fallback besides instanceof).
 const RESOURCE = /\[sandpipe\][^\n]*runPolicy\.resources\.|runPolicy\.timeouts\.|ticket budget: used/;
-// 外部额度（#391，#373 子票 3）：GitHub Actions 额度 / 付款问题或 forge（GitHub API）限流的原文特征。要窄：Claude 自己的
+// 外部额度（#391，#373 子议题 3）：GitHub Actions 额度 / 付款问题或 forge（GitHub API）限流的原文特征。要窄：Claude 自己的
 // 用量限额（models.ts 的 CLAUDE_LIMIT_PATTERN，"hit your …limit"）走换档案重试，不能被这里截走，所以只认 GitHub 的原文，
-// 不单独匹配光秃秃的 rate limit、429 或 billing（见票里的 watch out）。限流文案含 exceeded 和 already exceeded 两种
+// 不单独匹配光秃秃的 rate limit、429 或 billing（见议题里的 watch out）。限流文案含 exceeded 和 already exceeded 两种
 //（#482：GraphQL 短时限流实际返回 API rate limit already exceeded for user ID …）。GraphQL 错误的 type（#868）也认：
 // graphql_rate_limit 和单独出现的 RATE_LIMIT（\b 遇下划线不成立，Anthropic 的 rate_limit_error 不会被认进来）。
 // External quota (#391, #373's sub-ticket 3): the verbatim marks of GitHub Actions quota / payment problems or a forge
@@ -237,7 +237,7 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   [REASON.agentAuth]: "凭据失效（agent 认证）",
   [REASON.policyEnforce]: "策略阻断（runPolicy enforce）",
   [REASON.runTimeout]: "总时长超限",
-  [REASON.ticketBudget]: "单票预算超限",
+  [REASON.ticketBudget]: "单个议题预算超限",
   [REASON.resourcesLine]: "内存或 PID 资源超限",
   [EXTERNAL_QUOTA_REASON]: "外部额度（CI 账单 / forge 限流）",
   [REASON.sandboxGone]: "沙箱容器被外部停掉",
@@ -267,7 +267,7 @@ const CLASS_TEXT: Readonly<Record<FailureClass, string>> = {
 };
 
 /**
- * 失败原因的显示文案（#394，#374 子票 1）：存储值保持英文码，中文界面翻成中文、英文界面照旧；认不出的原样返回
+ * 失败原因的显示文案（#394，#374 子议题 1）：存储值保持英文码，中文界面翻成中文、英文界面照旧；认不出的原样返回
  * （外部命令写进 reason 的原文、后续版本新增的码）。带路径的清单校验原因复用 artifacts.ts 的 checkReasonText
  * 按前缀翻译（artifacts.ts 不 import events.ts，无循环 import）。
  * The display text of a failure reason (#394, #374's sub-ticket 1): the stored value stays an English code — Chinese
@@ -281,7 +281,7 @@ export function reasonText(reason: string): string {
 }
 
 /**
- * 失败类别的显示文案（#394）：中文界面翻成中文、英文界面照旧显示英文码；#374 的后续子票在 status 里显示类别分布也用它。
+ * 失败类别的显示文案（#394）：中文界面翻成中文、英文界面照旧显示英文码；#374 的后续子议题在 status 里显示类别分布也用它。
  * The display text of a failure class (#394): Chinese on a Chinese interface, the English code as before on English;
  * #374's later sub-ticket reuses it for the class distribution in status.
  */
@@ -378,7 +378,7 @@ export function readEvents(root: string): FailureEvent[] {
 }
 
 /**
- * 交付到现在的毫秒：开始时刻编码在交付 ID 尾部（<票号>-yyyymmddHHMMss UTC，newDeliveryId），解析不了（空、老格式、
+ * 交付到现在的毫秒：开始时刻编码在交付 ID 尾部（<议题号>-yyyymmddHHMMss UTC，newDeliveryId），解析不了（空、老格式、
  * 数字越界）返回 undefined；不晚于开始时刻（时钟回拨）取 0。DeliveryState 没有起始时间字段，从这里推就不改状态结构。
  * The delivery's age in milliseconds: the start is encoded in the delivery id's tail (<issue>-yyyymmddHHMMss UTC,
  * newDeliveryId); when it doesn't parse (absent, an old format, out-of-range digits) the result is undefined, and a clock
@@ -452,8 +452,8 @@ export function failureEventFor(
 }
 
 /**
- * rebase / merge 失败（MergeResult 的 ok:false）归哪一类：held 是被 main-broken 票挡下（ADR 0007，流水线主动
- * 挡住，本票 decided 评论选 policy），其余按 reason 文本走 classifyFailure。
+ * rebase / merge 失败（MergeResult 的 ok:false）归哪一类：held 是被 main-broken 议题挡下（ADR 0007，流水线主动
+ * 挡住，本议题 decided 评论选 policy），其余按 reason 文本走 classifyFailure。
  * Which class a rebase / merge failure (MergeResult's ok:false) takes: held means held by a main-broken ticket (ADR 0007,
  * the pipeline actively holding it — policy per this ticket's decided comment); the rest classify by the reason text via classifyFailure.
  */
@@ -491,7 +491,7 @@ export function landLeaveEvent(verdict: string | undefined, gateOk = true): { ph
 
 /**
  * 给 finishMerge 传给 mergeWhenReady 的 deps 包上事件（S09b，#274；merge-flow.ts 不能改，ADR 0003）：mainBrokenHold /
- * humanMergeHold 返回非空（有 main-broken 票、票带 human-merge 标签，或列票 / 读标签出错的 fail-closed）时记下 held，
+ * humanMergeHold 返回非空（有 main-broken 议题、议题带 human-merge 标签，或列议题 / 读标签出错的 fail-closed）时记下 held，
  * 随后的 leaveForHuman 记 merge / policy（ADR 0007，和 rebase 补救里 held 经 mergeFailureClass 归 policy 一致，
  * human-merge 同口径 #641）；rebase 闭包已记过事件（rebaseRecorded）时传 null，一次失败一条事件；其余留 PR 记 merge
  * 阶段、类别交给分类器。

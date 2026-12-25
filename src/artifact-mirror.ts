@@ -2,8 +2,8 @@
 // 就把该目录 `aws s3 sync` 上去；恢复 merging 时本地目录缺失先拉回来，再照常读清单、verifyManifest（ADR 0009：
 // 清单是证据，下载回来的副本同样要过 sha256 校验）。上传 / 下载用宿主机的 aws 命令——不引 AWS SDK，凭据也不进容器
 // （ADR 0004）；失败只记终端告警（stderr 先过 redactKnown）不让交付失败，镜像是备份不是门槛。地址按目录相对
-// artifacts 根的 `<票>/<交付>/<尝试>` 拼，不用绝对路径（换主机会对不上）。S3 上的过期副本不由代码删（prune 只删
-// 本地），交给桶的生命周期规则。本票只覆盖恢复 merging 的路径；inspect 的补下载在 #328，report 已接上（经 buildDeliveryIndex 传镜像，#338）。
+// artifacts 根的 `<议题>/<交付>/<尝试>` 拼，不用绝对路径（换主机会对不上）。S3 上的过期副本不由代码删（prune 只删
+// 本地），交给桶的生命周期规则。本议题只覆盖恢复 merging 的路径；inspect 的补下载在 #328，report 已接上（经 buildDeliveryIndex 传镜像，#338）。
 // The artifact S3 mirror (S12a, #326): the local directory stays the working copy (the `ArtifactStore` interface is
 // untouched); with `artifacts.s3` set, every written manifest is followed by an `aws s3 sync` of that directory, and a
 // merging resume downloads it back when missing locally before reading the manifest and running verifyManifest as
@@ -34,7 +34,7 @@ const SYNC_TIMEOUT_MS = 2 * 60_000;
 export type ArtifactMirror = {
   /** 把一个产物目录同步上去（写清单后）。 / Syncs one artifact directory up (after a manifest write). */
   upload(dir: string): void;
-  /** 列出 S3 上已有的尝试（key `<票>/<交付>/<尝试>/manifest.json`；可选按票收窄）。 / The attempts S3 already holds (keys `<issue>/<delivery>/<attempt>/manifest.json`; optionally narrowed to one ticket). */
+  /** 列出 S3 上已有的尝试（key `<议题>/<交付>/<尝试>/manifest.json`；可选按议题收窄）。 / The attempts S3 already holds (keys `<issue>/<delivery>/<attempt>/manifest.json`; optionally narrowed to one ticket). */
   list(issue?: string): { issue: string; delivery: string; attempt: number }[];
   /** 本地没有清单时把一个产物目录拉回来。 / Pulls an artifact directory back when no manifest is present locally. */
   ensureLocal(dir: string): void;
@@ -42,7 +42,7 @@ export type ArtifactMirror = {
 
 /**
  * S3 镜像：upload 把一个产物目录同步上去，ensureLocal 在本地没有清单时把它拉回来，list 用
- * `aws s3 ls --recursive` 列出前缀下已有的尝试（可选按票收窄）。失败都只告警不抛；前缀下没有对象（退出码非 0、
+ * `aws s3 ls --recursive` 列出前缀下已有的尝试（可选按议题收窄）。失败都只告警不抛；前缀下没有对象（退出码非 0、
  * 输出为空）不算失败。
  * The S3 mirror: upload syncs an artifact directory up, ensureLocal pulls one back when no manifest is present
  * locally, and list enumerates via `aws s3 ls --recursive` the attempts a prefix already holds (optionally narrowed to
@@ -55,7 +55,7 @@ export function s3Mirror(
 ): ArtifactMirror {
   const base = join(root, ARTIFACTS_DIR);
 
-  /** dir 相对 artifacts 根的 key（`<票>/<交付>/<尝试>`）；dir 不在根之下时 null（绝对路径换主机会对不上）。 / The key of dir relative to the artifacts root (`<issue>/<delivery>/<attempt>`); null when dir isn't under the root (absolute paths wouldn't match after a host switch). */
+  /** dir 相对 artifacts 根的 key（`<议题>/<交付>/<尝试>`）；dir 不在根之下时 null（绝对路径换主机会对不上）。 / The key of dir relative to the artifacts root (`<issue>/<delivery>/<attempt>`); null when dir isn't under the root (absolute paths wouldn't match after a host switch). */
   const keyOf = (dir: string): string | null => {
     const rel = relative(base, dir);
     if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
@@ -114,7 +114,7 @@ export function s3Mirror(
           if (!key.startsWith(`${prefix}/`)) continue;
           key = key.slice(prefix.length + 1);
         }
-        // 只认恰好 `<票>/<交付>/<尝试>/manifest.json` 四段；票、尝试要纯数字，交付段要能安全拼路径。同一尝试去重。
+        // 只认恰好 `<议题>/<交付>/<尝试>/manifest.json` 四段；议题、尝试要纯数字，交付段要能安全拼路径。同一尝试去重。
         // Only exactly the four segments `<issue>/<delivery>/<attempt>/manifest.json` count; issue and attempt must be plain digits and the delivery segment safe to join into a path. Attempts dedupe.
         const segs = key.split("/");
         if (segs.length !== 4 || segs[3] !== MANIFEST_NAME || !DIGITS.test(segs[0]) || !DIGITS.test(segs[2]) || !safeDelivery(segs[1])) continue;

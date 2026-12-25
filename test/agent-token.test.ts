@@ -31,7 +31,7 @@ function clock() {
 const APP = { appId: 5970931, installationId: 186949070, privateKey: privatePem, repo: "kobe4cn/sandcastle" };
 
 describe("createAgentTokenSource", () => {
-  it("签 RS256 JWT 换安装 token：签名可用公钥验过，payload 的 iss / iat / exp 按票的口径，请求体只带仓库名不带 owner", async () => {
+  it("签 RS256 JWT 换安装 token：签名可用公钥验过，payload 的 iss / iat / exp 按议题的口径，请求体只带仓库名不带 owner", async () => {
     const { calls, fetchLike } = recorder([{ body: { token: "ghs_install_1", expires_at: "2026-11-28T12:00:00Z" } }]);
     const src = createAgentTokenSource({ ...APP, fetch: fetchLike, now: () => T0 });
     await expect(src.get()).resolves.toBe("ghs_install_1");

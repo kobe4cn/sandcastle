@@ -60,7 +60,7 @@ describe("ticketSpend（#61 决定 3 的口径）", () => {
 });
 
 describe("daySpend（#152 当天口径，按本地日期）", () => {
-  it("只把本地日期等于 now 的记录相加：别的票、别的阶段都算，本地前一天 23:59 / 次日 00:01 的不算", () => {
+  it("只把本地日期等于 now 的记录相加：别的议题、别的阶段都算，本地前一天 23:59 / 次日 00:01 的不算", () => {
     // now 和 at 都用本地时间构造再转 ISO，不依赖运行机器的时区（vitest 没固定 TZ）。
     // Both now and at are built from local wall-clock times, so the test doesn't depend on the machine's timezone (vitest doesn't pin TZ).
     const now = new Date(2026, 10, 28, 23, 59);
@@ -96,12 +96,12 @@ describe("BudgetExceeded", () => {
   });
 });
 
-describe("spendGate（#373 单票 / 每天上限场景）", () => {
-  it("单票上限：这张票已用 ≥ ticketTokens 时抛 BudgetExceeded（带已用和上限），不开会话、不睡也不写日志", async () => {
+describe("spendGate（#373 单个议题 / 每天上限场景）", () => {
+  it("单个议题上限：这个议题已用 ≥ ticketTokens 时抛 BudgetExceeded（带已用和上限），不开会话、不睡也不写日志", async () => {
     const records = [
       rec({ at: new Date(2026, 0, 1, 10, 0).toISOString(), issue: "5", input: 150_000 }),
       rec({ at: new Date(2026, 0, 1, 11, 0).toISOString(), issue: "5", phase: "review", input: 100_000 }),
-      // 别的票的记录不算进这张票的用量 / Another ticket's records don't count towards this ticket
+      // 别的议题的记录不算进这个议题的用量 / Another ticket's records don't count towards this ticket
       rec({ at: new Date(2026, 0, 1, 12, 0).toISOString(), issue: "6", input: 900_000 }),
     ];
     const slept: number[] = [];
@@ -134,9 +134,9 @@ describe("spendGate（#373 单票 / 每天上限场景）", () => {
     expect(logs).toEqual([]);
   });
 
-  it("每天上限：当天合计 ≥ dayTokens 时用 nextLocalMidnight(now) 睡一次，日志写明已用、上限和恢复时间；醒来当天用量归零后返回、不抛错（先查每天、再查单票：单票读到的是醒来后的用量）", async () => {
+  it("每天上限：当天合计 ≥ dayTokens 时用 nextLocalMidnight(now) 睡一次，日志写明已用、上限和恢复时间；醒来当天用量归零后返回、不抛错（先查每天、再查单个议题：单个议题读到的是醒来后的用量）", async () => {
     let now = new Date(2026, 0, 1, 23, 0);
-    // 睡前这张票当天已用 1200 ≥ ticketTokens 500：单票检查若在睡前做、或用量取的是睡前快照，这里就会抛（检查顺序错了测得出）。
+    // 睡前这个议题当天已用 1200 ≥ ticketTokens 500：单个议题检查若在睡前做、或用量取的是睡前快照，这里就会抛（检查顺序错了测得出）。
     // Before sleeping this ticket already spent 1200 today, over its ticketTokens 500: had the ticket check run before the day one, or read a pre-sleep snapshot, this would throw (a wrong order shows up here).
     let records = [
       rec({ at: new Date(2026, 0, 1, 10, 0).toISOString(), issue: "5", input: 700 }),
@@ -151,7 +151,7 @@ describe("spendGate（#373 单票 / 每天上限场景）", () => {
       sleepUntil: async (at) => {
         slept.push(at);
         now = new Date(at);
-        // 0 点后别的票新开的会话已写进 usage.jsonl：records() 只剩 0 点后的记录，当天合计归零。
+        // 0 点后别的议题新开的会话已写进 usage.jsonl：records() 只剩 0 点后的记录，当天合计归零。
         // Sessions other tickets opened after midnight are already in usage.jsonl: records() holds only post-midnight records, and the day total resets.
         records = [rec({ at: new Date(2026, 0, 2, 0, 30).toISOString(), issue: "9", input: 100 })];
       },

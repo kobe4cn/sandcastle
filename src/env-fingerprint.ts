@@ -155,7 +155,7 @@ export function installError(r: ExecOutcome): string | null {
 }
 
 /**
- * 装完依赖后在终端打的一行（S06c，#242）：票号、耗时（duration）、阶段、缓存状态。
+ * 装完依赖后在终端打的一行（S06c，#242）：议题号、耗时（duration）、阶段、缓存状态。
  * The terminal line after an install (S06c, #242): ticket, duration (duration), phase, cache state.
  */
 export function installLine(rec: EnvRecord): string {

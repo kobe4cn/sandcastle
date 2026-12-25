@@ -571,7 +571,7 @@ describe("remedyCommentBody：补救评论正文 / remedyCommentBody: the remedy
     expect(long.split("\n")[0]).toBe(prAcceptRemedyMarker("abc"));
   });
 
-  it("REMEDY_DIFF_CMD 是给下一张子票复审用的 remerge-diff 命令", () => {
+  it("REMEDY_DIFF_CMD 是给下一个子议题复审用的 remerge-diff 命令", () => {
     expect(REMEDY_DIFF_CMD).toBe("git show --remerge-diff HEAD");
   });
 });
@@ -598,11 +598,11 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
     });
     expect(shouldRemedy(cand(), { ...pass, branchBusy: true })).toEqual({
       ok: false,
-      why: "  ↻ PR #910 的分支 feature/conflict 正被别的交付票占用，本轮不补救",
+      why: "  ↻ PR #910 的分支 feature/conflict 正被别的交付议题占用，本轮不补救",
     });
     expect(shouldRemedy(cand(), { ...pass, isolated: true })).toEqual({
       ok: false,
-      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开票）",
+      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开一个议题）",
     });
     // 自定义 sandbox 的挂载由它自己决定，按会话强制 minimal 也不生效，.git 可能可写——不能 fail-open
     expect(shouldRemedy(cand(), { ...pass, customSandbox: true })).toEqual({
@@ -616,7 +616,7 @@ describe("shouldRemedy：这次 conflict 要不要补救 / shouldRemedy: whether
     // An isolated provider can only arrive via project.sandbox and is always a custom sandbox too: without the isolated check ahead of customSandbox's, its message would never print.
     expect(shouldRemedy(cand(), { ...pass, isolated: true, customSandbox: true })).toEqual({
       ok: false,
-      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开票）",
+      why: "  ↻ PR #910 的沙箱 provider 是 isolated（format-patch 同步会丢 merge 提交），不补救（支持 isolated 另开一个议题）",
     });
   });
 

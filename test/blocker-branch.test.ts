@@ -1,5 +1,5 @@
 // 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016）：blockerLanded 纯函数按注入的 isAncestor
-// 判断被依赖票的合并提交是不是 <remote>/<目标> 或 <remote>/<base> 的祖先；gitIsAncestor 用真 git 和本地
+// 判断被依赖议题的合并提交是不是 <remote>/<目标> 或 <remote>/<base> 的祖先；gitIsAncestor 用真 git 和本地
 // bare 仓库（work 扮演宿主机仓库、当前目录），不连网络。
 // A dependency counts only when merged onto the same target branch or the baseBranch (#601, ADR 0016): the pure
 // blockerLanded judges whether the dependency's merge commit is an ancestor of <remote>/<target> or <remote>/<base>
@@ -142,7 +142,7 @@ describe("gitIsAncestor", () => {
 });
 
 describe("blockerOnOtherBranch 文案", () => {
-  it("中英文案都带票号、合入分支、目标分支、promote 命令和 stuck 标签", () => {
+  it("中英文案都带议题号、合入分支、目标分支、promote 命令和 stuck 标签", () => {
     const zh = messages("zh").blockerOnOtherBranch("#123", "feat/other", T, "sandcastle:stuck");
     expect(zh).toContain("#123");
     expect(zh).toContain("feat/other");

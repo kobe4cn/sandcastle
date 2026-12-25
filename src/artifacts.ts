@@ -1,5 +1,5 @@
 // 验收产物持久化（S08c，#260，ADR 0009「本地目录 + 清单」）：浏览器验收产物（截图、RESULT.md）不再放系统
-// 临时目录，改存项目内 `.sandcastle/artifacts/<票>/<交付>/<尝试>/`，每个目录带一份 manifest.json——每个文件的
+// 临时目录，改存项目内 `.sandcastle/artifacts/<议题>/<交付>/<尝试>/`，每个目录带一份 manifest.json——每个文件的
 // 相对路径、sha256、字节数，加上清单级的 headSha / reviewedSha / browserAt（验收时的 HEAD 和评审通过时的 SHA，
 // 只作证据）。清单校验值不符或清单缺失时 verifyManifest 返回失败；但清单不参与任何门槛、评审或浏览器验收的
 // 判定（ADR 0005 的过期判定不动），按日志规则（LOG_MAX_AGE_DAYS）清理。存储接口可替换：第一版本地目录，
@@ -30,11 +30,11 @@ import { t } from "./term.ts";
 export const ARTIFACTS_DIR = ".sandcastle/artifacts";
 /** 清单文件名；自身不进 files。镜像（artifact-mirror.ts）也靠它判断本地是否已有清单。 / The manifest file name; never listed in its own files. The mirror (artifact-mirror.ts) also uses it to tell whether the manifest is already local. */
 export const MANIFEST_NAME = "manifest.json";
-/** 票号、产物树里的票 / 尝试目录、S3 镜像 key 的票 / 尝试段都得是纯数字，别的当垃圾忽略。 / Issue ids, the tree's issue / attempt directories and a mirror key's issue / attempt segments must be plain digits; anything else is ignored as junk. */
+/** 议题号、产物树里的议题 / 尝试目录、S3 镜像 key 的议题 / 尝试段都得是纯数字，别的当垃圾忽略。 / Issue ids, the tree's issue / attempt directories and a mirror key's issue / attempt segments must be plain digits; anything else is ignored as junk. */
 export const DIGITS = /^\d+$/;
 /**
  * 交付 ID 必须是单个安全路径段：只许字母数字和 . _ -，且不能是 . 或 ..。事件和状态文件里的 delivery 字段、S3 镜像
- * key 的交付段（桶里的对象名）都没人校验过，而它们会被拼进 store.dir(票, 交付, 尝试)，带 / 或 .. 就能把尝试目录
+ * key 的交付段（桶里的对象名）都没人校验过，而它们会被拼进 store.dir(议题, 交付, 尝试)，带 / 或 .. 就能把尝试目录
  * 指到 root 外。
  * A delivery id must be a single safe path segment: only letters, digits and . _ -, and never . or ... The delivery
  * field in events and state files, and the delivery segment of a mirror key (an object name in the bucket), are both
@@ -234,7 +234,7 @@ export function verifyArtifactRefs(
 
 /**
  * 恢复合并前的整体判定（S09c-3，#291，resumeMerging 用）：本地交付状态整份丢失（readDeliveryState 返回 null——
- * 换机器、清掉 `.sandcastle/`、升级前就带 merging 的票）不过关（ADR 0009「本地状态丢失只会触发重新验证，不能让
+ * 换机器、清掉 `.sandcastle/`、升级前就带 merging 的议题）不过关（ADR 0009「本地状态丢失只会触发重新验证，不能让
  * 任何结果被当成通过」）；状态在但没记产物（同机器没做浏览器验收的正常续跑）直接通过；记了产物就按
  * verifyArtifactRefs 校验。
  * The overall verdict before resuming a merge (S09c-3, #291, used by resumeMerging): a wholly missing local delivery
@@ -253,9 +253,9 @@ export function resumeMergeVerdict(
 }
 
 /**
- * 本地目录实现（第一版）：目录布局 `<root>/.sandcastle/artifacts/<票>/<交付>/<尝试>/`，清单用 writeJsonAtomic
- * 原子写；prune 删 mtime 超过 LOG_MAX_AGE_DAYS 的 `<票>/<交付>` 目录（mtime >= 14 天线算新，照 pruneLogs），
- * 删完空的票目录也删。返回删掉的路径（相对 artifacts 根）。
+ * 本地目录实现（第一版）：目录布局 `<root>/.sandcastle/artifacts/<议题>/<交付>/<尝试>/`，清单用 writeJsonAtomic
+ * 原子写；prune 删 mtime 超过 LOG_MAX_AGE_DAYS 的 `<议题>/<交付>` 目录（mtime >= 14 天线算新，照 pruneLogs），
+ * 删完空的议题目录也删。返回删掉的路径（相对 artifacts 根）。
  * The local-directory implementation (first version): layout `<root>/.sandcastle/artifacts/<issue>/<delivery>/<attempt>/`,
  * manifests written atomically via writeJsonAtomic; prune removes `<issue>/<delivery>` directories whose mtime is
  * older than LOG_MAX_AGE_DAYS (mtime at or after the 14-day line counts as fresh, following pruneLogs), plus emptied

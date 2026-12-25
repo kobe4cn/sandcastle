@@ -20,7 +20,7 @@ export type ForgeIssue = {
   labels: string[];
   /** ISO 时间。prep 靠它判断「issue 自上次 prep 以来有没有变」。 / ISO time. prep uses it to tell whether the issue changed since the last prep. */
   updatedAt: string;
-  /** 开票的人；bot 是机器人账号（GitHub App 等）。 / Who opened the ticket; bot marks a bot account (GitHub App etc.). */
+  /** 新建议题的人；bot 是机器人账号（GitHub App 等）。 / Who opened the ticket; bot marks a bot account (GitHub App etc.). */
   author: Author;
   /**
    * 指派人的登录名列表（#370、ADR 0014 的 assignee: 范围用）。没指派、或平台没带回时缺省；GitHub 取 `login`、
@@ -35,7 +35,7 @@ export type ForgeIssue = {
 export type ForgeComment = { body: string; author: Author };
 
 /**
- * 一张票的标题与正文（#268 之二）：编排器以宿主机身份读单张票的正文用，比 `ForgeIssue`（列表行）少要字段。
+ * 一个议题的标题与正文（#268 之二）：编排器以宿主机身份读单个议题的正文用，比 `ForgeIssue`（列表行）少要字段。
  * A ticket's title and body (#268 part 2): for the pipeline reading one ticket's body as the host identity,
  * with fewer fields than `ForgeIssue` (a list row).
  */
@@ -107,7 +107,7 @@ export type ForgePr = {
 
 /**
  * 全部 open PR 的一条元数据（PR 验收用，ADR 0017）：比 `ForgePr` 少 reviews / comments / lastCommitAt（一次列
- * 200 条不该连带这些重查询），但 base / author / headSha / isDraft / labels / body / 关联票必填——验收要看的就是这些。
+ * 200 条不该连带这些重查询），但 base / author / headSha / isDraft / labels / body / 关联议题必填——验收要看的就是这些。
  * One metadata row for an open PR (PR acceptance, ADR 0017): fewer than `ForgePr`'s reviews / comments /
  * lastCommitAt (listing 200 at once shouldn't drag those heavy queries along), but base / author / headSha / isDraft /
  * labels / body / linked tickets are required — they are what acceptance looks at.
@@ -126,7 +126,7 @@ export type ForgeOpenPr = Pick<ForgePr, "id" | "branch" | "fromFork"> & {
   /** 正文。 / The body. */
   body: string;
   /**
-   * 正文里 `Closes #n` 关联的**本仓库**票号（字符串，不带 #）；别的仓库的票在实现里就滤掉。
+   * 正文里 `Closes #n` 关联的**本仓库**议题号（字符串，不带 #）；别的仓库的议题在实现里就滤掉。
    * This **repo's** ticket numbers linked by the body's `Closes #n` (strings, no #); other repos' tickets are dropped by the implementation.
    */
   closingIssues: string[];
@@ -148,7 +148,7 @@ export type PrCheck = { name: string; state: "pass" | "fail" | "pending"; link?:
  */
 export type ForgeQuota = { resource: string; remaining: number; limit: number; reset: number };
 
-/** 票的状态。 / A ticket's state. */
+/** 议题的状态。 / A ticket's state. */
 export type IssueState = "open" | "closed" | "missing";
 
 export interface Forge {
@@ -193,23 +193,23 @@ export interface Forge {
   repoPermission(login: string): string;
   /** 带 label 的已关闭 issue 的编号。 / Numbers of closed issues with the label. */
   listClosedIssueNumbers(label: string): number[];
-  /** 正文含 `## Split into`、且不带 withoutLabel 的 open issue（拆过的父票）。 */
+  /** 正文含 `## Split into`、且不带 withoutLabel 的 open issue（拆过的父议题）。 */
   listSplitParents(withoutLabel: string): { number: number; body: string }[];
   /**
-   * 票的状态；`missing` 表示平台确认这个编号不存在，其他查询错误照旧抛出。
+   * 议题的状态；`missing` 表示平台确认这个编号不存在，其他查询错误照旧抛出。
    * The ticket's state; `missing` means the forge confirmed this number doesn't exist; other lookup errors still throw.
    */
   issueState(id: string): IssueState;
   issueUpdatedAt(id: string): string;
   /**
-   * 读一张票的正文（标题与正文，#268 之二）。出错往外抛，由调用方捕获；和 agent 沙箱里的 viewIssueCommand 对应，
+   * 读一个议题的正文（标题与正文，#268 之二）。出错往外抛，由调用方捕获；和 agent 沙箱里的 viewIssueCommand 对应，
    * 但这是编排器以宿主机身份读的。
    * Reads a ticket's body (title and body, #268 part 2). Throws on error for callers to catch; it mirrors the
    * sandbox's viewIssueCommand, but the pipeline reads as the host identity.
    */
   issue(id: string): ForgeIssueBody;
   /**
-   * 票在平台上的链接；可选：没实现或拿不到仓库信息时返回 undefined（不抛错），通知消息（notify.ts）只带 `#N`。
+   * 议题在平台上的链接；可选：没实现或拿不到仓库信息时返回 undefined（不抛错），通知消息（notify.ts）只带 `#N`。
    * The ticket's URL on the host; optional: unimplemented or missing repository info returns undefined (never throws), and a
    * notification message (notify.ts) carries only `#N`.
    */
@@ -220,21 +220,21 @@ export interface Forge {
    */
   issueComments(id: string): ForgeComment[];
   /**
-   * 最近一次给这张票打 label 的人（查 issue timeline）；一次都没打过时返回 undefined。可选：GitHub、GitLab 都实现了，
+   * 最近一次给这个议题打 label 的人（查 issue timeline）；一次都没打过时返回 undefined。可选：GitHub、GitLab 都实现了，
    * 自定义 forge 没实现时调用方视为标签有效。
    * Whoever last applied label to this ticket (from the issue timeline); undefined when it was never applied. Optional:
    * both GitHub and GitLab implement it; a custom forge without it has callers treat the label as valid.
    */
   labelActor?(id: string, label: string): Author | undefined;
   /**
-   * 读一张票的里程碑号；没设里程碑时返回 undefined。可选：只有 GitHub 实现，GitLab / 自定义 forge 没实现时
-   * 调用方整段跳过（prep 拆出的子票继承父票里程碑，#962）。
+   * 读一个议题的里程碑号；没设里程碑时返回 undefined。可选：只有 GitHub 实现，GitLab / 自定义 forge 没实现时
+   * 调用方整段跳过（prep 拆出的子议题继承父议题里程碑，#962）。
    * Reads a ticket's milestone number; undefined when it has none. Optional: only GitHub implements it; callers
    * skip the whole step on GitLab / custom forges without it (split children inherit the parent's milestone, #962).
    */
   issueMilestone?(id: string): number | undefined;
   /**
-   * 给一张票设里程碑号。可选：只有 GitHub 实现，GitLab / 自定义 forge 没实现时调用方整段跳过（#962）。
+   * 给一个议题设里程碑号。可选：只有 GitHub 实现，GitLab / 自定义 forge 没实现时调用方整段跳过（#962）。
    * Sets a ticket's milestone number. Optional: only GitHub implements it; callers skip the whole step on GitLab /
    * custom forges without it (#962).
    */
@@ -273,7 +273,7 @@ export interface Forge {
   // ---- PR / MR ----
   /** 正文里关闭 issue 的写法，比如 `Closes #12`。 / How a body closes an issue, e.g. `Closes #12`. */
   closingRef(issueId: string): string;
-  /** 用「关闭这张 issue」关联起来的 PR 编号（含已关闭的）。 / PR numbers linked by "closes this issue" (including closed ones). */
+  /** 用「关闭这个 issue」关联起来的 PR 编号（含已关闭的）。 / PR numbers linked by "closes this issue" (including closed ones). */
   linkedPrIds(issueId: string): string[];
   /** 按编号或分支名查 PR；查不到返回 null。 / Look up a PR by number or branch; null when not found. */
   viewPr(ref: string): ForgePr | null;
@@ -348,8 +348,8 @@ export interface Forge {
   /** agent 在沙箱里看 issue 的命令，比如 `gh issue view 12`。 / Command the agent uses in the sandbox to view an issue, e.g. `gh issue view 12`. */
   viewIssueCommand(issueId: string): string;
   /**
-   * 注入提示词 {{FORGE}} 的一段 Markdown：agent 在沙箱里操作这个平台的命令清单（看票和评论、评论、改正文、
-   * 标签、开票、搜票、看 PR 与行内意见）。提示词模板只说「做什么」，具体命令都在这里。
+   * 注入提示词 {{FORGE}} 的一段 Markdown：agent 在沙箱里操作这个平台的命令清单（看议题和评论、评论、改正文、
+   * 标签、新建议题、搜议题、看 PR 与行内意见）。提示词模板只说「做什么」，具体命令都在这里。
    * Markdown injected as {{FORGE}} in prompts: the commands the agent uses on this host in the sandbox (view tickets and comments, comment, edit bodies,
    * labels, open and search tickets, view PRs and inline comments). Prompt templates only say what to do; the concrete commands live here.
    */

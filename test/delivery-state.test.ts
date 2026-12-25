@@ -74,7 +74,7 @@ describe("delivery-state", () => {
     expect(parseDeliveries([`${DELIVERY_MARK_PREFIX}258-1 start`])).toBeNull();
   });
 
-  it("newDeliveryId：票号-UTC 时间 yyyymmddHHMMss", () => {
+  it("newDeliveryId：议题号-UTC 时间 yyyymmddHHMMss", () => {
     expect(newDeliveryId("258", new Date(Date.UTC(2026, 10, 29, 4, 7, 35)))).toBe("258-20261129040735");
     expect(newDeliveryId("7", new Date(Date.UTC(2026, 0, 2, 3, 4, 5)))).toBe("7-20260102030405");
   });
@@ -247,7 +247,7 @@ describe("delivery-state", () => {
     });
   });
 
-  it("saveDeliveryState → readDeliveryState 往返一致，落在 .sandcastle/logs/deliveries/<票号>.json", () => {
+  it("saveDeliveryState → readDeliveryState 往返一致，落在 .sandcastle/logs/deliveries/<议题号>.json", () => {
     saveDeliveryState(dir, full(dir));
     expect(existsSync(join(dir, ".sandcastle/logs/deliveries/258.json"))).toBe(true);
     expect(readDeliveryState(dir, "258")).toEqual(full(dir));
@@ -287,7 +287,7 @@ describe("delivery-state", () => {
     expect(readDeliveryState(dir, "258")).toEqual(state);
   });
 
-  it("services 记本票建过的租户名（S07c，ADR 0011）：多个名字往返一致", () => {
+  it("services 记本议题建过的租户名（S07c，ADR 0011）：多个名字往返一致", () => {
     const state: DeliveryState = { ...full(dir), services: ["sp_abc123_316_20261129123456_aabb", "sp_abc123_316_20261129123457_ccdd"] };
     saveDeliveryState(dir, state);
     expect(readDeliveryState(dir, "258")).toEqual(state);
@@ -296,13 +296,13 @@ describe("delivery-state", () => {
   // 目标分支（ADR 0016）：目标不是 base 时才写这个键（startDelivery 的约定），带的时候必须是字符串。
   // The target branch (ADR 0016): the key is written only when the target isn't base (startDelivery's convention),
   // and it must be a string when present.
-  it("targetBranch 记本票的目标分支（ADR 0016）：往返一致", () => {
+  it("targetBranch 记本议题的目标分支（ADR 0016）：往返一致", () => {
     const state: DeliveryState = { ...full(dir), targetBranch: "feature/x" };
     saveDeliveryState(dir, state);
     expect(readDeliveryState(dir, "258")).toEqual(state);
   });
 
-  it("readDeliveryState：文件不存在、JSON 损坏、缺字段、类型不对、票号对不上都返回 null", () => {
+  it("readDeliveryState：文件不存在、JSON 损坏、缺字段、类型不对、议题号对不上都返回 null", () => {
     expect(readDeliveryState(dir, "258")).toBeNull();
     const file = join(dir, ".sandcastle/logs/deliveries/258.json");
     mkdirSync(dirname(file), { recursive: true });
@@ -326,7 +326,7 @@ describe("delivery-state", () => {
       ["services 里不是字符串", { ...full(dir), services: [1] }],
       ["targetBranch 不是字符串", { ...full(dir), targetBranch: 1 }],
       ["不是对象", "258-1"],
-      ["票号对不上", { ...full(dir), issue: "259" }],
+      ["议题号对不上", { ...full(dir), issue: "259" }],
     ];
     for (const [name, value] of cases) {
       writeFileSync(file, JSON.stringify(value));
@@ -365,7 +365,7 @@ describe("delivery-state", () => {
     expect(readDeliveryState(dir, "257")).toBeNull();
   });
 
-  it("listDeliveryHistory：坏 JSON、字段不全、票号对不上的文件和 .tmp- 残留都跳过，按 delivery、attempt 排序", () => {
+  it("listDeliveryHistory：坏 JSON、字段不全、议题号对不上的文件和 .tmp- 残留都跳过，按 delivery、attempt 排序", () => {
     const base = join(dir, ".sandcastle/logs/deliveries/258");
     mkdirSync(base, { recursive: true });
     writeFileSync(join(base, "258-20261129040735-1.json"), "{ 坏的 JSON");
@@ -383,7 +383,7 @@ describe("delivery-state", () => {
     expect(listDeliveryHistory(join(dir, "empty"))).toEqual([]);
   });
 
-  it("listDeliveryHistory 按交付 ID 尾部时间戳排：票 9 较早的交付排在票 10 较晚的前面，不按票号字面序", () => {
+  it("listDeliveryHistory 按交付 ID 尾部时间戳排：议题 9 较早的交付排在议题 10 较晚的前面，不按议题号字面序", () => {
     const minimal: DeliveryState = { ...full(dir), env: undefined, resource: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
     saveDeliveryState(dir, { ...minimal, issue: "10", delivery: "10-20261129040735", attempt: 1, attempts: 1 });
     saveDeliveryState(dir, { ...minimal, issue: "9", delivery: "9-20251129040735", attempt: 2, attempts: 2 });
@@ -395,7 +395,7 @@ describe("delivery-state", () => {
     ]);
   });
 
-  it("listCurrentDeliveries：只取 deliveries/*.json、跳过新增的 <票>/ 子目录，坏文件跳过、按票号排序", () => {
+  it("listCurrentDeliveries：只取 deliveries/*.json、跳过新增的 <议题>/ 子目录，坏文件跳过、按议题号排序", () => {
     const minimal: DeliveryState = { ...full(dir), env: undefined, resource: undefined, artifacts: undefined, pr: undefined, reviewedSha: undefined };
     saveDeliveryState(dir, { ...minimal, issue: "259", delivery: "259-20261129040735" });
     saveDeliveryState(dir, minimal);

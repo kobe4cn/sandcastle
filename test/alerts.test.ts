@@ -225,7 +225,7 @@ describe("六类「需要人管」的事件各触发一次", () => {
     await notify({ event: "exited", reason: messages("zh").notifyExitedSignal("SIGINT", ["47"]) });
     const events = calls.map((c) => JSON.parse(String(c.init.body)).event);
     expect(events).toEqual(["stuck", "mainBroken", "diskLow", "budget", "scheduleFailing", "exited"]);
-    // 不属于某张票的事件（三类新事件加 exited）：body 不带 issue / url 字段。 / Events tied to no ticket (the
+    // 不属于某个议题的事件（三类新事件加 exited）：body 不带 issue / url 字段。 / Events tied to no ticket (the
     // three new ones plus exited): no issue / url field in the body.
     for (const body of calls.slice(2).map((c) => JSON.parse(String(c.init.body)))) {
       expect("issue" in body).toBe(false);

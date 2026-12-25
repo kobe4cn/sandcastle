@@ -1,8 +1,8 @@
-// 控制台「队列和阻塞原因」面板（控制台 6，#688）：读 #687 写的 .sandcastle/logs/queue.json，把每张候选票的
+// 控制台「队列和阻塞原因」面板（控制台 6，#688）：读 #687 写的 .sandcastle/logs/queue.json，把每个候选议题的
 // 状态和没开工的原因列出来。控制台是派生视图不是真相源（ADR 0009、ADR 0018）：只读快照文件、不连平台；
 // issue 链接的仓库地址由 repoWebBase 解析本地 git remote 拼（不调 forge.issueUrl——那会调平台接口）。
 // queue.json 是本机不可信输入：先 statSync，超过 1 MB 按「损坏」处理（不整读、不 parse——SSE 每 2 秒读一次）；
-// 票号去掉 # 后全是数字才拼 href；损坏、at 解析不出一律 fail-closed 显示「读不了」，绝不当成空队列。
+// 议题号去掉 # 后全是数字才拼 href；损坏、at 解析不出一律 fail-closed 显示「读不了」，绝不当成空队列。
 // The console's queue-and-blockers panel (console 6, #688): reads the .sandcastle/logs/queue.json that #687
 // writes, listing every candidate ticket's state and why it didn't start. The console is a derived view, not the
 // source of truth (ADR 0009, ADR 0018): it reads only the snapshot file and never reaches the platform; the issue
@@ -22,7 +22,7 @@ const MAX_BYTES = 1024 * 1024;
 /** 快照多久没更新算过期。 / How long without an update makes the snapshot stale. */
 const STALE_MS = 15 * 60_000;
 
-/** 队列面板的一行：票号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里票号的链接（只有 blockers / missingBlockers 有）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows) and the links for the issue numbers inside that reason (blockers / missingBlockers only). */
+/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows) and the links for the issue numbers inside that reason (blockers / missingBlockers only). */
 export type QueueRow = {
   issue: string;
   href: string | null;
@@ -40,7 +40,7 @@ export type QueuePanel = {
 };
 
 /**
- * 票号（可带 #）去掉 # 后必须全是数字才拼进链接；webBase 没解析出来时不给链接、只显示文本。
+ * 议题号（可带 #）去掉 # 后必须全是数字才拼进链接；webBase 没解析出来时不给链接、只显示文本。
  * An issue number (a leading # allowed) only joins a link when, minus the #, it is all digits; without a resolved
  * webBase there is no link, text only.
  */
@@ -50,7 +50,7 @@ function issueHref(webBase: string | undefined, issue: string): string | null {
   return /^\d+$/.test(digits) ? webBase + digits : null;
 }
 
-/** 组内排序键：票号去掉 # 后按数字，认不出数字的排最后。 / The in-group sort key: the issue number, minus its #, numerically; unparseable ones last. */
+/** 组内排序键：议题号去掉 # 后按数字，认不出数字的排最后。 / The in-group sort key: the issue number, minus its #, numerically; unparseable ones last. */
 function numOf(issue: string): number {
   const n = Number.parseInt(issue.replace(/^#/, ""), 10);
   return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
@@ -81,11 +81,11 @@ function reasonText(r: QueueReason): string {
     case "dependencyBranch":
       return r.mergedOn === undefined
         ? t(`查依赖 ${r.blocker} 的合并去向失败，这一轮不动`, `couldn't tell where dependency ${r.blocker} merged; leaving it this pass`)
-        : t(`依赖 ${r.blocker} 合在 \`${r.mergedOn}\`，本票目标是 \`${r.target}\``, `dependency ${r.blocker} merged into \`${r.mergedOn}\` while this ticket targets \`${r.target}\``);
+        : t(`依赖 ${r.blocker} 合在 \`${r.mergedOn}\`，本议题目标是 \`${r.target}\``, `dependency ${r.blocker} merged into \`${r.mergedOn}\` while this ticket targets \`${r.target}\``);
     case "untrusted":
-      return t("票作者不可信，等人处理", "the ticket's author isn't trusted; left to a human");
+      return t("议题作者不可信，等人处理", "the ticket's author isn't trusted; left to a human");
     case "closed":
-      return t("票已关闭（列表滞后）", "the ticket is already closed (stale listing)");
+      return t("议题已关闭（列表滞后）", "the ticket is already closed (stale listing)");
     case "targetBranch":
       return t("解析目标分支失败", "resolving the target branch failed");
     case "cancelledLocally":
@@ -97,13 +97,13 @@ function reasonText(r: QueueReason): string {
   }
 }
 
-/** 原因里要链接的票号：只有 blockers / missingBlockers 把等的那几张列出来。 / The numbers to link inside a reason: only blockers / missingBlockers list the ones being waited on. */
+/** 原因里要链接的议题号：只有 blockers / missingBlockers 把等的那几个列出来。 / The numbers to link inside a reason: only blockers / missingBlockers list the ones being waited on. */
 function reasonLinks(r: QueueReason | undefined, webBase: string | undefined): { text: string; href: string | null }[] {
   if (!r || (r.kind !== "blockers" && r.kind !== "missingBlockers")) return [];
   return r.issues.map((issue) => ({ text: issue, href: issueHref(webBase, issue) }));
 }
 
-/** 快照的票折成面板行：scheduled / running 在前、skipped 在后，组内按票号数字升序。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. */
+/** 快照的议题折成面板行：scheduled / running 在前、skipped 在后，组内按议题号数字升序。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. */
 function panelRows(tickets: QueueTicket[], webBase: string | undefined): QueueRow[] {
   return tickets
     .map((tk) => ({
@@ -155,7 +155,7 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined)
  * 从本地 git remote 解析项目在平台上的 issue 地址前缀（github：https://host/path/issues/，gitlab：
  * https://host/path/-/issues/）。`git remote get-url origin` 经注入的 run 调（默认 trySh，参数数组、不拼
  * shell 字符串，控制台只在启动时跑一次）；remote 解析不出（unknown）、命令失败或 host / path 校验不过时返回
- * undefined，页面只显示票号、不链接。
+ * undefined，页面只显示议题号、不链接。
  * Resolves the platform's issue-URL prefix from the local git remote (github: https://host/path/issues/, gitlab:
  * https://host/path/-/issues/). `git remote get-url origin` goes through the injected run (trySh by default, an
  * args array, never a shell string — the console runs it once at startup); an unparseable remote (unknown), a

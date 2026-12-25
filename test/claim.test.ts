@@ -1,4 +1,4 @@
-// claim（#370、ADR 0014）：范围重叠时票上的认领评论决定谁能开工——claimDecision 按评论顺序找最早一条有效认领，
+// claim（#370、ADR 0014）：范围重叠时议题上的认领评论决定谁能开工——claimDecision 按评论顺序找最早一条有效认领，
 // 同一认领者后发的认领替换自己的旧认领（kill -9 后过 TTL 重启不丢；旧认领已过期时按新评论的位置排）、release 之后可以再认领、认领者不带 pid
 // （同一台机器同一个 clone 重启后还是同一个认领者）；agent 身份写的认领经 isTrustedAuthor 过滤后进不了 claimDecision。
 // #404 的 takenOver：认领排在别人的过期认领后面时报告接手了谁，接手评论附对方的 release，后来的认领者不重复报。
@@ -38,8 +38,8 @@ describe("claimDecision", () => {
     expect(claimDecision(bodies, "b", T0, ttl)).toEqual({ kind: "taken", by: "a" });
   });
 
-  it("没指派人的票两个 assignee: 范围都能接（#456）：谁先认领谁做，后到的一方判 taken、日志写「已被认领」", () => {
-    // 一张没指派任何人的票，两个写了 assignee: 范围的控制进程都看到它在自己范围内（inScope），靠认领评论定胜负
+  it("没指派人的议题两个 assignee: 范围都能接（#456）：谁先认领谁做，后到的一方判 taken、日志写「已被认领」", () => {
+    // 一个没指派任何人的议题，两个写了 assignee: 范围的控制进程都看到它在自己范围内（inScope），靠认领评论定胜负
     // An unassigned ticket lands inside two assignee:-scoped controllers' scopes (inScope); the claim comments decide the winner
     const unassigned = { labels: ["Sandcastle"] };
     expect(inScope(parseScope("assignee:alice"), unassigned)).toBe(true);
@@ -155,14 +155,14 @@ describe("takenOver（接手，#404）", () => {
   });
 });
 
-describe("duplicatesToClose（重复开票去重，#405）", () => {
-  it("空数组和只有一张时没有重复要关", () => {
+describe("duplicatesToClose（重复新建议题的去重，#405）", () => {
+  it("空数组和只有一个时没有重复要关", () => {
     expect(duplicatesToClose([])).toEqual([]);
     expect(duplicatesToClose([41])).toEqual([]);
   });
 
-  it("乱序多张：除号最小的那张都要关，两边进程算出同一组号码结论一致", () => {
-    // 两个进程重新列票拿到同一组号码（顺序可能不同），各自关掉除最小号以外的票，号小的谁都不关
+  it("乱序多个：除号最小的那个都要关，两边进程算出同一组号码结论一致", () => {
+    // 两个进程重新列议题拿到同一组号码（顺序可能不同），各自关掉除最小号以外的议题，号小的谁都不关
     // Both processes re-list the same set of numbers (possibly in a different order) and each closes all but the smallest; nobody closes the lowest one
     expect(duplicatesToClose([43, 41, 42])).toEqual([43, 42]);
     expect(duplicatesToClose([41, 42, 43])).toEqual([42, 43]);

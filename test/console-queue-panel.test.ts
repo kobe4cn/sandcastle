@@ -38,7 +38,7 @@ const raw = (root: string, text: string): void => {
 };
 
 describe("queuePanel", () => {
-  it("每种 reason 都有一句说明（含没人产出的 limit）；blockers 列出全部票号且每个都进 links", () => {
+  it("每种 reason 都有一句说明（含没人产出的 limit）；blockers 列出全部议题号且每个都进 links", () => {
     const root = tempDir();
     seed(root, [
       { issue: "12", state: "skipped", reason: { kind: "blockers", issues: ["#7", "#9"] } },
@@ -59,7 +59,7 @@ describe("queuePanel", () => {
     expect(panel.status).toBe("fresh");
     expect(panel.note).toBeNull();
     const byIssue = new Map(panel.rows.map((r) => [r.issue, r]));
-    // blockers 的说明带上全部票号，links 每张一条、指向平台。 / The blockers line carries every number, one link each, to the platform.
+    // blockers 的说明带上全部议题号，links 每个议题一条、指向平台。 / The blockers line carries every number, one link each, to the platform.
     expect(byIssue.get("12")?.reason).toContain("#7");
     expect(byIssue.get("12")?.reason).toContain("#9");
     expect(byIssue.get("12")?.links).toEqual([
@@ -70,7 +70,7 @@ describe("queuePanel", () => {
     for (const issue of ["13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24"]) {
       expect(byIssue.get(issue)?.reason, issue).not.toBe("");
     }
-    // fileConflict 带上 owner 票号和 file；dependencyBranch 带 blocker、target，有 mergedOn 时也带。
+    // fileConflict 带上 owner 议题号和 file；dependencyBranch 带 blocker、target，有 mergedOn 时也带。
     // fileConflict carries the owner number and the file; dependencyBranch carries blocker and target, plus mergedOn.
     expect(byIssue.get("14")?.reason).toContain("#12");
     expect(byIssue.get("14")?.reason).toContain("src/a.ts");
@@ -80,7 +80,7 @@ describe("queuePanel", () => {
     expect(byIssue.get("14")?.links).toEqual([]);
   });
 
-  it("webBase 为 undefined：href 都是 null，只显示文本；非法票号不给链接", () => {
+  it("webBase 为 undefined：href 都是 null，只显示文本；非法议题号不给链接", () => {
     const root = tempDir();
     seed(root, [
       { issue: "12", state: "skipped", reason: { kind: "blockers", issues: ["#7"] } },
@@ -247,7 +247,7 @@ describe("consolePage", () => {
     expect(html).toContain('id="queue-note"');
   });
 
-  it("只有 fresh 且没有行才显示「没有候选票」：缺失 / 损坏 / 过期快照不显示成空队列", () => {
+  it("只有 fresh 且没有行才显示「没有候选议题」：缺失 / 损坏 / 过期快照不显示成空队列", () => {
     const html = consolePage();
     // 空状态的显示条件带上 status === "fresh"（fail-closed）。 / The empty state's condition includes status === "fresh" (fail-closed).
     expect(html).toMatch(/var fresh = !!q && q\.status === "fresh";/);

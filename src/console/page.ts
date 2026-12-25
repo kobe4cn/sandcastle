@@ -55,13 +55,13 @@ td.expired { color: #991b1b; }
 <h2>${label("队列", "Queue")}</h2>
 <p class="lease" id="queue-note" hidden></p>
 <table id="queue">
-<thead><tr><th>${label("票号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>
+<thead><tr><th>${label("议题号", "Issue")}</th><th>${label("状态", "State")}</th><th>${label("没开工的原因", "Why not started")}</th></tr></thead>
 <tbody id="queue-body"></tbody>
 </table>
-<p class="lease" id="queue-empty" hidden>${label("没有候选票", "No candidate tickets")}</p>
+<p class="lease" id="queue-empty" hidden>${label("没有候选议题", "No candidate tickets")}</p>
 <h2>${t("运行状态", "Runs")}</h2>
 <table id="running">
-<thead><tr><th>${label("票号", "Issue")}</th><th>${label("交付 ID", "Delivery")}</th><th>${label("阶段", "Phase")}</th><th>${label("已用时长", "Elapsed")}</th><th>${label("操作", "Actions")}</th></tr></thead>
+<thead><tr><th>${label("议题号", "Issue")}</th><th>${label("交付 ID", "Delivery")}</th><th>${label("阶段", "Phase")}</th><th>${label("已用时长", "Elapsed")}</th><th>${label("操作", "Actions")}</th></tr></thead>
 <tbody id="running-body"></tbody>
 </table>
 <p class="lease" id="running-empty" hidden>${label("没有在跑的交付", "No running deliveries")}</p>
@@ -134,7 +134,7 @@ var ACT = {
   confirmClearAll: label("a-confirm-clearall"),
   failed: label("a-failed")
 };
-// 展开着的门槛日志尾部按票号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
+// 展开着的门槛日志尾部按议题号记住，SSE 刷新后保持；用无原型对象避免 __proto__ 这类键。 / Gate-log tails stay open by issue across SSE refreshes; a prototype-less object keeps __proto__-like keys out.
 var expanded = Object.create(null);
 var last = null;
 function pad2(n) {
@@ -206,7 +206,7 @@ function runRow(r, snap) {
   ops.appendChild(opButton(ACT.resume, function () { action("/api/resume/" + encodeURIComponent(r.delivery)); }));
   tr.appendChild(ops);
   tr.className = "run-row";
-  // 点一行展开 / 收起这张票的门槛日志尾部。 / Clicking a row toggles this ticket's gate-log tail.
+  // 点一行展开 / 收起这个议题的门槛日志尾部。 / Clicking a row toggles this ticket's gate-log tail.
   tr.onclick = function () {
     expanded[r.issue] = !expanded[r.issue];
     if (last) show(last);
@@ -287,7 +287,7 @@ function renderTodo(snap) {
   });
   document.getElementById("todo-empty").hidden = items.length !== 0;
 }
-// 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（票号校验过才给 href），这里只渲染；链接仍只认
+// 队列面板（控制台 6，#688）：说明和链接都是服务端算好的（议题号校验过才给 href），这里只渲染；链接仍只认
 // https:// 开头，值一律 textContent。快照过期时 note 在上、行照常列出；损坏 / 缺失时只有 note。
 // The queue panel (console 6, #688): the reasons and links are computed server-side (an href only for validated
 // numbers); this only renders, links still take only https:// urls and every value goes through textContent. A

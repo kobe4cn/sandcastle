@@ -158,7 +158,7 @@ describe("classifyFailure", () => {
   });
 });
 
-// 显示层的翻译（#394，#374 子票 1）：events.jsonl 里的存储值保持英文码（ADR 0009，旧文件天然兼容），reasonText /
+// 显示层的翻译（#394，#374 子议题 1）：events.jsonl 里的存储值保持英文码（ADR 0009，旧文件天然兼容），reasonText /
 // classText 在中文界面给中文、英文界面照旧给英文码；认不出的原样返回（外部命令写进 reason 的原文、后续版本新增的码）。
 // The display layer's translation (#394, #374's sub-ticket 1): what events.jsonl stores stays an English code (ADR 0009,
 // so old files stay compatible); reasonText / classText give Chinese on a Chinese interface and the English code as before
@@ -191,7 +191,7 @@ describe("reasonText / classText", () => {
     expect(reasonText("credential failure (agent auth)")).toBe("凭据失效（agent 认证）");
     expect(reasonText("policy blocking (runPolicy enforce)")).toBe("策略阻断（runPolicy enforce）");
     expect(reasonText("RunTimeout")).toBe("总时长超限");
-    expect(reasonText("ticket budget exceeded")).toBe("单票预算超限");
+    expect(reasonText("ticket budget exceeded")).toBe("单个议题预算超限");
     expect(reasonText("resources limit line")).toBe("内存或 PID 资源超限");
     expect(reasonText(EXTERNAL_QUOTA_REASON)).toBe("外部额度（CI 账单 / forge 限流）");
     expect(reasonText("sandbox container gone")).toBe("沙箱容器被外部停掉");
@@ -381,12 +381,12 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     d.leaveForHuman("#9 main 兜底测试失败，等它修好");
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ issue: "10", phase: "merge", class: "policy", notify: "leftForHuman" });
-    // fail-closed：列票出错也是 hold / fail-closed: a listing error is a hold too
+    // fail-closed：列议题出错也是 hold / fail-closed: a listing error is a hold too
     events = [];
     holdResult = { error: "gh: 502" };
     d = withMergeEvents(base, leave, () => rebaseRecorded);
     d.mainBrokenHold();
-    d.leaveForHuman("列 main-broken 票出错");
+    d.leaveForHuman("列 main-broken 议题出错");
     expect(events[0]).toMatchObject({ phase: "merge", class: "policy" });
     // 没被挡：其余留 PR 原因交给分类器 / not held: other leave reasons go to the classifier
     events = [];
@@ -415,7 +415,7 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     // merge-flow 的 holdOf：先查 human-merge，再留 PR / merge-flow's holdOf: the human-merge lookup first, then leave the PR
     let d = withMergeEvents(base, leave, () => false);
     expect(d.humanMergeHold()).toEqual({ label: "sandcastle:human-merge" });
-    d.leaveForHuman("票带 sandcastle:human-merge 标签，需要人合并");
+    d.leaveForHuman("议题带 sandcastle:human-merge 标签，需要人合并");
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ issue: "10", phase: "merge", class: "policy", notify: "leftForHuman" });
     // fail-closed：读标签出错也是 hold / fail-closed: a read error is a hold too
@@ -423,7 +423,7 @@ describe("failureEventFor / mergeFailureClass（S09b，#274 各出口共用的�
     humanResult = { error: "gh: 502" };
     d = withMergeEvents(base, leave, () => false);
     d.humanMergeHold();
-    d.leaveForHuman("读不到票的标签");
+    d.leaveForHuman("读不到议题的标签");
     expect(events[0]).toMatchObject({ phase: "merge", class: "policy" });
     // 没带标签：其余留 PR 原因交给分类器 / no label: other leave reasons go to the classifier
     events = [];
@@ -468,7 +468,7 @@ describe("接线：七类各一条（S09b，#274 其余失败出口）", () => {
     expect(mergeFailureClass({ reason: "#9 main 兜底测试失败，等它修好", held: { line: "  ◐ #10 等 #9 修好" } })).toBe("policy");
     const blocked = failureEventFor(new Error("runPolicy 为 enforce：以下策略落实不了"), { phase: "start", class: "policy", notify: "crashed" });
     expect(blocked).toMatchObject({ phase: "start", class: "policy", notify: "crashed" });
-    // 拒绝启动发生在模块顶层，还没有票。 / The start refusal happens at module top level, before any ticket exists.
+    // 拒绝启动发生在模块顶层，还没有议题。 / The start refusal happens at module top level, before any ticket exists.
     expect(blocked.issue).toBeUndefined();
   });
 

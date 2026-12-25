@@ -1,10 +1,10 @@
-// closed-this-run：本次运行里已合并 / 已认定关闭的票号集合，合并后主动关票（#519）。
-// PR 正文 `closes #n` 关票是 forge 异步做的：下一轮调度列票时刚合并的票还报 OPEN，plan 又把它开工，
-// 白占一个空位和一次 implement 会话（票分支已删，会话只能落到「没有改动」）。两个动作堵住这个窗口：
-//   · 记集合 + filterOpen：合并成功的票和本轮清理认定已关闭的票记进内存集合，唯一的列票入口把它过滤掉，
-//     同一轮及之后都不再 plan（也修「同一轮清理知道票关了、plan 还列它」的循环）。
-//   · closeAfterMerge：合并成功后控制进程先查 issueState 再主动关票（GitLab 的 closeIssue 先评论再关，
-//     已关闭时会多一条评论，所以先判断、不靠吞错误）；关不上只警告，绝不抛——抛了会让已合并的票走失败出口。
+// closed-this-run：本次运行里已合并 / 已认定关闭的议题号集合，合并后主动关议题（#519）。
+// PR 正文 `closes #n` 关议题是 forge 异步做的：下一轮调度列议题时刚合并的议题还报 OPEN，plan 又把它开工，
+// 白占一个空位和一次 implement 会话（议题分支已删，会话只能落到「没有改动」）。两个动作堵住这个窗口：
+//   · 记集合 + filterOpen：合并成功的议题和本轮清理认定已关闭的议题记进内存集合，唯一的列议题入口把它过滤掉，
+//     同一轮及之后都不再 plan（也修「同一轮清理知道议题关了、plan 还列它」的循环）。
+//   · closeAfterMerge：合并成功后控制进程先查 issueState 再主动关议题（GitLab 的 closeIssue 先评论再关，
+//     已关闭时会多一条评论，所以先判断、不靠吞错误）；关不上只警告，绝不抛——抛了会让已合并的议题走失败出口。
 // 集合只在内存、不落盘（ADR 0009，本地状态可丢：丢了最多多问一次 issueState，行为退回现状）；也只管本
 // 进程（ADR 0014，多控制进程时别的进程靠 forge 状态兜底）。main.ts 有顶层副作用不能直接测多轮调度，
 // 所以这套逻辑抽在独立模块里。
@@ -28,7 +28,7 @@
 
 import { attempt } from "./shell.ts";
 
-/** 关票要用的那一小截 Forge。查询单张票状态、关票；都不该被其他实现覆盖。 / The slice of Forge closeAfterMerge needs: state lookup and closing. */
+/** 关议题要用的那一小截 Forge。查询单个议题状态、关议题；都不该被其他实现覆盖。 / The slice of Forge closeAfterMerge needs: state lookup and closing. */
 type CloseForge = {
   issueState(id: string): "open" | "closed" | "missing";
   closeIssue(id: string, comment: string): void;
@@ -38,10 +38,10 @@ type CloseForge = {
 export type CloseVerdict = { closed: boolean; warn?: string };
 
 /**
- * 合并成功后的主动关票（#519）：issueState 已是 closed / missing 就不重复关（GitLab 的 closeIssue 先评论再关，
- * 对已关的票会多留一条评论）；查询失败按「没关」处理、照常去关——关票失败远比状态查询失败少见，真关不上时
+ * 合并成功后的主动关议题（#519）：issueState 已是 closed / missing 就不重复关（GitLab 的 closeIssue 先评论再关，
+ * 对已关的议题会多留一条评论）；查询失败按「没关」处理、照常去关——关议题失败远比状态查询失败少见，真关不上时
  * 下一轮调度开头 issueClosed 还是会认定它；closeIssue 抛错转成带 warn 的结果返回，绝不抛——合并已经成功，
- * 抛了会让这张票走失败出口被打 stuck。
+ * 抛了会让这个议题走失败出口被打 stuck。
  * Close the ticket proactively right after its merge (#519): when issueState is already closed / missing, don't close
  * again (GitLab's closeIssue comments before closing and would leave an extra comment); a failed lookup counts as "not
  * closed" and closing proceeds anyway — closeIssue failing is far rarer than a state-lookup hiccup, and if closing
@@ -57,16 +57,16 @@ export function closeAfterMerge(forge: CloseForge, id: string, comment: string):
 }
 
 /**
- * 本次运行里已合并 / 已认定关闭的票号集合。编号一律是字符串（票 id 的既定写法），票号 number 由 note 换算。
+ * 本次运行里已合并 / 已认定关闭的议题号集合。编号一律是字符串（议题 id 的既定写法），议题号 number 由 note 换算。
  * The set of ticket numbers merged / confirmed closed during this run. Numbers are always strings (the ticket id's
  * established form); a numeric number is converted by note.
  */
 export type ClosedThisRun = {
-  /** 记一张已合并 / 已认定关闭的票（编号与票 id 同为字符串；number 换算）。 / Remember a merged / confirmed-closed ticket (string id like the ticket id; a number is converted). */
+  /** 记一个已合并 / 已认定关闭的议题（编号与议题 id 同为字符串；number 换算）。 / Remember a merged / confirmed-closed ticket (string id like the ticket id; a number is converted). */
   note(id: string | number): void;
-  /** 这张票是不是本次运行里已经合并 / 已认定关闭的。 / Whether this ticket was merged / confirmed closed during this run. */
+  /** 这个议题是不是本次运行里已经合并 / 已认定关闭的。 / Whether this ticket was merged / confirmed closed during this run. */
   has(id: string | number): boolean;
-  /** 从列票结果里去掉本次已合并 / 已认定关闭的票。 / Drop tickets merged / confirmed closed during this run from a listing. */
+  /** 从列议题结果里去掉本次已合并 / 已认定关闭的议题。 / Drop tickets merged / confirmed closed during this run from a listing. */
   filterOpen<T extends { number: number }>(issues: T[]): T[];
 };
 

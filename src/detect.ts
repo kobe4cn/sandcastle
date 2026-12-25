@@ -366,7 +366,7 @@ export type ServiceEnvKey = { key: string; perTicketDb: boolean; kind?: "postgre
  * Env files to scan: only .env and its examples, since the generated config reads only .env at run time.
  */
 const ENV_FILES = [".env.example", ".env.sample", ".env.template", ".env"];
-/** 这些 scheme 的 URL 带库名，每张票要独立的库（scheme 里 + 后面的驱动名不算）。 / URLs with these schemes carry a db name that must differ per ticket (a +driver part of the scheme is ignored). */
+/** 这些 scheme 的 URL 带库名，每个议题要独立的库（scheme 里 + 后面的驱动名不算）。 / URLs with these schemes carry a db name that must differ per ticket (a +driver part of the scheme is ignored). */
 const DB_SCHEMES = new Set(["postgres", "postgresql", "mysql", "mariadb", "mongodb", "mssql", "sqlserver", "cockroachdb"]);
 const LOCAL_HOST = /\b(localhost|127\.0\.0\.1)\b/;
 /** 库名单独一个变量（DB_NAME、REPORT_DATABASE……）。 / The db name in its own variable (DB_NAME, REPORT_DATABASE…). */
@@ -375,7 +375,7 @@ const DB_NAME_KEY = /(^|_)(DB|DATABASE|DB_NAME|DBNAME|DATABASE_NAME)$/;
 const SCHEME_KINDS: Record<string, ServiceEnvKey["kind"]> = { postgres: "postgres", postgresql: "postgres", redis: "redis", rediss: "redis" };
 
 /**
- * 判断一个 env 变量是否指向本机服务、要不要按票加库名后缀、能不能映射成 isolation.services 的服务（kind）；不相关的返回 undefined。
+ * 判断一个 env 变量是否指向本机服务、要不要按议题加库名后缀、能不能映射成 isolation.services 的服务（kind）；不相关的返回 undefined。
  * Decides whether an env variable points at a local service, whether it needs a per-ticket db suffix, and whether it maps to an isolation.services service (kind); returns undefined for unrelated ones.
  */
 export function classifyEnvEntry(key: string, value: string): ServiceEnvKey | undefined {

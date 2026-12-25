@@ -1,6 +1,6 @@
-// 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016、epic #584）：目标不是 base 的票开工前，被
-// 依赖票的改动必须已经在当前票看得到的地方——它的合并提交是 <remote>/<目标分支> 或 <remote>/<baseBranch>
-// 的祖先。判断不用票分支上的提交：默认 mergeMethod 是 "rebase"，票分支上原来的提交在合并时被改写，不会成为
+// 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016、epic #584）：目标不是 base 的议题开工前，被
+// 依赖议题的改动必须已经在当前议题看得到的地方——它的合并提交是 <remote>/<目标分支> 或 <remote>/<baseBranch>
+// 的祖先。判断不用议题分支上的提交：默认 mergeMethod 是 "rebase"，议题分支上原来的提交在合并时被改写，不会成为
 // 目标分支的祖先，只有平台给的合并提交（#600 的 ForgePr.mergeCommit）才在 base 上，所以拿它比对。纯函数拿
 // 注入的 isAncestor，git 版本在 gitIsAncestor，编排在 main.ts 的 plan。
 // A dependency counts only when merged onto the same target branch or the baseBranch (#601, ADR 0016, epic #584):
@@ -15,11 +15,11 @@ import type { Run } from "./lifecycle.ts";
 import { trySh } from "./shell.ts";
 
 /**
- * 被依赖票的改动在当前票的目标分支上看不看得得到。依次为：目标就是 baseBranch → ok（老行为不变，调用方
+ * 被依赖议题的改动在当前议题的目标分支上看不看得得到。依次为：目标就是 baseBranch → ok（老行为不变，调用方
  * 保证此时根本不进来）；查不到已合并的 PR（手动关闭、没有代码）→ ok，与老行为一致；有合并提交且它是
  * `<remote>/<target>` 或 `<remote>/<baseBranch>` 的祖先 → ok（也覆盖「合在另一个集成分支、后来 promote 进
  * main」的情况）；没有合并提交时退回比较 PR 的 base，等于 target 或 baseBranch → ok；其余不满足，mergedOn
- * 是它合进去的分支（读不到时 "?"），给「依赖 #n 合在 `X`，本票目标是 `Y`」的说明用。
+ * 是它合进去的分支（读不到时 "?"），给「依赖 #n 合在 `X`，本议题目标是 `Y`」的说明用。
  * Whether the dependency's changes are visible on this ticket's target branch. In order: the target is the
  * baseBranch → ok (the old behaviour; callers guarantee this isn't even reached then); no merged PR found (closed
  * by hand, no code) → ok, matching the old behaviour; a merge commit that is an ancestor of `<remote>/<target>` or
@@ -56,10 +56,10 @@ export const gitIsAncestor = (run: Run = trySh) => (sha: string, ref: string): b
   run("git", ["merge-base", "--is-ancestor", sha, ref]).ok;
 
 /**
- * 把被依赖票 PR 的 forge 查询结果收成 blockerPr 要的结论（编排在 main.ts，这里只管判断）。ownId 是
+ * 把被依赖议题 PR 的 forge 查询结果收成 blockerPr 要的结论（编排在 main.ts，这里只管判断）。ownId 是
  * findPr(自己分支, "merged") 给的号，ownPr 是对它 viewPr 的结果（没有号时传 null）；linked 是没有号时对
  * 关联 PR 逐个 viewPr 的结果（有号时不看）。viewPr 出错按约定返回 null 不抛，所以 null 一律当 forge 出错：
- * 有号却读成 null、关联里有任何 null → { ok: false }（fail-closed，调用方跳过本票、不缓存）；有号读成功 →
+ * 有号却读成 null、关联里有任何 null → { ok: false }（fail-closed，调用方跳过本议题、不缓存）；有号读成功 →
  * 用它；关联都读成功时取第一个已合并、非 fork、带合并提交的，没有就 { ok: true, pr: null }（按老行为算落地）。
  * Folds the forge lookups for a dependency's PR into the verdict blockerPr needs (orchestration lives in main.ts;
  * this only decides). ownId is the number findPr(own branch, "merged") returned, ownPr is viewPr on it (null when
