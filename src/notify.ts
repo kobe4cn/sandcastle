@@ -209,9 +209,14 @@ export function createNotifier(opts: {
     if (opts.format === "slack") {
       payload = slackPayload(text);
     } else if (opts.format === "feishu") {
-      // 飞书时间戳单位是秒；签名只在配了密钥时带。 / The Feishu timestamp is in seconds; the sign only goes with a secret.
-      const ts = Math.floor((opts.now?.() ?? Date.now()) / 1000);
-      payload = feishuPayload(text, ts, opts.secret !== undefined ? feishuSign(ts, opts.secret) : undefined);
+      // 飞书时间戳单位是秒；timestamp 和 sign 只在配了密钥时带，没配时两个键都不带。
+      // The Feishu timestamp is in seconds; timestamp and sign go only with a secret, and without one neither key does.
+      if (opts.secret) {
+        const ts = Math.floor((opts.now?.() ?? Date.now()) / 1000);
+        payload = feishuPayload(text, ts, feishuSign(ts, opts.secret));
+      } else {
+        payload = feishuPayload(text);
+      }
     } else {
       payload = { event: e.event, reason: e.reason };
       if (e.issue) payload.issue = e.issue;

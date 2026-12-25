@@ -64,8 +64,13 @@ export function feishuSign(timestampSec: number, secret: string): string {
  * The payload of a Feishu text message; with a signing secret it carries timestamp (a string, in seconds) and sign,
  * without one it carries neither key.
  */
-export function feishuPayload(text: string, timestampSec?: number, sign?: string): { timestamp?: string; sign?: string; msg_type: "text"; content: { text: string } } {
-  return timestampSec === undefined
+type FeishuPayload = { timestamp?: string; sign?: string; msg_type: "text"; content: { text: string } };
+// 两个重载：要么只给 text，要么 timestamp 与 sign 一起给——不会出现有 timestamp、没有 sign 的组合（#1013 review）。
+// Two overloads: text alone, or timestamp and sign together — never a timestamp without a sign (#1013 review).
+export function feishuPayload(text: string): FeishuPayload;
+export function feishuPayload(text: string, timestampSec: number, sign: string): FeishuPayload;
+export function feishuPayload(text: string, timestampSec?: number, sign?: string): FeishuPayload {
+  return timestampSec === undefined || sign === undefined
     ? { msg_type: "text", content: { text } }
     : { timestamp: String(timestampSec), sign, msg_type: "text", content: { text } };
 }

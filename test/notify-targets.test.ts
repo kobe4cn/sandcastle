@@ -141,6 +141,25 @@ describe("createMultiNotifier", () => {
     expect(feishu.content.text).toBe(slack.text);
   });
 
+  it("飞书目标没配签名密钥时 body 不带 timestamp 和 sign，只有 msg_type 与四行正文", async () => {
+    const { calls, fetcher } = capture();
+    const notify = createMultiNotifier(
+      [
+        { target: { format: "slack", env: "SLACK_URL", minLevel: "info" }, url: "https://hooks.example/slack" },
+        { target: { format: "feishu", env: "FEISHU_URL", minLevel: "info" }, url: "https://hooks.example/feishu" },
+      ],
+      { language: "zh", fetcher, now: () => 1700000000000, sleep: async () => {} },
+    );
+    await notify({ event: "stuck", issue: "7", reason: "r" });
+    const slack = byUrl(calls, "slack");
+    const feishu = byUrl(calls, "feishu");
+    expect(feishu).not.toHaveProperty("timestamp");
+    expect(feishu).not.toHaveProperty("sign");
+    expect(feishu.msg_type).toBe("text");
+    expect(feishu.content.text.split("\n")).toHaveLength(4);
+    expect(feishu.content.text).toBe(slack.text);
+  });
+
   it("按 minLevel 过滤：remind 缺省目标收不到 info 事件，info 目标全收；test 事件三级都发", async () => {
     const { calls, fetcher } = capture();
     const notify = createMultiNotifier(
