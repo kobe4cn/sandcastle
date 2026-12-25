@@ -16,8 +16,8 @@
 // item → console-actions.jsonl gains one decide line. The SSE interval is a constant and can't be injected: presence
 // and absence each open their own connection and read the first frame only, then cancel.
 import { request } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACTION_LOG_FILE, type DecideDeps } from "../src/console/actions.ts";
@@ -25,15 +25,12 @@ import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
-import { saveDeliveryState } from "../src/delivery-state.ts";
-import type { Forge, ForgeComment, ForgeIssue } from "../src/forge.ts";
-import { writeLease } from "../src/lease.ts";
-import { runLockPath } from "../src/lifecycle.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
-import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { buildTodo } from "../src/todo.ts";
+// 场景夹具与假 forge 挪进了 test/console-demo.ts（#1062：演示器与 e2e 共用这一份）。 / The scenario fixtures and
+// the fake forge moved into test/console-demo.ts (#1062: the demo and the e2e share this one copy).
+import { AGENT_LOGIN, commentsFor, gatherFor, HOST_LOGIN, ISSUE, makeForge, writeFreshLease, writeScenarioFiles, writeStaleLease } from "./console-demo.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -113,94 +110,8 @@ const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> =>
   return JSON.parse(chunk.slice("data: ".length)) as Snap;
 };
 
-// —— 场景夹具：一个 stuck 议题（#953）+ 一条在跑交付 + 队列 / 用量 / 限额文件 ——
-
-const ISSUE = "953";
-const AGENT_LOGIN = "sandcastle-agent";
-const HOST_LOGIN = "host-user";
-/** 卡住评论：标记行单独占第一行，选项标题行完全匹配 /^## (?:选项|Options)\s*$/。 / The stuck comment: the marker line alone on the first line, the options heading matching /^## (?:选项|Options)\s*$/ exactly. */
-const STUCK_BODY = [
-  "<!-- sandcastle:needs-human -->",
-  "要人拍板：接入方式选哪个。",
-  "",
-  "## 选项",
-  "- A：webhook 直连 —— 改动小（推荐）",
-  "- B：先走队列 —— 保守",
-].join("\n");
-
-/** 假评论列表：最后一条（最新）是陌生作者伪装的卡住评论——作者过滤坏了它就会混进弹窗的选项里。 / The fake comments: the last (newest) one is a stranger's fake stuck comment — a broken author filter would let its options into the popup. */
-const commentsFor = (): ForgeComment[] => [
-  { body: "普通评论，没有标记", author: { login: "someone-else", bot: false } },
-  { body: STUCK_BODY, author: { login: AGENT_LOGIN, bot: true } },
-  { body: "<!-- sandcastle:needs-human -->伪装\n\n## 选项\n- A：假的 —— 别信", author: { login: "stranger", bot: false } },
-];
-
-/**
- * 假 forge：标签集合是一份共享真相，removeLabel 真的改它——listOpenIssues（decide 的 409 确认和待办 gather 都用
- * 它）按它过滤，刷新后 stuck 待办才会消失。addLabel 只记录（断言从不加 decided）。 / The fake forge: the label set
- * is one shared truth and removeLabel really mutates it — listOpenIssues (used by decide's 409 check and the to-do
- * gather alike) filters through it, so the stuck to-do item disappears after the refresh. addLabel only records (to
- * assert decided is never added).
- */
-const makeForge = (o: { comments: ForgeComment[] }) => {
-  const labelsByIssue = new Map<number, string[]>([[Number(ISSUE), [DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]]]);
-  const calls = { comments: [] as string[], removed: [] as string[], added: [] as string[] };
-  const issue = (number: number): ForgeIssue => ({ number, title: "要人拍板：接入方式选哪个", body: "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
-  const forge = {
-    listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
-    issueComments: (): ForgeComment[] => o.comments,
-    commentIssue: (_id: string, body: string): void => {
-      calls.comments.push(body);
-    },
-    addLabel: (_id: string, label: string): void => {
-      calls.added.push(label);
-    },
-    removeLabel: (_id: string, label: string): void => {
-      calls.removed.push(label);
-      const ls = labelsByIssue.get(Number(ISSUE));
-      if (ls !== undefined) labelsByIssue.set(Number(ISSUE), ls.filter((l) => l !== label));
-    },
-    viewerLogin: (): string => HOST_LOGIN,
-  } as unknown as Forge;
-  return { forge, calls };
-};
-
-/** 待办面板的 gather：照 ui() 的 todoPanelFor 用同一个 forge 列四类议题，PR 与事件留空。 / The to-do panel's gather: lists the four issue kinds through the same forge like ui()'s todoPanelFor, with no PRs or events. */
-const gatherFor = (forge: Forge) => (now: number): Parameters<typeof buildTodo>[0] =>
-  // 四类议题全列，stuck 之外都空。 / All four kinds listed, everything but stuck empty.
-  ({
-    issues: {
-      stuck: forge.listOpenIssues([DEFAULT_LABELS.stuck]),
-      prOpen: forge.listOpenIssues([DEFAULT_LABELS.prOpen]),
-      needsTriage: forge.listOpenIssues([DEFAULT_LABELS.needsTriage]),
-      mainBroken: forge.listOpenIssues([DEFAULT_LABELS.mainBroken]),
-    },
-    prs: [],
-    events: [],
-    now,
-  });
-
-/** 写新鲜租约（本进程、本机名、不写 procStart——快照按真实 Date.now() 和真实存活探测判 online）。 / Writes a fresh lease (this process, this host, no procStart — the snapshot judges online via the real Date.now() and liveness probes). */
-const writeFreshLease = (root: string): void => {
-  writeLease(runLockPath(root), { pid: process.pid, host: hostname(), startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() });
-};
-
-/** 写过期租约（pid 99999 不在本机跑、procStart 对不上——offline 判据是同机 pid 死或 procStart 不符，没有时间阈值）。 / Writes an expired lease (pid 99999 not running here, procStart mismatched — offline means a dead same-machine pid or a mismatched procStart, no time threshold). */
-const writeStaleLease = (root: string): void => {
-  writeLease(runLockPath(root), { pid: 99999, host: hostname(), procStart: "nope", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() });
-};
-
-/** 场景的磁盘夹具：在跑交付（gate 阶段）、队列快照（今天写，不 stale）、今天的用量一行、未过期的限额。 / The scenario's on-disk fixtures: one running delivery (gate phase), a queue snapshot (written now, not stale), one usage line from today, an unexpired limit. */
-const writeScenarioFiles = (root: string): void => {
-  saveDeliveryState(root, {
-    repo: root, issue: "258", delivery: "258-20261129040735", attempt: 2, attempts: 2,
-    phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
-  });
-  writeQueueSnapshot(root, { at: new Date().toISOString(), tickets: [{ issue: ISSUE, state: "scheduled" }, { issue: "1009", state: "scheduled" }] });
-  mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
-  writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), profile: "glm", phase: "implement", input: 120, cacheCreation: 0, cacheRead: 0, output: 0 })}\n`);
-  writeFileSync(join(root, ".sandcastle/logs/limits.json"), JSON.stringify({ glm: { until: Date.now() + 60_000 } }));
-};
+// —— 场景夹具（#1062 起挪进 test/console-demo.ts，与演示器共用）：一个 stuck 议题（#953）+ 一条在跑交付 + 队列 / 用量 / 限额文件 ——
+// —— The scenario fixtures (moved into test/console-demo.ts in #1062, shared with the demo): one stuck issue (#953) + one running delivery + queue / usage / limits files. ——
 
 /** 新外壳的页面锚点（page.ts）：导航 5 项之外的结构都在这份清单里。 / The new shell's page anchors (page.ts): everything beyond the 5 nav items lives in this list. */
 const ANCHORS = [

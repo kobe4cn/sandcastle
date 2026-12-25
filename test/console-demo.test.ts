@@ -1,0 +1,209 @@
+// 控制台演示启动器的测试（#1062）：锁 seedConsoleDemo + demoDeps + startConsole 的组合——新鲜租约首帧
+// controller 在线、待办含那条 stuck 议题；--stale（过期租约）首帧离线、页面带离线横幅元素；页面上提交决定后
+// 假 forge 的调用（评论正文、摘掉的标签）打到 stdout；最后 spawn 一次真进程（--port 0 --url-file），等
+// url-file 出现、GET 它得 302（token 换 cookie）后 SIGTERM 干净退出。夹具与 HTTP 助手照抄 console-e2e.test.ts。
+// The console demo launcher's tests (#1062): they lock the seedConsoleDemo + demoDeps + startConsole combination —
+// a fresh lease answers a first frame with the controller online and the to-do carrying the stuck issue; --stale (an
+// expired lease) answers offline with the offline banner element on the page; a decision submitted on the page puts
+// the fake forge's calls (the comment body, the labels removed) on stdout; and a real process is spawned once
+// (--port 0 --url-file), waiting for the url file, GETting it for a 302 (token for cookie) and exiting cleanly on
+// SIGTERM. Fixtures and HTTP helpers follow console-e2e.test.ts.
+import { request } from "node:http";
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startConsole } from "../src/console/server.ts";
+import type { DecideDeps } from "../src/console/actions.ts";
+import type { TodoState } from "../src/console/todo-panel.ts";
+import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
+import { DEFAULT_LABELS } from "../src/profile.ts";
+import { resetSecretsForTest } from "../src/redact.ts";
+import { setTermLanguage } from "../src/term.ts";
+import { demoDeps, seedConsoleDemo, ISSUE } from "./console-demo.ts";
+
+const DEMO = fileURLToPath(new URL("./console-demo.ts", import.meta.url));
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+/** spawn 的 tsx 加载器（照 test/cli.test.ts 的写法，从本仓库的依赖里解析）。 / The spawn's tsx loader (as in test/cli.test.ts, resolved from this repo's deps). */
+const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+
+const dirs: string[] = [];
+const servers: { close(): Promise<void> }[] = [];
+const children: ChildProcess[] = [];
+const tempDir = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-test-"));
+  dirs.push(d);
+  return d;
+};
+beforeEach(() => {
+  setTermLanguage("zh", {});
+});
+afterEach(async () => {
+  setTermLanguage("zh", {});
+  resetSecretsForTest();
+  vi.restoreAllMocks();
+  for (const s of servers.splice(0)) await s.close();
+  // spawn 的子进程一定 kill（SIGTERM 不走就 SIGKILL），否则挂住 vitest。 / Spawned children are always killed
+  // (SIGKILL when SIGTERM doesn't take), or vitest hangs.
+  for (const c of children.splice(0)) {
+    if (c.exitCode === null && !c.killed) c.kill("SIGTERM");
+  }
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** 起一个随机端口的服务（todo / decide / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / decide / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; decide?: DecideDeps; maxParallel?: number }) => {
+  const c = await startConsole({ ...o, port: 0 });
+  servers.push(c);
+  return c;
+};
+
+/** node:http 的请求（fetch 会拦 Host 等头，这里全可自定义；Host 默认指向本机端口）。 / A request through node:http (fetch refuses Host and friends; all settable here, Host defaulting to this local port). */
+const rawApi = (port: number, path: string, o: { method?: string; cookie?: string; origin?: string; nonce?: string; body?: string; contentType?: string } = {}): Promise<{ status: number | undefined; body: string }> =>
+  new Promise((resolve, reject) => {
+    const headers: Record<string, string> = { host: `127.0.0.1:${port}` };
+    if (o.cookie !== undefined) headers.cookie = o.cookie;
+    if (o.origin !== undefined) headers.origin = o.origin;
+    if (o.nonce !== undefined) headers["x-sandpipe-nonce"] = o.nonce;
+    if (o.contentType !== undefined) headers["content-type"] = o.contentType;
+    const req = request({ host: "127.0.0.1", port, path, method: o.method ?? "GET", headers }, (res) => {
+      let data = "";
+      res.on("data", (c: Buffer) => (data += c.toString()));
+      res.on("end", () => resolve({ status: res.statusCode, body: data }));
+    });
+    req.on("error", reject);
+    req.end(o.body);
+  });
+
+/** 带 token 访问一次，拿 Set-Cookie 的名值对（后续请求凭它放行）。 / One visit with the token, taking the Set-Cookie pair (later requests ride on it). */
+const cookieFor = async (c: { port: number; url: string }): Promise<string> => {
+  const token = new URL(c.url).searchParams.get("token")!;
+  const auth = await fetch(`http://127.0.0.1:${c.port}/?token=${token}`, { redirect: "manual" });
+  expect(auth.status).toBe(302);
+  return (auth.headers.get("set-cookie") ?? "").split(";")[0];
+};
+
+/** 已登录客户端的一次性 nonce（GET /api/nonce，cookie 门内）。 / A logged-in client's one-time nonce (GET /api/nonce, inside the cookie gate). */
+const nonceOf = async (c: { port: number }, cookie: string): Promise<string> => {
+  const r = await rawApi(c.port, "/api/nonce", { cookie });
+  expect(r.status).toBe(200);
+  return (JSON.parse(r.body) as { nonce: string }).nonce;
+};
+
+/** 带三道门与表单类型的 POST（Origin 是控制台自己的地址）。 / A POST with all three gates and the form content type (the Origin is the console's own address). */
+const postForm = (c: { port: number }, cookie: string, path: string, nonce: string, body: string): Promise<{ status: number | undefined; body: string }> =>
+  rawApi(c.port, path, { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce, body, contentType: "application/x-www-form-urlencoded" });
+
+type Snap = ConsoleSnapshot & { todo?: TodoState };
+
+/** 新开一条 /events 读首帧快照（SSE 间隔是常量，不能在同一连接上等第二帧），读完 cancel。 / Opens a NEW /events connection and reads the first frame's snapshot (the SSE interval is a constant — never wait for a second frame on the same connection), then cancels. */
+const firstFrame = async (c: { port: number }, cookie: string): Promise<Snap> => {
+  const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie } });
+  expect(res.status).toBe(200);
+  const reader = res.body!.getReader();
+  const { value } = await reader.read();
+  void reader.cancel();
+  const chunk = new TextDecoder().decode(value);
+  expect(chunk).toMatch(/^data: /);
+  return JSON.parse(chunk.slice("data: ".length)) as Snap;
+};
+
+/** 轮询等一个条件成立（spawn 起服务、写 url-file 都是异步的），到时限为止每 100ms 试一次。 / Polls until a condition holds (spawning the server and writing the url file are async), retrying every 100ms up to the deadline. */
+const until = async (ok: () => boolean, ms = 15_000): Promise<void> => {
+  const dead = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > dead) throw new Error("轮询超时 / poll timed out");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
+
+describe("控制台演示启动器（#1062）", () => {
+  it("演示夹具与依赖（验收标准 1）：seedConsoleDemo + demoDeps 起的服务首帧 controller 在线、maxParallel 透传、待办含那条 stuck 议题，队列 / 用量 / 限额面板各有夹具数据", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, decide } = demoDeps(root);
+    const c = await started({ root, todo, decide, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.controller).toBe("online");
+    expect(snap.maxParallel).toBe(2);
+    expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue)).toEqual([ISSUE]);
+    expect(snap.queue.status).toBe("fresh");
+    expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
+    expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
+    todo.close();
+  });
+
+  it("--stale（验收标准 1）：过期租约的首帧 controller 为 offline，页面仍带离线横幅元素（HTML 里始终 hidden，亮不亮由脚本按快照决定）", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root, { stale: true });
+    const { todo, decide } = demoDeps(root);
+    const c = await started({ root, todo, decide, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    expect(page.body).toMatch(/id="banner-offline"[^>]*hidden/);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.controller).toBe("offline");
+    todo.close();
+  });
+
+  it("决定打到 stdout（验收标准 1）：页面上提交 choice=B 后，假 forge 的调用以 fake-forge 行打到 stdout——评论正文、依次摘 stuck / ready-for-human，从不 addLabel", async () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, decide } = demoDeps(root);
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const c = await started({ root, todo, decide, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    // 弹窗的选项来自那条可信卡住评论：A、B。 / The popup's options come from the trusted stuck comment: A and B.
+    const stuckRaw = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect(stuckRaw.status).toBe(200);
+    expect((JSON.parse(stuckRaw.body) as { options: { key: string }[] }).options.map((o) => o.key)).toEqual(["A", "B"]);
+    const nonce = await nonceOf(c, cookie);
+    const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, nonce, "choice=B");
+    expect(r.status).toBe(200);
+    expect((JSON.parse(r.body) as { ok: boolean }).ok).toBe(true);
+    // stdout（这里接进 logs）恰有三行 fake-forge：评论 → 摘 stuck → 摘 ready-for-human，没有 addLabel。 /
+    // stdout (captured into logs here) carries exactly three fake-forge lines: the comment → remove stuck → remove
+    // ready-for-human, no addLabel.
+    const forgeLines = logs.filter((l) => l.startsWith("fake-forge "));
+    expect(forgeLines).toHaveLength(3);
+    expect(forgeLines[0]).toBe(`fake-forge commentIssue ${ISSUE} 决定：B（经控制台）`);
+    expect(forgeLines.slice(1)).toEqual([`fake-forge removeLabel ${ISSUE} ${DEFAULT_LABELS.stuck}`, `fake-forge removeLabel ${ISSUE} ${DEFAULT_LABELS.readyForHuman}`]);
+    spy.mockRestore();
+    todo.close();
+  });
+
+  it("spawn 真进程（验收标准 1）：node --import tsx test/console-demo.ts --port 0 --url-file <f> 起得来、url-file 写进实际端口的链接、GET 它 302，SIGTERM 干净退出", async () => {
+    const dir = tempDir();
+    const urlFile = join(dir, "console-url");
+    const child = spawn(process.execPath, ["--import", TSX, DEMO, "--port", "0", "--url-file", urlFile], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    children.push(child);
+    const out: string[] = [];
+    child.stdout?.on("data", (c: Buffer) => out.push(c.toString()));
+    child.stderr?.on("data", (c: Buffer) => out.push(c.toString()));
+    // 等 url-file 出现再读：--port 0 时链接里是实际绑到的端口。 / Wait for the url file, then read it: with
+    // --port 0 the link names the port actually bound.
+    await until(() => existsSync(urlFile));
+    const url = readFileSync(urlFile, "utf8").trim();
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?token=/);
+    const port = Number(new URL(url).port);
+    // GET 链接 → 302（token 换 HttpOnly cookie），Host 是 127.0.0.1:<port>。 / GET the link → 302 (the token swaps
+    // for the HttpOnly cookie), the Host being 127.0.0.1:<port>.
+    const auth = await fetch(`http://127.0.0.1:${port}/?token=${new URL(url).searchParams.get("token")!}`, { redirect: "manual" });
+    expect(auth.status).toBe(302);
+    expect((auth.headers.get("set-cookie") ?? "").startsWith("sandpipe_ui=")).toBe(true);
+    // SIGTERM 后干净退出（退出码 0）：close() 连面板定时器一起清。 / A clean exit after SIGTERM (code 0): close()
+    // clears the panel's timer too.
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    child.kill("SIGTERM");
+    const code = await Promise.race([exited, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`子进程没退出 / child did not exit: ${out.join("")}`)), 5000))]);
+    expect(code).toBe(0);
+  });
+});
