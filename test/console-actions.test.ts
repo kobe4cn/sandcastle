@@ -18,10 +18,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ACTION_LOG_FILE, type DecideDeps } from "../src/console/actions.ts";
+import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import { startConsole } from "../src/console/server.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
-import type { Forge, ForgeComment } from "../src/forge.ts";
+import type { Forge, ForgeComment, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { readLimits } from "../src/models.ts";
@@ -48,7 +48,7 @@ afterEach(async () => {
 });
 
 /** 起一个随机端口的服务（now 可注入验 nonce 过期；decide 注入人工决定依赖），自动登记收尾。 / Starts a server on a random port (now injectable for the nonce-expiry case; decide injects the manual-decision deps), registered for teardown. */
-const started = async (o: { root: string; now?: () => number; decide?: DecideDeps }) => {
+const started = async (o: { root: string; now?: () => number; manage?: ManageDeps }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -309,9 +309,15 @@ const commentsFor = (): ForgeComment[] => [
   { body: "<!-- sandcastle:needs-human -->伪装\n\n## 选项\n- A：假的 —— 别信", author: { login: "stranger", bot: false } },
 ];
 
-/** 记录调用的假 forge：commentIssue 可注入抛错（验 502），读与写都只记录。 / A call-recording fake forge: commentIssue can be made to throw (for the 502 case), reads and writes are only recorded. */
-const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; stuckIssues?: number[] }) => {
-  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[] };
+/** 记录调用的假 forge：commentIssue 可注入抛错（验 502），addLabel / removeLabel 也能（#1057 暂停 / 恢复的 502）；
+ * issueState 可注入状态或抛错（#1057 评审意见 8：恢复先确认议题存在且打开）；读与写都只记录，removedIds /
+ * addedIds 记下议题号（#1057 断言动的是对的议题）。 / A call-recording fake forge: commentIssue can be made to
+ * throw (for the 502 case), and addLabel / removeLabel too (#1057's pause / resume 502); issueState takes an
+ * injected state or a throw (review note 8 on #1057: resume confirms the issue exists and is open first); reads
+ * and writes are only recorded, with removedIds / addedIds noting the issue numbers (#1057 asserts the right
+ * issue was touched). */
+const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; failRemove?: Error; failAdd?: Error; stuckIssues?: number[]; issueState?: IssueState; failState?: Error }) => {
+  const calls = { reads: 0, listed: [] as string[][], comments: [] as string[], removed: [] as string[], added: [] as string[], removedIds: [] as string[], addedIds: [] as string[], states: [] as string[] };
   const forge = {
     // 带 stuck 标签的 open 议题（默认只有 ISSUE）。 / Open issues carrying the stuck label (ISSUE only by default).
     listOpenIssues: (labels: string[]) => {
@@ -327,24 +333,34 @@ const fakeDecideForge = (o: { comments: ForgeComment[]; failComment?: Error; fai
       calls.comments.push(body);
     },
     addLabel: (id: string, label: string): void => {
+      if (o.failAdd) throw o.failAdd;
       calls.added.push(label);
+      calls.addedIds.push(id);
     },
     removeLabel: (id: string, label: string): void => {
       if (o.failRemove) throw o.failRemove;
       calls.removed.push(label);
+      calls.removedIds.push(id);
+    },
+    // 议题状态默认 open，可注入 missing / closed 或让它抛错。 / The issue's state defaults to open; injectable
+    // as missing / closed, or made to throw.
+    issueState: (id: string): IssueState => {
+      if (o.failState) throw o.failState;
+      calls.states.push(id);
+      return o.issueState ?? "open";
     },
     viewerLogin: (): string => HOST_LOGIN,
   } as unknown as Forge;
   return { forge, calls };
 };
 
-/** decide 依赖（带刷新计数）。 / The decide deps (with a refresh counter). */
-const decideDeps = (forge: Forge): { deps: DecideDeps; refreshes: () => number } => {
+/** 人工决定与暂停 / 恢复共用的 manage 依赖（带刷新计数）。 / The manage deps shared by the manual decision and pause / resume (with a refresh counter). */
+const manageDeps = (forge: Forge): { deps: ManageDeps; refreshes: () => number } => {
   let refreshes = 0;
   return {
     deps: {
       forge,
-      labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman },
+      labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked },
       viewer: HOST_LOGIN,
       agentLogin: AGENT_LOGIN,
       refresh: () => {
@@ -363,8 +379,8 @@ const postForm = (c: { port: number }, cookie: string, path: string, nonce: stri
 const expectConflict = async (k: { comments: ForgeComment[]; stuckIssues?: number[]; form: string }): Promise<void> => {
   const root = tempDir();
   const { forge, calls } = fakeDecideForge({ comments: k.comments, stuckIssues: k.stuckIssues });
-  const { deps, refreshes } = decideDeps(forge);
-  const c = await started({ root, decide: deps });
+  const { deps, refreshes } = manageDeps(forge);
+  const c = await started({ root, manage: deps });
   const cookie = await cookieFor(c);
   const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), k.form);
   expect(r.status, k.form).toBe(409);
@@ -383,8 +399,8 @@ describe("人工决定路由（#1004）", () => {
   it("页面契约链路（#1008 验收标准 1）：GET /api/nonce → GET /api/stuck/953 得 A、B → POST /api/decide/953 choice=B 发「决定：B（经控制台）」、摘 stuck 与 ready-for-human、不加 decided", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     // 弹窗的三步契约：取 nonce → 读卡住原因与选项 → 提交决定（nonce 在前两步之间不核销，GET 不消费）。 / The
     // popup's three-step contract: fetch a nonce → read the stuck reason and options → submit the decision (the
@@ -408,8 +424,8 @@ describe("人工决定路由（#1004）", () => {
       { body: "<!-- sandcastle:needs-human -->\n要人拍板：先修哪个。（没有列选项）", author: { login: AGENT_LOGIN, bot: true } },
     ];
     const { forge, calls } = fakeDecideForge({ comments });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const stuckRaw = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
     expect(stuckRaw.status).toBe(200);
@@ -425,8 +441,8 @@ describe("人工决定路由（#1004）", () => {
   it("choice=B 过三道门后发决定评论、摘 stuck / ready-for-human、从不加 decided；成功后立即刷新待办；日志记一行 decide（验收标准 1）", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
-    const { deps, refreshes } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps, refreshes } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
     expect(r.status).toBe(200);
@@ -450,8 +466,8 @@ describe("人工决定路由（#1004）", () => {
     const root = tempDir();
     const comments = commentsFor().map((c) => (c.author.login === AGENT_LOGIN ? { ...c, author: { login: `${AGENT_LOGIN}[bot]`, bot: true } } : c));
     const { forge, calls } = fakeDecideForge({ comments });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
     expect(r.status).toBe(200);
@@ -463,8 +479,8 @@ describe("人工决定路由（#1004）", () => {
   it("choice 校验（修订后口径）：必须是解析出的选项 key——不在选项里、非单个字母、同时带 choice 和 text、两个都不带都回 400 且不发评论不摘标签", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     // 逐个试：每次都要新 nonce（400 也把 nonce 用掉）。 / One by one: each attempt needs a fresh nonce (a 400
     // consumes one too).
@@ -486,8 +502,8 @@ describe("人工决定路由（#1004）", () => {
   it("text：发出的正文去掉全部 <!-- 与 -->，机器标记带不出去；只剩标记或超 2000 字回 400；正好 2000 字放行", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const marked = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), `text=${encodeURIComponent("按 A 改，先补测试 <!-- sandcastle:decided -->")}`);
     expect(marked.status).toBe(200);
@@ -508,8 +524,8 @@ describe("人工决定路由（#1004）", () => {
   it("防护（验收标准 2）：三道门任一不过 403、议题号与请求体格式 4xx、超 4 KB 回 413、content-type 不对回 415，全程不调 forge", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const org = `http://127.0.0.1:${c.port}`;
     const path = `/api/decide/${ISSUE}`;
@@ -553,8 +569,8 @@ describe("人工决定路由（#1004）", () => {
     const secret = "hush-run-258val";
     registerSecret(secret);
     const { forge, calls } = fakeDecideForge({ comments: commentsFor(), failComment: new Error(`gh api failed: ${secret}`) });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=A");
     expect(r.status).toBe(502);
@@ -586,8 +602,8 @@ describe("人工决定路由（#1004）", () => {
     const root = tempDir();
     const comments = [{ body: "决定：A（经控制台）", author: { login: HOST_LOGIN, bot: false } }, ...commentsFor()];
     const { forge, calls } = fakeDecideForge({ comments });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     expect((await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B")).status).toBe(200);
     expect(calls.comments).toEqual(["决定：B（经控制台）"]);
@@ -596,8 +612,8 @@ describe("人工决定路由（#1004）", () => {
   it("评论已发出、摘标签抛错：回 502 且写明「决定评论已发出」，commentIssue 恰好一次；英文同样分开说", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor(), failRemove: new Error("gh label failed") });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
     expect(r.status).toBe(502);
@@ -624,8 +640,8 @@ describe("人工决定路由（#1004）", () => {
   it("GET /api/stuck：只取可信作者的最新一条卡住评论（陌生作者的标记评论不采信），reason 去标记行、options 解析；议题号不合格 400、无 cookie 401、POST 405、forge 抛错 502（验收标准 3）", async () => {
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const r = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
     expect(r.status).toBe(200);
@@ -648,8 +664,8 @@ describe("人工决定路由（#1004）", () => {
     (boom.forge as unknown as { issueComments: () => ForgeComment[] }).issueComments = () => {
       throw new Error("gh api comments failed");
     };
-    const { deps: boomDeps } = decideDeps(boom.forge);
-    const c2 = await started({ root: tempDir(), decide: boomDeps });
+    const { deps: boomDeps } = manageDeps(boom.forge);
+    const c2 = await started({ root: tempDir(), manage: boomDeps });
     expect((await rawApi(c2.port, `/api/stuck/${ISSUE}`, { cookie: await cookieFor(c2) })).status).toBe(502);
   });
 
@@ -786,8 +802,8 @@ describe("人工决定路由（#1004）", () => {
     setTermLanguage("en", {});
     const root = tempDir();
     const { forge, calls } = fakeDecideForge({ comments: commentsFor() });
-    const { deps } = decideDeps(forge);
-    const c = await started({ root, decide: deps });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
     const cookie = await cookieFor(c);
     const r = await postForm(c, cookie, `/api/decide/${ISSUE}`, await nonceOf(c, cookie), "choice=B");
     expect(r.status).toBe(200);
@@ -795,5 +811,363 @@ describe("人工决定路由（#1004）", () => {
     // 评论正文跟项目语言（i18n 的 messages()），不跟终端语言。 / The comment body follows the project language
     // (i18n's messages()), not the terminal language.
     expect(calls.comments).toEqual(["决定：B（经控制台）"]);
+  });
+});
+
+// —— 暂停 / 恢复议题（#1057）——
+describe("暂停 / 恢复议题（#1057）", () => {
+  it("防护（验收标准 1）：缺 nonce、跨源、nonce 重用、缺 cookie、token 进 URL、content-type 不对都挡下，议题号非法 400、没接 manage 503，全程不调 forge；到过 handleAction 的尝试各记一行日志", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const org = `http://127.0.0.1:${c.port}`;
+    const path = "/api/issue-pause/953";
+    // 无 nonce / 跨源 / 无 cookie / URL 带 token 都 403。 / No nonce / cross-origin / no cookie / a token in the
+    // URL: all 403.
+    expect((await rawApi(c.port, path, { method: "POST", cookie, origin: org, contentType: "application/x-www-form-urlencoded" })).status).toBe(403);
+    expect((await rawApi(c.port, path, { method: "POST", cookie, origin: "http://evil.example:80", nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded" })).status).toBe(403);
+    expect((await rawApi(c.port, path, { method: "POST", origin: org, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded" })).status).toBe(403);
+    const token = new URL(c.url).searchParams.get("token")!;
+    expect((await rawApi(c.port, `${path}?token=${token}`, { method: "POST", cookie, origin: org, nonce: await nonceOf(c, cookie), contentType: "application/x-www-form-urlencoded" })).status).toBe(403);
+    // content-type 不是表单回 415；nonce 重用：第一次 400（议题号非法，用 abc 路径——好议题号会 200 把 nonce
+    // 消费成一次成功操作），第二次 403。 / A non-form content type 415; a nonce reused: first 400 (the issue
+    // number is malformed — the abc path, since a good number would answer 200 and spend the nonce on a real
+    // action), then 403.
+    expect((await postForm(c, cookie, path, await nonceOf(c, cookie), "", "text/plain")).status).toBe(415);
+    const n = await nonceOf(c, cookie);
+    expect((await postForm(c, cookie, "/api/issue-pause/abc", n, "")).status).toBe(400);
+    expect((await postForm(c, cookie, "/api/issue-pause/abc", n, "")).status).toBe(403);
+    // 议题号不合格式：非数字、超 9 位、坏编码都 400。 / Bad issue numbers: not digits, over 9 digits, broken
+    // encoding — all 400.
+    expect((await postForm(c, cookie, "/api/issue-pause/abc", await nonceOf(c, cookie), "")).status).toBe(400);
+    expect((await postForm(c, cookie, "/api/issue-unpause/1234567890", await nonceOf(c, cookie), "")).status).toBe(400);
+    expect((await postForm(c, cookie, "/api/issue-unpause/%C3", await nonceOf(c, cookie), "")).status).toBe(400);
+    // 没接 manage：decide 照旧 503，暂停 / 恢复也是 503。 / Without manage: decide stays 503, and pause / resume
+    // are 503 too.
+    const c2 = await started({ root: tempDir() });
+    const cookie2 = await cookieFor(c2);
+    expect((await postForm(c2, cookie2, "/api/issue-pause/953", await nonceOf(c2, cookie2), "")).status).toBe(503);
+    expect((await postForm(c2, cookie2, "/api/issue-unpause/953", await nonceOf(c2, cookie2), "")).status).toBe(503);
+    // forge 全程没被调：没读评论、没列议题、没动标签。 / The forge was never touched: no comment read, no label
+    // listing, no label moved.
+    expect(calls.reads).toBe(0);
+    expect(calls.listed).toEqual([]);
+    expect(calls.comments).toEqual([]);
+    expect(calls.removed).toEqual([]);
+    expect(calls.added).toEqual([]);
+    // 日志只记到过 handleAction 的尝试（无 cookie、token 进 URL、415 在鉴权层 / serveAction 就拒了）：无 nonce、
+    // 跨源、重用的 400 与 403、三个非法议题号，共 7 行，target 都记空串（门拒与 decode 失败都没有 target）。
+    // The log only carries the attempts that reached handleAction (no-cookie, token-in-URL and 415 are refused in
+    // the auth layer / serveAction): no-nonce, cross-origin, the reuse's 400 and 403, and the three malformed issue
+    // numbers — 7 lines, all with an empty target (gates and decode failures have no target).
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(7);
+    expect(lines.slice(0, 5)).toEqual(lines.slice(0, 5).map(() => expect.objectContaining({ action: "issue-pause", target: "", ok: false })));
+    expect(lines[5]).toMatchObject({ action: "issue-unpause", target: "", ok: false });
+    expect(lines[6]).toMatchObject({ action: "issue-unpause", target: "", ok: false });
+  });
+
+  it("暂停正在运行的议题默认不取消（验收标准 2）：摘 picked 标签、不写取消请求文件、日志一行 ok:true", async () => {
+    const root = runningRoot();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, "/api/issue-pause/258", await nonceOf(c, cookie), "");
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(true);
+    expect(out.message).toContain("议题 #258 已暂停");
+    expect(calls.removed).toEqual([DEFAULT_LABELS.picked]);
+    expect(calls.removedIds).toEqual(["258"]);
+    expect(calls.added).toEqual([]);
+    // 258 有在跑交付，但表单没带 cancel=1：一个取消请求文件都不写。 / Issue 258 has a running delivery, but the
+    // form carries no cancel=1: not a single cancellation request file is written.
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ action: "issue-pause", target: "258", ok: true });
+  });
+
+  it("cancel=1 才取消：交付 id 只认服务端 runningDeliveries 查到的，表单传来的一律不信（验收标准 2）", async () => {
+    const root = runningRoot();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    // 表单里的 delivery=777-bogus 不采信：写出的文件名是服务端查到的 258 的交付 id。 / The form's
+    // delivery=777-bogus is never trusted: the file written is named after the delivery id the server itself
+    // found for 258.
+    const r = await postForm(c, cookie, "/api/issue-pause/258", await nonceOf(c, cookie), "cancel=1&delivery=777-bogus");
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(true);
+    expect(out.message).toContain("已请求取消 1 个在跑交付");
+    expect(calls.removed).toEqual([DEFAULT_LABELS.picked]);
+    expect(readdirSync(join(root, CANCEL_REQUESTS_DIR)).sort()).toEqual(["cancel-258-20261129040735"]);
+    const v = JSON.parse(readFileSync(join(root, CANCEL_REQUESTS_DIR, "cancel-258-20261129040735"), "utf8")) as { delivery: string; source: string };
+    expect(v.delivery).toBe("258-20261129040735");
+    expect(v.source).toBe("console");
+    // 日志一行 ok:true。 / One ok:true log line.
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ action: "issue-pause", target: "258", ok: true });
+  });
+
+  it("cancel=1 但没有在跑的交付：照常成功且不写文件", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, "/api/issue-pause/953", await nonceOf(c, cookie), "cancel=1");
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(true);
+    expect(out.message).toContain("没有在跑的交付");
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+    expect(calls.removed).toEqual([DEFAULT_LABELS.picked]);
+  });
+
+  it("恢复：加回 picked 标签、表单被忽略（带着 cancel=1 与真交付 id 也不取消）（验收标准 1、2）", async () => {
+    const root = runningRoot();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, "/api/issue-unpause/258", await nonceOf(c, cookie), `cancel=1&delivery=${encodeURIComponent("258-20261129040735")}`);
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(true);
+    expect(out.message).toContain("议题 #258 已恢复");
+    expect(calls.added).toEqual([DEFAULT_LABELS.picked]);
+    expect(calls.addedIds).toEqual(["258"]);
+    expect(calls.removed).toEqual([]);
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ action: "issue-unpause", target: "258", ok: true });
+  });
+
+  it("议题号 0、01、007 非法（评审意见 1）：decide、暂停、恢复都回 400 且 forge 全程未被调", async () => {
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    // 真实 gh 把 01 当成 #1、0 不是合法议题号：前导 0 与全 0 都算格式不对（decodeIssueNumber 的正则口径）。 /
+    // Real gh reads 01 as #1, and 0 is no legal issue number: leading zeros and bare zero are all bad format
+    // (decodeIssueNumber's regex).
+    for (const n of ["0", "01", "007"]) {
+      expect((await postForm(c, cookie, `/api/decide/${n}`, await nonceOf(c, cookie), "choice=A")).status).toBe(400);
+      expect((await postForm(c, cookie, `/api/issue-pause/${n}`, await nonceOf(c, cookie), "")).status).toBe(400);
+      expect((await postForm(c, cookie, `/api/issue-unpause/${n}`, await nonceOf(c, cookie), "")).status).toBe(400);
+    }
+    expect(calls.comments).toEqual([]);
+    expect(calls.removed).toEqual([]);
+    expect(calls.added).toEqual([]);
+    expect(calls.states).toEqual([]);
+  });
+
+  it("恢复先确认议题存在且打开（评审意见 8）：missing 404、closed 409、issueState 抛错 502，都不调 addLabel、各记一行日志；暂停不做这道门", async () => {
+    const setup = (o: { issueState?: IssueState; failState?: Error }) => {
+      const root = tempDir();
+      const { forge, calls } = fakeDecideForge({ comments: [], ...o });
+      return { root, forge, calls };
+    };
+    // missing：平台确认没有这个议题号，404、不加标签。 / missing: the forge confirms no such number — 404, no
+    // label added.
+    const miss = setup({ issueState: "missing" });
+    const c1 = await started({ root: miss.root, manage: manageDeps(miss.forge).deps });
+    const cookie1 = await cookieFor(c1);
+    const r1 = await postForm(c1, cookie1, "/api/issue-unpause/953", await nonceOf(c1, cookie1), "");
+    expect(r1.status).toBe(404);
+    expect((JSON.parse(r1.body) as { message: string }).message).toContain("不存在");
+    expect(miss.calls.added).toEqual([]);
+    // closed：已关闭的议题不会再被领取，409、不加标签。 / closed: a closed issue is never picked up again —
+    // 409, no label added.
+    const shut = setup({ issueState: "closed" });
+    const c2 = await started({ root: shut.root, manage: manageDeps(shut.forge).deps });
+    const cookie2 = await cookieFor(c2);
+    const r2 = await postForm(c2, cookie2, "/api/issue-unpause/953", await nonceOf(c2, cookie2), "");
+    expect(r2.status).toBe(409);
+    expect((JSON.parse(r2.body) as { message: string }).message).toContain("已关闭");
+    expect(shut.calls.added).toEqual([]);
+    // issueState 抛错：查不到状态就 fail-closed，502、不加标签。 / A throwing issueState: an unreadable state
+    // is fail-closed — 502, no label added.
+    const boom = setup({ failState: new Error("gh api down") });
+    const c3 = await started({ root: boom.root, manage: manageDeps(boom.forge).deps });
+    const cookie3 = await cookieFor(c3);
+    const r3 = await postForm(c3, cookie3, "/api/issue-unpause/953", await nonceOf(c3, cookie3), "");
+    expect(r3.status).toBe(502);
+    expect((JSON.parse(r3.body) as { message: string }).message).toContain("查不到议题");
+    expect(boom.calls.added).toEqual([]);
+    // 程序缺陷类报错（TypeError 等，如 forge 没实现 issueState）不把 JS 内部原文给用户，只说状态查询失败。 /
+    // A programming-defect error (TypeError and the like, e.g. a forge without issueState) never shows the raw JS
+    // text to the user, only that the state query failed.
+    const bug = setup({ failState: new TypeError("manage.forge.issueState is not a function") });
+    const c5 = await started({ root: bug.root, manage: manageDeps(bug.forge).deps });
+    const cookie5 = await cookieFor(c5);
+    const r5 = await postForm(c5, cookie5, "/api/issue-unpause/953", await nonceOf(c5, cookie5), "");
+    expect(r5.status).toBe(502);
+    const m5 = (JSON.parse(r5.body) as { message: string }).message;
+    expect(m5).toContain("查不到议题");
+    expect(m5).not.toContain("is not a function");
+    expect(m5).not.toContain("issueState");
+    expect(bug.calls.added).toEqual([]);
+    // 暂停不做这道门（评审只要求恢复）：missing 也照样摘标签。 / Pause has no such gate (the review only asked
+    // for resume): missing still removes the label.
+    const r4 = await postForm(c1, cookie1, "/api/issue-pause/953", await nonceOf(c1, cookie1), "");
+    expect(r4.status).toBe(200);
+    expect(miss.calls.removed).toEqual([DEFAULT_LABELS.picked]);
+    // 三次被拒各记一行日志（target 记议号）；miss.root 里还有成功暂停自己的 ok:true 一行。 / Each rejection
+    // logs one line (target carries the issue number); miss.root also carries the successful pause's own ok:true
+    // line.
+    const lines = [miss, shut, boom].flatMap((k) => readFileSync(join(k.root, ACTION_LOG_FILE), "utf8").trim().split("\n")).map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(4);
+    expect(lines.filter((l) => l.action === "issue-unpause" && l.target === "953" && !l.ok)).toHaveLength(3);
+    expect(lines.filter((l) => l.action === "issue-pause" && l.ok)).toHaveLength(1);
+  });
+
+  it("cancel=1 但取消请求没写出（评审意见 2）：idle（控制器没在跑）与 already（已有取消请求）都如实说明、不冒充已取消", async () => {
+    // idle：在跑交付的磁盘状态在、但没有有效租约（没有在跑的控制进程）→ requestCancel 落 idle、不写文件。 /
+    // idle: the on-disk running state exists but the lease is invalid (no control process running) →
+    // requestCancel lands on idle and writes nothing.
+    const idleRoot = tempDir();
+    saveDeliveryState(idleRoot, {
+      repo: idleRoot, issue: "258", delivery: "258-20261129040735", attempt: 2, attempts: 2,
+      phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+    });
+    const idleForge = fakeDecideForge({ comments: [] });
+    const c1 = await started({ root: idleRoot, manage: manageDeps(idleForge.forge).deps });
+    const cookie1 = await cookieFor(c1);
+    const r1 = await postForm(c1, cookie1, "/api/issue-pause/258", await nonceOf(c1, cookie1), "cancel=1");
+    expect(r1.status).toBe(200);
+    const out1 = JSON.parse(r1.body) as { ok: boolean; message: string };
+    expect(out1.ok).toBe(true);
+    expect(out1.message).toContain("未写取消请求");
+    expect(out1.message).toContain("没有在跑的 sandpipe");
+    expect(existsSync(join(idleRoot, CANCEL_REQUESTS_DIR))).toBe(false);
+    expect(idleForge.calls.removed).toEqual([DEFAULT_LABELS.picked]);
+    // already：取消请求文件已在（之前请求过、还没被消费）→ requestCancel 落 already、不重写文件。 / already:
+    // the request file is already there (requested earlier, not yet consumed) → requestCancel lands on already
+    // and never rewrites it.
+    const doneRoot = runningRoot();
+    mkdirSync(join(doneRoot, CANCEL_REQUESTS_DIR), { recursive: true });
+    const file = join(doneRoot, CANCEL_REQUESTS_DIR, "cancel-258-20261129040735");
+    writeFileSync(file, JSON.stringify({ delivery: "258-20261129040735", requestedAt: "2020-01-01T00:00:00.000Z", source: "console" }));
+    const doneForge = fakeDecideForge({ comments: [] });
+    const c2 = await started({ root: doneRoot, manage: manageDeps(doneForge.forge).deps });
+    const cookie2 = await cookieFor(c2);
+    const r2 = await postForm(c2, cookie2, "/api/issue-pause/258", await nonceOf(c2, cookie2), "cancel=1");
+    expect(r2.status).toBe(200);
+    const out2 = JSON.parse(r2.body) as { ok: boolean; message: string };
+    expect(out2.ok).toBe(true);
+    expect(out2.message).toContain("未写取消请求");
+    expect(out2.message).toContain("已经取消或已经结束");
+    // 句尾不重复句号（requestCancel 的原话自带「。」）。 / No doubled full stop (requestCancel's words end in one).
+    expect(out2.message).not.toContain("。。");
+    expect(out1.message).not.toContain("。。");
+    expect(readFileSync(file, "utf8")).toContain("2020-01-01T00:00:00.000Z");
+    expect(doneForge.calls.removed).toEqual([DEFAULT_LABELS.picked]);
+  });
+
+  it("取消段抛错（评审意见 3）：标签已摘、回 502 说明「标签已改，取消请求未写出」，日志一行 ok:false", async () => {
+    const root = runningRoot();
+    // 把 .sandcastle/logs/requests 换成普通文件：writeJsonAtomic 建目录 / 写文件都炸，requestCancel 抛出。 /
+    // Swap .sandcastle/logs/requests for a plain file: writeJsonAtomic's mkdir / write blows up and
+    // requestCancel throws.
+    mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle/logs/requests"), "not a dir");
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, "/api/issue-pause/258", await nonceOf(c, cookie), "cancel=1");
+    expect(r.status).toBe(502);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain("标签已改，取消请求未写出");
+    expect(calls.removed).toEqual([DEFAULT_LABELS.picked]);
+    const lines = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { action: string; target: string; ok: boolean });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ action: "issue-pause", target: "258", ok: false });
+  });
+
+  it("forge 抛错回 502（验收标准 1）：暂停摘标签、恢复加标签都一样，秘密值不进 message 与日志", async () => {
+    const secret = "hush-run-258val";
+    registerSecret(secret);
+    const root = tempDir();
+    const { forge, calls } = fakeDecideForge({ comments: [], failRemove: new Error(`gh api failed: ${secret}`) });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const r = await postForm(c, cookie, "/api/issue-pause/953", await nonceOf(c, cookie), "cancel=1");
+    expect(r.status).toBe(502);
+    const out = JSON.parse(r.body) as { ok: boolean; message: string };
+    expect(out.ok).toBe(false);
+    expect(out.message).toContain("标签没动成");
+    expect(out.message).not.toContain(secret);
+    expect(out.message).toContain("***");
+    // 摘标签失败时不查在跑交付：没有取消文件。 / A failed removal never looks at running deliveries: no
+    // cancellation file.
+    expect(existsSync(join(root, CANCEL_REQUESTS_DIR))).toBe(false);
+    const line = readFileSync(join(root, ACTION_LOG_FILE), "utf8").trim();
+    expect(line).not.toContain(secret);
+    // 恢复同款：addLabel 抛错回 502。 / The same on resume: a throwing addLabel 502.
+    const boom = fakeDecideForge({ comments: [], failAdd: new Error("gh label failed") });
+    const { deps: boomDeps } = manageDeps(boom.forge);
+    const c2 = await started({ root: tempDir(), manage: boomDeps });
+    const r2 = await postForm(c2, await cookieFor(c2), "/api/issue-unpause/953", await nonceOf(c2, await cookieFor(c2)), "");
+    expect(r2.status).toBe(502);
+    expect((JSON.parse(r2.body) as { message: string }).message).toContain("标签没动成");
+    expect(boom.calls.added).toEqual([]);
+  });
+
+  it("英文文案（终端语言 en）：暂停、取消、恢复与 502 的 message 都是英文", async () => {
+    setTermLanguage("en", {});
+    const root = runningRoot();
+    const { forge, calls } = fakeDecideForge({ comments: [] });
+    const { deps } = manageDeps(forge);
+    const c = await started({ root, manage: deps });
+    const cookie = await cookieFor(c);
+    const paused = await postForm(c, cookie, "/api/issue-pause/258", await nonceOf(c, cookie), "");
+    expect((JSON.parse(paused.body) as { message: string }).message).toContain(`Issue #258 paused: the ${DEFAULT_LABELS.picked} label was removed`);
+    // 再暂停一次带 cancel=1（标签已被假 forge 摘过也不影响，假 forge 不做状态）：取消文案也是英文。 / Pausing
+    // again with cancel=1 (the fake forge keeps no state, so the label removal repeats): the cancellation copy is
+    // English too.
+    const cancelled = await postForm(c, cookie, "/api/issue-pause/258", await nonceOf(c, cookie), "cancel=1");
+    expect((JSON.parse(cancelled.body) as { message: string }).message).toContain("cancellation requested for 1 running delivery.");
+    const resumed = await postForm(c, cookie, "/api/issue-unpause/258", await nonceOf(c, cookie), "");
+    expect((JSON.parse(resumed.body) as { message: string }).message).toContain(`Issue #258 resumed: the ${DEFAULT_LABELS.picked} label was added back.`);
+    // 评审意见 2 的英文文案：取消请求没写出时如实说明。 / The English copy from review note 2: an unwritten
+    // cancellation request says so honestly.
+    mkdirSync(join(root, CANCEL_REQUESTS_DIR), { recursive: true });
+    writeFileSync(join(root, CANCEL_REQUESTS_DIR, "cancel-258-20261129040735"), JSON.stringify({ delivery: "258-20261129040735", requestedAt: "2020-01-01T00:00:00.000Z", source: "console" }));
+    const again = await postForm(c, cookie, "/api/issue-pause/258", await nonceOf(c, cookie), "cancel=1");
+    expect((JSON.parse(again.body) as { message: string }).message).toContain("no cancellation request written");
+    expect((JSON.parse(again.body) as { message: string }).message).toContain("already cancelled or ended");
+    // 评审意见 8 的英文文案：恢复平台确认不存在的议题 404。 / The English copy from review note 8: resuming an
+    // issue the forge confirms missing answers 404.
+    const goneForge = fakeDecideForge({ comments: [], issueState: "missing" });
+    const c4 = await started({ root: tempDir(), manage: manageDeps(goneForge.forge).deps });
+    const cookie4 = await cookieFor(c4);
+    const r4 = await postForm(c4, cookie4, "/api/issue-unpause/953", await nonceOf(c4, cookie4), "");
+    expect(r4.status).toBe(404);
+    expect((JSON.parse(r4.body) as { message: string }).message).toContain("does not exist");
+    // 没接 manage 的 503 文案也是英文。 / The no-manage 503 copy is English too.
+    const c2 = await started({ root: tempDir() });
+    const r2 = await postForm(c2, await cookieFor(c2), "/api/issue-pause/953", await nonceOf(c2, await cookieFor(c2)), "");
+    expect(r2.status).toBe(503);
+    expect((JSON.parse(r2.body) as { message: string }).message).toContain("The console has no issue management wired up");
+    // forge 抛错的 502 文案。 / The throwing-forge 502 copy.
+    const boom = fakeDecideForge({ comments: [], failRemove: new Error("gh api failed") });
+    const { deps: boomDeps } = manageDeps(boom.forge);
+    const c3 = await started({ root: tempDir(), manage: boomDeps });
+    const r3 = await postForm(c3, await cookieFor(c3), "/api/issue-pause/953", await nonceOf(c3, await cookieFor(c3)), "");
+    expect(r3.status).toBe(502);
+    expect((JSON.parse(r3.body) as { message: string }).message).toContain("The label change failed");
   });
 });

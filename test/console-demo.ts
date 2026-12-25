@@ -16,12 +16,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type DecideDeps } from "../src/console/actions.ts";
+import { type ManageDeps } from "../src/console/actions.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import { saveDeliveryState } from "../src/delivery-state.ts";
-import type { Forge, ForgeComment, ForgeIssue } from "../src/forge.ts";
+import type { Forge, ForgeComment, ForgeIssue, IssueState } from "../src/forge.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
@@ -82,6 +82,9 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
       const ls = labelsByIssue.get(Number(id));
       if (ls !== undefined) labelsByIssue.set(Number(id), ls.filter((l) => l !== label));
     },
+    // 恢复路由先确认议题存在且打开（#1057 评审意见 8）：演示里的议题都当打开。 / The resume route first confirms
+    // the issue exists and is open (review note 8 on #1057): every demo issue counts as open.
+    issueState: (): IssueState => "open",
     viewerLogin: (): string => HOST_LOGIN,
   } as unknown as Forge;
   return { forge, calls };
@@ -143,12 +146,12 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
  * agentLogin the agent login, refresh wired to the panel). The caller seeds with seedConsoleDemo, starts with
  * startConsole and closes the panel and the server.
  */
-export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoState; refresh(): void; close(): void }; decide: DecideDeps } => {
+export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoState; refresh(): void; close(): void }; manage: ManageDeps } => {
   const { forge } = makeForge({ comments: commentsFor(), echo: true });
   const todo = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
   todo.refresh();
-  const decide: DecideDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh() };
-  return { forge, todo, decide };
+  const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh() };
+  return { forge, todo, manage };
 };
 
 // —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] ——
@@ -173,8 +176,8 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
   // 夹具全部写进临时 root，不碰仓库自己的 .sandcastle。 / All fixtures go into the temp root, never the repo's own .sandcastle.
   const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
   seedConsoleDemo(root, { stale: args.includes("--stale") });
-  const { todo, decide } = demoDeps(root);
-  const console_ = await startConsole({ root, port, todo, decide, maxParallel: 2 });
+  const { todo, manage } = demoDeps(root);
+  const console_ = await startConsole({ root, port, todo, manage, maxParallel: 2 });
   // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
   // token and is handed out only through this file; with --port 0 it names the port actually bound.
   writeFileSync(urlFile, `${console_.url}\n`);

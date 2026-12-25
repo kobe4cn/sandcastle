@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startConsole } from "../src/console/server.ts";
-import type { DecideDeps } from "../src/console/actions.ts";
+import type { ManageDeps } from "../src/console/actions.ts";
 import type { TodoState } from "../src/console/todo-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
@@ -54,8 +54,8 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（todo / decide / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / decide / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; decide?: DecideDeps; maxParallel?: number }) => {
+/** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -124,8 +124,8 @@ describe("控制台演示启动器（#1062）", () => {
   it("演示夹具与依赖（验收标准 1）：seedConsoleDemo + demoDeps 起的服务首帧 controller 在线、maxParallel 透传、待办含那条 stuck 议题，队列 / 用量 / 限额面板各有夹具数据", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
-    const { todo, decide } = demoDeps(root);
-    const c = await started({ root, todo, decide, maxParallel: 2 });
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
     const cookie = await cookieFor(c);
     const snap = await firstFrame(c, cookie);
     expect(snap.controller).toBe("online");
@@ -140,8 +140,8 @@ describe("控制台演示启动器（#1062）", () => {
   it("--stale（验收标准 1）：过期租约的首帧 controller 为 offline，页面仍带离线横幅元素（HTML 里始终 hidden，亮不亮由脚本按快照决定）", async () => {
     const root = tempDir();
     seedConsoleDemo(root, { stale: true });
-    const { todo, decide } = demoDeps(root);
-    const c = await started({ root, todo, decide, maxParallel: 2 });
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
     const cookie = await cookieFor(c);
     const page = await rawApi(c.port, "/", { cookie });
     expect(page.status).toBe(200);
@@ -154,12 +154,12 @@ describe("控制台演示启动器（#1062）", () => {
   it("决定打到 stdout（验收标准 1）：页面上提交 choice=B 后，假 forge 的调用以 fake-forge 行打到 stdout——评论正文、依次摘 stuck / ready-for-human，从不 addLabel", async () => {
     const root = tempDir();
     seedConsoleDemo(root);
-    const { todo, decide } = demoDeps(root);
+    const { todo, manage } = demoDeps(root);
     const logs: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
       logs.push(a.map(String).join(" "));
     });
-    const c = await started({ root, todo, decide, maxParallel: 2 });
+    const c = await started({ root, todo, manage, maxParallel: 2 });
     const cookie = await cookieFor(c);
     // 弹窗的选项来自那条可信卡住评论：A、B。 / The popup's options come from the trusted stuck comment: A and B.
     const stuckRaw = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });

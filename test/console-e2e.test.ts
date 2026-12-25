@@ -20,7 +20,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ACTION_LOG_FILE, type DecideDeps } from "../src/console/actions.ts";
+import { ACTION_LOG_FILE, type ManageDeps } from "../src/console/actions.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
@@ -49,8 +49,8 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（todo / decide / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / decide / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; decide?: DecideDeps; maxParallel?: number }) => {
+/** 起一个随机端口的服务（todo / manage / maxParallel 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel all passed by hand — ui() stays out of it), registered for teardown. */
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -143,8 +143,8 @@ describe("控制台场景走通 e2e（#1009）", () => {
     const { forge } = makeForge({ comments: commentsFor() });
     const panel = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
     panel.refresh();
-    const decide: DecideDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => panel.refresh() };
-    const c = await started({ root, todo: panel, decide, maxParallel: 3 });
+    const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => panel.refresh() };
+    const c = await started({ root, todo: panel, manage, maxParallel: 3 });
     // ?token= 先换 cookie（302），页面 GET 的 Host 头指向本机端口（DNS rebinding 防线在门内）。 / ?token= swaps for
     // the cookie first (302); the page GET's Host header names this local port (the DNS-rebinding guard inside).
     const cookie = await cookieFor(c);
@@ -197,8 +197,8 @@ describe("控制台场景走通 e2e（#1009）", () => {
     const { forge, calls } = makeForge({ comments: commentsFor() });
     const panel = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
     panel.refresh();
-    const decide: DecideDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => panel.refresh() };
-    const c = await started({ root, todo: panel, decide });
+    const manage: ManageDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman, picked: DEFAULT_LABELS.picked }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => panel.refresh() };
+    const c = await started({ root, todo: panel, manage });
     const cookie = await cookieFor(c);
     // 决定前：首帧里这条 stuck 待办在场。 / Before the decision: the stuck item is in the first frame.
     const before = await firstFrame(c, cookie);
