@@ -207,6 +207,30 @@ describe("控制台演示启动器（#1062）", () => {
     todo.close();
   });
 
+  // —— #1033 浏览器验收（坏行跳过）：四份趋势输入各夹一行坏 JSON 和一行字段类型不对的行，交付历史夹一份坏文件；
+  // 上一条用例的数字原样不变，说明坏行都被跳过、接口照常回 200。
+  // —— #1033 browser check (broken lines skipped): each of the trend inputs carries one broken-JSON line and one
+  // wrong-typed line, the delivery history one broken file; the previous case's numbers stay as they are, so every
+  // broken line is skipped and the route still answers 200.
+  it("趋势夹具坏行（#1033 浏览器验收）：merges / events / console-actions 各有坏 JSON 行与类型不对的行，交付历史有坏文件", () => {
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const bad = (rel: string): string[] =>
+      readFileSync(join(root, rel), "utf8").split("\n").filter((l) => {
+        if (l.trim() === "") return false;
+        try {
+          JSON.parse(l);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+    for (const f of [".sandcastle/logs/merges.jsonl", ".sandcastle/logs/events.jsonl", ".sandcastle/logs/console-actions.jsonl"]) expect(bad(f).length, f).toBeGreaterThan(0);
+    expect(readFileSync(join(root, ".sandcastle/logs/merges.jsonl"), "utf8")).toContain('"issue":901');
+    expect(readFileSync(join(root, ".sandcastle/logs/console-actions.jsonl"), "utf8")).toContain('"ok":"true"');
+    expect(existsSync(join(root, ".sandcastle/logs/deliveries/901/broken.json"))).toBe(true);
+  });
+
   it("--stale（验收标准 1）：过期租约的首帧 controller 为 offline，页面仍带离线横幅元素（HTML 里始终 hidden，亮不亮由脚本按快照决定）", async () => {
     const root = tempDir();
     seedConsoleDemo(root, { stale: true });

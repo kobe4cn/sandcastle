@@ -243,8 +243,15 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
     }
   }
   mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
-  const lines = (rows: unknown[]): string => rows.map((r) => `${JSON.stringify(r)}\n`).join("");
-  writeFileSync(join(root, MERGES_FILE), lines(runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) }))));
+  // 每份 jsonl 末尾夹一行坏 JSON（截断）和一行字段类型不对的行，交付历史夹一份坏文件：读侧逐行跳过，
+  // 浏览器里 /api/trends 照常回 200、数字与没有坏行时一样（#1033 浏览器验收「坏行跳过」）。
+  // / Each jsonl ends with a broken-JSON (truncated) line and a wrong-typed line, the delivery history carries one
+  // broken file: the readers skip them line by line, so /api/trends in the browser still answers 200 with the same
+  // numbers as without them (#1033 browser check "broken lines skipped").
+  const BROKEN = '{"issue":"999","at":"坏行 / broken line\n';
+  const lines = (rows: unknown[], wrongTyped: unknown): string => `${rows.map((r) => `${JSON.stringify(r)}\n`).join("")}${BROKEN}${JSON.stringify(wrongTyped)}\n`;
+  writeFileSync(join(root, DELIVERIES_DIR, "901", "broken.json"), '{"issue":"901","delivery":');
+  writeFileSync(join(root, MERGES_FILE), lines(runs.map(([issue, , merged]) => ({ issue, pr: String(Number(issue) + 200), at: iso(merged) })), { issue: 901, pr: "1101", at: iso(1) }));
   const events: FailureEvent[] = [
     // 当前窗：门槛（901 第一次尝试）、审查、限额、断连、其他两条（stuck 与 leftForHuman 各一，算人工介入）。
     // / Current window: gate (901's first attempt), review, limit, transient, two others (one stuck, one leftForHuman — interventions).
@@ -258,13 +265,13 @@ export const writeTrendFiles = (root: string, at = Date.now()): void => {
     { at: iso(249), issue: "904", delivery: did.get("904"), attempt: 1, phase: "gate", class: "code", reason: "测试不过 / tests failed" },
     { at: iso(260), issue: "906", phase: "implement", class: "code", reason: "要人拍板 / needs a human", notify: "stuck" },
   ];
-  writeFileSync(join(root, EVENTS_FILE), lines(events));
+  writeFileSync(join(root, EVENTS_FILE), lines(events, { at: 12345, issue: "901", phase: "gate", class: "code", reason: "类型不对 / wrong type" }));
   // 控制台动作：只有 decide 且成功的那行算介入；失败的 decide 与 resume 不算。 / Console actions: only the successful decide counts; the failed decide and the resume don't.
   writeFileSync(join(root, ACTION_LOG_FILE), lines([
     { at: iso(20), action: "decide", target: ISSUE, ok: true, message: "choice A" },
     { at: iso(21), action: "decide", target: ISSUE, ok: false, message: "409" },
     { at: iso(22), action: "resume", target: "958", ok: true, message: "resumed" },
-  ]));
+  ], { at: iso(23), action: "decide", target: ISSUE, ok: "true", message: "类型不对 / wrong type" }));
 };
 
 // —— 通知目标的演示夹具（#1060）：设置页「通知」卡片的只读展示素材。generic 一行的 URL 写进临时 .env（页面上
