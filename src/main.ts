@@ -252,13 +252,14 @@ const issueListCache = createIssueListCache();
 const forge = invalidatingForge(redactingForge(project.forge, redactKnown), () => issueListCache.clear());
 /**
  * 主动通知（可选 webhook，notify.ts）：没配 URL 时是空操作；发送失败只警告、不阻塞。URL 是凭据，不进日志；
- * 消息里的 reason 先过脱敏（可能带命令输出）。策略包装器（notify-policy.ts，#1011）套在脱敏之外：分级拦掉信息级
- * （exited 不再推送）、同议题同类事件 1 小时去重、limited 按模型档案去重（清除后才再推）、stuck / prAwaitingMerge
- * 超时未处理再催；去重状态落在 .sandcastle/logs/notify-state.json，重启不丢，进状态和进 webhook 的文本都已是脱敏后的。
- * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output). The policy wrapper (notify-policy.ts, #1011) sits outside redaction: grading drops info-level events (exited is no longer pushed), the same event on the same ticket dedupes for an hour, limited dedupes per model profile (pushing again only after a clear), and stuck / prAwaitingMerge remind when overdue and unhandled; the dedup state persists in .sandcastle/logs/notify-state.json and survives restarts, and everything reaching the state or the webhook is already redacted.
+ * 消息里的 reason 先过脱敏（可能带命令输出）。策略包装器（notify-policy.ts，#1011）在入口再脱敏一次才做分级 /
+ * 去重 / 催办判定：分级拦掉信息级（exited 不再推送）、同议题同类事件 1 小时去重、limited 按模型档案去重（清除后
+ * 才再推）、stuck / prAwaitingMerge 超时未处理再催；去重状态落在 .sandcastle/logs/notify-state.json，重启不丢，
+ * 进状态和进 webhook 的文本都是脱敏后的。
+ * Proactive notifications (optional webhook, notify.ts): a no-op without a URL; failed sends only warn without blocking. The URL is a credential and never goes to logs; the message's reason passes redaction first (it may carry command output). The policy wrapper (notify-policy.ts, #1011) redacts once more at its entry before the grading / dedup / reminder decisions: grading drops info-level events (exited is no longer pushed), the same event on the same ticket dedupes for an hour, limited dedupes per model profile (pushing again only after a clear), and stuck / prAwaitingMerge remind when overdue and unhandled; the dedup state persists in .sandcastle/logs/notify-state.json and survives restarts, and everything reaching the state or the webhook is redacted.
  */
 const notifyInner = createNotifier({ url: notifyUrl, language: project.language, warn: console.warn });
-const notifier = policyNotifier(redactingNotifier(notifyInner, redactKnown), { now: Date.now, root: process.cwd(), cfg: project.notify });
+const notifier = policyNotifier(redactingNotifier(notifyInner, redactKnown), { now: Date.now, root: process.cwd(), cfg: project.notify, redact: redactKnown });
 // 范围（#370、ADR 0014）：命令行 --scope（cli 写进进程环境变量）在前、.sandcastle/.env 的 SANDCASTLE_SCOPE 在后。
 // required 打开而没设范围时拒绝启动；设了就在启动日志第一行写明这次只处理哪些议题；没设时行为不变。
 // Scope (#370, ADR 0014): --scope from the command line (cli writes it into the process env) first, then .sandcastle/.env's

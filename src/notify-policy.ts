@@ -11,7 +11,8 @@
 //     当仍未处理——催办间隔本身就是 24 小时，误判的代价封顶。
 // 状态（去重时刻、已推档案、催办跟踪、最近发出的通知）落在 .sandcastle/logs/notify-state.json：包装器每次都从
 // 文件重读再写回，控制进程重启后不丢；文件缺失或坏 JSON 按空状态处理，照常推送（不能因此吞掉需要动作级的通知）。
-// 包装器套在 redactingNotifier 之外，写进状态（催办原文、recent）的文本都是已脱敏的。判定全是纯函数，main.ts 只编排。
+// 包装器在入口先用 deps.redact（main.ts 传 redactKnown）把 reason / action / url 脱敏再判定、再落盘——写进状态
+// （催办原文、recent）和转给 webhook 的文本都是已脱敏的。判定全是纯函数，main.ts 只编排。
 // Notification grading, dedup and reminders (#1011, parent #971's B-1; ADR 0020, GLOSSARY's "notification levels"): a
 // policy wrapper (policyNotifier) sits around main.ts's notifier so every notification passes through it before the webhook:
 //   · Grading: three levels — action / remind / info; info-level events are no longer pushed (exited lands here) except
@@ -31,8 +32,9 @@
 // The state (dedup times, pushed profiles, reminder tracking, recently sent notifications) lives in
 // .sandcastle/logs/notify-state.json: the wrapper rereads the file and writes it back on every call, so a control-process
 // restart loses nothing; a missing file or broken JSON counts as empty and pushing continues (an action-level notification
-// must never be swallowed over it). The wrapper sits outside redactingNotifier, so anything written into the state
-// (reminder texts, recent) is already redacted. All decisions are pure functions; main.ts only orchestrates.
+// must never be swallowed over it). The wrapper redacts reason / action / url at its entry via deps.redact (main.ts passes
+// redactKnown) before judging and persisting — everything written into the state (reminder texts, recent) and handed to the
+// webhook is already redacted. All decisions are pure functions; main.ts only orchestrates.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -238,7 +240,8 @@ const dedupeKey = (e: Pick<Notification, "event" | "issue">): string => (e.issue
  * dropped from the pushed lists first; info level lets only digest and test through; a limited event with profiles
  * dedupes per profile (limits is the set of profile names currently in the limits table, read by the wrapper via
  * readLimits and passed in — decide does no IO itself); everything else dedupes by event + issue over one hour.
- * A sent stuck / prAwaitingMerge records a reminder entry; a sent notification enters recent (redacted, capped).
+ * A sent stuck / prAwaitingMerge records a reminder entry; a sent notification enters recent (capped — the text is what
+ * the caller passed, and policyNotifier redacts at its entry before calling this).
  */
 export function decide(state: NotifyState, e: Notification, now: number, cfg: NotifyThresholds, limits: ReadonlySet<string>): { send: boolean; state: NotifyState } {
   const s: NotifyState = { lastSent: { ...state.lastSent }, limitedProfiles: { ...state.limitedProfiles }, reminders: { ...state.reminders }, recent: [...state.recent] };
@@ -322,20 +325,27 @@ export function dueReminders(state: NotifyState, now: number, cfg: NotifyThresho
 }
 
 /**
- * 策略包装器：每条通知读一次状态 → decide → 写回状态 → 放行的交给内层发送器。状态读不回（缺文件、坏 JSON）按空
- * 状态处理、照常推送；写不进去 writeNotifyState 自己只警告。当前限额里的档案名集合每次现读 readLimits（#634：文件
- * 是真相源，CLI 的 `sandpipe limits clear` 一分钟内被感知）。
+ * 策略包装器：每条通知读一次状态 → decide → 写回状态 → 放行的交给内层发送器。入口先用 deps.redact 把 reason /
+ * action / url 脱敏再判定、再落盘（评审 #1021 打回：包装器套在 redactingNotifier 之外，decide 看到的原文会原样
+ * 写进状态文件）——状态里的文本和转给内层的文本都是脱敏后的，main.ts 的 redactingNotifier 对后者再脱敏一次是幂
+ * 等的。状态读不回（缺文件、坏 JSON）按空状态处理、照常推送；写不进去 writeNotifyState 自己只警告。当前限额里的
+ * 档案名集合每次现读 readLimits（#634：文件是真相源，CLI 的 `sandpipe limits clear` 一分钟内被感知）。
  * The policy wrapper: per notification, read the state once → decide → write it back → hand the approved ones to the
- * inner notifier. A state that can't be read (missing file, broken JSON) counts as empty and pushing continues; a state
- * that can't be written only warns (writeNotifyState's own behaviour). The set of profile names currently limited is
- * reread via readLimits on every call (#634: the file is the truth, and the CLI's `sandpipe limits clear` is noticed
- * within a minute).
+ * inner notifier. The entry first redacts reason / action / url via deps.redact before judging and persisting (the
+ * #1021 review rejection: with the wrapper outside redactingNotifier, what decide saw landed in the state file
+ * verbatim) — the state's text and what goes to the inner notifier are both redacted, and main.ts's redactingNotifier
+ * redacting the latter again is idempotent. A state that can't be read (missing file, broken JSON) counts as empty and
+ * pushing continues; a state that can't be written only warns (writeNotifyState's own behaviour). The set of profile
+ * names currently limited is reread via readLimits on every call (#634: the file is the truth, and the CLI's
+ * `sandpipe limits clear` is noticed within a minute).
  */
-export function policyNotifier(inner: Notifier, deps: { now: () => number; root: string; cfg: NotifyThresholds; limitNames?: () => ReadonlySet<string> }): Notifier {
+export function policyNotifier(inner: Notifier, deps: { now: () => number; root: string; cfg: NotifyThresholds; limitNames?: () => ReadonlySet<string>; redact: (s: string) => string }): Notifier {
   const limitNames = deps.limitNames ?? (() => new Set(readLimits(deps.root).keys()));
+  const { redact } = deps;
   return async (e) => {
-    const r = decide(readNotifyState(deps.root), e, deps.now(), deps.cfg, limitNames());
+    const clean: Notification = { ...e, reason: redact(e.reason), ...(e.action !== undefined ? { action: redact(e.action) } : {}), ...(e.url !== undefined ? { url: redact(e.url) } : {}) };
+    const r = decide(readNotifyState(deps.root), clean, deps.now(), deps.cfg, limitNames());
     writeNotifyState(deps.root, r.state);
-    if (r.send) await inner(e);
+    if (r.send) await inner(clean);
   };
 }

@@ -1,7 +1,8 @@
 // 通知分级与去重催办（#1011，ADR 0020）：levelOf 的三级归类（15 个事件全表）、decide 的信息级拦截（exited 不推、
 // digest / test 照发）与 1 小时去重（同议题同类事件、运行级按事件、limited 按档案且清除后才再推）、催办跟踪的记入、
 // dueReminders 的催办窗口（stuck 4 小时、prAwaitingMerge 2 小时、之后每 24 小时、已处理就删）、policyNotifier 整链
-// （重启后从 notify-state.json 读回状态仍去重、坏 JSON 当空状态照常推送、recent 落盘、状态写失败不挡通知）。
+// （重启后从 notify-state.json 读回状态仍去重、坏 JSON 当空状态照常推送、recent 落盘、状态写失败不挡通知、入口
+// 先脱敏：已登记的密钥不进状态文件也不进内层）。
 // 时钟一律注入毫秒时间戳；root 用 mkdtempSync 临时目录；纯函数用例照 test/digest.test.ts 的「连调两次只发一次」
 // 与「到点判定」两组的写法。
 // Notification grading, dedup and reminders (#1011, ADR 0020): levelOf's three-way classification (all 15 events),
@@ -9,7 +10,8 @@
 // event, limited per profile with a re-push only after the clear), the reminder tracking decide records, dueReminders'
 // windows (stuck 4h, prAwaitingMerge 2h, then every 24h, handled entries dropped), and policyNotifier end to end (a new
 // wrapper still dedupes from notify-state.json after a restart, broken JSON counts as empty and pushing continues,
-// recent lands in the file, a failed state write never blocks the notification). Clocks are injected millisecond
+// recent lands in the file, a failed state write never blocks the notification, and the entry redacts first: a
+// registered secret reaches neither the state file nor the inner notifier). Clocks are injected millisecond
 // timestamps; root is a mkdtempSync temp dir; the pure cases follow the "two calls send once" and "due check" groups
 // in test/digest.test.ts.
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
@@ -28,6 +30,7 @@ import {
   readNotifyState,
   writeNotifyState,
 } from "../src/notify-policy.ts";
+import { redactKnown, registerSecret, resetSecretsForTest } from "../src/redact.ts";
 import type { Notification, Notifier, NotifyEvent } from "../src/notify.ts";
 
 const MIN = 60_000;
@@ -268,7 +271,7 @@ describe("policyNotifier", () => {
   /** 建一个记通知的包装器。 / A wrapper recording what it forwards. */
   const wrapped = (r: string, now: () => number, limitNames?: () => ReadonlySet<string>) => {
     const cap = capture();
-    policyNotifier(cap.inner, { now, root: r, cfg, limitNames })(stuck());
+    policyNotifier(cap.inner, { now, root: r, cfg, limitNames, redact: (s) => s })(stuck());
     return cap;
   };
 
@@ -286,7 +289,7 @@ describe("policyNotifier", () => {
   it("信息级 exited 不转发；状态文件照样落盘（验收标准 2、3）", () => {
     const r = root();
     const cap = capture();
-    policyNotifier(cap.inner, { now: () => T0, root: r, cfg })({ event: "exited", reason: "结束" });
+    policyNotifier(cap.inner, { now: () => T0, root: r, cfg, redact: (s) => s })({ event: "exited", reason: "结束" });
     expect(cap.sent).toHaveLength(0);
     expect(readNotifyState(r)).toEqual(empty);
   });
@@ -317,11 +320,27 @@ describe("policyNotifier", () => {
     expect(s.reminders["stuck#12"]).toMatchObject({ event: "stuck", issue: "12", at: T0, reminded: false });
   });
 
+  it("入口脱敏：reason / action / url 里已登记的密钥不进状态文件、也不进内层（评审 #1021 打回，验收标准 3）", () => {
+    resetSecretsForTest();
+    const secret = "sk-leaked-token-42";
+    registerSecret(secret);
+    const r = root();
+    const cap = capture();
+    void policyNotifier(cap.inner, { now: () => T0, root: r, cfg, redact: redactKnown })({ event: "stuck", issue: "12", url: `https://example.com/o/r/issues/12?t=${secret}`, reason: `gate 失败：${secret}`, action: `重跑：${secret}` });
+    // 状态文件（reminders、recent）和转给内层的文本都不含密钥，落盘的是 *** 替换后的文本。
+    // Neither the state file (reminders, recent) nor the text handed to the inner notifier carries the secret; what lands is the *** substitution.
+    const s = readNotifyState(r);
+    expect(JSON.stringify(s)).not.toContain(secret);
+    expect(JSON.stringify(cap.sent)).not.toContain(secret);
+    expect(s.recent[0]).toMatchObject({ event: "stuck", issue: "12", reason: "gate 失败：***", action: "重跑：***", url: "https://example.com/o/r/issues/12?t=***" });
+    expect(s.reminders["stuck#12"]).toMatchObject({ reason: "gate 失败：***", action: "重跑：***" });
+  });
+
   it("limited 按档案去重走同一包装器：limitNames 现读，档案清除后再推（验收标准 1）", () => {
     const r = root();
     let limits = new Set(["opus"]);
     const cap = capture();
-    const send = (now: number) => policyNotifier(cap.inner, { now: () => now, root: r, cfg, limitNames: () => limits })({ event: "limited", issue: "12", reason: "r", profiles: ["opus"] });
+    const send = (now: number) => policyNotifier(cap.inner, { now: () => now, root: r, cfg, limitNames: () => limits, redact: (s) => s })({ event: "limited", issue: "12", reason: "r", profiles: ["opus"] });
     void send(T0);
     void send(T0 + MIN);
     expect(cap.sent).toHaveLength(1);
