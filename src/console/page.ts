@@ -326,9 +326,9 @@ an aria-label and their own data table. -->
 <section class="card" id="tr-daily-card">
 <div class="card-head"><h2>${label("每日产出", "Daily output")}</h2>
 <div class="seg-ctl" id="tr-range" role="radiogroup" aria-label="${label("时间范围", "Time range")}">
-<button type="button" role="radio" aria-checked="false" data-days="7" id="tr-d7">${label("7 天", "7 days")}</button>
-<button type="button" role="radio" aria-checked="true" data-days="30" id="tr-d30">${label("30 天", "30 days")}</button>
-<button type="button" role="radio" aria-checked="false" data-days="90" id="tr-d90">${label("90 天", "90 days")}</button>
+<button type="button" role="radio" aria-checked="false" data-days="7" tabindex="-1" id="tr-d7">${label("7 天", "7 days")}</button>
+<button type="button" role="radio" aria-checked="true" data-days="30" tabindex="0" id="tr-d30">${label("30 天", "30 days")}</button>
+<button type="button" role="radio" aria-checked="false" data-days="90" tabindex="-1" id="tr-d90">${label("90 天", "90 days")}</button>
 </div>
 </div>
 <div class="card-body" id="tr-daily-body">
@@ -4566,6 +4566,13 @@ function trCard(L, c, days) {
     if (c.better) de.className = "kpi-delta trend-up";
     else de.className = "kpi-delta trend-down";
     de.appendChild(icon(c.better ? "i-up" : "i-down"));
+    // 箭头是 aria-hidden 的装饰，读屏用户听不到好坏：补一段 sr-only 的「变好 / 变差」。
+    // / The arrow is an aria-hidden decoration screen readers never announce: back it with an sr-only
+    // "better / worse" word.
+    var sr = document.createElement("span");
+    sr.className = "sr-only";
+    sr.textContent = c.better ? L.better : L.worse;
+    de.appendChild(sr);
     de.appendChild(document.createTextNode(" " + dtext + " " + L.ctx.split("{n}").join(String(days))));
   }
   var host = document.getElementById("tr-spark-" + key);
@@ -4831,6 +4838,27 @@ function loadTrends(days) {
     trBusy(false);
   });
 }
+// 分段控件的方向键（#1095）：radiogroup 声明了却没配键盘，左右键在三档间循环，焦点跟到新档（roving
+// tabindex，非选中档 tabindex=-1）并按新档重拉；其余键不拦。 / The segmented control's arrow keys (#1095):
+// the radiogroup was declared without any keyboard support — left / right cycle across the three ranges,
+// focus follows the new segment (roving tabindex, unselected ones at -1) and the new range refetches; other
+// keys pass through untouched.
+function trRangeKey(e) {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault();
+  var btns = document.querySelectorAll("#tr-range button");
+  var cur = -1;
+  for (var i = 0; i < btns.length; i++) {
+    if (btns[i].getAttribute("aria-checked") === "true") {
+      cur = i;
+      break;
+    }
+  }
+  if (cur < 0) return;
+  var nb = btns[(cur + (e.key === "ArrowRight" ? 1 : btns.length - 1)) % btns.length];
+  nb.focus();
+  loadTrends(parseInt(nb.getAttribute("data-days"), 10));
+}
 // t0 是 loadTrends 在 fetch 前取的 performance.now()：空状态填完或两图与数据表都插入之后才算耗时写进
 // data-render-ms（页面侧「1 秒出图」测量，从请求到出图）。ResizeObserver 重画传 null，不覆盖首帧测量值。
 // / t0 is the performance.now() loadTrends took before the fetch: the elapsed time is taken and written to
@@ -4923,6 +4951,7 @@ if (typeof ResizeObserver !== "undefined" && trRO === null) {
       loadTrends(parseInt(this.getAttribute("data-days"), 10));
     });
   }
+  document.getElementById("tr-range").addEventListener("keydown", trRangeKey);
 })();
 // 建一个 16px 图标：use 的 href 全是页面里写死的 #i-* 常量，不拼任何数据。 / Builds a 16px icon: the use's href
 // is always one of the page's own #i-* constants, no data is ever concatenated in.
@@ -5002,14 +5031,16 @@ function focusedRowKey() {
   return a && a.getAttribute ? a.getAttribute("data-row-key") : null;
 }
 // 重绘后在当前可见路由里按键相等找回那一行再 focus；找不到就不动。遍历 + getAttribute 比较，键（含不可信的
-// 议题 / 交付号）不进 querySelector。 / After the redraw, find the row with an equal key in the visible route and
+// 议题 / 交付号）不进 querySelector。选择器排除 [role=radio]：趋势页分段控件 roving 之后选中档也带
+// tabindex=0，不是「行」。 / After the redraw, find the row with an equal key in the visible route and
 // refocus it; leave things be if it's gone. Walk + getAttribute comparison: the key (untrusted numbers included)
-// never enters querySelector.
+// never enters querySelector. The selector skips [role=radio]: once the trends segmented control went roving,
+// its selected segment carries tabindex=0 too and is not a "row".
 function restoreRowFocus(key) {
   if (key === null) return;
   var root = document.getElementById(visibleRoute);
   if (!root) return;
-  var rows = root.querySelectorAll("[tabindex=\\"0\\"]");
+  var rows = root.querySelectorAll("[tabindex=\\"0\\"]:not([role=radio])");
   for (var i = 0; i < rows.length; i++) {
     if (rows[i].getAttribute("data-row-key") === key) {
       if (document.activeElement !== rows[i]) rows[i].focus();
@@ -5044,13 +5075,16 @@ function show(snap) {
 // confirm dialog, #685): its copy comes from a server-supplied hidden span too.
 document.getElementById("clear-all").textContent = ACT.clearAll;
 document.getElementById("clear-all").onclick = function () { action("/api/limits/clear", ACT.confirmClearAll); };
-// j / k 在当前可见路由的行间移动焦点（§6）：没有焦点时 j 到第一行、k 到最后一行，到头停住。 / j / k move the
-// focus across the visible route's rows (§6): with nothing focused j lands on the first row and k on the last;
-// they stop at the ends.
+// j / k 在当前可见路由的行间移动焦点（§6）：没有焦点时 j 到第一行、k 到最后一行，到头停住。选择器排除
+// [role=radio]（#1095）：趋势页分段控件 roving 之后选中档也带 tabindex=0，j / k 只在行间走、分段控件靠
+// Tab 与方向键。 / j / k move the focus across the visible route's rows (§6): with nothing focused j lands on
+// the first row and k on the last; they stop at the ends. The selector skips [role=radio] (#1095): after the
+// trends segmented control went roving its selected segment also carries tabindex=0 — j / k walk rows only,
+// the segmented control is driven by Tab and the arrow keys.
 function moveFocus(dir) {
   var root = document.getElementById(visibleRoute);
   if (!root) return;
-  var rows = root.querySelectorAll("[tabindex=\\"0\\"]");
+  var rows = root.querySelectorAll("[tabindex=\\"0\\"]:not([role=radio])");
   if (rows.length === 0) return;
   var cur = -1;
   for (var i = 0; i < rows.length; i++) {

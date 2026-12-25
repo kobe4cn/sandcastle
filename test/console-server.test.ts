@@ -1369,7 +1369,10 @@ describe("startConsole", () => {
     expect(page).toContain("function moveFocus(dir)");
     expect(page).toContain("var visibleRoute =");
     expect(page).toContain('setAttribute("tabindex", "0")');
-    expect(page).toContain('querySelectorAll("[tabindex=\\"0\\"]")');
+    // j / k 的行选择器排除 [role=radio]（#1095）：趋势页分段控件 roving 之后选中档也带 tabindex=0，
+    // 不能被当成「行」。 / The j / k row selector excludes [role=radio] (#1095): after the trends segmented
+    // control went roving, its selected segment also carries tabindex=0 and must not read as a "row".
+    expect(page).toContain('querySelectorAll("[tabindex=\\"0\\"]:not([role=radio])")');
     // 行的 Enter 只在焦点就在行本身时执行主动作：行内按钮 / 链接冒上来的 Enter 留给它们自己。 / A row's Enter
     // runs the primary action only when the row itself has focus: an Enter bubbling up from a button or link inside
     // the row is left to that control.
@@ -2129,6 +2132,108 @@ describe("startConsole", () => {
     expect(page).toContain('<p class="tr-loading" id="tr-loading-note" role="status" hidden></p>');
     expect(page).toContain('<span id="tr-loading" hidden>');
     expect(page.indexOf('id="tr-loading-note"')).toBeLessThan(page.indexOf('id="tr-daily-body"'));
+  });
+
+  it("趋势页分段控件方向键循环切换且只有选中档 tabindex=0（#1095 验收标准 3）", () => {
+    const page = consolePage();
+    // 骨架：30 档 tabindex=0、其余两档 -1（roving tabindex），keydown 接在 radiogroup 上。
+    // / Skeleton: the 30-day button holds tabindex=0 and the other two -1 (roving tabindex), keydown wired
+    // on the radiogroup.
+    expect(page).toContain('data-days="30" tabindex="0"');
+    expect(page).toContain('data-days="7" tabindex="-1"');
+    expect(page).toContain('data-days="90" tabindex="-1"');
+    expect(page).toContain('addEventListener("keydown", trRangeKey)');
+    // trRangeKey 抠出来真跑（document / loadTrends 打桩）：ArrowRight 7→30→90→7 循环、ArrowLeft 反向，
+    // 焦点跟到新档、preventDefault、按新档重拉；其余键不拦不拉。 / trRangeKey lifted out and actually run
+    // (document / loadTrends stubbed): ArrowRight cycles 7→30→90→7 and ArrowLeft the other way, focus
+    // lands on the new segment with preventDefault and the new range refetches; other keys pass through.
+    const s = page.indexOf("function trRangeKey(");
+    expect(s).toBeGreaterThan(0);
+    const mkBtn = (days: string, checked: string) => ({
+      days,
+      checked,
+      focused: 0,
+      attrs: {} as Record<string, string>,
+      getAttribute(k: string) { return k === "data-days" ? this.days : (k === "aria-checked" ? this.checked : this.attrs[k]); },
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+      focus() { this.focused += 1; },
+    });
+    const btns = [mkBtn("7", "false"), mkBtn("30", "true"), mkBtn("90", "false")];
+    const fetched: number[] = [];
+    const doc = { querySelectorAll: () => btns };
+    // 打桩的 loadTrends 按真函数的口径同步 aria-checked（roving 的起点是选中档）。 / The stubbed loadTrends
+    // mirrors the real one's aria-checked sync (roving starts from the selected segment).
+    const loadTrends = (d: number) => {
+      fetched.push(d);
+      for (const b of btns) b.checked = b.days === String(d) ? "true" : "false";
+    };
+    const trRangeKey = new Function("document", "loadTrends", page.slice(s, page.indexOf("\n}", s) + 3) + "return trRangeKey;")(doc, loadTrends) as (e: { key: string; preventDefault: () => void }) => void;
+    let prevented = 0;
+    const key = (k: string) => trRangeKey({ key: k, preventDefault: () => { prevented += 1; } });
+    key("ArrowRight"); // 30 → 90
+    expect(btns[2].focused).toBe(1);
+    expect(fetched).toEqual([90]);
+    expect(prevented).toBe(1);
+    key("ArrowRight"); // 90 → 7（循环回头 / wraps around）
+    expect(btns[0].focused).toBe(1);
+    expect(fetched).toEqual([90, 7]);
+    key("ArrowRight"); // 7 → 30
+    expect(fetched).toEqual([90, 7, 30]);
+    key("ArrowLeft"); // 30 → 7
+    expect(fetched).toEqual([90, 7, 30, 7]);
+    expect(btns[0].focused).toBe(2);
+    key("j");
+    key("ArrowUp");
+    expect(fetched).toEqual([90, 7, 30, 7]);
+    expect(prevented).toBe(4);
+  });
+
+  it("趋势页环比箭头旁带 sr-only 的变好/变差文字，better 为 null 时不加（#1095 验收标准 3）", () => {
+    const page = consolePage();
+    const s = page.indexOf("function trCard(");
+    expect(s).toBeGreaterThan(0);
+    // trCard 抠出来真跑（document 与绘图依赖打桩）：better=true/false 时环比里第三个子元素是 sr-only 的
+    // 「变好」/「变差」，better=null 时整个环比不加。 / trCard lifted out and actually run (document and the
+    // drawing deps stubbed): with better=true / false the delta's third child is the sr-only "better" /
+    // "worse" text; with better=null the delta stays empty.
+    const run = (better: boolean | null) => {
+      type DeltaEl = { textContent: string; className: string; kids: { className?: string; textContent?: string }[]; appendChild: (c: { className?: string; textContent?: string }) => void };
+      const els: Record<string, DeltaEl> = {};
+      const el = (id: string): DeltaEl => (els[id] = els[id] || {
+        textContent: "",
+        className: "",
+        kids: [],
+        appendChild(c) { this.kids.push(c); },
+      });
+      const doc = {
+        getElementById: (id: string) => el(id),
+        createElement: () => ({ className: "", textContent: "" }),
+        createTextNode: (t: string) => ({ textContent: t }),
+      };
+      const trCard = new Function("document", "trValue", "trDeltaText", "icon", "trSpark", page.slice(s, page.indexOf("\n}", s) + 3) + "return trCard;")(
+        doc,
+        () => ({ text: "5", unit: "" }),
+        () => "+2",
+        (n: string) => ({ icon: n }),
+        () => ({}),
+      ) as (L: Record<string, string>, c: { key: string; value: number; prev: number; better: boolean | null; spark: number[] }, days: number) => void;
+      trCard({ ctx: "vs previous {n} days", better: "变好", worse: "变差" }, { key: "merged", value: 5, prev: 3, better, spark: [] }, 30);
+      return el("tr-delta-merged");
+    };
+    const up = run(true);
+    expect(up.className).toBe("kpi-delta trend-up");
+    expect(up.kids).toHaveLength(3);
+    // 顺序：箭头、sr-only 的变好、数值与较前 N 天。 / Order: the arrow, the sr-only "better", then the
+    // amount and the vs-previous tail.
+    expect(up.kids[1].className).toBe("sr-only");
+    expect(up.kids[1].textContent).toBe("变好");
+    expect(up.kids[2].textContent).toContain("+2");
+    const down = run(false);
+    expect(down.className).toBe("kpi-delta trend-down");
+    expect(down.kids[1].className).toBe("sr-only");
+    expect(down.kids[1].textContent).toBe("变差");
+    const flat = run(null);
+    expect(flat.kids).toHaveLength(0);
   });
 
   it("趋势页失败原因图上方右侧有五类图例，trSpark 的孤立单点画成 r=1.5 的圆点（#1095 验收标准 2）", () => {
