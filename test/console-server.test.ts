@@ -848,6 +848,9 @@ describe("startConsole", () => {
     expect(page).not.toContain("toLocaleTimeString");
     expect(page).toContain('<span id="u-d" hidden>天</span>');
     expect(page).toContain("s.point ?");
+    // tickLabel 跨天带余下的小时（36 小时 →「1 天 12 小时」，不与 24 小时的「1 天」重复）。 / tickLabel keeps
+    // the remaining hours past a day (36 h → "1 d 12 h", never a duplicate of 24 h's "1 d").
+    expect(page).toContain('if (h > 0) return d + " " + UNITS.d + " " + h + " " + UNITS.h;');
     expect(page).not.toContain("font-size:10px");
     expect(page).not.toContain("font-size:11px");
   });

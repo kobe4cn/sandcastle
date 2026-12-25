@@ -1986,7 +1986,10 @@ function drawTimeline(num, tl) {
     var m = Math.round(ms / 60000);
     if (m <= 0) return "0 " + UNITS.m;
     var d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
-    if (d > 0) return d + " " + UNITS.d;
+    if (d > 0) {
+      if (h > 0) return d + " " + UNITS.d + " " + h + " " + UNITS.h;
+      return d + " " + UNITS.d;
+    }
     if (h > 0) return mm > 0 ? h + " " + UNITS.h + " " + mm + " " + UNITS.m : h + " " + UNITS.h;
     return mm + " " + UNITS.m;
   }
