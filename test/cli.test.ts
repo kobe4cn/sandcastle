@@ -1,9 +1,11 @@
 // 命令行入口：在项目外运行时只打一行提示，不打源码行和堆栈。
 // CLI entry: outside a project it prints a one-line message, not the source line and stack.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { type AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
@@ -61,6 +63,72 @@ describe("在项目外运行", () => {
     expect(r.stderr).toContain("SANDPIPE_DEBUG=1");
     expect(r.stderr).not.toMatch(/\n\s+at /);
   }, 30_000);
+});
+
+// crashed 通知认全部目标（#1043）：配置读得到就逐目标发；这条用 enforce 阻断（main.ts 顶层、任何 gh 调用之前
+// throw）制造一次崩溃，接收端只开本机 loopback，不连外网。配置读不到退回默认键由上面两个用例覆盖。
+// The crashed notification recognizes every target (#1043): with the config readable one notification goes out per
+// target; this case uses the enforce block (main.ts top level, thrown before any gh call) to stage a crash, and the
+// receiver is loopback only, never the outside network. The fallback when the config is unreadable is covered by the
+// two cases above.
+describe("crashed 通知认多目标", () => {
+  it("项目配置写了两个自定义目标：崩溃时每个各收到一条 event=crashed 的 POST，退出码 1（验收标准 2）", async () => {
+    const posts: { path: string; body: string }[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c: string) => (body += c));
+      req.on("end", () => {
+        posts.push({ path: req.url ?? "", body });
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+    const port = (server.address() as AddressInfo).port;
+    const root = mkdtempSync(join(tmpdir(), "sandpipe-cli-"));
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    // package.json 标 ESM：tsx 对没有它的目录按 CommonJS 转译 .ts 配置，@ai-hero/sandcastle 的 exports 映射只有
+    // import 条件，CJS 解析（require 条件）会 ERR_PACKAGE_PATH_NOT_EXPORTED；标了 ESM 配置才加载得起来。
+    // package.json marks ESM: tsx transpiles .ts configs in a directory without one as CommonJS, and @ai-hero/sandcastle's
+    // exports map only has an import condition, so the CJS route (the require condition) fails ERR_PACKAGE_PATH_NOT_EXPORTED;
+    // with ESM marked the config loads.
+    writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    // 最小可用配置（照 test/profile.test.ts 的写法）+ 自定义沙箱 + enforce 配了落实不了的 resources.cpus：
+    // main.ts 顶层阻断策略 throw，cli 的 crashed 出口把两个目标各发一条。
+    // A minimal usable config (following test/profile.test.ts) + a custom sandbox + enforce with an unhonorable
+    // resources.cpus: main.ts's top-level blocking policy throws and the cli's crashed exit sends one per target.
+    writeFileSync(
+      join(root, ".sandcastle", "sandcastle.config.ts"),
+      `import { defineProject } from ${JSON.stringify(resolve("src/profile.ts"))};
+export default defineProject({ sandbox: () => ({}) as never, install: { onSandboxReady: "x" }, isolation: { env: () => ({}) },
+  gate: { script: () => "true", testFile: /t/, typecheck: "true" },
+  runPolicy: { mode: "enforce", resources: { cpus: 1.5 } },
+  notify: { env: "SANDPIPE_NOTIFY_WEBHOOK", targets: [{ env: "CRASH_HOOK_A", format: "generic" }, { env: "CRASH_HOOK_B", format: "generic" }] } });`,
+    );
+    writeFileSync(join(root, ".sandcastle", ".env"), `CRASH_HOOK_A=http://127.0.0.1:${port}/hook-a\nCRASH_HOOK_B=http://127.0.0.1:${port}/hook-b\n`);
+    try {
+      // 异步 spawn（runCli 的 spawnSync 会阻塞本进程的事件循环，loopback 服务器没法收发，通知只能超时）。
+      // Async spawn (runCli's spawnSync blocks this process's event loop, so the loopback server can't serve and the
+      // notifications would only time out).
+      const r = await new Promise<{ status: number | null; stderr: string }>((ok) => {
+        const child = spawn(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, CLI, "run"], {
+          cwd: root,
+          env: { PATH: process.env.PATH, HOME: process.env.HOME, SANDPIPE_LANG: "en" },
+        });
+        let stderr = "";
+        child.stderr?.on("data", (c: Buffer) => (stderr += c.toString()));
+        child.on("exit", (code) => ok({ status: code, stderr }));
+      });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/^✗ /m);
+      // 两个路径各一条、事件都是 crashed；URL 不进错误输出。 / One per path, all crashed events; the URLs never reach error output.
+      expect(posts.map((p) => p.path).sort()).toEqual(["/hook-a", "/hook-b"]);
+      for (const p of posts) expect((JSON.parse(p.body) as { event: string }).event).toBe("crashed");
+      expect(r.stderr).not.toContain("hook-a");
+    } finally {
+      server.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 // 只读运维命令（S10b，#279）：在空临时目录（runCli 的默认 cwd）也要能跑——不连 forge、不加载项目配置，

@@ -1,21 +1,33 @@
 // 报告的凭据扫描（S11c，#288）：knownSecrets 汇集已知凭据的原值（键名 ∪ Claude 键 + webhook，短值跳过），
+// knownNotifySecrets 认全部通知目标的键（#1043，键经 readNotifyUrl 从 root 的 .env 读、照各自变量名报），
 // scanText 报行 / 列 / 键名，scanReport 在写文件前扫 HTML（原值与转义后的值）和被链接的文本文件；
 // 一切输出只有键名，没有值。
 // The report's credential scan (S11c, #288): knownSecrets gathers the known credential values (the key names ∪ the
-// Claude keys + the webhook, short values skipped), scanText reports line / col / key, and scanReport checks the HTML
-// (raw and escaped values) plus the linked text files before anything is written; every output carries key names only,
-// never values.
+// Claude keys + the webhook, short values skipped), knownNotifySecrets recognizes every push target's key (#1043, each
+// key read through readNotifyUrl from root's .env and reported under its own name), scanText reports line / col / key,
+// and scanReport checks the HTML (raw and escaped values) plus the linked text files before anything is written; every
+// output carries key names only, never values.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CLAUDE_CREDENTIALS } from "../src/models.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { escapeHtml } from "../src/report.ts";
-import { knownSecrets, scanReport, scanText } from "../src/report-scan.ts";
+import { knownNotifySecrets, knownSecrets, scanReport, scanText } from "../src/report-scan.ts";
 
 const TOKEN = "sk-test-FAKE-0123456789";
 const OTHER = "ghp-FAKE-abcdefgh1234";
 
+/** 临时项目根，用完删（knownNotifySecrets 从这里读 .sandcastle/.env）。 / A temp project root, removed when done (knownNotifySecrets reads .sandcastle/.env from here). */
+const dirs: string[] = [];
+
 beforeEach(resetSecretsForTest);
-afterEach(resetSecretsForTest);
+afterEach(() => {
+  resetSecretsForTest();
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  dirs.length = 0;
+});
 
 describe("scanText", () => {
   it("命中给出正确的行 / 列 / 键名：第一行与第二行都有，同值多键各报一条", () => {
@@ -45,6 +57,17 @@ describe("knownSecrets", () => {
       { key: CLAUDE_CREDENTIALS[0], value: TOKEN },
       { key: "SANDPIPE_NOTIFY_WEBHOOK", value: "https://hooks.example/hook-FAKE-0123456789" },
     ]);
+  });
+});
+
+describe("knownNotifySecrets（#1043）", () => {
+  it("keys 的每个键从 root 的 .sandcastle/.env 读值、照各自变量名报；没值的键不出现", () => {
+    const root = mkdtempSync(join(tmpdir(), "sc-scan-"));
+    dirs.push(root);
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    writeFileSync(join(root, ".sandcastle", ".env"), `MY_HOOK=https://hooks.example/scanFaKe123456\n`);
+    const secrets = knownNotifySecrets(root, ["MY_HOOK", "ABSENT_HOOK"]).filter((s) => s.key === "MY_HOOK" || s.key === "ABSENT_HOOK");
+    expect(secrets).toEqual([{ key: "MY_HOOK", value: "https://hooks.example/scanFaKe123456" }]);
   });
 });
 

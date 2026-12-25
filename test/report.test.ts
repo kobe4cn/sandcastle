@@ -298,6 +298,24 @@ describe("report", () => {
     expect(existsSync(outDir(root))).toBe(false);
   });
 
+  it("项目配置写了自定义目标键（#1043）：不注入 secrets，扫描也认 .env 里该键的值、按键名报、退出码 1、不写报告（验收标准 1）", async () => {
+    const root = tmp();
+    const d = "12-20261129040506";
+    stockAttempt(root, "12", d, 1);
+    saveState(root, state("12", d, 1));
+    file(root, join(".sandcastle", ".env"), "MY_HOOK=https://hooks.example.com/RePoRtFaKe123456\n");
+    file(root, join(".sandcastle", "logs", "sandcastle-issue-12-implement-12-1.log"), "pushed to https://hooks.example.com/RePoRtFaKe123456");
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await report(["12"], root, {
+      loadProject: async () => ({ notify: { env: "SANDPIPE_NOTIFY_WEBHOOK", targets: [{ env: "MY_HOOK", format: "generic", minLevel: "remind" }] } }),
+    });
+    expect(process.exitCode).toBe(1);
+    const lines = err.mock.calls.map((c) => String(c[0]));
+    expect(lines.some((l) => /sandcastle-issue-12-implement-12-1\.log:1:\d+ MY_HOOK/.test(l))).toBe(true);
+    for (const l of lines) expect(l).not.toContain("https://hooks.example.com/RePoRtFaKe123456");
+    expect(existsSync(outDir(root))).toBe(false);
+  });
+
   it("事件 reason 含原值、日志干净：报告照常生成、HTML 里被替换、末尾有扫描结果一节（键名 / 文件数 / 结论 / 两条说明）且不含值（验收标准 1、2）", async () => {
     const root = tmp();
     const d = "12-20261129040506";

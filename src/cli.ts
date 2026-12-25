@@ -3,6 +3,7 @@
 // sandpipe CLI entry (run in the target project's root). Usage is in help(). Terminal language starts from the environment (SANDPIPE_LANG / LANG) and follows the project once its config is loaded.
 import { t, termLanguage } from "./term.ts";
 import { scopeArg } from "./scope.ts";
+import type { NotifyTarget } from "./notify-targets.ts";
 
 const help = () =>
   t(
@@ -228,12 +229,13 @@ try {
   console.error(process.env.SANDPIPE_DEBUG ? e : `✗ ${e instanceof Error ? e.message : String(e)}`);
   if (!process.env.SANDPIPE_DEBUG) console.error(t("（设 SANDPIPE_DEBUG=1 看完整堆栈）", "(set SANDPIPE_DEBUG=1 for the full stack)"));
   // run 异常退出前发一条 crashed 通知（原因只取错误第一行；notify.ts 自带 10 秒上限、从不 reject，发不出去照常退出码 1）。
-  // 这条不重试（retry: false），总等待不因为重试变长、仍封顶 10 秒；cli 不加载项目配置，只认默认变量名，
-  // 自定义了 notify.env 的项目异常退出时收不到。
+  // 这条不重试（retry: false），总等待不因为重试变长、仍封顶 10 秒；目标按多目标推送认（#1043）：项目配置读得到就
+  // 逐目标发（各带自己的 format 和 env / secretEnv 变量），读不到退回默认变量名 SANDPIPE_NOTIFY_WEBHOOK 的单目标。
   // Send a crashed notification before an abnormal run exit (reason is the error's first line; notify.ts caps at 10 s
   // and never rejects; exit code stays 1 when it can't be sent). This one doesn't retry (retry: false), so the total
-  // wait doesn't grow and still caps at 10 s; the CLI loads no project config, so only the default variable name is
-  // recognized — projects that customized notify.env get no crash notification.
+  // wait doesn't grow and still caps at 10 s. Targets follow multi-target push (#1043): with the project config
+  // readable, one notification goes out per target (each with its own format and env / secretEnv variables); the single
+  // default-key target SANDPIPE_NOTIFY_WEBHOOK is the fallback when it isn't.
   if (cmd === "run") {
     try {
       const { createNotifier, readNotifyUrl } = await import("./notify.ts");
@@ -243,7 +245,33 @@ try {
       // 配置加载前就崩时 Set 为空，redactKnown 原样返回，不报错（cli 不额外读 .sandcastle/.env 补登记）。
       // The crashed notification passes redaction too (#237): the CLI shares the process and redact.ts's module state with main — values main registered take effect;
       // a crash before the config loaded finds an empty Set and redactKnown returns the text unchanged (the CLI doesn't read .sandcastle/.env to register more).
-      await redactingNotifier(createNotifier({ url: readNotifyUrl("SANDPIPE_NOTIFY_WEBHOOK"), language: termLanguage(), warn: console.warn, retry: false }), redactKnown)({ event: "crashed", reason });
+      // cli 平时不加载项目配置，异常出口这里尽力读一次（动态 import，理由同 ops.ts 的 loadProjectSoft：静态引入
+      // 会拉进 forges / podman provider）；读不到退回默认单目标。没配 URL 的目标 createNotifier 返回 no-op、自动跳过。
+      // The CLI normally loads no project config; this abnormal exit best-effort reads it once (dynamic import, same
+      // reasoning as ops.ts's loadProjectSoft: a static import pulls forges / the podman provider in); the default
+      // single target is the fallback when unreadable. A target with no URL gets a no-op notifier and is skipped.
+      let targets: NotifyTarget[] | undefined;
+      try {
+        targets = (await (await import("./profile.ts")).loadProject()).notify.targets;
+      } catch {
+        // 配置缺失或校验不过：走默认单目标。 / Missing or invalid config: the default single target.
+      }
+      const notification = { event: "crashed" as const, reason };
+      await Promise.allSettled(
+        (targets ?? [{ env: "SANDPIPE_NOTIFY_WEBHOOK", format: "generic" as const }]).map((tg) =>
+          redactingNotifier(
+            createNotifier({
+              url: readNotifyUrl(tg.env),
+              secret: tg.secretEnv === undefined ? undefined : readNotifyUrl(tg.secretEnv),
+              format: tg.format,
+              language: termLanguage(),
+              warn: console.warn,
+              retry: false,
+            }),
+            redactKnown,
+          )(notification),
+        ),
+      );
     } catch {
       // 通知本身出错不改变退出行为。 / A failure in the notification doesn't change how the process exits.
     }

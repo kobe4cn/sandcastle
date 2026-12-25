@@ -42,10 +42,19 @@ import { runLockPath } from "./lifecycle.ts";
 import { clockHHMM } from "./alerts.ts";
 import { collectMetrics, readMetricsSnapshot, type Metrics } from "./metrics.ts";
 import type { S3Config } from "./profile.ts";
+import type { NotifyTarget } from "./notify-targets.ts";
 import { t } from "./term.ts";
 
 /** summarize 的注入：hostname 覆盖本机名（readLease 和 leaseValid 都用它），machineId 覆盖本机标识（#483 的同机判断用），lease 覆盖租约探测（照 LeaseDeps），now 覆盖当前时刻（指标的 24 小时窗口和当天 token）。 / summarize's injections: hostname overrides this machine's name (both readLease and leaseValid see it), machineId the local machine identity (for #483's same-machine check), lease the lease probes (as LeaseDeps), now the clock (the metrics' 24-hour window and today's tokens). */
 export type OpsDeps = { lease?: LeaseDeps; machineId?: () => string | undefined; hostname?: string; now?: () => Date };
+
+/**
+ * 尽力读到的项目配置的形状：inspect 只要 artifacts.s3，report（#1043）还要 notify 的目标键（notifyEnvKeys）。
+ * 只声明用到的字段——测试注入的桩可以只给其中一部分。
+ * The shape of the best-effort project read: inspect only wants artifacts.s3, report (#1043) also wants notify's
+ * target keys (notifyEnvKeys). Only the used fields are declared — test-injected stubs may carry just part of it.
+ */
+export type SoftProject = { artifacts?: { s3?: S3Config }; notify?: { env: string; targets: NotifyTarget[] } };
 
 /**
  * inspect 的注入：loadProject 覆盖项目配置的读取（测试注入抛错版，避免读到本仓库的真实配置），run 覆盖 aws 命令
@@ -53,7 +62,7 @@ export type OpsDeps = { lease?: LeaseDeps; machineId?: () => string | undefined;
  * inspect's injections: loadProject overrides the project-config read (tests inject a throwing one so this repo's real
  * config is never read), run the aws command (s3Mirror's Runner).
  */
-export type InspectDeps = { loadProject?: () => Promise<{ artifacts?: { s3?: S3Config } }>; run?: Runner } & OpsDeps;
+export type InspectDeps = { loadProject?: () => Promise<SoftProject>; run?: Runner } & OpsDeps;
 
 /** 历史里一次尝试的一行：状态、属于这次尝试的失败事件、最后一条的类别。 / One attempt row of the history: the state, the failure events of this attempt, and the last one's class. */
 export type AttemptRow = {
@@ -309,24 +318,34 @@ export function runs(_args: readonly string[], root = process.cwd()): void {
 }
 
 /**
- * 尽力读项目配置里的 artifacts.s3（inspect / report 共用的软依赖）：loadProject 可注入；读不到（文件缺失、配置坏了）当没配、
- * 跳过补下载——不抛，调用方的其余行为不变。profile.ts 静态引入会把 forges / podman provider 一起拉进来
- * （违反只读命令不连 forge 的约定），只能在这里动态 import。
- * Best-effort read of artifacts.s3 from the project config (the soft dependency inspect / report share): loadProject is
- * injectable; an unreadable one (missing file, broken config) counts as unset and skips the backfill — never a throw,
- * the rest of the caller's behavior is unchanged. A static import of profile.ts pulls forges / the podman provider in
- * with it (against the read-only commands' no-forge convention), so it can only be imported dynamically here.
+ * 尽力读项目配置（#328 的软依赖，inspect / report 共用）：loadProject 可注入；读不到（文件缺失、配置坏了）返回
+ * undefined、不抛——调用方各自的软依赖行为（跳过补下载、扫描键退默认）自己接。profile.ts 静态引入会把
+ * forges / podman provider 一起拉进来（违反只读命令不连 forge 的约定），只能在这里动态 import。
+ * Best-effort project-config read (the soft dependency of #328, shared by inspect / report): loadProject is
+ * injectable; an unreadable one (missing file, broken config) returns undefined without throwing — each caller wires
+ * its own soft-dependency behavior on top (skipping the backfill, the scan keys falling back to the default). A static
+ * import of profile.ts pulls forges / the podman provider in with it (against the read-only commands' no-forge
+ * convention), so it can only be imported dynamically here.
  */
-export async function s3ConfigOf(root: string, deps: InspectDeps): Promise<S3Config | undefined> {
+export async function loadProjectSoft(root: string, deps: InspectDeps): Promise<SoftProject | undefined> {
   try {
-    const project = await (deps.loadProject ?? (async () => {
+    return await (deps.loadProject ?? (async () => {
       const p = await import("./profile.ts");
       return p.loadProject(p.configDir(root));
     }))();
-    return project.artifacts?.s3;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * 尽力读项目配置里的 artifacts.s3（inspect / report 共用的软依赖）：读不到当没配、跳过补下载——不抛，调用方的
+ * 其余行为不变。
+ * Best-effort read of artifacts.s3 from the project config (the soft dependency inspect / report share): an unreadable
+ * one counts as unset and skips the backfill — never a throw, the rest of the caller's behavior is unchanged.
+ */
+export async function s3ConfigOf(root: string, deps: InspectDeps): Promise<S3Config | undefined> {
+  return (await loadProjectSoft(root, deps))?.artifacts?.s3;
 }
 
 /**

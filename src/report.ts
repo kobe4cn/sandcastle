@@ -26,12 +26,11 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { s3Mirror } from "./artifact-mirror.ts";
 import { buildDeliveryIndex, type AttemptEntry, type DeliveryEntry, type DeliveryIndex, type IssueEntry } from "./delivery-index.ts";
 import { classText, type FailureEvent, reasonText } from "./events.ts";
-import { credentialUniverse, sandcastleEnv } from "./models.ts";
-import { readNotifyUrl } from "./notify.ts";
-import { s3ConfigOf, type InspectDeps } from "./ops.ts";
+import { notifyEnvKeys } from "./notify-targets.ts";
+import { loadProjectSoft, type InspectDeps } from "./ops.ts";
 import { checkReasonText } from "./artifacts.ts";
 import { redactKnown, redactSecrets } from "./redact.ts";
-import { knownSecrets, scanReport, type ScanSummary, type Secret } from "./report-scan.ts";
+import { knownNotifySecrets, scanReport, type ScanSummary, type Secret } from "./report-scan.ts";
 import { t, termLanguage } from "./term.ts";
 
 /** 报告目录（在 .sandcastle/logs/ 下：同层文件一样不提交；pruneLogs 只清一层的 .log，不动这里的 .html）。 / The reports directory (under .sandcastle/logs/: uncommitted like the files beside it; pruneLogs removes only one level of .log and leaves the .html here). */
@@ -253,20 +252,23 @@ ${body.join("\n")}
  * orphan 事件）只提示、退出码 0、不写文件；否则渲染 → 凭据扫描（#288：内嵌文本先脱敏，再用已知原值扫
  * HTML——原值和转义后的值——以及报告链接到的文本文件）→ 扫到原值逐处报「文件:行:列 键名」（值不回显）、
  * 以退出码 1 结束、不建目录不写文件；没扫到才带扫描结果渲染、建目录写文件、打印报告路径。已知原值的来源
- * 见 report-scan.ts（webhook 键写死 SANDPIPE_NOTIFY_WEBHOOK）。照 inspect 用 process.exitCode，不
- * process.exit。配了 `artifacts.s3` 时尽力读项目配置，建索引前把 S3 上有、本地缺的交付先补下载回来，再照常
- * 校验（照 inspect 的软依赖，读不到配置就跳过；不传议题号会列整个桶并全部拉回，下载失败只告警、该交付按缺失算）。
+ * 见 report-scan.ts（通知键认全部目标的键，#1043）。照 inspect 用 process.exitCode，不
+ * process.exit。项目配置尽力读一次、两处共用（#1043）：配了 `artifacts.s3` 时建索引前把 S3 上有、本地缺的交付
+ * 先补下载回来再照常校验（照 inspect 的软依赖，读不到配置就跳过；不传议题号会列整个桶并全部拉回，下载失败只
+ * 告警、该交付按缺失算），扫描的通知键也取自同一个 project（读不到退回默认变量名）。
  * `sandpipe report [<issue>]`: the issue is optional, and a non-numeric one prints a note and ends with exit code
  * 1; an empty index (no tickets and no orphan events) only prints a note with exit code 0 and writes nothing;
  * otherwise render → credential scan (#288: the embedded text is redacted first, then the known raw values scan
  * the HTML — both raw and escaped forms — and the text files the report links to) → a hit reports "file:line:col
  * key" per occurrence (values never echoed), ends with exit code 1, and creates no directory and no file; a clean
  * scan re-renders with the scan summary, mkdir + write, and prints the report path. Where the known values come
- * from is in report-scan.ts (the webhook key hardcoded as SANDPIPE_NOTIFY_WEBHOOK). As inspect does, it sets
- * process.exitCode rather than calling process.exit. With `artifacts.s3` set, the project config is read
- * best-effort and deliveries S3 holds but the tree lacks are backfilled before the index is built, then verified
- * as usual (inspect's soft dependency, skipped when the config is unreadable; without an issue number the whole
- * bucket is listed and everything comes back; a failed download only warns and the delivery counts as missing).
+ * from is in report-scan.ts (the notify keys recognize every push target's key, #1043). As inspect does, it sets
+ * process.exitCode rather than calling process.exit. The project config is read best-effort once and shared
+ * (#1043): with `artifacts.s3` set, deliveries S3 holds but the tree lacks are backfilled before the index is built,
+ * then verified as usual (inspect's soft dependency, skipped when the config is unreadable; without an issue number
+ * the whole bucket is listed and everything comes back; a failed download only warns and the delivery counts as
+ * missing), and the scan's notify keys come from the same project (falling back to the default variable name when
+ * unreadable).
  */
 export async function report(argv: string[], root = process.cwd(), deps?: InspectDeps & { secrets?: Secret[] }): Promise<void> {
   const issue = argv[0];
@@ -275,12 +277,14 @@ export async function report(argv: string[], root = process.cwd(), deps?: Inspec
     process.exitCode = 1;
     return;
   }
-  // 配了 artifacts.s3 时尽力读项目配置，把 S3 上有、本地缺的交付先补下载回来（放在空索引早退之前——本地全空、
-  // 只在 S3 上有也要能报出来；读不到配置就跳过，一次 aws 都不跑）。
-  // With artifacts.s3 set, the project config is read best-effort and deliveries S3 holds but the tree lacks are
-  // backfilled first (before the empty-index early return — a tree with nothing local but deliveries on S3 must
-  // still be reportable; skipped when the config is unreadable, not a single aws run then).
-  const s3 = await s3ConfigOf(root, deps ?? {});
+  // 项目配置尽力读一次、两处共用（#1043）：S3 补下载（artifacts.s3）和扫描的通知键（notifyEnvKeys）要的是同一个
+  // project——loadProjectSoft 读不到不抛，不加载第二次；读不到时 S3 跳过、扫描键退回默认变量名。放在空索引早退之前——本地全空、只在 S3 上有也要能报出来。
+  // The project config is read best-effort once and shared (#1043): the S3 backfill (artifacts.s3) and the scan's
+  // notify keys (notifyEnvKeys) want the same project — loadProjectSoft never throws and nothing loads a second time;
+  // when it's unreadable, the backfill is skipped and the scan keys fall back to the default variable name. This sits before the empty-index early return — a tree with nothing local but
+  // deliveries on S3 must still be reportable.
+  const project = await loadProjectSoft(root, deps ?? {});
+  const s3 = project?.artifacts?.s3;
   const mirror = s3 === undefined ? undefined : s3Mirror(root, s3, deps?.run);
   const index = buildDeliveryIndex(root, issue, mirror);
   if (index.issues.length === 0 && index.orphanEvents.length === 0) {
@@ -288,7 +292,12 @@ export async function report(argv: string[], root = process.cwd(), deps?: Inspec
     return;
   }
   const outDir = join(root, REPORTS_DIR);
-  const secrets = deps?.secrets ?? knownSecrets(sandcastleEnv(), credentialUniverse(), readNotifyUrl("SANDPIPE_NOTIFY_WEBHOOK", root));
+  // 扫描的已知原值认全部通知目标的键（#1043）：keys 取 notifyEnvKeys(project.notify)，读不到配置（deps 注入的
+  // 桩只给 artifacts.s3 等）退回默认变量名。
+  // The scan's known values recognize every push target's key (#1043): keys come from notifyEnvKeys(project.notify),
+  // falling back to the default variable name when the config is unreadable (a deps-injected stub carrying only
+  // artifacts.s3 and the like).
+  const secrets = deps?.secrets ?? knownNotifySecrets(root, project?.notify ? notifyEnvKeys(project.notify) : ["SANDPIPE_NOTIFY_WEBHOOK"]);
   const redact = (s: string): string => redactKnown(redactSecrets(s, secrets.map((x) => x.value)));
   const first = renderReport(index, { root, outDir, redact });
   const scan = scanReport(first.html, first.links.filter((p) => SCANNABLE.test(p)), secrets);
