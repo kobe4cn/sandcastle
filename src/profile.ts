@@ -21,6 +21,7 @@ import type { Forge, MergeMethod } from "./forge.ts";
 import { githubForge } from "./forges/github.ts";
 import { messages, type Language, type Messages } from "./i18n.ts";
 import { DEFAULT_MIN_FREE_GB } from "./preflight.ts";
+import { DEFAULT_NOTIFY_THRESHOLDS, type NotifyThresholds } from "./notify-policy.ts";
 import { limitedPodman } from "./sandbox/podman.ts";
 // 只引类型（#515）：ecs.ts 值导入本模块的 configDir，值导入回去会循环。 / Type-only (#515): ecs.ts value-imports this
 // module's configDir; a value import back would be circular.
@@ -388,10 +389,14 @@ export interface ProjectProfile {
   /**
    * 主动通知（webhook，可选）：URL 从 .sandcastle/.env 里 env 指名的变量读（没配时什么都不发），不写进配置文件。
    * digestAt 是每日待办汇总的发送时间（#699）：本地时间 HH:MM，false 关闭，不写为 "09:00"。
+   * dedupeMinutes / remindStuckHours / remindPrHours / remindEveryHours 是通知分级催办的四个阈值（#1011，ADR 0020）：
+   * 正数，单位分钟 / 小时，不写用默认 60 / 4 / 2 / 24。
    * Proactive notifications (webhook, optional): the URL comes from the .sandcastle/.env variable named by env (nothing is sent when unset); it never goes into the config file.
    * digestAt is when the daily to-do digest is sent (#699): local-time HH:MM, false to disable, "09:00" when unset.
+   * dedupeMinutes / remindStuckHours / remindPrHours / remindEveryHours are the four grading / reminder thresholds (#1011, ADR 0020):
+   * positive numbers, minutes / hours, defaulting to 60 / 4 / 2 / 24 when unset.
    */
-  notify?: { env?: string; digestAt?: string | false };
+  notify?: { env?: string; digestAt?: string | false; dedupeMinutes?: number; remindStuckHours?: number; remindPrHours?: number; remindEveryHours?: number };
 
   /**
    * agent 的 GitHub 凭据（可选，#185 / #188）：宿主机用 GitHub App 的私钥签只限当前仓库的安装 token，
@@ -565,8 +570,8 @@ export type Project = Required<
   browser: { pagePaths: RegExp[] };
   protectedPaths: RegExp[];
   trustedAuthors: string[];
-  /** 主动通知解析后带出：env 的变量名、digestAt（每日待办汇总时间，#699；false 关闭，默认 "09:00" 本地时间）。 / Proactive notifications carried over: env's variable name and digestAt (daily digest time, #699; false disables, default "09:00" local time). */
-  notify: { env: string; digestAt: string | false };
+  /** 主动通知解析后带出：env 的变量名、digestAt（每日待办汇总时间，#699；false 关闭，默认 "09:00" 本地时间）、四个通知阈值（#1011，不写用默认 60 / 4 / 2 / 24）。 / Proactive notifications carried over: env's variable name, digestAt (daily digest time, #699; false disables, default "09:00" local time), and the four notification thresholds (#1011, defaulting to 60 / 4 / 2 / 24 when unset). */
+  notify: { env: string; digestAt: string | false } & NotifyThresholds;
   /** agentApp 解析后保持可选（privateKeyPath 已展开 ~）；agentLogin = agentLogin ?? agentApp.botLogin，转小写。 / agentApp stays optional once resolved (~ expanded in privateKeyPath); agentLogin = agentLogin ?? agentApp.botLogin, lowercased. */
   agentApp?: ProjectProfile["agentApp"];
   agentLogin?: string;
@@ -641,6 +646,22 @@ export function resolveDigestAt(raw: string | false | undefined): string | false
   };
   if (typeof raw !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
     bad(t(`${at} 要是 HH:MM（24 小时制的本地时间）或 false`, `${at} must be HH:MM (24-hour local time) or false`));
+  }
+  return raw;
+}
+
+/**
+ * 校验并解析通知阈值（#1011，ADR 0020 的四个可配窗）：不写用默认值；写了必须是正的有限数字（0 会把去重窗或催办窗
+ * 关成 0、负数更是倒流，NaN / Infinity 不是数），否则启动报配置错误。错误信息带字段路径，写法照 resolveDigestAt。
+ * Validates and resolves a notification threshold (one of #1011's four configurable windows, ADR 0020): unset uses the
+ * default; set, it must be a positive finite number (0 would collapse the dedup or reminder window to zero and a negative
+ * one runs it backwards; NaN / Infinity aren't numbers), anything else fails at startup as a config error. The error
+ * message carries the field path, in resolveDigestAt's style.
+ */
+export function resolveNotifyThreshold(raw: number | undefined, field: string, fallback: number): number {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    throw new Error(`${CONFIG_FILE}${t("：", ": ")}${t(`${field} 要是正数`, `${field} must be a positive number`)}`);
   }
   return raw;
 }
@@ -863,7 +884,14 @@ export function resolveProject(p: ProjectProfile): Project {
     browser: { pagePaths: p.browser?.pagePaths ?? [] },
     protectedPaths: p.protectedPaths ?? [],
     trustedAuthors: p.trustedAuthors ?? [],
-    notify: { env: p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK", digestAt: resolveDigestAt(p.notify?.digestAt) },
+    notify: {
+      env: p.notify?.env || "SANDPIPE_NOTIFY_WEBHOOK",
+      digestAt: resolveDigestAt(p.notify?.digestAt),
+      dedupeMinutes: resolveNotifyThreshold(p.notify?.dedupeMinutes, "notify.dedupeMinutes", DEFAULT_NOTIFY_THRESHOLDS.dedupeMinutes),
+      remindStuckHours: resolveNotifyThreshold(p.notify?.remindStuckHours, "notify.remindStuckHours", DEFAULT_NOTIFY_THRESHOLDS.remindStuckHours),
+      remindPrHours: resolveNotifyThreshold(p.notify?.remindPrHours, "notify.remindPrHours", DEFAULT_NOTIFY_THRESHOLDS.remindPrHours),
+      remindEveryHours: resolveNotifyThreshold(p.notify?.remindEveryHours, "notify.remindEveryHours", DEFAULT_NOTIFY_THRESHOLDS.remindEveryHours),
+    },
     agentApp: resolveAgentApp(p.agentApp),
     agentLogin: (p.agentLogin ?? p.agentApp?.botLogin)?.toLowerCase(),
     artifacts: resolveArtifacts(p.artifacts),

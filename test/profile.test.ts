@@ -113,10 +113,15 @@ describe("resolveProject", () => {
     expect([q.labels.noAccept, q.labels.acceptFailed]).toEqual(["sandcastle:no-accept", "review-failed"]);
   });
 
-  it("notify 不写时用默认变量名、写了只覆盖给的字段", () => {
-    expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00" });
-    expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK", digestAt: "09:00" });
-    expect(resolveProject({ ...minimal, notify: {} }).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00" });
+  it("notify 不写时用默认变量名、写了只覆盖给的字段；四个通知阈值不写用默认 60 / 4 / 2 / 24（#1011）", () => {
+    expect(resolveProject(minimal).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24 });
+    expect(resolveProject({ ...minimal, notify: { env: "MY_WEBHOOK" } }).notify).toEqual({ env: "MY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24 });
+    expect(resolveProject({ ...minimal, notify: {} }).notify).toEqual({ env: "SANDPIPE_NOTIFY_WEBHOOK", digestAt: "09:00", dedupeMinutes: 60, remindStuckHours: 4, remindPrHours: 2, remindEveryHours: 24 });
+  });
+
+  it("notify 的四个阈值写了用写的值（#1011，正数可带小数）", () => {
+    const p = resolveProject({ ...minimal, notify: { dedupeMinutes: 30, remindStuckHours: 6, remindPrHours: 1.5, remindEveryHours: 12 } });
+    expect([p.notify.dedupeMinutes, p.notify.remindStuckHours, p.notify.remindPrHours, p.notify.remindEveryHours]).toEqual([30, 6, 1.5, 12]);
   });
 
   it("notify.digestAt 不写时是 \"09:00\"、写 \"18:30\" 原样保留、写 false 得 false（#699）", () => {
@@ -136,6 +141,31 @@ describe("resolveProject", () => {
   ];
   it.each(badDigestAt)("notify.digestAt %s：报配置错误", (_name, value) => {
     expect(() => resolveProject({ ...minimal, notify: { digestAt: value } } as unknown as ProjectProfile)).toThrow(/notify\.digestAt/);
+  });
+
+  // notify 四个阈值的坏配置：0、负数、非数字（含字符串、NaN、Infinity）都启动报错并带字段路径（#1011）。
+  // Bad values for notify's four thresholds: 0, negatives and non-numbers (strings, NaN, Infinity included) fail at startup with the field path (#1011).
+  const badThresholds: [string, unknown][] = [
+    ["notify.dedupeMinutes 0", 0],
+    ["notify.dedupeMinutes -5", -5],
+    ["notify.dedupeMinutes \"60\"", "60"],
+    ["notify.dedupeMinutes NaN", Number.NaN],
+    ["notify.remindPrHours Infinity", Number.POSITIVE_INFINITY],
+  ];
+  it.each(badThresholds)("%s：报配置错误", (_name, value) => {
+    expect(() => resolveProject({ ...minimal, notify: { dedupeMinutes: value } } as unknown as ProjectProfile)).toThrow(/notify\.dedupeMinutes/);
+    expect(() => resolveProject({ ...minimal, notify: { remindStuckHours: value } } as unknown as ProjectProfile)).toThrow(/notify\.remindStuckHours/);
+    expect(() => resolveProject({ ...minimal, notify: { remindPrHours: value } } as unknown as ProjectProfile)).toThrow(/notify\.remindPrHours/);
+    expect(() => resolveProject({ ...minimal, notify: { remindEveryHours: value } } as unknown as ProjectProfile)).toThrow(/notify\.remindEveryHours/);
+  });
+
+  it("英文文案：notify 阈值不是正数（#1011）", () => {
+    setTermLanguage("en", {});
+    try {
+      expect(() => resolveProject({ ...minimal, notify: { dedupeMinutes: 0 } })).toThrow("must be a positive number");
+    } finally {
+      setTermLanguage("zh", {});
+    }
   });
 
   it("英文文案：notify.digestAt 格式不对（#699）", () => {

@@ -21,12 +21,16 @@ import { t } from "./term.ts";
  * 通知事件；test 给 doctor 的 --notify-test（发一条测试消息）。budget / scheduleFailing / diskLow / exited 是「需要人管」
  * 的运行级事件（#397 / #398，不带议题号）：exited 由 main.ts 在 Ctrl-C / SIGTERM（onInterrupt 的 beforeExit）和正常结束时发，
  * 异常退出仍走 cli 的 crashed、不重复。digest 是每日待办汇总（#700，digest.ts，不带议题号）。
+ * prAwaitingMerge / controllerIdle / transientRepeated / needsTriage 是 #1011 补进类型和说法表的四个事件（级别定在
+ * notify-policy.ts 的 levelOf），真正发出它们的接线由 #1015 做。
  * Notify events; test is for doctor's --notify-test (sends a test message). budget / scheduleFailing / diskLow / exited
  * are run-level "needs a human" events (#397 / #398, sent without a ticket): exited is sent by main.ts on Ctrl-C /
  * SIGTERM (onInterrupt's beforeExit) and at the normal end, while an abnormal exit still goes through cli's crashed — never both.
  * digest is the daily to-do digest (#700, digest.ts, sent without a ticket).
+ * prAwaitingMerge / controllerIdle / transientRepeated / needsTriage are the four events #1011 added to the type and the
+ * wording tables (their levels sit in notify-policy.ts's levelOf); #1015 wires the actual emitters.
  */
-export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test" | "budget" | "scheduleFailing" | "diskLow" | "exited" | "digest";
+export type NotifyEvent = "stuck" | "leftForHuman" | "mainBroken" | "limited" | "crashed" | "test" | "budget" | "scheduleFailing" | "diskLow" | "exited" | "digest" | "prAwaitingMerge" | "controllerIdle" | "transientRepeated" | "needsTriage";
 
 /** 发出的一条通知。 / One notification being sent. */
 export interface Notification {
@@ -39,6 +43,12 @@ export interface Notification {
   reason: string;
   /** 「需要你做」段：多行内容，有值时拼进 text 并另放同名字段；调用方在后续议题接入。 / The "what you need to do" section: multi-line content, appended into text and mirrored as a same-named field when present; callers fill it in later tickets. */
   action?: string;
+  /**
+   * limited 事件涉及的模型档案名，只给通知策略层（notify-policy.ts）按档案去重用，不进 webhook payload（#1011）。
+   * The model profile names a limited event concerns, used only by the notification policy layer (notify-policy.ts) for
+   * per-profile dedup and never put into the webhook payload (#1011).
+   */
+  profiles?: string[];
 }
 
 /** 发送器；url 为空时是空操作。 / The sender; a no-op when no URL is configured. */
