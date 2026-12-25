@@ -187,12 +187,14 @@ const handleDecide = (call: ActionCall, decide: DecideDeps, target: string, fini
     const labelled = decide.forge.listOpenIssues([decide.labels.stuck]).some((i) => String(i.number) === target);
     const stuck = labelled ? latestStuck(decide.forge.issueComments(target), stuckLogins(decide.viewer, decide.agentLogin), redact) : undefined;
     if (stuck === undefined || !stuck.found || stuck.decided) {
-      const why =
-        stuck === undefined
-          ? t(`议题 #${target} 没有 ${decide.labels.stuck} 标签`, `issue #${target} has no ${decide.labels.stuck} label`)
-          : !stuck.found
-            ? t(`议题 #${target} 没有可信作者的卡住评论`, `issue #${target} has no stuck comment from a trusted author`)
-            : t(`议题 #${target} 的卡住评论之后已经有决定评论`, `issue #${target} already has a decision after its stuck comment`);
+      let why: string;
+      if (stuck === undefined) {
+        why = t(`议题 #${target} 没有 ${decide.labels.stuck} 标签`, `issue #${target} has no ${decide.labels.stuck} label`);
+      } else if (!stuck.found) {
+        why = t(`议题 #${target} 没有可信作者的卡住评论`, `issue #${target} has no stuck comment from a trusted author`);
+      } else {
+        why = t(`议题 #${target} 的卡住评论之后已经有决定评论`, `issue #${target} already has a decision after its stuck comment`);
+      }
       return finish(409, target, false, t(`${why}，不在等人决定，没有发评论。`, `${why}, so it is not awaiting a decision; no comment was posted.`));
     }
     let body: string;
