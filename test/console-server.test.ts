@@ -294,6 +294,9 @@ describe("startConsole", () => {
     // runs the primary action only when the row itself has focus: an Enter bubbling up from a button or link inside
     // the row is left to that control.
     expect(page).toContain('if (e.target !== tr) return;');
+    // 队列行的点击不接行内 <a> / <button> 冒上来的点击（否则点链接会多开一个标签页）。 / A queue row's click
+    // ignores clicks bubbling up from an <a> / <button> inside it (else clicking a link opens an extra tab).
+    expect(page).toContain('e.target.closest && e.target.closest("a,button")');
     // 面板条目：页面 + 快照议题，模糊匹配先子串后子序列，不拿输入拼正则。 / Palette items: pages plus the
     // snapshot's issues, matched substring-first then subsequence — the input never becomes a regex.
     expect(page).toContain("function fuzzy(q, text)");

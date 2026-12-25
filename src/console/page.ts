@@ -649,11 +649,16 @@ function renderQueue(snap) {
       why.appendChild(link);
     });
     tr.appendChild(why);
-    // 有链接的队列行可聚焦，Enter / 点击都打开（§6：Enter 执行该行主按钮或打开）。 / A queue row with a link is
-    // focusable; both Enter and a click open it (§6: Enter runs the row's primary action or opens it).
+    // 有链接的队列行可聚焦，Enter / 点击都打开（§6：Enter 执行该行主按钮或打开）。行内 <a> / <button> 冒上来的
+    // 点击交给它们自己，不再由行多开一个标签页。 / A queue row with a link is focusable; both Enter and a click
+    // open it (§6: Enter runs the row's primary action or opens it). A click bubbling up from an <a> / <button>
+    // inside the row belongs to that control; the row doesn't open an extra tab.
     if (url) {
       var openRow = function () { window.open(url, "_blank", "noopener"); };
-      tr.onclick = openRow;
+      tr.onclick = function (e) {
+        if (e.target.closest && e.target.closest("a,button")) return;
+        openRow();
+      };
       focusRow(tr, openRow);
     }
     body.appendChild(tr);
