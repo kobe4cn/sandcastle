@@ -2200,7 +2200,12 @@ function pollLog(num, seg, gen) {
     }
     var fresh = newLogLines(logPrev, lines);
     logPrev = lines;
+    // 重画会清空 pre、浏览器把 scrollTop 夹到 0：暂停跟随时记下再还原，免得每 2 秒被甩回顶部。
+    // Redrawing empties the pre and the browser clamps scrollTop to 0: remember and restore it while paused,
+    // or each 2-second poll would throw the reader back to the top.
+    var keepTop = document.getElementById("log-pre").scrollTop;
     renderLogLines(lines);
+    if (!logFollowing) document.getElementById("log-pre").scrollTop = keepTop;
     if (logFollowing) {
       document.getElementById("log-more").hidden = true;
       scrollLogToBottom();
