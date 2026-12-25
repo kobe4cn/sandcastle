@@ -401,7 +401,7 @@ directly, the decide dialog's precedent for naming stuck / ready-for-human. Plac
 split().join() only. -->
 <span id="ap-title" hidden>${label("放行受保护 PR {n}", "Allow protected PR {n}")}</span>
 <span id="ib-allow" hidden>${label("放行受保护 PR", "Allow protected PR")}</span>
-<span id="ap-cons" hidden>${label("确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected，受保护路径放行以它为准），并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，合并条件不变。", "Confirming adds the allow label (sandcastle:allow-protected — the protected-path grant keys off it) to this PR's linked issue #{i} and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges; merge conditions are unchanged.")}</span>
+<span id="ap-cons" hidden>${label("只对挡在受保护路径上的 PR 有用：确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected），只放行该议题实现指引「- **Protected**」列出的路径，并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，也不会立刻重新过门槛，合并条件不变。", "Only useful for a PR held up by protected paths: confirming adds the allow label (sandcastle:allow-protected) to this PR's linked issue #{i}, which allows only the paths listed under “- **Protected**” in that issue's implementation guide, and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges and the gates don't re-run right away; merge conditions are unchanged.")}</span>
 <span id="ap-pr-label" hidden>${label("输入这条 PR 的号码以确认：", "Type this PR's number to confirm: ")}</span>
 <span id="ap-toast" hidden>${label("已放行 PR #{n}", "PR #{n} allowed")}</span>
 <!-- 设置页（#1058）的文案：后果说明两句（第二次起只取第一句）、过期提示、差异两行（冒号在 span 里，
@@ -1997,7 +1997,7 @@ function openAllow(prId, issue, rowKey) {
   err.textContent = "";
   err.hidden = true;
   document.getElementById("ap-heading").textContent = AP.title.split("{n}").join("#" + apPr);
-  document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join("#" + apPr).split("{i}").join("#" + (apIssue ?? ""));
+  document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join(apPr).split("{i}").join(apIssue ?? "");
   document.getElementById("ap-pr-label-text").textContent = AP.prLabel;
   document.getElementById("allow-dlg").showModal();
 }
@@ -2049,7 +2049,7 @@ function submitAllow() {
         setAllowBusy(false);
         document.getElementById("allow-dlg").close();
       }
-      toast(AP.toast.split("{n}").join("#" + subPr));
+      toast(AP.toast.split("{n}").join(subPr));
     } else if (seq === apSeq) {
       apBusy = false;
       setAllowBusy(false);

@@ -620,14 +620,19 @@ describe("startConsole", () => {
     // Protected paths as the scope, and no auto-merge.
     expect(page).toContain('<span id="ap-title" hidden>放行受保护 PR {n}</span>');
     expect(page).toContain('<span id="ib-allow" hidden>放行受保护 PR</span>');
-    expect(page).toContain("<span id=\"ap-cons\" hidden>确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected，受保护路径放行以它为准），并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，合并条件不变。</span>");
+    expect(page).toContain("<span id=\"ap-cons\" hidden>只对挡在受保护路径上的 PR 有用：确认后会给这条 PR 关联的议题 #{i} 打上放行标签（sandcastle:allow-protected），只放行该议题实现指引「- **Protected**」列出的路径，并给 PR #{n} 留一条「经控制台放行」评论。不会自动合并，也不会立刻重新过门槛，合并条件不变。</span>");
     expect(page).toContain('<span id="ap-pr-label" hidden>输入这条 PR 的号码以确认：</span>');
     expect(page).toContain('<span id="ap-toast" hidden>已放行 PR #{n}</span>');
     // 弹窗文字全走 textContent（PR / 议题号来自快照，不可信），{n} / {i} 用 split().join() 整串换。 / All dialog
     // text goes through textContent (the PR / issue numbers come from the snapshot, untrusted), {n} / {i}
     // swapped whole via split().join().
     expect(page).toContain('document.getElementById("ap-heading").textContent = AP.title.split("{n}").join("#" + apPr);');
-    expect(page).toContain('document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join("#" + apPr).split("{i}").join("#" + (apIssue ?? ""));');
+    // 模板里已自带「#」（#{i} / #{n}），替换只填裸号码，否则显示成「##1042」（#1059 验收发现）。 / The templates
+    // already carry the "#" (#{i} / #{n}), so the swap fills bare numbers only — otherwise it reads "##1042"
+    // (found in #1059's browser check).
+    expect(page).toContain('document.getElementById("ap-cons-text").textContent = AP.cons.split("{n}").join(apPr).split("{i}").join(apIssue ?? "");');
+    expect(page).not.toContain('AP.cons.split("{n}").join("#"');
+    expect(page).not.toContain('AP.toast.split("{n}").join("#"');
     // 打开弹窗：PR 号不过 isIssueNum 不开；每次打开先复位（输入清空、错误行收起）。 / Opening: a PR number
     // failing isIssueNum never opens; every open resets first (the input emptied, the error line hidden).
     expect(page).toContain("function openAllow(prId, issue, rowKey) {");
@@ -674,7 +679,7 @@ describe("startConsole", () => {
     // 成功 toast 用短文案（服务端的如实长消息留在弹窗错误行的职责之外——放行成功后弹窗已关）。 / The success
     // toast uses the short copy (the server's long honest message has no dialog error line left to fill — the
     // dialog is closed on success).
-    expect(page).toContain('toast(AP.toast.split("{n}").join("#" + subPr));');
+    expect(page).toContain('toast(AP.toast.split("{n}").join(subPr));');
   });
 
   it("放行受保护 PR 弹窗英文文案（#1059）", () => {
@@ -685,7 +690,7 @@ describe("startConsole", () => {
       // the apostrophe is &#39; in the markup and textContent turns it back into '.
       expect(page).toContain('<span id="ap-title" hidden>Allow protected PR {n}</span>');
       expect(page).toContain('<span id="ib-allow" hidden>Allow protected PR</span>');
-      expect(page).toContain("<span id=\"ap-cons\" hidden>Confirming adds the allow label (sandcastle:allow-protected — the protected-path grant keys off it) to this PR&#39;s linked issue #{i} and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges; merge conditions are unchanged.</span>");
+      expect(page).toContain("<span id=\"ap-cons\" hidden>Only useful for a PR held up by protected paths: confirming adds the allow label (sandcastle:allow-protected) to this PR&#39;s linked issue #{i}, which allows only the paths listed under “- **Protected**” in that issue&#39;s implementation guide, and posts an “allowed via console” comment on PR #{n}. Nothing auto-merges and the gates don&#39;t re-run right away; merge conditions are unchanged.</span>");
       expect(page).toContain("<span id=\"ap-pr-label\" hidden>Type this PR&#39;s number to confirm: </span>");
       expect(page).toContain('<span id="ap-toast" hidden>PR #{n} allowed</span>');
     } finally {
