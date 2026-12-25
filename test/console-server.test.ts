@@ -614,6 +614,11 @@ describe("startConsole", () => {
     // follows #dc-text (#1059).
     expect(page).toContain('<button id="ap-submit" type="button" disabled>');
     expect(consoleStyle()).toContain("#ap-pr { width:100%; box-sizing:border-box;");
+    // 弹窗不在 main 里，吃不到 main button:disabled；弹窗按钮禁用态要自己有淡化与禁止光标，否则输错号码时
+    // 「确认放行」看起来和可点时一模一样（#1059 浏览器验收发现）。 / The dialog sits outside main, so main
+    // button:disabled never reaches it; dialog buttons need their own faded, not-allowed disabled look, or
+    // "Confirm allow" looks clickable while the typed number is wrong (#1059 browser check).
+    expect(consoleStyle()).toContain(".dc-btns button:disabled { opacity:.5; cursor:not-allowed; }");
     // 文案走隐藏 span（vitest 固定中文）：标题与后果带占位，后果写明打放行标签的是议题本体、只放行指引
     // Protected 列的路径、不会自动合并。 / Copy rides the hidden spans (vitest pins Chinese): title and
     // consequence carry placeholders, the consequence naming the issue as the label's target, the guide's

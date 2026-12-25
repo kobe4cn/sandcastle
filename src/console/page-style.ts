@@ -263,6 +263,12 @@ kbd { font:12px var(--mono); border:1px solid var(--border-strong); border-botto
 .dc-btns { display:flex; justify-content:flex-end; gap:8px; }
 .dc-btns button { height:30px; padding:0 12px; border-radius:var(--r); border:1px solid var(--border-strong); background:var(--surface); font-size:13px; }
 .dc-btns button:hover { background:var(--surface-2); }
+/* 弹窗不在 main 里，吃不到 main button:disabled：弹窗按钮的禁用态（放行弹窗号码没输对、提交中）自己淡化、
+   禁止光标、悬停不变底（#1059）。 / Dialogs sit outside main, so main button:disabled never reaches them: a
+   disabled dialog button (the allow dialog's number not matching yet, a submit in flight) fades itself, shows
+   not-allowed and keeps its ground on hover (#1059). */
+.dc-btns button:disabled { opacity:.5; cursor:not-allowed; }
+.dc-btns button:disabled:hover { background:var(--surface); }
 /* 提交是实心主动作（与收件箱需要动作的主按钮同一套：底 --fg、字 --bg）。 / Submit is the solid primary (the
    same set as the inbox's action-level primary: a --fg ground with --bg text). */
 #dc-submit { background:var(--fg); color:var(--bg); border-color:var(--fg); }
