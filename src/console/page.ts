@@ -265,7 +265,27 @@ back to "Pause issue" — the dialog's consequence copy says the state comes fro
 </section>
 <section data-route="deps" id="route-deps" hidden>
 <h1>${label("依赖图", "Dependencies")}</h1>
+<!-- 图上方一行（评审 #1084，§5「图例写在图上方右侧」）：左边「按父议题筛选」下拉与拉取时刻，右边图例——四态
+各配色条 + 图标 + 文字，两种连线各一小段样线，环描边与跨层角标各带一句说明。 / One row above the figure
+(review #1084, §5 "the legend sits top right of the figure"): the filter-by-parent dropdown and the fetch moment
+on the left, the legend on the right — four states each with bar + icon + text, one sample line per edge kind, and
+one sentence each for the cycle stroke and the cross-layer badge. -->
+<div class="deps-top" id="deps-top" hidden>
+<div class="deps-side" id="deps-side">
 <select id="deps-filter" hidden aria-label="${label("按父议题筛选", "Filter by parent issue")}"></select>
+<span class="lease" id="deps-fetched" hidden></span>
+</div>
+<div class="deps-legend" id="deps-legend" hidden>
+<span class="dl-item t-action"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-action"/></svg><span>${label("需要动作", "Needs action")}</span></span>
+<span class="dl-item t-running"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-running"/></svg><span>${label("运行中", "Running")}</span></span>
+<span class="dl-item t-idle"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-blocked"/></svg><span>${label("被挡住", "Blocked")}</span></span>
+<span class="dl-item t-idle"><span class="dl-bar" aria-hidden="true"></span><svg class="i" aria-hidden="true"><use href="#i-idle"/></svg><span>${label("排队", "Queued")}</span></span>
+<span class="dl-item"><svg class="dl-line" viewBox="0 0 44 10" aria-hidden="true"><line class="dl-solid" x1="2" y1="5" x2="32" y2="5"/><path class="dl-arrow" d="M32 1 42 5 32 9z"/></svg><span>${label("实线箭头：被谁挡（Blocked by）", "Solid arrow: Blocked by")}</span></span>
+<span class="dl-item"><svg class="dl-line" viewBox="0 0 44 10" aria-hidden="true"><line class="dl-dash" x1="2" y1="5" x2="42" y2="5"/></svg><span>${label("虚线：父议题（Parent）", "Dashed line: Parent")}</span></span>
+<span class="dl-item"><span class="dl-cycle" aria-hidden="true"></span><span>${label("橙色虚线描边：议题互相等待成环", "An amber dashed outline: the issues wait on each other in a cycle")}</span></span>
+<span class="dl-item"><span class="dl-badge" aria-hidden="true">↖ #n</span><span>${label("角标：父议题隔多层，指向它", "The badge: the parent sits layers away, this points there")}</span></span>
+</div>
+</div>
 <div id="deps-wrap" hidden></div>
 <details id="deps-table" hidden>
 <summary>${label("以表格查看依赖", "View dependencies as a table")}</summary>
@@ -466,9 +486,11 @@ signing-secret note ({e} swapped whole). -->
 <span id="nt-unset" hidden>${label("未设置", "unset")}</span>
 <span id="nt-secret-set" hidden>${label("；签名密钥 {e}：已设置", "; signing secret {e}: set")}</span>
 <span id="nt-secret-unset" hidden>${label("；签名密钥 {e}：未设置", "; signing secret {e}: unset")}</span>
-<!-- 依赖图页（#1067）的文案：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、四态文字。
+<!-- 依赖图页（#1067）的文案：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、四态文字、
+拉取时刻两态（评审 #1084：成功「拉取于」、失败「上次成功」——失败时 fetchedAt 保留上次成功时刻）。
 / The deps page's (#1067) copy: the dropdown's "all", the whole-figure aria ({n}/{m} swapped whole), the four
-column headers, the two empty-state reasons and the four state names. -->
+column headers, the two empty-state reasons, the four state names, and both fetchedAt states (review #1084:
+"Fetched at" on success, "Last succeeded at" on failure — fetchedAt keeps the last success's moment through one). -->
 <span id="dp-all" hidden>${label("全部", "All")}</span>
 <span id="dp-aria" hidden>${label("依赖图：{n} 个议题，{m} 条依赖", "Dependency graph: {n} issues, {m} dependencies")}</span>
 <span id="dp-h-issue" hidden>${label("议题", "Issue")}</span>
@@ -481,6 +503,8 @@ column headers, the two empty-state reasons and the four state names. -->
 <span id="dp-st-running" hidden>${label("运行中", "Running")}</span>
 <span id="dp-st-blocked" hidden>${label("被挡住", "Blocked")}</span>
 <span id="dp-st-queued" hidden>${label("排队", "Queued")}</span>
+<span id="dp-fetched" hidden>${label("拉取于 {t}", "Fetched at {t}")}</span>
+<span id="dp-fetched-fail" hidden>${label("上次成功 {t}", "Last succeeded at {t}")}</span>
 <span id="q-scheduled" hidden>${label("已调度", "scheduled")}</span>
 <span id="q-running" hidden>${label("在跑", "running")}</span>
 <span id="q-skipped" hidden>${label("跳过", "skipped")}</span>
@@ -3791,6 +3815,11 @@ notifyBtn.onclick = function () {
 // moment); empty views / issues → the empty state with the reason picked off fetchedAt === null. Node text always
 // goes through textContent (titles come from untrusted authors, redacted and capped at 200 server-side).
 var depsSel = "";
+// 下拉已建选项对应的 parents 名单（逗号拼接）：没变就跳过重建（评审 #1084：每帧清空重建会把展开中的原生下拉
+// 收起来）。null 表示还没建过。 / The parents list (comma-joined) behind the dropdown's current options: rebuild
+// is skipped while unchanged (review #1084: clearing and rebuilding every frame collapses an open native
+// dropdown). null means never built.
+var depsParentsKey = null;
 var DN_W = 176, DN_H = 56, DGAP_X = 64, DGAP_Y = 24, DPAD = 24;
 var DL = null;
 function depsLabels() {
@@ -3799,6 +3828,7 @@ function depsLabels() {
       all: label("dp-all"), aria: label("dp-aria"), none: label("l-none"),
       why: { pending: label("dp-empty-pending"), open: label("dp-empty-open") },
       state: { action: label("dp-st-action"), running: label("dp-st-running"), blocked: label("dp-st-blocked"), queued: label("dp-st-queued") },
+      fetched: label("dp-fetched"), fetchedFail: label("dp-fetched-fail"),
     };
   }
   return DL;
@@ -3890,6 +3920,23 @@ function depsDenseLayers(nodes) {
   for (k = 0; k < seen.length; k++) out[seen[k]] = k;
   return out;
 }
+// 拉取时刻行（评审 #1084 第 2 条：放在下拉框旁边）。成功拉取写「拉取于 HH:MM」；deps.error 有值时 fetchedAt
+// 保留的是上次成功时刻，改写「上次成功 HH:MM」；从未成功过（null）或解析不出（fmtT 给 —）整行不写。时刻走
+// 时间线同一个 fmtT（两种语言都 24 小时制，不问浏览器 locale）。 / The fetchedAt line (review #1084 item 2:
+// beside the dropdown). A successful fetch reads "Fetched at HH:MM"; with deps.error set, fetchedAt keeps the last
+// success's moment, so it reads "Last succeeded at HH:MM"; never succeeded (null) or unparseable (fmtT answering
+// —) hides the line whole. The moment rides the timeline's own fmtT (24-hour in both languages, browser locale
+// never consulted).
+function depsFetched(el, at, failed, L) {
+  var t = typeof at === "string" && at !== "" ? fmtT(at) : "—";
+  if (t === "—") {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = (failed ? L.fetchedFail : L.fetched).replace("{t}", t);
+}
 function renderDeps(snap) {
   var wrap = document.getElementById("deps-wrap");
   var sel = document.getElementById("deps-filter");
@@ -3899,21 +3946,27 @@ function renderDeps(snap) {
   var failed = document.getElementById("deps-failed");
   var err = document.getElementById("deps-error");
   var tbody = document.getElementById("deps-tbody");
+  var top = document.getElementById("deps-top");
+  var legend = document.getElementById("deps-legend");
+  var fetched = document.getElementById("deps-fetched");
   var L = depsLabels();
   var d = snap !== null && typeof snap === "object" ? snap.deps : undefined;
   wrap.textContent = "";
-  sel.textContent = "";
   tbody.textContent = "";
   var ok = d !== null && typeof d === "object" && Array.isArray(d.views) && Array.isArray(d.issues);
   if (ok && typeof d.error === "string" && d.error !== "") {
-    // 拉取失败：显示原因（服务端已脱敏截 300），不画图。 / Fetch failed: show the reason (redacted and capped at
-    // 300 server-side) and draw no graph.
+    // 拉取失败：显示原因（服务端已脱敏截 300），不画图；fetchedAt 是上次成功时刻，改写「上次成功」。
+    // / Fetch failed: show the reason (redacted and capped at 300 server-side) and draw no graph; fetchedAt is the
+    // last success's moment, so the line reads "last succeeded".
     empty.hidden = true;
     failed.hidden = false;
     err.textContent = d.error;
     wrap.hidden = true;
     sel.hidden = true;
     det.hidden = true;
+    legend.hidden = true;
+    depsFetched(fetched, d.fetchedAt, true, L);
+    top.hidden = fetched.hidden;
     return;
   }
   failed.hidden = true;
@@ -3923,6 +3976,11 @@ function renderDeps(snap) {
     wrap.hidden = true;
     sel.hidden = true;
     det.hidden = true;
+    legend.hidden = true;
+    // 形状不对（!ok）时 fetchedAt 不可信，一律不写。 / With a misshapen state (!ok) fetchedAt is untrusted — the
+    // line never shows.
+    depsFetched(fetched, ok ? d.fetchedAt : null, false, L);
+    top.hidden = fetched.hidden;
     return;
   }
   // 选中父议题的 view；选中的已不在 views（父议题关了、或刷新后没排出来）回「全部」。 / The selected parent's
@@ -3959,6 +4017,9 @@ function renderDeps(snap) {
     wrap.hidden = true;
     sel.hidden = true;
     det.hidden = true;
+    legend.hidden = true;
+    depsFetched(fetched, d.fetchedAt, false, L);
+    top.hidden = fetched.hidden;
     return;
   }
   // 坐标表与每层内的源序号（0 起）：不同源的竖线按它错开 4px，不共用主干（§5）。 / The coordinate table plus
@@ -4138,25 +4199,37 @@ function renderDeps(snap) {
   }
   svg.setAttribute("aria-label", L.aria.replace("{n}", String(drawn)).replace("{m}", String(edgeDrawn)));
   wrap.appendChild(svg);
-  // 下拉：第一项「全部」，其余按整图（views[0]）的 parents 填，选中值写回。 / The dropdown: "all" first, then
-  // the whole graph's (views[0]'s) parents, with the selection written back.
+  // 下拉：第一项「全部」，其余按整图（views[0]）的 parents 填，选中值写回；parents 名单没变就不清空重建
+  // （评审 #1084：show() 每帧跑 renderDeps，重建会把展开中的原生下拉收起来）。 / The dropdown: "all" first, then
+  // the whole graph's (views[0]'s) parents, with the selection written back; an unchanged parents list skips the
+  // clear-and-rebuild (review #1084: show() runs renderDeps every frame, and rebuilding collapses an open native
+  // dropdown).
   var whole = d.views.length > 0 && depsViewOk(d.views[0]) && d.views[0].parent === null ? d.views[0].layout : null;
   var parents = whole !== null && Array.isArray(whole.parents) ? whole.parents : [];
-  var opt = document.createElement("option");
-  opt.value = "";
-  opt.textContent = L.all;
-  sel.appendChild(opt);
-  for (i = 0; i < parents.length; i++) {
-    if (!isIssueNum(parents[i])) continue;
-    var o = document.createElement("option");
-    o.value = String(parents[i]);
-    o.textContent = "#" + parents[i];
-    sel.appendChild(o);
+  var plist = [];
+  for (i = 0; i < parents.length; i++) if (isIssueNum(parents[i])) plist.push(String(parents[i]));
+  var pk = plist.join(",");
+  if (pk !== depsParentsKey) {
+    depsParentsKey = pk;
+    sel.textContent = "";
+    var opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = L.all;
+    sel.appendChild(opt);
+    for (i = 0; i < plist.length; i++) {
+      var o = document.createElement("option");
+      o.value = plist[i];
+      o.textContent = "#" + plist[i];
+      sel.appendChild(o);
+    }
   }
   sel.value = depsSel;
   wrap.hidden = false;
   sel.hidden = false;
   det.hidden = false;
+  legend.hidden = false;
+  depsFetched(fetched, d.fetchedAt, false, L);
+  top.hidden = false;
   empty.hidden = true;
   // 表格与图同一份 view：被挡 / 父议题从边收（筛选后表格跟着只剩子图），跨层父议题从 badge 收。 / The table
   // shares the view with the figure: blockers and parents fold off the edges (after a filter the table keeps only

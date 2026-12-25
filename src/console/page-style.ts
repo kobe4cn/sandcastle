@@ -354,11 +354,31 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 
 /* ---------- 依赖图（#1067，§5 分层依赖图；§8：唯一允许横向滚动的图，颜色只用 token） / The dependency graph
    (#1067, §5's layered graph; §8: the only figure allowed horizontal scroll, colors through tokens only) ---------- */
-#deps-wrap { overflow-x:auto; }
+/* 限高 70vh、纵横双向滚（评审 #1084：不限高时大图的横向滚动条要先滚到页面底部才看得到；限高后滚动条留在
+   视口内，§8 依赖图仍是唯一允许出滚动条的图）。 / Capped at 70vh scrolling both ways (review #1084: uncapped, a
+   wide graph's horizontal scrollbar only showed after scrolling to the page bottom; capped, it stays in the
+   viewport — §8's rule stands, the deps graph is still the only figure allowed scrollbars). */
+#deps-wrap { overflow-x:auto; overflow-y:auto; max-height:70vh; }
 /* 「按父议题筛选」下拉按主题 token 着色：原生样式在深色主题下是浅色亮块（浏览器验收）。 / The "filter by
    parent" dropdown is colored through theme tokens: the native look is a light block under the dark theme
    (browser check). */
 #deps-filter { background:var(--surface); color:var(--fg); border:1px solid var(--border-strong); border-radius:var(--r); padding:4px 8px; font:inherit; }
+/* 图上方一行（评审 #1084，§5「图例写在图上方右侧」）：左边下拉与拉取时刻、右边图例，窄屏折行；图例 12px
+   muted（§3 辅助说明字号），色条 / 图标 / 样线吃各自的 token。 / The row above the figure (review #1084, §5 "the
+   legend sits top right of the figure"): dropdown and fetch moment on the left, legend on the right, wrapping on
+   narrow screens; the legend is 12px muted (§3's auxiliary size), and the bar / icon / sample lines drink their
+   own tokens. */
+.deps-top { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+.deps-side { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.deps-legend { display:flex; align-items:center; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+.dl-item { display:inline-flex; align-items:center; gap:4px; }
+.dl-item svg.i { width:12px; height:12px; }
+.dl-bar { width:4px; height:12px; border-radius:2px; background:currentColor; }
+.dl-line { width:40px; height:10px; }
+.dl-solid { stroke:var(--muted); stroke-width:1.5; }
+.dl-arrow { fill:var(--muted); }
+.dl-dash { stroke:var(--muted); stroke-width:1.5; stroke-dasharray:4 3; }
+.dl-cycle { width:14px; height:10px; border:1.5px dashed var(--warn); border-radius:3px; }
 .ddeps { display:block; }
 .ddeps text { font-size:12px; }
 .dnode { cursor:pointer; }
