@@ -208,11 +208,12 @@ describe("referencedIssues", () => {
     expect(looksLikeIssueRef("#0", 0, "0")).toBe(false);
   });
 
-  it("普通引用照常返回：#1011、(#998)、- #12、四位反引号 `#1011`、紧跟中文（#1038）", () => {
+  it("普通引用照常返回：#1011、(#998)、- #12、紧跟中文（#1038；四位反引号 `#1011` 一条按 #1073 改为不返回）", () => {
     expect(referencedIssues("见 #1011。", "7")).toEqual(["1011"]);
     expect(referencedIssues("(#998)", "7")).toEqual(["998"]);
     expect(referencedIssues("- #12", "7")).toEqual(["12"]);
-    expect(referencedIssues("`#1011`", "7")).toEqual(["1011"]);
+    // 行内代码里的引用不当引用（#1073 的代拍板决定，推翻 #1038 的旧断言）
+    expect(referencedIssues("`#1011`", "7")).toEqual([]);
     expect(referencedIssues("#12父议题", "7")).toEqual(["12"]);
     expect(referencedIssues("#34。", "7")).toEqual(["34"]);
   });
@@ -220,6 +221,30 @@ describe("referencedIssues", () => {
   it("误识别的号码不占 MAX_REFS 名额：色值加 5 个真实引用时真实引用全部保留（#1038）", () => {
     const body = "## What to build\n`#475569` `#1F2B40` #0 `#abcdef01` 之后看 #11 #12 #13 #14 #15。";
     expect(referencedIssues(body, "7")).toEqual(["11", "12", "13", "14", "15"]);
+  });
+
+  it("行内代码和围栏代码块里的 #数字 不产生引用，普通文字里的照常（#1073）", () => {
+    // #1063 正文里 `--surface-2 #172235` 这类全数字色值就是被行内代码包住的
+    for (const body of ["`--surface-2 #172235`", "`#123`", "`` a`#12 ``", "```js\n#123\n```", "~~~\n#123\n~~~"]) {
+      expect(referencedIssues(body, "7")).toEqual([]);
+    }
+    expect(referencedIssues("先 `npm run` 再看 #123。", "7")).toEqual(["123"]);
+    expect(referencedIssues("`#123` 外面看 #123", "7")).toEqual(["123"]);
+  });
+
+  it("未闭合的围栏其后整段当代码（fail-closed）、不成对的单个反引号当普通文字（#1073）", () => {
+    expect(referencedIssues("```\n#123", "7")).toEqual([]);
+    expect(referencedIssues("~~~\n看 #123\n没关", "7")).toEqual([]);
+    expect(referencedIssues("`看 #123", "7")).toEqual(["123"]);
+  });
+
+  it("6 位及以上的号码不当引用，5 位以内的照常（#1073）", () => {
+    for (const body of ["#172235", "#100000", "## Parent\n#172235（父议题，评审对照细节用）"]) {
+      expect(referencedIssues(body, "7")).toEqual([]);
+    }
+    expect(referencedIssues("看 #1063 和 #99999。", "7")).toEqual(["1063", "99999"]);
+    expect(looksLikeIssueRef("#172235", 0, "172235")).toBe(false);
+    expect(looksLikeIssueRef("#99999", 0, "99999")).toBe(true);
   });
 });
 

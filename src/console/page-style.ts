@@ -17,11 +17,17 @@
 export function consoleStyle(): string {
   return `
 /* token：浅色是默认，深色两份内容相同（不用预处理就得写两遍）。深色非文字 token 按 §9 对 --surface / --bg
-   ≥ 3:1，分隔线因此比常见深色主题亮一档，是有意的。 / Tokens: light is the default; the two dark blocks are
-   identical (written twice for want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1 against
-   --surface / --bg, so dividers sit a notch brighter than typical dark themes — intentional. */
+   ≥ 3:1，分隔线因此比常见深色主题亮一档，是有意的；浅色文字 token 按 §8/§9 对五种底（--surface / --bg /
+   --surface-2 / 两种混色底）都 ≥ 4.5:1（#1077 把 --muted 从 #64748B 调到 #586579，表头对 --surface-2 从
+   4.34 提到 5.40），--border 属纯装饰分隔线、不按非文字 3:1 要求。 / Tokens: light is the default; the two
+   dark blocks are identical (written twice for want of preprocessing). Dark non-text tokens meet §9's ≥ 3:1
+   against --surface / --bg, so dividers sit a notch brighter than typical dark themes — intentional; light
+   text tokens meet §8/§9's ≥ 4.5:1 against all five backgrounds (--surface / --bg / --surface-2 / the two
+   color-mixed ones — #1077 moves --muted from #64748B to #586579, lifting the table header against
+   --surface-2 from 4.34 to 5.40), while --border is a purely decorative separator outside the non-text 3:1
+   requirement. */
 :root {
-  --bg:#F8FAFC; --surface:#FFFFFF; --surface-2:#F1F5F9; --fg:#0F172A; --muted:#64748B; --border:#E2E8F0; --border-strong:#CBD5E1;
+  --bg:#F8FAFC; --surface:#FFFFFF; --surface-2:#F1F5F9; --fg:#0F172A; --muted:#586579; --border:#E2E8F0; --border-strong:#CBD5E1;
   --action:#DC2626; --warn:#B45309; --running:#2563EB; --ok:#15803D; --idle:#64748B;
   --on-action:#FFFFFF; --focus:#2563EB;
   --chart-1:#2563EB; --chart-2:#0891B2; --chart-3:#7C3AED; --chart-4:#475569; --chart-5:#94A3B8;
@@ -108,6 +114,11 @@ table { width:100%; border-collapse:collapse; font-size:13px; }
 th { text-align:left; font-weight:500; color:var(--muted); font-size:12px; padding:6px 12px; border-bottom:1px solid var(--border); background:var(--surface-2); white-space:nowrap; }
 td { padding:6px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
 tr:last-child td { border-bottom:0; }
+/* 右栏窄卡片（用量 / 限额）的表格包一层横向滚动容器：表头 nowrap，五列放不进 2fr 的右栏时在容器里滚动，
+   不让表头底色条撑出卡片右边框（#1077 验收发现）。 / The narrow right-column cards' tables (usage / limits) sit
+   in a horizontal scroll wrapper: with nowrap headers, columns that don't fit the 2fr column scroll inside it
+   instead of pushing the header band past the card's right border (found in #1077's check). */
+.table-scroll { overflow-x:auto; }
 tbody tr.run-row { cursor:pointer; }
 tbody tr.run-row:hover td { background:var(--surface-2); }
 td pre { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); padding:8px; overflow:auto; max-height:16rem; font:12px/1.5 var(--mono); margin:0; white-space:pre-wrap; }

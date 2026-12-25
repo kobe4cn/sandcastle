@@ -354,6 +354,15 @@ describe("startConsole", () => {
     expect(consoleStyle()).not.toContain("#notify-denied { color:");
   });
 
+  it("右栏窄卡片的表格包在横向滚动容器里：1280 宽下限额表（含操作列）表头底色条不再超出卡片右边框（#1077 验收发现）", () => {
+    // 表头 nowrap、五列放不进 2fr 的右栏时，表格在容器里横向滚动，不撑出卡片。 / With nowrap headers, five columns
+    // that don't fit the 2fr right column scroll inside the wrapper instead of spilling out of the card.
+    expect(consoleStyle()).toContain(".table-scroll { overflow-x:auto; }");
+    const page = consolePage();
+    expect(page).toContain('<div class="table-scroll"><table id="usage-table"></table></div>');
+    expect(page).toContain('<div class="table-scroll"><table id="limits-table"></table></div>');
+  });
+
   it("收件箱 ⋯ 菜单点外部关闭：document 级 click 监听放行 ⋯ 与菜单自身、关时不移焦点，Esc 还焦点的行为不变（#1049 验收标准 2）", () => {
     const page = consolePage();
     // 整页唯一一个 document 级 click 监听：菜单没开直接返回，⋯ / 菜单内的点击放行。 / The page's only
@@ -416,7 +425,18 @@ describe("startConsole", () => {
     // item is gone from a snapshot fetched after the submit, and a failed pull (todo.error) decides nothing —
     // never confirm on unsure ground.
     expect(page).toContain("var inboxPending = Object.create(null);");
-    expect(page).toContain("inboxPending[subRowKey] = { at: Date.now() };");
+    // 提交时刻在点下那一刻记（#1063 验收 5e）：服务端决定成功后紧接着（setImmediate）刷新待办，那次拉取的
+    // fetchedAt 晚于点下、早于浏览器收到响应——响应回来后才记 Date.now() 的话即时那次永远不算确认，toast 要等
+    // 下一轮定时拉取。
+    // / The submit time is noted at the click (#1063, check 5e): right after a successful decision the server
+    // refreshes the to-do panel (setImmediate), so that pull's fetchedAt is after the click but before the browser
+    // receives the response — noting Date.now() only once the response arrives would never let that pull confirm,
+    // and the toast would wait for the next timed pull.
+    expect(page).toContain("inboxPending[subRowKey] = { at: subAt };");
+    expect(page).not.toContain("inboxPending[subRowKey] = { at: Date.now() };");
+    const submitAt = page.indexOf("function submitDecide()");
+    const clickPart = page.slice(submitAt, page.indexOf('fetch("/api/nonce")', submitAt));
+    expect(clickPart).toContain("var subAt = Date.now();");
     expect(page).toContain("if (inboxPending[key] !== undefined) {");
     expect(page).toContain("if (todo && !todo.error && todo.fetchedAt) {");
     expect(page).toContain('toast(DC.toast.split("{n}").join(goneIssue));');
