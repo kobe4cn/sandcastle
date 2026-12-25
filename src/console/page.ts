@@ -195,11 +195,11 @@ try {
 </section>
 <section class="card">
 <div class="card-head"><h2>${label("用量", "Usage")}</h2></div>
-<table id="usage-table"></table>
+<div class="table-scroll"><table id="usage-table"></table></div>
 </section>
 <section class="card">
 <div class="card-head"><h2>${label("限额", "Limits")}</h2></div>
-<table id="limits-table"></table>
+<div class="table-scroll"><table id="limits-table"></table></div>
 <p class="card-foot"><button id="clear-all" type="button"></button></p>
 </section>
 </div>

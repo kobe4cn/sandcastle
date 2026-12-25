@@ -130,8 +130,8 @@ const ANCHORS = [
   '<table id="running">',
   '<table id="queue">',
   '<ul id="todo-list"></ul>',
-  '<table id="usage-table"></table>',
-  '<table id="limits-table"></table>',
+  '<div class="table-scroll"><table id="usage-table"></table></div>',
+  '<div class="table-scroll"><table id="limits-table"></table></div>',
   'id="banner-offline"',
 ];
 

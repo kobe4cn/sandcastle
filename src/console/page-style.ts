@@ -114,6 +114,11 @@ table { width:100%; border-collapse:collapse; font-size:13px; }
 th { text-align:left; font-weight:500; color:var(--muted); font-size:12px; padding:6px 12px; border-bottom:1px solid var(--border); background:var(--surface-2); white-space:nowrap; }
 td { padding:6px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
 tr:last-child td { border-bottom:0; }
+/* 右栏窄卡片（用量 / 限额）的表格包一层横向滚动容器：表头 nowrap，五列放不进 2fr 的右栏时在容器里滚动，
+   不让表头底色条撑出卡片右边框（#1077 验收发现）。 / The narrow right-column cards' tables (usage / limits) sit
+   in a horizontal scroll wrapper: with nowrap headers, columns that don't fit the 2fr column scroll inside it
+   instead of pushing the header band past the card's right border (found in #1077's check). */
+.table-scroll { overflow-x:auto; }
 tbody tr.run-row { cursor:pointer; }
 tbody tr.run-row:hover td { background:var(--surface-2); }
 td pre { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); padding:8px; overflow:auto; max-height:16rem; font:12px/1.5 var(--mono); margin:0; white-space:pre-wrap; }
