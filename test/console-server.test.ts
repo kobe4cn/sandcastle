@@ -1067,6 +1067,31 @@ describe("startConsole", () => {
     expect("todo" in (JSON.parse(plainChunk.slice("data: ".length)) as Record<string, unknown>)).toBe(false);
   });
 
+  it("传入依赖面板时 /events 第一帧带 deps 的缓存 state，close() 关掉面板定时器；不传面板时不带 deps 键（#1066 验收标准）", async () => {
+    // 假面板只回缓存：快照合并只读 state()，这里一个平台调用都没有。 / The fake panel answers from its cache
+    // only: the snapshot merge reads state() and never makes a platform call here.
+    let closed = 0;
+    const state = {
+      fetchedAt: "2026-12-23T07:00:00.000Z",
+      issues: [{ number: 12, title: "被挡的票", state: "blocked" as const, blockers: [11] }],
+      views: [{ parent: null, layout: { nodes: [], edges: [], parents: [] } }],
+    };
+    const c = await startConsole({ root: tempDir(), port: 0, deps: { state: () => state, close: () => closed++ } });
+    servers.push(c);
+    const res = await fetch(`http://127.0.0.1:${c.port}/events`, { headers: { cookie: await cookieFor(c) } });
+    const chunk = await firstChunk(res);
+    const snap = JSON.parse(chunk.slice("data: ".length)) as { deps?: { issues: { number: number; title: string }[]; fetchedAt: string; views: { parent: number | null }[] } };
+    expect(snap.deps?.fetchedAt).toBe("2026-12-23T07:00:00.000Z");
+    expect(snap.deps?.issues.map((i) => i.number)).toEqual([12]);
+    expect(snap.deps?.views.map((v) => v.parent)).toEqual([null]);
+    await c.close();
+    expect(closed).toBe(1);
+    // 不传面板：快照没有 deps 键（老调用方行为不变）。 / Without a panel: no deps key in the snapshot (callers' old behavior unchanged).
+    const plain = await started();
+    const plainChunk = await firstChunk(await fetch(`http://127.0.0.1:${plain.port}/events`, { headers: { cookie: await cookieFor(plain) } }));
+    expect("deps" in (JSON.parse(plainChunk.slice("data: ".length)) as Record<string, unknown>)).toBe(false);
+  });
+
   it("startConsole 的 maxParallel 进 SSE 首帧快照：传 3 带 3，不传为 null（#1005 验收标准 2）", async () => {
     const withMax = await startConsole({ root: tempDir(), port: 0, maxParallel: 3 });
     servers.push(withMax);

@@ -34,6 +34,7 @@ import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { logTail } from "./log-tail.ts";
 import { repoWebBase } from "./queue-panel.ts";
 import { todoPanel, type TodoState } from "./todo-panel.ts";
+import { depsPanelFor, type DepsState } from "./deps-panel.ts";
 import { sandcastleEnv } from "../models.ts";
 import type { Forge } from "../forge.ts";
 import { loadProject, type Project } from "../profile.ts";
@@ -104,7 +105,8 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
 
 /**
  * 起控制台服务（测试在进程内直接调，用 port: 0 拿随机端口）。todo 传待办面板（ui 建，测试传假的）时快照带上
- * 它的缓存 state——只读缓存，绝不在这里碰平台；不传时不带 todo 键，行为和原来一样。now 只注入 nonce 表的时钟
+ * 它的缓存 state——只读缓存，绝不在这里碰平台；deps 同款带依赖面板的缓存（#1066）；不传时不带对应键，行为和
+ * 原来一样。now 只注入 nonce 表的时钟
  * （测试验过期用）。decide（#1004，ui 建好交进来，测试传假的）接上人工决定：POST /api/decide/:issue 过
  * handleAction 的三道门后发决定评论、摘 stuck / ready-for-human，GET /api/stuck/:issue 返回卡住原因与选项——
  * 没传时两条路由回 503。POST /api/* 的写操作交给 actions.ts 的 handleAction（Origin + 一次性 nonce 两道门在那边，
@@ -114,7 +116,8 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  * 清掉定时器、停掉监听并关掉面板的定时器，ui() 在 SIGINT 里调它。
  * Starts the console (tests call it in-process, with port: 0 for a random port). With todo — the to-do panel (built
  * by ui, a fake in tests) — the snapshot carries its cached state, cache reads only, the platform is never touched
- * here; without it the snapshot has no todo key and behaves exactly as before. now only injects the nonce table's
+ * here; deps does the same for the deps panel's cache (#1066); without either the snapshot has no matching key and
+ * behaves exactly as before. now only injects the nonce table's
  * clock (tests checking expiry). decide (#1004, built by ui, a fake in tests) wires the manual decision: POST
  * /api/decide/:issue posts the decision comment and removes stuck / ready-for-human past handleAction's three gates,
  * GET /api/stuck/:issue answers the stuck reason and options — without it both routes answer 503. POST /api/* writes
@@ -125,7 +128,7 @@ type Client = { res: ServerResponse; timer: NodeJS.Timeout };
  * listen failures (a taken port and the like) reject for ui() to catch; close() ends every SSE connection, clears
  * the timers, stops the listener and closes the panel's timer too — ui() calls it from SIGINT.
  */
-export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; now?: () => number; maxParallel?: number; decide?: DecideDeps }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
+export async function startConsole(o: { root: string; port?: number; todo?: { state(): TodoState; close(): void }; deps?: { state(): DepsState; close(): void }; now?: () => number; maxParallel?: number; decide?: DecideDeps }): Promise<{ url: string; host: string; port: number; sseClients(): number; close(): Promise<void> }> {
   const { token, hash } = newToken();
   // nonce 表在闭包里（#685）：页面每次操作前 GET /api/nonce 取一个新的一次性 nonce。 / The nonce table lives in
   // the closure (#685): the page fetches a fresh one-time nonce from GET /api/nonce before each action.
@@ -142,7 +145,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   // maxParallel 透传给快照（状态条「运行中 N / max」用；没传 = 读不到项目配置，页面显示 —）。
   // maxParallel passes through to the snapshot (for the strip's "running N / max"; absent = the project config
   // couldn't be read, the page shows —).
-  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null), ...(o.todo ? { todo: o.todo.state() } : {}) }));
+  const line = (): string => redact(JSON.stringify({ ...consoleSnapshot(o.root, {}, redact, webBase, o.maxParallel ?? null), ...(o.todo ? { todo: o.todo.state() } : {}), ...(o.deps ? { deps: o.deps.state() } : {}) }));
   const clients = new Set<Client>();
   const deny = (res: ServerResponse, status: number, message: string): void => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
@@ -398,6 +401,7 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   const close = async (): Promise<void> => {
     // 面板的定时器一并清掉（SIGINT / 测试收尾走这里）。 / The panel's timer is cleared here too (SIGINT / test teardown).
     o.todo?.close();
+    o.deps?.close();
     for (const client of clients) {
       clearInterval(client.timer);
       try {
@@ -473,10 +477,12 @@ export async function todoPanelFor(
 }
 
 /**
- * `sandpipe ui [--port <端口>]`：起服务并打印带 token 的链接（顺带建好待办面板），首拉用 setImmediate 放在链接
+ * `sandpipe ui [--port <端口>]`：起服务并打印带 token 的链接（顺带建好待办和依赖两块面板），首拉用 setImmediate
+ * 放在链接
  * 之后——gather 同步调 forge（几秒），不能卡在 listen 之前或请求路径里（ADR 0018 接受这个卡顿）；之后每 2 分钟
  * 一次，一直挂着到 Ctrl-C。
- * `sandpipe ui [--port <port>]`: starts the server and prints the token-bearing link (building the to-do panel on
+ * `sandpipe ui [--port <port>]`: starts the server and prints the token-bearing link (building the to-do and deps
+ * panels on
  * the way), with the first pull behind setImmediate after the link — gather calls the forge synchronously (a few
  * seconds), so it must not block the listen or sit in the request path (ADR 0018 accepts that pause); every 2
  * minutes after that, up until Ctrl-C.
@@ -504,6 +510,10 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // SANDPIPE_NOTIFY_WEBHOOK stays when it isn't, and the server still starts.
   await loadOnce().then((p) => setConsoleNotifyKeys(notifyEnvKeys(p.notify)), () => {});
   const panel = await todoPanelFor(root, { loadProject: loadOnce });
+  // 依赖面板（#1066）：和待办面板共用同一个 loadOnce，2 分钟拉一次范围内议题进快照的 deps 字段。
+  // The deps panel (#1066): shares this same loadOnce with the to-do panel, pulling in-range issues every 2 minutes
+  // into the snapshot's deps field.
+  const depsP = await depsPanelFor(root, { loadProject: loadOnce });
   let maxParallel: number | null = null;
   // 人工决定的依赖（#1004）：forge 过控制台脱敏，viewer 在启动时解析一次（失败就不给 decide，两条路由都回
   // 503）——只这一步同步连 forge、在 listen 之前，比 gather 的四次列议题快得多。refresh 接待办面板：
@@ -529,11 +539,14 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     // the server still starts.
   }
   try {
-    const console_ = await startConsole({ root, port, todo: panel, maxParallel: maxParallel ?? undefined, decide });
+    const console_ = await startConsole({ root, port, todo: panel, deps: depsP, maxParallel: maxParallel ?? undefined, decide });
     console.log(console_.url);
     // 首拉：setImmediate 让出事件循环，先让启动流程（listen、打印链接）走完。 / The first pull: setImmediate
     // yields the event loop so startup (listen, printing the link) finishes first.
     setImmediate(() => panel.refresh());
+    // 依赖面板的首拉同款：不卡在 listen 之前，也不进每 2 秒的 SSE 循环。 / The deps panel's first pull works the same
+    // way: never before the listen, never inside the 2-second SSE loop.
+    setImmediate(() => depsP.refresh());
     // Ctrl-C：先关服务（结束 SSE、清定时器、关面板）再退出。 / Ctrl-C: close the server first (ends SSE, clears the timers, closes the panel), then exit.
     process.on("SIGINT", () => {
       void console_.close().then(() => process.exit(0));
@@ -542,6 +555,7 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     // 服务没起来：先关掉已建好的面板定时器，别留在进程里（进程内调 ui 的测试也不残留）。 / The server didn't start:
     // close the already-built panel's timer first so it doesn't linger (nor in tests that call ui in-process).
     panel.close();
+    depsP.close();
     // 只接端口占用这一种，给一句换端口的提示；别的错误照常抛出去。 / Only the taken-port case is caught, with a pick-another-port hint; anything else rethrows.
     if ((e as NodeJS.ErrnoException | undefined)?.code !== "EADDRINUSE") throw e;
     console.error(t(`sandpipe ui：端口 ${port} 被占用，换一个 --port 再试`, `sandpipe ui: port ${port} is already in use; pick another with --port`));
