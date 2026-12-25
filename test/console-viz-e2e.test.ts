@@ -98,7 +98,7 @@ describe("控制台可视化场景 e2e（#1035）", () => {
     const cookie = await cookieFor(c);
     const r = await rawApi(c.port, `/api/timeline/${ISSUE}`, { cookie });
     expect(r.status).toBe(200);
-    type Lane = { lane: string; segments: { attempt: number; status: string; log?: string }[]; count: number };
+    type Lane = { lane: string; segments: { attempt: number; status: string; log?: string; start?: number; end?: number }[]; totalMs: number; count: number };
     const tl = JSON.parse(r.body) as { lanes: Lane[] };
     expect(tl.lanes.map((l) => l.lane)).toEqual([...LANES]);
     // 门槛两段是重试叠放的主场景：最新在前（attempt 2 先），第 1 次的段被 gate 失败事件认领标 failed。
@@ -110,6 +110,16 @@ describe("控制台可视化场景 e2e（#1035）", () => {
     expect(gate?.segments[0]?.log).toMatch(/^gate-953-[0-9]{8}-[0-9]{6}\.log$/);
     expect(gate?.segments[1]?.attempt).toBe(1);
     expect(gate?.segments[1]?.status).toBe("failed");
+    // 时长要真：门槛段终点取日志 mtime，夹具摆的是开工后 3h40m / 6h30m（各 40 / 30 分钟）；mtime 摆错（如毫秒当秒
+    // 传给 utimesSync，落到几百年后）时时长会是百万小时。 / Durations must be real: a gate segment ends at the log's
+    // mtime, staged 40 / 30 minutes after each start; a mis-staged mtime (ms passed to utimesSync as seconds, landing
+    // centuries ahead) shows up as millions of hours.
+    const dur = (s?: { start?: number; end?: number }): number => (s?.end ?? NaN) - (s?.start ?? NaN);
+    // 起点读自文件名（秒精度），容差 2 秒。 / The start comes from the file name (second precision) — 2s tolerance.
+    expect(Math.abs(dur(gate?.segments[0]) - 30 * 60_000)).toBeLessThan(2_000);
+    expect(Math.abs(dur(gate?.segments[1]) - 40 * 60_000)).toBeLessThan(2_000);
+    expect(Math.abs((gate?.totalMs ?? NaN) - 70 * 60_000)).toBeLessThan(4_000);
+    for (const l of tl.lanes) for (const s of l.segments) if (s.end !== undefined) expect(s.end, l.lane).toBeLessThanOrEqual(Date.now() + 7 * 3_600_000);
     // 会话泳道的重试叠放：两次尝试各一段，最新在前。 / Session lanes stack retries too: one segment per attempt, newest first.
     for (const lane of ["implement", "review"]) {
       const l = tl.lanes.find((x) => x.lane === lane);

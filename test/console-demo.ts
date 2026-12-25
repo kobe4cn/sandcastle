@@ -321,7 +321,8 @@ export const writeTimelineFiles = (root: string, at = Date.now()): void => {
   const touch = (name: string, offsetMs: number, body: string[]): void => {
     const p = join(logDir, name);
     writeFileSync(p, `${body.join("\n")}\n`);
-    utimesSync(p, at + offsetMs, at + offsetMs);
+    // utimesSync 的数字参数按秒算，传毫秒会把 mtime 摆到几百年后；用 Date 传。 / utimesSync reads a number as seconds — passing ms lands the mtime centuries ahead; pass a Date.
+    utimesSync(p, new Date(at + offsetMs), new Date(at + offsetMs));
   };
   touch(`sandcastle-prep-base-prep-${ISSUE}.log`, 0.5 * HOUR_MS, ["准备基线 / prepping the base branch"]);
   touch(`sandcastle-issue-${ISSUE}-implement-${ISSUE}-1.log`, 2 * HOUR_MS, ["实现第 1 次：改 src/console / implementing, take 1"]);
