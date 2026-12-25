@@ -55,9 +55,10 @@ const help = () =>
                       needs-triage、main-broken 的议题，每项带链接、要做的动作和等了多久，超过 24 小时的排前标出；
                       套用范围（main-broken 这类仓库级议题不受限），没设范围就显示全部
   sandpipe notify --test  对配置的每个通知目标各发一条测试消息，逐个目标报成功或失败（URL 和密钥只查有没有值，不回显）
-  sandpipe runner setup [--yes]  只对 GitLab 项目：围绕 Podman 起常驻 gitlab-runner 容器、用 glab 建项目级 Runner 并非
-                      交互注册（docker executor 指向 Podman socket），建完 verify 并确认 Runner 在线；已装且在线时
-                      只报状态（幂等）。--yes 跳过执行前确认；非交互终端没给 --yes 时拒绝执行
+  sandpipe runner setup [--yes] [--reregister]  只对 GitLab 项目：围绕 Podman 起常驻 gitlab-runner 容器、用 glab 建项目级 Runner 并
+                      非交互注册（docker executor 指向 Podman socket），建完 verify 并确认 Runner 在线；已装且在线时
+                      只报状态（幂等）。--yes 跳过执行前确认；非交互终端没给 --yes 时拒绝执行；--reregister 清掉
+                      GitLab 上已失效的旧注册重新建。注意：容器挂载 Podman socket，等同于把该用户 Podman 的全部权限给了它
   sandpipe update      把项目 .claude/ 里本工具的 hook、子代理、skill 刷成当前版本（内容和模板不同的会询问），重写 .sandcastle/tsconfig.json（升级后跑）
   sandpipe skill       把 prep-ticket skill 装到 ~/.claude/skills/，任何仓库都能用 /prep-ticket（装过的话 update 会顺带刷新）
   sandpipe upgrade     装 npm 上的最新版本（按安装方式用 npm 或 pnpm）
@@ -129,10 +130,11 @@ const help = () =>
                       and how long it has waited; anything past 24 hours sorts first and gets flagged; the scope
                       applies (repo-wide tickets like main-broken escape it), and with no scope set everything shows
   sandpipe notify --test  send one test notification to each configured target, reporting per target (URL and secret are only checked for presence, never echoed)
-  sandpipe runner setup [--yes]  GitLab projects only: start a persistent gitlab-runner container around Podman, create a project-level runner with glab
+  sandpipe runner setup [--yes] [--reregister]  GitLab projects only: start a persistent gitlab-runner container around Podman, create a project-level runner with glab
                       and register it non-interactively (docker executor pointed at the Podman socket), then verify and confirm the runner is
                       online; an installed online runner only reports status (idempotent). --yes skips the pre-run confirmation; a non-interactive
-                      terminal refuses unless --yes is given
+                      terminal refuses unless --yes is given; --reregister wipes a registration that has gone stale on GitLab's side and starts over.
+                      Note: the container mounts the Podman socket, which hands it that user's full Podman authority
   sandpipe update      refresh this tool's hook, subagent and skill under .claude/ (asks about files that differ from the template) and rewrite .sandcastle/tsconfig.json (run after upgrading)
   sandpipe skill       install the prep-ticket skill into ~/.claude/skills/ so /prep-ticket works in any repo (update refreshes it once installed)
   sandpipe upgrade     install the latest version from npm (with npm or pnpm, matching how it was installed)

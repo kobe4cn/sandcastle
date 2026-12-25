@@ -3,26 +3,36 @@
 // 「决定」一节：macOS 上容器跑在 podman machine 虚拟机里、挂虚拟机内的 socket（inspect 的 Rootful 选
 // /run/podman/podman.sock 或 /run/user/<uid>/podman/podman.sock，uid 用 podman machine ssh id -u 现取）；Linux 上
 // systemctl --user enable --now podman.socket 加 loginctl enable-linger（rootless），socket 用 $XDG_RUNTIME_DIR。
-// 只建 runner_type=project_type、不开 privileged、标签 sandpipe；令牌只写进容器内 config.toml（600，chmod 在容器里
-// 做），注册时经 podman exec 的 env 参数传（`-e CI_SERVER_TOKEN` 只写名字、值从 podman 进程环境取，不进 argv——
-// execFileSync 的错误信息带完整命令行）。幂等：确认之前先查带 sandpipe 标签且 online 的项目级 Runner，有就只报
-// 状态；没在线但同名容器的 config.toml 已有注册记录（上次轮询超时、容器停了）就复用、只 start / verify / 等在线，
-// 不再建新 Runner。确认门槛卡在全部只读检查之后、一切系统改动之前；非 TTY 又没给 --yes 拒绝执行（fail-closed，ADR 0002）。
-// 外部命令一律参数数组，glab / podman 的返回解析失败或形状不对时明确报错退出（不新增 fail-open）。
+// 只建 runner_type=project_type、不开 privileged、标签 sandpipe；镜像与任务镜像固定到实测过的版本、不追 latest；
+// 令牌只写进容器内 config.toml（600，chmod 在容器里做），注册时经 podman exec 的 env 参数传（`-e CI_SERVER_TOKEN`
+// 只写名字、值从 podman 进程环境取，不进 argv——execFileSync 的错误信息带完整命令行）。幂等：确认之前先查带
+// sandpipe 标签且 online 的项目级 Runner，有就只报状态；没在线但同名容器的 config.toml 已有注册记录（上次轮询
+// 超时、容器停了）就先向 GitLab 核实这条注册还在（verify 连不上也退 0，所以认输出文案），还在就复用、只 start /
+// verify / 等在线，不再建新 Runner；已失效（Runner 被删、令牌吊销）就报错并指路 --reregister（清掉旧注册重新建）。
+// 容器带 sandpipe.runner=1 标签，复用前核对，别人的同名容器不复用也不删除。POST 成功而注册失败时按 POST 返回的
+// id 回收刚建的 Runner，不留孤儿。确认门槛卡在全部只读检查之后、一切系统改动之前；非 TTY 又没给 --yes 拒绝执行
+// （fail-closed，ADR 0002）。外部命令一律参数数组，glab / podman 的返回解析失败或形状不对时明确报错退出（不新增
+// fail-open）。
 // The runner setup command (#1098, split from #995): GitLab projects only — starts a persistent gitlab-runner
 // container with Podman on the controller's machine, creates a project-level runner with glab and registers it
 // non-interactively (docker executor pointed at the Podman socket). The decisions live in #995: on macOS the
 // container runs inside the podman machine VM, mounting the VM's socket (inspect's Rootful picks
 // /run/podman/podman.sock or /run/user/<uid>/podman/podman.sock, the uid fetched live via podman machine ssh id -u);
 // on Linux systemctl --user enable --now podman.socket plus loginctl enable-linger (rootless), socket from
-// $XDG_RUNTIME_DIR. Only runner_type=project_type, never privileged, tag sandpipe; the token only lands in the
-// in-container config.toml (600, chmoded inside the container), and travels through podman exec's env parameter at
-// registration (`-e CI_SERVER_TOKEN` names the variable, the value comes from the podman process's environment,
-// never argv — execFileSync errors carry the full command line). Idempotent: before confirmation, project-level
-// runners tagged sandpipe that are online are looked up first and only reported. The confirmation gate sits after
-// every read-only check and before any system change; a non-TTY run without --yes refuses (fail-closed, ADR 0002).
-// External commands all use argument arrays, and glab / podman returns that fail to parse or carry unexpected shapes
-// error out clearly (no new fail-open).
+// $XDG_RUNTIME_DIR. Only runner_type=project_type, never privileged, tag sandpipe; the runner and job images are
+// pinned to tested versions instead of latest; the token only lands in the in-container config.toml (600, chmoded
+// inside the container), and travels through podman exec's env parameter at registration (`-e CI_SERVER_TOKEN` names
+// the variable, the value comes from the podman process's environment, never argv — execFileSync errors carry the
+// full command line). Idempotent: before confirmation, project-level runners tagged sandpipe that are online are
+// looked up first and only reported. When a same-name container holds a registration (poll timed out last run,
+// container stopped), the registration is first checked against GitLab (verify exits 0 even unreachable, so the
+// output text decides): still there, it's reused — start / verify / wait only, no new runner; stale (runner deleted,
+// token revoked), it errors and points at --reregister (wipe the old registration and start over). Containers carry a
+// sandpipe.runner=1 label that's checked before reuse — a foreign same-name container is neither reused nor deleted.
+// When the POST succeeded but registration failed, the just-created runner is deleted again by the POST-returned id
+// instead of leaving an orphan. The confirmation gate sits after every read-only check and before any system change;
+// a non-TTY run without --yes refuses (fail-closed, ADR 0002). External commands all use argument arrays, and glab /
+// podman returns that fail to parse or carry unexpected shapes error out clearly (no new fail-open).
 import { createInterface } from "node:readline/promises";
 import { loadProject, type Project } from "./profile.ts";
 import { redactKnown, registerSecret } from "./redact.ts";
@@ -33,9 +43,24 @@ import { t } from "./term.ts";
 const CONTAINER = "sandpipe-gitlab-runner";
 /** 配置持久化的命名卷：挂进容器的 /etc/gitlab-runner，macOS 上不依赖宿主机共享目录。 / The named volume persisting the config, mounted at /etc/gitlab-runner in the container; on macOS it never relies on a host shared directory. */
 const VOLUME = "sandpipe-gitlab-runner-config";
-const IMAGE = "docker.io/gitlab/gitlab-runner:latest";
+/**
+ * gitlab-runner 镜像固定到实测过的 v19.7.0：`-e` 环境转发、verify 的输出文案、--restart 行为都在这个 tag 上核对过；
+ * latest 会随上游漂移，出问题无从对答。任务镜像同理固定小版本、不追 latest。
+ * The gitlab-runner image is pinned to the tested v19.7.0: the `-e` env forwarding, verify's output wording and the
+ * --restart behaviour were all checked against this tag; latest drifts upstream and breaks the earlier findings. The
+ * job image is likewise pinned to a minor version instead of latest.
+ */
+const IMAGE = "docker.io/gitlab/gitlab-runner:v19.7.0";
+const ALPINE_IMAGE = "alpine:3.22";
 /** Runner 标签与幂等判定的锚点。 / The runner tag, also the anchor of the idempotency check. */
 const TAG = "sandpipe";
+/**
+ * 容器标签：复用同名容器前核对是不是本工具建的（缺标签的一律不动：不复用、不删除）。
+ * The container label: checked before reusing a same-name container (one without it is left alone: never reused,
+ * never deleted).
+ */
+const LABEL_KEY = "sandpipe.runner";
+const LABEL_VALUE = "1";
 const CONFIG_TOML = "/etc/gitlab-runner/config.toml";
 /** 注册后等 Runner 在线的轮询：verify 已过，GitLab 侧状态很快跟上；超时按失败处理，不当作成功。 / How long to poll for the runner coming online after registration: verify has passed, GitLab's status catches up quickly; a timeout fails instead of passing. */
 const ONLINE_POLLS = 10;
@@ -113,14 +138,14 @@ const oneLine = (s: string, n = 200) => s.replace(/\s+/g, " ").trim().slice(0, n
  */
 export async function runner(args: readonly string[], deps?: Partial<RunnerSetupDeps>): Promise<void> {
   const [sub, ...rest] = args;
-  const usage = t(`用法：sandpipe runner setup [--yes]`, `usage: sandpipe runner setup [--yes]`);
-  if (sub !== "setup" || rest.some((a) => a !== "--yes")) {
+  const usage = t(`用法：sandpipe runner setup [--yes] [--reregister]`, `usage: sandpipe runner setup [--yes] [--reregister]`);
+  if (sub !== "setup" || rest.some((a) => a !== "--yes" && a !== "--reregister")) {
     console.error(`${t("不认识的参数：", "Unknown arguments: ")}${args.join(" ")}（${usage}）`);
     process.exitCode = 1;
     return;
   }
   try {
-    await setupRunner({ yes: rest.includes("--yes") }, { ...defaultDeps(), ...deps });
+    await setupRunner({ yes: rest.includes("--yes"), reregister: rest.includes("--reregister") }, { ...defaultDeps(), ...deps });
   } catch (e) {
     console.error(`✗ ${redactKnown(errText(e))}`);
     process.exitCode = 1;
@@ -133,18 +158,26 @@ type GitLabProject = { id: string; path: string; instanceUrl: string };
 type OnlineRunner = { id: string; description: string };
 
 /**
- * runner setup 的完整流程，依赖可注入：判 GitLab → 拿项目（校验 id / path / web_url）→ 幂等查在线 Runner →
- * 前置只读检查（podman info、macOS 的 machine inspect 与虚拟机内 socket 文件 / Linux 的 socket 路径）→ 容器状态与注册记录（只读）→
- * 确认（--yes 跳过、非 TTY 拒绝）→ Linux 起 rootless socket 并核对 socket 文件 → 起 / 复用容器 → 没注册过才 glab 建 Runner（令牌先登记脱敏）
- * 并非交互注册 → chmod 600 →
- * verify → 轮询在线。任何一步失败即抛错退出，不做半截的补救。
- * The full runner setup flow with injectable deps: GitLab check → project fetch (id / path / web_url validated) →
- * idempotent online-runner lookup → read-only preflight (podman info, macOS machine inspect plus the VM socket file / Linux socket path) →
- * container state and registration record (read-only) → confirmation (--yes skips, non-TTY refuses) → Linux rootless socket, its
- * file checked → start or reuse the container → only when not yet registered, glab creates the runner (the token registered for redaction first) → non-interactive registration → chmod 600 → verify →
- * poll for online. Any failing step throws and the flow exits; no partial recovery.
+ * runner setup 的完整流程，依赖可注入：判 GitLab → 拿项目（校验 id / path / web_url，http 实例打明文警告）→
+ * 幂等查在线 Runner → 前置只读检查（podman info、macOS 的 machine inspect 与虚拟机内 socket 文件 / Linux 的
+ * socket 路径）→ 容器状态（标签核对）与注册记录（只读）→ 注册记录仍有效（verify 输出核实，失效指路
+ * --reregister）→ 确认（--yes 跳过、非 TTY 拒绝）→ Linux 起 rootless socket 并核对 socket 文件 →
+ * --reregister 清旧注册 → 起 / 复用容器 → 没注册过才 glab 建 Runner（令牌先登记脱敏；注册失败回收刚建的）
+ * 并非交互注册 → chmod 600 → verify → 轮询在线。任何一步失败即抛错退出，不做半截的补救。
+ * The full runner setup flow with injectable deps: GitLab check → project fetch (id / path / web_url validated, an
+ * http instance gets a plaintext warning) → idempotent online-runner lookup → read-only preflight (podman info,
+ * macOS machine inspect plus the VM socket file / Linux socket path) → container state (label checked) and
+ * registration record (read-only) → the registration still valid on GitLab's side (verify output, stale points at
+ * --reregister) → confirmation (--yes skips, non-TTY refuses) → Linux rootless socket, its file checked →
+ * --reregister wipes the old registration → start or reuse the container → only when not yet registered, glab creates
+ * the runner (the token registered for redaction first; a failed registration cleans up what the POST created) →
+ * non-interactive registration → chmod 600 → verify → poll for online. Any failing step throws and the flow exits;
+ * no partial recovery.
  */
-export async function setupRunner(opts: { yes: boolean }, deps: RunnerSetupDeps = defaultDeps()): Promise<void> {
+export async function setupRunner(
+  opts: { yes: boolean; reregister?: boolean },
+  deps: RunnerSetupDeps = defaultDeps(),
+): Promise<void> {
   const project = await deps.loadProject();
   if (project.forge.name !== "gitlab") {
     throw new Error(
@@ -174,11 +207,50 @@ export async function setupRunner(opts: { yes: boolean }, deps: RunnerSetupDeps 
   // runner but it isn't online yet (poll timeout, container stopped), config.toml already holds the registration,
   // so this run only starts the container, verifies and waits — no new POST, no second section in the same config.
   const container = inspectContainer(deps);
-  const registered = container === "absent" ? false : isRegistered(deps, container);
+  const regState = container === "absent" ? undefined : container;
+  let registered = regState !== undefined ? isRegistered(deps, regState) : false;
+  // 注册记录复用前先向 GitLab 核实（只读、确认之前）：config.toml 有 [[runners]] 只说明本地写过注册，GitLab 上的
+  // Runner 被删后会一直「复用 → 轮询超时 → 提示重跑」，重跑还是同一个结果。失效时给 --reregister 这条出路。
+  // The registration is checked against GitLab before reuse (read-only, before confirmation): a [[runners]] section
+  // only means this machine wrote one — once the runner is deleted on GitLab the flow loops on reuse → poll timeout
+  // → re-run, and re-running lands in the same place. A stale record gets the --reregister way out.
+  let reregistered = false;
+  if (registered && regState !== undefined) {
+    const { verdict, out } = registrationVerdict(deps, regState);
+    if (verdict === "stale") {
+      if (opts.reregister !== true) {
+        throw new Error(
+          t(
+            `容器里的注册记录在 GitLab 上已失效（gitlab-runner verify：${oneLine(out)}）——Runner 已被删或令牌已吊销，本次什么都没改。重跑加 --reregister 清掉旧注册配置、重新建一个；或先在容器里跑 gitlab-runner verify --delete 让 gitlab-runner 自己清。`,
+            `the registration in the container has gone stale on GitLab's side (gitlab-runner verify: ${oneLine(out)}) — the runner was deleted or its token revoked; nothing was changed this run. Re-run with --reregister to wipe the old registration and create a fresh one, or run gitlab-runner verify --delete in the container first to let it clean up.`,
+          ),
+        );
+      }
+      registered = false;
+      reregistered = true;
+    } else if (verdict === "unknown") {
+      throw new Error(
+        t(
+          `判断不了容器里的注册记录在 GitLab 上是否仍有效（gitlab-runner verify 的输出没有结论：${oneLine(out)}），按失败处理，本次什么都没改；确认能连上 GitLab 再重跑。`,
+          `can't tell whether the registration in the container is still valid on GitLab's side (gitlab-runner verify gave no verdict: ${oneLine(out)}); failing and changing nothing this run; make sure GitLab is reachable and re-run.`,
+        ),
+      );
+    } else if (opts.reregister === true) {
+      deps.log(
+        t(
+          "给了 --reregister，但容器里的注册记录在 GitLab 上仍有效：不清配置，照常复用。",
+          "--reregister was given, but the registration in the container is still valid on GitLab's side: keeping the config and reusing it.",
+        ),
+      );
+    }
+  }
 
   const actions = [
     ...(deps.platform === "linux"
       ? [t("  - systemctl --user enable --now podman.socket 和 loginctl enable-linger（rootless socket）", "  - systemctl --user enable --now podman.socket and loginctl enable-linger (rootless socket)")]
+      : []),
+    ...(reregistered
+      ? [t(`  - 清掉容器内已失效的注册记录（--reregister）`, `  - wipe the stale registration inside the container (--reregister)`)]
       : []),
     container === "absent"
       ? t(`  - 起常驻容器 ${CONTAINER}（--restart always，配置存命名卷 ${VOLUME}）`, `  - start the persistent container ${CONTAINER} (--restart always, config in named volume ${VOLUME})`)
@@ -240,6 +312,22 @@ export async function setupRunner(opts: { yes: boolean }, deps: RunnerSetupDeps 
     }
   }
 
+  // --reregister 清掉旧注册配置（确认之后才动卷）：GitLab 不再认的记录留在 config.toml 里，只会一直复用失败。
+  // --reregister wipes the stale registration (the volume is only touched after confirmation): a record GitLab no
+  // longer honours left in config.toml would keep the reuse path failing forever.
+  if (reregistered && regState !== undefined) {
+    const rm = volumeSh(deps, regState, RM_CONFIG_SH, false);
+    if (!rm.ok) {
+      throw new Error(
+        t(
+          `清掉旧注册配置失败（${oneLine(redactKnown(registerGlTokens(rm.out)))}），不往下走。`,
+          `wiping the old registration failed (${oneLine(redactKnown(registerGlTokens(rm.out)))}); stopping here.`,
+        ),
+      );
+    }
+    deps.log(t("已清掉旧的注册配置，将新建 Runner 并注册。", "The old registration is wiped; a new runner will be created and registered."));
+  }
+
   // 已存在同名容器就复用：start 对在跑的容器是无害的 no-op，停了的顺势拉起。
   // An existing container is reused: start is a harmless no-op on a running one, and brings a stopped one up.
   if (container !== "absent") {
@@ -247,7 +335,7 @@ export async function setupRunner(opts: { yes: boolean }, deps: RunnerSetupDeps 
     deps.log(t(`容器 ${CONTAINER} 已存在，复用（已确认在跑）。`, `Container ${CONTAINER} exists; reusing it (confirmed running).`));
   } else {
     deps.exec("podman", [
-      "run", "-d", "--name", CONTAINER, "--restart", "always",
+      "run", "-d", "--name", CONTAINER, "--restart", "always", "--label", `${LABEL_KEY}=${LABEL_VALUE}`,
       "-v", `${VOLUME}:/etc/gitlab-runner`,
       "-v", `${socket}:/var/run/docker.sock`,
       "--security-opt", "label=disable", IMAGE,
@@ -292,15 +380,23 @@ export async function setupRunner(opts: { yes: boolean }, deps: RunnerSetupDeps 
   }
   throw new Error(
     t(
-      `Runner 已注册，但 ${ONLINE_POLLS} 秒后仍未在线；稍后重跑本命令再查（已在线时只报状态）。`,
-      `The runner registered but is still not online after ${ONLINE_POLLS}s; re-run this command later to check (an online runner is only reported).`,
+      `Runner 已注册，但 ${ONLINE_POLLS} 秒后仍未在线；稍后重跑本命令再查（已在线时只报状态）。若 GitLab 上已把这个 Runner 删掉（本地注册记录还在时会一直等不到在线），重跑加 --reregister 清掉旧注册重新建。`,
+      `The runner registered but is still not online after ${ONLINE_POLLS}s; re-run this command later to check (an online runner is only reported). If the runner was deleted on GitLab's side (a leftover local registration never comes online), re-run with --reregister to wipe it and start over.`,
     ),
   );
 }
 
-/** 建新 Runner 并非交互注册：令牌拿到立刻登记脱敏，只经 env 进 podman。 / Creates a new runner and registers it non-interactively: the token is registered for redaction at once and reaches podman only via env. */
+/**
+ * 建新 Runner 并非交互注册：令牌拿到立刻登记脱敏，只经 env 进 podman。POST 已成功而注册失败时，GitLab 上已经多了
+ * 一个 Runner——用 POST 返回的 id 把它删掉回收，不留孤儿（不然每重跑一次就多一个）；回收也失败就把 id 和手动
+ * 删除路径写进错误。
+ * Creates a new runner and registers it non-interactively: the token is registered for redaction at once and reaches
+ * podman only via env. When the POST has succeeded but registration fails, GitLab already has one more runner —
+ * delete it again by the POST-returned id instead of leaving an orphan (each re-run would otherwise add one); if the
+ * cleanup fails too, the error carries the id and the manual deletion path.
+ */
 function registerNewRunner(deps: RunnerSetupDeps, proj: GitLabProject): void {
-  const token = createRunner(deps, proj);
+  const { id, token } = createRunner(deps, proj);
 
   // 注册：令牌只经 env 参数进 podman 进程（podman exec 的 -e 只写名字时从自己的环境取值转发进容器），argv 里没有值。
   // Registration: the token reaches the podman process only via the env parameter (podman exec -e with a bare name
@@ -310,13 +406,23 @@ function registerNewRunner(deps: RunnerSetupDeps, proj: GitLabProject): void {
       "podman",
       [
         "exec", "-e", "CI_SERVER_TOKEN", CONTAINER, "gitlab-runner", "register", "--non-interactive",
-        "--url", proj.instanceUrl, "--executor", "docker", "--docker-image", "alpine:latest",
+        "--url", proj.instanceUrl, "--executor", "docker", "--docker-image", ALPINE_IMAGE,
         "--docker-host", "unix:///var/run/docker.sock",
       ],
       { ...deps.env, CI_SERVER_TOKEN: token },
     );
   } catch (e) {
-    throw new Error(t(`gitlab-runner register 失败：`, `gitlab-runner register failed: `) + oneLine(redactKnown(registerGlTokens(errText(e))), 500));
+    let cleanup: string;
+    try {
+      deps.exec("glab", ["api", "--method", "DELETE", `runners/${id}`]);
+      cleanup = t(`已回收刚建的 Runner #${id}（GitLab 上没留孤儿）。`, `the just-created runner #${id} was deleted again (no orphan left on GitLab).`);
+    } catch (de) {
+      cleanup = t(
+        `没有回收成功：请手动删除 Runner #${id}（glab api --method DELETE runners/${id}，或项目设置 → CI/CD → Runners 里删），原因：${oneLine(redactKnown(registerGlTokens(errText(de))), 200)}`,
+        `the cleanup failed too: delete runner #${id} by hand (glab api --method DELETE runners/${id}, or under the project's Settings → CI/CD → Runners); reason: ${oneLine(redactKnown(registerGlTokens(errText(de))), 200)}`,
+      );
+    }
+    throw new Error(t(`gitlab-runner register 失败：`, `gitlab-runner register failed: `) + oneLine(redactKnown(registerGlTokens(errText(e))), 500) + "；" + cleanup);
   }
   deps.log(t("Runner 已非交互注册（docker executor，令牌没进命令行）。", "The runner registered non-interactively (docker executor; the token never entered the command line)."));
 }
@@ -325,46 +431,70 @@ function registerNewRunner(deps: RunnerSetupDeps, proj: GitLabProject): void {
 type ContainerState = "absent" | "running" | "stopped";
 
 /**
- * 读同名容器在不在、在不在跑（只读）。inspect 失败按不存在处理（真存在的话后面 podman run 会因重名报错，不会
- * 静默成功）；inspect 成功但状态读不懂明确报错。
- * Reads whether the named container exists and runs (read-only). A failed inspect counts as absent (if it does
- * exist, the later podman run fails on the name clash rather than passing silently); a successful inspect with an
- * unreadable state errors out.
+ * 读同名容器在不在、在不在跑、是不是本工具建的（只读）。inspect 失败按不存在处理（真存在的话后面 podman run 会
+ * 因重名报错，不会静默成功）；状态读不懂明确报错；缺本工具标签的是别人的容器，报错退出——不复用也不删除。
+ * Reads whether the named container exists, runs and was created by this tool (read-only). A failed inspect counts as
+ * absent (if it does exist, the later podman run fails on the name clash rather than passing silently); an unreadable
+ * state errors out, and a container missing this tool's label isn't ours — error out, never reuse or delete it.
  */
 function inspectContainer(deps: RunnerSetupDeps): ContainerState {
-  const r = deps.tryExec("podman", ["container", "inspect", "--format", "{{.State.Running}}", CONTAINER]);
+  const fmt = `{{.State.Running}}|{{index .Config.Labels "${LABEL_KEY}"}}`;
+  const r = deps.tryExec("podman", ["container", "inspect", "--format", fmt, CONTAINER]);
   if (!r.ok) return "absent";
   const v = r.out.trim();
-  if (v === "true") return "running";
-  if (v === "false") return "stopped";
-  throw new Error(t(`读不懂容器 ${CONTAINER} 的运行状态（${oneLine(v, 40)}），按失败处理。`, `can't read container ${CONTAINER}'s running state (${oneLine(v, 40)}); failing.`));
+  const parts = v.split("|");
+  const running = parts[0];
+  const label = parts.slice(1).join("|");
+  if (running !== "true" && running !== "false") {
+    throw new Error(t(`读不懂容器 ${CONTAINER} 的运行状态（${oneLine(v, 40)}），按失败处理。`, `can't read container ${CONTAINER}'s running state (${oneLine(v, 40)}); failing.`));
+  }
+  if (label !== LABEL_VALUE) {
+    throw new Error(
+      t(
+        `容器 ${CONTAINER} 不是本工具建的（缺 ${LABEL_KEY}=${LABEL_VALUE} 标签）：不复用也不删除。确认它没有别的用途后自行 podman rm，再重跑本命令。`,
+        `container ${CONTAINER} wasn't created by this tool (missing the ${LABEL_KEY}=${LABEL_VALUE} label): it is neither reused nor deleted. Remove it yourself with podman rm once you're sure it has no other purpose, then re-run this command.`,
+      ),
+    );
+  }
+  return running === "true" ? "running" : "stopped";
 }
 
 /**
- * 数 config.toml 里的 [[runners]] 段（只数段头、不读令牌；文件不存在算 0）。脚本是常量、文件路径走位置参数。
- * The count of [[runners]] sections in config.toml (section headers only, never the token; a missing file is 0). The
- * script is a constant and the file path a positional argument.
+ * 在容器（在跑的用 exec）或它的配置卷（停着的用一次性容器挂卷）里跑一段 sh：脚本是常量、config.toml 路径走
+ * 位置参数，ro 限只读挂载；一次性容器 --pull never 不拉镜像、--network none、--rm 用完即删。要连 GitLab 的
+ * verify 不走这里（那条的一次性容器不带 --network none）。
+ * Runs a sh snippet inside the container (exec while running) or its config volume (a throwaway container mounts the
+ * volume while stopped): the script is a constant, the config.toml path a positional argument, ro restricts to a
+ * read-only mount; the throwaway runs with --pull never (no image pull), --network none and --rm. verify, which needs
+ * GitLab, doesn't go through here (its throwaway drops --network none).
  */
-const COUNT_RUNNERS_SH = `test -e "$1" || { echo 0; exit 0; }; awk '/^\\[\\[runners\\]\\]/{n++} END{print n+0}' "$1"`;
-
-/**
- * 容器里 config.toml 有没有注册记录（只读，确认之前）：在跑的容器 podman exec 里数；停着的容器 exec 不了，就用
- * 一次性容器只读挂同一个命名卷来数（--pull never 不拉镜像、--network none、--rm 用完即删）。命令失败或输出不是
- * 数字一律报错——绝不当成「没注册过」去新建。
- * Whether the in-container config.toml holds a registration (read-only, before confirmation): a running container
- * is counted via podman exec; a stopped one can't be exec'd, so a throwaway container mounts the same named volume
- * read-only to count (--pull never, --network none, --rm). A failing command or non-numeric output errors out —
- * never read as "not registered" to go create one.
- */
-function isRegistered(deps: RunnerSetupDeps, state: "running" | "stopped"): boolean {
+function volumeSh(deps: RunnerSetupDeps, state: "running" | "stopped", script: string, ro: boolean): TryResult {
   const args =
     state === "running"
-      ? ["exec", CONTAINER, "sh", "-c", COUNT_RUNNERS_SH, "sh", CONFIG_TOML]
+      ? ["exec", CONTAINER, "sh", "-c", script, "sh", CONFIG_TOML]
       : [
           "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh",
-          "-v", `${VOLUME}:/etc/gitlab-runner:ro`, IMAGE, "-c", COUNT_RUNNERS_SH, "sh", CONFIG_TOML,
+          "-v", `${VOLUME}:/etc/gitlab-runner${ro ? ":ro" : ""}`, IMAGE, "-c", script, "sh", CONFIG_TOML,
         ];
-  const r = deps.tryExec("podman", args);
+  return deps.tryExec("podman", args);
+}
+
+/**
+ * 数 config.toml 里的 [[runners]] 段（只数段头、不读令牌；文件不存在算 0）。
+ * The count of [[runners]] sections in config.toml (section headers only, never the token; a missing file is 0).
+ */
+const COUNT_RUNNERS_SH = `test -e "$1" || { echo 0; exit 0; }; awk '/^\\[\\[runners\\]\\]/{n++} END{print n+0}' "$1"`;
+/** --reregister 清旧注册配置用。 / Used by --reregister to wipe the stale registration. */
+const RM_CONFIG_SH = `rm -f "$1"`;
+
+/**
+ * 容器里 config.toml 有没有注册记录（只读，确认之前）。命令失败或输出不是数字一律报错——绝不当成「没注册过」
+ * 去新建。
+ * Whether the in-container config.toml holds a registration (read-only, before confirmation). A failing command or
+ * non-numeric output errors out — never read as "not registered" to go create one.
+ */
+function isRegistered(deps: RunnerSetupDeps, state: "running" | "stopped"): boolean {
+  const r = volumeSh(deps, state, COUNT_RUNNERS_SH, true);
   const out = r.out.trim();
   if (!r.ok || !/^\d+$/.test(out)) {
     throw new Error(
@@ -375,6 +505,32 @@ function isRegistered(deps: RunnerSetupDeps, state: "running" | "stopped"): bool
     );
   }
   return Number(out) > 0;
+}
+
+/** 复用注册记录前向 GitLab 核实的结论。 / The verdict of checking a registration against GitLab before reuse. */
+type RegistrationVerdict = "valid" | "stale" | "unknown";
+
+/**
+ * 复用注册记录前先问 GitLab 这条注册还在不在：gitlab-runner verify 连不上服务器也退 0，只看退出码会把删掉的
+ * Runner 当成还在，所以认输出文案——is removed / is not valid / is invalid 是失效，is valid 是有效，别的输出
+ * 认不出、按失败处理。verify 只读、跑在确认之前；在跑的容器 exec，停着的用一次性容器挂卷跑（verify 要连
+ * GitLab，不挂 --network none）。输出里万一带了令牌也先登记进脱敏表。
+ * Before reusing a registration, ask GitLab whether it still exists: gitlab-runner verify exits 0 even when it can't
+ * reach the server, so the exit code alone would call a deleted runner alive — the output text decides instead:
+ * is removed / is not valid / is invalid is stale, is valid is valid, anything else unreadable and failing. verify is
+ * read-only and runs before confirmation; via exec on a running container, via a throwaway volume-mounted container
+ * on a stopped one (verify needs GitLab, so no --network none). Any token in the output is registered for redaction
+ * first.
+ */
+function registrationVerdict(deps: RunnerSetupDeps, state: "running" | "stopped"): { verdict: RegistrationVerdict; out: string } {
+  const args =
+    state === "running"
+      ? ["exec", CONTAINER, "gitlab-runner", "verify"]
+      : ["run", "--rm", "--pull", "never", "--entrypoint", "gitlab-runner", "-v", `${VOLUME}:/etc/gitlab-runner:ro`, IMAGE, "verify"];
+  const out = registerGlTokens(deps.tryExec("podman", args).out);
+  if (/is removed|is not valid|is invalid/i.test(out)) return { verdict: "stale", out };
+  if (/is valid/i.test(out)) return { verdict: "valid", out };
+  return { verdict: "unknown", out };
 }
 
 /**
@@ -388,7 +544,15 @@ function registerGlTokens(text: string): string {
   return text;
 }
 
-/** 拉项目信息并校验：id 必须纯数字、path_with_namespace 非空、web_url 必须是 http(s) 地址（注册用的实例 URL 取 origin）；任一不对明确报错。 / Fetches the project and validates it: the id must be digits, path_with_namespace non-empty and web_url an http(s) URL (the instance URL for registration is its origin); anything else errors out clearly. */
+/**
+ * 拉项目信息并校验：id 必须纯数字、path_with_namespace 非空、web_url 必须是 http(s) 地址且以 path_with_namespace
+ * 结尾——注册用的实例 URL 取 web_url 去掉这段前缀（origin 会丢掉 self-hosted 常见的子路径）；http 实例打一行明文
+ * 警告但不拒绝。任一不对明确报错。
+ * Fetches the project and validates it: the id must be digits, path_with_namespace non-empty, and web_url an http(s)
+ * URL ending with path_with_namespace — the registration instance URL is web_url minus that suffix (origin would drop
+ * the subpath self-hosted installs often live under); an http instance gets a plaintext warning but isn't refused.
+ * Anything else errors out clearly.
+ */
 function fetchProject(deps: RunnerSetupDeps): GitLabProject {
   let out: string;
   try {
@@ -416,12 +580,25 @@ function fetchProject(deps: RunnerSetupDeps): GitLabProject {
   }
   const web = typeof p.web_url === "string" ? p.web_url : "";
   let instanceUrl = "";
+  let insecureHttp = false;
   try {
     const url = new URL(web);
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("protocol");
-    instanceUrl = url.origin;
+    if (!web.endsWith(`/${path}`)) throw new Error("path mismatch");
+    instanceUrl = web.slice(0, web.length - path.length - 1);
+    const check = new URL(instanceUrl);
+    if ((check.protocol !== "https:" && check.protocol !== "http:") || check.host === "") throw new Error("bad instance url");
+    insecureHttp = url.protocol === "http:";
   } catch {
-    throw new Error(t("GitLab 项目信息里的 web_url 不是 http(s) 地址，拿不到实例 URL。", "the project's web_url isn't an http(s) URL, so the instance URL is unknown."));
+    throw new Error(t("GitLab 项目信息里的 web_url 和 path_with_namespace 对不上，拿不到 http(s) 实例 URL。", "the project's web_url and path_with_namespace don't line up, so the http(s) instance URL is unknown."));
+  }
+  if (insecureHttp) {
+    deps.log(
+      t(
+        "⚠ 实例地址是 http://：注册请求会把令牌明文发给这个实例，确认网络可信或改用 https 后再用。",
+        "⚠ the instance address is http://: registration sends the token to it in plaintext; make sure the network is trusted or switch to https.",
+      ),
+    );
   }
   return { id, path, instanceUrl };
 }
@@ -563,13 +740,14 @@ function machineSocket(deps: RunnerSetupDeps): string {
 }
 
 /**
- * glab 建项目级 Runner（POST user/runners）并返回令牌：必须 glrt- 开头，拿到就立刻 registerSecret；失败路径
- * 把原文里的令牌先登记再脱敏后抛，绝不打印原始返回。
- * glab creates the project-level runner (POST user/runners) and returns the token: it must start with glrt- and is
- * registered with registerSecret the moment it's in hand; failure paths register any tokens in the raw text before
- * redacting and throwing — the raw response is never printed.
+ * glab 建项目级 Runner（POST user/runners）并返回 id 与令牌：令牌必须 glrt- 开头、id 必须纯数字（注册失败时靠它
+ * 回收），令牌拿到就立刻 registerSecret；失败路径把原文里的令牌先登记再脱敏后抛，绝不打印原始返回。
+ * glab creates the project-level runner (POST user/runners) and returns the id and token: the token must start with
+ * glrt- and the id be digits (the cleanup after a failed registration needs it), and the token is registered with
+ * registerSecret the moment it's in hand; failure paths register any tokens in the raw text before redacting and
+ * throwing — the raw response is never printed.
  */
-function createRunner(deps: RunnerSetupDeps, proj: GitLabProject): string {
+function createRunner(deps: RunnerSetupDeps, proj: GitLabProject): { id: string; token: string } {
   let out: string;
   try {
     out = deps.exec("glab", [
@@ -577,7 +755,17 @@ function createRunner(deps: RunnerSetupDeps, proj: GitLabProject): string {
       "-f", "runner_type=project_type", "-f", `project_id=${proj.id}`, "-f", `tag_list=${TAG}`,
     ]);
   } catch (e) {
-    throw new Error(t("在 GitLab 上建项目级 Runner 失败：", "creating the project-level runner on GitLab failed: ") + oneLine(redactKnown(registerGlTokens(errText(e))), 500));
+    const raw = errText(e);
+    // 403 几乎都是权限：项目要 Maintainer，令牌要带 create_runner 范围——补一句，别让用户去翻 GitLab 文档。
+    // A 403 is almost always permissions: the project wants a Maintainer and the token the create_runner scope —
+    // spell it out instead of sending the user into GitLab's docs.
+    const hint = /403/.test(raw)
+      ? t(
+          "（403：建项目级 Runner 需要该项目的 Maintainer 角色，且所用令牌要带 create_runner 范围。）",
+          " (403: creating a project-level runner needs the project's Maintainer role and a token with the create_runner scope.)",
+        )
+      : "";
+    throw new Error(t("在 GitLab 上建项目级 Runner 失败：", "creating the project-level runner on GitLab failed: ") + oneLine(redactKnown(registerGlTokens(raw)), 500) + hint);
   }
   let created: unknown;
   try {
@@ -585,10 +773,15 @@ function createRunner(deps: RunnerSetupDeps, proj: GitLabProject): string {
   } catch {
     throw new Error(t("建 Runner 的返回不是 JSON（返回原文没打印，避免带出令牌）。", "the create-runner response isn't JSON (its raw text isn't printed, keeping any token back)."));
   }
-  const token = typeof created === "object" && created !== null ? (created as Record<string, unknown>).token : undefined;
+  const obj = typeof created === "object" && created !== null ? (created as Record<string, unknown>) : undefined;
+  const token = obj?.token;
   if (typeof token !== "string" || !token.startsWith("glrt-")) {
     throw new Error(t("建 Runner 的返回里没有 glrt- 开头的令牌，按失败处理（返回原文没打印）。", "the create-runner response carries no glrt- token; failing (its raw text isn't printed)."));
   }
   registerSecret(token);
-  return token;
+  const id = idText(obj?.id);
+  if (!/^\d+$/.test(id)) {
+    throw new Error(t("建 Runner 的返回里没有纯数字的 id（注册失败时要靠它回收），按失败处理（返回原文没打印）。", "the create-runner response carries no digits-only id (the cleanup after a failed registration needs it); failing (its raw text isn't printed)."));
+  }
+  return { id, token };
 }
