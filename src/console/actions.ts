@@ -1,12 +1,5 @@
 // 控制台写操作（控制台 4，#685，ADR 0018）：取消 / 重试 / 恢复 / 清除限额四个接口（#1004 起加人工决定
-// /api/decide/:issue），判定和请求文件与 CLI 共用
-// （ops.ts 的 requestCancel / requestRetryResume、limits-cmd.ts 的 clearLimitsResult），请求文件多带
-// source: "console"，控制进程只看文件名消费、不受影响。写操作三道门（验收标准 2）：cookie 在 server.ts 已过、
-// 这里查 Origin 等于自身地址、一次性 nonce（x-sandpipe-nonce 头，用过即作废、5 分钟过期）；任一不满足回 403
-// 且不写任何文件、也不碰 forge——decide 的评论以宿主机身份发出、会被当成可信作者的决定。每次操作（含被拒的）往
-// .sandcastle/logs/console-actions.jsonl 追加一行，target / message 过脱敏、截 200 字。
-// The console's write actions (console 4, #685, ADR 0018): the four endpoints for cancel / retry / resume / limits
-// clear (plus the manual decision /api/decide/:issue since #1004) share the CLI's decisions and request files
+// /api/decide/:issue，#1057 起再加暂停 / 恢复议题 /api/issue-pause|issue-unpause/:issue），判定和请求文件与 CLI 共用
 // (requestCancel / requestRetryResume in ops.ts, clearLimitsResult in limits-cmd.ts), with source: "console" added to
 // the files — the control process consumes by file name only, so it is unaffected. Three gates for a write
 // (acceptance 2): the cookie already checked in server.ts, then the Origin here must equal the console's own address,
