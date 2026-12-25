@@ -1179,6 +1179,12 @@ document.addEventListener("keydown", function (e) {
     openCmdk();
     return;
   }
+  // 其余带修饰键的组合（Ctrl+J 下载、Alt+G 等）留给浏览器，不当单键处理。 / Any other modifier combo (Ctrl+J
+  // downloads, Alt+G, ...) is the browser's, not a single-key shortcut.
+  if (e.ctrlKey || e.metaKey || e.altKey) {
+    pendingG = false;
+    return;
+  }
   var tgt = e.target;
   if (e.key === "Escape" || inTextTarget(tgt) || (tgt && tgt.closest && tgt.closest("dialog"))) {
     pendingG = false;

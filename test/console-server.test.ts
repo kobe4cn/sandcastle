@@ -281,6 +281,9 @@ describe("startConsole", () => {
     // g 等第二键；五个跳页映射（无原型对象，防 __proto__ 这类键）。 / g waits for its second key; the five jump
     // entries (a prototype-less object, keeping __proto__-like keys out).
     expect(page).toContain("var pendingG = false;");
+    // 带 Ctrl / ⌘ / Alt 的组合键（如 Ctrl+J 下载、Alt+G）不进单键分支，并取消挂着的 g。 / Combos with Ctrl /
+    // ⌘ / Alt (e.g. Ctrl+J downloads, Alt+G) skip the single-key branch and cancel a pending g.
+    expect(page).toContain("if (e.ctrlKey || e.metaKey || e.altKey) {\n    pendingG = false;\n    return;\n  }");
     for (const [k, r] of [["o", "overview"], ["i", "issues"], ["d", "deps"], ["t", "trends"], ["s", "settings"]] as const) {
       expect(page).toContain(`GOTO.${k} = "${r}"`);
     }
