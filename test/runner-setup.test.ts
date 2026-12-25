@@ -4,6 +4,10 @@
 // cmd + args prefix, every call recorded), loadProject returns a fake project; no subprocess, no network. The
 // terminal language is pinned to zh by vitest, with one separate test for the English copy.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gitlabRunnerCheck } from "../src/doctor.ts";
 import type { Project } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { runner, setupRunner, type RunnerSetupDeps } from "../src/runner-setup.ts";
@@ -708,6 +712,28 @@ describe("runner setup", () => {
     await runner(["setup", "--yes", "--reregister"], deps);
     expect(process.exitCode).toBe(1);
     expect(printedError()).toContain("只适用于 GitLab");
+  });
+
+  // 场景走通（#1099）：装 Runner 之前 doctor 的 GitLab Runner 一项 warn（fix 指路 setup），跑完 setup 后
+  // 同一份假状态下复查变 ok。三条 runners 输出依次给 doctor 首查、setup 的幂等查询、setup 的收尾轮询
+  // （最后一条常驻，doctor 复查也用它）。
+  // Scenario walkthrough (#1099): before the runner exists, doctor's GitLab Runner row warns (the fix points at
+  // setup); after setupRunner, the same fake state answers ok. The three runners outputs serve, in order, doctor's
+  // first lookup, setup's idempotent pre-check and setup's final poll (the last one stays resident and answers
+  // doctor's recheck too).
+  it("场景走通：doctor 的 GitLab Runner 一项先 warn，runner setup 后变 ok（#1099）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "runner-scenario-"));
+    writeFileSync(join(dir, ".gitlab-ci.yml"), "test:\n  script: [\"pnpm test\"]\n");
+    try {
+      const { deps } = baseDeps(happyRoutes([NO_RUNNERS, NO_RUNNERS, ONLINE_RUNNER]));
+      const before = gitlabRunnerCheck(deps.tryExec, dir, "all", "gitlab");
+      expect(before).toMatchObject({ level: "warn" });
+      expect(before?.fix).toContain("sandpipe runner setup");
+      await setupRunner({ yes: true }, deps);
+      expect(gitlabRunnerCheck(deps.tryExec, dir, "all", "gitlab")).toMatchObject({ level: "ok" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("英文文案：非 GitLab、非 TTY 拒绝、已在线都用英文", async () => {

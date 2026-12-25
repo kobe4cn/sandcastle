@@ -3,11 +3,11 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach } from "vitest";
 import { defaultImageName } from "@ai-hero/sandcastle/sandboxes/podman";
 import { claimMarker, claimant } from "../src/claim.ts";
 import { detectProject } from "../src/detect.ts";
-import { type Check, diagnose, formatChecks, type Runner } from "../src/doctor.ts";
+import { type Check, diagnose, formatChecks, gitlabRunnerCheck, type Runner } from "../src/doctor.ts";
 import { githubForge } from "../src/forges/github.ts";
 import { gitlabForge } from "../src/forges/gitlab.ts";
 import { buildImageArgs, containerfileHash, IMAGE_LABEL } from "../src/lifecycle.ts";
@@ -15,6 +15,7 @@ import { installFiles, installGlobalSkill } from "../src/onboard.ts";
 import { VERSION } from "../src/version.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { trySh, type TryResult } from "../src/shell.ts";
+import { setTermLanguage } from "../src/term.ts";
 import { nodeRepo, pythonRepo } from "./fixtures.ts";
 
 /** runner 给 podman info 的 GraphRoot 假路径。 / The fake GraphRoot path the runner returns for podman info. */
@@ -25,7 +26,7 @@ const CLEAN_URL = "https://github.com/acme/shop.git";
 
 /** git 本地命令真跑；连远端和 podman 的换成假的（label 是 image inspect 返回的 `sandpipe.containerfile` 值，缺省当作没打）。hostRes 是机器资源检查问的 `{{.Host.CPUs}} {{.Host.MemTotal}}` 输出，不给时回 arm64（解析不出 → 该行不出现）。 / git commands run for real; remote and podman calls are faked (label is the `sandpipe.containerfile` value from image inspect, absent by default). hostRes is what the machine-resources check's `{{.Host.CPUs}} {{.Host.MemTotal}}` probe returns; without it the runner answers arm64 (unparseable → no row). */
 const runner =
-  (opts: { image: boolean; pushed?: boolean; label?: string; remoteUrl?: string | null; aws?: { version?: boolean; ls?: boolean }; hostRes?: string }): Runner =>
+  (opts: { image: boolean; pushed?: boolean; label?: string; remoteUrl?: string | null; aws?: { version?: boolean; ls?: boolean }; hostRes?: string; glabRunners?: string | null }): Runner =>
   (cmd, args) => {
     if (cmd === "git" && args[2] === "remote") {
       if (opts.remoteUrl === null) return { ok: false, out: "" };
@@ -49,6 +50,9 @@ const runner =
     // 配了 agentApp 时 doctor 照 main.ts 的写法经 run 取仓库名（签安装 token 要用），不能真跑 gh
     // With agentApp configured, doctor fetches the repository name via run (as in main.ts, needed to mint installation tokens); it must not really run gh
     if (cmd === "gh") return { ok: true, out: "acme/shop\n" };
+    // GitLab Runner 检查的 glab 查询（#1099）按注入的结果回，不能真跑 glab；null 模拟命令失败
+    // The GitLab runner check's glab query (#1099) answers per the injected value and must not really run glab; null simulates a failing command
+    if (cmd === "glab") return opts.glabRunners === null ? { ok: false, out: "" } : { ok: true, out: opts.glabRunners ?? "[]" };
     // 产物 S3 镜像那一行（配了 artifacts.s3 才会问）：--version 和 s3 ls 按注入的结果回，不能真跑 aws
     // The artifact-S3-mirror row (asked only with artifacts.s3 configured): --version and s3 ls answer per the injected result; aws must not really run
     if (cmd === "aws") {
@@ -276,6 +280,20 @@ function readyRepo() {
 }
 const check = (checks: Check[], name: string) => checks.find((c) => c.name === name);
 const allLabels = Object.values(DEFAULT_LABELS);
+
+/**
+ * GitLab 的假 forge（#192）：api user 不带 env 回宿主机登录名（viewerLogin）、带 GITLAB_TOKEN 回 agent 登录名
+ * （tokenLogin）；checkAccess / checkAgentToken / listLabels 的输出形状照 test/forge-gitlab.test.ts，其余调用回空。
+ */
+const fakeGlab = (labels: string[], logins: { host?: string; agent?: string } = {}) =>
+  gitlabForge((args, env) => {
+    if (args[0] === "auth") return "";
+    const path = args[1] ?? "";
+    if (path === "user") return JSON.stringify({ username: env?.GITLAB_TOKEN ? (logins.agent ?? "agent-bot") : (logins.host ?? "kobe4cn") });
+    if (path === "projects/:id") return JSON.stringify({ path_with_namespace: "acme/shop", permissions: { project_access: { access_level: 40 }, group_access: null } });
+    if (path.startsWith("projects/:id/labels")) return labels.map((l) => JSON.stringify({ name: l })).join("\n");
+    return "";
+  });
 
 /** 现生成一对 RSA 密钥，私钥 PEM 写进仓库根（keyDir 另给时写到那里，仓库外的用例用），返回配置里 agentApp 的字段（botLogin 默认和宿主机不同）。 / Generates a fresh RSA pair, writes the private-key PEM into the repo root (or keyDir when given, for the outside-the-repo case), and returns the agentApp fields for the config (botLogin differs from the host by default). */
 function agentApp(root: string, botLogin = "sandcastle-agent[bot]", keyDir?: string) {
@@ -2334,20 +2352,6 @@ describe("diagnose：agent 身份（#191）", () => {
     expect(check(checks, "agent 身份")).toMatchObject({ level: "ok", detail: expect.stringContaining("无法核对") });
   });
 
-  /**
-   * GitLab 的假 forge（#192）：api user 不带 env 回宿主机登录名（viewerLogin）、带 GITLAB_TOKEN 回 agent 登录名
-   * （tokenLogin）；checkAccess / checkAgentToken / listLabels 的输出形状照 test/forge-gitlab.test.ts，其余调用回空。
-   */
-  const fakeGlab = (labels: string[], logins: { host?: string; agent?: string } = {}) =>
-    gitlabForge((args, env) => {
-      if (args[0] === "auth") return "";
-      const path = args[1] ?? "";
-      if (path === "user") return JSON.stringify({ username: env?.GITLAB_TOKEN ? (logins.agent ?? "agent-bot") : (logins.host ?? "kobe4cn") });
-      if (path === "projects/:id") return JSON.stringify({ path_with_namespace: "acme/shop", permissions: { project_access: { access_level: 40 }, group_access: null } });
-      if (path.startsWith("projects/:id/labels")) return labels.map((l) => JSON.stringify({ name: l })).join("\n");
-      return "";
-    });
-
   it("GitLab：.env 的 GITLAB_TOKEN 和宿主机 glab 是同一个账号：agent 身份不通过，fix 写建 project access token 填进 .env（#192）", async () => {
     const root = readyRepo();
     // readyRepo 写的是 GH_TOKEN，GitLab 用 GITLAB_TOKEN（forge.tokenEnv）
@@ -2410,5 +2414,81 @@ describe("diagnose：agent 身份（#191）", () => {
     expect(c).toMatchObject({ level: "warn" });
     expect(c?.detail).toContain("agentLogin isn't configured");
     expect(c?.fix).toContain('Set agentLogin: "agent-bot[bot]"');
+  });
+});
+
+describe("diagnose：GitLab Runner（#1099）", () => {
+  // 前面的「文案是英文」用例把终端语言留在 en：这一 describe 直接调 gitlabRunnerCheck，不经过 diagnose 按项目
+  // 配置设语言，得自己拨回 zh（vitest 全局默认也是 zh）。
+  // The earlier "copy is English" cases leave the terminal language at en; this describe calls gitlabRunnerCheck
+  // directly, without diagnose setting the language from the project config, so it pins zh itself (the vitest-wide
+  // default is zh too).
+  beforeEach(() => setTermLanguage("zh", {}));
+  /** 只写 .gitlab-ci.yml 的临时目录：这一项只看这一个文件在不在。 / A temp dir holding just a .gitlab-ci.yml: the check only looks for that one file. */
+  const ciRepo = () => {
+    const root = mkdtempSync(join(tmpdir(), "doctor-runner-"));
+    writeFileSync(join(root, ".gitlab-ci.yml"), "test:\n  script: [\"pnpm test\"]\n");
+    return root;
+  };
+  /** 假 run：glab api 按给定值出；null 模拟命令失败。 / A fake run: glab api answers with the given value; null simulates a failing command. */
+  const runOf = (glabOut: string | null): Runner => (cmd, args) =>
+    cmd === "glab" && args[0] === "api" ? (glabOut === null ? { ok: false, out: "" } : { ok: true, out: glabOut }) : { ok: false, out: "unexpected" };
+
+  it("forge 不是 gitlab、没有 .gitlab-ci.yml、checks 是 none：不出这一项", () => {
+    const root = ciRepo();
+    const bare = mkdtempSync(join(tmpdir(), "doctor-runner-"));
+    const run = runOf("[]");
+    expect(gitlabRunnerCheck(run, root, "all", "github")).toBeUndefined();
+    expect(gitlabRunnerCheck(run, bare, "all", "gitlab")).toBeUndefined();
+    expect(gitlabRunnerCheck(run, root, "none", "gitlab")).toBeUndefined();
+    // forge 名取不到（配置加载失败等）同样不出
+    // A missing forge name (config failed to load etc.) yields no row either
+    expect(gitlabRunnerCheck(run, root, "all", undefined)).toBeUndefined();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(bare, { recursive: true, force: true });
+  });
+
+  it("没有在线的项目 Runner：warn，fix 提 sandpipe runner setup 或 checks none", () => {
+    const root = ciRepo();
+    const c = gitlabRunnerCheck(runOf("[]"), root, "all", "gitlab");
+    expect(c).toMatchObject({ level: "warn" });
+    expect(c?.detail).toContain("没有在线");
+    expect(c?.fix).toContain("sandpipe runner setup");
+    expect(c?.fix).toContain('checks: "none"');
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("glab 查询失败或返回解析不了：warn 不报 ok", () => {
+    const root = ciRepo();
+    // null 命令失败、非 JSON、非数组、元素缺字符串 status，各回 warn
+    // null failing command, non-JSON, non-array, an element lacking a string status — each warns
+    for (const out of [null, "不是 JSON", '{"a":1}', '[{"id":1}]', '[{"status":7}]']) {
+      expect(gitlabRunnerCheck(runOf(out), root, "all", "gitlab")?.level).toBe("warn");
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("有在线的项目 Runner：ok（不按 sandpipe 标签过滤，用户自己注册的也算）", () => {
+    const root = ciRepo();
+    const c = gitlabRunnerCheck(runOf('[{"id":7,"status":"offline"},{"id":9,"status":"online","tag_list":["self-made"]}]'), root, "all", "gitlab");
+    expect(c).toMatchObject({ level: "ok" });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("diagnose 接上了这一项：GitLab 项目有 .gitlab-ci.yml 时按 runner 查询结果给 warn / ok", async () => {
+    const root = readyRepo();
+    writeFileSync(join(root, ".gitlab-ci.yml"), "test:\n  script: [\"pnpm test\"]\n");
+    writeFileSync(join(root, ".sandcastle/.env"), "GITLAB_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\n");
+    const none = await diagnose({ cwd: root, env: {}, run: runner({ image: true, glabRunners: "[]" }), forge: fakeGlab(allLabels) });
+    const c = check(none, "GitLab Runner");
+    expect(c).toMatchObject({ level: "warn" });
+    expect(c?.fix).toContain("sandpipe runner setup");
+    const online = await diagnose({ cwd: root, env: {}, run: runner({ image: true, glabRunners: '[{"id":9,"status":"online"}]' }), forge: fakeGlab(allLabels) });
+    expect(check(online, "GitLab Runner")).toMatchObject({ level: "ok" });
+    // GitHub 项目（同样有 .gitlab-ci.yml）不出这一项
+    // A GitHub project with the same .gitlab-ci.yml gets no such row
+    const ghRoot = readyRepo();
+    writeFileSync(join(ghRoot, ".gitlab-ci.yml"), "test:\n  script: [\"pnpm test\"]\n");
+    expect(check(await diagnose({ cwd: ghRoot, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) }), "GitLab Runner")).toBeUndefined();
   });
 });

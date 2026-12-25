@@ -363,8 +363,13 @@ const zh = {
   // longer leaves a PR, so it has no copy: merge-flow throws the quota error for untilForgeQuota to wait out (#871).
   reasonChecksQuota: (list: string) =>
     `门槛已通过，但 PR 上的检查因 GitHub Actions 额度或付款问题没跑成——这是外部额度问题，不是代码失败，没有合并。下一步：到仓库或组织的 Settings → Billing 提高 Actions 额度或等额度重置，之后用 sandpipe retry 重跑，或人工合并 PR。没跑成的检查（原始报错）：\n\n${list}`,
+  // #1099：这里只拿得到检查列表和分钟数，区分「检查在排队」要改受保护的 merge-checks / gitlab forge，所以
+  // 无条件补上「可能没有可用的 Runner」一句，措辞保持中性（排队超时最常见的成因就是没有在线 Runner）。
+  // #1099: only the check list and the minutes reach this function; telling "queued" apart would touch the
+  // protected merge-checks / gitlab forge, so the "no available runner" sentence rides along unconditionally,
+  // worded neutrally (a missing online runner is the most common cause of a queued-to-timeout wait).
   reasonChecksTimeout: (list: string, minutes: number) =>
-    `门槛已通过，但等了 ${minutes} 分钟 PR 上的检查还没跑完，没有合并。合并条件是门槛加 forge 检查都通过；CI 本身不可靠时，可以在配置里设 \`mergeRequires: { checks: "none" }\` 只看门槛。还在跑的检查：\n\n${list}`,
+    `门槛已通过，但等了 ${minutes} 分钟 PR 上的检查还没跑完，没有合并。合并条件是门槛加 forge 检查都通过；CI 本身不可靠时，可以在配置里设 \`mergeRequires: { checks: "none" }\` 只看门槛；可能没有可用的 Runner（GitLab 项目可运行 \`sandpipe runner setup\`）。还在跑的检查：\n\n${list}`,
   rebasedForHuman: (base: string) => `\n\n分支和最新的 ${base} 冲突，已 rebase，只重跑了 typecheck（通过），没有重跑测试。`,
   rebaseForHumanFailed: (base: string, reason: string) => `\n\n⚠️ 分支和最新的 ${base} 冲突，自动 rebase 没成：${reason}`,
 
@@ -850,7 +855,7 @@ const en: Messages = {
   reasonChecksQuota: (list) =>
     `The gate passed, but the checks on the PR couldn't run because of a GitHub Actions quota or payment problem — an external quota issue, not a code failure, so it was not merged. Next: raise the Actions spending limit under the repository or organization's Settings → Billing, or wait for the quota to reset; then rerun with sandpipe retry, or merge the PR by hand. Checks that couldn't run (their raw output):\n\n${list}`,
   reasonChecksTimeout: (list, minutes) =>
-    `The gate passed, but checks on the PR were still running after ${minutes} minute${minutes === 1 ? "" : "s"}, so it was not merged. Merging requires both the gate and the forge checks to pass; if the CI itself is unreliable, set \`mergeRequires: { checks: "none" }\` in the config to rely on the gate alone. Checks still running:\n\n${list}`,
+    `The gate passed, but checks on the PR were still running after ${minutes} minute${minutes === 1 ? "" : "s"}, so it was not merged. Merging requires both the gate and the forge checks to pass; if the CI itself is unreliable, set \`mergeRequires: { checks: "none" }\` in the config to rely on the gate alone; there may be no available runner (on GitLab, run \`sandpipe runner setup\`). Checks still running:\n\n${list}`,
   rebasedForHuman: (base) => `\n\nThe branch conflicted with the latest ${base} and was rebased; only typecheck was rerun (passed), tests were not.`,
   rebaseForHumanFailed: (base, reason) => `\n\n⚠️ The branch conflicts with the latest ${base} and the automatic rebase failed: ${reason}`,
 
