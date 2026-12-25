@@ -1616,7 +1616,7 @@ describe("startConsole", () => {
     // 骨架：下拉、横向滚动容器、表格（details + 表体）、空状态与拉取失败块都在 route-deps 里。 / The skeleton: the
     // dropdown, the horizontally scrollable host, the table (details + body), the empty state and the fetch-failed
     // block all sit inside route-deps.
-    for (const id of ["deps-filter", "deps-wrap", "deps-table", "deps-grid", "deps-tbody", "deps-empty", "deps-empty-why", "deps-failed", "deps-error"]) {
+    for (const id of ["deps-top", "deps-side", "deps-legend", "deps-fetched", "deps-filter", "deps-wrap", "deps-table", "deps-grid", "deps-tbody", "deps-empty", "deps-empty-why", "deps-failed", "deps-error"]) {
       expect(page).toContain(`id="${id}"`);
     }
     expect(page).toContain("以表格查看依赖");
@@ -1626,7 +1626,7 @@ describe("startConsole", () => {
     // 动态文案走服务端隐藏 span（§6）：下拉「全部」、整图 aria（{n}/{m} 整串换）、四列表头、两个空状态原因、四态文字。
     // / Dynamic copy rides the server's hidden spans (§6): the dropdown's "all", the whole-figure aria ({n}/{m}
     // swapped whole), the four column headers, the two empty-state reasons and the four state names.
-    for (const id of ["dp-all", "dp-aria", "dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent", "dp-empty-pending", "dp-empty-open", "dp-st-action", "dp-st-running", "dp-st-blocked", "dp-st-queued"]) {
+    for (const id of ["dp-all", "dp-aria", "dp-h-issue", "dp-h-state", "dp-h-blocked", "dp-h-parent", "dp-empty-pending", "dp-empty-open", "dp-st-action", "dp-st-running", "dp-st-blocked", "dp-st-queued", "dp-fetched", "dp-fetched-fail"]) {
       expect(page).toContain(`id="${id}"`);
     }
     // 判空顺序：deps.error 有值 → 拉取失败块、不画图（不能按 fetchedAt 判断——失败时它保留上次成功时刻）；
@@ -1666,10 +1666,11 @@ describe("startConsole", () => {
     // the graph follow a refresh.
     const show = page.slice(page.indexOf("function show(snap)"), page.indexOf("function moveFocus"));
     expect(show).toContain("renderDeps(snap);");
-    // 样式（内联 <style>）：横向滚动容器（§8：依赖图是唯一允许横向滚动的图）、连线虚线与 focus-visible、cycle 描边。
-    // / Styles (the inline <style>): the horizontally scrollable host (§8: the deps graph is the only figure allowed
-    // horizontal scroll), the dashed edges and focus-visible, the cycle stroke.
-    expect(page).toContain("#deps-wrap { overflow-x:auto; }");
+    // 样式（内联 <style>）：滚动容器限高 70vh、纵横双向滚（评审 #1084：大图的横向滚动条先滚页面才看得到，限高
+    // 后留在视口内）、连线虚线与 focus-visible、cycle 描边。 / Styles (the inline <style>): the scroll host capped
+    // at 70vh scrolling both ways (review #1084: a wide graph's horizontal scrollbar only showed after scrolling
+    // the page — capping keeps it in the viewport), the dashed edges and focus-visible, the cycle stroke.
+    expect(page).toContain("#deps-wrap { overflow-x:auto; overflow-y:auto; max-height:70vh; }");
     expect(page).toContain(".dedge.parent { stroke-dasharray:4 3; }");
     expect(page).toContain(".dnode:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }");
     expect(page).toContain(".dnode .dbox.cycle { stroke:var(--warn); stroke-dasharray:4 3; }");
@@ -1821,6 +1822,63 @@ describe("startConsole", () => {
     expect(page).toContain("#deps-filter { background:var(--surface); color:var(--fg); border:1px solid var(--border-strong);");
   });
 
+  it("依赖图页评审修复（PR #1084）：图上方一行放图例（右）与拉取时刻（左）、下拉选项不每帧重建", () => {
+    const page = consolePage();
+    // 评审 1（图例，§5「图例写在图上方右侧」）：deps-top 一行里左边是下拉与时刻（deps-side），右边是图例——四态
+    // 各配色条 + 图标 + 文字，两种连线各一小段样线（实线带箭头 / 虚线），环描边与跨层角标各带一句说明。
+    // / Review 1 (the legend, §5 "the legend sits top right of the figure"): the deps-top row keeps the dropdown
+    // and the moment on the left (deps-side) and the legend on the right — four states each with bar + icon +
+    // text, one sample line per edge kind (solid with arrow / dashed), one sentence each for the cycle stroke and
+    // the cross-layer badge.
+    expect(page).toContain('class="dl-solid"');
+    expect(page).toContain('class="dl-dash"');
+    expect(page).toContain("实线箭头：被谁挡（Blocked by）");
+    expect(page).toContain("虚线：父议题（Parent）");
+    expect(page).toContain("橙色虚线描边：议题互相等待成环");
+    expect(page).toContain("角标：父议题隔多层，指向它");
+    expect(page).toContain(".dl-cycle { width:14px; height:10px; border:1.5px dashed var(--warn); border-radius:3px; }");
+    // 评审 2（fetchedAt）：下拉框旁边一行时刻——成功「拉取于 {t}」、失败「上次成功 {t}」（失败时 fetchedAt 保留
+    // 上次成功时刻）、从未成功不写；时刻走时间线同一个 fmtT（24 小时制）。 / Review 2 (fetchedAt): a moment line
+    // beside the dropdown — "Fetched at {t}" on success, "Last succeeded at {t}" on failure (fetchedAt keeps the
+    // last success's moment through one), nothing when it never succeeded; the moment rides the timeline's own
+    // fmtT (24-hour).
+    expect(page).toContain("L.fetchedFail : L.fetched).replace(\"{t}\", t)");
+    expect(page).toContain("fmtT(at)");
+    // depsFetched 真跑一遍（抠 pad2 / fmtT / depsFetched 出来执行，不碰 DOM）：成功「拉取于 HH:MM」、失败
+    // 「上次成功 HH:MM」、null 或解析不出整行隐藏且清空文字。 / depsFetched actually runs (lifting pad2 / fmtT /
+    // depsFetched out to execute, no DOM): "Fetched at HH:MM" on success, "Last succeeded at HH:MM" on failure,
+    // the line hidden whole and its text cleared on null or an unparseable value.
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const fetchedLine = new Function(grab("pad2") + grab("fmtT") + grab("depsFetched") + "return depsFetched;")() as (
+      el: { hidden: boolean; textContent: string },
+      at: unknown,
+      failed: boolean,
+      L: { fetched: string; fetchedFail: string },
+    ) => void;
+    const el = { hidden: true, textContent: "" };
+    const Lf = { fetched: "拉取于 {t}", fetchedFail: "上次成功 {t}" };
+    fetchedLine(el, "2026-12-25T08:00:00.000Z", false, Lf);
+    expect(el.hidden).toBe(false);
+    expect(el.textContent).toMatch(/^拉取于 \d{2}:\d{2}$/);
+    fetchedLine(el, "2026-12-25T08:00:00.000Z", true, Lf);
+    expect(el.textContent).toMatch(/^上次成功 \d{2}:\d{2}$/);
+    fetchedLine(el, null, false, Lf);
+    expect(el.hidden).toBe(true);
+    expect(el.textContent).toBe("");
+    fetchedLine(el, "not a date", true, Lf);
+    expect(el.hidden).toBe(true);
+    expect(el.textContent).toBe("");
+    // 评审 3（下拉）：parents 名单没变就跳过清空重建——SSE 刷新不再收起展开中的原生下拉。 / Review 3 (the
+    // dropdown): an unchanged parents list skips the clear-and-rebuild — an SSE refresh no longer collapses an
+    // open native dropdown.
+    expect(page).toContain("if (pk !== depsParentsKey) {");
+    expect(page).toContain("var depsParentsKey = null;");
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
@@ -1870,6 +1928,12 @@ describe("startConsole", () => {
       expect(page).toContain('<span id="dp-st-action" hidden>Needs action</span>');
       expect(page).toContain('<span id="dp-st-blocked" hidden>Blocked</span>');
       expect(page).toContain('<span id="dp-st-queued" hidden>Queued</span>');
+      // 评审 #1084：拉取时刻两态与图例两种连线的英文文案。 / Review #1084: the English copy for both fetchedAt
+      // states and the legend's two line samples.
+      expect(page).toContain('<span id="dp-fetched" hidden>Fetched at {t}</span>');
+      expect(page).toContain('<span id="dp-fetched-fail" hidden>Last succeeded at {t}</span>');
+      expect(page).toContain("Solid arrow: Blocked by");
+      expect(page).toContain("Dashed line: Parent");
     } finally {
       setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
     }

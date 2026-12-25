@@ -121,10 +121,15 @@ describe("控制台依赖图页场景 e2e（#1067）", () => {
     // / The page skeleton: the deps route section, the dropdown, the scrollable host, the table details — the copy
     // spans are the server's Chinese ones.
     expect(page).toContain('<section data-route="deps" id="route-deps" hidden>');
-    for (const id of ["deps-filter", "deps-wrap", "deps-table"]) expect(page, id).toContain(`id="${id}"`);
+    for (const id of ["deps-top", "deps-side", "deps-legend", "deps-fetched", "deps-filter", "deps-wrap", "deps-table"]) expect(page, id).toContain(`id="${id}"`);
     expect(page).toContain("以表格查看依赖");
     expect(page).toContain('<span id="dp-all" hidden>全部</span>');
     expect(page).toContain('<span id="dp-aria" hidden>依赖图：{n} 个议题，{m} 条依赖</span>');
+    // 评审 #1084：图例（图上方右侧）与拉取时刻（下拉旁）的骨架与中文文案随页面下发。 / Review #1084: the legend
+    // (top right above the figure) and the fetch moment (beside the dropdown) ship with the page, skeleton and
+    // Chinese copy.
+    expect(page).toContain("实线箭头：被谁挡（Blocked by）");
+    expect(page).toContain('<span id="dp-fetched" hidden>拉取于 {t}</span>');
     // 首帧快照：整图 6 个节点（10/11/12/13/14/15），13 的父议题隔两层 → badge 10，14 与 15 成环 → cycle；
     // 按父议题 10 的子图只剩 10/11/13 三个节点，比整图少。 / The first frame: the whole graph's 6 nodes
     // (10/11/12/13/14/15), 13's parent two layers up → badge 10, 14 and 15 cycle → cycle; the subgraph of parent
