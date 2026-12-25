@@ -23,7 +23,7 @@ import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { demoDeps, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR } from "./console-demo.ts";
+import { demoDeps, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
 
 const DEMO = fileURLToPath(new URL("./console-demo.ts", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -151,6 +151,30 @@ describe("控制台演示启动器（#1062）", () => {
     const row = snap.todo?.items.find((i) => i.kind === "prOpen" && i.issue === PR_OPEN_ISSUE && i.pr?.id === PR_OPEN_PR);
     expect(row).toBeDefined();
     expect(row?.url).toMatch(/^https:\/\//);
+    todo.close();
+  });
+
+  // —— #1088 浏览器验收：演示的 stuck 议题标题与卡住评论原因带 U+202E 和 BEL，浏览器里能直接验待办标题、
+  // 做决定弹窗原因都被剥干净（剥掉后读起来与原先一样，文字顺序不变）。
+  // —— Browser check on #1088: the demo's stuck issue title and stuck comment reason carry U+202E and BEL, so the
+  // browser can check the to-do title and the decision popup's reason come out stripped (reading as before).
+  it("演示数据带控制字符（#1088 浏览器验收）：stuck 标题与卡住原因含 U+202E 和 BEL，首帧待办标题与 GET /api/stuck 的原因都剥干净、文字顺序不变", async () => {
+    expect(STUCK_TITLE).toContain("\u202e");
+    expect(STUCK_TITLE).toContain("\u0007");
+    expect(STUCK_BODY).toContain("\u202e");
+    expect(STUCK_BODY).toContain("\u0007");
+    const root = tempDir();
+    seedConsoleDemo(root);
+    const { todo, manage } = demoDeps(root);
+    const c = await started({ root, todo, manage, maxParallel: 2 });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.title)).toEqual(["要人拍板：接入方式选哪个"]);
+    const r = await rawApi(c.port, `/api/stuck/${ISSUE}`, { cookie });
+    expect(r.status).toBe(200);
+    const reason = (JSON.parse(r.body) as { reason: string }).reason;
+    expect(reason).toContain("要人拍板：接入方式选哪个。");
+    expect(reason).not.toMatch(/[\u202e\u0007]/);
     todo.close();
   });
 

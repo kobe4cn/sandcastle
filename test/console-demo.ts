@@ -53,10 +53,19 @@ export const AGENT_LOGIN = "sandcastle-agent";
 /** 假的宿主机登录名（viewer，决定评论以它发出）。 / The fake host login (the viewer the decision comment goes out under). */
 export const HOST_LOGIN = "host-user";
 
+/**
+ * stuck 议题 #953 的标题：中间夹 U+202E 和 BEL（#1088 浏览器验收）——待办标题过共用净化函数后读作「要人拍板：接入方式选哪个」，
+ * 浏览器里能直接验没有反向文字或乱码。 / The stuck issue #953's title: U+202E and BEL in the middle (browser check on #1088)
+ * — after the shared sanitizer the to-do title reads "要人拍板：接入方式选哪个", so the browser can check there is no
+ * reversed text or garbage.
+ */
+export const STUCK_TITLE = "要人拍板：接入\u202e方式\u0007选哪个";
+
 /** 卡住评论：标记行单独占第一行，选项标题行完全匹配 /^## (?:选项|Options)\s*$/。 / The stuck comment: the marker line alone on the first line, the options heading matching /^## (?:选项|Options)\s*$/ exactly. */
 export const STUCK_BODY = [
   "<!-- sandcastle:needs-human -->",
-  "要人拍板：接入方式选哪个。",
+  // 原因行夹 U+202E 和 BEL（#1088 浏览器验收），弹窗里显示的原因应剥干净。 / The reason line carries U+202E and BEL (browser check on #1088); the popup's reason should come out stripped.
+  "要人拍板：接入\u202e方式\u0007选哪个。",
   "",
   "## 选项",
   "- A：webhook 直连 —— 改动小（推荐）",
@@ -96,7 +105,7 @@ export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
   // (review note 7 on #1059): the awaiting-review issue declares Protected paths, the rest have empty bodies.
   const bodies = new Map<number, string>([[Number(PR_OPEN_ISSUE), PR_OPEN_BODY]]);
   const calls = { comments: [] as string[], removed: [] as string[], removedIds: [] as string[], added: [] as string[], addIds: [] as string[], ensured: [] as { name: string; color: string; desc: string }[], prComments: [] as { id: string; body: string }[] };
-  const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? "要人拍板：接入方式选哪个", body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
+  const issue = (number: number): ForgeIssue => ({ number, title: titles.get(number) ?? STUCK_TITLE, body: bodies.get(number) ?? "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
   const forge = {
     listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
     issueComments: (): ForgeComment[] => o.comments,
