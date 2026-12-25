@@ -90,6 +90,10 @@ export default defineProject({
     /^src\/sandbox\//,
   ],
 
+  // 浏览器验收：改到 src/console/ 的议题在 implement 后跑一次 verify 会话（PROJECT.md「浏览器验收」节写怎么起演示控制台）。
+  // Browser checks: tickets touching src/console/ get one verify session after implement (PROJECT.md's Browser check section says how to start the demo console).
+  browser: { pagePaths: [/^src\/console\//] },
+
   // 几个议题会同时往末尾追加的索引文件（CHANGELOG、测试目录……），列在这里的不算「改同一个文件」，可以并行。
   // Index files several tickets append to at once (CHANGELOG, test catalog…); files listed here don't count as "changing the same file", so those tickets can run in parallel.
   // 几乎每个议题都往 CHANGELOG 的 Unreleased 加一条，冲突时 rebase 两边都保留。

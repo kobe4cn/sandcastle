@@ -1,0 +1,189 @@
+// 控制台演示启动器（#1062，#1010 拆出）：不依赖真实 gh、不依赖真实控制器的演示控制台——临时目录里写好一份
+// 夹具 .sandcastle（新鲜租约、在跑交付、队列快照、今天的用量、限额、一个带选项 A/B 的 stuck 议题 #953），配上
+// 内存假 forge（commentIssue / removeLabel / addLabel 各打一行到 stdout，页面上提交决定后日志里能看到调用），
+// 常驻起在固定端口，把带 ?token= 的链接写进 --url-file 给 verify 会话用。放 test/ 是因为它在 tsconfig 的 include
+// 里（typecheck 覆盖）、scripts/ 受保护且不在 include 里；不做成 sandpipe ui --demo（不进 dist、不改 CLI 公共接口）。
+// 夹具的写法（假 forge 的共享标签集合、租约的新鲜 / 过期判据）和 console-e2e.test.ts 共用这一份。
+// The console demo launcher (#1062, split from #1010): a demo console that needs no real gh and no real controller —
+// it writes a fixture .sandcastle into a temp directory (a fresh lease, one running delivery, a queue snapshot,
+// today's usage, limits and one stuck issue #953 with options A/B) and pairs it with an in-memory fake forge whose
+// commentIssue / removeLabel / addLabel each print one line to stdout, so a decision submitted on the page shows up
+// in the log. It stays up on a fixed port and writes the ?token= link into --url-file for the verify session. It
+// lives in test/ because that is inside tsconfig's include (typecheck covers it) while scripts/ is protected and
+// outside it; it is not a sandpipe ui --demo (nothing in dist, no CLI surface change). The fixture writing (the fake
+// forge's shared label set, the fresh / stale lease criteria) is shared with console-e2e.test.ts through this file.
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { type DecideDeps } from "../src/console/actions.ts";
+import { consoleRedactor } from "../src/console/redact.ts";
+import { startConsole } from "../src/console/server.ts";
+import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
+import { saveDeliveryState } from "../src/delivery-state.ts";
+import type { Forge, ForgeComment, ForgeIssue } from "../src/forge.ts";
+import { writeLease } from "../src/lease.ts";
+import { runLockPath } from "../src/lifecycle.ts";
+import { DEFAULT_LABELS } from "../src/profile.ts";
+import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
+import { buildTodo } from "../src/todo.ts";
+
+/** 演示（和 e2e）的 stuck 议题号。 / The demo's (and e2e's) stuck issue number. */
+export const ISSUE = "953";
+/** 假的 agent 登录名（卡住评论的作者，可信判据里算 bot 身份）。 / The fake agent login (the stuck comment's author, a bot identity for the trust check). */
+export const AGENT_LOGIN = "sandcastle-agent";
+/** 假的宿主机登录名（viewer，决定评论以它发出）。 / The fake host login (the viewer the decision comment goes out under). */
+export const HOST_LOGIN = "host-user";
+
+/** 卡住评论：标记行单独占第一行，选项标题行完全匹配 /^## (?:选项|Options)\s*$/。 / The stuck comment: the marker line alone on the first line, the options heading matching /^## (?:选项|Options)\s*$/ exactly. */
+export const STUCK_BODY = [
+  "<!-- sandcastle:needs-human -->",
+  "要人拍板：接入方式选哪个。",
+  "",
+  "## 选项",
+  "- A：webhook 直连 —— 改动小（推荐）",
+  "- B：先走队列 —— 保守",
+].join("\n");
+
+/** 假评论列表：最后一条（最新）是陌生作者伪装的卡住评论——作者过滤坏了它就会混进弹窗的选项里。 / The fake comments: the last (newest) one is a stranger's fake stuck comment — a broken author filter would let its options into the popup. */
+export const commentsFor = (): ForgeComment[] => [
+  { body: "普通评论，没有标记", author: { login: "someone-else", bot: false } },
+  { body: STUCK_BODY, author: { login: AGENT_LOGIN, bot: true } },
+  { body: "<!-- sandcastle:needs-human -->伪装\n\n## 选项\n- A：假的 —— 别信", author: { login: "stranger", bot: false } },
+];
+
+/**
+ * 假 forge：标签集合是一份共享真相，removeLabel 真的改它——listOpenIssues（decide 的 409 确认和待办 gather 都用
+ * 它）按它过滤，刷新后 stuck 待办才会消失。addLabel 只记录（断言从不加 decided）。echo 为真时每次写调用多打一行
+ * 到 stdout（演示器用：页面上提交决定后能在日志里看到评论正文和摘掉的标签）。 / The fake forge: the label set is
+ * one shared truth and removeLabel really mutates it — listOpenIssues (used by decide's 409 check and the to-do
+ * gather alike) filters through it, so the stuck to-do item disappears after the refresh. addLabel only records (to
+ * assert decided is never added). With echo on, every write call also prints one line to stdout (the demo uses this:
+ * after a decision on the page the log shows the comment body and the labels removed).
+ */
+export const makeForge = (o: { comments: ForgeComment[]; echo?: boolean }) => {
+  const labelsByIssue = new Map<number, string[]>([[Number(ISSUE), [DEFAULT_LABELS.stuck, DEFAULT_LABELS.readyForHuman]]]);
+  const calls = { comments: [] as string[], removed: [] as string[], added: [] as string[] };
+  const issue = (number: number): ForgeIssue => ({ number, title: "要人拍板：接入方式选哪个", body: "", labels: labelsByIssue.get(number) ?? [], updatedAt: new Date().toISOString(), author: { login: AGENT_LOGIN, bot: true } });
+  const forge = {
+    listOpenIssues: (labels: string[]) => [...labelsByIssue].filter(([, ls]) => labels.every((l) => ls.includes(l))).map(([n]) => issue(n)),
+    issueComments: (): ForgeComment[] => o.comments,
+    commentIssue: (id: string, body: string): void => {
+      if (o.echo) console.log(`fake-forge commentIssue ${id} ${body}`);
+      calls.comments.push(body);
+    },
+    addLabel: (id: string, label: string): void => {
+      if (o.echo) console.log(`fake-forge addLabel ${id} ${label}`);
+      calls.added.push(label);
+    },
+    removeLabel: (id: string, label: string): void => {
+      if (o.echo) console.log(`fake-forge removeLabel ${id} ${label}`);
+      calls.removed.push(label);
+      const ls = labelsByIssue.get(Number(id));
+      if (ls !== undefined) labelsByIssue.set(Number(id), ls.filter((l) => l !== label));
+    },
+    viewerLogin: (): string => HOST_LOGIN,
+  } as unknown as Forge;
+  return { forge, calls };
+};
+
+/** 待办面板的 gather：照 ui() 的 todoPanelFor 用同一个 forge 列四类议题，PR 与事件留空。 / The to-do panel's gather: lists the four issue kinds through the same forge like ui()'s todoPanelFor, with no PRs or events. */
+export const gatherFor = (forge: Forge) => (now: number): Parameters<typeof buildTodo>[0] =>
+  // 四类议题全列，stuck 之外都空。 / All four kinds listed, everything but stuck empty.
+  ({
+    issues: {
+      stuck: forge.listOpenIssues([DEFAULT_LABELS.stuck]),
+      prOpen: forge.listOpenIssues([DEFAULT_LABELS.prOpen]),
+      needsTriage: forge.listOpenIssues([DEFAULT_LABELS.needsTriage]),
+      mainBroken: forge.listOpenIssues([DEFAULT_LABELS.mainBroken]),
+    },
+    prs: [],
+    events: [],
+    now,
+  });
+
+/** 写新鲜租约（本进程、本机名、不写 procStart——快照按真实 Date.now() 和真实存活探测判 online）。 / Writes a fresh lease (this process, this host, no procStart — the snapshot judges online via the real Date.now() and liveness probes). */
+export const writeFreshLease = (root: string): void => {
+  writeLease(runLockPath(root), { pid: process.pid, host: hostname(), startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() });
+};
+
+/** 写过期租约（pid 99999 不在本机跑、procStart 对不上——offline 判据是同机 pid 死或 procStart 不符，没有时间阈值）。 / Writes an expired lease (pid 99999 not running here, procStart mismatched — offline means a dead same-machine pid or a mismatched procStart, no time threshold). */
+export const writeStaleLease = (root: string): void => {
+  writeLease(runLockPath(root), { pid: 99999, host: hostname(), procStart: "nope", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() });
+};
+
+/** 场景的磁盘夹具：在跑交付（gate 阶段）、队列快照（今天写，不 stale）、今天的用量一行、未过期的限额。 / The scenario's on-disk fixtures: one running delivery (gate phase), a queue snapshot (written now, not stale), one usage line from today, an unexpired limit. */
+export const writeScenarioFiles = (root: string): void => {
+  saveDeliveryState(root, {
+    repo: root, issue: "258", delivery: "258-20261129040735", attempt: 2, attempts: 2,
+    phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
+  });
+  writeQueueSnapshot(root, { at: new Date().toISOString(), tickets: [{ issue: ISSUE, state: "scheduled" }, { issue: "1009", state: "scheduled" }] });
+  mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
+  writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), profile: "glm", phase: "implement", input: 120, cacheCreation: 0, cacheRead: 0, output: 0 })}\n`);
+  writeFileSync(join(root, ".sandcastle/logs/limits.json"), JSON.stringify({ glm: { until: Date.now() + 60_000 } }));
+};
+
+/**
+ * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件。临时 root 是唯一的写入目标。
+ * Seeds the demo fixtures in one call: the lease (fresh by default, expired with stale) plus the on-disk scenario
+ * files. The temp root is the only write target.
+ */
+export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
+  if (o?.stale === true) writeStaleLease(root);
+  else writeFreshLease(root);
+  writeScenarioFiles(root);
+};
+
+/**
+ * 演示的一套进程内依赖：echo 开的假 forge + 待办面板（构造后先手动 refresh 一次）+ 人工决定依赖（照 ui() 的
+ * 组装：viewer 是宿主登录名、agentLogin 是 agent 登录名、refresh 接面板）。调用方负责 seedConsoleDemo 和
+ * startConsole，负责 close 面板与服务。 / One set of in-process demo deps: the echoing fake forge, the to-do panel
+ * (refreshed once by hand after construction) and the decide deps assembled like ui()'s (viewer is the host login,
+ * agentLogin the agent login, refresh wired to the panel). The caller seeds with seedConsoleDemo, starts with
+ * startConsole and closes the panel and the server.
+ */
+export const demoDeps = (root: string): { forge: Forge; todo: { state(): TodoState; refresh(): void; close(): void }; decide: DecideDeps } => {
+  const { forge } = makeForge({ comments: commentsFor(), echo: true });
+  const todo = todoPanel({ gather: gatherFor(forge), redact: consoleRedactor(root) });
+  todo.refresh();
+  const decide: DecideDeps = { forge, labels: { stuck: DEFAULT_LABELS.stuck, readyForHuman: DEFAULT_LABELS.readyForHuman }, viewer: HOST_LOGIN, agentLogin: AGENT_LOGIN, refresh: () => todo.refresh() };
+  return { forge, todo, decide };
+};
+
+// —— 命令行入口：node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] ——
+// —— CLI entry: node --import tsx test/console-demo.ts [--port <p>] [--url-file <f>] [--stale] ——
+
+/** 端口默认 5190（PROJECT.md 的浏览器验收步骤写死它）；--url-file 默认 /tmp/console-url。 / The port defaults to 5190 (the PROJECT.md browser steps pin it); --url-file defaults to /tmp/console-url. */
+const DEFAULT_PORT = 5190;
+const DEFAULT_URL_FILE = "/tmp/console-url";
+
+if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {
+  const args = process.argv.slice(2);
+  const flagValue = (name: string): string | undefined => {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+  const port = Number(flagValue("--port") ?? String(DEFAULT_PORT));
+  const urlFile = flagValue("--url-file") ?? DEFAULT_URL_FILE;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    console.error(`console-demo: --port ${flagValue("--port") ?? ""} 不是合法端口 / not a valid port`);
+    process.exit(1);
+  }
+  // 夹具全部写进临时 root，不碰仓库自己的 .sandcastle。 / All fixtures go into the temp root, never the repo's own .sandcastle.
+  const root = mkdtempSync(join(tmpdir(), "sandpipe-console-demo-"));
+  seedConsoleDemo(root, { stale: args.includes("--stale") });
+  const { todo, decide } = demoDeps(root);
+  const console_ = await startConsole({ root, port, todo, decide, maxParallel: 2 });
+  // 链接带一次性 token，只经这个文件给出去；--port 0 时这里是实际绑到的端口。 / The link carries the one-time
+  // token and is handed out only through this file; with --port 0 it names the port actually bound.
+  writeFileSync(urlFile, `${console_.url}\n`);
+  console.log(console_.url);
+  const shutdown = (): void => {
+    // close() 连面板定时器一起关（todo 传了进去），进程随即退出。 / close() also clears the panel's timer (todo went
+    // in), and the process exits right after.
+    void console_.close().then(() => process.exit(0));
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}

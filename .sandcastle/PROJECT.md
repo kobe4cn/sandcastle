@@ -75,6 +75,15 @@ sandpipe：在 `@ai-hero/sandcastle`（沙箱、跑 agent、worktree）之上的
 - ADR 编号撞了：本议题的 ADR 改用下一个空号，文件名、标题、索引行和正文里的引用（GLOSSARY、CHANGELOG、docs）一起改。
 - `pnpm-lock.yaml` / `package-lock.json` 不手工合并：取 main 的版本后重新 `pnpm install`（并 `npm install --package-lock-only`）生成。
 
+## 浏览器验收
+
+控制台页面（`src/console/`）的验收用演示启动器（`test/console-demo.ts`，假 forge + 夹具 `.sandcastle`，不调 gh / 网络，起在 127.0.0.1）：
+
+1. 准备：`pnpm install`。
+2. 后台起服务并等它就绪：`node --import tsx test/console-demo.ts --port 5190 --url-file /tmp/console-url > /tmp/console.log 2>&1 &`，轮询到 `/tmp/console-url` 出现（`test -s /tmp/console-url`）；要看离线横幅再另起一个 `node --import tsx test/console-demo.ts --stale --port 5191 --url-file /tmp/console-url-stale > /tmp/console-stale.log 2>&1 &`。
+3. 登录：`playwright-cli open "$(cat /tmp/console-url)"`（链接带一次性 token，换 cookie 后 302 回页面；Host 必须是 `127.0.0.1:<端口>`）；深色主题用页面右上角主题按钮 `#theme-btn` 切换。
+4. 查日志：`grep -iE "error|fake-forge" /tmp/console.log`（页面上提交决定后假 forge 的调用——评论正文、摘掉的标签——都在这里）。本项目没接浏览器 e2e：verify 只截图，不沉淀用例。
+
 ## 提交
 
 - 中文提交信息，一段写完：先一句话说做了什么，冒号后写改了哪些文件 / 函数（如 `src/browser-gate.ts 的 browserProblems 加第 5 个参数 verdict`）、i18n 新增的键、测试文件里加了哪些用例、同步了哪些文档（「docs/config 中英、CHANGELOG 同步」），结尾 `（closes #n）`；评审后续的提交结尾写 `(#n)`。
