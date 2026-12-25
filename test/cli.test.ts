@@ -63,6 +63,21 @@ describe("在项目外运行", () => {
     expect(r.stderr).toContain("SANDPIPE_DEBUG=1");
     expect(r.stderr).not.toMatch(/\n\s+at /);
   }, 30_000);
+
+  // notify --test（#1044）：配置加载失败直接报错退出，不连网。
+  // notify --test (#1044): a config load failure errors out and exits, no network.
+  it("notify --test 在项目外：配置加载失败、退出码 1、不带堆栈、不连网（验收标准 1）", () => {
+    const r = runCli(["notify", "--test"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/^✗ .*sandcastle\.config\.ts not found: run in the project root/m);
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+  }, 30_000);
+
+  it("notify 不带 --test：打用法、退出码 1", () => {
+    const r = runCli(["notify"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("Usage: sandpipe notify --test");
+  }, 30_000);
 });
 
 // crashed 通知认全部目标（#1043）：配置读得到就逐目标发；这条用 enforce 阻断（main.ts 顶层、任何 gh 调用之前
@@ -131,6 +146,39 @@ export default defineProject({ sandbox: () => ({}) as never, install: { onSandbo
   }, 60_000);
 });
 
+// notify --test 逐目标发测试消息（#1044）：带配置的临时仓库（照上面 crashed 用例的写法补 package.json 和最小配置）。
+// URL 写成「not a url」，fetch 解析 URL 就失败、不连网；错误消息里带出的原值必须先抹掉。
+// notify --test sends one test message per target (#1044): a temp repo with a config (package.json and the minimal
+// config follow the crashed case above). The URL is "not a url", which fails at fetch's URL parsing, never the network;
+// the raw value an error message carries must be scrubbed first.
+describe("notify --test 逐目标发测试消息", () => {
+  it("配置了一个 generic 目标、URL 是坏值：输出一行该目标失败、退出码 1，输出不含 URL 原值（验收标准 2）", () => {
+    const root = mkdtempSync(join(tmpdir(), "sandpipe-cli-"));
+    mkdirSync(join(root, ".sandcastle"), { recursive: true });
+    // package.json 标 ESM，理由同上面的 crashed 用例。 / package.json marks ESM, same reason as the crashed case above.
+    writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    writeFileSync(
+      join(root, ".sandcastle", "sandcastle.config.ts"),
+      `import { defineProject } from ${JSON.stringify(resolve("src/profile.ts"))};
+export default defineProject({ install: { onSandboxReady: "x" }, isolation: { env: () => ({}) },
+  gate: { script: () => "true", testFile: /t/, typecheck: "true" },
+  notify: { env: "SANDPIPE_NOTIFY_WEBHOOK", targets: [{ env: "SANDPIPE_NOTIFY_WEBHOOK", format: "generic" }] } });`,
+    );
+    writeFileSync(join(root, ".sandcastle", ".env"), "SANDPIPE_NOTIFY_WEBHOOK=not a url\n");
+    try {
+      const r = runCli(["notify", "--test"], {}, root);
+      expect(r.status).toBe(1);
+      // 一行该目标的结果：✗ <format> <env 变量名>，detail 的 URL 已抹成 ***。 / One result line: ✗ <format> <env variable>, the URL scrubbed to *** in detail.
+      expect(r.stdout).toContain("✗ generic SANDPIPE_NOTIFY_WEBHOOK");
+      expect(r.stdout).toContain("Failed to parse URL from ***");
+      expect(r.stdout).not.toContain("not a url");
+      expect(r.stderr).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 // 只读运维命令（S10b，#279）：在空临时目录（runCli 的默认 cwd）也要能跑——不连 forge、不加载项目配置，
 // 本地文件全缺按「没有」；退出码 status / runs 是 0，inspect 找不到交付是 1。
 // The read-only ops commands (S10b, #279) must run in an empty temp directory (runCli's default cwd) — no forge,
@@ -182,6 +230,13 @@ describe("只读运维命令", () => {
     expect(en.stdout).toContain("sandpipe ui [--port <port>]");
     const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
     expect(zh.stdout).toContain("sandpipe ui [--port <端口>]");
+  }, 30_000);
+
+  it("--help 中英两份都列出 sandpipe notify --test（#1044 验收标准 2）", () => {
+    const en = runCli(["--help"]);
+    expect(en.stdout).toContain("sandpipe notify --test");
+    const zh = runCli(["--help"], { SANDPIPE_LANG: "zh" });
+    expect(zh.stdout).toContain("sandpipe notify --test");
   }, 30_000);
 
   it("--help 的 --scope 说明中英两份都列出 label / assignee 写法、逗号「且」和没指派人也接（验收标准 1、2）", () => {

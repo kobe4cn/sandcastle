@@ -1,10 +1,10 @@
 // doctor：跑流水线之前把能在宿主机上查的都查一遍，每项给出结论和修法。
-// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知 webhook（--notify-test 时发一条测试消息）、平台登录与权限、
+// 查：仓库根目录、配置能加载、宿主机依赖与 env 文件、PROJECT.md 与提示词能渲染、浏览器验收、合并条件（有 CI workflow 却不等检查时警告）、受保护路径、花费上限、运行策略、每阶段挂载、凭据读取路径、项目知识（缺口清单）、models.json、.env 的 token、通知目标（逐个目标查 URL 和密钥变量有没有值；--notify-test 时逐目标各发一条测试消息）、平台登录与权限、
 // agent 的 token（配了 agentApp 时现签一个试权限）与 agent 身份（和宿主机不是同一个账号；token 查到的登录名没被 agentLogin 认下时警告并给出要填的值）、
 // 标签、镜像（--fix 时补建 / 直接建，与 Containerfile 不一致时报过期、--fix 重建）、Sandcastle 议题的 Blocked by 引用、开着的 main-broken 议题、分议题范围、其他控制进程的活跃认领、远端基础分支、沙箱镜像、ECS 沙箱（配了 ecsSandbox 时查栈、权限、配额、本机容器工具）、门槛依赖的服务、磁盘剩余空间（工作目录、容器存储）、机器资源（CPU / 内存 vs maxParallel，估算）、上下文预算 hook、.gitignore 里的工作目录、.claude/ 里本工具的文件、是否有新版本。
 // 有一项 ✗ 退出码就是 1。
 // doctor: before running the pipeline, check everything that can be checked on the host, giving a verdict and a fix for each.
-// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify webhook (a test message with --notify-test), forge login and permissions,
+// Checks: repository root, config loads, host dependencies and env files, PROJECT.md and prompts render, browser check, merge requirements (warns when there are CI workflows but checks aren't awaited), protected paths, spend limits, run policy, per-stage mounts, credential read paths, project knowledge (open questions list), models.json, .env tokens, the notify targets (per target, whether each URL and secret variable has a value; one test message per target with --notify-test), forge login and permissions,
 // the agent's token (minted on the spot to probe when agentApp is set) and the agent identity (a different account from the host; warns with the login to fill in when the token's login isn't recognized by agentLogin),
 // labels and the image (created / built with --fix, reported stale and rebuilt with --fix when it doesn't match the Containerfile), Blocked by references in Sandcastle tickets, open main-broken tickets, the work scope, live claims by other controllers, remote base branch, sandbox image, the ECS sandbox (stack, permissions, quota and local container tooling when ecsSandbox is configured), gate services, free disk space (working directory, container storage), machine resources (CPU / memory vs maxParallel, estimated), context budget hook, working directories in .gitignore, this tool's files in .claude/, newer versions.
 // Exit code 1 if any check is ✗.
@@ -26,8 +26,8 @@ import { blockersOf } from "./guide.ts";
 import { messages } from "./i18n.ts";
 import { buildImageArgs, containerfileHash, findContainerfile, imageLabel } from "./lifecycle.ts";
 import { credentialUniverse, formatK, inspectModels, readAllUsage } from "./models.ts";
-import { createNotifier } from "./notify.ts";
-import { redactKnown, redactingNotifier } from "./redact.ts";
+import { sendTestToTargets } from "./notify-cmd.ts";
+import { notifyEnvKeys, type ResolvedNotifyTarget } from "./notify-targets.ts";
 import { setTermLanguage, t, termLanguage } from "./term.ts";
 import { CLAUDE_FILES, fillDocsHint, internalNetworkHint, manual, HOOK_FILE, hasGlobalSkill, staleGlobalSkillFiles, TODO_MARK, mergeGitignore, mergeSandcastleIgnore, toolFile, typesTsconfig } from "./onboard.ts";
 import { OPEN_QUESTIONS, readOpenQuestions } from "./open-questions.ts";
@@ -558,8 +558,7 @@ export async function diagnose(opts: {
     // holds a value (with no list the two Claude keys and agentApp's GH_TOKEN are empty strings in the container
     // env, see docs/internal/sandcastle.md).
     const tokenEnv = project.forge.tokenEnv;
-    const notifyEnv = project.notify.env;
-    const universe = withCwd(cwd, () => credentialUniverse(tokenEnv, [notifyEnv]));
+    const universe = withCwd(cwd, () => credentialUniverse(tokenEnv, notifyEnvKeys(project.notify)));
     const { byPhase } = phaseCredentials(project.runPolicy, universe);
     const credentialWord = t("凭据", "credentials");
     for (const phase of CREDENTIAL_PHASES) {
@@ -771,52 +770,69 @@ export async function diagnose(opts: {
   }
 
   // ---- 通知 ---- / Notify
-  // 可选功能：连不上 / 发不出去只 warn，不挡运行。URL 是凭据，绝不能进 detail / fix（错误消息里带出来时先抹掉）。
-  // Optional: an unreachable webhook or a failed send only warns and doesn't block the run. The URL is a credential and must never reach detail / fix (scrub it from error messages).
+  // 可选功能：连不上 / 发不出去只 warn，不挡运行。URL 和飞书签名密钥都是凭据，绝不能进 detail / fix（错误消息里带
+  // 出来时先抹掉）；检查只说变量有没有值，不回显值。多目标推送（#1013）后逐个目标各出一条检查，名字带 format 和
+  // env 变量名。
+  // Optional: an unreachable webhook or a failed send only warns and doesn't block the run. The URL and the Feishu
+  // signing secret are both credentials and must never reach detail / fix (scrub them from error messages); the check
+  // only reports whether a variable has a value, never the value. Since multi-target push (#1013) each target gets its
+  // own check, named after its format and env variable.
   if (project && opts.notifyFetch) {
     const doFetch = opts.notifyFetch;
-    const name = t("通知", "Notify");
+    const label = t("通知", "Notify");
+    const checkName = (tg: ResolvedNotifyTarget) => `${label} ${tg.format} ${tg.env}`;
     // 不用 readNotifyUrl：它读全局 process.env，会忽略 diagnose 收到的 env（测试会被宿主机变量污染）。
     // Not readNotifyUrl: it reads the global process.env, ignoring the env diagnose received (host variables would pollute tests).
-    const url = vars[project.notify.env] || env[project.notify.env] || undefined;
-    const scrub = (text: string) => (url ? text.replaceAll(url, "…") : text);
-    if (!url) add(name, "ok", t("未配置，不发通知", "not configured, no notifications"));
-    else if (!opts.notifyTest || opts.fix) {
-      // 只做连通检查：收到任何 HTTP 响应（哪怕 405）都算连得上；网络错误 / 超时是 warn。
-      // Reachability only: any HTTP response (even 405) counts as reachable; a network error or timeout warns.
-      try {
-        await doFetch(url, { method: "HEAD", signal: AbortSignal.timeout(10_000) });
-        add(name, "ok", t("连得上", "reachable"));
-      } catch (e) {
-        add(name, "warn", scrub(errText(e)));
-      }
+    const targetUrl = (tg: ResolvedNotifyTarget) => vars[tg.env] || env[tg.env] || undefined;
+    const targetSecret = (tg: ResolvedNotifyTarget) => (tg.secretEnv ? vars[tg.secretEnv] || env[tg.secretEnv] || undefined : undefined);
+    if (opts.notifyTest && !opts.fix) {
+      // --notify-test（不带 --fix）逐目标各发一条 test 消息（sendTestToTargets，feishu 目标带签名密钥），逐目标出结果；
+      // detail 的脱敏（含手动兜底）在 sendTestToTargets 里做。这条不重试：交互命令要马上出结论，不多等 5 秒。
+      // --notify-test (without --fix) sends one test message per target (sendTestToTargets, the Feishu signing secret
+      // included) and reports per target; detail redaction (with the manual backstop) lives in sendTestToTargets. No
+      // retry: an interactive command should conclude right away, not wait another 5 s.
+      const results = await sendTestToTargets({
+        targets: project.notify.targets,
+        vars: { ...env, ...vars },
+        language: termLanguage(),
+        fetcher: doFetch,
+        reason: messages(project.language).notifyTest,
+      });
+      for (const r of results) add(checkName(r.target), r.ok ? "ok" : "warn", r.detail);
     } else {
-      // --notify-test（不带 --fix）用 #132 的 notifier 发一条 test 消息；notifier 从不 reject、不返回状态码，
-      // 所以包一层 fetcher 记下响应或错误，发完自己判 2xx。这条不重试（retry: false）：交互命令要马上出结论，不多等 5 秒。
-      // --notify-test (without --fix) sends a test message via #132's notifier; the notifier never rejects and returns
-      // no status, so wrap the fetcher to record the response or the error and judge 2xx ourselves afterwards. This one
-      // doesn't retry (retry: false): an interactive command should conclude right away, not wait another 5 s.
-      const outcome: { status?: number; error?: unknown } = {};
-      const fetcher: typeof fetch = async (input, init) => {
-        try {
-          const res = await doFetch(input, init);
-          outcome.status = res.status;
-          return res;
-        } catch (e) {
-          outcome.error = e;
-          throw e;
+      // 只做连通检查：收到任何 HTTP 响应（哪怕 405）都算连得上；网络错误 / 超时是 warn；声明了密钥变量却没值也 warn。
+      // Reachability only: any HTTP response (even 405) counts as reachable; a network error or timeout warns, and so
+      // does a declared secret variable with no value.
+      for (const tg of project.notify.targets) {
+        const url = targetUrl(tg);
+        const secret = targetSecret(tg);
+        // scrub 同时抹 URL 和密钥：错误消息可能把两者都带出来。
+        // scrub wipes both the URL and the secret: an error message may carry either.
+        const scrub = (text: string) => {
+          let wiped = text;
+          if (url) wiped = wiped.replaceAll(url, "…");
+          if (secret) wiped = wiped.replaceAll(secret, "…");
+          return wiped;
+        };
+        if (!url) {
+          add(checkName(tg), "ok", t("未配置，不发通知", "not configured, no notifications"));
+          continue;
         }
-      };
-      // 测试推送也套 redactingNotifier 走脱敏，和 sandpipe run（main.ts）一致：.sandcastle/.env 里的值都登记过，
-      // webhook URL 这类凭据不会进消息正文。
-      // The test push also goes through redactingNotifier, same as sandpipe run (main.ts): every .sandcastle/.env value
-      // is registered, so credentials like the webhook URL can't reach the message body.
-      await redactingNotifier(createNotifier({ url, language: project.language, fetcher, warn: () => {}, retry: false }), redactKnown)({ event: "test", reason: messages(project.language).notifyTest });
-      if (outcome.status !== undefined && outcome.status >= 200 && outcome.status < 300)
-        add(name, "ok", t(`测试消息发到了（HTTP ${outcome.status}）`, `test message delivered (HTTP ${outcome.status})`));
-      else if (outcome.status !== undefined)
-        add(name, "warn", t(`测试消息没发出去（HTTP ${outcome.status}）`, `test message wasn't delivered (HTTP ${outcome.status})`));
-      else add(name, "warn", scrub(errText(outcome.error)));
+        const parts: string[] = [];
+        let level: Level = "ok";
+        try {
+          await doFetch(url, { method: "HEAD", signal: AbortSignal.timeout(10_000) });
+          parts.push(t("连得上", "reachable"));
+        } catch (e) {
+          parts.push(scrub(errText(e)));
+          level = "warn";
+        }
+        if (tg.secretEnv && !secret) {
+          parts.push(t(`密钥变量 ${tg.secretEnv} 没设值`, `secret variable ${tg.secretEnv} has no value`));
+          level = "warn";
+        }
+        add(checkName(tg), level, parts.join(t("；", "; ")));
+      }
     }
   }
 

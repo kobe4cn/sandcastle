@@ -189,9 +189,9 @@ describe("通知原因（#133）", () => {
     expect(en).toContain("Answer in a comment on the ticket");
   });
 
-  it("doctor --notify-test 发的测试消息：中英各一句（#134）", () => {
-    expect(messages("zh").notifyTest).toBe("这是 sandpipe doctor --notify-test 发的测试消息。");
-    expect(messages("en").notifyTest).toBe("this is a test message from sandpipe doctor --notify-test.");
+  it("doctor --notify-test / notify --test 发的测试消息：中英各一句（#134、#1044）", () => {
+    expect(messages("zh").notifyTest).toBe("这是 sandpipe 发的测试消息（doctor --notify-test / notify --test）。");
+    expect(messages("en").notifyTest).toBe("this is a test message from sandpipe (doctor --notify-test / notify --test).");
   });
 });
 

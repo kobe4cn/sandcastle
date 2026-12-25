@@ -612,8 +612,8 @@ const zh = {
   notifyPrepStuck: "prep 要人拍板或缺信息，见议题上的评论。",
   /** 通知 stuck 事件的「需要你做」段：prep 留下的问题原文加回答办法（#671）。 / The stuck event's "what you need to do" section: the question prep left behind, plus how to answer it (#671). */
   notifyPrepStuckAction: (question: string, stuckLabel: string) => `${question}\n\n在议题上评论回答，然后去掉 \`${stuckLabel}\`。`,
-  /** 通知 test 事件的原因：doctor --notify-test 发的测试消息（#134）。 / The test event's reason: the test message sent by doctor --notify-test (#134). */
-  notifyTest: "这是 sandpipe doctor --notify-test 发的测试消息。",
+  /** 通知 test 事件的原因：doctor --notify-test / notify --test 发的测试消息（#134、#1044）。 / The test event's reason: the test message sent by doctor --notify-test / notify --test (#134, #1044). */
+  notifyTest: "这是 sandpipe 发的测试消息（doctor --notify-test / notify --test）。",
   /** 通知 budget 事件的原因（#397）：当天 token 合计到上限，固定文本不放会变的数字（去重靠状态变化）。 / The budget event's reason (#397): today's token total is over the day cap; fixed text without varying numbers (deduplication relies on the state transition). */
   notifyDayCap: "当天 token 合计已到上限（spendLimit.dayTokens），不再开新会话，本地 0 点后自动恢复；等不及就调大上限再重启。",
   /** 通知 digest 事件的原因（#700，每日待办汇总）：件数写在首行——action 里的清单超过 1500 码点会截断，那里数不出来。 / The digest event's reason (#700, the daily to-do digest): the counts live in this first line — the list in the action clips past 1500 code points, so it can't be counted there. */
@@ -1058,7 +1058,7 @@ const en: Messages = {
   notifyPrepLimited: (until) => `prep hit its usage limit; it resumes around ${until} (local time).`,
   notifyPrepStuck: "prep needs a human decision or more information; see the comments on the ticket.",
   notifyPrepStuckAction: (question, stuckLabel) => `${question}\n\nAnswer in a comment on the ticket, then remove \`${stuckLabel}\`.`,
-  notifyTest: "this is a test message from sandpipe doctor --notify-test.",
+  notifyTest: "this is a test message from sandpipe (doctor --notify-test / notify --test).",
   notifyDayCap:
     "Today's token total is over the day cap (spendLimit.dayTokens); no new sessions open and it recovers after local midnight — raise the cap and restart if that's too slow.",
   notifyDigest: (n, overdue) =>

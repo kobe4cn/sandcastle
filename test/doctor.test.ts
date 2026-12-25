@@ -1733,7 +1733,7 @@ describe("diagnose：通知", () => {
     const root = readyRepo();
     const { calls, fetch } = fakeFetch(new Response(null, { status: 200 }));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch });
-    expect(check(checks, "通知")).toMatchObject({ level: "ok", detail: "未配置，不发通知" });
+    expect(check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK")).toMatchObject({ level: "ok", detail: "未配置，不发通知" });
     expect(calls).toEqual([]);
   });
 
@@ -1742,7 +1742,7 @@ describe("diagnose：通知", () => {
     withWebhook(root);
     const { calls, fetch } = fakeFetch(new Response(null, { status: 405 }));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch });
-    const c = check(checks, "通知");
+    const c = check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK");
     expect(c).toMatchObject({ level: "ok", detail: "连得上" });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ url: WEBHOOK, init: { method: "HEAD" } });
@@ -1754,7 +1754,7 @@ describe("diagnose：通知", () => {
     withWebhook(root);
     const { fetch } = fakeFetch(new TypeError("fetch failed"));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch });
-    const c = check(checks, "通知");
+    const c = check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK");
     expect(c).toMatchObject({ level: "warn", detail: "fetch failed" });
     expect(noLeak(c)).not.toContain(WEBHOOK);
   });
@@ -1764,7 +1764,7 @@ describe("diagnose：通知", () => {
     withWebhook(root);
     const { fetch } = fakeFetch(new TypeError(`Failed to parse URL from ${WEBHOOK}`));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch });
-    const c = check(checks, "通知");
+    const c = check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK");
     expect(c).toMatchObject({ level: "warn" });
     expect(c?.detail).toContain("Failed to parse URL");
     expect(noLeak(c)).not.toContain(WEBHOOK);
@@ -1774,7 +1774,7 @@ describe("diagnose：通知", () => {
     const root = readyRepo();
     withWebhook(root);
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []) });
-    expect(check(checks, "通知")).toBeUndefined();
+    expect(check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK")).toBeUndefined();
   });
 
   it("没配 webhook（英文项目）：文案是英文", async () => {
@@ -1784,7 +1784,7 @@ describe("diagnose：通知", () => {
     writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
     const { calls, fetch } = fakeFetch(new Response(null, { status: 200 }));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch });
-    expect(check(checks, "Notify")).toMatchObject({ level: "ok", detail: "not configured, no notifications" });
+    expect(check(checks, "Notify generic SANDPIPE_NOTIFY_WEBHOOK")).toMatchObject({ level: "ok", detail: "not configured, no notifications" });
     expect(calls).toEqual([]);
   });
 
@@ -1793,7 +1793,7 @@ describe("diagnose：通知", () => {
     withWebhook(root);
     const { calls, fetch } = fakeFetch(new Response("{}", { status: 200 }));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch, notifyTest: true });
-    const c = check(checks, "通知");
+    const c = check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK");
     expect(c).toMatchObject({ level: "ok" });
     expect(calls).toHaveLength(1);
     expect(calls[0].init?.method).toBe("POST");
@@ -1809,7 +1809,7 @@ describe("diagnose：通知", () => {
     withWebhook(root);
     const { calls, fetch } = fakeFetch(new Response("nope", { status: 500 }));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch, notifyTest: true });
-    const c = check(checks, "通知");
+    const c = check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK");
     expect(c).toMatchObject({ level: "warn", detail: expect.stringContaining("500") });
     expect(calls).toHaveLength(1);
     expect(calls[0].init?.method).toBe("POST");
@@ -1823,7 +1823,7 @@ describe("diagnose：通知", () => {
     // fix: true 而 readyRepo 的镜像 label 对不上哈希，会走重建：注入假 build，别碰宿主机的 podman（CI 上有 podman 会真建）
     // fix: true with readyRepo's image label not matching the hash triggers a rebuild: inject a fake build so the host's podman is untouched (CI has podman and would really build)
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch, notifyTest: true, fix: true, build: () => ({ ok: true, out: "" }) });
-    expect(check(checks, "通知")).toMatchObject({ level: "ok" });
+    expect(check(checks, "通知 generic SANDPIPE_NOTIFY_WEBHOOK")).toMatchObject({ level: "ok" });
     expect(calls).toHaveLength(1);
     expect(calls[0].init?.method).toBe("HEAD");
   });
@@ -1835,11 +1835,77 @@ describe("diagnose：通知", () => {
     writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
     const { calls, fetch } = fakeFetch(new Response("{}", { status: 200 }));
     const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch, notifyTest: true });
-    expect(check(checks, "Notify")).toMatchObject({ level: "ok" });
+    expect(check(checks, "Notify generic SANDPIPE_NOTIFY_WEBHOOK")).toMatchObject({ level: "ok" });
     const body = JSON.parse(String(calls[0].init?.body));
     expect(body.event).toBe("test");
     expect(body.reason).toContain("doctor");
     expect(body.text).toContain("test message");
+  });
+
+  const FEISHU = "https://open.feishu.example.invalid/hook";
+  const SECRET = "feishu-signing-secret-01";
+  const FEISHU2 = "https://hooks.example.invalid/feishu2";
+  /** 四个目标的配置：generic / feishu 带密钥 / slack 没配值 / feishu 声明了密钥变量但没值。 */
+  const withMultiTargets = (root: string) =>
+    withConfig(
+      root,
+      `notify: { env: "SANDPIPE_NOTIFY_WEBHOOK", targets: [{ env: "HOOK_A", format: "generic" }, { env: "HOOK_B", format: "feishu", secretEnv: "FEISHU_SECRET" }, { env: "HOOK_C", format: "slack" }, { env: "HOOK_D", format: "feishu", secretEnv: "FEISHU_D_SECRET" }] }`,
+    );
+  /** 通知相关的 detail / fix 拼起来不该出现任何 URL 或密钥（都是凭据）。 */
+  const notifyNoLeak = (checks: Check[], prefix: string, values: string[]) => {
+    const all = checks.filter((c) => c.name.startsWith(prefix)).map((c) => `${c.detail}\n${c.fix ?? ""}`).join("\n");
+    for (const v of values) expect(all).not.toContain(v);
+  };
+
+  it("多目标：每个目标各出一条检查（名字带 format 和 env 变量名），缺值的报不存在，输出不含 URL 和密钥", async () => {
+    const root = readyRepo();
+    withMultiTargets(root);
+    writeFileSync(join(root, ".sandcastle/.env"), `GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\nHOOK_A=${WEBHOOK}\nHOOK_B=${FEISHU}\nFEISHU_SECRET=${SECRET}\nHOOK_D=${FEISHU2}\n`);
+    const { calls, fetch } = fakeFetch(new Response(null, { status: 405 }));
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch });
+    expect(check(checks, "通知 generic HOOK_A")).toMatchObject({ level: "ok", detail: "连得上" });
+    expect(check(checks, "通知 feishu HOOK_B")).toMatchObject({ level: "ok", detail: "连得上" });
+    expect(check(checks, "通知 slack HOOK_C")).toMatchObject({ level: "ok", detail: "未配置，不发通知" });
+    // 声明了密钥变量但没设值：warn，只写变量名、不写值。 / A declared secret variable with no value: warn, the variable name only.
+    expect(check(checks, "通知 feishu HOOK_D")).toMatchObject({ level: "warn", detail: expect.stringContaining("密钥变量 FEISHU_D_SECRET 没设值") });
+    // 配了 URL 的目标各发一次 HEAD。 / One HEAD per configured target.
+    expect(calls.map((c) => c.url).sort()).toEqual([WEBHOOK, FEISHU, FEISHU2].sort());
+    notifyNoLeak(checks, "通知", [WEBHOOK, FEISHU, FEISHU2, SECRET]);
+  });
+
+  it("--notify-test 多目标：每个目标各发一条 test 消息、逐目标出结果，URL 和密钥不进检查输出", async () => {
+    const root = readyRepo();
+    withMultiTargets(root);
+    writeFileSync(join(root, ".sandcastle/.env"), `GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\nHOOK_A=${WEBHOOK}\nHOOK_B=${FEISHU}\nFEISHU_SECRET=${SECRET}\nHOOK_D=${FEISHU2}\n`);
+    const calls: { url: unknown; init: RequestInit | undefined }[] = [];
+    const f = (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(url === FEISHU ? "nope" : "ok", { status: url === FEISHU ? 500 : 200 });
+    }) as typeof fetch;
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: f, notifyTest: true });
+    expect(check(checks, "通知 generic HOOK_A")).toMatchObject({ level: "ok", detail: expect.stringContaining("200") });
+    expect(check(checks, "通知 feishu HOOK_B")).toMatchObject({ level: "warn", detail: expect.stringContaining("500") });
+    // 没配 URL 的目标在测试模式下也是失败（不是旧口径的 ok）。 / A target with no URL fails in test mode too (no longer the old ok).
+    expect(check(checks, "通知 slack HOOK_C")).toMatchObject({ level: "warn", detail: "未配置，不发通知" });
+    expect(check(checks, "通知 feishu HOOK_D")).toMatchObject({ level: "warn", detail: "密钥变量 FEISHU_D_SECRET 没设值" });
+    // 配了 URL 的目标各恰好一次 POST，HOOK_C / HOOK_D 不发。 / Exactly one POST per configured target; HOOK_C / HOOK_D send none.
+    expect(calls.map((c) => c.url).sort()).toEqual([WEBHOOK, FEISHU].sort());
+    for (const c of calls) expect(c.init?.method).toBe("POST");
+    notifyNoLeak(checks, "通知", [WEBHOOK, FEISHU, SECRET]);
+  });
+
+  it("--notify-test 多目标（英文项目）：检查名、成功和密钥缺值的文案是英文", async () => {
+    const root = pythonRepo();
+    installFiles(root, detectProject(root));
+    withConfig(root, `notify: { env: "SANDPIPE_NOTIFY_WEBHOOK", targets: [{ env: "HOOK_A", format: "generic" }, { env: "HOOK_B", format: "feishu", secretEnv: "FEISHU_SECRET" }] }`);
+    writeFileSync(join(root, ".sandcastle/.env"), `GH_TOKEN=x\nCLAUDE_CODE_OAUTH_TOKEN=y\nHOOK_A=${WEBHOOK}\nHOOK_B=${FEISHU}\n`);
+    writeFileSync(join(root, ".sandcastle/OPEN-QUESTIONS.md"), "");
+    const { calls, fetch } = fakeFetch(new Response("{}", { status: 200 }));
+    const checks = await diagnose({ cwd: root, env: {}, run: runner({ image: true }), forge: fakeGh(allLabels, []), notifyFetch: fetch, notifyTest: true });
+    expect(check(checks, "Notify generic HOOK_A")).toMatchObject({ level: "ok", detail: expect.stringContaining("test message delivered") });
+    expect(check(checks, "Notify feishu HOOK_B")).toMatchObject({ level: "warn", detail: "secret variable FEISHU_SECRET has no value" });
+    expect(calls.map((c) => c.url)).toEqual([WEBHOOK]);
+    notifyNoLeak(checks, "Notify", [WEBHOOK, FEISHU]);
   });
 
   it("cli help 中英写明 --notify-test", () => {
