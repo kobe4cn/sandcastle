@@ -622,6 +622,15 @@ const zh = {
   /** 通知 scheduleFailing 事件的原因（#397）：连续第 n 轮撞临时错误，上限 max，再失败一轮就结束运行。 / The scheduleFailing event's reason (#397): n failed passes in a row, the cap being max; one more failed pass ends the run. */
   notifyScheduleFailing: (n: number, max: number) =>
     `调度轮连续第 ${n} 轮撞上临时错误（连续 ${max} 轮结束运行）：再失败一轮 run 就退出了，需要人看看托管平台或网络是不是出了问题。`,
+  /** 通知 controllerIdle 事件的原因（#1015）：范围内有可开工议题却连续 n 轮没开工；排查办法在固定「下一步」建议里（notifyNextSteps）。 / The controllerIdle event's reason (#1015): startable tickets in scope yet nothing started for n passes; the troubleshooting moves live in the fixed next-step suggestion (notifyNextSteps). */
+  notifyControllerIdle: (ready: number, n: number) =>
+    `范围内有 ${ready} 个可开工议题，但连续 ${n} 轮没有开工。`,
+  /** 通知 transientRepeated 事件的原因（#1015）：调度轮连续 n 次撞上同一类临时错误（按 classifyFailure 的类别判断，不是错误原文）；原文片段由调用方接在后面（截断、脱敏）。 / The transientRepeated event's reason (#1015): the scheduling pass hit the same class of transient error n times in a row (classes from classifyFailure, never the raw error text); the caller appends the raw snippet (truncated, redacted). */
+  notifyTransientRepeated: (kind: string, n: number) =>
+    `调度轮连续 ${n} 次撞上同一类临时错误（类别 ${kind}）：每次重试都再撞上。`,
+  /** 通知 needsTriage 事件的原因（#1015）：议题作者没有写权限，被打上 needs-triage 等人确认。 / The needsTriage event's reason (#1015): the ticket author lacks write access; the ticket is labelled needs-triage for someone to confirm. */
+  notifyNeedsTriage: (login: string) =>
+    `议题作者 @${login} 没有写权限，这条议题已打 needs-triage 等有写权限的人确认。`,
   /** 通知 exited 事件的原因（#398）：Ctrl-C / SIGTERM 中断，写明信号和退出时还在进行中的议题（空时写明没有）。异常退出另发 crashed，不重复。 / The exited event's reason (#398): interrupted by Ctrl-C / SIGTERM, naming the signal and the tickets still in progress ("none" when empty). An abnormal exit sends crashed instead, never both. */
   notifyExitedSignal: (signal: string, inProgress: string[]) =>
     inProgress.length === 0
@@ -1058,6 +1067,12 @@ const en: Messages = {
       : `${n} item${n === 1 ? "" : "s"} waiting on you.`,
   notifyScheduleFailing: (n, max) =>
     `The scheduling pass hit a transient error ${n} passes in a row (the run ends at ${max}): one more failed pass stops it — check whether the forge or the network is having trouble.`,
+  notifyControllerIdle: (ready, n) =>
+    `${ready} startable tickets in scope, but nothing has started for ${n} passes in a row.`,
+  notifyTransientRepeated: (kind, n) =>
+    `The scheduling pass hit the same transient error (${kind}) ${n} times in a row; every retry hits it again.`,
+  notifyNeedsTriage: (login) =>
+    `ticket author @${login} lacks write access; the ticket is labelled needs-triage and waits for someone with write access to confirm.`,
   notifyExitedSignal: (signal, inProgress) =>
     inProgress.length === 0
       ? `The control process exited on ${signal}; no ticket was in progress.`
