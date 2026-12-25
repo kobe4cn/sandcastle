@@ -426,6 +426,7 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
    buttons inside one border, the selected segment heavy in fg. */
 .seg-ctl { display:inline-flex; border:1px solid var(--border-strong); border-radius:var(--r); overflow:hidden; }
 .seg-ctl button { height:24px; padding:0 10px; border:0; border-left:1px solid var(--border); border-radius:0; background:var(--surface); color:var(--muted); font-size:12px; }
+.card-head .seg-ctl { margin-left:auto; }
 .seg-ctl button:first-child { border-left:0; }
 .seg-ctl button[aria-checked="true"] { background:var(--surface-2); color:var(--fg); font-weight:600; }
 .seg-ctl button:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }

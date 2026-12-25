@@ -330,7 +330,7 @@ an aria-label and their own data table. -->
 <button type="button" role="radio" aria-checked="false" data-days="90" id="tr-d90">${label("90 天", "90 days")}</button>
 </div>
 </div>
-<div class="card-body">
+<div class="card-body" id="tr-daily-body">
 <div class="tr-legend"><span class="tr-leg"><span class="tr-sw" aria-hidden="true"></span>${label("合并的 PR", "Merged PRs")}</span><span class="tr-leg"><span class="tr-sw tr-sw-dash" aria-hidden="true"></span>${label("失败事件（虚线）", "Failures (dashed)")}</span></div>
 <div id="tr-daily-chart"></div>
 <details id="tr-daily-table"><summary>${label("展开数据表", "Expand data table")}</summary><table><tbody id="tr-daily-tbody"></tbody></table></details>
@@ -4562,6 +4562,14 @@ function trCard(L, c, days) {
 // across. The whole figure carries role="img" + an aria-label, its data table sits below. Width draws at the
 // container's real width (#1046's same rule: a hidden host has clientWidth 0 and falls back to 760, with the
 // ResizeObserver catching up at the real width once shown).
+// 纵轴 5 个刻度（#1034 浏览器验收第 7 项）：步长取整数 ceil(max/4)（至少 1），刻度 0、s、2s、3s、4s 两两不同，
+// 最大值小（2、3）时也不会取整后重复成两条叠在一起的线；顶刻度 4s 不小于数据最大值。 / The five y ticks (#1034
+// browser check item 7): an integer step ceil(max/4) (at least 1) gives 0, s, 2s, 3s, 4s, all distinct — a small
+// max (2, 3) no longer rounds two ticks onto the same line — and the top tick 4s is never below the data max.
+function trTicks(max) {
+  var s = Math.max(1, Math.ceil(max / 4));
+  return [0, s, 2 * s, 3 * s, 4 * s];
+}
 function trDailyChart(L, days, daily, W) {
   if (!(W > 0)) W = 760;
   var H = 220, PL = 42, PR = 14, PT = 12, PB = 26;
@@ -4573,20 +4581,20 @@ function trDailyChart(L, days, daily, W) {
   svg.setAttribute("aria-label", L.dailyAria.split("{n}").join(String(days)));
   var n = daily.length;
   if (n === 0) return svg;
-  var max = 1;
+  var max = 0;
   var i;
   for (i = 0; i < n; i++) {
     if (daily[i].merged > max) max = daily[i].merged;
     if (daily[i].failures > max) max = daily[i].failures;
   }
-  max += 1;
+  var ticks = trTicks(max);
+  max = ticks[4];
   var chartW = W - PL - PR;
   var chartH = H - PT - PB;
   var X = function (ix) { return PL + (n === 1 ? chartW / 2 : (ix / (n - 1)) * chartW); };
   var Y = function (v) { return PT + (1 - v / max) * chartH; };
-  var steps = [0, 0.25, 0.5, 0.75, 1];
-  for (i = 0; i < steps.length; i++) {
-    var v = Math.round(max * steps[i]);
+  for (i = 0; i < ticks.length; i++) {
+    var v = ticks[i];
     var ln = document.createElementNS(SVGNS, "line");
     ln.setAttribute("x1", String(PL));
     ln.setAttribute("x2", String(W - PR));
@@ -4737,9 +4745,13 @@ function trFailChart(L, weeks, W) {
 // 空状态两种进法：接口失败或形状不对（数据拿不到）与真没数据（原因带窗口天数）。 / The empty state's two
 // entries: the endpoint failing or a broken shape (data unavailable) versus genuinely no data (the reason
 // carries the window's days).
+// 每日卡的卡头（含 7 / 30 / 90 分段控件）留着、只藏图表主体：没数据或拉取失败时还能换个范围再看（#1034 浏览器
+// 验收第 12 项）。 / The daily card's head (with the 7 / 30 / 90 control) stays and only its body hides: with no data
+// or a failed fetch another range can still be picked (#1034 browser check item 12).
 function trEmpty(L, fail, days) {
   document.getElementById("tr-kpis").hidden = true;
-  document.getElementById("tr-daily-card").hidden = true;
+  document.getElementById("tr-daily-card").hidden = false;
+  document.getElementById("tr-daily-body").hidden = true;
   document.getElementById("tr-fail-card").hidden = true;
   document.getElementById("tr-empty").hidden = false;
   document.getElementById("tr-empty-why").textContent = fail ? L.emptyFail : L.emptyNone.split("{n}").join(String(days));
@@ -4778,7 +4790,8 @@ function renderTrends(data, days, ms) {
   document.getElementById("route-trends").setAttribute("data-render-ms", String(ms));
   var has = trHasData(data);
   document.getElementById("tr-kpis").hidden = !has;
-  document.getElementById("tr-daily-card").hidden = !has;
+  document.getElementById("tr-daily-card").hidden = false;
+  document.getElementById("tr-daily-body").hidden = !has;
   document.getElementById("tr-fail-card").hidden = !has;
   document.getElementById("tr-empty").hidden = has;
   if (!has) {

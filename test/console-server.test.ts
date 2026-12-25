@@ -2007,6 +2007,44 @@ describe("startConsole", () => {
     expect(page).toContain('split("{p}").join');
   });
 
+  it("趋势页每日折线纵轴：5 个刻度两两不同、都是整数、顶刻度不小于数据最大值（#1034 浏览器验收第 7 项）", () => {
+    const page = consolePage();
+    const s = page.indexOf("function trTicks(");
+    expect(s).toBeGreaterThan(0);
+    const trTicks = new Function(page.slice(s, page.indexOf("\n}", s) + 3) + "return trTicks;")() as (max: number) => number[];
+    // 最大值 0、1、2、3（浏览器里看到「0 1 2 2 3」「0 1 1 2 2」的情形）到大数都要 5 条不重叠的线。 / From a max of
+    // 0, 1, 2, 3 (where the browser showed "0 1 2 2 3" and "0 1 1 2 2") up to large values: five non-overlapping lines.
+    for (const max of [0, 1, 2, 3, 4, 5, 7, 9, 13, 50, 99, 1000]) {
+      const t = trTicks(max);
+      expect(t, String(max)).toHaveLength(5);
+      expect(new Set(t).size, String(max)).toBe(5);
+      expect(t[0]).toBe(0);
+      for (const v of t) expect(Number.isInteger(v)).toBe(true);
+      for (let i = 1; i < 5; i++) expect(t[i] - t[i - 1]).toBe(t[1]);
+      expect(t[4], String(max)).toBeGreaterThanOrEqual(max);
+    }
+    expect(trTicks(3)).toEqual([0, 1, 2, 3, 4]);
+    expect(trTicks(2)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("趋势页分段控件靠卡片右上、空状态与失败状态不藏分段控件（#1034 浏览器验收第 5、12 项）", () => {
+    const page = consolePage();
+    // 第 5 项：卡头里的分段控件 margin-left:auto 推到右端。 / Item 5: the segmented control in a card head is pushed
+    // to the right end.
+    expect(page).toContain(".card-head .seg-ctl { margin-left:auto; }");
+    // 第 12 项：空状态只藏每日卡的图表主体，卡头（含 7/30/90）留着，换个范围能再拉。 / Item 12: the empty state
+    // hides only the daily card's body; the head with 7/30/90 stays so another range can be fetched.
+    expect(page).toContain('id="tr-daily-body"');
+    const s = page.indexOf("function trEmpty(");
+    const body = page.slice(s, page.indexOf("\n}", s));
+    expect(body).toContain('getElementById("tr-daily-body").hidden = true');
+    expect(body).not.toContain('getElementById("tr-daily-card").hidden = true');
+    const r = page.indexOf("function renderTrends(");
+    const rbody = page.slice(r, page.indexOf("\n}", r));
+    expect(rbody).toContain('getElementById("tr-daily-card").hidden = false');
+    expect(rbody).toContain('getElementById("tr-daily-body").hidden = !has');
+  });
+
   it("英文页面：横幅、骨架、议题页和命令面板文案用英文（#1006）", () => {
     setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
     try {
