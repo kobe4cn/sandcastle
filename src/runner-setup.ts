@@ -51,7 +51,7 @@ const VOLUME = "sandpipe-gitlab-runner-config";
  * job image is likewise pinned to a minor version instead of latest.
  */
 const IMAGE = "docker.io/gitlab/gitlab-runner:v19.7.0";
-const ALPINE_IMAGE = "alpine:3.22";
+const ALPINE_IMAGE = "docker.io/library/alpine:3.22";
 /** Runner 标签与幂等判定的锚点。 / The runner tag, also the anchor of the idempotency check. */
 const TAG = "sandpipe";
 /**
@@ -509,34 +509,44 @@ function isRegistered(deps: RunnerSetupDeps, state: "running" | "stopped"): bool
 
 /**
  * gitlab-runner 用 logrus 打日志、默认写 stderr：is valid / is removed 这几行都在 stderr 上，而 trySh 成功时只回
- * stdout——不并过来真机上拿到的永远是空串。所以经 sh 常量脚本把 stderr 并进 stdout 再匹配。
+ * stdout——不并过来真机上拿到的永远是空串。所以经 sh 常量脚本把 stderr 并进 stdout。又因为 Runner 失效时 verify
+ * 本体退出 1（末尾 FATAL: Failed to verify runners），trySh 失败时只带 stderr、会把并好的 stdout 丢掉——加
+ * || true 把退出码兜成 0，文案才能稳定从 stdout 拿到；连不上 GitLab 时两组文案都匹配不上，照旧判 unknown。
  * gitlab-runner logs via logrus to stderr by default: the is valid / is removed lines live there, while trySh returns
  * only stdout on success — without merging, a real machine always yields an empty string. Hence a constant sh script
- * folding stderr into stdout before matching.
+ * folding stderr into stdout. A stale runner also makes verify itself exit 1 (trailing FATAL: Failed to verify
+ * runners), and trySh keeps only stderr on failure, dropping the merged stdout — so || true pins the exit code at 0
+ * and the text reliably arrives on stdout; when verify can't reach GitLab neither text matches and the verdict
+ * stays unknown.
  */
-const VERIFY_SH = "gitlab-runner verify 2>&1";
+const VERIFY_SH = "gitlab-runner verify 2>&1 || true";
 
 /** 复用注册记录前向 GitLab 核实的结论。 / The verdict of checking a registration against GitLab before reuse. */
 type RegistrationVerdict = "valid" | "stale" | "unknown";
 
 /**
- * 复用注册记录前先问 GitLab 这条注册还在不在：gitlab-runner verify 连不上服务器也退 0，只看退出码会把删掉的
- * Runner 当成还在，所以认输出文案——is removed / is not valid / is invalid 是失效，is valid 是有效，别的输出
- * 认不出、按失败处理。verify 只读、跑在确认之前；在跑的容器 exec，停着的用一次性容器挂卷跑（verify 要连
- * GitLab，不挂 --network none）。输出里万一带了令牌也先登记进脱敏表。
- * Before reusing a registration, ask GitLab whether it still exists: gitlab-runner verify exits 0 even when it can't
- * reach the server, so the exit code alone would call a deleted runner alive — the output text decides instead:
- * is removed / is not valid / is invalid is stale, is valid is valid, anything else unreadable and failing. verify is
- * read-only and runs before confirmation; via exec on a running container, via a throwaway volume-mounted container
- * on a stopped one (verify needs GitLab, so no --network none). Any token in the output is registered for redaction
- * first.
+ * 复用注册记录前先问 GitLab 这条注册还在不在：VERIFY_SH 用 || true 把退出码兜成 0，退出码不再携带信息，只能认
+ * 输出文案——is removed / is not valid / is invalid 是失效，is valid 是有效，别的输出（含命令本身失败、连不上
+ * GitLab）认不出、按失败处理。verify 只读、跑在确认之前；在跑的容器 exec，停着的用一次性容器挂卷跑（verify
+ * 要连 GitLab，不挂 --network none）。输出里万一带了令牌也先登记进脱敏表。
+ * Before reusing a registration, ask GitLab whether it still exists: VERIFY_SH pins the exit code at 0 with || true,
+ * so the exit code carries no signal and the output text decides instead — is removed / is not valid / is invalid is
+ * stale, is valid is valid, anything else (including the command itself failing or GitLab being unreachable)
+ * unreadable and failing. verify is read-only and runs before confirmation; via exec on a running container, via a
+ * throwaway volume-mounted container on a stopped one (verify needs GitLab, so no --network none). Any token in the
+ * output is registered for redaction first.
  */
 function registrationVerdict(deps: RunnerSetupDeps, state: "running" | "stopped"): { verdict: RegistrationVerdict; out: string } {
   const args =
     state === "running"
       ? ["exec", CONTAINER, "sh", "-c", VERIFY_SH]
       : ["run", "--rm", "--pull", "never", "--entrypoint", "sh", "-v", `${VOLUME}:/etc/gitlab-runner:ro`, IMAGE, "-c", VERIFY_SH];
-  const out = registerGlTokens(deps.tryExec("podman", args).out);
+  const r = deps.tryExec("podman", args);
+  const out = registerGlTokens(r.out);
+  // 命令本身失败（podman 报错、容器起不来）时 out 是错误文本，不能拿去匹配文案——按认不出处理。
+  // When the command itself fails (podman errors, the container won't start) out is error text and must not be
+  // matched against the wording — treated as unreadable.
+  if (!r.ok) return { verdict: "unknown", out };
   if (/is removed|is not valid|is invalid/i.test(out)) return { verdict: "stale", out };
   if (/is valid/i.test(out)) return { verdict: "valid", out };
   return { verdict: "unknown", out };
@@ -766,9 +776,11 @@ function createRunner(deps: RunnerSetupDeps, proj: GitLabProject): { id: string;
   } catch (e) {
     const raw = errText(e);
     // 403 几乎都是权限：项目要 Maintainer，令牌要带 create_runner 范围——补一句，别让用户去翻 GitLab 文档。
+    // 只认明确的 HTTP 状态：raw 里带着整条命令行，project_id 之类带 403 字样（如 14035）会误中。
     // A 403 is almost always permissions: the project wants a Maintainer and the token the create_runner scope —
-    // spell it out instead of sending the user into GitLab's docs.
-    const hint = /403/.test(raw)
+    // spell it out instead of sending the user into GitLab's docs. Only an explicit HTTP status counts: raw embeds
+    // the whole command line, where a 403 inside something like project_id would false-match.
+    const hint = /HTTP 403|403 Forbidden/.test(raw)
       ? t(
           "（403：建项目级 Runner 需要该项目的 Maintainer 角色，且所用令牌要带 create_runner 范围。）",
           " (403: creating a project-level runner needs the project's Maintainer role and a token with the create_runner scope.)",

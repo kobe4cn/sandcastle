@@ -19,11 +19,16 @@ const MACHINE_RUNNING_ROOTFUL = JSON.stringify([{ Name: "podman-machine-default"
 const INSPECT = `container inspect --format {{.State.Running}}|{{index .Config.Labels "sandpipe.runner"}} sandpipe-gitlab-runner`;
 const REG_CHECK_EXEC = "exec sandpipe-gitlab-runner sh -c";
 const REG_CHECK_RUN = "run --rm --pull never --network none --entrypoint sh -v sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro";
-// 复用前的有效性核实：gitlab-runner 用 logrus 把 is valid / is removed 写在 stderr 上、退出码都是 0，所以经 sh -c
-// 常量脚本 `gitlab-runner verify 2>&1` 把 stderr 并进 stdout 再匹配（trySh 成功时只回 stdout）。路由要排在
-// REG_CHECK_EXEC（同为 exec ... sh -c 前缀）之前。
-const VERIFY_EXEC = "exec sandpipe-gitlab-runner sh -c gitlab-runner verify 2>&1";
-const VERIFY_RUN = "run --rm --pull never --entrypoint sh -v sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro docker.io/gitlab/gitlab-runner:v19.7.0 -c gitlab-runner verify 2>&1";
+// 复用前的有效性核实：gitlab-runner 用 logrus 把 is valid / is removed 写在 stderr 上，所以经 sh -c 常量脚本
+// `gitlab-runner verify 2>&1 || true` 并进 stdout 再匹配（trySh 成功时只回 stdout）；真机上失效时 verify 本体退出
+// 1（末尾 FATAL: Failed to verify runners），trySh 失败时只带 stderr、会把并好的 stdout 丢掉，|| true 把退出码
+// 兜成 0 后文案才稳定落在 stdout。路由要排在 REG_CHECK_EXEC（同为 exec ... sh -c 前缀）之前。
+const VERIFY_EXEC = "exec sandpipe-gitlab-runner sh -c gitlab-runner verify 2>&1 || true";
+const VERIFY_RUN = "run --rm --pull never --entrypoint sh -v sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro docker.io/gitlab/gitlab-runner:v19.7.0 -c gitlab-runner verify 2>&1 || true";
+// 真机实测（v19.7.0）的失效输出：文案加 FATAL 行，verify 本体退出 1、由 || true 兜成 0，所以假件回 ok:true、
+// 文案在 stdout。有效时退出 0、只有 is valid；连不上 GitLab 时退出 0 且没有这两组文案。
+const STALE_REMOVED = "Verifying runner... is removed\nFATAL: Failed to verify runners";
+const STALE_INVALID = "Verifying runner... is not valid\nFATAL: Failed to verify runners";
 const MACHINE_STOPPED = JSON.stringify([{ Name: "podman-machine-default", State: "stopped", Rootful: false }]);
 
 type Call = { cmd: string; args: string[]; env?: NodeJS.ProcessEnv };
@@ -173,7 +178,7 @@ describe("runner setup", () => {
     expect(reg.args).toEqual([
       "exec", "-e", "CI_SERVER_TOKEN", "sandpipe-gitlab-runner", "gitlab-runner", "register",
       "--non-interactive", "--url", "https://gitlab.com", "--executor", "docker",
-      "--docker-image", "alpine:3.22", "--docker-host", "unix:///var/run/docker.sock",
+      "--docker-image", "docker.io/library/alpine:3.22", "--docker-host", "unix:///var/run/docker.sock",
     ]);
     expect(reg.env?.CI_SERVER_TOKEN).toBe(TOKEN);
     // 输出里没有令牌，最后报告在线。
@@ -371,7 +376,7 @@ describe("runner setup", () => {
   };
 
   it("已注册但 GitLab 上已失效（verify 说 is removed / is not valid）时报错并指路 --reregister，不进确认、不改任何东西", async () => {
-    for (const out of ["Verifying runner... is removed", "Verifying runner... is not valid"]) {
+    for (const out of [STALE_REMOVED, STALE_INVALID]) {
       const { deps, calls } = baseDeps(staleRoutes(out));
       const err = await setupRunner({ yes: false }, deps).then(
         () => undefined,
@@ -400,7 +405,7 @@ describe("runner setup", () => {
 
   it("--reregister + 已失效：确认后清掉容器内旧注册配置（rm -f），再新建 Runner 并注册", async () => {
     // rm 路由要排在注册计数路由之前（两者都是 exec ... sh -c 前缀，find 先命中排前的）。
-    const routes: Route[] = [{ cmd: "podman", args: `exec sandpipe-gitlab-runner sh -c rm -f`, out: [""] }, ...staleRoutes("Verifying runner... is removed")];
+    const routes: Route[] = [{ cmd: "podman", args: `exec sandpipe-gitlab-runner sh -c rm -f`, out: [""] }, ...staleRoutes(STALE_REMOVED)];
     const { deps, calls, confirmMessages } = baseDeps(routes);
     await setupRunner({ yes: false, reregister: true }, deps);
     const seq = calls.map(joined);
@@ -426,11 +431,11 @@ describe("runner setup", () => {
   });
 
   it("停着的已注册容器：有效性用一次性容器跑 verify（不挂 --network none，verify 要连 GitLab），失效同样报错", async () => {
-    const routes = happyRoutes().map((r) => (r.args === VERIFY_EXEC ? { ...r, out: ["Verifying runner... is removed"] } : r));
+    const routes = happyRoutes().map((r) => (r.args === VERIFY_EXEC ? { ...r, out: [STALE_REMOVED] } : r));
     routes.push(
       { cmd: "podman", args: INSPECT, out: ["false|1"] },
       { cmd: "podman", args: REG_CHECK_RUN, out: ["1"] },
-      { cmd: "podman", args: VERIFY_RUN, out: ["Verifying runner... is removed"] },
+      { cmd: "podman", args: VERIFY_RUN, out: [STALE_REMOVED] },
     );
     const { deps, calls } = baseDeps(routes);
     await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("--reregister");
@@ -438,20 +443,31 @@ describe("runner setup", () => {
     expect(oneoff.args).not.toContain("--network");
     expect(oneoff.args).toEqual([
       "run", "--rm", "--pull", "never", "--entrypoint", "sh", "-v", "sandpipe-gitlab-runner-config:/etc/gitlab-runner:ro",
-      "docker.io/gitlab/gitlab-runner:v19.7.0", "-c", "gitlab-runner verify 2>&1",
+      "docker.io/gitlab/gitlab-runner:v19.7.0", "-c", "gitlab-runner verify 2>&1 || true",
     ]);
   });
 
-  it("在跑的已注册容器：有效性核实走 sh -c 'gitlab-runner verify 2>&1'（文案在 stderr，靠 2>&1 并进 stdout）", async () => {
-    const { deps, calls } = baseDeps(staleRoutes("Verifying runner... is removed"));
+  it("在跑的已注册容器：有效性核实走 sh -c 'gitlab-runner verify 2>&1 || true'（失效时 verify 本体退出 1，|| true 兜住退出码、文案才留在 stdout）", async () => {
+    const { deps, calls } = baseDeps(staleRoutes(STALE_REMOVED));
     await expect(setupRunner({ yes: true }, deps)).rejects.toThrow("--reregister");
     const v = calls.find((c) => c.cmd === "podman" && c.args.join(" ").startsWith(VERIFY_EXEC))!;
-    expect(v.args).toEqual(["exec", "sandpipe-gitlab-runner", "sh", "-c", "gitlab-runner verify 2>&1"]);
+    expect(v.args).toEqual(["exec", "sandpipe-gitlab-runner", "sh", "-c", "gitlab-runner verify 2>&1 || true"]);
   });
 
-  it("verify 退出 0 但 stdout 为空（真机上不并 stderr 时的样子）判为认不出，按失败处理", async () => {
-    // 真实的 is valid / is removed 写在 stderr；只有 2>&1 并进 stdout 后 trySh 才拿得到，空 stdout 绝不当成有效。
+  it("verify 什么都没输出（比如连不上 GitLab）判为认不出，按失败处理", async () => {
+    // 空输出绝不当成有效：文案匹配不到 is valid 就按失败处理，留给用户 --reregister 这条出路。
     const { deps, calls } = baseDeps(staleRoutes(""));
+    await expect(setupRunner({ yes: true, reregister: true }, deps)).rejects.toThrow("判断不了");
+    const seq = calls.map(joined);
+    expect(seq.some((s) => s.includes("rm -f"))).toBe(false);
+    expect(seq.some((s) => s.includes("POST user/runners"))).toBe(false);
+  });
+
+  it("verify 命令本身失败（tryExec 报 ok:false，比如容器起不来）时按认不出处理，不拿错误文本去匹配文案", async () => {
+    // 错误文本里故意带 is valid 字样：没有 ok:false 的守卫就会被当成「仍有效」放行（fail-open），这条用例会变红。
+    const routes = happyRoutes().map((r) => (r.args === VERIFY_EXEC ? { ...r, error: "Error: running is valid probe failed: no such container sandpipe-gitlab-runner" } : r));
+    routes.push({ cmd: "podman", args: INSPECT, out: ["true|1"] }, { cmd: "podman", args: REG_CHECK_EXEC, out: ["1"] });
+    const { deps, calls } = baseDeps(routes);
     await expect(setupRunner({ yes: true, reregister: true }, deps)).rejects.toThrow("判断不了");
     const seq = calls.map(joined);
     expect(seq.some((s) => s.includes("rm -f"))).toBe(false);
@@ -578,6 +594,34 @@ describe("runner setup", () => {
     expect(err?.message).toContain("create_runner");
   });
 
+  it("POST 失败文本带 HTTP 403 时同样提示权限要求", async () => {
+    const routes = happyRoutes();
+    const post = routes.find((r) => r.args === "api --method POST user/runners")!;
+    post.error = "POST https://gitlab.com/api/v4/user/runners: HTTP 403";
+    const { deps } = baseDeps(routes);
+    const err = await setupRunner({ yes: true }, deps).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toContain("Maintainer");
+  });
+
+  it("POST 失败文本只是 project_id 里带 403 字样（如 14035）时不误提示权限（只认 HTTP 403 / 403 Forbidden）", async () => {
+    // 失败文本带着整条命令行，project_id=14035 里含 403：按整段文本匹配 /403/ 会误出权限提示。
+    const routes = happyRoutes();
+    const post = routes.find((r) => r.args === "api --method POST user/runners")!;
+    post.error =
+      'Command failed: glab api --method POST user/runners -f runner_type=project_type -f project_id=14035 -f tag_list=sandpipe\n{"message":"500 Internal Server Error"}';
+    const { deps } = baseDeps(routes);
+    const err = await setupRunner({ yes: true }, deps).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toContain("14035");
+    expect(err?.message).not.toContain("Maintainer");
+    expect(err?.message).not.toContain("403：");
+  });
+
   it("注册失败时用 POST 返回的 id 回收刚建的 Runner（DELETE），不留孤儿", async () => {
     const routes = happyRoutes();
     const reg = routes.find((r) => r.args.startsWith("exec -e CI_SERVER_TOKEN"))!;
@@ -679,7 +723,7 @@ describe("runner setup", () => {
     expect(online.logs.join("\n")).toContain("already online");
 
     // 注册记录失效的英文文案：指路 --reregister。
-    const stale = baseDeps(staleRoutes("Verifying runner... is removed"));
+    const stale = baseDeps(staleRoutes(STALE_REMOVED));
     const err = await setupRunner({ yes: false }, stale.deps).then(
       () => undefined,
       (e: unknown) => e as Error,
