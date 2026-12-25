@@ -68,6 +68,7 @@ function happyRoutes(runners: string[] = [NO_RUNNERS, ONLINE_RUNNER]): Route[] {
     { cmd: "podman", args: "info", out: ["ok"] },
     { cmd: "systemctl", args: "--user enable --now podman.socket", out: [""] },
     { cmd: "loginctl", args: "enable-linger", out: [""] },
+    { cmd: "test", args: "-S", out: [""] },
     { cmd: "podman", args: "run -d --name sandpipe-gitlab-runner", out: ["abc123"] },
     { cmd: "podman", args: "start sandpipe-gitlab-runner", out: ["abc123"] },
     { cmd: "podman", args: "exec -e CI_SERVER_TOKEN sandpipe-gitlab-runner gitlab-runner register", out: ["Registering runner... succeeded"] },
@@ -76,6 +77,7 @@ function happyRoutes(runners: string[] = [NO_RUNNERS, ONLINE_RUNNER]): Route[] {
     { cmd: "podman", args: "exec sandpipe-gitlab-runner gitlab-runner verify", out: ["Verifying runner... is valid"] },
     { cmd: "podman", args: "machine inspect", out: [MACHINE_RUNNING_ROOTLESS] },
     { cmd: "podman", args: "machine ssh id -u", out: ["501"] },
+    { cmd: "podman", args: "machine ssh test -S", out: [""] },
   ];
 }
 
@@ -133,6 +135,7 @@ describe("runner setup", () => {
       expect.stringMatching(/^confirm /),
       "systemctl --user enable --now podman.socket",
       "loginctl enable-linger",
+      `test -S ${LINUX_SOCKET}`,
       "podman container inspect sandpipe-gitlab-runner",
       expect.stringMatching(/^podman run -d --name sandpipe-gitlab-runner/),
       "glab api --method POST user/runners -f runner_type=project_type -f project_id=42 -f tag_list=sandpipe",
@@ -225,19 +228,44 @@ describe("runner setup", () => {
     const seq1 = rootless.calls.map(joined);
     expect(seq1.some((s) => s.startsWith("systemctl"))).toBe(false);
     expect(seq1.some((s) => s.startsWith("loginctl"))).toBe(false);
+    // 虚拟机里的 socket 在确认之前就核对过（只读）。
+    expect(seq1).toContain("podman machine ssh test -S /run/user/501/podman/podman.sock");
 
     const rootfulRoutes = happyRoutes().map((r) => (r.args === "machine inspect" ? { ...r, out: [MACHINE_RUNNING_ROOTFUL] } : r));
     const rootful = baseDeps(rootfulRoutes, { platform: "darwin" });
     await setupRunner({ yes: true }, rootful.deps);
     const run2 = rootful.calls.find((c) => c.cmd === "podman" && c.args[0] === "run")!;
     expect(run2.args).toContain("/run/podman/podman.sock:/var/run/docker.sock");
-    expect(rootful.calls.some((c) => c.args.includes("ssh"))).toBe(false);
+    // Rootful 不用现取 uid，但虚拟机里的 socket 照样核对。
+    const seq2 = rootful.calls.map(joined);
+    expect(seq2.some((s) => s.startsWith("podman machine ssh id"))).toBe(false);
+    expect(seq2).toContain("podman machine ssh test -S /run/podman/podman.sock");
 
     const stopped = baseDeps(happyRoutes().map((r) => (r.args === "machine inspect" ? { ...r, out: [MACHINE_STOPPED] } : r)), {
       platform: "darwin",
     });
     await expect(setupRunner({ yes: true }, stopped.deps)).rejects.toThrow("podman machine start");
     expect(stopped.calls.some((c) => c.args.includes("user/runners"))).toBe(false);
+  });
+
+  it("Linux：enable 之后 socket 文件不存在时报错，不起容器、不建 Runner", async () => {
+    const routes = happyRoutes().filter((r) => r.cmd !== "test");
+    const { deps, calls } = baseDeps(routes);
+    await expect(setupRunner({ yes: true }, deps)).rejects.toThrow(LINUX_SOCKET);
+    const seq = calls.map(joined);
+    expect(seq).toContain(`test -S ${LINUX_SOCKET}`);
+    expect(seq.some((s) => s.startsWith("podman run") || s.startsWith("podman start"))).toBe(false);
+    expect(seq.some((s) => s.includes("user/runners"))).toBe(false);
+  });
+
+  it("macOS：虚拟机里的 socket 不存在时在确认之前报错，不起容器、不建 Runner", async () => {
+    const routes = happyRoutes().filter((r) => r.args !== "machine ssh test -S");
+    const { deps, calls } = baseDeps(routes, { platform: "darwin" });
+    await expect(setupRunner({ yes: false }, deps)).rejects.toThrow("/run/user/501/podman/podman.sock");
+    const seq = calls.map(joined);
+    expect(seq.some((s) => s.startsWith("confirm"))).toBe(false);
+    expect(seq.some((s) => s.startsWith("podman run") || s.startsWith("podman start"))).toBe(false);
+    expect(seq.some((s) => s.includes("user/runners"))).toBe(false);
   });
 
   it("容器已存在时复用（start 确认在跑），不再 podman run", async () => {

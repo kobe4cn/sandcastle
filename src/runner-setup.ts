@@ -127,12 +127,12 @@ type OnlineRunner = { id: string; description: string };
 
 /**
  * runner setup 的完整流程，依赖可注入：判 GitLab → 拿项目（校验 id / path / web_url）→ 幂等查在线 Runner →
- * 前置只读检查（podman info、macOS 的 machine inspect / Linux 的 socket 路径）→ 确认（--yes 跳过、非 TTY 拒绝）→
- * Linux 起 rootless socket → 起 / 复用容器 → glab 建 Runner（令牌先登记脱敏）→ 非交互注册 → chmod 600 →
+ * 前置只读检查（podman info、macOS 的 machine inspect 与虚拟机内 socket 文件 / Linux 的 socket 路径）→ 确认（--yes 跳过、非 TTY 拒绝）→
+ * Linux 起 rootless socket 并核对 socket 文件 → 起 / 复用容器 → glab 建 Runner（令牌先登记脱敏）→ 非交互注册 → chmod 600 →
  * verify → 轮询在线。任何一步失败即抛错退出，不做半截的补救。
  * The full runner setup flow with injectable deps: GitLab check → project fetch (id / path / web_url validated) →
- * idempotent online-runner lookup → read-only preflight (podman info, macOS machine inspect / Linux socket path) →
- * confirmation (--yes skips, non-TTY refuses) → Linux rootless socket → start or reuse the container → glab creates
+ * idempotent online-runner lookup → read-only preflight (podman info, macOS machine inspect plus the VM socket file / Linux socket path) →
+ * confirmation (--yes skips, non-TTY refuses) → Linux rootless socket, its file checked → start or reuse the container → glab creates
  * the runner (the token registered for redaction first) → non-interactive registration → chmod 600 → verify →
  * poll for online. Any failing step throws and the flow exits; no partial recovery.
  */
@@ -195,6 +195,20 @@ export async function setupRunner(opts: { yes: boolean }, deps: RunnerSetupDeps 
         t(
           `起 rootless Podman socket 失败（systemctl --user enable --now podman.socket、loginctl enable-linger）：${oneLine(errText(e))}`,
           `enabling the rootless Podman socket failed (systemctl --user enable --now podman.socket, loginctl enable-linger): ${oneLine(errText(e))}`,
+        ),
+      );
+    }
+    // enable 成功不等于 socket 已就位：起容器之前确认 socket 文件确实存在，否则容器挂进去的是个空路径，
+    // gitlab-runner verify 只核对令牌、不碰 docker host，流程会报成功、跑任务时才失败。
+    // A successful enable doesn't mean the socket is there: confirm the socket file exists before the container
+    // starts, or it mounts an empty path — gitlab-runner verify only checks the token, never the docker host, so
+    // the flow would report success and fail only when a job runs.
+    const sock = deps.tryExec("test", ["-S", socket]);
+    if (!sock.ok) {
+      throw new Error(
+        t(
+          `Podman socket ${socket} 不存在或不是 socket（systemctl --user enable --now podman.socket 之后仍没就位）。先查 systemctl --user status podman.socket。`,
+          `The Podman socket ${socket} is missing or not a socket (still absent after systemctl --user enable --now podman.socket). Check systemctl --user status podman.socket first.`,
         ),
       );
     }
@@ -376,15 +390,20 @@ function tagsOf(r: Record<string, unknown>): string[] {
 }
 
 /**
- * 解析挂进容器的 Podman socket，只做只读检查（Linux 的 enable 在确认之后）：podman info 先证 Podman 可用
- * （socket 通不通由它一并回答）；macOS 看 podman machine inspect——State 必须 running，Rootful 真 →
- * /run/podman/podman.sock，假 → podman machine ssh id -u 现取 uid 拼出 /run/user/<uid>/podman/podman.sock；
- * Linux 用 $XDG_RUNTIME_DIR/podman/podman.sock；别的平台不支持，明确报错。
+ * 解析挂进容器的 Podman socket，只做只读检查（Linux 的 enable 在确认之后）：podman info 只证 Podman 可用——
+ * Linux rootless 下它不经过 podman.socket，答不了 socket 通不通，所以 socket 另外核对：macOS 看 podman machine
+ * inspect——State 必须 running，Rootful 真 → /run/podman/podman.sock，假 → podman machine ssh id -u 现取 uid 拼出
+ * /run/user/<uid>/podman/podman.sock，再用 podman machine ssh test -S 核对虚拟机里的 socket 文件；Linux 用
+ * $XDG_RUNTIME_DIR/podman/podman.sock，socket 文件要等确认后 enable 了才有，由 setupRunner 在 enable 之后、起容器
+ * 之前用 test -S 核对；别的平台不支持，明确报错。
  * Resolves the Podman socket mounted into the container, with read-only checks only (Linux's enable runs after
- * confirmation): podman info proves Podman works first (answering the socket's reachability along the way); on
- * macOS podman machine inspect must report State running, Rootful true → /run/podman/podman.sock, false → the uid
- * fetched live via podman machine ssh id -u builds /run/user/<uid>/podman/podman.sock; on Linux
- * $XDG_RUNTIME_DIR/podman/podman.sock; any other platform is unsupported and errors out clearly.
+ * confirmation): podman info only proves Podman works — under Linux rootless it doesn't go through podman.socket,
+ * so it can't tell whether the socket is reachable, and the socket is checked separately: on macOS podman machine
+ * inspect must report State running, Rootful true → /run/podman/podman.sock, false → the uid fetched live via
+ * podman machine ssh id -u builds /run/user/<uid>/podman/podman.sock, then podman machine ssh test -S checks the
+ * socket file inside the VM; on Linux $XDG_RUNTIME_DIR/podman/podman.sock, whose file only appears once enable runs
+ * after confirmation, so setupRunner checks it with test -S after enable and before the container starts; any other
+ * platform is unsupported and errors out clearly.
  */
 function resolveSocket(deps: RunnerSetupDeps): string {
   const info = deps.tryExec("podman", ["info"]);
@@ -427,15 +446,30 @@ function machineSocket(deps: RunnerSetupDeps): string {
       ),
     );
   }
-  if (m.Rootful === true) return "/run/podman/podman.sock";
-  if (m.Rootful !== false) {
+  if (m.Rootful !== true && m.Rootful !== false) {
     throw new Error(t("podman machine inspect 没给布尔 Rootful，选不出 socket 路径。", "podman machine inspect gave no boolean Rootful, so the socket path is unknown."));
   }
-  const uid = deps.exec("podman", ["machine", "ssh", "id", "-u"]).trim();
-  if (!/^\d+$/.test(uid)) {
-    throw new Error(t("podman machine ssh id -u 的返回不是纯数字，拿不到虚拟机内的 uid。", "podman machine ssh id -u didn't return digits, so the VM's uid is unknown."));
+  let socket = "/run/podman/podman.sock";
+  if (m.Rootful === false) {
+    const uid = deps.exec("podman", ["machine", "ssh", "id", "-u"]).trim();
+    if (!/^\d+$/.test(uid)) {
+      throw new Error(t("podman machine ssh id -u 的返回不是纯数字，拿不到虚拟机内的 uid。", "podman machine ssh id -u didn't return digits, so the VM's uid is unknown."));
+    }
+    socket = `/run/user/${uid}/podman/podman.sock`;
   }
-  return `/run/user/${uid}/podman/podman.sock`;
+  // 虚拟机里的 socket 文件必须在（只读，确认之前）：路径是挂给容器的那个，不在就别往下走。
+  // The socket file inside the VM must exist (read-only, before confirmation): it's the path mounted into the
+  // container, so a missing one stops the flow here.
+  const sock = deps.tryExec("podman", ["machine", "ssh", "test", "-S", socket]);
+  if (!sock.ok) {
+    throw new Error(
+      t(
+        `podman machine 里的 socket ${socket} 不存在或不是 socket。先 podman machine stop && podman machine start 再跑。`,
+        `The socket ${socket} inside the podman machine is missing or not a socket. Run podman machine stop && podman machine start first.`,
+      ),
+    );
+  }
+  return socket;
 }
 
 /**
