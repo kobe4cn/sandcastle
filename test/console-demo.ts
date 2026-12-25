@@ -158,6 +158,10 @@ export const gatherFor = (forge: Forge) => (now: number): Parameters<typeof buil
     // on #1059): buildTodo pairs it through the sandcastle/issue-<n> branch, so the to-do panel gets a
     // PR-carrying prOpen row (the allow dialog's entry).
     prs: [{ id: PR_OPEN_PR, branch: `sandcastle/issue-${PR_OPEN_ISSUE}` }],
+    // 议题链接（#1082）：放行弹窗里的「议题 #{i}」链接靠快照项的 url（buildTodo 的 issueUrl 入参）；弹窗只认
+    // https，所以给假仓库域名。 / The issue link (#1082): the allow dialog's "Issue #{i}" link rides the to-do
+    // item's url (buildTodo's issueUrl input); the dialog only takes https, hence the fake repo host.
+    issueUrl: (id) => `https://github.com/example/demo/issues/${id}`,
     events: [],
     now,
   });

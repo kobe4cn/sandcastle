@@ -453,7 +453,9 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // 正文），所以预览能出来的范围和真正放行的范围是同一份。凭 cookie（读路由的 401 在鉴权层已做；GET 打到
       // 写路由名不算写操作，writeRoute 只认 POST），PR 号不合格 400、没接 manage 503、resolver 的 409 / 502 /
       // 503 状态码与消息原样透传（消息过 redact——议题正文是外部内容）；只在请求时现算（不进每 2 秒的 SSE
-      // line()），成功 JSON 过控制台脱敏兜底。
+      // line()）。脱敏逐字段做（#1082）：issue 与每条路径各自过 redact 再 JSON 序列化——整串脱敏的替换文本可能
+      // 吃掉 `"]}` 这类结构符号（如 PEM 头遮到文本末尾）让响应不是合法 JSON、弹窗预览失败；失败分支的 message
+      // 是纯文本，照旧整串脱敏。
       // The allow preview (#1059 review note 2, a GET read route): when the dialog opens it shows the allow scope
       // (the linked issue plus the Protected paths the guide declares) to the human first — the parse is the write
       // route's own resolveAllowTarget (fail-closed rules exactly alike: the agent gate, the to-do cache mapping,
@@ -461,8 +463,11 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       // the cookie (the read 401 happened in the auth layer; a GET on a write-action name is no write, writeRoute
       // only takes POST), a malformed PR number 400, manage missing 503, the resolver's 409 / 502 / 503 status and
       // message passed through as they are (the message through redact — issue bodies are outside content);
-      // computed fresh per request (never inside the SSE line() every 2 seconds), the success JSON through the
-      // console's redaction backstop.
+      // computed fresh per request (never inside the SSE line() every 2 seconds). Redaction is per field (#1082):
+      // the issue and each path go through redact on their own before JSON.stringify — redacting the whole string
+      // could have the replacement text swallow structural symbols like `"]}` (a PEM header masking to the end of
+      // the text) and break the JSON, failing the dialog's preview; the failure branch's message is plain text and
+      // stays whole-string redacted.
       if (route.kind === "action" && route.action === "allow-protected" && req.method === "GET") {
         // action 路由的 rawTarget 可缺（/api/scope 没有路径参数）——缺了当畸形 400。 / An action route's rawTarget
         // may be absent (/api/scope has no path parameter) — absence counts as malformed 400.
@@ -481,7 +486,9 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
           return;
         }
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-        res.end(`${redact(JSON.stringify({ issue: res2.issue, paths: res2.paths }))}\n`);
+        // 逐字段脱敏（#1082）后再序列化，JSON 结构不被替换文本破坏。 / Redact per field (#1082) before serializing,
+        // so the replacement text never breaks the JSON's structure.
+        res.end(`${JSON.stringify({ issue: redact(res2.issue), paths: res2.paths.map((p) => redact(p)) })}\n`);
         return;
       }
       // 写操作只认 POST（GET 永远不写文件）。 / Writes only take POST (GET never writes files).

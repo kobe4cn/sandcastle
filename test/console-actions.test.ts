@@ -1631,6 +1631,36 @@ describe("放行受保护 PR（#1059）", () => {
     const rw = await postForm(cw, cookieW, allowPath, await nonceOf(cw, cookieW), `pr=${PR}`);
     expect(rw.status).toBe(200);
   });
+
+  // —— #1082：预览路由逐字段脱敏后再序列化。整串脱敏时 PEM 头的整块遮盖（无 END 遮到文本末尾）会把 `"]}`
+  // 一起吃掉，响应不再是合法 JSON、弹窗预览失败；先遮 issue 与每条路径再 stringify 才稳。
+  // —— #1082: the preview route redacts per field before serializing. Redacting the whole string had the PEM
+  // header's whole-block masking (no END, so to the end of the text) swallow `"]}` too, breaking the JSON and
+  // failing the dialog's preview; masking the issue and each path before stringify holds.
+  it("放行预览逐字段脱敏（#1082）：字段含会被脱敏的串时响应仍是合法 JSON，paths 各项单独遮、issue 原样", async () => {
+    // 登记带 PEM 头的敏感值：redactSecrets 遇 PEM 头遮到同类型 END 或文本末尾——整串脱敏会吃掉结尾的 `"]}`。
+    // / Registers a PEM-headed secret: redactSecrets masks a PEM header through its same-type END or the end of
+    // the text — whole-string redaction swallows the trailing `"]}`.
+    registerSecret("-----BEGIN PRIVATE KEY-----\nMIIfakefake");
+    const pemBody = [
+      "放行用例的议题正文。",
+      "",
+      "## Implementation guide",
+      "- **Protected**：`-----BEGIN PRIVATE KEY-----`、`src/trust.ts`",
+    ].join("\n");
+    const c = await started({ root: tempDir(), manage: manageDeps(fakeDecideForge({ comments: [], issueBody: pemBody }).forge, todoState()).deps });
+    const r = await rawApi(c.port, allowPath, { cookie: await cookieFor(c) });
+    expect(r.status).toBe(200);
+    // 响应是合法 JSON（整串脱敏的版本在这里就解析失败）。 / The response parses as JSON (the whole-string
+    // version already fails right here).
+    const out = JSON.parse(r.body) as { issue: string; paths: string[] };
+    expect(out.issue).toBe(ISSUE);
+    // 第一条路径整块被遮（PEM 头不外泄）、第二条不受第一条影响原样保留。 / The first path masks as a whole
+    // block (no PEM header leaks), the second stays untouched by the first.
+    expect(out.paths[0]).not.toContain("BEGIN PRIVATE KEY");
+    expect(out.paths[0]).toBe("***");
+    expect(out.paths[1]).toBe("src/trust.ts");
+  });
 });
 
 // —— 设置页保存（#1058）——

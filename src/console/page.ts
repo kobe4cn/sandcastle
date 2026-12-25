@@ -2094,27 +2094,35 @@ document.getElementById("pa-submit").onclick = submitPause;
 // —— 放行受保护 PR（#1059）：入口只在带 PR 的 prOpen 行的 ⋯ 菜单（openAllow 记下 PR 号、行上的议题号与触发行
 // key），提交走 POST /api/allow-protected/<PR>（decide / pause 同款 nonce 契约，表单体 pr=<逐字输入的 PR 号>）。
 // 确认按钮只在输入与 PR 号逐字相等时可用（服务端也做同一比较，两道一致）；议题号只进后果文案（真正的映射在
-// 服务端用待办缓存做，页面说的只是快照里看到的那一对）。成功后关弹窗、toast；失败错误行显示服务端原因；关闭
-// （取消、Esc、成功）把焦点还给触发行 ⋯（照 pause 的 paRowKey 办法）。
+// 服务端用待办缓存做，页面说的只是快照里看到的那一对）。打开时的 GET 预览失败后确认按钮保持禁用（Enter 也
+// 提交不了），重开弹窗才复位（#1082）——服务端会用同一份解析再拒一次、不会误放行，但错误已经显示了还亮着
+// 确认按钮，交互上误导。成功后关弹窗、toast；失败错误行显示服务端原因；关闭（取消、Esc、成功）把焦点还给
+// 触发行 ⋯（照 pause 的 paRowKey 办法）。
 // —— Allowing a protected PR (#1059): the entry lives only in a PR-carrying prOpen row's ⋯ menu (openAllow notes
 // the PR number, the row's issue number and the trigger row key); submitting POSTs /api/allow-protected/<PR>
 // (decide / pause's nonce contract, the form body pr=<the verbatim typed number>). The confirm button enables
 // only when the input equals the PR number byte for byte (the server makes the same comparison — both sides
 // agree); the issue number only feeds the consequence text (the real mapping is the server's, through the to-do
-// cache — the page only quotes the pair the snapshot showed). Success closes the dialog and toasts; failure puts
-// the server's reason in the error line; closing (cancel, Esc, success) hands focus back to the trigger row's ⋯
-// (pause's paRowKey approach).
+// cache — the page only quotes the pair the snapshot showed). After the GET preview fired on open fails, the
+// confirm button stays disabled (Enter refuses too) and only reopening the dialog resets it (#1082) — the server
+// would refuse the same parse once more and nothing slips through, but a lit confirm button beside an already
+// visible error misleads. Success closes the dialog and toasts; failure puts the server's reason in the error
+// line; closing (cancel, Esc, success) hands focus back to the trigger row's ⋯ (pause's paRowKey approach).
 var apPr = null;
 var apIssue = null;
 var apRowKey = null;
 var apBusy = false;
 var apSeq = 0;
-// busy 置位时锁输入与两个按钮；解锁时确认按钮回到「逐字相等」的判定上。 / While busy the input and both buttons
-// lock; on unlock the confirm button falls back to the byte-equality test.
+// GET 预览失败标志（#1082）：确认按钮的四处重算与提交守卫都带上它。 / The GET-preview-failed flag (#1082): all
+// four recalcs of the confirm button and the submit guard carry it.
+var apPreviewFailed = false;
+// busy 置位或预览失败时锁输入与两个按钮；解锁且预览没失败时确认按钮回到「逐字相等」的判定上。 / While busy or
+// with a failed preview the input and both buttons lock; on unlock with a good preview the confirm button falls
+// back to the byte-equality test.
 function setAllowBusy(busy) {
   document.getElementById("ap-pr").disabled = busy;
   document.getElementById("ap-close").disabled = busy;
-  document.getElementById("ap-submit").disabled = busy || document.getElementById("ap-pr").value !== apPr;
+  document.getElementById("ap-submit").disabled = busy || apPreviewFailed || document.getElementById("ap-pr").value !== apPr;
 }
 // 打开弹窗：PR 号不过 isIssueNum 不开；先复位控件（输入清空、确认按钮禁用、错误行收起）、记下 PR 号 / 议题号 /
 // 触发行 key / 议题链接再 showModal；标题与后果的占位整串换。打开的同时发起 GET 预览（评审意见 2）。
@@ -2129,6 +2137,10 @@ function openAllow(prId, issue, rowKey, issueUrl) {
   apIssue = issue === undefined ? null : String(issue);
   apRowKey = rowKey === undefined ? null : String(rowKey);
   apBusy = false;
+  // 重开弹窗清掉上一次的预览失败标志（复位段在 showModal 之前，setAllowBusy(false) 才按「逐字相等」点亮）。
+  // / Reopening clears the previous preview's failure flag (the reset sits before showModal, so
+  // setAllowBusy(false) lights the button by the byte-equality test again).
+  apPreviewFailed = false;
   var input = document.getElementById("ap-pr");
   input.value = "";
   setAllowBusy(false);
@@ -2193,6 +2205,12 @@ function openAllow(prId, issue, rowKey, issueUrl) {
   }).catch(function (e2) {
     if (seq !== apSeq) return;
     status.hidden = true;
+    // 预览失败（#1082）：标志在 seq 守卫之后才置——旧请求的失败不能锁住新打开的弹窗；确认按钮禁用（Enter
+    // 同样提交不了），放行范围没读出来就不该给人一个看起来能确认的按钮。 / Preview failed (#1082): the flag
+    // sets only after the seq guard — a stale request's failure must not lock a freshly opened dialog; the
+    // confirm button disables (Enter refuses too), no button that looks confirmable while the scope never read.
+    apPreviewFailed = true;
+    document.getElementById("ap-submit").disabled = true;
     showAllowError(e2 && typeof e2.shown === "string" ? e2.shown : ACT.failed);
   });
   // 非 ok 的预览响应转成带 shown 的拒绝（提交的 allowFail 同款）。 / A non-ok preview response becomes a rejection
@@ -2221,7 +2239,7 @@ var AP_PATHS_MAX = 10;
 // away before the route answer text/plain); a network error shows "action failed". Success closes the dialog and
 // toasts (a superseded success doesn't re-close).
 function submitAllow() {
-  if (apPr === null || apBusy) return;
+  if (apPr === null || apBusy || apPreviewFailed) return;
   var subPr = apPr;
   var subTyped = document.getElementById("ap-pr").value;
   if (subTyped !== subPr) return;
@@ -2289,19 +2307,19 @@ function allowBack(msg) {
   showAllowError(msg);
   document.getElementById("ap-pr").focus();
 }
-// 输入实时判定：逐字相等才点亮确认按钮（busy 时不动）。 / Live input check: the confirm button lights up on byte
-// equality only (untouched while busy).
+// 输入实时判定：逐字相等才点亮确认按钮（busy 或预览失败时不动）。 / Live input check: the confirm button lights
+// up on byte equality only (untouched while busy or with a failed preview).
 document.getElementById("ap-pr").addEventListener("input", function () {
   if (apBusy) return;
-  document.getElementById("ap-submit").disabled = document.getElementById("ap-pr").value !== apPr;
+  document.getElementById("ap-submit").disabled = apPreviewFailed || document.getElementById("ap-pr").value !== apPr;
 });
-// 输入框按 Enter（评审意见 6）：号码输对时等同点「确认放行」，没输对只拦默认行为、不提交；busy 时不提交。
-// / Enter in the input (review note 6): the right number acts as clicking "Confirm allow"; a wrong one only has
-// its default refused, no submit; nothing submits while busy.
+// 输入框按 Enter（评审意见 6）：号码输对时等同点「确认放行」，没输对只拦默认行为、不提交；busy 或预览失败时
+// 不提交（#1082）。 / Enter in the input (review note 6): the right number acts as clicking "Confirm allow"; a
+// wrong one only has its default refused, no submit; nothing submits while busy or with a failed preview (#1082).
 document.getElementById("ap-pr").addEventListener("keydown", function (e) {
   if (e.key !== "Enter") return;
   e.preventDefault();
-  if (!apBusy && apPr !== null && document.getElementById("ap-pr").value === apPr) submitAllow();
+  if (!apBusy && !apPreviewFailed && apPr !== null && document.getElementById("ap-pr").value === apPr) submitAllow();
 });
 // 提交中 Esc 的 cancel 事件拦下（评审意见 4）：busy 时关了弹窗，响应回来错误会写进一个看不见的弹窗——失败被
 // 吞。 / Esc's cancel event is refused mid-submit (review note 4): closing the dialog while busy would have the

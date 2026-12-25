@@ -675,15 +675,16 @@ describe("startConsole", () => {
     expect(scope).toContain("var li = document.createElement(\"li\");");
     expect(scope).toContain("li.textContent = p;");
     // 输入框按 Enter（评审意见 6）：号码逐字相等才提交，不等时只拦住默认行为（form 里没有包裹，但 Enter 别引发
-    //别的提交）。 / Enter in the input (review note 6): submits only on byte equality; otherwise the default is
-    // just refused.
+    //别的提交）；预览失败时同样不提交（#1082）。 / Enter in the input (review note 6): submits only on byte
+    // equality; otherwise the default is just refused; nothing submits with a failed preview either (#1082).
     expect(page).toContain('document.getElementById("ap-pr").addEventListener("keydown", function (e) {');
-    expect(page).toContain('if (!apBusy && apPr !== null && document.getElementById("ap-pr").value === apPr) submitAllow();');
-    // 确认按钮只在输入与 PR 号逐字相等时可用：busy 时锁死，解锁回到逐字相等判定，输入监听实时判定。 / The
-    // confirm button enables only when the input equals the PR number byte for byte: locked while busy, back to
-    // the byte-equality test on unlock, judged live by the input listener.
-    expect(page).toContain("document.getElementById(\"ap-submit\").disabled = busy || document.getElementById(\"ap-pr\").value !== apPr;");
-    expect(page).toContain('document.getElementById("ap-submit").disabled = document.getElementById("ap-pr").value !== apPr;');
+    expect(page).toContain('if (!apBusy && !apPreviewFailed && apPr !== null && document.getElementById("ap-pr").value === apPr) submitAllow();');
+    // 确认按钮只在输入与 PR 号逐字相等时可用：busy 或预览失败时锁死，解锁回到逐字相等判定，输入监听实时判定
+    // （#1082）。 / The confirm button enables only when the input equals the PR number byte for byte: locked
+    // while busy or with a failed preview, back to the byte-equality test on unlock, judged live by the input
+    // listener (#1082).
+    expect(page).toContain("document.getElementById(\"ap-submit\").disabled = busy || apPreviewFailed || document.getElementById(\"ap-pr\").value !== apPr;");
+    expect(page).toContain('document.getElementById("ap-submit").disabled = apPreviewFailed || document.getElementById("ap-pr").value !== apPr;');
     // 入口只在带 PR 的 prOpen 行的 ⋯ 菜单里（议题号畸形的服务端也会拒绝，菜单只做第一道筛）。 / The entry lives
     // only in a PR-carrying prOpen row's ⋯ menu (a malformed issue number is still refused server-side — the
     // menu is only the first sieve).
@@ -754,6 +755,37 @@ describe("startConsole", () => {
     const sub = page.slice(page.indexOf("function submitAllow()"), page.indexOf("function showAllowError"));
     expect(sub).toContain("allowBack(");
     expect(sub).not.toContain("showAllowError(");
+  });
+
+  // —— #1082：GET 预览失败后确认按钮保持禁用（Enter 也提交不了），重开弹窗才复位。服务端会用同一份解析再拒
+  // 一次、不会误放行，但弹窗里已经显示错误还亮着确认按钮，交互上误导。
+  // —— #1082: after a failed GET preview the confirm button stays disabled (Enter refuses too) and only
+  // reopening the dialog resets it. The server would refuse the same parse once more — nothing slips through —
+  // but a lit confirm button beside a visible error misleads.
+  it("预览失败禁用确认（#1082）：catch 在 seq 守卫后置 apPreviewFailed 并禁用按钮、openAllow 复位、四处重算与提交守卫都带该标志", () => {
+    const page = consolePage();
+    // 预览失败的收尾：catch 自己的 seq 守卫（lastIndexOf——.then 里的同款在前）之后才置标志（旧弹窗请求的
+    // 失败不锁新打开的弹窗），然后禁用确认按钮。 / The failed preview's wrap-up: the flag sets only after the
+    // catch's own seq guard (lastIndexOf — the .then's twin sits earlier; a stale request's failure never locks
+    // a freshly opened dialog), then the confirm button disables.
+    const scope = page.slice(page.indexOf("function openAllow"), page.indexOf("function submitAllow"));
+    expect(scope).toContain("apPreviewFailed = true;");
+    expect(scope.indexOf("apPreviewFailed = true;")).toBeGreaterThan(scope.lastIndexOf("seq !== apSeq"));
+    expect(scope.slice(scope.indexOf("apPreviewFailed = true;"))).toContain('document.getElementById("ap-submit").disabled = true;');
+    // openAllow 的复位段清标志、且在 showModal 之前（重开弹窗后确认按钮回到「逐字相等」判定）。 / openAllow's
+    // reset clears the flag and sits before showModal (a reopened dialog's confirm button falls back to the
+    // byte-equality test).
+    expect(scope).toContain("apPreviewFailed = false;");
+    expect(scope.indexOf("apPreviewFailed = false;")).toBeLessThan(scope.indexOf("showModal()"));
+    // 确认按钮的四处重算与提交守卫都带标志：setAllowBusy（allowBack 解锁走它）、输入监听、Enter、submitAllow
+    // 开头——漏一处，提交失败点「返回」后按钮会重新亮。 / All four recalcs of the confirm button and the submit
+    // guard carry the flag: setAllowBusy (allowBack unlocks through it), the input listener, Enter, and the head
+    // of submitAllow — missing one relights the button after a failed submit.
+    expect(page).toContain("document.getElementById(\"ap-submit\").disabled = busy || apPreviewFailed || document.getElementById(\"ap-pr\").value !== apPr;");
+    expect(page).toContain('document.getElementById("ap-submit").disabled = apPreviewFailed || document.getElementById("ap-pr").value !== apPr;');
+    expect(page).toContain('if (!apBusy && !apPreviewFailed && apPr !== null && document.getElementById("ap-pr").value === apPr) submitAllow();');
+    const sub = page.slice(page.indexOf("function submitAllow()"), page.indexOf("function showAllowError"));
+    expect(sub).toContain("if (apPr === null || apBusy || apPreviewFailed) return;");
   });
 
   it("放行受保护 PR 弹窗英文文案（#1059）", () => {
