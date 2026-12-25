@@ -403,6 +403,45 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .dedge.parent { stroke-dasharray:4 3; }
 .dbadge { fill:var(--muted); }
 
+/* ---------- 趋势页（#1034；§8 颜色只吃 token，§2 图表不碰 --action / --warn） / Trends page (#1034; §8 colors
+   only from tokens, §2 charts never touch --action / --warn) ---------- */
+/* 四张指标卡一行（窄屏退单列）：大数字 20px、单位 14px 灰、96×32 迷你走势线、环比一行。 / Four metric cards to
+   a row (single column on narrow screens): the big number at 20px, a 14px gray unit, a 96×32 sparkline, the
+   delta on its own line. */
+.kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px; }
+.kpi { display:flex; flex-direction:column; gap:6px; padding:14px 16px; }
+.kpi-label { color:var(--muted); font-size:13px; }
+.kpi-value { display:flex; align-items:baseline; gap:4px; }
+.kpi-value b { font-size:20px; font-weight:600; color:var(--fg); }
+.kpi-unit { color:var(--muted); font-size:14px; }
+.kpi-delta { display:inline-flex; align-items:center; gap:2px; font-size:12px; color:var(--muted); min-height:16px; }
+.kpi-delta svg.i { width:12px; height:12px; }
+/* 环比方向：变好 ok 色向上箭头，变差仍 muted 加向下箭头（§5：不给警示色）。 / Delta direction: better reads
+   ok with an up arrow, worse stays muted with a down arrow (§5: never a warning color). */
+.trend-up { color:var(--ok); }
+.trend-down { color:var(--muted); }
+.spark { display:block; color:var(--chart-1); }
+.spark polyline { fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+/* 7 / 30 / 90 分段控件：一段边框里三枚按钮，选中的那段 fg 加重。 / The 7 / 30 / 90 segmented control: three
+   buttons inside one border, the selected segment heavy in fg. */
+.seg-ctl { display:inline-flex; border:1px solid var(--border-strong); border-radius:var(--r); overflow:hidden; }
+.seg-ctl button { height:24px; padding:0 10px; border:0; border-left:1px solid var(--border); border-radius:0; background:var(--surface); color:var(--muted); font-size:12px; }
+.seg-ctl button:first-child { border-left:0; }
+.seg-ctl button[aria-checked="true"] { background:var(--surface-2); color:var(--fg); font-weight:600; }
+.seg-ctl button:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+/* 图例与折线 / 堆叠条本体：网格线 --border、刻度字 --muted，线色画的时候逐条写 token。 / The legend and the
+   polyline / stacked-bar bodies: gridlines --border, tick text --muted, line colors written per line as tokens
+   at draw time. */
+.tr-legend { display:flex; gap:16px; align-items:center; color:var(--muted); font-size:12px; }
+.tr-leg { display:inline-flex; align-items:center; gap:6px; }
+.tr-sw { width:16px; border-top:2px solid var(--chart-1); }
+.tr-sw-dash { border-top:2px dashed var(--chart-4); }
+.trend-chart, .stack-bar { display:block; }
+.chart-grid { stroke:var(--border); stroke-width:1; }
+/* 刻度字 12px（#1046：字号只许 12/13/14/16/20）。 / Tick text at 12px (#1046: font sizes stay 12/13/14/16/20). */
+.chart-axis { fill:var(--muted); font-size:12px; }
+.chart-line { fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+
 /* ---------- 动效（§6：只在状态变化上；reduced-motion 全部瞬时） / Motion (§6: only on state changes; all
    instant under reduced-motion) ---------- */
 .pulse { animation:pulse 2s infinite; }
@@ -431,6 +470,9 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
   .nav a[aria-current="page"] { box-shadow:inset 0 -2px 0 var(--fg); }
   main { padding:12px; }
   .grid-2 { grid-template-columns:1fr; }
+  /* 趋势页四张指标卡窄屏退单列（§6）。 / The trends page's four metric cards fall back to a single column on
+     narrow screens (§6). */
+  .kpis { grid-template-columns:1fr; }
   /* 收件箱行退化为四段（§6：徽章 / 一句话 / 等待与超时 / 整宽主按钮），⋯ 按钮浮在右上角。 / Inbox rows fall
      back to four stacks (§6: badge / sentence / wait and overdue / a full-width primary button), the ⋯ button
      floating at the top right. */
