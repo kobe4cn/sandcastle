@@ -62,7 +62,7 @@ describe("createNotifier", () => {
     expect(body.reason).toBe("实现没做完");
     expect(body.text).toContain("#132");
     expect(body.text).toContain("https://github.com/o/r/issues/132");
-    expect(body.text).toContain("票卡住了");
+    expect(body.text).toContain("议题卡住了");
     expect(body.text).toContain("实现没做完");
     expect(warns).toEqual([]);
   });
@@ -181,7 +181,7 @@ describe("createNotifier", () => {
   it("exited 的原因文案（#398）：信号版写明信号和进行中的票（空时写明），结束版分全部完成 / 空转 / 指定票交给人", () => {
     expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("SIGINT");
     expect(messages("zh").notifyExitedSignal("SIGINT", ["47", "48"])).toContain("#47、#48");
-    expect(messages("zh").notifyExitedSignal("SIGTERM", [])).toContain("没有进行中的票");
+    expect(messages("zh").notifyExitedSignal("SIGTERM", [])).toContain("没有进行中的议题");
     expect(messages("zh").notifyExitedEnd("done")).toContain("全部完成");
     expect(messages("zh").notifyExitedEnd("idle")).toContain("空转");
     expect(messages("zh").notifyExitedEnd("only")).toContain("交给人");

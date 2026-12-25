@@ -1,4 +1,4 @@
-// 脚本自己写到托管平台上的文字（PR 正文、评论、自动开的票）：按项目配置的 language 选中文或英文。
+// 脚本自己写到托管平台上的文字（PR 正文、评论、自动开的议题）：按项目配置的 language 选中文或英文。
 // agent 写的文字由提示词里的「输出语言」规则管（project-doc.ts 的 languageVars）。终端输出不在这里，见 term.ts。
 // 新增一条：zh 和 en 都要加（en 的类型是 Messages，少了编译不过）。
 // Text the script writes to the forge (PR bodies, comments, auto-opened tickets): Chinese or English per the project's language.
@@ -22,7 +22,7 @@ const hitLines = (hits: ProtectedHit[], suffix = "") => hits.map((h) => `- \`${h
  * How each notify event is worded in messages, one set per language (used by notifyText).
  */
 const zhEventNames: Record<NotifyEvent, string> = {
-  stuck: "票卡住了",
+  stuck: "议题卡住了",
   leftForHuman: "留了 PR 给人",
   mainBroken: "main 坏了",
   limited: "撞上用量限额",
@@ -49,7 +49,7 @@ const enEventNames: Record<NotifyEvent, string> = {
 };
 
 /**
- * 拼通知的一行 text：票号（有链接时跟在后面）、事件说法、原因，用「 — 」隔开。
+ * 拼通知的一行 text：议题号（有链接时跟在后面）、事件说法、原因，用「 — 」隔开。
  * Assembles the one-line text: ticket number (link appended when present), the event's wording, the reason, joined by " — ".
  */
 const notifyLine = (event: string, issue: string | undefined, url: string | undefined, reason: string, label: string): string => {
@@ -80,8 +80,8 @@ const zh = {
   notesHasH2: "文件里出现了 `## ` 二级标题（只能写 `###` 小标题，二级标题会让替换这一节时切错）",
   notesNotWritten: "⚠️ implementer 没有写验收说明",
   notesBadFormat: (problems: string) => `⚠️ 验收说明格式不对：${problems}`,
-  prepPage: (branch: string) => `### 准备\n\n\`git checkout ${branch}\`。本票改了页面，需要起 dev server（项目没配准备步骤）`,
-  prepNoPage: (branch: string) => `### 准备\n\n\`git checkout ${branch}\`（本票没改页面，不用起 dev server）`,
+  prepPage: (branch: string) => `### 准备\n\n\`git checkout ${branch}\`。本议题改了页面，需要起 dev server（项目没配准备步骤）`,
+  prepNoPage: (branch: string) => `### 准备\n\n\`git checkout ${branch}\`（本议题没改页面，不用起 dev server）`,
 
   // —— PR 正文：其余各节 —— / PR body: other sections
   usageNone: "（没有记录到用量）",
@@ -90,11 +90,11 @@ const zh = {
   usageLimited: "撞限额，换下一个档案",
   budgetNote: (peakK: number, budgetK: number, sessions: number) =>
     `上下文峰值约 ${peakK}k / ${budgetK}k，implement 用了 ${sessions} 次会话。`,
-  overBudget: "\n\n⚠️ 超过上下文预算，考虑把同类票切得更小。",
+  overBudget: "\n\n⚠️ 超过上下文预算，考虑把同类议题切得更小。",
   tierFull: "完整测试",
   gateFailed: (out: string) => `❌ 门槛失败：\n\n\`\`\`\n${out}\n\`\`\``,
   gateFlaky: (tier: string, out: string) =>
-    `typecheck 通过；⚠️ ${tier}有偶发失败，失败的文件单独重跑通过（沙箱内）。已自动开票修（见 PR 评论）。\n\n\`\`\`\n${out}\n\`\`\``,
+    `typecheck 通过；⚠️ ${tier}有偶发失败，失败的文件单独重跑通过（沙箱内）。已自动新建议题来修（见 PR 评论）。\n\n\`\`\`\n${out}\n\`\`\``,
   gatePassed: (tier: string, out: string) => `typecheck 与${tier}通过（沙箱内）。\n\n\`\`\`\n${out}\n\`\`\``,
   browserNoResult: "（implementer 没有写 RESULT.md）",
   browserShots: (n: number) => `截图 ${n} 张，附在下面。`,
@@ -113,10 +113,10 @@ const zh = {
   decisions: (n: number, issueId: string, label: string) =>
     `## 代拍板\n\nagent 按「必须停下 / 可以代拍板」的规则自己定了 ${n} 个设计决定，请事后确认（不同意就在 issue 上回复，确认后去掉 #${issueId} 的 \`${label}\`）：`,
   decisionN: (n: number) => `第 ${n} 个`,
-  reopened: "收到打回，这张票重新进入 Sandcastle：implementer 会先处理这个 PR 上的意见。",
-  flakyTicketsOpened: (tickets: string) => `门槛里的偶发失败已开票：${tickets}`,
+  reopened: "收到打回，这个议题重新进入 Sandcastle：implementer 会先处理这个 PR 上的意见。",
+  flakyTicketsOpened: (tickets: string) => `门槛里的偶发失败已新建议题：${tickets}`,
   flakyDeferred: (files: string) =>
-    `门槛里重跑才通过、报错只是超时或连接失败，7 天内第一次出现，只记进 .sandcastle/logs/flaky.json、不开票：${files}`,
+    `门槛里重跑才通过、报错只是超时或连接失败，7 天内第一次出现，只记进 .sandcastle/logs/flaky.json、不新建议题：${files}`,
   rebasedTypecheckOnly: (base: string, how: string, files: string) =>
     `Sandcastle 把分支 rebase 到最新的 ${base}（原来和它冲突，${how}；冲突文件：${files}）。rebase 后只跑了 typecheck（通过），**没有重跑测试**：PR 正文 Gate 里的测试结果是 rebase 之前的，合并前请判断是否要补跑。`,
   rebaseHowAgent: "冲突由 agent 处理",
@@ -132,39 +132,39 @@ const zh = {
   // No marker means no push (fail-closed): without one, send-backs posted before the force-push look stale and get missed (#914).
   reasonRebaseMarkFailed: (err: string) =>
     `rebase 补救前发不出 rebase-from 标记（${err}），为不漏掉 force-push 之前发的打回，这次没有 push，PR 留给你。`,
-  parentClosed: (children: string) => `子票 ${children} 都已关闭，Sandcastle 关闭父票。`,
-  // 父票被拦下（子票全关但场景/待办没核对过，#766）时留在 issue 上的评论：列出原因，说明补齐后下一轮自动关闭、或由人手动关闭。
+  parentClosed: (children: string) => `子议题 ${children} 都已关闭，Sandcastle 关闭父议题。`,
+  // 父议题被拦下（子议题全关但场景/待办没核对过，#766）时留在 issue 上的评论：列出原因，说明补齐后下一轮自动关闭、或由人手动关闭。
   // The comment left on the issue when a parent is held (children all closed but the scenario/todos aren't checked yet, #766):
   // lists the reasons and says the parent auto-closes next pass once fixed, or a human can close it manually.
   parentHeld: (reasons: ParentHoldReason[]) =>
     [
-      "子票都已关闭，但关父票前的核对没有全过，父票先保持打开：",
+      "子议题都已关闭，但关父议题前的核对没有全过，父议题先保持打开：",
       ...reasons.map((r) => {
         switch (r.kind) {
           case "noE2E":
-            return "- `## Scenario` 一节里没有 `- **E2E**: #n` 行指向场景子票；";
+            return "- `## Scenario` 一节里没有 `- **E2E**: #n` 行指向场景子议题；";
           case "e2eNotInSplit":
-            return `- 场景子票 #${r.n} 不在 \`## Split into\` 清单里；`;
+            return `- 场景子议题 #${r.n} 不在 \`## Split into\` 清单里；`;
           case "e2eNotClosed":
-            return `- 场景子票 #${r.n} 还没关闭；`;
+            return `- 场景子议题 #${r.n} 还没关闭；`;
           case "todo":
             return `- 还有未完成的待办：${r.line}；`;
         }
       }),
-      "补齐后下一次调度会自动关闭这张父票，也可以由人手动关闭。",
+      "补齐后下一次调度会自动关闭这个父议题，也可以由人手动关闭。",
     ].join("\n"),
-  // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
+  // 合并成功后主动关议题的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
-  mergedClosed: (pr: string) => `PR ${pr} 已合并，Sandcastle 关闭本票。`,
-  // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关票：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
+  mergedClosed: (pr: string) => `PR ${pr} 已合并，Sandcastle 关闭本议题。`,
+  // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关议题：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
   // Landing on an integration branch (a target other than baseBranch) means the forge won't close via `closes`: this comment closes the ticket itself and points at the promote needed to go live (#594, ADR 0016).
   mergedTo: (branch: string, pr: string) => `已合并到 \`${branch}\`（PR ${pr}），上线需 \`sandpipe promote ${branch}\`。`,
   // —— sandpipe promote 开的 PR（#586、ADR 0016）：标题与正文，正文由 promote.ts 的 promoteBody 组装。 ——
   // The PR sandpipe promote opens (#586, ADR 0016): title and body, the body assembled by promoteBody in promote.ts.
   promoteTitle: (branch: string, base: string) => `集成分支 ${branch} 合入 ${base}`,
-  promoteTicketsHeading: "本分支合入的票",
+  promoteTicketsHeading: "本分支合入的议题",
   promoteTicketLine: (id: string, title: string, pr: string) => `- #${id} ${title}（PR #${pr}）`,
-  promoteNoTickets: "（没识别到合进这个分支的票）",
+  promoteNoTickets: "（没识别到合进这个分支的议题）",
   promoteCommits: (n: number, base: string) => `相对 \`${base}\` 共 ${n} 个提交。`,
   rebaseNoTextConflict: (integrity: string) => `（没有文本冲突，${integrity}分叉）`,
   rebasedMerged: (base: string) => `Sandcastle 把分支 rebase 到最新的 ${base}，门槛重跑通过后合并。`,
@@ -194,40 +194,40 @@ const zh = {
     `门槛命令的 podman exec 返回 ${podmanCode}（podman 自己的退出码），只有 worktree 下的门槛结果文件显示通过。结果文件可能被门槛里留下的后台进程伪造，这个「通过」没法确认，不自动合并。请人工确认门槛（比如本地重跑）后再合并`,
   /** rebase 前的分支范围取不到，复审没法对比，按不通过处理（#71）。 / The pre-rebase branch range is unreadable, so the re-review can't compare; treated as not passing (#71). */
   reReviewNoRange: "（取不到 rebase 前的分支范围，复审没法对比，按不通过处理）",
-  /** 票的 diff 改到了 protectedPaths 命中的文件（protected-paths.ts），逐条列出。 / The ticket's diff touches files matched by protectedPaths (protected-paths.ts), listed one by one. */
+  /** 议题的 diff 改到了 protectedPaths 命中的文件（protected-paths.ts），逐条列出。 / The ticket's diff touches files matched by protectedPaths (protected-paths.ts), listed one by one. */
   reasonProtected: (hits: ProtectedHit[]) =>
     `改到了受保护路径（protectedPaths），需要人看过再合并：\n\n${hitLines(hits)}`,
-  /** 票的实现指引允许改的受保护路径，PR 正文 Protected paths 一节逐条列出（#76）。 / Protected paths the ticket's implementation guide allows, listed in the PR body's Protected paths section (#76). */
+  /** 议题的实现指引允许改的受保护路径，PR 正文 Protected paths 一节逐条列出（#76）。 / Protected paths the ticket's implementation guide allows, listed in the PR body's Protected paths section (#76). */
   protectedAllowed: (hits: ProtectedHit[]) => hitLines(hits, "（ticket allowed）"),
-  /** 票的放行项一个命中都没覆盖，附在留 PR 的原因后（#76）。 / The ticket's allowed entries that cover no hit, appended to the leave-for-human reason (#76). */
+  /** 议题的放行项一个命中都没覆盖，附在留 PR 的原因后（#76）。 / The ticket's allowed entries that cover no hit, appended to the leave-for-human reason (#76). */
   protectedAllowedUnmatched: (entries: string[]) =>
-    `\n\n票的实现指引里这些 \`- **Protected**\` 放行项没匹配上任何命中的文件：${entries.map((e) => `\`${e}\``).join("、")}。路径要相对仓库根，目录以 \`/\` 结尾，文件要与 diff 里的完全相同。`,
+    `\n\n议题的实现指引里这些 \`- **Protected**\` 放行项没匹配上任何命中的文件：${entries.map((e) => `\`${e}\``).join("、")}。路径要相对仓库根，目录以 \`/\` 结尾，文件要与 diff 里的完全相同。`,
   /** 指引列了 `- **Protected**` 但没人确认（没有有效的 allow-protected 标签），附在留 PR 的原因后（验收 H2）。 / The guide lists `- **Protected**` entries no human confirmed (no valid allow-protected label), appended to the leave-for-human reason (acceptance H2). */
   protectedNeedsLabel: (entries: string[], label: string) =>
-    `\n\n票的实现指引用 \`- **Protected**\` 列了 ${entries.map((e) => `\`${e}\``).join("、")}，但这只是声明，要有写权限的人确认才放行：看过后直接合并这个 PR；或者以后同类票开工前由有写权限的人给票打 \`${label}\`，就会自动合并。`,
-  /** rebase 解冲突后新改到了票放行的受保护路径，PR 补一条评论（#76）。 / Conflict resolution in the rebase touched new ticket-allowed protected paths; a PR comment reports them (#76). */
-  protectedAllowedAfterRebase: (section: string) => `rebase 解冲突后新改到了票放行的受保护路径：\n\n## Protected paths\n\n${section}`,
+    `\n\n议题的实现指引用 \`- **Protected**\` 列了 ${entries.map((e) => `\`${e}\``).join("、")}，但这只是声明，要有写权限的人确认才放行：看过后直接合并这个 PR；或者以后同类议题开工前由有写权限的人给议题打 \`${label}\`，就会自动合并。`,
+  /** rebase 解冲突后新改到了议题放行的受保护路径，PR 补一条评论（#76）。 / Conflict resolution in the rebase touched new ticket-allowed protected paths; a PR comment reports them (#76). */
+  protectedAllowedAfterRebase: (section: string) => `rebase 解冲突后新改到了议题放行的受保护路径：\n\n## Protected paths\n\n${section}`,
   /** 配了 protectedPaths 但取不到 diff，按命中处理（fail-closed）。 / protectedPaths is configured but the diff is unavailable; treated as a hit (fail-closed). */
-  reasonProtectedUnknown: "取不到这张票的 diff，无法判断是否改了受保护路径（protectedPaths），需要人看过再合并。",
+  reasonProtectedUnknown: "取不到这个议题的 diff，无法判断是否改了受保护路径（protectedPaths），需要人看过再合并。",
   reasonAutoMergeOff: "项目配置 autoMerge: false（试跑期），reviewer 和门槛都通过，等人合并。",
   /**
-   * 有开着的 main-broken 票，其他票留 PR（ADR 0007）。branch 给了写「集成分支 `A`」（#619、ADR 0016），不给时与原文案逐字相同。
+   * 有开着的 main-broken 议题，其他议题留 PR（ADR 0007）。branch 给了写「集成分支 `A`」（#619、ADR 0016），不给时与原文案逐字相同。
    * An open main-broken ticket holds other tickets' PRs open (ADR 0007). With branch it says "integration branch `A`" (#619, ADR 0016); without it the wording stays byte-identical.
    */
   reasonMainBroken: (n: number, branch?: string) =>
     branch ? `集成分支 \`${branch}\` 上的兜底完整测试失败，等 #${n} 修好后再合并。` : `main 上的兜底完整测试失败，等 #${n} 修好后再合并。`,
-  /** 列不出开着的 main-broken 票时按有票处理（fail-closed，ADR 0007）。 / When open main-broken tickets can't be listed, one is assumed (fail-closed, ADR 0007). */
-  reasonMainBrokenUnknown: (err: string) => `查不到开着的 main-broken 票（${err}），为安全起见不自动合并。`,
+  /** 列不出开着的 main-broken 议题时按有议题处理（fail-closed，ADR 0007）。 / When open main-broken tickets can't be listed, one is assumed (fail-closed, ADR 0007). */
+  reasonMainBrokenUnknown: (err: string) => `查不到开着的 main-broken 议题（${err}），为安全起见不自动合并。`,
   /**
-   * 票带 human-merge 标签（labels.humanMerge，#641）：门槛、评审都过了也不自动合并，留给人合并。label 写实际标签名。
+   * 议题带 human-merge 标签（labels.humanMerge，#641）：门槛、评审都过了也不自动合并，留给人合并。label 写实际标签名。
    * The ticket carries the human-merge label (labels.humanMerge, #641): even with the gate and review passed it isn't
    * auto-merged; a human merges it. label is the actual label name.
    */
-  reasonHumanMerge: (label: string) => `票带 \`${label}\` 标签，需要人合并；门槛、评审都已通过。`,
-  /** 读不到票的标签时按带标签处理（fail-closed，#641）。 / When the ticket's labels can't be read, the label is assumed (fail-closed, #641). */
-  reasonHumanMergeUnknown: (err: string) => `读不到票的标签（${err}），为安全起见不自动合并。`,
+  reasonHumanMerge: (label: string) => `议题带 \`${label}\` 标签，需要人合并；门槛、评审都已通过。`,
+  /** 读不到议题的标签时按带标签处理（fail-closed，#641）。 / When the ticket's labels can't be read, the label is assumed (fail-closed, #641). */
+  reasonHumanMergeUnknown: (err: string) => `读不到议题的标签（${err}），为安全起见不自动合并。`,
   /**
-   * PR 带 human-merge 标签、票上没有（#913）：人看 PR 时最自然是在 PR 上打标签，合并前重读 PR 的标签也生效。
+   * PR 带 human-merge 标签、议题上没有（#913）：人看 PR 时最自然是在 PR 上打标签，合并前重读 PR 的标签也生效。
    * label 写实际标签名。
    * The PR carries the human-merge label while the ticket doesn't (#913): the natural place for a human to put it is
    * the PR, and the labels re-read before merging honour that too. label is the actual label name.
@@ -252,16 +252,16 @@ const zh = {
   reasonPrAutoMergeOff: "项目配置 autoMerge: false，PR 验收通过也不自动合并，等人合并。",
   /** 结论不是「合并」（留给人 / 打回的结论也会走到这里）。 / The verdict isn't merge (a human / send-back verdict lands here too). */
   reasonPrNotMerge: "PR 验收结论不是「合并」，不自动合并。",
-  /** 没有合并依据：关联票没有验收标准、正文也为空。 / No merge basis: no linked ticket's acceptance criteria and an empty body. */
-  reasonPrNoBasis: "PR 没有关联票的验收标准、正文也为空，合并依据只有 PR 自己的声称，留给人判断。",
+  /** 没有合并依据：关联议题没有验收标准、正文也为空。 / No merge basis: no linked ticket's acceptance criteria and an empty body. */
+  reasonPrNoBasis: "PR 没有关联议题的验收标准、正文也为空，合并依据只有 PR 自己的声称，留给人判断。",
   /** 依赖 / lockfile 检查没有记录（没检查过，fail-closed，#660 的约定）。 / The dependency / lockfile check has no record (never checked, fail-closed, #660's agreement). */
   reasonPrHumanMergeUnchecked: "这条验收结论没有依赖 / lockfile 检查的记录（检查没跑过或是旧记录），为安全起见不自动合并。",
   /** 依赖 / lockfile 有变化或 audit 未过（#718、#719，paths 逐个列出）。 / Dependency / lockfile changes or a failed audit (#718, #719; paths listed one by one). */
   reasonPrHumanMerge: (paths: string[]) => `PR 改了依赖 / lockfile 或 audit 没过（${paths.map((p) => `\`${p}\``).join("、")}），不自动合并，留给人。`,
   /** 合并前核对的头提交不是验收时的那个（钉 head SHA，#662 decided 第 2 条）。 / The head checked before merging isn't the accepted one (pinned head SHA, #662 decision 2). */
   reasonPrHeadMoved: "PR 的头提交不是验收时的那个（验收后可能又推了新提交），这次不合并，下一轮对新提交重新验收。",
-  /** 关联票已关闭、平台看不到已关闭票的标签（fail-closed，#662 decided 第 3 条；外面由 reasonHumanMergeUnknown 包成完整原因）。 / A linked ticket is closed and the platform hides closed tickets' labels (fail-closed, #662 decision 3; reasonHumanMergeUnknown wraps it into the full reason outside). */
-  reasonPrLinkedClosed: (n: number) => `关联票 #${n} 已关闭，平台上看不到已关闭票的标签，无法确认它没带 human-merge 标签`,
+  /** 关联议题已关闭、平台看不到已关闭议题的标签（fail-closed，#662 decided 第 3 条；外面由 reasonHumanMergeUnknown 包成完整原因）。 / A linked ticket is closed and the platform hides closed tickets' labels (fail-closed, #662 decision 3; reasonHumanMergeUnknown wraps it into the full reason outside). */
+  reasonPrLinkedClosed: (n: number) => `关联议题 #${n} 已关闭，平台上看不到已关闭议题的标签，无法确认它没带 human-merge 标签`,
   /** 验收流程的 rebase 回调永远失败：外部 PR 的分支不 force-push（ADR 0017「验收对象」）。 / The acceptance flow's rebase callback always fails: an external PR's branch is never force-pushed (ADR 0017 "acceptance target"). */
   reasonPrNoRebase: "PR 验收流程不做 rebase 补救（外部 PR 的分支不 force-push），合并失败留给人处理。",
   /** forge 没实现 prLabels，PR 验收按需人合并处理（fail-closed，和 humanMergeGate 的跳过不同）。 / The forge doesn't implement prLabels; PR acceptance treats it as needing a human merge (fail-closed, unlike humanMergeGate's skip). */
@@ -282,7 +282,7 @@ const zh = {
   browserStale: (files: string) => `验收之后 revise / fix 改了页面，截图已过期：${files}`,
   browserStaleUnknown: "取不到浏览器验收时的提交或之后的 diff，无法判断截图是否过期",
   // —— PR 验收结论的浏览器判定（browser-gate.ts 的 withBrowser，报告「浏览器验收」节的结论句与条目；写给验收报告，
-  // 不复用 reasonBrowser / reasonNoBrowserConfig——它们写给票、指回 PR 正文） —— / The browser verdict of the
+  // 不复用 reasonBrowser / reasonNoBrowserConfig——它们写给议题、指回 PR 正文） —— / The browser verdict of the
   // acceptance verdict (withBrowser in browser-gate.ts: the conclusion sentence and entries of the report's browser-check
   // section; written for the acceptance report, not reusing reasonBrowser / reasonNoBrowserConfig — those address the
   // ticket and point back to the PR description)
@@ -303,9 +303,9 @@ const zh = {
   /** rebase 解冲突改到了页面，不 push、留 PR（#58）。 / Resolving rebase conflicts touched pages; not pushed, PR left open (#58). */
   reasonBrowserStaleAfterRebase: (files: string | undefined) =>
     files ? `rebase 解冲突改了页面，截图已过期，需要人重新验收：${files}` : "rebase 解冲突后取不到 diff，无法判断是否改了页面，按截图已过期处理，需要人重新验收。",
-  // —— 票里缺 Browser check 的提示（pr-body.ts 的 browserSection、land 的 PR 评论） —— / Notice for a ticket without a Browser check (browserSection in pr-body.ts, the PR comment in land)
+  // —— 议题里缺 Browser check 的提示（pr-body.ts 的 browserSection、land 的 PR 评论） —— / Notice for a ticket without a Browser check (browserSection in pr-body.ts, the PR comment in land)
   browserNoTicketCheck:
-    "⚠️ 改了页面，但票里没有 Browser check，建议补 prep 规则：prep 写实现指引时，改页面的票要加 `- **Browser check**` 一项（以什么角色打开哪个页面、做什么、应该看到什么）。",
+    "⚠️ 改了页面，但议题里没有 Browser check，建议补 prep 规则：prep 写实现指引时，改页面的议题要加 `- **Browser check**` 一项（以什么角色打开哪个页面、做什么、应该看到什么）。",
   reasonMergeFailed: (out: string, retry: string) => `合并失败：${out}\n\nrebase 后重试也没成：${retry}`,
   reasonBranchProtection: (out: string) =>
     `门槛已通过，但仓库的分支保护不让 Sandcastle 合并（要求审批、必需检查或合并队列等）。请人合并，或调整分支保护 / 配置里的 \`mergeRequires\`。gh 的报错：${out}`,
@@ -356,21 +356,21 @@ const zh = {
   // —— issue 评论：停下 / 退回 —— / Issue comments: stop / send back
   stuck: (reason: string) => `Sandcastle 停下了：${reason}`,
   missingBlocker: (blockers: string, stuckLabel: string) =>
-    `\`## Blocked by\` 里的 ${blockers} 在本仓库查不到（票号写错，或者是从别的仓库复制来的）。改正 Blocked by 或者删掉这一行，然后去掉 ${stuckLabel} 就能继续。`,
+    `\`## Blocked by\` 里的 ${blockers} 在本仓库查不到（议题号写错，或者是从别的仓库复制来的）。改正 Blocked by 或者删掉这一行，然后去掉 ${stuckLabel} 就能继续。`,
   blockerOnOtherBranch: (blocker: string, mergedOn: string, target: string, stuckLabel: string) =>
-    `依赖 ${blocker} 合在 \`${mergedOn}\` 上，本票目标是 \`${target}\`，本票的分支上看不到它的改动。等它进了 \`${target}\` 或 baseBranch（比如用 \`sandpipe promote ${mergedOn}\` 合进 main）之后，去掉 ${stuckLabel} 就能继续。`,
+    `依赖 ${blocker} 合在 \`${mergedOn}\` 上，本议题目标是 \`${target}\`，本议题的分支上看不到它的改动。等它进了 \`${target}\` 或 baseBranch（比如用 \`sandpipe promote ${mergedOn}\` 合进 main）之后，去掉 ${stuckLabel} 就能继续。`,
   untrustedAuthor: (login: string, triage: string, trusted: string) =>
-    `这张票的作者 @${login} 对本仓库没有写权限，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，打上 \`${trusted}\`、去掉 \`${triage}\` 就会照常调度。`,
+    `这个议题的作者 @${login} 对本仓库没有写权限，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，打上 \`${trusted}\`、去掉 \`${triage}\` 就会照常调度。`,
   untrustedLabelActor: (num: number, triage: string, trusted: string) =>
     `  跳过 #${num}：\`${trusted}\` 标签不是宿主机身份或有 admin / write 权限的人打的，打 \`${triage}\` 等人确认`,
   untrustedLabelComment: (triage: string, trusted: string) =>
-    `这张票的 \`${trusted}\` 标签不是宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打的，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，去掉 \`${trusted}\` 再由本人重新打上、并去掉 \`${triage}\`，就会照常调度。`,
-  needsTriageLabelDesc: "票的作者没有写权限，等有写权限的人确认",
+    `这个议题的 \`${trusted}\` 标签不是宿主机身份（运行流水线的登录名）或有 admin / write 权限的人打的，Sandcastle 不会 prep 或实现它。有写权限的人看过、确认可以交给 Sandcastle 后，去掉 \`${trusted}\` 再由本人重新打上、并去掉 \`${triage}\`，就会照常调度。`,
+  needsTriageLabelDesc: "议题的作者没有写权限，等有写权限的人确认",
   allowProtectedLabelDesc: "有写权限的人确认指引里列的受保护路径可以自动合并",
-  trustedLabelDesc: "有写权限的人确认过这张票可以交给 Sandcastle",
+  trustedLabelDesc: "有写权限的人确认过这个议题可以交给 Sandcastle",
   sandboxError: (err: string) => `沙箱出错：${err}`,
   serviceDown: (container: string, stuckLabel: string) =>
-    `测试服务容器 \`${container}\` 没在运行（被外部停掉或删掉），这张票用不了它的服务，不是代码问题。Sandcastle 已尝试重新启动它并重跑，仍不成功：停掉这次 run 再重新启动会重建服务，然后去掉 ${stuckLabel}。`,
+    `测试服务容器 \`${container}\` 没在运行（被外部停掉或删掉），这个议题用不了它的服务，不是代码问题。Sandcastle 已尝试重新启动它并重跑，仍不成功：停掉这次 run 再重新启动会重建服务，然后去掉 ${stuckLabel}。`,
   sandboxGone: (line: string, stuckLabel: string) =>
     `${line}。沙箱容器在运行中被外部停掉或删掉（podman kill / rm、Podman 虚拟机重启或资源回收），不是代码问题。Sandcastle 已新建沙箱自动重跑 3 次，仍然被停：确认没有别的东西在停容器后，去掉 ${stuckLabel} 再运行。`,
   runTimeout: (reason: string, stuckLabel: string) =>
@@ -384,42 +384,42 @@ const zh = {
   // S07c (#316): the in-sandbox reachability check's failure text; ECONNREFUSED is the existing marker for gate environment errors (GATE_ENV_DEFAULT) and is kept even when stderr is empty — the error then takes the same rerun path as any unreachable gate service and never opens a fix session; the en entry is a Messages key with its types aligned automatically.
   serviceUnreachable: (targets: string) => `服务不可达（在沙箱内连不上服务的 host:port，ECONNREFUSED）：${targets}`,
   authExhausted: (line: string, stuckLabel: string) =>
-    `连续 3 次撞上认证失效、凭据一直没换（\`${line}\`）。这不是代码的问题：换好凭据（Claude 档案用 claude setup-token 生成新 token 填进 \`.sandcastle/.env\`，别家换 .env 里的 key）后去掉 ${stuckLabel}，票会在原分支上重跑。`,
+    `连续 3 次撞上认证失效、凭据一直没换（\`${line}\`）。这不是代码的问题：换好凭据（Claude 档案用 claude setup-token 生成新 token 填进 \`.sandcastle/.env\`，别家换 .env 里的 key）后去掉 ${stuckLabel}，议题会在原分支上重跑。`,
   agentIdleTimeout: (seconds: number, stuckLabel: string) =>
     `agent 连续 ${seconds} 秒没有输出，按卡住处理（AgentIdleTimeoutError）。如果测试或构建本来就要跑这么久，在 \`.sandcastle/sandcastle.config.ts\` 里调大 \`agentIdleTimeoutS\`（现在是 ${seconds}），然后去掉 ${stuckLabel} 再运行。`,
   ticketBudget: (used: string, limit: string, stuckLabel: string) =>
-    `这张票已经用掉 ${used} 个 token，达到 \`spendLimit.ticketTokens\` 的上限 ${limit}，不再开新的会话。先在 \`.sandcastle/sandcastle.config.ts\` 里调大 \`spendLimit.ticketTokens\` 再去掉 ${stuckLabel}；不调大的话，去掉标签后下一个会话会马上再次停下。`,
+    `这个议题已经用掉 ${used} 个 token，达到 \`spendLimit.ticketTokens\` 的上限 ${limit}，不再开新的会话。先在 \`.sandcastle/sandcastle.config.ts\` 里调大 \`spendLimit.ticketTokens\` 再去掉 ${stuckLabel}；不调大的话，去掉标签后下一个会话会马上再次停下。`,
   pushedTo: (branch: string) => `已有的提交推到了分支 \`${branch}\`。`,
   pushedHere: "已有的提交推到了这个分支。",
   notPushed: "提交没能推上去，留在宿主机的本地分支上。",
   needsDecision: (budget: string, pushed: string, stuckLabel: string) =>
-    `implementer 遇到必须由人拍板的设计决定（见上面 implementer 的评论）。${budget}${pushed}拍板后在票上回复，去掉 ${stuckLabel} 即可接着跑。`,
+    `implementer 遇到必须由人拍板的设计决定（见上面 implementer 的评论）。${budget}${pushed}拍板后在议题上回复，去掉 ${stuckLabel} 即可接着跑。`,
   reprepFailed: (max: number, budget: string) =>
-    `重新准备过一次，${max} 次会话内仍没有完成（见上面 implementer 的评论）。${budget} 请人看一下票怎么拆。`,
+    `重新准备过一次，${max} 次会话内仍没有完成（见上面 implementer 的评论）。${budget} 请人看一下议题怎么拆。`,
   externalIncomplete: (branch: string, max: number, budget: string, pushed: string) =>
     `在外部 PR 的分支 \`${branch}\` 上 ${max} 次会话内没有改完（见上面 implementer 的评论）。${budget}${pushed}`,
   reprep: (max: number, budget: string, stuckLabel: string) =>
-    `${max} 次会话内没有完成。${budget} 下次调度时 prep 会按上面 implementer 的进度评论重新准备：指引不对就重写，票太大就把没完成的验收标准拆成子票。再没做完就打 ${stuckLabel}。`,
+    `${max} 次会话内没有完成。${budget} 下次调度时 prep 会按上面 implementer 的进度评论重新准备：指引不对就重写，议题太大就把没完成的验收标准拆成子议题。再没做完就打 ${stuckLabel}。`,
   reprepCommits: (branch: string, log: string) => `\n\n分支 \`${branch}\` 上已有的提交：\n\n${log}`,
   /** prep 写坏正文后控制器的恢复评论（#883）：lost 列出丢掉的 `## ` 标题（正文变空时为空），恢复快照、去掉 prepped、下一轮重新 prep。 / The controller's restore comment after prep broke the body (#883): lost lists the dropped `## ` headings (empty for an emptied body); snapshot restored, prepped removed, prepped again next pass. */
   prepBodyRestored: (lost: readonly string[], preppedLabel: string) =>
     lost.length === 0
-      ? `prep 把票正文写成了空（gh 失败时重定向先建了空文件），已恢复成 prep 开始前的快照，并去掉了 ${preppedLabel}，下一轮调度会重新 prep。`
-      : `prep 把票正文写坏了：丢了 ${lost.map((h) => `\`## ${h}\``).join("、")}。已恢复成 prep 开始前的快照，并去掉了 ${preppedLabel}，下一轮调度会重新 prep。`,
+      ? `prep 把议题正文写成了空（gh 失败时重定向先建了空文件），已恢复成 prep 开始前的快照，并去掉了 ${preppedLabel}，下一轮调度会重新 prep。`
+      : `prep 把议题正文写坏了：丢了 ${lost.map((h) => `\`## ${h}\``).join("、")}。已恢复成 prep 开始前的快照，并去掉了 ${preppedLabel}，下一轮调度会重新 prep。`,
   // 认领 / 释放（#370、ADR 0014）：随隐藏标记一起发的人能读懂的说明；claimTaken 是控制进程的终端日志。
   // Claim / release (#370, ADR 0014): the human-readable note posted with the hidden marker; claimTaken is the controller's terminal log.
-  claimed: "本机认领了这张票，马上开工；范围重叠的其他控制进程会跳过它（ADR 0014）。结束时再发一条释放评论。",
+  claimed: "本机认领了这个议题，马上开工；范围重叠的其他控制进程会跳过它（ADR 0014）。结束时再发一条释放评论。",
   claimTaken: (id: string, by: string) => `  ⏸ #${id} 已被 ${by} 认领，跳过`,
-  released: "本机已释放这张票的认领，其他控制进程可以接手。",
+  released: "本机已释放这个议题的认领，其他控制进程可以接手。",
   // 接手（#404）：认领排在别人的过期认领后面时，随代发的 release 一起发的说明。
   // Takeover (#404): the note posted with the release-on-their-behalf when our claim lands behind someone's expired one.
   claimTakenOver: (by: string, at: string) =>
-    `本机接手了这张票：${by} 在 ${at} 发的认领已过期（ADR 0014），本机代为释放后开工，接着远端分支续跑、不重开 PR（#404）。`,
-  // 重复开票去重（#405、ADR 0014 决定 3A）：关掉号大的同类票时随评论发的说明。
+    `本机接手了这个议题：${by} 在 ${at} 发的认领已过期（ADR 0014），本机代为释放后开工，接着远端分支续跑、不重开 PR（#404）。`,
+  // 重复新建议题去重（#405、ADR 0014 决定 3A）：关掉号大的同类议题时随评论发的说明。
   // Duplicate-ticket dedup (#405, ADR 0014 decision 3A): the note posted when closing a higher-numbered duplicate.
-  duplicateOf: (n: string) => `与 #${n} 重复，保留号小的那张。`,
+  duplicateOf: (n: string) => `与 #${n} 重复，保留号小的那个。`,
   noChange: (base: string, budget: string, stuckLabel: string) =>
-    `implementer 认为这张票已经做完，但分支相对 \`${base}\` 没有任何文件改动，所以没有开 PR（要求的改动可能已经在 \`${base}\` 上了，见上面 implementer 的评论）。${budget} 确认无需改动就关掉这张票；要改的话在票上写明，去掉 ${stuckLabel} 重跑。`,
+    `implementer 认为这个议题已经做完，但分支相对 \`${base}\` 没有任何文件改动，所以没有开 PR（要求的改动可能已经在 \`${base}\` 上了，见上面 implementer 的评论）。${budget} 确认无需改动就关掉这个议题；要改的话在议题上写明，去掉 ${stuckLabel} 重跑。`,
   reprepNoCommits: "\n\n分支上还没有提交。",
   reprepNotPushed: "\n\n（分支没能推到远端，下一轮会在本地的同名分支上接着做。）",
   landError: (branch: string, reason: string, stuckLabel: string) =>
@@ -428,9 +428,9 @@ const zh = {
     `⏸ 阶段 ${phase} 的档案（${profiles.map((p) => `\`${p}\``).join("、")}）都撞上了用量限额，预计 ${until}（运行 Sandcastle 那台机器的本地时间）恢复后接着跑，不用处理。\n\n${mark}`,
 
   // —— 偶发失败与 main 兜底 —— / Flaky failures and the fallback run on main
-  flakyLabelDesc: "偶发失败的测试（Sandcastle 门槛自动开票）",
+  flakyLabelDesc: "偶发失败的测试（Sandcastle 门槛自动新建议题）",
   mergingLabelDesc: "Sandcastle 已开 PR、门槛已过，在等检查 / 合并（中断重启后接着等，不重新实现）",
-  waitingMainLabelDesc: "被 main-broken 挡住留 PR 的票；main 修好后自动 rebase 重跑门槛再合并（脚本自动建标签）",
+  waitingMainLabelDesc: "被 main-broken 挡住留 PR 的议题；main 修好后自动 rebase 重跑门槛再合并（脚本自动建标签）",
   reviewedLabelDesc: "Sandcastle 评审已通过、正在跑门槛（中断重启后分支没变就直接跑门槛，不重新实现）",
   reviewedNote: (sha: string) =>
     `✅ 评审已通过（分支 HEAD \`${sha.slice(0, 12)}\`），接下来跑门槛。进程中断重启后分支没变就直接跑门槛，不重新实现和评审。`,
@@ -438,22 +438,22 @@ const zh = {
     `🚚 交付 \`${id}\` 开始：实现 → 评审 → 门槛 → 落地。控制进程中断后重启会接着这条交付做（交付标记，ADR 0009）。`,
   deliveryEndNote: (id: string, outcome: "ok" | "failed") =>
     outcome === "ok"
-      ? `🏁 交付 \`${id}\` 结束：已落地（合并或留给人审）。这张票下次开工时从一条新交付开始。`
-      : `⛔ 交付 \`${id}\` 结束：这次没有走完（失败或退回重新准备）。这张票下次开工时从一条新交付开始。`,
+      ? `🏁 交付 \`${id}\` 结束：已落地（合并或留给人审）。这个议题下次开工时从一条新交付开始。`
+      : `⛔ 交付 \`${id}\` 结束：这次没有走完（失败或退回重新准备）。这个议题下次开工时从一条新交付开始。`,
   flakySeen: (issueId: string, pr: string) => `#${issueId} 的门槛（PR #${pr}）`,
   flakyEnv: (others: string[], load: string, cores: number) =>
-    `开票时：同时在做的票 ${others.length ? others.join("、") : "无"}；宿主机 1 / 5 / 15 分钟负载 ${load}（${cores} 核）。`,
+    `新建议题时：同时在做的议题 ${others.length ? others.join("、") : "无"}；宿主机 1 / 5 / 15 分钟负载 ${load}（${cores} 核）。`,
   flakyPriorItem: (at: string, issue: string, file: string) => `${at}Z #${issue} 的门槛（\`${file}\`）`,
   flakyPrior: (items: string[]) => `7 天内之前的出现：${items.join("；")}。`,
   flakyAgain: (seen: string, files?: string) => (files ? `又出现一次：${seen}，这次失败的文件：${files}。` : `又出现一次：${seen}。`),
   flakyFirstFailure: "第一次的失败：",
   flakyTitle: (file: string, n: number) => `偶发失败：${file}${n > 1 ? ` 等 ${n} 个文件` : ""}`,
-  mainBrokenLabelDesc: "main 上的兜底完整测试失败（Sandcastle 自动开票，调度时排最前）",
-  // `branch:<分支名>` 标签的说明（集成分支自己的 main-broken 票第一次开出来时顺带建标签，#603）。
+  mainBrokenLabelDesc: "main 上的兜底完整测试失败（Sandcastle 自动新建议题，调度时排最前）",
+  // `branch:<分支名>` 标签的说明（集成分支自己的 main-broken 议题第一次开出来时顺带建标签，#603）。
   // The description of a `branch:<name>` label (created on demand when a branch's own main-broken ticket is first opened, #603).
-  branchLabelDesc: (branch: string) => `票的目标分支是集成分支 \`${branch}\`（branch:<分支名> 标签决定修复票自动以它为目标）`,
-  syncConflictLabelDesc: "集成分支同步 baseBranch 冲突，需人工合并解决（Sandcastle 自动开票）",
-  // 同步冲突票（#605）：正文第一行放去重标记（hasOpenSyncConflict 按它判断同分支是否已有票），然后写分支、
+  branchLabelDesc: (branch: string) => `议题的目标分支是集成分支 \`${branch}\`（branch:<分支名> 标签决定修复议题自动以它为目标）`,
+  syncConflictLabelDesc: "集成分支同步 baseBranch 冲突，需人工合并解决（Sandcastle 自动新建议题）",
+  // 同步冲突议题（#605）：正文第一行放去重标记（hasOpenSyncConflict 按它判断同分支是否已有议题），然后写分支、
   // base、冲突文件和人工解决步骤。
   // The sync-conflict ticket (#605): the body opens with the dedup marker (hasOpenSyncConflict uses it to tell
   // whether the branch already has an open ticket), then names the branch, the base, the conflicting files and
@@ -468,7 +468,7 @@ const zh = {
       "", "## 怎么解决", "",
       `1. 在集成分支 \`${branch}\` 上执行 \`git merge <remote>/${base}\`（remote 通常是 origin）`,
       "2. 解决上面的冲突文件，提交合并",
-      "3. 推送集成分支后关闭本票；下次调度发现同一冲突还在、本票又关着时会重新开票",
+      "3. 推送集成分支后关闭本议题；下次调度发现同一冲突还在、本议题又关着时会重新开一个议题",
     ].join("\n"),
   /** 恢复后 rebase 失败时的 PR 评论：branch 给了写「集成分支 `A`」（#619），不给时与原文案逐字相同。 / The PR comment when the resume's rebase fails: with branch it says "integration branch `A`" (#619); without it the wording stays byte-identical. */
   mainFixedRebase: (branch?: string) =>
@@ -483,7 +483,7 @@ const zh = {
     branch ? `集成分支 \`${branch}\` 上的兜底完整测试失败（${short}）` : `main 上的兜底完整测试失败（${short}）`,
   mainBrokenNoHistory: "（之前没有通过记录，下面是最近 20 个提交）",
 
-  // —— 默认的自动开票正文（项目配置 texts 可以整份替换） ——
+  // —— 默认的自动新建议题正文（项目配置 texts 可以整份替换） ——
   // Default bodies for auto-opened tickets (the project config's texts can replace them wholesale)
   flakyIssueBody: (list: string, seen: string, env: string, prior: string, summary: string) =>
     [
@@ -505,7 +505,7 @@ const zh = {
     const into = branch ? `进集成分支 \`${branch}\` 的` : "进 main 的";
     return [
       `Sandcastle ${at} \`${sha}\` 上跑兜底完整测试（\`GATE_FULL=1\`），没通过。`,
-      "按依赖选测试的票只跑一部分测试；这里失败说明要么依赖图漏选了，要么两张各自通过的票合在一起才出问题。",
+      "按依赖选测试的议题只跑一部分测试；这里失败说明要么依赖图漏选了，要么两个各自通过的议题合在一起才出问题。",
       "", "## 失败摘要", "", summary, "",
       `## 上次兜底通过以来${into}提交`, "", "```", commits, "```", "",
       "## Acceptance criteria", "",
@@ -534,9 +534,9 @@ const zh = {
   /** 「需要你做」段：受保护路径挡合并时列命中的文件（#669）。 / The "what you need to do" section: the hit files when protected paths hold the merge (#669). */
   notifyActionProtectedFiles: (files: string[]) => `受保护路径挡了自动合并，这次改到的文件：\n${files.map((f) => `- \`${f}\``).join("\n")}`,
   /** 「需要你做」段：取不到 diff、列不出受保护文件（#669）。 / The "what you need to do" section: the diff is unreadable, so no protected files can be listed (#669). */
-  notifyActionNoDiff: "取不到这张票的 diff，列不出改到的受保护文件。",
+  notifyActionNoDiff: "取不到这个议题的 diff，列不出改到的受保护文件。",
   /** 「需要你做」段：受保护路径的放行办法（#669）。 / The "what you need to do" section: how to allow protected paths (#669). */
-  notifyActionAllowProtected: (label: string) => `有写权限的人看过后给票打 \`${label}\`，或直接合并 PR。`,
+  notifyActionAllowProtected: (label: string) => `有写权限的人看过后给议题打 \`${label}\`，或直接合并 PR。`,
   /** 「需要你做」段：门槛 / 复审 / 浏览器验收没过时逐行列失败项（#669）。 / The "what you need to do" section: the failed items listed one per line when the gate / re-review / browser check failed (#669). */
   notifyActionFailures: (items: string[]) => `没过的项：\n${items.map((i) => `- ${i}`).join("\n")}`,
   /** 「需要你做」段：门槛失败时具体没过的那一项（#692，gateFailedItems）：step 是 pnpm 打出来的门槛命令文本，line 是失败输出的首行、拿不到时不带。 / The "what you need to do" section: the concrete failed gate item (#692, gateFailedItems); step is the gate command pnpm echoed, line the first failure-output line, omitted when unavailable. */
@@ -545,8 +545,8 @@ const zh = {
   notifyActionRerun: "需要人合并或处理后重跑。",
   /** 「需要你做」段的通用重来办法（#670，stuck-action.ts）：三种 stuck 出口最后都带这一行。 / The "what you need to do" section's generic rerun note (#670, stuck-action.ts): all three stuck kinds end with this line. */
   notifyActionUnstuck: (stuckLabel: string) => `去掉 \`${stuckLabel}\`，下一轮会重新调度。`,
-  /** 「需要你做」段：要人拍板的 stuck 去票上看决定问题并评论回复（#670）；去掉标签由通用重来办法那行带出。 / The "what you need to do" section for a needs-a-decision stuck: see the question and reply in a comment (#670); removing the label is carried by the generic rerun line. */
-  notifyActionDecide: () => "去票上看 implementer 留的决定问题并评论回复。",
+  /** 「需要你做」段：要人拍板的 stuck 去议题上看决定问题并评论回复（#670）；去掉标签由通用重来办法那行带出。 / The "what you need to do" section for a needs-a-decision stuck: see the question and reply in a comment (#670); removing the label is carried by the generic rerun line. */
+  notifyActionDecide: () => "去议题上看 implementer 留的决定问题并评论回复。",
   /** 「需要你做」段：会话上限的 stuck 指路分支的一行（#670），没有链接时只写分支名。 / The "what you need to do" section: the line pointing at the branch for a session-limit stuck (#670); without a link just the branch name. */
   notifyActionBranch: (branch: string, link: string | undefined) => (link === undefined ? `分支：\`${branch}\`` : `分支：${link}`),
   /** 「需要你做」段：会话上限的 stuck 列已有的提交（#670）；提交行是 `git log --format=\"- %h %s\"` 的行，前缀 `- ` 由调用方带。 / The "what you need to do" section: the commits already on the branch for a session-limit stuck (#670); each line is a `git log --format=\"- %h %s\"` line, the `- ` prefix included by the caller. */
@@ -564,9 +564,9 @@ const zh = {
   /** 通知 limited 事件的原因：prep 撞限额，只写恢复时间（#133）。 / The limited event's reason: prep hit its limit, the reset time only (#133). */
   notifyPrepLimited: (until: string) => `prep 撞上了用量限额，预计 ${until}（本地时间）恢复后接着跑。`,
   /** 通知 stuck 事件的原因：prep 会话在沙箱里打的 stuck（#133）。 / The stuck event's reason: a stuck label the prep session added in the sandbox (#133). */
-  notifyPrepStuck: "prep 要人拍板或缺信息，见票上的评论。",
+  notifyPrepStuck: "prep 要人拍板或缺信息，见议题上的评论。",
   /** 通知 stuck 事件的「需要你做」段：prep 留下的问题原文加回答办法（#671）。 / The stuck event's "what you need to do" section: the question prep left behind, plus how to answer it (#671). */
-  notifyPrepStuckAction: (question: string, stuckLabel: string) => `${question}\n\n在票上评论回答，然后去掉 \`${stuckLabel}\`。`,
+  notifyPrepStuckAction: (question: string, stuckLabel: string) => `${question}\n\n在议题上评论回答，然后去掉 \`${stuckLabel}\`。`,
   /** 通知 test 事件的原因：doctor --notify-test 发的测试消息（#134）。 / The test event's reason: the test message sent by doctor --notify-test (#134). */
   notifyTest: "这是 sandpipe doctor --notify-test 发的测试消息。",
   /** 通知 budget 事件的原因（#397）：当天 token 合计到上限，固定文本不放会变的数字（去重靠状态变化）。 / The budget event's reason (#397): today's token total is over the day cap; fixed text without varying numbers (deduplication relies on the state transition). */
@@ -577,22 +577,22 @@ const zh = {
   /** 通知 scheduleFailing 事件的原因（#397）：连续第 n 轮撞临时错误，上限 max，再失败一轮就结束运行。 / The scheduleFailing event's reason (#397): n failed passes in a row, the cap being max; one more failed pass ends the run. */
   notifyScheduleFailing: (n: number, max: number) =>
     `调度轮连续第 ${n} 轮撞上临时错误（连续 ${max} 轮结束运行）：再失败一轮 run 就退出了，需要人看看托管平台或网络是不是出了问题。`,
-  /** 通知 exited 事件的原因（#398）：Ctrl-C / SIGTERM 中断，写明信号和退出时还在进行中的票（空时写明没有）。异常退出另发 crashed，不重复。 / The exited event's reason (#398): interrupted by Ctrl-C / SIGTERM, naming the signal and the tickets still in progress ("none" when empty). An abnormal exit sends crashed instead, never both. */
+  /** 通知 exited 事件的原因（#398）：Ctrl-C / SIGTERM 中断，写明信号和退出时还在进行中的议题（空时写明没有）。异常退出另发 crashed，不重复。 / The exited event's reason (#398): interrupted by Ctrl-C / SIGTERM, naming the signal and the tickets still in progress ("none" when empty). An abnormal exit sends crashed instead, never both. */
   notifyExitedSignal: (signal: string, inProgress: string[]) =>
     inProgress.length === 0
-      ? `控制进程收到 ${signal} 退出，退出时没有进行中的票。`
-      : `控制进程收到 ${signal} 退出，退出时还在进行中的票：${inProgress.map((id) => `#${id}`).join("、")}。`,
-  /** 通知 exited 事件的原因（#398）：正常结束的三种方式——全部完成、连续空转到上限、SANDCASTLE_ONLY 指定的票都已交给人。 / The exited event's reason (#398): the three normal endings — all done, idle polls at the cap, every SANDCASTLE_ONLY ticket with a human. */
+      ? `控制进程收到 ${signal} 退出，退出时没有进行中的议题。`
+      : `控制进程收到 ${signal} 退出，退出时还在进行中的议题：${inProgress.map((id) => `#${id}`).join("、")}。`,
+  /** 通知 exited 事件的原因（#398）：正常结束的三种方式——全部完成、连续空转到上限、SANDCASTLE_ONLY 指定的议题都已交给人。 / The exited event's reason (#398): the three normal endings — all done, idle polls at the cap, every SANDCASTLE_ONLY ticket with a human. */
   notifyExitedEnd: (how: "done" | "idle" | "only"): string => {
     if (how === "done") return "控制进程正常结束：全部完成。";
     if (how === "idle") return "控制进程正常结束：连续空转到上限，结束运行。";
-    return "控制进程正常结束：指定的票都已交给人。";
+    return "控制进程正常结束：指定的议题都已交给人。";
   },
 
   // —— 给 agent 的输出语言规则（渲染进每个提示词开头，以及内联的 revise / fix 提示词） ——
   // Output language rule for the agent (rendered at the top of every prompt, and in the inline revise / fix prompts)
   outputLanguage:
-    "输出语言：写到 issue、PR、评论里的一切文字（票的标题和正文、进度评论、验收说明、review 摘要）都用中文。提交信息的语言按 PROJECT.md「提交」一节。",
+    "输出语言：写到 issue、PR、评论里的一切文字（议题的标题和正文、进度评论、验收说明、review 摘要）都用中文。提交信息的语言按 PROJECT.md「提交」一节。",
 };
 
 export type Messages = typeof zh;
@@ -659,7 +659,7 @@ const en: Messages = {
   reasonRebaseMarkFailed: (err) =>
     `Couldn't post the rebase-from marker before the rebase rescue (${err}); to not miss send-backs posted before the force-push, nothing was pushed this time and the PR is left for you.`,
   parentClosed: (children: string) => `Child tickets ${children} are all closed; Sandcastle closed this parent ticket.`,
-  // 父票被拦下（子票全关但场景/待办没核对过，#766）时留在 issue 上的评论：列出原因，说明补齐后下一轮自动关闭、或由人手动关闭。
+  // 父议题被拦下（子议题全关但场景/待办没核对过，#766）时留在 issue 上的评论：列出原因，说明补齐后下一轮自动关闭、或由人手动关闭。
   // The comment left on the issue when a parent is held (children all closed but the scenario/todos aren't checked yet, #766):
   // lists the reasons and says the parent auto-closes next pass once fixed, or a human can close it manually.
   parentHeld: (reasons) =>
@@ -680,10 +680,10 @@ const en: Messages = {
       "Once these are done, the next scheduling pass closes this parent automatically; a human can also close it manually.",
     ].join("\n"),
   // The comment for closing a ticket proactively after its merge (#519): `closes #n` closes asynchronously on the forge, so don't rely on it alone.
-  // 合并成功后主动关票的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
+  // 合并成功后主动关议题的评论（#519）：`closes #n` 是 forge 异步关的，不再只依赖它。
   mergedClosed: (pr: string) => `PR ${pr} is merged; Sandcastle closed this ticket.`,
   // Landing on an integration branch (a target other than baseBranch) means the forge won't close via `closes`: this comment closes the ticket itself and points at the promote needed to go live (#594, ADR 0016).
-  // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关票：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
+  // 合到集成分支（目标不是 baseBranch）时平台不按 `closes` 关议题：这条留言自己关，并指路上线要跑的 promote（#594、ADR 0016）。
   mergedTo: (branch: string, pr: string) => `Merged into \`${branch}\` (PR ${pr}); to go live, run \`sandpipe promote ${branch}\`.`,
   // The PR sandpipe promote opens (#586, ADR 0016): title and body, the body assembled by promoteBody in promote.ts.
   // —— sandpipe promote 开的 PR（#586、ADR 0016）：标题与正文，正文由 promote.ts 的 promoteBody 组装。 ——
@@ -758,7 +758,7 @@ const en: Messages = {
   browserStale: (files) => `pages changed by revise / fix after the browser check, so the screenshots are out of date: ${files}`,
   browserStaleUnknown: "couldn't read the commit at the browser check or the diff since, so can't tell whether the screenshots are out of date",
   // —— PR 验收结论的浏览器判定（browser-gate.ts 的 withBrowser，报告「浏览器验收」节的结论句与条目；写给验收报告，
-  // 不复用 reasonBrowser / reasonNoBrowserConfig——它们写给票、指回 PR 正文） —— / The browser verdict of the
+  // 不复用 reasonBrowser / reasonNoBrowserConfig——它们写给议题、指回 PR 正文） —— / The browser verdict of the
   // acceptance verdict (withBrowser in browser-gate.ts: the conclusion sentence and entries of the report's browser-check
   // section; written for the acceptance report, not reusing reasonBrowser / reasonNoBrowserConfig — those address the
   // ticket and point back to the PR description)

@@ -67,7 +67,7 @@ describe("note / filterOpen", () => {
 describe("closeAfterMerge", () => {
   it("关票评论的中英文案都带上 PR 号", () => {
     expect(messages("zh").mergedClosed("#517")).toContain("#517");
-    expect(messages("zh").mergedClosed("#517")).toContain("关闭本票");
+    expect(messages("zh").mergedClosed("#517")).toContain("关闭本议题");
     expect(messages("en").mergedClosed("#517")).toContain("#517");
     expect(messages("en").mergedClosed("#517")).toContain("closed this ticket");
   });

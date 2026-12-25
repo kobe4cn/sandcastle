@@ -51,7 +51,7 @@ describe("stuckAction：会话上限（session）", () => {
 describe("stuckAction：要人拍板（decision）", () => {
   it("写明去票上看决定问题并评论回复、去掉 stuck", () => {
     const action = stuckAction({ kind: "decision", stuckLabel: label }, zh);
-    expect(action).toBe(["去票上看 implementer 留的决定问题并评论回复。", "去掉 `sandcastle:stuck`，下一轮会重新调度。"].join("\n"));
+    expect(action).toBe(["去议题上看 implementer 留的决定问题并评论回复。", "去掉 `sandcastle:stuck`，下一轮会重新调度。"].join("\n"));
   });
 });
 

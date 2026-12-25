@@ -40,7 +40,7 @@ describe("language", () => {
     expect(acceptanceSection("b", enNotes, { pageChanged: true, m: en })).toContain("the project has no setup steps configured");
   });
 
-  it("英文：用量表、偶发失败票标题、默认开票正文", () => {
+  it("英文：用量表、偶发失败议题标题、默认新建议题正文", () => {
     expect(usageTable([], en)).toBe("(no usage recorded)");
     expect(flakyTickets(["t/a.py", "t/b.py"], "", [], /\S+\.py/, en).map((t) => t.title)).toEqual(["Flaky test: t/a.py", "Flaky test: t/b.py"]);
     expect(flakyTickets(["t/a.py"], "", [{ number: 7, title: "Flaky test: t/a.py", body: "" }], /\S+\.py/, en)[0]!.existing).toBe(7);
@@ -173,16 +173,16 @@ describe("通知原因（#133）", () => {
     }
   });
 
-  it("prep 撞限额只写恢复时间；prep stuck 让人看票上的评论", () => {
+  it("prep 撞限额只写恢复时间；prep stuck 让人看议题上的评论", () => {
     expect(messages("zh").notifyPrepLimited("2026/11/26 11:02:00")).toBe("prep 撞上了用量限额，预计 2026/11/26 11:02:00（本地时间）恢复后接着跑。");
     expect(messages("en").notifyPrepLimited("2026/11/26 11:02:00")).toBe("prep hit its usage limit; it resumes around 2026/11/26 11:02:00 (local time).");
-    expect(messages("zh").notifyPrepStuck).toBe("prep 要人拍板或缺信息，见票上的评论。");
+    expect(messages("zh").notifyPrepStuck).toBe("prep 要人拍板或缺信息，见议题上的评论。");
     expect(messages("en").notifyPrepStuck).toBe("prep needs a human decision or more information; see the comments on the ticket.");
   });
 
   it("prep stuck 的「需要你做」段：中英都含 prep 留下的问题原文和去掉 stuck 的办法（#671）", () => {
     expect(messages("zh").notifyPrepStuckAction("要拍板：选 A 还是 B？", "sandcastle:stuck"))
-      .toBe("要拍板：选 A 还是 B？\n\n在票上评论回答，然后去掉 `sandcastle:stuck`。");
+      .toBe("要拍板：选 A 还是 B？\n\n在议题上评论回答，然后去掉 `sandcastle:stuck`。");
     const en = messages("en").notifyPrepStuckAction("Decide: A or B?", "sandcastle:stuck");
     expect(en).toContain("Decide: A or B?");
     expect(en).toContain("`sandcastle:stuck`");
@@ -239,7 +239,7 @@ describe("authExhausted（#142 打回后的上限）", () => {
   });
 });
 
-describe("ticketBudget（#151 单票花费上限）", () => {
+describe("ticketBudget（#151 单个议题花费上限）", () => {
   it("中文写明已用、上限，并提示先调大上限再去掉 stuck", () => {
     const zh = messages("zh").ticketBudget("250.0k", "200.0k", "`sandcastle:stuck`");
     expect(zh).toContain("已经用掉 250.0k 个 token");

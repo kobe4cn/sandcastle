@@ -26,14 +26,14 @@ describe("protectedAction：受保护路径挡合并的「需要你做」段", (
       [
         "受保护路径挡了自动合并，这次改到的文件：\n- `src/trust.ts`\n- `src/main.ts`",
         "PR：https://github.com/o/r/pull/45",
-        "有写权限的人看过后给票打 `sandcastle:allow-protected`，或直接合并 PR。",
+        "有写权限的人看过后给议题打 `sandcastle:allow-protected`，或直接合并 PR。",
       ].join("\n"),
     );
   });
   it("取不到 diff（blocked 为 undefined）时写取不到 diff、不列文件", () => {
     const action = protectedAction(undefined, "PR #45", "sandcastle:allow-protected", zh);
     expect(action).toBe(
-      ["取不到这张票的 diff，列不出改到的受保护文件。", "PR：PR #45", "有写权限的人看过后给票打 `sandcastle:allow-protected`，或直接合并 PR。"].join("\n"),
+      ["取不到这个议题的 diff，列不出改到的受保护文件。", "PR：PR #45", "有写权限的人看过后给议题打 `sandcastle:allow-protected`，或直接合并 PR。"].join("\n"),
     );
     expect(action).not.toMatch(/^- `/m);
   });
