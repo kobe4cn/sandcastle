@@ -791,9 +791,19 @@ export async function diagnose(opts: {
       // --notify-test (without --fix) sends one test message per target (sendTestToTargets, the Feishu signing secret
       // included) and reports per target; detail redaction (with the manual backstop) lives in sendTestToTargets. No
       // retry: an interactive command should conclude right away, not wait another 5 s.
+      // 逐目标取值（口径同上面 targetUrl / targetSecret：.env 值非空才用，否则取注入的 env）——展开 { ...env, ...vars }
+      // 会 .env 里的空串盖掉宿主机变量，报「未配置」。
+      // Per-target resolution (same rules as targetUrl / targetSecret above: a non-empty .env value wins, otherwise the
+      // injected env) — spreading { ...env, ...vars } would let an empty string in .env override the host variable and
+      // report "not configured".
+      const testVars: Record<string, string | undefined> = {};
+      for (const tg of project.notify.targets) {
+        testVars[tg.env] = targetUrl(tg);
+        if (tg.secretEnv) testVars[tg.secretEnv] = targetSecret(tg);
+      }
       const results = await sendTestToTargets({
         targets: project.notify.targets,
-        vars: { ...env, ...vars },
+        vars: testVars,
         language: termLanguage(),
         fetcher: doFetch,
         reason: messages(project.language).notifyTest,

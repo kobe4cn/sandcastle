@@ -13,7 +13,7 @@
 // process never registerSecret'd these values, and redactSecrets skips values under 8 characters, so a manual pass is
 // the only dependable one).
 
-import { createNotifier } from "./notify.ts";
+import { createNotifier, readNotifyUrl } from "./notify.ts";
 import { messages, type Language } from "./i18n.ts";
 import type { ResolvedNotifyTarget } from "./notify-targets.ts";
 import { errText } from "./preflight.ts";
@@ -120,10 +120,17 @@ export async function notify(argv: string[]): Promise<void> {
     console.error(`✗ ${errText(e)}`);
     process.exit(1);
   }
-  const { sandcastleEnv } = await import("./models.ts");
-  // 取值口径照 readNotifyUrl（.env 文件优先，宿主机同名变量兜底）：展开时 sandcastleEnv 放后面。
-  // The resolution order matches readNotifyUrl (the .env file wins, the host's same-named variable is the fallback): sandcastleEnv spreads last.
-  const vars: Record<string, string | undefined> = { ...process.env, ...sandcastleEnv() };
+  // 取值口径照 readNotifyUrl（.env 里的非空值优先，文件里为空取宿主机同名变量；没有 .env 文件视为未配置，和正式
+  // 运行一致）——所以逐目标各调一次 readNotifyUrl，不展开整个环境（那会让宿主机变量在没 .env 文件时也生效）。
+  // The resolution follows readNotifyUrl (a non-empty value in .sandcastle/.env wins, an empty one falls back to the
+  // host's same-named variable, and no .env file counts as unconfigured, matching the real run) — so each target's keys
+  // go through readNotifyUrl instead of spreading the whole environment (which would let host variables through even
+  // without a .env file).
+  const vars: Record<string, string | undefined> = {};
+  for (const target of targets) {
+    vars[target.env] = readNotifyUrl(target.env);
+    if (target.secretEnv) vars[target.secretEnv] = readNotifyUrl(target.secretEnv);
+  }
   const results = await sendTestToTargets({ targets, vars, language, fetcher: fetch, reason });
   for (const r of results) console.log(`${r.ok ? "✓" : "✗"} ${r.target.format} ${r.target.env}${t("：", ": ")}${r.detail}`);
   if (results.some((r) => !r.ok)) process.exit(1);
