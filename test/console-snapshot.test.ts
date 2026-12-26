@@ -12,6 +12,7 @@ import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
 import { redactKnown, redactSecrets, registerSecret, resetSecretsForTest } from "../src/redact.ts";
+import { writeQueueSnapshot } from "../src/queue-snapshot.ts";
 
 const dirs: string[] = [];
 const tempDir = (): string => {
@@ -143,9 +144,22 @@ describe("consoleSnapshot", () => {
     expect(s.alerts[0].text).toContain("***");
   });
 
+  // #1109：队列快照的 title 同样在服务端组装 payload 时清洗（redact 透传进 queuePanel），快照队列行拿到的
+  // 已是剥净遮掉之后的文本——页面不再做第二次净化，整串 JSON 的 redact 只是兜底。
+  // / #1109: the queue snapshot's title is cleaned the same way while the payload is assembled server-side (redact
+  // rides into queuePanel), so the snapshot's queue rows carry stripped, masked text — the page does no second
+  // pass, the whole-JSON redact on top is only a backstop.
+  it("队列行 title 先过 redact 再进快照（#1109）：假密钥在服务端遮掉、控制符剥净", () => {
+    const root = tempDir();
+    writeQueueSnapshot(root, { at: new Date().toISOString(), tickets: [{ issue: "12", state: "running", title: "标题\u202e夹\u0007密钥 sec99ret 尾" }] });
+    const s = consoleSnapshot(root, here(), consoleRedactor(root, [{ key: "T", value: "sec99ret" }]));
+    expect(s.queue.status).toBe("fresh");
+    expect(s.queue.rows[0]?.title).toBe("标题夹密钥 *** 尾");
+  });
+
   it("text 按固定顺序清洗（#1088）：U+202E 与 BEL 剥掉、\\n 保留、其余文字顺序不变", () => {
     const root = tempDir();
-    writeRecent(root, [{ event: "stuck", issue: "9", reason: "a‮b\u0007c\nd", at: 1700 }]);
+    writeRecent(root, [{ event: "stuck", issue: "9", reason: "a\u202eb\u0007c\nd", at: 1700 }]);
     const s = consoleSnapshot(root, here());
     expect(s.alerts[0]?.text).toBe("abc\nd");
   });
@@ -163,7 +177,7 @@ describe("consoleSnapshot", () => {
     // 199 个 ASCII + 一个 emoji（2 个码元）恰好 200 个码点：按码点整条留下，按 UTF-16 码元截会劈开 emoji。
     // / 199 ASCII chars plus one emoji (2 code units) is exactly 200 code points: code-point clipping keeps it
     // whole, UTF-16-unit clipping would split the emoji.
-    writeRecent(root, [{ event: "stuck", issue: "9", reason: `${"x".repeat(199)}😀‮`, at: 1700 }]);
+    writeRecent(root, [{ event: "stuck", issue: "9", reason: `${"x".repeat(199)}😀\u202e`, at: 1700 }]);
     const s = consoleSnapshot(root, here());
     expect(s.alerts[0]?.text).toBe(`${"x".repeat(199)}😀`);
   });

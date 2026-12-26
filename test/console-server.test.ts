@@ -1439,6 +1439,145 @@ describe("startConsole", () => {
     expect(page).not.toContain('qEl.textContent = label("l-none")');
   });
 
+  // 议题页标题的三级回退（#1109）：待办 → 队列行（快照带标题）→ 依赖图同号议题 →「—」；跳过行的没开工的
+  // 原因只在显示状态取自队列时记进行对象（待办 / 在跑已占了状态的行不显示）。把常量桩和 issueIndex 抠出来
+  // 执行（不碰 DOM），畸形输入都走兜底。
+  // / The issues page's three-level title fallback (#1109): to-do → queue row (the snapshot's title) → the deps
+  // graph's same-numbered issue → "—"; a skipped row's why-it-didn't-start is recorded on the row object only when
+  // the shown state comes from the queue (to-do / running rows that claimed the state show none). Lift the constant
+  // stubs and issueIndex out of the page and run them (no DOM); malformed input all takes the fallbacks.
+  it("议题页标题三级回退与跳过原因（#1109）：待办 → 队列行 → 依赖图 →「—」，原因只在状态取自队列的跳过行记", () => {
+    const page = consolePage();
+    const consts = [
+      "var TODO_STATE = { stuck: { icon: 'i-action', cls: 't-action' } };",
+      "var TODO_LABEL = { stuck: '卡住等人' };",
+      "var QUEUE_STATE = { running: { icon: 'i-running', cls: 't-running' }, scheduled: { icon: 'i-clock', cls: '' }, skipped: { icon: 'i-idle', cls: 't-idle' } };",
+      "var QUEUE_LABEL = { scheduled: '本轮排上', running: '在跑', skipped: '跳过' };",
+    ].join("\n");
+    const start = page.indexOf("function issueIndex(");
+    expect(start).toBeGreaterThan(0);
+    const issueIndex = new Function(`${consts}\n${page.slice(start, page.indexOf("\n}\n", start) + 3)}\nreturn issueIndex;`)() as (
+      snap: Record<string, unknown>,
+    ) => { num: string; title: string; reason: string; state: { text: string } | null; run: boolean; todo: boolean; queue: boolean }[];
+    const snap = {
+      todo: { items: [{ issue: "50", kind: "stuck", title: "待办标题" }] },
+      running: [{ issue: "258" }],
+      queue: {
+        status: "fresh",
+        rows: [
+          // 待办占了状态：跳过行的原因不记（待办行的说明有自己的口径）。 / The to-do claimed the state: the
+          // skipped row's reason is not recorded (to-do rows word their own reason).
+          { issue: "50", state: "skipped", title: "队列标题", reason: "在等 #49 关闭" },
+          { issue: "258", state: "running", title: "在跑标题", reason: "" },
+          // 在跑已占了状态：同号后一条跳过行不覆盖状态、也不记原因。 / Running claimed the state: a later
+          // same-number skipped row neither overwrites the state nor records a reason.
+          { issue: "258", state: "skipped", reason: "在等 #257 关闭" },
+          { issue: "70", state: "skipped", title: "跳过标题", reason: "在等 #60 关闭" },
+          { issue: "80", state: "skipped", reason: "没有空位" },
+          { issue: "90", state: "scheduled", reason: "" },
+        ],
+      },
+      deps: {
+        issues: [
+          { number: 90, title: "依赖图标题" },
+          // 空串 / 非字符串标题 / 非数字议号：都不认。 / Empty / non-string titles and non-numeric numbers never count.
+          { number: 80, title: "" },
+          { number: 81, title: 42 },
+          { number: "82", title: "依赖图标题" },
+        ],
+      },
+    };
+    const rows = issueIndex(snap);
+    const byNum = (n: string) => rows.find((r) => r.num === n)!;
+    // 待办标题压过队列行标题；状态与文案取待办一重。 / The to-do title beats the queue row's; the state and its
+    // text come from the to-do leg.
+    expect(byNum("50").title).toBe("待办标题");
+    expect(byNum("50").state?.text).toBe("卡住等人");
+    expect(byNum("50").reason).toBe("");
+    // 在跑标题从队列行取；后一条跳过行不覆盖状态、不记原因。 / The running title comes from the queue row; the
+    // later skipped row neither overwrites the state nor records a reason.
+    expect(byNum("258").title).toBe("在跑标题");
+    expect(byNum("258").state?.text).toBe("在跑");
+    expect(byNum("258").reason).toBe("");
+    expect(byNum("258").run).toBe(true);
+    // 跳过行：状态、原因都来自队列（和总览队列面板同一份文案），标题取快照。 / A skipped row: the state and the
+    // reason both come from the queue (the same copy as the overview queue panel), the title from the snapshot.
+    expect(byNum("70").state?.text).toBe("跳过");
+    expect(byNum("70").reason).toBe("在等 #60 关闭");
+    expect(byNum("70").title).toBe("跳过标题");
+    // 快照没带 title 的行：依赖图的空串标题也不补，仍显示「—」。 / A row without a snapshot title: the deps
+    // graph's empty title doesn't fill it either, still "—".
+    expect(byNum("80").title).toBe("—");
+    expect(byNum("80").reason).toBe("没有空位");
+    // 三级都拿不到的行由依赖图同号议题补上（scheduled 行没有原因）。 / A row missing all three levels takes the
+    // same-numbered deps issue's title (a scheduled row carries no reason).
+    expect(byNum("90").title).toBe("依赖图标题");
+    expect(byNum("90").reason).toBe("");
+    // deps 缺失或 issues 不是数组：不抛错，标题留在「—」。 / A missing deps or a non-array issues: no throw, the
+    // title stays "—".
+    const bare = issueIndex({ queue: { status: "fresh", rows: [{ issue: "80", state: "skipped", reason: "没有空位" }] } });
+    expect(bare[0]?.title).toBe("—");
+    expect(() => issueIndex({ queue: { status: "fresh", rows: [] }, deps: { issues: "不是数组" } })).not.toThrow();
+  });
+
+  // 议题页渲染（#1109）：跳过行的没开工的原因拼在所在位置后（同一格，不新开列——四列表头不动），textContent
+  // 渲染。抠 renderIssues 出来配桩真跑。
+  // / The issues page's rendering (#1109): a skipped row's why-it-didn't-start joins after the location (same
+  // cell, no new column — the four headers stay put), rendered via textContent. renderIssues is lifted out with
+  // stubs and really run.
+  it("议题页跳过行的原因拼在位置后同一格，四列不变（#1109）", () => {
+    const page = consolePage();
+    const lift = (name: string) => {
+      const at = page.indexOf(`function ${name}(`);
+      expect(at).toBeGreaterThan(0);
+      return page.slice(at, page.indexOf("\n}\n", at) + 3);
+    };
+    type Kid = { className?: string; textContent?: string };
+    class FakeEl {
+      kids: (FakeEl | Kid)[] = [];
+      textContent = "";
+      className = "";
+      appendChild(c: Kid): void { this.kids.push(c); }
+    }
+    const body = new FakeEl();
+    const els: Record<string, FakeEl> = { "issues-body": body, issues: new FakeEl(), "issues-empty": new FakeEl() };
+    const doc = {
+      getElementById: (id: string): FakeEl => {
+        if (!els[id]) els[id] = new FakeEl();
+        return els[id];
+      },
+      createElement: (): FakeEl => new FakeEl(),
+      createTextNode: (t: string): Kid => ({ textContent: t }),
+    };
+    const renderIssues = new Function(
+      "document", "issueIndex", "icon", "LOC", "focusRow",
+      lift("isIssueNum") + "\n" + lift("renderIssues") + "\nreturn renderIssues;",
+    )(
+      doc,
+      (snap: Record<string, unknown>) => [
+        { num: "70", title: "跳过标题", state: { icon: "i-idle", cls: "t-idle", text: "跳过" }, run: false, todo: false, queue: true, reason: "在等 #60 关闭" },
+        { num: "90", title: "依赖图标题", state: { icon: "i-clock", cls: "", text: "本轮排上" }, run: false, todo: false, queue: true, reason: "" },
+        { num: "258", title: "在跑标题", state: { icon: "i-running", cls: "t-running", text: "在跑" }, run: true, todo: false, queue: true, reason: "" },
+      ],
+      (n: string): Kid => ({ className: "i", textContent: n }),
+      { run: "在跑", todo: "待办", queue: "队列" },
+      (): void => {},
+    ) as (snap: Record<string, unknown>) => void;
+    renderIssues({});
+    expect(body.kids).toHaveLength(3);
+    // 每行四格：议题号、标题、状态、位置——原因拼在第四格的文本里，不加列。 / Four cells per row: issue, title,
+    // state, location — the reason joins the fourth cell's text, no added column.
+    const locCell = (i: number): FakeEl => (body.kids[i] as FakeEl).kids[3] as FakeEl;
+    // 70：跳过行——位置「队列」后拼「 · 在等 #60 关闭」。 / 70: a skipped row — the location "队列" gains
+    // " · 在等 #60 关闭".
+    expect(locCell(0).textContent).toBe("队列 · 在等 #60 关闭");
+    // 90：原因空串不加（位置只有「队列」）；258：在跑行没有原因（issueIndex 对占过状态的行不记），位置只有
+    // 「在跑 · 队列」。 / 90: no reason when empty (location only "队列"); 258: the running row carries no reason
+    // (issueIndex never records one for rows whose state was claimed), location only "在跑 · 队列".
+    expect(locCell(1).textContent).toBe("队列");
+    expect(locCell(2).textContent).toBe("在跑 · 队列");
+  });
+
   it("议题时间线：泳道卡片、隐藏文案 span、取数与手绘 SVG 的脚本模式都在页面里（#1030 验收标准 3）", () => {
     const page = consolePage();
     // 卡片与数据表：SVG 容器、展开数据表 <details>、表体。 / The card and the data table: the SVG host, the

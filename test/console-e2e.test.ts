@@ -177,7 +177,19 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue)).toEqual([ISSUE]);
     expect(snap.running.map((r) => r.issue)).toEqual(["258"]);
     expect(snap.queue.status).toBe("fresh");
-    expect(snap.queue.rows.map((r) => r.issue)).toEqual([ISSUE, "1009"]);
+    // #1109：队列快照带标题的在跑 258（和在跑交付同号）与带 blockers 原因的跳过 1101——行序 scheduled / running
+    // 在前、组内按号升序；标题经服务端净化后原样，跳过行的原因和总览队列面板同一行同文案。
+    // / #1109: the queue snapshot's running 258 with a title (same number as the running delivery) and skipped
+    // 1101 with a blockers reason — row order scheduled / running first, ascending by number within the group; the
+    // title comes out as written (cleaned server-side), the skipped row's reason is the same copy as the overview
+    // queue panel's row.
+    expect(snap.queue.rows.map((r) => [r.issue, r.state, r.title])).toEqual([
+      ["258", "running", "队列快照的标题贯通到议题页"],
+      [ISSUE, "scheduled", null],
+      ["1009", "scheduled", null],
+      ["1101", "skipped", null],
+    ]);
+    expect(snap.queue.rows[3]?.reason).toBe("在等 #1100 关闭");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
     panel.close();

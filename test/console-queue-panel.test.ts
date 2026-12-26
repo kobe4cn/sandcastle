@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { consolePage } from "../src/console/page.ts";
+import { consoleRedactor } from "../src/console/redact.ts";
 import { queuePanel, repoWebBase } from "../src/console/queue-panel.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
 import type { TryResult } from "../src/shell.ts";
@@ -168,6 +169,32 @@ describe("queuePanel", () => {
       ["13", ""],
       ["14", ""],
     ]);
+  });
+
+  // #1109：快照标题是不可信文本（ADR 0020），行标题按固定顺序清洗——先剥控制字符再脱敏（秘密中间夹控制字符时
+  // redact 才认得出来），最后按码点截到 200；没带 title 或空串的行是 null。
+  // / #1109: the snapshot title is untrusted text (ADR 0020); row titles go through the fixed order — strip control
+  // characters first so redact can match a secret with controls inside, then clip by code point at 200; a row with
+  // no title or an empty one is null.
+  it("带 title 的行按 sanitizeText → redact → clipText 清洗（控制符剥净、假密钥遮掉、按码点截 200），没 title / 空串的行为 null", () => {
+    const root = tempDir();
+    seed(root, [
+      // U+202E 与 BEL 夹在中间、假密钥 sec99ret（经传入的 redact 遮掉），尾部凑满 200+ 码点试截断。
+      // / U+202E and BEL in the middle, the fake secret sec99ret (masked by the redact passed in), a tail long
+      // enough to push past 200 code points and exercise the clip.
+      { issue: "12", state: "running", title: `颠倒\u202e接\u0007入 sec99ret ${"x".repeat(200)}` },
+      { issue: "13", state: "scheduled" },
+      { issue: "14", state: "skipped", reason: { kind: "limit" }, title: "" },
+    ]);
+    const rows = queuePanel(root, NOW, undefined, consoleRedactor(root, [{ key: "T", value: "sec99ret" }])).rows;
+    expect(rows[0].title).toBe(`颠倒接入 *** ${"x".repeat(191)}`);
+    expect(rows[1].title).toBeNull();
+    expect(rows[2].title).toBeNull();
+    // 不传 redact（函数签名上可选）：控制符照样剥净，只是不遮密钥——真路径里 server 始终传。
+    // / Without redact (optional in the signature): control characters are still stripped, only the secret isn't
+    // masked — the real path always passes it from the server.
+    const bare = queuePanel(root, NOW, undefined).rows;
+    expect(bare[0].title).toBe(`颠倒接入 sec99ret ${"x".repeat(186)}`);
   });
 });
 

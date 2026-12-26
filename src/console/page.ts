@@ -2826,18 +2826,23 @@ function renderQueue(snap) {
     body.appendChild(tr);
   });
 }
-// 议题索引：把快照里队列与待办（和在跑）涉及的议题折成一行一条。标题只从待办取（队列行没有标题，取不到
-// 显示 —）；状态取最有动作价值的一重：待办 > 在跑 > 队列。用无原型对象避免 __proto__ 这类键。
+// 议题索引：把快照里队列与待办（和在跑）涉及的议题折成一行一条。标题按 待办 → 队列行（快照带标题，#1109）
+// → 依赖图（已加载时的同号议题）→「—」取，服务端已清洗，这里只按纯文本渲染；状态取最有动作价值的一重：
+// 待办 > 在跑 > 队列；显示状态取自队列且是跳过行时，把没开工的原因记进行对象（待办 / 在跑已占了状态的行不
+// 显示），议题页拼在位置后。用无原型对象避免 __proto__ 这类键。
 // The issue index: folds the issues the snapshot's queue and to-dos (and running deliveries) touch into one row
-// each. Titles come only from the to-dos (queue rows carry none, — otherwise); the state is the most actionable
-// leg: to-do > running > queue. A prototype-less object keeps __proto__-like keys out.
+// each. The title comes as to-do → queue row (the snapshot's title, #1109) → the deps graph (the same-numbered
+// issue, when loaded) → "—", all cleaned server-side and rendered as plain text here; the state is the most
+// actionable leg: to-do > running > queue; when the shown state comes from the queue and is a skipped row, the
+// reason rides on the row object (to-do / running rows that already claimed the state show none), and the issues
+// page joins it after the location. A prototype-less object keeps __proto__-like keys out.
 function issueIndex(snap) {
   var map = Object.create(null);
   var order = [];
   function slot(n) {
     var k = String(n);
     if (!(k in map)) {
-      map[k] = { num: k, title: "—", state: null, run: false, todo: false, queue: false };
+      map[k] = { num: k, title: "—", state: null, run: false, todo: false, queue: false, reason: "" };
       order.push(k);
     }
     return map[k];
@@ -2864,8 +2869,27 @@ function issueIndex(snap) {
     if (!s.state) {
       var qs = QUEUE_STATE[r.state] || QUEUE_STATE.skipped;
       s.state = { icon: qs.icon, cls: qs.cls, text: QUEUE_LABEL[r.state] || r.state };
+      // 显示状态取自队列且是跳过行才记没开工的原因（和总览队列面板同一份文案，已在服务端清洗过）。
+      // / The reason is recorded only when the shown state comes from the queue and the row is skipped (the same
+      // copy as the overview queue panel, already cleaned server-side).
+      if (r.state === "skipped" && r.reason) s.reason = r.reason;
     }
+    // 快照带标题（服务端已清洗）且待办没给标题时补上。 / The snapshot's title (cleaned server-side) fills in
+    // when the to-do gave none.
+    if (s.title === "—" && r.title) s.title = r.title;
   });
+  // 依赖图已加载时，用同号议题的标题补仍显示「—」的行（deps-panel 服务端已净化；number 是数字、title 是非空
+  // 字符串才认，畸形元素跳过）。不在索引里的依赖图议题不新增行。 / With the deps graph loaded, an issue still
+  // showing "—" takes its title from the same-numbered deps issue (sanitized by deps-panel server-side; an element
+  // counts only with a numeric number and a non-empty string title, malformed ones are skipped). Deps issues
+  // outside the index add no rows.
+  if (snap.deps && typeof snap.deps === "object" && Array.isArray(snap.deps.issues)) {
+    snap.deps.issues.forEach(function (d) {
+      if (!d || typeof d !== "object" || typeof d.number !== "number" || typeof d.title !== "string" || d.title === "") return;
+      var s = map[String(d.number)];
+      if (s && s.title === "—") s.title = d.title;
+    });
+  }
   return order.map(function (k) { return map[k]; });
 }
 // 议题页（#/issues）：议题号、标题、状态（三重编码）、所在位置四列；行可聚焦，Enter / 点击进 #/issue/<n>。
@@ -2902,7 +2926,12 @@ function renderIssues(snap) {
     if (s.todo) locs.push(LOC.todo);
     if (s.queue) locs.push(LOC.queue);
     var loc = document.createElement("td");
-    loc.textContent = locs.join(" · ");
+    // 跳过行的没开工的原因拼在位置后（同一格，不新开列；服务端已清洗，textContent 渲染）。 / A skipped row's
+    // why-it-didn't-start joins after the location (same cell, no new column; cleaned server-side, rendered via
+    // textContent).
+    var locText = locs.join(" · ");
+    if (s.reason) locText += " · " + s.reason;
+    loc.textContent = locText;
     tr.appendChild(loc);
     if (isIssueNum(s.num)) {
       var open = function () { location.hash = "#/issue/" + s.num; };

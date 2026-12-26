@@ -192,13 +192,22 @@ export const writeStaleLease = (root: string): void => {
   writeLease(runLockPath(root), { pid: 99999, host: hostname(), procStart: "nope", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() });
 };
 
-/** 场景的磁盘夹具：在跑交付（gate 阶段）、队列快照（今天写，不 stale）、今天的用量一行、未过期的限额。 / The scenario's on-disk fixtures: one running delivery (gate phase), a queue snapshot (written now, not stale), one usage line from today, an unexpired limit. */
+/** 场景的磁盘夹具：在跑交付（gate 阶段）、队列快照（今天写，不 stale；#1109 起在跑行带标题、跳过行带 blockers 原因）、今天的用量一行、未过期的限额。 / The scenario's on-disk fixtures: one running delivery (gate phase), a queue snapshot (written now, not stale; since #1109 the running row carries a title and the skipped row a blockers reason), one usage line from today, an unexpired limit. */
 export const writeScenarioFiles = (root: string): void => {
   saveDeliveryState(root, {
     repo: root, issue: "258", delivery: "258-20261129040735", attempt: 2, attempts: 2,
     phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
   });
-  writeQueueSnapshot(root, { at: new Date().toISOString(), tickets: [{ issue: ISSUE, state: "scheduled" }, { issue: "1009", state: "scheduled" }] });
+  // 在跑 258 和上面的在跑交付同号（议题页的标题回退落到同一行）；跳过 1101 等的是 #1100——议题页跳过行在位置后显示「在等 #1100 关闭」，与总览队列面板同一行同一份文案。 / Running 258 shares the number with the running delivery above (the issues page's title fallback lands on the same row); skipped 1101 waits on #1100 — the issues page shows "waiting on #1100 to close" after the location, the same copy as the overview queue panel's row.
+  writeQueueSnapshot(root, {
+    at: new Date().toISOString(),
+    tickets: [
+      { issue: ISSUE, state: "scheduled" },
+      { issue: "1009", state: "scheduled" },
+      { issue: "258", state: "running", title: "队列快照的标题贯通到议题页" },
+      { issue: "1101", state: "skipped", reason: { kind: "blockers", issues: ["#1100"] } },
+    ],
+  });
   mkdirSync(join(root, ".sandcastle/logs"), { recursive: true });
   writeFileSync(join(root, ".sandcastle/logs/usage.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), profile: "glm", phase: "implement", input: 120, cacheCreation: 0, cacheRead: 0, output: 0 })}\n`);
   writeFileSync(join(root, ".sandcastle/logs/limits.json"), JSON.stringify({ glm: { until: Date.now() + 60_000 } }));
