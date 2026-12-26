@@ -16,7 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startConsole } from "../src/console/server.ts";
 
 const dirs: string[] = [];
@@ -38,15 +38,23 @@ const delId = (issue: string, ms: number): string =>
   `${issue}-${new Date(ms).toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}`;
 
 /** 90 天夹具：100 个议题，每个 10 次合并（merges.jsonl）+ 10 份交付历史（deliveries/<issue>/）+ 50 行
- * 失败事件（events.jsonl，多数挂门槛并带交付号），合计 1000 合并、1000 交付、5000 事件。 / The 90-day
- * fixtures: 100 issues, each with 10 merges (merges.jsonl) + 10 delivery histories (deliveries/<issue>/)
- * + 50 failure rows (events.jsonl, most gate-phase with a delivery id), 1000 merges, 1000 deliveries and
- * 5000 events in total. */
-const seed90Days = (root: string): void => {
+ * 失败事件（events.jsonl，多数挂门槛并带交付号），合计 1000 合并、1000 交付、5000 事件。nowMs 是
+ * 基准时刻，默认取当下。 / The 90-day fixtures: 100 issues, each with 10 merges (merges.jsonl) + 10 delivery
+ * histories (deliveries/<issue>/) + 50 failure rows (events.jsonl, most gate-phase with a delivery id), 1000
+ * merges, 1000 deliveries and 5000 events in total. nowMs is the base moment, defaulting to now. */
+const seed90Days = (root: string, nowMs: number = Date.now()): void => {
   const logDir = join(root, ".sandcastle", "logs");
   const delDir = join(logDir, "deliveries");
   mkdirSync(delDir, { recursive: true });
-  const now = Date.now();
+  // 基准钉在本地当天 12:00（#1141）：最早一次合并在 89 天前的 12:00，它的失败事件最多再早 70 分钟，
+  // 仍落在同一天；直接用 Date.now() 时本地 0 点到 1 点之间跑，最早一天的事件会跨到 90 天窗口之前的
+  // 那一天被截掉（5000 变 4600）。 / Anchor the base at local noon of the current day (#1141): the earliest
+  // merge sits at noon 89 days back and its failure events run at most 70 minutes earlier, still the same day;
+  // with a raw Date.now() a run between local 00:00 and 01:00 pushes the earliest day's events onto the day
+  // before the 90-day window starts and 400 of them get cut (5000 → 4600).
+  const base = new Date(nowMs);
+  base.setHours(12, 0, 0, 0);
+  const now = base.getTime();
   const merges: string[] = [];
   const events: string[] = [];
   for (let i = 0; i < 100; i++) {
@@ -111,5 +119,38 @@ describe("趋势页出图测量（#1034 验收标准 2）", () => {
     expect(data.daily.reduce((n, d) => n + d.failures, 0)).toBe(5000);
     // 验收线：1 秒内。 / The acceptance line: within one second.
     expect(elapsed).toBeLessThan(1000);
+  });
+
+  // #1141：本地 0 点到 1 点之间跑时，夹具最早一天的失败事件（比合并早 30～70 分钟）会跨到 90 天窗口
+  // 之前的那一天被截掉（5000 变 4600）。只 fake Date 把系统时间钉在本地 00:30 复现这个场景，
+  // performance.now() 不受影响。 / #1141: between local 00:00 and 01:00 the fixture's earliest day's failure
+  // events (30–70 minutes before their merge) spill onto the day before the 90-day window starts and get cut
+  // (5000 → 4600). Only Date is faked to pin the system time at local 00:30 to reproduce that; performance.now()
+  // is untouched.
+  it("系统时间在本地 00:30 时 failures 合计仍是 5000", async () => {
+    const t = new Date();
+    t.setHours(0, 30, 0, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t);
+    try {
+      const root = tempDir();
+      seed90Days(root, t.getTime());
+      const c = await startConsole({ root, port: 0, now: () => t.getTime() });
+      servers.push(c);
+      const cookie = await cookieFor(c);
+      const res = await fetch(`http://127.0.0.1:${c.port}/api/trends?days=90`, { headers: { cookie } });
+      expect(res.status).toBe(200);
+      const data = JSON.parse(await res.text()) as { days: number; cards: unknown[]; daily: { merged: number; failures: number }[] };
+      // 断言与上一用例同口径：恰 90 个每日点、四张卡、1000 合并、5000 失败——一天都不许被窗口截掉。
+      // / Same counts as the case above: exactly 90 daily points, four cards, 1000 merges and 5000 failures —
+      // not a single day cut off by the window.
+      expect(data.days).toBe(90);
+      expect(data.daily).toHaveLength(90);
+      expect(data.cards).toHaveLength(4);
+      expect(data.daily.reduce((n, d) => n + d.merged, 0)).toBe(1000);
+      expect(data.daily.reduce((n, d) => n + d.failures, 0)).toBe(5000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
