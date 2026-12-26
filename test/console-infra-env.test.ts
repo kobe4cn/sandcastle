@@ -463,6 +463,47 @@ describe("collectInfraEnv", () => {
     expect(out.unknown.reason).toContain("超时");
     expect(out.unknown.reason.startsWith("podman 不可用：")).toBe(true);
   });
+
+  it("#1130 容忍 inspect 竞态：批量 inspect 报 no such container → 退回逐个，报这个错的 id 跳过、其余容器照常列出", async () => {
+    const root = tempDir();
+    const calls: string[][] = [];
+    const line = (id: string): string => `/sandcastle-${id}|running|2026-12-26T01:00:00.000Z|${join(root, ".git")},`;
+    // 批量（多个 id）报 no such container；退回逐个时 a2 报同一个错、a1 / a3 正常——a2 是 ps 和 inspect 之间
+    // 被删掉的容器，只跳过它。 / The batch (several ids) reports no such container; per-id, a2 reports it again
+    // while a1 / a3 answer normally — a2 is the container removed between ps and inspect, and only it is skipped.
+    const podman: Podman = async (args) => {
+      calls.push(args);
+      if (args[0] === "ps" && args.includes("name=^sandcastle-")) return "a1\na2\na3\n";
+      if (args[0] === "ps") return "null";
+      if (args[0] === "inspect") {
+        if (args.length > 4) throw new Error("Error: no such container a2");
+        if (args.includes("a2")) throw new Error("Error: no such container a2");
+        return line(args[3] ?? "");
+      }
+      throw new Error(`unexpected podman ${args.join(" ")}`);
+    };
+    const out = (await collectInfraEnv({ root, backend: "podman", podman, running: [], redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 })) as { sandboxes: { name: string }[] };
+    expect(out.sandboxes.map((r) => r.name)).toEqual(["sandcastle-a1", "sandcastle-a3"]);
+    // 一次批量 + 三个逐个 = 4 次 inspect（退回是为了找出缺的是哪个 id——批量失败时 stdout 被丢，猜不出来）。 / One batched + three per-id = 4 inspects (the fallback has to find the missing id — a failed batch drops its stdout, so it can't be guessed).
+    expect(calls.filter((a) => a[0] === "inspect").length).toBe(4);
+  });
+
+  it("#1130 逐个 inspect 遇到其他错误（拿不准是不是 no such container）→ 仍整块 unknown（fail-closed 不变）", async () => {
+    const root = tempDir();
+    const podman: Podman = async (args) => {
+      if (args[0] === "ps" && args.includes("name=^sandcastle-")) return "a1\na2\n";
+      if (args[0] === "ps") return "null";
+      if (args[0] === "inspect") {
+        if (args.length > 4) throw new Error("Error: no such container a2");
+        if (args.includes("a2")) throw new Error("podman inspect 失败：断了");
+        return `/sandcastle-a1|running|2026-12-26T01:00:00.000Z|${join(root, ".git")},`;
+      }
+      throw new Error(`unexpected podman ${args.join(" ")}`);
+    };
+    const out = (await collectInfraEnv({ root, backend: "podman", podman, running: [], redact: consoleRedactor(root), leaseValid: true, now: 1_700_000_000_000 })) as { unknown?: { reason: string } };
+    expect(out.unknown?.reason).toContain("podman");
+    expect(out).not.toHaveProperty("sandboxes");
+  });
 });
 
 describe("GET /api/infra 路由", () => {
@@ -510,6 +551,63 @@ describe("GET /api/infra 路由", () => {
     const nonce = await nonceOf(c, cookie);
     expect((await rawApi(c.port, "/api/infra", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce })).status).toBe(405);
     expect((await rawApi(c.port, "/api/infra", {})).status).toBe(401);
+  });
+
+  it("#1130：缓存过期后两个并发请求合并成一轮 podman（只多一轮 3 次，两个响应 byte 级一致）", async () => {
+    const root = tempDir();
+    const calls: string[][] = [];
+    // parkNext 让下一轮的第一个调用挂住（测试手动放行）：给第二个请求留出「进行中的一轮」可合并的窗口。 / parkNext parks the next round's first call (the test releases it by hand): the window for a second request to join the round in flight.
+    const parkNext = { on: false };
+    let release: (() => void) | undefined;
+    const podman: Podman = async (args) => {
+      calls.push(args);
+      if (parkNext.on) {
+        parkNext.on = false;
+        await new Promise<void>((r) => (release = r));
+      }
+      if (args[0] === "ps" && args.includes("name=^sandcastle-")) return "a1\n";
+      if (args[0] === "ps") return "null";
+      if (args[0] === "inspect") return `/sandcastle-1121-3|running|2026-12-26T01:00:00.000Z|${join(root, ".sandcastle/worktrees/sandcastle-issue-1121")},`;
+      throw new Error(`unexpected podman ${args.join(" ")}`);
+    };
+    let clock = 1_700_000_000_000;
+    const c = await started({ root, now: () => clock, infra: { backend: "podman", podman } });
+    const cookie = await cookieFor(c);
+    await rawApi(c.port, "/api/infra", { cookie });
+    const afterFirst = calls.length;
+    clock += 10_001;
+    parkNext.on = true;
+    const both = Promise.all([rawApi(c.port, "/api/infra", { cookie }), rawApi(c.port, "/api/infra", { cookie })]);
+    // 第二个请求到达时轮还挂着（release 没调）——合并进 inflight 是它唯一的出路，起不了第二轮。 / The second
+    // request arrives while the round is parked (release uncalled) — joining the inflight round is its only way
+    // forward, a second round cannot start.
+    for (let i = 0; i < 200 && typeof release !== "function"; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(typeof release).toBe("function");
+    expect(calls.length).toBe(afterFirst + 1);
+    // 再给第二个请求一点到达时间（loopback 上毫秒级），然后放行这一轮。 / A little more time for the second request to arrive (loopback is millisecond-scale), then the round goes.
+    await new Promise((r) => setTimeout(r, 50));
+    release?.();
+    const [r1, r2] = await both;
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r1.body).toBe(r2.body);
+    expect(calls.length).toBe(afterFirst + 3);
+  });
+
+  it("#1130：失败（unknown）不写缓存——拨过 10 秒的下一次请求重新调 podman，不回缓存的 unknown", async () => {
+    const root = tempDir();
+    const { podman, calls } = stubPodman({ fail: "ps" });
+    let clock = 1_700_000_000_000;
+    const c = await started({ root, now: () => clock, infra: { backend: "podman", podman } });
+    const cookie = await cookieFor(c);
+    const r1 = await rawApi(c.port, "/api/infra", { cookie });
+    expect((JSON.parse(r1.body) as { unknown?: unknown }).unknown).toBeTruthy();
+    const afterFirst = calls.length;
+    clock += 10_001;
+    const r2 = await rawApi(c.port, "/api/infra", { cookie });
+    expect((JSON.parse(r2.body) as { unknown?: unknown }).unknown).toBeTruthy();
+    // 失败轮只 1 次调用（ps 就断了）；重新查说明没吃缓存的 unknown。 / A failed round makes 1 call (ps breaks first); the re-pull proves the cached unknown wasn't served.
+    expect(calls.length).toBe(afterFirst + 1);
   });
 
   it("#1122：路由把 run.lock 的租约有效性传进遗留判断——新鲜租约不标服务遗留，死租约标；沙箱按在跑议题集合标、遗留 worktree 照列", async () => {

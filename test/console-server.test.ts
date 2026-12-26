@@ -804,6 +804,36 @@ describe("startConsole", () => {
     expect(page).toContain("setInterval(tickAgo, 1000)");
   });
 
+  it("状态条限额恢复时间短格式（#1130）：fmtShort 当天 HH:MM、跨天 MM/DD HH:MM、非法 —；完整 ISO 放 title，不再原样拼接进文本", () => {
+    const page = consolePage();
+    // 把 pad2 / fmtT / fmtShort 抠出来执行（自包含纯函数，不碰 DOM、不调 label）。 / Lift pad2 / fmtT /
+    // fmtShort out of the page and run them (self-contained pure functions, no DOM, no label).
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const fns = new Function(grab("pad2") + grab("fmtT") + grab("fmtShort") + "return { fmtShort: fmtShort };")() as { fmtShort(t: string, now: number): string };
+    // 当天只出 HH:MM，跨天补 MM/DD，秒非零照 fmtT 带上；解析不了给 —。 / The same day reads HH:MM only,
+    // another day adds MM/DD, nonzero seconds keep fmtT's suffix; unparseable reads —.
+    const now = new Date(2026, 11, 26, 20, 3, 0).getTime();
+    expect(fns.fmtShort(new Date(2026, 11, 26, 20, 3, 0).toISOString(), now)).toBe("20:03");
+    expect(fns.fmtShort(new Date(2026, 11, 26, 7, 3, 14).toISOString(), now)).toBe("07:03:14");
+    expect(fns.fmtShort(new Date(2026, 11, 27, 8, 3, 0).toISOString(), now)).toBe("12/27 08:03");
+    expect(fns.fmtShort(new Date(2027, 0, 2, 9, 5, 0).toISOString(), now)).toBe("01/02 09:05");
+    expect(fns.fmtShort("not a time", now)).toBe("—");
+    // renderStrip 不再把 ISO 原文拼进文本，改成 fmtShort；完整 ISO 进 title，没有限额时清掉 title。 / renderStrip
+    // stops concatenating the raw ISO into the text for fmtShort; the full ISO rides title, and no-limit clears it.
+    const strip = page.slice(page.indexOf("function renderStrip"), page.indexOf("function tickAgo"));
+    expect(strip).toContain('fmtShort(first.until, Date.now())');
+    expect(strip).toContain('ls.setAttribute("title", first.until);');
+    expect(strip).toContain('ls.removeAttribute("title");');
+    expect(strip).not.toContain('" " + first.until');
+    // 执行槽位的限额原因行同格式，两处一致（#1130）。 / The slots' limit reason line formats the same way, both places consistent (#1130).
+    expect(page).toContain('INFRA.rLimit.split("{t}").join(fmtShort(reason.until, Date.now()))');
+    expect(page).not.toContain('INFRA.rLimit.split("{t}").join(fmtT(reason.until))');
+  });
+
   it("四块面板（运行、待办、队列、用量 / 限额）都迁进了总览区块（#1005 验收标准 1）", () => {
     const page = consolePage();
     const overviewStart = page.indexOf('id="route-overview"');
