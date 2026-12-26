@@ -112,6 +112,26 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 
 草稿和带 `sandcastle:no-accept` 标签的 PR 会跳过。各项字段见 [docs/config.zh-CN.md](docs/config.zh-CN.md) 的 `prAcceptance` 一行。
 
+## 控制台
+
+`sandpipe ui` 起一个只监听 127.0.0.1 的本机控制台，用来看流水线、做操作。下面的截图用的是内置演示数据。
+
+**总览**：「需要你处理」收件箱按级别和等待时长排序，每行一个下一步按钮；另有运行状态、队列、用量与限额。
+
+![总览](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/overview.zh.png)
+
+**议题详情**：每个阶段的每次尝试排在一条时间线上（失败的用红色斜纹），附日志和管理操作。
+
+![议题详情](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/issue.zh.png)
+
+**依赖图**：阻塞关系和父子关系的 SVG 图，有环时用琥珀色虚线框标出。
+
+![依赖图](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.zh.png)
+
+**趋势**：7 / 30 / 90 天的合并 PR 数、中位周期、首次过门槛率、人工介入次数，以及按周的失败原因。
+
+![趋势](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.zh.png)
+
 ## 安全
 
 上面的沙箱运行策略只是安全模型的一层。模型里写清了保护什么（凭据、宿主机仓库的写权限、其他议题的代码和数据库）、假设哪些攻击者（恶意议题内容、被注入的依赖、被诱导的 agent）、每条边界靠什么机制和配置项保证、现在怎么验证——同样重要的是明确**不**承诺什么：Podman 沙箱下所有议题共用同一个宿主内核和运行用户，强多租户、容器逃逸、内核漏洞、侧信道都不在范围内；ECS Fargate 沙箱则每个议题一个任务、独立内核，边界见安全模型的 [「ECS 沙箱」一节](docs/security.zh-CN.md#ecs-沙箱)，手册在 [docs/ecs-sandbox.zh-CN.md](docs/ecs-sandbox.zh-CN.md)。见 [docs/security.zh-CN.md](docs/security.zh-CN.md)。
