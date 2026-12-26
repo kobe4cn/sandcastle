@@ -135,7 +135,7 @@ import { redactKnown, redactingForge, redactingNotifier, registerSecret, setReda
 import { knownSecrets } from "./report-scan.ts";
 import { hostHead, parseReviewed, type ReviewedState, resumeDecision, reviewedComment } from "./resume-state.ts";
 import {
-  applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, listCurrentDeliveries, newDeliveryId,
+  abandonClosedDeliveries, applyRequest, crashIf, deliveryDecision, deliveryEndComment, deliveryStartComment, endedLocal, listCurrentDeliveries, newDeliveryId,
   parseDeliveries, prDecision, readDeliveryState, saveDeliveryState, type DeliveryOutcome, type DeliveryState,
 } from "./delivery-state.ts";
 import { copyBrowserDir, readRegularFile, SHOT_NAME } from "./browser-copy.ts";
@@ -1599,6 +1599,9 @@ function clearClosedIssueLabels() {
  * sandcastle:* 状态标签都留着。每次调度开头清一次：
  * - 已关闭议题上的 prepped / pr-open / stuck / waiting-main 去掉（decided 等人事后确认、flaky 是分类，不动）——
  *   这一段查六个标签、费限额，节流成每 30 分钟一次（#867，schedule() 按 sweepDue 传 sweepLabels）；
+ * - 已关闭议题的遗留交付记录（phase 不是 ended、不在 running 表）标成 ended / abandoned（#1136 决定 1、3）——
+ *   与标签清扫放在同一节流下（decided 评论选项 A），每条候选记录多一次 issueState 查询（每轮缓存），不另起
+ *   全量 API 调用；
  * - `sandcastle/issue-<n>` 只在议题已关闭、且这个分支有已合并的 PR 时删：远端分支、本地 worktree、本地分支。
  *   worktree 有未提交改动时 git 拒绝删除，留着并警告。没合并就关掉的议题（不做了）分支留着，里面的提交可能还有人要看。
  *   这一段只用 git、issueState、findPr，不节流，每轮照跑。
@@ -1610,6 +1613,9 @@ function clearClosedIssueLabels() {
  * - prepped / pr-open / stuck / waiting-main are removed from closed tickets (decided awaits after-the-fact human
  *   confirmation and flaky is a classification, both untouched) — this part queries six labels and spends quota,
  *   throttled to once per 30 minutes (#867; schedule() passes sweepLabels per sweepDue);
+ * - leftover delivery records of closed tickets (phase not ended, not in the running table) are marked
+ *   ended / abandoned (#1136's decisions 1 and 3) — throttled with the label sweep (decided comment, option A), one
+ *   cached issueState lookup per candidate record, no extra whole-repo API call;
  * - `sandcastle/issue-<n>` is deleted only when the ticket is closed and the branch has a merged PR: the remote branch,
  *   the local worktree, the local branch. With uncommitted changes in the worktree git refuses the deletion — it stays
  *   with a warning. Branches of tickets closed without merging (work dropped) stay; their commits may still matter to
@@ -1619,7 +1625,17 @@ function clearClosedIssueLabels() {
 async function cleanupClosedIssues(sweepLabels: boolean) {
   // sweepLabels 为 false 时跳过标签查询，下面的分支 / worktree 清理照跑（#867）。
   // With sweepLabels false the label queries are skipped while the branch / worktree cleanup below still runs (#867).
-  if (sweepLabels) clearClosedIssueLabels();
+  if (sweepLabels) {
+    clearClosedIssueLabels();
+    // 已关闭议题的遗留交付记录收尾（#1136 决定 1、3）：与标签清扫同一节流（decided 评论选项 A），不在 running
+    // 表里的才动，本进程正在跑的交付不受影响。
+    // Leftover delivery records of closed tickets (#1136's decisions 1 and 3): throttled with the label sweep
+    // (decided comment, option A), only records outside the running table are touched — this process's own
+    // deliveries are unaffected.
+    for (const n of abandonClosedDeliveries(process.cwd(), new Set(running.keys()), (issue) => issueState(Number(issue)) === "closed")) {
+      console.log(t(`🧹 已关闭的议题 #${n} 的交付记录标为结束（遗留）`, `🧹 Closed issue #${n}: delivery record marked ended (leftover)`));
+    }
+  }
 
   const branchOf = /^sandcastle\/issue-(\d+)$/;
   const remote = await gitRemote(["ls-remote", "--heads", REMOTE, "sandcastle/issue-*"]);
