@@ -56,6 +56,25 @@ export function runningDeliveries(root: string, redact?: (s: string) => string):
     });
 }
 
+/** 判遗留的门槛：交付记录的开始时间距今超过这么久才判（24 小时，#1136 决定 2）。 / The leftover threshold: a delivery record counts as leftover only once its start time is past this far back (24 hours, #1136's decision 2). */
+const STALE_AFTER_MS = 24 * 3600_000;
+
+/**
+ * 遗留的交付记录（#1136 决定 2，#1138）：控制器不在线（leaseOk 为假——offline，或没有租约）、开始时间能解析出
+ * （老格式交付 ID 得 null 的不判）且距今超过 24 小时。控制器在线（含其他机器上的有效租约）时以记录为准照旧
+ * 算在跑，收尾由控制器自己负责（#1137）。startedAt 是 isoAt 给的合法 ISO，Date.parse 解析不出时比较得 NaN、
+ * 按「不超时」落回不判遗留。
+ * A leftover delivery record (#1136's decision 2, #1138): the controller is down (leaseOk false — offline, or no
+ * lease), the start time parses (an old-format delivery id giving null never judges) and it is over 24 hours old.
+ * While the controller is up (a valid lease on another machine included) the record rules and still counts as
+ * running; wrapping it up is the controller's own job (#1137). startedAt is the valid ISO isoAt returns — an
+ * unparseable one makes the comparison NaN, which falls back to not judging.
+ */
+export function isStaleRecord(r: RunningDelivery, nowMs: number, leaseOk: boolean): boolean {
+  if (leaseOk || r.startedAt === null) return false;
+  return nowMs - Date.parse(r.startedAt) > STALE_AFTER_MS;
+}
+
 /**
  * 14 位 UTC `yyyymmddHHMMss` 转 ISO；缺、位数不对或日期不存在（如 13 月）返回 null。
  * Turns a 14-digit UTC `yyyymmddHHMMss` into ISO; null when missing, the wrong shape, or not a real date (month 13).

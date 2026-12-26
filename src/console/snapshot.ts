@@ -10,7 +10,7 @@ import { runLockPath } from "../lifecycle.ts";
 import { levelOf, readNotifyState } from "../notify-policy.ts";
 import { infraView, type InfraView } from "./infra-slots.ts";
 import { clipText, sanitizeText } from "./redact.ts";
-import { runningDeliveries, type RunningDelivery } from "./run-panel.ts";
+import { isStaleRecord, runningDeliveries, type RunningDelivery } from "./run-panel.ts";
 import { readLimitsPanel, readUsagePanel, type LimitRow, type UsageRow } from "./usage-panel.ts";
 import { queuePanel, type QueuePanel } from "./queue-panel.ts";
 import type { TodoState } from "./todo-panel.ts";
@@ -28,12 +28,14 @@ export type ConsoleAlert = {
   text: string;
 };
 
-/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付，加用量、限额和队列三张面板、运行环境页的执行槽位视图（#1113），以及待办、依赖两块面板的缓存（没建面板时不带 todo / deps 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, plus the usage, limits and queue panels, the infra page's execution-slots view (#1113) and the to-do / deps panels' caches (no todo / deps key without a panel); every text field still goes through redaction before reaching the page. */
+/** 一次快照：判定时刻、控制进程状态、读到的租约（没有或读不出为 null）、在跑的交付、遗留的交付记录（#1138），加用量、限额和队列三张面板、运行环境页的执行槽位视图（#1113），以及待办、依赖两块面板的缓存（没建面板时不带 todo / deps 键）；每个文本字段进页面之前还要过脱敏。 / One snapshot: when it was taken, the controller state, the lease read (null when missing or unreadable), the running deliveries, the leftover delivery records (#1138), plus the usage, limits and queue panels, the infra page's execution-slots view (#1113) and the to-do / deps panels' caches (no todo / deps key without a panel); every text field still goes through redaction before reaching the page. */
 export type ConsoleSnapshot = {
   at: string;
   controller: ControllerState;
   lease: { pid: number; host: string; startedAt: string; heartbeatAt: string } | null;
   running: RunningDelivery[];
+  /** 遗留的交付记录（#1138，isStaleRecord 判）：控制器不在线且开始时间超过 24 小时的不再算在跑，单独带出去画「上次记录 · 控制器不在线」；控制器在线时恒为空。 / Leftover delivery records (#1138, judged by isStaleRecord): the controller down and the start time past 24 hours no longer count as running; they ride along separately to draw as "last record · controller offline". Always empty while the controller is up. */
+  stale: RunningDelivery[];
   /** 用量面板：今天和最近 7 个本地日，按档案 + 阶段汇总的 token（读不到为空）。 / The usage panel: today and the last 7 local days, tokens summed per profile + phase (empty when unreadable). */
   usage: { today: UsageRow[]; week: UsageRow[] };
   /** 限额面板：每个撞了限额的档案与恢复 / 记录时间（没有为空）。 / The limits panel: each profile that hit a limit with its reset / record times (empty when none). */
@@ -54,12 +56,14 @@ export type ConsoleSnapshot = {
 /**
  * 读一次 run.lock 租约出快照（deps 注入探测与时刻，测试用）。判定照 ops.ts 的 summarize 口径：
  * 没有文件、解析不出或租约失效（同机 pid 死了 / 被复用）算 offline，有效且同机算 online，有效但不同机算 otherHost。
- * 在跑的交付由 run-panel 填（redact 透传给它，gateTail 每行在序列化前脱敏）。webBase 是队列面板拼 issue 链接用的
+ * 在跑的交付由 run-panel 填（redact 透传给它，gateTail 每行在序列化前脱敏）；控制器不在线且超过 24 小时的
+ * 记录挪进 stale（#1138），不算在跑。webBase 是队列面板拼 issue 链接用的
  * 平台地址前缀（server 启动时算一次），不传时队列行只有议题号。
  * Reads the run.lock lease once into a snapshot (deps injects the probes and the clock, for tests). The judgment
  * follows summarize's rules in ops.ts: a missing file, an unparseable one or an invalid lease (a dead or reused pid
  * on this machine) is offline, valid on this machine is online, valid from another machine is otherHost. The running
- * deliveries come from run-panel (redact passes through, so gateTail is redacted line by line before serialization).
+ * deliveries come from run-panel (redact passes through, so gateTail is redacted line by line before serialization);
+ * records over 24 hours old with the controller down move into stale (#1138) and stop counting as running.
  * webBase is the platform URL prefix the queue panel builds issue links with (computed once at server startup);
  * without it the queue rows show bare numbers — redact rides along into the queue panel, so row titles (#1109) are
  * cleaned server-side like the to-do titles. maxParallel is the project's configured parallelism, passed through
@@ -86,13 +90,28 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   const queue = queuePanel(root, now, webBase, redact);
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
-  const running = runningDeliveries(root, redact);
   const alerts = recentAlerts(root, redact);
   const controller: ControllerState = !lease || !leaseValid(lease, deps) ? "offline" : sameMachine(lease, deps) ? "online" : "otherHost";
-  // 运行环境页（#1113）的执行槽位视图：格子数与空槽原因在快照里一次算好，页面只画。 / The infra page's (#1113)
-  // execution-slots view: the slot count and the why-empty reason are computed once here, the page only draws.
+  // 在跑与遗留分开（#1138，isStaleRecord）：控制器不在线且开始时间超过 24 小时的记录不再算在跑；其他机器上的
+  // 有效租约（otherHost）算在线、记录照旧为准（收尾由控制器自己负责，#1137）。live 的进 running（状态条、议题页、
+  // 执行槽位、依赖图读的都是它），遗留的单独进 stale 给运行环境页画灰格子。
+  // / Running and leftover split (#1138, isStaleRecord): a record with the controller down and a start time past 24
+  // hours no longer counts as running; a valid lease on another machine (otherHost) counts as up and the record
+  // still rules (wrapping it up is the controller's own job, #1137). Live ones go into running (what the status
+  // strip, issue page, execution slots and deps graph all read), leftover ones into stale for the infra page's gray
+  // cells.
+  const running: RunningDelivery[] = [];
+  const stale: RunningDelivery[] = [];
+  const leaseOk = controller !== "offline";
+  for (const r of runningDeliveries(root, redact)) {
+    if (isStaleRecord(r, now.getTime(), leaseOk)) stale.push(r);
+    else running.push(r);
+  }
+  // 运行环境页（#1113）的执行槽位视图：格子数与空槽原因在快照里一次算好，页面只画（在跑只数 live，遗留不算占格）。
+  // / The infra page's (#1113) execution-slots view: the slot count and the why-empty reason are computed once here,
+  // the page only draws (running counts live ones only — leftover records occupy no slot).
   const infra = infraView({ controller, limits, queue, maxParallel, running });
-  return { at, controller, lease: view ?? null, running, usage, limits, queue, maxParallel, alerts, infra };
+  return { at, controller, lease: view ?? null, running, stale, usage, limits, queue, maxParallel, alerts, infra };
 }
 
 /**

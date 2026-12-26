@@ -500,6 +500,9 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .card ul.slots { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px; margin:0; padding:0; list-style:none; }
 .slot { display:flex; flex-direction:column; gap:6px; min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; }
 .slot-busy { background:var(--surface-2); }
+/* 遗留记录格子（#1138）灰字，不加 surface-2 底色——不是在跑，只是上次的记录。 / A leftover-record cell (#1138)
+   in muted gray, no surface-2 fill — not running, only the last record. */
+.slot-stale { color:var(--muted); }
 /* 空格子：虚线边框加 muted——和「空闲」文字一起，状态不只靠颜色传达。 / An empty cell: a dashed border plus
    muted — alongside the "idle" text, the state never rides color alone. */
 .slot-empty { border-style:dashed; color:var(--muted); }

@@ -235,6 +235,48 @@ describe("控制台场景走通 e2e（#1009）", () => {
     expect(snap.infra.reason).toEqual({ kind: "limit", until: expect.any(String) });
   });
 
+  it("遗留交付记录整个场景（#1138 验收标准 1）：控制器不在线且 #258 的记录超过 24 小时——快照 running 为空、stale 单独带它，/api/infra 的 running 为 0，页面带 if-stale 骨架与中英文案；控制器在线时同一条记录照旧在跑", async () => {
+    // —— 不在线场景：过期租约（pid 99999）+ 共享场景的 #258（交付时间 2026-11-29，超过 24 小时）。
+    // / The offline scenario: an expired lease (pid 99999) plus the shared scenario's #258 (delivered
+    // 2026-11-29, past 24 hours).
+    const root = tempDir();
+    writeStaleLease(root);
+    writeScenarioFiles(root);
+    const c = await started({ root });
+    const cookie = await cookieFor(c);
+    const snap = await firstFrame(c, cookie);
+    expect(snap.controller).toBe("offline");
+    expect(snap.running).toEqual([]);
+    expect(snap.stale.map((r) => [r.issue, r.phase])).toEqual([["258", "gate"]]);
+    const raw = await rawApi(c.port, "/api/infra", { cookie });
+    expect(raw.status).toBe(200);
+    // 「在跑交付」同样不算它：未知后端只回后端名与个数。 / The "deliveries running" count drops it too: an
+    // unknown backend answers only the backend name and the count.
+    expect((JSON.parse(raw.body) as { backend: string; running: number }).running).toBe(0);
+    const page = await rawApi(c.port, "/", { cookie });
+    expect(page.status).toBe(200);
+    // 页面骨架：if-stale 隐藏文案与中文原文（{n} 是占位符原样出现，替换在客户端画格子时做；页面随服务端语言
+    // 出中文，英文原文在 console-server.test.ts 单独断言）。
+    // / The page skeleton: the if-stale hidden copy with the Chinese original ({n} appears verbatim — the client
+    // swaps it while drawing the cell; the page follows the server's language, the English original is asserted
+    // separately in console-server.test.ts).
+    expect(page.body).toContain('<span id="if-stale" hidden>');
+    expect(page.body).toContain("上次记录 #{n} · 控制器不在线");
+    // —— 在线场景：新鲜租约，同一条 #258 记录照旧算在跑。 / The online scenario: a fresh lease, the very same
+    // #258 record still counts as running.
+    const root2 = tempDir();
+    writeFreshLease(root2);
+    writeScenarioFiles(root2);
+    const c2 = await started({ root: root2 });
+    const cookie2 = await cookieFor(c2);
+    const snap2 = await firstFrame(c2, cookie2);
+    expect(snap2.controller).toBe("online");
+    expect(snap2.running.map((r) => r.issue)).toEqual(["258"]);
+    expect(snap2.stale).toEqual([]);
+    const raw2 = await rawApi(c2.port, "/api/infra", { cookie: cookie2 });
+    expect((JSON.parse(raw2.body) as { running: number }).running).toBe(1);
+  });
+
   it("运行环境页沙箱与服务整个场景（#1114 验收标准 3，#1123）：Podman 下 /api/infra 回两组、对不上在跑交付的沙箱行标遗留、staleWorktrees 列出没在跑的 worktree，页面骨架带卡片与远端提示元素；ECS 下只回后端名与在跑个数、桩 podman 一次都不调", async () => {
     // —— Podman 场景：临时 root 种一条在跑交付（#777）与一个没在跑的 worktree（#258），桩 podman 给两个沙箱
     // （一个对得上在跑交付、一个对不上）与一个 postgres 服务。 / The Podman scenario: one running delivery

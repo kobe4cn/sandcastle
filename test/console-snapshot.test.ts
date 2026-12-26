@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
+import { saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { writeLease } from "../src/lease.ts";
 import { runLockPath } from "../src/lifecycle.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
@@ -32,6 +33,17 @@ const here = (over: { hostname?: () => string; alive?: () => boolean } = {}) => 
   procStart: () => "111",
   machineId: () => undefined,
   now: () => new Date("2026-12-23T08:00:00.000Z"),
+});
+
+/** 一条最小交付状态（只写面板要用的字段，其余按空补齐）。 / One minimal delivery state (only the fields the panels read; the rest pad to empty). */
+const seeded = (root: string, over: Partial<DeliveryState> & Pick<DeliveryState, "issue" | "delivery" | "phase">): DeliveryState => ({
+  repo: root,
+  attempt: 1,
+  phaseResult: "running",
+  attempts: 1,
+  baseSha: "b".repeat(40),
+  headSha: "a".repeat(40),
+  ...over,
 });
 
 describe("consoleSnapshot", () => {
@@ -78,6 +90,34 @@ describe("consoleSnapshot", () => {
     writeLease(runLockPath(root), { pid: 333, host: "here", machineId: "m1", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
     const s = consoleSnapshot(root, { ...here({ hostname: () => "elsewhere" }), machineId: () => "m1" });
     expect(s.controller).toBe("online");
+  });
+
+  // #1138：遗留的交付记录单独放 stale，不再混进 running。
+  // / #1138: leftover delivery records go into stale on their own, no longer mixed into running.
+  it("遗留的交付记录（#1138）：控制器不在线时超过 24 小时的记录从 running 挪进 stale，没超的照旧在 running", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    // 12 的记录是注入时刻的 25 小时前（遗留），13 的是同一小时（在跑）。 / Record 12 is 25 hours before the injected moment (leftover), 13's is the same hour (running).
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261221070000", phase: "gate" }));
+    saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-20261223080000", phase: "implement" }));
+    const s = consoleSnapshot(root, here({ alive: () => false }));
+    expect(s.controller).toBe("offline");
+    expect(s.running.map((r) => r.issue)).toEqual(["13"]);
+    expect(s.stale.map((r) => [r.issue, r.startedAt])).toEqual([["12", "2026-12-21T07:00:00.000Z"]]);
+  });
+
+  it("控制器在线（本机与其他机器的租约都算）时同样的老记录照旧在 running、stale 为空（#1138）", () => {
+    const root = tempDir();
+    writeLease(runLockPath(root), { pid: 333, host: "here", procStart: "111", startedAt: "2026-12-23T07:00:00.000Z", heartbeatAt: "2026-12-23T07:00:30.000Z" });
+    saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261221070000", phase: "gate" }));
+    const other = consoleSnapshot(root, here({ hostname: () => "elsewhere" }));
+    expect(other.controller).toBe("otherHost");
+    expect(other.running.map((r) => r.issue)).toEqual(["12"]);
+    expect(other.stale).toEqual([]);
+    const online = consoleSnapshot(root, here());
+    expect(online.controller).toBe("online");
+    expect(online.running.map((r) => r.issue)).toEqual(["12"]);
+    expect(online.stale).toEqual([]);
   });
 
   it("快照带 usage 和 limits（#684）：usage.jsonl / limits.json 的内容进快照", () => {
