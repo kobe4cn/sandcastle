@@ -104,7 +104,13 @@ const QUEUED_STATES = new Set(["QUEUED", "PENDING", "WAITING", "REQUESTED"]);
 const cleanReason = (s: string): string => clipText(sanitizeText(s.replace(/\s+/g, " ").trim()), CLIP_REASON);
 
 /** 认不出的状态值进原因前先收成短字符串：字符串原样、其余 JSON 化，剥控制字符后截短。 / An unrecognized state value collapses into a short string before entering a reason: strings as-is, everything else JSON'd, control characters stripped, then clipped. */
-const valueText = (v: unknown): string => clipText(sanitizeText(typeof v === "string" ? v : typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)), CLIP_VALUE);
+const valueText = (v: unknown): string => {
+  let s: string;
+  if (typeof v === "string") s = v;
+  else if (typeof v === "object" && v !== null) s = JSON.stringify(v);
+  else s = String(v);
+  return clipText(sanitizeText(s), CLIP_VALUE);
+};
 
 /**
  * 排队检查的 startedAt：缺失、空串、解析不了或零值（0001-01-01T00:00:00Z，Date.parse 是负数）都算「等待未知」回 null。
