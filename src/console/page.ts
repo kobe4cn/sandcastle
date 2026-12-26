@@ -421,8 +421,8 @@ from /api/settings's notify. -->
 <span id="th-dark" hidden>${label("主题：深", "Theme: dark")}</span>
 <span id="h-up" hidden>${label("档案", "Profile")}</span>
 <span id="h-uph" hidden>${label("阶段", "Phase")}</span>
-<span id="h-ut" hidden>${label("今天", "Today")}</span>
-<span id="h-uw" hidden>${label("7 天", "7 days")}</span>
+<span id="h-ut" hidden>${label("今天（token）", "Today (tokens)")}</span>
+<span id="h-uw" hidden>${label("7 天（token）", "7 days (tokens)")}</span>
 <span id="h-lp" hidden>${label("档案", "Profile")}</span>
 <span id="h-lu" hidden>${label("恢复时间", "Reset at")}</span>
 <span id="h-la" hidden>${label("记录时间", "Recorded at")}</span>
@@ -861,6 +861,9 @@ var UNITS = {
   s: label("u-s"),
   d: label("u-d")
 };
+// 页面语言由服务端写进 <html lang>（zh / en），紧凑写法 compactTokens 按它挑单位。 / The page language is
+// written into <html lang> by the server (zh / en); compactTokens picks its units from it.
+var LANG = document.documentElement.lang;
 var BANNER = {
   agoPre: label("b-ago-pre"),
   agoPost: label("b-ago-post"),
@@ -979,6 +982,50 @@ function elapsed(startedAt, at) {
   if (m > 0) return m + "m" + pad2(s % 60) + "s";
   return s + "s";
 }
+// token 数的紧凑写法（#1116）：中文用 万 / 亿、英文用 K / M / B，保留 1 位小数、去掉末尾的 .0；不足一万
+//（英文不足一千）照写原数，0 与取不到照写 0。先按 1 位小数四舍五入、整数部分越过本级上限（中文 1 万、英文
+// 1 千）再升一级（99995000 → 1 亿、999950 → 1M，不显示 10000 万 / 1000K）。自包含：不碰 DOM、不调 label()，
+// 测试把函数源码抠出去执行，所以函数体里不能有顶格的 }。
+// Compact notation for token counts (#1116): 万 / 亿 in Chinese, K / M / B in English, one decimal place with a
+// trailing .0 stripped; below 一万 (a thousand in English) the raw number prints, 0 and missing print as 0. Round
+// to one decimal first and promote once the integer part crosses this level's ceiling (10000 万 in Chinese, 1000
+// in English: 99995000 → 1 亿, 999950 → 1M — never 10000 万 / 1000K). Self-contained: no DOM, no label(); tests
+// lift the function source out and run it, so no top-level } inside the body.
+function compactTokens(n, lang) {
+  if (!(n > 0)) return "0";
+  var zh = lang !== "en";
+  // [单位, 这一级的门槛, 升一级的整数上限]。 / [unit, this level's threshold, the integer ceiling that promotes].
+  var units = zh
+    ? [["万", 10000, 10000], ["亿", 100000000, Infinity]]
+    : [["K", 1000, 1000], ["M", 1000000, 1000], ["B", 1000000000, Infinity]];
+  if (n < units[0][1]) return String(n);
+  // 循环至少跑 i=0（上面挡住了小于最小门槛的数）。 / The loop always runs i=0 (the guard above catches numbers
+  // below the smallest threshold).
+  var name = "";
+  var v = 0;
+  for (var i = 0; i < units.length; i++) {
+    v = n / units[i][1];
+    name = units[i][0];
+    if (Math.round(v) < units[i][2]) break;
+  }
+  var s = (Math.round(v * 10) / 10).toFixed(1);
+  // 去掉末尾的 .0（字符串判断，不用正则：模板串里反斜杠要写两遍）。 / Strip the trailing .0 (string check, no
+  // regex: backslashes double inside the template string).
+  if (s.length > 2 && s.slice(-2) === ".0") s = s.slice(0, s.length - 2);
+  return s + (zh ? " " : "") + name;
+}
+// token 数的千分位（#1116）：完整数放单元格 title；不调 toLocaleString()，理由同 fmtT。 / Thousands separators
+// for token counts (#1116): the full number rides the cell's title; no toLocaleString(), same reason as fmtT.
+function groupTokens(n) {
+  var s = String(n);
+  var out = "";
+  for (var i = 0; i < s.length; i++) {
+    var left = s.length - i;
+    out += s.charAt(i);
+    if (left > 1 && (left - 1) % 3 === 0) out += ",";
+  }
+  return out;
+}
 function tailRow(r) {
   var tr = document.createElement("tr");
   var td = document.createElement("td");
@@ -1063,11 +1110,14 @@ function renderRunning(snap) {
     if (expanded[r.issue]) body.appendChild(tailRow(r));
   });
 }
-function head(table, ids) {
+function head(table, ids, cls) {
   var tr = document.createElement("tr");
-  ids.forEach(function (id) {
+  ids.forEach(function (id, i) {
     var th = document.createElement("th");
     th.textContent = label(id);
+    // cls 可选：按列给 th 加 class（如用量表数字列的 num 右对齐）。 / cls is optional: per-column classes on
+    // the th (e.g. num, right-aligning the usage table's numeric columns).
+    if (cls && cls[i]) th.className = cls[i];
     tr.appendChild(th);
   });
   table.appendChild(tr);
@@ -1078,6 +1128,9 @@ function row(table, cs) {
     var td = document.createElement("td");
     if (c.btn) td.appendChild(opButton(c.btn.text, c.btn.fn));
     else td.textContent = c.text;
+    // title 放完整文本（如用量数字的千分位原数），悬停可见。 / title carries the full text (e.g. the usage
+    // number with separators), visible on hover.
+    if (c.title) td.title = c.title;
     if (c.cls) td.className = c.cls;
     if (c.span) td.colSpan = c.span;
     tr.appendChild(td);
@@ -3771,7 +3824,7 @@ function showTables(snap) {
   var usage = snap.usage || { today: [], week: [] };
   var ut = document.getElementById("usage-table");
   ut.textContent = "";
-  head(ut, ["h-up", "h-uph", "h-ut", "h-uw"]);
+  head(ut, ["h-up", "h-uph", "h-ut", "h-uw"], ["", "", "num", "num"]);
   var merged = [];
   var index = {};
   function pick(list, key) {
@@ -3786,7 +3839,14 @@ function showTables(snap) {
   pick(usage.today, "today");
   if (merged.length === 0) row(ut, [{ text: label("l-none"), span: 4 }]);
   else merged.forEach(function (r) {
-    row(ut, [{ text: r.profile }, { text: r.phase }, { text: String(r.today) }, { text: String(r.week) }]);
+    // token 数按紧凑写法显示，完整数（千分位）放 title 悬停可见（#1116）。 / Token counts show in the compact
+    // form, the full number (with separators) riding title for hover (#1116).
+    row(ut, [
+      { text: r.profile },
+      { text: r.phase },
+      { text: compactTokens(r.today, LANG), title: groupTokens(r.today), cls: "num" },
+      { text: compactTokens(r.week, LANG), title: groupTokens(r.week), cls: "num" }
+    ]);
   });
   var limits = snap.limits || [];
   var lt = document.getElementById("limits-table");

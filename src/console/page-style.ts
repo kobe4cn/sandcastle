@@ -127,6 +127,10 @@ tbody tr.run-row:hover td { background:var(--surface-2); }
    doesn't spill past the card (found in #1087's check). */
 td pre { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r); padding:8px; overflow:auto; max-height:16rem; font:12px/1.5 var(--mono); margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
 td.expired { color:var(--action); }
+/* 用量表的数字列（#1116）：表头与单元格右对齐；等宽数字不用另设，body 已全局 tabular-nums。 / The usage
+   table's numeric columns (#1116): header and cells align right; no extra tabular-nums rule needed, body has it
+   globally. */
+th.num, td.num { text-align:right; }
 
 /* 主区里的操作按钮（行内取消 / 重试 / 恢复、清除限额）。 / Action buttons in the main area (the inline
    cancel / retry / resume and the limits clear). */
