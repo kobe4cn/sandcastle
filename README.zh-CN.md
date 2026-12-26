@@ -168,3 +168,7 @@ ECS Fargate 沙箱下 `pids` 限额不支持，内存 / CPU 由任务的 Fargate
 | `sandpipe --version` | |
 
 GitHub 和 GitLab 都支持。GitLab 上没有 Request changes：reviewer 打回 PR 只认 `/sandcastle` 评论；可信作者是项目成员里 Developer（30）及以上。GitLab 的检查要有项目可用的在线 Runner（项目、群组或共享）才跑得起来：`sandpipe runner setup` 在跑控制进程的机器上围绕 Podman 起一个，doctor 会在查不到在线 Runner 时提醒（说明与 podman.sock 的风险见 docs/config.zh-CN.md 的「已知限制」）。
+
+## 许可证
+
+Apache License 2.0，见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。`sandpipe` 这个名称不随许可证授予商标使用权（Apache-2.0 第 6 条）。

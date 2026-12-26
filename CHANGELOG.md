@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.9.1
+
+- 许可证改为 Apache-2.0：仓库加 LICENSE（Apache License 2.0 原文）与 NOTICE（版权行，并指明 `claude/skills/fill-project-docs/` 改编自 mattpocock/skills、MIT 声明保留在原处）；`package.json` 的 `license` 由 `UNLICENSED` 改为 `Apache-2.0`，`files` 加上 LICENSE 与 NOTICE 一起打进 npm 包；README 中英各加「许可证」一节；发版流水线把 LICENSE 与 NOTICE 一并同步到 releases 仓库。代码与 1.9.0 相同。
+
 ## 1.9.0
 
 - 本版要点：控制台第二期完成（ADR 0020）——收件箱与通知分级去重、议题详情与时间线、依赖图、趋势页、管理操作确认弹窗、不可信文本净化；GitLab 新增 `sandpipe runner setup`（围绕 Podman 起项目级 Runner，已在 gitlab.com 实测）与 doctor 的 Runner 检查（项目、群组、共享 Runner 都算）。详细条目如下。

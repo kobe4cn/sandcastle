@@ -168,3 +168,7 @@ How several people share the work and who merges into `main` is laid out in the 
 | `sandpipe --version` | |
 
 Both GitHub and GitLab are supported. On GitLab there is no Request changes: a reviewer sends a PR back with a `/sandcastle` comment. Trusted authors are project members with Developer (30) or above. GitLab checks need an online runner available to the project (project, group or shared): `sandpipe runner setup` starts one around Podman on the machine running the control process, and `sandpipe doctor` warns when none is online (details, including the podman.sock risk, in the "Known limitations" section of docs/config.md).
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). The `sandpipe` name is not licensed for use as a trademark (Apache-2.0 §6).

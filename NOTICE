@@ -1,0 +1,8 @@
+sandpipe
+Copyright 2026 kobe4cn
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The skill under claude/skills/fill-project-docs/ is adapted from
+mattpocock/skills (https://github.com/mattpocock/skills), distributed under
+the MIT License; its notice is kept in claude/skills/fill-project-docs/NOTICE.

@@ -1,7 +1,7 @@
 {
   "name": "sandpipe",
-  "version": "1.9.0",
-  "license": "UNLICENSED",
+  "version": "1.9.1",
+  "license": "Apache-2.0",
   "publishConfig": {
     "access": "public"
   },
@@ -44,7 +44,9 @@
     "deploy/aws/ecs-sandbox.yaml",
     "README.md",
     "README.zh-CN.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "sandcastle": {
     "releases": "kobe4cn/sandcastle-releases"

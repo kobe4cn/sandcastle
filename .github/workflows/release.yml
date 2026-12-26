@@ -56,7 +56,7 @@ jobs:
           repo=$(node -p 'require("./package.json").sandcastle.releases')
           git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/$repo.git" releases-repo
           mkdir -p releases-repo/docs releases-repo/deploy/aws
-          cp README.md README.zh-CN.md CHANGELOG.md releases-repo/
+          cp README.md README.zh-CN.md CHANGELOG.md LICENSE NOTICE releases-repo/
           cp docs/config.md docs/config.zh-CN.md docs/onboarding-checklist.md docs/onboarding-checklist.zh-CN.md releases-repo/docs/
           cp docs/security.md docs/security.zh-CN.md docs/ecs-sandbox.md docs/ecs-sandbox.zh-CN.md docs/team-guide.md docs/team-guide.zh-CN.md releases-repo/docs/
           cp deploy/aws/ecs-sandbox.yaml releases-repo/deploy/aws/
