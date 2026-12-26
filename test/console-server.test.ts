@@ -357,7 +357,10 @@ describe("startConsole", () => {
   it("非议题沙箱行带容器名（#1122 验收：遗留标记要能对到具体容器）：议题格显示「非议题沙箱 · <容器名>」，名字空时只显示文案", () => {
     const page = consolePage();
     const fn = page.slice(page.indexOf("function renderInfraEnv(data)"), page.indexOf("function show(snap)"));
-    expect(fn).toContain('{ text: typeof r.issue === "number" ? "#" + String(r.issue) : r.name ? INFRA.envNonIssue + " · " + r.name : INFRA.envNonIssue },');
+    expect(fn).toContain('var issueText = INFRA.envNonIssue;');
+    expect(fn).toContain('if (typeof r.issue === "number") issueText = "#" + String(r.issue);');
+    expect(fn).toContain('else if (r.name) issueText = INFRA.envNonIssue + " · " + r.name;');
+    expect(fn).toContain("{ text: issueText },");
     expect(fn).not.toContain("innerHTML");
   });
 

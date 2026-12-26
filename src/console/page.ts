@@ -5568,10 +5568,13 @@ function renderInfraEnv(data) {
   if (boxes.length > 0) {
     head(sbxEl, ["h-ie-issue", "h-ie-status", "h-ie-dur"]);
     boxes.forEach(function (r) {
+      // 非议题沙箱带上容器名（已在服务端截短），遗留与否能对到具体容器。 / A non-issue sandbox carries its
+      // container name (clipped server-side) so the leftover mark maps to a concrete container.
+      var issueText = INFRA.envNonIssue;
+      if (typeof r.issue === "number") issueText = "#" + String(r.issue);
+      else if (r.name) issueText = INFRA.envNonIssue + " · " + r.name;
       row(sbxEl, [
-        // 非议题沙箱带上容器名（已在服务端截短），遗留与否能对到具体容器。 / A non-issue sandbox carries its
-        // container name (clipped server-side) so the leftover mark maps to a concrete container.
-        { text: typeof r.issue === "number" ? "#" + String(r.issue) : r.name ? INFRA.envNonIssue + " · " + r.name : INFRA.envNonIssue },
+        { text: issueText },
         { text: r.status || "—", tag: r.stale === true ? "⚠ " + INFRA.envStale : "" },
         { text: elapsed(r.startedAt, new Date().toISOString()) }
       ]);
