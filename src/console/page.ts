@@ -714,10 +714,11 @@ gate / review / limit / transient / other (§5). -->
 <span id="log-more-n" hidden>${label("↓ 有 {n} 行新输出", "↓ {n} new lines")}</span>
 <span id="log-pruned" hidden>${label("日志已被清理", "Log pruned")}</span>
 <!-- 运行环境页（#1113）「执行槽位」的文案：两种格子状态、阶段与已跑时长前缀、格子数未知注记、四种空槽原因
-（limit 的 {t}、waiting 的 {n} 整串换）与 waiting 原因带去的议题页链接文字。 / The infra page's (#1113)
-execution-slots copy: both slot states, the phase and elapsed prefixes, the unknown-slot-count note, the four
-empty-slot reasons (limit's {t} and waiting's {n} swapped whole) and the waiting reason's link text to the
-issues page. -->
+（limit 的 {t}、waiting 的 {n} 整串换）、waiting 原因带去的议题页链接文字，与遗留记录格子（#1138）的
+「上次记录 #n」（{n} 整串换）。 / The infra page's (#1113) execution-slots copy: both slot states, the phase
+and elapsed prefixes, the unknown-slot-count note, the four empty-slot reasons (limit's {t} and waiting's {n}
+swapped whole), the waiting reason's link text to the issues page, and a leftover-record cell's (#1138) "last
+record #n" ({n} swapped whole). -->
 <span id="if-busy" hidden>${label("运行中", "Running")}</span>
 <span id="if-idle" hidden>${label("空闲", "Idle")}</span>
 <span id="if-phase" hidden>${label("阶段", "Phase")}</span>
@@ -728,6 +729,7 @@ issues page. -->
 <span id="if-r-waiting" hidden>${label("有 {n} 张票在等（冲突 / blocker）", "{n} tickets are waiting (conflicts / blockers)")}</span>
 <span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
 <span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>
+<span id="if-stale" hidden>${label("上次记录 #{n} · 控制器不在线", "Last record #{n} · controller offline")}</span>
 <!-- 「沙箱与服务」（#1121）的文案：状态行两段、未知原因、空状态与远端提示（#1123）、后端名，与两张表的表头。 / The
 sandboxes-and-services (#1121) copy: the status line's two halves, the unknown reason, the empty state and the
 remote note (#1123), the backend names, and both tables' headers. -->
@@ -997,6 +999,8 @@ var INFRA = {
   rWaiting: label("if-r-waiting"),
   rWaitingLink: label("if-r-waiting-link"),
   rIdle: label("if-r-idle"),
+  // 遗留记录格子（#1138）的文案键。 / The copy key for a leftover-record cell (#1138).
+  stale: label("if-stale"),
   // 「沙箱与服务」（#1121）的文案键。 / The copy keys for sandboxes-and-services (#1121).
   envBackend: label("if-env-backend"),
   envRunning: label("if-env-running"),
@@ -5483,23 +5487,53 @@ function infraBusyCell(r, snap, title) {
   }
   return li;
 }
+// 运行环境页（#1138）的一个遗留记录格子：控制器不在线且开始时间超过 24 小时的交付记录——判定在服务端
+// （快照的 stale 字段，isStaleRecord），页面不算 24 小时。灰字一行「上次记录 #n · 控制器不在线」（{n} 换成
+// 议题号，不可信文本只走 textContent），可聚焦（focusRow），点击 / Enter 跳该议题的时间线，行键与占用格子同款。
+// / A leftover-record cell on the infra page (#1138): a delivery record with the controller down and a start time
+// over 24 hours old — the judgment is server-side (the snapshot's stale field, isStaleRecord), the page never
+// computes the 24 hours. One muted-gray line "last record #n · controller offline" ({n} replaced with the issue
+// number, untrusted text only ever through textContent). Focusable (focusRow); click / Enter jumps to that issue's
+// timeline, the row key matching a busy cell's.
+function infraStaleCell(r) {
+  var li = document.createElement("li");
+  li.className = "slot slot-stale";
+  var state = document.createElement("div");
+  state.className = "slot-state";
+  state.appendChild(icon("i-idle"));
+  state.appendChild(document.createTextNode(" " + INFRA.stale.split("{n}").join(String(r.issue))));
+  li.appendChild(state);
+  if (isIssueNum(r.issue)) {
+    var jump = function () {
+      location.hash = "#/issue/" + r.issue;
+    };
+    li.onclick = jump;
+    focusRow(li, jump, "infra:" + r.issue);
+  }
+  return li;
+}
 // 运行环境页（#1113）的执行槽位：格子数按 infra.max（maxParallel 与在跑取大；null 只画在跑的格子并在列表下
-// 注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。空槽的原因整页共用一条（服务端
-// infra-slots.ts 按优先级算好），只在有空槽或一张在跑的都没有时显示；waiting 的那条带去议题页的链接；limit
-// 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天 MM/DD HH:MM，与顶部状态条一致）。每次重画先清空列表和原因行。
+// 注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。#1138 起在跑格子之后画遗留记录格子（快照的
+// stale，判定在服务端），空格子数与空槽判断都把它们的个数扣掉（不小于 0），遗留的不占执行槽位。空槽的原因
+// 整页共用一条（服务端 infra-slots.ts 按优先级算好），只在有空槽或一张在跑的都没有时显示；waiting 的那条带去
+// 议题页的链接；limit 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天 MM/DD HH:MM，与顶部状态条一致）。每次
+// 重画先清空列表和原因行。
 // / The infra page's (#1113) execution slots: the cell count follows infra.max (maxParallel vs running, the
 // larger; null draws only the running cells plus an unknown-max note under the list). An empty cell just says
-// "idle" (its dashed border comes from the styles). The empty slots' reason is one line for the whole page
-// (computed server-side by infra-slots.ts's priority), shown only while an empty cell exists or nothing runs at
-// all; the waiting one carries a link to the issues page; a limit's reset time rides fmtShort (#1130: HH:MM the
-// same day, MM/DD HH:MM across days, matching the status strip). The list and the reason line both clear before
-// every redraw.
+// "idle" (its dashed border comes from the styles). Since #1138 the running cells are followed by the
+// leftover-record cells (the snapshot's stale, judged server-side), and both the empty-cell count and the
+// why-empty judgment subtract them (never below zero) — a leftover record occupies no execution slot. The empty
+// slots' reason is one line for the whole page (computed server-side by infra-slots.ts's priority), shown only
+// while an empty cell exists or nothing runs at all; the waiting one carries a link to the issues page; a limit's
+// reset time rides fmtShort (#1130: HH:MM the same day, MM/DD HH:MM across days, matching the status strip). The
+// list and the reason line both clear before every redraw.
 function renderInfra(snap) {
   var list = document.getElementById("infra-slots");
   var reasonEl = document.getElementById("infra-reason");
   var noteEl = document.getElementById("infra-max-note");
   var infra = snap.infra || { max: null, reason: { kind: "idle" } };
   var running = snap.running || [];
+  var stale = snap.stale || [];
   var max = infra.max;
   var count = max === null ? running.length : Math.max(max, running.length);
   noteEl.hidden = max !== null;
@@ -5512,22 +5546,26 @@ function renderInfra(snap) {
     titles[s.num] = s.title;
   });
   list.textContent = "";
-  for (var i = 0; i < count; i++) {
-    var r = running[i];
-    if (!r) {
-      var empty = document.createElement("li");
-      empty.className = "slot slot-empty";
-      var st = document.createElement("div");
-      st.className = "slot-state";
-      st.appendChild(icon("i-idle"));
-      st.appendChild(document.createTextNode(" " + INFRA.idle));
-      empty.appendChild(st);
-      list.appendChild(empty);
-      continue;
-    }
-    list.appendChild(infraBusyCell(r, snap, titles[String(r.issue)]));
+  var busy = Math.min(count, running.length);
+  for (var i = 0; i < busy; i++) {
+    list.appendChild(infraBusyCell(running[i], snap, titles[String(running[i].issue)]));
   }
-  var hasEmpty = count === 0 || count > running.length;
+  // 遗留记录格子（#1138）：跟在在跑格子后面。 / Leftover-record cells (#1138): they follow the running cells.
+  for (var j = 0; j < stale.length; j++) list.appendChild(infraStaleCell(stale[j]));
+  // 空格子扣掉遗留的个数（不小于 0）：只剩还空着的槽位画「空闲」。 / Empty cells subtract the leftover ones
+  // (never below zero): only the slots still open draw idle.
+  var empties = Math.max(0, count - busy - stale.length);
+  for (var k = 0; k < empties; k++) {
+    var empty = document.createElement("li");
+    empty.className = "slot slot-empty";
+    var st = document.createElement("div");
+    st.className = "slot-state";
+    st.appendChild(icon("i-idle"));
+    st.appendChild(document.createTextNode(" " + INFRA.idle));
+    empty.appendChild(st);
+    list.appendChild(empty);
+  }
+  var hasEmpty = count === 0 || count > busy + stale.length;
   reasonEl.hidden = !hasEmpty;
   if (!hasEmpty) return;
   var reason = infra.reason || { kind: "idle" };

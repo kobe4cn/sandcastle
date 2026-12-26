@@ -334,6 +334,32 @@ describe("startConsole", () => {
     setTermLanguage("zh", {});
   });
 
+  it("执行槽位的遗留记录格子（#1138）：if-stale 中英文案齐、INFRA 带 stale、样式 slot-stale 灰字；renderInfra 画完在跑格子后画 stale，空格子数与空槽判断扣掉遗留个数，遗留判定只在服务端（页面不算 24 小时）", () => {
+    const page = consolePage();
+    expect(page).toContain('<span id="if-stale" hidden>上次记录 #{n} · 控制器不在线</span>');
+    expect(page).toContain('stale: label("if-stale")');
+    expect(consoleStyle()).toContain(".slot-stale { color:var(--muted); }");
+    const fn = page.slice(page.indexOf("function renderInfra(snap)"), page.indexOf("var infraEnvSeq = 0;"));
+    expect(fn.length).toBeGreaterThan(0);
+    // 在跑格子在前、遗留格子（infraStaleCell）随后，空格子按 busy + stale 扣减且不小于 0；空槽判断同口径。
+    // / Running cells first, leftover cells (infraStaleCell) after; empty cells subtract busy + stale, never
+    // below zero; the why-empty judgment takes the same count.
+    expect(fn).toContain("var stale = snap.stale || [];");
+    expect(fn.indexOf("infraStaleCell(stale[j])")).toBeGreaterThan(fn.indexOf("infraBusyCell(running[i]"));
+    expect(fn).toContain("Math.max(0, count - busy - stale.length)");
+    expect(fn).toContain("count === 0 || count > busy + stale.length");
+    // 遗留判定只在服务端：渲染函数自己不解析时刻、不碰 innerHTML（ADR 0018 / 0020）。
+    // / The leftover judgment is server-side only: the render function parses no times and never touches
+    // innerHTML (ADR 0018 / 0020).
+    expect(fn).not.toContain("Date.parse");
+    expect(fn).not.toContain("innerHTML");
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<span id="if-stale" hidden>Last record #{n} · controller offline</span>');
+    setTermLanguage("zh", {});
+  });
+
   it("「沙箱与服务」远端后端提示（#1123）：骨架带 infra-env-remote、if-env-remote 中英文案齐、INFRA 带 envRemote；renderInfraEnv 非 Podman 分支填文案取消 hidden，未知块与 Podman 路径都把它藏回去", () => {
     const page = consolePage();
     // 提示行紧挨空状态（同一张卡片里，状态行之下）。 / The note line sits next to the empty state (same card, under the status line).

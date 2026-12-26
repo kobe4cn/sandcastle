@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { consolePage } from "../src/console/page.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { consoleSnapshot } from "../src/console/snapshot.ts";
-import { gateTail, runningDeliveries } from "../src/console/run-panel.ts";
+import { gateTail, isStaleRecord, runningDeliveries, type RunningDelivery } from "../src/console/run-panel.ts";
 import { DELIVERIES_DIR, saveDeliveryState, type DeliveryState } from "../src/delivery-state.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 
@@ -63,6 +63,31 @@ describe("runningDeliveries", () => {
     saveDeliveryState(root, seeded(root, { issue: "12", delivery: "12-20261130120000", phase: "implement" }));
     saveDeliveryState(root, seeded(root, { issue: "13", delivery: "13-old", phase: "implement" }));
     expect(runningDeliveries(root).map((r) => r.startedAt)).toEqual(["2026-11-30T12:00:00.000Z", null]);
+  });
+});
+
+describe("isStaleRecord", () => {
+  // 一条最小在跑记录：只带判定要用的 startedAt。 / One minimal running record: only the startedAt the judgment reads.
+  const rec = (issue: string, startedAt: string | null): RunningDelivery => ({ issue, delivery: `${issue}-20261221070000`, phase: "gate", startedAt, gateTail: [] });
+  const now = Date.parse("2026-12-23T08:00:00.000Z");
+
+  it("控制器不在线且开始时间超过 24 小时：遗留（#1138）", () => {
+    expect(isStaleRecord(rec("12", "2026-12-21T07:00:00.000Z"), now, false)).toBe(true);
+    expect(isStaleRecord(rec("12", "2026-12-22T07:00:01.000Z"), now, false)).toBe(true);
+  });
+
+  it("控制器不在线但开始时间没超过 24 小时：不算遗留（恰好 24 小时也在内）", () => {
+    expect(isStaleRecord(rec("12", "2026-12-23T07:00:00.000Z"), now, false)).toBe(false);
+    // 恰好整 24 小时（nowMs − startedAt == 阈值）按「超过」的字面不算。 / Exactly 24 hours (nowMs − startedAt == the threshold) is not "past" it, by the word.
+    expect(isStaleRecord(rec("12", "2026-12-22T08:00:00.000Z"), now, false)).toBe(false);
+  });
+
+  it("控制器在线（含其他机器上的有效租约）时再老的记录也照旧算在跑", () => {
+    expect(isStaleRecord(rec("12", "2026-12-01T07:00:00.000Z"), now, true)).toBe(false);
+  });
+
+  it("startedAt 解析不出（老格式交付 ID）：不判遗留", () => {
+    expect(isStaleRecord(rec("12", null), now, false)).toBe(false);
   });
 });
 
@@ -145,9 +170,13 @@ describe("consoleSnapshot.running", () => {
     const start = process.cwd();
     process.chdir(root);
     try {
-      // sandcastleEnv() 按进程当前目录读 .sandcastle/.env，进目录再组装。 / sandcastleEnv() reads .sandcastle/.env from the process cwd, so assemble from inside it.
+      // sandcastleEnv() 按进程当前目录读 .sandcastle/.env，进目录再组装。没有租约按离线，注入 now 把时刻钉在
+      // 记录的当天：#1138 起离线 + 超 24 小时的记录会被判遗留，这里照旧只看在跑面板本身。
+      // / sandcastleEnv() reads .sandcastle/.env from the process cwd, so assemble from inside it. No lease means
+      // offline; injecting now pins the moment to the records' own day — since #1138 an offline record past 24
+      // hours judges leftover, while this case keeps looking at the running panel itself.
       const redact = consoleRedactor(root);
-      const snap = consoleSnapshot(root, {}, redact);
+      const snap = consoleSnapshot(root, { now: () => new Date("2026-12-23T08:00:00.000Z") }, redact);
       expect(snap.running.map((r) => [r.issue, r.phase])).toEqual([
         ["12", "gate"],
         ["13", "implement"],

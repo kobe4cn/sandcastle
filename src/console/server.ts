@@ -41,7 +41,7 @@ import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
 import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraEnv } from "./infra-env.ts";
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
-import { runningDeliveries } from "./run-panel.ts";
+import { isStaleRecord, runningDeliveries } from "./run-panel.ts";
 import type { Podman } from "../sandbox/services.ts";
 import { leaseValid, readLease } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
@@ -300,7 +300,14 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       } catch {
         // 文件不在或读不了：没有租约。 / Missing or unreadable file: no lease.
       }
-      value = await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running: runningDeliveries(o.root, redact), redact, leaseValid: lease !== null && leaseValid(lease), now: at });
+      // 遗留的交付记录（#1138）不算「在跑交付」：isStaleRecord 用同一份租约有效性（离线即不在线）与本轮时刻
+      // 把超过 24 小时的记录滤出 running——对应沙箱与 worktree 随之按遗留提醒（collectInfraEnv 的口径不变）。
+      // / Leftover delivery records (#1138) no longer count among the "running deliveries": isStaleRecord filters
+      // those past 24 hours out of running with the same lease validity (offline means down) and this round's
+      // moment — their sandboxes and worktrees follow with the leftover reminder (collectInfraEnv's rules stay).
+      const leaseOk = lease !== null && leaseValid(lease);
+      const running = runningDeliveries(o.root, redact).filter((r) => !isStaleRecord(r, at, leaseOk));
+      value = await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running, redact, leaseValid: leaseOk, now: at });
     } catch {
       value = { backend: o.infra?.backend ?? "unknown", running: 0, unknown: { reason: t("运行环境读不到", "the infrastructure is unreadable") } };
     }
