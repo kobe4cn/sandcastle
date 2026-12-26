@@ -1,7 +1,8 @@
 // 队列快照（#687，#681 的子议题）：控制进程每轮调度后把每个候选议题的状态和没开工的原因写进
 // `.sandcastle/logs/queue.json`，给控制台（#688，ADR 0018）和以后的 `sandpipe todo` 读。此前这些原因只在
-// plan() 的终端日志里，跑完就没了。每种 reason.kind 和 plan() 的一处跳过日志一一对应；快照里只有议题号、
-// 分支名和文件名，不放议题正文或作者名，不需要脱敏。写法照 metrics.ts 的 writeMetrics：原子写、写失败只
+// plan() 的终端日志里，跑完就没了。每种 reason.kind 和 plan() 的一处跳过日志一一对应；快照里有议题号、
+// 分支名和文件名，#1110 起还带议题标题（可选字段 title），不放议题正文或作者名。标题来自平台、是不可信文本，
+// 这里原样透传、不脱敏，净化在控制台读取处做（ADR 0020）。写法照 metrics.ts 的 writeMetrics：原子写、写失败只
 // 警告、不挡调度；读回对缺失 / 坏 JSON / 字段不对一律按「没有」（fail-closed），未知 kind 的议题整条丢、
 // 不当作放行。`limit` 由 markLimit 在当天 token 上限预检失败的轮次产出：沿用上一轮 tickets，除 running 以外的
 // 候选一律 skipped + limit（#907）。
@@ -11,8 +12,9 @@
 // candidate ticket's state and why it didn't start into `.sandcastle/logs/queue.json`, for the console (#688,
 // ADR 0018) and a future `sandpipe todo` to read. Until now those reasons only lived in plan()'s terminal logs,
 // gone once the pass ends. Every reason.kind corresponds one-to-one with a skip log in plan(); the snapshot holds
-// only issue numbers, branch names and file names — no ticket bodies or author names, so no redaction is needed.
-// The writing follows metrics.ts's writeMetrics: atomic, failures only warn, scheduling never blocked; reading
+// issue numbers, branch names and file names, plus the issue title since #1110 (optional field title) — no ticket
+// bodies or author names. Titles come from the forge and are untrusted text, passed through unredacted here;
+// sanitization happens where the console reads them (ADR 0020). The writing follows metrics.ts's writeMetrics: atomic, failures only warn, scheduling never blocked; reading
 // treats a missing file, broken JSON or mistyped fields all as "none" (fail-closed), dropping a ticket with an
 // unknown kind entirely rather than passing it through. `limit` is produced by markLimit on the pass whose day
 // token-cap precheck failed: the previous snapshot's tickets carry over and every non-running candidate becomes
@@ -39,8 +41,8 @@ export type QueueReason =
   | { kind: "noSlot" }
   | { kind: "limit" };
 
-/** 快照里的一个议题：scheduled 是本轮开工的，skipped 带 reason，running 是占着空位的（含 merging）。 / One ticket in the snapshot: scheduled started this pass, skipped carries a reason, running holds a slot (merging included). */
-export type QueueTicket = { issue: string; state: "scheduled" | "skipped" | "running"; reason?: QueueReason };
+/** 快照里的一个议题：scheduled 是本轮开工的，skipped 带 reason，running 是占着空位的（含 merging）。title 是议题标题（#1110，可选）：来自控制器手里的议题信息，拿不到或空串就不写。 / One ticket in the snapshot: scheduled started this pass, skipped carries a reason, running holds a slot (merging included). title is the issue title (#1110, optional), taken from the issue info the controller already holds; omitted when unavailable or empty. */
+export type QueueTicket = { issue: string; state: "scheduled" | "skipped" | "running"; reason?: QueueReason; title?: string };
 
 /** 一份队列快照：at 是 ISO 时刻，tickets 按首次出现的顺序排列。 / One queue snapshot: at is an ISO instant, tickets ordered by first appearance. */
 export type QueueSnapshot = { at: string; tickets: QueueTicket[] };
@@ -50,72 +52,110 @@ export const QUEUE_JSON = ".sandcastle/logs/queue.json";
 
 /**
  * 一轮调度的记录器：plan() 各跳过分支往里记，done 在轮末收出整份快照（不写文件，plan 抛错时主循环会整轮
- * 退避重跑）。同一个议题后记的覆盖先记的，输出按首次出现的顺序排列（Map 保序）。
+ * 退避重跑）。同一个议题后记的覆盖先记的（title 也整体覆盖），输出按首次出现的顺序排列（Map 保序）。title
+ * 可选（#1110），只在非空字符串时写。
  * One scheduling pass's recorder: plan()'s skip branches record into it and done collects the whole snapshot at the
  * end of the pass (no file writing — a throwing plan makes the main loop back off and rerun the pass). A later
- * record for the same ticket overwrites an earlier one; output keeps first-occurrence order (Maps preserve order).
+ * record for the same ticket overwrites an earlier one (title overwritten along with it); output keeps
+ * first-occurrence order (Maps preserve order). title is optional (#1110) and only written when a non-empty string.
  */
 export type QueueRecorder = {
-  schedule(issue: string): void;
-  running(issue: string): void;
-  skip(issue: string, reason: QueueReason): void;
+  schedule(issue: string, title?: string): void;
+  running(issue: string, title?: string): void;
+  skip(issue: string, reason: QueueReason, title?: string): void;
   done(at: Date): QueueSnapshot;
 };
 
 /** 建一份空的记录器。 / Make an empty recorder. */
 export const queueRecorder = (): QueueRecorder => {
   const tickets = new Map<string, QueueTicket>();
-  const put = (issue: string, state: QueueTicket["state"], reason?: QueueReason): void => {
-    tickets.set(issue, reason === undefined ? { issue, state } : { issue, state, reason });
+  const put = (issue: string, state: QueueTicket["state"], reason?: QueueReason, title?: string): void => {
+    const ticket: QueueTicket = reason === undefined ? { issue, state } : { issue, state, reason };
+    // 标题只在拿到非空字符串时写：拿不到或空串都不带这个键（#1110）。 / The title is written only for a non-empty string: unavailable or empty leaves the key out (#1110).
+    if (title !== undefined && title.length > 0) ticket.title = title;
+    tickets.set(issue, ticket);
   };
   return {
-    schedule: (issue) => put(issue, "scheduled"),
-    running: (issue) => put(issue, "running"),
-    skip: (issue, reason) => put(issue, "skipped", reason),
+    schedule: (issue, title) => put(issue, "scheduled", undefined, title),
+    running: (issue, title) => put(issue, "running", undefined, title),
+    skip: (issue, reason, title) => put(issue, "skipped", reason, title),
     done: (at) => ({ at: at.toISOString(), tickets: [...tickets.values()] }),
   };
 };
 
 /**
- * 空位占满、没有调度的那一轮沿用上一轮的快照：running 集合里的议题改成 running 并去掉 reason（原因已经不成立），
- * 其余原样，上一轮没有的 running 议题补在末尾，at 更新。还没有上一轮时只写 running 的议题。
- * For a slots-all-taken pass with no scheduling, carry the previous snapshot: tickets now in the running set turn
- * running with their reason dropped (it no longer holds), the rest stay as they were, running tickets missing from
- * the previous snapshot append at the end, and at updates. Without a previous snapshot only the running tickets go in.
+ * 在跑议题的 ticket（refreshRunning / markLimit 共用，#1110）：titleOf 给得出非空字符串就带上标题，拿不到或空串
+ * 都不带。
+ * A running ticket (shared by refreshRunning / markLimit, #1110): the title rides along when titleOf yields a
+ * non-empty string, unavailable or empty leaves it out.
  */
-export const refreshRunning = (prev: QueueSnapshot | undefined, running: Iterable<string>, at: Date): QueueSnapshot => {
+const runningTicket = (issue: string, titleOf?: (issue: string) => string | undefined): QueueTicket => {
+  const title = titleOf?.(issue);
+  return title === undefined || title.length === 0 ? { issue, state: "running" } : { issue, state: "running", title };
+};
+
+/**
+ * 沿用上一轮的在跑议题：原样保留旧 title（#1110），state 改 running 并去掉 reason（原因已经不成立）。
+ * A carried-over running ticket: the old title is kept as is (#1110) while the state turns running with its reason
+ * dropped (it no longer holds).
+ */
+const carriedRunning = (old: QueueTicket): QueueTicket =>
+  old.title === undefined ? { issue: old.issue, state: "running" } : { issue: old.issue, state: "running", title: old.title };
+
+/**
+ * 沿用上一轮、本轮被记成 limit 的议题：同样保留旧 title（#1110）——这轮没有新判定，标题还是控制器手里那份。
+ * A carried-over ticket now marked limit: the old title is kept too (#1110) — the pass judged nothing, so the title
+ * is still the one the controller already holds.
+ */
+const limitTicket = (old: QueueTicket): QueueTicket =>
+  old.title === undefined
+    ? { issue: old.issue, state: "skipped", reason: { kind: "limit" } }
+    : { issue: old.issue, state: "skipped", reason: { kind: "limit" }, title: old.title };
+
+/**
+ * 空位占满、没有调度的那一轮沿用上一轮的快照：running 集合里的议题改成 running 并去掉 reason（原因已经不成立）、
+ * 保留旧 title（#1110），其余原样，上一轮没有的 running 议题补在末尾（标题用 titleOf 取，拿不到或空串不写），
+ * at 更新。还没有上一轮时只写 running 的议题。
+ * For a slots-all-taken pass with no scheduling, carry the previous snapshot: tickets now in the running set turn
+ * running with their reason dropped (it no longer holds) and their old title kept (#1110), the rest stay as they
+ * were, running tickets missing from the previous snapshot append at the end (titles via titleOf, unavailable or
+ * empty leaves the field out), and at updates. Without a previous snapshot only the running tickets go in.
+ */
+export const refreshRunning = (prev: QueueSnapshot | undefined, running: Iterable<string>, at: Date, titleOf?: (issue: string) => string | undefined): QueueSnapshot => {
   const pending = new Set(running);
   const tickets: QueueTicket[] = [];
   if (prev !== undefined) {
     for (const old of prev.tickets) {
-      if (pending.delete(old.issue)) tickets.push({ issue: old.issue, state: "running" });
+      if (pending.delete(old.issue)) tickets.push(carriedRunning(old));
       else tickets.push(old);
     }
   }
-  for (const issue of pending) tickets.push({ issue, state: "running" });
+  for (const issue of pending) tickets.push(runningTicket(issue, titleOf));
   return { at: at.toISOString(), tickets };
 };
 
 /**
  * 当天 token 上限预检失败的那一轮（#907）：沿用上一轮的 tickets，在跑的议题照 refreshRunning 记 running 并去掉
- * reason（上一轮没有的在跑议题补在末尾），其余候选一律 skipped + limit。结果不赋回上一轮快照：过了 0 点恢复后，
- * 空位全满那一轮的 refreshRunning 不能把 limit 延续下去。
+ * reason、保留旧 title（#1110；上一轮没有的在跑议题补在末尾，标题用 titleOf 取，拿不到或空串不写），其余候选
+ * 一律 skipped + limit、旧 title 照样保留。结果不赋回上一轮快照：过了 0 点恢复后，空位全满那一轮的
+ * refreshRunning 不能把 limit 延续下去。
  * The pass whose day token-cap precheck failed (#907): carry the previous snapshot's tickets across, tickets holding a
- * slot record running with their reason dropped like refreshRunning (running tickets missing from the previous
- * snapshot append at the end), and every other candidate becomes skipped + limit. The result is never assigned back to
- * the previous snapshot: after the past-midnight recovery, refreshRunning on a slots-all-taken pass must not carry
+ * slot record running with their reason dropped and their old title kept like refreshRunning (#1110; running tickets
+ * missing from the previous snapshot append at the end, titles via titleOf, unavailable or empty leaves the field
+ * out), and every other candidate becomes skipped + limit with its old title kept. The result is never assigned back
+ * to the previous snapshot: after the past-midnight recovery, refreshRunning on a slots-all-taken pass must not carry
  * limit forward.
  */
-export const markLimit = (prev: QueueSnapshot | undefined, running: Iterable<string>, at: Date): QueueSnapshot => {
+export const markLimit = (prev: QueueSnapshot | undefined, running: Iterable<string>, at: Date, titleOf?: (issue: string) => string | undefined): QueueSnapshot => {
   const keep = new Set(running);
   const tickets: QueueTicket[] = [];
   if (prev !== undefined) {
     for (const old of prev.tickets) {
-      if (keep.delete(old.issue)) tickets.push({ issue: old.issue, state: "running" });
-      else tickets.push({ issue: old.issue, state: "skipped", reason: { kind: "limit" } });
+      if (keep.delete(old.issue)) tickets.push(carriedRunning(old));
+      else tickets.push(limitTicket(old));
     }
   }
-  for (const issue of keep) tickets.push({ issue, state: "running" });
+  for (const issue of keep) tickets.push(runningTicket(issue, titleOf));
   return { at: at.toISOString(), tickets };
 };
 
@@ -367,7 +407,11 @@ export function readQueueSnapshot(root: string): QueueSnapshot | undefined {
         reason = reasonOf(x.reason);
         if (reason === undefined) continue;
       }
-      tickets.push(reason === undefined ? { issue: x.issue, state: x.state } : { issue: x.issue, state: x.state, reason });
+      const ticket: QueueTicket = reason === undefined ? { issue: x.issue, state: x.state } : { issue: x.issue, state: x.state, reason };
+      // title 是可选字段：是字符串才带上（#1110），缺失或不是字符串都当没有标题，整条 ticket 照读。
+      // title is optional: carried only when a string (#1110); missing or mistyped means no title, the ticket still reads as is.
+      if (isStr(x.title)) ticket.title = x.title;
+      tickets.push(ticket);
     }
     return { at: s.at, tickets };
   } catch {

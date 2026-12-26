@@ -1,9 +1,10 @@
 // 队列快照（#687、#912）的测试：queueRecorder 按 plan() 的跳过分支记每个议题的状态和原因（后记覆盖先记、按首次
 // 出现的顺序输出）、judgeQueue 用注入的假回调逐个议题判定 scheduled / skipped + reason（覆盖 9 种 kind 里所有有
 // 记录点的、noSlot 满位、判定惰性、quiet 透传）、refreshRunning 给空位占满的轮次沿用上一轮快照并刷新 running、
-// markLimit 给当天上限预检失败的轮次沿用上一轮快照并把其余候选标成 limit、
-// writeQueueSnapshot 原子写 + 失败只警告、readQueueSnapshot 对缺失 / 坏 JSON / 字段不对一律 undefined（未知
-// kind 整条丢、不当作放行）、writeSnapshotsSeparately 让指标和快照各自兜各自的错。
+// markLimit 给当天上限预检失败的轮次沿用上一轮快照并把其余候选标成 limit、ticket 可带议题标题（#1110：三种
+// 状态都能带、拿不到或空串不写、refreshRunning / markLimit 沿用保留并用 titleOf 补新在跑议题、readQueueSnapshot
+// 只认字符串）、writeQueueSnapshot 原子写 + 失败只警告、readQueueSnapshot 对缺失 / 坏 JSON / 字段不对一律
+// undefined（未知 kind 整条丢、不当作放行）、writeSnapshotsSeparately 让指标和快照各自兜各自的错。
 // Queue-snapshot tests (#687, #912): queueRecorder records each ticket's state and reason per plan()'s skip branches
 // (later writes overwrite earlier ones, output keeps first-occurrence order), judgeQueue judges scheduled / skipped +
 // reason per ticket with injected fake callbacks (every kind with a recording point, noSlot when slots fill up, lazy
@@ -76,6 +77,42 @@ describe("queueRecorder", () => {
       { issue: "501", state: "scheduled" },
       { issue: "503", state: "skipped", reason: { kind: "closed" } },
     ]);
+  });
+
+  it("schedule / running / skip 带 title；不传或空串时不写 title 字段（验收标准 1，#1110）", () => {
+    const rec = queueRecorder();
+    rec.running("601", "在跑的标题");
+    rec.schedule("602", "开工的标题");
+    rec.skip("603", { kind: "noSlot" }, "没开工的标题");
+    rec.running("604");
+    rec.schedule("605", "");
+    rec.skip("606", { kind: "limit" }, "");
+    const tickets = rec.done(AT).tickets;
+    expect(tickets).toEqual([
+      { issue: "601", state: "running", title: "在跑的标题" },
+      { issue: "602", state: "scheduled", title: "开工的标题" },
+      { issue: "603", state: "skipped", reason: { kind: "noSlot" }, title: "没开工的标题" },
+      { issue: "604", state: "running" },
+      { issue: "605", state: "scheduled" },
+      { issue: "606", state: "skipped", reason: { kind: "limit" } },
+    ]);
+    // 拿不到或空串的三条不带 title 键（toEqual 会忽略 undefined 值，这里显式断言键不存在）。 / The three tickets without a title carry no title key (toEqual ignores undefined values, so assert the key's absence explicitly).
+    for (const i of [3, 4, 5]) expect(tickets[i]).not.toHaveProperty("title");
+  });
+
+  it("同一个议题后记的覆盖先记的：title 也跟着整体覆盖（验收标准 1，#1110）", () => {
+    const rec = queueRecorder();
+    rec.schedule("701", "旧标题");
+    rec.skip("701", { kind: "closed" });
+    rec.running("702");
+    rec.skip("702", { kind: "limit" }, "新标题");
+    const tickets = rec.done(AT).tickets;
+    expect(tickets).toEqual([
+      { issue: "701", state: "skipped", reason: { kind: "closed" } },
+      { issue: "702", state: "skipped", reason: { kind: "limit" }, title: "新标题" },
+    ]);
+    // 后记没带 title 就整体覆盖掉先记的标题。 / A later record without a title drops the earlier one wholesale.
+    expect(tickets[0]).not.toHaveProperty("title");
   });
 });
 
@@ -302,6 +339,30 @@ describe("refreshRunning", () => {
       ],
     });
   });
+
+  it("沿用上一轮 ticket 保留 title，新补的在跑议题用 titleOf 补标题、空串和 undefined 不写（验收标准 2，#1110）", () => {
+    const prev: QueueSnapshot = {
+      at: "2026-12-18T07:00:00.000Z",
+      tickets: [
+        { issue: "801", state: "scheduled", title: "上一轮的标题" },
+        { issue: "802", state: "scheduled" },
+        { issue: "803", state: "scheduled", title: "没进本轮 running，原样保留" },
+      ],
+    };
+    const titleOf = (id: string): string | undefined => (id === "804" ? "新补的标题" : id === "805" ? "" : undefined);
+    expect(refreshRunning(prev, ["801", "802", "804", "805"], AT, titleOf)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "801", state: "running", title: "上一轮的标题" },
+        { issue: "802", state: "running" },
+        { issue: "803", state: "scheduled", title: "没进本轮 running，原样保留" },
+        { issue: "804", state: "running", title: "新补的标题" },
+        { issue: "805", state: "running" },
+      ],
+    });
+    // 上一轮没有 title 的（802 进 running 集合后是 tickets[1]）沿用后也没有。 / Tickets without a title (802, tickets[1] once running) keep having none after the carry-over.
+    expect(refreshRunning(prev, ["802"], AT, titleOf).tickets[1]).not.toHaveProperty("title");
+  });
 });
 
 describe("markLimit", () => {
@@ -365,6 +426,27 @@ describe("markLimit", () => {
       tickets: [
         { issue: "921", state: "skipped", reason: { kind: "limit" } },
         { issue: "922", state: "running" },
+      ],
+    });
+  });
+
+  it("limit 轮沿用 ticket 保留 title，新补的在跑议题用 titleOf 补标题、空串不写（验收标准 2，#1110）", () => {
+    const prev: QueueSnapshot = {
+      at: "2026-12-18T07:00:00.000Z",
+      tickets: [
+        { issue: "931", state: "scheduled", title: "还在跑" },
+        { issue: "932", state: "scheduled", title: "被记成 limit" },
+      ],
+    };
+    // 931（在跑集合里）走的是沿用 old.title，titleOf 不该被问。 / 931 (in the running set) carries old.title over; titleOf must not be consulted for it.
+    const titleOf = (id: string): string | undefined => (id === "933" ? "新补的标题" : id === "934" ? "" : undefined);
+    expect(markLimit(prev, ["931", "933", "934"], AT, titleOf)).toEqual({
+      at: "2026-12-18T08:00:00.000Z",
+      tickets: [
+        { issue: "931", state: "running", title: "还在跑" },
+        { issue: "932", state: "skipped", reason: { kind: "limit" }, title: "被记成 limit" },
+        { issue: "933", state: "running", title: "新补的标题" },
+        { issue: "934", state: "running" },
       ],
     });
   });
@@ -470,6 +552,34 @@ describe("writeQueueSnapshot / readQueueSnapshot", () => {
     expect(readQueueSnapshot(root)).toBeUndefined();
     writeFileSync(join(root, QUEUE_JSON), JSON.stringify({ at: "2026-12-18T08:00:00.000Z", tickets: {} }));
     expect(readQueueSnapshot(root)).toBeUndefined();
+  });
+
+  it("title 读回：是字符串才带上，缺失或不是字符串都当没有标题、整条 ticket 不丢（验收标准 3，#1110）", () => {
+    const root = tempDir();
+    // 老快照没有 title、坏快照 title 不是字符串：四条都照读，只是带不带 title 的区别。
+    // Old snapshots have no title and mistyped ones carry a non-string: all four tickets read back, differing only in whether they carry a title.
+    mkdirSync(join(root, ".sandcastle", "logs"), { recursive: true });
+    writeFileSync(
+      join(root, QUEUE_JSON),
+      JSON.stringify({
+        at: "2026-12-18T08:00:00.000Z",
+        tickets: [
+          { issue: "941", state: "running", title: "真标题" },
+          { issue: "942", state: "skipped", reason: { kind: "noSlot" } },
+          { issue: "943", state: "scheduled", title: 123 },
+          { issue: "944", state: "scheduled", title: null },
+        ],
+      }),
+    );
+    const tickets = readQueueSnapshot(root)?.tickets;
+    expect(tickets).toEqual([
+      { issue: "941", state: "running", title: "真标题" },
+      { issue: "942", state: "skipped", reason: { kind: "noSlot" } },
+      { issue: "943", state: "scheduled" },
+      { issue: "944", state: "scheduled" },
+    ]);
+    // title 键确实不存在（toEqual 忽略 undefined 值，键存在与否要单独断言）。 / The title key is truly absent (toEqual ignores undefined values, so key presence is asserted separately).
+    for (const i of [1, 2, 3]) expect(tickets?.[i]).not.toHaveProperty("title");
   });
 
   it("写失败只警告、不抛（验收标准 2）", () => {
