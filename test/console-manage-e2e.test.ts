@@ -31,7 +31,7 @@ import type { ResolvedNotifyTarget } from "../src/notify-targets.ts";
 import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
-import { AGENT_LOGIN, HOST_LOGIN, gatherFor, makeForge, PR_OPEN_ISSUE, PR_OPEN_PR, writeFreshLease, writeScenarioFiles } from "./console-demo.ts";
+import { AGENT_LOGIN, DEMO_RUNNING_DELIVERY, HOST_LOGIN, gatherFor, makeForge, PR_OPEN_ISSUE, PR_OPEN_PR, writeFreshLease, writeScenarioFiles } from "./console-demo.ts";
 
 const dirs: string[] = [];
 const servers: { close(): Promise<void> }[] = [];
@@ -275,9 +275,9 @@ describe("暂停 / 恢复成功链路（#1060 验收标准 2）", () => {
     expect(r.status).toBe(200);
     expect((JSON.parse(r.body) as { ok: boolean }).ok).toBe(true);
     expect(calls.removedIds).toEqual(["258"]);
-    // 夹具的在跑交付 258-20261129040735：恰好一个取消请求文件，名字就是 cancel-<交付 id>。 / The fixture's
-    // running delivery 258-20261129040735: exactly one cancel-request file, named cancel-<delivery id>.
-    expect(readdirSync(join(root, ".sandcastle/logs/requests"))).toEqual(["cancel-258-20261129040735"]);
+    // 夹具的在跑交付 DEMO_RUNNING_DELIVERY：恰好一个取消请求文件，名字就是 cancel-<交付 id>。 / The fixture's
+    // running delivery DEMO_RUNNING_DELIVERY: exactly one cancel-request file, named cancel-<delivery id>.
+    expect(readdirSync(join(root, ".sandcastle/logs/requests"))).toEqual([`cancel-${DEMO_RUNNING_DELIVERY}`]);
     expect(logLines(root)).toEqual([expect.objectContaining({ action: "issue-pause", target: "258", ok: true })]);
   });
 });

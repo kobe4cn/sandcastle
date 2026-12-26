@@ -29,7 +29,7 @@ import type { DepsState } from "../src/console/deps-panel.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
-import { DELIVERIES_DIR, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
+import { DELIVERIES_DIR, newDeliveryId, saveDeliveryState, writeJsonAtomic, type DeliveryState } from "../src/delivery-state.ts";
 import { ACTION_LOG_FILE } from "../src/console/actions.ts";
 import { EVENTS_FILE, type FailureEvent } from "../src/events.ts";
 import { MERGES_FILE } from "../src/metrics.ts";
@@ -195,9 +195,12 @@ export const writeStaleLease = (root: string): void => {
 };
 
 /** 场景的磁盘夹具：在跑交付（gate 阶段）、队列快照（今天写，不 stale；#1109 起在跑行带标题、跳过行带 blockers 原因）、今天的用量一行、未过期的限额。 / The scenario's on-disk fixtures: one running delivery (gate phase), a queue snapshot (written now, not stale; since #1109 the running row carries a title and the skipped row a blockers reason), one usage line from today, an unexpired limit. */
-export const writeScenarioFiles = (root: string): void => {
+/** 在跑交付的 id：按进程启动时间往前 47 分钟生成，运行环境页的「已跑时长」才像真的（写死日期会越跑越长）；要旧记录的用例给 writeScenarioFiles 传自己的 id。 / The running delivery's id: generated 47 minutes before process start so the infra page's elapsed time looks real (a fixed date keeps growing). Tests that need an old record pass their own id to writeScenarioFiles. */
+export const DEMO_RUNNING_DELIVERY = newDeliveryId("258", new Date(Date.now() - 47 * 60_000));
+
+export const writeScenarioFiles = (root: string, delivery: string = DEMO_RUNNING_DELIVERY): void => {
   saveDeliveryState(root, {
-    repo: root, issue: "258", delivery: "258-20261129040735", attempt: 2, attempts: 2,
+    repo: root, issue: "258", delivery, attempt: 2, attempts: 2,
     phase: "gate", phaseResult: "running", baseSha: "b".repeat(40), headSha: "a".repeat(40),
   });
   // 已调度 1120 带一条脏标题（#1111 浏览器验收）：议题页应显示剥净、遮掉、截到 200 码点后的样子；1009 不带标题，议题页仍显示「—」。
