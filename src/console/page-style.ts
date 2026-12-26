@@ -490,6 +490,13 @@ pre.log mark { background:var(--surface); border:1px solid var(--border-strong);
 .card p#infra-env-status { margin:0 0 12px; }
 .infra-group { font-size:13px; font-weight:600; margin:0 0 6px; }
 .table-scroll + .infra-group { margin-top:16px; }
+/* 「⚠ 遗留」小标（#1122）：警告色加粗，不只靠颜色——图标加文字在状态格后面。 / The "⚠ leftover" mark
+   (#1122): warning color and bold, never color alone — icon plus text after the status cell. */
+.stale-tag { color:var(--warn); font-weight:600; margin-left:8px; }
+/* 「遗留 worktree」列表（#1122）：小字号缩进列表，行距紧凑。 / The leftover-worktrees list (#1122): a small
+   indented list with tight line spacing. */
+.infra-wt { margin:0; padding:0 0 0 18px; font-size:13px; }
+.infra-wt li { margin:2px 0; }
 .card ul.slots { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px; margin:0; padding:0; list-style:none; }
 .slot { display:flex; flex-direction:column; gap:6px; min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px; }
 .slot-busy { background:var(--surface-2); }

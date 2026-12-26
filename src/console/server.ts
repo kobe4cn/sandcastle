@@ -27,6 +27,8 @@
 // on disconnect, and close() ends them all.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { createNonces, decodeIssueNumber, handleAction, matchApiRoute, resolveAllowTarget, settingsSnapshot, type ActionName, type ManageDeps } from "./actions.ts";
 import { latestStuck, stuckLogins } from "./stuck.ts";
 import { consolePage, CONSOLE_FAVICON_SVG } from "./page.ts";
@@ -37,6 +39,8 @@ import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
 import { backendOf, collectInfraEnv, type InfraBackend } from "./infra-env.ts";
 import { runningDeliveries } from "./run-panel.ts";
 import { podmanRun, type Podman } from "../sandbox/services.ts";
+import { leaseValid, readLease } from "../lease.ts";
+import { runLockPath } from "../lifecycle.ts";
 import { MAX_BYTES } from "../events.ts";
 import { logTail } from "./log-tail.ts";
 import { repoWebBase } from "./queue-panel.ts";
@@ -272,7 +276,17 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
   const serveInfra = async (res: ServerResponse, at: number): Promise<void> => {
     let body: string;
     try {
-      body = JSON.stringify(await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running: runningDeliveries(o.root, redact), redact }));
+      // 遗留判断的租约有效性（#1122）照 snapshot.ts 的写法现读 run.lock：文件不在或解析不出都按无效
+      // （fail-closed——没有租约时共享服务一律算遗留候选）。 / The lease validity for the leftover judgment
+      // (#1122) reads run.lock fresh, the way snapshot.ts does: a missing or unparsable file counts as invalid
+      // (fail-closed — with no lease every shared service is a leftover candidate).
+      let lease: ReturnType<typeof readLease> = null;
+      try {
+        lease = readLease(readFileSync(runLockPath(o.root), "utf8"), hostname());
+      } catch {
+        // 文件不在或读不了：没有租约。 / Missing or unreadable file: no lease.
+      }
+      body = JSON.stringify(await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running: runningDeliveries(o.root, redact), redact, leaseValid: lease !== null && leaseValid(lease), now: at }));
     } catch {
       body = JSON.stringify({ backend: o.infra?.backend ?? "unknown", running: 0, unknown: { reason: t("运行环境读不到", "the infrastructure is unreadable") } });
     }

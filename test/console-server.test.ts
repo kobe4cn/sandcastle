@@ -295,6 +295,9 @@ describe("startConsole", () => {
       ["if-env-loadfail", "加载失败"],
       ["if-env-custom", "自定义"],
       ["if-env-b-unknown", "未知"],
+      ["if-env-stale", "遗留"],
+      ["if-env-stalewt", "遗留 worktree"],
+      ["if-env-wtunknown", "未知：{r}"],
       ["h-ie-issue", "议题"],
       ["h-ie-status", "状态"],
       ["h-ie-dur", "运行时长"],
@@ -306,6 +309,9 @@ describe("startConsole", () => {
     // INFRA 对象带上对应键。 / The INFRA object carries the matching keys.
     expect(page).toContain('envBackend: label("if-env-backend")');
     expect(page).toContain('envNoHealth: label("if-env-nohealth")');
+    expect(page).toContain('envStale: label("if-env-stale")');
+    expect(page).toContain('envStaleWt: label("if-env-stalewt")');
+    expect(page).toContain('envWtUnknown: label("if-env-wtunknown")');
     // 按需拉取 + 递增序号 + 可见路由双守卫。 / The on-demand fetch with the rising sequence plus the visible-route guard.
     expect(page).toContain('if (key === "infra") loadInfra();');
     expect(page).toContain("var infraEnvSeq = 0;");
@@ -321,6 +327,9 @@ describe("startConsole", () => {
     expect(en).toContain('<span id="if-env-nohealth" hidden>No health check configured</span>');
     expect(en).toContain('<span id="if-env-nonissue" hidden>Not an issue sandbox</span>');
     expect(en).toContain('<span id="if-env-loadfail" hidden>Failed to load</span>');
+    expect(en).toContain('<span id="if-env-stale" hidden>Leftover</span>');
+    expect(en).toContain('<span id="if-env-stalewt" hidden>Leftover worktrees</span>');
+    expect(en).toContain('<span id="if-env-wtunknown" hidden>Unknown: {r}</span>');
     expect(en).toContain("<h2>Sandboxes and services</h2>");
     setTermLanguage("zh", {});
   });
@@ -342,6 +351,51 @@ describe("startConsole", () => {
     const en = consolePage();
     expect(en).toContain('<h3 class="infra-group" id="infra-sbx-title" hidden>Sandboxes</h3>');
     expect(en).toContain('<h3 class="infra-group" id="infra-svc-title" hidden>Shared services</h3>');
+    setTermLanguage("zh", {});
+  });
+
+  it("运行环境页遗留标记（#1122）：沙箱 / 服务的状态格带「⚠ 遗留」小标、末尾遗留 worktree 组（读出错显未知原因、画在空状态之前）、卡片没有任何删除按钮、样式齐", () => {
+    const page = consolePage();
+    // 卡片末尾的组骨架：服务表之后是组标题（文案由 JS 从隐藏 span 取，不写死）、原因行、列表，初始全藏。
+    // The group skeleton at the card's tail: after the services table come the group title (copy filled by JS
+    // from the hidden span, never written here), the reason line and the list, all hidden at first.
+    expect(page).toContain('<div class="table-scroll"><table id="infra-svc-table" hidden></table></div>\n<h3 class="infra-group" id="infra-wt-title" hidden></h3>\n<p class="lease" id="infra-wt-error" hidden></p>\n<ul class="infra-wt" id="infra-stale-wt" hidden></ul>');
+    const fn = page.slice(page.indexOf("function renderInfraEnv(data)"), page.indexOf("function show(snap)"));
+    // 未知 / 非 podman 的两条提前返回都把整组三件套藏掉（各一次）。 / Both early returns (unknown /
+    // non-podman) hide the whole trio (once each).
+    expect(fn.split("wtTitle.hidden = true;").length - 1).toBe(2);
+    // 遗留 worktree 在「两组全空」的空状态之前画：没有容器也照样能列遗留 worktree。 / The leftover worktrees
+    // draw before the both-groups-empty state: leftover worktrees still list with no containers.
+    expect(fn.indexOf("drawWt(data);")).toBeGreaterThanOrEqual(0);
+    expect(fn.indexOf("drawWt(data);")).toBeLessThan(fn.indexOf("if (boxes.length === 0 && svcs.length === 0)"));
+    // 读出错 → 「未知：<原因>」（{r} 替换）；正常 → 每项 sandcastle-issue-<n>；整段只碰 textContent。
+    // A read error → "unknown: <reason>" ({r} swapped); normally one sandcastle-issue-<n> per item; the whole
+    // slice touches textContent only.
+    expect(fn).toContain('wtErr.textContent = INFRA.envWtUnknown.split("{r}").join(err);');
+    expect(fn).toContain('li.textContent = "sandcastle-issue-" + String(n);');
+    expect(fn).not.toContain("innerHTML");
+    // 沙箱与服务的状态格都带「⚠ 遗留」小标（图标加文字，不只靠颜色），stale 不为 true 不标。 / Both tables'
+    // status cells carry the "⚠ leftover" mark (icon plus text, never color alone); nothing marks stale !== true.
+    expect(fn.split('tag: r.stale === true ? "⚠ " + INFRA.envStale : ""').length - 1).toBe(2);
+    // 小标追加在状态格文本后（row 的 tag 分支，span.stale-tag）。 / The mark appends after the status cell's
+    // text (row's tag branch, span.stale-tag).
+    expect(page).toContain('tg.className = "stale-tag";');
+    expect(page).toContain("tg.textContent = c.tag;");
+    // 卡片整块没有任何删除按钮（只提醒不删）。 / The whole card carries no delete button (a reminder, never removal).
+    const card = page.slice(page.indexOf('<section class="card" id="infra-env-card">'), page.indexOf('<section data-route="settings"'));
+    expect(card.length).toBeGreaterThan(0);
+    expect(card).not.toContain("<button");
+    expect(card).not.toContain("opButton");
+    expect(card).not.toContain("删除");
+    // 样式：警告色小标、小字号缩进列表。 / Styles: the warning-colored mark, the small indented list.
+    expect(page).toContain(".stale-tag { color:var(--warn); font-weight:600; margin-left:8px; }");
+    expect(page).toContain(".infra-wt { margin:0; padding:0 0 0 18px; font-size:13px; }");
+    // 英文页面的同款文案。 / The en page's matching copy.
+    setTermLanguage("en", {});
+    const en = consolePage();
+    expect(en).toContain('<span id="if-env-stale" hidden>Leftover</span>');
+    expect(en).toContain('<span id="if-env-stalewt" hidden>Leftover worktrees</span>');
+    expect(en).toContain('<span id="if-env-wtunknown" hidden>Unknown: {r}</span>');
     setTermLanguage("zh", {});
   });
 

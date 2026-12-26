@@ -424,15 +424,19 @@ export const writeDemoEnv = (root: string): void => {
 
 /**
  * 一次写完演示夹具：租约（默认新鲜，stale 为真写过期的）+ 磁盘场景文件 + 趋势夹具（#1033）+ 时间线夹具
- * （#1035，时间落在 8 天前）+ 通知目标的 .env。临时 root 是唯一的写入目标。时间线必须排在趋势之后：
- * events.jsonl 的追加行要落在 writeTrendFiles 整写之后才不被冲掉；落在 8 天前则趋势 7 天窗的数字原样不变
- * （test/console-demo.test.ts 的「趋势夹具」断言依赖它），时间线没有时间窗、形状不受影响。
+ * （#1035，时间落在 8 天前）+ 通知目标的 .env + 运行环境页的遗留 worktree（#1122：sandcastle-issue-953 没
+ * 在跑 → 列出；sandcastle-issue-258 在跑 → 不列；sandcastle-prep-base 名字不认 → 不列——三条规则一眼可看）。
+ * 临时 root 是唯一的写入目标。时间线必须排在趋势之后：events.jsonl 的追加行要落在 writeTrendFiles 整写之后
+ * 才不被冲掉；落在 8 天前则趋势 7 天窗的数字原样不变（test/console-demo.test.ts 的「趋势夹具」断言依赖它），
+ * 时间线没有时间窗、形状不受影响。
  * Seeds the demo fixtures in one call: the lease (fresh by default, expired with stale), the on-disk scenario
- * files, the trend fixtures (#1033), the timeline fixtures (#1035, timed 8 days back) and the notify targets'
- * .env. The temp root is the only write target. The timeline must come after the trends: the events.jsonl append
- * only survives when it lands after writeTrendFiles' wholesale write; landing 8 days back leaves the trends
- * 7-day window's numbers untouched (the demo test's "trend fixtures" assertions rely on that), and the timeline,
- * windowless, keeps its shape.
+ * files, the trend fixtures (#1033), the timeline fixtures (#1035, timed 8 days back), the notify targets' .env
+ * and the infra page's leftover worktrees (#1122: sandcastle-issue-953 isn't running → listed;
+ * sandcastle-issue-258 is running → not listed; sandcastle-prep-base's name isn't recognized → not listed — all
+ * three rules visible at a glance). The temp root is the only write target. The timeline must come after the
+ * trends: the events.jsonl append only survives when it lands after writeTrendFiles' wholesale write; landing 8
+ * days back leaves the trends 7-day window's numbers untouched (the demo test's "trend fixtures" assertions rely
+ * on that), and the timeline, windowless, keeps its shape.
  */
 export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => {
   if (o?.stale === true) writeStaleLease(root);
@@ -441,6 +445,10 @@ export const seedConsoleDemo = (root: string, o?: { stale?: boolean }): void => 
   writeTrendFiles(root);
   writeTimelineFiles(root, Date.now() - 8 * 24 * HOUR_MS);
   writeDemoEnv(root);
+  // 遗留 worktree 的三条例子（#1122）。 / The three leftover-worktree examples (#1122).
+  mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-issue-953"), { recursive: true });
+  mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-issue-258"), { recursive: true });
+  mkdirSync(join(root, ".sandcastle", "worktrees", "sandcastle-prep-base"), { recursive: true });
 };
 
 /**
