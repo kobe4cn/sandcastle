@@ -71,7 +71,7 @@ export type SandboxRowParsed = Omit<SandboxRow, "stale">;
 /** 解析层的共享服务行：比 ServiceRow 少 stale、多 labels（遗留判断 staleServiceContainers 的输入），collectInfraEnv 算完 stale 后剥掉。 / A parse-layer shared-service row: ServiceRow minus stale plus labels (staleServiceContainers's leftover-judgment input), stripped once collectInfraEnv has computed stale. */
 export type ServiceRowParsed = { name: string; status: string; health: string | null; labels: Record<string, string> };
 
-/** /api/infra 的返回：Podman 且 podman 可用带两组列表加遗留 worktree（#1122；读 worktree 出错时 staleWorktrees 置空、原因进 staleWorktreesError，页面显示「未知：<原因>」）；podman 失败带 unknown.reason（fail-visible）；非 Podman（和读不到项目配置的 unknown）只回后端名与在跑交付个数——两组的显示由 #1114 的后续子议题接上。 / What /api/infra answers: both groups' lists plus the leftover worktrees when the backend is Podman and podman works (#1122; a worktree read error empties staleWorktrees and puts the reason in staleWorktreesError, which the page shows as "unknown: <reason>"); unknown.reason on a podman failure (fail-visible); a non-Podman backend (and unknown, when the project config is unreadable) answers only the backend name and the running-delivery count — displaying those is a later #1114 sub-issue. */
+/** /api/infra 的返回：Podman 且 podman 可用带两组列表加遗留 worktree（#1122；读 worktree 出错时 staleWorktrees 置空、原因进 staleWorktreesError，页面显示「未知：<原因>」）；podman 失败带 unknown.reason（fail-visible）；非 Podman（和读不到项目配置的 unknown）只回后端名与在跑交付个数，绝不调远端 API——页面注明「远端沙箱详情暂不显示」（#1114 决定）。 / What /api/infra answers: both groups' lists plus the leftover worktrees when the backend is Podman and podman works (#1122; a worktree read error empties staleWorktrees and puts the reason in staleWorktreesError, which the page shows as "unknown: <reason>"); unknown.reason on a podman failure (fail-visible); a non-Podman backend (and unknown, when the project config is unreadable) answers only the backend name and the running-delivery count, never calling a remote API — the page notes that remote sandbox details are not shown yet (#1114's decision). */
 export type InfraEnv =
   | { backend: "podman"; running: number; sandboxes: SandboxRow[]; services: ServiceRow[]; staleWorktrees: number[]; staleWorktreesError?: string }
   | { backend: InfraBackend; running: number; unknown: { reason: string } }
@@ -334,7 +334,7 @@ export async function collectInfraEnv(input: { root: string; backend: InfraBacke
   const running = Array.isArray(input.running) ? input.running.length : 0;
   const issueSet = runningIssueSet(input.running);
   const now = input.now ?? Date.now();
-  // 非 Podman：本片到此为止，两组的显示由 #1114 的后续子议题接上。 / Non-Podman: this slice ends here; displaying the groups is a later #1114 sub-issue.
+  // 非 Podman：第一期只回后端名与在跑数，不调远端 API（#1114 决定）。 / Non-Podman: phase one answers only the backend name and the running count, never calling a remote API (#1114's decision).
   if (input.backend !== "podman") return { backend: input.backend, running };
   // 清洗固定顺序（ADR 0020）：先 sanitize 去控制 / 双向字符，再 redact 换秘密，最后按码点截短。
   // The fixed cleaning order (ADR 0020): sanitize strips control / bidi characters first, redact swaps secrets

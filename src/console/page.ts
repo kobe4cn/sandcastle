@@ -384,14 +384,18 @@ server caches it for 10 seconds; the server has already applied sanitize → red
 only draws textContent. 每张表上方有组标题（沙箱 / 共享服务），随表一起显隐。 / Each table carries a group title
 above it (sandboxes / shared services), shown and hidden with its table. #1122 起末尾多一组「遗留 worktree」
 （列表 id infra-stale-wt；组标题文案由 renderInfraEnv 从隐藏 span 取，所以这里不写死），读出错时改显原因行，
-整组只提醒、没有任何删除按钮。 / Since #1122 a trailing "leftover worktrees" group (list id infra-stale-wt; the
-group title's copy comes from a hidden span via renderInfraEnv, so none is written here), swapping to a reason
-line on a read error; the group only reminds and carries no delete button of any kind. -->
+整组只提醒、没有任何删除按钮。非 Podman 后端只显状态行加「远端沙箱详情暂不显示」的提示（infra-env-remote，
+#1114 决定：不调 podman、不调远端 API）。 / Since #1122 a trailing "leftover worktrees" group (list id
+infra-stale-wt; the group title's copy comes from a hidden span via renderInfraEnv, so none is written here),
+swapping to a reason line on a read error; the group only reminds and carries no delete button of any kind. A
+non-Podman backend shows only the status line plus the "remote sandbox details are not shown yet" note
+(infra-env-remote; #1114's decision: no podman calls, no remote API calls). -->
 <section class="card" id="infra-env-card">
 <div class="card-head"><h2>${label("沙箱与服务", "Sandboxes and services")}</h2></div>
 <div class="card-body">
 <p class="lease" id="infra-env-status"></p>
 <p class="lease card-empty" id="infra-env-none" hidden></p>
+<p class="lease card-empty" id="infra-env-remote" hidden></p>
 <h3 class="infra-group" id="infra-sbx-title" hidden>${label("沙箱", "Sandboxes")}</h3>
 <div class="table-scroll"><table id="infra-sbx-table" hidden></table></div>
 <h3 class="infra-group" id="infra-svc-title" hidden>${label("共享服务", "Shared services")}</h3>
@@ -703,15 +707,16 @@ issues page. -->
 <span id="if-r-waiting" hidden>${label("有 {n} 张票在等（冲突 / blocker）", "{n} tickets are waiting (conflicts / blockers)")}</span>
 <span id="if-r-waiting-link" hidden>${label("去议题页看在等的票", "See the waiting tickets under Issues")}</span>
 <span id="if-r-idle" hidden>${label("没有可开工的票", "No ticket ready to start")}</span>
-<!-- 「沙箱与服务」（#1121）的文案：状态行两段、未知原因、空状态、后端名，与两张表的表头。 / The
-sandboxes-and-services (#1121) copy: the status line's two halves, the unknown reason, the empty state, the
-backend names, and both tables' headers. -->
+<!-- 「沙箱与服务」（#1121）的文案：状态行两段、未知原因、空状态与远端提示（#1123）、后端名，与两张表的表头。 / The
+sandboxes-and-services (#1121) copy: the status line's two halves, the unknown reason, the empty state and the
+remote note (#1123), the backend names, and both tables' headers. -->
 <span id="if-env-backend" hidden>${label("后端 {b}", "Backend {b}")}</span>
 <span id="if-env-running" hidden>${label("在跑交付 {n}", "{n} deliveries running")}</span>
 <span id="if-env-unknown" hidden>${label("未知：{r}", "Unknown: {r}")}</span>
 <span id="if-env-nonissue" hidden>${label("非议题沙箱", "Not an issue sandbox")}</span>
 <span id="if-env-nohealth" hidden>${label("未配置健康检查", "No health check configured")}</span>
 <span id="if-env-none" hidden>${label("本仓库现在没有沙箱或服务容器", "No sandbox or service containers for this repo right now")}</span>
+<span id="if-env-remote" hidden>${label("远端沙箱详情暂不显示", "Remote sandbox details are not shown yet")}</span>
 <span id="if-env-loadfail" hidden>${label("加载失败", "Failed to load")}</span>
 <span id="if-env-custom" hidden>${label("自定义", "Custom")}</span>
 <span id="if-env-b-unknown" hidden>${label("未知", "Unknown")}</span>
@@ -946,6 +951,7 @@ var INFRA = {
   envNonIssue: label("if-env-nonissue"),
   envNoHealth: label("if-env-nohealth"),
   envNone: label("if-env-none"),
+  envRemote: label("if-env-remote"),
   envLoadFail: label("if-env-loadfail"),
   envCustom: label("if-env-custom"),
   envBUnknown: label("if-env-b-unknown"),
@@ -5475,8 +5481,9 @@ function infraBackendName(b) {
 // 正常是「后端 X · 在跑交付 n」。Podman 下两张表照数据画（沙箱议题取不到写「非议题沙箱」、时长用 elapsed，
 // 服务健康取不到写「未配置健康检查」），stale 的行在状态格后带「⚠ 遗留」小标（#1122，图标加文字），空表
 // 隐藏，两组全空露空状态；表后再画「遗留 worktree」组（读出错显「未知：<原因>」，正常列
-// sandcastle-issue-<n>，没有整组藏，只提醒没有删除按钮）；非 Podman 这一片只报后端名与在跑数，容器清单是
-// #1114 的后续小片。每次重画先清两张表与遗留 worktree 组。
+// sandcastle-issue-<n>，没有整组藏，只提醒没有删除按钮）；非 Podman（ECS / Daytona / 自定义 / 未知，#1114
+// 第三片）只报后端名与在跑数，状态行下加「远端沙箱详情暂不显示」的提示——不调 podman、不调远端 API。每次
+// 重画先清两张表与遗留 worktree 组。
 // Draws sandboxes-and-services: the status line states the verdict first — unknown (podman errors, fetch
 // failures) surfaces as a block with its reason, fail-visible, never blank; normally "Backend X · n deliveries
 // running". Under Podman both tables draw from the data (a sandbox without an issue prints "not an issue
@@ -5484,11 +5491,13 @@ function infraBackendName(b) {
 // rows carry the "⚠ leftover" mark after their status cell (#1122, icon plus text), empty tables hide, both
 // empty shows the empty state; after the tables the leftover-worktrees group draws (a read error shows
 // "unknown: <reason>", normally it lists sandcastle-issue-<n>, nothing hides the whole group — a reminder with
-// no delete button); a non-Podman backend only reports its name and running count in this slice, the container
-// list being a later #1114 slice. Both tables and the leftover-worktrees group clear before every redraw.
+// no delete button); a non-Podman backend (ECS / Daytona / custom / unknown, #1114's third slice) reports only
+// its name and running count, under the status line a "remote sandbox details are not shown yet" note — no
+// podman calls, no remote API calls. Both tables and the leftover-worktrees group clear before every redraw.
 function renderInfraEnv(data) {
   var statusEl = document.getElementById("infra-env-status");
   var noneEl = document.getElementById("infra-env-none");
+  var remoteEl = document.getElementById("infra-env-remote");
   var sbxEl = document.getElementById("infra-sbx-table");
   var svcEl = document.getElementById("infra-svc-table");
   var sbxTitle = document.getElementById("infra-sbx-title");
@@ -5538,10 +5547,15 @@ function renderInfraEnv(data) {
     wtErr.hidden = true;
     wtEl.hidden = true;
     noneEl.hidden = true;
+    remoteEl.hidden = true;
     return;
   }
   statusEl.textContent = INFRA.envBackend.split("{b}").join(infraBackendName(data.backend)) + " · " + INFRA.envRunning.split("{n}").join(String(typeof data.running === "number" ? data.running : 0));
   if (data.backend !== "podman") {
+    // 非 Podman（#1123）：只留状态行，下加一行远端提示，其余全藏。 / Non-Podman (#1123): keep only the status
+    // line, add the remote note beneath it, hide everything else.
+    remoteEl.textContent = INFRA.envRemote;
+    remoteEl.hidden = false;
     sbxEl.hidden = true;
     svcEl.hidden = true;
     sbxTitle.hidden = sbxEl.hidden;
@@ -5552,6 +5566,7 @@ function renderInfraEnv(data) {
     noneEl.hidden = true;
     return;
   }
+  remoteEl.hidden = true;
   drawWt(data);
   var boxes = Array.isArray(data.sandboxes) ? data.sandboxes : [];
   var svcs = Array.isArray(data.services) ? data.services : [];
