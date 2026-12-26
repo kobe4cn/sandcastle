@@ -4,7 +4,8 @@
 // project.forge.name 识别平台。不新增 forge 方法——src/forges/(github|gitlab).ts 受保护，PrCheck 也没有
 // queued / in_progress 区分和时间字段，所以在控制台模块里直接调 gh / glab：同步 execFileSync（execRun 自带
 // cwd 与 20 秒超时）。代价已接受（ADR 0018）：GitHub 每个 PR 单独一次 `gh pr checks` 同步调用，会阻塞 SSE，
-// PR 数上限 50——最坏 51 次子进程、每次最多 20 秒。任何查询失败一律 fail-closed 成「未知」带原因：pr list
+// PR 数上限 50——最坏 51 次子进程、每次最多 20 秒。pr list 带 `--search head:sandcastle/` 让服务端先筛再截断，
+// 回满 50 条时 github 结果带 truncated: true，告诉页面列表可能不完整（本地前缀 / 非跨仓库筛选留作兜底）。任何查询失败一律 fail-closed 成「未知」带原因：pr list
 // 失败、非 JSON、形状不对整块 unknown；单个 PR 的 checks 失败或认不出的检查状态只让那条 PR unknown，绝不默认
 // 算通过。排队检查的 startedAt 缺失或零值（0001-01-01T00:00:00Z）时 oldestQueuedSec 给 null（页面显示
 // 「等待时长未知」），不标黄。GitLab 的 runners / pending 两部分各自独立 fail-closed；Runner 判定用 #1124 的
@@ -22,7 +23,9 @@
 // is protected, and PrCheck has no queued / in_progress split or time fields, so this module shells out to gh /
 // glab directly: synchronous execFileSync (execRun carries its own cwd and a 20-second timeout). The cost is
 // accepted (ADR 0018): GitHub runs one synchronous `gh pr checks` per PR, which stalls the SSE, with a cap of 50
-// PRs — at worst 51 subprocesses, each up to 20 seconds. Any failed query fails closed into "unknown" with a
+// PRs — at worst 51 subprocesses, each up to 20 seconds. pr list carries `--search head:sandcastle/` so the server
+// filters before truncating, and a full 50 rows sets truncated: true on the github result, telling the page the
+// list may be incomplete (the local prefix / not-cross-repository filter stays as a backstop). Any failed query fails closed into "unknown" with a
 // reason: a failed pr list, non-JSON or a wrong shape makes the whole block unknown; a PR whose checks call fails
 // or whose check states are unrecognized marks just that PR unknown, never defaulting to a pass. When a queued
 // check's startedAt is missing or a zero value (0001-01-01T00:00:00Z), oldestQueuedSec is null (the page shows
@@ -85,11 +88,11 @@ export type CiRunners = { ok: true; runners: (GitlabRunner & { sandpipe: boolean
 /** GitLab 的排队 job 半块：条数与「至少 N」标记（满一页 100 条时为 true），或查询失败时的 unknown 带原因。 / GitLab's pending-jobs half: the count plus an "at least N" mark (true on a full 100-item page), or unknown with a reason when the query fails. */
 export type CiPending = { ok: true; jobs: number; atLeast: boolean } | { ok: false; reason: string };
 
-/** GET /api/infra/ci 的返回：off（checks: "none"，合并不等 CI）、unknown（整块查不了，带脱敏原因）、github（PR 汇总列表）或 gitlab（runners / pending 两半各自可 unknown）。 / What GET /api/infra/ci answers: off (checks: "none", merging doesn't wait for CI), unknown (the whole block can't be queried, with a redacted reason), github (per-PR summaries) or gitlab (runners / pending halves, each independently unknown). */
+/** GET /api/infra/ci 的返回：off（checks: "none"，合并不等 CI）、unknown（整块查不了，带脱敏原因）、github（PR 汇总列表，truncated 为 true 表示 gh pr list 回满了 50 条上限、列表可能不完整）或 gitlab（runners / pending 两半各自可 unknown）。 / What GET /api/infra/ci answers: off (checks: "none", merging doesn't wait for CI), unknown (the whole block can't be queried, with a redacted reason), github (per-PR summaries; truncated true means gh pr list hit its 50-row cap and the list may be incomplete) or gitlab (runners / pending halves, each independently unknown). */
 export type InfraCi =
   | { kind: "off" }
   | { kind: "unknown"; reason: string }
-  | { kind: "github"; prs: PrCiRow[] }
+  | { kind: "github"; prs: PrCiRow[]; truncated: boolean }
   | { kind: "gitlab"; runners: CiRunners; pending: CiPending };
 
 /** summarizeChecks 的结果：四格计数与排队等待，或这份检查返回认不出（让整条 PR unknown）。 / summarizeChecks's result: the four counts plus the queue age, or an unrecognized checks return (making the whole PR unknown). */
@@ -227,8 +230,8 @@ export function ciCache(ttlMs = CI_CACHE_MS): { get(now: number, refresh: boolea
   };
 }
 
-/** GitHub 分支的 gh 调用：列出本仓库开着的 PR（分支前缀 sandcastle/ 且非跨仓库），每条 PR 再单独查一次检查。 / The GitHub branch's gh calls: list this repo's open PRs (branch prefix sandcastle/, not cross-repository), then one checks query per PR. */
-const ghPrListArgs = ["pr", "list", "--state", "open", "--json", "number,headRefName,isCrossRepository", "--limit", String(PR_LIMIT)];
+/** GitHub 分支的 gh 调用：列出本仓库开着的 PR——`--search head:sandcastle/` 让 GitHub 服务端先筛分支再按 --limit 截断（否则非 sandcastle 的 PR 一多就把 sandpipe 的挤出前 50 条），本地的前缀与非跨仓库筛选照旧留作兜底；每条 PR 再单独查一次检查。 / The GitHub branch's gh calls: list this repo's open PRs — `--search head:sandcastle/` makes GitHub filter branches server-side before --limit truncates (otherwise enough non-sandcastle PRs would push sandpipe's out of the first 50), with the local prefix and not-cross-repository filter kept as a backstop; then one checks query per PR. */
+const ghPrListArgs = ["pr", "list", "--state", "open", "--search", `head:${BRANCH_PREFIX}`, "--json", "number,headRefName,isCrossRepository", "--limit", String(PR_LIMIT)];
 const ghChecksArgs = (number: number): string[] => ["pr", "checks", String(number), "--json", "name,state,bucket,startedAt"];
 
 /** 没有任何检查（gh 的 stderr 含 no checks reported）：合法的 0 项，四格全 0、等待未知、不标黄。 / No checks at all (gh's stderr carries "no checks reported"): legitimate zeros — all four counts 0, wait unknown, no flag. */
@@ -279,7 +282,10 @@ const githubCi = (run: CiRun, now: number): InfraCi => {
     if (r.isCrossRepository || !r.headRefName.startsWith(BRANCH_PREFIX)) continue;
     prs.push(prRow(run, number, r.headRefName, now));
   }
-  return { kind: "github", prs };
+  // 回的条数正好等于上限：后面可能还有，告诉页面这不是完整数据（按筛选前的条数判，筛掉的也占名额）。
+  // Exactly the limit came back: more may exist, so tell the page this isn't the full picture (judged on the
+  // pre-filter count — filtered-out rows used up slots too).
+  return { kind: "github", prs, truncated: raw.length >= PR_LIMIT };
 };
 
 /** 带标签查询返回的 id 集合：根必须是可以遍历的数组、元素必须是对象（形状不对 fail-closed），id 不是有限安全整数的元素进不了集合（照 parseRunners 对 id 的宽口径）。 / The id set from the tagged-runners query: the root must be a walkable array of objects (a wrong shape fails closed); elements whose id isn't a finite safe integer never join the set (parseRunners's lenient id rule). */

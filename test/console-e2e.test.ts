@@ -429,7 +429,7 @@ describe("GET /api/infra/ci 路由（#1125）", () => {
     const r = await rawApi(c.port, "/api/infra/ci", { cookie });
     expect(r.status).toBe(200);
     expect(r.body.endsWith("\n")).toBe(true);
-    expect(JSON.parse(r.body)).toEqual({ kind: "github", prs: [{ number: 1125, branch: "sandcastle/issue-1125", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false }] });
+    expect(JSON.parse(r.body)).toEqual({ kind: "github", prs: [{ number: 1125, branch: "sandcastle/issue-1125", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false }], truncated: false });
     // POST 405；refresh 只认 1。 / POST 405; refresh only takes 1.
     const nonce = await nonceOf(c, cookie);
     expect((await rawApi(c.port, "/api/infra/ci", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce })).status).toBe(405);

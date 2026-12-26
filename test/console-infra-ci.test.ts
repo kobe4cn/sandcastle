@@ -125,7 +125,7 @@ describe("summarizeChecks（#1125）", () => {
 });
 
 describe("collectCi GitHub（#1125）", () => {
-  const listArgs = "gh pr list --state open --json number,headRefName,isCrossRepository --limit 50";
+  const listArgs = "gh pr list --state open --search head:sandcastle/ --json number,headRefName,isCrossRepository --limit 50";
   const checksArgs = (n: number): string => `gh pr checks ${n} --json name,state,bucket,startedAt`;
 
   it("只看分支前缀 sandcastle/ 且非跨仓库的开着的 PR，每条单独查检查；桩覆盖 queued / in_progress / failure / success 四种状态", () => {
@@ -137,8 +137,27 @@ describe("collectCi GitHub（#1125）", () => {
     expect(out).toEqual({
       kind: "github",
       prs: [{ number: 1125, branch: "sandcastle/issue-1125", queued: 1, running: 1, failed: 1, passed: 1, oldestQueuedSec: 30, warn: false }],
+      truncated: false,
     });
     expect(run.calls.map((c) => c.join(" "))).toEqual([listArgs, checksArgs(1125)]);
+  });
+
+  it("gh pr list 先在服务端按 head:sandcastle/ 搜索再截断（--search 在 --limit 之前生效），非 sandcastle PR 再多也挤不掉 sandpipe 的 PR", () => {
+    const run = stubRun({ [listArgs]: "[]" });
+    collectCi({ forge: "github", checks: "all" }, run, NOW);
+    const args = run.calls[0];
+    expect(args.slice(0, 3)).toEqual(["gh", "pr", "list"]);
+    const i = args.indexOf("--search");
+    expect(i).toBeGreaterThan(0);
+    expect(args[i + 1]).toBe("head:sandcastle/");
+  });
+
+  it("gh pr list 回的条数正好等于上限 50 → truncated: true（不是完整数据）；少于 50 → truncated: false", () => {
+    const fifty = Array.from({ length: 50 }, (_, k) => prListRow(2000 + k, `sandcastle/issue-${2000 + k}`, true));
+    const full = collectCi({ forge: "github", checks: "all" }, stubRun({ [listArgs]: JSON.stringify(fifty) }), NOW);
+    expect(full).toEqual({ kind: "github", prs: [], truncated: true });
+    const fortyNine = collectCi({ forge: "github", checks: "all" }, stubRun({ [listArgs]: JSON.stringify(fifty.slice(1)) }), NOW);
+    expect(fortyNine).toEqual({ kind: "github", prs: [], truncated: false });
   });
 
   it("排队超过 10 分钟的那条 PR 带 warn", () => {
@@ -179,6 +198,7 @@ describe("collectCi GitHub（#1125）", () => {
     expect(collectCi({ forge: "github", checks: "all" }, run, NOW)).toEqual({
       kind: "github",
       prs: [{ number: 1125, branch: "sandcastle/issue-1125", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false }],
+      truncated: false,
     });
   });
 
@@ -346,7 +366,7 @@ describe("ciCache（#1125）", () => {
   it("60 秒内回同一份，到期重算；refresh 跳过缓存（?refresh=1），重新 put 后新值生效", () => {
     const cache = ciCache();
     const a: InfraCi = { kind: "off" };
-    const b: InfraCi = { kind: "github", prs: [] };
+    const b: InfraCi = { kind: "github", prs: [], truncated: false };
     cache.put(a, NOW);
     expect(cache.get(NOW, false)).toBe(a);
     expect(cache.get(NOW + 59_999, false)).toBe(a);
