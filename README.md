@@ -128,11 +128,13 @@ Drafts and PRs labelled `sandcastle:no-accept` are skipped. The fields are in th
 
 ![Dependencies](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/deps.en.png)
 
-**Trends**: merged PRs, median cycle time, first-pass rate and human interventions over 7 / 30 / 90 days, plus failure causes by week.
+**Trends**: merged PRs, median cycle time, first-pass rate and human interventions over 7 / 30 / 90 days (the arrow follows the change, the color says better or worse), daily lines of merged PRs and anomalies, plus failure causes by week.
 
 ![Trends](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/trends.en.png)
 
 **Infrastructure**: execution slots — what each slot is running (issue, phase, elapsed time, the latest gate result) and why empty slots are empty (controller offline / usage limit / tickets waiting / nothing ready to start) — plus sandboxes and shared-service containers (with leftover-container / leftover-worktree reminders), plus a CI card: on GitHub each open PR's queued / running / failed / passed check counts and the oldest queued check's wait (a PR queued past 10 minutes flags amber with a hint at Actions concurrency or a full quota), on GitLab each runner's type, online / paused state and sandpipe tag with the pending-job count ("at least 100" on a full page), and with `mergeRequires.checks: "none"` just a line that merging doesn't wait for CI; the card loads when entering the page and its Refresh button re-pulls.
+
+![Infrastructure](https://raw.githubusercontent.com/kobe4cn/sandcastle/main/docs/images/console/infra.en.png)
 
 ## Security
 

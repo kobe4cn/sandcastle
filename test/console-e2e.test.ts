@@ -236,12 +236,12 @@ describe("控制台场景走通 e2e（#1009）", () => {
   });
 
   it("遗留交付记录整个场景（#1138 验收标准 1）：控制器不在线且 #258 的记录超过 24 小时——快照 running 为空、stale 单独带它，/api/infra 的 running 为 0，页面带 if-stale 骨架与中英文案；控制器在线时同一条记录照旧在跑", async () => {
-    // —— 不在线场景：过期租约（pid 99999）+ 共享场景的 #258（交付时间 2026-11-29，超过 24 小时）。
-    // / The offline scenario: an expired lease (pid 99999) plus the shared scenario's #258 (delivered
-    // 2026-11-29, past 24 hours).
+    // —— 不在线场景：过期租约（pid 99999）+ 共享场景的 #258，交付 id 写死 2026-11-29（超过 24 小时；夹具默认按当前时间生成）。
+    // / The offline scenario: an expired lease (pid 99999) plus the shared scenario's #258 with a delivery id pinned to
+    // 2026-11-29 (past 24 hours; the fixture defaults to the current time).
     const root = tempDir();
     writeStaleLease(root);
-    writeScenarioFiles(root);
+    writeScenarioFiles(root, "258-20261129040735");
     const c = await started({ root });
     const cookie = await cookieFor(c);
     const snap = await firstFrame(c, cookie);
@@ -266,7 +266,7 @@ describe("控制台场景走通 e2e（#1009）", () => {
     // #258 record still counts as running.
     const root2 = tempDir();
     writeFreshLease(root2);
-    writeScenarioFiles(root2);
+    writeScenarioFiles(root2, "258-20261129040735");
     const c2 = await started({ root: root2 });
     const cookie2 = await cookieFor(c2);
     const snap2 = await firstFrame(c2, cookie2);
