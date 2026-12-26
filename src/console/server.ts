@@ -39,10 +39,10 @@ import { consoleRedactor, setConsoleNotifyKeys } from "./redact.ts";
 import { consoleSnapshot } from "./snapshot.ts";
 import { emptyTimeline, readTimelineInput, timelineFor } from "./timeline.ts";
 import { emptyTrends, readTrendsInput, trendsFor } from "./trends.ts";
-import { backendOf, collectInfraEnv, type InfraBackend } from "./infra-env.ts";
+import { backendOf, collectInfraEnv, podmanTimed, type InfraBackend, type InfraEnv } from "./infra-env.ts";
 import { ciCache, collectCi, execRun, type CiConfig, type InfraCi } from "./infra-ci.ts";
 import { runningDeliveries } from "./run-panel.ts";
-import { podmanRun, type Podman } from "../sandbox/services.ts";
+import type { Podman } from "../sandbox/services.ts";
 import { leaseValid, readLease } from "../lease.ts";
 import { runLockPath } from "../lifecycle.ts";
 import { MAX_BYTES } from "../events.ts";
@@ -280,15 +280,15 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
     res.writeHead(out.status, { "content-type": "application/json; charset=utf-8" });
     res.end(`${JSON.stringify(out.body)}\n`);
   };
-  // /api/infra 的处理（#1121）：异步闭包照 serveAction 的写法（HTTP 处理里只等异步 Podman，绝不碰同步的
-  // Run / trySh——那会卡住整个服务和 SSE）。数据现算、兜底 catch 按 unknown 报（fail-visible，不给 500），
-  // 最终脱敏后的响应串写进 infraCache 供缓存期内的请求 byte 级复用。
-  // The /api/infra handler (#1121): an async closure written like serveAction (the HTTP path awaits only the
-  // async Podman, never the synchronous Run / trySh — those would stall the whole service and the SSE). The data
-  // is computed fresh, the backstop catch answers unknown (fail-visible, never 500), and the final redacted
-  // response string goes into infraCache for requests inside the cache window to reuse byte-identical.
-  const serveInfra = async (res: ServerResponse, at: number): Promise<void> => {
-    let body: string;
+  // /api/infra 的一轮现算（#1121、#1130）：算出数据并返回最终脱敏后的响应串；结果带 unknown（podman 失败，
+  // 连同兜底 catch）不写 infraCache——失败不缓存，podman 或平台恢复后下次请求就能看到，不用等 10 秒
+  // （#1125 的 CI 块同口径；#1130 decided 评论的选项 A）。
+  // One /api/infra round (#1121, #1130): computes the data and returns the final redacted response string; a
+  // result carrying unknown (a podman failure, the backstop catch included) never enters infraCache — failures
+  // aren't cached so the next request sees the recovery without waiting out the 10 seconds (the same rule as
+  // #1125's CI block; option A of #1130's decided comment).
+  const infraRound = async (at: number): Promise<string> => {
+    let value: InfraEnv;
     try {
       // 遗留判断的租约有效性（#1122）照 snapshot.ts 的写法现读 run.lock：文件不在或解析不出都按无效
       // （fail-closed——没有租约时共享服务一律算遗留候选）。 / The lease validity for the leftover judgment
@@ -300,12 +300,29 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       } catch {
         // 文件不在或读不了：没有租约。 / Missing or unreadable file: no lease.
       }
-      body = JSON.stringify(await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running: runningDeliveries(o.root, redact), redact, leaseValid: lease !== null && leaseValid(lease), now: at }));
+      value = await collectInfraEnv({ root: o.root, backend: o.infra?.backend ?? "unknown", podman: o.infra?.podman, running: runningDeliveries(o.root, redact), redact, leaseValid: lease !== null && leaseValid(lease), now: at });
     } catch {
-      body = JSON.stringify({ backend: o.infra?.backend ?? "unknown", running: 0, unknown: { reason: t("运行环境读不到", "the infrastructure is unreadable") } });
+      value = { backend: o.infra?.backend ?? "unknown", running: 0, unknown: { reason: t("运行环境读不到", "the infrastructure is unreadable") } };
     }
-    const out = `${redact(body)}\n`;
-    infraCache = { at, value: out };
+    const out = `${redact(JSON.stringify(value))}\n`;
+    if (!("unknown" in value)) infraCache = { at, value: out };
+    return out;
+  };
+  // 缓存过期后的并发请求合并（#1130）：进行中的一轮共享给同时来的请求，只起一轮 podman（podman 一轮要起好
+  // 几个进程，不该按并发数翻倍）；轮次结束（finally）清掉 inflight，下一批请求重新起轮。
+  // Concurrent requests past the cache merge (#1130): a round in flight is shared with the requests arriving
+  // while it runs, so only one podman round starts (one round already spawns several processes — they must not
+  // multiply by concurrency); the finally clears inflight once the round ends, so the next batch starts fresh.
+  let infraInflight: Promise<string> | null = null;
+  const serveInfra = async (res: ServerResponse, at: number): Promise<void> => {
+    let round = infraInflight;
+    if (round === null) {
+      round = infraRound(at).finally(() => {
+        infraInflight = null;
+      });
+      infraInflight = round;
+    }
+    const out = await round;
     res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
     res.end(out);
   };
@@ -557,14 +574,16 @@ export async function startConsole(o: { root: string; port?: number; todo?: { st
       }
       // 运行环境页「沙箱与服务」的数据（#1121，GET 读路由）：凭 cookie（读路由的 401 在鉴权层已做），非 GET
       // 405。打开 #/infra 时页面按需来取（不进每 2 秒的 SSE），podman 一轮要起好几个进程，闭包里存
-      // { at, value } 缓存 10 秒（时间取注入的 now，测试可拨钟；缓存期内回 byte 级同一份）；缓存过期才调
-      // serveInfra 现算（异步闭包，写操作 serveAction 同款收尾）。
+      // { at, value } 缓存 10 秒（时间取注入的 now，测试可拨钟；缓存期内回 byte 级同一份，失败的轮不进缓存）；
+      // 缓存过期才调 serveInfra 现算（异步闭包，写操作 serveAction 同款收尾），过期后同时来的请求合并进
+      // 进行中的一轮（#1130）。
       // The infra page's "sandboxes and services" data (#1121, a GET read route): rides on the cookie (the read
       // 401 happened in the auth layer), non-GET 405. The page fetches on demand while #/infra is open (never
       // inside the 2-second SSE), and one podman round spawns several processes, so the closure keeps an { at,
       // value } cache for 10 seconds (time from the injected now — tests can wind the clock; within the window
-      // the byte-identical response answers); only a stale cache calls serveInfra to recompute (an async closure,
-      // finished off like the write routes' serveAction).
+      // the byte-identical response answers, and a failed round never enters it); only a stale cache calls
+      // serveInfra to recompute (an async closure, finished off like the write routes' serveAction), and requests
+      // arriving together past expiry merge into the round in flight (#1130).
       if (route.kind === "infra") {
         if (req.method !== "GET") {
           deny(res, 405, t("sandpipe ui：这个接口只认 GET", "sandpipe ui: this endpoint only accepts GET"));
@@ -852,12 +871,15 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
   // project.notify.targets from the same loadOnce; stays undefined when unreadable (startConsole then treats it
   // as an empty array, the endpoint invents no targets).
   let notify: ResolvedNotifyTarget[] | undefined;
-  // 沙箱与服务（#1121）：backend 由项目配置判一次（启动时定死，配置不会中途换），podman 执行器用异步的
-  // podmanRun（绝不碰同步的 Run / trySh——那会卡住整个服务和 SSE）；读不到项目时 infra 缺省，接口把
-  // backend 视为「未知」。 / Sandboxes and services (#1121): the backend is judged once from the project config
-  // (fixed at startup; the config doesn't swap mid-run), the podman executor being the async podmanRun (never the
-  // synchronous Run / trySh — those would stall the whole service and the SSE); with the project unreadable infra
-  // stays absent and the endpoint reads the backend as unknown.
+  // 沙箱与服务（#1121、#1130）：backend 由项目配置判一次（启动时定死，配置不会中途换），podman 执行器用
+  // 控制台自己的 podmanTimed（execFile 带 5 秒 timeout + SIGKILL，超时真正杀掉子进程；绝不碰同步的
+  // Run / trySh——那会卡住整个服务和 SSE；src/sandbox/ 的 podmanRun 不动，受 ADR 0008 保护且 main.ts 的
+  // 长操作共用它）；读不到项目时 infra 缺省，接口把 backend 视为「未知」。 / Sandboxes and services (#1121,
+  // #1130): the backend is judged once from the project config (fixed at startup; the config doesn't swap
+  // mid-run), the podman executor being the console's own podmanTimed (execFile with a 5-second timeout + SIGKILL,
+  // a timeout really kills the child; never the synchronous Run / trySh — those would stall the whole service and
+  // the SSE; src/sandbox/'s podmanRun stays untouched, protected by ADR 0008 and shared with main.ts's long
+  // operations); with the project unreadable infra stays absent and the endpoint reads the backend as unknown.
   let infra: { backend: InfraBackend; podman: Podman } | undefined;
   // CI 块（#1125）：forge 名与 checks 档从项目配置取（启动时定死），run / now 缺省（execRun 自带 cwd 与超时、
   // 时钟用 startConsole 的）；读不到项目时 ci 缺省，接口整块回 unknown。 / The CI block (#1125): the forge name
@@ -869,7 +891,7 @@ export async function ui(argv: string[], root: string = process.cwd()): Promise<
     const project = await loadOnce();
     maxParallel = project.maxParallel ?? null;
     notify = project.notify.targets;
-    infra = { backend: backendOf(project), podman: podmanRun };
+    infra = { backend: backendOf(project), podman: podmanTimed };
     ci = { forge: project.forge.name, checks: project.mergeRequires.checks };
     manage = {
       forge: redactingForge(project.forge, consoleRedactor(root)),

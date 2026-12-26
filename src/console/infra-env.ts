@@ -36,12 +36,14 @@
 // directory under worktrees whose issue isn't running is a leftover worktree — a reminder only, nothing is
 // removed. Untrusted text — container names, statuses, health and error reasons — always goes
 // sanitize → redact → clip (ADR 0020). This module emits no page copy; copy rides page.ts's hidden spans (INFRA).
+import { execFile } from "node:child_process";
 import { readdirSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { ecsInfoOf } from "../sandbox/ecs.ts";
 import { mountInRepo, repoRoots } from "../lifecycle.ts";
 import { repoHash6, staleServiceContainers, type Podman } from "../sandbox/services.ts";
 import { clipText, sanitizeText } from "./redact.ts";
+import { redactKnown } from "../redact.ts";
 import type { RunningDelivery } from "./run-panel.ts";
 import { t } from "../term.ts";
 
@@ -115,6 +117,79 @@ async function podmanWithTimeout(podman: Podman, args: string[]): Promise<string
     ]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * 控制台自己的 podman 执行器（#1130）：execFile 带 timeout（PODMAN_TIMEOUT_MS）与 killSignal SIGKILL，超时
+ * 在子进程层把进程杀掉——podmanWithTimeout 的 Promise.race 只是不再等，超时的 podman 会活着占住资源。
+ * killed 错误（execFile 到点杀进程时置位）抛与上面兜底同样的「podman X 超时（5 秒）」；其他错误抛
+ * 「podman X 失败：<message>」——execFile 的 message 带整条命令行与 stderr（外部输出），先过 redactKnown，
+ * collectInfraEnv 的 clean() 还会 sanitize → redact → clip。只加在控制台的调用上：src/sandbox/ 受保护
+ * （ADR 0008），main.ts 起服务容器、拉镜像也走 podmanRun，统一加短超时会把这些长操作误杀。
+ * The console's own podman executor (#1130): execFile carries timeout (PODMAN_TIMEOUT_MS) and killSignal SIGKILL,
+ * so a timeout kills the process at the child-process layer — podmanWithTimeout's Promise.race only stops waiting
+ * and a timed-out podman would stay alive holding resources. A killed error (set when execFile kills at the
+ * deadline) throws the same "podman X timed out (5s)" as the backstop above; other errors throw "podman X failed:
+ * <message>" — execFile's message carries the whole command line plus stderr (external output), so it passes
+ * redactKnown first and collectInfraEnv's clean() still does sanitize → redact → clip. Applied only to the
+ * console's calls: src/sandbox/ is protected (ADR 0008), and main.ts starts service containers and pulls images
+ * through podmanRun too — a short timeout everywhere would kill those long operations.
+ */
+export function podmanTimed(args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("podman", args, { timeout: PODMAN_TIMEOUT_MS, killSignal: "SIGKILL" }, (err, stdout) => {
+      if (err === null) {
+        resolve(stdout);
+        return;
+      }
+      if (err.killed) {
+        reject(new Error(t(`podman ${args[0]} 超时（${PODMAN_TIMEOUT_MS / 1000} 秒）`, `podman ${args[0]} timed out (${PODMAN_TIMEOUT_MS / 1000}s)`)));
+        return;
+      }
+      reject(new Error(t(`podman ${args[0]} 失败：${redactKnown(err.message)}`, `podman ${args[0]} failed: ${redactKnown(err.message)}`)));
+    });
+  });
+}
+
+/** 沙箱组 inspect 的四段 format（parseSandboxRows 的输入）。 / The sandbox group's four-segment inspect format (what parseSandboxRows parses). */
+const INSPECT_FORMAT = "{{.Name}}|{{.State.Status}}|{{.State.StartedAt}}|{{range .Mounts}}{{.Source}},{{end}}";
+
+/** inspect 报「no such container」（ps -aq 与 inspect 之间容器被删掉的竞态，#1130）。 / inspect reporting "no such container" (the race of a container removed between ps -aq and inspect, #1130). */
+const NO_SUCH_CONTAINER = /no such container/i;
+
+/** 错误是否提到「no such container」：message / stderr / 字符串化里任意一处提到就认；写法照 lifecycle.ts 的 SERVICE_DOWN，不 import lifecycle。 / Whether the error mentions "no such container": a mention in message, stderr or the stringified form counts; the style follows lifecycle.ts's SERVICE_DOWN without importing it. */
+function noSuchContainerError(e: unknown): boolean {
+  const raw = e as { message?: unknown; stderr?: unknown } | undefined;
+  const text = [String(e ?? ""), typeof raw?.message === "string" ? raw.message : "", typeof raw?.stderr === "string" ? raw.stderr : ""].join("\n");
+  return NO_SUCH_CONTAINER.test(text);
+}
+
+/**
+ * 沙箱组 inspect（#1130）：先整批一次调用；批量报「no such container」时退回逐个 id——只跳过报这个错的那一个
+ * 容器，其他错误原样抛给外层整块 unknown（拿不准是不是这个错就按其他错误处理，fail-closed 不变）。批量退回
+ * 是因为多个 id 一起 inspect、有一个缺了 podman 就非零退出并丢掉 stdout，没法从错误文本猜缺的是哪个 id。
+ * The sandbox group's inspect (#1130): one batched call first; when the batch reports "no such container", fall
+ * back to one id per call — skipping only the container reporting exactly that, rethrowing any other error to the
+ * outer whole-block unknown (an unsure one always counts as another error, fail-closed unchanged). The fallback
+ * exists because with several ids in one inspect a single missing one makes podman exit non-zero and drop the
+ * stdout, so the missing id can't be guessed from the error text.
+ */
+async function inspectSandboxes(podman: Podman, ids: string[]): Promise<string> {
+  try {
+    return await podmanWithTimeout(podman, ["inspect", "--format", INSPECT_FORMAT, ...ids]);
+  } catch (e) {
+    if (!noSuchContainerError(e)) throw e;
+    const parts: string[] = [];
+    for (const id of ids) {
+      try {
+        parts.push(await podmanWithTimeout(podman, ["inspect", "--format", INSPECT_FORMAT, id]));
+      } catch (perId) {
+        // 拿不准是不是「no such container」就按其他错误处理：原样抛出。 / An unsure one counts as another error: rethrow as-is.
+        if (!noSuchContainerError(perId)) throw perId;
+      }
+    }
+    return parts.join("\n");
   }
 }
 
@@ -321,9 +396,11 @@ export function parseServiceRows(out: string, repoHash: string): PodmanParse<Ser
  * （测试拨钟）。所有不可信文本按 sanitize → redact → clip 清洗（顺序固定，ADR 0020）。
  * The /api/infra data: a non-podman backend answers only the backend name and the running-delivery count
  * (running being runningDeliveries(root, redact)'s result; container names aren't read in this slice); a podman
- * backend lists both groups in parallel (the sandboxes' ps -aq + inspect, the services' label ps, each with the
- * 5-second timeout) plus the leftover worktrees, and marks rows on both sides leftover against the running-issue
- * set (#1122). Podman's three failure kinds split by reason (fail-visible, never shown as an empty list): an
+ * backend lists both groups in parallel (the sandboxes' ps -aq + inspect, the services' label ps, each through
+ * the caller's executor — the console wires podmanTimed, whose timeout kills the process) plus the leftover
+ * worktrees, and marks rows on both sides leftover against the running-issue set (#1122). A container removed
+ * between ps -aq and inspect only drops from the list (#1130); every other podman failure splits by reason
+ * (fail-visible, never shown as an empty list): an
  * executor throw / non-zero exit / timeout → "podman unavailable: <error>"; output that isn't JSON → "the podman
  * output isn't JSON"; a wrong field shape → "the podman output's field shape is wrong: <field>". Genuinely no
  * containers is the legitimate empty-both-groups shape. leaseValid arrives computed by the caller from the
@@ -349,7 +426,7 @@ export async function collectInfraEnv(input: { root: string; backend: InfraBacke
     const ids = (await podmanWithTimeout(input.podman, ["ps", "-aq", "--filter", "name=^sandcastle-"])).trim();
     // 没有沙箱容器就不跑 inspect（ps 输出为空是「真没有」，不是「查不到」）。 / No inspect without sandbox containers (an empty ps output is "genuinely none", not "couldn't list").
     const [sandboxOut, serviceOut] = await Promise.all([
-      ids === "" ? Promise.resolve("") : podmanWithTimeout(input.podman, ["inspect", "--format", "{{.Name}}|{{.State.Status}}|{{.State.StartedAt}}|{{range .Mounts}}{{.Source}},{{end}}", ...ids.split(/\s+/).filter(Boolean)]),
+      ids === "" ? Promise.resolve("") : inspectSandboxes(input.podman, ids.split(/\s+/).filter(Boolean)),
       podmanWithTimeout(input.podman, ["ps", "-a", "--filter", `label=sandpipe.repo=${repoHash}`, "--format", "json"]),
     ]);
     const serviceParsed = parseServiceRows(serviceOut, repoHash);

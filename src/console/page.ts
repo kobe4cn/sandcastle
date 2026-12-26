@@ -3358,6 +3358,21 @@ function fmtT(t) {
   if (isNaN(d.getTime())) return "—";
   return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (d.getSeconds() > 0 ? ":" + pad2(d.getSeconds()) : "");
 }
+// 限额恢复时刻的短格式（#1130）：和 now 同一个本地日期只出 HH:MM（fmtT），跨天补「MM/DD 」前缀——状态条
+// 「最早恢复 20:03」、跨天「最早恢复 12/27 20:03」，不再露 ISO 原文；完整的 ISO 放 title 悬停可见。不调
+// toLocale*——理由同 fmtT：时刻格式不问浏览器 locale。now 取不到日期按跨天处理。
+// / The limit reset's short format (#1130): the same local day as now reads HH:MM only (fmtT), another day adds
+// the "MM/DD " prefix — the strip reads "reset 20:03", across days "reset 12/27 20:03", never the raw ISO; the
+// full ISO rides the hover title. No toLocale* — same reason as fmtT: the time format never asks the browser's
+// locale. An unreadable now counts as another day.
+function fmtShort(t, now) {
+  var d = new Date(t);
+  if (isNaN(d.getTime())) return "—";
+  var n = new Date(now);
+  var same = !isNaN(n.getTime()) && d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  if (same) return fmtT(t);
+  return pad2(d.getMonth() + 1) + "/" + pad2(d.getDate()) + " " + fmtT(t);
+}
 function fetchTimeline(num) {
   fetch("/api/timeline/" + num).then(function (r) {
     return r.ok ? r.json() : null;
@@ -4038,12 +4053,19 @@ function renderStrip(snap) {
     document.getElementById("limits-use").setAttribute("href", "#i-check");
     ls.textContent = STRIP.noLimit;
     ls.className = "";
+    // 没有限额时清掉悬停提示，免得留下上一轮的旧 ISO。 / No limit clears the hover tip, so a previous round's ISO never lingers.
+    ls.removeAttribute("title");
   } else {
-    // 快照的限额行已按恢复时间升序（usage-panel 排好），第一个未到期的就是最早恢复的一条。 / The snapshot's
-    // limit rows are sorted by reset time ascending (usage-panel does it), so the first unexpired one lifts earliest.
+    // 快照的限额行已按恢复时间升序（usage-panel 排好），第一个未到期的就是最早恢复的一条。恢复时刻走短格式
+    // （#1130：当天 HH:MM、跨天 MM/DD HH:MM，不露 ISO 原文），完整的 ISO 放 title 悬停可见（§7：精确信息放
+    // title）。 / The snapshot's limit rows are sorted by reset time ascending (usage-panel does it), so the
+    // first unexpired one lifts earliest. The reset time rides the short format (#1130: HH:MM the same day,
+    // MM/DD HH:MM across days, the raw ISO never shows), with the full ISO on the hover title (§7: precise
+    // details in the title).
     var first = active[0];
     document.getElementById("limits-use").setAttribute("href", "#i-clock");
-    ls.textContent = STRIP.limited + " " + first.profile + " · " + STRIP.reset + " " + first.until;
+    ls.textContent = STRIP.limited + " " + first.profile + " · " + STRIP.reset + " " + fmtShort(first.until, Date.now());
+    ls.setAttribute("title", first.until);
     ls.className = "t-warn";
   }
   document.getElementById("stat-ago").setAttribute("title", snap.at);
@@ -5464,13 +5486,14 @@ function infraBusyCell(r, snap, title) {
 // 运行环境页（#1113）的执行槽位：格子数按 infra.max（maxParallel 与在跑取大；null 只画在跑的格子并在列表下
 // 注明最大并行数未知）。空格子只写「空闲」（虚线边框由样式给）。空槽的原因整页共用一条（服务端
 // infra-slots.ts 按优先级算好），只在有空槽或一张在跑的都没有时显示；waiting 的那条带去议题页的链接；limit
-// 的恢复时刻走 fmtT（24 小时制）。每次重画先清空列表和原因行。
+// 的恢复时刻走 fmtShort（#1130：当天 HH:MM、跨天 MM/DD HH:MM，与顶部状态条一致）。每次重画先清空列表和原因行。
 // / The infra page's (#1113) execution slots: the cell count follows infra.max (maxParallel vs running, the
 // larger; null draws only the running cells plus an unknown-max note under the list). An empty cell just says
 // "idle" (its dashed border comes from the styles). The empty slots' reason is one line for the whole page
 // (computed server-side by infra-slots.ts's priority), shown only while an empty cell exists or nothing runs at
-// all; the waiting one carries a link to the issues page; a limit's reset time rides fmtT (24-hour). The list
-// and the reason line both clear before every redraw.
+// all; the waiting one carries a link to the issues page; a limit's reset time rides fmtShort (#1130: HH:MM the
+// same day, MM/DD HH:MM across days, matching the status strip). The list and the reason line both clear before
+// every redraw.
 function renderInfra(snap) {
   var list = document.getElementById("infra-slots");
   var reasonEl = document.getElementById("infra-reason");
@@ -5512,7 +5535,7 @@ function renderInfra(snap) {
   if (reason.kind === "offline") {
     reasonEl.textContent = INFRA.rOffline;
   } else if (reason.kind === "limit") {
-    reasonEl.textContent = INFRA.rLimit.split("{t}").join(fmtT(reason.until));
+    reasonEl.textContent = INFRA.rLimit.split("{t}").join(fmtShort(reason.until, Date.now()));
   } else if (reason.kind === "waiting") {
     var n = typeof reason.n === "number" ? reason.n : 0;
     reasonEl.textContent = INFRA.rWaiting.split("{n}").join(String(n));
