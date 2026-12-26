@@ -150,6 +150,69 @@ describe("startConsole", () => {
     }
   });
 
+  it("用量表 token 紧凑写法：列头带单位、compactTokens / groupTokens 中英各边界、完整数放 title、数字列右对齐（#1116）", () => {
+    const page = consolePage();
+    // 列头写明单位（隐藏 span 的中文文案）。 / Column headers carry the unit (the hidden spans' Chinese copy).
+    expect(page).toContain('<span id="h-ut" hidden>今天（token）</span>');
+    expect(page).toContain('<span id="h-uw" hidden>7 天（token）</span>');
+    // 把 compactTokens / groupTokens 抠出来执行（自包含纯函数，不碰 DOM、不调 label）。 / Lift compactTokens /
+    // groupTokens out of the page and run them (self-contained pure functions, no DOM, no label).
+    const grab = (name: string) => {
+      const s = page.indexOf("function " + name + "(");
+      expect(s, name).toBeGreaterThan(0);
+      return page.slice(s, page.indexOf("\n}", s) + 3);
+    };
+    const fns = new Function(grab("compactTokens") + grab("groupTokens") + "return { compactTokens: compactTokens, groupTokens: groupTokens };")() as {
+      compactTokens(n: number, lang: string): string;
+      groupTokens(n: number): string;
+    };
+    // 中文：不足 1 万照写原数，1 万起用 万 / 亿；进位先四舍五入再升级（99995000 → 1 亿，不显示 10000 万）。
+    // / Chinese: below 一万 the raw number prints, 万 / 亿 from 1 万 upward; round first, then promote
+    // (99995000 → 1 亿, never 10000 万).
+    expect(fns.compactTokens(0, "zh")).toBe("0");
+    expect(fns.compactTokens(999, "zh")).toBe("999");
+    expect(fns.compactTokens(1000, "zh")).toBe("1000");
+    expect(fns.compactTokens(9999, "zh")).toBe("9999");
+    expect(fns.compactTokens(10000, "zh")).toBe("1 万");
+    expect(fns.compactTokens(364570, "zh")).toBe("36.5 万");
+    expect(fns.compactTokens(5802758, "zh")).toBe("580.3 万");
+    expect(fns.compactTokens(313489443, "zh")).toBe("3.1 亿");
+    expect(fns.compactTokens(1903857744, "zh")).toBe("19 亿");
+    expect(fns.compactTokens(20000, "zh")).toBe("2 万");
+    expect(fns.compactTokens(99995000, "zh")).toBe("1 亿");
+    // 英文：不足 1000 照写原数，1000 起用 K / M / B（999950 → 1M，不显示 1000K）。 / English: below 1000 the
+    // raw number prints, K / M / B from 1000 upward (999950 → 1M, never 1000K).
+    expect(fns.compactTokens(0, "en")).toBe("0");
+    expect(fns.compactTokens(999, "en")).toBe("999");
+    expect(fns.compactTokens(1000, "en")).toBe("1K");
+    expect(fns.compactTokens(9999, "en")).toBe("10K");
+    expect(fns.compactTokens(364570, "en")).toBe("364.6K");
+    expect(fns.compactTokens(313489443, "en")).toBe("313.5M");
+    expect(fns.compactTokens(1903857744, "en")).toBe("1.9B");
+    expect(fns.compactTokens(2000000, "en")).toBe("2M");
+    expect(fns.compactTokens(999950, "en")).toBe("1M");
+    // groupTokens 手写千分位。 / groupTokens: handwritten thousands separators.
+    expect(fns.groupTokens(313489443)).toBe("313,489,443");
+    expect(fns.groupTokens(0)).toBe("0");
+    // showTables 的用量行换紧凑写法，完整数放 title；数字列表头与单元格都加 num 右对齐。 / showTables's usage
+    // rows switch to the compact form with the full number in title; both numeric headers and cells take num.
+    expect(page).toContain("{ text: compactTokens(r.today, LANG), title: groupTokens(r.today), cls: \"num\" }");
+    expect(page).toContain("{ text: compactTokens(r.week, LANG), title: groupTokens(r.week), cls: \"num\" }");
+    expect(page).toContain('head(ut, ["h-up", "h-uph", "h-ut", "h-uw"], ["", "", "num", "num"])');
+    expect(page).toContain("th.num, td.num { text-align:right; }");
+  });
+
+  it("用量表列头英文带 tokens 单位（#1116）", () => {
+    setTermLanguage(undefined, { SANDPIPE_LANG: "en" });
+    try {
+      const page = consolePage();
+      expect(page).toContain('<span id="h-ut" hidden>Today (tokens)</span>');
+      expect(page).toContain('<span id="h-uw" hidden>7 days (tokens)</span>');
+    } finally {
+      setTermLanguage(undefined, { SANDPIPE_LANG: "zh" });
+    }
+  });
+
   it("页面操作按钮：取消和清除限额弹窗确认，重试和恢复不弹；nonce 走 x-sandpipe-nonce 头（#685 验收标准 3）", () => {
     const page = consolePage();
     for (const id of ["a-cancel", "a-retry", "a-resume", "a-clear", "a-clearall"]) expect(page).toContain(`<span id="${id}" hidden>`);
