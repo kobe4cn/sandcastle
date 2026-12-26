@@ -121,7 +121,7 @@ _Avoid_: 运行锁记录、心跳锁
 _Avoid_: 测试数据库、依赖服务、docker services
 
 **Runner**:
-GitLab 侧跑 CI 作业的项目级 Runner：`sandpipe runner setup` 在跑控制进程的机器上围绕 Podman 起容器并注册（带 `sandpipe` 标签）；doctor 核对有没有在线的项目级 Runner，没有就提醒（检查会一直排队到超时）。
+GitLab 侧跑 CI 作业的 Runner：`sandpipe runner setup` 在跑控制进程的机器上围绕 Podman 起容器并注册项目级 Runner（带 `sandpipe` 标签）；doctor 核对有没有项目可用的在线 Runner（含群组、共享，暂停的不算），没有就提醒（检查会一直排队到超时）。
 _Avoid_: 执行器、CI 节点、构建机
 
 **租户**:

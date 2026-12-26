@@ -2433,6 +2433,24 @@ describe("diagnose：GitLab Runner（#1099）", () => {
   /** 假 run：glab api 按给定值出；null 模拟命令失败。 / A fake run: glab api answers with the given value; null simulates a failing command. */
   const runOf = (glabOut: string | null): Runner => (cmd, args) =>
     cmd === "glab" && args[0] === "api" ? (glabOut === null ? { ok: false, out: "" } : { ok: true, out: glabOut }) : { ok: false, out: "unexpected" };
+  /** 记参数的假 run：glab api 出给定值，同时把参数记进 calls 供断言。 / A fake run recording args: glab api answers with the given value and records the args into calls. */
+  const runRecording = (glabOut: string, calls: string[][]): Runner => (cmd, args) => {
+    if (cmd === "glab" && args[0] === "api") {
+      calls.push([...args]);
+      return { ok: true, out: glabOut };
+    }
+    return { ok: false, out: "unexpected" };
+  };
+
+  it("调用参数不带 type：查 projects/:id/runners（项目可用的全部 Runner，不按项目级过滤）", () => {
+    const root = ciRepo();
+    const calls: string[][] = [];
+    const c = gitlabRunnerCheck(runRecording('[{"id":9,"status":"online"}]', calls), root, "all", "gitlab");
+    expect(calls).toEqual([["api", "projects/:id/runners"]]);
+    expect(calls.map((a) => a.join(" ")).join(" ")).not.toContain("type=");
+    expect(c).toMatchObject({ level: "ok" });
+    rmSync(root, { recursive: true, force: true });
+  });
 
   it("forge 不是 gitlab、没有 .gitlab-ci.yml、checks 是 none：不出这一项", () => {
     const root = ciRepo();
@@ -2448,11 +2466,12 @@ describe("diagnose：GitLab Runner（#1099）", () => {
     rmSync(bare, { recursive: true, force: true });
   });
 
-  it("没有在线的项目 Runner：warn，fix 提 sandpipe runner setup 或 checks none", () => {
+  it("没有可用的在线 Runner：warn（含群组、共享都算上后仍没有），fix 提 sandpipe runner setup 或 checks none", () => {
     const root = ciRepo();
     const c = gitlabRunnerCheck(runOf("[]"), root, "all", "gitlab");
     expect(c).toMatchObject({ level: "warn" });
-    expect(c?.detail).toContain("没有在线");
+    expect(c?.detail).toContain("没有可用的在线 Runner");
+    expect(c?.detail).toContain("项目、群组、共享 Runner 都算");
     expect(c?.fix).toContain("sandpipe runner setup");
     expect(c?.fix).toContain('checks: "none"');
     rmSync(root, { recursive: true, force: true });
@@ -2460,9 +2479,10 @@ describe("diagnose：GitLab Runner（#1099）", () => {
 
   it("glab 查询失败或返回解析不了：warn 不报 ok", () => {
     const root = ciRepo();
-    // null 命令失败、非 JSON、非数组、元素缺字符串 status，各回 warn
-    // null failing command, non-JSON, non-array, an element lacking a string status — each warns
-    for (const out of [null, "不是 JSON", '{"a":1}', '[{"id":1}]', '[{"status":7}]']) {
+    // null 命令失败、非 JSON、非数组、元素缺字符串 status、paused / active 非布尔，各回 warn
+    // null failing command, non-JSON, non-array, an element lacking a string status, a non-boolean
+    // paused / active — each warns
+    for (const out of [null, "不是 JSON", '{"a":1}', '[{"id":1}]', '[{"status":7}]', '[{"id":9,"status":"online","active":"yes"}]', '[{"id":9,"status":"online","paused":3}]']) {
       expect(gitlabRunnerCheck(runOf(out), root, "all", "gitlab")?.level).toBe("warn");
     }
     rmSync(root, { recursive: true, force: true });
@@ -2472,6 +2492,45 @@ describe("diagnose：GitLab Runner（#1099）", () => {
     const root = ciRepo();
     const c = gitlabRunnerCheck(runOf('[{"id":7,"status":"offline"},{"id":9,"status":"online","tag_list":["self-made"]}]'), root, "all", "gitlab");
     expect(c).toMatchObject({ level: "ok" });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("instance / group 类型的在线 Runner 也算可用：ok", () => {
+    const root = ciRepo();
+    for (const type of ["instance_type", "group_type"]) {
+      const c = gitlabRunnerCheck(runOf(`[{"id":9,"status":"online","runner_type":"${type}"}]`), root, "all", "gitlab");
+      expect(c, type).toMatchObject({ level: "ok" });
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("在线但被暂停：warn（paused true 或 active false 都算暂停）", () => {
+    const root = ciRepo();
+    expect(gitlabRunnerCheck(runOf('[{"id":9,"status":"online","paused":true}]'), root, "all", "gitlab")?.level).toBe("warn");
+    expect(gitlabRunnerCheck(runOf('[{"id":9,"status":"online","active":false}]'), root, "all", "gitlab")?.level).toBe("warn");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("在线且 paused: false、active: true：ok（字段缺失同样按没暂停）", () => {
+    const root = ciRepo();
+    expect(gitlabRunnerCheck(runOf('[{"id":9,"status":"online","paused":false,"active":true}]'), root, "all", "gitlab")?.level).toBe("ok");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("paused 不是布尔值：形状不对，warn 不报 ok", () => {
+    const root = ciRepo();
+    expect(gitlabRunnerCheck(runOf('[{"id":9,"status":"online","paused":"yes"}]'), root, "all", "gitlab")?.level).toBe("warn");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("英文文案：可用与不可用的 detail 都写 available runner（#1102）", () => {
+    const root = ciRepo();
+    setTermLanguage("en", {});
+    const ok = gitlabRunnerCheck(runOf('[{"id":9,"status":"online","paused":false}]'), root, "all", "gitlab");
+    expect(ok?.detail).toContain("available runner");
+    const warn = gitlabRunnerCheck(runOf("[]"), root, "all", "gitlab");
+    expect(warn?.detail).toContain("No online runner available to the project");
+    setTermLanguage("zh", {});
     rmSync(root, { recursive: true, force: true });
   });
 
