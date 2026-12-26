@@ -354,6 +354,13 @@ describe("startConsole", () => {
     setTermLanguage("zh", {});
   });
 
+  it("非议题沙箱行带容器名（#1122 验收：遗留标记要能对到具体容器）：议题格显示「非议题沙箱 · <容器名>」，名字空时只显示文案", () => {
+    const page = consolePage();
+    const fn = page.slice(page.indexOf("function renderInfraEnv(data)"), page.indexOf("function show(snap)"));
+    expect(fn).toContain('{ text: typeof r.issue === "number" ? "#" + String(r.issue) : r.name ? INFRA.envNonIssue + " · " + r.name : INFRA.envNonIssue },');
+    expect(fn).not.toContain("innerHTML");
+  });
+
   it("运行环境页遗留标记（#1122）：沙箱 / 服务的状态格带「⚠ 遗留」小标、末尾遗留 worktree 组（读出错显未知原因、画在空状态之前）、卡片没有任何删除按钮、样式齐", () => {
     const page = consolePage();
     // 卡片末尾的组骨架：服务表之后是组标题（文案由 JS 从隐藏 span 取，不写死）、原因行、列表，初始全藏。
