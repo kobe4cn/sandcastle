@@ -25,6 +25,7 @@ import type { InfraBackend } from "../src/console/infra-env.ts";
 import { consoleRedactor } from "../src/console/redact.ts";
 import { startConsole } from "../src/console/server.ts";
 import { repoHash6, type Podman } from "../src/sandbox/services.ts";
+import type { CiConfig, CiRun } from "../src/console/infra-ci.ts";
 import { todoPanel, type TodoState } from "../src/console/todo-panel.ts";
 import type { ConsoleSnapshot } from "../src/console/snapshot.ts";
 import { NOTIFY_STATE_FILE } from "../src/notify-policy.ts";
@@ -54,8 +55,8 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** 起一个随机端口的服务（todo / manage / maxParallel / infra 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel / infra all passed by hand — ui() stays out of it), registered for teardown. */
-const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number; infra?: { backend: InfraBackend; podman?: Podman } }) => {
+/** 起一个随机端口的服务（todo / manage / maxParallel / infra / ci 都手动传，ui() 不参与），自动登记收尾。 / Starts a server on a random port (todo / manage / maxParallel / infra / ci all passed by hand — ui() stays out of it), registered for teardown. */
+const started = async (o: { root: string; todo?: { state(): TodoState; close(): void }; manage?: ManageDeps; maxParallel?: number; infra?: { backend: InfraBackend; podman?: Podman }; ci?: CiConfig }) => {
   const c = await startConsole({ ...o, port: 0 });
   servers.push(c);
   return c;
@@ -400,5 +401,68 @@ describe("控制台场景走通 e2e（#1009）", () => {
     const tail = JSON.parse(logRaw.body) as { lines: string[] };
     expect(tail.lines).toEqual(["a\tbcd"]);
     panel.close();
+  });
+});
+
+// —— GET /api/infra/ci 路由（#1125）：读路由的门（401 / 405）、JSON 形状、60 秒缓存与 ?refresh=1 重拉。 ——
+// —— The GET /api/infra/ci route (#1125): the read route's gates (401 / 405), the JSON shape, the 60-second
+// cache and the ?refresh=1 re-pull. ——
+describe("GET /api/infra/ci 路由（#1125）", () => {
+  /** GitHub 桩：一个开着的 sandcastle PR、检查返回空数组（0 检查）。 / A GitHub stub: one open sandcastle PR whose checks come back as an empty array (0 checks). */
+  const ghStub = (): { ci: CiConfig; calls: string[] } => {
+    const calls: string[] = [];
+    const run: CiRun = (cmd, args) => {
+      calls.push([cmd, ...args].join(" "));
+      const key = [cmd, ...args].join(" ");
+      if (key.startsWith("gh pr list")) return { ok: true, out: JSON.stringify([{ number: 1125, headRefName: "sandcastle/issue-1125", isCrossRepository: false }]) };
+      return { ok: true, out: "[]" };
+    };
+    return { ci: { forge: "github", checks: "all", run }, calls };
+  };
+
+  it("验收标准 3：未登录 401；带 cookie GET 返回 JSON（GitHub 块、结尾换行）；POST 405、refresh 非 1 时 400", async () => {
+    const { ci } = ghStub();
+    const c = await started({ root: tempDir(), ci });
+    // 无 cookie：401（读路由的门）。 / No cookie: 401 (the read route's gate).
+    expect((await rawApi(c.port, "/api/infra/ci", {})).status).toBe(401);
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(r.status).toBe(200);
+    expect(r.body.endsWith("\n")).toBe(true);
+    expect(JSON.parse(r.body)).toEqual({ kind: "github", prs: [{ number: 1125, branch: "sandcastle/issue-1125", queued: 0, running: 0, failed: 0, passed: 0, oldestQueuedSec: null, warn: false }] });
+    // POST 405；refresh 只认 1。 / POST 405; refresh only takes 1.
+    const nonce = await nonceOf(c, cookie);
+    expect((await rawApi(c.port, "/api/infra/ci", { method: "POST", cookie, origin: `http://127.0.0.1:${c.port}`, nonce })).status).toBe(405);
+    expect((await rawApi(c.port, "/api/infra/ci?refresh=true", { cookie })).status).toBe(400);
+    expect((await rawApi(c.port, "/api/infra/ci?refresh=1&refresh=1", { cookie })).status).toBe(400);
+  });
+
+  it("60 秒缓存：窗口内第二次请求不再查 forge；?refresh=1 绕开缓存重拉，之后窗口内又命中缓存", async () => {
+    const { ci, calls } = ghStub();
+    const c = await started({ root: tempDir(), ci });
+    const cookie = await cookieFor(c);
+    await rawApi(c.port, "/api/infra/ci", { cookie });
+    const afterFirst = calls.length;
+    // 窗口内：缓存命中，stub 不再被调。 / Inside the window: cache hit, the stub isn't called again.
+    const r2 = await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(r2.status).toBe(200);
+    expect(calls.length).toBe(afterFirst);
+    // ?refresh=1：绕开缓存重拉（stub 再被调）。 / ?refresh=1: bypasses the cache and re-pulls (the stub is called again).
+    await rawApi(c.port, "/api/infra/ci?refresh=1", { cookie });
+    expect(calls.length).toBeGreaterThan(afterFirst);
+    const afterRefresh = calls.length;
+    // 重拉后窗口内：又是缓存。 / After the re-pull, inside the window: cached again.
+    await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(calls.length).toBe(afterRefresh);
+  });
+
+  it("没接 ci（ui() 读不到项目配置时的缺省）：fail-closed 回 unknown，不调用任何 forge 命令", async () => {
+    const c = await started({ root: tempDir() });
+    const cookie = await cookieFor(c);
+    const r = await rawApi(c.port, "/api/infra/ci", { cookie });
+    expect(r.status).toBe(200);
+    const out = JSON.parse(r.body) as { kind: string; reason: string };
+    expect(out.kind).toBe("unknown");
+    expect(out.reason).toContain("项目配置");
   });
 });
