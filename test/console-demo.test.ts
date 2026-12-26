@@ -25,6 +25,9 @@ import { DEFAULT_LABELS } from "../src/profile.ts";
 import { resetSecretsForTest } from "../src/redact.ts";
 import { setTermLanguage } from "../src/term.ts";
 import { demoDeps, demoDepsPanel, seedConsoleDemo, ISSUE, PR_OPEN_ISSUE, PR_OPEN_PR, STUCK_BODY, STUCK_TITLE } from "./console-demo.ts";
+// 1120 的脏标题经服务端净化后的样子：剥掉 U+202E 与 BEL、假密钥（.env 里的 DEMO_WEBHOOK_URL）遮成 ***、按码点截到 200（#1111 浏览器验收）。
+// / How 1120's dirty title reads after server-side cleaning: U+202E and BEL stripped, the fake secret (DEMO_WEBHOOK_URL from the .env) masked as ***, clipped to 200 code points (browser check on #1111).
+const DIRTY_QUEUE_TITLE_CLEAN = `快照标题净化演示：接入方式 *** ${"长".repeat(182)}`;
 
 const DEMO = fileURLToPath(new URL("./console-demo.ts", import.meta.url));
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -133,6 +136,17 @@ describe("控制台演示启动器（#1062）", () => {
     expect(snap.maxParallel).toBe(2);
     expect(snap.todo?.items.filter((i) => i.kind === "stuck").map((i) => i.issue)).toEqual([ISSUE]);
     expect(snap.queue.status).toBe("fresh");
+    // #1109：队列快照里带标题的在跑 258 与带原因的跳过 1101 首帧就在（议题页的标题与位置后原因取自这里）。
+    // / #1109: the queue snapshot's running 258 with a title and skipped 1101 with a reason are in the first frame
+    // (where the issues page's title and after-location reason come from).
+    expect(snap.queue.rows.map((r) => [r.issue, r.state, r.title])).toEqual([
+      ["258", "running", "队列快照的标题贯通到议题页"],
+      [ISSUE, "scheduled", null],
+      ["1009", "scheduled", null],
+      ["1120", "scheduled", DIRTY_QUEUE_TITLE_CLEAN],
+      ["1101", "skipped", null],
+    ]);
+    expect(snap.queue.rows[4]?.reason).toBe("在等 #1100 关闭");
     expect(snap.usage.today).toEqual([{ profile: "glm", phase: "implement", tokens: 120 }]);
     expect(snap.limits.map((l) => l.profile)).toEqual(["glm"]);
     todo.close();

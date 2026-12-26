@@ -16,19 +16,21 @@ import { parseRemoteUrl } from "../detect.ts";
 import { QUEUE_JSON, readQueueSnapshot, type QueueReason, type QueueTicket } from "../queue-snapshot.ts";
 import { trySh, type TryResult } from "../shell.ts";
 import { t } from "../term.ts";
+import { clipText, sanitizeText } from "./redact.ts";
 
 /** 快照文件大小上限：超过按损坏处理（超大文件不能拖住每 2 秒一次的读取）。 / Size cap for the snapshot file: over it counts as corrupt (an oversized file must not slow down the read every 2 seconds). */
 const MAX_BYTES = 1024 * 1024;
 /** 快照多久没更新算过期。 / How long without an update makes the snapshot stale. */
 const STALE_MS = 15 * 60_000;
 
-/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows) and the links for the issue numbers inside that reason (blockers / missingBlockers only). */
+/** 队列面板的一行：议题号、它在平台上的链接（拼不出为 null）、状态、没开工的原因（scheduled / running 和没带 reason 的 skipped 行是空串）、原因里议题号的链接（只有 blockers / missingBlockers 有）、标题（快照带非空 title 才有：过 sanitizeText → redact → clipText 到 200，#1109；没有为 null——不可信文本，页面只按纯文本渲染）。 / One queue-panel row: the issue, its platform link (null when no base can be built), the state, why it didn't start (an empty string for scheduled / running and reason-less skipped rows), the links for the issue numbers inside that reason (blockers / missingBlockers only) and the title (only for a non-empty title in the snapshot: through sanitizeText → redact → clipText at 200, #1109; null otherwise — untrusted text, rendered as plain text only). */
 export type QueueRow = {
   issue: string;
   href: string | null;
   state: "scheduled" | "running" | "skipped";
   reason: string;
   links: { text: string; href: string | null }[];
+  title: string | null;
 };
 
 /** 一份队列面板：status 是快照的可用性（none 没有文件、corrupt 读不了、stale 过期、fresh 新鲜），at 是快照时刻（none / corrupt 为 null），note 是给页面的说明行（fresh 没有，为 null）。 / One queue panel: status is the snapshot's usability (none: no file, corrupt: unreadable, stale: expired, fresh: current), at is the snapshot instant (null for none / corrupt) and note is the line for the page (null when fresh). */
@@ -103,8 +105,8 @@ function reasonLinks(r: QueueReason | undefined, webBase: string | undefined): {
   return r.issues.map((issue) => ({ text: issue, href: issueHref(webBase, issue) }));
 }
 
-/** 快照的议题折成面板行：scheduled / running 在前、skipped 在后，组内按议题号数字升序。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. */
-function panelRows(tickets: QueueTicket[], webBase: string | undefined): QueueRow[] {
+/** 快照的议题折成面板行：scheduled / running 在前、skipped 在后，组内按议题号数字升序。标题按固定顺序清洗（照 todo-panel）：先剥控制字符再脱敏（秘密中间夹控制字符时 redact 才认得出来），最后按码点截到 200；没有非空 title 的行为 null。 / Folds the snapshot's tickets into panel rows: scheduled / running first, skipped after, each group ascending numerically by issue. Titles go through the fixed order (todo-panel's): strip control characters first so redact can match a secret with controls inside, then clip by code point at 200; a row without a non-empty title is null. */
+function panelRows(tickets: QueueTicket[], webBase: string | undefined, redact?: (s: string) => string): QueueRow[] {
   return tickets
     .map((tk) => ({
       issue: tk.issue,
@@ -112,6 +114,10 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined): QueueRo
       state: tk.state,
       reason: tk.reason === undefined ? "" : reasonText(tk.reason),
       links: reasonLinks(tk.reason, webBase),
+      title:
+        typeof tk.title === "string" && tk.title.length > 0
+          ? clipText(redact ? redact(sanitizeText(tk.title)) : sanitizeText(tk.title), 200)
+          : null,
     }))
     .sort((a, b) => (a.state === "skipped" ? 1 : 0) - (b.state === "skipped" ? 1 : 0) || numOf(a.issue) - numOf(b.issue));
 }
@@ -119,13 +125,16 @@ function panelRows(tickets: QueueTicket[], webBase: string | undefined): QueueRo
 /**
  * 读一份队列快照成面板：文件不存在 none；超过 1 MB、读不回或 at 解析不出 corrupt（fail-closed，绝不当成空
  * 队列）；now 之前 15 分钟内没更新 stale（note 带快照时刻、行照常列出，at 晚于 now 按新鲜）；其余 fresh。文案按当前终端
- * 语言（控制台进程启动时已按项目配置定好）。
+ * 语言（控制台进程启动时已按项目配置定好）。redact 是控制台的脱敏器（server 启动时建），行标题经它遮掉
+ * .env 与运行期登记的秘密（不传时只剥控制字符，测试用）。
  * Reads a queue snapshot into the panel: a missing file is none; over 1 MB, unreadable or an unparseable at is
  * corrupt (fail-closed, never an empty queue); not updated within 15 minutes before now is stale (the note carries
  * the snapshot instant and the rows still list, an at after now counts as fresh); anything else is fresh. Copy follows the current
- * terminal language (the console process pins it from the project config at startup).
+ * terminal language (the console process pins it from the project config at startup). redact is the console's
+ * redactor (built at server startup); row titles go through it to mask .env and runtime-registered secrets (when
+ * omitted only control characters are stripped — tests only).
  */
-export function queuePanel(root: string, now: Date, webBase: string | undefined): QueuePanel {
+export function queuePanel(root: string, now: Date, webBase: string | undefined, redact?: (s: string) => string): QueuePanel {
   let size: number;
   try {
     size = statSync(join(root, QUEUE_JSON)).size;
@@ -145,10 +154,10 @@ export function queuePanel(root: string, now: Date, webBase: string | undefined)
       at: snap.at,
       note: t(`控制进程可能未运行，队列数据来自 ${snap.at}`, `the control process may not be running; queue data is from ${snap.at}`),
       // 数据照样列出：note 说的就是这些行来自 snap.at。 / The rows still list: the note says they're from snap.at.
-      rows: panelRows(snap.tickets, webBase),
+      rows: panelRows(snap.tickets, webBase, redact),
     };
   }
-  return { status: "fresh", at: snap.at, note: null, rows: panelRows(snap.tickets, webBase) };
+  return { status: "fresh", at: snap.at, note: null, rows: panelRows(snap.tickets, webBase, redact) };
 }
 
 /**

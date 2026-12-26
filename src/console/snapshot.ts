@@ -58,7 +58,8 @@ export type ConsoleSnapshot = {
  * on this machine) is offline, valid on this machine is online, valid from another machine is otherHost. The running
  * deliveries come from run-panel (redact passes through, so gateTail is redacted line by line before serialization).
  * webBase is the platform URL prefix the queue panel builds issue links with (computed once at server startup);
- * without it the queue rows show bare numbers. maxParallel is the project's configured parallelism, passed through
+ * without it the queue rows show bare numbers — redact rides along into the queue panel, so row titles (#1109) are
+ * cleaned server-side like the to-do titles. maxParallel is the project's configured parallelism, passed through
  * for the status strip's "running N / max" (null — the default — when the caller couldn't read the project config).
  */
 export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s: string) => string, webBase?: string, maxParallel: number | null = null): ConsoleSnapshot {
@@ -74,8 +75,12 @@ export function consoleSnapshot(root: string, deps: LeaseDeps = {}, redact?: (s:
   // 用量和限额面板用同一个时刻，读不到按空表处理（usage-panel 内部兜错）。 / Both panels share this same moment; an unreadable one comes back as an empty table (usage-panel catches its own errors).
   const usage = readUsagePanel(root, now);
   const limits = readLimitsPanel(root, now);
-  // 队列面板和 at 用同一个时刻；webBase 没解析出来时行里只有议题号（queue-panel 内部兜错）。 / The queue panel shares this same instant; without a resolved webBase the rows show bare numbers (queue-panel catches its own errors).
-  const queue = queuePanel(root, now, webBase);
+  // 队列面板和 at 用同一个时刻；webBase 没解析出来时行里只有议题号（queue-panel 内部兜错）。redact 透传给
+  // 它：行标题（#1109）在服务端组装 payload 时就按 sanitizeText → redact → clipText 清洗，和待办标题一路。
+  // / The queue panel shares this same instant; without a resolved webBase the rows show bare numbers (queue-panel
+  // catches its own errors). redact passes through: row titles (#1109) are cleaned through sanitizeText → redact →
+  // clipText while the payload is assembled server-side, one path with the to-do titles.
+  const queue = queuePanel(root, now, webBase, redact);
   // 租约读出来了就带回去（失效的也带，页面能看出是谁留下的旧锁）；machineId / procStart 不进页面。 / A parsed lease comes back even when invalid, so the page can tell whose stale lock it is; machineId / procStart never reach the page.
   const view = lease && { pid: lease.pid, host: lease.host, startedAt: lease.startedAt, heartbeatAt: lease.heartbeatAt };
   const running = runningDeliveries(root, redact);
