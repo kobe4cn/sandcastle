@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 队列快照 `.sandcastle/logs/queue.json` 补记议题标题（#1109 第一片，#1111 由控制台议题页显示）：每条 ticket 带可选字段 `title`（`src/queue-snapshot.ts` 的 `QueueTicket`）——标题只用控制器手里已有的议题信息（`queueRecorder` 的 `schedule` / `running` / `skip` 各加可选 title 参数，plan 本轮候选自带；每轮实际落盘的 `refreshRunning` / `markLimit` 各加 `titleOf` 参数从 `running` Map 取），不为补标题额外调平台，拿不到或空串就不写这个字段（空位全满、限额轮沿用上一轮 ticket 时保留旧标题）；`readQueueSnapshot` 读回时只认字符串，缺失或类型不对都当没有标题、整条 ticket 照读不丢；老版本写的快照照读。文件头「快照不需要脱敏」的说法同步：标题是不可信文本，原样透传，净化在控制台读取处做（ADR 0020）（closes #1110）
+
 ## 1.9.1
 
 - 许可证改为 Apache-2.0：仓库加 LICENSE（Apache License 2.0 原文）与 NOTICE（版权行，并指明 `claude/skills/fill-project-docs/` 改编自 mattpocock/skills、MIT 声明保留在原处）；`package.json` 的 `license` 由 `UNLICENSED` 改为 `Apache-2.0`，`files` 加上 LICENSE 与 NOTICE 一起打进 npm 包；README 中英各加「许可证」一节；发版流水线把 LICENSE 与 NOTICE 一并同步到 releases 仓库。代码与 1.9.0 相同。

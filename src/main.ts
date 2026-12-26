@@ -1730,7 +1730,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   // Tickets labelled merging (interrupted last run while waiting for checks / merging; resumeMerging picks them up) claim files like running ones and aren't started again.
   const merging = (c: ListedIssue) => c.labels.includes(LABEL.merging);
   for (const r of candidates.filter((c) => running.has(String(c.number)) || merging(c))) {
-    rec?.running(String(r.number)); // 占着空位的议题进快照（#687） / tickets holding a slot go into the snapshot (#687)
+    rec?.running(String(r.number), r.title); // 占着空位的议题进快照（#687，#1110 起带标题） / tickets holding a slot go into the snapshot (#687, titled since #1110)
     for (const f of changedFiles(r.body, APPEND_ONLY).files) if (!taken.has(f)) taken.set(f, r.number);
   }
   // 依赖只认同一目标分支或 baseBranch 上的合并（#601、ADR 0016）：目标不是 base 的议题，被依赖议题的合并提交
@@ -1818,7 +1818,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
   for (const v of verdicts) {
     const n = String(v.issue.number);
     if (v.state === "scheduled") {
-      rec?.schedule(n); // 开工的议题进快照（#687） / the ticket about to start goes into the snapshot (#687)
+      rec?.schedule(n, v.issue.title); // 开工的议题进快照（#687，#1110 起带标题） / the ticket about to start goes into the snapshot (#687, titled since #1110)
       // 已有外部 PR（`Closes` 了这个议题）时在它的分支上接着改；否则照旧用自己的分支。
       // When an external PR (that `Closes` this ticket) exists, continue on its branch; otherwise use our own branch as usual.
       const pr = prFor(n);
@@ -1831,7 +1831,7 @@ function plan(running: ReadonlySet<string>, slots: number, quiet = false): Issue
       continue;
     }
     const reason = v.reason;
-    rec?.skip(n, reason);
+    rec?.skip(n, reason, v.issue.title); // 没开工的议题进快照，标题一并带上（#1110） / the skipped ticket goes into the snapshot with its title (#1110)
     switch (reason.kind) {
       case "untrusted":
       case "cancelledLocally":
@@ -7792,7 +7792,8 @@ function writeMetricsPass(): void {
       // writeQueueSnapshot; this try/catch backs up unexpected errors from refreshRunning — the metrics are already
       // written and the two never touch each other (since #912 the snapshot sits outside the metrics try/catch, each
       // catching its own failure).
-      writeQueueSnapshot(process.cwd(), refreshRunning(lastQueueSnapshot, running.keys(), new Date()));
+      // 标题从 running Map 取（#1110）：占位议题的空串经 || 丢掉、不写进快照。 / Titles come from the running Map (#1110): empty ones (placeholder tickets) drop through || and stay out of the snapshot.
+      writeQueueSnapshot(process.cwd(), refreshRunning(lastQueueSnapshot, running.keys(), new Date(), (id) => running.get(id)?.title || undefined));
     },
     (e) => console.warn(t("  ⚠ 算指标快照失败：", "  ⚠ Couldn't compute the metrics snapshot: ") + String(e).slice(0, 300)),
     (e) => console.warn(t("  ⚠ 算队列快照失败：", "  ⚠ Couldn't build the queue snapshot: ") + String(e).slice(0, 300)),
@@ -7910,7 +7911,8 @@ for (let pass = 1; ; pass++) {
       // decided by dayHit — passes failing on low disk or auth alone don't write. Not assigned back to
       // lastQueueSnapshot: after past-midnight recovery, limit must not be carried forward by refreshRunning.
       // writeQueueSnapshot only warns and never throws on its own failure, so no extra try/catch here.
-      if (dayHit) writeQueueSnapshot(process.cwd(), markLimit(lastQueueSnapshot, running.keys(), new Date()));
+      // 标题同样从 running Map 取（#1110），沿用的旧 title 由 markLimit 自己保留。 / Titles come from the running Map likewise (#1110); carried old titles are kept by markLimit itself.
+      if (dayHit) writeQueueSnapshot(process.cwd(), markLimit(lastQueueSnapshot, running.keys(), new Date(), (id) => running.get(id)?.title || undefined));
       // 预检里的 GitHub 限流（#488）不是配置问题：不打 ⛔、不给 gh auth 建议，改走调度轮同一个限流计数
       // （quotaStep 步进、quotaBackoffMs 退避、超过 SCHEDULE_QUOTA_FAIL_MAX 才结束运行），打一行 ⚠ 写明第几次、
       // 等几分钟。不记失败事件（只调度轮记，保持 #482 的行为）、不动 preflightFailed（限流过了不需要「预检通过」一行）。
