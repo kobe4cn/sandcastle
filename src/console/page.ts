@@ -5708,6 +5708,10 @@ function loadInfraCi(refresh) {
     renderInfraCi(null);
   });
 }
+// 「刷新」按钮：点一下带 ?refresh=1 重拉（跳过服务端 60 秒缓存），按钮的禁用 / 恢复由上面的加载函数管。
+// / The "refresh" button: one click re-pulls with ?refresh=1 (skipping the server's 60-second cache);
+// the loader above owns disabling / re-enabling the button.
+document.getElementById("infra-ci-refresh").addEventListener("click", function () { loadInfraCi(true); });
 // 排队等待的秒数照 §7 写成人话：「11 分 0 秒」/「11m 0s」；取不到（服务端给 null）写「等待时长未知」。不走
 // elapsed（它吃 ISO 串），也不照抄 dur（分钟以上丢秒——这里秒数正是重点）。 / The queue wait's seconds read
 // like words per §7: "11 分 0 秒" / "11m 0s"; unreadable (the server answered null) reads "wait unknown". Not

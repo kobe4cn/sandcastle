@@ -406,11 +406,14 @@ describe("startConsole", () => {
     expect(page).toContain('ciTruncated: label("if-ci-truncated")');
     // 只在进路由时拉（loadInfraCi 只出现定义与路由钩子两次，不进 SSE 轮询）；刷新带 ?refresh=1；按钮拉取期间
     // 禁用、先禁再发；序号 + 可见路由双守卫照 loadTrends。 / Fetched only on route entry (loadInfraCi shows up
-    // exactly twice — its definition and the route hook — never inside the SSE loop); refresh carries ?refresh=1;
+    // in exactly three places — its definition, the route hook and the refresh button — never inside the SSE loop); refresh carries ?refresh=1;
     // the button disables while fetching, disabled before the request goes out; the sequence plus the
     // visible-route guard follow loadTrends.
     expect(page).toContain('if (key === "infra") loadInfraCi(false);');
-    expect(page.split("loadInfraCi").length - 1).toBe(2);
+    // 「刷新」按钮绑了点击：点一下调 loadInfraCi(true)（定义、路由钩子、点击绑定共三处）。 / The "refresh"
+    // button has a click handler calling loadInfraCi(true) (definition, route hook, click binding: three in all).
+    expect(page).toContain('document.getElementById("infra-ci-refresh").addEventListener("click", function () { loadInfraCi(true); });');
+    expect(page.split("loadInfraCi").length - 1).toBe(3);
     expect(page).toContain("var infraCiSeq = 0;");
     expect(page).toContain('fetch("/api/infra/ci"');
     expect(page).toContain('"?refresh=1"');
